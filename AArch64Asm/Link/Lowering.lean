@@ -169,6 +169,11 @@ name the unit defines), with the PLT entry or the veneer modelled at `T`.
   BTI-guarded page an indirect hop on the real path (the GOT call's `blr x16`, a stub's `br`)
   also needs a compatible landing instruction at its target (PLAN.md, the `--bti` bit of
   `GNU_PROPERTY_AARCH64_FEATURE_1_AND`), which neither Kraken nor these theorems check.
+* Access permissions: Kraken's `require_exec_access` and `require_read_access` always succeed
+  (`Effects.All` follows their continuation unconditionally), so the theorems check no page
+  permission. Applying them to an image also needs execute permission for the sequence and for
+  any stub the call goes through, and read permission for the GOT slots and the data loaded: a
+  direct load from an execute-only page, say, meets every premise here and still faults.
 -/
 
 @[expose] public section
@@ -317,10 +322,12 @@ theorem addrOf_label_succ {p : Code} [l : Kraken.Layout p] {k : Nat} {lbl : Krak
   simp [Kraken.Layout.size, hk]
 
 /-- The AArch64 layout of a program: every instruction is 4 bytes (A64's fixed instruction size),
-as `a64Layout` fixes it in `AArch64Asm.Feasibility.ConstPool`. Kraken's `Layout` allows any
-positive size (`docs/KRAKEN.md`, gap A5), so the call theorems, whose return address is an
-instruction's end, take it as a premise. -/
-def A64Sized (p : Code) [l : Kraken.Layout p] : Prop := ∀ i, l.instrSize i = 4
+as `a64Layout` fixes it in `AArch64Asm.Feasibility.ConstPool`. Only indices holding an
+instruction are constrained: labels, data and indices past the end may have any size the layout
+gives them. Kraken's `Layout` allows any positive size (`docs/KRAKEN.md`, gap A5), so the call
+theorems, whose return address is an instruction's end, take it as a premise. -/
+def A64Sized (p : Code) [l : Kraken.Layout p] : Prop :=
+  ∀ i ins, p[i]? = some (.instr ins) → l.instrSize i = 4
 
 /-- **The AArch64 layout** of a link unit: every instruction 4 bytes (`A64Sized`) and at a
 multiple of 4, where A64 can fetch it (`InstrAligned` in `AArch64Asm.Feasibility.JumpTable`).
@@ -336,7 +343,7 @@ theorem addrOf_instr_succ {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) {k 
   have hc : p.toExecutable.program[k]? = some { directive := .instr ins, size := l.size k } := by
     simp [Kraken.Layout.apply_getElem?, hk]
   rw [p.toExecutable.addrOf_succ hc]
-  simp [Kraken.Layout.size, hk, h4 k]
+  simp [Kraken.Layout.size, hk, h4 k ins hk]
 
 /-- Under the AArch64 layout, `k` instructions take `4 k` bytes: so the end of a sequence of
 instructions (every address and load sequence, `Seq.*`), `RunsAt`'s final PC, is the linked
@@ -928,9 +935,9 @@ include hwf hpre in
 /-- **Data load.** Under every code model, and whether or not the caller has established the
 alignment the direct load's scaled `:lo12:` needs (`aligned`), `CodeModel.dataLoad` loads the 64
 bits at the address `sym` binds to into `dst`, and changes nothing else. Through the GOT, the slot
-and the 8 bytes at the binding are separate parts of memory (`⋆`), so the theorem does not cover a
-name whose binding overlaps its own GOT slot (a linker-script symbol placed at it, say), where
-both loads would read the same bytes. -/
+and the 8 bytes at the binding are separate parts of memory (`⋆`): the two 8-byte footprints may
+not share any byte, so the theorem does not cover a name whose binding overlaps its own GOT slot
+at all (a linker-script symbol placed at it or within 8 bytes of it, say). -/
 theorem dataLoad_correct (cm : CodeModel) (dst : XReg) (aligned : Bool)
     (before : Code)
       [l : WellFormedLayout (before ++ (CodeModel.dataLoad cm pre sym dst aligned ++ rest))]
@@ -1061,7 +1068,16 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
       (l := l.toLayout) 0
     rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at this
     exact this
-  have h4₁ : A64Sized (linkedCall cm nullable sym skip off) := fun i => h4.1 _
+  have h4₁ : A64Sized (linkedCall cm nullable sym skip off) := fun i ins hi => by
+    have hi' : (callUnit before cm nullable sym skip off rest)[before.length + i]? =
+        some (.instr ins) := by
+      rw [getElem?_mid]
+      have hlt : i < (linkedCall cm nullable sym skip off).length :=
+        (List.getElem?_eq_some_iff.mp hi).1
+      rw [List.getElem?_append_left hlt]
+      exact hi
+    rw [Nat.add_comm] at hi'
+    exact h4.1 _ _ hi'
   cases nullable
   · have hend : (linkedCall cm false sym skip off).toExecutable.addrOf 1 = ret := by
       show _ = P + callBytes cm false

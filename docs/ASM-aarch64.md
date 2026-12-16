@@ -1245,7 +1245,12 @@ the program's own code, and the other objects' and the linker's for theirs. For 
 and PLT routing is an explicit assumption): `Call26At` only relates `off` to the caller's `T`, so a
 `T` chosen as the binding itself satisfies `Veneer.refl` and would skip a real PLT entry. And
 entering actual callee code at the binding is a separate run-time premise: the image assumption is
-about addresses and displacements agreeing, not about an instruction being there to fetch.
+about addresses and displacements agreeing, not about an instruction being there to fetch. Nor do
+the theorems check access permissions: Kraken's `require_exec_access` and `require_read_access`
+always succeed (`Effects.All` follows their continuation unconditionally), so applying the results
+to an image also requires execute permission for the sequence and for any stub the call goes
+through, and read permission for the GOT slots and the data the sequences load (a direct load from
+an execute-only page meets every premise and still faults).
 
 What a reference computes is `LinkModel.addrValue` (the address form
 of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
@@ -1265,7 +1270,7 @@ needs a binding, so a missing lookup is never read as 0.
   `hext` does not cover it, since the program still declares it common. For a name whose final
   address the checker does not know (a copied object, another object's hidden definition) it is
   `relocs_ok`'s `hext`. Through the GOT, the slot and the loaded bytes are
-  `⋆`-disjoint: a binding that overlaps its own slot is not covered.
+  `⋆`-disjoint, no byte shared: a binding that overlaps its own slot at all is not covered.
 * `call_correct`: the call is run as linked (`linkedCall`): `bl sym` is the branch by `off`, the
   decoded signed byte displacement its `CALL26` relocation was resolved to (not `imm26`, which is
   `off / 4`), to the call site's target `T` (`LinkModel.relocSym`'s `T sym 0 P`: the definition

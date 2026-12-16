@@ -31,7 +31,7 @@ thread-local data and the `gottprel` and `tlsdesc` slots). What is AArch64's:
   theorem (`AArch64Asm.Link.Range`). For the emitter's zero-addend `bl` only, that the veneer or
   the PLT entry reaches `bind l` is the lowering theorems' assumption
   (`AArch64Asm.Link.Lowering`, `Veneer`); a `JUMP26` or a call with an addend has no lowering
-  theorem (a `b f+8` reaches `f + 8`, not `bind f`).
+  theorem.
 
 `LinkModel.resolver` gives Kraken's AArch64 `SymbolResolver` (the `:got:` modifier from `got`;
 the TLS modifiers resolve nothing until milestone 20), so linked code is run with
