@@ -718,9 +718,9 @@ def text (c : Code) : List String := c.map Kraken.AArch64.Print.directive
 #guard text (Emit.loadSeq .pageLo12 "g" .X30) == ["adrp x30, g", "ldr x30, [x30, :lo12:g]"]
 #guard text (Emit.loadSeq .got "g" .X0) ==
   ["adrp x0, :got:g", "ldr x0, [x0, :got_lo12:g]", "ldr x0, [x0]"]
-#guard text (Emit.callSeq .branch "f") == ["bl f"]
-#guard text (Emit.callSeq .gotCall "wk") ==
-  ["adrp x16, :got:wk", "ldr x16, [x16, :got_lo12:wk]", "blr x16"]
+#guard text (Emit.callSeq .branch "f" ".Lskip") == ["bl f"]
+#guard text (Emit.callSeq .gotCall "wk" ".Lskip") ==
+  ["adrp x16, :got:wk", "ldr x16, [x16, :got_lo12:wk]", "cbz x16, .Lskip", "blr x16", ".Lskip:"]
 
 -- The access each code model picks: through the GOT for an indirect name, a `bl` for every call
 -- but to a nullable name, which goes through the GOT.
@@ -733,8 +733,8 @@ def text (c : Code) : List String := c.map Kraken.AArch64.Print.directive
 #guard text (dataAddr .pic true false "g" .X1) == text (Emit.addrSeq .got "g" .X1)
 #guard text (dataLoad .nonPic false false "g" .X1) == text (Emit.loadSeq .pageLo12 "g" .X1)
 #guard text (funcAddr .pie false false "f" .X2) == text (Emit.addrSeq .pageLo12 "f" .X2)
-#guard text (CodeModel.call .pie true false "ef") == ["bl ef"]
-#guard text (CodeModel.call .nonPic true true "wk") == text (Emit.callSeq .gotCall "wk")
+#guard text (CodeModel.call .pie true false "ef" ".Ls") == ["bl ef"]
+#guard text (CodeModel.call .nonPic true true "wk" ".Ls") == text (Emit.callSeq .gotCall "wk" ".Ls")
 
 /-- Every name of the tests, with the common symbol and the undefined weak object. -/
 def allSyms : List Symbol := syms ++ [cmn, wo]
@@ -749,7 +749,7 @@ def fnNames : List String := ["f", "ef", "en", "hx", "wk", "hw"]
 def emitted (cm : CodeModel) (sym : String) (dst : XReg) (fn : Bool) : List Code :=
   let pre := cm.indirectName allSyms sym
   let nul := nullableName allSyms sym
-  if fn then [funcAddr cm pre nul sym dst, CodeModel.call cm pre nul sym]
+  if fn then [funcAddr cm pre nul sym dst, CodeModel.call cm pre nul sym ".Lskip"]
   else [dataAddr cm pre nul sym dst, dataLoad cm pre nul sym dst]
 
 /-- Whether `check` accepts the program with code `c` under `t`. -/
@@ -775,6 +775,13 @@ def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10
 #guard cms.all fun cm => xregs.all fun r =>
   ["g", "eo"].all (fun s => (emitted cm s r false).all (accepts (tgt cm))) &&
   ["f", "ef", "wk"].all (fun s => (emitted cm s r true).all (accepts (tgt cm)))
+-- Two calls to nullable names, each with its own fresh skip label; the same label twice is a
+-- duplicate definition.
+#guard cms.all fun cm =>
+  accepts (tgt cm)
+    (CodeModel.call cm true true "wk" ".Ls1" ++ CodeModel.call cm true true "hw" ".Ls2") &&
+  !accepts (tgt cm)
+    (CodeModel.call cm true true "wk" ".Ls" ++ CodeModel.call cm true true "hw" ".Ls")
 -- The indirect sequences are not just accepted: they are the ones the checker requires. A
 -- direct sequence (`pre := false`) to a name indirect under `cm` is refused (but for the opt-ins
 -- below), and a `bl` to a nullable one.
@@ -783,7 +790,7 @@ def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10
     (!accepts (tgt cm) (dataAddr cm false false s .X0) &&
      !accepts (tgt cm) (dataLoad cm false false s .X0))
 #guard cms.all fun cm => ["wk", "hw"].all fun s =>
-  !accepts (tgt cm) (CodeModel.call cm true false s)
+  !accepts (tgt cm) (CodeModel.call cm true false s ".Lskip")
 
 -- The opt-ins, under `nonPic`: the direct sequences to a copyable object with
 -- `--assume-copy-relocs`, and to an extern function's address with `--assume-canonical-plt`,

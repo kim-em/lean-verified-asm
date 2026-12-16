@@ -625,12 +625,15 @@ section name (see "Branch relaxation").
 |---|---|---|
 | data or function address | `adrp Xd, :got:s; ldr Xd, [Xd, :got_lo12:s]` | `adrp Xd, s; add Xd, Xd, :lo12:s` |
 | 64-bit data load | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]` |
-| call | `bl s` (through the PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; blr x16` | `bl s` |
+| call | `bl s` (through the PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; cbz x16, skip; blr x16; skip:` | `bl s` |
 
 The direct load's `:lo12:` is scaled (`LDST64_ABS_LO12_NC`), so `s` must be 8-aligned. A call
-to a nullable name reaches address 0 when the name is absent. To test for that first, load the
-address with `funcAddr` and branch on it, as `tests/json/aarch64/valid/weak_got_call.json`
-does. Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
+to a nullable name is skipped when the name is absent (its GOT slot holds 0), so it does nothing,
+as `ld` makes of a static `bl` to it (a `nop`), under every code model. `skip` is a label the
+caller passes to `CodeModel.call`, and must be fresh: a `.L` label of the code's section, not
+in the symbol table. `tests/json/aarch64/valid/weak_call_skip.json` is that sequence, and
+`weak_got_call.json` loads the address with `funcAddr` and branches on it to do something else
+when the name is absent. Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
 (`pre := false`) forces the copy relocation or canonical PLT entry it relies on (see below).
 `tests/A64LinkTests.lean` checks the emitted text, and that every emitter's output for every
 kind of name passes `check` under the code model it was emitted for. `--pic`'s output passes
@@ -927,8 +930,9 @@ code-model checker's alone. The range theorem that uses them is step 16.6.
 The CLI case `tests/json/aarch64/valid/abs32.json` (a 4-byte absolute word) is accepted non-PIC
 and refused under `--pie` and `--pic`. `got.json` reaches `stdout` through its GOT slot, and is
 linked and run non-PIC and PIE. `weak_call.json` (a `bl` to an undefined weak symbol) is refused
-under every code model. `weak_got_call.json` calls the same symbol through its GOT slot, only if
-the slot is not 0, and is linked and run non-PIC and PIE with the symbol absent.
+under every code model. `weak_call_skip.json` calls the same symbol as `CodeModel.call` does,
+through its GOT slot and only if the slot is not 0, and `weak_got_call.json` tests the address
+itself; both are linked and run non-PIC and PIE with the symbol absent.
 
 ## The checks, in order
 

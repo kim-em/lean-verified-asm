@@ -42,7 +42,7 @@ the others to the resolved function).
 |---|---|---|
 | data or function address | `adrp Xd, :got:s; ldr Xd, [Xd, :got_lo12:s]` | `adrp Xd, s; add Xd, Xd, :lo12:s` |
 | 64-bit data load | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]` |
-| call | `bl s` (PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; blr x16` | `bl s` |
+| call | `bl s` (PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; cbz x16, skip; blr x16; skip:` | `bl s` |
 
 **The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
 (`docs/ASM-aarch64.md`, "References and code models"):
@@ -357,7 +357,8 @@ inductive Access where
   | got
   /-- A call `bl s` (`CALL26`): direct, or through a PLT entry or a veneer `ld` adds. -/
   | branch
-  /-- A call through the GOT slot: its address in `x16` (`Access.got`), then `blr x16`. -/
+  /-- A call through the GOT slot: its address in `x16` (`Access.got`), then `blr x16` unless it
+is 0. -/
   | gotCall
   deriving DecidableEq, Repr, Inhabited
 
@@ -367,8 +368,8 @@ namespace CodeModel
 `CodeModel.indirectName`) or is not indirect, and is (`nullable`, `nullableName`: an undefined
 weak symbol, which is also indirect) or is not nullable. An indirect name's address goes through
 its GOT slot. A call is a `bl` (through the PLT for a preemptible name), except to a nullable
-name, which goes through its GOT slot (no `b`/`bl` to a nullable name, Q4 of the milestone-16
-plan). On AArch64 the direct sequences are PC-relative under every code model, so the code
+name, which goes through its GOT slot and is skipped when the slot holds 0 (no `b`/`bl` to a
+nullable name, Q4 of the milestone-16 plan). On AArch64 the direct sequences are PC-relative under every code model, so the code
 model (`_cm`, kept so that the signature matches x86-64's) matters only through `pre`. Under
 `nonPic`, a direct sequence to a copyable or canonical-PLT name (`pre := false`) relies on the
 copy relocation or canonical PLT entry it forces (opted in with `--assume-copy-relocs`,
@@ -426,12 +427,19 @@ def loadSeq (a : Access) (sym : Kraken.Label) (dst : XReg) : Code :=
 AAPCS64 lets a call clobber, as a veneer or PLT entry does. -/
 def callReg : XReg := .X16
 
-/-- A call to `sym`: `bl sym`, or through its GOT slot (`adrp x16, :got:sym;
-ldr x16, [x16, :got_lo12:sym]; blr x16`), which reaches address 0 for an absent undefined weak
-`sym` (where `ld` would turn a `bl` into a `nop` or a call through a PLT entry). -/
-def callSeq (a : Access) (sym : Kraken.Label) : Code :=
+/-- `cbz Xn, t`. -/
+def cbz (r : XReg) (t : ConstExpr) := ins (.CBZ (w := .W64) (.low (.reg r) .W64) t)
+
+/-- A call to `sym`: `bl sym`, or through its GOT slot, skipped when the slot holds 0
+(`adrp x16, :got:sym; ldr x16, [x16, :got_lo12:sym]; cbz x16, skip; blr x16; skip:`). So a call
+to an absent undefined weak `sym` does nothing, as `ld` makes of a `bl` to it in a static link
+(a `nop`), but under every code model (`ld` sends a dynamic one through a PLT entry to address
+0). `skip` is a label the caller guarantees is fresh, of the code's section, and not in the
+symbol table (a `.L` label); the `bl` form does not use it. -/
+def callSeq (a : Access) (sym skip : Kraken.Label) : Code :=
   match a with
-  | .got | .gotCall => gotLoad sym callReg ++ [blr callReg]
+  | .got | .gotCall =>
+    gotLoad sym callReg ++ [cbz callReg (.label skip), blr callReg, .label skip]
   | .pageLo12 | .branch => [bl (.label sym)]
 
 /-- Program items. -/
@@ -452,9 +460,10 @@ def dataAddr (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : 
 def dataLoad (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
   loadSeq (CodeModel.access cm pre nullable .dataLoad) sym dst
 
-/-- A call to `sym` (through `x16`, `Emit.callReg`, for a nullable one). -/
-def call (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) : Code :=
-  callSeq (CodeModel.access cm pre nullable .call) sym
+/-- A call to `sym`: for a nullable one through `x16` (`Emit.callReg`), skipped to the fresh
+local label `skip` when `sym` is absent (see `Emit.callSeq`). -/
+def call (cm : CodeModel) (pre nullable : Bool) (sym skip : Kraken.Label) : Code :=
+  callSeq (CodeModel.access cm pre nullable .call) sym skip
 
 /-- The address of the function `sym` in `dst`. -/
 def funcAddr (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=

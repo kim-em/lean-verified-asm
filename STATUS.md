@@ -367,17 +367,19 @@
     `CodeModel.access`, the sequences `Emit.addrSeq`, `loadSeq`, `callSeq` and `Emit.items`, and
     the emitters `CodeModel.dataAddr`, `dataLoad`, `call` and `funcAddr`, into any `XReg`. An
     indirect name's address comes from its GOT slot; a call is a `bl`, except to a nullable name,
-    which goes through its GOT slot into `x16` and `blr x16` (Q4).
+    which goes through its GOT slot into `x16`, skipped to a fresh label the caller gives when
+    the slot holds 0, then `blr x16` (Q4): a call to an absent weak function does nothing.
   - `tests/A64LinkTests.lean`: the emitted text, and every emitter's output for every kind of
     name passing `check` under the code model it was emitted for (with the opt-ins for copyable
     and canonical-PLT names under `nonPic`). `--pic`'s output passes under every code model,
     into every register; a direct sequence to an indirect name, and a `bl` to a nullable one,
-    are refused.
+    are refused; two nullable calls need distinct skip labels.
   - The CLI: step 16.4 already enabled `--assume-copy-relocs` and `--assume-canonical-plt` and
     added `got.json`, `copyreloc.json` and `canonical_plt.json` (16.10's `extern_direct.json`
     and `extern_fnaddr.json`). New fixtures `tests/json/aarch64/valid/weak_call.json` (a `bl` to
-    an undefined weak symbol, exit 4 under every code model) and `weak_got_call.json` (the call
-    through the GOT slot, tested for 0, linked and run non-PIC and PIE with the symbol absent by
+    an undefined weak symbol, exit 4 under every code model), `weak_call_skip.json` (the
+    sequence `CodeModel.call` emits for it) and `weak_got_call.json` (its address from the GOT
+    slot, tested for 0), each linked and run non-PIC and PIE with the symbol absent by
     `tests/aarch64/cli.sh`). The schema is unchanged.
   - x86-64 is unchanged.
 - **Fix: folded 4-byte words** (after 16.4; branch `fix-a64-word-fold`). GNU `as` folds a
