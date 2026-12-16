@@ -57,6 +57,8 @@ def emit(name, path, flags, c):
     for k in ("a64fixups", "a64fixupsFolded"):
         if k in c and not (isinstance(c[k], list) and all(isinstance(r, str) for r in c[k])):
             sys.exit(f"{name}: {k} is not a list of strings")
+    if "a64fixupsFolded" in c and "a64fixups" not in c:
+        sys.exit(f"{name}: a64fixupsFolded without a64fixups")
     if "a64fixups" in c:
         open(os.path.join(tmp, name + ".fixups"), "w").write("".join(r + "\n" for r in sorted(c["a64fixups"])))
         open(os.path.join(tmp, name + ".fixups2"), "w").write("".join(r + "\n" for r in sorted(c.get("a64fixupsFolded", c["a64fixups"]))))

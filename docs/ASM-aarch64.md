@@ -810,7 +810,10 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   user's, and `ld` refuses it rather than mislinking.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
   or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
-  `ld` fills the GOT slot of such a symbol with its offset in the section.
+  `ld` fills the GOT slot of such a symbol with its offset in the section. The checker sees only
+  this program's labels: for a symbol another object of the link defines (a hidden import, or
+  one reached through its GOT slot), that the definition is in an allocated section is a
+  whole-link requirement, the user's.
 * **What `as` folds.** Some references `as` resolves itself, without a relocation (black box): a
   difference of labels, and a word relative to itself to a label of its own section name. These
   name no weak symbol: a strong definition elsewhere would replace it, but the folded value

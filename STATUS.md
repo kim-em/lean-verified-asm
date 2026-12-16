@@ -417,7 +417,8 @@
       still reports an instruction the encoder does not encode, and a data word outside the
       modelled shapes, as `unencoded`;
     - GOT forms and scaled `:lo12:` accesses obey the layout rules too: no GOT form to a symbol
-      of a non-allocated section, and a common symbol's alignment and extent bound the
+      of a non-allocated section (for a definition in another object, such as a hidden import's,
+      a whole-link requirement), and a common symbol's alignment and extent bound the
       accesses to it;
     - a relocated reference stays within its label's section, or has `|A| ≤ 2^22` to an
       external name; to a weak definition it obeys both, since a strong definition in another

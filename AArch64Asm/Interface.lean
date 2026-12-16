@@ -52,34 +52,36 @@ relaxation (`Layout.finalLayout`):
    nonzero addend into it, since relaxation would move the address they mean, and no symbol of a
    literal size there whose extent ends inside an item (`relaxationErrors`; the others get the
    size of the same extent after relaxation, `Layout.expand`);
-7. **the link checker** `checkLink` under the target's code model (`Target.codeModel`) and
-   opt-ins (`Target.assumeCopyRelocs`, `Target.assumeCanonicalPlt`): the code-model checker
-   `checkCodeModel`, which applies the rules of `AArch64Asm.Program.CodeModel` to every
-   reference (`Check.refError?`: GOT forms only to global or weak symbols, no `b`/`bl` and no
-   direct reference to an undefined weak symbol, no direct reference to a preemptible name but
-   one that relies on a copy relocation or canonical PLT entry the program forces, `ABS32` only
-   under `nonPic` and to a name that may be in a shared library only relying on one, `ABS64`
-   under `--pie` and `--pic` only in a writable section, and under `nonPic` in a writable
-   section to a name that may be a shared library's function only with
-   `--assume-canonical-plt` and not to an undefined weak one), and the rules that need the
-   layout: from an allocated section no reference, a GOT form included, names a label of a
-   non-allocated one (`loadIssue`); a relocated reference to a label of this program stays
-   within the label's section, to a common symbol within the symbol, to another external name
-   has an addend of at most `2 ^ 22`, and an `adrp` or a 4-byte word has an addend in
-   `[-2^31, 2^31)` (`addendIssue`); a scaled `:lo12:` access is at a multiple of its size, at
-   the final layout, in a section guaranteed that alignment, or within a common symbol or a
-   canonical PLT entry aligned to it (`lo12AlignErrors`); a difference of
-   labels, and a word relative to itself to a label of its own section name, which GNU `as`
-   folds, name no weak or preemptible symbol and no label of a mergeable section (`foldIssue`).
-   Then, at the items it does not report, every emitted relocation must be of a kind the code
-   model allows for its symbol, given the same forcing evidence (`Program.relocErrors`,
-   `Program.forced`, `CodeModel.kindOk`), and every instruction must encode and every data word
-   have a modelled shape, so that `itemFixups` has every modelled relocation
-   (`Error.unencoded`, reported only when 1 and 2 find nothing, since they give the reason). The
-   branch rules of 5 are part of the reference
-   rules too: a `b`/`bl` does not go to a data symbol (`object`, `tlsObject`), to a label of a
-   non-executable section, or from allocated code to a label of a non-allocated one, and has no
-   addend when it may go through the PLT (`bRuleErrors`);
+7. **the link checker** `checkLink` under the target's code model (`Target.codeModel`) and opt-ins
+   (`Target.assumeCopyRelocs`, `Target.assumeCanonicalPlt`): the code-model checker
+   `checkCodeModel`, which applies the rules of `AArch64Asm.Program.CodeModel` to every reference
+   (`Check.refError?`: GOT forms only to global or weak symbols, no `b`/`bl` and no direct reference
+   to an undefined weak symbol, no direct reference to a preemptible name but one that relies on a
+   copy relocation or canonical PLT entry the program forces, except an 8-byte absolute (`ABS64`)
+   word in an allocated, writable section, a symbolic dynamic relocation, which needs neither opt-in
+   (to an undefined weak symbol only with no addend, and under `nonPic` with the restrictions
+   below), `ABS32` only under `nonPic` and to a name that may be in a shared library only relying on
+   one, `ABS64` under `--pie` and `--pic` only in a writable section, and under `nonPic` in a
+   writable section to a name that may be a shared library's function only with
+   `--assume-canonical-plt` and not to an undefined weak one), and the rules that need the layout:
+   from an allocated section no reference, a GOT form included, names a label of a non-allocated one
+   (`loadIssue`; for a symbol another object defines, such as a hidden import, that its section is
+   allocated is a whole-link requirement, the user's); a relocated reference to a label of this
+   program stays within the label's section, to a common symbol within the symbol, to another
+   external name has an addend of at most `2 ^ 22`, and an `adrp` or a 4-byte word has an addend in
+   `[-2^31, 2^31)` (`addendIssue`); a scaled `:lo12:` access is at a multiple of its size, at the
+   final layout, in a section guaranteed that alignment, or within a common symbol or a canonical
+   PLT entry aligned to it (`lo12AlignErrors`); a difference of labels, and a word relative to
+   itself to a label of its own section name, which GNU `as` folds, name no weak or preemptible
+   symbol and no label of a mergeable section (`foldIssue`). Then, at the items it does not report,
+   every emitted relocation must be of a kind the code model allows for its symbol, given the same
+   forcing evidence (`Program.relocErrors`, `Program.forced`, `CodeModel.kindOk`), and every
+   instruction must encode and every data word have a modelled shape, so that `itemFixups` has every
+   modelled relocation (`Error.unencoded`, reported only when 1 and 2 find nothing, since they give
+   the reason). The branch rules of 5 are part of the reference rules too: a `b`/`bl` does not go to
+   a data symbol (`object`, `tlsObject`), to a label of a non-executable section, or from allocated
+   code to a label of a non-allocated one, and has no addend when it may go through the PLT
+   (`bRuleErrors`);
 8. **section size**: every executable section is at most 127 MiB, so that every branch within it
    reaches (PLAN.md, *Code models*), and every section is under `2 ^ 64` bytes (ELF64).
 
@@ -531,7 +533,9 @@ def foldIssue (cm : CodeModel) (N : Names) (l : Kraken.Label) : Option String :=
       | none => none
 
 /-- Why a reference from section `s` to `l` would not be loaded: `s` is allocated and `l`'s
-section is not. -/
+section is not. Only labels of this program are judged: for a symbol another object of the link
+defines (a hidden import, say), that its section is allocated is a whole-link requirement, the
+user's. -/
 def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
   if !s.name.flags.alloc then none else match N.secs[l]? with
     | some ls => if N.alloc.getD ls true then none else

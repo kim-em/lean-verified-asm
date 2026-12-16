@@ -152,6 +152,12 @@ def nw : SectionName := .custom ".nw" { alloc := false, write := true }
 def nlSec : AArch64Asm.Section :=
   { name := nl, items := [Item.label "gn", Item.int 8 0] }
 #guard verdicts (prog (got "gn") [nlSec] [gnDef]) == [false, false, false]
+-- A GOT form (or any reference) to a hidden import is accepted: its definition is in another
+-- object, which the checker does not see. That it is in an allocated section is a whole-link
+-- requirement, the user's (`ld` would fill the slot with its offset in a non-allocated section,
+-- as for `gn` above).
+#guard verdicts (prog (got "hx")) == [true, true, true]
+#guard verdicts (prog (adrpAdd "hx")) == [true, true, true]
 #guard (errText (prog (got "gn") [nlSec] [gnDef])).head? ==
   some "sections[0].items[3]: adrp x0, :got:gn: \"gn\" is in the non-allocated section .nl, \
     which is not loaded"
@@ -615,9 +621,45 @@ def wordRelocLines (p : AArch64Asm.Program) (keepFn : Bool) : List String :=
         some s!"{s.name.name} {hex (L.offset (si, ii) + f.offset)} {f.kind.elfName} {sym}{add}"
     | _ => []
 
+/-- The expected relocations of a case of `tests/json/aarch64/cases.json`: none if it has neither
+`"a64fixups"` nor `"a64fixupsFolded"`; otherwise both lists (the folded one defaulting to the
+first), and an error if `"a64fixupsFolded"` is there without `"a64fixups"` or either is not a
+list of strings. -/
+def fixupExpectations (c : Lean.Json) : Except String (Option (List String × List String)) :=
+  match c.getObjVal? "a64fixups", c.getObjVal? "a64fixupsFolded" with
+  | .error _, .error _ => .ok none
+  | .error _, .ok _ => .error s!"a64fixupsFolded without a64fixups in {c.compress}"
+  | .ok j, f => do
+    let .ok want := Lean.fromJson? (α := List String) j
+      | .error s!"a malformed a64fixups (not a list of strings) in {c.compress}"
+    match f with
+    | .error _ => return some (want, want)
+    | .ok k => match Lean.fromJson? (α := List String) k with
+      | .ok folded => return some (want, folded)
+      | .error _ => .error s!"a malformed a64fixupsFolded (not a list of strings) in {c.compress}"
+
+/-- `fixupExpectations` of a case given as JSON text. -/
+def expectationsOf (t : String) : Except String (Option (List String × List String)) :=
+  match Lean.Json.parse t with
+  | .ok c => fixupExpectations c
+  | .error e => .error e
+
+-- Only a case with neither key is skipped; a folded list needs the base list, and both must be
+-- lists of strings.
+#guard (expectationsOf "{\"file\": \"f\"}" matches .ok none)
+#guard (expectationsOf "{\"a64fixups\": [\"a\"]}" matches .ok (some (["a"], ["a"])))
+#guard (expectationsOf "{\"a64fixups\": [\"a\"], \"a64fixupsFolded\": [\"b\"]}" matches
+  .ok (some (["a"], ["b"])))
+#guard (expectationsOf "{\"a64fixupsFolded\": [\"b\"]}" matches .error _)
+#guard (expectationsOf "{\"a64fixup\": [\"a\"], \"a64fixupsFolded\": [\"b\"]}" matches .error _)
+#guard (expectationsOf "{\"a64fixupsFolded\": 3}" matches .error _)
+#guard (expectationsOf "{\"a64fixups\": 3}" matches .error _)
+#guard (expectationsOf "{\"a64fixups\": [\"a\"], \"a64fixupsFolded\": \"b\"}" matches .error _)
+
 /-- The fixtures of `tests/json/aarch64/cases.json` with `"a64fixups"`: their `wordRelocLines`
 are that list, in order, for an `as` that keeps local function symbols, and `"a64fixupsFolded"`
-(if given; otherwise the same list) for one that folds them. -/
+(if given; otherwise the same list) for one that folds them. A case that `fixupExpectations`
+refuses fails. -/
 def wordFixupFailures : IO (List String) := do
   let dir : System.FilePath := "tests" / "json" / "aarch64"
   let .ok cases := Lean.Json.parse (← IO.FS.readFile (dir / "cases.json"))
@@ -625,15 +667,10 @@ def wordFixupFailures : IO (List String) := do
   let .ok cases := cases.getArr? | return ["cases.json is not an array"]
   let mut out := []
   for c in cases do
-    if (c.getObjVal? "a64fixups").toOption.isNone then continue
-    let .ok want := c.getObjValAs? (List String) "a64fixups"
-      | out := out ++ [s!"a malformed a64fixups (not a list of strings) in {c.compress}"]; continue
-    let folded : Option (List String) := match c.getObjVal? "a64fixupsFolded" with
-      | .error _ => some want
-      | .ok j => (Lean.fromJson? j).toOption
-    let some folded := folded
-      | out := out ++ [s!"a malformed a64fixupsFolded (not a list of strings) in {c.compress}"]
-        continue
+    let (want, folded) ← match fixupExpectations c with
+      | .error e => out := out ++ [e]; continue
+      | .ok none => continue
+      | .ok (some x) => pure x
     let .ok file := c.getObjValAs? String "file"
       | out := out ++ [s!"bad case {c.compress}"]; continue
     let .ok j := Lean.Json.parse (← IO.FS.readFile (dir / file))
