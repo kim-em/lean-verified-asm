@@ -1,9 +1,11 @@
-// Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
-// Released under the Apache License 2.0; see LICENSE.
-//
-// The executable for tests/json/aarch64/valid/interpose.json (tests/aarch64/cli.sh, `a64run.main`):
-// it defines `g`, which interposes on the shared library's own definition, and checks that the
-// library's GOT load (`lib_got`) and its writable 8-byte word (`lib_word`) both give this `g`.
+/*
+ * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+ * Released under the Apache License 2.0; see LICENSE.
+ *
+ * The executable for tests/json/aarch64/valid/interpose.json (tests/aarch64/cli.sh, `a64run.main`):
+ * it defines `g`, which interposes on the shared library's own definition, and checks that the
+ * library's GOT load (`lib_got`) and its writable 8-byte word (`lib_word`) both give this `g`.
+ */
 	.text
 	.globl main
 	.type main, %function
