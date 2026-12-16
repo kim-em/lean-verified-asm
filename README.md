@@ -64,7 +64,7 @@ Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.37.0`, tracking every
 candidate and stable release. This repository, lean-hardware-float, lean-c-frontend,
 lean-verified-c-compiler and Kraken share one toolchain and are bumped together (PLAN.md,
 *Ground rules*). The bumps are kept current by an AI agent, see
-[kim-em/toolchain-bumps](https://github.com/kim-em/toolchain-bumps).
+kim-em/toolchain-bumps (a private repository).
 
 ## Building
 

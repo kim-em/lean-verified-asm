@@ -139,7 +139,7 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
 
 ## Kraken gaps found by the AArch64 program layer (milestone 15)
 
-Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at `e250fa0bb` and unchanged at the current pin `f88280b3f`)
+Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at `e250fa0bb` and unchanged at `f88280b3f` and the current pin `775e797c4`)
 writes as text GNU `as` rejects or reads differently. None needs a fork change for milestone
 15: the checker refuses each form, `AArch64.instrIssues` all but P2 (`docs/ASM-aarch64.md`,
 "Forms the printer cannot render faithfully"), and the encoder P2 (`AArch64Asm.Encode.single`,
@@ -176,7 +176,7 @@ L1. **`kstep` leaves AArch64 `symbol!` unresolved.** On x64, `kstep` rewrites `s
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at `3c7208bc7` (unchanged at `9d064c654`, `e250fa0bb` and the current pin `f88280b3f`):
+Status at `3c7208bc7` (unchanged at `9d064c654`, `e250fa0bb`, `f88280b3f` and the current pin `775e797c4`):
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle

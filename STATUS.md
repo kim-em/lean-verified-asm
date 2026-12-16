@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.37.0-rc2`
+`leanprover/lean4:v4.37.0`
 
 ## Binutils
 
@@ -1689,7 +1689,7 @@ this library at `076f3f98` (the milestone-13 split):
   with `brk`/`udf`, `mrs` of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack
   arguments, the GOT and TLS relocation operators and linked AArch64 executables, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
-  `c4fd9b38c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
+  `1863eea3c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
@@ -1765,8 +1765,9 @@ this library at `076f3f98` (the milestone-13 split):
   silent wildcard problem. JSON is unaffected: `{"align": k}` is the explicit form,
   `{"alignAssemblerFill": k}` the new one.
 - **Float library renamed.** This repository gets the float library through Kraken, now as Lake
-  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float` at `c4fd9b38c`
-  (was `x86float` from `kim-em/lean-x86-float`). A consumer that also requires it directly
+  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float` at its `v4.37.0`
+  tag `1863eea3c` (`c4fd9b38c` before the `v4.37.0` bump; was `x86float` from
+  `kim-em/lean-x86-float`). A consumer that also requires it directly
   must use the same name and a compatible rev, and switch from `x86float` in the same bump:
   requiring both names installs two copies, which fails on duplicate modules. The module
   names (`X86Float`, …) are unchanged.
