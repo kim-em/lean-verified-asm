@@ -542,7 +542,7 @@
     or has no copy or canonical PLT entry forced (`Fixup.nonPicDynamic`; a forced name `ld`
     resolves statically, to the copy or entry that `Faithful.copy`/`cplt` bind it to, and a hidden
     undefined weak name to 0 or its definition in the link); the same criterion as the checker's
-    `ABS64` alignment check of #102; `ld` does not check it); the GOT slots 8-aligned; per
+    `ABS64` alignment check (`Interface.dynWord`, #102); `ld` does not check it); the GOT slots 8-aligned; per
     relocation (`RelocKind.InRange`), the page displacement in `[-2^32, 2^32)`, that is from
     `-2^32` to `2^32 - 4096` (**for `ADR_GOT_PAGE` unchecked by `ld`**, which never
     range-checks it; a 4 GiB window is a sufficient condition, `inRange_page_of_window`),
@@ -560,7 +560,10 @@
     assumption, since the image is not in Lean; so are `pc` for a fixup in `.tdata` being the
     mapped TLS template's address, and the binding of an untyped import under
     `--assume-canonical-plt` (the canonical PLT entry for a function provider, a remote dynamic
-    `ABS64` for an untyped one). It is tested empirically:
+    `ABS64` for an untyped one), and #102's whole-link requirements, on which a model of the link
+    relies (forcing references survive the link, no two branches to one symbol across the
+    link's inputs with different addends where either may need a veneer, input-section alignment
+    kept: no lowering `SUBALIGN`). It is tested empirically:
     `tests/aarch64/veneer.sh` now, the AArch64 link oracle (16.9, in progress) later.
   - **Decidable link facts at the fixup** (`LinkModel.Faithful`, with `Link.ImageFacts`): the
     opt-ins' contracts (a name the program forces a copy or canonical PLT entry for, forcing
@@ -571,8 +574,10 @@
     arm-job step "AArch64: branch veneers"): an out-of-reach `bl f+4` branches to the veneer's
     entry and the veneer goes to `f+4`, so the field is the destination minus the place, with no
     addend on top (`LinkModel.relocSym`); through a PLT entry `bl ext+4` goes to `ext@plt+4`, so
-    there the target includes the addend. **Known hazard, not refused**: with `bl f` and `bl f+4`
-    both out of reach, `ld` makes two veneers but sends both calls through one, silently.
+    there the target includes the addend. **Hazard**: with `bl f` and `bl f+4` both out of reach,
+    `ld` makes two veneers but sends both calls through one, silently; the checker refuses such a
+    pair within a program (`Interface.sharedVeneers`, #102), and across objects it is a whole-link
+    requirement.
   - `S` is the run-time binding: for a word `ld` leaves to a dynamic relocation (an `ABS64` to a
     preemptible name in a PIE or shared object) the theorem is about the loaded value, not the
     bytes in the file. For an `ABS64` to an undefined weak name nothing binds, `S` is 0
@@ -591,10 +596,9 @@
   - The range theorem is **arithmetic relative to the model**: the caller supplies the place and
     the branch targets. **Follow-up (16.7/16.9)**: test the image assumption against linked
     images (the AArch64 link oracle) and state the lowering theorems against the same model.
-  - **Follow-up for the 16.4 checker**: it accepts an `ABS64` word the loader relocates at a place
-    that is not 8-aligned (`.byte 0; .8byte ext` under `--pie`); `ld` emits the dynamic
-    relocation at the odd offset silently (black box, 2.45.1), against AAELF64. The range
-    theorem takes the alignment as a premise (`Fixup.Loaded`); the checker could refuse it.
+  - The checker refuses an `ABS64` word the loader may relocate at a place that is not 8-aligned
+    (`Interface.dynWord`, #102), by the criterion of `Fixup.mayRelocate`; the range theorem still
+    takes the alignment as a premise (`Fixup.Loaded`).
   - x86-64 is unchanged.
 - **Kraken pin to `integration` `f88280b3f`** (milestone 16, step 16.1; branch `m16-kraken-pin`;
   `docs/KRAKEN.md`): from `e250fa0bb`, Kraken's `a64-linked` (fast-forwarded). AArch64 code can

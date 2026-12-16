@@ -1475,7 +1475,7 @@ example : (extM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (extM ⟨0x30008⟩) 
 -- object and defined in a shared library on the plain `ld` command line, links to an
 -- `R_AARCH64_ABS64` against `w` at that odd offset, silently). A hidden one (`hw`) needs it under
 -- `pie` and `pic` only: under `nonPic` `ld` resolves it statically, to 0 or the definition in the
--- link (black box, 2.42, 2.45.1 and 2.46; #102's criterion).
+-- link (black box, 2.42, 2.45.1 and 2.46; the checker's criterion, `Interface.dynWord`).
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
   !loadedW cm [wk] .data 0x20001 "wk" && loadedW cm [wk] .data 0x20008 "wk"
 #guard loadedW .nonPic [hw] .data 0x20001 "hw" && !loadedW .pie [hw] .data 0x20001 "hw" &&
@@ -1486,7 +1486,7 @@ example : (extM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (extM ⟨0x30008⟩) 
 #guard !loadedW .nonPic [ef] .data 0x20001 "ef" && loadedW .nonPic [] .data 0x20001 "zz" &&
   loadedW .nonPic [hx] .data 0x20001 "hx"
 -- Nor does one to a name the program forces a canonical PLT entry or a copy relocation for
--- (`Fixup.nonPicDynamic`, #102): `ld` resolves it statically, to the entry or the copy in the
+-- (`Fixup.nonPicDynamic`, the checker's `Interface.dynWord`): `ld` resolves it statically, to the entry or the copy in the
 -- executable, the binding `LinkModel.Faithful`'s `cplt` and `copy` ask of the model. Without the
 -- opt-in, or without the forcing reference (a writable `.data` word to `eo` does not force its
 -- copy), the word is dynamic again.

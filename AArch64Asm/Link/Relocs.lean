@@ -83,15 +83,22 @@ on a separate assumption, which no premise states, since the linked image is not
 model's values (`M.bind`, `M.got`, `M.defAddr`, for the definition that wins the link) and the
 place `pc` are the linked image's run-time addresses, and for each PC-relative fixup the
 displacement `ld` writes statically is the one at run time (both ends move by the same load
-bias). For a fixup in `.tdata` that `pc` is the address of the mapped TLS template (its
-initialization image), not of a thread's copy: `ld` computes the displacement from the template,
-and each thread gets the same bytes at another address, so the theorem does not decode a
-thread-relative pointer. The binding of an untyped import under `--assume-canonical-plt` is part
-of the assumption too: `ld` gives an `ABS64` word to it the canonical PLT entry's address (in the
-executable) when the providing library exports the name as a function, and leaves a dynamic
-`R_AARCH64_ABS64` (remote) when it exports it untyped, and the provider's type is not known
-here. A necessary condition of the last, under `pie`/`pic`, is that a PC-relative target that is
-not a GOT slot is not an absolute (`SHN_ABS`) symbol, nor defined in a non-allocated section.
+bias). A necessary condition of the last, under `pie`/`pic`, is that a PC-relative target that
+is not a GOT slot is not an absolute (`SHN_ABS`) symbol, nor defined in a non-allocated section.
+For a fixup in `.tdata`, `pc` is the address of the mapped TLS template (its initialization
+image), not of a thread's copy: `ld` computes the displacement from the template, and each thread
+gets the same bytes at another address, so the theorem does not decode a thread-relative pointer.
+The binding of an untyped import under `--assume-canonical-plt` is part of the assumption too:
+`ld` gives an `ABS64` word to it the canonical PLT entry's address (in the executable) when the
+providing library exports the name as a function, and leaves a dynamic `R_AARCH64_ABS64` (remote)
+when it exports it untyped, and the provider's type is not known here. So are the checker's
+whole-link requirements (`docs/ASM-aarch64.md`, "References and code models"), on which a model
+of the link relies: forcing references survive the link wherever references accepted on their
+evidence do (else `Faithful.copy`/`cplt`'s binding, and `Fixup.nonPicDynamic`'s static
+resolution, fail); no two branches to one symbol across the link's inputs carry different addends
+where either may need a veneer (else `T` is no one branch's target); and the link keeps each
+input section's alignment (no lowering `SUBALIGN`; else `LinkModel.Placed` and `Fixup.Loaded`'s
+alignment fail).
 `LinkModel.Faithful` does not imply the assumption: a model can meet it and give a name the wrong
 address. It is tested empirically, against GNU `ld` as a black box: `tests/aarch64/veneer.sh`
 (branch targets through PLT entries and veneers) now, and the AArch64 link oracle (16.9, in
@@ -525,7 +532,7 @@ the name is preemptible (`preempt`: `Symbol.preemptible`, not local, of default 
 undefined or common) and its facts `si` (`Program.relocInfo`): it is preemptible, and nullable or
 the program forces neither a copy relocation nor a canonical PLT entry for it
 (`SymInfo.copyForced`, `cpltForced`). It is the one place `Fixup.mayRelocate`'s `nonPic`
-criterion is stated, the checker's (#102). A forced name `ld` resolves statically, to the copy or
+criterion is stated, the checker's (`Interface.dynWord`). A forced name `ld` resolves statically, to the copy or
 the entry in the executable (black box, 2.42, 2.45.1 and 2.46: a word to a copy-forced object or
 to a function import gets no dynamic relocation; without the forcing reference, a `.data` word to
 the object gets `R_AARCH64_ABS64`), which is the binding `LinkModel.Faithful`'s `copy` and `cplt`
@@ -544,7 +551,7 @@ name's facts `si` (`Program.relocInfo`, for the fixup's section), conservatively
 `nonPic` one that `Fixup.nonPicDynamic` allows, in any allocated section. Any other (a label of
 the program, a definition that is not preemptible, a hidden undefined name, weak or not, a forced
 name that is not nullable) `ld` resolves statically under `nonPic`. That is the criterion of the
-checker's `ABS64` alignment check (#102), so the premise is one the checker can guarantee.
+checker's `ABS64` alignment check (`Interface.dynWord`), so the premise is one the checker can guarantee.
 Over-approximating `ld`'s choice is sound: the premise it guards (`Fixup.Loaded`) only gets
 stronger. An undefined weak name of default visibility is not resolved to 0 at link time under
 `nonPic` when a shared library of the link defines it: GNU `ld` then leaves the word to the
@@ -565,12 +572,13 @@ use it):
   non-allocated section's relocations, which the loader never sees, against link-time ones,
   which differ by a PIE's or shared object's load bias;
 * an `ABS64` word the loader might relocate (`Fixup.mayRelocate`) is at an 8-aligned place, as
-  AAELF64 requires of a dynamic relocation's place. Neither `ld` (black box, 2.45.1: it writes
-  `R_AARCH64_ABS64` and `R_AARCH64_RELATIVE` at an odd offset without a diagnostic) nor, until
-  #102, the checker checks it. A word `ld` surely resolves statically needs no alignment.
+  AAELF64 requires of a dynamic relocation's place. `ld` does not check it (black box, 2.45.1: it
+  writes `R_AARCH64_ABS64` and `R_AARCH64_RELATIVE` at an odd offset without a diagnostic); the
+  checker does (`Interface.dynWord`, `Interface.dynWordAlignIssue`, the same criterion). A word
+  `ld` surely resolves statically needs no alignment.
 
-Both are facts about the program and the place (after #102, the checker's), not about the rest of
-the link: those are `LinkModel.Faithful`'s. -/
+Both are facts about the program and the place, which the checker checks, not about the rest of
+the link: those are `LinkModel.Faithful`'s and the image assumption's. -/
 def Fixup.Loaded (cm : CodeModel) (syms : List Symbol) (si : SymInfo) (sec : SectionName)
     (pc : Int) (f : Fixup RelocKind) : Prop :=
   sec.flags.alloc = true ∧ (Fixup.mayRelocate cm syms si f = true → (pc + f.offset) % 8 = 0)

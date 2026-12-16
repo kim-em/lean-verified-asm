@@ -918,7 +918,7 @@ relies on it, say), or link without discarding it.
   name one global symbol with different addends (`sharedVeneers`), unless they are guaranteed in
   reach (`veneerShared`). Out of reach, `ld` routes every such branch through one veneer, which goes
   to the symbol plus one of the addends, so the other branch reaches the wrong address, silently.
-  Black box, 2.42, 2.45.1 and 2.46 (`tests/aarch64/veneer.sh` on the link-model branch): `bl f` and
+  Black box, 2.42, 2.45.1 and 2.46 (`tests/aarch64/veneer.sh`): `bl f` and
   `bl f+4` to a global or hidden `f` 512 MiB away both reach `f`. To a local label, written against
   its section symbol, `ld` makes a veneer per addend (and so for a local function, whose symbol `as`
   2.46 keeps). A branch to a label of its own section that is neither preemptible nor weak is in
@@ -1065,7 +1065,14 @@ relocation where they can be (PLAN.md, *Code models*):
     `ld` gives an `ABS64` word to it the canonical PLT entry's address (bound in the executable)
     when the providing library exports the name as a function, and leaves a dynamic
     `R_AARCH64_ABS64` (remote) when it exports it untyped; the provider's type is not known here,
-    and such a word is not forcing evidence (the reference is not `STT_FUNC`). No premise of the
+    and such a word is not forcing evidence (the reference is not `STT_FUNC`). The whole-link
+    requirements of "References and code models" are part of it too, since a model of the link
+    relies on them: forcing references survive the link wherever references accepted on their
+    evidence do (else the opt-ins' binding, and the static resolution of a forced word, fail); no
+    two branches to one symbol across the link's inputs carry different addends where either may
+    need a veneer (else the branch target `T` is no one branch's); and the link keeps each input
+    section's alignment (no lowering `SUBALIGN`; else `LinkModel.Placed` and the dynamic word's
+    alignment fail). No premise of the
     theorems implies the assumption: a model can meet them all and give a name the wrong address.
     It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (branch
     targets through PLT entries and veneers) now, and the AArch64 link oracle (16.9, in
@@ -1114,15 +1121,16 @@ relocation where they can be (PLAN.md, *Code models*):
     statically under `nonPic`: a forced name to the copy or the entry in the executable, which is
     the binding `LinkModel.Faithful`'s `copy` and `cplt` ask of the model, and a hidden undefined
     weak name to 0 or its definition in the link (black box, 2.42, 2.45.1 and 2.46; the criterion
-    of the checker's alignment check in #102), as AAELF64 requires of a dynamic relocation's
+    of the checker's alignment check, `Interface.dynWord`), as AAELF64 requires of a dynamic relocation's
     place; a word `ld` surely resolves statically needs no alignment. A preemptible nullable name
     needs it in any section, since a shared library can define an undefined weak object of a
     `nonPic` link, and `ld` then leaves the word to the loader (black box, 2.45.1: `.8byte w` at an
     odd offset of `.data`, `w` undefined and weak, defined in a shared library on the plain `ld`
-    command line, links to an `R_AARCH64_ABS64` against `w` there). GNU `ld` does not check it (black box, 2.45.1:
-    `.byte 0; .8byte ext` links under `-pie` to an `R_AARCH64_ABS64` at an odd offset, and
-    `.8byte loc` to an `R_AARCH64_RELATIVE` there, silently), and neither does the checker on this
-    base (#102 adds the check). The load-bias agreement of PC-relative fixups is part of the
+    command line, links to an `R_AARCH64_ABS64` against `w` there). GNU `ld` does not check it
+    (black box, 2.45.1: `.byte 0; .8byte ext` links under `-pie` to an `R_AARCH64_ABS64` at an odd
+    offset, and `.8byte loc` to an `R_AARCH64_RELATIVE` there, silently); the checker does
+    ("Dynamic words are 8-aligned" in "References and code models", `Interface.dynWord`). The
+    load-bias agreement of PC-relative fixups is part of the
     image assumption, above.
 * **The lookup succeeds** (`hS`): the link model has the fixup's binding, GOT slot or site
   destination. Nothing derives it from the model, which may lack any of them; it is a premise.
@@ -1152,7 +1160,8 @@ relocation where they can be (PLAN.md, *Code models*):
   assumption (step 16.7), not the range theorem's. **A hazard it does not cover**: with calls to
   one symbol at two addends out of reach (`bl f` and `bl f+4`), `ld` makes a veneer for each but
   sends every call through one of them, so one call reaches the wrong address, silently (black box,
-  2.42 and 2.45.1). The checker does not refuse it. `CONDBR19`, `TSTBR14` and `ADR_PREL_LO21` have
+  2.42 and 2.45.1). The checker refuses such a pair within a program (`Interface.sharedVeneers`,
+  "One addend per branch target"); across objects it is a whole-link requirement. `CONDBR19`, `TSTBR14` and `ADR_PREL_LO21` have
   their reaches; a checked program never leaves one against another section (the branch-target
   checks), `as` resolves them.
 * **Scaled `:lo12:` alignment**: `S + A` a multiple of the access size. For a label of the

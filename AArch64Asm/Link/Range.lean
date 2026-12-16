@@ -43,7 +43,8 @@ addend):
   `ld` branches to a veneer's entry with no addend, and the veneer goes to `l + A` (black box, 2.42
   and 2.45.1, `tests/aarch64/veneer.sh`). That going through it reaches `l + A` is the lowering
   theorems' `Veneer` assumption (step 16.7), not this file's; with two addends to one symbol out of
-  reach, `ld` sends both calls through one veneer, a hazard nothing here covers
+  reach, `ld` sends both calls through one veneer, which the checker refuses within a program
+  (`Interface.sharedVeneers`) and is a whole-link requirement across objects
   (docs/ASM-aarch64.md). The local-only kinds are never emitted against a name of another section by
   a checked program (the branch-target checks); `as` resolves them;
 * **scaled `:lo12:` alignment** (hypothesis `hAl`): `S + A` a multiple of the access size for
