@@ -727,17 +727,20 @@ def text (c : Code) : List String := c.map Kraken.AArch64.Print.directive
 -- The access each code model picks: through the GOT for an indirect name, a `bl` for every call
 -- but to a nullable name, which goes through the GOT.
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
-  [RefKind.dataAddr, .dataLoad, .funcAddr].all (fun k =>
-    access cm true false k == .got && access cm true true k == .got &&
-      access cm false false k == .pageLo12) &&
-  access cm false false .call == .branch && access cm true false .call == .branch &&
-    access cm true true .call == .gotCall
-#guard text (dataAddr .pic true false "g" .X1) == text (Emit.addrSeq .got "g" .X1)
-#guard text (dataLoad .nonPic false false "g" .X1 true) ==
+  access cm true == .got && access cm false == .pageLo12 &&
+  callAccess cm false == .branch && callAccess cm true == .gotCall
+#guard text (dataAddr .pic true "g" .X1) == ["adrp x1, :got:g", "ldr x1, [x1, :got_lo12:g]"]
+-- Through the GOT, a load loads the data, not just its address.
+#guard [true, false].all fun al => text (dataLoad .pie true "eo" .X4 al) ==
+  ["adrp x4, :got:eo", "ldr x4, [x4, :got_lo12:eo]", "ldr x4, [x4]"]
+#guard text (dataLoad .nonPic false "g" .X4 false) ==
+  ["adrp x4, g", "add x4, x4, :lo12:g", "ldr x4, [x4]"]
+#guard text (dataLoad .nonPic false "g" .X1 true) ==
   text (Emit.loadSeq .pageLo12 "g" .X1 true)
-#guard text (funcAddr .pie false false "f" .X2) == text (Emit.addrSeq .pageLo12 "f" .X2)
-#guard text (CodeModel.call .pie true false "ef" ".Ls") == ["bl ef"]
-#guard text (CodeModel.call .nonPic true true "wk" ".Ls") == text (Emit.callSeq .gotCall "wk" ".Ls")
+#guard text (funcAddr .pie false "f" .X2) == ["adrp x2, f", "add x2, x2, :lo12:f"]
+#guard text (funcAddr .pic true "ef" .X2) == ["adrp x2, :got:ef", "ldr x2, [x2, :got_lo12:ef]"]
+#guard text (CodeModel.call .pie false "ef" ".Ls") == ["bl ef"]
+#guard text (CodeModel.call .nonPic true "wk" ".Ls") == text (Emit.callSeq .gotCall "wk" ".Ls")
 
 /-- Every name of the tests, with the common symbol and the undefined weak object. -/
 def allSyms : List Symbol := syms ++ [cmn, wo]
@@ -752,9 +755,9 @@ def fnNames : List String := ["f", "ef", "en", "hx", "wk", "hw"]
 def emitted (cm : CodeModel) (sym : String) (dst : XReg) (fn : Bool) : List Code :=
   let pre := cm.indirectName allSyms sym
   let nul := nullableName allSyms sym
-  if fn then [funcAddr cm pre nul sym dst, CodeModel.call cm pre nul sym ".Lskip"]
-  else [dataAddr cm pre nul sym dst, dataLoad cm pre nul sym dst true,
-    dataLoad cm pre nul sym dst false]
+  if fn then [funcAddr cm pre sym dst, CodeModel.call cm nul sym ".Lskip"]
+  else [dataAddr cm pre sym dst, dataLoad cm pre sym dst true,
+    dataLoad cm pre sym dst false]
 
 /-- Whether `check` accepts the program with code `c` under `t`. -/
 def accepts (t : Target) (c : Code) : Bool := ok t (prog (Emit.items c) (more := [cmn, wo]))
@@ -790,38 +793,52 @@ def al4 : AArch64Asm.Section :=
 def acceptsIn (t : Target) (c : Code) : Bool :=
   ok t (prog (Emit.items c) [odd4, al4] (more := [cmn, wo]))
 #guard cms.all fun cm => [".Lo4", ".La4"].all fun s =>
-  !acceptsIn (tgt cm) (dataLoad cm false false s .X2 true) &&
-  acceptsIn (tgt cm) (dataLoad cm false false s .X2 false)
+  !acceptsIn (tgt cm) (dataLoad cm false s .X2 true) &&
+  acceptsIn (tgt cm) (dataLoad cm false s .X2 false)
 -- Two calls to nullable names, each with its own fresh skip label; the same label twice is a
 -- duplicate definition.
 #guard cms.all fun cm =>
   accepts (tgt cm)
-    (CodeModel.call cm true true "wk" ".Ls1" ++ CodeModel.call cm true true "hw" ".Ls2") &&
+    (CodeModel.call cm true "wk" ".Ls1" ++ CodeModel.call cm true "hw" ".Ls2") &&
   !accepts (tgt cm)
-    (CodeModel.call cm true true "wk" ".Ls" ++ CodeModel.call cm true true "hw" ".Ls")
+    (CodeModel.call cm true "wk" ".Ls" ++ CodeModel.call cm true "hw" ".Ls")
 -- The indirect sequences are not just accepted: they are the ones the checker requires. A
 -- direct sequence (`pre := false`) to a name indirect under `cm` is refused (but for the opt-ins
 -- below), and a `bl` to a nullable one.
 #guard cms.all fun cm => dataNames.all fun s =>
   !cm.indirectName allSyms s ||
-    (!accepts (tgt cm) (dataAddr cm false false s .X0) &&
-     !accepts (tgt cm) (dataLoad cm false false s .X0 true) &&
-     !accepts (tgt cm) (dataLoad cm false false s .X0 false))
+    (!accepts (tgt cm) (dataAddr cm false s .X0) &&
+     !accepts (tgt cm) (dataLoad cm false s .X0 true) &&
+     !accepts (tgt cm) (dataLoad cm false s .X0 false))
 #guard cms.all fun cm => ["wk", "hw"].all fun s =>
-  !accepts (tgt cm) (CodeModel.call cm true false s ".Lskip")
+  !accepts (tgt cm) (CodeModel.call cm false s ".Lskip")
 
 -- The opt-ins, under `nonPic`: the direct sequences to a copyable object with
 -- `--assume-copy-relocs`, and to an extern function's address with `--assume-canonical-plt`,
 -- which force the copy and the entry themselves; under `--pie` and `--pic`, refused.
 #guard ["eo", "cmn"].all fun s =>
-  accepts (tgt .nonPic (copy := true)) (dataAddr .nonPic false false s .X5) &&
-  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false false s .X5 true) &&
-  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false false s .X5 false) &&
+  accepts (tgt .nonPic (copy := true)) (dataAddr .nonPic false s .X5) &&
+  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false s .X5 true) &&
+  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false s .X5 false) &&
   [CodeModel.pie, .pic].all fun cm =>
-    !accepts (tgt cm (copy := true)) (dataAddr cm false false s .X5)
-#guard accepts (tgt .nonPic (plt := true)) (funcAddr .nonPic false false "ef" .X5) &&
-  !accepts (tgt .pie (plt := true)) (funcAddr .pie false false "ef" .X5) &&
-  !accepts (tgt .nonPic (copy := true)) (funcAddr .nonPic false false "ef" .X5)
+    !accepts (tgt cm (copy := true)) (dataAddr cm false s .X5)
+#guard accepts (tgt .nonPic (plt := true)) (funcAddr .nonPic false "ef" .X5) &&
+  !accepts (tgt .pie (plt := true)) (funcAddr .pie false "ef" .X5) &&
+  !accepts (tgt .nonPic (copy := true)) (funcAddr .nonPic false "ef" .X5)
+
+-- From a non-allocated executable section, the opt-in direct sequences force nothing: refused
+-- alone, accepted with a forcing reference from `.text`.
+def nx (c : Code) : AArch64Asm.Section :=
+  { name := .custom ".nx" { alloc := false, exec := true }, items := Emit.items c }
+#guard !ok (tgt .nonPic (copy := true)) (prog [] [nx (dataAddr .nonPic false "eo" .X5)]) &&
+  ok (tgt .nonPic (copy := true))
+    (prog (Emit.items (dataAddr .nonPic false "eo" .X6)) [nx (dataAddr .nonPic false "eo" .X5)])
+#guard !ok (tgt .nonPic (plt := true)) (prog [] [nx (funcAddr .nonPic false "ef" .X5)])
+
+-- A skip label must not be a section name either (`LabelGen.fresh` does not see them).
+#guard cms.all fun cm =>
+  !ok (tgt cm) (prog (Emit.items (CodeModel.call cm true "wk" ".Lsec"))
+    [{ name := .custom ".Lsec" { write := true }, items := [] }])
 
 end Emitters
 

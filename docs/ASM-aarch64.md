@@ -616,10 +616,15 @@ writable 8-byte word with no addend), under every code model.
 branches (`b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`, `adr`) go only to local labels of their own
 section name (see "Branch relaxation").
 
-**The emitters** (`CodeModel.access`, the `Emit` sequences, and `CodeModel.dataAddr`,
-`dataLoad`, `call` and `funcAddr`, into any `XReg`) produce, for each kind of reference
-(`RefKind`), the sequence the rules below accept. They take whether the name is indirect
-(`pre`, `CodeModel.indirectName`) and whether it is nullable (`nullable`, `nullableName`):
+**The emitters** produce, for each kind of reference (`RefKind`), the sequence the rules below
+accept, into any `XReg`. `CodeModel.access cm pre` chooses an address or load's `Access`
+(`pageLo12` or `got`) from whether the name is indirect (`pre`, `CodeModel.indirectName`), and
+`CodeModel.callAccess cm nullable` a call's `CallAccess` (`branch` or `gotCall`) from whether it
+is nullable (`nullable`, `nullableName`). The two are separate types because a `bl` may go to a
+local definition or through a PLT entry, so a call's access says nothing of how to take the
+callee's address. The sequences are `Emit.addrSeq`, `loadSeq` and `callSeq`, and the emitters
+`CodeModel.dataAddr cm pre`, `dataLoad cm pre … aligned`, `funcAddr cm pre` and
+`call cm nullable … skip`:
 
 | reference | indirect | direct |
 |---|---|---|
@@ -633,22 +638,29 @@ decide this: the caller says it with `aligned`, and without it the load forms th
 (`adrp`, `add`) and loads through it, which the checker accepts at any alignment. A load through
 the GOT is unconditional: a nullable `s` must be known to be present, since an absent one's slot
 holds 0 and the load would read address 0. To handle absence, take the address with `dataAddr`
-and test it for 0 before loading. A call to a nullable name is skipped when the name is absent
-(its GOT slot holds 0): the callee is not invoked, as `ld` makes of a static `bl` to it (a
-`nop`), under every code model. It is not a no-op, though: `x16` is still clobbered (0 when the
-call is skipped), as AAPCS64 lets any call do. `skip` is a label the
-caller passes to `CodeModel.call`, and must be fresh: a `.L` label of the code's section, not
-in the symbol table, and plain (`Names.isPlain`, since AArch64 operands do not quote names), as
-`Names.LabelGen.fresh` gives. `tests/json/aarch64/valid/weak_call_skip.json` is that sequence, run with
-the symbol absent and with it supplied by a shared library (`tests/aarch64/lib/weak_fn.s`, whose
-`wk` returns 42, which the program checks), and
-`weak_got_call.json` loads the address with `funcAddr` and branches on it to do something else
-when the name is absent. Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
-(`pre := false`) forces the copy relocation or canonical PLT entry it relies on (see below).
-`tests/A64LinkTests.lean` checks the emitted text, and that every emitter's output for every
-kind of name passes `check` under the code model it was emitted for. `--pic`'s output passes
-under every code model, into every register. Step 16.7 proves that each sequence computes the
-name's binding.
+and test it for 0 before loading.
+
+A call to a nullable name is skipped when the name is absent (its GOT slot holds 0): the callee
+is not invoked, as `ld` makes of a static `bl` to it (a `nop`), under every code model. It is
+not a no-op, though: `x16` is still clobbered (0 when the call is skipped), as AAPCS64 lets any
+call do. `skip` is a label the caller passes to `CodeModel.call`, and must be fresh: not a
+label, symbol or section name of the program (a label that is a section name is refused), a
+`.L` label not in the symbol table, and plain (`Names.isPlain`, since AArch64 operands do not
+quote names). `Names.LabelGen.fresh` gives plain `.L` labels unique among its own, but does not
+know the section names, which the caller must still avoid.
+`tests/json/aarch64/valid/weak_call_skip.json` is that sequence, run with the symbol absent and
+with it supplied by a shared library (`tests/aarch64/lib/weak_fn.s`, whose `wk` returns 42,
+which the program checks). `weak_got_call.json` loads the address with `funcAddr` and branches
+on it to do something else when the name is absent.
+
+Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
+(`pre := false`) relies on the copy relocation or canonical PLT entry. It forces it itself only
+from an allocated, non-TLS section (`Check.forcesCopy`, `Check.forcesCanonicalPlt`; see below).
+From a non-allocated section another reference of the program must force it, or the checker
+refuses the sequence. `tests/A64LinkTests.lean` checks the emitted text, and that every
+emitter's output for every kind of name passes `check` under the code model it was emitted
+for. `--pic`'s output passes under every code model, into every register. Step 16.7 proves that
+each sequence computes the name's binding.
 
 The rules come from black-box probes of GNU `ld`. Binutils 2.42, 2.45.1 and 2.46 behave
 identically. In the table, ✓ means accepted, ✗ refused, and "opt-in" means accepted only with

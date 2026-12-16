@@ -363,9 +363,9 @@
 - **The AArch64 code-model emitters, and the CLI fixtures for calls to undefined weak symbols**
   (milestone 16, steps 16.5 and 16.10; branch `m16-emitters`; `docs/ASM-aarch64.md`,
   "References and code models").
-  - `AArch64Asm.Program.CodeModel`: `Access` (`pageLo12`, `got`, `branch`, `gotCall`),
-    `CodeModel.access`, the sequences `Emit.addrSeq`, `loadSeq`, `callSeq` and `Emit.items`, and
-    the emitters `CodeModel.dataAddr`, `dataLoad`, `call` and `funcAddr`, into any `XReg`. An
+  - `AArch64Asm.Program.CodeModel`: `Access` (`pageLo12`, `got`) and `CallAccess` (`branch`,
+    `gotCall`), `CodeModel.access` and `callAccess`, the sequences `Emit.addrSeq`, `loadSeq`,
+    `callSeq` and `Emit.items`, and the emitters `CodeModel.dataAddr`, `dataLoad`, `call` and `funcAddr`, into any `XReg`. An
     indirect name's address comes from its GOT slot; a call is a `bl`, except to a nullable name,
     which goes through its GOT slot into `x16`, skipped to a fresh label the caller gives when
     the slot holds 0, then `blr x16` (Q4): an absent weak function is not invoked (`x16` is
@@ -376,8 +376,10 @@
     name passing `check` under the code model it was emitted for (with the opt-ins for copyable
     and canonical-PLT names under `nonPic`). `--pic`'s output passes under every code model,
     into every register; a direct sequence to an indirect name, and a `bl` to a nullable one,
-    are refused; two nullable calls need distinct skip labels; a scaled load to a label at
-    offset 4, or in a section aligned to 4, is refused and the unscaled form accepted.
+    are refused; two nullable calls need distinct skip labels, and a skip label may not be a
+    section name; a scaled load to a label at offset 4, or in a section aligned to 4, is refused
+    and the unscaled form accepted; from a non-allocated section the opt-in direct sequences
+    force nothing.
   - The CLI: step 16.4 already enabled `--assume-copy-relocs` and `--assume-canonical-plt` and
     added `got.json`, `copyreloc.json` and `canonical_plt.json` (16.10's `extern_direct.json`
     and `extern_fnaddr.json`). New fixtures `tests/json/aarch64/valid/weak_call.json` (a `bl` to
@@ -1795,7 +1797,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
-| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
+| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | 16 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
