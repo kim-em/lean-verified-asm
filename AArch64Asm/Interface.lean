@@ -680,9 +680,11 @@ requirement, the user's (black box: with a smaller one `ld` warns, and refuses a
 misaligns; it does not mislink). For a function that relies on a canonical PLT entry (`plt`:
 its `SymInfo.cpltForced`), the entry is at a multiple of 8 (black box: `.plt` is aligned to 16,
 its entries are 16 bytes, and 24 under `-z force-bti` or `-z pac-plt`), and `a` is a multiple
-of the size. A copied object's alignment is `ld`'s choice and another object's label's is that
-object's: those are the user's contract (`ld` refuses a misaligned access, it does not
-mislink). -/
+of the size; if another object of the link defines the function, `ld` resolves the reference to
+it and makes no entry, and that definition's alignment is a link requirement, the user's (black
+box: `ld` refuses an access it misaligns). A copied object's alignment is `ld`'s choice and
+another object's label's is that object's: those are the user's contract (`ld` refuses a
+misaligned access, it does not mislink). -/
 def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool) (pos : Pos)
     (i : Instr) : List Error :=
   match Encode.encode i with

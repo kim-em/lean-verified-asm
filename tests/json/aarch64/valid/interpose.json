@@ -1,0 +1,29 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "g", "binding": "global", "type": "object", "definition": {"atLabel": {"size": {"bytes": 8}}}},
+    {"name": "lib_got", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Llib_got_end"}}}},
+    {"name": "lib_word", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Llib_word_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"comment": "g's address from its GOT slot"},
+      {"label": "lib_got"},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": ["pg_hi21", {"sym": "g", "modifier": "got"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x0", "src": {"base": "x0", "imm": ["lo12", {"sym": "g", "modifier": "got"}]}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Llib_got_end"},
+      {"comment": "g's address from a writable 8-byte word (a symbolic dynamic relocation)"},
+      {"label": "lib_word"},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Lwp"}}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x0", "src": {"base": "x0", "imm": ["lo12", {"label": ".Lwp"}]}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Llib_word_end"}
+    ]},
+    {"name": ".data", "items": [
+      {"align": 3},
+      {"label": "g"}, {"word": {"size": 8, "value": 1}},
+      {"label": ".Lwp"}, {"word": {"size": 8, "value": {"label": "g"}}}
+    ]}
+  ]
+}

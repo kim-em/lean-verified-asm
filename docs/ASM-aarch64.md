@@ -434,7 +434,9 @@ See "References and code models" for the rules.
   into a call to address 0 otherwise.
 * `:lo12:` on its own, or a `PREL` word in `.data`, to a preemptible name under `--pic`. `ld`
   binds it to the local definition.
-* A GOT form to a name of local binding. The slot would hold the section's start.
+* A GOT form to a name of local binding. The slot would hold the section's start. (`as` 2.46
+  keeps a local function's own symbol in the relocation, where 2.42 and 2.45.1 write the section
+  symbol, black box; the checker refuses the form for every local name.)
 * A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
   symbol's offset in its section, which is not a loaded address.
 * Non-PIC, an 8-byte word in a writable section to an undefined weak symbol of default
@@ -598,7 +600,13 @@ within ±128 MiB or through a veneer. So the code model matters only through whi
 
 Labels that are not in the symbol table (`.L…`), symbols of local binding, and hidden symbols
 that are not weak are neither. An undefined hidden symbol that is not weak is defined in another
-object of the same link, so the program may reach it directly. An undefined hidden *weak* symbol
+object of the same link, so the program may reach it directly. That object must not define it
+as an `STT_GNU_IFUNC` symbol if the program reaches it by a `PREL32`, `PREL64` or `ABS32` word,
+or by `adrp` under `--pie`: this is a link requirement, the user's. Black box (2.42, 2.45.1,
+2.46): `ld` refuses those ("dangerous relocation: unsupported relocation" against the
+`STT_GNU_IFUNC` symbol), and links `bl`, non-PIE `adrp`/`:lo12:`, `ABS64` words (writable or
+not) and GOT forms to the resolved function, so a provider of that type is refused, not
+mislinked. An undefined hidden *weak* symbol
 stays nullable: it may resolve to 0, and the program reaches it only through its GOT slot (or a
 writable 8-byte word with no addend), under every code model.
 
@@ -737,7 +745,10 @@ that a call through the canonical entry reaches `puts`. `canonical_plt_untyped.j
 against a library that exports its function untyped (`tests/aarch64/lib/untyped_fn.s`): the
 executable's direct address is the one the library's own GOT slot holds, and a call through it
 reaches the function. Printed untyped, the import would get the function's bytes copied instead,
-and the call would fault (black box). Without the opt-in, or under `--pie` or
+and the call would fault (black box). Under `--pic`, `interpose.json` is linked as a shared
+library with `-z text` and run with an executable that defines its preemptible `g` too
+(`tests/aarch64/lib/interposer.s`): the library's GOT load and its writable 8-byte word both
+see the executable's `g`. Without the opt-in, or under `--pie` or
 `--pic`, the checker refuses them.
 
 **Rules that need the layout.** These also apply under every code model:
@@ -769,7 +780,11 @@ and the call would fault (black box). Without the opt-in, or under `--pie` or
   misaligns rather than mislinking. A weak definition is the same: the alignment of a strong
   definition that replaces it is a link requirement, and `ld` refuses the access it misaligns
   ("relocation truncated to fit", black box). For a function that relies on a canonical PLT entry, `a`
-  must be a multiple of the access size, since the entry is at a multiple of 8. The alignment of a copied object, which `ld` chooses, and of another object's
+  must be a multiple of the access size, since the entry is at a multiple of 8. If another
+  object of the link defines the function instead, `ld` resolves the reference to that
+  definition and makes no entry: its alignment, a multiple of the access size, is then a link
+  requirement, the user's. Black box: with the definition at 4 modulo 8, `ld` refuses
+  `ldr x0, [x0, :lo12:f]` and `f+8` ("relocation truncated to fit") and links `f+4`. The alignment of a copied object, which `ld` chooses, and of another object's
   label (an undefined hidden symbol) is not known here: a misaligned access to one is the
   user's, and `ld` refuses it rather than mislinking.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
@@ -835,6 +850,11 @@ than assumed. For data words, `tests/json/aarch64/valid/words.json` has `ABS64`,
 resolves. Its relocations, type, offset, symbol and addend, are listed once (`a64fixups` in
 `tests/json/aarch64/cases.json`): `lake test` checks that they are the model's, normalized the
 same way (`A64LinkTests.wordFixupFailures`), and `tests/aarch64/cli.sh` that they are `as`'s.
+`valid/localfn.json` names a local function (`.type lf, @function`). Black box: `as` 2.46
+keeps the symbol `lf` in those relocations (and in an `adrp`'s), where 2.42 and 2.45.1 write the
+section symbol plus `lf`'s offset, as for any local label. The link resolves the two to the same
+address. The case lists both (`a64fixups`, `a64fixupsFolded`), `lake test` checks both against
+the model, and `cli.sh` accepts either.
 The relocation types of the other CLI cases (`a64relocs`) are checked too, and the AArch64 data
 oracle (step 16.8b) compares them in bulk. The kinds `kindOk` judges are unchanged by the folding, and so are the symbols' facts,
 since a local label is never indirect. The guarantee does not cover the relocations `as`
@@ -1296,7 +1316,9 @@ schema. `tests/aarch64/cli.sh` assembles, with `as --fatal-warnings`, every sour
 for those cases; a case's `a64source` must start the source, its `a64relocs` must be the
 object's relocation types, its `a64fixups` the object's relocations (type, offset, symbol and
 addend), and its `a64run` links the object with `gcc` and the given `-pie` or `-no-pie` (and
-with a shared library built from its `dso`, an assembly file) and runs it for its expected output: `valid/hello.json` prints `hello` as non-PIC and as
+with a shared library built from its `dso`, an assembly file; or, with `main`, links it
+`-shared` and runs `main`, an assembly file, linked against it) and runs it for its expected
+output: `valid/hello.json` prints `hello` as non-PIC and as
 PIE.
 
 **End to end** (`tests/aarch64/e2e.sh`, step "AArch64: end to end"). The programs of

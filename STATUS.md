@@ -396,7 +396,11 @@
       under `-z force-bti` or `-z pac-plt`); a global common replaced by a strong definition
       elsewhere in the link needs that definition at least as aligned (a link requirement), and
       so does a weak definition (`ld` refuses a misaligned access, black box,
-      `lxa-scratch/m164-probe/p16.sh`);
+      `lxa-scratch/m164-probe/p16.sh`), and so does a canonical-PLT import that another object
+      of the link defines (no entry is made; `ld` refuses the misaligned access, `p18.sh`);
+    - a hidden import reached by a `PREL32`, `PREL64` or `ABS32` word, or by `adrp` under
+      `pie`, must not be `STT_GNU_IFUNC` in the object that defines it, a link requirement
+      (`ld` refuses those forms and links the others correctly, `p18.sh`);
     - `ABS32` only under `nonPic`, and to a shared library's name only by relying on a copy or
       canonical PLT entry another reference forces;
     - under `nonPic`, a writable `ABS64` word to an extern name not declared an object needs
@@ -440,9 +444,16 @@
     - the fixtures `tests/json/aarch64/valid/{got,copyreloc,canonical_plt}.json`, linked and
       run by `tests/aarch64/cli.sh`: GOT loads non-PIC and PIE, and a copy and a canonical PLT
       entry non-PIC with the opt-ins, each checked against the GOT slot's view;
+    - `tests/json/aarch64/valid/interpose.json`, written `--pic` and linked by `cli.sh` as a
+      shared library (`-shared -z text`) with an executable that defines `g` too
+      (`tests/aarch64/lib/interposer.s`, the new `a64run.main`): the library's GOT load and
+      its writable 8-byte word both see the executable's `g`;
     - `tests/json/aarch64/valid/canonical_plt_untyped.json`, linked by `cli.sh` against a
       library exporting the function untyped (`tests/aarch64/lib/untyped_fn.s`, the new
       `a64run.dso`): the direct address is the library's view, and a call through it works;
+    - `tests/json/aarch64/valid/localfn.json`: words naming a local function, whose symbol
+      GNU `as` 2.46 keeps in the relocation and 2.42 and 2.45.1 fold into the section symbol
+      (black box, `p18.sh`): `a64fixups` and `a64fixupsFolded`, both checked against the model;
     - `tests/json/aarch64/valid/words.json` with `a64fixups`: the data words' relocations
       (`ABS64`, `PREL32` and `PREL64`, with addends, across sections, against section symbols,
       and those `as` resolves), the model's (`A64LinkTests.wordFixupFailures`, `lake test`)

@@ -29,7 +29,11 @@ visibility, which may resolve to 0). A reference to an indirect name goes throug
 nullable name), or is an 8-byte absolute data word in an allocated, writable section, `.tdata`
 included (a symbolic dynamic relocation; to a nullable name with no addend; under `nonPic`, to a name that may be a function, see
 `functionWord`). On AArch64 every direct sequence (`adrp` and `:lo12:`) is
-PC-relative, under every code model.
+PC-relative, under every code model. A hidden undefined name that is not weak is direct: another
+object of the link defines it. That it is not an `STT_GNU_IFUNC` symbol there, when the program
+reaches it by a `PREL32`, `PREL64` or `ABS32` word or by `adrp` under `pie`, is a link
+requirement (black box: `ld` refuses those forms against an `STT_GNU_IFUNC` symbol, and links
+the others to the resolved function).
 
 **The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
 (`docs/ASM-aarch64.md`, "References and code models"):
