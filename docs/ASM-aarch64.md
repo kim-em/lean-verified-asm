@@ -1226,31 +1226,33 @@ is an unchecked hypothesis of the link, the user's. Nor do the theorems fix wher
 only if Kraken's instruction layout matches the image's (4 bytes per instruction, `A64Layout`, which
 the call theorems take; the address and load theorems are generic in the layout, so carrying them
 over to linked code needs that matching layout as well, under which the end is `start + 4 k` for `k`
-instructions, `addrOf_instrs`). And the model's addresses are the image's by the image assumption
-("The link model and the range theorem", above). `hplace` places only the unit's own labels
-(`M.defAddr`); the run-time address of a binding outside the unit, another module's definition or an
-interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s. Nor do the theorems
-cover the run-time conditions of the linked accesses. The final `ldr Xd, [Xd]` of the GOT load and
-of the direct sequence for an `s` not known 8-aligned (`aligned := false`) reads the 8 bytes at the
-binding whatever its alignment: the range theorem's alignment premise is about the scaled relocation
-only, so for an unaligned binding the linked load also needs the run-time environment to permit
-unaligned accesses to it (alignment checking off, `SCTLR_EL1.A` clear, and normal memory), which
-neither Kraken nor the model checks. And BTI enforcement is outside the model: Kraken executes `bti`
-as a no-op and never checks a landing pad, so on BTI-guarded pages an indirect hop on the actual
-path (the GOT call's `blr x16`, a stub's `br`) also needs a compatible landing instruction at its
-target, the property PLAN.md's `--bti` bit of `GNU_PROPERTY_AARCH64_FEATURE_1_AND` stands for, for
-the program's own code, and the other objects' and the linker's for theirs. For a call, applying
-`call_correct` to a linked image needs `T` to be the target decoded from the linked `bl` (its
-`imm26`) and `Veneer` to model the stub that call actually traverses (PLAN.md: the linker's veneer
-and PLT routing is an explicit assumption): `Call26At` only relates `off` to the caller's `T`, so a
-`T` chosen as the binding itself satisfies `Veneer.refl` and would skip a real PLT entry. And
-entering actual callee code at the binding is a separate run-time premise: the image assumption is
-about addresses and displacements agreeing, not about an instruction being there to fetch. Nor do
-the theorems check access permissions: Kraken's `require_exec_access` and `require_read_access`
-always succeed (`Effects.All` follows their continuation unconditionally), so applying the results
-to an image also requires execute permission for the sequence and for any stub the call goes
-through, and read permission for the GOT slots and the data the sequences load (a direct load from
-an execute-only page meets every premise and still faults).
+instructions from the sequence's own start `addrOf before.length`, whatever `before` holds,
+`addrOf_instrs` at index `before.length`). And the model's addresses are the image's by the image
+assumption ("The link model and the range theorem", above). `hplace` places only the unit's own
+labels (`M.defAddr`); the run-time address of a binding outside the unit, another module's
+definition or an interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s.
+Nor do the theorems cover the run-time conditions of the linked accesses. The final `ldr Xd, [Xd]`
+of the GOT load and of the direct sequence for an `s` not known 8-aligned (`aligned := false`) reads
+the 8 bytes at the binding whatever its alignment: the range theorem's alignment premise is about
+the scaled relocation only, so for an unaligned binding the linked load also needs the run-time
+environment to permit unaligned accesses to it (alignment checking off, `SCTLR_EL1.A` clear, and
+normal memory), which neither Kraken nor the model checks. And BTI enforcement is outside the model:
+Kraken executes `bti` as a no-op and never checks a landing pad, so on BTI-guarded pages an indirect
+hop on the actual path (the GOT call's `blr x16`, a stub's `br`) also needs a compatible landing
+instruction at its target, the property PLAN.md's `--bti` bit of
+`GNU_PROPERTY_AARCH64_FEATURE_1_AND` stands for, for the program's own code, and the other objects'
+and the linker's for theirs. For a call, applying `call_correct` to a linked image needs `T` to be
+the target decoded from the linked `bl` (its `imm26`) and `Veneer` to model the stub that call
+actually traverses (PLAN.md: the linker's veneer and PLT routing is an explicit assumption):
+`Call26At` only relates `off` to the caller's `T`, so a `T` chosen as the binding itself satisfies
+`Veneer.refl` and would skip a real PLT entry. And entering actual callee code at the binding is a
+separate run-time premise: the image assumption is about addresses and displacements agreeing, not
+about an instruction being there to fetch. Nor do the theorems check access permissions: Kraken's
+`require_exec_access` and `require_read_access` always succeed (`Effects.All` follows their
+continuation unconditionally), so applying the results to an image also requires execute permission
+for the sequence and for any stub the call goes through, and read permission for the GOT slots and
+the data the sequences load (a direct load from an execute-only page meets every premise and still
+faults).
 
 What a reference computes is `LinkModel.addrValue` (the address form
 of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
@@ -1317,7 +1319,10 @@ needs a binding, so a missing lookup is never read as 0.
   bypasses the entry and is not covered ("Not covered").
 * `dataAddr_copy_correct`, `dataLoad_copy_correct`, `funcAddr_plt_correct`: for an `inUnit`
   name (a copy relocation, a canonical PLT entry, or another object's definition), the direct
-  sequences compute the binding too.
+  sequences compute the binding too: this model's binding. For `funcAddr_plt_correct`, that other
+  modules' GOT references agree with it is the canonical-PLT lookup contract, not a consequence
+  of `inUnit`: for a protected function a shared library's own reference sees the body while the
+  executable sees its canonical PLT entry ("References `ld` links wrongly", above).
 
 **Not covered.**
 

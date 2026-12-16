@@ -32,7 +32,8 @@ code.length)`. (`Runs`, the same at the start of a unit, is what the GOT sequenc
 `RunsAt.of_fragment` lifts them, their labels being their own.) That end is the linked code's
 fall-through only under a matching instruction layout (4 bytes per instruction, `A64Layout`): the
 address and load theorems are generic in the layout, so carrying them over to linked code needs that
-too, and then the end is `start + 4 k` for `k` instructions (`addrOf_instrs`).
+too, and then the end is `start + 4 k` for `k` instructions from the sequence's own start `addrOf
+before.length`, whatever `before` holds (`addrOf_instrs`, at index `before.length`).
 The address and load theorems give the final state exactly:
 the state before, with the destination register set (so every other register, `sp`, the flags
 and memory are unchanged). Like the range theorem (`AArch64Asm.Link.Relocs`) they are relative to
@@ -84,16 +85,19 @@ raised `maxHeartbeats`. `kstep` cannot step the nullable call's `cbz x16, skip` 
 the label `skip`, a variable, with a proof that the kernel rejects (gap L2), so `gotCall_runs` steps
 it by hand.
 
-An indirect name (`LinkCore.pre`: preemptible, or an undefined weak name that may be 0) is
-reached through its GOT slot for an address or a load, so the theorems cover a binding to
-another module and a null binding alike (a load from an absent weak name reads address 0, which
-the theorems do not model: `dataLoad_correct` needs a binding). A call is a `bl`, through a PLT
-entry for a preemptible name, except to a nullable name, which goes through its GOT slot and is
-skipped when the slot holds 0 (`call_correct`). A name bound to a definition in the unit
-although preemptible (`LinkCore.inUnit`: a definition from another object of the executable, or
-a copy relocation or a function's canonical PLT entry in a non-PIC executable) may also be
-reached directly: `dataAddr_copy_correct`, `dataLoad_copy_correct` and `funcAddr_plt_correct`
-show that the direct sequences then compute the same binding as the GOT access.
+An indirect name (`LinkCore.pre`: preemptible, or an undefined weak name that may be 0) is reached
+through its GOT slot for an address or a load, so the theorems cover a binding to another module and
+a null binding alike (a load from an absent weak name reads address 0, which the theorems do not
+model: `dataLoad_correct` needs a binding). A call is a `bl`, except to a nullable name, which goes
+through its GOT slot and is skipped when the slot holds 0 (`call_correct`). The emitter chooses by
+nullability, not preemptibility, and where a `bl` goes is decided at the linked call site, not in
+the referring object: a preemptible import that another object of the executable defines gets a
+direct `bl` to that definition, one bound in another module goes through a PLT entry. So `T` is
+whatever the linked site's `bl` targets. A name bound to a definition in the unit although
+preemptible (`LinkCore.inUnit`: a definition from another object of the executable, or a copy
+relocation or a function's canonical PLT entry in a non-PIC executable) may also be reached
+directly: `dataAddr_copy_correct`, `dataLoad_copy_correct` and `funcAddr_plt_correct` show that the
+direct sequences then compute the same binding as the GOT access.
 
 **What a `bl` is in the model.** Kraken's `bl sym` branches to the program's label `sym`, but
 `ld` resolves the call per call site, to a target `T` that need not be the label: the definition
@@ -122,9 +126,11 @@ after it. Executed stub code must be representable there, as Kraken AArch64 inst
 `Veneer` is not an opaque summary of a transfer but a run of that executable
 (`Eventually (step1 E)`), so a stub Kraken cannot express (an authenticating `-z pac-plt` entry,
 with `autia1716`) cannot be traversed in the model at all.
-`call_correct` reaches the model's address `a`, the binding; that the
-image puts the definition there is the caller's `hplace` (`call_direct_correct` takes it, for
-the unit's own definition: the label `sym` at `M.defAddr sym`). `Veneer` then says that `T`
+`call_correct` reaches the model's address `a`, the binding (`M.bind sym`), and takes no
+`hplace`: that the image's selected binding is at `a` is the image assumption's. Only
+`call_direct_correct` takes `hplace`, and only for the unit's own labels (the label `sym` at
+`M.defAddr sym`); when another module interposes a definition, the unit's label can be at
+`M.defAddr sym` while the call reaches a different `M.bind sym`. `Veneer` then says that `T`
 reaches the binding. That covers every resolution: a call in reach of the unit's definition
 (`call_direct_correct`, `Veneer.refl`), a far call through a veneer to it, a call through a
 resolved PLT entry (to another module's definition, or to an interposing one of a preemptible
@@ -345,16 +351,19 @@ theorem addrOf_instr_succ {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) {k 
   rw [p.toExecutable.addrOf_succ hc]
   simp [Kraken.Layout.size, hk, h4 k ins hk]
 
-/-- Under the AArch64 layout, `k` instructions take `4 k` bytes: so the end of a sequence of
-instructions (every address and load sequence, `Seq.*`), `RunsAt`'s final PC, is the linked
-fall-through `start + 4 k` when the layout is the image's. -/
-theorem addrOf_instrs {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) :
-    ∀ {k : Nat}, (∀ i < k, ∃ ins, p[i]? = some (.instr ins)) →
-      p.toExecutable.addrOf k = p.toExecutable.startAddr + Int64.ofNat (4 * k)
+/-- Under the AArch64 layout, `k` instructions from index `j` take `4 k` bytes: so the end of a
+sequence of instructions (every address and load sequence, `Seq.*`) at `j = before.length`,
+`RunsAt`'s final PC, is the linked fall-through `start + 4 k` from the sequence's own start
+`addrOf j`, when the layout is the image's. Only the sequence's indices need be instructions:
+`before` may hold labels and data. -/
+theorem addrOf_instrs {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) (j : Nat) :
+    ∀ {k : Nat}, (∀ i < k, ∃ ins, p[j + i]? = some (.instr ins)) →
+      p.toExecutable.addrOf (j + k) = p.toExecutable.addrOf j + Int64.ofNat (4 * k)
   | 0, _ => by simp
   | k + 1, hk => by
     obtain ⟨ins, hi⟩ := hk k (Nat.lt_succ_self k)
-    rw [addrOf_instr_succ h4 hi, addrOf_instrs h4 (fun i hi' => hk i (Nat.lt_succ_of_lt hi')),
+    rw [← Nat.add_assoc, addrOf_instr_succ h4 hi,
+      addrOf_instrs h4 j (fun i hi' => hk i (Nat.lt_succ_of_lt hi')),
       Int64.add_assoc, Nat.mul_succ, Int64.ofNat_add]
     rfl
 
@@ -1244,12 +1253,14 @@ theorem dataLoad_copy_correct (cm : CodeModel) (dst : XReg) (aligned : Bool)
       (getElem?_mid before _ 1) a hdef v Rest s hs
 
 include hwf in
-/-- **Canonical PLT entries: function address.** For a preemptible function bound to a
-definition in the unit, a non-PIC executable (`M.inUnit sym`: the canonical PLT entry `ld`
-makes the function's address in every module, or a definition from another of its objects), the
-direct sequence leaves the address it binds to in `dst`, as the GOT access of `funcAddr_correct`
-does. The sequences are the data-address ones (`funcAddr_eq`), so this is
-`dataAddr_copy_correct`. -/
+/-- **Canonical PLT entries: function address.** For a preemptible function bound to a definition in
+the unit, a non-PIC executable (`M.inUnit sym`: a canonical PLT entry, or a definition from another
+of its objects), the direct sequence leaves the address it binds to in `dst`, as the GOT access of
+`funcAddr_correct` does. That is this model's binding: that other modules' GOT references see the
+same address is the canonical-PLT lookup contract, not a consequence of `M.inUnit sym`, and it can
+fail (a shared library's own reference to a protected function sees the body while the executable
+sees its canonical PLT entry: `docs/ASM-aarch64.md`, "References `ld` links wrongly"). The sequences
+are the data-address ones (`funcAddr_eq`), so this is `dataAddr_copy_correct`. -/
 theorem funcAddr_plt_correct (cm : CodeModel) (dst : XReg) (hunit : M.inUnit sym = true)
     (before : Code) [l : WellFormedLayout (before ++ (CodeModel.funcAddr cm false sym dst ++ rest))]
     (hplace : ∀ x,

@@ -541,15 +541,15 @@
     definition included) or through a PLT entry (to an interposing definition included). Only
     zero-addend calls (the emitters'); a GOT load whose binding overlaps its own slot is not
     covered (the slot and the data are `⋆`-disjoint).
-  - The linked call's contract: `LinkModel.Call26At` (the `bl`'s displacement is the site's
-    `CALL26` value for `relocSym`'s target and fits the field, `Call26At.target`,
-    `Call26At.target_aligned`), and the AArch64 layout `A64Layout` (every instruction 4 bytes,
-    `A64Sized`, and 4-aligned; Kraken gap A5), which gives the return address `P + 4` or `P + 16`
-    (`callBytes`, `linkedCall_end`, `addrOf_instr_succ`); `addrOf_instrs` gives the end of `k`
-    instructions as `start + 4 k`, the linked fall-through of the address and load runs under a
-    matching layout. The call sits anywhere in its link unit,
-    `before ++ (linkedCall … ++ rest)` (`Eventually.lift_mid`), so a PLT entry or a veneer may be
-    modelled before it; `call_direct_correct` takes `hplace` and the label `sym` (`hlabel`).
+  - The linked call's contract: `LinkModel.Call26At` (the `bl`'s displacement is the site's `CALL26`
+    value for `relocSym`'s target and fits the field, `Call26At.target`, `Call26At.target_aligned`),
+    and the AArch64 layout `A64Layout` (every instruction 4 bytes, `A64Sized`, and 4-aligned; Kraken
+    gap A5), which gives the return address `P + 4` or `P + 16` (`callBytes`, `linkedCall_end`,
+    `addrOf_instr_succ`); `addrOf_instrs` gives the end of `k` instructions from any index as `start
+    + 4 k`, the linked fall-through of the address and load runs under a matching layout. The call
+    sits anywhere in its link unit, `before ++ (linkedCall … ++ rest)` (`Eventually.lift_mid`), so a
+    PLT entry or a veneer may be modelled before it; `call_direct_correct` takes `hplace` and the
+    label `sym` (`hlabel`).
   - Not covered (documented exclusions): calls with an addend; the first call through a lazily
     bound PLT entry; the body behind a canonical PLT entry (the theorem reaches the entry, the
     callable address); traversing a PAC-enabled PLT entry (`-z pac-plt`, `autia1716`, not in
