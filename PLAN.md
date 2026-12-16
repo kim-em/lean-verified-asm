@@ -543,7 +543,11 @@ alias for the word, not necessarily the one a caller had in mind
     [−2^31, 2^31)), rather than deriving them all from one span. Calls
     are `bl sym`: the linker routes them through the PLT, or a veneer if
     out of the ±128 MiB range, and a veneer may clobber `x16`, `x17` and
-    the flags, so every call contract allows that. Veneers are reachable
+    the flags, so every call contract allows that. A `bl` to a nullable
+    name (an undefined weak symbol) is refused, since `ld` may turn it
+    into a `nop` or a call to address 0; such a call loads the address
+    from the GOT and calls it only if it is not 0 (`cbz x16`, then
+    `blr x16`). Veneers are reachable
     only if SYSVABI64's limit of 127 MiB per executable input section
     holds, and the checker enforces it on every code section it emits.
     That limit leaves room for veneers but doesn't place them, so the
@@ -1099,12 +1103,20 @@ data words. Extend this, in the Kraken fork or as a wrapper here, into a
 - TLS blocks, the thread pointer, and the module and offset pairs used by
   `__tls_get_addr`;
 - explicit loader assumptions: the image is mapped as laid out, and the
-  GOT is filled before code runs.
+  GOT is filled before code runs. On AArch64 only the second
+  (`GotFilled`) and the placement of the unit's own labels (`hplace`)
+  are hypotheses in Lean; that the model's addresses are the linked
+  image's is a documented, unformalised assumption, tested empirically
+  by the link oracle and `tests/aarch64/veneer.sh`.
 
 Prove these with it:
 - **Lowering.** For every reference kind, the code emitted for non-PIC,
   PIE and PIC computes the same address under the link model. The same
-  holds for the TLS access sequences.
+  holds for the TLS access sequences. On AArch64 the theorems exclude
+  calls with an addend, the first call through a lazily bound PLT
+  entry, PAC-enabled PLT entries, IFUNC bindings, BTI enforcement,
+  calls that bypass a canonical PLT entry, and access permissions
+  (`docs/ASM-aarch64.md`, "The lowering theorems").
 - **Range.** The checker's code-model rules imply that every relocation is
   representable. For example, there are no `32S` absolute references in
   PIE or PIC. Each PC-relative `S + A − P` fits in 32 bits under the
@@ -1117,11 +1129,15 @@ Prove these with it:
   fine when its slot is in range). The GOT, initial-exec and
   descriptor kinds (and their `:lo12:` companions) require a zero
   addend, as AAELF64's `GDAT`, `GTPREL` and `GTLSDESC` operations do,
-  and the checker rejects a nonzero one. Every such delta lies in
-  [−2^32, 2^32) and every 32-bit PC-relative word in range, given the
-  checker's facts about each reference's addend and the layout spans;
-  every branch meets its range or veneer condition; and every `:lo12:`
-  access meets its alignment condition.
+  and the checker rejects a nonzero one. Each fixup's bound, addend
+  included (a delta in [−2^32, 2^32), a 32-bit PC-relative word in
+  range, a branch's range or veneer condition), is a premise of the
+  theorem (`RelocKind.InRange`). Neither `ld` nor the checker checks
+  the reach of `ADR_GOT_PAGE`, so that bound is the user's to
+  guarantee. A scaled `:lo12:` access meets its alignment condition:
+  the theorem discharges it for the program's own labels and common
+  symbols, and for any other name it is a premise the user must
+  guarantee.
 
 The link model's structure (symbol table, GOT, preemption, TLS blocks,
 loader assumptions) is shared; each architecture supplies its relocation
@@ -1150,10 +1166,9 @@ kinds, their arithmetic and its lowerings.
   implemented (milestone 21). `--decls-at-use` is a printing option:
   when object output is selected (`--emit=obj`) it is a usage error
   on either target (exit 1). On AArch64, once the usage checks pass,
-  `--emit=obj`, `--peephole`, `--stack-protector`,
-  `--assume-copy-relocs` and `--assume-canonical-plt` are refused as
-  not yet supported (exit 2); the two `--assume-*` options come with
-  milestone 16.
+  `--emit=obj`, `--peephole` and `--stack-protector` are refused as
+  not yet supported (exit 2); `--assume-copy-relocs` and
+  `--assume-canonical-plt` are supported (milestone 16).
 - **Direct ELF output** (`--emit=obj`). It writes an ELF relocatable object
   directly:
   - the sections and the symbol table;
@@ -1450,6 +1465,15 @@ for `lock`, and the AAPCS64 classifier for the System V one.
    option (other than the architecture-specific hardening flags), JSON
    request and listed theorem exists for both architectures, so that
    neither falls behind.
+10. **AArch64 link oracle.** Check, link and run code-model samples
+    non-PIC, as a PIE, and as a shared library with a PIE harness that
+    interposes its globals; every result must equal C's. Also check ELF
+    hygiene on every output, that each refused sample fails to link with
+    the expected `ld` diagnostic, the black-box `ld` facts the checker's
+    rules rest on, the copy-relocation and canonical-PLT cases, veneers,
+    and the edges of the `adrp` and `PREL32` ranges. This covers basic
+    interposition only; the two-library and hidden-visibility harness
+    (*ABI harnesses*, PIC) stays in milestone 19.
 
 ## Coordination between the four repositories
 
@@ -1665,8 +1689,8 @@ its plan; they are done.
 19. **AArch64 remaining integer building blocks.** Block operations, jump
     tables, the integer builtins and `csel`, with the PIC and
     interposition harnesses, and the proofs of the integer blocks of
-    milestones 17 and 19, the encoder for the integer forms of
-    milestone 15, and the link model for the kinds of milestone 16. FP
+    milestones 17 and 19 and the encoder for the integer forms of
+    milestone 15. FP
     blocks, forms and proofs are never part of this gate, however much
     of milestone 18 has landed.
 20. **AArch64 atomics and thread-local storage.** The acquire/release,
