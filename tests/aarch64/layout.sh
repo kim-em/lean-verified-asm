@@ -8,8 +8,9 @@
 # name, `b.al`/`b.nv`, `adr`), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings (it rejects a conditional branch out of range, so a branch relaxation missed
 # fails here), with every section of the size our layout gives it and every label at our
-# offset. Each program of `rejected` (unrelaxed, one word past a branch's or `adr`'s range) must
-# be rejected by `as` with an out-of-range error, so the ranges the layout uses are `as`'s. The
+# offset. Each program of `rejected` (unrelaxed, one word past a branch's or `adr`'s range, or a
+# 4-byte word whose folded value is 2^32) must be rejected by `as` with an out-of-range error
+# ("too large for field" for the word), so the ranges the layout uses are `as`'s. The
 # CI step "AArch64: layout and relaxation agree with as". Further AArch64 assemblers, such as
 # other binutils versions, can be given in LXA_A64_EXTRA_AS, separated by spaces, or as
 # binutils directories in LXA_A64_EXTRA_BIN (as for tests/aarch64/printed.sh).
@@ -31,7 +32,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # here independently of `a64-layout`, so that an empty or short `NAME.branches` fails.
 want_branches() {
   case $1 in
-    concat|localcomms|alias|words) echo 0 ;;
+    concat|localcomms|alias|words|wordsglobal) echo 0 ;;
     samename|aligned|lo12|fwd[0-9]|bwd[0-9]) echo 1 ;;
     samenamefar|bal|adr|sample|extent|extentshort|fwd[0-9]r|bwd[0-9]r) echo 2 ;;
     shrink) echo 3 ;;
@@ -100,11 +101,16 @@ for asm in as "${extra[@]}"; do
     if [ $bad -eq 0 ]; then echo "layout: $name.s agrees ($(wc -l < "$tmp/$name.labels") labels, $(wc -l < "$tmp/$name.branches") branch destinations)"; else fail=1; fi
   done < "$tmp/programs"
   while read -r name; do
+    # A folded word must be refused for its field, a branch or `adr` as out of range.
+    case $name in
+      wordsfold*) why="too large for field of 4 bytes" ;;
+      *) why="out of range" ;;
+    esac
     if "$asm" --fatal-warnings -o "$tmp/r.o" "$tmp/$name.reject.s" 2> "$tmp/err"; then
       echo "FAIL: $asm accepts $name.reject.s, one word past the range"; fail=1
-    elif ! grep -qi "out of range" "$tmp/err"; then
-      echo "FAIL: $asm rejects $name.reject.s, but not as out of range:"; head -3 "$tmp/err"; fail=1
-    else echo "layout: $asm rejects $name.reject.s: $(grep -i -m1 "out of range" "$tmp/err" | sed 's/^[^:]*:[0-9]*: //')"; fi
+    elif ! grep -qiF "$why" "$tmp/err"; then
+      echo "FAIL: $asm rejects $name.reject.s, but not with \"$why\":"; head -3 "$tmp/err"; fail=1
+    else echo "layout: $asm rejects $name.reject.s: $(grep -iF -m1 "$why" "$tmp/err" | sed 's/^[^:]*:[0-9]*: //')"; fi
   done < "$tmp/rejected"
   n=$((n + 1))
 done
