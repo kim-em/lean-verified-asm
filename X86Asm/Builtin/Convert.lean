@@ -313,17 +313,17 @@ theorem add_halve_of_msb (fw : FloatWidth) {n : BitVec 64} (h : n.msb = true) :
     exact this
 
 /-- `ucomis`'s carry flag: set exactly for "less than" and "unordered". -/
-theorem cf_cmp {f : X86Float.Format} (a b : X86Float.Bits f) :
-    (StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.Spec.cmp f a b).rflags)).cf =
-      (X86Float.Spec.cmp f a b == .lt || X86Float.Spec.cmp f a b == .unordered) := by
-  cases X86Float.Spec.cmp f a b <;> decide
+theorem cf_cmp {f : IEEEFloat.Format} (a b : IEEEFloat.Bits f) :
+    (StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.Spec.Cmp.rflags (IEEEFloat.Spec.cmp f a b)))).cf =
+      (IEEEFloat.Spec.cmp f a b == .lt || IEEEFloat.Spec.cmp f a b == .unordered) := by
+  cases IEEEFloat.Spec.cmp f a b <;> decide
 
-theorem sel_generic {f : X86Float.Format} (c x : X86Float.Bits f) (A B : BitVec 64) :
-    (if (!(StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.Spec.cmp f x c).rflags)).cf) = true
+theorem sel_generic {f : IEEEFloat.Format} (c x : IEEEFloat.Bits f) (A B : BitVec 64) :
+    (if (!(StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.Spec.Cmp.rflags (IEEEFloat.Spec.cmp f x c)))).cf) = true
       then A else B) =
-    (if (X86Float.Spec.cmp f x c == .lt || X86Float.Spec.cmp f x c == .unordered) = true
+    (if (IEEEFloat.Spec.cmp f x c == .lt || IEEEFloat.Spec.cmp f x c == .unordered) = true
       then B else A) := by
-  cases X86Float.Spec.cmp f x c <;> rfl
+  cases IEEEFloat.Spec.cmp f x c <;> rfl
 
 theorem toU64_f32 (x : BitVec 32) :
     (if CondCode.nc.interp (StatusFlags.ofRflags
@@ -336,7 +336,7 @@ theorem toU64_f32 (x : BitVec 32) :
       !(X86Float.F32.cmp x X86Float.Consumer.F32two63 == .lt ||
         X86Float.F32.cmp x X86Float.Consumer.F32two63 == .unordered) := by
     show (!(StatusFlags.ofRflags
-      (BitVec.ofNat 64 (X86Float.F32.cmp x X86Float.Consumer.F32two63).rflags)).cf) = _
+      (BitVec.ofNat 64 (X86Float.Spec.Cmp.rflags (X86Float.F32.cmp x X86Float.Consumer.F32two63)))).cf) = _
     cases X86Float.F32.cmp x X86Float.Consumer.F32two63 <;> rfl
   have hcomi : (X86Float.F32.comi x X86Float.Consumer.F32two63).1 =
       X86Float.F32.cmp x X86Float.Consumer.F32two63 := rfl
@@ -357,7 +357,7 @@ theorem toU64_f64 (x : BitVec 64) :
       !(X86Float.F64.cmp x X86Float.Consumer.F64two63 == .lt ||
         X86Float.F64.cmp x X86Float.Consumer.F64two63 == .unordered) := by
     show (!(StatusFlags.ofRflags
-      (BitVec.ofNat 64 (X86Float.F64.cmp x X86Float.Consumer.F64two63).rflags)).cf) = _
+      (BitVec.ofNat 64 (X86Float.Spec.Cmp.rflags (X86Float.F64.cmp x X86Float.Consumer.F64two63)))).cf) = _
     cases X86Float.F64.cmp x X86Float.Consumer.F64two63 <;> rfl
   have hcomi : (X86Float.F64.comi x X86Float.Consumer.F64two63).1 =
       X86Float.F64.cmp x X86Float.Consumer.F64two63 := rfl
@@ -387,17 +387,17 @@ theorem toU64Bits_of_toUInt64? (fw : FloatWidth) {x : BitVec fw.bits} {u : UInt6
   · exact (X86Float.Consumer.f32ToU64With_of_toUInt64? .nearestEven h).1
   · exact (X86Float.Consumer.f64ToU64With_of_toUInt64? .nearestEven h).1
 
-theorem cvtt64_of_u32 {f : X86Float.Format} {a : X86Float.Bits f} {u : UInt32}
-    (h : (X86Float.Spec.toInt? f 0 (2 ^ 32 - 1) a).map (fun t => UInt32.ofNat t.toNat) = some u) :
+theorem cvtt64_of_u32 {f : IEEEFloat.Format} {a : IEEEFloat.Bits f} {u : UInt32}
+    (h : (IEEEFloat.Spec.toInt? f 0 (2 ^ 32 - 1) a).map (fun t => UInt32.ofNat t.toNat) = some u) :
     (X86Float.Spec.cvtt f 64 a).1 = u.toBitVec.zeroExtend 64 := by
-  cases ht : X86Float.Spec.toInt? f 0 (2 ^ 32 - 1) a with
+  cases ht : IEEEFloat.Spec.toInt? f 0 (2 ^ 32 - 1) a with
   | none => rw [ht] at h; cases h
   | some t =>
     rw [ht] at h
     simp only [Option.map_some, Option.some.injEq] at h
     subst h
     obtain ⟨h1, h2, h3, h4⟩ := (X86Float.Spec.toInt?_eq_some_iff _ _ _ _).mp ht
-    have hs : X86Float.Spec.toInt? f (X86Float.Spec.cvttLo 64) (X86Float.Spec.cvttHi 64) a =
+    have hs : IEEEFloat.Spec.toInt? f (X86Float.Spec.cvttLo 64) (X86Float.Spec.cvttHi 64) a =
         some t :=
       (X86Float.Spec.toInt?_eq_some_iff _ _ _ _).mpr ⟨h1, h2, by unfold X86Float.Spec.cvttLo; omega,
         by unfold X86Float.Spec.cvttHi; omega⟩
@@ -412,8 +412,8 @@ theorem cvtt64_of_u32 {f : X86Float.Format} {a : X86Float.Bits f} {u : UInt32}
 theorem toU32Bits_of_toUInt32? (fw : FloatWidth) {x : BitVec fw.bits} {u : UInt32}
     (h : fw.toUInt32? x = some u) : fw.toU32Bits x = u.toBitVec.zeroExtend 64 := by
   cases fw
-  · exact cvtt64_of_u32 (f := X86Float.Format.binary32) h
-  · exact cvtt64_of_u32 (f := X86Float.Format.binary64) h
+  · exact cvtt64_of_u32 (f := IEEEFloat.Format.binary32) h
+  · exact cvtt64_of_u32 (f := IEEEFloat.Format.binary64) h
 
 /-- The halving step: `((n & 1) << 1 | n) >> 1` is `(n >> 1) | (n & 1)`. -/
 theorem halve (n : BitVec 64) :

@@ -40,7 +40,7 @@ exactly for an unordered comparison, that is when an operand is a NaN) and only 
 
 **Contract** (`minmax_spec`): for all registers with `t`, `s`, `d` distinct and `nan ≠ done`,
 the low lane of `%xmm{d}` becomes `C.Single.fmin a b` / `C.Double.fmin a b` (or `fmax`),
-lean-hardware-float's C view (`X86Float.C.fmin`), and bits 511:32 (`float`) or 511:64 (`double`)
+lean-hardware-float's C view (`IEEEFloat.C.fmin`), and bits 511:32 (`float`) or 511:64 (`double`)
 of `%zmm{d}` are unchanged. That policy, for the cases C leaves open: a NaN argument loses to
 a number; two NaNs give the first, quieted; `fmin(±0, ∓0) = −0` and `fmax(±0, ∓0) = +0` (the OR
 and the AND of the two `mins`/`maxs` results, which for two zeros are `b` and `a`); signalling
@@ -89,7 +89,7 @@ def isNaN : (fw : FloatWidth) → BitVec fw.bits → Bool
   | .f32 => X86Float.F32.isNaN
   | .f64 => X86Float.F64.isNaN
 
-/-- C's `fmin` (lean-hardware-float's C view, `X86Float.C.fmin`). -/
+/-- C's `fmin` (lean-hardware-float's C view, `IEEEFloat.C.fmin`). -/
 def fmin : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec fw.bits
   | .f32 => X86Float.C.Single.fmin
   | .f64 => X86Float.C.Double.fmin
@@ -265,46 +265,46 @@ theorem lane_movaps (o a : BitVec 512) (n : Nat) (hn : n ≤ 128) :
 
 section Generic
 
-variable {f : X86Float.Format}
+variable {f : IEEEFloat.Format}
 
-theorem pf_cmp (a b : X86Float.Bits f) :
-    (StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.Spec.cmp f a b).rflags)).pf =
+theorem pf_cmp (a b : IEEEFloat.Bits f) :
+    (StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.Spec.Cmp.rflags (IEEEFloat.Spec.cmp f a b)))).pf =
       (a.isNaN || b.isNaN) := by
-  have hu := X86Float.Spec.cmp_unordered_iff a b
-  cases hc : X86Float.Spec.cmp f a b <;> rw [hc] at hu <;>
-    cases ha : X86Float.Bits.isNaN a <;> cases hb : X86Float.Bits.isNaN b <;>
+  have hu := IEEEFloat.Spec.cmp_unordered_iff a b
+  cases hc : IEEEFloat.Spec.cmp f a b <;> rw [hc] at hu <;>
+    cases ha : IEEEFloat.Bits.isNaN a <;> cases hb : IEEEFloat.Bits.isNaN b <;>
     simp_all <;> decide
 
-theorem fmin_num (hf : f.WF) (a b : X86Float.Bits f) (ha : a.isNaN = false)
+theorem fmin_num (hf : f.WF) (a b : IEEEFloat.Bits f) (ha : a.isNaN = false)
     (hb : b.isNaN = false) :
-    X86Float.C.fmin a b = (X86Float.Spec.min f b a).1 ||| (X86Float.Spec.min f a b).1 := by
+    IEEEFloat.C.fmin a b = (X86Float.Spec.min f b a).1 ||| (X86Float.Spec.min f a b).1 := by
   rw [← X86Float.Consumer.fminSeq_eq hf, X86Float.Consumer.fminSeq_cases]
   simp only [ha, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   exact BitVec.or_comm ..
 
-theorem fmax_num (hf : f.WF) (a b : X86Float.Bits f) (ha : a.isNaN = false)
+theorem fmax_num (hf : f.WF) (a b : IEEEFloat.Bits f) (ha : a.isNaN = false)
     (hb : b.isNaN = false) :
-    X86Float.C.fmax a b = (X86Float.Spec.max f b a).1 &&& (X86Float.Spec.max f a b).1 := by
+    IEEEFloat.C.fmax a b = (X86Float.Spec.max f b a).1 &&& (X86Float.Spec.max f a b).1 := by
   rw [← X86Float.Consumer.fmaxSeq_eq hf, X86Float.Consumer.fmaxSeq_cases]
   simp only [ha, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   exact BitVec.and_comm ..
 
 /-- Adding to a NaN gives it quieted (x86 NaN propagation: the first NaN operand). -/
-theorem add_nan (a b : X86Float.Bits f) (ha : a.isNaN = true) :
-    (X86Float.Spec.add f .nearestEven a b).1 = X86Float.Bits.quiet a := by
+theorem add_nan (a b : IEEEFloat.Bits f) (ha : a.isNaN = true) :
+    (X86Float.Spec.add f .nearestEven a b).1 = IEEEFloat.Bits.quiet a := by
   rw [X86Float.Spec.add_eq_legacy]
   simp [X86Float.Legacy.add, X86Float.NaN.propagate, List.find?, ha, X86Float.NaN.quiet]
 
-theorem minmax_nan (isMax : Bool) (a b : X86Float.Bits f) :
+theorem minmax_nan (isMax : Bool) (a b : IEEEFloat.Bits f) :
     (a.isNaN = false → b.isNaN = true →
-      (if isMax then X86Float.C.fmax a b else X86Float.C.fmin a b) = a) ∧
+      (if isMax then IEEEFloat.C.fmax a b else IEEEFloat.C.fmin a b) = a) ∧
     (a.isNaN = true → b.isNaN = false →
-      (if isMax then X86Float.C.fmax a b else X86Float.C.fmin a b) = b) ∧
+      (if isMax then IEEEFloat.C.fmax a b else IEEEFloat.C.fmin a b) = b) ∧
     (a.isNaN = true → b.isNaN = true →
-      (if isMax then X86Float.C.fmax a b else X86Float.C.fmin a b) =
+      (if isMax then IEEEFloat.C.fmax a b else IEEEFloat.C.fmin a b) =
         (X86Float.Spec.add f .nearestEven a b).1) := by
   refine ⟨fun ha hb => ?_, fun ha hb => ?_, fun ha hb => ?_⟩ <;> cases isMax <;>
-    simp [X86Float.C.fmin, X86Float.C.fmax, ha, hb]
+    simp [IEEEFloat.C.fmin, IEEEFloat.C.fmax, ha, hb]
   all_goals exact (add_nan a b ha).symm
 
 end Generic
@@ -313,8 +313,8 @@ end Generic
 theorem pf_cmpRflags (fw : FloatWidth) (a b : BitVec fw.bits) :
     (StatusFlags.ofRflags (fw.cmpRflags a b)).pf = (fw.isNaN a || fw.isNaN b) := by
   cases fw
-  · exact pf_cmp (f := X86Float.Format.binary32) a b
-  · exact pf_cmp (f := X86Float.Format.binary64) a b
+  · exact pf_cmp (f := IEEEFloat.Format.binary32) a b
+  · exact pf_cmp (f := IEEEFloat.Format.binary64) a b
 
 /-- On two numbers, `C.fmin` is the OR of the two `mins` results and `C.fmax` the AND of the
 two `maxs` results. -/
@@ -323,10 +323,10 @@ theorem minmaxValue_num (fw : FloatWidth) (isMax : Bool) (a b : BitVec fw.bits)
     minmaxValue fw isMax a b =
       if isMax then fw.max b a &&& fw.max a b else fw.min b a ||| fw.min a b := by
   cases fw <;> cases isMax
-  · exact fmin_num (f := X86Float.Format.binary32) X86Float.Format.binary32_wf a b ha hb
-  · exact fmax_num (f := X86Float.Format.binary32) X86Float.Format.binary32_wf a b ha hb
-  · exact fmin_num (f := X86Float.Format.binary64) X86Float.Format.binary64_wf a b ha hb
-  · exact fmax_num (f := X86Float.Format.binary64) X86Float.Format.binary64_wf a b ha hb
+  · exact fmin_num (f := IEEEFloat.Format.binary32) IEEEFloat.Format.binary32_wf a b ha hb
+  · exact fmax_num (f := IEEEFloat.Format.binary32) IEEEFloat.Format.binary32_wf a b ha hb
+  · exact fmin_num (f := IEEEFloat.Format.binary64) IEEEFloat.Format.binary64_wf a b ha hb
+  · exact fmax_num (f := IEEEFloat.Format.binary64) IEEEFloat.Format.binary64_wf a b ha hb
 
 /-- When some argument is a NaN: the first if only the second is, the second if only the first
 is, and the first quieted if both are, which is what `adds` gives on a NaN first operand. -/
@@ -335,10 +335,10 @@ theorem minmaxValue_nan (fw : FloatWidth) (isMax : Bool) (a b : BitVec fw.bits) 
     (fw.isNaN a = true → fw.isNaN b = false → minmaxValue fw isMax a b = b) ∧
     (fw.isNaN a = true → fw.isNaN b = true → minmaxValue fw isMax a b = fw.add a b) := by
   cases fw <;> cases isMax
-  · exact minmax_nan (f := X86Float.Format.binary32) false a b
-  · exact minmax_nan (f := X86Float.Format.binary32) true a b
-  · exact minmax_nan (f := X86Float.Format.binary64) false a b
-  · exact minmax_nan (f := X86Float.Format.binary64) true a b
+  · exact minmax_nan (f := IEEEFloat.Format.binary32) false a b
+  · exact minmax_nan (f := IEEEFloat.Format.binary32) true a b
+  · exact minmax_nan (f := IEEEFloat.Format.binary64) false a b
+  · exact minmax_nan (f := IEEEFloat.Format.binary64) true a b
 
 theorem legacyLow_self (o : BitVec 512) (m : Nat) (hm : m ≤ 128) :
     legacyLow o (o.extractLsb' 0 m) = o := by

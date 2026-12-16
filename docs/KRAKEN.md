@@ -7,17 +7,18 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`f458ac488`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`775e797c4`): `bump/v4.37.0-rc2` with every topic
   branch below merged, each as its row says (a merge commit, or a fast-forward), then the
   toolchain bumped to `v4.37.0` (`f458ac488`, on top of `f88280b3f`; `lean-toolchain` only, the
-  same change as upstream's [#369](https://github.com/AeneasVerif/kraken/pull/369)). This
-  repository pins it, by its GitHub URL.
+  same change as upstream's [#369](https://github.com/AeneasVerif/kraken/pull/369)), then the
+  float library required at its `v4.37.0` tag (`775e797c4`). This repository pins it, by its
+  GitHub URL.
 - **lean-hardware-float:** `x64-sse-scalar` makes Kraken require the float library (a
   module-system revision, which Kraken, built with the module system, can import); this
   repository gets it through Kraken's manifest. Since `hwfloat-rename` Kraken requires it as
   Lake package `hardwarefloat` from
-  [`kim-em/lean-hardware-float`](https://github.com/kim-em/lean-hardware-float) at `c4fd9b38c`;
-  until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
+  [`kim-em/lean-hardware-float`](https://github.com/kim-em/lean-hardware-float), at its tag
+  `v4.37.0` (`1863eea3c`) since `775e797c4` and at `c4fd9b38c` before that; until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
   `6e4f0bc52`.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
@@ -113,7 +114,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
 ## Kraken gaps found by the AArch64 feasibility proofs (milestone 14)
 
 Candidates for further fork changes (see `AArch64Asm/Feasibility/`), found at `00992c82d` and
-unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb`, `f88280b3f` and the current pin `f458ac488` (the feasibility proofs build unchanged there).
+unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb`, `f88280b3f`, `f458ac488` and the current pin `775e797c4` (the feasibility proofs build unchanged there).
 Every instruction, addressing mode and relocation modifier the three theorems use (`stp`/`ldp`
 pre- and post-indexed, `mov` to and from `sp`, `adrp`, `:lo12:`, `adr`, `ldrsw` with a shifted
 register offset, `br`, `ret`) is there.
