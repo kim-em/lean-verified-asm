@@ -736,13 +736,33 @@ def _root_.AArch64Asm.Error.itemPos? : Error → Option Pos
     some p
   | .sectionSize .. | .sectionOverflow .. | .internal _ => none
 
-/-- **The link checker**: the code-model checker, and, at the items it does not report, the
-emitted relocations the code model does not allow and the instructions whose relocations are
-unknown (`Program.relocErrors`), as on x86-64 (`X86Asm.Program.checkLink`). -/
+/-- The items (section and item index) some error of `es` is at, collected once, so that
+filtering by them is linear (as `formItems`). -/
+def reportedItems (es : List Error) : Std.HashSet (Nat × Nat) :=
+  es.foldl (init := {}) fun acc e => match e.itemPos? with
+    | some (.item si ii) => acc.insert (si, ii)
+    | _ => acc
+
+/-- Whether `pos` is an item of `S` (`reportedItems`). -/
+def atItem (S : Std.HashSet (Nat × Nat)) : Pos → Bool
+  | .item si ii => S.contains (si, ii)
+  | _ => false
+
+theorem atItem_nil (pos : Pos) : atItem (reportedItems []) pos = false := by
+  cases pos <;> simp [atItem, reportedItems]
+
+/-- **The link checker**, stage 7 of `check`: the code-model checker, and, at the items it does
+not report, the emitted relocations the code model does not allow and the items whose
+relocations are unknown (`Program.relocErrors`), as on x86-64 (`X86Asm.Program.checkLink`). It
+assumes stages 1 to 6 passed: on a program the structural checker refuses (an undeclared name,
+a label difference across sections, an operand outside the supported shapes) it may find
+nothing, since it works on the references and fixups those stages make the program's. The
+guarantee is `CheckedProgram.fixups_allowed`. -/
 def checkLink (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let e := checkCodeModel t p N L
+  let S := reportedItems e
   e ++ ((p.relocErrors t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt).filter fun (pos, _) =>
-    !e.any (·.itemPos? == some pos)).map relocError
+    !atItem S pos).map relocError
 
 theorem relocErrors_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
     (h : checkLink t p N L = []) :
@@ -751,7 +771,9 @@ theorem relocErrors_of_checkLink {t : Target} {p : Program} {N : Names} {L : Lay
   obtain ⟨h1, h2⟩ := h
   rw [h1] at h2
   rw [List.filter_eq_nil_iff] at h2
-  exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by simpa using h2 x hx
+  exact List.eq_nil_iff_forall_not_mem.mpr fun x hx => by
+    have := h2 x hx
+    simp [atItem_nil] at this
 
 /-- If the link checker finds nothing, every instruction of the program is encoded, so
 `itemFixups` has all its relocations. -/
@@ -805,8 +827,10 @@ without an `Error.relocKind` at an item `prior` reports (a local-only branch to 
 elsewhere, say, whose branch-target error gives the reason). -/
 def linkErrors (prior : List Error) (t : Target) (p : Program) (N : Names) (L : Layout.Layout) :
     List Error :=
-  if prior.isEmpty then checkLink t p N L else (checkLink t p N L).filter fun e =>
-    !(e.isUnencoded || (e.isRelocKind && prior.any (·.itemPos? == e.itemPos?)))
+  if prior.isEmpty then checkLink t p N L else
+  let S := reportedItems prior
+  (checkLink t p N L).filter fun e =>
+    !(e.isUnencoded || (e.isRelocKind && (e.itemPos?.map (atItem S)).getD false))
 
 end Interface
 
@@ -922,6 +946,34 @@ and `Program.allowed_of_relocErrors` (through `Interface.relocErrors_of_checkLin
 theorem checkLink : Interface.checkLink c.target c.program (Interface.names c.program)
     (Layout.finalLayout c.program) = [] :=
   c.parts.2.2.2.2.2.2.1
+
+/-! The link checker's guarantee. `Interface.checkLink` is stage 7: it assumes stages 1 to 6
+passed (the structural checker above all: every name declared or defined, every data word of a
+supported shape, a label difference within one section, every operand of a supported shape),
+since only then are an item's relocations, as GNU `as` emits them, its `itemFixups`. A checked
+program passes all of them (`wellFormed`, `parts`), so the guarantee is stated here. -/
+
+/-- **Every relocation of a checked program is allowed**: each fixup of each item
+(`itemFixups`) is of a kind the code model allows for its symbol, given the forcing evidence
+(`fixupAllowed`, `Program.relocInfo`), or one `as` resolves itself. -/
+theorem fixups_allowed {s : Section} (hs : s ∈ c.program.sections) {it : Item}
+    (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind} (hf : f ∈ itemFixups it) :
+    fixupAllowed c.target.codeModel it.isInstr
+      (c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs c.target.assumeCanonicalPlt
+        s.name.name f.symbol) f = true :=
+  Program.allowed_of_relocErrors (Interface.relocErrors_of_checkLink c.checkLink) hs hit hf
+
+/-- Every instruction of a checked program encodes (`Encode.encode`), so `itemFixups` has its
+relocations. -/
+theorem encode_ok {s : Section} (hs : s ∈ c.program.sections) {i : Instr}
+    (hit : Item.kraken (.instr i) ∈ s.items) : ∃ frag, Encode.encode i = .ok frag :=
+  Interface.encode_ok_of_checkLink c.checkLink hs hit
+
+/-- Every data word of a checked program has a modelled shape, so `itemFixups` has its
+relocations. -/
+theorem word_modelled {s : Section} (hs : s ∈ c.program.sections) {n : Nat} {e : ConstExpr}
+    (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
+  Interface.word_modelled_of_checkLink c.checkLink hs hit
 
 /-- Every instruction of a checked program encodes, with its features enabled. -/
 theorem instr_ok {pos : Pos} {i : Instr} (h : (pos, i) ∈ Interface.instrs c.program) :

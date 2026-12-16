@@ -771,15 +771,28 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
 * `ABS32` only under `nonPic`.
 
 Every instruction must also encode, and every data word must have a modelled shape
-(`AArch64.wordUnmodelled`: exactly the words the structural checker refuses, `.2byte g` and
-`.4byte .` among them), whatever they name, so that `itemFixups` has every relocation the item
-leaves (`Error.unencoded`, which `check` reports only when the structural and instruction
-checkers find nothing). The standalone link check therefore needs no structural premise. `CheckedProgram.checkLink` says a checked program passes it, and
-`Interface.encode_ok_of_checkLink`, `Interface.word_modelled_of_checkLink` and
-`Program.allowed_of_relocErrors` (through `relocErrors_of_checkLink`) say what that gives: every
-item's relocations are its `itemFixups`, and every emitted relocation's kind is `kindOk`
-for its symbol, given the forcing evidence. The rules on references as written (no `b`/`bl` to
-a nullable name, the writable words under `nonPic`, the addends, the alignments) are the
+(`AArch64.wordUnmodelled`: the words the structural checker refuses, `.2byte g` and `.4byte .`
+among them), so that `itemFixups` has the item's relocations (`Error.unencoded`, which `check`
+reports only when the structural and instruction checkers find nothing).
+
+`checkLink` is stage 7 of `check`, and it assumes that stages 1 to 6 passed. Its rules are
+about the references and fixups that those stages make the program's. They are not a second
+structural checker. Called on its own, on a program the structural checker refuses, it may find
+nothing. Three examples, each refused by `check` (`tests/A64LinkTests.lean`):
+
+* a label difference across sections (`.2byte .Lt-.Lb`, with `.Lt` in another section), for
+  which `as` emits `R_AARCH64_PREL16`;
+* an `adrp` to a name that is neither defined nor declared;
+* a branch to an undefined weak symbol written `w + (1 - 1)`, which `instrRefList` does not
+  read but the encoder reduces to `w`.
+
+So the guarantee is stated on a checked program. `CheckedProgram.fixups_allowed` says that every
+fixup of every item is of a kind the code model allows for its symbol, given the forcing
+evidence. `CheckedProgram.encode_ok` and `CheckedProgram.word_modelled` say that the fixups are
+the item's relocations. They combine `CheckedProgram.checkLink` with stages 1 to 6 through
+`Program.allowed_of_relocErrors`, `Interface.encode_ok_of_checkLink` and
+`Interface.word_modelled_of_checkLink`. The rules on references as written (no `b`/`bl` to a
+nullable name, the writable words under `nonPic`, the addends, the alignments) are the
 code-model checker's alone. The range theorem that uses them is step 16.6.
 
 The CLI case `tests/json/aarch64/valid/abs32.json` (a 4-byte absolute word) is accepted non-PIC

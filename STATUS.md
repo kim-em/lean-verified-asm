@@ -401,9 +401,10 @@
       canonical);
     - an `ABS64` word in `.tdata` is a dynamic word like one in `.data`, and to an undefined
       weak symbol a dynamic word has no addend (`ld` resolves it to `S + A`);
-    - the standalone link check reports every instruction the encoder does not encode and every
-      data word outside the modelled shapes (`.2byte g`, `.4byte .`) as `unencoded`, so its
-      guarantee needs no structural premise;
+    - the link check is stage 7 and assumes stages 1 to 6 passed; its guarantee is stated on a
+      checked program (`CheckedProgram.fixups_allowed`, `encode_ok`, `word_modelled`). It
+      still reports an instruction the encoder does not encode, and a data word outside the
+      modelled shapes, as `unencoded`;
     - GOT forms and scaled `:lo12:` accesses obey the layout rules too: no GOT form to a symbol
       of a non-allocated section, and a common symbol's alignment and extent bound the
       accesses to it;
@@ -1779,7 +1780,9 @@ this library at `076f3f98` (the milestone-13 split):
   - `AArch64Asm.Interface.referenceErrors`, `pageRefs` and `gotRefs` are gone. Stage 7 is
     `Interface.checkLink t p N L` (it was `referenceErrors cm p N L`), and it takes the whole
     `Target`. `CheckedProgram.parts` states `checkLink … = []` in its place, and
-    `CheckedProgram.checkLink` is new.
+    `CheckedProgram.checkLink` is new, with the link check's guarantee on a checked program
+    (`CheckedProgram.fixups_allowed`, `encode_ok`, `word_modelled`): `checkLink` alone assumes
+    stages 1 to 6 passed.
   - `Target` has `assumeCopyRelocs` and `assumeCanonicalPlt`, both off by default.
   - `Error` has `relocKind` and `unencoded`. A match on `Error` needs the two new cases.
   - The reference errors' texts are new. Each is `INSTR: REASON`, where `INSTR` is the

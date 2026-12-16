@@ -483,6 +483,23 @@ def wordDot : AArch64Asm.Program :=
 #guard ((prog [] [{ name := .data, items := [wordAt 2 (.sub (L "h") (L "g"))] }]).relocErrors
   .pic false false).isEmpty
 
+-- `checkLink` is stage 7 and assumes stages 1 to 6 passed: what only the structural checker
+-- refuses, `check` refuses. A label difference across sections (`as` emits `R_AARCH64_PREL16`):
+def crossDiff : AArch64Asm.Program :=
+  prog [] [{ name := .data, items := [Item.label ".Lb", wordAt 2 (.sub (L ".Lt") (L ".Lb"))] },
+    { name := .rodata, items := [Item.label ".Lt", Item.int 8 0] }]
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm => !(checkErrors (tgt cm) crossDiff).isEmpty
+-- An `adrp` to a name neither defined nor declared:
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
+  !(checkErrors (tgt cm true true) (prog (adrpAdd "undeclared"))).isEmpty
+-- A branch to an undefined weak symbol written `wk + (1 - 1)`, which the encoder reduces to
+-- `wk` (a `CALL26` against it):
+def weakSum : AArch64Asm.Program :=
+  prog [ins (.BL (.add (L "wk") (.sub (.int64 1) (.int64 1))))]
+#guard (match Encode.encode ⟨.W64, .BL (.add (L "wk") (.sub (.int64 1) (.int64 1)))⟩ with
+  | .ok frag => frag.fixups.map (·.symbol) == ["wk"] | .error _ => false)
+#guard [CodeModel.nonPic, .pie, .pic].all fun cm => !(checkErrors (tgt cm true true) weakSum).isEmpty
+
 -- The emitted-relocation check uses the code-model checker's forcing evidence: a reference
 -- from a non-allocated section forces no canonical PLT entry, so a `PREL32` there to an extern
 -- function relies on none, opted in or not; with a forcing reference elsewhere, it does.

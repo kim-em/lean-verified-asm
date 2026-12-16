@@ -38,8 +38,12 @@ emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
   references as written (no `b`/`bl` to a nullable name, the words of `functionWord`, the
   addends): those are the code-model checker's.
 
-The link checker that combines it with the code-model checker is `Interface.checkLink`; the
-range theorem that uses it is milestone 16's step 16.6.
+The link checker that combines it with the code-model checker is `Interface.checkLink`, stage 7
+of `Interface.check`. These are statements about `itemFixups`, which are an item's relocations
+as GNU `as` emits them only for a program that passes the earlier stages (every name declared
+or defined, word and operand shapes, label differences within one section). The guarantee for
+the program as linked is therefore stated on a checked program,
+`CheckedProgram.fixups_allowed`. The range theorem that uses it is milestone 16's step 16.6.
 -/
 
 @[expose] public section
