@@ -752,6 +752,52 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool
         {repr f.symbol}{AArch64.addendText f.addend}, at offset {off} of section {ls} (aligned to \
         {al}), not a multiple of {scale}")
 
+/-- Whether an 8-byte absolute word `r` in section `s` is a dynamic relocation (`R_AARCH64_ABS64`
+or `R_AARCH64_RELATIVE`) under `cm`: in an allocated, writable section (`Check.dynRelocOk`),
+under `pie` or `pic` for every symbol, and under `nonPic` for an indirect one (`SymInfo.pre`)
+that relies on no copy relocation or canonical PLT entry. -/
+def dynWord (cm : CodeModel) (s : Section) (si : SymInfo) (r : Ref) : Bool :=
+  r.field == .data false 8 && !r.got && Check.dynRelocOk s.name &&
+    (cm != .nonPic || (si.pre && !si.copyForced && !si.cpltForced))
+
+/-- A dynamic 8-byte word (`dynWord`) at offset `off` of section `s` must be at a multiple of 8:
+the AAELF64 dynamic relocations need an aligned place, and GNU `ld` emits one at any place
+without a diagnostic (black box, 2.42, 2.45.1, 2.46: `.8byte` at offset 1, 2 or 4 of an 8-aligned
+`.data` gives an unaligned `R_AARCH64_RELATIVE` or `R_AARCH64_ABS64`). The place is known to be
+aligned only when the section is guaranteed an alignment of 8 (`Names.align`) and `off` is a
+multiple of 8. -/
+def dynWordAlignIssue (N : Names) (s : Section) (off : Nat) : Option String :=
+  let al := N.align.getD s.name.name 1
+  if al % 8 == 0 && off % 8 == 0 then none
+  else if al % 8 != 0 then
+    some s!"an 8-byte word that is a dynamic relocation must be 8-aligned, but section \
+      {s.name.name} is guaranteed an alignment of {al} only, so its place's alignment is not \
+      known (GNU ld would emit an unaligned dynamic relocation without a diagnostic; align the \
+      section to 8, .p2align 3)"
+  else
+    some s!"an 8-byte word that is a dynamic relocation must be 8-aligned, but it is at offset \
+      {off} of section {s.name.name} (GNU ld would emit an unaligned dynamic relocation without \
+      a diagnostic)"
+
+/-- The symbols `as` keeps in a `CALL26`/`JUMP26` relocation (a label exported to the symbol
+table, or a name not defined here) that two `b`/`bl` of the program name with different
+addends. GNU `ld` routes every such branch out of reach through one veneer, which goes to the
+symbol plus one of the addends, so the other branch reaches the wrong address without a
+diagnostic (black box, 2.42, 2.45.1, 2.46: `bl f` and `bl f+4` to a global or hidden `f` 512 MiB
+away both reach `f`; `tests/aarch64/veneer.sh`). A local label, written against its section
+symbol (or, by `as` 2.46, a local function's own symbol), gets a veneer per addend. Whether a
+branch is out of reach is not known here, so every such pair is refused. -/
+def sharedVeneers (t : Target) (p : Program) (N : Names) (L : Layout.Layout) :
+    Std.HashSet Kraken.Label :=
+  let adds : Std.HashMap Kraken.Label (List Int) := p.sections.foldl (init := {}) fun m s =>
+    s.items.foldl (init := m) fun m it => (itemRefs it).foldl (init := m) fun m r =>
+      if !(r.field matches .branch26 _) || r.resolvedByAs (N.info t.codeModel s r.sym) then m
+      else if L.labels.contains r.sym && !N.ex.contains r.sym then m
+      else
+        let l := m.getD r.sym []
+        if l.contains r.addend then m else m.insert r.sym (r.addend :: l)
+  adds.fold (init := {}) fun S l ads => if ads.length > 1 then S.insert l else S
+
 /-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
 every reference of every item by `refMessage?`, with the evidence of copy relocations and
 canonical PLT entries (`SymInfo.copyForced`, `cpltForced`: under `nonPic`, opted in, and some
@@ -762,12 +808,20 @@ that `foldIssue` allows. -/
 def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let cm := t.codeModel
   let F := p.forced cm t.assumeCopyRelocs t.assumeCanonicalPlt
+  let V := sharedVeneers t p N L
   p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
     let pos := Pos.item si ii
     let info (l : Kraken.Label) : SymInfo := withForced F l (N.info cm s l)
     let txt := itemText it
     let refs := (itemRefs it).filterMap fun r =>
-      (refMessage? t N L s (info r.sym) r).map fun w => Error.reference pos s!"{txt}: {w}"
+      let w := (refMessage? t N L s (info r.sym) r).orElse fun _ =>
+        if (r.field matches .branch26 _) && V.contains r.sym && !r.resolvedByAs (info r.sym) then
+          some s!"a branch to {repr r.sym}{AArch64.addendText r.addend}, which another branch \
+            names with a different addend: GNU ld routes both through one veneer when they are \
+            out of reach, so one would reach the wrong address (use one addend, or a local label)"
+        else if dynWord cm s (info r.sym) r then dynWordAlignIssue N s (L.offset (si, ii))
+        else none
+      w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
       if !refs.isEmpty then refs else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i

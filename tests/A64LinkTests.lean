@@ -842,4 +842,47 @@ def nx (c : Code) : AArch64Asm.Section :=
 
 end Emitters
 
+/-! ## Unaligned dynamic words and shared veneers -/
+
+-- A dynamic 8-byte word (`R_AARCH64_RELATIVE`, `R_AARCH64_ABS64`) must be 8-aligned: GNU `ld`
+-- emits one at any place without a diagnostic (black box). At offset 1 of an 8-aligned writable
+-- section: refused where the word is dynamic (under `pie` and `pic` to a defined label; under
+-- `nonPic` to an extern), accepted where it is static.
+def wordAtOff (sec : SectionName) (pad : Nat) (s : String) (al : Bool := true) :
+    AArch64Asm.Section :=
+  { name := sec,
+    items := (if al then [.align 3 .explicit] else []) ++ .zero pad :: [wordAt 8 (L s)] }
+#guard verdicts (prog [] [wordAtOff rw 1 ".Ld"]) == [true, false, false]
+#guard verdicts (prog [] [wordAtOff rw 4 "eo"]) == [false, false, false]
+#guard verdicts (prog [] [wordAtOff rw 8 ".Ld"]) == [true, true, true]
+#guard verdicts (prog [] [wordAtOff rw 8 "eo"]) == [true, true, true]
+-- With a copy relocation forced, the word to `eo` is static under `nonPic`: no alignment needed.
+#guard verdicts (prog (adrpAdd "eo") [wordAtOff rw 4 "eo"]) (copy := true) == [true, false, false]
+-- A read-only or non-allocated section holds no dynamic word.
+#guard verdicts (prog [] [wordAtOff .rodata 1 ".Ld"]) == [true, false, false]
+-- In a section not guaranteed an alignment of 8, the place's alignment is not known.
+#guard verdicts (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) == [true, false, false]
+#guard (errText (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) (tgt .pie)).head?.map
+  (·.endsWith "so its place's alignment is not known (GNU ld would emit an unaligned dynamic \
+    relocation without a diagnostic; align the section to 8, .p2align 3)") == some true
+#guard (errText (prog [] [wordAtOff rw 1 ".Ld"]) (tgt .pie)) ==
+  ["sections[2].items[2]: .8byte .Ld: an 8-byte word that is a dynamic relocation must be \
+    8-aligned, but it is at offset 1 of section .data.x (GNU ld would emit an unaligned dynamic \
+    relocation without a diagnostic)"]
+
+-- Two `b`/`bl` to one global symbol with different addends: GNU `ld` routes both
+-- through one veneer when out of reach, so one reaches the wrong address (black box,
+-- `tests/aarch64/veneer.sh`). A local label gets a veneer per addend.
+def blAt (s : String) (a : Int64) : AArch64Asm.Item := ins (.BL (A64ProgramTests.plus s a))
+#guard verdicts (prog [blAt "f" 0, blAt "f" 4]) == [false, false, false]
+#guard verdicts (prog [blAt "f" 4, blAt "f" 4]) == [true, true, false]
+-- (A branch to a name not defined here has no addend at all, so only a definition is at risk.)
+def farSec : AArch64Asm.Section :=
+  { name := .custom ".far" { exec := true }, items := [Item.label ".Lfar", ret, ret] }
+#guard verdicts (prog [blAt ".Lfar" 0, blAt ".Lfar" 4] [farSec]) == [true, true, true]
+#guard (errText (prog [blAt "f" 0, blAt "f" 8])).head? ==
+  some "sections[0].items[3]: bl (f + 0): a branch to \"f\", which another branch names with a \
+    different addend: GNU ld routes both through one veneer when they are out of reach, so one \
+    would reach the wrong address (use one addend, or a local label)"
+
 end A64LinkTests

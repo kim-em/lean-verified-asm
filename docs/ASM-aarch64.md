@@ -873,6 +873,25 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   `ldr x0, [x0, :lo12:f]` and `f+8` ("relocation truncated to fit") and links `f+4`. The alignment of a copied object, which `ld` chooses, and of another object's
   label (an undefined hidden symbol) is not known here: a misaligned access to one is the
   user's, and `ld` refuses it rather than mislinking.
+* **Dynamic words are 8-aligned.** An 8-byte absolute word that is a dynamic relocation (in an
+  allocated, writable section: under `pie` and `pic` always, `R_AARCH64_RELATIVE` or
+  `R_AARCH64_ABS64`; under `nonPic` to an indirect name that relies on no copy or canonical PLT
+  entry) is at a multiple of 8 at the final layout, in a section guaranteed an alignment of 8
+  (`dynWordAlignIssue`). The AAELF64 dynamic relocations need an aligned place, and `ld` emits an
+  unaligned one without a diagnostic. Black box, 2.42, 2.45.1 and 2.46: `.8byte` at offset 1,
+  2 or 4 of an 8-aligned `.data` gives an unaligned `R_AARCH64_RELATIVE` (`-pie`, `-shared`) or
+  `R_AARCH64_ABS64` (a shared library's object; also non-PIE). glibc under QEMU applies them
+  correctly, but the place does not meet the ABI's requirement. In a section not guaranteed
+  8-alignment the place's alignment is not known, and the checker says so.
+* **One addend per branch target.** No two `b`/`bl` of the program that `as` leaves to the
+  linker name one global symbol with different addends (`sharedVeneers`). Out of reach, `ld`
+  routes every such branch through one veneer, which goes to the symbol plus one of the
+  addends, so the other branch reaches the wrong address, silently. Black box, 2.42, 2.45.1 and
+  2.46 (`tests/aarch64/veneer.sh` on the link-model branch): `bl f` and `bl f+4` to a global or
+  hidden `f` 512 MiB away both reach `f`. To a local label, written against its section symbol,
+  `ld` makes a veneer per addend (and so for a local function, whose symbol `as` 2.46 keeps).
+  Whether a branch is out of reach is not known here, so every such pair is refused. Branches in
+  other objects of the link are the user's: the same applies to them.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
   or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
   `ld` fills the GOT slot of such a symbol with its offset in the section. The checker sees only
