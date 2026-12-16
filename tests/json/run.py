@@ -608,12 +608,14 @@ def deep_nesting(v):
             ("x86_64 add", chain(2000, lambda e: ["add", e, 1]), x86)]:
         doc = wrap(e)
         ok, ref_ok, t, r = True, True, None, None
+        # CPU time of this thread, so time spent descheduled on a loaded machine counts
+        # towards neither measurement.
         for _ in range(3):
-            t0 = time.perf_counter()
+            t0 = time.thread_time()
             ok = v.is_valid(doc) and ok
-            t1 = time.perf_counter()
+            t1 = time.thread_time()
             ref_ok = reference.is_valid(e) and ref_ok
-            t2 = time.perf_counter()
+            t2 = time.thread_time()
             t = t1 - t0 if t is None else min(t, t1 - t0)
             r = t2 - t1 if r is None else min(r, t2 - t1)
         if not ok:
