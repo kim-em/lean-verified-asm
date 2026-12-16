@@ -1885,7 +1885,7 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* ELF hygiene and the link oracle (milestone 16), and the TLS lowering (20);
+* the TLS lowering (milestone 20);
 * AAPCS64 frames, CFI emission, the classifier and varargs (milestone 17, integer part; floating
   point and HFAs in milestone 18);
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
