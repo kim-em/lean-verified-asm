@@ -123,6 +123,9 @@ structure OracleArch (A : Arch) where
   /-- The widths, in bytes, of the absolute data words `sym + a` the generator draws (AArch64
   has no 1- and 2-byte symbolic words). -/
   absWordWidths : List Nat := [1, 2, 4, 8]
+  /-- Whether the generator keeps the absolute and PC-relative words it draws in thread-local
+  data (x86-64: no, it replaces them with constants). -/
+  tlsWords : Bool := false
   /-- A constant data word of `n` bytes. -/
   constWord : Nat → Int → Item A
   /-- `sym + a` as a data word of `n` bytes. -/
@@ -313,9 +316,11 @@ def genFragment (oa : OracleArch A) (s : SectionName) : GenP A (Array (PItem A))
           let mut items := #[]
           for _ in [0:(← liftG (below 4)) + 1] do
             let it ← liftG (genDataItem oa)
-            -- No relocations in TLS data.
+            -- No relocations in TLS data, but for the absolute and PC-relative words of an
+            -- architecture that keeps them (`tlsWords`).
             let it := if s.isTls then match it with
-              | .abs .. | .pc .. | .modW .. => pInt 4 7 | i => i else it
+              | .abs .. | .pc .. => if oa.tlsWords then it else pInt 4 7
+              | .modW .. => pInt 4 7 | i => i else it
             items := items.push it
           pure items
       let size := (body.toList.map PItem.size).sum
@@ -570,6 +575,10 @@ structure ASec where
   entsize : Nat
   size : Nat
   align : Nat
+  /-- The file offset (`Off`) and `sh_info` (`Inf`: for a relocation section, the index of
+  the section it applies to). -/
+  offset : Nat := 0
+  info : Nat := 0
   deriving Repr, Inhabited
 
 /-- The text of the first `k` blank-separated tokens of `s` (after its first character, a
@@ -603,11 +612,12 @@ def parseSections (out : String) : List ASec :=
     guard (n ≥ 8)
     let al ← t[n-1]?.bind String.toNat?
     let noFlags := (t[n-7]?.map (·.length)) == some 16
-    let (flags, es, size, ty, nameEnd) :=
-      if noFlags then ("", t[n-4]!, t[n-5]!, t[n-8]!, n - 8)
-      else (t[n-4]!, t[n-5]!, t[n-6]!, t[n-9]!, n - 9)
+    let (flags, es, size, off, ty, nameEnd) :=
+      if noFlags then ("", t[n-4]!, t[n-5]!, t[n-6]!, t[n-8]!, n - 8)
+      else (t[n-4]!, t[n-5]!, t[n-6]!, t[n-7]!, t[n-9]!, n - 9)
     return { idx, name := prefixTokens nameEnd rest, type := ty, flags,
-             entsize := (hexVal es).getD 0, size := (hexVal size).getD 0, align := al }
+             entsize := (hexVal es).getD 0, size := (hexVal size).getD 0, align := al,
+             offset := (hexVal off).getD 0, info := (t[n-2]?.bind String.toNat?).getD 0 }
 
 structure ASym where
   value : Nat
@@ -650,17 +660,24 @@ structure ARel where
   addend : Int
   /-- The symbol's index in the symbol table (`r_info >> 32`, ELF64). -/
   symIdx : Nat
+  /-- The file offset of the relocation section holding it, which `compare` maps to the
+  section it applies to (by the header's `sh_info`, `Obj.relocated`); `sec` is that section's
+  name as the relocation section's name suggests, before. -/
+  relOff : Nat := 0
   deriving Repr, Inhabited
 
-/-- `readelf -rW`: the symbol index from `Info`; the symbol name and addend are split at the
-last ` + ` or ` - `. -/
+/-- `readelf -rW`: the relocation section's file offset from its heading, the symbol index from
+`Info`; the symbol name and addend are split at the last ` + ` or ` - `. -/
 def parseRelocs (out : String) : List ARel := Id.run do
   let mut sec := ""
+  let mut relOff := 0
   let mut rels := #[]
   for line in out.splitOn "\n" do
     if line.startsWith "Relocation section '" then
-      let name := ((sdrop line 20).splitOn "' at offset").head!
+      let parts := (sdrop line 20).splitOn "' at offset "
+      let name := parts.head!
       sec := if name.startsWith ".rela" then sdrop name 5 else name
+      relOff := ((parts[1]?.bind fun r => (r.splitOn " ").head?).bind hexVal).getD 0
       continue
     let (fs, rest) := fields 4 line
     let some off := fs[0]?.bind hexVal | continue
@@ -676,7 +693,7 @@ def parseRelocs (out : String) : List ARel := Id.run do
       else if partsM.length ≥ 2 then
         (" - ".intercalate partsM.dropLast, -((hexVal partsM.getLast!).getD 0 : Int))
       else (rest, 0)
-    rels := rels.push { sec, offset := off, type := ty, sym, addend, symIdx }
+    rels := rels.push { sec, offset := off, type := ty, sym, addend, symIdx, relOff }
   return rels.toList
 
 /-- `objdump -s`: section name → bytes. -/
@@ -795,6 +812,12 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     | some i => (o.secs.find? (·.idx == i)).map (·.name) |>.getD s!"?{i}"
     | none => ndx
   let secOf (name : String) := o.secs.find? (·.name == name)
+  -- Each relocation's section: the one its relocation section's header applies it to
+  -- (`sh_info`), found by the header's file offset, not by its name.
+  let rels := o.rels.map fun r =>
+    match o.secs.find? fun h => h.offset == r.relOff && (h.type == "RELA" || h.type == "REL") with
+    | some h => { r with sec := ((o.secs.find? (·.idx == h.info)).map (·.name)).getD s!"?{h.info}" }
+    | none => { r with sec := s!"?(a relocation section at {r.relOff})" }
   -- Local commons: allocated in `.bss` after its contents, in the order of the `.comm`
   -- directives: those `.comm` items place, in program order, then the others in symbol order.
   let mut bssEnd := ((m.secs.find? (·.name == ".bss")).map (·.bytes.size)).getD 0
@@ -818,6 +841,8 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
   -- Sections.
   for e in secs do
     let some a := secOf e.name | fail s!"section {e.name} missing"; continue
+    let k := (o.secs.filter (·.name == e.name)).length
+    if k > 1 then fail s!"section {e.name}: {k} sections of that name"
     let fl := e.sec.flags
     let ty := if fl.nobits then "NOBITS" else "PROGBITS"
     let (size, al) := if e.name == ".bss" then (bssEnd, bssAlign) else (e.bytes.size, e.log2Align)
@@ -997,11 +1022,11 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
       else if r.addend != 0 && (o.secs.find? (·.name == secName a.ndx)).any (·.flags.contains 'M') then
         (.merge (secName a.ndx) a.value, r.addend)
       else (.loc (secName a.ndx) (a.value + r.addend), 0)
-  for r in o.rels do
+  for r in rels do
     if let some a := o.syms.find? (·.num == r.symIdx) then
       if a.type != "SECTION" && a.name != r.sym then
         fail s!"{r.sec}+{r.offset}: relocation names {r.sym}, but its symbol {r.symIdx} is {a.name}"
-  let actRels := (o.rels.filter (progSecs.contains ·.sec)).map fun r =>
+  let actRels := (rels.filter (progSecs.contains ·.sec)).map fun r =>
     let (t, a) := normActual r
     (r.sec, r.offset, r.type, t, a)
   let key (x : String × Nat × String × RelTarget × Int) := s!"{x.1}|{x.2.1}"

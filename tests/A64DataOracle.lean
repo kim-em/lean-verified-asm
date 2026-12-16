@@ -143,6 +143,7 @@ def a64Oracle : OracleArch A where
   ret := pRet
   instrLog2Align := 2
   absWordWidths := [4, 8]
+  tlsWords := true
   constWord n v := .kraken (.word n (.int64 (Int64.ofInt v)))
   absWord n t a := .kraken (.word n (.add (.label t) (.int64 (Int64.ofInt a))))
   pcWord n t a :=
@@ -182,7 +183,8 @@ absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated se
 not thread-local (and for an absolute word writable, unless under non-PIC), to a label of an
 allocated section that is not thread-local, either no symbol's or a local or hidden symbol's
 defined at it (not weak, not common), at an address within the label's section (by the model,
-`layout`); and a difference of two such labels of one section that is not mergeable, of 4 or 8
+`layout`), and under non-PIC an absolute 8-byte word in writable data to an extern object
+that is not weak; and a difference of two such labels of one section that is not mergeable, of 4 or 8
 bytes, or of 2 (1) in a section of fewer than 32768 (128) bytes. Nothing in it is preemptible,
 needs a text relocation, folds to a weak label or may overflow. -/
 def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run do
@@ -196,6 +198,12 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
     | some (sy : Symbol) => sy.binding != Binding.weak && (match sy.definition with
         | some (.atLabel ..) => true
         | _ => false) && (sy.binding == Binding.«local» || sy.visibility == Visibility.hidden)
+  -- An extern object, not weak: under non-PIC an `ABS64` word in writable data is a dynamic
+  -- relocation to it, with no copy relocation.
+  let externObject (l : String) : Bool :=
+    match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
+    | some (sy : Symbol) => sy.definition.isNone && sy.binding == Binding.global && sy.type == SymType.object
+    | none => false
   let okTarget (l : String) (a : Int) : Bool :=
     match m.labels[l]?, symOk l with
     | some (sec, off), true =>
@@ -208,7 +216,7 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
     unless okSec sn do continue
     for (e, ii) in es.zipIdx do
       let ok : Bool := match e with
-        | .absW 8 l a => absOk sn && okTarget l a
+        | .absW 8 l a => absOk sn && (okTarget l a || (nonPic && sn.flags.write && externObject l))
         | .absW 4 l a => nonPic && okTarget l a
         | .pcW _ l a => okTarget l a
         | .diffW n l1 l2 =>
@@ -588,6 +596,27 @@ def tdataPreProgram (cm : CodeModel) : Draft A :=
       (.tdata, #[pAlign 3, wAbs 8 "eo" 0, wAbs 8 "eo" 8] ++ (if cm == .pic then #[wAbs 8 "d" 4] else #[]))],
     symbols := (refSyms ++ [({ name := "eo", type := .object } : Symbol)]).toArray }
 
+/-- Plain non-PIC, no opt-in: `ABS64` words in `.data` to an extern object `eo`, the only
+references to it (a dynamic relocation, no copy relocation). -/
+def absExternProgram : Draft A :=
+  { sections := #[(.text, #[pLabel "f", pRet, pLabel ".Lf_end"]),
+      (.data, #[pAlign 3, wAbs 8 "eo" 0, wAbs 8 "eo" 16])],
+    symbols := #[fnSym "f" ".Lf_end", { name := "eo", type := .object }] }
+
+/-- Relocations in reopened thread-local sections, whose offsets include the earlier fragments'
+bytes: `.tdata` and a custom `.tdata.r`, each in two fragments with `.data` between, words in
+both (non-PIC). -/
+def tlsReopenProgram : Draft A :=
+  let tr : SectionName := .custom ".tdata.r" { write := true, tls := true }
+  { sections := #[(.data, refData),
+      (.tdata, #[pAlign 3, pLabel "t1", pInt 4 1, wPc 4 "h" 0, wAbs 8 "lo" 8]),
+      (tr, #[pAlign 3, pLabel "t2", pZero 12, wAbs 8 "h" 0]),
+      (.data, #[pAlign 3, pLabel ".Lmid", pZero 8]),
+      (.tdata, #[pInt 1 3, pAlign 3, wAbs 8 ".Ld" 4, wPc 8 ".Lmid" 0, wAbs 4 "h" 2]),
+      (tr, #[wPc 4 "lo" 0, wAbs 8 ".Lmid" 0])],
+    symbols := (refSyms ++ [({ name := "t1", type := .tlsObject, definition := some (.atLabel (.bytes 8)) } : Symbol),
+      { name := "t2", type := .tlsObject, definition := some (.atLabel (.bytes 12)) }]).toArray }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
@@ -595,6 +624,7 @@ def fixtures : List (String × Draft A × Target) :=
    ("kinds-pic", kindsProgram .pic, { codeModel := .pic }),
    ("ro-prel-pie", roPrelProgram, { codeModel := .pie }), ("ro-prel-pic", roPrelProgram, { codeModel := .pic }),
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
+   ("abs-extern", absExternProgram, {}), ("tls-reopen", tlsReopenProgram, {}),
    ("narrow", narrowProgram, {}), ("narrow-pie", narrowProgram, { codeModel := .pie }),
    ("narrow-pic", narrowProgram, { codeModel := .pic }), ("relax", relaxProgram, {}),
    ("prel32-copy", prelForceProgram 4 "eo" .object, { assumeCopyRelocs := true }),
@@ -857,9 +887,13 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
     -- A code mark inside an instruction (the `ret` at 16) fails, though the runs agree.
     ("runs, $x inside an instruction", a64Oracle, o.withMark ".text" "$x" 17, f,
       some "mapping symbol $x at .text+17: code, not at a multiple of 4"),
+    -- A second section named `.data` fails.
+    ("sections, duplicate", a64Oracle,
+      { o with secs := o.secs ++ ((o.secs.find? (·.name == ".data")).map fun a => { a with idx := o.secs.length }).toList }, f,
+      some "section .data: 2 sections of that name"),
     -- An unexpected section with contents fails.
     ("sections, extra", a64Oracle,
-      { o with secs := o.secs ++ [ASec.mk o.secs.length ".rodata.extra" "PROGBITS" "A" 0 8 1] }, f,
+      { o with secs := o.secs ++ [ASec.mk o.secs.length ".rodata.extra" "PROGBITS" "A" 0 8 1 0 0] }, f,
       some "section .rodata.extra: in the object, not the model's"),
     -- 4. Ignored symbols, by section: a `$d` in `.eh_frame` is ignored only there.
     ("ignored", a64Oracle, o.withMark ".eh_frame" "$d" 4, f, none),
@@ -897,7 +931,11 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
       let o3 := { ok with
         syms := ok.syms ++ [{ a with value := a.value + 4, num := n }]
         rels := ok.rels.map fun x => if x.sec == rl.sec && x.offset == rl.offset then { x with symIdx := n } else x }
+      -- `.rela.data.rel.ro` applied to `.data` (its `sh_info`) fails, whatever its name says.
+      let o4 := { ok with secs := ok.secs.map fun a => if a.name == ".rela.data.rel.ro" then
+          { a with info := ((ok.secs.find? (·.name == ".data")).map (·.idx)).getD 0 } else a }
       cases := cases ++ [("relocation by index", a64Oracle, o2, fk, some "relocations differ"),
+        ("relocations, sh_info", a64Oracle, o4, fk, some "relocations differ"),
         ("relocation by index, global", a64Oracle, o3, fk, some "symbol d: 2 entries")]
     | _, _ => msgs := msgs.push "hooks: no GOT relocation against d in kinds"
   | .error e => msgs := msgs.push s!"hooks: {e}"

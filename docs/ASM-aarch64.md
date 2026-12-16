@@ -1409,7 +1409,7 @@ with `--assume-copy-relocs` and `--assume-canonical-plt`, PIE, PIC, in turn), pr
 program, assembles it with `as --fatal-warnings`, and compares the object (`readelf`, `objdump
 -s`) with a layout model computed independently of the printer:
 
-* the object's sections: only the model's, the default `.text`, `.data` and `.bss` empty, and
+* the object's sections: exactly one of each name the model has, the default `.text`, `.data` and `.bss` empty, and
   metadata (relocations, symbol and string tables, notes, `.eh_frame`, `.debug_*`);
 * every section's type, flags, entry size, alignment (a section holding an instruction is at
   least 4-byte aligned) and contents: instructions' bytes (the encoder's fragment, relocated
@@ -1421,7 +1421,8 @@ program, assembles it with `as --fatal-warnings`, and compares the object (`read
   end included), each local, of size 0 and of type `TLS` in a thread-local section, a code
   mark at a multiple of 4; one symbol table entry per declared name;
 * every relocation (`R_AARCH64_*`, offset, symbol or section offset, addend), the GOT ones
-  against the symbol, each target found by its symbol index: both the draft's expectations and
+  against the symbol, each target found by its symbol index and each relocation's section by its
+  relocation section's `sh_info`: both the draft's expectations and
   the checked program's own fixups
   (`itemFixups` at `Layout.finalLayout`'s offsets, less those `as` resolves), normalized as
   `as` folds them (a label of a mergeable section with a nonzero addend kept as the entry and
@@ -1442,14 +1443,16 @@ reported; a word every target must accept by construction (an absolute or PC-rel
 a writable section, or a PC-relative one in any allocated section, to a local or hidden label
 within its section; under non-PIC an absolute word in any allocated section too; a 4- or 8-byte
 difference of two such labels of one section that is not mergeable, or a narrower one that
-cannot overflow) is never
+cannot overflow; under non-PIC an `ABS64` word in writable data to an extern object) is never
 replaced: its refusal fails. Fixtures cover every relocation kind in scope with symbols and addends under each code
 model and with the opt-ins (`b` and `bl` with addends included, to a global and a local function of
 another section, the GOT to an undefined weak name, words in `.tdata` to ordinary names, `ABS32`
 ones forced by an `adrp`, words in custom thread-local sections, PC-relative words in
 read-only sections under PIE and PIC, a `PREL32` or `PREL64` word as the only reference that
 forces a copy relocation or a canonical PLT entry, `.tdata` `ABS64` words to preemptible names
-under PIE and PIC, label differences under every code model), the branches and `adr` `as`
+under PIE and PIC, label differences under every code model, `ABS64` words to an extern
+object under plain non-PIC, relocations in reopened thread-local sections; the generator keeps
+its absolute and PC-relative draws in thread-local data, where x86-64's replaces them), the branches and `adr` `as`
 resolves, label differences of 1 to 8 bytes, a branch `check` relaxes (with a relocation, a
 label difference and an alignment after it, against the relaxed layout), the mapping runs and
 alignments, the thread-local sections, the binding combinations, strings, names and `.comm`
