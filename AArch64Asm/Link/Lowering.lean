@@ -119,13 +119,15 @@ neither, gap A5), so the call is at an address A64 could fetch from, its return 
 `P + 4` or
 `P + 16` (`linkedCall_end`), and a resolved target is 4-aligned too (`Call26At.target_aligned`).
 
-The call sits anywhere in its link unit, `before ++ (linkedCall … ++ rest)` (`callUnit`), at
-`P = addrOf before.length` (`Eventually.lift_mid`), and `Veneer` is over that whole executable,
-so a PLT entry or a veneer may be modelled before the call (`.plt` usually precedes `.text`) or
-after it. Executed stub code must be representable there, as Kraken AArch64 instructions:
-`Veneer` is not an opaque summary of a transfer but a run of that executable
-(`Eventually (step1 E)`), so a stub Kraken cannot express (an authenticating `-z pac-plt` entry,
-with `autia1716`) cannot be traversed in the model at all.
+The call sits anywhere in its link unit, `before ++ (linkedCall … ++ rest)` (`callUnit`), at `P =
+addrOf before.length` (`Eventually.lift_mid`), and `Veneer` is over that whole executable, so a PLT
+entry or a veneer may be modelled before the call (`.plt` usually precedes `.text`) or after it.
+Executed stub code must be representable there, as Kraken AArch64 instructions: `Veneer` is not an
+opaque summary of a transfer but a run of that executable, guarded so that it stops at the first
+visit to the binding (`Eventually (stepUntil E a)`: a stub that reaches `a` with an argument
+register clobbered and comes back later with it restored does not satisfy it), so a stub Kraken
+cannot express (an authenticating `-z pac-plt` entry, with `autia1716`) cannot be traversed in the
+model at all.
 `call_correct` reaches the model's address `a`, the binding (`M.bind sym`), and takes no
 `hplace`: that the image's selected binding is at `a` is the image assumption's. Only
 `call_direct_correct` takes `hplace`, and only for the unit's own labels (the label `sym` at
@@ -1200,12 +1202,14 @@ theorem call_direct_correct (cm : CodeModel) (skip : Kraken.Label) (hdirect : M.
     (fun st hst => by simpa [callBytes, CodeModel.callAccess] using hst) h
 
 include hwf in
-/-- **Copy relocations: data address.** For a preemptible name bound to a definition in the
-unit, a non-PIC executable (`M.inUnit sym`: the executable's copy of a shared library's data
-object, or a definition from another of its objects), the direct sequence
-`adrp Xd, sym; add Xd, Xd, :lo12:sym` leaves the address it binds to in `dst`, as the GOT access
-of `dataAddr_correct` does from this or any other module that looks the name up (`Wf.lookup`).
-The loader assumption is `Wf.sel_inUnit`: every reference binds to that definition. -/
+/-- **Copy relocations: data address.** For a preemptible name bound to a definition in the unit, a
+non-PIC executable (`M.inUnit sym`: the executable's copy of a shared library's data object, or a
+definition from another of its objects), the direct sequence `adrp Xd, sym; add Xd, Xd, :lo12:sym`
+leaves the address it binds to in `dst`, as the GOT access of `dataAddr_correct` does. That is this
+model's binding. That other modules' lookups get the same address needs those lookups to select the
+copy: `Wf.sel_inUnit` equates `sel` and `localDef` within one model, and `Wf.lookup` rules out local
+binding, but neither relates different lookup scopes, and a module using `RTLD_DEEPBIND` can select
+the provider's original object instead (`VerifiedAsm.Link.LinkCore.Wf.sel_inUnit`). -/
 theorem dataAddr_copy_correct (cm : CodeModel) (dst : XReg) (hunit : M.inUnit sym = true)
     (before : Code) [l : WellFormedLayout (before ++ (CodeModel.dataAddr cm false sym dst ++ rest))]
     (hplace : ∀ x,

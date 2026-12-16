@@ -656,16 +656,20 @@ from a shared library (`--pic`, linked `-shared -z text`), run from an executabl
 define the symbol (`tests/aarch64/lib/weak_call_absent.s`: the call is skipped) and from one
 that does (`weak_call_present.s`: the library's slot reaches it).
 
-Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
-(`pre := false`) relies on the copy relocation or canonical PLT entry. It forces it itself only
-from an allocated section, a TLS one included (`Check.forcesCopy`, `Check.forcesCanonicalPlt`;
-see below).
-From a non-allocated section another reference of the program must force it, or the checker
-refuses the sequence. `tests/A64LinkTests.lean` checks the emitted text, and that every
-emitter's output for every kind of name passes `check` under the code model it was emitted
-for. `--pic`'s output passes under every code model, into every register.
-`AArch64Asm.Link.Lowering` proves that each sequence computes the name's binding (see "The
-lowering theorems" below).
+Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name (`pre :=
+false`) relies on the copy relocation or canonical PLT entry. It forces it itself only from an
+allocated section, a TLS one included (`Check.forcesCopy`, `Check.forcesCanonicalPlt`; see below).
+From a non-allocated section another reference of the program must force it, or the checker refuses
+the sequence. `tests/A64LinkTests.lean` checks the emitted text, and that every emitter's output for
+every kind of name passes `check` under the code model it was emitted for. `--pic`'s output passes
+under every code model, into every register. `AArch64Asm.Link.Lowering` proves that each sequence
+computes the name's binding (see "The lowering theorems" below), but that coverage is narrower than
+the checker's portability: the address and load theorems (`dataAddr_correct`, `funcAddr_correct`,
+`dataLoad_correct`) need the emitter's `pre` to be the model's `M.pre sym`. A GOT sequence emitted
+with `pre = true` for a default-visible definition under `pic` passes the `pie` checker, but a `pie`
+model that `LinkCore.Agrees` with it has `M.pre sym = false`, so the high-level theorems and the
+`pie` range theorem cannot use one model for it. That sequence is covered by the GOT sequence lemmas
+(`gotAddr_runs`, `gotLoad_runs`), which compute whatever the slot holds.
 
 The rules come from black-box probes of GNU `ld`. Binutils 2.42, 2.45.1 and 2.46 behave
 identically. In the table, ✓ means accepted, ✗ refused, and "opt-in" means accepted only with
@@ -1317,12 +1321,14 @@ needs a binding, so a missing lookup is never read as 0.
   PLT entry in a non-PIC executable, a call that reaches the entry (the executable's own) stops
   there, not at the function's body behind it; a shared object's call through its own PLT
   bypasses the entry and is not covered ("Not covered").
-* `dataAddr_copy_correct`, `dataLoad_copy_correct`, `funcAddr_plt_correct`: for an `inUnit`
-  name (a copy relocation, a canonical PLT entry, or another object's definition), the direct
-  sequences compute the binding too: this model's binding. For `funcAddr_plt_correct`, that other
-  modules' GOT references agree with it is the canonical-PLT lookup contract, not a consequence
-  of `inUnit`: for a protected function a shared library's own reference sees the body while the
-  executable sees its canonical PLT entry ("References `ld` links wrongly", above).
+* `dataAddr_copy_correct`, `dataLoad_copy_correct`, `funcAddr_plt_correct`: for an `inUnit` name (a
+  copy relocation, a canonical PLT entry, or another object's definition), the direct sequences
+  compute the binding too: this model's binding. For the copy theorems, other modules' lookups agree
+  only if they select the copy (`Wf.sel_inUnit`; `RTLD_DEEPBIND` is a counterexample). For
+  `funcAddr_plt_correct`, that other modules' GOT references agree with it is the canonical-PLT
+  lookup contract, not a consequence of `inUnit`: for a protected function a shared library's own
+  reference sees the body while the executable sees its canonical PLT entry ("References `ld` links
+  wrongly", above).
 
 **Not covered.**
 
@@ -1338,12 +1344,13 @@ needs a binding, so a missing lookup is never read as 0.
   "Function Addresses"). The model has one binding per name, here the canonical entry, so such a
   call does not reach `M.bind` and is outside it: the call theorems cover the calls that do reach
   the canonical entry (the executable's own, with `Veneer` from their target to the entry).
-* Traversing a PAC-enabled PLT entry (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt`
-  slot and the entry authenticates it with `autia1716`, which Kraken's instruction type lacks.
-  `Veneer` is not an opaque summary of the transfer but a run of the same Kraken executable
-  (`Eventually (step1 E)`), so leaving the instruction out does not supply the steps: a call
-  through such an entry to a different address is outside the faithful model. A call whose
-  binding is the entry itself, stopping there (`Veneer.refl`), is a separate case, covered.
+* Traversing a PAC-enabled PLT entry (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt` slot
+  and the entry authenticates it with `autia1716`, which Kraken's instruction type lacks. `Veneer`
+  is not an opaque summary of the transfer but a run of the same Kraken executable, stopping at the
+  first visit to the binding (`Eventually (stepUntil E a)`), so leaving the instruction out does not
+  supply the steps: a call through such an entry to a different address is outside the faithful
+  model. A call whose binding is the entry itself, stopping there (`Veneer.refl`), is a separate
+  case, covered.
 * A name bound to an `STT_GNU_IFUNC` definition (in another object; the program cannot define
   one): its symbol value, the resolver, is not its callable address, and the model has one
   address per name. That no name the sequences reach is an IFUNC is a whole-link requirement,

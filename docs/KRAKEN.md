@@ -122,9 +122,11 @@ register offset, `br`, `ret`) is there.
 A1. **`kstep` with a symbolic register.** On an instruction whose register is a variable,
     `kstep` unfolds `Reg64s.getXReg`/`setXReg` into 31-way `match`es (as on x86, gap B1), and
     there are no `getXReg_setXReg` lemmas (`AArch64Asm.StepLemmas` has them, for the
-    postconditions). `ConstPool.lean` and `AArch64Asm.Link.Lowering` split on the register and
-    step each of the 31 cases; for the two- and three-instruction sequences of the lowering
-    theorems that is fast (about 15 s for the whole file).
+    postconditions). `ConstPool.lean` and, in `AArch64Asm.Link.Lowering`, `gotAddr_runs` and
+    `gotLoad_runs` split on the register and step each of the 31 cases. The direct sequences
+    there (`pageAddr_at`, `pageLoad_at`, `pageAddrLoad_at`) instead step by hand with a symbolic
+    register (`step_at_withResolver`, with `setRegOrZr_reg`, `setRegOrSp_reg`, `getRegOrSp_reg`,
+    `setXReg_setXReg`), the pattern for a sequence at an unknown index of a program.
 A2. **`sp`-based accesses are not stepped by `kstep`.** `AddrExpr.checkSPAlignment`'s test is
     left as an `if`, so the `load_sep`/`store_sep` spec lemmas are not applied; `Frame.lean`
     steps each `stp`/`ldp`/`str`/`ldr` through `sp` with `kstep 1`, discharges the test and
