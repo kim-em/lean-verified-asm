@@ -49,8 +49,8 @@
    (or the case's `stderr`) on stderr. (The Lean decoder's verdict on each, and its error
    message, are checked by `lake test`: `tests/A64JsonTests.lean`.) The end-to-end programs of
    `tests/aarch64/e2e/` must be valid against the schema too (`tests/aarch64/e2e.sh` runs them).
-5. Deep nesting: constants nested 2000 levels deep validate in under 5 s, for both targets
-   (`deep_nesting`).
+5. Deep nesting: constants nested 2000 levels deep validate in at most 16 times the time a
+   minimal recursive schema takes on them, for both targets (`deep_nesting`).
 6. Output failures: writing to `/dev/full` (the flush fails; also with `--emit=obj`) and past a file-size limit with
    `SIGXFSZ` ignored (the write fails) exit 5. (With the default disposition the limit kills
    the process with `SIGXFSZ`; that is not tested.)
@@ -565,13 +565,25 @@ def aarch64_fixtures(v, tmp):
 
 
 def deep_nesting(v):
-    """Validation time is linear in the nesting depth of constant expressions: a program whose
-    constant nests 2000 levels deep (unary and binary AArch64 operators, and x86-64's `add`)
-    validates in under 5 s (about 1 s here). A schema that tries every recursive alternative on
-    each operand takes time exponential in the depth; one whose failed alternatives (`oneOf`)
-    format the rest of the expression in their error messages takes quadratic time (7 to 10 s
-    at this depth)."""
+    """Validating deeply nested constant expressions costs no more than validating them against
+    a minimal recursive schema, up to a constant factor. A program whose constant nests 2000
+    levels deep (unary and binary AArch64 operators, and x86-64's `add`) is validated against
+    the schema, and its constant alone against `reference` (any integer, string or array of
+    them), and the test fails if the first takes more than 16 times as long as the second.
+
+    The bound is relative, not a wall-clock limit, so that a loaded machine does not fail the
+    test (#94, as #91 did for the link oracle): each time is the fastest of three runs, the two
+    validations alternate, and both run in the same process and validator class. It is not a
+    ratio between depths: `jsonschema` itself is super-linear in the nesting depth (4.26 takes
+    4 to 5 times as long at 2000 levels as at 1000, for the reference schema too), so a depth
+    ratio cannot tell this schema from a quadratic one. Measured with `jsonschema` 4.26 the
+    schema takes 4 to 8 times as long as the reference. A schema whose failed alternatives
+    (`oneOf`) format the rest of the expression in their error messages, as an earlier draft
+    of the AArch64 branch did, takes 32 to 48 times as long (6 to 9 s); one that tries every
+    recursive alternative on each operand takes time exponential in the depth."""
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
+    reference = type(v)({"$ref": "#/$defs/e", "$defs": {"e": {
+        "type": ["integer", "string", "array"], "items": {"$ref": "#/$defs/e"}}}})
 
     def prog(target, instr):
         return {"format": "lean-verified-asm", "version": 1, "target": target,
@@ -582,18 +594,37 @@ def deep_nesting(v):
         for _ in range(n):
             e = f(e)
         return e
-    for name, doc in [
-            ("aarch64 lo12", prog("aarch64", {"op": "B", "target": chain(2000, lambda e: ["lo12", e])})),
-            ("aarch64 add", prog("aarch64", {"op": "B", "target": chain(2000, lambda e: ["add", e, 1])})),
-            ("aarch64 mixed", prog("aarch64", {"op": "B", "target": chain(1000, lambda e: ["sub", 4, ["hi12", e]])})),
-            ("x86_64 add", prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": chain(2000, lambda e: ["add", e, 1])}}))]:
-        t0 = time.monotonic()
-        ok = v.is_valid(doc)
-        dt = time.monotonic() - t0
+
+    def a64(e):
+        return prog("aarch64", {"op": "B", "target": e})
+
+    def x86(e):
+        return prog("x86_64", {"op": "jmp", "size": 64, "target": {"rel": e}})
+    timings = []
+    for name, e, wrap in [
+            ("aarch64 lo12", chain(2000, lambda e: ["lo12", e]), a64),
+            ("aarch64 add", chain(2000, lambda e: ["add", e, 1]), a64),
+            ("aarch64 mixed", chain(1000, lambda e: ["sub", 4, ["hi12", e]]), a64),
+            ("x86_64 add", chain(2000, lambda e: ["add", e, 1]), x86)]:
+        doc = wrap(e)
+        ok, ref_ok, t, r = True, True, None, None
+        for _ in range(3):
+            t0 = time.perf_counter()
+            ok = v.is_valid(doc) and ok
+            t1 = time.perf_counter()
+            ref_ok = reference.is_valid(e) and ref_ok
+            t2 = time.perf_counter()
+            t = t1 - t0 if t is None else min(t, t1 - t0)
+            r = t2 - t1 if r is None else min(r, t2 - t1)
         if not ok:
             fail(f"deep nesting ({name}): the schema refuses it")
-        if dt >= 5:
-            fail(f"deep nesting ({name}): validation took {dt:.1f} s (limit 5 s)")
+        elif not ref_ok:
+            fail(f"deep nesting ({name}): the reference schema refuses it")
+        elif t > 16 * r:
+            fail(f"deep nesting ({name}): validation took {t:.2f} s, {t / r:.1f} times the "
+                 f"reference schema's {r:.2f} s (limit 16)")
+        timings.append(f"{name} {t:.2f} s ({t / r:.1f}x)")
+    print(f"json: deep nesting against the reference schema: {', '.join(timings)}")
 
 
 def write_failures(tmp):
