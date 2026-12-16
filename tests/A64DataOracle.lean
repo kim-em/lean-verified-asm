@@ -182,20 +182,22 @@ absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated se
 not thread-local (and for an absolute word writable, unless under non-PIC), to a label of an
 allocated section that is not thread-local, either no symbol's or a local or hidden symbol's
 defined at it (not weak, not common), at an address within the label's section (by the model,
-`layout`). Nothing in it is preemptible, needs a text relocation, or folds to a weak label. -/
+`layout`); and a difference of two such labels of one section that is not mergeable, of 4 or 8
+bytes, or of 2 (1) in a section of fewer than 32768 (128) bytes. Nothing in it is preemptible,
+needs a text relocation, folds to a weak label or may overflow. -/
 def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run do
   let m := layout a64Oracle f
   let nonPic := match t.codeModel with | .nonPic => true | _ => false
   let okSec (s : SectionName) := s.flags.alloc && !s.isTls
   -- An absolute word needs a writable section unless under non-PIC (else a text relocation).
   let absOk (s : SectionName) := s.flags.write || nonPic
+  let symOk (l : String) : Bool := match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
+    | none => true
+    | some (sy : Symbol) => sy.binding != Binding.weak && (match sy.definition with
+        | some (.atLabel ..) => true
+        | _ => false) && (sy.binding == Binding.«local» || sy.visibility == Visibility.hidden)
   let okTarget (l : String) (a : Int) : Bool :=
-    let symOk := match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
-      | none => true
-      | some (sy : Symbol) => sy.binding != Binding.weak && (match sy.definition with
-          | some (.atLabel ..) => true
-          | _ => false) && (sy.binding == Binding.«local» || sy.visibility == Visibility.hidden)
-    match m.labels[l]?, symOk with
+    match m.labels[l]?, symOk l with
     | some (sec, off), true =>
       match m.secs.find? (fun (e : ESec) => e.name == sec) with
       | some e => e.sec.flags.alloc && !e.sec.isTls && 0 ≤ (off : Int) + a && (off : Int) + a ≤ e.bytes.size
@@ -209,6 +211,14 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
         | .absW 8 l a => absOk sn && okTarget l a
         | .absW 4 l a => nonPic && okTarget l a
         | .pcW _ l a => okTarget l a
+        | .diffW n l1 l2 =>
+          match m.labels[l1]?, m.labels[l2]? with
+          | some (s1, _), some (s2, _) =>
+            match m.secs.find? (fun (e : ESec) => e.name == s1) with
+            | some e => s1 == s2 && !e.sec.flags.merge && symOk l1 && symOk l2 &&
+                (n ≥ 4 || (n == 2 && e.bytes.size < 32768) || (n == 1 && e.bytes.size < 128))
+            | none => false
+          | _, _ => false
         | _ => false
       if ok then out := out.insert (si, ii)
   return out
@@ -563,6 +573,21 @@ def roPrelProgram : Draft A :=
   { sections := #[(.data, refData), (.rodata, words), (.custom ".rodata.p" {}, words)],
     symbols := refSyms.toArray }
 
+/-- The only references to the extern object `eo` and the extern function `ef` (non-PIC with
+the opt-in `fl`): PC-relative words of `n` bytes in `.data`, which force the copy relocation
+(`--assume-copy-relocs`) or the canonical PLT entry (`--assume-canonical-plt`) themselves. -/
+def prelForceProgram (n : Nat) (sym : String) (ty : SymType) : Draft A :=
+  { sections := #[(.text, #[pLabel "f", pRet, pLabel ".Lf_end"]),
+      (.data, #[pAlign 3, wPc n sym 0, wPc n sym 8])],
+    symbols := #[fnSym "f" ".Lf_end", { name := sym, type := ty }] }
+
+/-- `.tdata` `ABS64` words to preemptible names under PIE and PIC: the extern object `eo`, and
+under PIC the global definition `d` (which a shared library's user may interpose). -/
+def tdataPreProgram (cm : CodeModel) : Draft A :=
+  { sections := #[(.data, refData),
+      (.tdata, #[pAlign 3, wAbs 8 "eo" 0, wAbs 8 "eo" 8] ++ (if cm == .pic then #[wAbs 8 "d" 4] else #[]))],
+    symbols := (refSyms ++ [({ name := "eo", type := .object } : Symbol)]).toArray }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
@@ -570,7 +595,14 @@ def fixtures : List (String × Draft A × Target) :=
    ("kinds-pic", kindsProgram .pic, { codeModel := .pic }),
    ("ro-prel-pie", roPrelProgram, { codeModel := .pie }), ("ro-prel-pic", roPrelProgram, { codeModel := .pic }),
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
-   ("narrow", narrowProgram, {}), ("relax", relaxProgram, {}),
+   ("narrow", narrowProgram, {}), ("narrow-pie", narrowProgram, { codeModel := .pie }),
+   ("narrow-pic", narrowProgram, { codeModel := .pic }), ("relax", relaxProgram, {}),
+   ("prel32-copy", prelForceProgram 4 "eo" .object, { assumeCopyRelocs := true }),
+   ("prel64-copy", prelForceProgram 8 "eo" .object, { assumeCopyRelocs := true }),
+   ("prel32-cplt", prelForceProgram 4 "ef" .function, { assumeCanonicalPlt := true }),
+   ("prel64-cplt", prelForceProgram 8 "ef" .function, { assumeCanonicalPlt := true }),
+   ("tdata-pre-pie", tdataPreProgram .pie, { codeModel := .pie }),
+   ("tdata-pre-pic", tdataPreProgram .pic, { codeModel := .pic }),
    ("copy", copyProgram, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
    ("mapping", mappingProgram, {}), ("combos", comboProgram, {}),
    ("comm", commProgram, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
@@ -822,6 +854,13 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
     ("runs, both at the end", a64Oracle,
       (o.withMark ".text" "$d" textEnd).withMark ".text" "$x" textEnd (keep := true), f,
       some s!"section .text: mapping symbols of both kinds at offset {textEnd}"),
+    -- A code mark inside an instruction (the `ret` at 16) fails, though the runs agree.
+    ("runs, $x inside an instruction", a64Oracle, o.withMark ".text" "$x" 17, f,
+      some "mapping symbol $x at .text+17: code, not at a multiple of 4"),
+    -- An unexpected section with contents fails.
+    ("sections, extra", a64Oracle,
+      { o with secs := o.secs ++ [ASec.mk o.secs.length ".rodata.extra" "PROGBITS" "A" 0 8 1] }, f,
+      some "section .rodata.extra: in the object, not the model's"),
     -- 4. Ignored symbols, by section: a `$d` in `.eh_frame` is ignored only there.
     ("ignored", a64Oracle, o.withMark ".eh_frame" "$d" 4, f, none),
     ("ignored, no hook", { a64Oracle with ignoredSymbol := fun _ _ => false },
@@ -854,7 +893,12 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
       let o2 := { ok with
         syms := ok.syms ++ [{ a with value := a.value + 4, bind := "LOCAL", num := n }]
         rels := ok.rels.map fun x => if x.sec == rl.sec && x.offset == rl.offset then { x with symIdx := n } else x }
-      cases := cases ++ [("relocation by index", a64Oracle, o2, fk, some "relocations differ")]
+      -- The same with a second global `d`: two entries of a declared name fail.
+      let o3 := { ok with
+        syms := ok.syms ++ [{ a with value := a.value + 4, num := n }]
+        rels := ok.rels.map fun x => if x.sec == rl.sec && x.offset == rl.offset then { x with symIdx := n } else x }
+      cases := cases ++ [("relocation by index", a64Oracle, o2, fk, some "relocations differ"),
+        ("relocation by index, global", a64Oracle, o3, fk, some "symbol d: 2 entries")]
     | _, _ => msgs := msgs.push "hooks: no GOT relocation against d in kinds"
   | .error e => msgs := msgs.push s!"hooks: {e}"
   for (what, oa, o, f, want) in cases do

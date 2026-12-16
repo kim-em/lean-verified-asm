@@ -842,6 +842,17 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
   if let some lib := fixups then
     for (n, _) in lib.sizes.toList do
       unless secs.any (·.name == n) do fail s!"section {n}: in the library's layout, not the model's"
+  -- The object's other sections: only those `as` adds whatever the program, the default
+  -- `.text`, `.data` and `.bss` empty, and metadata (relocations, the symbol and string tables,
+  -- notes, which `noteIssues` checks, the CFI's `.eh_frame` and the line information's
+  -- `.debug_*`).
+  for a in o.secs do
+    if a.idx == 0 || a.type == "NULL" || secs.any (·.name == a.name) then continue
+    let isDefault := [".text", ".data", ".bss"].contains a.name && a.size == 0
+    let isMeta := ["RELA", "REL", "SYMTAB", "STRTAB", "NOTE"].contains a.type ||
+      a.name == ".note.GNU-stack" || a.name == ".eh_frame" || a.name.startsWith ".debug_"
+    unless isDefault || isMeta do
+      fail s!"section {a.name}: in the object, not the model's ({a.type}, {a.size} bytes)"
   -- `.note.GNU-stack` and the architecture's notes.
   match secOf ".note.GNU-stack" with
   | some a => if a.flags != "" || a.type != "PROGBITS" then fail s!".note.GNU-stack: {repr a}"
@@ -900,11 +911,21 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
           fail s!"mapping symbol {a.name} at {e.name}+{a.value}: got {repr a}, expected a \
             LOCAL DEFAULT {oa.mappingType e.sec} symbol of size 0"
       checkRuns e (extent e) (marks.map fun (a, k) => (a.value, k))
+      -- A code mark starts an instruction: at a multiple of the instruction alignment.
+      for (a, k) in marks do
+        if k && a.value % 2 ^ oa.instrLog2Align != 0 then
+          fail s!"mapping symbol {a.name} at {e.name}+{a.value}: code, not at a multiple of \
+            {2 ^ oa.instrLog2Align}"
   let expectedNames := (f.prog.symbols.filter fun s =>
     !(s.definition.isNone && s.binding == .weak && !referenced.contains s.name)).map (displayName ·.name)
   for a in named do
     unless expectedNames.contains a.name || oa.ignoredSymbol (secName a.ndx) a.name || isMapping a do
       fail s!"unexpected symbol {a.name}"
+  -- One entry per declared name, so that the entry a relocation names by its index is the one
+  -- checked above.
+  for n in expectedNames.eraseDups do
+    let k := (named.filter (·.name == n)).length
+    if k > 1 then fail s!"symbol {n}: {k} entries"
   -- Relocations: expected from the words.
   let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
   -- A target normalised as `readelf` shows it after `as`'s folding, with the labels' places.
