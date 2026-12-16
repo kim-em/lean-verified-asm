@@ -60,14 +60,12 @@ structure Def where
 model over AArch64's definitions. -/
 abbrev LinkModel := LinkCore Def Def.addr
 
-/-- Facts about the linked image that the link model, one address per name, does not carry, for
-`LinkModel.Faithful` (`AArch64Asm.Link.Relocs`): the caller supplies them from the image. -/
+/-- A fact about the linked image that the link model, one address per name, does not carry, for
+`LinkModel.Faithful` (`AArch64Asm.Link.Relocs`): the caller supplies it from the image. -/
 structure ImageFacts where
   /-- The definition of `l` that wins the link is in a mergeable section (`SHF_MERGE`), whose
   entries `ld` may deduplicate and move independently. -/
   merged : Kraken.Label → Bool
-  /-- `l` is bound to an absolute (`SHN_ABS`) symbol, which the load bias does not move. -/
-  absolute : Kraken.Label → Bool
 
 namespace LinkModel
 

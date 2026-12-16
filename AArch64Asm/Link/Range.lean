@@ -27,7 +27,8 @@ addend):
   *Code models*): the GOT slots 8-aligned (`gotAlign`, for `LD64_GOT_LO12_NC`'s scaled offset);
 * `RelocKind.InRange`: the bound each relocation class needs of its target `S + A`, addend included,
   and its place, per fixup (no binding is padded by an addend, and no window is imposed): for the
-  page kinds `Page(S + A) - Page(P)` in `[-2 ^ 32, 2 ^ 32)`, AAELF64's range, both ends included, of
+  page kinds `Page(S + A) - Page(P)` in `[-2 ^ 32, 2 ^ 32)`, AAELF64's range (`2 ^ 32` excluded;
+  a page displacement is a multiple of 4096, so its endpoints are `-2 ^ 32` and `2 ^ 32 - 4096`), of
   which a 4 GiB window at a page boundary holding both is a sufficient condition
   (`RelocKind.inRange_page_of_window`); `-2 ^ 31 ≤ S + A - P < 2 ^ 31` for `PREL32`;
   `-2 ^ 31 ≤ S + A < 2 ^ 32` for `ABS32`; nothing for the kinds the linker does not check for
@@ -55,9 +56,10 @@ addend):
   64-bit arithmetic: modulo `2 ^ 64`), which every word of the kind's width takes
   (`RelocKind.apply` succeeds) and holds: each field of the kind holds the low bits of its part
   of the value (`RelocKind.Writes`), so a kind the linker does not check for overflow writes its
-  low bits. The statement is **model-relative**: the place and the branch targets are the caller's,
-  and the guarantee about a linked image is only as good as they are (steps 16.7 and 16.9 tie
-  the model to the image).
+  low bits. The statement is **arithmetic relative to the model**: the place and the branch
+  targets are the caller's, and it is not a guarantee about the linked image's values. That they
+  are the image's is the image assumption (`AArch64Asm.Link.Relocs`), not formalised and tested
+  empirically (`tests/aarch64/veneer.sh`; the AArch64 link oracle, 16.9).
 
 `AArch64Asm.Link.Relocs` connects this to the program: a checked program's relocations are
 `kindOk`, and resolve (`Program.relocs_ok`), in its allocated sections. The link model's values
@@ -506,10 +508,11 @@ the patched word holds the value: each of the kind's fields holds the low bits o
 (`RelocKind.Writes`, `RelocKind.fields`). A kind with no overflow check (`ABS64`, `PREL64`, the
 `:lo12:` kinds) writes the low bits of that value, whatever it is.
 
-**Model-relative.** The place `pc` and the branch targets `T` are the caller's: the theorem
-says what the field holds for that place and those targets, and the guarantee about a linked
-image is only as good as those inputs. That they are the image's actual place and targets is not
-derived here (milestone 16, steps 16.7 and 16.9, tie the model to the linked image).
+**Arithmetic relative to the model.** The place `pc` and the branch targets `T` are the
+caller's: the theorem says what the field holds for that place and those targets, and is not a
+guarantee about the linked image's values. That they are the image's actual place and targets is
+the image assumption (`AArch64Asm.Link.Relocs`), which is not formalised and is tested
+empirically.
 
 The hypotheses, per fixup: `hS`, the lookup succeeds, giving `S` (`LinkModel.relocSym`, with `T`
 the branch target of a `CALL26`/`JUMP26` site); `hG`, a GOT kind's addend is 0 (AAELF64's

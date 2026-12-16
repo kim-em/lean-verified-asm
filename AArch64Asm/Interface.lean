@@ -1193,7 +1193,7 @@ the model, if any, is at an address congruent to `o` modulo `n`; if it is a comm
 label), its binding, if any, is at a multiple of `n`. Only the fixup's own name is constrained, and
 only modulo the access size: a label in a mergeable section (`.rodata.cst8`) that `ld` deduplicates
 moves to another entry's address, which keeps the entry alignment (the range theorem takes no addend
-to such a label, `LinkModel.Faithful.merge`), and a common symbol that another object's definition of a
+to such a label, `LinkModel.Faithful`'s mergeability fact), and a common symbol that another object's definition of a
 lower alignment replaces still serves an access it is aligned for. `LinkModel.Placed` gives it for
 every name of the program whose alignment the access size divides (`Placed.placedFor`).
 **Assumption**: a weak label of the program that another object's strong definition overrides at
@@ -1312,13 +1312,14 @@ function's canonical PLT entry, 8-aligned, to which the checker allows only an a
 multiple of the access size) it is the hypothesis `hext` (GNU `ld` refuses a misaligned access,
 black box, so it is a link error, not a mislink).
 
-**Model arithmetic, read on the image through one premise.** The conclusion is about the model at
-the caller's place `pc` and branch targets `T` (steps 16.7 and 16.9 tie those to the image). Its
-reading as a statement about the linked image at run time rests on `hfaith`
-(`LinkModel.Faithful`), which carries every whole-link fact (the opt-ins' contracts, from which
-`kindOk` is derived; untyped canonical-PLT words; the winning definitions' mergeability; the load
-bias), with `hload` (`Fixup.Loaded`: an allocated section, an 8-aligned place for an `ABS64` the
-loader might relocate) its program-side scope. -/
+**Arithmetic relative to the model.** The conclusion is about the model at the caller's place
+`pc` and branch targets `T`; it is not a guarantee about the linked image's values. That `M` and
+`pc` are the image's is the image assumption (`AArch64Asm.Link.Relocs`), which is not formalised
+and is tested empirically (`tests/aarch64/veneer.sh`; the AArch64 link oracle, 16.9). `hfaith`
+(`LinkModel.Faithful`) is the decidable link facts at this fixup (the opt-ins' contracts, from
+which `kindOk` is derived; untyped canonical-PLT words; the winning definition's mergeability),
+and `hload` (`Fixup.Loaded`: an allocated section, an 8-aligned place for an `ABS64` the loader
+might relocate) scopes the run-time reading. -/
 theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.sections)
     {it : Item} (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind}
     (hf : f ∈ itemFixups it)
@@ -1326,14 +1327,15 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
       c.target.assumeCopyRelocs c.target.assumeCanonicalPlt s.name.name f.symbol) = false)
     {M : Link.LinkModel} (hwf : M.Wf) (hag : M.Agrees c.target.codeModel c.program.symbols)
     {F : Link.ImageFacts} (hfaith : M.Faithful c.target.codeModel c.target.assumeCopyRelocs
-      c.target.assumeCanonicalPlt c.program F)
+      c.target.assumeCanonicalPlt c.program F s.name.name f)
     (hplace : f.kind.ldstScaled = true → M.PlacedFor c.program f.symbol f.kind.lo12Scale)
     (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
     (pc : Int) {S : Int}
     (hS : M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset) f.kind
       f.symbol = some S)
-    (hload : Fixup.Loaded c.target.codeModel (c.program.relocInfo c.target.codeModel
-      c.target.assumeCopyRelocs c.target.assumeCanonicalPlt s.name.name f.symbol) s.name pc f)
+    (hload : Fixup.Loaded c.target.codeModel c.program.symbols
+      (c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs
+        c.target.assumeCanonicalPlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hext : f.kind.ldstScaled = true →
       (Layout.finalLayout c.program).labels[f.symbol]? = none →
@@ -1379,8 +1381,8 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
   have hal := Interface.lo12Align_of_checkLink hl hs hit he hff hsc
   have hpl := hplace hsc
   have hk : CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true :=
-    Program.kindOk_of_relocErrors hr hs hit hf hres hag (hfaith.copy s hs _ hit f hf)
-      (hfaith.cplt s hs _ hit f hf)
+    Program.kindOk_of_relocErrors hr hs hit hf hres hag hfaith.copy
+      hfaith.cplt
   have hd : f.kind.direct = true ∧ f.kind.veneered = false ∧ f.kind.viaGot = false := by
     cases e : f.kind <;> rw [e] at hsc <;>
       simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.direct,

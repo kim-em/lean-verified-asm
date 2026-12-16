@@ -534,16 +534,17 @@
     `Interface.lo12Align_of_checkLink` and `CheckedProgram.relocs_ok`, which discharges the
     scaled `:lo12:` alignment for the program's labels and common symbols.
   - Hypotheses, each stated in the docstrings: **the lookup succeeds** (a premise; nothing derives
-    it from the model); **where the run-time guarantee applies** (`Fixup.Loaded`: an allocated
+    it from the model); **where the run-time reading applies** (`Fixup.Loaded`: an allocated
     section, since a non-allocated section's relocations are resolved at link-time addresses, which
     a PIE's load bias moves; an 8-aligned place for an `ABS64` the loader might relocate,
-    conservatively every one under `pie`/`pic` and, under `nonPic`, one to a nullable name (a
-    shared library can supply an undefined weak object) or a preemptible one with no copy or
-    canonical PLT entry forced (`Fixup.nonPicDynamic`; a forced name `ld` resolves statically, to
-    the copy or entry that `Faithful.copy`/`cplt` bind it to); the same criterion as the checker's
-    `ABS64` alignment check of #102; `ld` does not check it); the GOT
-    slots 8-aligned; per relocation (`RelocKind.InRange`), the page
-    displacement in `[-2^32, 2^32)` (**for `ADR_GOT_PAGE` unchecked by `ld`**, which never
+    conservatively every one under `pie`/`pic` and, under `nonPic`, one to a preemptible name
+    (`Symbol.preemptible`) that is nullable (a shared library can supply an undefined weak object)
+    or has no copy or canonical PLT entry forced (`Fixup.nonPicDynamic`; a forced name `ld`
+    resolves statically, to the copy or entry that `Faithful.copy`/`cplt` bind it to, and a hidden
+    undefined weak name to 0 or its definition in the link); the same criterion as the checker's
+    `ABS64` alignment check of #102; `ld` does not check it); the GOT slots 8-aligned; per
+    relocation (`RelocKind.InRange`), the page displacement in `[-2^32, 2^32)`, that is from
+    `-2^32` to `2^32 - 4096` (**for `ADR_GOT_PAGE` unchecked by `ld`**, which never
     range-checks it; a 4 GiB window is a sufficient condition, `inRange_page_of_window`),
     `-2^31 ≤ S + A - P < 2^31` for `PREL32`, `-2^31 ≤ S + A < 2^32` for `ABS32`, nothing for the
     kinds with no overflow check (`ABS64`, `PREL64`, the `:lo12:` kinds, whose value is the exact
@@ -551,15 +552,20 @@
     depends on nothing else (no bound on bindings or addends); the alignment of a scaled `:lo12:`
     access to a name not defined in the program; the placement of the fixup's own label or common
     symbol, modulo the access size.
-  - **One faithfulness premise** (`LinkModel.Faithful`, with `Link.ImageFacts`): the theorems are
-    model arithmetic, and their reading on the linked image at run time rests on it alone. It
-    carries every whole-link fact: the opt-ins' contracts (`copy`, `cplt`, for every relocation
-    against a name the program forces a copy or canonical PLT entry for, forcing `ABS64` words
-    included; `kindOk` is derived from them); untyped `ABS64` words under `nonPic` with
-    `--assume-canonical-plt` (`untyped`, `Program.untypedPltWord`, imports of default visibility
-    that are not weak) bound in the executable, the untyped-provider case excluded; a nonzero
-    addend only to a name whose winning definition is not in a mergeable section (`merge`); and,
-    under `pie`/`pic`, no PC-relative fixup to an `SHN_ABS` symbol (`bias`).
+  - **The image assumption, not formalised**: the theorems are arithmetic relative to the model,
+    not a guarantee about the linked image's values. That the model's values (`M.bind`, `M.got`,
+    `M.defAddr`, for the definition that wins the link) and `pc` are the linked image's run-time
+    addresses, with static and run-time PC-relative displacements agreeing (a necessary condition
+    under `pie`/`pic`: no such target `SHN_ABS` or in a non-allocated section), is a separate
+    assumption, since the image is not in Lean. It is tested empirically:
+    `tests/aarch64/veneer.sh` now, the AArch64 link oracle (16.9, in progress) later.
+  - **Decidable link facts at the fixup** (`LinkModel.Faithful`, with `Link.ImageFacts`): the
+    opt-ins' contracts (a name the program forces a copy or canonical PLT entry for, forcing
+    `ABS64` words included, is `inUnit`; `kindOk` is derived from them); untyped `ABS64` words under
+    `nonPic` with `--assume-canonical-plt` (`Program.untypedPltWord`, imports of default
+    visibility that are not weak) bound in the executable, the untyped-provider case excluded; a
+    nonzero addend only to a name whose winning definition is not in a mergeable section. Each is
+    about the fixup being proved only; `tests/A64LinkTests.lean` evaluates the same predicate.
   - Branches through veneers (black box, `ld` 2.42 and 2.45.1, `tests/aarch64/veneer.sh`, the new
     arm-job step "AArch64: branch veneers"): an out-of-reach `bl f+4` branches to the veneer's
     entry and the veneer goes to `f+4`, so the field is the destination minus the place, with no
@@ -581,10 +587,9 @@
     `RelocKind.Writes` on patched words, and a proof `example` that applies
     `CheckedProgram.relocs_ok` to the checked program's scaled load of `buf`, from `check`'s
     success and two guard-evaluated facts about its result.
-  - The range theorem is **model-relative**: the caller supplies the place and the branch
-    targets, and the guarantee is only as good as those inputs. **Follow-up (16.7/16.9)**: tie the
-    model to the linked image (a link-site witness for each fixup's actual place and branch
-    target, with the load-bias agreement of static PC-relative fixups).
+  - The range theorem is **arithmetic relative to the model**: the caller supplies the place and
+    the branch targets. **Follow-up (16.7/16.9)**: test the image assumption against linked
+    images (the AArch64 link oracle) and state the lowering theorems against the same model.
   - **Follow-up for the 16.4 checker**: it accepts an `ABS64` word the loader relocates at a place
     that is not 8-aligned (`.byte 0; .8byte ext` under `--pie`); `ld` emits the dynamic
     relocation at the odd offset silently (black box, 2.45.1), against AAELF64. The range
