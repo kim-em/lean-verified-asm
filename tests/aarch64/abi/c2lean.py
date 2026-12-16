@@ -84,12 +84,11 @@ def aggexpr(kind,ms,packed,al):
     return s
 def mem(m):
     aa=lambda a: f' {a}' if a else ''
-    if m[0]=='fld':
+    if m[0] in ('fld','flex'):
         bt=m[2]; a=m[3]
         ta=''
         if bt[0]=='base' and bt[2]: ta=f' (typeAlign := {bt[2]})'; bt=('base',bt[1],0)
-        return f'F "{m[1]}" {ty(bt)}{aa(a)}{ta}'
-    if m[0]=='flex': return f'X "{m[1]}" {ty(m[2])}{aa(m[3])}'
+        return f'{"F" if m[0]=="fld" else "X"} "{m[1]}" {ty(bt)}{aa(a)}{ta}'
     _,n,bt,w,a=m; base=BASE[bt[1]]; a=max(a,bt[2])
     return f'B "{n}" .{base[1]} {"true" if base[2] else "false"} {w}{aa(a)}'
 for l in lines:

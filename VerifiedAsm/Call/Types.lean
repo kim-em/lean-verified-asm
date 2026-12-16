@@ -217,8 +217,9 @@ inductive Decl where
   | bitfield (unit : BitUnit) (signed : Bool) (width : Nat) (named : Bool := true)
       (alignAs : Nat := 0)
   /-- A flexible array member `elem name[]`, last. It affects the layout (alignment, and the
-  size through padding) but is not a member for classification. -/
-  | flexible (elem : CType) (alignAs : Nat := 0)
+  size through padding) but is not a member for classification. `typeAlign` and `alignAs` are
+  as for `field`, `typeAlign` being the alignment of an `aligned` typedef element type. -/
+  | flexible (elem : CType) (alignAs : Nat := 0) (typeAlign : Nat := 0)
   deriving Repr, BEq, Inhabited
 
 /-- The ABI whose layout rules `Layout.struct` and `Layout.union` follow. They agree on ordinary
@@ -285,8 +286,8 @@ def placeStruct (rules : LayoutRules) (packed : Bool) (st : State) : Decl → St
       let off := alignUp ((st.bit + 7) / 8) a
       { bit := 8 * (off + t.size), align := max st.align a,
         members := st.members ++ [.field off t] }
-  | .flexible e aa =>
-      let a := memberAlign packed e.align aa
+  | .flexible e aa ta =>
+      let a := memberAlign packed (typeAlignOr e ta) aa
       let off := alignUp ((st.bit + 7) / 8) a
       { bit := 8 * off, align := max st.align a, members := st.members ++ [.flexible off e] }
   | .bitfield u s w named aa =>
@@ -308,7 +309,7 @@ def union (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
   let step (st : Nat × Nat × List Member) : Decl → Nat × Nat × List Member
     | .field t aa ta => (max st.1 t.size, max st.2.1 (memberAlign packed (typeAlignOr t ta) aa),
         st.2.2 ++ [.field 0 t])
-    | .flexible _ _ => st
+    | .flexible _ _ _ => st
     | .bitfield u s w named aa =>
         (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed u w named aa),
          st.2.2 ++ [.bitfield u s 0 w (named && w != 0)])

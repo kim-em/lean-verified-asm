@@ -434,12 +434,16 @@
       rules, `.amd64` or `.aapcs64` (`docs/CALLS.md`, "AAPCS64 layout").
     - The GCC 15.2.0 and 15.2.1 probe results are committed under `tests/aarch64/abi/`, with
       the probe (`gen.py`, `run.sh` and its C and assembly helpers). `lake test` checks every
-      `layout` row (202 types: sizes, alignments, every named member's offset or bit-field
+      `layout` row (203 types: sizes, alignments, every named member's offset or bit-field
       mask) against `Layout.struct`/`union … .aapcs64` (`tests/A64AbiTsvTests.lean`, whose
       table `c2lean.py` generates from the probe's declarations), and all of them match.
       `scripts/check-abi-tsv.py` (arm job, `AArch64: ABI probe tables`) checks the compiler IDs,
-      that the compilers agree, that each TSV has exactly the rows the generator expects, and
-      that the table is the generated one. The passing rows are asserted by 17.6 and 17.7.
+      that the compilers agree, that each TSV has exactly the `layout`, `arg`, `callee`, `va`,
+      `ret` and `retcaller` rows the generator expects, that every replay (`callee`,
+      `retcaller`, each with both argument values) is `ok` or listed in `unresolved.tsv` (empty),
+      and that the table is the generated one. The `va` rows are the `va_list` cursors and the
+      save areas' 16-byte alignment; where GCC put the save areas is a diagnostic (`vaaddr`). The
+      passing rows are asserted by 17.6 and 17.7.
     - x86-64 is unchanged: the calls and frames harness generators write byte-identical
       output for the CI seeds, `CallTests`' assertions are kept, and every theorem statement is
       kept up to the renames (Notes for consumers).

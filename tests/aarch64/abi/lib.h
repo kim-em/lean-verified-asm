@@ -26,7 +26,7 @@ struct parg {
   unsigned char mask[MAXS];
   size_t size;
   int isint;                /* integer scalar: widened value checked */
-  long long w0;             /* (long long) of g0 */
+  long long w0, w1;         /* (long long) of g0 and of g1 */
 };
 void probe_init_val(struct parg *a, unsigned seed);
 void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(unsigned), void *callee,

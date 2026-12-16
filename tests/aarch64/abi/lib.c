@@ -194,9 +194,10 @@ static const char *extkind(uint64_t reg, const struct parg *a) {
   return "junk";
 }
 
-static void place(struct pdump *st, const struct argloc *L, const struct parg *a, int idx, const struct pdump *D0,
-                  unsigned char *M) {
-  const unsigned char *v = a->g0;
+/* Put value v of the argument (a->g0 or a->g1; Dq the dump taken with it, for FP registers)
+   where L says. */
+static void place(struct pdump *st, const struct argloc *L, const struct parg *a, int idx, const struct pdump *Dq,
+                  unsigned char *M, const unsigned char *v) {
   if (L->kind == 2) {
     unsigned char *cp = refbuf[idx];
     for (int i = 0; i < 128; i++) cp[i] = 0xe7 ^ i;
@@ -206,7 +207,7 @@ static void place(struct pdump *st, const struct argloc *L, const struct parg *a
     return;
   }
   if (L->kind == 3) {
-    for (int r = 0; r < 8; r++) if (L->qchanged >> r & 1) memcpy(st->q[r], D0->q[r], 16);
+    for (int r = 0; r < 8; r++) if (L->qchanged >> r & 1) memcpy(st->q[r], Dq->q[r], 16);
     return;
   }
   if (L->kind != 1) return;
@@ -232,12 +233,14 @@ static void poison(struct pdump *st, unsigned char *M) {
   if (M) for (int o = 0; o < MAXS; o++) M[o] = 0x3c ^ o;
 }
 
-static int check_got(const char *cname, int i, const struct parg *a, const unsigned char *got, long long gotw,
-                     char *why, size_t wsz) {
-  const unsigned char *v = a->g0;
+/* Whether the callee (or caller) read value `val` (0: g0, 1: g1) of the argument. */
+static int check_got(const char *cname, int i, const struct parg *a, int val, const unsigned char *got,
+                     long long gotw, char *why, size_t wsz) {
+  const unsigned char *v = val ? a->g1 : a->g0;
+  long long w = val ? a->w1 : a->w0;
   for (size_t b = 0; b < a->size; b++)
-    if ((got[b] ^ v[b]) & a->mask[b]) { snprintf(why, wsz, "arg%d byte %zu got %02x want %02x mask %02x", i, b, got[b], v[b], a->mask[b]); return 0; }
-  if (a->isint && gotw != a->w0) { snprintf(why, wsz, "arg%d widened got %llx want %llx", i, gotw, a->w0); return 0; }
+    if ((got[b] ^ v[b]) & a->mask[b]) { snprintf(why, wsz, "value %d arg%d byte %zu got %02x want %02x mask %02x", val, i, b, got[b], v[b], a->mask[b]); return 0; }
+  if (a->isint && gotw != w) { snprintf(why, wsz, "value %d arg%d widened got %llx want %llx", val, i, gotw, w); return 0; }
   return 1;
 }
 
@@ -263,22 +266,28 @@ void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(uns
   static struct argloc C[MAXA][MAXC]; int nc[MAXA], pick[MAXA];
   for (int i = 0; i < n; i++) { nc[i] = locate(&D[0], &D[i + 1], &a[i], NULL, NULL, C[i]); pick[i] = 0;
     while (pick[i] + 1 < nc[i] && stackuse(&C[i][pick[i]]) > RSTK) pick[i]++; }
-  /* replay into the callee with every unspecified bit poisoned; on a wrong value, try the
+  /* replay into the callee with every unspecified bit poisoned, once with every argument's first
+     value and once with every argument's second (which differs in every significant bit), so a
+     placement that only matches the poison by chance is refused; on a wrong value, try the
      argument's next candidate placement */
   char result[200] = "ok"; int good = 0, rounds = 0;
   static struct pdump st;
   while (callee) {
-    poison(&st, NULL);
-    for (int i = 0; i < n; i++) place(&st, &C[i][pick[i]], &a[i], i, &D[0], NULL);
-    memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
-    probe_replay(callee, &st);
-    int advanced = 0, allok = 1; char why[160];
+    int advanced = 0, allok = 1, failed[MAXA] = {0}; char why[160];
+    for (int val = 0; val < 2; val++) {
+      poison(&st, NULL);
+      for (int i = 0; i < n; i++)
+        place(&st, &C[i][pick[i]], &a[i], i, val ? &D[i + 1] : &D[0], NULL, val ? a[i].g1 : a[i].g0);
+      memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
+      probe_replay(callee, &st);
+      for (int i = 0; i < n; i++)
+        if (!check_got(cname, i, &a[i], val, probe_got[i], probe_gotw[i], why, sizeof why)) {
+          if (allok) snprintf(result, sizeof result, "FAIL %s", why);
+          allok = 0; failed[i] = 1;
+        }
+    }
     for (int i = 0; i < n; i++)
-      if (!check_got(cname, i, &a[i], probe_got[i], probe_gotw[i], why, sizeof why)) {
-        if (allok) snprintf(result, sizeof result, "FAIL %s", why);
-        allok = 0;
-        if (pick[i] + 1 < nc[i]) { pick[i]++; advanced = 1; }
-      }
+      if (failed[i] && pick[i] + 1 < nc[i]) { pick[i]++; advanced = 1; }
     rounds++;
     if (allok) { good = 1; break; }
     if (!advanced) break;
@@ -301,11 +310,16 @@ void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(uns
     uint64_t stack, grtop, vrtop; int32_t groffs, vroffs;
     memcpy(&stack, probe_va_snap, 8); memcpy(&grtop, probe_va_snap + 8, 8); memcpy(&vrtop, probe_va_snap + 16, 8);
     memcpy(&groffs, probe_va_snap + 24, 4); memcpy(&vroffs, probe_va_snap + 28, 4);
+    /* The ABI facts: where the next stacked argument is, the register cursors, and that the save
+       areas end on 16-byte boundaries. Where the callee puts its save areas is its own choice:
+       those addresses are diagnostics (vaaddr). */
     probe_row("va", cname, "__stack-E", "%lld", (long long)(stack - probe_replay_sp));
-    probe_row("va", cname, "__gr_top-E", "%lld", (long long)(grtop - probe_replay_sp));
-    probe_row("va", cname, "__vr_top-E", "%lld", (long long)(vrtop - probe_replay_sp));
     probe_row("va", cname, "__gr_offs", "%d", groffs);
     probe_row("va", cname, "__vr_offs", "%d", vroffs);
+    probe_row("va", cname, "__gr_top%16", "%d", (int)(grtop % 16));
+    probe_row("va", cname, "__vr_top%16", "%d", (int)(vrtop % 16));
+    probe_row("vaaddr", cname, "__gr_top-E", "%lld", (long long)(grtop - probe_replay_sp));
+    probe_row("vaaddr", cname, "__vr_top-E", "%lld", (long long)(vrtop - probe_replay_sp));
   }
 }
 
@@ -322,16 +336,21 @@ void probe_ret_case(const char *cname, struct parg *a, void *callee, void (*rcal
   char result[200] = "SKIP(unlocated)"; int good = 0;
   for (; pick < nc; pick++) {
     if (!usable_ret(&C[pick])) continue;
-    int indirect = 0;
+    int indirect = 0, ok = 1;
     if (C[pick].kind == 1) for (int j = 0; j < C[pick].nch; j++) if (C[pick].ch[j].kind == L_M) indirect = 1;
-    poison(&probe_retstate, probe_retmem);
-    place(&probe_retstate, &C[pick], a, 0, &D[0], probe_retmem);
-    probe_retind = indirect ? a->size : 0;
-    memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
-    rcaller();
-    char why[160];
-    if (check_got(cname, 0, a, probe_got[0], probe_gotw[0], why, sizeof why)) { good = 1; break; }
-    snprintf(result, sizeof result, "FAIL %s", why);
+    /* both values, as for arguments */
+    for (int val = 0; val < 2 && ok; val++) {
+      poison(&probe_retstate, probe_retmem);
+      place(&probe_retstate, &C[pick], a, 0, &D[val], probe_retmem, val ? a->g1 : a->g0);
+      probe_retind = indirect ? a->size : 0;
+      memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
+      rcaller();
+      char why[160];
+      if (!check_got(cname, 0, a, val, probe_got[0], probe_gotw[0], why, sizeof why)) {
+        snprintf(result, sizeof result, "FAIL %s", why); ok = 0;
+      }
+    }
+    if (ok) { good = 1; break; }
   }
   if (pick >= nc) pick = 0;
   const struct argloc *L = &C[pick]; char buf[256];

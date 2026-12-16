@@ -12,9 +12,13 @@
 #   argcopy  alignment of the caller's copy of a by-reference argument
 #   argext   what the other bits of an x register hold for a narrow integer argument
 #   callee   ok when the callee, given only the located bits with all else poisoned, reads every argument
-#   va       the callee's va_list right after va_start (offsets from the entry sp E)
+#            (with both of the case's argument values)
+#   va       the callee's va_list right after va_start: __stack - E (E the entry sp), the two
+#            offsets, and __gr_top and __vr_top mod 16
+#   vaaddr   __gr_top - E and __vr_top - E, where the callee put its save areas (a diagnostic)
 #   ret / retx0 / retext / retcaller   the same for results
-#   psabi    each note or warning the compiler printed, per translation unit
+#   psabi    each distinct note or warning the compiler printed (the item), per translation unit,
+#            with the number of times it was printed
 #   asm      the stores and extensions of selected callers/callees
 # and OUTDIR/s/*.s, the assembly of every translation unit.
 set -euo pipefail
@@ -54,7 +58,8 @@ while read -r c; do cat "$OUT/o/run.$c.tsv"; done < "$OUT/src/cases.txt" > "$OUT
 # notes
 for f in "$OUT/notes/"*.txt; do
   n=$(basename "$f" .txt)
-  { grep -E 'note:|warning:|error:' "$f" || true; } | sed -E 's/^[^:]*:[0-9]+:[0-9]+: //' | sort -u | while IFS= read -r l; do printf 'psabi\t%s\t-\t%s\n' "$n" "$l"; done
+  { grep -E 'note:|warning:|error:' "$f" || true; } | sed -E 's/^[^:]*:[0-9]+:[0-9]+: //; s/\t/ /g' | sort | uniq -c |
+    while read -r k l; do printf 'psabi\t%s\t%s\t%s\n' "$n" "$l" "$k"; done
 done > "$OUT/psabi.tsv"
 # assembly facts: the narrow-argument stores and extensions
 asm_rows() {

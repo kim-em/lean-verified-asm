@@ -108,12 +108,26 @@ sources of every case, and `run.sh` compiles them with `lib.c`, `lib.h`, `probe.
 generated from `gen.py`'s declarations by `c2lean.py`, and `lake test` checks every `layout`
 row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
 `Layout … .aapcs64`; the passing rows are asserted with the AAPCS64 classifier (milestone 17,
-steps 17.6 and 17.7). `scripts/check-abi-tsv.py` fails if a TSV lacks a row the generator
-expects or has one it does not, if the generated table is not `c2lean.py`'s output, if a TSV's
-compiler ID does not match its directory and `compiler.txt` or two TSVs share one, or if the
-compilers' results differ on a row not listed, with its reason, in
-`tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext` and `retext` rows, which are not
-ABI facts, are not compared).
+steps 17.6 and 17.7). The `callee` and `retcaller` rows replay the located argument or result
+into the compiled callee or caller, with every other bit poisoned, once with each of the two
+values the probe passed (which differ in every bit the C value holds; padding is not compared),
+and say `ok` when it read both. The `va` rows are the `va_list` facts after `va_start`:
+`__stack` relative to the entry `sp`, `__gr_offs`, `__vr_offs`, and that `__gr_top` and
+`__vr_top` are 16-byte aligned. Where the callee put its save areas (`vaaddr`, `__gr_top` and
+`__vr_top` relative to the entry `sp`) is a diagnostic only: that is the callee's own choice.
+GCC 15.2 puts the GP save area just below the entry `sp` and the FP/SIMD one below that; the
+emitter's choice, `__gr_top` at the entry `sp` and `__vr_top` at `E − alignUp(G, 16)` for a GP
+area of `G` bytes (milestone 17, step 17.7), is the same, but it is one valid layout, not one
+the ABI or GCC requires. The `psabi` rows are the notes GCC printed, each with its count.
+
+`scripts/check-abi-tsv.py` fails if a TSV lacks a row the generator expects or has one it does
+not (every `layout` row, every argument's `arg` row, each case's `callee` row and `va` facts,
+each result's `ret` and `retcaller` rows), if a `callee` or `retcaller` row is not `ok` and is
+not listed, with its reason, in `tests/aarch64/abi/unresolved.tsv`, if the generated table is
+not `c2lean.py`'s output, if a TSV's compiler ID does not match its directory and
+`compiler.txt` or two TSVs share one, or if the compilers' results differ on a row not listed,
+with its reason, in `tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `retext` and
+`vaaddr` rows, which are not ABI facts, are not compared).
 
 To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as
 `qemu-aarch64 -L SYSROOT`): `tests/aarch64/abi/run.sh CC OUT`, which needs bash and python3, then

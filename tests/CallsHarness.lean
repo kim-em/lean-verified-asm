@@ -210,8 +210,10 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
         if named then
           body := body ++ s!"  {BitUnit.cName u s} {fname} : {w};\n"
           let m := bitMask ty.size bo w
+          -- All ones: `~0ul` has only 64 bits, too few for an unsigned `__int128` bit-field.
+          let ones := if s then "-1" else if u == .b16 then "~(unsigned __int128)0" else "~0ul"
           checks := checks ++
-            s!"  \{ {tag} x; memset(&x, 0, sizeof x); x.{fname} = {if s then "-1" else "~0ul"}; " ++
+            s!"  \{ {tag} x; memset(&x, 0, sizeof x); x.{fname} = {ones}; " ++
             s!"static const unsigned char m[] = {cArray m}; " ++
             s!"CHECK(memcmp(&x, m, sizeof x) == 0, \"layout t{id}\", \"bit-field {fname}\"); }\n"
         else

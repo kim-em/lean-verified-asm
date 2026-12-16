@@ -8,10 +8,41 @@ import sys, os, re
 OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
 
+# The type words of the declarations below (a declarator's last word is its name unless it is one).
+TYPE_WORDS = {'signed', 'unsigned', 'char', 'short', 'int', 'long', '_Bool', '__int128', 'float', 'double',
+              'void', 'struct', 'union', 'long_a16', 'long_a16_t', 't_i128_a8', 't_long_a16'}
+def members_of(body):
+    """The named top-level members of a struct or union body, in order, each as '*name' (a field or
+    flexible array member: its offset is probed) or '=name' (a named bit-field: its bits are)."""
+    if '{' not in body: return []
+    i = body.index('{') + 1; depth = 0; j = i
+    while depth > 0 or body[j] != '}':
+        depth += {'{': 1, '}': -1}.get(body[j], 0); j += 1
+    inner = body[i:j]
+    flat = ''; depth = 0                                   # nested bodies dropped
+    for ch in inner:
+        if ch == '{': depth += 1
+        elif ch == '}': depth -= 1
+        elif depth == 0: flat += ch
+    flat = re.sub(r'__attribute__\(\((?:[^()]|\([^()]*\))*\)\)|_Alignas\(\d+\)', ' ', flat)
+    out = []
+    for decl in flat.split(';'):
+        for d in decl.split(','):
+            d = d.strip()
+            if not d: continue
+            bit = ':' in d
+            words = d.split(':')[0].split('[')[0].replace('*', ' ').split()
+            if words and words[-1] not in TYPE_WORDS:
+                out.append(('=' if bit else '*') + words[-1])
+    return out
 # name: (typedef body, mask fields, isint)
-#   mask fields: '*' whole object; '*f' memset member f; '=f' assign -1 to (bit-)field f; 'b' a _Bool
+#   mask fields: '*' whole object; '*f' memset member f; '=f' assign -1 to (bit-)field f; 'b' a _Bool.
+#   A struct or union without explicit mask fields gets those of its named members, so that its
+#   padding is never part of the value (members_of).
 T = {}
-def ty(name, body, fields=('*',), isint=False):
+def ty(name, body, fields=None, isint=False):
+    if fields is None:
+        fields = tuple(members_of(body)) if body.lstrip().startswith(('struct', 'union')) else ('*',)
     T[name] = (body, fields, isint)
 
 # scalars
@@ -165,7 +196,8 @@ ty('s_i128a8_1', 'struct { t_i128_a8 v; }', ('*v',))
 ty('s_c_la16t', 'struct { char c; t_long_a16 v; }', ('*c', '*v'))
 ty('s_c_la16t_p', 'struct __attribute__((packed)) { char c; t_long_a16 v; }', ('*c', '*v'))
 ty('s_c_i128a8_p', 'struct __attribute__((packed)) { char c; t_i128_a8 v; }', ('*c', '*v'))
-ty('s_arr_w16', 'struct { struct { long a; } __attribute__((aligned(16))) e[1]; }', ('*e',))
+ty('s_c_i128a8_fx', 'struct { char c; t_i128_a8 tail[]; }', ('*c',))
+ty('s_arr_w16', 'struct { struct { long a; } __attribute__((aligned(16))) e[1]; }', ('*e[0].a',))
 
 # Layout-only bit-field types: name -> (body, named bit-fields and members)
 LB = [
@@ -310,7 +342,7 @@ for k, (name, args, nnamed) in enumerate(CASES):
     for i, t in enumerate(args):
         m += f'  a[{i}].type = "{t}"; a[{i}].g0 = &g_{c}_{i}_0; a[{i}].g1 = &g_{c}_{i}_1; a[{i}].size = sizeof(t_{t});\n'
         m += f'  mask_{t}(a[{i}].mask); a[{i}].isint = {1 if T[t][2] else 0}; probe_init_val(&a[{i}], {k * 31 + i});\n'
-        if T[t][2]: m += f'  a[{i}].w0 = (long long)g_{c}_{i}_0;\n'
+        if T[t][2]: m += f'  a[{i}].w0 = (long long)g_{c}_{i}_0; a[{i}].w1 = (long long)g_{c}_{i}_1;\n'
     m += f'  probe_arg_case("{name}", {len(args)}, a, caller_{c}, (void *)callee_{c}, {nnamed if nnamed is not None else -1});\n}}\n'
     main.append(m)
     caselist.append((name, f'run_{c}', 'gro' if name in GRO else ''))
@@ -327,40 +359,13 @@ for k, t in enumerate(RET_TYPES):
     m = f'extern t_{t} gr_{c}_0, gr_{c}_1;\nextern void ret_{c}(void);\nextern void rcaller_{c}(void);\n'
     m += f'static void run_{c}(void) {{\n  static struct parg a;\n  a.type = "{t}"; a.g0 = &gr_{c}_0; a.g1 = &gr_{c}_1; a.size = sizeof(t_{t});\n'
     m += f'  mask_{t}(a.mask); a.isint = {1 if T[t][2] else 0}; probe_init_val(&a, {9000 + k});\n'
-    if T[t][2]: m += f'  a.w0 = (long long)gr_{c}_0;\n'
+    if T[t][2]: m += f'  a.w0 = (long long)gr_{c}_0; a.w1 = (long long)gr_{c}_1;\n'
     m += f'  probe_ret_case("{name}", &a, (void *)ret_{c}, rcaller_{c});\n}}\n'
     main.append(m)
     caselist.append((name, f'run_{c}', ''))
 
 # layout
 lay = 'static void run_layout(void) {\n  unsigned char mk[64]; char hex[200];\n'
-# The type words of the declarations above (a declarator's last word is its name unless it is one).
-TYPE_WORDS = {'signed', 'unsigned', 'char', 'short', 'int', 'long', '_Bool', '__int128', 'float', 'double',
-              'void', 'struct', 'union', 'long_a16', 'long_a16_t', 't_i128_a8', 't_long_a16'}
-def members_of(body):
-    """The named top-level members of a struct or union body, in order, each as '*name' (a field or
-    flexible array member: its offset is probed) or '=name' (a named bit-field: its bits are)."""
-    if '{' not in body: return []
-    i = body.index('{') + 1; depth = 0; j = i
-    while depth > 0 or body[j] != '}':
-        depth += {'{': 1, '}': -1}.get(body[j], 0); j += 1
-    inner = body[i:j]
-    flat = ''; depth = 0                                   # nested bodies dropped
-    for ch in inner:
-        if ch == '{': depth += 1
-        elif ch == '}': depth -= 1
-        elif depth == 0: flat += ch
-    flat = re.sub(r'__attribute__\(\((?:[^()]|\([^()]*\))*\)\)|_Alignas\(\d+\)', ' ', flat)
-    out = []
-    for decl in flat.split(';'):
-        for d in decl.split(','):
-            d = d.strip()
-            if not d: continue
-            bit = ':' in d
-            words = d.split(':')[0].split('[')[0].replace('*', ' ').split()
-            if words and words[-1] not in TYPE_WORDS:
-                out.append(('=' if bit else '*') + words[-1])
-    return out
 layout_items = []
 def layrow(n, fields):
     s = f'  probe_row("layout", "{n}", "sizeof", "%zu", sizeof(t_{n}));\n'
@@ -413,7 +418,23 @@ with open(f'{OUT}/tus.txt', 'w') as f:
 with open(f'{OUT}/cases.txt', 'w') as f:
     for name, _, _ in caselist:
         f.write(name + '\n')
-# The layout rows the probe must print, for scripts/check-abi-tsv.py.
-with open(f'{OUT}/layout-items.tsv', 'w') as f:
+# The rows the probe must print, whatever their values, for scripts/check-abi-tsv.py: probe,
+# case and item. Every `layout` row, every argument's `arg` row and every case's `callee` row,
+# the `va` facts of each variadic case, and each result's `ret` and `retcaller` rows. (The
+# rows of argcopy, argext, retext and retx0 depend on where the value went, those of psabi and
+# asm on what the compiler printed or emitted, and vaaddr is a diagnostic.)
+VA_FACTS = ['__stack-E', '__gr_offs', '__vr_offs', '__gr_top%16', '__vr_top%16']
+with open(f'{OUT}/expected-rows.tsv', 'w') as f:
     for n, item in layout_items:
-        f.write(f'{n}\t{item}\n')
+        f.write(f'layout\t{n}\t{item}\n')
+    for name, args, nnamed in CASES:
+        for i, t in enumerate(args):
+            unnamed = ':unnamed' if nnamed is not None and i >= nnamed else ''
+            f.write(f'arg\t{name}\t{i}:{t}{unnamed}\n')
+        f.write(f'callee\t{name}\t-\n')
+        if nnamed is not None:
+            for item in VA_FACTS:
+                f.write(f'va\t{name}\t{item}\n')
+    for t in RET_TYPES:
+        f.write(f'ret\tret.{t}\t{t}\n')
+        f.write(f'retcaller\tret.{t}\t{t}\n')

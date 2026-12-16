@@ -45,8 +45,9 @@ def F (n : String) (t : CType) (alignAs : Nat := 0) (typeAlign : Nat := 0) : Str
 /-- A bit-field; `""` is an unnamed one. -/
 def B (n : String) (u : BitUnit) (signed : Bool) (w : Nat) (alignAs : Nat := 0) : String × Decl :=
   (n, .bitfield u signed w (n != "") alignAs)
-/-- A flexible array member. -/
-def X (n : String) (t : CType) (alignAs : Nat := 0) : String × Decl := (n, .flexible t alignAs)
+/-- A flexible array member, with its `alignAs` and `typeAlign` as for `F`. -/
+def X (n : String) (t : CType) (alignAs : Nat := 0) (typeAlign : Nat := 0) : String × Decl :=
+  (n, .flexible t alignAs typeAlign)
 
 /-- A nested structure or union, laid out under AAPCS64. -/
 def st (ms : List (String × Decl)) (packed : Bool := false) (minAlign : Nat := 1) : CType :=
@@ -465,6 +466,8 @@ def layoutTable : List (String × String × Entry) := [
     .struct [F "c" uchar, F "v" .long (typeAlign := 16)] (packed := true)),
   ("s_c_i128a8_p", "struct __attribute__((packed)) { char c; t_i128_a8 v; }",
     .struct [F "c" uchar, F "v" .int128 (typeAlign := 8)] (packed := true)),
+  ("s_c_i128a8_fx", "struct { char c; t_i128_a8 tail[]; }",
+    .struct [F "c" uchar, X "tail" .int128 (typeAlign := 8)]),
   ("s_arr_w16", "struct { struct { long a; } __attribute__((aligned(16))) e[1]; }",
     .struct [F "e" (.array (st [F "a" .long] (minAlign := 16)) 1)]),
   ("lb_c_i20", "struct { char a; int b : 20; }",
@@ -595,6 +598,15 @@ def sameButNatural (a b : CType) : Bool :=
 -- `struct { char n; char tail[]; } __attribute__((aligned(16)))`.
 #guard san (Layout.struct .aapcs64 [.field .char, .flexible .char 16]) == (16, 16, 16)
 #guard san (Layout.struct .aapcs64 [.field .char, .flexible .char] (minAlign := 16)) == (16, 16, 1)
+
+-- A flexible array member of an `aligned` typedef element type takes the typedef's alignment:
+-- `struct { char c; i128_a8 tail[]; }` (with `typedef __int128 i128_a8 aligned(8)`) puts `tail`
+-- at 8 and is 8/8, natural alignment 8.
+#guard
+  let t := Layout.struct .aapcs64 [.field .char, .flexible .int128 (typeAlign := 8)]
+  san t == (8, 8, 8) && (match t with
+    | .agg _ _ _ [_, .flexible off _] _ => off == 8
+    | _ => false)
 
 /-- Size and alignment of a structure under both rules. -/
 def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
