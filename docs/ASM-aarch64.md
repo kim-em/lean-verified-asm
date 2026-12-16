@@ -1767,7 +1767,8 @@ writes its source; the script assembles, links and runs, every program bounded b
 * `sample cm`, for each code model: every kind of name (undefined, global, hidden, local,
   common, undefined weak of default and hidden visibility; data and functions) by every emitter
   (`dataAddr`, `dataLoad` with and without `aligned`, `funcAddr`, `call`, into several
-  registers; the unaligned load also of an object at 4 modulo 8), and 8-byte words in `.data`.
+  registers; the unaligned load also of an object at 4 modulo 8; the loads of the weak object
+  where it is present), and 8-byte words in `.data`.
   It is linked `gcc -no-pie`, `-pie -Wl,-z,text`, and `-shared -Wl,-z,text` with a PIE harness
   that interposes the library's globals and defines its weak function and weak object; the executables also against a provider library of their imports, where there
   must be no `R_AARCH64_COPY` and the imports must stay dynamic (`GLOB_DAT`, `ABS64` or
@@ -1799,8 +1800,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   from a base of `x16` or `x17`, with no writeback), and it must
   return the right value.
 * The edges of the ranges, linked with `ld` alone: `ADR_PREL_PG_HI21` at ±4 GiB, with and without
-  an addend (`ld` checks it exactly), `ADR_GOT_PAGE` one page past the window (`ld` links it, and
-  the page wraps, to exactly the page 2^32 from `.got`'s: the window is a hypothesis), and `PREL32` at ±2 GiB.
+  an addend (`ld` checks it exactly; where it links, the `adrp` must reach the expected page),
+  `ADR_GOT_PAGE` one page past the window (`ld` links it, and the page displacement of +4 GiB
+  wraps to -4 GiB: the `adrp` reaches exactly the page 8 GiB below `.got`'s, so the window is a
+  hypothesis), and `PREL32` at ±2 GiB (where it links, the word must hold `S - P`).
 
 With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PATH and given to
 `gcc -B`, so that its `as` and `ld` do the assembling and linking. The local gate runs 2.45.1 and

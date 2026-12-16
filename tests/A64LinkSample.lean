@@ -104,6 +104,9 @@ visibility; under `pic` the harness defines it, and so does the provider library
 `lx_weak_hid` (hidden, always absent, so 0). -/
 def weakData : List (String × Visibility) := [("lx_weak_obj", .default), ("lx_weak_hid", .hidden)]
 
+/-- The default-visibility weak object, which is also loaded (`_load`, `_loadu`) when present. -/
+def weakObj : String := "lx_weak_obj"
+
 /-- A hidden data object at an offset of 4 from a multiple of 8, which only the load through the
 address (`dataLoad … (aligned := false)`) may reach (the scaled `:lo12:` load would need it
 8-aligned). -/
@@ -133,7 +136,8 @@ def reg (i : Nat) : XReg := regs.getD (i % regs.length) .X0
 def accessors : List String :=
   dataSyms.flatMap (fun (n, _) => [s!"{n}_addr", s!"{n}_load", s!"{n}_loadu"]) ++
   commSyms.flatMap (fun n => [s!"{n}_addr", s!"{n}_load", s!"{n}_loadu"]) ++
-  weakData.map (fun (n, _) => s!"{n}_addr") ++ [s!"{oddData}_addr", s!"{oddData}_loadu"] ++
+  weakData.map (fun (n, _) => s!"{n}_addr") ++ [s!"{weakObj}_load", s!"{weakObj}_loadu"] ++
+  [s!"{oddData}_addr", s!"{oddData}_loadu"] ++
   (fnSyms.map (·.1) ++ weakFns.map (·.1)).flatMap fun n => [s!"{n}_addr", s!"{n}_call"]
 
 def symbols : List Symbol :=
@@ -158,6 +162,10 @@ def text (cm : CodeModel) : List AArch64Asm.Item :=
     fn s!"{n}_load" (leaf (reg (i + 1)) (CodeModel.dataLoad cm (pre n) n (reg (i + 1)) true)) ++
     fn s!"{n}_loadu" (leaf (reg (i + 2)) (CodeModel.dataLoad cm (pre n) n (reg (i + 2)) false))
   let weak := weakData.flatMap fun (n, _) => fn s!"{n}_addr" (leaf .X9 (CodeModel.dataAddr cm (pre n) n .X9))
+  -- The loads of the default-visibility weak object, which the harness calls only when it is
+  -- present (a load of an absent one would read address 0).
+  let weakLd := fn s!"{weakObj}_load" (leaf .X3 (CodeModel.dataLoad cm (pre weakObj) weakObj .X3 true)) ++
+    fn s!"{weakObj}_loadu" (leaf .X15 (CodeModel.dataLoad cm (pre weakObj) weakObj .X15 false))
   let odd := fn s!"{oddData}_addr" (leaf .X1 (CodeModel.dataAddr cm (pre oddData) oddData .X1)) ++
     fn s!"{oddData}_loadu" (leaf .X7 (CodeModel.dataLoad cm (pre oddData) oddData .X7 false))
   let fns := (fnSyms.map (·.1) ++ weakFns.map (·.1)).zipIdx.flatMap fun (n, i) =>
@@ -165,7 +173,7 @@ def text (cm : CodeModel) : List AArch64Asm.Item :=
     fn s!"{n}_call" (framed (movImm .X0 skipped :: items (CodeModel.call cm (nul n) n s!".Lskip_{n}")))
   (fnSyms.flatMap fun (n, _, _, d) => match d with
     | some v => fn n [movImm .X0 v, ret]
-    | none => []) ++ data ++ weak ++ odd ++ fns
+    | none => []) ++ data ++ weak ++ weakLd ++ odd ++ fns
 
 def data : List AArch64Asm.Item :=
   (dataSyms.flatMap fun (n, _, _, d) => match d with
@@ -205,7 +213,8 @@ def harness (cm : CodeModel) (dso : Bool := false) : String :=
     ((dataSyms.map (·.1) ++ commSyms).map fun n =>
       s!"extern long *{n}_addr(void); extern long {n}_load(void), {n}_loadu(void);\n") ++
     (weakData.map fun (n, _) => s!"extern long *{n}_addr(void);\n") ++
-    [s!"extern long *{oddData}_addr(void); extern long {oddData}_loadu(void);\n"] ++
+    [s!"extern long {weakObj}_load(void), {weakObj}_loadu(void);\n"] ++
+    [s!"extern unsigned char *{oddData}_addr(void); extern long {oddData}_loadu(void);\n"] ++
     ((fnSyms.map (·.1) ++ weakFns.map (·.1)).map fun n =>
       s!"extern void *{n}_addr(void); extern long {n}_call(void);\n") ++
     ["extern long lx_comm;\nextern void *lx_ptrs[6];\n"]
@@ -235,16 +244,18 @@ def harness (cm : CodeModel) (dso : Bool := false) : String :=
      check "lx_ptrs[0] == (void *)&lx_ext_data", check "lx_ptrs[1] == lx_glob_fn_addr()",
      check "lx_ptrs[2] == (void *)lx_loc_data_addr()", check "lx_ptrs[3] == lx_hid_fn_addr()",
      check "lx_ptrs[4] == 0",
-     check s!"*{oddData}_addr() == 0x4d4d", check s!"((uintptr_t){oddData}_addr() & 7) == 4",
+     check s!"ld8({oddData}_addr()) == 0x4d4d", check s!"((uintptr_t){oddData}_addr() & 7) == 4",
      check s!"{oddData}_loadu() == 0x4d4d"] ++
     (if weakHere then [check "lx_weak_fn_addr() == (void *)lx_weak_fn",
        check "lx_weak_fn_call() == 1234", check "lx_weak_obj_addr() == &lx_weak_obj",
-       check "lx_ptrs[5] == (void *)&lx_weak_obj", check "*lx_weak_obj_addr() == 0x7a7a"]
+       check "lx_ptrs[5] == (void *)&lx_weak_obj", check "*lx_weak_obj_addr() == 0x7a7a",
+       check "lx_weak_obj_load() == 0x7a7a", check "lx_weak_obj_loadu() == 0x7a7a"]
      else [check "lx_weak_fn_addr() == 0", check s!"lx_weak_fn_call() == {skipped}",
        check "lx_weak_obj_addr() == 0", check "lx_ptrs[5] == 0"]) ++
     (if pic then [check "lx_glob_data == 0x5555"] else [check "lx_glob_data == 0x1111"]) ++
     (if dso then [check "lx_ext_data == 0x4444", check "lx_comm == 0x6666"] else [])
-  "#include <stdio.h>\n#include <stdint.h>\n" ++ decls ++ defs ++
+  "#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n" ++
+  "static long ld8(const void *p) { long v; memcpy(&v, p, sizeof v); return v; }\n" ++ decls ++ defs ++
   "int main(void) {\n  int bad = 0;\n" ++ checks ++ "  return bad;\n}\n"
 
 /-! ## Refused references `ld` refuses too -/
@@ -359,9 +370,13 @@ def facts : List (String × String × String × String × List String × AArch64
    -- :lo12:lx_g` on its argument 0: the low 12 bits of the address it was bound to.
    ("lo12-preemptible-shared", "shared", "run", "a direct reference to \"lx_g\"", firstAt,
      prog (lo12Add "lx_g") (alias := true),
-     "#include <stdint.h>\nextern long lx_f(long);\nlong lx_g = 7;\nextern long lx_al(void);\n" ++
+     "#include <stdint.h>\n#include <stdio.h>\nextern long lx_f(long);\n" ++
+       "__attribute__((aligned(4096))) long lx_g = 7;\nextern long lx_al(void);\n" ++
        "int main(void) { uintptr_t al = (uintptr_t)lx_al();\n" ++
-       "  return al != (uintptr_t)&lx_g && (uintptr_t)lx_f(0) == (al & 0xfff) && lx_g == 7 ? 0 : 1; }\n"),
+       -- The two definitions must differ in their page offsets, or the probe would see nothing:
+       -- the executable's is page-aligned, the library's at offset 8 of its `.data`.
+       "  if ((al & 0xfff) == ((uintptr_t)&lx_g & 0xfff)) { puts(\"same page offsets\"); return 2; }\n" ++
+       "  return (uintptr_t)lx_f(0) == (al & 0xfff) && lx_g == 7 ? 0 : 1; }\n"),
    ("prel32-preemptible-data-shared", "shared", "run", "a direct reference to \"lx_g\"", wordSecAt,
      prog [] [wordSec .data (word 4 (rel (L "lx_g")))] [relSym] (alias := true),
      hdr ++ "long lx_g = 7;\nextern long lx_al(void);\nextern const int lx_rel;\n" ++
@@ -438,13 +453,16 @@ initial contents, the library's own references reach the copy and see stores thr
 sample's direct references, and `stdout`/`stderr` loaded by the sample work as streams (the
 script checks the two lines printed). Exits 0 when all agree. -/
 def copyHarness : String :=
+  -- The streams' loads return `FILE *`, the copied `long` objects' loads `long`.
+  let stream (n : String) : Bool := n == "stdout" || n == "stderr"
   let decls := String.join <| copyNames.map fun n =>
     s!"extern char *lx_cp_{n}_addr(void), *lx_cp_{n}_addr8(void), *lx_cp_{n}_got(void);\n" ++
-    s!"extern long lx_cp_{n}_ld(void);\nextern void lx_cp_{n}_st(long);\n"
+    s!"extern {if stream n then "FILE *" else "long "}lx_cp_{n}_ld(void);\n" ++
+    s!"extern void lx_cp_{n}_st(long);\n"
   let checks := String.join <| copyNames.zipIdx.flatMap fun (n, i) =>
     let a := s!"(char *)&{n}"
     [check s!"lx_cp_{n}_addr() == {a}", check s!"lx_cp_{n}_addr8() == {a} + 8",
-     check s!"lx_cp_{n}_got() == {a}", check s!"lx_cp_{n}_ld() == *(long *)&{n}",
+     check s!"lx_cp_{n}_got() == {a}", check s!"lx_cp_{n}_ld() == {n}",
      check s!"lx_cp_ptrs[{i}] == {a}", check s!"lx_cp_roq[{i}] == {a}",
      check s!"lx_cp_rol[{i}] == (unsigned long){a}",
      check s!"(uintptr_t)&lx_cp_rel[{i}] + (intptr_t)lx_cp_rel[{i}] == (uintptr_t){a}",
@@ -463,8 +481,8 @@ def copyHarness : String :=
   check "lx_copy_obj_get() == 0x1234 && lx_copy_obj == 0x1234" ++
   check "lx_copy_comm_get() == 0x5678 && lx_copy_comm == 0x5678" ++
   "  fflush(stdout);\n" ++
-  "  fputs(\"lx-copy: stdout ok\\n\", (FILE *)lx_cp_stdout_ld()); fflush(stdout);\n" ++
-  "  fprintf((FILE *)lx_cp_stderr_ld(), \"lx-copy: stderr %s\\n\", \"ok\");\n" ++
+  "  fputs(\"lx-copy: stdout ok\\n\", lx_cp_stdout_ld()); fflush(stdout);\n" ++
+  "  fprintf(lx_cp_stderr_ld(), \"lx-copy: stderr %s\\n\", \"ok\");\n" ++
   "  return bad;\n}\n"
 
 /-- `p` with the data word `it` alone in section `sec`, at the global object `lx_w8`, whose
@@ -476,15 +494,18 @@ def withWord (p : AArch64Asm.Program) (sec : SectionName) (it : AArch64Asm.Item)
              [obj "lx_w8" (type := if sec == .tdata then .tlsObject else .object)] }
 
 /-- The data word at `lx_w8` (`withWord`), for the script: `BYTES:abs:A` (`sym+A`),
-`BYTES:rel:A` (`sym+A - .`), or `-` without one. -/
+`BYTES:rel:A` (`sym+A - .`), `-` when there is no label `lx_w8`, and `?` (a generator error)
+when the label is not followed at once by such a word. -/
 def wordSpec (p : AArch64Asm.Program) : String :=
   let w := p.sections.findSome? fun s =>
     match s.items.dropWhile (fun i => !(i matches .kraken (.label "lx_w8"))) with
-    | _ :: .kraken (.word n e) :: _ => some (n, e)
-    | _ => none
+    | [] => none
+    | _ :: .kraken (.word n e) :: _ => some (some (n, e))
+    | _ => some none
   match w with
   | none => "-"
-  | some (n, e) =>
+  | some none => "?"
+  | some (some (n, e)) =>
     match wordShape n e with
     | some (.abs _ a) => s!"{n}:abs:{a}"
     | some (.pcRel _ a) => s!"{n}:rel:{a}"
@@ -701,6 +722,9 @@ def veneerHarness : String :=
 `Page(P)` is `farText`. -/
 def farText : Int := 0x200000000
 
+/-- `n` (at least 0) in lowercase hexadecimal, without a prefix. -/
+def hex (n : Int) : String := String.ofList (Nat.toDigits 16 n.toNat)
+
 /-- `lx_start: adrp x0, lx_tgt + a`, with `lx_tgt` at offset 0x1000 of the writable section
 `.lx_tgt` of 0x2008 bytes (so `lx_tgt ± 0x1000` stays in it). -/
 def farPage (a : Int64) : AArch64Asm.Program :=
@@ -724,7 +748,8 @@ def farPrel : AArch64Asm.Program :=
 
 /-- The far cases, each linked alone by `ld -static -e lx_start -Ttext=farText` with one section
 placed by `--section-start`: name, program, the section, its address, and what `ld` must do:
-`ok`; `ok-got` (links, and the `adrp` reaches the page of `.got`); `wrap` (links, but the `adrp`
+`ok-page:P` (links, and the `adrp` reaches page `P`, hexadecimal); `ok-word:W` (links, and the
+word holds `W`); `ok-got` (links, and the `adrp` reaches the page of `.got`); `wrap` (links, but the `adrp`
 does not reach the page of `.got`: `ld` does not check `ADR_GOT_PAGE`, so the window over the GOT
 slots is a hypothesis of the range theorem, not something `ld` enforces); `truncated:KIND`
 (`ld` reports "relocation truncated to fit: R_AARCH64_KIND"). `ADR_PREL_PG_HI21` is checked
@@ -732,9 +757,14 @@ exactly: `Page(S + A) - Page(P)` in `[-2^32, 2^32)`, addend included; `PREL32` a
 All accepted by `check` (the final layout is the link's, which the checker cannot see). -/
 def farCases : List (String × AArch64Asm.Program × String × Int × String) :=
   let t := farText
-  -- `.lx_tgt` such that `lx_tgt + a` is at `x`.
+  -- `.lx_tgt` such that `lx_tgt + a` is at `x`; a page case that links must reach `x`'s page.
   let page (n : String) (a : Int64) (x : Int) (want : String) :=
-    (n, farPage a, ".lx_tgt", x - 0x1000 - a.toInt, want)
+    (n, farPage a, ".lx_tgt", x - 0x1000 - a.toInt,
+      if want == "ok" then s!"ok-page:{hex (x / 0x1000 * 0x1000)}" else want)
+  -- A `PREL32` case that links must hold `S - P = t - x` (`x`: the address of `.data`), as 32
+  -- bits.
+  let prel (n : String) (x : Int) (want : String) :=
+    (n, farPrel, ".data", x, if want == "ok" then s!"ok-word:{hex ((t - x) % 2 ^ 32)}" else want)
   let pg := "truncated:ADR_PREL_PG_HI21"
   [page "page-fwd-max" 0 (t + 0xFFFFF000) "ok",
    page "page-fwd-max-subpage" 0 (t + 0xFFFFFFF8) "ok",
@@ -748,9 +778,9 @@ def farCases : List (String × AArch64Asm.Program × String × Int × String) :=
    ("got-fwd-max", farGot, ".got", t + 0xFFFFF000, "ok-got"),
    ("got-fwd-over", farGot, ".got", t + 0x100000000, "wrap"),
    -- `.data` at `t - X`, for `X = S - P`.
-   ("prel32-min", farPrel, ".data", t + 0x80000000, "ok"),
-   ("prel32-under", farPrel, ".data", t + 0x80000004, "truncated:PREL32"),
-   ("prel32-max", farPrel, ".data", t - 0x7ffffffc, "ok"),
-   ("prel32-over", farPrel, ".data", t - 0x80000000, "truncated:PREL32")]
+   prel "prel32-min" (t + 0x80000000) "ok",
+   prel "prel32-under" (t + 0x80000004) "truncated:PREL32",
+   prel "prel32-max" (t - 0x7ffffffc) "ok",
+   prel "prel32-over" (t - 0x80000000) "truncated:PREL32"]
 
 end A64LinkSample

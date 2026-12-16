@@ -180,6 +180,6 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"FAIL far-{name}: check refuses it: {(errs (tgt .nonPic) q).take 3}"
       bad := true
     out s!"far-{name}.s" (source (tgt .nonPic) q)
-    far := far ++ s!"{name}\t{sec}\t{String.ofList (Nat.toDigits 16 addr.toNat)}\t{want}\n"
+    far := far ++ s!"{name}\t{sec}\t{hex addr}\t{want}\n"
   out "far-cases.txt" far
   return if bad then 1 else 0

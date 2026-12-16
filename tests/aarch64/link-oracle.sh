@@ -19,7 +19,7 @@
 #     entry, a dynamic relocation otherwise);
 #   - the veneer sample runs, through `__*_veneer`s that write only x16 and x17;
 #   - the edges of ADR_PREL_PG_HI21 (checked exactly by ld), ADR_GOT_PAGE (not checked: it wraps,
-#     to the page 2^32 away) and PREL32, linked with `ld` alone.
+#     to the page 8 GiB below) and PREL32, linked with `ld` alone.
 # Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
 #   PATH=$CROSS/wrap:$CROSS/bin:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT" tests/aarch64/link-oracle.sh
@@ -77,13 +77,14 @@ done
 as --version 2>/dev/null | matches aarch64 ||
   { echo "a64-link-oracle: 'as' ($(command -v as)) is not an AArch64 assembler"; exit 2; }
 lake build a64-link-oracle >/dev/null || { echo "a64-link-oracle: build failed"; exit 2; }
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "a64-link-oracle: mktemp -d failed"; exit 2; }
+trap 'rm -rf "$tmp"' EXIT
 fail=0
 note() { echo "FAIL: $*"; fail=1; }
 timeout_s=${LXA_LINK_TIMEOUT:-120}
 echo "a64-link-oracle: $(ld --version | head -1) ($(command -v ld)), gcc $(gcc -dumpversion)${B[0]:+ ${B[0]}}"
 .lake/build/bin/a64-link-oracle "$tmp" || note "the checker's verdicts (above)"
-cd "$tmp"
+cd "$tmp" || { echo "a64-link-oracle: cannot enter $tmp"; exit 2; }
 
 # ELF hygiene. Every object: a .note.GNU-stack section with no flags (so ld makes the stack not
 # executable). Every executable and library: GNU_STACK with flags RW, and no TEXTREL.
@@ -165,6 +166,7 @@ while IFS=$'\t' read -r name mode diag; do
   case $mode in
     pie) cmd=(cc -pie -nostartfiles -Wl,-z,text -Wl,-e,lx_f -o "$b" "$b.o" -L. -lneg) ;;
     pic) cmd=(cc -shared -Wl,-z,text -o "$b.so" "$b.o") ;;
+    *) note "$b: unknown link mode $mode"; continue ;;
   esac
   if "${cmd[@]}" 2> "$b.ld"; then note "$b links, but the checker refuses it"
   else grep -qF -- "$diag" "$b.ld" || note "$b: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"; fi
@@ -181,6 +183,7 @@ while IFS=$'\t' read -r name mode what; do
     pie) cmd=(cc -pie -fPIC -Wl,-z,text -o "$b" "$b.c" "$b.o") ;;
     static) cmd=(cc -static -o "$b" "$b.c" "$b.o") ;;
     shared) cmd=(cc -shared -Wl,-z,text -o "lib$b.so" "$b.o"); out=lib$b.so ;;
+    *) note "fact $name: unknown link mode $mode"; continue ;;
   esac
   if ! "${cmd[@]}" 2> "$b.ld" || [ -s "$b.ld" ]; then
     note "fact $name: ld does not link it without a diagnostic: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; continue
@@ -194,8 +197,9 @@ while IFS=$'\t' read -r name mode what; do
   case $what in
     run) run "./$b" ;;
     link) ;;
-    nop) disasm "$b" lx_f | matches -x nop && ! disasm "$b" lx_f | matches '^bl ' ||
-      note "fact $name: the bl did not become a nop: $(disasm "$b" lx_f | tr '\n' ';')" ;;
+    # The call site: lx_f + 8, after the frame's stp and mov.
+    nop) [ "$(disasm "$b" lx_f | sed -n 3p)" = nop ] && ! disasm "$b" lx_f | matches '^bl ' ||
+      note "fact $name: the bl at lx_f+8 did not become a nop: $(disasm "$b" lx_f | tr '\n' ';')" ;;
     plt) disasm "$b" lx_f | matches '^bl [0-9a-f]* <lx_w@plt>$' && dynrel "$b" lx_w | matches -x R_AARCH64_JUMP_SLOT ||
       note "fact $name: the bl does not go through a PLT entry: $(disasm "$b" lx_f | tr '\n' ';') $(dynrel "$b" lx_w | tr '\n' ' ')" ;;
     gotload)
@@ -279,7 +283,11 @@ while IFS=$'\t' read -r name want word diag; do
   ncc=$((ncc + 1)); b=cc-$name
   asm "$b" || continue
   if cc -no-pie -fPIC -Wl,-z,text -o "$b" cc-main.c "$b.o" -L. -lcopy -Wl,-rpath,"$tmp" 2> "$b.ld"; then
-    if dynrel "$b" lx_copy_obj | matches -x R_AARCH64_COPY; then got=copy; else got=nocopy; fi
+    # The R_AARCH64_COPY records for lx_copy_obj: one (copy) or none (nocopy).
+    if r=$(readelf -rW "$b"); then
+      nc=$(awk '$3 == "R_AARCH64_COPY" && ($5 == "lx_copy_obj" || index($5, "lx_copy_obj@") == 1)' <<< "$r" | grep -c .)
+      case $nc in 0) got=nocopy ;; 1) got=copy ;; *) got="$nc-copies" ;; esac
+    else got=unreadable; note "copy case $name: readelf -rW fails"; fi
     hygiene "$b"
     tgt=""; [ "$got" = copy ] && tgt=$(readelf --dyn-syms -W "$b" | awk '$8 == "lx_copy_obj" && $7 != "UND" { print $2; exit }')
     w=$(wordck "$b" "$word" lx_copy_obj "$tgt") || note "copy case $name: ${w:-wordck fails}"
@@ -383,9 +391,10 @@ if asm veneer; then
 fi
 
 # The edges of the ranges, linked with ld alone (-Ttext=0x200000000, one section placed): ok,
-# truncated:KIND (ld reports it), ok-got (the adrp reaches .got's page) or wrap (it links, but
-# ld does not check ADR_GOT_PAGE: the adrp reaches the page 2^32 from .got's, the 33-bit signed
-# page displacement wrapped).
+# ok-page:P (the adrp reaches page P), ok-word:W (the PREL32 word, at the start of .data, holds
+# W), truncated:KIND (ld reports it), ok-got (the adrp reaches .got's page) or wrap (it links,
+# but ld does not check ADR_GOT_PAGE: the page displacement, 4 GiB, wraps to -4 GiB, so the adrp
+# reaches the page 8 GiB (2^33) below .got's).
 nfar=0
 while IFS=$'\t' read -r name sec addr want; do
   nfar=$((nfar + 1)); b=far-$name
@@ -393,7 +402,16 @@ while IFS=$'\t' read -r name sec addr want; do
   if ld -static -e lx_start -Ttext=0x200000000 --section-start="$sec=0x$addr" -o "$b" "$b.o" 2> "$b.ld"; then
     hygiene "$b"
     case $want in
-      ok) ;;
+      ok-page:*)
+        pg=$(disasm "$b" lx_start | awk '$1 == "adrp" { print $3; exit }')
+        [ "$pg" = "${want#ok-page:}" ] || note "far $name: the adrp reaches ${pg:-nothing}, expected ${want#ok-page:}" ;;
+      ok-word:*)
+        read -r addr off < <(readelf -SW "$b" | sed 's/^ *\[ *[0-9]*\]//' | awk '$1 == ".data" { print $3, $4; exit }')
+        if [[ ${off:-} =~ ^[0-9a-f]+$ ]] && bytes=$(od -An -tx1 -v -j $((0x$off)) -N 4 "$b"); then
+          read -r b0 b1 b2 b3 <<< "$bytes"
+          w=$(printf %x $((0x${b0:-0} | 0x${b1:-0} << 8 | 0x${b2:-0} << 16 | 0x${b3:-0} << 24)))
+          [ -n "${b3:-}" ] && [ "$w" = "${want#ok-word:}" ] || note "far $name: the PREL32 word is ${w:-unreadable}, expected ${want#ok-word:}"
+        else note "far $name: no .data"; fi ;;
       ok-got|wrap)
         # The first adrp in lx_start: its address and the page it reaches.
         read -r pa pg < <(objdump -d --no-show-raw-insn "$b" | awk '$2 == "<lx_start>:" { on = 1; next }
