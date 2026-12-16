@@ -395,6 +395,10 @@
       `--assume-canonical-plt` (`ld` resolves it to a canonical PLT entry), and to an undefined
       weak one of default visibility is refused (`ld` gives it a PLT entry that is not
       canonical);
+    - an `ABS64` word in `.tdata` is a dynamic word like one in `.data`, and to an undefined
+      weak symbol a dynamic word has no addend (`ld` resolves it to `S + A`);
+    - the standalone link check reports a data word naming a symbol outside the modelled
+      shapes (`.2byte g`) as `unencoded`;
     - GOT forms and scaled `:lo12:` accesses obey the layout rules too: no GOT form to a symbol
       of a non-allocated section, and a common symbol's alignment and extent bound the
       accesses to it;

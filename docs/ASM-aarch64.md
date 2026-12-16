@@ -614,7 +614,7 @@ preemptible; *hidden extern* is an undefined symbol of hidden, protected or inte
 | GOT form | ✓ (✗ for local binding) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `b`/`bl` | ✓ (not to data) | ✓ (no addend) | ✗ (data) | ✓ (no addend) | ✓ (no addend) | ✗ |
 | `adrp`, `:lo12:` | ✓ | ✗ | `nonPic` with `--assume-copy-relocs`, else ✗ | `nonPic` with `--assume-canonical-plt`, else ✗ | ✗ | ✗ |
-| `ABS64` in a writable section | ✓ | ✓ (dynamic) | ✓ (dynamic) | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic; 0 if absent); `nonPic` only for a hidden one or one declared an object |
+| `ABS64` in a writable section | ✓ | ✓ (dynamic) | ✓ (dynamic) | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic; 0 if absent; no addend); `nonPic` only for a hidden one or one declared an object |
 | `ABS64` in a read-only section | `nonPic` only | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
 | `ABS32` | `nonPic` only | ✗ | `nonPic` opt-in, forced by another reference | `nonPic` opt-in, forced by another reference | ✗ | ✗ |
 | `PREL32`, `PREL64` | ✓ | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
@@ -636,8 +636,10 @@ These rules hold under every code model:
   entry to address 0 otherwise. Load the symbol's address from its GOT slot instead, and call it
   only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
   `blr x16`, `1:`.
-* **No direct reference to an undefined weak symbol**, except an 8-byte absolute word in an
-  allocated, writable, non-TLS section, which holds 0 when the symbol is absent. Under `nonPic`
+* **No direct reference to an undefined weak symbol**, except an 8-byte absolute word with no
+  addend in an allocated, writable section, which holds 0 when the symbol is absent. With an
+  addend it would hold the addend: `ld` resolves the word to `S + A` (black box, `.8byte w+8`
+  gives 8), so the checker refuses it (`nullableAddend`). Under `nonPic`
   that word must name a hidden symbol, or one declared an object: if a shared library defines
   a default-visibility one as a function, `ld` resolves the word to a PLT entry that is not
   canonical, nonzero even when the function is absent (`nullableFunctionWord`). `ld` gets the
@@ -645,11 +647,12 @@ These rules hold under every code model:
   (with `add`) and `PREL32` to a nonzero address, even under `-pie` and `-shared`. Under `-pie`
   it also links a `PREL32` word to a default-visibility one.
 * **No direct reference to a preemptible name**, except an 8-byte absolute word in an
-  allocated, writable, non-TLS section (a symbolic dynamic relocation), and the opt-in
+  allocated, writable section (a symbolic dynamic relocation), and the opt-in
   references below. Under `nonPic` that word, to a name not declared an object, needs
   `--assume-canonical-plt` (`functionWord`): if the name is a shared library's function, `ld`
   resolves the word to a canonical PLT entry, not to a dynamic relocation (black box, typed or
-  untyped alike), so it relies on the canonical-PLT contract. The word itself forces the entry. Under `-shared`, `ld` refuses only `adrp` and `PREL` in a read-only section
+  untyped alike), so it relies on the canonical-PLT contract. The word itself forces the entry.
+  Under `-shared`, `ld` refuses only `adrp` and `PREL` in a read-only section
   to a preemptible definition. It links `:lo12:` on its own, and `PREL` in `.data`, to the
   local definition, silently: the checker refuses them.
 * **`ABS32`** is accepted only under `nonPic`. To a name that may be in a shared library, it
@@ -660,6 +663,12 @@ These rules hold under every code model:
 * **Under `pie` and `pic`, `ABS64`** must be in a writable section. Otherwise its dynamic
   relocation would be a text relocation, which PIE and PIC output never needs (PLAN.md, *Code
   models*).
+* **Words stored in TLS data.** A writable section includes `.tdata`: an `ABS64` word there to a
+  name that is not a TLS symbol is a dynamic relocation of the TLS template, which the loader
+  applies before any thread copies it (black box: `-pie -z text` and `-shared -z text` link it,
+  and each thread's copy holds the address). The rules on writable words above apply to it
+  unchanged. A plain reference to a TLS symbol is refused structurally (`plainTlsReference`),
+  so the TLS rules here are about where a word is stored, never about what it names.
 
 **Copy relocations** (`--assume-copy-relocs`, `Target.assumeCopyRelocs`). Under `nonPic`, a
 direct reference to a copyable name may rely on `ld` resolving the name into the executable:
@@ -693,8 +702,8 @@ function a canonical PLT entry:
   `SHN_UNDEF`), which every module's lookup then reaches;
 * the program must force the entry (`Check.forcesCanonicalPlt`). Any reference from an
   allocated, non-TLS section forces it, except a GOT form, a branch and `ABS32`, and an `ABS64`
-  word in a writable section included. Unlike x86-64, a PC-relative reference alone forces the
-  entry.
+  word in a writable section included. So does an `ABS64` word stored in `.tdata`. Unlike
+  x86-64, a PC-relative reference alone forces the entry.
 
 The contract is that of *Canonical PLT entries* in [`ASM-x86_64.md`](ASM-x86_64.md). The
 fixtures `tests/json/aarch64/valid/copyreloc.json` and `canonical_plt.json` link and run each
@@ -748,10 +757,12 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
 * `ABS32` only under `nonPic`.
 
 Every instruction that names a symbol (`AArch64.instrRefs`, a literal load's label included)
-must also encode, so that its relocations are known
-(`Error.unencoded`, which `check` reports only when the structural and instruction checkers find
+must also encode, and every data word that names one must have a modelled relocation or be a
+difference of labels (`AArch64.wordUnmodelled`: not `.2byte g`, for which `as` emits
+`R_AARCH64_ABS16`), so that its relocations are known (`Error.unencoded`, which `check` reports only when the structural and instruction checkers find
 nothing). `CheckedProgram.checkLink` says a checked program passes it, and
-`Interface.encode_ok_of_checkLink` and `Program.allowed_of_relocErrors` (through
+`Interface.encode_ok_of_checkLink`, `Interface.word_modelled_of_checkLink` and
+`Program.allowed_of_relocErrors` (through
 `relocErrors_of_checkLink`) say what that gives: every emitted relocation's kind is `kindOk`
 for its symbol, given the forcing evidence. The rules on references as written (no `b`/`bl` to
 a nullable name, the writable words under `nonPic`, the addends, the alignments) are the

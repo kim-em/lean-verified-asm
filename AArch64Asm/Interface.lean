@@ -140,9 +140,10 @@ inductive Error where
   /-- An emitted relocation of kind `kind` against `sym` that the code model does not allow
   (`Program.relocErrors`; not expected beside `checkCodeModel`). -/
   | relocKind (pos : Pos) (sym kind : String)
-  /-- An instruction with a symbolic operand (`sym`) that the encoder does not encode, so its
-  relocations are unknown (`Program.relocErrors`; reported only when no other check reports
-  the program, since the instruction checker gives the reason). -/
+  /-- An instruction naming a symbol (`sym`) that the encoder does not encode, or a data word
+  naming one outside the supported shapes (`AArch64.wordUnmodelled`), so its relocations are
+  unknown (`Program.relocErrors`; reported only when no other check reports the program, since
+  the instruction and structural checkers give the reason). -/
   | unencoded (pos : Pos) (sym : String)
   /-- An executable section larger than 127 MiB. -/
   | sectionSize (name : String) (size : Nat)
@@ -185,8 +186,9 @@ def Error.rawText : Error → String
     | .reference p w => s!"{p.describe}: {w}"
     | .relocKind p l k => s!"{p.describe}: a relocation {k} against {repr l}, which the code \
         model does not allow"
-    | .unencoded p l => s!"{p.describe}: an instruction referring to {repr l} that the encoder \
-        does not encode (its relocations are unknown)"
+    | .unencoded p l => s!"{p.describe}: an instruction or data word referring to {repr l} whose \
+        relocations are unknown (the encoder does not encode the instruction, or the word is \
+        outside the supported shapes)"
     | .sectionSize n s => s!"section {n}: {s} bytes of code, more than 127 MiB (133169152 bytes)"
     | .sectionOverflow n s => s!"section {n}: {s} bytes, more than ELF64 can represent \
         (2^64 - 1)"
@@ -621,6 +623,10 @@ def _root_.AArch64Asm.RefIssue.text (t : Target) (N : Names) (s : Section) (si :
       function's address only under the canonical-PLT contract (opt in with \
       --assume-canonical-plt; or give the symbol type object if it is a data object, or load \
       its address from its GOT slot, adrp Xd, :got:{l}; ldr Xd, [Xd, :got_lo12:{l}])"
+  | .nullableAddend => s!"an 8-byte data word to the undefined weak symbol {repr l} with a \
+      nonzero addend (ld resolves it to the symbol's address plus the addend, so when the symbol \
+      is absent the word holds the addend, not 0; use the addend 0 and add it after testing the \
+      word for 0)"
   | .nullableFunctionWord => s!"an 8-byte data word to the undefined weak symbol {repr l} in a \
       non-PIE executable: if a shared library defines it as a function, ld resolves the word to \
       a PLT entry that is not canonical, which is not 0 when the function is absent and is not \
@@ -742,6 +748,13 @@ theorem encode_ok_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layou
     (hit : Item.kraken (.instr i) ∈ s.items) (hr : AArch64.instrRefs i ≠ []) :
     ∃ frag, Encode.encode i = .ok frag :=
   Program.encode_ok_of_relocErrors (relocErrors_of_checkLink h) hs hit hr
+
+/-- If the link checker finds nothing, every data word of the program that names a symbol has
+its relocation modelled (`itemFixups`) or is a difference of labels. -/
+theorem word_modelled_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
+    (h : checkLink t p N L = []) {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}
+    (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
+  Program.word_modelled_of_relocErrors (relocErrors_of_checkLink h) hs hit
 
 
 /-- The largest executable section, 127 MiB. -/

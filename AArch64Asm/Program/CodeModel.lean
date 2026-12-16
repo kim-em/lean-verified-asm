@@ -26,8 +26,8 @@ under the code model (an undefined or common symbol of default visibility; under
 defined global or weak one of default visibility) or nullable (an undefined weak symbol, of any
 visibility, which may resolve to 0). A reference to an indirect name goes through its GOT slot
 (`adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]`), is a `b`/`bl` (through the PLT; not to a
-nullable name), or is an 8-byte absolute data word in an allocated, writable, non-TLS section
-(a symbolic dynamic relocation; under `nonPic`, to a name that may be a function, see
+nullable name), or is an 8-byte absolute data word in an allocated, writable section, `.tdata`
+included (a symbolic dynamic relocation; to a nullable name with no addend; under `nonPic`, to a name that may be a function, see
 `functionWord`). On AArch64 every direct sequence (`adrp` and `:lo12:`) is
 PC-relative, under every code model.
 
@@ -42,7 +42,8 @@ PC-relative, under every code model.
 * no direct reference (`adrp`, `:lo12:`, a data word other than the dynamic 8-byte one) to a
   nullable name (`nullableDirect`): `ld` resolves `adrp` and `PREL32` to a hidden undefined weak
   symbol to a nonzero address, even under `-pie` and `-shared`, and a `PREL32` word to a default
-  one under `-pie`, without a diagnostic;
+  one under `-pie`, without a diagnostic; the dynamic 8-byte word has no addend
+  (`nullableAddend`: `ld` resolves it to `S + A`, so an absent name's word would hold `A`);
 * no direct reference to a preemptible name (`preemptibleDirect`), except, under `nonPic`, one
   that relies on a copy relocation or a canonical PLT entry the program forces, opted in
   (`SymInfo.copyForced`, `SymInfo.cpltForced`). Under `-shared`, `ld` refuses only `adrp` and
@@ -221,14 +222,22 @@ inductive RefIssue where
   visibility not declared an object: if a shared library defines it as a function, `ld`
   resolves the word to a PLT entry that is not canonical. -/
   | nullableFunctionWord
+  /-- An `ABS64` word in a writable section to an undefined weak name with a nonzero addend: when
+  the name is absent the word holds the addend, not 0 (`ld` resolves it to `S + A`). -/
+  | nullableAddend
   deriving DecidableEq, Repr, Inhabited
 
 namespace Check
 
-/-- Whether the loader can apply a dynamic relocation in a section: allocated, writable and not
-thread-local. -/
+/-- Whether the loader can apply a dynamic relocation in a section: allocated and writable. A
+TLS section (`.tdata`) included: the relocation applies to the TLS template, before any thread
+copies it (black box, 2.42, 2.45.1, 2.46: an `ABS64` word in `.tdata` to a name that is not a
+TLS symbol links under `-pie -z text` and `-shared -z text` to a dynamic `ABS64` or `RELATIVE`
+relocation, and each thread's copy holds the address). A plain reference to a TLS symbol is the
+structural checker's (`plainTlsReference`), so here the section is where the word is stored,
+never what it names. -/
 def dynRelocOk (sec : SectionName) : Bool :=
-  sec.flags.alloc && sec.flags.write && !sec.isTls
+  sec.flags.alloc && sec.flags.write
 
 /-- The references that do not make `ld` copy an extern data object into a non-PIC executable:
 the GOT forms, and an `ABS64` word in a writable section, which stays a dynamic `ABS64`
@@ -253,12 +262,14 @@ canonical PLT entry in a non-PIC executable (`Symbol.canonicalPlt`: the executab
 symbol records the entry's address, `st_value` nonzero and `SHN_UNDEF`, which every module's
 lookup then reaches): from an allocated, non-TLS section, every reference other than a GOT form,
 a branch and `ABS32` (which does not link): `adrp`, any `:lo12:`, `ABS64` in any section (a
-writable one included) and `PREL32`/`PREL64` (black box, 2.42, 2.45.1, 2.46). Unlike on
-x86-64, a PC-relative reference alone forces the entry. -/
+writable one included) and `PREL32`/`PREL64`; and an `ABS64` word stored in a TLS section
+(`.tdata`), as in any writable one (black box, 2.42, 2.45.1, 2.46). Unlike on x86-64, a
+PC-relative reference alone forces the entry. -/
 def forcesCanonicalPlt (sec : SectionName) (r : Ref) : Bool :=
-  sec.flags.alloc && !sec.isTls && !r.got &&
+  sec.flags.alloc && !r.got &&
     match r.field with
-    | .page | .lo12 _ | .data _ 8 | .data true _ => true
+    | .data false 8 => true
+    | .page | .lo12 _ | .data true _ => !sec.isTls
     | _ => false
 
 /-- The addend bound of a relocated reference to a name not defined in this program (an
@@ -293,6 +304,7 @@ def refError? (cm : CodeModel) (assumePlt : Bool) (sec : SectionName) (si : SymI
       if cm == .nonPic && si.pre && dsoFn then
         if si.nullable then some .nullableFunctionWord
         else if assumePlt then none else some .functionWord
+      else if si.nullable && r.addend != 0 then some .nullableAddend
       else none
     else if si.nullable then some .nullableDirect
     else if abs32 && cm != .nonPic then some .abs32Pic

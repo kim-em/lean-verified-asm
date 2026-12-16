@@ -284,6 +284,38 @@ def nlSec : AArch64Asm.Section :=
     :got_lo12:hw])"
 #guard (errText (prog [] [word .rodata 4 true "wk"]) (tgt .pie)).length == 1
 
+/-! ## Words stored in TLS data -/
+
+-- An `ABS64` word in `.tdata` to a name that is not a TLS symbol is a dynamic relocation of the
+-- TLS template, as in any writable section (black box, 2.42, 2.45.1, 2.46: `-pie -z text` and
+-- `-shared -z text` link it, and each thread's copy holds the address).
+#guard ["g", "h", "eo", "hx", ".Ld"].all fun s =>
+  verdicts (prog [] [word .tdata 8 false s]) == [true, true, true]
+-- Non-PIC, to an extern function or untyped name, `ld` gives it a canonical PLT entry, as from
+-- `.data`; the word forces it.
+#guard ["ef", "en"].all fun s =>
+  verdicts (prog [] [word .tdata 8 false s]) == [false, true, true] &&
+  verdicts (prog [] [word .tdata 8 false s]) (plt := true) == [true, true, true]
+#guard Check.forcesCanonicalPlt .tdata { sym := "s", field := .data false 8 } &&
+  !Check.forcesCanonicalPlt .tdata { sym := "s", field := .data true 8 } &&
+  !Check.forcesCopy .tdata { sym := "s", field := .data false 8 }
+#guard verdicts (prog [] [word .tdata 8 false "ef", word nl 8 false "ef"]) (plt := true) ==
+  [true, false, false]
+
+/-! ## Weak words: no addend -/
+
+-- An undefined weak name's dynamic word holds `S + A`: with an addend, an absent name's word is
+-- the addend, not 0 (black box: `.8byte w+8` in `.tdata` and `.data` gives 8).
+#guard ["wo", "hw"].all fun s =>
+  verdicts (prog [] [{ name := .data, items := [.align 3 .explicit,
+    wordAt 8 (A64ProgramTests.plus s 8)] }] (more := [wo])) == [false, false, false]
+#guard errText (prog [] [{ name := .data, items := [.align 3 .explicit,
+    wordAt 8 (A64ProgramTests.plus "hw" 8)] }]) (tgt .pic) ==
+  ["sections[2].items[1]: .8byte hw+8: an 8-byte data word to the undefined weak symbol \"hw\" \
+    with a nonzero addend (ld resolves it to the symbol's address plus the addend, so when the \
+    symbol is absent the word holds the addend, not 0; use the addend 0 and add it after testing \
+    the word for 0)"]
+
 /-! ## Copy relocations and canonical PLT entries: the forcing rules -/
 
 open Check in
@@ -401,6 +433,18 @@ def litLd : AArch64Asm.Program :=
   matches .error _)
 #guard (litLd.relocErrors .nonPic false false).map (·.2) == [.unencoded ".Ld"]
 #guard !(checkErrors {} litLd).isEmpty
+
+-- A data word naming a symbol outside the modelled shapes (`.2byte g`, for which GNU `as` emits
+-- `R_AARCH64_ABS16`) is reported by the standalone link checker too; `check` refuses it
+-- structurally.
+def word2 : AArch64Asm.Program := prog [] [{ name := .data, items := [wordAt 2 (L "g")] }]
+#guard (word2.relocErrors .pic false false).map (·.2) == [.unencoded "g"]
+#guard (Interface.checkLink (tgt .pic) word2 (Interface.names word2)
+  (Layout.finalLayout word2)).any (·.isUnencoded)
+#guard !(checkErrors (tgt .pic) word2).isEmpty && !(checkErrors (tgt .pic) word2).any (·.isUnencoded)
+-- A difference of labels, which `as` folds, is not.
+#guard ((prog [] [{ name := .data, items := [wordAt 2 (.sub (L "h") (L "g"))] }]).relocErrors
+  .pic false false).isEmpty
 
 -- The emitted-relocation check uses the code-model checker's forcing evidence: a reference
 -- from a non-allocated section forces no canonical PLT entry, so a `PREL32` there to an extern

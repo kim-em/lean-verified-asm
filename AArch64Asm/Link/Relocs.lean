@@ -30,7 +30,10 @@ emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
   `JUMP26` always;
 * `Program.relocErrors`: every other fixup must be `kindOk` for its symbol (`RelocIssue.kind`),
   and an instruction that names a symbol (`AArch64.instrRefs`) and that the encoder cannot
-  encode is reported (`RelocIssue.unencoded`), since its relocations are unknown;
+  encode, or a data word that names one outside the modelled shapes
+  (`AArch64.wordUnmodelled`, `.2byte g`), is reported (`RelocIssue.unencoded`), since its
+  relocations are unknown (`Program.encode_ok_of_relocErrors`,
+  `Program.word_modelled_of_relocErrors`);
 * `Program.allowed_of_relocErrors`: then every fixup of the program is allowed, its kind
   `kindOk` for its symbol, given the forcing evidence. It says nothing of the rules on
   references as written (no `b`/`bl` to a nullable name, the words of `functionWord`, the
@@ -54,6 +57,13 @@ relative to the word (`Ref.kind?` of `AArch64.wordRef`). A label difference has 
 def AArch64.wordFixup (n : Nat) (e : ConstExpr) : Option (Fixup RelocKind) :=
   (AArch64.wordRef n e).bind fun r => r.kind?.map fun k =>
     { offset := 0, kind := k, symbol := r.sym, addend := r.addend }
+
+/-- A data word naming a symbol whose relocation is not modelled: it has no `wordFixup` and is
+not a difference of labels (which `as` folds). GNU `as` emits one anyway, for `.2byte g` an
+`R_AARCH64_ABS16`; the structural checker refuses such a word (`wordShape`). -/
+def AArch64.wordUnmodelled (n : Nat) (e : ConstExpr) : Bool :=
+  !(AArch64.constRefs e).isEmpty && (AArch64.wordFixup n e).isNone &&
+    !(AArch64.wordShape n e matches some (.diff ..))
 
 /-- Whether an item is an instruction. -/
 def Item.isInstr : Item → Bool
@@ -150,18 +160,22 @@ inductive RelocIssue where
   /-- A relocation of kind `kind` (its ELF name) against `sym`, which the code model does not
   allow. -/
   | kind (sym : Kraken.Label) (kind : String)
-  /-- An instruction with a symbolic operand (`sym`) that the encoder cannot encode. -/
+  /-- An instruction naming `sym` that the encoder cannot encode, or a data word naming it
+  outside the modelled shapes (`AArch64.wordUnmodelled`). -/
   | unencoded (sym : Kraken.Label)
   deriving DecidableEq, Repr, Inhabited
 
 /-- An instruction that names a symbol (`AArch64.instrRefs`: in any operand, a literal load's
-included) and that the encoder does not encode: its relocations are unknown (`itemFixups` has
-none for it). -/
+included) and that the encoder does not encode, or a data word naming one whose relocation is
+not modelled (`AArch64.wordUnmodelled`): its relocations are unknown (`itemFixups` has none for
+it). -/
 def unencoded (it : Item) : List RelocIssue :=
   match it with
   | .kraken (.instr i) => match Encode.encode i with
     | .ok _ => []
     | .error _ => ((AArch64.instrRefs i).head?.map .unencoded).toList
+  | .kraken (.word n e) =>
+    if AArch64.wordUnmodelled n e then ((AArch64.constRefs e).head?.map .unencoded).toList else []
   | _ => []
 
 /-- The facts `Program.relocErrors` uses for a reference to `l` from a section named `sec`:
@@ -228,6 +242,30 @@ theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
   | error _ =>
     cases e : AArch64.instrRefs i with
     | nil => exact absurd e hr
+    | cons r rs => simp
+
+/-- If `relocErrors` finds nothing, every data word of the program that names a symbol has its
+relocation modelled (`itemFixups`) or is a difference of labels. -/
+theorem Program.word_modelled_of_relocErrors {p : Program} {cm : CodeModel}
+    {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
+    {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}
+    (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false := by
+  unfold Program.relocErrors at h
+  simp only at h
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hs
+  obtain ⟨_, h⟩ := List.zipIdx_flatMap_eq_nil h hit
+  have h := (List.append_eq_nil_iff.mp h).1
+  simp only [unencoded, List.map_eq_nil_iff] at h
+  revert h
+  cases hw : AArch64.wordUnmodelled n e with
+  | false => intro _; rfl
+  | true =>
+    have : AArch64.constRefs e ≠ [] := by
+      simp only [AArch64.wordUnmodelled, Bool.and_eq_true, Bool.not_eq_true',
+        List.isEmpty_eq_false_iff] at hw
+      exact hw.1.1
+    cases e' : AArch64.constRefs e with
+    | nil => exact absurd e' this
     | cons r rs => simp
 
 end AArch64Asm
