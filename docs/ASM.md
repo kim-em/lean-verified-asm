@@ -614,7 +614,8 @@ small model's bounds are the target's: on x86-64, code and data within ±2 GiB, 
 data and the GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program
 structure", the code-models item). AArch64's range theorem takes each relocation's own bound as
 a premise, with no window imposed, and only the GOT slots' alignment of the link as a whole
-(`LinkModel.SmallModel`); a 4 GiB window is a sufficient condition for its page kinds. AArch64's
+(`LinkModel.SmallModel`); for its page kinds, a 4 GiB window at a page boundary holding both the
+place and the target, addend included, is a sufficient condition. AArch64's
 code-model rules, with the GOT, copy relocations and canonical PLT entries, are in
 [`ASM-aarch64.md`](ASM-aarch64.md), "Code models on AArch64". `VerifiedAsm/Program/CodeModel.lean` has what every
 target shares, below (with `Symbol.preemptible` in `VerifiedAsm/Program/Basic.lean`); the

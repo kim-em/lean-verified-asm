@@ -269,8 +269,8 @@ theorem page_delta {lo x y : Int} (hlo : lo % 4096 = 0) (hx : lo ≤ x ∧ x < l
   simp only [page]; omega
 
 /-- A 4 GiB window at a page boundary holding a page kind's target and place is sufficient for
-its range (`RelocKind.InRange`): the small model's usual statement, the text, data and GOT of
-the link unit within 4 GiB. -/
+its range (`RelocKind.InRange`). The text, data and GOT of the link unit within 4 GiB are not
+enough on their own: the target, addend included, must be in the window too. -/
 theorem Encode.RelocKind.inRange_page_of_window {k : RelocKind}
     (hk : k = .adrPrelPgHi21 ∨ k = .adrGotPage) {lo t p : Int} (hlo : lo % 4096 = 0)
     (ht : InWindow lo t) (hp : InWindow lo p) : k.InRange t p := by

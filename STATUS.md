@@ -367,7 +367,9 @@
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
   "The AArch64 link model".
   - What landed:
-    - the AArch64 relocation kinds other than TLS, the GOT kinds included;
+    - the 17 AArch64 relocation kinds of the encoder's table, none of them TLS, the GOT kinds
+      included (`ABS16`, `PREL16`, the `MOVW_*` kinds and the others of `docs/ASM-aarch64.md`,
+      "Kinds not in scope", are refused);
     - the three code models (`nonPic`, `pie`, `pic`, each with the small address-size model)
       with their checker rules, copy relocations and canonical PLT entries as opt-ins, and the
       link check;
@@ -382,9 +384,13 @@
     `funcAddr_correct`, `dataLoad_correct`, `call_correct`, `call_direct_correct` and the copy
     and canonical-PLT variants).
   - Both are stated relative to the model. That the model's addresses are the linked image's is
-    an unformalised assumption, tested empirically against GNU `ld` by the link oracle and
-    `tests/aarch64/veneer.sh`, as are the call-resolution assumption `Veneer` and the per-fixup
-    range premises (`ADR_GOT_PAGE`'s unchecked by `ld`).
+    an unformalised assumption; the call-resolution assumption `Veneer` and the per-fixup range
+    premises (`ADR_GOT_PAGE`'s unchecked by `ld`) are hypotheses. The tests against GNU `ld` give
+    evidence for selected behaviours these rely on, not a direct test of them: the link oracle
+    runs linked samples, compares each result with C's and inspects selected ELF fields, but
+    builds no `LinkModel`; `tests/aarch64/veneer.sh` checks where `ld`'s veneers and PLT entries
+    send a branch, the offset into a PLT entry included, without running the PLT entry. Nothing
+    checks the whole `Veneer` contract.
   - Not done here: the PIC and interposition harnesses (the two-library test and its
     hidden-visibility counterpart, milestone 19), the TLS kinds (20), and the property note
     (21).
@@ -416,7 +422,8 @@
       - the code-model samples, linked `-no-pie`, `-pie -z text` and `-shared -z text` (with a
         PIE harness that interposes) and run, every access equal to C's;
       - ELF hygiene on every output: no `TEXTREL`, `GNU_STACK` `RW` without `E`, and
-        `.note.GNU-stack` on every object;
+        `.note.GNU-stack` on every object the script assembles or compiles on its own (the C
+        harnesses compiled within a link are covered by the output's `GNU_STACK` only);
       - the negatives `ld` refuses, and the `ld` facts of 16.0;
       - the copy-relocation and canonical-PLT samples and cases;
       - veneers;
@@ -662,7 +669,8 @@
     `ABS64` alignment check (`Interface.dynWord`, #102); `ld` does not check it); the GOT slots 8-aligned; per
     relocation (`RelocKind.InRange`), the page displacement in `[-2^32, 2^32)`, that is from
     `-2^32` to `2^32 - 4096` (**for `ADR_GOT_PAGE` unchecked by `ld`**, which never
-    range-checks it; a 4 GiB window is a sufficient condition, `inRange_page_of_window`),
+    range-checks it; a 4 GiB window at a page boundary holding both the place and the target,
+    addend included, is a sufficient condition, `inRange_page_of_window`),
     `-2^31 ≤ S + A - P < 2^31` for `PREL32`, `-2^31 ≤ S + A < 2^32` for `ABS32`, nothing for the
     kinds with no overflow check (`ABS64`, `PREL64`, the `:lo12:` kinds, whose value is the exact
     one modulo `2^64`), and each branch site's destination (keyed by the place) within reach, which
@@ -2057,8 +2065,8 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE) and for the code models (16.9: the link oracle); the other per-feature harnesses come with milestones 17–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
-| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the non-TLS kinds: the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
-| The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the non-TLS kinds: the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
+| Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
+| The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
 | Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |

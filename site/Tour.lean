@@ -700,10 +700,13 @@ too. On AArch64 the relaxation theorems, the instruction checker's
 characterisation, the JSON round trip, and the link model's range and
 lowering theorems are proved. The link-model theorems are stated relative
 to the model; that its addresses are the linked image's, and that the
-linker's veneers and PLT entries behave as assumed, are tested against GNU
-`ld`, not proved. The encoder's inverse theorem is milestone 19, and is
-tested until then. The proofs depend only on Lean's three standard
-axioms. `sorry`, `axiom`, `@[extern]`, `@[implemented_by]` and
+linker's veneers and PLT entries behave as `Veneer` says, are assumptions,
+not proved. The AArch64 link oracle and `tests/aarch64/veneer.sh` give
+evidence for selected behaviours these rely on, by running linked samples
+and checking where branches go, but neither compares a model with a linked
+image. The encoder's inverse theorem is milestone 19, and is tested until
+then. The proofs depend only on Lean's three standard axioms. `sorry`,
+`axiom`, `@[extern]`, `@[implemented_by]` and
 `native_decide` are forbidden, and CI audits the theorems' dependencies
 transitively.
 
@@ -832,10 +835,12 @@ tag := "status"
 The x86-64 target has the whole pipeline: the checker, the printer, the
 direct ELF writer, the building blocks, the peephole pass, and the oracles
 and harnesses above. Most building blocks have proved contracts, and
-`STATUS.md` lists the gaps. AArch64 has completed milestone 15 of 14 to
-22: its encoder, decoder, encoding oracle, layout and branch relaxation,
-checker, JSON codec, CLI backend and end-to-end tests are on `main`. Then
-come the code models (milestone 16), frames and calls (17),
+`STATUS.md` lists the gaps. AArch64 has completed milestones 15 and 16 of
+14 to 22: its encoder, decoder, encoding oracle, layout and branch
+relaxation, checker, JSON codec, CLI backend and end-to-end tests (15), and
+its program structure: the GOT, the code models with their checker rules
+and emitters, the link model with its range and lowering theorems, and the
+data and link oracles (16). Then come frames and calls (milestone 17),
 floating point (18), the other building blocks (19), atomics and
 thread-local storage (20), hardening (21), and the peephole pass and direct
 ELF output (22).
