@@ -19,8 +19,8 @@ refuse; and the agreement of `Ref.kind?` with the encoder's fixups.
 
 `wordFixupFailures` (run by `lake test`) checks the modelled relocations of data words
 (`itemFixups`) of each fixture of `tests/json/aarch64/cases.json` with `"a64fixups"` against
-that list (and `"a64fixupsFolded"`), which `tests/aarch64/cli.sh` checks against the relocations
-GNU `as` writes.
+that list (and `"a64fixupsFolded"`; a key present but not a list of strings fails), which
+`tests/aarch64/cli.sh` checks against the relocations GNU `as` writes.
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.AArch64 Kraken.AArch64 A64ProgramTests
@@ -114,6 +114,8 @@ def word (sec : SectionName) (n : Nat) (pc : Bool) (s : String) : AArch64Asm.Sec
   { name := sec, items := [.align 3 .explicit, wordAt n (if pc then rel (L s) else L s)] }
 def rw : SectionName := .custom ".data.x" { write := true }
 def nl : SectionName := .custom ".nl" { alloc := false }
+/-- Writable but not allocated: not a place for a dynamic relocation (`Check.dynRelocOk`). -/
+def nw : SectionName := .custom ".nw" { alloc := false, write := true }
 
 /-! ## Direct references from code: `adrp`, `:lo12:` -/
 
@@ -388,6 +390,11 @@ def wxSec (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := wx, i
 
 /-! ## Weak definitions -/
 
+/-- `adrp` and an 8-byte `ldr :lo12:` of `s + a`. -/
+def ldrAt (s : String) (a : Int64) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (A64ProgramTests.plus s a)),
+    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (A64ProgramTests.plus s a)))))]
+
 -- A weak definition may be replaced by a strong one in another object of the link, and `as`
 -- writes the relocation against the symbol, so the address follows that definition (black box:
 -- `ld` takes the strong one's address for `w + 8`). An addend to it obeys the section window and
@@ -407,6 +414,15 @@ def adrpAddAt (s : String) (a : Int64) : List AArch64Asm.Item :=
   verdicts (prog (adrpAddAt "wb" a) [bigSec "wb"] [bigDef "wb" .weak]) == [true, true, false]
 #guard [(2 ^ 22 + 8 : Int64), -(2 ^ 22) - 8].all fun a =>
   verdicts (prog (adrpAddAt "wb" a) [bigSec "wb"] [bigDef "wb" .weak]) == [false, false, false]
+-- A scaled `:lo12:` access to a weak definition plus an addend: the checker judges this
+-- definition's place (`wq` at offset 4 of an 8-aligned section), so `wq + 4` is accepted and
+-- `wq` refused. A replacement's address plus the addend must be aligned too, a link
+-- requirement: black box, an 8-aligned replacement makes `wq + 4` misaligned, and `ld` refuses it.
+def wqSec : AArch64Asm.Section :=
+  { name := rw, items := [.align 3 .explicit, .zero 4, Item.label "wq", .zero 12] }
+#guard verdicts (prog (ldrAt "wq" 4) [wqSec] [bigDef "wq" .weak]) == [true, true, false]
+#guard verdicts (prog (ldrAt "wq" 0) [wqSec] [bigDef "wq" .weak]) == [false, false, false]
+#guard verdicts (prog (ldrAt "wq" 8) [wqSec] [bigDef "wq" .weak]) == [false, false, false]
 #guard (errText (prog (adrpAddAt "wb" (2 ^ 22 + 8)) [bigSec "wb"] [bigDef "wb" .weak])).head? ==
   some "sections[0].items[3]: adrp x0, (wb + 4194312): the addend 4194312 of a reference to the \
     weak definition \"wb\" is beyond ±2^22 (4194304), the code model's bound: a strong definition \
@@ -417,9 +433,6 @@ def adrpAddAt (s : String) (a : Int64) : List AArch64Asm.Item :=
 -- A local or hidden common symbol is reached directly; a scaled `:lo12:` access to it is at a
 -- multiple of its size, and within it (black box: `ld` refuses a misaligned
 -- `LDST64_ABS_LO12_NC` to `cmn + 1`).
-def ldrAt (s : String) (a : Int64) : List AArch64Asm.Item :=
-  [ins (.ADRP .X0 (A64ProgramTests.plus s a)),
-    ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (A64ProgramTests.plus s a)))))]
 #guard ["lcm", "hcm"].all fun s =>
   verdicts (prog (ldrAt s 8) (more := [lcm, hcm])) == [true, true, true] &&
   verdicts (prog (ldrAt s 1) (more := [lcm, hcm])) == [false, false, false] &&
@@ -612,7 +625,15 @@ def wordFixupFailures : IO (List String) := do
   let .ok cases := cases.getArr? | return ["cases.json is not an array"]
   let mut out := []
   for c in cases do
-    let .ok want := c.getObjValAs? (List String) "a64fixups" | continue
+    if (c.getObjVal? "a64fixups").toOption.isNone then continue
+    let .ok want := c.getObjValAs? (List String) "a64fixups"
+      | out := out ++ [s!"a malformed a64fixups (not a list of strings) in {c.compress}"]; continue
+    let folded : Option (List String) := match c.getObjVal? "a64fixupsFolded" with
+      | .error _ => some want
+      | .ok j => (Lean.fromJson? j).toOption
+    let some folded := folded
+      | out := out ++ [s!"a malformed a64fixupsFolded (not a list of strings) in {c.compress}"]
+        continue
     let .ok file := c.getObjValAs? String "file"
       | out := out ++ [s!"bad case {c.compress}"]; continue
     let .ok j := Lean.Json.parse (← IO.FS.readFile (dir / file))
@@ -620,7 +641,6 @@ def wordFixupFailures : IO (List String) := do
     match VerifiedAsm.Program.decodeJson aarch64 j with
     | .error e => out := out ++ [s!"{file}: {e}"]
     | .ok p =>
-      let folded := (c.getObjValAs? (List String) "a64fixupsFolded").toOption.getD want
       for (keep, w) in [(true, want), (false, folded)] do
         let got := wordRelocLines p keep
         unless got == w do
@@ -628,4 +648,13 @@ def wordFixupFailures : IO (List String) := do
             {if keep then "kept" else "folded"}), expected {w}"]
   return out
 
+-- `ABS64` in a writable section that is not allocated: not a dynamic relocation
+-- (`Check.dynRelocOk`), so to an indirect name it is refused under every code model, opted in
+-- or not, unlike in `.data`; to a defined or hidden name it is resolved statically.
+#guard ["eo", "ef", "en", "wk", "hw"].all fun n =>
+  verdicts (prog [] [word nw 8 false n]) == [false, false, false] &&
+  verdicts (prog [] [word nw 8 false n]) (copy := true) (plt := true) == [false, false, false] &&
+  verdicts (prog [] [word .data 8 false n]) != [false, false, false]
+#guard ["g", "wd"].all fun n => verdicts (prog [] [word nw 8 false n]) == [true, true, false]
+#guard verdicts (prog [] [word nw 8 false "hx"]) == [true, true, true]
 end A64LinkTests

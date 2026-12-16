@@ -626,10 +626,15 @@ preemptible; *hidden extern* is an undefined symbol of hidden, protected or inte
 | GOT form | ✓ (✗ for local binding) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `b`/`bl` | ✓ (not to data) | ✓ (no addend) | ✗ (data) | ✓ (no addend) | ✓ (no addend) | ✗ |
 | `adrp`, `:lo12:` | ✓ | ✗ | `nonPic` with `--assume-copy-relocs`, else ✗ | `nonPic` with `--assume-canonical-plt`, else ✗ | ✗ | ✗ |
-| `ABS64` in a writable section | ✓ | ✓ (dynamic) | ✓ (dynamic) | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic; 0 if absent; no addend); `nonPic` only for a hidden one or one declared an object |
+| `ABS64` in an allocated, writable section | ✓ | ✓ (dynamic) | ✓ (dynamic) | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic); `nonPic` with `--assume-canonical-plt` | `pie`, `pic` (dynamic; 0 if absent; no addend); `nonPic` only for a hidden one or one declared an object |
 | `ABS64` in a read-only section | `nonPic` only | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
 | `ABS32` | `nonPic` only | ✗ | `nonPic` opt-in, forced by another reference | `nonPic` opt-in, forced by another reference | ✗ | ✗ |
 | `PREL32`, `PREL64` | ✓ | ✗ | `nonPic` opt-in | `nonPic` opt-in | ✗ | ✗ |
+
+The dynamic entries need a section that is allocated and writable (`Check.dynRelocOk`). In a
+writable section that is not allocated an `ABS64` word is not loaded, so it can't be a dynamic
+relocation: to an extern, preemptible or undefined weak name it is refused under every code
+model, opted in or not, and to a defined label or a hidden extern it is resolved at link time.
 
 These rules hold under every code model:
 
@@ -777,13 +782,16 @@ see the executable's `g`. Without the opt-in, or under `--pie` or
   size, must then be at least the common's: this is a link requirement, the user's. Black box:
   with a 4-aligned replacement of an 8-aligned common, `ld` warns ("alignment 4 of normal
   symbol … is smaller than 8 used by the common definition"), and refuses the 8-byte access it
-  misaligns rather than mislinking. A weak definition is the same: the alignment of a strong
-  definition that replaces it is a link requirement, and `ld` refuses the access it misaligns
-  ("relocation truncated to fit", black box). For a function that relies on a canonical PLT entry, `a`
+  misaligns rather than mislinking. A weak definition is similar: the address of a strong
+  definition that replaces it, plus `a`, must be a multiple of the access size, a link
+  requirement. The replacement's alignment alone is not enough when `a` is not a multiple of the
+  size. Black box: with `w` at offset 4 of an 8-aligned section, the checker accepts
+  `ldr x0, [x0, :lo12:w+4]`; an 8-aligned replacement then makes `w+4` misaligned, and `ld`
+  refuses the access ("relocation truncated to fit") rather than mislinking. For a function that relies on a canonical PLT entry, `a`
   must be a multiple of the access size, since the entry is at a multiple of 8. If another
   object of the link defines the function instead, `ld` resolves the reference to that
-  definition and makes no entry: its alignment, a multiple of the access size, is then a link
-  requirement, the user's. Black box: with the definition at 4 modulo 8, `ld` refuses
+  definition and makes no entry: that its address plus `a` is a multiple of the access size is
+  then a link requirement, the user's. Black box: with the definition at 4 modulo 8, `ld` refuses
   `ldr x0, [x0, :lo12:f]` and `f+8` ("relocation truncated to fit") and links `f+4`. The alignment of a copied object, which `ld` chooses, and of another object's
   label (an undefined hidden symbol) is not known here: a misaligned access to one is the
   user's, and `ld` refuses it rather than mislinking.

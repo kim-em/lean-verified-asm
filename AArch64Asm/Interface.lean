@@ -666,24 +666,25 @@ def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si :
       let load := if r.field matches .branch26 _ then none else loadIssue N s r.sym
       load.orElse fun _ => addendIssue N L r
 
-/-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm`
-of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size:
-the section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L`
-(the linker refuses the relocation otherwise). For a weak definition, a strong definition in
-another object replaces it; that definition's alignment at least the access size is a link
-requirement, the user's (black box: `ld` refuses an access it misaligns,
+/-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm` of
+`2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size: the
+section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L` (the
+linker refuses the relocation otherwise). For a weak definition, a strong definition in another
+object replaces it; that the replacement's address plus `a` is a multiple of the access size is a
+link requirement, the user's (its alignment alone is not enough when `a` is not a multiple of the
+size: black box, an 8-aligned replacement makes `w+4` misaligned, and `ld` refuses the access,
 "relocation truncated to fit"; it does not mislink). For a common symbol `l` (which has no label),
 the alignment is the symbol's, and `a` is a multiple of the size: `as` places a local one at a
-multiple of its alignment, and `ld` a global one, unless a strong definition elsewhere in the
-link replaces it; that definition's alignment (and size) at least the common's is then a link
+multiple of its alignment, and `ld` a global one, unless a strong definition elsewhere in the link
+replaces it; that definition's alignment (and size) at least the common's is then a link
 requirement, the user's (black box: with a smaller one `ld` warns, and refuses an access it
-misaligns; it does not mislink). For a function that relies on a canonical PLT entry (`plt`:
-its `SymInfo.cpltForced`), the entry is at a multiple of 8 (black box: `.plt` is aligned to 16,
-its entries are 16 bytes, and 24 under `-z force-bti` or `-z pac-plt`), and `a` is a multiple
-of the size; if another object of the link defines the function, `ld` resolves the reference to
-it and makes no entry, and that definition's alignment is a link requirement, the user's (black
-box: `ld` refuses an access it misaligns). A copied object's alignment is `ld`'s choice and
-another object's label's is that object's: those are the user's contract (`ld` refuses a
+misaligns; it does not mislink). For a function that relies on a canonical PLT entry (`plt`: its
+`SymInfo.cpltForced`), the entry is at a multiple of 8 (black box: `.plt` is aligned to 16, its
+entries are 16 bytes, and 24 under `-z force-bti` or `-z pac-plt`), and `a` is a multiple of the
+size; if another object of the link defines the function, `ld` resolves the reference to it and
+makes no entry, and that definition's address plus `a` a multiple of the size is a link requirement,
+the user's (black box: `ld` refuses an access it misaligns). A copied object's alignment is `ld`'s
+choice and another object's label's is that object's: those are the user's contract (`ld` refuses a
 misaligned access, it does not mislink). -/
 def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool) (pos : Pos)
     (i : Instr) : List Error :=
@@ -1005,7 +1006,8 @@ theorem encode_ok {s : Section} (hs : s ∈ c.program.sections) {i : Instr}
   Interface.encode_ok_of_checkLink c.checkLink hs hit
 
 /-- Every data word of a checked program has a modelled shape, so `itemFixups` has its
-modelled relocation. -/
+modelled relocation; a difference of labels, which has none, is within one section and of
+labels `as` may fold (stages 1 and 6: `diffSections`, `foldIssue`). -/
 theorem word_modelled {s : Section} (hs : s ∈ c.program.sections) {n : Nat} {e : ConstExpr}
     (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false :=
   Interface.word_modelled_of_checkLink c.checkLink hs hit

@@ -247,9 +247,14 @@ theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
   | ok frag => intro _; exact ⟨frag, rfl⟩
   | error _ => simp
 
-/-- If `relocErrors` finds nothing, every data word of the program has a modelled shape, so
-`itemFixups` has all its modelled relocations (none for a constant or a difference of labels,
-which `as` folds). -/
+/-- If `relocErrors` finds nothing, every data word of the program has a modelled shape
+(`AArch64.wordShape`), so `itemFixups` has all its modelled relocations: none for a constant or
+a difference of labels. That `as` folds a difference without a relocation needs both labels in
+the same section (and not weak or in a mergeable one), which this theorem does not show: for
+`.2byte a - b` across sections `as` emits `R_AARCH64_PREL16` (black box). The structural checker
+refuses a difference across sections (`diffSections`) and the code-model checker one of a weak
+or mergeable label (`foldIssue`), so a checked program (`CheckedProgram.word_modelled`) has the
+prerequisite; this theorem alone does not give it. -/
 theorem Program.word_modelled_of_relocErrors {p : Program} {cm : CodeModel}
     {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
     {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}

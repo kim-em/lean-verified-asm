@@ -54,6 +54,9 @@ def emit(name, path, flags, c):
         open(os.path.join(tmp, name + ".source"), "w").write(c["a64source"])
     if "a64relocs" in c:
         open(os.path.join(tmp, name + ".relocs"), "w").write("".join(r + "\n" for r in sorted(c["a64relocs"])))
+    for k in ("a64fixups", "a64fixupsFolded"):
+        if k in c and not (isinstance(c[k], list) and all(isinstance(r, str) for r in c[k])):
+            sys.exit(f"{name}: {k} is not a list of strings")
     if "a64fixups" in c:
         open(os.path.join(tmp, name + ".fixups"), "w").write("".join(r + "\n" for r in sorted(c["a64fixups"])))
         open(os.path.join(tmp, name + ".fixups2"), "w").write("".join(r + "\n" for r in sorted(c.get("a64fixupsFolded", c["a64fixups"]))))
