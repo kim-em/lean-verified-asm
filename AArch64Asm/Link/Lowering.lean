@@ -154,6 +154,15 @@ name the unit defines), with the PLT entry or the veneer modelled at `T`.
   case, which the theorems cover.
 * A load from an absent weak name (address 0), and a GOT load whose binding overlaps its own
   slot (`dataLoad_correct`).
+* Run-time alignment checking: the final `ldr Xd, [Xd]` of the GOT load and of the
+  `aligned := false` direct load reads the 8 bytes at the binding whatever its alignment, so for
+  an unaligned binding the linked code also needs the run-time environment to permit unaligned
+  accesses (alignment checking off, `SCTLR_EL1.A` clear, normal memory); the range theorem's
+  alignment premise is about the scaled relocation only.
+* BTI enforcement: Kraken executes `bti` as a no-op and checks no landing pad, so on a
+  BTI-guarded page an indirect hop on the real path (the GOT call's `blr x16`, a stub's `br`)
+  also needs a compatible landing instruction at its target (PLAN.md, the `--bti` bit of
+  `GNU_PROPERTY_AARCH64_FEATURE_1_AND`), which neither Kraken nor these theorems check.
 -/
 
 @[expose] public section
@@ -665,6 +674,21 @@ theorem Keeps.setXReg (rs : List XReg) (s : MachineData) {r : XReg} (hr : r ∈ 
     (v : BitVec 64) : Keeps rs s { s with regs := s.regs.setXReg r v } :=
   ⟨fun _ hr' => getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ hr)), SP_setXReg .., rfl, rfl, rfl⟩
 
+/-- A step of `E` from a state whose PC is not `a`: runs of it stop at the first visit to `a`, so
+`Eventually (stepUntil E a) (fun st => st.pc = a ∧ Q st)` says that `Q` holds at that first
+visit (a run that reaches `a` in a state failing `Q` cannot continue). -/
+def stepUntil (E : Kraken.AArch64.Executable) (a : Int64) (st : MachineState)
+    (next : MachineState → Prop) : Prop :=
+  st.pc ≠ a ∧ step1 E st next
+
+/-- A run that stops at the first visit to `a` is a run. -/
+theorem Eventually.of_stepUntil {E : Kraken.AArch64.Executable} {a : Int64}
+    {post : MachineState → Prop} {st : MachineState}
+    (h : Eventually (stepUntil E a) post st) : Eventually (step1 E) post st := by
+  induction h with
+  | done s hp => exact .done s hp
+  | step s mid hs _ ih => exact .step s mid hs.2 ih
+
 /-- **The call-resolution assumption**, the lowering side of the range theorem's branch targets
 (`LinkModel.relocSym`'s `T`): in the executable `E`, from every state whose memory satisfies `P`,
 control at `T`, the address a `bl sym` was resolved to, reaches `a` (in `call_correct`, the
@@ -675,13 +699,19 @@ and the veneer behave so is an assumption about the linker's code, which is not 
 `P` is what they need of memory (for a PLT entry, its GOT slot filled), and the statement is over
 the whole executable (the call's link unit, before the call and after it), so that their code
 may be modelled in it. It is a run of that Kraken executable, not an opaque summary, so a stub
-Kraken cannot express (an authenticating `-z pac-plt` entry) cannot be traversed. A PLT entry
+Kraken cannot express (an authenticating `-z pac-plt` entry) cannot be traversed, and a run that
+Kraken allows may still fault on a BTI-guarded page (Kraken checks no landing pad). A PLT entry
 whose slot is not yet
 resolved (lazy binding) first runs the dynamic linker's resolver, which uses the stack below `sp`
 and so does not leave memory unchanged: the assumption describes a resolved entry (`-z now`, or
-after the first call). -/
+after the first call).
+
+The postcondition holds at the **first** visit to `a` (`stepUntil`): a stub that reached `a` with
+a clobbered argument register, and only later came back to `a` with it restored, does not
+satisfy `Veneer`. -/
 def Veneer (E : Kraken.AArch64.Executable) (T a : Int64) (P : DataMem → Prop) : Prop :=
-  ∀ s, P s.dmem → Eventually (step1 E) (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data) ⟨s, T⟩
+  ∀ s, P s.dmem →
+    Eventually (stepUntil E a) (fun st => st.pc = a ∧ Keeps [.X16, .X17] s st.data) ⟨s, T⟩
 
 /-- A call to a definition reached directly: no veneer. -/
 theorem Veneer.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem → Prop) :
@@ -817,7 +847,10 @@ the sequence (`P + 4` after a `bl`, `P + 16` after the GOT call, `callBytes`), i
 the call is skipped: control is at the end of the sequence, and only `x16`, which holds 0,
 changed. The slot holds 0 when nothing binds the name (an absent undefined weak name), and also
 when a nullable name is bound at address 0, which is skipped too: the condition is
-`nullable ∧ a = 0`, not the absence of a definition. A call that is not skipped needs its target
+`nullable ∧ a = 0`, not the absence of a definition. `Veneer` gives its postcondition at the first
+visit to `a` after `T` (`stepUntil`), and the conclusion's state is that one; the statement does
+not exclude the call sequence's own addresses being `a` (a call to itself). A call that is not
+skipped needs its target
 4-aligned (`halign`), so that `Called` reaches an aligned address (whether code is there is the
 image assumption's): neither the layout nor the relocation aligns a binding read from a GOT slot
 or reached through a stub.
@@ -914,7 +947,7 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
     rintro ⟨s1, pc⟩ ⟨hpc, hs1⟩
     dsimp only at hpc hs1
     subst hpc hs1
-    refine eventually_weaken _ _ _ _ ?_ (hV rfl _ h_mem)
+    refine eventually_weaken _ _ _ _ ?_ (Eventually.of_stepUntil (hV rfl _ h_mem))
     rintro st ⟨hpc, hk⟩
     simp only [Bool.false_eq_true, false_and, ite_false]
     refine ⟨hpc, halign (by simp), ?_,

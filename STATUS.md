@@ -610,8 +610,11 @@
     link's inputs with different addends where either may need a veneer, input-section alignment
     kept: no lowering `SUBALIGN`). It is tested empirically, not proved:
     `tests/aarch64/veneer.sh` and the AArch64 link oracle (16.9, landed in `7e33c43`, #103:
-    `tests/aarch64/link-oracle.sh` links the code-model samples of `tests/A64LinkSample.lean`
-    and compares every access with C's).
+    `tests/aarch64/link-oracle.sh` runs the code-model samples of `tests/A64LinkSample.lean`,
+    linked, and compares each result with C's, and inspects selected ELF fields). That is
+    evidence for selected behaviours the assumption relies on, not a direct test of it: the
+    oracle builds no `LinkModel` and does not compare the model's per-site addresses and
+    displacements with the image.
   - **Decidable link facts at the fixup** (`LinkModel.Faithful`, with `Link.ImageFacts`): the
     opt-ins' contracts (a name the program forces a copy or canonical PLT entry for, forcing
     `ABS64` words included, is `inUnit`; `kindOk` is derived from them); a nonzero addend only to
@@ -641,10 +644,11 @@
     `CheckedProgram.relocs_ok` to the checked program's scaled load of `buf`, from `check`'s
     success and two guard-evaluated facts about its result.
   - The range theorem is **arithmetic relative to the model**: the caller supplies the place and
-    the branch targets. The image assumption is tested against linked images by the AArch64
-    link oracle (16.9, landed in `7e33c43`: `tests/aarch64/link-oracle.sh`), empirical coverage
-    of the samples it links, not a proof of the assumption. The lowering theorems are stated
-    against the same model (16.7).
+    the branch targets. The AArch64 link oracle (16.9, landed in `7e33c43`:
+    `tests/aarch64/link-oracle.sh`) gives evidence for selected behaviours the image assumption
+    relies on (linked samples agreeing with C, selected ELF fields), not a direct test of the
+    model against the image, and no proof. The lowering theorems are stated against the same
+    model (16.7).
   - The checker refuses an `ABS64` word the loader may relocate at a place that is not 8-aligned
     (`Interface.dynWord`, #102), by the criterion of `Fixup.mayRelocate`; the range theorem still
     takes the alignment as a premise (`Fixup.Loaded`).

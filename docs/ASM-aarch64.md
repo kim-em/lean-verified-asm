@@ -1076,8 +1076,11 @@ relocation where they can be (PLAN.md, *Code models*):
     alignment fail). No premise of the
     theorems implies the assumption: a model can meet them all and give a name the wrong address.
     It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (branch
-    targets through PLT entries and veneers) now, and the AArch64 link oracle (16.9, in
-    progress), which compares the model with linked images, later.
+    targets through PLT entries and veneers), and the AArch64 link oracle
+    (`tests/aarch64/link-oracle.sh`, 16.9), which runs linked code-model samples, compares each
+    result with C's and inspects selected ELF fields. That is evidence for selected behaviours
+    the assumption relies on, not a direct test of it: the oracle builds no `LinkModel` and does
+    not compare the model's per-site addresses and displacements with the image.
   - **The decidable link facts at the fixup** (`LinkModel.Faithful`, `hfaith`, against the model
     and the image facts the caller supplies, `Link.ImageFacts`), each about the fixup being proved
     only:
@@ -1201,10 +1204,13 @@ and large code models have no theorem; their forms are refused.
 
 `AArch64Asm.Link.Lowering` proves, under the same model, that each sequence the emitters produce
 computes the binding, under `nonPic`, `pie` and `pic` and into every destination register (the
-AArch64 counterpart of x86-64's `X86Asm.Link.Lowering`). Code runs at the start of a link unit
-`code ++ rest` linked against `LinkModel.resolver` (`Runs`), with the layout's labels at the
-unit's definitions (`hplace`, for the unit's own labels only) and a well-formed model; a GOT
-access assumes the slot filled (`GotReady`, `GotFilled`).
+AArch64 counterpart of x86-64's `X86Asm.Link.Lowering`). The address and load theorems run their
+code at the start of a link unit `code ++ rest` linked against `LinkModel.resolver` (`Runs`),
+with the layout's labels at the unit's definitions (`hplace`, for the unit's own labels only)
+and a well-formed model (`LinkCore.Wf`); a GOT access assumes the slot filled (`GotReady`,
+`GotFilled`). The call theorems have their own contract (below): `call_correct` runs the call
+after `before`, anywhere in its unit, and takes neither `hplace` nor `M.Wf`, which only
+`call_direct_correct` adds.
 
 **What the theorems are, and what the linked image adds.** They are about Kraken's run of the code
 under the model: Kraken evaluates `:got:`, `:got_lo12:`, `:lo12:` and the page of a label as exact
@@ -1222,7 +1228,17 @@ linked code needs that matching layout as well, under which the end is `start + 
 instructions, `addrOf_instrs`). And the model's addresses are the image's by the image assumption
 ("The link model and the range theorem", above). `hplace` places only the unit's own labels
 (`M.defAddr`); the run-time address of a binding outside the unit, another module's definition or an
-interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s.
+interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s. Nor do the theorems
+cover the run-time conditions of the linked accesses. The final `ldr Xd, [Xd]` of the GOT load and
+of the direct sequence for an `s` not known 8-aligned (`aligned := false`) reads the 8 bytes at the
+binding whatever its alignment: the range theorem's alignment premise is about the scaled relocation
+only, so for an unaligned binding the linked load also needs the run-time environment to permit
+unaligned accesses to it (alignment checking off, `SCTLR_EL1.A` clear, and normal memory), which
+neither Kraken nor the model checks. And BTI enforcement is outside the model: Kraken executes `bti`
+as a no-op and never checks a landing pad, so on BTI-guarded pages an indirect hop on the actual
+path (the GOT call's `blr x16`, a stub's `br`) also needs a compatible landing instruction at its
+target, the property PLAN.md's `--bti` bit of `GNU_PROPERTY_AARCH64_FEATURE_1_AND` stands for, for
+the program's own code, and the other objects' and the linker's for theirs.
 
 What a reference computes is `LinkModel.addrValue` (the address form
 of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
@@ -1259,9 +1275,9 @@ needs a binding, so a missing lookup is never read as 0.
   4-aligned too (`Call26At.target_aligned`). The call sits anywhere in its link unit,
   `before ++ (linkedCall … ++ rest)` (`callUnit`), at `P = addrOf before.length`, and the
   **call-resolution assumption** `Veneer` is over that whole unit: from `T` control reaches the
-  binding, changing only `x16`, `x17` and the flags, so a PLT entry or a veneer may be modelled
-  before the call
-  (`.plt` usually precedes `.text`) or after it, as long as Kraken can express its code. Then
+  binding, and at its first visit there (`stepUntil`) only `x16`, `x17` and the flags have
+  changed, so a PLT entry or a veneer may be modelled before the call (`.plt` usually precedes
+  `.text`) or after it, as long as Kraken can express its code. Then
   control reaches the binding with the return address in `x30` and only `x16`, `x17`, `x30` and
   the flags changed (`Called`), at an address that is 4-aligned (the PC only: that code is there
   is the image assumption's; the label `sym` of `call_direct_correct` could even end the unit,
@@ -1316,6 +1332,13 @@ needs a binding, so a missing lookup is never read as 0.
   the user's (as for the forms `ld` refuses against one, "References and code models").
 * A load from an absent weak name (address 0), and a GOT load whose binding overlaps its own
   slot.
+* BTI enforcement: Kraken treats `bti` as a no-op and checks no landing pad, so a `Veneer` or a
+  `blr` whose real target lacks a compatible landing instruction on a BTI-guarded page can hold
+  in the model and fault in the image (see "What the theorems are, and what the linked image
+  adds"; PLAN.md, the BTI bit).
+* Unaligned run-time accesses: the `ldr [Xd]` of the GOT load and of the `aligned := false`
+  direct load need the run-time environment to permit an unaligned access when the binding is
+  not 8-aligned.
 * TLS sequences, milestone 20's.
 
 ## The checks, in order
