@@ -368,17 +368,22 @@
     the emitters `CodeModel.dataAddr`, `dataLoad`, `call` and `funcAddr`, into any `XReg`. An
     indirect name's address comes from its GOT slot; a call is a `bl`, except to a nullable name,
     which goes through its GOT slot into `x16`, skipped to a fresh label the caller gives when
-    the slot holds 0, then `blr x16` (Q4): a call to an absent weak function does nothing.
+    the slot holds 0, then `blr x16` (Q4): an absent weak function is not invoked (`x16` is
+    still clobbered). `dataLoad` takes `aligned`: without it, the direct load forms the address
+    and loads through it, for a name not known to be 8-aligned. A load through the GOT needs the
+    name present (`dataAddr` and a test for 0 handle absence).
   - `tests/A64LinkTests.lean`: the emitted text, and every emitter's output for every kind of
     name passing `check` under the code model it was emitted for (with the opt-ins for copyable
     and canonical-PLT names under `nonPic`). `--pic`'s output passes under every code model,
     into every register; a direct sequence to an indirect name, and a `bl` to a nullable one,
-    are refused; two nullable calls need distinct skip labels.
+    are refused; two nullable calls need distinct skip labels; a scaled load to a label at
+    offset 4, or in a section aligned to 4, is refused and the unscaled form accepted.
   - The CLI: step 16.4 already enabled `--assume-copy-relocs` and `--assume-canonical-plt` and
     added `got.json`, `copyreloc.json` and `canonical_plt.json` (16.10's `extern_direct.json`
     and `extern_fnaddr.json`). New fixtures `tests/json/aarch64/valid/weak_call.json` (a `bl` to
     an undefined weak symbol, exit 4 under every code model), `weak_call_skip.json` (the
-    sequence `CodeModel.call` emits for it) and `weak_got_call.json` (its address from the GOT
+    sequence `CodeModel.call` emits for it; also run against `tests/aarch64/lib/weak_fn.s`,
+    which supplies `wk`, checking the call reached it) and `weak_got_call.json` (its address from the GOT
     slot, tested for 0), each linked and run non-PIC and PIE with the symbol absent by
     `tests/aarch64/cli.sh`). The schema is unchanged.
   - x86-64 is unchanged.

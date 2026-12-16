@@ -624,14 +624,23 @@ section name (see "Branch relaxation").
 | reference | indirect | direct |
 |---|---|---|
 | data or function address | `adrp Xd, :got:s; ldr Xd, [Xd, :got_lo12:s]` | `adrp Xd, s; add Xd, Xd, :lo12:s` |
-| 64-bit data load | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]` |
+| 64-bit data load (`s` present) | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]`; for an `s` not known to be 8-aligned, the address, then `ldr Xd, [Xd]` |
 | call | `bl s` (through the PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; cbz x16, skip; blr x16; skip:` | `bl s` |
 
-The direct load's `:lo12:` is scaled (`LDST64_ABS_LO12_NC`), so `s` must be 8-aligned. A call
-to a nullable name is skipped when the name is absent (its GOT slot holds 0), so it does nothing,
-as `ld` makes of a static `bl` to it (a `nop`), under every code model. `skip` is a label the
+The direct load's `:lo12:` is scaled (`LDST64_ABS_LO12_NC`), so `s` must be at a multiple of 8
+in a section guaranteed that alignment (the scaled-`:lo12:` rule below). `dataLoad` does not
+decide this: the caller says it with `aligned`, and without it the load forms the address first
+(`adrp`, `add`) and loads through it, which the checker accepts at any alignment. A load through
+the GOT is unconditional: a nullable `s` must be known to be present, since an absent one's slot
+holds 0 and the load would read address 0. To handle absence, take the address with `dataAddr`
+and test it for 0 before loading. A call to a nullable name is skipped when the name is absent
+(its GOT slot holds 0): the callee is not invoked, as `ld` makes of a static `bl` to it (a
+`nop`), under every code model. It is not a no-op, though: `x16` is still clobbered (0 when the
+call is skipped), as AAPCS64 lets any call do. `skip` is a label the
 caller passes to `CodeModel.call`, and must be fresh: a `.L` label of the code's section, not
-in the symbol table. `tests/json/aarch64/valid/weak_call_skip.json` is that sequence, and
+in the symbol table. `tests/json/aarch64/valid/weak_call_skip.json` is that sequence, run with
+the symbol absent and with it supplied by a shared library (`tests/aarch64/lib/weak_fn.s`, whose
+`wk` returns 42, which the program checks), and
 `weak_got_call.json` loads the address with `funcAddr` and branches on it to do something else
 when the name is absent. Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
 (`pre := false`) forces the copy relocation or canonical PLT entry it relies on (see below).
@@ -932,7 +941,8 @@ and refused under `--pie` and `--pic`. `got.json` reaches `stdout` through its G
 linked and run non-PIC and PIE. `weak_call.json` (a `bl` to an undefined weak symbol) is refused
 under every code model. `weak_call_skip.json` calls the same symbol as `CodeModel.call` does,
 through its GOT slot and only if the slot is not 0, and `weak_got_call.json` tests the address
-itself; both are linked and run non-PIC and PIE with the symbol absent.
+itself; both are linked and run non-PIC and PIE with the symbol absent, and `weak_call_skip.json`
+also with the symbol supplied by a shared library, which it checks the call reached.
 
 ## The checks, in order
 

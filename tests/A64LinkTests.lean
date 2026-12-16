@@ -715,8 +715,10 @@ def text (c : Code) : List String := c.map Kraken.AArch64.Print.directive
 -- The sequences, as `as` reads them.
 #guard text (Emit.addrSeq .pageLo12 "g" .X3) == ["adrp x3, g", "add x3, x3, :lo12:g"]
 #guard text (Emit.addrSeq .got "g" .X3) == ["adrp x3, :got:g", "ldr x3, [x3, :got_lo12:g]"]
-#guard text (Emit.loadSeq .pageLo12 "g" .X30) == ["adrp x30, g", "ldr x30, [x30, :lo12:g]"]
-#guard text (Emit.loadSeq .got "g" .X0) ==
+#guard text (Emit.loadSeq .pageLo12 "g" .X30 true) == ["adrp x30, g", "ldr x30, [x30, :lo12:g]"]
+#guard text (Emit.loadSeq .pageLo12 "g" .X30 false) ==
+  ["adrp x30, g", "add x30, x30, :lo12:g", "ldr x30, [x30]"]
+#guard [true, false].all fun al => text (Emit.loadSeq .got "g" .X0 al) ==
   ["adrp x0, :got:g", "ldr x0, [x0, :got_lo12:g]", "ldr x0, [x0]"]
 #guard text (Emit.callSeq .branch "f" ".Lskip") == ["bl f"]
 #guard text (Emit.callSeq .gotCall "wk" ".Lskip") ==
@@ -731,7 +733,8 @@ def text (c : Code) : List String := c.map Kraken.AArch64.Print.directive
   access cm false false .call == .branch && access cm true false .call == .branch &&
     access cm true true .call == .gotCall
 #guard text (dataAddr .pic true false "g" .X1) == text (Emit.addrSeq .got "g" .X1)
-#guard text (dataLoad .nonPic false false "g" .X1) == text (Emit.loadSeq .pageLo12 "g" .X1)
+#guard text (dataLoad .nonPic false false "g" .X1 true) ==
+  text (Emit.loadSeq .pageLo12 "g" .X1 true)
 #guard text (funcAddr .pie false false "f" .X2) == text (Emit.addrSeq .pageLo12 "f" .X2)
 #guard text (CodeModel.call .pie true false "ef" ".Ls") == ["bl ef"]
 #guard text (CodeModel.call .nonPic true true "wk" ".Ls") == text (Emit.callSeq .gotCall "wk" ".Ls")
@@ -750,7 +753,8 @@ def emitted (cm : CodeModel) (sym : String) (dst : XReg) (fn : Bool) : List Code
   let pre := cm.indirectName allSyms sym
   let nul := nullableName allSyms sym
   if fn then [funcAddr cm pre nul sym dst, CodeModel.call cm pre nul sym ".Lskip"]
-  else [dataAddr cm pre nul sym dst, dataLoad cm pre nul sym dst]
+  else [dataAddr cm pre nul sym dst, dataLoad cm pre nul sym dst true,
+    dataLoad cm pre nul sym dst false]
 
 /-- Whether `check` accepts the program with code `c` under `t`. -/
 def accepts (t : Target) (c : Code) : Bool := ok t (prog (Emit.items c) (more := [cmn, wo]))
@@ -775,6 +779,19 @@ def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10
 #guard cms.all fun cm => xregs.all fun r =>
   ["g", "eo"].all (fun s => (emitted cm s r false).all (accepts (tgt cm))) &&
   ["f", "ef", "wk"].all (fun s => (emitted cm s r true).all (accepts (tgt cm)))
+-- A label at offset 4 in an 8-aligned section, and one at offset 0 in a section aligned only to
+-- 4: the scaled `:lo12:` load is refused, the load through the address (`aligned := false`)
+-- accepted, under every code model.
+def odd4 : AArch64Asm.Section :=
+  { name := rw, items := [.align 3 .explicit, Item.int 4 0, Item.label ".Lo4", Item.int 8 0] }
+def al4 : AArch64Asm.Section :=
+  { name := .custom ".data.a4" { write := true },
+    items := [.align 2 .explicit, Item.label ".La4", Item.int 8 0] }
+def acceptsIn (t : Target) (c : Code) : Bool :=
+  ok t (prog (Emit.items c) [odd4, al4] (more := [cmn, wo]))
+#guard cms.all fun cm => [".Lo4", ".La4"].all fun s =>
+  !acceptsIn (tgt cm) (dataLoad cm false false s .X2 true) &&
+  acceptsIn (tgt cm) (dataLoad cm false false s .X2 false)
 -- Two calls to nullable names, each with its own fresh skip label; the same label twice is a
 -- duplicate definition.
 #guard cms.all fun cm =>
@@ -788,7 +805,8 @@ def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10
 #guard cms.all fun cm => dataNames.all fun s =>
   !cm.indirectName allSyms s ||
     (!accepts (tgt cm) (dataAddr cm false false s .X0) &&
-     !accepts (tgt cm) (dataLoad cm false false s .X0))
+     !accepts (tgt cm) (dataLoad cm false false s .X0 true) &&
+     !accepts (tgt cm) (dataLoad cm false false s .X0 false))
 #guard cms.all fun cm => ["wk", "hw"].all fun s =>
   !accepts (tgt cm) (CodeModel.call cm true false s ".Lskip")
 
@@ -797,7 +815,8 @@ def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10
 -- which force the copy and the entry themselves; under `--pie` and `--pic`, refused.
 #guard ["eo", "cmn"].all fun s =>
   accepts (tgt .nonPic (copy := true)) (dataAddr .nonPic false false s .X5) &&
-  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false false s .X5) &&
+  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false false s .X5 true) &&
+  accepts (tgt .nonPic (copy := true)) (dataLoad .nonPic false false s .X5 false) &&
   [CodeModel.pie, .pic].all fun cm =>
     !accepts (tgt cm (copy := true)) (dataAddr cm false false s .X5)
 #guard accepts (tgt .nonPic (plt := true)) (funcAddr .nonPic false false "ef" .X5) &&

@@ -178,6 +178,8 @@
   {"file": "aarch64/valid/weak_call_skip.json", "flags": ["--target=aarch64"], "a64run": {"link": ["-no-pie"], "stdout": "the call to the absent wk was skipped\n"}},
   {"file": "aarch64/valid/weak_call_skip.json", "flags": ["--target=aarch64", "--pie"], "a64run": {"link": ["-pie"], "stdout": "the call to the absent wk was skipped\n"}},
   {"file": "aarch64/valid/weak_call_skip.json", "flags": ["--target=aarch64", "--pic"]},
+  {"file": "aarch64/valid/weak_call_skip.json", "flags": ["--target=aarch64"], "a64run": {"link": ["-no-pie"], "dso": "tests/aarch64/lib/weak_fn.s", "stdout": "wk was called and returned nonzero\n"}, "note": "wk supplied by a shared library: the GOT slot is not 0, and the call reaches wk (it returns 42)"},
+  {"file": "aarch64/valid/weak_call_skip.json", "flags": ["--target=aarch64", "--pie"], "a64run": {"link": ["-pie"], "dso": "tests/aarch64/lib/weak_fn.s", "stdout": "wk was called and returned nonzero\n"}, "note": "wk supplied by a shared library: the GOT slot is not 0, and the call reaches wk (it returns 42)"},
   {"file": "aarch64/invalid/unknown_op.json", "flags": ["--target=aarch64", "--emit=obj"], "schema": false, "exit": 2, "stderr": "not yet supported: --emit=obj for --target=aarch64", "note": "the options are refused before the program is decoded"},
   {"file": "aarch64/valid/pauth.json", "flags": ["--target=aarch64", "--peephole"], "exit": 2, "stderr": "not yet supported: --peephole for --target=aarch64", "note": "the options are refused before the program is checked"},
   {"file": "aarch64/valid/hello.json", "flags": ["--target=aarch64", "--emit=obj", "--decls-at-use"], "exit": 1, "stderr": "--decls-at-use is a printing option; it does not apply to --emit=obj"},

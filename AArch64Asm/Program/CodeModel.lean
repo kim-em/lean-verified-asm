@@ -41,7 +41,7 @@ the others to the resolved function).
 | reference | indirect | direct |
 |---|---|---|
 | data or function address | `adrp Xd, :got:s; ldr Xd, [Xd, :got_lo12:s]` | `adrp Xd, s; add Xd, Xd, :lo12:s` |
-| 64-bit data load | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]` |
+| 64-bit data load (`s` present) | the GOT address, then `ldr Xd, [Xd]` | `adrp Xd, s; ldr Xd, [Xd, :lo12:s]`, or for an `s` not known 8-aligned the address, then `ldr Xd, [Xd]` |
 | call | `bl s` (PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; cbz x16, skip; blr x16; skip:` | `bl s` |
 
 **The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
@@ -416,11 +416,19 @@ def addrSeq (a : Access) (sym : Kraken.Label) (dst : XReg) : Code :=
   | .pageLo12 | .branch => [adrp dst (.label sym), addImm dst dst (.lo12 (.label sym))]
   | .got | .gotCall => gotLoad sym dst
 
-/-- 64 bits at `sym`, in `dst`: `adrp Xd, sym; ldr Xd, [Xd, :lo12:sym]` (`sym` 8-aligned, for
-`LDST64_ABS_LO12_NC`), or its address from its GOT slot, then `ldr Xd, [Xd]`. -/
-def loadSeq (a : Access) (sym : Kraken.Label) (dst : XReg) : Code :=
+/-- 64 bits at `sym`, in `dst`. Directly, with `aligned`: `adrp Xd, sym; ldr Xd, [Xd, :lo12:sym]`,
+whose scaled `:lo12:` (`LDST64_ABS_LO12_NC`) needs `sym` at a multiple of 8, in a section aligned
+to 8 (the checker's scaled-`:lo12:` rule, `Interface.lo12AlignErrors`); without `aligned`, for a
+`sym` whose alignment the caller cannot establish: its address (`adrp Xd, sym;
+add Xd, Xd, :lo12:sym`), then `ldr Xd, [Xd]`. Through the GOT: its address from its GOT slot,
+then `ldr Xd, [Xd]` (`aligned` does not matter). The load is unconditional: for a nullable `sym`
+the caller must know it is present, since an absent one's slot holds 0 (to handle absence, use
+`addrSeq` and test the address for 0 before loading). -/
+def loadSeq (a : Access) (sym : Kraken.Label) (dst : XReg) (aligned : Bool) : Code :=
   match a with
-  | .pageLo12 | .branch => [adrp dst (.label sym), ldr dst dst (.lo12 (.label sym))]
+  | .pageLo12 | .branch =>
+    if aligned then [adrp dst (.label sym), ldr dst dst (.lo12 (.label sym))]
+    else addrSeq .pageLo12 sym dst ++ [ldr dst dst (.int64 0)]
   | .got | .gotCall => gotLoad sym dst ++ [ldr dst dst (.int64 0)]
 
 /-- The register a call through the GOT holds the callee's address in: `x16` (IP0), which
@@ -431,10 +439,12 @@ def callReg : XReg := .X16
 def cbz (r : XReg) (t : ConstExpr) := ins (.CBZ (w := .W64) (.low (.reg r) .W64) t)
 
 /-- A call to `sym`: `bl sym`, or through its GOT slot, skipped when the slot holds 0
-(`adrp x16, :got:sym; ldr x16, [x16, :got_lo12:sym]; cbz x16, skip; blr x16; skip:`). So a call
-to an absent undefined weak `sym` does nothing, as `ld` makes of a `bl` to it in a static link
-(a `nop`), but under every code model (`ld` sends a dynamic one through a PLT entry to address
-0). `skip` is a label the caller guarantees is fresh, of the code's section, and not in the
+(`adrp x16, :got:sym; ldr x16, [x16, :got_lo12:sym]; cbz x16, skip; blr x16; skip:`). So an
+absent undefined weak `sym` is not invoked, as `ld` makes of a `bl` to it in a static link (a
+`nop`), but under every code model (`ld` sends a dynamic one through a PLT entry to address 0).
+The skipped call is not a no-op: it still clobbers `x16` (0 when skipped), which AAPCS64 lets
+any call do.
+`skip` is a label the caller guarantees is fresh, of the code's section, and not in the
 symbol table (a `.L` label); the `bl` form does not use it. -/
 def callSeq (a : Access) (sym skip : Kraken.Label) : Code :=
   match a with
@@ -456,9 +466,15 @@ indirect and is (`nullable`) or is not nullable (see `CodeModel.access`). -/
 def dataAddr (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
   addrSeq (CodeModel.access cm pre nullable .dataAddr) sym dst
 
-/-- 64 bits at the data symbol `sym` in `dst`. -/
-def dataLoad (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
-  loadSeq (CodeModel.access cm pre nullable .dataLoad) sym dst
+/-- 64 bits at the data symbol `sym` in `dst` (see `Emit.loadSeq`). `aligned` says the caller has
+established that `sym` is at a multiple of 8 in a section aligned to 8, which the direct load's
+scaled `:lo12:` needs; without it the direct load forms the address first. `dataLoad` does not
+decide this itself: the layout facts are the program's. A nullable `sym` must be known to be
+present (the load from an absent one's GOT slot reads address 0): to handle absence, use
+`dataAddr` and test the address for 0. -/
+def dataLoad (cm : CodeModel) (pre nullable : Bool) (sym : Kraken.Label) (dst : XReg)
+    (aligned : Bool) : Code :=
+  loadSeq (CodeModel.access cm pre nullable .dataLoad) sym dst aligned
 
 /-- A call to `sym`: for a nullable one through `x16` (`Emit.callReg`), skipped to the fresh
 local label `skip` when `sym` is absent (see `Emit.callSeq`). -/
