@@ -32,7 +32,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # here independently of `a64-layout`, so that an empty or short `NAME.branches` fails.
 want_branches() {
   case $1 in
-    concat|localcomms|alias|words|wordsglobal) echo 0 ;;
+    concat|localcomms|alias|words|wordsglobal|commedge) echo 0 ;;
     samename|aligned|lo12|fwd[0-9]|bwd[0-9]) echo 1 ;;
     samenamefar|bal|adr|sample|extent|extentshort|fwd[0-9]r|bwd[0-9]r) echo 2 ;;
     shrink) echo 3 ;;

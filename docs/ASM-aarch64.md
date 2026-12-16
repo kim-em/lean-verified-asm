@@ -846,8 +846,10 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   `.2byte .Lx-.` are relocations against `.Lx`, while `.2byte .Lx` is refused). `as` 2.46 also
   keeps a defined local function's symbol (see `localfn.json` below), so for one the checker's
   bound is stricter than `as`. Offsets past `2^63`, where `as`'s 64-bit arithmetic wraps, are
-  refused as a matter of policy. A same-section word relative to itself is resolved by `as`, not folded; the
-  structural checker keeps its section below `2^31` bytes (`wordMayOverflow`), so it is in range.
+  refused as a matter of policy, and the message says so. A same-section word relative to itself
+  is resolved by `as`, not folded. The structural checker refuses it unless the section's size
+  bound plus `|A|` is below `2^31` (`wordMayOverflow`): a word with the addend `2^31 - 1` is
+  refused even in a 16-byte section. So the folded value is in range.
 * **Scaled `:lo12:` accesses** (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or
   `prfm` of 2, 4 or 8 bytes) to `l + a`, for a label of this program, are at a multiple of the
   access size at the final layout. The label's section must also be guaranteed that alignment

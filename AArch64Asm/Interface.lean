@@ -552,18 +552,18 @@ in the symbol table or of local binding, or a local common symbol) into: `l`'s o
 section plus the addend, at the layout `L`, the addend of a relocation against the section
 symbol. Black box (2.42, 2.45.1, 2.46): `as` refuses the word unless that value is in
 `(-2^32, 2^32)` ("value of … too large for field of 4 bytes"), `ABS32` and `PREL32` alike; a
-local common symbol at offset `o` of `.bss` is folded the same way (`.4byte x` with a local
-`x` at `2^16`, at 2 bytes, is refused). A name `as` keeps in the relocation is not folded, and
-`as` then checks only the addend against the field: a global one, and a label of a mergeable
-section when the addend is nonzero or the word is PC-relative (black box: with `.Lx` at `2^16`
-in `.rodata.cst8`, `.2byte .Lx+1` and `.2byte .Lx-.` are relocations against `.Lx`, while
-`.2byte .Lx` is refused). The checker's own addend bound (`addendOk`) is tighter. `as` 2.46
+local common symbol at offset `o` of `.bss` is folded the same way (black box, for 2 bytes:
+`.2byte x` with a local `x` at `2^16` of `.bss` is refused). A name `as` keeps in the
+relocation is not folded, and `as` then checks only the addend against the field: a global one,
+and a label of a mergeable section when the addend is nonzero or the word is PC-relative
+(black box: with `.Lx` at `2^16` in `.rodata.cst8`, `.2byte .Lx+1` and `.2byte .Lx-.` are
+relocations against `.Lx`, while `.2byte .Lx` is refused). The checker's own addend bound (`addendOk`) is tighter. `as` 2.46
 also keeps a defined local function's symbol (`docs/ASM-aarch64.md`, `localfn.json`), so for
 one the bound is stricter than `as`. Offsets past `2^63`, where `as`'s 64-bit arithmetic wraps,
-are refused by this rule as a matter of policy, not because `as` refuses them. A same-section
-word relative to itself is resolved by `as`, not folded; the structural checker bounds its
-section below `2^31` (`wordMayOverflow`) and its addend is in `[-2^31, 2^31)`, so the value
-tested here is in range for it. -/
+are refused by this rule as a matter of policy, not because `as` refuses them, and the message
+says so. A same-section word relative to itself is resolved by `as`, not folded; the structural
+checker refuses it unless the section's size bound plus `|A|` is below `2^31`
+(`wordMayOverflow`), so the value tested here is in range for it. -/
 def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   if !(r.field matches .data _ 4) || N.ex.contains r.sym then none else
   let place : Option (String × Nat) := match L.labels[r.sym]? with
@@ -575,10 +575,15 @@ def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   | none => none
   | some (ls, o) =>
     let v : Int := (o : Int) + r.addend
-    if -2 ^ 32 < v && v < 2 ^ 32 then none else
-    some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: GNU as folds it to \
-      section {ls} plus {v} (the offset of {repr r.sym} plus the addend), which is not in \
-      (-2^32, 2^32), and refuses it"
+    if -2 ^ 32 < v && v < 2 ^ 32 then none
+    else if v.natAbs < 2 ^ 63 then
+      some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: GNU as folds it to \
+        section {ls} plus {v} (the offset of {repr r.sym} plus the addend), which is not in \
+        (-2^32, 2^32), and refuses it"
+    else
+      some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: folded, it is section \
+        {ls} plus {v} (the offset of {repr r.sym} plus the addend), beyond 2^63, where GNU as's \
+        64-bit arithmetic wraps: the checker refuses it as a matter of policy"
 
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
