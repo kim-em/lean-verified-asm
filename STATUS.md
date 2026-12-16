@@ -543,7 +543,9 @@
     `CALL26` value for `relocSym`'s target and fits the field, `Call26At.target`,
     `Call26At.target_aligned`), and the AArch64 layout `A64Layout` (every instruction 4 bytes,
     `A64Sized`, and 4-aligned; Kraken gap A5), which gives the return address `P + 4` or `P + 16`
-    (`callBytes`, `linkedCall_end`, `addrOf_instr_succ`). The call sits anywhere in its link unit,
+    (`callBytes`, `linkedCall_end`, `addrOf_instr_succ`); `addrOf_instrs` gives the end of `k`
+    instructions as `start + 4 k`, the linked fall-through of the address and load runs under a
+    matching layout. The call sits anywhere in its link unit,
     `before ++ (linkedCall … ++ rest)` (`Eventually.lift_mid`), so a PLT entry or a veneer may be
     modelled before it; `call_direct_correct` takes `hplace` and the label `sym` (`hlabel`).
   - Not covered (documented exclusions): calls with an addend; the first call through a lazily
@@ -606,8 +608,10 @@
     `ABS64` for an untyped one), and #102's whole-link requirements, on which a model of the link
     relies (forcing references survive the link, no two branches to one symbol across the
     link's inputs with different addends where either may need a veneer, input-section alignment
-    kept: no lowering `SUBALIGN`). It is tested empirically:
-    `tests/aarch64/veneer.sh` now, the AArch64 link oracle (16.9, in progress) later.
+    kept: no lowering `SUBALIGN`). It is tested empirically, not proved:
+    `tests/aarch64/veneer.sh` and the AArch64 link oracle (16.9, landed in `7e33c43`, #103:
+    `tests/aarch64/link-oracle.sh` links the code-model samples of `tests/A64LinkSample.lean`
+    and compares every access with C's).
   - **Decidable link facts at the fixup** (`LinkModel.Faithful`, with `Link.ImageFacts`): the
     opt-ins' contracts (a name the program forces a copy or canonical PLT entry for, forcing
     `ABS64` words included, is `inUnit`; `kindOk` is derived from them); a nonzero addend only to
@@ -637,9 +641,10 @@
     `CheckedProgram.relocs_ok` to the checked program's scaled load of `buf`, from `check`'s
     success and two guard-evaluated facts about its result.
   - The range theorem is **arithmetic relative to the model**: the caller supplies the place and
-    the branch targets. **Follow-up (16.9)**: test the image assumption against linked
-    images (the AArch64 link oracle). The lowering theorems are stated against the same model
-    (16.7).
+    the branch targets. The image assumption is tested against linked images by the AArch64
+    link oracle (16.9, landed in `7e33c43`: `tests/aarch64/link-oracle.sh`), empirical coverage
+    of the samples it links, not a proof of the assumption. The lowering theorems are stated
+    against the same model (16.7).
   - The checker refuses an `ABS64` word the loader may relocate at a place that is not 8-aligned
     (`Interface.dynWord`, #102), by the criterion of `Fixup.mayRelocate`; the range theorem still
     takes the alignment as a premise (`Fixup.Loaded`).

@@ -26,7 +26,11 @@ what the reference binds to under the link model (`LinkCore.bind`), whichever ac
 unit, arbitrary, which defines the symbols the direct accesses reach (Kraken resolves labels only
 within the program). `Runs R code rest P Q` says that from every state satisfying `P`, the unit,
 linked against the resolver `R` (`Kraken.AArch64.Executable.withResolver`), runs to the end of
-`code` in a state satisfying `Q`. The address and load theorems give the final state exactly:
+`code` in a state satisfying `Q`, at Kraken's `addrOf code.length`. That end is the linked code's
+fall-through only under a matching instruction layout (4 bytes per instruction, `A64Layout`):
+the address and load theorems are generic in the layout, so carrying them over to linked code
+needs that too, and then the end is `start + 4 k` for `k` instructions (`addrOf_instrs`).
+The address and load theorems give the final state exactly:
 the state before, with the destination register set (so every other register, `sp`, the flags
 and memory are unchanged). Like the range theorem (`AArch64Asm.Link.Relocs`) they are relative to
 the model: they are about Kraken's run of the program under the model's values, and say nothing
@@ -133,6 +137,9 @@ name the unit defines), with the PLT entry or the veneer modelled at `T`.
   given a canonical PLT entry in a non-PIC executable (`LinkCore.inUnit`) it is the entry, and
   the call theorems reach the entry (with `Veneer.refl` for a `bl` resolved to it), not the
   function's code behind it.
+* Calls that bypass the canonical PLT entry: a shared object calling the function through its own
+  PLT (`R_AARCH64_JUMP_SLOT` does not use the canonical symbol value) reaches the body, not
+  `M.bind`, and is outside the single-binding model.
 * `STT_GNU_IFUNC`. A program cannot define one (`SymType` has no such type), but a name it
   imports may be one in the object that defines it. The model has one address per name, while
   an IFUNC's symbol value (its resolver) is not its callable address (for a non-PIE executable,
@@ -314,6 +321,19 @@ theorem addrOf_instr_succ {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) {k 
     simp [Kraken.Layout.apply_getElem?, hk]
   rw [p.toExecutable.addrOf_succ hc]
   simp [Kraken.Layout.size, hk, h4 k]
+
+/-- Under the AArch64 layout, `k` instructions take `4 k` bytes: so the end of a sequence of
+instructions (every address and load sequence, `Seq.*`), `Runs`'s final PC, is the linked
+fall-through `start + 4 k` when the layout is the image's. -/
+theorem addrOf_instrs {p : Code} [l : Kraken.Layout p] (h4 : A64Sized p) :
+    ∀ {k : Nat}, (∀ i < k, ∃ ins, p[i]? = some (.instr ins)) →
+      p.toExecutable.addrOf k = p.toExecutable.startAddr + Int64.ofNat (4 * k)
+  | 0, _ => by simp
+  | k + 1, hk => by
+    obtain ⟨ins, hi⟩ := hk k (Nat.lt_succ_self k)
+    rw [addrOf_instr_succ h4 hi, addrOf_instrs h4 (fun i hi' => hk i (Nat.lt_succ_of_lt hi')),
+      Int64.add_assoc, Nat.mul_succ, Int64.ofNat_add]
+    rfl
 
 /-- A call's link unit: `before`, the linked call, and `rest`; the call is at
 `addrOf before.length`. -/
@@ -808,7 +828,10 @@ nullable needs a binding (`_hval`).
 The address reached is `bind sym`, the callable address a reference gets: for a function with a
 canonical PLT entry (`LinkCore.inUnit`, a non-PIC executable) that is the entry, so the theorem
 reaches the entry, not the function's body behind it (that the entry reaches the body is the
-psABI's, not modelled). A name bound to an `STT_GNU_IFUNC` definition (another object's; a
+psABI's, not modelled). The theorem is about calls that do reach that entry: a shared object's
+call through its own PLT (`R_AARCH64_JUMP_SLOT`, which does not use the canonical symbol value,
+AArch64 SysV ABI "Function Addresses") reaches the body directly, which the single binding per
+name does not model. A name bound to an `STT_GNU_IFUNC` definition (another object's; a
 program cannot define one) is not covered: the model has one address per name, and an IFUNC's
 symbol value, its resolver, is not its callable address.
 

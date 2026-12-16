@@ -1214,10 +1214,15 @@ same addresses is a separate claim, which needs the range theorem's premises too
 for a scaled `:lo12:`, aligned (the `hext` obligation for names the checker cannot place). In
 particular GNU `ld` links an out-of-range `ADR_GOT_PAGE` without complaint, the page silently
 wrapping, so a correctly filled GOT slot is then not what the hardware reads: the GOT page's reach
-is an unchecked hypothesis of the link, the user's. And the model's addresses are the image's by the
-image assumption ("The link model and the range theorem", above). `hplace` places only the unit's
-own labels (`M.defAddr`); the run-time address of a binding outside the unit, another module's
-definition or an interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s.
+is an unchecked hypothesis of the link, the user's. Nor do the theorems fix where the code ends:
+`Runs` ends at Kraken's `addrOf code.length`, which is the linked fall-through only if Kraken's
+instruction layout matches the image's (4 bytes per instruction, `A64Layout`, which the call
+theorems take; the address and load theorems are generic in the layout, so carrying them over to
+linked code needs that matching layout as well, under which the end is `start + 4 k` for `k`
+instructions, `addrOf_instrs`). And the model's addresses are the image's by the image assumption
+("The link model and the range theorem", above). `hplace` places only the unit's own labels
+(`M.defAddr`); the run-time address of a binding outside the unit, another module's definition or an
+interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s.
 
 What a reference computes is `LinkModel.addrValue` (the address form
 of `absValue`): the binding, or 0 for a nullable name nothing binds; a name that is not nullable
@@ -1278,8 +1283,9 @@ needs a binding, so a missing lookup is never read as 0.
   a far call through a veneer to the unit's own definition, and a call through the PLT entry to a
   definition that interposes one of the unit's, are `call_correct` with the veneer or the PLT
   entry modelled at `T`. The binding is the callable address: for a function with a canonical
-  PLT entry in a non-PIC executable, the call reaches the entry, not the function's body behind
-  it.
+  PLT entry in a non-PIC executable, a call that reaches the entry (the executable's own) stops
+  there, not at the function's body behind it; a shared object's call through its own PLT
+  bypasses the entry and is not covered ("Not covered").
 * `dataAddr_copy_correct`, `dataLoad_copy_correct`, `funcAddr_plt_correct`: for an `inUnit`
   name (a copy relocation, a canonical PLT entry, or another object's definition), the direct
   sequences compute the binding too.
@@ -1292,6 +1298,12 @@ needs a binding, so a missing lookup is never read as 0.
   before reaching the function, while `Veneer` keeps memory, so a transfer through a PLT entry
   assumes the slot already resolved (`-z now`, or a later call).
 * The body behind a canonical PLT entry: the call reaches the entry, the callable address.
+* Calls that bypass a canonical PLT entry. A shared object may take a function's address and
+  get the executable's canonical PLT entry, yet call it through its own PLT and reach the body
+  directly: `R_AARCH64_JUMP_SLOT` does not use the canonical symbol value (AArch64 SysV ABI,
+  "Function Addresses"). The model has one binding per name, here the canonical entry, so such a
+  call does not reach `M.bind` and is outside it: the call theorems cover the calls that do reach
+  the canonical entry (the executable's own, with `Veneer` from their target to the entry).
 * Traversing a PAC-enabled PLT entry (`-z pac-plt`): the AArch64 SysV ABI signs the `.got.plt`
   slot and the entry authenticates it with `autia1716`, which Kraken's instruction type lacks.
   `Veneer` is not an opaque summary of the transfer but a run of the same Kraken executable
