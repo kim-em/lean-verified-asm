@@ -1766,7 +1766,7 @@ writes its source; the script assembles, links and runs, every program bounded b
 
 * `sample cm`, for each code model: every kind of name (undefined, global, hidden, local,
   common, undefined weak of default and hidden visibility, a weak definition, a hidden import
-  defined in another object of the link; data and functions) by every emitter (`dataAddr`,
+  defined in another object of the link, an untyped import; data and functions) by every emitter (`dataAddr`,
   `dataLoad` with and without `aligned`, `funcAddr`, `call`, into several registers; the
   unaligned load also of an object at 4 modulo 8; the loads of the weak object where it is
   present), and 8-byte words in `.data`. It is linked `gcc -no-pie`, `-pie -Wl,-z,text`, and
@@ -1775,20 +1775,23 @@ writes its source; the script assembles, links and runs, every program bounded b
   the weak ones; the executables also against a provider library of their imports, where there
   must be no `R_AARCH64_COPY` and the imports must stay dynamic (`GLOB_DAT`, `ABS64` or
   `JUMP_SLOT`). Every access must agree with C, a skipped weak call included.
-* ELF hygiene, on the output of every successful link: no `TEXTREL` (`readelf -d`) and a
-  `GNU_STACK` segment with flags `RW` and no `E` (`readelf -l`), and on every object a
-  `.note.GNU-stack` section with no flags.
+* ELF hygiene, on the output of every successful link: the ELF type of the link (`EXEC`;
+  `DYN` with `DF_1_PIE` for `-pie`; `DYN` without it for `-shared`), no `TEXTREL`
+  (`readelf -d`) and a `GNU_STACK` segment with flags `RW` and no `E` (`readelf -l`); and on
+  every object the script assembles or compiles on its own a `.note.GNU-stack` section with no
+  flags (the C harnesses compiled within a link are covered by their output's `GNU_STACK`).
 * The negatives: references `check` refuses under `--pie` or `--pic` that `ld` refuses too, each
   with its diagnostic (`which may bind externally`, `R_AARCH64_ABS32 against a local symbol`,
   `read-only segment has dynamic relocations` under `-z text`).
 * The `ld` facts of step 16.0 that the rules rest on, most of them references `check` refuses
   although `ld` links them silently: `adrp` to an absent hidden weak name gives a nonzero address
-  under every link type, and so does `PREL32` in `.rodata` (`-no-pie`, `-pie` and `-shared`;
-  to a default-visibility one, only from `.data` under `-pie`); under `-shared`, `:lo12:` alone and `PREL32` in `.data` to a preemptible
+  under every link type, and so does `PREL32` in `.rodata` (`-no-pie`, `-pie` and `-shared`);
+  to a default-visibility one under `-pie`, `ld` links `PREL32` in `.data` (a nonzero address)
+  and refuses it in `.rodata`; under `-shared`, `:lo12:` alone and `PREL32` in `.data` to a preemptible
   definition bind to the library's own (compared with the address of a non-preemptible alias
   of it); a GOT form to a local label holds the section's start;
   `bl` to an undefined weak name becomes a `nop` in a static link and goes through a PLT entry
-  otherwise; and a GOT load of a hidden definition is not relaxed.
+  otherwise; and a GOT load of a hidden definition is not relaxed (it still loads from `.got`).
 * Copy relocations and canonical PLT entries (`--assume-copy-relocs`, `--assume-canonical-plt`,
   non-PIC): `copySample` and `pltSample`, linked against their libraries (and `pltSample` also
   against one whose function is untyped), give exactly the expected `R_AARCH64_COPY` relocations
@@ -1806,7 +1809,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   an addend (`ld` checks it exactly; where it links, the `adrp` must reach the expected page),
   `ADR_GOT_PAGE` one page past the window (`ld` links it, and the page displacement of +4 GiB
   wraps to -4 GiB: the `adrp` reaches exactly the page 8 GiB below `.got`'s, so the window is a
-  hypothesis), and `PREL32` at ±2 GiB (where it links, the word must hold `S - P`).
+  hypothesis), and `PREL32` at its exact endpoints, `S + A - P` from `-2^31` to `2^31 - 1`
+  (where it links, the word must hold `S + A - P`).
 
 With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PATH and given to
 `gcc -B`, so that its `as` and `ld` do the assembling and linking. The local gate runs 2.45.1 and

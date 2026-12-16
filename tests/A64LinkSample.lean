@@ -100,7 +100,8 @@ def dataSyms : List (String × Binding × Visibility × Option Int) :=
    ("lx_hid_data", .global, .hidden, some 0x2222),
    ("lx_loc_data", .«local», .default, some 0x3333),
    ("lx_wdef_data", .weak, .default, some 0x1212),
-   ("lx_hext_data", .global, .hidden, none)]
+   ("lx_hext_data", .global, .hidden, none),
+   ("lx_nt_data", .global, .default, none)]
 
 /-- A global common data symbol (8 bytes): indirect under every code model, since another
 object's or a shared library's definition may take its place. -/
@@ -127,7 +128,12 @@ def fnSyms : List (String × Binding × Visibility × Option Int64) :=
    ("lx_hid_fn", .global, .hidden, some 8),
    ("lx_loc_fn", .«local», .default, some 9),
    ("lx_wdef_fn", .weak, .default, some 13),
-   ("lx_hext_fn", .global, .hidden, none)]
+   ("lx_hext_fn", .global, .hidden, none),
+   ("lx_nt_fn", .global, .default, none)]
+
+/-- The untyped imports (`STT_NOTYPE`): `lx_nt_data` and `lx_nt_fn`, defined like `lx_ext_data`
+and `lx_ext_fn` (by the harness, or the provider). -/
+def untyped : List String := ["lx_nt_data", "lx_nt_fn"]
 
 /-- The undefined weak functions: `lx_weak_fn` (default visibility; under `pic` the harness
 defines it, and so does the provider library), and `lx_weak_hid_fn` (hidden, always absent).
@@ -153,13 +159,15 @@ def accessors : List String :=
 def symbols : List Symbol :=
   dataSyms.map (fun (n, b, v, d) => match d with
     | some _ => obj n b v
-    | none => { name := n, binding := b, visibility := v, type := .object }) ++
+    | none => { name := n, binding := b, visibility := v,
+                type := if untyped.contains n then .notype else .object }) ++
   commSyms.map (fun n => { name := n, type := .object, definition := some (.common 8 8) }) ++
   weakData.map (fun (n, v) => { name := n, binding := .weak, visibility := v, type := .object }) ++
   [obj oddData (v := .hidden) (log2Align := 2)] ++
   fnSyms.map (fun (n, b, v, d) => match d with
     | some _ => fnSym n b v
-    | none => { name := n, binding := b, visibility := v, type := .function }) ++
+    | none => { name := n, binding := b, visibility := v,
+                type := if untyped.contains n then .notype else .function }) ++
   weakFns.map (fun (n, v) => { name := n, binding := .weak, visibility := v, type := .function }) ++
   [obj "lx_ptrs" (size := 64)] ++
   accessors.map (fnSym ·)
@@ -208,6 +216,7 @@ symbols, the default-visibility weak function and object, and a protected defini
 (which takes the common symbol's place). -/
 def provider : String :=
   "long lx_ext_data = 0x4444;\nlong lx_ext_fn(void) { return 42; }\n" ++
+  "long lx_nt_data = 0x4545;\nlong lx_nt_fn(void) { return 45; }\n" ++
   "long lx_weak_fn(void) { return 1234; }\nlong lx_weak_obj = 0x7a7a;\n" ++
   "__attribute__((visibility(\"protected\"))) long lx_comm = 0x6666;\n"
 
@@ -247,6 +256,8 @@ def harness (cm : CodeModel) (dso : Bool := false) (strong : Bool := false) : St
      "extern long lx_wdef_data;\nextern long lx_wdef_fn(void);\n",
      "extern long *lx_hext_data_c(void);\nextern void *lx_hext_fn_c(void);\n"]
   let defs := String.join <|
+    (if dso then ["extern long lx_nt_data;\n", "extern long lx_nt_fn(void);\n"]
+     else ["long lx_nt_data = 0x4545;\n", "long lx_nt_fn(void) { return 45; }\n"]) ++
     (if dso then ["extern long lx_ext_data;\n", "extern long lx_ext_fn(void);\n",
        "extern long lx_weak_fn(void);\n", "extern long lx_weak_obj;\n"]
      else ["long lx_ext_data = 0x4444;\n", "long lx_ext_fn(void) { return 42; }\n"]) ++
@@ -257,6 +268,8 @@ def harness (cm : CodeModel) (dso : Bool := false) (strong : Bool := false) : St
     [check s!"{n}_load() == {v}", check s!"{n}_loadu() == {v}"]
   let checks := String.join <|
     [check "lx_ext_data_addr() == &lx_ext_data"] ++ loads "lx_ext_data" "lx_ext_data" ++
+    [check "lx_nt_data_addr() == &lx_nt_data", check "lx_nt_data == 0x4545"] ++ loads "lx_nt_data" "0x4545" ++
+    [check "lx_nt_fn_addr() == (void *)lx_nt_fn", check "lx_nt_fn_call() == 45"] ++
     [check "lx_glob_data_addr() == &lx_glob_data"] ++ loads "lx_glob_data" "lx_glob_data" ++
     [check "*lx_hid_data_addr() == 0x2222"] ++ loads "lx_hid_data" "0x2222" ++
     [check "*lx_loc_data_addr() == 0x3333"] ++ loads "lx_loc_data" "0x3333" ++
@@ -552,6 +565,25 @@ def wordSpec (p : AArch64Asm.Program) : String :=
     | some (.pcRel _ a) => s!"{n}:rel:{a}"
     | _ => "?"
 
+/-- Whether a case (of `copyCases` or `pltCases`) is about a data word, so that its program must
+have one at `lx_w8`: by its name, independently of the program (`data-`, `rodata-`, `tdata-`,
+`noalloc-`). -/
+def wordCase (name : String) : Bool :=
+  ["data-", "rodata-", "tdata-", "noalloc-"].any fun (pre : String) => name.startsWith pre
+
+/-- The positions of `p`'s references in a case (every instruction but `ret` and the frame's,
+and every data word), as `check` reports them. -/
+def refPositions (p : AArch64Asm.Program) : List String :=
+  p.sections.zipIdx.flatMap fun (s, i) => s.items.zipIdx.filterMap fun (it, j) =>
+    let isRef := match it with
+      | .kraken (.word _ _) => true
+      | .instr ⟨_, op⟩ => match op with
+        | .RET _ | .STP .. | .LDP .. => false
+        | .ADD_e _ .SP _ => false
+        | _ => true
+      | _ => false
+    if isRef then some s!"sections[{i}].items[{j}]" else none
+
 /-- A case: name, program, whether `check` accepts it with the opt-in, what `ld` must do with it,
 and for a failure the diagnostic. -/
 abbrev Case := String × AArch64Asm.Program × Bool × String × String
@@ -585,6 +617,7 @@ def copyCases : List Case :=
    ("adrp-ldr", p (items (Emit.loadSeq .pageLo12 o .X0 true)), true, "copy", ""),
    ("lo12-add", p (lo12Add o), true, "copy", ""),
    ("lo12-ldr", p [ins (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (L o)))))], true, "copy", ""),
+   ("lo12-str", p [ins (.STR (w := .W64) (r64 .X1) (offE .X0 (.lo12 (L o))))], true, "copy", ""),
    ("got", p (gotLoad o), true, "nocopy", ""),
    -- `:lo12:` from a writable section does not force the copy: alone, `ld` refuses it.
    ("lo12-wtext", { p [] with sections := (p []).sections ++ [{ name := wtext, items := lo12Add o }] },
@@ -784,10 +817,10 @@ def farGot : AArch64Asm.Program :=
       { name := .data, items := at8 "lx_tgt" ++ [Item.int 8 0] }],
     symbols := [fnSym "lx_start", obj "lx_tgt"] }
 
-/-- `.4byte lx_start - .` alone in `.data`. -/
-def farPrel : AArch64Asm.Program :=
+/-- `.4byte lx_start + a - .` alone in `.data`. -/
+def farPrel (a : Int64 := 0) : AArch64Asm.Program :=
   { sections := [{ name := .text, items := fn "lx_start" [ret] },
-      { name := .data, items := [Item.align 2 .explicit, word 4 (rel (L "lx_start"))] }],
+      { name := .data, items := [Item.align 2 .explicit, word 4 (rel (plus "lx_start" a))] }],
     symbols := [fnSym "lx_start"] }
 
 /-- The far cases, each linked alone by `ld -static -e lx_start -Ttext=farText` with one section
@@ -805,10 +838,11 @@ def farCases : List (String × AArch64Asm.Program × String × Int × String) :=
   let page (n : String) (a : Int64) (x : Int) (want : String) :=
     (n, farPage a, ".lx_tgt", x - 0x1000 - a.toInt,
       if want == "ok" then s!"ok-page:{hex (x / 0x1000 * 0x1000)}" else want)
-  -- A `PREL32` case that links must hold `S - P = t - x` (`x`: the address of `.data`), as 32
-  -- bits.
-  let prel (n : String) (x : Int) (want : String) :=
-    (n, farPrel, ".data", x, if want == "ok" then s!"ok-word:{hex ((t - x) % 2 ^ 32)}" else want)
+  -- A `PREL32` case that links must hold `S + A - P = t + a - x` (`x`: the address of `.data`),
+  -- as 32 bits.
+  let prel (n : String) (a : Int64) (x : Int) (want : String) :=
+    (n, farPrel a, ".data", x,
+      if want == "ok" then s!"ok-word:{hex ((t + a.toInt - x) % 2 ^ 32)}" else want)
   let pg := "truncated:ADR_PREL_PG_HI21"
   [page "page-fwd-max" 0 (t + 0xFFFFF000) "ok",
    page "page-fwd-max-subpage" 0 (t + 0xFFFFFFF8) "ok",
@@ -822,9 +856,11 @@ def farCases : List (String × AArch64Asm.Program × String × Int × String) :=
    ("got-fwd-max", farGot, ".got", t + 0xFFFFF000, "ok-got"),
    ("got-fwd-over", farGot, ".got", t + 0x100000000, "wrap"),
    -- `.data` at `t - X`, for `X = S - P`.
-   prel "prel32-min" (t + 0x80000000) "ok",
-   prel "prel32-under" (t + 0x80000004) "truncated:PREL32",
-   prel "prel32-max" (t - 0x7ffffffc) "ok",
-   prel "prel32-over" (t - 0x80000000) "truncated:PREL32"]
+   -- `S + A - P` at -2^31, -2^31 - 1, 2^31 - 1 and 2^31 (the addend, which keeps `lx_start + A`
+   -- within `.text`, makes up the last bits).
+   prel "prel32-min" 0 (t + 0x80000000) "ok",
+   prel "prel32-under" 3 (t + 0x80000004) "truncated:PREL32",
+   prel "prel32-max" 3 (t - 0x7ffffffc) "ok",
+   prel "prel32-over" 4 (t - 0x7ffffffc) "truncated:PREL32"]
 
 end A64LinkSample

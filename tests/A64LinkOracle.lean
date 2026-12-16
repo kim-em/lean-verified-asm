@@ -133,14 +133,28 @@ def main (args : List String) : IO UInt32 := do
       bad := true
   out "copy-harness.c" copyHarness
   out "libcopy.c" copyLib
-  let caseManifest (pre : String) (cases : List Case) (flag none : Target) (free : String)
-      (typed : Bool) : IO (String × Bool) := do
+  let caseManifest (pre : String) (cases : List Case) (flag none : Target) (wrong : List Target)
+      (free : String) (typed : Bool) : IO (String × Bool) := do
     let mut m := ""
     let mut b := false
     for (name, q, ok, outcome, diag) in cases do
-      unless (outcome == "fail") == (diag != "") && wordSpec q != "?" do
-        IO.eprintln s!"FAIL {pre}-{name}: a failure needs its ld diagnostic, and only a failure; the word must be sym+A or sym+A - ."
+      unless (outcome == "fail") == (diag != "") && wordSpec q != "?" &&
+          (wordSpec q != "-") == wordCase name do
+        IO.eprintln s!"FAIL {pre}-{name}: a failure needs its ld diagnostic, and only a failure; a word case needs its word at lx_w8 (sym+A or sym+A - .), and only a word case"
         b := true
+      -- What relies on the opt-in is refused under every target without it in effect, and only
+      -- at its references: at every one of them (except that a forced word may be fine on its
+      -- own, but not its forcing adrp). Under `pie` and `pic` a word case may be accepted (a
+      -- dynamic relocation in writable data).
+      if ok && outcome != free then
+        let refs := refPositions q
+        let must := if name.endsWith "-forced" then refs.take 1 else refs
+        for t in wrong do
+          let ps := (errs t q).map fun e => (e.splitOn ": ").headD ""
+          let strict := t.codeModel == .nonPic || !wordCase name
+          unless ps.all refs.contains && (!strict || (!ps.isEmpty && must.all ps.contains)) do
+            IO.eprintln s!"FAIL {pre}-{name}/{cmName t.codeModel}: check does not refuse it at its references {must} without the opt-in: {(errs t q).take 3}"
+            b := true
       let withFlag := accepted flag q
       let without := accepted none q
       -- Without the flag, only what relies on neither a copy nor a canonical entry.
@@ -150,7 +164,8 @@ def main (args : List String) : IO UInt32 := do
       out s!"{pre}-{name}.s" (source flag q typed)
       m := m ++ s!"{name}\t{outcome}\t{wordSpec q}\t{diag}\n"
     return (m, b)
-  let (cm, b1) ← caseManifest "cc" copyCases cpT (tgt .nonPic) "nocopy" false
+  let (cm, b1) ← caseManifest "cc" copyCases cpT (tgt .nonPic)
+    [tgt .nonPic, tgt .nonPic (plt := true), tgt .pie (copy := true), tgt .pic (copy := true)] "nocopy" false
   out "copy-cases.txt" cm
   -- Canonical PLT entries: accepted under `nonPic` with `assumeCanonicalPlt` only.
   let pl := pltSample
@@ -168,7 +183,8 @@ def main (args : List String) : IO UInt32 := do
       bad := true
   out "plt-harness.c" pltHarness
   out "libplt.c" pltLib
-  let (pm, b2) ← caseManifest "pc" pltCases plT (tgt .nonPic) "plain" true
+  let (pm, b2) ← caseManifest "pc" pltCases plT (tgt .nonPic)
+    [tgt .nonPic, tgt .nonPic (copy := true), tgt .pie (plt := true), tgt .pic (plt := true)] "plain" true
   out "plt-cases.txt" pm
   bad := bad || b1 || b2
   -- Veneers, and the far cases: accepted.
