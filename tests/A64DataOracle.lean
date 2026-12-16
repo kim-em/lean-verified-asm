@@ -181,8 +181,8 @@ def errText (es : Array AArch64Asm.Error) : List String := es.toList.take 3 |>.m
 rules of docs/ASM-aarch64.md, stated here apart from the checker): a PC-relative word, an
 absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated section,
 thread-local ones included (and for an absolute word writable, unless under non-PIC; a
-PC-relative word in a non-allocated section too), to a label of an
-allocated section that is not thread-local, either no symbol's or a local or hidden symbol's
+PC-relative word in a non-allocated section too), to a label of a section that is not
+thread-local, and allocated if the word's section is, either no symbol's or a local or hidden symbol's
 defined at it (not weak, not common), at an address within the label's section (by the model,
 `layout`), and under non-PIC an absolute 8-byte word in writable data to an extern object
 that is not weak; and a difference of two such labels of one section that is not mergeable, of 4 or 8
@@ -207,11 +207,14 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
     match f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l) with
     | some (sy : Symbol) => sy.definition.isNone && sy.binding == Binding.global && sy.type == SymType.object
     | none => false
-  let okTarget (l : String) (a : Int) : Bool :=
+  -- The target's section must be allocated only for a word in an allocated one (one that is
+  -- loaded can't reach one that is not); from a non-allocated section, any.
+  let okTarget (src : SectionName) (l : String) (a : Int) : Bool :=
     match m.labels[l]?, symOk l with
     | some (sec, off), true =>
       match m.secs.find? (fun (e : ESec) => e.name == sec) with
-      | some e => e.sec.flags.alloc && !e.sec.isTls && 0 ≤ (off : Int) + a && (off : Int) + a ≤ e.bytes.size
+      | some e => (e.sec.flags.alloc || !src.flags.alloc) && !e.sec.isTls && 0 ≤ (off : Int) + a &&
+          (off : Int) + a ≤ e.bytes.size
       | none => false
     | _, _ => false
   let mut out : Std.HashSet (Nat × Nat) := {}
@@ -220,9 +223,9 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
       -- Absolute words in allocated storage; PC-relative words and differences in any, a
       -- non-allocated section included (resolved at link time to a defined label).
       let ok : Bool := match e with
-        | .absW 8 l a => okSec sn && absOk sn && (okTarget l a || (nonPic && sn.flags.write && externObject l))
-        | .absW 4 l a => okSec sn && nonPic && okTarget l a
-        | .pcW _ l a => okTarget l a
+        | .absW 8 l a => okSec sn && absOk sn && (okTarget sn l a || (nonPic && sn.flags.write && externObject l))
+        | .absW 4 l a => okSec sn && nonPic && okTarget sn l a
+        | .pcW _ l a => okTarget sn l a
         | .diffW n l1 l2 =>
           match m.labels[l1]?, m.labels[l2]? with
           | some (s1, _), some (s2, _) =>
@@ -544,7 +547,7 @@ def narrowProgram : Draft A :=
 
 /-- A `tbz` out of reach, which `check` relaxes to `tbnz w0, #3, #8; b .Lfar`, so that what
 follows it moves by 4: a relocation kept just after it (`bl ext`'s `CALL26`, at 8, not 4), a
-label difference spanning it (`.Le - .Ls`: 8, not 4), the padding of an alignment after it (4
+label difference spanning it (`.Le - .Ls`: 8, not 4; in `.text` and in `.rodata`), the padding of an alignment after it (4
 bytes of `nop`, not 8) and the `b`'s displacement. The expectations are the relaxed program's
 layout, written down here: `.Ls` at 0, the pair at 0 and 4, `.Le` at 8, the `bl` at 8, padding
 12 to 15, `.Lm` at 16, zeros to `.Lfar` at 16 + 4 + 40000 = 40020. -/
@@ -557,7 +560,9 @@ def relaxProgram : Draft A :=
       .ready (Item.instr (ins (.TBZ (w := .W32) .W0 3 (L ".Lfar")))) (.bytes pair),
       pLabel ".Le", pRel (ins (.BL (L "ext"))) [r "CALL26" "ext"], pAlign 4, pLabel ".Lm", pRet,
       pZero 40000, pLabel ".Lfar", pRet,
-      dw 4 ".Le" ".Ls", dw 4 ".Lm" ".Ls", dw 4 ".Lfar" ".Le", pLabel ".Lrx_end"])],
+      dw 4 ".Le" ".Ls", dw 4 ".Lm" ".Ls", dw 4 ".Lfar" ".Le", pLabel ".Lrx_end"]),
+      -- The same differences stored in `.rodata`, outside the labels' section.
+      (.rodata, #[dw 4 ".Le" ".Ls", dw 4 ".Lm" ".Ls", dw 8 ".Lfar" ".Le"])],
     symbols := #[fnSym "rx" ".Lrx_end", { name := "ext", type := .function }] }
 
 /-- Relocations stored in custom thread-local sections (the generator draws only constant
@@ -631,11 +636,14 @@ def execPrelProgram : Draft A :=
     symbols := (refSyms ++ [fnSym "pf" ".Lpf_end"]).toArray }
 
 /-- PC-relative words in a non-allocated custom section to labels of `.data` (a hidden object, a
-local label), resolved at link time: under every code model. -/
+local label) and of another non-allocated section, resolved at link time: under every code
+model. -/
 def nonAllocPrelProgram : Draft A :=
   { sections := #[(.data, refData),
-      (.custom ".nl.p" { alloc := false }, #[wPc 4 "h" 0, wPc 4 ".Ld" 4, wPc 8 "lo" 8])],
-    symbols := refSyms.toArray }
+      (.custom ".nl.q" { alloc := false }, #[pLabel ".Lnq", pZero 8, pLabel "nq", pZero 8]),
+      (.custom ".nl.p" { alloc := false }, #[wPc 4 "h" 0, wPc 4 ".Ld" 4, wPc 8 "lo" 8,
+        wPc 4 ".Lnq" 4, wPc 8 "nq" 0])],
+    symbols := (refSyms ++ [objSym "nq" 8 (b := .«local»)]).toArray }
 
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
@@ -901,6 +909,11 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
     ("sections, duplicate", a64Oracle,
       { o with secs := o.secs ++ ((o.secs.find? (·.name == ".data")).map fun a => { a with idx := o.secs.length }).toList }, f,
       some "section .data: 2 sections of that name"),
+    -- A second `.note.GNU-stack`, executable, fails.
+    ("sections, two stack notes", a64Oracle,
+      { o with secs := o.secs ++ ((o.secs.find? (·.name == ".note.GNU-stack")).map fun a =>
+          { a with idx := o.secs.length, flags := "X" }).toList }, f,
+      some ".note.GNU-stack: 2 sections"),
     -- An unexpected section with contents fails.
     ("sections, extra", a64Oracle,
       { o with secs := o.secs ++ [ASec.mk o.secs.length ".rodata.extra" "PROGBITS" "A" 0 8 1 0 0] }, f,

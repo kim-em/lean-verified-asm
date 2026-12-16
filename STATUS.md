@@ -539,7 +539,7 @@
   the same `itemFixups` entries as its relocations, `$x` at
   instruction offsets, one entry per declared name, and sizes (`Layout.finalLayout`'s, for every section the model
   expects, local commons included), the object read once, relocation targets by symbol index,
-  and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
+  and the notes (exactly one `.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
   kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
   fixtures check the checker's reasons and what `as` does with the unchecked program (a rejection: exit 1 with a diagnostic on the source). A random
   word every target must accept by construction is never replaced; its refusal fails.

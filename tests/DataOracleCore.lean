@@ -886,6 +886,8 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
     unless isDefault || isMeta do
       fail s!"section {a.name}: in the object, not the model's ({a.type}, {a.size} bytes)"
   -- `.note.GNU-stack` and the architecture's notes.
+  let stacks := (o.secs.filter (·.name == ".note.GNU-stack")).length
+  if stacks > 1 then fail s!".note.GNU-stack: {stacks} sections"
   match secOf ".note.GNU-stack" with
   | some a => if a.flags != "" || a.type != "PROGBITS" then fail s!".note.GNU-stack: {repr a}"
   | none => fail ".note.GNU-stack missing"
