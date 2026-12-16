@@ -385,7 +385,8 @@
     and `extern_fnaddr.json`). New fixtures `tests/json/aarch64/valid/weak_call.json` (a `bl` to
     an undefined weak symbol, exit 4 under every code model), `weak_call_skip.json` (the
     sequence `CodeModel.call` emits for it; also run against `tests/aarch64/lib/weak_fn.s`,
-    which supplies `wk`, checking the call reached it) and `weak_got_call.json` (its address from the GOT
+    which supplies `wk`, checking the call reached it), `weak_call_lib.json` (that call in a
+    shared library, run from executables without and with `wk`) and `weak_got_call.json` (its address from the GOT
     slot, tested for 0), each linked and run non-PIC and PIE with the symbol absent by
     `tests/aarch64/cli.sh`). The schema is unchanged.
   - x86-64 is unchanged.

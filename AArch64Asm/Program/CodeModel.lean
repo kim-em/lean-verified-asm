@@ -376,8 +376,8 @@ direct sequences are PC-relative under every code model, so the code model (`_cm
 the signature matches x86-64's) matters only through `pre`. Under `nonPic`, a direct sequence to
 a copyable or canonical-PLT name (`pre := false`) relies on the copy relocation or canonical PLT
 entry, opted in (`--assume-copy-relocs`, `--assume-canonical-plt`); it forces it itself only
-from an allocated, non-TLS section (`Check.forcesCopy`, `Check.forcesCanonicalPlt`), and from
-elsewhere another reference of the program must force it. -/
+from an allocated section, a TLS one included (`Check.forcesCopy`, `Check.forcesCanonicalPlt`),
+and from a non-allocated one another reference of the program must force it. -/
 def access (_cm : CodeModel) (pre : Bool) : Access :=
   if pre then .got else .pageLo12
 

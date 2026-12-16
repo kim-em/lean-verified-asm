@@ -651,11 +651,15 @@ know the section names, which the caller must still avoid.
 `tests/json/aarch64/valid/weak_call_skip.json` is that sequence, run with the symbol absent and
 with it supplied by a shared library (`tests/aarch64/lib/weak_fn.s`, whose `wk` returns 42,
 which the program checks). `weak_got_call.json` loads the address with `funcAddr` and branches
-on it to do something else when the name is absent.
+on it to do something else when the name is absent. `weak_call_lib.json` makes the same call
+from a shared library (`--pic`, linked `-shared -z text`), run from an executable that does not
+define the symbol (`tests/aarch64/lib/weak_call_absent.s`: the call is skipped) and from one
+that does (`weak_call_present.s`: the library's slot reaches it).
 
 Under `nonPic` with an opt-in, a direct sequence to a copyable or canonical-PLT name
 (`pre := false`) relies on the copy relocation or canonical PLT entry. It forces it itself only
-from an allocated, non-TLS section (`Check.forcesCopy`, `Check.forcesCanonicalPlt`; see below).
+from an allocated section, a TLS one included (`Check.forcesCopy`, `Check.forcesCanonicalPlt`;
+see below).
 From a non-allocated section another reference of the program must force it, or the checker
 refuses the sequence. `tests/A64LinkTests.lean` checks the emitted text, and that every
 emitter's output for every kind of name passes `check` under the code model it was emitted
