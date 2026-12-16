@@ -21,10 +21,12 @@ instance:
   (`compare`, `checkObj`).
 
 An architecture fills an `OracleArch`: the instruction items of a generated function, with
-their expected bytes; its data words; the relocation types of data words; the code padding of
-an alignment; the symbols `as` adds that the comparison ignores; the mapping symbols it expects
-(AAELF64's `$x`/`$d`); and the check of the notes. The driver (assembling, the direct object
-writer, the fixtures) stays in each architecture's oracle.
+their expected bytes, and the section alignment instructions give; its data words and the
+widths of the absolute ones; the relocation types of data words; the code padding of an
+alignment; the symbols `as` adds that the comparison ignores, by section; its mapping symbols
+(AAELF64's `$x`/`$d`), compared as the runs of code and data they mark, and their type by
+section; and the check of the notes. The driver (assembling, the direct object writer, the
+fixtures) stays in each architecture's oracle.
 -/
 
 namespace DataOracle
@@ -113,9 +115,14 @@ structure OracleArch (A : Arch) where
   genFnBody : Gen (List (PItem A))
   /-- The return instruction ending a generated function, with its expected bytes. -/
   ret : PItem A
-  /-- `log2` of the alignment an instruction needs after data: the generator realigns code
-  (an explicit alignment) after the data it puts between functions. `0`: none. -/
+  /-- `log2` of the alignment an instruction needs: the generator realigns code (an explicit
+  alignment) after the data it puts between functions, and the layout model raises the
+  alignment of a section holding an instruction to it (AArch64: 2, since GNU `as` gives a
+  section with an instruction at least 4-byte alignment). `0`: none. -/
   instrLog2Align : Nat := 0
+  /-- The widths, in bytes, of the absolute data words `sym + a` the generator draws (AArch64
+  has no 1- and 2-byte symbolic words). -/
+  absWordWidths : List Nat := [1, 2, 4, 8]
   /-- A constant data word of `n` bytes. -/
   constWord : Nat → Int → Item A
   /-- `sym + a` as a data word of `n` bytes. -/
@@ -134,12 +141,22 @@ structure OracleArch (A : Arch) where
   emitted anything was data; not the kind of the last emitted run, since padding leaves it
   unchanged): pieces of bytes, each code (`true`) or data. -/
   codePad : AlignFill → (off k : Nat) → (afterData : Bool) → List (Bool × List UInt8)
-  /-- Named symbols `as` may add that the comparison ignores. -/
-  ignoredSymbol : String → Bool
-  /-- The mapping symbols `as` must emit in a section (name and offset; each a local `NOTYPE`
-  symbol of size 0), from the section and its runs of code and data (`ESec.runs`: where each
-  starts, and whether it is code). -/
-  mappingSymbols : SectionName → Array (Nat × Bool) → List (String × Nat) := fun _ _ => []
+  /-- Named symbols `as` may add that the comparison ignores, by the name of their section
+  (`UND` and `ABS` for those without one) and their own name. In a program section, a mapping
+  symbol is not judged here but by the runs it marks (`mappingKind`). -/
+  ignoredSymbol : (sec name : String) → Bool
+  /-- The mapping symbols (AAELF64's `$x` and `$d`): the kind a name marks, code (`true`) or
+  data (`false`), or `none` for a name that is not one; `none` overall for an architecture
+  without them. In each program section, the comparison reads the runs they mark: every byte
+  has the kind of the mapping symbol at the greatest offset at or before it (two of different
+  kinds at one offset are ambiguous), or, before the first one, data in a non-executable
+  section and nothing in an executable one; and every byte must have the kind of its run in
+  the model (`ESec.runs`). So a mapping symbol that repeats the kind before it (`$d` at zero
+  padding after data) changes nothing, and is accepted. -/
+  mappingKind : Option (String → Option Bool) := none
+  /-- The `readelf` type of the mapping symbols in a section (each a local symbol of default
+  visibility and size 0): `TLS` in a thread-local section on AArch64. -/
+  mappingType : SectionName → String := fun _ => "NOTYPE"
   /-- The failures of the notes (`readelf -nW`) under the printing options. -/
   noteIssues : PrintOptions → String → List String
 
@@ -206,7 +223,7 @@ def genDataItem (oa : OracleArch A) : Gen (PItem A) := do
     let s ← genBytes (← below 30) true
     return pBytes (s ++ [0])
   | 6 => return pZero (← below 20)
-  | 7 => return .abs (← pick [1, 2, 4, 8]) (← below 1000) ((← below 17 : Nat) - 8 : Int)
+  | 7 => return .abs (← pick oa.absWordWidths) (← below 1000) ((← below 17 : Nat) - 8 : Int)
   | 8 => return .pc (← pick [4, 8]) (← below 1000) ((← below 17 : Nat) - 8 : Int)
   | 9 => return .diff (← pick [4, 8]) (← below 1000) (← below 1000)
   | 10 => oa.genModWord
@@ -454,7 +471,7 @@ structure ESec where
   code alignment's no-ops it is still `true`): it is not the kind of the last run (`runs`). -/
   afterData : Bool := false
   /-- The runs of code (`true`) and data bytes: where each starts, in order, each of the other
-  kind than the one before (`OracleArch.mappingSymbols`). -/
+  kind than the one before (`OracleArch.mappingKind`). -/
   runs : Array (Nat × Bool) := #[]
   deriving Inhabited
 
@@ -498,7 +515,9 @@ def layout (oa : OracleArch A) (f : Final A) : Model := Id.run do
       match x with
       | .bytes bs =>
         e := { e.emit false (bs.toArray.map some) with afterData := e.afterData || !bs.isEmpty }
-      | .code bs _ => e := { e.emit true (bs.toArray.map some) with afterData := false }
+      | .code bs _ =>
+        e := { e.emit true (bs.toArray.map some) with
+               afterData := false, log2Align := max e.log2Align oa.instrLog2Align }
       | Exp.align k fill =>
         let pad := (2 ^ k - e.bytes.size % 2 ^ k) % 2 ^ k
         let pieces : List (Bool × List UInt8) := if s.isCode then
@@ -698,6 +717,46 @@ def bindStr : Binding → String | .«local» => "LOCAL" | .global => "GLOBAL" |
 def visStr : Visibility → String
   | .default => "DEFAULT" | .protected => "PROTECTED" | .hidden => "HIDDEN" | .internal => "INTERNAL"
 
+/-- The kind of each byte of a section (`some true` code, `some false` data, `none` unmapped) by
+the mapping symbols `marks` (offset and kind; `OracleArch.mappingKind`), in a section of
+`size` bytes, executable or not: the kind of the mapping symbol at the greatest offset at or
+before the byte, or before the first one data in a non-executable section and unmapped in an
+executable one. An offset holding mapping symbols of both kinds is ambiguous (`.error` with
+the offset). -/
+def mappedKinds (exec : Bool) (size : Nat) (marks : List (Nat × Bool)) :
+    Except Nat (Array (Option Bool)) := do
+  let mut out := #[]
+  let mut cur : Option Bool := if exec then none else some false
+  for i in [0:size] do
+    let here := marks.filter (·.1 == i)
+    if here.any (·.2) && here.any (!·.2) then throw i
+    if let some (_, k) := here.head? then cur := some k
+    out := out.push cur
+  return out
+
+/-- The kind of each byte of a section by the model's runs (`ESec.runs`). -/
+def ESec.kinds (e : ESec) : Array (Option Bool) := Id.run do
+  let mut out := #[]
+  let mut cur : Option Bool := none
+  for i in [0:e.bytes.size] do
+    if let some (_, k) := e.runs.toList.find? (·.1 == i) then cur := some k
+    out := out.push cur
+  return out
+
+/-- The runs the mapping symbols `marks` of section `e` mark agree with the model's
+(`mappedKinds`, `ESec.kinds`): the first byte where they differ is reported. -/
+def checkRuns (e : ESec) (marks : List (Nat × Bool)) : Check Unit := do
+  let kindText : Option Bool → String
+    | some true => "code" | some false => "data" | none => "unmapped"
+  match mappedKinds e.sec.flags.exec e.bytes.size marks with
+  | .error off => fail s!"section {e.name}: mapping symbols of both kinds at offset {off}"
+  | .ok got =>
+    let want := e.kinds
+    match (List.range e.bytes.size).find? (fun i => got[i]! != want[i]!) with
+    | some i => fail s!"section {e.name} byte {i}: mapped as {kindText got[i]!}, but it is \
+        {kindText want[i]!} (mapping symbols {marks})"
+    | none => pure ()
+
 /-- Compares the object with the model. Returns counts of checked sections, symbols and
 relocations. -/
 def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
@@ -761,9 +820,11 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat
     let some a := named.find? (·.name == dn) | fail s!"symbol {dn} missing"; continue
     let (ndx, value, size, ty, bind, vis) : String × Nat × Nat × String × String × String :=
       match s.definition with
-      -- Imports are `TLS` when declared `tlsObject`, else `NOTYPE`.
-      | none => ("UND", 0, 0, if s.type == .tlsObject then "TLS" else "NOTYPE", bindStr s.binding,
-                 visStr s.visibility)
+      -- Imports are `TLS` when declared `tlsObject`, `FUNC` when declared `function` and
+      -- printed with `PrintOptions.typedImports`, else `NOTYPE`.
+      | none => ("UND", 0, 0, if s.type == .tlsObject then "TLS"
+                   else if s.type == .function && f.opts.typedImports then "FUNC" else "NOTYPE",
+                 bindStr s.binding, visStr s.visibility)
       | some (.common size align) =>
         if s.binding == .«local» then (".bss", lcomm.getD s.name 0, size, "OBJECT", "LOCAL", "DEFAULT")
         else ("COM", align, size, "OBJECT", "GLOBAL", visStr s.visibility)
@@ -777,21 +838,26 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat
     let got := (secName a.ndx, a.value, a.size, a.type, a.bind, a.vis)
     if got != (ndx, value, size, ty, bind, vis) then
       fail s!"symbol {dn}: got {got}, expected {(ndx, value, size, ty, bind, vis)}"
-  -- The mapping symbols: each expected one present (section, name and offset), as a local
-  -- `NOTYPE` symbol of size 0.
-  let mapping := m.secs.toList.flatMap fun e =>
-    (oa.mappingSymbols e.sec e.runs).map fun (n, off) => (e.name, n, off)
-  let isMapping (a : ASym) := mapping.contains (secName a.ndx, a.name, a.value)
-  for (sec, n, off) in mapping do
-    match named.find? fun a => a.name == n && secName a.ndx == sec && a.value == off with
-    | none => fail s!"mapping symbol {n} missing at {sec}+{off}"
-    | some a =>
-      if (a.size, a.type, a.bind, a.vis) != (0, "NOTYPE", "LOCAL", "DEFAULT") then
-        fail s!"mapping symbol {n} at {sec}+{off}: got {repr a}"
+  -- The mapping symbols of the program sections (`OracleArch.mappingKind`): each a local
+  -- symbol of default visibility and size 0, of the section's mapping type; and the runs of
+  -- code and data they mark, byte by byte, those of the model.
+  let progSecs := m.secs.map (·.name)
+  let kindOf (a : ASym) : Option Bool :=
+    if progSecs.contains (secName a.ndx) then oa.mappingKind.bind (· a.name) else none
+  let isMapping (a : ASym) := (kindOf a).isSome
+  if oa.mappingKind.isSome then
+    for e in m.secs do
+      let marks := named.filterMap fun a =>
+        if secName a.ndx == e.name then (kindOf a).map (a, ·) else none
+      for (a, _) in marks do
+        if (a.size, a.type, a.bind, a.vis) != (0, oa.mappingType e.sec, "LOCAL", "DEFAULT") then
+          fail s!"mapping symbol {a.name} at {e.name}+{a.value}: got {repr a}, expected a \
+            LOCAL DEFAULT {oa.mappingType e.sec} symbol of size 0"
+      checkRuns e (marks.map fun (a, k) => (a.value, k))
   let expectedNames := (f.prog.symbols.filter fun s =>
     !(s.definition.isNone && s.binding == .weak && !referenced.contains s.name)).map (displayName ·.name)
   for a in named do
-    unless expectedNames.contains a.name || oa.ignoredSymbol a.name || isMapping a do
+    unless expectedNames.contains a.name || oa.ignoredSymbol (secName a.ndx) a.name || isMapping a do
       fail s!"unexpected symbol {a.name}"
   -- Relocations: expected from the words.
   let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
@@ -847,7 +913,6 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat
         off := off + n
       | _ => pure ()
     secOffs := secOffs.insert s.name off
-  let progSecs := m.secs.map (·.name)
   let normActual (r : ARel) : RelTarget × Int :=
     if o.secs.any (·.name == r.sym) && !(named.any (·.name == r.sym)) then (.loc r.sym r.addend, 0)
     else match named.find? (·.name == r.sym) with
@@ -874,22 +939,34 @@ def run (cmd : String) (args : Array String) : IO (UInt32 × String × String) :
   let o ← IO.Process.output { cmd, args }
   return (o.exitCode, o.stdout, o.stderr)
 
-/-- Reads an object with `readelf` and `objdump` and compares it with the model. -/
-def checkObj (oa : OracleArch A) (tag src obj : String) (f : Final A) :
-    IO (Array String × Nat × Nat × Nat) := do
+/-- Reads an object with `readelf` (`-SW`, `-sW`, `-rW`, `-nW`) and `objdump -s`; `.error` with
+the message of the first tool that fails. -/
+def readObj (tag obj : String) : IO (Except String Obj) := do
   let mut outs := #[]
   for (cmd, args) in [("readelf", #["-SW", obj]), ("readelf", #["-sW", "--unicode=hex", obj]),
       ("readelf", #["-rW", "--unicode=hex", obj]), ("readelf", #["-nW", obj]),
       ("objdump", #["-s", obj])] do
     let (rc, out, err) ← run cmd args
     if rc != 0 || !err.isEmpty then
-      return (#[s!"{tag}: {cmd} {args} fails ({rc}):\n{err}"], 0, 0, 0)
+      return .error s!"{tag}: {cmd} {args} fails ({rc}):\n{err}"
     outs := outs.push out
   let (secs, syms, rels, notes, contents) := (outs[0]!, outs[1]!, outs[2]!, outs[3]!, outs[4]!)
-  let o : Obj := { secs := parseSections secs, syms := parseSymbols syms, rels := parseRelocs rels,
-                   contents := parseContents contents, notes }
+  return .ok { secs := parseSections secs, syms := parseSymbols syms, rels := parseRelocs rels,
+               contents := parseContents contents, notes }
+
+/-- The failures of the comparison of the object `o` with the model of `f`, and the counts. -/
+def compareObj (oa : OracleArch A) (f : Final A) (o : Obj) : IO (Array String × Nat × Nat × Nat) := do
   let (counts, msgs) ← (compare oa f (layout oa f) o).run #[]
-  return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts)
+  return (msgs, counts)
+
+/-- Reads an object with `readelf` and `objdump` and compares it with the model. -/
+def checkObj (oa : OracleArch A) (tag src obj : String) (f : Final A) :
+    IO (Array String × Nat × Nat × Nat) := do
+  match ← readObj tag obj with
+  | .error e => return (#[e], 0, 0, 0)
+  | .ok o =>
+    let (msgs, counts) ← compareObj oa f o
+    return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts)
 
 /-- The `(major, minor)` version of the `as` on `PATH`, from the first line of `as --version`
 (its first number `a.b` outside parentheses). -/

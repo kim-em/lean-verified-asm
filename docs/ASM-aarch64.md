@@ -1267,7 +1267,7 @@ rejects. The AArch64 steps pass with 2.45.1 (the Arm GNU Toolchain) and 2.46 (Ub
 locally, and the hosted arm job runs them with Ubuntu 24.04's 2.42. Further versions run in the
 same invocation, in two variables (separated by spaces). `LXA_A64_EXTRA_BIN` names whole
 binutils directories (tools under native names): `encoding-oracle.sh` reruns the oracle with
-each directory's six tools, its `as`, `ld` and `objdump` included, while `printed.sh`,
+each directory's six tools (`data-oracle.sh` with its `as`, `readelf` and `objdump`), its `as`, `ld` and `objdump` included, while `printed.sh`,
 `layout.sh`, `cli.sh` and `e2e.sh` take each directory's `as`, to assemble again, and
 `toolchain.sh` ignores it. Linking stays with the tools on PATH; so does disassembly, except in
 `layout.sh`, which disassembles each `as`'s objects with the `objdump` beside it (the same path
@@ -1398,6 +1398,38 @@ Integer `adrp` targets are not generated: GNU `as` refuses them, and the printer
 Each binutils directory must hold all six tools (`as`, `ld`, `objcopy`, `nm`, `readelf`,
 `objdump`), each run checks that every tool it finds on `PATH` is from its directory, and the
 tools run in the C locale, since their messages are parsed.
+
+**The data oracle** (`tests/A64DataOracle.lean`, `lake exe a64-data-oracle`, driven by
+`tests/aarch64/data-oracle.sh [quick|large] [SEED]`, step "AArch64: data oracle", in quick mode;
+the nightly run runs it in large mode with Ubuntu's AArch64 cross binutils on the x86-64 runner)
+is the AArch64 instance of the data oracle's core (`tests/DataOracleCore.lean`, shared with
+x86-64's `tests/DataOracle.lean`). It generates programs of every data item, section kind,
+symbol binding, visibility and type, checks each with `check` under a target (non-PIC, non-PIC
+with `--assume-copy-relocs` and `--assume-canonical-plt`, PIE, PIC, in turn), prints the checked
+program, assembles it with `as --fatal-warnings`, and compares the object (`readelf`, `objdump
+-s`) with a layout model computed independently of the printer:
+
+* every section's type, flags, entry size, alignment (a section holding an instruction is at
+  least 4-byte aligned) and contents: instructions' bytes (the encoder's fragment, relocated
+  fields zero, RELA), and code padding as zero bytes to the word, then `nop` words;
+* every symbol; the mapping symbols `$x` and `$d` as the runs of code and data they mark, which
+  must be the model's byte by byte (a repeated mark, as `as` writes `$d` at the zero padding
+  after data, changes nothing), each local, of size 0 and of type `TLS` in a thread-local
+  section;
+* every relocation (`R_AARCH64_*`, offset, symbol or section offset, addend), the GOT ones
+  against the symbol;
+* `.note.GNU-stack` with no flags, and no property note.
+
+Only programs the checker accepts are assembled: a random program's data words the checker
+refuses under its target (a direct reference to a preemptible name, `ABS32` under PIE, a fold to
+a weak label, …) are replaced by constant words of the same width first, and the counts are
+reported. Fixtures cover every relocation kind in scope with symbols and addends under each code
+model and with the opt-ins, the branches and `adr` `as` resolves, the mapping runs and
+alignments, the thread-local sections, the binding combinations, strings, names and `.comm`
+items. The checker's refusals are tested too: programs it must refuse, each with its reason, and
+whether `as` accepts the unchecked program (it accepts most of them). There is no direct-object
+comparison until the object writer (milestone 22). `LXA_A64_EXTRA_BIN` reruns it with each
+directory's `as`, `readelf` and `objdump`, as for the encoding oracle.
 
 **The CLI** (`tests/cli-smoke.sh`, `tests/json/run.py`, and `tests/aarch64/cli.sh`, step
 "AArch64: CLI output assembles"). `tests/cli-smoke.sh` checks the exit codes. `tests/json/run.py`

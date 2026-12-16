@@ -92,6 +92,7 @@ tests/aarch64/toolchain.sh                  # the AArch64 toolchain (arm64, or c
 tests/aarch64/printed.sh                    # AArch64: printed programs assemble
 tests/aarch64/layout.sh                     # AArch64: layout and branch relaxation agree with as
 tests/aarch64/encoding-oracle.sh [quick|large] [SEED]  # AArch64 encoder against GNU as, ld, objdump
+tests/aarch64/data-oracle.sh [quick|large] [SEED]      # AArch64 data layer against GNU as, readelf, objdump
 tests/aarch64/cli.sh                        # AArch64: the CLI's output assembles, links and runs
 tests/aarch64/e2e.sh                        # AArch64: programs linked with C and run, non-PIC and PIE
 ```

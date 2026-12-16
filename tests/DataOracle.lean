@@ -174,7 +174,7 @@ def x86Oracle : OracleArch x86_64 where
     [(true, match fill with
       | .explicit => codePad off k
       | .assembler => gasFill ((2 ^ k - off % 2 ^ k) % 2 ^ k) afterData)]
-  ignoredSymbol n := n.startsWith ".L" || n == "_GLOBAL_OFFSET_TABLE_"
+  ignoredSymbol _ n := n.startsWith ".L" || n == "_GLOBAL_OFFSET_TABLE_"
   noteIssues opts notes :=
     let ibt := (notes.splitOn "x86 feature: IBT").length > 1
     let shstk := (notes.splitOn "SHSTK").length > 1

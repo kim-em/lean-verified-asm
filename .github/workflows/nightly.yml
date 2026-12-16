@@ -54,6 +54,13 @@ jobs:
           for t in as ld objdump objcopy readelf nm; do ln -sf "$(command -v aarch64-linux-gnu-$t)" "$d/$t"; done
           PATH=$d:$PATH tests/aarch64/encoding-oracle.sh large ${{ github.run_number }}
 
+      - name: AArch64 data oracle (large, seed = run number)
+        # With Ubuntu's AArch64 cross binutils under their native names, installed by the step
+        # above; the oracle assembles but links and runs nothing.
+        run: |
+          d=$RUNNER_TEMP/aarch64-binutils
+          PATH=$d:$PATH tests/aarch64/data-oracle.sh large ${{ github.run_number }}
+
       - name: AT&T parser round trip (large, seeds 20261212 and run number)
         run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
 

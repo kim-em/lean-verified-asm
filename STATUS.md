@@ -521,6 +521,25 @@
   instance (`x86Oracle`), its fixtures and its driver. Nothing changes on x86-64: for seeds
   20261212, 1 and 987654 (quick) and 20261212 (large), with `as` 2.46 and 2.41, the kept
   programs, objects and verdicts are byte-identical to `d2a75e1`'s.
+- **The AArch64 data oracle** (milestone 16, step 16.8b; branch `m16-a64-dataoracle`):
+  `tests/A64DataOracle.lean` (`lake exe a64-data-oracle`, `tests/aarch64/data-oracle.sh
+  [quick|large] [SEED]`; arm-job step "AArch64: data oracle", quick; nightly, large, with
+  Ubuntu's cross binutils) is the AArch64 instance of the core. Programs are checked by
+  `AArch64Asm.check` under non-PIC, non-PIC with both opt-ins, PIE and PIC in turn, printed from
+  the checked program and assembled; a random program's data words the checker refuses are
+  replaced by constants of the same width first (counted). It compares sections (alignment,
+  contents: the encoder's bytes with relocated fields zero, padding as zeros then `nop`s),
+  symbols, the `$x`/`$d` mapping runs, `R_AARCH64_*` relocations (GOT ones against the symbol)
+  and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
+  kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
+  fixtures check the checker's reasons and what `as` does with the unchecked program.
+  `OracleArch` gained the five hooks Codex found on 16.8a, each tested by the oracle
+  (`hookTests`: with the hook as on x86-64, a fixture fails or the checker refuses the draws):
+  `absWordWidths` (4 and 8 on AArch64), `instrLog2Align` now also raising the alignment of a
+  section with an instruction, `mappingKind` (mapping symbols compared as the runs they mark,
+  replacing `mappingSymbols`), `ignoredSymbol` by section, and `mappingType` (`TLS` in
+  thread-local sections). The model types an undefined function `FUNC` under `PrintOptions.typedImports`. `readObj`/`compareObj` split out of `checkObj`. x86-64 is unchanged:
+  for seed 20261212 (quick) the kept programs and objects are byte-identical.
 
 - **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
   was pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which
