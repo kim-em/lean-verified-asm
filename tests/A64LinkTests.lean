@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Interface
+import AArch64Asm.Json.Program
 import A64ProgramTests
 
 /-!
@@ -15,6 +16,10 @@ reference form to every kind of name under each code model, with and without the
 `assumeCopyRelocs` and `assumeCanonicalPlt`; the forcing rules; the cases GNU `ld` links without
 a diagnostic but wrongly (black box, binutils 2.42, 2.45.1 and 2.46), which the checker must
 refuse; and the agreement of `Ref.kind?` with the encoder's fixups.
+
+`wordFixupFailures` (run by `lake test`) checks the modelled relocations of data words
+(`itemFixups`) of each fixture of `tests/json/aarch64/cases.json` with `"a64fixups"` against
+that list, which `tests/aarch64/cli.sh` checks against the relocations GNU `as` writes.
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.AArch64 Kraken.AArch64 A64ProgramTests
@@ -380,6 +385,32 @@ def wxSec (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := wx, i
 #guard (errText (prog (adrpAdd "ef"))).head?.map (·.endsWith
   ", or, under the canonical-PLT contract, opt in with --assume-canonical-plt") == some true
 
+/-! ## Weak definitions -/
+
+-- A weak definition may be replaced by a strong one in another object of the link, and `as`
+-- writes the relocation against the symbol, so the address follows that definition (black box:
+-- `ld` takes the strong one's address for `w + 8`). An addend to it obeys the section window and
+-- the external bound `|A| ≤ 2^22` both; a global (strong) definition only the window.
+def bigDef (n : String) (b : Binding) : Symbol :=
+  { name := n, binding := b, type := .object, definition := some (.atLabel (.bytes 8)) }
+def bigSec (n : String) : AArch64Asm.Section :=
+  { name := rw, items := [Item.label n, .zero (2 ^ 23)] }
+def adrpAddAt (s : String) (a : Int64) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (A64ProgramTests.plus s a)),
+    ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (A64ProgramTests.plus s a))))]
+#guard verdicts (prog (adrpAddAt "gb" (2 ^ 22 + 8)) [bigSec "gb"] [bigDef "gb" .global]) ==
+  [true, true, false]
+#guard verdicts (prog (adrpAddAt "wb" (2 ^ 22 + 8)) [bigSec "wb"] [bigDef "wb" .weak]) ==
+  [false, false, false]
+#guard verdicts (prog (adrpAddAt "wb" (2 ^ 22)) [bigSec "wb"] [bigDef "wb" .weak]) ==
+  [true, true, false]
+#guard verdicts (prog (adrpAddAt "wb" (-(2 ^ 22) - 8)) [bigSec "wb"] [bigDef "wb" .weak]) ==
+  [false, false, false]
+#guard (errText (prog (adrpAddAt "wb" (2 ^ 22 + 8)) [bigSec "wb"] [bigDef "wb" .weak])).head? ==
+  some "sections[0].items[3]: adrp x0, (wb + 4194312): the addend 4194312 of a reference to the \
+    weak definition \"wb\" is beyond ±2^22 (4194304), the code model's bound: a strong definition \
+    in another object would replace it, so the address need not be in this section"
+
 /-! ## Common symbols -/
 
 -- A local or hidden common symbol is reached directly; a scaled `:lo12:` access to it is at a
@@ -536,5 +567,54 @@ def weakSum : AArch64Asm.Program :=
     (prog (adrpAdd "eo" ++ adrpAdd "ef" ++ got "wk" ++ call "ef")) with
   | .ok c => (c.program.relocErrors .nonPic true true).isEmpty
   | .error _ => false
+
+/-! ## The modelled relocations of data words, against GNU `as` -/
+
+/-- A number in lowercase hexadecimal, without a prefix. -/
+def hex (n : Nat) : String := String.ofList (Nat.toDigits 16 n)
+
+/-- The relocations GNU `as` writes for the data words of `p`, as the model has them
+(`itemFixups`), at the final layout, one line each, as `tests/aarch64/cli.sh` prints `readelf
+-r`'s: `SECTION OFFSET TYPE SYMBOL+ADDEND` (hexadecimal; `-` for a negative addend). A fixup `as`
+resolves itself (`fixupResolvedByAs`, as under `nonPic`) has none; one to a local label is
+against the label's section symbol, at the label's offset plus the addend. -/
+def wordRelocLines (p : AArch64Asm.Program) : List String :=
+  let q := Layout.relax p
+  let L := Layout.layout q (fun _ => false)
+  let ex := Layout.exported q
+  q.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
+    match it with
+    | .kraken (.word _ _) => (itemFixups it).filterMap fun f =>
+      if fixupResolvedByAs f false (q.relocInfo .nonPic false false s.name.name f.symbol) then none
+      else
+        let (sym, a) : String × Int := match L.labels[f.symbol]? with
+          | some (ls, o) =>
+            if ex.contains f.symbol then (f.symbol, f.addend) else (ls, o + f.addend)
+          | none => (f.symbol, f.addend)
+        let add := if a < 0 then s!"-{hex a.natAbs}" else s!"+{hex a.toNat}"
+        some s!"{s.name.name} {hex (L.offset (si, ii) + f.offset)} {f.kind.elfName} {sym}{add}"
+    | _ => []
+
+/-- The fixtures of `tests/json/aarch64/cases.json` with `"a64fixups"`: their `wordRelocLines`
+are that list, in order. -/
+def wordFixupFailures : IO (List String) := do
+  let dir : System.FilePath := "tests" / "json" / "aarch64"
+  let .ok cases := Lean.Json.parse (← IO.FS.readFile (dir / "cases.json"))
+    | return ["cases.json is not JSON"]
+  let .ok cases := cases.getArr? | return ["cases.json is not an array"]
+  let mut out := []
+  for c in cases do
+    let .ok want := c.getObjValAs? (List String) "a64fixups" | continue
+    let .ok file := c.getObjValAs? String "file"
+      | out := out ++ [s!"bad case {c.compress}"]; continue
+    let .ok j := Lean.Json.parse (← IO.FS.readFile (dir / file))
+      | out := out ++ [s!"{file}: not JSON"]; continue
+    match VerifiedAsm.Program.decodeJson aarch64 j with
+    | .error e => out := out ++ [s!"{file}: {e}"]
+    | .ok p =>
+      let got := wordRelocLines p
+      unless got == want do
+        out := out ++ [s!"{file}: the modelled word relocations {got}, expected {want}"]
+  return out
 
 end A64LinkTests

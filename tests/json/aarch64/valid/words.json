@@ -1,0 +1,34 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "g", "binding": "global", "type": "object", "definition": {"atLabel": {"size": {"bytes": 32}}}},
+    {"name": "e", "binding": "global", "type": "object", "definition": {"atLabel": {"size": {"bytes": 8}}}}
+  ],
+  "sections": [
+    {"name": ".data", "items": [
+      {"align": 3},
+      {"label": "g"}, {"zero": 32},
+      {"label": ".Ld"},
+      {"comment": "ABS64 to a global label plus an addend, and to a local label of another section"},
+      {"word": {"size": 8, "value": ["add", {"label": "g"}, 16]}},
+      {"word": {"size": 8, "value": ["add", {"label": ".Lr"}, 4]}},
+      {"comment": "PREL32 to a local label of another section plus an addend"},
+      {"word": {"size": 4, "value": ["sub", ["add", {"label": ".Lr"}, 2], "before_current_instruction"]}},
+      {"comment": "PREL32 within the section, to a local label and to a global one: GNU as resolves both"},
+      {"word": {"size": 4, "value": ["sub", {"label": ".Ld"}, "before_current_instruction"]}},
+      {"word": {"size": 4, "value": ["sub", ["add", {"label": "g"}, 4], "before_current_instruction"]}},
+      {"label": "e"}, {"zero": 8}
+    ]},
+    {"name": ".rodata", "items": [
+      {"align": 3},
+      {"zero": 8},
+      {"label": ".Lr"}, {"zero": 8},
+      {"comment": "PREL32 to a global label of another section plus an addend, PREL64 and ABS64 to a local one, and ABS64 with a negative addend"},
+      {"word": {"size": 4, "value": ["sub", ["add", {"label": "g"}, 12], "before_current_instruction"]}},
+      {"word": {"size": 4, "value": 0}},
+      {"word": {"size": 8, "value": ["sub", ["add", {"label": ".Ld"}, 8], "before_current_instruction"]}},
+      {"word": {"size": 8, "value": ["add", {"label": ".Ld"}, -8]}},
+      {"word": {"size": 8, "value": ["add", {"label": "e"}, -8]}}
+    ]}
+  ]
+}

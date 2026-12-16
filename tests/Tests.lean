@@ -11,6 +11,7 @@ import HardeningTests
 import BlockInvariantsTests
 import JsonTests
 import A64JsonTests
+import A64LinkTests
 import PeepholeTests
 import ElfTests
 import InlineAsmTests
@@ -349,7 +350,9 @@ def main : IO UInt32 := do
     ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray ++
     (A64EncodeTests.failures.map ({ name := "a64 encode: " ++ ·, msg := "" })).toArray ++
     (A64DecodeTests.failures.map ({ name := "a64 decode: " ++ ·, msg := "" })).toArray ++
-    ((← A64JsonTests.failures).map ({ name := "json (aarch64): " ++ ·, msg := "" })).toArray
+    ((← A64JsonTests.failures).map ({ name := "json (aarch64): " ++ ·, msg := "" })).toArray ++
+    ((← A64LinkTests.wordFixupFailures).map
+      ({ name := "a64 word relocations: " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

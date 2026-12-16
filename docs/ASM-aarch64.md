@@ -443,9 +443,11 @@ See "References and code models" for the rules.
   `st_value` 0). The word is then not 0 when the function is absent at run time, and is not
   the function's address in other modules.
 * Non-PIC, an 8-byte word in a writable section to an extern function or untyped name, without
-  `--assume-canonical-plt`. `ld` resolves it to a canonical PLT entry, which is the function's
+  `--assume-canonical-plt`. If the reference is `STT_FUNC`, or the shared library exports the
+  name as a function, `ld` resolves the word to a canonical PLT entry, which is the function's
   address only under the canonical-PLT contract: for a protected function, the library's own
-  address differs.
+  address differs. (For an untyped reference to a name the library exports untyped, `ld` keeps
+  the word a dynamic `R_AARCH64_ABS64`, the function's own address: black box.)
 
 ## The `Arch` instance
 
@@ -652,8 +654,14 @@ These rules hold under every code model:
   allocated, writable section (a symbolic dynamic relocation), and the opt-in
   references below. Under `nonPic` that word, to a name not declared an object, needs
   `--assume-canonical-plt` (`functionWord`): if the name is a shared library's function, `ld`
-  resolves the word to a canonical PLT entry, not to a dynamic relocation (black box, typed or
-  untyped alike), so it relies on the canonical-PLT contract. The word itself forces the entry.
+  resolves the word to a canonical PLT entry, not to a dynamic relocation, when the reference is
+  `STT_FUNC` or the library exports the name `STT_FUNC`, so it relies on the canonical-PLT
+  contract. The word itself then forces the entry. Black box: only for an untyped reference to
+  a name the library exports untyped does `ld` keep the word a dynamic `R_AARCH64_ABS64`, which
+  holds the function's own address (a call through it reaches the function). The checker does
+  not tell these apart, since the provider's type is not known here, and requires the opt-in
+  for both. A `function` symbol is printed `STT_FUNC` under the opt-in (`Target.typedImports`),
+  so for one the word always forces the entry.
   Under `-shared`, `ld` refuses only `adrp` and `PREL` in a read-only section
   to a preemptible definition. It links `:lo12:` on its own, and `PREL` in `.data`, to the
   local definition, silently: the checker refuses them.
@@ -725,13 +733,21 @@ function a canonical PLT entry:
 The contract is that of *Canonical PLT entries* in [`ASM-x86_64.md`](ASM-x86_64.md). The
 fixtures `tests/json/aarch64/valid/copyreloc.json` and `canonical_plt.json` link and run each
 case non-PIC (`tests/aarch64/cli.sh`). They check that the direct address is the GOT slot's, and
-that a call through the canonical entry reaches `puts`. Without the opt-in, or under `--pie` or
+that a call through the canonical entry reaches `puts`. `canonical_plt_untyped.json` is linked
+against a library that exports its function untyped (`tests/aarch64/lib/untyped_fn.s`): the
+executable's direct address is the one the library's own GOT slot holds, and a call through it
+reaches the function. Printed untyped, the import would get the function's bytes copied instead,
+and the call would fault (black box). Without the opt-in, or under `--pie` or
 `--pic`, the checker refuses them.
 
 **Rules that need the layout.** These also apply under every code model:
 
 * **Addends.** A relocated reference to a label of this program stays within the label's
-  section, at the final layout (from its start to its end, inclusive). A reference to a common
+  section, at the final layout (from its start to its end, inclusive). For a weak definition,
+  `|A| ≤ 2^22` as well: a strong definition in another object of the link replaces it, and `as`
+  writes the relocation against the symbol, not the section, so the address follows that
+  definition (black box: with a weak `w` and a strong `w` elsewhere, `adrp`/`ldr
+  :lo12:` to `w+8` loads the strong definition's second word). A reference to a common
   symbol, which has no label, stays within the symbol (from 0 to its size, inclusive). A
   relocated reference to another name not defined here has `|A| ≤ 2^22` (`Check.addendBound`,
   x86-64's bound). The range
@@ -750,7 +766,9 @@ that a call through the canonical entry reaches `puts`. Without the opt-in, or u
   size, must then be at least the common's: this is a link requirement, the user's. Black box:
   with a 4-aligned replacement of an 8-aligned common, `ld` warns ("alignment 4 of normal
   symbol … is smaller than 8 used by the common definition"), and refuses the 8-byte access it
-  misaligns rather than mislinking. For a function that relies on a canonical PLT entry, `a`
+  misaligns rather than mislinking. A weak definition is the same: the alignment of a strong
+  definition that replaces it is a link requirement, and `ld` refuses the access it misaligns
+  ("relocation truncated to fit", black box). For a function that relies on a canonical PLT entry, `a`
   must be a multiple of the access size, since the entry is at a multiple of 8. The alignment of a copied object, which `ld` chooses, and of another object's
   label (an undefined hidden symbol) is not known here: a misaligned access to one is the
   user's, and `ld` refuses it rather than mislinking.
@@ -812,9 +830,13 @@ instance's fragment with `as`'s bytes and relocations, kind, offset and addend. 
 `as`'s folding: `as` writes a relocation against a local label as one against its section
 symbol, with the label's offset added to the addend (`adrp x0, .Ldata` is `.data + o`). The
 oracle normalizes our fixup the same way before comparing, so the folding is checked rather
-than assumed. For data words, the relocation types of the CLI cases (`a64relocs`,
-`tests/aarch64/cli.sh`) are checked, and the AArch64 data oracle (step 16.8b) compares them in
-bulk. The kinds `kindOk` judges are unchanged by the folding, and so are the symbols' facts,
+than assumed. For data words, `tests/json/aarch64/valid/words.json` has `ABS64`, `PREL32` and
+`PREL64` words with addends, across sections, to local and global labels, and two that `as`
+resolves. Its relocations, type, offset, symbol and addend, are listed once (`a64fixups` in
+`tests/json/aarch64/cases.json`): `lake test` checks that they are the model's, normalized the
+same way (`A64LinkTests.wordFixupFailures`), and `tests/aarch64/cli.sh` that they are `as`'s.
+The relocation types of the other CLI cases (`a64relocs`) are checked too, and the AArch64 data
+oracle (step 16.8b) compares them in bulk. The kinds `kindOk` judges are unchanged by the folding, and so are the symbols' facts,
 since a local label is never indirect. The guarantee does not cover the relocations `as`
 generates for metadata either: the CFI directives make `.eh_frame` refer to the code
 (`R_AARCH64_PREL32`), and `itemFixups` has nothing for a CFI item. That gap is listed in
@@ -1272,8 +1294,9 @@ rejected or written, as `tests/json/aarch64/cases.json` says, with the expected 
 checking that a second run writes the same source, and validates every fixture against the
 schema. `tests/aarch64/cli.sh` assembles, with `as --fatal-warnings`, every source the CLI writes
 for those cases; a case's `a64source` must start the source, its `a64relocs` must be the
-object's relocation types, and its `a64run` links the object with `gcc` and the given `-pie` or
-`-no-pie` and runs it for its expected output: `valid/hello.json` prints `hello` as non-PIC and as
+object's relocation types, its `a64fixups` the object's relocations (type, offset, symbol and
+addend), and its `a64run` links the object with `gcc` and the given `-pie` or `-no-pie` (and
+with a shared library built from its `dso`, an assembly file) and runs it for its expected output: `valid/hello.json` prints `hello` as non-PIC and as
 PIE.
 
 **End to end** (`tests/aarch64/e2e.sh`, step "AArch64: end to end"). The programs of

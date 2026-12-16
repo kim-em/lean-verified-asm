@@ -546,7 +546,10 @@ def addendOk (a : Int) : Bool := decide (-2 ^ 31 ≤ a ∧ a < 2 ^ 31)
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
 `l`'s section at the layout `L` (from its start to its end, inclusive), so that it is in the
-window the code model guarantees for the section; to a common symbol (which has no label),
+window the code model guarantees for the section, and for a weak definition `|a|` is also at
+most `Check.addendBound` (a strong definition in another object replaces it, and `as` writes the
+relocation against the symbol, so the address follows that definition: black box); to a common
+symbol (which has no label),
 `l + a` is within it (from 0 to its size, inclusive); to another name not defined here, `|a|`
 is at most `Check.addendBound` (`2 ^ 22`); and an `adrp`'s and a 4-byte word's addend is in `[-2^31, 2^31)`
 (`addendOk`). -/
@@ -560,6 +563,10 @@ def addendIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
       some s!"the address {repr r.sym}{AArch64.addendText a} is at offset {off} of section {ls}, \
         outside it (0 to {size}): a reference to a label of this program stays within the \
         label's section"
+    else if (N.syms[r.sym]?.any (·.binding == .weak)) && a.natAbs > Check.addendBound then
+      some s!"the addend {a} of a reference to the weak definition {repr r.sym} is beyond ±2^22 \
+        (4194304), the code model's bound: a strong definition in another object would replace \
+        it, so the address need not be in this section"
     else if (r.field == .page || r.field matches .data _ 4) && !addendOk a then
       some s!"the addend {a} is not in [-2^31, 2^31)"
     else none
@@ -662,7 +669,10 @@ def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si :
 /-- A scaled `:lo12:` access (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or `prfm`
 of `2`, `4` or `8` bytes) to `l + a`, `l` a label of this program, at a multiple of its size:
 the section is guaranteed that alignment and `l + a` is at a multiple of it at the layout `L`
-(the linker refuses the relocation otherwise). For a common symbol `l` (which has no label),
+(the linker refuses the relocation otherwise). For a weak definition, a strong definition in
+another object replaces it; that definition's alignment at least the access size is a link
+requirement, the user's (black box: `ld` refuses an access it misaligns,
+"relocation truncated to fit"; it does not mislink). For a common symbol `l` (which has no label),
 the alignment is the symbol's, and `a` is a multiple of the size: `as` places a local one at a
 multiple of its alignment, and `ld` a global one, unless a strong definition elsewhere in the
 link replaces it; that definition's alignment (and size) at least the common's is then a link

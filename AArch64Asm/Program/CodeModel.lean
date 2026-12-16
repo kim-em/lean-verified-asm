@@ -55,10 +55,13 @@ PC-relative, under every code model.
   `pie` and `pic` an `ABS64` word is in a writable section (`textReloc`: otherwise a text
   relocation);
 * under `nonPic`, an `ABS64` word in a writable section to an indirect name of default
-  visibility not declared an object, which may be a shared library's function: `ld` resolves it to a canonical PLT entry,
-  so it relies on the canonical-PLT contract (`functionWord`, without `--assume-canonical-plt`;
-  the word itself forces the entry), and to an undefined weak one it gives a PLT entry that is
-  not canonical, nonzero when the function is absent (`nullableFunctionWord`).
+  visibility not declared an object, which may be a shared library's function: `ld` resolves it
+  to a canonical PLT entry when the reference or the library's symbol is `STT_FUNC` (an untyped
+  reference to an untyped export stays a dynamic `ABS64`, the function's own address; black box,
+  2.42, 2.45.1, 2.46), so it relies on the canonical-PLT contract (`functionWord`, without
+  `--assume-canonical-plt`; the word itself forces the entry), and to an undefined weak one it
+  gives a PLT entry that is not canonical, nonzero when the function is absent
+  (`nullableFunctionWord`).
 
 **Copy relocations and canonical PLT entries.** Under `nonPic`, with `--assume-copy-relocs`, a
 direct reference may rely on `ld` copying an extern data object into the executable
@@ -218,7 +221,9 @@ inductive RefIssue where
   | textReloc
   /-- Under `nonPic`, an `ABS64` word in a writable section to a preemptible name that may be a
   shared library's function (of default visibility, not declared an object), without
-  `--assume-canonical-plt`: `ld` resolves it to a canonical PLT entry. -/
+  `--assume-canonical-plt`: `ld` resolves it to a canonical PLT entry when the reference or the
+  library's symbol is `STT_FUNC` (only an untyped reference to an untyped export stays a dynamic
+  `ABS64`). -/
   | functionWord
   /-- Under `nonPic`, an `ABS64` word in a writable section to an undefined weak name of default
   visibility not declared an object: if a shared library defines it as a function, `ld`
@@ -267,7 +272,12 @@ symbol records the entry's address, `st_value` nonzero and `SHN_UNDEF`, which ev
 lookup then reaches): from an allocated section (`.tdata` included), every reference other than
 a GOT form, a branch and `ABS32` (which forces nothing): `adrp`, any `:lo12:`, `ABS64` and
 `PREL32`/`PREL64`, in a writable section or a read-only one (black box, 2.42, 2.45.1, 2.46, over
-every section kind). Unlike on x86-64, a PC-relative reference alone forces the entry. -/
+every section kind). Unlike on x86-64, a PC-relative reference alone forces the entry. This is for
+a function (`SymInfo.cplt`), which is printed `STT_FUNC` under the opt-in
+(`Target.typedImports`); `ld` forces the entry for an `STT_FUNC` reference whatever the
+provider's type. For an untyped reference to an untyped export, a writable `ABS64` stays a
+dynamic relocation and the other forms make `ld` copy the function's bytes (`R_AARCH64_COPY`),
+but no such name is a function here, so nothing relies on it (black box). -/
 def forcesCanonicalPlt (sec : SectionName) (r : Ref) : Bool :=
   sec.flags.alloc && !r.got &&
     match r.field with

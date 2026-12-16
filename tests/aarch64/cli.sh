@@ -7,9 +7,13 @@
 # `check` accepts (with `--target=aarch64` alone), is written by `lean-verified-asm` (the host
 # build, run natively) and assembled by the AArch64 `as` on PATH with --fatal-warnings to an
 # AArch64 object. A case with `a64source` must start with that text; one with `a64relocs` must
-# have exactly those relocation types (`readelf -r`, as a set); one with `a64run` is linked with
+# have exactly those relocation types (`readelf -r`, as a set); one with `a64fixups` exactly those
+# relocations, as `SECTION OFFSET TYPE SYMBOL+ADDEND` lines in hexadecimal (the modelled ones,
+# which `lake test` checks: tests/A64LinkTests.lean, `wordFixupFailures`); one with `a64run` is linked with
 # `gcc` and its `link` flags (`-pie` or `-no-pie`, never the default) and run under
-# `${LXA_EXEC:-}`, and must exit 0 with exactly its `stdout`. The CI step
+# `${LXA_EXEC:-}`, and must exit 0 with exactly its `stdout`; with `dso`, an assembly file built
+# by `gcc -shared -nostdlib` into a shared library the program is linked against (found at run
+# time by its run path). The CI step
 # "AArch64: CLI output assembles" (docs/AARCH64-TOOLCHAIN.md: native tool names, `LXA_EXEC`).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
@@ -46,9 +50,13 @@ def emit(name, path, flags, c):
         open(os.path.join(tmp, name + ".source"), "w").write(c["a64source"])
     if "a64relocs" in c:
         open(os.path.join(tmp, name + ".relocs"), "w").write("".join(r + "\n" for r in sorted(c["a64relocs"])))
+    if "a64fixups" in c:
+        open(os.path.join(tmp, name + ".fixups"), "w").write("".join(r + "\n" for r in sorted(c["a64fixups"])))
     if "a64run" in c:
         open(os.path.join(tmp, name + ".link"), "w").write(" ".join(c["a64run"]["link"]))
         open(os.path.join(tmp, name + ".stdout"), "w").write(c["a64run"]["stdout"])
+        if "dso" in c["a64run"]:
+            open(os.path.join(tmp, name + ".dso"), "w").write(c["a64run"]["dso"])
 for i, c in enumerate(json.load(open("tests/json/cases.json"))):
     if "--target=aarch64" in c.get("flags", []) and c.get("exit", 0) == 0:
         emit(f"case{i}", os.path.join("tests/json", c["file"]), c["flags"], c)
@@ -78,11 +86,27 @@ while IFS=$'\t' read -r -a f; do
       cmp -s "$tmp/relocs" "$tmp/$name.relocs" ||
         { echo "FAIL: $name: relocations $(tr '\n' ' ' < "$tmp/relocs")(expected $(tr '\n' ' ' < "$tmp/$name.relocs"))"; fail=1; }
     fi
+    if [ -f "$tmp/$name.fixups" ]; then
+      LC_ALL=C readelf -r -W "$o" | awk '
+        /^Relocation section/ { sec = $3; gsub(/\047/, "", sec); sub(/^\.rela/, "", sec) }
+        $3 ~ /^R_AARCH64_/ { off = $1; sub(/^0+/, "", off); if (off == "") off = "0"
+          print sec, off, $3, $5 ($6 == "-" ? "-" : "+") ($7 == "" ? "0" : $7) }' | LC_ALL=C sort > "$tmp/fixups"
+      LC_ALL=C sort "$tmp/$name.fixups" | cmp -s "$tmp/fixups" - ||
+        { echo "FAIL: $name: relocations $(tr '\n' ';' < "$tmp/fixups") (expected $(tr '\n' ';' < "$tmp/$name.fixups"))"; fail=1; }
+    fi
     n=$((n + 1))
   done
   if [ -f "$tmp/$name.link" ] && [ -f "$tmp/$name.0.o" ]; then
     read -r -a link < "$tmp/$name.link" || true  # no newline at the end
-    if ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" 2> "$tmp/err"; then
+    dsolink=()
+    if [ -f "$tmp/$name.dso" ]; then
+      dso=$(cat "$tmp/$name.dso")
+      if ! gcc -shared -nostdlib -Wl,-soname,lib$name.so -o "$tmp/lib$name.so" "$dso" 2> "$tmp/err"; then
+        echo "FAIL: $name: gcc cannot build the shared library $dso:"; head -5 "$tmp/err"; fail=1; continue
+      fi
+      dsolink=("$tmp/lib$name.so" "-Wl,-rpath,$tmp")
+    fi
+    if ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" ${dsolink[@]+"${dsolink[@]}"} 2> "$tmp/err"; then
       echo "FAIL: $name: gcc ${link[*]} cannot link it:"; head -5 "$tmp/err"; fail=1; continue
     fi
     st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?

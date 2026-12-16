@@ -394,11 +394,16 @@
     - a scaled `:lo12:` access to a function relying on a canonical PLT entry has an addend
       that is a multiple of its size (the entry is 8-aligned: 16-byte entries, 24-byte ones
       under `-z force-bti` or `-z pac-plt`); a global common replaced by a strong definition
-      elsewhere in the link needs that definition at least as aligned (a link requirement);
+      elsewhere in the link needs that definition at least as aligned (a link requirement), and
+      so does a weak definition (`ld` refuses a misaligned access, black box,
+      `lxa-scratch/m164-probe/p16.sh`);
     - `ABS32` only under `nonPic`, and to a shared library's name only by relying on a copy or
       canonical PLT entry another reference forces;
     - under `nonPic`, a writable `ABS64` word to an extern name not declared an object needs
-      `--assume-canonical-plt` (`ld` resolves it to a canonical PLT entry), and to an undefined
+      `--assume-canonical-plt` (`ld` resolves it to a canonical PLT entry when the reference or
+      the provider's symbol is `STT_FUNC`; an untyped reference to an untyped export stays a
+      dynamic `ABS64` with the function's address, black box,
+      `lxa-scratch/m164-probe/p15.sh` and `p17.sh`), and to an undefined
       weak one of default visibility is refused (`ld` gives it a PLT entry that is not
       canonical);
     - an `ABS64` word in `.tdata` is a dynamic word like one in `.data`, and to an undefined
@@ -411,15 +416,17 @@
       of a non-allocated section, and a common symbol's alignment and extent bound the
       accesses to it;
     - a relocated reference stays within its label's section, or has `|A| ≤ 2^22` to an
-      external name.
+      external name; to a weak definition it obeys both, since a strong definition in another
+      object replaces it and the relocation is against the symbol (black box, `p16.sh`).
   - Under `nonPic` with `--assume-canonical-plt`, undefined functions are printed `STT_FUNC`
     (`Target.typedImports`, as on x86-64): for an untyped reference to a provider exporting the
     function untyped, `ld` copies its bytes (`R_AARCH64_COPY`) instead of making a canonical PLT
     entry (black box, `lxa-scratch/m164-probe/p15.sh`).
   - The link check's guarantee is about the modelled relocations (`itemFixups`); that they are
     what GNU `as` emits is a separate assumption, checked by the encoding oracle for
-    instructions (the section-symbol folding included) and by the CLI cases' relocation types
-    for data words (in bulk by 16.8b's data oracle).
+    instructions (the section-symbol folding included) and, for data words, by
+    `words.json`'s full relocations and the CLI cases' relocation types (in bulk by 16.8b's data
+    oracle).
   - The ±4 GiB GOT window is a hypothesis: `ld` never checks `ADR_GOT_PAGE`.
   - Gap: the link check's guarantee (`CheckedProgram.fixups_allowed`) covers the relocations
     of instructions and data words only. Those GNU `as` generates for metadata, such as
@@ -432,7 +439,14 @@
     - `tests/A64LayoutTests.lean`: the reference cases are updated;
     - the fixtures `tests/json/aarch64/valid/{got,copyreloc,canonical_plt}.json`, linked and
       run by `tests/aarch64/cli.sh`: GOT loads non-PIC and PIE, and a copy and a canonical PLT
-      entry non-PIC with the opt-ins, each checked against the GOT slot's view.
+      entry non-PIC with the opt-ins, each checked against the GOT slot's view;
+    - `tests/json/aarch64/valid/canonical_plt_untyped.json`, linked by `cli.sh` against a
+      library exporting the function untyped (`tests/aarch64/lib/untyped_fn.s`, the new
+      `a64run.dso`): the direct address is the library's view, and a call through it works;
+    - `tests/json/aarch64/valid/words.json` with `a64fixups`: the data words' relocations
+      (`ABS64`, `PREL32` and `PREL64`, with addends, across sections, against section symbols,
+      and those `as` resolves), the model's (`A64LinkTests.wordFixupFailures`, `lake test`)
+      against GNU `as`'s (`cli.sh`, type, place, symbol and addend).
   - x86-64 is unchanged.
 - **Kraken pin to `integration` `f88280b3f`** (milestone 16, step 16.1; branch `m16-kraken-pin`;
   `docs/KRAKEN.md`): from `e250fa0bb`, Kraken's `a64-linked` (fast-forwarded). AArch64 code can
