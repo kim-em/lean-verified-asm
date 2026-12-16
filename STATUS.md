@@ -368,6 +368,18 @@
   lowering proofs (step 16.7) need it. `kstep` does not rewrite AArch64 `symbol!` from a
   hypothesis (`docs/KRAKEN.md`, gap L1), so such proofs finish with a `zetaDelta` `simp`. x64's
   Kraken code is unchanged, and nothing in this repository changed.
+- **The data oracle's generic core** (milestone 16, step 16.8a; branch `m16-dataoracle-core`):
+  `tests/DataOracleCore.lean` (library `DataOracleCore`) holds what the data oracle shares
+  with every architecture: SplitMix64, the names and strings, the section, symbol, data-item
+  and common generators, `Draft.finalize`, the layout model, the `readelf`/`objdump` parsers
+  and the comparison of sections, symbols and relocations. The comparison is over an
+  `OracleArch`: a function body's instructions and the return with their expected bytes, the
+  data words and their relocation types, the code padding (as runs of code and data bytes),
+  the symbols `as` adds that are ignored, the expected mapping symbols (none on x86-64; for
+  AArch64's `$x`/`$d` in 16.8b) and the note check. `tests/DataOracle.lean` is the x86-64
+  instance (`x86Oracle`), its fixtures and its driver. Nothing changes on x86-64: for seeds
+  20261212, 1 and 987654 (quick) and 20261212 (large), with `as` 2.46 and 2.41, the kept
+  programs, objects and verdicts are byte-identical to `d2a75e1`'s.
 
 - **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
   was pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which

@@ -1,0 +1,908 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import VerifiedAsm.Program.Basic
+import VerifiedAsm.Program.Names
+import VerifiedAsm.Program.Print
+
+/-!
+# The data oracle's architecture-independent core
+
+What the data oracle (`tests/DataOracle.lean`, x86-64) shares with every architecture's
+instance:
+
+* the random numbers (SplitMix64), the weird names and the random strings;
+* the generators of sections, symbols, data items and common symbols (`genFragment`,
+  `genProgram`, `genDataItem`);
+* `Draft.finalize`, which resolves the targets of deferred data words;
+* the layout model (`layout`), the parsers of `readelf -SW`, `-sW`, `-rW` and `objdump -s`;
+* the comparison of the sections, symbols and relocations of an object with the model
+  (`compare`, `checkObj`).
+
+An architecture fills an `OracleArch`: the instruction items of a generated function, with
+their expected bytes; its data words; the relocation types of data words; the code padding of
+an alignment; the symbols `as` adds that the comparison ignores; the mapping symbols it expects
+(AAELF64's `$x`/`$d`); and the check of the notes. The driver (assembling, the direct object
+writer, the fixtures) stays in each architecture's oracle.
+-/
+
+namespace DataOracle
+
+open VerifiedAsm Names
+
+/-! ## Random numbers (SplitMix64) -/
+
+abbrev Gen := StateM UInt64
+
+def next : Gen UInt64 := do
+  let s := (← get) + 0x9e3779b97f4a7c15
+  set s
+  let z := (s ^^^ (s >>> 30)) * 0xbf58476d1ce4e5b9
+  let z := (z ^^^ (z >>> 27)) * 0x94d049bb133111eb
+  return z ^^^ (z >>> 31)
+
+/-- Uniform in `[0, n)` (`0` when `n = 0`). -/
+def below (n : Nat) : Gen Nat := do
+  if n == 0 then return 0
+  return (← next).toNat % n
+
+def chance (num den : Nat) : Gen Bool := return (← below den) < num
+
+def pick {α} [Inhabited α] (xs : List α) : Gen α := do return xs[← below xs.length]!
+
+/-! ## Expected contents -/
+
+/-- What the oracle expects an item to assemble to. -/
+inductive Exp where
+  | bytes (bs : List UInt8)
+  | align (k : Nat) (fill : AlignFill)
+  | label (l : String)
+  /-- A data word: `kind` is `abs` (`sym + a`), `pc` (`sym + a - .`), `diff` (`l1 - l2`), or a
+  constant. -/
+  | absW (n : Nat) (sym : String) (a : Int)
+  | pcW (n : Nat) (sym : String) (a : Int)
+  | diffW (n : Nat) (l1 l2 : String)
+  /-- `sym@m + a`: a relocation of type `rel` (the modifier's, for an `n`-byte word). -/
+  | modW (n : Nat) (rel : String) (sym : String) (a : Int)
+  /-- An instruction's bytes (relocated fields zero) and its relocations: offset in the
+  instruction, type, symbol, addend. -/
+  | code (bs : List UInt8) (rels : List (Nat × String × String × Int))
+  | nothing
+  deriving Inhabited
+
+/-- Little-endian bytes of `v` modulo `2 ^ (8 n)`, computed with shifts (independently of
+`Item.leBytes`). -/
+def expectLE (n : Nat) (v : Int) : List UInt8 :=
+  (List.range n).map fun i => (UInt8.ofNat ((v >>> (8 * i)) % 256).toNat)
+
+variable {A : Arch}
+
+/-- A pre-item: an item with its expectation, or a data word whose target is chosen once all
+labels are known (`pick` indexes the candidate list). -/
+inductive PItem (A : Arch) where
+  | ready (it : Item A) (e : Exp)
+  | abs (n pick : Nat) (a : Int)
+  | pc (n pick : Nat) (a : Int)
+  | diff (n pick1 pick2 : Nat)
+  /-- `sym@m + a`, the symbol picked among symbol-table entries (TLS ones when `tls`): `word`
+  makes the word for the symbol, and `rel` is its relocation type. -/
+  | modW (n : Nat) (tls : Bool) (rel : String) (word : Kraken.Label → Item A) (pick : Nat) (a : Int)
+
+instance : Inhabited (PItem A) := ⟨.ready (.zero 0) .nothing⟩
+
+def pLabel (l : String) : PItem A := .ready (Item.label l) (.label l)
+def pAlign (k : Nat) (fill : AlignFill := .explicit) : PItem A :=
+  .ready (Item.align k fill) (Exp.align k fill)
+def pZero (n : Nat) : PItem A := .ready (Item.zero n) (.bytes (List.replicate n 0))
+def pBytes (bs : List UInt8) : PItem A := .ready (Item.bytes ⟨bs.toArray⟩) (.bytes bs)
+def pInt (n : Nat) (v : Int) : PItem A :=
+  match (Item.int? n v : Option (Item A)) with
+  | some it => .ready it (.bytes (expectLE n v))
+  -- A rejected valid value must fail the comparison, so the expectation stays.
+  | none => .ready (Item.zero 0) (.bytes (expectLE n v))
+def pCfi (c : CfiDirective) : PItem A := .ready (.cfi c) .nothing
+def pLoc (f l c : Nat) : PItem A := .ready (.loc f l c) .nothing
+
+/-! ## What an architecture supplies -/
+
+/-- The architecture's part of the data oracle. -/
+structure OracleArch (A : Arch) where
+  /-- The instructions of a generated function's body, before its optional `.loc` and its
+  return (`ret`), with their expected bytes. -/
+  genFnBody : Gen (List (PItem A))
+  /-- The return instruction ending a generated function, with its expected bytes. -/
+  ret : PItem A
+  /-- `log2` of the alignment an instruction needs after data: the generator realigns code
+  (an explicit alignment) after the data it puts between functions. `0`: none. -/
+  instrLog2Align : Nat := 0
+  /-- A constant data word of `n` bytes. -/
+  constWord : Nat → Int → Item A
+  /-- `sym + a` as a data word of `n` bytes. -/
+  absWord : Nat → Kraken.Label → Int → Item A
+  /-- `sym + a - .` as a data word of `n` bytes. -/
+  pcWord : Nat → Kraken.Label → Int → Item A
+  /-- `l1 - l2` as a data word of `n` bytes. -/
+  diffWord : Nat → Kraken.Label → Kraken.Label → Item A
+  /-- A data word under a relocation modifier (`PItem.modW`), the generator's draw for it. -/
+  genModWord : Gen (PItem A)
+  /-- The relocation `as` emits for an `n`-byte data word `sym + a` (`pc = false`) or
+  `sym + a - .` (`pc = true`). -/
+  dataRelocType : (pc : Bool) → (n : Nat) → String
+  /-- The padding of an alignment to `2 ^ k` at offset `off` of a code section, with the fill
+  and whether data came last: pieces of bytes, each code (`true`) or data. -/
+  codePad : AlignFill → (off k : Nat) → (afterData : Bool) → List (Bool × List UInt8)
+  /-- Named symbols `as` may add that the comparison ignores. -/
+  ignoredSymbol : String → Bool
+  /-- The mapping symbols `as` must emit in a section (name and offset; each a local `NOTYPE`
+  symbol of size 0), from the section and its runs of code and data (`ESec.runs`: where each
+  starts, and whether it is code). -/
+  mappingSymbols : SectionName → Array (Nat × Bool) → List (String × Nat) := fun _ _ => []
+  /-- The failures of the notes (`readelf -nW`) under the printing options. -/
+  noteIssues : PrintOptions → String → List String
+
+/-! ## Generated programs -/
+
+structure Draft (A : Arch) where
+  sections : Array (SectionName × Array (PItem A)) := #[]
+  symbols : Array Symbol := #[]
+  files : List String := []
+  opts : PrintOptions := {}
+
+/-- The item size of a pre-item, when known without layout (for object sizes). -/
+def PItem.size : PItem A → Nat
+  | .ready _ (.bytes bs) | .ready _ (.code bs _) => bs.length
+  | .abs n .. | .pc n .. | .diff n .. | .modW n .. => n
+  | _ => 0
+
+/-- A constant data word, with its expected bytes. -/
+def OracleArch.pConstWord (oa : OracleArch A) (n : Nat) (v : Int64) : PItem A :=
+  .ready (oa.constWord n v.toInt) (.bytes (expectLE n v.toInt))
+
+/-- Interesting values for an integer of `n` bytes. -/
+def intValue (n : Nat) : Gen Int := do
+  let b := 8 * n
+  let r := (← next).toNat % 2 ^ b
+  pick [0, 1, -1, 2 ^ (b - 1) - 1, -(2 ^ (b - 1)), 2 ^ b - 1, 2 ^ (b - 1), (r : Int),
+    (r : Int) - 2 ^ (b - 1)]
+
+/-- Characters for weird names: printable ASCII and a few multi-byte UTF-8 characters. -/
+def nameChars : List Char :=
+  ((List.range 95).map (fun i => Char.ofNat (32 + i))).filter (· != '@') ++ ['é', '€', 'ß', '😀', 'λ']
+
+/-- A symbol name, unique through the index; weird (quoted) with some probability. -/
+def genName (idx : Nat) : Gen String := do
+  if ← chance 1 2 then return s!"s{idx}"
+  let len ← below 12
+  let mut s := ""
+  for _ in [0:len] do s := s.push (← pick nameChars)
+  -- No leading or trailing space and no `.L` prefix; the index makes the name unique and keeps
+  -- it apart from section names.
+  return "x" ++ s ++ s!"#{idx}"
+
+/-- Random bytes, biased towards printable text when `text`. -/
+def genBytes (len : Nat) (text : Bool) : Gen (List UInt8) := do
+  let mut out := #[]
+  for _ in [0:len] do
+    let b ← if text && (← chance 3 4) then (return (32 + (← below 95)).toUInt8)
+      else (return (← below 256).toUInt8)
+    out := out.push b
+  return out.toList
+
+/-- One data item for a progbits data section (`tls`: no references, as in `.tdata`). -/
+def genDataItem (oa : OracleArch A) : Gen (PItem A) := do
+  match ← below 12 with
+  | 0 | 1 => let n ← pick [1, 2, 4, 8]; return pInt n (← intValue n)
+  | 2 =>
+    let b := (← next).toUInt32
+    return .ready (Item.float32Bits b) (.bytes (expectLE 4 b.toNat))
+  | 3 =>
+    let b ← next
+    return .ready (Item.float64Bits b) (.bytes (expectLE 8 b.toNat))
+  | 4 => return pBytes (← genBytes (← below 40) (← chance 1 2))
+  | 5 =>
+    let s ← genBytes (← below 30) true
+    return pBytes (s ++ [0])
+  | 6 => return pZero (← below 20)
+  | 7 => return .abs (← pick [1, 2, 4, 8]) (← below 1000) ((← below 17 : Nat) - 8 : Int)
+  | 8 => return .pc (← pick [4, 8]) (← below 1000) ((← below 17 : Nat) - 8 : Int)
+  | 9 => return .diff (← pick [4, 8]) (← below 1000) (← below 1000)
+  | 10 => oa.genModWord
+  | _ => let n ← pick [1, 2, 4, 8]; return oa.pConstWord n (Int64.ofInt (← intValue n))
+
+structure St (A : Arch) where
+  draft : Draft A := {}
+  nextSym : Nat := 0
+  nextFn : Nat := 0
+  /-- The printing-options programs (`a…`): alignments take the assembler's fill at random,
+  code sections get data between functions, and the declarations are printed at their first
+  use at random. Off, the generator draws exactly what it did before these existed. -/
+  printOpts : Bool := false
+
+abbrev GenP (A : Arch) := StateT (St A) Gen
+
+def liftG {α} (g : Gen α) : GenP A α := fun s => do return (← g, s)
+
+def addSym (s : Symbol) : GenP A Unit :=
+  modify fun st => { st with draft := { st.draft with symbols := st.draft.symbols.push s } }
+
+def freshName : GenP A String := do
+  let st ← get
+  set { st with nextSym := st.nextSym + 1 }
+  liftG (genName st.nextSym)
+
+def freshGen : GenP A LabelGen := do
+  let st ← get
+  set { st with nextFn := st.nextFn + 1 }
+  return LabelGen.forFunction st.nextFn
+
+/-- A random binding and visibility (local symbols have default visibility). -/
+def genBindVis : Gen (Binding × Visibility) := do
+  let b ← pick [Binding.«local», .global, .weak]
+  let v ← if b == .«local» then pure .default else pick [Visibility.default, .protected, .hidden, .internal]
+  return (b, v)
+
+/-- Pre-items of one fragment of section `s`. -/
+def genFragment (oa : OracleArch A) (s : SectionName) : GenP A (Array (PItem A)) := do
+  let mut out := #[]
+  let mut g ← freshGen
+  let count ← liftG (below 6)
+  let cfi := s.isCode && (← liftG (chance 1 2))
+  if cfi then out := out.push (pCfi .startproc)
+  for _ in [0:count] do
+    -- Code alignments up to 256 bytes: `as`'s own padding would put jumps in the larger ones.
+    let k ← liftG (below (if s.isCode then 9 else 6))
+    let k := if s.flags.merge then min k (Nat.log2 s.flags.entsize) else k
+    let aligned ← liftG (chance 1 2)
+    if aligned then
+      -- (Nested `if`s: a `←` inside `&&` would run whatever the mode, and change the draws.)
+      let fill ← if (← get).printOpts then
+          (do if ← liftG (chance 1 2) then pure AlignFill.assembler else pure .explicit)
+        else pure .explicit
+      out := out.push (pAlign k fill)
+    let (b, v) ← liftG genBindVis
+    let name ← freshName
+    if s.isCode then
+      let (endL, g') := g.fresh
+      g := g'
+      out := out.push (pLabel name)
+      out := out ++ (← liftG oa.genFnBody).toArray
+      if ← liftG (chance 1 3) then out := out.push (pLoc 1 ((← liftG (below 999)) + 1) (← liftG (below 80)))
+      out := out.push oa.ret
+      out := out.push (pLabel endL)
+      -- Data after the function, so that the next alignment follows data.
+      if (← get).printOpts then
+        if ← liftG (chance 1 3) then
+          if ← liftG (chance 1 2) then out := out.push (pZero ((← liftG (below 3)) + 1))
+          else out := out.push (pBytes (← liftG (genBytes ((← liftG (below 5)) + 1) false)))
+          if oa.instrLog2Align > 0 then out := out.push (pAlign oa.instrLog2Align)
+      let ty ← liftG (pick [SymType.function, .notype])
+      addSym { name, binding := b, visibility := v, type := ty,
+               definition := some (.atLabel (.untilLabel endL) (if aligned then k else 0)) }
+      if ← liftG (chance 1 4) then out := out.push (.abs 8 (← liftG (below 1000)) 0)
+    else
+      let body : Array (PItem A) ← if s.isNobits then pure #[pZero (← liftG (below 40))]
+        else if s.flags.merge then
+          let e := s.flags.entsize
+          if s.flags.strings then
+            -- Strings of `e`-byte units, ending in a zero unit.
+            let units ← liftG (below 8)
+            let bs ← liftG (genBytes (units * e) true)
+            pure #[pBytes (bs.map (fun b => if b == 0 then 1 else b) ++ List.replicate e 0)]
+          else pure #[pBytes (← liftG (genBytes e false))]
+        else do
+          let mut items := #[]
+          for _ in [0:(← liftG (below 4)) + 1] do
+            let it ← liftG (genDataItem oa)
+            -- No relocations in TLS data.
+            let it := if s.isTls then match it with
+              | .abs .. | .pc .. | .modW .. => pInt 4 7 | i => i else it
+            items := items.push it
+          pure items
+      let size := (body.toList.map PItem.size).sum
+      if ← liftG (chance 1 5) then
+        -- A local label instead of a symbol.
+        let (l, g') := g.fresh
+        g := g'
+        out := out.push (pLabel l) ++ body
+      else
+        let ty : SymType ← if s.isTls then pure .tlsObject else liftG (pick [.object, .notype])
+        out := out.push (pLabel name) ++ body
+        let sz ← if ← liftG (chance 1 6) then liftG (below (size + 1)) else pure size
+        addSym { name, binding := b, visibility := v, type := ty,
+                 definition := some (.atLabel (.bytes sz) (if aligned then k else 0)) }
+  if cfi then out := out.push (pCfi (.defCfaOffset 16)) |>.push (pCfi .endproc)
+  return out
+
+/-- Custom section kinds (flags), all valid. -/
+def customFlags : List SectionFlags :=
+  [{}, { write := true }, { write := true, exec := true }, { exec := true },
+   { merge := true, entsize := 4 }, { merge := true, strings := true, entsize := 2 },
+   { write := true, tls := true }, { write := true, tls := true, nobits := true },
+   { write := true, nobits := true }, { alloc := false }, { alloc := false, write := true },
+   { alloc := false, merge := true, strings := true, entsize := 1 }]
+
+def customNames : List String := [".c.sec", "my  sec", ".text.hot", "q\"s,1", "-dash.2", ".x\\y", "_c-3"]
+
+/-- A random program. -/
+def genProgram (oa : OracleArch A) : GenP A Unit := do
+  -- A per-program assignment of flags to custom names, so repeated names agree.
+  let mut customs : Array SectionName := #[]
+  for n in customNames do
+    -- `.text.…` names must have the code flags.
+    let f ← if n.startsWith ".text." then pure { exec := true } else liftG (pick customFlags)
+    customs := customs.push (.custom n f)
+  let kinds := [SectionName.text, .data, .rodata, .rodataStr, .rodataCst8, .rodataCst16, .bss,
+    .tdata, .tbss] ++ customs.toList
+  let nfrag ← liftG (below 8)
+  let mut secs := #[]
+  for _ in [0:nfrag + 1] do
+    let s ← liftG (pick kinds)
+    secs := secs.push (s, ← genFragment oa s)
+  -- Common and undefined symbols.
+  for _ in [0:← liftG (below 4)] do
+    let name ← freshName
+    let local_ ← liftG (chance 1 3)
+    let vis ← if local_ then pure .default else liftG (pick [Visibility.default, .hidden, .protected, .internal])
+    let size := (← liftG (below 64)) + 1
+    let align := 2 ^ (← liftG (below 7))
+    addSym { name, binding := if local_ then .«local» else .global, visibility := vis,
+             type := .object, definition := some (.common size align) }
+  for _ in [0:← liftG (below 5)] do
+    let name ← freshName
+    let (b, v) ← liftG genBindVis
+    addSym { name, binding := if b == .«local» then .global else b, visibility := v,
+             type := ← liftG (pick [.notype, .function, .object, .tlsObject]) }
+  let cet ← liftG (chance 1 2)
+  let declsAtUse ← if (← get).printOpts then liftG (chance 1 2) else pure false
+  modify fun st =>
+    { st with draft := { st.draft with sections := secs, files := ["gen.c"],
+                                       opts := { cet, declsAtUse } } }
+
+/-- The random program of `seed`, with or without the printing options (`St.printOpts`). -/
+def randomDraft (oa : OracleArch A) (seed : UInt64) (printOpts : Bool := false) : Draft A :=
+  ((genProgram oa |>.run { printOpts }).run seed).1.2.draft
+
+/-! ## Finalising: resolving word targets -/
+
+/-- Finalised program, with its expectation per item. -/
+structure Final (A : Arch) where
+  prog : VerifiedAsm.Program A
+  exps : List (SectionName × List Exp)
+  opts : PrintOptions
+  /-- Deferred words left out for want of a candidate target (none in the fixtures). -/
+  dropped : Nat := 0
+
+def Draft.finalize (oa : OracleArch A) (d : Draft A) : Final A := Id.run do
+  -- Label → section, for candidate targets.
+  let labelSecs := d.sections.toList.flatMap fun (s, ps) => ps.toList.filterMap fun
+    | .ready _ (.label l) => some (l, s)
+    | _ => none
+  let isTlsLabel (l : String) := labelSecs.any fun (l', s) => l' == l && s.isTls
+  let defined := labelSecs.map (·.1)
+  let extra := d.symbols.toList.filterMap fun s =>
+    if (s.definition.isNone && s.type != .tlsObject) ||
+      (match s.definition with | some (.common ..) => true | _ => false)
+    then some s.name else none
+  let cands := (defined.filter (!isTlsLabel ·)) ++ extra
+  let candsArr := cands.toArray
+  let target (i : Nat) : Option String := candsArr[i % candsArr.size]?
+  -- Symbol-table entries, for modifiers: TLS symbols (defined in TLS sections, or imported) for
+  -- the TLS modifiers, others otherwise. Only plain names are accepted under modifiers.
+  let isTlsSym (s : Symbol) := (s.definition.isSome && isTlsLabel s.name) ||
+    (s.definition.isNone && s.type == .tlsObject)
+  let tlsSyms := (d.symbols.toList.filter fun s =>
+    isTlsSym s && Names.isPlain s.name).map (·.name) |>.toArray
+  let otherSyms := (d.symbols.toList.filter fun s =>
+    !isTlsSym s && Names.isPlain s.name).map (·.name) |>.toArray
+  let mut secs := #[]
+  let mut exps := #[]
+  let mut dropped := 0
+  for (s, ps) in d.sections do
+    let here := (labelSecs.filter (·.2 == s)).map (·.1) |>.toArray
+    let mut items := #[]
+    let mut es := #[]
+    for p in ps do
+      match p with
+      | .ready it e =>
+        items := items.push it
+        -- An instruction's bytes are code (`Exp.code`), for the assembler's fill.
+        es := es.push (match it, e with
+          | .kraken (.instr _), .bytes bs => .code bs []
+          | _, e => e)
+      | .abs n i a =>
+        match target i with
+        | some t => items := items.push (oa.absWord n t a)
+                    es := es.push (.absW n t a)
+        | none => dropped := dropped + 1
+      | .pc n i a =>
+        match target i with
+        | some t => items := items.push (oa.pcWord n t a)
+                    es := es.push (.pcW n t a)
+        | none => dropped := dropped + 1
+      | .diff n i j =>
+        match here[i % here.size]?, here[j % here.size]? with
+        | some l1, some l2 => items := items.push (oa.diffWord n l1 l2)
+                              es := es.push (.diffW n l1 l2)
+        | _, _ => dropped := dropped + 1
+      | .modW n tls rel word i a =>
+        let pool := if tls then tlsSyms else otherSyms
+        match pool[i % pool.size]? with
+        | some t => items := items.push (word t)
+                    es := es.push (.modW n rel t a)
+        | none => dropped := dropped + 1
+    secs := secs.push ({ name := s, items := items.toList } : Section A)
+    exps := exps.push (s, es.toList)
+  return { prog := { sections := secs.toList, symbols := d.symbols.toList, files := d.files },
+           exps := exps.toList, opts := d.opts, dropped }
+
+/-! ## The layout model -/
+
+/-- A byte of expected contents; `none` is a byte the comparison skips (resolved words, checked
+separately). -/
+abbrev EByte := Option UInt8
+
+structure ESec where
+  name : String
+  sec : SectionName
+  bytes : Array EByte := #[]
+  log2Align : Nat := 0
+  /-- Whether the last item that emitted anything was data rather than an instruction. -/
+  afterData : Bool := false
+  /-- The runs of code (`true`) and data bytes: where each starts, in order, each of the other
+  kind than the one before (`OracleArch.mappingSymbols`). -/
+  runs : Array (Nat × Bool) := #[]
+  deriving Inhabited
+
+/-- Appends `bs`, of code (`code`) or data, to the section. -/
+def ESec.emit (e : ESec) (code : Bool) (bs : Array EByte) : ESec :=
+  if bs.isEmpty then e else
+  let runs := if e.runs.back?.map (·.2) == some code then e.runs else e.runs.push (e.bytes.size, code)
+  { e with bytes := e.bytes ++ bs, runs }
+
+/-- A relocation target, normalised. -/
+inductive RelTarget where
+  | sym (name : String)
+  | loc (sec : String) (off : Int)
+  deriving DecidableEq, Repr, Inhabited
+
+structure ERel where
+  sec : String
+  offset : Nat
+  type : String
+  target : RelTarget
+  addend : Int
+  deriving DecidableEq, Repr, Inhabited
+
+structure Model where
+  secs : Array ESec := #[]
+  labels : Std.HashMap String (String × Nat) := {}
+  relocs : Array ERel := #[]
+
+def Model.secIdx (m : Model) (name : String) : Option Nat :=
+  m.secs.findIdx? (·.name == name)
+
+/-- Lays the finalised program out: section offsets, labels and contents (words still zero). -/
+def layout (oa : OracleArch A) (f : Final A) : Model := Id.run do
+  let mut m : Model := {}
+  for (s, es) in f.exps do
+    if (m.secIdx s.name).isNone then
+      m := { m with secs := m.secs.push { name := s.name, sec := s } }
+    let idx := (m.secIdx s.name).getD 0
+    let mut e := m.secs[idx]!
+    for x in es do
+      match x with
+      | .bytes bs =>
+        e := { e.emit false (bs.toArray.map some) with afterData := e.afterData || !bs.isEmpty }
+      | .code bs _ => e := { e.emit true (bs.toArray.map some) with afterData := false }
+      | Exp.align k fill =>
+        let pad := (2 ^ k - e.bytes.size % 2 ^ k) % 2 ^ k
+        let pieces : List (Bool × List UInt8) := if s.isCode then
+            oa.codePad fill e.bytes.size k e.afterData
+          else [(false, List.replicate pad 0)]
+        for (code, bs) in pieces do e := e.emit code (bs.toArray.map some)
+        e := { e with log2Align := max e.log2Align k }
+      | .label l => m := { m with labels := m.labels.insert l (s.name, e.bytes.size) }
+      -- Relocated fields are zero; resolved words are checked separately.
+      | .absW n .. | .modW n .. =>
+        e := { e.emit false (Array.replicate n (some 0)) with afterData := true }
+      | .pcW n .. | .diffW n .. =>
+        e := { e.emit false (Array.replicate n none) with afterData := true }
+      | .nothing => pure ()
+    m := { m with secs := m.secs.set! idx e }
+  return m
+
+/-! ## Reading the tools' output -/
+
+/-! String helpers on character lists. -/
+def sdrop (s : String) (n : Nat) : String := String.ofList (s.toList.drop n)
+def stake (s : String) (n : Nat) : String := String.ofList (s.toList.take n)
+def sdropRight (s : String) (n : Nat) : String := String.ofList (s.toList.take (s.length - n))
+def strimLeft (s : String) : String := String.ofList (s.toList.dropWhile (· == ' '))
+def strim (s : String) : String :=
+  String.ofList ((s.toList.dropWhile (· == ' ')).reverse.dropWhile (· == ' ')).reverse
+
+def hexVal (s : String) : Option Nat :=
+  let s := if s.startsWith "0x" then sdrop s 2 else s
+  if s.isEmpty then none else
+  s.foldl (init := some 0) fun acc c => do
+    let a ← acc
+    let d ← if '0' ≤ c && c ≤ '9' then some (c.toNat - 48)
+      else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 87)
+      else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 55) else none
+    return a * 16 + d
+
+def words (s : String) : List String := (s.splitOn " ").filter (· != "")
+
+structure ASec where
+  idx : Nat
+  name : String
+  type : String
+  flags : String
+  entsize : Nat
+  size : Nat
+  align : Nat
+  deriving Repr, Inhabited
+
+/-- The text of the first `k` blank-separated tokens of `s` (after its first character, a
+blank), keeping the blanks between them. -/
+def prefixTokens (k : Nat) (s : String) : String := Id.run do
+  let mut out := ""
+  let mut seen := 0
+  let mut inTok := false
+  for c in (s.toList.drop 1) do
+    if c == ' ' then
+      if inTok then
+        inTok := false
+        if seen == k then break
+    else if !inTok then
+      inTok := true
+      seen := seen + 1
+    out := out.push c
+  return String.ofList (out.toList.reverse.dropWhile (· == ' ')).reverse
+
+/-- `readelf -SW`: fields are read from the right, since names may contain spaces and the flag
+column may be empty (the 16-digit address column tells which). -/
+def parseSections (out : String) : List ASec :=
+  (out.splitOn "\n").filterMap fun line => do
+    let line := strimLeft line
+    guard (line.startsWith "[")
+    let close ← (line.splitOn "]").head?
+    let idx ← (strim (sdrop close 1)).toNat?
+    let rest := sdrop line (close.length + 1)
+    let t := (words rest).toArray
+    let n := t.size
+    guard (n ≥ 8)
+    let al ← t[n-1]?.bind String.toNat?
+    let noFlags := (t[n-7]?.map (·.length)) == some 16
+    let (flags, es, size, ty, nameEnd) :=
+      if noFlags then ("", t[n-4]!, t[n-5]!, t[n-8]!, n - 8)
+      else (t[n-4]!, t[n-5]!, t[n-6]!, t[n-9]!, n - 9)
+    return { idx, name := prefixTokens nameEnd rest, type := ty, flags,
+             entsize := (hexVal es).getD 0, size := (hexVal size).getD 0, align := al }
+
+structure ASym where
+  value : Nat
+  size : Nat
+  type : String
+  bind : String
+  vis : String
+  ndx : String
+  name : String
+  deriving Repr, Inhabited
+
+/-- Splits off `k` blank-separated fields; the rest starts after the single following blank. -/
+def fields (k : Nat) (s : String) : List String × String := Id.run do
+  let mut rest := s.toList
+  let mut out := #[]
+  for _ in [0:k] do
+    rest := rest.dropWhile (· == ' ')
+    out := out.push (String.ofList (rest.takeWhile (· != ' ')))
+    rest := rest.dropWhile (· != ' ')
+  return (out.toList, String.ofList (rest.drop 1))
+
+/-- `readelf -sW`. -/
+def parseSymbols (out : String) : List ASym :=
+  (out.splitOn "\n").filterMap fun line => do
+    let (fs, name) := fields 7 line
+    let num ← fs[0]?
+    guard (num.endsWith ":" && (sdropRight num 1).toNat?.isSome)
+    let size ← fs[2]?
+    let size ← if size.startsWith "0x" then hexVal size else size.toNat?
+    return { value := ← hexVal fs[1]!, size, type := fs[3]!, bind := fs[4]!, vis := fs[5]!,
+             ndx := fs[6]!, name }
+
+structure ARel where
+  sec : String
+  offset : Nat
+  type : String
+  sym : String
+  addend : Int
+  deriving Repr, Inhabited
+
+/-- `readelf -rW`: the symbol name and addend are split at the last ` + ` or ` - `. -/
+def parseRelocs (out : String) : List ARel := Id.run do
+  let mut sec := ""
+  let mut rels := #[]
+  for line in out.splitOn "\n" do
+    if line.startsWith "Relocation section '" then
+      let name := ((sdrop line 20).splitOn "' at offset").head!
+      sec := if name.startsWith ".rela" then sdrop name 5 else name
+      continue
+    let (fs, rest) := fields 4 line
+    let some off := fs[0]?.bind hexVal | continue
+    unless (fs[0]!.length == 16) do continue
+    let ty := fs[2]!
+    let parts := rest.splitOn " + "
+    let partsM := rest.splitOn " - "
+    let (sym, addend) :=
+      if parts.length ≥ 2 && (partsM.length < 2 || (" + ".intercalate parts.dropLast).length ≥
+          (" - ".intercalate partsM.dropLast).length) then
+        (" + ".intercalate parts.dropLast, ((hexVal parts.getLast!).getD 0 : Int))
+      else if partsM.length ≥ 2 then
+        (" - ".intercalate partsM.dropLast, -((hexVal partsM.getLast!).getD 0 : Int))
+      else (rest, 0)
+    rels := rels.push { sec, offset := off, type := ty, sym, addend }
+  return rels.toList
+
+/-- `objdump -s`: section name → bytes. -/
+def parseContents (out : String) : List (String × Array UInt8) := Id.run do
+  let mut res : Array (String × Array UInt8) := #[]
+  for line in out.splitOn "\n" do
+    if line.startsWith "Contents of section " && line.endsWith ":" then
+      res := res.push (sdropRight (sdrop line 20) 1, #[])
+    else if line.startsWith " " && !res.isEmpty then
+      let l := sdrop line 1
+      let addr := String.ofList (l.toList.takeWhile (· != ' '))
+      unless (hexVal addr).isSome do continue
+      let hex := (stake (sdrop l (addr.length + 1)) 35).toList.filter (· != ' ')
+      let mut bs := res.back!.2
+      for i in [0:hex.length / 2] do
+        bs := bs.push ((hexVal (String.ofList [hex[2*i]!, hex[2*i+1]!])).getD 0).toUInt8
+      res := res.set! (res.size - 1) (res.back!.1, bs)
+  return res.toList
+
+/-! ## Comparison -/
+
+/-- The name as `readelf --unicode=hex` displays it. -/
+def displayName (s : String) : String :=
+  s.foldl (init := "") fun acc c =>
+    if c.toNat < 128 then acc.push c
+    else acc ++ "<0x" ++ String.join ((String.singleton c).toUTF8.toList.map fun b =>
+      (sdrop (Print.hexByte b) 2)) ++ ">"
+
+def flagLetters (f : SectionFlags) : String :=
+  (if f.write then "W" else "") ++ (if f.alloc then "A" else "") ++ (if f.exec then "X" else "") ++
+  (if f.merge then "M" else "") ++ (if f.strings then "S" else "") ++ (if f.tls then "T" else "")
+
+structure Obj where
+  secs : List ASec
+  syms : List ASym
+  rels : List ARel
+  contents : List (String × Array UInt8)
+  notes : String
+
+abbrev Check := StateT (Array String) IO
+
+def fail (msg : String) : Check Unit := modify (·.push msg)
+
+def symTypeStr : SymType → String
+  | .function => "FUNC" | .object => "OBJECT" | .tlsObject => "TLS" | .notype => "NOTYPE"
+
+def bindStr : Binding → String | .«local» => "LOCAL" | .global => "GLOBAL" | .weak => "WEAK"
+
+def visStr : Visibility → String
+  | .default => "DEFAULT" | .protected => "PROTECTED" | .hidden => "HIDDEN" | .internal => "INTERNAL"
+
+/-- Compares the object with the model. Returns counts of checked sections, symbols and
+relocations. -/
+def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj) : Check (Nat × Nat × Nat) := do
+  let secName (ndx : String) : String :=
+    match ndx.toNat? with
+    | some i => (o.secs.find? (·.idx == i)).map (·.name) |>.getD s!"?{i}"
+    | none => ndx
+  let secOf (name : String) := o.secs.find? (·.name == name)
+  -- Local commons: allocated in `.bss` after its contents, in the order of the `.comm`
+  -- directives: those `.comm` items place, in program order, then the others in symbol order.
+  let mut bssEnd := ((m.secs.find? (·.name == ".bss")).map (·.bytes.size)).getD 0
+  let mut bssAlign := ((m.secs.find? (·.name == ".bss")).map (·.log2Align)).getD 0
+  let mut lcomm : Std.HashMap String Nat := {}
+  let placed := f.prog.sections.flatMap fun sec => sec.items.filterMap fun
+    | .comm l => some l
+    | _ => none
+  let commOrder := placed.filterMap (fun l => f.prog.symbols.find? (·.name == l)) ++
+    f.prog.symbols.filter (fun s => !placed.contains s.name)
+  for s in commOrder do
+    if let (.«local», some (.common size align)) := (s.binding, s.definition) then
+      bssEnd := (bssEnd + align - 1) / align * align
+      lcomm := lcomm.insert s.name bssEnd
+      bssEnd := bssEnd + size
+      bssAlign := max bssAlign (Nat.log2 align)
+  -- Sections.
+  for e in m.secs do
+    let some a := secOf e.name | fail s!"section {e.name} missing"; continue
+    let fl := e.sec.flags
+    let ty := if fl.nobits then "NOBITS" else "PROGBITS"
+    let (size, al) := if e.name == ".bss" then (bssEnd, bssAlign) else (e.bytes.size, e.log2Align)
+    if a.type != ty || a.flags != flagLetters fl || a.entsize != fl.entsize || a.size != size ||
+        a.align != 2 ^ al then
+      fail s!"section {e.name}: got {repr a}, expected {ty} {flagLetters fl} es={fl.entsize} size={size} al={2 ^ al}"
+    unless fl.nobits || e.bytes.isEmpty do
+      let got := ((o.contents.find? (·.1 == e.name)).map (·.2)).getD #[]
+      if got.size != e.bytes.size then fail s!"section {e.name}: {got.size} bytes, expected {e.bytes.size}"
+      else
+        for i in [0:got.size] do
+          if let some b := e.bytes[i]! then
+            if got[i]! != b then
+              fail s!"section {e.name} byte {i}: got {got[i]!}, expected {b}"; break
+  -- `.note.GNU-stack` and the architecture's notes.
+  match secOf ".note.GNU-stack" with
+  | some a => if a.flags != "" || a.type != "PROGBITS" then fail s!".note.GNU-stack: {repr a}"
+  | none => fail ".note.GNU-stack missing"
+  for msg in oa.noteIssues f.opts o.notes do fail msg
+  -- Symbols.
+  let named := o.syms.filter fun s => s.name != "" && s.type != "SECTION" && s.type != "FILE"
+  let referenced := f.exps.flatMap fun (_, es) => es.flatMap fun
+    | .absW _ t _ | .pcW _ t _ | .modW _ _ t _ => [t]
+    | .code _ rs => rs.map (·.2.2.1)
+    | _ => []
+  let mut nsyms := 0
+  for s in f.prog.symbols do
+    nsyms := nsyms + 1
+    let dn := displayName s.name
+    -- `as` drops weak undefined symbols that nothing refers to.
+    if s.definition.isNone && s.binding == .weak && !referenced.contains s.name then
+      if named.any (·.name == dn) then fail s!"unreferenced weak undefined symbol {dn} present"
+      continue
+    let some a := named.find? (·.name == dn) | fail s!"symbol {dn} missing"; continue
+    let (ndx, value, size, ty, bind, vis) : String × Nat × Nat × String × String × String :=
+      match s.definition with
+      -- Imports are `TLS` when declared `tlsObject`, else `NOTYPE`.
+      | none => ("UND", 0, 0, if s.type == .tlsObject then "TLS" else "NOTYPE", bindStr s.binding,
+                 visStr s.visibility)
+      | some (.common size align) =>
+        if s.binding == .«local» then (".bss", lcomm.getD s.name 0, size, "OBJECT", "LOCAL", "DEFAULT")
+        else ("COM", align, size, "OBJECT", "GLOBAL", visStr s.visibility)
+      | some (.atLabel sz _) =>
+        let (sec, off) := m.labels.getD s.name ("?", 0)
+        let size := match sz with
+          | .bytes n => n
+          | .untilLabel e => (m.labels.getD e ("?", 0)).2 - off
+        let ty := if (m.secs.find? (·.name == sec)).any (·.sec.isTls) then "TLS" else symTypeStr s.type
+        (sec, off, size, ty, bindStr s.binding, visStr s.visibility)
+    let got := (secName a.ndx, a.value, a.size, a.type, a.bind, a.vis)
+    if got != (ndx, value, size, ty, bind, vis) then
+      fail s!"symbol {dn}: got {got}, expected {(ndx, value, size, ty, bind, vis)}"
+  -- The mapping symbols: each expected one present (section, name and offset), as a local
+  -- `NOTYPE` symbol of size 0.
+  let mapping := m.secs.toList.flatMap fun e =>
+    (oa.mappingSymbols e.sec e.runs).map fun (n, off) => (e.name, n, off)
+  let isMapping (a : ASym) := mapping.contains (secName a.ndx, a.name, a.value)
+  for (sec, n, off) in mapping do
+    match named.find? fun a => a.name == n && secName a.ndx == sec && a.value == off with
+    | none => fail s!"mapping symbol {n} missing at {sec}+{off}"
+    | some a =>
+      if (a.size, a.type, a.bind, a.vis) != (0, "NOTYPE", "LOCAL", "DEFAULT") then
+        fail s!"mapping symbol {n} at {sec}+{off}: got {repr a}"
+  let expectedNames := (f.prog.symbols.filter fun s =>
+    !(s.definition.isNone && s.binding == .weak && !referenced.contains s.name)).map (displayName ·.name)
+  for a in named do
+    unless expectedNames.contains a.name || oa.ignoredSymbol a.name || isMapping a do
+      fail s!"unexpected symbol {a.name}"
+  -- Relocations: expected from the words.
+  let symInfo (n : String) := f.prog.symbols.find? (·.name == n)
+  let normExpected (t : String) (a : Int) : RelTarget × Int :=
+    match symInfo t with
+    | some s =>
+      match s.definition, s.binding with
+      | some (.common ..), .«local» => (.loc ".bss" ((lcomm.getD t 0 : Nat) + a), 0)
+      | some (.atLabel ..), .«local» =>
+        let (sec, off) := m.labels.getD t ("?", 0)
+        (.loc sec (off + a), 0)
+      | _, _ => (.sym (displayName t), a)
+    | none =>
+      let (sec, off) := m.labels.getD t ("?", 0)
+      (.loc sec (off + a), 0)
+  let mut expRels : Array (String × Nat × String × RelTarget × Int) := #[]
+  let mut secOffs : Std.HashMap String Nat := {}
+  for (s, es) in f.exps do
+    let mut off := secOffs.getD s.name 0
+    for x in es do
+      match x with
+      | .bytes bs => off := off + bs.length
+      | .code bs rs =>
+        for (o, ty, t, a) in rs do
+          let (tg, ad) := normExpected t a
+          expRels := expRels.push (s.name, off + o, ty, tg, ad)
+        off := off + bs.length
+      | .modW n rel t a =>
+        let (tg, ad) := normExpected t a
+        expRels := expRels.push (s.name, off, rel, tg, ad)
+        off := off + n
+      | Exp.align k _ => off := off + (2 ^ k - off % 2 ^ k) % 2 ^ k
+      | .absW n t a =>
+        let (tg, ad) := normExpected t a
+        expRels := expRels.push (s.name, off, oa.dataRelocType false n, tg, ad)
+        off := off + n
+      | .pcW n t a =>
+        let (sec, toff) := m.labels.getD t ("", 0)
+        let got := ((o.contents.find? (·.1 == s.name)).map (·.2)).getD #[]
+        -- `as` resolves PC-relative words to labels of the same section.
+        let v : Int := if sec == s.name then toff + a - off else 0
+        if (got.extract off (off + n)).toList != expectLE n v then
+          fail s!"{s.name}+{off}: pc-relative word to {t}: expected field {v}"
+        if sec != s.name then
+          let (tg, ad) := normExpected t a
+          expRels := expRels.push (s.name, off, oa.dataRelocType true n, tg, ad)
+        off := off + n
+      | .diffW n l1 l2 =>
+        let v : Int := ((m.labels.getD l1 ("", 0)).2 : Int) - (m.labels.getD l2 ("", 0)).2
+        let got := ((o.contents.find? (·.1 == s.name)).map (·.2)).getD #[]
+        if (got.extract off (off + n)).toList != expectLE n v then
+          fail s!"{s.name}+{off}: difference {l1}-{l2} not resolved to {v}"
+        off := off + n
+      | _ => pure ()
+    secOffs := secOffs.insert s.name off
+  let progSecs := m.secs.map (·.name)
+  let normActual (r : ARel) : RelTarget × Int :=
+    if o.secs.any (·.name == r.sym) && !(named.any (·.name == r.sym)) then (.loc r.sym r.addend, 0)
+    else match named.find? (·.name == r.sym) with
+      | some a => if a.bind == "LOCAL" then (.loc (secName a.ndx) (a.value + r.addend), 0)
+        else (.sym r.sym, r.addend)
+      | none => (.sym r.sym, r.addend)
+  let actRels := (o.rels.filter (progSecs.contains ·.sec)).map fun r =>
+    let (t, a) := normActual r
+    (r.sec, r.offset, r.type, t, a)
+  let key (x : String × Nat × String × RelTarget × Int) := s!"{x.1}|{x.2.1}"
+  let sortR (xs : List (String × Nat × String × RelTarget × Int)) :=
+    (xs.toArray.qsort fun a b => key a < key b).toList
+  let e := sortR expRels.toList
+  let g := sortR actRels
+  if e != g then
+    let missing := e.filter (!g.contains ·)
+    let extra := g.filter (!e.contains ·)
+    fail s!"relocations differ: missing {repr (missing.take 3)}, unexpected {repr (extra.take 3)}"
+  return (m.secs.size, nsyms, e.length)
+
+/-! ## Running the tools -/
+
+def run (cmd : String) (args : Array String) : IO (UInt32 × String × String) := do
+  let o ← IO.Process.output { cmd, args }
+  return (o.exitCode, o.stdout, o.stderr)
+
+/-- Reads an object with `readelf` and `objdump` and compares it with the model. -/
+def checkObj (oa : OracleArch A) (tag src obj : String) (f : Final A) :
+    IO (Array String × Nat × Nat × Nat) := do
+  let mut outs := #[]
+  for (cmd, args) in [("readelf", #["-SW", obj]), ("readelf", #["-sW", "--unicode=hex", obj]),
+      ("readelf", #["-rW", "--unicode=hex", obj]), ("readelf", #["-nW", obj]),
+      ("objdump", #["-s", obj])] do
+    let (rc, out, err) ← run cmd args
+    if rc != 0 || !err.isEmpty then
+      return (#[s!"{tag}: {cmd} {args} fails ({rc}):\n{err}"], 0, 0, 0)
+    outs := outs.push out
+  let (secs, syms, rels, notes, contents) := (outs[0]!, outs[1]!, outs[2]!, outs[3]!, outs[4]!)
+  let o : Obj := { secs := parseSections secs, syms := parseSymbols syms, rels := parseRelocs rels,
+                   contents := parseContents contents, notes }
+  let (counts, msgs) ← (compare oa f (layout oa f) o).run #[]
+  return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts)
+
+/-- The `(major, minor)` version of the `as` on `PATH`, from the first line of `as --version`
+(its first number `a.b` outside parentheses). -/
+def asVersion : IO (Option (Nat × Nat)) := do
+  let (rc, out, _) ← run "as" #["--version"]
+  if rc != 0 then return none
+  let line := (out.splitOn "\n").headD ""
+  -- Drop parenthesised parts (`GNU assembler (GNU Binutils) 2.46`).
+  let (kept, _) := line.toList.foldl (init := ([], 0)) fun (acc, depth) c =>
+    if c == '(' then (acc, depth + 1) else if c == ')' then (acc, depth - 1)
+    else if depth == 0 then (c :: acc, depth) else (acc, depth)
+  let words := (String.ofList kept.reverse).splitOn " "
+  return words.findSome? fun w =>
+    match (w.splitOn "-").headD "" |>.splitOn "." with
+    | a :: b :: _ => match a.toNat?, b.toNat? with
+      | some a, some b => some (a, b)
+      | _, _ => none
+    | _ => none
+
+end DataOracle
