@@ -83,6 +83,12 @@ name = "a64-encoding-oracle"
 root = "A64EncodingOracle"
 srcDir = "tests"
 
+# The AArch64 data oracle (milestone 16, step 16.8b; tests/aarch64/data-oracle.sh).
+[[lean_exe]]
+name = "a64-data-oracle"
+root = "A64DataOracle"
+srcDir = "tests"
+
 [[lean_lib]]
 name = "CallTests"
 srcDir = "tests"

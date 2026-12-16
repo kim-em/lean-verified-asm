@@ -521,6 +521,41 @@
   instance (`x86Oracle`), its fixtures and its driver. Nothing changes on x86-64: for seeds
   20261212, 1 and 987654 (quick) and 20261212 (large), with `as` 2.46 and 2.41, the kept
   programs, objects and verdicts are byte-identical to `d2a75e1`'s.
+- **The AArch64 data oracle** (milestone 16, step 16.8b; branch `m16-a64-dataoracle`):
+  `tests/A64DataOracle.lean` (`lake exe a64-data-oracle`, `tests/aarch64/data-oracle.sh
+  [quick|large] [SEED]`; arm-job step "AArch64: data oracle", quick; nightly, large, with
+  Ubuntu's cross binutils) is the AArch64 instance of the core. Programs are checked by
+  `AArch64Asm.check` under non-PIC, non-PIC with both opt-ins, PIE and PIC in turn, printed from
+  the checked program and assembled; a random program's data words the checker refuses are
+  replaced by constants of the same width first (counted). It compares sections (alignment,
+  contents: the encoder's bytes with relocated fields zero, padding as zeros then `nop`s),
+  symbols, the `$x`/`$d` mapping runs, `R_AARCH64_*` relocations (GOT ones against the symbol;
+  both the draft's expectations and the checked program's `itemFixups`; a mergeable section's
+  label kept as the entry and the addend for a nonzero addend or a PC-relative word), the bytes `as` resolves (each
+  instruction with only such fixups, its symbolic fragment resolved at `Layout.finalLayout`)
+  and folded `PREL` words (each site and kind the model expects folded must be one of the library's),
+  the library's item offsets against the model's places (relaxed pairs included),
+  the library's label places and local commons' offsets against the model's (and the object's), the object's section inventory (one section per name; the defaults the model leaves out
+  unique, of their type and flags), relocations' sections by
+  `sh_info` (the unique nonempty header; none outside the model's and metadata; `RELA` only; each
+  linked to the one symbol table; declared counts against the rows parsed), the library's folded sites and bytes from
+  the same `itemFixups` entries as its relocations, `$x` at
+  instruction offsets, one entry per declared name, and sizes (`Layout.finalLayout`'s, for every section the model
+  expects, local commons included), the object read once, relocation targets by symbol index,
+  and the notes (exactly one `.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
+  kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
+  fixtures check the checker's reasons and what `as` does with the unchecked program (a rejection: exit 1 with a diagnostic on the source). A random
+  word every target must accept by construction (under non-PIC an absolute word in a
+  non-allocated section, and a zero-addend `ABS64` word to an undefined weak name, included) is never replaced; its refusal fails.
+  `OracleArch` gained the five hooks Codex found on 16.8a, each tested by the oracle
+  (`hookTests`: with the hook as on x86-64, a fixture fails or the checker refuses the draws):
+  `absWordWidths` (4 and 8 on AArch64), `instrLog2Align` now also raising the alignment of a
+  section with an instruction, `mappingKind` (mapping symbols compared as the runs they mark,
+  replacing `mappingSymbols`), `ignoredSymbol` by section, and `mappingType` (`TLS` in
+  thread-local sections). The model types an undefined function `FUNC` under `PrintOptions.typedImports`, which the
+  AArch64 driver sets on its own (non-PIC with `--assume-canonical-plt`), printing with the
+  draft's options. Marks of both kinds at one offset fail, the section's end included. `readObj`/`compareObj` split out of `checkObj`. x86-64 is unchanged:
+  for seed 20261212 (quick) the kept programs and objects are byte-identical.
 
 - **The float library's rename** (issue #28, branch `kraken-pin-44`; `docs/KRAKEN.md`): Kraken
   was pinned to `integration` `e250fa0bb`, Kraken's `hwfloat-rename` (fast-forwarded), which
