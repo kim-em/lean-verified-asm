@@ -257,9 +257,9 @@ def refSyms : List Symbol :=
 
 /-- Every in-scope relocation kind from code, to names the code model lets the program reach
 directly (`direct`, under every code model: hidden, local, a local label) and through the GOT
-(global names), with addends; `bl` and `b` with addends to a hidden function of another section;
-and the branches and `adr` `as` resolves within the section, with
-the encoder's bytes of the same instruction with its literal displacement (and the driver
+(global names), with addends; `bl` and `b` with addends to a hidden function of another section,
+and to a local one there; and the branches and `adr` `as` resolves within the section, with the
+encoder's bytes of the same instruction with its literal displacement (and the driver
 compares `as`'s with the symbolic fragment resolved: `libBytes`). -/
 def kindsCode (direct : List String) (gotSyms : List String) (callSyms : List String) :
     Array (PItem A) := Id.run do
@@ -282,6 +282,9 @@ def kindsCode (direct : List String) (gotSyms : List String) (callSyms : List St
   -- With aligned addends, to the hidden function `hf` of another section (never through the PLT).
   out := out ++ #[pRel (ins (.BL (plus "hf" 8))) [r "CALL26" "hf" 8],
     pRel (ins (.B (plus "hf" 12))) [r "JUMP26" "hf" 12]]
+  -- To the local function `lhf` of that section: kept too (against the section symbol).
+  out := out ++ #[pRel (ins (.BL (L "lhf"))) [r "CALL26" "lhf"],
+    pRel (ins (.B (plus "lhf" 4))) [r "JUMP26" "lhf" 4]]
   -- Resolved by `as`: each to `.Lt`, 4 instructions on from the first.
   out := out ++ #[
     .ready (Item.instr (ins (.B_cond .EQ (L ".Lt")))) (.bytes (encBytes (ins (.B_cond .EQ (.int64 16))))),
@@ -305,6 +308,7 @@ def kindsWords (abs32 : Bool) : Array (PItem A) :=
 def kindsSyms : List Symbol :=
   refSyms ++ [fnSym "f" ".Lf_end", fnSym "lf" ".Llf_end" (b := .«local»),
     { name := "hx", visibility := .hidden }, fnSym "hf" ".Lhf_end" (v := .hidden),
+    fnSym "lhf" ".Llhf_end" (b := .«local»),
     { name := "ext", type := .function }, { name := "eo", type := .object },
     { name := "wk", binding := .weak },
     { name := "lcm", binding := .«local», type := .object, definition := some (.common 16 8) },
@@ -324,7 +328,8 @@ def kindsProgram (cm : CodeModel) : Draft A :=
   { sections := #[(.text, kindsCode direct ["d", "ext", "eo", "wk"] ["f", "ext"]), (.data, refData),
       (.custom ".data.rel.ro" { write := true }, kindsWords (cm == .nonPic)),
       (.tdata, tdataWords direct),
-      (.custom ".text.hf" { exec := true }, #[pLabel "hf", pNop, pNop, pNop, pNop, pRet, pLabel ".Lhf_end"])],
+      (.custom ".text.hf" { exec := true }, #[pLabel "hf", pNop, pNop, pNop, pNop, pRet, pLabel ".Lhf_end",
+        pLabel "lhf", pNop, pRet, pLabel ".Llhf_end"])],
     symbols := kindsSyms.toArray }
 
 /-- Copy relocations and canonical PLT entries (`--assume-copy-relocs`,
@@ -337,7 +342,8 @@ def copyProgram : Draft A :=
       pRel (adrp (L "ef")) [r "ADR_PREL_PG_HI21" "ef"], pRel (addLo (.lo12 (L "ef"))) [r "ADD_ABS_LO12_NC" "ef"],
       pRet, pLabel ".Lf_end"]),
       (.data, #[pAlign 3, wAbs 8 "eo" 0, wAbs 8 "ef" 0, wAbs 4 "eo" 4, wPc 4 "ef" 0]),
-      (.tdata, #[pAlign 3, wAbs 8 "eo" 0, wAbs 8 "ef" 8, wPc 4 "eo" 0, wPc 8 "ef" 4])],
+      (.tdata, #[pAlign 3, wAbs 8 "eo" 0, wAbs 8 "ef" 8, wPc 4 "eo" 0, wPc 8 "ef" 4, wAbs 4 "eo" 4,
+        wAbs 4 "ef" 0])],
     symbols := #[fnSym "f" ".Lf_end", { name := "eo", type := .object }, { name := "ef", type := .function }] }
 
 /-- Mapping runs and alignment: in `.text`, code, data, zero padding after data (a repeated `$d`
@@ -560,10 +566,20 @@ def runRefusal (dir : String) (rf : Refusal) : IO (Array String) := do
   let src := s!"{dir}/refused-{rf.tag}.s"
   IO.FS.writeFile src (f.prog.print f.opts)
   let (rc, _, err) ← run "as" #["--fatal-warnings", src, "-o", s!"{dir}/refused-{rf.tag}.o"]
-  if (rc == 0) != rf.asAccepts then
-    let did := if rc == 0 then "accepts" else "rejects"
-    let want := if rf.asAccepts then "accept" else "reject"
-    msgs := msgs.push s!"refusal {rf.tag}: as {did} it ({src}), expected it to {want}: {err}"
+  -- A rejection is `as` exiting 1 with an error (or, being fatal, a warning) at a line of the
+  -- source, as in the encoding oracle; an acceptance is 0 with none. Anything else (a crash,
+  -- a failure unrelated to the source) fails.
+  let diags := (err.splitOn "\n").filter fun l =>
+    let rest := l.drop (src.length + 1)
+    l.startsWith (src ++ ":") && !(rest.takeWhile Char.isDigit).isEmpty &&
+      let tail := rest.dropWhile Char.isDigit
+      tail.startsWith ": Error:" || tail.startsWith ": Warning:"
+  let rejected := rc == 1 && !diags.isEmpty
+  let accepted := rc == 0 && diags.isEmpty
+  if rf.asAccepts && !accepted || !rf.asAccepts && !rejected then
+    let want := if rf.asAccepts then "accept" else "reject (exit 1, a diagnostic on the source)"
+    msgs := msgs.push s!"refusal {rf.tag}: as exits {rc} with {diags.length} diagnostics on {src}, \
+      expected it to {want}: {err}"
   return msgs
 
 /-- The checked program's own relocations (`itemFixups` at the offsets of `Layout.finalLayout`),
@@ -613,6 +629,16 @@ def libBytes (c : CheckedProgram) (o : Obj) : Array String := Id.run do
               but as gives {actual}"
   return msgs
 
+/-- The checked program's section sizes (`Layout.finalLayout`'s, the local commons `as`
+allocates at the end of `.bss` included, in a `.bss` made for them alone too) against the
+object's. Returns a message per difference. -/
+def libSizes (c : CheckedProgram) (o : Obj) : Array String :=
+  (Layout.finalLayout c.program).sizes.toList.toArray.filterMap fun (n, size) =>
+    match o.secs.find? (·.name == n) with
+    | some a => if a.size == size then none
+      else some s!"section {n}: {a.size} bytes, the library's layout has {size}"
+    | none => some s!"section {n}: missing (the library's layout has {size} bytes)"
+
 /-! ## Driver -/
 
 /-- Checks one program under `t` (a random one made acceptable first, `accept`), prints the
@@ -639,11 +665,13 @@ def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := fals
   let (rc, _, err) ← run "as" #["--fatal-warnings", src, "-o", obj]
   if rc != 0 then return (#[s!"{tag}: as fails ({src}):\n{err}"], (0, 0, 0), replaced)
   let fm := { f with opts := { f.opts with typedImports := expectTypedImports t } }
-  let (msgs, counts) ← checkObj a64Oracle tag src obj fm (some (libFixups c))
-  let bmsgs ← match ← readObj tag obj with
-    | .ok o => pure ((libBytes c o).map (s!"{tag} ({src}, {obj}): " ++ ·))
-    | .error e => pure #[e]
-  return (msgs ++ bmsgs, counts, replaced)
+  -- The object is read once, for the model, the library's fixups, bytes and sizes.
+  match ← readObj tag obj with
+  | .error e => return (#[e], (0, 0, 0), replaced)
+  | .ok o =>
+    let (msgs, counts) ← compareObj a64Oracle fm o (some (libFixups c))
+    let msgs := msgs ++ libBytes c o ++ libSizes c o
+    return (msgs.map (s!"{tag} ({src}, {obj}): " ++ ·), counts, replaced)
 
 /-! ## The hooks' tests -/
 

@@ -533,9 +533,9 @@
   both the draft's expectations and the checked program's `itemFixups`; a mergeable section's
   label with a nonzero addend kept as the entry and the addend), the bytes `as` resolves (each
   instruction with only such fixups, its symbolic fragment resolved at `Layout.finalLayout`)
-  and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
+  and sizes (`Layout.finalLayout`'s, local commons included), the object read once, and the notes (`.note.GNU-stack`, no property note); fixtures cover every in-scope relocation
   kind with symbols and addends under each code model and with the opt-ins, and 13 refusal
-  fixtures check the checker's reasons and what `as` does with the unchecked program.
+  fixtures check the checker's reasons and what `as` does with the unchecked program (a rejection: exit 1 with a diagnostic on the source).
   `OracleArch` gained the five hooks Codex found on 16.8a, each tested by the oracle
   (`hookTests`: with the hook as on x86-64, a fixture fails or the checker refuses the draws):
   `absWordWidths` (4 and 8 on AArch64), `instrLog2Align` now also raising the alignment of a

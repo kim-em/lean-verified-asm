@@ -1425,15 +1425,17 @@ program, assembles it with `as --fatal-warnings`, and compares the object (`read
   assumption that `itemFixups` are `as`'s relocations;
 * every instruction whose fixups `as` resolves all (none, or a branch or `adr` within its
   section): the encoder's symbolic fragment resolved (`Fragment.resolve`) at its offset of
-  `Layout.finalLayout` must be `as`'s bytes;
+  `Layout.finalLayout` must be `as`'s bytes, and `Layout.finalLayout`'s section sizes (the
+  local commons at the end of `.bss` included) the object's;
 * `.note.GNU-stack` with no flags, and no property note.
 
 Only programs the checker accepts are assembled: a random program's data words the checker
 refuses under its target (a direct reference to a preemptible name, `ABS32` under PIE, a fold to
 a weak label, …) are replaced by constant words of the same width first, and the counts are
 reported. Fixtures cover every relocation kind in scope with symbols and addends under each code
-model and with the opt-ins (`b` and `bl` with addends included, the GOT to an undefined weak
-name, words in `.tdata` to ordinary names), the branches and `adr` `as` resolves, label differences of 1 to 8 bytes, a branch `check` relaxes (with a label difference
+model and with the opt-ins (`b` and `bl` with addends included, to a global and a local function of
+another section, the GOT to an undefined weak name, words in `.tdata` to ordinary names, `ABS32`
+ones forced by an `adrp`), the branches and `adr` `as` resolves, label differences of 1 to 8 bytes, a branch `check` relaxes (with a label difference
 and an alignment after it, against the relaxed layout), the mapping runs and
 alignments, the thread-local sections, the binding combinations, strings, names and `.comm`
 items. The checker's refusals are tested too: programs it must refuse, each with its reason, and
