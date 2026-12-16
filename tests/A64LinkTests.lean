@@ -842,4 +842,142 @@ def nx (c : Code) : AArch64Asm.Section :=
 
 end Emitters
 
+/-! ## Unaligned dynamic words and shared veneers -/
+
+-- A dynamic 8-byte word (`R_AARCH64_RELATIVE`, `R_AARCH64_ABS64`) must be 8-aligned: GNU `ld`
+-- emits one at any place without a diagnostic (black box). At offset 1 of an 8-aligned writable
+-- section: refused where the word is dynamic (under `pie` and `pic` to a defined label; under
+-- `nonPic` to an extern), accepted where it is static.
+def wordAtOff (sec : SectionName) (pad : Nat) (s : String) (al : Bool := true) :
+    AArch64Asm.Section :=
+  { name := sec,
+    items := (if al then [.align 3 .explicit] else []) ++ .zero pad :: [wordAt 8 (L s)] }
+#guard verdicts (prog [] [wordAtOff rw 1 ".Ld"]) == [true, false, false]
+#guard verdicts (prog [] [wordAtOff rw 4 "eo"]) == [false, false, false]
+#guard verdicts (prog [] [wordAtOff rw 8 ".Ld"]) == [true, true, true]
+#guard verdicts (prog [] [wordAtOff rw 8 "eo"]) == [true, true, true]
+-- Under `nonPic` a copy relocation or canonical PLT entry the program forces makes the word to
+-- a preemptible name static: `ld` resolves it at link time (black box, 2.42, 2.45.1, 2.46), in
+-- `.data.x` or `.rodata`. Without the opt-in the word to `eo` is dynamic.
+#guard verdicts (prog (adrpAdd "eo") [wordAtOff rw 4 "eo"]) (copy := true) == [true, false, false]
+#guard verdicts (prog (adrpAdd "eo") [wordAtOff rw 4 "eo"]) == [false, false, false]
+#guard ["eo", "ef", "cmn"].all fun s => [rw, .rodata].all fun sec =>
+  (verdicts (prog (adrpAdd s) [wordAtOff sec 4 s] [cmn]) (copy := true) (plt := true)).head? ==
+    some true
+-- A nullable name may stay a dynamic relocation however it is referenced (an undefined weak
+-- object a shared library defines).
+#guard (verdicts (prog [] [wordAtOff rw 4 "wo"] [wo]) (copy := true) (plt := true)).head? ==
+  some false
+#guard (verdicts (prog [] [wordAtOff rw 8 "wo"] [wo]) (copy := true) (plt := true)).head? ==
+  some true
+-- A direct name under `nonPic` (a local label, a hidden undefined symbol, which `ld` resolves
+-- in the executable) is static, in any section; a non-allocated section's words are static.
+#guard verdicts (prog [] [wordAtOff .rodata 1 ".Ld"]) == [true, false, false]
+#guard (verdicts (prog [] [wordAtOff rw 1 "hx"])).head? == some true
+#guard verdicts (prog [] [wordAtOff nw 1 "hx"]) == [true, true, true]
+-- Nullable but not preemptible: an undefined hidden weak name (`hw`) is resolved at link time
+-- under `nonPic`, to a definition in the executable or to 0 (black box). An undefined weak object
+-- of default visibility (`wo`) may be a shared library's, so its word is dynamic under `nonPic`
+-- too: refused for its alignment there, accepted aligned.
+#guard verdicts (prog [] [wordAtOff rw 1 "hw"]) == [true, false, false]
+#guard (errText (prog [] [wordAtOff rw 1 "wo"] [wo]) (tgt .nonPic)) ==
+  ["sections[2].items[2]: .8byte wo: an 8-byte word that may be a dynamic relocation must be \
+    8-aligned, but it is at offset 1 of section .data.x (GNU ld would emit an unaligned dynamic \
+    relocation without a diagnostic; align the word: .p2align 3 before it and before any label \
+    that names it)"]
+#guard verdicts (prog [] [wordAtOff rw 8 "wo"] [wo]) == [true, true, true]
+-- `wk` (an untyped weak import) is refused under `nonPic` whatever its alignment
+-- (`nullableFunctionWord`); under `pie` and `pic` it is an alignment case like any other.
+#guard (verdicts (prog [] [wordAtOff rw 1 "wk"])).drop 1 == [false, false]
+#guard (verdicts (prog [] [wordAtOff rw 8 "wk"])).drop 1 == [true, true]
+-- In a section not guaranteed an alignment of 8, the place's alignment is not known.
+#guard verdicts (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) == [true, false, false]
+#guard (errText (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) (tgt .pie)).head?.map
+  (·.endsWith "so its place's alignment is not known (GNU ld would emit an unaligned dynamic \
+    relocation without a diagnostic; align the word itself: .p2align 3 before it and before any \
+    label that names it)") == some true
+#guard (errText (prog [] [wordAtOff rw 1 ".Ld"]) (tgt .pie)) ==
+  ["sections[2].items[2]: .8byte .Ld: an 8-byte word that may be a dynamic relocation must be \
+    8-aligned, but it is at offset 1 of section .data.x (GNU ld would emit an unaligned dynamic \
+    relocation without a diagnostic; align the word: .p2align 3 before it and before any label \
+    that names it)"]
+-- That advice is right: `.p2align 3` before the word and its label fixes both a section not known
+-- to be 8-aligned and an odd offset (after the label, the label would name the padding).
+def alignedWord : AArch64Asm.Section :=
+  { name := rw, items := [.zero 1, .align 3 .explicit, Item.label ".Lw", wordAt 8 (L ".Ld")] }
+#guard verdicts (prog [] [alignedWord]) == [true, true, true]
+
+-- Two `b`/`bl` to one global symbol with different addends: GNU `ld` routes both
+-- through one veneer when out of reach, so one reaches the wrong address (black box,
+-- `tests/aarch64/veneer.sh`). A local label gets a veneer per addend. A branch to a
+-- non-preemptible label of its own section is always in reach (the section is at most 127 MiB
+-- and the target, addend included, in it): `bl f` and `bl f+4` from `.text` to `f` in `.text`.
+def blAt (s : String) (a : Int64) : AArch64Asm.Item := ins (.BL (A64ProgramTests.plus s a))
+#guard verdicts (prog [blAt "f" 0, blAt "f" 4]) == [true, true, false]
+-- Under `--pic` `f` is preemptible and may go through the PLT: only `bl f+4` is refused, for its
+-- addend, and `bl f` not at all (a target that may go through the PLT has no second addend).
+#guard (errText (prog [blAt "f" 0, blAt "f" 4]) (tgt .pic)) ==
+  ["sections[0].items[4]: bl (f + 4): a branch to \"f\"+4, which may go through the PLT \
+    (undefined, or preemptible under --pic), with a nonzero addend (the linker would apply it to \
+    the PLT stub)"]
+#guard verdicts (prog [blAt "f" 4, blAt "f" 4]) == [true, true, false]
+-- (A branch to a name not defined here has no addend at all, so only a definition is at risk.)
+def farSec : AArch64Asm.Section :=
+  { name := .custom ".far" { exec := true }, items := [Item.label ".Lfar", ret, ret] }
+#guard verdicts (prog [blAt ".Lfar" 0, blAt ".Lfar" 4] [farSec]) == [true, true, true]
+-- A global or hidden function in another section: refused, however many branches; one addend
+-- is fine. A branch from `.far` to it, in reach, does not count.
+def gfar (v : Visibility := .default) : Symbol :=
+  { name := "gfar", visibility := v, type := .function,
+    definition := some (.atLabel (.untilLabel ".Lgfar_end")) }
+def gfarSec (items : List AArch64Asm.Item := []) (n : Nat := 2) : AArch64Asm.Section :=
+  { name := .custom ".far" { exec := true },
+    items := Item.label "gfar" :: List.replicate n ret ++ Item.label ".Lgfar_end" :: items }
+#guard [Visibility.default, .hidden].all fun v =>
+  (verdicts (prog [blAt "gfar" 0, blAt "gfar" 4] [gfarSec] [gfar v])).head? == some false
+#guard (verdicts (prog [blAt "gfar" 0, blAt "gfar" 4, blAt "gfar" 8] [gfarSec]
+  [gfar .hidden])) == [false, false, false]
+#guard verdicts (prog [blAt "gfar" 4, blAt "gfar" 4] [gfarSec] [gfar .hidden]) ==
+  [true, true, true]
+#guard verdicts (prog [blAt "gfar" 4] [gfarSec [blAt "gfar" 0]] [gfar .hidden]) ==
+  [true, true, true]
+#guard (errText (prog [blAt "gfar" 0, blAt "gfar" 8] [gfarSec] [gfar .hidden])).head? ==
+  some "sections[0].items[3]: bl (gfar + 0): a branch to \"gfar\", which another branch names \
+    with a different addend: GNU ld routes both through one veneer when they are out of reach, \
+    so one would reach the wrong address (use one addend; or a local label beside the definition, \
+    but only if no other object's definition may replace the symbol, since a branch to the label \
+    bypasses that; or, to keep the symbol's binding, an indirect branch through a register \
+    holding its address plus the addend)"
+-- A branch whose addend leaves the target's section is refused for that alone, and implicates no
+-- other: `bl gfar+12` past the 8-byte `.far`, beside a valid `bl gfar`.
+#guard (errText (prog [blAt "gfar" 0, blAt "gfar" 12] [gfarSec] [gfar .hidden])).map
+  (·.startsWith "sections[0].items[4]: ") == [true]
+#guard (errText (prog [blAt "gfar" 0, blAt "gfar" 12] [gfarSec] [gfar .hidden])).all
+  fun e => (e.splitOn "one veneer").length == 1
+-- Many distinct addends, all within `gfar`'s section: one pass, and every branch is reported,
+-- each as a shared veneer and for nothing else.
+def manyAddends : List String :=
+  errText (prog ((List.range 200).map fun k => blAt "gfar" (4 * k.toInt64)) [gfarSec (n := 200)]
+    [gfar .hidden])
+#guard manyAddends.length == 200
+#guard manyAddends.all fun e => e.endsWith "which another branch names with a different addend: \
+  GNU ld routes both through one veneer when they are out of reach, so one would reach the \
+  wrong address (use one addend; or a local label beside the definition, but only if no other \
+  object's definition may replace the symbol, since a branch to the label bypasses that; or, to \
+  keep the symbol's binding, an indirect branch through a register holding its address plus the \
+  addend)"
+-- A weak definition beside the branches is not in reach: a strong one in another object may
+-- replace it (black box, 2.42, 2.45.1, 2.46: `bl w` and `bl w+4` to a weak `w` in `.text`,
+-- replaced by a strong `w` 512 MiB away, both reach `w` through one veneer). A strong one is.
+def wfn (b : Binding) : Symbol :=
+  { name := "wf", binding := b, type := .function,
+    definition := some (.atLabel (.untilLabel ".Lwf_end")) }
+def wfBody : List AArch64Asm.Item := [Item.label "wf", ret, ret, Item.label ".Lwf_end"]
+#guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak])).take 2 ==
+  [false, false]
+#guard (errText (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak]) (tgt .nonPic)).all
+  fun e => e.endsWith "holding its address plus the addend)"
+#guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .global])).take 2 ==
+  [true, true]
+
 end A64LinkTests

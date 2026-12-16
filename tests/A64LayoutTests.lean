@@ -642,6 +642,18 @@ def commBss (loc : Bool) (items : List AArch64Asm.Item) : AArch64Asm.Program :=
     symbols := [if loc then { c with binding := .«local» } else c] }
 #guard errs (commBss true [wordAt 4 (L "cx")]) == ["reference sections[0].items[0]"]
 #guard errs (commBss true [wordAt 8 (L "cx")]) == []
+-- At the boundary: `.bss` holds `2^32 - 1` bytes, so a local common aligned to 1 is at
+-- `2^32 - 1` (in range) and one aligned to 8 at `2^32` (out of range). Both the aligned start
+-- (not the cursor, nor the symbol's end) and the addend count.
+def commEdge (al : Nat) (items : List AArch64Asm.Item) : AArch64Asm.Program :=
+  let c : Symbol :=
+    { name := "cx", binding := .«local», type := .object, definition := some (.common 8 al) }
+  { sections := [{ name := .data, items }, { name := .bss, items := [.zero (2 ^ 32 - 1)] }],
+    symbols := [c] }
+#guard errs (commEdge 1 [wordAt 4 (L "cx")]) == []
+#guard errs (commEdge 1 [wordAt 4 (plus "cx" 1)]) == ["reference sections[0].items[0]"]
+#guard errs (commEdge 8 [wordAt 4 (L "cx")]) == ["reference sections[0].items[0]"]
+#guard errs (commEdge 8 [wordAt 8 (L "cx")]) == []
 -- A word relative to itself to a label of its own section, which `as` resolves: `as` checks the
 -- same value, global or not (black box), but the structural checker already refuses such a word
 -- in a section of `2^31` bytes or more (`wordMayOverflow`), so the value is in range.
@@ -683,7 +695,8 @@ def printed' : List (String × AArch64Asm.Program) :=
    ("words", words [wordAt 4 (plus ".Lx" 2147483639), wordAt 4 (rel (plus ".Lx" 2147483639)),
      wordAt 4 (rel (plus ".Lx" (-2147483648)))]),
    ("wordsglobal", wordsGlobal [wordAt 4 (plus "gx" 2147483647),
-     wordAt 4 (rel (plus "gx" 2147483647))])] ++
+     wordAt 4 (rel (plus "gx" 2147483647))]),
+   ("commedge", commEdge 1 [wordAt 4 (L "cx")])] ++
   (condClasses.zipIdx.flatMap fun ((b, r), k) =>
     [(s!"fwd{k}", fwd b (r - 8)), (s!"fwd{k}r", fwd b (r - 4)), (s!"bwd{k}", bwd b r),
      (s!"bwd{k}r", bwd b (r + 4))])
@@ -696,7 +709,8 @@ def rejected : List (String × AArch64Asm.Program) :=
   [("adrfwd", text [adr (L ".Lt"), .zero (2 ^ 20 - 4), Item.label ".Lt", Item.int 1 0]),
    ("adrbwd", bwd adr (2 ^ 20 + 4)),
    ("wordsfold", words [wordAt 4 (plus ".Lx" 2147483640)]),
-   ("wordsfoldrel", words [wordAt 4 (rel (plus ".Lx" 2147483640))])]
+   ("wordsfoldrel", words [wordAt 4 (rel (plus ".Lx" 2147483640))]),
+   ("wordsfoldcomm", commEdge 8 [wordAt 4 (L "cx")])]
 
 #guard printed'.all fun (_, p) => ok p
 #guard rejected.all fun (_, p) => p.check == []

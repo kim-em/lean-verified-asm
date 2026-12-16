@@ -107,13 +107,17 @@ structure Target where
   /-- Under `nonPic`, let direct references to extern data objects and common symbols rely on
   copy relocations, as GCC's `-no-pie` code does (`--assume-copy-relocs`; off by default).
   Whether `ld` makes the copy is a property of the whole link, which the checker cannot see:
-  the user guarantees the contract of *Copy relocations* in `docs/ASM-aarch64.md`. -/
+  the user guarantees the contract of *Copy relocations* in `docs/ASM-aarch64.md`, including
+  that the link keeps a forcing reference wherever it keeps a reference accepted on the strength
+  of the forcing (no `--gc-sections` of it alone). -/
   assumeCopyRelocs : Bool := false
   /-- Under `nonPic`, let direct references to extern functions (their addresses, as in
   `adrp x0, f; add x0, x0, :lo12:f`) rely on canonical PLT entries, as GCC's `-no-pie` code does
   (`--assume-canonical-plt`; off by default). Whether `ld` makes the function's PLT entry its
   address in every module is a property of the whole link, which the checker cannot see: the
-  user guarantees the contract of *Canonical PLT entries* in `docs/ASM-aarch64.md`. -/
+  user guarantees the contract of *Canonical PLT entries* in `docs/ASM-aarch64.md`, including
+  that the link keeps a forcing reference wherever it keeps a reference accepted on the strength
+  of the forcing. -/
   assumeCanonicalPlt : Bool := false
   deriving Repr, Inhabited
 
@@ -552,18 +556,18 @@ in the symbol table or of local binding, or a local common symbol) into: `l`'s o
 section plus the addend, at the layout `L`, the addend of a relocation against the section
 symbol. Black box (2.42, 2.45.1, 2.46): `as` refuses the word unless that value is in
 `(-2^32, 2^32)` ("value of … too large for field of 4 bytes"), `ABS32` and `PREL32` alike; a
-local common symbol at offset `o` of `.bss` is folded the same way (`.4byte x` with a local
-`x` at `2^16`, at 2 bytes, is refused). A name `as` keeps in the relocation is not folded, and
-`as` then checks only the addend against the field: a global one, and a label of a mergeable
-section when the addend is nonzero or the word is PC-relative (black box: with `.Lx` at `2^16`
-in `.rodata.cst8`, `.2byte .Lx+1` and `.2byte .Lx-.` are relocations against `.Lx`, while
-`.2byte .Lx` is refused). The checker's own addend bound (`addendOk`) is tighter. `as` 2.46
+local common symbol at offset `o` of `.bss` is folded the same way (black box, for 2 bytes:
+`.2byte x` with a local `x` at `2^16` of `.bss` is refused). A name `as` keeps in the
+relocation is not folded, and `as` then checks only the addend against the field: a global one,
+and a label of a mergeable section when the addend is nonzero or the word is PC-relative
+(black box: with `.Lx` at `2^16` in `.rodata.cst8`, `.2byte .Lx+1` and `.2byte .Lx-.` are
+relocations against `.Lx`, while `.2byte .Lx` is refused). The checker's own addend bound (`addendOk`) is tighter. `as` 2.46
 also keeps a defined local function's symbol (`docs/ASM-aarch64.md`, `localfn.json`), so for
 one the bound is stricter than `as`. Offsets past `2^63`, where `as`'s 64-bit arithmetic wraps,
-are refused by this rule as a matter of policy, not because `as` refuses them. A same-section
-word relative to itself is resolved by `as`, not folded; the structural checker bounds its
-section below `2^31` (`wordMayOverflow`) and its addend is in `[-2^31, 2^31)`, so the value
-tested here is in range for it. -/
+are refused by this rule as a matter of policy, not because `as` refuses them, and the message
+says so. A same-section word relative to itself is resolved by `as`, not folded; the structural
+checker refuses it unless the section's size bound plus `|A|` is below `2^31`
+(`wordMayOverflow`), so the value tested here is in range for it. -/
 def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   if !(r.field matches .data _ 4) || N.ex.contains r.sym then none else
   let place : Option (String × Nat) := match L.labels[r.sym]? with
@@ -575,10 +579,15 @@ def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   | none => none
   | some (ls, o) =>
     let v : Int := (o : Int) + r.addend
-    if -2 ^ 32 < v && v < 2 ^ 32 then none else
-    some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: GNU as folds it to \
-      section {ls} plus {v} (the offset of {repr r.sym} plus the addend), which is not in \
-      (-2^32, 2^32), and refuses it"
+    if -2 ^ 32 < v && v < 2 ^ 32 then none
+    else if v.natAbs < 2 ^ 63 then
+      some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: GNU as folds it to \
+        section {ls} plus {v} (the offset of {repr r.sym} plus the addend), which is not in \
+        (-2^32, 2^32), and refuses it"
+    else
+      some s!"the 4-byte word to {repr r.sym}{AArch64.addendText r.addend}: folded, it is section \
+        {ls} plus {v} (the offset of {repr r.sym} plus the addend), beyond 2^63, where GNU as's \
+        64-bit arithmetic wraps: the checker refuses it as a matter of policy"
 
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
@@ -752,6 +761,93 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool
         {repr f.symbol}{AArch64.addendText f.addend}, at offset {off} of section {ls} (aligned to \
         {al}), not a multiple of {scale}")
 
+/-- Whether the loader may relocate an 8-byte absolute word `r` in section `s` under `cm`
+(`R_AARCH64_ABS64` or `R_AARCH64_RELATIVE`), conservatively: in any allocated section, writable or
+not, under `pie` or `pic` for every symbol, and under `nonPic` for a name that may bind outside the
+executable, `preempt` (`Symbol.preemptible`: of default visibility, and undefined or common), unless
+it is not nullable and the program forces a copy relocation or a canonical PLT entry for it
+(`SymInfo.copyForced`, `cpltForced`). A word exempted so relies on the forcing evidence: that a
+forcing reference survives the link whenever the word does (is not in a section `--gc-sections`
+discards while it keeps the word) is the opt-ins' whole-link contract, which `kindOk` assumes too
+for the references it accepts on that evidence (*Forcing references must survive the link* in
+`docs/ASM-aarch64.md`). With one forced, `ld` resolves the word at link time to the copy or the
+entry (black box, 2.42, 2.45.1, 2.46: in a non-PIE executable, `.8byte` at offset 1 or 4 of `.data`
+or `.rodata` to a shared library's object with an `adrp` to it, or to its function, gets no dynamic
+relocation, and the word holds the address the library sees; without the `adrp`, the word in `.data`
+to the object gets an `R_AARCH64_ABS64`). Nullability alone does not make a word dynamic: an
+undefined hidden weak name is resolved at link time, to a definition in the executable or to 0
+(black box, the same versions: `.8byte hw` at offset 1 of `.data`, `hw` hidden and weak, absent,
+defined in another object, or defined only by a shared library of the link, gets no dynamic
+relocation and holds 0, the definition's address, and 0). Any other name under `nonPic` (a local
+label, a defined non-preemptible symbol, a hidden undefined one) is resolved statically into the
+executable, and a non-allocated section's words are resolved statically too. -/
+def dynWord (cm : CodeModel) (s : Section) (si : SymInfo) (preempt : Bool) (r : Ref) : Bool :=
+  r.field == .data false 8 && !r.got && s.name.flags.alloc &&
+    (cm != .nonPic || (preempt && (si.nullable || !(si.copyForced || si.cpltForced))))
+
+/-- A dynamic 8-byte word (`dynWord`) at offset `off` of section `s` must be at a multiple of 8:
+the AAELF64 dynamic relocations need an aligned place, and GNU `ld` emits one at any place
+without a diagnostic (black box, 2.42, 2.45.1, 2.46: `.8byte` at offset 1, 2 or 4 of an 8-aligned
+`.data` gives an unaligned `R_AARCH64_RELATIVE` or `R_AARCH64_ABS64`). The place is known to be
+aligned only when the section is guaranteed an alignment of 8 (`Names.align`) and `off` is a
+multiple of 8. -/
+def dynWordAlignIssue (N : Names) (s : Section) (off : Nat) : Option String :=
+  let al := N.align.getD s.name.name 1
+  if al % 8 == 0 && off % 8 == 0 then none
+  else if al % 8 != 0 then
+    some s!"an 8-byte word that may be a dynamic relocation must be 8-aligned, but section \
+      {s.name.name} is guaranteed an alignment of {al} only, so its place's alignment is not \
+      known (GNU ld would emit an unaligned dynamic relocation without a diagnostic; align the \
+      word itself: .p2align 3 before it and before any label that names it)"
+  else
+    some s!"an 8-byte word that may be a dynamic relocation must be 8-aligned, but it is at \
+      offset {off} of section {s.name.name} (GNU ld would emit an unaligned dynamic relocation \
+      without a diagnostic; align the word: .p2align 3 before it and before any label that names \
+      it)"
+
+/-- Whether the `b`/`bl` reference `r` in section `s` may need a veneer that it shares with another
+branch to its symbol: `as` leaves it to the linker (not `Ref.resolvedByAs`, given the symbol's facts
+`si`), its symbol is a label of this program exported to the symbol table (which `as` keeps in the
+relocation), its addend passes the addend rules (`addendIssue`; a branch that fails them is refused
+on its own and implicates no other), and the branch is not guaranteed in reach. A target that may go
+through the PLT (`maybePlt`: undefined, or preemptible under `--pic`) is left out: a branch to it
+with an addend is refused on its own (`bRuleErrors`), so the valid ones all have addend 0. A branch
+is in reach when its target is a label of `s` itself that is not weak: the addend rules keep the
+target, addend included, in `s` (`addendIssue`), and an executable section is at most 127 MiB, so
+the branch reaches wherever `ld` places `s`. A weak definition may be replaced at static link time
+by a strong one anywhere (black box, 2.42, 2.45.1, 2.46: `bl w` and `bl w+4` to a weak `w` beside
+them in `.text`, replaced by a strong `w` 512 MiB away in another object, both reach `w` through one
+veneer). Only this program's branches are seen: a conflict between them and another object's
+branches to the same symbol (two checked objects, say, one defining `f` and branching to `f+4`, the
+other branching to its import `f`) is the caller's, a whole-link requirement. -/
+def veneerShared (cm : CodeModel) (N : Names) (L : Layout.Layout) (s : Section) (si : SymInfo)
+    (r : Ref) : Bool :=
+  (r.field matches .branch26 _) && !r.resolvedByAs si && !maybePlt cm N r.sym &&
+    (addendIssue N L r).isNone &&
+    match L.labels[r.sym]? with
+    | some (ls, _) => N.ex.contains r.sym && (ls != s.name.name || si.weak)
+    | none => false
+
+/-- The symbols that two `b`/`bl` of the program that may need a veneer (`veneerShared`) name
+with different addends. GNU `ld` routes every such branch out of reach through one veneer,
+which goes to the symbol plus one of the addends, so the other branch reaches the wrong address
+without a diagnostic (black box, 2.42, 2.45.1, 2.46: `bl f` and `bl f+4` to a global or hidden
+`f` 512 MiB away both reach `f`; `tests/aarch64/veneer.sh`). A local label, written against its
+section symbol (or, by `as` 2.46, a local function's own symbol), gets a veneer per addend.
+Whether a branch to another section or another object is out of reach is not known here, so
+every such pair is refused. One pass: the first addend per symbol, and `none` once a second
+one is seen. -/
+def sharedVeneers (t : Target) (p : Program) (N : Names) (L : Layout.Layout) :
+    Std.HashSet Kraken.Label :=
+  let adds : Std.HashMap Kraken.Label (Option Int) := p.sections.foldl (init := {}) fun m s =>
+    s.items.foldl (init := m) fun m it => (itemRefs it).foldl (init := m) fun m r =>
+      if !veneerShared t.codeModel N L s (N.info t.codeModel s r.sym) r then m
+      else match m[r.sym]? with
+        | none => m.insert r.sym (some r.addend)
+        | some (some a) => if a == r.addend then m else m.insert r.sym none
+        | some none => m
+  adds.fold (init := {}) fun S l a => if a.isNone then S.insert l else S
+
 /-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
 every reference of every item by `refMessage?`, with the evidence of copy relocations and
 canonical PLT entries (`SymInfo.copyForced`, `cpltForced`: under `nonPic`, opted in, and some
@@ -762,12 +858,24 @@ that `foldIssue` allows. -/
 def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let cm := t.codeModel
   let F := p.forced cm t.assumeCopyRelocs t.assumeCanonicalPlt
+  let V := sharedVeneers t p N L
   p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
     let pos := Pos.item si ii
     let info (l : Kraken.Label) : SymInfo := withForced F l (N.info cm s l)
     let txt := itemText it
     let refs := (itemRefs it).filterMap fun r =>
-      (refMessage? t N L s (info r.sym) r).map fun w => Error.reference pos s!"{txt}: {w}"
+      let w := (refMessage? t N L s (info r.sym) r).orElse fun _ =>
+        if V.contains r.sym && veneerShared cm N L s (info r.sym) r then
+          some s!"a branch to {repr r.sym}{AArch64.addendText r.addend}, which another branch \
+            names with a different addend: GNU ld routes both through one veneer when they are \
+            out of reach, so one would reach the wrong address (use one addend; or a local label \
+            beside the definition, but only if no other object's definition may replace the \
+            symbol, since a branch to the label bypasses that; or, to keep the symbol's binding, \
+            an indirect branch through a register holding its address plus the addend)"
+        else if dynWord cm s (info r.sym) (N.syms[r.sym]?.any (·.preemptible cm)) r then
+          dynWordAlignIssue N s (L.offset (si, ii))
+        else none
+      w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
       if !refs.isEmpty then refs else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i

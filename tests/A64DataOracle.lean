@@ -186,8 +186,11 @@ thread-local, and allocated if the word's section is, either no symbol's or a lo
 defined at it (not weak, not common), at an address within the label's section (by the model,
 `layout`), and under non-PIC an absolute 8-byte word in writable data to an extern object
 that is not weak; and a difference of two such labels of one section that is not mergeable, of 4 or 8
-bytes, or of 2 (1) in a section of fewer than 32768 (128) bytes. Nothing in it is preemptible,
-needs a text relocation, folds to a weak label or may overflow. -/
+bytes, or of 2 (1) in a section of fewer than 32768 (128) bytes. An absolute 8-byte word the
+loader may relocate (in an allocated section, under `--pie` or `--pic` any, under non-PIC one to
+an extern object or an undefined weak name of default visibility) is also at a multiple of 8, in
+a section aligned to 8. Nothing in it is preemptible, needs a text relocation, folds to a weak
+label, may overflow or is a dynamic relocation at an unaligned place. -/
 def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run do
   let m := layout a64Oracle f
   let nonPic := match t.codeModel with | .nonPic => true | _ => false
@@ -226,6 +229,13 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
           (off : Int) + a ≤ e.bytes.size
       | none => false
     | _, _ => false
+  -- A word the loader may relocate is at a multiple of 8 of a section aligned to 8.
+  let mayRelocate (l : String) : Bool := !nonPic || externObject l ||
+    (weakUndef l && (f.prog.symbols.find? (fun (sy : Symbol) => sy.name == l)).any
+      (·.visibility == Visibility.default))
+  let aligned8 (sn : SectionName) (si ii : Nat) : Bool :=
+    (m.secs.find? (fun (e : ESec) => e.name == sn.name)).any (·.log2Align ≥ 3) &&
+      ((m.items[si]?.bind (·[ii]?)).map (·.1 % 8 == 0)).getD false
   let mut out : Std.HashSet (Nat × Nat) := {}
   for ((sn, es), si) in f.exps.zipIdx do
     for (e, ii) in es.zipIdx do
@@ -233,9 +243,11 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
       -- (resolved at link time to a defined label); absolute words in allocated storage, and
       -- under non-PIC in a non-allocated section too.
       let ok : Bool := match e with
-        | .absW 8 l a => (okSec sn && absOk sn && (okTarget sn l a || (nonPic && sn.flags.write && externObject l))) ||
-            (nonPic && !sn.flags.alloc && okTarget sn l a) ||
-            (okSec sn && sn.flags.write && a == 0 && weakUndef l)
+        | .absW 8 l a =>
+          ((okSec sn && absOk sn && (okTarget sn l a || (nonPic && sn.flags.write && externObject l))) ||
+            (okSec sn && sn.flags.write && a == 0 && weakUndef l)) &&
+              (!mayRelocate l || aligned8 sn si ii) ||
+            (nonPic && !sn.flags.alloc && okTarget sn l a)
         | .absW 4 l a => nonPic && okTarget sn l a
         | .pcW _ l a => okTarget sn l a
         | .diffW n l1 l2 =>
@@ -358,9 +370,10 @@ def kindsCode (direct : List String) (gotSyms : List String) (callSyms : List St
     out := out ++ #[pRel (gotPage s) [r "ADR_GOT_PAGE" s], pRel (gotLo s) [r "LD64_GOT_LO12_NC" s]]
   for s in callSyms do
     out := out ++ #[pRel (ins (.BL (L s))) [r "CALL26" s], pRel (ins (.B (L s))) [r "JUMP26" s]]
-  -- With aligned addends, to the hidden function `hf` of another section (never through the PLT).
+  -- With an aligned addend, to the hidden function `hf` of another section (never through the
+  -- PLT): one addend for both, since two would share a veneer (`Interface.sharedVeneers`).
   out := out ++ #[pRel (ins (.BL (plus "hf" 8))) [r "CALL26" "hf" 8],
-    pRel (ins (.B (plus "hf" 12))) [r "JUMP26" "hf" 12]]
+    pRel (ins (.B (plus "hf" 8))) [r "JUMP26" "hf" 8]]
   -- To the local function `lhf` of that section: kept too (against the section symbol).
   out := out ++ #[pRel (ins (.BL (L "lhf"))) [r "CALL26" "lhf"],
     pRel (ins (.B (plus "lhf" 4))) [r "JUMP26" "lhf" 4]]
@@ -395,9 +408,10 @@ def kindsSyms : List Symbol :=
     objSym "w" 72 (v := .hidden) (al := 3)]
 
 /-- Words in `.tdata` to ordinary (not TLS) names the code model lets the program reach
-directly: absolute and PC-relative. -/
+directly: absolute and PC-relative, each absolute one 8-aligned (under `--pie` and `--pic` it
+is a dynamic relocation, `Interface.dynWordAlignIssue`). -/
 def tdataWords (direct : List String) : Array (PItem A) :=
-  #[pAlign 3] ++ (direct.filter (· != "hx")).toArray.flatMap fun s => #[wAbs 8 s 8, wPc 4 s 0, wPc 8 s 4]
+  (direct.filter (· != "hx")).toArray.flatMap fun s => #[pAlign 3, wAbs 8 s 8, wPc 4 s 0, wPc 8 s 4]
 
 /-- The relocation kinds under the code model `cm` (`nonPic`: `ABS32` words too; `pic`: the
 global definitions `d` and `f` are preemptible, so they are reached through the GOT and the

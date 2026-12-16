@@ -768,7 +768,8 @@ alone and beside a forcing `adrp`. Binutils 2.42, 2.45.1 and 2.46 agree on every
 
 The whole-link contract is the user's, as on x86-64 (see *Copy relocations* in
 [`ASM-x86_64.md`](ASM-x86_64.md)): `ld` makes the copy, nothing in another module binds the
-name to its own definition, and the provider's `st_size` is the object's size. The contract
+name to its own definition, the provider's `st_size` is the object's size, and a forcing
+reference survives the link (see *Forcing references must survive the link* below). The contract
 also covers alignment. `ld` chooses the alignment of the copy itself (black box), so a scaled
 `:lo12:` access to a copied object (an `ldr`/`str` of 2, 4 or 8 bytes) must be at a multiple of
 its size, which the provider's definition must allow. If it is not, `ld` reports an error; it
@@ -819,6 +820,19 @@ reference that forces `puts`'s entry, and an `ABS32` word relies on it: both hol
 address, and a call through the 8-byte word reaches `puts`. Without the opt-in, or under `--pie` or
 `--pic`, the checker refuses them.
 
+**Forcing references must survive the link.** Both opt-ins count a forcing reference
+(`Check.forcesCopy`, `Check.forcesCanonicalPlt`) wherever it is in the program, and accept some
+other references on the strength of that evidence: a direct reference that relies on the copy or the
+entry without forcing it (a writable `:lo12:`, an `ABS32`, through `kindOk`), and a writable 8-byte
+word whose alignment check is skipped because the name is forced (`dynWord`). For those references
+only, the link must keep a forcing reference whenever it keeps them; this is part of the whole-link
+contract, the user's. A section discarded by `--gc-sections` or a linker script's `/DISCARD/` takes
+its forcing references with it, and `ld` may then leave such a word as a dynamic `ABS64`, at a place
+the checker did not require to be 8-aligned. References that are valid without the opt-in (a GOT
+load, a branch to an imported function) need no forcing reference, so if only those survive, the
+forcing section may go. Keep the forcing reference in a section the link retains (the one that
+relies on it, say), or link without discarding it.
+
 **Rules that need the layout.** These also apply under every code model:
 
 * **Addends.** A relocated reference to a label of this program stays within the label's
@@ -846,8 +860,10 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   `.2byte .Lx-.` are relocations against `.Lx`, while `.2byte .Lx` is refused). `as` 2.46 also
   keeps a defined local function's symbol (see `localfn.json` below), so for one the checker's
   bound is stricter than `as`. Offsets past `2^63`, where `as`'s 64-bit arithmetic wraps, are
-  refused as a matter of policy. A same-section word relative to itself is resolved by `as`, not folded; the
-  structural checker keeps its section below `2^31` bytes (`wordMayOverflow`), so it is in range.
+  refused as a matter of policy, and the message says so. A same-section word relative to itself
+  is resolved by `as`, not folded. The structural checker refuses it unless the section's size
+  bound plus `|A|` is below `2^31` (`wordMayOverflow`): a word with the addend `2^31 - 1` is
+  refused even in a 16-byte section. So the folded value is in range.
 * **Scaled `:lo12:` accesses** (`LDST16`, `LDST32`, `LDST64_ABS_LO12_NC`: a load, store or
   `prfm` of 2, 4 or 8 bytes) to `l + a`, for a label of this program, are at a multiple of the
   access size at the final layout. The label's section must also be guaranteed that alignment
@@ -873,6 +889,48 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   `ldr x0, [x0, :lo12:f]` and `f+8` ("relocation truncated to fit") and links `f+4`. The alignment of a copied object, which `ld` chooses, and of another object's
   label (an undefined hidden symbol) is not known here: a misaligned access to one is the
   user's, and `ld` refuses it rather than mislinking.
+* **Dynamic words are 8-aligned.** An 8-byte absolute word that may be a dynamic relocation is at a
+  multiple of 8 at the final layout, in a section guaranteed an alignment of 8 (`dynWord`,
+  `dynWordAlignIssue`). "May be": in an allocated section, writable or not, under `pie` and `pic`
+  always (`R_AARCH64_RELATIVE` or `R_AARCH64_ABS64`); under `nonPic`, to a preemptible name (of
+  default visibility, undefined or common) unless it is not nullable and the program forces a copy
+  relocation or a canonical PLT entry for it (`copyForced`, `cpltForced`). The AAELF64 dynamic
+  relocations need an aligned place, and `ld` emits an unaligned one without a diagnostic. Black
+  box, 2.42, 2.45.1 and 2.46: `.8byte` at offset 1, 2 or 4 of an 8-aligned `.data` gives an
+  unaligned `R_AARCH64_RELATIVE` (`-pie`, `-shared`) or `R_AARCH64_ABS64` (a shared library's
+  object; also non-PIE). glibc under QEMU applies them correctly, but the place does not meet the
+  ABI's requirement. In a non-PIE executable, the same word at offset 1 or 4 of `.data` or `.rodata`
+  to a shared library's object that an `adrp` copies, or to its function (a canonical PLT entry),
+  gets no dynamic relocation, and holds the address the library sees; a direct name (a local label,
+  a defined non-preemptible symbol, a hidden undefined one) is resolved statically too, and so is an
+  undefined hidden weak name, nullable but not preemptible: `.8byte hw` at offset 1 of `.data` gets
+  no dynamic relocation and holds 0 when `hw` is absent or only a shared library defines it, and its
+  address when another object does. In a section not guaranteed 8-alignment the place's alignment is
+  not known, and the checker says so; the fix for either is `.p2align 3` before the word and before
+  any label that names it (after the label, the label would name the padding). Both this rule and
+  the scaled `:lo12:` rule rely on the final link keeping each input section's alignment, which
+  `ld`'s default scripts do: a linker script that lowers it (`SUBALIGN`, say `SUBALIGN(1)` in a PIE,
+  which can place an 8-aligned input section after a one-byte contribution) is outside the contract,
+  the user's, and `.p2align 3` cannot help there.
+* **One addend per branch target.** No two `b`/`bl` of the program that `as` leaves to the linker
+  name one global symbol with different addends (`sharedVeneers`), unless they are guaranteed in
+  reach (`veneerShared`). Out of reach, `ld` routes every such branch through one veneer, which goes
+  to the symbol plus one of the addends, so the other branch reaches the wrong address, silently.
+  Black box, 2.42, 2.45.1 and 2.46 (`tests/aarch64/veneer.sh` on the link-model branch): `bl f` and
+  `bl f+4` to a global or hidden `f` 512 MiB away both reach `f`. To a local label, written against
+  its section symbol, `ld` makes a veneer per addend (and so for a local function, whose symbol `as`
+  2.46 keeps). A branch to a label of its own section that is neither preemptible nor weak is in
+  reach: the addend rules keep its target, addend included, in the section, which is at most 127
+  MiB. A weak definition is not: a strong one in another object may replace it (black box, the same
+  versions: `bl w` and `bl w+4` to a weak `w` beside them in `.text`, replaced by a strong `w` 512
+  MiB away, both reach `w` through one veneer). Whether any other branch is out of reach is not
+  known here, so every such pair is refused. A branch whose addend the addend rules refuse is
+  reported for that alone and implicates no other branch. The check sees only this program's
+  branches, so it does not rule out a conflict at the final link: one checked object may define `f`
+  and branch to `f+4` from another section while another checked object branches to its import `f`,
+  and if both are out of reach they share a veneer. That no two branches to one symbol across all
+  the inputs of the final link, pairs split between two checked objects included, carry different
+  addends where either may need a veneer is a whole-link requirement, the caller's.
 * **Non-allocated sections.** From an allocated section, no `adrp`, `:lo12:`, data word, branch
   or GOT form names a label of a non-allocated one, since that section is not loaded. Black box:
   `ld` fills the GOT slot of such a symbol with its offset in the section. The checker sees only
