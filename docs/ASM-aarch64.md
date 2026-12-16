@@ -1078,18 +1078,24 @@ facts the rules depend on:
   `[-2^32, 2^32)`) and `PREL32` as signed (`[-2^31, 2^31)`), but never checks `ADR_GOT_PAGE`:
   past ±4 GiB the page silently wraps.
 * **Copy relocations and canonical PLT entries come from code too.** In a non-PIE link, a
-  PC-relative reference that takes an address (`adrp`, and other forms by section; not a
-  `b`/`bl`, which goes through an ordinary PLT entry) makes `ld` copy a shared library's object,
-  as on x86-64, or give its function a canonical PLT entry, unlike x86-64, where `leaq f(%rip)`
-  alone gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries").
-  Under `-pie` and `-shared`, `ld` refuses `adrp` to such a name instead (see "What `ld`
-  refuses"). The forcing rules are under "Copy relocations" and "Canonical PLT entries".
+  PC-relative reference that takes an address (`adrp`, and other forms by section; not a `b`/`bl`,
+  which goes through an ordinary PLT entry) makes `ld` copy a shared library's object, as on
+  x86-64, or give its function a canonical PLT entry, unlike x86-64, where `leaq f(%rip)` alone
+  gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries"). The
+  entry needs a typed reference: when both the reference and the provider's export are untyped
+  (`STT_NOTYPE`), `ld` copies the function's bytes into data instead (`R_AARCH64_COPY`), and a
+  call through the address faults (see "Canonical PLT entries"). Under `-pie` and `-shared`, `ld`
+  refuses `adrp` to such a name instead (see "What `ld` refuses"). The forcing rules are under
+  "Copy relocations" and "Canonical PLT entries".
 * **What `ld` refuses.** Under `-pie` and `-shared`, `ld` refuses `adrp` to a name that may bind
-  externally ("recompile with -fPIC"), `ABS32` words, and, under `-z text`, an `ABS64` word in an
-  allocated read-only section that needs a dynamic relocation (a text relocation; a word in a
-  non-allocated section is resolved at link time). Under `-pie` that includes `adrp` to a
-  default-visibility undefined weak name, and `ld` also refuses a `PREL32` word in `.rodata` to one.
-  A misaligned scaled `:lo12:` access is a link error, not a mislink.
+  externally ("recompile with -fPIC"), an `ABS32` word in loaded data (the link oracle's case is a
+  `.4byte` in `.data`; an `ABS32` in a non-allocated section, such as a DWARF section offset to
+  `.debug_line`, is a link-time offset, not a loaded address), and, under `-z text`, an `ABS64`
+  word in an allocated read-only section that needs a dynamic relocation (a text relocation; a
+  word in a non-allocated section is resolved at link time). Under `-pie` that includes `adrp` to
+  a default-visibility undefined weak name, and `ld` also refuses a `PREL32` word in `.rodata` to
+  one. A misaligned scaled `:lo12:` access is a link error, not a mislink. The checker's rule is
+  broader than `ld`'s `ABS32` refusal: it accepts `ABS32` only under `nonPic`, in any section.
 * **What `ld` links wrongly, without a diagnostic.** These are the references the checker
   refuses (see "References `ld` links wrongly"). To a weak symbol that stays undefined (nothing in
   the link defines it; the checker's rules are on the input's undefined weak names, whether or
@@ -1198,8 +1204,10 @@ The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has 
   range but never `ADR_GOT_PAGE`'s (black box, 2.42, 2.45.1 and 2.46: past ±4 GiB the page
   silently wraps, as the link oracle's `got-fwd-over` case in `tests/A64LinkSample.lean` shows).
   The link unit's size does not guarantee it: two addresses less than 4 GiB apart can have pages
-  4 GiB apart. It is an obligation on the final layout: a 4 GiB window at a page boundary that
-  holds both the `adrp` and the GOT slot it names (`RelocKind.inRange_page_of_window`).
+  4 GiB apart. It is an obligation on the final layout: the page displacement from the `adrp` to
+  the GOT slot it names fits, in `[-2^32, 2^32)` (a displacement of exactly `-2^32` is valid). A
+  4 GiB window at a page boundary that holds both is one sufficient way to establish it
+  (`RelocKind.inRange_page_of_window`); no such window holds a pair `-2^32` apart.
 
 `RelocKind.InRange k t p` is `RelocKind.Fits k (RelocKind.value k t p)`, a bound on the linker's
 64-bit value, kind by kind:
@@ -1664,9 +1672,10 @@ Notes on the table:
 * A fragment with a GOT kind is resolved with `Fragment.resolveWith (withGot L G) pc`, the
   symbols at `L` and their slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments").
   `Fragment.resolve L`, with one address per symbol, refuses them.
-* What the code model allows of each kind is `CodeModel.kindOk` (see "The link check"), and what
-  each needs at the final link is `RelocKind.InRange` (see "The small model and the
-  per-relocation bounds").
+* What the code model allows of each kind is `CodeModel.kindOk` (see "The link check"). At the
+  final link each needs its range, `RelocKind.InRange`, and, for the scaled `:lo12:` kinds, a
+  target that is a multiple of the access size, which `InRange` does not say and
+  `RelocKind.apply` also checks (see "The small model and the per-relocation bounds").
 
 **Relocations the linker makes.** `R_AARCH64_COPY` (1024), `GLOB_DAT` (1025), `JUMP_SLOT` (1026)
 and `RELATIVE` (1027) are never emitted. They are `ld`'s, and the link model gives their effect:
@@ -1674,8 +1683,9 @@ copies and canonical PLT entries as `inUnit` names, filled GOT slots (`GotFilled
 through `Veneer`, and load-time values (see "The range theorem"). The link oracle checks
 some of them exactly: the copy relocations of its copy samples and cases, and the `JUMP_SLOT` of a
 dynamic call to an undefined weak name. For the non-PIE and PIE executables linked against a
-provider library (`libprov.so`), it checks only that each reference to a name the library
-supplies stays dynamic, with any of a `GLOB_DAT`, `ABS64` or `JUMP_SLOT` relocation.
+provider library (`libprov.so`), it checks only that there is at least one dynamic relocation
+(any of `GLOB_DAT`, `ABS64` or `JUMP_SLOT`) per tested name the library supplies, and no copy
+relocation; it does not match relocations to reference sites.
 `IRELATIVE` (1032) is out of scope: the program cannot define an ifunc.
 
 **Kinds not in scope**, each refused by the checker or not expressible in Kraken's AST:
