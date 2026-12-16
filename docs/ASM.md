@@ -772,13 +772,15 @@ A kind with `viaGot` (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, milestone
 to the symbol's GOT slot rather than the symbol. `Fragment.resolveWith S pc f` (and
 `Fixup.valueWith`) take a symbol map per kind, `S k l` the address a fixup of kind `k` against
 `l` uses, and `withGot L G` is the map of a link with a GOT: the symbols at `L`, their slots at
-`G` for the `viaGot` kinds. `Fixup.value L` is `valueWith` with `fun _ => L`, by `rfl`
-(`Fixup.value_eq_valueWith`). `Fragment.resolve L` refuses a fragment with a `viaGot` fixup
-(`Fragment.hasGot`; one address per symbol can't say where its slot is), its error pointing to
-`resolveWith (withGot L G)`; on any other fragment it is `resolveWith` with `fun _ => L`
-(`Fragment.resolve_eq_resolveWith`, under `hasGot f = false`), and so the same as under
-`withGot L G`. `tests/ToyArch.lean` checks that both equal the bodies they had before (by
-`rfl`, and for `resolve` on fragments with no GOT fixup, which every toy fragment is). The AArch64
+`G` for the `viaGot` kinds (a slot missing from `G` is "no GOT slot for l", not an undefined
+symbol). The symbol-only entry points refuse what one address per symbol can't say, where a
+slot is: `Fixup.value L` a fixup of a `viaGot` kind, its error pointing to
+`valueWith (withGot L G)`, and `Fragment.resolve L` a fragment with one (`Fragment.hasGot`),
+pointing to `resolveWith (withGot L G)`. On anything else they are `valueWith` and
+`resolveWith` with `fun _ => L` (`Fixup.value_eq_valueWith`, `Fragment.resolve_eq_resolveWith`,
+under the hypothesis that there is no GOT kind), and so the same as under `withGot L G`.
+`tests/ToyArch.lean` checks that both equal the bodies they had before on such fixups and
+fragments (every toy one). The AArch64
 instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
 `X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).
 `tests/ToyArch.lean` encodes the toy's instructions as fragments over a few AArch64 kinds of its

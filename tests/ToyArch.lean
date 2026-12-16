@@ -308,8 +308,9 @@ def resolveFails (f : Fragment ToyReloc) (pc a : Int) (what : String) (sym := "s
 
 /-! `Fixup.value` and `Fragment.resolve` are `Fixup.valueWith` and `Fragment.resolveWith` with
 one symbol map for every kind (milestone 16, step 16.3), `resolve` refusing a fragment with a
-GOT fixup: their bodies before that change, here verbatim, are equal to them (by `rfl`, and for
-`resolve` on fragments with no GOT fixup, every toy fragment), so every caller is unchanged. -/
+GOT fixup and `value` a GOT fixup: their bodies before that change, here verbatim, are equal to
+them on fixups and fragments with no GOT kind (`value` for every architecture, `resolve` for the
+toy, none of whose kinds is a GOT kind), so every such caller is unchanged. -/
 
 section
 open VerifiedAsm.Encode
@@ -333,16 +334,16 @@ def resolveBefore (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) 
       throw s!"{at_}: the patched field has {new.length} bytes, not {n}"
     return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
 
-example (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) :
-    f.value L pc = valueBefore L pc f := rfl
--- `resolve` refuses a fragment with a GOT fixup; on any other it is unchanged.
-example (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) (h : f.hasGot = false) :
-    f.resolve L pc = resolveBefore L pc f := by
-  rw [Fragment.resolve_eq_resolveWith L pc f h]; rfl
+-- `value` refuses a GOT fixup, and `resolve` a fragment with one; on any other they are unchanged.
+example (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K)
+    (h : RelocInfo.viaGot f.kind = false) : f.value L pc = valueBefore L pc f := by
+  rw [Fixup.value_eq_valueWith L pc f h]; simp only [Fixup.valueWith, valueBefore, h]; rfl
 -- No toy kind is `viaGot` (the default), so no toy fragment has a GOT fixup: every toy fragment
 -- resolves as before, and under `withGot L G` as under `L`.
 theorem toy_hasGot (f : Fragment ToyReloc) : f.hasGot = false :=
   List.any_eq_false.mpr fun _ _ h => Bool.false_ne_true h
+example (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup ToyReloc) :
+    f.value L pc = valueBefore L pc f := rfl
 example (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment ToyReloc) :
     f.resolve L pc = resolveBefore L pc f := by
   rw [Fragment.resolve_eq_resolveWith L pc f (toy_hasGot f)]; rfl

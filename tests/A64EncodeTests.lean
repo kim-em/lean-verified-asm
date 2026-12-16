@@ -676,8 +676,27 @@ def gotLo12 : Instr := ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got
 #guard resolveGotFails gotLo12 0 0 0x12345674 "R_AARCH64_LD64_GOT_LO12_NC against s at offset 0: 1652 is not a multiple of 8"
 -- With no slot for `s`, neither resolves; `resolve` (one address per symbol) refuses both.
 #guard (match encode gotPage with
-  | .ok f => (f.resolveWith (withGot (at' "s" 0) (fun _ => none)) 0).toOption.isNone
+  | .ok f => match f.resolveWith (withGot (at' "s" 0) (fun _ => none)) 0 with
+    | .error e => e == "no GOT slot for s"
+    | .ok _ => false
   | .error _ => false)
+#guard (match encode gotLo12 with
+  | .ok f => match f.resolveWith (withGot (fun _ => none) (at' "s" 0x3010)) 0 with
+    | .ok bs => readLe bs == 0xf9400801
+    | .error _ => false
+  | .error _ => false)
+-- `Fixup.value` (one address per symbol) refuses a GOT fixup too; `valueWith` computes it
+-- from the slot: `ADR_GOT_PAGE` at 0x1000, `s` at 0x7000 and its slot at 0x3010, 2 pages.
+#guard (match encode gotPage with
+  | .ok { fixups := [x], .. } =>
+    (match x.value (at' "s" 0x7000) 0x1000 with
+      | .error e => e == "R_AARCH64_ADR_GOT_PAGE against s at offset 0: a fixup against a GOT slot, which Fixup.value (one address per symbol) can't resolve: use Fixup.valueWith (withGot L G), the slots at G"
+      | .ok _ => false) &&
+    (x.valueWith (withGot (at' "s" 0x7000) (at' "s" 0x3010)) 0x1000).toOption == some 0x2000
+  | _ => false)
+#guard (match encode ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "s"))⟩ with
+  | .ok { fixups := [x], .. } => (x.value (at' "s" 0x7000) 0x1000).toOption == some 0x6000
+  | _ => false)
 #guard resolveFails gotPage 0 0x7000 "R_AARCH64_ADR_GOT_PAGE against s at offset 0: a fixup against a GOT slot, which Fragment.resolve (one address per symbol) can't resolve: use Fragment.resolveWith (withGot L G), the slots at G"
 #guard resolveFails gotLo12 0 0x7000 "Fragment.resolveWith (withGot L G)"
 -- One fragment with a direct and a GOT fixup against the same `s`, at distinct addresses:

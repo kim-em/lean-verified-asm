@@ -1708,8 +1708,10 @@ this library at `076f3f98` (the milestone-13 split):
   `normalise L G pc i` (was `normalise L pc i`); for an instruction with no GOT operand `G` is
   unused. `VerifiedAsm.Encode.Fragment.resolve L` now refuses a fragment with a GOT fixup
   (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`: `RelocInfo.viaGot`), pointing to
-  `Fragment.resolveWith (withGot L G)`; on other fragments it is unchanged
-  (`Fragment.resolve_eq_resolveWith`, now under `f.hasGot = false`). `Fragment.check`, and so
+  `Fragment.resolveWith (withGot L G)`, and `Fixup.value L` such a fixup, pointing to
+  `Fixup.valueWith (withGot L G)`; on others they are unchanged
+  (`Fragment.resolve_eq_resolveWith` and `Fixup.value_eq_valueWith`, now under the hypothesis
+  that there is no GOT kind). A GOT slot missing from `G` is "no GOT slot for l". `Fragment.check`, and so
   `resolve`, `resolveWith` and `relocs`, refuse a nonzero addend on a kind with
   `RelocInfo.addendZero` (the two GOT kinds). New `RelocInfo` fields `viaGot` and
   `addendZero` default to `false`. x86-64 is unchanged (its own fragments).

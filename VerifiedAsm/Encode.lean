@@ -43,12 +43,13 @@ ELF relocations the object writer (`VerifiedAsm.Elf.writeObject`) records, in of
 
 `Fragment.resolveWith S pc f` is the same with a symbol map per kind, `S k l` the address a fixup
 of kind `k` against `l` uses. `withGot L G` is the map of a link with a GOT: the symbols at `L`,
-and their GOT slots at `G` for the `viaGot` kinds. `Fixup.value L` is
-`valueWith (fun _ => L)`, by `rfl` (`Fixup.value_eq_valueWith`). `Fragment.resolve L` refuses a
-fragment with a `viaGot` fixup (`Fragment.hasGot`: one address per symbol can't say where its
-slot is), pointing to `resolveWith (withGot L G)`; on any other fragment it is
-`resolveWith (fun _ => L)` (`Fragment.resolve_eq_resolveWith`), and so the same as
-`resolveWith (withGot L G)`.
+and their GOT slots at `G` for the `viaGot` kinds (a missing slot is "no GOT slot for l", not
+an undefined symbol). The symbol-only entry points refuse what one address per symbol can't
+say, where a GOT slot is: `Fixup.value L` a fixup of a `viaGot` kind, pointing to
+`valueWith (withGot L G)`, and `Fragment.resolve L` a fragment with one (`Fragment.hasGot`),
+pointing to `resolveWith (withGot L G)`. On anything else they are `valueWith` and
+`resolveWith` with `fun _ => L` (`Fixup.value_eq_valueWith`,
+`Fragment.resolve_eq_resolveWith`), and so the same as under `withGot L G`.
 
 Milestone 15 (step 15.1) adds these for AArch64; the x86-64 encoder keeps its own fragments
 (`X86Asm.Encode.Fragment`, over `X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
@@ -145,29 +146,39 @@ def packField (word : List UInt8) (v : Int) (shift lo width : Nat)
 section
 variable [RelocInfo K]
 
+/-- How a fixup is named in messages. -/
+def Fixup.describe (x : Fixup K) : String :=
+  s!"{RelocInfo.elfName x.kind} against {x.symbol} at offset {x.offset}"
+
 /-- The value a fixup puts in its field, for a fragment at `pc`, with the address a fixup of
 kind `k` against `l` uses at `S k l` (the symbol's, or for a `viaGot` kind its GOT slot's). -/
 def Fixup.valueWith (S : K → Kraken.Label → Option Int) (pc : Int) (f : Fixup K) :
     Except String Int :=
   match S f.kind f.symbol with
   | some s => .ok (RelocInfo.value f.kind (s + f.addend) (pc + f.offset))
-  | none => .error s!"undefined symbol {f.symbol}"
+  | none => .error <| match RelocInfo.viaGot f.kind with
+    | true => s!"no GOT slot for {f.symbol}"
+    | false => s!"undefined symbol {f.symbol}"
 
-/-- The value a fixup puts in its field, for a fragment at `pc`, with symbols at `L`. -/
+/-- The value a fixup puts in its field, for a fragment at `pc`, with symbols at `L`. One
+address per symbol can't resolve a fixup against a GOT slot (`RelocInfo.viaGot`), so one is
+refused: it is resolved by `valueWith (withGot L G)`, with the slots at `G`. -/
 def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) : Except String Int :=
-  f.valueWith (fun _ => L) pc
+  match RelocInfo.viaGot f.kind with
+  | true => .error s!"{f.describe}: a fixup against a GOT slot, which Fixup.value (one address \
+      per symbol) can't resolve: use Fixup.valueWith (withGot L G), the slots at G"
+  | false => f.valueWith (fun _ => L) pc
 
-theorem Fixup.value_eq_valueWith (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) :
-    f.value L pc = f.valueWith (fun _ => L) pc := rfl
+/-- On a fixup of a kind that is not `viaGot`, `value L` is `valueWith` with `L` for every
+kind. -/
+theorem Fixup.value_eq_valueWith (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K)
+    (h : RelocInfo.viaGot f.kind = false) : f.value L pc = f.valueWith (fun _ => L) pc := by
+  simp only [Fixup.value, h]
 
 /-- The symbol map of a link with a GOT: a fixup of a `viaGot` kind against `l` uses the
 address of `l`'s GOT slot, `G l`; any other, the address of `l`, `L l`. -/
 def withGot (L G : Kraken.Label → Option Int) : K → Kraken.Label → Option Int :=
   fun k => if RelocInfo.viaGot k then G else L
-
-/-- How a fixup is named in messages. -/
-def Fixup.describe (x : Fixup K) : String :=
-  s!"{RelocInfo.elfName x.kind} against {x.symbol} at offset {x.offset}"
 
 /-- Check that the fixup's addend is 0 if its kind takes none (`RelocInfo.addendZero`), and that
 its field lies inside a fragment of `size` bytes. -/

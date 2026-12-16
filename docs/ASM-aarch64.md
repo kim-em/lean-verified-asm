@@ -338,8 +338,11 @@ warning. The checker refuses each, naming the form to write instead.
 | An arithmetic immediate above 4095 without `lsl #12` | the immediate shifted, `lsl #12`, when it is a multiple of 4096 below `2^24` (GNU `as` 2.42 rejects `add x0, x1, #16777216`) | the shifted form, when it is encodable; otherwise the immediate needs another instruction |
 | An extended register of the wrong width (`add x0, x1, x2, uxth`, `add x0, x1, w2, uxtx`) | the other width (`w2`, `x2`) | for an X register with a 32-bit or narrower extend, its W register (the extend reads the same low bits); for a W register with `uxtx`/`sxtx`, the operands the program means (`as` would read all 64 bits of `x2`) |
 | A 32-bit logical immediate below `-2^31` | its low 32 bits (as Kraken's semantics does) | the value in `[-2^31, 2^32)` |
-| `:got_lo12:s` in any single load or store but a 64-bit `ldr` (`str`, `ldr w0`, `ldrsw`, `ldrb`, `ldrh`, `prfm`, …) | the same `R_AARCH64_LD64_GOT_LO12_NC`, whose value is scaled by 8, in a field scaled by the access size (black box, 2.42, 2.45.1 and 2.46) | `ldr Xt, [Xn, :got_lo12:s]`, then the access through `Xt` |
+| `:got_lo12:s` in a single load or store of fewer than 8 bytes (`str w0`, `ldr w0`, `ldrsw`, `ldrb`, `ldrh`, …) | the same `R_AARCH64_LD64_GOT_LO12_NC`, whose value is scaled by 8, in a field scaled by the access size (black box, 2.42, 2.45.1 and 2.46): an access at another offset than the GOT slot's | nothing: an access to part of the GOT slot is not supported |
 | An integer expression as a branch target (`b (4 + 4)`) | a branch relative to the instruction, which Kraken reads as absolute | a label at the intended target (a literal displacement means another address than the expression does in Kraken) |
+
+A 64-bit `str` or `prfm` with `:got_lo12:s` is refused too, but is no silent rewrite: it
+accesses the GOT slot itself (see "Forms outside milestone 15").
 
 `movz`/`movk`/`movn` of a negative immediate is refused too; GNU `as` 2.45.1 and 2.46 reject it.
 
@@ -356,7 +359,12 @@ them:
   `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20).
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
-  addend. `as` rejects some of these and silently mis-scales others (above).
+  addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
+  `prfm` of `[Xn, :got_lo12:s]` is not mis-scaled (its offset is scaled by 8, as the
+  relocation's is), so `as` and `ld` make it an access to the GOT slot itself: a store into
+  the slot or a prefetch of it, not an access to `s`. That is outside this milestone too.
+  (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
+  `s`: a different thing, not a replacement.)
 * **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20).
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
@@ -992,7 +1000,12 @@ on):
     pair, with an addend) are refused samples. In a store, a narrower or signed load or `prfm`
     (the unsigned offset, of a bare symbol) `as` must assemble them, with `LD64_GOT_LO12_NC` all
     the same (a documented refusal, so that a misprinted modifier `as` rejects is a failure, not
-    an expected rejection); the others `as` rejects, or assembles likewise;
+    an expected rejection); the others `as` rejects, or assembles likewise. The addend forms
+    (`:got:ext+8`, `:got_lo12:ext+8` in GNU's own syntax, which Kraken cannot print: the
+    AST forms with an addend print as `ext@got` and are refused samples) are a raw fixture
+    of the script: `as` must accept them with an addend of 8 in both relocations, and `ld`
+    must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
+    checker refuses an addend);
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
