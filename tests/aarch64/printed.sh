@@ -4,7 +4,8 @@
 #
 # The AArch64 printer's output assembles: `lake exe a64-printed` prints the programs of
 # tests/A64ProgramTests.lean (every instruction form `aarch64`'s `instrIssues` accepts, `retaa`
-# and `retab` after `.arch_extension pauth`, and a program with CFI, line information, comments,
+# and `retab` after `.arch_extension pauth`, the GOT forms (`adrp Xd, :got:s`,
+# `ldr Xt, [Xn, :got_lo12:s]`), and a program with CFI, line information, comments,
 # code alignment and every data-word shape), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings, to an AArch64 object whose `.text` has exactly the size of the program's
 # instructions, data and alignment, with each of its labels at the offset the core's layout gives

@@ -25,7 +25,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `VerifiedAsm.Json.Basic`, `Json.Program`, `Json.RoundTrip` | the JSON format over an architecture's instruction codec: `Program.encodeJson`, `Program.decodeJson` and their round trip (see *JSON*) |
 | `VerifiedAsm.Elf.Bytes`, `Format`, `Dwarf`, `Object` | the ELF writer around an architecture's assembled sections (see *Object output*) |
-| `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve` (see *Machine-code fragments*) |
+| `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve`, `Fragment.resolveWith`, `withGot` (see *Machine-code fragments*) |
 | `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots` | generic layout lemmas; frame slots and their placement |
 | `VerifiedAsm.Call.Types` | C types with explicit layout, for the calling conventions |
 | `VerifiedAsm.Cli`, `VerifiedAsm.Driver` | the CLI's option parser, the run loop and the exit codes, over a table of backends (see *The CLI*) |
@@ -745,6 +745,8 @@ class RelocInfo (K : Type) where
   pcrel : K → Bool        -- `S + A - P` rather than `S + A`
   bytes : K → Nat         -- the width of the patched field
   value (k : K) (target place : Int) : Int := if pcrel k then target - place else target
+  viaGot : K → Bool := fun _ => false   -- against the symbol's GOT slot, `G(GDAT(S))`
+  addendZero : K → Bool := fun _ => false   -- the addend must be 0
   apply : K → Int → List UInt8 → Except String (List UInt8)
 ```
 
@@ -762,7 +764,23 @@ placement, such as `S + A - P` to a label of the same section: not for `S + A`, 
 page-relative kind like `ADR_PREL_PG_HI21`, whose page delta depends on the section's address
 modulo the page size, so its relocation is kept. `Fragment.relocs base f` gives the ELF
 relocations (`Elf.Reloc`) of a fragment at offset `base` of its section, in offset order, for
-the object writer, after the same bounds check (`Fragment.check`: every fixup's field lies inside the fragment). The AArch64
+the object writer, after the same check (`Fragment.check`: every fixup's field lies inside the
+fragment, and a fixup of a kind with `addendZero`, AArch64's GOT kinds, whose relocations
+AAELF64 defines only with `A = 0`, has addend 0; `tests/ToyArch.lean` checks by `rfl` that a
+kind without it is checked as before).
+A kind with `viaGot` (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, milestone 16) measures
+to the symbol's GOT slot rather than the symbol. `Fragment.resolveWith S pc f` (and
+`Fixup.valueWith`) take a symbol map per kind, `S k l` the address a fixup of kind `k` against
+`l` uses, and `withGot L G` is the map of a link with a GOT: the symbols at `L`, their slots at
+`G` for the `viaGot` kinds (a slot missing from `G` is "no GOT slot for l", not an undefined
+symbol). The symbol-only entry points refuse what one address per symbol can't say, where a
+slot is: `Fixup.value L` a fixup of a `viaGot` kind, its error pointing to
+`valueWith (withGot L G)`, and `Fragment.resolve L` a fragment with one (`Fragment.hasGot`),
+pointing to `resolveWith (withGot L G)`. On anything else they are `valueWith` and
+`resolveWith` with `fun _ => L` (`Fixup.value_eq_valueWith`, `Fragment.resolve_eq_resolveWith`,
+under the hypothesis that there is no GOT kind), and so the same as under `withGot L G`.
+`tests/ToyArch.lean` checks that both equal the bodies they had before on such fixups and
+fragments (every toy one). The AArch64
 instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
 `X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).
 `tests/ToyArch.lean` encodes the toy's instructions as fragments over a few AArch64 kinds of its

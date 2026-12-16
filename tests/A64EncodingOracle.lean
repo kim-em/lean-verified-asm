@@ -134,6 +134,7 @@ def prfops : List PrefetchOp :=
 /-- The labels a sample can name: its own (`i_k`), the next and previous instances', the end
 of the instances, and two external symbols. -/
 inductive Ref | self | next | prev | last | ext | ext2
+  deriving Inhabited
 
 def Ref.label (k : Nat) : Ref → String
   | .self => s!"i_{k}"
@@ -708,16 +709,63 @@ def genBranches (m : Mode) : Gen Unit := do
     emit' "exception generation" ⟨.W64, .BRK (← liftG (below 65536))⟩
     emit' "exception generation" ⟨.W64, .UDF (← liftG (below 65536))⟩
 
-/-- Forms outside milestone 15's set (the checker says `unsupported`), most of which GNU `as`
-accepts. -/
+/-! ### The GOT forms (milestone 16) -/
+
+/-- `:got:` (an `adrp` target) and `:got_lo12:` of a sample's label. -/
+def gotPage (r : Ref) : Tgt := fun k => .pg_hi21 (.sym .got (r.label k))
+def gotLo12 (r : Ref) : Tgt := fun k => .lo12 (.sym .got (r.label k))
+
+/-- `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`) of
+the global symbols `ext` and `ext2`, with random registers (not of local labels: `as` writes
+their relocation against the section symbol plus an offset, and `ld` drops the offset, so the
+slot would hold the section's start; step 16.4's rule refuses them); and the GOT modifier everywhere else
+a `:lo12:` or an `adrp` target goes (GNU `as` assembles `:got_lo12:` in a store, a narrower or
+signed load and `prfm` with `LD64_GOT_LO12_NC` all the same, scaled by 8: a documented
+refusal), with an addend, and in the other operator. -/
+def genGot (m : Mode) : Gen Unit := do
+  let cls := "GOT (adrp, ldr)"
+  let refs := [Ref.ext, .ext2]
+  let ldr (t b : Nat) (e : ConstExpr) (ix : Option Index := none) : Instr :=
+    ⟨.W64, .LDR (rz .W64 t) (.addr ⟨rs .W64 b, .imm ⟨e, ix⟩⟩)⟩
+  for r in refs do
+    let d ← liftG reg
+    emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (gotPage r i)⟩
+    let b ← liftG reg
+    let t ← liftG reg
+    emit cls fun i => ldr t b (gotLo12 r i)
+  for _ in [0:count m 10] do
+    let r ← liftG (pick refs)
+    let d ← liftG reg
+    emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (gotPage r i)⟩
+    let r ← liftG (pick refs)
+    let b ← liftG reg
+    let t ← liftG reg
+    emit cls fun i => ldr t b (gotLo12 r i)
+  -- Every other single load and store (the 64-bit `ldr` is the first), and `add`.
+  for (_, _, mk) in singles.drop 1 do
+    emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨gotLo12 .ext i, none⟩⟩
+  emit cls fun i => addSubE 0 .W64 1 2 (.imm ⟨gotLo12 .ext i, .S0⟩)
+  emit cls fun i => addSubE 0 .W64 1 2 (.imm ⟨gotLo12 .ext i, .S12⟩)
+  -- Writeback, a pair, an unscaled access; the operators swapped; addends; `s@got` alone.
+  emit cls fun i => ldr 1 2 (gotLo12 .ext i) (some .Pre)
+  emit cls fun i => ldr 1 2 (gotLo12 .ext i) (some .Post)
+  emit cls fun i => ⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨gotLo12 .ext i, none⟩⟩⟩
+  emit cls fun i => ⟨.W64, .LDUR .X0 ⟨.X1, gotLo12 .ext i⟩⟩
+  emit cls fun i => ⟨.W64, .ADRP .X0 (gotLo12 .ext i)⟩
+  emit cls fun i => ldr 0 1 (gotPage .ext i)
+  emit cls fun _ => ⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.sym .got "ext") (ci 8)))⟩
+  emit cls fun _ => ldr 0 1 (.lo12 (.add (.sym .got "ext") (ci 8)))
+  emit cls fun _ => ⟨.W64, .ADRP .X0 (.sym .got "ext")⟩
+  emit cls fun _ => ⟨.W64, .MOVZ .X0 (.sym .got "ext") .LSL0⟩
+
+/-- Forms outside milestones 15 and 16 (the checker says `unsupported`), most of which GNU
+`as` accepts. -/
 def genUnsupported : Gen Unit := do
-  let cls := "outside milestone 15"
+  let cls := "outside milestones 15 and 16"
   emit' cls ⟨.W64, .LDR .X0 (.lit (.addr ⟨"ext"⟩))⟩
   emit' cls ⟨.W32, .LDR .W0 (.lit (.addr ⟨"ext"⟩))⟩
   emit' cls ⟨.W64, .LDR .X0 (.lit (.pool ⟨ci 5⟩))⟩
   emit' cls ⟨.W64, .LDRSW .X0 (.lit (.addr ⟨"ext"⟩))⟩
-  emit' cls ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "ext"))⟩
-  emit' cls ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "ext"), none⟩⟩)⟩
   emit' cls ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "ext"))⟩
   emit' cls ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "ext"), none⟩⟩)⟩
   emit' cls ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "ext"))⟩
@@ -733,7 +781,7 @@ def samples (m : Mode) (seed : Nat) : Array Sample :=
   let gen : Gen Unit := do
     genAddSubImm m; genAddSubExt m; genAddSubShift m; genCarry m; genLogicalImm m
     genLogicalShift m; genMoveWide m; genBitfield m; genExtract m; genDataProc m; genCond m
-    genLoadStore m; genBranches m; genUnsupported
+    genLoadStore m; genBranches m; genGot m; genUnsupported
   ((gen.run #[]).run (UInt64.ofNat seed)).1.2
 
 /-- The feature-gated samples: `as` needs `.arch_extension pauth` for them. -/
@@ -790,6 +838,29 @@ def hasSym : ConstExpr → Bool
   | .add a b | .sub a b => hasSym a || hasSym b
   | .pg_hi21 a | .lo12 a | .hi12 a => hasSym a
   | _ => false
+
+/-- Whether an expression has a TLS relocation modifier (`:gottprel:`, `:tlsdesc:`, `:tprel:`). -/
+def hasTls : ConstExpr → Bool
+  | .sym m _ => m != .got
+  | .add a b | .sub a b => hasTls a || hasTls b
+  | .pg_hi21 a | .lo12 a | .hi12 a => hasTls a
+  | _ => false
+
+/-- The two GOT forms of milestone 16, from AAELF64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`
+(an `adrp` and a 64-bit `ldr` with an unsigned offset, of a bare symbol: `GDAT(S + A)` with
+`A = 0`), independently of the checker. -/
+def gotForm : Instr → Bool
+  | ⟨.W64, .ADRP _ (.pg_hi21 (.sym .got _))⟩ => true
+  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. })⟩ => true
+  | _ => false
+
+/-- Why a modifier other than the two GOT forms is refused. -/
+def modifierWhy (e : ConstExpr) : String :=
+  if hasTls e then tlsWhy else gotWhy
+where
+  tlsWhy := "a TLS relocation modifier (milestone 20)"
+  gotWhy := "the GOT modifier outside adrp and a 64-bit ldr (as assembles :got_lo12: in any \
+    load or store with LD64_GOT_LO12_NC, scaled by 8)"
 
 /-- An add/sub (immediate) instruction's immediate, and the mnemonics `as` makes of it with a
 negative immediate (the opposite operation) and with an unshifted one above 4095 (the same,
@@ -856,16 +927,17 @@ where
   exprRule :=
     match i with
     | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
-      if hasSym t then some ("a relocation modifier (milestones 16 and 20)", ["add"])
+      if hasSym t then some (modifierWhy t, ["add"])
       else some (":lo12: with lsl #12: as keeps the shift and puts ADD_ABS_LO12_NC's low 12 bits in the shifted field", ["add"])
     | ⟨_, .B t⟩ | ⟨_, .BL t⟩ =>
       if !(t matches .int64 _) && (litValue t).isSome then
         some ("an integer expression as a branch target: Kraken reads it as absolute, as as relative", [mnemonicOf i])
       else none
     | _ =>
-      if (AArch64Asm.AArch64.instrConsts i).any (hasSym ·.2) then
-        some ("a relocation modifier (milestones 16 and 20)", [mnemonicOf i])
-      else none
+      if gotForm i then none else
+      match (AArch64Asm.AArch64.instrConsts i).find? (hasSym ·.2) with
+      | some (_, e) => some (modifierWhy e, [mnemonicOf i])
+      | none => none
   otherRule :=
     match i with
     | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ => some ("a literal load (decision D6)", ["ldr", "ldrsw"])
@@ -918,12 +990,22 @@ def requiredText (i : Instr) : List String :=
     -- A modifier this table does not know can't be matched.
     if r.isEmpty && cs.any (hasSym ·.2) then ["(an unknown modifier's relocation)"] else r
 
+/-- A misplaced GOT modifier GNU `as` accepts (every version so far): `:got_lo12:s`, of a bare
+symbol, as the unsigned offset of any single load or store other than the 64-bit `ldr` (which
+`as` assembles with `LD64_GOT_LO12_NC`, scaled by 8 whatever the access size). -/
+def gotMisuseAssembles (i : Instr) : Bool :=
+  !gotForm i && match singleAccess i with
+    | some (_, { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. }) => true
+    | _ => false
+
 /-- The documented refusals GNU `as` must accept (every version so far): the forms outside
-milestone 15 that are supported by `as`, so that a broken fixture or printing (`:gto:`) is not
-taken for an expected rejection. -/
-def mustAssemble (why : String) : Bool :=
-  why == "a relocation modifier (milestones 16 and 20)" || why == "a literal load (decision D6)" ||
-    why == "TLS descriptors (milestone 20)"
+milestones 15 and 16 that are supported by `as`, and the misplaced GOT modifiers it accepts
+(`gotMisuseAssembles`), so that a broken fixture or printing (`:gto:`) is not taken for an
+expected rejection. (`as` rejects the other misplaced GOT modifiers, in `add`, with writeback,
+in pairs, with an addend: those may go either way.) -/
+def mustAssemble (i : Instr) (why : String) : Bool :=
+  why == modifierWhy.tlsWhy || why == "a literal load (decision D6)" ||
+    why == "TLS descriptors (milestone 20)" || (why == modifierWhy.gotWhy && gotMisuseAssembles i)
 
 /-! ## Far symbols
 
@@ -971,6 +1053,43 @@ def farInstr (j : Nat) : Instr :=
   | some (mk, _) => mk (.label s!"far_{j}")
   | none => ⟨.W64, .NOP⟩
 
+/-- Where `ld` is told to put `.got` (`--section-start`), for the far GOT samples. -/
+def gotBase : Int := 0x200000000
+
+/-- The sections of the far GOT samples and their addresses: the last page in reach of
+`ADR_GOT_PAGE` forwards from `.got` (whose slots are in its first page), and exactly 4 GiB
+back. Only in-range ends: `ld` does not check `ADR_GOT_PAGE`'s range at all (black box, 2.42,
+2.45.1 and 2.46: past ±4 GiB the page silently wraps), so the window is a hypothesis the user
+must guarantee, and an out-of-range sample would link. `.got` stays above `.text`: below it,
+`ld` fails with an internal error. -/
+def farGotSections : List (String × Int) :=
+  [(".fgot_fwd", gotBase - 2 ^ 32 + 4096), (".fgot_back", gotBase + 2 ^ 32)]
+
+/-- The far GOT samples: in each section of `farGotSections`, `adrp` and `ldr` of the GOT slot of
+a symbol of their own (`fg_j`, absolute: `ld --defsym`, at `farGotValue j`). -/
+def farGotSamples : List (Nat × (Kraken.Label → Instr)) :=
+  [0, 1].flatMap fun sec =>
+    [(sec, fun l => ⟨.W64, .ADRP (rz .W64 6) (.pg_hi21 (.sym .got l))⟩),
+     (sec, fun l => ⟨.W64, .LDR (rz .W64 7) (.addr ⟨rs .W64 8, .imm ⟨.lo12 (.sym .got l), none⟩⟩)⟩),
+     (sec, fun l => ⟨.W64, .ADRP (rz .W64 30) (.pg_hi21 (.sym .got l))⟩)]
+
+/-- The value of `fg_j`: distinct from every other symbol's, so that its slot is the only one
+holding it. -/
+def farGotValue (j : Nat) : Int := 0x7700000 + 0x48 * j
+
+def farGotInstr (j : Nat) : Instr :=
+  match farGotSamples[j]? with
+  | some (_, mk) => mk s!"fg_{j}"
+  | none => ⟨.W64, .NOP⟩
+
+/-- The section name and the address of far GOT sample `j`, each after the section's earlier
+samples. -/
+def farGotPlace (j : Nat) : String × Int :=
+  match farGotSamples[j]?, (farGotSamples[j]?.bind fun (sec, _) => farGotSections[sec]?) with
+  | some (sec, _), some (name, a) =>
+    (name, a + 4 * ((farGotSamples.take j).filter (·.1 == sec)).length)
+  | _, _ => ("", 0)
+
 /-! ## Files -/
 
 /-- The header of `cases.s` and `refused.s`: two lines. -/
@@ -1006,7 +1125,6 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       IO.eprintln s!"FAIL: the checker refuses the far sample {Print.instr i}"; fail := 1
     l := l ++ s!"f_{j}:\n\t{Print.instr i}\n"
     args := args ++ s!"--defsym=far_{j}=0x{hexDigits (at_ (farBase + 4 * j)).toNat}\n"
-  IO.FS.writeFile (dir / "link-args.txt") args
   -- The intentional negative samples, the documented refusals (`documented`, from the operands
   -- alone), must stay refused: `as` accepts them, as another instruction.
   for i in is do
@@ -1017,10 +1135,23 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     if j = half then l := l ++ "\t.balign 16\next:\n" ++ String.join (List.replicate 16 "\tnop\n") ++
       "ext2:\n" ++ String.join (List.replicate 16 "\tnop\n")
     l := l ++ s!"i_{i.k}:\n\t{i.text} // i_{i.k}\n"
+  -- The far GOT samples, in their own sections, with `.got` at `gotBase`.
+  args := args ++ s!"--section-start=.got=0x{hexDigits gotBase.toNat}\n"
+  for (name, a) in farGotSections do
+    args := args ++ s!"--section-start={name}=0x{hexDigits a.toNat}\n"
+  for j in List.range farGotSamples.length do
+    let i := farGotInstr j
+    unless (checkInstr allFeatures i) matches .ok _ do
+      IO.eprintln s!"FAIL: the checker refuses the far GOT sample {Print.instr i}"; fail := 1
+    let (name, _) := farGotPlace j
+    l := l ++ s!".section {name},\"ax\",@progbits\ng_{j}:\n\t{Print.instr i}\n"
+    args := args ++ s!"--defsym=fg_{j}=0x{hexDigits (farGotValue j).toNat}\n"
+  IO.FS.writeFile (dir / "link-args.txt") args
+  IO.FS.writeFile (dir / "link-extra.txt") (" ".intercalate (farGotSections.map (·.1)) ++ "\n")
   IO.FS.writeFile (dir / "link.s") l
   IO.FS.writeFile (dir / "gated.s") (".text\n" ++ String.join (gated.map (s!"\t{Print.instr ·}\n")))
   let nAcc := (is.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted, {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far (linked only)"
+  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted, {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
   for g in gated do
     match checkInstr [] g with
     | .error (.featureDisabled _) => pure ()
@@ -1094,7 +1225,7 @@ def parseRelocs (s : String) : Array Reloc × Nat × Array String := Id.run do
 
 def allKinds : List RelocKind := [.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21,
   .adrPrelPgHi21, .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc,
-  .ldst64AbsLo12Nc, .abs64, .abs32, .prel32, .prel64]
+  .ldst64AbsLo12Nc, .abs64, .abs32, .prel32, .prel64, .adrGotPage, .ld64GotLo12Nc]
 
 def kindOfElf (s : String) : Option RelocKind := allKinds.find? (·.elfName == s)
 
@@ -1113,21 +1244,33 @@ def hexWord (bs : List UInt8) : String := s!"0x{hex8 (readLe bs)}"
 /-! ## The decoder check (step 15.4)
 
 Every fully resolved word (ours, `as`'s with its relocations, and `ld`'s) must decode
-(`AArch64Asm.Decode.decodeBytes`) to `AArch64Asm.Decode.normalise L pc` of the sample, its
-targets resolved with the labels at `L`, at address `pc`. -/
+(`AArch64Asm.Decode.decodeBytes`) to `AArch64Asm.Decode.normalise L G pc` of the sample, its
+targets resolved with the labels at `L` and their GOT slots at `G`, at address `pc`. -/
 
-/-- Whether `bs`, at `pc` with the labels at `L`, decodes to the sample's normal form. -/
-def decodesTo (L : Kraken.Label → Option Int) (pc : Int) (i : Instr) (bs : List UInt8) : Bool :=
-  AArch64Asm.Decode.decodeBytes bs == some (AArch64Asm.Decode.normalise L pc i)
+/-- Whether `bs`, at `pc` with the labels at `L` and their GOT slots at `G`, decodes to the
+sample's normal form. -/
+def decodesTo (L G : Kraken.Label → Option Int) (pc : Int) (i : Instr) (bs : List UInt8) : Bool :=
+  AArch64Asm.Decode.decodeBytes bs == some (AArch64Asm.Decode.normalise L G pc i)
 
 /-! ## Compare -/
+
+/-- A placement for the full resolution: the external symbols at `sym`, and some GOT slots at
+`got` (the others at `slotOf` of their symbol's address). -/
+structure Placement where
+  sym : Kraken.Label → Option Int
+  got : Kraken.Label → Option Int := fun _ => none
+  deriving Inhabited
+
+/-- The GOT slot of the symbol at `x`, unless a placement says otherwise: 8-aligned, in reach,
+apart from the symbol, and different for the words of a 128 KiB window. -/
+def slotOf (x : Int) : Int := 0x100000 + 8 * (x / 4 % 0x8000)
 
 /-- Where the external symbols are placed for the full resolution: far away (but in reach of
 `adrp`, `b`, `bl`, and aligned for every `:lo12:` access) and close to the instance (in reach of
 every field). -/
-def placements (pc : Int) : List (Kraken.Label → Option Int) :=
-  [fun s => if s = "ext2" then some 0x80040 else some 0x80000,
-   fun s => if s = "ext2" then some (pc / 16 * 16 + 0x80) else some (pc / 16 * 16 + 0x40)]
+def placements (pc : Int) : List Placement :=
+  [{ sym := fun s => if s = "ext2" then some 0x80040 else some 0x80000 },
+   { sym := fun s => if s = "ext2" then some (pc / 16 * 16 + 0x80) else some (pc / 16 * 16 + 0x40) }]
 
 /-- For a fixup against an external symbol at `P`, the values `S + A` at its field's ends: the
 last in reach and the first out of it either way, and (for the branches) a misaligned one. -/
@@ -1139,18 +1282,21 @@ def boundaryTargets (kind : RelocKind) (P : Int) : List Int :=
   | .condbr19 => (ends (2 ^ 20) 4 ++ [2, -2]).map (P + ·)
   | .tstbr14 => (ends (2 ^ 15) 4 ++ [2, -2]).map (P + ·)
   | .adrPrelLo21 => (ends (2 ^ 20) 1).map (P + ·)
-  | .adrPrelPgHi21 => (ends (2 ^ 20) 1).map (page P + 4096 * · + 0x123)
-  | .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc => [0x80001, 0x80002, 0x80004]
+  | .adrPrelPgHi21 | .adrGotPage => (ends (2 ^ 20) 1).map (page P + 4096 * · + 0x123)
+  | .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc | .ld64GotLo12Nc =>
+    [0x80001, 0x80002, 0x80004]
   | _ => []
 
 /-- The placements of `f`'s external symbols at its fields' ends (`boundaryTargets`), the other
-external symbol far. -/
+external symbol far; for a GOT kind, of the symbol's GOT slot. -/
 def boundaryPlacements (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment RelocKind) :
-    List (Kraken.Label → Option Int) :=
+    List Placement :=
+  let far := (placements pc).head!
   f.fixups.flatMap fun x =>
     if (L x.symbol).isSome then [] else
-    (boundaryTargets x.kind (pc + x.offset)).map fun t s =>
-      if s = x.symbol then some (t - x.addend) else (placements pc).head! s
+    (boundaryTargets x.kind (pc + x.offset)).map fun t =>
+      if x.kind.viaGot then { far with got := fun s => if s = x.symbol then some (t - x.addend) else none }
+      else { sym := fun s => if s = x.symbol then some (t - x.addend) else far.sym s }
 
 /-- Whether a fixup can resolve with the symbol at `S`, the fixup at `P`: the field ranges and
 alignments of AAELF64's relocation table, independently of `RelocKind.apply`. -/
@@ -1163,11 +1309,11 @@ def expectResolves (kind : RelocKind) (S A P : Int) : Bool :=
   | .condbr19 => d % 4 = 0 && -2 ^ 20 ≤ d && d < 2 ^ 20
   | .tstbr14 => d % 4 = 0 && -2 ^ 15 ≤ d && d < 2 ^ 15
   | .adrPrelLo21 => -2 ^ 20 ≤ d && d < 2 ^ 20
-  | .adrPrelPgHi21 => let pd := page x - page P; -2 ^ 20 ≤ pd && pd < 2 ^ 20
+  | .adrPrelPgHi21 | .adrGotPage => let pd := page x - page P; -2 ^ 20 ≤ pd && pd < 2 ^ 20
   | .addAbsLo12Nc | .ldst8AbsLo12Nc => true
   | .ldst16AbsLo12Nc => x % 2 = 0
   | .ldst32AbsLo12Nc => x % 4 = 0
-  | .ldst64AbsLo12Nc => x % 8 = 0
+  | .ldst64AbsLo12Nc | .ld64GotLo12Nc => x % 8 = 0
   | _ => true
 
 def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
@@ -1227,37 +1373,42 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       else if oursRel != asRel then
         failures := failures.push (fail s!"relocations differ: ours {repr oursRel}, as {repr asRel}")
       else exact := exact + 1
-      -- Fully resolved, both ways: our fragment, and `as`'s word with its relocations.
+      -- Fully resolved, both ways: our fragment, and `as`'s word with its relocations. (The GOT
+      -- samples name global symbols only, whose relocations are against the symbol.)
       let asFix := asRel.filterMap fun r => (kindOfElf r.type).map fun kind =>
         ({ offset := r.offset - pc, kind, symbol := r.sym, addend := r.addend } : Fixup RelocKind)
       if asFix.length ≠ asRel.length then
         failures := failures.push (fail s!"unknown relocation types: {repr asRel}")
       for P in placements pc ++ boundaryPlacements L pc f do
         let L' : Kraken.Label → Option Int := fun s =>
-          if s = ".text" then some 0 else (L s).orElse fun _ => P s
+          if s = ".text" then some 0 else (L s).orElse fun _ => P.sym s
+        let G' : Kraken.Label → Option Int := fun s => (P.got s).orElse fun _ => (L' s).map slotOf
+        let S' := withGot L' G'
         let expect := f.fixups.all fun x =>
-          match L' x.symbol with
+          match S' x.kind x.symbol with
           | some S => expectResolves x.kind S x.addend (pc + x.offset)
           | none => false
-        match f.resolve L' pc, ({ bytes := asBytes, fixups := asFix } : Fragment RelocKind).resolve L' pc with
+        match f.resolveWith S' pc,
+            ({ bytes := asBytes, fixups := asFix } : Fragment RelocKind).resolveWith S' pc with
         | .ok o, .ok t =>
           if !expect then
             failures := failures.push (fail s!"resolves (ours {hexWord o}, as's {hexWord t}) where the fields can't hold the fixups")
           if o != t then
             failures := failures.push (fail s!"resolved words differ: ours {hexWord o}, as {hexWord t}")
           for (who, w) in [("our", o), ("as's", t)] do
-            if decodesTo L' pc i.instr w then decoded := decoded + 1
-            else failures := failures.push (fail s!"{who} resolved word {hexWord w} decodes to {repr (AArch64Asm.Decode.decodeBytes w)}, not normalise {repr (AArch64Asm.Decode.normalise L' pc i.instr)}")
+            if decodesTo L' G' pc i.instr w then decoded := decoded + 1
+            else failures := failures.push (fail s!"{who} resolved word {hexWord w} decodes to {repr (AArch64Asm.Decode.decodeBytes w)}, not normalise {repr (AArch64Asm.Decode.normalise L' G' pc i.instr)}")
         | .error e, .error _ =>
           if expect then failures := failures.push (fail s!"resolves neither way where the fields hold the fixups: {e}")
           else
             unresolvable := unresolvable + 1
             for x in f.fixups do
-              if let some S := L' x.symbol then
+              if let some S := S' x.kind x.symbol then
                 if !expectResolves x.kind S x.addend (pc + x.offset) then
                   let d := S + x.addend - (pc + x.offset)
                   let why := if asResolves x.kind && x.kind != .adrPrelLo21 && d % 4 ≠ 0 then "misaligned"
-                    else if x.kind matches .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc then "misaligned"
+                    else if x.kind matches .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc
+                      | .ld64GotLo12Nc then "misaligned"
                     else "out of range"
                   refusedAt := refusedAt.insert s!"{x.kind.elfName} {why}"
         | .ok _, .error e => failures := failures.push (fail s!"as's relocations don't resolve where ours do: {e}")
@@ -1272,7 +1423,8 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     (fun k => [s!"{k} out of range", s!"{k} misaligned"]) ++
     ["R_AARCH64_ADR_PREL_LO21 out of range", "R_AARCH64_ADR_PREL_PG_HI21 out of range",
      "R_AARCH64_LDST16_ABS_LO12_NC misaligned", "R_AARCH64_LDST32_ABS_LO12_NC misaligned",
-     "R_AARCH64_LDST64_ABS_LO12_NC misaligned"]
+     "R_AARCH64_LDST64_ABS_LO12_NC misaligned", "R_AARCH64_ADR_GOT_PAGE out of range",
+     "R_AARCH64_LD64_GOT_LO12_NC misaligned"]
   for w in wanted do
     unless refusedAt.contains w do failures := failures.push s!"no placement exercises {w}"
   IO.FS.writeFile (dir / "ours.s") (ours ++ s!"i_{all.size}:\ni_end:\n")
@@ -1283,17 +1435,51 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
 
 /-! ## Link
 
-`link.s` (the instances with a fixup against `ext` or `ext2`) assembled and linked by GNU `ld`
-(`link.bin`, the linked `.text`; `link-syms.txt`, `nm`): each word must equal our fragment
-resolved at the linked addresses. This checks every instruction relocation kind's field
-(`RelocKind.apply`) against `ld`, independently of our own code. -/
+`link.s` (the instances with a fixup against `ext` or `ext2`, the far samples and the far GOT
+samples) assembled and linked by GNU `ld` (`link.bin`, the linked `.text`; `link-syms.txt`,
+`nm`; `link-sections.txt`, `readelf -SW`; `link-got.bin`, the linked `.got`; `link.SECTION.bin`,
+the far GOT samples' sections): each word must equal our fragment resolved at the linked
+addresses, a GOT kind's at the address of the `.got` slot that `ld` filled with the symbol's
+address (the only slot holding it; every symbol is defined in the link, so `ld` fills its slot
+statically, with no dynamic relocation).
+This checks every instruction relocation kind's field (`RelocKind.apply`) against `ld`,
+independently of our own code. -/
+
+/-- `readelf -SW` output: section name ↦ address and size. -/
+def parseSections (s : String) : Std.HashMap String (Nat × Nat) := Id.run do
+  let mut m : Std.HashMap String (Nat × Nat) := {}
+  for line in s.splitOn "\n" do
+    match line.splitOn "]" with
+    | pre :: rest =>
+      unless pre.trimAscii.startsWith "[" do continue
+      match words ("]".intercalate rest) with
+      | name :: _ :: addr :: _ :: size :: _ =>
+        if let (some a, some n) := (parseHex addr, parseHex size) then m := m.insert name (a, n)
+      | _ => pure ()
+    | [] => pure ()
+  return m
 
 def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let text ← IO.FS.readBinFile (dir / "link.bin")
   let syms := parseSyms (← IO.FS.readFile (dir / "link-syms.txt"))
   let L : Kraken.Label → Option Int := fun s => (syms.get? s).map Int.ofNat
   let some base := syms.get? "l_start" | IO.eprintln "FAIL: no l_start in the linked object"; return 1
+  let secs := parseSections (← IO.FS.readFile (dir / "link-sections.txt"))
+  let some (gotAddr, gotSize) := secs.get? ".got" | IO.eprintln "FAIL: no .got in the linked object"; return 1
+  let gotBytes ← IO.FS.readBinFile (dir / "link-got.bin")
+  if (gotAddr : Int) ≠ gotBase || gotBytes.size ≠ gotSize || gotSize % 8 ≠ 0 then
+    IO.eprintln s!"FAIL: .got at {gotAddr}, {gotSize} bytes ({gotBytes.size} dumped), not at {gotBase} in 8-byte slots"
+    return 1
+  -- The slots: address and contents.
+  let slots : List (Int × Nat) := (List.range (gotSize / 8)).map fun (j : Nat) =>
+    ((gotAddr + 8 * j : Nat), readLe (gotBytes.extract (8 * j) (8 * j + 8)).data.toList)
+  let G : Kraken.Label → Option Int := fun s => (L s).bind fun v =>
+    match slots.filter (·.2 == v.toNat) with
+    | [(a, _)] => some a
+    | _ => none
+  let S := withGot L G
   let mut failures : Array String := #[]
+  let mut gotSlots := 0
   let mut n := 0
   let mut kinds : Std.HashSet String := {}
   for i in insts m seed do
@@ -1303,13 +1489,17 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     for x in f.fixups do kinds := kinds.insert x.kind.elfName
     let fail (msg : String) := s!"[i_{i.k}] {i.text} ({i.cls}): {msg}"
     let some pc := syms.get? s!"i_{i.k}" | failures := failures.push (fail "no label"); continue
+    for x in f.fixups do
+      if x.kind.viaGot then
+        if (G x.symbol).isNone then failures := failures.push (fail s!"no single .got slot holds the address of {x.symbol}")
+        else gotSlots := gotSlots + 1
     let ldBytes := (text.extract (pc - base) (pc - base + 4)).data.toList
-    match f.resolve L pc with
+    match f.resolveWith S pc with
     | .error e => failures := failures.push (fail s!"resolve failed where ld's link succeeded: {e}")
     | .ok o =>
       if o != ldBytes then
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
-      else if !decodesTo L pc i.instr ldBytes then
+      else if !decodesTo L G pc i.instr ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
   -- The far samples, each where `gen` put it, its symbol where `ld --defsym` did.
   let mut reached : Std.HashSet (String × Int) := {}
@@ -1336,17 +1526,49 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     | .ok o =>
       if o != ldBytes then
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
-      else if !decodesTo L pc i ldBytes then
+      else if !decodesTo L G pc i ldBytes then
+        failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
+  -- The far GOT samples, each where `gen` put it, its slot where `ld` did.
+  for j in List.range farGotSamples.length do
+    let i := farGotInstr j
+    n := n + 1
+    let fail (msg : String) := s!"[g_{j}] {Print.instr i} (far GOT): {msg}"
+    let (sec, at_) := farGotPlace j
+    let some pc := syms.get? s!"g_{j}" | failures := failures.push (fail "no label"); continue
+    if (pc : Int) ≠ at_ then failures := failures.push (fail s!"at {pc}, not {at_}")
+    if L s!"fg_{j}" != some (farGotValue j) then
+      failures := failures.push (fail s!"fg_{j} at {L s!"fg_{j}"}, not {farGotValue j}")
+    let .ok f := checkInstr allFeatures i | failures := failures.push (fail "refused"); continue
+    for x in f.fixups do
+      kinds := kinds.insert x.kind.elfName
+      match S x.kind x.symbol with
+      | none => failures := failures.push (fail s!"no single .got slot holds the address of {x.symbol}")
+      | some T =>
+        gotSlots := gotSlots + 1
+        let P : Int := pc + x.offset
+        if x.kind == .adrGotPage then reached := reached.insert (x.kind.elfName, T / 4096 - P / 4096)
+        if !expectResolves x.kind T x.addend P then
+          failures := failures.push (fail s!"the slot of {x.symbol}, at {T}, is out of the field's reach")
+    let secBytes ← IO.FS.readBinFile (dir / s!"link{sec}.bin")
+    let some (secAddr, _) := secs.get? sec | failures := failures.push (fail s!"no section {sec}"); continue
+    let ldBytes := (secBytes.extract (pc - secAddr) (pc - secAddr + 4)).data.toList
+    match f.resolveWith S pc with
+    | .error e => failures := failures.push (fail s!"resolve failed where ld's link succeeded: {e}")
+    | .ok o =>
+      if o != ldBytes then
+        failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
+      else if !decodesTo L G pc i ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
   -- Every PC-relative kind at both ends of its reach (for `adrp`, in pages).
   let ends (k : String) (lim step : Int) : List (String × Int) := [(k, lim - step), (k, -lim)]
   let wanted := ends "R_AARCH64_JUMP26" (2 ^ 27) 4 ++ ends "R_AARCH64_CALL26" (2 ^ 27) 4 ++
     ends "R_AARCH64_CONDBR19" (2 ^ 20) 4 ++ ends "R_AARCH64_TSTBR14" (2 ^ 15) 4 ++
-    ends "R_AARCH64_ADR_PREL_LO21" (2 ^ 20) 1 ++ ends "R_AARCH64_ADR_PREL_PG_HI21" (2 ^ 20) 1
+    ends "R_AARCH64_ADR_PREL_LO21" (2 ^ 20) 1 ++ ends "R_AARCH64_ADR_PREL_PG_HI21" (2 ^ 20) 1 ++
+    ends "R_AARCH64_ADR_GOT_PAGE" (2 ^ 20) 1
   for w in wanted do
     unless reached.contains w do failures := failures.push s!"no far sample has {w.1} at {w.2}"
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
-  IO.println s!"a64-encoding-oracle: {n} instances linked by ld ({farSamples.length} far): {n - failures.size} resolve to ld's words and decode to normalise, {failures.size} failures; kinds {kinds.toList.mergeSort (· ≤ ·)}"
+  IO.println s!"a64-encoding-oracle: {n} instances linked by ld ({farSamples.length} far, {farGotSamples.length} far GOT): {n - failures.size} resolve to ld's words and decode to normalise, {failures.size} failures; {gotSlots} GOT fixups at the .got slot holding their symbol's address ({slots.length} slots); kinds {kinds.toList.mergeSort (· ≤ ·)}"
   return if failures.isEmpty then 0 else 1
 
 /-! ## Text -/
@@ -1442,7 +1664,7 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let (a, r, o) := table.getD i.cls (0, 0, 0)
     if bad.contains (refusedLine j) then
       if let some (why, _) := documented i.instr then
-        if mustAssemble why then
+        if mustAssemble i.instr why then
           failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as rejects a supported form ({why})"
       rejected := rejected + 1; table := table.insert i.cls (a, r + 1, o); continue
     table := table.insert i.cls (a, r, o + 1)

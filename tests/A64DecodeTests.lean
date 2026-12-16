@@ -32,11 +32,13 @@ namespace A64DecodeTests
 
 /-! ## The round trip -/
 
-/-- The layouts the round trip resolves under: every label at one address, the instruction at
-`pc` (backwards, forwards, far for `adrp`, and across `2^64`). -/
-def layouts : List ((Kraken.Label → Option Int) × Int) :=
-  [(fun _ => some 0x41238, 0x40000), (fun _ => some 0x10, 0x7ff0),
-   (fun _ => some 0x12345678, 0x1000), (fun _ => some (2 ^ 64 - 8), 8)]
+/-- The layouts the round trip resolves under: every label at one address and every GOT slot
+at another, the instruction at `pc` (backwards, forwards, far for `adrp`, and across `2^64`). -/
+def layouts : List ((Kraken.Label → Option Int) × (Kraken.Label → Option Int) × Int) :=
+  [(fun _ => some 0x41238, fun _ => some 0x52ff8, 0x40000),
+   (fun _ => some 0x10, fun _ => some 0x3008, 0x7ff0),
+   (fun _ => some 0x12345678, fun _ => some 0x7654320, 0x1000),
+   (fun _ => some (2 ^ 64 - 8), fun _ => some (2 ^ 64 - 16), 8)]
 
 /-- What the round trip gives for one instruction. -/
 inductive Outcome where
@@ -51,22 +53,23 @@ inductive Outcome where
 def roundTrip (i : Instr) : Outcome :=
   match encode i with
   | .error _ =>
-    if layouts.all fun (L, pc) => normalise L pc i == i then .refused
+    if layouts.all fun (L, G, pc) => normalise L G pc i == i then .refused
     else .bad s!"{Print.instr i}: refused, but normalise rewrites it"
   | .ok f =>
-    let rs := layouts.filterMap fun (L, pc) =>
-      match f.resolve L pc with
-      | .ok bs => some (L, pc, bs)
+    let rs := layouts.filterMap fun (L, G, pc) =>
+      match f.resolveWith (withGot L G) pc with
+      | .ok bs => some (L, G, pc, bs)
       | .error _ => none
     -- Where the fixup doesn't resolve, `normalise` leaves the instruction alone.
-    if !(layouts.all fun (L, pc) => (f.resolve L pc).toOption.isSome || normalise L pc i == i) then
+    if !(layouts.all fun (L, G, pc) =>
+        (f.resolveWith (withGot L G) pc).toOption.isSome || normalise L G pc i == i) then
       .bad s!"{Print.instr i}: unresolved, but normalise rewrites it"
     else
     if rs.isEmpty then .unresolved else
-    match rs.find? fun (L, pc, bs) => decodeBytes bs != some (normalise L pc i) with
-    | some (L, pc, bs) =>
+    match rs.find? fun (L, G, pc, bs) => decodeBytes bs != some (normalise L G pc i) with
+    | some (L, G, pc, bs) =>
       .bad s!"{Print.instr i} at {pc}: decoded {(decodeBytes bs).map Print.instr}, normal form \
-        {Print.instr (normalise L pc i)}"
+        {Print.instr (normalise L G pc i)}"
     | none => .ok
 
 /-- The failures of a class's instances, and how many round-tripped, were refused, and didn't
@@ -119,28 +122,46 @@ def knownFailures : List String :=
 
 -- Normalisation of what the encoding loses.
 def L0 : Kraken.Label → Option Int := fun _ => some 0x41238
-#guard normalise L0 0 ⟨.W32, .NOP⟩ == ⟨.W64, .NOP⟩
-#guard normalise L0 0 ⟨.W64, .TBZ .X3 5 (.int64 8)⟩ == ⟨.W32, .TBZ .W3 5 (.int64 8)⟩
-#guard normalise L0 0 ⟨.W64, .TBNZ .X3 32 (.int64 8)⟩ == ⟨.W64, .TBNZ .X3 32 (.int64 8)⟩
-#guard normalise L0 0 ⟨.W32, .AND_i .W0 .W1 (.int64 (-2))⟩ == ⟨.W32, .AND_i .W0 .W1 (.int64 0xfffffffe)⟩
-#guard normalise L0 0 ⟨.W64, .AND_i .X0 .X1 (.int64 (-2))⟩ == ⟨.W64, .AND_i .X0 .X1 (.int64 (-2))⟩
-#guard normalise L0 0 ⟨.W64, .MOVZ .X0 (.add (.int64 1) (.int64 2)) .LSL0⟩ ==
+/-- The GOT slots, elsewhere. -/
+def G0 : Kraken.Label → Option Int := fun _ => some 0x52ff8
+#guard normalise L0 G0 0 ⟨.W32, .NOP⟩ == ⟨.W64, .NOP⟩
+#guard normalise L0 G0 0 ⟨.W64, .TBZ .X3 5 (.int64 8)⟩ == ⟨.W32, .TBZ .W3 5 (.int64 8)⟩
+#guard normalise L0 G0 0 ⟨.W64, .TBNZ .X3 32 (.int64 8)⟩ == ⟨.W64, .TBNZ .X3 32 (.int64 8)⟩
+#guard normalise L0 G0 0 ⟨.W32, .AND_i .W0 .W1 (.int64 (-2))⟩ == ⟨.W32, .AND_i .W0 .W1 (.int64 0xfffffffe)⟩
+#guard normalise L0 G0 0 ⟨.W64, .AND_i .X0 .X1 (.int64 (-2))⟩ == ⟨.W64, .AND_i .X0 .X1 (.int64 (-2))⟩
+#guard normalise L0 G0 0 ⟨.W64, .MOVZ .X0 (.add (.int64 1) (.int64 2)) .LSL0⟩ ==
   ⟨.W64, .MOVZ .X0 (.int64 3) .LSL0⟩
-#guard normalise L0 0 ⟨.W64, .RET .X19⟩ == ⟨.W64, .RET .X19⟩
+#guard normalise L0 G0 0 ⟨.W64, .RET .X19⟩ == ⟨.W64, .RET .X19⟩
 -- Resolution: displacements, the page displacement, the low 12 bits.
-#guard normalise L0 0x40000 ⟨.W64, .B (.label "f")⟩ == ⟨.W64, .B (.int64 0x1238)⟩
-#guard normalise L0 0x40000 ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "f"))⟩ ==
+#guard normalise L0 G0 0x40000 ⟨.W64, .B (.label "f")⟩ == ⟨.W64, .B (.int64 0x1238)⟩
+#guard normalise L0 G0 0x40000 ⟨.W64, .ADRP .X0 (.pg_hi21 (.label "f"))⟩ ==
   ⟨.W64, .ADRP .X0 (.int64 0x1000)⟩
-#guard normalise L0 0x40000 ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.label "f"), .S0⟩)⟩ ==
+#guard normalise L0 G0 0x40000 ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.label "f"), .S0⟩)⟩ ==
   ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.int64 0x238, .S0⟩)⟩
-#guard normalise L0 0x40000 ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.label "f"), none⟩⟩)⟩ ==
+#guard normalise L0 G0 0x40000 ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.label "f"), none⟩⟩)⟩ ==
   ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.int64 0x238, none⟩⟩)⟩
 -- An undefined symbol is left alone.
-#guard normalise (fun _ => none) 0 ⟨.W64, .B (.label "f")⟩ == ⟨.W64, .B (.label "f")⟩
+#guard normalise (fun _ => none) (fun _ => none) 0 ⟨.W64, .B (.label "f")⟩ ==
+  ⟨.W64, .B (.label "f")⟩
+-- The GOT forms: the page displacement and the low 12 bits of the slot (at `G0`), not of the
+-- symbol (at `L0`).
+#guard normalise L0 G0 0x40000 ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "f"))⟩ ==
+  ⟨.W64, .ADRP .X0 (.int64 0x12000)⟩
+#guard normalise L0 G0 0x40000 ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩)⟩ ==
+  ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.int64 0xff8, none⟩⟩)⟩
+-- No slot, or a misaligned one, or a GOT form the encoder refuses: left alone.
+#guard normalise L0 (fun _ => none) 0 ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "f"))⟩ ==
+  ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .got "f"))⟩
+#guard normalise L0 (fun _ => some 0x52ffc) 0
+    ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩)⟩ ==
+  ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩)⟩
+#guard normalise L0 G0 0 ⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩⟩ ==
+  ⟨.W64, .STR .X1 ⟨.X0, .imm ⟨.lo12 (.sym .got "f"), none⟩⟩⟩
 
-/-- Whether `normalise` leaves `i` unchanged (under `L` at `pc`). -/
-def unchanged (i : Instr) (L : Kraken.Label → Option Int := L0) (pc : Int := 0) : Bool :=
-  normalise L pc i == i
+/-- Whether `normalise` leaves `i` unchanged (under `L` and `G` at `pc`). -/
+def unchanged (i : Instr) (L : Kraken.Label → Option Int := L0) (G : Kraken.Label → Option Int := G0)
+    (pc : Int := 0) : Bool :=
+  normalise L G pc i == i
 
 -- What the encoder refuses is never rewritten into something it accepts: a logical immediate
 -- that truncates to a bitmask, constant expressions that fold out of range, a `tbz` bit past
@@ -280,7 +301,8 @@ def genPcRel : List Instr :=
     ([lit 0, lit 1, lit (-1), lit 4096, lit 1048575, lit (-1048576), lit 1048576, lbl, symk 12,
       .sub lbl (lit 12)].map fun t => (⟨.W64, .ADR d t⟩ : Instr)) ++
     ([lit 0, lit 4096, lit (-4096), lit (2 ^ 32 - 4096), lit (-(2 ^ 32)), lit 4095, lit (2 ^ 32),
-      lbl, .pg_hi21 lbl, .pg_hi21 (symk 16), symk 4096].map fun t => ⟨.W64, .ADRP d t⟩)
+      lbl, .pg_hi21 lbl, .pg_hi21 (symk 16), symk 4096, .pg_hi21 (.sym .got "s"),
+      .pg_hi21 (.add (.sym .got "s") (lit 8)), .lo12 (.sym .got "s")].map fun t => ⟨.W64, .ADRP d t⟩)
 
 def genBranch : List Instr :=
   ([lit 0, lit 4, lit (-4), lit (2 ^ 27 - 4), lit (-(2 ^ 27)), lit (2 ^ 27), lit 2, lbl,
@@ -326,7 +348,7 @@ def addrs (size rn : Nat) : List AddrExpr :=
   let b := sp .W64 rn
   let z : Int := 2 ^ size
   ([lit 0, lit z, lit (4095 * z), lit (4096 * z), lit 1, lit (-z), .sub (lit (3 * z)) (lit z),
-    .lo12 lbl, .lo12 (symk 16)].map fun e => ⟨b, .imm ⟨e, none⟩⟩) ++
+    .lo12 lbl, .lo12 (symk 16), .lo12 (.sym .got "s")].map fun e => ⟨b, .imm ⟨e, none⟩⟩) ++
   ([lit 0, lit 8, lit (-256), lit 255, lit 256, lit (-257)].flatMap fun e =>
     [⟨b, .imm ⟨e, some .Pre⟩⟩, ⟨b, .imm ⟨e, some .Post⟩⟩]) ++
   ([MemExtendType.UXTW, .UXTX, .SXTW, .SXTX].flatMap fun t =>
@@ -393,8 +415,8 @@ def classStats : List (String × Nat × Nat × Nat) × List String :=
 info: [("add/sub immediate", 336, 304, 0), ("add/sub extended", 1280, 1280, 0), ("add/sub shifted", 384, 512, 0),
   ("logical shifted", 1024, 768, 0), ("with carry", 32, 0, 0), ("logical immediate", 360, 216, 0),
   ("move wide", 450, 270, 0), ("bitfield", 3504, 351, 0), ("extract", 40, 16, 0), ("1, 2 and 3 source", 132, 0, 0),
-  ("conditional", 2304, 768, 0), ("pc-relative", 90, 15, 0), ("branches", 618, 400, 0), ("system", 39, 2, 0),
-  ("single load/store", 4846, 13289, 0), ("unscaled", 195, 78, 0), ("pair", 260, 370, 0)]
+  ("conditional", 2304, 768, 0), ("pc-relative", 95, 25, 0), ("branches", 618, 400, 0), ("system", 39, 2, 0),
+  ("single load/store", 4851, 13439, 0), ("unscaled", 195, 78, 0), ("pair", 260, 370, 0)]
 -/
 #guard_msgs in
 #eval classStats.1
@@ -410,7 +432,7 @@ def exact (x : Nat) : Bool :=
   match decodeNat x with
   | none => true
   | some i =>
-    normalise L0 0 i == i &&
+    normalise L0 G0 0 i == i &&
     match encode i with
     | .ok f => f.fixups.isEmpty && f.bytes.length == 4 && readLe f.bytes == x
     | .error _ => false

@@ -51,8 +51,10 @@ relaxation (`Layout.finalLayout`):
    nonzero addend into it, since relaxation would move the address they mean, and no symbol of a
    literal size there whose extent ends inside an item (`relaxationErrors`; the others get the
    size of the same extent after relaxation, `Layout.expand`);
-7. **references**, conservative until milestone 16: an `adrp` target or a `:lo12:` operand
-   names a label defined in this program (no undefined or common symbol: no GOT yet) that is
+7. **references**, conservative until milestone 16 (step 16.4): no GOT form (`adrp Xd, :got:s`,
+   `ldr Xt, [Xn, :got_lo12:s]`; the encoder, decoder and printer's rules take them from step
+   16.3, and the code-model rules will say when a program may use them), and an `adrp` target or
+   a `:lo12:` operand names a label defined in this program (no undefined or common symbol) that is
    not preemptible under the code model (`Symbol.preemptible`: under `--pic`, a global or weak
    symbol of default visibility); so does an absolute or PC-relative data word, and under
    `--pie` and `--pic` an absolute data word has 8 bytes (a 4-byte one cannot be relocated at
@@ -460,7 +462,7 @@ addends. -/
 def pageRefs (i : Instr) : List (Bool × Kraken.Label × Int) :=
   (AArch64.instrConsts i).filterMap fun
     | (.adrp, .pg_hi21 x) | (.adrp, x) => (AArch64.labelAddend x).map (true, ·)
-    | (.lo12Imm, .lo12 x) => (AArch64.labelAddend x).map (false, ·)
+    | (.lo12Imm, .lo12 x) | (.ldr64, .lo12 x) => (AArch64.labelAddend x).map (false, ·)
     | _ => none
 
 /-- Why a reference to `l` is refused: not a label of this program, or preemptible. -/
@@ -526,6 +528,13 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (pos : Pos) (i : Instr) : Li
         {repr f.symbol}{AArch64.addendText f.addend}, at offset {off} of section {ls} (aligned to \
         {al}), not a multiple of {scale}")
 
+/-- The symbols of an instruction's GOT forms (`adrp Xd, :got:s`, the unsigned offset of a 64-bit
+`ldr Xt, [Xn, :got_lo12:s]`), which `instrIssues` accepts in their places. -/
+def gotRefs (i : Instr) : List Kraken.Label :=
+  (AArch64.instrConsts i).filterMap fun
+    | (.adrp, .pg_hi21 (.sym .got l)) | (.ldr64, .lo12 (.sym .got l)) => some l
+    | _ => none
+
 /-- The milestone-15 reference rule (see the module documentation). -/
 def referenceErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout) :
     List Error :=
@@ -534,7 +543,10 @@ def referenceErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layou
     match it with
     | .kraken (.instr i) =>
       let txt := Kraken.AArch64.Print.instr i
-      let refs := (pageRefs i).flatMap fun (isAdrp, l, a) =>
+      let got := (gotRefs i).map fun l =>
+        Error.reference pos s!"{txt}: a GOT reference to {repr l}, not accepted yet (the \
+          code-model rules of milestone 16, step 16.4, replace the conservative reference rule)"
+      let refs := got ++ (pageRefs i).flatMap fun (isAdrp, l, a) =>
         (((refIssue cm N l).orElse fun _ => loadIssue N s l).map fun w =>
           Error.reference pos s!"{txt}: {w}").toList ++
         (if isAdrp && !addendOk a then
