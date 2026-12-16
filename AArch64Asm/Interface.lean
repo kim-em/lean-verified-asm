@@ -1186,17 +1186,18 @@ end CheckedProgram
 
 /-! ## Range -/
 
-/-- The placement a scaled `:lo12:` fixup against `l` needs, for an access of `n` bytes: if `l`
-is a label of the program, at offset `o` of its section's contribution at the final layout, its
-definition is linked at an address congruent to `o` modulo `n`; if it is a common symbol (and no
-label), at a multiple of `n`. Only the fixup's own name is constrained, and only modulo the access
-size: a label in a mergeable section (`.rodata.cst8`) that `ld` deduplicates moves to another
-entry's address, which keeps the entry alignment (the range theorem takes no addend to such a
-label, `Program.mergeLabel`), and a common symbol that another object's
-definition of a lower alignment replaces still serves an access it is aligned for.
-`LinkModel.Placed` gives it for every name of the program whose alignment the access size
-divides (`Placed.placedFor`). **Assumption**: a weak label of the program that another object's
-strong definition overrides at static link time is not bound to its label. -/
+/-- The placement a scaled `:lo12:` fixup against `l` needs, for an access of `n` bytes, as a
+consistency condition on the addresses the model has (not a lookup guarantee): if `l` is a label
+of the program, at offset `o` of its section's contribution at the final layout, its definition in
+the model, if any, is at an address congruent to `o` modulo `n`; if it is a common symbol (and no
+label), its binding, if any, is at a multiple of `n`. Only the fixup's own name is constrained, and
+only modulo the access size: a label in a mergeable section (`.rodata.cst8`) that `ld` deduplicates
+moves to another entry's address, which keeps the entry alignment (the range theorem takes no addend
+to such a label, `Program.unmergedName`), and a common symbol that another object's definition of a
+lower alignment replaces still serves an access it is aligned for. `LinkModel.Placed` gives it for
+every name of the program whose alignment the access size divides (`Placed.placedFor`).
+**Assumption**: a weak label of the program that another object's strong definition overrides at
+static link time is not bound to its label. -/
 structure _root_.AArch64Asm.Link.LinkModel.PlacedFor (M : Link.LinkModel) (p : Program)
     (l : Kraken.Label) (n : Nat) : Prop where
   label : ∀ (ls : String) (o : Nat) (x : Int64),
@@ -1206,13 +1207,17 @@ structure _root_.AArch64Asm.Link.LinkModel.PlacedFor (M : Link.LinkModel) (p : P
     ((Interface.names p).syms[l]?.bind (·.definition)) = some (.common size al) →
     M.bind l = some x → x.toInt % (n : Int) = 0
 
-/-- A whole-image placement: the image places the program's sections as laid out, at `base`,
-and its common symbols aligned. Each section name's contribution (`as` concatenates a name's
-entries into one section of the object) is at an address `base ls` that is a multiple of the
-alignment the program guarantees it (`Names.align`, its largest `.align` and 4 if it holds an
-instruction, which `as` records as `sh_addralign` and `ld` honours), and each label of the
-program is bound to its offset in it, at the final layout. It implies `LinkModel.PlacedFor` for
-every name (`Placed.placedFor`), but fails for a section whose entries `ld` merges. -/
+/-- A whole-image placement, as a **consistency condition on the addresses the model has**: each
+section name's contribution (`as` concatenates a name's entries into one section of the object)
+is at an address `base ls` that is a multiple of the alignment the program guarantees it
+(`Names.align`, its largest `.align` and 4 if it holds an instruction, which `as` records as
+`sh_addralign` and `ld` honours); a label of the program that has a definition in the model
+(`M.defAddr`) has it at `base ls` plus its offset at the final layout; and a common symbol the
+model binds is bound at a multiple of its alignment. It says nothing of a label the model has no
+definition for, and nothing of where a preemptible label's references bind at run time
+(`M.bind`, which may be another module's definition): it is not a lookup or binding guarantee.
+It implies `LinkModel.PlacedFor` for every name (`Placed.placedFor`), but fails for a section
+whose entries `ld` merges. -/
 structure _root_.AArch64Asm.Link.LinkModel.Placed (M : Link.LinkModel) (p : Program)
     (base : String → Int) : Prop where
   align : ∀ ls, base ls % ((Interface.names p).align.getD ls 1 : Int) = 0
@@ -1314,7 +1319,9 @@ alignment is discharged by the checker's layout facts, given the fixup's placeme
 function's canonical PLT entry, 8-aligned, to which the checker allows only an addend that is a
 multiple of the access size) it is the hypothesis `hext`, the user's contract (GNU `ld` refuses a
 misaligned access, black box, so it is a link error, not a mislink). A fixup with a nonzero addend
-to a label of a mergeable section is excluded (`hmerge`, see `Program.relocs_ok`), and an `ABS64`
+to a name the program does not define outside a mergeable section is excluded (`hmerge`), an
+untyped `ABS64` word under the canonical-PLT opt-in needs its name bound in the executable
+(`huntyped`; both as in `Program.relocs_ok`), and an `ABS64`
 to an undefined weak name nothing binds has `S = 0` (`LinkModel.absValue`, with the program's
 `nullableName`). -/
 theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.sections)
@@ -1334,8 +1341,10 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
     (pc : Int) {S : Int}
     (hS : M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset) f.kind
       f.symbol = some S)
-    (hload : Fixup.Loaded c.target.codeModel c.program.symbols M s.name pc f)
-    (hmerge : c.program.mergeLabel f.symbol = true → f.addend = 0)
+    (hload : Fixup.Loaded c.target.codeModel c.program.symbols s.name pc f)
+    (hmerge : f.addend ≠ 0 → c.program.unmergedName f.symbol = true)
+    (huntyped : c.program.untypedPltWord c.target.codeModel c.target.assumeCanonicalPlt f = true →
+      M.inUnit f.symbol = true)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hext : f.kind.ldstScaled = true →
       (Layout.finalLayout c.program).labels[f.symbol]? = none →
@@ -1352,7 +1361,7 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
           f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' := by
   have hl := c.checkLink
   have hr := Interface.relocErrors_of_checkLink hl
-  refine Program.relocs_ok hr hs hit hf hres hag hunit hplt hsm T pc hS hload hmerge hR ?_
+  refine Program.relocs_ok hr hs hit hf hres hag hunit hplt hsm T pc hS hload hmerge huntyped hR ?_
   intro hg
   cases hsc : f.kind.ldstScaled
   · -- Every other kind but the GOT ones has scale 1.

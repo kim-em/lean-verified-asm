@@ -845,7 +845,8 @@ relies on it, say), or link without discarding it.
   symbol, which has no label, stays within the symbol (from 0 to its size, inclusive). A
   relocated reference to another name not defined here has `|A| ≤ 2^22` (`Check.addendBound`,
   x86-64's bound). The range
-  theorem's bounds are on the target with its addend (`RelocKind.InRange`). An `adrp` and a 4-byte data word have an addend in
+  theorem's bounds are on the target with its addend (`RelocKind.InRange`). An `adrp` and a
+  4-byte data word have an addend in
   `[-2^31, 2^31)`. That bound is the checker's policy, tighter than the tools: black box, `as`
   keeps a global `.4byte gx+A` for `A` up to `2^32 - 8` and refuses `2^32`, and `ld` rejects
   `adrp x0, .Lx+2^32` at `.Lx`. A 4-byte word to a local label (not in the symbol
@@ -1065,12 +1066,23 @@ relocation where they can be (PLAN.md, *Code models*):
   time, distinct from a lookup the model lacks. The checker allows no other kind to such a name
   but the GOT kinds (whose slot holds the 0) and the branches (whose target `T` is the caller's).
   `tests/A64LinkTests.lean` patches a weak `.8byte` with 0 under each code model.
-* **No addend to a label of a mergeable section** (`hmerge`, `Program.mergeLabel`). The model
-  binds a label to one address, its entry's after `ld` merges the section, and `S + A` adds the
-  addend to it. With a nonzero addend `as` keeps the label in the relocation, and the entry the
-  addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`) may be merged independently of the
-  label's, to an address other than the label's plus 8 (gABI, `SHF_MERGE`). That is not
-  modelled, so such a fixup is excluded.
+* **A nonzero addend only to a name the program defines outside a mergeable section** (`hmerge`,
+  `Program.unmergedName`: a label of a section that is not mergeable, or a common symbol). The
+  model binds a name to one address and `S + A` adds the addend to it. If the name's definition
+  is in a mergeable section, the program's or another object's (a hidden `ext` defined in
+  another object's `.rodata.cst8`), `ld` may merge the entry the addend reaches (`.Lx+8`, the next
+  entry) independently of the name's, to an address other than the name's plus 8 (gABI,
+  `SHF_MERGE`); with a nonzero addend `as` keeps the name in the relocation. That is not
+  modelled, and where another object's definition is cannot be known here, so a nonzero addend
+  to any name the program does not define outside a mergeable section is excluded.
+* **An untyped `ABS64` word under `--assume-canonical-plt`** (`huntyped`,
+  `Program.untypedPltWord`: under `nonPic`, an `ABS64` to an untyped import). `ld` writes the
+  canonical PLT entry's address when the providing library exports the name as a function, and
+  leaves an `R_AARCH64_ABS64` to the library's definition when it exports it untyped. Such a word
+  is not forcing evidence (the reference is not `STT_FUNC`, so `hplt` says nothing of it), and the
+  provider's type is not known here, so the caller states that the name is bound in the
+  executable (`inUnit`, to the canonical PLT entry). The untyped-provider case fails that
+  premise, so it is excluded.
 * **Where the run-time guarantee applies** (`Fixup.Loaded`, a premise of `Program.relocs_ok`
   and `CheckedProgram.relocs_ok`). The link model's values are run-time addresses, so:
   - **allocated sections only**: a relocation in a non-allocated section (one without
@@ -1079,15 +1091,17 @@ relocation where they can be (PLAN.md, *Code models*):
     load bias;
   - **an `ABS64` the loader might relocate is at an 8-aligned place** (`Fixup.mayRelocate`,
     conservatively: under `--pie` and `--pic` every `ABS64`, and under `nonPic` one to a name that
-    is nullable, preemptible or not bound in the link unit, in any section), as AAELF64 requires of
-    a dynamic relocation's place; a word `ld` surely resolves statically needs no alignment. The
-    checker cannot see the other objects of the link, so its own classification is not used: a
-    shared library can define an undefined weak object of a `nonPic` link, and `ld` then leaves the
+    is nullable or preemptible, in any section; a name that is neither, `ld` resolves statically
+    under `nonPic`, the criterion of the checker's alignment check in #102), as AAELF64 requires of
+    a dynamic relocation's place; a word `ld` surely resolves statically needs no alignment. A
+    nullable name needs it in any section, since a shared library can define an undefined weak
+    object of a `nonPic` link, and `ld` then leaves the
     word to the loader (black box, 2.45.1: `.8byte w` at an odd offset of `.data`, `w` undefined
     and weak, defined in a shared library on the plain `ld` command line, links to an
     `R_AARCH64_ABS64` against `w` there). GNU `ld` does not check it (black box, 2.45.1:
     `.byte 0; .8byte ext` links under `-pie` to an `R_AARCH64_ABS64` at an odd offset, and
-    `.8byte loc` to an `R_AARCH64_RELATIVE` there, silently), and neither does the checker;
+    `.8byte loc` to an `R_AARCH64_RELATIVE` there, silently), and neither does the checker on this
+    base (#102 adds the check);
   - **a static PC-relative fixup's target moves with the image**: `ld` writes `S - P` at
     link-time addresses, which equals the run-time `S - P` only when both have the same load
     bias, not for an `SHN_ABS` symbol (one another object of the link defines absolutely) under

@@ -1216,12 +1216,14 @@ def rangeOk (c : CheckedProgram) (M : Link.LinkModel) : List (String × Bool) :=
             -- scaled access to a name that is neither a label nor a common symbol), where the
             -- run-time guarantee applies, and the range.
             (!si.copyForced || M.inUnit f.symbol) && (!si.cpltForced || M.inUnit f.symbol) &&
-            (!c.program.mergeLabel f.symbol || f.addend == 0) &&
+            (f.addend == 0 || c.program.unmergedName f.symbol) &&
+            (!c.program.untypedPltWord c.target.codeModel c.target.assumeCanonicalPlt f ||
+              M.inUnit f.symbol) &&
             (!f.kind.ldstScaled || placedFor c M f.symbol f.kind.lo12Scale) &&
             (!f.kind.ldstScaled || L.labels[f.symbol]?.isSome ||
               ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)).isSome ||
               (S + f.addend) % f.kind.lo12Scale == 0) &&
-            decide (Fixup.Loaded c.target.codeModel c.program.symbols M s.name pc f) &&
+            decide (Fixup.Loaded c.target.codeModel c.program.symbols s.name pc f) &&
               decide (f.kind.InRange (S + f.addend) P) &&
             -- The conclusion: allowed, the linker's value (here, with no wraparound, the exact
             -- one), and the field takes it and holds it (`RelocKind.Writes`, of a word of
@@ -1232,7 +1234,8 @@ def rangeOk (c : CheckedProgram) (M : Link.LinkModel) : List (String × Bool) :=
             (!f.kind.checked || f.kind.value (S + f.addend) P == f.kind.exact (S + f.addend) P) &&
             (match f.kind.apply (f.kind.value (S + f.addend) P)
                 (List.replicate f.kind.bytes 0xa5) with
-              | .ok w' => decide (f.kind.Writes (f.kind.value (S + f.addend) P) w')
+              | .ok w' => w'.length == f.kind.bytes &&
+                  decide (f.kind.Writes (f.kind.value (S + f.addend) P) w')
               | .error _ => false) &&
             (S + f.addend) % f.kind.lo12Scale == 0
         out := out ++ [(s!"{RelocKind.elfName f.kind} {f.symbol}+{f.addend}", ok)]
@@ -1345,12 +1348,34 @@ theorem weakM_wf : weakM.Wf where
   weakM.relocSym noNull noT 0 0 .abs64 "wo" == none
 example : weakM.Wf ∧ LinkModel.SmallModel weakM := ⟨weakM_wf, ⟨fun _ _ h => by simp [weakM] at h⟩⟩
 
-/-! `Program.mergeLabel`: a label of a mergeable section, which takes no addend in the range
-theorem (`_hmerge`). -/
-#guard (prog [] [{ name := .rodataCst8, items := [Item.label "k8", Item.int 8 1] }]).mergeLabel
+/-! `Program.unmergedName`: the names that take a nonzero addend in the range theorem
+(`_hmerge`): a label of a section that is not mergeable, or a common symbol of the program; not a
+label of a mergeable section, nor a name another object defines (where, is not known: a hidden
+`ext` there may be in `.rodata.cst8`). -/
+#guard !(prog [] [{ name := .rodataCst8, items := [Item.label "k8", Item.int 8 1] }]).unmergedName
     "k8" &&
-  !(prog [] [{ name := .data, items := [Item.label "d8", Item.int 8 1] }]).mergeLabel "d8" &&
-  !(prog [] []).mergeLabel "zz"
+  (prog [] [{ name := .data, items := [Item.label "d8", Item.int 8 1] }]).unmergedName "d8" &&
+  rangeProg.unmergedName "lcm" && rangeProg.unmergedName "buf" &&
+  !(prog [] [] [hx]).unmergedName "hx" && !(prog [] []).unmergedName "zz"
+-- `Program.untypedPltWord`: an `ABS64` word to an untyped import (`en`), under `nonPic` with
+-- `--assume-canonical-plt` only; not to a typed function (`ef`, forcing evidence instead), nor
+-- under `pie`, nor without the opt-in, nor of another kind.
+#guard let p := prog [] [word .data 8 false "en"] [en]
+  let w : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .abs64, symbol := "en", addend := 0 }
+  p.untypedPltWord .nonPic true w && !p.untypedPltWord .pie true w &&
+    !p.untypedPltWord .nonPic false w &&
+    !(prog [] [word .data 8 false "ef"] [ef]).untypedPltWord .nonPic true
+      { w with symbol := "ef" } &&
+    !p.untypedPltWord .nonPic true { w with kind := .prel64 }
+-- The checker accepts such a word (`.8byte en` in `.data` under `--assume-canonical-plt`), and
+-- the checked program's fixup is one `huntyped` asks a fact for.
+def enProg : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [ret] }, word .data 8 false "en"], symbols := [en] }
+#guard match check optTgt enProg with
+  | .ok c => c.program.sections.any fun s => s.items.any fun it => (itemFixups it).any fun f =>
+      c.program.untypedPltWord c.target.codeModel c.target.assumeCanonicalPlt f
+  | .error _ => false
 
 /-! A direct fixup that relies on an opt-in: `adrp`/`add` to the copyable extern `eo` under
 `--assume-copy-relocs`, which forces `eo`'s copy into the executable; `hunit` asks that `eo` be
@@ -1401,15 +1426,15 @@ def copyCase (c : CheckedProgram) (M : Link.LinkModel) : List (Bool × Bool) :=
 -- `Fixup.Loaded`: an `ABS64` the loader might relocate (under `pie`, every one) needs an
 -- 8-aligned place; under `nonPic` one to a label bound in the executable does not; a
 -- non-allocated section is out of scope.
-#guard decide (Fixup.Loaded .pie [ef] (optM true) .data 0x20000
+#guard decide (Fixup.Loaded .pie [ef] .data 0x20000
     { offset := 0, kind := RelocKind.abs64, symbol := "ef", addend := 0 }) &&
-  !decide (Fixup.Loaded .pie [ef] (optM true) .data 0x20001
+  !decide (Fixup.Loaded .pie [ef] .data 0x20001
     { offset := 0, kind := RelocKind.abs64, symbol := "ef", addend := 0 }) &&
-  !decide (Fixup.Loaded .pie [bufDef] (rangeM ⟨0x30008⟩) .data 0x20001
+  !decide (Fixup.Loaded .pie [bufDef] .data 0x20001
     { offset := 0, kind := RelocKind.abs64, symbol := "buf", addend := 0 }) &&
-  decide (Fixup.Loaded .nonPic [bufDef] (rangeM ⟨0x30008⟩) .data 0x20001
+  decide (Fixup.Loaded .nonPic [bufDef] .data 0x20001
     { offset := 0, kind := RelocKind.abs64, symbol := "buf", addend := 0 }) &&
-  !decide (Fixup.Loaded .nonPic [ef] (optM true) nl 0x20000
+  !decide (Fixup.Loaded .nonPic [ef] nl 0x20000
     { offset := 0, kind := RelocKind.prel32, symbol := "ef", addend := 0 })
 
 /-! A scaled access to a name the program does not define, `hx` (hidden, defined in another
@@ -1450,21 +1475,23 @@ example : (extM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (extM ⟨0x30008⟩) 
 -- object and defined in a shared library on the plain `ld` command line, links to an
 -- `R_AARCH64_ABS64` against `w` at that odd offset, silently).
 #guard [CodeModel.nonPic, .pie, .pic].all fun cm =>
-  !decide (Fixup.Loaded cm [wk] (optM true) .data 0x20001
+  !decide (Fixup.Loaded cm [wk] .data 0x20001
     { offset := 0, kind := RelocKind.abs64, symbol := "wk", addend := 0 }) &&
-  !decide (Fixup.Loaded cm [hw] (optM true) .data 0x20001
+  !decide (Fixup.Loaded cm [hw] .data 0x20001
     { offset := 0, kind := RelocKind.abs64, symbol := "hw", addend := 0 }) &&
-  decide (Fixup.Loaded cm [wk] (optM true) .data 0x20008
+  decide (Fixup.Loaded cm [wk] .data 0x20008
     { offset := 0, kind := RelocKind.abs64, symbol := "wk", addend := 0 })
--- Under `nonPic`, a word to a preemptible name needs it too, bound outside the executable or in
--- it (`inUnit`: the canonical PLT entry), and so does one to a name the model does not bind in
--- the executable.
-#guard !decide (Fixup.Loaded .nonPic [ef] (optM false) .data 0x20001
+-- Under `nonPic`, a word to a preemptible name needs it too, whether bound outside the executable
+-- or in it (`inUnit`: the canonical PLT entry); one to a name that is neither preemptible nor
+-- nullable (`ld` resolves it statically, and the checker does not ask for alignment) does not.
+#guard !decide (Fixup.Loaded .nonPic [ef] .data 0x20001
     { offset := 0, kind := RelocKind.abs64, symbol := "ef", addend := 0 }) &&
-  !decide (Fixup.Loaded .nonPic [ef] (optM true) .data 0x20001
+  !decide (Fixup.Loaded .nonPic [ef] .data 0x20001
     { offset := 0, kind := RelocKind.abs64, symbol := "ef", addend := 0 }) &&
-  !decide (Fixup.Loaded .nonPic [] (optM true) .data 0x20001
-    { offset := 0, kind := RelocKind.abs64, symbol := "zz", addend := 0 })
+  decide (Fixup.Loaded .nonPic [] .data 0x20001
+    { offset := 0, kind := RelocKind.abs64, symbol := "zz", addend := 0 }) &&
+  decide (Fixup.Loaded .nonPic [hx] .data 0x20001
+    { offset := 0, kind := RelocKind.abs64, symbol := "hx", addend := 0 })
 
 -- `RelocKind.Writes`: the patched word holds the value in the kind's fields, whatever the word
 -- held; a word left as it was does not.
@@ -1546,7 +1573,8 @@ example (c : CheckedProgram) (hc : check rangeTgt rangeProg = .ok c)
         simp only [Link.LinkCore.defAddr, rangeM] at hx; cases hx; decide,
       fun _ _ _ hl => absurd hl hnone⟩)
     (rangeM_small _) rangeT 0x10004 (S := 0x20008) rfl
-    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (fun _ => rfl) trivial
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (fun h => (h rfl).elim)
+    (fun h => by simp [Program.untypedPltWord, f] at h) trivial
     (fun _ hl => absurd hl hnone)
   intro w hw
   obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
