@@ -1422,7 +1422,8 @@ program, assembles it with `as --fatal-warnings`, and compares the object (`read
   mark at a multiple of 4; one symbol table entry per declared name;
 * every relocation (`R_AARCH64_*`, offset, symbol or section offset, addend), the GOT ones
   against the symbol, each target found by its symbol index and each relocation's section by its
-  relocation section's `sh_info` (one in a section neither the model's nor metadata fails): both the draft's expectations and
+  relocation section's `sh_info` (the one nonempty header at the heading's offset; one in a
+  section neither the model's nor metadata fails, and a program section's must be `RELA`): both the draft's expectations and
   the checked program's own fixups
   (`itemFixups` at `Layout.finalLayout`'s offsets, less those `as` resolves), normalized as
   `as` folds them (a label of a mergeable section with a nonzero addend kept as the entry and
@@ -1441,7 +1442,8 @@ refuses under its target (a direct reference to a preemptible name, `ABS32` unde
 a weak label, …) are replaced by constant words of the same width first, and the counts are
 reported; a word every target must accept by construction (an absolute word in a writable
 section, or a PC-relative one in any allocated section, thread-local ones included, to a local
-or hidden label of a section that is not thread-local, within it; under non-PIC an absolute word in any allocated section too; a 4- or 8-byte
+or hidden label of a section that is not thread-local, within it, a PC-relative word or a
+difference from a non-allocated section too; under non-PIC an absolute word in any allocated section too; a 4- or 8-byte
 difference of two such labels of one section that is not mergeable, or a narrower one that
 cannot overflow; under non-PIC an `ABS64` word in writable data to an extern object) is never
 replaced: its refusal fails. Fixtures cover every relocation kind in scope with symbols and addends under each code
@@ -1452,7 +1454,7 @@ read-only sections under PIE and PIC, a `PREL32` or `PREL64` word as the only re
 forces a copy relocation or a canonical PLT entry, `.tdata` `ABS64` words to preemptible names
 under PIE and PIC, label differences under every code model, `ABS64` words to an extern
 object under plain non-PIC, relocations in reopened thread-local sections, PC-relative words before code in an executable
-section; the generator keeps
+section, PC-relative words in a non-allocated section; the generator keeps
 its absolute and PC-relative draws in thread-local data, where x86-64's replaces them), the branches and `adr` `as`
 resolves, label differences of 1 to 8 bytes, a branch `check` relaxes (with a relocation, a
 label difference and an alignment after it, against the relaxed layout), the mapping runs and

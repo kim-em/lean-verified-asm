@@ -818,10 +818,13 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
   let asMetadata (n : String) : Bool := n == ".eh_frame" || n.startsWith ".debug_"
   -- Each relocation's section: the one its relocation section's header applies it to
   -- (`sh_info`), found by the header's file offset, not by its name.
-  let rels := o.rels.map fun r =>
-    match o.secs.find? fun h => h.offset == r.relOff && (h.type == "RELA" || h.type == "REL") with
-    | some h => { r with sec := ((o.secs.find? (·.idx == h.info)).map (·.name)).getD s!"?{h.info}" }
-    | none => { r with sec := s!"?(a relocation section at {r.relOff})" }
+  -- Only nonempty headers, and exactly one per heading (an empty one may share the offset).
+  -- The header's type with each, for the `RELA` check below.
+  let relHdrs := o.rels.map fun r =>
+    match o.secs.filter fun h => h.offset == r.relOff && h.size > 0 && (h.type == "RELA" || h.type == "REL") with
+    | [h] => ({ r with sec := ((o.secs.find? fun (x : ASec) => x.idx == h.info).map (fun (x : ASec) => x.name)).getD s!"?{h.info}" }, h.type)
+    | hs => ({ r with sec := s!"?({hs.length} relocation sections at {r.relOff})" }, "?")
+  let rels := relHdrs.map (·.1)
   -- Local commons: allocated in `.bss` after its contents, in the order of the `.comm`
   -- directives: those `.comm` items place, in program order, then the others in symbol order.
   let mut bssEnd := ((m.secs.find? (·.name == ".bss")).map (·.bytes.size)).getD 0
@@ -1032,6 +1035,9 @@ def compare (oa : OracleArch A) (f : Final A) (m : Model) (o : Obj)
         fail s!"{r.sec}+{r.offset}: relocation names {r.sym}, but its symbol {r.symIdx} is {a.name}"
   -- Every relocation applies to a program section, compared below in both directions, or to
   -- metadata `as` relocates itself (the CFI's `.eh_frame`, the line information's `.debug_*`).
+  for (r, ty) in relHdrs do
+    if progSecs.contains r.sec && ty != "RELA" then
+      fail s!"relocation at {r.sec}+{r.offset} ({r.type} {r.sym}): in a {ty} section, not RELA"
   for r in rels do
     unless progSecs.contains r.sec || asMetadata r.sec do
       fail s!"relocation at {r.sec}+{r.offset} ({r.type} {r.sym}): applies to a section the model \

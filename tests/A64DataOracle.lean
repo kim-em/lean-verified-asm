@@ -180,7 +180,8 @@ def errText (es : Array AArch64Asm.Error) : List String := es.toList.take 3 |>.m
 /-- The positions of the data words of `f` every target must accept, by construction (the
 rules of docs/ASM-aarch64.md, stated here apart from the checker): a PC-relative word, an
 absolute 8-byte one, or under non-PIC an absolute 4-byte one, in an allocated section,
-thread-local ones included (and for an absolute word writable, unless under non-PIC), to a label of an
+thread-local ones included (and for an absolute word writable, unless under non-PIC; a
+PC-relative word in a non-allocated section too), to a label of an
 allocated section that is not thread-local, either no symbol's or a local or hidden symbol's
 defined at it (not weak, not common), at an address within the label's section (by the model,
 `layout`), and under non-PIC an absolute 8-byte word in writable data to an extern object
@@ -215,11 +216,12 @@ def legalWords (t : Target) (f : Final A) : Std.HashSet (Nat × Nat) := Id.run d
     | _, _ => false
   let mut out : Std.HashSet (Nat × Nat) := {}
   for ((sn, es), si) in f.exps.zipIdx do
-    unless okSec sn do continue
     for (e, ii) in es.zipIdx do
+      -- Absolute words in allocated storage; PC-relative words and differences in any, a
+      -- non-allocated section included (resolved at link time to a defined label).
       let ok : Bool := match e with
-        | .absW 8 l a => absOk sn && (okTarget l a || (nonPic && sn.flags.write && externObject l))
-        | .absW 4 l a => nonPic && okTarget l a
+        | .absW 8 l a => okSec sn && absOk sn && (okTarget l a || (nonPic && sn.flags.write && externObject l))
+        | .absW 4 l a => okSec sn && nonPic && okTarget l a
         | .pcW _ l a => okTarget l a
         | .diffW n l1 l2 =>
           match m.labels[l1]?, m.labels[l2]? with
@@ -628,6 +630,13 @@ def execPrelProgram : Draft A :=
         wPc 8 ".Lpc" 4, pAlign 2, pLabel "pf", pNop, pLabel ".Lpc", pRet, pLabel ".Lpf_end"])],
     symbols := (refSyms ++ [fnSym "pf" ".Lpf_end"]).toArray }
 
+/-- PC-relative words in a non-allocated custom section to labels of `.data` (a hidden object, a
+local label), resolved at link time: under every code model. -/
+def nonAllocPrelProgram : Draft A :=
+  { sections := #[(.data, refData),
+      (.custom ".nl.p" { alloc := false }, #[wPc 4 "h" 0, wPc 4 ".Ld" 4, wPc 8 "lo" 8])],
+    symbols := refSyms.toArray }
+
 /-- The fixtures, each with its target. -/
 def fixtures : List (String × Draft A × Target) :=
   [("custom-tls", customTlsProgram, { assumeCopyRelocs := true }),
@@ -636,7 +645,8 @@ def fixtures : List (String × Draft A × Target) :=
    ("ro-prel-pie", roPrelProgram, { codeModel := .pie }), ("ro-prel-pic", roPrelProgram, { codeModel := .pic }),
    ("kinds-optin", kindsProgram .nonPic, { assumeCopyRelocs := true, assumeCanonicalPlt := true }),
    ("exec-prel", execPrelProgram, {}), ("exec-prel-pie", execPrelProgram, { codeModel := .pie }),
-   ("abs-extern", absExternProgram, {}), ("tls-reopen", tlsReopenProgram, {}),
+   ("abs-extern", absExternProgram, {}),
+   ("nonalloc-prel", nonAllocPrelProgram, {}), ("nonalloc-prel-pic", nonAllocPrelProgram, { codeModel := .pic }), ("tls-reopen", tlsReopenProgram, {}),
    ("narrow", narrowProgram, {}), ("narrow-pie", narrowProgram, { codeModel := .pie }),
    ("narrow-pic", narrowProgram, { codeModel := .pic }), ("relax", relaxProgram, {}),
    ("prel32-copy", prelForceProgram 4 "eo" .object, { assumeCopyRelocs := true }),
@@ -934,6 +944,17 @@ def hookTests (dir : String) (seed : UInt64) : IO (Array String) := do
       -- `.rela.data.rel.ro` applied to `.data` (its `sh_info`) fails, whatever its name says.
       let o4 := { ok with secs := ok.secs.map fun a => if a.name == ".rela.data.rel.ro" then
           { a with info := ((ok.secs.find? (·.name == ".data")).map (·.idx)).getD 0 } else a }
+      -- `.rela.data.rel.ro` as `REL` fails; an empty header at its offset, first in the table
+      -- and applied to `.data`, changes nothing.
+      let o6 := { ok with secs := ok.secs.map fun a => if a.name == ".rela.data.rel.ro" then { a with «type» := "REL" } else a }
+      let dataIdx := ((ok.secs.find? (·.name == ".data")).map (·.idx)).getD 0
+      let o7 := match ok.secs.find? (·.name == ".rela.data.rel.ro") with
+        | some h =>
+          let e : ASec := { h with idx := ok.secs.length, name := ".rela.empty", size := 0, info := dataIdx }
+          { ok with secs := e :: ok.secs }
+        | none => ok
+      cases := cases ++ [("relocations, REL", a64Oracle, o6, fk, some "in a REL section, not RELA"),
+        ("relocations, empty header", a64Oracle, o7, fk, none)]
       cases := cases ++ [("relocation by index", a64Oracle, o2, fk, some "relocations differ"),
         ("relocations, sh_info", a64Oracle, o4, fk, some "relocations differ"),
         ("relocation by index, global", a64Oracle, o3, fk, some "symbol d: 2 entries")]

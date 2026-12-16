@@ -535,7 +535,7 @@
   instruction with only such fixups, its symbolic fragment resolved at `Layout.finalLayout`)
   and folded `PREL` words (each site the model expects folded must be one of the library's),
   the library's label places against the model's, the object's section inventory (one section per name), relocations' sections by
-  `sh_info` (none outside the model's and metadata), the library's folded sites and bytes from
+  `sh_info` (the unique nonempty header; none outside the model's and metadata; `RELA` only), the library's folded sites and bytes from
   the same `itemFixups` entries as its relocations, `$x` at
   instruction offsets, one entry per declared name, and sizes (`Layout.finalLayout`'s, for every section the model
   expects, local commons included), the object read once, relocation targets by symbol index,
