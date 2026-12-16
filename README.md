@@ -47,11 +47,13 @@ verified building block, and the trust base: <https://kim-em.github.io/lean-veri
 **Targets.** Both are first-class and share one program type, one checker framework and one
 JSON format. x86-64 (System V ABI) has the whole pipeline. AArch64 (AAPCS64) has, since
 milestone 15, the integer instructions: the encoder, decoder, checker with branch relaxation,
-printer, JSON and CLI, tested end to end on hand-built fixture programs linked with C. Until
-milestone 16 adds the GOT, its data references
-go only to the program's own definitions; a `b`/`bl` may name a symbol defined elsewhere, which
-the linker resolves (directly, through a veneer or through a PLT entry). The building
-blocks and direct object output are later milestones (`STATUS.md`).
+printer, JSON and CLI, tested end to end on hand-built fixture programs linked with C. Since
+milestone 16 it also has the program structure: the GOT, the three code models with copy
+relocations and canonical PLT entries as opt-ins, their emitters, and the link model with its
+range and lowering theorems, proved relative to the model. The data oracle checks the objects'
+layout and the link oracle selected behaviours of linked programs; neither checks the model
+against a linked image. The building blocks and direct object output are later milestones
+(`STATUS.md`).
 
 **Documents.** [`docs/ASM.md`](docs/ASM.md) is the guide for backend authors (the program
 types, the checker, JSON and the CLI), with the target parts
@@ -96,6 +98,7 @@ tests/aarch64/data-oracle.sh [quick|large] [SEED]      # AArch64 data layer agai
 tests/aarch64/cli.sh                        # AArch64: the CLI's output assembles, links and runs
 tests/aarch64/veneer.sh                     # AArch64: ld's veneers for a branch with an addend
 tests/aarch64/e2e.sh                        # AArch64: programs linked with C and run, non-PIC and PIE
+tests/aarch64/link-oracle.sh                # AArch64: the code models linked and run, ELF hygiene, ld's behaviour
 ```
 
 On a machine that is not x86-64, `tests/cli-smoke.sh --no-native` and `tests/json/run.py
@@ -159,7 +162,7 @@ The input is a program in the JSON format (`docs/ASM.md`, "JSON"), whose `"targe
 supported there (exit 2; `docs/ASM-aarch64.md`, "The AArch64 backend of the CLI").
 `--assume-copy-relocs` and `--assume-canonical-plt` are supported for both targets: under the
 default non-PIC code model they let direct references rely on copy relocations and canonical
-PLT entries (`docs/ASM-aarch64.md`, "References and code models"). `inline-asm` parses and checks a GNU
+PLT entries (`docs/ASM-aarch64.md`, "Code models on AArch64"). `inline-asm` parses and checks a GNU
 inline-asm template into x86-64 items (`--implicit-cc` counts the flags as clobbered, as GCC
 does on x86; `docs/ASM-x86_64.md`, "Inline assembly"). The exit codes are in `docs/ASM.md`,
 "The CLI".

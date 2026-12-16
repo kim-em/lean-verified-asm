@@ -36,8 +36,12 @@ addend):
   one modulo `2 ^ 64`; the reach, and for the branches a multiple of 4, for `CALL26`, `JUMP26` and
   the local-only `CONDBR19`, `TSTBR14` and `ADR_PREL_LO21`. **GNU `ld` checks the range of
   `ADR_PREL_PG_HI21` but never that of `ADR_GOT_PAGE`** (black box, 2.42, 2.45.1 and 2.46: past ±4
-  GiB the page silently wraps), so for a GOT page the bound is an unchecked hypothesis, which
-  nothing in the link guarantees but the link unit's size. For `CALL26`/`JUMP26` the target is the
+  GiB the page silently wraps, the link oracle's `got-fwd-over` case), so for a GOT page the bound
+  is an unchecked hypothesis on the final layout, which the link unit's size does not guarantee
+  (two addresses less than 4 GiB apart can have pages 4 GiB apart): the page displacement from the
+  `adrp` to the GOT slot fits (exactly `-2 ^ 32` included), of which a 4 GiB window at a page
+  boundary holding both is a sufficient condition (`inRange_page_of_window`). For
+  `CALL26`/`JUMP26` the target is the
   branch's actual target `T l A P`, keyed by the place (`LinkModel.relocSym`): `l + A` in reach,
   `PLT(l) + A` through a PLT entry (`ld` applies the addend to the stub's entry: an offset from it,
   not necessarily inside it), else a veneer's entry. GNU
@@ -269,8 +273,8 @@ theorem page_delta {lo x y : Int} (hlo : lo % 4096 = 0) (hx : lo ≤ x ∧ x < l
   simp only [page]; omega
 
 /-- A 4 GiB window at a page boundary holding a page kind's target and place is sufficient for
-its range (`RelocKind.InRange`): the small model's usual statement, the text, data and GOT of
-the link unit within 4 GiB. -/
+its range (`RelocKind.InRange`). The text, data and GOT of the link unit within 4 GiB are not
+enough on their own: the target, addend included, must be in the window too. -/
 theorem Encode.RelocKind.inRange_page_of_window {k : RelocKind}
     (hk : k = .adrPrelPgHi21 ∨ k = .adrGotPage) {lo t p : Int} (hlo : lo % 4096 = 0)
     (ht : InWindow lo t) (hp : InWindow lo p) : k.InRange t p := by

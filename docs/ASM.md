@@ -9,7 +9,7 @@ format, the CLI and its exit codes. Each target's own part is a separate documen
 | Target | Document | Lean library |
 |---|---|---|
 | x86-64 (`--target=x86_64`) | [`ASM-x86_64.md`](ASM-x86_64.md): instruction and data forms, code-model emitters and rules, the link model's x86-64 instance, frames, hardening, the building blocks, inline assembly, the instruction codec, the phase-safe API, direct ELF output and the peephole pass; with [`CALLS.md`](CALLS.md), [`FRAMES.md`](FRAMES.md) and [`ENCODING.md`](ENCODING.md) | `X86Asm` |
-| AArch64 (`--target=aarch64`: integer instructions, assembly source) | [`ASM-aarch64.md`](ASM-aarch64.md): the accepted instruction forms and aliases, the refusals, branch relaxation, the code models' rules and emitters, the `pauth` feature, the phase-safe API, the encoder and decoder, the instruction codec, the CLI backend, the tests, the feasibility theorems, and what is not there yet | `AArch64Asm` |
+| AArch64 (`--target=aarch64`: integer instructions, assembly source) | [`ASM-aarch64.md`](ASM-aarch64.md): the accepted instruction forms and aliases, the refusals, branch relaxation, the code models' rules and emitters, the link model with its range and lowering theorems, the `pauth` feature, the phase-safe API, the encoder and decoder, the instruction codec, the CLI backend, the tests, the feasibility theorems, and what is not there yet | `AArch64Asm` |
 
 The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 
@@ -609,14 +609,19 @@ programs, and by the black-box probes recorded here. The limits:
 
 `CodeModel` is `nonPic` (position-dependent executable), `pie` or `pic` (shared library),
 always with the target's small address-size model. It is one option per program. The
-small model's bounds are the target's: on x86-64, code and data within ±2 GiB, and under
-`nonPic` in the low 2 GiB; on AArch64, SYSVABI64's, with text spanning at most 2 GiB and text,
-data and the GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program
-structure", the code-models item). AArch64's code-model rules, with the GOT, copy relocations
-and canonical PLT entries, are milestone 16's ([`ASM-aarch64.md`](ASM-aarch64.md), "References
-and code models"). `VerifiedAsm/Program/CodeModel.lean` has what every
-target shares, below (with `Symbol.preemptible` in `VerifiedAsm/Program/Basic.lean`); the
-access sequences, emitters and checker rules are the target's (*Per target*, below).
+small model's bounds are the target's: on x86-64, code and data within ±2 GiB, and under `nonPic`
+in the low 2 GiB; on AArch64, SYSVABI64's, with text spanning at most 2 GiB and text, data and the
+GOT together at most 4 GiB, and each relocation's own bound (PLAN.md, "Program structure", the
+code-models item). AArch64's range theorem takes each relocation's own bound as a premise, with no
+window imposed. Of the link as a whole it takes the model's well-formedness and agreement with the
+symbol table (`M.Wf`, `M.Agrees`) and the small model, whose only content is the GOT slots'
+alignment (`LinkModel.SmallModel`); for its page kinds, a 4 GiB window at a page boundary holding
+both the place and the target, addend included, is a sufficient condition. AArch64's code-model
+rules, with the GOT, copy relocations and canonical PLT entries, are in
+[`ASM-aarch64.md`](ASM-aarch64.md), "Code models on AArch64". `VerifiedAsm/Program/CodeModel.lean`
+has what every target shares, below (with `Symbol.preemptible` in
+`VerifiedAsm/Program/Basic.lean`); the access sequences, emitters and checker rules are the
+target's (*Per target*, below).
 
 **Preemptibility.** `Symbol.preemptible cm s`: a non-local symbol of default visibility that is
 undefined here or common (`.comm`) under every code model, or defined here under `pic`. A
@@ -638,8 +643,10 @@ checker rules on references and relocations (`Program.checkCodeModel`, `Program.
 copy relocations, thread-local storage and the PIC and interposition harness are the target's.
 For x86-64 they are in [`ASM-x86_64.md`](ASM-x86_64.md), "Code models on x86-64"
 (`X86Asm/Program/CodeModel.lean`, `X86Asm/Link/`); for AArch64 in
-[`ASM-aarch64.md`](ASM-aarch64.md), "References and code models"
-(`AArch64Asm/Program/CodeModel.lean`, `AArch64Asm/Link/`).
+[`ASM-aarch64.md`](ASM-aarch64.md), "Code models on AArch64"
+(`AArch64Asm/Program/CodeModel.lean`, `AArch64Asm/Link/`). The PIC and interposition harness is
+x86-64's alone until milestone 19; AArch64's link oracle already links shared libraries and
+interposes their globals.
 
 ## Link model
 
@@ -705,9 +712,10 @@ extends `LinkCore.Wf` with the agreement of the two views of static TLS, and res
 core's theorems for it. For the x86-64 model, its assumptions and its theorems (lowering and
 range), see [`ASM-x86_64.md`](ASM-x86_64.md), "The x86-64 link model". On AArch64,
 `AArch64Asm.Link.LinkModel` is `LinkCore Def Def.addr` itself, its definitions an address each
-until milestone 20 adds TLS; for its range theorem see
-[`ASM-aarch64.md`](ASM-aarch64.md), "The link model and the range theorem", and for its
-lowering theorems "The lowering theorems" there.
+until milestone 20 adds TLS, and the core's well-formedness `LinkCore.Wf` unchanged. Its
+relocation arithmetic, small model, call-resolution assumption and theorems are in
+[`ASM-aarch64.md`](ASM-aarch64.md), "The AArch64 link model", "The range theorem" and "The
+lowering theorems".
 
 ## Object output
 

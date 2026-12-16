@@ -78,11 +78,15 @@ framework and one JSON format. x86-64 is far ahead. AArch64 has the
 integer instructions: the encoder, decoder, encoding oracle, layout with
 branch relaxation, the program checker and printer, the JSON codec and the
 command-line backend, tested end to end by linking hand-built fixture
-programs with C and running them. The compiler core emits x86-64 only for
-now; AArch64 is a target of this library, not yet of the compiler. Its
-references to other objects' data through the GOT
-are milestone 16, the direct ELF writer for AArch64 is milestone 22, and
-the building blocks and their proofs come in the milestones between.
+programs with C and running them. Since milestone 16 it also has the
+program structure: references through the GOT, the three code models with
+their checker rules and emitters, and the link model with its range and
+lowering theorems, proved relative to the model. The data oracle checks
+the objects' layout and the link oracle selected behaviours of linked
+programs; neither checks the model against a linked image. The compiler core
+emits x86-64 only for now; AArch64 is a target of this library, not yet of
+the compiler. The direct ELF writer for AArch64 is milestone 22, and the
+building blocks and their proofs come in the milestones between.
 
 ```
    C source
@@ -695,9 +699,16 @@ there), the link model's lowering and range theorems, the peephole pass,
 and the JSON round trip
 {name X86Asm.JsonFmt.fromJson_toJson}`JsonFmt.fromJson_toJson` are proved
 too. On AArch64 the relaxation theorems, the instruction checker's
-characterisation and the JSON round trip are proved; the encoder's inverse
-theorem is milestone 19, and is tested until then. The proofs depend only on Lean's three standard
-axioms. `sorry`, `axiom`, `@[extern]`, `@[implemented_by]` and
+characterisation, the JSON round trip, and the link model's range and
+lowering theorems are proved. The link-model theorems are stated relative
+to the model; that its addresses are the linked image's, and that the
+linker's veneers and PLT entries behave as `Veneer` says, are assumptions,
+not proved. The AArch64 link oracle and `tests/aarch64/veneer.sh` give
+evidence for selected behaviours these rely on, by running linked samples
+and checking where branches go, but neither compares a model with a linked
+image. The encoder's inverse theorem is milestone 19, and is tested until
+then. The proofs depend only on Lean's three standard axioms. `sorry`,
+`axiom`, `@[extern]`, `@[implemented_by]` and
 `native_decide` are forbidden, and CI audits the theorems' dependencies
 transitively.
 
@@ -750,7 +761,14 @@ that both read the manual right. So oracles compare them with GNU `as`,
   (a framed function calling C, a loop, a global through `adrp` and
   `:lo12:`, bit manipulation, and branches that relaxation rewrites) are
   linked with C, non-PIC and PIE, and run, on Arm hardware in CI and
-  under QEMU locally, each result compared with C's.
+  under QEMU locally, each result compared with C's. The AArch64 link
+  oracle links code-model samples, built by the emitters, as non-PIC and
+  PIE executables and as a shared library whose globals an executable
+  interposes, and compares every access with C. It also checks the ELF
+  hygiene of every output (no text relocations, a non-executable stack),
+  and asserts selected cases of the `ld` behaviours the checker's rules
+  rest on, not every one in every link type: a change in `ld` elsewhere
+  would not fail CI (`docs/ASM-aarch64.md`, "What GNU `ld` does").
 
 The checker's guarantee, that an accepted program assembles to exactly the
 object it describes, is tested this way, not proved. It is a guarantee
@@ -821,10 +839,12 @@ tag := "status"
 The x86-64 target has the whole pipeline: the checker, the printer, the
 direct ELF writer, the building blocks, the peephole pass, and the oracles
 and harnesses above. Most building blocks have proved contracts, and
-`STATUS.md` lists the gaps. AArch64 has completed milestone 15 of 14 to
-22: its encoder, decoder, encoding oracle, layout and branch relaxation,
-checker, JSON codec, CLI backend and end-to-end tests are on `main`. Then
-come the code models (milestone 16), frames and calls (17),
+`STATUS.md` lists the gaps. AArch64 has completed milestones 15 and 16 of
+14 to 22: its encoder, decoder, encoding oracle, layout and branch
+relaxation, checker, JSON codec, CLI backend and end-to-end tests (15), and
+its program structure: the GOT, the code models with their checker rules
+and emitters, the link model with its range and lowering theorems, and the
+data and link oracles (16). Then come frames and calls (milestone 17),
 floating point (18), the other building blocks (19), atomics and
 thread-local storage (20), hardening (21), and the peephole pass and direct
 ELF output (22).

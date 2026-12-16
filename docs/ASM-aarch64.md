@@ -6,22 +6,30 @@ This document is the AArch64 part of the guide for backend authors: what `--targ
 checker, code and link models, the JSON format and the CLI that every target shares. Read that
 first. The x86-64 part is [`ASM-x86_64.md`](ASM-x86_64.md).
 
-**Status: milestone 15 complete.** A backend can build an AArch64 program of integer
+**Status: milestone 16 complete.** A backend can build an AArch64 program of integer
 instructions (in Lean, or as JSON for the CLI), have it checked and its out-of-range
 conditional branches relaxed, and get GNU `as` source for it. The output assembles with
 `as --fatal-warnings`. The end-to-end fixtures (`tests/aarch64/e2e/`) also link with C built by
-GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch64"). Linking is
-not guaranteed for every checked program: the linker can still refuse a reference whose
-distance only the final layout fixes (see "References and code models"). Milestone 16 has begun.
-The GOT forms `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]` are encoded, decoded, printed
-and checked against `as` and `ld` (step 16.3). The program checker applies the code-model rules
-under `nonPic`, `pie` and `pic`, with the opt-in copy relocations and canonical PLT entries, and
-the link check of the emitted relocations (step 16.4), and the code models' emitters produce
-the access sequences those rules accept (step 16.5). What AArch64 does not have yet: the link
-model and its range and lowering theorems, and the data and link oracles (milestone 16), frames, CFI and calls as building blocks (17), floating point (18),
-the other building blocks and the encoder's inverse theorem (19), atomics and TLS (20),
-BTI, PAC-ret and the stack protector (21), and the direct object writer and the peephole pass
-(22); see "What is not there yet".
+GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch64"). Milestone
+16 added the program structure:
+- the GOT forms `adrp Xd, :got:s` and `ldr Xt, [Xn, :got_lo12:s]`, encoded, decoded, printed
+  and checked against `as` and `ld`;
+- the code-model rules under `nonPic`, `pie` and `pic`, with the opt-in copy relocations and
+  canonical PLT entries, and the link check of the emitted relocations;
+- the code models' emitters, which produce the access sequences those rules accept;
+- the AArch64 link model, with its range theorem and the lowering theorems of the emitted
+  sequences;
+- the data and link oracles, with the ELF hygiene checks.
+
+See "Code models on AArch64" and "The AArch64 link model". Linking is not guaranteed for every
+checked program. Some conditions are only the final link's: for example the ±4 GiB reach of an
+`adrp`, which only the final layout fixes, and which GNU `ld` does not check for
+`ADR_GOT_PAGE`. The range theorem takes each one as a stated hypothesis.
+
+What AArch64 does not have yet: frames, CFI and calls as building blocks (17), floating point
+(18), the other building blocks, the encoder's inverse theorem and the PIC and interposition
+harnesses (19), atomics and TLS (20), BTI, PAC-ret and the stack protector (21), and the direct
+object writer and the peephole pass (22); see "What is not there yet".
 
 | Module | Contents |
 |---|---|
@@ -30,7 +38,9 @@ BTI, PAC-ret and the stack protector (21), and the direct object writer and the 
 | `AArch64Asm.Decode.*` | the decoder and `normalise` (see "The decoder") |
 | `AArch64Asm.Feature`, `AArch64Asm.Check` | the feature `pauth`; `checkInstr`, the instruction checker |
 | `AArch64Asm.Layout` | section layout and branch relaxation (see "Branch relaxation") |
-| `AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs` | the references, the code-model rules, the forcing rules of copy relocations and canonical PLT entries; the emitted relocations and `CodeModel.kindOk` (see "References and code models") |
+| `AArch64Asm.Program.CodeModel` | the references, the code-model rules, the forcing rules of copy relocations and canonical PLT entries, the access sequences and the emitters (see "Code models on AArch64") |
+| `AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`, `AArch64Asm.Link.Relocs` | the link model over the core's `LinkCore`; `CodeModel.kindOk`, `LinkModel.SmallModel` and the range theorem; the emitted relocations, the link check's relocation rules and the range theorem for a program (see "The AArch64 link model") |
+| `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
 | `AArch64Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see "The phase-safe API on AArch64") |
 | `AArch64Asm.Json.*` | the instruction codec and its round trip (see "JSON on AArch64") |
 | `AArch64Asm.Driver` | `AArch64Asm.backend`, the CLI's AArch64 backend (see "The AArch64 backend of the CLI") |
@@ -115,12 +125,12 @@ with each symbol's declarations at its first use under `--decls-at-use`.
 
 * **Code models.** No option is a non-PIC executable; `--pie` a position-independent
   executable; `--pic` a shared library. They change what the code-model rules accept (see
-  "References and code models").
+  "Code models on AArch64").
 * **Copy relocations and canonical PLT entries.** `--assume-copy-relocs`
   (`Target.assumeCopyRelocs`) and `--assume-canonical-plt` (`Target.assumeCanonicalPlt`) let a
   non-PIC program refer directly to an extern data object, or to the address of an extern
   function, relying on the copy relocation or the canonical PLT entry the program forces `ld`
-  to make, under the whole-link contracts of "References and code models". Under `--pie` and
+  to make, under the whole-link contracts of "Code models on AArch64". Under `--pie` and
   `--pic` they change nothing.
 * **Features.** `pauth` (any case): `retaa`/`retab` are accepted, and the source starts with
   `.arch_extension pauth`, which `as` needs for them (see "Features"). Any other feature name
@@ -294,7 +304,7 @@ The operands that may name a label:
   8-aligned). AAELF64's `GDAT(S + A)` is the slot of `S + A`, so there is no addend, and Kraken
   prints only these two shapes as `:got:`/`:got_lo12:` (anything else under the modifier as
   `s@got`, which `as` rejects). They may name any global or weak symbol, but no label or
-  symbol of local binding (see "References and code models").
+  symbol of local binding (see "Code models on AArch64").
 * **`:lo12:l`** and `:lo12:(l ± k)` appear only as the immediate of `add #imm` (without
   `lsl #12`) and as the unsigned offset, without writeback, of a single load or store (`ldr`,
   `str`, their byte, halfword and signed forms, `ldrsw`) or of `prfm`. Not in pairs, `ldur`/`stur`
@@ -327,7 +337,7 @@ extension.
 ## Refusals
 
 The checker refuses what `as` would assemble as something other than the program's value says,
-what it would reject, and what milestone 15 does not cover. Each refusal is a diagnostic at the
+what it would reject, and what the supported milestones do not cover. Each refusal is a diagnostic at the
 item. The encoding oracle checks the refusals of the instruction checker (`checkInstr`) against
 `as`, on its generated samples: `as` must reject each refused sample, or accept it as one of the
 documented refusals below (see "Testing on AArch64"). The program checker's own refusals
@@ -351,11 +361,11 @@ warning. The checker refuses each, naming the form to write instead.
 | An integer expression as a branch target (`b (4 + 4)`) | a branch relative to the instruction, which Kraken reads as absolute | a label at the intended target (a literal displacement means another address than the expression does in Kraken) |
 
 A 64-bit `str` or `prfm` with `:got_lo12:s` is refused too, but is no silent rewrite: it
-accesses the GOT slot itself (see "Forms outside milestone 15").
+accesses the GOT slot itself (see "Forms outside the supported milestones").
 
 `movz`/`movk`/`movn` of a negative immediate is refused too; GNU `as` 2.45.1 and 2.46 reject it.
 
-### Forms outside milestone 15
+### Forms outside the supported milestones
 
 Valid JSON and Lean values, refused by the checker, most until the milestone that supports
 them:
@@ -371,7 +381,7 @@ them:
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
   `prfm` of `[Xn, :got_lo12:s]` is not mis-scaled (its offset is scaled by 8, as the
   relocation's is), so `as` and `ld` make it an access to the GOT slot itself: a store into
-  the slot or a prefetch of it, not an access to `s`. That is outside this milestone too.
+  the slot or a prefetch of it, not an access to `s`. That is not supported either.
   (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
   `s`: a different thing, not a replacement.)
 * **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20).
@@ -387,8 +397,8 @@ them:
 
 `AArch64Asm.AArch64.instrIssues` is the printer's side of the rules: it refuses the
 instructions whose printed text `as` would read as another instruction or reject, whatever its
-values. That is the operand shapes of "Symbolic operands" and the forms of "Forms outside
-milestone 15", plus the addressing modes an instruction does not have (a register offset in a
+values. That is the operand shapes of "Symbolic operands" and the forms of "Forms outside the
+supported milestones", plus the addressing modes an instruction does not have (a register offset in a
 pair, a pre- or post-indexed `prfm`), and a label as an immediate (Kraken prints it `#l`, which
 `as` reads as an immediate). Each is a message of its own (`FormIssue.arch`). A relocation
 modifier is reported beside any other issue of its operand's place: an `add` immediate
@@ -425,13 +435,17 @@ pair loads. `ldr x0, [x1, #4294967304]`, `add x0, x1, x2, ror #0`, `ldr x0, [x0,
 
 The code-model checker refuses the references that GNU `ld` links without a diagnostic but
 wrongly (black box, 2.42, 2.45.1 and 2.46). Each one has a test in `tests/A64LinkTests.lean`.
-See "References and code models" for the rules.
+See "Code models on AArch64" for the rules.
 
-* A direct reference to an undefined weak symbol, hidden or not. `ld` resolves `adrp` and
-  `PREL32` to a hidden one to a nonzero address, even under `-pie` and `-shared`. Under `-pie`
-  it links a `PREL32` word to a default-visibility one.
-* A `b`/`bl` to an undefined weak symbol. `ld` turns it into a `nop` when linked statically, and
-  into a call to address 0 otherwise.
+* A direct reference to an undefined weak symbol, hidden or not. When nothing in the link defines
+  it, `ld` resolves `adrp` and `PREL32` to a hidden one to a nonzero address, even under `-pie`
+  and `-shared`. Under `-pie`
+  it links a `PREL32` word in `.data` to a default-visibility one (and refuses `adrp` and a
+  `PREL32` word in `.rodata` to one).
+* A `b`/`bl` to an undefined weak symbol. If nothing in the link defines it, `ld` turns a branch
+  to a hidden one into a `nop` in every link type; one to a default-visibility one becomes a
+  `nop` when linked statically, and otherwise a call through a PLT entry, to address 0 when
+  nothing at run time defines the name either.
 * `:lo12:` on its own, or a `PREL` word in `.data`, to a preemptible name under `--pic`. `ld`
   binds it to the local definition.
 * A GOT form to a name of local binding. The slot would hold the section's start. (`as` 2.46
@@ -582,7 +596,7 @@ reaches `[-2^27, 2^27 - 4]`, and so does the `b` a relaxed conditional branch be
 every branch within it reaches. A literal target (`b.eq #8`) is relative and range-checked by
 the encoder.
 
-## References and code models
+## Code models on AArch64
 
 `AArch64Asm.Program.CodeModel` holds the rules and `AArch64Asm.Interface.checkCodeModel` applies
 them to the whole program. The x86-64 counterpart is `X86Asm.Program.CodeModel`. The code models
@@ -609,6 +623,8 @@ not) and GOT forms to the resolved function, so a provider of that type is refus
 mislinked. An undefined hidden *weak* symbol
 stays nullable: it may resolve to 0, and the program reaches it only through its GOT slot (or a
 writable 8-byte word with no addend), under every code model.
+
+### Access sequences and the emitters
 
 **The reference forms.** A *GOT form* is `adrp Xd, :got:s` followed by
 `ldr Xt, [Xn, :got_lo12:s]`. A *direct* reference is `adrp`, a `:lo12:` operand, or a data word
@@ -671,8 +687,10 @@ model that `LinkCore.Agrees` with it has `M.pre sym = false`, so the high-level 
 `pie` range theorem cannot use one model for it. That sequence is covered by the GOT sequence lemmas
 (`gotAddr_runs`, `gotLoad_runs`), which compute whatever the slot holds.
 
-The rules come from black-box probes of GNU `ld`. Binutils 2.42, 2.45.1 and 2.46 behave
-identically. In the table, ✓ means accepted, ✗ refused, and "opt-in" means accepted only with
+### The rules
+
+The rules come from black-box probes of GNU `ld` ("What GNU `ld` does", below). Binutils 2.42,
+2.45.1 and 2.46 behave identically. In the table, ✓ means accepted, ✗ refused, and "opt-in" means accepted only with
 the flag named, under `nonPic` only. *Defined* is a label or symbol of this program that is not
 preemptible; *hidden extern* is an undefined symbol of hidden, protected or internal visibility.
 
@@ -706,10 +724,13 @@ These rules hold under every code model:
   page displacement of each `ADR_GOT_PAGE` is a hypothesis the user must guarantee (the range
   theorem's `RelocKind.InRange`), as for the small code model's other bounds. The checker does
   not check it.
-* **No `b`/`bl` to an undefined weak symbol**, hidden ones included (Q4 of the milestone-16
-  plan). `ld` turns such a branch into a `nop` in a static link, and into a call through a PLT
-  entry to address 0 otherwise. Load the symbol's address from its GOT slot instead, and call it
-  only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
+* **No `b`/`bl` to an undefined weak symbol**, hidden ones included (Q4 of the milestone-16 plan).
+  If nothing in the link defines the name, `ld` turns such a branch into a `nop` (a hidden name's in
+  every link type, a default-visibility name's in a static link), and otherwise into a call through
+  a PLT entry, which goes to address 0 unless a library loaded at run time defines the name. The
+  rule is on the input, so it also refuses a branch to a weak name
+  another object of the link defines. Load the symbol's address from its GOT slot instead, and call
+  it only if it is not 0: `adrp x16, :got:w`, `ldr x16, [x16, :got_lo12:w]`, `cbz x16, 1f`,
   `blr x16`, `1:`.
 * **No direct reference to an undefined weak symbol**, except an 8-byte absolute word with no
   addend in an allocated, writable section, which holds 0 when the symbol is absent. With an
@@ -751,7 +772,9 @@ These rules hold under every code model:
   unchanged, and so do the forcing rules below: `.tdata` is a writable section like any other. A plain reference to a TLS symbol is refused structurally (`plainTlsReference`),
   so the TLS rules here are about where a word is stored, never about what it names.
 
-**Copy relocations** (`--assume-copy-relocs`, `Target.assumeCopyRelocs`). Under `nonPic`, a
+### Copy relocations
+
+With `--assume-copy-relocs` (`Target.assumeCopyRelocs`), under `nonPic`, a
 direct reference to a copyable name may rely on `ld` resolving the name into the executable:
 
 * a copyable name (`Symbol.copyable`) is an undefined data object (`object`) or a common
@@ -781,7 +804,9 @@ also covers alignment. `ld` chooses the alignment of the copy itself (black box)
 its size, which the provider's definition must allow. If it is not, `ld` reports an error; it
 does not mislink.
 
-**Canonical PLT entries** (`--assume-canonical-plt`, `Target.assumeCanonicalPlt`). Under
+### Canonical PLT entries
+
+With `--assume-canonical-plt` (`Target.assumeCanonicalPlt`), under
 `nonPic`, a direct reference to the address of an extern function may rely on `ld` giving the
 function a canonical PLT entry:
 
@@ -790,7 +815,8 @@ function a canonical PLT entry:
   `nonPic` with the opt-in). Black box: for an untyped reference to a provider that exports the
   function untyped, `ld` copies the function's bytes into the executable's data
   (`R_AARCH64_COPY`) instead of making a canonical PLT entry, and a call through the address
-  faults. Typed, it makes the entry;
+  faults. If either the reference or the provider's export is typed, it makes the entry; the
+  checker, which cannot see the provider, asks for the reference to be typed;
 * `ld` makes the executable's dynamic symbol record the entry's address (`st_value` nonzero,
   `SHN_UNDEF`), which every module's lookup then reaches;
 * the program must force the entry (`Check.forcesCanonicalPlt`). Any reference from an
@@ -826,7 +852,9 @@ reference that forces `puts`'s entry, and an `ABS32` word relies on it: both hol
 address, and a call through the 8-byte word reaches `puts`. Without the opt-in, or under `--pie` or
 `--pic`, the checker refuses them.
 
-**Forcing references must survive the link.** Both opt-ins count a forcing reference
+### Forcing references must survive the link
+
+Both opt-ins count a forcing reference
 (`Check.forcesCopy`, `Check.forcesCanonicalPlt`) wherever it is in the program, and accept some
 other references on the strength of that evidence: a direct reference that relies on the copy or the
 entry without forcing it (a writable `:lo12:`, an `ABS32`, through `kindOk`), and a writable 8-byte
@@ -839,7 +867,9 @@ load, a branch to an imported function) need no forcing reference, so if only th
 forcing section may go. Keep the forcing reference in a section the link retains (the one that
 relies on it, say), or link without discarding it.
 
-**Rules that need the layout.** These also apply under every code model:
+### Rules that need the layout
+
+These also apply under every code model:
 
 * **Addends.** A relocated reference to a label of this program stays within the label's
   section, at the final layout (from its start to its end, inclusive). For a weak definition,
@@ -956,7 +986,11 @@ relies on it, say), or link without discarding it.
   preemptible under the code model) has no addend, since the linker would apply it to the PLT
   stub.
 
-**The link check** (`Interface.checkLink`, `AArch64Asm.Link.Relocs`). Representability is a
+### The link check
+
+`Interface.checkLink`, stage 7 of `check`, is the code-model checker (`checkCodeModel`, above)
+followed by the check of the emitted relocations (`Program.relocErrors`, in
+`AArch64Asm.Link.Relocs`), at every item the first does not report. Representability is a
 property of the relocations actually emitted, so the link checker adds a second check to the
 code-model checker. At every item the code-model checker does not report, every emitted
 relocation must be of a kind the code model allows for its symbol. The emitted relocations are
@@ -1016,7 +1050,9 @@ generates for metadata either: the CFI directives make `.eh_frame` refer to the 
 (`R_AARCH64_PREL32`), and `itemFixups` has nothing for a CFI item. That gap is listed in
 STATUS.md. The rules on references as written (no `b`/`bl` to a
 nullable name, the writable words under `nonPic`, the addends, the alignments) are the
-code-model checker's alone. The range theorem that uses them is below.
+code-model checker's alone. The range theorem that uses them is in "The AArch64 link model".
+
+### The CLI fixtures
 
 The CLI case `tests/json/aarch64/valid/abs32.json` (a 4-byte absolute word) is accepted non-PIC
 and refused under `--pie` and `--pic`. `got.json` reaches `stdout` through its GOT slot, and is
@@ -1024,9 +1060,95 @@ linked and run non-PIC and PIE. `weak_call.json` (a `bl` to an undefined weak sy
 under every code model. `weak_call_skip.json` calls the same symbol as `CodeModel.call` does,
 through its GOT slot and only if the slot is not 0, and `weak_got_call.json` tests the address
 itself; both are linked and run non-PIC and PIE with the symbol absent, and `weak_call_skip.json`
-also with the symbol supplied by a shared library, which it checks the call reached.
+also with the symbol supplied by a shared library, which it checks the call reached. The opt-in
+fixtures (`copyreloc.json`, `canonical_plt.json`, `canonical_plt_word.json`,
+`canonical_plt_untyped.json`) and `interpose.json` are described under "Canonical PLT entries",
+and `weak_call_lib.json` under "Access sequences and the emitters".
 
-## The link model and the range theorem
+### What GNU `ld` does
+
+The rules above rest on black-box probes of GNU `ld` 2.42, 2.45.1 and 2.46, run in step 16.0
+and in the reviews of steps 16.4 and 16.6 (`lxa-scratch/m16-probe/v3/REPORT.md` and
+`lxa-scratch/m164-probe/`, outside the repository). The three versions behave the same. The
+facts the rules depend on:
+
+* **No GOT relaxation.** `ld` links a GOT load as written, in every link type, even for a hidden
+  symbol defined in the link. The slot is filled statically, or by `R_AARCH64_GLOB_DAT` or
+  `R_AARCH64_RELATIVE` (see "The rules").
+* **Ranges.** `ld` checks `ADR_PREL_PG_HI21` exactly (`Page(S + A) - Page(P)` in
+  `[-2^32, 2^32)`) and `PREL32` as signed (`[-2^31, 2^31)`), but never checks `ADR_GOT_PAGE`:
+  past ±4 GiB the page silently wraps.
+* **Copy relocations and canonical PLT entries come from code too.** In a non-PIE link, a
+  PC-relative reference that takes an address (`adrp`, and other forms by section; not a `b`/`bl`,
+  which goes through an ordinary PLT entry) makes `ld` copy a shared library's object, as on
+  x86-64, or give its function a canonical PLT entry, unlike x86-64, where `leaq f(%rip)` alone
+  gets an ordinary PLT entry ([`ASM-x86_64.md`](ASM-x86_64.md), "Canonical PLT entries"). Either
+  side can supply the function type: `ld` makes the entry if the reference or the provider's
+  export is `STT_FUNC`, and only when both are untyped (`STT_NOTYPE`) does it copy the function's
+  bytes into data instead (`R_AARCH64_COPY`), so that a call through the address faults (black
+  box, 2.42, 2.45.1 and 2.46). The checker cannot see the provider, so it asks for a typed
+  reference (see "Canonical PLT entries"). Under `-pie` and `-shared`, `ld`
+  refuses `adrp` to such a name instead (see "What `ld` refuses"). The forcing rules are under
+  "Copy relocations" and "Canonical PLT entries".
+* **What `ld` refuses.** Under `-pie` and `-shared`, `ld` refuses `adrp` to a name that may bind
+  externally ("recompile with -fPIC"), an `ABS32` word in loaded data (the link oracle's case is a
+  `.4byte` in `.data`; an `ABS32` in a non-allocated section, such as a DWARF section offset to
+  `.debug_line`, is a link-time offset, not a loaded address), and, under `-z text`, an `ABS64`
+  word in an allocated read-only section that needs a dynamic relocation (a text relocation; a
+  word in a non-allocated section is resolved at link time). Under `-pie` that includes `adrp` to
+  a default-visibility undefined weak name, and `ld` also refuses a `PREL32` word in `.rodata` to
+  one. A misaligned scaled `:lo12:` access is a link error, not a mislink. The checker's rule is
+  broader than `ld`'s `ABS32` refusal: it accepts `ABS32` only under `nonPic`, in any section.
+* **What `ld` links wrongly, without a diagnostic.** These are the references the checker
+  refuses (see "References `ld` links wrongly"). To a weak symbol that stays undefined (nothing in
+  the link defines it; the checker's rules are on the input's undefined weak names, whether or
+  not another object defines them): if it is hidden, in every link type, `adrp` and
+  `PREL32` resolve to a nonzero address, and a `b`/`bl` becomes a `nop`. If it has default
+  visibility: `adrp` and `PREL32` resolve to a nonzero address in a non-PIE link,
+  and under `-pie` a `PREL32` word in `.data` does too; a `b`/`bl` becomes a `nop` in a static
+  link, and otherwise goes through a PLT entry, whose `JUMP_SLOT` the loader resolves to address
+  0 when nothing defines the name. Further, `:lo12:` alone and `PREL` words in `.data` to a
+  preemptible definition under `-shared` (bound to the local definition), and a GOT form to a
+  local label (the slot holds the section's start). `ld` also emits an unaligned dynamic
+  relocation without a diagnostic (see "Dynamic words are 8-aligned" under "Rules that need the
+  layout").
+* **Veneers.** In the probes, an out-of-reach `bl` went through a veneer that writes only `x16`
+  (`adrp x16`, `add x16`, `br x16`). The branch targets the veneer's entry, and the veneer
+  applies the addend. Two out-of-reach branches to one global or hidden symbol with different
+  addends share one veneer (see "One addend per branch target" under "Rules that need the
+  layout"). The rules and the lowering theorems allow a veneer to change `x16`, `x17` and the
+  flags, as AAPCS64 does.
+
+`tests/aarch64/link-oracle.sh` asserts cases of the GOT, range, forcing, refusal and
+silent-mislink facts above on every run (see "Testing on AArch64": its `ld` facts, negatives,
+copy and canonical-PLT cases and range edges), and `tests/aarch64/veneer.sh` and the link
+oracle's veneer sample assert cases of the veneer facts. A change in `ld`'s behaviour in a case
+they assert fails CI rather than silently invalidating a rule; one elsewhere does not. Not every
+fact is asserted in every link type or form: for example, that a hidden definition's GOT load is
+not relaxed is checked in non-PIE and PIE links only, and a dynamic `bl` to an undefined weak
+name by its PLT destination and `JUMP_SLOT`, not by running it to address 0. The alignment facts
+(a misaligned scaled `:lo12:` access, an unaligned dynamic word) were probed but are not
+asserted in CI.
+
+## The AArch64 link model
+
+The link model states what linking and loading decide, so that the relocation ranges and the
+code models' sequences can be proved against it rather than against a linker (PLAN.md, *Link
+model*). It has four parts, each below:
+
+* the model itself, the core's `LinkCore` over AArch64's definitions (`AArch64Asm.Link.Model`);
+* the small model and the per-relocation bounds (`AArch64Asm.Link.Range`);
+* the range theorem: under its premises, every modelled relocation (`itemFixups`) of a checked
+  program that `as` does not resolve, in an allocated section (`Fixup.Loaded`), resolves and fits
+  its field (`AArch64Asm.Link.Range`, `AArch64Asm.Link.Relocs`, `CheckedProgram.relocs_ok`); the
+  relocations `as` generates for `.eh_frame` are outside it;
+* the lowering theorems: every sequence the emitters produce computes the binding, under the
+  call-resolution assumption `Veneer` for calls (`AArch64Asm.Link.Lowering`).
+
+All of it is arithmetic and Kraken semantics relative to the model. That the model's addresses
+are the linked image's is a separate, unformalised assumption (see "The range theorem").
+
+### The model
 
 **The link model** (`AArch64Asm.Link.Model`) is the core's `LinkCore` (bindings, preemption,
 interposition, `inUnit`, the GOT and PLT slots; `docs/ASM.md`, "Link model") over AArch64's
@@ -1036,6 +1158,81 @@ definitions, an address each (`Link.Def`; milestone 20 adds the thread-local dat
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the
 loader assumption that a slot holds its binding (or `ld` filled it statically: GNU `ld` does not
 relax GOT loads). The lowering theorems (`AArch64Asm.Link.Lowering`) use them.
+
+From the core (`docs/ASM.md`, "Link model"): `pre` agrees with the program's symbol table
+(`LinkCore.Agrees`: `pre l` is `CodeModel.indirectName`). A name is `remote` (`LinkCore.remote`)
+when it is indirect and not `inUnit`, so it may bind outside the link unit. In a well-formed
+model, a name that is not `remote` binds to the unit's own definition
+(`LinkCore.Wf.bind_of_not_remote`), and an `inUnit` name binds to its definition in the link
+unit, `M.bind l = M.defAddr l` (`Wf.bind_inUnit`): for example a definition in another object
+or archive member, the executable's allocation of a common symbol, a copy relocation's copy or a
+canonical PLT entry. Nothing is said of where a `remote` name binds. AArch64 adds:
+
+* `LinkModel.absValue null l`, `S` for an `ABS64` word: the binding, or 0 for a nullable name
+  nothing binds (AAELF64, *Weak references*), distinct from a lookup the model lacks;
+* `LinkModel.addrValue null l`, the same as an address, what the lowering theorems compute
+  (`absValue_eq_addrValue`, and `addrValue_of_not_null`: for a name that is not nullable, the
+  binding);
+* `Link.ImageFacts`, a fact about the linked image that the model, one address per name, does
+  not carry: whether the definition that wins the link is in a mergeable section (`merged`),
+  which `LinkModel.Faithful` uses (see "The range theorem").
+
+### The small model and the per-relocation bounds
+
+PLAN.md's *Code models* states each relocation's own bound separately, addend included, rather
+than deriving them all from one span. So the model's part about the whole link,
+`LinkModel.SmallModel M`, has a single field, and everything else is a bound per fixup,
+`RelocKind.InRange`, which the range theorem takes as a premise:
+
+| `SmallModel` field | Statement | Why |
+|---|---|---|
+| `gotAlign` | every GOT slot `M.got l` is a multiple of 8 | ELF64's GOT is an array of 8-byte words; `LD64_GOT_LO12_NC` scales its offset by 8 |
+
+The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has none), so with
+`gotAlign`, `LD64_GOT_LO12_NC`'s scaled offset fits. The bounds per fixup:
+
+* **Per relocation** (`RelocKind.InRange` of the target `S + A`, addend included, and the place
+  `P`): for the page kinds `-2^32 ≤ Page(S + A) - Page(P) < 2^32`, AAELF64's range, so (a page
+  displacement being a multiple of 4096) from `-2^32` to `2^32 - 4096`; for `PREL32` `-2^31 ≤ S + A - P < 2^31`; for `ABS32` `-2^31 ≤ S + A < 2^32`; for the
+  kinds with no overflow check (`ABS64`, `PREL64`, the `:lo12:` kinds) nothing; for the branches and
+  `adr` the kind's reach and, for the branches, a multiple of 4, which depends only on the branch's
+  target and place. No binding is padded by another fixup's addend, and no window is imposed. For
+  the page kinds, a sufficient condition is a 4 GiB window `[lo, lo + 2^32)`, with `lo` a multiple
+  of 4096, that holds both the place `P` and the target `S + A`, addend included
+  (`RelocKind.inRange_page_of_window`); for `ADR_GOT_PAGE` the target is the GOT slot, not the
+  binding. The text, data and GOT of the link unit fitting in 4 GiB is not enough on its own: an
+  allowed addend to the end of a section can put `S + A` at the window's excluded upper end.
+  No bound is imposed on bindings or addends as such.
+* **`ADR_GOT_PAGE`'s range is an unchecked hypothesis.** GNU `ld` checks `ADR_PREL_PG_HI21`'s
+  range but never `ADR_GOT_PAGE`'s (black box, 2.42, 2.45.1 and 2.46: past ±4 GiB the page
+  silently wraps, as the link oracle's `got-fwd-over` case in `tests/A64LinkSample.lean` shows).
+  The link unit's size does not guarantee it: two addresses less than 4 GiB apart can have pages
+  4 GiB apart. It is an obligation on the final layout: the page displacement from the `adrp` to
+  the GOT slot it names fits, in `[-2^32, 2^32)` (a displacement of exactly `-2^32` is valid). A
+  4 GiB window at a page boundary that holds both is one sufficient way to establish it
+  (`RelocKind.inRange_page_of_window`); no such window holds a pair `-2^32` apart.
+
+`RelocKind.InRange k t p` is `RelocKind.Fits k (RelocKind.value k t p)`, a bound on the linker's
+64-bit value, kind by kind:
+
+| Kinds | `Fits` of the value |
+|---|---|
+| `ADR_PREL_PG_HI21`, `ADR_GOT_PAGE` | `Page(S + A) - Page(P)` in `[-2^32, 2^32)` |
+| `CALL26`, `JUMP26` | `T - P` in `[-2^27, 2^27)` and a multiple of 4, for the site's target `T` (see "Branches through a veneer" below) |
+| `CONDBR19` | `S + A - P` in `[-2^20, 2^20)` and a multiple of 4 |
+| `TSTBR14` | `S + A - P` in `[-2^15, 2^15)` and a multiple of 4 |
+| `ADR_PREL_LO21` | `S + A - P` in `[-2^20, 2^20)` |
+| `PREL32` | `S + A - P` in `[-2^31, 2^31)` |
+| `ABS32` | `S + A` in `[-2^31, 2^32)` |
+| `ABS64`, `PREL64`, the `:lo12:` kinds, `LD64_GOT_LO12_NC` | none (`RelocKind.checked` is false: the low bits are written, whatever the value) |
+
+`Fits` is the range only. `RelocKind.apply` also needs the alignment the field's scale implies (a
+scaled `:lo12:` target a multiple of the access size), which the range theorem takes separately.
+The `#guard`s of `tests/A64LinkTests.lean` evaluate `InRange` at both ends of every bounded kind's
+range and just past them, and `apply` at selected values: both ends for some kinds, only one for
+`CONDBR19` (the upper) and `TSTBR14` (the lower), and 0 rather than the lower end for `ABS32`.
+
+### The range theorem
 
 **The range theorem** (`AArch64Asm.Link.Range`, `Fixup.value_ok`; for the program,
 `Program.relocs_ok` and `CheckedProgram.relocs_ok`) says that every emitted relocation that `as`
@@ -1071,7 +1268,7 @@ relocation where they can be (PLAN.md, *Code models*):
     when the providing library exports the name as a function, and leaves a dynamic
     `R_AARCH64_ABS64` (remote) when it exports it untyped; the provider's type is not known here,
     and such a word is not forcing evidence (the reference is not `STT_FUNC`). The whole-link
-    requirements of "References and code models" are part of it too, since a model of the link
+    requirements of "Code models on AArch64" are part of it too, since a model of the link
     relies on them: forcing references survive the link wherever references accepted on their
     evidence do (else the opt-ins' binding, and the static resolution of a forced word, fail); no
     two branches to one symbol across the link's inputs carry different addends where either may
@@ -1079,8 +1276,9 @@ relocation where they can be (PLAN.md, *Code models*):
     section's alignment (no lowering `SUBALIGN`; else `LinkModel.Placed` and the dynamic word's
     alignment fail). No premise of the
     theorems implies the assumption: a model can meet them all and give a name the wrong address.
-    It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (branch
-    targets through PLT entries and veneers), and the AArch64 link oracle
+    It is tested empirically against GNU `ld` as a black box: `tests/aarch64/veneer.sh` (where a
+    branch lands, at a veneer or a PLT entry, and where the veneer goes, but not where the PLT
+    entry goes), and the AArch64 link oracle
     (`tests/aarch64/link-oracle.sh`, 16.9), which runs linked code-model samples, compares each
     result with C's and inspects selected ELF fields. That is evidence for selected behaviours
     the assumption relies on, not a direct test of it: the oracle builds no `LinkModel` and does
@@ -1137,26 +1335,14 @@ relocation where they can be (PLAN.md, *Code models*):
     command line, links to an `R_AARCH64_ABS64` against `w` there). GNU `ld` does not check it
     (black box, 2.45.1: `.byte 0; .8byte ext` links under `-pie` to an `R_AARCH64_ABS64` at an odd
     offset, and `.8byte loc` to an `R_AARCH64_RELATIVE` there, silently); the checker does
-    ("Dynamic words are 8-aligned" in "References and code models", `Interface.dynWord`). The
+    ("Dynamic words are 8-aligned" in "Code models on AArch64", `Interface.dynWord`). The
     load-bias agreement of PC-relative fixups is part of the
     image assumption, above.
 * **The lookup succeeds** (`hS`): the link model has the fixup's binding, GOT slot or site
   destination. Nothing derives it from the model, which may lack any of them; it is a premise.
-* **The model** (`LinkModel.SmallModel`): the GOT slots 8-aligned. The GOT kinds' addend is 0
-  (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has none), so `LD64_GOT_LO12_NC`'s scaled
-  offset fits.
-* **Per relocation** (`RelocKind.InRange` of the target `S + A`, addend included, and the place
-  `P`): for the page kinds `-2^32 ≤ Page(S + A) - Page(P) < 2^32`, AAELF64's range, so (a page
-  displacement being a multiple of 4096) from `-2^32` to `2^32 - 4096`; for `PREL32` `-2^31 ≤ S + A - P < 2^31`; for `ABS32` `-2^31 ≤ S + A < 2^32`; for the
-  kinds with no overflow check (`ABS64`, `PREL64`, the `:lo12:` kinds) nothing; for the branches and
-  `adr` the kind's reach and, for the branches, a multiple of 4, which depends only on the branch's
-  target and place. No binding is padded by another fixup's addend, and no window is imposed. The
-  small model's usual statement, a 4 GiB window at a page boundary holding the text, data and GOT of
-  the link unit, is a sufficient condition for the page kinds (`RelocKind.inRange_page_of_window`).
-  No bound is imposed on bindings or addends as such.
-* **`ADR_GOT_PAGE`'s range is an unchecked hypothesis.** GNU `ld` checks `ADR_PREL_PG_HI21`'s
-  range but never `ADR_GOT_PAGE`'s (black box, 2.42, 2.45.1 and 2.46: past ±4 GiB the page
-  silently wraps). Nothing but the link unit's size guarantees it.
+* **The model and the per-relocation bounds** (`LinkModel.SmallModel`, `RelocKind.InRange`):
+  the GOT slots 8-aligned, and each fixup's bound, addend included, including the unchecked range
+  of `ADR_GOT_PAGE` (see "The small model and the per-relocation bounds" above).
 * **Branches through a veneer.** For `CALL26`/`JUMP26` the target is the branch's actual target
   `T l A P`, keyed by the place `P` (two calls to `f` may have different targets, one in reach and
   one through a veneer): `l + A` when it is in reach; `PLT(l) + A` through a PLT entry (`ld`
@@ -1165,7 +1351,7 @@ relocation where they can be (PLAN.md, *Code models*):
   with no addend, and the veneer goes to `l + A` (black box, 2.42 and 2.45.1,
   `tests/aarch64/veneer.sh`): `relocSym` gives `T l A P - A`, so the field's `S + A` is the target.
   This is the target calculation only: that going through the veneer or the PLT entry reaches
-  the binding is the lowering theorems' assumption (`Veneer`, see "The lowering theorems"), and
+  the binding is the lowering theorems' assumption (`Veneer`, see "The call-resolution assumption"), and
   only for the zero-addend calls the emitters make; for an addend, `PLT(l) + A` is an offset of
   `A` from the stub's entry (for `bl ext+4`, `ext@plt+4`, inside the stub; a negative or large
   addend lands outside it), and nothing claims it reaches the bound function plus `A`. **A hazard it does not cover**: with calls to
@@ -1188,9 +1374,10 @@ relocation where they can be (PLAN.md, *Code models*):
   (`CheckedProgram.placedFor_of_placed`). For any other name (a copied object, whose alignment
   `ld` chooses, another object's hidden definition, or a canonical PLT entry, which is
   8-aligned) it is the hypothesis `hext`, part of the user's contract; `ld` refuses a misaligned
-  access rather than mislinking it. `tests/A64LinkTests.lean` evaluates every premise and the
-  conclusion on a checked program, a label and a common symbol included (the kernel cannot
-  reduce the checker, so it is a computation, not a proof), and applies
+  access rather than mislinking it. `tests/A64LinkTests.lean` proves the model's premises
+  (`Wf`, `SmallModel`) for a checked program and evaluates every premise about its fixups and
+  the conclusion, a label and a common symbol included (the kernel cannot reduce the checker, so
+  that is a computation, not a proof), and applies
   `CheckedProgram.relocs_ok`, as a proof, to the scaled load of a label of that checked program,
   given `check`'s success and two facts about its result that the guards evaluate (its symbol
   table and the label's place): a premise no checked program can meet would fail there.
@@ -1203,6 +1390,47 @@ relocation where they can be (PLAN.md, *Code models*):
 Like `CheckedProgram.fixups_allowed`, the theorem is about the modelled relocations,
 `itemFixups`; the relocations `as` generates for `.eh_frame` are outside it (STATUS.md). The tiny
 and large code models have no theorem; their forms are refused.
+
+### The call-resolution assumption
+
+The range theorem's branch target `T` (`LinkModel.relocSym`) says where a `bl` goes: the
+definition, its PLT entry or a veneer. `Veneer E T a P` (`AArch64Asm.Link.Lowering`) is the
+lowering side, PLAN.md's "explicit assumption" about the linker's veneer and PLT routing (*Link
+model*). It says that in the executable `E`, from every state whose memory satisfies `P`, control
+at `T` reaches `a`. In `call_correct`, `a` is the address `sym` binds to. On arrival, only
+`x16`, `x17` and the flags may differ from the start (`Keeps [.X16, .X17]`: every other
+general-purpose register, `sp`, `tpidr_el0`, the pointer-authentication state and memory are as
+they were), as AAPCS64 lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags.
+It is a postcondition at the first visit to `a`, not a restriction on each step: a stub may
+change other state on the way and restore it before it arrives.
+
+* `T` is `sym`'s definition itself (`Veneer.refl`, no veneer), its PLT entry, or a veneer `ld`
+  placed near the call. That the PLT entry and the veneer behave so is an assumption about the
+  linker's code, which is not in the program. `P` is what they need of memory (for a PLT entry,
+  its GOT slot filled).
+* The statement is over the whole executable, the call's link unit before the call and after
+  it, so that their code may be modelled in it.
+* It is a run of that Kraken executable (`Eventually (stepUntil E a)`), not an opaque summary. A
+  stub Kraken cannot express, such as an authenticating `-z pac-plt` entry, cannot be traversed,
+  and a run that Kraken allows may still fault on a BTI-guarded page, since Kraken checks no
+  landing pad.
+* The postcondition holds at the **first** visit to `a` (`stepUntil`). A stub that reached `a`
+  with a clobbered argument register, and only later came back to `a` with it restored, does not
+  satisfy `Veneer`.
+* A PLT entry whose slot is not yet resolved (lazy binding) first runs the dynamic linker's
+  resolver, which writes the resolved address into the `.got.plt` slot and leaves it there, so
+  memory at the first arrival at the callee differs from memory at the call. The assumption
+  describes an entry whose slot is already resolved (`-z now`, or once the resolver has written
+  it). That is not guaranteed after the first call: with glibc's `LD_BIND_NOT` set, the resolver
+  does not write the slot, so every call takes the resolver path. Suppressing the write does not
+  establish `Veneer` either.
+
+Nothing proves `Veneer` of `ld`'s actual stubs. The tests give evidence for the part they can
+observe: `tests/aarch64/veneer.sh` checks that a branch lands at a veneer's entry and decodes
+where the veneer goes, and that `bl ext` and `bl ext+4` land at `ext@plt` and `ext@plt+4`; it does
+not check where a PLT entry transfers control (the entry-to-binding part of `Veneer`). The link
+oracle's veneer sample that its veneers write only `x16` and `x17` and that the
+calls return the right value (see "Testing on AArch64").
 
 ### The lowering theorems
 
@@ -1221,7 +1449,7 @@ only) and a well-formed model (`LinkCore.Wf`); a GOT access assumes the slot fil
 under the model: Kraken evaluates `:got:`, `:got_lo12:`, `:lo12:` and the page of a label as exact
 64-bit arithmetic, with no reach or encodability check. That the linked instructions compute the
 same addresses is a separate claim, which needs the range theorem's premises too
-(`CheckedProgram.relocs_ok`, "The link model and the range theorem" above): each fixup in reach and,
+(`CheckedProgram.relocs_ok`, "The range theorem" above): each fixup in reach and,
 for a scaled `:lo12:`, aligned (the `hext` obligation for names the checker cannot place). In
 particular GNU `ld` links an out-of-range `ADR_GOT_PAGE` without complaint, the page silently
 wrapping, so a correctly filled GOT slot is then not what the hardware reads: the GOT page's reach
@@ -1232,7 +1460,7 @@ the call theorems take; the address and load theorems are generic in the layout,
 over to linked code needs that matching layout as well, under which the end is `start + 4 k` for `k`
 instructions from the sequence's own start `addrOf before.length`, whatever `before` holds,
 `addrOf_instrs` at index `before.length`). And the model's addresses are the image's by the image
-assumption ("The link model and the range theorem", above). `hplace` places only the unit's own
+assumption ("The range theorem", above). `hplace` places only the unit's own
 labels (`M.defAddr`); the run-time address of a binding outside the unit, another module's
 definition or an interposing one (`M.bind`, `M.got`), is that image assumption's, not `hplace`'s.
 Nor do the theorems cover the run-time conditions of the linked accesses. The final `ldr Xd, [Xd]`
@@ -1334,9 +1562,10 @@ needs a binding, so a missing lookup is never read as 0.
 
 * Calls with an addend: the emitters make none, and the range theorem's addend-aware targets are
   not a guarantee of transfer to the binding plus the addend.
-* The first call through a lazily bound PLT entry: its resolver writes `.got.plt` (and the stack)
-  before reaching the function, while `Veneer` keeps memory, so a transfer through a PLT entry
-  assumes the slot already resolved (`-z now`, or a later call).
+* The first call through a lazily bound PLT entry: its resolver writes `.got.plt` before reaching
+  the function and leaves it written, while `Veneer` keeps memory at the arrival, so a transfer
+  through a PLT entry assumes the slot already resolved (`-z now`, or once the resolver has
+  written it, which it does not with glibc's `LD_BIND_NOT`).
 * The body behind a canonical PLT entry: the call reaches the entry, the callable address.
 * Calls that bypass a canonical PLT entry. A shared object may take a function's address and
   get the executable's canonical PLT entry, yet call it through its own PLT and reach the body
@@ -1354,7 +1583,7 @@ needs a binding, so a missing lookup is never read as 0.
 * A name bound to an `STT_GNU_IFUNC` definition (in another object; the program cannot define
   one): its symbol value, the resolver, is not its callable address, and the model has one
   address per name. That no name the sequences reach is an IFUNC is a whole-link requirement,
-  the user's (as for the forms `ld` refuses against one, "References and code models").
+  the user's (as for the forms `ld` refuses against one, "Code models on AArch64").
 * A load from an absent weak name (address 0), and a GOT load whose binding overlaps its own
   slot.
 * BTI enforcement: Kraken treats `bti` as a no-op and checks no landing pad, so a `Veneer` or a
@@ -1384,7 +1613,7 @@ after relaxation, and the positions are those of the program given to `check`:
    it becomes too;
 6. the relaxation rule (`Error.relaxation`);
 7. the link checker `Interface.checkLink`: the code-model rules, the layout rules on
-   references, and the emitted relocations (see "References and code models");
+   references, and the emitted relocations (see "Code models on AArch64");
 8. section size: an executable section is at most 127 MiB (`Error.sectionSize`), and every
    section, local commons in `.bss` included, is under `2^64` bytes (`Error.sectionOverflow`),
    so that every size and offset is representable in ELF64.
@@ -1415,23 +1644,75 @@ not share that reading (it rejects Kraken's spelling `adrp x0, #4096`, and reads
 `adrp x0, 4096` as an absolute relocation target), so the encoder accepts the displacement only
 as the normal form the decoder produces, and the printer's rules refuse it.
 
-**Relocation kinds** (AAELF64; `RelocInfo.apply` checks range, scaling and alignment):
-`CALL26` (`bl`) and `JUMP26` (`b`), ±128 MiB; `CONDBR19` (`b.cond`, `cbz`, `cbnz`), ±1 MiB;
-`TSTBR14` (`tbz`, `tbnz`), ±32 KiB; `ADR_PREL_LO21` (`adr`), ±1 MiB; `ADR_PREL_PG_HI21`
-(`adrp`), `Page(S + A) - Page(P)` in ±4 GiB; `ADD_ABS_LO12_NC`; `LDST8`/`16`/`32`/`64_ABS_LO12_NC`
-by the access size (`prfm` uses `LDST64`, the same word as GNU `as`'s), the low bits of the
-address a multiple of the size; and for data, `ABS64`, `ABS32` (`[-2^31, 2^32)`), `PREL32`
-(signed, `[-2^31, 2^31)`, the link model's bound in PLAN.md) and `PREL64`. As the linker does,
-the value (`S + A`, `S + A - P`, the page delta) is computed in 64-bit arithmetic, read as a
-signed 64-bit number, before the field's range is checked. Milestone 16 adds the GOT kinds
-(`RelocInfo.viaGot`: their `S` is the slot's address `G(GDAT(S))`): `ADR_GOT_PAGE` (`adrp`'s
-`:got:s`), `Page(G) - Page(P)` in ±4 GiB, and `LD64_GOT_LO12_NC` (a 64-bit `ldr`'s
-`:got_lo12:s`), the low 12 bits of `G`, a multiple of 8; both with addend 0
-(`RelocInfo.addendZero`: `Fragment.check`, and so `resolve` and `relocs`, refuse a fixup of
-either with another addend, as only a hand-made `Fixup` can have). A fragment with them is
-resolved with `Fragment.resolveWith (withGot L G) pc`, the symbols at `L` and their
-slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments"); `Fragment.resolve L`, with one
-address per symbol, refuses them.
+**Relocation kinds.** `AArch64Asm.Encode.RelocKind` has the 17 kinds of milestones 15 and 16,
+named and numbered as in AAELF64 (`RelocKind.elfName`, `elfType`). `RelocInfo.apply` checks range,
+scaling and alignment. As the linker does, the value (`S + A`, `S + A - P`, the page delta) is
+computed in 64-bit arithmetic, read as a signed 64-bit number (`RelocKind.value`), before the
+field's range is checked. `S` is the symbol's value, `A` the addend, `P` the place, and `Page(x)`
+is `x` with its low 12 bits clear. The value is the whole target, not the bits written: for a GOT
+slot at `0x2008`, `LD64_GOT_LO12_NC`'s value is `0x2008`, and `RelocKind.apply` writes its bits 11
+to 3 (that is, `0x008 / 8`) into the instruction's field. The table gives both for the `:lo12:`
+kinds.
+
+| Kind | No. | Operand form | Value (`RelocKind.value`); for `:lo12:`, the field's bits | Field check |
+|---|---|---|---|---|
+| `CALL26` | 283 | `bl l` | `S + A - P` | `[-2^27, 2^27)`, a multiple of 4 (±128 MiB) |
+| `JUMP26` | 282 | `b l` | `S + A - P` | as `CALL26` |
+| `CONDBR19` | 280 | `b.cond`, `cbz`, `cbnz` | `S + A - P` | `[-2^20, 2^20)`, a multiple of 4 (±1 MiB) |
+| `TSTBR14` | 279 | `tbz`, `tbnz` | `S + A - P` | `[-2^15, 2^15)`, a multiple of 4 (±32 KiB) |
+| `ADR_PREL_LO21` | 274 | `adr Xd, l` | `S + A - P` | `[-2^20, 2^20)` (±1 MiB) |
+| `ADR_PREL_PG_HI21` | 275 | `adrp Xd, l`, `adrp Xd, :pg_hi21:l` | `Page(S + A) - Page(P)` | `[-2^32, 2^32)` (±4 GiB) |
+| `ADD_ABS_LO12_NC` | 277 | `add Xd, Xn, :lo12:l` | `S + A`; the field gets bits 11 to 0 | none |
+| `LDST8_ABS_LO12_NC` | 278 | a byte load or store, `[Xn, :lo12:l]` | `S + A`; the field gets bits 11 to 0 | none |
+| `LDST16_ABS_LO12_NC` | 284 | a 2-byte load or store | `S + A`; the field gets bits 11 to 1 | bit 0 zero |
+| `LDST32_ABS_LO12_NC` | 285 | a 4-byte load or store | `S + A`; the field gets bits 11 to 2 | bits 1 and 0 zero |
+| `LDST64_ABS_LO12_NC` | 286 | an 8-byte load or store, `prfm` | `S + A`; the field gets bits 11 to 3 | bits 2 to 0 zero |
+| `ABS64` | 257 | `.8byte l+a` | `S + A` | none |
+| `ABS32` | 258 | `.4byte l+a` | `S + A` | `[-2^31, 2^32)` |
+| `PREL64` | 260 | `.8byte l+a-.` | `S + A - P` | none |
+| `PREL32` | 261 | `.4byte l+a-.` | `S + A - P` | `[-2^31, 2^31)` |
+| `ADR_GOT_PAGE` | 311 | `adrp Xd, :got:s` | `Page(G(GDAT(S))) - Page(P)` | `[-2^32, 2^32)` (±4 GiB) |
+| `LD64_GOT_LO12_NC` | 312 | `ldr Xt, [Xn, :got_lo12:s]`, 64-bit, unsigned offset | `G(GDAT(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero (the slot 8-aligned) |
+
+Notes on the table:
+
+* `prfm` uses `LDST64`, the same word as GNU `as`'s.
+* `PREL32`'s range is signed, `[-2^31, 2^31)`, the link model's bound in PLAN.md: a positive
+  displacement from `2^31` up would read back negative.
+* The GOT kinds were added in milestone 16. Their `S` is the slot's address `G(GDAT(S))`
+  (`RelocInfo.viaGot`), and their addend is 0 (`RelocInfo.addendZero`). `Fragment.check`, and so
+  `resolve` and `relocs`, refuse a fixup of either with another addend, as only a hand-made
+  `Fixup` can have.
+* A fragment with a GOT kind is resolved with `Fragment.resolveWith (withGot L G) pc`, the
+  symbols at `L` and their slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments").
+  `Fragment.resolve L`, with one address per symbol, refuses them.
+* What the code model allows of each kind is `CodeModel.kindOk` (see "The link check"). At the
+  final link each needs its range, `RelocKind.InRange`, and, for the scaled `:lo12:` kinds, a
+  target that is a multiple of the access size, which `InRange` does not say and
+  `RelocKind.apply` also checks (see "The small model and the per-relocation bounds").
+
+**Relocations the linker makes.** `R_AARCH64_COPY` (1024), `GLOB_DAT` (1025), `JUMP_SLOT` (1026)
+and `RELATIVE` (1027) are never emitted. They are `ld`'s, and the link model gives their effect:
+copies and canonical PLT entries as `inUnit` names, filled GOT slots (`GotFilled`), PLT entries
+through `Veneer`, and load-time values (see "The range theorem"). The link oracle checks some of
+them exactly: the copy relocations of its copy samples and cases. For a dynamic call to an
+undefined weak name it checks the branch's destination (the PLT entry) and that some `JUMP_SLOT`
+against the name is present, not its offset, addend or number. For the non-PIE and PIE executables
+linked against a provider library (`libprov.so`), it checks only that there is at least one
+dynamic relocation (any of `GLOB_DAT`, `ABS64` or `JUMP_SLOT`) per tested name the library
+supplies, and no copy relocation; it does not match relocations to reference sites. `IRELATIVE`
+(1032) is out of scope: the program cannot define an ifunc.
+
+**Kinds not in scope**, each refused by the checker or not expressible in Kraken's AST:
+
+* `ABS16` and `PREL16`: two-byte relocated words have no data-word shape.
+* The `MOVW_*` kinds of the large model (a non-goal): Kraken has no `:abs_g*:` operators.
+* `LD_PREL_LO19` and `GOT_LD_PREL19`, the tiny model's: literal loads are refused (decision D6).
+* `ADR_PREL_PG_HI21_NC`: Kraken has no `:pg_hi21_nc:`.
+* `LDST128_ABS_LO12_NC`: it needs `q` loads and stores (milestone 18).
+* `GOTREL64`, `GOTREL32`, `LD64_GOTOFF_LO15` and `LD64_GOTPAGE_LO15` (GCC's `-fpic`), and
+  `PLT32` and `GOTPCREL32`: Kraken's AArch64 printer has no operator for them.
+* The TLS kinds: milestone 20.
 
 ## The decoder
 
@@ -1705,7 +1986,15 @@ and the oracle does not.
   the forcing rules; each case GNU `ld` links silently but wrongly (an undefined weak or hidden
   weak name referred to directly or by a branch, `:lo12:` or `PREL` in `.data` to a preemptible
   name under `--pic`, a GOT form to a name of local binding); the addend rules; `CodeModel.kindOk`;
-  the link checker's own errors; and the agreement of `Ref.kind?` with the encoder's fixups;
+  the link checker's own errors; the agreement of `Ref.kind?` with the encoder's fixups; the
+  emitters' text, and every emitter's output passing `check` under the code model it was
+  emitted for; the range arithmetic: `RelocKind.InRange` at both ends of every bounded kind's
+  range, `apply` at selected ends (see "The small model and the per-relocation bounds"), and
+  `Writes` on selected values (`ABS64`, `ADR_PREL_PG_HI21`,
+  `LDST64_ABS_LO12_NC`); and, on a checked program, the model premises of
+  `CheckedProgram.relocs_ok` (`Wf`, `SmallModel`) proved, its premises about each fixup and its
+  conclusion evaluated, and one application of the theorem as a proof (see "The range
+  theorem");
 * `tests/A64JsonTests.lean`: the codec (see "JSON on AArch64").
 
 **The printer** (`tests/aarch64/printed.sh`, step "AArch64: printed programs assemble"). `lake
@@ -1883,7 +2172,7 @@ directory's `as`, `readelf` and `objdump`, as for the encoding oracle.
 out-of-reach `bl f+4` and `b f+8` with `ld` and checks, in the disassembly, that the branch
 targets the veneer's entry and the veneer goes to `f` plus the addend, as `LinkModel.relocSym`
 models it; that with `bl f` and `bl f+4` both calls go through one of the two veneers (one to
-`f`, one to `f+4`), the hazard of "The link model and the range theorem", so that a change in
+`f`, one to `f+4`), the hazard of "The range theorem", so that a change in
 `ld` shows up; and that through a PLT entry `bl ext+4` goes to `ext@plt+4`.
 
 **The CLI** (`tests/cli-smoke.sh`, `tests/json/run.py`, and `tests/aarch64/cli.sh`, step
@@ -1963,8 +2252,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   and refuses it in `.rodata`; under `-shared`, `:lo12:` alone and `PREL32` in `.data` to a preemptible
   definition bind to the library's own (compared with the address of a non-preemptible alias
   of it); a GOT form to a local label holds the section's start;
-  `bl` to an undefined weak name becomes a `nop` in a static link and goes through a PLT entry
-  otherwise; and a GOT load of a hidden definition is not relaxed (it still loads from `.got`).
+  `bl` to an undefined weak name of default visibility becomes a `nop` in a static link and goes
+  through a PLT entry (with a `JUMP_SLOT`) in a non-PIE one; and a GOT load of a hidden
+  definition is not relaxed (it still loads from `.got`).
 * Copy relocations and canonical PLT entries (`--assume-copy-relocs`, `--assume-canonical-plt`,
   non-PIC): `copySample` and `pltSample`, linked against their libraries (and `pltSample` also
   against one whose function is untyped), give exactly the expected `R_AARCH64_COPY` relocations
@@ -2009,7 +2299,7 @@ and the `:lo12:` scaling out; the proofs need none of them. The checker enforces
 and the `:lo12:` scaling (the access size's alignment of the target), but not the `adrp` range:
 for a symbolic target it bounds only the addend (the target stays within its section), and the page displacement is the linker's to
 check, so a pool placed more than ±4 GiB from the code passes `check` and fails to link (see
-"References and code models").
+"Code models on AArch64").
 `dispatch_correct` takes two range hypotheses, on unbounded (non-wrapping) offsets: that `.LJT`
 is within the ±1 MiB of `adr`, which the proof does not use, and that the selected entry's
 offset fits in a signed 32-bit word, which it does use, since `ldrsw` sign-extends the stored
@@ -2025,7 +2315,6 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* the TLS lowering (milestone 20);
 * AAPCS64 frames, CFI emission, the classifier and varargs (milestone 17, integer part; floating
   point and HFAs in milestone 18);
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
@@ -2033,7 +2322,17 @@ it. In outline:
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
   the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
   18);
-* atomics and thread-local storage (20);
+* the PIC and interposition harnesses: the two-library interposition test and its
+  hidden-visibility counterpart (milestone 19; the link oracle already links shared libraries
+  and interposes their globals from an executable);
+* atomics and thread-local storage, with the TLS relocation kinds, their link-model slots and
+  the TLS lowering (20);
 * the dynamic stack, BTI, PAC-ret and the stack protector with the property note (21);
 * the peephole pass and direct ELF output with the mapping symbols (22);
 * inline assembly for AArch64 (not assigned).
+
+The lowering theorems' exclusions (calls with an addend, a lazily bound PLT entry's first call,
+PAC-enabled PLT entries, IFUNC bindings, BTI enforcement and the rest) are listed in "Not
+covered" under "The lowering theorems"; the range theorem covers `CALL26` and `JUMP26` with an
+addend. The tiny and large code models are out of scope, a
+non-goal of PLAN.md, not a later milestone.

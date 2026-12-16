@@ -45,7 +45,7 @@ the others to the resolved function).
 | call | `bl s` (PLT); to a nullable name `adrp x16, :got:s; ldr x16, [x16, :got_lo12:s]; cbz x16, skip; blr x16; skip:` | `bl s` |
 
 **The rules** (`Check.refError?`), from black-box GNU `ld` probes, 2.42, 2.45.1 and 2.46 alike
-(`docs/ASM-aarch64.md`, "References and code models"):
+(`docs/ASM-aarch64.md`, "Code models on AArch64"):
 
 * a GOT form names a symbol of global or weak binding (`gotLocal`): against a local one GNU `as`
   writes the relocation against the section symbol plus an offset, and `ld` drops the offset,

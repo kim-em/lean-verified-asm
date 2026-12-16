@@ -92,7 +92,7 @@ The binding of an untyped import under `--assume-canonical-plt` is part of the a
 `ld` gives an `ABS64` word to it the canonical PLT entry's address (in the executable) when the
 providing library exports the name as a function, and leaves a dynamic `R_AARCH64_ABS64` (remote)
 when it exports it untyped, and the provider's type is not known here. So are the checker's
-whole-link requirements (`docs/ASM-aarch64.md`, "References and code models"), on which a model
+whole-link requirements (`docs/ASM-aarch64.md`, "Code models on AArch64"), on which a model
 of the link relies: forcing references survive the link wherever references accepted on their
 evidence do (else `Faithful.copy`/`cplt`'s binding, and `Fixup.nonPicDynamic`'s static
 resolution, fail); no two branches to one symbol across the link's inputs carry different addends
@@ -100,9 +100,11 @@ where either may need a veneer (else `T` is no one branch's target); and the lin
 input section's alignment (no lowering `SUBALIGN`; else `LinkModel.Placed` and `Fixup.Loaded`'s
 alignment fail).
 `LinkModel.Faithful` does not imply the assumption: a model can meet it and give a name the wrong
-address. It is tested empirically, against GNU `ld` as a black box: `tests/aarch64/veneer.sh`
-(branch targets through PLT entries and veneers) now, and the AArch64 link oracle (16.9, in
-progress), which compares the model with linked images, later.
+address. Tests against GNU `ld` as a black box give evidence for selected behaviours it relies on,
+not a direct test of it: `tests/aarch64/veneer.sh` checks where a branch lands (a veneer, and
+where it goes, or a PLT entry, but not where the entry goes), and the AArch64 link oracle
+(`tests/aarch64/link-oracle.sh`) runs linked code-model samples, compares each result with C's and
+inspects selected ELF fields. Neither builds a `LinkModel` or compares one with a linked image.
 
 The GOT kinds' addend is 0 (`Encode.encode_got_addend`, `itemFixups_got_addend`: the encoder
 emits them only for a bare `:got:s` and `:got_lo12:s`), so their target is the slot itself,
