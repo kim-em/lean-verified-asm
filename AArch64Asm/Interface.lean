@@ -760,13 +760,18 @@ def lo12AlignErrors (N : Names) (L : Layout.Layout) (plt : Kraken.Label → Bool
 /-- Whether the loader may relocate an 8-byte absolute word `r` in section `s` under `cm`
 (`R_AARCH64_ABS64` or `R_AARCH64_RELATIVE`), conservatively: in any allocated section, writable
 or not, under `pie` or `pic` for every symbol, and under `nonPic` for an indirect one
-(`SymInfo.pre`: preemptible or nullable), even one that relies on a copy relocation or a
-canonical PLT entry. This is at least the program-visible part of the range theorem's
-`Fixup.mayRelocate` (step 16.6); its other disjunct, a name not bound in the link unit, adds
-only direct names under `nonPic`, which `ld` resolves statically into the executable. A
-non-allocated section's words are resolved statically too. -/
+(`SymInfo.pre`: preemptible or nullable) unless it is not nullable and the program forces a copy
+relocation or a canonical PLT entry for it (`SymInfo.copyForced`, `cpltForced`): `ld` then
+resolves the word at link time to the copy or the entry (black box, 2.42, 2.45.1, 2.46: in a
+non-PIE executable, `.8byte` at offset 1 or 4 of `.data` or `.rodata` to a shared library's
+object with an `adrp` to it, or to its function, gets no dynamic relocation, and the word holds
+the address the library sees; without the `adrp`, the word in `.data` to the object gets an
+`R_AARCH64_ABS64`). A direct name under `nonPic` (a local label, a defined non-preemptible
+symbol, a hidden undefined one) is resolved statically into the executable, and a non-allocated
+section's words are resolved statically too. -/
 def dynWord (cm : CodeModel) (s : Section) (si : SymInfo) (r : Ref) : Bool :=
-  r.field == .data false 8 && !r.got && s.name.flags.alloc && (cm != .nonPic || si.pre)
+  r.field == .data false 8 && !r.got && s.name.flags.alloc &&
+    (cm != .nonPic || (si.pre && (si.nullable || !(si.copyForced || si.cpltForced))))
 
 /-- A dynamic 8-byte word (`dynWord`) at offset `off` of section `s` must be at a multiple of 8:
 the AAELF64 dynamic relocations need an aligned place, and GNU `ld` emits one at any place
@@ -781,11 +786,11 @@ def dynWordAlignIssue (N : Names) (s : Section) (off : Nat) : Option String :=
     some s!"an 8-byte word that may be a dynamic relocation must be 8-aligned, but section \
       {s.name.name} is guaranteed an alignment of {al} only, so its place's alignment is not \
       known (GNU ld would emit an unaligned dynamic relocation without a diagnostic; align the \
-      section to 8, .p2align 3)"
+      word itself: .p2align 3 immediately before it)"
   else
     some s!"an 8-byte word that may be a dynamic relocation must be 8-aligned, but it is at \
       offset {off} of section {s.name.name} (GNU ld would emit an unaligned dynamic relocation \
-      without a diagnostic)"
+      without a diagnostic; align the word: .p2align 3 immediately before it)"
 
 /-- Whether the `b`/`bl` reference `r` in section `s` may need a veneer that it shares with
 another branch to its symbol: `as` leaves it to the linker (not `Ref.resolvedByAs`, given the

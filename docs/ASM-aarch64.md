@@ -875,19 +875,22 @@ address, and a call through the 8-byte word reaches `puts`. Without the opt-in, 
   `ldr x0, [x0, :lo12:f]` and `f+8` ("relocation truncated to fit") and links `f+4`. The alignment of a copied object, which `ld` chooses, and of another object's
   label (an undefined hidden symbol) is not known here: a misaligned access to one is the
   user's, and `ld` refuses it rather than mislinking.
-* **Dynamic words are 8-aligned.** An 8-byte absolute word that may be a dynamic relocation (in an
-  allocated section: under `pie` and `pic` always, `R_AARCH64_RELATIVE` or `R_AARCH64_ABS64`; under
-  `nonPic` to an indirect name, preemptible or nullable, even one that relies on a copy relocation
-  or a canonical PLT entry) is at a multiple of 8 at the final layout, in a section guaranteed an
-  alignment of 8 (`dynWord`, `dynWordAlignIssue`). This over-approximates `ld`'s choice as the range
-  theorem's `Fixup.mayRelocate` (step 16.6) does, on all the program shows. Its further case, a name
-  not bound in the link unit (`inUnit`), adds only direct names under `nonPic`, which `ld` resolves
-  statically, so the checker does not refuse those. The AAELF64 dynamic relocations need an aligned
-  place, and `ld` emits an unaligned one without a diagnostic. Black box, 2.42, 2.45.1 and 2.46:
-  `.8byte` at offset 1, 2 or 4 of an 8-aligned `.data` gives an unaligned `R_AARCH64_RELATIVE`
+* **Dynamic words are 8-aligned.** An 8-byte absolute word that may be a dynamic relocation is at a
+  multiple of 8 at the final layout, in a section guaranteed an alignment of 8 (`dynWord`,
+  `dynWordAlignIssue`). "May be": in an allocated section, writable or not, under `pie` and `pic`
+  always (`R_AARCH64_RELATIVE` or `R_AARCH64_ABS64`); under `nonPic`, to an indirect name
+  (preemptible or nullable) unless it is not nullable and the program forces a copy relocation or a
+  canonical PLT entry for it (`copyForced`, `cpltForced`). The AAELF64 dynamic relocations need an
+  aligned place, and `ld` emits an unaligned one without a diagnostic. Black box, 2.42, 2.45.1 and
+  2.46: `.8byte` at offset 1, 2 or 4 of an 8-aligned `.data` gives an unaligned `R_AARCH64_RELATIVE`
   (`-pie`, `-shared`) or `R_AARCH64_ABS64` (a shared library's object; also non-PIE). glibc under
-  QEMU applies them correctly, but the place does not meet the ABI's requirement. In a section not
-  guaranteed 8-alignment the place's alignment is not known, and the checker says so.
+  QEMU applies them correctly, but the place does not meet the ABI's requirement. In a non-PIE
+  executable, the same word at offset 1 or 4 of `.data` or `.rodata` to a shared library's object
+  that an `adrp` copies, or to its function (a canonical PLT entry), gets no dynamic relocation, and
+  holds the address the library sees; a direct name (a local label, a defined non-preemptible
+  symbol, a hidden undefined one) is resolved statically too. In a section not guaranteed
+  8-alignment the place's alignment is not known, and the checker says so; the fix for either is
+  `.p2align 3` immediately before the word.
 * **One addend per branch target.** No two `b`/`bl` of the program that `as` leaves to the linker
   name one global symbol with different addends (`sharedVeneers`), unless they are guaranteed in
   reach (`veneerShared`). Out of reach, `ld` routes every such branch through one veneer, which goes
