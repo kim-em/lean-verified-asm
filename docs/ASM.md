@@ -725,8 +725,8 @@ Building blocks are verified fragments, over a **machine** (`VerifiedAsm.Machine
 but the program counter) and step relation (`step`), the labels each directive uses that the
 program's layout resolves (`usedLabels`; not the symbols a linker resolves, so a label-closed
 fragment may still depend on the symbol resolver), and a type of **clobber sets** (`Clob`) with
-a union (the `Union` instance fragment append uses, so `Verified.seq_toFragment`: sequencing is
-appending), `Agree c s s'` (`s'` is `s` except in memory, the program counter and what `c`
+its `Union` instance (a field of the machine, `instUnion`: fragment append and `Verified.seq`
+use the same `∪`, so `Verified.seq_toFragment`: sequencing is appending), `Agree c s s'` (`s'` is `s` except in memory, the program counter and what `c`
 names), `Sub`, a decidable `disjoint` and `ReadsOnly d F` (`F` reads only what `d` names and
 state `Agree` keeps for every clobber set, such as the x86-64 segment bases), and their laws: `Agree` is reflexive, composes
 into the union (`agree_trans`) and is monotone in `Sub` (`agree_mono`), and a fact reading only
@@ -744,7 +744,14 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   two-state postcondition (both over the layout and a ghost `g : G`), a proof that its used
   labels are its own (`closed`), and a Kraken `FragmentSpec` under `M.step` at every
   well-formed layout, whose postcondition includes `M.Agree clobbers`. `Verified.seq` (with
-  `Chains`), `seqFrame`, `weaken` and `comap` compose and adapt them.
+  `Chains`), `seqFrame`, `weaken` and `comap` compose and adapt them. The contract is about the
+  *unlinked* program: Kraken's `FragmentSpec` runs `p.toExecutable`, whose symbol resolver
+  resolves nothing, and neither instance's `step` installs another, so a `.sym` operand (a
+  symbol the linker resolves, `@GOTPCREL`) gets no guarantee about the value a real linker
+  supplies. x86-64's `Linked G` (`X86Asm/Linked.lean`; [`ASM-x86_64.md`](ASM-x86_64.md),
+  "Linked fragments") is the resolver-aware contract: it holds linked against every resolver,
+  and `Verified.toLinked` turns a `Verified` fragment into one when its directives do not depend
+  on the resolver (`ResolverFree`). Milestone 17.1b makes linked fragments generic.
 * `VerifiedAsm.FragmentSpec.seq`, `seq_exit`, `nil`, `weaken` and `of_eq`: Kraken's
   `FragmentSpec` over any machine, the lemmas the above are built on.
 

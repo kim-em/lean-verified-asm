@@ -138,7 +138,7 @@ abbrev machine : Machine where
   step := step1
   usedLabels := Directive.usedLabels
   Clob := Clobbers
-  union a b := a ∪ b
+  instUnion := inferInstance
   Agree := Clobbers.Agree
   Sub := Clobbers.Sub
   disjoint := Clobbers.disjoint
@@ -149,9 +149,5 @@ abbrev machine : Machine where
   frame := Clobbers.frame
   lift_left p₁ p₂ l hc post init h := @Eventually.append_left p₁ p₂ l hc post init h
   lift_right p₁ p₂ l hc post init h := @Eventually.append_right p₁ p₂ l hc post init h
-
-/-- The machine's union is `Clobbers`' own, so appending AArch64 fragments and sequencing them
-as verified fragments agree on the clobbers (`VerifiedAsm.Verified.seq_toFragment`). -/
-theorem machine_union (a b : Clobbers) : machine.union a b = a ∪ b := rfl
 
 end AArch64Asm

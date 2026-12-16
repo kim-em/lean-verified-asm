@@ -5,7 +5,6 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.X64.OmniSemantics
-public import X86Asm.Feasibility.Seq
 public import X86Asm.Program.X86
 public import VerifiedAsm.Verified
 
@@ -158,7 +157,7 @@ abbrev machine : Machine where
   step := step1
   usedLabels := Directive.usedLabels
   Clob := Clobbers
-  union a b := a ∪ b
+  instUnion := inferInstance
   Agree := Clobbers.Agree
   Sub := Clobbers.Sub
   disjoint := Clobbers.disjoint
@@ -169,10 +168,6 @@ abbrev machine : Machine where
   frame := Clobbers.frame
   lift_left p₁ p₂ l hc post init h := @Eventually.append_left p₁ p₂ l hc post init h
   lift_right p₁ p₂ l hc post init h := @Eventually.append_right p₁ p₂ l hc post init h
-
-/-- The machine's union is `Clobbers`' own, so appending x86-64 fragments and sequencing them
-as verified fragments agree on the clobbers (`VerifiedAsm.Verified.seq_toFragment`). -/
-theorem machine_union (a b : Clobbers) : machine.union a b = a ∪ b := rfl
 
 /-! ## Sequencing `FragmentSpec`s
 

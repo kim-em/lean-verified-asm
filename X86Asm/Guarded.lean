@@ -5,7 +5,6 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.X64.OmniSemantics
-public import X86Asm.Feasibility.Seq
 public import X86Asm.Verified
 
 /-!

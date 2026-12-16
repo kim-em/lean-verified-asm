@@ -369,14 +369,17 @@
     New `VerifiedAsm/Fragment.lean`: `Fragment A C` (directives over the architecture `A`,
     CFI, clobbers of type `C`, `{}` when omitted), with `append`/`++`, `cfiAt`, `cfiBuckets` and
     `items`. New `VerifiedAsm/Verified.lean`: `structure Machine` (the architecture, the state
-    `Data`, Kraken's `step`, the directives' `usedLabels`; the clobber type `Clob` with `union`,
-    `Agree`, `Sub`, `disjoint`, `ReadsOnly` and the laws `agree_refl`, `agree_trans`,
+    `Data`, Kraken's `step`, the directives' `usedLabels`; the clobber type `Clob` with its
+    `Union` instance as a field, `Agree`, `Sub`, `disjoint`, `ReadsOnly` and the laws `agree_refl`, `agree_trans`,
     `agree_mono`, `frame`; the lift laws `lift_left`/`lift_right` for label-closed parts of
     `p₁ ++ p₂`), `Machine.run_left`/`run_right`, `layoutLeft`/`layoutRight`,
     `FragmentSpec.seq`/`seq_exit`/`of_eq`/`nil`/`weaken` over any machine, and
     `Verified M G` with `Chains`, `seq`, `seqFrame`, `weaken` and `comap` (`docs/ASM.md`,
     "Verified fragments"). It imports only Kraken's generic `Kraken.OmniSemantics` and
-    `Kraken.Layout`. `X86Asm/Verified.lean` keeps `Clobbers`, its laws and `ReadsOnly`, and
+    `Kraken.Layout`. `X86Asm/Feasibility/Seq.lean` and `AArch64Asm/Feasibility/Seq.lean` are
+    gone: both frame feasibility proofs and `Frame.Protector` lift runs with the core's
+    `Machine.run_left`, and `Link.Lowering` uses `VerifiedAsm.Layout`'s address lemmas.
+    `X86Asm/Verified.lean` keeps `Clobbers`, its laws and `ReadsOnly`, and
     has `X86Asm.machine` over Kraken's root-namespace `step1` and `FragmentSpec`, with
     `abbrev Fragment := VerifiedAsm.Fragment x86_64 Clobbers` and `abbrev Verified G :=
     VerifiedAsm.Verified machine G`; its `FragmentSpec` lemmas are restatements of the core's
@@ -1251,7 +1254,8 @@
       `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`), with the `adr` and entry
       ranges stated on unbounded (non-wrapping) address offsets; the signed range of the
       entries is the checker's or encoder's to enforce (GNU `as` does not);
-    - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
+    - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean` (both removed in 17.1a:
+      the frame proofs use the core's `Machine.run_left`).
     The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
     stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
     the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.

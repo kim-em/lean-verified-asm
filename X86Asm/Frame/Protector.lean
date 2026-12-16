@@ -231,7 +231,7 @@ theorem canaryCheck_branch (a : AddrExpr) (fail : Kraken.Label) (rest : _root_.P
         (c = g ∧ st.pc = (canaryCheckProg a ++ (jneFail fail ++ rest)).toExecutable.addrOf 3 ∨
          c ≠ g ∧ st.pc = (canaryCheckProg a ++ (jneFail fail ++ rest)).toExecutable.addrOf (3 + j)))
       ⟨s, (canaryCheckProg a ++ (jneFail fail ++ rest)).toExecutable.startAddr⟩ := by
-  have hl := Feasibility.Eventually.lift_left (p₁ := canaryCheckProg a) (p₂ := jneFail fail ++ rest)
+  have hl := machine.run_left (p₁ := canaryCheckProg a) (p₂ := jneFail fail ++ rest)
     (l := l) (closed_of_nil hc) (Q := CheckPost c g s) (s := s) (h s hs)
   refine eventually_trans _ _ _ _ hl ?_
   rintro ⟨s', pc⟩ ⟨hpc, hq⟩

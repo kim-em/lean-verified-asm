@@ -29,6 +29,10 @@ semantics and its clobber sets):
 
 Design choices:
 
+* **Unlinked.** `FragmentSpec` runs `p.toExecutable`, whose symbol resolver resolves nothing,
+  and neither instance's `step` installs another: a `.sym` operand (a symbol the linker
+  resolves) gets no guarantee about the value a real linker supplies. x86-64's `Linked`
+  contract is the resolver-aware one (generic in step 17.1b).
 * **Fall-through contracts.** `FragmentSpec` runs the fragment from its first directive until
   the program counter reaches its end. Fragments that leave by a return or a jump are specified
   separately (`FragmentSpec.seq_exit` runs into one).
@@ -81,12 +85,11 @@ structure Machine where
   usedLabels : Kraken.Directive A.Instr A.Const → List Kraken.Label
   /-- Clobber sets: the parts of `Data`, other than memory, a fragment may change. -/
   Clob : Type
-  /-- The union of two clobber sets: what a sequence may change. It is the `Union M.Clob`
-  instance (`Machine.instUnion`), so appending two fragments over `M.Clob` and sequencing
-  them as verified fragments give the same clobbers (`Verified.seq_toFragment`). An instance
-  whose clobber type has a `Union` of its own sets `union` to it (both instances do,
-  `X86Asm.machine_union`, `AArch64Asm.machine_union`). -/
-  union : Clob → Clob → Clob
+  /-- The union of two clobber sets (what a sequence may change): the clobber type's `Union`
+  instance itself, not a separate operation. Appending two fragments over `M.Clob` and
+  sequencing them as verified fragments use the same `∪` (`Verified.seq_toFragment`); another
+  union for the same type would be a second instance, a diamond. -/
+  [instUnion : Union Clob]
   /-- `Agree c s s'`: `s'` is `s` except, perhaps, in memory and in what `c` names. -/
   Agree : Clob → Data → Data → Prop
   /-- `Sub a b`: `a` names no more than `b`. -/
@@ -99,7 +102,7 @@ structure Machine where
   ReadsOnly : Clob → (Data → Prop) → Prop
   agree_refl : ∀ (c : Clob) (s : Data), Agree c s s
   agree_trans : ∀ {a b : Clob} {s s' s'' : Data}, Agree a s s' → Agree b s' s'' →
-    Agree (union a b) s s''
+    Agree (a ∪ b) s s''
   agree_mono : ∀ {a b : Clob}, Sub a b → ∀ {s s' : Data}, Agree a s s' → Agree b s s'
   /-- **The frame rule.** A fact reading only state disjoint from a fragment's clobbers
   survives the fragment. -/
@@ -124,8 +127,7 @@ namespace Machine
 
 variable (M : Machine)
 
-/-- The machine's union, as the `Union` instance of its clobber type. -/
-instance instUnion : Union M.Clob := ⟨M.union⟩
+attribute [instance] Machine.instUnion
 
 /-- The program type of the machine's architecture. -/
 abbrev Prog := Kraken.Program M.A.Instr M.A.Const
@@ -329,8 +331,8 @@ def weaken (a : Verified M G) (pre : WellFormedLayout a.prog → G → M.Data �
   spec l g := FragmentSpec.weaken M (a.spec l g) (hpre l g)
     fun s s' hs ⟨hp, ha⟩ => ⟨hpost l g s s' hs hp, M.agree_mono hc ha⟩
 
-/-- Sequencing verified fragments is appending their fragments (with the machine's union of
-the clobbers). -/
+/-- Sequencing verified fragments is appending their fragments: both take the union of the
+clobbers by the machine's `Union` instance. -/
 theorem seq_toFragment (a b : Verified M G) (h : a.Chains b) :
     (a.seq b h).toFragment = a.toFragment ++ b.toFragment := rfl
 

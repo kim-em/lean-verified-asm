@@ -10,7 +10,7 @@ import Kraken.X64.Parser
 public import Kraken.X64.Sep
 public import Kraken.X64.OmniSemantics
 public import Kraken.X64.SysV
-public import X86Asm.Feasibility.Seq
+public import X86Asm.Verified
 
 /-!
 # A frame-pointer prologue and epilogue, composed with an abstract body
@@ -41,7 +41,8 @@ left to a later milestone.
   resolved address) can be composed.
 
 The parts are proved standalone, under arbitrary layouts, and lifted into the whole program with
-Kraken's `Eventually.append_left`/`append_right` (`Feasibility.Seq`). Those need the lifted part's
+the core's `Machine.run_left` (at `X86Asm.machine`) and Kraken's `Eventually.append_right`.
+Those need the lifted part's
 labels to be its own, hence the label-closed body.
 -/
 
@@ -57,7 +58,7 @@ open Std.ExtHashMap
 namespace X86Asm.Feasibility.Frame
 
 /-- Save `%rbp` and `%rbx`, set up `%rbp`, and reserve `N` bytes of locals. -/
-def prologue (N : Nat) : Program := ⸨prog|
+def prologue (N : Nat) : _root_.Program := ⸨prog|
   pushq %rbp
   movq %rsp, %rbp
   pushq %rbx
@@ -65,7 +66,7 @@ def prologue (N : Nat) : Program := ⸨prog|
 ⸩
 
 /-- Release the locals, restore `%rbx` and `%rbp`, and return. -/
-def epilogue (N : Nat) : Program := ⸨prog|
+def epilogue (N : Nat) : _root_.Program := ⸨prog|
   addq $❰.int64 (.ofNat N)❱, %rsp
   popq %rbx
   popq %rbp
@@ -242,7 +243,7 @@ theorem epilogue_spec (N e : Nat) (_hN32 : N < 2 ^ 31) (hsz : N + 16 + e < 2 ^ 6
 /-! ## Composition -/
 
 /-- A procedure: prologue, body, epilogue. -/
-@[expose] def frameFn (N : Nat) (body : Program) : Program := prologue N ++ (body ++ epilogue N)
+@[expose] def frameFn (N : Nat) (body : _root_.Program) : _root_.Program := prologue N ++ (body ++ epilogue N)
 
 /-- Any body that, run from a state satisfying the frame invariant (and with the arguments as on
 entry), falls through to its end with the frame invariant re-established (with the rest of
@@ -251,7 +252,7 @@ with `Q` (a property of the results) holding on return. The body must be label-c
 needed only under the layout `(l.drop (prologue N)).take body` that `l` induces on `body`. -/
 theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
     (hsz : N + 16 + e < 2 ^ 64)
-    (body : Program) (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
+    (body : _root_.Program) (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
     [l : WellFormedLayout (frameFn N body)]
     (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
     (hQ : ∀ t s s', Q t s → SameResults s s' → Q t s')
@@ -264,9 +265,11 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
     Eventually (step1 (frameFn N body).toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (N + 16 + e) R' ra t st.data ∧ Q t st.data)
       ⟨t, (frameFn N body).toExecutable.startAddr⟩ := by
-  have hpro := Eventually.lift_left (p₁ := prologue N) (p₂ := body ++ epilogue N) (l := l)
+  have hpro := X86Asm.machine.run_left (p₁ := prologue N) (p₂ := body ++ epilogue N) (l := l)
     (Q := fun s => FrameInv N e R ra t s ∧ SameArgs t s) (s := t)
-    (fun x hx => by rw [show (prologue N).usedLabels = [] from rfl] at hx; cases hx)
+    (fun x hx => by
+      change x ∈ (prologue N).usedLabels at hx; rw [show (prologue N).usedLabels = [] from rfl] at hx
+      cases hx)
     (@prologue_spec N e hN hN32 hsz (l.take (prologue N)) R ra t hcall)
   refine eventually_trans _ _ _ _ hpro ?_
   rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs⟩
@@ -275,7 +278,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
   -- The labels of `body ++ epilogue N` are those of `body`.
   have hlbl₂ : (body ++ epilogue N).usedLabels ⊆ Kraken.Program.labels (body ++ epilogue N) := by
     intro x hx
-    simp only [Program.usedLabels, List.flatMap_append] at hx
+    simp only [_root_.Program.usedLabels, List.flatMap_append] at hx
     rw [show (epilogue N).flatMap Directive.usedLabels = [] from rfl, List.append_nil] at hx
     simp only [Kraken.Program.labels, List.filterMap_append, List.mem_append]
     exact .inl (hlbl hx)
@@ -283,7 +286,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
     fun x hx => by rw [show (epilogue N).usedLabels = [] from rfl] at hx; cases hx
   letI l₂ : WellFormedLayout (body ++ epilogue N) := l.drop (prologue N)
   -- The body, run inside `body ++ epilogue N`, then inside the whole procedure.
-  have hb := Eventually.lift_left (p₁ := body) (p₂ := epilogue N) (l := l₂) hlbl
+  have hb := X86Asm.machine.run_left (p₁ := body) (p₂ := epilogue N) (l := l₂) hlbl
     (Q := fun s' => FrameInv N e R' ra t s' ∧ Q t s') (s := s)
     (hbody t s ⟨hinv, hargs⟩)
   have hb' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ hb
@@ -308,7 +311,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 8) (hN32 : N < 2 ^ 31)
 `incBody` returns its argument plus one, going through `%rbx` (saved by the prologue) and the
 first local slot. -/
 
-def incBody : Program := ⸨prog|
+def incBody : _root_.Program := ⸨prog|
   movq %rdi, %rbx
   movq %rbx, (%rsp)
   movq (%rsp), %rax
