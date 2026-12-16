@@ -1049,51 +1049,66 @@ every code model, with `S` from `LinkModel.relocSym`: the binding, the GOT slot 
 and for `CALL26`/`JUMP26` the branch's target less the addend. Its hypotheses are stated per
 relocation where they can be (PLAN.md, *Code models*):
 
-* **Model-relative.** The place `pc` and the branch targets `T` are the caller's: the theorem
-  says what the field holds for that place and those targets, and the guarantee about the linked
-  image is only as good as those inputs. Nothing here derives them from the image; steps 16.7 and
-  16.9 tie the model to it.
+* **Model arithmetic, read on the image through one premise.** The theorems are arithmetic on
+  the link model, at the caller's place `pc` and branch targets `T` (nothing here derives those
+  from the image; steps 16.7 and 16.9 tie them to it). Their reading as statements about the
+  linked image at run time rests on one premise, `LinkModel.Faithful` (`hfaith`): the model's
+  addresses are the image's, for the definition that wins the link, with static and run-time
+  PC-relative values agreeing. It carries every whole-link fact the program cannot show, for each
+  fixup the program leaves, against the model and image facts the caller supplies
+  (`Link.ImageFacts`):
+  - `copy`, `cplt`: the opt-ins' contracts (below); `kindOk` is derived from them;
+  - `untyped`: an untyped `ABS64` word under `--assume-canonical-plt` (`Program.untypedPltWord`,
+    to an import of default visibility, not weak, that can bind through a canonical PLT entry) has
+    its name bound in the executable. `ld` writes the canonical PLT entry's address when the
+    providing library exports the name as a function, and leaves an `R_AARCH64_ABS64` to the
+    library's definition when it exports it untyped. Such a word is not forcing evidence (the
+    reference is not `STT_FUNC`), and the provider's type is not known here; the untyped-provider
+    case has no faithful model, so it is excluded;
+  - `merge`: a nonzero addend is only to a name whose winning definition is not in a mergeable
+    section (`ImageFacts.merged`). The model adds the addend to the name's address, but `ld` may
+    merge the entry the addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`) independently of
+    the name's (gABI, `SHF_MERGE`; with a nonzero addend `as` keeps the name in the relocation).
+    It is about the definition that wins, which may be another object's: a weak label of the
+    program in `.rodata` that a strong definition in `.rodata.cst8` replaces;
+  - `bias`: under `--pie` or `--pic`, a PC-relative fixup (not a GOT kind) is to a name whose
+    definition moves with the image, not an absolute `SHN_ABS` symbol (`ImageFacts.absolute`):
+    `ld` writes `S - P` at link-time addresses, which is the run-time `S - P` only when both move
+    by the load bias.
+
+  The program-side facts are separate premises: what the checker guarantees, and where the
+  reading applies (`Fixup.Loaded`, below).
 * **Load-time values, not static patches.** `S` is the binding at run time (`symValue`), so for
   an `ABS64` data word `ld` leaves to the loader (an `R_AARCH64_ABS64` against a preemptible
   name, or an `R_AARCH64_RELATIVE` for a local one, in a PIE or shared object) the theorem's
   `S + A` is the value the word holds after loading, not the bytes `ld` writes in the file (the
   addend, or 0). It is no guarantee about the static image of such a word. (A GOT slot is
-  another matter: the loader fills it by an `R_AARCH64_GLOB_DAT`, AAELF64's relocation of a GOT
-  entry, and the GOT kinds' `S` is the slot's address, `gotValue`, not its contents.)
+  another matter: in a PIE or shared object the loader fills one that needs a symbol lookup by an
+  `R_AARCH64_GLOB_DAT`, AAELF64's relocation of a GOT entry, and one whose symbol `ld` bound
+  locally by an `R_AARCH64_RELATIVE`; in either case the GOT kinds' `S` is the slot's address,
+  `gotValue`, not its contents.)
 * **An unresolved weak reference is 0.** For an `ABS64` to a nullable name (an undefined weak
   symbol, `nullableName`) that nothing in the link binds, `S` is 0 (`LinkModel.absValue`;
   AAELF64, *Weak references*), a resolved zero that `ld` writes statically or the loader at run
-  time, distinct from a lookup the model lacks. The checker allows no other kind to such a name
-  but the GOT kinds (whose slot holds the 0) and the branches (whose target `T` is the caller's).
+  time, distinct from a lookup the model lacks. A checked program refers to such a name only by
+  such a word or through its GOT slot (which holds the 0): the checker refuses a branch to one
+  (`Check.refError?`) and every direct kind.
   `tests/A64LinkTests.lean` patches a weak `.8byte` with 0 under each code model.
-* **A nonzero addend only to a name the program defines outside a mergeable section** (`hmerge`,
-  `Program.unmergedName`: a label of a section that is not mergeable, or a common symbol). The
-  model binds a name to one address and `S + A` adds the addend to it. If the name's definition
-  is in a mergeable section, the program's or another object's (a hidden `ext` defined in
-  another object's `.rodata.cst8`), `ld` may merge the entry the addend reaches (`.Lx+8`, the next
-  entry) independently of the name's, to an address other than the name's plus 8 (gABI,
-  `SHF_MERGE`); with a nonzero addend `as` keeps the name in the relocation. That is not
-  modelled, and where another object's definition is cannot be known here, so a nonzero addend
-  to any name the program does not define outside a mergeable section is excluded.
-* **An untyped `ABS64` word under `--assume-canonical-plt`** (`huntyped`,
-  `Program.untypedPltWord`: under `nonPic`, an `ABS64` to an untyped import). `ld` writes the
-  canonical PLT entry's address when the providing library exports the name as a function, and
-  leaves an `R_AARCH64_ABS64` to the library's definition when it exports it untyped. Such a word
-  is not forcing evidence (the reference is not `STT_FUNC`, so `hplt` says nothing of it), and the
-  provider's type is not known here, so the caller states that the name is bound in the
-  executable (`inUnit`, to the canonical PLT entry). The untyped-provider case fails that
-  premise, so it is excluded.
-* **Where the run-time guarantee applies** (`Fixup.Loaded`, a premise of `Program.relocs_ok`
-  and `CheckedProgram.relocs_ok`). The link model's values are run-time addresses, so:
+* **Where the run-time reading applies** (`Fixup.Loaded`, a premise of `Program.relocs_ok`
+  and `CheckedProgram.relocs_ok`, about the program and the place). The link model's values are
+  run-time addresses, so:
   - **allocated sections only**: a relocation in a non-allocated section (one without
     `SHF_ALLOC`, such as a debugging section) is never seen by the loader; `ld` resolves it
     against link-time addresses, which differ from run-time ones by a PIE's or shared object's
     load bias;
   - **an `ABS64` the loader might relocate is at an 8-aligned place** (`Fixup.mayRelocate`,
     conservatively: under `--pie` and `--pic` every `ABS64`, and under `nonPic` one to a name that
-    is nullable or preemptible, in any section; a name that is neither, `ld` resolves statically
-    under `nonPic`, the criterion of the checker's alignment check in #102), as AAELF64 requires of
-    a dynamic relocation's place; a word `ld` surely resolves statically needs no alignment. A
+    is preemptible or nullable and, unless nullable, has neither a copy relocation nor a canonical
+    PLT entry forced for it (`Fixup.nonPicDynamic`, on `Program.relocInfo`), in any section; any
+    other `ld` resolves statically under `nonPic`, a forced name to the copy or the entry in the
+    executable (black box, 2.42, 2.45.1 and 2.46), which is the binding `LinkModel.Faithful`'s
+    `copy` and `cplt` ask of the model; the criterion of the checker's alignment check in #102),
+    as AAELF64 requires of a dynamic relocation's place; a word `ld` surely resolves statically needs no alignment. A
     nullable name needs it in any section, since a shared library can define an undefined weak
     object of a `nonPic` link, and `ld` then leaves the
     word to the loader (black box, 2.45.1: `.8byte w` at an odd offset of `.data`, `w` undefined
@@ -1101,12 +1116,8 @@ relocation where they can be (PLAN.md, *Code models*):
     `R_AARCH64_ABS64` against `w` there). GNU `ld` does not check it (black box, 2.45.1:
     `.byte 0; .8byte ext` links under `-pie` to an `R_AARCH64_ABS64` at an odd offset, and
     `.8byte loc` to an `R_AARCH64_RELATIVE` there, silently), and neither does the checker on this
-    base (#102 adds the check);
-  - **a static PC-relative fixup's target moves with the image**: `ld` writes `S - P` at
-    link-time addresses, which equals the run-time `S - P` only when both have the same load
-    bias, not for an `SHN_ABS` symbol (one another object of the link defines absolutely) under
-    `--pie` or `--pic`. The model, with one address per name, does not state it: it is the
-    user's contract.
+    base (#102 adds the check). The load-bias agreement of PC-relative fixups is
+    `LinkModel.Faithful`'s `bias`, above.
 * **The lookup succeeds** (`hS`): the link model has the fixup's binding, GOT slot or site
   destination. Nothing derives it from the model, which may lack any of them; it is a premise.
 * **The model** (`LinkModel.SmallModel`): the GOT slots 8-aligned. The GOT kinds' addend is 0
@@ -1157,7 +1168,7 @@ relocation where they can be (PLAN.md, *Code models*):
   `CheckedProgram.relocs_ok`, as a proof, to the scaled load of a label of that checked program,
   given `check`'s success and two facts about its result that the guards evaluate (its symbol
   table and the label's place): a premise no checked program can meet would fail there.
-* **The opt-ins' contracts** (`hunit`, `hplt`): with `--assume-copy-relocs` or
+* **The opt-ins' contracts** (`LinkModel.Faithful`'s `copy` and `cplt`): with `--assume-copy-relocs` or
   `--assume-canonical-plt`, a name the program forces a copy or a canonical PLT entry for (by
   any reference, a read-only `ABS64` word or a writable `.8byte` word to a function included) is
   bound to a definition in the executable (`LinkCore.inUnit`), for every relocation against it,

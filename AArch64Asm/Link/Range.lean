@@ -236,7 +236,7 @@ namespace Link.LinkModel
 symbol map, per fixup): the GOT slot for the GOT kinds (`RelocKind.viaGot`), the binding for the
 kinds that are not `CALL26`/`JUMP26` (for `ABS64`, `LinkModel.absValue`: 0 for a nullable name
 nothing binds, `null` saying which names are nullable; the checker allows no other kind but the
-GOT ones and the branches to such a name), and for those (`RelocKind.veneered`) `T l A P - A`, where
+GOT ones against such a name), and for those (`RelocKind.veneered`) `T l A P - A`, where
 `T l A P` is the actual target of the branch at `P`, addend included: `l + A` itself when it is
 in reach; `PLT(l) + A` through a PLT entry (GNU `ld` applies the addend to the stub, black box,
 2.42 and 2.45.1, `tests/aarch64/veneer.sh`: `bl ext+4` goes to `ext@plt+4`); or, out of reach,

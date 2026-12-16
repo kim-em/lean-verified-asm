@@ -537,11 +537,12 @@
     it from the model); **where the run-time guarantee applies** (`Fixup.Loaded`: an allocated
     section, since a non-allocated section's relocations are resolved at link-time addresses, which
     a PIE's load bias moves; an 8-aligned place for an `ABS64` the loader might relocate,
-    conservatively every one under `pie`/`pic` and, under `nonPic`, one to a nullable or
-    preemptible name, since a shared library can supply an undefined weak object; the same
-    criterion as the checker's `ABS64` alignment check of #102; `ld` does not check it); a static
-    PC-relative fixup's target moving with the image (no `SHN_ABS` target under `pie`/`pic`), the
-    user's contract; the GOT slots 8-aligned; per relocation (`RelocKind.InRange`), the page
+    conservatively every one under `pie`/`pic` and, under `nonPic`, one to a nullable name (a
+    shared library can supply an undefined weak object) or a preemptible one with no copy or
+    canonical PLT entry forced (`Fixup.nonPicDynamic`; a forced name `ld` resolves statically, to
+    the copy or entry that `Faithful.copy`/`cplt` bind it to); the same criterion as the checker's
+    `ABS64` alignment check of #102; `ld` does not check it); the GOT
+    slots 8-aligned; per relocation (`RelocKind.InRange`), the page
     displacement in `[-2^32, 2^32)` (**for `ADR_GOT_PAGE` unchecked by `ld`**, which never
     range-checks it; a 4 GiB window is a sufficient condition, `inRange_page_of_window`),
     `-2^31 ≤ S + A - P < 2^31` for `PREL32`, `-2^31 ≤ S + A < 2^32` for `ABS32`, nothing for the
@@ -549,8 +550,16 @@
     one modulo `2^64`), and each branch site's destination (keyed by the place) within reach, which
     depends on nothing else (no bound on bindings or addends); the alignment of a scaled `:lo12:`
     access to a name not defined in the program; the placement of the fixup's own label or common
-    symbol, modulo the access size; the opt-ins' whole-link contracts, for every relocation against
-    a name the program forces a copy or canonical PLT entry for (forcing `ABS64` words included).
+    symbol, modulo the access size.
+  - **One faithfulness premise** (`LinkModel.Faithful`, with `Link.ImageFacts`): the theorems are
+    model arithmetic, and their reading on the linked image at run time rests on it alone. It
+    carries every whole-link fact: the opt-ins' contracts (`copy`, `cplt`, for every relocation
+    against a name the program forces a copy or canonical PLT entry for, forcing `ABS64` words
+    included; `kindOk` is derived from them); untyped `ABS64` words under `nonPic` with
+    `--assume-canonical-plt` (`untyped`, `Program.untypedPltWord`, imports of default visibility
+    that are not weak) bound in the executable, the untyped-provider case excluded; a nonzero
+    addend only to a name whose winning definition is not in a mergeable section (`merge`); and,
+    under `pie`/`pic`, no PC-relative fixup to an `SHN_ABS` symbol (`bias`).
   - Branches through veneers (black box, `ld` 2.42 and 2.45.1, `tests/aarch64/veneer.sh`, the new
     arm-job step "AArch64: branch veneers"): an out-of-reach `bl f+4` branches to the veneer's
     entry and the veneer goes to `f+4`, so the field is the destination minus the place, with no
@@ -561,14 +570,6 @@
     preemptible name in a PIE or shared object) the theorem is about the loaded value, not the
     bytes in the file. For an `ABS64` to an undefined weak name nothing binds, `S` is 0
     (`LinkModel.absValue`, AAELF64's unresolved weak reference), distinct from a missing lookup.
-  - A nonzero addend is only taken to a name the program defines outside a mergeable section
-    (`hmerge`, `Program.unmergedName`): `ld` may merge the entry the addend reaches independently
-    of the name's, which the model, one address per name, does not describe, and another object's
-    definition may be in a mergeable section.
-  - An untyped `ABS64` word under `nonPic` with `--assume-canonical-plt` (`huntyped`,
-    `Program.untypedPltWord`) needs its name bound in the executable: `ld` writes the canonical PLT
-    entry when the provider is a function; an untyped provider (a dynamic `ABS64` instead) is
-    excluded. Not forcing evidence for other references.
   - `LinkModel.Placed` and `PlacedFor` are consistency conditions on the addresses the model has,
     not lookup or binding guarantees.
   - `RelocKind.Fits` is the range only; `apply` also needs the scale's alignment, which the

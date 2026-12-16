@@ -1193,7 +1193,7 @@ the model, if any, is at an address congruent to `o` modulo `n`; if it is a comm
 label), its binding, if any, is at a multiple of `n`. Only the fixup's own name is constrained, and
 only modulo the access size: a label in a mergeable section (`.rodata.cst8`) that `ld` deduplicates
 moves to another entry's address, which keeps the entry alignment (the range theorem takes no addend
-to such a label, `Program.unmergedName`), and a common symbol that another object's definition of a
+to such a label, `LinkModel.Faithful.merge`), and a common symbol that another object's definition of a
 lower alignment replaces still serves an access it is aligned for. `LinkModel.Placed` gives it for
 every name of the program whose alignment the access size divides (`Placed.placedFor`).
 **Assumption**: a weak label of the program that another object's strong definition overrides at
@@ -1296,55 +1296,44 @@ end Interface
 
 namespace CheckedProgram
 
-/-- **Range, for a checked program**, model-relative: the caller supplies the place `pc` and the
-branch targets `T`, and the guarantee about the linked image is only as good as those inputs (that
-they are the image's actual place and targets is not derived here; milestone 16, steps 16.7 and
-16.9, tie the model to the linked image). Every fixup of a checked program that `as` does not
-resolve (an encoder fixup of an instruction, or a data word's relocation) has a kind the code model
-allows for its name and resolves to the linker's value (in 64-bit arithmetic), which its field takes
-and holds (`RelocKind.Writes`; `Program.relocs_ok`), under the small model, for a well-formed link
-model that agrees with the symbol table on which names are indirect and meets the opt-ins'
-whole-link contracts (`hunit`, `hplt`), given the per-fixup premises of `Fixup.value_ok`: **the
-lookup succeeds** (`hS`: the link model has the name's binding, GOT slot or site destination;
-nothing here derives it from the model, which may lack any of them) and the kind's range (`hR`); and
-where the run-time guarantee applies (`hload`, `Fixup.Loaded`: an allocated section, since the
-model's values are run-time addresses and a non-allocated section's relocations are resolved by `ld`
-at link-time ones; and an 8-aligned place for an `ABS64` the loader might relocate, which neither
-`ld` nor the checker checks). A static PC-relative fixup is right only if its target moves with the
-image (not an `SHN_ABS` symbol under `pie` or `pic`), the user's contract. The scaled `:lo12:`
-alignment is discharged by the checker's layout facts, given the fixup's placement (`hplace`,
+/-- **Range, for a checked program**: every fixup of a checked program that `as` does not resolve
+(an encoder fixup of an instruction, or a data word's relocation) has a kind the code model allows
+for its name and resolves to the linker's value (in 64-bit arithmetic), which its field takes and
+holds (`RelocKind.Writes`; `Program.relocs_ok`), under the small model, for a well-formed link
+model that agrees with the symbol table on which names are indirect, given the per-fixup premises
+of `Fixup.value_ok`: **the lookup succeeds** (`hS`: the link model has the name's binding, GOT slot
+or site destination, or 0 for an `ABS64` to a nullable name nothing binds, `LinkModel.absValue`;
+nothing here derives it from the model) and the kind's range (`hR`). The scaled `:lo12:` alignment
+is discharged by the checker's layout facts, given the fixup's placement (`hplace`,
 `LinkModel.PlacedFor`, which a whole-image `LinkModel.Placed` gives,
 `CheckedProgram.placedFor_of_placed`), for the program's labels and common symbols; for another name
 (an object `ld` copies, whose alignment `ld` chooses; another object's hidden definition; a
 function's canonical PLT entry, 8-aligned, to which the checker allows only an addend that is a
-multiple of the access size) it is the hypothesis `hext`, the user's contract (GNU `ld` refuses a
-misaligned access, black box, so it is a link error, not a mislink). A fixup with a nonzero addend
-to a name the program does not define outside a mergeable section is excluded (`hmerge`), an
-untyped `ABS64` word under the canonical-PLT opt-in needs its name bound in the executable
-(`huntyped`; both as in `Program.relocs_ok`), and an `ABS64`
-to an undefined weak name nothing binds has `S = 0` (`LinkModel.absValue`, with the program's
-`nullableName`). -/
+multiple of the access size) it is the hypothesis `hext` (GNU `ld` refuses a misaligned access,
+black box, so it is a link error, not a mislink).
+
+**Model arithmetic, read on the image through one premise.** The conclusion is about the model at
+the caller's place `pc` and branch targets `T` (steps 16.7 and 16.9 tie those to the image). Its
+reading as a statement about the linked image at run time rests on `hfaith`
+(`LinkModel.Faithful`), which carries every whole-link fact (the opt-ins' contracts, from which
+`kindOk` is derived; untyped canonical-PLT words; the winning definitions' mergeability; the load
+bias), with `hload` (`Fixup.Loaded`: an allocated section, an 8-aligned place for an `ABS64` the
+loader might relocate) its program-side scope. -/
 theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.sections)
     {it : Item} (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind}
     (hf : f ∈ itemFixups it)
     (hres : fixupResolvedByAs f it.isInstr (c.program.relocInfo c.target.codeModel
       c.target.assumeCopyRelocs c.target.assumeCanonicalPlt s.name.name f.symbol) = false)
     {M : Link.LinkModel} (hwf : M.Wf) (hag : M.Agrees c.target.codeModel c.program.symbols)
-    (hunit : (c.program.relocInfo c.target.codeModel
-      c.target.assumeCopyRelocs c.target.assumeCanonicalPlt s.name.name f.symbol).copyForced =
-        true → M.inUnit f.symbol = true)
-    (hplt : (c.program.relocInfo c.target.codeModel
-      c.target.assumeCopyRelocs c.target.assumeCanonicalPlt s.name.name f.symbol).cpltForced =
-        true → M.inUnit f.symbol = true)
+    {F : Link.ImageFacts} (hfaith : M.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program F)
     (hplace : f.kind.ldstScaled = true → M.PlacedFor c.program f.symbol f.kind.lo12Scale)
     (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
     (pc : Int) {S : Int}
     (hS : M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset) f.kind
       f.symbol = some S)
-    (hload : Fixup.Loaded c.target.codeModel c.program.symbols s.name pc f)
-    (hmerge : f.addend ≠ 0 → c.program.unmergedName f.symbol = true)
-    (huntyped : c.program.untypedPltWord c.target.codeModel c.target.assumeCanonicalPlt f = true →
-      M.inUnit f.symbol = true)
+    (hload : Fixup.Loaded c.target.codeModel (c.program.relocInfo c.target.codeModel
+      c.target.assumeCopyRelocs c.target.assumeCanonicalPlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hext : f.kind.ldstScaled = true →
       (Layout.finalLayout c.program).labels[f.symbol]? = none →
@@ -1361,7 +1350,7 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
           f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' := by
   have hl := c.checkLink
   have hr := Interface.relocErrors_of_checkLink hl
-  refine Program.relocs_ok hr hs hit hf hres hag hunit hplt hsm T pc hS hload hmerge huntyped hR ?_
+  refine Program.relocs_ok hr hs hit hf hres hag hfaith hsm T pc hS hload hR ?_
   intro hg
   cases hsc : f.kind.ldstScaled
   · -- Every other kind but the GOT ones has scale 1.
@@ -1390,7 +1379,8 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
   have hal := Interface.lo12Align_of_checkLink hl hs hit he hff hsc
   have hpl := hplace hsc
   have hk : CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true :=
-    Program.kindOk_of_relocErrors hr hs hit hf hres hag hunit hplt
+    Program.kindOk_of_relocErrors hr hs hit hf hres hag (hfaith.copy s hs _ hit f hf)
+      (hfaith.cplt s hs _ hit f hf)
   have hd : f.kind.direct = true ∧ f.kind.veneered = false ∧ f.kind.viaGot = false := by
     cases e : f.kind <;> rw [e] at hsc <;>
       simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.direct,

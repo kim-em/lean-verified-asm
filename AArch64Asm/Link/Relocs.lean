@@ -56,19 +56,23 @@ is the guarantee for the program as linked; like `fixups_allowed` it is about `i
 table on which names are indirect, every fixup of every item that `as` does not resolve has a kind
 the code model allows for its name and resolves to the linker's value (in 64-bit arithmetic), which
 its field takes and holds (`Fixup.value_ok`), for the place and branch targets the caller supplies:
-a model-relative guarantee, only as good as those inputs. Its hypotheses, beyond the model's, are
+arithmetic on the model, only as good as those inputs. Its hypotheses, beyond the model's, are
 the per-fixup premises of `Fixup.value_ok` (the lookup succeeds, the addend bound, the kind's range
 `RelocKind.InRange`, and the scaled `:lo12:` alignment, which `AArch64Asm.CheckedProgram.relocs_ok`
-discharges for the program's own labels and common symbols given their placement), and the
-whole-link contracts of the opt-ins:
+discharges for the program's own labels and common symbols given their placement). Its reading as a
+statement about the linked image at run time rests on one premise, `LinkModel.Faithful`: the
+model's addresses are the image's, for the definition that wins the link, with static and run-time
+PC-relative values agreeing. It carries every whole-link fact: untyped `ABS64` words under the
+canonical-PLT opt-in, the winning definitions' mergeability, the load bias, and the opt-ins'
+contracts:
 
-* **copy relocations** (`hunit`): under `nonPic` with `--assume-copy-relocs`, a copyable name
+* **copy relocations** (`Faithful.copy`): under `nonPic` with `--assume-copy-relocs`, a copyable name
   the program forces a copy of (`SymInfo.copyForced`, by any of its references: a read-only
   `ABS64` word too) is bound to a definition in the executable (`LinkCore.inUnit`): another
   object's, or the copy `ld` makes (`R_AARCH64_COPY`), for every relocation against it, whatever
   its kind. The user's contract (`docs/ASM-aarch64.md`), which the checker cannot discharge; it
   holds trivially without the opt-in;
-* **canonical PLT entries** (`hplt`): likewise with `--assume-canonical-plt`, for a function the
+* **canonical PLT entries** (`Faithful.cplt`): likewise with `--assume-canonical-plt`, for a function the
   program forces a canonical PLT entry for (`SymInfo.cpltForced`, a writable `.8byte` word to it
   too, which `ld` resolves to the entry): bound to a definition in the executable, or that
   entry.
@@ -496,32 +500,39 @@ theorem Program.kindOk_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy
   · simp only [Link.LinkCore.remote, hunit hc, Bool.not_true, Bool.and_false]
     simpa [hc] using hal
 
-/-- Under `nonPic`, whether `ld` may leave an `ABS64` word to `l` to the loader: `l` is nullable
-or preemptible. It is the one place `Fixup.mayRelocate`'s `nonPic` criterion is stated, so that
-it can follow the checker's (the checker follow-ups, #102, may exempt a name the program forces a
-copy relocation or canonical PLT entry for, which `ld` resolves statically; that would take the
-program's forcing evidence, `Program.relocInfo`, in place of the symbol table). -/
-def Fixup.nonPicDynamicName (syms : List Symbol) (l : Kraken.Label) : Bool :=
-  nullableName syms l || CodeModel.preemptibleName .nonPic syms l
+/-- Under `nonPic`, whether `ld` may leave an `ABS64` word to a name with facts `si`
+(`Program.relocInfo`) to the loader: the name is preemptible or nullable (`SymInfo.pre`), and it
+is nullable or the program forces neither a copy relocation nor a canonical PLT entry for it
+(`SymInfo.copyForced`, `cpltForced`). It is the one place `Fixup.mayRelocate`'s `nonPic`
+criterion is stated, the checker's (#102). A forced name `ld` resolves statically, to the copy or
+the entry in the executable (black box, 2.42, 2.45.1 and 2.46: a word to a copy-forced object or
+to a function import gets no dynamic relocation; without the forcing reference, a `.data` word to
+the object gets `R_AARCH64_ABS64`), which is the binding `LinkModel.Faithful`'s `copy` and `cplt`
+ask of the model (forced implies `inUnit`). A nullable name stays dynamic: a shared library may
+define it (below). It is never forced (`Symbol.copyable` and `Symbol.canonicalPlt` exclude it),
+and the criterion says so on its own too, as the checker's does. -/
+def Fixup.nonPicDynamic (si : SymInfo) : Bool :=
+  si.pre && (si.nullable || !(si.copyForced || si.cpltForced))
 
-/-- Whether the loader might relocate an `ABS64` fixup, conservatively: under `pie` or `pic`
-every one (`R_AARCH64_RELATIVE`, or `R_AARCH64_ABS64` to a preemptible name), and under `nonPic`
-one to a name that is nullable or preemptible, in any section. A name that is neither (a label
-of the program, a definition that is not preemptible, a hidden undefined name) `ld` resolves
-statically under `nonPic`. That is the criterion of the checker's `ABS64` alignment check (the
-checker follow-ups, #102), so the premise is one the checker can guarantee. Over-approximating
-`ld`'s choice is sound: the premise it guards (`Fixup.Loaded`) only gets stronger. An undefined weak
-name is not resolved to 0 at link time under `nonPic` when a shared library of the link defines it:
-GNU `ld` then leaves the word to the loader (black box, 2.45.1: `.8byte w` in `.data`, `w` an
-undefined weak object that a shared library linked with a plain `ld` defines, links to an
-`R_AARCH64_ABS64` against `w`, at an odd offset too, with no diagnostic), so a nullable name
-needs the alignment whatever the section (`Check.dynRelocOk` is not used). The `nonPic` criterion
-is `Fixup.nonPicDynamicName`. -/
-def Fixup.mayRelocate (cm : CodeModel) (syms : List Symbol) (f : Fixup RelocKind) : Bool :=
-  f.kind == .abs64 && (cm != .nonPic || Fixup.nonPicDynamicName syms f.symbol)
+/-- Whether the loader might relocate an `ABS64` fixup to a name with facts `si`
+(`Program.relocInfo`, for the fixup's section), conservatively: under `pie` or `pic` every one
+(`R_AARCH64_RELATIVE`, or `R_AARCH64_ABS64` to a preemptible name), and under `nonPic` one that
+`Fixup.nonPicDynamic` allows, in any allocated section. Any other (a label of the program, a
+definition that is not preemptible, a hidden undefined name, a forced name that is not nullable)
+`ld` resolves statically under `nonPic`. That is the criterion of the checker's `ABS64` alignment
+check (#102), so the premise is one the checker can guarantee. Over-approximating `ld`'s choice is
+sound: the premise it guards (`Fixup.Loaded`) only gets stronger. An undefined weak name is not
+resolved to 0 at link time under `nonPic` when a shared library of the link defines it: GNU `ld`
+then leaves the word to the loader (black box, 2.45.1: `.8byte w` in `.data`, `w` an undefined
+weak object that a shared library linked with a plain `ld` defines, links to an `R_AARCH64_ABS64`
+against `w`, at an odd offset too, with no diagnostic), so a nullable name needs the alignment
+whatever the section and whatever is forced. -/
+def Fixup.mayRelocate (cm : CodeModel) (si : SymInfo) (f : Fixup RelocKind) : Bool :=
+  f.kind == .abs64 && (cm != .nonPic || Fixup.nonPicDynamic si)
 
-/-- Where the range theorem's run-time guarantee applies to a fixup at `pc` in section `sec`
-(the theorems take it as a premise that scopes them; their arithmetic does not use it):
+/-- Where the range theorem's run-time guarantee applies to a fixup at `pc` in section `sec`, to a
+name with facts `si` (the theorems take it as a premise that scopes them; their arithmetic does not
+use it):
 
 * the section is allocated: the link model's values are run-time addresses, and `ld` resolves a
   non-allocated section's relocations, which the loader never sees, against link-time ones,
@@ -531,93 +542,111 @@ def Fixup.mayRelocate (cm : CodeModel) (syms : List Symbol) (f : Fixup RelocKind
   `R_AARCH64_ABS64` and `R_AARCH64_RELATIVE` at an odd offset without a diagnostic) nor, until
   #102, the checker checks it. A word `ld` surely resolves statically needs no alignment.
 
-A static PC-relative fixup is also only right if its target moves with the image: `ld` writes
-`S - P` at link-time addresses, and the loader moves both by the load bias only when the target
-is in the image too (not an `SHN_ABS` symbol, under `pie` or `pic`). That is the user's
-contract, which the link model, with one address per name, does not state. -/
-def Fixup.Loaded (cm : CodeModel) (syms : List Symbol) (sec : SectionName)
+Both are facts about the program and the place (after #102, the checker's), not about the rest of
+the link: those are `LinkModel.Faithful`'s. -/
+def Fixup.Loaded (cm : CodeModel) (si : SymInfo) (sec : SectionName)
     (pc : Int) (f : Fixup RelocKind) : Prop :=
-  sec.flags.alloc = true ∧ (Fixup.mayRelocate cm syms f = true → (pc + f.offset) % 8 = 0)
+  sec.flags.alloc = true ∧ (Fixup.mayRelocate cm si f = true → (pc + f.offset) % 8 = 0)
 
-instance (cm : CodeModel) (syms : List Symbol) (sec : SectionName)
-    (pc : Int) (f : Fixup RelocKind) : Decidable (Fixup.Loaded cm syms sec pc f) := by
+instance (cm : CodeModel) (si : SymInfo) (sec : SectionName)
+    (pc : Int) (f : Fixup RelocKind) : Decidable (Fixup.Loaded cm si sec pc f) := by
   unfold Fixup.Loaded; infer_instance
 
-/-- Whether the program itself defines `l` outside a mergeable section: a label of a section
-that is not mergeable (`SectionFlags.merge`: `.rodata.cst8`, `.rodata.str1.1`, ...; `ld` may
-deduplicate and move a mergeable section's entries), or a common symbol. A name another object
-defines is not one: where its definition is, and whether `ld` merges it, is not known here. -/
-def Program.unmergedName (p : Program) (l : Kraken.Label) : Bool :=
-  match (Layout.labelSections p)[l]? with
-  | some ls => !(p.sections.any fun s => s.name.name == ls && s.name.flags.merge)
-  | none => match p.symbols.find? (·.name == l) with
-    | some s => match s.definition with
-      | some (.common _ _) => true
-      | _ => false
-    | none => false
-
-/-- Whether `l` is an untyped import: not a label of the program, and in the symbol table, if
-at all, untyped (`SymType.notype`) and not defined here. -/
+/-- Whether `l` is an import that can bind through a canonical PLT entry and is untyped: not a
+label of the program, and in the symbol table, if at all, untyped (`SymType.notype`), undefined,
+of default visibility and not weak (a hidden name is never bound outside the executable, and
+an undefined weak one may stay unresolved, 0, with no definition at all). -/
 def Program.untypedImport (p : Program) (l : Kraken.Label) : Bool :=
   (Layout.labelSections p)[l]?.isNone &&
     match p.symbols.find? (·.name == l) with
-    | some s => s.type == .notype && !s.definedHere
+    | some s => s.type == .notype && !s.definedHere && s.visibility == .default &&
+        s.binding == .global
     | none => true
 
-/-- An `ABS64` word to an untyped import under `nonPic` with `--assume-canonical-plt`: `ld`
-writes the canonical PLT entry's address when the providing shared library exports the name as
-a function (`STT_FUNC`), and leaves an `R_AARCH64_ABS64` to the library's definition when it
-exports it untyped (black box; docs/ASM-aarch64.md). The provider's type is not known here, and
-such a word is not forcing evidence (`SymInfo.cpltForced`, `Symbol.canonicalPlt`: the reference
-is not `STT_FUNC`), so the range theorem asks a fact of the caller for it (`huntyped`). -/
+/-- An `ABS64` word to an untyped import (`Program.untypedImport`) under `nonPic` with
+`--assume-canonical-plt`: `ld` writes the canonical PLT entry's address when the providing shared
+library exports the name as a function (`STT_FUNC`), and leaves an `R_AARCH64_ABS64` to the
+library's definition when it exports it untyped (black box; docs/ASM-aarch64.md). The provider's
+type is not known here, and such a word is not forcing evidence (`SymInfo.cpltForced`,
+`Symbol.canonicalPlt`: the reference is not `STT_FUNC`), so `LinkModel.Faithful` asks the
+caller's model to bind its name in the executable (`untyped`). -/
 def Program.untypedPltWord (p : Program) (cm : CodeModel) (assumePlt : Bool)
     (f : Fixup RelocKind) : Bool :=
   f.kind == .abs64 && cm == .nonPic && assumePlt && p.untypedImport f.symbol
+
+/-- **The link model is faithful to the linked image**: the one premise on which the range
+theorems' reading as a statement about the linked image and its run time rests. The theorems
+themselves are arithmetic on the model; with this premise, the model's values are the image's:
+for each name, the address of the definition that wins the link (`M.bind`), and for each
+fixup, the relocated target `S + A` and, for a PC-relative one, a value that is the same at link
+time and at run time. Its fields are the whole-link facts the program cannot show, stated
+against the model and the image facts `F` (which the caller supplies, from the image), for every
+fixup of the program that `as` leaves (`itemFixups`):
+
+* `copy`, `cplt`: the opt-ins' contracts. A name the program forces a copy relocation or a
+  canonical PLT entry for (`SymInfo.copyForced`, `cpltForced`) is bound in the executable
+  (`inUnit`), to the copy or the entry;
+* `untyped`: an untyped `ABS64` word under the canonical-PLT opt-in (`Program.untypedPltWord`)
+  has its name bound in the executable, to the canonical PLT entry `ld` gives it when the
+  provider is a function. When the provider exports the name untyped, `ld` leaves a dynamic
+  relocation to the library's definition instead, and no faithful model meets this field: that
+  case is excluded;
+* `merge`: a fixup with a nonzero addend is against a name whose winning definition is not in a
+  mergeable section (`ImageFacts.merged`). The model adds the addend to the name's address, but
+  `ld` may merge the entry the addend reaches (`.Lx+8`, the next entry of `.rodata.cst8`)
+  independently of the name's (gABI, `SHF_MERGE`), so `S + A` would not be the relocated target.
+  It is about the definition that wins the link, which may be another object's (a weak label of
+  the program in `.rodata` that a strong definition in `.rodata.cst8` replaces);
+* `bias`: a PC-relative fixup (`RelocKind.pcrel`, but the GOT kinds, whose slot is in the
+  image) under `pie` or `pic` is against a name whose definition moves with the image, not an
+  absolute (`SHN_ABS`) symbol (`ImageFacts.absolute`): `ld` writes `S - P` at link-time
+  addresses, which is the run-time `S - P` only when both move by the load bias.
+
+The program-side facts (where a fixup is, its section allocated, its place aligned:
+`Fixup.Loaded`; what the checker guarantees) are separate premises. -/
+structure _root_.AArch64Asm.Link.LinkModel.Faithful (cm : CodeModel) (assumeCopy assumePlt : Bool)
+    (p : Program) (M : Link.LinkModel) (F : Link.ImageFacts) : Prop where
+  copy : ∀ s ∈ p.sections, ∀ it ∈ s.items, ∀ f ∈ itemFixups it,
+    (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).copyForced = true →
+      M.inUnit f.symbol = true
+  cplt : ∀ s ∈ p.sections, ∀ it ∈ s.items, ∀ f ∈ itemFixups it,
+    (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced = true →
+      M.inUnit f.symbol = true
+  untyped : ∀ s ∈ p.sections, ∀ it ∈ s.items, ∀ f ∈ itemFixups it,
+    p.untypedPltWord cm assumePlt f = true → M.inUnit f.symbol = true
+  merge : ∀ s ∈ p.sections, ∀ it ∈ s.items, ∀ f ∈ itemFixups it,
+    f.addend ≠ 0 → F.merged f.symbol = false
+  bias : ∀ s ∈ p.sections, ∀ it ∈ s.items, ∀ f ∈ itemFixups it,
+    f.kind.pcrel = true → f.kind.viaGot = false → cm ≠ .nonPic → F.absolute f.symbol = false
 
 /-- **Range, for the emitted relocations.** If `relocErrors` finds nothing, every fixup of the
 program that `as` does not resolve (an encoder fixup of an instruction, or a data word's relocation)
 has a kind the code model allows for its name (`CodeModel.kindOk`), and resolves to the linker's
 value (in 64-bit arithmetic), which its field takes and holds (`RelocKind.Writes`), under the small
-model, for a link model that
-agrees with the symbol table on which names are indirect and that meets the whole-link contracts of
-the opt-ins (`hunit`, `hplt`; see the module documentation), given the per-fixup premises of
-`Fixup.value_ok`: the lookup succeeds (`hS`), the kind's range (`hR`), and the scaled `:lo12:`
-alignment but for the GOT kinds (`hAl`). The GOT kinds' addend is 0 (`itemFixups_got_addend`), and
-their alignment is the model's. **Model-relative**: the place `pc` and the branch targets `T` are
-the caller's, and the guarantee is only as good as they are (that they are the linked image's is
-steps 16.7 and 16.9's). **Only where the run-time guarantee applies** (`_hload`, `Fixup.Loaded`,
-which scopes the statement and which the arithmetic does not use): an allocated section, and an
-8-aligned place for an `ABS64` the loader might relocate (`Fixup.mayRelocate`). **A nonzero
-addend only to a name the program defines outside a mergeable section** (`_hmerge`,
-`Program.unmergedName`, a scoping premise too): the model binds a name to one address, and
-`S + A` adds the addend to it, but if the name's definition is in a mergeable section, here or
-in another object, `ld` may merge the entry the addend reaches (`.Lx+8`, the next 8-byte entry
-of `.rodata.cst8`) independently of the name's, to an address that is not the name's plus 8
-(gABI, `SHF_MERGE`); with a nonzero addend `as` keeps the name in the relocation. Where another
-object's definition is, is not known here, so every nonzero addend to a name the program does
-not define outside a mergeable section is excluded. **An untyped `ABS64` word under the
-canonical-PLT opt-in** (`_huntyped`, `Program.untypedPltWord`): the caller states that the name
-is bound in the executable (`inUnit`, to its canonical PLT entry, which `ld` writes when the
-providing library exports it as a function). When the library exports it untyped, `ld` leaves a
-dynamic relocation to the library's definition instead; that case is excluded. -/
+model, for a link model that agrees with the symbol table on which names are indirect, given the
+per-fixup premises of `Fixup.value_ok`: the lookup succeeds (`hS`), the kind's range (`hR`), and the
+scaled `:lo12:` alignment but for the GOT kinds (`hAl`). The GOT kinds' addend is 0
+(`itemFixups_got_addend`), and their alignment is the model's.
+
+**Model arithmetic, read on the image through one premise.** The conclusion is about the model,
+at the caller's place `pc` and branch targets `T` (that they are the image's is steps 16.7 and
+16.9's). That the model is the linked image, at run time, is `hfaith` (`LinkModel.Faithful`), the
+one premise that carries the whole-link facts: the opt-ins' contracts (from which `kindOk` is
+derived), the untyped canonical-PLT words, the winning definitions' mergeability, and the load
+bias. `_hload` (`Fixup.Loaded`: an allocated section, and an 8-aligned place for an `ABS64` the
+loader might relocate) is the program-side scope of that reading; the arithmetic uses neither. -/
 theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
     (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup RelocKind} (hf : f ∈ itemFixups it)
     (hres : fixupResolvedByAs f it.isInstr
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) = false)
     {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
-    (hunit :
-      (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).copyForced = true →
-      M.inUnit f.symbol = true)
-    (hplt :
-      (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced = true →
-      M.inUnit f.symbol = true)
+    {F : Link.ImageFacts} (hfaith : M.Faithful cm assumeCopy assumePlt p F)
     (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
     (pc : Int) {S : Int}
     (hS : M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset) f.kind f.symbol = some S)
-    (_hload : Fixup.Loaded cm p.symbols s.name pc f)
-    (_hmerge : f.addend ≠ 0 → p.unmergedName f.symbol = true)
-    (_huntyped : p.untypedPltWord cm assumePlt f = true → M.inUnit f.symbol = true)
+    (_hload : Fixup.Loaded cm
+      (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hAl : f.kind.viaGot = false → (S + f.addend) % f.kind.lo12Scale = 0) :
     CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
@@ -627,7 +656,8 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt :
       ∀ w : List UInt8, w.length = f.kind.bytes →
         ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
           w'.length = w.length ∧ f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' :=
-  ⟨Program.kindOk_of_relocErrors h hs hit hf hres hag hunit hplt,
+  ⟨Program.kindOk_of_relocErrors h hs hit hf hres hag (hfaith.copy s hs it hit f hf)
+      (hfaith.cplt s hs it hit f hf),
     Fixup.value_ok hsm _ T f pc hS (itemFixups_got_addend hf) hR hAl⟩
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
@@ -638,18 +668,12 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assum
     (hres : fixupResolvedByAs f true
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) = false)
     {M : Link.LinkModel} (hag : M.Agrees cm p.symbols)
-    (hunit :
-      (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).copyForced = true →
-      M.inUnit f.symbol = true)
-    (hplt :
-      (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced = true →
-      M.inUnit f.symbol = true)
+    {F : Link.ImageFacts} (hfaith : M.Faithful cm assumeCopy assumePlt p F)
     (hsm : LinkModel.SmallModel M) (T : Kraken.Label → Int → Int → Option Int)
     (pc : Int) {S : Int}
     (hS : M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset) f.kind f.symbol = some S)
-    (hload : Fixup.Loaded cm p.symbols s.name pc f)
-    (hmerge : f.addend ≠ 0 → p.unmergedName f.symbol = true)
-    (huntyped : p.untypedPltWord cm assumePlt f = true → M.inUnit f.symbol = true)
+    (hload : Fixup.Loaded cm
+      (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hAl : f.kind.viaGot = false → (S + f.addend) % f.kind.lo12Scale = 0) :
     CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
@@ -659,7 +683,7 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assum
       ∀ w : List UInt8, w.length = f.kind.bytes →
         ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
           w'.length = w.length ∧ f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' :=
-  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hunit hplt hsm T pc hS hload
-    hmerge huntyped hR hAl
+  Program.relocs_ok h hs hit (by simp [itemFixups, he, hf]) hres hag hfaith hsm T pc hS hload hR
+    hAl
 
 end AArch64Asm

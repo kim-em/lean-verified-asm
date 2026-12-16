@@ -60,6 +60,15 @@ structure Def where
 model over AArch64's definitions. -/
 abbrev LinkModel := LinkCore Def Def.addr
 
+/-- Facts about the linked image that the link model, one address per name, does not carry, for
+`LinkModel.Faithful` (`AArch64Asm.Link.Relocs`): the caller supplies them from the image. -/
+structure ImageFacts where
+  /-- The definition of `l` that wins the link is in a mergeable section (`SHF_MERGE`), whose
+  entries `ld` may deduplicate and move independently. -/
+  merged : Kraken.Label → Bool
+  /-- `l` is bound to an absolute (`SHN_ABS`) symbol, which the load bias does not move. -/
+  absolute : Kraken.Label → Bool
+
 namespace LinkModel
 
 variable (M : LinkModel)
@@ -84,7 +93,8 @@ a name nothing binds that `null` says may be absent (the program's undefined wea
 `nullableName`), 0: AAELF64 (*Weak references*) gives an unresolved weak reference the value 0
 for an absolute relocation, which `ld` writes statically or the loader at run time. That
 resolved zero is distinct from a lookup the model lacks (`none`), for a name that is not
-nullable. -/
+nullable. (A checked program refers to a nullable name only through its GOT slot or by such a
+word: the checker refuses a branch to one, and every direct kind.) -/
 def absValue (null : Kraken.Label → Bool) (l : Kraken.Label) : Option Int :=
   match M.bind l with
   | some x => some x.toInt
