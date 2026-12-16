@@ -108,10 +108,13 @@ def pow2Ceil (n : Nat) : Nat := if n ≤ 1 then 1 else if n ≤ 2 then 2 else if
 /-- Whether a bit-field of a union occupying `n` bytes from absolute byte `first` counts as
 aligned. The psABI doesn't say; this is GCC's behaviour, measured for every width and offset
 within an eightbyte: the bytes must not cross an eightbyte boundary, and must start at a
-multiple of `pow2Ceil n` or end at the eightbyte boundary. Bit-fields of structures are
+multiple of `pow2Ceil n` or end at the eightbyte boundary. A bit-field of more than 8 bytes (an
+`__int128` one) is aligned when it starts an eightbyte: GCC passes
+`union { unsigned __int128 a : 65; }` in two INTEGER registers. Bit-fields of structures are
 always aligned. -/
 def unionBitfieldAligned (first n : Nat) : Bool :=
   let o := first % 8
+  if n > 8 then o == 0 else
   o + n ≤ 8 && (o % pow2Ceil n == 0 || o + n == 8)
 
 /-- The number of eightbytes of an object of `size` bytes. -/

@@ -433,12 +433,13 @@
       `BitUnit` declared type (`__int128` included), and `Layout.struct`/`Layout.union` take the
       rules, `.amd64` or `.aapcs64` (`docs/CALLS.md`, "AAPCS64 layout").
     - The GCC 15.2.0 and 15.2.1 probe results are committed under `tests/aarch64/abi/`, with
-      the probe generator. `lake test` checks every `layout` row (196 types: sizes,
-      alignments, member offsets and bit-field masks) against `Layout.struct`/`union … .aapcs64`
-      (`tests/A64AbiTsvTests.lean`), and all of them match. `scripts/check-abi-tsv.py` (arm
-      job, `AArch64: ABI probe tables`) checks that the compilers agree and that every case has
-      a Lean entry with the generator's declaration. The passing rows are asserted by 17.6 and
-      17.7.
+      the probe (`gen.py`, `run.sh` and its C and assembly helpers). `lake test` checks every
+      `layout` row (202 types: sizes, alignments, every named member's offset or bit-field
+      mask) against `Layout.struct`/`union … .aapcs64` (`tests/A64AbiTsvTests.lean`, whose
+      table `c2lean.py` generates from the probe's declarations), and all of them match.
+      `scripts/check-abi-tsv.py` (arm job, `AArch64: ABI probe tables`) checks the compiler IDs,
+      that the compilers agree, that each TSV has exactly the rows the generator expects, and
+      that the table is the generated one. The passing rows are asserted by 17.6 and 17.7.
     - x86-64 is unchanged: the calls and frames harness generators write byte-identical
       output for the CI seeds, `CallTests`' assertions are kept, and every theorem statement is
       kept up to the renames (Notes for consumers).
@@ -2214,7 +2215,12 @@ this library at `076f3f98` (the milestone-13 split):
   - `CType.agg` has a fifth field, `natural`, the natural alignment (`CType.naturalAlign`); a
     pattern `.agg k sz al ms` becomes `.agg k sz al ms _`, and a hand-built aggregate gives it
     (its alignment before any `aligned` attribute on the aggregate as a whole).
-  - `Decl.field`, `Decl.flexible` and `Decl.bitfield` take an optional `alignAs` (default 0).
+  - `Decl.field`, `Decl.flexible` and `Decl.bitfield` take an optional `alignAs` (default 0),
+    and `Decl.field` an optional `typeAlign`, the alignment an `aligned` typedef gives the
+    field's type (lowering it too). `CType.naturalAlign` of an array is its element type's
+    alignment.
+  - x86-64: a union bit-field of more than 8 bytes (`BitUnit.b16`) is INTEGER when it starts
+    an eightbyte, as GCC passes it (`unionBitfieldAligned`); no other classification changes.
   - `Decl.bitfield` and `Member.bitfield` take a `BitUnit` (`b1`, `b2`, `b4`, `b8`, `b16`) in
     place of an `IntSize`: `.b1`…`.b8` are written as before.
   - Renames: `X86Asm.Call.Signature` is `VerifiedAsm.Call.Signature`;

@@ -43,16 +43,31 @@ classifier never recomputes them:
   on well-formed types.
 
 `Layout.struct .amd64 decls (packed := false) (minAlign := 1)` and `Layout.union .amd64` lay
-out member declarations (`Decl.field ty alignAs`, `Decl.bitfield unit signed width named
-alignAs`, `Decl.flexible elem alignAs`, with `alignAs` 0 by default) by the psABI rules:
-members at the next multiple of their alignment; a bit-field at the next bit if it then stays
-inside one `unit`-aligned storage unit, otherwise at the next unit; a zero-width bit-field
-moves to the next unit boundary, even in a packed structure *(GCC)*; unnamed bit-fields don't
-affect the alignment; `packed` gives every member alignment 1 and packs bit-fields bitwise;
-`minAlign` is an `aligned` attribute. A member's `alignAs` (`_Alignas`, or an `aligned`
-typedef of a bit-field's type) raises its alignment, also under `packed`; this library's
-x86-64 callers leave it at 0. The harness checks every generated layout against GCC
-(`sizeof`, `_Alignof`, `offsetof`, the bytes of each named bit-field).
+out member declarations (`Decl.field ty alignAs typeAlign`, `Decl.bitfield unit signed width
+named alignAs`, `Decl.flexible elem alignAs`, the optional arguments 0 by default) by the psABI
+rules: members at the next multiple of their alignment; a bit-field at the next bit if it then
+stays inside one `unit`-aligned storage unit, otherwise at the next unit; a zero-width
+bit-field moves to the next unit boundary, even in a packed structure *(GCC)*; unnamed
+bit-fields don't affect the alignment; `packed` gives every member alignment 1 and packs
+bit-fields bitwise; `minAlign` is an `aligned` attribute. The modifiers, which this library's
+x86-64 callers leave at 0, are of three kinds:
+
+- a field's or flexible member's `alignAs` (`_Alignas`, or an `aligned` attribute on the
+  member) raises its alignment, also under `packed`;
+- a field's `typeAlign` is the alignment an `aligned` typedef gives its type, in place of the
+  type's own, lower or higher (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8,
+  so `{char c; i128_a8 v}` has `v` at 8); `packed` drops it (GCC, x86-64 and AArch64 alike);
+- a bit-field's `alignAs` is the over-alignment of an `aligned` typedef of its declared type.
+  An unpacked bit-field starts at a multiple of it, and a named one adds it to the alignment;
+  under `packed` it is dropped, except that a zero-width bit-field still moves to a multiple
+  of it.
+
+The harness checks every generated layout against GCC (`sizeof`, `_Alignof`, `offsetof`, the
+bytes of each named bit-field).
+
+Aggregates with no named member are undefined in C (C11 6.7.2.1p8), and GCC passes them
+inconsistently (one takes a register but no stack slot), so their classification is
+unspecified. GNU empty structures are fine.
 
 ### AAPCS64 layout
 
@@ -79,26 +94,34 @@ its `packed, aligned(16)` form have the same size, alignment and offsets, but af
 GCC passes the first in `x2`–`x3` and the second in `x1`–`x2`. So `CType.agg` stores it, and
 `Layout` computes it as the largest member alignment after packing and member modifiers:
 flexible and zero-length array members, empty members with an alignment and (on AAPCS64)
-every bit-field count; `minAlign` does not. `CType.naturalAlign` reads it (an array's is its
-element's, a scalar's its alignment). A scalar has no alignment override: an argument whose
+every bit-field count; `minAlign` does not. `CType.naturalAlign` reads it. An array's is its
+element type's alignment, modifiers included, since its elements are its members (an array of
+`struct { long x; } __attribute__((aligned(16)))` has natural alignment 16); a scalar's is its
+alignment. A scalar has no alignment override: an argument whose
 type is an `aligned` typedef of a fundamental type is passed as that type, so a consumer passes
 the base scalar.
 
-**The probe tables.** `tests/aarch64/abi/<compiler>/results.tsv` (GCC 15.2.0 and 15.2.1) are
-test assertions. `tests/A64AbiTsvTests.lean` transcribes each probed type from the generator
-`tests/aarch64/abi/gen.py`, and `lake test` checks every `layout` row (`sizeof`, `alignof`,
-member offsets, bit-field masks) against `Layout … .aapcs64`; the passing rows are asserted
-with the AAPCS64 classifier (milestone 17, steps 17.6 and 17.7). `scripts/check-abi-tsv.py`
-fails if a case has no Lean entry, if an entry's C declaration is not the generator's, or if
-the compilers' results differ on a row not listed, with its reason, in
+**The probe tables.** `tests/aarch64/abi/<dir>/results.tsv` (GCC 15.2.0 and 15.2.1) are test
+assertions. They are made by the black-box probe in `tests/aarch64/abi/`: `gen.py` writes the C
+sources of every case, and `run.sh` compiles them with `lib.c`, `lib.h`, `probe.S` and
+`narrowcall.c`, runs them and writes the TSV. `layoutTable` in `tests/A64AbiTsvTests.lean` is
+generated from `gen.py`'s declarations by `c2lean.py`, and `lake test` checks every `layout`
+row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
+`Layout … .aapcs64`; the passing rows are asserted with the AAPCS64 classifier (milestone 17,
+steps 17.6 and 17.7). `scripts/check-abi-tsv.py` fails if a TSV lacks a row the generator
+expects or has one it does not, if the generated table is not `c2lean.py`'s output, if a TSV's
+compiler ID does not match its directory and `compiler.txt` or two TSVs share one, or if the
+compilers' results differ on a row not listed, with its reason, in
 `tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext` and `retext` rows, which are not
-ABI facts, are not compared). To add a probe run, copy its `results.tsv` and `compiler.txt`
-into a new directory there (and `gen.py`, if it changed), run the script, and add an entry for
-each case it reports.
+ABI facts, are not compared).
 
-Aggregates with no named member are undefined in C (C11 6.7.2.1p8), and GCC passes them
-inconsistently (one takes a register but no stack slot), so their classification is
-unspecified. GNU empty structures are fine.
+To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as
+`qemu-aarch64 -L SYSROOT`): `tests/aarch64/abi/run.sh CC OUT`, which needs bash and python3, then
+copy `OUT/results.tsv` and `OUT/compiler.txt` into `tests/aarch64/abi/<name>-<version>/` and run
+`scripts/check-abi-tsv.py`. After a change to `gen.py`, rerun every compiler and run
+`scripts/check-abi-tsv.py --write`, which regenerates the table. The tables here were made with
+the Arm GNU Toolchain 15.2.Rel1 GCC under QEMU (`aarch64-cross`, `scripts/setup-aarch64-cross.sh`)
+and Ubuntu's `aarch64-linux-gnu-gcc-15` (15.2.0-16ubuntu1), each with `JOBS=16`.
 
 ## Classification (`classifyType`)
 
@@ -127,7 +150,9 @@ MEMORY.
 - Bit-fields are INTEGER on the bytes their bits touch. In a structure they are never
   misaligned. In a union *(GCC)* a bit-field of `n` bytes at absolute byte `o mod 8` is
   misaligned unless it stays inside the eightbyte and starts at a multiple of `n` rounded up
-  to a power of two, or ends at the eightbyte boundary.
+  to a power of two, or ends at the eightbyte boundary; one of more than 8 bytes (an
+  `__int128` bit-field) is aligned when it starts an eightbyte, so
+  `union { unsigned __int128 a : 65; }` is INTEGER, INTEGER.
 - Zero-size things *(GCC)*: a zero-length array counts in the eightbyte it falls *strictly
   inside*, and not at all on an eightbyte boundary. Its element type is classified at the
   array's offset (on the argument's grid, with cleanup); what counts is MEMORY if that is

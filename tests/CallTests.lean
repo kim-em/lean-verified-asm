@@ -115,7 +115,25 @@ def classCases : List (String × CType × List ArgClass) :=
       .field (s [.field .double, .field .float]),
       .field (Layout.union .amd64 [.field .int, .field .longDouble])], [memory, memory]),
     -- A flexible array member is not a member.
-    ("float,int[]", s [.field .float, .flexible .int], [sse]) ]
+    ("float,int[]", s [.field .float, .flexible .int], [sse]),
+    -- `unsigned __int128` bit-fields (GCC 14 at -O2: rdi, rsi; rdi alone for 64 bits, whose
+    -- second eightbyte holds no bits).
+    ("union{u128:128}", Layout.union .amd64 [.bitfield .b16 false 128], [integer, integer]),
+    ("union{u128:65}", Layout.union .amd64 [.bitfield .b16 false 65], [integer, integer]),
+    ("union{u128:64}", Layout.union .amd64 [.bitfield .b16 false 64], [integer, noClass]),
+    ("union{char,u128:72}", Layout.union .amd64 [.field .char, .bitfield .b16 false 72],
+      [integer, integer]),
+    ("char,u128:100", s [.field .char, .bitfield .b16 false 100], [integer, integer]) ]
+
+/-- Layouts with alignment modifiers, as GCC 14 lays them out on x86-64:
+`typedef __int128 i8 __attribute__((aligned(8)))`, `typedef long la16 __attribute__((aligned(16)))`. -/
+def modifierLayouts : List (String × CType × Nat × Nat) :=
+  [ ("{char; i8}", Layout.struct .amd64 [.field .char, .field .int128 (typeAlign := 8)], 24, 8),
+    ("{char; la16}", Layout.struct .amd64 [.field .char, .field .long (typeAlign := 16)], 32, 16),
+    ("packed {char; la16}", Layout.struct .amd64 [.field .char, .field .long (typeAlign := 16)]
+      (packed := true), 9, 1),
+    ("packed {char; i8}", Layout.struct .amd64 [.field .char, .field .int128 (typeAlign := 8)]
+      (packed := true), 17, 1) ]
 
 def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
   unless ok do modify (·.push name)
@@ -123,6 +141,8 @@ def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
 def run : StateT (Array String) IO Unit := do
   for (n, t, cs) in classCases do
     check s!"classify {n}" (classifyType t == cs)
+  for (n, t, sz, al) in modifierLayouts do
+    check s!"layout {n}" (t.size == sz && t.align == al)
   -- Layouts of a few declarations (sizes and alignments as GCC reports them).
   let pc := Layout.struct .amd64 [.field .char,
     .field (Layout.struct .amd64 [.field (.array .char 8)] (minAlign := 8))] (packed := true)

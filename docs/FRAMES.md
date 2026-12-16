@@ -36,7 +36,8 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 `FrameConfig` extends the core's architecture-neutral frame description,
 `VerifiedAsm.Frame.FrameDesc CalleeSaved` (`VerifiedAsm/Frame/Config.lean`), which has every
 field below except `redZone`, and the derived `maxLog2Align`, `overAligned` and `savedDedup`
-(`saved` without duplicates). AArch64's frame configuration extends the same description.
+(`saved` without duplicates). AArch64's frame configuration, still to come (milestone 17, step
+17.3), will extend the same description.
 
 | field | meaning |
 |---|---|

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
+#
+# Translates the probed C types (the `typedef BODY t_NAME;` lines of the types.h that gen.py
+# writes) into the entries of `layoutTable` in tests/A64AbiTsvTests.lean, one
+# `("NAME", "BODY",\n    ENTRY),` per type, on stdout. scripts/check-abi-tsv.py runs it and
+# compares its output with the table (`--write` replaces the table's generated part).
+#   c2lean.py TYPES_H
+# It reads exactly the C that gen.py writes (the declarations, nested struct and union bodies,
+# arrays, flexible members, bit-fields, `_Alignas`, `packed` and `aligned` attributes, and the
+# typedefs long_a16_t, t_long_a16 and t_i128_a8) and fails on anything else.
+import re, sys
+lines=[l for l in open(sys.argv[1]) if l.startswith('typedef ') and ' t_' in l]
+BASE={'signed char':('.char','b1',True),'unsigned char':('uchar','b1',False),'char':('uchar','b1',False),
+ 'short':('.short','b2',True),'unsigned short':('ushort','b2',False),'int':('.int','b4',True),
+ 'unsigned int':('uint','b4',False),'long':('.long','b8',True),'unsigned long':('.ulong','b8',False),
+ '_Bool':('.bool','b1',False),'__int128':('.int128','b16',True),'unsigned __int128':('uint128','b16',False),
+ 'void *':('.ptr',None,False),'float':('.float',None,False),'double':('.double',None,False),
+ 'long double':('.float128',None,False)}
+class P:
+    def __init__(s,t): s.t=t; s.i=0
+    def ws(s):
+        while s.i<len(s.t) and s.t[s.i]==' ': s.i+=1
+    def peek(s,w): s.ws(); return s.t.startswith(w,s.i)
+    def eat(s,w):
+        s.ws(); assert s.t.startswith(w,s.i),(w,s.t[s.i:]); s.i+=len(w)
+    def attrs(s):
+        packed=False; al=1
+        while s.peek('__attribute__'):
+            s.ws(); m=re.match(r'__attribute__\(\(((?:[^()]|\([^()]*\))*)\)\)',s.t[s.i:]); body=m.group(1); s.i+=m.end()
+            for a in [x.strip() for x in body.split(',')]:
+                if a=='packed': packed=True
+                else:
+                    m=re.fullmatch(r'aligned\((\d+)\)',a); assert m,a; al=int(m.group(1))
+        return packed,al
+    def num(s):
+        s.ws(); m=re.match(r'\d+',s.t[s.i:]); s.i+=m.end(); return int(m.group())
+    def ident(s):
+        s.ws(); m=re.match(r'[A-Za-z_][A-Za-z0-9_]*',s.t[s.i:]); assert m; s.i+=m.end(); return m.group()
+    def agg(s):
+        kind='st' if s.peek('struct') else 'un'; s.eat('struct' if kind=='st' else 'union')
+        packed,al=s.attrs(); s.eat('{'); ms=[]
+        while not s.peek('}'): ms+=s.member()
+        s.eat('}'); p2,al2=s.attrs(); packed=packed or p2; al=max(al,al2)
+        return kind,ms,packed,al
+    def basetype(s):
+        s.ws()
+        if s.peek('struct') or s.peek('union'):
+            return ('agg',s.agg())
+        for td, base, al in (('long_a16_t', 'long', 16), ('t_long_a16', 'long', 16), ('t_i128_a8', '__int128', 8)):
+            if s.peek(td): s.eat(td); return ('base', base, al)
+        for k in sorted(BASE,key=len,reverse=True):
+            if s.t.startswith(k,s.i) and not s.t[s.i+len(k)].isalnum():
+                s.i+=len(k); p,al=s.attrs(); return ('base',k,al if al>1 else 0)
+        raise Exception(s.t[s.i:])
+    def member(s):
+        aa=0
+        if s.peek('_Alignas('): s.eat('_Alignas('); aa=s.num(); s.eat(')')
+        bt=s.basetype(); out=[]
+        while True:
+            if s.peek(':'):
+                s.eat(':'); out.append(('bf','',bt,s.num(),aa))
+            else:
+                n=s.ident()
+                if s.peek(':'): s.eat(':'); out.append(('bf',n,bt,s.num(),aa))
+                elif s.peek('[]'): s.eat('[]'); out.append(('flex',n,bt,aa))
+                elif s.peek('['):
+                    s.eat('['); k=s.num(); s.eat(']'); out.append(('fld',n,('arr',bt,k),aa))
+                else:
+                    _,a2=s.attrs(); out.append(('fld',n,bt,max(aa,a2 if a2>1 else 0)))
+            if s.peek(','): s.eat(','); continue
+            s.eat(';'); return out
+def ty(bt):
+    if bt[0]=='base':
+        assert bt[2]==0, bt
+        return BASE[bt[1]][0]
+    if bt[0]=='arr': return f'(.array {ty(bt[1])} {bt[2]})'
+    return '('+aggexpr(*bt[1])+')'
+def aggexpr(kind,ms,packed,al):
+    s=f'{kind} [{", ".join(mem(m) for m in ms)}]'
+    if packed: s+=' (packed := true)'
+    if al>1: s+=f' (minAlign := {al})'
+    return s
+def mem(m):
+    aa=lambda a: f' {a}' if a else ''
+    if m[0]=='fld':
+        bt=m[2]; a=m[3]
+        ta=''
+        if bt[0]=='base' and bt[2]: ta=f' (typeAlign := {bt[2]})'; bt=('base',bt[1],0)
+        return f'F "{m[1]}" {ty(bt)}{aa(a)}{ta}'
+    if m[0]=='flex': return f'X "{m[1]}" {ty(m[2])}{aa(m[3])}'
+    _,n,bt,w,a=m; base=BASE[bt[1]]; a=max(a,bt[2])
+    return f'B "{n}" .{base[1]} {"true" if base[2] else "false"} {w}{aa(a)}'
+for l in lines:
+    m=re.fullmatch(r'typedef (.*) t_([A-Za-z0-9_]+);\n',l); body,name=m.groups()
+    c=body.replace('long_a16_t','long_a16')
+    p=P(body+' ')
+    if p.peek('struct') or p.peek('union'):
+        kind,ms,packed,al=p.agg()
+        e=f'.{"struct" if kind=="st" else "union"} [{", ".join(mem(x) for x in ms)}]'
+        if packed: e+=' (packed := true)'
+        if al>1: e+=f' (minAlign := {al})'
+    else:
+        bt=p.basetype(); e=f'.scalar {BASE[bt[1]][0]}'+(f' {bt[2]}' if bt[2] else '')
+    p.ws(); assert p.i>=len(body), (name, body[p.i:])
+    print(f'  ("{name}", "{c}",\n    {e}),')

@@ -150,12 +150,14 @@ def align : CType → Nat
   | .array e _ => align e
   | .agg _ _ a _ _ => a
 
-/-- The natural alignment (AAPCS64's, for rule B.6): an aggregate's `natural`, an array's
-element's, and a scalar's alignment. A scalar has no alignment override: an argument of an
-`aligned` typedef of a fundamental type is passed as the fundamental type. -/
+/-- The natural alignment (AAPCS64's, for rule B.6): an aggregate's `natural`, a scalar's
+alignment, and an array's element alignment. An array's members are its elements, so the
+element type's own modifiers count (an array of `struct { long x; } __attribute__((aligned(16)))`
+has natural alignment 16). A scalar has no alignment override: an argument of an `aligned`
+typedef of a fundamental type is passed as the fundamental type. -/
 def naturalAlign : CType → Nat
   | .scalar s => s.align
-  | .array e _ => naturalAlign e
+  | .array e _ => e.align
   | .agg _ _ _ _ n => n
 
 /-- Common scalar types. -/
@@ -200,11 +202,16 @@ end CType
 /-! ## Layout of declarations -/
 
 /-- A member declaration, before layout. `alignAs` is a member alignment modifier: `_Alignas(n)`
-or `__attribute__((aligned(n)))` on a field or a flexible array member, or, on a bit-field, the
-over-alignment of its declared type (a typedef such as
-`typedef long long_a16 __attribute__((aligned(16)))`); `0` means none. -/
+or `__attribute__((aligned(n)))` on a field or a flexible array member, which can only raise the
+alignment and survives `packed`; or, on a bit-field, the over-alignment of its declared type (a
+typedef such as `typedef long long_a16 __attribute__((aligned(16)))`), which `packed` drops.
+`0` means none. -/
 inductive Decl where
-  | field (ty : CType) (alignAs : Nat := 0)
+  /-- A field. `typeAlign` is the alignment of its type when an `aligned` typedef sets it, in
+  place of `ty.align`, lowering it as well as raising it
+  (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8); `0` means `ty.align`.
+  `alignAs` then raises the result. -/
+  | field (ty : CType) (alignAs : Nat := 0) (typeAlign : Nat := 0)
   /-- A bit-field `unit name : width`. Width `0` (always unnamed) closes the current
   storage unit. -/
   | bitfield (unit : BitUnit) (signed : Bool) (width : Nat) (named : Bool := true)
@@ -244,6 +251,9 @@ in a packed aggregate, raised to the member's `alignAs`. -/
 def memberAlign (packed : Bool) (align alignAs : Nat) : Nat :=
   if packed then max 1 alignAs else max align alignAs
 
+/-- A field's type alignment: `typeAlign` when a typedef sets it, else the type's. -/
+def typeAlignOr (t : CType) (typeAlign : Nat) : Nat := if typeAlign = 0 then t.align else typeAlign
+
 /-- The alignment a bit-field adds to its aggregate (`LayoutRules`). -/
 def bitfieldAlign (rules : LayoutRules) (packed : Bool) (u : BitUnit) (width : Nat)
     (named : Bool) (alignAs : Nat) : Nat :=
@@ -270,8 +280,8 @@ structure State where
 /-- Place one declaration in a structure, under `rules` (`LayoutRules`). Every declaration
 yields one member, in order (a zero-width bit-field yields a width-0 member). -/
 def placeStruct (rules : LayoutRules) (packed : Bool) (st : State) : Decl → State
-  | .field t aa =>
-      let a := memberAlign packed t.align aa
+  | .field t aa ta =>
+      let a := memberAlign packed (typeAlignOr t ta) aa
       let off := alignUp ((st.bit + 7) / 8) a
       { bit := 8 * (off + t.size), align := max st.align a,
         members := st.members ++ [.field off t] }
@@ -296,7 +306,7 @@ def struct (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
 def union (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
     (minAlign : Nat := 1) : CType :=
   let step (st : Nat × Nat × List Member) : Decl → Nat × Nat × List Member
-    | .field t aa => (max st.1 t.size, max st.2.1 (memberAlign packed t.align aa),
+    | .field t aa ta => (max st.1 t.size, max st.2.1 (memberAlign packed (typeAlignOr t ta) aa),
         st.2.2 ++ [.field 0 t])
     | .flexible _ _ => st
     | .bitfield u s w named aa =>

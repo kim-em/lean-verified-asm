@@ -3,7 +3,7 @@
 #
 # Probe 17.0a/2 generator: writes the C sources of the GCC layout and passing probes into OUT.
 # Usage: python3 -I gen.py OUT
-import sys, os
+import sys, os, re
 
 OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
@@ -156,6 +156,16 @@ ty('bi_c_named', 'struct { char c; __int128 a : 3; }', ('*c', '=a'))
 ty('bi_c_unnamed', 'struct { char c; __int128 : 3; }', ('*c',))
 ty('bi_named_65', 'struct { __int128 a : 65; }', ('=a',))
 ty('bi_c_named_p', 'struct __attribute__((packed)) { char c; __int128 a : 3; }', ('*c', '=a'))
+
+# ---- 17.2 review (Codex round 1) ----
+# a typedef's alignment on a member, lowering (i128_a8) and raising (long_a16), packed and not;
+# an array of an over-aligned element type
+ty('s_c_i128a8', 'struct { char c; t_i128_a8 v; }', ('*c', '*v'))
+ty('s_i128a8_1', 'struct { t_i128_a8 v; }', ('*v',))
+ty('s_c_la16t', 'struct { char c; t_long_a16 v; }', ('*c', '*v'))
+ty('s_c_la16t_p', 'struct __attribute__((packed)) { char c; t_long_a16 v; }', ('*c', '*v'))
+ty('s_c_i128a8_p', 'struct __attribute__((packed)) { char c; t_i128_a8 v; }', ('*c', '*v'))
+ty('s_arr_w16', 'struct { struct { long a; } __attribute__((aligned(16))) e[1]; }', ('*e',))
 
 # Layout-only bit-field types: name -> (body, named bit-fields and members)
 LB = [
@@ -324,10 +334,40 @@ for k, t in enumerate(RET_TYPES):
 
 # layout
 lay = 'static void run_layout(void) {\n  unsigned char mk[64]; char hex[200];\n'
+# The type words of the declarations above (a declarator's last word is its name unless it is one).
+TYPE_WORDS = {'signed', 'unsigned', 'char', 'short', 'int', 'long', '_Bool', '__int128', 'float', 'double',
+              'void', 'struct', 'union', 'long_a16', 'long_a16_t', 't_i128_a8', 't_long_a16'}
+def members_of(body):
+    """The named top-level members of a struct or union body, in order, each as '*name' (a field or
+    flexible array member: its offset is probed) or '=name' (a named bit-field: its bits are)."""
+    if '{' not in body: return []
+    i = body.index('{') + 1; depth = 0; j = i
+    while depth > 0 or body[j] != '}':
+        depth += {'{': 1, '}': -1}.get(body[j], 0); j += 1
+    inner = body[i:j]
+    flat = ''; depth = 0                                   # nested bodies dropped
+    for ch in inner:
+        if ch == '{': depth += 1
+        elif ch == '}': depth -= 1
+        elif depth == 0: flat += ch
+    flat = re.sub(r'__attribute__\(\((?:[^()]|\([^()]*\))*\)\)|_Alignas\(\d+\)', ' ', flat)
+    out = []
+    for decl in flat.split(';'):
+        for d in decl.split(','):
+            d = d.strip()
+            if not d: continue
+            bit = ':' in d
+            words = d.split(':')[0].split('[')[0].replace('*', ' ').split()
+            if words and words[-1] not in TYPE_WORDS:
+                out.append(('=' if bit else '*') + words[-1])
+    return out
+layout_items = []
 def layrow(n, fields):
     s = f'  probe_row("layout", "{n}", "sizeof", "%zu", sizeof(t_{n}));\n'
     s += f'  probe_row("layout", "{n}", "alignof", "%zu", _Alignof(t_{n}));\n'
+    layout_items.extend([(n, 'sizeof'), (n, 'alignof')])
     for fl in fields:
+        layout_items.append((n, ('offsetof.' if fl[0] == '*' else 'bits.') + fl[1:]))
         if fl[0] == '*':
             s += f'  probe_row("layout", "{n}", "offsetof.{fl[1:]}", "%zu", offsetof(t_{n}, {fl[1:]}));\n'
         elif fl[0] == '=':
@@ -335,13 +375,16 @@ def layrow(n, fields):
                   f'    hex[0] = 0; for (size_t i = 0; i < sizeof m; i++) sprintf(hex + 2 * i, "%02x", mk[i]);\n'
                   f'    probe_row("layout", "{n}", "bits.{fl[1:]}", "%s", hex); }}\n')
     return s
+# Every named member is probed, whatever the value masks above use.
 for n, (b, fields, _) in T.items():
-    lay += layrow(n, [f for f in fields if f not in ('*', 'b')])
+    lay += layrow(n, members_of(b))
 for n, b, fields in LB:
-    lay += layrow(n, fields)
+    lay += layrow(n, members_of(b))
 lay += '  probe_row("layout", "va_list", "sizeof", "%zu", sizeof(va_list));\n'
 lay += '  probe_row("layout", "va_list", "alignof", "%zu", _Alignof(va_list));\n'
+layout_items.extend([('va_list', 'sizeof'), ('va_list', 'alignof')])
 for fld in ['__stack', '__gr_top', '__vr_top', '__gr_offs', '__vr_offs']:
+    layout_items.append(('va_list', f'offsetof.{fld}'))
     lay += f'  probe_row("layout", "va_list", "offsetof.{fld}", "%zu", offsetof(__builtin_va_list, {fld}));\n'
 lay += '}\n'
 main.append(lay)
@@ -370,3 +413,7 @@ with open(f'{OUT}/tus.txt', 'w') as f:
 with open(f'{OUT}/cases.txt', 'w') as f:
     for name, _, _ in caselist:
         f.write(name + '\n')
+# The layout rows the probe must print, for scripts/check-abi-tsv.py.
+with open(f'{OUT}/layout-items.tsv', 'w') as f:
+    for n, item in layout_items:
+        f.write(f'{n}\t{item}\n')
