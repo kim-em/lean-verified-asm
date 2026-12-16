@@ -856,17 +856,27 @@ def wordAtOff (sec : SectionName) (pad : Nat) (s : String) (al : Bool := true) :
 #guard verdicts (prog [] [wordAtOff rw 4 "eo"]) == [false, false, false]
 #guard verdicts (prog [] [wordAtOff rw 8 ".Ld"]) == [true, true, true]
 #guard verdicts (prog [] [wordAtOff rw 8 "eo"]) == [true, true, true]
--- With a copy relocation forced, the word to `eo` is static under `nonPic`: no alignment needed.
-#guard verdicts (prog (adrpAdd "eo") [wordAtOff rw 4 "eo"]) (copy := true) == [true, false, false]
--- A read-only or non-allocated section holds no dynamic word.
+-- Under `nonPic` a word to a preemptible name may be dynamic even with a copy relocation or a
+-- canonical PLT entry forced, in any allocated section (as the range theorem's
+-- `Fixup.mayRelocate`): `eo`, `ef` and `cmn` at offset 4 are refused, at offset 8 accepted.
+#guard verdicts (prog (adrpAdd "eo") [wordAtOff rw 4 "eo"]) (copy := true) == [false, false, false]
+#guard verdicts (prog (adrpAdd "eo") [wordAtOff rw 8 "eo"]) (copy := true) == [true, false, false]
+#guard ["eo", "ef", "cmn"].all fun s => [rw, .rodata].all fun sec =>
+  (verdicts (prog [] [wordAtOff sec 4 s] [cmn]) (copy := true) (plt := true)).head? == some false
+#guard ["ef", "cmn"].all fun s => [rw, .rodata].all fun sec =>
+  (verdicts (prog [] [wordAtOff sec 8 s] [cmn]) (copy := true) (plt := true)).head? == some true
+-- A direct name under `nonPic` (a local label, a hidden undefined symbol, which `ld` resolves
+-- in the executable) is static, in any section; a non-allocated section's words are static.
 #guard verdicts (prog [] [wordAtOff .rodata 1 ".Ld"]) == [true, false, false]
+#guard (verdicts (prog [] [wordAtOff rw 1 "hx"])).head? == some true
+#guard verdicts (prog [] [wordAtOff nw 1 "hx"]) == [true, true, true]
 -- In a section not guaranteed an alignment of 8, the place's alignment is not known.
 #guard verdicts (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) == [true, false, false]
 #guard (errText (prog [] [wordAtOff rw 0 ".Ld" (al := false)]) (tgt .pie)).head?.map
   (·.endsWith "so its place's alignment is not known (GNU ld would emit an unaligned dynamic \
     relocation without a diagnostic; align the section to 8, .p2align 3)") == some true
 #guard (errText (prog [] [wordAtOff rw 1 ".Ld"]) (tgt .pie)) ==
-  ["sections[2].items[2]: .8byte .Ld: an 8-byte word that is a dynamic relocation must be \
+  ["sections[2].items[2]: .8byte .Ld: an 8-byte word that may be a dynamic relocation must be \
     8-aligned, but it is at offset 1 of section .data.x (GNU ld would emit an unaligned dynamic \
     relocation without a diagnostic)"]
 
