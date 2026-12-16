@@ -1,0 +1,3 @@
+# Rows on which the GCC versions of tests/aarch64/abi/*/results.tsv may differ: probe, case, item and
+# the reason (a GCC rule that changed between versions), tab-separated. scripts/check-abi-tsv.py
+# fails on any other difference, and on a listed row on which the versions agree.

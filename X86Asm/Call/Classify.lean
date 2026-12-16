@@ -214,7 +214,7 @@ def CType.contribs : CType → (abs : Nat) → List Leaf
       -- Elements of size 0 are all at the same offset: one copy of their leaves is enough.
       if e.size = 0 then (if n = 0 then [] else first) else
       (List.range n).flatMap fun i => first.map fun l => { l with offset := l.offset + i * e.size }
-  | .agg k sz _ ms, abs =>
+  | .agg k sz _ ms _, abs =>
       (classifyCut sz abs fun _ => Member.contribsList k sz ms abs).zipIdx.map fun (c, j) =>
         let lo := max abs (8 * (abs / 8 + j))
         let hi := min (abs + sz) (8 * (abs / 8 + j + 1))
@@ -247,7 +247,7 @@ aggregate); arrays and aggregates go through the aggregate rules. -/
 def classifyType : CType → List ArgClass
   | .scalar .complexLongDouble => List.replicate 4 .complexX87
   | .scalar s => (List.range (numEightbytes s.size)).map (eightbyteClass (Scalar.leaves s 0 0))
-  | .agg k sz _ ms => classifyCut sz 0 fun _ => Member.contribsList k sz ms 0
+  | .agg k sz _ ms _ => classifyCut sz 0 fun _ => Member.contribsList k sz ms 0
   | t => classifyCut t.size 0 fun _ => CType.contribs t 0
 
 /-! ## GCC-compatibility rules -/
@@ -333,7 +333,7 @@ eightbyte). -/
 def CType.posAlign : CType → Nat
   | .scalar s => s.align
   | .array e _ => CType.posAlign e
-  | .agg k _ al ms => max al (Member.posAlignList k ms)
+  | .agg k _ al ms _ => max al (Member.posAlignList k ms)
 
 def Member.posAlignList (k : AggKind) : List Member → Nat
   | [] => 1
@@ -349,7 +349,7 @@ mutual
 def CType.hasOverAligned : CType → Bool
   | .scalar _ => false
   | .array e _ => CType.hasOverAligned e
-  | .agg k _ al ms => al > Member.posAlignList k ms || Member.anyOverAligned ms
+  | .agg k _ al ms _ => al > Member.posAlignList k ms || Member.anyOverAligned ms
 
 def Member.anyOverAligned : List Member → Bool
   | [] => false
@@ -375,7 +375,7 @@ def CType.dataMask : CType → Nat
       if n = 0 || e.size = 0 then 0 else
       let m := CType.dataMask e
       (List.range n).foldl (fun acc i => acc ||| (m <<< (i * e.size))) 0
-  | .agg _ _ _ ms => Member.dataMaskList ms
+  | .agg _ _ _ ms _ => Member.dataMaskList ms
 
 def Member.dataMaskList : List Member → Nat
   | [] => 0
@@ -409,7 +409,7 @@ def CType.paddingOverlapMask : CType → (abs : Nat) → Nat
   | .array e n, abs =>
       if e.size = 0 then 0 else
       (List.range n).foldl (fun acc i => acc ||| CType.paddingOverlapMask e (abs + i * e.size)) 0
-  | .agg k sz _ ms, abs =>
+  | .agg k sz _ ms _, abs =>
       (if k = .union && sz ≤ 16 then Member.paddingOverlap ms <<< abs else 0) |||
         Member.paddingOverlapMaskList ms abs
 
@@ -441,7 +441,7 @@ def CType.gccRules : CType → (abs : Nat) → List GccRule
   | .array e n, abs =>
       (if n ≥ 2 && e.size % CType.posAlign e != 0 then [.arrayElementAlignment] else []) ++
         CType.gccRules e abs
-  | .agg k sz al ms, abs =>
+  | .agg k sz al ms _, abs =>
       (if sz = 0 then [.emptyAggregate] else []) ++
         (if abs % al != 0 then [.misalignedAggregate] else []) ++
         Member.gccRulesList k ms abs
@@ -531,14 +531,6 @@ def retPieces (size : Nat) : List ArgClass → (eb gp sse : Nat) → List Piece
   | _ :: cs, eb, gp, sse => retPieces size cs (eb + 1) gp sse
 
 /-! ## Signatures and layouts -/
-
-/-- A function type. `ret = none` is `void`. Parameter types are after the default argument
-promotions the caller applies (for unnamed arguments, `float` is already `double`). -/
-structure Signature where
-  ret : Option CType
-  params : List CType
-  variadic : Bool := false
-  deriving Repr, BEq, Inhabited
 
 /-- Where an argument is passed. `stack off`: at `off(%rsp)` when the `call` executes, which is
 `CFA + off` in the callee. `regs []` is a size-0 argument, passed nowhere. -/

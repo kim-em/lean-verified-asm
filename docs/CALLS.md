@@ -6,8 +6,8 @@ The System V x86-64 calling convention, as used by this library and by the compi
 
 | Module | Contents | Depends on |
 |---|---|---|
-| `VerifiedAsm.Call.Types` | `CType`, `Scalar`, `Member`, `Decl`, `Layout.struct`/`Layout.union` | Lean core only |
-| `X86Asm.Call.Classify` | `ArgClass`, `classifyType`, `Signature`, `classify`, `CallLayout` | `Types` |
+| `VerifiedAsm.Call.Types` | `CType`, `Scalar`, `BitUnit`, `Member`, `Decl`, `LayoutRules`, `Layout.struct`/`Layout.union`, `Signature` | Lean core only |
+| `X86Asm.Call.Classify` | `ArgClass`, `classifyType`, `classify`, `CallLayout` | `Types` |
 | `X86Asm.Call.Properties` | proofs about `classify` | `Classify` |
 | `X86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |
 
@@ -28,27 +28,73 @@ classifier never recomputes them:
   `double`, `longDouble` (x87 extended, 16 bytes), `float128` (`_Float128`/`__float128`),
   `complexFloat`, `complexDouble`, `complexLongDouble`.
 - `array elem count`: stride `elem.size`; count `0` is a GNU zero-length array.
-- `agg kind size align members`, with `kind` `struct` or `union` and each member
-  `field offset ty`, `bitfield unit signed bitOffset width named`, or `flexible offset elem`
-  (a flexible array member). Members may overlap
+- `agg kind size align members natural`, with `kind` `struct` or `union` and each member
+  `field offset ty`, `bitfield unit signed bitOffset width named` (`unit : BitUnit`, the
+  declared type's size, 1 to 16 bytes), or `flexible offset elem` (a flexible array member).
+  `natural` is the natural alignment, which only AAPCS64 reads (below); the x86-64
+  classifier ignores it. Members may overlap
   (unions) and need not be aligned (packed structures). Bit `8k + j` of the aggregate is bit
   `j` of byte `k`.
 - Flexible array members are ignored when classifying, so they only matter through `size`
   and `align` *(GCC)*; they are kept as members so that `gccRules` can report them. GNU empty
   structures have size 0.
 - `CType.wf` checks the structural conditions (power-of-two alignments, sizes multiples of
-  alignments, members inside their aggregate). The classifier is total, but only meaningful
+  alignments, the natural alignment dividing the alignment, members inside their aggregate). The classifier is total, but only meaningful
   on well-formed types.
 
-`Layout.struct decls (packed := false) (minAlign := 1)` and `Layout.union` lay out member
-declarations (`Decl.field`, `Decl.bitfield unit signed width named`, `Decl.flexible elem`) by
-the psABI rules: members at the next multiple of their alignment; a bit-field at the next bit
-if it then stays inside one `unit`-aligned storage unit, otherwise at the next unit; a
-zero-width bit-field moves to the next unit boundary, even in a packed structure *(GCC)*;
-unnamed bit-fields don't affect the alignment; `packed` gives every member alignment 1 and
-packs bit-fields bitwise; `minAlign` is an `aligned` attribute. The harness checks every
-generated layout against GCC (`sizeof`, `_Alignof`, `offsetof`, the bytes of each named
-bit-field).
+`Layout.struct .amd64 decls (packed := false) (minAlign := 1)` and `Layout.union .amd64` lay
+out member declarations (`Decl.field ty alignAs`, `Decl.bitfield unit signed width named
+alignAs`, `Decl.flexible elem alignAs`, with `alignAs` 0 by default) by the psABI rules:
+members at the next multiple of their alignment; a bit-field at the next bit if it then stays
+inside one `unit`-aligned storage unit, otherwise at the next unit; a zero-width bit-field
+moves to the next unit boundary, even in a packed structure *(GCC)*; unnamed bit-fields don't
+affect the alignment; `packed` gives every member alignment 1 and packs bit-fields bitwise;
+`minAlign` is an `aligned` attribute. A member's `alignAs` (`_Alignas`, or an `aligned`
+typedef of a bit-field's type) raises its alignment, also under `packed`; this library's
+x86-64 callers leave it at 0. The harness checks every generated layout against GCC
+(`sizeof`, `_Alignof`, `offsetof`, the bytes of each named bit-field).
+
+### AAPCS64 layout
+
+`Layout.struct .aapcs64` and `Layout.union .aapcs64` follow AAPCS64 ("Data types and
+alignment", "Bit-fields") as GCC 15.2 implements it. The rules are fixed by GCC's probe
+results, committed under `tests/aarch64/abi/` with their generator; where this text and a row
+disagree, the row wins. Ordinary members are laid out as on x86-64. Bit-fields differ:
+
+- in an unpacked aggregate every bit-field, named, unnamed or zero-width, adds its declared
+  type's alignment (`max unit alignAs`) to the aggregate's: `{char; unsigned long : 1; char}`
+  is 8/8 (3/1 on x86-64), `{char; int : 0; char}` 8/4, `union {char; long : 5}` 8/8;
+- an unpacked bit-field of an over-aligned typedef starts at a multiple of its alignment:
+  with `typedef long long_a16 __attribute__((aligned(16)))`, `{char a; long_a16 b : 3; char c}`
+  has `b` at byte 16 and `c` at 17, for 32/16 (the placement holds on x86-64 too);
+- under `packed`, a bit-field of nonzero width adds nothing, an over-aligned typedef
+  included, and is placed at the next bit (`packed {char; long_a16 b : 3; char}` is 3/1),
+  while a zero-width bit-field still aligns to `max unit alignAs`
+  (`packed {char; unsigned long : 0; char}` is 16/8);
+- `__int128` bit-fields have `BitUnit.b16`: `{__int128 a : 3}` is 16/16.
+
+**Natural alignment.** AAPCS64 marshals a composite by its natural alignment (rule B.6),
+which an `aligned` attribute on the aggregate as a whole does not change: `{__int128 a}` and
+its `packed, aligned(16)` form have the same size, alignment and offsets, but after a `long`
+GCC passes the first in `x2`–`x3` and the second in `x1`–`x2`. So `CType.agg` stores it, and
+`Layout` computes it as the largest member alignment after packing and member modifiers:
+flexible and zero-length array members, empty members with an alignment and (on AAPCS64)
+every bit-field count; `minAlign` does not. `CType.naturalAlign` reads it (an array's is its
+element's, a scalar's its alignment). A scalar has no alignment override: an argument whose
+type is an `aligned` typedef of a fundamental type is passed as that type, so a consumer passes
+the base scalar.
+
+**The probe tables.** `tests/aarch64/abi/<compiler>/results.tsv` (GCC 15.2.0 and 15.2.1) are
+test assertions. `tests/A64AbiTsvTests.lean` transcribes each probed type from the generator
+`tests/aarch64/abi/gen.py`, and `lake test` checks every `layout` row (`sizeof`, `alignof`,
+member offsets, bit-field masks) against `Layout … .aapcs64`; the passing rows are asserted
+with the AAPCS64 classifier (milestone 17, steps 17.6 and 17.7). `scripts/check-abi-tsv.py`
+fails if a case has no Lean entry, if an entry's C declaration is not the generator's, or if
+the compilers' results differ on a row not listed, with its reason, in
+`tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext` and `retext` rows, which are not
+ABI facts, are not compared). To add a probe run, copy its `results.tsv` and `compiler.txt`
+into a new directory there (and `gen.py`, if it changed), run the script, and add an entry for
+each case it reports.
 
 Aggregates with no named member are undefined in C (C11 6.7.2.1p8), and GCC passes them
 inconsistently (one takes a register but no stack slot), so their classification is
@@ -129,6 +175,8 @@ The Clang rows were found with `tests/calls-harness.sh clang` and Clang 18 (belo
 also differs on `__int128` and `__float128` through `va_arg`; those are not tagged.
 
 ## Calls (`classify`)
+
+`Signature` is the core's (`VerifiedAsm.Call.Types`), shared with AAPCS64:
 
 ```lean
 structure Signature where

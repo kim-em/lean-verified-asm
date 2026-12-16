@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import X86Asm
 import Encoding.Unit
 import CallTests
+import A64AbiTsvTests
 import BuiltinTests
 import BlockTests
 import HardeningTests
@@ -335,6 +336,7 @@ end Frames
 def main : IO UInt32 := do
   let ((), failures) ← (cliTests *> encodingTests *> frameTests).run #[]
   let ((), callFailures) ← CallTests.run.run #[]
+  let ((), abiFailures) ← A64AbiTsvTests.run.run #[]
   let ((), builtinFailures) ← BuiltinTests.run_.run #[]
   let ((), blockFailures) ← BlockTests.run.run #[]
   let ((), hardeningFailures) ← HardeningTests.run.run #[]
@@ -343,7 +345,7 @@ def main : IO UInt32 := do
   let ((), elfFailures) ← ElfTests.run.run #[]
   let ((), inlineAsmFailures) ← InlineAsmTests.run.run #[]
   let failures := failures ++
-    (callFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
+    (callFailures ++ abiFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
       invariantFailures ++ peepholeFailures ++ elfFailures ++ inlineAsmFailures).map
       ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray ++

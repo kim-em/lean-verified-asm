@@ -421,6 +421,28 @@
     `tests/A64LinkTests.lean` checks `resolverFreeB` (false with a `:got:` operand, true on
     `Seq.blRel`), proves `ResolverFree machine (Feasibility.Frame.prologue 16)` from it by
     `decide`, checks `isCall`/`noCalls`, and views a verified AArch64 fragment as a linked one.
+  - **17.2: the shared frame description, `Signature` and the AAPCS64 layout.**
+    - `VerifiedAsm.Frame.FrameDesc Saved` (`VerifiedAsm/Frame/Config.lean`) holds the fields both
+      architectures share (`slots`, `saved`, `leaf`, `framePointer`, `dynamic`, `alloca`,
+      `stackProtector`) and the derived `maxLog2Align`, `overAligned` and `savedDedup`. x86-64's
+      `FrameConfig` extends `FrameDesc CalleeSaved` with `redZone`; its `pushes` still drops
+      `%rbp` when it is the frame pointer.
+    - `Signature` is the core's (`VerifiedAsm.Call.Signature`).
+    - `VerifiedAsm.Call.Types` has AAPCS64's layout: `CType.agg` carries the natural alignment
+      (`CType.naturalAlign`), the member declarations take an `alignAs`, bit-fields have a
+      `BitUnit` declared type (`__int128` included), and `Layout.struct`/`Layout.union` take the
+      rules, `.amd64` or `.aapcs64` (`docs/CALLS.md`, "AAPCS64 layout").
+    - The GCC 15.2.0 and 15.2.1 probe results are committed under `tests/aarch64/abi/`, with
+      the probe generator. `lake test` checks every `layout` row (196 types: sizes,
+      alignments, member offsets and bit-field masks) against `Layout.struct`/`union … .aapcs64`
+      (`tests/A64AbiTsvTests.lean`), and all of them match. `scripts/check-abi-tsv.py` (arm
+      job, `AArch64: ABI probe tables`) checks that the compilers agree and that every case has
+      a Lean entry with the generator's declaration. The passing rows are asserted by 17.6 and
+      17.7.
+    - x86-64 is unchanged: the calls and frames harness generators write byte-identical
+      output for the CI seeds, `CallTests`' assertions are kept, and every theorem statement is
+      kept up to the renames (Notes for consumers).
+
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
   "The AArch64 link model".
@@ -2131,8 +2153,8 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
-| Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |
-| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | 17 (HFAs and FP arguments: 18) |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); the rest 17 (FP saves: 18) |
+| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the rest 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
@@ -2184,6 +2206,23 @@ this library at `076f3f98` (the milestone-13 split):
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
+
+- **The shared frame description, `Signature` and the AAPCS64 layout (milestone 17, step
+  17.2).** Breaking, with no compatibility path (nothing has shipped).
+  - `Layout.struct` and `Layout.union` take the layout rules first, with no default: write
+    `Layout.struct .amd64 decls` for the old (x86-64) layout, and `.aapcs64` for AArch64's.
+  - `CType.agg` has a fifth field, `natural`, the natural alignment (`CType.naturalAlign`); a
+    pattern `.agg k sz al ms` becomes `.agg k sz al ms _`, and a hand-built aggregate gives it
+    (its alignment before any `aligned` attribute on the aggregate as a whole).
+  - `Decl.field`, `Decl.flexible` and `Decl.bitfield` take an optional `alignAs` (default 0).
+  - `Decl.bitfield` and `Member.bitfield` take a `BitUnit` (`b1`, `b2`, `b4`, `b8`, `b16`) in
+    place of an `IntSize`: `.b1`…`.b8` are written as before.
+  - Renames: `X86Asm.Call.Signature` is `VerifiedAsm.Call.Signature`;
+    `X86Asm.Frame.FrameConfig.maxLog2Align` and `overAligned` are
+    `VerifiedAsm.Frame.FrameDesc.maxLog2Align` and `overAligned`. `FrameConfig` extends
+    `FrameDesc CalleeSaved`, so its fields other than `redZone` are `FrameDesc`'s (`cfg.slots`
+    and the structure-instance notation `{ slots := …, redZone := … }` work as before, the
+    anonymous constructor does not). `FrameDesc.savedDedup` is new.
 
 - **Generic linked and guarded fragments (milestone 17, step 17.1b).** Breaking, with no
   compatibility path (nothing has shipped). `X86Asm.Linked G` is an abbreviation of the core's
