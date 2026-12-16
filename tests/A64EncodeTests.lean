@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Check
+import AArch64Asm.Link.Range
 import Kraken.AArch64.Parser
 import Kraken.AArch64.Print
 
@@ -769,6 +770,16 @@ def gotFixup (k : RelocKind) (a : Int) : Fragment RelocKind :=
 #guard resolved ⟨.W64, .BL s⟩ 0 (2 ^ 64 - 4) == some 0x97ffffff
 #guard resolved ⟨.W64, .ADRP .X0 s⟩ (2 ^ 64 - 4096) 0 == some 0xb0000000
 #guard resolveFails ⟨.W64, .B s⟩ 0 (2 ^ 63) "out of range"
+-- The range theorem's bounds use the same 64-bit arithmetic (`RelocKind.InRange` is on
+-- `RelocKind.value`): a place in the high half, given unsigned, and a binding one page higher,
+-- given signed as the link model's are, is a page displacement of 4096, as with both signed.
+#guard RelocKind.adrPrelPgHi21.value (0xffff800080001000 - 2 ^ 64) 0xffff800080000000 == 4096 &&
+  decide (RelocKind.adrPrelPgHi21.InRange (0xffff800080001000 - 2 ^ 64) 0xffff800080000000) &&
+  decide (RelocKind.adrPrelPgHi21.InRange (0xffff800080001000 - 2 ^ 64)
+    (0xffff800080000000 - 2 ^ 64))
+#guard decide (RelocKind.call26.InRange 4 (2 ^ 64 - 4)) &&
+  decide (RelocKind.prel32.InRange 16 (2 ^ 64 - 16)) &&
+  !decide (RelocKind.call26.InRange 0 (2 ^ 63)) && !decide (RelocKind.abs32.InRange (2 ^ 64 + 2 ^ 32) 0)
 -- Each kind's ELF type, as `readelf -r` shows it for GNU `as`'s objects.
 #guard ([RelocKind.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21, .adrPrelPgHi21,
     .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc, .ldst64AbsLo12Nc, .abs64,

@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
+#
+# How GNU `ld` resolves a `CALL26`/`JUMP26` with an addend out of reach, the behaviour the range
+# theorem models (`AArch64Asm.Link.LinkModel.relocSym`, docs/ASM-aarch64.md, "The link model and
+# the range theorem"). A black-box probe: `bl f+4` and `b f+8`, each alone, to a definition
+# 512 MiB away (sparse sections), linked with `ld`; then the branch and the veneer, disassembled.
+#   1. The branch targets the veneer's entry (not the entry plus the addend), and the veneer
+#      goes to f plus the addend.
+#   2. With two addends to one symbol, `ld` (2.42, 2.45.1) emits a veneer for each, but branches
+#      every call site to one of them, so one site reaches the wrong address: both branches
+#      parse and target the same entry, a veneer to f or f+4, and the image's two veneers go to f
+#      and f+4. Asserted, so that a change in `ld` shows up here; the docs record it as a hazard
+#      the theorem does not cover.
+#   3. Through a PLT entry the addend is kept: `bl ext+4` goes to ext@plt + 4.
+# The AArch64 `as`, `ld` and `objdump` must be first on PATH (tests/aarch64/toolchain.sh).
+set -euo pipefail
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail=0
+
+# link NAME BRANCHES: assemble and link `_start: BRANCHES; ret` with f at 0x20000000.
+link() {
+  {
+    printf '\t.text\n\t.globl _start\n_start:\n'
+    printf '\t%s\n' "${@:2}"
+    printf '\tret\n\t.section .far,"ax"\n\t.globl f\n\t.type f,%%function\n'
+    printf 'f:\n\tnop\n\tnop\n\tnop\n\tret\n'
+  } > "$tmp/$1.s"
+  as --fatal-warnings -o "$tmp/$1.o" "$tmp/$1.s"
+  ld -o "$tmp/$1" "$tmp/$1.o" -Ttext=0x400000 --section-start=.far=0x20000000
+  objdump -d --no-show-raw-insn "$tmp/$1" > "$tmp/$1.dis"
+}
+
+# target NAME N: the target address (hex) of the N-th branch of _start (from 1), or nothing.
+target() {
+  local k=0 op arg
+  # objdump prints `ADDR:  bl  TARGET <sym>`.
+  while read -r _ op arg _; do
+    case $op in bl|b) k=$((k + 1)); [ $k -eq "$2" ] && { echo "$arg"; return; } ;; esac
+  done < <(sed -n '/<_start>:$/,/^$/p' "$tmp/$1.dis" | tail -n +2)
+}
+
+# insn NAME ADDR: the instruction at ADDR (hex), as `OP OPERANDS`.
+insn() { grep -E "^ +$2:" "$tmp/$1.dis" | sed -E 's/^ +[0-9a-f]+:[[:space:]]+//'; }
+
+# veneer NAME ADDR: if ADDR (hex) holds a veneer, `adrp x16, PAGE; add x16, x16, #IMM; br x16`,
+# the address it goes to, PAGE + IMM (decimal); else nothing.
+veneer() {
+  local a=$((16#$2)) i1 i2 i3 page imm
+  i1=$(insn "$1" "$2"); i2=$(insn "$1" "$(printf '%x' $((a + 4)))")
+  i3=$(insn "$1" "$(printf '%x' $((a + 8)))")
+  [[ $i1 =~ ^adrp[[:space:]]+x16,[[:space:]]*([0-9a-f]+) ]] || return 0
+  page=$((16#${BASH_REMATCH[1]}))
+  [[ $i2 =~ ^add[[:space:]]+x16,[[:space:]]*x16,[[:space:]]*#(0x[0-9a-f]+|[0-9]+) ]] || return 0
+  imm=$((BASH_REMATCH[1]))
+  [[ $i3 =~ ^br[[:space:]]+x16 ]] || return 0
+  echo $((page + imm))
+}
+
+# dest NAME N: where the N-th branch of _start finally goes: `veneer ADDR` through a veneer,
+# `direct ADDR` otherwise, `none` if there is no such branch.
+dest() {
+  local t v
+  t=$(target "$1" "$2")
+  [ -n "$t" ] || { echo none; return; }
+  v=$(veneer "$1" "$t")
+  if [ -n "$v" ]; then echo "veneer $v"; else echo "direct $((16#$t))"; fi
+}
+
+f=$((0x20000000))
+link one 'bl f+4'
+got=$(dest one 1)
+if [ "$got" = "veneer $((f + 4))" ]; then
+  echo "veneer: bl f+4 goes to the veneer's entry, and the veneer to f+4"
+else echo "FAIL: bl f+4 out of reach: $got, want 'veneer $((f + 4))'"; fail=1; fi
+# The branch's field is the veneer's entry minus the place: no addend on top.
+if grep -qE '^ +400000:[[:space:]]+bl[[:space:]]+[0-9a-f]+ <__f_veneer>$' "$tmp/one.dis"; then
+  echo "veneer: the bl targets the veneer's entry itself"
+else echo "FAIL: the bl does not target <__f_veneer> itself"; cat "$tmp/one.dis"; fail=1; fi
+
+link jump 'b f+8'
+got=$(dest jump 1)
+if [ "$got" = "veneer $((f + 8))" ]; then echo "veneer: b f+8 likewise"
+else echo "FAIL: b f+8 out of reach: $got, want 'veneer $((f + 8))'"; fail=1; fi
+
+# Two addends: both calls parse and target the same entry, a veneer, which goes to f or f+4, so
+# one of them reaches the wrong address; and the image has two veneers, one to f and one to f+4.
+link two 'bl f' 'bl f+4'
+t1=$(target two 1); t2=$(target two 2)
+v1=""; [ -z "$t1" ] || v1=$(veneer two "$t1")
+# Every veneer of the image, decoded: its destinations, sorted.
+vs=$(grep -E '^ +[0-9a-f]+:[[:space:]]+adrp[[:space:]]+x16,' "$tmp/two.dis" |
+  sed -E 's/^ +([0-9a-f]+):.*/\1/' | while read -r a; do veneer two "$a"; done | sort -n | xargs)
+if [ -z "$t1" ] || [ -z "$t2" ]; then
+  echo "FAIL: bl f; bl f+4: a branch does not parse ('$t1', '$t2')"; cat "$tmp/two.dis"; fail=1
+elif [ "$t1" != "$t2" ]; then
+  echo "FAIL: ld now gives bl f and bl f+4 their own veneers ($t1, $t2): update docs/ASM-aarch64.md"
+  fail=1
+elif [ "$v1" != "$f" ] && [ "$v1" != "$((f + 4))" ]; then
+  echo "FAIL: bl f; bl f+4: both target $t1, which is not a veneer to f or f+4 ('$v1')"; fail=1
+elif [ "$vs" != "$f $((f + 4))" ]; then
+  echo "FAIL: bl f; bl f+4: the veneers go to '$vs', not to f and f+4"; cat "$tmp/two.dis"; fail=1
+else
+  echo "veneer: bl f and bl f+4 both go through the veneer at 0x$t1, to $v1, of the two (to $vs):"
+  echo "  a hazard"
+fi
+
+# Through a PLT entry the addend is kept: `bl ext+4`, `ext` a shared library's function, goes to
+# ext@plt + 4 (and `bl ext` to the entry), unlike a veneer.
+printf '\t.text\n\t.globl ext\n\t.type ext,%%function\next:\n\tnop\n\tret\n' > "$tmp/lib.s"
+printf '\t.text\n\t.globl _start\n_start:\n\tbl ext+4\n\tbl ext\n\tret\n' > "$tmp/plt.s"
+as --fatal-warnings -o "$tmp/lib.o" "$tmp/lib.s"
+ld -shared -o "$tmp/lib.so" "$tmp/lib.o"
+as --fatal-warnings -o "$tmp/plt.o" "$tmp/plt.s"
+ld -o "$tmp/plt" "$tmp/plt.o" "$tmp/lib.so"
+objdump -d --no-show-raw-insn "$tmp/plt" > "$tmp/plt.dis"
+p=$(sed -nE 's/^0*([0-9a-f]+) <ext@plt>:$/\1/p' "$tmp/plt.dis")
+b1=$(target plt 1); b2=$(target plt 2)
+if [ -n "$p" ] && [ "$b1" = "$(printf '%x' $((16#$p + 4)))" ] && [ "$b2" = "$p" ]; then
+  echo "veneer: bl ext+4 goes to ext@plt+4 (0x$b1), bl ext to ext@plt (0x$b2)"
+else
+  echo "FAIL: through the PLT: bl ext+4 to '$b1', bl ext to '$b2', ext@plt at '$p'"
+  cat "$tmp/plt.dis"; fail=1
+fi
+
+[ $fail -eq 0 ] && echo "veneer: ok"
+exit $fail

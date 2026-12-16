@@ -516,6 +516,66 @@
       and those `as` resolves), the model's (`A64LinkTests.wordFixupFailures`, `lake test`)
       against GNU `as`'s (`cli.sh`, type, place, symbol and addend).
   - x86-64 is unchanged.
+- **The AArch64 link model and the range theorem** (milestone 16, step 16.6; branch
+  `m16-linkmodel`; `docs/ASM-aarch64.md`, "The link model and the range theorem").
+  - New `AArch64Asm.Link.Model`: `Link.LinkModel` (the core's `LinkCore` over `Link.Def`),
+    `LinkModel.resolver`, `symValue`, `gotValue`, `GotFilled`.
+  - New `AArch64Asm.Link.Range`: `CodeModel.kindOk` (moved from `Relocs`), `RelocKind.exact`,
+    `RelocKind.InRange` (the per-relocation bounds), `LinkModel.SmallModel`,
+    `LinkModel.relocSym`, `page_delta`, `fieldBits`, `RelocKind.fields` and `RelocKind.Writes` (the
+    bits each kind writes), the byte and bit lemmas (`readLe_le`, `setBits_field`,
+    `setBits_above`, `setBits_lt`), the `apply` lemmas (`packField_ok`, `apply_field_ok`,
+    `apply_page_ok`, `apply_branch_ok`, `apply_adr_ok`) and `Fixup.value_ok`, which concludes
+    that the patched word's fields hold the value's low bits (`RelocKind.Writes`).
+  - In `AArch64Asm.Link.Relocs`: `Encode.encode_got_addend` (the encoder's GOT fixups have
+    addend 0), `Program.kindOk_of_relocErrors`, `Program.relocs_ok`, `Program.instr_relocs_ok`.
+  - In `AArch64Asm.Interface`: `LinkModel.PlacedFor` (one fixup's placement), `LinkModel.Placed`
+    (a whole image's, which gives it: `Placed.placedFor`, `CheckedProgram.placedFor_of_placed`),
+    `Interface.lo12Align_of_checkLink` and `CheckedProgram.relocs_ok`, which discharges the
+    scaled `:lo12:` alignment for the program's labels and common symbols.
+  - Hypotheses, each stated in the docstrings: **the lookup succeeds** (a premise; nothing derives
+    it from the model); **where the run-time guarantee applies** (`Fixup.Loaded`: an allocated
+    section, since a non-allocated section's relocations are resolved at link-time addresses, which
+    a PIE's load bias moves; an 8-aligned place for an `ABS64` the loader might relocate,
+    conservatively every one under `pie`/`pic` and, under `nonPic`, one to a nullable, preemptible
+    or not-`inUnit` name, since a shared library can supply an undefined weak object; neither `ld`
+    nor the checker checks it); a static PC-relative fixup's target moving with the image (no
+    `SHN_ABS` target under `pie`/`pic`), the user's contract; the GOT slots 8-aligned; per
+    relocation (`RelocKind.InRange`), the page displacement in `[-2^32, 2^32)` (**for `ADR_GOT_PAGE`
+    unchecked by `ld`**, which never range-checks it; a 4 GiB window is a sufficient condition,
+    `inRange_page_of_window`), `-2^31 ≤ S + A - P < 2^31` for `PREL32`, `-2^31 ≤ S + A < 2^32` for
+    `ABS32`, nothing for the kinds with no overflow check (`ABS64`, `PREL64`, the `:lo12:` kinds,
+    whose value is the exact one modulo `2^64`), and each branch site's destination (keyed by the
+    place) within reach, which depends on nothing else (no bound on bindings or addends); the
+    alignment of a scaled `:lo12:` access to a name not defined in the program; the placement of the
+    fixup's own label or common symbol, modulo the access size; the opt-ins' whole-link contracts,
+    for every relocation against a name the program forces a copy or canonical PLT entry for
+    (forcing `ABS64` words included).
+  - Branches through veneers (black box, `ld` 2.42 and 2.45.1, `tests/aarch64/veneer.sh`, the new
+    arm-job step "AArch64: branch veneers"): an out-of-reach `bl f+4` branches to the veneer's
+    entry and the veneer goes to `f+4`, so the field is the destination minus the place, with no
+    addend on top (`LinkModel.relocSym`); through a PLT entry `bl ext+4` goes to `ext@plt+4`, so
+    there the target includes the addend. **Known hazard, not refused**: with `bl f` and `bl f+4`
+    both out of reach, `ld` makes two veneers but sends both calls through one, silently.
+  - `S` is the run-time binding: for a word `ld` leaves to a dynamic relocation (an `ABS64` to a
+    preemptible name in a PIE or shared object) the theorem is about the loaded value, not the
+    bytes in the file.
+  - Tests: `#guard`s in `tests/A64LinkTests.lean` at the boundaries of every field's range and of
+    `InRange`, the veneer's arithmetic, and every premise and the conclusion of
+    `CheckedProgram.relocs_ok` evaluated on a checked program (a label and a common symbol, a
+    call and a GOT load; the kernel cannot reduce the checker, so a computation, not a proof),
+    `RelocKind.Writes` on patched words, and a proof `example` that applies
+    `CheckedProgram.relocs_ok` to the checked program's scaled load of `buf`, from `check`'s
+    success and two guard-evaluated facts about its result.
+  - The range theorem is **model-relative**: the caller supplies the place and the branch
+    targets, and the guarantee is only as good as those inputs. **Follow-up (16.7/16.9)**: tie the
+    model to the linked image (a link-site witness for each fixup's actual place and branch
+    target, with the load-bias agreement of static PC-relative fixups).
+  - **Follow-up for the 16.4 checker**: it accepts an `ABS64` word the loader relocates at a place
+    that is not 8-aligned (`.byte 0; .8byte ext` under `--pie`); `ld` emits the dynamic
+    relocation at the odd offset silently (black box, 2.45.1), against AAELF64. The range
+    theorem takes the alignment as a premise (`Fixup.Loaded`); the checker could refuse it.
+  - x86-64 is unchanged.
 - **Kraken pin to `integration` `f88280b3f`** (milestone 16, step 16.1; branch `m16-kraken-pin`;
   `docs/KRAKEN.md`): from `e250fa0bb`, Kraken's `a64-linked` (fast-forwarded). AArch64 code can
   now be run against a `SymbolResolver`: `Kraken.AArch64.Executable.withResolver`,
@@ -1849,7 +1909,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE); the per-feature harnesses come with milestones 16–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
-| The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | 16 (TLS: 20) |
+| The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (TLS: 20) |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | 16, 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
 | Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |

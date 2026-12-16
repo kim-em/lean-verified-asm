@@ -94,6 +94,7 @@ tests/aarch64/layout.sh                     # AArch64: layout and branch relaxat
 tests/aarch64/encoding-oracle.sh [quick|large] [SEED]  # AArch64 encoder against GNU as, ld, objdump
 tests/aarch64/data-oracle.sh [quick|large] [SEED]      # AArch64 data layer against GNU as, readelf, objdump
 tests/aarch64/cli.sh                        # AArch64: the CLI's output assembles, links and runs
+tests/aarch64/veneer.sh                     # AArch64: ld's veneers for a branch with an addend
 tests/aarch64/e2e.sh                        # AArch64: programs linked with C and run, non-PIC and PIE
 ```
 
