@@ -1501,7 +1501,9 @@ same invocation, in two variables (separated by spaces). `LXA_A64_EXTRA_BIN` nam
 binutils directories (tools under native names): `encoding-oracle.sh` reruns the oracle with
 each directory's six tools (`data-oracle.sh` with its `as`, `readelf` and `objdump`), its `as`, `ld` and `objdump` included, while `printed.sh`,
 `layout.sh`, `cli.sh` and `e2e.sh` take each directory's `as`, to assemble again, and
-`toolchain.sh` ignores it. Linking stays with the tools on PATH; so does disassembly, except in
+`toolchain.sh` ignores it; `link-oracle.sh` reruns with each directory first on PATH and given to
+`gcc -B`, so that it assembles and links with that version. Otherwise linking stays with the
+tools on PATH; so does disassembly, except in
 `layout.sh`, which disassembles each `as`'s objects with the `objdump` beside it (the same path
 with `objdump` for `as`, so the directory's own), falling back to the one on PATH.
 `LXA_A64_EXTRA_AS` names further `as` executables, which the same four scripts use the same way
@@ -1753,6 +1755,67 @@ chosen so that likely mistakes change a result: sums that need the high word, a 
 a `csel` choice distinct from the other operands, and far-branch inputs whose low 32 bits are
 zero. Not done: random straight-line programs run under Kraken's semantics and under QEMU,
 comparing the final registers.
+
+**The link oracle** (`tests/A64LinkSample.lean`, `tests/A64LinkOracle.lean`, `lake exe
+a64-link-oracle`, driven by `tests/aarch64/link-oracle.sh`, step "AArch64: link oracle"; step
+16.9 of milestone 16). The AArch64 counterpart of x86-64's link oracle. The Lean program checks
+each sample with the full `check` (the verdicts listed with it; a refusal must report the
+listed error at exactly the listed positions, so at both instructions of an `adrp` pair) and
+writes its source; the script assembles, links and runs, every program bounded by `timeout`
+(`LXA_LINK_TIMEOUT`, 120 seconds by default):
+
+* `sample cm`, for each code model: every kind of name (undefined, global, hidden, local,
+  common, undefined weak of default and hidden visibility, a weak definition, a hidden import
+  defined in another object of the link, an untyped import; data and functions) by every emitter (`dataAddr`,
+  `dataLoad` with and without `aligned`, `funcAddr`, `call`, into several registers; the
+  unaligned load also of an object at 4 modulo 8; the loads of the weak object where it is
+  present), and 8-byte words in `.data`. It is linked `gcc -no-pie`, `-pie -Wl,-z,text`, and
+  `-shared -Wl,-z,text` with a PIE harness that interposes the library's globals and defines its
+  weak function and weak object; each also with another object whose strong definitions replace
+  the weak ones; the executables also against a provider library of their imports, where there
+  must be no `R_AARCH64_COPY` and the imports must stay dynamic (`GLOB_DAT`, `ABS64` or
+  `JUMP_SLOT`). Every access must agree with C, a skipped weak call included.
+* ELF hygiene, on the output of every successful link: the ELF type of the link (`EXEC`;
+  `DYN` with `DF_1_PIE` for `-pie`; `DYN` without it for `-shared`), no `TEXTREL`
+  (`readelf -d`) and a `GNU_STACK` segment with flags `RW` and no `E` (`readelf -l`); and on
+  every object the script assembles or compiles on its own a `.note.GNU-stack` section with no
+  flags (the C harnesses compiled within a link are covered by their output's `GNU_STACK`).
+* The negatives: references `check` refuses under `--pie` or `--pic` that `ld` refuses too, each
+  with its diagnostic (`which may bind externally`, `R_AARCH64_ABS32 against a local symbol`,
+  `read-only segment has dynamic relocations` under `-z text`).
+* The `ld` facts of step 16.0 that the rules rest on, most of them references `check` refuses
+  although `ld` links them silently: `adrp` to an absent hidden weak name gives a nonzero address
+  under every link type, and so does `PREL32` in `.rodata` (`-no-pie`, `-pie` and `-shared`);
+  to a default-visibility one under `-pie`, `ld` links `PREL32` in `.data` (a nonzero address)
+  and refuses it in `.rodata`; under `-shared`, `:lo12:` alone and `PREL32` in `.data` to a preemptible
+  definition bind to the library's own (compared with the address of a non-preemptible alias
+  of it); a GOT form to a local label holds the section's start;
+  `bl` to an undefined weak name becomes a `nop` in a static link and goes through a PLT entry
+  otherwise; and a GOT load of a hidden definition is not relaxed (it still loads from `.got`).
+* Copy relocations and canonical PLT entries (`--assume-copy-relocs`, `--assume-canonical-plt`,
+  non-PIC): `copySample` and `pltSample`, linked against their libraries (and `pltSample` also
+  against one whose function is untyped), give exactly the expected `R_AARCH64_COPY` relocations
+  and canonical entries (`UND`, `STT_FUNC`, the value of the PLT entry), with pointer equality
+  between the sample, C and the library; `copyCases` and `pltCases`, one reference each, give
+  exactly the listed outcome (a copy or not, the canonical entry or not, or the listed `ld`
+  failure; a `:lo12:` alone in writable code gives a function its canonical entry, but is refused
+  for an object) and the expected linked value of their data word: a static word holding the copy's or
+  the PLT entry's address when the case reaches one, and otherwise a dynamic relocation.
+* Veneers: `veneerSample` calls between `.text` and a section placed 512 MiB away, non-PIE and
+  PIE; both calls must go through `__*_veneer`s that write only `x16` and `x17` (a load only
+  from a base of `x16` or `x17`, with no writeback), and it must
+  return the right value.
+* The edges of the ranges, linked with `ld` alone: `ADR_PREL_PG_HI21` at ±4 GiB, with and without
+  an addend (`ld` checks it exactly; where it links, the `adrp` must reach the expected page),
+  `ADR_GOT_PAGE` one page past the window (`ld` links it, and the page displacement of +4 GiB
+  wraps to -4 GiB: the `adrp` reaches exactly the page 8 GiB below `.got`'s, so the window is a
+  hypothesis), and `PREL32` at its exact endpoints, `S + A - P` from `-2^31` to `2^31 - 1`
+  (where it links, the word must hold `S + A - P`).
+
+With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PATH and given to
+`gcc -B`, so that its `as` and `ld` do the assembling and linking. The local gate runs 2.45.1 and
+2.46, and every result is the same with 2.42. The nightly run also runs it on x86-64 with Ubuntu's
+AArch64 cross toolchain and QEMU.
 
 ## The feasibility theorems
 

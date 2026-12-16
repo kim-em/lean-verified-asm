@@ -123,6 +123,17 @@ srcDir = "tests"
 name = "A64LinkTests"
 srcDir = "tests"
 
+# The AArch64 code-model samples (milestone 16, step 16.9).
+[[lean_lib]]
+name = "A64LinkSample"
+srcDir = "tests"
+
+# The AArch64 link oracle's programs, for `tests/aarch64/link-oracle.sh`.
+[[lean_exe]]
+name = "a64-link-oracle"
+root = "A64LinkOracle"
+srcDir = "tests"
+
 # Prints `A64LayoutTests`' checked programs for `tests/aarch64/layout.sh`.
 [[lean_exe]]
 name = "a64-layout"

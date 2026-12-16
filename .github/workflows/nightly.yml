@@ -61,6 +61,17 @@ jobs:
           d=$RUNNER_TEMP/aarch64-binutils
           PATH=$d:$PATH tests/aarch64/data-oracle.sh large ${{ github.run_number }}
 
+      - name: AArch64 link oracle (Ubuntu's AArch64 cross toolchain, under QEMU)
+        # The arm job runs it natively on every push; this runs it with x86-64-hosted tools and
+        # QEMU user mode, the setting of the local gate (docs/AARCH64-TOOLCHAIN.md).
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu \
+            binutils-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          d=$RUNNER_TEMP/aarch64-cross; mkdir -p "$d"
+          for t in gcc as ld objdump objcopy readelf nm; do ln -sf "$(command -v aarch64-linux-gnu-$t)" "$d/$t"; done
+          PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/aarch64/link-oracle.sh
+
       - name: AT&T parser round trip (large, seeds 20261212 and run number)
         run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
 
