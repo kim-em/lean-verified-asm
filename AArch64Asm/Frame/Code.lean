@@ -196,14 +196,29 @@ def stepProg : Step → Code
   | .up n => deallocProg n
   | .popRecord n => popProg n
 
+/-- What an adjustment's code writes besides `sp`: `x16` in the register class. -/
+def Adjust.x16 : Adjust → List XReg
+  | .reg _ => [.X16]
+  | _ => []
+
+/-- What a step's code writes (`stepProg`): `sp`, `x16` for a register-class amount and for the
+realignment, `x29` for `setFp`, and `x29` and `x30` for the record's reload. -/
+def stepClobbers : Step → Clobbers
+  | .pushRecord _ | .fromFp => { sp := true }
+  | .down n | .up n => { xregs := (Adjust.of n).x16, sp := true }
+  | .setFp => { xregs := [.X29] }
+  | .realign _ _ => { xregs := [.X16], sp := true }
+  | .popRecord _ => { xregs := [.X29, .X30], sp := true }
+
 /-! ## Fragments from code and CFI -/
 
-/-- Code with CFI directives after its last directive. -/
-def piece (c : Code) (d : List CfiDirective := []) : Fragment :=
-  { prog := c, cfi := d.map (c.length, ·) }
+/-- Code that writes `w`, with CFI directives after its last directive. -/
+def piece (c : Code) (w : Clobbers) (d : List CfiDirective := []) : Fragment :=
+  { prog := c, cfi := d.map (c.length, ·), clobbers := w }
 
 /-- Fragments one after another, in one pass: each fragment's directives and CFI are copied
-once, its CFI shifted by the running length (as `++` does, without rebuilding the prefix). -/
+once, its CFI shifted by the running length, and the clobbers are the union (as `++` does,
+without rebuilding the prefix). -/
 def concat (l : List Fragment) : Fragment := Id.run do
   let mut prog : Array Directive := #[]
   let mut cfi : Array (Nat × CfiDirective) := #[]
@@ -235,18 +250,19 @@ def pairs {α : Type} : List α → List (α × Option α)
 
 /-- Store registers (`(reg, k, cfi)`: `reg` at `E − k`, with the CFI `cfi` after its store) from
 `sp = E − depth`: in pairs (`stp`) and an odd last one (`str`). The registers are in order of
-increasing address, so each pair's second is 8 above its first. -/
+increasing address, so each pair's second is 8 above its first. Stores write no register. -/
 def storesProg (depth : Nat) (regs : List (XReg × Nat × List CfiDirective)) : Fragment :=
   concat <| (pairs regs).map fun
-    | ((a, ka, ca), some (b, _, cb)) => piece [stpSp a b (depth - ka : Nat)] (ca ++ cb)
-    | ((a, ka, ca), none) => piece [strSp a (depth - ka)] ca
+    | ((a, ka, ca), some (b, _, cb)) => piece [stpSp a b (depth - ka : Nat)] {} (ca ++ cb)
+    | ((a, ka, ca), none) => piece [strSp a (depth - ka)] {} ca
 
 /-- Reload registers stored by `storesProg`, in the reverse order, each pair or single followed
-by the CFI of its registers. -/
+by the CFI of its registers. Each reload writes its registers. -/
 def reloadsProg (depth : Nat) (regs : List (XReg × Nat × List CfiDirective)) : Fragment :=
   concat <| (pairs regs).reverse.map fun
-    | ((a, ka, ca), some (b, _, cb)) => piece [ldpSp a b (depth - ka : Nat)] (ca ++ cb)
-    | ((a, ka, ca), none) => piece [ldrSp a (depth - ka)] ca
+    | ((a, ka, ca), some (b, _, cb)) =>
+      piece [ldpSp a b (depth - ka : Nat)] { xregs := [a, b] } (ca ++ cb)
+    | ((a, ka, ca), none) => piece [ldrSp a (depth - ka)] { xregs := [a] } ca
 
 /-! ## The prologue and the epilogue, from the geometry -/
 
@@ -282,7 +298,7 @@ def enterStep (k : Nat) (s : Step) : Fragment :=
   let rec_ : List CfiDirective := match s, g.recordFromE with
     | .pushRecord _, some r => [.offset dwarfFp (-(r : Int)), .offset dwarfLr (-(r : Int) + 8)]
     | _, _ => []
-  piece (stepProg s) (cfaChange (g.cfaAt k) (g.cfaAt (k + 1)) ++ rec_)
+  piece (stepProg s) (stepClobbers s) (cfaChange (g.cfaAt k) (g.cfaAt (k + 1)) ++ rec_)
 
 /-- An epilogue step's code, with its CFI: the record's two restores after its reload, and the
 CFA change from `cfaLeaveAt k` to `cfaLeaveAt (k + 1)`. -/
@@ -290,17 +306,19 @@ def leaveStep (k : Nat) (s : Step) : Fragment :=
   let rec_ : List CfiDirective := match s with
     | .popRecord _ => [.restore dwarfLr, .restore dwarfFp]
     | _ => []
-  piece (stepProg s) (rec_ ++ cfaChange (g.cfaLeaveAt k) (g.cfaLeaveAt (k + 1)))
+  piece (stepProg s) (stepClobbers s) (rec_ ++ cfaChange (g.cfaLeaveAt k) (g.cfaLeaveAt (k + 1)))
 
 /-- The prologue: the first step, the saves and the general-purpose save area, the other
-steps. -/
+steps. Its clobbers are exactly what its code writes; `enter` reports `enterClobbers`, which
+includes them. -/
 def enterFrag : Fragment :=
   let steps := g.prologue.zipIdx.map fun (s, k) => g.enterStep k s
   match steps with
   | [] => g.saveProg ++ g.gpSaveProg
   | first :: rest => concat (first :: g.saveProg :: g.gpSaveProg :: rest)
 
-/-- The epilogue without `ret`: the steps, with the reloads before the last. -/
+/-- The epilogue without `ret`: the steps, with the reloads before the last. Its clobbers are
+exactly what its code writes; `leave` reports `leaveClobbers`, which includes them. -/
 def leaveFrag : Fragment :=
   let steps := g.epilogue.zipIdx.map fun (s, k) => g.leaveStep k s
   match steps.reverse with

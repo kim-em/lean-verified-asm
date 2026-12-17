@@ -2373,7 +2373,9 @@ gets no rule. `Frame.epilogue c (last := false)` brackets the epilogue and its `
 `.cfi_remember_state`/`.cfi_restore_state`. The prologue clobbers `sp`, `x16` and, with a
 record, `x29` (`enterClobbers`); the epilogue `sp`, `x16`, `x29` and `x30` with a record, and
 every saved register (`leaveClobbers`). Neither writes `x0`–`x8`, uses `x17` or `x18`, or sets
-NZCV.
+NZCV. The pieces they are built from (each step's code, the saves and the reloads, and
+`Geometry.enterFrag`/`leaveFrag`) are `Fragment`s too, each with the clobbers of exactly the code
+it holds.
 
 **Functions** (`Frame.function cfg name parts`). The body is a list of `FnPart`s, `code f` and
 `earlyReturn`, which becomes `Frame.epilogue c (last := false)`; the result is `name:`,

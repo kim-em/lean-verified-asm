@@ -857,6 +857,67 @@ def generated : List FrameConfig := Id.run do
   generated.any (·.shape == sh)
 #guard generated.all frameOk
 
+/-! ### Every public frame fragment reports what its code writes
+
+A syntactic scan of the destination operands, independent of the symbolic executor: the
+registers each directive writes, and whether it writes `sp` (a destination `sp`, or the
+writeback of a pre- or post-indexed access). -/
+
+def spDest : RegOrSp .W64 → List XReg × Bool
+  | .low .SP _ => ([], true)
+  | .low (.reg r) _ => ([r], false)
+def zrDest : RegOrZr .W64 → List XReg
+  | .low .XZR _ => []
+  | .low (.reg r) _ => [r]
+def wb (a : AddrExpr) : Bool := match a.off with
+  | .imm { index := some _, .. } => true
+  | _ => false
+
+/-- What a directive writes, or `none` for one the scan does not know. -/
+def dests : Kraken.AArch64.Directive → Option (List XReg × Bool)
+  | .label _ => some ([], false)
+  | .instr ⟨.W64, op⟩ => match op with
+    | .SUB_e d _ _ | .ADD_e d _ _ => some (spDest d)
+    | .AND_i d _ _ => some (spDest d)
+    | .MOVZ d _ _ | .MOVK d _ _ => some (zrDest d, false)
+    | .STP _ _ a | .STR _ a => some ([], wb a)
+    | .LDP a b addr => some (zrDest a ++ zrDest b, wb addr)
+    | .LDR a (.addr addr) => some (zrDest a, wb addr)
+    | .RET _ => some ([], false)
+    | _ => none
+  | _ => none
+
+/-- The fragment's clobbers include every register its code writes, and `sp` if it writes it. -/
+def reportsWrites (f : AArch64Asm.Fragment) : Bool :=
+  f.prog.all fun d => match dests d with
+    | some (rs, sp) => rs.all (f.clobbers.xregs.contains ·) && (!sp || f.clobbers.sp)
+    | none => false
+
+/-- Every public fragment of `cfg`'s frame code: the saves, the general-purpose save area, the
+reloads, each prologue and epilogue step, `enterFrag`, `leaveFrag`, `enter`, `leave`, both
+epilogues, and the `Frame` wrappers. -/
+def publicFrags (cfg : FrameConfig) : List AArch64Asm.Fragment :=
+  let g := geometry cfg
+  [g.saveProg, g.gpSaveProg, g.reloadProg, g.enterFrag, g.leaveFrag, g.enter, g.leave,
+   g.epilogueFrag, g.epilogueFrag (last := false)] ++
+  (g.prologue.zipIdx.map fun (s, k) => g.enterStep k s) ++
+  (g.epilogue.zipIdx.map fun (s, k) => g.leaveStep k s) ++
+  match cfg.checked with
+  | .ok c => [Frame.enter c, Frame.leave c, Frame.epilogue c, Frame.epilogue c (last := false)]
+  | .error _ => []
+
+#guard (shapeCfgs ++ generated).all fun cfg => (publicFrags cfg).all reportsWrites
+-- The exact clobbers of the prologue and epilogue code are within the reported contracts.
+#guard (shapeCfgs ++ generated).all fun cfg =>
+  let g := geometry cfg
+  g.enterFrag.clobbers.xregs.all (g.enterClobbers.xregs.contains ·) &&
+  g.leaveFrag.clobbers.xregs.all (g.leaveClobbers.xregs.contains ·)
+-- The scan catches empty clobbers (as the pieces had before): the prologue moves `sp`, and the
+-- epilogue reloads the record.
+#guard !reportsWrites { (geometry leafSaves).enterFrag with clobbers := {} } &&
+  !reportsWrites { (geometry callerLocal).leaveFrag with clobbers := { sp := true } } &&
+  !reportsWrites { (geometry realignedPage).enterFrag with clobbers := { sp := true } }
+
 -- The checks catch a wrong row: a prologue whose `.cfi_offset` is off by 8, one without its
 -- `.cfi_def_cfa`, and an epilogue without a `.cfi_restore`.
 def mutate (f : AArch64Asm.Fragment) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
