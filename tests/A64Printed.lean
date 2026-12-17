@@ -4,13 +4,15 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import A64ProgramTests
 import A64FrameTests
+import A64VarargsTests
 
 /-!
 # The printed AArch64 test programs (`lake exe a64-printed DIR`)
 
 Writes the programs of `A64ProgramTests` (`forms`, `pauthForms`, `gotForms`, `aligned`,
 `sample`) and `A64FrameTests.framesProgram` (`frames`: `Frame.function`'s output for
-configurations of every frame shape, with their CFI) as GNU `as` source into `DIR`, one `NAME.s`
+configurations of every frame shape, with their CFI) and
+`A64VarargsTests.vaProgram` (`varargs`: every shape of `va_start`'s code) as GNU `as` source into `DIR`, one `NAME.s`
 each, and their `.text` layouts (`textLayout`): `DIR/sizes`,
 a line `NAME SIZE` per program with the size of its `.text` in bytes, and `DIR/NAME.labels`, a
 line `LABEL OFFSET` per label of its `.text`, and `DIR/NAME.map`, a line `OFFSET LENGTH x|d` per
@@ -25,7 +27,8 @@ open VerifiedAsm A64ProgramTests
 def programs : List (String × String × AArch64Asm.Program) :=
   [("forms", "", forms), ("pauth", "\t.arch_extension pauth\n", pauthForms),
    ("got", "", gotForms), ("aligned", "", aligned), ("sample", "", sample),
-   ("frames", "", A64FrameTests.framesProgram)]
+   ("frames", "", A64FrameTests.framesProgram),
+   ("varargs", "", A64VarargsTests.vaProgram)]
 
 def main (args : List String) : IO UInt32 := do
   let [dir] := args | IO.eprintln "usage: a64-printed DIR"; return 2

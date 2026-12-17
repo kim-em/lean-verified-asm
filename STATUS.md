@@ -450,7 +450,7 @@
       that the table is the generated one, and that a type a compiler rejects (`unsupported`,
       left out with its cases) is listed in `differences.tsv`. The `va` rows are the `va_list` cursors and the
       save areas' 16-byte alignment; where GCC put the save areas is a diagnostic (`vaaddr`). The
-      passing rows are asserted by 17.6 and 17.7.
+      passing rows are asserted by 17.6, and the `va` rows by 17.7.
     - x86-64 is unchanged for the types it could express: the calls and frames harness
       generators write byte-identical output for the CI seeds, `CallTests`' assertions are
       kept, and every theorem statement is kept up to the renames (Notes for consumers). A
@@ -515,9 +515,29 @@
       `ret_indirect_iff` and `unnamed_eq`.
     - `tests/A64AbiTsvTests.lean` checks every `arg`, `ret`, `callee`, `retcaller`, `psabi` and
       `asm` row of the three probe tables against `classify` (19034, 598, 3006, 598, 324 and 60
-      rows), all passing; `scripts/check-abi-tsv.py` lists those probes as asserted (only `va`,
-      17.7, is pending) and checks `narrowTable` against `narrowcall.c`.
+      rows), all passing; `scripts/check-abi-tsv.py` lists those probes as asserted and checks
+      `narrowTable` against `narrowcall.c`.
       `tests/A64CallTests.lean` has the plan's fixed cases, with GCC's locations hard-coded.
+  - **17.7: varargs** (branch `m17-a64-varargs`; `docs/CALLS.md`, "AAPCS64 variadic
+    functions").
+    - New `AArch64Asm/Call/Varargs.lean`: `Varargs.Start.ofSignature` (the named parameters'
+      classification, refusing FP and x87 ones), `FrameConfig.ofSignature`, `VaList`, `Addr`,
+      `Scratch`, `StartOps`, `StartOps.check`, `StartOps.clobbers` and `Varargs.startRaw`, with
+      x86-64's shapes and a scratch pair; and `Geometry.vaOps` (a `VaStart`: the frame's own
+      `Start` and operands, proved to be the geometry's) with `Frame.vaStart`, and
+      `Geometry.slotAddr`, from one computed `Geometry` (`Frame.vaOps` and `Frame.slotAddr`
+      wrap them for a checked frame). The code stores through the `va_list`'s base when its displacement is a
+      multiple of 8 in `[0, 16352]`, else through the address scratch. It shares step 17.4's
+      `Frame.movInto` (which replaces 17.4's `movX16`, now `movInto .X16`) and `movShift`.
+      Proved: `grOffs_eq`,
+      `stackOffset_eq`, `ofSignature_start`, `gpArea_end_aligned`, `vaList_offs`,
+      `VaStart.start_unique`, `VaStart.cursor_eq_save`, `grTop_eq_cfa` and `vrTop_eq`
+      (`__vr_top = E − alignUp G 16`, GCC's value) for a frame's `VaStart` in every shape, `direct_offsets` and `direct_iff`.
+    - `tests/A64AbiTsvTests.lean` checks all 3025 `va` rows of the three probe tables against
+      the model (`vaFailures`), in four frame shapes; `scripts/check-abi-tsv.py` lists `va` as
+      asserted, and nothing is pending. `tests/A64VarargsTests.lean` has the plan's `#guard`s
+      and every refusal; its `vaProgram` passes `AArch64Asm.check`, and `tests/aarch64/printed.sh`
+      assembles it.
 
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
@@ -2230,7 +2250,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
 | Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); AArch64's description, geometry and check done (17.3: `AArch64Asm.Frame.Config`, `AArch64Asm.Frame.Layout`), and its frame code and CFI emitter (17.4: `AArch64Asm.Frame.Code`); the rest 17 (FP saves: 18) |
-| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier done for integer, pointer and non-HFA composite arguments (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); varargs and the calls harness 17 (HFAs and FP arguments: 18) |
+| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier done for integer, pointer and non-HFA composite arguments (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` done (17.7: `AArch64Asm.Call.Varargs`, the `va` rows of the probe tables checked); the calls harness 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |

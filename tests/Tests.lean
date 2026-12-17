@@ -7,6 +7,7 @@ import Encoding.Unit
 import CallTests
 import A64AbiTsvTests
 import A64CallTests
+import A64VarargsTests
 import BuiltinTests
 import BlockTests
 import HardeningTests

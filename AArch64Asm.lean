@@ -21,3 +21,4 @@ public import AArch64Asm.Interface
 public import AArch64Asm.Driver
 public import AArch64Asm.Call.Classify
 public import AArch64Asm.Call.Properties
+public import AArch64Asm.Call.Varargs
