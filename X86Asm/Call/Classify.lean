@@ -229,7 +229,7 @@ nothing in a structure, and an INTEGER leaf on the first byte of a union (GCC's 
 where the psABI is silent; GCC before 12 also counted zero-width bit-fields of structures). -/
 def Member.contribsList (k : AggKind) (sz : Nat) : List Member → (abs : Nat) → List Leaf
   | [], _ => []
-  | .field o t _ :: ms, abs => CType.contribs t (abs + o) ++ Member.contribsList k sz ms abs
+  | .field o t _ _ :: ms, abs => CType.contribs t (abs + o) ++ Member.contribsList k sz ms abs
   | .bitfield _ _ bo w _ :: ms, abs =>
       (if w = 0 then
         (match k with
@@ -288,8 +288,8 @@ inductive GccRule where
   /-- A flexible array member is ignored. Clang (18) passes some structures with one
   differently, for example `struct { int i; double d[]; }` (GCC: `%rdi`). -/
   | flexibleArrayMember
-  /-- A union with a member whose alignment comes from an `aligned` attribute (higher than
-  that of its scalars): GCC passes all the union's bytes, while Clang (18) passes only those
+  /-- A union with a member whose alignment comes from an `aligned` attribute, an `aligned`
+  typedef or the member's own `_Alignas` (higher than that of its scalars): GCC passes all the union's bytes, while Clang (18) passes only those
   of that member, losing the others' bytes; for `union { struct __attribute__((aligned(16)))
   { float f; } a; float p[3]; }` Clang returns only `p[0]` of the first eightbyte. -/
   | unionOverAlignedMember
@@ -340,7 +340,7 @@ def CType.posAlign : CType → Nat
 
 def Member.posAlignList (k : AggKind) : List Member → Nat
   | [] => 1
-  | .field _ t _ :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
+  | .field _ t _ _ :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
   | .bitfield _ _ _ w _ :: ms =>
       max (if k = .union && w > 0 then 8 else 1) (Member.posAlignList k ms)
   | .flexible _ _ :: ms => Member.posAlignList k ms
@@ -356,7 +356,7 @@ def CType.hasOverAligned : CType → Bool
 
 def Member.anyOverAligned : List Member → Bool
   | [] => false
-  | .field _ t _ :: ms => CType.hasOverAligned t || Member.anyOverAligned ms
+  | .field _ t _ _ :: ms => CType.hasOverAligned t || Member.anyOverAligned ms
   | _ :: ms => Member.anyOverAligned ms
 end
 
@@ -382,7 +382,7 @@ def CType.dataMask : CType → Nat
 
 def Member.dataMaskList : List Member → Nat
   | [] => 0
-  | .field o t _ :: ms => (CType.dataMask t <<< o) ||| Member.dataMaskList ms
+  | .field o t _ _ :: ms => (CType.dataMask t <<< o) ||| Member.dataMaskList ms
   | .bitfield _ _ bo w named :: ms =>
       (if named && w > 0 then ((1 <<< ((bo + w + 7) / 8 - bo / 8)) - 1) <<< (bo / 8) else 0) |||
         Member.dataMaskList ms
@@ -395,7 +395,7 @@ data. -/
 def Member.paddingOverlap (ms : List Member) : Nat :=
   let all := Member.dataMaskList ms
   ms.foldl (fun acc m => match m with
-    | .field o t _ =>
+    | .field o t _ _ =>
         let ext := ((1 <<< t.size) - 1) <<< o
         let pad := ext ^^^ (ext &&& (CType.dataMask t <<< o))
         acc ||| (pad &&& all)
@@ -418,7 +418,7 @@ def CType.paddingOverlapMask : CType → (abs : Nat) → Nat
 
 def Member.paddingOverlapMaskList : List Member → (abs : Nat) → Nat
   | [], _ => 0
-  | .field o t _ :: ms, abs => CType.paddingOverlapMask t (abs + o) ||| Member.paddingOverlapMaskList ms abs
+  | .field o t _ _ :: ms, abs => CType.paddingOverlapMask t (abs + o) ||| Member.paddingOverlapMaskList ms abs
   | _ :: ms, abs => Member.paddingOverlapMaskList ms abs
 end
 
@@ -452,10 +452,10 @@ def CType.gccRules : CType → (abs al : Nat) → List GccRule
 
 def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List GccRule
   | [], _ => []
-  | .field o t a :: ms, abs =>
-      -- the member itself is over-aligned when its declared (typedef) alignment is above its
-      -- scalars', and so is any aggregate inside it
-      (if k = .union && (a > CType.posAlign t || CType.hasOverAligned t) then [.unionOverAlignedMember]
+  | .field o t a aa :: ms, abs =>
+      -- the member itself is over-aligned when its declared (typedef) alignment or its own
+      -- `_Alignas` is above its scalars', and so is any aggregate inside it
+      (if k = .union && (max a aa > CType.posAlign t || CType.hasOverAligned t) then [.unionOverAlignedMember]
         else []) ++
         CType.gccRules t (abs + o) a ++ Member.gccRulesList k ms abs
   | .bitfield _ _ _ w named :: ms, abs =>

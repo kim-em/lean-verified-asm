@@ -551,7 +551,7 @@ def predict (e : Entry) (item : String) : Except String String :=
   else if item == "alignof" then .ok (toString e.align)
   else if item.startsWith "offsetof." then
     match e.member (item.drop 9).toString with
-    | some (.field off _ _) | some (.flexible off _) => .ok (toString off)
+    | some (.field off _ _ _) | some (.flexible off _) => .ok (toString off)
     | _ => .error "no such field"
   else if item.startsWith "bits." then
     match e.member (item.drop 5).toString with
@@ -663,7 +663,7 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
 -- `{char a; long_a16 b : 3; char c}`: b at bit 128, c at 17.
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 true 3 true (typeAlign := 16), .field .char]
-  san t == (32, 16, 16) && members t == [.field 0 .char 1, .bitfield .b8 true 128 3 true, .field 17 .char 1]
+  san t == (32, 16, 16) && members t == [.field 0 .char 1 0, .bitfield .b8 true 128 3 true, .field 17 .char 1 0]
 
 -- Natural alignment 16 from a zero-length array and from an aligned empty member.
 #guard san (Layout.struct .aapcs64 [.field .long, .field (.array .int128 0 0)]) == (16, 16, 16)
@@ -675,11 +675,11 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 false 1 false, .field .char]
     (packed := true)
-  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char 1)
+  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char 1 0)
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 false 1, .field .char]
     (packed := true)
-  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char 1)
+  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char 1 0)
 #guard san (Layout.struct .aapcs64 [.field .char, .bitfield .b8 false 0 false, .field .char]
   (packed := true)) == (16, 8, 8)
 #guard san (Layout.struct .aapcs64 [.field .char, .bitfield .b8 true 3 true (typeAlign := 16), .field .char]
@@ -689,7 +689,7 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
 -- `{char c; i128_a8 v}` (`typedef __int128 i128_a8 __attribute__((aligned(8)))`) has `v` at 8.
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .field .int128 (typeAlign := 8)]
-  san t == (24, 8, 8) && (members t).getLast? == some (Member.field 8 .int128 8)
+  san t == (24, 8, 8) && (members t).getLast? == some (Member.field 8 .int128 8 0)
 -- A bit-field of a typedef that lowers the alignment: a 16-byte container at a multiple of 8
 -- (`{long a; char c; i128_a8 v : 100}` has `v` at bit 72, 24/8) and the typedef's alignment for
 -- the aggregate, natural alignment included.
@@ -707,7 +707,7 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
   let a8 : CType := .agg .struct 16 8 (members s16) 16
   let t := Layout.struct .aapcs64 [.field .char, .field s16 (typeAlign := 8)]
   a8.wf && san a8 == (16, 8, 16) && t.wf && san t == (24, 8, 8) &&
-    (members t).getLast? == some (Member.field 8 s16 8)
+    (members t).getLast? == some (Member.field 8 s16 8 0)
 -- An array of a scalar typedef carries the typedef's alignment: `i128_a8 a[2]` is 32/8, so
 -- `{char c; i128_a8 a[2]}` has `a` at 8 and is 40/8 (GCC 15.2 probe `s_c_i128a8_arr2`).
 #guard
@@ -716,9 +716,13 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
     san (Layout.struct .aapcs64 [.field .char, .field a]) == (40, 8, 8)
 -- The field keeps its declared (typedef) alignment, which packing does not reduce.
 #guard members (Layout.struct .aapcs64 [.field .char, .field .int128 (typeAlign := 8)] (packed := true))
-  == [.field 0 .char 1, .field 1 .int128 8]
--- while `_Alignas` only raises it.
+  == [.field 0 .char 1 0, .field 1 .int128 8 0]
+-- while `_Alignas` only raises it, and is kept apart from the type's alignment, packed or not.
 #guard san (Layout.struct .aapcs64 [.field .char, .field .int128 8]) == (32, 16, 16)
+#guard members (Layout.struct .aapcs64 [.field .char, .field .int 16] (packed := true))
+  == [.field 0 .char 1 0, .field 16 .int 4 16]
+#guard members (Layout.union .aapcs64 [.field (.array .float 4 0) 16, .field (.array .float 3 0)])
+  == [.field 0 (.array .float 4 0) 4 16, .field 0 (.array .float 3 0) 4 0]
 -- An array's natural alignment counts its element type's modifiers.
 #guard (CType.array (Layout.struct .aapcs64 [.field .long] (minAlign := 16)) 1 0).naturalAlign == 16
 #guard san (Layout.struct .aapcs64

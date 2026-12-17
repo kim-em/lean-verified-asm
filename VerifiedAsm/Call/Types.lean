@@ -137,8 +137,11 @@ inductive Member where
   with: `ty.align`, or that of an `aligned` typedef of it, which can be lower
   (`typedef struct A A4 __attribute__((aligned(4)))`) or higher. Packing does not reduce it; it
   is what "the field is aligned" means for the x86-64 GCC-compatibility rules
-  (`GccRule.misalignedAggregate`). `Layout.struct` and `Layout.union` set it. -/
-  | field (offset : Nat) (ty : CType) (align : Nat)
+  (`GccRule.misalignedAggregate`). `alignAs` is the member's own `_Alignas` or `aligned`
+  attribute, `0` if it has none, kept apart from `align` because it is not the type's: it
+  survives packing, and the x86-64 GCC-compatibility rules see it
+  (`GccRule.unionOverAlignedMember`). `Layout.struct` and `Layout.union` set both. -/
+  | field (offset : Nat) (ty : CType) (align alignAs : Nat)
   /-- A bit-field of declared type `unit`, occupying bits
   `[bitOffset, bitOffset + width)` of the aggregate (bit `8 * k + j` is bit `j` of byte `k`).
   Unnamed bit-fields are padding in C; they are kept because they still occupy bytes. -/
@@ -203,7 +206,8 @@ def wf : CType → Bool
 
 def wfMembers (sz : Nat) : List Member → Bool
   | [] => true
-  | .field off t a :: ms => wf t && isPow2 a && off + t.size ≤ sz && wfMembers sz ms
+  | .field off t a aa :: ms =>
+      wf t && isPow2 a && (aa == 0 || isPow2 aa) && off + t.size ≤ sz && wfMembers sz ms
   | .bitfield u _ bo w _ :: ms =>
       w ≤ 8 * u.bytes && bo + w ≤ 8 * sz && wfMembers sz ms
   | .flexible off e :: ms => wf e && off ≤ sz && wfMembers sz ms
@@ -312,7 +316,7 @@ def placeStruct (rules : LayoutRules) (packed : Bool) (st : State) : Decl → St
       let a := memberAlign packed (typeAlignOr t ta) aa
       let off := alignUp ((st.bit + 7) / 8) a
       { bit := 8 * (off + t.size), align := max st.align a,
-        members := st.members ++ [.field off t (typeAlignOr t ta)] }
+        members := st.members ++ [.field off t (typeAlignOr t ta) aa] }
   | .flexible e aa ta =>
       let a := memberAlign packed (typeAlignOr e ta) aa
       let off := alignUp ((st.bit + 7) / 8) a
@@ -335,7 +339,7 @@ def union (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
     (minAlign : Nat := 1) : CType :=
   let step (st : Nat × Nat × List Member) : Decl → Nat × Nat × List Member
     | .field t aa ta => (max st.1 t.size, max st.2.1 (memberAlign packed (typeAlignOr t ta) aa),
-        st.2.2 ++ [.field 0 t (typeAlignOr t ta)])
+        st.2.2 ++ [.field 0 t (typeAlignOr t ta) aa])
     | .flexible _ _ _ => st
     | .bitfield u s w named ta =>
         (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed u w named ta),

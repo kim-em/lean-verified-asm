@@ -254,6 +254,12 @@ def run : StateT (Array String) IO Unit := do
   check "gccRules: union member over-aligned by its typedef"
     (ua.size == 16 && ua.align == 16 && classifyType ua == [.sse, .sse] &&
       rules [ua] == [.unionOverAlignedMember])
+  -- `union { _Alignas(16) float a[4]; float p[3]; }` is 16/16 and GCC 14 passes it in `%xmm0`,
+  -- `%xmm1`; the member is over-aligned by its `_Alignas`.
+  let uas := Layout.union .amd64 [.field (.array .float 4 0) 16, .field (.array .float 3 0)]
+  check "gccRules: union member over-aligned by _Alignas"
+    (uas.size == 16 && uas.align == 16 && classifyType uas == [.sse, .sse] &&
+      rules [uas] == [.unionOverAlignedMember])
   check "gccRules: aggregate aligned for its typedef"
     (a4.size == 12 && a4.align == 4 && rules [a4] == [] && classifyType a4 == [.sse, .noClass])
   check "gccRules: unnamed bit-field"

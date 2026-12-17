@@ -3,3 +3,5 @@
 # fails on any other difference, and on a listed row on which the versions agree.
 unsupported	z_bf0_flex	-	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
 unsupported	z_bf0_flex16	-	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
+asm	narrowcall	c_stack	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2
+asm	narrowcall	e_stack	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2

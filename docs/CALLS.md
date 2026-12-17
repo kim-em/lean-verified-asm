@@ -66,7 +66,8 @@ x86-64 callers leave at 0, are of three kinds:
   flexible member's: its element type), in place of the type's own, lower or higher
   (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8, so `{char c; i128_a8 v}` has
   `v` at 8); `packed` drops it (GCC, x86-64 and AArch64 alike). A field keeps it after layout
-  (`Member.field`'s `align`, not reduced by packing), and `GccRule.misalignedAggregate` judges
+  (`Member.field`'s `align`, not reduced by packing; the member's own `_Alignas` is kept apart,
+  in `alignAs`), and `GccRule.misalignedAggregate` judges
   the field's offset by it: `struct { float f; A4 a; }`, with `struct A { float x; }
   __attribute__((aligned(8)))` and `typedef struct A A4 __attribute__((aligned(4)))`, has `a` at
   4, aligned, and GCC passes it in `%xmm0`. (A scalar field at an offset its typedef allows but
@@ -163,17 +164,14 @@ not `c2lean.py`'s output, if a TSV's compiler ID does not match its directory an
 `results.tsv`, if a baseline table (`arm-15.2.1`, `ubuntu-15.2.0`, `ubuntu-13.3.0`) is missing,
 if a TSV repeats a row's key, or if the compilers' results differ on a row not listed, with its reason, in
 `tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `fpdrop`, `retext`, `retx0` and
-`vaaddr` rows, which are not ABI facts, are not compared; an `asm` row is compared as the sorted
-multiset of its instructions with each general register reduced to its width, `ldrsb w, [sp]`,
-since GCC 13.3 and 15.2 schedule and allocate registers differently in `c_stack` and `e_stack`
-but make the same loads, stores and extensions). Each row is compared across every
-compiler that generated its case, so a compiler that rejected a type does not hide a
-disagreement between the others. An
+`vaaddr` rows, which are not ABI facts, are not compared; an `asm` row is compared as its exact
+instruction text, and GCC 13.3's `c_stack` and `e_stack`, the same loads, stores and extensions
+as GCC 15.2's in another order and with other registers for the intermediate values, are listed).
+Each row is compared across every compiler that generated its case, so a compiler that rejected
+a type does not hide a disagreement between the others, and a table may have no row, other than
+its `unsupported` one, for a case its compiler did not generate. An
 `unsupported` row is accepted only when `differences.tsv` lists it: GCC 13.3 rejects `z_bf0_flex`
-and `z_bf0_flex16`, a flexible array member after only an unnamed zero-width bit-field. A type
-added after a table's probe run is listed, with its reason, in `tests/aarch64/abi/unmeasured.tsv`,
-and is left out of what that table must have, as a rejected type is (the table must have none of
-its rows): the GCC 13.3 run predates `s_c_i128a8_arr2` and `s_c_la4_arr3`.
+and `z_bf0_flex16`, a flexible array member after only an unnamed zero-width bit-field.
 
 To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as
 `qemu-aarch64 -L SYSROOT`): `tests/aarch64/abi/run.sh CC OUT`, which needs bash and python3, then
@@ -182,10 +180,7 @@ copy `OUT/results.tsv` and `OUT/compiler.txt` into `tests/aarch64/abi/<name>-<ve
 `scripts/check-abi-tsv.py --write`, which regenerates the table. The tables here were made with
 the Arm GNU Toolchain 15.2.Rel1 GCC under QEMU (`aarch64-cross`, `scripts/setup-aarch64-cross.sh`)
 and Ubuntu's `aarch64-linux-gnu-gcc-15` (15.2.0-16ubuntu1), each with `JOBS=16`, and with Ubuntu
-24.04's native `gcc-13` (13.3.0-6ubuntu2~24.04.2) on a hosted AArch64 runner, with `JOBS=4`. In the
-GCC 13.3 table, the `fpdrop` rows, which that run wrote under the old key (the type, the register
-as the value), were rewritten to the current key from the same case's `arg` rows, where the type
-names one argument.
+24.04's native `gcc-13` (13.3.0-6ubuntu2~24.04.2) on a hosted AArch64 runner, with `JOBS=4`.
 
 ## Classification (`classifyType`)
 
@@ -253,7 +248,7 @@ interoperate with code from other compilers can warn about or reject those signa
 | `unionBitfield` | the misalignment rule for bit-fields of unions | silent |
 | `emptyAggregate` | size-0 aggregates take no register and no stack | GNU extension |
 | `flexibleArrayMember` | flexible array members are ignored | Clang passes some such structures differently: `struct { int i; double d[]; }` |
-| `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute, or an `aligned` typedef raising its alignment above its scalars' (`Member.field`'s `align`) | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
+| `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute, or an `aligned` typedef or its own `_Alignas` raising its alignment above its scalars' (`Member.field`'s `align` and `alignAs`) | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
 | `unionPaddingOverlap` | a union (at any depth, of at most 16 bytes) with a member that has padding, a byte inside the member holding none of its data, where another member has data; the data of a member is the value bytes of its scalars (not the 6 padding bytes of a `long double`) and its named bit-fields | Clang passes, in an SSE eightbyte, only the data of one member, losing the bytes of the others that lie in its padding: `union { struct { float f; double d; } a; float p[4]; }` comes back from Clang 15 with only `p[0]` in `%xmm0`, not `p[1]` (in `a`'s padding), and likewise for `p[3]` with `struct { double d; float f; }`. Listed only when such a byte is in an SSE eightbyte of an argument or return value passed in registers: Clang passes INTEGER eightbytes whole, and both compilers copy a union passed in memory |
 | `int128OnStack` | an `__int128` argument on the stack while one INTEGER register is left (counting a hidden return pointer), or in a slot padded to be 16-aligned | Clang doesn't give later INTEGER arguments that register (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang 18 (Clang 15 passes the low half of the `__int128` in `%r9`). Clang 15 aligns the slot to 8: `f(6 × long, int, __int128)` has the `__int128` at 16 for GCC, at 8 for Clang 15. Otherwise, as in `f(6 × long, __int128, long)`, they agree |
 | `float128InAggregate` | an aggregate containing a `_Float128` | Clang merges its SSEUP with other members' classes differently: a packed `union { __float128 q; struct { float f; double d; } s[1]; }` takes two SSE registers with GCC, one with Clang 18; Clang 15 also differs on `struct { __float128 q; }` |

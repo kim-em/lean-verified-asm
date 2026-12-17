@@ -160,7 +160,7 @@ def maskOf : CType → Array Nat
   | .agg _ sz _ ms _ => membersMask sz ms
 def membersMask (sz : Nat) : List Member → Array Nat
   | [] => Array.replicate sz 0
-  | .field off t _ :: ms => orAt (membersMask sz ms) off (maskOf t)
+  | .field off t _ _ :: ms => orAt (membersMask sz ms) off (maskOf t)
   | .bitfield _ _ bo w named :: ms =>
       if named then orAt (membersMask sz ms) 0 (bitMask sz bo w) else membersMask sz ms
   | .flexible _ _ :: ms => membersMask sz ms
@@ -190,16 +190,16 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
   for (f, m) in fields.zip members do
     let fname := s!"f{i}"
     match f, m with
-    | .ty t, .field off _ _ =>
+    | .ty t, .field off _ _ _ =>
         body := body ++ s!"  {t.name} {fname};\n"
         fixes := fixes ++ t.fixes.map fun (p, k) => (s!".{fname}{p}", k)
         checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
-    | .arr t n, .field off _ _ =>
+    | .arr t n, .field off _ _ _ =>
         body := body ++ s!"  {t.name} {fname}[{n}];\n"
         for j in [0:n] do
           fixes := fixes ++ t.fixes.map fun (p, k) => (s!".{fname}[{j}]{p}", k)
         checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
-    | .arrs t ds, .field off _ _ =>
+    | .arrs t ds, .field off _ _ _ =>
         body := body ++ s!"  {t.name} {fname}{String.join (ds.map fun n => s!"[{n}]")};\n"
         let idx := ds.foldr (fun n acc => (List.range n).flatMap fun j => acc.map (s!"[{j}]" ++ ·))
           [""]

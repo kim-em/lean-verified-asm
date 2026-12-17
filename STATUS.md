@@ -440,9 +440,9 @@
       table `c2lean.py` generates from the probe's declarations), and all of them match.
       GCC 13.3 (Ubuntu 24.04's native `gcc-13` on a hosted AArch64 runner) is measured, which
       completes 17.0b: it agrees with 15.2 on every `arg` and `ret` row and every layout; it
-      rejects `z_bf0_flex` and `z_bf0_flex16` (`differences.tsv`); its run predates the two
-      round-6 types (`unmeasured.tsv`, until the next run); and its `asm` rows differ only in
-      instruction order and registers (compared as multisets, registers reduced to their width).
+      rejects `z_bf0_flex` and `z_bf0_flex16`; and its `asm` rows for `c_stack` and `e_stack`
+      differ only in instruction order and the registers of intermediate values (both listed in
+      `differences.tsv`; `asm` rows are compared exactly).
       `scripts/check-abi-tsv.py` (arm job, `AArch64: ABI probe tables`) checks the compiler IDs,
       that the compilers agree, that each TSV has exactly the `layout`, `arg`, `callee`, `va`,
       `ret` and `retcaller` rows the generator expects, that every replay (`callee`,
@@ -2237,10 +2237,12 @@ this library at `076f3f98` (the milestone-13 split):
   - `CType.array` has a third field, `elemAlign`, the alignment of an `aligned` typedef of a
     scalar element type (`0` otherwise): a pattern `.array e n` becomes `.array e n _`, and a
     construction gives it (`.array .int128 2 8` for `i128_a8 a[2]`, `.array .float 4 0`).
-  - `Member.field` has a third field, `align`, the field's declared (typedef) alignment, not
-    reduced by packing: a pattern `.field o t` becomes `.field o t _`, and a hand-built
-    member gives it (`t.align` without a typedef). `GccRule.misalignedAggregate` judges a
-    nested aggregate's offset by it.
+  - `Member.field` has two more fields: `align`, the field's declared (typedef) alignment, not
+    reduced by packing, and `alignAs`, its own `_Alignas` or `aligned` attribute (`0` if none).
+    A pattern `.field o t` becomes `.field o t _ _`, and a hand-built member gives both
+    (`t.align` and `0` without modifiers). `GccRule.misalignedAggregate` judges a nested
+    aggregate's offset by `align`; `GccRule.unionOverAlignedMember` also fires for a union
+    member whose `alignAs` is above its scalars' alignment.
   - x86-64: a union bit-field of more than 8 bytes (`BitUnit.b16`) is INTEGER when it starts
     an eightbyte, as GCC passes it (`unionBitfieldAligned`); no other classification changes.
   - `Decl.bitfield` and `Member.bitfield` take a `BitUnit` (`b1`, `b2`, `b4`, `b8`, `b16`) in
