@@ -545,13 +545,21 @@ def checked (cfg : FrameConfig) : Option CheckedFrameConfig :=
 
 /-! ## Deliberately broken fragments: each must be reported -/
 
+/-- `p` with each single reload `ldr r, [sp, #k]` of `r` replaced by `add x16, x16, #0`, and the
+number replaced. -/
+def dropReload (r : XReg) (p : Code) : Code × Nat :=
+  p.foldr (init := ([], 0)) fun d (acc, n) =>
+    match d with
+    | .instr ⟨.W64, .LDR (.low (.reg r') .W64) _⟩ =>
+      if r' == r then (addImm (xs .X16) (xs .X16) 0 :: acc, n + 1) else (d :: acc, n)
+    | _ => (d :: acc, n)
+
 /-- The checks report problems for a broken fragment on at least one of a few states. -/
 def negatives : G (List (String × Bool)) := do
   let cfg : FrameConfig :=
     { framePointer := true, saved := [.x19, .x20, .x21],
       slots := [{ size := 48 }, { size := 8, purpose := .outgoingArgs }], start := some ⟨2, 0⟩ }
-  let short : FrameConfig := { cfg with saved := [.x19, .x20] }
-  let (some c, some cs) := (checked cfg, checked short) | return [("configs", false)]
+  let some c := checked cfg | return [("configs", false)]
   let g := geometry cfg
   let mut found : Array Bool := #[]
   let mut clean := true
@@ -573,9 +581,11 @@ def negatives : G (List (String × Bool)) := do
       | .defCfaOffset o => .defCfaOffset (o + 16) | d => d)).1.isEmpty
     -- a prologue claiming no clobbers
     hits := hits.push !(checkEnter c ctx wins s0 { en with clobbers := {} }).1.isEmpty
-    -- an epilogue missing the reload of x21 (the epilogue of a frame without it)
-    hits := hits.push !(checkEpi c ctx wins bodyRow sb
-      { epilogue c with prog := (epilogue cs).prog }).isEmpty
+    -- the epilogue with its reload of x21 alone replaced by `add x16, x16, #0` (the same size,
+    -- writing only x16, which it clobbers anyway): the x21 restoration check must report it
+    let (noX21, k) := dropReload .X21 (epilogue c).prog
+    hits := hits.push (k == 1 && (checkEpi c ctx wins bodyRow sb
+      { epilogue c with prog := noX21 }).contains "x21 is not restored")
     -- an adjustment leaving sp misaligned without accessing memory
     let mis := allocProg 8 ++ deallocProg 8
     hits := hits.push (match runP mis sb (atIndex mis.length) with

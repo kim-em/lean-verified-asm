@@ -55,9 +55,10 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   call-site states `Pre` (each in `FrameInvS` with the outgoing arguments at the body area's
   bottom), given the callee's contract unless the call is skipped (`CalleeContract`: from the
   entry `AAPCS64.CallArgs`, every guarded aligned run stops at the first return to the
-  continuation with `AAPCS64.RetArgs` and the result facts `Mres t'` of the callee's entry
-  `t'`), reaches the continuation in `FrameInvS` with `Mres t'`, or skips the call (a null weak
-  reference) with only `x16` changed;
+  continuation with `AAPCS64.RetArgs`, the caller's locals still in their place (`LocalArea`),
+  and the result facts `Mres t'` of the callee's entry `t'`), reaches the callee's actual entry
+  `t'` and from there the continuation in `FrameInvS` with `Mres t'`, or skips the call (a null
+  weak reference) with only `x16` changed;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer`;
 * `StartContract s o`: `Varargs.startRaw s o` (so `Frame.vaStart`) stores the `va_list` of
@@ -65,7 +66,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 
 Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`,
 `AlignedVeneer.refl`, `frameInv_eq`, `FrameInvS.toFrameInv`, `FrameInvS.body_nonempty` (the body
-area's footprint is fixed), `CallRule.callee_of_skipped` and `CalleeContract.of_eq` (the call
+area's footprint is fixed), `Geometry.bodyArea_of_parts` (the memory a callee returns is the body
+area `FrameInvS` needs back), `CallRule.callee_of_skipped` and `CalleeContract.of_eq` (the call
 rule's callee premise asks nothing of a skipped call, and only of the caller's call-site states),
 `FrameInvS.sp_aligned` (`sp` is 16-byte aligned in the body of every frame, realigned or not),
 `FrameInvS.vaStart_operands` (a frame's `VaStart` operands evaluate, in the body, to the
@@ -310,6 +312,26 @@ bytes, owned, and satisfying `S`. The footprint is fixed whatever `S` says, so `
 body bytes out of the frame (to be claimed by the rest, say a GOT slot) nor claim others. -/
 def BodyArea (E : BitVec 64) (S : Mem 64 → Prop) : Mem 64 → Prop :=
   fun m => Owned g.A_b (g.bodyAddr E) m ∧ S m
+
+/-- The locals' part of the body area, `[B + bodyBase + out, B + bodyBase + A_b)` (above the
+outgoing area), with contents `L`: exactly those bytes, owned, and satisfying `L`. A callee
+returns the caller's locals in it, so it cannot hand them over to the rest of memory. -/
+def LocalArea (E : BitVec 64) (L : Mem 64 → Prop) : Mem 64 → Prop :=
+  fun m => Owned (g.A_b - g.out) (g.bodyAddr E + .ofNat 64 g.out) m ∧ L m
+
+/-- The outgoing area, owned, and the locals' part with contents `L` make up the body area with
+contents `Owned out base ⋆ L`: the memory a callee returns (`CallRule`) is what `FrameInvS`
+needs back. -/
+theorem bodyArea_of_parts {E : BitVec 64} {L : Mem 64 → Prop} {m : Mem 64}
+    (hout : g.out ≤ g.A_b) (hA : g.A_b ≤ 2 ^ 64)
+    (h : (Owned g.out (g.bodyAddr E) ⋆ g.LocalArea E L) m) :
+    g.BodyArea E (Owned g.out (g.bodyAddr E) ⋆ L) m := by
+  obtain ⟨x, y, hu, hd, hx, hy, hL⟩ := h
+  refine ⟨?_, x, y, hu, hd, hx, hL⟩
+  have hs := Owned.split g.out (g.A_b - g.out) (g.bodyAddr E) (by omega)
+  rw [show g.out + (g.A_b - g.out) = g.A_b by omega] at hs
+  rw [hs]
+  exact ⟨x, y, hu, hd, hx, hy⟩
 
 end Geometry
 
@@ -578,18 +600,23 @@ call's stack arguments `args` at `base`:
   site's whole memory predicate**, which the state at the call satisfies, so the premise cannot
   hold vacuously; on the GOT path, `M.got sym = some slot`.
 * **the callee**, unless the call is skipped (a null weak reference, where no callee runs):
-  `CalleeContract` from `Pre`, with the callee's rest `Fr ⋆ L ⋆ outRest ⋆ R` (it gets the
-  frame's reservation `e`, unchanged, at `sp = B`, the arguments at `B`, and the frame's own
+  `CalleeContract` from `Pre`, with the callee's rest `Fr ⋆ LocalArea L ⋆ outRest ⋆ R` (it gets
+  the frame's reservation `e`, unchanged, at `sp = B`, the arguments at `B`, and the frame's own
   parts `Fr`, the locals, the rest of the outgoing area and the rest of memory as its untouched
-  rest) returned as `Fr ⋆ L' ⋆ outRest ⋆ R'` (`Fr` the same predicate; `L` now `L'`, the
-  callee's effects on the copies and the result buffer; the rest now
-  `R' = CallReady acc slot a R₀'`; `x19`–`x29` and `sp` as at the call, `x0`–`x18`, `x30` and
-  NZCV arbitrary) with the result facts `Mres t'` (about `x0`/`x1` and, through `L'`, memory).
+  rest) returned as `Fr ⋆ LocalArea L' ⋆ outRest ⋆ R'` (`Fr` the same predicate; the locals'
+  bytes still the locals' (`LocalArea` fixes their footprint, so a callee cannot move them into
+  `R'`), their contents now `L'`, the callee's effects on the copies and the result buffer; the
+  rest now `R' = CallReady acc slot a R₀'`; `x19`–`x29` and `sp` as at the call, `x0`–`x18`,
+  `x30` and NZCV arbitrary) with the result facts `Mres t'` (about `x0`/`x1` and, through `L'`,
+  memory). The returned memory is what `FrameInvS` needs back (`Geometry.bodyArea_of_parts`).
 * **the conclusion**: from every call-site state `s` satisfying `Pre`, every guarded aligned run
-  reaches the continuation `ret = P + callBytes`, with `sp` aligned, and either the call was
-  skipped (a nullable `sym` with a zero slot: only `x16`, now 0, changed) or, for the callee's
-  entry state `t'` the call reached, the frame is in `FrameInvS` with the body area's contents
-  `Owned out base ⋆ L'` and the rest `R'`, with `Mres t'`. -/
+  either reaches the continuation `ret = P + callBytes` with `sp` aligned, the call skipped (a
+  nullable `sym` with a zero slot: only `x16`, now 0, changed), or reaches the callee's entry
+  `st` (`Called a ret s st`, the state the call **actually** reaches, with the `x16`, `x17` and
+  NZCV the call left there), aligned, from which every guarded aligned run reaches the
+  continuation with `sp` aligned, the frame in `FrameInvS` with the body area's contents
+  `Owned out base ⋆ L'` and the rest `R'`, and `Mres st.data`: the result facts about that
+  entry. -/
 def CallRule (cfg : FrameConfig) : Prop :=
   ∀ (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
     (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
@@ -620,13 +647,17 @@ def CallRule (cfg : FrameConfig) : Prop :=
       AlignedVeneer X (P + off) a (fun m => m =⋆ Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R)) →
     (acc = .gotCall → M.got sym = some slot) →
     (¬skipped →
-      CalleeContract X a ret B e args (Fr ⋆ L ⋆ outRest ⋆ R) (Fr ⋆ L' ⋆ outRest ⋆ R') Pre Mres) →
+      CalleeContract X a ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
+        (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Pre Mres) →
     ∀ s, Pre s →
       Eventually (gstep alignedMachine SpAligned X)
-        (fun st => st.pc = ret ∧ SpAligned st.data ∧
-          if skipped then st.data = { s with regs := s.regs.setXReg .X16 0 }
-          else ∃ t', Called a ret s ⟨t', a⟩ ∧
-            FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t st.data ∧ Mres t' st.data)
+        (fun st => if skipped then
+            st.pc = ret ∧ SpAligned st.data ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
+          else Called a ret s st ∧ SpAligned st.data ∧
+            Eventually (gstep alignedMachine SpAligned X)
+              (fun st' => st'.pc = ret ∧ SpAligned st'.data ∧
+                FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t st'.data ∧ Mres st.data st'.data)
+              st)
         ⟨s, P⟩
 
 /-- `CallRule`'s callee premise holds outright for a skipped call (a null weak reference): the
