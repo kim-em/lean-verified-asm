@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Frame.Config
+public import AArch64Asm.Encode.BitMask
 
 /-!
 # AArch64 frame geometry
@@ -69,8 +70,8 @@ Proved here, for every configuration:
   is 16-byte aligned after every prologue and epilogue instruction, adjustments with no `sp`
   access included); `realign_aligned` for the realigned `sp`; `epilogue_returns` (the epilogue
   undoes the prologue exactly: no upward move passes the entry `sp`); `realign_step` (the
-  realignment's operands); `bodyBase_spec`;
-* encodability: `push_imm_ok`, `save_offsets_ok`, `alloc_encodable`;
+  realignment's operands, its mask an encodable logical immediate); `bodyBase_spec`;
+* encodability: `push_imm_ok`, `save_offsets_ok`, `alloc_encodable`, `realignMask_encodable`;
 * the extent: `gpSave_end` and `areas_disjoint` (the areas and the padding tile `[B, E)`);
 * realignment: `realignGap_le`, `realignGap_max`;
 * no wrap: `noWrap`;
@@ -480,6 +481,17 @@ theorem foldr_set_getD (l : List (Nat × Nat)) (a : Array Nat) (hk : ∀ p ∈ l
       · rename_i h; exact Array.getElem_setIfInBounds_ne h (Ne.symm hij)
       · rfl
 
+/-- The offset table of a placement: entry `i` is slot `i`'s offset (the first placement of `i`,
+0 if none), for `n` slots. One pass. -/
+def offsetTable (n : Nat) (placement : List (Nat × Nat)) : Array Nat :=
+  placement.reverse.foldl (fun a p => a.setIfInBounds p.1 p.2) (Array.replicate n 0)
+
+theorem placeEndSpecs_append (l₁ l₂ : List (Nat × SlotSpec)) (cur : Nat) :
+    placeEndSpecs (l₁ ++ l₂) cur = placeEndSpecs l₂ (placeEndSpecs l₁ cur) := by
+  induction l₁ generalizing cur with
+  | nil => rfl
+  | cons p l ih => obtain ⟨i, s⟩ := p; simp [placeEndSpecs, ih]
+
 /-! ## Shapes and steps from the sizes
 
 The shape and the steps depend on the configuration only through a few flags and sizes; these
@@ -536,6 +548,13 @@ def ngrn : Nat := match cfg.start with
   | some s => s.ngrn
   | none => 8
 
+/-- The named parameters' stack arguments, in bytes (0 for a function that is not variadic):
+`va_start`'s `__stack` is `E` plus this. AAPCS64 rounds each stacked argument to 8 bytes
+("Parameter passing rules", C.16), so `check` requires a multiple of 8. -/
+def namedStack : Nat := match cfg.start with
+  | some s => s.stackOffset
+  | none => 0
+
 /-- The general-purpose save area's size, `8 × (8 − NGRN)` (0 unless variadic). -/
 def G : Nat := match cfg.start with
   | some s => s.gpSize
@@ -581,7 +600,7 @@ def placement : List (Nat × Nat) := placeSpecs (cfg.outSpecs ++ cfg.localSpecs)
 def out : Nat := placeEndSpecs cfg.outSpecs 0
 
 /-- The end of the body's slots. -/
-def bodyEnd : Nat := placeEndSpecs (cfg.outSpecs ++ cfg.localSpecs) 0
+def bodyEnd : Nat := placeEndSpecs cfg.localSpecs cfg.out
 
 /-- The offset of slot `i` from the body base (0 out of range). This is the specification;
 `slotOffsets` holds all of them, computed once. -/
@@ -589,9 +608,7 @@ def slotOff (i : Nat) : Nat := (cfg.placement.lookup i).getD 0
 
 /-- Every slot's offset from the body base, indexed by slot (`slotOffsets_getD`: `slotOff`).
 One pass over the placement. -/
-def slotOffsets : Array Nat :=
-  cfg.placement.reverse.foldl (fun a p => a.setIfInBounds p.1 p.2)
-    (Array.replicate cfg.slots.length 0)
+def slotOffsets : Array Nat := offsetTable cfg.slots.length cfg.placement
 
 /-- The body area: its slots, outgoing area included, rounded up to 16. -/
 def A_b : Nat := alignUp cfg.bodyEnd 16
@@ -674,7 +691,8 @@ def areas (E : Nat) : List (Area × Nat × Nat) :=
 /-- The configurations milestone 17 supports:
 * no dynamic area, `alloca` or stack protector (milestone 21);
 * slot alignments up to a page (`2 ^ 12`);
-* at most 8 named general-purpose argument registers;
+* at most 8 named general-purpose argument registers, and named stack arguments of a multiple
+  of 8 bytes;
 * a frame, with the realignment gap, below 2 GiB (`N + realignMax < 2^31`). -/
 def check : Except String Unit :=
   if cfg.dynamic then .error "FrameConfig: a dynamic area is not supported on AArch64 yet"
@@ -685,6 +703,8 @@ def check : Except String Unit :=
     .error s!"FrameConfig: slot alignment 2^{cfg.maxLog2Align} is above a page (2^12)"
   else if cfg.ngrn > 8 then
     .error s!"FrameConfig: {cfg.ngrn} named general-purpose argument registers (at most 8)"
+  else if cfg.namedStack % 8 ≠ 0 then
+    .error s!"FrameConfig: the named stack arguments' size {cfg.namedStack} is not a multiple of 8"
   else if cfg.N + cfg.realignMax < 2 ^ 31 then .ok ()
   else .error s!"FrameConfig: the frame ({cfg.N} bytes) is too large (2^31 bytes or more)"
 
@@ -810,7 +830,8 @@ theorem out_def : cfg.out = placeEnd cfg.slots cfg.outOrder 0 := by
   rw [out, outSpecs_eq, placeEndSpecs_map]
 
 theorem bodyEnd_def : cfg.bodyEnd = placeEnd cfg.slots cfg.order 0 := by
-  rw [bodyEnd, outSpecs_eq, localSpecs_eq, ← List.map_append, placeEndSpecs_map]; rfl
+  rw [bodyEnd, out, ← placeEndSpecs_append, outSpecs_eq, localSpecs_eq, ← List.map_append,
+    placeEndSpecs_map]; rfl
 
 /-- The placement: the outgoing-argument slots from 0, then the others from `out`. -/
 theorem placement_eq :
@@ -880,10 +901,10 @@ theorem placement_lt : ∀ p ∈ cfg.placement, p.1 < cfg.slots.length := by
 /-- **The offset table is `slotOff`**: `slotOffsets` has an entry per slot, and entry `i` is
 slot `i`'s offset (0 out of range, as `slotOff`). -/
 theorem slotOffsets_size : cfg.slotOffsets.size = cfg.slots.length := by
-  simp [slotOffsets, List.foldl_reverse, foldr_set_size]
+  simp [slotOffsets, offsetTable, List.foldl_reverse, foldr_set_size]
 
 theorem slotOffsets_getD (i : Nat) : cfg.slotOffsets.getD i 0 = cfg.slotOff i := by
-  rw [slotOffsets, List.foldl_reverse, foldr_set_getD _ _ (by simpa using cfg.placement_lt), slotOff]
+  rw [slotOffsets, offsetTable, List.foldl_reverse, foldr_set_getD _ _ (by simpa using cfg.placement_lt), slotOff]
   congr 1
   simp only [Array.getD, Array.size_replicate]
   split <;> simp
@@ -1264,36 +1285,70 @@ theorem areas_disjoint {E : Nat} (hN : cfg.N ≤ E) :
 /-! ### The check -/
 
 /-- **The check**: a valid configuration has no milestone-21 feature, slot alignments up to a
-page, at most 8 named general-purpose argument registers, and a frame below 2 GiB with its
-realignment gap; and every such configuration is valid. -/
+page, at most 8 named general-purpose argument registers, named stack arguments of a multiple
+of 8 bytes, and a frame below 2 GiB with its realignment gap; and every such configuration is valid. -/
 theorem check_static :
     cfg.valid = true ↔
       (cfg.dynamic = false ∧ cfg.alloca = false ∧ cfg.stackProtector = false ∧
-        cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.N + cfg.realignMax < 2 ^ 31) := by
+        cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.namedStack % 8 = 0 ∧
+        cfg.N + cfg.realignMax < 2 ^ 31) := by
   unfold valid check
-  by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.alloca <;> by_cases h3 : cfg.stackProtector <;>
-    by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
-    by_cases h6 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h1, h2, h3, h4, h5, h6] <;> omega
+  by_cases h1 : cfg.dynamic <;> simp only [h1, ↓reduceIte, Bool.false_eq_true, true_and,
+    false_and, reduceCtorEq] <;>
+  by_cases h2 : cfg.alloca <;> simp only [h2, ↓reduceIte, Bool.false_eq_true, true_and,
+    false_and, reduceCtorEq] <;>
+  by_cases h3 : cfg.stackProtector <;> simp only [h3, ↓reduceIte, Bool.false_eq_true, true_and,
+    false_and, reduceCtorEq] <;>
+  by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
+    by_cases h6 : cfg.namedStack % 8 ≠ 0 <;>
+    by_cases h7 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h4, h5, h6, h7] <;> omega
 
 /-- **A valid frame fits the bounds every adjustment needs**: `N < 2^31`, so every `alloc` and
 `dealloc` is encodable (`Adjust.alloc_encodable`). -/
 theorem valid_N (h : cfg.valid = true) : cfg.N < 2 ^ 31 := by
-  have := (cfg.check_static.1 h).2.2.2.2.2; omega
+  have := (cfg.check_static.1 h).2.2.2.2.2.2; omega
 
+/-- A valid configuration's named stack arguments take a multiple of 8 bytes, so `va_start`'s
+`__stack` is on an 8-byte stack-argument boundary. -/
+theorem valid_namedStack (h : cfg.valid = true) : cfg.namedStack % 8 = 0 :=
+  (cfg.check_static.1 h).2.2.2.2.2.1
+
+
+/-- The mask of `and sp, x16, #-2^k`: 64 − `k` ones, then `k` zeros. -/
+def realignMask (k : Nat) : Nat := 2 ^ 64 - 2 ^ k
+
+theorem realignMask_isSome : ∀ k, k < 13 → 5 ≤ k →
+    (Encode.encodeBitMask .W64 (realignMask k)).isSome = true := by
+  unfold realignMask; decide
+
+/-- **The realignment mask is a logical immediate** for every `5 ≤ k ≤ 12`: the encoder gives
+fields that decode to it (Arm ARM, AND (immediate)). -/
+theorem realignMask_encodable {k : Nat} (h1 : 5 ≤ k) (h2 : k ≤ 12) :
+    ∃ b, Encode.encodeBitMask .W64 (realignMask k) = some b ∧
+      Encode.decodeBitMask .W64 b = some (realignMask k) := by
+  have h := realignMask_isSome k (by omega) h1
+  cases he : Encode.encodeBitMask .W64 (realignMask k) with
+  | none => rw [he] at h; cases h
+  | some b => exact ⟨b, rfl, Encode.decodeBitMask_encodeBitMask he⟩
 
 /-- **The realignment step carries its operands**: in `realigned`, the prologue's last step
 computes `x16 := sp − A_b` by `Adjust.fromSp A_b` (never `none`: `mov x16, sp` for an empty
 body area, its pieces adding up to `A_b`, encodable) and masks with `-2^k` for the largest slot
-alignment `2^k`, `5 ≤ k` (`k ≤ 12` in a valid configuration). -/
+alignment `2^k`, `5 ≤ k` (`k ≤ 12` in a valid configuration, where the mask is a logical
+immediate, `realignMask_encodable`). -/
 theorem realign_step (h : cfg.shape = .realigned) :
     cfg.prologue = [.pushRecord cfg.P, .setFp, .realign (Adjust.fromSp cfg.A_b) cfg.maxLog2Align] ∧
     Adjust.fromSp cfg.A_b ≠ .none ∧ (Adjust.fromSp cfg.A_b).pieces.sum = cfg.A_b ∧
     (cfg.A_b < 2 ^ 64 → (Adjust.fromSp cfg.A_b).Encodable) ∧
-    5 ≤ cfg.maxLog2Align ∧ (cfg.valid = true → cfg.maxLog2Align ≤ 12) := by
+    5 ≤ cfg.maxLog2Align ∧ (cfg.valid = true → cfg.maxLog2Align ≤ 12) ∧
+    (cfg.valid = true → ∃ b, Encode.encodeBitMask .W64 (realignMask cfg.maxLog2Align) = some b ∧
+      Encode.decodeBitMask .W64 b = some (realignMask cfg.maxLog2Align)) := by
   have hre := cfg.shape_realigned h
+  have h5 : 5 ≤ cfg.maxLog2Align := by
+    simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
   refine ⟨by simp [prologue, prologueOf, h], Adjust.fromSp_ne_none _, Adjust.fromSp_pieces_sum _,
-    Adjust.fromSp_encodable, ?_, fun hv => (cfg.check_static.1 hv).2.2.2.1⟩
-  simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
+    Adjust.fromSp_encodable, h5, fun hv => (cfg.check_static.1 hv).2.2.2.1,
+    fun hv => realignMask_encodable h5 (cfg.check_static.1 hv).2.2.2.1⟩
 
 end FrameConfig
 
@@ -1346,11 +1401,16 @@ are built from those (`shapeOf`, `prologueOf`, `epilogueOf`); the functions it h
 `bodyFromE`, `gap`, `gpSlot`, `cfaAt`, `cfaLeaveAt`) close over those values and never go
 back to the configuration, so resolving every slot's address from `E` is linear. -/
 def geometry (cfg : FrameConfig) : Geometry :=
-  -- Each of these walks the slots once; everything below is built from them.
+  -- The slots, indexed and partitioned once; the extents and the offsets come from that one
+  -- partition: `out` walks the outgoing slots, `bodyEnd` the others from `out`, and the
+  -- placement and its table each walk all of them once. `k` is one more pass.
   let k := cfg.maxLog2Align
-  let out := cfg.out
-  let A_b := alignUp cfg.bodyEnd 16
-  let offs := cfg.slotOffsets
+  let idx := cfg.indexed
+  let outs := idx.filter fun p => p.2.purpose == .outgoingArgs
+  let locs := idx.filter fun p => p.2.purpose != .outgoingArgs
+  let out := placeEndSpecs outs 0
+  let A_b := alignUp (placeEndSpecs locs out) 16
+  let offs := offsetTable cfg.slots.length (placeSpecs (outs ++ locs) 0)
   -- Constant work from here on.
   let over := decide (k > 4)
   let fp := cfg.framePointer || over

@@ -2293,8 +2293,8 @@ variadic function (`AArch64Asm.Call.Start`: NGRN and the named stack arguments' 
 sizes the general-purpose save area. `x29` and `x30` are saved together as the frame record, in
 every function with a frame pointer or that makes calls. There is no red zone, and
 `FrameConfig.check` refuses a dynamic area, `alloca` and the stack protector (milestone 21),
-slot alignments above a page, an NGRN above 8 and frames of 2 GiB or more with their
-realignment gap.
+slot alignments above a page, an NGRN above 8, named stack arguments that are not a multiple
+of 8 bytes, and frames of 2 GiB or more with their realignment gap.
 
 **The geometry** (`AArch64Asm.Frame.Layout`). From the entry `sp` `E` (the CFA) down: the
 general-purpose save area (`x_NGRN`–`x7`, ending at the CFA), the saved registers in register
@@ -2318,8 +2318,9 @@ a second one below `2^24`, or `movz`/`movk x16` and an extended-register `sub`/`
 `Geometry.prologue` and `epilogue` list the instructions that move `sp` or set `x29` (`Step`),
 each with its operands (the realignment's `Step.realign a k` holds the `x16` computation and
 the mask), and `cfaAt`/`cfaLeaveAt` the CFA after each, so the frame code lowers `Geometry`
-without going back to the configuration. The slot offsets are computed once, in one
-tail-recursive pass, and `geometry` computes the sizes once and builds the shape and the steps
+without going back to the configuration. The slots are indexed and split into outgoing and
+local once; the outgoing extent, the body's end and the slot offsets (one tail-recursive pass)
+all come from that one partition, and `geometry` computes the sizes once and builds the shape and the steps
 from them, so neither its construction nor its functions (`slotOff`, `bodyFromE`, `gap`,
 `cfaAt`, …) walk the slots more than once. `Geometry.start` carries a variadic function's NGRN
 and named stack size, which `va_start` needs.
@@ -2329,7 +2330,8 @@ slots are disjoint, aligned (from the body's `sp`, for every 16-aligned `E`) and
 area, the outgoing area at its bottom; `sp` is 16-byte aligned after every step of the prologue
 and the epilogue, which undoes the prologue exactly, no upward move passing the entry `sp`
 (`epilogue_returns`); the record push and pop, the
-save offsets and every adjustment are encodable; the areas tile `[B, E)` (`areas_disjoint`);
+save offsets, every adjustment and the realignment mask (`realignMask_encodable`, for every
+`5 ≤ k ≤ 12`) are encodable; the areas tile `[B, E)` (`areas_disjoint`);
 the realignment gap is at most `realignMax`, which is reached; no address of the frame wraps;
 and `check_static` says exactly what the check accepts. `tests/A64FrameTests.lean` pins the
 numbers for each shape. There is no stack-clash probing: a static frame of 4 KiB or more is

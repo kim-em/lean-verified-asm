@@ -34,7 +34,8 @@ structure Start where
   named parameter, an indirect result's `x8` not included). At most 8 in a valid start
   (`FrameConfig.check`). -/
   ngrn : Nat
-  /-- The named parameters' stack arguments, in bytes (`__stack` is the CFA plus this). -/
+  /-- The named parameters' stack arguments, in bytes (`__stack` is the CFA plus this). A
+  multiple of 8 in a valid start (`FrameConfig.check`). -/
   stackOffset : Nat
   deriving DecidableEq, Repr, Inhabited
 

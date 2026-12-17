@@ -217,7 +217,8 @@ def realignedPage : FrameConfig := { slots := [{ size := 8, log2Align := 12 }] }
 #guard realignedPage.shape == .realigned && realignedPage.realignMax == 4080
 #guard realignedPage.valid
 
--- `and sp, x16, #-2^k` is a logical immediate for every realignment `5 ≤ k ≤ 12`.
+-- `and sp, x16, #-2^k` is a logical immediate for every realignment `5 ≤ k ≤ 12`
+-- (`FrameConfig.realignMask_encodable` proves it; this evaluates the encoder).
 #guard (List.range' 5 8).all fun k =>
   (AArch64Asm.Encode.encodeBitMask .W64 (2 ^ 64 - 2 ^ k)).isSome
 
@@ -278,6 +279,10 @@ def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
 #guard !({ slots := [{ size := 8, log2Align := 13 }] } : FrameConfig).valid
 #guard !({ start := some ⟨9, 0⟩ } : FrameConfig).valid
 #guard ({ start := some ⟨8, 0⟩ } : FrameConfig).valid
+-- The named stack arguments take a multiple of 8 bytes.
+#guard !({ start := some ⟨8, 1⟩ } : FrameConfig).valid
+#guard !({ start := some ⟨3, 12⟩ } : FrameConfig).valid
+#guard ({ start := some ⟨8, 24⟩ } : FrameConfig).valid
 #guard !({ slots := [{ size := 2 ^ 31 }] } : FrameConfig).valid
 #guard ({ slots := [{ size := 2 ^ 31 - 64 }] } : FrameConfig).valid
 -- The realignment gap counts: `N = 2^31 − 4080` fits, but not with a 4096-aligned slot,
