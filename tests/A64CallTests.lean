@@ -107,6 +107,15 @@ def regs8 : List ArgLoc := (List.range 8).map r
   .ok [r 0, .regs [1, 2], r 3]
 #guard p7 (st [.field .float, .bitfield .b8 true 0 false, .field .float]) ==
   .ok ((longs 7).zipIdx.map (r ·.2) ++ [.stack 0, .stack 16])
+-- In a union a zero-width bit-field breaks an HFA, where a structure skips it (found by the
+-- calls harness's GCC oracle, step 17.9: GCC 15.2 passes `union { unsigned : 0; double f; }`,
+-- `union { double f; int : 0; }` and `union { float a; float b; int : 0; }` in `x0`); an empty
+-- member does not (`union { struct {} e; float f; }` in `s0`).
+#guard p1 (un [.bitfield .b4 false 0 false, .field .double]) == .ok [r 0, r 1, r 2]
+#guard p1 (un [.field .double, .bitfield .b4 true 0 false]) == .ok [r 0, r 1, r 2]
+#guard p1 (un [.field .float, .field .float, .bitfield .b4 true 0 false]) == .ok [r 0, r 1, r 2]
+#guard p1 (st [.bitfield .b4 true 0 false, .field .double]) == .error .fp
+#guard p1 (un [.field (st []), .field .float]) == .error .fp
 
 /-! ## Natural alignment against alignment (findings 5 and 6) -/
 

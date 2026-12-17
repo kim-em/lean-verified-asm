@@ -1786,6 +1786,32 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 true 3 true (typeAlign := 16), .field .char]
   san t == (32, 16, 16) && members t == [.field 0 .char 1 0, .bitfield .b8 true 128 3 true 16, .field 17 .char 1 0]
+-- A bit-field whose width is an integer mode's, at a multiple of it, is an ordinary field
+-- (GCC's `layout_decl`; the calls harness's GCC 15.2 probes): `{char c[2]; long_a16 b : 16;
+-- char d}` keeps `b` at byte 2 (but `b : 15` goes to byte 16), `{float a; int b : 5; float c;
+-- long_a16 d : 16; char e[1]}` (the harness's `t239`) has `e` at 14, `{i128_a8 a : 128}` is
+-- 16/16/16 where `{i128_a8 a : 120}` is 16/8/8, and `{char c[8]; long_a4 : 64}` is 16/8.
+#guard
+  let t := Layout.struct .aapcs64 [.field (.array .char 2 0), .bitfield .b8 true 16 true (typeAlign := 16), .field .char]
+  san t == (16, 16, 16) && members t == [.field 0 (.array .char 2 0) 1 0, .bitfield .b8 true 16 16 true 16, .field 4 .char 1 0]
+#guard
+  let t := Layout.struct .aapcs64 [.field (.array .char 2 0), .bitfield .b8 true 15 true (typeAlign := 16), .field .char]
+  san t == (32, 16, 16) && (members t).getLast? == some (Member.field 18 .char 1 0)
+#guard
+  let s := Layout.struct .aapcs64 [.field .float, .bitfield .b4 true 5, .field .float]
+  let t := Layout.struct .aapcs64 [.field s, .bitfield .b8 false 16 true (typeAlign := 16),
+    .field (.array .char 1 0)] (minAlign := 32)
+  (t.size, t.align) == (32, 32) && (members t).getLast? == some (Member.field 14 (.array .char 1 0) 1 0)
+#guard san (Layout.struct .aapcs64 [.bitfield .b16 true 128 true (typeAlign := 8)]) == (16, 16, 16)
+#guard san (Layout.struct .aapcs64 [.bitfield .b16 true 120 true (typeAlign := 8)]) == (16, 8, 8)
+#guard san (Layout.struct .aapcs64 [.field (.array .char 8 0), .bitfield .b8 true 64 false (typeAlign := 4)])
+  == (16, 8, 8)
+#guard san (Layout.struct .amd64 [.field (.array .char 8 0), .bitfield .b8 true 64 false (typeAlign := 4)])
+  == (16, 1, 1)
+#guard san (Layout.union .aapcs64 [.bitfield .b16 true 128 false (typeAlign := 8)]) == (16, 16, 16)
+-- Not under `packed`: `packed {char c[8]; i128_a8 b : 64; char d}` has `d` at 16, for 17/1.
+#guard san (Layout.struct .aapcs64 [.field (.array .char 8 0), .bitfield .b16 true 64 true (typeAlign := 8), .field .char]
+  (packed := true)) == (17, 1, 1)
 
 -- Natural alignment 16 from a zero-length array and from an aligned empty member.
 #guard san (Layout.struct .aapcs64 [.field .long, .field (.array .int128 0 0)]) == (16, 16, 16)

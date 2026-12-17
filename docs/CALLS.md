@@ -105,7 +105,12 @@ disagree, the row wins. Ordinary members are laid out as on x86-64. Bit-fields d
   is 8/8 (3/1 on x86-64), `{char; int : 0; char}` 8/4, `union {char; long : 5}` 8/8;
 - an unpacked bit-field of an over-aligned typedef starts at a multiple of its alignment:
   with `typedef long long_a16 __attribute__((aligned(16)))`, `{char a; long_a16 b : 3; char c}`
-  has `b` at byte 16 and `c` at 17, for 32/16 (the placement holds on x86-64 too);
+  has `b` at byte 16 and `c` at 17, for 32/16 (the placement holds on x86-64 too), unless
+  its width is an integer mode's (8, 16, 32, 64 or 128 bits) and it starts at a multiple of
+  that width, when GCC lays it out as an ordinary field of the mode, there and with at least
+  the mode's alignment (`{char a[2]; long_a16 b : 16}` has `b` at byte 2, and
+  `{i128_a8 a : 128}` is 16/16 with natural alignment 16, on x86-64 too; found by the calls
+  harness's layout checks). Bit-fields of a type aligned above 16 bytes are not modelled;
 - under `packed`, a bit-field of nonzero width adds nothing, an over-aligned typedef
   included, and is placed at the next bit (`packed {char; long_a16 b : 3; char}` is 3/1),
   while a zero-width bit-field still aligns to its declared type's alignment
@@ -470,7 +475,9 @@ complex member counts as two of its base type) whose size is the member count ti
 type's size. GCC's classification decides the zero-size cases:
 - a zero-width bit-field and an empty member are skipped: `{float a; int : 0; float b;}` and
   `{float a; struct {} e; float b;}` are HFAs *(GCC 12.1 for the first,
-  `A64GccRule.hfaZeroWidth`)*;
+  `A64GccRule.hfaZeroWidth`)*; but in a union a zero-width bit-field breaks one, as every
+  bit-field does: `union {int : 0; double d;}` is passed in `x0`, while `union {struct {} e;
+  float f;}` is an HFA (found by the calls harness's GCC oracle);
 - a zero-length array and a flexible array member break one: `{float f; float z[0];}` and
   `{float f; float z[];}` are passed in `x0`, although `{float f;}` is an HFA;
 - an `aligned` attribute on the aggregate as a whole keeps it an HFA only if it adds no padding:
