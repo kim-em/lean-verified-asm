@@ -1,0 +1,1231 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import AArch64Asm.Frame.Config
+
+/-!
+# AArch64 frame geometry
+
+The frame of a function with configuration `cfg`, entered with `sp = E` (16-byte aligned,
+AAPCS64 "The stack"; `E` is also the CFA), from `E` down:
+
+    E - G ... E                 the general-purpose save area of a variadic function:
+                                x_NGRN ... x7, G = 8 × (8 − NGRN) bytes, ending at the CFA
+    E - G - Sv ... E - G        the callee-saved registers (`saves`, in register order),
+                                Sv = 8 × |saves| bytes
+                                padding to a multiple of 16 (0 or 8 bytes)
+    E - P ... E - P + 16        the frame record (x29, x30), if there is one
+                                (in `onePush`, the record is at the bottom instead: see below)
+    B + bodyBase ...            the body area: A_b bytes, the outgoing arguments at its bottom
+                                (offset 0) and the locals above them
+    B                           sp in the body
+
+`P` (at most 160) is the save-and-record area, `A_b` the body area rounded up to 16, and
+`N = P + A_b` the frame. With realignment (an over-aligned slot), `sp` is rounded down to the
+largest slot alignment `2 ^ k` after the record and the saves, so `B = alignDown (E − N) 2^k`
+and a gap of `gap E` bytes lies between the body area and the save area.
+
+There are five shapes (`Shape`, `shape`; `shape_spec` states their conditions):
+
+| Shape | Condition | Prologue (sp moves) | B | Record | body base |
+|---|---|---|---|---|---|
+| `empty` | `N = 0` | nothing | E | — | B |
+| `noRecord` | no record, `N > 0` | `sub sp, sp, #P`, `alloc A_b` | E − N | — | B |
+| `onePush` | record, no realignment, no outgoing area, `N ≤ 504` | `stp x29, x30, [sp, #-N]!` | E − N | B | B + 16 |
+| `twoStep` | record, no realignment, otherwise | `stp x29, x30, [sp, #-P]!`, `alloc A_b` | E − N | E − P | B |
+| `realigned` | realignment | `stp x29, x30, [sp, #-P]!`, then `and sp, x16, #-2^k` with x16 = sp − A_b | alignDown (E − N) 2^k | E − P | B |
+
+A function has a frame record when it has a frame pointer or makes calls (`record`): the
+plan's decision that non-leaf functions always save `x29` and `x30` as a pair. The callee-saved
+registers and the general-purpose save area are stored after the record push (or after
+`sub sp, sp, #P`), at fixed offsets from `sp` (`storeDepth`), and `add x29, sp, #0` makes the
+record the frame pointer when there is one.
+
+`Geometry` (`geometry cfg`) holds every address the emitter (step 17.4), the CFI, `va_start`
+(step 17.7) and the contracts (step 17.5) read, so none of them recomputes one. Its `prologue`
+and `epilogue` are the instructions that move `sp` or set the frame pointer (`Step`), with the
+CFA after each (`cfaAt`, `cfaLeaveAt`). `Adjust` gives how `sp` is moved by a constant: one
+12-bit immediate, a shifted immediate and a second one, or `movz`/`movk x16` and an
+extended-register `sub`/`add`.
+
+Proved here, for every configuration:
+* shapes and geometry: `shape_spec` and `geometry_spec`;
+* slots: `slots_disjoint`, `slot_aligned`, `slot_within`, `slot_addr_aligned` (from `B`, for
+  every 16-aligned `E`), `outgoing_first`, `slot_ge_out`;
+* alignment: `A_b_mod16`, `P_mod16`, `steps_mod16`, and from them `prologue_aligned` and
+  `epilogue_aligned` (the distance from `E` to `sp` is a multiple of 16 after every step, so `sp`
+  is 16-byte aligned after every prologue and epilogue instruction, adjustments with no `sp`
+  access included); `realign_aligned` for the realigned `sp`; `epilogue_returns` (the epilogue
+  undoes the prologue); `bodyBase_spec`;
+* encodability: `push_imm_ok`, `save_offsets_ok`, `alloc_encodable`;
+* the extent: `gpSave_end` and `areas_disjoint` (the areas and the padding tile `[B, E)`);
+* realignment: `realignGap_le`, `realignGap_max`;
+* no wrap: `noWrap`;
+* the check: `check_static`.
+
+There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
+without probes.
+-/
+
+@[expose] public section
+open VerifiedAsm.Frame
+
+namespace AArch64Asm.Frame
+
+/-- `x` rounded down to a multiple of `a`. -/
+def alignDown (x a : Nat) : Nat := x - x % a
+
+/-! ## Moving `sp` by a constant -/
+
+/-- How a constant `n` is added to or subtracted from `sp` (or, in the realignment, computed into
+`x16` from `sp`):
+* `none`: `n = 0`, nothing;
+* `imm n`: `n < 2^12`, one `sub`/`add` (immediate);
+* `shifted hi lo`: `n < 2^24`, `#hi, lsl #12` and then `#lo`, the second omitted when `lo = 0`;
+* `reg n`: `movz`/`movk x16` (`movParts n`), then `sub`/`add` (extended register, `uxtx`). -/
+inductive Adjust where
+  | none
+  | imm (n : Nat)
+  | shifted (hi lo : Nat)
+  | reg (n : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Adjust
+
+/-- The adjustment of `n` bytes. -/
+def of (n : Nat) : Adjust :=
+  if n = 0 then .none
+  else if n < 2 ^ 12 then .imm n
+  else if n < 2 ^ 24 then .shifted (n / 2 ^ 12) (n % 2 ^ 12)
+  else .reg n
+
+/-- The amounts by which `sp` moves, in allocation order (a deallocation runs them in
+reverse). -/
+def pieces : Adjust → List Nat
+  | .none => []
+  | .imm n => [n]
+  | .shifted hi lo => hi * 2 ^ 12 :: (if lo = 0 then [] else [lo])
+  | .reg n => [n]
+
+/-- The `movk` of the halfword of `n` at shift `s`, unless it is zero. -/
+def movPart (n s : Nat) : List (Nat × Nat) :=
+  if n / 2 ^ s % 2 ^ 16 = 0 then [] else [(n / 2 ^ s % 2 ^ 16, s)]
+
+/-- The `movz` (the first) and `movk` (the rest) halfwords that put `n` into a register, as
+`(value, shift)`: halfword 0 always, then each nonzero halfword above it. -/
+def movParts (n : Nat) : List (Nat × Nat) :=
+  (n % 2 ^ 16, 0) :: (movPart n 16 ++ movPart n 32 ++ movPart n 48)
+
+/-- The value a `movz`/`movk` sequence leaves in its register, for distinct shifts. -/
+def movValue (ps : List (Nat × Nat)) : Nat := ps.foldr (fun p acc => p.1 * 2 ^ p.2 + acc) 0
+
+/-- The adjustment's immediates are encodable (Arm ARM, ADD/SUB (immediate): a 12-bit unsigned
+immediate, optionally shifted left by 12; MOVZ/MOVK: a 16-bit immediate at a shift of 0, 16,
+32 or 48), and they make the amount. -/
+def Encodable : Adjust → Prop
+  | .none => True
+  | .imm n => n < 2 ^ 12
+  | .shifted hi lo => 0 < hi ∧ hi < 2 ^ 12 ∧ lo < 2 ^ 12
+  | .reg n => (∀ p ∈ movParts n, p.1 < 2 ^ 16 ∧ p.2 ∈ [0, 16, 32, 48]) ∧ movValue (movParts n) = n
+
+theorem movPart_value (n s : Nat) (l : List (Nat × Nat)) :
+    movValue (movPart n s ++ l) = n / 2 ^ s % 2 ^ 16 * 2 ^ s + movValue l := by
+  unfold movPart; split
+  · rename_i h; rw [h]; simp
+  · simp [movValue]
+
+theorem movValue_movParts {n : Nat} (h : n < 2 ^ 64) : movValue (movParts n) = n := by
+  have e : movValue (movParts n) =
+      n % 2 ^ 16 * 2 ^ 0 + movValue (movPart n 16 ++ movPart n 32 ++ movPart n 48) := rfl
+  rw [e, List.append_assoc, movPart_value, movPart_value, ← List.append_nil (movPart n 48),
+    movPart_value]
+  have h' : n < 18446744073709551616 := h
+  show n % 65536 * 1 + (n / 65536 % 65536 * 65536 + (n / 4294967296 % 65536 * 4294967296 +
+    (n / 281474976710656 % 65536 * 281474976710656 + 0))) = n
+  omega
+
+/-- The pieces of an adjustment add up to it. -/
+theorem pieces_sum (n : Nat) : (of n).pieces.sum = n := by
+  unfold of
+  split
+  · subst_vars; rfl
+  split
+  · simp [pieces]
+  split
+  · simp only [pieces]
+    split <;> simp <;> omega
+  · simp [pieces]
+
+/-- **Every adjustment is encodable.** -/
+theorem alloc_encodable {n : Nat} (h : n < 2 ^ 64) : (of n).Encodable := by
+  unfold of
+  split
+  · exact trivial
+  split
+  · exact (by assumption : n < 2 ^ 12)
+  split
+  · exact ⟨by omega, by omega, by omega⟩
+  · refine ⟨fun p hp => ?_, movValue_movParts h⟩
+    simp only [movParts, List.mem_cons, List.mem_append] at hp
+    rcases hp with rfl | ((hp | hp) | hp)
+    · exact ⟨Nat.mod_lt _ (by decide), by simp⟩
+    all_goals
+      unfold movPart at hp
+      split at hp
+      · simp at hp
+      · simp only [List.mem_singleton] at hp; subst hp
+        exact ⟨Nat.mod_lt _ (by decide), by simp⟩
+
+/-- The pieces of a multiple of 16 are multiples of 16, so `sp` stays 16-byte aligned between
+them. -/
+theorem pieces_mod16 {n : Nat} (h : n % 16 = 0) : ∀ d ∈ (of n).pieces, d % 16 = 0 := by
+  intro d hd
+  unfold of at hd
+  split at hd
+  · simp [pieces] at hd
+  split at hd
+  · simp only [pieces, List.mem_singleton] at hd; omega
+  split at hd
+  · simp only [pieces, List.mem_cons] at hd
+    rcases hd with rfl | hd
+    · omega
+    · split at hd
+      · simp at hd
+      · simp only [List.mem_singleton] at hd; omega
+  · simp only [pieces, List.mem_singleton] at hd; omega
+
+end Adjust
+
+/-- The offsets of `stp`/`ldp` (signed offset, pre- and post-index) are a 7-bit signed multiple of
+8 (Arm ARM, STP/LDP): `n` is encodable both as `#-n` and as `#n`. It is also an encodable
+offset of `str`/`ldr` (unsigned offset, a 12-bit multiple of 8). -/
+def Imm7x8 (n : Nat) : Prop := n % 8 = 0 ∧ n ≤ 504
+
+/-! ## The frame's steps and the CFA -/
+
+/-- The CFA rule: the CFA is `reg + offset` (`reg` a DWARF register number, `dwarfSp` or
+`dwarfFp`). -/
+structure Cfa where
+  reg : Nat
+  offset : Nat
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The state tracked across the prologue and the epilogue: `depth`, the entry `sp` (`E`, the
+CFA) minus `sp`, and the CFA rule. After a `realign` step `sp` is the realigned body base
+(`FrameConfig.bodyFromE`), not `E − depth`; the CFA is then based on `x29`, and `fromFp`
+recovers the depth. -/
+structure Track where
+  depth : Nat
+  cfa : Cfa
+  deriving DecidableEq, Repr, Inhabited
+
+/-- On entry: `sp = E`, and the CFA is `sp + 0` (the CIE's rule). -/
+def Track.entry : Track := ⟨0, ⟨dwarfSp, 0⟩⟩
+
+/-- An instruction of the prologue or the epilogue that moves `sp` or sets `x29`. The stores
+and reloads of the saved registers do neither, and come between these. -/
+inductive Step where
+  /-- `stp x29, x30, [sp, #-n]!`: store the frame record and move `sp` down by `n`. -/
+  | pushRecord (n : Nat)
+  /-- `sub sp, sp, …`: move `sp` down by `n`. -/
+  | down (n : Nat)
+  /-- `add x29, sp, #0`: the frame pointer. -/
+  | setFp
+  /-- `x16 := sp − A_b` (an `Adjust`), then `and sp, x16, #-2^k`. -/
+  | realign
+  /-- `add sp, x29, #0`. -/
+  | fromFp
+  /-- `add sp, sp, …`: move `sp` up by `n`. -/
+  | up (n : Nat)
+  /-- `ldp x29, x30, [sp], #n`: reload the frame record and move `sp` up by `n`. -/
+  | popRecord (n : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Step
+
+/-- How far the step moves `sp` (0 for the steps that move it to a register's value or do not
+move it). -/
+def amount : Step → Nat
+  | .pushRecord n | .down n | .up n | .popRecord n => n
+  | .setFp | .realign | .fromFp => 0
+
+/-- The step's effect on the tracked state. While the CFA is `sp`-based, its offset follows
+`sp`; `setFp` bases it on `x29`, and `fromFp` and `popRecord` (which reloads `x29`) back on
+`sp`. -/
+def apply : Step → Track → Track
+  | .pushRecord n, t | .down n, t =>
+    ⟨t.depth + n, if t.cfa.reg = dwarfSp then ⟨dwarfSp, t.depth + n⟩ else t.cfa⟩
+  | .up n, t => ⟨t.depth - n, if t.cfa.reg = dwarfSp then ⟨dwarfSp, t.depth - n⟩ else t.cfa⟩
+  | .setFp, t => ⟨t.depth, ⟨dwarfFp, t.depth⟩⟩
+  | .realign, t => t
+  | .fromFp, t => ⟨t.cfa.offset, ⟨dwarfSp, t.cfa.offset⟩⟩
+  | .popRecord n, t => ⟨t.depth - n, ⟨dwarfSp, t.depth - n⟩⟩
+
+/-- The state after a sequence of steps. -/
+def run (l : List Step) (t : Track) : Track := l.foldl (fun t s => s.apply t) t
+
+@[simp] theorem run_nil (t : Track) : run [] t = t := rfl
+@[simp] theorem run_cons (s : Step) (l : List Step) (t : Track) :
+    run (s :: l) t = run l (s.apply t) := rfl
+theorem run_append (l₁ l₂ : List Step) (t : Track) : run (l₁ ++ l₂) t = run l₂ (run l₁ t) := by
+  simp [run, List.foldl_append]
+
+theorem run_down_sp (l : List Nat) (d : Nat) :
+    run (l.map .down) ⟨d, ⟨dwarfSp, d⟩⟩ = ⟨d + l.sum, ⟨dwarfSp, d + l.sum⟩⟩ := by
+  induction l generalizing d with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.map_cons, run_cons, apply, ↓reduceIte, List.sum_cons]
+    rw [ih]; simp [Nat.add_assoc]
+
+theorem run_down_fp (l : List Nat) (d f : Nat) :
+    run (l.map .down) ⟨d, ⟨dwarfFp, f⟩⟩ = ⟨d + l.sum, ⟨dwarfFp, f⟩⟩ := by
+  induction l generalizing d with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.map_cons, run_cons, apply, List.sum_cons]
+    have hne : ¬dwarfFp = dwarfSp := by decide
+    simp only [hne, ↓reduceIte]; rw [ih]; simp [Nat.add_assoc]
+
+theorem run_up_sp (l : List Nat) (d : Nat) :
+    run (l.map .up) ⟨d, ⟨dwarfSp, d⟩⟩ = ⟨d - l.sum, ⟨dwarfSp, d - l.sum⟩⟩ := by
+  induction l generalizing d with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.map_cons, run_cons, apply, ↓reduceIte, List.sum_cons]
+    rw [ih]; simp [Nat.sub_add_eq]
+
+theorem run_up_fp (l : List Nat) (d f : Nat) :
+    run (l.map .up) ⟨d, ⟨dwarfFp, f⟩⟩ = ⟨d - l.sum, ⟨dwarfFp, f⟩⟩ := by
+  induction l generalizing d with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.map_cons, run_cons, apply, List.sum_cons]
+    have hne : ¬dwarfFp = dwarfSp := by decide
+    simp only [hne, ↓reduceIte]; rw [ih]; simp [Nat.sub_add_eq]
+
+/-- **Steps by multiples of 16 keep `sp` aligned**: from a state whose depth and CFA offset are
+multiples of 16, every state reached is one too. -/
+theorem run_aligned (l : List Step) (hl : ∀ s ∈ l, s.amount % 16 = 0) (t : Track)
+    (hd : t.depth % 16 = 0) (hc : t.cfa.offset % 16 = 0) :
+    (run l t).depth % 16 = 0 ∧ (run l t).cfa.offset % 16 = 0 := by
+  induction l generalizing t with
+  | nil => exact ⟨hd, hc⟩
+  | cons s l ih =>
+    have hs := hl s (List.mem_cons_self ..)
+    have h1 : (s.apply t).depth % 16 = 0 ∧ (s.apply t).cfa.offset % 16 = 0 := by
+      cases s <;> simp only [apply, amount] at hs ⊢ <;> (try split) <;> (try dsimp only) <;>
+        exact ⟨by omega, by omega⟩
+    exact ih (fun s hs => hl s (List.mem_cons_of_mem _ hs)) _ h1.1 h1.2
+
+end Step
+
+/-! ## Shapes and sizes -/
+
+/-- The frame's shape (see the module docstring); exactly one applies (`shape_spec`). -/
+inductive Shape where
+  | empty | noRecord | onePush | twoStep | realigned
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What each part of `[B, E)` holds (`FrameConfig.areas`). -/
+inductive Area where
+  | record | body | gap | pad | saves | gp
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `areas` lie end to end from `a` to `b`: each starts where the previous one ends. -/
+def Tiles : List (Area × Nat × Nat) → Nat → Nat → Prop
+  | [], a, b => a = b
+  | (_, s, n) :: rest, a, b => s = a ∧ Tiles rest (s + n) b
+
+namespace FrameConfig
+
+variable (cfg : FrameConfig)
+
+/-- A frame pointer is kept in `x29`: requested, or forced by over-aligned slots. (A dynamic
+area is refused by `check`.) -/
+def fp : Bool := cfg.framePointer || cfg.overAligned
+
+/-- The frame record (`x29`, `x30`) is stored: with a frame pointer, or in a function that makes
+calls (which overwrite `x30`). -/
+def record : Bool := cfg.fp || !cfg.leaf
+
+/-- `sp` is rounded down to the largest slot alignment. -/
+def realign : Bool := cfg.overAligned
+
+/-- The callee-saved registers the prologue saves, in register order, without duplicates. -/
+def saves : List CalleeSaved := CalleeSaved.all.filter fun r => decide (r ∈ cfg.saved)
+
+/-- The general-purpose argument registers of the named parameters (8, so no save area, for a
+function that is not variadic). -/
+def ngrn : Nat := match cfg.start with
+  | some s => s.ngrn
+  | none => 8
+
+/-- The general-purpose save area's size, `8 × (8 − NGRN)` (0 unless variadic). -/
+def G : Nat := match cfg.start with
+  | some s => s.gpSize
+  | none => 0
+
+/-- The callee-saved registers' size. -/
+def Sv : Nat := 8 * cfg.saves.length
+
+/-- The frame record's size. -/
+def recordSize : Nat := if cfg.record then 16 else 0
+
+/-- The save-and-record area: the save areas rounded up to 16, and the record. -/
+def P : Nat := alignUp (cfg.G + cfg.Sv) 16 + cfg.recordSize
+
+/-- The outgoing-argument slots, in index order. -/
+def outOrder : List Nat :=
+  (List.range cfg.slots.length).filter fun i => (slotAt cfg.slots i).purpose == .outgoingArgs
+
+/-- The other slots, in index order. -/
+def localOrder : List Nat :=
+  (List.range cfg.slots.length).filter fun i => (slotAt cfg.slots i).purpose != .outgoingArgs
+
+/-- The placement order: the outgoing-argument slots first (so the first is at the body area's
+bottom), then the others. -/
+def order : List Nat := cfg.outOrder ++ cfg.localOrder
+
+/-- `(index, offset)` of every slot, offsets from the body base. -/
+def placement : List (Nat × Nat) := place cfg.slots cfg.order 0
+
+/-- The outgoing-argument extent: the end of the outgoing-argument slots. -/
+def out : Nat := placeEnd cfg.slots cfg.outOrder 0
+
+/-- The end of the body's slots. -/
+def bodyEnd : Nat := placeEnd cfg.slots cfg.order 0
+
+/-- The offset of slot `i` from the body base. -/
+def slotOff (i : Nat) : Nat := (cfg.placement.lookup i).getD 0
+
+/-- The body area: its slots, outgoing area included, rounded up to 16. -/
+def A_b : Nat := alignUp cfg.bodyEnd 16
+
+/-- The frame's size (without the realignment gap). -/
+def N : Nat := cfg.P + cfg.A_b
+
+/-- The stack the frame needs below `E`, without the realignment gap (at most `realignMax`). -/
+def frameBytes : Nat := cfg.N
+
+/-- The most stack the realignment can skip: `2^k − 16`, as `E − N` is 16-byte aligned. -/
+def realignMax : Nat := if cfg.realign then 2 ^ cfg.maxLog2Align - 16 else 0
+
+/-- The frame's shape. -/
+def shape : Shape :=
+  if !cfg.record then (if cfg.N = 0 then .empty else .noRecord)
+  else if cfg.realign then .realigned
+  else if cfg.out = 0 ∧ cfg.N ≤ 504 then .onePush
+  else .twoStep
+
+/-! ### Addresses -/
+
+/-- The body area's offset from `B`: above the record in `onePush`, at `B` otherwise. -/
+def bodyBase : Nat := if cfg.shape = .onePush then 16 else 0
+
+/-- The frame record is at `E − r` (`none` without a record). -/
+def recordFromE : Option Nat :=
+  if cfg.record then some (if cfg.shape = .onePush then cfg.N else cfg.P) else none
+
+/-- `E − x29` in the body (`none` without a frame pointer): `x29` points at the record. -/
+def fpToCfa : Option Nat := if cfg.fp then cfg.recordFromE else none
+
+/-- `E − sp` when the saved registers are stored and reloaded: just after the record push (or
+`sub sp, sp, #P`), and just before the record is reloaded (or `add sp, sp, #P`). -/
+def storeDepth : Nat := if cfg.shape = .onePush then cfg.N else cfg.P
+
+/-- Each saved register and `r` such that it is saved at `E − r`: register order upwards from
+the bottom of the save area. -/
+def saveSlots : List (CalleeSaved × Nat) :=
+  cfg.saves.zipIdx.map fun p => (p.1, cfg.G + cfg.Sv - 8 * p.2)
+
+/-- `x_(NGRN+i)` is saved at `E − gpSlot i`, for `i < 8 − NGRN`: the save area is
+`[E − G, E)`. -/
+def gpSlot (i : Nat) : Nat := cfg.G - 8 * i
+
+/-- `B`, the body's `sp`, for the entry `sp` `E`. -/
+def bodyFromE (E : Nat) : Nat :=
+  if cfg.realign then alignDown (E - cfg.N) (2 ^ cfg.maxLog2Align) else E - cfg.N
+
+/-- The realignment gap, between the body area and the save area. -/
+def gap (E : Nat) : Nat := if cfg.realign then (E - cfg.N) % 2 ^ cfg.maxLog2Align else 0
+
+/-- The prologue's steps. Between the first and the rest come the stores of the saved registers
+and of the general-purpose save area. -/
+def prologue : List Step :=
+  match cfg.shape with
+  | .empty => []
+  | .noRecord => (if cfg.P = 0 then [] else [.down cfg.P]) ++ (Adjust.of cfg.A_b).pieces.map .down
+  | .onePush => .pushRecord cfg.N :: (if cfg.fp then [.setFp] else [])
+  | .twoStep =>
+    .pushRecord cfg.P :: ((if cfg.fp then [.setFp] else []) ++ (Adjust.of cfg.A_b).pieces.map .down)
+  | .realigned => [.pushRecord cfg.P, .setFp, .realign]
+
+/-- The epilogue's steps (the `ret` aside). The saved registers are reloaded before the last. -/
+def epilogue : List Step :=
+  match cfg.shape with
+  | .empty => []
+  | .noRecord =>
+    (Adjust.of cfg.A_b).pieces.reverse.map .up ++ (if cfg.P = 0 then [] else [.up cfg.P])
+  | .onePush => [.popRecord cfg.N]
+  | .twoStep => (Adjust.of cfg.A_b).pieces.reverse.map .up ++ [.popRecord cfg.P]
+  | .realigned => [.fromFp, .popRecord cfg.P]
+
+/-- The state in the body. -/
+def bodyTrack : Track := Step.run cfg.prologue .entry
+
+/-- The CFA after the first `k` steps of the prologue. -/
+def cfaAt (k : Nat) : Cfa := (Step.run (cfg.prologue.take k) .entry).cfa
+
+/-- The CFA after the first `k` steps of the epilogue (from the body). -/
+def cfaLeaveAt (k : Nat) : Cfa := (Step.run (cfg.epilogue.take k) cfg.bodyTrack).cfa
+
+/-- The parts of `[B, E)`, from `B` up, as `(area, start, size)`. -/
+def areas (E : Nat) : List (Area × Nat × Nat) :=
+  let B := cfg.bodyFromE E
+  let pad := cfg.P - cfg.recordSize - cfg.Sv - cfg.G
+  if cfg.shape = .onePush then
+    [(.record, B, 16), (.body, B + 16, cfg.A_b), (.pad, E - cfg.P + 16, pad),
+      (.saves, E - cfg.G - cfg.Sv, cfg.Sv), (.gp, E - cfg.G, cfg.G)]
+  else
+    [(.body, B, cfg.A_b), (.gap, B + cfg.A_b, cfg.gap E), (.record, E - cfg.P, cfg.recordSize),
+      (.pad, E - cfg.P + cfg.recordSize, pad), (.saves, E - cfg.G - cfg.Sv, cfg.Sv),
+      (.gp, E - cfg.G, cfg.G)]
+
+/-! ### The check -/
+
+/-- The configurations milestone 17 supports:
+* no dynamic area, `alloca` or stack protector (milestone 21);
+* slot alignments up to a page (`2 ^ 12`);
+* at most 8 named general-purpose argument registers;
+* a frame, with the realignment gap, below 2 GiB (`N + realignMax < 2^31`). -/
+def check : Except String Unit :=
+  if cfg.dynamic then .error "FrameConfig: a dynamic area is not supported on AArch64 yet"
+  else if cfg.alloca then .error "FrameConfig: alloca is not supported on AArch64 yet"
+  else if cfg.stackProtector then
+    .error "FrameConfig: the stack protector is not supported on AArch64 yet"
+  else if cfg.maxLog2Align > 12 then
+    .error s!"FrameConfig: slot alignment 2^{cfg.maxLog2Align} is above a page (2^12)"
+  else if cfg.ngrn > 8 then
+    .error s!"FrameConfig: {cfg.ngrn} named general-purpose argument registers (at most 8)"
+  else if cfg.N + cfg.realignMax < 2 ^ 31 then .ok ()
+  else .error s!"FrameConfig: the frame ({cfg.N} bytes) is too large (2^31 bytes or more)"
+
+/-- `check` passes. -/
+def valid : Bool := match cfg.check with
+  | .ok _ => true
+  | .error _ => false
+
+/-! ## Theorems -/
+
+theorem realign_fp (h : cfg.realign = true) : cfg.fp = true := by
+  simp [realign, fp] at *; simp [h]
+
+theorem fp_record (h : cfg.fp = true) : cfg.record = true := by simp [record, h]
+
+theorem P_mod16 : cfg.P % 16 = 0 := by
+  have := alignUp_mod (cfg.G + cfg.Sv) 16
+  unfold P recordSize; split <;> omega
+
+theorem A_b_mod16 : cfg.A_b % 16 = 0 := alignUp_mod _ _
+
+theorem N_mod16 : cfg.N % 16 = 0 := by
+  have := cfg.P_mod16; have := cfg.A_b_mod16; unfold N; omega
+
+theorem G_le : cfg.G ≤ 64 ∧ cfg.G % 8 = 0 := by
+  unfold G; split
+  · exact ⟨Varargs.Start.gpSize_le _, Varargs.Start.gpSize_mod8 _⟩
+  · decide
+
+theorem saves_length : cfg.saves.length ≤ 10 :=
+  Nat.le_trans (List.length_filter_le _ _) (by decide)
+
+theorem saves_le : cfg.G + cfg.Sv ≤ alignUp (cfg.G + cfg.Sv) 16 :=
+  le_alignUp _ (by decide)
+
+/-- **The save-and-record area is at most 160 bytes.** -/
+theorem P_le : cfg.P ≤ 160 := by
+  have h1 := cfg.G_le; have h2 := cfg.saves_length
+  have h3 := alignUp_lt (cfg.G + cfg.Sv) (show 0 < 16 by decide)
+  have h4 := alignUp_mod (cfg.G + cfg.Sv) 16
+  unfold P recordSize Sv at *; split <;> omega
+
+theorem P_ge : cfg.G + cfg.Sv + cfg.recordSize ≤ cfg.P := by
+  have := cfg.saves_le; unfold P; omega
+
+theorem record_P (h : cfg.record = true) : 16 ≤ cfg.P := by
+  have := cfg.P_ge; simp only [recordSize, h, ↓reduceIte] at this; omega
+
+/-- **The shapes' conditions**, exclusive (`shape` is a function) and exhaustive (`Shape` has
+these five constructors). -/
+theorem shape_spec :
+    (cfg.shape = .empty ↔ cfg.N = 0) ∧
+    (cfg.shape = .noRecord ↔ cfg.record = false ∧ cfg.N ≠ 0) ∧
+    (cfg.shape = .onePush ↔
+      cfg.record = true ∧ cfg.realign = false ∧ cfg.out = 0 ∧ cfg.N ≤ 504) ∧
+    (cfg.shape = .twoStep ↔
+      cfg.record = true ∧ cfg.realign = false ∧ ¬(cfg.out = 0 ∧ cfg.N ≤ 504)) ∧
+    (cfg.shape = .realigned ↔ cfg.realign = true) := by
+  have hN : cfg.record = true → cfg.N ≠ 0 := fun h => by
+    have := cfg.record_P h; unfold N; omega
+  have hr := cfg.realign_fp
+  have hf := cfg.fp_record
+  unfold shape
+  cases hrec : cfg.record <;> cases hre : cfg.realign <;> simp_all <;>
+    (try split) <;> simp_all
+
+theorem shape_onePush (h : cfg.shape = .onePush) :
+    cfg.record = true ∧ cfg.realign = false ∧ cfg.out = 0 ∧ cfg.N ≤ 504 :=
+  (cfg.shape_spec.2.2.1).1 h
+
+theorem shape_twoStep (h : cfg.shape = .twoStep) :
+    cfg.record = true ∧ cfg.realign = false ∧ ¬(cfg.out = 0 ∧ cfg.N ≤ 504) :=
+  (cfg.shape_spec.2.2.2.1).1 h
+
+theorem shape_realigned (h : cfg.shape = .realigned) : cfg.realign = true :=
+  (cfg.shape_spec.2.2.2.2).1 h
+
+theorem shape_noRecord (h : cfg.shape = .noRecord) : cfg.record = false ∧ cfg.N ≠ 0 :=
+  (cfg.shape_spec.2.1).1 h
+
+theorem shape_empty (h : cfg.shape = .empty) : cfg.N = 0 := (cfg.shape_spec.1).1 h
+
+theorem realign_shape (h : cfg.realign = true) : cfg.shape = .realigned :=
+  (cfg.shape_spec.2.2.2.2).2 h
+
+theorem record_false_shape (h : cfg.record = false) :
+    cfg.shape = .empty ∨ cfg.shape = .noRecord := by
+  by_cases hN : cfg.N = 0
+  · exact .inl ((cfg.shape_spec.1).2 hN)
+  · exact .inr ((cfg.shape_spec.2.1).2 ⟨h, hN⟩)
+
+/-! ### Slots -/
+
+theorem place_append (slots : List SlotSpec) (l₁ l₂ : List Nat) (cur : Nat) :
+    place slots (l₁ ++ l₂) cur = place slots l₁ cur ++ place slots l₂ (placeEnd slots l₁ cur) := by
+  induction l₁ generalizing cur with
+  | nil => rfl
+  | cons i is ih => simp [place, placeEnd, ih]
+
+theorem placeEnd_append (slots : List SlotSpec) (l₁ l₂ : List Nat) (cur : Nat) :
+    placeEnd slots (l₁ ++ l₂) cur = placeEnd slots l₂ (placeEnd slots l₁ cur) := by
+  induction l₁ generalizing cur with
+  | nil => rfl
+  | cons i is ih => simp [placeEnd, ih]
+
+/-- The placement: the outgoing-argument slots from 0, then the others from `out`. -/
+theorem placement_eq :
+    cfg.placement = place cfg.slots cfg.outOrder 0 ++ place cfg.slots cfg.localOrder cfg.out :=
+  place_append _ _ _ _
+
+theorem order_mem {i : Nat} (hi : i < cfg.slots.length) : i ∈ cfg.order := by
+  simp only [order, outOrder, localOrder, List.mem_append, List.mem_filter, List.mem_range]
+  by_cases h : (slotAt cfg.slots i).purpose = .outgoingArgs <;> simp [h, hi]
+
+theorem mem_placement {i : Nat} (hi : i < cfg.slots.length) :
+    (i, cfg.slotOff i) ∈ cfg.placement := by
+  have hs := lookup_isSome (l := cfg.placement) (i := i)
+    (by rw [placement, place_fst]; exact cfg.order_mem hi)
+  obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp hs
+  rw [slotOff, ho]
+  exact mem_of_lookup ho
+
+/-- **Slots don't overlap.** -/
+theorem slots_disjoint {i j : Nat} (hi : i < cfg.slots.length) (hj : j < cfg.slots.length)
+    (hij : i ≠ j) :
+    cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.slotOff j ∨
+      cfg.slotOff j + (slotAt cfg.slots j).size ≤ cfg.slotOff i :=
+  pairwise_or (place_pairwise cfg.slots cfg.order 0) (cfg.mem_placement hi)
+    (cfg.mem_placement hj) (fun h => hij (Prod.mk.inj h).1)
+
+/-- **Each slot offset is aligned.** -/
+theorem slot_aligned {i : Nat} (hi : i < cfg.slots.length) :
+    cfg.slotOff i % (slotAt cfg.slots i).align = 0 :=
+  (mem_place cfg.slots cfg.order 0 _ (cfg.mem_placement hi)).2.1
+
+theorem bodyEnd_le : cfg.bodyEnd ≤ cfg.A_b := le_alignUp _ (by decide)
+
+/-- **Each slot lies within the body area.** -/
+theorem slot_within {i : Nat} (hi : i < cfg.slots.length) :
+    cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.A_b :=
+  Nat.le_trans (mem_place cfg.slots cfg.order 0 _ (cfg.mem_placement hi)).2.2 cfg.bodyEnd_le
+
+/-- **The locals are above the outgoing area**: every slot that is not an outgoing-argument slot
+is at or above `out`. -/
+theorem slot_ge_out {i : Nat} (hi : i < cfg.slots.length)
+    (hp : (slotAt cfg.slots i).purpose ≠ .outgoingArgs) : cfg.out ≤ cfg.slotOff i := by
+  have hm := cfg.mem_placement hi
+  rw [placement_eq, List.mem_append] at hm
+  rcases hm with hm | hm
+  · have := List.mem_map_of_mem (f := Prod.fst) hm
+    rw [place_fst] at this
+    simp only [outOrder, List.mem_filter, beq_iff_eq] at this
+    exact absurd this.2 hp
+  · exact (mem_place _ _ _ _ hm).1
+
+theorem out_le_A_b : cfg.out ≤ cfg.A_b := by
+  have h := placeEnd_append cfg.slots cfg.outOrder cfg.localOrder 0
+  have := le_placeEnd cfg.slots cfg.localOrder cfg.out
+  have := cfg.bodyEnd_le
+  unfold bodyEnd out order at *; omega
+
+/-- **Outgoing arguments at the bottom.** The first outgoing-argument slot is at offset 0 from
+the body base, where `sp` points in every shape that has an outgoing area. -/
+theorem outgoing_first {i : Nat}
+    (h : (List.range cfg.slots.length).find? (fun i => (slotAt cfg.slots i).purpose ==
+      .outgoingArgs) = some i) : cfg.slotOff i = 0 := by
+  have hl : cfg.order.head? = some i := by
+    rw [order, outOrder, List.head?_append, List.head?_filter, h]; rfl
+  obtain ⟨rest, hrest⟩ : ∃ rest, cfg.order = i :: rest := by
+    cases ho : cfg.order with
+    | nil => rw [ho] at hl; cases hl
+    | cons j rest => rw [ho] at hl; cases hl; exact ⟨rest, rfl⟩
+  have : cfg.placement.lookup i = some 0 := by
+    have ha := (slotAt cfg.slots i).align_pos
+    have h0 : alignUp 0 (slotAt cfg.slots i).align = 0 := by
+      rw [alignUp, Nat.zero_add, Nat.div_eq_of_lt (by omega), Nat.zero_mul]
+    rw [placement, hrest]
+    simp [place, h0]
+  rw [slotOff, this]; rfl
+
+theorem slot_log2Align_le {i : Nat} (hi : i < cfg.slots.length) :
+    (slotAt cfg.slots i).log2Align ≤ cfg.maxLog2Align := by
+  have mono : ∀ (l : List SlotSpec) (m : Nat), m ≤ l.foldl (fun m s => max m s.log2Align) m := by
+    intro l; induction l with
+    | nil => intro m; exact Nat.le_refl _
+    | cons y l ih => intro m; exact Nat.le_trans (Nat.le_max_left _ _) (ih _)
+  have key : ∀ (l : List SlotSpec) (m : Nat), ∀ s ∈ l,
+      s.log2Align ≤ l.foldl (fun m s => max m s.log2Align) m := by
+    intro l
+    induction l with
+    | nil => intro _ _ h; cases h
+    | cons x l ih =>
+      intro m s hs
+      simp only [List.foldl_cons]
+      rcases List.mem_cons.mp hs with rfl | hs
+      · exact Nat.le_trans (Nat.le_max_right _ _) (mono _ _)
+      · exact ih _ _ hs
+  exact key _ _ _ (by simp [slotAt, List.getElem?_eq_getElem hi])
+
+/-! ### Realignment -/
+
+theorem realign_pow (h : cfg.realign = true) :
+    32 ≤ 2 ^ cfg.maxLog2Align ∧ 2 ^ cfg.maxLog2Align % 16 = 0 := by
+  simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at h
+  obtain ⟨k, hk⟩ : ∃ k, cfg.maxLog2Align = k + 5 := ⟨cfg.maxLog2Align - 5, by omega⟩
+  rw [hk, Nat.pow_add]
+  have := Nat.two_pow_pos k
+  constructor <;> omega
+
+/-- **The realignment gap is at most `realignMax`**: from any 16-aligned entry `sp`. -/
+theorem realignGap_le {E : Nat} (hE : E % 16 = 0) (hN : cfg.N ≤ E) : cfg.gap E ≤ cfg.realignMax := by
+  unfold gap realignMax
+  split
+  · rename_i h
+    obtain ⟨h32, h16⟩ := cfg.realign_pow h
+    have hlt := Nat.mod_lt (E - cfg.N) (show 0 < 2 ^ cfg.maxLog2Align by omega)
+    have hmod : (E - cfg.N) % 2 ^ cfg.maxLog2Align % 16 = (E - cfg.N) % 16 :=
+      Nat.mod_mod_of_dvd _ (Nat.dvd_of_mod_eq_zero h16)
+    have := cfg.N_mod16
+    omega
+  · exact Nat.le_refl _
+
+/-- **`realignMax` is reached**: some 16-aligned entry `sp` loses exactly `realignMax` bytes. -/
+theorem realignGap_max (h : cfg.realign = true) :
+    ∃ E, E % 16 = 0 ∧ cfg.N ≤ E ∧ cfg.gap E = cfg.realignMax := by
+  obtain ⟨h32, h16⟩ := cfg.realign_pow h
+  have := cfg.N_mod16
+  refine ⟨cfg.N + cfg.realignMax, ?_, by omega, ?_⟩ <;> simp only [realignMax, gap, h, ↓reduceIte]
+  · omega
+  · rw [show cfg.N + (2 ^ cfg.maxLog2Align - 16) - cfg.N = 2 ^ cfg.maxLog2Align - 16 by omega]
+    exact Nat.mod_eq_of_lt (by omega)
+
+/-- **The realigned body base is aligned** to the largest slot alignment. -/
+theorem realign_aligned (h : cfg.realign = true) (E : Nat) :
+    cfg.bodyFromE E % 2 ^ cfg.maxLog2Align = 0 := by
+  simp only [bodyFromE, h, ↓reduceIte, alignDown]
+  exact Nat.sub_mod_eq_zero_of_mod_eq (Nat.mod_mod _ _).symm
+
+/-- **No wrap.** With `N + realignMax + e` bytes of stack below a 16-aligned entry `sp` (the
+frame, its gap and `e` bytes for the body's callees), the body base is at least `e` and at
+most `E`, so no address in `[B − e, E)` wraps: subtracting from `E` any distance down to
+`B − e` gives the address without wrapping around. -/
+theorem noWrap (E : BitVec 64) (e : Nat) (hE : E.toNat % 16 = 0)
+    (h : cfg.N + cfg.realignMax + e ≤ E.toNat) :
+    e ≤ cfg.bodyFromE E.toNat ∧ cfg.bodyFromE E.toNat ≤ E.toNat ∧
+      ∀ d, d ≤ E.toNat - (cfg.bodyFromE E.toNat - e) →
+        (E - BitVec.ofNat 64 d).toNat = E.toNat - d := by
+  have hg := cfg.realignGap_le hE (by omega)
+  have hB : cfg.bodyFromE E.toNat = E.toNat - cfg.N - cfg.gap E.toNat := by
+    unfold bodyFromE gap alignDown; split <;> omega
+  refine ⟨by omega, by omega, fun d hd => ?_⟩
+  have hlt := E.isLt
+  rw [BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : d < 2 ^ 64)]
+  omega
+
+/-! ### Alignment -/
+
+/-- Every step of `l` moves `sp` by a multiple of 16. -/
+def Aligned (l : List Step) : Prop := ∀ s ∈ l, s.amount % 16 = 0
+
+theorem aligned_nil : Aligned [] := fun _ h => by cases h
+
+theorem aligned_cons {s : Step} {l : List Step} :
+    Aligned (s :: l) ↔ s.amount % 16 = 0 ∧ Aligned l := by
+  simp [Aligned]
+
+theorem aligned_append {l₁ l₂ : List Step} : Aligned (l₁ ++ l₂) ↔ Aligned l₁ ∧ Aligned l₂ := by
+  simp only [Aligned, List.mem_append]
+  exact ⟨fun h => ⟨fun s hs => h s (.inl hs), fun s hs => h s (.inr hs)⟩,
+    fun h s hs => hs.elim (h.1 s) (h.2 s)⟩
+
+theorem aligned_down {l : List Nat} (h : ∀ d ∈ l, d % 16 = 0) : Aligned (l.map .down) := by
+  intro s hs
+  obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hs
+  exact h d hd
+
+theorem aligned_up {l : List Nat} (h : ∀ d ∈ l, d % 16 = 0) : Aligned (l.reverse.map .up) := by
+  intro s hs
+  obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hs
+  exact h d (List.mem_reverse.mp hd)
+
+/-- **Every step moves `sp` by a multiple of 16.** -/
+theorem steps_mod16 : ∀ s ∈ cfg.prologue ++ cfg.epilogue, s.amount % 16 = 0 := by
+  have hP := cfg.P_mod16; have hN := cfg.N_mod16
+  have hd := aligned_down (Adjust.pieces_mod16 cfg.A_b_mod16)
+  have hu := aligned_up (Adjust.pieces_mod16 cfg.A_b_mod16)
+  show Aligned _
+  rw [aligned_append]
+  constructor
+  · unfold prologue; split <;> (repeat' split) <;>
+      simp only [aligned_cons, aligned_nil, Step.amount, hP, hN, hd,
+        Nat.zero_mod, and_self, List.nil_append, List.cons_append]
+  · unfold epilogue; split <;> (repeat' split) <;>
+      simp only [aligned_append, aligned_cons, aligned_nil, Step.amount, hP, hN, hu,
+        Nat.zero_mod, and_self, List.append_nil]
+
+theorem entry_aligned : Track.entry.depth % 16 = 0 ∧ Track.entry.cfa.offset % 16 = 0 := ⟨rfl, rfl⟩
+
+/-- **`sp` is 16-byte aligned throughout the prologue**: after its first `k` steps, `E − sp`
+and the CFA offset are multiples of 16 (before the realignment step; after it, `sp` is the
+realigned body base, `realign_aligned`). Every other instruction of the prologue (the stores,
+`movz`/`movk x16`, the computation of `x16`) leaves `sp` unchanged. -/
+theorem prologue_aligned (k : Nat) :
+    (Step.run (cfg.prologue.take k) .entry).depth % 16 = 0 ∧ (cfg.cfaAt k).offset % 16 = 0 :=
+  Step.run_aligned _ (fun s hs => cfg.steps_mod16 s
+    (List.mem_append_left _ (List.mem_of_mem_take hs))) _ rfl rfl
+
+theorem bodyTrack_aligned : cfg.bodyTrack.depth % 16 = 0 ∧ cfg.bodyTrack.cfa.offset % 16 = 0 :=
+  Step.run_aligned _ (fun s hs => cfg.steps_mod16 s (List.mem_append_left _ hs)) _ rfl rfl
+
+/-- **`sp` is 16-byte aligned throughout the epilogue.** -/
+theorem epilogue_aligned (k : Nat) :
+    (Step.run (cfg.epilogue.take k) cfg.bodyTrack).depth % 16 = 0 ∧
+      (cfg.cfaLeaveAt k).offset % 16 = 0 :=
+  Step.run_aligned _ (fun s hs => cfg.steps_mod16 s
+    (List.mem_append_right _ (List.mem_of_mem_take hs))) _
+    cfg.bodyTrack_aligned.1 cfg.bodyTrack_aligned.2
+
+/-- The state in the body, per shape: `sp` is `N` below `E` (`P` in `realigned`, where the
+realignment then moves it to `bodyFromE E`), and the CFA is `sp + N`, or `x29 + fpToCfa` with a
+frame pointer. -/
+theorem bodyTrack_spec :
+    cfg.bodyTrack =
+      match cfg.shape with
+      | .empty => .entry
+      | .noRecord => ⟨cfg.N, ⟨dwarfSp, cfg.N⟩⟩
+      | .onePush => ⟨cfg.N, if cfg.fp then ⟨dwarfFp, cfg.N⟩ else ⟨dwarfSp, cfg.N⟩⟩
+      | .twoStep => ⟨cfg.N, if cfg.fp then ⟨dwarfFp, cfg.P⟩ else ⟨dwarfSp, cfg.N⟩⟩
+      | .realigned => ⟨cfg.P, ⟨dwarfFp, cfg.P⟩⟩ := by
+  have hA := Adjust.pieces_sum cfg.A_b
+  have hN : cfg.N = cfg.P + cfg.A_b := rfl
+  unfold bodyTrack prologue
+  cases cfg.shape
+  · rfl
+  · dsimp only
+    split
+    · rw [List.nil_append, show Track.entry = ⟨0, ⟨dwarfSp, 0⟩⟩ from rfl, Step.run_down_sp]
+      congr 2 <;> omega
+    · rw [Step.run_append]
+      simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, ↓reduceIte,
+        Nat.zero_add]
+      rw [Step.run_down_sp, hA]; rfl
+  · dsimp only
+    split <;> simp [Step.run, Step.apply, Track.entry, *]
+  · dsimp only
+    rw [Step.run_cons]
+    simp only [Step.apply, Track.entry, ↓reduceIte, Nat.zero_add]
+    split
+    · rw [List.cons_append, Step.run_cons, List.nil_append]
+      simp only [Step.apply]
+      rw [Step.run_down_fp, hA]; rfl
+    · rw [List.nil_append, Step.run_down_sp, hA]; rfl
+  · simp [Step.run, Step.apply, Track.entry]
+
+theorem dwarfFp_ne : ¬dwarfFp = dwarfSp := by decide
+
+/-- **The epilogue undoes the prologue**: from the body's state, it returns `sp` to `E`, with
+the CFA `sp + 0`. -/
+theorem epilogue_returns : Step.run cfg.epilogue cfg.bodyTrack = .entry := by
+  have hA := Adjust.pieces_sum cfg.A_b
+  have hN : cfg.N = cfg.P + cfg.A_b := rfl
+  rw [bodyTrack_spec]
+  unfold epilogue
+  cases cfg.shape
+  · rfl
+  · dsimp only
+    rw [Step.run_append, Step.run_up_sp, List.sum_reverse, hA]
+    split
+    · simp only [Step.run_nil, Track.entry]; congr 2 <;> omega
+    · simp only [Step.run_cons, Step.run_nil, Step.apply, ↓reduceIte, Track.entry]
+      congr 2 <;> omega
+  · dsimp only
+    split <;> simp [Step.run, Step.apply, Track.entry]
+  · dsimp only
+    split
+    · rw [Step.run_append, Step.run_up_fp]
+      simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, List.sum_reverse, hA]
+      congr 2 <;> omega
+    · rw [Step.run_append, Step.run_up_sp]
+      simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, List.sum_reverse, hA]
+      congr 2 <;> omega
+  · simp [Step.run, Step.apply, Track.entry]
+
+/-- **The body base**: `B + 16` in `onePush`, where the record is at `B`, and `B` otherwise. -/
+theorem bodyBase_spec : cfg.bodyBase = if cfg.shape = .onePush then 16 else 0 := rfl
+
+theorem bodyFromE_static (h : cfg.realign = false) (E : Nat) : cfg.bodyFromE E = E - cfg.N := by
+  simp [bodyFromE, h]
+
+/-- **Each slot is aligned**, for every 16-aligned entry `sp`: the body base is 16-byte aligned,
+and aligned to the largest slot alignment after the realignment. -/
+theorem slot_addr_aligned {i : Nat} (hi : i < cfg.slots.length) {E : Nat} (hE : E % 16 = 0) :
+    (cfg.bodyFromE E + cfg.bodyBase + cfg.slotOff i) % (slotAt cfg.slots i).align = 0 := by
+  have hdvd : (slotAt cfg.slots i).align ∣ 2 ^ cfg.maxLog2Align :=
+    Nat.pow_dvd_pow 2 (cfg.slot_log2Align_le hi)
+  have hs := Nat.dvd_of_mod_eq_zero (cfg.slot_aligned hi)
+  refine Nat.mod_eq_zero_of_dvd (Nat.dvd_add ?_ hs)
+  cases hre : cfg.realign
+  · have hk : cfg.maxLog2Align ≤ 4 := by
+      simp only [realign, FrameDesc.overAligned, decide_eq_false_iff_not] at hre; omega
+    have h16 : (slotAt cfg.slots i).align ∣ 16 :=
+      Nat.dvd_trans hdvd (by simpa using Nat.pow_dvd_pow 2 hk)
+    refine Nat.dvd_trans h16 (Nat.dvd_of_mod_eq_zero ?_)
+    have := cfg.N_mod16
+    rw [cfg.bodyFromE_static hre, bodyBase_spec]
+    split <;> omega
+  · have hb : cfg.bodyBase = 0 := by simp [bodyBase, cfg.realign_shape hre]
+    rw [hb, Nat.add_zero]
+    exact Nat.dvd_trans hdvd (Nat.dvd_of_mod_eq_zero (cfg.realign_aligned hre E))
+
+/-! ### Encodability -/
+
+/-- **The record's push and pop are encodable** (`stp x29, x30, [sp, #-n]!` and
+`ldp x29, x30, [sp], #n`), and so is `noRecord`'s `sub sp, sp, #P`. -/
+theorem push_imm_ok :
+    (∀ n, (Step.pushRecord n ∈ cfg.prologue ∨ Step.popRecord n ∈ cfg.epilogue) → Imm7x8 n) ∧
+    (cfg.shape = .noRecord → cfg.P < 2 ^ 12) := by
+  have hP := cfg.P_mod16; have hN := cfg.N_mod16; have hle := cfg.P_le
+  refine ⟨fun n hn => ?_, fun _ => by omega⟩
+  have h1 := cfg.shape_onePush
+  unfold prologue epilogue at hn
+  cases hsh : cfg.shape <;> rw [hsh] at hn <;> dsimp only at hn <;>
+    simp only [List.mem_append, List.mem_cons, List.mem_map, List.mem_reverse,
+      List.mem_ite_nil_left, List.mem_ite_nil_right, List.not_mem_nil, reduceCtorEq,
+      Step.pushRecord.injEq, Step.popRecord.injEq, and_false, exists_false, or_false,
+      false_or, or_self] at hn
+  all_goals first
+    | (have := (h1 hsh).2.2.2; rcases hn with rfl | rfl <;> exact ⟨by omega, by omega⟩)
+    | (rcases hn with rfl | rfl <;> exact ⟨by omega, by omega⟩)
+    | (subst hn; exact ⟨by omega, by omega⟩)
+    | (rcases hn with ⟨-, rfl⟩ | rfl <;> exact ⟨by omega, by omega⟩)
+    | (rcases hn with rfl | ⟨-, rfl⟩ <;> exact ⟨by omega, by omega⟩)
+
+theorem storeDepth_ge : cfg.P ≤ cfg.storeDepth ∧ cfg.storeDepth ≤ 504 ∧
+    cfg.storeDepth % 16 = 0 := by
+  have := cfg.P_le; have := cfg.P_mod16; have := cfg.N_mod16
+  have hN : cfg.N = cfg.P + cfg.A_b := rfl
+  unfold storeDepth; split
+  · have := (cfg.shape_onePush ‹_›).2.2.2; omega
+  · omega
+
+theorem G_eq : cfg.G = 8 * (8 - cfg.ngrn) := by
+  unfold G ngrn Varargs.Start.gpSize; split <;> rfl
+
+theorem mem_saveSlots {p : CalleeSaved × Nat} (h : p ∈ cfg.saveSlots) :
+    ∃ j, j < cfg.saves.length ∧ p.2 = cfg.G + cfg.Sv - 8 * j := by
+  obtain ⟨⟨r, j⟩, hm, rfl⟩ := List.mem_map.mp h
+  exact ⟨j, by have := List.mem_zipIdx hm; omega, rfl⟩
+
+/-- **The saved registers' offsets are encodable**: each saved register, and each register of
+the general-purpose save area, is stored at a multiple of 8 between 0 and 504 above `sp`
+(`storeDepth` below `E`), an offset `stp`/`ldp` and `str`/`ldr` both encode. The saved
+registers lie above the record and below the general-purpose save area. -/
+theorem save_offsets_ok :
+    (∀ p ∈ cfg.saveSlots, cfg.G + 8 ≤ p.2 ∧ p.2 + cfg.recordSize ≤ cfg.P ∧
+      p.2 ≤ cfg.storeDepth ∧ Imm7x8 (cfg.storeDepth - p.2)) ∧
+    (∀ i < 8 - cfg.ngrn, cfg.gpSlot i ≤ cfg.storeDepth ∧ Imm7x8 (cfg.storeDepth - cfg.gpSlot i)) := by
+  have ⟨h1, h2, h3⟩ := cfg.storeDepth_ge
+  have hG := cfg.G_le; have hP := cfg.P_ge
+  have hGe := cfg.G_eq
+  refine ⟨fun p hp => ?_, fun i hi => ?_⟩
+  · obtain ⟨j, hj, he⟩ := cfg.mem_saveSlots hp
+    have hSv : cfg.Sv = 8 * cfg.saves.length := rfl
+    refine ⟨by omega, by omega, by omega, by omega, by omega⟩
+  · have hSv : cfg.Sv = 8 * cfg.saves.length := rfl
+    unfold gpSlot
+    refine ⟨by omega, by omega, by omega⟩
+
+/-- **The general-purpose save area ends at the CFA**: it is `8 × (8 − NGRN)` bytes,
+`x_(NGRN+i)` is at `E − G + 8i`, and the last, `x7`, at `E − 8`. -/
+theorem gpSave_end :
+    cfg.G = 8 * (8 - cfg.ngrn) ∧
+    (∀ i < 8 - cfg.ngrn, cfg.gpSlot i = cfg.G - 8 * i ∧ 8 ≤ cfg.gpSlot i) ∧
+    (cfg.ngrn < 8 → cfg.gpSlot (7 - cfg.ngrn) = 8) := by
+  have hGe := cfg.G_eq
+  refine ⟨hGe, fun i hi => ⟨rfl, ?_⟩, fun h => ?_⟩ <;> unfold gpSlot <;> omega
+
+/-! ### The extent -/
+
+/-- **The areas tile the frame**: from the body's `sp` `B` up to the entry `sp` `E`, the
+record (at the bottom in `onePush`), the body area, the realignment gap, the record (in the
+other shapes), the padding, the saved registers and the general-purpose save area lie end to
+end, so no two overlap and nothing else is in `[B, E)`. -/
+theorem areas_disjoint {E : Nat} (hN : cfg.N ≤ E) :
+    Tiles (cfg.areas E) (cfg.bodyFromE E) E := by
+  have hP := cfg.P_ge
+  have hNd : cfg.N = cfg.P + cfg.A_b := rfl
+  unfold areas
+  split
+  · rename_i h
+    obtain ⟨hrec, hre, -, -⟩ := cfg.shape_onePush h
+    have hr : cfg.recordSize = 16 := by simp [recordSize, hrec]
+    rw [cfg.bodyFromE_static hre]
+    simp only [Tiles, true_and]
+    and_intros <;> omega
+  · have hB : cfg.bodyFromE E + cfg.A_b + cfg.gap E = E - cfg.P := by
+      unfold bodyFromE gap alignDown
+      split
+      · have := Nat.mod_le (E - cfg.N) (2 ^ cfg.maxLog2Align); omega
+      · omega
+    simp only [Tiles, true_and]
+    and_intros <;> omega
+
+/-! ### The check -/
+
+/-- **The check**: a valid configuration has no milestone-21 feature, slot alignments up to a
+page, at most 8 named general-purpose argument registers, and a frame below 2 GiB with its
+realignment gap; and every such configuration is valid. -/
+theorem check_static :
+    cfg.valid = true ↔
+      (cfg.dynamic = false ∧ cfg.alloca = false ∧ cfg.stackProtector = false ∧
+        cfg.maxLog2Align ≤ 12 ∧ cfg.ngrn ≤ 8 ∧ cfg.N + cfg.realignMax < 2 ^ 31) := by
+  unfold valid check
+  by_cases h1 : cfg.dynamic <;> by_cases h2 : cfg.alloca <;> by_cases h3 : cfg.stackProtector <;>
+    by_cases h4 : cfg.maxLog2Align > 12 <;> by_cases h5 : cfg.ngrn > 8 <;>
+    by_cases h6 : cfg.N + cfg.realignMax < 2 ^ 31 <;> simp [h1, h2, h3, h4, h5, h6] <;> omega
+
+/-- **A valid frame fits the bounds every adjustment needs**: `N < 2^31`, so every `alloc` and
+`dealloc` is encodable (`Adjust.alloc_encodable`). -/
+theorem valid_N (h : cfg.valid = true) : cfg.N < 2 ^ 31 := by
+  have := (cfg.check_static.1 h).2.2.2.2.2; omega
+
+end FrameConfig
+
+/-- Every address of a frame, for the emitter, the CFI, `va_start` and the contracts. Offsets
+below `E` (the entry `sp`, the CFA) are for the record and the save areas; offsets from the body
+base `B + bodyBase` for the slots. -/
+structure Geometry where
+  shape : Shape
+  /-- The frame's size without the realignment gap, the save-and-record area, the body area and
+  the outgoing-argument extent. -/
+  N : Nat
+  P : Nat
+  A_b : Nat
+  out : Nat
+  /-- The body area is at `B + bodyBase`. -/
+  bodyBase : Nat
+  /-- Slot `i` is at `B + bodyBase + slotOff i`. -/
+  slotOff : Nat → Nat
+  /-- The outgoing-argument area is at `B + bodyBase + outOff`: 0. -/
+  outOff : Nat
+  /-- The record is at `E − r`, if there is one. -/
+  recordFromE : Option Nat
+  /-- Each saved register `r` and `k`, for its slot at `E − k`. -/
+  saveSlots : List (CalleeSaved × Nat)
+  /-- The general-purpose save area is `[E − gpFromE, E)`; `x_(NGRN+i)` is at `E − gpSlot i`. -/
+  gpFromE : Nat
+  gpSlot : Nat → Nat
+  /-- `E − sp` while the saved registers are stored and reloaded. -/
+  storeDepth : Nat
+  /-- `E − x29` in the body, with a frame pointer. -/
+  fpToCfa : Option Nat
+  /-- `B`, from `E`. -/
+  bodyFromE : Nat → Nat
+  /-- The realignment gap, from `E`. -/
+  gap : Nat → Nat
+  /-- The steps of the prologue and the epilogue that move `sp` or set `x29`. -/
+  prologue : List Step
+  epilogue : List Step
+  /-- The CFA after `k` steps of the prologue, and of the epilogue. -/
+  cfaAt : Nat → Cfa
+  cfaLeaveAt : Nat → Cfa
+
+/-- The geometry of a frame. -/
+def geometry (cfg : FrameConfig) : Geometry where
+  shape := cfg.shape
+  N := cfg.N
+  P := cfg.P
+  A_b := cfg.A_b
+  out := cfg.out
+  bodyBase := cfg.bodyBase
+  slotOff := cfg.slotOff
+  outOff := 0
+  recordFromE := cfg.recordFromE
+  saveSlots := cfg.saveSlots
+  gpFromE := cfg.G
+  gpSlot := cfg.gpSlot
+  storeDepth := cfg.storeDepth
+  fpToCfa := cfg.fpToCfa
+  bodyFromE := cfg.bodyFromE
+  gap := cfg.gap
+  prologue := cfg.prologue
+  epilogue := cfg.epilogue
+  cfaAt := cfg.cfaAt
+  cfaLeaveAt := cfg.cfaLeaveAt
+
+namespace FrameConfig
+
+variable (cfg : FrameConfig)
+
+theorem cfaAt_body : cfg.cfaAt cfg.prologue.length = cfg.bodyTrack.cfa := by
+  simp [cfaAt, bodyTrack]
+
+/-- **The geometry of each shape**, the table of the module docstring: for an entry `sp` `E`
+with room for the frame, the body's `sp` `B`, the record, the body base, the depth at which the
+saves are stored, `fpToCfa` and the CFA in the body. -/
+theorem geometry_spec (E : Nat) :
+    let g := geometry cfg
+    (g.shape = .empty → g.bodyFromE E = E ∧ g.prologue = [] ∧ g.epilogue = [] ∧
+      g.recordFromE = none ∧ g.fpToCfa = none) ∧
+    (g.shape = .noRecord → g.bodyFromE E = E - g.N ∧ g.bodyBase = 0 ∧ g.recordFromE = none ∧
+      g.fpToCfa = none ∧ g.storeDepth = g.P ∧ g.cfaAt g.prologue.length = ⟨dwarfSp, g.N⟩) ∧
+    (g.shape = .onePush → g.bodyFromE E = E - g.N ∧ g.bodyBase = 16 ∧
+      g.recordFromE = some g.N ∧ g.storeDepth = g.N ∧
+      g.fpToCfa = (if cfg.fp then some g.N else none) ∧
+      g.cfaAt g.prologue.length = (if cfg.fp then ⟨dwarfFp, g.N⟩ else ⟨dwarfSp, g.N⟩)) ∧
+    (g.shape = .twoStep → g.bodyFromE E = E - g.N ∧ g.bodyBase = 0 ∧
+      g.recordFromE = some g.P ∧ g.storeDepth = g.P ∧
+      g.fpToCfa = (if cfg.fp then some g.P else none) ∧
+      g.cfaAt g.prologue.length = (if cfg.fp then ⟨dwarfFp, g.P⟩ else ⟨dwarfSp, g.N⟩)) ∧
+    (g.shape = .realigned →
+      g.bodyFromE E = alignDown (E - g.N) (2 ^ cfg.maxLog2Align) ∧ g.bodyBase = 0 ∧
+      g.recordFromE = some g.P ∧ g.storeDepth = g.P ∧ g.fpToCfa = some g.P ∧
+      g.cfaAt g.prologue.length = ⟨dwarfFp, g.P⟩) := by
+  have hb := cfg.bodyTrack_spec
+  have hc := cfg.cfaAt_body
+  simp only [geometry]
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩
+  · have hN := cfg.shape_empty h
+    have hrec : cfg.record = false := by
+      cases hr : cfg.record
+      · rfl
+      · have := cfg.record_P hr; have : cfg.N = cfg.P + cfg.A_b := rfl; omega
+    have hre : cfg.realign = false := by
+      cases hr : cfg.realign
+      · rfl
+      · rw [cfg.fp_record (cfg.realign_fp hr)] at hrec; cases hrec
+    have hfp : cfg.fp = false := by
+      cases hf : cfg.fp
+      · rfl
+      · rw [cfg.fp_record hf] at hrec; cases hrec
+    simp [bodyFromE, hre, hN, prologue, epilogue, h, recordFromE, hrec, fpToCfa, hfp]
+  · obtain ⟨hrec, -⟩ := cfg.shape_noRecord h
+    have hre : cfg.realign = false := by
+      cases hr : cfg.realign
+      · rfl
+      · rw [cfg.fp_record (cfg.realign_fp hr)] at hrec; cases hrec
+    have hfp : cfg.fp = false := by
+      cases hf : cfg.fp
+      · rfl
+      · rw [cfg.fp_record hf] at hrec; cases hrec
+    rw [h] at hb
+    simp [bodyFromE, hre, bodyBase, h, recordFromE, hrec, fpToCfa, hfp, storeDepth, hc, hb]
+  · obtain ⟨hrec, hre, -, -⟩ := cfg.shape_onePush h
+    rw [h] at hb
+    refine ⟨by simp [bodyFromE, hre], by simp [bodyBase, h], by simp [recordFromE, hrec, h],
+      by simp [storeDepth, h], ?_, ?_⟩
+    · simp only [fpToCfa, recordFromE, hrec, h, ↓reduceIte]
+    · rw [hc, hb]
+  · obtain ⟨hrec, hre, -⟩ := cfg.shape_twoStep h
+    rw [h] at hb
+    refine ⟨by simp [bodyFromE, hre], by simp [bodyBase, h], by simp [recordFromE, hrec, h],
+      by simp [storeDepth, h], ?_, ?_⟩
+    · simp only [fpToCfa, recordFromE, hrec, h, reduceCtorEq, ↓reduceIte]
+    · rw [hc, hb]
+  · have hre := cfg.shape_realigned h
+    have hfp := cfg.realign_fp hre
+    have hrec := cfg.fp_record hfp
+    rw [h] at hb
+    refine ⟨by simp [bodyFromE, hre], by simp [bodyBase, h], by simp [recordFromE, hrec, h],
+      by simp [storeDepth, h], by simp [fpToCfa, hfp, recordFromE, hrec, h], ?_⟩
+    rw [hc, hb]
+
+/-- **In `onePush`, the record does not overlap the slots**: the record is `[B, B + 16)`,
+every slot is at or above `B + 16`, and `fpToCfa = N` with a frame pointer. -/
+theorem onePush_record_below_slots (h : cfg.shape = .onePush) (i : Nat) :
+    cfg.recordFromE = some cfg.N ∧ cfg.bodyBase = 16 ∧ 16 ≤ cfg.bodyBase + cfg.slotOff i ∧
+      (cfg.fp = true → cfg.fpToCfa = some cfg.N) := by
+  have hrec := (cfg.shape_onePush h).1
+  refine ⟨by simp [recordFromE, hrec, h], by simp [bodyBase, h], by simp [bodyBase, h],
+    fun hf => by simp [fpToCfa, hf, recordFromE, hrec, h]⟩
+
+end FrameConfig
+
+/-- A frame configuration that passed `FrameConfig.check`. The frame code (step 17.4) takes
+one, so it is never emitted for a configuration the check refuses. -/
+structure CheckedFrameConfig where
+  cfg : FrameConfig
+  valid : cfg.valid = true
+
+/-- The empty configuration, which is valid. -/
+instance : Inhabited CheckedFrameConfig := ⟨⟨{}, by decide⟩⟩
+
+/-- Check a configuration. -/
+def FrameConfig.checked (cfg : FrameConfig) : Except String CheckedFrameConfig :=
+  match h : cfg.check with
+  | .ok _ => .ok ⟨cfg, by simp [FrameConfig.valid, h]⟩
+  | .error e => .error e
+
+/-- The layout of a frame, for consumers: its shape, where each slot is, and how big the frame
+is. The properties are the `FrameConfig` theorems above. -/
+structure FrameLayout where
+  shape : Shape
+  /-- A frame pointer is kept in `x29`. -/
+  fp : Bool
+  /-- The frame record is stored. -/
+  record : Bool
+  /-- `sp` is realigned to `2 ^ maxLog2Align`. -/
+  realign : Bool
+  /-- The callee-saved registers saved, in order. -/
+  saves : List CalleeSaved
+  /-- The stack the frame needs below the entry `sp`, without the realignment gap. -/
+  frameBytes : Nat
+  /-- Each slot's offset from `sp` in the body. -/
+  spOffsets : List Nat
+  deriving DecidableEq, Repr
+
+/-- Lay out a frame. -/
+def layout (cfg : FrameConfig) : FrameLayout where
+  shape := cfg.shape
+  fp := cfg.fp
+  record := cfg.record
+  realign := cfg.realign
+  saves := cfg.saves
+  frameBytes := cfg.frameBytes
+  spOffsets := (List.range cfg.slots.length).map fun i => cfg.bodyBase + cfg.slotOff i
+
+end AArch64Asm.Frame

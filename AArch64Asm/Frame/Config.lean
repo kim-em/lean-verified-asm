@@ -1,0 +1,90 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import Kraken.AArch64.Syntax
+public import VerifiedAsm.Frame.Config
+public import AArch64Asm.Call.Start
+
+/-!
+# AArch64 frame descriptions
+
+A `FrameConfig` describes an AArch64 function's stack frame declaratively: the core's
+`FrameDesc` (`VerifiedAsm.Frame.Config`: the slots, the callee-saved registers the body uses, and
+the frame flags) over AAPCS64's callee-saved general-purpose registers `x19`–`x28`, and, for a
+variadic function, the named parameters' `Start`, which sizes the general-purpose save area.
+`AArch64Asm.Frame.Layout` turns it into a `Geometry`, from which the prologue, the epilogue,
+the CFI and `va_start` are generated (milestone 17, steps 17.4 and 17.7).
+
+`x29` and `x30` are not `CalleeSaved`: AAPCS64 ("The frame pointer") has them saved together as
+the *frame record*, which every non-leaf function and every function with a frame pointer
+stores. `x18` (the platform register) is never used, and neither are the vector registers'
+callee-saved halves `d8`–`d15` (milestone 18).
+-/
+
+@[expose] public section
+open VerifiedAsm.Frame
+open Kraken.AArch64
+
+namespace AArch64Asm.Frame
+
+/-- The callee-saved general-purpose registers of AAPCS64 ("General-purpose registers"),
+`x29` and `x30` (the frame record) aside. -/
+inductive CalleeSaved where
+  | x19 | x20 | x21 | x22 | x23 | x24 | x25 | x26 | x27 | x28
+  deriving DecidableEq, Repr, Inhabited
+
+namespace CalleeSaved
+
+/-- Every callee-saved register, in register order (the order the prologue saves them in). -/
+def all : List CalleeSaved := [.x19, .x20, .x21, .x22, .x23, .x24, .x25, .x26, .x27, .x28]
+
+theorem mem_all (r : CalleeSaved) : r ∈ all := by cases r <;> decide
+
+/-- The register, as Kraken's `XReg`. -/
+def xreg : CalleeSaved → XReg
+  | .x19 => .X19 | .x20 => .X20 | .x21 => .X21 | .x22 => .X22 | .x23 => .X23
+  | .x24 => .X24 | .x25 => .X25 | .x26 => .X26 | .x27 => .X27 | .x28 => .X28
+
+/-- The register's number, which is also its DWARF register number (AADWARF64, "DWARF register
+names": `x0`–`x30` are 0–30). -/
+def dwarf : CalleeSaved → Nat
+  | .x19 => 19 | .x20 => 20 | .x21 => 21 | .x22 => 22 | .x23 => 23
+  | .x24 => 24 | .x25 => 25 | .x26 => 26 | .x27 => 27 | .x28 => 28
+
+def name : CalleeSaved → String
+  | .x19 => "x19" | .x20 => "x20" | .x21 => "x21" | .x22 => "x22" | .x23 => "x23"
+  | .x24 => "x24" | .x25 => "x25" | .x26 => "x26" | .x27 => "x27" | .x28 => "x28"
+
+end CalleeSaved
+
+/-- DWARF register numbers used in CFI (AADWARF64): `sp` is 31, the frame pointer `x29` is 29,
+and the link register `x30`, the return-address column of the CIE, is 30. -/
+def dwarfSp : Nat := 31
+def dwarfFp : Nat := 29
+def dwarfLr : Nat := 30
+
+/-- A declarative description of an AArch64 function's frame: the core's `FrameDesc` over
+`x19`–`x28`, and the named parameters' `Start` of a variadic function. On AArch64:
+* `leaf`: a function that makes no calls. Unless it has a frame pointer it stores no frame
+  record, and its `x30` must hold the return address throughout;
+* `framePointer`: keep a frame pointer (`x29`, pointing at the frame record). Over-aligned
+  slots force one;
+* `dynamic`, `alloca` and `stackProtector` are milestone 21's, and `FrameConfig.check` refuses
+  them;
+* the slots with purpose `outgoingArgs` hold the stack arguments of the calls the body makes,
+  and are placed at the bottom of the body area, where `sp` points (AAPCS64, "Parameter passing
+  rules": the callee's NSAA starts at its entry `sp`). Give one, of the largest `stackSize` of
+  the calls.
+
+There is no red zone, and no stack-clash probing: a frame of 4 KiB or more is allocated
+without probes (milestone 21). -/
+structure FrameConfig extends FrameDesc CalleeSaved where
+  /-- A variadic function's named parameters (`none` for a function that is not variadic). Its
+  prologue stores `x_NGRN`–`x7` in the general-purpose save area. -/
+  start : Option Varargs.Start := none
+  deriving DecidableEq, Repr, Inhabited
+
+end AArch64Asm.Frame
