@@ -547,13 +547,15 @@ def fixedSigs (m : Mutation) : GenM (List (String × GSig)) := do
   let probes := (cands.filter fun t => realRefuses t.ty && !refuses m t.ty).zipIdx.map fun (t, j) =>
     (s!"hfa{j}", sig (some t) [t, L, t, I])
   return probes ++ [
-    -- The acceptance signature: `mixed` in x0, `big` by reference in x1, `__int128` at the odd
-    -- NGRN 2 rounded to x2-x3, four longs in x4-x7, a long on the stack, a result through x8.
-    ("acc", sig (some r24) [mixed, big, I128, L, L, L, L, L]),
-    -- V1: the GP save area holds x4-x7, and the unnamed suffix overflows onto the stack.
-    ("accV1", sig (some r24) [mixed, big, I128] true [L, L, L, L, L, I128, big, mixed]),
+    -- The acceptance signature: `mixed` in x0, `__int128` at the odd NGRN 1 rounded up to
+    -- x2-x3, `big` by reference in x4, three longs in x5-x7, a long on the stack, a result
+    -- through x8.
+    ("acc", sig (some r24) [mixed, I128, big, L, L, L, L]),
+    -- V1: the named parameters take x0, x2-x3 and x4, so the GP save area holds x5-x7, and the
+    -- unnamed suffix overflows onto the stack.
+    ("accV1", sig (some r24) [mixed, I128, big] true [L, L, L, L, L, I128, big, mixed]),
     -- V2: the named parameters fill x0-x7 and put a long on the stack (stackOffset 8).
-    ("accV2", sig (some r24) [mixed, big, I128, L, L, L, L, L] true [L, mixed, I128, big]),
+    ("accV2", sig (some r24) [mixed, I128, big, L, L, L, L] true [L, mixed, I128, big]),
     ("b0", sig (some w16) [I, w16, I, m16, I, zl]),
     ("b1", sig (some m16) [I, m16, w16, w16]),
     ("b2", sig (some empty) [I, empty, I, empty16, L, empty]),
@@ -573,6 +575,39 @@ def fixedSigs (m : Mutation) : GenM (List (String × GSig)) := do
     -- `__stack` depend on it: `w16` in x7 (not x8 rounded up), and at stack offset 8 (not 16).
     ("b15", sig none (ls 7 L ++ [w16]) true [L, L]),
     ("b16", sig none (ls 8 L ++ [L, w16]) true [L, L]) ]
+
+/-- Whether the acceptance signature `nm` (`acc`, `accV1` or `accV2`) has, by `classify`, what
+plan 17.9 asks of it, so that a change to a type or to the parameter order cannot silently drop
+an ingredient: a result through `x8`, a composite with a float member in GP registers, a
+by-reference composite, and a 16-aligned argument at an odd NGRN (rounded up to the next even
+register) among the named parameters; and a named stack argument (`acc`), a nonempty GP save
+area with unnamed stack arguments (`accV1`), or named parameters filling `x0`-`x7` with
+`__stack` past a named stack argument and unnamed stack arguments (`accV2`). -/
+def acceptanceCheck (nm : String) (g : GSig) : Except String Unit := do
+  let need (b : Bool) (what : String) : Except String Unit :=
+    if b then pure () else throw s!"acceptance signature {nm}: {what}"
+  let .ok l := classify g.sig (g.unnamed.map (·.ty)) | throw s!"acceptance signature {nm}: refused"
+  let named := l.args.take g.params.length
+  let unnamed := l.args.drop g.params.length
+  need (l.ret == .indirect) "no result through x8"
+  need (named.any fun a => hasFloat a.ty && a.loc matches .regs (_ :: _))
+    "no composite with a float member in GP registers"
+  need (named.any fun a => a.loc matches .ref _) "no by-reference composite"
+  need ((named.zip named.tail).any fun (a, b) => match a.gpRegs.getLast?, b.loc with
+      | some p, .regs [q, _] => b.ty.naturalAlign == 16 && p % 2 == 0 && q == p + 2
+      | _, _ => false)
+    "no 16-aligned argument at an odd NGRN"
+  let onStack (as : List ArgInfo) := as.any fun a => a.loc matches .stack _ | .ref (.stack _)
+  let .ok s := Varargs.Start.ofSignature g.sig | throw s!"acceptance signature {nm}: no start"
+  match nm with
+  | "acc" => need (!g.variadic && onStack named) "no named stack argument"
+  | "accV1" =>
+      need (g.variadic && s.gpSize > 0 && !onStack named && onStack unnamed)
+        "not a nonempty GP save area with an unnamed stack overflow"
+  | "accV2" =>
+      need (g.variadic && s.ngrn == 8 && s.stackOffset != 0 && onStack unnamed)
+        "not named parameters filling x0-x7 and the stack, then unnamed stack arguments"
+  | _ => throw s!"unknown acceptance signature {nm}"
 
 /-! ## Instructions -/
 
@@ -1093,6 +1128,10 @@ def main (args : List String) : IO UInt32 := do
     return tests.toList
   let st0 : GenState := { rng := (seed.toUInt64 * 0x9E3779B97F4A7C15) ||| 1 }
   let (tests, st) := gen.run st0
+  for t in tests do
+    if t.name.startsWith "acc" then
+      if let .error e := acceptanceCheck t.name t.g then
+        IO.eprintln s!"a64-calls-harness: {e}"; return 1
   let defs := String.join st.defs.toList
   IO.FS.createDirAll dir
   let mut asm := ""

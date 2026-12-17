@@ -1808,6 +1808,21 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
   == (16, 8, 8)
 #guard san (Layout.struct .amd64 [.field (.array .char 8 0), .bitfield .b8 true 64 false (typeAlign := 4)])
   == (16, 1, 1)
+-- The same on x86-64 for named bit-fields (GCC 11 x86-64): `{char a[2]; long_a16 b : 16; char d}`
+-- is 16/16 with `b` at byte 2 (`b : 15` at byte 16, for 32/16), `{char c[8]; long_a4 x : 64}`
+-- 16/8, and `{i128_a8 a : 128}` 16/16.
+#guard
+  let t := Layout.struct .amd64 [.field (.array .char 2 0), .bitfield .b8 true 16 true (typeAlign := 16), .field .char]
+  (t.size, t.align) == (16, 16) && members t == [.field 0 (.array .char 2 0) 1 0, .bitfield .b8 true 16 16 true 16, .field 4 .char 1 0]
+#guard
+  let t := Layout.struct .amd64 [.field (.array .char 2 0), .bitfield .b8 true 15 true (typeAlign := 16), .field .char]
+  (t.size, t.align) == (32, 16) && (members t).getLast? == some (Member.field 18 .char 1 0)
+#guard
+  let t := Layout.struct .amd64 [.field (.array .char 8 0), .bitfield .b8 true 64 true (typeAlign := 4)]
+  (t.size, t.align) == (16, 8)
+#guard
+  let t := Layout.struct .amd64 [.bitfield .b16 true 128 true (typeAlign := 8)]
+  (t.size, t.align) == (16, 16)
 #guard san (Layout.union .aapcs64 [.bitfield .b16 true 128 false (typeAlign := 8)]) == (16, 16, 16)
 -- Not under `packed`: `packed {char c[8]; i128_a8 b : 64; char d}` has `d` at 16, for 17/1.
 #guard san (Layout.struct .aapcs64 [.field (.array .char 8 0), .bitfield .b16 true 64 true (typeAlign := 8), .field .char]
