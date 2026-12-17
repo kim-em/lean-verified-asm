@@ -49,28 +49,30 @@ abbrev RspAligned (s : MachineData) : Prop := s.regs.rsp.toBitVec.toNat % 16 = 0
 
 /-! ## The prologue and epilogue make no calls -/
 
-theorem noCalls_pushInstr (r : CalleeSaved) : noCalls (pushInstr r) = true := by cases r <;> rfl
-theorem noCalls_popInstr (r : CalleeSaved) : noCalls (popInstr r) = true := by cases r <;> rfl
-theorem noCalls_pushesProg (rs : List CalleeSaved) : noCalls (pushesProg rs) = true := by
+theorem noCalls_pushInstr (r : CalleeSaved) : noCalls machine (pushInstr r) = true := by
+  cases r <;> rfl
+theorem noCalls_popInstr (r : CalleeSaved) : noCalls machine (popInstr r) = true := by
+  cases r <;> rfl
+theorem noCalls_pushesProg (rs : List CalleeSaved) : noCalls machine (pushesProg rs) = true := by
   induction rs with
   | nil => rfl
   | cons r rs ih => rw [pushesProg, noCalls_append, noCalls_pushInstr, ih]; rfl
-theorem noCalls_popsProg (rs : List CalleeSaved) : noCalls (popsProg rs) = true := by
+theorem noCalls_popsProg (rs : List CalleeSaved) : noCalls machine (popsProg rs) = true := by
   induction rs with
   | nil => rfl
   | cons r rs ih => rw [popsProg, noCalls_append, noCalls_popInstr, ih]; rfl
-theorem noCalls_probedAlloc (n : Nat) : noCalls (probedAlloc n) = true := by
-  have : ∀ k, noCalls (List.replicate k probeStep).flatten = true := by
+theorem noCalls_probedAlloc (n : Nat) : noCalls machine (probedAlloc n) = true := by
+  have : ∀ k, noCalls machine (List.replicate k probeStep).flatten = true := by
     intro k; induction k with
     | zero => rfl
     | succ k ih => rw [List.replicate_succ, List.flatten_cons, noCalls_append, ih]; rfl
   rw [probedAlloc, noCalls_append, this]; split <;> rfl
-theorem noCalls_enterProg (cfg : FrameConfig) : noCalls cfg.enterProg = true := by
+theorem noCalls_enterProg (cfg : FrameConfig) : noCalls machine cfg.enterProg = true := by
   rw [FrameConfig.enterProg, noCalls_append, noCalls_append, noCalls_append, noCalls_pushesProg]
   unfold FrameConfig.fpProg FrameConfig.realignProg FrameConfig.allocProg
   repeat' split
   all_goals first | rfl | (rw [noCalls_probedAlloc]; rfl)
-theorem noCalls_leaveProg (cfg : FrameConfig) : noCalls cfg.leaveProg = true := by
+theorem noCalls_leaveProg (cfg : FrameConfig) : noCalls machine cfg.leaveProg = true := by
   rw [FrameConfig.leaveProg, noCalls_append, noCalls_append, noCalls_popsProg]
   unfold FrameConfig.deallocProg FrameConfig.fpRestoreProg
   repeat' split
@@ -135,7 +137,7 @@ def prog : BodyPart → _root_.Program
 
 /-- The syntactic check: segments contain no `call` instruction and are label-closed. -/
 def ok : BodyPart → Bool
-  | seg p => noCalls p && closedB p
+  | seg p => noCalls machine p && closedB p
   | call t => decide (normTarget t = some t)
 
 def isCallPart : BodyPart → Bool
@@ -227,7 +229,7 @@ theorem call_step {W : _root_.Program} [l : WellFormedLayout W] {j : Nat} {tgt :
     (htgt : TargetIs W j tgt s a)
     (hA : A s) (F : Mem 64 → Prop) (hmem : s.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆ F)
     (h : ∀ s', AfterCall (W.toExecutable.addrOf (j + 1)) s s' → post ⟨s', a⟩) :
-    Eventually (gstep A W.toExecutable) post ⟨s, W.toExecutable.addrOf j⟩ := by
+    Eventually (gstep machine A W.toExecutable) post ⟨s, W.toExecutable.addrOf j⟩ := by
   refine geventually_of_interp hj (fun _ => hA) ?_
   obtain ⟨bs, hbs, hm⟩ := Owned.elim hmem
   simp only [Directive.interp, Instr.interp, Kraken.Effects.All, Operation.interp]
@@ -292,7 +294,7 @@ theorem ret_stepUntil {W : _root_.Program} [l : WellFormedLayout W] {k : Nat}
     {stop : MachineState → Prop} (s : MachineData) (E : BitVec 64) (ra : Int64)
     (F : Mem 64 → Prop) (hs : ¬ stop ⟨s, W.toExecutable.addrOf k⟩)
     (hE : s.regs.rsp.toBitVec = E) (hm : s.dmem =⋆ RetCell ra E ⋆ F) :
-    Eventually (gstepUntil A W.toExecutable stop)
+    Eventually (gstepUntil machine A W.toExecutable stop)
       (fun st => st.pc = ra ∧ st.data.regs = { s.regs with rsp := .ofBitVec (E + 8) } ∧
         st.data.zmms = s.zmms ∧ st.data.status = s.status ∧ st.data.df = s.df ∧
         st.data.fsBase = s.fsBase ∧ st.data.gsBase = s.gsBase ∧ st.data.dmem = s.dmem)
@@ -309,7 +311,7 @@ theorem ret_stepUntil {W : _root_.Program} [l : WellFormedLayout W] {k : Nat}
 /-- A label: a guarded run from its address to the next, the state unchanged. -/
 theorem GRun.label {W : _root_.Program} [WellFormedLayout W] {k : Nat} {lbl : Kraken.Label}
     (hk : W[k]? = some (.label lbl)) (A : MachineData → Prop) (P : MachineData → Prop) :
-    GRun A W.toExecutable (W.toExecutable.addrOf k) (W.toExecutable.addrOf (k + 1)) P
+    GRun machine A W.toExecutable (W.toExecutable.addrOf k) (W.toExecutable.addrOf (k + 1)) P
       (fun s s' => s' = s) := fun s _ =>
   geventually_of_interp hk (fun h => by simp [isCall] at h)
     (by simp [Directive.interp, Kraken.Effects.All])
@@ -321,7 +323,7 @@ theorem jcc_step {W : _root_.Program} [WellFormedLayout W] {k : Nat} {cc : CondC
     {A : MachineData → Prop} {post : MachineState → Prop} {s : MachineData}
     (htaken : post ⟨s, @Kraken.Labels.label! W.toExecutable.labels lbl⟩)
     (hnot : post ⟨s, W.toExecutable.addrOf (k + 1)⟩) :
-    Eventually (gstep A W.toExecutable) post ⟨s, W.toExecutable.addrOf k⟩ := by
+    Eventually (gstep machine A W.toExecutable) post ⟨s, W.toExecutable.addrOf k⟩ := by
   refine geventually_of_interp hk (fun h => by simp [isCall] at h) ?_
   simp only [Directive.interp, Instr.interp, Kraken.Effects.All, Operation.interp]
   split
@@ -345,12 +347,14 @@ theorem call_rule (cfg : FrameConfig) (hst : cfg.static = true) (hleaf : cfg.lea
     (hP : ∀ s, P s → FrameInvS cfg e S R ra t s)
     (hcallee : ∀ s, P s → ∀ s', AfterCall (W.toExecutable.addrOf (j + 1)) s s' →
       SysV.Call (e - 8) (FrameMemS cfg S R ra t) (W.toExecutable.addrOf (j + 1)) s' →
-      Eventually (gstepUntil RspAligned W.toExecutable (Returned (W.toExecutable.addrOf (j + 1)) s'))
+      Eventually (gstepUntil machine RspAligned W.toExecutable
+        (Returned (W.toExecutable.addrOf (j + 1)) s'))
         (fun st => st.pc = W.toExecutable.addrOf (j + 1) ∧
           SysV.Ret (e - 8) (FrameMemS cfg S' R' ra t) (W.toExecutable.addrOf (j + 1)) s' st.data ∧
           M s st.data)
         ⟨s', callee s⟩) :
-    GRun RspAligned W.toExecutable (W.toExecutable.addrOf j) (W.toExecutable.addrOf (j + 1)) P
+    GRun machine RspAligned W.toExecutable (W.toExecutable.addrOf j)
+      (W.toExecutable.addrOf (j + 1)) P
       (fun s s'' => FrameInvS cfg e S' R' ra t s'' ∧ M s s'') := by
   intro s hs
   have hinv := hP s hs
@@ -370,7 +374,7 @@ theorem call_rule (cfg : FrameConfig) (hst : cfg.static = true) (hleaf : cfg.lea
         Reserve (e - 8) (slotBase cfg t - 8) ⋆ R := by ecancel
     simpa only [sep_assoc] using this
   refine eventually_trans _ _ _ _ (call_step (post := fun st => Eventually
-      (gstep RspAligned W.toExecutable) (fun st => st.pc = W.toExecutable.addrOf (j + 1) ∧
+      (gstep machine RspAligned W.toExecutable) (fun st => st.pc = W.toExecutable.addrOf (j + 1) ∧
         FrameInvS cfg e S' R' ra t st.data ∧ M s st.data) st)
       hj (callee s) (htgt s hs) (hinv.rsp_aligned hre hleaf) _ hmem fun s' hac => ?_)
     (fun _ h => h)
@@ -402,7 +406,7 @@ def PartSpec (cfg : FrameConfig) (e : Nat) (ra : Int64) (t : MachineData) (W : _
       (∀ s, P s → TargetIs W i tgt s (callee s)) ∧
       (∀ s, P s → ∀ s', AfterCall (W.toExecutable.addrOf (i + 1)) s s' →
         SysV.Call (e - 8) (FrameMemS cfg S R ra t) (W.toExecutable.addrOf (i + 1)) s' →
-        Eventually (gstepUntil RspAligned W.toExecutable
+        Eventually (gstepUntil machine RspAligned W.toExecutable
           (Returned (W.toExecutable.addrOf (i + 1)) s'))
           (fun st => st.pc = W.toExecutable.addrOf (i + 1) ∧
             SysV.Ret (e - 8) (FrameMemS cfg S' R' ra t) (W.toExecutable.addrOf (i + 1)) s'
@@ -425,12 +429,12 @@ theorem PartSpec.grun {cfg : FrameConfig} (hst : cfg.static = true) {e : Nat} (h
     {ra : Int64} {t : MachineData} {W : _root_.Program} [WellFormedLayout W] {i : Nat}
     {b : BodyPart} {lb : WellFormedLayout b.prog} (hsub : Sub b.prog W i) (hok : b.ok = true)
     {P N : MachineData → Prop} (h : PartSpec cfg e ra t W i b lb P N) :
-    GRun RspAligned W.toExecutable (W.toExecutable.addrOf i)
+    GRun machine RspAligned W.toExecutable (W.toExecutable.addrOf i)
       (W.toExecutable.addrOf (i + b.prog.length)) P (fun _ s => N s) := by
   cases b with
   | seg p =>
     simp only [BodyPart.ok, Bool.and_eq_true] at hok
-    exact GRun.of_fragmentSpec hsub (closed_of_closedB hok.2) hok.1 _ h
+    exact GRun.of_fragmentSpec (M := machine) hsub (closed_of_closedB hok.2) hok.1 _ h
   | call tgt =>
     obtain ⟨hleaf, he, S, R, S', R', callee, M, hP, htgt, hcallee, hN⟩ := h
     have hj : W[i]? = some (callDir tgt) := by
@@ -443,9 +447,10 @@ theorem PartSpec.grun {cfg : FrameConfig} (hst : cfg.static = true) {e : Nat} (h
 theorem PartsSpec.grun {cfg : FrameConfig} (hst : cfg.static = true) {e : Nat}
     (he' : e < 2 ^ 64) {ra : Int64} {t : MachineData} {W : _root_.Program} [WellFormedLayout W]
     (parts : List BodyPart) (hok : ∀ b ∈ parts, b.ok = true) :
-    ∀ (i : Nat) (l : WellFormedLayout (bodyProg parts)) (_ : @Sub (bodyProg parts) l.toLayout W _ i)
+    ∀ (i : Nat) (l : WellFormedLayout (bodyProg parts))
+      (_ : @Sub _ _ (bodyProg parts) l.toLayout W _ i)
       {P M : MachineData → Prop} (_ : PartsSpec cfg e ra t W parts i l P M),
-    GRun RspAligned W.toExecutable (W.toExecutable.addrOf i)
+    GRun machine RspAligned W.toExecutable (W.toExecutable.addrOf i)
       (W.toExecutable.addrOf (i + (bodyProg parts).length)) P (fun _ s => M s) := by
   induction parts with
   | nil =>
@@ -456,9 +461,9 @@ theorem PartsSpec.grun {cfg : FrameConfig} (hst : cfg.static = true) {e : Nat}
     intro i l hsub P M h
     obtain ⟨N, hb, hbs⟩ := h
     have hok' := fun b hb => hok b (List.mem_cons_of_mem _ hb)
-    have hsl : @Sub b.prog (layoutLeft (p₂ := bodyProg bs) l).toLayout W _ i :=
+    have hsl : @Sub _ _ b.prog (layoutLeft (p₂ := bodyProg bs) l).toLayout W _ i :=
       ((Sub.left (l := l) b.prog (bodyProg bs)).trans hsub).congr (Nat.add_zero i)
-    have hsr : @Sub (bodyProg bs) (layoutRight (p₁ := b.prog) l).toLayout W _
+    have hsr : @Sub _ _ (bodyProg bs) (layoutRight (p₁ := b.prog) l).toLayout W _
         (i + b.prog.length) :=
       (Sub.right (l := l) b.prog (bodyProg bs)).trans hsub
     have h1 := PartSpec.grun hst he' hsl (hok b List.mem_cons_self) hb
@@ -477,7 +482,7 @@ abbrev bodyLayout {cfg : FrameConfig} {body X Y : _root_.Program}
 /-- The body, as a part of the whole program, at the layout the whole program induces. -/
 theorem Sub.fnBody (cfg : FrameConfig) (body X Y : _root_.Program)
     [l : WellFormedLayout (X ++ (fnProg cfg body ++ Y))] :
-    @Sub body (bodyLayout l).toLayout (X ++ (fnProg cfg body ++ Y)) l.toLayout
+    @Sub _ _ body (bodyLayout l).toLayout (X ++ (fnProg cfg body ++ Y)) l.toLayout
       (X.length + cfg.enterProg.length) :=
   ((Sub.left (l := layoutRight (p₁ := cfg.enterProg) (layoutLeft (p₂ := Y)
       (layoutRight (p₁ := X) l))) body _).trans
@@ -499,14 +504,14 @@ theorem function_correct_grun (cfg : FrameConfig) (hst : cfg.static = true) (e :
     (R R' : Mem 64 → Prop) (ra : Int64)
     (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData)
     (hdisj : d.disjoint cfg.leaveClobbers = true) (hQ : ReadsOnly d (Q t))
-    (hbody : GRun RspAligned (X ++ (fnProg cfg body ++ Y)).toExecutable
+    (hbody : GRun machine RspAligned (X ++ (fnProg cfg body ++ Y)).toExecutable
       ((X ++ (fnProg cfg body ++ Y)).toExecutable.addrOf (X.length + cfg.enterProg.length))
       ((X ++ (fnProg cfg body ++ Y)).toExecutable.addrOf
         (X.length + cfg.enterProg.length + body.length))
       (fun s => FrameInv cfg e R ra t s ∧ cfg.enterClobbers.Agree t s)
       (fun _ s => FrameInv cfg e R' ra t s ∧ Q t s))
     (hcall : SysV.Call (cfg.frameBytes + e) R ra t) :
-    Eventually (gstep RspAligned (X ++ (fnProg cfg body ++ Y)).toExecutable)
+    Eventually (gstep machine RspAligned (X ++ (fnProg cfg body ++ Y)).toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (cfg.frameBytes + e) R' ra t st.data ∧ Q t st.data)
       ⟨t, (X ++ (fnProg cfg body ++ Y)).toExecutable.addrOf X.length⟩ := by
   -- The parts of the procedure, as parts of the whole program.
@@ -522,10 +527,12 @@ theorem function_correct_grun (cfg : FrameConfig) (hst : cfg.static = true) (e :
   have sLeave := ((Sub.left (l := lR) cfg.leaveProg retInstr).trans sRest).congr
     (Nat.add_zero _)
   have sRet := (Sub.right (l := lR) cfg.leaveProg retInstr).trans sRest
-  have hEnter := GRun.of_fragmentSpec sEnter (closed_of_nil (usedLabels_enterProg cfg))
+  have hEnter := GRun.of_fragmentSpec (M := machine) sEnter
+    (closed_of_nil (usedLabels_enterProg cfg))
     (noCalls_enterProg cfg) RspAligned (@enter_spec cfg hst e R ra t hd (layoutLeft lF))
   have hBody := hbody
-  have hLeave := GRun.of_fragmentSpec sLeave (closed_of_nil (usedLabels_leaveProg cfg))
+  have hLeave := GRun.of_fragmentSpec (M := machine) sLeave
+    (closed_of_nil (usedLabels_leaveProg cfg))
     (noCalls_leaveProg cfg) RspAligned (@leave_spec cfg hst e R' ra t hd (layoutLeft lR))
   refine eventually_trans _ _ _ _ (hEnter t ⟨rfl, hcall⟩) ?_
   rintro ⟨s1, pc1⟩ ⟨hpc1, hinv1, hag1⟩
@@ -536,11 +543,11 @@ theorem function_correct_grun (cfg : FrameConfig) (hst : cfg.static = true) (e :
   refine eventually_trans _ _ _ _ (hLeave s2 hinv2) ?_
   rintro ⟨s3, pc3⟩ ⟨hpc3, ⟨hsp3, hsaved, hdf3, hm3⟩, hag3⟩
   dsimp only at hpc3; subst hpc3
-  have hr0 := @Sub.addr _ (layoutRight lR).toLayout _ _ _ sRet 0 (Nat.zero_le _)
+  have hr0 := @Sub.addr _ _ _ (layoutRight lR).toLayout _ _ _ sRet 0 (Nat.zero_le _)
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hr0
   rw [← hr0]
   refine eventually_weaken _ _ _ _ ?_ (GEventually.of_sub sRet (fun _ h => by cases h)
-    (@GEventually.of_noCalls retInstr (layoutRight lR).toLayout rfl RspAligned _ _
+    (@GEventually.of_noCalls machine _ retInstr (layoutRight lR).toLayout rfl RspAligned _ _
       (@ret_spec (layoutRight lR) _ ra _ s3 hsp3 hm3)))
   rintro st ⟨hpc, hr4, hz4, hs4, hd4, hf4, hg4, hm4⟩
   have hag4 : cfg.leaveClobbers.Agree s3 st.data := by
@@ -574,7 +581,7 @@ theorem function_correct_calls (cfg : FrameConfig) (hst : cfg.static = true) (e 
       (fun s => FrameInv cfg e R ra t s ∧ cfg.enterClobbers.Agree t s)
       (fun s => FrameInv cfg e R' ra t s ∧ Q t s))
     (hcall : SysV.Call (cfg.frameBytes + e) R ra t) :
-    Eventually (gstep RspAligned (X ++ (fnProg cfg (bodyProg parts) ++ Y)).toExecutable)
+    Eventually (gstep machine RspAligned (X ++ (fnProg cfg (bodyProg parts) ++ Y)).toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (cfg.frameBytes + e) R' ra t st.data ∧ Q t st.data)
       ⟨t, (X ++ (fnProg cfg (bodyProg parts) ++ Y)).toExecutable.addrOf X.length⟩ :=
   function_correct_grun cfg hst e hd (bodyProg parts) X Y R R' ra Q d t hdisj hQ
@@ -584,7 +591,7 @@ theorem function_correct_calls (cfg : FrameConfig) (hst : cfg.static = true) (e 
 /-- What the guarded run says: in every state of the run from which it takes a step at a
 `call` instruction, `%rsp ≡ 0 mod 16`. -/
 theorem CallGuard.aligned {e : Executable} {st : MachineState}
-    (h : CallGuard RspAligned e st) {c : Kraken.Sized (Kraken.Directive Instr ConstExpr)}
+    (h : CallGuard machine RspAligned e st) {c : Kraken.Sized (Kraken.Directive Instr ConstExpr)}
     (hc : c ∈ e.directivesAtAddress st.pc) (hcall : isCall c.directive = true) :
     st.data.regs.rsp.toBitVec.toNat % 16 = 0 :=
   h c hc hcall

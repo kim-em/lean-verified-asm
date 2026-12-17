@@ -28,6 +28,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve`, `Fragment.resolveWith`, `withGot` (see *Machine-code fragments*) |
 | `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots` | generic layout lemmas; frame slots and their placement |
 | `VerifiedAsm.Fragment`, `VerifiedAsm.Verified` | fragments, the `Machine` interface, verified fragments and their composition (see *Verified fragments*) |
+| `VerifiedAsm.Guarded`, `VerifiedAsm.Linked` | guarded runs over a machine's calls (`GuardedMachine`) and linked fragments over its symbol resolvers (`ResolverMachine`, `ResolverFree`, `Linked`; see *Verified fragments*) |
 | `VerifiedAsm.Call.Types` | C types with explicit layout, for the calling conventions |
 | `VerifiedAsm.Cli`, `VerifiedAsm.Driver` | the CLI's option parser, the run loop and the exit codes, over a table of backends (see *The CLI*) |
 
@@ -752,19 +753,45 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   *unlinked* program: Kraken's `FragmentSpec` runs `p.toExecutable`, whose symbol resolver
   resolves nothing, and neither instance's `step` installs another, so a `.sym` operand (a
   symbol the linker resolves, `@GOTPCREL`) gets no guarantee about the value a real linker
-  supplies. x86-64's `Linked G` (`X86Asm/Linked.lean`; [`ASM-x86_64.md`](ASM-x86_64.md),
-  "Linked fragments") is the resolver-aware contract: it holds linked against every resolver,
-  and `Verified.toLinked` turns a `Verified` fragment into one when its directives do not depend
-  on the resolver (`ResolverFree`). Milestone 17.1b makes linked fragments generic.
+  supplies. `Linked M G` (below) is the resolver-aware contract.
 * `VerifiedAsm.FragmentSpec.seq`, `seq_exit`, `nil`, `weaken` and `of_eq`: Kraken's
   `FragmentSpec` over any machine, the lemmas the above are built on.
+* `VerifiedAsm.Linked M G` (`VerifiedAsm/Linked.lean`), over a machine with
+  `[ResolverMachine M]`: a fragment that may refer to labels outside itself, with out-of-line
+  data blocks (`DataBlock M.A`), externs and landing pads, whose contract holds at every
+  position `i` of every link unit `W` it is part of (`Sub`), linked against every symbol
+  resolver (`LRuns M R W i`). `ResolverMachine M` gives the machine's resolvers
+  (`Resolver`, `resolver`, `withResolver`), the directives' semantics under one (`interp`), and
+  Kraken's lemmas as laws (`step_withResolver_resolver`, `step_at_withResolver`,
+  `mono_withResolver`, with `append_left_withResolver`/`append_right_withResolver` derived),
+  including the **resolver-independence law** `step_withResolver_of_free`: a program that is
+  `ResolverFree M` (every directive's `interp` is the same under every two resolvers) steps the
+  same linked against every resolver. `Verified.toLinked` turns a closed, resolver-free
+  `Verified` fragment into a linked one; `Linked.seqWith`/`seq`, `thenVerified`,
+  `Verified.thenLinked`, `weaken` and `comap` compose them; `spec_mid`, `spec_start` and
+  `spec_default` restate the contract in a unit `pfx ++ (prog ++ rest)`, at its start, and
+  under the unit's own resolver.
+* `VerifiedAsm.gstep M A e` and `GSpec`/`GRun`/`gstepUntil` (`VerifiedAsm/Guarded.lean`), over a
+  machine with `[GuardedMachine M]` (which directives are calls, `isCall`, and the step case of
+  Kraken's `Eventually.mono_of_zeroSizePrefix` as two laws): runs that check a condition `A` at
+  every executed call, sound for executables whose sizes advance the address (`SizesAdvance`,
+  true at every `WellFormedLayout`). `GEventually.append_left`/`append_right`/`lift_left`/
+  `lift_right`/`of_sub`, `GSpec.seq`/`seq_exit`/`of_noCalls`, and `Sub` (a program inside a
+  larger one, with `Sub.left`/`right`/`trans`/`middle`) are proved once for every machine.
 
 The instances: `X86Asm.machine` (`X86Asm/Verified.lean`; `X86Asm.Clobbers` names
 general-purpose and vector registers, the status flags and DF, and `Agree` also keeps the
 segment bases), with `X86Asm.Verified G := VerifiedAsm.Verified machine G`; and
 `AArch64Asm.machine` (`AArch64Asm/Clobbers.lean`; `AArch64Asm.Clobbers` names `x0`–`x30`, `sp`,
 which is not one of Kraken's `XReg`s, and NZCV, and `Agree` also keeps the pointer-authentication
-state and `TPIDR_EL0`).
+state and `TPIDR_EL0`). Each machine has a `GuardedMachine` and a `ResolverMachine` instance:
+`X86Asm.guardedMachine` (calls are `call`) and `X86Asm.resolverMachine`
+(`X86Asm/Guarded.lean`, `X86Asm/Linked.lean`), and `AArch64Asm.guardedMachine` (calls are `BL`,
+`BLR` and `BLR_tlsdesc`) and `AArch64Asm.resolverMachine` (`AArch64Asm/Guarded.lean`,
+`AArch64Asm/Linked.lean`). Each proves its resolver-independence law
+(`step1_withResolver_of_free`, by induction over the sized directives a step runs, through
+Kraken's `withResolver` simp lemmas); AArch64 also has a decidable syntactic check,
+`resolverFreeB` (no relocation modifier in any operand), with `resolverFree_of_resolverFreeB`.
 
 ## Object output
 

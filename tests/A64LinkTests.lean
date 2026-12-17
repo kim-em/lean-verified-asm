@@ -5,6 +5,10 @@ Released under the Apache License 2.0; see LICENSE.
 import AArch64Asm.Interface
 import AArch64Asm.Json.Program
 import A64ProgramTests
+import AArch64Asm.Guarded
+import AArch64Asm.Linked
+import AArch64Asm.Feasibility.Frame
+import AArch64Asm.Link.Lowering
 
 /-!
 # Unit tests of the AArch64 code-model checker and link checker
@@ -17,6 +21,9 @@ reference form to every kind of name under each code model, with and without the
 a diagnostic but wrongly (black box, binutils 2.42, 2.45.1 and 2.46), which the checker must
 refuse; the agreement of `Ref.kind?` with the encoder's fixups; and the code-model emitters
 (step 16.5): their text, and every output passing `check` under every code model it applies to.
+Also the AArch64 instances of the core's linked fragments and guarded runs (step 17.1b of
+milestone 17): `resolverFreeB` and its soundness theorem, `isCall` and `noCalls`, and a verified
+fragment as a linked one.
 
 `wordFixupFailures` (run by `lake test`) checks the modelled relocations of data words
 (`itemFixups`) of each fixture of `tests/json/aarch64/cases.json` with `"a64fixups"` against
@@ -1607,5 +1614,51 @@ example : (rangeM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (rangeM ⟨0x30008�
 example : (optM true).Wf ∧ (optM false).Wf := ⟨optM_wf _, optM_wf _⟩
 
 end Range
+
+/-! ## Linked fragments and guarded runs (`AArch64Asm.Linked`, `AArch64Asm.Guarded`) -/
+
+section Resolver
+
+-- The syntactic resolver check: a `:got:` operand (in `adrp` and in the `ldr` offset) or a
+-- data word with a modifier fails it; `bl` to a label or a resolved displacement passes.
+#guard !resolverFreeB (Link.Seq.gotCall "f" ".Lskip")
+#guard !resolverFreeB [.word 8 (.sym .got "f")]
+#guard resolverFreeB (Link.Seq.blRel 8)
+#guard resolverFreeB (Link.Seq.blRel (-4))
+#guard resolverFreeB (Link.Seq.bl "f")
+#guard resolverFreeB (Feasibility.Frame.prologue 16)
+
+-- It is sound: the feasibility prologue, at a concrete size, is resolver-free.
+example : ResolverFree machine (Feasibility.Frame.prologue 16) :=
+  resolverFree_of_resolverFreeB (by decide)
+
+example : ResolverFree machine (Link.Seq.blRel 8) := resolverFree_of_resolverFreeB (by decide)
+
+-- Calls are `BL`, `BLR` and `BLR_tlsdesc`; not `B`, `BR` or `RET`.
+#guard isCall (.instr ⟨.W64, .BL (.label "f")⟩)
+#guard isCall (.instr ⟨.W64, .BLR (.low (.reg .X16) .W64)⟩)
+#guard isCall (.instr ⟨.W64, .BLR_tlsdesc "x" (.low (.reg .X1) .W64)⟩)
+#guard !isCall (.instr ⟨.W64, .B (.label "f")⟩)
+#guard !isCall (.instr ⟨.W64, .BR (.low (.reg .X16) .W64)⟩)
+#guard !isCall (.instr ⟨.W64, .RET (.low (.reg .X30) .W64)⟩)
+#guard !isCall (.label "f")
+#guard noCalls machine (Feasibility.Frame.prologue 16)
+#guard noCalls machine (Feasibility.Frame.epilogue 16)
+#guard !noCalls machine (Link.Seq.gotCall "f" ".Lskip")
+#guard !noCalls machine (Link.Seq.blRel 8)
+
+-- A verified fragment (the empty one of `A64ProgramTests`) as a linked one: no externs, and it
+-- falls through.
+def emptyL : AArch64Asm.Linked Unit := A64ProgramTests.emptyV.toLinked fun _ h => by cases h
+
+example : emptyL.externs = [] ∧ emptyL.prog = [] := ⟨rfl, rfl⟩
+example : emptyL.FallsThrough := A64ProgramTests.emptyV.toLinked_fallsThrough _
+
+-- A call-free specification is a guarded one, for any guard.
+example [l : Kraken.WellFormedLayout ([] : Kraken.AArch64.Program)] :
+    GSpec machine (fun s => s.regs.SP % 16 = 0) [] (fun _ => True) (fun s s' => s' = s) :=
+  GSpec.of_noCalls rfl _ (FragmentSpec.nil machine (l := l) _)
+
+end Resolver
 
 end A64LinkTests

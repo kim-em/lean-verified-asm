@@ -5,6 +5,8 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Clobbers
+public import AArch64Asm.Guarded
+public import AArch64Asm.Linked
 public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable

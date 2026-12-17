@@ -70,7 +70,7 @@ def zero (dst : LegacyXmm) : Verified Unit where
   spec l _ := @zero_spec dst.1 l
 
 /-- `xorps` does not depend on the symbol resolver. -/
-theorem zeroProg_resolverFree (r : RegMm) : ResolverFree (zeroProg r) := by
+theorem zeroProg_resolverFree (r : RegMm) : ResolverFree machine (zeroProg r) := by
   intro d hd L R₁ R₂
   simp only [zeroProg, List.mem_cons, List.mem_nil_iff, or_false] at hd
   subst hd

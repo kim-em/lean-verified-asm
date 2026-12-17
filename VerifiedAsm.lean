@@ -28,6 +28,8 @@ public import VerifiedAsm.Frame.Slots
 public import VerifiedAsm.Link.Core
 public import VerifiedAsm.Fragment
 public import VerifiedAsm.Verified
+public import VerifiedAsm.Guarded
+public import VerifiedAsm.Linked
 
 /-!
 # The architecture-neutral core
@@ -37,7 +39,9 @@ symbols), their printer and structural checker, and the checker's diagnostics; w
 code-model rules know of a symbol (`SymInfo`) and the landing-pad check, over an
 architecture's landing-pad instruction; the addresses of a fragment's layout inside a larger
 program; fragments and verified fragments over a `Machine` (an architecture's semantics
-and clobber sets: `Fragment`, `Verified`, `FragmentSpec.seq`); stack slots and their placement; the object writer's
+and clobber sets: `Fragment`, `Verified`, `FragmentSpec.seq`), guarded runs over a machine's
+calls (`GuardedMachine`, `GSpec`, `GRun`), and linked fragments over its symbol resolvers
+(`ResolverMachine`, `ResolverFree`, `Linked`); stack slots and their placement; the object writer's
 machine-independent half (bytes and LEB128, the ELF64 format, the line information and
 `.eh_frame` under a machine's CFI convention, and the symbol, string and section tables around
 an architecture's assembled sections); machine-code fragments over an architecture's

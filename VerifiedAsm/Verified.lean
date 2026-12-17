@@ -34,8 +34,8 @@ Design choices:
 
 * **Unlinked.** `FragmentSpec` runs `p.toExecutable`, whose symbol resolver resolves nothing,
   and neither instance's `step` installs another: a `.sym` operand (a symbol the linker
-  resolves) gets no guarantee about the value a real linker supplies. x86-64's `Linked`
-  contract is the resolver-aware one (generic in step 17.1b).
+  resolves) gets no guarantee about the value a real linker supplies. `Linked`
+  (`VerifiedAsm.Linked`) is the resolver-aware contract.
 * **Fall-through contracts.** `FragmentSpec` runs the fragment from its first directive until
   the program counter reaches its end. Fragments that leave by a return or a jump are specified
   separately (`FragmentSpec.seq_exit` runs into one).
@@ -44,7 +44,7 @@ Design choices:
   `docs/KRAKEN.md`. These are the labels the program's *layout* resolves (`M.usedLabels`).
   Symbols the linker supplies through a resolver (Kraken's `.sym` constants, an
   `@GOTPCREL` reference) are not among them, so `closed` says nothing about independence from
-  the symbol resolver: that is a separate premise (x86-64's `ResolverFree`).
+  the symbol resolver: that is a separate premise (`ResolverFree`, in `VerifiedAsm.Linked`).
 * **Clobbers are explicit and checked.** `M.Agree c s s'` says that the state outside memory,
   the program counter and what `c` names is as before. Memory is *not* covered by clobbers:
   by convention, memory effects are described by the separation-logic assertions the block's
