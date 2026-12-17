@@ -587,20 +587,25 @@ GCC's locations hard-coded.
 - A `callee` or `retcaller` row must be `ok` (or listed in `unresolved.tsv`): GCC's compiled
   callee read every argument, and its caller the result, from the locations of the rows, which
   are `classify`'s.
-- A `psabi` row is a note GCC printed for a case; its GCC release names an `A64GccRule` that
-  `gccRulesOf` must report for the type it names (or, for an anonymous type, for a type of the
-  case). Any other note fails.
+- A `psabi` row is a note GCC printed for a case, which must be `note: parameter passing for
+  argument of type ‘T’ changed in GCC V` (`noteRule`): its release `V` names an `A64GccRule`
+  that `gccRulesOf` must report for the type `t_NAME` it names, or, only when `T` is
+  `struct <anonymous>` or `union <anonymous>`, for a type of the case. Any other note fails.
 - An `asm` row is a function of `narrowcall.c` (`narrowTable`, which the script checks against
-  the file). For a call, each narrow argument's register is not extended before the call (the
-  instruction that produced its value, followed back through register copies, is not an
-  extension; a `w` copy of a value produced at `x` width zero-extends it, so it counts as one),
-  and each stack argument's slot is last stored before the call with exactly its size at its
-  `classify` offset (no later store overlaps it). The stores counted are those after the last
-  write to `sp`, pre- and post-indexed writebacks included, and any store among them not at
-  `[sp, N]` fails the row, since it could be into a slot; for a callee,
-  each narrow register argument is first extended from exactly its value bits (`_Bool`'s 8),
-  and each stack argument is loaded with exactly its size; a narrow result is not extended
-  (followed back through register copies as for a call).
+  the file). The value of a register is traced to the instruction that produced it
+  (`producerRev`), through register copies: one that computes or loads it without extending
+  it, or one that extends it (an extension instruction, an extending load such as `ldrsb` or
+  `ldrb`, or a `w` copy of a value produced at `x` width). Any other producer, a call's
+  clobber or a base writeback among them, fails the row. For a call, each narrow argument's
+  register is not extended before the call, and each stack argument's slot is last stored
+  before the call with exactly its size at its `classify` offset (no later store overlaps it).
+  The stores counted are those after the last write to `sp`, pre- and post-indexed writebacks
+  included, and any store among them not at `[sp, N]` fails the row, since it could be into a
+  slot. For a callee, the first instruction to touch each narrow register argument reads it
+  and extends it from exactly its value bits (`_Bool`'s 8) to 64 bits (a signed extension
+  writes an `x` register), and a callee that returns the argument as a `long` returns that
+  extension; each stack argument is loaded with exactly its size. A narrow result is neither
+  extended nor produced by an unrecognised instruction.
 
 All 19034 `arg`, 598 `ret`, 3006 `callee`, 598 `retcaller`, 324 `psabi` and 60 `asm` rows of the
 three tables pass.

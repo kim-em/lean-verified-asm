@@ -840,8 +840,8 @@ AAPCS64 classifier, `AArch64Asm.Call.classify`. (The `va` rows, the `va_list` af
   compiled callee read the arguments, or its compiled caller the result, from the locations its
   rows give, which are `classify`'s. So `classify`'s locations are where GCC's code reads, not
   only where GCC's calls put them.
-* A `psabi` row, a note that GCC printed for a translation unit of a case, is one of the three
-  kinds the probes give, each a GCC-compatibility rule that `gccRulesOf` reports for the type it
+* A `psabi` row, a note that GCC printed for a translation unit of a case, is a
+  parameter-passing note (`noteRule`) of one of the three kinds the probes give, each a GCC-compatibility rule that `gccRulesOf` reports for the type it
   names (or, for an anonymous type, for a type of the case): `bitfieldAlign` (GCC 9.1),
   `hfaZeroWidth` (12.1) and `packedBitfield` (13.1).
 * An `asm` row is a function of `tests/aarch64/abi/narrowcall.c` (`narrowTable`), and its
@@ -850,8 +850,9 @@ AAPCS64 classifier, `AArch64Asm.Call.classify`. (The `va` rows, the `va_list` af
   that produced its value, through register copies, a `w` copy of an `x`-width value being a
   zero-extension) nor store other than its size on the stack (the last store into its slot
   after the last write to `sp`, writebacks included, with no store elsewhere than `[sp, N]`); callees extend it from exactly its
-  value bits (`_Bool`'s 8 included) or load exactly its size; callees do not extend a narrow
-  result.
+  value bits (`_Bool`'s 8 included) to 64 bits, first, and return that extension when they
+  return the argument, or load exactly its size; callees do not extend a narrow result. A
+  value whose producer is not recognised (`Producer.unknown`) fails.
 -/
 
 open AArch64Asm.Call
@@ -1030,18 +1031,23 @@ def retFailure (case tn value : String) : Option String :=
         if isFpRow value then none else some s!"{case}: GCC {value}, classify refuses it as FP"
     | .error e => some s!"{case}: classify refuses it ({repr e})"
 
-/-- The kind of `-Wpsabi` note a `psabi` row is, by the GCC release it names. -/
-def noteRule (note : String) : Option A64GccRule :=
-  if note.endsWith "changed in GCC 9.1" then some .bitfieldAlign
-  else if note.endsWith "changed in GCC 12.1" then some .hfaZeroWidth
-  else if note.endsWith "changed in GCC 13.1" then some .packedBitfield
-  else none
-
-/-- The probed type a note names (`‘t_NAME’`), if it names one. -/
-def noteType (note : String) : Option String :=
-  match note.splitOn "‘t_" with
-  | [_, rest] => some (rest.splitOn "’").head!
-  | _ => none
+/-- A `-Wpsabi` note of a `psabi` row, `note: parameter passing for argument of type ‘T’ changed
+in GCC V`, as the probed type it names (`T` is `t_NAME`) or `none` for an anonymous one (`T` is
+`struct <anonymous>` or `union <anonymous>`), and the rule of its release `V` (9.1, 12.1 or
+13.1). Any other note is not one (`none`). -/
+def noteRule (note : String) : Option (Option String × A64GccRule) := do
+  let pre := "note: parameter passing for argument of type ‘"
+  guard (note.startsWith pre)
+  let [ty, v] := ((note.drop pre.length).toString.splitOn "’ changed in GCC ") | none
+  let rule ← match v with
+    | "9.1" => some A64GccRule.bitfieldAlign
+    | "12.1" => some .hfaZeroWidth
+    | "13.1" => some .packedBitfield
+    | _ => none
+  if ty == "struct <anonymous>" || ty == "union <anonymous>" then return (none, rule)
+  let n := (ty.drop 2).toString
+  guard (ty.startsWith "t_" && n != "" && n.all fun c => c.isAlphanum || c == '_')
+  return (some n, rule)
 
 /-! ### Narrow arguments and results in GCC's code (`narrowcall.c`) -/
 
@@ -1049,8 +1055,9 @@ def noteType (note : String) : Option String :=
 inductive NarrowFn where
   /-- It calls `callee` with arguments of the types `args`. -/
   | caller (callee : String) (args : List CType)
-  /-- It receives parameters of the types `params`. -/
-  | callee (params : List CType)
+  /-- It receives parameters of the types `params`, and returns parameter `returns` (if given)
+  as a `long`. -/
+  | callee (params : List CType) (returns : Option Nat := none)
   /-- It returns a `ret` (taking two `long`s). -/
   | result (ret : CType)
 
@@ -1067,12 +1074,12 @@ def narrowTable : List (String × String × NarrowFn) := [
   ("c_b", "void c_b(long x, long y) { k_b((_Bool)(x & y)); }", .caller "k_b" [.bool]),
   ("c_stack", "void c_stack(long x, long y) { k_stack(0, 0, 0, 0, 0, 0, 0, 0, (signed char)(x + y), (short)(x - y), (int)(x * y)); }",
     .caller "k_stack" (List.replicate 8 .long ++ [.char, .short, .int])),
-  ("e_s8", "long e_s8(signed char a) { return a; }", .callee [.char]),
-  ("e_u8", "long e_u8(unsigned char a) { return a; }", .callee [uchar]),
-  ("e_s16", "long e_s16(short a) { return a; }", .callee [.short]),
-  ("e_s32", "long e_s32(int a) { return a; }", .callee [.int]),
-  ("e_u32", "long e_u32(unsigned a) { return a; }", .callee [uint]),
-  ("e_b", "long e_b(_Bool a) { return a; }", .callee [.bool]),
+  ("e_s8", "long e_s8(signed char a) { return a; }", .callee [.char] (returns := some 0)),
+  ("e_u8", "long e_u8(unsigned char a) { return a; }", .callee [uchar] (returns := some 0)),
+  ("e_s16", "long e_s16(short a) { return a; }", .callee [.short] (returns := some 0)),
+  ("e_s32", "long e_s32(int a) { return a; }", .callee [.int] (returns := some 0)),
+  ("e_u32", "long e_u32(unsigned a) { return a; }", .callee [uint] (returns := some 0)),
+  ("e_b", "long e_b(_Bool a) { return a; }", .callee [.bool] (returns := some 0)),
   ("e_stack", "long e_stack(long a, long b, long c, long d, long e, long f, long g, long h, signed char i, short j, int k) { return i + j + k; }",
     .callee (List.replicate 8 .long ++ [.char, .short, .int])),
   ("r_s8", "signed char r_s8(long x, long y) { return x + y; }", .result .char),
@@ -1086,7 +1093,7 @@ def narrowTable : List (String × String × NarrowFn) := [
 structure Insn where
   mn : String
   ops : List String
-  deriving Inhabited
+  deriving Inhabited, BEq, Repr
 
 def joinMem : List String → List String
   | [] => []
@@ -1214,14 +1221,51 @@ def Insn.copySource (i : Insn) : Option Nat :=
       else none
   | _, _ => none
 
-/-- The instruction that produced the value in register `r` at the end of the instructions
-`rev`, given last first, with the extension it applies (`Insn.extension`): the last one writing
-`r`, followed back through register copies (`Insn.copySource`) to the instruction that wrote
-the register copied. A `w` copy of a value produced at `x` width (or of a register nothing
-before writes, an incoming argument) zero-extends its low 32 bits, so it is the producer, as
-the extension `(32, false)`; an `x` copy, or a `w` copy of a value produced at `w` width, is
-transparent. An `x` copy of a register nothing before writes is that copy. -/
-def producerRev : List Insn → Nat → Option (Insn × Option (Nat × Bool))
+/-- What produced the value of a register: an instruction that computes or loads it without
+extending it (`plain`), one that extends it from its low `bits` (`ext`: an `Insn.extension`,
+an extending load, or a `w` copy of an `x`-width value), or one this does not recognise
+(`unknown`: an unlisted mnemonic, a call's clobber, a base writeback), which fails the
+assertion rather than counting as either. -/
+inductive Producer where
+  | plain (i : Insn)
+  | ext (i : Insn) (bits : Nat) (signed : Bool)
+  | unknown (i : Insn)
+  deriving BEq, Repr
+
+def Producer.insn : Producer → Insn
+  | .plain i | .ext i .. | .unknown i => i
+
+/-- The mnemonics that compute or load a register's whole value without extending a narrower
+one (an `and` with a mask, a `mov wN, wN` and the bit-field extracts are `Insn.extension`s). -/
+def plainMn : List String :=
+  ["add", "adds", "sub", "subs", "adc", "sbc", "mul", "madd", "msub", "mneg", "neg", "negs",
+   "smulh", "umulh", "udiv", "sdiv", "and", "ands", "orr", "orn", "eor", "eon", "bic", "bics",
+   "lsl", "lsr", "asr", "ror", "lslv", "lsrv", "asrv", "rorv", "clz", "cls", "rbit", "rev",
+   "rev16", "rev32", "cset", "csetm", "csel", "csinc", "csinv", "csneg", "cinc", "cinv", "cneg",
+   "mov", "movz", "movn", "movk", "ldr", "ldur", "ldp", "ldnp", "adr", "adrp"]
+
+/-- What `i`, an instruction writing register `r`, makes of it (`Producer`). -/
+def Insn.producer (i : Insn) (r : Nat) : Producer :=
+  let dest := (i.writes && (i.ops.head? >>= regNum) == some r) ||
+    (["ldp", "ldnp", "ldpsw"].contains i.mn && (i.ops[1]? >>= regNum) == some r)
+  if !dest then .unknown i else
+  match i.extension with
+  | some (b, sg) => .ext i b sg
+  | none =>
+    match i.mn with
+    | "ldrsb" => .ext i 8 true | "ldrsh" => .ext i 16 true
+    | "ldrsw" | "ldpsw" => .ext i 32 true
+    | "ldrb" => .ext i 8 false | "ldrh" => .ext i 16 false
+    | mn => if plainMn.contains mn && i.writeback.isNone then .plain i else .unknown i
+
+/-- What produced the value in register `r` at the end of the instructions `rev`, given last
+first: the last one writing `r` (`Insn.producer`), followed back through register copies
+(`Insn.copySource`) to the instruction that wrote the register copied. A `w` copy of a value
+produced at `x` width (or of a register nothing before writes, an incoming argument)
+zero-extends its low 32 bits, so it is the producer, as `ext _ 32 false`; an `x` copy, or a
+`w` copy of a value produced at `w` width, is transparent. An `x` copy of a register nothing
+before writes is that copy, `plain`. `none` if nothing writes `r`. -/
+def producerRev : List Insn → Nat → Option Producer
   | [], _ => none
   | i :: is, r =>
       if i.writesReg r then
@@ -1229,11 +1273,12 @@ def producerRev : List Insn → Nat → Option (Insn × Option (Nat × Bool))
         | some src =>
             let w := (i.writesRegOp r).any (·.startsWith "w")
             match producerRev is src with
-            | some (j, e) =>
-                if w && !(j.writesRegOp src).any (·.startsWith "w") then some (i, some (32, false))
-                else some (j, e)
-            | none => some (i, if w then some (32, false) else none)
-        | none => some (i, i.extension)
+            | some (.unknown j) => some (.unknown j)
+            | some p =>
+                if w && !(p.insn.writesRegOp src).any (·.startsWith "w") then some (.ext i 32 false)
+                else some p
+            | none => some (if w then .ext i 32 false else .plain i)
+        | none => some (i.producer r)
       else producerRev is r
 
 /-- The bytes a register operand holds. -/
@@ -1280,8 +1325,10 @@ def asmFailures (fn text : String) (f : NarrowFn) : List String :=
           | .regs [r] =>
               match producerRev pre.reverse r with
               | none => some s!"{fn}: x{r} is not set"
-              | some (i, e) => if n < 8 && e.isSome
+              | some (.unknown i) => some s!"{fn}: x{r} is set by an instruction not recognised ({i.mn})"
+              | some (.ext i ..) => if n < 8
                   then some s!"{fn}: the caller extends x{r} ({i.mn})" else none
+              | some (.plain _) => none
           | .stack off =>
               -- the last store into the slot's bytes is the one the call sees; a store this
               -- does not locate (not at `[sp, N]`) could be into the slot
@@ -1293,21 +1340,31 @@ def asmFailures (fn text : String) (f : NarrowFn) : List String :=
                   else some s!"{fn}: the last store into [sp, {off}] is not {n} bytes ({i.mn})"
               | none => some s!"{fn}: no {n}-byte store to [sp, {off}]"
           | _ => some s!"{fn}: an argument not in one register or a stack slot"
-  | .callee params =>
+  | .callee params returns =>
     match classify { ret := none, params } with
     | .error e => [s!"{fn}: classify refuses it ({repr e})"]
     | .ok l =>
       let head := insns.takeWhile (!·.writesSp)
-      l.args.filterMap fun a =>
+      let body := insns.takeWhile (·.mn != "ret")
+      l.args.zipIdx.filterMap fun (a, k) =>
         let n := a.ty.size
         if n ≥ 8 then none else
+        let (bits, sg) := (valueBitsOf a.ty, signedTy a.ty)
         match a.loc with
         | .regs [r] =>
-            match insns.find? (·.readsReg r) with
+            -- the first instruction to touch the register reads the incoming value, and
+            -- extends it from exactly its value bits to the 64 bits of a `long` (a `w` write
+            -- zero-extends, so a signed extension must write an `x` register)
+            match insns.find? (fun i => i.readsReg r || i.writesReg r) with
             | none => some s!"{fn}: x{r} is not read"
             | some i =>
-                if i.extension == some (valueBitsOf a.ty, signedTy a.ty) then none
-                else some s!"{fn}: the callee does not extend x{r} from {valueBitsOf a.ty} bits first ({i.mn})"
+                if i.extension != some (bits, sg) || !i.readsReg r then
+                  some s!"{fn}: the callee does not extend x{r} from {bits} bits first ({i.mn})"
+                else if sg && !(i.ops.head?.any (·.startsWith "x")) then
+                  some s!"{fn}: the callee's extension of x{r} is not to 64 bits ({i.mn} {i.ops})"
+                else if returns == some k && (producerRev body.reverse 0).map (·.insn) != some i then
+                  some s!"{fn}: the callee does not return its extension of x{r}"
+                else none
         | .stack off =>
             if head.any (·.movesAt false (signedTy a.ty) n off) then none
             else some s!"{fn}: no {n}-byte load from [sp, {off}]"
@@ -1319,7 +1376,9 @@ def asmFailures (fn text : String) (f : NarrowFn) : List String :=
       if l.ret != .regs [0] then [s!"{fn}: the result is not in x0"] else
       match producerRev insns.reverse 0 with
       | none => [s!"{fn}: x0 is not set"]
-      | some (i, e) => if e.isSome then [s!"{fn}: the callee extends its result ({i.mn})"] else []
+      | some (.unknown i) => [s!"{fn}: x0 is set by an instruction not recognised ({i.mn})"]
+      | some (.ext i ..) => [s!"{fn}: the callee extends its result ({i.mn})"]
+      | some (.plain _) => []
 
 /-! ### Reading the tables -/
 
@@ -1389,10 +1448,10 @@ def passingFailures : IO (List String × List (String × Nat)) := do
         match tus.get? tu, noteRule i with
         | none, _ => fails := fails.push s!"{f}: psabi {c}: no such case"
         | _, none => fails := fails.push s!"{f}: psabi {c}: an unexpected note: {i}"
-        | some tys, some rule =>
+        | some tys, some (ty, rule) =>
           let has (n : String) := match typeOf n with
             | some t => (gccRulesOf t).contains rule | none => false
-          let ok := match noteType i with
+          let ok := match ty with
             | some n => tys.contains n && has n
             | none => tys.any has
           unless ok do fails := fails.push s!"{f}: psabi {c}: GCC notes {i}, classify has no {repr rule}"
@@ -1458,8 +1517,8 @@ def run : StateT (Array String) IO Unit := do
   !(parseInsn "stp x29, x30, [sp, 32]").writesSp && (parseInsn "add sp, sp, 48").writesSp
 
 -- A `w` copy of a value produced at `x` width zero-extends it; of one produced at `w` width it
--- is a copy. The second register of a load pair, a call and a written-back base are writes;
--- a test-and-branch is not.
+-- is a copy. The second register of a load pair, a call and a written-back base are writes
+-- (the last two unrecognised producers, round 4); a test-and-branch is not.
 #guard asmFailures "c_u32" "add x1, x0, x1; mov w0, w1; b k_u32" (.caller "k_u32" [uint]) != []
 #guard asmFailures "c_u32" "add w1, w0, w1; mov w0, w1; b k_u32" (.caller "k_u32" [uint]) == []
 #guard asmFailures "c_u32" "mov w0, w1; b k_u32" (.caller "k_u32" [uint]) != []
@@ -1467,8 +1526,8 @@ def run : StateT (Array String) IO Unit := do
 #guard asmFailures "r_s32" "add x1, x0, x1; mov w0, w1; ret" (.result .int) != []
 #guard asmFailures "r_s32" "add w1, w0, w1; mov w0, w1; ret" (.result .int) == []
 #guard asmFailures "c_s8" "sxtb x0, w1; ldp x2, x0, [x3]; b k_s8" (.caller "k_s8" [.char]) == []
-#guard asmFailures "c_s8" "sxtb x0, w1; bl g; b k_s8" (.caller "k_s8" [.char]) == []
-#guard asmFailures "c_s8" "sxtb x0, w1; ldr x2, [x0], 8; b k_s8" (.caller "k_s8" [.char]) == []
+#guard asmFailures "c_s8" "sxtb x0, w1; bl g; b k_s8" (.caller "k_s8" [.char]) != []
+#guard asmFailures "c_s8" "sxtb x0, w1; ldr x2, [x0], 8; b k_s8" (.caller "k_s8" [.char]) != []
 #guard asmFailures "c_s8" "sxtb x0, w1; tbz w0, 3, .L1; b k_s8" (.caller "k_s8" [.char]) != []
 
 -- `CType.wf` checks a bit-field's declared alignment; every probed type is well formed.
@@ -1479,6 +1538,53 @@ def run : StateT (Array String) IO Unit := do
 
 -- A mask field that selects an array element (`*a[1]` of `struct { float a[2]; }`).
 #guard pathMask (st [F "a" (.array .float 2 0)]) [0, 1] == some 0xf0
+
+/-! ## The checker's own cases (Codex round 4) -/
+
+-- A callee extends the incoming register first, to the 64 bits of its `long` result, and
+-- returns that extension.
+#guard
+  let e (fn text : String) (t : CType) := asmFailures fn text (.callee [t] (returns := some 0))
+  e "e_s8" "sxtb x0, w0; ret" .char == [] &&
+    e "e_s8" "sxtb w0, w0; ret" .char != [] &&
+    e "e_s8" "mov w0, 5; sxtb x0, w0; ret" .char != [] &&
+    e "e_s8" "cmp w0, 0; sxtb x0, w0; ret" .char != [] &&
+    e "e_s8" "sxtb x1, w0; mov x0, x1; ret" .char == [] &&
+    e "e_s8" "sxtb x1, w0; ret" .char != [] &&
+    e "e_s8" "sxtb x0, w0; add x0, x0, 1; ret" .char != [] &&
+    e "e_s8" "sxth x0, w0; ret" .char != [] &&
+    e "e_u8" "and w0, w0, 255; ret" uchar == [] &&
+    e "e_u8" "and x0, x0, 255; ret" uchar == [] &&
+    e "e_u8" "sxtb x0, w0; ret" uchar != [] &&
+    e "e_u32" "mov w0, w0; ret" uint == [] &&
+    e "e_s32" "sxtw x0, w0; ret" .int == [] &&
+    e "e_s32" "mov w0, w0; ret" .int != []
+
+-- An extending load extends; an unrecognised producer fails.
+#guard asmFailures "r_s8" "ldrsb x0, [sp]; ret" (.result .char) != []
+#guard asmFailures "r_s8" "ldrsb w0, [sp]; ret" (.result .char) != []
+#guard asmFailures "r_u8" "ldrb w0, [sp]; ret" (.result uchar) != []
+#guard asmFailures "r_s16" "ldrh w0, [sp]; ret" (.result .short) != []
+#guard asmFailures "r_s32" "ldrsw x0, [sp]; ret" (.result .int) != []
+#guard asmFailures "r_s32" "ldr w0, [sp]; ret" (.result .int) == []
+#guard asmFailures "r_s8" "bl g; ret" (.result .char) != []
+#guard asmFailures "r_s8" "fmov w0, s0; ret" (.result .char) != []
+#guard asmFailures "c_s8" "ldrsb w0, [x1]; b k_s8" (.caller "k_s8" [.char]) != []
+#guard asmFailures "c_s8" "ldr w0, [x1]; b k_s8" (.caller "k_s8" [.char]) == []
+#guard asmFailures "c_s8" "frob w0, w1; b k_s8" (.caller "k_s8" [.char]) != []
+
+-- Only the parameter-passing note is one, and only an explicit anonymous type is anonymous.
+#guard noteRule "note: parameter passing for argument of type ‘t_b_l3’ changed in GCC 9.1" ==
+  some (some "b_l3", .bitfieldAlign)
+#guard noteRule "note: parameter passing for argument of type ‘struct <anonymous>’ changed in GCC 12.1" ==
+  some (none, .hfaZeroWidth)
+#guard noteRule "note: parameter passing for argument of type ‘union <anonymous>’ changed in GCC 13.1" ==
+  some (none, .packedBitfield)
+#guard noteRule "warning: something unrelated changed in GCC 9.1" == none
+#guard noteRule "note: parameter passing for argument of type ‘long’ changed in GCC 9.1" == none
+#guard noteRule "note: parameter passing for argument of type ‘t_x’ changed in GCC 10.1" == none
+#guard noteRule "note: parameter passing for argument of type ‘t_x y’ changed in GCC 9.1" == none
+#guard noteRule "note: parameter passing for argument of type ‘t_x’ changed in GCC 9.1 extra" == none
 
 /-! ## Fixed cases (plan step 17.2) -/
 
