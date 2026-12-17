@@ -496,11 +496,82 @@ inductive FnPart where
   | code (f : Fragment)
   | earlyReturn
 
-/-- The body `parts` as one fragment, each `earlyReturn` replaced by `early`. -/
-def FnPart.expand (early : Fragment) (parts : List FnPart) : Fragment :=
-  parts.foldl (init := { prog := [] }) fun acc p => match p with
-    | .code f => acc ++ f
-    | .earlyReturn => acc ++ early
+namespace FnPart
+
+/-- A part as a fragment: `early` for an `earlyReturn`. -/
+def frag (early : Fragment) : FnPart → Fragment
+  | .code f => f
+  | .earlyReturn => early
+
+/-- What `expand` accumulates: a fragment's directives, CFI entries and clobbers in arrays, so
+that adding a part costs the part's size, not the prefix's (`Fragment.append` copies its left
+operand). -/
+structure Acc where
+  prog : Array (Kraken.Directive _root_.Instr _root_.ConstExpr) := #[]
+  cfi : Array (Nat × CfiDirective) := #[]
+  gprs : Array Reg64 := #[]
+  vecs : Array RegMm := #[]
+  flags : Bool := false
+  df : Bool := false
+
+namespace Acc
+
+/-- The fragment `f` after the accumulated ones: its CFI entries shifted by the directives
+before it. -/
+def push (a : Acc) (f : Fragment) : Acc where
+  prog := f.prog.foldl Array.push a.prog
+  cfi := f.cfi.foldl (fun c x => c.push (x.1 + a.prog.size, x.2)) a.cfi
+  gprs := f.clobbers.gprs.foldl Array.push a.gprs
+  vecs := f.clobbers.vecs.foldl Array.push a.vecs
+  flags := a.flags || f.clobbers.flags
+  df := a.df || f.clobbers.df
+
+/-- The accumulated fragment. -/
+def toFragment (a : Acc) : Fragment where
+  prog := a.prog.toList
+  cfi := a.cfi.toList
+  clobbers := ⟨a.gprs.toList, a.vecs.toList, a.flags, a.df⟩
+
+/-- Pushing the images of a list's elements appends them. -/
+theorem toList_foldl_push {α β : Type} (g : α → β) (l : List α) (arr : Array β) :
+    (l.foldl (fun c x => c.push (g x)) arr).toList = arr.toList ++ l.map g := by
+  induction l generalizing arr with
+  | nil => simp
+  | cons x l ih => simp only [List.foldl_cons, ih, Array.toList_push, List.map_cons,
+      List.append_assoc, List.singleton_append]
+
+/-- Pushing a list's elements appends them. -/
+theorem toList_foldl_push' {β : Type} (l : List β) (arr : Array β) :
+    (l.foldl Array.push arr).toList = arr.toList ++ l := by
+  simp
+
+/-- `push` is `Fragment.append`. -/
+theorem toFragment_push (a : Acc) (f : Fragment) :
+    (a.push f).toFragment = a.toFragment ++ f := by
+  show _ = Fragment.append _ _
+  have hc := toList_foldl_push (fun (x : Nat × CfiDirective) => (x.1 + a.prog.size, x.2)) f.cfi
+    a.cfi
+  simp only [push, toFragment, Fragment.append, toList_foldl_push', hc, Array.length_toList]
+  rfl
+
+end Acc
+
+/-- The body `parts` as one fragment, each `earlyReturn` replaced by `early`, in one pass
+(`expand_eq`). -/
+def expand (early : Fragment) (parts : List FnPart) : Fragment :=
+  (parts.foldl (fun (a : Acc) p => a.push (p.frag early)) {}).toFragment
+
+/-- `expand` is the parts' fragments appended in order. -/
+theorem expand_eq (early : Fragment) (parts : List FnPart) :
+    expand early parts = parts.foldl (fun acc p => acc ++ p.frag early) { prog := [] } := by
+  have h : ∀ (a : Acc), (parts.foldl (fun (a : Acc) p => a.push (p.frag early)) a).toFragment =
+      parts.foldl (fun acc p => acc ++ p.frag early) a.toFragment := by
+    induction parts with
+    | nil => intro a; rfl
+    | cons p ps ih => intro a; simp only [List.foldl_cons, ih, Acc.toFragment_push]
+  exact h {}
+
+end FnPart
 
 /-- A whole function as program items, with options (`FnOptions`): `name:`, `.cfi_startproc`,
 `endbr64` (if `endbr`), the prologue (with the canary store if protected), the body (each

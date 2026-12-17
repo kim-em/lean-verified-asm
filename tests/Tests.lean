@@ -273,6 +273,20 @@ def frameTests : TestM Unit := do
     | .error _ => 0
   let t1 ← IO.monoMsNow
   check "items: 64 MiB frame" (n > 2 * 16384 && t1 - t0 < 5000) s!"{n} items, {t1 - t0} ms"
+  -- Many parts: 40000, half of them early returns, in a frame with a saved register and a
+  -- slot. `FnPart.expand` adds each part once (appending the parts' fragments one at a time
+  -- copies the prefix every time, about a minute here). No time bound: the count is exact.
+  let nRet := 20000
+  let manyCfg : FrameConfig := { saved := [.rbx], slots := [{ size := 16 }] }
+  let nop : Fragment := { prog := ⸨prog| movq %rax, %rax ⸩ }
+  let parts : List FnPart := (List.range nRet).flatMap fun _ => [.code nop, .earlyReturn]
+  let manyOk := match manyCfg.checked, function manyCfg "f" parts with
+    | .ok c, .ok f =>
+      let early := (epilogue c (last := false)).items.length
+      early > 0 && f.length ==
+        2 + (enter c).items.length + nRet * (1 + early) + (epilogue c).items.length + 1
+    | _, _ => false
+  check "items: 40000 body parts" manyOk
   -- Linear-time landing-pad check: 200000 pads (each twice) and 200000 missing ones. Linear,
   -- this is well under a second; the earlier per-pad scan, or any quadratic pass such as
   -- `eraseDups` over the 400000 requested labels (about 8·10^10 comparisons), takes minutes.
