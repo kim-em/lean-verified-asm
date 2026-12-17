@@ -1,0 +1,19 @@
+# Rows on which the GCC versions of tests/aarch64/abi/*/results.tsv may differ, one line per
+# compiler: probe, case, item, the compiler's directory, its value and the reason (a GCC rule
+# that changed between versions), tab-separated. The value is the row's value, `(absent)` when
+# the compiler has no such row, or `sha256:` and the first 16 hex digits of the value's SHA-256
+# when it is longer than 64 characters. scripts/check-abi-tsv.py fails on any other difference,
+# on a listed row on which the versions agree, and on a compiler whose value is not the one
+# recorded.
+unsupported	z_bf0_flex	-	arm-15.2.1	(absent)	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
+unsupported	z_bf0_flex	-	ubuntu-13.3.0	rejected	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
+unsupported	z_bf0_flex	-	ubuntu-15.2.0	(absent)	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
+unsupported	z_bf0_flex16	-	arm-15.2.1	(absent)	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
+unsupported	z_bf0_flex16	-	ubuntu-13.3.0	rejected	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
+unsupported	z_bf0_flex16	-	ubuntu-15.2.0	(absent)	GCC 13.3 rejects a flexible array member in a struct whose only other member is an unnamed zero-width bit-field ("flexible array member in a struct with no named members"); GCC 15.2 accepts it
+asm	narrowcall	c_stack	arm-15.2.1	sha256:d9f4bea7db2ee139	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2
+asm	narrowcall	c_stack	ubuntu-13.3.0	sha256:d92fefc5a3efad24	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2
+asm	narrowcall	c_stack	ubuntu-15.2.0	sha256:d9f4bea7db2ee139	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2
+asm	narrowcall	e_stack	arm-15.2.1	sha256:98d952acbd97b6a0	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2
+asm	narrowcall	e_stack	ubuntu-13.3.0	sha256:96cd75f7fa29eaa0	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2
+asm	narrowcall	e_stack	ubuntu-15.2.0	sha256:98d952acbd97b6a0	GCC 13.3 schedules the same instructions in a different order, with different registers for the intermediate values: the same loads, stores and extensions, at the same stack offsets, as GCC 15.2

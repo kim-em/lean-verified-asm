@@ -26,10 +26,10 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Json.Basic`, `Json.Program`, `Json.RoundTrip` | the JSON format over an architecture's instruction codec: `Program.encodeJson`, `Program.decodeJson` and their round trip (see *JSON*) |
 | `VerifiedAsm.Elf.Bytes`, `Format`, `Dwarf`, `Object` | the ELF writer around an architecture's assembled sections (see *Object output*) |
 | `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve`, `Fragment.resolveWith`, `withGot` (see *Machine-code fragments*) |
-| `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots` | generic layout lemmas; frame slots and their placement |
+| `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots`, `VerifiedAsm.Frame.Config` | generic layout lemmas; frame slots and their placement; the shared frame description `FrameDesc` |
 | `VerifiedAsm.Fragment`, `VerifiedAsm.Verified` | fragments, the `Machine` interface, verified fragments and their composition (see *Verified fragments*) |
 | `VerifiedAsm.Guarded`, `VerifiedAsm.Linked` | guarded runs over a machine's calls (`GuardedMachine`) and linked fragments over its symbol resolvers (`ResolverMachine`, `ResolverFree`, `Linked`; see *Verified fragments*) |
-| `VerifiedAsm.Call.Types` | C types with explicit layout, for the calling conventions |
+| `VerifiedAsm.Call.Types` | C types with explicit layout, for the calling conventions, their x86-64 and AAPCS64 layouts (`LayoutRules`), and `Signature` |
 | `VerifiedAsm.Cli`, `VerifiedAsm.Driver` | the CLI's option parser, the run loop and the exit codes, over a table of backends (see *The CLI*) |
 
 The architecture-neutral modules are in the `VerifiedAsm` namespace (names in

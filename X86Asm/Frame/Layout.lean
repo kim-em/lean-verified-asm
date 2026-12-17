@@ -56,12 +56,6 @@ namespace FrameConfig
 
 variable (cfg : FrameConfig)
 
-/-- The largest slot alignment (log 2). -/
-def maxLog2Align : Nat := cfg.slots.foldl (fun m s => max m s.log2Align) 0
-
-/-- Some slot needs more than the 16-byte alignment the ABI gives the stack. -/
-def overAligned : Bool := cfg.maxLog2Align > 4
-
 /-- A frame pointer is used: requested, or forced by a dynamic area or over-aligned slots. -/
 def fp : Bool := cfg.framePointer || cfg.dynamic || cfg.overAligned
 
@@ -356,7 +350,7 @@ aligned to the largest slot alignment, so every slot is aligned (`slot_addr_alig
 theorem rz_base_aligned (h : cfg.useRedZone = true) {E : Nat} (hE : E % 16 = 8)
     (hle : cfg.frameBytes ≤ E) : (E - cfg.frameBytes) % 2 ^ cfg.maxLog2Align = 0 := by
   have h' := h
-  simp only [useRedZone, overAligned, Bool.and_eq_true, Bool.not_eq_true',
+  simp only [useRedZone, FrameDesc.overAligned, Bool.and_eq_true, Bool.not_eq_true',
     decide_eq_true_eq, decide_eq_false_iff_not, Nat.not_lt] at h'
   have hfs : cfg.frameBytes = 8 * cfg.saves + cfg.rzSize := by
     simp only [frameBytes, frameSize, h, ↓reduceIte]
@@ -381,7 +375,7 @@ theorem static_small (h : cfg.static = true) : cfg.frameSize < probeInterval := 
 
 theorem realign_pow (h : cfg.realign = true) :
     32 ≤ 2 ^ cfg.maxLog2Align ∧ 2 ^ cfg.maxLog2Align % 16 = 0 := by
-  simp only [realign, overAligned, decide_eq_true_eq] at h
+  simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at h
   obtain ⟨k, hk⟩ : ∃ k, cfg.maxLog2Align = k + 5 := ⟨cfg.maxLog2Align - 5, by omega⟩
   rw [hk, Nat.pow_add]
   have := Nat.two_pow_pos k

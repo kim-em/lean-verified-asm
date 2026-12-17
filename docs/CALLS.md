@@ -6,8 +6,8 @@ The System V x86-64 calling convention, as used by this library and by the compi
 
 | Module | Contents | Depends on |
 |---|---|---|
-| `VerifiedAsm.Call.Types` | `CType`, `Scalar`, `Member`, `Decl`, `Layout.struct`/`Layout.union` | Lean core only |
-| `X86Asm.Call.Classify` | `ArgClass`, `classifyType`, `Signature`, `classify`, `CallLayout` | `Types` |
+| `VerifiedAsm.Call.Types` | `CType`, `Scalar`, `BitUnit`, `Member`, `Decl`, `LayoutRules`, `Layout.struct`/`Layout.union`, `Signature` | Lean core only |
+| `X86Asm.Call.Classify` | `ArgClass`, `classifyType`, `classify`, `CallLayout` | `Types` |
 | `X86Asm.Call.Properties` | proofs about `classify` | `Classify` |
 | `X86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |
 
@@ -27,32 +27,170 @@ classifier never recomputes them:
   doesn't affect classification), `int128 signed` (16 bytes, 16-aligned), `ptr`, `float`,
   `double`, `longDouble` (x87 extended, 16 bytes), `float128` (`_Float128`/`__float128`),
   `complexFloat`, `complexDouble`, `complexLongDouble`.
-- `array elem count`: stride `elem.size`; count `0` is a GNU zero-length array.
-- `agg kind size align members`, with `kind` `struct` or `union` and each member
-  `field offset ty`, `bitfield unit signed bitOffset width named`, or `flexible offset elem`
-  (a flexible array member). Members may overlap
+- `array elem count elemAlign`: stride `elem.size`; count `0` is a GNU zero-length array.
+  `elemAlign` is the alignment of an `aligned` typedef of a scalar element type, and `0`
+  otherwise: `i128_a8 a[2]` is `.array .int128 2 8`, 32/8 (a scalar cannot carry the typedef's
+  alignment, while an aggregate element carries its own). The classifier still judges each
+  scalar element by the scalar's own alignment, as GCC does: `struct { int i; la4 a[1]; }` is
+  MEMORY.
+- `agg kind size align members natural`, with `kind` `struct` or `union` and each member
+  `field offset ty`, `bitfield unit signed bitOffset width named` (`unit : BitUnit`, the
+  declared type's size, 1 to 16 bytes), or `flexible offset elem` (a flexible array member).
+  `natural` is the natural alignment, which only AAPCS64 reads (below); the x86-64
+  classifier ignores it. Members may overlap
   (unions) and need not be aligned (packed structures). Bit `8k + j` of the aggregate is bit
   `j` of byte `k`.
 - Flexible array members are ignored when classifying, so they only matter through `size`
   and `align` *(GCC)*; they are kept as members so that `gccRules` can report them. GNU empty
   structures have size 0.
-- `CType.wf` checks the structural conditions (power-of-two alignments, sizes multiples of
-  alignments, members inside their aggregate). The classifier is total, but only meaningful
+- `CType.wf` checks the structural conditions (power-of-two alignments and natural
+  alignments, sizes multiples of both, members inside their aggregate; the alignment and the
+  natural alignment need not divide each other, since an `aligned` typedef can lower the
+  alignment below the natural one). The classifier is total, but only meaningful
   on well-formed types.
 
-`Layout.struct decls (packed := false) (minAlign := 1)` and `Layout.union` lay out member
-declarations (`Decl.field`, `Decl.bitfield unit signed width named`, `Decl.flexible elem`) by
-the psABI rules: members at the next multiple of their alignment; a bit-field at the next bit
-if it then stays inside one `unit`-aligned storage unit, otherwise at the next unit; a
-zero-width bit-field moves to the next unit boundary, even in a packed structure *(GCC)*;
-unnamed bit-fields don't affect the alignment; `packed` gives every member alignment 1 and
-packs bit-fields bitwise; `minAlign` is an `aligned` attribute. The harness checks every
-generated layout against GCC (`sizeof`, `_Alignof`, `offsetof`, the bytes of each named
-bit-field).
+`Layout.struct .amd64 decls (packed := false) (minAlign := 1)` and `Layout.union .amd64` lay
+out member declarations (`Decl.field ty alignAs typeAlign`, `Decl.bitfield unit signed width
+named typeAlign`, `Decl.flexible elem alignAs typeAlign`, the optional arguments 0 by default) by
+the psABI rules: members at the next multiple of their alignment; a bit-field at the next bit if
+it then stays inside a container of its unit's size starting at a multiple of its alignment,
+otherwise at the next multiple of the alignment; a zero-width bit-field moves to the next
+multiple of its alignment, even in a packed structure *(GCC)*; unnamed
+bit-fields don't affect the alignment; `packed` gives every member alignment 1 and packs
+bit-fields bitwise; `minAlign` is an `aligned` attribute. The modifiers, which this library's
+x86-64 callers leave at 0, are of three kinds:
+
+- a field's or flexible member's `alignAs` (`_Alignas`, or an `aligned` attribute on the
+  member) raises its alignment, also under `packed`;
+- a member's `typeAlign` is the alignment an `aligned` typedef gives its declared type (a
+  flexible member's: its element type), in place of the type's own, lower or higher
+  (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8, so `{char c; i128_a8 v}` has
+  `v` at 8); `packed` drops it (GCC, x86-64 and AArch64 alike). A field keeps it after layout
+  (`Member.field`'s `align`, not reduced by packing; the member's own `_Alignas` is kept apart,
+  in `alignAs`), and `GccRule.misalignedAggregate` judges
+  the field's offset by it: `struct { float f; A4 a; }`, with `struct A { float x; }
+  __attribute__((aligned(8)))` and `typedef struct A A4 __attribute__((aligned(4)))`, has `a` at
+  4, aligned, and GCC passes it in `%xmm0`. (A scalar field at an offset its typedef allows but
+  its type's alignment does not is still misaligned for classification: GCC passes
+  `struct { int i; la4 v; }` in memory.)
+- a bit-field's `typeAlign` is its declared type's alignment, which its unit's size need not
+  be: `i128_a8 v : 65` is a 16-byte container with 8-byte alignment, so `{long a; char c;
+  i128_a8 v : 100}` keeps `v` at bit 72 and is 24/8, and with `typedef long la4
+  __attribute__((aligned(4)))`, `{int i; la4 v : 40}` is 12/4. An unpacked bit-field of an
+  over-aligned type starts at a multiple of its alignment, and a named one adds the alignment
+  to the aggregate's; under `packed` it is dropped, except that a zero-width bit-field still
+  moves to a multiple of it.
+
+The harness checks every generated layout against GCC (`sizeof`, `_Alignof`, `offsetof`, the
+bytes of each named bit-field).
 
 Aggregates with no named member are undefined in C (C11 6.7.2.1p8), and GCC passes them
 inconsistently (one takes a register but no stack slot), so their classification is
 unspecified. GNU empty structures are fine.
+
+### AAPCS64 layout
+
+`Layout.struct .aapcs64` and `Layout.union .aapcs64` follow AAPCS64 ("Data types and
+alignment", "Bit-fields") as GCC 15.2 implements it. The rules are fixed by GCC's probe
+results, committed under `tests/aarch64/abi/` with their generator; where this text and a row
+disagree, the row wins. Ordinary members are laid out as on x86-64. Bit-fields differ:
+
+- in an unpacked aggregate every bit-field, named, unnamed or zero-width, adds its declared
+  type's alignment (its typedef's, lower or higher, else the unit's) to the aggregate's: `{char; unsigned long : 1; char}`
+  is 8/8 (3/1 on x86-64), `{char; int : 0; char}` 8/4, `union {char; long : 5}` 8/8;
+- an unpacked bit-field of an over-aligned typedef starts at a multiple of its alignment:
+  with `typedef long long_a16 __attribute__((aligned(16)))`, `{char a; long_a16 b : 3; char c}`
+  has `b` at byte 16 and `c` at 17, for 32/16 (the placement holds on x86-64 too);
+- under `packed`, a bit-field of nonzero width adds nothing, an over-aligned typedef
+  included, and is placed at the next bit (`packed {char; long_a16 b : 3; char}` is 3/1),
+  while a zero-width bit-field still aligns to its declared type's alignment
+  (`packed {char; unsigned long : 0; char}` is 16/8, `packed {char; la4 : 0; char}` 8/4);
+- `__int128` bit-fields have `BitUnit.b16`: `{__int128 a : 3}` is 16/16.
+
+**Natural alignment.** AAPCS64 marshals a composite by its natural alignment (rule B.6),
+which an `aligned` attribute on the aggregate as a whole does not change: `{__int128 a}` and
+its `packed, aligned(16)` form have the same size, alignment and offsets, but after a `long`
+GCC passes the first in `x2`–`x3` and the second in `x1`–`x2`. So `CType.agg` stores it, and
+`Layout` computes it as the largest member alignment after packing and member modifiers:
+flexible and zero-length array members, empty members with an alignment and (on AAPCS64)
+every bit-field count; `minAlign` does not. `CType.naturalAlign` reads it. An array's is its
+element type's alignment, modifiers included (`elemAlign` for a scalar typedef), since its elements are its members (an array of
+`struct { long x; } __attribute__((aligned(16)))` has natural alignment 16); a scalar's is its
+alignment. A scalar has no alignment override: an argument whose
+type is an `aligned` typedef of a fundamental type is passed as that type, so a consumer passes
+the base scalar.
+
+**The probe tables.** `tests/aarch64/abi/<dir>/results.tsv` (GCC 13.3.0, 15.2.0 and 15.2.1) are test
+assertions. They are made by the black-box probe in `tests/aarch64/abi/`: `gen.py` writes the C
+sources of every case, and `run.sh` compiles them with `lib.c`, `lib.h`, `probe.S` and
+`narrowcall.c`, runs them and writes the TSV. `layoutTable` in `tests/A64AbiTsvTests.lean` is
+generated from `gen.py`'s declarations by `c2lean.py`, and `lake test` checks every `layout`
+row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
+`Layout … .aapcs64`; the passing rows are asserted with the AAPCS64 classifier (milestone 17,
+steps 17.6 and 17.7). The `callee` and `retcaller` rows replay the located argument or result
+into the compiled callee or caller, with every other bit poisoned, once with each of the two
+values the probe passed (which differ in every bit the C value holds; padding is not compared),
+and say `ok` when it read both. The bits a value holds are its leaves: `gen.py` refuses a type
+with a nested struct or union member unless the type lists its leaves (a whole member would
+include its padding), and a type larger than the probe's 64-byte buffers fails to compile
+(`_Static_assert`). Only the bits the value holds are written: a partial bit-field
+byte keeps its other bits poisoned, and only a `_Bool` scalar (marked as such, not inferred from
+its mask) is written whole. An FP register gets only the bytes its row reports (`fp(q0:4)`: the
+low 4), the rest staying poisoned, and the row lists a register that changed between the dumps
+only if the replay fails without it (`fpdrop`, a diagnostic, records one left out, keyed by the
+argument's item and the register, `0:h_f2:q2`, or the result's type and the register; GCC 15.2
+leaves none, GCC 13.3 leaves 288, all among `q1` to `q5`, registers its caller changed that the callee
+does not read). The argument dumps copy the stack from a 2 KiB area the
+probe reserves and fills first, and the result dumps copy none. A replayed result leaves every register it does not report poisoned, `x8` included after an indirect result's copy, so a caller that relies on `x8` surviving fails. A stack run in a row covers
+whole 8-byte slots; a run in the result buffer at `x8` ends at the result's last byte
+(`mem(x8)+0..16` for 17 bytes), which is all the caller reserves. The `va` rows are the `va_list` facts after `va_start`:
+`__stack` relative to the entry `sp`, `__gr_offs`, `__vr_offs`, and that `__gr_top` and
+`__vr_top` are 16-byte aligned. Where the callee put its save areas (`vaaddr`, `__gr_top` and
+`__vr_top` relative to the entry `sp`) is a diagnostic only: that is the callee's own choice.
+GCC 15.2 puts the GP save area just below the entry `sp` and the FP/SIMD one below that; the
+emitter's choice, `__gr_top` at the entry `sp` and `__vr_top` at `E − alignUp(G, 16)` for a GP
+area of `G` bytes (milestone 17, step 17.7), is the same, but it is one valid layout, not one
+the ABI or GCC requires. Nor does AAPCS64 say what `x0` holds after a result returned through
+`x8` (`retx0`, another diagnostic). The `psabi` rows are the notes GCC printed, each with its
+count. A type the compiler rejects (`run.sh` compiles each type's declaration alone first) is
+one `unsupported` row; `run.sh` reruns `gen.py --exclude` to leave it out of that compiler's
+sources, with every type whose declaration needs it at any depth (`--exclude long_a4` also
+leaves out `bt_i_la4_40`, `s_c_la4_arr3` and the other `t_long_a4` types) and every case using
+any of them. A type's declaration TU has the typedefs of every type it needs, at any depth.
+
+`scripts/check-abi-tsv.py` fails if a TSV lacks a row the generator expects or has one it does
+not (every `layout` row, every argument's `arg` row, each case's `callee` row and `va` facts,
+each result's `ret` and `retcaller` rows, one `asm` row per function of `narrowcall.c`; for a compiler with `unsupported` rows, those of
+`gen.py --exclude`), if the generator's member rows are not those of the declarations as
+`c2lean.py` reads them, if a `callee` or `retcaller` row is not `ok` and is
+not listed, with its reason, in `tests/aarch64/abi/unresolved.tsv`, if the generated table is
+not `c2lean.py`'s output, if a TSV's compiler ID does not match its directory and
+`compiler.txt` or two TSVs share one, if a directory has a `compiler.txt` but no
+`results.tsv`, if a baseline table (`arm-15.2.1`, `ubuntu-15.2.0`, `ubuntu-13.3.0`) is missing,
+if a TSV repeats a row's key, or if the compilers' results differ on a row not listed, with its reason, in
+`tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `fpdrop`, `retext`, `retx0` and
+`vaaddr` rows, which are not ABI facts, are not compared; an `asm` row is compared as its exact
+instruction text, and GCC 13.3's `c_stack` and `e_stack`, the same loads, stores and extensions
+as GCC 15.2's in another order and with other registers for the intermediate values, are listed).
+Each row is compared across every compiler that generated its case, so a compiler that rejected
+a type does not hide a disagreement between the others, and a table may have no row, other than
+its `unsupported` one, for a case its compiler did not generate. An
+`unsupported` row is accepted only when `differences.tsv` lists it: GCC 13.3 rejects `z_bf0_flex`
+and `z_bf0_flex16`, a flexible array member after only an unnamed zero-width bit-field. A listed
+difference records every compiler's value, one line per compiler: the value itself, `(absent)`
+when the compiler has no such row, or `sha256:` and 16 hex digits of the value's SHA-256 when it
+is longer than 64 characters. It waives only that disagreement: the check fails if any
+compiler's value is not the recorded one (another stack offset in `c_stack`, a GCC 15.2 that
+starts rejecting `z_bf0_flex`) or if a compiler has no recorded value (a new table).
+
+To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as
+`qemu-aarch64 -L SYSROOT`): `tests/aarch64/abi/run.sh CC OUT`, which needs bash and python3, then
+copy `OUT/results.tsv` and `OUT/compiler.txt` into `tests/aarch64/abi/<name>-<version>/` and run
+`scripts/check-abi-tsv.py`. After a change to `gen.py`, rerun every compiler and run
+`scripts/check-abi-tsv.py --write`, which regenerates the table. The tables here were made with
+the Arm GNU Toolchain 15.2.Rel1 GCC under QEMU (`aarch64-cross`, `scripts/setup-aarch64-cross.sh`)
+and Ubuntu's `aarch64-linux-gnu-gcc-15` (15.2.0-16ubuntu1), each with `JOBS=16`, and with Ubuntu
+24.04's native `gcc-13` (13.3.0-6ubuntu2~24.04.2) on a hosted AArch64 runner, with `JOBS=4`.
 
 ## Classification (`classifyType`)
 
@@ -81,7 +219,9 @@ MEMORY.
 - Bit-fields are INTEGER on the bytes their bits touch. In a structure they are never
   misaligned. In a union *(GCC)* a bit-field of `n` bytes at absolute byte `o mod 8` is
   misaligned unless it stays inside the eightbyte and starts at a multiple of `n` rounded up
-  to a power of two, or ends at the eightbyte boundary.
+  to a power of two, or ends at the eightbyte boundary; one of more than 8 bytes (an
+  `__int128` bit-field) is aligned when it starts an eightbyte, so
+  `union { unsigned __int128 a : 65; }` is INTEGER, INTEGER.
 - Zero-size things *(GCC)*: a zero-length array counts in the eightbyte it falls *strictly
   inside*, and not at all on an eightbyte boundary. Its element type is classified at the
   array's offset (on the argument's grid, with cleanup); what counts is MEMORY if that is
@@ -118,7 +258,7 @@ interoperate with code from other compilers can warn about or reject those signa
 | `unionBitfield` | the misalignment rule for bit-fields of unions | silent |
 | `emptyAggregate` | size-0 aggregates take no register and no stack | GNU extension |
 | `flexibleArrayMember` | flexible array members are ignored | Clang passes some such structures differently: `struct { int i; double d[]; }` |
-| `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
+| `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute, or an `aligned` typedef or its own `_Alignas` raising its alignment above its scalars' (`Member.field`'s and `Member.flexible`'s `align` and `alignAs`, checked at every depth) | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
 | `unionPaddingOverlap` | a union (at any depth, of at most 16 bytes) with a member that has padding, a byte inside the member holding none of its data, where another member has data; the data of a member is the value bytes of its scalars (not the 6 padding bytes of a `long double`) and its named bit-fields | Clang passes, in an SSE eightbyte, only the data of one member, losing the bytes of the others that lie in its padding: `union { struct { float f; double d; } a; float p[4]; }` comes back from Clang 15 with only `p[0]` in `%xmm0`, not `p[1]` (in `a`'s padding), and likewise for `p[3]` with `struct { double d; float f; }`. Listed only when such a byte is in an SSE eightbyte of an argument or return value passed in registers: Clang passes INTEGER eightbytes whole, and both compilers copy a union passed in memory |
 | `int128OnStack` | an `__int128` argument on the stack while one INTEGER register is left (counting a hidden return pointer), or in a slot padded to be 16-aligned | Clang doesn't give later INTEGER arguments that register (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang 18 (Clang 15 passes the low half of the `__int128` in `%r9`). Clang 15 aligns the slot to 8: `f(6 × long, int, __int128)` has the `__int128` at 16 for GCC, at 8 for Clang 15. Otherwise, as in `f(6 × long, __int128, long)`, they agree |
 | `float128InAggregate` | an aggregate containing a `_Float128` | Clang merges its SSEUP with other members' classes differently: a packed `union { __float128 q; struct { float f; double d; } s[1]; }` takes two SSE registers with GCC, one with Clang 18; Clang 15 also differs on `struct { __float128 q; }` |
@@ -129,6 +269,8 @@ The Clang rows were found with `tests/calls-harness.sh clang` and Clang 18 (belo
 also differs on `__int128` and `__float128` through `va_arg`; those are not tagged.
 
 ## Calls (`classify`)
+
+`Signature` is the core's (`VerifiedAsm.Call.Types`), shared with AAPCS64:
 
 ```lean
 structure Signature where

@@ -1,0 +1,4 @@
+# The callee and retcaller rows of tests/aarch64/abi/*/results.tsv that are not `ok` (the replay of
+# the located values into the compiled callee or caller failed, or found nothing to replay), with
+# the reason each is accepted: probe <TAB> case <TAB> item <TAB> reason.
+# scripts/check-abi-tsv.py fails on any other such row, and on a listed row that is ok.

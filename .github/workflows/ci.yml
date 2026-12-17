@@ -381,6 +381,12 @@ jobs:
           as --version | head -1
           lake build json-gen && python3 tests/json/run.py --no-exec
 
+      - name: "AArch64: ABI probe tables"
+        # The GCC probe results of tests/aarch64/abi/ (milestone 17): the compilers agree outside
+        # the listed differences, and every probed case has an entry, with gen.py's declaration,
+        # in the Lean tables that `lake test` asserts them by (tests/A64AbiTsvTests.lean).
+        run: scripts/check-abi-tsv.py
+
       - name: "AArch64: toolchain"
         # The AArch64 tools assemble, link (dynamic and static) and run tests/aarch64/toolchain.S.
         run: tests/aarch64/toolchain.sh

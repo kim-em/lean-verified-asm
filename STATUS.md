@@ -421,6 +421,41 @@
     `tests/A64LinkTests.lean` checks `resolverFreeB` (false with a `:got:` operand, true on
     `Seq.blRel`), proves `ResolverFree machine (Feasibility.Frame.prologue 16)` from it by
     `decide`, checks `isCall`/`noCalls`, and views a verified AArch64 fragment as a linked one.
+  - **17.2: the shared frame description, `Signature` and the AAPCS64 layout.**
+    - `VerifiedAsm.Frame.FrameDesc Saved` (`VerifiedAsm/Frame/Config.lean`) holds the fields both
+      architectures share (`slots`, `saved`, `leaf`, `framePointer`, `dynamic`, `alloca`,
+      `stackProtector`) and the derived `maxLog2Align`, `overAligned` and `savedDedup`. x86-64's
+      `FrameConfig` extends `FrameDesc CalleeSaved` with `redZone`; its `pushes` still drops
+      `%rbp` when it is the frame pointer.
+    - `Signature` is the core's (`VerifiedAsm.Call.Signature`).
+    - `VerifiedAsm.Call.Types` has AAPCS64's layout: `CType.agg` carries the natural alignment
+      (`CType.naturalAlign`), the member declarations take an `alignAs` and a `typeAlign` (an
+      `aligned` typedef's alignment, which a bit-field's container takes and a field keeps in
+      `Member.field`), bit-fields have a `BitUnit` declared type (`__int128` included), and `Layout.struct`/`Layout.union` take the
+      rules, `.amd64` or `.aapcs64` (`docs/CALLS.md`, "AAPCS64 layout").
+    - The GCC 13.3.0, 15.2.0 and 15.2.1 probe results are committed under `tests/aarch64/abi/`, with
+      the probe (`gen.py`, `run.sh` and its C and assembly helpers). `lake test` checks every
+      `layout` row (218 types: sizes, alignments, every named member's offset or bit-field
+      mask) against `Layout.struct`/`union … .aapcs64` (`tests/A64AbiTsvTests.lean`, whose
+      table `c2lean.py` generates from the probe's declarations), and all of them match.
+      GCC 13.3 (Ubuntu 24.04's native `gcc-13` on a hosted AArch64 runner) is measured, which
+      completes 17.0b: it agrees with 15.2 on every `arg` and `ret` row and every layout; it
+      rejects `z_bf0_flex` and `z_bf0_flex16`; and its `asm` rows for `c_stack` and `e_stack`
+      differ only in instruction order and the registers of intermediate values (both listed in
+      `differences.tsv`; `asm` rows are compared exactly).
+      `scripts/check-abi-tsv.py` (arm job, `AArch64: ABI probe tables`) checks the compiler IDs,
+      that the compilers agree, that each TSV has exactly the `layout`, `arg`, `callee`, `va`,
+      `ret` and `retcaller` rows the generator expects, that every replay (`callee`,
+      `retcaller`, each with both argument values) is `ok` or listed in `unresolved.tsv` (empty),
+      that the table is the generated one, and that a type a compiler rejects (`unsupported`,
+      left out with its cases) is listed in `differences.tsv`. The `va` rows are the `va_list` cursors and the
+      save areas' 16-byte alignment; where GCC put the save areas is a diagnostic (`vaaddr`). The
+      passing rows are asserted by 17.6 and 17.7.
+    - x86-64 is unchanged for the types it could express: the calls and frames harness
+      generators write byte-identical output for the CI seeds, `CallTests`' assertions are
+      kept, and every theorem statement is kept up to the renames (Notes for consumers). A
+      nested aggregate aligned for its typedef no longer reports `misalignedAggregate`.
+
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
   "The AArch64 link model".
@@ -2131,8 +2166,8 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
-| Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |
-| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | 17 (HFAs and FP arguments: 18) |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); the rest 17 (FP saves: 18) |
+| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the rest 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
@@ -2184,6 +2219,43 @@ this library at `076f3f98` (the milestone-13 split):
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
+
+- **The shared frame description, `Signature` and the AAPCS64 layout (milestone 17, step
+  17.2).** Breaking, with no compatibility path (nothing has shipped).
+  - `Layout.struct` and `Layout.union` take the layout rules first, with no default: write
+    `Layout.struct .amd64 decls` for the old (x86-64) layout, and `.aapcs64` for AArch64's.
+  - `CType.agg` has a fifth field, `natural`, the natural alignment (`CType.naturalAlign`); a
+    pattern `.agg k sz al ms` becomes `.agg k sz al ms _`, and a hand-built aggregate gives it
+    (its alignment before any `aligned` attribute on the aggregate as a whole). `CType.wf` requires
+    the size to be a multiple of both alignments, not that one divides the other: an `aligned`
+    typedef can lower the alignment below the natural one (`typedef S16 A8
+    __attribute__((aligned(8)))` is 16/8, natural 16).
+  - `Decl.field` and `Decl.flexible` take an optional `alignAs` (default 0), and all three
+    declarations an optional `typeAlign`, the alignment an `aligned` typedef gives the
+    member's declared type (lowering it too; for a bit-field, the container's alignment, its
+    size being the unit's). `CType.naturalAlign` of an array is its element type's alignment.
+  - `CType.array` has a third field, `elemAlign`, the alignment of an `aligned` typedef of a
+    scalar element type (`0` otherwise): a pattern `.array e n` becomes `.array e n _`, and a
+    construction gives it (`.array .int128 2 8` for `i128_a8 a[2]`, `.array .float 4 0`).
+  - `Member.field` has two more fields: `align`, the field's declared (typedef) alignment, not
+    reduced by packing, and `alignAs`, its own `_Alignas` or `aligned` attribute (`0` if none).
+    A pattern `.field o t` becomes `.field o t _ _`, and a hand-built member gives both
+    (`t.align` and `0` without modifiers). `GccRule.misalignedAggregate` judges a nested
+    aggregate's offset by `align`; `GccRule.unionOverAlignedMember` also fires for a union
+    member that has, at any depth, a member whose `align` or `alignAs` is above its scalars'
+    alignment.
+  - `Member.flexible` has the same two fields, `align` and `alignAs`: a pattern
+    `.flexible o e` becomes `.flexible o e _ _` (or `.flexible o ..`).
+  - x86-64: a union bit-field of more than 8 bytes (`BitUnit.b16`) is INTEGER when it starts
+    an eightbyte, as GCC passes it (`unionBitfieldAligned`); no other classification changes.
+  - `Decl.bitfield` and `Member.bitfield` take a `BitUnit` (`b1`, `b2`, `b4`, `b8`, `b16`) in
+    place of an `IntSize`: `.b1`…`.b8` are written as before.
+  - Renames: `X86Asm.Call.Signature` is `VerifiedAsm.Call.Signature`;
+    `X86Asm.Frame.FrameConfig.maxLog2Align` and `overAligned` are
+    `VerifiedAsm.Frame.FrameDesc.maxLog2Align` and `overAligned`. `FrameConfig` extends
+    `FrameDesc CalleeSaved`, so its fields other than `redZone` are `FrameDesc`'s (`cfg.slots`
+    and the structure-instance notation `{ slots := …, redZone := … }` work as before, the
+    anonymous constructor does not). `FrameDesc.savedDedup` is new.
 
 - **Generic linked and guarded fragments (milestone 17, step 17.1b).** Breaking, with no
   compatibility path (nothing has shipped). `X86Asm.Linked G` is an abbreviation of the core's

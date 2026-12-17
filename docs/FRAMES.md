@@ -33,6 +33,12 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 
 ## `FrameConfig` (`X86Asm.Frame.Config`)
 
+`FrameConfig` extends the core's architecture-neutral frame description,
+`VerifiedAsm.Frame.FrameDesc CalleeSaved` (`VerifiedAsm/Frame/Config.lean`), which has every
+field below except `redZone`, and the derived `maxLog2Align`, `overAligned` and `savedDedup`
+(`saved` without duplicates). AArch64's frame configuration, still to come (milestone 17, step
+17.3), will extend the same description.
+
 | field | meaning |
 |---|---|
 | `slots : List SlotSpec` | size, `log2Align` (default 3) and purpose (`local`, `spill`, `outgoingArgs`, `regSaveArea`); `SlotSpec` is the core's (`VerifiedAsm.Frame.Slots`) |
@@ -45,7 +51,7 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 | `stackProtector` | a canary between the slots and the saved registers, checked in every epilogue (`--stack-protector`) |
 
 Derived: `fp = framePointer || dynamic || overAligned`, and `realign = overAligned`, where an
-over-aligned frame has a slot with `log2Align > 4`. `pushes` is `saved` without duplicates and
+over-aligned frame has a slot with `log2Align > 4` (`FrameDesc.overAligned`). `pushes` is `saved` without duplicates and
 without `%rbp` when it is the frame pointer. `saves` counts the 8-byte saves.
 
 `FrameConfig.check`, called by `Frame.function`, rejects:

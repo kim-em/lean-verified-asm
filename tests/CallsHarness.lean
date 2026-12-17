@@ -95,6 +95,12 @@ def IntSize.cName : IntSize → Bool → String
   | .b4, true => "int" | .b4, false => "unsigned int"
   | .b8, true => "long" | .b8, false => "unsigned long"
 
+/-- The C type of a bit-field's declared type. -/
+def BitUnit.cName : BitUnit → Bool → String
+  | .b1, s => IntSize.cName .b1 s | .b2, s => IntSize.cName .b2 s
+  | .b4, s => IntSize.cName .b4 s | .b8, s => IntSize.cName .b8 s
+  | .b16, true => "__int128" | .b16, false => "unsigned __int128"
+
 def scalarG (s : Scalar) : GType :=
   let name := match s with
     | .bool => "_Bool" | .int sz sg => IntSize.cName sz sg
@@ -116,13 +122,13 @@ inductive GField where
   | arrs (t : GType) (dims : List Nat)
   /-- `[]`: a flexible array member, last. -/
   | fam (t : GType)
-  | bf (u : IntSize) (signed : Bool) (width : Nat) (named : Bool)
+  | bf (u : BitUnit) (signed : Bool) (width : Nat) (named : Bool)
   deriving Inhabited
 
 def GField.decl : GField → Decl
   | .ty t => .field t.ty
-  | .arr t n => .field (.array t.ty n)
-  | .arrs t ds => .field (ds.foldr (fun n e => .array e n) t.ty)
+  | .arr t n => .field (.array t.ty n 0)
+  | .arrs t ds => .field (ds.foldr (fun n e => .array e n 0) t.ty)
   | .fam t => .flexible t.ty
   | .bf u s w n => .bitfield u s w n
 
@@ -146,18 +152,18 @@ def maskOf : CType → Array Nat
   | .scalar Scalar.complexLongDouble =>
       (Array.replicate 10 255) ++ Array.replicate 6 0 ++ Array.replicate 10 255 ++ Array.replicate 6 0
   | .scalar s => Array.replicate s.size 255
-  | .array e n => Id.run do
+  | .array e n _ => Id.run do
       let me := maskOf e
       let mut m := #[]
       for _ in [0:n] do m := m ++ me
       return m
-  | .agg _ sz _ ms => membersMask sz ms
+  | .agg _ sz _ ms _ => membersMask sz ms
 def membersMask (sz : Nat) : List Member → Array Nat
   | [] => Array.replicate sz 0
-  | .field off t :: ms => orAt (membersMask sz ms) off (maskOf t)
+  | .field off t _ _ :: ms => orAt (membersMask sz ms) off (maskOf t)
   | .bitfield _ _ bo w named :: ms =>
       if named then orAt (membersMask sz ms) 0 (bitMask sz bo w) else membersMask sz ms
-  | .flexible _ _ :: ms => membersMask sz ms
+  | .flexible .. :: ms => membersMask sz ms
 end
 
 def cArray (xs : Array Nat) : String :=
@@ -170,8 +176,8 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
   let tag := s!"{if kind = .struct then "struct" else "union"} t{id}"
   let decls := fields.map GField.decl
   let ty := match kind with
-    | .struct => Layout.struct decls packed minAlign
-    | .union => Layout.union decls packed minAlign
+    | .struct => Layout.struct .amd64 decls packed minAlign
+    | .union => Layout.union .amd64 decls packed minAlign
   let attrs := (if packed then ["packed"] else []) ++
     (if minAlign > 1 then [s!"aligned({minAlign})"] else [])
   let attr := if attrs.isEmpty then "" else s!"__attribute__(({", ".intercalate attrs})) "
@@ -179,21 +185,21 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
   let mut fixes : List (String × Fix) := []
   let mut checks := s!"  _Static_assert(sizeof({tag}) == {ty.size}, \"size t{id}\");\n" ++
     s!"  _Static_assert(_Alignof({tag}) == {ty.align}, \"align t{id}\");\n"
-  let members := match ty with | .agg _ _ _ ms => ms | _ => []
+  let members := match ty with | .agg _ _ _ ms _ => ms | _ => []
   let mut i := 0
   for (f, m) in fields.zip members do
     let fname := s!"f{i}"
     match f, m with
-    | .ty t, .field off _ =>
+    | .ty t, .field off _ _ _ =>
         body := body ++ s!"  {t.name} {fname};\n"
         fixes := fixes ++ t.fixes.map fun (p, k) => (s!".{fname}{p}", k)
         checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
-    | .arr t n, .field off _ =>
+    | .arr t n, .field off _ _ _ =>
         body := body ++ s!"  {t.name} {fname}[{n}];\n"
         for j in [0:n] do
           fixes := fixes ++ t.fixes.map fun (p, k) => (s!".{fname}[{j}]{p}", k)
         checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
-    | .arrs t ds, .field off _ =>
+    | .arrs t ds, .field off _ _ _ =>
         body := body ++ s!"  {t.name} {fname}{String.join (ds.map fun n => s!"[{n}]")};\n"
         let idx := ds.foldr (fun n acc => (List.range n).flatMap fun j => acc.map (s!"[{j}]" ++ ·))
           [""]
@@ -202,14 +208,16 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
         checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
     | .bf u s w named, .bitfield _ _ bo _ _ =>
         if named then
-          body := body ++ s!"  {IntSize.cName u s} {fname} : {w};\n"
+          body := body ++ s!"  {BitUnit.cName u s} {fname} : {w};\n"
           let m := bitMask ty.size bo w
+          -- All ones: `~0ul` has only 64 bits, too few for an unsigned `__int128` bit-field.
+          let ones := if s then "-1" else if u == .b16 then "~(unsigned __int128)0" else "~0ul"
           checks := checks ++
-            s!"  \{ {tag} x; memset(&x, 0, sizeof x); x.{fname} = {if s then "-1" else "~0ul"}; " ++
+            s!"  \{ {tag} x; memset(&x, 0, sizeof x); x.{fname} = {ones}; " ++
             s!"static const unsigned char m[] = {cArray m}; " ++
             s!"CHECK(memcmp(&x, m, sizeof x) == 0, \"layout t{id}\", \"bit-field {fname}\"); }\n"
         else
-          body := body ++ s!"  {IntSize.cName u s} : {w};\n"
+          body := body ++ s!"  {BitUnit.cName u s} : {w};\n"
     | _, _ => pure ()
     i := i + 1
   -- A flexible array member is last and has no `Member`.
@@ -242,7 +250,7 @@ def genAggWith (child : GenM GType) (top : Bool) : GenM GType := do
   for _ in [0:n] do
     let r ← rand 100
     if r < 15 then
-      let u ← pick [(1, IntSize.b1), (1, .b2), (3, .b4), (2, .b8)]
+      let u ← pick [(1, BitUnit.b1), (1, .b2), (3, .b4), (2, .b8)]
       let w ← rand (8 * u.bytes + 1)
       let named := w > 0 && !(← chance 10)
       fields := fields.push (.bf u (← chance 70) w named)
