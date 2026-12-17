@@ -1061,6 +1061,30 @@ def slotBody (cfg : FrameConfig) : List Frame.FnPart :=
 -- With a frame pointer, the body may also address its slots from `x29`.
 #guard accepted fpBody fun _ => [code [ins (.LDR (xr .X0) (.addr (at_ (xs64 .X29) 16)))]]
 
+/-! ### Direct calls into the function -/
+
+def blTo (t : ConstExpr) : Kraken.AArch64.Directive := ins (.BL t)
+
+-- Codex's example: in a non-leaf `twoStep` frame without a frame pointer, `bl .Lbody-4` calls
+-- the prologue's last instruction with `sp` already lowered. Refused, as is any target that is
+-- not exactly a label.
+#guard twoBig.shape == .twoStep && twoBig.leaf == false && twoBig.fp == false
+#guard [ConstExpr.sub (lbl ".Lbody") (.int64 4), .add (lbl ".Lbody") (.int64 4),
+    .add (lbl "ext") (.int64 0), .int64 0, .before_current_instruction,
+    .sub .after_current_instruction (.int64 8)].all fun t =>
+  [twoBig, callerLocal, fpBody].all fun cfg => refused cfg [code [.label ".Lbody", blTo t, nop]]
+-- A label of the body: `.L` ones (another part's too, and a `CodeModel.call` skip label), and
+-- a non-`.L` one.
+#guard [callerLocal, twoBig, twoFp].all fun cfg =>
+  refused cfg [code [.label ".Lbody", nop, blTo (lbl ".Lbody")]] &&
+  refused cfg [code [blTo (lbl ".Llater")], .earlyReturn, code [.label ".Llater", nop]] &&
+  refused cfg [code (CodeModel.call .nonPic true "wk" ".Lc2"), code [blTo (lbl ".Lc2")]] &&
+  refused cfg [code [.label "helper", nop], code [blTo (lbl "helper")]]
+-- Accepted: a call to an external function, and a recursive call to the function's own entry
+-- (`f`, the name `Frame.function` defines), under every code model.
+#guard [callerLocal, twoBig, twoFp, fpBody, realVa].all fun cfg =>
+  accepted cfg (fun _ => [code [blTo (lbl "ext")], .earlyReturn, code [blTo (lbl "f")]])
+
 /-! ### The printed shapes (`tests/aarch64/printed.sh`) -/
 
 /-- One function per shape configuration, each with its body (`callerBody` under `nonPic`, or

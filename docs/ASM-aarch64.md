@@ -2400,6 +2400,11 @@ syntactic obligations (`FnPart.ok`):
   pointer, would be right in the body but wrong after the epilogue reloads `x29`.)
 * in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
   `CodeModel.call` sequence either;
+* a direct call `bl` targets exactly a label (no addend, literal or `.`-relative displacement)
+  not defined in the function, or the function's own entry `name` (recursion enters at the
+  prologue, as any caller does). `bl .Lbody-4`, or `bl` to a label of the body, would run the
+  prologue or the body again with the frame already set up: the CFA would be wrong, and an
+  epilogue would reload from the wrong slots;
 * no write to `sp`, including the writeback of a pre- or post-indexed access (`str x0, [sp,
   #-16]!`): `sp` is the CFA's base in a frame without a frame pointer, so `sub sp, sp, #16` …
   `add sp, sp, #16` would leave the row 16 bytes off in between, and in every frame the epilogue
@@ -2412,8 +2417,10 @@ syntactic obligations (`FnPart.ok`):
   access, and `x30` for `bl`, `blr`, `pacisp` and `autisp`.
 
 The body must also leave the frame record and the saved registers' slots in memory alone: the
-row says they hold the caller's values, and the epilogue reloads them. That is semantic, the
-body's obligation in the frame contracts (17.5), not a syntactic check. Slots relative to `sp`
+row says they hold the caller's values, and the epilogue reloads them. And every other call (a
+`bl` to a name defined elsewhere, `blr`, the TLS descriptor call) must enter a valid callee at
+its entry. Both are semantic, the body's obligations in the frame contracts (17.5), not
+syntactic checks. Slots relative to `sp`
 in the body area are the body's to use.
 `tests/A64FrameTests.lean` has the text of each shape, `Frame.function`'s output for every shape
 passing `check` under `nonPic`, `pie` and `pic`, the refusals, and for about a thousand

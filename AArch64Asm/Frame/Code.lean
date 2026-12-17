@@ -73,8 +73,14 @@ base of a pre- or post-indexed access): no write to `sp` (the CFA's base in a fr
 frame pointer, and the base of the epilogue's reloads in every frame), and no write to a register
 of `x19`–`x30` the row says is unchanged or uses as the CFA's base (`FnPart.keeps`: every
 register but the saved ones, `x30` with a record, and `x29` with a record but no frame pointer).
-That the body does not overwrite the record or the saved registers' slots in memory is semantic:
-it is the body's obligation in the contracts of milestone 17, step 17.5, not checked here.
+A direct call `bl` must target exactly a label (no addend, literal or `.`-relative displacement)
+that is not defined in the function, or the function's own entry symbol (`name`, recursion):
+a call into the body or the prologue would run them with the frame already set up.
+
+That the body does not overwrite the record or the saved registers' slots in memory, and that
+every other call (a `bl` to a name defined elsewhere, `blr`, the TLS descriptor call) enters a
+valid callee, are semantic: they are the body's obligations in the contracts of milestone 17,
+step 17.5, not checked here.
 
 There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
 without probes.
@@ -499,8 +505,12 @@ end Writes
 /-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
 there). Besides what `FnPart.ok` checks, the body must not overwrite the frame record or the
 saved registers' slots (`Geometry.recordFromE`, `saveSlots`), which the row says hold the
-caller's values and the epilogue reloads: a semantic obligation, stated in milestone 17, step
-17.5's contracts. -/
+caller's values and the epilogue reloads; and every call must enter a valid callee, at a
+function's entry: for a direct `bl` to a name defined outside the function, and for every `blr`
+and TLS descriptor call (`BLR_tlsdesc`), whose target is a register. These are semantic
+obligations of the body, stated in milestone 17, step 17.5's contracts. (`FnPart.ok` refuses a
+`bl` to a label of this function other than its entry, and one whose target is not exactly a
+label.) -/
 inductive FnPart where
   | code (f : Fragment)
   | earlyReturn
@@ -544,27 +554,48 @@ def keeps (g : Geometry) : List (XReg × String) :=
   let may := mayWrite g
   rowRegs.filter fun (r, _) => !may.contains r
 
+/-- What the checks of a body read: the configuration's `leaf`, the registers the body must
+leave as they are (`keeps`), the function's entry symbol, and the labels the body defines. -/
+structure Ctx where
+  leaf : Bool
+  keep : List (XReg × String)
+  entry : Kraken.Label
+  defs : Std.HashSet Kraken.Label
+
+/-- Why a direct call `bl t` breaks the body's obligations: its target must be exactly a label
+(no addend, literal or `.`-relative displacement), and not one this function defines, except
+its own entry `cx.entry` (a recursive call enters the function at its prologue, as any caller
+does). A call to a label of the body would run the body's code as a callee's, with the
+frame's `sp`, CFA and epilogue for a frame already set up. -/
+def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.ConstExpr →
+    Option String
+  | .label l =>
+    if l == cx.entry then none
+    else if cx.defs.contains l then
+      some s!"a call to {l}, a label of the function's body: {Print.directive d}"
+    else none
+  | _ => some s!"a call whose target is not exactly a label: {Print.directive d}"
+
 /-- Why a directive of a code part breaks the body's obligations (see the module docstring),
-with `leaf` the configuration's, `keep` the registers the body must leave as they are (`keeps`)
-and `defs` the labels the body defines; `none` if it does not. -/
-def directiveProblem (leaf : Bool) (keep : List (XReg × String))
-    (defs : Std.HashSet Kraken.Label) : Kraken.AArch64.Directive → Option String
+in the context `cx`; `none` if it does not. -/
+def directiveProblem (cx : Ctx) : Kraken.AArch64.Directive → Option String
   | .byteArray _ => some "data (raw bytes) in a code part"
   | .word n _ => some s!"data (a {n}-byte word) in a code part"
   | .label _ => none
   | d@(.instr i) =>
     let w := Writes.ofInstr i
-    if leaf && isCall d then some s!"a call in a leaf function: {Print.directive d}"
+    if cx.leaf && isCall d then some s!"a call in a leaf function: {Print.directive d}"
     else if isReturn i then some s!"a return or register branch in the body: {Print.directive d}"
     else if w.sp then some s!"a write to sp in the body: {Print.directive d}"
-    else if let some (_, n) := keep.find? (w.xregs.contains ·.1) then
+    else if let some (_, n) := cx.keep.find? (w.xregs.contains ·.1) then
       some s!"a write to {n}, which the body must keep: {Print.directive d}"
+    else if let ⟨_, .BL t⟩ := i then callProblem cx d t
     else match branchTarget? i with
       | none => none
       | some (.label l) =>
         if !Names.isLocalLabel l then
           some s!"a branch to {l}, which is not a .L local label: {Print.directive d}"
-        else if !defs.contains l then
+        else if !cx.defs.contains l then
           some s!"a branch to {l}, which the body does not define: {Print.directive d}"
         else none
       | some _ =>
@@ -576,9 +607,8 @@ carries no CFI directive: the frame code's rows are the whole function's, so the
 generated epilogue starts from. (Body CFI that changed the row, such as
 `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
 leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) -/
-def problem? (leaf : Bool) (keep : List (XReg × String)) (defs : Std.HashSet Kraken.Label) :
-    FnPart → Option String
-  | .code f => match f.prog.findSome? (directiveProblem leaf keep defs), f.cfi with
+def problem? (cx : Ctx) : FnPart → Option String
+  | .code f => match f.prog.findSome? (directiveProblem cx), f.cfi with
     | some e, _ => some e
     | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
     | none, [] => none
@@ -588,13 +618,17 @@ def problem? (leaf : Bool) (keep : List (XReg × String)) (defs : Std.HashSet Kr
 def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
   parts.foldl (fun s p => p.labels.foldl (·.insert ·) s) {}
 
+/-- The context of a body `parts` of the function `entry` in a frame `cfg`. -/
+def Ctx.of (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Ctx :=
+  { leaf := cfg.leaf, keep := keeps (geometry cfg), entry, defs := bodyLabels parts }
+
 /-- **The body's syntactic obligations** (section 2 of the milestone-17 plan, and the unwind
-row): no part of `parts` has a problem (`problem?`), with the labels of all of `parts` as the
-branch targets and `keeps (geometry cfg)` as the registers to keep. -/
-def ok (cfg : FrameConfig) (parts : List FnPart) : Bool :=
-  let defs := bodyLabels parts
-  let keep := keeps (geometry cfg)
-  parts.all fun p => (p.problem? cfg.leaf keep defs).isNone
+row) of the function `entry`: no part of `parts` has a problem (`problem?`) in the context
+`Ctx.of cfg entry parts` (the labels of all of `parts` as the branch targets, `keeps (geometry
+cfg)` as the registers to keep). -/
+def ok (cfg : FrameConfig) (entry : Kraken.Label) (parts : List FnPart) : Bool :=
+  let cx := Ctx.of cfg entry parts
+  parts.all fun p => (p.problem? cx).isNone
 
 end FnPart
 
@@ -608,10 +642,10 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
   -- One geometry, and one early epilogue, for the whole function; the parts are flattened
   -- into items in one pass.
   let g := geometry cfg
-  let defs := FnPart.bodyLabels parts
-  let keep := FnPart.keeps g
+  let cx : FnPart.Ctx :=
+    { leaf := cfg.leaf, keep := FnPart.keeps g, entry := name, defs := FnPart.bodyLabels parts }
   for p in parts do
-    if let some e := p.problem? cfg.leaf keep defs then throw s!"Frame.function {name}: {e}"
+    if let some e := p.problem? cx then throw s!"Frame.function {name}: {e}"
   let early := (g.epilogueFrag (last := false)).items
   let body := parts.foldl (init := (#[] : Array Item)) fun acc p => match p with
     | .code f => f.items.foldl Array.push acc
