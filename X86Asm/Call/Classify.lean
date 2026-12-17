@@ -204,7 +204,7 @@ mutual
   the INTEGER of `E`'s second eightbyte (GCC's behaviour). -/
 def CType.contribs : CType → (abs : Nat) → List Leaf
   | .scalar s, abs => Scalar.leaves s abs abs
-  | .array e 0, abs =>
+  | .array e 0 _, abs =>
       if abs % 8 = 0 then [] else
       let al := abs % e.align == 0
       let cs := classifyCut e.size abs fun _ => CType.contribs e abs
@@ -212,7 +212,7 @@ def CType.contribs : CType → (abs : Nat) → List Leaf
       match cs.head? with
       | some c => if c = .noClass then [] else [⟨abs, 0, c, al⟩]
       | none => []
-  | .array e n, abs =>
+  | .array e n _, abs =>
       let first := CType.contribs e abs
       -- Elements of size 0 are all at the same offset: one copy of their leaves is enough.
       if e.size = 0 then (if n = 0 then [] else first) else
@@ -335,7 +335,7 @@ alignment of its scalars and nested aggregates, or 8 for a union bit-field (judg
 eightbyte). -/
 def CType.posAlign : CType → Nat
   | .scalar s => s.align
-  | .array e _ => CType.posAlign e
+  | .array e _ _ => CType.posAlign e
   | .agg k _ al ms _ => max al (Member.posAlignList k ms)
 
 def Member.posAlignList (k : AggKind) : List Member → Nat
@@ -351,7 +351,7 @@ mutual
 (from an `aligned` attribute, or the units of named bit-fields of a structure). -/
 def CType.hasOverAligned : CType → Bool
   | .scalar _ => false
-  | .array e _ => CType.hasOverAligned e
+  | .array e _ ea => ea > CType.posAlign e || CType.hasOverAligned e
   | .agg k _ al ms _ => al > Member.posAlignList k ms || Member.anyOverAligned ms
 
 def Member.anyOverAligned : List Member → Bool
@@ -374,7 +374,7 @@ bytes of its scalars and the bytes of its named bit-fields. Padding, unnamed bit
 zero-length arrays and flexible array members hold none. -/
 def CType.dataMask : CType → Nat
   | .scalar s => Scalar.dataMask s
-  | .array e n =>
+  | .array e n _ =>
       if n = 0 || e.size = 0 then 0 else
       let m := CType.dataMask e
       (List.range n).foldl (fun acc i => acc ||| (m <<< (i * e.size))) 0
@@ -408,8 +408,8 @@ being at offset `abs` of the argument. A union of more than 16 bytes makes its a
 which both compilers copy whole (and its masks could be large). -/
 def CType.paddingOverlapMask : CType → (abs : Nat) → Nat
   | .scalar _, _ => 0
-  | .array _ 0, _ => 0
-  | .array e n, abs =>
+  | .array _ 0 _, _ => 0
+  | .array e n _, abs =>
       if e.size = 0 then 0 else
       (List.range n).foldl (fun acc i => acc ||| CType.paddingOverlapMask e (abs + i * e.size)) 0
   | .agg k sz _ ms _, abs =>
@@ -441,8 +441,8 @@ even if the result would be the same under the psABI's reading. -/
 def CType.gccRules : CType → (abs al : Nat) → List GccRule
   | .scalar .float128, _, _ => [.float128InAggregate]
   | .scalar _, _, _ => []
-  | .array e 0, abs, _ => .zeroLengthArray :: CType.gccRules e abs e.align
-  | .array e n, abs, _ =>
+  | .array e 0 _, abs, _ => .zeroLengthArray :: CType.gccRules e abs e.align
+  | .array e n _, abs, _ =>
       (if n ≥ 2 && e.size % CType.posAlign e != 0 then [.arrayElementAlignment] else []) ++
         CType.gccRules e abs e.align
   | .agg k sz _ ms _, abs, al =>

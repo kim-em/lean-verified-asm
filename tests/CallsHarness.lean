@@ -127,8 +127,8 @@ inductive GField where
 
 def GField.decl : GField → Decl
   | .ty t => .field t.ty
-  | .arr t n => .field (.array t.ty n)
-  | .arrs t ds => .field (ds.foldr (fun n e => .array e n) t.ty)
+  | .arr t n => .field (.array t.ty n 0)
+  | .arrs t ds => .field (ds.foldr (fun n e => .array e n 0) t.ty)
   | .fam t => .flexible t.ty
   | .bf u s w n => .bitfield u s w n
 
@@ -152,7 +152,7 @@ def maskOf : CType → Array Nat
   | .scalar Scalar.complexLongDouble =>
       (Array.replicate 10 255) ++ Array.replicate 6 0 ++ Array.replicate 10 255 ++ Array.replicate 6 0
   | .scalar s => Array.replicate s.size 255
-  | .array e n => Id.run do
+  | .array e n _ => Id.run do
       let me := maskOf e
       let mut m := #[]
       for _ in [0:n] do m := m ++ me

@@ -81,7 +81,10 @@ def ty(bt):
     if bt[0]=='base':
         assert bt[2]==0, bt
         return BASE[bt[1]][0]
-    if bt[0]=='arr': return f'(.array {ty(bt[1])} {bt[2]})'
+    if bt[0]=='arr':
+        e=bt[1]; ea=0
+        if e[0]=='base' and e[2]: ea=e[2]; e=('base',e[1],0)
+        return f'(.array {ty(e)} {bt[2]} {ea})'
     return '('+aggexpr(*bt[1])+')'
 def aggexpr(kind,ms,packed,al):
     s=f'{kind} [{", ".join(mem(m) for m in ms)}]'

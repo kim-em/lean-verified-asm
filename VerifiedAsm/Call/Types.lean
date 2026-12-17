@@ -113,8 +113,12 @@ mutual
 inductive CType where
   | scalar (s : Scalar)
   /-- `count` elements of `elem`, at stride `elem.size`. Count `0` is a flexible array member
-  or a GNU zero-length array. -/
-  | array (elem : CType) (count : Nat)
+  or a GNU zero-length array. `elemAlign` is the alignment the element type is declared with
+  when an `aligned` typedef of a scalar sets it (`i128_a8 a[2]`, with `typedef __int128 i128_a8
+  __attribute__((aligned(8)))`, is `.array .int128 2 8`, alignment 8), and `0` otherwise: a
+  scalar cannot carry such an alignment itself, while an aggregate element carries its own in
+  its `align`. When nonzero it is the array's alignment and natural alignment. -/
+  | array (elem : CType) (count : Nat) (elemAlign : Nat)
   /-- A structure or union of the given size and alignment. Members may overlap (unions) and
   need not be aligned (packed structures); `size` must be a multiple of `align`. `natural` is
   the natural alignment: the largest alignment of the members (flexible and zero-length array
@@ -150,22 +154,22 @@ namespace CType
 
 def size : CType → Nat
   | .scalar s => s.size
-  | .array e n => size e * n
+  | .array e n _ => size e * n
   | .agg _ sz _ _ _ => sz
 
 def align : CType → Nat
   | .scalar s => s.align
-  | .array e _ => align e
+  | .array e _ ea => if ea = 0 then align e else ea
   | .agg _ _ a _ _ => a
 
 /-- The natural alignment (AAPCS64's, for rule B.6): an aggregate's `natural`, a scalar's
 alignment, and an array's element alignment. An array's members are its elements, so the
 element type's own modifiers count (an array of `struct { long x; } __attribute__((aligned(16)))`
-has natural alignment 16). A scalar has no alignment override: an argument of an `aligned`
+has natural alignment 16, an array of `i128_a8` 8). A scalar has no alignment override: an argument of an `aligned`
 typedef of a fundamental type is passed as the fundamental type. -/
 def naturalAlign : CType → Nat
   | .scalar s => s.align
-  | .array e _ => e.align
+  | .array e _ ea => if ea = 0 then e.align else ea
   | .agg _ _ _ _ n => n
 
 /-- Common scalar types. -/
@@ -194,7 +198,7 @@ alignment, an `aligned` attribute raises it), and every member lies inside its a
 classifier is total, but its result is only meaningful for well-formed types. -/
 def wf : CType → Bool
   | .scalar _ => true
-  | .array e _ => wf e
+  | .array e _ ea => wf e && (ea == 0 || isPow2 ea && e.size % ea == 0)
   | .agg _ sz a ms n => isPow2 a && sz % a == 0 && isPow2 n && sz % n == 0 && wfMembers sz ms
 
 def wfMembers (sz : Nat) : List Member → Bool

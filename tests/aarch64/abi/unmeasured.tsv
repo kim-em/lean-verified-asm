@@ -1,0 +1,7 @@
+# gen.py types that a committed table of tests/aarch64/abi/ has no rows for because its probe run
+# predates them, with the reason: directory <TAB> type <TAB> reason. scripts/check-abi-tsv.py
+# leaves the type, and every case using it, out of what it expects of that table (as for an
+# `unsupported` type) and fails if the table has any of its rows. The next probe run of that
+# compiler measures the type; its entry is then removed.
+ubuntu-13.3.0	s_c_i128a8_arr2	added by 17.2 round 6, after the GCC 13.3 probe run (m17-probe-ci ba6cbae, run 49951056092)
+ubuntu-13.3.0	s_c_la4_arr3	added by 17.2 round 6, after the GCC 13.3 probe run (m17-probe-ci ba6cbae, run 49951056092)

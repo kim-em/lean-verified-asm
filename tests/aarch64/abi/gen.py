@@ -224,6 +224,9 @@ ty('bt_p_c_i128a8_65', 'struct __attribute__((packed)) { char c; t_i128_a8 v : 6
 ty('bt_p_c_la4_0', 'struct __attribute__((packed)) { char c; t_long_a4 : 0; char d; }')
 ty('bu_i128a8_65', 'union { t_i128_a8 v : 65; }')
 ty('bu_c_la4_40', 'union { char c; t_long_a4 v : 40; }')
+# arrays of a scalar typedef that lowers the alignment: the array has the typedef's alignment
+ty('s_c_i128a8_arr2', 'struct { char c; t_i128_a8 a[2]; }')
+ty('s_c_la4_arr3', 'struct { char c; t_long_a4 a[3]; }')
 ty('s_arr_w16', 'struct { struct { long a; } __attribute__((aligned(16))) e[1]; }', ('*e[0].a',))
 
 # Layout-only bit-field types: name -> (body, named bit-fields and members)

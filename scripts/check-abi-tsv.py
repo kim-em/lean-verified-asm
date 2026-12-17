@@ -7,16 +7,20 @@
 # silently:
 # * each tests/aarch64/abi/<dir>/results.tsv comes from one compiler, whose ID (`gcc-VERSION-TARGET`,
 #   as gcc/run.sh writes it) names the version in <dir> and in <dir>/compiler.txt, no two
-#   files share an ID, and no <dir> has a compiler.txt without its results.tsv;
+#   files share an ID, no <dir> has a compiler.txt without its results.tsv, and the baseline
+#   tables (BASELINES) are present;
 # * every row of every tests/aarch64/abi/*/results.tsv belongs to a known probe: one the Lean
 #   tests assert (COVERED), one a later step will (PENDING, with the step), or one that is not an
 #   ABI fact (EXCLUDED, with the reason);
-# * the TSVs of the GCC versions agree on every row outside EXCLUDED, except the differences
+# * the TSVs of the GCC versions agree on every row outside EXCLUDED (an `asm` row as the sorted
+#   multiset of its instructions, registers reduced to their width), except the differences
 #   listed, each with its reason, in tests/aarch64/abi/differences.tsv (and every listed
 #   difference is a real one). A type a compiler rejects is one `unsupported` row (run.sh leaves
 #   the type, and every case using it, out for that compiler), accepted only when
 #   differences.tsv lists it; the cases left out are not compared, and the rows expected of that
-#   compiler are those of gen.py --exclude;
+#   compiler are those of gen.py --exclude; a type that a table's probe run predates is left out
+#   in the same way when tests/aarch64/abi/unmeasured.tsv lists it, with its reason (and the
+#   table has none of its rows);
 # * each TSV has exactly the `layout`, `arg`, `callee`, `va`, `ret` and `retcaller` rows the
 #   generator expects (tests/aarch64/abi/gen.py, run into a scratch directory, lists them in
 #   expected-rows.tsv: sizeof, alignof and every named member's offset or bit mask; every
@@ -56,6 +60,8 @@ EXCLUDED = {
     'argext': 'describes the random test values (whether a sign bit happened to be set)',
     'retext': 'describes the random test values (whether a sign bit happened to be set)',
 }
+# The baseline tables, which must be present (more compilers are found by listing the directory).
+BASELINES = ['arm-15.2.1', 'ubuntu-15.2.0', 'ubuntu-13.3.0']
 # The probes whose rows replay the located values, and must say `ok`.
 REPLAY = {'callee', 'retcaller'}
 # Cases whose C declaration is not a typedef of gen.py's types.h.
@@ -84,8 +90,8 @@ def read_tsv(path):
             cid, probe, case, item, value = cols
             ids.add(cid)
             key = (probe, case, item)
-            if key in rows and rows[key] != value:
-                err(f'{path}:{n}: {key} repeated with a different value')
+            if key in rows:
+                err(f'{path}:{n}: {key} repeated')
             rows[key] = value
     return rows, ids
 
@@ -115,6 +121,8 @@ for d in sorted(os.listdir(ABI)):
     seen_ids[cid] = d
 if not tsvs:
     sys.exit(f'check-abi-tsv: no {ABI}/*/results.tsv')
+for d in BASELINES:
+    if d not in tsvs: err(f'{d}: the baseline table {d}/results.tsv is missing')
 
 # Every probe is known.
 for d, rows in tsvs.items():
@@ -158,9 +166,25 @@ with tempfile.TemporaryDirectory() as tmp:
     if r.returncode != 0:
         sys.exit(f'check-abi-tsv: c2lean.py failed: {r.stderr}')
     generated = r.stdout
+# The types a table's probe run predates (unmeasured.tsv), left out as a rejected type is.
+unmeasured = {}
+mpath = os.path.join(ABI, 'unmeasured.tsv')
+with open(mpath) as f:
+    for n, line in enumerate(f, 1):
+        line = line.rstrip('\n')
+        if not line or line.startswith('#'): continue
+        cols = line.split('\t')
+        if len(cols) != 3 or not cols[2].strip():
+            err(f'{mpath}:{n}: want directory, type and a reason'); continue
+        d, t = cols[0], cols[1]
+        if d not in tsvs: err(f'{mpath}:{n}: {d} is not a table directory'); continue
+        if t not in alltypes: err(f'{mpath}:{n}: {t} is not a type of gen.py'); continue
+        if t in unmeasured.setdefault(d, set()): err(f'{mpath}:{n}: {d} {t} twice')
+        if ('unsupported', t, '-') in tsvs[d]: err(f'{mpath}:{n}: {d} rejects {t} (an unsupported row)')
+        unmeasured[d].add(t)
 per = {}       # compiler -> (expected, gencases, the cases left out for it)
 for d, rows in tsvs.items():
-    excl = {k[1] for k in rows if k[0] == 'unsupported'}
+    excl = {k[1] for k in rows if k[0] == 'unsupported'} | unmeasured.get(d, set())
     for k, v in rows.items():
         if k[0] == 'unsupported' and (k[1] not in alltypes or k[2] != '-' or v != 'rejected'):
             err(f'{d}: {k} = {v!r} is not an `unsupported` row of a gen.py type (TYPE, -, rejected)')
@@ -183,7 +207,16 @@ with open(dpath) as f:
             err(f'{dpath}:{n}: want probe, case, item and a reason'); continue
         listed[tuple(cols[:3])] = cols[3]
 names = list(tsvs)
-compared = {d: {k: v for k, v in rows.items() if k[0] not in EXCLUDED} for d, rows in tsvs.items()}
+# An `asm` row is compared as the sorted multiset of its instructions with each general register
+# reduced to its width (`w` or `x`): GCC versions schedule and allocate registers differently,
+# and what the row records is which loads, stores and extensions there are (their widths,
+# signedness and stack offsets), not their order or registers.
+def asm_form(v):
+    return sorted(re.sub(r'\b([wx])\d+\b', r'\1', i.strip()) for i in v.split(';'))
+def compared_value(k, v):
+    return '; '.join(asm_form(v)) if k[0] == 'asm' else v
+compared = {d: {k: compared_value(k, v) for k, v in rows.items() if k[0] not in EXCLUDED}
+            for d, rows in tsvs.items()}
 differ = set()
 # Each row is compared across every compiler that generated its case (a case a compiler left
 # out, because of a type it rejected, is not one of its rows; its `unsupported` row is).

@@ -27,7 +27,12 @@ classifier never recomputes them:
   doesn't affect classification), `int128 signed` (16 bytes, 16-aligned), `ptr`, `float`,
   `double`, `longDouble` (x87 extended, 16 bytes), `float128` (`_Float128`/`__float128`),
   `complexFloat`, `complexDouble`, `complexLongDouble`.
-- `array elem count`: stride `elem.size`; count `0` is a GNU zero-length array.
+- `array elem count elemAlign`: stride `elem.size`; count `0` is a GNU zero-length array.
+  `elemAlign` is the alignment of an `aligned` typedef of a scalar element type, and `0`
+  otherwise: `i128_a8 a[2]` is `.array .int128 2 8`, 32/8 (a scalar cannot carry the typedef's
+  alignment, while an aggregate element carries its own). The classifier still judges each
+  scalar element by the scalar's own alignment, as GCC does: `struct { int i; la4 a[1]; }` is
+  MEMORY.
 - `agg kind size align members natural`, with `kind` `struct` or `union` and each member
   `field offset ty`, `bitfield unit signed bitOffset width named` (`unit : BitUnit`, the
   declared type's size, 1 to 16 bytes), or `flexible offset elem` (a flexible array member).
@@ -108,13 +113,13 @@ GCC passes the first in `x2`–`x3` and the second in `x1`–`x2`. So `CType.agg
 `Layout` computes it as the largest member alignment after packing and member modifiers:
 flexible and zero-length array members, empty members with an alignment and (on AAPCS64)
 every bit-field count; `minAlign` does not. `CType.naturalAlign` reads it. An array's is its
-element type's alignment, modifiers included, since its elements are its members (an array of
+element type's alignment, modifiers included (`elemAlign` for a scalar typedef), since its elements are its members (an array of
 `struct { long x; } __attribute__((aligned(16)))` has natural alignment 16); a scalar's is its
 alignment. A scalar has no alignment override: an argument whose
 type is an `aligned` typedef of a fundamental type is passed as that type, so a consumer passes
 the base scalar.
 
-**The probe tables.** `tests/aarch64/abi/<dir>/results.tsv` (GCC 15.2.0 and 15.2.1) are test
+**The probe tables.** `tests/aarch64/abi/<dir>/results.tsv` (GCC 13.3.0, 15.2.0 and 15.2.1) are test
 assertions. They are made by the black-box probe in `tests/aarch64/abi/`: `gen.py` writes the C
 sources of every case, and `run.sh` compiles them with `lib.c`, `lib.h`, `probe.S` and
 `narrowcall.c`, runs them and writes the TSV. `layoutTable` in `tests/A64AbiTsvTests.lean` is
@@ -128,8 +133,10 @@ and say `ok` when it read both. Only the bits the value holds are written: a par
 byte keeps its other bits poisoned, and only a `_Bool` scalar (marked as such, not inferred from
 its mask) is written whole. An FP register gets only the bytes its row reports (`fp(q0:4)`: the
 low 4), the rest staying poisoned, and the row lists a register that changed between the dumps
-only if the replay fails without it (`fpdrop`, a diagnostic, records one left out; there are
-none). The argument dumps copy the stack from a 2 KiB area the
+only if the replay fails without it (`fpdrop`, a diagnostic, records one left out, keyed by the
+argument's item and the register, `0:h_f2:q2`, or the result's type and the register; GCC 15.2
+leaves none, GCC 13.3 leaves 288, all among `q1` to `q5`, registers its caller changed that the callee
+does not read). The argument dumps copy the stack from a 2 KiB area the
 probe reserves and fills first, and the result dumps copy none. A replayed result leaves every register it does not report poisoned, `x8` included after an indirect result's copy, so a caller that relies on `x8` surviving fails. A stack run in a row covers
 whole 8-byte slots; a run in the result buffer at `x8` ends at the result's last byte
 (`mem(x8)+0..16` for 17 bytes), which is all the caller reserves. The `va` rows are the `va_list` facts after `va_start`:
@@ -153,12 +160,20 @@ each result's `ret` and `retcaller` rows, one `asm` row per function of `narrowc
 not listed, with its reason, in `tests/aarch64/abi/unresolved.tsv`, if the generated table is
 not `c2lean.py`'s output, if a TSV's compiler ID does not match its directory and
 `compiler.txt` or two TSVs share one, if a directory has a `compiler.txt` but no
-`results.tsv`, or if the compilers' results differ on a row not listed, with its reason, in
+`results.tsv`, if a baseline table (`arm-15.2.1`, `ubuntu-15.2.0`, `ubuntu-13.3.0`) is missing,
+if a TSV repeats a row's key, or if the compilers' results differ on a row not listed, with its reason, in
 `tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `fpdrop`, `retext`, `retx0` and
-`vaaddr` rows, which are not ABI facts, are not compared). Each row is compared across every
+`vaaddr` rows, which are not ABI facts, are not compared; an `asm` row is compared as the sorted
+multiset of its instructions with each general register reduced to its width, `ldrsb w, [sp]`,
+since GCC 13.3 and 15.2 schedule and allocate registers differently in `c_stack` and `e_stack`
+but make the same loads, stores and extensions). Each row is compared across every
 compiler that generated its case, so a compiler that rejected a type does not hide a
 disagreement between the others. An
-`unsupported` row is accepted only when `differences.tsv` lists it.
+`unsupported` row is accepted only when `differences.tsv` lists it: GCC 13.3 rejects `z_bf0_flex`
+and `z_bf0_flex16`, a flexible array member after only an unnamed zero-width bit-field. A type
+added after a table's probe run is listed, with its reason, in `tests/aarch64/abi/unmeasured.tsv`,
+and is left out of what that table must have, as a rejected type is (the table must have none of
+its rows): the GCC 13.3 run predates `s_c_i128a8_arr2` and `s_c_la4_arr3`.
 
 To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as
 `qemu-aarch64 -L SYSROOT`): `tests/aarch64/abi/run.sh CC OUT`, which needs bash and python3, then
@@ -166,7 +181,11 @@ copy `OUT/results.tsv` and `OUT/compiler.txt` into `tests/aarch64/abi/<name>-<ve
 `scripts/check-abi-tsv.py`. After a change to `gen.py`, rerun every compiler and run
 `scripts/check-abi-tsv.py --write`, which regenerates the table. The tables here were made with
 the Arm GNU Toolchain 15.2.Rel1 GCC under QEMU (`aarch64-cross`, `scripts/setup-aarch64-cross.sh`)
-and Ubuntu's `aarch64-linux-gnu-gcc-15` (15.2.0-16ubuntu1), each with `JOBS=16`.
+and Ubuntu's `aarch64-linux-gnu-gcc-15` (15.2.0-16ubuntu1), each with `JOBS=16`, and with Ubuntu
+24.04's native `gcc-13` (13.3.0-6ubuntu2~24.04.2) on a hosted AArch64 runner, with `JOBS=4`. In the
+GCC 13.3 table, the `fpdrop` rows, which that run wrote under the old key (the type, the register
+as the value), were rewritten to the current key from the same case's `arg` rows, where the type
+names one argument.
 
 ## Classification (`classifyType`)
 

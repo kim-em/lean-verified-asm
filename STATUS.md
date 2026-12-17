@@ -433,11 +433,16 @@
       `aligned` typedef's alignment, which a bit-field's container takes and a field keeps in
       `Member.field`), bit-fields have a `BitUnit` declared type (`__int128` included), and `Layout.struct`/`Layout.union` take the
       rules, `.amd64` or `.aapcs64` (`docs/CALLS.md`, "AAPCS64 layout").
-    - The GCC 15.2.0 and 15.2.1 probe results are committed under `tests/aarch64/abi/`, with
+    - The GCC 13.3.0, 15.2.0 and 15.2.1 probe results are committed under `tests/aarch64/abi/`, with
       the probe (`gen.py`, `run.sh` and its C and assembly helpers). `lake test` checks every
-      `layout` row (216 types: sizes, alignments, every named member's offset or bit-field
+      `layout` row (218 types: sizes, alignments, every named member's offset or bit-field
       mask) against `Layout.struct`/`union … .aapcs64` (`tests/A64AbiTsvTests.lean`, whose
       table `c2lean.py` generates from the probe's declarations), and all of them match.
+      GCC 13.3 (Ubuntu 24.04's native `gcc-13` on a hosted AArch64 runner) is measured, which
+      completes 17.0b: it agrees with 15.2 on every `arg` and `ret` row and every layout; it
+      rejects `z_bf0_flex` and `z_bf0_flex16` (`differences.tsv`); its run predates the two
+      round-6 types (`unmeasured.tsv`, until the next run); and its `asm` rows differ only in
+      instruction order and registers (compared as multisets, registers reduced to their width).
       `scripts/check-abi-tsv.py` (arm job, `AArch64: ABI probe tables`) checks the compiler IDs,
       that the compilers agree, that each TSV has exactly the `layout`, `arg`, `callee`, `va`,
       `ret` and `retcaller` rows the generator expects, that every replay (`callee`,
@@ -2229,6 +2234,9 @@ this library at `076f3f98` (the milestone-13 split):
     declarations an optional `typeAlign`, the alignment an `aligned` typedef gives the
     member's declared type (lowering it too; for a bit-field, the container's alignment, its
     size being the unit's). `CType.naturalAlign` of an array is its element type's alignment.
+  - `CType.array` has a third field, `elemAlign`, the alignment of an `aligned` typedef of a
+    scalar element type (`0` otherwise): a pattern `.array e n` becomes `.array e n _`, and a
+    construction gives it (`.array .int128 2 8` for `i128_a8 a[2]`, `.array .float 4 0`).
   - `Member.field` has a third field, `align`, the field's declared (typedef) alignment, not
     reduced by packing: a pattern `.field o t` becomes `.field o t _`, and a hand-built
     member gives it (`t.align` without a typedef). `GccRule.misalignedAggregate` judges a

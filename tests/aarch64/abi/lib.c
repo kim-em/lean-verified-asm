@@ -324,7 +324,11 @@ void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(uns
         int failed[MAXA] = {0}; char why[160];
         int ok = replay_args(callee, cname, n, a, C, pick, D, 0, failed, why, sizeof why) &&
                  replay_args(callee, cname, n, a, C, pick, D, 1, failed, why, sizeof why);
-        if (ok) { L->qbytes[r] = 0; probe_row("fpdrop", cname, a[i].type, "q%d", r); }
+        if (ok) {
+          char key[80];
+          snprintf(key, sizeof key, "%d:%s%s:q%d", i, a[i].type, (nnamed >= 0 && i >= nnamed) ? ":unnamed" : "", r);
+          L->qbytes[r] = 0; probe_row("fpdrop", cname, key, "dropped");
+        }
         else L->qchanged |= 1u << r;
       }
     }
@@ -401,7 +405,8 @@ void probe_ret_case(const char *cname, struct parg *a, void *callee, void (*rcal
       L->qchanged &= ~(1u << r);
       char why[160];
       if (replay_ret(cname, a, L, D, rcaller, 0, why, sizeof why) && replay_ret(cname, a, L, D, rcaller, 1, why, sizeof why)) {
-        L->qbytes[r] = 0; probe_row("fpdrop", cname, a->type, "q%d", r);
+        char key[80]; snprintf(key, sizeof key, "%s:q%d", a->type, r);
+        L->qbytes[r] = 0; probe_row("fpdrop", cname, key, "dropped");
       } else L->qchanged |= 1u << r;
     }
   }
