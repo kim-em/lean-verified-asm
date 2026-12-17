@@ -29,8 +29,9 @@ Each body (between the generated prologue and epilogue):
   back from `x29` in a realigned frame and from `sp` otherwise;
 * overwrites every callee-saved register the prologue saved, `x30` when there is a record, and
   `x29` when there is a record but no frame pointer (`FnPart.mayWrite`);
-* writes a distinct byte pattern to every slot (both ends of a large one), through the layout's
-  offsets from `sp`, and checks each slot's address is aligned;
+* writes a distinct byte pattern to every byte of every slot (both ends of a large allocation,
+  over 256 bytes), through the layout's offsets from `sp`, checks each slot's address is
+  aligned, and checks the general-purpose save area again;
 * with an early epilogue, returns early (`FnPart.earlyReturn`) when bit 0 of `x8` is set;
 * traps (`brk #0x7a1` or `udf #0x7a2`: the driver's handler checks `sp`'s alignment in the
   `ucontext`, unwinds with `_Unwind_Backtrace`, and resumes after it), then checks the slots;
@@ -177,10 +178,10 @@ def expectReg (id : Nat) (r : XReg) (v : Nat) : Gen Code := do
 /-- The geometry's offset of slot `i` from the body's `sp`. -/
 def slotSp (g : Geometry) (i : Nat) : Nat := g.bodyBase + g.slotOff i
 
-/-- The bytes of a slot that are written and checked: all of a small one, the ends of a big
-one. -/
+/-- The bytes of a slot that are written and checked: all of an ordinary one (up to 256
+bytes), the ends of a large allocation. -/
 def slotBytes (s : SlotSpec) : List Nat :=
-  if s.size ≤ 16 then List.range s.size
+  if s.size ≤ 256 then List.range s.size
   else List.range 8 ++ (List.range 8).map (s.size - 8 + ·)
 
 /-- The slots written and checked: every one, the outgoing ones only `before` a call (a callee
@@ -264,7 +265,10 @@ def events (c : Case) : String :=
 def body (c : Case) (id : Nat) : List Frame.FnPart := Id.run do
   let g := geometry c.cfg
   let gen : Gen (List Frame.FnPart) := do
-    let pre := (← checkArgs id) ++ (← checkGpArea g id) ++ clobber g ++ (← writeSlots c g id)
+    -- The general-purpose save area is checked again after the slot writes (a slot that
+    -- overlapped it would corrupt it), before the early return.
+    let pre := (← checkArgs id) ++ (← checkGpArea g id) ++ clobber g ++ (← writeSlots c g id) ++
+      (← checkGpArea g id)
     let after : Code ← if c.cfg.leaf then pure [] else do
       pure ((← callHelper c g id) ++ (← checkSlots c g id true) ++ trap { c with udf := !c.udf } ++
         (← checkSlots c g id true))
