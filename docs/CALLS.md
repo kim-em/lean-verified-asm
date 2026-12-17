@@ -171,7 +171,12 @@ Each row is compared across every compiler that generated its case, so a compile
 a type does not hide a disagreement between the others, and a table may have no row, other than
 its `unsupported` one, for a case its compiler did not generate. An
 `unsupported` row is accepted only when `differences.tsv` lists it: GCC 13.3 rejects `z_bf0_flex`
-and `z_bf0_flex16`, a flexible array member after only an unnamed zero-width bit-field.
+and `z_bf0_flex16`, a flexible array member after only an unnamed zero-width bit-field. A listed
+difference records every compiler's value, one line per compiler: the value itself, `(absent)`
+when the compiler has no such row, or `sha256:` and 16 hex digits of the value's SHA-256 when it
+is longer than 64 characters. It waives only that disagreement: the check fails if any
+compiler's value is not the recorded one (another stack offset in `c_stack`, a GCC 15.2 that
+starts rejecting `z_bf0_flex`) or if a compiler has no recorded value (a new table).
 
 To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as
 `qemu-aarch64 -L SYSROOT`): `tests/aarch64/abi/run.sh CC OUT`, which needs bash and python3, then

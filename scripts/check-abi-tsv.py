@@ -13,8 +13,9 @@
 #   tests assert (COVERED), one a later step will (PENDING, with the step), or one that is not an
 #   ABI fact (EXCLUDED, with the reason);
 # * the TSVs of the GCC versions agree on every row outside EXCLUDED, except the differences
-#   listed, each with its reason, in tests/aarch64/abi/differences.tsv (and every listed
-#   difference is a real one). A type a compiler rejects is one `unsupported` row (run.sh leaves
+#   listed, each with its reason and every compiler's value, in
+#   tests/aarch64/abi/differences.tsv (every listed difference is a real one, and every
+#   compiler still has the value recorded for it). A type a compiler rejects is one `unsupported` row (run.sh leaves
 #   the type, and every case using it, out for that compiler), accepted only when
 #   differences.tsv lists it; the cases left out are not compared, and the rows expected of that
 #   compiler are those of gen.py --exclude; no table has a row, other than `unsupported`, for a
@@ -36,7 +37,7 @@
 # results.tsv and compiler.txt into tests/aarch64/abi/<dir>/, and run this script; after a
 # change to gen.py, run it with --write, which regenerates the Lean table.
 #   scripts/check-abi-tsv.py [--write]
-import os, re, subprocess, sys, tempfile
+import hashlib, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 ABI = os.path.join(ROOT, 'tests', 'aarch64', 'abi')
@@ -177,17 +178,28 @@ for d, rows in tsvs.items():
         e, g, u = run_gen(tmp, excl)
     per[d] = (e, g, universe - u)
 
-# The compilers agree, outside EXCLUDED and the listed differences.
-listed = {}
+# The compilers agree, outside EXCLUDED and the listed differences. A listed difference records
+# each compiler's value (ABSENT when it has no such row; a SHA-256 prefix for a long value), and
+# holds only while every compiler still has exactly that value.
+ABSENT = '(absent)'
+def recorded_form(v):
+    if v is None: return ABSENT
+    return v if len(v) <= 64 else 'sha256:' + hashlib.sha256(v.encode()).hexdigest()[:16]
+listed = {}    # (probe, case, item) -> (reason, {compiler directory: recorded value})
 dpath = os.path.join(ABI, 'differences.tsv')
 with open(dpath) as f:
     for n, line in enumerate(f, 1):
         line = line.rstrip('\n')
         if not line or line.startswith('#'): continue
         cols = line.split('\t')
-        if len(cols) != 4 or not cols[3].strip():
-            err(f'{dpath}:{n}: want probe, case, item and a reason'); continue
-        listed[tuple(cols[:3])] = cols[3]
+        if len(cols) != 6 or not cols[5].strip():
+            err(f'{dpath}:{n}: want probe, case, item, compiler, value and a reason'); continue
+        k, d, v, why = tuple(cols[:3]), cols[3], cols[4], cols[5]
+        if d not in tsvs: err(f'{dpath}:{n}: {d} is not a table directory'); continue
+        reason, vals = listed.setdefault(k, (why, {}))
+        if why != reason: err(f'{dpath}:{n}: {k} has two reasons')
+        if d in vals: err(f'{dpath}:{n}: {k} {d} twice')
+        vals[d] = v
 names = list(tsvs)
 # A table has no rows for a case its compiler did not generate, except the `unsupported` marker.
 for d, rows in tsvs.items():
@@ -208,6 +220,17 @@ for k in sorted(set().union(*compared.values())):
                 + ' (list it, with its reason, in differences.tsv)')
 for k in sorted(set(listed) - differ):
     err(f'differences.tsv lists {k}, on which the compilers agree')
+for k in sorted(set(listed) & differ):
+    have = {d: recorded_form(compared[d].get(k)) for d in names
+            if k[0] == 'unsupported' or k[1] not in per[d][2]}
+    rec = listed[k][1]
+    for d in sorted(set(have) | set(rec)):
+        if d not in rec:
+            err(f'differences.tsv: {k} records no value for {d} (it has {have[d]!r})')
+        elif d not in have:
+            err(f'differences.tsv: {k} records {rec[d]!r} for {d}, which does not generate its case')
+        elif rec[d] != have[d]:
+            err(f'differences.tsv: {k} records {rec[d]!r} for {d}, which has {have[d]!r}')
 for d, rows in tsvs.items():
     for k in sorted(rows):
         if k[0] == 'unsupported' and k not in listed:
