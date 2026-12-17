@@ -22,7 +22,8 @@ Then the frame code of `AArch64Asm.Frame.Code` (step 17.4): the text of each sha
 epilogue; `Frame.function`'s output passing `AArch64Asm.check` under every code model; its
 refusals (`FnPart.ok`: calls in a leaf, branches out of the body or to a label that is not a
 `.L` label of the body, branches with an addend or a literal displacement, returns and register
-branches, data in a code part); and, for a few hundred configurations of every shape, the CFI
+branches, data or CFI in a code part, writes to `sp` or to a register the row keeps, with
+bodies that use their slots accepted); and, for a thousand configurations of every shape, the CFI
 rows (`CfiRows.interp`) at every instruction of the prologue and the epilogue checked against a
 symbolic execution of the code, which also checks that the prologue leaves the record, the
 saved registers and the general-purpose save area where `Geometry` puts them, that `sp` is
@@ -985,6 +986,80 @@ def fpCopy : Frame.FnPart := .code fpCopyFrag
   refused callerLocal [.code { prog := [nop], cfi := [(0, d)] }]
 -- The same body without the CFI is accepted.
 #guard !refused callerLocal [.code { fpCopyFrag with cfi := [] }]
+
+/-! ### Body writes that would break the row -/
+
+def sp64 : RegOrSp .W64 := .low .SP .W64
+def xs64 (r : XReg) : RegOrSp .W64 := .low (.reg r) .W64
+def imm (n : Int) (hi : Bool := false) : ExtOrImmReg :=
+  .imm { imm := .int64 (.ofInt n), shift := if hi then .S12 else .S0 }
+/-- `[b, #o]`, `[b, #o]!` (`.Pre`) or `[b], #o` (`.Post`). -/
+def at_ (b : RegOrSp .W64) (o : Int) (index : Option Index := none) : AddrExpr :=
+  { base := b, off := .imm { imm := .int64 (.ofInt o), index } }
+/-- `mov d, s` (`orr d, xzr, s`). -/
+def movR (d s : XReg) : Kraken.AArch64.Directive :=
+  ins (.ORR_s (xr d) (.low .XZR .W64) { reg := xr s, shift := .LSL, amount := 0 })
+
+-- Codex's example: `sub sp, sp, #16` … `add sp, sp, #16` in a frame without a frame pointer.
+-- The function would return normally, but an unwind in between computes the CFA 16 bytes low
+-- (and, with a record, reads the return address from the wrong slot).
+def spDip : List Frame.FnPart :=
+  [code [ins (.SUB_e sp64 sp64 (imm 16)), nop, ins (.ADD_e sp64 sp64 (imm 16))]]
+#guard callerLocal.fp == false && refused callerLocal spDip
+#guard [leafSaves, callerLocal, fpBody, twoFp, twoBig, realVa, realignedPage].all
+  (refused · spDip)
+-- Every other way of writing `sp`: a pre- or post-indexed access (stores, loads, pairs), and
+-- `sp` as the destination of `add`, `sub` (shifted), `and`, `orr` or `eor`.
+#guard [ins (.STR (xr .X0) (at_ sp64 (-16) (some .Pre))),
+    ins (.STR (xr .X0) (at_ sp64 16 (some .Post))),
+    ins (.STP (xr .X0) (xr .X1) (at_ sp64 (-16) (some .Pre))),
+    ins (.LDR (xr .X0) (.addr (at_ sp64 16 (some .Post)))),
+    ins (.LDP (xr .X0) (xr .X1) (at_ sp64 16 (some .Post))),
+    ins (.STRB (.low (.reg .X0) .W32) (at_ sp64 (-16) (some .Pre))),
+    ins (.ADD_e sp64 (xs64 .X0) (imm 0)),
+    ins (.SUB_e sp64 sp64 (imm 1 true)),
+    ins (.AND_i sp64 (xr .X0) (.int64 (-16))),
+    ins (.ORR_i sp64 (.low .XZR .W64) (.int64 16)),
+    ins (.EOR_i sp64 (xr .X0) (.int64 16))].all fun d =>
+  [leafSaves, callerLocal, fpBody].all (refused · [code [d]])
+-- `x29` with a frame pointer (the CFA's base): `mov x29, x0`, `add x29, x29, #16`, a load into
+-- it, and the writeback of an `x29`-based access.
+def x29Writes : List Kraken.AArch64.Directive :=
+  [movR .X29 .X0, ins (.ADD_e (xs64 .X29) (xs64 .X29) (imm 16)),
+   ins (.LDR (xr .X29) (.addr (at_ sp64 8))),
+   ins (.LDR (xr .X0) (.addr (at_ (xs64 .X29) 16 (some .Pre)))),
+   ins (.STP (xr .X0) (xr .X1) (at_ (xs64 .X29) (-16) (some .Post)))]
+#guard fpBody.fp && twoFp.fp && realignedPage.fp
+#guard x29Writes.all fun d => [fpBody, twoFp, realignedPage].all (refused · [code [d]])
+-- Without a record, `x29` and `x30` keep the caller's values (and `ret` uses `x30`).
+#guard (geometry leafSaves).record == false &&
+  [movR .X29 .X0, movR .X30 .X0, ins (.PACISP .A), ins (.AUTISP .B),
+    ins (.LDP (xr .X29) (xr .X30) (.mk sp64 (.imm { imm := .int64 0, index := none })))].all
+    fun d => refused leafSaves [code [d]]
+-- A callee-saved register that is not saved has the same-value rule.
+#guard refused callerLocal [code [movR .X19 .X0]] &&
+  refused leafSaves [code [movR .X22 .X0]] && refused leafSaves [code [movR .X28 .X0]]
+
+-- Accepted: the registers the row lets the body write (the saved ones; `x30` and, without a
+-- frame pointer, `x29` with a record), `xzr` destinations, and accesses to the body's slots
+-- relative to `sp` (or `x29`) without writeback.
+#guard !refused leafSaves [code [movR .X19 .X0, movR .X20 .X0, movR .X21 .X0, movR .X9 .X0]]
+#guard !refused callerLocal [code [movR .X29 .X0, movR .X30 .X0, ins (.PACISP .A)]]
+#guard !refused twoFp [code [movR .X30 .X0, movR .X22 .X0]]
+#guard !refused fpBody [code [ins (.SUBS_e (.low .XZR .W64) sp64 (imm 16))]]
+
+/-- A body that stores to slot 0 relative to `sp`, and loads it back in several ways. -/
+def slotBody (cfg : FrameConfig) : List Frame.FnPart :=
+  let o : Int := cfg.bodyBase + cfg.slotOff 0
+  [code [ins (.STR (xr .X0) (at_ sp64 o)), ins (.LDR (xr .X1) (.addr (at_ sp64 o))),
+     ins (.LDUR (xr .X2) { base := sp64, imm := .int64 (.ofInt o) }),
+     ins (.ADD_e (xs64 .X3) sp64 (imm o)), ins (.LDR (xr .X4) (.addr (at_ (xs64 .X3) 0)))],
+   .earlyReturn,
+   code [ins (.STP (xr .X0) (xr .X1) (at_ sp64 o)), ins (.STRB (.low (.reg .X0) .W32) (at_ sp64 o))]]
+#guard [callerLocal, fpBody, twoFp, twoBig, realVa].all fun cfg =>
+  accepted cfg fun _ => slotBody cfg
+-- With a frame pointer, the body may also address its slots from `x29`.
+#guard accepted fpBody fun _ => [code [ins (.LDR (xr .X0) (.addr (at_ (xs64 .X29) 16)))]]
 
 /-! ### The printed shapes (`tests/aarch64/printed.sh`) -/
 

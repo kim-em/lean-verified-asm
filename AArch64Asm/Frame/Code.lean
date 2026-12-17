@@ -65,8 +65,16 @@ code part (the body leaves only through the generated epilogues); no CFI directi
 part, so the row at each generated epilogue is the one `Geometry` predicts; and in a leaf
 configuration no call (`isCall`: `bl`, `blr`, `blr` of a TLS descriptor) is in the body. A code part is a
 `Fragment`, a list of Kraken directives, so it cannot switch section or hold the core's
-`.zero`/`.align` items. That a recordless body keeps `x30` is a contract obligation (milestone
-17, step 17.5), not checked here.
+`.zero`/`.align` items.
+
+The body must also keep the row valid at every instruction boundary, which `FnPart.ok` checks
+syntactically by what each instruction writes (`Writes.ofInstr`: destination registers, and the
+base of a pre- or post-indexed access): no write to `sp` (the CFA's base in a frame without a
+frame pointer, and the base of the epilogue's reloads in every frame), and no write to a register
+of `x19`–`x30` the row says is unchanged or uses as the CFA's base (`FnPart.keeps`: every
+register but the saved ones, `x30` with a record, and `x29` with a record but no frame pointer).
+That the body does not overwrite the record or the saved registers' slots in memory is semantic:
+it is the body's obligation in the contracts of milestone 17, step 17.5, not checked here.
 
 There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
 without probes.
@@ -379,10 +387,120 @@ it and restored after it, so the code that follows it unwinds as the body does. 
 def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
   (geometry c.cfg).epilogueFrag last
 
+/-! ## What an instruction writes -/
+
+/-- What an instruction writes, of the general-purpose registers and `sp`. -/
+structure Writes where
+  /-- The general-purpose registers written. -/
+  xregs : List XReg := []
+  /-- `sp` is written. -/
+  sp : Bool := false
+  deriving Repr, Inhabited
+
+namespace Writes
+
+instance : Append Writes where append a b := ⟨a.xregs ++ b.xregs, a.sp || b.sp⟩
+
+/-- A destination `Xn|SP`. -/
+def ofSp {w : RegWidth} : RegOrSp w → Writes
+  | .low .SP _ => { sp := true }
+  | .low (.reg r) _ => { xregs := [r] }
+
+/-- A destination `Xn|XZR` (`xzr` discards the result). -/
+def ofZr {w : RegWidth} : RegOrZr w → Writes
+  | .low .XZR _ => {}
+  | .low (.reg r) _ => { xregs := [r] }
+
+/-- The base writeback of a pre- or post-indexed access (`[b, #o]!`, `[b], #o`). -/
+def ofAddr (a : AddrExpr) : Writes :=
+  match a.off with
+  | .imm { index := some _, .. } => ofSp a.base
+  | _ => {}
+
+/-- The base writeback of an access that may be a literal (which has none). -/
+def ofAddrOrLit : AddrOrLit → Writes
+  | .addr a => ofAddr a
+  | .lit _ => {}
+
+/-- What an operation writes: its destination registers, the base register of a pre- or
+post-indexed access (unscaled `ldur`/`stur` forms have no writeback), `x30` for `bl`, `blr`,
+`pacisp` and `autisp`, and `x0` and `x30` for a TLS descriptor call. Flags, memory and the
+`pc` are not counted. -/
+def ofOp {w : RegWidth} : Operation w → Writes
+  | .LDR d a => ofZr d ++ ofAddrOrLit a
+  | .STR _ a => ofAddr a
+  | .LDUR d _ => ofZr d
+  | .STUR _ _ => {}
+  | .LDP d₁ d₂ a => ofZr d₁ ++ ofZr d₂ ++ ofAddr a
+  | .STP _ _ a => ofAddr a
+  | .LDRB d a => ofZr d ++ ofAddr a
+  | .LDURB d _ => ofZr d
+  | .STRB _ a => ofAddr a
+  | .STURB _ _ => {}
+  | .LDRSB d a => ofZr d ++ ofAddr a
+  | .LDURSB d _ => ofZr d
+  | .LDRH d a => ofZr d ++ ofAddr a
+  | .LDURH d _ => ofZr d
+  | .STRH _ a => ofAddr a
+  | .STURH _ _ => {}
+  | .LDRSH d a => ofZr d ++ ofAddr a
+  | .LDURSH d _ => ofZr d
+  | .LDRSW d a => ofZr d ++ ofAddrOrLit a
+  | .LDURSW d _ => ofZr d
+  | .LDPSW d₁ d₂ a => ofZr d₁ ++ ofZr d₂ ++ ofAddr a
+  | .ADD_e d _ _ => ofSp d
+  | .ADD_s d _ _ => ofZr d
+  | .ADDS_e d _ _ => ofZr d
+  | .ADDS_s d _ _ => ofZr d
+  | .SUB_e d _ _ => ofSp d
+  | .SUB_s d _ _ => ofZr d
+  | .SUBS_e d _ _ => ofZr d
+  | .SUBS_s d _ _ => ofZr d
+  | .ADC d _ _ | .ADCS d _ _ | .SBC d _ _ | .SBCS d _ _ | .SDIV d _ _ | .UDIV d _ _ => ofZr d
+  | .MADD d _ _ _ | .MSUB d _ _ _ => ofZr d
+  | .SMULH d _ _ | .UMULH d _ _ => ofZr d
+  | .SMADDL d _ _ _ | .UMADDL d _ _ _ | .SMSUBL d _ _ _ | .UMSUBL d _ _ _ => ofZr d
+  | .AND_i d _ _ => ofSp d
+  | .AND_s d _ _ => ofZr d
+  | .ANDS_i d _ _ => ofZr d
+  | .ANDS_s d _ _ => ofZr d
+  | .ORR_i d _ _ => ofSp d
+  | .ORR_s d _ _ => ofZr d
+  | .ORN_s d _ _ => ofZr d
+  | .EOR_i d _ _ => ofSp d
+  | .EOR_s d _ _ | .EON_s d _ _ | .BIC_s d _ _ | .BICS_s d _ _ => ofZr d
+  | .BFM d _ _ _ | .SBFM d _ _ _ | .UBFM d _ _ _ => ofZr d
+  | .CLZ d _ | .CLS d _ | .RBIT d _ | .REV d _ | .REV16 d _ => ofZr d
+  | .REV32 d _ => ofZr d
+  | .EXTR d _ _ _ => ofZr d
+  | .MOVZ d _ _ | .MOVK d _ _ | .MOVN d _ _ => ofZr d
+  | .LSLV d _ _ | .LSRV d _ _ | .ASRV d _ _ | .RORV d _ _ => ofZr d
+  | .CSEL d _ _ _ | .CSINC d _ _ _ | .CSINV d _ _ _ | .CSNEG d _ _ _ => ofZr d
+  | .CCMP_reg _ _ _ _ | .CCMP_imm _ _ _ _ | .CCMN_reg _ _ _ _ | .CCMN_imm _ _ _ _ => {}
+  | .ADR d _ | .ADRP d _ => ofZr d
+  | .B _ | .B_cond _ _ => {}
+  | .BL _ | .BLR _ => { xregs := [.X30] }
+  | .BLR_tlsdesc _ _ => { xregs := [.X0, .X30] }
+  | .BR _ | .RET _ | .RETA _ => {}
+  | .CBZ _ _ | .CBNZ _ _ | .TBZ _ _ _ | .TBNZ _ _ _ => {}
+  | .NOP | .PRFM _ _ | .BTI _ => {}
+  | .PACISP _ | .AUTISP _ => { xregs := [.X30] }
+  | .MRS d _ => ofZr d
+  | .BRK _ | .UDF _ => {}
+
+/-- What an instruction writes (`ofOp`). -/
+def ofInstr : Instr → Writes
+  | ⟨_, op⟩ => ofOp op
+
+end Writes
+
 /-! ## Functions -/
 
 /-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
-there). -/
+there). Besides what `FnPart.ok` checks, the body must not overwrite the frame record or the
+saved registers' slots (`Geometry.recordFromE`, `saveSlots`), which the row says hold the
+caller's values and the epilogue reloads: a semantic obligation, stated in milestone 17, step
+17.5's contracts. -/
 inductive FnPart where
   | code (f : Fragment)
   | earlyReturn
@@ -406,17 +524,41 @@ def isReturn : Instr → Bool
   | ⟨_, .BR _⟩ | ⟨_, .RET _⟩ | ⟨_, .RETA _⟩ => true
   | _ => false
 
-/-- Why a directive of a code part breaks the body's control-flow obligations (see the module
-docstring), with `leaf` the configuration's and `defs` the labels the body defines; `none` if
-it does not. -/
-def directiveProblem (leaf : Bool) (defs : Std.HashSet Kraken.Label) :
-    Kraken.AArch64.Directive → Option String
+/-- The registers `x19`–`x30`, with their names: the CIE gives each the same-value rule. -/
+def rowRegs : List (XReg × String) :=
+  [(.X19, "x19"), (.X20, "x20"), (.X21, "x21"), (.X22, "x22"), (.X23, "x23"), (.X24, "x24"),
+   (.X25, "x25"), (.X26, "x26"), (.X27, "x27"), (.X28, "x28"), (.X29, "x29"), (.X30, "x30")]
+
+/-- The registers of `x19`–`x30` a body may write in a frame of geometry `g`: each saved
+register (its rule is its slot, and the epilogue reloads it), `x30` with a record (its rule is
+the record's slot), and `x29` with a record but no frame pointer. With a frame pointer `x29` is
+the CFA's base; without a record, `x29` and `x30` keep the same-value rule (and `ret` uses
+`x30`). -/
+def mayWrite (g : Geometry) : List XReg :=
+  g.saveSlots.map (·.1.xreg) ++ (if g.record then [.X30] else []) ++
+    (if g.record && g.fpToCfa.isNone then [.X29] else [])
+
+/-- The registers the body must leave as they are, with their names: those of `rowRegs` it may
+not write (`mayWrite`). -/
+def keeps (g : Geometry) : List (XReg × String) :=
+  let may := mayWrite g
+  rowRegs.filter fun (r, _) => !may.contains r
+
+/-- Why a directive of a code part breaks the body's obligations (see the module docstring),
+with `leaf` the configuration's, `keep` the registers the body must leave as they are (`keeps`)
+and `defs` the labels the body defines; `none` if it does not. -/
+def directiveProblem (leaf : Bool) (keep : List (XReg × String))
+    (defs : Std.HashSet Kraken.Label) : Kraken.AArch64.Directive → Option String
   | .byteArray _ => some "data (raw bytes) in a code part"
   | .word n _ => some s!"data (a {n}-byte word) in a code part"
   | .label _ => none
   | d@(.instr i) =>
+    let w := Writes.ofInstr i
     if leaf && isCall d then some s!"a call in a leaf function: {Print.directive d}"
     else if isReturn i then some s!"a return or register branch in the body: {Print.directive d}"
+    else if w.sp then some s!"a write to sp in the body: {Print.directive d}"
+    else if let some (_, n) := keep.find? (w.xregs.contains ·.1) then
+      some s!"a write to {n}, which the body must keep: {Print.directive d}"
     else match branchTarget? i with
       | none => none
       | some (.label l) =>
@@ -434,8 +576,9 @@ carries no CFI directive: the frame code's rows are the whole function's, so the
 generated epilogue starts from. (Body CFI that changed the row, such as
 `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
 leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) -/
-def problem? (leaf : Bool) (defs : Std.HashSet Kraken.Label) : FnPart → Option String
-  | .code f => match f.prog.findSome? (directiveProblem leaf defs), f.cfi with
+def problem? (leaf : Bool) (keep : List (XReg × String)) (defs : Std.HashSet Kraken.Label) :
+    FnPart → Option String
+  | .code f => match f.prog.findSome? (directiveProblem leaf keep defs), f.cfi with
     | some e, _ => some e
     | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
     | none, [] => none
@@ -445,11 +588,13 @@ def problem? (leaf : Bool) (defs : Std.HashSet Kraken.Label) : FnPart → Option
 def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
   parts.foldl (fun s p => p.labels.foldl (·.insert ·) s) {}
 
-/-- **The body's control-flow obligations** (section 2 of the milestone-17 plan): no part of
-`parts` has a problem (`problem?`), with the labels of all of `parts` as the branch targets. -/
-def ok (leaf : Bool) (parts : List FnPart) : Bool :=
+/-- **The body's syntactic obligations** (section 2 of the milestone-17 plan, and the unwind
+row): no part of `parts` has a problem (`problem?`), with the labels of all of `parts` as the
+branch targets and `keeps (geometry cfg)` as the registers to keep. -/
+def ok (cfg : FrameConfig) (parts : List FnPart) : Bool :=
   let defs := bodyLabels parts
-  parts.all fun p => (p.problem? leaf defs).isNone
+  let keep := keeps (geometry cfg)
+  parts.all fun p => (p.problem? cfg.leaf keep defs).isNone
 
 end FnPart
 
@@ -460,12 +605,13 @@ obligations (`FnPart.ok`). -/
 def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) := do
   let _ ← cfg.checked
-  let defs := FnPart.bodyLabels parts
-  for p in parts do
-    if let some e := p.problem? cfg.leaf defs then throw s!"Frame.function {name}: {e}"
   -- One geometry, and one early epilogue, for the whole function; the parts are flattened
   -- into items in one pass.
   let g := geometry cfg
+  let defs := FnPart.bodyLabels parts
+  let keep := FnPart.keeps g
+  for p in parts do
+    if let some e := p.problem? cfg.leaf keep defs then throw s!"Frame.function {name}: {e}"
   let early := (g.epilogueFrag (last := false)).items
   let body := parts.foldl (init := (#[] : Array Item)) fun acc p => match p with
     | .code f => f.items.foldl Array.push acc

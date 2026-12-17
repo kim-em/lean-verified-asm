@@ -484,7 +484,9 @@
       `leaveClobbers`; `Frame.enter`, `Frame.leave`, `Frame.epilogue (last := false)`; and
       `FnPart`, `FnPart.ok` and `Frame.function`, with the plan's control-flow obligations
       (branches only to `.L` labels of the body, no data or CFI in code, no returns, no calls
-      in a leaf). `AArch64Asm.Fragment` abbreviates the core's `Fragment aarch64 Clobbers`.
+      in a leaf), and, for the unwind row, no write to `sp` or to a register of `x19`–`x30`
+      the row keeps (`Writes.ofInstr`, `FnPart.keeps`); not overwriting the record and the
+      save slots is the body's obligation in 17.5's contracts. `AArch64Asm.Fragment` abbreviates the core's `Fragment aarch64 Clobbers`.
     - New `tests/CfiRows.lean`: the CFI row interpreter, moved out of
       `tests/BlockInvariantsTests.lean` and taking the CIE row; the x86-64 test uses it with
       its CIE, unchanged.

@@ -2382,7 +2382,7 @@ it holds.
 `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`. It
 computes the geometry and the early epilogue once, and flattens the parts in one pass.
 `Frame.function` refuses a configuration `FrameConfig.check` refuses, and a body that breaks its
-control-flow obligations (`FnPart.ok`):
+syntactic obligations (`FnPart.ok`):
 * every direct branch (`b`, `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`) targets exactly a `.L` local
   label defined in the body: no addend, no literal or `.`-relative displacement, and no other
   name, of any binding or visibility. A non-`.L` name can leave the frame: a default-visible
@@ -2399,9 +2399,22 @@ control-flow obligations (`FnPart.ok`):
   such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame
   pointer, would be right in the body but wrong after the epilogue reloads `x29`.)
 * in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
-  `CodeModel.call` sequence either.
+  `CodeModel.call` sequence either;
+* no write to `sp`, including the writeback of a pre- or post-indexed access (`str x0, [sp,
+  #-16]!`): `sp` is the CFA's base in a frame without a frame pointer, so `sub sp, sp, #16` …
+  `add sp, sp, #16` would leave the row 16 bytes off in between, and in every frame the epilogue
+  reloads from `sp`;
+* no write to a register of `x19`–`x30` that the row keeps (`FnPart.keeps`): the body may write
+  only the saved registers, `x30` when there is a record (calls write it), and `x29` when there
+  is a record but no frame pointer. With a frame pointer `x29` is the CFA's base, and without a
+  record `x29` and `x30` keep the caller's values (and `ret` uses `x30`). What an instruction
+  writes is `Writes.ofInstr`: its destination registers, the base of a pre- or post-indexed
+  access, and `x30` for `bl`, `blr`, `pacisp` and `autisp`.
 
-That a recordless body keeps `x30` is a contract obligation (17.5), not a syntactic check.
+The body must also leave the frame record and the saved registers' slots in memory alone: the
+row says they hold the caller's values, and the epilogue reloads them. That is semantic, the
+body's obligation in the frame contracts (17.5), not a syntactic check. Slots relative to `sp`
+in the body area are the body's to use.
 `tests/A64FrameTests.lean` has the text of each shape, `Frame.function`'s output for every shape
 passing `check` under `nonPic`, `pie` and `pic`, the refusals, and for about a thousand
 configurations the CFI rows (`tests/CfiRows.lean`, the row interpreter shared with x86-64's
