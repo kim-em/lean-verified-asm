@@ -4,9 +4,11 @@
 # Each row is an entry point of the public API, as a downstream `module` sees it after
 # `public import X86Asm` or `public import AArch64Asm`: `== NAME`, relative to the architecture's
 # namespace (`X86Asm.NAME`, `AArch64Asm.NAME`), or absolute for a `core` row (exported by both);
-# the module declaring it on each architecture; and its printed signature, constructors (an inductive type or a
-# structure) and definition (a type abbreviation), with `X86Asm.`, `AArch64Asm.` and
-# `Kraken.AArch64.` deleted and `x86_64`/`aarch64` written `ARCH`. A row present on one
+# the module declaring it on each architecture; and its printed signature, constructors (an
+# inductive type or a structure) and definition (a type abbreviation), normalised: Kraken's names
+# as `Kraken.NAME` on both architectures (`Kraken.AArch64.NAME`, and x86-64's root-namespace
+# Kraken names), `X86Asm.NAME` and `AArch64Asm.NAME` as `NAME`, and `x86_64`/`aarch64` as `ARCH`.
+# So `Kraken.Program` (a directive list) is not `Program` (a sectioned program). A row present on one
 # architecture alone says why (`only ARCH: REASON`); a row whose two signatures differ says why
 # (`differs: REASON`) and gives each one (`type@ARCH`, `ctor@ARCH`). Milestone 17 fills the
 # frame, call, varargs and fragment rows; later milestones add theirs.
@@ -118,12 +120,12 @@ type (cfg : Frame.FrameConfig) (entry : Kraken.Label) (parts : List Frame.FnPart
 == Frame.FrameInv
 x86_64   X86Asm.Frame.Spec
 aarch64  AArch64Asm.Frame.Spec
-type (cfg : Frame.FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t s : MachineData) : Prop
+type (cfg : Frame.FrameConfig) (e : Nat) (R : Kraken.Mem 64 → Prop) (ra : Int64) (t s : Kraken.MachineData) : Prop
 
 == Frame.FrameInvS
 x86_64   X86Asm.Frame.Spec
 aarch64  AArch64Asm.Frame.Spec
-type (cfg : Frame.FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64) (t s : MachineData) : Prop
+type (cfg : Frame.FrameConfig) (e : Nat) (S R : Kraken.Mem 64 → Prop) (ra : Int64) (t s : Kraken.MachineData) : Prop
 
 == Frame.enterVerified
 x86_64   X86Asm.Frame.Spec
@@ -245,22 +247,22 @@ x86_64   X86Asm.Call.Varargs
 aarch64  AArch64Asm.Call.Varargs
 differs: the base is each architecture's register: x86-64's `Reg64`, AArch64's `XRegOrSp`
 type : Type
-ctor@x86_64 mk (base : Reg64) (disp : Int) : Varargs.Addr
-ctor@aarch64 mk (base : XRegOrSp) (disp : Int) : Varargs.Addr
+ctor@x86_64 mk (base : Kraken.Reg64) (disp : Int) : Varargs.Addr
+ctor@aarch64 mk (base : Kraken.XRegOrSp) (disp : Int) : Varargs.Addr
 
 == Varargs.StartOps
 x86_64   X86Asm.Call.Varargs
 aarch64  AArch64Asm.Call.Varargs
 differs: the scratch (`StartOps.check`) and the proofs of its side conditions
 type : Type
-ctor@x86_64 mk (va save cfa : Varargs.Addr) (scratch : Reg64) (scratch_ne_va : scratch ≠ va.base) (scratch_ne_save : scratch ≠ save.base) (scratch_ne_rsp : scratch ≠ Reg64.rsp) : Varargs.StartOps
+ctor@x86_64 mk (va save cfa : Varargs.Addr) (scratch : Kraken.Reg64) (scratch_ne_va : scratch ≠ va.base) (scratch_ne_save : scratch ≠ save.base) (scratch_ne_rsp : scratch ≠ Kraken.Reg64.rsp) : Varargs.StartOps
 ctor@aarch64 mk (va save cfa : Varargs.Addr) (scratch : Varargs.Scratch) (ok : Varargs.problem va save cfa scratch = Option.none) : Varargs.StartOps
 
 == Varargs.StartOps.check
 x86_64   X86Asm.Call.Varargs
 aarch64  AArch64Asm.Call.Varargs
 differs: the `Scratch` argument: x86-64's single `Reg64`, AArch64's pair of `XReg`s (`Varargs.Scratch`)
-type@x86_64 (va save cfa : Varargs.Addr) (scratch : Reg64) : Except String Varargs.StartOps
+type@x86_64 (va save cfa : Varargs.Addr) (scratch : Kraken.Reg64) : Except String Varargs.StartOps
 type@aarch64 (va save cfa : Varargs.Addr) (scratch : Varargs.Scratch) : Except String Varargs.StartOps
 
 == Varargs.StartOps.clobbers
@@ -271,18 +273,18 @@ type (o : Varargs.StartOps) : Clobbers
 == Varargs.start
 x86_64   X86Asm.Call.Varargs
 aarch64  AArch64Asm.Call.Varargs
-type (s : Varargs.Start) (o : Varargs.StartOps) : Program
+type (s : Varargs.Start) (o : Varargs.StartOps) : Kraken.Program
 
 == Varargs.spill
 x86_64   X86Asm.Call.Varargs
 only x86_64: x86-64's register save area is placed by the consumer and filled by this prologue; AArch64's is part of the frame (`Frame.vaOps`), stored by `Frame.enter`
-type (s : Varargs.Start) (save : Varargs.Addr) (skip : String) : Program
+type (s : Varargs.Start) (save : Varargs.Addr) (skip : String) : Kraken.Program
 
 == Varargs.Scratch
 aarch64  AArch64Asm.Call.Varargs
 only aarch64: `StartOps.check`'s scratch pair; x86-64's scratch is a single `Reg64`
 type : Type
-ctor mk (val addr : XReg) : Varargs.Scratch
+ctor mk (val addr : Kraken.XReg) : Varargs.Scratch
 
 # ## Fragments and composition
 
@@ -313,8 +315,8 @@ x86_64   X86Asm.Verified
 aarch64  AArch64Asm.Clobbers
 differs: what each architecture's code may change: x86-64's registers, vector registers, flags and DF; AArch64's `x` registers, `sp` and NZCV
 type : Type
-ctor@x86_64 mk (gprs : List Reg64) (vecs : List RegMm) (flags df : Bool) : Clobbers
-ctor@aarch64 mk (xregs : List XReg) (sp nzcv : Bool) : Clobbers
+ctor@x86_64 mk (gprs : List Kraken.Reg64) (vecs : List Kraken.RegMm) (flags df : Bool) : Clobbers
+ctor@aarch64 mk (xregs : List Kraken.XReg) (sp nzcv : Bool) : Clobbers
 
 == machine
 x86_64   X86Asm.Verified

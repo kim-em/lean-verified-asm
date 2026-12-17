@@ -19,12 +19,15 @@ module MODULE
 type SIGNATURE
 ctor CONSTRUCTOR SIGNATURE     (an inductive type or structure: each constructor)
 value VALUE                    (an `abbrev` of a type, or of a type former: its definition)
+kraken NAME                    (a root-namespace constant of a Kraken module that they mention)
 ```
 
 or `##missing NAME` for a name the imported modules do not export. Signatures are printed as
 `#check` prints them (binder names, types and the result type), with full names and no width
-limit, the declaration's own name left out. `check-parity.py` normalises the architecture
-namespaces away and compares.
+limit, the declaration's own name left out. Kraken's x86-64 names are in the root namespace, so
+the `kraken` lines name those the signature mentions (`Program`, `MachineData`, ...), for
+`check-parity.py` to tell them apart from the architecture library's (`X86Asm.Program`) when it
+normalises the architecture namespaces away.
 -/
 
 open Lean Meta
@@ -44,6 +47,14 @@ def signature (n : Name) : MetaM String := do
 def isTypeFormer (ty : Expr) : MetaM Bool :=
   forallTelescopeReducing ty fun _ r => return r.isSort
 
+/-- The root-namespace constants declared in a Kraken module that `es` mention. -/
+def krakenRoots (env : Environment) (es : List Expr) : List Name :=
+  let cs := es.foldl (fun acc e => e.foldConsts acc fun c acc => if acc.contains c then acc else c :: acc) []
+  cs.filter fun c =>
+    c.getRoot != `Kraken && match env.getModuleIdxFor? c with
+      | some i => env.header.moduleNames[i.toNat]!.getRoot == `Kraken
+      | none => false
+
 /-- The lines for `n`. -/
 def describe (env : Environment) (n : Name) : MetaM (List String) := do
   let some ci := env.find? n | return [s!"##missing {n}"]
@@ -51,13 +62,16 @@ def describe (env : Environment) (n : Name) : MetaM (List String) := do
     | some i => env.header.moduleNames[i.toNat]!.toString
     | none => "?"
   let mut out := [s!"##decl {n}", s!"module {mod}", s!"type {← signature n}"]
+  let mut es := [ci.type]
   if let .inductInfo ii := ci then
     for c in ii.ctors do
       out := out ++ [s!"ctor {c.componentsRev.head!} {← signature c}"]
+      if let some cc := env.find? c then es := cc.type :: es
   if let .defnInfo di := ci then
     if ((← getReducibilityStatus n) == .reducible) && (← isTypeFormer di.type) then
       out := out ++ [s!"value {← lambdaTelescope di.value fun _ b => pp b}"]
-  return out
+      es := di.value :: es
+  return out ++ (krakenRoots env es).map (s!"kraken {·}")
 
 end Parity
 

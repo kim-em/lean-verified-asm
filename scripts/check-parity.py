@@ -17,9 +17,10 @@ Reads the parity table `tests/parity.txt` and checks, against the built librarie
 
 The signatures come from `scripts/Parity.lean`, run with `lake env lean --run` once per
 umbrella, which imports it at the exported level and needs the libraries built (`lake build`).
-Normalisation deletes the namespace prefixes `X86Asm.`, `AArch64Asm.` and `Kraken.AArch64.`
-(Kraken's x86-64 names are in the root namespace) and writes `ARCH` for the architectures
-`x86_64` and `aarch64`.
+Normalisation writes Kraken's names as `Kraken.NAME` on both architectures (`Kraken.AArch64.NAME`,
+and x86-64's root-namespace Kraken names, which `Parity.lean` lists), deletes the architecture
+libraries' prefixes `X86Asm.` and `AArch64Asm.`, and writes `ARCH` for `x86_64` and `aarch64`. So
+Kraken's directive list `Kraken.Program` stays apart from the sectioned `Program`.
 
 Table format: `#` starts a comment line. A row starts with `== NAME`; its lines are
   x86_64 MODULE | aarch64 MODULE   the declaring module (NAME relative to the namespace)
@@ -100,8 +101,16 @@ def full_names(row):
     return {a: f"{ns}.{row.name}" for a, ns in ARCHS.items()}
 
 
-def normalise(s):
-    s = re.sub(r"(?<![\w.'])(X86Asm|AArch64Asm|Kraken\.AArch64)\.", "", s)
+def normalise(s, kraken_roots=()):
+    """`s` with Kraken's names as `Kraken.NAME` on both architectures (`Kraken.AArch64.NAME`, and
+    x86-64's root-namespace `NAME` among `kraken_roots`), then the architecture libraries'
+    `X86Asm.NAME` and `AArch64Asm.NAME` as `NAME`, and `x86_64`/`aarch64` as `ARCH`. The two
+    families stay apart: `Kraken.Program` (a directive list) is not `Program` (`X86Asm.Program`,
+    a sectioned program)."""
+    s = re.sub(r"(?<![\w.'])Kraken\.(AArch64|X64)\.", "Kraken.", s)
+    for n in sorted(kraken_roots, key=len, reverse=True):
+        s = re.sub(r"(?<![\w.'])" + re.escape(n) + r"(?![\w'])", "Kraken." + n, s)
+    s = re.sub(r"(?<![\w.'])(X86Asm|AArch64Asm)\.", "", s)
     return re.sub(r"(?<![\w.'])(x86_64|aarch64)(?![\w'])", "ARCH", s)
 
 
@@ -122,13 +131,18 @@ def query(umbrella, names):
             cur = None
         elif line.startswith("##decl "):
             cur = line[len("##decl "):]
-            out[cur] = ["?", []]
+            out[cur] = ["?", [], []]
         elif cur is not None:
             kind, _, text = line.partition(" ")
             if kind == "module":
                 out[cur][0] = text
+            elif kind == "kraken":
+                out[cur][2].append(text)
             else:
-                out[cur][1].append((kind, normalise(text)))
+                out[cur][1].append((kind, text))
+    for n, d in out.items():
+        if d is not None:
+            out[n] = (d[0], [(k, normalise(t, d[2])) for k, t in d[1]])
     missing = [n for n in names if n not in out]
     if missing:
         sys.exit(f"check-parity: no output for {missing}")
@@ -230,6 +244,8 @@ def mutations(lines):
     sub("a stale x86-64-only mark (AArch64Asm exports the name)",
         r"^(== Frame\.function\nx86_64 .*\n)aarch64 .*\n", r"\1only x86_64: none\n")
     sub("a difference not taken up", r"^type@aarch64 ", "type@x86_64 ")
+    sub("Kraken's directive list for the sectioned program",
+        r"^(type \(s : Varargs\.Start\) \(o : Varargs\.StartOps\) : )Kraken\.Program$", r"\1Program")
     sub("a stale difference", r"^(== Frame\.function\n)", r"\1differs: none\n")
     return out
 

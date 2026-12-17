@@ -819,8 +819,11 @@ relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.functi
 `AArch64Asm.Frame.function`), or a core one by its full name, with the module that declares it
 on each architecture and its printed signature: its binders and result type, its constructors
 if it is an inductive type or a structure, and its definition if it is a type abbreviation,
-with the namespace prefixes `X86Asm.`, `AArch64Asm.` and `Kraken.AArch64.` deleted and the
-architectures `x86_64` and `aarch64` written `ARCH`. A row that exists on one architecture only
+normalised: Kraken's names are written `Kraken.NAME` on both architectures (AArch64's
+`Kraken.AArch64.NAME`, and x86-64's, which are in the root namespace), the architecture
+libraries' `X86Asm.NAME` and `AArch64Asm.NAME` are written `NAME`, and the architectures
+`x86_64` and `aarch64` are written `ARCH`. The two families stay apart: `Varargs.start`'s
+`Kraken.Program` (a directive list) is not `Program` (the sectioned `X86Asm.Program`). A row that exists on one architecture only
 is marked `only ARCH: REASON` (AArch64's `Frame.vaOps` and `Frame.slotAddr`, whose general-purpose
 save area is part of the frame, and its stated contracts `Frame.EnterContract` … `CallRule` and
 `StartContract`; x86-64's `Varargs.spill`, `Frame.functionWith` and `Frame.enterVerified`). A row
@@ -841,9 +844,16 @@ injects such faults into the table and checks that each is caught. A change to a
 shape therefore changes the table, in the same commit. Later milestones add their rows.
 
 Two tests complement it. The examples of `tests/ModuleUse.lean` use each entry point from a
-downstream `module` on both architectures, by `decide`, `rfl` or applying a contract (AArch64's
-`FrameInv`, `FrameInvS`, `CallRule` and `StartContract`, x86-64's `FrameInv`), so they fail to
-elaborate if an entry point is missing or its body hidden. The **shape test**,
+downstream `module` on both architectures, by `decide`, `rfl` or applying a contract, so they
+fail to elaborate if an entry point is missing or its body hidden. They include AArch64's
+frame-facing varargs (`FrameConfig.ofSignature`, `Frame.geometry`, `Frame.slotAddr`,
+`Frame.vaOps`, `Frame.vaStart`) and `FnPart.ok`, x86-64's `functionWith`, `enterVerified`,
+`leaveVerified` and `Varargs.spill`, and the invariants and contracts: x86-64's `FrameInv`, and
+AArch64's `FrameInv`, `FrameInvS` and stated contracts (`EnterContract`, `LeaveContract`,
+`FunctionContract`, `CallRule`, `StartContract`, `FrameStartContract`), each applied to every
+argument with its conclusion's shape (`Kraken.FragmentSpec`, `Always`, `Eventually`, after the
+expected number of premises) as the expected type, so that an added argument or premise fails
+too. The **shape test**,
 `tests/ParityShape.lean` (library `ParityShape`, in `lake test` and the audit), is one consumer,
 the local macro `parity_consumer ns`, whose body is the same source text for both architectures,
 instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm` in a module that imports
