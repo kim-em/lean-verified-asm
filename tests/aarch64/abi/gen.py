@@ -5,7 +5,8 @@
 # Usage: python3 -I gen.py OUT [--exclude NAME,...]
 #   OUT/decl/NAME.c declares type NAME alone (with the typedefs it uses), for every type; run.sh
 #   compiles each, and reruns gen.py with --exclude naming the types the compiler rejects, which
-#   are then left out of types.h, with every case that uses them.
+#   are then left out of types.h, with every type whose declaration names one of them (at any
+#   depth) and every case that uses any of these.
 import sys, os, re
 
 OUT = sys.argv[1]
@@ -307,19 +308,28 @@ ALL = list(T) + [n for n, _, _ in LB]
 unknown = EXCLUDE - set(ALL)
 if unknown:
     sys.exit(f'gen.py: --exclude names unknown types {sorted(unknown)}')
+# The probed types each declaration names (t_i128_a8 and the like), and all those it needs, at
+# any depth, in declaration order.
+DEPS = {n: {m for m in ALL if m != n and re.search(r'\bt_' + m + r'\b', decl_body(n))} for n in ALL}
+def needs(n):
+    seen, todo = set(), list(DEPS[n])
+    while todo:
+        m = todo.pop()
+        if m not in seen: seen.add(m); todo.extend(DEPS[m])
+    return [m for m in ALL if m in seen]
 # One declaration TU per type, for every type: the prelude of types.h, the typedefs of the
-# probed types it names (t_i128_a8 and the like), and its own.
+# probed types it needs, and its own.
 os.makedirs(f'{OUT}/decl', exist_ok=True)
 for n in ALL:
     with open(f'{OUT}/decl/{n}.c', 'w') as f:
         hdr(f); f.write(PRELUDE)
-        for m in T:
-            if m != n and re.search(r'\bt_' + m + r'\b', decl_body(n)): f.write(f'typedef {decl_body(m)} t_{m};\n')
+        for m in needs(n): f.write(f'typedef {decl_body(m)} t_{m};\n')
         f.write(f'typedef {decl_body(n)} t_{n};\n')
 with open(f'{OUT}/decls.txt', 'w') as f:
     for n in ALL: f.write(n + '\n')
 
-# Leave out the excluded types and the cases that use them.
+# Leave out the excluded types, the types that need one of them, and the cases that use any.
+EXCLUDE |= {n for n in ALL if EXCLUDE & set(needs(n))}
 for n in EXCLUDE: T.pop(n, None)
 LB = [x for x in LB if x[0] not in EXCLUDE]
 CASES = [c for c in CASES if not EXCLUDE & set(c[1])]

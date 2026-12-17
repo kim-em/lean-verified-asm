@@ -147,8 +147,10 @@ inductive Member where
   Unnamed bit-fields are padding in C; they are kept because they still occupy bytes. -/
   | bitfield (unit : BitUnit) (signed : Bool) (bitOffset width : Nat) (named : Bool)
   /-- A flexible array member `elem name[]` at `offset`, last in a structure. It occupies no
-  bytes and does not take part in classification. -/
-  | flexible (offset : Nat) (elem : CType)
+  bytes and does not take part in classification. `align` and `alignAs` are as for `field`: the
+  alignment its element type is declared with (`elem.align`, or an `aligned` typedef's) and its
+  own `_Alignas` (`0` if none). -/
+  | flexible (offset : Nat) (elem : CType) (align alignAs : Nat)
   deriving Repr, BEq, Inhabited
 
 end
@@ -210,7 +212,8 @@ def wfMembers (sz : Nat) : List Member → Bool
       wf t && isPow2 a && (aa == 0 || isPow2 aa) && off + t.size ≤ sz && wfMembers sz ms
   | .bitfield u _ bo w _ :: ms =>
       w ≤ 8 * u.bytes && bo + w ≤ 8 * sz && wfMembers sz ms
-  | .flexible off e :: ms => wf e && off ≤ sz && wfMembers sz ms
+  | .flexible off e a aa :: ms =>
+      wf e && isPow2 a && (aa == 0 || isPow2 aa) && off ≤ sz && wfMembers sz ms
 end
 
 end CType
@@ -320,7 +323,7 @@ def placeStruct (rules : LayoutRules) (packed : Bool) (st : State) : Decl → St
   | .flexible e aa ta =>
       let a := memberAlign packed (typeAlignOr e ta) aa
       let off := alignUp ((st.bit + 7) / 8) a
-      { bit := 8 * off, align := max st.align a, members := st.members ++ [.flexible off e] }
+      { bit := 8 * off, align := max st.align a, members := st.members ++ [.flexible off e (typeAlignOr e ta) aa] }
   | .bitfield u s w named ta =>
       let pos := bitfieldPos packed st.bit u w ta
       { bit := pos + w, align := max st.align (bitfieldAlign rules packed u w named ta),
@@ -340,7 +343,7 @@ def union (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
   let step (st : Nat × Nat × List Member) : Decl → Nat × Nat × List Member
     | .field t aa ta => (max st.1 t.size, max st.2.1 (memberAlign packed (typeAlignOr t ta) aa),
         st.2.2 ++ [.field 0 t (typeAlignOr t ta) aa])
-    | .flexible _ _ _ => st
+    | .flexible .. => st
     | .bitfield u s w named ta =>
         (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed u w named ta),
          st.2.2 ++ [.bitfield u s 0 w (named && w != 0)])

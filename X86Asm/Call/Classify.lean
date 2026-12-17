@@ -241,7 +241,7 @@ def Member.contribsList (k : AggKind) (sz : Nat) : List Member → (abs : Nat) �
         [⟨first, n, .integer,
           match k with | .struct => true | .union => unionBitfieldAligned first n⟩]) ++
       Member.contribsList k sz ms abs
-  | .flexible _ _ :: ms, abs => Member.contribsList k sz ms abs
+  | .flexible .. :: ms, abs => Member.contribsList k sz ms abs
 end
 
 /-- The psABI classification of an object of type `t`, one class per eightbyte. A scalar is
@@ -343,12 +343,15 @@ def Member.posAlignList (k : AggKind) : List Member → Nat
   | .field _ t _ _ :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
   | .bitfield _ _ _ w _ :: ms =>
       max (if k = .union && w > 0 then 8 else 1) (Member.posAlignList k ms)
-  | .flexible _ _ :: ms => Member.posAlignList k ms
+  | .flexible .. :: ms => Member.posAlignList k ms
 end
 
 mutual
 /-- Whether `t` is or contains an aggregate whose alignment is above `posAlign` of its members
-(from an `aligned` attribute, or the units of named bit-fields of a structure). -/
+(from an `aligned` attribute, or the units of named bit-fields of a structure), an array whose
+`elemAlign` is above its elements', or a member, at any depth, whose declared (typedef)
+alignment or own `_Alignas` is above its type's `posAlign` (`Member.field`'s and
+`Member.flexible`'s `align` and `alignAs`). -/
 def CType.hasOverAligned : CType → Bool
   | .scalar _ => false
   | .array e _ ea => ea > CType.posAlign e || CType.hasOverAligned e
@@ -356,8 +359,11 @@ def CType.hasOverAligned : CType → Bool
 
 def Member.anyOverAligned : List Member → Bool
   | [] => false
-  | .field _ t _ _ :: ms => CType.hasOverAligned t || Member.anyOverAligned ms
-  | _ :: ms => Member.anyOverAligned ms
+  | .field _ t a aa :: ms =>
+      max a aa > CType.posAlign t || CType.hasOverAligned t || Member.anyOverAligned ms
+  | .flexible _ e a aa :: ms =>
+      max a aa > CType.posAlign e || CType.hasOverAligned e || Member.anyOverAligned ms
+  | .bitfield .. :: ms => Member.anyOverAligned ms
 end
 
 /-- The bytes of a scalar that hold its value, as a bit mask (bit `i` for byte `i`): all of
@@ -386,7 +392,7 @@ def Member.dataMaskList : List Member → Nat
   | .bitfield _ _ bo w named :: ms =>
       (if named && w > 0 then ((1 <<< ((bo + w + 7) / 8 - bo / 8)) - 1) <<< (bo / 8) else 0) |||
         Member.dataMaskList ms
-  | .flexible _ _ :: ms => Member.dataMaskList ms
+  | .flexible .. :: ms => Member.dataMaskList ms
 end
 
 /-- The bytes (as a mask, relative to the union) where some member of a union with members
@@ -462,8 +468,8 @@ def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List Gcc
       (if w = 0 then [.zeroWidthBitfield] else
         (if named then [] else [.unnamedBitfield]) ++ (if k = .union then [.unionBitfield] else [])) ++
         Member.gccRulesList k ms abs
-  | .flexible _ e :: ms, abs =>
-      .flexibleArrayMember :: CType.gccRules e abs e.align ++ Member.gccRulesList k ms abs
+  | .flexible _ e a _ :: ms, abs =>
+      .flexibleArrayMember :: CType.gccRules e abs a ++ Member.gccRulesList k ms abs
 end
 
 /-! ## Locations -/

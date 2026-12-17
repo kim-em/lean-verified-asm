@@ -163,7 +163,7 @@ def membersMask (sz : Nat) : List Member → Array Nat
   | .field off t _ _ :: ms => orAt (membersMask sz ms) off (maskOf t)
   | .bitfield _ _ bo w named :: ms =>
       if named then orAt (membersMask sz ms) 0 (bitMask sz bo w) else membersMask sz ms
-  | .flexible _ _ :: ms => membersMask sz ms
+  | .flexible .. :: ms => membersMask sz ms
 end
 
 def cArray (xs : Array Nat) : String :=

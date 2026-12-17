@@ -150,8 +150,10 @@ area of `G` bytes (milestone 17, step 17.7), is the same, but it is one valid la
 the ABI or GCC requires. Nor does AAPCS64 say what `x0` holds after a result returned through
 `x8` (`retx0`, another diagnostic). The `psabi` rows are the notes GCC printed, each with its
 count. A type the compiler rejects (`run.sh` compiles each type's declaration alone first) is
-one `unsupported` row; `run.sh` reruns `gen.py --exclude` to leave it, and every case using it,
-out of that compiler's sources.
+one `unsupported` row; `run.sh` reruns `gen.py --exclude` to leave it out of that compiler's
+sources, with every type whose declaration needs it at any depth (`--exclude long_a4` also
+leaves out `bt_i_la4_40`, `s_c_la4_arr3` and the other `t_long_a4` types) and every case using
+any of them. A type's declaration TU has the typedefs of every type it needs, at any depth.
 
 `scripts/check-abi-tsv.py` fails if a TSV lacks a row the generator expects or has one it does
 not (every `layout` row, every argument's `arg` row, each case's `callee` row and `va` facts,
@@ -253,7 +255,7 @@ interoperate with code from other compilers can warn about or reject those signa
 | `unionBitfield` | the misalignment rule for bit-fields of unions | silent |
 | `emptyAggregate` | size-0 aggregates take no register and no stack | GNU extension |
 | `flexibleArrayMember` | flexible array members are ignored | Clang passes some such structures differently: `struct { int i; double d[]; }` |
-| `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute, or an `aligned` typedef or its own `_Alignas` raising its alignment above its scalars' (`Member.field`'s `align` and `alignAs`) | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
+| `unionOverAlignedMember` | a union with a member (at any depth) whose alignment comes from an `aligned` attribute, or an `aligned` typedef or its own `_Alignas` raising its alignment above its scalars' (`Member.field`'s and `Member.flexible`'s `align` and `alignAs`, checked at every depth) | Clang passes only that member's bytes: `union { struct __attribute__((aligned(16))) { float f; } a; float p[3]; }` comes back from Clang with only `p[0]` in `%xmm0` |
 | `unionPaddingOverlap` | a union (at any depth, of at most 16 bytes) with a member that has padding, a byte inside the member holding none of its data, where another member has data; the data of a member is the value bytes of its scalars (not the 6 padding bytes of a `long double`) and its named bit-fields | Clang passes, in an SSE eightbyte, only the data of one member, losing the bytes of the others that lie in its padding: `union { struct { float f; double d; } a; float p[4]; }` comes back from Clang 15 with only `p[0]` in `%xmm0`, not `p[1]` (in `a`'s padding), and likewise for `p[3]` with `struct { double d; float f; }`. Listed only when such a byte is in an SSE eightbyte of an argument or return value passed in registers: Clang passes INTEGER eightbytes whole, and both compilers copy a union passed in memory |
 | `int128OnStack` | an `__int128` argument on the stack while one INTEGER register is left (counting a hidden return pointer), or in a slot padded to be 16-aligned | Clang doesn't give later INTEGER arguments that register (the psABI does): `f(5 × long, __int128, long)` passes the last `long` in `%r9` for GCC, on the stack for Clang 18 (Clang 15 passes the low half of the `__int128` in `%r9`). Clang 15 aligns the slot to 8: `f(6 × long, int, __int128)` has the `__int128` at 16 for GCC, at 8 for Clang 15. Otherwise, as in `f(6 × long, __int128, long)`, they agree |
 | `float128InAggregate` | an aggregate containing a `_Float128` | Clang merges its SSEUP with other members' classes differently: a packed `union { __float128 q; struct { float f; double d; } s[1]; }` takes two SSE registers with GCC, one with Clang 18; Clang 15 also differs on `struct { __float128 q; }` |

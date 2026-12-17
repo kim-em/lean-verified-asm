@@ -2242,7 +2242,10 @@ this library at `076f3f98` (the milestone-13 split):
     A pattern `.field o t` becomes `.field o t _ _`, and a hand-built member gives both
     (`t.align` and `0` without modifiers). `GccRule.misalignedAggregate` judges a nested
     aggregate's offset by `align`; `GccRule.unionOverAlignedMember` also fires for a union
-    member whose `alignAs` is above its scalars' alignment.
+    member that has, at any depth, a member whose `align` or `alignAs` is above its scalars'
+    alignment.
+  - `Member.flexible` has the same two fields, `align` and `alignAs`: a pattern
+    `.flexible o e` becomes `.flexible o e _ _` (or `.flexible o ..`).
   - x86-64: a union bit-field of more than 8 bytes (`BitUnit.b16`) is INTEGER when it starts
     an eightbyte, as GCC passes it (`unionBitfieldAligned`); no other classification changes.
   - `Decl.bitfield` and `Member.bitfield` take a `BitUnit` (`b1`, `b2`, `b4`, `b8`, `b16`) in

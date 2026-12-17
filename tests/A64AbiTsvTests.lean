@@ -551,7 +551,7 @@ def predict (e : Entry) (item : String) : Except String String :=
   else if item == "alignof" then .ok (toString e.align)
   else if item.startsWith "offsetof." then
     match e.member (item.drop 9).toString with
-    | some (.field off _ _ _) | some (.flexible off _) => .ok (toString off)
+    | some (.field off _ _ _) | some (.flexible off ..) => .ok (toString off)
     | _ => .error "no such field"
   else if item.startsWith "bits." then
     match e.member (item.drop 5).toString with
@@ -638,7 +638,7 @@ def sameButNatural (a b : CType) : Bool :=
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .flexible .int128 (typeAlign := 8)]
   san t == (8, 8, 8) && (match t with
-    | .agg _ _ _ [_, .flexible off _] _ => off == 8
+    | .agg _ _ _ [_, .flexible off ..] _ => off == 8
     | _ => false)
 
 /-- Size and alignment of a structure under both rules. -/
