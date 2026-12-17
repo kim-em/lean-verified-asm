@@ -1,9 +1,10 @@
 # The architecture parity table (milestone 17, step 17.11), checked by scripts/check-parity.py
 # (CI step "Architecture parity"; docs/ASM.md, "Architecture parity").
 #
-# Each row is an entry point of the public API: `== NAME`, relative to the architecture's
-# namespace (`X86Asm.NAME`, `AArch64Asm.NAME`), or absolute for a `core` row; the module declaring
-# it on each architecture; and its printed signature, constructors (an inductive type or a
+# Each row is an entry point of the public API, as a downstream `module` sees it after
+# `public import X86Asm` or `public import AArch64Asm`: `== NAME`, relative to the architecture's
+# namespace (`X86Asm.NAME`, `AArch64Asm.NAME`), or absolute for a `core` row (exported by both);
+# the module declaring it on each architecture; and its printed signature, constructors (an inductive type or a
 # structure) and definition (a type abbreviation), with `X86Asm.`, `AArch64Asm.` and
 # `Kraken.AArch64.` deleted and `x86_64`/`aarch64` written `ARCH`. A row present on one
 # architecture alone says why (`only ARCH: REASON`); a row whose two signatures differ says why

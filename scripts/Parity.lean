@@ -7,9 +7,11 @@ import Lean
 /-!
 # Printed signatures for the parity table
 
-`scripts/check-parity.py` runs this file with `lake env lean --run scripts/Parity.lean MODULE...
--- NAME...`. It imports the modules and prints, for each name, the module that declares it and
-its signature, as the table `tests/parity.txt` records them:
+`scripts/check-parity.py` runs this file with `lake env lean --run scripts/Parity.lean UMBRELLA...
+-- NAME...`, once per architecture with its umbrella module (`X86Asm`, `AArch64Asm`). It imports
+the modules as a downstream `module`'s `public import` does, at the exported level (only what
+they export, transitively through their public imports), and prints, for each name, the module
+that declares it and its signature, as the table `tests/parity.txt` records them:
 
 ```
 ##decl NAME
@@ -19,7 +21,7 @@ ctor CONSTRUCTOR SIGNATURE     (an inductive type or structure: each constructor
 value VALUE                    (an `abbrev` of a type, or of a type former: its definition)
 ```
 
-or `##missing NAME` for a name the imported modules do not declare. Signatures are printed as
+or `##missing NAME` for a name the imported modules do not export. Signatures are printed as
 `#check` prints them (binder names, types and the result type), with full names and no width
 limit, the declaration's own name left out. `check-parity.py` normalises the architecture
 namespaces away and compares.
@@ -67,8 +69,9 @@ unsafe def main (args : List String) : IO UInt32 := do
     throw <| IO.userError "usage: lean --run scripts/Parity.lean MODULE... -- NAME..."
   initSearchPath (← findSysroot)
   enableInitializersExecution
-  let env ← importModules (mods.map fun m => { module := m.toName }).toArray {}
-    (trustLevel := 1024) (loadExts := true)
+  -- `public import M` from a `module`: exported, and at the exported level.
+  let env ← importModules (mods.map fun m => { module := m.toName, isExported := true }).toArray {}
+    (trustLevel := 1024) (loadExts := true) (level := .exported)
   let opts : Options := ({} : Options) |>.setBool `pp.fullNames true
   let ctx : Core.Context := { fileName := "<parity>", fileMap := default, options := opts }
   let out ← IO.getStdout

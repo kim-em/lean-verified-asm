@@ -1,0 +1,78 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+-- The two public entry points, and nothing else: every name below must reach this downstream
+-- module through `X86Asm` or `AArch64Asm` (the core's `VerifiedAsm.Call` among them).
+public import X86Asm
+public import AArch64Asm
+
+/-!
+# The shape test (milestone 17, step 17.11)
+
+One consumer, written once: the body of `parity_consumer` is the same source text for both
+architectures, instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm`. This
+module imports the umbrella modules `X86Asm` and `AArch64Asm` only, so it elaborates only if each
+entry point is exported by them (unlike `tests/ModuleUse.lean`, which also imports declaring
+modules). Only the two one-instruction fragments, the three base registers and the scratch are
+passed in. A difference between the architectures in an entry point's name, argument order,
+argument types or constructor names makes one of the two instances fail to elaborate; the three
+`Addr` arguments of `StartOps.check` have the same type, so the consumer also checks that the
+operands it gets back are `va`, `save` and `cfa` in that order, from three distinct inputs.
+-/
+
+set_option hygiene false in
+/-- `parity_consumer ns f₁ f₂ b₁ b₂ b₃ scratch`: the common consumer, in namespace `Parity<ns>`,
+against the architecture namespace `ns`. -/
+local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:max b₂:term:max
+    b₃:term:max sc:term:max : command => do
+  let nsFrame := Lean.mkIdent (ns.getId ++ `Frame)
+  let here := Lean.mkIdent (.mkSimple s!"Parity{ns.getId}")
+  `(namespace $here
+    open $ns:ident $nsFrame:ident
+
+    /-- One slot and one saved register. -/
+    def cfg : FrameConfig := { slots := [{ size := 32 }], saved := CalleeSaved.all.take 1 }
+    example : cfg.check.toBool = true := by decide
+    example : (Frame.layout cfg).spOffsets.length = 1 := by decide
+
+    def fn := Frame.function cfg "f" [.code $f₁, .earlyReturn, .code $f₂]
+    example : fn.toBool = true := by decide
+
+    def frameCode := match cfg.checked with
+      | .ok c => (Frame.enter c ++ Frame.leave c ++ Frame.epilogue c (last := false)).prog.length
+      | .error _ => 0
+    example : (frameCode != 0) = true := by decide
+
+    /-- `long f(long, ...)`. -/
+    def sig : VerifiedAsm.Call.Signature :=
+      { ret := some VerifiedAsm.Call.CType.long, params := [VerifiedAsm.Call.CType.long],
+        variadic := true }
+    def callLayout := Call.classify sig
+
+    /-- The `va_list`, the save area and the CFA: three distinct addresses. -/
+    def va : Varargs.Addr := ⟨$b₁, 0⟩
+    def save : Varargs.Addr := ⟨$b₂, 8⟩
+    def cfa : Varargs.Addr := ⟨$b₃, 16⟩
+    example : (va ≠ save ∧ save ≠ cfa ∧ va ≠ cfa) := by decide
+
+    def vaStart := (do
+      let s ← Varargs.Start.ofSignature sig
+      let o ← Varargs.StartOps.check va save cfa $sc
+      let c : Clobbers := Varargs.StartOps.clobbers o
+      return (Varargs.start s o, c, o.va, o.save, o.cfa) : Except String _)
+    example : (match vaStart with | .ok (p, _) => !p.isEmpty | .error _ => false) = true := by
+      decide
+    -- The operands are the inputs, by position.
+    example : (match vaStart with | .ok (_, _, a) => some a | .error _ => none) =
+        some (va, save, cfa) := by
+      decide
+
+    end $here)
+
+parity_consumer X86Asm { prog := [.instr (Instr.regular .W64 .W64 (.nop 1) false)] }
+  { prog := [.instr (Instr.regular .W64 .W64 (.nop 1) false)] } .rsp .rsp .rsp .rax
+parity_consumer AArch64Asm { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] }
+  { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] } .SP .SP (.reg .X29) ⟨.X9, .X10⟩

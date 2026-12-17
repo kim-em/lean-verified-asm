@@ -807,7 +807,9 @@ namespace:
 * calls: `Call.classify` of a core `VerifiedAsm.Call.Signature`, giving a `Call.CallLayout`;
 * varargs: `Varargs.Start.ofSignature : Signature → Except String Start`, `Varargs.Addr` (a base
   register and an `Int` displacement), `Varargs.StartOps.check va save cfa scratch`,
-  `Varargs.start s o : Program` and `StartOps.clobbers o`;
+  `Varargs.start s o`, a Kraken directive list (`_root_.Program` on x86-64,
+  `Kraken.AArch64.Program` on AArch64; not the sectioned `X86Asm.Program`/`AArch64Asm.Program`),
+  and `StartOps.clobbers o`;
 * fragments: each architecture's `Clobbers`, `machine`, `Fragment`, `Verified` and `Linked`, its
   `guardedMachine` and `resolverMachine`, and the core's `Verified.seq`, `Linked.seq` and `GRun`
   over them.
@@ -828,24 +830,30 @@ constructors are each ABI's registers, `Varargs.StartOps.check`'s `Scratch` is x
 `Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18.
 
 `scripts/check-parity.py` (CI step "Architecture parity", in both jobs) prints every name with
-`scripts/Parity.lean` (`lake env lean --run`, from the built libraries) and fails if a name is
-missing on an architecture its row does not mark specific, or is declared in another module,
-if a mark is stale (the name exists on both), if a printed signature differs from the table's,
+`scripts/Parity.lean` (`lake env lean --run`, from the built libraries), in the environment a
+downstream `module` gets from `public import X86Asm` or `public import AArch64Asm` (imported at
+the exported level, one umbrella at a time). It fails if an architecture's umbrella does not
+export a name its row does not mark specific to the other (a core name must be exported by
+both), if the name is declared in another module than the row's, if a mark is stale (the other
+umbrella exports the name), if a printed signature differs from the table's,
 or if the two differ without a `differs:` reason (or agree despite one). `--self-test` also
 injects such faults into the table and checks that each is caught. A change to an entry point's
 shape therefore changes the table, in the same commit. Later milestones add their rows.
 
-Two tests in `tests/ModuleUse.lean` complement it. Its examples use each entry point from a
+Two tests complement it. The examples of `tests/ModuleUse.lean` use each entry point from a
 downstream `module` on both architectures, by `decide`, `rfl` or applying a contract (AArch64's
 `FrameInv`, `FrameInvS`, `CallRule` and `StartContract`, x86-64's `FrameInv`), so they fail to
-elaborate if an entry point is missing or its body hidden. Its **shape test** is one consumer,
+elaborate if an entry point is missing or its body hidden. The **shape test**,
+`tests/ParityShape.lean` (library `ParityShape`, in `lake test` and the audit), is one consumer,
 the local macro `parity_consumer ns`, whose body is the same source text for both architectures,
-instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm` from the public imports
-alone: it checks a `FrameConfig` with one slot and a saved register, builds `Frame.function cfg
+instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm` in a module that imports
+those two umbrellas and nothing else: it checks a `FrameConfig` with one slot and a saved register, builds `Frame.function cfg
 "f" [.code f₁, .earlyReturn, .code f₂]`, classifies a variadic `Signature`, and emits
 `Varargs.start s o` for `Start.ofSignature` and `StartOps.check` of three `Addr`s, reading
-`StartOps.clobbers o`. Only the fragments, the base registers and the scratch are passed in, so
-a difference in an entry point's name, argument order, argument types or constructor names fails
+`StartOps.clobbers o` and checking that the operands it gets back are the three distinct
+inputs in their positions (`va`, `save`, `cfa` all have type `Addr`, so a swap would otherwise
+elaborate). Only the fragments, the base registers and the scratch are passed in, so a
+difference in an entry point's name, argument order, argument types or constructor names fails
 to elaborate in one instance.
 
 ## Object output

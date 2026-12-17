@@ -5,18 +5,21 @@
 
 Reads the parity table `tests/parity.txt` and checks, against the built libraries, that
 
-* every entry point it names exists, declared in the module the table gives, for both
-  architectures (`X86Asm.NAME` and `AArch64Asm.NAME`), or for the one architecture a row marks
-  architecture-specific (`only ARCH: REASON`), the name then being absent from the other;
+* every entry point it names is exported by the architecture's umbrella module, as a downstream
+  `module` sees it after `public import X86Asm` or `public import AArch64Asm`, and is declared
+  in the module the table gives, for both architectures (`X86Asm.NAME` and `AArch64Asm.NAME`; a
+  core name must be exported by both), or for the one architecture a row marks
+  architecture-specific (`only ARCH: REASON`), the other umbrella then not exporting it;
 * the two printed signatures agree once the architecture namespaces are normalised away, or
   else the row lists the allowed difference (`differs: REASON`);
 * the printed signature (and constructors, and a type abbreviation's definition) is the one the
   table records, so that a change to an entry point's shape changes the table.
 
-The signatures come from `scripts/Parity.lean`, run with `lake env lean --run`, which needs the
-libraries built (`lake build`). Normalisation deletes the namespace prefixes `X86Asm.`,
-`AArch64Asm.` and `Kraken.AArch64.` (Kraken's x86-64 names are in the root namespace) and
-writes `ARCH` for the architectures `x86_64` and `aarch64`.
+The signatures come from `scripts/Parity.lean`, run with `lake env lean --run` once per
+umbrella, which imports it at the exported level and needs the libraries built (`lake build`).
+Normalisation deletes the namespace prefixes `X86Asm.`, `AArch64Asm.` and `Kraken.AArch64.`
+(Kraken's x86-64 names are in the root namespace) and writes `ARCH` for the architectures
+`x86_64` and `aarch64`.
 
 Table format: `#` starts a comment line. A row starts with `== NAME`; its lines are
   x86_64 MODULE | aarch64 MODULE   the declaring module (NAME relative to the namespace)
@@ -29,7 +32,8 @@ Table format: `#` starts a comment line. A row starts with `== NAME`; its lines 
 
 Usage: scripts/check-parity.py [--self-test] [TABLE]
   --self-test: also check that the check fails on injected faults (a mark removed, a type
-  changed, a difference not listed, a module or name wrong, a stale mark or difference).
+  changed, a difference not listed, a module or name wrong, a stale mark on either
+  architecture, a stale difference).
 """
 import os
 import re
@@ -101,11 +105,12 @@ def normalise(s):
     return re.sub(r"(?<![\w.'])(x86_64|aarch64)(?![\w'])", "ARCH", s)
 
 
-def query(modules, names):
-    """`scripts/Parity.lean`'s description of each name: None if missing, else (module, the
+def query(umbrella, names):
+    """`scripts/Parity.lean`'s description of each name in the environment a downstream `module`
+    gets from `public import UMBRELLA`: None if missing there, else (the declaring module, the
     normalised shape lines as (kind, text))."""
     cmd = ["lake", "env", "lean", "--run", os.path.join("scripts", "Parity.lean"),
-           *sorted(modules), "--", *sorted(names)]
+           umbrella, "--", *sorted(names)]
     p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if p.returncode != 0:
         sys.stderr.write(p.stdout + p.stderr)
@@ -131,7 +136,8 @@ def query(modules, names):
 
 
 def check(rows, decls):
-    """The errors of the table `rows` against the declarations `decls` (from `query`)."""
+    """The errors of the table `rows` against the declarations `decls`: for each architecture,
+    what its umbrella exports (`query`). A core row's name must be exported by both."""
     errs = []
     seen = set()
     for r in rows:
@@ -144,7 +150,9 @@ def check(rows, decls):
             if set(r.modules) != {"core"} or r.only or r.differs:
                 errs.append(f"{where}: a core row has its one module only")
                 continue
-            arches = ["core"]
+            arches = list(ARCHS)
+            names = {a: r.name for a in ARCHS}
+            mods = {a: r.modules["core"] for a in ARCHS}
         else:
             listed = [a for a in ARCHS if a in r.modules]
             if r.only:
@@ -153,24 +161,25 @@ def check(rows, decls):
                     errs.append(f"{where}: marked `only {arch}` but lists modules for {listed}")
                     continue
                 other = [a for a in ARCHS if a != arch][0]
-                if decls.get(names[other]) is not None:
-                    errs.append(f"{where}: marked `only {arch}`, but {names[other]} exists: "
-                                f"give its module and drop the mark")
+                if decls[other].get(names[other]) is not None:
+                    errs.append(f"{where}: marked `only {arch}`, but {ARCHS[other]} exports "
+                                f"{names[other]}: give its module and drop the mark")
             else:
                 for a in ARCHS:
                     if a not in r.modules:
                         errs.append(f"{where}: no {a} entry point, and not marked "
                                     f"architecture-specific (`only ARCH: REASON`)")
             arches = [a for a in ARCHS if a in r.modules]
-        # Existence and module.
+            mods = r.modules
+        # Existence (in the umbrella's exports) and the declaring module.
         actual = {}
         for a in arches:
-            d = decls.get(names[a])
+            d = decls[a].get(names[a])
             if d is None:
-                errs.append(f"{where}: {names[a]} does not exist")
+                errs.append(f"{where}: {names[a]} is not exported by `public import {ARCHS[a]}`")
                 continue
-            if d[0] != r.modules[a]:
-                errs.append(f"{where}: {names[a]} is declared in {d[0]}, not {r.modules[a]}")
+            if d[0] != mods[a]:
+                errs.append(f"{where}: {names[a]} is declared in {d[0]}, not {mods[a]}")
             actual[a] = d[1]
         # Shapes.
         per_arch = any(x is not None for x, _, _ in r.shape)
@@ -216,7 +225,10 @@ def mutations(lines):
     sub("a listed difference removed", r"^differs: .*\n", "")
     sub("a module wrong", r"^(== Frame\.function\nx86_64 +)X86Asm\.Frame\.Code", r"\1X86Asm.Frame.Spec")
     sub("an entry point missing", r"^== Frame\.function$", "== Frame.functionAt")
-    sub("a stale mark", r"^(== Frame\.function\n)x86_64 .*\n", r"\1only aarch64: none\n")
+    sub("a stale AArch64-only mark (X86Asm exports the name)",
+        r"^(== Frame\.function\n)x86_64 .*\n", r"\1only aarch64: none\n")
+    sub("a stale x86-64-only mark (AArch64Asm exports the name)",
+        r"^(== Frame\.function\nx86_64 .*\n)aarch64 .*\n", r"\1only x86_64: none\n")
     sub("a difference not taken up", r"^type@aarch64 ", "type@x86_64 ")
     sub("a stale difference", r"^(== Frame\.function\n)", r"\1differs: none\n")
     return out
@@ -230,14 +242,13 @@ def main(argv):
         lines = f.readlines()
     variants = [("the table", lines)] + (mutations(lines) if self_test else [])
     parsed = []
-    modules, names = set(), set()
+    names = set()
     for desc, ls in variants:
         rows, errs = parse(ls)
         parsed.append((desc, rows, errs))
         for r in rows:
-            modules.update(r.modules.values())
             names.update(full_names(r).values())
-    decls = query(modules, names)
+    decls = {a: query(ns, names) for a, ns in ARCHS.items()}
     desc, rows, errs = parsed[0]
     errs = errs + check(rows, decls)
     for e in errs:
