@@ -470,7 +470,8 @@
       `FrameConfig.checked`. Proved for every configuration: `shape_spec`, `geometry_spec`,
       the slot theorems (`slots_disjoint`, `slot_aligned`, `slot_within`, `slot_addr_aligned`,
       `outgoing_first`, `slot_ge_out`), the alignment of `sp` after every step
-      (`prologue_aligned`, `epilogue_aligned`, `realign_aligned`) and `epilogue_returns`,
+      (`prologue_aligned`, `epilogue_aligned`, `realign_aligned`), `epilogue_returns` (exact:
+      no upward move passes the entry `sp`), `realign_step`,
       encodability (`push_imm_ok`, `save_offsets_ok`, `alloc_encodable`), `gpSave_end`,
       `areas_disjoint` (the areas tile `[B, E)`), `realignGap_le`/`realignGap_max`, `noWrap` and
       `check_static`. `tests/A64FrameTests.lean` (`lake test`) has `#guard`s for every shape

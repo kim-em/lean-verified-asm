@@ -36,7 +36,7 @@ There are five shapes (`Shape`, `shape`; `shape_spec` states their conditions):
 | `noRecord` | no record, `N > 0` | `sub sp, sp, #P`, `alloc A_b` | E − N | — | B |
 | `onePush` | record, no realignment, no outgoing area, `N ≤ 504` | `stp x29, x30, [sp, #-N]!` | E − N | B | B + 16 |
 | `twoStep` | record, no realignment, otherwise | `stp x29, x30, [sp, #-P]!`, `alloc A_b` | E − N | E − P | B |
-| `realigned` | realignment | `stp x29, x30, [sp, #-P]!`, then `and sp, x16, #-2^k` with x16 = sp − A_b | alignDown (E − N) 2^k | E − P | B |
+| `realigned` | realignment | `stp x29, x30, [sp, #-P]!`, then x16 := sp − A_b (`Adjust.fromSp`, `mov x16, sp` when `A_b = 0`) and `and sp, x16, #-2^k` | alignDown (E − N) 2^k | E − P | B |
 
 A function has a frame record when it has a frame pointer or makes calls (`record`): the
 plan's decision that non-leaf functions always save `x29` and `x30` as a pair. The callee-saved
@@ -47,9 +47,12 @@ record the frame pointer when there is one.
 `Geometry` (`geometry cfg`) holds every address the emitter (step 17.4), the CFI, `va_start`
 (step 17.7) and the contracts (step 17.5) read, so none of them recomputes one. Its `prologue`
 and `epilogue` are the instructions that move `sp` or set the frame pointer (`Step`), with the
-CFA after each (`cfaAt`, `cfaLeaveAt`). `Adjust` gives how `sp` is moved by a constant: one
-12-bit immediate, a shifted immediate and a second one, or `movz`/`movk x16` and an
-extended-register `sub`/`add`.
+CFA after each (`cfaAt`, `cfaLeaveAt`). Each step carries its operands, so the emitter lowers
+the steps without going back to the configuration: `Adjust` gives how `sp` is moved by a
+constant (one 12-bit immediate, a shifted immediate and a second one, or `movz`/`movk x16` and
+an extended-register `sub`/`add`), and `Step.realign a k` the computation of `x16` and the
+mask `-2^k`. The slot offsets are computed once, in one pass (`slotOffsets`, indexed by slot;
+`Geometry.slotOff` and `layout` read it).
 
 Proved here, for every configuration:
 * shapes and geometry: `shape_spec` and `geometry_spec`;
@@ -59,7 +62,8 @@ Proved here, for every configuration:
   `epilogue_aligned` (the distance from `E` to `sp` is a multiple of 16 after every step, so `sp`
   is 16-byte aligned after every prologue and epilogue instruction, adjustments with no `sp`
   access included); `realign_aligned` for the realigned `sp`; `epilogue_returns` (the epilogue
-  undoes the prologue); `bodyBase_spec`;
+  undoes the prologue exactly: no upward move passes the entry `sp`); `realign_step` (the
+  realignment's operands); `bodyBase_spec`;
 * encodability: `push_imm_ok`, `save_offsets_ok`, `alloc_encodable`;
 * the extent: `gpSave_end` and `areas_disjoint` (the areas and the padding tile `[B, E)`);
 * realignment: `realignGap_le`, `realignGap_max`;
@@ -80,12 +84,18 @@ def alignDown (x a : Nat) : Nat := x - x % a
 
 /-! ## Moving `sp` by a constant -/
 
-/-- How a constant `n` is added to or subtracted from `sp` (or, in the realignment, computed into
-`x16` from `sp`):
+/-- How a constant `n` is subtracted from or added to `sp`, in place (`Step.down`, `Step.up`):
 * `none`: `n = 0`, nothing;
-* `imm n`: `n < 2^12`, one `sub`/`add` (immediate);
-* `shifted hi lo`: `n < 2^24`, `#hi, lsl #12` and then `#lo`, the second omitted when `lo = 0`;
-* `reg n`: `movz`/`movk x16` (`movParts n`), then `sub`/`add` (extended register, `uxtx`). -/
+* `imm n`: `n < 2^12`, `sub sp, sp, #n` (or `add`);
+* `shifted hi lo`: `n < 2^24`, `sub sp, sp, #hi, lsl #12`, then `sub sp, sp, #lo`, the second
+  omitted when `lo = 0` (a deallocation runs them in reverse, with `add`);
+* `reg n`: `movz`/`movk x16` (`movParts n`), then `sub sp, sp, x16, uxtx` (or `add`).
+
+In the realignment (`Step.realign`) an `Adjust` computes `x16 := sp − n` instead, and is never
+`none` (`fromSp`):
+* `imm n`: `sub x16, sp, #n`, which for `n = 0` is `mov x16, sp`;
+* `shifted hi lo`: `sub x16, sp, #hi, lsl #12`, then `sub x16, x16, #lo` unless `lo = 0`;
+* `reg n`: `movz`/`movk x16` (`movParts n`), then `sub x16, sp, x16, uxtx`. -/
 inductive Adjust where
   | none
   | imm (n : Nat)
@@ -197,6 +207,24 @@ theorem pieces_mod16 {n : Nat} (h : n % 16 = 0) : ∀ d ∈ (of n).pieces, d % 1
       · simp only [List.mem_singleton] at hd; omega
   · simp only [pieces, List.mem_singleton] at hd; omega
 
+/-- The adjustment that computes `x16 := sp − n` in the realignment: `of n`, but `imm 0`
+(`sub x16, sp, #0`, that is `mov x16, sp`) for `n = 0`, so that `x16` always holds the value to
+realign. -/
+def fromSp (n : Nat) : Adjust := if n = 0 then .imm 0 else of n
+
+theorem fromSp_ne_none (n : Nat) : fromSp n ≠ .none := by
+  unfold fromSp of; split <;> (repeat' split) <;> simp_all
+
+theorem fromSp_encodable {n : Nat} (h : n < 2 ^ 64) : (fromSp n).Encodable := by
+  unfold fromSp; split
+  · exact (by decide : (0 : Nat) < 2 ^ 12)
+  · exact alloc_encodable h
+
+theorem fromSp_pieces_sum (n : Nat) : (fromSp n).pieces.sum = n := by
+  unfold fromSp; split
+  · subst_vars; rfl
+  · exact pieces_sum n
+
 end Adjust
 
 /-- The offsets of `stp`/`ldp` (signed offset, pre- and post-index) are a 7-bit signed multiple of
@@ -234,8 +262,10 @@ inductive Step where
   | down (n : Nat)
   /-- `add x29, sp, #0`: the frame pointer. -/
   | setFp
-  /-- `x16 := sp − A_b` (an `Adjust`), then `and sp, x16, #-2^k`. -/
-  | realign
+  /-- `x16 := sp − n` by the adjustment `a` (`Adjust.fromSp n`, never `none`: `mov x16, sp`
+  when `n = 0`), then `and sp, x16, #-2^k`, that is `sp := alignDown (sp − n) (2^k)`. The mask
+  `-2^k` is the logical immediate of 64 − `k` ones and `k` zeros. -/
+  | realign (a : Adjust) (k : Nat)
   /-- `add sp, x29, #0`. -/
   | fromFp
   /-- `add sp, sp, …`: move `sp` up by `n`. -/
@@ -250,7 +280,7 @@ namespace Step
 move it). -/
 def amount : Step → Nat
   | .pushRecord n | .down n | .up n | .popRecord n => n
-  | .setFp | .realign | .fromFp => 0
+  | .setFp | .realign .. | .fromFp => 0
 
 /-- The step's effect on the tracked state. While the CFA is `sp`-based, its offset follows
 `sp`; `setFp` bases it on `x29`, and `fromFp` and `popRecord` (which reloads `x29`) back on
@@ -260,7 +290,7 @@ def apply : Step → Track → Track
     ⟨t.depth + n, if t.cfa.reg = dwarfSp then ⟨dwarfSp, t.depth + n⟩ else t.cfa⟩
   | .up n, t => ⟨t.depth - n, if t.cfa.reg = dwarfSp then ⟨dwarfSp, t.depth - n⟩ else t.cfa⟩
   | .setFp, t => ⟨t.depth, ⟨dwarfFp, t.depth⟩⟩
-  | .realign, t => t
+  | .realign .., t => t
   | .fromFp, t => ⟨t.cfa.offset, ⟨dwarfSp, t.cfa.offset⟩⟩
   | .popRecord n, t => ⟨t.depth - n, ⟨dwarfSp, t.depth - n⟩⟩
 
@@ -321,6 +351,46 @@ theorem run_aligned (l : List Step) (hl : ∀ s ∈ l, s.amount % 16 = 0) (t : T
         exact ⟨by omega, by omega⟩
     exact ih (fun s hs => hl s (List.mem_cons_of_mem _ hs)) _ h1.1 h1.2
 
+/-- The step runs as `apply` models it from `t`: an upward move by at most the depth, so that
+`sp` never passes `E` (`apply`'s subtraction never truncates), and `fromFp` only while the CFA
+is `x29`-based, so that `x29 = E − offset`. -/
+def Fits : Step → Track → Prop
+  | .up n, t | .popRecord n, t => n ≤ t.depth
+  | .fromFp, t => t.cfa.reg = dwarfFp
+  | _, _ => True
+
+/-- Every step of a sequence fits, from the state the earlier ones reach. -/
+def RunFits : List Step → Track → Prop
+  | [], _ => True
+  | s :: l, t => s.Fits t ∧ RunFits l (s.apply t)
+
+theorem runFits_append (l₁ l₂ : List Step) (t : Track) :
+    RunFits (l₁ ++ l₂) t ↔ RunFits l₁ t ∧ RunFits l₂ (run l₁ t) := by
+  induction l₁ generalizing t with
+  | nil => simp [RunFits]
+  | cons s l ih => simp [RunFits, ih, and_assoc]
+
+theorem runFits_up_sp (l : List Nat) (d : Nat) (h : l.sum ≤ d) :
+    RunFits (l.map .up) ⟨d, ⟨dwarfSp, d⟩⟩ := by
+  induction l generalizing d with
+  | nil => trivial
+  | cons x l ih =>
+    simp only [List.sum_cons] at h
+    refine ⟨show x ≤ d by omega, ?_⟩
+    simp only [apply, ↓reduceIte]
+    exact ih _ (by omega)
+
+theorem runFits_up_fp (l : List Nat) (d f : Nat) (h : l.sum ≤ d) :
+    RunFits (l.map .up) ⟨d, ⟨dwarfFp, f⟩⟩ := by
+  have hne : ¬dwarfFp = dwarfSp := by decide
+  induction l generalizing d with
+  | nil => trivial
+  | cons x l ih =>
+    simp only [List.sum_cons] at h
+    refine ⟨show x ≤ d by omega, ?_⟩
+    simp only [apply, hne, ↓reduceIte]
+    exact ih _ (by omega)
+
 end Step
 
 /-! ## Shapes and sizes -/
@@ -339,6 +409,59 @@ inductive Area where
 def Tiles : List (Area × Nat × Nat) → Nat → Nat → Prop
   | [], a, b => a = b
   | (_, s, n) :: rest, a, b => s = a ∧ Tiles rest (s + n) b
+
+/-! ## Placing the slots in linear time -/
+
+/-- `place` over slots given with their indices: each at the next multiple of its alignment.
+It reads no list by index, so placing `n` slots takes `O(n)` steps (`placeSpecs_map`: it is
+the core's `place`). -/
+def placeSpecs : List (Nat × SlotSpec) → Nat → List (Nat × Nat)
+  | [], _ => []
+  | (i, s) :: ps, cur => (i, alignUp cur s.align) :: placeSpecs ps (alignUp cur s.align + s.size)
+
+/-- The end of `placeSpecs`. -/
+def placeEndSpecs : List (Nat × SlotSpec) → Nat → Nat
+  | [], cur => cur
+  | (_, s) :: ps, cur => placeEndSpecs ps (alignUp cur s.align + s.size)
+
+theorem placeSpecs_map (slots : List SlotSpec) (l : List Nat) (cur : Nat) :
+    placeSpecs (l.map fun i => (i, slotAt slots i)) cur = place slots l cur := by
+  induction l generalizing cur with
+  | nil => rfl
+  | cons i l ih => simp [placeSpecs, place, ih]
+
+theorem placeEndSpecs_map (slots : List SlotSpec) (l : List Nat) (cur : Nat) :
+    placeEndSpecs (l.map fun i => (i, slotAt slots i)) cur = placeEnd slots l cur := by
+  induction l generalizing cur with
+  | nil => rfl
+  | cons i l ih => simp [placeEndSpecs, placeEnd, ih]
+
+theorem foldr_set_size (l : List (Nat × Nat)) (a : Array Nat) :
+    (l.foldr (fun p a => a.setIfInBounds p.1 p.2) a).size = a.size := by
+  induction l with
+  | nil => rfl
+  | cons p l ih => simp [ih]
+
+theorem foldr_set_getD (l : List (Nat × Nat)) (a : Array Nat) (hk : ∀ p ∈ l, p.1 < a.size)
+    (i : Nat) :
+    (l.foldr (fun p a => a.setIfInBounds p.1 p.2) a).getD i 0 = (l.lookup i).getD (a.getD i 0) := by
+  induction l with
+  | nil => rfl
+  | cons p l ih =>
+    obtain ⟨j, o⟩ := p
+    have hj := hk _ List.mem_cons_self
+    have ih := ih (fun p hp => hk p (List.mem_cons_of_mem _ hp))
+    simp only [List.foldr_cons, List.lookup]
+    by_cases hij : i = j
+    · subst hij
+      simp [Array.getD, foldr_set_size, hj]
+    · have : (i == j) = false := by simpa using hij
+      simp only [this]
+      rw [← ih]
+      simp only [Array.getD, Array.size_setIfInBounds]
+      split
+      · rename_i h; exact Array.getElem_setIfInBounds_ne h (Ne.symm hij)
+      · rfl
 
 namespace FrameConfig
 
@@ -390,17 +513,36 @@ def localOrder : List Nat :=
 bottom), then the others. -/
 def order : List Nat := cfg.outOrder ++ cfg.localOrder
 
-/-- `(index, offset)` of every slot, offsets from the body base. -/
-def placement : List (Nat × Nat) := place cfg.slots cfg.order 0
+/-- The slots with their indices, in index order. -/
+def indexed : List (Nat × SlotSpec) := cfg.slots.zipIdx.map fun p => (p.2, p.1)
+
+/-- The outgoing-argument slots, with their indices (`outSpecs_eq`: `outOrder`'s). -/
+def outSpecs : List (Nat × SlotSpec) :=
+  cfg.indexed.filter fun p => p.2.purpose == .outgoingArgs
+
+/-- The other slots, with their indices. -/
+def localSpecs : List (Nat × SlotSpec) :=
+  cfg.indexed.filter fun p => p.2.purpose != .outgoingArgs
+
+/-- `(index, offset)` of every slot, offsets from the body base, in placement order (`order`;
+`placement_def`: it is the core's `place cfg.slots cfg.order 0`). -/
+def placement : List (Nat × Nat) := placeSpecs (cfg.outSpecs ++ cfg.localSpecs) 0
 
 /-- The outgoing-argument extent: the end of the outgoing-argument slots. -/
-def out : Nat := placeEnd cfg.slots cfg.outOrder 0
+def out : Nat := placeEndSpecs cfg.outSpecs 0
 
 /-- The end of the body's slots. -/
-def bodyEnd : Nat := placeEnd cfg.slots cfg.order 0
+def bodyEnd : Nat := placeEndSpecs (cfg.outSpecs ++ cfg.localSpecs) 0
 
-/-- The offset of slot `i` from the body base. -/
+/-- The offset of slot `i` from the body base (0 out of range). This is the specification;
+`slotOffsets` holds all of them, computed once. -/
 def slotOff (i : Nat) : Nat := (cfg.placement.lookup i).getD 0
+
+/-- Every slot's offset from the body base, indexed by slot (`slotOffsets_getD`: `slotOff`).
+One pass over the placement. -/
+def slotOffsets : Array Nat :=
+  cfg.placement.reverse.foldl (fun a p => a.setIfInBounds p.1 p.2)
+    (Array.replicate cfg.slots.length 0)
 
 /-- The body area: its slots, outgoing area included, rounded up to 16. -/
 def A_b : Nat := alignUp cfg.bodyEnd 16
@@ -462,7 +604,7 @@ def prologue : List Step :=
   | .onePush => .pushRecord cfg.N :: (if cfg.fp then [.setFp] else [])
   | .twoStep =>
     .pushRecord cfg.P :: ((if cfg.fp then [.setFp] else []) ++ (Adjust.of cfg.A_b).pieces.map .down)
-  | .realigned => [.pushRecord cfg.P, .setFp, .realign]
+  | .realigned => [.pushRecord cfg.P, .setFp, .realign (Adjust.fromSp cfg.A_b) cfg.maxLog2Align]
 
 /-- The epilogue's steps (the `ret` aside). The saved registers are reloaded before the last. -/
 def epilogue : List Step :=
@@ -617,9 +759,31 @@ theorem placeEnd_append (slots : List SlotSpec) (l₁ l₂ : List Nat) (cur : Na
   | cons i is ih => simp [placeEnd, ih]
 
 /-- The placement: the outgoing-argument slots from 0, then the others from `out`. -/
+theorem indexed_eq : cfg.indexed = (List.range cfg.slots.length).map fun i => (i, slotAt cfg.slots i) := by
+  apply List.ext_getElem
+  · simp [indexed]
+  · intro n h₁ h₂
+    simp [indexed, slotAt, List.getElem?_eq_getElem (by simpa [indexed] using h₁)]
+
+theorem outSpecs_eq : cfg.outSpecs = cfg.outOrder.map fun i => (i, slotAt cfg.slots i) := by
+  rw [outSpecs, indexed_eq, List.filter_map]; rfl
+
+theorem localSpecs_eq : cfg.localSpecs = cfg.localOrder.map fun i => (i, slotAt cfg.slots i) := by
+  rw [localSpecs, indexed_eq, List.filter_map]; rfl
+
+theorem placement_def : cfg.placement = place cfg.slots cfg.order 0 := by
+  rw [placement, outSpecs_eq, localSpecs_eq, ← List.map_append, placeSpecs_map]; rfl
+
+theorem out_def : cfg.out = placeEnd cfg.slots cfg.outOrder 0 := by
+  rw [out, outSpecs_eq, placeEndSpecs_map]
+
+theorem bodyEnd_def : cfg.bodyEnd = placeEnd cfg.slots cfg.order 0 := by
+  rw [bodyEnd, outSpecs_eq, localSpecs_eq, ← List.map_append, placeEndSpecs_map]; rfl
+
+/-- The placement: the outgoing-argument slots from 0, then the others from `out`. -/
 theorem placement_eq :
-    cfg.placement = place cfg.slots cfg.outOrder 0 ++ place cfg.slots cfg.localOrder cfg.out :=
-  place_append _ _ _ _
+    cfg.placement = place cfg.slots cfg.outOrder 0 ++ place cfg.slots cfg.localOrder cfg.out := by
+  rw [placement_def, out_def]; exact place_append _ _ _ _
 
 theorem order_mem {i : Nat} (hi : i < cfg.slots.length) : i ∈ cfg.order := by
   simp only [order, outOrder, localOrder, List.mem_append, List.mem_filter, List.mem_range]
@@ -628,7 +792,7 @@ theorem order_mem {i : Nat} (hi : i < cfg.slots.length) : i ∈ cfg.order := by
 theorem mem_placement {i : Nat} (hi : i < cfg.slots.length) :
     (i, cfg.slotOff i) ∈ cfg.placement := by
   have hs := lookup_isSome (l := cfg.placement) (i := i)
-    (by rw [placement, place_fst]; exact cfg.order_mem hi)
+    (by rw [placement_def, place_fst]; exact cfg.order_mem hi)
   obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp hs
   rw [slotOff, ho]
   exact mem_of_lookup ho
@@ -638,20 +802,22 @@ theorem slots_disjoint {i j : Nat} (hi : i < cfg.slots.length) (hj : j < cfg.slo
     (hij : i ≠ j) :
     cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.slotOff j ∨
       cfg.slotOff j + (slotAt cfg.slots j).size ≤ cfg.slotOff i :=
-  pairwise_or (place_pairwise cfg.slots cfg.order 0) (cfg.mem_placement hi)
-    (cfg.mem_placement hj) (fun h => hij (Prod.mk.inj h).1)
+  pairwise_or (place_pairwise cfg.slots cfg.order 0) (cfg.placement_def ▸ cfg.mem_placement hi)
+    (cfg.placement_def ▸ cfg.mem_placement hj) (fun h => hij (Prod.mk.inj h).1)
 
 /-- **Each slot offset is aligned.** -/
 theorem slot_aligned {i : Nat} (hi : i < cfg.slots.length) :
     cfg.slotOff i % (slotAt cfg.slots i).align = 0 :=
-  (mem_place cfg.slots cfg.order 0 _ (cfg.mem_placement hi)).2.1
+  (mem_place cfg.slots cfg.order 0 _ (cfg.placement_def ▸ cfg.mem_placement hi)).2.1
 
 theorem bodyEnd_le : cfg.bodyEnd ≤ cfg.A_b := le_alignUp _ (by decide)
 
 /-- **Each slot lies within the body area.** -/
 theorem slot_within {i : Nat} (hi : i < cfg.slots.length) :
     cfg.slotOff i + (slotAt cfg.slots i).size ≤ cfg.A_b :=
-  Nat.le_trans (mem_place cfg.slots cfg.order 0 _ (cfg.mem_placement hi)).2.2 cfg.bodyEnd_le
+  Nat.le_trans (cfg.bodyEnd_def ▸
+    (mem_place cfg.slots cfg.order 0 _ (cfg.placement_def ▸ cfg.mem_placement hi)).2.2)
+    cfg.bodyEnd_le
 
 /-- **The locals are above the outgoing area**: every slot that is not an outgoing-argument slot
 is at or above `out`. -/
@@ -668,9 +834,27 @@ theorem slot_ge_out {i : Nat} (hi : i < cfg.slots.length)
 
 theorem out_le_A_b : cfg.out ≤ cfg.A_b := by
   have h := placeEnd_append cfg.slots cfg.outOrder cfg.localOrder 0
-  have := le_placeEnd cfg.slots cfg.localOrder cfg.out
-  have := cfg.bodyEnd_le
-  unfold bodyEnd out order at *; omega
+  have h2 := le_placeEnd cfg.slots cfg.localOrder (placeEnd cfg.slots cfg.outOrder 0)
+  have h3 := cfg.bodyEnd_le
+  rw [bodyEnd_def] at h3; rw [out_def]; unfold order at h3; omega
+
+theorem placement_lt : ∀ p ∈ cfg.placement, p.1 < cfg.slots.length := by
+  intro p hp
+  have := List.mem_map_of_mem (f := Prod.fst) hp
+  rw [placement_def, place_fst] at this
+  simp only [order, outOrder, localOrder, List.mem_append, List.mem_filter, List.mem_range] at this
+  omega
+
+/-- **The offset table is `slotOff`**: `slotOffsets` has an entry per slot, and entry `i` is
+slot `i`'s offset (0 out of range, as `slotOff`). -/
+theorem slotOffsets_size : cfg.slotOffsets.size = cfg.slots.length := by
+  simp [slotOffsets, List.foldl_reverse, foldr_set_size]
+
+theorem slotOffsets_getD (i : Nat) : cfg.slotOffsets.getD i 0 = cfg.slotOff i := by
+  rw [slotOffsets, List.foldl_reverse, foldr_set_getD _ _ (by simpa using cfg.placement_lt), slotOff]
+  congr 1
+  simp only [Array.getD, Array.size_replicate]
+  split <;> simp
 
 /-- **Outgoing arguments at the bottom.** The first outgoing-argument slot is at offset 0 from
 the body base, where `sp` points in every shape that has an outgoing area. -/
@@ -687,7 +871,7 @@ theorem outgoing_first {i : Nat}
     have ha := (slotAt cfg.slots i).align_pos
     have h0 : alignUp 0 (slotAt cfg.slots i).align = 0 := by
       rw [alignUp, Nat.zero_add, Nat.div_eq_of_lt (by omega), Nat.zero_mul]
-    rw [placement, hrest]
+    rw [placement_def, hrest]
     simp [place, h0]
   rw [slotOff, this]; rfl
 
@@ -867,9 +1051,7 @@ theorem bodyTrack_spec :
 
 theorem dwarfFp_ne : ¬dwarfFp = dwarfSp := by decide
 
-/-- **The epilogue undoes the prologue**: from the body's state, it returns `sp` to `E`, with
-the CFA `sp + 0`. -/
-theorem epilogue_returns : Step.run cfg.epilogue cfg.bodyTrack = .entry := by
+theorem epilogue_run : Step.run cfg.epilogue cfg.bodyTrack = .entry := by
   have hA := Adjust.pieces_sum cfg.A_b
   have hN : cfg.N = cfg.P + cfg.A_b := rfl
   rw [bodyTrack_spec]
@@ -893,6 +1075,39 @@ theorem epilogue_returns : Step.run cfg.epilogue cfg.bodyTrack = .entry := by
       simp only [Step.run_cons, Step.run_nil, Step.apply, Track.entry, List.sum_reverse, hA]
       congr 2 <;> omega
   · simp [Step.run, Step.apply, Track.entry]
+
+/-- Every step of the epilogue fits: no upward move passes `E`, and `add sp, x29, #0` runs while
+the CFA is `x29`-based. -/
+theorem epilogue_fits : Step.RunFits cfg.epilogue cfg.bodyTrack := by
+  have hA := Adjust.pieces_sum cfg.A_b
+  have hN : cfg.N = cfg.P + cfg.A_b := rfl
+  rw [bodyTrack_spec]
+  unfold epilogue
+  cases cfg.shape
+  · trivial
+  · dsimp only
+    rw [Step.runFits_append, Step.run_up_sp, List.sum_reverse, hA]
+    refine ⟨Step.runFits_up_sp _ _ (by rw [List.sum_reverse, hA]; omega), ?_⟩
+    split
+    · trivial
+    · exact ⟨show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
+  · exact ⟨Nat.le_refl _, trivial⟩
+  · dsimp only
+    split
+    · rw [Step.runFits_append, Step.run_up_fp, List.sum_reverse, hA]
+      exact ⟨Step.runFits_up_fp _ _ _ (by rw [List.sum_reverse, hA]; omega),
+        show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
+    · rw [Step.runFits_append, Step.run_up_sp, List.sum_reverse, hA]
+      exact ⟨Step.runFits_up_sp _ _ (by rw [List.sum_reverse, hA]; omega),
+        show cfg.P ≤ cfg.N - cfg.A_b by omega, trivial⟩
+  · exact ⟨rfl, Nat.le_refl _, trivial⟩
+
+/-- **The epilogue undoes the prologue, exactly**: from the body's state, every step fits (no
+upward move passes `E`, so none is truncated), and the epilogue returns `sp` to `E`, with the
+CFA `sp + 0`. -/
+theorem epilogue_returns :
+    Step.RunFits cfg.epilogue cfg.bodyTrack ∧ Step.run cfg.epilogue cfg.bodyTrack = .entry :=
+  ⟨cfg.epilogue_fits, cfg.epilogue_run⟩
 
 /-- **The body base**: `B + 16` in `onePush`, where the record is at `B`, and `B` otherwise. -/
 theorem bodyBase_spec : cfg.bodyBase = if cfg.shape = .onePush then 16 else 0 := rfl
@@ -1033,6 +1248,21 @@ theorem check_static :
 theorem valid_N (h : cfg.valid = true) : cfg.N < 2 ^ 31 := by
   have := (cfg.check_static.1 h).2.2.2.2.2; omega
 
+
+/-- **The realignment step carries its operands**: in `realigned`, the prologue's last step
+computes `x16 := sp − A_b` by `Adjust.fromSp A_b` (never `none`: `mov x16, sp` for an empty
+body area, its pieces adding up to `A_b`, encodable) and masks with `-2^k` for the largest slot
+alignment `2^k`, `5 ≤ k` (`k ≤ 12` in a valid configuration). -/
+theorem realign_step (h : cfg.shape = .realigned) :
+    cfg.prologue = [.pushRecord cfg.P, .setFp, .realign (Adjust.fromSp cfg.A_b) cfg.maxLog2Align] ∧
+    Adjust.fromSp cfg.A_b ≠ .none ∧ (Adjust.fromSp cfg.A_b).pieces.sum = cfg.A_b ∧
+    (cfg.A_b < 2 ^ 64 → (Adjust.fromSp cfg.A_b).Encodable) ∧
+    5 ≤ cfg.maxLog2Align ∧ (cfg.valid = true → cfg.maxLog2Align ≤ 12) := by
+  have hre := cfg.shape_realigned h
+  refine ⟨by simp [prologue, h], Adjust.fromSp_ne_none _, Adjust.fromSp_pieces_sum _,
+    Adjust.fromSp_encodable, ?_, fun hv => (cfg.check_static.1 hv).2.2.2.1⟩
+  simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
+
 end FrameConfig
 
 /-- Every address of a frame, for the emitter, the CFI, `va_start` and the contracts. Offsets
@@ -1074,7 +1304,7 @@ structure Geometry where
   cfaAt : Nat → Cfa
   cfaLeaveAt : Nat → Cfa
 
-/-- The geometry of a frame. -/
+/-- The geometry of a frame. The slot offsets are computed once (`slotOffsets`). -/
 def geometry (cfg : FrameConfig) : Geometry where
   shape := cfg.shape
   N := cfg.N
@@ -1082,7 +1312,7 @@ def geometry (cfg : FrameConfig) : Geometry where
   A_b := cfg.A_b
   out := cfg.out
   bodyBase := cfg.bodyBase
-  slotOff := cfg.slotOff
+  slotOff := let offs := cfg.slotOffsets; fun i => offs.getD i 0
   outOff := 0
   recordFromE := cfg.recordFromE
   saveSlots := cfg.saveSlots
@@ -1096,6 +1326,9 @@ def geometry (cfg : FrameConfig) : Geometry where
   epilogue := cfg.epilogue
   cfaAt := cfg.cfaAt
   cfaLeaveAt := cfg.cfaLeaveAt
+
+theorem geometry_slotOff (cfg : FrameConfig) (i : Nat) :
+    (geometry cfg).slotOff i = cfg.slotOff i := cfg.slotOffsets_getD i
 
 namespace FrameConfig
 
@@ -1226,6 +1459,17 @@ def layout (cfg : FrameConfig) : FrameLayout where
   realign := cfg.realign
   saves := cfg.saves
   frameBytes := cfg.frameBytes
-  spOffsets := (List.range cfg.slots.length).map fun i => cfg.bodyBase + cfg.slotOff i
+  spOffsets := let b := cfg.bodyBase; cfg.slotOffsets.toList.map (b + ·)
+
+/-- Each slot's offset from `sp` in the body: `bodyBase + slotOff i`. -/
+theorem layout_spOffsets (cfg : FrameConfig) :
+    (layout cfg).spOffsets = (List.range cfg.slots.length).map fun i => cfg.bodyBase + cfg.slotOff i := by
+  apply List.ext_getElem
+  · simp [layout, cfg.slotOffsets_size]
+  · intro n h₁ h₂
+    have hn : n < cfg.slotOffsets.size := by simpa [layout] using h₁
+    simp only [layout, Array.getElem_toList, List.getElem_map, List.getElem_range]
+    rw [← cfg.slotOffsets_getD n]
+    simp [Array.getD, hn]
 
 end AArch64Asm.Frame

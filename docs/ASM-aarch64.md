@@ -2310,18 +2310,21 @@ frame pointer and realign `sp` after the saves, leaving a gap of at most `2^k �
 | `noRecord` | a leaf without a frame pointer | `sub sp, sp, #P`, the saves, then `A_b` more |
 | `onePush` | a record, no realignment, no outgoing area and `N ≤ 504` | `stp x29, x30, [sp, #-N]!`, the saves; the record at `sp`, the body above it |
 | `twoStep` | a record and no realignment, otherwise | `stp x29, x30, [sp, #-P]!`, the saves, then `A_b` more |
-| `realigned` | an over-aligned slot | as `twoStep`, then `and sp, x16, #-2^k` with `x16 = sp − A_b` |
+| `realigned` | an over-aligned slot | as `twoStep`, then `x16 = sp − A_b` (`mov x16, sp` when `A_b = 0`) and `and sp, x16, #-2^k` |
 
 `add x29, sp, #0` follows the saves when there is a frame pointer, so `x29` points at the record.
 An adjustment of `sp` by a constant (`Adjust`) is one 12-bit immediate, a shifted immediate and
 a second one below `2^24`, or `movz`/`movk x16` and an extended-register `sub`/`add` above.
 `Geometry.prologue` and `epilogue` list the instructions that move `sp` or set `x29` (`Step`),
-and `cfaAt`/`cfaLeaveAt` the CFA after each.
+each with its operands (the realignment's `Step.realign a k` holds the `x16` computation and
+the mask), and `cfaAt`/`cfaLeaveAt` the CFA after each, so the frame code lowers `Geometry`
+without going back to the configuration. The slot offsets are computed once, in one pass.
 
 The layout's theorems hold for every configuration (the module docstring lists them): the
 slots are disjoint, aligned (from the body's `sp`, for every 16-aligned `E`) and inside the body
 area, the outgoing area at its bottom; `sp` is 16-byte aligned after every step of the prologue
-and the epilogue, which undoes the prologue (`epilogue_returns`); the record push and pop, the
+and the epilogue, which undoes the prologue exactly, no upward move passing the entry `sp`
+(`epilogue_returns`); the record push and pop, the
 save offsets and every adjustment are encodable; the areas tile `[B, E)` (`areas_disjoint`);
 the realignment gap is at most `realignMax`, which is reached; no address of the frame wraps;
 and `check_static` says exactly what the check accepts. `tests/A64FrameTests.lean` pins the

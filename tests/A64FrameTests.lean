@@ -186,7 +186,7 @@ def realigned32 : FrameConfig :=
 #guard realigned32.shape == .realigned
 #guard realigned32.out == 8 && realigned32.slotOff 1 == 32 && realigned32.A_b == 64
 #guard realigned32.P == 16 && realigned32.N == 80 && realigned32.realignMax == 16
-#guard realigned32.prologue == [.pushRecord 16, .setFp, .realign]
+#guard realigned32.prologue == [.pushRecord 16, .setFp, .realign (.imm 64) 5]
 #guard realigned32.epilogue == [.fromFp, .popRecord 16]
 #guard cfas realigned32 == [sp 0, sp 16, fp 16, fp 16]
 #guard leaveCfas realigned32 == [fp 16, sp 16, sp 0]
@@ -198,6 +198,18 @@ def realigned32 : FrameConfig :=
   slotAddr realigned32 E 1 % 32 == 0 && realigned32.gap E ≤ 16 &&
     realigned32.bodyFromE E + realigned32.A_b + realigned32.gap E == E - realigned32.P
 #guard realigned32.gap 4096 == 16 && realigned32.gap 4112 == 0
+
+/-- A zero-sized 32-aligned slot: realigned with an empty body area, so `x16` is prepared by
+`mov x16, sp` (`sub x16, sp, #0`). -/
+def realignedEmpty : FrameConfig := { leaf := true, slots := [{ size := 0, log2Align := 5 }] }
+
+#guard realignedEmpty.shape == .realigned && realignedEmpty.A_b == 0
+#guard realignedEmpty.prologue == [.pushRecord 16, .setFp, .realign (.imm 0) 5]
+#guard returns realignedEmpty
+
+-- A big realigned body: `x16` through `movz`/`movk`.
+#guard ({ slots := [{ size := 2 ^ 24, log2Align := 6 }] } : FrameConfig).prologue ==
+  [.pushRecord 16, .setFp, .realign (.reg (2 ^ 24)) 6]
 
 /-- The page-aligned slot, the largest the check accepts. -/
 def realignedPage : FrameConfig := { slots := [{ size := 8, log2Align := 12 }] }
@@ -258,10 +270,27 @@ def va (ngrn : Nat) : FrameConfig := { saved := [.x19], start := some ⟨ngrn, 0
 #guard (FrameConfig.checked { slots := [{ size := 8 }] }).toBool
 #guard !(FrameConfig.checked { dynamic := true }).toBool
 
+/-! ## Exact restoration -/
+
+-- An overshoot does not fit: `popRecord 32` at depth 16 would leave `sp` above `E`.
+example : ¬Step.RunFits [.popRecord 32] ⟨16, sp 16⟩ := by
+  simp [Step.RunFits, Step.Fits]
+
+example : Step.RunFits [.up 16, .popRecord 16] ⟨32, sp 32⟩ := by
+  simp [Step.RunFits, Step.Fits, Step.apply]
+
 /-! ## `layout` -/
 
 #guard (layout outLocal).spOffsets == [16, 0]
 #guard (layout callerLocal).spOffsets == [16]
 #guard (layout realigned32).frameBytes == 80
+
+-- Many slots: the offsets are computed once, in one pass.
+def many : FrameConfig := { slots := (List.range 20000).map fun i =>
+  if i % 3 == 0 then { size := 8, purpose := .outgoingArgs } else { size := 4, log2Align := 2 } }
+
+#guard (layout many).spOffsets.length == 20000
+#guard (geometry many).slotOff 0 == 0 && (geometry many).slotOff 3 == 8
+#guard (geometry many).slotOff 1 == many.out && many.out == 8 * 6667
 
 end A64FrameTests
