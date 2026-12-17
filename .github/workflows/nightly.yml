@@ -72,6 +72,15 @@ jobs:
           for t in gcc as ld objdump objcopy readelf nm; do ln -sf "$(command -v aarch64-linux-gnu-$t)" "$d/$t"; done
           PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/aarch64/link-oracle.sh
 
+      - name: AArch64 frames harness (long, Ubuntu's AArch64 cross toolchain, under QEMU)
+        # Ten fresh seeds a night (from the run number), 2000 random frames each, with the cross
+        # tools the step above installed; the arm job runs four seeds of 150 natively on every
+        # push. Under QEMU the native SIGBUS self-test is skipped (run.sh says so).
+        run: |
+          d=$RUNNER_TEMP/aarch64-cross
+          PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+            tests/aarch64/frames/run.sh 2000 $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))
+
       - name: AT&T parser round trip (large, seeds 20261212 and run number)
         run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
 

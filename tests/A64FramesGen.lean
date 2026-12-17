@@ -1,0 +1,405 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Frame.Code
+import AArch64Asm.Interface
+
+/-!
+# AArch64 frames harness: generator
+
+`a64-frames-gen SEED COUNT OUTDIR` writes `OUTDIR/frames.s`, COUNT functions `gen_f0`, ... with
+random `FrameConfig`s and then the directed ones, each built with `Frame.function` and checked
+as a program of its own (`AArch64Asm.emit`, PIE), and `OUTDIR/frames_cases.h`, the table the C
+driver `tests/aarch64/frames/driver.c` runs (milestone 17, step 17.8).
+
+The random configurations cover every shape (`Shape`): slots of every purpose, alignments up to
+4096 (realigned frames), outgoing areas, callee-saved sets with duplicates, leaves, frame
+pointers, early epilogues, and the general-purpose save area of a variadic function at every
+NGRN from 0 to 8 (`FrameConfig.start`; `va_start` itself is step 17.7's, and step 17.9's
+harness adds its cases). The directed cases add the fixed `onePush` and `noRecord` cases of
+step 17.3, an early return from every shape, and frames past 1 MiB and past 2^24 bytes (which the
+driver runs on a stack of their own).
+
+Each body (between the generated prologue and epilogue):
+* checks that `x0`–`x7` still hold the arguments the driver passed (`regArg`) and `x8` exactly
+  the run's mode (`0x8000` on a normal run, `0x8001` on an early-return one, checked on each
+  side of the early-return branch): the prologue writes none of them;
+* checks the general-purpose save area: `x_NGRN`–`x7` stored where `Geometry` puts them, read
+  back from `x29` in a realigned frame and from `sp` otherwise;
+* overwrites every callee-saved register the prologue saved, `x30` when there is a record, and
+  `x29` when there is a record but no frame pointer (`FnPart.mayWrite`);
+* writes a distinct byte pattern to every byte of every slot (both ends of a large allocation,
+  over 256 bytes), through the layout's offsets from `sp`, checks each slot's address is
+  aligned, and checks the general-purpose save area again;
+* with an early epilogue, returns early (`FnPart.earlyReturn`) when bit 0 of `x8` is set;
+* traps (`brk #0x7a1` or `udf #0x7a2`: the driver's handler checks `sp`'s alignment in the
+  `ucontext`, unwinds with `_Unwind_Backtrace`, and resumes after it), then checks the slots;
+* if not a leaf, writes the stack arguments of `frames_helper{n}` (`n` ≤ 4, the 8-byte words of
+  the outgoing area) at `sp`, calls it with `x0` = the case's number through `CodeModel.call`
+  (a direct `bl`, or through the GOT with a null check), checks the slots again (the outgoing
+  ones aside), traps once more (with the other instruction), and checks the slots again.
+A failed check executes `brk #0xbad`, which the driver reports as a failure and resumes from.
+-/
+
+open VerifiedAsm AArch64Asm AArch64Asm.Frame VerifiedAsm.Frame Kraken.AArch64
+
+namespace A64FramesGen
+
+/-! ## Random numbers (xorshift64) -/
+
+abbrev Rand := StateM UInt64
+
+def next : Rand UInt64 := do
+  let mut x ← get
+  x := x ^^^ (x <<< 13)
+  x := x ^^^ (x >>> 7)
+  x := x ^^^ (x <<< 17)
+  set x
+  return x
+
+def below (n : Nat) : Rand Nat := do
+  if n == 0 then return 0
+  return (← next).toNat % n
+
+def chance (num den : Nat) : Rand Bool := do return (← below den) < num
+
+def pick {α : Type} [Inhabited α] (xs : List α) : Rand α := do
+  return xs[← below xs.length]!
+
+def shuffle {α : Type} [Inhabited α] (xs : List α) : Rand (List α) := do
+  let mut arr := xs.toArray
+  for i in [0:arr.size] do
+    let j := i + (← below (arr.size - i))
+    let a := arr[i]!
+    arr := (arr.set! i arr[j]!).set! j a
+  return arr.toList
+
+/-! ## Cases -/
+
+structure Case where
+  cfg : FrameConfig
+  /-- An early epilogue, taken when the driver sets bit 0 of `x8`. -/
+  early : Bool
+  /-- Trap with `udf` rather than `brk`. -/
+  udf : Bool := false
+  /-- Call the helper through its GOT slot (`CodeModel.call` with `nullable`). -/
+  got : Bool := false
+
+def genCase : Rand Case := do
+  let leaf ← chance 1 3
+  let nslots ← below 6
+  let mut slots : List SlotSpec := []
+  for _ in [0:nslots] do
+    let size ← pick [0, 1, 2, 3, 4, 7, 8, 12, 16, 24, 32, 40]
+    let log2Align ← if (← chance 1 10) then pick [5, 6, 8, 12] else below 5
+    let purpose : SlotPurpose ← pick [SlotPurpose.local, .spill, .regSaveArea]
+    slots := slots ++ [({ size, log2Align, purpose } : SlotSpec)]
+  -- The helper's stack arguments (an outgoing area), sometimes in two slots.
+  if !leaf && (← chance 1 2) then
+    slots := slots ++ [({ size := ← pick [8, 16, 24, 32], purpose := .outgoingArgs } : SlotSpec)]
+    if ← chance 1 4 then
+      slots := slots ++ [({ size := 8, purpose := .outgoingArgs } : SlotSpec)]
+  -- Frames of more than a page, or of more than 4095 bytes of body (two-instruction allocations).
+  if ← chance 1 10 then
+    slots := slots ++ [({ size := ← pick [3000, 4090, 5000, 9000, 70000],
+                          log2Align := ← pick [3, 3, 4, 10, 12] } : SlotSpec)]
+  slots ← shuffle slots
+  let mut saved : List CalleeSaved := []
+  for r in CalleeSaved.all do
+    if ← chance 1 2 then saved := saved ++ [r]
+  saved ← shuffle saved
+  if (← chance 1 8) && !saved.isEmpty then saved := saved ++ [saved.head!]
+  let start ← if ← chance 1 3 then
+      pure (some ({ ngrn := ← below 9, stackOffset := 8 * (← below 3) } : Varargs.Start))
+    else pure none
+  let cfg : FrameConfig := { slots, saved, leaf, start, framePointer := ← chance 1 3 }
+  return { cfg, early := ← chance 1 3, udf := ← chance 1 2, got := ← chance 1 3 }
+
+/-! ## Instructions -/
+
+def ins {w} (op : Operation w) : Kraken.AArch64.Directive := Emit.ins op
+def xr (r : XReg) : RegOrZr .W64 := .low (.reg r) .W64
+def wr (r : XReg) : RegOrZr .W32 := .low (.reg r) .W32
+def xsp (r : XReg) : RegOrSp .W64 := .low (.reg r) .W64
+def wsp (r : XReg) : RegOrSp .W32 := .low (.reg r) .W32
+def xzr : RegOrZr .W64 := .low .XZR .W64
+def wzr : RegOrZr .W32 := .low .XZR .W32
+def lbl (l : String) : ConstExpr := .label l
+def int (n : Int) : ConstExpr := .int64 (.ofInt n)
+def at0 (r : XReg) : AddrExpr := { base := xsp r, off := .imm { imm := int 0, index := none } }
+def atSp (off : Nat) : AddrExpr := Frame.spAddr off
+
+/-- `movz`/`movk` putting `n` (below 2^64) into `x r`. -/
+def movImm (r : XReg) (n : Nat) : Code :=
+  match Adjust.movParts n with
+  | [] => [ins (.MOVZ (xr r) (int 0) .LSL0)]
+  | (v, s) :: rest =>
+    ins (.MOVZ (xr r) (int v) (Frame.movShift s)) ::
+      rest.map fun (v, s) => ins (.MOVK (xr r) (int v) (Frame.movShift s))
+
+/-- `x10 := base + off`, by an immediate below 4096 or through `x11`. -/
+def addrInto (base : RegOrSp .W64) (off : Nat) : Code :=
+  if off < 4096 then [ins (.ADD_e (xsp .X10) base (Frame.imm12 off))]
+  else movImm .X11 off ++ [ins (.ADD_e (xsp .X10) base
+    (.ext { reg := ⟨.W64, xr .X11⟩, ext := { type := .UXTX, amount := .E0 } }))]
+
+/-! ## Bodies -/
+
+/-- The driver's value of argument register `x i` in case `id`. -/
+def regArg (id i : Nat) : Nat := 0x4000 + (id * 9 + i) % 0x4000
+
+/-- The value of stack argument `k` of the helper call in case `id`. -/
+def stackArg (id k : Nat) : Nat := 0x8000 + (id * 5 + k) % 0x4000
+
+/-- The byte pattern of byte `j` of slot `i` in case `id`. -/
+def pattern (id i j : Nat) : Nat := (id * 7 + i * 37 + j * 11) % 251 + 1
+
+/-- The code of a body, with a counter for its labels. -/
+abbrev Gen := StateM Nat
+
+/-- A fresh label of case `id`. -/
+def fresh (id : Nat) : Gen String := do
+  let k ← get
+  set (k + 1)
+  return s!".Lg{id}_{k}"
+
+/-- After a comparison: on `cond` continue, else `brk #0xbad` (the driver reports it). -/
+def expect (id : Nat) (cond : CondCode) : Gen Code := do
+  let ok ← fresh id
+  return [ins (.B_cond cond (lbl ok)), ins (.BRK 0xbad), .label ok]
+
+/-- `x r` must equal `v` (put in `x12` by `movImm`). -/
+def expectReg (id : Nat) (r : XReg) (v : Nat) : Gen Code := do
+  return movImm .X12 v ++
+    [ins (.SUBS_s xzr (xr r) { reg := xr .X12, amount := 0, shift := .LSL })] ++
+    (← expect id .EQ)
+
+/-- The geometry's offset of slot `i` from the body's `sp`. -/
+def slotSp (g : Geometry) (i : Nat) : Nat := g.bodyBase + g.slotOff i
+
+/-- The bytes of a slot that are written and checked: all of an ordinary one (up to 256
+bytes), the ends of a large allocation. -/
+def slotBytes (s : SlotSpec) : List Nat :=
+  if s.size ≤ 256 then List.range s.size
+  else List.range 8 ++ (List.range 8).map (s.size - 8 + ·)
+
+/-- The slots written and checked: every one, the outgoing ones only `before` a call (a callee
+may write its stack arguments). -/
+def slotsOf (c : Case) (afterCall : Bool) : List (Nat × SlotSpec) :=
+  (c.cfg.slots.zipIdx.map fun (s, i) => (i, s)).filter fun (_, s) =>
+    s.size > 0 && !(afterCall && s.purpose == .outgoingArgs)
+
+/-- A byte access to `sp + off`: directly below 4096, else through `x10`. -/
+def byteAt (off : Nat) (load : Bool) : Code :=
+  let op (a : AddrExpr) : Kraken.AArch64.Directive :=
+    if load then ins (.LDRB (wr .X9) a) else ins (.STRB (wr .X9) a)
+  if off < 4096 then [op (atSp off)] else addrInto Frame.spReg off ++ [op (at0 .X10)]
+
+def writeSlots (c : Case) (g : Geometry) (id : Nat) : Gen Code := do
+  let mut p : Code := []
+  for (i, s) in slotsOf c false do
+    for j in slotBytes s do
+      p := p ++ [ins (.MOVZ (wr .X9) (int (pattern id i j)) .LSL0)] ++ byteAt (slotSp g i + j) false
+    if s.align > 1 then
+      p := p ++ addrInto Frame.spReg (slotSp g i) ++
+        [ins (.ANDS_i xzr (xr .X10) (int (s.align - 1)))] ++ (← expect id .EQ)
+  return p
+
+def checkSlots (c : Case) (g : Geometry) (id : Nat) (afterCall : Bool) : Gen Code := do
+  let mut p : Code := []
+  for (i, s) in slotsOf c afterCall do
+    for j in slotBytes s do
+      p := p ++ byteAt (slotSp g i + j) true ++
+        [ins (.SUBS_e wzr (wsp .X9) (Frame.imm12 (pattern id i j)))] ++ (← expect id .EQ)
+  return p
+
+/-- `x0`–`x7` hold the arguments. (`x8`, the mode, is checked against the run's exact mode by
+`body`.) -/
+def checkArgs (id : Nat) : Gen Code := do
+  let mut p : Code := []
+  for i in [0:8] do
+    p := p ++ (← expectReg id (XReg.ofNat i) (regArg id i))
+  return p
+where
+  XReg.ofNat : Nat → XReg
+    | 0 => .X0 | 1 => .X1 | 2 => .X2 | 3 => .X3 | 4 => .X4 | 5 => .X5 | 6 => .X6 | _ => .X7
+
+/-- The general-purpose save area holds `x_NGRN`–`x7`: `x_(NGRN+i)` at `E − gpSlot i`, read from
+`x29` (`E − fpToCfa`) in a realigned frame, from `sp` (`E − N`) otherwise. -/
+def checkGpArea (g : Geometry) (id : Nat) : Gen Code := do
+  let some s := g.start | return []
+  let mut p : Code := []
+  for i in [0:8 - s.ngrn] do
+    let fromE := g.gpSlot i
+    let load : Code := match g.shape, g.fpToCfa with
+      | .realigned, some f => addrInto (xsp .X29) (f - fromE)
+      | _, _ => addrInto Frame.spReg (g.N - fromE)
+    p := p ++ load ++ [ins (.LDR (xr .X9) (.addr (at0 .X10)))] ++
+      (← expectReg id .X9 (regArg id (s.ngrn + i)))
+  return p
+
+/-- Overwrite the registers the body may write (`FnPart.mayWrite`). -/
+def clobber (g : Geometry) : Code :=
+  (FnPart.mayWrite g).zipIdx.flatMap fun (r, k) => movImm r (0x5e00 + k)
+
+/-- The number of stack arguments passed to the helper: the outgoing area's 8-byte words, up
+to 4. -/
+def nStackArgs (g : Geometry) : Nat := min 4 (g.out / 8)
+
+/-- The helper call: the stack arguments at `sp`, `x0` = `id`, and `frames_helper{n}` through
+`CodeModel.call`. -/
+def callHelper (c : Case) (g : Geometry) (id : Nat) : Gen Code := do
+  let n := nStackArgs g
+  let args := (List.range n).flatMap fun k => movImm .X9 (stackArg id k) ++ [Frame.strSp .X9 (8 * k)]
+  return args ++ movImm .X0 id ++ CodeModel.call .pie c.got s!"frames_helper{n}" (← fresh id)
+
+def trap (c : Case) : Code := [if c.udf then ins (.UDF 0x7a2) else ins (.BRK 0x7a1)]
+
+/-- The driver's events, in order: `B` for a `brk` trap, `U` for a `udf` one, `H` for the helper
+call. -/
+def events (c : Case) : String :=
+  let k (u : Bool) := if u then "U" else "B"
+  if c.cfg.leaf then k c.udf else k c.udf ++ "H" ++ k !c.udf
+
+def body (c : Case) (id : Nat) : List Frame.FnPart := Id.run do
+  let g := geometry c.cfg
+  let gen : Gen (List Frame.FnPart) := do
+    -- The general-purpose save area is checked again after the slot writes (a slot that
+    -- overlapped it would corrupt it), before the early return.
+    let pre := (← checkArgs id) ++ (← checkGpArea g id) ++ clobber g ++ (← writeSlots c g id) ++
+      (← checkGpArea g id)
+    let after : Code ← if c.cfg.leaf then pure [] else do
+      pure ((← callHelper c g id) ++ (← checkSlots c g id true) ++ trap { c with udf := !c.udf } ++
+        (← checkSlots c g id true))
+    let rest := trap c ++ (← checkSlots c g id false) ++ after
+    -- `x8` is exactly the mode the driver passed: `0x8000` on a normal run, `0x8001` on an
+    -- early-return one (checked on each side of the branch).
+    if c.early then
+      let cont ← fresh id
+      let early ← expectReg id .X8 0x8001
+      let normal ← expectReg id .X8 0x8000
+      return [.code { prog := pre ++ [ins (.TBZ (xr .X8) 0 (lbl cont))] ++ early }, .earlyReturn,
+              .code { prog := .label cont :: normal ++ rest }]
+    else return [.code { prog := pre ++ (← expectReg id .X8 0x8000) ++ rest }]
+  return (gen.run' 0)
+
+/-! ## The program -/
+
+/-- A one-line description of a case (a comment in `frames_cases.h`). -/
+def describe (c : Case) : String :=
+  let g := geometry c.cfg
+  let slot (s : SlotSpec) : String := s!"{s.size}/{s.align}{if s.purpose == .outgoingArgs then "o" else ""}"
+  s!"slots={c.cfg.slots.map slot} saved={c.cfg.saved.map (·.name)} leaf={c.cfg.leaf} " ++
+  s!"fp={c.cfg.framePointer} ngrn={c.cfg.start.map (·.ngrn)} early={c.early} udf={c.udf} got={c.got} " ++
+  s!"-> shape={(repr g.shape).pretty.replace "AArch64Asm.Frame.Shape." ""} N={g.N} P={g.P} A_b={g.A_b} out={g.out} " ++
+  s!"offsets={repr ((List.range c.cfg.slots.length).map (slotSp g))}"
+
+/-- The stack a case needs below its entry `sp`: the frame and its realignment gap. -/
+def need (c : Case) : Nat := c.cfg.N + c.cfg.realignMax
+
+def throwE {α : Type} [Inhabited α] (what : String) (e : Except String α) : α :=
+  match e with
+  | .ok a => a
+  | .error err => panic! s!"a64-frames-gen: {what}: {err}"
+
+/-- Function `id`: its items, ending at `.Lend_gen_f{id}`, and its symbol. -/
+def functionItems (c : Case) (id : Nat) : List Item × Symbol :=
+  let name := s!"gen_f{id}"
+  let items := throwE name (Frame.function c.cfg name (body c id))
+  (Item.comment s!"{name}: {(describe c).replace "\n" ""}" :: items ++
+      [Item.label s!".Lend_{name}"],
+   { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}")) })
+
+/-- The helpers the functions call (defined in the executable, by the driver's trampoline). -/
+def externs : List Symbol :=
+  (List.range 5).map fun n => { name := s!"frames_helper{n}", type := .function, visibility := .hidden }
+
+/-- The directed cases: the fixed `onePush` and `noRecord` cases of step 17.3, an early return
+from every shape, and large frames. -/
+def directedCases : List Case :=
+  let big (size : Nat) (leaf : Bool) (log2Align : Nat := 4) : FrameConfig :=
+    { leaf, saved := [.x19, .x23], slots := [{ size := 24 }, { size, log2Align },
+        { size := 16, purpose := .outgoingArgs }] }
+  [ -- `onePush` with a frame pointer and a nonempty body: P = 16, A_b = 32.
+    { cfg := { framePointer := true, slots := [{ size := 32, log2Align := 4 }] }, early := true },
+    -- `noRecord` with a general-purpose save area (NGRN 3) and no saved registers.
+    { cfg := { leaf := true, start := some ⟨3, 0⟩ }, early := true },
+    -- `empty`.
+    { cfg := { leaf := true }, early := true },
+    -- `twoStep`: an 8-byte outgoing area and no locals (A_b = 16).
+    { cfg := { saved := [.x20], slots := [{ size := 8, purpose := .outgoingArgs }] }, early := true,
+      got := true },
+    -- `realigned` to a page, with a GP area at an odd NGRN.
+    { cfg := { saved := [.x19, .x20, .x21], start := some ⟨5, 8⟩,
+               slots := [{ size := 8, log2Align := 12 }, { size := 16, purpose := .outgoingArgs }] },
+      early := true, udf := true },
+    -- A 32-aligned local above an 8-byte outgoing area, realigned, as a leaf with a frame
+    -- pointer.
+    { cfg := { leaf := true, framePointer := true, slots := [{ size := 8, purpose := .outgoingArgs },
+               { size := 4, log2Align := 5 }] }, early := true },
+    -- NGRN 0 and 8, with every callee-saved register.
+    { cfg := { saved := CalleeSaved.all, start := some ⟨0, 0⟩, slots := [{ size := 40 }] },
+      early := true },
+    { cfg := { leaf := true, saved := CalleeSaved.all.reverse, start := some ⟨8, 16⟩ },
+      early := true },
+    -- Past 1 MiB (the two-immediate allocation) and past 2^24 bytes (movz/movk x16, uxtx), as
+    -- calls and leaves, one realigned to a page.
+    { cfg := big 0x180000 false, early := true },
+    { cfg := big 0x180000 true 12, early := true, udf := true },
+    { cfg := big 0x1000400 false, early := true, got := true },
+    { cfg := big 0x1000400 true, early := false } ]
+
+def main (args : List String) : IO UInt32 := do
+  let [seedS, countS, out] := args
+    | IO.eprintln "usage: a64-frames-gen SEED COUNT OUTDIR"; return 2
+  let some seed := seedS.toNat? | IO.eprintln "bad seed"; return 2
+  let some count := countS.toNat? | IO.eprintln "bad count"; return 2
+  let random : List Case :=
+    (List.range count).mapM (fun _ => genCase) |>.run' (UInt64.ofNat (2 * seed + 1))
+  let cases := random ++ directedCases
+  for (c, i) in cases.zipIdx do
+    if let .error e := c.cfg.check then
+      IO.eprintln s!"a64-frames-gen: gen_f{i}: {e}"; return 1
+  -- Each function is its own checked program (`AArch64Asm.emit`, PIE: the functions refer only
+  -- to their own labels and to the helpers), and `frames.s` is their sources one after the
+  -- other. Checking them one by one keeps the time linear in COUNT; the whole program at once
+  -- takes time quadratic in its size.
+  let mut src := ""
+  for (c, i) in cases.zipIdx do
+    let (items, sym) := functionItems c i
+    let prog : AArch64Asm.Program :=
+      { sections := [{ name := .text, items }], symbols := [sym] ++ externs }
+    match AArch64Asm.emit { codeModel := .pie } prog with
+    | .ok s => src := src ++ s
+    | .error es =>
+      for e in es.toList.take 20 do IO.eprintln s!"a64-frames-gen: gen_f{i}: check: {e}"
+      return 1
+  -- Every shape occurs.
+  let shapes := [Shape.empty, .noRecord, .onePush, .twoStep, .realigned]
+  for sh in shapes do
+    unless cases.any (·.cfg.shape == sh) do
+      IO.eprintln s!"a64-frames-gen: no case of shape {repr sh}"; return 1
+  -- The functions' sizes, for the driver's check that a trap interrupts the case's own
+  -- function.
+  src := src ++ "\t.section .rodata\n\t.globl frames_sizes\n\t.hidden frames_sizes\n" ++
+    "\t.p2align 3\nframes_sizes:\n" ++
+    String.join ((List.range cases.length).map fun i => s!"\t.quad .Lend_gen_f{i}-gen_f{i}\n") ++
+    "\t.section .note.GNU-stack,\"\",@progbits\n"
+  let mut hdr := "/* Generated by a64-frames-gen. */\n"
+  for (c, i) in cases.zipIdx do
+    hdr := hdr ++ s!"/* gen_f{i}: {(describe c).replace "*/" "* /"} */\nextern void gen_f{i}(void);\n"
+  hdr := hdr ++ s!"#define FRAMES_NCASES {cases.length}\n"
+  hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
+  for (c, i) in cases.zipIdx do
+    hdr := hdr ++ s!"  \{gen_f{i}, \"{events c}\", {if c.early then 1 else 0}, {need c}ul, " ++
+      s!"{nStackArgs (geometry c.cfg)}},\n"
+  hdr := hdr ++ "};\n"
+  IO.FS.createDirAll out
+  IO.FS.writeFile (out ++ "/frames.s") src
+  IO.FS.writeFile (out ++ "/frames_cases.h") hdr
+  return 0
+
+end A64FramesGen
+
+def main (args : List String) : IO UInt32 := A64FramesGen.main args

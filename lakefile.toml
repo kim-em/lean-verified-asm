@@ -233,6 +233,12 @@ name = "frames-gen"
 root = "FramesGen"
 srcDir = "tests"
 
+# The AArch64 frames harness's generator (tests/aarch64/frames/run.sh; milestone 17, step 17.8).
+[[lean_exe]]
+name = "a64-frames-gen"
+root = "A64FramesGen"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"

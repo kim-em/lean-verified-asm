@@ -1,0 +1,1925 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
+"""Check the CFI of AArch64 frame functions against their instructions.
+
+For every selected function (by default `gen_f<N>`) of an AArch64 relocatable object, this
+script interprets the disassembly (`objdump -drz`) abstractly, and checks the unwind row at
+every instruction boundary against the abstract state. It is independent of the generator: it
+knows only AArch64 instructions, spelled as `objdump` prints them (milestone 17, step 17.8 of
+the plan; the alias table of step 17.0a, which is the same for binutils 2.41, 2.42, 2.45.1 and
+2.46).
+
+**Input.** `objdump -drz` of the object (`-z`: runs of zero words are not elided),
+relocation-aware: each relocation line after an instruction belongs to it. A GOT load is
+identified by its relocations (`adrp` with `R_AARCH64_ADR_GOT_PAGE`, then `ldr` with
+`R_AARCH64_LD64_GOT_LO12_NC`), not by objdump's comment, and a `blr` of the loaded register
+calls that symbol. Every `bl` is a call, whether or not it carries `R_AARCH64_CALL26` (GNU `as`
+resolves a same-section `bl .Llocal` itself); its callee is the relocation's symbol, or for a
+resolved `bl` the symbol at its target. Only a call to exactly `__stack_chk_fail` does not
+return. The functions' extents come from the symbol table (`readelf -sW`); the disassembly must
+cover each one exactly, one instruction word after another from its start to its end, so a
+selected symbol with no size, outside the disassembled sections, or with a gap is an error. An
+`:lo12:` `add`, load or store gives a global's address only from a register holding the `adrp`
+page of the same symbol and addend; a GOT slot's value only a 64-bit `ldr` through the page of
+the same slot (any other use of a GOT relocation gives an unknown value), and any other
+relocated memory operand has an unknown address (the displacement in the unlinked object is not
+the linked one). A global's address plus an offset stays off the stack only while the access
+lies inside the global's object (by its size in the symbol table); a runtime index, an offset
+past the end, or a global of unknown size gives an unknown address. Every word of a selected
+function must be an instruction this script interprets, reachable or not. Addresses and offsets
+wrap modulo 2^64, as on the machine.
+
+**Aliases.** objdump's aliases are normalised to base forms before interpretation: `mov xD, sp`
+/ `mov sp, xN` / `mov sp, sp` to `add ..., #0`; `add`/`sub` with `sp` and a register and no
+extend to the `uxtx` form; `and sp, xN, #0xffff...` to its negative immediate; `mov xD, #imm`
+to `movz` or `movn` (or `orr` from the zero register for a bitmask immediate); `mov xD, xN` to
+`orr xD, xzr, xN`; `cmp`/`cmn`/`tst` to `subs`/`adds`/`ands` into the zero register; `neg` to
+`sub` from the zero register. An instruction this script does not know, or a relocation it does
+not model (on an `add` immediate, anything but `R_AARCH64_ADD_ABS_LO12_NC`), is an error, not a
+skip. `b.al` and `b.nv` always branch, and a branch whose target cannot be decoded is an error.
+
+**The abstract state.** Values are the entry `sp` `E` (the CFA) plus an offset in an interval
+with a known residue (`E + x`, `lo <= x <= hi`, `x = r (mod m)`), so the realigned body `sp`
+`B = alignDown(E - N, 2^k)` is `E + x` for `x` in `[-N - (2^k - 16), -N]`, a multiple of 16;
+plain numbers likewise; the entry value of a register (`x19`-`x30`, `x30`'s being the return
+address); a symbol's GOT page or GOT slot contents (a function address); and a global's address.
+Memory holds 8-byte words at exact CFA offsets. A store invalidates every word it may overlap
+(every one, at an unknown address; none, through a global's address). Only words at or above
+`sp`'s upper bound survive a step (a signal may write below `sp`), and across a call only those
+above the callee's stack arguments too (`frames_helper<n>` takes `n` 8-byte stack arguments;
+`--callee SYM=BYTES` adds more; any other callee forgets every word). A call clobbers `x0`-`x18`
+and `x30`. `brk` and `udf` fall through (the harness's handlers resume after them). Both
+successors of every conditional branch are followed, joining the states at merges.
+
+**Checks**, at every reachable instruction:
+* a selected name is on function symbols only, and (`--expect N`) the functions are exactly the
+  generated ones;
+* exactly one FDE overlaps the function, and no two FDEs overlap, and both readelf views give
+  it the same range (and the two views list the same FDEs); only `.eh_frame` counts (not
+  `.debug_frame`), and an FDE belongs to the section its `pc_begin` relocation names
+  (`.rela.eh_frame`), so an FDE of another section at the same offset does not cover it;
+* the row exists (an FDE covers the instruction), its CFA rule is `sp + n` or `x29 + n` and
+  computes `E` exactly;
+* each of `x19`-`x29` and the return-address column 30 (the CIE's) has the CIE default (no rule,
+  or a rule removed by `DW_CFA_restore`) exactly where the register holds its entry value, or
+  `c-n` exactly where the word at `E - n` holds it; every explicit `DW_CFA_undefined` in the raw
+  stream is an error, wherever it is (any register, an unreachable address, the CIE, or undone by
+  a restore at the same address);
+* independently of the CFI, the return address lives only in `x30` or in the frame record's
+  `x30` word (the record being the function's first instruction, `stp x29, x30, [sp, #-n]!`):
+  one of them holds it at every boundary, and a column-30 `c-n` rule names the record's word;
+  while the record may be live (stored and not yet deallocated on some path: at or above `sp`'s
+  lower bound), its `x30` word holds it, whether or not `x30` does too;
+* no column other than the CFA and 19-30 has a rule (one for `sp`, say, is not checked to
+  recover the entry value, so it is rejected);
+* `sp` is 16-byte aligned (QEMU user mode never faults on a misaligned `sp`, step 17.0a's probe 3,
+  so this is checked statically at every boundary, adjustments with no `sp` access included);
+* at a call, the row also holds in the state the callee starts in (`x30` overwritten, so the
+  return address must be in its saved slot), since the unwinder uses that row from inside the
+  callee;
+* at every `ret`: it returns through `x30`, which holds the entry return address, `sp` is `E`,
+  and `x19`-`x29` hold their entry values.
+
+**Rows** are computed at every address from both `readelf --debug-dump=frames` (the raw CFA
+instructions) and `readelf --debug-dump=frames-interp`, which must agree, allowing for step
+17.0a's `readelf` quirks: `frames-interp` prints an extra row at a `remember_state` address,
+identical to the row before it (comparing at each address merges it), and an FDE with no CFA
+instructions gets no table at all (read as the CIE row at every address). `frames-interp` prints
+`u` both for the default rule and for an explicit `DW_CFA_undefined` (and for a restored rule), so
+the raw stream decides those.
+
+**Self-tests** (`--self-test`): frames written as `Frame.function` emits them (twoStep with an
+early return, a GOT call and a trap; onePush; noRecord with a general-purpose save area;
+realigned; a 2^24-byte frame; empty) must be clean, and each injected fault must be reported
+with its own diagnostic: a wrong offset, a missing `.cfi_restore`, a wrong CFA register, an
+added `.cfi_undefined` (also on x30 while it is unsaved), an overwritten return address, a
+clobbered x30 in a recordless leaf, a wrong row on one side of an early return, a misaligned
+`sp`, a call from a recordless frame, a GOT call to a callee whose stack arguments are unknown,
+a call to `__stack_chk_failx` (which returns; `__stack_chk_fail` does not), an unknown
+instruction, a resolved `bl .Llocal` (a call, though it has no relocation), a relocated branch
+out of the function, `x30` spilled outside the frame record (described in the CFI) in a
+recordless leaf, a `.cfi_undefined` undone at the same address, on a register outside x19-x30,
+or at an unreachable address, zero words objdump would elide, data in a function, a selected
+symbol outside `.text`, with no size, or extending past its code, an `:lo12:` `add` from a
+register that is not the symbol's page, a GOT-relocated `ldr` from a CFA-relative base, a
+GOT-relocated `ldrsw`, a scaled index wrapping onto the record's `x30` word, the record's `x30`
+word overwritten and repaired under `.cfi_same_value 30`, a transient misaligned `sp` with no
+access in between, a second FDE overlapping the function, a GOT-relocated `ldr` from the wrong
+base feeding a `blr`, a store through a global plus a runtime index, rules for `sp` and for
+`x1`, data after the `ret`, an FDE of another section at the same offset, an FDE in
+`.debug_frame` only, a selected name on an object symbol, a missing generated function, the
+record's `x30` word overwritten on one path into a join, `b.al` and `b.nv` over a call, a TLS
+relocation on an `add` to `sp`, a frames-interp FDE range shortened, an FDE in frames-interp
+only, a global plus a constant index past its end (and, clean, inside it), a bad row reached
+only by a taken branch, a `ret` with `sp` not restored, and a `frames-interp` dump that
+disagrees with the raw one. Each is reported on its own line.
+
+Usage:
+  check_cfi.py [--functions REGEX] [--callee SYM=BYTES]... [--interp FILE] [--frames FILE]
+               [--expect N] OBJECT
+  check_cfi.py --self-test     (assembles its test functions with the AArch64 `as` on PATH)
+`objdump` and `readelf` on PATH must read AArch64 objects. `--interp FILE` reads the
+`frames-interp` dump from FILE instead of running readelf (for the self-test of the
+comparison), and `--frames FILE` the raw `frames` dump likewise (for the self-test of
+overlapping FDEs). `--expect N`: the selected functions must be exactly `gen_f0` ..
+`gen_f<N-1>` (run.sh passes the case table's count).
+"""
+
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+INF = float("inf")
+CALLEE_SAVED = [f"x{n}" for n in range(19, 30)]   # x19-x29
+ROW_REGS = CALLEE_SAVED + ["x30"]                 # with the return-address column
+CALLER_SAVED = [f"x{n}" for n in range(0, 19)]    # x0-x18 (x16, x17: IP0, IP1; x18 too)
+ALL_X = [f"x{n}" for n in range(0, 31)]
+RA_COL = 30
+
+
+# ---------------------------------------------------------------------------------------------
+# Abstract values
+#
+# None: unknown. Otherwise a tuple whose first element is its kind:
+#   ("cfa", lo, hi, m, r): E + x, lo <= x <= hi, x = r (mod m); m = 0 means x = r exactly
+#   ("abs", lo, hi, m, r): a number x, likewise
+#   ("entry", reg):        the entry value of reg (x19-x30; x30's is the return address)
+#   ("gotpage", (sym, a)): the page of sym's GOT slot (adrp :got:), a the addend
+#   ("fn", sym):           the contents of sym's GOT slot: sym's address
+#   ("page", (sym, a)):    the page of sym + a (adrp)
+#   ("glob", (sym, a)):    the address sym + a, of a global (never on the stack)
+# ---------------------------------------------------------------------------------------------
+
+TWO64, TWO63 = 1 << 64, 1 << 63
+
+
+def wrap64(x):
+    """x as a signed 64-bit value: the machine computes addresses and offsets modulo 2^64."""
+    return (int(x) + TWO63) % TWO64 - TWO63
+
+
+def num(kind, x):
+    x = wrap64(x)
+    return (kind, x, x, 0, x)
+
+
+def norm(kind, lo, hi, m, r):
+    if lo > hi:
+        return None
+    if lo == hi and abs(lo) != INF:
+        x = wrap64(lo)
+        return (kind, x, x, 0, x)
+    if (abs(lo) != INF and not -TWO63 <= lo < TWO63) or \
+            (abs(hi) != INF and not -TWO63 <= hi < TWO63):
+        # An interval that may wrap: any value, with the residue modulo a power of 2 dividing
+        # 2^64 kept (a wrap moves a value by a multiple of 2^64).
+        lo, hi = -INF, INF
+        m = math.gcd(m, TWO64) if m else 0
+        if not m:
+            return None
+    if m:
+        r %= m
+    return (kind, lo, hi, m, r)
+
+
+def is_num(v, kind=None):
+    return v is not None and v[0] in ("cfa", "abs") and (kind is None or v[0] == kind)
+
+
+def exact(v, kind="cfa"):
+    """The offset of an exact value of the kind, or None."""
+    if is_num(v, kind) and v[1] == v[2] and abs(v[1]) != INF:
+        return int(v[1])
+    return None
+
+
+def vadd(v, k, kind=None):
+    """v + k for a number k; the result's kind is v's (or `kind`)."""
+    if not is_num(v):
+        return None
+    m = v[3]
+    r = v[4] + k
+    return norm(kind or v[0], v[1] + k, v[2] + k, m, r)
+
+
+def vsum(a, b, sign):
+    """a + sign * b. At most one may be CFA-relative, and a CFA-relative b only subtracted from
+    a CFA-relative a (giving a number)."""
+    if not (is_num(a) and is_num(b)):
+        return None
+    if sign > 0:
+        if a[0] == b[0] == "cfa":
+            return None
+        kind = "cfa" if "cfa" in (a[0], b[0]) else "abs"
+        lo, hi = a[1] + b[1], a[2] + b[2]
+    else:
+        if b[0] == "cfa" and a[0] != "cfa":
+            return None
+        kind = "abs" if b[0] == "cfa" else a[0]
+        lo, hi = a[1] - b[2], a[2] - b[1]
+    return norm(kind, lo, hi, math.gcd(a[3], b[3]), a[4] + sign * b[4])
+
+
+def vjoin(a, b):
+    """Join with widening (a bound that moves goes to infinity, so loops converge)."""
+    if a == b:
+        return a
+    if not (is_num(a) and is_num(b)) or a[0] != b[0]:
+        return None
+    lo = a[1] if b[1] >= a[1] else -INF
+    hi = a[2] if b[2] <= a[2] else INF
+    m = math.gcd(math.gcd(a[3], b[3]), abs(a[4] - b[4]))
+    return norm(a[0], lo, hi, m, a[4])
+
+
+def aligned(v, n):
+    """Every value of v is a multiple of n (for E + x, with E 16-aligned: x is, for n <= 16)."""
+    if not is_num(v):
+        return False
+    if v[3] == 0:
+        return v[4] % n == 0
+    return v[3] % n == 0 and v[4] % n == 0
+
+
+def ceil_to(x, m):
+    return x if abs(x) == INF or m <= 1 else -((-x) // m) * m
+
+
+def floor_to(x, m):
+    return x if abs(x) == INF or m <= 1 else (x // m) * m
+
+
+def valign_down(v, k):
+    """alignDown(v, 2^k). For E + x (E 16-aligned) the result is E + x' with
+    x - (2^k - 1) <= x' <= x and x' = 0 (mod min(2^k, 16))."""
+    a = 1 << k
+    if exact(v, "abs") is not None:
+        return num("abs", exact(v, "abs") & ~(a - 1))
+    if not is_num(v, "cfa"):
+        return None
+    m = min(a, 16)
+    lo = ceil_to(v[1] - (a - 1), m)
+    hi = floor_to(v[2], m)
+    return norm("cfa", lo, hi, m, 0)
+
+
+def show(v):
+    if v is None:
+        return "unknown"
+    if v[0] in ("cfa", "abs"):
+        base = "E" if v[0] == "cfa" else ""
+        if v[1] == v[2]:
+            return f"{base}{v[1]:+d}" if base else f"{v[1]}"
+        mod = f" (mod {v[3]} = {v[4] % v[3]})" if v[3] else ""
+        return f"{base}+[{v[1]}, {v[2]}]{mod}"
+    return f"{v[0]} {v[1]}"
+
+
+# ---------------------------------------------------------------------------------------------
+# The machine state
+# ---------------------------------------------------------------------------------------------
+
+class State:
+    """regs: register (x0-x30, sp) -> value. mem: CFA offset of an 8-byte word -> value."""
+
+    def __init__(self, regs, mem):
+        self.regs, self.mem = regs, mem
+
+    def copy(self):
+        return State(dict(self.regs), dict(self.mem))
+
+    def join(self, other):
+        regs = {r: vjoin(self.regs.get(r), other.regs.get(r)) for r in ALL_X + ["sp"]}
+        mem = {}
+        for k, v in self.mem.items():
+            j = vjoin(v, other.mem.get(k)) if k in other.mem else None
+            if j is not None:
+                mem[k] = j
+        return State(regs, mem)
+
+    def same(self, other):
+        return self.regs == other.regs and self.mem == other.mem
+
+    def holds(self, r):
+        return self.regs.get(r) == ("entry", r)
+
+
+def entry_state():
+    regs = {r: None for r in ALL_X}
+    for r in ROW_REGS:
+        regs[r] = ("entry", r)
+    regs["sp"] = num("cfa", 0)
+    return State(regs, {})
+
+
+def keep_above(st, extra=0):
+    """Keep only the words at or above sp's upper bound plus `extra` bytes."""
+    sp = st.regs.get("sp")
+    if not is_num(sp, "cfa") or sp[2] == INF:
+        st.mem = {}
+    else:
+        st.mem = {w: c for w, c in st.mem.items() if w >= sp[2] + extra}
+
+
+def store(st, addr, width, what):
+    """A store of `width` bytes at the abstract address `addr` (None: anywhere)."""
+    if addr is not None and addr[0] == "glob":
+        return  # a global: not on the stack
+    if not is_num(addr, "cfa"):
+        st.mem = {}
+        return
+    lo, hi = addr[1], addr[2]
+    for w in list(st.mem):
+        if lo < w + 8 and w < hi + width:
+            del st.mem[w]
+    if lo == hi and width == 8 and what is not None:
+        st.mem[int(lo)] = what
+
+
+def load(st, addr, width):
+    off = exact(addr)
+    if width == 8 and off is not None:
+        return st.mem.get(off)
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Disassembly
+# ---------------------------------------------------------------------------------------------
+
+def run(cmd):
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+
+def section_names(obj):
+    """{section index: name}, from `readelf -SW`."""
+    names = {}
+    for line in run(["readelf", "-SW", obj]).splitlines():
+        m = re.match(r"^\s*\[\s*(\d+)\]\s+(\S+)", line)
+        if m:
+            names[int(m.group(1))] = m.group(2)
+    return names
+
+
+def symbols(obj):
+    """[(name, value, size, type, section index or None)], from `readelf -sW`."""
+    syms = []
+    for line in run(["readelf", "-sW", obj]).splitlines():
+        f = line.split()
+        if len(f) >= 8 and f[0].endswith(":") and re.fullmatch(r"[0-9a-f]+", f[1]):
+            syms.append((f[7], int(f[1], 16), int(f[2]), f[3],
+                         int(f[6]) if f[6].isdigit() else None))
+    return syms
+
+
+def function_extents(obj, select, errors):
+    """{name: (start, end, section name)} of the selected FUNC/NOTYPE symbols, from
+    `readelf -sW`. A selected name on any other symbol (an object, say, or undefined) is an
+    error: it would otherwise go unchecked."""
+    secs = section_names(obj)
+    ext = {}
+    for name, start, size, typ, ndx in symbols(obj):
+        if not select.fullmatch(name):
+            continue
+        if typ in ("FUNC", "NOTYPE") and ndx is not None:
+            ext[name] = (start, start + size if size else None, secs.get(ndx))
+        else:
+            errors.append(f"{name}: a {typ} symbol" + (" (undefined)" if ndx is None else "") +
+                          ", not a function")
+    return ext
+
+
+def fde_sections(obj):
+    """{FDE offset in .eh_frame: the section its pc_begin is relocated against}, from the
+    relocations of `.rela.eh_frame` (pc_begin is the word 8 bytes into the FDE)."""
+    secs = section_names(obj)
+    by_name = {n: n for n in secs.values()}
+    for name, _, _, typ, ndx in symbols(obj):
+        if typ != "SECTION" and ndx is not None and name not in by_name:
+            by_name[name] = secs.get(ndx)
+    out, cur = {}, None
+    for line in run(["readelf", "-rW", obj]).splitlines():
+        m = re.match(r"^Relocation section '([^']+)'", line)
+        if m:
+            cur = m.group(1)
+            continue
+        f = line.split()
+        if cur == ".rela.eh_frame" and len(f) >= 5 and re.fullmatch(r"[0-9a-f]+", f[0]):
+            out[int(f[0], 16) - 8] = by_name.get(f[4])
+    return out
+
+
+def disassemble(obj, extents):
+    """{function: [(addr, mnemonic, operands, relocs)]} for the selected functions, with
+    `relocs` the list of (type, symbol, addend) of the relocation lines after the instruction.
+    A function without a size runs to the next symbol (an error in check_function)."""
+    out = run(["objdump", "-drz", "--no-show-raw-insn", obj])
+    funcs, cur, last = {}, None, None
+    for line in out.splitlines():
+        m = re.match(r"^([0-9a-f]+) <(.*)>:$", line)
+        if m:
+            name = m.group(2)
+            cur = name if name in extents else None
+            if cur:
+                funcs[cur] = []
+            last = None
+            continue
+        if cur is None:
+            continue
+        r = re.match(r"^\s+([0-9a-f]+): (R_AARCH64_\w+)\s+(\S+)$", line)
+        if r:
+            if last is not None:
+                sym, add = r.group(3), 0
+                mm = re.fullmatch(r"(.*?)([+-]0x[0-9a-f]+)", sym)
+                if mm:
+                    sym, add = mm.group(1), int(mm.group(2), 16)
+                last[3].append((r.group(2), sym, add))
+            continue
+        m = re.match(r"^\s+([0-9a-f]+):\t(\S+)(?:\t(.*))?$", line)
+        if m:
+            addr = int(m.group(1), 16)
+            lo, hi, _ = extents[cur]
+            if addr < lo or (hi is not None and addr >= hi):
+                last = None
+                continue
+            ops = (m.group(3) or "").split("//")[0].strip()
+            last = [addr, m.group(2), ops, []]
+            funcs[cur].append(last)
+    return {f: [tuple(i) for i in insns] for f, insns in funcs.items()}
+
+
+# ---------------------------------------------------------------------------------------------
+# Operands
+# ---------------------------------------------------------------------------------------------
+
+def split_ops(ops):
+    """Split at top-level commas (not inside [...])."""
+    parts, depth, cur = [], 0, ""
+    for ch in ops:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+def parse_imm(text):
+    text = text.strip().lstrip("#")
+    neg = text.startswith("-")
+    if neg:
+        text = text[1:]
+    v = int(text, 16) if text.startswith("0x") else int(text)
+    return -v if neg else v
+
+
+GP = re.compile(r"^([xw])(\d+)$")
+
+
+def reg_of(op):
+    """('x', name, width) for a general-purpose register operand, ('sp', 'sp', 8|4),
+    ('zr', None, 8|4), ('fp', None, bytes) for an FP/SIMD register, or None."""
+    op = op.strip()
+    m = GP.match(op)
+    if m and int(m.group(2)) <= 30:
+        return ("x", f"x{m.group(2)}", 8 if m.group(1) == "x" else 4)
+    if op in ("sp", "wsp"):
+        return ("sp", "sp", 8 if op == "sp" else 4)
+    if op in ("xzr", "wzr"):
+        return ("zr", None, 8 if op == "xzr" else 4)
+    m = re.match(r"^([bhsdq])(\d+)$", op)
+    if m and int(m.group(2)) <= 31:
+        return ("fp", None, {"b": 1, "h": 2, "s": 4, "d": 8, "q": 16}[m.group(1)])
+    return None
+
+
+def is_x(op):
+    r = reg_of(op)
+    return r is not None and r[0] in ("x", "sp", "zr")
+
+
+# ---------------------------------------------------------------------------------------------
+# Alias normalisation (step 17.0a's table)
+# ---------------------------------------------------------------------------------------------
+
+def mov_imm(dst, value, width):
+    """`mov dst, #value` as its base form: movz, movn, or orr from the zero register."""
+    mask = (1 << (8 * width)) - 1
+    v = value & mask
+    for s in range(0, 8 * width, 16):
+        if v & ~(0xffff << s) & mask == 0:
+            return "movz", f"{dst}, #{(v >> s) & 0xffff:#x}, lsl #{s}"
+    nv = ~v & mask
+    for s in range(0, 8 * width, 16):
+        if nv & ~(0xffff << s) & mask == 0:
+            return "movn", f"{dst}, #{(nv >> s) & 0xffff:#x}, lsl #{s}"
+    zr = "xzr" if width == 8 else "wzr"
+    return "orr", f"{dst}, {zr}, #{v:#x}"
+
+
+def normalise(mnem, ops):
+    """objdump's aliases to base forms; returns (mnemonic, operand list)."""
+    o = split_ops(ops)
+    if mnem == "mov" and len(o) == 2:
+        d, s = o
+        if s.startswith("#"):
+            w = reg_of(d)
+            return normalise(*mov_imm(d, parse_imm(s), w[2] if w else 8))
+        if "sp" in (d, s) or "wsp" in (d, s):
+            return "add", [d, s, "#0"]
+        zr = "xzr" if reg_of(d) and reg_of(d)[2] == 8 else "wzr"
+        return "orr", [d, zr, s]
+    if mnem in ("add", "sub", "adds", "subs") and len(o) == 3 and is_x(o[2]) and \
+            ("sp" in o[:2] or "wsp" in o[:2]):
+        # `sub sp, sp, x16`: the extended-register form, whose `uxtx` objdump drops.
+        return mnem, o + ["uxtx"]
+    if mnem in ("and", "ands", "orr", "eor") and len(o) == 3 and o[2].startswith("#"):
+        w = reg_of(o[0]) or reg_of(o[1])
+        bits = 8 * (w[2] if w else 8)
+        v = parse_imm(o[2]) & ((1 << bits) - 1)
+        if v >> (bits - 1):
+            v -= 1 << bits
+        return mnem, [o[0], o[1], f"#{v}"]
+    if mnem in ("cmp", "cmn", "tst") and len(o) >= 2:
+        zr = "xzr" if reg_of(o[0]) and reg_of(o[0])[2] == 8 else "wzr"
+        base = {"cmp": "subs", "cmn": "adds", "tst": "ands"}[mnem]
+        return normalise(base, ", ".join([zr] + o))
+    if mnem in ("neg", "negs") and len(o) >= 2:
+        zr = "xzr" if reg_of(o[0]) and reg_of(o[0])[2] == 8 else "wzr"
+        return ("sub" if mnem == "neg" else "subs"), [o[0], zr] + o[1:]
+    if mnem in ("movz", "movn", "movk") and len(o) == 2:
+        return mnem, o + ["lsl #0"]
+    return mnem, o
+
+
+# ---------------------------------------------------------------------------------------------
+# The interpreter
+# ---------------------------------------------------------------------------------------------
+
+# Instructions that write their first operand (a general-purpose register) with a value this
+# script does not track, and touch nothing else.
+ALU = {"eor", "eon", "orn", "bic", "bics", "lsl", "lsr", "asr", "ror", "lslv", "lsrv", "asrv",
+       "rorv", "mul", "madd", "msub", "smull", "umull", "smulh", "umulh", "smaddl", "umaddl",
+       "udiv", "sdiv", "csel", "csinc", "csinv", "csneg", "cset", "csetm", "cinc", "cinv",
+       "cneg", "mvn", "sxtb", "sxth", "sxtw", "uxtb", "uxth", "ubfx", "sbfx", "ubfiz",
+       "sbfiz", "ubfm", "sbfm", "bfi", "bfxil", "bfm", "extr", "clz", "cls", "rbit", "rev",
+       "rev16", "rev32", "adr", "mrs", "adc", "adcs", "sbc", "sbcs", "ngc", "ngcs"}
+# Instructions that only set the flags, or nothing.
+FLAGS = {"ccmp", "ccmn", "nop", "hint", "dmb", "dsb", "isb", "prfm", "yield", "bti",
+         "fcmp", "fcmpe"}
+BRANCH_COND = re.compile(r"^b\.[a-z]+$")
+LOADS = {"ldr": None, "ldrb": 1, "ldrh": 2, "ldrsb": 1, "ldrsh": 2, "ldrsw": 4, "ldur": None,
+         "ldurb": 1, "ldurh": 2, "ldursb": 1, "ldursh": 2, "ldursw": 4, "ldar": None,
+         "ldarb": 1, "ldarh": 2, "ldxr": None, "ldaxr": None}
+STORES = {"str": None, "strb": 1, "strh": 2, "stur": None, "sturb": 1, "sturh": 2,
+          "stlr": None, "stlrb": 1, "stlrh": 2}
+
+
+class Insn:
+    """A decoded instruction: the normalised mnemonic and operands, its relocations, and the
+    branch target if it has one."""
+
+    def __init__(self, addr, mnem, ops, relocs):
+        self.addr = addr
+        self.raw = f"{mnem} {ops}".strip()
+        self.mnem, self.ops = normalise(mnem, ops)
+        self.relocs = relocs
+        self.target = None
+        self.target_sym = None
+        m = re.search(r"\b([0-9a-f]+) <([^>]*)>$", ops)
+        if m:
+            self.target = int(m.group(1), 16)
+            self.target_sym = m.group(2)
+
+    def reloc(self, *types):
+        for t, s, a in self.relocs:
+            if t in types:
+                return (s, a)
+        return None
+
+
+class Ctx:
+    def __init__(self, name, callee_args):
+        self.name = name
+        self.callee_args = callee_args
+
+    def args_of(self, callee):
+        if callee is None:
+            return None
+        m = re.fullmatch(r"frames_helper(\d+)", callee)
+        if m:
+            return 8 * int(m.group(1))
+        if callee == "__stack_chk_fail":
+            return 0
+        return self.callee_args.get(callee)
+
+
+# The sizes of the object's defined symbols (set by `check`): a global's address plus a constant
+# stays off the stack only within its symbol.
+SYM_SIZES = {}
+
+
+def in_global(g, off, width):
+    """g + off .. + width lies inside the global object (sym, addend) = g, of a known size."""
+    size = SYM_SIZES.get(g[0])
+    return size is not None and 0 <= g[1] + off and g[1] + off + width <= size
+
+
+def address(st, op, insn, width):
+    """The abstract address of a memory operand `[base{, #off | , xm{, ext}}]{!}` and the
+    write-back (base register, new value) or None. Post-index `[base], #off` is handled by the
+    caller. Returns (address, writeback) or raises ValueError."""
+    m = re.fullmatch(r"\[([^\]]*)\](!?)", op)
+    if not m:
+        raise ValueError(f"memory operand {op}")
+    parts = [p.strip() for p in m.group(1).split(",")]
+    base = reg_of(parts[0])
+    if base is None or base[0] not in ("x", "sp"):
+        raise ValueError(f"memory base {parts[0]}")
+    bv = st.regs.get(base[1])
+    if len(parts) == 1:
+        off = num("abs", 0)
+    elif parts[1].startswith("#") or parts[1].startswith(":"):
+        off = num("abs", parse_imm(parts[1])) if parts[1].startswith("#") else None
+    else:
+        idx = reg_of(parts[1])
+        if idx is None or idx[0] != "x":
+            raise ValueError(f"memory index {parts[1]}")
+        iv = st.regs.get(idx[1])
+        shift = 0
+        if len(parts) > 2:
+            sm = re.fullmatch(r"(?:lsl|uxtw|sxtw|sxtx|uxtx)(?: #(\d+))?", parts[2])
+            if not sm:
+                raise ValueError(f"memory extend {parts[2]}")
+            shift = int(sm.group(1) or 0)
+            if not parts[2].startswith(("lsl", "uxtx", "sxtx")):
+                iv = None
+        if exact(iv, "abs") is not None:
+            off = num("abs", exact(iv, "abs") << shift)
+        else:
+            off = None
+    # A `:lo12:` offset of a global, by relocation.
+    lo12 = insn.reloc("R_AARCH64_LDST8_ABS_LO12_NC", "R_AARCH64_LDST16_ABS_LO12_NC",
+                      "R_AARCH64_LDST32_ABS_LO12_NC", "R_AARCH64_LDST64_ABS_LO12_NC",
+                      "R_AARCH64_LDST128_ABS_LO12_NC")
+    if lo12:
+        # Only through the page of the same symbol and addend; anything else is unknown.
+        if bv == ("page", lo12) and in_global(lo12, 0, width):
+            return ("glob", lo12), None
+        return None, None
+    if insn.relocs:
+        # Any other relocated offset (a GOT slot's, say): the displacement objdump shows in the
+        # unlinked object is not the one the linker supplies, so the address is unknown.
+        return None, (base[1], None) if m.group(2) == "!" else None
+    if bv is not None and bv[0] == "glob":
+        # Off the stack only at a known offset that stays inside the global object; a runtime
+        # index, or one past its end, can reach anything.
+        k = exact(off, "abs") if off is not None else None
+        if k is not None and in_global(bv[1], k, width):
+            return ("glob", (bv[1][0], bv[1][1] + k)), None
+        return None, (base[1], None) if m.group(2) == "!" else None
+    a = vsum(bv, off, 1) if off is not None else None
+    wb = (base[1], a) if m.group(2) == "!" else None
+    return a, wb
+
+
+def set_reg(st, op, value):
+    r = reg_of(op)
+    if r is None:
+        raise ValueError(f"destination {op}")
+    if r[0] == "zr":
+        return
+    if r[0] == "fp":
+        return
+    if r[2] == 4:
+        # A w register: the upper half is zeroed. Only small exact numbers survive.
+        e = exact(value, "abs")
+        value = num("abs", e & 0xffffffff) if e is not None else None
+    st.regs[r[1]] = value
+
+
+def get(st, op):
+    """The value of a register or immediate operand."""
+    if op.startswith("#"):
+        return num("abs", parse_imm(op))
+    r = reg_of(op)
+    if r is None:
+        return None
+    if r[0] == "zr":
+        return num("abs", 0)
+    if r[0] == "fp":
+        return None
+    v = st.regs.get(r[1])
+    if r[2] == 4:
+        e = exact(v, "abs")
+        return num("abs", e & 0xffffffff) if e is not None else None
+    return v
+
+
+def shifted(op_list, i):
+    """The immediate at op_list[i], shifted by a following `lsl #n`."""
+    v = parse_imm(op_list[i])
+    if len(op_list) > i + 1:
+        m = re.fullmatch(r"lsl #(\d+)", op_list[i + 1])
+        if m:
+            v <<= int(m.group(1))
+    return v
+
+
+class Unknown(Exception):
+    pass
+
+
+def step(st, insn, ctx, errors, where):
+    """Apply one instruction to the state, in place. Returns (falls through, branch target or
+    None, call info or None). `errors` collects problems the instruction itself shows."""
+    mn, o = insn.mnem, insn.ops
+    try:
+        return step_raw(st, insn, mn, o, ctx, errors, where)
+    except (ValueError, IndexError) as e:
+        raise Unknown(f"cannot interpret `{insn.raw}` ({e})")
+
+
+def call_effects(st, callee, ctx):
+    """What a returning call does to the caller's state (x30 is the return address)."""
+    nargs = ctx.args_of(callee)
+    if nargs is None:
+        st.mem = {}
+    else:
+        keep_above(st, nargs)
+    for r in CALLER_SAVED:
+        st.regs[r] = None
+    st.regs["x30"] = None
+
+
+def step_raw(st, insn, mn, o, ctx, errors, where):
+    # Branches, calls, returns, traps.
+    if mn == "ret":
+        reg = o[0] if o else "x30"
+        if reg != "x30":
+            errors.append(f"{where}: ret through {reg}, not x30")
+        return False, None, None
+    if mn == "b" or BRANCH_COND.match(mn) or mn in ("cbz", "cbnz", "tbz", "tbnz"):
+        rel = insn.reloc("R_AARCH64_JUMP26", "R_AARCH64_CONDBR19", "R_AARCH64_TSTBR14")
+        if rel:
+            # To a symbol `as` left to the linker: outside this function.
+            errors.append(f"{where}: {insn.raw}: a branch to {rel[0]} (relocated), out of the "
+                          f"function")
+            return mn not in ("b", "b.al", "b.nv"), None, None
+        if insn.target is None:
+            raise ValueError("cannot decode the branch target")
+        # b.al and b.nv always branch.
+        return mn not in ("b", "b.al", "b.nv"), insn.target, None
+    if mn in ("bl", "blr"):
+        if mn == "bl":
+            rel = insn.reloc("R_AARCH64_CALL26")
+            if rel:
+                callee = rel[0] if rel[1] == 0 else None
+            else:
+                sym = insn.target_sym
+                callee = sym if sym and "+" not in sym and "-" not in sym else None
+        else:
+            v = st.regs.get(reg_of(o[0])[1]) if reg_of(o[0]) else None
+            callee = v[1] if v is not None and v[0] == "fn" else None
+        if callee == "__stack_chk_fail":
+            return False, None, ("call", callee)
+        return True, None, ("call", callee)
+    if mn in ("brk", "udf"):
+        return True, None, None
+    if mn in ("br", "blraa", "blrab", "braa", "brab", "retaa", "retab", "eret"):
+        errors.append(f"{where}: {insn.raw}: leaves the function by a register")
+        return False, None, None
+    if mn in FLAGS:
+        return True, None, None
+
+    # Data processing.
+    if mn in ("add", "sub", "adds", "subs"):
+        d, n, m_ = o[0], o[1], o[2]
+        sign = 1 if mn.startswith("add") else -1
+        if m_.startswith("#") or m_.startswith(":"):
+            lo12 = insn.reloc("R_AARCH64_ADD_ABS_LO12_NC")
+            if insn.relocs and not lo12:
+                # The printed immediate is a placeholder for the linker's (a TLS offset, say).
+                raise ValueError(f"unhandled relocation {insn.relocs[0][0]}")
+            nv = get(st, n)
+            if lo12 and sign > 0 and nv == ("page", lo12):
+                val = ("glob", lo12)
+            elif lo12:
+                val = None
+            elif m_.startswith(":"):
+                val = None
+            else:
+                val = vadd(nv, sign * shifted(o, 2))
+        else:
+            mv = get(st, m_)
+            ext = o[3] if len(o) > 3 else None
+            if ext is not None and not re.fullmatch(r"(uxtx|sxtx|lsl)( #0)?", ext):
+                mv = None
+            val = vsum(get(st, n), mv, sign)
+        if reg_of(d) and reg_of(d)[0] == "zr":
+            return True, None, None
+        set_reg(st, d, val)
+        return True, None, None
+    if mn in ("and", "ands", "orr"):
+        d, n, m_ = o[0], o[1], o[2]
+        nv = get(st, n)
+        val = None
+        if m_.startswith("#"):
+            k = parse_imm(m_)
+            if mn == "and" and k < 0 and (-k) & (-k - 1) == 0:
+                val = valign_down(nv, (-k).bit_length() - 1)
+            elif mn == "orr" and exact(nv, "abs") == 0:
+                val = num("abs", k)
+            elif exact(nv, "abs") is not None:
+                e = exact(nv, "abs")
+                val = num("abs", (e & k) if mn != "orr" else (e | k))
+        elif mn == "orr" and len(o) == 3 and exact(nv, "abs") == 0:
+            val = get(st, m_)   # mov
+            src = reg_of(m_)
+            if src and src[0] == "x" and src[2] == 4:
+                val = get(st, m_)
+        if reg_of(d)[0] == "zr":
+            return True, None, None
+        set_reg(st, d, val)
+        return True, None, None
+    if mn in ("movz", "movn", "movk"):
+        d = o[0]
+        imm = parse_imm(o[1])
+        sh = int(re.fullmatch(r"lsl #(\d+)", o[2]).group(1)) if len(o) > 2 else 0
+        w = reg_of(d)[2]
+        mask = (1 << (8 * w)) - 1
+        if insn.relocs:
+            set_reg(st, d, None)
+            return True, None, None
+        if mn == "movz":
+            v = imm << sh
+        elif mn == "movn":
+            v = ~(imm << sh) & mask
+        else:
+            cur = exact(get(st, d), "abs")
+            if cur is None:
+                set_reg(st, d, None)
+                return True, None, None
+            v = (cur & ~(0xffff << sh) & mask) | (imm << sh)
+        if w == 8 and v >> 63:
+            v -= 1 << 64
+        set_reg(st, d, num("abs", v))
+        return True, None, None
+    if mn == "adrp":
+        got = insn.reloc("R_AARCH64_ADR_GOT_PAGE")
+        page = insn.reloc("R_AARCH64_ADR_PREL_PG_HI21", "R_AARCH64_ADR_PREL_PG_HI21_NC")
+        set_reg(st, o[0], ("gotpage", got) if got else ("page", page) if page else None)
+        return True, None, None
+    if mn in ALU:
+        set_reg(st, o[0], None)
+        return True, None, None
+
+    # Loads and stores.
+    if mn in ("ldp", "stp", "ldpsw", "ldnp", "stnp"):
+        a, b = o[0], o[1]
+        mem = o[2]
+        post = o[3] if len(o) > 3 else None
+        width = reg_of(a)[2] if mn != "ldpsw" else 4
+        addr, wb = address(st, mem if post is None else mem, insn, 2 * width)
+        if mn.startswith("st"):
+            store(st, addr, width, content(st, a, width))
+            store(st, vadd(addr, width) if is_num(addr) else addr, width, content(st, b, width))
+        else:
+            va = load(st, addr, width)
+            vb = load(st, vadd(addr, width) if is_num(addr) else None, width)
+            set_reg(st, a, va)
+            set_reg(st, b, vb)
+        writeback(st, mem, wb, post, insn)
+        return True, None, None
+    base = mn
+    if base in LOADS or base in STORES:
+        t = o[0]
+        mem = o[1]
+        post = o[2] if len(o) > 2 else None
+        width = (LOADS if base in LOADS else STORES)[base] or reg_of(t)[2]
+        addr, wb = address(st, mem, insn, width)
+        if base in STORES:
+            store(st, addr, width, content(st, t, width))
+        else:
+            got = insn.reloc("R_AARCH64_LD64_GOT_LO12_NC")
+            bv = st.regs.get(reg_of(mem.strip("[]!").split(",")[0])[1])
+            if got and base == "ldr" and width == 8 and bv == ("gotpage", got):
+                # A GOT load: a 64-bit ldr through the page of the same slot, only.
+                set_reg(st, t, ("fn", got[0]))
+            elif got:
+                set_reg(st, t, None)
+            elif addr is not None and addr[0] == "glob":
+                set_reg(st, t, None)
+            else:
+                v = load(st, addr, width)
+                set_reg(st, t, v if width == 8 else None)
+        writeback(st, mem, wb, post, insn)
+        return True, None, None
+    raise ValueError("unknown instruction")
+
+
+def content(st, op, width):
+    """What a store of register `op` writes, as a tracked word (8 bytes only)."""
+    if width != 8:
+        return None
+    r = reg_of(op)
+    if r is None or r[0] == "fp":
+        return None
+    if r[0] == "zr":
+        return num("abs", 0)
+    return st.regs.get(r[1])
+
+
+def writeback(st, mem, wb, post, insn):
+    if wb is not None:
+        st.regs[wb[0]] = wb[1]
+    if post is not None:
+        base = reg_of(mem.strip("[]").split(",")[0])
+        st.regs[base[1]] = vadd(st.regs.get(base[1]), parse_imm(post))
+
+
+# ---------------------------------------------------------------------------------------------
+# Unwind rows
+# ---------------------------------------------------------------------------------------------
+
+def reg_name(col):
+    return {31: "sp", RA_COL: "x30"}.get(col, f"x{col}")
+
+
+def raw_rows(text):
+    """The rows of `readelf --debug-dump=frames`, of `.eh_frame` only: a list of FDEs
+    [lo, hi, racol, rows, undefs, offset], offset the FDE's in `.eh_frame`, undefs the (address
+    or "CIE", column) of every explicit DW_CFA_undefined that applies, rows a
+    list of (loc, row), a row {"CFA": (reg, off) or "?", reg: rule}, with the rules ("c", n)
+    for a register saved at CFA - n, "undef" for DW_CFA_undefined, "same" for
+    DW_CFA_same_value, and "?" for anything else; a register with no rule (the CIE default, or a
+    rule removed by DW_CFA_restore) is absent."""
+    cies, fdes, cur, section = {}, [], None, None
+
+    def snap(st):
+        row = {"CFA": st["cfa"]}
+        row.update(st["regs"])
+        return row
+
+    for line in text.splitlines():
+        m = re.match(r"^Contents of the (\S+) section:", line)
+        if m:
+            # Only the runtime unwind table counts: rows from .debug_frame are not used.
+            section, cur = m.group(1), None
+            continue
+        if section != ".eh_frame":
+            continue
+        m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ CIE", line)
+        if m:
+            cur = {"kind": "cie", "st": {"cfa": "?", "regs": {}}, "racol": None, "undefs": []}
+            cies[int(m.group(1), 16)] = cur
+            continue
+        m = re.search(r"^([0-9a-f]+) .*FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
+        if m:
+            off = int(m.group(1), 16)
+            m = re.search(r"FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
+            cie = cies.get(int(m.group(1), 16))
+            init = cie["st"] if cie else {"cfa": "?", "regs": {}}
+            lo = int(m.group(2), 16)
+            st = {"cfa": init["cfa"], "regs": dict(init["regs"])}
+            cur = {"kind": "fde", "st": st, "init": init, "stack": [], "loc": lo,
+                   "racol": cie["racol"] if cie else None, "rows": [],
+                   "undefs": [("CIE", col) for _, col in (cie["undefs"] if cie else [])]}
+            cur["rows"].append((lo, snap(st)))
+            fdes.append([lo, int(m.group(3), 16), cur["racol"], cur["rows"], cur["undefs"], off])
+            continue
+        m = re.match(r"^\s+Return address column:\s+(\d+)", line)
+        if m and cur is not None and cur["kind"] == "cie":
+            cur["racol"] = int(m.group(1))
+            continue
+        m = re.match(r"^\s+DW_CFA_(\w+)(?::\s*(.*))?$", line)
+        if not m or cur is None:
+            continue
+        op, arg = m.group(1), (m.group(2) or "")
+        st = cur["st"]
+        col = re.match(r"r(\d+)", arg)
+        col = int(col.group(1)) if col else None
+        if op.startswith("advance_loc"):
+            cur["loc"] = int(re.search(r"to ([0-9a-f]+)", arg).group(1), 16)
+            continue
+        if op == "nop":
+            continue
+        if op == "def_cfa":
+            mm = re.match(r"r(\d+) \(\w+\) ofs (\d+)", arg)
+            st["cfa"] = (int(mm.group(1)), int(mm.group(2))) if mm else "?"
+        elif op == "def_cfa_offset":
+            st["cfa"] = (st["cfa"][0], int(arg)) if st["cfa"] != "?" else "?"
+        elif op == "def_cfa_register":
+            st["cfa"] = (col, st["cfa"][1]) if st["cfa"] != "?" else "?"
+        elif op in ("offset", "offset_extended", "offset_extended_sf"):
+            mm = re.search(r"at cfa(-?\d+)", arg)
+            st["regs"][col] = ("c", -int(mm.group(1))) if mm else "?"
+        elif op in ("restore", "restore_extended"):
+            init = cur.get("init", {"regs": {}})["regs"]
+            if col in init:
+                st["regs"][col] = init[col]
+            else:
+                st["regs"].pop(col, None)
+        elif op == "undefined":
+            # Always an error, wherever it is (at an unreachable address, on any register, or
+            # undone at the same address by a restore, so no row shows it): recorded here.
+            st["regs"][col] = "undef"
+            cur["undefs"].append((cur["loc"] if cur["kind"] == "fde" else "CIE", col))
+        elif op == "same_value":
+            st["regs"][col] = "same"
+        elif op == "remember_state":
+            cur["stack"].append({"cfa": st["cfa"], "regs": dict(st["regs"])})
+            continue
+        elif op == "restore_state":
+            if cur["stack"]:
+                saved = cur["stack"].pop()
+                st["cfa"], st["regs"] = saved["cfa"], saved["regs"]
+            else:
+                st["cfa"] = "?"
+        else:
+            if col is not None:
+                st["regs"][col] = "?"
+            else:
+                st["cfa"] = "?"
+        if cur["kind"] == "fde":
+            cur["rows"].append((cur["loc"], snap(st)))
+    return fdes
+
+
+def interp_rows(text):
+    """The rows of `readelf --debug-dump=frames-interp`, of `.eh_frame` only: {FDE offset:
+    [(loc, {column: text})]},
+    and the CIE rows by CIE offset. An FDE with no table has an empty list (step 17.0a's quirk:
+    it is read as the CIE row at every address)."""
+    fdes, cies, cur, cols, cie_of, section, ranges = {}, {}, None, None, {}, None, {}
+    for line in text.splitlines():
+        m = re.match(r"^Contents of the (\S+) section:", line)
+        if m:
+            section, cur, cols = m.group(1), None, None
+            continue
+        if section != ".eh_frame":
+            continue
+        m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ CIE", line)
+        if m:
+            cur = ("cie", int(m.group(1), 16))
+            cies[cur[1]] = []
+            cols = None
+            continue
+        m = re.search(r"^([0-9a-f]+) .*FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)", line)
+        if m:
+            key = int(m.group(1), 16)
+            cur = ("fde", key)
+            fdes[key] = []
+            cie_of[key] = int(m.group(2), 16)
+            ranges[key] = (int(m.group(3), 16), int(m.group(4), 16))
+            cols = None
+            continue
+        f = line.split()
+        if f and f[0] == "LOC":
+            cols = f[1:]
+            continue
+        if cur is not None and cols is not None and f and re.fullmatch(r"[0-9a-f]+", f[0]):
+            row = dict(zip(cols, f[1:]))
+            (cies[cur[1]] if cur[0] == "cie" else fdes[cur[1]]).append((int(f[0], 16), row))
+    return fdes, cies, cie_of, ranges
+
+
+def row_at(rows, addr):
+    best = None
+    for loc, row in rows:
+        if loc <= addr:
+            best = row
+    return best
+
+
+def raw_as_interp(row, racol):
+    """A raw row as frames-interp spells it: CFA `sp+n`/`x29+n`, `c-n`, `u` (the default, an
+    explicit DW_CFA_undefined or a restored rule alike), `s` for same_value."""
+    out = {}
+    cfa = row.get("CFA", "?")
+    out["CFA"] = "?" if cfa == "?" else f"{reg_name(cfa[0])}+{cfa[1]}"
+    for col, rule in row.items():
+        if col == "CFA":
+            continue
+        name = "ra" if col == racol else reg_name(col)
+        out[name] = (f"c-{rule[1]}" if isinstance(rule, tuple) else
+                     "s" if rule == "same" else "u" if rule == "undef" else "?")
+    return out
+
+
+def compare_views(raw, interp, racol):
+    """The raw row (as frames-interp would print it) against frames-interp's at `addr`; a
+    message if they differ. Columns absent from either are `u`."""
+    a = raw_as_interp(raw, racol)
+    b = dict(interp)
+    for k in set(a) | set(b):
+        if k == "CFA":
+            if a.get(k) != b.get(k):
+                return f"CFA {a.get(k)} (frames) but {b.get(k)} (frames-interp)"
+        elif a.get(k, "u") != b.get(k, "u"):
+            return f"{k} {a.get(k, 'u')} (frames) but {b.get(k, 'u')} (frames-interp)"
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# The checks
+# ---------------------------------------------------------------------------------------------
+
+def check_row(st, row, racol, errors, where, during=""):
+    if racol != RA_COL:
+        errors.append(f"{where}: return-address column {racol}, not {RA_COL}")
+    cfa = row.get("CFA", "?")
+    if cfa == "?" or cfa[0] not in (31, 29):
+        errors.append(f"{where}: unexpected CFA rule {cfa}")
+    else:
+        base = st.regs.get("sp" if cfa[0] == 31 else "x29")
+        rel = exact(base)
+        if rel is None or rel + cfa[1] != 0:
+            errors.append(f"{where}: CFA rule {reg_name(cfa[0])}+{cfa[1]} wrong "
+                          f"({reg_name(cfa[0])} = {show(base)})")
+    for col in list(range(19, 30)) + [RA_COL]:
+        reg = reg_name(col)
+        name = "ra (x30)" if col == RA_COL else reg
+        rule = row.get(col)
+        if rule is None or rule == "same":
+            if not st.holds(reg):
+                errors.append(f"{where}: {name} has the default rule but {reg} no longer holds "
+                              f"its entry value{during}")
+        elif rule == "undef":
+            errors.append(f"{where}: {name}: explicit DW_CFA_undefined (the caller's value is "
+                          f"lost)")
+        elif isinstance(rule, tuple) and rule[0] == "c":
+            if st.mem.get(-rule[1]) != ("entry", reg):
+                errors.append(f"{where}: {name} rule c-{rule[1]} wrong: the word at CFA-{rule[1]} "
+                              f"may not hold its entry value{during}")
+        else:
+            errors.append(f"{where}: {name}: unexpected rule {rule}")
+    # Any other column (x0-x18, sp, anything else) must have no rule: the frame code describes
+    # only the CFA and x19-x30, and a rule elsewhere (say, sp's) is not checked to recover its
+    # register's entry value.
+    for col in sorted(k for k in row if k != "CFA" and k not in range(19, 31)):
+        errors.append(f"{where}: unexpected rule {row[col]} for column {col} "
+                      f"({reg_name(col)})")
+
+
+def check_function(name, insns, fdes, interp, ctx):
+    """The abstract state at every reachable instruction (a forward dataflow fixpoint over
+    fall-through and branch edges, joining at merges), then the checks at each of them."""
+    errors = []
+    if not insns:
+        return [f"{name}: no instructions"]
+    # The disassembly covers the symbol's whole extent, one word after another (objdump -z: no
+    # zero words elided).
+    lo_, hi_, sec = ctx.extent
+    want = lo_
+    for a, _, _, _ in insns:
+        if a != want:
+            errors.append(f"{name}+{want - lo_:#x}: no instruction disassembled at "
+                          f"{want:#x} (next at {a:#x})")
+        want = a + 4
+    if hi_ is None:
+        errors.append(f"{name}: the symbol has no size")
+    elif want != hi_:
+        errors.append(f"{name}: the disassembly ends at {want:#x}, not at the symbol's end "
+                      f"{hi_:#x}")
+    fdes_i, cies_i, cie_of, ranges_i = interp
+    code = [Insn(a, m, o, r) for a, m, o, r in insns]
+    index = {c.addr: i for i, c in enumerate(code)}
+    start = code[0].addr
+
+    def where(c):
+        return f"{name}+{c.addr - start:#x}"
+
+    # The frame record, if the function stores one: its first instruction.
+    record = None
+    first = code[0]
+    if first.mnem == "stp" and first.ops[:2] == ["x29", "x30"] and \
+            re.fullmatch(r"\[sp, #-(\d+)\]!", first.ops[2]) and len(first.ops) == 3:
+        record = -int(re.fullmatch(r"\[sp, #-(\d+)\]!", first.ops[2]).group(1)) + 8
+    states = {start: entry_state()}
+    work = [start]
+    steps = 0
+    unknown = {}
+    while work:
+        steps += 1
+        if steps > 200000:
+            errors.append(f"{name}: dataflow did not converge")
+            break
+        addr = work.pop()
+        c = code[index[addr]]
+        st = states[addr].copy()
+        try:
+            falls, target, call = step(st, c, ctx, [], "")
+        except Unknown as e:
+            unknown[addr] = str(e)
+            continue
+        if call is not None:
+            call_effects(st, call[1], ctx)
+        keep_above(st)
+        succs = []
+        if falls:
+            i = index[addr] + 1
+            if i < len(code):
+                succs.append(code[i].addr)
+            else:
+                errors.append(f"{where(c)}: falls off the end of the function")
+        if target is not None:
+            if target in index:
+                succs.append(target)
+            else:
+                errors.append(f"{where(c)}: branch out of the function ({c.raw})")
+        for t in succs:
+            old = states.get(t)
+            new = st if old is None else old.join(st)
+            if old is None or not new.same(old):
+                states[t] = new
+                work.append(t)
+    # Every word of the function is an instruction this script interprets, reachable or not
+    # (no data in a frame body).
+    for c in code:
+        if c.addr not in states:
+            try:
+                step(entry_state(), c, ctx, [], "")
+            except Unknown as e:
+                unknown[c.addr] = f"{e} (unreachable)"
+    for addr, msg in sorted(unknown.items()):
+        errors.append(f"{name}+{addr - start:#x}: {msg}")
+    # Only FDEs of the function's own section (by their relocation) count.
+    fdes = [f for f in fdes if f[6] in (sec, "*")]
+    end = hi_ if hi_ is not None else code[-1].addr + 4
+    over = [f for f in fdes if f[0] < end and start < f[1]]
+    if len(over) > 1:
+        errors.append(f"{name}: {len(over)} FDEs overlap the function: " +
+                      ", ".join(f"{f[0]:#x}..{f[1]:#x}" for f in over))
+    fde = next((f for f in fdes if f[0] <= start < f[1]), None)
+    if fde is None:
+        return errors + [f"{name}: no FDE covers the function"]
+    lo, hi, racol, rows, undefs, foff, _ = fde
+    for loc, col in undefs:
+        at = f"{name}+{loc - start:#x}" if loc != "CIE" else f"{name} (in the CIE)"
+        errors.append(f"{at}: explicit DW_CFA_undefined of r{col} (in the raw stream)")
+    if lo != start:
+        errors.append(f"{name}: the FDE starts at {lo:#x}, not at the function ({start:#x})")
+    irows = fdes_i.get(foff)
+    if foff in ranges_i and ranges_i[foff] != (lo, hi):
+        ilo, ihi = ranges_i[foff]
+        errors.append(f"{name}: frames and frames-interp disagree on the FDE's range: "
+                      f"{lo:#x}..{hi:#x} (frames) but {ilo:#x}..{ihi:#x} (frames-interp)")
+    if irows is None:
+        errors.append(f"{name}: frames-interp has no FDE at .eh_frame+{foff:#x}")
+    elif not irows:
+        irows = cies_i.get(cie_of.get(foff), [])
+    for c in code:
+        w = where(c)
+        if not lo <= c.addr < hi:
+            errors.append(f"{w}: no unwind row (outside the FDE {lo:#x}..{hi:#x})")
+            continue
+        row = row_at(rows, c.addr)
+        if irows is not None:
+            msg = compare_views(row, row_at(irows, c.addr) or {}, racol)
+            if msg:
+                errors.append(f"{w}: frames and frames-interp disagree: {msg}")
+        if c.addr not in states:
+            continue
+        st = states[c.addr]
+        sp = st.regs.get("sp")
+        if not is_num(sp, "cfa"):
+            errors.append(f"{w}: sp is not known relative to the CFA ({show(sp)})")
+        elif not aligned(sp, 16):
+            errors.append(f"{w}: sp is not 16-byte aligned (sp = {show(sp)})")
+        check_row(st, row, racol, errors, w)
+        # The return address's lifetime, independently of the CFI: x30 holds it, or the frame
+        # record's x30 word does (the record is the function's first instruction,
+        # `stp x29, x30, [sp, #-n]!`, at CFA - n); nowhere else.
+        if not st.holds("x30") and (record is None or st.mem.get(record) != ("entry", "x30")):
+            errors.append(f"{w}: x30 does not hold the return address, and " +
+                          ("the frame has no record" if record is None
+                           else f"neither does the frame record's word at CFA{record:+d}"))
+        # While the record may be live (stored, and not yet deallocated on some path into
+        # here: its word at or above sp's lower bound), its x30 word holds the return address,
+        # whether or not x30 does too.
+        if record is not None and is_num(sp, "cfa") and sp[1] <= record and \
+                st.mem.get(record) != ("entry", "x30"):
+            errors.append(f"{w}: the frame record's x30 word at CFA{record:+d} does not hold "
+                          "the return address while the record is live")
+        rule = row.get(RA_COL)
+        if isinstance(rule, tuple) and rule[0] == "c" and -rule[1] != record:
+            errors.append(f"{w}: ra (x30) rule c-{rule[1]}: saved outside the frame record")
+        if c.addr in unknown:
+            continue
+        after = st.copy()
+        try:
+            _, _, call = step(after, c, ctx, errors, w)
+        except Unknown:
+            continue
+        if call is not None:
+            # The row at the call is also the callee's caller row: check it with x30
+            # overwritten by the call (and the callee's stack arguments its own).
+            during = st.copy()
+            during.regs["x30"] = None
+            nargs = ctx.args_of(call[1])
+            if nargs is None:
+                during.mem = {}
+            else:
+                keep_above(during, nargs)
+            check_row(during, row, racol, errors, w, " (during the call)")
+        if c.mnem == "ret":
+            if not st.holds("x30"):
+                errors.append(f"{w}: ret with x30 = {show(st.regs.get('x30'))}, not the entry "
+                              f"return address")
+            if exact(sp) != 0:
+                errors.append(f"{w}: ret with sp = {show(sp)}, not the entry sp")
+            for r in CALLEE_SAVED:
+                if not st.holds(r):
+                    errors.append(f"{w}: ret with {r} not restored")
+    return errors
+
+
+def check(obj, select, callee_args, interp_file=None, frames_file=None, expect=None):
+    """`expect`: the number of functions there must be, gen_f0 .. gen_f<expect - 1>."""
+    errors = []
+    extents = function_extents(obj, select, errors)
+    if expect is not None:
+        want = {f"gen_f{i}" for i in range(expect)}
+        for name in sorted(want - set(extents)):
+            errors.append(f"{name}: expected, but not a function of the object")
+        for name in sorted(set(extents) - want):
+            errors.append(f"{name}: not one of the {expect} expected functions")
+    funcs = disassemble(obj, extents)
+    fdes = raw_rows(open(frames_file).read() if frames_file else
+                    run(["readelf", "--debug-dump=frames", obj]))
+    itext = open(interp_file).read() if interp_file else \
+        run(["readelf", "--debug-dump=frames-interp", obj])
+    interp = interp_rows(itext)
+    # Each FDE's section, from its pc_begin relocation. An FDE without one (none in an object
+    # `as` writes) is an error, and is taken to cover its range in every section.
+    SYM_SIZES.clear()
+    SYM_SIZES.update({n: size for n, _, size, _, ndx in symbols(obj) if ndx is not None and size})
+    fsecs = fde_sections(obj)
+    for f in fdes:
+        if f[5] not in fsecs:
+            errors.append(f"the FDE at .eh_frame+{f[5]:#x} has no pc relocation")
+        f.append(fsecs.get(f[5], "*"))
+    # The two views list the same FDEs (by offset in .eh_frame).
+    raw_offs, interp_offs = {f[5] for f in fdes}, set(interp[0])
+    for off in sorted(interp_offs - raw_offs):
+        errors.append(f"frames-interp has an FDE at .eh_frame+{off:#x} that frames does not")
+    for off in sorted(raw_offs - interp_offs):
+        errors.append(f"frames has an FDE at .eh_frame+{off:#x} that frames-interp does not")
+    spans = sorted((f[6], f[0], f[1]) for f in fdes)
+    for (s0, a0, a1), (s1, b0, b1) in zip(spans, spans[1:]):
+        if b0 < a1 and (s0 == s1 or "*" in (s0, s1)):
+            errors.append(f"FDEs {a0:#x}..{a1:#x} and {b0:#x}..{b1:#x} of {s1} overlap")
+    for name in sorted(set(extents) - set(funcs)):
+        errors.append(f"{name}: selected but not disassembled")
+    for name in sorted(funcs, key=lambda n: (len(n), n)):
+        ctx = Ctx(name, callee_args)
+        ctx.extent = extents[name]
+        errors += check_function(name, funcs[name], fdes, interp, ctx)
+    return len(funcs), errors
+
+
+# ---------------------------------------------------------------------------------------------
+# Self-tests
+# ---------------------------------------------------------------------------------------------
+
+# Frames written as `Frame.function` emits them (AArch64Asm/Frame/Code.lean), each the function
+# `gen_f0`, between `.cfi_startproc` and `.cfi_endproc`.
+
+# twoStep with a frame pointer, x19 and x20 saved, a 32-byte body, an early return, a call
+# with one stack argument through the GOT, and a direct call.
+TWO_STEP = """
+	stp x29, x30, [sp, #-32]!
+	.cfi_def_cfa_offset 32
+	.cfi_offset 29, -32
+	.cfi_offset 30, -24
+	stp x19, x20, [sp, #16]
+	.cfi_offset 19, -16
+	.cfi_offset 20, -8
+	add x29, sp, #0
+	.cfi_def_cfa 29, 32
+	sub sp, sp, #32
+	movz x19, #1
+	movz x20, #2
+	cbz x0, .Lcont
+	.cfi_remember_state
+	add sp, sp, #32
+	ldp x19, x20, [sp, #16]
+	.cfi_restore 19
+	.cfi_restore 20
+	ldp x29, x30, [sp], #32
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa 31, 0
+	ret
+	.cfi_restore_state
+.Lcont:
+	strb w9, [sp, #20]
+	movz x9, #7
+	str x9, [sp]
+	adrp x16, :got:frames_helper1
+	ldr x16, [x16, :got_lo12:frames_helper1]
+	cbz x16, .Lskip
+	blr x16
+.Lskip:
+	bl frames_helper0
+	brk #0x7a1
+	add sp, sp, #32
+	ldp x19, x20, [sp, #16]
+	.cfi_restore 19
+	.cfi_restore 20
+	ldp x29, x30, [sp], #32
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa 31, 0
+	ret
+"""
+
+# onePush without a frame pointer: the record at the bottom, a 16-byte body above it.
+ONE_PUSH = """
+	stp x29, x30, [sp, #-32]!
+	.cfi_def_cfa_offset 32
+	.cfi_offset 29, -32
+	.cfi_offset 30, -24
+	movz x9, #5
+	str x9, [sp, #16]
+	bl frames_helper0
+	ldp x29, x30, [sp], #32
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa_offset 0
+	ret
+"""
+
+# A recordless leaf (noRecord): x19 saved, a general-purpose save area (NGRN 6), a body.
+NO_RECORD = """
+	sub sp, sp, #32
+	.cfi_def_cfa_offset 32
+	str x19, [sp, #8]
+	.cfi_offset 19, -24
+	stp x6, x7, [sp, #16]
+	sub sp, sp, #16
+	.cfi_def_cfa_offset 48
+	movz x19, #3
+	strb w9, [sp, #3]
+	udf #0x7a2
+	add sp, sp, #16
+	.cfi_def_cfa_offset 32
+	ldr x19, [sp, #8]
+	.cfi_restore 19
+	add sp, sp, #32
+	.cfi_def_cfa_offset 0
+	ret
+"""
+
+# realigned to 64 bytes, x19 saved, the body addressed from sp (an interval), a frame of more
+# than 2^24 bytes allocated through x16 in a second function would not change the shape.
+REALIGNED = """
+	stp x29, x30, [sp, #-32]!
+	.cfi_def_cfa_offset 32
+	.cfi_offset 29, -32
+	.cfi_offset 30, -24
+	str x19, [sp, #24]
+	.cfi_offset 19, -8
+	add x29, sp, #0
+	.cfi_def_cfa 29, 32
+	sub x16, sp, #64
+	and sp, x16, #-64
+	movz x19, #9
+	movz x11, #63
+	add x10, sp, x11, uxtx
+	strb w9, [x10]
+	stp x9, x9, [sp, #32]
+	bl frames_helper0
+	add sp, x29, #0
+	.cfi_def_cfa 31, 32
+	ldr x19, [sp, #24]
+	.cfi_restore 19
+	ldp x29, x30, [sp], #32
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa_offset 0
+	ret
+"""
+
+# twoStep without a frame pointer and a body of 0x1001230 bytes (movz/movk x16, uxtx).
+LARGE = """
+	stp x29, x30, [sp, #-16]!
+	.cfi_def_cfa_offset 16
+	.cfi_offset 29, -16
+	.cfi_offset 30, -8
+	movz x16, #0x1230
+	movk x16, #0x100, lsl #16
+	sub sp, sp, x16, uxtx
+	.cfi_def_cfa_offset 16781888
+	movz x11, #0x1000
+	movk x11, #0x100, lsl #16
+	add x10, sp, x11, uxtx
+	strb w9, [x10]
+	bl frames_helper0
+	movz x16, #0x1230
+	movk x16, #0x100, lsl #16
+	add sp, sp, x16, uxtx
+	.cfi_def_cfa_offset 16
+	ldp x29, x30, [sp], #16
+	.cfi_restore 30
+	.cfi_restore 29
+	.cfi_def_cfa_offset 0
+	ret
+"""
+
+# empty: no CFA instructions at all (frames-interp prints no table for its FDE).
+EMPTY = """
+	nop
+	ret
+"""
+
+# A recordless leaf with a `bl` that `as` resolves itself (to a local function after it, so no
+# relocation): still a call, which overwrites x30.
+LOCAL_CALL = """
+	sub sp, sp, #16
+	.cfi_def_cfa_offset 16
+	bl .Llocal_fn
+	add sp, sp, #16
+	.cfi_def_cfa_offset 0
+	ret
+"""
+LOCAL_FN = """
+	.type .Llocal_fn, %function
+.Llocal_fn:
+	ret
+"""
+
+
+def mutate(src, old, new, count=1):
+    if src.count(old) < count:
+        raise SystemExit(f"self-test source has no {old!r}")
+    return src.replace(old, new, count)
+
+
+def drop_last(src, old):
+    i = src.rindex(old)
+    return src[:i] + src[i + len(old):]
+
+
+# A 16-byte global object, gobj.
+GOBJ = ("\t.data\n\t.globl gobj\n\t.type gobj, %object\n\t.p2align 3\ngobj:\n\t.quad 0, 0\n"
+        "\t.size gobj, 16\n\t.text\n")
+
+SELF_TESTS = [
+    # name, source, expected: "clean" or a regex some error must match
+    ("clean twoStep (early return, GOT call, call, trap)", TWO_STEP, "clean"),
+    ("clean onePush", ONE_PUSH, "clean"),
+    ("clean noRecord leaf", NO_RECORD, "clean"),
+    ("clean realigned", REALIGNED, "clean"),
+    ("clean 2^24-byte frame (x16, uxtx)", LARGE, "clean"),
+    ("clean empty frame (no CFA instructions)", EMPTY, "clean"),
+    ("a wrong offset", mutate(TWO_STEP, ".cfi_offset 20, -8", ".cfi_offset 20, -16"),
+     r"x20 rule c-16 wrong"),
+    ("a missing .cfi_restore", drop_last(TWO_STEP, "\t.cfi_restore 19\n"),
+     r"x19 rule c-16 wrong"),
+    ("a wrong CFA register", mutate(TWO_STEP, ".cfi_def_cfa 29, 32", ".cfi_def_cfa 31, 32"),
+     r"CFA rule sp\+32 wrong"),
+    ("an added .cfi_undefined", mutate(TWO_STEP, "\tmovz x20, #2\n",
+                                       "\tmovz x20, #2\n\t.cfi_undefined 21\n"),
+     r"x21: explicit DW_CFA_undefined"),
+    ("an added .cfi_undefined on x30 while unsaved",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\t.cfi_undefined 30\n"),
+     r"ra \(x30\): explicit DW_CFA_undefined"),
+    ("an overwritten return address", mutate(ONE_PUSH, "str x9, [sp, #16]", "str x9, [sp, #8]"),
+     r"ra \(x30\) rule c-24 wrong"),
+    ("a clobbered x30 in a recordless leaf",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tmovz x30, #3\n"),
+     r"ra \(x30\) has the default rule but x30 no longer holds"),
+    ("a wrong row on one side of an early return",
+     mutate(TWO_STEP, "\t.cfi_restore_state\n", ""), r"CFA rule sp\+0 wrong"),
+    ("a misaligned sp", mutate(NO_RECORD, "sub sp, sp, #16\n\t.cfi_def_cfa_offset 48",
+                               "sub sp, sp, #24\n\t.cfi_def_cfa_offset 56", 1),
+     r"sp is not 16-byte aligned"),
+    ("a call in a recordless frame (x30 overwritten during it)",
+     mutate(NO_RECORD, "\tudf #0x7a2\n", "\tbl frames_helper0\n"),
+     r"default rule but x30 no longer holds its entry value \(during the call\)"),
+    ("a GOT call to a callee with unknown stack arguments",
+     mutate(TWO_STEP, "frames_helper1", "other_fn", 2), r"rule c-\d+ wrong"),
+    ("a call to __stack_chk_failx returns", mutate(ONE_PUSH, "bl frames_helper0\n",
+                                                   "bl __stack_chk_failx\n\tsub sp, sp, #16\n"),
+     r"CFA rule sp\+32 wrong"),
+    ("a call to __stack_chk_fail does not return", mutate(ONE_PUSH, "bl frames_helper0\n",
+                                                          "bl __stack_chk_fail\n\tsub sp, sp, #16\n"),
+     "clean"),
+    ("an unknown instruction", mutate(NO_RECORD, "\tmovz x19, #3\n",
+                                      "\tmovz x19, #3\n\tfmov d0, x9\n"),
+     r"cannot interpret `fmov"),
+    ("a resolved local bl is a call", LOCAL_CALL,
+     r"ra \(x30\) has the default rule but x30 no longer holds", LOCAL_FN),
+    ("a branch to a symbol (relocated)", mutate(NO_RECORD, "\tudf #0x7a2\n", "\tb.eq other_fn\n"),
+     r"a branch to other_fn \(relocated\)"),
+    ("x30 spilled outside the frame record in a recordless leaf",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tstr x30, [sp, #8]\n"
+            "\t.cfi_offset 30, -40\n\tmovz x30, #3\n\tldr x30, [sp, #8]\n\t.cfi_restore 30\n"),
+     r"x30 does not hold the return address, and the frame has no record"),
+    ("a .cfi_undefined undone by a .cfi_restore at the same address",
+     mutate(NO_RECORD, "\tmovz x19, #3\n",
+            "\tmovz x19, #3\n\t.cfi_undefined 30\n\t.cfi_restore 30\n"),
+     r"explicit DW_CFA_undefined of r30 \(in the raw stream\)"),
+    ("a .cfi_undefined of a register outside x19-x30",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\t.cfi_undefined 5\n"),
+     r"explicit DW_CFA_undefined of r5 \(in the raw stream\)"),
+    ("a .cfi_undefined at an unreachable instruction",
+     NO_RECORD + "\t.cfi_undefined 19\n\tnop\n",
+     r"explicit DW_CFA_undefined of r19 \(in the raw stream\)"),
+    ("zero words objdump would elide",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\t.cfi_def_cfa_offset 99\n"
+            + "\t.inst 0\n" * 8 + "\t.cfi_def_cfa_offset 48\n"),
+     r"CFA rule sp\+99 wrong"),
+    ("a selected symbol outside .text", NO_RECORD,
+     r"gen_f1: selected but not disassembled",
+     "\t.data\n\t.globl gen_f1\n\t.type gen_f1, %function\ngen_f1:\n\t.word 0\n"
+     "\t.size gen_f1, 4\n\t.text\n"),
+    ("a selected symbol with no size", NO_RECORD, r"gen_f1: the symbol has no size",
+     "\t.globl gen_f1\ngen_f1:\n\t.cfi_startproc\n\tret\n\t.cfi_endproc\n"),
+    ("a symbol extending past its code", NO_RECORD,
+     r"gen_f1: the disassembly ends at 0x[0-9a-f]+, not at the symbol's end",
+     "\t.globl gen_f1\n\t.type gen_f1, %function\ngen_f1:\n\t.cfi_startproc\n\tret\n"
+     "\t.cfi_endproc\n\t.size gen_f1, 8\n"),
+    ("data in the function",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\t.word 0x1234\n"),
+     r"cannot interpret `\.word"),
+    ("an :lo12: add from a register that is not the symbol's page",
+     mutate(ONE_PUSH, "str x9, [sp, #16]", "add x10, sp, :lo12:gsym\n\tstr x9, [x10, #8]"),
+     r"ra \(x30\) rule c-24 wrong"),
+    # Not the displacement objdump shows (0) in the unlinked object: x30 reloaded from the
+    # record's word plus a GOT slot's offset is not the return address.
+    ("a GOT-relocated ldr from a CFA-relative base (the unlinked displacement)",
+     mutate(ONE_PUSH, "\tldp x29, x30, [sp], #32\n",
+            "\tadd x10, sp, #8\n\tldr x30, [x10, :got_lo12:gsym]\n\tldr x29, [sp]\n"
+            "\tadd sp, sp, #32\n"),
+     r"ra \(x30\) has the default rule but x30 no longer holds"),
+    ("a GOT-relocated ldr from the wrong base, then blr",
+     mutate(TWO_STEP, "\tldr x16, [x16, :got_lo12:frames_helper1]\n",
+            "\tldr x16, [x29, :got_lo12:frames_helper1]\n"),
+     r"rule c-\d+ wrong: .* \(during the call\)"),
+    ("a store through a global plus a runtime index",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\tadrp x10, gsym\n"
+            "\tadd x10, x10, :lo12:gsym\n\tstr xzr, [x10, x11]\n"),
+     r"the frame record's x30 word at CFA-24 does not hold|ra \(x30\) rule c-24 wrong"),
+    ("a rule for sp (column 31)",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\t.cfi_offset 31, -24\n"),
+     r"unexpected rule \('c', 24\) for column 31 \(sp\)"),
+    ("a rule for x1",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\t.cfi_offset 1, -16\n"),
+     r"unexpected rule \('c', 16\) for column 1 \(x1\)"),
+    ("data after the ret", NO_RECORD + "\t.word 0x1234\n",
+     r"cannot interpret `\.word.*\(unreachable\)"),
+    ("a selected name on an object symbol", NO_RECORD, r"gen_f1: a OBJECT symbol, not a function",
+     "\t.data\n\t.globl gen_f1\n\t.type gen_f1, %object\ngen_f1:\n\t.quad 0\n"
+     "\t.size gen_f1, 8\n\t.text\n"),
+    # x29-based CFA, x30 live: one path releases the record, the other overwrites its x30 word
+    # just before the join.
+    ("the record's x30 word overwritten on one path into a join", """
+	stp x29, x30, [sp, #-32]!
+	.cfi_def_cfa_offset 32
+	.cfi_offset 29, -32
+	.cfi_offset 30, -24
+	add x29, sp, #0
+	.cfi_def_cfa 29, 32
+	.cfi_same_value 30
+	cbz x0, 1f
+	add sp, sp, #32
+	b 2f
+1:	str xzr, [sp, #8]
+2:	nop
+	add sp, x29, #0
+	ldp x29, x30, [sp], #32
+	.cfi_def_cfa 31, 0
+	.cfi_restore 29
+	ret
+""", r"gen_f0\+0x18: the frame record's x30 word at CFA-24 does not hold"),
+    ("b.al over a call in a recordless leaf",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tb.al 1f\n\tbl frames_helper0\n1:\n"),
+     "clean"),
+    ("b.nv over a call in a recordless leaf",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tb.nv 1f\n\tbl frames_helper0\n1:\n"),
+     "clean"),
+    ("a TLS relocation on an add to sp",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tadd sp, sp, #:tprel_lo12_nc:tsym\n"),
+     r"cannot interpret `mov sp, sp` \(unhandled relocation R_AARCH64_TLSLE_ADD_TPREL_LO12_NC\)"),
+    ("a global plus a constant index past its end",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\tadrp x10, gobj\n"
+            "\tadd x10, x10, :lo12:gobj\n\tmovz x11, #64\n\tstr xzr, [x10, x11]\n"),
+     r"the frame record's x30 word at CFA-24 does not hold|ra \(x30\) rule c-24 wrong", GOBJ),
+    ("a global plus a constant index inside it",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\tadrp x10, gobj\n"
+            "\tadd x10, x10, :lo12:gobj\n\tmovz x11, #8\n\tstr xzr, [x10, x11]\n"),
+     "clean", GOBJ),
+    # Only the taken edge of the b.al reaches the bad row (sp moved without CFI).
+    ("a bad row reached only by a taken branch",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tb.al 1f\n\tret\n"
+            "1:\tsub sp, sp, #16\n\tadd sp, sp, #16\n"),
+     r"CFA rule sp\+48 wrong"),
+    ("a GOT-relocated ldrsw through the slot's page",
+     mutate(TWO_STEP, "\tldr x16, [x16, :got_lo12:frames_helper1]\n",
+            "\tldrsw x16, [x16, :got_lo12:frames_helper1]\n"),
+     r"ra \(x30\) rule c-24 wrong: .* \(during the call\)"),
+    ("a scaled index wrapping onto the record's x30 word",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\tadd x10, sp, #8\n"
+            "\tmovz x11, #0x8000, lsl #48\n\tstr xzr, [x10, x11, lsl #3]\n"),
+     r"the frame record's x30 word at CFA-24 does not hold|ra \(x30\) rule c-24 wrong"),
+    ("the record's x30 word overwritten and repaired under .cfi_same_value 30",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\t.cfi_same_value 30\n"
+            "\tstr xzr, [sp, #8]\n\tstr x30, [sp, #8]\n\t.cfi_offset 30, -24\n"),
+     r"gen_f0\+0xc: the frame record's x30 word at CFA-24 does not hold the return address"),
+    ("a transient misaligned sp with no access in between",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tsub sp, sp, #8\n"
+            "\t.cfi_def_cfa_offset 56\n\tadd sp, sp, #8\n\t.cfi_def_cfa_offset 48\n"),
+     r"gen_f0\+0x18: sp is not 16-byte aligned"),
+    ("a ret with sp not restored", drop_last(NO_RECORD, "\tadd sp, sp, #32\n"),
+     r"ret with sp = E-32"),
+]
+
+
+# Whole sources (not wrapped by `assemble`), each with a selected function gen_f0.
+ALONE = ("\t.text\n\t.globl gen_f0\n\t.type gen_f0, %function\ngen_f0:\n{body}"
+         "\t.size gen_f0, .-gen_f0\n{tail}\t.section .note.GNU-stack,\"\",%progbits\n")
+RAW_SELF_TESTS = [
+    # gen_f0 has no FDE; a function of another section at the same offset has one.
+    ("an FDE of another section at the same offset",
+     ALONE.format(body="\tret\n", tail="\t.section .text.other,\"ax\",%progbits\n"
+                  "\t.type other_fn, %function\nother_fn:\n\t.cfi_startproc\n\tret\n"
+                  "\t.cfi_endproc\n\t.size other_fn, .-other_fn\n"),
+     r"gen_f0: no FDE covers the function"),
+    # gen_f0's FDE only in .debug_frame, not in the runtime .eh_frame.
+    ("an FDE in .debug_frame only",
+     "\t.cfi_sections .debug_frame\n" +
+     ALONE.format(body="\t.cfi_startproc\n\tret\n\t.cfi_endproc\n", tail=""),
+     r"gen_f0: no FDE covers the function"),
+]
+
+
+def assemble_src(d, name, src):
+    path = os.path.join(d, name + ".s")
+    with open(path, "w") as f:
+        f.write(src)
+    obj = os.path.join(d, name + ".o")
+    r = subprocess.run(["as", "--fatal-warnings", "-o", obj, path], capture_output=True, text=True)
+    return (obj, None) if r.returncode == 0 else (None, r.stderr)
+
+
+def assemble(d, name, body, tail=""):
+    src = os.path.join(d, name + ".s")
+    with open(src, "w") as f:
+        f.write("\t.text\n\t.globl gen_f0\n\t.type gen_f0, %function\ngen_f0:\n\t.cfi_startproc\n")
+        f.write(body)
+        f.write("\t.cfi_endproc\n\t.size gen_f0, .-gen_f0\n"
+                + tail + "\t.section .note.GNU-stack,\"\",%progbits\n")
+    obj = os.path.join(d, name + ".o")
+    r = subprocess.run(["as", "--fatal-warnings", "-o", obj, src], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None, r.stderr
+    return obj, None
+
+
+def self_test():
+    select = re.compile(r"gen_f\d+")
+    fail = 0
+    d = tempfile.mkdtemp(prefix="check_cfi.")
+    try:
+        cases = list(SELF_TESTS)
+        for k, (name, src, expect, *tail) in enumerate(cases):
+            obj, err = assemble(d, f"t{k}", src, *tail)
+            if obj is None:
+                print(f"check_cfi self-test: {name}: as failed: {err.strip()}")
+                fail = 1
+                continue
+            n, errors = check(obj, select, {})
+            fail |= report(name, n, errors, expect)
+        for k, (name, src, expect) in enumerate(RAW_SELF_TESTS):
+            obj, err = assemble_src(d, f"r{k}", src)
+            if obj is None:
+                print(f"check_cfi self-test: {name}: as failed: {err.strip()}")
+                fail = 1
+                continue
+            n, errors = check(obj, select, {})
+            fail |= report(name, n, errors, expect)
+        # The two views must agree: frames-interp doctored at one rule.
+        obj, err = assemble(d, "tinterp", TWO_STEP)
+        text = run(["readelf", "--debug-dump=frames-interp", obj])
+        bad = os.path.join(d, "interp.txt")
+        with open(bad, "w") as f:
+            f.write(text.replace("c-16", "c-24", 1))
+        n, errors = check(obj, select, {}, interp_file=bad)
+        fail |= report("frames and frames-interp disagree", n, errors,
+                       r"frames and frames-interp disagree: x19 c-16 \(frames\) but c-24")
+        # frames-interp doctored to shorten the FDE's range (to the nop of EMPTY, so the CIE
+        # fallback would still agree at the ret).
+        obj, err = assemble(d, "trange", EMPTY)
+        text = run(["readelf", "--debug-dump=frames-interp", obj])
+        bad = os.path.join(d, "interp-range.txt")
+        with open(bad, "w") as f:
+            f.write(re.sub(r"(FDE cie=[0-9a-f]+ pc=)([0-9a-f]+)\.\.([0-9a-f]+)",
+                           lambda m: f"{m.group(1)}{m.group(2)}..{int(m.group(2), 16) + 4:016x}",
+                           text, count=1))
+        n, errors = check(obj, select, {}, interp_file=bad)
+        fail |= report("frames-interp with a shortened FDE range", n, errors,
+                       r"disagree on the FDE's range: 0x0\.\.0x8 \(frames\) but 0x0\.\.0x4")
+        # frames-interp doctored with an FDE of its own over the function.
+        obj, err = assemble(d, "tinterp-extra", EMPTY)
+        text = run(["readelf", "--debug-dump=frames-interp", obj])
+        m = re.search(r"FDE cie=([0-9a-f]+) pc=", text)
+        bad = os.path.join(d, "interp-extra.txt")
+        with open(bad, "w") as f:
+            f.write(text + f"\n00000100 0000000000000010 00000104 FDE cie={m.group(1)} "
+                    "pc=0000000000000000..0000000000000008\n"
+                    "   LOC           CFA      ra\n0000000000000000 sp+16    c-8\n")
+        n, errors = check(obj, select, {}, interp_file=bad)
+        fail |= report("an FDE in frames-interp only", n, errors,
+                       r"frames-interp has an FDE at \.eh_frame\+0x100 that frames does not")
+        # The expected functions: two, and the object has one.
+        obj, err = assemble(d, "texpect", NO_RECORD)
+        n, errors = check(obj, select, {}, expect=2)
+        fail |= report("a generated function missing (--expect 2)", n, errors,
+                       r"gen_f1: expected, but not a function of the object")
+        n, errors = check(obj, select, {}, expect=1)
+        fail |= report("the expected functions (--expect 1)", n, errors, "clean")
+        # A second FDE overlapping the function, with an explicit undefined rule.
+        obj, err = assemble(d, "toverlap", ONE_PUSH)
+        text = run(["readelf", "--debug-dump=frames", obj])
+        m = re.search(r"FDE cie=([0-9a-f]+) pc=", text)
+        extra = (f"\n00000100 0000000000000010 00000104 FDE cie={m.group(1)} "
+                 "pc=0000000000000004..0000000000000008\n  DW_CFA_undefined: r19 (x19)\n")
+        bad = os.path.join(d, "frames.txt")
+        with open(bad, "w") as f:
+            f.write(text + extra)
+        n, errors = check(obj, select, {}, frames_file=bad)
+        fail |= report("a second FDE overlapping the function", n, errors,
+                       r"gen_f0: 2 FDEs overlap the function")
+    finally:
+        shutil.rmtree(d)
+    print("check_cfi self-test: " + ("ok" if not fail else "FAILED"))
+    return fail
+
+
+def report(name, n, errors, expect):
+    if expect == "clean":
+        ok = n == 1 and not errors
+    else:
+        ok = n >= 1 and any(re.search(expect, e) for e in errors)
+    got = "clean" if not errors else f"{len(errors)} errors, first: {errors[0]}"
+    if ok:
+        print(f"check_cfi self-test: {name}: ok ({'clean' if expect == 'clean' else 'reported'})")
+        return 0
+    print(f"check_cfi self-test: {name}: FAILED: expected {expect}, got {got}")
+    for e in errors[:10]:
+        print(f"  {e}")
+    return 1
+
+
+def main(argv):
+    if argv == ["--self-test"]:
+        return self_test()
+    select = re.compile(r"gen_f\d+")
+    callee_args = {}
+    interp_file = frames_file = expect = None
+    args = list(argv)
+    obj = None
+    while args:
+        a = args.pop(0)
+        if a == "--functions":
+            select = re.compile(args.pop(0))
+        elif a == "--callee":
+            sym, _, n = args.pop(0).partition("=")
+            callee_args[sym] = int(n)
+        elif a == "--interp":
+            interp_file = args.pop(0)
+        elif a == "--frames":
+            frames_file = args.pop(0)
+        elif a == "--expect":
+            expect = int(args.pop(0))
+        elif obj is None and not a.startswith("--"):
+            obj = a
+        else:
+            obj = None
+            break
+    if obj is None:
+        print(__doc__.split("Usage:")[1].split("`objdump`")[0], file=sys.stderr)
+        return 2
+    n, errors = check(obj, select, callee_args, interp_file, frames_file, expect)
+    for e in errors[:50]:
+        print(e)
+    print(f"check_cfi: {n} functions, {len(errors)} errors")
+    return 1 if errors or not n else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
