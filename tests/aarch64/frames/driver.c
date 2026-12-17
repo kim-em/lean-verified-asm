@@ -1,0 +1,331 @@
+/*
+ * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+ * Released under the Apache License 2.0; see LICENSE.
+ *
+ * AArch64 frames harness driver (milestone 17, step 17.8): runs every generated function
+ * (frames_cases.h, from a64-frames-gen) through frames_call (trampoline.S) and checks
+ *   - x19-x29 and sp preserved across the call, and x30 at return equal to the call's return
+ *     address;
+ *   - the function's own checks (the argument registers and the general-purpose save area
+ *     after the prologue, every slot's pattern and alignment, before and after each trap and
+ *     call): a failed one executes `brk #0xbad`, reported here with its address;
+ *   - the helpers frames_helper0..4 (taking exactly 0..4 stack arguments) are reached the
+ *     expected number of times, with the expected stack arguments, and with sp 16-byte aligned
+ *     at entry (QEMU user mode never faults on a misaligned sp, so this is checked explicitly);
+ *   - the traps (`brk #0x7a1`, SIGTRAP; `udf #0x7a2`, SIGILL) are taken the expected number of
+ *     times, each with sp 16-byte aligned in the ucontext; any other trap is a failure that
+ *     stops the driver;
+ *   - functions with an early epilogue run again with bit 0 of x8 set, so the early return is
+ *     taken: before any helper call or trap, with x19-x29, x30 and sp as above;
+ *   - _Unwind_Backtrace from every helper call and every trap goes through the generated
+ *     function into frames_call, recovering x19-x29 there through the generated CFI, and on to
+ *     the outermost frame of the run (main, or the entry of a run on its own stack);
+ *   - SIGBUS (natively, a misaligned sp faults) and SIGSEGV are failures that stop the driver.
+ *
+ * Cases whose frame needs more than SMALL_STACK bytes (frames past 1 MiB and 2^24 bytes) run
+ * on a stack of their own: mmap'd, sized from the case (the frame and its realignment gap, the
+ * callees' 64 KiB, a signal margin and a guard page below it), pre-touched (milestone 17 makes
+ * no stack-clash claim), and entered by makecontext, with the signal handlers on a sigaltstack.
+ * The others run on the normal stack, with the handlers on the interrupted stack.
+ *
+ * `frames_test --sigbus-selftest` checks instead that a load through a misaligned sp raises
+ * SIGBUS (natively only: run.sh skips it under QEMU, saying so).
+ */
+#define _GNU_SOURCE
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include <unwind.h>
+
+struct frames_case {
+  void (*fn)(void);
+  int calls;
+  int traps;
+  int early;            /* has an early epilogue, taken when bit 0 of x8 is set */
+  unsigned long need;   /* the stack the frame needs below its entry sp */
+  int nargs;            /* the helper's stack arguments */
+};
+#include "frames_cases.h"
+
+#define HIDDEN __attribute__((visibility("hidden")))
+extern void frames_call(void (*fn)(void), const uint64_t vals[11], uint64_t out[14],
+                        const uint64_t args[9]) HIDDEN;
+extern void frames_misalign(void) HIDDEN;
+uint64_t frames_top HIDDEN, *frames_out HIDDEN;
+
+#define SMALL_STACK (256u << 10)
+#define CALLEE_STACK (64u << 10)
+#define SIGNAL_MARGIN (64u << 10)
+
+static uint64_t cur_vals[11];
+static int cur_case;
+static int helper_calls, trap_count, failures;
+static void *outer_fn; /* the outermost function the unwinder must reach */
+
+/* As in A64FramesGen: x_i's value in case id, and stack argument k's. */
+static uint64_t reg_arg(int id, int i) { return 0x4000 + (uint64_t)(id * 9 + i) % 0x4000; }
+static uint64_t stack_arg(int id, int k) { return 0x8000 + (uint64_t)(id * 5 + k) % 0x4000; }
+
+struct unwind_state {
+  int frame;
+  int saw_gen, saw_call, saw_outer;
+  int regs_ok;
+};
+
+int main(int argc, char **argv);
+
+/* Frames before the generated function (the helper, or the handler and the signal trampoline)
+   are skipped; after it comes frames_call, then the run's outer frames. */
+static _Unwind_Reason_Code unwind_cb(struct _Unwind_Context *ctx, void *arg) {
+  struct unwind_state *st = arg;
+  int before = 0;
+  uintptr_t ip = _Unwind_GetIPInfo(ctx, &before);
+  void *fn = _Unwind_FindEnclosingFunction((void *)(before ? ip : ip - 1));
+  if (fn == (void *)frames_cases[cur_case].fn) {
+    st->saw_gen = 1;
+  } else if (st->saw_gen && !st->saw_call) {
+    if (fn == (void *)frames_call) {
+      st->saw_call = 1;
+      st->regs_ok = 1;
+      for (int r = 0; r < 11; r++)
+        if (_Unwind_GetGR(ctx, 19 + r) != cur_vals[r]) st->regs_ok = 0;
+    } else {
+      st->saw_call = -1;
+    }
+  } else if (fn == outer_fn) {
+    st->saw_outer = 1;
+  }
+  st->frame++;
+  return st->frame > 64 ? _URC_END_OF_STACK : _URC_NO_REASON;
+}
+
+static void check_unwind(const char *from) {
+  struct unwind_state st = {0};
+  _Unwind_Backtrace(unwind_cb, &st);
+  if (!st.saw_gen || st.saw_call != 1 || !st.regs_ok || !st.saw_outer) {
+    printf("case %d: unwinding from %s failed (gen %d, frames_call %d, x19-x29 %d, outer %d)\n",
+           cur_case, from, st.saw_gen, st.saw_call, st.regs_ok, st.saw_outer);
+    failures++;
+  }
+}
+
+/* Reached from frames_helper<n> (trampoline.S) with its entry sp. */
+HIDDEN void frames_helper_common(long id, long n, const uint64_t *sp) {
+  helper_calls++;
+  if (id != cur_case) {
+    printf("case %d: helper called with id %ld\n", cur_case, id);
+    failures++;
+  }
+  if ((uintptr_t)sp % 16 != 0) {
+    printf("case %d: sp %p not 16-byte aligned at the helper's entry\n", cur_case, (void *)sp);
+    failures++;
+  }
+  if (n != frames_cases[cur_case].nargs) {
+    printf("case %d: frames_helper%ld called, expected frames_helper%d\n", cur_case, n,
+           frames_cases[cur_case].nargs);
+    failures++;
+  }
+  for (int k = 0; k < n; k++)
+    if (sp[k] != stack_arg(cur_case, k)) {
+      printf("case %d: stack argument %d is %#lx\n", cur_case, k, (unsigned long)sp[k]);
+      failures++;
+    }
+  check_unwind("a helper");
+}
+
+static char altstack[1 << 16];
+static int expect_alt;
+static sigjmp_buf bus_jmp;
+static volatile int bus_mode;
+
+static const char *fn_offset(uintptr_t pc, char *buf, size_t n) {
+  void *fn = _Unwind_FindEnclosingFunction((void *)pc);
+  if (fn == (void *)frames_cases[cur_case].fn)
+    snprintf(buf, n, "gen_f%d+%#lx", cur_case, (unsigned long)(pc - (uintptr_t)fn));
+  else
+    snprintf(buf, n, "%p", (void *)pc);
+  return buf;
+}
+
+static void on_trap(int sig, siginfo_t *info, void *uctx) {
+  (void)info;
+  ucontext_t *uc = uctx;
+  uintptr_t pc = uc->uc_mcontext.pc;
+  char where[64];
+  char here;
+  uintptr_t h = (uintptr_t)&here, alt = (uintptr_t)altstack;
+  int on_alt = h >= alt && h < alt + sizeof altstack;
+  if (on_alt != expect_alt) {
+    printf("case %d: the trap handler ran on the %s stack, expected the %s one\n", cur_case,
+           on_alt ? "alternate" : "interrupted", expect_alt ? "alternate" : "interrupted");
+    failures++;
+  }
+  if (uc->uc_mcontext.sp % 16 != 0) {
+    printf("case %d: sp %#llx not 16-byte aligned at the trap at %s\n", cur_case,
+           (unsigned long long)uc->uc_mcontext.sp, fn_offset(pc, where, sizeof where));
+    failures++;
+  }
+  uint32_t insn = *(const uint32_t *)pc;
+  if (sig == SIGTRAP && insn == (0xd4200000u | (0xbad << 5))) {
+    printf("case %d: a check failed at %s\n", cur_case, fn_offset(pc, where, sizeof where));
+    failures++;
+  } else if ((sig == SIGTRAP && insn == (0xd4200000u | (0x7a1 << 5))) ||
+             (sig == SIGILL && insn == 0x7a2)) {
+    trap_count++;
+    check_unwind("a trap");
+  } else {
+    printf("case %d: unexpected signal %d at %s (instruction %#x)\n", cur_case, sig,
+           fn_offset(pc, where, sizeof where), insn);
+    fflush(stdout);
+    _exit(1);
+  }
+  uc->uc_mcontext.pc += 4;
+}
+
+static void on_fault(int sig, siginfo_t *info, void *uctx) {
+  ucontext_t *uc = uctx;
+  if (bus_mode && sig == SIGBUS) siglongjmp(bus_jmp, 1);
+  char where[64];
+  printf("case %d: %s at %s (address %p, sp %#llx)\n", cur_case,
+         sig == SIGBUS ? "SIGBUS (a misaligned sp?)" : "SIGSEGV",
+         fn_offset(uc->uc_mcontext.pc, where, sizeof where), info->si_addr,
+         (unsigned long long)uc->uc_mcontext.sp);
+  fflush(stdout);
+  _exit(1);
+}
+
+static void handlers(int onstack) {
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = on_trap;
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER | (onstack ? SA_ONSTACK : 0);
+  sigaction(SIGTRAP, &sa, NULL);
+  sigaction(SIGILL, &sa, NULL);
+  expect_alt = onstack;
+}
+
+static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) {
+  uint64_t args[9];
+  for (int r = 0; r < 8; r++) args[r] = reg_arg(i, r);
+  args[8] = 0x8000 + (early ? 1 : 0);
+  helper_calls = 0;
+  trap_count = 0;
+  frames_call(frames_cases[i].fn, cur_vals, out, args);
+}
+
+static void check_case(int i, const uint64_t *out, const char *mode, int calls, int traps) {
+  for (int r = 0; r < 11; r++)
+    if (out[r] != cur_vals[r]) {
+      printf("case %d%s: x%d not preserved (%#lx, expected %#lx)\n", i, mode, 19 + r,
+             (unsigned long)out[r], (unsigned long)cur_vals[r]);
+      failures++;
+    }
+  if (out[11] != out[12]) {
+    printf("case %d%s: x30 is %#lx at return, not the return address %#lx\n", i, mode,
+           (unsigned long)out[11], (unsigned long)out[12]);
+    failures++;
+  }
+  if (out[13] != frames_top) {
+    printf("case %d%s: sp is %#lx after the call, not %#lx\n", i, mode, (unsigned long)out[13],
+           (unsigned long)frames_top);
+    failures++;
+  }
+  if (helper_calls != calls) {
+    printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls, calls);
+    failures++;
+  }
+  if (trap_count != traps) {
+    printf("case %d%s: %d traps, expected %d\n", i, mode, trap_count, traps);
+    failures++;
+  }
+}
+
+static void run_both(int i, const char *mode) {
+  uint64_t out[14];
+  run_case(i, 0, out);
+  check_case(i, out, mode, frames_cases[i].calls, frames_cases[i].traps);
+  if (frames_cases[i].early) {
+    /* The early epilogue comes before every helper call and trap. */
+    char m[64];
+    snprintf(m, sizeof m, "%s (early return)", mode);
+    run_case(i, 1, out);
+    check_case(i, out, m, 0, 0);
+  }
+}
+
+/* A run on a stack of its own. */
+static ucontext_t main_ctx, case_ctx;
+static int ctx_case;
+static __attribute__((noinline)) void ctx_entry(void) { run_both(ctx_case, " (own stack)"); }
+
+static void own_stack(int i) {
+  long page = sysconf(_SC_PAGESIZE);
+  size_t size = frames_cases[i].need + CALLEE_STACK + SIGNAL_MARGIN;
+  size = (size + page - 1) / page * page;
+  char *base = mmap(NULL, size + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1,
+                    0);
+  if (base == MAP_FAILED) { perror("mmap"); exit(2); }
+  if (mprotect(base, page, PROT_NONE) != 0) { perror("mprotect"); exit(2); }
+  memset(base + page, 0x5a, size); /* pre-touched: no stack-clash probing in milestone 17 */
+  getcontext(&case_ctx);
+  case_ctx.uc_stack.ss_sp = base + page;
+  case_ctx.uc_stack.ss_size = size;
+  case_ctx.uc_link = &main_ctx;
+  makecontext(&case_ctx, ctx_entry, 0);
+  ctx_case = i;
+  outer_fn = (void *)ctx_entry;
+  handlers(1);
+  swapcontext(&main_ctx, &case_ctx);
+  munmap(base, size + page);
+}
+
+static int sigbus_selftest(void) {
+  bus_mode = 1;
+  if (sigsetjmp(bus_jmp, 1) == 0) {
+    frames_misalign();
+    bus_mode = 0;
+    printf("sigbus self-test: FAILED: a load through a misaligned sp did not fault\n");
+    return 1;
+  }
+  bus_mode = 0;
+  printf("sigbus self-test: ok (a load through a misaligned sp raises SIGBUS)\n");
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  setvbuf(stdout, NULL, _IOLBF, 0); /* keep the report if a case crashes */
+  stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
+  sigaltstack(&ss, NULL);
+  struct sigaction sv;
+  memset(&sv, 0, sizeof sv);
+  sv.sa_sigaction = on_fault;
+  sv.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+  sigaction(SIGSEGV, &sv, NULL);
+  sigaction(SIGBUS, &sv, NULL);
+  if (argc == 2 && strcmp(argv[1], "--sigbus-selftest") == 0) return sigbus_selftest();
+  uint64_t seed = 0x9e3779b97f4a7c15ull;
+  int own = 0;
+  for (int i = 0; i < FRAMES_NCASES; i++) {
+    cur_case = i;
+    for (int r = 0; r < 11; r++) {
+      seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+      cur_vals[r] = seed;
+    }
+    if (frames_cases[i].need > SMALL_STACK) {
+      own_stack(i);
+      own++;
+    } else {
+      outer_fn = (void *)main;
+      handlers(0);
+      run_both(i, "");
+    }
+  }
+  printf("frames: %d cases (%d on their own stacks), %d failures\n", FRAMES_NCASES, own, failures);
+  return failures != 0;
+}
