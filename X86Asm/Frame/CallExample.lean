@@ -203,7 +203,7 @@ theorem ex_correct [l : WellFormedLayout exProg] (R : Mem 64 → Prop) (ra : Int
     fun s => FrameInv exCfg 8 R ra t s ∧ Result t s, ?_, fun _ h => h⟩
   · -- `movq %rdi, (%rsp)`
     have h24 : exCfg.frameSize = 8 + 16 := by decide
-    refine FragmentSpec.weaken (spill_spec B (RetCell ra t.regs.rsp.toBitVec ⋆
+    refine FragmentSpec.weaken (M := X86Asm.machine) (spill_spec B (RetCell ra t.regs.rsp.toBitVec ⋆
       SaveArea exCfg.saveList t.regs t.regs.rsp.toBitVec ⋆ Owned 16 (B + 8) ⋆ Reserve 8 B ⋆ R))
       ?_ ?_
     · rintro s ⟨hinv, -⟩
@@ -232,7 +232,7 @@ theorem ex_correct [l : WellFormedLayout exProg] (R : Mem 64 → Prop) (ra : Int
       fun _ _ => True, fun _ h => h, fun s _ => @targetIs_label _ l.toLayout _ _ s,
       fun s _ s' _ hc => @helper_spec exCfg (bodyProg exParts) l _ _ _ s' hc, fun _ _ _ h _ => h⟩
   · -- `movq (%rsp), %rax`
-    refine FragmentSpec.weaken (reload_spec B t.regs.rdi (RetCell ra t.regs.rsp.toBitVec ⋆
+    refine FragmentSpec.weaken (M := X86Asm.machine) (reload_spec B t.regs.rdi (RetCell ra t.regs.rsp.toBitVec ⋆
       SaveArea exCfg.saveList t.regs t.regs.rsp.toBitVec ⋆ Owned 16 (B + 8) ⋆ Reserve 8 B ⋆ R))
       ?_ ?_
     · intro s hinv

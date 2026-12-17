@@ -88,7 +88,11 @@ structure Machine where
   /-- The union of two clobber sets (what a sequence may change): the clobber type's `Union`
   instance itself, not a separate operation. Appending two fragments over `M.Clob` and
   sequencing them as verified fragments use the same `∪` (`Verified.seq_toFragment`); another
-  union for the same type would be a second instance, a diamond. -/
+  union for the same type would be a second instance, a diamond. It must be the clobber type's
+  registered instance (`inferInstance`, as both `X86Asm.machine` and `AArch64Asm.machine` set
+  it): a machine given another lawful union explicitly would still prove its contracts, but
+  `++` on its plain fragments, which carry no proof, would combine their clobbers by the
+  registered instance instead. -/
   [instUnion : Union Clob]
   /-- `Agree c s s'`: `s'` is `s` except, perhaps, in memory and in what `c` names. -/
   Agree : Clob → Data → Data → Prop

@@ -15,7 +15,8 @@ The x86-64 instance of the core's fragment framework (`VerifiedAsm.Verified`, wh
 documentation describes the design): `Clobbers`, the parts of Kraken's x86-64 state a fragment
 may change, with their laws; `machine`, the x86-64 `VerifiedAsm.Machine` over Kraken's
 root-namespace `step1` and `FragmentSpec`; `Fragment` and `Verified G`, the core's types at
-`machine`; and the core's `FragmentSpec` lemmas restated over Kraken's x86-64 `FragmentSpec`.
+`machine`. The x86-64 proofs use the core's `FragmentSpec` lemmas at `machine`
+(`VerifiedAsm.FragmentSpec.seq (M := X86Asm.machine)`, …).
 
 * **Clobbers are explicit and checked.** `Clobbers.Agree c s s'` says every general-purpose
   register, vector register, the status flags and DF not named in `c` (and the segment bases)
@@ -168,53 +169,6 @@ abbrev machine : Machine where
   frame := Clobbers.frame
   lift_left p₁ p₂ l hc post init h := @Eventually.append_left p₁ p₂ l hc post init h
   lift_right p₁ p₂ l hc post init h := @Eventually.append_right p₁ p₂ l hc post init h
-
-/-! ## Sequencing `FragmentSpec`s
-
-The core's lemmas (`VerifiedAsm.FragmentSpec`) at `machine`, over Kraken's x86-64
-`FragmentSpec` and `step1`. -/
-
-/-- **Sequencing.** If `p₁` takes `P` to `Q`, and from every state `Q s` relates to (for an
-initial `s` with `P s`) `p₂` reaches `R s`, then `p₁ ++ p₂` takes `P` to `R`. Each part is run at
-the layout the whole induces on it, and both must be label-closed. -/
-theorem FragmentSpec.seq {p₁ p₂ : _root_.Program} [l : WellFormedLayout (p₁ ++ p₂)]
-    (hc₁ : p₁.usedLabels ⊆ Kraken.Program.labels p₁)
-    (hc₂ : p₂.usedLabels ⊆ Kraken.Program.labels p₂)
-    {P : MachineData → Prop} {Q R : MachineData → MachineData → Prop}
-    (h₁ : @FragmentSpec p₁ (layoutLeft l) P Q)
-    (h₂ : ∀ s, P s → @FragmentSpec p₂ (layoutRight l) (Q s) (fun _ s'' => R s s'')) :
-    FragmentSpec (p₁ ++ p₂) P R :=
-  VerifiedAsm.FragmentSpec.seq machine (l := l) hc₁ hc₂ h₁ h₂
-
-/-- Sequencing into a part that does not fall through (it returns or jumps away): a run of
-`p₁` to its end followed by any run of `p₂` from its start. -/
-theorem FragmentSpec.seq_exit {p₁ p₂ : _root_.Program} [l : WellFormedLayout (p₁ ++ p₂)]
-    (hc₁ : p₁.usedLabels ⊆ Kraken.Program.labels p₁)
-    (hc₂ : p₂.usedLabels ⊆ Kraken.Program.labels p₂)
-    {P : MachineData → Prop} {Q : MachineData → MachineData → Prop} {post : MachineState → Prop}
-    (h₁ : @FragmentSpec p₁ (layoutLeft l) P Q) {s : MachineData} (hs : P s)
-    (h₂ : ∀ s', Q s s' →
-      Eventually (step1 (@Kraken.Program.toExecutable _ _ p₂ (layoutRight l).toLayout)) post
-        ⟨s', (@Kraken.Program.toExecutable _ _ p₂ (layoutRight l).toLayout).startAddr⟩) :
-    Eventually (step1 (p₁ ++ p₂).toExecutable) post ⟨s, (p₁ ++ p₂).toExecutable.startAddr⟩ :=
-  VerifiedAsm.FragmentSpec.seq_exit machine (l := l) hc₁ hc₂ h₁ hs h₂
-
-/-- Transport a specification along an equation of programs. -/
-theorem FragmentSpec.of_eq {p q : _root_.Program} (h : p = q) {P : MachineData → Prop}
-    {Q : MachineData → MachineData → Prop} (hq : ∀ [WellFormedLayout q], FragmentSpec q P Q) :
-    ∀ [WellFormedLayout p], FragmentSpec p P Q := fun {l} =>
-  @VerifiedAsm.FragmentSpec.of_eq machine p q h P Q (fun {l'} => @hq l') l
-
-/-- The empty program does nothing. -/
-theorem FragmentSpec.nil [l : WellFormedLayout ([] : _root_.Program)] (P : MachineData → Prop) :
-    FragmentSpec [] P (fun s s' => s' = s) :=
-  @VerifiedAsm.FragmentSpec.nil machine l P
-
-theorem FragmentSpec.weaken {p : _root_.Program} {_ : WellFormedLayout p}
-    {P P' : MachineData → Prop} {Q Q' : MachineData → MachineData → Prop}
-    (h : FragmentSpec p P Q) (hP : ∀ s, P' s → P s) (hQ : ∀ s s', P' s → Q s s' → Q' s s') :
-    FragmentSpec p P' Q' :=
-  VerifiedAsm.FragmentSpec.weaken machine h hP hQ
 
 /-! ## Fragments -/
 

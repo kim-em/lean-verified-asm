@@ -2284,7 +2284,11 @@ AArch64 cross toolchain and QEMU.
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's
 AArch64 model (`Kraken.AArch64`, at the fork's `integration`; see [`KRAKEN.md`](KRAKEN.md)). They
-mirror `X86Asm/Feasibility/` and import Kraken only, not `VerifiedAsm`:
+mirror `X86Asm/Feasibility/`. Their statements are about Kraken alone (Kraken's programs,
+`step1`, `Eventually` and the AAPCS64 contract). `JumpTable` imports only Kraken, and
+`ConstPool` Kraken and `AArch64Asm.StepLemmas`; `Frame`'s proof also imports `AArch64Asm.Clobbers`, and so the
+core's `VerifiedAsm.Verified`, for `Machine.run_left`, which lifts the prologue and the body into
+the whole procedure:
 
 | Module | Theorems |
 |---|---|

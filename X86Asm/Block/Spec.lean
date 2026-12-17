@@ -36,7 +36,7 @@ How:
 * one move of the unrolled copy (`move_spec`: a load into the scratch register and a store) and
   one store of the set (`store_spec`) are stepped by hand (`step_at`, `load_sep`, `store_sep`):
   `kstep` does not compute with symbolic registers; the whole unrolled forms follow by induction
-  over the move list (`copyProg_spec`, `setProg_spec`), sequencing with `FragmentSpec.seq`;
+  over the move list (`copyProg_spec`, `setProg_spec`), sequencing with `FragmentSpec.seq (M := X86Asm.machine)`;
 * `rep movs`/`rep stos` run as one Kraken step whose effect is `MachineData.repeatString`, a
   recursion on the count; `repeat_movs`/`repeat_stos` are inductions on the count, giving the
   instruction specifications `movsPart_spec`/`stosPart_spec` (with the `movl $c, %ecx` before
@@ -362,7 +362,7 @@ theorem copyProg_spec (src dst : Addr) (sc : Reg64) (hs : sc ≠ src.base) (hd :
     subst ht
     rw [Nat.sub_self, List.length_eq_zero_iff] at hcs
     subst hcs
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨-, -, hm⟩ rfl
     refine ⟨?_, Clobbers.Agree.refl _ _⟩
     rw [Nat.sub_self, Owned.zero] at hm
@@ -389,14 +389,14 @@ theorem copyProg_spec (src dst : Addr) (sc : Reg64) (hs : sc ≠ src.base) (hd :
     have h1 := move_spec w src dst sc p (l := layoutLeft l) A B (cs.take w.bytes) hc1
         (Eq ((cs.drop w.bytes).At (A + BitVec.ofNat 64 (p + w.bytes))) ⋆
           Owned (e - (p + w.bytes)) (B + BitVec.ofNat 64 (p + w.bytes)) ⋆ F) hd
-    refine FragmentSpec.seq (closed_nil rfl) (closed_nil (usedLabels_copyProg _ _ _ _))
-      (@FragmentSpec.weaken _ (layoutLeft l) _ _ _ _ h1 (fun s ⟨hA, hB, hm⟩ => ⟨hA, hB, by
+    refine FragmentSpec.seq (M := X86Asm.machine) (closed_nil rfl) (closed_nil (usedLabels_copyProg _ _ _ _))
+      (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l) _ _ _ _ h1 (fun s ⟨hA, hB, hm⟩ => ⟨hA, hB, by
         rw [hsplitA, hsplitB] at hm; sep_ac hm⟩) (fun _ _ _ h => h)) ?_
     rintro s ⟨hA, hB, hm⟩
     have ih := @copyProg_spec src dst sc hs hd ms (p + w.bytes) e ht he A B (cs.drop w.bytes) hc2
       (Eq ((cs.take w.bytes).At (A + .ofNat 64 p)) ⋆ Eq ((cs.take w.bytes).At (B + .ofNat 64 p)) ⋆ F)
       (layoutRight l)
-    refine FragmentSpec.weaken ih ?_ ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) ih ?_ ?_
     · rintro s' ⟨hm', hag⟩
       refine ⟨?_, ?_, ?_⟩
       · simp only [Addr.val, hag.1 src.base (fun h => hs (List.mem_singleton.mp h).symm)]
@@ -451,7 +451,7 @@ theorem setProg_spec (r : Reg64) (dst : Addr) :
   | [], o, e, ht, _, B, b, F, l => by
     simp only [Tiles] at ht
     subst ht
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨-, -, hm⟩ rfl
     refine ⟨?_, Clobbers.Agree.refl _ _⟩
     rw [Nat.sub_self, Owned.zero] at hm
@@ -474,13 +474,13 @@ theorem setProg_spec (r : Reg64) (dst : Addr) :
         List.length_replicate, add_ofNat_add]
     have h1 := store_spec w r dst p (l := layoutLeft l') B b
       (Owned (e - (p + w.bytes)) (B + BitVec.ofNat 64 (p + w.bytes)) ⋆ F)
-    refine FragmentSpec.seq (l := l') (closed_nil rfl) (closed_nil (usedLabels_setProg _ _ _))
-      (@FragmentSpec.weaken _ (layoutLeft l') _ _ _ _ h1 (fun s ⟨hB, hr, hm⟩ => ⟨hB, hr, by
+    refine FragmentSpec.seq (M := X86Asm.machine) (l := l') (closed_nil rfl) (closed_nil (usedLabels_setProg _ _ _))
+      (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l') _ _ _ _ h1 (fun s ⟨hB, hr, hm⟩ => ⟨hB, hr, by
         rw [hsplitB] at hm; sep_ac hm⟩) (fun _ _ _ h => h)) ?_
     rintro s ⟨hB, hr, hm⟩
     have ih := @setProg_spec r dst ms (p + w.bytes) e ht he B b
       (Eq ((List.replicate w.bytes b).At (B + .ofNat 64 p)) ⋆ F) (layoutRight l')
-    refine FragmentSpec.weaken ih ?_ ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) ih ?_ ?_
     · rintro s' ⟨hm', hag⟩
       refine ⟨?_, ?_, ?_⟩
       · simp only [Addr.val, hag.1 dst.base (fun h => by cases h)]; exact hB
@@ -650,7 +650,7 @@ theorem movsPart_spec (w : Width) (c : Nat) (hc : c < 2 ^ 32) (hcw : c * w.bytes
     rw [Nat.zero_mul, List.length_eq_zero_iff] at hcs
     subst hcs
     revert l; rw [hp]; intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨-, hA, hB, hm⟩ rfl
     refine ⟨?_, by simp [hA], by simp [hB], Clobbers.Agree.refl _ _⟩
     rw [Nat.zero_mul, Owned.zero] at hm
@@ -749,7 +749,7 @@ theorem stosPart_spec (w : Width) (c : Nat) (hc : c < 2 ^ 32) (hcw : c * w.bytes
   · subst h0
     have hp : stosPart w 0 = [] := rfl
     revert l; rw [hp]; intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨-, hB, -, hm⟩ rfl
     refine ⟨?_, by simp [hB], Clobbers.Agree.refl _ _⟩
     rw [Nat.zero_mul, Owned.zero] at hm
@@ -806,7 +806,7 @@ theorem leaPart_spec (a : Addr) (t : Reg64) [l : WellFormedLayout (leaPart a t)]
   by_cases h : a.base = t ∧ a.disp = 0
   · have hp : leaPart a t = [] := by simp [leaPart, h]
     revert l; rw [hp]; intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' - rfl
     refine ⟨?_, rfl, Clobbers.Agree.refl _ _⟩
     simp [Addr.val, h.1, h.2]
@@ -840,7 +840,7 @@ theorem fillPart_spec (f : Fill) (t : Reg64) (b : UInt8) [l : WellFormedLayout (
         ({ gprs := [t] } : Clobbers).Agree s s') := by
   cases f with
   | imm b' =>
-    refine FragmentSpec.weaken (movImm_spec (Int64.ofBitVec (rep8 b')) t (l := l))
+    refine FragmentSpec.weaken (M := X86Asm.machine) (movImm_spec (Int64.ofBitVec (rep8 b')) t (l := l))
       (fun _ _ => trivial) ?_
     rintro s s' rfl ⟨h1, h2, h3⟩
     exact ⟨h1, h2, h3⟩
@@ -849,12 +849,12 @@ theorem fillPart_spec (f : Fill) (t : Reg64) (b : UInt8) [l : WellFormedLayout (
     · subst h
       have hp : fillPart (.reg r) r = [] := by simp [fillPart]
       revert l; rw [hp]; intro l
-      refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+      refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
       rintro s s' hr rfl
       exact ⟨hr, rfl, Clobbers.Agree.refl _ _⟩
     · have hp : fillPart (.reg r) t = [movReg r t] := by simp [fillPart, h]
       revert l; rw [hp]; intro l
-      refine FragmentSpec.weaken (movReg_spec r t) (fun _ _ => trivial) ?_
+      refine FragmentSpec.weaken (M := X86Asm.machine) (movReg_spec r t) (fun _ _ => trivial) ?_
       rintro s s' hr ⟨h1, h2, h3⟩
       exact ⟨h1.trans hr, h2, h3⟩
 
@@ -883,15 +883,15 @@ theorem movsBoth_spec (n : Nat) (hn : n < 2 ^ 32)
     (bs.take (n / 8 * 8)) hc1
     (Eq ((bs.drop (n / 8 * 8)).At (A + .ofNat 64 (n / 8 * 8))) ⋆
       Owned (n % 8) (B + .ofNat 64 (n / 8 * 8)) ⋆ F)
-  refine FragmentSpec.seq (closed_nil (usedLabels_movsPart _ _))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_nil (usedLabels_movsPart _ _))
     (closed_nil (usedLabels_movsPart _ _))
-    (@FragmentSpec.weaken _ (layoutLeft l) _ _ _ _ h1 (fun s ⟨hdf, hA, hB, hm⟩ =>
+    (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l) _ _ _ _ h1 (fun s ⟨hdf, hA, hB, hm⟩ =>
       ⟨hdf, hA, hB, by rw [hsA, hsB] at hm; sep_ac hm⟩) (fun _ _ _ h => h)) ?_
   rintro s ⟨hdf, -, -, -⟩
   have h2 := movsPart_spec .W8 (n % 8) (by omega) (by simp; omega) (l := layoutRight l)
     (A + .ofNat 64 (n / 8 * 8)) (B + .ofNat 64 (n / 8 * 8)) (bs.drop (n / 8 * 8)) hc2
     (Eq ((bs.take (n / 8 * 8)).At A) ⋆ Eq ((bs.take (n / 8 * 8)).At B) ⋆ F)
-  refine @FragmentSpec.weaken _ (layoutRight l) _ _ _ _ h2 ?_ ?_
+  refine @FragmentSpec.weaken X86Asm.machine _ (layoutRight l) _ _ _ _ h2 ?_ ?_
   · rintro s' ⟨hm', hA', hB', hag⟩
     refine ⟨(hag.2.2.2.1 rfl).trans hdf, hA', hB', ?_⟩
     simp only [Width.bytes, Nat.mul_one]
@@ -919,14 +919,14 @@ theorem stosBoth_spec (n : Nat) (hn : n < 2 ^ 32)
       List.length_replicate]
   have h1 := stosPart_spec .W64 (n / 8) (by omega) (by simp; omega) (l := layoutLeft l) B b
     (Owned (n % 8) (B + .ofNat 64 (n / 8 * 8)) ⋆ F)
-  refine FragmentSpec.seq (closed_nil (usedLabels_stosPart _ _))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_nil (usedLabels_stosPart _ _))
     (closed_nil (usedLabels_stosPart _ _))
-    (@FragmentSpec.weaken _ (layoutLeft l) _ _ _ _ h1 (fun s ⟨hdf, hB, hr, hm⟩ =>
+    (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l) _ _ _ _ h1 (fun s ⟨hdf, hB, hr, hm⟩ =>
       ⟨hdf, hB, hr, by rw [hsB] at hm; sep_ac hm⟩) (fun _ _ _ h => h)) ?_
   rintro s ⟨hdf, -, hr, -⟩
   have h2 := stosPart_spec .W8 (n % 8) (by omega) (by simp; omega) (l := layoutRight l)
     (B + .ofNat 64 (n / 8 * 8)) b (Eq ((List.replicate (n / 8 * 8) b).At B) ⋆ F)
-  refine @FragmentSpec.weaken _ (layoutRight l) _ _ _ _ h2 ?_ ?_
+  refine @FragmentSpec.weaken X86Asm.machine _ (layoutRight l) _ _ _ _ h2 ?_ ?_
   · rintro s' ⟨hm', hB', hag⟩
     refine ⟨(hag.2.2.2.1 rfl).trans hdf, hB', (hag.1 .rax (by simp)).trans hr, ?_⟩
     simp only [Width.bytes, Nat.mul_one]
@@ -943,10 +943,10 @@ theorem copyLeas_spec (src dst : Addr)
     FragmentSpec (leaPart src .rsi ++ leaPart dst .rdi) (fun _ => True)
       (fun s s' => s'.regs.get64 .rsi = src.val s ∧ s'.regs.get64 .rdi = dst.val s ∧
         s'.dmem = s.dmem ∧ ({ gprs := [.rsi, .rdi] } : Clobbers).Agree s s') := by
-  refine FragmentSpec.seq (closed_nil (usedLabels_leaPart _ _))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_nil (usedLabels_leaPart _ _))
     (closed_nil (usedLabels_leaPart _ _)) (leaPart_spec src .rsi (l := layoutLeft l)) ?_
   intro s _
-  refine FragmentSpec.weaken (leaPart_spec dst .rdi (l := layoutRight l)) (fun _ _ => trivial) ?_
+  refine FragmentSpec.weaken (M := X86Asm.machine) (leaPart_spec dst .rdi (l := layoutRight l)) (fun _ _ => trivial) ?_
   rintro s1 s2 ⟨h1, hm1, ag1⟩ ⟨h2, hm2, ag2⟩
   have hd : dst.val s1 = dst.val s := by
     by_cases hb : dst.base = .rsi
@@ -964,12 +964,12 @@ theorem setLeas_spec (dst : Addr) (f : Fill) (b : UInt8)
       (fun s => f.Holds b s)
       (fun s s' => s'.regs.get64 .rdi = dst.val s ∧ s'.regs.get64 .rax = rep8 b ∧
         s'.dmem = s.dmem ∧ ({ gprs := [.rdi, .rax] } : Clobbers).Agree s s') := by
-  refine FragmentSpec.seq (closed_nil (usedLabels_leaPart _ _))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_nil (usedLabels_leaPart _ _))
     (closed_nil (usedLabels_fillPart _ _))
-    (@FragmentSpec.weaken _ (layoutLeft l) _ _ _ _ (leaPart_spec dst .rdi (l := layoutLeft l))
+    (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l) _ _ _ _ (leaPart_spec dst .rdi (l := layoutLeft l))
       (fun _ _ => trivial) (fun _ _ _ h => h)) ?_
   intro s hf
-  refine FragmentSpec.weaken (fillPart_spec f .rax b (l := layoutRight l)) ?_ ?_
+  refine FragmentSpec.weaken (M := X86Asm.machine) (fillPart_spec f .rax b (l := layoutRight l)) ?_ ?_
   · rintro s1 ⟨h1, -, ag1⟩
     cases f with
     | imm b' => exact hf
@@ -1007,13 +1007,13 @@ theorem repCopy_spec (src dst : Addr) (n : Nat) (hn : n < 2 ^ 32)
         ({ gprs := [.rsi, .rdi, .rcx] } : Clobbers).Agree s s') := by
   intro l
   revert l; rw [repCopyProg_eq]; intro l
-  refine FragmentSpec.seq
+  refine FragmentSpec.seq (M := X86Asm.machine)
     (closed_nil (by rw [usedLabels_append', usedLabels_leaPart, usedLabels_leaPart]; rfl))
     (closed_nil (by rw [usedLabels_append', usedLabels_movsPart, usedLabels_movsPart]; rfl))
-    (@FragmentSpec.weaken _ (layoutLeft l) _ _ _ _ (copyLeas_spec src dst halias (l := layoutLeft l))
+    (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l) _ _ _ _ (copyLeas_spec src dst halias (l := layoutLeft l))
       (fun _ _ => trivial) (fun _ _ _ h => h)) ?_
   rintro s ⟨hdf, hm⟩
-  refine FragmentSpec.weaken
+  refine FragmentSpec.weaken (M := X86Asm.machine)
     (movsBoth_spec n hn (l := layoutRight l) (src.val s) (dst.val s) bs hbs R) ?_ ?_
   · rintro s1 ⟨h1, h2, hm1, ag⟩
     exact ⟨(ag.2.2.2.1 rfl).trans hdf, h1, h2, by rw [hm1]; exact hm⟩
@@ -1033,13 +1033,13 @@ theorem repSet_spec (dst : Addr) (f : Fill) (n : Nat) (hn : n < 2 ^ 32)
         ({ gprs := [.rdi, .rcx, .rax] } : Clobbers).Agree s s') := by
   intro l
   revert l; rw [repSetProg_eq]; intro l
-  refine FragmentSpec.seq
+  refine FragmentSpec.seq (M := X86Asm.machine)
     (closed_nil (by rw [usedLabels_append', usedLabels_leaPart, usedLabels_fillPart]; rfl))
     (closed_nil (by rw [usedLabels_append', usedLabels_stosPart, usedLabels_stosPart]; rfl))
-    (@FragmentSpec.weaken _ (layoutLeft l) _ _ _ _ (setLeas_spec dst f b halias (l := layoutLeft l))
+    (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l) _ _ _ _ (setLeas_spec dst f b halias (l := layoutLeft l))
       (fun _ ⟨_, hf, _⟩ => hf) (fun _ _ _ h => h)) ?_
   rintro s ⟨hdf, -, hm⟩
-  refine FragmentSpec.weaken (stosBoth_spec n hn (l := layoutRight l) (dst.val s) b R) ?_ ?_
+  refine FragmentSpec.weaken (M := X86Asm.machine) (stosBoth_spec n hn (l := layoutRight l) (dst.val s) b R) ?_ ?_
   · rintro s1 ⟨h1, h2, hm1, ag⟩
     exact ⟨(ag.2.2.2.1 rfl).trans hdf, h1, h2, by rw [hm1]; exact hm⟩
   · rintro s1 s2 ⟨-, -, -, ag⟩ ⟨hm2, ag'⟩
@@ -1078,7 +1078,7 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (sc : Reg64)
     subst ht
     have hp : unrolledSetProg dst f sc [] = [] := by simp [unrolledSetProg]
     revert l; rw [hp]; intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨-, hm⟩ rfl
     refine ⟨?_, Clobbers.Agree.refl _ _⟩
     rw [Owned.zero] at hm
@@ -1089,12 +1089,12 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (sc : Reg64)
       have hp : unrolledSetProg dst (.imm b') sc ms = fillPart (.imm b') sc ++ setProg sc dst ms :=
         by simp [unrolledSetProg, h0, Fill.srcReg]
       revert l; rw [hp]; intro l
-      refine FragmentSpec.seq (closed_nil (usedLabels_fillPart _ _))
+      refine FragmentSpec.seq (M := X86Asm.machine) (closed_nil (usedLabels_fillPart _ _))
         (closed_nil (usedLabels_setProg _ _ _))
-        (@FragmentSpec.weaken _ (layoutLeft l) _ _ _ _ (fillPart_spec (.imm b') sc b
+        (@FragmentSpec.weaken X86Asm.machine _ (layoutLeft l) _ _ _ _ (fillPart_spec (.imm b') sc b
           (l := layoutLeft l)) (fun _ h => h.1) (fun _ _ _ h => h)) ?_
       rintro s ⟨-, hm⟩
-      refine FragmentSpec.weaken (@setProg_spec sc dst ms 0 n ht hn (dst.val s) b R
+      refine FragmentSpec.weaken (M := X86Asm.machine) (@setProg_spec sc dst ms 0 n ht hn (dst.val s) b R
         (layoutRight l)) ?_ ?_
       · rintro s1 ⟨h1, hm1, ag⟩
         refine ⟨?_, h1, ?_⟩

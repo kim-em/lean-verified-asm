@@ -310,8 +310,8 @@ At the pinned `b20d11486`:
 Numbered after the feasibility and encoder gaps (1–12).
 
 The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_exit`, proved
-over any `Machine` in `VerifiedAsm/Verified.lean` and restated for x86-64 in
-`X86Asm/Verified.lean`.
+over any `Machine` in `VerifiedAsm/Verified.lean`, and used at `X86Asm.machine` by the x86-64
+proofs.
 
 13. `kstep` does not step an instruction whose register is a variable (e.g. `pushq %❰r.reg❱`
     for `r : CalleeSaved`) unless the function computing the register is marked `@[kstep]`

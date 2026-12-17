@@ -725,8 +725,9 @@ Building blocks are verified fragments, over a **machine** (`VerifiedAsm.Machine
 but the program counter) and step relation (`step`), the labels each directive uses that the
 program's layout resolves (`usedLabels`; not the symbols a linker resolves, so a label-closed
 fragment may still depend on the symbol resolver), and a type of **clobber sets** (`Clob`) with
-its `Union` instance (a field of the machine, `instUnion`: fragment append and `Verified.seq`
-use the same `∪`, so `Verified.seq_toFragment`: sequencing is appending), `Agree c s s'` (`s'` is `s` except in memory, the program counter and what `c`
+its `Union` instance (a field of the machine, `instUnion`, which must be the clobber type's
+registered instance, `inferInstance`, as both machines set it: fragment append and
+`Verified.seq` then use the same `∪`, so `Verified.seq_toFragment`: sequencing is appending), `Agree c s s'` (`s'` is `s` except in memory, the program counter and what `c`
 names), `Sub`, a decidable `disjoint` and `ReadsOnly d F` (`F` reads only what `d` names and
 state `Agree` keeps for every clobber set, such as the x86-64 segment bases), and their laws: `Agree` is reflexive, composes
 into the union (`agree_trans`) and is monotone in `Sub` (`agree_mono`), and a fact reading only

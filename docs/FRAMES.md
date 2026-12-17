@@ -28,8 +28,8 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 - `FragmentSpec.seq` and `FragmentSpec.seq_exit` are the Kraken-level composition lemmas the
   others build on: a spec for `p₁` at the left part of a layout of `p₁ ++ p₂`, and one for `p₂`
   at the right part, give a spec for `p₁ ++ p₂`. They are proved over any machine in the core
-  (`VerifiedAsm.FragmentSpec`, with `nil`, `weaken` and `of_eq`), and restated in `X86Asm` over
-  Kraken's x86-64 `FragmentSpec`.
+  (`VerifiedAsm.FragmentSpec`, with `nil`, `weaken` and `of_eq`); the x86-64 proofs use them
+  at `X86Asm.machine` (`FragmentSpec.seq (M := X86Asm.machine) …`).
 
 ## `FrameConfig` (`X86Asm.Frame.Config`)
 

@@ -686,9 +686,10 @@ theorem mark_dynAlloc_release (off : Int) (size : DynSize) (k O : Nat) (lbl : St
       (fun s s' => (∀ q : Reg64, q ≠ .r11 → q ≠ dst → s'.regs.get64 q = s.regs.get64 q) ∧
         s'.zmms = s.zmms ∧ s'.df = s.df ∧ s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧
         (s'.dmem =⋆ Slot s.regs.rsp A ⋆ (Reserve d C ⋆ F))) := by
-  refine FragmentSpec.seq (closed_of_nil rfl)
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil rfl)
     (by
       intro x hx
+      change x ∈ _root_.Program.usedLabels _ at hx
       rw [usedLabels_append, usedLabels_append] at hx
       simp only [List.mem_append] at hx
       rcases hx with hx | hx | hx
@@ -696,24 +697,24 @@ theorem mark_dynAlloc_release (off : Int) (size : DynSize) (k O : Nat) (lbl : St
         exact .inl (dynAllocProg_closed size k O lbl hx)
       · cases hx
       · cases hx)
-    (FragmentSpec.weaken (@mark_spec off (layoutLeft l) A (Reserve d C ⋆ F))
+    (FragmentSpec.weaken (M := X86Asm.machine) (@mark_spec off (layoutLeft l) A (Reserve d C ⋆ F))
       (P' := fun s => s.regs.rsp.toBitVec = C ∧ size.value s.regs = N ∧
         s.regs.rbp.toBitVec + BitVec.ofInt 64 off = A ∧ (s.dmem =⋆ Owned 8 A ⋆ (Reserve d C ⋆ F)))
       (fun s ⟨_, _, h3, h4⟩ => ⟨h3, h4⟩) (fun _ _ _ h => h)) ?_
   rintro s ⟨hC, hNv, hAo, -⟩
-  refine FragmentSpec.seq (l := layoutRight l) (dynAllocProg_closed size k O lbl)
+  refine FragmentSpec.seq (M := X86Asm.machine) (l := layoutRight l) (dynAllocProg_closed size k O lbl)
     (closed_of_nil rfl)
-    (FragmentSpec.weaken (@dynAllocProg_spec size k O lbl (layoutLeft (layoutRight l)) C N d
+    (FragmentSpec.weaken (M := X86Asm.machine) (@dynAllocProg_spec size k O lbl (layoutLeft (layoutRight l)) C N d
         (Slot s.regs.rsp A ⋆ F) hsz hO hN hA hdC hTd) ?_ (fun _ _ _ h => h)) ?_
   · rintro s1 ⟨hr1, -, -, -, -, -, hm1⟩
     refine ⟨by rw [hr1, hC], by rw [hr1, hNv], ?_⟩
     ecancel
   rintro s1 ⟨hr1, hz1, hs1, hd1, hf1, hg1, hm1⟩
-  refine FragmentSpec.seq (l := layoutRight (layoutRight l)) (closed_of_nil rfl) (closed_of_nil rfl)
-    (FragmentSpec.weaken (@dynResult_spec O dst hO (layoutLeft (layoutRight (layoutRight l))))
+  refine FragmentSpec.seq (M := X86Asm.machine) (l := layoutRight (layoutRight l)) (closed_of_nil rfl) (closed_of_nil rfl)
+    (FragmentSpec.weaken (M := X86Asm.machine) (@dynResult_spec O dst hO (layoutLeft (layoutRight (layoutRight l))))
       (fun _ _ => trivial) (fun _ _ _ h => h)) ?_
   rintro s2 ⟨⟨v, hr2⟩, hz2, hd2, hf2, hg2, hm2⟩
-  refine FragmentSpec.weaken (@release_spec off (layoutRight (layoutRight (layoutRight l))) A
+  refine FragmentSpec.weaken (M := X86Asm.machine) (@release_spec off (layoutRight (layoutRight (layoutRight l))) A
     s.regs.rsp (Reserve d C ⋆ F)) ?_ ?_
   · rintro s3 ⟨hr3, -, -, -, -, -, hm3⟩
     refine ⟨?_, ?_⟩
@@ -891,8 +892,8 @@ theorem leave_dyn_spec (cfg : FrameConfig) (hdyn : cfg.dynamic = true) (e : Nat)
       (fun s s' => s'.regs = { s.regs with rsp := UInt64.ofBitVec (E - .ofNat 64 a - .ofNat 64 b) } ∧
         s'.zmms = s.zmms ∧ s'.status = s.status ∧ s'.df = s.df ∧
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
-    refine @FragmentSpec.of_eq _ _ hdp _ _ (fun {_} => ?_) (layoutLeft l)
-    refine FragmentSpec.weaken (rspFromRbp_spec _) (fun _ _ => trivial) ?_
+    refine @FragmentSpec.of_eq X86Asm.machine _ _ hdp _ _ (fun {_} => ?_) (layoutLeft l)
+    refine FragmentSpec.weaken (M := X86Asm.machine) (rspFromRbp_spec _) (fun _ _ => trivial) ?_
     rintro s s' hbp ⟨hr, hz, hs', hd', hf, hg, hm⟩
     refine ⟨?_, hz, hs', hd', hf, hg, hm⟩
     have hpl : 8 * cfg.pushes.length < 2 ^ 64 := by rw [FrameConfig.frameBytes] at hd; omega
@@ -903,9 +904,9 @@ theorem leave_dyn_spec (cfg : FrameConfig) (hdyn : cfg.dynamic = true) (e : Nat)
         BitVec.sub_eq_add_neg (E - 8#64)]
       rfl
     rw [hr, hbp, hfa, ← hb, hx]
-  refine FragmentSpec.seq (closed_of_nil (usedLabels_deallocProg cfg))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil (usedLabels_deallocProg cfg))
     (closed_of_nil (by rw [usedLabels_append, usedLabels_popsProg, usedLabels_fpRestoreProg]; rfl))
-    (FragmentSpec.weaken h1 (P' := FrameInvD cfg e S R ra t) ?_ (fun _ _ _ h => h)) ?_
+    (FragmentSpec.weaken (M := X86Asm.machine) h1 (P' := FrameInvD cfg e S R ra t) ?_ (fun _ _ _ h => h)) ?_
   · rintro s ⟨-, -, -, -, hbp, -⟩
     rw [hbp, hE]
   rintro s0 ⟨hal, -, -, -, hbp0, hq0, hdf0, hm0⟩
@@ -921,8 +922,8 @@ theorem leave_dyn_spec (cfg : FrameConfig) (hdyn : cfg.dynamic = true) (e : Nat)
         (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R))))
     (layoutLeft (layoutRight l))
   rw [hb] at h2
-  refine FragmentSpec.seq (l := layoutRight l) (closed_of_nil (usedLabels_popsProg _))
-    (closed_of_nil (usedLabels_fpRestoreProg cfg)) (FragmentSpec.weaken h2 ?_ (fun _ _ _ h => h)) ?_
+  refine FragmentSpec.seq (M := X86Asm.machine) (l := layoutRight l) (closed_of_nil (usedLabels_popsProg _))
+    (closed_of_nil (usedLabels_fpRestoreProg cfg)) (FragmentSpec.weaken (M := X86Asm.machine) h2 ?_ (fun _ _ _ h => h)) ?_
   · rintro s1 ⟨hr1, -, -, -, -, -, hm1⟩
     refine ⟨by rw [hr1], ?_⟩
     rw [hm1]; ecancel
@@ -933,7 +934,7 @@ theorem leave_dyn_spec (cfg : FrameConfig) (hdyn : cfg.dynamic = true) (e : Nat)
         (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R))))
     (layoutRight (layoutRight l))
   rw [ha] at h3
-  refine FragmentSpec.weaken h3 ?_ ?_
+  refine FragmentSpec.weaken (M := X86Asm.machine) h3 ?_ ?_
   · rintro s2 ⟨hr2, -, -, -, -, -, -, -, hm2⟩
     refine ⟨hr2, ?_⟩
     rw [hm2, hm1]; ecancel
@@ -1045,14 +1046,14 @@ theorem function_correct_dyn (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
     · simp only [Kraken.Program.labels, List.filterMap_append, List.mem_append]
       exact .inl (hlbl hx)
     · cases hx
-  refine FragmentSpec.seq_exit (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl
     (@enter_spec_gen cfg hre e R ra t hd (layoutLeft l)) ⟨rfl, hcall⟩ ?_
   rintro s1 ⟨hinv1, hag1⟩
-  refine FragmentSpec.seq_exit (l := layoutRight l) hlbl
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := layoutRight l) hlbl
     (closed_of_nil (by rw [usedLabels_append, usedLabels_leaveProg]; rfl))
     hbody ⟨(FrameInvS.of_frameInv hinv1).toD hdyn he, hag1⟩ ?_
   rintro s2 ⟨hinv2, hq2⟩
-  refine FragmentSpec.seq_exit (l := layoutRight (layoutRight l))
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := layoutRight (layoutRight l))
     (closed_of_nil (usedLabels_leaveProg cfg)) (closed_of_nil rfl)
     (@leave_dyn_spec cfg hdyn e S' R' ra t hd hS' (layoutLeft (layoutRight (layoutRight l))))
     hinv2 ?_

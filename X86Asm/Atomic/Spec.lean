@@ -490,7 +490,7 @@ theorem fence_spec (ord : Order) [l : WellFormedLayout (fenceProg ord)] :
     exact .done _ ⟨rfl, rfl, Clobbers.Agree.refl _ _⟩
   · have hp : fenceProg ord = [] := by simp [fenceProg, h]
     revert l; rw [hp]; intro l
-    exact FragmentSpec.weaken (FragmentSpec.nil _) (fun _ h => h)
+    exact FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) _) (fun _ h => h)
       fun s s' _ h => ⟨h, h ▸ Clobbers.Agree.refl _ _⟩
 
 /-- What a store clobbers: nothing for a plain `mov`, the source register for `xchg` (it gets
@@ -509,7 +509,7 @@ theorem store_spec (w : Width) (ord : Order) (a : Addr) (src : Reg64)
   cases h : ord.plainStore
   · have hp : storeProg w ord a src = [xchgIns w a src] := by simp [storeProg, h]
     revert l; rw [hp]; intro l
-    exact FragmentSpec.weaken (xchg_spec w a src A v F) (fun _ h => h)
+    exact FragmentSpec.weaken (M := X86Asm.machine) (xchg_spec w a src A v F) (fun _ h => h)
       fun _ _ _ ⟨⟨hm, _⟩, ha⟩ => ⟨hm, ha⟩
   · have hp : storeProg w ord a src = [storeIns w a src] := by simp [storeProg, h]
     revert l; rw [hp]; intro l

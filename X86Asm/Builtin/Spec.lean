@@ -462,7 +462,7 @@ def _root_.X86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal
   closed := closed_append a.closed t.closed
   spec l g s hs := by
     letI := l
-    have hr := FragmentSpec.seq_exit (p₁ := a.prog) (p₂ := t.prog) a.closed t.closed
+    have hr := FragmentSpec.seq_exit (M := X86Asm.machine) (p₁ := a.prog) (p₂ := t.prog) a.closed t.closed
       (a.spec (layoutLeft l) g) hs (post := fun st => @AtUd2 t.prog (layoutRight l).toLayout st ∧
         ∃ s', a.post (layoutLeft l) g s s' ∧ a.clobbers.Agree s s' ∧
           t.post (layoutRight l) g s' st.data ∧ t.clobbers.Agree s' st.data)

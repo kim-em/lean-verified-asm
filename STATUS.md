@@ -382,8 +382,8 @@
     `X86Asm/Verified.lean` keeps `Clobbers`, its laws and `ReadsOnly`, and
     has `X86Asm.machine` over Kraken's root-namespace `step1` and `FragmentSpec`, with
     `abbrev Fragment := VerifiedAsm.Fragment x86_64 Clobbers` and `abbrev Verified G :=
-    VerifiedAsm.Verified machine G`; its `FragmentSpec` lemmas are restatements of the core's
-    over Kraken's x86-64 `FragmentSpec`. `x86_64` and `aarch64` are now reducible, so that
+    VerifiedAsm.Verified machine G`; the x86-64 proofs call the core's `FragmentSpec` lemmas at
+    `machine` (`FragmentSpec.seq (M := X86Asm.machine)`, …), with no x86-64 copies. `x86_64` and `aarch64` are now reducible, so that
     the core's `Kraken.Program x86_64.Instr x86_64.Const` is `_root_.Program` (and likewise
     on AArch64) to instance search and `simp`. New `AArch64Asm/Clobbers.lean`: `Clobbers` (`xregs`, `sp`, `nzcv`; `sp` is not a
     Kraken `XReg`), with `Agree` over everything outside memory and the program counter but
@@ -1784,7 +1784,7 @@
     `Verified G` (a fragment with a pre and post, label-closed, with a `FragmentSpec` at every
     layout), the core's `VerifiedAsm.Fragment` and `VerifiedAsm.Verified` at `X86Asm.machine`.
     The core has the `seq`/`seqFrame` composition and `FragmentSpec.seq`/`seq_exit`, which
-    `X86Asm` restates over Kraken's x86-64 `FragmentSpec`.
+    the x86-64 proofs use at `X86Asm.machine`.
   - `FrameConfig` and `Frame.layout` come with the layout theorems: slots are disjoint,
     aligned and inside the frame; calls are 16-aligned; the red zone fits; outgoing arguments
     are at the bottom.
@@ -2158,7 +2158,9 @@ this library at `076f3f98` (the milestone-13 split):
   core's `VerifiedAsm.Fragment x86_64 Clobbers` and `VerifiedAsm.Verified X86Asm.machine G`; their
   fields, `Fragment.append`/`cfiAt`/`cfiBuckets`/`items` and `Verified.Chains`/`seq`/`seqFrame`/
   `weaken`/`comap` are the core's (`VerifiedAsm.Verified.seq`, …), and field notation finds
-  them. `X86Asm.layoutLeft`/`layoutRight` are `VerifiedAsm.layoutLeft`/`layoutRight`. A
+  them. `X86Asm.layoutLeft`/`layoutRight` are `VerifiedAsm.layoutLeft`/`layoutRight`, and
+  `X86Asm.FragmentSpec.seq`/`seq_exit`/`of_eq`/`nil`/`weaken` are the core's
+  `VerifiedAsm.FragmentSpec.…` with the machine as first argument (`(M := X86Asm.machine)`). A
   fragment's `prog` has type `Kraken.Program x86_64.Instr x86_64.Const`, so
   `f.prog.usedLabels` is written `Program.usedLabels f.prog`, and a `closed` proof by `rw` first
   states its goal over `Program.usedLabels` (`show _root_.Program.usedLabels _ ⊆ _`). The result
