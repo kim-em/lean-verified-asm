@@ -31,7 +31,9 @@ lake exe audit AuditFixture.Good >/dev/null || fail "positive fixture rejected"
 
 # Semantic audit.
 mkdir -p "$tmp/olean"
-lake env lean --root="$tmp/src" "$tmp/src/AuditBad.lean" -o "$tmp/olean/AuditBad.olean" >/dev/null 2>&1 || fail "negative fixture did not compile"
+# Lean (from v4.38.0-rc1) accepts `native_decide` only under `trustEvalAsAxioms`; the option is set
+# for this fixture only, so the project-wide ban is unaffected.
+lake env lean -DtrustEvalAsAxioms=true --root="$tmp/src" "$tmp/src/AuditBad.lean" -o "$tmp/olean/AuditBad.olean" >/dev/null 2>&1 || fail "negative fixture did not compile"
 if out=$(LEAN_PATH="$tmp/olean:$(lake env printenv LEAN_PATH)" .lake/build/bin/audit AuditBad 2>&1); then
   fail "the negative fixture passed the semantic audit"
 fi

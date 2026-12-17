@@ -7,18 +7,20 @@ Agents never act on `AeneasVerif/kraken`.
 
 - **Base:** `bump/v4.37.0-rc2` (`75260379d`): upstream `main` `7f5cad1` plus the toolchain
   bumps to `v4.37.0-rc2`, prepared by the maintainer.
-- **Integration branch:** `integration` (`775e797c4`): `bump/v4.37.0-rc2` with every topic
+- **Integration branch:** `integration` (`35c1bf141`): `bump/v4.37.0-rc2` with every topic
   branch below merged, each as its row says (a merge commit, or a fast-forward), then the
   toolchain bumped to `v4.37.0` (`f458ac488`, on top of `f88280b3f`; `lean-toolchain` only, the
   same change as upstream's [#369](https://github.com/AeneasVerif/kraken/pull/369)), then the
-  float library required at its `v4.37.0` tag (`775e797c4`). This repository pins it, by its
-  GitHub URL.
+  float library required at its `v4.37.0` tag (`775e797c4`), then the toolchain bumped to
+  `v4.38.0-rc1` (`70202c2b7` moves the `ToExpr` deriving import; `6819b3fa6` bumps
+  `lean-toolchain`) and the float library required at its `v4.38.0-rc1` tag (`35c1bf141`).
+  This repository pins it, by its GitHub URL.
 - **lean-hardware-float:** `x64-sse-scalar` makes Kraken require the float library (a
   module-system revision, which Kraken, built with the module system, can import); this
   repository gets it through Kraken's manifest. Since `hwfloat-rename` Kraken requires it as
   Lake package `hardwarefloat` from
   [`kim-em/lean-hardware-float`](https://github.com/kim-em/lean-hardware-float), at its tag
-  `v4.37.0` (`1863eea3c`) since `775e797c4` and at `c4fd9b38c` before that; until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
+  `v4.38.0-rc1` (`030807f8b`) since `35c1bf141`, at its tag `v4.37.0` (`1863eea3c`) from `775e797c4` and at `c4fd9b38c` before that; until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
   `6e4f0bc52`.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
@@ -114,7 +116,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
 ## Kraken gaps found by the AArch64 feasibility proofs (milestone 14)
 
 Candidates for further fork changes (see `AArch64Asm/Feasibility/`), found at `00992c82d` and
-unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb`, `f88280b3f`, `f458ac488` and the current pin `775e797c4` (the feasibility proofs build unchanged there).
+unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb`, `f88280b3f`, `f458ac488` and `775e797c4`, and at the current pin `35c1bf141` (the feasibility proofs build unchanged there).
 Every instruction, addressing mode and relocation modifier the three theorems use (`stp`/`ldp`
 pre- and post-indexed, `mov` to and from `sp`, `adrp`, `:lo12:`, `adr`, `ldrsw` with a shifted
 register offset, `br`, `ret`) is there.
@@ -148,7 +150,7 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
 
 ## Kraken gaps found by the AArch64 program layer (milestone 15)
 
-Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at `e250fa0bb` and unchanged at `f88280b3f` and the current pin `775e797c4`)
+Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at `e250fa0bb` and unchanged at `f88280b3f` and `775e797c4`, and at the current pin `35c1bf141`)
 writes as text GNU `as` rejects or reads differently. None needs a fork change for milestone
 15: the checker refuses each form, `AArch64.instrIssues` all but P2 (`docs/ASM-aarch64.md`,
 "Forms the printer cannot render faithfully"), and the encoder P2 (`AArch64Asm.Encode.single`,
@@ -219,7 +221,7 @@ L6. **No alignment check on data accesses** other than the 16-byte check through
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at `3c7208bc7` (unchanged at `9d064c654`, `e250fa0bb`, `f88280b3f` and the current pin `775e797c4`):
+Status at `3c7208bc7` (unchanged at `9d064c654`, `e250fa0bb`, `f88280b3f` and `775e797c4`, and at the current pin `35c1bf141`):
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle

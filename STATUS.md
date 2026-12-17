@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.37.0`
+`leanprover/lean4:v4.38.0-rc1`
 
 ## Binutils
 
@@ -2199,14 +2199,14 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`f88280b3f`: `ConstExpr.sym` symbol modifiers, the
+- Kraken is pinned to the `integration` branch (`35c1bf141`: `ConstExpr.sym` symbol modifiers, the
   AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
   operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
   semantics, the FMA3 scalar fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64`
   with `brk`/`udf`, `mrs` of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack
   arguments, the GOT and TLS relocation operators and linked AArch64 executables, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
-  `1863eea3c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
+  at its `v4.38.0-rc1` tag `030807f8b`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
@@ -2217,6 +2217,8 @@ this library at `076f3f98` (the milestone-13 split):
   proved, tested and trusted, with live Lean blocks, `#guard`s and checked outputs. CI's `site`
   job builds it on every push and pull request; `.github/workflows/pages.yml` publishes it to
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
+  On `v4.38.0-rc1` the site pins Verso's `bump/v4.38.0` branch (`9d8dce8ee`): Verso has no
+  `v4.38.0-rc1` tag, and its `v4.37.0` tag does not build on rc1.
 
 ## Notes for consumers
 
@@ -2369,8 +2371,9 @@ this library at `076f3f98` (the milestone-13 split):
   silent wildcard problem. JSON is unaffected: `{"align": k}` is the explicit form,
   `{"alignAssemblerFill": k}` the new one.
 - **Float library renamed.** This repository gets the float library through Kraken, now as Lake
-  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float` at its `v4.37.0`
-  tag `1863eea3c` (`c4fd9b38c` before the `v4.37.0` bump; was `x86float` from
+  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float`, now at its
+  `v4.38.0-rc1` tag `030807f8b` (`1863eea3c`, its `v4.37.0` tag, before the rc1 bump;
+  `c4fd9b38c` before the `v4.37.0` bump; was `x86float` from
   `kim-em/lean-x86-float`). A consumer that also requires it directly
   must use the same name and a compatible rev, and switch from `x86float` in the same bump:
   requiring both names installs two copies, which fails on duplicate modules. The module
