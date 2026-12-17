@@ -253,6 +253,23 @@ def va (ngrn : Nat) : FrameConfig := { saved := [.x19], start := some ⟨ngrn, 0
 #guard (List.range 9).all fun n =>
   (va n).P - 16 - (va n).Sv - (va n).G == if n % 2 == 0 then 8 else 0
 
+-- Two variadic frames that differ only in the named stack arguments' size (NGRN 8, so no save
+-- area): the same frame, but `va_start`'s `__stack` is `E` and `E + 8`, which `Geometry` carries.
+def vaStack (off : Nat) : FrameConfig := { start := some ⟨8, off⟩ }
+
+#guard (geometry (vaStack 0)).start == some ⟨8, 0⟩
+#guard (geometry (vaStack 8)).start == some ⟨8, 8⟩
+#guard (geometry (vaStack 0)).start != (geometry (vaStack 8)).start
+#guard (geometry (vaStack 0)).N == (geometry (vaStack 8)).N
+
+-- The shape and steps from the cached sizes are the configuration's.
+#guard [empty, leafLocal, leafSaves, leafVa, callerLocal, fpBody, outOnly, outLocal, big,
+  realigned32, realignedEmpty].all fun c =>
+  let g := geometry c
+  g.shape == c.shape && g.prologue == c.prologue && g.epilogue == c.epilogue &&
+    g.recordFromE == c.recordFromE && g.fpToCfa == c.fpToCfa && g.storeDepth == c.storeDepth &&
+    g.saveSlots == c.saveSlots && g.bodyBase == c.bodyBase
+
 /-! ## `FrameConfig.check` -/
 
 #guard !({ dynamic := true } : FrameConfig).valid

@@ -53,8 +53,12 @@ constant (one 12-bit immediate, a shifted immediate and a second one, or `movz`/
 an extended-register `sub`/`add`), and `Step.realign a k` the computation of `x16` and the
 mask `-2^k`. The slot offsets are computed once, in one tail-recursive pass (`slotOffsets`,
 indexed by slot; `Geometry.slotOff` and `layout` read it), and `geometry` computes every
-quantity that walks the slots once: its functions (`slotOff`, `bodyFromE`, `gap`, `gpSlot`,
-`cfaAt`, `cfaLeaveAt`) close over those values, so resolving every slot's address is linear.
+quantity that walks the slots once (the largest alignment, `out`, `A_b` and the offset table),
+and builds the shape, the steps and the record and CFA fields from those through `shapeOf`,
+`prologueOf` and `epilogueOf`, which `FrameConfig.shape`, `prologue` and `epilogue` also use.
+`Geometry.start` carries a variadic function's `Start`, for `va_start`. The geometry's
+functions (`slotOff`, `bodyFromE`, `gap`, `gpSlot`, `cfaAt`, `cfaLeaveAt`) close over those
+values, so resolving every slot's address is linear.
 
 Proved here, for every configuration:
 * shapes and geometry: `shape_spec` and `geometry_spec`;
@@ -476,6 +480,38 @@ theorem foldr_set_getD (l : List (Nat × Nat)) (a : Array Nat) (hk : ∀ p ∈ l
       · rename_i h; exact Array.getElem_setIfInBounds_ne h (Ne.symm hij)
       · rfl
 
+/-! ## Shapes and steps from the sizes
+
+The shape and the steps depend on the configuration only through a few flags and sizes; these
+functions take them, so that `geometry` builds them from values it computes once.
+`FrameConfig.shape`, `prologue` and `epilogue` are these at the configuration's values. -/
+
+/-- The shape, from whether there is a record, whether `sp` is realigned, `N` and `out`. -/
+def shapeOf (record realign : Bool) (N out : Nat) : Shape :=
+  if !record then (if N = 0 then .empty else .noRecord)
+  else if realign then .realigned
+  else if out = 0 ∧ N ≤ 504 then .onePush
+  else .twoStep
+
+/-- The prologue's steps for a shape, the frame pointer flag, `P`, `N`, `A_b` and the
+realignment's `k`. -/
+def prologueOf (shape : Shape) (fp : Bool) (P N A_b k : Nat) : List Step :=
+  match shape with
+  | .empty => []
+  | .noRecord => (if P = 0 then [] else [.down P]) ++ (Adjust.of A_b).pieces.map .down
+  | .onePush => .pushRecord N :: (if fp then [.setFp] else [])
+  | .twoStep => .pushRecord P :: ((if fp then [.setFp] else []) ++ (Adjust.of A_b).pieces.map .down)
+  | .realigned => [.pushRecord P, .setFp, .realign (Adjust.fromSp A_b) k]
+
+/-- The epilogue's steps for a shape, `P`, `N` and `A_b`. -/
+def epilogueOf (shape : Shape) (P N A_b : Nat) : List Step :=
+  match shape with
+  | .empty => []
+  | .noRecord => (Adjust.of A_b).pieces.reverse.map .up ++ (if P = 0 then [] else [.up P])
+  | .onePush => [.popRecord N]
+  | .twoStep => (Adjust.of A_b).pieces.reverse.map .up ++ [.popRecord P]
+  | .realigned => [.fromFp, .popRecord P]
+
 namespace FrameConfig
 
 variable (cfg : FrameConfig)
@@ -570,11 +606,7 @@ def frameBytes : Nat := cfg.N
 def realignMax : Nat := if cfg.realign then 2 ^ cfg.maxLog2Align - 16 else 0
 
 /-- The frame's shape. -/
-def shape : Shape :=
-  if !cfg.record then (if cfg.N = 0 then .empty else .noRecord)
-  else if cfg.realign then .realigned
-  else if cfg.out = 0 ∧ cfg.N ≤ 504 then .onePush
-  else .twoStep
+def shape : Shape := shapeOf cfg.record cfg.realign cfg.N cfg.out
 
 /-! ### Addresses -/
 
@@ -611,23 +643,10 @@ def gap (E : Nat) : Nat := if cfg.realign then (E - cfg.N) % 2 ^ cfg.maxLog2Alig
 /-- The prologue's steps. Between the first and the rest come the stores of the saved registers
 and of the general-purpose save area. -/
 def prologue : List Step :=
-  match cfg.shape with
-  | .empty => []
-  | .noRecord => (if cfg.P = 0 then [] else [.down cfg.P]) ++ (Adjust.of cfg.A_b).pieces.map .down
-  | .onePush => .pushRecord cfg.N :: (if cfg.fp then [.setFp] else [])
-  | .twoStep =>
-    .pushRecord cfg.P :: ((if cfg.fp then [.setFp] else []) ++ (Adjust.of cfg.A_b).pieces.map .down)
-  | .realigned => [.pushRecord cfg.P, .setFp, .realign (Adjust.fromSp cfg.A_b) cfg.maxLog2Align]
+  prologueOf cfg.shape cfg.fp cfg.P cfg.N cfg.A_b cfg.maxLog2Align
 
 /-- The epilogue's steps (the `ret` aside). The saved registers are reloaded before the last. -/
-def epilogue : List Step :=
-  match cfg.shape with
-  | .empty => []
-  | .noRecord =>
-    (Adjust.of cfg.A_b).pieces.reverse.map .up ++ (if cfg.P = 0 then [] else [.up cfg.P])
-  | .onePush => [.popRecord cfg.N]
-  | .twoStep => (Adjust.of cfg.A_b).pieces.reverse.map .up ++ [.popRecord cfg.P]
-  | .realigned => [.fromFp, .popRecord cfg.P]
+def epilogue : List Step := epilogueOf cfg.shape cfg.P cfg.N cfg.A_b
 
 /-- The state in the body. -/
 def bodyTrack : Track := Step.run cfg.prologue .entry
@@ -728,7 +747,7 @@ theorem shape_spec :
     have := cfg.record_P h; unfold N; omega
   have hr := cfg.realign_fp
   have hf := cfg.fp_record
-  unfold shape
+  unfold shape shapeOf
   cases hrec : cfg.record <;> cases hre : cfg.realign <;> simp_all <;>
     (try split) <;> simp_all
 
@@ -997,10 +1016,10 @@ theorem steps_mod16 : ∀ s ∈ cfg.prologue ++ cfg.epilogue, s.amount % 16 = 0 
   show Aligned _
   rw [aligned_append]
   constructor
-  · unfold prologue; split <;> (repeat' split) <;>
+  · unfold prologue prologueOf; split <;> (repeat' split) <;>
       simp only [aligned_cons, aligned_nil, Step.amount, hP, hN, hd,
         Nat.zero_mod, and_self, List.nil_append, List.cons_append]
-  · unfold epilogue; split <;> (repeat' split) <;>
+  · unfold epilogue epilogueOf; split <;> (repeat' split) <;>
       simp only [aligned_append, aligned_cons, aligned_nil, Step.amount, hP, hN, hu,
         Nat.zero_mod, and_self, List.append_nil]
 
@@ -1039,7 +1058,7 @@ theorem bodyTrack_spec :
       | .realigned => ⟨cfg.P, ⟨dwarfFp, cfg.P⟩⟩ := by
   have hA := Adjust.pieces_sum cfg.A_b
   have hN : cfg.N = cfg.P + cfg.A_b := rfl
-  unfold bodyTrack prologue
+  unfold bodyTrack prologue prologueOf
   cases cfg.shape
   · rfl
   · dsimp only
@@ -1068,7 +1087,7 @@ theorem epilogue_run : Step.run cfg.epilogue cfg.bodyTrack = .entry := by
   have hA := Adjust.pieces_sum cfg.A_b
   have hN : cfg.N = cfg.P + cfg.A_b := rfl
   rw [bodyTrack_spec]
-  unfold epilogue
+  unfold epilogue epilogueOf
   cases cfg.shape
   · rfl
   · dsimp only
@@ -1095,7 +1114,7 @@ theorem epilogue_fits : Step.RunFits cfg.epilogue cfg.bodyTrack := by
   have hA := Adjust.pieces_sum cfg.A_b
   have hN : cfg.N = cfg.P + cfg.A_b := rfl
   rw [bodyTrack_spec]
-  unfold epilogue
+  unfold epilogue epilogueOf
   cases cfg.shape
   · trivial
   · dsimp only
@@ -1159,7 +1178,7 @@ theorem push_imm_ok :
   have hP := cfg.P_mod16; have hN := cfg.N_mod16; have hle := cfg.P_le
   refine ⟨fun n hn => ?_, fun _ => by omega⟩
   have h1 := cfg.shape_onePush
-  unfold prologue epilogue at hn
+  unfold prologue prologueOf epilogue epilogueOf at hn
   cases hsh : cfg.shape <;> rw [hsh] at hn <;> dsimp only at hn <;>
     simp only [List.mem_append, List.mem_cons, List.mem_map, List.mem_reverse,
       List.mem_ite_nil_left, List.mem_ite_nil_right, List.not_mem_nil, reduceCtorEq,
@@ -1272,7 +1291,7 @@ theorem realign_step (h : cfg.shape = .realigned) :
     (cfg.A_b < 2 ^ 64 → (Adjust.fromSp cfg.A_b).Encodable) ∧
     5 ≤ cfg.maxLog2Align ∧ (cfg.valid = true → cfg.maxLog2Align ≤ 12) := by
   have hre := cfg.shape_realigned h
-  refine ⟨by simp [prologue, h], Adjust.fromSp_ne_none _, Adjust.fromSp_pieces_sum _,
+  refine ⟨by simp [prologue, prologueOf, h], Adjust.fromSp_ne_none _, Adjust.fromSp_pieces_sum _,
     Adjust.fromSp_encodable, ?_, fun hv => (cfg.check_static.1 hv).2.2.2.1⟩
   simp only [realign, FrameDesc.overAligned, decide_eq_true_eq] at hre; omega
 
@@ -1310,6 +1329,10 @@ structure Geometry where
   bodyFromE : Nat → Nat
   /-- The realignment gap, from `E`. -/
   gap : Nat → Nat
+  /-- A variadic function's named parameters (`FrameConfig.start`): NGRN, and the named stack
+  arguments' size, so that `va_start` sets `__stack` to `E + stackOffset` from the geometry
+  alone. -/
+  start : Option Varargs.Start
   /-- The steps of the prologue and the epilogue that move `sp` or set `x29`. -/
   prologue : List Step
   epilogue : List Step
@@ -1317,36 +1340,48 @@ structure Geometry where
   cfaAt : Nat → Cfa
   cfaLeaveAt : Nat → Cfa
 
-/-- The geometry of a frame. Everything that walks the slots (the sizes, the shape, the
-offset table, the steps) is computed once, here; the functions it holds (`slotOff`,
+/-- The geometry of a frame. What walks the slots (the largest alignment, `out`, `A_b`, the
+offset table) is computed once, here, and the shape, the steps and the record and CFA fields
+are built from those (`shapeOf`, `prologueOf`, `epilogueOf`); the functions it holds (`slotOff`,
 `bodyFromE`, `gap`, `gpSlot`, `cfaAt`, `cfaLeaveAt`) close over those values and never go
 back to the configuration, so resolving every slot's address from `E` is linear. -/
 def geometry (cfg : FrameConfig) : Geometry :=
-  let shape := cfg.shape
-  let N := cfg.N
-  let realign := cfg.realign
-  let align := 2 ^ cfg.maxLog2Align
-  let G := cfg.G
+  -- Each of these walks the slots once; everything below is built from them.
+  let k := cfg.maxLog2Align
+  let out := cfg.out
+  let A_b := alignUp cfg.bodyEnd 16
   let offs := cfg.slotOffsets
-  let pro := cfg.prologue
-  let epi := cfg.epilogue
+  -- Constant work from here on.
+  let over := decide (k > 4)
+  let fp := cfg.framePointer || over
+  let record := fp || !cfg.leaf
+  let G := cfg.G
+  let Sv := cfg.Sv
+  let P := alignUp (G + Sv) 16 + (if record then 16 else 0)
+  let N := P + A_b
+  let shape := shapeOf record over N out
+  let align := 2 ^ k
+  let recordFromE := if record then some (if shape = .onePush then N else P) else none
+  let pro := prologueOf shape fp P N A_b k
+  let epi := epilogueOf shape P N A_b
   let body := Step.run pro .entry
   { shape := shape
     N := N
-    P := cfg.P
-    A_b := cfg.A_b
-    out := cfg.out
+    P := P
+    A_b := A_b
+    out := out
     bodyBase := if shape = .onePush then 16 else 0
     slotOff := fun i => offs.getD i 0
     outOff := 0
-    recordFromE := cfg.recordFromE
-    saveSlots := cfg.saveSlots
+    recordFromE := recordFromE
+    saveSlots := cfg.saves.zipIdx.map fun p => (p.1, G + Sv - 8 * p.2)
     gpFromE := G
     gpSlot := fun i => G - 8 * i
-    storeDepth := cfg.storeDepth
-    fpToCfa := cfg.fpToCfa
-    bodyFromE := fun E => if realign then alignDown (E - N) align else E - N
-    gap := fun E => if realign then (E - N) % align else 0
+    storeDepth := if shape = .onePush then N else P
+    fpToCfa := if fp then recordFromE else none
+    start := cfg.start
+    bodyFromE := fun E => if over then alignDown (E - N) align else E - N
+    gap := fun E => if over then (E - N) % align else 0
     prologue := pro
     epilogue := epi
     cfaAt := fun k => (Step.run (pro.take k) .entry).cfa
@@ -1369,6 +1404,7 @@ variable (cfg : FrameConfig)
 @[simp] theorem geometry_gpSlot (i : Nat) : (geometry cfg).gpSlot i = cfg.gpSlot i := rfl
 @[simp] theorem geometry_storeDepth : (geometry cfg).storeDepth = cfg.storeDepth := rfl
 @[simp] theorem geometry_fpToCfa : (geometry cfg).fpToCfa = cfg.fpToCfa := rfl
+@[simp] theorem geometry_start : (geometry cfg).start = cfg.start := rfl
 @[simp] theorem geometry_bodyFromE (E : Nat) : (geometry cfg).bodyFromE E = cfg.bodyFromE E := rfl
 @[simp] theorem geometry_gap (E : Nat) : (geometry cfg).gap E = cfg.gap E := rfl
 @[simp] theorem geometry_prologue : (geometry cfg).prologue = cfg.prologue := rfl
@@ -1427,7 +1463,7 @@ theorem geometry_spec (E : Nat) :
       cases hf : cfg.fp
       · rfl
       · rw [cfg.fp_record hf] at hrec; cases hrec
-    simp [bodyFromE, hre, hN, prologue, epilogue, h, recordFromE, hrec, fpToCfa, hfp]
+    simp [bodyFromE, hre, hN, prologue, prologueOf, epilogue, epilogueOf, h, recordFromE, hrec, fpToCfa, hfp]
   · obtain ⟨hrec, -⟩ := cfg.shape_noRecord h
     have hre : cfg.realign = false := by
       cases hr : cfg.realign

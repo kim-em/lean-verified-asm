@@ -2319,8 +2319,10 @@ a second one below `2^24`, or `movz`/`movk x16` and an extended-register `sub`/`
 each with its operands (the realignment's `Step.realign a k` holds the `x16` computation and
 the mask), and `cfaAt`/`cfaLeaveAt` the CFA after each, so the frame code lowers `Geometry`
 without going back to the configuration. The slot offsets are computed once, in one
-tail-recursive pass, and `geometry` computes the sizes once, so its functions (`slotOff`,
-`bodyFromE`, `gap`, `cfaAt`, …) never walk the slots again.
+tail-recursive pass, and `geometry` computes the sizes once and builds the shape and the steps
+from them, so neither its construction nor its functions (`slotOff`, `bodyFromE`, `gap`,
+`cfaAt`, …) walk the slots more than once. `Geometry.start` carries a variadic function's NGRN
+and named stack size, which `va_start` needs.
 
 The layout's theorems hold for every configuration (the module docstring lists them): the
 slots are disjoint, aligned (from the body's `sp`, for every 16-aligned `E`) and inside the body
