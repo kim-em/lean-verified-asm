@@ -1407,6 +1407,26 @@ def vaFrames : List AArch64Asm.Frame.FrameConfig :=
    { slots := [{ size := 32 }, { size := 8, purpose := .outgoingArgs }] },
    { leaf := true, slots := [{ size := 32, log2Align := 6 }] }]
 
+/-- `va_start`'s `va_list` layout (`AArch64Asm.Varargs.VaList`: its size, alignment and field
+offsets), by the probe's `layout va_list` items. Every one of these rows must match, and must
+be present, so that changing a constant fails (`layoutTable`'s `va_list` entry checks a separate
+declaration). -/
+def vaListLayout : List (String × Nat) :=
+  open AArch64Asm.Varargs in
+  [("sizeof", VaList.size), ("alignof", VaList.align),
+   ("offsetof.__stack", VaList.stackField), ("offsetof.__gr_top", VaList.grTopField),
+   ("offsetof.__vr_top", VaList.vrTopField), ("offsetof.__gr_offs", VaList.grOffsField),
+   ("offsetof.__vr_offs", VaList.vrOffsField)]
+
+/-- The failures of a TSV's `layout va_list` rows `items` against `vaListLayout`: a value that
+differs, an item it does not know, or an item missing. -/
+def vaListFailures (items : List (String × String)) : List String :=
+  (items.filterMap fun (i, v) => match vaListLayout.lookup i with
+    | none => some s!"va_list {i}: not a VaList item"
+    | some n => if v.toNat? == some n then none else some s!"va_list {i}: GCC {v}, VaList {n}") ++
+  (vaListLayout.filterMap fun (i, _) =>
+    if items.any (·.1 == i) then none else some s!"va_list {i}: no layout row")
+
 /-- The `va` items of the model, for a variadic function with the named parameters `named` and
 the frame `base`, entered with `sp = E`. -/
 def vaModel (named : List CType) (base : AArch64Asm.Frame.FrameConfig) (E : Nat) :
@@ -1498,6 +1518,9 @@ def passingFailures : IO (List String × List (String × Nat)) := do
       match cases.get? c with
       | none => fails := fails.push s!"{f}: va {c}: no arg rows"
       | some rs => for m in vaFailures c rs vs.toList do fails := fails.push s!"{f}: va {m}"
+    -- the va_list layout rows, against `VaList`
+    let vl := rows.filterMap fun (p, c, i, v) => if p == "layout" && c == "va_list" then some (i, v) else none
+    for m in vaListFailures vl do fails := fails.push s!"{f}: {m}"
     -- ret rows
     let mut rets : Std.HashMap String String := {}
     for (p, c, i, v) in rows do
@@ -1685,6 +1708,17 @@ def namedI128Items : List (String × String) :=
 #guard (vaFailures "va.named_i128.n9" namedI128Rows
   (namedI128Items.map fun (k, v) => if k == "__stack-E" then (k, "8") else (k, v))).length ==
     vaFrames.length * 2
+
+-- The `va_list` layout check: the probe's values pass; a wrong size, a wrong offset, a missing
+-- row and an unknown item fail.
+def vaListRows : List (String × String) :=
+  [("sizeof", "32"), ("alignof", "8"), ("offsetof.__stack", "0"), ("offsetof.__gr_top", "8"),
+   ("offsetof.__vr_top", "16"), ("offsetof.__gr_offs", "24"), ("offsetof.__vr_offs", "28")]
+#guard vaListFailures vaListRows == []
+#guard vaListFailures ((vaListRows.drop 1) ++ [("sizeof", "24")]) != []
+#guard vaListFailures (vaListRows.map fun (i, v) => if i == "offsetof.__vr_offs" then (i, "24") else (i, v)) != []
+#guard vaListFailures vaListRows.tail != []
+#guard vaListFailures (vaListRows ++ [("offsetof.__x", "0")]) != []
 
 /-! ## Fixed cases (plan step 17.2) -/
 
