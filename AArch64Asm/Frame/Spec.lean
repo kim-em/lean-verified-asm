@@ -48,7 +48,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 * `LeaveContract c`: the epilogue (without `ret`), from `FrameInv` to `AfterLeave`, changing
   only `leaveClobbers` and writing no memory (`LeavePreservesMem`, its memory half);
 * `FunctionContract c parts`: prologue, body and epilogue (`fnProg`, the code
-  `Frame.function` emits), from `AAPCS64.Call` to `pc = ra ∧ AAPCS64.Ret ∧ Q`, for a body whose
+  `Frame.function` emits), linked (`LinkedAs`: each call site's `bl` resolved, the executable
+  `CallRule` runs in), from `AAPCS64.Call` to `pc = ra ∧ AAPCS64.Ret ∧ Q`, for a body whose
   every guarded aligned run reaches an epilogue (the final one or an `earlyReturn`'s) in
   `FrameInv` with `Q`;
 * `CallRule cfg`: a call `CodeModel.call` emits, as linked in its unit, from the caller's
@@ -66,7 +67,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 
 Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`,
 `AlignedVeneer.refl`, `frameInv_eq`, `FrameInvS.toFrameInv`, `FrameInvS.body_nonempty` (the body
-area's footprint is fixed), `Geometry.bodyArea_of_parts` (the memory a callee returns is the body
+area's footprint is fixed), `LinkedAs.refl`, `LinkedAs.length_eq`, `LinkedAs.append` and
+`linkedAs_call` (a function's calls, linked, give `CallRule`'s unit), `Geometry.bodyArea_of_parts` (the memory a callee returns is the body
 area `FrameInvS` needs back), `CallRule.callee_of_skipped` and `CalleeContract.of_eq` (the call
 rule's callee premise asks nothing of a skipped call, and only of the caller's call-site states),
 `FrameInvS.sp_aligned` (`sp` is 16-byte aligned in the body of every frame, realigned or not),
@@ -220,7 +222,7 @@ theorem AlignedVeneer.refl (E : Executable) (a : Int64) (P : DataMem → Prop) :
 
 /-- **`call_correct`, aligned (stated; milestone 19 proves it, following `call_correct`)**: the
 same call, from a state whose `sp` is 16-byte aligned, through an `AlignedVeneer`, by an aligned
-run. -/
+run, whose final state is aligned too (stated: so `aligned_run_all` applies directly). -/
 def CallCorrectAligned : Prop :=
   ∀ (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
     (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
@@ -238,7 +240,7 @@ def CallCorrectAligned : Prop :=
     (s.dmem =⋆ LinkModel.CallReady (CodeModel.callAccess cm nullable) slot a Rest) →
     SpAligned s →
     Eventually (alignedStep X)
-      (fun st => if nullable = true ∧ a = 0 then
+      (fun st => SpAligned st.data ∧ if nullable = true ∧ a = 0 then
           st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
         else Called a ret s st)
       ⟨s, P⟩
@@ -513,10 +515,49 @@ prologue, the body (`bodyProg`) and the final epilogue with its `ret`. -/
 def fnProg (c : CheckedFrameConfig) (parts : List FnPart) : Code :=
   (enter c).prog ++ (bodyProg c parts ++ (epilogue c).prog)
 
+/-- **`q` is `p` as linked**: the same directives, except that each call to a label, `bl sym`
+(`Seq.bl`), may be its linked form, a `bl` by a resolved displacement (`Seq.blRel`, the
+`R_AARCH64_CALL26` relocation applied, possibly to a veneer). Both are one instruction, so the
+two have the same indices and, under the AArch64 layout, the same addresses. Each call site has
+its own displacement, so two calls to one symbol may go through different veneers. -/
+def LinkedAs : Code → Code → Prop
+  | [], [] => True
+  | d :: p, d' :: q =>
+    (d' = d ∨ ∃ sym off, Seq.bl sym = [d] ∧ Seq.blRel off = [d']) ∧ LinkedAs p q
+  | _, _ => False
+
+theorem LinkedAs.refl : ∀ p : Code, LinkedAs p p
+  | [] => trivial
+  | _ :: p => ⟨.inl rfl, LinkedAs.refl p⟩
+
+theorem LinkedAs.length_eq : ∀ {p q : Code}, LinkedAs p q → p.length = q.length
+  | [], [], _ => rfl
+  | _ :: _, _ :: _, ⟨_, h⟩ => by simp [LinkedAs.length_eq h]
+
+theorem LinkedAs.append : ∀ {p q p' q' : Code}, LinkedAs p q → LinkedAs p' q' →
+    LinkedAs (p ++ p') (q ++ q')
+  | [], [], _, _, _, h' => h'
+  | _ :: _, _ :: _, _, _, ⟨hd, h⟩, h' => ⟨hd, LinkedAs.append h h'⟩
+
+/-- **A call, as linked**: the call `CodeModel.call` emits is linked as `linkedCall` (the `bl` by
+its displacement `off`, or the GOT call unchanged), so a function whose body holds the call is
+linked as `before ++ (linkedCall … ++ rest)`, `CallRule`'s unit (`callUnit`). -/
+theorem linkedAs_call (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64) :
+    LinkedAs (CodeModel.call cm nullable sym skip) (linkedCall cm nullable sym skip off) := by
+  cases hacc : CodeModel.callAccess cm nullable
+  · obtain ⟨h1, h2⟩ := linkedCall_branch (cm := cm) sym skip off hacc
+    rw [h1, h2]
+    exact ⟨.inr ⟨sym, off, rfl, rfl⟩, trivial⟩
+  · rw [linkedCall_gotCall sym skip off hacc]
+    exact LinkedAs.refl _
+
 /-- **The function's contract** (stated), the counterpart of the feasibility theorem's
-`frame_correct` (`AArch64Asm.Feasibility.Frame`). The function sits in a unit
-`before ++ (fnProg c parts ++ after)` (which may hold its callees), linked against `Rs`. For the
-chosen entry state `t`:
+`frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
+`fnProg c parts` with each call site's `bl` resolved (`LinkedAs`), in a unit
+`before ++ (fl ++ after)` (which may hold its callees) run under `Rs`: the same executable in
+which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
+`linkedAs_call`), so the call rule can discharge the body premise. For the chosen entry state
+`t`:
 * **the body premise**: from every state in `FrameInv` with the arguments as on entry
   (`SameArgs`, which the prologue guarantees), at the body's start, every guarded aligned run
   (calls at aligned states: `gstepUntil alignedMachine SpAligned`) stops at the first state at
@@ -529,16 +570,17 @@ chosen entry state `t`:
   whole unit from the prologue reaches `pc = ra` (stated explicitly: `AAPCS64.Ret` says nothing
   of `pc`) with `sp` aligned, `AAPCS64.Ret` and `Q`. -/
 def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
-  ∀ (before after : Code) [WellFormedLayout (before ++ (fnProg c parts ++ after))]
+  ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
     (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData),
-    let W := before ++ (fnProg c parts ++ after)
+    let W := before ++ (fl ++ after)
     let X := Executable.withResolver W.toExecutable Rs
     let base := before.length + (enter c).prog.length
     let B := (geometry c.cfg).bodySp t.regs.SP.toBitVec
     let atExit : MachineState → Prop := fun st =>
       (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
         st.data.regs.SP.toBitVec = B
+    LinkedAs (fnProg c parts) fl →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
     (∀ s s', d.AgreeOn s s' → s'.dmem = s.dmem → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →

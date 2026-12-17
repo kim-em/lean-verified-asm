@@ -49,11 +49,15 @@ states:
 
 The `va_start` destinations include the frame's own local slots (`Frame.slotAddr`), `sp + 0`,
 `sp + 16352` and `sp + 16360` (both sides of the immediate cutoff), `sp + 32776` (beyond 32760),
-and, with a frame pointer, negative `x29` displacements (one past 2^12, one past 2^24, through
-`T`). A destination whose 32 bytes overlap the frame's live data (the record, the saves, the
-general-purpose save area: `sp + 0` in a variadic `onePush` frame, say) is not a valid use and
-is skipped; every other one must be accepted by `Frame.vaOps` (a refusal is a failure), and each
-kind must be executed somewhere in the run.
+with a frame pointer negative `x29` displacements (one past 2^12, one past 2^24, through `T`),
+and a buffer outside the stack whose address is in `x0`. A destination runs only when its 32
+bytes lie in a valid home, the frame's body area or that buffer: below `sp` (AArch64 has no red
+zone), over the frame's own data, or in the caller's frame is not a valid use. Fixed frames are
+large enough for every displacement. Every destination run must be accepted by `Frame.vaOps`
+(a refusal is a failure), may store only inside its home, each kind must run somewhere, and
+`va_start` must run in every shape (`empty` with NGRN 8 through the buffer). The general-purpose
+save area's expected registers come from NGRN alone (`x_NGRN`, …, `x7` in AAPCS64's order), not
+from the list the emitter uses.
 
 Deliberately broken fragments (a wrong `.cfi_offset`, a wrong `.cfi_def_cfa_offset`, a prologue
 with undeclared clobbers, an epilogue missing a reload, an epilogue not declaring a register it
@@ -289,11 +293,21 @@ def entry : G (Ctx × MachineData × List Window) := do
   let s : MachineData := { regs, status := ← randFlags, tpidrEL0 := ← rand, dmem := d }
   return ({ E, ra, entry := s }, s, [(lo, 1024 + 64)])
 
+/-- The general-purpose save area's expected registers and their slots: `x_NGRN`, …, `x7` in
+AAPCS64's order (`x_NGRN` lowest, where `__gr_top + __gr_offs` points), derived from NGRN
+alone, not from the list `gpSaveProg` emits from (`Geometry.gpRegs`); only the slot offsets
+(`E − gpSlot i`) come from the geometry. -/
+def gpExpected (g : Geometry) : List (XReg × Nat) :=
+  match g.start with
+  | none => []
+  | some st => (List.range (8 - st.ngrn)).map fun i => (xreg (st.ngrn + i), g.gpSlot i)
+
 /-- The 8-byte cells `FrameInv`'s memory fixes after the prologue (`FrameParts`): each as
 `(address, value, what)`. -/
 def frameCells (g : Geometry) (ctx : Ctx) : List (UInt64 × UInt64 × String) :=
   let E := ctx.E
-  (g.gpRegs.map fun (r, k, _) => (E - k.toUInt64, gpr ctx.entry r, s!"{reprStr r} in the save area")) ++
+  ((gpExpected g).map fun (r, k) =>
+    (E - k.toUInt64, gpr ctx.entry r, s!"{reprStr r} in the save area")) ++
   (g.saveSlots.map fun (r, k) => (E - k.toUInt64, gpr ctx.entry r.xreg, s!"{r.name}'s slot")) ++
   (match g.recordFromE with
     | some k => [(E - k.toUInt64, gpr ctx.entry .X29, "the record's x29"),
@@ -379,7 +393,7 @@ def checkGpSave (g : Geometry) (ctx : Ctx) (wins : List Window) (s0 : MachineDat
   match runP f.prog s (atIndex f.prog.length) with
   | .error e => [s!"gpSaveProg: run failed: {e}"]
   | .ok r =>
-    let cells := g.gpRegs.map fun (reg, k, _) => (ctx.E - k.toUInt64, gpr s reg)
+    let cells := (gpExpected g).map fun (reg, k) => (ctx.E - k.toUInt64, gpr s reg)
     regProblems {} s r.final.data ++ alignProblems r ++
       memProblems wins (cells.map fun (a, _) => (a, 8)) s r.final.data ++
       writeProblems (cells.map fun (a, _) => (a, 8)) r ++
@@ -394,11 +408,13 @@ def vaDst (s : MachineData) (va : Addr) : UInt64 :=
 
 /-- `va_start` at `va` with the scratch pair `sc`, from the body state `s` (whose memory at the
 destination is filled first): property 1 (`StartOps.clobbers`), 2 (the 32 bytes only, in final
-memory and in every store), 4, 6 (the body's row `bodyRow`, at every instruction boundary of
-`va_start`) and the fields of `StartContract`. Every destination given is one `Frame.vaOps` must
-accept, so a refusal is a failure. -/
-def checkVaStart (g : Geometry) (ctx : Ctx) (wins : List Window) (bodyRow : Row) (s : MachineData)
-    (va : Addr) (sc : Scratch) (mutate : Code → Code := id) : G (List String) := do
+memory and in every store; and every store inside one of the `va_list`'s valid `homes`: the
+frame's body area, or a buffer outside the stack), 4, 6 (the body's row `bodyRow`, at every
+instruction boundary of `va_start`) and the fields of `StartContract`. Every destination given is
+one `Frame.vaOps` must accept, so a refusal is a failure. -/
+def checkVaStart (g : Geometry) (ctx : Ctx) (wins homes : List Window) (bodyRow : Row)
+    (s : MachineData) (va : Addr) (sc : Scratch) (mutate : Code → Code := id) :
+    G (List String) := do
   let v ← match g.vaOps va sc with
     | .ok v => pure v
     | .error e => return [s!"va_start: Frame.vaOps refused {reprStr va} with {reprStr sc}: {e}"]
@@ -422,11 +438,14 @@ def checkVaStart (g : Geometry) (ctx : Ctx) (wins : List Window) (bodyRow : Row)
     let cfi := (r.states.toList.flatMap fun st =>
       (rowProblems ctx bodyRow st.data).map (s!"va_start: CFI at pc {st.pc}: " ++ ·)).take 3
     return regProblems (StartOps.clobbers v.ops) s s' ++ memProblems wins [(dst, 32)] s s' ++
-      writeProblems [(dst, 32)] r ++ alignProblems r ++ cfi ++ fields
+      writeProblems [(dst, 32)] r ++
+      (writeProblems homes r).map ("va_start, outside the body area and the buffer: " ++ ·) ++
+      alignProblems r ++ cfi ++ fields
 
 /-- The `va_start` destinations for a frame of geometry `g`, each with its kind: its local slots
-of at least 32 bytes and alignment 8, `sp + 0`, `sp + 16352`, `sp + 16360`, `sp + 32776`, and
-with a frame pointer `x29 − 4112` and `x29 − 2^24 − 16`. -/
+of at least 32 bytes and alignment 8, `sp + 0`, `sp + 16352`, `sp + 16360`, `sp + 32776`, with a
+frame pointer `x29 − 4112` and `x29 − 2^24 − 16`, and a buffer outside the stack whose address
+is in `x0` (a `va_list` passed by reference: a home in every shape, `empty` included). -/
 def vaDests (c : FrameConfig) (g : Geometry) : List (String × Addr) :=
   (((List.range c.slots.length).filter fun i =>
       let sl := slotAt c.slots i
@@ -436,18 +455,24 @@ def vaDests (c : FrameConfig) (g : Geometry) : List (String × Addr) :=
      ("sp + 32776", ⟨.SP, 32776⟩)] ++
     (if g.fpToCfa.isSome then
       [("x29 - 4112", ⟨.reg .X29, -4112⟩), ("x29 - (2^24 + 16)", ⟨.reg .X29, -(2 ^ 24 + 16)⟩)]
-    else [])
+    else []) ++
+    [("a buffer through x0", ⟨.reg .X0, 0⟩)]
 
 /-- Every kind of `vaDests`: each must be executed somewhere in a run. -/
 def vaKinds : List String :=
   ["a local slot", "sp + 0", "sp + 16352", "sp + 16360", "sp + 32776", "x29 - 4112",
-   "x29 - (2^24 + 16)"]
+   "x29 - (2^24 + 16)", "a buffer through x0"]
 
-/-- The 32 bytes at `dst` overlap the frame's live data (the record, the saves, the
-general-purpose save area): `va_start` there would overwrite what the unwind row and the
-epilogue read, so such a destination is not a valid use. -/
-def overlapsFrame (g : Geometry) (ctx : Ctx) (dst : UInt64) : Bool :=
-  (frameCells g ctx).any fun (a, _, _) => dst.toNat < a.toNat + 8 && a.toNat < dst.toNat + 32
+/-- The frame's body area `[B + bodyBase, B + bodyBase + A_b)`, as a window. -/
+def bodyWindow (g : Geometry) (ctx : Ctx) : Window :=
+  ((g.bodyFromE ctx.E.toNat + g.bodyBase).toUInt64, g.A_b)
+
+/-- The 32 bytes at `dst` lie inside one of `homes`. A `va_list` elsewhere on the stack is not a
+valid use: below `sp` (AArch64 has no red zone), over the frame's own data (the record, the
+saves, the general-purpose save area, which the unwind row and the epilogue read), or in the
+caller's frame. Such a destination is not executed (nor counted). -/
+def inHomes (homes : List Window) (dst : UInt64) : Bool :=
+  homes.any fun (lo, n) => lo.toNat ≤ dst.toNat && dst.toNat + 32 ≤ lo.toNat + n
 
 instance : Inhabited Scratch := ⟨⟨.X9, .X10⟩⟩
 
@@ -461,6 +486,8 @@ structure Stats where
   vaDirect : Nat := 0
   vaT : Nat := 0
   kinds : List String := []
+  /-- The shapes in which a `va_start` ran. -/
+  vaShapes : List Shape := []
   deriving Inhabited
 
 /-- One scenario: a function entry, the prologue, a body state, both epilogues, `gpSaveProg`
@@ -480,10 +507,15 @@ def scenario (c : CheckedFrameConfig) : G (List String × Stats) := do
     checkGpSave g ctx wins s0
   let mut st : Stats := { shapes := [g.shape] }
   if g.start.isSome then
+    -- the buffer a `va_list` may be passed by reference in, its address in `x0`
+    let buf : UInt64 := 0x10000000 + 8 * (← below (2 ^ 20)).toUInt64
+    let sv := setGpr s1 .X0 buf
+    let homes := [bodyWindow g ctx, (buf, 32)]
     for (kind, va) in vaDests c.cfg g do
-      unless overlapsFrame g ctx (vaDst s1 va) do
+      if inHomes homes (vaDst sv va) then
         let sc ← pick scratchPairs
-        out := out ++ (← checkVaStart g ctx wins bodyRow s1 va sc)
+        out := out ++ (← checkVaStart g ctx wins homes bodyRow sv va sc)
+        unless st.vaShapes.contains g.shape do st := { st with vaShapes := st.vaShapes ++ [g.shape] }
         if va.direct then st := { st with vaDirect := st.vaDirect + 1 }
         else st := { st with vaT := st.vaT + 1 }
         unless st.kinds.contains kind do st := { st with kinds := st.kinds ++ [kind] }
@@ -536,7 +568,12 @@ def fixedConfigs : List (String × FrameConfig) :=
    ("realigned 4096",
     { leaf := true, saved := [.x28, .x27], slots := [{ size := 64, log2Align := 12 }] }),
    ("variadic, fp, big local",
-    { framePointer := true, slots := [{ size := 20000 }, { size := 32 }], start := some ⟨0, 16⟩ })]
+    { framePointer := true, slots := [{ size := 40000 }, { size := 32 }], start := some ⟨0, 16⟩ }),
+   ("variadic, fp, 16 MiB local",
+    { framePointer := true, slots := [{ size := 2 ^ 24 + 4096 }], start := some ⟨1, 0⟩ }),
+   ("empty, variadic, NGRN 8", { leaf := true, start := some ⟨8, 0⟩ }),
+   ("onePush, variadic, NGRN 8",
+    { framePointer := true, slots := [{ size := 32 }], start := some ⟨8, 0⟩ })]
 
 def checked (cfg : FrameConfig) : Option CheckedFrameConfig :=
   match cfg.checked with
@@ -599,23 +636,23 @@ def negatives : G (List (String × Bool)) := do
       !(dst.toNat < a.toNat + 8 && a.toNat < dst.toNat + 32)) |>.getD 0
     let sc : Scratch := ⟨.X9, .X10⟩
     -- the unbroken va_start passes, so each broken one below is caught by its own defect
-    let cleanPs ← checkVaStart g ctx wins bodyRow s1 slot sc
+    let cleanPs ← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot sc
     clean := clean && cleanPs.isEmpty
     -- a va_start storing another start's va_list
-    let bad ← checkVaStart g ctx wins bodyRow s1 slot sc fun _ =>
+    let bad ← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot sc fun _ =>
       startRaw ⟨5, 24⟩ ((g.vaOps slot sc).toOption.map (·.ops) |>.getD default)
     hits := hits.push !bad.isEmpty
     -- a store outside the region (an extra store of x9 at sp + o)
-    hits := hits.push !(← checkVaStart g ctx wins bodyRow s1 slot sc fun p =>
+    hits := hits.push !(← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot sc fun p =>
       p ++ [strX .X9 .SP (o : Int)]).isEmpty
     -- a store outside the region of the value already there (memory ends unchanged)
-    hits := hits.push !(← checkVaStart g ctx wins bodyRow s1 slot sc fun p =>
+    hits := hits.push !(← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot sc fun p =>
       p ++ [ldrSp .X9 o, strSp .X9 o]).isEmpty
     -- a va_start that moves the CFA's base x29 and puts it back
-    hits := hits.push !(← checkVaStart g ctx wins bodyRow s1 slot sc fun p =>
+    hits := hits.push !(← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot sc fun p =>
       [subImm (xs .X29) (xs .X29) 16, addImm (xs .X29) (xs .X29) 16] ++ p).isEmpty
     -- a required destination Frame.vaOps refuses (here, through an invalid scratch pair)
-    hits := hits.push !(← checkVaStart g ctx wins bodyRow s1 slot ⟨.X9, .X9⟩).isEmpty
+    hits := hits.push !(← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot ⟨.X9, .X9⟩).isEmpty
     -- an epilogue not declaring a register it reloads
     let epi := epilogue c
     hits := hits.push !(checkEpi c ctx wins bodyRow sb
@@ -642,6 +679,7 @@ def run : StateT (Array String) IO Unit := do
   let mut vaDirect := 0
   let mut vaT := 0
   let mut kinds : List String := []
+  let mut vaShapes : List Shape := []
   -- The fixed configurations, a few states each, then `n` random configurations.
   let mut cases : Array (String × FrameConfig × Nat) :=
     (fixedConfigs.map fun (name, cfg) => (name, cfg, 4)).toArray
@@ -661,6 +699,7 @@ def run : StateT (Array String) IO Unit := do
       vaDirect := vaDirect + st.vaDirect
       vaT := vaT + st.vaT
       kinds := kinds ++ st.kinds.filter (!kinds.contains ·)
+      vaShapes := vaShapes ++ st.vaShapes.filter (!vaShapes.contains ·)
       for p in ps do
         if failures.size < 40 then
           failures := failures.push s!"a64 block invariants: {name} {reprStr cfg}: {p}"
@@ -668,6 +707,8 @@ def run : StateT (Array String) IO Unit := do
   for sh in [Shape.empty, .noRecord, .onePush, .twoStep, .realigned] do
     unless shapes.contains sh do
       failures := failures.push s!"a64 block invariants: no configuration of shape {reprStr sh}"
+    unless vaShapes.contains sh do
+      failures := failures.push s!"a64 block invariants: no va_start run in shape {reprStr sh}"
   if vaDirect == 0 || vaT == 0 then
     failures := failures.push s!"a64 block invariants: va_start coverage: {vaDirect} direct, {vaT} through T"
   for k in vaKinds do
