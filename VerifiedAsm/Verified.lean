@@ -22,10 +22,13 @@ semantics and its clobber sets):
 * the contract: a precondition and a two-state postcondition, and `spec`, a proof of Kraken's
   `FragmentSpec` for them under the machine's `step`, under *every* well-formed layout of
   `prog`. The assertions take the layout as an argument, so they may mention resolved label
-  addresses, and the memory image (a constant pool's bytes, a jump table) is an explicit
-  separation-logic conjunct of the precondition. `G` is a type of ghost values (typically the
-  procedure's entry state, the frame `R` of the rest of memory, the return address) that the
-  assertions share; the contract holds for every `g : G`.
+  addresses. `G` is a type of ghost values (typically the procedure's entry state, the frame `R`
+  of the rest of memory, the return address) that the assertions share; the contract holds for
+  every `g : G`. `pre` and `post` are arbitrary predicates: the type adds nothing about memory
+  (`M.Agree` leaves it out). By convention, a block that reads memory states what it needs as a
+  separation-logic conjunct of its precondition (a constant pool's bytes or a jump table: the
+  memory image), with the rest of memory as a ghost frame `R`; the block's author states these
+  assumptions, and the framework neither supplies nor checks them.
 
 Design choices:
 
@@ -44,8 +47,8 @@ Design choices:
   the symbol resolver: that is a separate premise (x86-64's `ResolverFree`).
 * **Clobbers are explicit and checked.** `M.Agree c s s'` says that the state outside memory,
   the program counter and what `c` names is as before. Memory is *not* covered by clobbers:
-  memory effects are described by the separation-logic assertions, whose frame (`R`) is a
-  ghost.
+  by convention, memory effects are described by the separation-logic assertions the block's
+  author writes, whose frame (`R`) is a ghost.
 * **Sequencing** (`Verified.seq`) asks that the first fragment's postcondition (with its
   clobber agreement) establish the second's precondition. `Verified.seqFrame` is the version
   for a precondition that also needs facts about state the first fragment does not touch: such

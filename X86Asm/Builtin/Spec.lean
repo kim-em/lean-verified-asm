@@ -395,18 +395,6 @@ theorem AtUd2.sub {p W : _root_.Program} {_ : Kraken.Layout p} {_ : Kraken.Layou
     · rw [List.getElem?_eq_none h] at hk; cases hk
   exact ⟨i + k, (hsub.get k hlt).trans hk, hpc.trans (hsub.addr k (Nat.le_of_lt hlt))⟩
 
-theorem closed_append {p q : _root_.Program} (hp : p.usedLabels ⊆ Kraken.Program.labels p)
-    (hq : q.usedLabels ⊆ Kraken.Program.labels q) :
-    (p ++ q).usedLabels ⊆ Kraken.Program.labels (p ++ q) := by
-  intro x hx
-  change x ∈ (p ++ q).flatMap Directive.usedLabels at hx
-  change x ∈ Kraken.Program.labels (p ++ q)
-  simp only [List.flatMap_append, List.mem_append, Kraken.Program.labels,
-    List.filterMap_append] at hx ⊢
-  rcases hx with hx | hx
-  · exact .inl (hp hx)
-  · exact .inr (hq hx)
-
 /-- A fragment with a terminal contract: from `pre`, the run reaches a `ud2` of the fragment, in
 a state related to the initial one by `post`. -/
 structure Terminal (G : Type) extends Fragment where
@@ -459,7 +447,7 @@ def _root_.X86Asm.Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal
   pre l g s := a.pre (layoutLeft l) g s
   post l g s s'' := ∃ s', a.post (layoutLeft l) g s s' ∧ a.clobbers.Agree s s' ∧
     t.post (layoutRight l) g s' s''
-  closed := closed_append a.closed t.closed
+  closed := Machine.closed_append (M := machine) a.closed t.closed
   spec l g s hs := by
     letI := l
     have hr := FragmentSpec.seq_exit (M := X86Asm.machine) (p₁ := a.prog) (p₂ := t.prog) a.closed t.closed

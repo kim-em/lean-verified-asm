@@ -744,7 +744,10 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
 * `VerifiedAsm.Verified M G`: a fragment over `M.A` and `M.Clob` with a precondition and a
   two-state postcondition (both over the layout and a ghost `g : G`), a proof that its used
   labels are its own (`closed`), and a Kraken `FragmentSpec` under `M.step` at every
-  well-formed layout, whose postcondition includes `M.Agree clobbers`. `Verified.seq` (with
+  well-formed layout, whose postcondition includes `M.Agree clobbers`. The type says nothing
+  about memory: by convention a block that reads memory (a constant pool, a jump table) states
+  that memory image as a separation-logic conjunct of its precondition, with the rest of memory
+  a ghost frame, but the framework neither supplies nor checks such assumptions. `Verified.seq` (with
   `Chains`), `seqFrame`, `weaken` and `comap` compose and adapt them. The contract is about the
   *unlinked* program: Kraken's `FragmentSpec` runs `p.toExecutable`, whose symbol resolver
   resolves nothing, and neither instance's `step` installs another, so a `.sym` operand (a
