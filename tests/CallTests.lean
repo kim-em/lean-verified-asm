@@ -125,15 +125,26 @@ def classCases : List (String × CType × List ArgClass) :=
       [integer, integer]),
     ("char,u128:100", s [.field .char, .bitfield .b16 false 100], [integer, integer]) ]
 
-/-- Layouts with alignment modifiers, as GCC 14 lays them out on x86-64:
-`typedef __int128 i8 __attribute__((aligned(8)))`, `typedef long la16 __attribute__((aligned(16)))`. -/
+/-- Layouts with alignment modifiers, as GCC 14 (and 11) lays them out on x86-64:
+`typedef __int128 i8 __attribute__((aligned(8)))`, `typedef long la16 __attribute__((aligned(16)))`,
+`typedef long la4 __attribute__((aligned(4)))`. A bit-field of a typedef that lowers the alignment
+sits in a container of its type's size at a multiple of the typedef's alignment. -/
 def modifierLayouts : List (String × CType × Nat × Nat) :=
   [ ("{char; i8}", Layout.struct .amd64 [.field .char, .field .int128 (typeAlign := 8)], 24, 8),
     ("{char; la16}", Layout.struct .amd64 [.field .char, .field .long (typeAlign := 16)], 32, 16),
     ("packed {char; la16}", Layout.struct .amd64 [.field .char, .field .long (typeAlign := 16)]
       (packed := true), 9, 1),
     ("packed {char; i8}", Layout.struct .amd64 [.field .char, .field .int128 (typeAlign := 8)]
-      (packed := true), 17, 1) ]
+      (packed := true), 17, 1),
+    ("{char; i8 v:65}", Layout.struct .amd64 [.field .char, .bitfield .b16 true 65 (typeAlign := 8)],
+      16, 8),
+    ("{long; char; i8 v:100}", Layout.struct .amd64
+      [.field .long, .field .char, .bitfield .b16 true 100 (typeAlign := 8)], 24, 8),
+    ("{int; la4 v:40}", Layout.struct .amd64 [.field .int, .bitfield .b8 true 40 (typeAlign := 4)],
+      12, 4),
+    ("packed {char; i8 v:65}", Layout.struct .amd64
+      [.field .char, .bitfield .b16 true 65 (typeAlign := 8)] (packed := true), 10, 1),
+    ("union {i8 v:65}", Layout.union .amd64 [.bitfield .b16 true 65 (typeAlign := 8)], 16, 8) ]
 
 def check (name : String) (ok : Bool) : StateT (Array String) IO Unit :=
   unless ok do modify (·.push name)
@@ -221,6 +232,14 @@ def run : StateT (Array String) IO Unit := do
   check "gccRules: misaligned aggregate"
     (rules [Layout.struct .amd64 [.field .char, .field a8] (packed := true)] == [.misalignedAggregate])
   check "gccRules: aligned nested aggregate" (rules [Layout.struct .amd64 [.field .char, .field a8]] == [])
+  -- `struct A { float x; } __attribute__((aligned(8)))`, `typedef struct A A4
+  -- __attribute__((aligned(4)))`: `struct { float f; A4 a; }` has `a` at 4, aligned for its
+  -- declared type; it is 12/4, and GCC 14 passes it in `%xmm0` (SSE, then a NO_CLASS
+  -- eightbyte of padding).
+  let a4 := Layout.struct .amd64 [.field .float, .field (Layout.struct .amd64 [.field .float]
+    (minAlign := 8)) (typeAlign := 4)]
+  check "gccRules: aggregate aligned for its typedef"
+    (a4.size == 12 && a4.align == 4 && rules [a4] == [] && classifyType a4 == [.sse, .noClass])
   check "gccRules: unnamed bit-field"
     (rules [Layout.struct .amd64 [.field .float, .bitfield .b4 true 1 false]] == [.unnamedBitfield])
   check "gccRules: named bit-field" (rules [Layout.struct .amd64 [.field .float, .bitfield .b4 true 1]] == [])

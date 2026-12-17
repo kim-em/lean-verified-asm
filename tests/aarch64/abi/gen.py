@@ -2,15 +2,25 @@
 # Released under the Apache License 2.0; see LICENSE.
 #
 # Probe 17.0a/2 generator: writes the C sources of the GCC layout and passing probes into OUT.
-# Usage: python3 -I gen.py OUT
+# Usage: python3 -I gen.py OUT [--exclude NAME,...]
+#   OUT/decl/NAME.c declares type NAME alone (with the typedefs it uses), for every type; run.sh
+#   compiles each, and reruns gen.py with --exclude naming the types the compiler rejects, which
+#   are then left out of types.h, with every case that uses them.
 import sys, os, re
 
 OUT = sys.argv[1]
+if sys.argv[2:3] == ['--exclude'] and len(sys.argv) == 4:
+    EXCLUDE = set(x for x in sys.argv[3].split(',') if x)
+elif len(sys.argv) == 2:
+    EXCLUDE = set()
+else:
+    sys.exit('usage: gen.py OUT [--exclude NAME,...]')
 os.makedirs(OUT, exist_ok=True)
 
 # The type words of the declarations below (a declarator's last word is its name unless it is one).
 TYPE_WORDS = {'signed', 'unsigned', 'char', 'short', 'int', 'long', '_Bool', '__int128', 'float', 'double',
-              'void', 'struct', 'union', 'long_a16', 'long_a16_t', 't_i128_a8', 't_long_a16'}
+              'void', 'struct', 'union', 'long_a16', 'long_a16_t', 't_i128_a8', 't_long_a16',
+              't_long_a4'}
 def members_of(body):
     """The named top-level members of a struct or union body, in order, each as '*name' (a field or
     flexible array member: its offset is probed) or '=name' (a named bit-field: its bits are)."""
@@ -60,6 +70,7 @@ ty('ldouble', 'long double')
 ty('long_a16', 'long __attribute__((aligned(16)))', isint=True)
 ty('long_a32', 'long __attribute__((aligned(32)))', isint=True)
 ty('i128_a8', '__int128 __attribute__((aligned(8)))')
+ty('long_a4', 'long __attribute__((aligned(4)))', isint=True)
 # whole-aligned against member-aligned
 ty('s_l2', 'struct { long a, b; }')
 ty('s_w16', 'struct { long a, b; } __attribute__((aligned(16)))')
@@ -197,6 +208,22 @@ ty('s_c_la16t', 'struct { char c; t_long_a16 v; }', ('*c', '*v'))
 ty('s_c_la16t_p', 'struct __attribute__((packed)) { char c; t_long_a16 v; }', ('*c', '*v'))
 ty('s_c_i128a8_p', 'struct __attribute__((packed)) { char c; t_i128_a8 v; }', ('*c', '*v'))
 ty('s_c_i128a8_fx', 'struct { char c; t_i128_a8 tail[]; }', ('*c',))
+# bit-fields of a typedef that lowers the alignment: a container of the type's size, at a
+# multiple of the typedef's alignment (i128_a8 v : 100 after 72 bits fits at 72; long_a4 v : 40
+# after 32 bits at 32), and the typedef's alignment for the aggregate
+ty('bt_c_i128a8_65', 'struct { char c; t_i128_a8 v : 65; }')
+ty('bt_c_i128a8_3', 'struct { char c; t_i128_a8 v : 3; }')
+ty('bt_lc_i128a8_100', 'struct { long a; char c; t_i128_a8 v : 100; }')
+ty('bt_i_la4_40', 'struct { int i; t_long_a4 v : 40; }')
+ty('bt_c_la4_3', 'struct { char c; t_long_a4 v : 3; }')
+ty('bt_c_la4_62', 'struct { char c; t_long_a4 v : 62; }')
+ty('bt_c_i128a8_0', 'struct { char c; t_i128_a8 : 0; char d; }')
+ty('bt_c_la4_0', 'struct { char c; t_long_a4 : 0; char d; }')
+ty('bt_c_la4_u7', 'struct { char c; t_long_a4 : 7; char d; }')
+ty('bt_p_c_i128a8_65', 'struct __attribute__((packed)) { char c; t_i128_a8 v : 65; }')
+ty('bt_p_c_la4_0', 'struct __attribute__((packed)) { char c; t_long_a4 : 0; char d; }')
+ty('bu_i128a8_65', 'union { t_i128_a8 v : 65; }')
+ty('bu_c_la4_40', 'union { char c; t_long_a4 v : 40; }')
 ty('s_arr_w16', 'struct { struct { long a; } __attribute__((aligned(16))) e[1]; }', ('*e[0].a',))
 
 # Layout-only bit-field types: name -> (body, named bit-fields and members)
@@ -261,23 +288,49 @@ CASES.append(('va.named_i128.n9', ['long'] * 8 + ['i128', 'long'], 9))
 GRO = {'va.gro.n1': (['int', 'long', 'long'], 1), 'va.gro.n8': (['long'] * 8 + ['int', 'long'], 8)}
 for k, (a, n) in GRO.items():
     CASES.append((k, a, n))
+
+def decl_body(n):
+    """The C type of `typedef ... t_n;` in types.h."""
+    if n in T:
+        b = T[n][0]
+        return b.replace('long_a16 a', 'long_a16_t a').replace('{ long_a16 ', '{ long_a16_t ').replace('; long_a16 ', '; long_a16_t ')
+    return next(b for m, b, _ in LB if m == n).replace('long_a16 ', 'long_a16_t ')
+
+def hdr(f):
+    f.write('/*\n * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.\n * Released under the Apache License 2.0; see LICENSE.\n */\n')
+
+PRELUDE = '#include <stdarg.h>\n#include <string.h>\n#include "lib.h"\ntypedef long long_a16_t __attribute__((aligned(16)));\n'
+ALL = list(T) + [n for n, _, _ in LB]
+unknown = EXCLUDE - set(ALL)
+if unknown:
+    sys.exit(f'gen.py: --exclude names unknown types {sorted(unknown)}')
+# One declaration TU per type, for every type: the prelude of types.h, the typedefs of the
+# probed types it names (t_i128_a8 and the like), and its own.
+os.makedirs(f'{OUT}/decl', exist_ok=True)
+for n in ALL:
+    with open(f'{OUT}/decl/{n}.c', 'w') as f:
+        hdr(f); f.write(PRELUDE)
+        for m in T:
+            if m != n and re.search(r'\bt_' + m + r'\b', decl_body(n)): f.write(f'typedef {decl_body(m)} t_{m};\n')
+        f.write(f'typedef {decl_body(n)} t_{n};\n')
+with open(f'{OUT}/decls.txt', 'w') as f:
+    for n in ALL: f.write(n + '\n')
+
+# Leave out the excluded types and the cases that use them.
+for n in EXCLUDE: T.pop(n, None)
+LB = [x for x in LB if x[0] not in EXCLUDE]
+CASES = [c for c in CASES if not EXCLUDE & set(c[1])]
+GRO = {k: v for k, v in GRO.items() if not EXCLUDE & set(v[0])}
 RET_TYPES = [t for t in T]
 
 def cid(s):
     return s.replace('.', '_')
 
-def hdr(f):
-    f.write('/*\n * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.\n * Released under the Apache License 2.0; see LICENSE.\n */\n')
-
 with open(f'{OUT}/types.h', 'w') as f:
     hdr(f)
-    f.write('#ifndef PROBE_TYPES_H\n#define PROBE_TYPES_H\n#include <stdarg.h>\n#include <string.h>\n#include "lib.h"\n')
-    f.write('typedef long long_a16_t __attribute__((aligned(16)));\n')
-    for n, (b, _, _) in T.items():
-        b = b.replace('long_a16 a', 'long_a16_t a').replace('{ long_a16 ', '{ long_a16_t ').replace('; long_a16 ', '; long_a16_t ')
-        f.write(f'typedef {b} t_{n};\n')
-    for n, b, _ in LB:
-        f.write(f"typedef {b.replace('long_a16 ', 'long_a16_t ')} t_{n};\n")
+    f.write('#ifndef PROBE_TYPES_H\n#define PROBE_TYPES_H\n' + PRELUDE)
+    for n in list(T) + [n for n, _, _ in LB]:
+        f.write(f'typedef {decl_body(n)} t_{n};\n')
     f.write('#endif\n')
 
 def mask_fn(n, fields):

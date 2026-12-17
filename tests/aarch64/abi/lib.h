@@ -19,6 +19,7 @@ extern long long probe_gotw[MAXA];
 extern unsigned char probe_va_snap[32];
 void probe_replay(void *fn, struct pdump *st);
 void probe_callret(void *fn, unsigned sel, void *x8buf);
+void probe_reserve_call(void *fn, unsigned sel);
 /* One argument (or result) under test. */
 struct parg {
   const char *type;

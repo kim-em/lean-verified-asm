@@ -20,6 +20,9 @@
 #   psabi    each distinct note or warning the compiler printed (the item), per translation unit,
 #            with the number of times it was printed
 #   asm      the stores and extensions of selected callers/callees
+#   unsupported  a type the compiler rejects (its declaration alone does not compile): the
+#            type and every case using it are left out for this compiler (the error is in
+#            OUTDIR/unsupported/NAME.txt)
 # and OUTDIR/s/*.s, the assembly of every translation unit.
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: $0 CC OUTDIR" >&2; exit 2; }
@@ -31,11 +34,26 @@ CCV=$("$CC" --version | head -1)
 ID=$("$CC" -dumpfullversion 2>/dev/null || "$CC" -dumpversion)
 ID="gcc-$ID-$("$CC" -dumpmachine)"
 echo "compiler: $CC: $CCV ($ID)"
-rm -rf "$OUT/src" "$OUT/s" "$OUT/o" "$OUT/notes"; mkdir -p "$OUT/s" "$OUT/o" "$OUT/notes"
+rm -rf "$OUT/src" "$OUT/s" "$OUT/o" "$OUT/notes" "$OUT/unsupported"
+mkdir -p "$OUT/s" "$OUT/o" "$OUT/notes" "$OUT/unsupported"
 python3 -I "$D/gen.py" "$OUT/src"
-cp "$D/lib.h" "$D/lib.c" "$D/probe.S" "$OUT/src/"
+cp "$D/lib.h" "$OUT/src/"
 CFLAGS="-O2 -std=gnu11 -fno-optimize-sibling-calls -Wpsabi"
 export CC OUT CFLAGS
+# the types this compiler rejects, each declared alone; then the sources without them
+decl_one() {
+  "$CC" $CFLAGS -fsyntax-only -I"$OUT/src" "$OUT/src/decl/$1.c" 2> "$OUT/unsupported/$1.txt" && rm -f "$OUT/unsupported/$1.txt"
+  return 0
+}
+export -f decl_one
+xargs -P "$JOBS" -n 1 bash -c 'decl_one $0' < "$OUT/src/decls.txt"
+REJECTED=$(while read -r n; do if [ -e "$OUT/unsupported/$n.txt" ]; then echo "$n"; fi; done < "$OUT/src/decls.txt" | paste -sd, -)
+if [ -n "$REJECTED" ]; then
+  echo "unsupported types: $REJECTED"
+  rm -rf "$OUT/src"; python3 -I "$D/gen.py" "$OUT/src" --exclude "$REJECTED"
+fi
+tr , '\n' <<< "$REJECTED" | while read -r n; do if [ -n "$n" ]; then printf 'unsupported\t%s\t-\trejected\n' "$n"; fi; done > "$OUT/unsupported.tsv"
+cp "$D/lib.h" "$D/lib.c" "$D/probe.S" "$OUT/src/"
 # compile every TU to assembly (keeping the notes), then to an object
 compile_one() {
   n=$1; extra=; [ "${2:-}" = gro ] && extra=-mgeneral-regs-only
@@ -73,6 +91,6 @@ asm_rows() {
 }
 asm_rows > "$OUT/asm.tsv"
 { printf 'compiler\tprobe\tcase\titem\tvalue\n'
-  cat "$OUT/run.tsv" "$OUT/psabi.tsv" "$OUT/asm.tsv" | sed "s|^|$ID\t|"; } > "$OUT/results.tsv"
+  cat "$OUT/unsupported.tsv" "$OUT/run.tsv" "$OUT/psabi.tsv" "$OUT/asm.tsv" | sed "s|^|$ID\t|"; } > "$OUT/results.tsv"
 echo "$CCV" > "$OUT/compiler.txt"
 echo "rows: $(($(wc -l < "$OUT/results.tsv") - 1)); crashes: $(grep -c CRASH "$OUT/results.tsv" || true); callee FAIL: $(grep -P '\tcallee\t' "$OUT/results.tsv" | grep -c FAIL || true); retcaller FAIL: $(grep -P '\tretcaller\t' "$OUT/results.tsv" | grep -c FAIL || true)"

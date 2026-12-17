@@ -44,23 +44,34 @@ classifier never recomputes them:
 
 `Layout.struct .amd64 decls (packed := false) (minAlign := 1)` and `Layout.union .amd64` lay
 out member declarations (`Decl.field ty alignAs typeAlign`, `Decl.bitfield unit signed width
-named alignAs`, `Decl.flexible elem alignAs`, the optional arguments 0 by default) by the psABI
-rules: members at the next multiple of their alignment; a bit-field at the next bit if it then
-stays inside one `unit`-aligned storage unit, otherwise at the next unit; a zero-width
-bit-field moves to the next unit boundary, even in a packed structure *(GCC)*; unnamed
+named typeAlign`, `Decl.flexible elem alignAs typeAlign`, the optional arguments 0 by default) by
+the psABI rules: members at the next multiple of their alignment; a bit-field at the next bit if
+it then stays inside a container of its unit's size starting at a multiple of its alignment,
+otherwise at the next multiple of the alignment; a zero-width bit-field moves to the next
+multiple of its alignment, even in a packed structure *(GCC)*; unnamed
 bit-fields don't affect the alignment; `packed` gives every member alignment 1 and packs
 bit-fields bitwise; `minAlign` is an `aligned` attribute. The modifiers, which this library's
 x86-64 callers leave at 0, are of three kinds:
 
 - a field's or flexible member's `alignAs` (`_Alignas`, or an `aligned` attribute on the
   member) raises its alignment, also under `packed`;
-- a field's `typeAlign` is the alignment an `aligned` typedef gives its type, in place of the
-  type's own, lower or higher (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8,
-  so `{char c; i128_a8 v}` has `v` at 8); `packed` drops it (GCC, x86-64 and AArch64 alike);
-- a bit-field's `alignAs` is the over-alignment of an `aligned` typedef of its declared type.
-  An unpacked bit-field starts at a multiple of it, and a named one adds it to the alignment;
-  under `packed` it is dropped, except that a zero-width bit-field still moves to a multiple
-  of it.
+- a member's `typeAlign` is the alignment an `aligned` typedef gives its declared type (a
+  flexible member's: its element type), in place of the type's own, lower or higher
+  (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8, so `{char c; i128_a8 v}` has
+  `v` at 8); `packed` drops it (GCC, x86-64 and AArch64 alike). A field keeps it after layout
+  (`Member.field`'s `align`, not reduced by packing), and `GccRule.misalignedAggregate` judges
+  the field's offset by it: `struct { float f; A4 a; }`, with `struct A { float x; }
+  __attribute__((aligned(8)))` and `typedef struct A A4 __attribute__((aligned(4)))`, has `a` at
+  4, aligned, and GCC passes it in `%xmm0`. (A scalar field at an offset its typedef allows but
+  its type's alignment does not is still misaligned for classification: GCC passes
+  `struct { int i; la4 v; }` in memory.)
+- a bit-field's `typeAlign` is its declared type's alignment, which its unit's size need not
+  be: `i128_a8 v : 65` is a 16-byte container with 8-byte alignment, so `{long a; char c;
+  i128_a8 v : 100}` keeps `v` at bit 72 and is 24/8, and with `typedef long la4
+  __attribute__((aligned(4)))`, `{int i; la4 v : 40}` is 12/4. An unpacked bit-field of an
+  over-aligned type starts at a multiple of its alignment, and a named one adds the alignment
+  to the aggregate's; under `packed` it is dropped, except that a zero-width bit-field still
+  moves to a multiple of it.
 
 The harness checks every generated layout against GCC (`sizeof`, `_Alignof`, `offsetof`, the
 bytes of each named bit-field).
@@ -77,15 +88,15 @@ results, committed under `tests/aarch64/abi/` with their generator; where this t
 disagree, the row wins. Ordinary members are laid out as on x86-64. Bit-fields differ:
 
 - in an unpacked aggregate every bit-field, named, unnamed or zero-width, adds its declared
-  type's alignment (`max unit alignAs`) to the aggregate's: `{char; unsigned long : 1; char}`
+  type's alignment (its typedef's, lower or higher, else the unit's) to the aggregate's: `{char; unsigned long : 1; char}`
   is 8/8 (3/1 on x86-64), `{char; int : 0; char}` 8/4, `union {char; long : 5}` 8/8;
 - an unpacked bit-field of an over-aligned typedef starts at a multiple of its alignment:
   with `typedef long long_a16 __attribute__((aligned(16)))`, `{char a; long_a16 b : 3; char c}`
   has `b` at byte 16 and `c` at 17, for 32/16 (the placement holds on x86-64 too);
 - under `packed`, a bit-field of nonzero width adds nothing, an over-aligned typedef
   included, and is placed at the next bit (`packed {char; long_a16 b : 3; char}` is 3/1),
-  while a zero-width bit-field still aligns to `max unit alignAs`
-  (`packed {char; unsigned long : 0; char}` is 16/8);
+  while a zero-width bit-field still aligns to its declared type's alignment
+  (`packed {char; unsigned long : 0; char}` is 16/8, `packed {char; la4 : 0; char}` 8/4);
 - `__int128` bit-fields have `BitUnit.b16`: `{__int128 a : 3}` is 16/16.
 
 **Natural alignment.** AAPCS64 marshals a composite by its natural alignment (rule B.6),
@@ -111,23 +122,35 @@ row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
 steps 17.6 and 17.7). The `callee` and `retcaller` rows replay the located argument or result
 into the compiled callee or caller, with every other bit poisoned, once with each of the two
 values the probe passed (which differ in every bit the C value holds; padding is not compared),
-and say `ok` when it read both. The `va` rows are the `va_list` facts after `va_start`:
+and say `ok` when it read both; an FP register gets only the bytes its row reports (`fp(q0:4)`:
+the low 4), the rest staying poisoned. The argument dumps copy the stack from a 2 KiB area the
+probe reserves and fills first, and the result dumps copy none. A stack run in a row covers
+whole 8-byte slots; a run in the result buffer at `x8` ends at the result's last byte
+(`mem(x8)+0..16` for 17 bytes), which is all the caller reserves. The `va` rows are the `va_list` facts after `va_start`:
 `__stack` relative to the entry `sp`, `__gr_offs`, `__vr_offs`, and that `__gr_top` and
 `__vr_top` are 16-byte aligned. Where the callee put its save areas (`vaaddr`, `__gr_top` and
 `__vr_top` relative to the entry `sp`) is a diagnostic only: that is the callee's own choice.
 GCC 15.2 puts the GP save area just below the entry `sp` and the FP/SIMD one below that; the
 emitter's choice, `__gr_top` at the entry `sp` and `__vr_top` at `E − alignUp(G, 16)` for a GP
 area of `G` bytes (milestone 17, step 17.7), is the same, but it is one valid layout, not one
-the ABI or GCC requires. The `psabi` rows are the notes GCC printed, each with its count.
+the ABI or GCC requires. Nor does AAPCS64 say what `x0` holds after a result returned through
+`x8` (`retx0`, another diagnostic). The `psabi` rows are the notes GCC printed, each with its
+count. A type the compiler rejects (`run.sh` compiles each type's declaration alone first) is
+one `unsupported` row; `run.sh` reruns `gen.py --exclude` to leave it, and every case using it,
+out of that compiler's sources.
 
 `scripts/check-abi-tsv.py` fails if a TSV lacks a row the generator expects or has one it does
 not (every `layout` row, every argument's `arg` row, each case's `callee` row and `va` facts,
-each result's `ret` and `retcaller` rows), if a `callee` or `retcaller` row is not `ok` and is
+each result's `ret` and `retcaller` rows; for a compiler with `unsupported` rows, those of
+`gen.py --exclude`), if the generator's member rows are not those of the declarations as
+`c2lean.py` reads them, if a `callee` or `retcaller` row is not `ok` and is
 not listed, with its reason, in `tests/aarch64/abi/unresolved.tsv`, if the generated table is
 not `c2lean.py`'s output, if a TSV's compiler ID does not match its directory and
-`compiler.txt` or two TSVs share one, or if the compilers' results differ on a row not listed,
-with its reason, in `tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `retext` and
-`vaaddr` rows, which are not ABI facts, are not compared).
+`compiler.txt` or two TSVs share one, if a directory has a `compiler.txt` but no
+`results.tsv`, or if the compilers' results differ on a row not listed, with its reason, in
+`tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `retext`, `retx0` and `vaaddr`
+rows, which are not ABI facts, are not compared, nor are the cases a compiler left out). An
+`unsupported` row is accepted only when `differences.tsv` lists it.
 
 To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as
 `qemu-aarch64 -L SYSROOT`): `tests/aarch64/abi/run.sh CC OUT`, which needs bash and python3, then

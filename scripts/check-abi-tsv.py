@@ -6,19 +6,23 @@
 # tables that assert them (tests/A64AbiTsvTests.lean), so that no probe row can be dropped
 # silently:
 # * each tests/aarch64/abi/<dir>/results.tsv comes from one compiler, whose ID (`gcc-VERSION-TARGET`,
-#   as gcc/run.sh writes it) names the version in <dir> and in <dir>/compiler.txt, and no two
-#   files share an ID;
+#   as gcc/run.sh writes it) names the version in <dir> and in <dir>/compiler.txt, no two
+#   files share an ID, and no <dir> has a compiler.txt without its results.tsv;
 # * every row of every tests/aarch64/abi/*/results.tsv belongs to a known probe: one the Lean
 #   tests assert (COVERED), one a later step will (PENDING, with the step), or one that is not an
 #   ABI fact (EXCLUDED, with the reason);
 # * the TSVs of the GCC versions agree on every row outside EXCLUDED, except the differences
 #   listed, each with its reason, in tests/aarch64/abi/differences.tsv (and every listed
-#   difference is a real one);
+#   difference is a real one). A type a compiler rejects is one `unsupported` row (run.sh leaves
+#   the type, and every case using it, out for that compiler), accepted only when
+#   differences.tsv lists it; the cases left out are not compared, and the rows expected of that
+#   compiler are those of gen.py --exclude;
 # * each TSV has exactly the `layout`, `arg`, `callee`, `va`, `ret` and `retcaller` rows the
 #   generator expects (tests/aarch64/abi/gen.py, run into a scratch directory, lists them in
 #   expected-rows.tsv: sizeof, alignof and every named member's offset or bit mask; every
 #   argument of every case; the va_list facts of each variadic case; each result), and a row for
-#   every case it generates (cases.txt);
+#   every case it generates (cases.txt), the generator's member items being those of the
+#   declarations as c2lean.py parses them;
 # * every `callee` and `retcaller` row (the replay of the located values into the compiled
 #   callee or caller) is `ok`, unless tests/aarch64/abi/unresolved.tsv lists it with its reason
 #   (and every listed row is one that is not `ok`);
@@ -39,12 +43,13 @@ LEAN = os.path.join(ROOT, 'tests', 'A64AbiTsvTests.lean')
 COVERED = {'layout': 'layoutTable'}
 # probe -> the step that adds its assertions.
 PENDING = {
-    'arg': '17.6', 'callee': '17.6', 'ret': '17.6', 'retcaller': '17.6', 'retx0': '17.6',
+    'arg': '17.6', 'callee': '17.6', 'ret': '17.6', 'retcaller': '17.6',
     'psabi': '17.6', 'asm': '17.6', 'va': '17.7',
 }
 # probe -> why its rows are not ABI facts (and are not compared between compilers).
 EXCLUDED = {
     'argcopy': 'frame offsets of the caller\'s argument copies, not ABI',
+    'retx0': 'x0 after an indirect result, which AAPCS64 does not specify (the result is in the x8 buffer: ret, retcaller)',
     'vaaddr': 'where the callee put its va_list save areas, its own choice (the va rows hold the facts)',
     'argext': 'describes the random test values (whether a sign bit happened to be set)',
     'retext': 'describes the random test values (whether a sign bit happened to be set)',
@@ -86,7 +91,10 @@ tsvs = {}
 seen_ids = {}
 for d in sorted(os.listdir(ABI)):
     p = os.path.join(ABI, d, 'results.tsv')
-    if not os.path.isfile(p): continue
+    if not os.path.isfile(p):
+        if os.path.exists(os.path.join(ABI, d, 'compiler.txt')):
+            err(f'{d}: compiler.txt but no results.tsv')
+        continue
     tsvs[d], ids = read_tsv(p)
     if len(ids) != 1:
         err(f'{d}: {len(ids)} compiler IDs ({sorted(ids)}), want one'); continue
@@ -109,8 +117,57 @@ if not tsvs:
 # Every probe is known.
 for d, rows in tsvs.items():
     for probe in sorted({k[0] for k in rows}):
-        if probe not in COVERED and probe not in PENDING and probe not in EXCLUDED:
+        if probe not in COVERED and probe not in PENDING and probe not in EXCLUDED and probe != 'unsupported':
             err(f'{d}: unknown probe {probe!r} (add it to COVERED, PENDING or EXCLUDED)')
+
+# The generator's declarations, and what it generates for each compiler: every type, less those
+# the compiler rejected (its `unsupported` rows, which run.sh got by rerunning gen.py with
+# --exclude).
+def run_gen(tmp, exclude):
+    r = subprocess.run([sys.executable, '-I', os.path.join(ABI, 'gen.py'), tmp]
+                       + (['--exclude', ','.join(sorted(exclude))] if exclude else []),
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f'check-abi-tsv: gen.py failed: {r.stderr}')
+    expected = {}
+    for l in open(os.path.join(tmp, 'expected-rows.tsv')):
+        probe, case, item = l.rstrip('\n').split('\t')
+        expected.setdefault(probe, set()).add((case, item))
+    gencases = [l.strip() for l in open(os.path.join(tmp, 'cases.txt')) if l.strip()]
+    # every case column a row can have: the cases, the types (layout) and the translation units
+    universe = set(gencases) | {k[0] for k in expected.get('layout', set())} \
+        | {l.split()[0] for l in open(os.path.join(tmp, 'tus.txt')) if l.strip()}
+    return expected, gencases, universe
+
+decls = dict(BUILTIN)
+with tempfile.TemporaryDirectory() as tmp:
+    expected, gencases, universe = run_gen(tmp, set())
+    for line in open(os.path.join(tmp, 'types.h')):
+        m = re.fullmatch(r'typedef (.*) t_([A-Za-z0-9_]+);\n', line)
+        if m: decls[m.group(2)] = m.group(1).replace('long_a16_t', 'long_a16')
+    alltypes = [l.strip() for l in open(os.path.join(tmp, 'decls.txt')) if l.strip()]
+    r = subprocess.run([sys.executable, '-I', os.path.join(ABI, 'c2lean.py'), '--members', os.path.join(tmp, 'types.h')],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f'check-abi-tsv: c2lean.py --members failed: {r.stderr}')
+    parsed = {tuple(l.split('\t')) for l in r.stdout.splitlines()}
+    r = subprocess.run([sys.executable, '-I', os.path.join(ABI, 'c2lean.py'), os.path.join(tmp, 'types.h')],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f'check-abi-tsv: c2lean.py failed: {r.stderr}')
+    generated = r.stdout
+per = {}       # compiler -> (expected, gencases, the cases left out for it)
+for d, rows in tsvs.items():
+    excl = {k[1] for k in rows if k[0] == 'unsupported'}
+    for k, v in rows.items():
+        if k[0] == 'unsupported' and (k[1] not in alltypes or k[2] != '-' or v != 'rejected'):
+            err(f'{d}: {k} = {v!r} is not an `unsupported` row of a gen.py type (TYPE, -, rejected)')
+    excl &= set(alltypes)
+    if not excl:
+        per[d] = (expected, gencases, set()); continue
+    with tempfile.TemporaryDirectory() as tmp:
+        e, g, u = run_gen(tmp, excl)
+    per[d] = (e, g, universe - u)
 
 # The compilers agree, outside EXCLUDED and the listed differences.
 listed = {}
@@ -128,7 +185,11 @@ compared = {d: {k: v for k, v in rows.items() if k[0] not in EXCLUDED} for d, ro
 differ = set()
 for d in names[1:]:
     a, b = compared[names[0]], compared[d]
+    # a case left out for either compiler, because of a type it rejected, is not compared; the
+    # `unsupported` row is
+    gone = per[names[0]][2] | per[d][2]
     for k in sorted(set(a) | set(b)):
+        if k[0] != 'unsupported' and k[1] in gone: continue
         if a.get(k) != b.get(k):
             differ.add(k)
             if k not in listed:
@@ -136,6 +197,10 @@ for d in names[1:]:
                     f'(list it, with its reason, in differences.tsv)')
 for k in sorted(set(listed) - differ):
     err(f'differences.tsv lists {k}, on which the compilers agree')
+for d, rows in tsvs.items():
+    for k in sorted(rows):
+        if k[0] == 'unsupported' and k not in listed:
+            err(f'{d}: rejects type {k[1]}: list {k}, with its reason, in differences.tsv')
 
 # Every replay passed, or is listed as unresolved.
 unresolved = {}
@@ -172,27 +237,6 @@ def table(name):
         entries[case] = c
     return entries
 
-# The generator's declarations.
-decls = dict(BUILTIN)
-with tempfile.TemporaryDirectory() as tmp:
-    r = subprocess.run([sys.executable, '-I', os.path.join(ABI, 'gen.py'), tmp],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(f'check-abi-tsv: gen.py failed: {r.stderr}')
-    for line in open(os.path.join(tmp, 'types.h')):
-        m = re.fullmatch(r'typedef (.*) t_([A-Za-z0-9_]+);\n', line)
-        if m: decls[m.group(2)] = m.group(1).replace('long_a16_t', 'long_a16')
-    expected = {}
-    for l in open(os.path.join(tmp, 'expected-rows.tsv')):
-        probe, case, item = l.rstrip('\n').split('\t')
-        expected.setdefault(probe, set()).add((case, item))
-    gencases = [l.strip() for l in open(os.path.join(tmp, 'cases.txt')) if l.strip()]
-    r = subprocess.run([sys.executable, '-I', os.path.join(ABI, 'c2lean.py'), os.path.join(tmp, 'types.h')],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(f'check-abi-tsv: c2lean.py failed: {r.stderr}')
-    generated = r.stdout
-
 # The generated part of the Lean table.
 if lean.count(BEGIN) != 1 or lean.count(END) != 1:
     sys.exit(f'check-abi-tsv: {LEAN}: no generated part ({BEGIN.strip()} ... {END.strip()})')
@@ -206,14 +250,21 @@ if lean[i:j] != generated:
         err(f'{LEAN}: the generated part of the table is not c2lean.py\'s output for gen.py '
             f'(scripts/check-abi-tsv.py --write)')
 
+# The generator expects a layout row for every named member that c2lean.py parses, and no other.
+probed = {k for k in expected.get('layout', set()) if k[0] in decls and k[0] not in BUILTIN
+          and k[1] not in ('sizeof', 'alignof')}
+for k in sorted(parsed - probed): err(f'gen.py does not probe {k[0]} {k[1]}, a member c2lean.py reads')
+for k in sorted(probed - parsed): err(f'gen.py probes {k[0]} {k[1]}, not a member c2lean.py reads')
+
 # Every expected row is present, and no other.
 for d, rows in tsvs.items():
-    for probe, keys in expected.items():
+    expected_d, gencases_d, _ = per[d]
+    for probe, keys in expected_d.items():
         have = {(k[1], k[2]) for k in rows if k[0] == probe}
         for k in sorted(keys - have): err(f'{d}: no {probe} row {k[0]} {k[1]}')
         for k in sorted(have - keys): err(f'{d}: unexpected {probe} row {k[0]} {k[1]}')
     have_cases = {k[1] for k in rows}
-    for c in gencases:
+    for c in gencases_d:
         if c != 'layout' and c not in have_cases: err(f'{d}: no rows for case {c}')
 
 for probe, tname in COVERED.items():

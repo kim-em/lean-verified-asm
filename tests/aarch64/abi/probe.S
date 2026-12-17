@@ -3,11 +3,13 @@
  * Released under the Apache License 2.0; see LICENSE.
  */
 /* Probe 17.0a/2 helpers. Layout of a dump (struct pdump in lib.h):
-   x0-x8 at 0, sp at 72, q0-q7 at 80, then STK bytes copied from sp upwards at 208. */
+   x0-x8 at 0, sp at 72, q0-q7 at 80, then STK bytes copied from sp upwards at 208 (argument
+   dumps only: probe_dump runs under probe_reserve_call, which makes those bytes this probe's
+   own). */
 #define STK 2048
 #define RSTK 1024
 	.text
-	.macro DUMP
+	.macro DUMP stack
 	adrp x9, probe_dumpbuf
 	add x9, x9, :lo12:probe_dumpbuf
 	stp x0, x1, [x9, #0]
@@ -20,23 +22,53 @@
 	stp q2, q3, [x9, #112]
 	stp q4, q5, [x9, #144]
 	stp q6, q7, [x9, #176]
+	.if \stack
 	add x11, x9, #208
 	mov x12, #STK
 1:	ldp x13, x14, [x10], #16
 	stp x13, x14, [x11], #16
 	subs x12, x12, #16
 	b.ne 1b
+	.endif
 	.endm
 
 /* probe_dump: any prototype; records the argument registers and the stack at entry. */
 	.globl probe_dump
 	.type probe_dump, %function
 probe_dump:
-	DUMP
+	DUMP 1
 	ret
 	.size probe_dump, .-probe_dump
 
-/* probe_callret(fn, sel, x8buf): x8 := x8buf, calls fn(sel), dumps the registers after return. */
+/* probe_reserve_call(fn, sel): reserves STK bytes of stack, fills them with a fixed pattern and
+   calls fn(sel). fn is a caller whose callee is probe_dump: the STK bytes probe_dump copies from
+   its sp upwards lie in fn's frame and in this reserved area, so they are mapped and hold
+   nothing from older frames. */
+	.globl probe_reserve_call
+	.type probe_reserve_call, %function
+probe_reserve_call:
+	stp x29, x30, [sp, #-16]!
+	mov x29, sp
+	sub sp, sp, #STK
+	mov x9, x0
+	mov x0, x1
+	mov x10, sp
+	mov x12, #STK
+	movz x13, #0xd2e1
+	movk x13, #0xb4c3, lsl #16
+	movk x13, #0x9687, lsl #32
+	movk x13, #0x7869, lsl #48
+1:	str x13, [x10], #8
+	subs x12, x12, #8
+	b.ne 1b
+	blr x9
+	mov sp, x29
+	ldp x29, x30, [sp], #16
+	ret
+	.size probe_reserve_call, .-probe_reserve_call
+
+/* probe_callret(fn, sel, x8buf): x8 := x8buf, calls fn(sel), dumps the registers (not the
+   stack, which means nothing after a return) after return. */
 	.globl probe_callret
 	.type probe_callret, %function
 probe_callret:
@@ -46,7 +78,7 @@ probe_callret:
 	mov x0, x1
 	mov x8, x2
 	blr x9
-	DUMP
+	DUMP 0
 	ldp x29, x30, [sp], #16
 	ret
 	.size probe_callret, .-probe_callret

@@ -63,16 +63,17 @@ static int allzero(const unsigned char *m, int n) { for (int i = 0; i < n; i++) 
    full copy; consecutive x registers; consecutive q registers (8-byte chunks); q registers at a
    finer grain; a contiguous stack run (each matching offset); memory at x8 (results); chunk by
    chunk. Registers the caller merely used as temporaries also match, so the replay into the
-   callee picks the candidate the callee actually reads. */
+   callee picks the candidate the callee actually reads. For a result (M0 set) the dumps hold no
+   stack, and no stack placement is tried. */
 static int locate(const struct pdump *D0, const struct pdump *D1, const struct parg *a,
                   const unsigned char *M0, const unsigned char *M1, struct argloc *C) {
   const unsigned char *v0 = a->g0, *v1 = a->g1;
   int nc = 0;
   memset(C, 0, sizeof(struct argloc) * MAXC);
   if (allzero(a->mask, a->size)) { C[0].kind = a->size ? 5 : 0; return 1; }
-  int nch = (a->size + 7) / 8;
-  /* by reference */
-  for (int r = 0; r < 9 + 32 && nc < MAXC; r++) {
+  int nch = (a->size + 7) / 8, withstack = M0 == NULL;
+  /* by reference (a pointer into the dumped stack) */
+  for (int r = 0; withstack && r < 9 + 32 && nc < MAXC; r++) {
     uint64_t w0, w1;
     if (r == 8) continue;   /* x8 is not an argument register */
     if (r < 9) { w0 = D0->x[r]; w1 = D1->x[r]; }
@@ -111,7 +112,7 @@ static int locate(const struct pdump *D0, const struct pdump *D1, const struct p
   for (int area = 0; area < 2; area++) {
     const unsigned char *A0 = area ? M0 : D0->stk, *A1 = area ? M1 : D1->stk;
     int lim = area ? MAXS : STK;
-    if (!A0) continue;
+    if (!A0 || (!area && !withstack)) continue;
     for (int o = 0; o + (int)a->size <= lim && nc < MAXC; o += 8) {
       int ok = 1;
       for (int j = 0; j < nch && ok; j++) { CHN(j); ok = match(A0 + o + 8 * j, A1 + o + 8 * j, c0, c1, m, n); }
@@ -130,7 +131,7 @@ static int locate(const struct pdump *D0, const struct pdump *D1, const struct p
         if (match((const unsigned char *)&D0->x[r], (const unsigned char *)&D1->x[r], c0, c1, m, n)) { c->kind = L_X; c->at = r; }
       for (int r = 0; r < 8 && !c->kind; r++)
         if (match(D0->q[r], D1->q[r], c0, c1, m, n)) { c->kind = L_Q; c->at = r; }
-      for (int o = 0; o + n <= STK && !c->kind; o += 8)
+      for (int o = 0; withstack && o + n <= STK && !c->kind; o += 8)
         if (match(D0->stk + o, D1->stk + o, c0, c1, m, n)) { c->kind = L_S; c->at = o; }
       if (M0) for (int o = 0; o + n <= MAXS && !c->kind; o += 8)
         if (match(M0 + o, M1 + o, c0, c1, m, n)) { c->kind = L_M; c->at = o; }
@@ -143,7 +144,10 @@ static int locate(const struct pdump *D0, const struct pdump *D1, const struct p
   return nc;
 }
 
-static void fmtloc(const struct argloc *L, char *out, size_t sz) {
+/* The row for placement L of an object of `size` bytes. A stack run covers whole 8-byte slots
+   (the stack argument area rounds each argument up to 8 bytes); a run in the result buffer at x8
+   ends at the object's last byte, which is all the caller has to reserve. */
+static void fmtloc(const struct argloc *L, size_t size, char *out, size_t sz) {
   char *p = out; size_t left = sz; int k;
 #define AP(...) do { k = snprintf(p, left, __VA_ARGS__); p += k; left -= k; } while (0)
   out[0] = 0;
@@ -172,7 +176,8 @@ static void fmtloc(const struct argloc *L, char *out, size_t sz) {
       AP("sp+%d", c->at); if (e > j) AP("..%d", L->ch[e].at + 7); j = e; break; }
     case L_M: {
       int e = j; while (e + 1 < L->nch && L->ch[e + 1].kind == L_M && L->ch[e + 1].at == L->ch[e].at + 8) e++;
-      AP("mem(x8)+%d", c->at); if (e > j) AP("..%d", L->ch[e].at + 7); j = e; break; }
+      int last = size - 8 * e < 8 ? (int)(size - 8 * e) : 8;
+      AP("mem(x8)+%d", c->at); if (e > j) AP("..%d", L->ch[e].at + last - 1); j = e; break; }
     }
   }
 #undef AP
@@ -207,7 +212,9 @@ static void place(struct pdump *st, const struct argloc *L, const struct parg *a
     return;
   }
   if (L->kind == 3) {
-    for (int r = 0; r < 8; r++) if (L->qchanged >> r & 1) memcpy(st->q[r], Dq->q[r], 16);
+    /* only the bytes the row reports (up to the last that differs between the two values); the
+       rest of the register stays poisoned */
+    for (int r = 0; r < 8; r++) if (L->qchanged >> r & 1) memcpy(st->q[r], Dq->q[r], L->qbytes[r]);
     return;
   }
   if (L->kind != 1) return;
@@ -260,7 +267,7 @@ void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(uns
   static struct pdump D[MAXA + 1];
   for (int k = 0; k <= n; k++) {
     memset(&probe_dumpbuf, 0, sizeof probe_dumpbuf);
-    caller(k == 0 ? 0 : 1u << (k - 1));
+    probe_reserve_call((void *)caller, k == 0 ? 0 : 1u << (k - 1));
     D[k] = probe_dumpbuf;
   }
   static struct argloc C[MAXA][MAXC]; int nc[MAXA], pick[MAXA];
@@ -295,7 +302,7 @@ void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(uns
   char buf[256], item[64];
   for (int i = 0; i < n; i++) {
     const struct argloc *L = &C[i][pick[i]];
-    fmtloc(L, buf, sizeof buf);
+    fmtloc(L, a[i].size, buf, sizeof buf);
     snprintf(item, sizeof item, "%d:%s%s", i, a[i].type, (nnamed >= 0 && i >= nnamed) ? ":unnamed" : "");
     probe_row("arg", cname, item, "%s", buf);
     if (L->kind == 2) {
@@ -327,6 +334,7 @@ void probe_ret_case(const char *cname, struct parg *a, void *callee, void (*rcal
   static struct pdump D[2]; static unsigned char M[2][MAXS];
   for (int k = 0; k < 2; k++) {
     for (int o = 0; o < MAXS; o++) x8buf[k][o] = 0x3c ^ o;
+    memset(&probe_dumpbuf, 0, sizeof probe_dumpbuf);   /* probe_callret dumps no stack */
     probe_callret(callee, k, x8buf[k]);
     D[k] = probe_dumpbuf; memcpy(M[k], x8buf[k], MAXS);
   }
@@ -356,7 +364,7 @@ void probe_ret_case(const char *cname, struct parg *a, void *callee, void (*rcal
   const struct argloc *L = &C[pick]; char buf[256];
   int indirect = 0;
   if (L->kind == 1) for (int j = 0; j < L->nch; j++) if (L->ch[j].kind == L_M) indirect = 1;
-  fmtloc(L, buf, sizeof buf);
+  fmtloc(L, a->size, buf, sizeof buf);
   probe_row("ret", cname, a->type, "%s", buf);
   if (indirect) probe_row("retx0", cname, a->type, "%s", D[0].x[0] == (uint64_t)x8buf[0] ? "x0=x8" : "x0!=x8");
   if (L->kind == 1 && a->isint && a->size < 8 && L->ch[0].kind == L_X)

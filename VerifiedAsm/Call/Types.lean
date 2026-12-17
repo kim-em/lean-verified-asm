@@ -126,7 +126,12 @@ inductive CType where
 
 /-- A member of an aggregate, at an offset from the start of the aggregate. -/
 inductive Member where
-  | field (offset : Nat) (ty : CType)
+  /-- A field of type `ty` at `offset`. `align` is the alignment the field's type is declared
+  with: `ty.align`, or that of an `aligned` typedef of it, which can be lower
+  (`typedef struct A A4 __attribute__((aligned(4)))`) or higher. Packing does not reduce it; it
+  is what "the field is aligned" means for the x86-64 GCC-compatibility rules
+  (`GccRule.misalignedAggregate`). `Layout.struct` and `Layout.union` set it. -/
+  | field (offset : Nat) (ty : CType) (align : Nat)
   /-- A bit-field of declared type `unit`, occupying bits
   `[bitOffset, bitOffset + width)` of the aggregate (bit `8 * k + j` is bit `j` of byte `k`).
   Unnamed bit-fields are padding in C; they are kept because they still occupy bytes. -/
@@ -191,7 +196,7 @@ def wf : CType → Bool
 
 def wfMembers (sz : Nat) : List Member → Bool
   | [] => true
-  | .field off t :: ms => wf t && off + t.size ≤ sz && wfMembers sz ms
+  | .field off t a :: ms => wf t && isPow2 a && off + t.size ≤ sz && wfMembers sz ms
   | .bitfield u _ bo w _ :: ms =>
       w ≤ 8 * u.bytes && bo + w ≤ 8 * sz && wfMembers sz ms
   | .flexible off e :: ms => wf e && off ≤ sz && wfMembers sz ms
@@ -203,19 +208,21 @@ end CType
 
 /-- A member declaration, before layout. `alignAs` is a member alignment modifier: `_Alignas(n)`
 or `__attribute__((aligned(n)))` on a field or a flexible array member, which can only raise the
-alignment and survives `packed`; or, on a bit-field, the over-alignment of its declared type (a
-typedef such as `typedef long long_a16 __attribute__((aligned(16)))`), which `packed` drops.
-`0` means none. -/
+alignment and survives `packed`; `0` means none. `typeAlign` is the alignment of the member's
+declared type when an `aligned` typedef sets it (`typedef long long_a16
+__attribute__((aligned(16)))`, `typedef __int128 i128_a8 __attribute__((aligned(8)))`), in
+place of the type's own, lowering it as well as raising it; `packed` drops it. `0` means the
+type's own. -/
 inductive Decl where
-  /-- A field. `typeAlign` is the alignment of its type when an `aligned` typedef sets it, in
-  place of `ty.align`, lowering it as well as raising it
-  (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8); `0` means `ty.align`.
-  `alignAs` then raises the result. -/
+  /-- A field (`typedef __int128 i128_a8 __attribute__((aligned(8)))` is 16/8, so
+  `{char c; i128_a8 v;}` is 24/8). `alignAs` raises the result. -/
   | field (ty : CType) (alignAs : Nat := 0) (typeAlign : Nat := 0)
   /-- A bit-field `unit name : width`. Width `0` (always unnamed) closes the current
-  storage unit. -/
+  storage unit. Its declared type has `unit`'s size, the container's, and the alignment
+  `typeAlign`, `unit`'s when `0`: `i128_a8 v : 65` is a 16-byte container with 8-byte
+  alignment (`Layout.bitfieldPos`). -/
   | bitfield (unit : BitUnit) (signed : Bool) (width : Nat) (named : Bool := true)
-      (alignAs : Nat := 0)
+      (typeAlign : Nat := 0)
   /-- A flexible array member `elem name[]`, last. It affects the layout (alignment, and the
   size through padding) but is not a member for classification. `typeAlign` and `alignAs` are
   as for `field`, `typeAlign` being the alignment of an `aligned` typedef element type. -/
@@ -224,21 +231,22 @@ inductive Decl where
 
 /-- The ABI whose layout rules `Layout.struct` and `Layout.union` follow. They agree on ordinary
 members (each at the next multiple of its alignment; `packed` makes that 1, a member's `alignAs`
-raises it, and survives `packed`) and on where a bit-field goes (at the next bit if it then stays
-within one `unit`-aligned, `unit`-sized storage unit, otherwise at the start of the next unit; a
-zero-width bit-field moves to the next unit boundary, even in a packed aggregate; an unpacked
-bit-field of an over-aligned declared type starts at a multiple of `alignAs`). They differ in
-what a bit-field adds to the aggregate's alignment. -/
+raises it, and survives `packed`) and on where a bit-field goes (`Layout.bitfieldPos`: at the
+next bit if it then stays within a container of its declared type's size starting at a multiple
+of that type's alignment, otherwise at the next multiple of the alignment; a zero-width
+bit-field moves to the next multiple of the alignment, even in a packed aggregate; an unpacked
+bit-field of an over-aligned declared type starts at a multiple of its alignment). They differ
+in what a bit-field adds to the aggregate's alignment. Here a bit-field's alignment is its
+declared type's (`Decl.bitfield`'s `typeAlign`, else `unit`'s). -/
 inductive LayoutRules where
-  /-- The System V x86-64 psABI, as GCC implements it: a named bit-field adds its unit's
-  alignment (and its `alignAs`) unless the aggregate is packed; unnamed and zero-width bit-fields
-  add nothing. -/
+  /-- The System V x86-64 psABI, as GCC implements it: a named bit-field adds its alignment
+  unless the aggregate is packed; unnamed and zero-width bit-fields add nothing. -/
   | amd64
   /-- AAPCS64 ("Bit-fields"), as GCC implements it (the GCC 15.2 probes of
   `tests/aarch64/abi/`): in an unpacked aggregate every bit-field, named, unnamed or zero-width,
-  adds `max unit alignAs`, to the alignment and to the natural alignment alike. Under `packed`,
-  a named or unnamed bit-field of nonzero width adds nothing, its `alignAs` included, and is
-  placed at the next bit; a zero-width one still adds `max unit alignAs`. -/
+  adds its alignment, to the alignment and to the natural alignment alike. Under `packed`,
+  a named or unnamed bit-field of nonzero width adds nothing and is placed at the next bit; a
+  zero-width one still adds its alignment. -/
   | aapcs64
   deriving Repr, DecidableEq, Inhabited
 
@@ -255,21 +263,33 @@ def memberAlign (packed : Bool) (align alignAs : Nat) : Nat :=
 /-- A field's type alignment: `typeAlign` when a typedef sets it, else the type's. -/
 def typeAlignOr (t : CType) (typeAlign : Nat) : Nat := if typeAlign = 0 then t.align else typeAlign
 
+/-- A bit-field's alignment: its declared type's, `typeAlign` when an `aligned` typedef sets it,
+else `u`'s. -/
+def bitfieldTypeAlign (u : BitUnit) (typeAlign : Nat) : Nat :=
+  if typeAlign = 0 then u.bytes else typeAlign
+
 /-- The alignment a bit-field adds to its aggregate (`LayoutRules`). -/
 def bitfieldAlign (rules : LayoutRules) (packed : Bool) (u : BitUnit) (width : Nat)
-    (named : Bool) (alignAs : Nat) : Nat :=
+    (named : Bool) (typeAlign : Nat) : Nat :=
   match rules with
-  | .amd64 => if named && !packed && width != 0 then max u.bytes alignAs else 1
-  | .aapcs64 => if packed && width != 0 then 1 else max u.bytes alignAs
+  | .amd64 => if named && !packed && width != 0 then bitfieldTypeAlign u typeAlign else 1
+  | .aapcs64 => if packed && width != 0 then 1 else bitfieldTypeAlign u typeAlign
 
-/-- The first bit of a bit-field laid out at bit `bit` (`LayoutRules`). -/
-def bitfieldPos (packed : Bool) (bit : Nat) (u : BitUnit) (width alignAs : Nat) : Nat :=
+/-- The first bit of a bit-field laid out at bit `bit`, under both `LayoutRules` (the GCC 15.2
+probes for AAPCS64, GCC 11 and 14 for x86-64). With `a` the bit-field's alignment in bits: a
+zero-width bit-field goes to the next multiple of `a`, packed or not; a packed one at `bit`.
+Otherwise it starts at `bit`, or at the next multiple of `a` if its type is over-aligned (`a`
+above the unit's size), and moves to the next multiple of `a` if it would not fit in a
+container of the unit's size starting at a multiple of `a`. So `i128_a8 v : 100` after 72 bits
+stays at bit 72 (72 mod 64 + 100 ≤ 128), and `long_a4 v : 40` after 32 bits at bit 32. -/
+def bitfieldPos (packed : Bool) (bit : Nat) (u : BitUnit) (width typeAlign : Nat) : Nat :=
   let ub := 8 * u.bytes
-  if width = 0 then alignUp bit (8 * max u.bytes alignAs)
+  let a := 8 * bitfieldTypeAlign u typeAlign
+  if width = 0 then alignUp bit a
   else if packed then bit
   else
-    let start := alignUp bit (8 * alignAs)
-    if start / ub = (start + width - 1) / ub then start else alignUp start ub
+    let start := if a > ub then alignUp bit a else bit
+    if start % a + width ≤ ub then start else alignUp start a
 
 /-- One step of structure layout: the bit position after the members laid out so far, the
 alignment so far, and the members. -/
@@ -285,14 +305,14 @@ def placeStruct (rules : LayoutRules) (packed : Bool) (st : State) : Decl → St
       let a := memberAlign packed (typeAlignOr t ta) aa
       let off := alignUp ((st.bit + 7) / 8) a
       { bit := 8 * (off + t.size), align := max st.align a,
-        members := st.members ++ [.field off t] }
+        members := st.members ++ [.field off t (typeAlignOr t ta)] }
   | .flexible e aa ta =>
       let a := memberAlign packed (typeAlignOr e ta) aa
       let off := alignUp ((st.bit + 7) / 8) a
       { bit := 8 * off, align := max st.align a, members := st.members ++ [.flexible off e] }
-  | .bitfield u s w named aa =>
-      let pos := bitfieldPos packed st.bit u w aa
-      { bit := pos + w, align := max st.align (bitfieldAlign rules packed u w named aa),
+  | .bitfield u s w named ta =>
+      let pos := bitfieldPos packed st.bit u w ta
+      { bit := pos + w, align := max st.align (bitfieldAlign rules packed u w named ta),
         members := st.members ++ [.bitfield u s pos w (named && w != 0)] }
 
 /-- The layout of a structure under `rules`. `minAlign` is an `aligned` attribute on the
@@ -308,10 +328,10 @@ def union (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
     (minAlign : Nat := 1) : CType :=
   let step (st : Nat × Nat × List Member) : Decl → Nat × Nat × List Member
     | .field t aa ta => (max st.1 t.size, max st.2.1 (memberAlign packed (typeAlignOr t ta) aa),
-        st.2.2 ++ [.field 0 t])
+        st.2.2 ++ [.field 0 t (typeAlignOr t ta)])
     | .flexible _ _ _ => st
-    | .bitfield u s w named aa =>
-        (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed u w named aa),
+    | .bitfield u s w named ta =>
+        (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed u w named ta),
          st.2.2 ++ [.bitfield u s 0 w (named && w != 0)])
   let (sz, al, ms) := decls.foldl step (0, 1, [])
   let a := max al minAlign

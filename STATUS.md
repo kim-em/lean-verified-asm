@@ -429,24 +429,27 @@
       `%rbp` when it is the frame pointer.
     - `Signature` is the core's (`VerifiedAsm.Call.Signature`).
     - `VerifiedAsm.Call.Types` has AAPCS64's layout: `CType.agg` carries the natural alignment
-      (`CType.naturalAlign`), the member declarations take an `alignAs`, bit-fields have a
-      `BitUnit` declared type (`__int128` included), and `Layout.struct`/`Layout.union` take the
+      (`CType.naturalAlign`), the member declarations take an `alignAs` and a `typeAlign` (an
+      `aligned` typedef's alignment, which a bit-field's container takes and a field keeps in
+      `Member.field`), bit-fields have a `BitUnit` declared type (`__int128` included), and `Layout.struct`/`Layout.union` take the
       rules, `.amd64` or `.aapcs64` (`docs/CALLS.md`, "AAPCS64 layout").
     - The GCC 15.2.0 and 15.2.1 probe results are committed under `tests/aarch64/abi/`, with
       the probe (`gen.py`, `run.sh` and its C and assembly helpers). `lake test` checks every
-      `layout` row (203 types: sizes, alignments, every named member's offset or bit-field
+      `layout` row (216 types: sizes, alignments, every named member's offset or bit-field
       mask) against `Layout.struct`/`union … .aapcs64` (`tests/A64AbiTsvTests.lean`, whose
       table `c2lean.py` generates from the probe's declarations), and all of them match.
       `scripts/check-abi-tsv.py` (arm job, `AArch64: ABI probe tables`) checks the compiler IDs,
       that the compilers agree, that each TSV has exactly the `layout`, `arg`, `callee`, `va`,
       `ret` and `retcaller` rows the generator expects, that every replay (`callee`,
       `retcaller`, each with both argument values) is `ok` or listed in `unresolved.tsv` (empty),
-      and that the table is the generated one. The `va` rows are the `va_list` cursors and the
+      that the table is the generated one, and that a type a compiler rejects (`unsupported`,
+      left out with its cases) is listed in `differences.tsv`. The `va` rows are the `va_list` cursors and the
       save areas' 16-byte alignment; where GCC put the save areas is a diagnostic (`vaaddr`). The
       passing rows are asserted by 17.6 and 17.7.
-    - x86-64 is unchanged: the calls and frames harness generators write byte-identical
-      output for the CI seeds, `CallTests`' assertions are kept, and every theorem statement is
-      kept up to the renames (Notes for consumers).
+    - x86-64 is unchanged for the types it could express: the calls and frames harness
+      generators write byte-identical output for the CI seeds, `CallTests`' assertions are
+      kept, and every theorem statement is kept up to the renames (Notes for consumers). A
+      nested aggregate aligned for its typedef no longer reports `misalignedAggregate`.
 
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
@@ -2219,10 +2222,14 @@ this library at `076f3f98` (the milestone-13 split):
   - `CType.agg` has a fifth field, `natural`, the natural alignment (`CType.naturalAlign`); a
     pattern `.agg k sz al ms` becomes `.agg k sz al ms _`, and a hand-built aggregate gives it
     (its alignment before any `aligned` attribute on the aggregate as a whole).
-  - `Decl.field`, `Decl.flexible` and `Decl.bitfield` take an optional `alignAs` (default 0),
-    and `Decl.field` an optional `typeAlign`, the alignment an `aligned` typedef gives the
-    field's type (lowering it too). `CType.naturalAlign` of an array is its element type's
-    alignment.
+  - `Decl.field` and `Decl.flexible` take an optional `alignAs` (default 0), and all three
+    declarations an optional `typeAlign`, the alignment an `aligned` typedef gives the
+    member's declared type (lowering it too; for a bit-field, the container's alignment, its
+    size being the unit's). `CType.naturalAlign` of an array is its element type's alignment.
+  - `Member.field` has a third field, `align`, the field's declared (typedef) alignment, not
+    reduced by packing: a pattern `.field o t` becomes `.field o t _`, and a hand-built
+    member gives it (`t.align` without a typedef). `GccRule.misalignedAggregate` judges a
+    nested aggregate's offset by it.
   - x86-64: a union bit-field of more than 8 bytes (`BitUnit.b16`) is INTEGER when it starts
     an eightbyte, as GCC passes it (`unionBitfieldAligned`); no other classification changes.
   - `Decl.bitfield` and `Member.bitfield` take a `BitUnit` (`b1`, `b2`, `b4`, `b8`, `b16`) in

@@ -7,11 +7,16 @@
 # `("NAME", "BODY",\n    ENTRY),` per type, on stdout. scripts/check-abi-tsv.py runs it and
 # compares its output with the table (`--write` replaces the table's generated part).
 #   c2lean.py TYPES_H
+# With --members, it instead lists the `layout` items of each aggregate's named members, as
+# `NAME<TAB>offsetof.MEMBER` (a field or flexible array member) or `NAME<TAB>bits.MEMBER` (a
+# bit-field), which scripts/check-abi-tsv.py compares with the rows the generator expects.
+#   c2lean.py --members TYPES_H
 # It reads exactly the C that gen.py writes (the declarations, nested struct and union bodies,
 # arrays, flexible members, bit-fields, `_Alignas`, `packed` and `aligned` attributes, and the
-# typedefs long_a16_t, t_long_a16 and t_i128_a8) and fails on anything else.
+# typedefs long_a16_t, t_long_a16, t_i128_a8 and t_long_a4) and fails on anything else.
 import re, sys
-lines=[l for l in open(sys.argv[1]) if l.startswith('typedef ') and ' t_' in l]
+MEMBERS=sys.argv[1]=='--members'
+lines=[l for l in open(sys.argv[-1]) if l.startswith('typedef ') and ' t_' in l]
 BASE={'signed char':('.char','b1',True),'unsigned char':('uchar','b1',False),'char':('uchar','b1',False),
  'short':('.short','b2',True),'unsigned short':('ushort','b2',False),'int':('.int','b4',True),
  'unsigned int':('uint','b4',False),'long':('.long','b8',True),'unsigned long':('.ulong','b8',False),
@@ -48,7 +53,8 @@ class P:
         s.ws()
         if s.peek('struct') or s.peek('union'):
             return ('agg',s.agg())
-        for td, base, al in (('long_a16_t', 'long', 16), ('t_long_a16', 'long', 16), ('t_i128_a8', '__int128', 8)):
+        for td, base, al in (('long_a16_t', 'long', 16), ('t_long_a16', 'long', 16), ('t_i128_a8', '__int128', 8),
+                             ('t_long_a4', 'long', 4)):
             if s.peek(td): s.eat(td); return ('base', base, al)
         for k in sorted(BASE,key=len,reverse=True):
             if s.t.startswith(k,s.i) and not s.t[s.i+len(k)].isalnum():
@@ -89,18 +95,23 @@ def mem(m):
         ta=''
         if bt[0]=='base' and bt[2]: ta=f' (typeAlign := {bt[2]})'; bt=('base',bt[1],0)
         return f'{"F" if m[0]=="fld" else "X"} "{m[1]}" {ty(bt)}{aa(a)}{ta}'
-    _,n,bt,w,a=m; base=BASE[bt[1]]; a=max(a,bt[2])
-    return f'B "{n}" .{base[1]} {"true" if base[2] else "false"} {w}{aa(a)}'
+    _,n,bt,w,a=m; base=BASE[bt[1]]
+    assert a==0, ('_Alignas on a bit-field', m)
+    ta=f' (typeAlign := {bt[2]})' if bt[2] else ''
+    return f'B "{n}" .{base[1]} {"true" if base[2] else "false"} {w}{ta}'
 for l in lines:
     m=re.fullmatch(r'typedef (.*) t_([A-Za-z0-9_]+);\n',l); body,name=m.groups()
     c=body.replace('long_a16_t','long_a16')
     p=P(body+' ')
     if p.peek('struct') or p.peek('union'):
         kind,ms,packed,al=p.agg()
+        if MEMBERS:
+            for x in ms:
+                if x[1]: print(f'{name}\t{"bits" if x[0]=="bf" else "offsetof"}.{x[1]}')
         e=f'.{"struct" if kind=="st" else "union"} [{", ".join(mem(x) for x in ms)}]'
         if packed: e+=' (packed := true)'
         if al>1: e+=f' (minAlign := {al})'
     else:
         bt=p.basetype(); e=f'.scalar {BASE[bt[1]][0]}'+(f' {bt[2]}' if bt[2] else '')
     p.ws(); assert p.i>=len(body), (name, body[p.i:])
-    print(f'  ("{name}", "{c}",\n    {e}),')
+    if not MEMBERS: print(f'  ("{name}", "{c}",\n    {e}),')

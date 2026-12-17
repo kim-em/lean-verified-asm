@@ -229,7 +229,7 @@ nothing in a structure, and an INTEGER leaf on the first byte of a union (GCC's 
 where the psABI is silent; GCC before 12 also counted zero-width bit-fields of structures). -/
 def Member.contribsList (k : AggKind) (sz : Nat) : List Member → (abs : Nat) → List Leaf
   | [], _ => []
-  | .field o t :: ms, abs => CType.contribs t (abs + o) ++ Member.contribsList k sz ms abs
+  | .field o t _ :: ms, abs => CType.contribs t (abs + o) ++ Member.contribsList k sz ms abs
   | .bitfield _ _ bo w _ :: ms, abs =>
       (if w = 0 then
         (match k with
@@ -340,7 +340,7 @@ def CType.posAlign : CType → Nat
 
 def Member.posAlignList (k : AggKind) : List Member → Nat
   | [] => 1
-  | .field _ t :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
+  | .field _ t _ :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
   | .bitfield _ _ _ w _ :: ms =>
       max (if k = .union && w > 0 then 8 else 1) (Member.posAlignList k ms)
   | .flexible _ _ :: ms => Member.posAlignList k ms
@@ -356,7 +356,7 @@ def CType.hasOverAligned : CType → Bool
 
 def Member.anyOverAligned : List Member → Bool
   | [] => false
-  | .field _ t :: ms => CType.hasOverAligned t || Member.anyOverAligned ms
+  | .field _ t _ :: ms => CType.hasOverAligned t || Member.anyOverAligned ms
   | _ :: ms => Member.anyOverAligned ms
 end
 
@@ -382,7 +382,7 @@ def CType.dataMask : CType → Nat
 
 def Member.dataMaskList : List Member → Nat
   | [] => 0
-  | .field o t :: ms => (CType.dataMask t <<< o) ||| Member.dataMaskList ms
+  | .field o t _ :: ms => (CType.dataMask t <<< o) ||| Member.dataMaskList ms
   | .bitfield _ _ bo w named :: ms =>
       (if named && w > 0 then ((1 <<< ((bo + w + 7) / 8 - bo / 8)) - 1) <<< (bo / 8) else 0) |||
         Member.dataMaskList ms
@@ -395,7 +395,7 @@ data. -/
 def Member.paddingOverlap (ms : List Member) : Nat :=
   let all := Member.dataMaskList ms
   ms.foldl (fun acc m => match m with
-    | .field o t =>
+    | .field o t _ =>
         let ext := ((1 <<< t.size) - 1) <<< o
         let pad := ext ^^^ (ext &&& (CType.dataMask t <<< o))
         acc ||| (pad &&& all)
@@ -418,7 +418,7 @@ def CType.paddingOverlapMask : CType → (abs : Nat) → Nat
 
 def Member.paddingOverlapMaskList : List Member → (abs : Nat) → Nat
   | [], _ => 0
-  | .field o t :: ms, abs => CType.paddingOverlapMask t (abs + o) ||| Member.paddingOverlapMaskList ms abs
+  | .field o t _ :: ms, abs => CType.paddingOverlapMask t (abs + o) ||| Member.paddingOverlapMaskList ms abs
   | _ :: ms, abs => Member.paddingOverlapMaskList ms abs
 end
 
@@ -434,31 +434,33 @@ def unionPaddingInSse (t : CType) (cs : List ArgClass) : Bool :=
 
 mutual
 /-- The GCC-compatibility rules that may apply to the classification of a `t` at absolute
-offset `abs`, as part of an aggregate (`CType.argGccRules` is for a whole argument). This
-over-approximates: a rule is reported when its construct is present, even
-if the result would be the same under the psABI's reading. -/
-def CType.gccRules : CType → (abs : Nat) → List GccRule
-  | .scalar .float128, _ => [.float128InAggregate]
-  | .scalar _, _ => []
-  | .array e 0, abs => .zeroLengthArray :: CType.gccRules e abs
-  | .array e n, abs =>
+offset `abs`, as part of an aggregate (`CType.argGccRules` is for a whole argument), `al` being
+the alignment `t` is declared with there (`Member.field`'s `align`: an `aligned` typedef's, not
+reduced by packing). This over-approximates: a rule is reported when its construct is present,
+even if the result would be the same under the psABI's reading. -/
+def CType.gccRules : CType → (abs al : Nat) → List GccRule
+  | .scalar .float128, _, _ => [.float128InAggregate]
+  | .scalar _, _, _ => []
+  | .array e 0, abs, _ => .zeroLengthArray :: CType.gccRules e abs e.align
+  | .array e n, abs, _ =>
       (if n ≥ 2 && e.size % CType.posAlign e != 0 then [.arrayElementAlignment] else []) ++
-        CType.gccRules e abs
-  | .agg k sz al ms _, abs =>
+        CType.gccRules e abs e.align
+  | .agg k sz _ ms _, abs, al =>
       (if sz = 0 then [.emptyAggregate] else []) ++
         (if abs % al != 0 then [.misalignedAggregate] else []) ++
         Member.gccRulesList k ms abs
 
 def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List GccRule
   | [], _ => []
-  | .field o t :: ms, abs =>
+  | .field o t a :: ms, abs =>
       (if k = .union && CType.hasOverAligned t then [.unionOverAlignedMember] else []) ++
-        CType.gccRules t (abs + o) ++ Member.gccRulesList k ms abs
+        CType.gccRules t (abs + o) a ++ Member.gccRulesList k ms abs
   | .bitfield _ _ _ w named :: ms, abs =>
       (if w = 0 then [.zeroWidthBitfield] else
         (if named then [] else [.unnamedBitfield]) ++ (if k = .union then [.unionBitfield] else [])) ++
         Member.gccRulesList k ms abs
-  | .flexible _ e :: ms, abs => .flexibleArrayMember :: CType.gccRules e abs ++ Member.gccRulesList k ms abs
+  | .flexible _ e :: ms, abs =>
+      .flexibleArrayMember :: CType.gccRules e abs e.align ++ Member.gccRulesList k ms abs
 end
 
 /-! ## Locations -/
@@ -621,7 +623,7 @@ def placeArgs : PlaceState → List CType → List ArgInfo × PlaceState
 aggregate (a scalar on its own hits none). -/
 def CType.argGccRules : CType → List GccRule
   | .scalar _ => []
-  | t => CType.gccRules t 0
+  | t => CType.gccRules t 0 t.align
 
 /-- Whether an `__int128` argument among `as` goes on the stack while one INTEGER register is
 left, or at an offset past the end `se` of the stack arguments before it (after padding), `gp`

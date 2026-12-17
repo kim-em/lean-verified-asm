@@ -43,8 +43,9 @@ its `typeAlign` (the alignment an `aligned` typedef of its type sets). -/
 def F (n : String) (t : CType) (alignAs : Nat := 0) (typeAlign : Nat := 0) : String × Decl :=
   (n, .field t alignAs typeAlign)
 /-- A bit-field; `""` is an unnamed one. -/
-def B (n : String) (u : BitUnit) (signed : Bool) (w : Nat) (alignAs : Nat := 0) : String × Decl :=
-  (n, .bitfield u signed w (n != "") alignAs)
+def B (n : String) (u : BitUnit) (signed : Bool) (w : Nat) (typeAlign : Nat := 0) :
+    String × Decl :=
+  (n, .bitfield u signed w (n != "") typeAlign)
 /-- A flexible array member, with its `alignAs` and `typeAlign` as for `F`. -/
 def X (n : String) (t : CType) (alignAs : Nat := 0) (typeAlign : Nat := 0) : String × Decl :=
   (n, .flexible t alignAs typeAlign)
@@ -140,6 +141,8 @@ def layoutTable : List (String × String × Entry) := [
     .scalar .long 32),
   ("i128_a8", "__int128 __attribute__((aligned(8)))",
     .scalar .int128 8),
+  ("long_a4", "long __attribute__((aligned(4)))",
+    .scalar .long 4),
   ("s_l2", "struct { long a, b; }",
     .struct [F "a" .long, F "b" .long]),
   ("s_w16", "struct { long a, b; } __attribute__((aligned(16)))",
@@ -257,7 +260,7 @@ def layoutTable : List (String × String × Entry) := [
   ("b_i128_3", "struct { __int128 a : 3; }",
     .struct [B "a" .b16 true 3]),
   ("b_la16_3", "struct { long_a16 a : 3; }",
-    .struct [B "a" .b8 true 3 16]),
+    .struct [B "a" .b8 true 3 (typeAlign := 16)]),
   ("b_i128_64_l", "struct { __int128 a : 64; long b; }",
     .struct [B "a" .b16 true 64, F "b" .long]),
   ("b_c_l0_c", "struct { char a; long : 0; char b; }",
@@ -281,7 +284,7 @@ def layoutTable : List (String × String × Entry) := [
   ("bx_u_named_i128", "struct { char a; __int128 b : 3; char c; }",
     .struct [F "a" uchar, B "b" .b16 true 3, F "c" uchar]),
   ("bx_u_named_la16", "struct { char a; long_a16 b : 3; char c; }",
-    .struct [F "a" uchar, B "b" .b8 true 3 16, F "c" uchar]),
+    .struct [F "a" uchar, B "b" .b8 true 3 (typeAlign := 16), F "c" uchar]),
   ("bx_u_unnamed_char", "struct { char a; char : 3; char c; }",
     .struct [F "a" uchar, B "" .b1 false 3, F "c" uchar]),
   ("bx_u_unnamed_short", "struct { char a; short : 3; char c; }",
@@ -293,7 +296,7 @@ def layoutTable : List (String × String × Entry) := [
   ("bx_u_unnamed_i128", "struct { char a; __int128 : 3; char c; }",
     .struct [F "a" uchar, B "" .b16 true 3, F "c" uchar]),
   ("bx_u_unnamed_la16", "struct { char a; long_a16 : 3; char c; }",
-    .struct [F "a" uchar, B "" .b8 true 3 16, F "c" uchar]),
+    .struct [F "a" uchar, B "" .b8 true 3 (typeAlign := 16), F "c" uchar]),
   ("bx_u_zero_char", "struct { char a; char : 0; char c; }",
     .struct [F "a" uchar, B "" .b1 false 0, F "c" uchar]),
   ("bx_u_zero_short", "struct { char a; short : 0; char c; }",
@@ -305,7 +308,7 @@ def layoutTable : List (String × String × Entry) := [
   ("bx_u_zero_i128", "struct { char a; __int128 : 0; char c; }",
     .struct [F "a" uchar, B "" .b16 true 0, F "c" uchar]),
   ("bx_u_zero_la16", "struct { char a; long_a16 : 0; char c; }",
-    .struct [F "a" uchar, B "" .b8 true 0 16, F "c" uchar]),
+    .struct [F "a" uchar, B "" .b8 true 0 (typeAlign := 16), F "c" uchar]),
   ("bx_p_named_char", "struct __attribute__((packed)) { char a; char b : 3; char c; }",
     .struct [F "a" uchar, B "b" .b1 false 3, F "c" uchar] (packed := true)),
   ("bx_p_named_short", "struct __attribute__((packed)) { char a; short b : 3; char c; }",
@@ -317,7 +320,7 @@ def layoutTable : List (String × String × Entry) := [
   ("bx_p_named_i128", "struct __attribute__((packed)) { char a; __int128 b : 3; char c; }",
     .struct [F "a" uchar, B "b" .b16 true 3, F "c" uchar] (packed := true)),
   ("bx_p_named_la16", "struct __attribute__((packed)) { char a; long_a16 b : 3; char c; }",
-    .struct [F "a" uchar, B "b" .b8 true 3 16, F "c" uchar] (packed := true)),
+    .struct [F "a" uchar, B "b" .b8 true 3 (typeAlign := 16), F "c" uchar] (packed := true)),
   ("bx_p_unnamed_char", "struct __attribute__((packed)) { char a; char : 3; char c; }",
     .struct [F "a" uchar, B "" .b1 false 3, F "c" uchar] (packed := true)),
   ("bx_p_unnamed_short", "struct __attribute__((packed)) { char a; short : 3; char c; }",
@@ -329,7 +332,7 @@ def layoutTable : List (String × String × Entry) := [
   ("bx_p_unnamed_i128", "struct __attribute__((packed)) { char a; __int128 : 3; char c; }",
     .struct [F "a" uchar, B "" .b16 true 3, F "c" uchar] (packed := true)),
   ("bx_p_unnamed_la16", "struct __attribute__((packed)) { char a; long_a16 : 3; char c; }",
-    .struct [F "a" uchar, B "" .b8 true 3 16, F "c" uchar] (packed := true)),
+    .struct [F "a" uchar, B "" .b8 true 3 (typeAlign := 16), F "c" uchar] (packed := true)),
   ("bx_p_zero_char", "struct __attribute__((packed)) { char a; char : 0; char c; }",
     .struct [F "a" uchar, B "" .b1 false 0, F "c" uchar] (packed := true)),
   ("bx_p_zero_short", "struct __attribute__((packed)) { char a; short : 0; char c; }",
@@ -341,7 +344,7 @@ def layoutTable : List (String × String × Entry) := [
   ("bx_p_zero_i128", "struct __attribute__((packed)) { char a; __int128 : 0; char c; }",
     .struct [F "a" uchar, B "" .b16 true 0, F "c" uchar] (packed := true)),
   ("bx_p_zero_la16", "struct __attribute__((packed)) { char a; long_a16 : 0; char c; }",
-    .struct [F "a" uchar, B "" .b8 true 0 16, F "c" uchar] (packed := true)),
+    .struct [F "a" uchar, B "" .b8 true 0 (typeAlign := 16), F "c" uchar] (packed := true)),
   ("bx_p_named_c_m16", "struct __attribute__((packed)) { char a; int b : 3; _Alignas(16) char c; }",
     .struct [F "a" uchar, B "b" .b4 true 3, F "c" uchar 16] (packed := true)),
   ("bx_p_named_ul1", "struct __attribute__((packed)) { char a; unsigned long b : 1; char c; }",
@@ -349,9 +352,9 @@ def layoutTable : List (String × String × Entry) := [
   ("bx_p_zero_ul", "struct __attribute__((packed)) { char a; unsigned long : 0; char c; }",
     .struct [F "a" uchar, B "" .b8 false 0, F "c" uchar] (packed := true)),
   ("bx_p_la16_alone", "struct __attribute__((packed)) { long_a16 b : 3; }",
-    .struct [B "b" .b8 true 3 16] (packed := true)),
+    .struct [B "b" .b8 true 3 (typeAlign := 16)] (packed := true)),
   ("bx_p_la16_c", "struct __attribute__((packed)) { char a; long_a16 b : 3; }",
-    .struct [F "a" uchar, B "b" .b8 true 3 16] (packed := true)),
+    .struct [F "a" uchar, B "b" .b8 true 3 (typeAlign := 16)] (packed := true)),
   ("h_f1", "struct { float a; }",
     .struct [F "a" .float]),
   ("h_f1_a8", "struct { float a; } __attribute__((aligned(8)))",
@@ -468,6 +471,32 @@ def layoutTable : List (String × String × Entry) := [
     .struct [F "c" uchar, F "v" .int128 (typeAlign := 8)] (packed := true)),
   ("s_c_i128a8_fx", "struct { char c; t_i128_a8 tail[]; }",
     .struct [F "c" uchar, X "tail" .int128 (typeAlign := 8)]),
+  ("bt_c_i128a8_65", "struct { char c; t_i128_a8 v : 65; }",
+    .struct [F "c" uchar, B "v" .b16 true 65 (typeAlign := 8)]),
+  ("bt_c_i128a8_3", "struct { char c; t_i128_a8 v : 3; }",
+    .struct [F "c" uchar, B "v" .b16 true 3 (typeAlign := 8)]),
+  ("bt_lc_i128a8_100", "struct { long a; char c; t_i128_a8 v : 100; }",
+    .struct [F "a" .long, F "c" uchar, B "v" .b16 true 100 (typeAlign := 8)]),
+  ("bt_i_la4_40", "struct { int i; t_long_a4 v : 40; }",
+    .struct [F "i" .int, B "v" .b8 true 40 (typeAlign := 4)]),
+  ("bt_c_la4_3", "struct { char c; t_long_a4 v : 3; }",
+    .struct [F "c" uchar, B "v" .b8 true 3 (typeAlign := 4)]),
+  ("bt_c_la4_62", "struct { char c; t_long_a4 v : 62; }",
+    .struct [F "c" uchar, B "v" .b8 true 62 (typeAlign := 4)]),
+  ("bt_c_i128a8_0", "struct { char c; t_i128_a8 : 0; char d; }",
+    .struct [F "c" uchar, B "" .b16 true 0 (typeAlign := 8), F "d" uchar]),
+  ("bt_c_la4_0", "struct { char c; t_long_a4 : 0; char d; }",
+    .struct [F "c" uchar, B "" .b8 true 0 (typeAlign := 4), F "d" uchar]),
+  ("bt_c_la4_u7", "struct { char c; t_long_a4 : 7; char d; }",
+    .struct [F "c" uchar, B "" .b8 true 7 (typeAlign := 4), F "d" uchar]),
+  ("bt_p_c_i128a8_65", "struct __attribute__((packed)) { char c; t_i128_a8 v : 65; }",
+    .struct [F "c" uchar, B "v" .b16 true 65 (typeAlign := 8)] (packed := true)),
+  ("bt_p_c_la4_0", "struct __attribute__((packed)) { char c; t_long_a4 : 0; char d; }",
+    .struct [F "c" uchar, B "" .b8 true 0 (typeAlign := 4), F "d" uchar] (packed := true)),
+  ("bu_i128a8_65", "union { t_i128_a8 v : 65; }",
+    .union [B "v" .b16 true 65 (typeAlign := 8)]),
+  ("bu_c_la4_40", "union { char c; t_long_a4 v : 40; }",
+    .union [F "c" uchar, B "v" .b8 true 40 (typeAlign := 4)]),
   ("s_arr_w16", "struct { struct { long a; } __attribute__((aligned(16))) e[1]; }",
     .struct [F "e" (.array (st [F "a" .long] (minAlign := 16)) 1)]),
   ("lb_c_i20", "struct { char a; int b : 20; }",
@@ -499,7 +528,7 @@ def layoutTable : List (String × String × Entry) := [
   ("lb_c_i128_1u", "struct { char a; __int128 : 1; }",
     .struct [F "a" uchar, B "" .b16 true 1]),
   ("lb_c_la16_1u", "struct { char a; long_a16 : 1; }",
-    .struct [F "a" uchar, B "" .b8 true 1 16]),
+    .struct [F "a" uchar, B "" .b8 true 1 (typeAlign := 16)]),
   ("lb_c_s1u", "struct { char a; short : 1; }",
     .struct [F "a" uchar, B "" .b2 true 1]),
   ("lb_c_ul1u_p", "struct __attribute__((packed)) { char a; unsigned long : 1; char b; }",
@@ -518,7 +547,7 @@ def predict (e : Entry) (item : String) : Except String String :=
   else if item == "alignof" then .ok (toString e.align)
   else if item.startsWith "offsetof." then
     match e.member (item.drop 9).toString with
-    | some (.field off _) | some (.flexible off _) => .ok (toString off)
+    | some (.field off _ _) | some (.flexible off _) => .ok (toString off)
     | _ => .error "no such field"
   else if item.startsWith "bits." then
     match e.member (item.drop 5).toString with
@@ -626,11 +655,11 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
   let x := Layout.union .amd64 ds
   (a.size, a.align, x.size, x.align) == (8, 8, 1, 1)
 -- `{char; long_a16 : 1}`: the over-aligned typedef places the bit-field at byte 16.
-#guard (both [.field .char, .bitfield .b8 true 1 false 16]).1 == (32, 16)
+#guard (both [.field .char, .bitfield .b8 true 1 false (typeAlign := 16)]).1 == (32, 16)
 -- `{char a; long_a16 b : 3; char c}`: b at bit 128, c at 17.
 #guard
-  let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 true 3 true 16, .field .char]
-  san t == (32, 16, 16) && members t == [.field 0 .char, .bitfield .b8 true 128 3 true, .field 17 .char]
+  let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 true 3 true (typeAlign := 16), .field .char]
+  san t == (32, 16, 16) && members t == [.field 0 .char 1, .bitfield .b8 true 128 3 true, .field 17 .char 1]
 
 -- Natural alignment 16 from a zero-length array and from an aligned empty member.
 #guard san (Layout.struct .aapcs64 [.field .long, .field (.array .int128 0)]) == (16, 16, 16)
@@ -642,21 +671,32 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 false 1 false, .field .char]
     (packed := true)
-  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char)
+  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char 1)
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .bitfield .b8 false 1, .field .char]
     (packed := true)
-  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char)
+  san t == (3, 1, 1) && (members t).getLast? == some (Member.field 2 .char 1)
 #guard san (Layout.struct .aapcs64 [.field .char, .bitfield .b8 false 0 false, .field .char]
   (packed := true)) == (16, 8, 8)
-#guard san (Layout.struct .aapcs64 [.field .char, .bitfield .b8 true 3 true 16, .field .char]
+#guard san (Layout.struct .aapcs64 [.field .char, .bitfield .b8 true 3 true (typeAlign := 16), .field .char]
   (packed := true)) == (3, 1, 1)
 
 -- A typedef's alignment on a field replaces the type's, lowering it too:
 -- `{char c; i128_a8 v}` (`typedef __int128 i128_a8 __attribute__((aligned(8)))`) has `v` at 8.
 #guard
   let t := Layout.struct .aapcs64 [.field .char, .field .int128 (typeAlign := 8)]
-  san t == (24, 8, 8) && (members t).getLast? == some (Member.field 8 .int128)
+  san t == (24, 8, 8) && (members t).getLast? == some (Member.field 8 .int128 8)
+-- A bit-field of a typedef that lowers the alignment: a 16-byte container at a multiple of 8
+-- (`{long a; char c; i128_a8 v : 100}` has `v` at bit 72, 24/8) and the typedef's alignment for
+-- the aggregate, natural alignment included.
+#guard
+  let t := Layout.struct .aapcs64 [.field .long, .field .char, .bitfield .b16 true 100 (typeAlign := 8)]
+  san t == (24, 8, 8) && (members t).getLast? == some (Member.bitfield .b16 true 72 100 true)
+#guard san (Layout.struct .aapcs64 [.field .char, .bitfield .b16 true 65 (typeAlign := 8)]) == (16, 8, 8)
+#guard san (Layout.struct .aapcs64 [.field .int, .bitfield .b8 true 40 (typeAlign := 4)]) == (12, 4, 4)
+-- The field keeps its declared (typedef) alignment, which packing does not reduce.
+#guard members (Layout.struct .aapcs64 [.field .char, .field .int128 (typeAlign := 8)] (packed := true))
+  == [.field 0 .char 1, .field 1 .int128 8]
 -- while `_Alignas` only raises it.
 #guard san (Layout.struct .aapcs64 [.field .char, .field .int128 8]) == (32, 16, 16)
 -- An array's natural alignment counts its element type's modifiers.
