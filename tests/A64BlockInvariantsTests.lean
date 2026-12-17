@@ -39,9 +39,12 @@ states:
 5. **the epilogues**: from a body state in which the body changed every register it may
    (`FnPart.mayWrite`, the caller-saved ones, NZCV) and the body area, the epilogue returns to
    `ra` with `sp = E`, `x19`–`x29` and `x30` equal to their entry values, and memory
-   byte-identical to its state before the epilogue (`AfterLeave`, `leaveClobbers`); `x30` is
-   unchanged across a recordless frame;
-6. **the CFI**: the fragments' `.cfi_*` directives are interpreted alongside the run
+   byte-identical to its state before the epilogue (`AfterLeave`, `leaveClobbers`);
+6. **the live unwind registers**: in a recordless frame, at every instruction boundary of every
+   run (prologue, epilogues, general-purpose save, `va_start`), live `x30` is the entry LR and
+   live `x29` the caller's, checked directly, independently of the CFI (`lrProblems`; a fragment
+   that spills LR, changes `x30` and reloads it is a negative);
+7. **the CFI**: the fragments' `.cfi_*` directives are interpreted alongside the run
    (`CfiRows.interp`, from the AArch64 CIE `sp + 0`), and at every instruction boundary (of
    `va_start` too, with the body's row) the CFA the row computes (`sp`/`x29` + offset) is `E`,
    each of `x19`–`x30` with a rule has its entry value at `CFA + off` (at or above `sp`), and
@@ -220,6 +223,18 @@ def alignProblems (r : Run) : List String :=
   | some st => [s!"sp = {sp st.data} is not 16-byte aligned at pc {st.pc}"]
   | none => []
 
+/-- In a recordless frame, live `x30` is the entry LR and live `x29` the caller's at **every**
+boundary of the run, checked directly rather than through the CFI (a rule that recovers LR from a
+spill slot would otherwise pass a fragment that changes `x30` in between). -/
+def lrProblems (g : Geometry) (ra x29 : UInt64) (r : Run) : List String :=
+  if g.record then [] else
+  (match r.states.toList.find? (fun st => gpr st.data .X30 != ra) with
+    | some st => [s!"x30 is not the entry LR at pc {st.pc} in a recordless frame"]
+    | none => []) ++
+  (match r.states.toList.find? (fun st => gpr st.data .X29 != x29) with
+    | some st => [s!"x29 is not the caller's at pc {st.pc} in a recordless frame"]
+    | none => [])
+
 /-! ### CFI -/
 
 /-- The AArch64 CIE row: CFA = `sp + 0`, every register unchanged. -/
@@ -349,6 +364,7 @@ def checkEnter (c : CheckedFrameConfig) (ctx : Ctx) (wins : List Window) (s0 : M
       memProblems wins (cells.map fun (a, _, _) => (a, 8)) r.first s ++
       writeProblems (cells.map fun (a, _, _) => (a, 8)) r ++
       alignProblems r ++ cfiProblems ctx cie f r ++
+      lrProblems g ctx.ra (gpr ctx.entry .X29) r ++
       need (sp s == B) s!"sp in the body is {sp s}, not B = {B}" ++
       (match g.fpToCfa with
         | some k => need (gpr s .X29 == ctx.E - k.toUInt64) "x29 is not E - fpToCfa"
@@ -394,6 +410,7 @@ def checkEpi (c : CheckedFrameConfig) (ctx : Ctx) (wins : List Window) (row : Ro
     regProblems g.leaveClobbers s s' ++
       (regProblems f.clobbers s s').map ("the fragment's declared clobbers: " ++ ·) ++
       memProblems wins [] s s' ++ writeProblems [] r ++ alignProblems r ++
+      lrProblems g ctx.ra (gpr ctx.entry .X29) r ++
       cfiProblems ctx row f r ++
       need (sp s' == ctx.E) "sp is not restored to E" ++
       need (gpr s' .X30 == ctx.ra) "x30 is not ra" ++
@@ -411,6 +428,7 @@ def checkGpSave (g : Geometry) (ctx : Ctx) (wins : List Window) (s0 : MachineDat
   | .ok r =>
     let cells := (gpExpected g).map fun (reg, k) => (ctx.E - k.toUInt64, gpr s reg)
     regProblems {} s r.final.data ++ alignProblems r ++
+      lrProblems g ctx.ra (gpr ctx.entry .X29) r ++
       memProblems wins (cells.map fun (a, _) => (a, 8)) s r.final.data ++
       writeProblems (cells.map fun (a, _) => (a, 8)) r ++
       cells.filterMap fun (a, v) =>
@@ -456,7 +474,7 @@ def checkVaStart (g : Geometry) (ctx : Ctx) (wins homes : List Window) (bodyRow 
     return regProblems (StartOps.clobbers v.ops) s s' ++ memProblems wins [(dst, 32)] s s' ++
       writeProblems [(dst, 32)] r ++
       (writeProblems homes r).map ("va_start, outside the body area and the buffer: " ++ ·) ++
-      alignProblems r ++ cfi ++ fields
+      alignProblems r ++ lrProblems g ctx.ra (gpr ctx.entry .X29) r ++ cfi ++ fields
 
 /-- The `va_start` destinations for a frame of geometry `g`, each with its kind: its local slots
 of at least 32 bytes and alignment 8, `sp + 0`, `sp + 16352`, `sp + 16360`, `sp + 32776`, with a
@@ -621,6 +639,7 @@ def negatives : G (List (String × Bool)) := do
       slots := [{ size := 48 }, { size := 8, purpose := .outgoingArgs }], start := some ⟨2, 0⟩ }
   let some c := checked cfg | return [("configs", false)]
   let some cl := checked { leaf := true, saved := [.x19] } | return [("configs", false)]
+  let some cv := checked { leaf := true, start := some ⟨7, 0⟩ } | return [("configs", false)]
   let g := geometry cfg
   let mut found : Array Bool := #[]
   let mut clean := true
@@ -688,6 +707,17 @@ def negatives : G (List (String × Bool)) := do
     let psb ← bodyRandomise g pctx pwins ps1
     hits := hits.push !(checkEpi c pctx pwins bodyRow psb
       (prependInstr (epilogue c) autiasp)).isEmpty
+    -- a recordless prologue that spills LR into x7's save-area cell (with a CFI rule recovering
+    -- it from there), changes x30, reloads it and then stores x7 there: only the direct live-LR
+    -- check sees x30 change
+    let ev := enter cv
+    let k := (geometry cv.cfg).N - 8
+    let n := ev.prog.length
+    let spill : AArch64Asm.Fragment :=
+      { ev with
+        prog := ev.prog ++ [strSp .X30 k, addImm (xs .X30) (xs .X30) 4, ldrSp .X30 k, strSp .X7 k]
+        cfi := ev.cfi ++ [(n + 1, .offset 30 (-8)), (n + 3, .restore 30)] }
+    hits := hits.push !(checkEnter cv ctx wins s0 spill).1.isEmpty
     -- an epilogue not declaring a register it reloads
     let epi := epilogue c
     hits := hits.push !(checkEpi c ctx wins bodyRow sb
@@ -698,7 +728,8 @@ def negatives : G (List (String × Bool)) := do
     "x29 moved and restored in va_start", "required va_start destination refused",
     "paciasp in the prologue, pointer authentication on",
     "paciasp in a recordless prologue, pointer authentication on",
-    "autiasp in the epilogue, pointer authentication on", "undeclared epilogue clobbers"]
+    "autiasp in the epilogue, pointer authentication on",
+    "recordless LR spilled, changed and reloaded", "undeclared epilogue clobbers"]
   let mut res := names.zip found.toList ++ [("(the unbroken va_start in the negative frame passes)", clean)]
   if names.length != found.size then res := res ++ [("negative test count", false)]
   return res
