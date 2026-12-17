@@ -10,8 +10,10 @@
 #   files share an ID, no <dir> has a compiler.txt without its results.tsv, and the baseline
 #   tables (BASELINES) are present;
 # * every row of every tests/aarch64/abi/*/results.tsv belongs to a known probe: one the Lean
-#   tests assert (COVERED), one a later step will (PENDING, with the step), or one that is not an
-#   ABI fact (EXCLUDED, with the reason);
+#   tests assert (COVERED: the layout rows against `layoutTable`; ASSERTED: the passing rows
+#   against the AAPCS64 classifier, each by the Lean definition named, which must exist), one a
+#   later step will (PENDING, with the step), or one that is not an ABI fact (EXCLUDED, with the
+#   reason);
 # * the TSVs of the GCC versions agree on every row outside EXCLUDED, except the differences
 #   listed, each with its reason and every compiler's value, in
 #   tests/aarch64/abi/differences.tsv (every listed difference is a real one, and every
@@ -32,7 +34,9 @@
 #   (and every listed row is one that is not `ok`);
 # * the Lean table's generated part is what tests/aarch64/abi/c2lean.py makes of the generator's
 #   declarations (types.h), so every case has an entry with the generator's C declaration, and
-#   no entry is stale.
+#   no entry is stale; every type an `arg` or `ret` row names has an entry;
+# * the Lean table of narrowcall.c's functions (`narrowTable`, what each does with narrow
+#   integers, for the `asm` rows) has exactly its functions, each with its C text.
 # After a new probe run (tests/aarch64/abi/run.sh, see docs/CALLS.md), copy each compiler's
 # results.tsv and compiler.txt into tests/aarch64/abi/<dir>/, and run this script; after a
 # change to gen.py, run it with --write, which regenerates the Lean table.
@@ -45,11 +49,14 @@ LEAN = os.path.join(ROOT, 'tests', 'A64AbiTsvTests.lean')
 
 # probe -> the Lean table that asserts its rows.
 COVERED = {'layout': 'layoutTable'}
-# probe -> the step that adds its assertions.
-PENDING = {
-    'arg': '17.6', 'callee': '17.6', 'ret': '17.6', 'retcaller': '17.6',
-    'psabi': '17.6', 'asm': '17.6', 'va': '17.7',
+# probe -> the Lean definition that asserts its rows against the classifier
+# (`AArch64Asm.Call.classify`; tests/A64AbiTsvTests.lean, "The passing half").
+ASSERTED = {
+    'arg': 'argCaseFailures', 'ret': 'retFailure', 'callee': 'passingFailures',
+    'retcaller': 'passingFailures', 'psabi': 'noteRule', 'asm': 'asmFailures',
 }
+# probe -> the step that adds its assertions.
+PENDING = {'va': '17.7'}
 # probe -> why its rows are not ABI facts (and are not compared between compilers).
 EXCLUDED = {
     'argcopy': 'frame offsets of the caller\'s argument copies, not ABI',
@@ -126,8 +133,9 @@ for d in BASELINES:
 # Every probe is known.
 for d, rows in tsvs.items():
     for probe in sorted({k[0] for k in rows}):
-        if probe not in COVERED and probe not in PENDING and probe not in EXCLUDED and probe != 'unsupported':
-            err(f'{d}: unknown probe {probe!r} (add it to COVERED, PENDING or EXCLUDED)')
+        if probe not in COVERED and probe not in ASSERTED and probe not in PENDING \
+                and probe not in EXCLUDED and probe != 'unsupported':
+            err(f'{d}: unknown probe {probe!r} (add it to COVERED, ASSERTED, PENDING or EXCLUDED)')
 
 # The generator's declarations, and what it generates for each compiler: every type, less those
 # the compiler rejected (its `unsupported` rows, which run.sh got by rerunning gen.py with
@@ -325,6 +333,29 @@ for probe, tname in COVERED.items():
         elif ' '.join(decls[c].split()) != ' '.join(text.split()):
             err(f'{tname}: {c} is declared {text!r}, gen.py has {decls[c]!r}')
 
+# The passing rows' Lean checks exist, and every type an arg or ret row names has an entry.
+for probe, name in sorted(ASSERTED.items()):
+    if not re.search(r'^def ' + name + r'\b', lean, re.M):
+        err(f'{LEAN}: no definition {name}, which asserts the {probe} rows')
+entries = table('layoutTable')
+for d, rows in tsvs.items():
+    for k in rows:
+        tys = [k[2].split(':')[1]] if k[0] == 'arg' and ':' in k[2] else [k[2]] if k[0] == 'ret' else []
+        for t in tys:
+            if t not in entries: err(f'{d}: {k} names {t!r}, which has no layoutTable entry')
+
+# narrowTable has exactly narrowcall.c's functions, each with its C text (one line each).
+nlines = {}
+for line in open(os.path.join(ABI, 'narrowcall.c')):
+    m = re.match(r'^[A-Za-z_][A-Za-z_ ]*?\b([a-z]_[a-z0-9_]+)\([^;{]*\)\s*\{.*\}$', line.rstrip('\n'))
+    if m: nlines[m.group(1)] = line.rstrip('\n')
+if set(nlines) != asmfns: err(f'narrowcall.c: a function is not on one line ({sorted(asmfns - set(nlines))})')
+narrow = table('narrowTable')
+for f in sorted(set(nlines) - set(narrow)): err(f'narrowTable: no entry for narrowcall.c function {f}')
+for f in sorted(set(narrow) - set(nlines)): err(f'narrowTable: {f} is not a function of narrowcall.c')
+for f in sorted(set(narrow) & set(nlines)):
+    if narrow[f] != nlines[f]: err(f'narrowTable: {f} is {narrow[f]!r}, narrowcall.c has {nlines[f]!r}')
+
 counts = {}
 for rows in tsvs.values():
     for k in rows: counts[k[0]] = counts.get(k[0], 0) + 1
@@ -332,6 +363,7 @@ for e in errors: print(f'check-abi-tsv: {e}', file=sys.stderr)
 if errors:
     sys.exit(f'check-abi-tsv: {len(errors)} problems')
 print(f'check-abi-tsv: {len(tsvs)} compilers ({", ".join(names)}), agreeing; '
-      + '; '.join(f'{p}: {counts.get(p, 0)} rows in all, asserted by {t}' for p, t in COVERED.items())
+      + '; '.join(f'{p}: {counts.get(p, 0)} rows in all, asserted by {t}'
+                  for p, t in list(COVERED.items()) + sorted(ASSERTED.items()))
       + '; pending: ' + ', '.join(f'{p} ({s})' for p, s in sorted(PENDING.items()))
       + '; excluded: ' + ', '.join(sorted(EXCLUDED)))

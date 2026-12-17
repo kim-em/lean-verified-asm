@@ -3,6 +3,8 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import VerifiedAsm.Call.Types
+import AArch64Asm.Call.Classify
+import Std.Data.HashMap
 
 /-!
 # The AAPCS64 probe tables as test assertions
@@ -20,12 +22,14 @@ entry). `layoutFailures` reads every TSV and checks
 every `layout` row against that layout; a row whose case has no entry, or whose item it does
 not know, fails. The probe prints `sizeof`, `alignof` and every named member's offset or
 bit mask, and `scripts/check-abi-tsv.py` checks that each TSV has exactly the rows the generator
-expects, so no assertion can be lost by a missing row. The passing half (the `arg`, `ret` and `va` rows, against the AAPCS64
-classifier) is milestone 17's step 17.6. `scripts/check-abi-tsv.py` also checks that the
-TSVs of different GCC versions agree.
+expects, so no assertion can be lost by a missing row. `passingFailures`, the passing half
+(step 17.6), checks every `arg`, `ret`, `callee`, `retcaller`, `psabi` and `asm` row against
+the AAPCS64 classifier, `AArch64Asm.Call.classify` (below, "The passing half"); the `va` rows
+are step 17.7's. `scripts/check-abi-tsv.py` also checks that the TSVs of different GCC versions
+agree.
 
 The `#guard`s at the end are the fixed layout cases of the plan's step 17.2, each against both
-rule sets where they differ.
+rule sets where they differ; the classifier's fixed cases are in `tests/A64CallTests.lean`.
 -/
 
 namespace A64AbiTsvTests
@@ -594,8 +598,466 @@ def layoutFailures : IO (List String) := do
   if rows == 0 then fails := fails.push "no layout rows"
   return fails.toList
 
+/-! ## The passing half (plan step 17.6)
+
+Every `arg`, `ret`, `callee`, `retcaller`, `psabi` and `asm` row is checked against the
+AAPCS64 classifier, `AArch64Asm.Call.classify`. (The `va` rows, the `va_list` after
+`va_start`, are step 17.7's.)
+
+* An `arg` row's item is `INDEX:TYPE`, or `INDEX:TYPE:unnamed` for an unnamed argument, as the
+  generator writes it (`scripts/check-abi-tsv.py` checks that each TSV has exactly the
+  generator's rows), so the rows of a case give its signature: the named parameters, then the
+  unnamed arguments, every type from `layoutTable`. Each row's value is the location `classify`
+  gives that argument, in the probe's notation (`predictArg`). A case that `classify` refuses
+  (`.error .fp`) is checked argument by argument: an argument whose stage B is `.error .fp` must
+  have a row in FP registers (`fp(…)` or `q…`), and the others must be where `classify` puts them
+  in the signature without those arguments. AAPCS64 assigns FP registers with NSRN, apart from
+  NGRN and NSAA, and in the probes every FP argument is in a register, as its row shows.
+* A `ret` row is the location of the result of `T f(void)`, or a refusal (`.error .fp`) with a
+  row in FP registers.
+* A `callee` or `retcaller` row is `ok` (or listed in `tests/aarch64/abi/unresolved.tsv`): GCC's
+  compiled callee read the arguments, or its compiled caller the result, from the locations its
+  rows give, which are `classify`'s. So `classify`'s locations are where GCC's code reads, not
+  only where GCC's calls put them.
+* A `psabi` row, a note that GCC printed for a translation unit of a case, is one of the three
+  kinds the probes give, each a GCC-compatibility rule that `gccRulesOf` reports for the type it
+  names (or, for an anonymous type, for a type of the case): `bitfieldAlign` (GCC 9.1),
+  `hfaZeroWidth` (12.1) and `packedBitfield` (13.1).
+* An `asm` row is a function of `tests/aarch64/abi/narrowcall.c` (`narrowTable`), and its
+  instructions agree with where `classify` passes each narrow integer and with `valueBits`:
+  callers neither extend a narrow argument in its register nor store more than its size on the
+  stack; callees extend it from exactly its value bits (`_Bool`'s 8 included) or load exactly
+  its size; callees do not extend a narrow result.
+-/
+
+open AArch64Asm.Call
+
+mutual
+/-- The bytes of a `t` that hold named data, as a bit mask (bit `i` for byte `i`): those of its
+scalars and named bit-fields, so not padding, unnamed bit-fields, zero-length arrays and
+flexible array members. They are the bytes the probe's value masks set (`gen.py`). -/
+def dataMask : CType → Nat
+  | .scalar s => (1 <<< s.size) - 1
+  | .array e n _ =>
+      if e.size = 0 then 0 else
+      (List.range n).foldl (fun acc i => acc ||| (dataMask e <<< (i * e.size))) 0
+  | .agg _ _ _ ms _ => dataMaskList ms
+def dataMaskList : List Member → Nat
+  | [] => 0
+  | .field o t _ _ :: ms => (dataMask t <<< o) ||| dataMaskList ms
+  | .bitfield _ _ bo w named :: ms =>
+      (if named && w > 0 then ((1 <<< ((bo + w + 7) / 8 - bo / 8)) - 1) <<< (bo / 8) else 0) |||
+        dataMaskList ms
+  | .flexible .. :: ms => dataMaskList ms
+end
+
+/-- Whether doubleword `j` of a `t` holds named data (otherwise the probe prints `pad`). -/
+def sigChunk (t : CType) (j : Nat) : Bool := (dataMask t >>> (8 * j)) &&& 0xff != 0
+
+/-- How many of the chunk addresses `cs` continue a run from `a`, 8 bytes apart. -/
+def runLen (a : Nat) : List (Option Nat) → Nat
+  | some b :: cs => if b = a + 8 then runLen b cs + 1 else 0
+  | _ => 0
+
+theorem runLen_le (a : Nat) (cs : List (Option Nat)) : runLen a cs ≤ cs.length := by
+  induction cs generalizing a with
+  | nil => simp [runLen]
+  | cons c cs ih =>
+    cases c with
+    | none => simp [runLen]
+    | some b =>
+      simp only [runLen, List.length_cons]
+      split
+      · have := ih b; omega
+      · omega
+
+/-- The probe's notation for chunks at the addresses `cs` (`none` for one with no named data,
+`pad`): a run of consecutive chunks from `a` is `PRE a..END`, `END` being `last` of the run's
+last chunk address. -/
+def fmtRuns (pre : String) (last : Nat → Nat) : List (Option Nat) → List String
+  | [] => []
+  | none :: cs => "pad" :: fmtRuns pre last cs
+  | some a :: cs =>
+      let n := runLen a cs
+      (s!"{pre}{a}" ++ (if n = 0 then "" else s!"..{last (a + 8 * n)}")) ::
+        fmtRuns pre last (cs.drop n)
+termination_by cs => cs.length
+decreasing_by all_goals simp_wf; all_goals (try have := runLen_le a cs); all_goals omega
+
+/-- The probe's notation for registers `rs` holding a `t`. -/
+def fmtRegs (t : CType) (rs : List Nat) : String :=
+  ",".intercalate (rs.zipIdx.map fun (r, j) => if sigChunk t j then s!"x{r}" else "pad")
+
+/-- What the probe prints for an argument of type `t` at `loc`. -/
+def predictArg (t : CType) (loc : ArgLoc) : String :=
+  if dataMask t = 0 then (if t.size = 0 then "none" else "nosig") else
+  match loc with
+  | .regs rs => fmtRegs t rs
+  | .stack off => ",".intercalate <| fmtRuns "sp+" (· + 7) <|
+      (List.range ((t.size + 7) / 8)).map fun j => if sigChunk t j then some (off + 8 * j) else none
+  | .ref (.reg r) => s!"ref(x{r})"
+  | .ref (.stack off) => s!"ref(sp+{off})"
+
+/-- What the probe prints for a result of type `t` at `loc`; a run in the `x8` buffer ends at
+the result's last byte. -/
+def predictRet (t : CType) (loc : RetLoc) : String :=
+  if dataMask t = 0 then (if t.size = 0 then "none" else "nosig") else
+  match loc with
+  | .void => "none"
+  | .regs rs => fmtRegs t rs
+  | .indirect => ",".intercalate <| fmtRuns "mem(x8)+" (fun e => e + min 8 (t.size - e) - 1) <|
+      (List.range ((t.size + 7) / 8)).map fun j => if sigChunk t j then some (8 * j) else none
+
+/-- A location in the SIMD and FP registers, as the probe prints it. -/
+def isFpRow (v : String) : Bool := v.startsWith "fp(" || v.startsWith "q"
+
+/-- The type of a probed type name, as an argument or result (an `aligned` typedef of a scalar
+passes as the scalar). -/
+def typeOf (n : String) : Option CType := (layoutTable.find? (·.1 == n)).map (·.2.2.ctype)
+
+/-- Whether stage B refuses `t` as floating point. -/
+def refusedFp (t : CType) : Bool := match marshal t with | .error .fp => true | _ => false
+
+/-- An argument row: its index, type name, whether it is unnamed, and its value. -/
+structure ArgRow where
+  idx : Nat
+  ty : String
+  unnamed : Bool
+  value : String
+  deriving Inhabited
+
+def parseArgItem (item value : String) : Option ArgRow :=
+  match item.splitOn ":" with
+  | [i, t] => i.toNat?.map fun n => ⟨n, t, false, value⟩
+  | [i, t, "unnamed"] => i.toNat?.map fun n => ⟨n, t, true, value⟩
+  | _ => none
+
+/-- The failures of the `arg` rows of one case, against `classify`. -/
+def argCaseFailures (case : String) (rows : Array ArgRow) : List String :=
+  let rows := (rows.qsort (·.idx < ·.idx)).toList
+  if rows.map (·.idx) != List.range rows.length then [s!"{case}: argument rows not numbered 0..n-1"]
+  else if (rows.dropWhile (!·.unnamed)).any (!·.unnamed) then [s!"{case}: a named argument after an unnamed one"]
+  else match rows.mapM (fun r => (typeOf r.ty).map (r, ·)) with
+  | none => [s!"{case}: an argument type has no layoutTable entry"]
+  | some rs =>
+    let classifyRows (rs : List (ArgRow × CType)) :=
+      classify { ret := none, params := (rs.filter (!·.1.unnamed)).map (·.2),
+                 variadic := case.startsWith "va." } ((rs.filter (·.1.unnamed)).map (·.2))
+    let compare (rs : List (ArgRow × CType)) (l : CallLayout) : List String :=
+      if l.args.length != rs.length then [s!"{case}: {l.args.length} arguments placed, {rs.length} rows"]
+      else (rs.zip l.args).filterMap fun ((r, t), a) =>
+        let v := predictArg t a.loc
+        if v == r.value then none else some s!"{case} {r.idx}:{r.ty}: GCC {r.value}, classify {v}"
+    match classifyRows rs with
+    | .ok l => compare rs l
+    | .error e =>
+      let (fp, gp) := rs.partition (refusedFp ·.2)
+      if e != .fp || fp.isEmpty then [s!"{case}: classify refuses it ({repr e}) with no FP argument"]
+      else
+        (fp.filterMap fun (r, _) =>
+          if isFpRow r.value then none
+          else some s!"{case} {r.idx}:{r.ty}: GCC {r.value}, classify refuses it as FP") ++
+        match classifyRows gp with
+        | .ok l => compare gp l
+        | .error e => [s!"{case}: classify refuses it ({repr e}) without its FP arguments"]
+
+/-- The failures of a `ret` row: the result of `t f(void)`. -/
+def retFailure (case tn value : String) : Option String :=
+  match typeOf tn with
+  | none => some s!"{case}: {tn} has no layoutTable entry"
+  | some t =>
+    match classify { ret := some t, params := [] } with
+    | .ok l =>
+        let v := predictRet t l.ret
+        if v == value then none else some s!"{case}: GCC {value}, classify {v}"
+    | .error .fp =>
+        if isFpRow value then none else some s!"{case}: GCC {value}, classify refuses it as FP"
+    | .error e => some s!"{case}: classify refuses it ({repr e})"
+
+/-- The kind of `-Wpsabi` note a `psabi` row is, by the GCC release it names. -/
+def noteRule (note : String) : Option A64GccRule :=
+  if note.endsWith "changed in GCC 9.1" then some .bitfieldAlign
+  else if note.endsWith "changed in GCC 12.1" then some .hfaZeroWidth
+  else if note.endsWith "changed in GCC 13.1" then some .packedBitfield
+  else none
+
+/-- The probed type a note names (`‘t_NAME’`), if it names one. -/
+def noteType (note : String) : Option String :=
+  match note.splitOn "‘t_" with
+  | [_, rest] => some (rest.splitOn "’").head!
+  | _ => none
+
+/-! ### Narrow arguments and results in GCC's code (`narrowcall.c`) -/
+
+/-- What a function of `narrowcall.c` does with narrow integers. -/
+inductive NarrowFn where
+  /-- It calls `callee` with arguments of the types `args`. -/
+  | caller (callee : String) (args : List CType)
+  /-- It receives parameters of the types `params`. -/
+  | callee (params : List CType)
+  /-- It returns a `ret` (taking two `long`s). -/
+  | result (ret : CType)
+
+/-- The functions of `tests/aarch64/abi/narrowcall.c`, with their C text
+(`scripts/check-abi-tsv.py` checks that they are exactly its functions). -/
+def narrowTable : List (String × String × NarrowFn) := [
+  ("c_s8", "void c_s8(long x, long y) { k_s8((signed char)(x + y)); }", .caller "k_s8" [.char]),
+  ("c_u8", "void c_u8(long x, long y) { k_u8((unsigned char)(x + y)); }", .caller "k_u8" [uchar]),
+  ("c_s16", "void c_s16(long x, long y) { k_s16((short)(x + y)); }", .caller "k_s16" [.short]),
+  ("c_u16", "void c_u16(long x, long y) { k_u16((unsigned short)(x + y)); }",
+    .caller "k_u16" [ushort]),
+  ("c_s32", "void c_s32(long x, long y) { k_s32((int)(x + y)); }", .caller "k_s32" [.int]),
+  ("c_u32", "void c_u32(long x, long y) { k_u32((unsigned)(x + y)); }", .caller "k_u32" [uint]),
+  ("c_b", "void c_b(long x, long y) { k_b((_Bool)(x & y)); }", .caller "k_b" [.bool]),
+  ("c_stack", "void c_stack(long x, long y) { k_stack(0, 0, 0, 0, 0, 0, 0, 0, (signed char)(x + y), (short)(x - y), (int)(x * y)); }",
+    .caller "k_stack" (List.replicate 8 .long ++ [.char, .short, .int])),
+  ("e_s8", "long e_s8(signed char a) { return a; }", .callee [.char]),
+  ("e_u8", "long e_u8(unsigned char a) { return a; }", .callee [uchar]),
+  ("e_s16", "long e_s16(short a) { return a; }", .callee [.short]),
+  ("e_s32", "long e_s32(int a) { return a; }", .callee [.int]),
+  ("e_u32", "long e_u32(unsigned a) { return a; }", .callee [uint]),
+  ("e_b", "long e_b(_Bool a) { return a; }", .callee [.bool]),
+  ("e_stack", "long e_stack(long a, long b, long c, long d, long e, long f, long g, long h, signed char i, short j, int k) { return i + j + k; }",
+    .callee (List.replicate 8 .long ++ [.char, .short, .int])),
+  ("r_s8", "signed char r_s8(long x, long y) { return x + y; }", .result .char),
+  ("r_u8", "unsigned char r_u8(long x, long y) { return x + y; }", .result uchar),
+  ("r_s16", "short r_s16(long x, long y) { return x + y; }", .result .short),
+  ("r_s32", "int r_s32(long x, long y) { return x + y; }", .result .int),
+  ("r_b", "_Bool r_b(long x, long y) { return x & y; }", .result .bool)
+]
+
+/-- An instruction of an `asm` row: its mnemonic and operands (a memory operand `[…]` whole). -/
+structure Insn where
+  mn : String
+  ops : List String
+  deriving Inhabited
+
+def joinMem : List String → List String
+  | [] => []
+  | o :: os =>
+      if o.startsWith "[" && !o.endsWith "]" then
+        match os with
+        | p :: ps => joinMem ((o ++ ", " ++ p) :: ps)
+        | [] => [o]
+      else o :: joinMem os
+termination_by os => (os.length, os.headD "" |>.length)
+decreasing_by all_goals simp_wf; all_goals omega
+
+def parseInsn (s : String) : Insn :=
+  match s.splitOn " " with
+  | [] => ⟨"", []⟩
+  | mn :: rest => ⟨mn, joinMem ((" ".intercalate rest).splitOn ", " |>.filter (· != ""))⟩
+
+/-- The number of a register operand `wN` or `xN`. -/
+def regNum (o : String) : Option Nat :=
+  if o.startsWith "w" || o.startsWith "x" then (o.drop 1).toString.toNat? else none
+
+/-- Whether the instruction writes its first operand. -/
+def Insn.writes (i : Insn) : Bool :=
+  !(i.mn.startsWith "st" || ["tst", "cmp", "cmn", "b", "bl", "br", "blr", "ret", "cbz", "cbnz"].contains i.mn)
+
+def Insn.writesReg (i : Insn) (r : Nat) : Bool := i.writes && (i.ops.head? >>= regNum) == some r
+
+def Insn.readsReg (i : Insn) (r : Nat) : Bool :=
+  ((if i.writes then i.ops.drop 1 else i.ops).any fun o => regNum o == some r)
+
+def Insn.writesSp (i : Insn) : Bool := i.writes && i.ops.head? == some "sp"
+
+/-- The `[sp]` or `[sp, N]` offset of a memory operand. -/
+def spOffset (o : String) : Option Nat :=
+  if o == "[sp]" then some 0
+  else if o.startsWith "[sp, " && o.endsWith "]" then
+    ((o.drop 5).dropEnd 1).toString.replace "#" "" |>.toNat?
+  else none
+
+def immediate (o : String) : Option Nat :=
+  let o := o.replace "#" ""
+  if o.startsWith "0x" then
+    (o.drop 2).toString.toList.foldl (fun acc c => acc.bind fun n =>
+      if c.isDigit then some (16 * n + (c.toNat - '0'.toNat))
+      else if 'a' ≤ c && c ≤ 'f' then some (16 * n + (c.toNat - 'a'.toNat + 10)) else none) (some 0)
+  else o.toNat?
+
+/-- The value bits and signedness an extension instruction extends from, if it is one. -/
+def Insn.extension (i : Insn) : Option (Nat × Bool) :=
+  match i.mn with
+  | "sxtb" => some (8, true) | "sxth" => some (16, true) | "sxtw" => some (32, true)
+  | "uxtb" => some (8, false) | "uxth" => some (16, false) | "uxtw" => some (32, false)
+  | "and" =>
+      match i.ops.getLast? >>= immediate with
+      | some 255 => some (8, false) | some 65535 => some (16, false)
+      | some 4294967295 => some (32, false) | _ => none
+  | "sbfx" | "ubfx" | "sbfiz" | "ubfiz" => some (0, i.mn.startsWith "s")
+  | "mov" => if i.ops.length == 2 && (i.ops.head?.map (·.startsWith "w")) == some true &&
+      i.ops.head? == i.ops[1]? then some (32, false) else none
+  | _ => none
+
+/-- Whether a scalar type is signed. -/
+def signedTy : CType → Bool
+  | .scalar (.int _ s) | .scalar (.int128 s) => s
+  | _ => false
+
+def valueBitsOf : CType → Nat
+  | .scalar s => valueBits s
+  | t => 8 * t.size
+
+/-- The load or store mnemonics that move exactly `n` bytes (`w`-register forms for 4). -/
+def widthMn (store signed : Bool) (n : Nat) : List String :=
+  match store, n, signed with
+  | true, 1, _ => ["strb"] | true, 2, _ => ["strh"] | true, 4, _ => ["str"] | true, _, _ => ["str"]
+  | false, 1, true => ["ldrsb"] | false, 1, false => ["ldrb"]
+  | false, 2, true => ["ldrsh"] | false, 2, false => ["ldrh"]
+  | false, 4, _ => ["ldr", "ldrsw"] | false, _, _ => ["ldr"]
+
+/-- Whether `i` moves exactly `n` bytes between a register and `[sp, off]`. -/
+def Insn.movesAt (i : Insn) (store signed : Bool) (n off : Nat) : Bool :=
+  (widthMn store signed n).contains i.mn && (i.ops[1]? >>= spOffset) == some off &&
+    (if n = 4 then i.ops.head?.map (·.startsWith "w") == some true
+     else if n = 8 then i.ops.head?.map (·.startsWith "x") == some true else true)
+
+/-- The failures of an `asm` row. -/
+def asmFailures (fn text : String) (f : NarrowFn) : List String :=
+  let insns := (text.splitOn "; ").map parseInsn
+  match f with
+  | .caller callee args =>
+    match classify { ret := none, params := args } with
+    | .error e => [s!"{fn}: classify refuses it ({repr e})"]
+    | .ok l =>
+      match insns.findIdx? (fun i => (i.mn == "b" || i.mn == "bl") && i.ops == [callee]) with
+      | none => [s!"{fn}: no call to {callee}"]
+      | some k =>
+        let pre := insns.take k
+        -- the stores that the call sees: after the last write to sp
+        let tail := (pre.reverse.takeWhile (!·.writesSp)).reverse
+        l.args.filterMap fun a =>
+          let n := a.ty.size
+          match a.loc with
+          | .regs [r] =>
+              match pre.reverse.find? (·.writesReg r) with
+              | none => some s!"{fn}: x{r} is not set"
+              | some i => if n < 8 && i.extension.isSome
+                  then some s!"{fn}: the caller extends x{r} ({i.mn})" else none
+          | .stack off =>
+              if tail.any (·.movesAt true false n off) then none
+              else some s!"{fn}: no {n}-byte store to [sp, {off}]"
+          | _ => some s!"{fn}: an argument not in one register or a stack slot"
+  | .callee params =>
+    match classify { ret := none, params } with
+    | .error e => [s!"{fn}: classify refuses it ({repr e})"]
+    | .ok l =>
+      let head := insns.takeWhile (!·.writesSp)
+      l.args.filterMap fun a =>
+        let n := a.ty.size
+        if n ≥ 8 then none else
+        match a.loc with
+        | .regs [r] =>
+            match insns.find? (·.readsReg r) with
+            | none => some s!"{fn}: x{r} is not read"
+            | some i =>
+                if i.extension == some (valueBitsOf a.ty, signedTy a.ty) then none
+                else some s!"{fn}: the callee does not extend x{r} from {valueBitsOf a.ty} bits first ({i.mn})"
+        | .stack off =>
+            if head.any (·.movesAt false (signedTy a.ty) n off) then none
+            else some s!"{fn}: no {n}-byte load from [sp, {off}]"
+        | _ => some s!"{fn}: an argument not in one register or a stack slot"
+  | .result t =>
+    match classify { ret := some t, params := [.long, .long] } with
+    | .error e => [s!"{fn}: classify refuses it ({repr e})"]
+    | .ok l =>
+      if l.ret != .regs [0] then [s!"{fn}: the result is not in x0"] else
+      match insns.reverse.find? (·.writesReg 0) with
+      | none => [s!"{fn}: x0 is not set"]
+      | some i => if i.extension.isSome then [s!"{fn}: the callee extends its result ({i.mn})"] else []
+
+/-! ### Reading the tables -/
+
+/-- The `(probe, case, item)` keys of `tests/aarch64/abi/unresolved.tsv`. -/
+def unresolved : IO (List (String × String × String)) := do
+  let mut out := []
+  for line in (← IO.FS.readFile (abiDir / "unresolved.tsv")).splitOn "\n" do
+    if line.startsWith "#" then continue
+    match line.splitOn "\t" with
+    | [p, c, i, _] => out := (p, c, i) :: out
+    | _ => pure ()
+  return out
+
+/-- The case column a translation unit of the probe is named by (`a_CASE_caller`,
+`r_ret_TYPE_callee`, with `.` as `_`). -/
+def cid (case : String) : String := case.replace "." "_"
+
+def bump (m : Std.HashMap String Nat) (p : String) (k : Nat) : Std.HashMap String Nat :=
+  m.insert p (m.getD p 0 + k)
+
+/-- Every passing row of every TSV against `classify`; and how many rows of each probe were
+checked. -/
+def passingFailures : IO (List String × List (String × Nat)) := do
+  let files ← tsvFiles
+  if files.isEmpty then return ([s!"no {abiDir}/*/results.tsv"], [])
+  let unres ← unresolved
+  let mut fails := #[]
+  let mut counts : Std.HashMap String Nat := {}
+  for f in files do
+    let rows := ((← IO.FS.readFile f).splitOn "\n").filterMap fun line =>
+      match line.splitOn "\t" with
+      | [_, p, c, i, v] => some (p, c, i, v)
+      | _ => none
+    -- arg rows, by case
+    let mut cases : Std.HashMap String (Array ArgRow) := {}
+    for (p, c, i, v) in rows do
+      if p == "arg" then
+        match parseArgItem i v with
+        | some r => cases := cases.insert c ((cases.getD c #[]).push r)
+        | none => fails := fails.push s!"{f}: arg {c} {i}: not INDEX:TYPE[:unnamed]"
+    for (c, rs) in cases.toList do
+      for m in argCaseFailures c rs do fails := fails.push s!"{f}: arg {m}"
+      counts := bump counts "arg" rs.size
+    -- ret rows
+    let mut rets : Std.HashMap String String := {}
+    for (p, c, i, v) in rows do
+      if p == "ret" then
+        rets := rets.insert c i
+        if let some m := retFailure c i v then fails := fails.push s!"{f}: ret {m}"
+        counts := bump counts "ret" 1
+    -- the replays
+    for (p, c, i, v) in rows do
+      if p == "callee" || p == "retcaller" then
+        let known := if p == "callee" then cases.contains c else rets.contains c
+        if !known then fails := fails.push s!"{f}: {p} {c}: no {if p == "callee" then "arg" else "ret"} rows"
+        else if v != "ok" && !unres.contains (p, c, i) then
+          fails := fails.push s!"{f}: {p} {c}: the replay into GCC's code says {v}"
+        counts := bump counts p 1
+    -- the notes: the cases and results by translation-unit name, with their types
+    let mut tus : Std.HashMap String (List String) := {}
+    for (c, rs) in cases.toList do tus := tus.insert ("a_" ++ cid c) (rs.toList.map (·.ty))
+    for (c, t) in rets.toList do tus := tus.insert ("r_" ++ cid c) [t]
+    for (p, c, i, _) in rows do
+      if p == "psabi" then
+        counts := bump counts "psabi" 1
+        let tu := if c.endsWith "_caller" || c.endsWith "_callee" then (c.dropEnd 7).toString else c
+        match tus.get? tu, noteRule i with
+        | none, _ => fails := fails.push s!"{f}: psabi {c}: no such case"
+        | _, none => fails := fails.push s!"{f}: psabi {c}: an unexpected note: {i}"
+        | some tys, some rule =>
+          let has (n : String) := match typeOf n with
+            | some t => (gccRulesOf t).contains rule | none => false
+          let ok := match noteType i with
+            | some n => tys.contains n && has n
+            | none => tys.any has
+          unless ok do fails := fails.push s!"{f}: psabi {c}: GCC notes {i}, classify has no {repr rule}"
+    -- the assembly of narrowcall.c
+    for (p, c, i, v) in rows do
+      if p == "asm" then
+        counts := bump counts "asm" 1
+        match narrowTable.find? (·.1 == i) with
+        | none => fails := fails.push s!"{f}: asm {c} {i}: not in narrowTable"
+        | some (_, _, fn) => for m in asmFailures i v fn do fails := fails.push s!"{f}: asm {m}"
+  for p in ["arg", "ret", "callee", "retcaller", "psabi", "asm"] do
+    if counts.getD p 0 == 0 then fails := fails.push s!"no {p} rows"
+  return (fails.toList, counts.toList)
+
 def run : StateT (Array String) IO Unit := do
   for m in ← layoutFailures do modify (·.push s!"aapcs64 layout: {m}")
+  for m in (← passingFailures).1 do modify (·.push s!"aapcs64 passing: {m}")
 
 /-! ## Fixed cases (plan step 17.2) -/
 

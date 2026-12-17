@@ -2,7 +2,8 @@
 
 The System V x86-64 calling convention, as used by this library and by the compiler core.
 `Call.classify` is **the** argument classifier of the project: the compiler core
-(`lean-verified-c-compiler`) imports it rather than having its own.
+(`lean-verified-c-compiler`) imports it rather than having its own. AArch64's, for AAPCS64, is
+`AArch64Asm.Call.classify` ("AAPCS64 calls" below), over the same `CType` and `Signature`.
 
 | Module | Contents | Depends on |
 |---|---|---|
@@ -10,6 +11,8 @@ The System V x86-64 calling convention, as used by this library and by the compi
 | `X86Asm.Call.Classify` | `ArgClass`, `classifyType`, `classify`, `CallLayout` | `Types` |
 | `X86Asm.Call.Properties` | proofs about `classify` | `Classify` |
 | `X86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |
+| `AArch64Asm.Call.Classify` | AAPCS64: `marshal`, `isHomogeneous`, `classify`, `CallLayout`, `A64GccRule` | `Types` |
+| `AArch64Asm.Call.Properties` | proofs about AAPCS64's `classify` | `Classify` |
 
 Sources: the System V psABI (section 3.2.3 for classification and passing, 3.5.7 for
 variable argument lists). Where the psABI is silent (bit-fields, zero-length arrays, GNU
@@ -126,8 +129,8 @@ sources of every case, and `run.sh` compiles them with `lib.c`, `lib.h`, `probe.
 `narrowcall.c`, runs them and writes the TSV. `layoutTable` in `tests/A64AbiTsvTests.lean` is
 generated from `gen.py`'s declarations by `c2lean.py`, and `lake test` checks every `layout`
 row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
-`Layout … .aapcs64`; the passing rows are asserted with the AAPCS64 classifier (milestone 17,
-steps 17.6 and 17.7). The `callee` and `retcaller` rows replay the located argument or result
+`Layout … .aapcs64`; the passing rows are asserted with the AAPCS64 classifier ("AAPCS64
+calls", "The probe tables as assertions"; the `va` rows in milestone 17's step 17.7). The `callee` and `retcaller` rows replay the located argument or result
 into the compiled callee or caller, with every other bit poisoned, once with each of the two
 values the probe passed (which differ in every bit the C value holds; padding is not compared),
 and say `ok` when it read both. The bits a value holds are its leaves: `gen.py` refuses a type
@@ -441,6 +444,150 @@ So the generator doesn't pass such aggregates as unnamed arguments. `__int128` i
 GCC 11 also crashes (an internal compiler error) passing some structures of size 0 with a
 flexible array member, so the generator avoids those.
 
+## AAPCS64 calls
+
+`AArch64Asm.Call.classify sig varArgs : Except Unsupported CallLayout` applies AAPCS64's
+parameter-passing rules (stages B and C of "Parameter passing rules", and "Result return") as
+GCC implements them on Linux, for integer, pointer and non-HFA composite arguments and results
+(milestone 17). It follows the ABI's order: stage B classifies each type after layout
+(`marshal`), and stage C assigns registers and stack (`placeArg`). It imports only
+`VerifiedAsm.Call.Types`. The rules are fixed by GCC's probe tables (above, "AAPCS64 layout",
+"The probe tables"): where a rule stated here and a row disagree, the row wins.
+
+**Refusals** (`Unsupported`). Milestone 17 has no floating point. `classify` refuses a
+signature with a floating-point argument or result (`float`, `double`, `long double`, which is
+`.float128` on AArch64, and the complex types) or a homogeneous floating-point aggregate, with
+`.error .fp`, until milestone 18; and one with an x87 type (`.longDouble`,
+`.complexLongDouble`, which AAPCS64 does not have) with `.error .x87`.
+
+**Homogeneous aggregates** (`isHomogeneous`). An HFA is a composite of one to four uniquely
+addressable members of one floating-point base type (`float`, `double` or `long double`; a
+complex member counts as two of its base type) whose size is the member count times the base
+type's size. GCC's classification decides the zero-size cases:
+- a zero-width bit-field and an empty member are skipped: `{float a; int : 0; float b;}` and
+  `{float a; struct {} e; float b;}` are HFAs *(GCC 12.1 for the first,
+  `A64GccRule.hfaZeroWidth`)*;
+- a zero-length array and a flexible array member break one: `{float f; float z[0];}` and
+  `{float f; float z[];}` are passed in `x0`, although `{float f;}` is an HFA;
+- an `aligned` attribute on the aggregate as a whole keeps it an HFA only if it adds no padding:
+  `struct __attribute__((aligned(8))) {float a, b;}` is one (8 bytes), `{float a, b;}
+  aligned(16)`, `{double a;} aligned(16)` and `{float a; long : 0; float b;}` (16 bytes) are
+  not, and are passed in `x` registers;
+- in a union, alternatives that occupy the same bytes count once (`union {float a; float b[2];}`
+  has two members, a union of two `float[3]` three), and each alternative must itself have no
+  padding: a union of `double[2]` and `{double a; _Alignas(16) double b; double c;}` is not an
+  HFA. `union {double; float[2]}` and `union {float; int}` are not.
+
+`CType` has no short vector types, so no homogeneous short-vector aggregate arises.
+
+**Stage B** (`marshal`), in this order:
+1. A type of size 0 (a GNU empty struct, also `aligned(16)`, a zero-length array, a struct of only
+   zero-width bit-fields and a flexible member) is passed nowhere (`.none`): no register, no
+   stack slot, and neither NGRN nor NSAA moves or is rounded. AAPCS64's B.5 would round it to 8
+   bytes, so this is GCC's rule *(GCC, `A64GccRule.emptyNoSlot`)*. A composite of size 16 with a
+   zero-length 16-aligned tail, such as `{long; __int128 z[0]}`, is not size 0.
+2. A floating-point scalar or an HFA is refused.
+3. A composite over 16 bytes is passed by reference (B.4): the caller makes a copy, listed in
+   `CallLayout.byRefCopies`, and passes its address as an 8-byte integer argument.
+4. Any other composite takes its size rounded up to 8 bytes, in doublewords (B.5), at alignment
+   16 if its natural alignment (`CType.naturalAlign`) is above 8, else 8 (B.6). The alignment of
+   the composite as a whole does not count: `{long a, b} aligned(16)` can start at an odd
+   register, `{_Alignas(16) long a; long b}` cannot.
+5. A scalar takes one doubleword, or two for `__int128`, at its own alignment (16 only for
+   `__int128`). A scalar has no alignment override, so an argument of an `aligned` typedef of a
+   fundamental type (`long aligned(16)`, `__int128 aligned(8)`) passes as the type itself; the
+   consumer passes the base scalar.
+
+**Stage C** (`placeArg`), left to right, from NGRN = NSAA = 0; unnamed arguments follow the same
+rules (`unnamed_eq`):
+- an argument at alignment 16 first rounds NGRN up to even (C.10);
+- an argument of `n` doublewords takes `x[NGRN]`…`x[NGRN+n-1]` if they all exist (C.9, C.11,
+  C.12: `ArgLoc.regs`);
+- otherwise it goes whole on the stack (`ArgLoc.stack`, an offset from `sp` at the call, that is
+  from the callee's CFA) and NGRN becomes 8, so no later argument uses a register (C.13); its
+  slot is at NSAA rounded up to its alignment, 8 or 16 (C.14), and takes `8n` bytes (C.15–C.17);
+- a by-reference argument's pointer takes the next register or an 8-byte slot (`ArgLoc.ref`).
+
+**Results** (`CallLayout.ret`). A result that would be passed in registers as a first argument
+comes back in the same registers, `x0` or `x0`–`x1`; a composite over 16 bytes comes back in a
+buffer the caller provides, whose address it passes in `x8` (`RetLoc.indirect`); `x8` is not an
+argument register, so it takes no NGRN, and the probes show that GCC's callers do not rely on
+`x0` afterwards. A size-0 result is returned nowhere.
+
+**Narrow values.** The bits of a register or a stack slot above a narrow integer's value bits
+(`valueBits`) are unspecified. Callers do not extend arguments, and callees extend them; callees
+do not extend results, and callers extend them. `_Bool` has 8 value bits, not 1: GCC's callee
+does `and x0, x0, 255`, so a caller must pass 0 or 1 in the whole low byte.
+
+**`CallLayout`** has `args` (each `ArgInfo` with its type, `Marshalled` form and `ArgLoc`), `ret`,
+`ngrn` and `stackSize` (NGRN and NSAA after the last argument, which `Varargs.start` needs for a
+variadic function: classify its named parameters only), `nsrn` (0 in milestone 17),
+`byRefCopies` and `gccRules`. `gpRegs` and `stackSlots` list the registers and slots used.
+
+### GCC-compatibility rules (`A64GccRule`)
+
+`CallLayout.gccRules` lists the rules (`gccRulesOf` of the result and argument types) where GCC
+decides what AAPCS64 does not, or where GCC printed a `-Wpsabi` note that passing changed in a
+GCC release. All of those releases predate GCC 13, the oldest supported, and GCC 13.3 and 15.2
+pass every probed type alike; code compiled by an older GCC, or by another compiler, may
+disagree there. The rules over-approximate (`CType` records neither packing nor a bit-field's
+`aligned` typedef), being reported when their construct is present.
+
+| Rule | Construct | GCC |
+|---|---|---|
+| `emptyNoSlot` | an argument or result of size 0, passed nowhere | GNU C |
+| `bitfieldAlign` | a composite of at most 16 bytes with a bit-field and natural alignment 16 (`{__int128 a : 3}`, `{char a; __int128 : 1}`, `{long_a16 a : 3}`): an even register, a 16-aligned slot | 9.1 |
+| `packedBitfield` | a composite of at most 16 bytes, natural alignment at most 8, with a nonzero-width bit-field of an 8- or 16-byte type whose alignment it lacks (`packed {char a; __int128 b : 3; char c;}`): an 8-aligned slot | 13.1 |
+| `hfaZeroWidth` | an HFA with a zero-width bit-field (refused until milestone 18) | 12.1 |
+
+### Proved properties (`AArch64Asm.Call.Properties`)
+
+For every signature and unnamed arguments that `classify` accepts:
+- the general-purpose registers used are among `x0`–`x<ngrn - 1>`, in increasing order, with
+  `ngrn ≤ 8`, so none is assigned twice (`classify_gpRegs`, `gpRegs_nodup`);
+- an argument at alignment 16 starts at an even register (`even_of_align16`);
+- an argument is never split: in registers it has all its doublewords, consecutive, and on the
+  stack one slot of all of them (`whole`);
+- once an argument is on the stack no later one is in a register, and NGRN is 8 (`exhausted`);
+- a size-0 argument is passed nowhere and leaves NGRN and NSAA unchanged (`zeroSize_nowhere`);
+- stack slots are aligned to their argument's alignment and to 8, in increasing order, disjoint,
+  within `[0, stackSize)`, and `stackSize` is a multiple of 8 (`stack_aligned`,
+  `stackSlots_disjoint`, `stackSlots_bounded`, `stackSize_mod8`);
+- an argument is passed by reference, and the result returned through `x8`, exactly when it is a
+  composite of more than 16 bytes (`byRef_iff`, `ret_indirect_iff`);
+- unnamed arguments are classified as named ones (`unnamed_eq`).
+
+### The probe tables as assertions
+
+`tests/A64AbiTsvTests.lean` (`lake test`, `passingFailures`) checks every passing row of every
+committed probe table against `classify`; `tests/A64CallTests.lean` has the fixed cases, with
+GCC's locations hard-coded.
+- An `arg` row's item, `INDEX:TYPE` or `INDEX:TYPE:unnamed` (exactly the generator's, as
+  `scripts/check-abi-tsv.py` checks), gives the case's signature, the types from `layoutTable`.
+  Its value must be the location `classify` gives, in the probe's notation: registers, with
+  `pad` for a doubleword with no named data, `sp+N` or a run `sp+N..M`, `ref(xN)` or
+  `ref(sp+N)`, `none` for size 0 and `nosig` for a type of nonzero size with no named data. A
+  case `classify` refuses is checked argument by argument: an argument refused as FP must have
+  an FP-register row, and the others must be where `classify` puts them without the FP
+  arguments (AAPCS64 places those with NSRN, apart from NGRN and NSAA, and every probed FP
+  argument is in a register).
+- A `ret` row is the location of `T f(void)`'s result (`x0`, `x0,x1`, a run in the `x8` buffer
+  such as `mem(x8)+0..16`, `none`), or an FP-register row for a refused type.
+- A `callee` or `retcaller` row must be `ok` (or listed in `unresolved.tsv`): GCC's compiled
+  callee read every argument, and its caller the result, from the locations of the rows, which
+  are `classify`'s.
+- A `psabi` row is a note GCC printed for a case; its GCC release names an `A64GccRule` that
+  `gccRulesOf` must report for the type it names (or, for an anonymous type, for a type of the
+  case). Any other note fails.
+- An `asm` row is a function of `narrowcall.c` (`narrowTable`, which the script checks against
+  the file). For a call, each narrow argument's register is not extended before the call, and
+  each stack argument is stored with exactly its size at its `classify` offset; for a callee,
+  each narrow register argument is first extended from exactly its value bits (`_Bool`'s 8),
+  and each stack argument is loaded with exactly its size; a narrow result is not extended.
+
+All 19034 `arg`, 598 `ret`, 3006 `callee`, 598 `retcaller`, 324 `psabi` and 60 `asm` rows of the
+three tables pass.
+
 ## Not covered
 
 - Vector types (`__m128`, `__m256`, …) are not `CType`s; this library has no packed SIMD
@@ -448,3 +595,5 @@ flexible array member, so the generator avoids those.
 - The rest of this library doesn't operate on x87 values; `long double` is classified so that
   calls involving it are laid out correctly.
 - C++ rules (non-trivial copy constructors, empty classes) don't apply to C.
+- AAPCS64: floating-point arguments and results and HFAs (refused until milestone 18), and the
+  AAPCS64 calls harness (milestone 17, step 17.9).

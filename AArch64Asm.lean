@@ -18,3 +18,5 @@ public import AArch64Asm.Json.Program
 public import AArch64Asm.Layout
 public import AArch64Asm.Interface
 public import AArch64Asm.Driver
+public import AArch64Asm.Call.Classify
+public import AArch64Asm.Call.Properties

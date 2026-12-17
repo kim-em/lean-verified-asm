@@ -26,7 +26,8 @@ checked program. Some conditions are only the final link's: for example the ±4 
 `adrp`, which only the final layout fixes, and which GNU `ld` does not check for
 `ADR_GOT_PAGE`. The range theorem takes each one as a stated hypothesis.
 
-What AArch64 does not have yet: frames, CFI and calls as building blocks (17), floating point
+What AArch64 does not have yet: frames, CFI and calls as building blocks (17; the AAPCS64
+argument classifier is there, [`CALLS.md`](CALLS.md), "AAPCS64 calls"), floating point
 (18), the other building blocks, the encoder's inverse theorem and the PIC and interposition
 harnesses (19), atomics and TLS (20), BTI, PAC-ret and the stack protector (21), and the direct
 object writer and the peephole pass (22); see "What is not there yet".
@@ -45,6 +46,7 @@ object writer and the peephole pass (22); see "What is not there yet".
 | `AArch64Asm.Json.*` | the instruction codec and its round trip (see "JSON on AArch64") |
 | `AArch64Asm.Driver` | `AArch64Asm.backend`, the CLI's AArch64 backend (see "The AArch64 backend of the CLI") |
 | `AArch64Asm.Feasibility.*` | the three feasibility theorems of milestone 14 (see "The feasibility theorems") |
+| `AArch64Asm.Call.Classify`, `AArch64Asm.Call.Properties` | the AAPCS64 argument classifier for integer, pointer and non-HFA composite arguments and results (`classify`; FP and HFAs refused until milestone 18) and its proved properties ([`CALLS.md`](CALLS.md), "AAPCS64 calls") |
 
 Instructions, registers, operands and constant expressions are Kraken's AArch64 AST
 (`Kraken.AArch64.Instr`, `Operation`, `AddrExpr`, `ConstExpr`, …), unchanged. `AArch64Asm`
@@ -2375,9 +2377,10 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* AAPCS64 frame code, CFI emission, the frame contracts, the classifier and varargs (milestone
-  17, integer part, after the frame geometry of "Frames on AArch64"; floating point and HFAs
-  in milestone 18);
+* AAPCS64 frame code, CFI emission, the frame contracts and varargs (milestone 17, integer part,
+  after the frame geometry of "Frames on AArch64"; floating point and HFAs in milestone 18).
+  The classifier's integer part is there ([`CALLS.md`](CALLS.md), "AAPCS64 calls"): it detects
+  HFAs and refuses them, and FP arguments, until milestone 18;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,

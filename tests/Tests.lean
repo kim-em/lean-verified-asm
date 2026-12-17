@@ -6,6 +6,7 @@ import X86Asm
 import Encoding.Unit
 import CallTests
 import A64AbiTsvTests
+import A64CallTests
 import BuiltinTests
 import BlockTests
 import HardeningTests

@@ -93,9 +93,15 @@ srcDir = "tests"
 name = "CallTests"
 srcDir = "tests"
 
-# The AAPCS64 layout against the GCC probe tables of tests/aarch64/abi/ (milestone 17).
+# The AAPCS64 layout and classifier against the GCC probe tables of tests/aarch64/abi/
+# (milestone 17).
 [[lean_lib]]
 name = "A64AbiTsvTests"
+srcDir = "tests"
+
+# The AAPCS64 classifier's fixed cases (milestone 17, step 17.6).
+[[lean_lib]]
+name = "A64CallTests"
 srcDir = "tests"
 
 [[lean_exe]]
