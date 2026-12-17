@@ -189,6 +189,8 @@ example (a b : X86Asm.Verified Unit) (h : a.Chains b) :
     (VerifiedAsm.Verified.seq a b h).prog = a.prog ++ b.prog := rfl
 example (a b : X86Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b) :
     (VerifiedAsm.Linked.seq a b hft h).prog = a.prog ++ b.prog := rfl
+-- The resolver instance's resolvers are Kraken's.
+example : VerifiedAsm.ResolverMachine.Resolver X86Asm.machine = SymbolResolver := rfl
 -- `GRun` unfolds to a guarded run.
 example (A : MachineData → Prop) (e : Kraken.Executable Instr ConstExpr) (a b : Int64)
     (P : MachineData → Prop) (Q : MachineData → MachineData → Prop)
@@ -238,6 +240,8 @@ example (a b : AArch64Asm.Verified Unit) (h : a.Chains b) :
     (VerifiedAsm.Verified.seq a b h).prog = a.prog ++ b.prog := rfl
 example (a b : AArch64Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b) :
     (VerifiedAsm.Linked.seq a b hft h).prog = a.prog ++ b.prog := rfl
+example : VerifiedAsm.ResolverMachine.Resolver AArch64Asm.machine = Kraken.AArch64.SymbolResolver :=
+  rfl
 example (A : Kraken.AArch64.MachineData → Prop) (e : Kraken.AArch64.Executable) (a b : Int64)
     (P : Kraken.AArch64.MachineData → Prop)
     (Q : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop)

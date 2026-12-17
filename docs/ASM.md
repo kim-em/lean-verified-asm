@@ -817,7 +817,8 @@ namespace:
 The checked-in **parity table** `tests/parity.txt` lists them. Each row names an entry point
 relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.function` and
 `AArch64Asm.Frame.function`), or a core one by its full name, with the module that declares it
-on each architecture and its printed signature: its binders and result type, its constructors
+on each architecture and its printed signature, with every implicit and instance argument
+(`pp.explicit`): its binders and result type, its constructors
 if it is an inductive type or a structure, and its definition if it is a type abbreviation,
 normalised: Kraken's names are written `Kraken.NAME` on both architectures (AArch64's
 `Kraken.AArch64.NAME`, and x86-64's, which are in the root namespace), the architecture

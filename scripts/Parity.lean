@@ -23,8 +23,9 @@ kraken NAME                    (a root-namespace constant of a Kraken module tha
 ```
 
 or `##missing NAME` for a name the imported modules do not export. Signatures are printed as
-`#check` prints them (binder names, types and the result type), with full names and no width
-limit, the declaration's own name left out. Kraken's x86-64 names are in the root namespace, so
+`#check` prints them (binder names, types and the result type), with full names, every implicit
+and instance argument (`pp.explicit`: an alias over another `ResolverMachine` instance, say,
+prints differently) and no width limit, the declaration's own name left out. Kraken's x86-64 names are in the root namespace, so
 the `kraken` lines name those the signature mentions (`Program`, `MachineData`, ...), for
 `check-parity.py` to tell them apart from the architecture library's (`X86Asm.Program`) when it
 normalises the architecture namespaces away.
@@ -86,7 +87,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   -- `public import M` from a `module`: exported, and at the exported level.
   let env ← importModules (mods.map fun m => { module := m.toName, isExported := true }).toArray {}
     (trustLevel := 1024) (loadExts := true) (level := .exported)
-  let opts : Options := ({} : Options) |>.setBool `pp.fullNames true
+  let opts : Options := ({} : Options) |>.setBool `pp.fullNames true |>.setBool `pp.explicit true
   let ctx : Core.Context := { fileName := "<parity>", fileMap := default, options := opts }
   let out ← IO.getStdout
   for n in names do

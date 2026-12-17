@@ -23,6 +23,15 @@ argument types or constructor names makes one of the two instances fail to elabo
 operands it gets back are `va`, `save` and `cfa` in that order, from three distinct inputs.
 -/
 
+/-- The call layout in a classifier's result: x86-64's `Call.classify` returns a `CallLayout`,
+AArch64's an `Except Unsupported CallLayout` (it refuses FP and HFA types until milestone 18). A
+result of any other type, such as a partially applied classifier, has no instance. -/
+class ParityShape.LayoutOf (α : Type) (β : outParam Type) where
+  layout? : α → Option β
+
+instance (β : Type) : ParityShape.LayoutOf β β := ⟨some⟩
+instance (ε β : Type) : ParityShape.LayoutOf (Except ε β) β := ⟨Except.toOption⟩
+
 set_option hygiene false in
 /-- `parity_consumer ns f₁ f₂ b₁ b₂ b₃ scratch`: the common consumer, in namespace `Parity<ns>`,
 against the architecture namespace `ns`. -/
@@ -50,7 +59,9 @@ local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:ma
     def sig : VerifiedAsm.Call.Signature :=
       { ret := some VerifiedAsm.Call.CType.long, params := [VerifiedAsm.Call.CType.long],
         variadic := true }
-    def callLayout := Call.classify sig
+    /-- `sig` classified: it must give a layout. -/
+    def callLayout : Option Call.CallLayout := ParityShape.LayoutOf.layout? (Call.classify sig)
+    example : callLayout.isSome = true := by decide
 
     /-- The `va_list`, the save area and the CFA: three distinct addresses. -/
     def va : Varargs.Addr := ⟨$b₁, 0⟩

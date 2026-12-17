@@ -4,8 +4,9 @@
 # Each row is an entry point of the public API, as a downstream `module` sees it after
 # `public import X86Asm` or `public import AArch64Asm`: `== NAME`, relative to the architecture's
 # namespace (`X86Asm.NAME`, `AArch64Asm.NAME`), or absolute for a `core` row (exported by both);
-# the module declaring it on each architecture; and its printed signature, constructors (an
-# inductive type or a structure) and definition (a type abbreviation), normalised: Kraken's names
+# the module declaring it on each architecture; and its printed signature (with every implicit
+# and instance argument, `pp.explicit`), constructors (an inductive type or a structure) and
+# definition (a type abbreviation), normalised: Kraken's names
 # as `Kraken.NAME` on both architectures (`Kraken.AArch64.NAME`, and x86-64's root-namespace
 # Kraken names), `X86Asm.NAME` and `AArch64Asm.NAME` as `NAME`, and `x86_64`/`aarch64` as `ARCH`.
 # So `Kraken.Program` (a directive list) is not `Program` (a sectioned program). A row present on one
@@ -49,7 +50,7 @@ ctor@aarch64 x28 : Frame.CalleeSaved
 x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Layout
 type : Type
-ctor mk (cfg : Frame.FrameConfig) (valid : cfg.valid = Bool.true) : Frame.CheckedFrameConfig
+ctor mk (cfg : Frame.FrameConfig) (valid : @Eq Bool cfg.valid Bool.true) : Frame.CheckedFrameConfig
 
 == Frame.FrameConfig.check
 x86_64   X86Asm.Frame.Code
@@ -120,22 +121,22 @@ type (cfg : Frame.FrameConfig) (entry : Kraken.Label) (parts : List Frame.FnPart
 == Frame.FrameInv
 x86_64   X86Asm.Frame.Spec
 aarch64  AArch64Asm.Frame.Spec
-type (cfg : Frame.FrameConfig) (e : Nat) (R : Kraken.Mem 64 → Prop) (ra : Int64) (t s : Kraken.MachineData) : Prop
+type (cfg : Frame.FrameConfig) (e : Nat) (R : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop) (ra : Int64) (t s : Kraken.MachineData) : Prop
 
 == Frame.FrameInvS
 x86_64   X86Asm.Frame.Spec
 aarch64  AArch64Asm.Frame.Spec
-type (cfg : Frame.FrameConfig) (e : Nat) (S R : Kraken.Mem 64 → Prop) (ra : Int64) (t s : Kraken.MachineData) : Prop
+type (cfg : Frame.FrameConfig) (e : Nat) (S R : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop) (ra : Int64) (t s : Kraken.MachineData) : Prop
 
 == Frame.enterVerified
 x86_64   X86Asm.Frame.Spec
 only x86_64: the prologue as a `Verified` fragment, from x86-64's proved `enter_spec`; AArch64's frame blocks are proved in milestone 19 (`Frame.EnterContract` states the prologue's contract)
-type (c : Frame.CheckedFrameConfig) (hst : c.cfg.static = Bool.true) : Verified Frame.FrameGhost
+type (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
 
 == Frame.leaveVerified
 x86_64   X86Asm.Frame.Spec
 only x86_64: the epilogue as a `Verified` fragment (see `Frame.enterVerified`)
-type (c : Frame.CheckedFrameConfig) (hst : c.cfg.static = Bool.true) : Verified Frame.FrameGhost
+type (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
 
 == Frame.EnterContract
 aarch64  AArch64Asm.Frame.Spec
@@ -186,7 +187,7 @@ type (c : Frame.CheckedFrameConfig) (i : Nat) : Varargs.Addr
 aarch64  AArch64Asm.Call.Varargs
 only aarch64: `Frame.vaOps`'s result, tied to the frame's geometry (see `Frame.vaOps`)
 type (g : Frame.Geometry) : Type
-ctor mk {g : Frame.Geometry} (start : Varargs.Start) (ops : Varargs.StartOps) (start_eq : g.start = Option.some start) (save_eq : ops.save = g.gpAddr) (cfa_eq : ops.cfa = g.cfaAddr) : Frame.VaStart g
+ctor mk {g : Frame.Geometry} (start : Varargs.Start) (ops : Varargs.StartOps) (start_eq : @Eq (Option Varargs.Start) g.start (@Option.some Varargs.Start start)) (save_eq : @Eq Varargs.Addr ops.save g.gpAddr) (cfa_eq : @Eq Varargs.Addr ops.cfa g.cfaAddr) : Frame.VaStart g
 
 == Frame.vaStart
 aarch64  AArch64Asm.Call.Varargs
@@ -209,8 +210,8 @@ ctor mk (ret : Option VerifiedAsm.Call.CType) (params : List VerifiedAsm.Call.CT
 x86_64   X86Asm.Call.Classify
 aarch64  AArch64Asm.Call.Classify
 differs: AArch64's classifier refuses floating-point and HFA arguments and results until milestone 18, and x87 types always (`Unsupported`); x86-64's classifies every type
-type@x86_64 (sig : VerifiedAsm.Call.Signature) (varArgs : List VerifiedAsm.Call.CType := []) : Call.CallLayout
-type@aarch64 (sig : VerifiedAsm.Call.Signature) (varArgs : List VerifiedAsm.Call.CType := []) : Except Call.Unsupported Call.CallLayout
+type@x86_64 (sig : VerifiedAsm.Call.Signature) (varArgs : List VerifiedAsm.Call.CType := @List.nil VerifiedAsm.Call.CType) : Call.CallLayout
+type@aarch64 (sig : VerifiedAsm.Call.Signature) (varArgs : List VerifiedAsm.Call.CType := @List.nil VerifiedAsm.Call.CType) : Except Call.Unsupported Call.CallLayout
 
 == Call.CallLayout
 x86_64   X86Asm.Call.Classify
@@ -255,8 +256,8 @@ x86_64   X86Asm.Call.Varargs
 aarch64  AArch64Asm.Call.Varargs
 differs: the scratch (`StartOps.check`) and the proofs of its side conditions
 type : Type
-ctor@x86_64 mk (va save cfa : Varargs.Addr) (scratch : Kraken.Reg64) (scratch_ne_va : scratch ≠ va.base) (scratch_ne_save : scratch ≠ save.base) (scratch_ne_rsp : scratch ≠ Kraken.Reg64.rsp) : Varargs.StartOps
-ctor@aarch64 mk (va save cfa : Varargs.Addr) (scratch : Varargs.Scratch) (ok : Varargs.problem va save cfa scratch = Option.none) : Varargs.StartOps
+ctor@x86_64 mk (va save cfa : Varargs.Addr) (scratch : Kraken.Reg64) (scratch_ne_va : @Ne Kraken.Reg64 scratch va.base) (scratch_ne_save : @Ne Kraken.Reg64 scratch save.base) (scratch_ne_rsp : @Ne Kraken.Reg64 scratch Kraken.Reg64.rsp) : Varargs.StartOps
+ctor@aarch64 mk (va save cfa : Varargs.Addr) (scratch : Varargs.Scratch) (ok : @Eq (Option String) (Varargs.problem va save cfa scratch) (@Option.none String)) : Varargs.StartOps
 
 == Varargs.StartOps.check
 x86_64   X86Asm.Call.Varargs
@@ -291,7 +292,7 @@ ctor mk (val addr : Kraken.XReg) : Varargs.Scratch
 == VerifiedAsm.Fragment
 core     VerifiedAsm.Fragment
 type (A : VerifiedAsm.Arch) (C : Type) : Type
-ctor mk {A : VerifiedAsm.Arch} {C : Type} (prog : Kraken.Program A.Instr A.Const) (cfi : List (Nat × VerifiedAsm.CfiDirective)) (clobbers : C := by exact { }) : VerifiedAsm.Fragment A C
+ctor mk {A : VerifiedAsm.Arch} {C : Type} (prog : Kraken.Program A.Instr A.Const) (cfi : List (Prod Nat VerifiedAsm.CfiDirective)) (clobbers : C := by exact { }) : VerifiedAsm.Fragment A C
 
 == VerifiedAsm.Frame.FrameDesc
 core     VerifiedAsm.Frame.Config
@@ -300,11 +301,11 @@ ctor mk {Saved : Type} (slots : List VerifiedAsm.Frame.SlotSpec) (saved : List S
 
 == VerifiedAsm.Verified.seq
 core     VerifiedAsm.Verified
-type {M : VerifiedAsm.Machine} {G : Type} (a b : VerifiedAsm.Verified M G) (h : a.Chains b) : VerifiedAsm.Verified M G
+type {M : VerifiedAsm.Machine} {G : Type} (a b : VerifiedAsm.Verified M G) (h : @VerifiedAsm.Verified.Chains M G a b) : VerifiedAsm.Verified M G
 
 == VerifiedAsm.Linked.seq
 core     VerifiedAsm.Linked
-type {M : VerifiedAsm.Machine} [VerifiedAsm.ResolverMachine M] {G : Type} (a b : VerifiedAsm.Linked M G) (hft : a.FallsThrough) (h : a.Chains b) : VerifiedAsm.Linked M G
+type {M : VerifiedAsm.Machine} [VerifiedAsm.ResolverMachine M] {G : Type} (a b : @VerifiedAsm.Linked M inst✝ G) (hft : @VerifiedAsm.Linked.FallsThrough M inst✝ G a) (h : @VerifiedAsm.Linked.Chains M inst✝ G a b) : @VerifiedAsm.Linked M inst✝ G
 
 == VerifiedAsm.GRun
 core     VerifiedAsm.Guarded
@@ -339,7 +340,7 @@ value VerifiedAsm.Verified machine G
 x86_64   X86Asm.Linked
 aarch64  AArch64Asm.Linked
 type (G : Type) : Type
-value VerifiedAsm.Linked machine G
+value @VerifiedAsm.Linked machine resolverMachine G
 
 == guardedMachine
 x86_64   X86Asm.Guarded
