@@ -527,8 +527,9 @@
       `Start` and operands, proved to be the geometry's) with `Frame.vaStart`, and
       `Geometry.slotAddr`, from one computed `Geometry` (`Frame.vaOps` and `Frame.slotAddr`
       wrap them for a checked frame). The code stores through the `va_list`'s base when its displacement is a
-      multiple of 8 in `[0, 16352]`, else through the address scratch, and builds its own
-      instructions (it does not use step 17.4's builders). Proved: `grOffs_eq`,
+      multiple of 8 in `[0, 16352]`, else through the address scratch. It shares step 17.4's
+      `Frame.movInto` (which replaces 17.4's `movX16`, now `movInto .X16`) and `movShift`.
+      Proved: `grOffs_eq`,
       `stackOffset_eq`, `ofSignature_start`, `gpArea_end_aligned`, `vaList_offs`,
       `VaStart.start_unique`, `VaStart.cursor_eq_save`, `grTop_eq_cfa` and `vrTop_eq`
       (`__vr_top = E − alignUp G 16`, GCC's value) for a frame's `VaStart` in every shape, `direct_offsets` and `direct_iff`.

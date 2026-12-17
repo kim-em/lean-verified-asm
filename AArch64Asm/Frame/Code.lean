@@ -144,14 +144,15 @@ def ldrSp (a : XReg) (off : Nat) : Directive := ins (.LDR (xz a) (.addr (spAddr 
 def movShift : Nat → MovShift .W64
   | 16 => .LSL16 | 32 => .LSL32 | 48 => .LSL48 | _ => .LSL0
 
-/-- `movz`/`movk x16` putting `n` into `x16` (`Adjust.movParts`: halfword 0 by `movz`, then each
-nonzero halfword above it by `movk`). -/
-def movX16 (n : Nat) : Code :=
+/-- `movz`/`movk r` putting `n` (modulo `2^64`) into `r` (`Adjust.movParts`: halfword 0 by
+`movz`, then each nonzero halfword above it by `movk`). The frame code uses `x16`; `va_start`
+(`Varargs.addrInto`) its value scratch. -/
+def movInto (r : XReg) (n : Nat) : Code :=
   match Adjust.movParts n with
   | [] => []
   | (v, s) :: rest =>
-    ins (.MOVZ (xz .X16) (.int64 (.ofNat v)) (movShift s)) ::
-      rest.map fun (v, s) => ins (.MOVK (xz .X16) (.int64 (.ofNat v)) (movShift s))
+    ins (.MOVZ (xz r) (.int64 (.ofNat v)) (movShift s)) ::
+      rest.map fun (v, s) => ins (.MOVK (xz r) (.int64 (.ofNat v)) (movShift s))
 
 /-- `ret`. -/
 def retInstr : Directive := ins (.RET (xz .X30))
@@ -164,7 +165,7 @@ def subSp : Adjust → Code
   | .imm n => [subImm spReg spReg n]
   | .shifted hi lo =>
     subImm spReg spReg hi true :: (if lo = 0 then [] else [subImm spReg spReg lo])
-  | .reg n => movX16 n ++ [ins (.SUB_e spReg spReg x16uxtx)]
+  | .reg n => movInto .X16 n ++ [ins (.SUB_e spReg spReg x16uxtx)]
 
 /-- Move `sp` up by the adjustment `a` (`add sp, sp, …`), the low part first. -/
 def addSp : Adjust → Code
@@ -172,7 +173,7 @@ def addSp : Adjust → Code
   | .imm n => [addImm spReg spReg n]
   | .shifted hi lo =>
     (if lo = 0 then [] else [addImm spReg spReg lo]) ++ [addImm spReg spReg hi true]
-  | .reg n => movX16 n ++ [ins (.ADD_e spReg spReg x16uxtx)]
+  | .reg n => movInto .X16 n ++ [ins (.ADD_e spReg spReg x16uxtx)]
 
 /-- Allocate `n` bytes: `sub sp, sp, …` in `n`'s class (`Adjust.of`). For a step's amount (a
 piece of an `Adjust`), this is one instruction that moves `sp`, after the `movz`/`movk x16` of
@@ -191,7 +192,7 @@ def realignProg (a : Adjust) (k : Nat) : Code :=
     | .none => [subImm x16 spReg 0]
     | .imm n => [subImm x16 spReg n]
     | .shifted hi lo => subImm x16 spReg hi true :: (if lo = 0 then [] else [subImm x16 x16 lo])
-    | .reg n => movX16 n ++ [ins (.SUB_e x16 spReg x16uxtx)]
+    | .reg n => movInto .X16 n ++ [ins (.SUB_e x16 spReg x16uxtx)]
   comp ++ [ins (.AND_i spReg (xz .X16) (.int64 (-(.ofNat (2 ^ k)))))]
 
 /-- Store the frame record and move `sp` down by `n`: `stp x29, x30, [sp, #-n]!`. -/

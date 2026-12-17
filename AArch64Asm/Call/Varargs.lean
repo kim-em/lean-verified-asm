@@ -5,7 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Call.Properties
-public import AArch64Asm.Frame.Layout
+public import AArch64Asm.Frame.Code
 public import AArch64Asm.Clobbers
 public import AArch64Asm.Program.CodeModel
 
@@ -238,19 +238,6 @@ def addSubImm (sub : Bool) (d s : XRegOrSp) (n : Nat) (hi : Bool := false) :
   let i : ExtOrImmReg := .imm { imm := .int64 (.ofNat n), shift := if hi then .S12 else .S0 }
   if sub then ins (.SUB_e (rs d) (rs s) i) else ins (.ADD_e (rs d) (rs s) i)
 
-/-- The `MOVZ`/`MOVK` shift of a halfword at bit `s` (0, 16, 32 or 48). -/
-def movShift : Nat → MovShift .W64
-  | 16 => .LSL16 | 32 => .LSL32 | 48 => .LSL48 | _ => .LSL0
-
-/-- `movz`/`movk r` putting `n` (modulo `2^64`) into `r` (`Frame.Adjust.movParts`). -/
-def movInto (r : XReg) (n : Nat) : Code :=
-  match Frame.Adjust.movParts n with
-  | [] => []
-  | (v, s) :: rest =>
-    ins (.MOVZ (.low (.reg r) .W64 : RegOrZr .W64) (.int64 (.ofNat v)) (movShift s)) ::
-      rest.map fun (v, s) =>
-        ins (.MOVK (.low (.reg r) .W64 : RegOrZr .W64) (.int64 (.ofNat v)) (movShift s))
-
 /-- `r := a.base + a.disp` (modulo `2^64`), in the classes of `Frame.Adjust.of |disp|`: `add r,
 base, #0` for 0; one `add`/`sub` immediate; a shifted one, then `add`/`sub r, r, #lo` unless
 `lo = 0`; or `movz`/`movk r` and `add`/`sub r, base, r, uxtx`. `r` must not be `a`'s base
@@ -265,7 +252,7 @@ def addrInto (r : XReg) (a : Addr) : Code :=
   | .reg n =>
     let e : ExtOrImmReg :=
       .ext { reg := ⟨.W64, .low (.reg r) .W64⟩, ext := { type := .UXTX, amount := .E0 } }
-    movInto r n ++ [if sub then ins (.SUB_e (rs (.reg r)) (rs a.base) e)
+    Frame.movInto r n ++ [if sub then ins (.SUB_e (rs (.reg r)) (rs a.base) e)
       else ins (.ADD_e (rs (.reg r)) (rs a.base) e)]
 
 /-- `[b, #off]`. -/
