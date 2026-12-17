@@ -472,3 +472,13 @@ jobs:
         # helper entry and trap, unwinding from helpers and traps; and every unwind row checked
         # against the instructions (check_cfi.py).
         run: tests/aarch64/frames/run.sh 150 1 2 3 4
+
+      - name: "AArch64: calls and varargs harness"
+        # tests/aarch64/calls-harness.sh (milestone 17, step 17.9, the milestone's acceptance
+        # test): check_cfi.py's self-tests; every mutation of the generator's predictions caught
+        # in each direction it affects; then two seeds of 150 random signatures with the
+        # boundary and acceptance ones (acc, V1, V2): the GCC oracle on every composite with a
+        # float member, directions A, R, B and C, every layout against GCC, sp's alignment at
+        # every stub and GCC-side entry, and every generated function's unwind rows
+        # (check_cfi.py, with each call's writable ranges).
+        run: tests/aarch64/calls-harness.sh quick 1 2

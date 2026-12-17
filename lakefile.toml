@@ -250,6 +250,13 @@ name = "a64-frames-gen"
 root = "A64FramesGen"
 srcDir = "tests"
 
+# The AArch64 calls and varargs harness's generator (tests/aarch64/calls-harness.sh; milestone 17,
+# step 17.9).
+[[lean_exe]]
+name = "a64-calls-harness"
+root = "A64CallsHarness"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"
