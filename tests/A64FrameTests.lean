@@ -2,8 +2,10 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import AArch64Asm.Frame.Layout
+import AArch64Asm.Frame.Code
 import AArch64Asm.Encode.BitMask
+import AArch64Asm.Interface
+import CfiRows
 
 /-!
 # Unit tests of the AArch64 frame geometry
@@ -15,6 +17,17 @@ nonempty body, `noRecord` with a general-purpose save area and no saved register
 outgoing area with no locals, a 32-aligned local above an 8-byte outgoing area), every
 `Adjust` class at its boundaries, the NGRN parities, and `FrameConfig.check`. The theorems of
 `AArch64Asm.Frame.Layout` cover every configuration; these pin the numbers down.
+
+Then the frame code of `AArch64Asm.Frame.Code` (step 17.4): the text of each shape's prologue and
+epilogue; `Frame.function`'s output passing `AArch64Asm.check` under every code model; its
+refusals (`FnPart.ok`: calls in a leaf, branches out of the body or to a label that is not a
+`.L` label of the body, branches with an addend or a literal displacement, returns and register
+branches, data in a code part); and, for a few hundred configurations of every shape, the CFI
+rows (`CfiRows.interp`) at every instruction of the prologue and the epilogue checked against a
+symbolic execution of the code, which also checks that the prologue leaves the record, the
+saved registers and the general-purpose save area where `Geometry` puts them, that `sp` is
+16-byte aligned at every instruction boundary, that each fragment changes only its clobbers, and
+that the epilogue restores every register and writes no memory.
 -/
 
 open VerifiedAsm.Frame AArch64Asm.Frame
@@ -331,5 +344,550 @@ def zeros : FrameConfig := { slots := List.replicate 100000 { size := 0 } }
 
 #guard zeros.valid && zeros.N == 16
 #guard (layout zeros).spOffsets.length == 100000 && (layout zeros).spOffsets.all (· == 16)
+
+/-! ## The frame code (step 17.4) -/
+
+section Code
+
+open VerifiedAsm AArch64Asm Kraken.AArch64 CfiRows
+
+def ck (cfg : FrameConfig) : CheckedFrameConfig := match cfg.checked with
+  | .ok c => c
+  | .error _ => default
+
+/-- A fragment's lines, as `as` reads them. -/
+def lines (f : AArch64Asm.Fragment) : List String :=
+  f.items.flatMap fun
+    | .kraken d => [Kraken.AArch64.Print.directive d]
+    | .cfi c => [VerifiedAsm.Print.cfi c]
+    | _ => []
+
+def enterText (cfg : FrameConfig) : List String := lines (Frame.enter (ck cfg))
+def leaveText (cfg : FrameConfig) : List String := lines (Frame.epilogue (ck cfg))
+
+/-! ### The text of each shape -/
+
+#guard enterText empty == [] && leaveText empty == ["ret"]
+
+#guard enterText leafSaves == ["sub sp, sp, #32", "\t.cfi_def_cfa_offset 32",
+  "stp x19, x20, [sp, #8]", "\t.cfi_offset 19, -24", "\t.cfi_offset 20, -16",
+  "str x21, [sp, #24]", "\t.cfi_offset 21, -8",
+  "sub sp, sp, #16", "\t.cfi_def_cfa_offset 48"]
+#guard leaveText leafSaves == ["add sp, sp, #16", "\t.cfi_def_cfa_offset 32",
+  "ldr x21, [sp, #24]", "\t.cfi_restore 21",
+  "ldp x19, x20, [sp, #8]", "\t.cfi_restore 19", "\t.cfi_restore 20",
+  "add sp, sp, #32", "\t.cfi_def_cfa_offset 0", "ret"]
+
+-- `noRecord` with a general-purpose save area and no saved registers: `x3`–`x7`, no rules.
+#guard enterText leafVa == ["sub sp, sp, #48", "\t.cfi_def_cfa_offset 48",
+  "stp x3, x4, [sp, #8]", "stp x5, x6, [sp, #24]", "str x7, [sp, #40]"]
+#guard leaveText leafVa == ["add sp, sp, #48", "\t.cfi_def_cfa_offset 0", "ret"]
+
+-- `onePush` with a frame pointer and a nonempty body (Codex's case): `x29 + 48`.
+#guard enterText fpBody == ["stp x29, x30, [sp, #-48]!", "\t.cfi_def_cfa_offset 48",
+  "\t.cfi_offset 29, -48", "\t.cfi_offset 30, -40", "add x29, sp, #0", "\t.cfi_def_cfa 29, 48"]
+#guard leaveText fpBody == ["ldp x29, x30, [sp], #48", "\t.cfi_restore 30", "\t.cfi_restore 29",
+  "\t.cfi_def_cfa 31, 0", "ret"]
+
+-- `onePush` without a frame pointer: no `add x29`, the CFA stays on `sp`.
+#guard enterText callerLocal == ["stp x29, x30, [sp, #-32]!", "\t.cfi_def_cfa_offset 32",
+  "\t.cfi_offset 29, -32", "\t.cfi_offset 30, -24"]
+#guard leaveText callerLocal == ["ldp x29, x30, [sp], #32", "\t.cfi_restore 30",
+  "\t.cfi_restore 29", "\t.cfi_def_cfa_offset 0", "ret"]
+
+-- `twoStep` with a frame pointer, four saves and a shifted allocation: the allocation and the
+-- deallocation leave the `x29`-based CFA alone.
+def twoFp : FrameConfig :=
+  { framePointer := true, saved := [.x19, .x20, .x21, .x22], slots := [{ size := 0x12340 }] }
+#guard twoFp.shape == .twoStep
+#guard enterText twoFp == ["stp x29, x30, [sp, #-48]!", "\t.cfi_def_cfa_offset 48",
+  "\t.cfi_offset 29, -48", "\t.cfi_offset 30, -40",
+  "stp x19, x20, [sp, #16]", "\t.cfi_offset 19, -32", "\t.cfi_offset 20, -24",
+  "stp x21, x22, [sp, #32]", "\t.cfi_offset 21, -16", "\t.cfi_offset 22, -8",
+  "add x29, sp, #0", "\t.cfi_def_cfa 29, 48",
+  "sub sp, sp, #18, lsl #12", "sub sp, sp, #832"]
+#guard leaveText twoFp == ["add sp, sp, #832", "add sp, sp, #18, lsl #12",
+  "ldp x21, x22, [sp, #32]", "\t.cfi_restore 21", "\t.cfi_restore 22",
+  "ldp x19, x20, [sp, #16]", "\t.cfi_restore 19", "\t.cfi_restore 20",
+  "ldp x29, x30, [sp], #48", "\t.cfi_restore 30", "\t.cfi_restore 29", "\t.cfi_def_cfa 31, 0",
+  "ret"]
+
+-- `twoStep` without a frame pointer, through `x16` (the class at and above 2^24).
+def twoBig : FrameConfig := { saved := [.x19], slots := [{ size := 0x1001230 }] }
+#guard twoBig.shape == .twoStep
+#guard enterText twoBig == ["stp x29, x30, [sp, #-32]!", "\t.cfi_def_cfa_offset 32",
+  "\t.cfi_offset 29, -32", "\t.cfi_offset 30, -24", "str x19, [sp, #24]", "\t.cfi_offset 19, -8",
+  "movz x16, #4656, lsl #0", "movk x16, #256, lsl #16", "sub sp, sp, x16, uxtx #0",
+  "\t.cfi_def_cfa_offset 16781904"]
+#guard leaveText twoBig == ["movz x16, #4656, lsl #0", "movk x16, #256, lsl #16",
+  "add sp, sp, x16, uxtx #0", "\t.cfi_def_cfa_offset 32", "ldr x19, [sp, #24]",
+  "\t.cfi_restore 19", "ldp x29, x30, [sp], #32", "\t.cfi_restore 30", "\t.cfi_restore 29",
+  "\t.cfi_def_cfa_offset 0", "ret"]
+
+-- An 8-byte outgoing area with no locals: `twoStep`, `A_b = 16`.
+#guard enterText outOnly == ["stp x29, x30, [sp, #-16]!", "\t.cfi_def_cfa_offset 16",
+  "\t.cfi_offset 29, -16", "\t.cfi_offset 30, -8", "sub sp, sp, #16", "\t.cfi_def_cfa_offset 32"]
+
+-- `realigned`, with a saved register and a general-purpose save area (NGRN 2, no rule).
+def realVa : FrameConfig :=
+  { saved := [.x19], slots := [{ size := 64, log2Align := 6 }], start := some ⟨2, 0⟩ }
+#guard realVa.shape == .realigned
+#guard enterText realVa == ["stp x29, x30, [sp, #-80]!", "\t.cfi_def_cfa_offset 80",
+  "\t.cfi_offset 29, -80", "\t.cfi_offset 30, -72", "str x19, [sp, #24]", "\t.cfi_offset 19, -56",
+  "stp x2, x3, [sp, #32]", "stp x4, x5, [sp, #48]", "stp x6, x7, [sp, #64]",
+  "add x29, sp, #0", "\t.cfi_def_cfa 29, 80", "sub x16, sp, #64", "and sp, x16, #-64"]
+#guard leaveText realVa == ["add sp, x29, #0", "\t.cfi_def_cfa 31, 80", "ldr x19, [sp, #24]",
+  "\t.cfi_restore 19", "ldp x29, x30, [sp], #80", "\t.cfi_restore 30", "\t.cfi_restore 29",
+  "\t.cfi_def_cfa_offset 0", "ret"]
+
+-- `realigned` with an empty body area: `x16 := sp` (`sub x16, sp, #0`).
+#guard (enterText realignedEmpty).drop 6 == ["sub x16, sp, #0", "and sp, x16, #-32"]
+
+-- An early epilogue is bracketed by `.cfi_remember_state`/`.cfi_restore_state`.
+#guard lines (Frame.epilogue (ck fpBody) (last := false)) == ["\t.cfi_remember_state",
+  "ldp x29, x30, [sp], #48", "\t.cfi_restore 30", "\t.cfi_restore 29", "\t.cfi_def_cfa 31, 0",
+  "ret", "\t.cfi_restore_state"]
+
+-- The clobbers.
+#guard (Frame.enter (ck leafSaves)).clobbers == { xregs := [.X16], sp := true } &&
+  (Frame.epilogue (ck leafSaves)).clobbers ==
+    { xregs := [.X16, .X19, .X20, .X21], sp := true }
+#guard (Frame.enter (ck twoFp)).clobbers == { xregs := [.X16, .X29], sp := true } &&
+  (Frame.leave (ck twoFp)).clobbers ==
+    { xregs := [.X16, .X29, .X30, .X19, .X20, .X21, .X22], sp := true }
+
+/-! ### `Frame.function` and `AArch64Asm.check` -/
+
+def ins {w} (op : Operation w) : Kraken.AArch64.Directive := Emit.ins op
+def xr (r : XReg) : RegOrZr .W64 := .low (.reg r) .W64
+def lbl (l : String) : ConstExpr := .label l
+def nop : Kraken.AArch64.Directive := ins (.NOP (w := .W64))
+def code (ds : List Kraken.AArch64.Directive) : Frame.FnPart := .code { prog := ds }
+
+def fSym : Symbol :=
+  { name := "f", type := .function, definition := some (.atLabel (.untilLabel ".Lf_end")) }
+def extFn : Symbol := { name := "ext", type := .function }
+def weakFn : Symbol := { name := "wk", binding := .weak, type := .function }
+
+/-- A function `f` with `parts`, in a program with an extern function `ext` and an undefined weak
+one `wk`, and `syms` more. -/
+def fnProgram (cfg : FrameConfig) (parts : List Frame.FnPart) (syms : List Symbol := []) :
+    Except String AArch64Asm.Program := do
+  let items ← Frame.function cfg "f" parts
+  return { sections := [{ name := .text, items := items ++ [Item.label ".Lf_end"] }],
+           symbols := [fSym, extFn, weakFn] ++ syms }
+
+def cms : List CodeModel := [.nonPic, .pie, .pic]
+
+/-- `Frame.function` accepts `parts`, and `check` the program, under every code model. -/
+def accepted (cfg : FrameConfig) (parts : CodeModel → List Frame.FnPart)
+    (syms : List Symbol := []) : Bool :=
+  cms.all fun cm => match fnProgram cfg (parts cm) syms with
+    | .ok p => ((AArch64Asm.check { codeModel := cm } p) matches .ok _)
+    | .error _ => false
+
+/-- `Frame.function` refuses `parts`. -/
+def refused (cfg : FrameConfig) (parts : List Frame.FnPart) : Bool :=
+  match Frame.function cfg "f" parts with
+  | .ok _ => false
+  | .error _ => true
+
+/-- A body that calls `ext` and the undefined weak `wk` (`CodeModel.call`), returns early when
+`x0` is 0, and loops on a `.L` label. -/
+def callerBody (cm : CodeModel) : List Frame.FnPart :=
+  [code (CodeModel.call cm false "ext" ".Lc1" ++ CodeModel.call cm true "wk" ".Lc2"),
+   code [ins (.CBNZ (xr .X0) (lbl ".Lgo"))], .earlyReturn,
+   code [.label ".Lgo", ins (.SUB_e (.low (.reg .X0) .W64) (.low (.reg .X0) .W64)
+     (.imm { imm := .int64 1, shift := .S0 })), ins (.CBNZ (xr .X0) (lbl ".Lgo")), nop]]
+
+/-- A leaf body: an early return and a branch to a `.L` label. -/
+def leafBody : List Frame.FnPart :=
+  [code [ins (.CBZ (xr .X0) (lbl ".Ldone"))], .earlyReturn,
+   code [ins (.B_cond .EQ (lbl ".Ldone")), ins (.TBZ (xr .X1) 3 (lbl ".Ldone")),
+     ins (.B (lbl ".Ldone")), .label ".Ldone", nop]]
+
+/-- Configurations of every shape, leaf and not. -/
+def shapeCfgs : List FrameConfig :=
+  [{ leaf := true }, leafLocal, leafSaves, leafVa, fpBody, callerLocal, caller, twoFp, twoBig,
+   outOnly, outLocal, big, realVa, realigned32, realignedPage, va 1, va 8, vaStack 16]
+
+#guard [Shape.empty, .noRecord, .onePush, .twoStep, .realigned].all fun sh =>
+  shapeCfgs.any (·.shape == sh)
+
+-- Every shape's function passes `check` under every code model: a non-leaf one with calls
+-- through `CodeModel.call`, an early return and a loop; a leaf one (only those without a
+-- record are leaves here) with an early return and branches.
+#guard shapeCfgs.all fun cfg =>
+  if cfg.leaf then accepted cfg fun _ => leafBody
+  else accepted cfg callerBody
+-- A leaf with a frame pointer (a record, but still a leaf: no calls).
+#guard accepted { leaf := true, framePointer := true, slots := [{ size := 24 }] } fun _ => leafBody
+-- An empty body.
+#guard shapeCfgs.all fun cfg => accepted cfg fun _ => []
+
+-- A configuration `FrameConfig.check` refuses is refused.
+#guard refused { leaf := true, stackProtector := true } []
+
+/-! ### `FnPart.ok`: the refusals -/
+
+-- Calls in a leaf: `bl`, `blr`, and `CodeModel.call`'s sequences, both kinds.
+#guard refused { leaf := true } [code [ins (.BL (lbl "ext"))]]
+#guard refused { leaf := true } [code [ins (.BLR (xr .X9))]]
+#guard refused { leaf := true, framePointer := true } [code [ins (.BL (lbl "ext"))]]
+#guard cms.all fun cm =>
+  refused { leaf := true } [code (CodeModel.call cm false "ext" ".Lc")] &&
+  refused { leaf := true } [code (CodeModel.call cm true "wk" ".Lc")]
+-- … which a non-leaf accepts.
+#guard !refused {} [code [ins (.BL (lbl "ext")), ins (.BLR (xr .X9))]]
+
+/-- Every direct branch form, to `t`. -/
+def branches (t : ConstExpr) : List Kraken.AArch64.Directive :=
+  [ins (.B t), ins (.B_cond .NE t), ins (.CBZ (xr .X0) t), ins (.CBNZ (xr .X0) t),
+   ins (.TBZ (xr .X0) 1 t), ins (.TBNZ (xr .X0) 63 t)]
+
+-- To a label outside the body (for every branch form, leaf or not).
+#guard [({ leaf := true } : FrameConfig), {}].all fun cfg => (branches (lbl ".Lout")).all fun b =>
+  refused cfg [code [b, .label ".Lin"]]
+-- With an addend, a literal displacement, or relative to `.`.
+#guard (branches (.add (lbl ".Lin") (.int64 4))).all fun b => refused {} [code [b, .label ".Lin"]]
+#guard (branches (.sub (lbl ".Lin") (.int64 4))).all fun b => refused {} [code [b, .label ".Lin"]]
+#guard (branches (.int64 8)).all fun b => refused {} [code [b, .label ".Lin"]]
+#guard (branches (.sub (lbl ".Lin") .after_current_instruction)).all fun b =>
+  refused {} [code [b, .label ".Lin"]]
+#guard (branches .after_current_instruction).all fun b => refused {} [code [b]]
+-- To a label of the body that is not a `.L` label: a plain name, a `.globl` one, a `.weak` one
+-- and a `.hidden` `.weak` one (the program's symbol table does not make any of them
+-- acceptable); and the same branches to a `.L` label, accepted.
+def bodyNames : List Symbol :=
+  [{ name := "gl", type := .function, definition := some (.atLabel (.bytes 4)) },
+   { name := "wd", binding := .weak, type := .function, definition := some (.atLabel (.bytes 4)) },
+   { name := "hwd", binding := .weak, visibility := .hidden, type := .function,
+     definition := some (.atLabel (.bytes 4)) }]
+#guard ["plain", "gl", "wd", "hwd"].all fun l => (branches (lbl l)).all fun b =>
+  refused {} [code [b, .label l, nop]] && refused { leaf := true } [code [b, .label l, nop]]
+#guard (fnProgram {} [code [ins (.B (lbl "gl")), .label "gl", nop]] bodyNames) matches .error _
+#guard (branches (lbl ".Lok")).all fun b =>
+  accepted {} (fun _ => [code [b, .label ".Lok", nop]]) &&
+  accepted { leaf := true } (fun _ => [code [b, .label ".Lok", nop]])
+-- The target may be defined in another part of the body.
+#guard accepted {} fun _ => [code [ins (.B (lbl ".Lnext"))], .earlyReturn, code [.label ".Lnext"]]
+-- Returns and register branches.
+#guard refused {} [code [ins (.RET (xr .X30))]]
+#guard refused { leaf := true } [code [ins (.RET (xr .X0))]]
+#guard refused {} [code [ins (.BR (xr .X16))]]
+#guard refused {} [code [ins (.RETA .A)]] && refused {} [code [ins (.RETA .B)]]
+-- Data in a code part: `.4byte 0xd65f03c0` (`ret` on hardware), raw bytes (as `.inst`,
+-- `.ascii` or `.zero` would give), and every other word width. A code part is a `Fragment`, a
+-- list of Kraken directives: it has no section switch and none of the core's `.zero`, `.fill`
+-- or `.align` items to refuse.
+#guard refused { leaf := true } [code [.word 4 (.int64 0xd65f03c0)]]
+#guard refused { leaf := true } [code [.byteArray ⟨#[0xc0, 0x03, 0x5f, 0xd6]⟩]]
+#guard refused {} [code [.byteArray ⟨#[0x61, 0x62, 0x00]⟩]]
+#guard [1, 2, 4, 8].all fun n => refused {} [code [.word n (.int64 0)]] &&
+  refused {} [code [.word n (lbl ".Lx"), .label ".Lx"]]
+-- `earlyReturn` itself contains a `ret`, which is the generated one: accepted.
+#guard !refused { leaf := true } [.earlyReturn, .earlyReturn]
+
+/-! ### The CFI rows, against a symbolic execution -/
+
+/-- A symbolic value: the entry value of register `r`, `E + o` (the entry `sp` `E`), `B + o`
+(the realigned body base `B`, unknown), a number, or anything. -/
+inductive V where
+  | entry (r : Nat)
+  | ptr (o : Int)
+  | rel (o : Int)
+  | num (n : Int)
+  | junk
+  deriving BEq, Repr, Inhabited
+
+def V.add : V → Int → V
+  | .ptr o, d => .ptr (o + d)
+  | .rel o, d => .rel (o + d)
+  | .num n, d => .num (n + d)
+  | _, _ => .junk
+
+/-- The registers `x0`–`x30`, in number order. -/
+def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10, .X11, .X12,
+  .X13, .X14, .X15, .X16, .X17, .X18, .X19, .X20, .X21, .X22, .X23, .X24, .X25, .X26, .X27, .X28,
+  .X29, .X30]
+def num (r : XReg) : Nat := xregs.idxOf r
+
+/-- The state: `sp`, `x0`–`x30`, and the 8-byte words stored at `E + o`. -/
+structure St where
+  sp : V := .ptr 0
+  regs : Array V := (Array.range 31).map (V.entry ·)
+  mem : List (Int × V) := []
+  deriving Inhabited
+
+def St.get (s : St) (r : XReg) : V := s.regs.getD (num r) .junk
+def St.set (s : St) (r : XReg) (v : V) : St := { s with regs := s.regs.set! (num r) v }
+def St.load (s : St) (o : Int) : V := (s.mem.lookup o).getD .junk
+def St.store (s : St) (o : Int) (v : V) : St := { s with mem := (o, v) :: s.mem.filter (·.1 != o) }
+
+def readSp (s : St) : RegOrSp .W64 → V
+  | .low .SP _ => s.sp
+  | .low (.reg r) _ => s.get r
+def writeSp (s : St) (v : V) : RegOrSp .W64 → St
+  | .low .SP _ => { s with sp := v }
+  | .low (.reg r) _ => s.set r v
+def readZr (s : St) : RegOrZr .W64 → V
+  | .low .XZR _ => .num 0
+  | .low (.reg r) _ => s.get r
+
+def immOf : ConstExpr → Option Int
+  | .int64 i => some i.toInt
+  | _ => none
+
+/-- The second operand of `add`/`sub`: an immediate, or `x16, uxtx`. -/
+def operand (s : St) : ExtOrImmReg → Except String Int
+  | .imm { imm, shift } => match immOf imm with
+    | some n => return if shift == .S12 then n * 4096 else n
+    | none => throw "a symbolic immediate"
+  | .ext { reg := ⟨.W64, r⟩, ext := { type := .UXTX, amount := .E0 } } =>
+    match readZr s r with
+    | .num n => return n
+    | _ => throw "an extended-register operand that is not a known number"
+  | _ => throw "an unexpected extended-register operand"
+
+/-- The address `E + o` of `[sp, #off]` and the `sp` after the access. -/
+def spAccess (s : St) (a : AddrExpr) : Except String (Int × V) := do
+  let .ptr b := s.sp | throw "an sp-based access with sp not a known offset from E"
+  match a with
+  | { base := .low .SP _, off := .imm { imm, index } } =>
+    let some o := immOf imm | throw "a symbolic offset"
+    match index with
+    | none => return (b + o, s.sp)
+    | some .Pre => return (b + o, .ptr (b + o))
+    | some .Post => return (b, .ptr (b + o))
+  | _ => throw "a memory access not based on sp"
+
+def movk (n : Int) (v s : Nat) : Int :=
+  let m := n.toNat
+  let cleared := m - (m / 2 ^ s % 2 ^ 16) * 2 ^ s
+  (cleared + v * 2 ^ s : Nat)
+
+def shiftOf : MovShift .W64 → Nat
+  | .LSL0 => 0 | .LSL16 => 16 | .LSL32 => 32 | .LSL48 => 48
+
+/-- Run one directive of the frame code. -/
+def exec (s : St) : Kraken.AArch64.Directive → Except String St
+  | .label _ => return s
+  | .instr ⟨.W64, op⟩ => match op with
+    | .SUB_e d a b => do return writeSp s ((readSp s a).add (-(← operand s b))) d
+    | .ADD_e d a b => do return writeSp s ((readSp s a).add (← operand s b)) d
+    | .MOVZ (.low (.reg r) _) (.int64 v) sh =>
+      return s.set r (.num (v.toInt.toNat * 2 ^ shiftOf sh))
+    | .MOVK (.low (.reg r) _) (.int64 v) sh => match s.get r with
+      | .num n => return s.set r (.num (movk n v.toInt.toNat (shiftOf sh)))
+      | _ => throw "movk of an unknown register"
+    | .AND_i (.low .SP _) (.low (.reg r) _) (.int64 _) => match s.get r with
+      | .ptr _ => return { s with sp := .rel 0 }
+      | _ => throw "the realignment of a register that is not a known offset from E"
+    | .STP a b addr => do
+      let (o, sp) ← spAccess s addr
+      return { (s.store o (readZr s a)).store (o + 8) (readZr s b) with sp }
+    | .STR a addr => do
+      let (o, sp) ← spAccess s addr
+      return { s.store o (readZr s a) with sp }
+    | .LDP (.low (.reg a) _) (.low (.reg b) _) addr => do
+      let (o, sp) ← spAccess s addr
+      return { (s.set a (s.load o)).set b (s.load (o + 8)) with sp }
+    | .LDR (.low (.reg a) _) (.addr addr) => do
+      let (o, sp) ← spAccess s addr
+      return { s.set a (s.load o) with sp }
+    | .RET _ => return s
+    | _ => throw s!"an unexpected instruction: {Kraken.AArch64.Print.directive (.instr ⟨.W64, op⟩)}"
+  | d => throw s!"an unexpected directive: {Kraken.AArch64.Print.directive d}"
+
+def aligned16 : V → Bool
+  | .ptr o | .rel o => o % 16 == 0
+  | _ => false
+
+/-- `E + off` is below `sp`. -/
+def belowSp (s : St) (off : Int) : Bool :=
+  match s.sp with
+  | .ptr o => decide (off < o)
+  | _ => false
+
+/-- The row's rules hold in `s`: the CFA rule gives `E`, each register with a rule has its entry
+value at `CFA + off`, at or above `sp` (memory below `sp` is not the frame's: a signal handler
+may overwrite it), every other one of `x19`–`x30` holds its entry value; and `sp` is 16-byte
+aligned. -/
+def rowProblems (row : Row) (s : St) : List String :=
+  let base := if row.cfaReg == dwarfSp then some s.sp
+    else if row.cfaReg == dwarfFp then some (s.get .X29) else none
+  (match base with
+    | some (.ptr o) => if o + row.cfaOff == 0 then [] else [s!"the CFA is E + {o + row.cfaOff}"]
+    | _ => [s!"the CFA rule {row.cfaReg} + {row.cfaOff} does not give E"]) ++
+  (if aligned16 s.sp then [] else ["sp is not 16-byte aligned"]) ++
+  (row.saved.filterMap fun (r, _) => if 19 ≤ r && r ≤ 30 then none else some s!"a rule for {r}") ++
+  ((List.range 12).map (· + 19)).filterMap fun r =>
+    match row.saved.lookup r with
+    | some off =>
+      if !(s.load off == .entry r) then some s!"x{r} is not at CFA{off}"
+      else if belowSp s off then
+        some s!"x{r}'s rule CFA{off} is below sp"
+      else none
+    | none => if s.get (xregs.getD r .X0) == .entry r then none
+      else some s!"x{r} (no rule) does not hold its entry value"
+
+/-- Run a fragment from `s`, with the rows from `init`, checking the rows before every directive
+and, unless the fragment ends in a `ret` that leaves the function in the middle of it (`atEnd :=
+false`: the row there is for the code after the early epilogue), at the end. -/
+def runChecked (init : Row) (f : AArch64Asm.Fragment) (s : St) (atEnd : Bool := true) :
+    Except String (St × Row) := do
+  let n := f.prog.length
+  let rows ← CfiRows.interp aCie init f.cfi n
+  let mut s := s
+  for j in [0:n+1] do
+    if j < n || atEnd then
+      match rowProblems rows[j]! s with
+      | [] => pure ()
+      | p :: _ => throw s!"before directive {j}: {p}"
+    if h : j < n then s ← exec s f.prog[j]
+  return (s, rows[n]!)
+where
+  /-- The AArch64 CIE: CFA = `sp + 0`, every register unchanged. -/
+  aCie : Row := { cfaReg := dwarfSp, cfaOff := 0 }
+
+def aCie : Row := runChecked.aCie
+
+/-- The registers whose value differs between `a` and `b`. -/
+def changed (a b : St) : List XReg := xregs.filter fun r => !(a.get r == b.get r)
+
+/-- The frame code of `cfg`, checked: the prologue's rows and its effect as `Geometry` predicts
+(the record, the saved registers and the general-purpose save area at their slots, `sp` at `B`,
+`x29` at `E − fpToCfa`, the CFA `cfaAt`, memory written only in `[E − N, E)`, only its clobbers
+changed); then, after a body that clobbers every saved register (and `x29` without a frame
+pointer, `x30` with a record), the epilogue's rows, every register restored, `sp` back at `E`,
+no memory written, only its clobbers changed; and an early epilogue's rows end as the body's. -/
+def frameProblems (cfg : FrameConfig) : Except String Unit := do
+  let c ← cfg.checked
+  let g := geometry cfg
+  let en := Frame.enter c
+  let (s, bodyRow) ← runChecked aCie en {}
+  -- As `Geometry` predicts.
+  unless s.sp == (if g.shape == .realigned then .rel 0 else .ptr (-(g.N : Int))) do
+    throw "sp in the body"
+  let cfa := g.cfaAt g.prologue.length
+  unless bodyRow.cfaReg == cfa.reg && bodyRow.cfaOff == cfa.offset do throw "the body's CFA"
+  for (r, k) in g.saveSlots do
+    unless s.load (-(k : Int)) == .entry r.dwarf do throw s!"{r.name} not at E - {k}"
+  if let some r := g.recordFromE then
+    unless s.load (-(r : Int)) == .entry 29 && s.load (-(r : Int) + 8) == .entry 30 do
+      throw "the record"
+  for i in List.range (g.gpFromE / 8) do
+    unless s.load (-(g.gpSlot i : Int)) == .entry (8 - g.gpFromE / 8 + i) do
+      throw s!"the general-purpose save area, {i}"
+  if let some f := g.fpToCfa then
+    unless s.get .X29 == .ptr (-(f : Int)) do throw "x29 in the body"
+  unless s.mem.all fun (o, _) => -(g.N : Int) ≤ o && o < 0 do throw "a write outside the frame"
+  unless (changed {} s).all (en.clobbers.xregs.contains ·) do throw "the prologue's clobbers"
+  -- The body clobbers what it may.
+  let clob := g.saveSlots.map (·.1.xreg) ++
+    (if g.recordFromE.isSome then [.X30] else []) ++
+    (if g.recordFromE.isSome && g.fpToCfa.isNone then [.X29] else []) ++ [.X16, .X0, .X9]
+  let b := clob.foldl (fun s r => s.set r .junk) s
+  let ep := Frame.epilogue c
+  let (t, endRow) ← runChecked bodyRow ep b
+  unless t.sp == .ptr 0 do throw "sp after the epilogue"
+  unless endRow.cfaReg == dwarfSp && endRow.cfaOff == 0 && endRow.saved.isEmpty do
+    throw "the row after the epilogue"
+  unless ((List.range 12).map (· + 19)).all fun r => t.get (xregs.getD r .X0) == .entry r do
+    throw "a register not restored"
+  unless t.mem.length == b.mem.length && t.mem.all (b.mem.contains ·) do
+    throw "the epilogue wrote memory"
+  unless (changed b t).all (ep.clobbers.xregs.contains ·) do throw "the epilogue's clobbers"
+  let early := Frame.epilogue c (last := false)
+  let (_, afterRow) ← runChecked bodyRow early b (atEnd := false)
+  unless afterRow.same bodyRow do throw "the rows after an early epilogue"
+
+def frameOk (cfg : FrameConfig) : Bool := (frameProblems cfg) matches .ok _
+
+#guard shapeCfgs.all frameOk
+#guard [twoFp, twoBig, realVa, leafVa, fpBody, realignedEmpty].all frameOk
+
+/-- Configurations of every shape: leaf or not, with or without a frame pointer, saving 0 to 10
+registers (odd and even numbers), with slots of every `Adjust` class, an outgoing area,
+over-aligned slots up to a page, and NGRN 0, 1, 7 and 8 or no `Start`. -/
+def generated : List FrameConfig := Id.run do
+  let saves : List (List CalleeSaved) :=
+    [[], [.x20], [.x19, .x28], [.x19, .x20, .x21], CalleeSaved.all]
+  let slots : List (List SlotSpec) :=
+    [[], [{ size := 8 }], [{ size := 8, purpose := .outgoingArgs }, { size := 24 }],
+     [{ size := 40, log2Align := 5 }], [{ size := 4000 }], [{ size := 4096 * 3 + 16 }],
+     [{ size := 70000, log2Align := 6 }], [{ size := 0x1001230 }], [{ size := 8, log2Align := 12 }],
+     [{ size := 16, purpose := .outgoingArgs }, { size := 0x1000010, log2Align := 7 }]]
+  let starts : List (Option Varargs.Start) :=
+    [none, some ⟨0, 0⟩, some ⟨1, 8⟩, some ⟨7, 0⟩, some ⟨8, 0⟩]
+  let mut out := #[]
+  for leaf in [true, false] do
+    for fp in [true, false] do
+      for sv in saves do
+        for sl in slots do
+          for st in starts do
+            out := out.push { leaf, framePointer := fp, saved := sv, slots := sl, start := st }
+  return out.toList
+
+#guard generated.length == 1000
+#guard [Shape.empty, .noRecord, .onePush, .twoStep, .realigned].all fun sh =>
+  generated.any (·.shape == sh)
+#guard generated.all frameOk
+
+-- The checks catch a wrong row: a prologue whose `.cfi_offset` is off by 8, one without its
+-- `.cfi_def_cfa`, and an epilogue without a `.cfi_restore`.
+def mutate (f : AArch64Asm.Fragment) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
+    AArch64Asm.Fragment := { f with cfi := m f.cfi }
+def enterWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
+    Bool := (runChecked aCie (mutate (Frame.enter (ck cfg)) m) {}) matches .ok _
+#guard enterWith twoFp id
+#guard !enterWith twoFp (·.map fun | (k, .offset 19 o) => (k, .offset 19 (o + 8)) | e => e)
+#guard !enterWith twoFp (·.filter fun | (_, .defCfa ..) => false | _ => true)
+#guard !enterWith realVa (·.filter fun | (_, .defCfa ..) => false | _ => true)
+#guard !enterWith leafSaves
+  (·.map fun | (k, .defCfaOffset o) => (k, .defCfaOffset (o + 16)) | e => e)
+def leaveWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat × CfiDirective)) :
+    Bool := Id.run do
+  let .ok (s, row) := runChecked aCie (Frame.enter (ck cfg)) {} | return false
+  let b := (s.set .X19 .junk).set .X30 .junk
+  return (runChecked row (mutate (Frame.epilogue (ck cfg)) m) b) matches .ok _
+#guard leaveWith twoFp id
+#guard !leaveWith twoFp (·.filter fun | (_, .restore 19) => false | _ => true)
+#guard !leaveWith twoFp (·.filter fun | (_, .restore 30) => false | _ => true)
+
+/-! ### The printed shapes (`tests/aarch64/printed.sh`) -/
+
+/-- One function per shape configuration, each with its body (`callerBody` under `nonPic`, or
+`leafBody`), as one program: `printed.sh` assembles it. -/
+def framesProgram : AArch64Asm.Program :=
+  let fns := (shapeCfgs ++ [twoFp, twoBig, realVa]).zipIdx.flatMap fun (cfg, i) =>
+    let name := s!"frame{i}"
+    let body := if cfg.leaf then leafBody else callerBody .nonPic
+    -- Each function's labels made its own.
+    let body := body.map fun
+      | .code f => Frame.FnPart.code { f with prog := f.prog.map (rename i) }
+      | .earlyReturn => .earlyReturn
+    match Frame.function cfg name body with
+    | .ok items => items ++ [Item.label s!".L{name}_end"]
+    | .error _ => []
+  { sections := [{ name := .text, items := fns }],
+    symbols := [extFn, weakFn] ++ ((shapeCfgs ++ [twoFp, twoBig, realVa]).zipIdx.map fun (_, i) =>
+      { name := s!"frame{i}", type := .function,
+        definition := some (.atLabel (.untilLabel s!".Lframe{i}_end")) }) }
+where
+  /-- `.L` labels suffixed with `i`. -/
+  rename (i : Nat) : Kraken.AArch64.Directive → Kraken.AArch64.Directive
+    | .label l => .label (if Names.isLocalLabel l then s!"{l}_{i}" else l)
+    | .instr ⟨.W64, .B (.label l)⟩ => ins (.B (.label s!"{l}_{i}"))
+    | .instr ⟨.W64, .B_cond c (.label l)⟩ => ins (.B_cond c (.label s!"{l}_{i}"))
+    | .instr ⟨.W64, .CBZ r (.label l)⟩ => ins (.CBZ r (.label s!"{l}_{i}"))
+    | .instr ⟨.W64, .CBNZ r (.label l)⟩ => ins (.CBNZ r (.label s!"{l}_{i}"))
+    | .instr ⟨.W64, .TBZ r b (.label l)⟩ => ins (.TBZ r b (.label s!"{l}_{i}"))
+    | d => d
+
+#guard framesProgram.sections.all (·.items.length > 0)
+#guard cms.all fun cm => (AArch64Asm.check { codeModel := cm } framesProgram) matches .ok _
+
+end Code
 
 end A64FrameTests

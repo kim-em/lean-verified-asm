@@ -1,0 +1,419 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import AArch64Asm.Frame.Layout
+public import AArch64Asm.Clobbers
+public import AArch64Asm.Guarded
+public import AArch64Asm.Program.CodeModel
+public import VerifiedAsm.Program.Names
+public import Std.Data.HashSet
+
+/-!
+# AArch64 prologue, epilogue and CFI
+
+The code `Frame.enter` and `Frame.leave` emit for a checked `FrameConfig`, with its CFI, and
+`Frame.function`, which wraps a body in them. Every emitter reads only the frame's `Geometry`
+(`AArch64Asm.Frame.Layout`): the steps that move `sp` or set `x29` (`Geometry.prologue`,
+`Geometry.epilogue`) with their operands, the CFA after each (`cfaAt`, `cfaLeaveAt`), the
+record's place (`recordFromE`), the saved registers' slots (`saveSlots`, at `storeDepth`) and the
+general-purpose save area (`gpFromE`, `gpSlot`). So the instructions and the `.cfi_*`
+directives come from the same numbers, and no emitter recomputes an address.
+
+The prologue lowers the first step, then stores the saved registers (in pairs, `stp`, and an
+odd last one with `str`) and the general-purpose save area of a variadic function
+(`x_NGRN`–`x7`, likewise), then lowers the other steps:
+
+| Step | Code |
+|---|---|
+| `pushRecord n` | `stp x29, x30, [sp, #-n]!` |
+| `down n` | `sub sp, sp, #n`; `sub sp, sp, #(n >> 12), lsl #12`; or `movz`/`movk x16` and `sub sp, sp, x16, uxtx` (`allocProg`, the class of `Adjust.of n`) |
+| `setFp` | `add x29, sp, #0` |
+| `realign a k` | `x16 := sp − n` by `a` (`sub x16, sp, …`), then `and sp, x16, #-2^k` (`realignProg`) |
+
+The epilogue lowers its steps the same way (`fromFp` is `add sp, x29, #0`, `up n` the `add`
+counterparts of `down n`, `popRecord n` is `ldp x29, x30, [sp], #n`), with the reloads of the
+saved registers before its last step, and `ret` after it. Each piece of an `Adjust` is a step of
+its own (`Adjust.pieces`), so each lowers to one instruction that moves `sp`, preceded by the
+`movz`/`movk x16` of the register class.
+
+**CFI** (the CIE: CFA = `sp + 0`, return-address column 30, data alignment −8; DWARF numbers
+from AADWARF64, `sp` 31, `x29` 29, `x30` 30). After each step, the change of the CFA from
+`cfaAt k` to `cfaAt (k + 1)` (`cfaLeaveAt` in the epilogue): `.cfi_def_cfa reg, off` when its
+register changes (`add x29, sp, #0`, `add sp, x29, #0`, and reloading the record while the CFA
+is `x29`-based), else `.cfi_def_cfa_offset off` when its offset does. After the record push,
+`.cfi_offset 29, −r` and `.cfi_offset 30, −r + 8` (the record at `E − r`, `recordFromE`); after
+each save, `.cfi_offset reg, −k` (its slot at `E − k`). The general-purpose save area gets no
+rule. After each reload, `.cfi_restore reg`. An epilogue that is not the function's last is
+bracketed by `.cfi_remember_state`/`.cfi_restore_state`, so the code after it unwinds as the
+body does.
+
+**Registers.** The scratch register is `x16`; the frame code never writes `x0`–`x8`, and never
+uses `x17` or `x18`. No instruction of the frame code sets NZCV.
+
+**`Frame.function`.** A body is a list of `FnPart`s: code fragments, and `earlyReturn`s, which
+`Frame.function` replaces by `epilogue c (last := false)`. `FnPart.ok` is the body's
+control-flow obligation, which `Frame.function` checks: every direct branch (`b`, `b.cond`,
+`cbz`/`cbnz`, `tbz`/`tbnz`) targets exactly a `.L` local label defined in the body (not a
+label with an addend, not a literal or `.`-relative displacement, and no other kind of name,
+since a non-`.L` label can be preempted or replaced at link time while `as` keeps no `.L` name
+in the symbol table); no data (`Directive.byteArray`, `Directive.word`) is in a code part, since
+data executed as code would bypass the other rules; no `br`, `ret`, `retaa` or `retab` is in a
+code part (the body leaves only through the generated epilogues); and in a leaf configuration no
+call (`isCall`: `bl`, `blr`, `blr` of a TLS descriptor) is in the body. A code part is a
+`Fragment`, a list of Kraken directives, so it cannot switch section or hold the core's
+`.zero`/`.align` items. That a recordless body keeps `x30` is a contract obligation (milestone
+17, step 17.5), not checked here.
+
+There is no stack-clash probing (milestone 21): a static frame of 4 KiB or more is allocated
+without probes.
+-/
+
+@[expose] public section
+
+open Kraken.AArch64
+open VerifiedAsm
+
+namespace AArch64Asm
+
+/-- The code part of an AArch64 fragment: directives, CFI, clobbers. -/
+abbrev Fragment := VerifiedAsm.Fragment aarch64 Clobbers
+
+namespace Frame
+
+open Emit (ins)
+
+/-! ## Instruction builders -/
+
+/-- `Xn` as a register-or-`sp` operand. -/
+def xs (r : XReg) : RegOrSp .W64 := .low (.reg r) .W64
+/-- `sp`. -/
+def spReg : RegOrSp .W64 := .low .SP .W64
+/-- `Xn` as a register-or-zero operand. -/
+def xz (r : XReg) : RegOrZr .W64 := .low (.reg r) .W64
+
+/-- A 12-bit immediate, shifted left by 12 when `hi`. -/
+def imm12 (n : Nat) (hi : Bool := false) : ExtOrImmReg :=
+  .imm { imm := .int64 (.ofNat n), shift := if hi then .S12 else .S0 }
+
+/-- `x16, uxtx`, the extended-register operand of a large adjustment. -/
+def x16uxtx : ExtOrImmReg :=
+  .ext { reg := ⟨.W64, xz .X16⟩, ext := { type := .UXTX, amount := .E0 } }
+
+/-- `sub d, s, #n` (with `lsl #12` when `hi`). -/
+def subImm (d s : RegOrSp .W64) (n : Nat) (hi : Bool := false) : Directive :=
+  ins (.SUB_e d s (imm12 n hi))
+/-- `add d, s, #n` (with `lsl #12` when `hi`). -/
+def addImm (d s : RegOrSp .W64) (n : Nat) (hi : Bool := false) : Directive :=
+  ins (.ADD_e d s (imm12 n hi))
+
+/-- `sp, …` as a memory operand: `[sp, #off]`, `[sp, #off]!` (`.Pre`) or `[sp], #off`
+(`.Post`). -/
+def spAddr (off : Int) (index : Option Index := none) : AddrExpr :=
+  { base := spReg, off := .imm { imm := .int64 (.ofInt off), index } }
+
+/-- `stp a, b, [sp, #off]`. -/
+def stpSp (a b : XReg) (off : Int) (index : Option Index := none) : Directive :=
+  ins (.STP (xz a) (xz b) (spAddr off index))
+/-- `ldp a, b, [sp, #off]`. -/
+def ldpSp (a b : XReg) (off : Int) (index : Option Index := none) : Directive :=
+  ins (.LDP (xz a) (xz b) (spAddr off index))
+/-- `str a, [sp, #off]`. -/
+def strSp (a : XReg) (off : Nat) : Directive := ins (.STR (xz a) (spAddr off))
+/-- `ldr a, [sp, #off]`. -/
+def ldrSp (a : XReg) (off : Nat) : Directive := ins (.LDR (xz a) (.addr (spAddr off)))
+
+/-- The `MOVZ`/`MOVK` shift of a halfword at bit `s` (0, 16, 32 or 48). -/
+def movShift : Nat → MovShift .W64
+  | 16 => .LSL16 | 32 => .LSL32 | 48 => .LSL48 | _ => .LSL0
+
+/-- `movz`/`movk x16` putting `n` into `x16` (`Adjust.movParts`: halfword 0 by `movz`, then each
+nonzero halfword above it by `movk`). -/
+def movX16 (n : Nat) : Code :=
+  match Adjust.movParts n with
+  | [] => []
+  | (v, s) :: rest =>
+    ins (.MOVZ (xz .X16) (.int64 (.ofNat v)) (movShift s)) ::
+      rest.map fun (v, s) => ins (.MOVK (xz .X16) (.int64 (.ofNat v)) (movShift s))
+
+/-- `ret`. -/
+def retInstr : Directive := ins (.RET (xz .X30))
+
+/-! ## The steps -/
+
+/-- Move `sp` down by the adjustment `a` (`sub sp, sp, …`). -/
+def subSp : Adjust → Code
+  | .none => []
+  | .imm n => [subImm spReg spReg n]
+  | .shifted hi lo =>
+    subImm spReg spReg hi true :: (if lo = 0 then [] else [subImm spReg spReg lo])
+  | .reg n => movX16 n ++ [ins (.SUB_e spReg spReg x16uxtx)]
+
+/-- Move `sp` up by the adjustment `a` (`add sp, sp, …`), the low part first. -/
+def addSp : Adjust → Code
+  | .none => []
+  | .imm n => [addImm spReg spReg n]
+  | .shifted hi lo =>
+    (if lo = 0 then [] else [addImm spReg spReg lo]) ++ [addImm spReg spReg hi true]
+  | .reg n => movX16 n ++ [ins (.ADD_e spReg spReg x16uxtx)]
+
+/-- Allocate `n` bytes: `sub sp, sp, …` in `n`'s class (`Adjust.of`). For a step's amount (a
+piece of an `Adjust`), this is one instruction that moves `sp`, after the `movz`/`movk x16` of
+the register class. -/
+def allocProg (n : Nat) : Code := subSp (Adjust.of n)
+
+/-- Deallocate `n` bytes: `add sp, sp, …` in `n`'s class. -/
+def deallocProg (n : Nat) : Code := addSp (Adjust.of n)
+
+/-- The realignment: `x16 := sp − n` by `a` (`Adjust.fromSp n`: `sub x16, sp, #n`, which for
+`n = 0` is `mov x16, sp`; `sub x16, sp, #hi, lsl #12` then `sub x16, x16, #lo`; or
+`movz`/`movk x16` and `sub x16, sp, x16, uxtx`), then `and sp, x16, #-2^k`. -/
+def realignProg (a : Adjust) (k : Nat) : Code :=
+  let x16 := xs .X16
+  let comp : Code := match a with
+    | .none => [subImm x16 spReg 0]
+    | .imm n => [subImm x16 spReg n]
+    | .shifted hi lo => subImm x16 spReg hi true :: (if lo = 0 then [] else [subImm x16 x16 lo])
+    | .reg n => movX16 n ++ [ins (.SUB_e x16 spReg x16uxtx)]
+  comp ++ [ins (.AND_i spReg (xz .X16) (.int64 (-(.ofNat (2 ^ k)))))]
+
+/-- Store the frame record and move `sp` down by `n`: `stp x29, x30, [sp, #-n]!`. -/
+def pushProg (n : Nat) : Code := [stpSp .X29 .X30 (-(n : Int)) (some .Pre)]
+
+/-- Reload the frame record and move `sp` up by `n`: `ldp x29, x30, [sp], #n`. -/
+def popProg (n : Nat) : Code := [ldpSp .X29 .X30 n (some .Post)]
+
+/-- A step's code. -/
+def stepProg : Step → Code
+  | .pushRecord n => pushProg n
+  | .down n => allocProg n
+  | .setFp => [addImm (xs .X29) spReg 0]
+  | .realign a k => realignProg a k
+  | .fromFp => [addImm spReg (xs .X29) 0]
+  | .up n => deallocProg n
+  | .popRecord n => popProg n
+
+/-! ## Fragments from code and CFI -/
+
+/-- Code with CFI directives after its last directive. -/
+def piece (c : Code) (d : List CfiDirective := []) : Fragment :=
+  { prog := c, cfi := d.map (c.length, ·) }
+
+/-- One fragment after another, for a list. -/
+def concat (l : List Fragment) : Fragment := l.foldl (· ++ ·) { prog := [] }
+
+/-- The CFI for a change of the CFA rule from `a` to `b`: `.cfi_def_cfa` when the register
+changes, `.cfi_def_cfa_offset` when only the offset does, nothing otherwise. -/
+def cfaChange (a b : Cfa) : List CfiDirective :=
+  if a.reg ≠ b.reg then [.defCfa b.reg b.offset]
+  else if a.offset ≠ b.offset then [.defCfaOffset b.offset]
+  else []
+
+/-- Pair up a list: `[a, b, c]` as `[(a, some b), (c, none)]`. -/
+def pairs {α : Type} : List α → List (α × Option α)
+  | [] => []
+  | [a] => [(a, none)]
+  | a :: b :: rest => (a, some b) :: pairs rest
+
+/-- Store registers (`(reg, k, cfi)`: `reg` at `E − k`, with the CFI `cfi` after its store) from
+`sp = E − depth`: in pairs (`stp`) and an odd last one (`str`). The registers are in order of
+increasing address, so each pair's second is 8 above its first. -/
+def storesProg (depth : Nat) (regs : List (XReg × Nat × List CfiDirective)) : Fragment :=
+  concat <| (pairs regs).map fun
+    | ((a, ka, ca), some (b, _, cb)) => piece [stpSp a b (depth - ka : Nat)] (ca ++ cb)
+    | ((a, ka, ca), none) => piece [strSp a (depth - ka)] ca
+
+/-- Reload registers stored by `storesProg`, in the reverse order, each pair or single followed
+by the CFI of its registers. -/
+def reloadsProg (depth : Nat) (regs : List (XReg × Nat × List CfiDirective)) : Fragment :=
+  concat <| (pairs regs).reverse.map fun
+    | ((a, ka, ca), some (b, _, cb)) => piece [ldpSp a b (depth - ka : Nat)] (ca ++ cb)
+    | ((a, ka, ca), none) => piece [ldrSp a (depth - ka)] ca
+
+/-! ## The prologue and the epilogue, from the geometry -/
+
+namespace Geometry
+
+variable (g : AArch64Asm.Frame.Geometry)
+
+/-- The number of registers in the general-purpose save area (`x_NGRN`–`x7`). -/
+def gpCount : Nat := g.gpFromE / 8
+
+/-- The general-purpose argument registers, `x0`–`x7`. -/
+def argRegs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7]
+
+/-- The general-purpose save area: `x_(8 − gpCount + i)` at `E − gpSlot i`, with no CFI rule. -/
+def gpRegs : List (XReg × Nat × List CfiDirective) :=
+  (List.range g.gpCount).map fun i => (argRegs.getD (8 - g.gpCount + i) .X7, g.gpSlot i, [])
+
+/-- Store the saved registers, each followed by its `.cfi_offset`. -/
+def saveProg : Fragment :=
+  storesProg g.storeDepth <|
+    g.saveSlots.map fun (r, k) => (r.xreg, k, [.offset r.dwarf (-(k : Int))])
+
+/-- Store the general-purpose save area of a variadic function (no CFI rule). -/
+def gpSaveProg : Fragment := storesProg g.storeDepth g.gpRegs
+
+/-- Reload the saved registers, each followed by its `.cfi_restore`. -/
+def reloadProg : Fragment :=
+  reloadsProg g.storeDepth <| g.saveSlots.map fun (r, k) => (r.xreg, k, [.restore r.dwarf])
+
+/-- A prologue step's code, with its CFI: the CFA change from `cfaAt k` to `cfaAt (k + 1)`, and
+the record's two rules after its push. -/
+def enterStep (k : Nat) (s : Step) : Fragment :=
+  let rec_ : List CfiDirective := match s, g.recordFromE with
+    | .pushRecord _, some r => [.offset dwarfFp (-(r : Int)), .offset dwarfLr (-(r : Int) + 8)]
+    | _, _ => []
+  piece (stepProg s) (cfaChange (g.cfaAt k) (g.cfaAt (k + 1)) ++ rec_)
+
+/-- An epilogue step's code, with its CFI: the record's two restores after its reload, and the
+CFA change from `cfaLeaveAt k` to `cfaLeaveAt (k + 1)`. -/
+def leaveStep (k : Nat) (s : Step) : Fragment :=
+  let rec_ : List CfiDirective := match s with
+    | .popRecord _ => [.restore dwarfLr, .restore dwarfFp]
+    | _ => []
+  piece (stepProg s) (rec_ ++ cfaChange (g.cfaLeaveAt k) (g.cfaLeaveAt (k + 1)))
+
+/-- The prologue: the first step, the saves and the general-purpose save area, the other
+steps. -/
+def enterFrag : Fragment :=
+  let steps := g.prologue.zipIdx.map fun (s, k) => g.enterStep k s
+  match steps with
+  | [] => g.saveProg ++ g.gpSaveProg
+  | first :: rest => concat (first :: g.saveProg :: g.gpSaveProg :: rest)
+
+/-- The epilogue without `ret`: the steps, with the reloads before the last. -/
+def leaveFrag : Fragment :=
+  let steps := g.epilogue.zipIdx.map fun (s, k) => g.leaveStep k s
+  match steps.reverse with
+  | [] => g.reloadProg
+  | last :: init => concat (init.reverse ++ [g.reloadProg, last])
+
+/-- The prologue's directives. -/
+def enterProg : Code := g.enterFrag.prog
+/-- The prologue's CFI, indexed by `enterProg`'s directives. -/
+def enterCfi : List (Nat × CfiDirective) := g.enterFrag.cfi
+/-- The epilogue's directives (without `ret`). -/
+def leaveProg : Code := g.leaveFrag.prog
+/-- The epilogue's CFI, indexed by `leaveProg`'s directives. -/
+def leaveCfi : List (Nat × CfiDirective) := g.leaveFrag.cfi
+
+/-- The frame has a record. -/
+def record : Bool := g.recordFromE.isSome
+
+/-- What the prologue may change: `sp`, `x16`, and `x29` when there is a record. -/
+def enterClobbers : Clobbers :=
+  { xregs := .X16 :: (if g.record then [.X29] else []), sp := true }
+
+/-- What the epilogue may change: `sp`, `x16`, `x29` and `x30` when there is a record, and every
+saved register (each reload changes its live value whenever the body used it). -/
+def leaveClobbers : Clobbers :=
+  { xregs := .X16 :: (if g.record then [.X29, .X30] else []) ++ g.saveSlots.map (·.1.xreg),
+    sp := true }
+
+end Geometry
+
+/-- The prologue fragment, for a checked configuration. -/
+def enter (c : CheckedFrameConfig) : Fragment :=
+  let g := geometry c.cfg
+  { prog := g.enterProg, cfi := g.enterCfi, clobbers := g.enterClobbers }
+
+/-- The epilogue fragment, without the `ret` (for a checked configuration). -/
+def leave (c : CheckedFrameConfig) : Fragment :=
+  let g := geometry c.cfg
+  { prog := g.leaveProg, cfi := g.leaveCfi, clobbers := g.leaveClobbers }
+
+/-- The epilogue and `ret`. Unless it is the function's last, the unwind state is saved before
+it and restored after it, so the code that follows it unwinds as the body does. -/
+def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
+  let f := leave c ++ { prog := [retInstr] }
+  if last then f
+  else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
+
+/-! ## Functions -/
+
+/-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
+there). -/
+inductive FnPart where
+  | code (f : Fragment)
+  | earlyReturn
+
+namespace FnPart
+
+/-- The labels a part defines. -/
+def labels : FnPart → List Kraken.Label
+  | .code f => f.prog.filterMap fun | .label l => some l | _ => none
+  | .earlyReturn => []
+
+/-- The direct branch target of an instruction (`b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`),
+if it is one. -/
+def branchTarget? : Instr → Option ConstExpr
+  | ⟨_, .B t⟩ | ⟨_, .B_cond _ t⟩ | ⟨_, .CBZ _ t⟩ | ⟨_, .CBNZ _ t⟩ | ⟨_, .TBZ _ _ t⟩
+  | ⟨_, .TBNZ _ _ t⟩ => some t
+  | _ => none
+
+/-- The instruction leaves the function by a register: `br`, `ret`, `retaa`, `retab`. -/
+def isReturn : Instr → Bool
+  | ⟨_, .BR _⟩ | ⟨_, .RET _⟩ | ⟨_, .RETA _⟩ => true
+  | _ => false
+
+/-- Why a directive of a code part breaks the body's control-flow obligations (see the module
+docstring), with `leaf` the configuration's and `defs` the labels the body defines; `none` if
+it does not. -/
+def directiveProblem (leaf : Bool) (defs : Std.HashSet Kraken.Label) :
+    Kraken.AArch64.Directive → Option String
+  | .byteArray _ => some "data (raw bytes) in a code part"
+  | .word n _ => some s!"data (a {n}-byte word) in a code part"
+  | .label _ => none
+  | d@(.instr i) =>
+    if leaf && isCall d then some s!"a call in a leaf function: {Print.directive d}"
+    else if isReturn i then some s!"a return or register branch in the body: {Print.directive d}"
+    else match branchTarget? i with
+      | none => none
+      | some (.label l) =>
+        if !Names.isLocalLabel l then
+          some s!"a branch to {l}, which is not a .L local label: {Print.directive d}"
+        else if !defs.contains l then
+          some s!"a branch to {l}, which the body does not define: {Print.directive d}"
+        else none
+      | some _ =>
+        some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
+
+/-- The first problem of a part, if any. -/
+def problem? (leaf : Bool) (defs : Std.HashSet Kraken.Label) : FnPart → Option String
+  | .code f => f.prog.findSome? (directiveProblem leaf defs)
+  | .earlyReturn => none
+
+/-- The labels a body defines. -/
+def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
+  parts.foldl (fun s p => p.labels.foldl (·.insert ·) s) {}
+
+/-- **The body's control-flow obligations** (section 2 of the milestone-17 plan): no part of
+`parts` has a problem (`problem?`), with the labels of all of `parts` as the branch targets. -/
+def ok (leaf : Bool) (parts : List FnPart) : Bool :=
+  let defs := bodyLabels parts
+  parts.all fun p => (p.problem? leaf defs).isNone
+
+end FnPart
+
+/-- A whole function as program items: `name:`, `.cfi_startproc`, the prologue, the body (each
+`earlyReturn` replaced by `epilogue c (last := false)`), the final epilogue and `ret`,
+`.cfi_endproc`. The configuration must pass `FrameConfig.check`, and the body its control-flow
+obligations (`FnPart.ok`). -/
+def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
+    Except String (List Item) := do
+  let c ← cfg.checked
+  let defs := FnPart.bodyLabels parts
+  for p in parts do
+    if let some e := p.problem? cfg.leaf defs then throw s!"Frame.function {name}: {e}"
+  let body := concat <| parts.map fun
+    | .code f => f
+    | .earlyReturn => epilogue c (last := false)
+  return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
+    (enter c ++ body ++ epilogue c).items ++ [.cfi .endproc]
+
+end Frame
+
+end AArch64Asm

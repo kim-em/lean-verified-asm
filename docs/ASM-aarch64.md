@@ -2339,6 +2339,68 @@ and `check_static` says exactly what the check accepts. `tests/A64FrameTests.lea
 numbers for each shape. There is no stack-clash probing: a static frame of 4 KiB or more is
 allocated without probes (milestone 21).
 
+**The frame code and the CFI** (`AArch64Asm.Frame.Code`, step 17.4). `Frame.enter c` and
+`Frame.leave c` (for a `CheckedFrameConfig`) are fragments built from `geometry c.cfg` alone:
+each step of `Geometry.prologue` and `epilogue` is lowered to its instructions (`stepProg`:
+`pushProg`, `allocProg`, `realignProg`, `deallocProg`, `popProg`, `add x29, sp, #0` and
+`add sp, x29, #0`), the saved registers are stored after the first step and reloaded before
+the last, in pairs (`stp`/`ldp`, an odd last one with `str`/`ldr`) at their `saveSlots` from
+`sp = E − storeDepth`, and a variadic function's `x_NGRN`–`x7` are stored likewise
+(`gpSaveProg`). For example, a `twoStep` frame with a frame pointer, `x19`–`x22` and a body of
+`0x12340` bytes is
+
+    stp x29, x30, [sp, #-48]!      .cfi_def_cfa_offset 48; .cfi_offset 29, -48; .cfi_offset 30, -40
+    stp x19, x20, [sp, #16]        .cfi_offset 19, -32; .cfi_offset 20, -24
+    stp x21, x22, [sp, #32]        .cfi_offset 21, -16; .cfi_offset 22, -8
+    add x29, sp, #0                .cfi_def_cfa 29, 48
+    sub sp, sp, #18, lsl #12
+    sub sp, sp, #832
+    ...
+    add sp, sp, #832
+    add sp, sp, #18, lsl #12
+    ldp x21, x22, [sp, #32]        .cfi_restore 21; .cfi_restore 22
+    ldp x19, x20, [sp, #16]        .cfi_restore 19; .cfi_restore 20
+    ldp x29, x30, [sp], #48        .cfi_restore 30; .cfi_restore 29; .cfi_def_cfa 31, 0
+    ret
+
+The CIE is CFA = `sp + 0` with the return address in column 30. After each step comes the
+change of the CFA between `cfaAt k` and `cfaAt (k + 1)` (`cfaLeaveAt` in the epilogue):
+`.cfi_def_cfa` when its register changes, `.cfi_def_cfa_offset` when only its offset does, so
+the allocation and deallocation of a frame with a frame pointer emit none. The record gets
+`.cfi_offset 29`/`30` after its push and `.cfi_restore` after its reload, every saved register
+`.cfi_offset` after its store and `.cfi_restore` after its reload; the general-purpose save area
+gets no rule. `Frame.epilogue c (last := false)` brackets the epilogue and its `ret` with
+`.cfi_remember_state`/`.cfi_restore_state`. The prologue clobbers `sp`, `x16` and, with a
+record, `x29` (`enterClobbers`); the epilogue `sp`, `x16`, `x29` and `x30` with a record, and
+every saved register (`leaveClobbers`). Neither writes `x0`–`x8`, uses `x17` or `x18`, or sets
+NZCV.
+
+**Functions** (`Frame.function cfg name parts`). The body is a list of `FnPart`s, `code f` and
+`earlyReturn`, which becomes `Frame.epilogue c (last := false)`; the result is `name:`,
+`.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`.
+`Frame.function` refuses a configuration `FrameConfig.check` refuses, and a body that breaks its
+control-flow obligations (`FnPart.ok`):
+* every direct branch (`b`, `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`) targets exactly a `.L` local
+  label defined in the body: no addend, no literal or `.`-relative displacement, and no other
+  name, of any binding or visibility. A non-`.L` name can leave the frame: a default-visible
+  global may be reached through the PLT and preempted, and a `.weak` one, `.hidden` or not, can
+  be replaced at static link time by a strong definition elsewhere. GNU `as` keeps no `.L` name
+  in the symbol table, and the program checker refuses one among a program's symbols, so the
+  spelling alone settles it;
+* no data (`Directive.byteArray`, `Directive.word`) in a code part: `.4byte 0xd65f03c0` executes
+  as `ret`. A code part is a `Fragment`, so it cannot switch section or hold `.zero` or `.align`;
+  read-only data goes in its own section, outside the function;
+* no `br`, `ret`, `retaa` or `retab`: the body leaves only through the generated epilogues;
+* in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
+  `CodeModel.call` sequence either.
+
+That a recordless body keeps `x30` is a contract obligation (17.5), not a syntactic check.
+`tests/A64FrameTests.lean` has the text of each shape, `Frame.function`'s output for every shape
+passing `check` under `nonPic`, `pie` and `pic`, the refusals, and for about a thousand
+configurations the CFI rows (`tests/CfiRows.lean`, the row interpreter shared with x86-64's
+block-invariants test) at every instruction against a symbolic execution of the frame code;
+`tests/aarch64/printed.sh` assembles the shapes' functions.
+
 ## The feasibility theorems
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's
@@ -2377,10 +2439,10 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* AAPCS64 frame code, CFI emission, the frame contracts and varargs (milestone 17, integer part,
-  after the frame geometry of "Frames on AArch64"; floating point and HFAs in milestone 18).
-  The classifier's integer part is there ([`CALLS.md`](CALLS.md), "AAPCS64 calls"): it detects
-  HFAs and refuses them, and FP arguments, until milestone 18;
+* the frame contracts, the frames harness and varargs (milestone 17, integer part, after the
+  frame geometry, code and CFI of "Frames on AArch64"; floating point and HFAs in milestone
+  18). The classifier's integer part is there ([`CALLS.md`](CALLS.md), "AAPCS64 calls"): it
+  detects HFAs and refuses them, and FP arguments, until milestone 18;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,

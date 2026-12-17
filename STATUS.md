@@ -475,7 +475,23 @@
       encodability (`push_imm_ok`, `save_offsets_ok`, `alloc_encodable`), `gpSave_end`,
       `areas_disjoint` (the areas tile `[B, E)`), `realignGap_le`/`realignGap_max`, `noWrap` and
       `check_static`. `tests/A64FrameTests.lean` (`lake test`) has `#guard`s for every shape
-      and the plan's cases. No code is emitted yet (17.4).
+      and the plan's cases.
+  - **17.4: the AArch64 frame code and CFI** (`docs/ASM-aarch64.md`, "Frames on AArch64").
+    - New `AArch64Asm/Frame/Code.lean`, whose emitters read only `Geometry`: the instruction
+      builders; `allocProg`, `deallocProg`, `realignProg`, `pushProg`, `popProg` and the step
+      lowering `stepProg`; `Geometry.saveProg`, `reloadProg` and `gpSaveProg`;
+      `Geometry.enterProg`/`leaveProg` with `enterCfi`/`leaveCfi`, `enterClobbers` and
+      `leaveClobbers`; `Frame.enter`, `Frame.leave`, `Frame.epilogue (last := false)`; and
+      `FnPart`, `FnPart.ok` and `Frame.function`, with the plan's control-flow obligations
+      (branches only to `.L` labels of the body, no data in code, no returns, no calls in a
+      leaf). `AArch64Asm.Fragment` abbreviates the core's `Fragment aarch64 Clobbers`.
+    - New `tests/CfiRows.lean`: the CFI row interpreter, moved out of
+      `tests/BlockInvariantsTests.lean` and taking the CIE row; the x86-64 test uses it with
+      its CIE, unchanged.
+    - `tests/A64FrameTests.lean`: the text of each shape; `Frame.function`'s output passing
+      `AArch64Asm.check` under every code model; the refusals; the CFI rows at every
+      instruction of about a thousand configurations against a symbolic execution of the frame
+      code. `tests/aarch64/printed.sh` assembles the shapes' functions (`frames`).
   - **17.6: the AAPCS64 classifier** (branch `m17-a64-classify`; `docs/CALLS.md`, "AAPCS64
     calls").
     - New `AArch64Asm/Call/Classify.lean` (imports only `VerifiedAsm.Call.Types`):
@@ -2209,7 +2225,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); AArch64's description, geometry and check done (17.3: `AArch64Asm.Frame.Config`, `AArch64Asm.Frame.Layout`); the rest 17 (FP saves: 18) |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); AArch64's description, geometry and check done (17.3: `AArch64Asm.Frame.Config`, `AArch64Asm.Frame.Layout`), and its frame code and CFI emitter (17.4: `AArch64Asm.Frame.Code`); the rest 17 (FP saves: 18) |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier done for integer, pointer and non-HFA composite arguments (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); varargs and the calls harness 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |
