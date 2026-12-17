@@ -478,7 +478,12 @@ type's size. GCC's classification decides the zero-size cases:
   padding: a union of `double[2]` and `{double a; _Alignas(16) double b; double c;}` is not an
   HFA. `union {double; float[2]}` and `union {float; int}` are not.
 
-`CType` has no short vector types, so no homogeneous short-vector aggregate arises.
+`CType` has no short vector types, so no homogeneous short-vector aggregate arises. The detection
+is bounded: a type over 64 bytes is not a candidate, a candidate with more than four distinct
+member offsets is given up as soon as it has them (an array of more than four elements with
+members is not one), and an array whose element has no members (GNU empty structs) is not
+expanded, so `struct { float s[100000]; }` is classified (by reference) without enumerating
+its elements.
 
 **Stage B** (`marshal`), in this order:
 1. A type of size 0 (a GNU empty struct, also `aligned(16)`, a zero-length array, a struct of only
@@ -566,9 +571,10 @@ GCC's locations hard-coded.
   `scripts/check-abi-tsv.py` checks), gives the case's signature, the types from `layoutTable`.
   Its value must be the location `classify` gives, in the probe's notation: registers, with
   `pad` for a doubleword with no named data, `sp+N` or a run `sp+N..M`, `ref(xN)` or
-  `ref(sp+N)`, `none` for size 0 and `nosig` for a type of nonzero size with no named data. A
-  case `classify` refuses is checked argument by argument: an argument refused as FP must have
-  an FP-register row, and the others must be where `classify` puts them without the FP
+  `ref(sp+N)`, `none` for size 0 (where `classify` must give `regs []`) and `nosig` for a type
+  of nonzero size with no named data. A case `classify` refuses is checked argument by
+  argument: an argument refused as FP must have a row entirely in FP registers (`fp(qN:K,…)` or
+  `qN,…`, not a mixed one such as `q0,x1`), and the others must be where `classify` puts them without the FP
   arguments (AAPCS64 places those with NSRN, apart from NGRN and NSAA, and every probed FP
   argument is in a register).
 - A `ret` row is the location of `T f(void)`'s result (`x0`, `x0,x1`, a run in the `x8` buffer

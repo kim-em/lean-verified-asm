@@ -610,7 +610,7 @@ AAPCS64 classifier, `AArch64Asm.Call.classify`. (The `va` rows, the `va_list` af
   unnamed arguments, every type from `layoutTable`. Each row's value is the location `classify`
   gives that argument, in the probe's notation (`predictArg`). A case that `classify` refuses
   (`.error .fp`) is checked argument by argument: an argument whose stage B is `.error .fp` must
-  have a row in FP registers (`fp(…)` or `q…`), and the others must be where `classify` puts them
+  have a row entirely in FP registers (`isFpRow`), and the others must be where `classify` puts them
   in the signature without those arguments. AAPCS64 assigns FP registers with NSRN, apart from
   NGRN and NSAA, and in the probes every FP argument is in a register, as its row shows.
 * A `ret` row is the location of the result of `T f(void)`, or a refusal (`.error .fp`) with a
@@ -690,7 +690,9 @@ def fmtRegs (t : CType) (rs : List Nat) : String :=
 
 /-- What the probe prints for an argument of type `t` at `loc`. -/
 def predictArg (t : CType) (loc : ArgLoc) : String :=
-  if dataMask t = 0 then (if t.size = 0 then "none" else "nosig") else
+  -- a size-0 argument must be passed nowhere; `nosig` (no named data) shows no location
+  if t.size = 0 then (if loc == .regs [] then "none" else s!"size 0 at {repr loc}") else
+  if dataMask t = 0 then "nosig" else
   match loc with
   | .regs rs => fmtRegs t rs
   | .stack off => ",".intercalate <| fmtRuns "sp+" (· + 7) <|
@@ -701,15 +703,26 @@ def predictArg (t : CType) (loc : ArgLoc) : String :=
 /-- What the probe prints for a result of type `t` at `loc`; a run in the `x8` buffer ends at
 the result's last byte. -/
 def predictRet (t : CType) (loc : RetLoc) : String :=
-  if dataMask t = 0 then (if t.size = 0 then "none" else "nosig") else
+  if t.size = 0 then (if loc == .regs [] then "none" else s!"size 0 at {repr loc}") else
+  if dataMask t = 0 then "nosig" else
   match loc with
   | .void => "none"
   | .regs rs => fmtRegs t rs
   | .indirect => ",".intercalate <| fmtRuns "mem(x8)+" (fun e => e + min 8 (t.size - e) - 1) <|
       (List.range ((t.size + 7) / 8)).map fun j => if sigChunk t j then some (8 * j) else none
 
-/-- A location in the SIMD and FP registers, as the probe prints it. -/
-def isFpRow (v : String) : Bool := v.startsWith "fp(" || v.startsWith "q"
+/-- `qN`, with `N` a register number. -/
+def isQReg (s : String) : Bool := s.startsWith "q" && (s.drop 1).toString.toNat?.isSome
+
+/-- A location entirely in the SIMD and FP registers, as the probe prints it: `fp(qN:K,…)`, or
+`qN,…` with every chunk in a `q` register (not a mixed one such as `q0,x1` or `q0,sp+8`). -/
+def isFpRow (v : String) : Bool :=
+  if v.startsWith "fp(" && v.endsWith ")" then
+    let inner := ((v.drop 3).dropEnd 1).toString
+    inner != "" && (inner.splitOn ",").all fun c => match c.splitOn ":" with
+      | [q, k] => isQReg q && k.toNat?.isSome
+      | _ => false
+  else v != "" && (v.splitOn ",").all isQReg
 
 /-- The type of a probed type name, as an argument or result (an `aligned` typedef of a scalar
 passes as the scalar). -/
@@ -912,7 +925,7 @@ def widthMn (store signed : Bool) (n : Nat) : List String :=
 /-- Whether `i` moves exactly `n` bytes between a register and `[sp, off]`. -/
 def Insn.movesAt (i : Insn) (store signed : Bool) (n off : Nat) : Bool :=
   (widthMn store signed n).contains i.mn && (i.ops[1]? >>= spOffset) == some off &&
-    (if n = 4 then i.ops.head?.map (·.startsWith "w") == some true
+    (if n = 4 then i.ops.head?.map (·.startsWith (if i.mn == "ldrsw" then "x" else "w")) == some true
      else if n = 8 then i.ops.head?.map (·.startsWith "x") == some true else true)
 
 /-- The failures of an `asm` row. -/

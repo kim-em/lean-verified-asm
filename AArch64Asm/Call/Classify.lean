@@ -71,8 +71,9 @@ def FpBase.size : FpBase → Nat
   | .s => 4 | .d => 8 | .q => 16
 
 /-- The floating-point members of an object, for HFA detection: their base type (`none` when
-there are none) and their offsets, a union's alternatives that occupy the same bytes counting
-once. -/
+there are none) and their distinct offsets, a union's alternatives that occupy the same bytes
+counting once. `typeHom` keeps at most four (`Hom.maxMembers`), giving up on a candidate with
+more, so the work is bounded whatever the size of the type. -/
 structure Hom where
   base : Option FpBase := none
   offs : List Nat := []
@@ -82,15 +83,25 @@ namespace Hom
 
 def shift (h : Hom) (o : Nat) : Hom := { h with offs := h.offs.map (· + o) }
 
-/-- The members of two parts of one object, if they have the same base type. -/
+/-- The most members an HFA has. -/
+def maxMembers : Nat := 4
+
+/-- The distinct offsets of two lists of at most `maxMembers` each, if there are at most
+`maxMembers` (so the work is bounded). -/
+def mergeOffs (a b : List Nat) : Option (List Nat) :=
+  let m := b.foldl (fun acc o => if acc.contains o then acc else acc ++ [o]) a
+  if m.length ≤ maxMembers then some m else none
+
+/-- The members of two parts of one object, if they have the same base type and at most
+`maxMembers` distinct offsets. -/
 def join (a b : Hom) : Option Hom :=
   match a.base, b.base with
-  | some x, some y => if x = y then some ⟨some x, a.offs ++ b.offs⟩ else none
-  | some x, none => some ⟨some x, a.offs ++ b.offs⟩
-  | none, y => some ⟨y, a.offs ++ b.offs⟩
+  | some x, some y => if x = y then (mergeOffs a.offs b.offs).map (⟨some x, ·⟩) else none
+  | some x, none => (mergeOffs a.offs b.offs).map (⟨some x, ·⟩)
+  | none, y => (mergeOffs a.offs b.offs).map (⟨y, ·⟩)
 
-/-- The number of uniquely addressable members. -/
-def count (h : Hom) : Nat := h.offs.eraseDups.length
+/-- The number of uniquely addressable members (the offsets are kept distinct). -/
+def count (h : Hom) : Nat := h.offs.length
 
 /-- Whether an object of `size` bytes with these members has no padding: its members are at
 `0`, `b`, …, `(k - 1) b` for `k` members of base size `b`, and `size = k b`. An object with no
@@ -129,8 +140,16 @@ def typeHom : CType → Option Hom
   | .scalar s => scalarHom s
   | .array _ 0 _ => none
   | .array e (n + 1) _ =>
-      (typeHom e).map fun h =>
-        { h with offs := (List.range (n + 1)).flatMap fun i => h.offs.map (· + i * e.size) }
+      match typeHom e with
+      | none => none
+      | some h =>
+          -- Elements without members (empty structs) add none, however many there are; with
+          -- members, each element adds at least one distinct offset, so more than
+          -- `maxMembers` elements cannot be an HFA, and the copies are not built.
+          if h.offs.isEmpty then some h
+          else if n + 1 > Hom.maxMembers then none
+          else (List.range n).foldl (fun acc i => acc.bind fun a => a.join (h.shift ((i + 1) * e.size)))
+            (some h)
   | .agg .struct _ _ ms _ => structHom ms
   | .agg .union _ _ ms _ => unionHom ms
 def structHom : List Member → Option Hom
@@ -165,7 +184,8 @@ padding: `struct __attribute__((aligned(8))) { float a, b; }` (8 bytes) is one, 
 count is that of its distinct member offsets, so `union { float a; float b[2]; }` has two. There
 are no short vector types in `CType`, so no homogeneous short-vector aggregate arises. -/
 def isHomogeneous (t : CType) : Bool :=
-  isComposite t && match typeHom t with
+  -- at most four members of at most 16 bytes, so at most 64 bytes, before looking at members
+  isComposite t && t.size ≤ 4 * 16 && match typeHom t with
     | some h => h.base.isSome && 1 ≤ Hom.count h && Hom.count h ≤ 4 && Hom.tight h t.size
     | none => false
 

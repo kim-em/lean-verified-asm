@@ -56,6 +56,13 @@ def regs8 : List ArgLoc := (List.range 8).map r
 #guard !isHomogeneous (st (List.replicate 5 (.field .float)))
 #guard isHomogeneous (st [.field (.array .double 4 0)])
 #guard !isHomogeneous .float
+-- HFA detection is bounded: a large `float` array is passed by reference, and a large array of
+-- empty structs adds no members, without building their offsets.
+#guard locs [st [.field (.array .float 100000 0)]] == .ok [.ref (.reg 0)]
+#guard !isHomogeneous (st [.field (.array .float 5 0)])
+#guard p1 (st [.field (.array (st []) 1000000 0), .field .float]) == .error .fp
+#guard p1 (st [.field (.array (st []) 1000000 0), .field .int]) == .ok [r 0, r 1, r 2]
+#guard isHomogeneous (un (List.replicate 1000 (.field .float)))
 
 -- The plan's fixed cases, refused as HFAs: `{float f;}`, `aligned(8) {float a, b;}`,
 -- `{float a; int : 0; float b;}`, `{float a; struct {} e; float b;}`, `union {float; float}`
