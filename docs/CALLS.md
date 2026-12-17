@@ -342,11 +342,12 @@ The register save area is 176 bytes: `%rdi, %rsi, %rdx, %rcx, %r8, %r9` at offse
 8-aligned: `gp_offset` (u32) at 0, `fp_offset` (u32) at 4, `overflow_arg_area` at 8,
 `reg_save_area` at 16.
 
-`Start.ofSignature sig` computes the initial state from the classification of the named
-parameters: `gpOffset = 8 × gpUsed` (a hidden return pointer counts), `fpOffset = 48 + 16 ×
-sseUsed`, and `overflowOffset = stackSize`, the first unnamed stack argument being at
-`CFA + overflowOffset` (`va_arg` aligns it further for 16-byte types). Seven and eight named
-`long`s both give `gpOffset = 48`, but `overflowOffset` 8 and 16.
+`Start.ofSignature sig : Except String Start` computes the initial state from the
+classification of the named parameters (it never fails on x86-64, `Start.ofSignature_ok`; the
+`Except` is the shape AArch64's shares): `gpOffset = 8 × gpUsed` (a hidden return pointer
+counts), `fpOffset = 48 + 16 × sseUsed`, and `overflowOffset = stackSize`, the first unnamed
+stack argument being at `CFA + overflowOffset` (`va_arg` aligns it further for 16-byte types).
+Seven and eight named `long`s both give `gpOffset = 48`, but `overflowOffset` 8 and 16.
 
 - `Varargs.spill s save skip : Program` is the prologue: `movq` of each INTEGER argument
   register not taken by named parameters to its slot, then, unless `%al` is zero
@@ -361,8 +362,8 @@ sseUsed`, and `overflowOffset = stackSize`, the first unnamed stack argument bei
   `va` nor of `save` (it is written before they are last used) nor `%rsp`; it may be the base
   of `cfa`. `StartOps.check va save cfa scratch : Except String StartOps` is the checked
   constructor; with literal registers, `by decide` gives the proofs. Writes only the 24 bytes
-  at `va`; clobbers `scratch`. Each use initialises its own `va_list`, so repeated
-  `va_start`s are independent.
+  at `va`; clobbers `scratch` (`StartOps.clobbers`, as on AArch64). Each use initialises its
+  own `va_list`, so repeated `va_start`s are independent.
 
 Their contracts are proved in milestone 8.
 

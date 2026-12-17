@@ -488,31 +488,47 @@ def failPath (fail : Kraken.Label) (cm : CodeModel) : Fragment where
 /-- `endbr64`. -/
 def endbrProg : _root_.Program := ⸨prog| endbr64 ⸩
 
+/-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
+there: `epilogue c (last := false)`, or `protectedEpilogue c (opts.fail name) (last := false)` in
+a protected frame). The constructors are AArch64's `AArch64Asm.Frame.FnPart`'s; x86-64 checks
+nothing of the code parts. Not the proof-side `BodyPart` (`X86Asm.Frame.Body`). -/
+inductive FnPart where
+  | code (f : Fragment)
+  | earlyReturn
+
+/-- The body `parts` as one fragment, each `earlyReturn` replaced by `early`. -/
+def FnPart.expand (early : Fragment) (parts : List FnPart) : Fragment :=
+  parts.foldl (init := { prog := [] }) fun acc p => match p with
+    | .code f => acc ++ f
+    | .earlyReturn => acc ++ early
+
 /-- A whole function as program items, with options (`FnOptions`): `name:`, `.cfi_startproc`,
-`endbr64` (if `endbr`), the prologue (with the canary store if protected), the body, the final
-epilogue (with the canary check if protected) and `ret`, the failure call if protected (with
-the body's unwind rows, by `.cfi_remember_state`/`.cfi_restore_state` around the final
-epilogue), `.cfi_endproc`. A protected body's own early epilogues must be
-`protectedEpilogue c (opts.fail name) (last := false)`. -/
-def functionWith (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions) :
+`endbr64` (if `endbr`), the prologue (with the canary store if protected), the body (each
+`earlyReturn` replaced by `epilogue c (last := false)`, or by `protectedEpilogue c
+(opts.fail name) (last := false)` if protected), the final epilogue (with the canary check if
+protected) and `ret`, the failure call if protected (with the body's unwind rows, by
+`.cfi_remember_state`/`.cfi_restore_state` around the final epilogue), `.cfi_endproc`. -/
+def functionWith (cfg : FrameConfig) (name : String) (parts : List FnPart) (opts : FnOptions) :
     Except String (List Item) := do
   let c ← cfg.checked
   let sp := cfg.stackProtector
   let fail := opts.fail name
   let pre : Fragment := if opts.endbr then { prog := endbrProg } else { prog := [] }
+  let early : Fragment :=
+    if sp then protectedEpilogue c fail (last := false) else epilogue c (last := false)
   let tail : Fragment :=
     if sp then protectedEpilogue c fail (last := false) ++ failPath fail opts.codeModel
     else epilogue c
   return [Item.kraken (A := x86_64) (.label name), .cfi .startproc] ++
     (pre ++ enter c ++ { prog := cfg.canaryStore, clobbers := if sp then
-      { gprs := [dynScratch], flags := true } else {} } ++ body ++ tail).items ++ [.cfi .endproc]
+      { gprs := [dynScratch], flags := true } else {} } ++ FnPart.expand early parts ++
+      tail).items ++ [.cfi .endproc]
 
 /-- A whole function as program items, with the default options (no `endbr64`, non-PIC failure
-call): `name:`, `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`,
-`.cfi_endproc` (see `functionWith`). The body may contain further epilogues
-(`epilogue c (last := false)`, or `protectedEpilogue` in a protected frame). -/
-def function (cfg : FrameConfig) (name : String) (body : Fragment) :
+call): `name:`, `.cfi_startproc`, the prologue, the body (each `earlyReturn` replaced by an
+early epilogue), the final epilogue and `ret`, `.cfi_endproc` (see `functionWith`). -/
+def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) :=
-  functionWith cfg name body {}
+  functionWith cfg name parts {}
 
 end X86Asm.Frame

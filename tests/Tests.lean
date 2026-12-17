@@ -268,7 +268,7 @@ def frameTests : TestM Unit := do
   -- Linear-time items: a frame of 64 MiB (16384 probe steps) in well under a second.
   let huge : FrameConfig := { slots := [{ size := 2 ^ 26 }] }
   let t0 ← IO.monoMsNow
-  let n := match function huge "f" { prog := [] } with
+  let n := match function huge "f" [] with
     | .ok f => f.length
     | .error _ => 0
   let t1 ← IO.monoMsNow
@@ -313,7 +313,7 @@ def frameTests : TestM Unit := do
   let t1 ← IO.monoMsNow
   check "landing pads: empty request is free" (e3 == 0 && t1 - t0 < 500) s!"{e3}, {t1 - t0} ms"
   check "function: rejects" <|
-    !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" { prog := [] })
+    !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" [])
   -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.
   let rz : FrameConfig := { leaf := true, slots := [{ size := 120, log2Align := 4 }] }
   check "red zone: exact extent" (rz.useRedZone && rz.frameSize == 120) s!"{rz.frameSize}"

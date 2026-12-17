@@ -84,7 +84,7 @@ def checked (cfg : FrameConfig) : CheckedFrameConfig :=
   match cfg.checked with | .ok c => c | .error _ => default
 
 /-- A function: its items, with an end label for the symbol's size. -/
-def function (t : Target) (cfg : FrameConfig) (name : String) (body : Fragment) :
+def function (t : Target) (cfg : FrameConfig) (name : String) (body : List FnPart) :
     Except String (List Item) := do
   let items ← Frame.functionWith (t.frame cfg) name body t.fnOptions
   return [Item.align 4 .explicit] ++ items ++ [Item.kraken (.label s!".Lend_{name}")]
@@ -130,7 +130,7 @@ def loopFn (t : Target) (name : String) (lc : LoopCase) : Except String (List It
       movq %rbx, %rdx
     ⸩ ++ callC t.codeModel "dyn_observe" ++ orFail (release c 0) ++
     frag ⸨prog| addq $1, %rbx ⸩ ++ jmpL loop ++ lbl exit
-  function t loopCfg name body
+  function t loopCfg name [.code body]
 
 def allocaCfg : FrameConfig :=
   { dynamic := true, alloca := true, saved := [.rbx, .r12, .r13, .r14, .r15] }
@@ -163,7 +163,7 @@ def allocaFn (t : Target) : Except String (List Item) :=
       movq %r12, %rsi
       movq %r13, %rdx
     ⸩ ++ callC t.codeModel "dyn_alloca_check"
-  function t allocaCfg name body
+  function t allocaCfg name [.code body]
 
 /-- The constant blocks of `dyn_alloca_c`: size and alignment (log 2). -/
 def allocaMix : List (Nat × Nat) :=
@@ -190,7 +190,7 @@ def allocaMixFn (t : Target) : Except String (List Item) :=
         movq $❰.int64 (.ofNat j)❱, %rdi
       ⸩ ++ callC t.codeModel "dyn_scribble") ++
     frag ⸨prog| movq %rbx, %rdi ⸩ ++ callC t.codeModel "dyn_alloca_check_mix"
-  function t cfg "dyn_alloca_c" body
+  function t cfg "dyn_alloca_c" [.code body]
 
 def unwindCfg : FrameConfig :=
   { dynamic := true, saved := [.rbx, .r12, .r13, .r14, .r15], slots := [{ size := 8 }] }
@@ -217,7 +217,7 @@ def unwindFn (t : Target) : Except String (List Item) :=
       movq $0x0bad0bad0bad0004, %r13
       movq $0x0bad0bad0bad0005, %r14
     ⸩ ++ callC t.codeModel "dyn_unwind_probe"
-  function t unwindCfg "dyn_unwind" body
+  function t unwindCfg "dyn_unwind" [.code body]
 
 def bigCfg : FrameConfig := { dynamic := true, alloca := true, saved := [.rbx] }
 
@@ -235,7 +235,7 @@ def bigFn (t : Target) (name : String) (imm : Option Nat) (k : Nat) (cfg : Frame
       movq %rax, %rdi
       movq %rbx, %rsi
     ⸩ ++ callC t.codeModel "dyn_big_cb"
-  function t cfg name body
+  function t cfg name [.code body]
 
 /-- A big allocation below a static slot of 4000 bytes: the prologue moves `%rsp` almost a page
 below the last word it touched, so `dynAlloc`'s first probe (of the word below `%rsp`) is what

@@ -163,8 +163,12 @@ The CFI comes from the same numbers:
 - Each push is followed by `.cfi_offset`, and each pop by `.cfi_restore`.
 - `Frame.epilogue c (last := false)` is an epilogue in the middle of the body. It is
   bracketed by `.cfi_remember_state` and `.cfi_restore_state`.
-- `Frame.function cfg name body` checks the configuration (`FrameConfig.checked`) and gives
+- `Frame.function cfg name parts` checks the configuration (`FrameConfig.checked`) and gives
   the complete item list: label, `.cfi_startproc`, enter, body, epilogue and `.cfi_endproc`.
+  The body is a list of `FnPart`s, `code f` (a `Fragment`) and `earlyReturn`, which becomes
+  `Frame.epilogue c (last := false)`, or the protected epilogue below in a protected frame.
+  These are AArch64's `FnPart` constructors; unlike AArch64's `Frame.function`, x86-64's checks
+  nothing of the code parts (issue #115).
 - The standalone emitters `Frame.enter`, `Frame.leave` and `Frame.epilogue` take a
   `CheckedFrameConfig` (below), so composing them by hand cannot bypass the check: they never
   emit an out-of-range immediate (`addq $2147483656, %rsp` for a 2 GiB slot) or a realignment
@@ -176,13 +180,14 @@ xorl %r11d, %r11d`. The guard is the word at `%fs:0x28` (glibc's x86-64 thread c
 `stack_guard`), and is not left in a register. Every epilogue starts with the canary check
 (`canaryCheck`): `movq canary, %r11; xorq %fs:40, %r11; jne fail`, with the canary addressed
 from `%rbp` (`canaryRbpOffset`) in a dynamic frame and from `%rsp` otherwise. `fail` is
-`.Lssp_fail.<name>` by default (`FnOptions.failLabel`), and `Frame.functionWith cfg name body
+`.Lssp_fail.<name>` by default (`FnOptions.failLabel`), and `Frame.functionWith cfg name parts
 opts` puts the failure path after the final epilogue: `fail: call __stack_chk_fail` in the
 code model's form (`CodeModel.call`: `call *__stack_chk_fail@GOTPCREL(%rip)`), under the
 body's unwind rows.
-`__stack_chk_fail` does not return. The body's early epilogues must be `Frame.protectedEpilogue
-c fail (last := false)`. `FnOptions.endbr` starts the function with `endbr64` (`--cet`);
-`Target.frame` and `Target.fnOptions` (`X86Asm.Interface`) set both from the target.
+`__stack_chk_fail` does not return. Each `earlyReturn` of the body becomes
+`Frame.protectedEpilogue c fail (last := false)`. `FnOptions.endbr` starts the function with
+`endbr64` (`--cet`); `Target.frame` and `Target.fnOptions` (`X86Asm.Interface`) set both from
+the target.
 
 The dynamic area's contracts are in `X86Asm.Frame.Dynamic` (below). Its operations, like the emitters, take a
 `CheckedFrameConfig`: a configuration with a proof that it passes `FrameConfig.check`, built by
@@ -459,7 +464,7 @@ directory):
      more than a page;
    - random callee-saved sets with duplicates;
    - leaves, frame pointers and red zones;
-   - early epilogues, taken when the driver sets `frames_zero`;
+   - early returns (`FnPart.earlyReturn`), taken when the driver sets `frames_zero`;
    - dynamic areas with one to three mark/allocate/release cycles, of up to three pages, at
      alignments up to 4096.
 

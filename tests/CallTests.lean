@@ -195,11 +195,12 @@ def run : StateT (Array String) IO Unit := do
   -- %al counts the vector registers of named and unnamed arguments.
   check "al" ((classify ⟨none, [.double], true⟩ [.double, .long, .double]).al == some 3)
   -- 7 and 8 named longs: same gp_offset, different overflow_arg_area.
-  check "7 longs" (Start.ofSignature ⟨none, List.replicate 7 .long, true⟩ == ⟨48, 48, 8⟩)
-  check "8 longs" (Start.ofSignature ⟨none, List.replicate 8 .long, true⟩ == ⟨48, 48, 16⟩)
-  check "sret varargs" (Start.ofSignature ⟨some big, [.double], true⟩ == ⟨8, 64, 0⟩)
+  let start? (sig : Signature) : Option Start := (Start.ofSignature sig).toOption
+  check "7 longs" (start? ⟨none, List.replicate 7 .long, true⟩ == some ⟨48, 48, 8⟩)
+  check "8 longs" (start? ⟨none, List.replicate 8 .long, true⟩ == some ⟨48, 48, 16⟩)
+  check "sret varargs" (start? ⟨some big, [.double], true⟩ == some ⟨8, 64, 0⟩)
   -- The printed sequences.
-  let s := Start.ofSignature ⟨none, [.long, .double], true⟩
+  let s := (start? ⟨none, [.long, .double], true⟩).getD default
   check "spill text" <| Kraken.X64.toATT (spill s ⟨.rbp, -176⟩ ".Lskip") ==
     "movq %rsi, -168(%rbp)\nmovq %rdx, -160(%rbp)\nmovq %rcx, -152(%rbp)\n" ++
     "movq %r8, -144(%rbp)\nmovq %r9, -136(%rbp)\ntestb %al, %al\nje .Lskip\n" ++
@@ -207,8 +208,8 @@ def run : StateT (Array String) IO Unit := do
     "movaps %xmm4, -64(%rbp)\nmovaps %xmm5, -48(%rbp)\nmovaps %xmm6, -32(%rbp)\n" ++
     "movaps %xmm7, -16(%rbp)\n.Lskip:"
   check "spill all named" <|
-    spill (Start.ofSignature ⟨none, List.replicate 6 .long ++ List.replicate 8 .double, true⟩)
-      ⟨.rbp, -176⟩ ".L" == []
+    ((start? ⟨none, List.replicate 6 .long ++ List.replicate 8 .double, true⟩).map
+      (spill · ⟨.rbp, -176⟩ ".L")) == some []
   check "start text" <| Kraken.X64.toATT
       (start s ⟨⟨.rbp, -200⟩, ⟨.rbp, -176⟩, ⟨.rbp, 16⟩, .r11, by decide, by decide, by decide⟩) ==
     "movl $8, -200(%rbp)\nmovl $64, -196(%rbp)\nlea 16(%rbp), %r11\nmovq %r11, -192(%rbp)\n" ++
@@ -219,6 +220,10 @@ def run : StateT (Array String) IO Unit := do
   check "start: scratch aliases save" (!ok (StartOps.check ⟨.rbp, -200⟩ ⟨.r11, 0⟩ ⟨.rbp, 16⟩ .r11))
   check "start: scratch is rsp" (!ok (StartOps.check ⟨.rbp, -200⟩ ⟨.rbp, -176⟩ ⟨.rbp, 16⟩ .rsp))
   check "start: scratch is cfa's base" (ok (StartOps.check ⟨.rbp, -200⟩ ⟨.rbp, -176⟩ ⟨.r11, 16⟩ .r11))
+  check "start: clobbers the scratch" <|
+    match StartOps.check ⟨.rbp, -200⟩ ⟨.rbp, -176⟩ ⟨.rbp, 16⟩ .r11 with
+    | .ok o => o.clobbers.gprs == [.r11] && !o.clobbers.flags
+    | .error _ => false
   -- GCC-compatibility rules.
   let pk := Layout.struct .amd64 [.field .int, .field .char] (packed := true)
   let rules (ts : List CType) := (classify ⟨none, ts, false⟩).gccRules
