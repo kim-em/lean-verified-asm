@@ -1,0 +1,575 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Frame.Spec
+import CfiRows
+
+/-!
+# Block invariants of the AArch64 frame code (property test of step 17.5's contracts)
+
+The frame code of `AArch64Asm.Frame.Code` (the prologue `Frame.enter`, the epilogues
+`Frame.epilogue` with `last` true and false, and `Geometry.gpSaveProg` on its own) and
+`Frame.vaStart` (`Varargs.startRaw` with a frame's operands) are run in Kraken's AArch64
+executable semantics (`Executable.step` at the synthetic layout `Program.fakeLayout`, one
+instruction at a time) from many pseudo-random states and configurations of every shape
+(`LXA_BLOCK_STATES` configurations, default 300, nightly 3000, with a seed varied by
+`LXA_BLOCK_SEED`; and a fixed configuration of each shape). Kraken faults on an `sp`-based access
+with `sp` misaligned, and on any access to memory the state does not hold: only the 1 KiB below
+the entry `sp` `E` (and 64 bytes above it) and the `va_list` destinations are filled, with random
+bytes, so a run touching anything else fails. For every run, what `AArch64Asm.Frame.Spec`
+states:
+
+1. **the clobbers**: every register outside the fragment's clobbers, NZCV, `tpidr_el0` and the
+   pointer-authentication state are unchanged (`Clobbers.Agree`);
+2. **no write outside the region**: no byte of the filled memory changes outside the fragment's
+   region (the prologue: the record, the saved registers and the general-purpose save area; the
+   epilogues: none, `LeavePreservesMem`; `va_start`: its 32 bytes), and no byte appears;
+3. **the saved values**: after the prologue, `FrameInv`'s registers (`sp = B`,
+   `x29 = E − fpToCfa`, `x30 = ra` and `x29` the caller's without a record, the other
+   callee-saved registers unchanged) and its memory: the record holds the caller's `x29` and the
+   return address, each saved register its entry value, the general-purpose save area the entry
+   `x_NGRN`–`x7`; after `va_start`, the `va_list`'s fields are `StartContract`'s;
+4. **alignment**: `sp % 16 = 0` at every instruction boundary of every run, adjustments with no
+   `sp` access included, and in its final state (`aligned_run_all`);
+5. **the epilogues**: from a body state in which the body changed every register it may
+   (`FnPart.mayWrite`, the caller-saved ones, NZCV) and the body area, the epilogue returns to
+   `ra` with `sp = E`, `x19`–`x29` and `x30` equal to their entry values, and memory
+   byte-identical to its state before the epilogue (`AfterLeave`, `leaveClobbers`); `x30` is
+   unchanged across a recordless frame;
+6. **the CFI**: the fragments' `.cfi_*` directives are interpreted alongside the run
+   (`CfiRows.interp`, from the AArch64 CIE `sp + 0`), and at every instruction boundary the CFA
+   the row computes (`sp`/`x29` + offset) is `E`, each of `x19`–`x30` with a rule has its entry
+   value at `CFA + off` (at or above `sp`), and each without one holds its entry value.
+
+The `va_start` destinations include the frame's own local slots (`Frame.slotAddr`), `sp + 16352`
+and `sp + 16360` (both sides of the immediate cutoff), `sp + 32776` (beyond 32760), and, with a
+frame pointer, negative `x29` displacements (one past 2^12, one past 2^24, through `T`).
+
+Deliberately broken fragments (a wrong `.cfi_offset`, a wrong `.cfi_def_cfa_offset`, a prologue
+with undeclared clobbers, an epilogue missing a reload, an adjustment that leaves `sp` misaligned
+without accessing memory, a `va_start` storing the wrong `va_list`, a store outside the region)
+must each be reported by these checks.
+-/
+
+namespace A64BlockInvariantsTests
+
+open Kraken.AArch64 VerifiedAsm VerifiedAsm.Frame AArch64Asm AArch64Asm.Frame AArch64Asm.Varargs
+open CfiRows
+
+/-! ## Pseudo-random numbers (xorshift64) -/
+
+abbrev G := StateM UInt64
+
+def rand : G UInt64 := modifyGet fun (x : UInt64) =>
+  let x := x ^^^ (x <<< 13)
+  let x := x ^^^ (x >>> 7)
+  let x := x ^^^ (x <<< 17)
+  (x, x)
+
+def below (n : Nat) : G Nat := return (← rand).toNat % n
+
+def coin : G Bool := return (← below 2) == 0
+
+def pick {α : Type} [Inhabited α] (l : List α) : G α := return l[← below l.length]!
+
+/-! ## Machine states -/
+
+def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10, .X11, .X12,
+  .X13, .X14, .X15, .X16, .X17, .X18, .X19, .X20, .X21, .X22, .X23, .X24, .X25, .X26, .X27, .X28,
+  .X29, .X30]
+
+/-- `x_n`. -/
+def xreg (n : Nat) : XReg := xregs.getD n .X0
+
+def gpr (s : MachineData) (r : XReg) : UInt64 := s.regs.getXReg r
+
+def setGpr (s : MachineData) (r : XReg) (v : UInt64) : MachineData :=
+  { s with regs := s.regs.setXReg r v }
+
+def sp (s : MachineData) : UInt64 := s.regs.SP
+
+def toU64 (i : Int) : UInt64 := UInt64.ofBitVec (BitVec.ofInt 64 i)
+
+def load8 (m : DataMem) (a : UInt64) : Option UInt64 :=
+  (Mem.loadInt m a.toBitVec 8).map toU64
+
+def load4 (m : DataMem) (a : UInt64) : Option UInt64 :=
+  (Mem.loadInt m a.toBitVec 4).map fun v => toU64 v &&& 0xffffffff
+
+/-- Fill `[lo, lo + n)` with random bytes. -/
+def fill (m : DataMem) (lo : UInt64) (n : Nat) : G DataMem := do
+  let mut m := m
+  let mut w : UInt64 := 0
+  for i in [0:n] do
+    if i % 8 == 0 then w ← rand
+    m := m.insert (lo + i.toUInt64).toBitVec (w >>> (8 * (i % 8)).toUInt64).toUInt8
+  return m
+
+def randFlags : G StatusFlags := do
+  let x ← rand
+  return ⟨x &&& 1 != 0, x &&& 2 != 0, x &&& 4 != 0, x &&& 8 != 0⟩
+
+/-- A byte range `[lo, lo + n)`. -/
+abbrev Window := UInt64 × Nat
+
+def inWin (a : UInt64) (w : Window) : Bool := (a - w.1).toNat < w.2
+
+/-! ## Running -/
+
+def stepOnce (e : Executable) (s : MachineState) : Except String MachineState :=
+  (e.step s .done).run (hash s.data.regs)
+
+/-- The states of a run from `s` until `stop` holds (both included), one per instruction. -/
+def trace (e : Executable) (s : MachineState) (stop : Int64 → Bool) (fuel : Nat := 100000) :
+    Except String (Array MachineState) := do
+  let mut st := s
+  let mut acc := #[s]
+  for _ in [0:fuel] do
+    if stop st.pc then return acc
+    st ← stepOnce e st
+    acc := acc.push st
+  throw "out of fuel"
+
+structure Run where
+  exe : Executable
+  states : Array MachineState
+  first : MachineData
+  final : MachineState
+
+/-- Run `p` from `s` until `stop e pc`. -/
+def runP (p : Code) (s : MachineData) (stop : Executable → Int64 → Bool) : Except String Run := do
+  let e := Program.fakeLayout p
+  let tr ← trace e { data := s, pc := e.startAddr } (stop e)
+  return { exe := e, states := tr, first := s, final := tr[tr.size - 1]?.getD ⟨s, 0⟩ }
+
+def atIndex (n : Nat) : Executable → Int64 → Bool := fun e pc => pc == e.addrOf n
+
+/-! ## The checks -/
+
+def need (b : Bool) (msg : String) : List String := if b then [] else [msg]
+
+/-- Property 1: everything outside the clobbers is unchanged (`Clobbers.Agree`). -/
+def regProblems (cl : Clobbers) (s s' : MachineData) : List String :=
+  xregs.filterMap (fun r =>
+    if cl.xregs.contains r || gpr s r == gpr s' r then none
+    else some s!"{reprStr r} changed but is not clobbered") ++
+  need (cl.sp || sp s == sp s') "sp changed but is not clobbered" ++
+  need (cl.nzcv || s.status == s'.status) "NZCV changed but is not clobbered" ++
+  need (s.tpidrEL0 == s'.tpidrEL0) "tpidr_el0 changed" ++
+  need (s.pauth == s'.pauth) "the pointer-authentication state changed"
+
+/-- Property 2: no byte of the windows outside `allowed` changes, and no byte appears. -/
+def memProblems (wins allowed : List Window) (s s' : MachineData) : List String := Id.run do
+  let mut out : Array String := #[]
+  if s.dmem.size != s'.dmem.size then out := out.push "memory gained bytes"
+  for (lo, n) in wins do
+    for i in [0:n] do
+      let a := lo + i.toUInt64
+      unless allowed.any (inWin a) do
+        if s.dmem.get? a.toBitVec != s'.dmem.get? a.toBitVec then
+          if out.size < 3 then out := out.push s!"byte at {a} changed outside the write region"
+  return out.toList
+
+/-- Property 4: `sp % 16 = 0` in every state of the run, the last included. -/
+def alignProblems (r : Run) : List String :=
+  match r.states.toList.find? (fun st => sp st.data % 16 != 0) with
+  | some st => [s!"sp = {sp st.data} is not 16-byte aligned at pc {st.pc}"]
+  | none => []
+
+/-! ### CFI -/
+
+/-- The AArch64 CIE row: CFA = `sp + 0`, every register unchanged. -/
+def cie : Row := { cfaReg := dwarfSp, cfaOff := 0 }
+
+/-- The function's entry: `E`, the return address and the entry state. -/
+structure Ctx where
+  E : UInt64
+  ra : UInt64
+  entry : MachineData
+
+/-- Property 6 at one boundary. -/
+def rowProblems (ctx : Ctx) (row : Row) (s : MachineData) : List String :=
+  let base := if row.cfaReg == dwarfSp then some (sp s)
+    else if row.cfaReg == dwarfFp then some (gpr s .X29) else none
+  match base with
+  | none => [s!"CFA register {row.cfaReg} is neither sp nor x29"]
+  | some b =>
+    let cfa := b + toU64 row.cfaOff
+    need (cfa == ctx.E) s!"CFA {cfa} is not the entry sp {ctx.E}" ++
+    (row.saved.filterMap fun (r, _) =>
+      if 19 ≤ r && r ≤ 30 then none else some s!"a rule for x{r}") ++
+    ((List.range 12).map (· + 19)).filterMap fun r =>
+      let v := gpr ctx.entry (xreg r)
+      match row.saved.lookup r with
+      | some off =>
+        if load8 s.dmem (cfa + toU64 off) != some v then some s!"x{r}'s entry value is not at CFA{off}"
+        else if (cfa + toU64 off).toNat < (sp s).toNat then some s!"x{r}'s rule CFA{off} is below sp"
+        else none
+      | none => if gpr s (xreg r) == v then none
+        else some s!"x{r} (no rule) does not hold its entry value"
+
+/-- The directive index (`≤ n`) whose row applies at `pc`: the instruction at `pc`, or `n` at
+the end. -/
+def indexOf (p : Code) (addrs : Array Int64) (n : Nat) (pc : Int64) : Option Nat :=
+  (List.range (n + 1)).find? fun j => addrs[j]! == pc &&
+    (j == n || match p[j]? with | some (.instr _) => true | _ => false)
+
+/-- Property 6 along a run of `f.prog`: every state whose `pc` is inside the fragment or at its
+end. -/
+def cfiProblems (ctx : Ctx) (init : Row) (f : AArch64Asm.Fragment) (r : Run) : List String :=
+  let n := f.prog.length
+  match CfiRows.interp cie init f.cfi n with
+  | .error e => [e]
+  | .ok rows =>
+    let addrs := ((List.range (n + 1)).map r.exe.addrOf).toArray
+    let ps := r.states.toList.flatMap fun st =>
+      match indexOf f.prog addrs n st.pc with
+      | some j => (rowProblems ctx rows[j]! st.data).map (s!"CFI before directive {j}: " ++ ·)
+      | none => []
+    ps.take 3
+
+/-- The row at the end of a fragment, from `init`. -/
+def endRow (init : Row) (f : AArch64Asm.Fragment) : Row :=
+  match CfiRows.interp cie init f.cfi f.prog.length with
+  | .ok rows => rows[rows.size - 1]!
+  | .error _ => init
+
+/-! ## Scenarios -/
+
+/-- A function entry: random registers and flags, `sp = E` 16-aligned, `x30 = ra`, and the 1 KiB
+below `E` (and 64 bytes above it) filled. -/
+def entry : G (Ctx × MachineData × List Window) := do
+  let E : UInt64 := 0x7ff000000000 + 16 * (← below (2 ^ 24)).toUInt64
+  let ra : UInt64 := 0x400000 + 4 * (← below (2 ^ 20)).toUInt64
+  let lo := E - 1024
+  let d ← fill ∅ lo (1024 + 64)
+  let mut regs : Reg64s := {}
+  for r in xregs do regs := regs.setXReg r (← rand)
+  regs := { regs.setXReg .X30 ra with SP := E }
+  let s : MachineData := { regs, status := ← randFlags, tpidrEL0 := ← rand, dmem := d }
+  return ({ E, ra, entry := s }, s, [(lo, 1024 + 64)])
+
+/-- The 8-byte cells `FrameInv`'s memory fixes after the prologue (`FrameParts`): each as
+`(address, value, what)`. -/
+def frameCells (g : Geometry) (ctx : Ctx) : List (UInt64 × UInt64 × String) :=
+  let E := ctx.E
+  (g.gpRegs.map fun (r, k, _) => (E - k.toUInt64, gpr ctx.entry r, s!"{reprStr r} in the save area")) ++
+  (g.saveSlots.map fun (r, k) => (E - k.toUInt64, gpr ctx.entry r.xreg, s!"{r.name}'s slot")) ++
+  (match g.recordFromE with
+    | some k => [(E - k.toUInt64, gpr ctx.entry .X29, "the record's x29"),
+        (E - k.toUInt64 + 8, ctx.ra, "the record's x30")]
+    | none => [])
+
+/-- `SameArgs`, decided. -/
+def sameArgs (t s : MachineData) : Bool :=
+  [XReg.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8].all fun r => gpr t r == gpr s r
+
+/-- The prologue from the entry state: properties 1–4 and 6, and `FrameInv`'s registers and
+cells (property 3). -/
+def checkEnter (c : CheckedFrameConfig) (ctx : Ctx) (wins : List Window) (s0 : MachineData)
+    (f : AArch64Asm.Fragment) : List String × Option MachineData :=
+  let g := geometry c.cfg
+  match runP f.prog s0 (atIndex f.prog.length) with
+  | .error e => ([s!"enter: run failed: {e}"], none)
+  | .ok r =>
+    let s := r.final.data
+    let cells := frameCells g ctx
+    let B := (g.bodyFromE ctx.E.toNat).toUInt64
+    (regProblems f.clobbers r.first s ++
+      memProblems wins (cells.map fun (a, _, _) => (a, 8)) r.first s ++
+      alignProblems r ++ cfiProblems ctx cie f r ++
+      need (sp s == B) s!"sp in the body is {sp s}, not B = {B}" ++
+      (match g.fpToCfa with
+        | some k => need (gpr s .X29 == ctx.E - k.toUInt64) "x29 is not E - fpToCfa"
+        | none => []) ++
+      (if g.record then [] else
+        need (gpr s .X30 == ctx.ra) "x30 is not ra in a recordless frame" ++
+        need (gpr s .X29 == gpr ctx.entry .X29) "x29 changed in a recordless frame") ++
+      (CalleeSaved.all.filterMap fun q =>
+        if g.saved.contains q || gpr s q.xreg == gpr ctx.entry q.xreg then none
+        else some s!"{q.name}, not saved, changed") ++
+      (cells.filterMap fun (a, v, what) =>
+        if load8 s.dmem a == some v then none else some s!"{what} at {a} does not hold its entry value") ++
+      need (sameArgs ctx.entry s) "the arguments x0-x8 changed",
+     some s)
+
+/-- What a body may do: change every register it may (`FnPart.mayWrite`, `x0`–`x18`), NZCV, and
+the body area's bytes in the filled windows. -/
+def bodyRandomise (g : Geometry) (ctx : Ctx) (wins : List Window) (s : MachineData) :
+    G MachineData := do
+  let may := FnPart.mayWrite g ++ (xregs.take 19)
+  let mut s := s
+  for r in xregs do
+    if may.contains r then s := setGpr s r (← rand)
+  let lo := (g.bodyFromE ctx.E.toNat + g.bodyBase).toUInt64
+  let n := g.A_b
+  let mut m := s.dmem
+  for (wlo, wn) in wins do
+    for i in [0:wn] do
+      let a := wlo + i.toUInt64
+      if (a - lo).toNat < n then m := m.insert a.toBitVec (← rand).toUInt8
+  return { s with status := ← randFlags, dmem := m }
+
+/-- An epilogue (with `ret`) from a body state: properties 1, 2 (no write at all), 4, 5 and 6. -/
+def checkEpi (c : CheckedFrameConfig) (ctx : Ctx) (wins : List Window) (row : Row) (s : MachineData)
+    (f : AArch64Asm.Fragment) : List String :=
+  let g := geometry c.cfg
+  match runP f.prog s (fun _ pc => pc == ctx.ra.toInt64) with
+  | .error e => [s!"epilogue: run failed: {e}"]
+  | .ok r =>
+    let s' := r.final.data
+    regProblems g.leaveClobbers s s' ++ memProblems wins [] s s' ++ alignProblems r ++
+      cfiProblems ctx row f r ++
+      need (sp s' == ctx.E) "sp is not restored to E" ++
+      need (gpr s' .X30 == ctx.ra) "x30 is not ra" ++
+      ((List.range 11).map (· + 19)).filterMap fun n =>
+        if gpr s' (xreg n) == gpr ctx.entry (xreg n) then none else some s!"x{n} is not restored"
+
+/-- `gpSaveProg` alone, from `sp = E − storeDepth`: it stores `x_NGRN`–`x7` at their slots,
+changes no register, and writes nothing else. -/
+def checkGpSave (g : Geometry) (ctx : Ctx) (wins : List Window) (s0 : MachineData) :
+    List String :=
+  let f := g.gpSaveProg
+  let s := { s0 with regs := { s0.regs with SP := ctx.E - g.storeDepth.toUInt64 } }
+  match runP f.prog s (atIndex f.prog.length) with
+  | .error e => [s!"gpSaveProg: run failed: {e}"]
+  | .ok r =>
+    let cells := g.gpRegs.map fun (reg, k, _) => (ctx.E - k.toUInt64, gpr s reg)
+    regProblems {} s r.final.data ++ alignProblems r ++
+      memProblems wins (cells.map fun (a, _) => (a, 8)) s r.final.data ++
+      cells.filterMap fun (a, v) =>
+        if load8 r.final.data.dmem a == some v then none else some s!"gpSaveProg: the slot at {a}"
+
+/-- `va_start` at `va` with the scratch pair `sc`, from the body state `s` (whose memory at the
+destination is filled first): property 1 (`StartOps.clobbers`), 2 (the 32 bytes only), 4 and the
+fields of `StartContract`. `none` if `Frame.vaOps` refuses the operands. -/
+def checkVaStart (g : Geometry) (ctx : Ctx) (wins : List Window) (s : MachineData) (va : Addr)
+    (sc : Scratch) (mutate : Code → Code := id) : G (Option (List String)) := do
+  let .ok v := g.vaOps va sc | return none
+  let baseVal : UInt64 := match va.base with
+    | .SP => sp s
+    | .reg r => gpr s r
+  let dst := baseVal + toU64 va.disp
+  let d ← fill s.dmem dst 32
+  let s := { s with dmem := d }
+  let p := mutate (vaStart v)
+  let wins := wins ++ [(dst, 32)]
+  match runP p s (atIndex p.length) with
+  | .error e => return some [s!"va_start: run failed: {e}"]
+  | .ok r =>
+    let s' := r.final.data
+    let G := v.start.gpSize
+    let want : List (Nat × Nat × UInt64) :=
+      [(0, 8, ctx.E + v.start.stackOffset.toUInt64), (8, 8, ctx.E),
+       (16, 8, ctx.E - (alignUp G 16).toUInt64), (24, 4, (0 - G.toUInt64) &&& 0xffffffff),
+       (28, 4, 0)]
+    let fields := want.filterMap fun (o, w, x) =>
+      let got := if w == 8 then load8 s'.dmem (dst + o.toUInt64) else load4 s'.dmem (dst + o.toUInt64)
+      if got == some x then none else some s!"va_start: the field at +{o} is {got}, not {x}"
+    return some (regProblems (StartOps.clobbers v.ops) s s' ++ memProblems wins [(dst, 32)] s s' ++
+      alignProblems r ++ fields)
+
+/-- The `va_start` destinations for a frame of geometry `g`: its local slots of at least 32
+bytes and alignment 8, `sp + 0`, `sp + 16352`, `sp + 16360`, `sp + 32776`, and with a frame
+pointer `x29 − 4112` and `x29 − 2^24 − 16`. -/
+def vaDests (c : FrameConfig) (g : Geometry) : List Addr :=
+  ((List.range c.slots.length).filter fun i =>
+      let sl := slotAt c.slots i
+      sl.purpose != .outgoingArgs && 32 ≤ sl.size && 3 ≤ sl.log2Align).map g.slotAddr ++
+    [⟨.SP, 0⟩, ⟨.SP, 16352⟩, ⟨.SP, 16360⟩, ⟨.SP, 32776⟩] ++
+    (if g.fpToCfa.isSome then [⟨.reg .X29, -4112⟩, ⟨.reg .X29, -(2 ^ 24 + 16)⟩] else [])
+
+instance : Inhabited Scratch := ⟨⟨.X9, .X10⟩⟩
+
+def scratchPairs : List Scratch :=
+  [⟨.X9, .X10⟩, ⟨.X17, .X16⟩, ⟨.X11, .X15⟩, ⟨.X16, .X9⟩, ⟨.X14, .X13⟩]
+
+/-- The va_start uses that went through `T` and directly, over a run (coverage). -/
+structure Stats where
+  shapes : List Shape := []
+  vaDirect : Nat := 0
+  vaT : Nat := 0
+  deriving Inhabited
+
+/-- One scenario: a function entry, the prologue, a body state, both epilogues, `gpSaveProg`
+alone, and `va_start` at every destination with a random scratch pair. -/
+def scenario (c : CheckedFrameConfig) : G (List String × Stats) := do
+  let g := geometry c.cfg
+  let (ctx, s0, wins) ← entry
+  let en := enter c
+  let (ps, s1) := checkEnter c ctx wins s0 en
+  let some s1 := s1 | return (ps, {})
+  let bodyRow := endRow cie en
+  let sb ← bodyRandomise g ctx wins s1
+  let epi := epilogue c
+  let early := epilogue c (last := false)
+  let mut out := ps ++ checkEpi c ctx wins bodyRow sb epi ++ checkEpi c ctx wins bodyRow sb early ++
+    need ((endRow bodyRow early).same bodyRow) "the early epilogue does not restore the body's row" ++
+    checkGpSave g ctx wins s0
+  let mut st : Stats := { shapes := [g.shape] }
+  if g.start.isSome then
+    for va in vaDests c.cfg g do
+      let sc ← pick scratchPairs
+      match ← checkVaStart g ctx wins s1 va sc with
+      | some p =>
+        out := out ++ p
+        if va.direct then st := { st with vaDirect := st.vaDirect + 1 }
+        else st := { st with vaT := st.vaT + 1 }
+      | none => pure ()
+  return (out, st)
+
+/-! ## Configurations -/
+
+def calleeSaved : List CalleeSaved := CalleeSaved.all
+
+def randSlot : G SlotSpec := do
+  let size ← match ← below 7 with
+    | 0 => pick [0, 1, 8, 16, 24, 32, 40, 48]
+    | 1 => below 200
+    | 2 => pick [4080, 4095, 4096, 4097]
+    | 3 => pick [0x12340, 0xfff000, 0x1001230]
+    | _ => below 64
+  let log2Align ← match ← below 6 with
+    | 0 => pick [5, 6, 7, 12]
+    | _ => below 5
+  let purpose : SlotPurpose ← match ← below 4 with
+    | 0 => pure .outgoingArgs
+    | _ => pure .local
+  return { size, log2Align, purpose }
+
+/-- A random static configuration. -/
+def randConfig : G FrameConfig := do
+  let mut slots : List SlotSpec := []
+  for _ in [0:← below 4] do slots := slots ++ [← randSlot]
+  let mut saved : List CalleeSaved := []
+  for _ in [0:← below 7] do saved := saved ++ [← pick calleeSaved]
+  let start ← if ← coin then pure (some ⟨← below 9, 8 * (← below 4)⟩) else pure none
+  return { slots, saved, leaf := ← coin, framePointer := (← below 3) == 0, start }
+
+/-- A fixed configuration of each shape, and the plan's cases. -/
+def fixedConfigs : List (String × FrameConfig) :=
+  [("empty", { leaf := true }),
+   ("noRecord with saves and a save area",
+    { leaf := true, saved := [.x19, .x20, .x21], start := some ⟨3, 0⟩ }),
+   ("noRecord, save area only", { leaf := true, start := some ⟨1, 0⟩, slots := [{ size := 40 }] }),
+   ("onePush, fp, P = 16, A_b = 32", { framePointer := true, slots := [{ size := 32 }] }),
+   ("onePush, no fp", { slots := [{ size := 16 }], saved := [.x19] }),
+   ("twoStep, out 8", { saved := [.x22], slots := [{ size := 8, purpose := .outgoingArgs }] }),
+   ("twoStep, shifted",
+    { framePointer := true, saved := [.x19, .x20, .x21, .x22], slots := [{ size := 0x12340 }],
+      start := some ⟨2, 8⟩ }),
+   ("twoStep, x16", { saved := [.x19], slots := [{ size := 0x1001230 }] }),
+   ("realigned 32 above out 8",
+    { slots := [{ size := 8, purpose := .outgoingArgs }, { size := 32, log2Align := 5 }],
+      start := some ⟨7, 0⟩ }),
+   ("realigned 4096",
+    { leaf := true, saved := [.x28, .x27], slots := [{ size := 64, log2Align := 12 }] }),
+   ("variadic, fp, big local",
+    { framePointer := true, slots := [{ size := 20000 }, { size := 32 }], start := some ⟨0, 16⟩ })]
+
+def checked (cfg : FrameConfig) : Option CheckedFrameConfig :=
+  match cfg.checked with
+  | .ok c => some c
+  | .error _ => none
+
+/-! ## Deliberately broken fragments: each must be reported -/
+
+/-- The checks report problems for a broken fragment on at least one of a few states. -/
+def negatives : G (List (String × Bool)) := do
+  let cfg : FrameConfig :=
+    { framePointer := true, saved := [.x19, .x20, .x21],
+      slots := [{ size := 48 }, { size := 8, purpose := .outgoingArgs }], start := some ⟨2, 0⟩ }
+  let short : FrameConfig := { cfg with saved := [.x19, .x20] }
+  let (some c, some cs) := (checked cfg, checked short) | return [("configs", false)]
+  let g := geometry cfg
+  let mut found : Array Bool := #[]
+  for _ in [0:6] do
+    let mut hits : Array Bool := #[]
+    let (ctx, s0, wins) ← entry
+    let en := enter c
+    let s1 := (checkEnter c ctx wins s0 en).2.getD s0
+    let bodyRow := endRow cie en
+    let sb ← bodyRandomise g ctx wins s1
+    let mutCfi (f : AArch64Asm.Fragment) (h : CfiDirective → CfiDirective) : AArch64Asm.Fragment :=
+      { f with cfi := f.cfi.map fun (k, d) => (k, h d) }
+    -- a wrong .cfi_offset
+    hits := hits.push !(checkEnter c ctx wins s0 (mutCfi en fun
+      | .offset r o => if r == 19 then .offset r (o - 8) else .offset r o
+      | d => d)).1.isEmpty
+    -- a wrong .cfi_def_cfa_offset
+    hits := hits.push !(checkEnter c ctx wins s0 (mutCfi en fun
+      | .defCfaOffset o => .defCfaOffset (o + 16) | d => d)).1.isEmpty
+    -- a prologue claiming no clobbers
+    hits := hits.push !(checkEnter c ctx wins s0 { en with clobbers := {} }).1.isEmpty
+    -- an epilogue missing the reload of x21 (the epilogue of a frame without it)
+    hits := hits.push !(checkEpi c ctx wins bodyRow sb
+      { epilogue c with prog := (epilogue cs).prog }).isEmpty
+    -- an adjustment leaving sp misaligned without accessing memory
+    let mis := allocProg 8 ++ deallocProg 8
+    hits := hits.push (match runP mis sb (atIndex mis.length) with
+      | .ok r => !(alignProblems r).isEmpty
+      | .error _ => false)
+    -- a va_start storing another start's va_list
+    let bad ← checkVaStart g ctx wins s1 ⟨.SP, 0⟩ ⟨.X9, .X10⟩ fun _ =>
+      startRaw ⟨5, 24⟩ ((g.vaOps ⟨.SP, 0⟩ ⟨.X9, .X10⟩).toOption.map (·.ops) |>.getD default)
+    hits := hits.push (match bad with | some p => !p.isEmpty | none => false)
+    -- a store outside the region (an extra store of x9 below the va_list)
+    let bad2 ← checkVaStart g ctx wins s1 ⟨.SP, 0⟩ ⟨.X9, .X10⟩ fun p =>
+      p ++ [strX .X9 .SP 32]
+    hits := hits.push (match bad2 with | some p => !p.isEmpty | none => false)
+    found := if found.isEmpty then hits else (found.zip hits).map fun (x, y) => x || y
+  let names := ["wrong .cfi_offset", "wrong .cfi_def_cfa_offset", "undeclared prologue clobbers",
+    "missing reload", "misaligned sp with no access", "wrong va_list", "store outside the region"]
+  let mut res := names.zip found.toList
+  if names.length != found.size then res := res ++ [("negative test count", false)]
+  return res
+
+def statesPerConfig : IO Nat := do
+  return ((← IO.getEnv "LXA_BLOCK_STATES").bind String.toNat?).getD 300
+
+def run : StateT (Array String) IO Unit := do
+  let n ← statesPerConfig
+  let salt := ((← IO.getEnv "LXA_BLOCK_SEED").bind String.toNat?).getD 0
+  let mut seed : UInt64 := 0x2545f4914f6cdd1d ^^^ (salt.toUInt64 * 0x9e3779b97f4a7c15)
+  let mut failures : Array String := #[]
+  let mut more := 0
+  let mut shapes : List Shape := []
+  let mut vaDirect := 0
+  let mut vaT := 0
+  -- The fixed configurations, a few states each, then `n` random configurations.
+  let mut cases : Array (String × FrameConfig × Nat) :=
+    (fixedConfigs.map fun (name, cfg) => (name, cfg, 4)).toArray
+  for i in [0:n] do
+    let (cfg, seed') := randConfig.run seed
+    seed := seed'
+    cases := cases.push (s!"random #{i}", cfg, 1)
+  let mut rejected := 0
+  for (name, cfg, k) in cases do
+    let some c := checked cfg
+      | if name.startsWith "random" then rejected := rejected + 1
+        else failures := failures.push s!"a64 block invariants: {name}: rejected"
+    for _ in [0:k] do
+      let ((ps, st), seed') := (scenario c).run seed
+      seed := seed'
+      shapes := shapes ++ st.shapes.filter (!shapes.contains ·)
+      vaDirect := vaDirect + st.vaDirect
+      vaT := vaT + st.vaT
+      for p in ps do
+        if failures.size < 40 then
+          failures := failures.push s!"a64 block invariants: {name} {reprStr cfg}: {p}"
+        else more := more + 1
+  for sh in [Shape.empty, .noRecord, .onePush, .twoStep, .realigned] do
+    unless shapes.contains sh do
+      failures := failures.push s!"a64 block invariants: no configuration of shape {reprStr sh}"
+  if vaDirect == 0 || vaT == 0 then
+    failures := failures.push s!"a64 block invariants: va_start coverage: {vaDirect} direct, {vaT} through T"
+  if 2 * rejected > n then
+    failures := failures.push s!"a64 block invariants: {rejected} of {n} random configurations rejected"
+  let (neg, _) := negatives.run seed
+  for (name, hit) in neg do
+    unless hit do failures := failures.push s!"a64 block invariants: negative test not detected: {name}"
+  if more > 0 then failures := failures.push s!"a64 block invariants: ... and {more} more"
+  modify (· ++ failures)
+
+end A64BlockInvariantsTests
