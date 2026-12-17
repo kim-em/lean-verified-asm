@@ -230,7 +230,7 @@ where the psABI is silent; GCC before 12 also counted zero-width bit-fields of s
 def Member.contribsList (k : AggKind) (sz : Nat) : List Member → (abs : Nat) → List Leaf
   | [], _ => []
   | .field o t _ _ :: ms, abs => CType.contribs t (abs + o) ++ Member.contribsList k sz ms abs
-  | .bitfield _ _ bo w _ :: ms, abs =>
+  | .bitfield _ _ bo w _ _ :: ms, abs =>
       (if w = 0 then
         (match k with
          | .struct => []
@@ -341,7 +341,7 @@ def CType.posAlign : CType → Nat
 def Member.posAlignList (k : AggKind) : List Member → Nat
   | [] => 1
   | .field _ t _ _ :: ms => max (CType.posAlign t) (Member.posAlignList k ms)
-  | .bitfield _ _ _ w _ :: ms =>
+  | .bitfield _ _ _ w _ _ :: ms =>
       max (if k = .union && w > 0 then 8 else 1) (Member.posAlignList k ms)
   | .flexible .. :: ms => Member.posAlignList k ms
 end
@@ -389,7 +389,7 @@ def CType.dataMask : CType → Nat
 def Member.dataMaskList : List Member → Nat
   | [] => 0
   | .field o t _ _ :: ms => (CType.dataMask t <<< o) ||| Member.dataMaskList ms
-  | .bitfield _ _ bo w named :: ms =>
+  | .bitfield _ _ bo w named _ :: ms =>
       (if named && w > 0 then ((1 <<< ((bo + w + 7) / 8 - bo / 8)) - 1) <<< (bo / 8) else 0) |||
         Member.dataMaskList ms
   | .flexible .. :: ms => Member.dataMaskList ms
@@ -464,7 +464,7 @@ def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List Gcc
       (if k = .union && (max a aa > CType.posAlign t || CType.hasOverAligned t) then [.unionOverAlignedMember]
         else []) ++
         CType.gccRules t (abs + o) a ++ Member.gccRulesList k ms abs
-  | .bitfield _ _ _ w named :: ms, abs =>
+  | .bitfield _ _ _ w named _ :: ms, abs =>
       (if w = 0 then [.zeroWidthBitfield] else
         (if named then [] else [.unnamedBitfield]) ++ (if k = .union then [.unionBitfield] else [])) ++
         Member.gccRulesList k ms abs

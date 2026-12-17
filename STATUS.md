@@ -476,6 +476,28 @@
       `areas_disjoint` (the areas tile `[B, E)`), `realignGap_le`/`realignGap_max`, `noWrap` and
       `check_static`. `tests/A64FrameTests.lean` (`lake test`) has `#guard`s for every shape
       and the plan's cases. No code is emitted yet (17.4).
+  - **17.6: the AAPCS64 classifier** (branch `m17-a64-classify`; `docs/CALLS.md`, "AAPCS64
+    calls").
+    - New `AArch64Asm/Call/Classify.lean` (imports only `VerifiedAsm.Call.Types`):
+      `classify : Signature → List CType → Except Unsupported CallLayout`, with stage B
+      (`marshal`: the zero-size rule first, then FP scalars and HFAs refused as `.error .fp`,
+      by reference over 16 bytes, B.5 rounding and B.6's natural-alignment rule) and stage C
+      (`placeArg`: C.10 even pairs, C.13 exhaustion, C.14 slot alignment), results in
+      `x0`/`x0`–`x1` or through `x8`, `byRefCopies`, `ngrn`, `stackSize`, `nsrn = 0`, and the
+      GCC-compatibility rules `A64GccRule` (`emptyNoSlot`, and the GCC 9.1, 13.1 and 12.1
+      notes as `bitfieldAlign`, `packedBitfield` and `hfaZeroWidth`). HFA detection
+      (`isHomogeneous`) follows GCC's classification of size-0 members and the padding rule.
+      `valueBits` gives a narrow integer's value bits (`_Bool`: 8). `Member.bitfield` records
+      the declared type's alignment for `packedBitfield` (Notes for consumers).
+    - New `AArch64Asm/Call/Properties.lean`: `classify_gpRegs`, `gpRegs_nodup`,
+      `even_of_align16`, `whole`, `exhausted`, `zeroSize_nowhere`, `stack_aligned`,
+      `stackSlots_disjoint`, `stackSlots_bounded`, `stackSize_mod8`, `byRef_iff`,
+      `ret_indirect_iff` and `unnamed_eq`.
+    - `tests/A64AbiTsvTests.lean` checks every `arg`, `ret`, `callee`, `retcaller`, `psabi` and
+      `asm` row of the three probe tables against `classify` (19034, 598, 3006, 598, 324 and 60
+      rows), all passing; `scripts/check-abi-tsv.py` lists those probes as asserted (only `va`,
+      17.7, is pending) and checks `narrowTable` against `narrowcall.c`.
+      `tests/A64CallTests.lean` has the plan's fixed cases, with GCC's locations hard-coded.
 
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
@@ -2188,7 +2210,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
 | Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); AArch64's description, geometry and check done (17.3: `AArch64Asm.Frame.Config`, `AArch64Asm.Frame.Layout`); the rest 17 (FP saves: 18) |
-| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the rest 17 (HFAs and FP arguments: 18) |
+| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier done for integer, pointer and non-HFA composite arguments (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); varargs and the calls harness 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
@@ -2243,6 +2265,12 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **`Member.bitfield` records its declared alignment (milestone 17, step 17.6).** Breaking, with
+  no compatibility path. `Member.bitfield` has a sixth field, `align`, the bit-field's declared
+  type's alignment (`unit`'s, or that of an `aligned` typedef, `Layout.bitfieldTypeAlign`), not
+  reduced by packing; `Layout.struct` and `Layout.union` set it. A pattern
+  `.bitfield u s bo w n` becomes `.bitfield u s bo w n _`, and a hand-built member gives it.
+  Only `A64GccRule.packedBitfield` reads it; no layout or x86-64 classification changes.
 - **The shared frame description, `Signature` and the AAPCS64 layout (milestone 17, step
   17.2).** Breaking, with no compatibility path (nothing has shipped).
   - `Layout.struct` and `Layout.union` take the layout rules first, with no default: write

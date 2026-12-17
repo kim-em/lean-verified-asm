@@ -6,7 +6,7 @@
 #   OUT/decl/NAME.c declares type NAME alone (with the typedefs it uses), for every type; run.sh
 #   compiles each, and reruns gen.py with --exclude naming the types the compiler rejects, which
 #   are then left out of types.h, with every type whose declaration names one of them (at any
-#   depth) and every case that uses any of these.
+#   depth) and every case that uses any of these. OUT/masks.txt lists each type's mask fields.
 import sys, os, re
 
 OUT = sys.argv[1]
@@ -496,6 +496,11 @@ with open(f'{OUT}/tus.txt', 'w') as f:
 with open(f'{OUT}/cases.txt', 'w') as f:
     for name, _, _ in caselist:
         f.write(name + '\n')
+# The mask fields of every type (mask_fn), for c2lean.py, which carries them into the Lean table:
+# the type, a tab, and the fields separated by spaces.
+with open(f'{OUT}/masks.txt', 'w') as f:
+    for n, (_, fields, _) in T.items():
+        f.write(n + '\t' + ' '.join(fields) + '\n')
 # The rows the probe must print, whatever their values, for scripts/check-abi-tsv.py: probe,
 # case and item. Every `layout` row, every argument's `arg` row and every case's `callee` row,
 # the `va` facts of each variadic case, and each result's `ret` and `retcaller` rows. (The
