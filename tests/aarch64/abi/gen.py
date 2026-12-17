@@ -49,11 +49,21 @@ def members_of(body):
 # name: (typedef body, mask fields, isint)
 #   mask fields: '*' whole object; '*f' memset member f; '=f' assign -1 to (bit-)field f; 'b' a _Bool.
 #   A struct or union without explicit mask fields gets those of its named members, so that its
-#   padding is never part of the value (members_of).
+#   padding is never part of the value (members_of); one with a nested struct or union member
+#   must list its leaves (as s_arr_w16 does), since a whole member would include its padding.
 T = {}
 def ty(name, body, fields=None, isint=False):
     if fields is None:
-        fields = tuple(members_of(body)) if body.lstrip().startswith(('struct', 'union')) else ('*',)
+        if body.lstrip().startswith(('struct', 'union')):
+            inner = body[body.index('{') + 1:]
+            nested = re.search(r'\b(struct|union)\b', inner) or any(
+                re.search(r'\bt_' + m + r'\b', inner) and T[m][0].lstrip().startswith(('struct', 'union'))
+                for m in T)
+            if nested:
+                sys.exit(f'gen.py: {name} has a nested struct or union member: give its mask fields')
+            fields = tuple(members_of(body))
+        else:
+            fields = ('*',)
     T[name] = (body, fields, isint)
 
 # scalars
@@ -116,7 +126,7 @@ ty('u_i128c', 'union { __int128 a; char c; }', ('*a',))
 ty('u_fi', 'union { float f; int i; }')
 ty('u_fd', 'union { float f; double d; }')
 ty('u_ff', 'union { float a; float b; }')
-ty('u_sf2', 'union { struct { float a, b; } s; float c[2]; }')
+ty('u_sf2', 'union { struct { float a, b; } s; float c[2]; }', ('*s.a', '*s.b', '*c'))
 ty('u_df2', 'union { double d; float f[2]; }')
 ty('u_lc_p', 'union __attribute__((packed)) { long a; char c; }')
 # float members, not HFAs (and HFAs for contrast)
@@ -174,7 +184,7 @@ for _bt, _bn in (('float', 'f'), ('double', 'd')):
 for _al in ('', '8', '16'):
     _sfx = f'_a{_al}' if _al else ''
     _attr = f' __attribute__((aligned({_al})))' if _al else ''
-    ty(f'hu_sf2{_sfx}', f'union {{ struct {{ float a, b; }} s; float c[2]; }}{_attr}')
+    ty(f'hu_sf2{_sfx}', f'union {{ struct {{ float a, b; }} s; float c[2]; }}{_attr}', ('*s.a', '*s.b', '*c'))
     ty(f'hu_f_f2{_sfx}', f'union {{ float a; float b[2]; }}{_attr}', ('*b',))
     ty(f'hu_d_f2{_sfx}', f'union {{ double d; float f[2]; }}{_attr}')
 # size-0 members and HFAs (plan finding 15), and size-0 types (the zero-size rule)
@@ -347,7 +357,9 @@ with open(f'{OUT}/types.h', 'w') as f:
     f.write('#endif\n')
 
 def mask_fn(n, fields):
-    s = f'static void mask_{n}(unsigned char *out) {{\n  t_{n} m; memset(&m, 0, sizeof m);\n'
+    # the probe's buffers (the mask, the replayed values, the result buffer) hold MAXS bytes
+    s = f'_Static_assert(sizeof(t_{n}) <= MAXS, "t_{n} is larger than the probe buffers (MAXS)");\n'
+    s += f'static void mask_{n}(unsigned char *out) {{\n  t_{n} m; memset(&m, 0, sizeof m);\n'
     for fl in fields:
         if fl == '*': s += '  memset(&m, 0xff, sizeof m);\n'
         elif fl == 'b': s += '  m = 1;\n'

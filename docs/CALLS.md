@@ -130,7 +130,10 @@ row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
 steps 17.6 and 17.7). The `callee` and `retcaller` rows replay the located argument or result
 into the compiled callee or caller, with every other bit poisoned, once with each of the two
 values the probe passed (which differ in every bit the C value holds; padding is not compared),
-and say `ok` when it read both. Only the bits the value holds are written: a partial bit-field
+and say `ok` when it read both. The bits a value holds are its leaves: `gen.py` refuses a type
+with a nested struct or union member unless the type lists its leaves (a whole member would
+include its padding), and a type larger than the probe's 64-byte buffers fails to compile
+(`_Static_assert`). Only the bits the value holds are written: a partial bit-field
 byte keeps its other bits poisoned, and only a `_Bool` scalar (marked as such, not inferred from
 its mask) is written whole. An FP register gets only the bytes its row reports (`fp(q0:4)`: the
 low 4), the rest staying poisoned, and the row lists a register that changed between the dumps

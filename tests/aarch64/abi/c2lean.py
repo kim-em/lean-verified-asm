@@ -31,7 +31,8 @@ class P:
     def eat(s,w):
         s.ws(); assert s.t.startswith(w,s.i),(w,s.t[s.i:]); s.i+=len(w)
     def attrs(s):
-        packed=False; al=1
+        # al: an explicit aligned(N), 1 included; 0 when there is none
+        packed=False; al=0
         while s.peek('__attribute__'):
             s.ws(); m=re.match(r'__attribute__\(\(((?:[^()]|\([^()]*\))*)\)\)',s.t[s.i:]); body=m.group(1); s.i+=m.end()
             for a in [x.strip() for x in body.split(',')]:
@@ -49,21 +50,27 @@ class P:
         while not s.peek('}'): ms+=s.member()
         s.eat('}'); p2,al2=s.attrs(); packed=packed or p2; al=max(al,al2)
         return kind,ms,packed,al
-    def basetype(s):
+    def basetype(s, member=False):
+        # An attribute after a scalar type is the type's alignment in a typedef (aligned(1)
+        # lowers it), but the member's own in a member declaration, where it only raises
+        # (GCC: `struct { char c; long __attribute__((aligned(1))) v; }` has v at 8). Returns
+        # the type and, in a member, that attribute (0 if none).
         s.ws()
         if s.peek('struct') or s.peek('union'):
-            return ('agg',s.agg())
+            return ('agg',s.agg()),0
         for td, base, al in (('long_a16_t', 'long', 16), ('t_long_a16', 'long', 16), ('t_i128_a8', '__int128', 8),
                              ('t_long_a4', 'long', 4)):
-            if s.peek(td): s.eat(td); return ('base', base, al)
+            if s.peek(td): s.eat(td); return ('base', base, al),0
         for k in sorted(BASE,key=len,reverse=True):
             if s.t.startswith(k,s.i) and not s.t[s.i+len(k)].isalnum():
-                s.i+=len(k); p,al=s.attrs(); return ('base',k,al if al>1 else 0)
+                s.i+=len(k); p,al=s.attrs()
+                return (('base',k,0),al) if member else (('base',k,al),0)
         raise Exception(s.t[s.i:])
     def member(s):
         aa=0
         if s.peek('_Alignas('): s.eat('_Alignas('); aa=s.num(); s.eat(')')
-        bt=s.basetype(); out=[]
+        bt,ma=s.basetype(member=True); out=[]
+        if ma>1: aa=max(aa,ma)
         while True:
             if s.peek(':'):
                 s.eat(':'); out.append(('bf','',bt,s.num(),aa))
@@ -74,6 +81,7 @@ class P:
                 elif s.peek('['):
                     s.eat('['); k=s.num(); s.eat(']'); out.append(('fld',n,('arr',bt,k),aa))
                 else:
+                    # a member's aligned(N) only raises its alignment: aligned(1) is none
                     _,a2=s.attrs(); out.append(('fld',n,bt,max(aa,a2 if a2>1 else 0)))
             if s.peek(','): s.eat(','); continue
             s.eat(';'); return out
@@ -115,6 +123,6 @@ for l in lines:
         if packed: e+=' (packed := true)'
         if al>1: e+=f' (minAlign := {al})'
     else:
-        bt=p.basetype(); e=f'.scalar {BASE[bt[1]][0]}'+(f' {bt[2]}' if bt[2] else '')
+        bt,_=p.basetype(); e=f'.scalar {BASE[bt[1]][0]}'+(f' {bt[2]}' if bt[2] else '')
     p.ws(); assert p.i>=len(body), (name, body[p.i:])
     if not MEMBERS: print(f'  ("{name}", "{c}",\n    {e}),')
