@@ -10,7 +10,7 @@ import Kraken.AArch64.Parser
 public import Kraken.AArch64.Sep
 public import Kraken.AArch64.OmniSemantics
 public import Kraken.AArch64.AAPCS64
-public import AArch64Asm.Feasibility.Seq
+public import AArch64Asm.Clobbers
 
 /-!
 # An AAPCS64 prologue and epilogue with a frame record, composed with an abstract body
@@ -44,7 +44,7 @@ left to a later milestone.
   procedure goes from `AAPCS64.Call` to `AAPCS64.Ret`, at `pc = ra`.
 
 The parts are proved standalone, under arbitrary layouts, and lifted into the whole program with
-Kraken's `Eventually.append_left`/`append_right` (`AArch64Asm.Feasibility.Seq`).
+the core's `Machine.run_left` (at `AArch64Asm.machine`) and Kraken's `Eventually.append_right`.
 -/
 
 open Kraken (WellFormedLayout)
@@ -59,7 +59,7 @@ open Std.ExtHashMap
 namespace AArch64Asm.Feasibility.Frame
 
 /-- Build the frame record, save `x19`/`x20`, and reserve `N` bytes of locals. -/
-def prologue (N : Nat) : Program := ⸨prog|
+def prologue (N : Nat) : Kraken.AArch64.Program := ⸨prog|
   stp x29, x30, [sp, #-16]!
   mov x29, sp
   stp x19, x20, [sp, #-16]!
@@ -67,7 +67,7 @@ def prologue (N : Nat) : Program := ⸨prog|
 ⸩
 
 /-- Release the locals, restore `x19`/`x20` and the frame record, and return. -/
-def epilogue (N : Nat) : Program := ⸨prog|
+def epilogue (N : Nat) : Kraken.AArch64.Program := ⸨prog|
   add sp, sp, #❰.ofNat N❱
   ldp x19, x20, [sp], #16
   ldp x29, x30, [sp], #16
@@ -369,7 +369,7 @@ theorem epilogue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
 /-! ## Composition -/
 
 /-- A procedure: prologue, body, epilogue. -/
-def frameFn (N : Nat) (body : Program) : Program := prologue N ++ (body ++ epilogue N)
+def frameFn (N : Nat) (body : Kraken.AArch64.Program) : Kraken.AArch64.Program := prologue N ++ (body ++ epilogue N)
 
 /-- Any body that, run from a state satisfying the frame invariant for the caller's state `t` (and
 with the arguments as on entry), falls through to its end with the frame invariant re-established (with the rest of
@@ -379,7 +379,7 @@ with `Q` (a property of the results, in registers or memory) holding on return. 
 needed only under the layout `(l.drop (prologue N)).take body` that `l` induces on `body`. -/
 theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
     (hsz : N + 32 + e < 2 ^ 64)
-    (body : Program) (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
+    (body : Kraken.AArch64.Program) (hlbl : body.usedLabels ⊆ Kraken.Program.labels body)
     [l : WellFormedLayout (frameFn N body)]
     (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
     (hQ : ∀ t s s', Q t s → SameResults s s' → Q t s') (t : MachineData)
@@ -392,9 +392,11 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
     Eventually (step1 (frameFn N body).toExecutable)
       (fun st => st.pc = ra ∧ AAPCS64.Ret (N + 32 + e) R' ra t st.data ∧ Q t st.data)
       ⟨t, (frameFn N body).toExecutable.startAddr⟩ := by
-  have hpro := Eventually.lift_left (p₁ := prologue N) (p₂ := body ++ epilogue N) (l := l)
+  have hpro := AArch64Asm.machine.run_left (p₁ := prologue N) (p₂ := body ++ epilogue N) (l := l)
     (Q := fun s => FrameInv N e R ra t s ∧ SameArgs t s) (s := t)
-    (fun x hx => by rw [show (prologue N).usedLabels = [] from rfl] at hx; cases hx)
+    (fun x hx => by
+      change x ∈ (prologue N).usedLabels at hx; rw [show (prologue N).usedLabels = [] from rfl] at hx
+      cases hx)
     (@prologue_spec N e hN hN12 hsz (l.take (prologue N)) R ra t hcall)
   refine eventually_trans _ _ _ _ hpro ?_
   rintro ⟨s, pc⟩ ⟨hpc, hinv, hargs⟩
@@ -403,7 +405,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
   -- The labels of `body ++ epilogue N` are those of `body`.
   have hlbl₂ : (body ++ epilogue N).usedLabels ⊆ Kraken.Program.labels (body ++ epilogue N) := by
     intro x hx
-    simp only [Program.usedLabels, List.flatMap_append] at hx
+    simp only [Kraken.AArch64.Program.usedLabels, List.flatMap_append] at hx
     rw [show (epilogue N).flatMap Directive.usedLabels = [] from rfl, List.append_nil] at hx
     simp only [Kraken.Program.labels, List.filterMap_append, List.mem_append]
     exact .inl (hlbl hx)
@@ -411,11 +413,11 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
     fun x hx => by rw [show (epilogue N).usedLabels = [] from rfl] at hx; cases hx
   letI l₂ : WellFormedLayout (body ++ epilogue N) := l.drop (prologue N)
   -- The body, run inside `body ++ epilogue N`, then inside the whole procedure.
-  have hb := Eventually.lift_left (p₁ := body) (p₂ := epilogue N) (l := l₂) hlbl
+  have hb := AArch64Asm.machine.run_left (p₁ := body) (p₂ := epilogue N) (l := l₂) hlbl
     (Q := fun s' => FrameInv N e R' ra t s' ∧ Q t s') (s := s)
     (hbody s ⟨hinv, hargs⟩)
   have hb' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ hb
-  have hstart := addrOf_drop (prologue N) (body ++ epilogue N) (l := l.toLayout) 0
+  have hstart := VerifiedAsm.Layout.addrOf_drop (prologue N) (body ++ epilogue N) (l := l.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstart
   refine eventually_trans _ _ _ _ (hstart ▸ hb') ?_
   rintro ⟨s', pc⟩ ⟨hpc, hinv', hq⟩
@@ -425,7 +427,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
   have he := Eventually.append_right body (epilogue N) (layout := l₂) hlblE _ _
     (@epilogue_spec N e hN hN12 hsz (l₂.drop body) R' ra t s' hinv')
   have he' := Eventually.append_right (prologue N) (body ++ epilogue N) (layout := l) hlbl₂ _ _ he
-  have hstartE := addrOf_drop body (epilogue N) (l := l₂.toLayout) 0
+  have hstartE := VerifiedAsm.Layout.addrOf_drop body (epilogue N) (l := l₂.toLayout) 0
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at hstartE
   refine eventually_weaken _ _ _ _ ?_ (hstartE ▸ he')
   rintro st ⟨h1, h2, h3⟩
@@ -436,7 +438,7 @@ theorem frame_correct (N e : Nat) (hN : N % 16 = 0) (hN12 : N < 2 ^ 12)
 `incBody` returns its argument plus one, going through `x19` (saved by the prologue) and the
 first local slot. -/
 
-def incBody : Program := ⸨prog|
+def incBody : Kraken.AArch64.Program := ⸨prog|
   mov x19, x0
   str x19, [sp]
   ldr x0, [sp]

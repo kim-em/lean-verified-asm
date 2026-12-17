@@ -423,8 +423,10 @@ def nameErrors {A : Arch} (p : VerifiedAsm.Program A) : List CheckError :=
 end AArch64
 
 open AArch64 in
-/-- AArch64 over Kraken's AArch64 AST. -/
-def aarch64 : Arch where
+/-- AArch64 over Kraken's AArch64 AST. Reducible, as `x86_64` is, so that a core fragment's
+`prog : Kraken.Program aarch64.Instr aarch64.Const` is a `Kraken.AArch64.Program` to instance
+search and `simp`. -/
+@[reducible] def aarch64 : Arch where
   Instr := Kraken.AArch64.Instr
   Const := Kraken.AArch64.ConstExpr
   label := .label

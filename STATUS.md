@@ -30,8 +30,8 @@
 - 3 (encoder, decoder, checker and the GNU `as` encoding oracle; completed by scalar SSE, below)
 - 13 (the architecture-neutral core `VerifiedAsm`, the instances `X86Asm` and `AArch64Asm`,
   `--target` and the JSON target field, the per-architecture docs, the arm job's harness steps
-  and the local gate's cross-toolchain and QEMU steps), except: 13.6 not done, deferred to
-  milestone 17 (see "Milestone 13" below)
+  and the local gate's cross-toolchain and QEMU steps); its step 13.6 was done in milestone 17
+  (17.1a; see "Milestone 13" and "Milestone 17" below)
 - 14 (the three AArch64 feasibility theorems, #35, and the Kraken groundwork on the fork; see
   "Milestone 14" below)
 - 15 (AArch64 integer instructions: the encoder, decoder, encoding oracle, layout and branch
@@ -42,8 +42,8 @@
 
 ## Available
 
-- **Milestone 13: the architecture-neutral core** (PLAN.md, milestone 13): done, except 13.6
-  not done (deferred). Steps are those of the milestone-13 plan. The package is split into the core library `VerifiedAsm`, the x86-64
+- **Milestone 13: the architecture-neutral core** (PLAN.md, milestone 13): done; 13.6 was
+  deferred to milestone 17 and done there (17.1a). Steps are those of the milestone-13 plan. The package is split into the core library `VerifiedAsm`, the x86-64
   instance `X86Asm` and the AArch64 instance `AArch64Asm`; the CLI and JSON format take a
   target; the docs are split per architecture. The x86-64 tests and proofs pass unchanged in
   meaning: every step was checked against the previous `main` by the statement dump
@@ -195,10 +195,10 @@
     "Documentation references") checks that every reference to a document's heading (a file
     name followed by quoted section names) and every Markdown link into a document resolves,
     in every tracked file but the human-owned PLAN.md, whose broken references it lists.
-  - **13.6 (generic `Verified`, `seq` and `Clobbers` over a `Machine`): not done**, deferred to
-    milestone 17. The fragment framework (`X86Asm.Verified`, `FragmentSpec.seq`,
-    `Clobbers` over `Reg64`, `RegMm`, DF and the segment bases) stays x86-64's; making it
-    generic belongs with the first AArch64 building blocks that need it.
+  - **13.6 (generic `Verified`, `seq` and `Clobbers` over a `Machine`): done in milestone 17**
+    (step 17.1a, below): `VerifiedAsm.Fragment`, `VerifiedAsm.Machine`, `VerifiedAsm.Verified`
+    and the `FragmentSpec` lemmas are the core's, with the instances `X86Asm.machine` and
+    `AArch64Asm.machine`.
 
 - **Inline-asm templates** (branch `inline-asm-48`, issue #48; `docs/ASM-x86_64.md`, "Inline
   assembly"). `X86Asm.InlineAsm.parseTemplate template clobbers features` (pure and total)
@@ -363,6 +363,34 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **Milestone 17: AArch64 frames and calls, integer part** (PLAN.md, milestone 17): in
+  progress. Done so far:
+  - **17.1a, generic fragments and `Verified` (step 13.6)** (branch `m17-generic-fragments`).
+    New `VerifiedAsm/Fragment.lean`: `Fragment A C` (directives over the architecture `A`,
+    CFI, clobbers of type `C`, `{}` when omitted), with `append`/`++`, `cfiAt`, `cfiBuckets` and
+    `items`. New `VerifiedAsm/Verified.lean`: `structure Machine` (the architecture, the state
+    `Data`, Kraken's `step`, the directives' `usedLabels`; the clobber type `Clob` with its
+    `Union` instance as a field, `Agree`, `Sub`, `disjoint`, `ReadsOnly` and the laws `agree_refl`, `agree_trans`,
+    `agree_mono`, `frame`; the lift laws `lift_left`/`lift_right` for label-closed parts of
+    `p₁ ++ p₂`), `Machine.run_left`/`run_right`, `layoutLeft`/`layoutRight`,
+    `FragmentSpec.seq`/`seq_exit`/`of_eq`/`nil`/`weaken` over any machine, and
+    `Verified M G` with `Chains`, `seq`, `seqFrame`, `weaken` and `comap` (`docs/ASM.md`,
+    "Verified fragments"). It imports only Kraken's generic `Kraken.OmniSemantics` and
+    `Kraken.Layout`. `X86Asm/Feasibility/Seq.lean` and `AArch64Asm/Feasibility/Seq.lean` are
+    gone: both frame feasibility proofs and `Frame.Protector` lift runs with the core's
+    `Machine.run_left`, and `Link.Lowering` uses `VerifiedAsm.Layout`'s address lemmas.
+    `X86Asm/Verified.lean` keeps `Clobbers`, its laws and `ReadsOnly`, and
+    has `X86Asm.machine` over Kraken's root-namespace `step1` and `FragmentSpec`, with
+    `abbrev Fragment := VerifiedAsm.Fragment x86_64 Clobbers` and `abbrev Verified G :=
+    VerifiedAsm.Verified machine G`; the x86-64 proofs call the core's `FragmentSpec` lemmas at
+    `machine` (`FragmentSpec.seq (M := X86Asm.machine)`, …), with no x86-64 copies. `x86_64` and `aarch64` are now reducible, so that
+    the core's `Kraken.Program x86_64.Instr x86_64.Const` is `_root_.Program` (and likewise
+    on AArch64) to instance search and `simp`. New `AArch64Asm/Clobbers.lean`: `Clobbers` (`xregs`, `sp`, `nzcv`; `sp` is not a
+    Kraken `XReg`), with `Agree` over everything outside memory and the program counter but
+    the named parts (`pauth` and `tpidrEL0` always kept), `Sub`, `AgreeOn`, `disjoint`,
+    `ReadsOnly`, their laws, and `AArch64Asm.machine`. `tests/A64ProgramTests.lean` builds a
+    verified AArch64 fragment and sequences it. The x86-64 statement dump is unchanged up to
+    the moved declarations (`lake exe statements`; the differences are listed in the PR).
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
   "The AArch64 link model".
@@ -1226,7 +1254,8 @@
       `InstrAligned` layout (`dispatch_correct`, `switch3_dispatch`), with the `adr` and entry
       ranges stated on unbounded (non-wrapping) address offsets; the signed range of the
       entries is the checker's or encoder's to enforce (GNU `as` does not);
-    - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean`.
+    - `Seq.lean`: the AArch64 copy of `X86Asm/Feasibility/Seq.lean` (both removed in 17.1a:
+      the frame proofs use the core's `Machine.run_left`).
     The statements mirror `X86Asm/Feasibility/`. Nothing needed was missing from Kraken; the
     stepping workarounds and layout gaps are AArch64 feasibility gaps A1–A5 in `docs/KRAKEN.md`. The FP form of
     the pool load (`ldr dN`) waits on milestone 18's SIMD/FP registers.
@@ -1753,8 +1782,9 @@
 - Frames (milestone 5, `import X86Asm.Frame.Spec` and `X86Asm.Frame.Body`; see `docs/FRAMES.md`):
   - `X86Asm.Verified` provides `Clobbers`, `Fragment` (a program, CFI and clobbers) and
     `Verified G` (a fragment with a pre and post, label-closed, with a `FragmentSpec` at every
-    layout). It also has the `seq`/`seqFrame` composition lemmas and
-    `FragmentSpec.seq`/`seq_exit`.
+    layout), the core's `VerifiedAsm.Fragment` and `VerifiedAsm.Verified` at `X86Asm.machine`.
+    The core has the `seq`/`seqFrame` composition and `FragmentSpec.seq`/`seq_exit`, which
+    the x86-64 proofs use at `X86Asm.machine`.
   - `FrameConfig` and `Frame.layout` come with the layout theorems: slots are disjoint,
     aligned and inside the frame; calls are 16-aligned; the red zone fits; outgoing arguments
     are at the bottom.
@@ -2064,7 +2094,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the code-model rules and link check 16.4) |
 | A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
 | End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE) and for the code models (16.9: the link oracle); the other per-feature harnesses come with milestones 17–22 |
-| Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6, not done) | `X86Asm.Verified` | 17 |
+| Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6) | `X86Asm.Verified` | done (17.1a: `VerifiedAsm.Fragment`, `VerifiedAsm.Verified`, `AArch64Asm.Clobbers`) |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
@@ -2122,6 +2152,20 @@ this library at `076f3f98` (the milestone-13 split):
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
+
+- **Generic fragments (milestone 17, step 17.1a).** Breaking, with no compatibility path
+  (nothing has shipped). `X86Asm.Fragment` and `X86Asm.Verified G` are abbreviations of the
+  core's `VerifiedAsm.Fragment x86_64 Clobbers` and `VerifiedAsm.Verified X86Asm.machine G`; their
+  fields, `Fragment.append`/`cfiAt`/`cfiBuckets`/`items` and `Verified.Chains`/`seq`/`seqFrame`/
+  `weaken`/`comap` are the core's (`VerifiedAsm.Verified.seq`, …), and field notation finds
+  them. `X86Asm.layoutLeft`/`layoutRight` are `VerifiedAsm.layoutLeft`/`layoutRight`, and
+  `X86Asm.FragmentSpec.seq`/`seq_exit`/`of_eq`/`nil`/`weaken` are the core's
+  `VerifiedAsm.FragmentSpec.…` with the machine as first argument (`(M := X86Asm.machine)`). A
+  fragment's `prog` has type `Kraken.Program x86_64.Instr x86_64.Const`, so
+  `f.prog.usedLabels` is written `Program.usedLabels f.prog`, and a `closed` proof by `rw` first
+  states its goal over `Program.usedLabels` (`show _root_.Program.usedLabels _ ⊆ _`). The result
+  of a core operation (`seq`, `comap`, …) has the core's type, so an x86-64 extension of it is
+  called by name: `Verified.thenLinked (v.comap f) …`, not `(v.comap f).thenLinked …`.
 
 - **AArch64 code-model rules (milestone 16, step 16.4).** Breaking, with no compatibility path
   (nothing has shipped).

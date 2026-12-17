@@ -102,7 +102,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
    the scalar SSE helpers `MachineData.sseScalar` and `AvxRegOrMem.interpScalar`, which
    `Feasibility/Float.lean` marks locally).
 2. `kstep` leaves `AddressSize.address_size` terms unsimplified in memory addresses.
-3. No sequencing lemma for program fragments (here: `VerifiedAsm/Layout.lean` for the addresses, `X86Asm/Feasibility/Seq.lean` for x86-64 runs) and no
+3. No sequencing lemma for program fragments (here: `VerifiedAsm/Layout.lean` for the addresses, `Machine.run_left`/`run_right` in `VerifiedAsm/Verified.lean` for runs) and no
    `FragmentSpec` composition lemma.
 4. The `Eventually.append_*` lemmas need label-closed fragments; a version needing only the
    labels actually executed would allow bodies that call or reference outside symbols.
@@ -133,9 +133,10 @@ A2. **`sp`-based accesses are not stepped by `kstep`.** `AddrExpr.checkSPAlignme
     rewrites with `load_sep`/`store_sep` (as Kraken's `CallConv/AAPCS64Inc.lean` does).
 A3. **No data directives in the AArch64 parser** (`.word`, `.xword`, `.quad`): the pool and the
     table are antiquoted `Directive.word`s. (`ldr xN, =imm` exists, but as a value, not a pool.)
-A4. **No sequencing lemmas** (gap 3, for AArch64): `AArch64Asm/Feasibility/Seq.lean` copies
-    `X86Asm/Feasibility/Seq.lean`, whose address lemmas are architecture-neutral (they belong in
-    `Kraken.Layout`), and lifts runs with `Kraken.AArch64.Eventually.append_left`/`_right`.
+A4. **No sequencing lemmas** (gap 3, for AArch64): this repository's are shared by both
+    architectures, the address lemmas in `VerifiedAsm/Layout.lean` and the lifted runs in
+    `VerifiedAsm/Verified.lean` (`Machine.run_left`/`run_right`, over each machine's
+    `Eventually.append_left`/`_right`); the address lemmas belong in `Kraken.Layout`.
 A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` directive, and
     `WellFormedLayout` neither fixes AArch64's 4-byte instruction size nor requires instructions
     at multiples of 4. `ConstPool.lean` pads with a `nop` and shows its 8-byte-aligned instance
@@ -308,8 +309,9 @@ At the pinned `b20d11486`:
 
 Numbered after the feasibility and encoder gaps (1–12).
 
-The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_exit` in
-`X86Asm/Verified.lean`.
+The `FragmentSpec` composition lemma from gap 3 is now `FragmentSpec.seq`/`seq_exit`, proved
+over any `Machine` in `VerifiedAsm/Verified.lean`, and used at `X86Asm.machine` by the x86-64
+proofs.
 
 13. `kstep` does not step an instruction whose register is a variable (e.g. `pushq %❰r.reg❱`
     for `r : CalleeSaved`) unless the function computing the register is marked `@[kstep]`

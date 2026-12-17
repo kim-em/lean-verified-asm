@@ -5,7 +5,6 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.X64.OmniSemantics
-public import X86Asm.Feasibility.Seq
 public import X86Asm.Verified
 
 /-!
@@ -261,7 +260,7 @@ theorem GSpec.weaken {A : MachineData → Prop} {p : _root_.Program} {_ : WellFo
     GSpec A p P' Q' := fun s hs =>
   eventually_weaken _ _ _ _ (fun _ ⟨hpc, hq⟩ => ⟨hpc, hQ _ _ hs hq⟩) (h s (hP s hs))
 
-/-- **Sequencing** guarded specifications (`FragmentSpec.seq`). -/
+/-- **Sequencing** guarded specifications (`FragmentSpec.seq (M := X86Asm.machine)`). -/
 theorem GSpec.seq {A : MachineData → Prop} {p₁ p₂ : _root_.Program}
     [l : WellFormedLayout (p₁ ++ p₂)]
     (hc₁ : p₁.usedLabels ⊆ Kraken.Program.labels p₁)
@@ -285,7 +284,7 @@ theorem GSpec.seq {A : MachineData → Prop} {p₁ p₂ : _root_.Program}
   exact (VerifiedAsm.Layout.addrOf_drop p₁ p₂ (l := l.toLayout) p₂.length).trans
     (by rw [List.length_append])
 
-/-- Sequencing into a part that does not fall through (`FragmentSpec.seq_exit`). -/
+/-- Sequencing into a part that does not fall through (`FragmentSpec.seq_exit (M := X86Asm.machine)`). -/
 theorem GSpec.seq_exit {A : MachineData → Prop} {p₁ p₂ : _root_.Program}
     [l : WellFormedLayout (p₁ ++ p₂)]
     (hc₁ : p₁.usedLabels ⊆ Kraken.Program.labels p₁)

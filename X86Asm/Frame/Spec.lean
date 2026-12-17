@@ -34,7 +34,7 @@ without a frame pointer, in the red zone or not, and for any list of callee-save
 
 The prologue is proved by sequencing per-instruction specifications (`push_spec`, `pop_spec`,
 `fpSetup_spec`, `subRsp_spec`, `addRsp_spec`, stepped once with `kstep` for an arbitrary
-register) with `FragmentSpec.seq`, by induction over the list of saved registers
+register) with `FragmentSpec.seq (M := X86Asm.machine)`, by induction over the list of saved registers
 (`pushes_spec`, `pops_spec`). A probed allocation (a frame of a page or more) is proved by
 induction on its pages (`probeStep_spec`, `pages_spec`, `probedAlloc_spec`): each probe
 rewrites a word of the slot area with its own value, so `enter_spec_gen` holds for every frame
@@ -286,7 +286,7 @@ theorem pushes_spec (rs : List CalleeSaved) (hn : 8 * rs.length < 2 ^ 64) :
   induction rs with
   | nil =>
     intro A F l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨hA, hm⟩ rfl
     refine ⟨?_, rfl, rfl, rfl, rfl, rfl, ?_⟩
     · subst hA; simp
@@ -306,12 +306,12 @@ theorem pushes_spec (rs : List CalleeSaved) (hn : 8 * rs.length < 2 ^ 64) :
       · bv_omega
     have h1 := @push_spec r (layoutLeft l) A
       (Owned (8 * rs.length) (A - 8 - .ofNat 64 (8 * rs.length)) ⋆ F)
-    refine FragmentSpec.seq (closed_of_nil (usedLabels_pushInstr r))
+    refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil (usedLabels_pushInstr r))
       (closed_of_nil (usedLabels_pushesProg rs))
-      (FragmentSpec.weaken h1 (fun s ⟨hA, hm⟩ => ⟨hA, by rw [hsplit] at hm; ecancel⟩)
+      (FragmentSpec.weaken (M := X86Asm.machine) h1 (fun s ⟨hA, hm⟩ => ⟨hA, by rw [hsplit] at hm; ecancel⟩)
         (fun _ _ _ h => h)) ?_
     rintro s ⟨hA, hm⟩
-    refine FragmentSpec.weaken (@ih (A - 8) (Slot (r.get s.regs) (A - 8) ⋆ F) (layoutRight l))
+    refine FragmentSpec.weaken (M := X86Asm.machine) (@ih (A - 8) (Slot (r.get s.regs) (A - 8) ⋆ F) (layoutRight l))
       ?_ ?_
     · rintro s1 ⟨hr, -, -, -, -, -, hm1⟩
       refine ⟨by rw [hr], ?_⟩
@@ -339,7 +339,7 @@ theorem pops_spec (rs : List CalleeSaved) (hn : 8 * rs.length < 2 ^ 64) (vals : 
   induction rs with
   | nil =>
     intro A F l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨hA, -⟩ rfl
     refine ⟨by simpa using hA, OthersEq.refl _, fun q => by simp, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | cons r rs ih =>
@@ -349,13 +349,13 @@ theorem pops_spec (rs : List CalleeSaved) (hn : 8 * rs.length < 2 ^ 64) (vals : 
     change @FragmentSpec (popsProg rs ++ popInstr r) l _ _
     letI : WellFormedLayout (popsProg rs ++ popInstr r) := l
     have h1 := @ih (A - 8) (Slot (r.get vals) (A - 8) ⋆ F) (layoutLeft l)
-    refine FragmentSpec.seq (closed_of_nil (usedLabels_popsProg rs))
+    refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil (usedLabels_popsProg rs))
       (closed_of_nil (usedLabels_popInstr r))
-      (FragmentSpec.weaken h1 (fun s ⟨hA, hm⟩ => ⟨?_, ?_⟩) (fun _ _ _ h => h)) ?_
+      (FragmentSpec.weaken (M := X86Asm.machine) h1 (fun s ⟨hA, hm⟩ => ⟨?_, ?_⟩) (fun _ _ _ h => h)) ?_
     · rw [hA, List.length_cons]; bv_omega
     · simp only [SaveArea] at hm; ecancel
     rintro s ⟨hA, hm⟩
-    refine FragmentSpec.weaken (@pop_spec r (layoutRight l) (A - 8) (r.get vals)
+    refine FragmentSpec.weaken (M := X86Asm.machine) (@pop_spec r (layoutRight l) (A - 8) (r.get vals)
       (SaveArea rs vals (A - 8) ⋆ F)) ?_ ?_
     · rintro s1 ⟨hr, -, -, -, -, -, -, -, hd1⟩
       refine ⟨hr, ?_⟩
@@ -479,15 +479,15 @@ theorem fpProg_spec (cfg : FrameConfig) (E : BitVec 64) (F : Mem 64 → Prop) :
         s'.zmms = s.zmms ∧ s'.status = s.status ∧ s'.df = s.df ∧ s'.fsBase = s.fsBase ∧
         s'.gsBase = s.gsBase ∧ (s'.dmem =⋆ SaveArea cfg.fpList s.regs E ⋆ F)) := by
   cases hfp : cfg.fp
-  · refine FragmentSpec.of_eq (q := []) (by simp [FrameConfig.fpProg, hfp]) ?_
+  · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := []) (by simp [FrameConfig.fpProg, hfp]) ?_
     intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨-, hm⟩ rfl
     refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
     simpa [FrameConfig.fpList, FrameConfig.fpSaves, hfp, SaveArea] using hm
-  · refine FragmentSpec.of_eq (q := fpSetup) (by simp [FrameConfig.fpProg, hfp]) ?_
+  · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := fpSetup) (by simp [FrameConfig.fpProg, hfp]) ?_
     intro l
-    refine FragmentSpec.weaken (fpSetup_spec E F) ?_ ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (fpSetup_spec E F) ?_ ?_
     · rintro s ⟨hA, hm⟩
       exact ⟨hA, by simpa [FrameConfig.fpSaves, hfp] using hm⟩
     · rintro s s' - ⟨hr, hz, hs, hd, hf, hg, hm⟩
@@ -567,7 +567,7 @@ theorem pages_spec (m : Nat) : ∀ (X : BitVec 64) (F : Mem 64 → Prop), 4096 *
   induction m with
   | zero =>
     intro X F _ l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨hX, hm⟩ rfl
     refine ⟨?_, rfl, rfl, rfl, rfl, hm⟩
     subst hX; simp
@@ -576,7 +576,7 @@ theorem pages_spec (m : Nat) : ∀ (X : BitVec 64) (F : Mem 64 → Prop), 4096 *
     have e : (List.replicate (m + 1) probeStep).flatten =
         probeStep ++ (List.replicate m probeStep).flatten := by
       rw [List.replicate_succ, List.flatten_cons]
-    refine @FragmentSpec.of_eq _ _ e _ _ ?_ l
+    refine @FragmentSpec.of_eq X86Asm.machine _ _ e _ _ ?_ l
     intro l'
     have hsplit : Owned (4096 * (m + 1)) (X - BitVec.ofNat 64 (4096 * (m + 1))) =
         Owned (4096 * m) (X - BitVec.ofNat 64 (4096 * (m + 1))) ⋆ Owned 4096 (X - 4096#64) := by
@@ -585,15 +585,15 @@ theorem pages_spec (m : Nat) : ∀ (X : BitVec 64) (F : Mem 64 → Prop), 4096 *
       rw [BitVec.ofNat_add]; bv_omega
     have hX' : X - 4096#64 - BitVec.ofNat 64 (4096 * m) = X - BitVec.ofNat 64 (4096 * (m + 1)) := by
       rw [show 4096 * (m + 1) = 4096 * m + 4096 by omega, BitVec.ofNat_add]; bv_omega
-    refine FragmentSpec.seq (closed_of_nil rfl) (closed_of_nil (usedLabels_pages m))
-      (FragmentSpec.weaken (@probeStep_spec (layoutLeft l') X (Owned (4096 * m) (X - BitVec.ofNat 64 (4096 * (m + 1))) ⋆ F))
+    refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil rfl) (closed_of_nil (usedLabels_pages m))
+      (FragmentSpec.weaken (M := X86Asm.machine) (@probeStep_spec (layoutLeft l') X (Owned (4096 * m) (X - BitVec.ofNat 64 (4096 * (m + 1))) ⋆ F))
         ?_ (fun _ _ _ h => h)) ?_
     · rintro s ⟨hX, hm⟩
       refine ⟨hX, ?_⟩
       rw [hsplit] at hm
       ecancel
     rintro s ⟨hX, -⟩
-    refine FragmentSpec.weaken (@ih (X - 4096#64) (Owned 4096 (X - 4096#64) ⋆ F) (by omega) (layoutRight l'))
+    refine FragmentSpec.weaken (M := X86Asm.machine) (@ih (X - 4096#64) (Owned 4096 (X - 4096#64) ⋆ F) (by omega) (layoutRight l'))
       ?_ ?_
     · rintro s1 ⟨hr1, -, -, -, -, hm1⟩
       refine ⟨by rw [hr1], ?_⟩
@@ -631,12 +631,12 @@ theorem probedAlloc_spec (n : Nat) (X : BitVec 64) (F : Mem 64 → Prop) (hn : n
     rw [e2]
   have hX : X - BitVec.ofNat 64 (4096 * (n / 4096)) - BitVec.ofNat 64 (n % 4096) =
       X - BitVec.ofNat 64 n := by rw [hN]; bv_omega
-  refine @FragmentSpec.of_eq _ ((List.replicate (n / 4096) probeStep).flatten ++
+  refine @FragmentSpec.of_eq X86Asm.machine _ ((List.replicate (n / 4096) probeStep).flatten ++
     (if n % 4096 = 0 then [] else subRsp (n % 4096))) rfl _ _ ?_ l
   intro l
-  refine FragmentSpec.seq (closed_of_nil (usedLabels_pages _))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil (usedLabels_pages _))
     (closed_of_nil (by split <;> rfl))
-    (FragmentSpec.weaken (@pages_spec (n / 4096) X (Owned (n % 4096) (X - BitVec.ofNat 64 n) ⋆ F)
+    (FragmentSpec.weaken (M := X86Asm.machine) (@pages_spec (n / 4096) X (Owned (n % 4096) (X - BitVec.ofNat 64 n) ⋆ F)
       (by omega) (layoutLeft l)) ?_ (fun _ _ _ h => h)) ?_
   · rintro s ⟨hX, hm⟩
     refine ⟨hX, ?_⟩
@@ -659,18 +659,18 @@ theorem probedAlloc_spec (n : Nat) (X : BitVec 64) (F : Mem 64 → Prop) (hn : n
     rw [hm2, hsplit]
     ecancel
   by_cases h0 : n % 4096 = 0
-  · refine @FragmentSpec.of_eq _ [] (ite_eq_left h0) _ _ ?_ (layoutRight l)
+  · refine @FragmentSpec.of_eq X86Asm.machine _ [] (ite_eq_left h0) _ _ ?_ (layoutRight l)
     intro l2
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l2) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l2) _) (fun _ h => h) ?_
     rintro s1 s2 ⟨hr1, hz1, hd1, hf1, hg1, hm1⟩ h12
     refine hfin s1 s2 hr1 hz1 hd1 hf1 hg1 hm1 ?_ (by rw [h12]) (by rw [h12]) (by rw [h12])
       (by rw [h12]) (by rw [h12])
     have e : X - BitVec.ofNat 64 (4096 * (n / 4096)) = X - BitVec.ofNat 64 n := by
       rw [show 4096 * (n / 4096) = n by omega]
     rw [h12, hr1, e]
-  · refine @FragmentSpec.of_eq _ (subRsp (n % 4096)) (ite_eq_right h0) _ _ ?_ (layoutRight l)
+  · refine @FragmentSpec.of_eq X86Asm.machine _ (subRsp (n % 4096)) (ite_eq_right h0) _ _ ?_ (layoutRight l)
     intro l2
-    refine FragmentSpec.weaken (@subRsp_spec (n % 4096) l2
+    refine FragmentSpec.weaken (M := X86Asm.machine) (@subRsp_spec (n % 4096) l2
       (X - BitVec.ofNat 64 (4096 * (n / 4096)))) (fun s1 h => by rw [h.1]) ?_
     rintro s1 s2 ⟨hr1, hz1, hd1, hf1, hg1, hm1⟩ ⟨hr2, hz2, hd2, hf2, hg2, hm2⟩
     refine hfin s1 s2 hr1 hz1 hd1 hf1 hg1 hm1 ?_ hz2 hd2 hf2 hg2 hm2
@@ -691,23 +691,23 @@ theorem allocProg_spec (cfg : FrameConfig) (h : cfg.realign = false) (X : BitVec
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧
         (s'.dmem =⋆ Owned cfg.frameSize (X - .ofNat 64 cfg.frameSize) ⋆ F)) := by
   cases ha : cfg.allocates
-  · refine FragmentSpec.of_eq (q := []) (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h]) ?_
+  · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := []) (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h]) ?_
     intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' ⟨hX, hm⟩ rfl
     refine ⟨?_, rfl, fun _ => rfl, rfl, rfl, rfl, hm⟩
     subst hX; simp
   · by_cases hlt : cfg.frameSize < probeInterval
-    · refine FragmentSpec.of_eq (q := subRsp cfg.frameSize)
+    · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := subRsp cfg.frameSize)
         (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h, hlt]) ?_
       intro l
-      refine FragmentSpec.weaken (subRsp_spec cfg.frameSize X) (fun _ h => h.1) ?_
+      refine FragmentSpec.weaken (M := X86Asm.machine) (subRsp_spec cfg.frameSize X) (fun _ h => h.1) ?_
       rintro s s' ⟨-, hm⟩ ⟨hr, hz, hd, hf, hg, hm'⟩
       exact ⟨hr, hz, fun h => absurd h (by simp), hd, hf, hg, by rw [hm']; exact hm⟩
-    · refine FragmentSpec.of_eq (q := probedAlloc cfg.frameSize)
+    · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := probedAlloc cfg.frameSize)
         (by simp [FrameConfig.allocProg, FrameConfig.realignProg, ha, h, hlt]) ?_
       intro l
-      refine FragmentSpec.weaken (probedAlloc_spec cfg.frameSize X F hn) (fun _ h => h) ?_
+      refine FragmentSpec.weaken (M := X86Asm.machine) (probedAlloc_spec cfg.frameSize X F hn) (fun _ h => h) ?_
       rintro s s' - ⟨hr, hz, hd, hf, hg, hm⟩
       exact ⟨hr, hz, fun h => absurd h (by simp), hd, hf, hg, hm⟩
 
@@ -720,16 +720,16 @@ theorem deallocProg_spec (cfg : FrameConfig) (h : cfg.static = true) (X : BitVec
         s'.fsBase = s.fsBase ∧ s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
   simp only [FrameConfig.static, Bool.and_eq_true, Bool.not_eq_true'] at h
   cases ha : cfg.allocates
-  · refine FragmentSpec.of_eq (q := []) (by simp [FrameConfig.deallocProg, ha, h]) ?_
+  · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := []) (by simp [FrameConfig.deallocProg, ha, h]) ?_
     intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' hX rfl
     refine ⟨?_, rfl, fun _ => rfl, rfl, rfl, rfl, rfl⟩
     subst hX; simp
-  · refine FragmentSpec.of_eq (q := addRsp cfg.frameSize)
+  · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := addRsp cfg.frameSize)
       (by simp [FrameConfig.deallocProg, ha, h]) ?_
     intro l
-    refine FragmentSpec.weaken (addRsp_spec cfg.frameSize X) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (addRsp_spec cfg.frameSize X) (fun _ h => h) ?_
     rintro s s' - ⟨hr, hz, hd, hf, hg, hm⟩
     exact ⟨hr, hz, fun h => absurd h (by simp), hd, hf, hg, hm⟩
 
@@ -743,14 +743,14 @@ theorem fpRestoreProg_spec (cfg : FrameConfig) (E : BitVec 64) (vals : Reg64s)
         s'.zmms = s.zmms ∧ s'.status = s.status ∧ s'.df = s.df ∧ s'.fsBase = s.fsBase ∧
         s'.gsBase = s.gsBase ∧ s'.dmem = s.dmem) := by
   cases hfp : cfg.fp
-  · refine FragmentSpec.of_eq (q := []) (by simp [FrameConfig.fpRestoreProg, hfp]) ?_
+  · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := []) (by simp [FrameConfig.fpRestoreProg, hfp]) ?_
     intro l
-    refine FragmentSpec.weaken (FragmentSpec.nil (l := l) _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := l) _) (fun _ h => h) ?_
     rintro s s' - rfl
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · refine FragmentSpec.of_eq (q := popInstr .rbp) (by simp [FrameConfig.fpRestoreProg, hfp]; rfl) ?_
+  · refine FragmentSpec.of_eq (M := X86Asm.machine) (q := popInstr .rbp) (by simp [FrameConfig.fpRestoreProg, hfp]; rfl) ?_
     intro l
-    refine FragmentSpec.weaken (pop_spec .rbp (E - 8) vals.rbp F) ?_ ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (pop_spec .rbp (E - 8) vals.rbp F) ?_ ?_
     · rintro s ⟨hA, hm⟩
       refine ⟨by simpa [FrameConfig.fpSaves, hfp] using hA, ?_⟩
       simp only [FrameConfig.fpList, hfp, ↓reduceIte, SaveArea, sep_emp] at hm
@@ -1101,9 +1101,9 @@ theorem enter_spec_gen (cfg : FrameConfig) (hreal : cfg.realign = false)
       (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R)))
   have h1 := @fpProg_spec cfg E F1 (layoutLeft l)
   rw [ha] at h1
-  refine FragmentSpec.seq (closed_of_nil (usedLabels_fpProg cfg))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil (usedLabels_fpProg cfg))
     (closed_of_nil (by rw [usedLabels_append, usedLabels_pushesProg, usedLabels_allocProg]; rfl))
-    (FragmentSpec.weaken h1 (P' := fun s => s = t ∧ SysV.Call (cfg.frameBytes + e) R ra s)
+    (FragmentSpec.weaken (M := X86Asm.machine) h1 (P' := fun s => s = t ∧ SysV.Call (cfg.frameBytes + e) R ra s)
       ?_ (fun _ _ _ h => h)) ?_
   · rintro s ⟨rfl, -, -, hm⟩
     refine ⟨hE, ?_⟩
@@ -1117,8 +1117,8 @@ theorem enter_spec_gen (cfg : FrameConfig) (hreal : cfg.realign = false)
   have h2 := @pushes_spec cfg.pushes (by omega) (E - .ofNat 64 a) F2
     (layoutLeft (layoutRight l))
   rw [hb] at h2
-  refine FragmentSpec.seq (l := layoutRight l) (closed_of_nil (usedLabels_pushesProg _))
-    (closed_of_nil (usedLabels_allocProg cfg)) (FragmentSpec.weaken h2 ?_ (fun _ _ _ h => h)) ?_
+  refine FragmentSpec.seq (M := X86Asm.machine) (l := layoutRight l) (closed_of_nil (usedLabels_pushesProg _))
+    (closed_of_nil (usedLabels_allocProg cfg)) (FragmentSpec.weaken (M := X86Asm.machine) h2 ?_ (fun _ _ _ h => h)) ?_
   · rintro s1 ⟨hr1, -, -, -, -, -, hm1⟩
     refine ⟨?_, ?_⟩
     · rw [hr1, ← ha, ← hE]; unfold FrameConfig.fpSaves; split <;> simp_all
@@ -1128,7 +1128,7 @@ theorem enter_spec_gen (cfg : FrameConfig) (hreal : cfg.realign = false)
   let F3 : Mem 64 → Prop := SaveArea cfg.pushes s1.regs (E - .ofNat 64 a) ⋆
     (SaveArea cfg.fpList s.regs E ⋆ (RetCell ra E ⋆
       (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R)))
-  refine FragmentSpec.weaken (@allocProg_spec cfg hreal (E - .ofNat 64 a - .ofNat 64 b) F3
+  refine FragmentSpec.weaken (M := X86Asm.machine) (@allocProg_spec cfg hreal (E - .ofNat 64 a - .ofNat 64 b) F3
     (by omega) (layoutRight (layoutRight l))) ?_ ?_
   · rintro s2 ⟨hr2, -, -, -, -, -, hm2⟩
     refine ⟨by rw [hr2], ?_⟩
@@ -1218,9 +1218,9 @@ theorem leave_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
   letI : WellFormedLayout (cfg.deallocProg ++ (popsProg cfg.pushes ++ cfg.fpRestoreProg)) := l
   have h1 := @deallocProg_spec cfg hst (cfg.bodyRsp E) (layoutLeft l)
   rw [rsp_after_dealloc, ha, hb] at h1
-  refine FragmentSpec.seq (closed_of_nil (usedLabels_deallocProg cfg))
+  refine FragmentSpec.seq (M := X86Asm.machine) (closed_of_nil (usedLabels_deallocProg cfg))
     (closed_of_nil (by rw [usedLabels_append, usedLabels_popsProg, usedLabels_fpRestoreProg]; rfl))
-    (FragmentSpec.weaken h1 (P' := FrameInv cfg e R ra t) ?_ (fun _ _ _ h => h)) ?_
+    (FragmentSpec.weaken (M := X86Asm.machine) h1 (P' := FrameInv cfg e R ra t) ?_ (fun _ _ _ h => h)) ?_
   · rintro s ⟨-, hsp, -⟩
     rw [hsp, hE]
   rintro s0 ⟨hal, hsp0, hbp0, hq0, hdf0, hm0⟩
@@ -1232,8 +1232,8 @@ theorem leave_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
         (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R))))
     (layoutLeft (layoutRight l))
   rw [hb] at h2
-  refine FragmentSpec.seq (l := layoutRight l) (closed_of_nil (usedLabels_popsProg _))
-    (closed_of_nil (usedLabels_fpRestoreProg cfg)) (FragmentSpec.weaken h2 ?_ (fun _ _ _ h => h)) ?_
+  refine FragmentSpec.seq (M := X86Asm.machine) (l := layoutRight l) (closed_of_nil (usedLabels_popsProg _))
+    (closed_of_nil (usedLabels_fpRestoreProg cfg)) (FragmentSpec.weaken (M := X86Asm.machine) h2 ?_ (fun _ _ _ h => h)) ?_
   · rintro s1 ⟨hr1, -, -, -, -, -, hm1⟩
     refine ⟨by rw [hr1], ?_⟩
     rw [hm1]; ecancel
@@ -1244,7 +1244,7 @@ theorem leave_spec (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat) (R : 
         (Reserve e (E - .ofNat 64 a - .ofNat 64 b - .ofNat 64 cfg.frameSize) ⋆ R))))
     (layoutRight (layoutRight l))
   rw [ha] at h3
-  refine FragmentSpec.weaken h3 ?_ ?_
+  refine FragmentSpec.weaken (M := X86Asm.machine) h3 ?_ ?_
   · rintro s2 ⟨hr2, -, -, -, -, -, -, -, hm2⟩
     refine ⟨hr2, ?_⟩
     rw [hm2, hm1]; ecancel
@@ -1371,14 +1371,14 @@ theorem function_correct (cfg : FrameConfig) (hst : cfg.static = true) (e : Nat)
     · simp only [Kraken.Program.labels, List.filterMap_append, List.mem_append]
       exact .inl (hlbl hx)
     · cases hx
-  refine FragmentSpec.seq_exit (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl
     (@enter_spec cfg hst e R ra t hd (layoutLeft l)) ⟨rfl, hcall⟩ ?_
   rintro s1 ⟨hinv1, hag1⟩
-  refine FragmentSpec.seq_exit (l := layoutRight l) hlbl
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := layoutRight l) hlbl
     (closed_of_nil (by rw [usedLabels_append, usedLabels_leaveProg]; rfl))
     hbody ⟨hinv1, hag1⟩ ?_
   rintro s2 ⟨hinv2, hq2⟩
-  refine FragmentSpec.seq_exit (l := layoutRight (layoutRight l))
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := layoutRight (layoutRight l))
     (closed_of_nil (usedLabels_leaveProg cfg)) (closed_of_nil rfl)
     (@leave_spec cfg hst e R' ra t hd (layoutLeft (layoutRight (layoutRight l)))) hinv2 ?_
   rintro s3 ⟨⟨hsp3, hsaved, hdf3, hm3⟩, hag3⟩
@@ -1409,7 +1409,7 @@ theorem empty_function_correct (cfg : FrameConfig) (hst : cfg.static = true) (e 
   refine eventually_weaken _ _ _ _ (fun _ h => ⟨h.1, h.2.1⟩)
     (function_correct cfg hst e hd [] (fun _ h => by cases h) R R ra (fun _ _ => True) {} t
       rfl (fun _ _ _ h => h) ?_ hcall)
-  refine FragmentSpec.weaken (FragmentSpec.nil (l := layoutLeft (layoutRight l)) _)
+  refine FragmentSpec.weaken (M := X86Asm.machine) (FragmentSpec.nil (M := X86Asm.machine) (l := layoutLeft (layoutRight l)) _)
     (fun _ h => h) ?_
   rintro s s' ⟨h, -⟩ rfl
   exact ⟨h, trivial⟩

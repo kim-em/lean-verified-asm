@@ -866,6 +866,7 @@ def store16V (a : Addr) (retry : Kraken.Label) (h : a.base ≠ .rax ∧ a.base �
   post _ g s s' := (s'.dmem =⋆ Cell16 (a.val s) (pair (s.regs.get64 .rcx) (s.regs.get64 .rbx)) ⋆ g.F) ∧
     pair (s'.regs.get64 .rdx) (s'.regs.get64 .rax) = g.v
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     intro x hx
     have hu : (store16Prog a retry).usedLabels = [retry] := rfl
     have hl : Kraken.Program.labels (store16Prog a retry) = [retry] := rfl
@@ -882,6 +883,7 @@ def fetch16V (op : RmwOp) (a : Addr) (lo hi : Reg64) (retry : Kraken.Label)
     (s'.dmem =⋆ Cell16 (a.val s) (op.apply g.v (pair (s.regs.get64 hi) (s.regs.get64 lo))) ⋆ g.F) ∧
     pair (s'.regs.get64 .rdx) (s'.regs.get64 .rax) = g.v
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     intro x hx
     have hu : (fetch16Prog op a lo hi retry).usedLabels = [retry] := by cases op <;> rfl
     have hl : Kraken.Program.labels (fetch16Prog op a lo hi retry) = [retry] := by
@@ -919,6 +921,7 @@ def cas16V (a e : Addr) (res : Reg64) (done : Kraken.Label) (h : Cas16Regs a e r
     s'.regs.get64 res = mergeLow .W8 (s.regs.get64 res) (BitVec.ofNat 8 ok.toNat) ∧
     pair (s'.regs.get64 .rdx) (s'.regs.get64 .rax) = g.cur
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     intro x hx
     have hu : (cas16Prog a e res done).usedLabels = [done] := rfl
     have hl : Kraken.Program.labels (cas16Prog a e res done) = [done] := rfl

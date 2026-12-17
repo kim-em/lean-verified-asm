@@ -2,7 +2,8 @@
 
 Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a procedure needs, and
 `Frame.layout`, `Frame.enter`, `Frame.leave` and the CFI all come from it. The code is in
-`X86Asm/Frame/` and the fragment type it uses is in `X86Asm/Verified.lean`.
+`X86Asm/Frame/`. The fragment types it uses are the core's (`VerifiedAsm/Fragment.lean`,
+`VerifiedAsm/Verified.lean`) at the x86-64 machine (`X86Asm/Verified.lean`).
 
 ## `Verified` fragments (`X86Asm.Verified`)
 
@@ -11,17 +12,24 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
   `gsBase`. It is reflexive, composes (`Agree.trans`, giving the union) and is monotone. If a
   predicate reads only `d` and `d.disjoint c`, then `Clobbers.frame` preserves it across `c`.
 - `Fragment` is a Kraken program plus CFI directives (each attached to an instruction index)
-  and its declared clobbers. `++` appends and shifts the CFI indices; `items` gives the
-  assembler items. `items` buckets the CFI by instruction index in one pass (`cfiBuckets`), so
-  it is linear in the fragment's size; a 64 MiB frame (16384 probe steps) takes milliseconds.
+  and its declared clobbers: `X86Asm.Fragment` is the core's `VerifiedAsm.Fragment x86_64
+  Clobbers`. `++` appends and shifts the CFI indices; `items` gives the assembler items. `items`
+  buckets the CFI by instruction index in one pass (`cfiBuckets`), so it is linear in the
+  fragment's size; a 64 MiB frame (16384 probe steps) takes milliseconds.
 - `Verified G` is a `Fragment` with a precondition and a postcondition, both parameterised by
   the layout and a ghost value `g : G`. It also carries a label-closedness proof and a
-  `FragmentSpec` proof at every well-formed layout. `Verified.seq` composes two fragments when
-  the first one's post implies the second one's pre (`Chains`). `seqFrame` threads a frame
-  predicate through. `weaken` and `comap` adapt the conditions and the ghost type.
+  `FragmentSpec` proof at every well-formed layout. It is the core's `VerifiedAsm.Verified
+  machine G` over `X86Asm.machine`, the x86-64 `VerifiedAsm.Machine` (Kraken's `step1`, the
+  directives' used labels, `Clobbers` with the laws above, and Kraken's
+  `Eventually.append_left`/`append_right` as its lift laws). The operations are the core's:
+  `Verified.seq` composes two fragments when the first one's post implies the second one's pre
+  (`Chains`). `seqFrame` threads a frame predicate through. `weaken` and `comap` adapt the
+  conditions and the ghost type.
 - `FragmentSpec.seq` and `FragmentSpec.seq_exit` are the Kraken-level composition lemmas the
   others build on: a spec for `p₁` at the left part of a layout of `p₁ ++ p₂`, and one for `p₂`
-  at the right part, give a spec for `p₁ ++ p₂`.
+  at the right part, give a spec for `p₁ ++ p₂`. They are proved over any machine in the core
+  (`VerifiedAsm.FragmentSpec`, with `nil`, `weaken` and `of_eq`); the x86-64 proofs use them
+  at `X86Asm.machine` (`FragmentSpec.seq (M := X86Asm.machine) …`).
 
 ## `FrameConfig` (`X86Asm.Frame.Config`)
 

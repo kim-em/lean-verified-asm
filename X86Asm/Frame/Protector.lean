@@ -231,7 +231,7 @@ theorem canaryCheck_branch (a : AddrExpr) (fail : Kraken.Label) (rest : _root_.P
         (c = g ∧ st.pc = (canaryCheckProg a ++ (jneFail fail ++ rest)).toExecutable.addrOf 3 ∨
          c ≠ g ∧ st.pc = (canaryCheckProg a ++ (jneFail fail ++ rest)).toExecutable.addrOf (3 + j)))
       ⟨s, (canaryCheckProg a ++ (jneFail fail ++ rest)).toExecutable.startAddr⟩ := by
-  have hl := Feasibility.Eventually.lift_left (p₁ := canaryCheckProg a) (p₂ := jneFail fail ++ rest)
+  have hl := machine.run_left (p₁ := canaryCheckProg a) (p₂ := jneFail fail ++ rest)
     (l := l) (closed_of_nil hc) (Q := CheckPost c g s) (s := s) (h s hs)
   refine eventually_trans _ _ _ _ hl ?_
   rintro ⟨s', pc⟩ ⟨hpc, hq⟩
@@ -283,13 +283,13 @@ theorem canaryCheck_contract (cfg : FrameConfig) (fail : Kraken.Label) (rest : _
       simp [FrameConfig.canaryAddr, hd]
     rw [ite_eq_left hd] at hA
     refine canaryCheck_branch _ fail rest (by rw [ha]; rfl) j hj _ c g
-      (@FragmentSpec.of_eq _ _ (congrArg canaryCheckProg ha) _ _
+      (@FragmentSpec.of_eq X86Asm.machine _ _ (congrArg canaryCheckProg ha) _ _
         (fun {_} => canaryCheckProg_rbp _ G A c g F) (layoutLeft l)) s ⟨hG, hA, hm⟩
   · have ha : cfg.canaryAddr = rspAddr cfg.canaryOffset := by
       simp [FrameConfig.canaryAddr, hd]
     rw [ite_eq_right hd] at hA
     refine canaryCheck_branch _ fail rest (by rw [ha]; rfl) j hj _ c g
-      (@FragmentSpec.of_eq _ _ (congrArg canaryCheckProg ha) _ _
+      (@FragmentSpec.of_eq X86Asm.machine _ _ (congrArg canaryCheckProg ha) _ _
         (fun {_} => canaryCheckProg_rsp _ G A c g F) (layoutLeft l)) s ⟨hG, hA, hm⟩
 
 /-! ## A protected dynamic frame -/
@@ -353,7 +353,7 @@ theorem canaryStore_phase (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
     omega
   have hB : s1.regs.rsp.toBitVec = slotBase cfg t := by
     rw [h2, FrameConfig.bodyRsp, redZone_of_dynamic hdyn]; rfl
-  refine FragmentSpec.weaken (canaryStore_spec cfg.canaryOffset (guardLoc t) (canarySlot cfg t) g
+  refine FragmentSpec.weaken (M := X86Asm.machine) (canaryStore_spec cfg.canaryOffset (guardLoc t) (canarySlot cfg t) g
     (RetCell ra t.regs.rsp.toBitVec ⋆ (SaveArea cfg.saveList t.regs t.regs.rsp.toBitVec ⋆
       (CanaryRest cfg t ⋆ (Reserve e (slotBase cfg t) ⋆ R0))))) ?_ ?_
   · rintro s rfl
@@ -503,7 +503,7 @@ theorem spTail_spec (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
   refine lift_right_at (l := l.drop (canaryCheckProg cfg.canaryAddr)) (closed_of_nil (by
     rw [usedLabels_append, usedLabels_leaveProg, usedLabels_append, usedLabels_failProg]; rfl)) _ ?_
   rw [Kraken.Executable.addrOf_zero]
-  refine FragmentSpec.seq_exit (l := (l.drop (canaryCheckProg cfg.canaryAddr)).drop (jneFail fail))
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := (l.drop (canaryCheckProg cfg.canaryAddr)).drop (jneFail fail))
     (closed_of_nil (usedLabels_leaveProg cfg))
     (closed_of_nil (by rw [usedLabels_append, usedLabels_failProg]; rfl))
     (@leave_dyn_spec cfg hdyn e _ _ ra t hd hS (layoutLeft _)) hinv3 ?_
@@ -590,14 +590,14 @@ theorem function_correct_dyn_sp (cfg : FrameConfig) (hdyn : cfg.dynamic = true)
     · have := hcl hx
       simp only [Kraken.Program.labels, List.filterMap_append, List.mem_append] at this
       exact .inr this
-  refine FragmentSpec.seq_exit (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl2
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := l) (closed_of_nil (usedLabels_enterProg cfg)) hcl2
     (@enter_spec_gen cfg hre e _ ra t hd (layoutLeft l)) ⟨rfl, hcall⟩ ?_
   rintro s1 ⟨hinv1, hag1⟩
-  refine FragmentSpec.seq_exit (l := layoutRight l) (closed_of_nil rfl) hcl
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := layoutRight l) (closed_of_nil rfl) hcl
     (@canaryStore_phase cfg hdyn hsp e hd R0 g ra t s1 hinv1 hag1.2.2.2.2.1
       (layoutLeft (layoutRight l))) rfl ?_
   rintro s2 ⟨hinv2, hag2⟩
-  refine FragmentSpec.seq_exit (l := layoutRight (layoutRight l)) hlbl hct
+  refine FragmentSpec.seq_exit (M := X86Asm.machine) (l := layoutRight (layoutRight l)) hlbl hct
     hbody ⟨hinv2.toD hdyn he, hag1.trans hag2⟩ ?_
   rintro s3 ⟨c, hk, hinv3, hfs3, hq3⟩
   refine eventually_weaken _ _ _ _ ?_
@@ -635,7 +635,7 @@ theorem function_correct_dyn_sp_intact (cfg : FrameConfig) (hdyn : cfg.dynamic =
       ⟨t, (fnProgSP cfg body fail cm).toExecutable.startAddr⟩ := by
   refine eventually_weaken _ _ _ _ ?_ (function_correct_dyn_sp cfg hdyn hre hsp e hd body hlbl
     fail cm R0 R0' g ra Q d t he SR hSR (· = g) hdisj hQ
-    (FragmentSpec.weaken hbody (fun _ h => h) fun _ _ _ h => ⟨g, rfl, h⟩) hcall)
+    (FragmentSpec.weaken (M := X86Asm.machine) hbody (fun _ h => h) fun _ _ _ h => ⟨g, rfl, h⟩) hcall)
   rintro st ⟨c, rfl, ⟨_, h⟩ | ⟨hne, _⟩⟩
   · exact h
   · exact absurd rfl hne

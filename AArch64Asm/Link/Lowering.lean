@@ -6,7 +6,7 @@ module
 
 public import AArch64Asm.Link.Model
 public import AArch64Asm.Link.Range
-public import AArch64Asm.Feasibility.Seq
+public import VerifiedAsm.Layout
 public import AArch64Asm.Program.CodeModel
 public import Kraken.AArch64.OmniSemantics
 public import Kraken.AArch64.Sep
@@ -763,14 +763,14 @@ theorem RunsAt.of_fragment (R : SymbolResolver) (before code rest : Code)
     @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
   have hP : code.toExecutable.startAddr =
       (before ++ (code ++ rest)).toExecutable.addrOf before.length := by
-    have := Feasibility.addrOf_drop before (code ++ rest) (l := l.toLayout) 0
+    have := VerifiedAsm.Layout.addrOf_drop before (code ++ rest) (l := l.toLayout) 0
     rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at this
     exact this
   have hE : code.toExecutable.addrOf code.length =
       (before ++ (code ++ rest)).toExecutable.addrOf (before.length + code.length) := by
-    have h1 := Feasibility.addrOf_take code rest (l := (WellFormedLayout.drop before
+    have h1 := VerifiedAsm.Layout.addrOf_take code rest (l := (WellFormedLayout.drop before
       (p₂ := code ++ rest)).toLayout) (k := code.length) (Nat.le_refl _)
-    have h2 := Feasibility.addrOf_drop before (code ++ rest) (l := l.toLayout) code.length
+    have h2 := VerifiedAsm.Layout.addrOf_drop before (code ++ rest) (l := l.toLayout) code.length
     exact h1.trans h2
   have h' := Eventually.lift_mid R before code rest hbound (h s hs)
   rw [hP] at h'
@@ -1078,7 +1078,7 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
   letI l₁ : WellFormedLayout (linkedCall cm nullable sym skip off) :=
     @WellFormedLayout.take _ _ _ rest (WellFormedLayout.drop before)
   have hP : (linkedCall cm nullable sym skip off).toExecutable.startAddr = P := by
-    have := Feasibility.addrOf_drop before (linkedCall cm nullable sym skip off ++ rest)
+    have := VerifiedAsm.Layout.addrOf_drop before (linkedCall cm nullable sym skip off ++ rest)
       (l := l.toLayout) 0
     rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at this
     exact this

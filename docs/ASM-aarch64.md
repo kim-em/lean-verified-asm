@@ -2284,14 +2284,17 @@ AArch64 cross toolchain and QEMU.
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's
 AArch64 model (`Kraken.AArch64`, at the fork's `integration`; see [`KRAKEN.md`](KRAKEN.md)). They
-mirror `X86Asm/Feasibility/` and import Kraken only, not `VerifiedAsm`:
+mirror `X86Asm/Feasibility/`. Their statements are about Kraken alone (Kraken's programs,
+`step1`, `Eventually` and the AAPCS64 contract). `JumpTable` imports only Kraken, and
+`ConstPool` Kraken and `AArch64Asm.StepLemmas`; `Frame`'s proof also imports `AArch64Asm.Clobbers`, and so the
+core's `VerifiedAsm.Verified`, for `Machine.run_left`, which lifts the prologue and the body into
+the whole procedure:
 
 | Module | Theorems |
 |---|---|
 | `AArch64Asm.Feasibility.Frame` | `stp x29, x30, [sp, #-16]!; mov x29, sp; stp x19, x20, [sp, #-16]!; sub sp, sp, #N` / body / `add sp, sp, #N; ldp x19, x20, [sp], #16; ldp x29, x30, [sp], #16; ret`: `prologue_spec` (`AAPCS64.Call` to the frame invariant `FrameInv`, with the frame record at `x29`), `epilogue_spec` (to `AAPCS64.Ret`, returning to `x30`'s value on entry), `frame_correct` (any label-closed body preserving `FrameInv`), `incFn_correct` (a body through `x19` and a local slot) |
 | `AArch64Asm.Feasibility.ConstPool` | `adrp xN, .LC0; ldr xN, [xN, :lo12:.LC0]` loads the pool entry's 64 bits under the resolved layout, for every `xN`, given that the entry's bytes are already in data memory (`s.dmem`) at its address (`constLoad_correct`; nothing here proves how the pool is populated); under the 4-byte layout from an 8-byte-aligned start the entry is 8-byte aligned (`constLoad_LC0_aligned`) |
 | `AArch64Asm.Feasibility.JumpTable` | `adr x1, .LJT; ldrsw x0, [x1, x0, lsl #2]; add x0, x1, x0; br x0` over `.word .Lcase - .LJT` entries reaches the indexed case, at a 4-byte-aligned address, under an `InstrAligned` layout and when the selected entry fits a signed 32-bit word, given that the table's entries are already in data memory at `.LJT` (`TableImage`) and `x0` holds an in-bounds index (`dispatch_correct`, `switch3_dispatch`; nothing here proves how the table is populated) |
-| `AArch64Asm.Feasibility.Seq` | sequencing: `program_append`, `addrOf_take`, `addrOf_drop`, `Eventually.lift_left`/`_right` (the AArch64 copy of `X86Asm/Feasibility/Seq.lean`) |
 
 They are statements about the sequences, not building blocks yet. The frame theorems assume the
 12-bit `sub`/`add` immediate (`N < 2^12`) and the constant-pool theorems leave the `adrp` range

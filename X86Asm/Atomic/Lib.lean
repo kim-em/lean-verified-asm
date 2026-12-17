@@ -144,7 +144,7 @@ theorem setup_spec : ∀ (args : List (Reg64 × Arg)) (_ : SetupOk args)
   induction args with
   | nil =>
     intro _ l
-    refine FragmentSpec.weaken (@FragmentSpec.nil l _) (fun _ h => h) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (@FragmentSpec.nil X86Asm.machine l _) (fun _ h => h) ?_
     intro s s' _ e
     subst e
     exact ⟨fun _ h => (nomatch h), rfl, Clobbers.Agree.refl _ _⟩
@@ -157,12 +157,12 @@ theorem setup_spec : ∀ (args : List (Reg64 × Arg)) (_ : SetupOk args)
     have hok : SetupOk rest := ⟨hnd', fun p hp b hb d hd =>
       hrd p (List.mem_cons_of_mem _ hp) b hb d (List.mem_cons_of_mem _ hd)⟩
     have heq : setupProg ((r, x) :: rest) = [x.ins r] ++ setupProg rest := rfl
-    refine FragmentSpec.of_eq heq ?_
+    refine FragmentSpec.of_eq (M := X86Asm.machine) heq ?_
     intro l
-    refine FragmentSpec.seq (by cases x <;> exact closed_nil rfl) (closed_setupProg rest)
+    refine FragmentSpec.seq (M := X86Asm.machine) (by cases x <;> exact closed_nil rfl) (closed_setupProg rest)
       (@Arg.ins_spec r x (layoutLeft l)) ?_
     intro s _
-    refine FragmentSpec.weaken (@ih hok (layoutRight l)) (fun _ _ => trivial) ?_
+    refine FragmentSpec.weaken (M := X86Asm.machine) (@ih hok (layoutRight l)) (fun _ _ => trivial) ?_
     intro s₁ s₃ ⟨h₁, hm₁, ha₁⟩ ⟨h₃, hm₃, ha₃⟩
     have hs₁ : ∀ b, b ≠ r → s₁.regs.get64 b = s.regs.get64 b := fun b hb =>
       ha₁.1 b (by simpa using hb)
@@ -180,7 +180,7 @@ def setupV (args : List (Reg64 × Arg)) (h : SetupOk args) : Verified Unit where
   pre _ _ _ := True
   post _ _ s s' := (∀ p ∈ args, s'.regs.get64 p.1 = p.2.val s) ∧ s'.dmem = s.dmem
   closed := closed_setupProg args
-  spec _ _ s hs := FragmentSpec.weaken (Q' := fun s s' =>
+  spec _ _ s hs := FragmentSpec.weaken (M := X86Asm.machine) (Q' := fun s s' =>
       ((∀ p ∈ args, s'.regs.get64 p.1 = p.2.val s) ∧ s'.dmem = s.dmem) ∧
         ({ gprs := args.map Prod.fst } : Clobbers).Agree s s')
     (setup_spec args h) (fun _ h => h) (fun _ _ _ ⟨h₁, h₂, h₃⟩ => ⟨⟨h₁, h₂⟩, h₃⟩) s hs

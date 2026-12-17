@@ -588,6 +588,7 @@ def u64ToFloatVerified (fw : FloatWidth) (dst : LegacyXmm) (src tmp : Reg64)
   post _ _ s s' := s'.zmms.get512 dst.1 = legacyLow (s.zmms.get512 dst.1)
       (fw.ofUInt64 (s.regs.get64 src)) ∧ s'.dmem = s.dmem
   closed := by
+    show _root_.Program.usedLabels _ ⊆ _
     have hu : (u64ToFloatProg fw dst.1 src tmp done).usedLabels = [done] := by
       cases fw <;> rfl
     have hl : Kraken.Program.labels (u64ToFloatProg fw dst.1 src tmp done) = [done] := by
