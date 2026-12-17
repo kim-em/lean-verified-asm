@@ -12,6 +12,7 @@ import BuiltinTests
 import BlockTests
 import HardeningTests
 import BlockInvariantsTests
+import A64BlockInvariantsTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests
@@ -358,12 +359,13 @@ def main : IO UInt32 := do
   let ((), blockFailures) ← BlockTests.run.run #[]
   let ((), hardeningFailures) ← HardeningTests.run.run #[]
   let ((), invariantFailures) ← BlockInvariantsTests.run.run #[]
+  let ((), a64InvariantFailures) ← A64BlockInvariantsTests.run.run #[]
   let ((), peepholeFailures) ← PeepholeTests.run.run #[]
   let ((), elfFailures) ← ElfTests.run.run #[]
   let ((), inlineAsmFailures) ← InlineAsmTests.run.run #[]
   let failures := failures ++
     (callFailures ++ abiFailures ++ builtinFailures ++ blockFailures ++ hardeningFailures ++
-      invariantFailures ++ peepholeFailures ++ elfFailures ++ inlineAsmFailures).map
+      invariantFailures ++ a64InvariantFailures ++ peepholeFailures ++ elfFailures ++ inlineAsmFailures).map
       ({ name := ·, msg := "" }) ++
     (JsonTests.failures.map ({ name := "json: " ++ ·, msg := "" })).toArray ++
     ((← JsonTests.driverFailures).map ({ name := "json: " ++ ·, msg := "" })).toArray ++

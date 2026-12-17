@@ -104,6 +104,16 @@ example (A : VerifiedAsm.Arch) (hI : A.Instr = Kraken.AArch64.Instr)
       (AArch64Asm.JsonFmt.codecOf A hI hC) :=
   AArch64Asm.JsonFmt.lawfulCodecOf A hI hC
 
+-- The AArch64 frame contracts (step 17.5) unfold downstream: the frame invariant's first
+-- conjunct, and the epilogue contract's memory half.
+example (cfg : AArch64Asm.Frame.FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
+    (t s : Kraken.AArch64.MachineData) (h : AArch64Asm.Frame.FrameInvS cfg e S R ra t s) :
+    AArch64Asm.SpAligned t := h.1
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.LeaveContract c) :
+    AArch64Asm.Frame.LeavePreservesMem c := by
+  intro _ e R ra t s hs
+  exact eventually_weaken _ _ _ _ (fun _ ⟨hpc, _, _, _, hm⟩ => ⟨hpc, hm⟩) (h e R ra t s hs)
+
 -- The entry modules' definitions unfold downstream: the encoder's byte order, the encoder and
 -- the instruction checker on `ret`, and the interface's constants.
 example : X86Asm.Encode.leBytes 2 0x1234 = [0x34, 0x12] := by decide
