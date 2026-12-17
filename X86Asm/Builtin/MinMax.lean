@@ -292,8 +292,8 @@ theorem fmax_num (hf : f.WF) (a b : IEEEFloat.Bits f) (ha : a.isNaN = false)
 /-- Adding to a NaN gives it quieted (x86 NaN propagation: the first NaN operand). -/
 theorem add_nan (a b : IEEEFloat.Bits f) (ha : a.isNaN = true) :
     (X86Float.Spec.add f .nearestEven a b).1 = IEEEFloat.Bits.quiet a := by
-  rw [X86Float.Spec.add_eq_legacy]
-  simp [X86Float.Legacy.add, X86Float.NaN.propagate, List.find?, ha, X86Float.NaN.quiet]
+  rw [X86Float.Spec.add_eq_cases]
+  simp [X86Float.NaN.propagate, List.find?, ha, X86Float.NaN.quiet]
 
 theorem minmax_nan (isMax : Bool) (a b : IEEEFloat.Bits f) :
     (a.isNaN = false → b.isNaN = true →

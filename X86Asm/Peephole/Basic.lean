@@ -181,9 +181,8 @@ theorem FlagsAgree.merge_old {L W : Flags} (h : L.disjoint W = true) (new old : 
     FlagsAgree L (merge W new old) old := by
   obtain ⟨c, p, a, z, s, o⟩ := L
   obtain ⟨c', p', a', z', s', o'⟩ := W
-  cases c <;> cases c' <;> cases p <;> cases p' <;> cases a <;> cases a' <;> cases z <;>
-    cases z' <;> cases s <;> cases s' <;> cases o <;> cases o' <;>
-    simp_all [Flags.disjoint, FlagsAgree, merge]
+  simp only [Flags.disjoint, Bool.and_eq_true, Bool.not_eq_true', Bool.and_eq_false_iff] at h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro hl <;> simp_all [merge]
 
 theorem Agree.refl (L : Flags) (s : MachineData) : Agree L s s :=
   ⟨rfl, FlagsAgree.refl _ _⟩

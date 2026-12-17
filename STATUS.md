@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.37.0`
+`leanprover/lean4:v4.38.0-rc1`
 
 ## Binutils
 
@@ -2199,14 +2199,14 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`f88280b3f`: `ConstExpr.sym` symbol modifiers, the
+- Kraken is pinned to the `integration` branch (`35c1bf141`: `ConstExpr.sym` symbol modifiers, the
   AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
   operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
   semantics, the FMA3 scalar fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64`
   with `brk`/`udf`, `mrs` of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack
   arguments, the GOT and TLS relocation operators and linked AArch64 executables, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
-  `1863eea3c`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
+  at its `v4.38.0-rc1` tag `030807f8b`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
