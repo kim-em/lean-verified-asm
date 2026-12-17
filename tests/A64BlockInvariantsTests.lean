@@ -280,17 +280,33 @@ def endRow (init : Row) (f : AArch64Asm.Fragment) : Row :=
 
 /-! ## Scenarios -/
 
+/-- The PAC field of the pointer-authentication entries: bits 54 to 48. -/
+def pacField : UInt64 := 0x007f000000000000
+
 /-- A function entry: random registers and flags, `sp = E` 16-aligned, `x30 = ra`, and the 1 KiB
-below `E` (and 64 bytes above it) filled. -/
-def entry : G (Ctx × MachineData × List Window) := do
+below `E` (and 64 bytes above it) filled. With `pauth` (half the entries, at random, unless
+given), pointer authentication is enabled and `ra` has a nonzero PAC field: the fragments must
+leave `x30` and the authentication state alone, and an accidental `paciasp` (signing a pointer
+whose field is set gives an arbitrary value) or `autiasp` (whose authentication of `ra` fails)
+then changes `x30` or faults, which the clobber and `x30` checks report. Without it, both are
+`nop`s. -/
+def entry (pauth : Option Bool := none) : G (Ctx × MachineData × List Window) := do
   let E : UInt64 := 0x7ff000000000 + 16 * (← below (2 ^ 24)).toUInt64
-  let ra : UInt64 := 0x400000 + 4 * (← below (2 ^ 20)).toUInt64
+  let pa ← match pauth with | some b => pure b | none => coin
+  let f ← below 127
+  let field : UInt64 := if pa then (f.toUInt64 + 1) <<< 48 else 0
+  let ra : UInt64 := 0x400000 + 4 * (← below (2 ^ 20)).toUInt64 ||| field
   let lo := E - 1024
   let d ← fill ∅ lo (1024 + 64)
   let mut regs : Reg64s := {}
   for r in xregs do regs := regs.setXReg r (← rand)
   regs := { regs.setXReg .X30 ra with SP := E }
-  let s : MachineData := { regs, status := ← randFlags, tpidrEL0 := ← rand, dmem := d }
+  let key : G (BitVec 128) := return ((← rand).toNat * 2 ^ 64 + (← rand).toNat : Nat)
+  let pauthState : Option PAuth ←
+    if pa then pure (some { keyA := ← key, keyB := ← key, fieldMask := pacField.toBitVec })
+    else pure none
+  let s : MachineData :=
+    { regs, status := ← randFlags, tpidrEL0 := ← rand, pauth := pauthState, dmem := d }
   return ({ E, ra, entry := s }, s, [(lo, 1024 + 64)])
 
 /-- The general-purpose save area's expected registers and their slots: `x_NGRN`, …, `x7` in
@@ -488,6 +504,8 @@ structure Stats where
   kinds : List String := []
   /-- The shapes in which a `va_start` ran. -/
   vaShapes : List Shape := []
+  /-- Scenarios entered with pointer authentication enabled. -/
+  pauth : Nat := 0
   deriving Inhabited
 
 /-- One scenario: a function entry, the prologue, a body state, both epilogues, `gpSaveProg`
@@ -505,7 +523,7 @@ def scenario (c : CheckedFrameConfig) : G (List String × Stats) := do
   let mut out := ps ++ checkEpi c ctx wins bodyRow sb epi ++ checkEpi c ctx wins bodyRow sb early ++
     need ((endRow bodyRow early).same bodyRow) "the early epilogue does not restore the body's row" ++
     checkGpSave g ctx wins s0
-  let mut st : Stats := { shapes := [g.shape] }
+  let mut st : Stats := { shapes := [g.shape], pauth := if s0.pauth.isSome then 1 else 0 }
   if g.start.isSome then
     -- the buffer a `va_list` may be passed by reference in, its address in `x0`
     let buf : UInt64 := 0x10000000 + 8 * (← below (2 ^ 20)).toUInt64
@@ -591,12 +609,18 @@ def dropReload (r : XReg) (p : Code) : Code × Nat :=
       if r' == r then (addImm (xs .X16) (xs .X16) 0 :: acc, n + 1) else (d :: acc, n)
     | _ => (d :: acc, n)
 
+/-- `f` with `d` before its first directive, its CFI moved along (so the inserted instruction's
+boundary has the entry row). -/
+def prependInstr (f : AArch64Asm.Fragment) (d : Directive) : AArch64Asm.Fragment :=
+  { f with prog := d :: f.prog, cfi := f.cfi.map fun (k, x) => (k + 1, x) }
+
 /-- The checks report problems for a broken fragment on at least one of a few states. -/
 def negatives : G (List (String × Bool)) := do
   let cfg : FrameConfig :=
     { framePointer := true, saved := [.x19, .x20, .x21],
       slots := [{ size := 48 }, { size := 8, purpose := .outgoingArgs }], start := some ⟨2, 0⟩ }
   let some c := checked cfg | return [("configs", false)]
+  let some cl := checked { leaf := true, saved := [.x19] } | return [("configs", false)]
   let g := geometry cfg
   let mut found : Array Bool := #[]
   let mut clean := true
@@ -653,6 +677,17 @@ def negatives : G (List (String × Bool)) := do
       [subImm (xs .X29) (xs .X29) 16, addImm (xs .X29) (xs .X29) 16] ++ p).isEmpty
     -- a required destination Frame.vaOps refuses (here, through an invalid scratch pair)
     hits := hits.push !(← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot ⟨.X9, .X9⟩).isEmpty
+    -- with pointer authentication enabled: an accidental `paciasp` in the prologue (with a
+    -- record, and recordless), and an accidental `autiasp` in the epilogue
+    let (pctx, ps0, pwins) ← entry (pauth := some true)
+    let paciasp : Directive := .instr ⟨.W64, .PACISP .A⟩
+    let autiasp : Directive := .instr ⟨.W64, .AUTISP .A⟩
+    hits := hits.push !(checkEnter c pctx pwins ps0 (prependInstr en paciasp)).1.isEmpty
+    hits := hits.push !(checkEnter cl pctx pwins ps0 (prependInstr (enter cl) paciasp)).1.isEmpty
+    let ps1 := (checkEnter c pctx pwins ps0 en).2.getD ps0
+    let psb ← bodyRandomise g pctx pwins ps1
+    hits := hits.push !(checkEpi c pctx pwins bodyRow psb
+      (prependInstr (epilogue c) autiasp)).isEmpty
     -- an epilogue not declaring a register it reloads
     let epi := epilogue c
     hits := hits.push !(checkEpi c ctx wins bodyRow sb
@@ -661,7 +696,9 @@ def negatives : G (List (String × Bool)) := do
   let names := ["wrong .cfi_offset", "wrong .cfi_def_cfa_offset", "undeclared prologue clobbers",
     "missing reload", "misaligned sp with no access", "wrong va_list", "store outside the region", "store of the old value outside the region",
     "x29 moved and restored in va_start", "required va_start destination refused",
-    "undeclared epilogue clobbers"]
+    "paciasp in the prologue, pointer authentication on",
+    "paciasp in a recordless prologue, pointer authentication on",
+    "autiasp in the epilogue, pointer authentication on", "undeclared epilogue clobbers"]
   let mut res := names.zip found.toList ++ [("(the unbroken va_start in the negative frame passes)", clean)]
   if names.length != found.size then res := res ++ [("negative test count", false)]
   return res
@@ -680,6 +717,7 @@ def run : StateT (Array String) IO Unit := do
   let mut vaT := 0
   let mut kinds : List String := []
   let mut vaShapes : List Shape := []
+  let mut pauthRuns := 0
   -- The fixed configurations, a few states each, then `n` random configurations.
   let mut cases : Array (String × FrameConfig × Nat) :=
     (fixedConfigs.map fun (name, cfg) => (name, cfg, 4)).toArray
@@ -700,6 +738,7 @@ def run : StateT (Array String) IO Unit := do
       vaT := vaT + st.vaT
       kinds := kinds ++ st.kinds.filter (!kinds.contains ·)
       vaShapes := vaShapes ++ st.vaShapes.filter (!vaShapes.contains ·)
+      pauthRuns := pauthRuns + st.pauth
       for p in ps do
         if failures.size < 40 then
           failures := failures.push s!"a64 block invariants: {name} {reprStr cfg}: {p}"
@@ -709,6 +748,8 @@ def run : StateT (Array String) IO Unit := do
       failures := failures.push s!"a64 block invariants: no configuration of shape {reprStr sh}"
     unless vaShapes.contains sh do
       failures := failures.push s!"a64 block invariants: no va_start run in shape {reprStr sh}"
+  if pauthRuns == 0 then
+    failures := failures.push "a64 block invariants: no scenario with pointer authentication enabled"
   if vaDirect == 0 || vaT == 0 then
     failures := failures.push s!"a64 block invariants: va_start coverage: {vaDirect} direct, {vaT} through T"
   for k in vaKinds do
