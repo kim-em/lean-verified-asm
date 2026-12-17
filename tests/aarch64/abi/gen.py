@@ -394,7 +394,7 @@ for k, (name, args, nnamed) in enumerate(CASES):
     m += f'static void run_{c}(void) {{\n  static struct parg a[{len(args)}];\n'
     for i, t in enumerate(args):
         m += f'  a[{i}].type = "{t}"; a[{i}].g0 = &g_{c}_{i}_0; a[{i}].g1 = &g_{c}_{i}_1; a[{i}].size = sizeof(t_{t});\n'
-        m += f'  mask_{t}(a[{i}].mask); a[{i}].isint = {1 if T[t][2] else 0}; probe_init_val(&a[{i}], {k * 31 + i});\n'
+        m += f'  mask_{t}(a[{i}].mask); a[{i}].isint = {1 if T[t][2] else 0}; a[{i}].isbool = {1 if T[t][1] == ('b',) else 0}; probe_init_val(&a[{i}], {k * 31 + i});\n'
         if T[t][2]: m += f'  a[{i}].w0 = (long long)g_{c}_{i}_0; a[{i}].w1 = (long long)g_{c}_{i}_1;\n'
     m += f'  probe_arg_case("{name}", {len(args)}, a, caller_{c}, (void *)callee_{c}, {nnamed if nnamed is not None else -1});\n}}\n'
     main.append(m)
@@ -411,7 +411,7 @@ for k, t in enumerate(RET_TYPES):
     tu(f'r_{c}_caller', body)
     m = f'extern t_{t} gr_{c}_0, gr_{c}_1;\nextern void ret_{c}(void);\nextern void rcaller_{c}(void);\n'
     m += f'static void run_{c}(void) {{\n  static struct parg a;\n  a.type = "{t}"; a.g0 = &gr_{c}_0; a.g1 = &gr_{c}_1; a.size = sizeof(t_{t});\n'
-    m += f'  mask_{t}(a.mask); a.isint = {1 if T[t][2] else 0}; probe_init_val(&a, {9000 + k});\n'
+    m += f'  mask_{t}(a.mask); a.isint = {1 if T[t][2] else 0}; a.isbool = {1 if T[t][1] == ('b',) else 0}; probe_init_val(&a, {9000 + k});\n'
     if T[t][2]: m += f'  a.w0 = (long long)gr_{c}_0; a.w1 = (long long)gr_{c}_1;\n'
     m += f'  probe_ret_case("{name}", &a, (void *)ret_{c}, rcaller_{c});\n}}\n'
     main.append(m)

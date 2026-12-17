@@ -29,8 +29,8 @@ void probe_init_val(struct parg *a, unsigned seed) {
   unsigned char *p0 = a->g0, *p1 = a->g1;
   rnd_state = seed * 2654435761u + 7;
   for (size_t i = 0; i < a->size; i++) { p0[i] = rnd(); }
-  /* a mask byte of 0x01 is a _Bool: keep its value 0 or 1 */
-  for (size_t i = 0; i < a->size; i++) if (a->mask[i] == 1) p0[i] &= 1;
+  /* a _Bool scalar holds 0 or 1 */
+  if (a->isbool) p0[0] &= 1;
   for (size_t i = 0; i < a->size; i++) p1[i] = p0[i] ^ a->mask[i];
 }
 
@@ -206,7 +206,7 @@ static void place(struct pdump *st, const struct argloc *L, const struct parg *a
   if (L->kind == 2) {
     unsigned char *cp = refbuf[idx];
     for (int i = 0; i < 128; i++) cp[i] = 0xe7 ^ i;
-    for (size_t i = 0; i < a->size; i++) { unsigned char mm = a->mask[i] == 1 ? 0xff : a->mask[i]; cp[i] = (cp[i] & ~mm) | (v[i] & mm); }
+    for (size_t i = 0; i < a->size; i++) { unsigned char mm = a->isbool ? 0xff : a->mask[i]; cp[i] = (cp[i] & ~mm) | (v[i] & mm); }
     uint64_t pw = (uint64_t)cp;
     if (L->refkind == L_X) st->x[L->refat] = pw; else memcpy(st->stk + L->refat, &pw, 8);
     return;
@@ -228,7 +228,9 @@ static void place(struct pdump *st, const struct argloc *L, const struct parg *a
     case L_M: dst = M + L->ch[j].at; break;
     default: continue;
     }
-    for (int i = 0; i < n; i++) { unsigned char mm = a->mask[8 * j + i] == 1 ? 0xff : a->mask[8 * j + i];
+    /* a _Bool scalar is written whole (its other bits are 0); elsewhere only the masked bits,
+       so the padding bits of a partial bit-field byte stay poisoned */
+    for (int i = 0; i < n; i++) { unsigned char mm = a->isbool ? 0xff : a->mask[8 * j + i];
       dst[i] = (dst[i] & ~mm) | (v[8 * j + i] & mm); }
   }
 }
@@ -263,6 +265,25 @@ static int usable_ret(const struct argloc *L) {
   return 1;
 }
 
+/* Replay value `val` (0: every argument's g0, 1: every g1) into the callee, each argument at its
+   current pick, every other bit poisoned. Sets failed[i] for each argument read wrongly (the
+   first reason in why) and returns whether all were read. */
+static int replay_args(void *callee, const char *cname, int n, struct parg *a, struct argloc C[][MAXC],
+                       const int *pick, struct pdump *D, int val, int *failed, char *why, size_t wsz) {
+  static struct pdump st;
+  int allok = 1;
+  poison(&st, NULL);
+  for (int i = 0; i < n; i++)
+    place(&st, &C[i][pick[i]], &a[i], i, val ? &D[i + 1] : &D[0], NULL, val ? a[i].g1 : a[i].g0);
+  memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
+  probe_replay(callee, &st);
+  for (int i = 0; i < n; i++)
+    if (!check_got(cname, i, &a[i], val, probe_got[i], probe_gotw[i], allok ? why : (char[160]){0}, wsz)) {
+      allok = 0; failed[i] = 1;
+    }
+  return allok;
+}
+
 void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(unsigned), void *callee, int nnamed) {
   static struct pdump D[MAXA + 1];
   for (int k = 0; k <= n; k++) {
@@ -278,27 +299,35 @@ void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(uns
      placement that only matches the poison by chance is refused; on a wrong value, try the
      argument's next candidate placement */
   char result[200] = "ok"; int good = 0, rounds = 0;
-  static struct pdump st;
   while (callee) {
     int advanced = 0, allok = 1, failed[MAXA] = {0}; char why[160];
-    for (int val = 0; val < 2; val++) {
-      poison(&st, NULL);
-      for (int i = 0; i < n; i++)
-        place(&st, &C[i][pick[i]], &a[i], i, val ? &D[i + 1] : &D[0], NULL, val ? a[i].g1 : a[i].g0);
-      memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
-      probe_replay(callee, &st);
-      for (int i = 0; i < n; i++)
-        if (!check_got(cname, i, &a[i], val, probe_got[i], probe_gotw[i], why, sizeof why)) {
-          if (allok) snprintf(result, sizeof result, "FAIL %s", why);
-          allok = 0; failed[i] = 1;
-        }
-    }
+    for (int val = 0; val < 2; val++)
+      if (!replay_args(callee, cname, n, a, C, pick, D, val, failed, why, sizeof why)) {
+        if (allok) snprintf(result, sizeof result, "FAIL %s", why);
+        allok = 0;
+      }
     for (int i = 0; i < n; i++)
       if (failed[i] && pick[i] + 1 < nc[i]) { pick[i]++; advanced = 1; }
     rounds++;
     if (allok) { good = 1; break; }
     if (!advanced) break;
   }
+  /* an FP placement is every q register that differs between the dumps, which may include a
+     temporary of the caller: keep a register only if the replay fails without it */
+  if (good)
+    for (int i = 0; i < n; i++) {
+      struct argloc *L = &C[i][pick[i]];
+      if (L->kind != 3) continue;
+      for (int r = 0; r < 8; r++) {
+        if (!(L->qchanged >> r & 1)) continue;
+        L->qchanged &= ~(1u << r);
+        int failed[MAXA] = {0}; char why[160];
+        int ok = replay_args(callee, cname, n, a, C, pick, D, 0, failed, why, sizeof why) &&
+                 replay_args(callee, cname, n, a, C, pick, D, 1, failed, why, sizeof why);
+        if (ok) { L->qbytes[r] = 0; probe_row("fpdrop", cname, a[i].type, "q%d", r); }
+        else L->qchanged |= 1u << r;
+      }
+    }
   char buf[256], item[64];
   for (int i = 0; i < n; i++) {
     const struct argloc *L = &C[i][pick[i]];
@@ -330,6 +359,20 @@ void probe_arg_case(const char *cname, int n, struct parg *a, void (*caller)(uns
   }
 }
 
+/* Return value `val` of the result through placement L to the compiled caller, every other bit
+   poisoned; whether the caller read it. */
+static int replay_ret(const char *cname, const struct parg *a, const struct argloc *L, const struct pdump *D,
+                      void (*rcaller)(void), int val, char *why, size_t wsz) {
+  int indirect = 0;
+  if (L->kind == 1) for (int j = 0; j < L->nch; j++) if (L->ch[j].kind == L_M) indirect = 1;
+  poison(&probe_retstate, probe_retmem);
+  place(&probe_retstate, L, a, 0, &D[val], probe_retmem, val ? a->g1 : a->g0);
+  probe_retind = indirect ? a->size : 0;
+  memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
+  rcaller();
+  return check_got(cname, 0, a, val, probe_got[0], probe_gotw[0], why, wsz);
+}
+
 void probe_ret_case(const char *cname, struct parg *a, void *callee, void (*rcaller)(void)) {
   static struct pdump D[2]; static unsigned char M[2][MAXS];
   for (int k = 0; k < 2; k++) {
@@ -344,21 +387,23 @@ void probe_ret_case(const char *cname, struct parg *a, void *callee, void (*rcal
   char result[200] = "SKIP(unlocated)"; int good = 0;
   for (; pick < nc; pick++) {
     if (!usable_ret(&C[pick])) continue;
-    int indirect = 0, ok = 1;
-    if (C[pick].kind == 1) for (int j = 0; j < C[pick].nch; j++) if (C[pick].ch[j].kind == L_M) indirect = 1;
+    char why[160];
     /* both values, as for arguments */
-    for (int val = 0; val < 2 && ok; val++) {
-      poison(&probe_retstate, probe_retmem);
-      place(&probe_retstate, &C[pick], a, 0, &D[val], probe_retmem, val ? a->g1 : a->g0);
-      probe_retind = indirect ? a->size : 0;
-      memset(probe_got, 0, sizeof probe_got); memset(probe_gotw, 0, sizeof probe_gotw);
-      rcaller();
+    if (replay_ret(cname, a, &C[pick], D, rcaller, 0, why, sizeof why) &&
+        replay_ret(cname, a, &C[pick], D, rcaller, 1, why, sizeof why)) { good = 1; break; }
+    snprintf(result, sizeof result, "FAIL %s", why);
+  }
+  /* as for arguments: keep an FP register only if the caller misreads the result without it */
+  if (good && C[pick].kind == 3) {
+    struct argloc *L = &C[pick];
+    for (int r = 0; r < 8; r++) {
+      if (!(L->qchanged >> r & 1)) continue;
+      L->qchanged &= ~(1u << r);
       char why[160];
-      if (!check_got(cname, 0, a, val, probe_got[0], probe_gotw[0], why, sizeof why)) {
-        snprintf(result, sizeof result, "FAIL %s", why); ok = 0;
-      }
+      if (replay_ret(cname, a, L, D, rcaller, 0, why, sizeof why) && replay_ret(cname, a, L, D, rcaller, 1, why, sizeof why)) {
+        L->qbytes[r] = 0; probe_row("fpdrop", cname, a->type, "q%d", r);
+      } else L->qchanged |= 1u << r;
     }
-    if (ok) { good = 1; break; }
   }
   if (pick >= nc) pick = 0;
   const struct argloc *L = &C[pick]; char buf[256];

@@ -2221,7 +2221,10 @@ this library at `076f3f98` (the milestone-13 split):
     `Layout.struct .amd64 decls` for the old (x86-64) layout, and `.aapcs64` for AArch64's.
   - `CType.agg` has a fifth field, `natural`, the natural alignment (`CType.naturalAlign`); a
     pattern `.agg k sz al ms` becomes `.agg k sz al ms _`, and a hand-built aggregate gives it
-    (its alignment before any `aligned` attribute on the aggregate as a whole).
+    (its alignment before any `aligned` attribute on the aggregate as a whole). `CType.wf` requires
+    the size to be a multiple of both alignments, not that one divides the other: an `aligned`
+    typedef can lower the alignment below the natural one (`typedef S16 A8
+    __attribute__((aligned(8)))` is 16/8, natural 16).
   - `Decl.field` and `Decl.flexible` take an optional `alignAs` (default 0), and all three
     declarations an optional `typeAlign`, the alignment an `aligned` typedef gives the
     member's declared type (lowering it too; for a bit-field, the container's alignment, its

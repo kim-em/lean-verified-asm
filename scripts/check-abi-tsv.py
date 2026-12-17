@@ -50,6 +50,7 @@ PENDING = {
 EXCLUDED = {
     'argcopy': 'frame offsets of the caller\'s argument copies, not ABI',
     'retx0': 'x0 after an indirect result, which AAPCS64 does not specify (the result is in the x8 buffer: ret, retcaller)',
+    'fpdrop': 'an FP register that changed between the dumps but that the replay does not need (left out of the row)',
     'vaaddr': 'where the callee put its va_list save areas, its own choice (the va rows hold the facts)',
     'argext': 'describes the random test values (whether a sign bit happened to be set)',
     'retext': 'describes the random test values (whether a sign bit happened to be set)',
@@ -183,18 +184,16 @@ with open(dpath) as f:
 names = list(tsvs)
 compared = {d: {k: v for k, v in rows.items() if k[0] not in EXCLUDED} for d, rows in tsvs.items()}
 differ = set()
-for d in names[1:]:
-    a, b = compared[names[0]], compared[d]
-    # a case left out for either compiler, because of a type it rejected, is not compared; the
-    # `unsupported` row is
-    gone = per[names[0]][2] | per[d][2]
-    for k in sorted(set(a) | set(b)):
-        if k[0] != 'unsupported' and k[1] in gone: continue
-        if a.get(k) != b.get(k):
-            differ.add(k)
-            if k not in listed:
-                err(f'{names[0]} and {d} differ on {k}: {a.get(k)!r} against {b.get(k)!r} '
-                    f'(list it, with its reason, in differences.tsv)')
+# Each row is compared across every compiler that generated its case (a case a compiler left
+# out, because of a type it rejected, is not one of its rows; its `unsupported` row is).
+for k in sorted(set().union(*compared.values())):
+    have = {d: compared[d].get(k) for d in names if k[0] == 'unsupported' or k[1] not in per[d][2]}
+    if len(set(have.values())) > 1:
+        differ.add(k)
+        if k not in listed:
+            err(f'the compilers differ on {k}: '
+                + ', '.join(f'{d} {v!r}' for d, v in have.items())
+                + ' (list it, with its reason, in differences.tsv)')
 for k in sorted(set(listed) - differ):
     err(f'differences.tsv lists {k}, on which the compilers agree')
 for d, rows in tsvs.items():

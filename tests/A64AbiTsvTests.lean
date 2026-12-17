@@ -694,6 +694,16 @@ def both (ds : List Decl) : (Nat × Nat) × (Nat × Nat) :=
   san t == (24, 8, 8) && (members t).getLast? == some (Member.bitfield .b16 true 72 100 true)
 #guard san (Layout.struct .aapcs64 [.field .char, .bitfield .b16 true 65 (typeAlign := 8)]) == (16, 8, 8)
 #guard san (Layout.struct .aapcs64 [.field .int, .bitfield .b8 true 40 (typeAlign := 4)]) == (12, 4, 4)
+-- An aggregate whose `aligned` typedef lowers its alignment below its natural one is well
+-- formed: `typedef struct { __int128 x; } S16; typedef S16 A8 __attribute__((aligned(8)));` is
+-- 16/8 with natural alignment 16, and `struct { char c; A8 v; }` has `v` at 8 and is 24/8 (GCC
+-- 15.2 on AArch64 and GCC 14 on x86-64).
+#guard
+  let s16 := Layout.struct .aapcs64 [.field .int128]
+  let a8 : CType := .agg .struct 16 8 (members s16) 16
+  let t := Layout.struct .aapcs64 [.field .char, .field s16 (typeAlign := 8)]
+  a8.wf && san a8 == (16, 8, 16) && t.wf && san t == (24, 8, 8) &&
+    (members t).getLast? == some (Member.field 8 s16 8)
 -- The field keeps its declared (typedef) alignment, which packing does not reduce.
 #guard members (Layout.struct .aapcs64 [.field .char, .field .int128 (typeAlign := 8)] (packed := true))
   == [.field 0 .char 1, .field 1 .int128 8]

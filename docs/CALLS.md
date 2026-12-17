@@ -38,8 +38,10 @@ classifier never recomputes them:
 - Flexible array members are ignored when classifying, so they only matter through `size`
   and `align` *(GCC)*; they are kept as members so that `gccRules` can report them. GNU empty
   structures have size 0.
-- `CType.wf` checks the structural conditions (power-of-two alignments, sizes multiples of
-  alignments, the natural alignment dividing the alignment, members inside their aggregate). The classifier is total, but only meaningful
+- `CType.wf` checks the structural conditions (power-of-two alignments and natural
+  alignments, sizes multiples of both, members inside their aggregate; the alignment and the
+  natural alignment need not divide each other, since an `aligned` typedef can lower the
+  alignment below the natural one). The classifier is total, but only meaningful
   on well-formed types.
 
 `Layout.struct .amd64 decls (packed := false) (minAlign := 1)` and `Layout.union .amd64` lay
@@ -122,8 +124,12 @@ row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
 steps 17.6 and 17.7). The `callee` and `retcaller` rows replay the located argument or result
 into the compiled callee or caller, with every other bit poisoned, once with each of the two
 values the probe passed (which differ in every bit the C value holds; padding is not compared),
-and say `ok` when it read both; an FP register gets only the bytes its row reports (`fp(q0:4)`:
-the low 4), the rest staying poisoned. The argument dumps copy the stack from a 2 KiB area the
+and say `ok` when it read both. Only the bits the value holds are written: a partial bit-field
+byte keeps its other bits poisoned, and only a `_Bool` scalar (marked as such, not inferred from
+its mask) is written whole. An FP register gets only the bytes its row reports (`fp(q0:4)`: the
+low 4), the rest staying poisoned, and the row lists a register that changed between the dumps
+only if the replay fails without it (`fpdrop`, a diagnostic, records one left out; there are
+none). The argument dumps copy the stack from a 2 KiB area the
 probe reserves and fills first, and the result dumps copy none. A stack run in a row covers
 whole 8-byte slots; a run in the result buffer at `x8` ends at the result's last byte
 (`mem(x8)+0..16` for 17 bytes), which is all the caller reserves. The `va` rows are the `va_list` facts after `va_start`:
@@ -148,8 +154,10 @@ not listed, with its reason, in `tests/aarch64/abi/unresolved.tsv`, if the gener
 not `c2lean.py`'s output, if a TSV's compiler ID does not match its directory and
 `compiler.txt` or two TSVs share one, if a directory has a `compiler.txt` but no
 `results.tsv`, or if the compilers' results differ on a row not listed, with its reason, in
-`tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `retext`, `retx0` and `vaaddr`
-rows, which are not ABI facts, are not compared, nor are the cases a compiler left out). An
+`tests/aarch64/abi/differences.tsv` (the `argcopy`, `argext`, `fpdrop`, `retext`, `retx0` and
+`vaaddr` rows, which are not ABI facts, are not compared). Each row is compared across every
+compiler that generated its case, so a compiler that rejected a type does not hide a
+disagreement between the others. An
 `unsupported` row is accepted only when `differences.tsv` lists it.
 
 To add a compiler (natively on AArch64, or with `LXA_EXEC` set to an emulator prefix such as

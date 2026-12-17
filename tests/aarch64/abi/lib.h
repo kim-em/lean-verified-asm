@@ -27,6 +27,7 @@ struct parg {
   unsigned char mask[MAXS];
   size_t size;
   int isint;                /* integer scalar: widened value checked */
+  int isbool;               /* a _Bool scalar: 0 or 1, its byte written whole */
   long long w0, w1;         /* (long long) of g0 and of g1 */
 };
 void probe_init_val(struct parg *a, unsigned seed);

@@ -120,7 +120,10 @@ inductive CType where
   the natural alignment: the largest alignment of the members (flexible and zero-length array
   members, empty members and, on AAPCS64, every bit-field included) after packing and member
   modifiers (`_Alignas`, an `aligned` attribute on a member or on its typedef), before an
-  `aligned` attribute on the aggregate as a whole. It divides `align`. -/
+  `aligned` attribute on the aggregate as a whole. The two are independent: an `aligned` typedef
+  can lower `align` below `natural` (`typedef struct { __int128 x; } A8
+  __attribute__((aligned(8)))` is size 16, alignment 8, natural alignment 16), and an `aligned`
+  attribute raises `align` above it; `size` is a multiple of both. -/
   | agg (kind : AggKind) (size align : Nat) (members : List Member) (natural : Nat)
   deriving Repr, BEq, Inhabited
 
@@ -185,14 +188,14 @@ abbrev complexLongDouble : CType := .scalar .complexLongDouble
 def isPow2 (n : Nat) : Bool := n > 0 && n &&& (n - 1) == 0
 
 mutual
-/-- Structural well-formedness: alignments are powers of two, aggregate sizes are multiples
-of their alignment, the natural alignment divides the alignment, and every member lies inside
-its aggregate. The classifier is total, but
-its result is only meaningful for well-formed types. -/
+/-- Structural well-formedness: alignments and natural alignments are powers of two, aggregate
+sizes are multiples of both (which need not divide each other: an `aligned` typedef lowers the
+alignment, an `aligned` attribute raises it), and every member lies inside its aggregate. The
+classifier is total, but its result is only meaningful for well-formed types. -/
 def wf : CType → Bool
   | .scalar _ => true
   | .array e _ => wf e
-  | .agg _ sz a ms n => isPow2 a && sz % a == 0 && isPow2 n && a % n == 0 && wfMembers sz ms
+  | .agg _ sz a ms n => isPow2 a && sz % a == 0 && isPow2 n && sz % n == 0 && wfMembers sz ms
 
 def wfMembers (sz : Nat) : List Member → Bool
   | [] => true
