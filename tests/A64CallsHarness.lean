@@ -84,6 +84,8 @@ inductive Mutation where
   | hfaUnpadded
   /-- A by-reference argument passed as the original's address, with no copy. -/
   | noCopy
+  /-- Every call from a generated function made with `sp` 8 bytes lower (not 16-aligned). -/
+  | spSkew
   deriving DecidableEq, Inhabited
 
 def Mutation.ofString : String → Option Mutation
@@ -91,7 +93,7 @@ def Mutation.ofString : String → Option Mutation
   | "grOffs" => some .grOffs | "x8ToX0" => some .x8ToX0 | "naturalAlign" => some .naturalAlign
   | "emptySlot" => some .emptySlot | "hfaDropZero" => some .hfaDropZero
   | "hfaCountZero" => some .hfaCountZero | "hfaUnpadded" => some .hfaUnpadded
-  | "noCopy" => some .noCopy
+  | "noCopy" => some .noCopy | "spSkew" => some .spSkew
   | _ => none
 
 /-! ## Random numbers (xorshift64*) -/
@@ -638,6 +640,15 @@ def strX (r : XReg) (b : Base) (off : Nat) : Kraken.AArch64.Directive := ins (.S
 /-- `d := b + n`, `n < 4096`. -/
 def addTo (d : XReg) (b : Base) (n : Nat) : Kraken.AArch64.Directive := ins (.ADD_e (xsp d) b.reg (Frame.imm12 n))
 
+/-- A call from a generated function to the stub `target`, through `CodeModel.call`; under
+mutation `spSkew`, through `a64_skew_<target>` (`stubs.S`), which calls `target` with `sp`
+misaligned by 8 (`Frame.function` refuses a body that writes `sp`). -/
+def callM (m : Mutation) (target skip : String) : Code :=
+  CodeModel.call .pie false (skewM m target) skip
+where
+  skewM (m : Mutation) (t : String) : String :=
+    if m == .spSkew then "a64_skew_" ++ (t.drop 4).toString else t
+
 /-- Copy `n` bytes from `[s + so]` to `[d + dO]` through `x11` (8-byte words, then bytes). The
 offsets stay below 4096. -/
 def copyMem (d : Base) (dO : Nat) (s : Base) (so : Nat) (n : Nat) : Code :=
@@ -806,7 +817,7 @@ def emitA (m : Mutation) (t : Test) (lay : Lay) : Except String Out := do
     | .ref (.stack so) =>
       code := code ++ Varargs.addrInto .X10 (geo.cfaAddr.offset so) ++ [ldrX .X12 (.x .X10) 0] ++
         copyMem (.x .X9) o (.x .X12) 0 a.ty.size
-  if !e.leaf then code := code ++ CodeModel.call .pie false "a64_helper" s!".Lskip_{name}"
+  if !e.leaf then code := code ++ callM m "a64_helper" s!".Lskip_{name}"
   match l.ret, g.ret with
   | .regs rs, some _ =>
     code := code ++ CodeModel.dataAddr .pie false aret .X9 ++
@@ -817,7 +828,7 @@ def emitA (m : Mutation) (t : Test) (lay : Lay) : Except String Out := do
   | _, _ => pure ()
   let retSize := (g.ret.map (·.ty.size)).getD 0
   let asm ← emitFunction name cfg [.code { prog := code }] [(ain, ainSize), (aret, retSize)]
-    (if e.leaf then [] else ["a64_helper"])
+    (if e.leaf then [] else [callM.skewM m "a64_helper"])
   -- The C side.
   let mut c := s!"{retName g} {name}({paramList g false}) HIDDEN;\n" ++
     s!"extern unsigned char {ain}[] HIDDEN, {aret}[] HIDDEN;\n" ++
@@ -926,14 +937,15 @@ def emitB (m : Mutation) (t : Test) (lay : Lay) : Except String Out := do
     if !used.contains r && !(resUsed && r == lay.resReg) then
       code := code ++ Frame.movInto (XReg.ofNat r) (poison r)
   if resUsed then code := code ++ [addTo (XReg.ofNat lay.resReg) .sp bufAt]
-  code := code ++ CodeModel.call .pie false "a64_bstub" s!".Lskip_{name}" ++
+  code := code ++ callM m "a64_bstub" s!".Lskip_{name}" ++
     CodeModel.dataAddr .pie false bret .X9
   match l.ret, retTy with
   | .regs rs, some _ => code := code ++ rs.zipIdx.map fun (r, j) => strX (XReg.ofNat r) (.x .X9) (8 * j)
   | .indirect, some r => code := code ++ copyMem (.x .X9) 0 .sp bufAt r.size
   | _, _ => pure ()
   let retSize := (retTy.map (·.size)).getD 0
-  let asm ← emitFunction name cfg [.code { prog := code }] [(img, imgSize), (bret, retSize)] ["a64_bstub"]
+  let asm ← emitFunction name cfg [.code { prog := code }] [(img, imgSize), (bret, retSize)]
+    [callM.skewM m "a64_bstub"]
   -- The writable ranges of the call: the outgoing area, the copies, the x8 buffer.
   let ranges := l.byRefCopies.map (fun c => s!",{(copyAt c.index).getD 0}:{c.ty.size}") ++
     (match retTy, indirect with | some r, true => [s!",{bufAt}:{r.size}"] | _, _ => [])
@@ -1019,9 +1031,9 @@ def emitC (m : Mutation) (t : Test) (lay : Lay) (named : Lay) : Except String Ou
     (if indirect then [addTo .X2 (.x .X19) 0]
      else if regsRet then [addTo .X2 .sp (slotSp geo 2)]
      else [ins (.MOVZ (xr .X2) (int 0) .LSL0)]) ++
-    CodeModel.call .pie false "a64_bstub" s!".Lskip_{name}"
+    callM m "a64_bstub" s!".Lskip_{name}"
   if regsRet then code := code ++ [ldrX .X0 .sp (slotSp geo 2), ldrX .X1 .sp (slotSp geo 2 + 8)]
-  let asm ← emitFunction name cfg [.code { prog := code }] [] ["a64_bstub"]
+  let asm ← emitFunction name cfg [.code { prog := code }] [] [callM.skewM m "a64_bstub"]
   let ranges := s!",{slotSp geo 0}:32,{slotSp geo 1}:32" ++
     (if regsRet then s!",{slotSp geo 2}:16" else "")
   let cfi := #[s!"--callee {name}:a64_bstub=0{ranges}"]

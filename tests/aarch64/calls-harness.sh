@@ -90,11 +90,13 @@ fail=0
 if [ "$mode" = quick ]; then
   python3 "$cfi" --self-test || fail=1
   # Each mutation, and the directions it must be caught in (FAIL lines of A<k>, R<k>, B<k>,
-  # C<k> tests and the oracle O; a pattern of its own for the by-reference copies).
+  # C<k> tests and the oracle O; patterns of their own for the by-reference copies and for the
+  # entry sp checks of each direction's callee, sp-A sp-B sp-C, which under QEMU must be the
+  # explicit checks).
   muts=(
     "swap67:A R B" "stackMove:A R B C" "noPair:A R B C" "grOffs:C" "x8ToX0:A R B C"
     "naturalAlign:A R B C" "emptySlot:A R B C" "hfaDropZero:O" "hfaCountZero:O A R B"
-    "hfaUnpadded:O A R B" "noCopy:copy-named copy-unnamed")
+    "hfaUnpadded:O A R B" "noCopy:copy-named copy-unnamed" "spSkew:sp-A sp-B sp-C")
   for entry in "${muts[@]}"; do
     m=${entry%%:*}; want=${entry#*:}
     out=$tmp/mut-$m
@@ -106,6 +108,10 @@ if [ "$mode" = quick ]; then
         copy-named|copy-unnamed)
           pat="^FAIL B[0-9]+: by-reference ${d#copy-} argument [0-9]+: the original's address" ;;
         O) pat="^FAIL O: " ;;
+        # Natively the callee's first sp access may fault first (SIGBUS, signal 7) instead.
+        sp-?)
+          if [ -n "${LXA_EXEC:-}" ]; then pat="^FAIL ${d#sp-}[0-9]+: sp not 16-byte aligned at "
+          else pat="^FAIL ${d#sp-}[0-9]+: (sp not 16-byte aligned at |signal 7 )"; fi ;;
         *) pat="^FAIL $d[0-9]+: " ;;
       esac
       grep -Eq "$pat" "$out/run.log" || missed+=("$d")

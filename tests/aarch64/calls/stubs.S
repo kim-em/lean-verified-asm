@@ -22,6 +22,10 @@
  *   writes through a wrong one.
  * a64_replay(fn, state): the oracle's call: loads x0-x8 and q0-q7 from *state, copies A64_RSTK
  *   bytes of its stack image to a fresh area at sp, and calls fn.
+ * a64_skew_helper, a64_skew_bstub: for the harness's self-test only (`--mutate spSkew`), call
+ *   a64_helper or a64_bstub with sp 8 bytes below a 16-byte boundary (x0-x8 unchanged), so that
+ *   the entry sp checks of the callees must fail. A generated function cannot misalign sp itself
+ *   (Frame.function refuses a body that writes sp).
  */
 #define A64_STK 512
 #define A64_RSTK 256
@@ -165,4 +169,49 @@ a64_replay:
 	ret
 	.cfi_endproc
 	.size a64_replay, .-a64_replay
+	.globl a64_skew_helper
+	.hidden a64_skew_helper
+	.type a64_skew_helper, %function
+a64_skew_helper:
+	.cfi_startproc
+	stp x29, x30, [sp, #-16]!
+	.cfi_def_cfa_offset 16
+	.cfi_offset 29, -16
+	.cfi_offset 30, -8
+	mov x29, sp
+	.cfi_def_cfa_register 29
+	sub sp, sp, #8
+	bl a64_helper
+	mov sp, x29
+	.cfi_def_cfa_register 31
+	ldp x29, x30, [sp], #16
+	.cfi_restore 29
+	.cfi_restore 30
+	.cfi_def_cfa_offset 0
+	ret
+	.cfi_endproc
+	.size a64_skew_helper, .-a64_skew_helper
+
+	.globl a64_skew_bstub
+	.hidden a64_skew_bstub
+	.type a64_skew_bstub, %function
+a64_skew_bstub:
+	.cfi_startproc
+	stp x29, x30, [sp, #-16]!
+	.cfi_def_cfa_offset 16
+	.cfi_offset 29, -16
+	.cfi_offset 30, -8
+	mov x29, sp
+	.cfi_def_cfa_register 29
+	sub sp, sp, #8
+	bl a64_bstub
+	mov sp, x29
+	.cfi_def_cfa_register 31
+	ldp x29, x30, [sp], #16
+	.cfi_restore 29
+	.cfi_restore 30
+	.cfi_def_cfa_offset 0
+	ret
+	.cfi_endproc
+	.size a64_skew_bstub, .-a64_skew_bstub
 	.section .note.GNU-stack,"",%progbits
