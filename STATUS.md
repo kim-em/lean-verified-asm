@@ -455,6 +455,27 @@
       generators write byte-identical output for the CI seeds, `CallTests`' assertions are
       kept, and every theorem statement is kept up to the renames (Notes for consumers). A
       nested aggregate aligned for its typedef no longer reports `misalignedAggregate`.
+  - **17.3: the AArch64 frame description, geometry and check** (`docs/ASM-aarch64.md`,
+    "Frames on AArch64").
+    - New `AArch64Asm/Call/Start.lean`: `Varargs.Start` (NGRN and the named stack arguments'
+      size), from which the general-purpose save area and, in 17.7, `va_start` are sized.
+    - New `AArch64Asm/Frame/Config.lean`: `CalleeSaved` (`x19`–`x28`, with `xreg`, `dwarf` and
+      `name`), `dwarfSp`/`dwarfFp`/`dwarfLr`, and `FrameConfig extends FrameDesc CalleeSaved`
+      with `start`.
+    - New `AArch64Asm/Frame/Layout.lean`: the derived flags (`fp`, `record`, `realign`), the
+      sizes (`G`, `Sv`, `P`, `A_b`, `N`, `realignMax`), the five shapes (`Shape`, `shape`), the
+      `Adjust` classes of a constant `sp` adjustment, the steps that move `sp` or set `x29` with
+      the CFA after each (`Step`, `Track`, `cfaAt`, `cfaLeaveAt`), `Geometry`/`geometry`,
+      `FrameLayout`/`layout`, `FrameConfig.check`, `CheckedFrameConfig` and
+      `FrameConfig.checked`. Proved for every configuration: `shape_spec`, `geometry_spec`,
+      the slot theorems (`slots_disjoint`, `slot_aligned`, `slot_within`, `slot_addr_aligned`,
+      `outgoing_first`, `slot_ge_out`), the alignment of `sp` after every step
+      (`prologue_aligned`, `epilogue_aligned`, `realign_aligned`), `epilogue_returns` (exact:
+      no upward move passes the entry `sp`), `realign_step`,
+      encodability (`push_imm_ok`, `save_offsets_ok`, `alloc_encodable`), `gpSave_end`,
+      `areas_disjoint` (the areas tile `[B, E)`), `realignGap_le`/`realignGap_max`, `noWrap` and
+      `check_static`. `tests/A64FrameTests.lean` (`lake test`) has `#guard`s for every shape
+      and the plan's cases. No code is emitted yet (17.4).
 
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
@@ -2166,7 +2187,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); the rest 17 (FP saves: 18) |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); AArch64's description, geometry and check done (17.3: `AArch64Asm.Frame.Config`, `AArch64Asm.Frame.Layout`); the rest 17 (FP saves: 18) |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the rest 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |

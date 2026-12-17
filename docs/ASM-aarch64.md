@@ -2280,6 +2280,63 @@ With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PAT
 2.46, and every result is the same with 2.42. The nightly run also runs it on x86-64 with Ubuntu's
 AArch64 cross toolchain and QEMU.
 
+## Frames on AArch64
+
+Milestone 17 builds AAPCS64 frames in the same three layers as x86-64's (`docs/FRAMES.md`): a
+declarative description, a layout from which everything else is generated, and the code, CFI
+and contracts over it. Step 17.3 adds the first two; the frame code and the CFI (17.4), the
+contracts (17.5) and `va_start` (17.7) read the layout's `Geometry` and recompute no address.
+
+**The description** (`AArch64Asm.Frame.Config`). `FrameConfig` extends the core's `FrameDesc`
+over `CalleeSaved` (`x19`–`x28`) with `start : Option Varargs.Start`, the named parameters of a
+variadic function (`AArch64Asm.Call.Start`: NGRN and the named stack arguments' size), which
+sizes the general-purpose save area. `x29` and `x30` are saved together as the frame record, in
+every function with a frame pointer or that makes calls. There is no red zone, and
+`FrameConfig.check` refuses a dynamic area, `alloca` and the stack protector (milestone 21),
+slot alignments above a page, an NGRN above 8, named stack arguments that are not a multiple
+of 8 bytes, and frames of 2 GiB or more with their realignment gap.
+
+**The geometry** (`AArch64Asm.Frame.Layout`). From the entry `sp` `E` (the CFA) down: the
+general-purpose save area (`x_NGRN`–`x7`, ending at the CFA), the saved registers in register
+order, padding to 16, the frame record, then the body area: its outgoing-argument slots at its
+bottom, where `sp` points, and the locals above them, rounded up to 16 (`A_b`). The save area
+and record take `P` bytes (at most 160) and the frame `N = P + A_b`. Over-aligned slots force a
+frame pointer and realign `sp` after the saves, leaving a gap of at most `2^k − 16` bytes
+(`realignMax`). Five shapes cover every frame, and `shape_spec` gives their conditions:
+
+| Shape | When | Prologue |
+|---|---|---|
+| `empty` | `N = 0` | nothing |
+| `noRecord` | a leaf without a frame pointer | `sub sp, sp, #P`, the saves, then `A_b` more |
+| `onePush` | a record, no realignment, no outgoing area and `N ≤ 504` | `stp x29, x30, [sp, #-N]!`, the saves; the record at `sp`, the body above it |
+| `twoStep` | a record and no realignment, otherwise | `stp x29, x30, [sp, #-P]!`, the saves, then `A_b` more |
+| `realigned` | an over-aligned slot | as `twoStep`, then `x16 = sp − A_b` (`mov x16, sp` when `A_b = 0`) and `and sp, x16, #-2^k` |
+
+`add x29, sp, #0` follows the saves when there is a frame pointer, so `x29` points at the record.
+An adjustment of `sp` by a constant (`Adjust`) is one 12-bit immediate, a shifted immediate and
+a second one below `2^24`, or `movz`/`movk x16` and an extended-register `sub`/`add` above.
+`Geometry.prologue` and `epilogue` list the instructions that move `sp` or set `x29` (`Step`),
+each with its operands (the realignment's `Step.realign a k` holds the `x16` computation and
+the mask), and `cfaAt`/`cfaLeaveAt` the CFA after each, so the frame code lowers `Geometry`
+without going back to the configuration. The slots are indexed and split into outgoing and
+local once; the outgoing extent, the body's end and the slot offsets (one tail-recursive pass)
+all come from that one partition, and `geometry` computes the sizes once and builds the shape and the steps
+from them, so neither its construction nor its functions (`slotOff`, `bodyFromE`, `gap`,
+`cfaAt`, …) walk the slots more than once. `Geometry.start` carries a variadic function's NGRN
+and named stack size, which `va_start` needs.
+
+The layout's theorems hold for every configuration (the module docstring lists them): the
+slots are disjoint, aligned (from the body's `sp`, for every 16-aligned `E`) and inside the body
+area, the outgoing area at its bottom; `sp` is 16-byte aligned after every step of the prologue
+and the epilogue, which undoes the prologue exactly, no upward move passing the entry `sp`
+(`epilogue_returns`); the record push and pop, the
+save offsets, every adjustment and the realignment mask (`realignMask_encodable`, for every
+`5 ≤ k ≤ 12`) are encodable; the areas tile `[B, E)` (`areas_disjoint`);
+the realignment gap is at most `realignMax`, which is reached; no address of the frame wraps;
+and `check_static` says exactly what the check accepts. `tests/A64FrameTests.lean` pins the
+numbers for each shape. There is no stack-clash probing: a static frame of 4 KiB or more is
+allocated without probes (milestone 21).
+
 ## The feasibility theorems
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's
@@ -2318,8 +2375,9 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* AAPCS64 frames, CFI emission, the classifier and varargs (milestone 17, integer part; floating
-  point and HFAs in milestone 18);
+* AAPCS64 frame code, CFI emission, the frame contracts, the classifier and varargs (milestone
+  17, integer part, after the frame geometry of "Frames on AArch64"; floating point and HFAs
+  in milestone 18);
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,

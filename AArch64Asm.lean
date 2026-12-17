@@ -8,6 +8,7 @@ public import AArch64Asm.Clobbers
 public import AArch64Asm.Guarded
 public import AArch64Asm.Linked
 public import AArch64Asm.Feasibility.Frame
+public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Program.AArch64
