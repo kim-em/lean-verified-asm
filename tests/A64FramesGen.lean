@@ -36,7 +36,7 @@ Each body (between the generated prologue and epilogue):
 * if not a leaf, writes the stack arguments of `frames_helper{n}` (`n` ≤ 4, the 8-byte words of
   the outgoing area) at `sp`, calls it with `x0` = the case's number through `CodeModel.call`
   (a direct `bl`, or through the GOT with a null check), checks the slots again (the outgoing
-  ones aside), and traps once more.
+  ones aside), traps once more (with the other instruction), and checks the slots again.
 A failed check executes `brk #0xbad`, which the driver reports as a failure and resumes from.
 -/
 
@@ -257,14 +257,18 @@ def callHelper (c : Case) (g : Geometry) (id : Nat) : Gen Code := do
 def trap (c : Case) : Code := [if c.udf then ins (.UDF 0x7a2) else ins (.BRK 0x7a1)]
 
 def calls (c : Case) : Nat := if c.cfg.leaf then 0 else 1
-def traps (c : Case) : Nat := if c.cfg.leaf then 1 else 2
+/-- The traps, in order: `B` for `brk`, `U` for `udf`. -/
+def traps (c : Case) : String :=
+  let k (u : Bool) := if u then "U" else "B"
+  if c.cfg.leaf then k c.udf else k c.udf ++ k !c.udf
 
 def body (c : Case) (id : Nat) : List Frame.FnPart := Id.run do
   let g := geometry c.cfg
   let gen : Gen (List Frame.FnPart) := do
     let pre := (← checkArgs id) ++ (← checkGpArea g id) ++ clobber g ++ (← writeSlots c g id)
     let after : Code ← if c.cfg.leaf then pure [] else do
-      pure ((← callHelper c g id) ++ (← checkSlots c g id true) ++ trap { c with udf := !c.udf })
+      pure ((← callHelper c g id) ++ (← checkSlots c g id true) ++ trap { c with udf := !c.udf } ++
+        (← checkSlots c g id true))
     let rest := trap c ++ (← checkSlots c g id false) ++ after
     if c.early then
       let cont ← fresh id
@@ -375,7 +379,7 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ s!"#define FRAMES_NCASES {cases.length}\n"
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
-    hdr := hdr ++ s!"  \{gen_f{i}, {calls c}, {traps c}, {if c.early then 1 else 0}, {need c}ul, " ++
+    hdr := hdr ++ s!"  \{gen_f{i}, {calls c}, \"{traps c}\", {if c.early then 1 else 0}, {need c}ul, " ++
       s!"{nStackArgs (geometry c.cfg)}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out

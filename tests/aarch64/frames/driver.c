@@ -12,9 +12,9 @@
  *   - the helpers frames_helper0..4 (taking exactly 0..4 stack arguments) are reached the
  *     expected number of times, with the expected stack arguments, and with sp 16-byte aligned
  *     at entry (QEMU user mode never faults on a misaligned sp, so this is checked explicitly);
- *   - the traps (`brk #0x7a1`, SIGTRAP; `udf #0x7a2`, SIGILL) are taken the expected number of
- *     times, each with sp 16-byte aligned in the ucontext; any other trap is a failure that
- *     stops the driver;
+ *   - the traps (`brk #0x7a1`, SIGTRAP; `udf #0x7a2`, SIGILL) are taken in the expected
+ *     sequence (the kind of each, in order), each with sp 16-byte aligned in the ucontext; any
+ *     other trap is a failure that stops the driver;
  *   - functions with an early epilogue run again with bit 0 of x8 set, so the early return is
  *     taken: before any helper call or trap, with x19-x29, x30 and sp as above;
  *   - _Unwind_Backtrace from every helper call and every trap goes through the generated
@@ -46,7 +46,7 @@
 struct frames_case {
   void (*fn)(void);
   int calls;
-  int traps;
+  const char *traps;    /* the traps, in order: B for brk #0x7a1, U for udf #0x7a2 */
   int early;            /* has an early epilogue, taken when bit 0 of x8 is set */
   unsigned long need;   /* the stack the frame needs below its entry sp */
   int nargs;            /* the helper's stack arguments */
@@ -66,6 +66,7 @@ uint64_t frames_top HIDDEN, *frames_out HIDDEN;
 static uint64_t cur_vals[11];
 static int cur_case;
 static int helper_calls, trap_count, failures;
+static char trap_seen[8]; /* the kinds of the traps taken, as in frames_case.traps */
 static void *outer_fn; /* the outermost function the unwinder must reach */
 
 /* As in A64FramesGen: x_i's value in case id, and stack argument k's. */
@@ -177,6 +178,7 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
     failures++;
   } else if ((sig == SIGTRAP && insn == (0xd4200000u | (0x7a1 << 5))) ||
              (sig == SIGILL && insn == 0x7a2)) {
+    if (trap_count < (int)sizeof trap_seen - 1) trap_seen[trap_count] = sig == SIGTRAP ? 'B' : 'U';
     trap_count++;
     check_unwind("a trap");
   } else {
@@ -216,10 +218,12 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   args[8] = 0x8000 + (early ? 1 : 0);
   helper_calls = 0;
   trap_count = 0;
+  memset(trap_seen, 0, sizeof trap_seen);
   frames_call(frames_cases[i].fn, cur_vals, out, args);
 }
 
-static void check_case(int i, const uint64_t *out, const char *mode, int calls, int traps) {
+static void check_case(int i, const uint64_t *out, const char *mode, int calls,
+                       const char *traps) {
   for (int r = 0; r < 11; r++)
     if (out[r] != cur_vals[r]) {
       printf("case %d%s: x%d not preserved (%#lx, expected %#lx)\n", i, mode, 19 + r,
@@ -240,8 +244,9 @@ static void check_case(int i, const uint64_t *out, const char *mode, int calls, 
     printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls, calls);
     failures++;
   }
-  if (trap_count != traps) {
-    printf("case %d%s: %d traps, expected %d\n", i, mode, trap_count, traps);
+  if (trap_count != (int)strlen(traps) || strcmp(trap_seen, traps) != 0) {
+    printf("case %d%s: %d traps (%s), expected %d (%s)\n", i, mode, trap_count, trap_seen,
+           (int)strlen(traps), traps);
     failures++;
   }
 }
@@ -255,14 +260,17 @@ static void run_both(int i, const char *mode) {
     char m[64];
     snprintf(m, sizeof m, "%s (early return)", mode);
     run_case(i, 1, out);
-    check_case(i, out, m, 0, 0);
+    check_case(i, out, m, 0, "");
   }
 }
 
 /* A run on a stack of its own. */
 static ucontext_t main_ctx, case_ctx;
-static int ctx_case;
-static __attribute__((noinline)) void ctx_entry(void) { run_both(ctx_case, " (own stack)"); }
+static int ctx_case, ctx_ran;
+static __attribute__((noinline)) void ctx_entry(void) {
+  ctx_ran = 1;
+  run_both(ctx_case, " (own stack)");
+}
 
 static void own_stack(int i) {
   long page = sysconf(_SC_PAGESIZE);
@@ -273,7 +281,7 @@ static void own_stack(int i) {
   if (base == MAP_FAILED) { perror("mmap"); exit(2); }
   if (mprotect(base, page, PROT_NONE) != 0) { perror("mprotect"); exit(2); }
   memset(base + page, 0x5a, size); /* pre-touched: no stack-clash probing in milestone 17 */
-  getcontext(&case_ctx);
+  if (getcontext(&case_ctx) != 0) { perror("getcontext"); exit(2); }
   case_ctx.uc_stack.ss_sp = base + page;
   case_ctx.uc_stack.ss_size = size;
   case_ctx.uc_link = &main_ctx;
@@ -281,7 +289,12 @@ static void own_stack(int i) {
   ctx_case = i;
   outer_fn = (void *)ctx_entry;
   handlers(1);
-  swapcontext(&main_ctx, &case_ctx);
+  ctx_ran = 0;
+  if (swapcontext(&main_ctx, &case_ctx) != 0) { perror("swapcontext"); exit(2); }
+  if (!ctx_ran) {
+    printf("case %d: the run on its own stack never started\n", i);
+    failures++;
+  }
   munmap(base, size + page);
 }
 
