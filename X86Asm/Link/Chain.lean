@@ -124,7 +124,7 @@ theorem gotLoad_then_loadFloat (r : Reg64) (l : Kraken.Label) (c : Const.FloatCo
   have hsub := Sub.middle (Seq.gotLoad sym r) (Const.loadFloatAt l c dst).prog rest
   have he : addrIn [Const.loadDir c l dst.1]
       (midLayout (Seq.gotLoad sym r) (Const.loadFloatAt l c dst).prog rest) 1 = _ :=
-    @Sub.addr _ (midLayout (Seq.gotLoad sym r) (Const.loadFloatAt l c dst).prog rest).toLayout
+    @Sub.addr _ _ _ (midLayout (Seq.gotLoad sym r) (Const.loadFloatAt l c dst).prog rest).toLayout
       _ _ _ hsub 1 (Nat.le_refl _)
   have h := Runs.thenLinked R (Seq.gotLoad sym r) rest (Const.loadFloatAt l c dst)
     (gotLoad_runs_mem R sym _ r slot a hslot v (DataImage A [c.dir] (A l) ⋆ Rest)) A

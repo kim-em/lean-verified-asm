@@ -230,7 +230,7 @@ def frameTests : TestM Unit := do
   check "body: segment ok" seg.ok
   check "body: call in a segment" !bad.ok
   check "body: Frame.call" ((Frame.call (.reg .rax)).ok && (Frame.call (.reg .rax)).isCallPart &&
-    noCalls (Frame.call (.reg .rax)).prog == false)
+    noCalls machine (Frame.call (.reg .rax)).prog == false)
   check "body: bodyProg" ((bodyProg [seg, Frame.call (.reg .rax), seg]).length == 3)
   check "body: open segment" !(BodyPart.seg ⸨prog| jmp elsewhere ⸩).ok
   check "body: closed segment" (BodyPart.seg ⸨prog| back: jmp back ⸩).ok

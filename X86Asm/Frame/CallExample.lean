@@ -113,18 +113,18 @@ for any reservation `n` and rest of memory `F`, and the run stops at that return
 theorem helper_spec (cfg : FrameConfig) (body : _root_.Program)
     [l : WellFormedLayout ([] ++ (fnProg cfg body ++ helper))] (n : Nat) (F : Mem 64 → Prop)
     (ra' : Int64) (s : MachineData) (hs : SysV.Call n F ra' s) :
-    Eventually (gstepUntil RspAligned ([] ++ (fnProg cfg body ++ helper)).toExecutable
+    Eventually (gstepUntil machine RspAligned ([] ++ (fnProg cfg body ++ helper)).toExecutable
         (Returned ra' s))
       (fun st => st.pc = ra' ∧ SysV.Ret n F ra' s st.data ∧ True)
       ⟨s, @Kraken.Labels.label! ([] ++ (fnProg cfg body ++ helper)).toExecutable.labels
         "frames_ex_helper"⟩ := by
   let F₀ := fnProg cfg body
   let lH := layoutRight (p₁ := F₀) (layoutRight (p₁ := ([] : _root_.Program)) l)
-  have sH : @Sub helper lH.toLayout ([] ++ (fnProg cfg body ++ helper)) l.toLayout
+  have sH : @Sub _ _ helper lH.toLayout ([] ++ (fnProg cfg body ++ helper)) l.toLayout
       (0 + F₀.length) :=
     (Sub.right (l := layoutRight (p₁ := ([] : _root_.Program)) l) F₀ helper).trans
       (Sub.right (l := l) [] _)
-  have sR : @Sub retInstr (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout
+  have sR : @Sub _ _ retInstr (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout
       helper lH.toLayout 1 :=
     Sub.right (l := lH) [.label "frames_ex_helper"] retInstr
   have sRW := sR.trans sH
@@ -136,9 +136,9 @@ theorem helper_spec (cfg : FrameConfig) (body : _root_.Program)
       "frames_ex_helper" =
       ([] ++ (fnProg cfg body ++ helper)).toExecutable.addrOf (0 + F₀.length + 1 + 0) := by
     rw [Kraken.Labels.label!_of_label? (sH.labels _ _ hlbl)]
-    have h0 := @Sub.addr _ (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout _ _ _
+    have h0 := @Sub.addr _ _ _ (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout _ _ _
       sRW 0 (Nat.zero_le _)
-    have h1 := @Sub.addr _ (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout _ _ _
+    have h1 := @Sub.addr _ _ _ (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout _ _ _
       sR 0 (Nat.zero_le _)
     refine Eq.trans ?_ (h1.symm.trans h0)
     have hc : helper.toExecutable.program[0]? =
@@ -148,7 +148,7 @@ theorem helper_spec (cfg : FrameConfig) (body : _root_.Program)
     simp
   have hk : ([] ++ (fnProg cfg body ++ helper))[0 + F₀.length + 1 + 0]? =
       some (.instr (.regular .W64 .W64 .ret false)) := by
-    rw [@Sub.get _ (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout _ _ _ sRW 0
+    rw [@Sub.get _ _ _ (layoutRight (p₁ := [.label "frames_ex_helper"]) lH).toLayout _ _ _ sRW 0
       (by decide)]
     rfl
   obtain ⟨-, hdf, hm⟩ := hs
@@ -179,7 +179,7 @@ theorem result_readsOnly (t : MachineData) : ReadsOnly resultClobbers (Result t)
 (its own call of the helper) is aligned. -/
 theorem ex_correct [l : WellFormedLayout exProg] (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (hcall : SysV.Call (exCfg.frameBytes + 8) R ra t) :
-    Eventually (gstep RspAligned exProg.toExecutable)
+    Eventually (gstep machine RspAligned exProg.toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (exCfg.frameBytes + 8) R ra t st.data ∧ Result t st.data)
       ⟨t, exProg.toExecutable.addrOf 0⟩ := by
   have hok : ∀ b ∈ exParts, b.ok = true := by decide
@@ -276,7 +276,7 @@ and returns, every call aligned. -/
 theorem memCall_correct [l : WellFormedLayout memProg] (R₀ : Mem 64 → Prop) (ra : Int64)
     (t : MachineData)
     (hcall : SysV.Call (exCfg.frameBytes + 8) (Slot helperCell t.regs.rax.toBitVec ⋆ R₀) ra t) :
-    Eventually (gstep RspAligned memProg.toExecutable)
+    Eventually (gstep machine RspAligned memProg.toExecutable)
       (fun st => st.pc = ra ∧
         SysV.Ret (exCfg.frameBytes + 8) (Slot helperCell t.regs.rax.toBitVec ⋆ R₀) ra t st.data ∧
         True)
@@ -349,7 +349,7 @@ theorem condBody_length : condBody.length = 4 := rfl
 returns with `SysV.Ret`, every call executed aligned. -/
 theorem condCall_correct [l : WellFormedLayout condProg] (R : Mem 64 → Prop) (ra : Int64)
     (t : MachineData) (hcall : SysV.Call (exCfg.frameBytes + 8) R ra t) :
-    Eventually (gstep RspAligned condProg.toExecutable)
+    Eventually (gstep machine RspAligned condProg.toExecutable)
       (fun st => st.pc = ra ∧ SysV.Ret (exCfg.frameBytes + 8) R ra t st.data ∧ True)
       ⟨t, condProg.toExecutable.addrOf 0⟩ := by
   let n := ([] : _root_.Program).length + exCfg.enterProg.length
@@ -357,7 +357,7 @@ theorem condCall_correct [l : WellFormedLayout condProg] (R : Mem 64 → Prop) (
   have sB : Sub condBody condProg n := Sub.fnBody exCfg condBody [] helper (l := l)
   have hget : ∀ k : Nat, k < 4 → condProg[n + k]? = condBody[k]? := fun k hk => sB.get k hk
   have haddr : ∀ k : Nat, k ≤ 4 → condBody.toExecutable.addrOf k =
-      condProg.toExecutable.addrOf (n + k) := fun k hk => @Sub.addr _ _ _ _ _ sB k hk
+      condProg.toExecutable.addrOf (n + k) := fun k hk => @Sub.addr _ _ _ _ _ _ _ sB k hk
   refine function_correct_grun exCfg exCfg_static 8 (by rw [exCfg_frameBytes]; omega) condBody
     [] helper (l := l) R R ra (fun _ _ => True) {} t (by decide) (trivial_readsOnly t) ?_ hcall
   rw [condBody_length]

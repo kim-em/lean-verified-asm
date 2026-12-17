@@ -330,8 +330,9 @@ proofs.
 17. `kstep` logs a `BEGIN/END KSTEP` info message per use, which floods the build output.
 18. Specifications are about end states only (`Eventually`), so a body contract cannot
     require that every `call` it executes happens at an aligned `%rsp`. Now addressed here:
-    `X86Asm/Guarded.lean` defines guarded runs (`gstep`, with a condition at every
-    executed `call`) and redoes `mono_of_zeroSizePrefix`, `append_left` and `append_right`
+    `VerifiedAsm/Guarded.lean` defines guarded runs over any machine (`gstep`, with a condition
+    at every executed call; the instances are `X86Asm/Guarded.lean` and
+    `AArch64Asm/Guarded.lean`) and redoes `mono_of_zeroSizePrefix`, `append_left` and `append_right`
     for them. `function_correct_calls` uses them. Still missing in Kraken: `kstep` drives only
     `step1`, so guarded runs are built from call-free pieces (`GSpec.of_noCalls`) and
     `call_rule`, and calls out of the program are still gap 4.
@@ -367,7 +368,10 @@ The three sections below are by area. The distinct gaps, as candidates for fork 
 - **Non-closed fragments at a symbolic position** (J2, feasibility gaps 4 and 6) and **data
   outside the program** (J4): `Linked` works around them by stepping each instruction.
 - **Resolver independence** (J6): no lemma that code without `.sym` modifiers runs the same
-  under every symbol resolver; `X86Asm.Linked` has a semantic version (`ResolverFree`).
+  under every symbol resolver; the core states it semantically (`VerifiedAsm.ResolverFree`,
+  the law `ResolverMachine.step_withResolver_of_free`), and both architectures prove it
+  (`X86Asm.step1_withResolver_of_free`, `AArch64Asm.step1_withResolver_of_free`; AArch64 also
+  has the syntactic check `resolverFreeB`).
 - **`rep` string instructions** (C2, C3): no lemma about `repeatString`; an unreduced width
   test after `simp`.
 - **Unlawful `BEq` on `Reg64`/`Width`** (C4), **no register-write frame lemma** (C5).
@@ -445,7 +449,7 @@ J1. ~~**No vector XOR.**~~ Fixed by `x64-sse-bitwise` (pinned `bc1dada04`): `Con
 J2. **No running a non-closed fragment at a symbolic position.** `kstep` steps only literal
     indices of a concrete program, and the lifting lemmas need label-closed parts (feasibility
     gaps 4 and 6), so there is no lemma to run a fragment with external labels in the middle
-    of a program. `X86Asm.Linked` and the jump-table and constant-load proofs step each
+    of a program. `VerifiedAsm.Linked` and the jump-table and constant-load proofs step each
     instruction by hand (`step_at_withResolver` at index `i + k` of the unit), with
     per-instruction lemmas proved here (`Jump.ripLea_all`, `loadEntry_all`, `addBase_all`,
     `absJmp_all`, `regJmp_all`, `cmpDir_all`, `jaeDir_all`, `Const.loadDir_all`): the effect
@@ -462,11 +466,15 @@ J5. **CET is not modelled.** `notrack` is ignored and `endbr64` is a no-op, and 
 J6. **No resolver-independence lemma.** Kraken has `step1_withResolver_resolver` (an executable
     under its own resolver) but nothing saying that code without `.sym` modifiers runs the same
     under every resolver, so a closed fragment proved with plain `step1` cannot be used in a
-    unit linked against a resolver (`Link.Runs`). `X86Asm.Linked` states the property
-    semantically (`ResolverFree`: each directive's `Directive.interp` is the same under any two
-    resolvers, which `rfl` proves for a concrete instruction shape) and proves the step-level
-    consequence (`step1_withResolver_of_free`); the syntactic criterion would need a case
-    analysis of every `Operation.interp`/`AvxOperation.interp` case.
+    unit linked against a resolver (`Link.Runs`). The core states the property semantically
+    (`VerifiedAsm.ResolverFree M`: each directive's `interp` is the same under any two
+    resolvers, which `rfl` proves for a concrete instruction shape), as a law of the machine
+    (`ResolverMachine.step_withResolver_of_free`), and each instance proves the step-level
+    consequence (`X86Asm.step1_withResolver_of_free`, `AArch64Asm.step1_withResolver_of_free`,
+    by induction over the sized directives and Kraken's `withResolver` simp lemmas). On AArch64
+    the syntactic criterion is proved too (`AArch64Asm.resolverFree_of_resolverFreeB`, a case
+    analysis of `Operation.interp` following Kraken's `Operation.interp_mono`); on x86-64 it
+    would need one of every `Operation.interp`/`AvxOperation.interp` case.
 
 ## Kraken gaps found by milestone 7
 

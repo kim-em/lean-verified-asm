@@ -134,7 +134,7 @@ def Post (c : FloatConst) (r : RegMm) (e : Int64) (s : MachineData) (st : Machin
 theorem loadDir_runs (Rs : SymbolResolver) (c : FloatConst) (l : Kraken.Label) (r : RegMm)
     (W : _root_.Program) [WellFormedLayout W] (i : Nat) (hget : W[i]? = some (loadDir c l r))
     (A : Kraken.Label → Int64) (hres : Resolves W [l] A) (R : Mem 64 → Prop) :
-    LRuns Rs W i (fun s => s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R)
+    LRuns machine Rs W i (fun s => s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R)
       (fun s st => Post c r (W.toExecutable.addrOf (i + 1)) s st ∧
         ({ vecs := [r] } : Clobbers).Agree s st.data) := by
   intro s hmem
@@ -166,7 +166,7 @@ def loadFloatAt (l : Kraken.Label) (c : FloatConst) (dst : LegacyXmm) :
   post lv _ _ s st := Post c dst.1 (addrIn [loadDir c l dst.1] lv 1) s st
   spec Rs W _ i lv hsub A R hres s hs := by
     have he : addrIn [loadDir c l dst.1] lv 1 = _ :=
-      @Sub.addr _ lv.toLayout _ _ _ hsub 1 (Nat.le_refl _)
+      @Sub.addr _ _ _ lv.toLayout _ _ _ hsub 1 (Nat.le_refl _)
     rw [he]
     exact loadDir_runs Rs c l dst.1 W i (hsub.get 0 (Nat.zero_lt_one)) A hres R s hs.2
 
@@ -289,7 +289,7 @@ theorem loadFloatAt_loads (Rs : SymbolResolver) (l : Kraken.Label) (c : FloatCon
       ⟨s, (pfx ++ ((loadFloatAt l c dst).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
   have hsub := Sub.middle pfx (loadFloatAt l c dst).prog rest
   have he : addrIn [loadDir c l dst.1] (midLayout pfx (loadFloatAt l c dst).prog rest) 1 = _ :=
-    @Sub.addr _ (midLayout pfx (loadFloatAt l c dst).prog rest).toLayout _ _ _ hsub 1
+    @Sub.addr _ _ _ (midLayout pfx (loadFloatAt l c dst).prog rest).toLayout _ _ _ hsub 1
       (Nat.le_refl _)
   refine eventually_weaken _ _ _ _ ?_ ((loadFloatAt l c dst).spec_mid Rs pfx rest A R
     (fun x hx => by simp only [loadFloatAt, List.mem_singleton] at hx; subst hx; exact hl) s

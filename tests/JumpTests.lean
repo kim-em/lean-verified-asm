@@ -189,7 +189,7 @@ address in the whole (directive 3), which the select's postcondition cannot give
 
 open Kraken (WellFormedLayout) in
 theorem xmmProg_resolverFree (cc : CondCode) (dst src : RegMm) (skip : Kraken.Label) :
-    ResolverFree (Select.xmmProg cc dst src skip) := by
+    ResolverFree machine (Select.xmmProg cc dst src skip) := by
   intro d hd L R₁ R₂
   simp only [Select.xmmProg, List.mem_cons, List.mem_nil_iff, or_false] at hd
   rcases hd with rfl | rfl | rfl <;> rfl

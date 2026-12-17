@@ -270,13 +270,14 @@ reserves for callees. `hd` requires `frameBytes + e < 2^64`.
   (`Owned k B`) while its postcondition still guarantees `L`. `FrameInvS.toFrameInv` forgets the contents (given `S ⊢ Owned frameSize B`).
 - `enterVerified` and `leaveVerified` package these as `Verified FrameGhost` fragments.
 
-**Calls in the whole program, aligned (`X86Asm.Frame.Body`, `X86Asm.Guarded`).**
+**Calls in the whole program, aligned (`X86Asm.Frame.Body`; the core's `VerifiedAsm.Guarded` at
+`X86Asm.machine`, with its instance `X86Asm.guardedMachine`).**
 `function_correct` constrains only the body's end states, and is about the procedure on its
 own. `function_correct_calls` is about the procedure inside a whole program, with the procedures
 it calls, and constrains every `call` executed:
 
-- A *guarded run* (`Guarded.lean`) is `Eventually (gstep A e) post init`. Here
-  `gstep A e st P` is `step1 e st P` together with `CallGuard A e st`: if the directive at
+- A *guarded run* (`VerifiedAsm/Guarded.lean`) is `Eventually (gstep machine A e) post init`.
+  Here `gstep machine A e st P` is `step1 e st P` together with `CallGuard machine A e st`: if the directive at
   `st.pc` is a `call` instruction, `A st.data` holds. So every call executed on the way to
   `post` satisfies `A`, for executables whose sizes advance the address (`SizesAdvance`:
   sizes below `2 ^ 64`, instructions' positive; `toExecutable_sizesAdvance` gives it for
@@ -284,16 +285,16 @@ it calls, and constrains every `call` executed:
   of the step, and only zero-size labels and data, which change nothing, can then run before
   the call in that step. In a raw `Executable`, or at a layout that is not well formed, an
   instruction of size 0 or `2 ^ 64` before the call shares its address, and the guarantee
-  does not hold. `GSpec A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
+  does not hold. `GSpec machine A p P Q` is `FragmentSpec` with guarded runs, with `seq`,
   `seq_exit`, `weaken` and guarded versions of Kraken's `mono_of_zeroSizePrefix`,
   `append_left` and `append_right`. `GSpec.of_noCalls` turns a `FragmentSpec` of a program
-  with no `call` (`noCalls`, decidable) into a `GSpec`.
+  with no `call` (`noCalls machine`, decidable) into a `GSpec`.
 - `Sub p W i` says `p`, at its layout, is the part of the whole program `W` from index `i`
   (same labels, directives and addresses). `Sub.left`/`Sub.right` give the layouts an append
   induces on its parts (`layoutLeft`/`layoutRight`), and `Sub.trans` composes them, so every
   part of a nested append is a `Sub` of the whole program at its induced layout.
   `GEventually.of_sub` lifts a guarded run of a label-closed `p` into `W`.
-- `GRun A e a b P Q` is a guarded run of the whole executable `e` from address `a` to address
+- `GRun machine A e a b P Q` is a guarded run of the whole executable `e` from address `a` to address
   `b`. The code in between need not be label-closed, and the run may leave it (to call a
   procedure elsewhere in `e`). `GRun.trans` sequences runs. `GRun.of_fragmentSpec` turns the
   `FragmentSpec` of a label-closed, call-free part (at its induced layout) into a `GRun` of

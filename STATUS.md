@@ -391,6 +391,36 @@
     `ReadsOnly`, their laws, and `AArch64Asm.machine`. `tests/A64ProgramTests.lean` builds a
     verified AArch64 fragment and sequences it. The x86-64 statement dump is unchanged up to
     the moved declarations (`lake exe statements`; the differences are listed in the PR).
+  - **17.1b, generic linked and guarded fragments, and the resolver lemmas** (branch
+    `m17-generic-linked`). New `VerifiedAsm/Guarded.lean`: `class GuardedMachine M` (`isCall`,
+    and the step case of Kraken's `Eventually.mono_of_zeroSizePrefix` as the laws
+    `step_mono`/`step_inert`), and over every such machine `noCalls`, `CallGuard`,
+    `SizesAdvance`, `gstep`, `GEventually.of_noCalls`/`mono_of_zeroSizePrefix`/`append_left`/
+    `append_right`/`lift_left`/`lift_right`/`of_sub`/`until_of_sub`, `GSpec` with `seq`/
+    `seq_exit`/`of_noCalls`/`weaken`, `Sub` with `refl`/`left`/`right`/`trans`, `GRun` and
+    `gstepUntil`. New `VerifiedAsm/Linked.lean`: `class ResolverMachine M` (`Resolver`,
+    `resolver`, `withResolver`, the directives' `interp` under a resolver, and the laws
+    `step_withResolver_resolver`, `step_at_withResolver`, `mono_withResolver` and the
+    resolver-independence law `step_withResolver_of_free`, with `append_left_withResolver`/
+    `append_right_withResolver` derived), `ResolverFree M` (stated through `interp`),
+    `Resolves`, `LRuns`, `Sub.middle`, `addrIn`, `DataBlock A`, `Linked M G` with
+    `FallsThrough`, `spec_mid`/`spec_start`/`spec_default`, `seqWith`/`seq`, `weaken`, `comap`,
+    and `Verified.toLinked`, `Linked.thenVerified`, `Verified.thenLinked` (`docs/ASM.md`,
+    "Verified fragments"). `X86Asm/Guarded.lean` and `X86Asm/Linked.lean` keep only the x86-64
+    instances (`guardedMachine`, calls are `call`; `resolverMachine`, with
+    `Directives.interp_resolver` and `step1_withResolver_of_free` as before), the stepping
+    lemmas `geventually_of_interp`/`geventuallyUntil_of_interp`, `DataImage`, `RipFits` and
+    `AbsFits`, and `abbrev Linked G := VerifiedAsm.Linked machine G`; the x86-64 proofs use the
+    core's definitions at `machine` (`GSpec machine A p P Q`, `ResolverFree machine p`), with no
+    x86-64 copies. New `AArch64Asm/Guarded.lean` (`isCall`: `BL`, `BLR` and `BLR_tlsdesc`;
+    `guardedMachine`) and `AArch64Asm/Linked.lean` (`resolverMachine`, with its own
+    resolver-independence proof, `Directives.interp_resolver` and `step1_withResolver_of_free`,
+    through Kraken's AArch64 `withResolver` simp lemmas, no Kraken change; the syntactic check
+    `resolverFreeB`, no relocation modifier in any operand, with `resolverFree_of_resolverFreeB`,
+    a case analysis of `Operation.interp` after Kraken's `Operation.interp_mono`).
+    `tests/A64LinkTests.lean` checks `resolverFreeB` (false with a `:got:` operand, true on
+    `Seq.blRel`), proves `ResolverFree machine (Feasibility.Frame.prologue 16)` from it by
+    `decide`, checks `isCall`/`noCalls`, and views a verified AArch64 fragment as a linked one.
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and
   "The AArch64 link model".
@@ -1799,7 +1829,7 @@
     static config: below a page, no realignment, no dynamic area, any callee-saved set, with
     or without a frame pointer, red zone or not.
   - `function_correct_grun` (`X86Asm.Frame.Body`, with guarded runs from
-    `X86Asm.Guarded`): the procedure inside a whole program (with the procedures it
+    `VerifiedAsm.Guarded` at `X86Asm.machine`): the procedure inside a whole program (with the procedures it
     calls), for any body with a guarded run (`GRun`) from the frame invariant to the frame
     invariant. Calls go through `call_rule`, against the callee's contract in the whole
     program up to the first state at the return address with the post-return `%rsp`
@@ -1856,7 +1886,8 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
 - **Jump tables, the constant pool and linked fragments** (`docs/ASM-x86_64.md`, "Linked
   fragments", "Jump.table", "Const.loadFloat and the constant pool"):
   - **Proved.**
-    - `X86Asm.Linked`: `Linked G`, building blocks that refer to labels outside themselves
+    - `X86Asm.Linked` (the core's `VerifiedAsm.Linked` at `X86Asm.machine`, since 17.1b):
+      `Linked G`, building blocks that refer to labels outside themselves
       (externs, out-of-line `DataBlock`s, label addresses from a `Resolves` hypothesis, memory
       images as explicit `DataImage` conjuncts), with a contract at every position of every
       unit (`Sub prog W i`), whose assertions see the layout the unit induces on the fragment,
@@ -1864,7 +1895,7 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
       fit at the fragment's actual addresses (`RipFits`, `AbsFits`); composition with
       `Verified` fragments both ways at the induced layouts (`Verified.toLinked`,
       `Linked.seqWith`/`seq`, `thenVerified`, `thenLinked`; a `Verified` fragment must be
-      `ResolverFree`, `rfl` per directive, and `step1_withResolver_of_free` lifts its runs to
+      `ResolverFree machine`, `rfl` per directive, and `step1_withResolver_of_free` lifts its runs to
       every resolver). `Link.Runs.thenLinked` chains `Link.Runs` code and a linked fragment in
       one execution (`Link.gotLoad_then_loadFloat`: a GOT load, then a pool load).
     - `Jump.table` (absolute `.quad` table and `jmp *jt(,%idx,8)` for `nonPic`; relative `.long`
@@ -1965,9 +1996,10 @@ clobbers and a Kraken `FragmentSpec`-style contract; each is specified in `docs/
     the landing pads' presence is checked (`Program.checkLandingPads`) but not part of the
     contract. The 32-bit fit of relative entries and of the displacements is a hypothesis of
     the contracts (the linker checks it).
-  - A syntactic criterion for `ResolverFree` (no `.sym` modifier implies resolver
-    independence) is not proved: it needs a case analysis of all of Kraken's instruction
-    semantics; `ResolverFree` is proved per directive by `rfl` instead.
+  - A syntactic criterion for `ResolverFree` on x86-64 (no `.sym` modifier implies resolver
+    independence) is not proved: it needs a case analysis of all of Kraken's x86-64 instruction
+    semantics; `ResolverFree` is proved per directive by `rfl` instead. (AArch64 has one,
+    `AArch64Asm.resolverFree_of_resolverFreeB`, since 17.1b.)
   - 16-byte SSE moves in `Block.copy`/`Block.set`; overlapping copies (outside the contract).
 
 ## Milestone 8: proofs (branch `m8-encoder-proofs`), in progress
@@ -2098,7 +2130,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
-| Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | 17 |
+| Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
 | Frames: `FrameConfig` (a `FrameConfig (Saved : Type)` once the AArch64 frame record and `d8`–`d15` saves are known), the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | 17 (FP saves: 18) |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | 17 (HFAs and FP arguments: 18) |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
@@ -2152,6 +2184,22 @@ this library at `076f3f98` (the milestone-13 split):
   <https://kim-em.github.io/lean-verified-asm/> from `main`, once Pages is enabled.
 
 ## Notes for consumers
+
+- **Generic linked and guarded fragments (milestone 17, step 17.1b).** Breaking, with no
+  compatibility path (nothing has shipped). `X86Asm.Linked G` is an abbreviation of the core's
+  `VerifiedAsm.Linked X86Asm.machine G`, and `X86Asm.DataBlock` of `VerifiedAsm.DataBlock
+  x86_64`; their operations (`Linked.seqWith`, `seq`, `thenVerified`, `spec_mid`, …,
+  `Verified.toLinked`, `Verified.thenLinked`) are the core's. The guarded-run and linked
+  predicates are the core's with the machine as their first argument: `gstep machine A e`,
+  `gstepUntil machine A e stop`, `GSpec machine A p P Q`, `GRun machine A e a b P Q`,
+  `CallGuard machine A e st`, `noCalls machine p`, `ResolverFree machine p` and
+  `LRuns machine R W i P Q`. `Sub`, `addrIn`, `midLayout`, `Resolves` and `SizesAdvance` are the
+  core's over any instruction and constant types, so `@Sub p lp W lW i` is
+  `@Sub _ _ p lp W lW i`. A lemma whose machine is not determined by its first arguments takes
+  `(M := X86Asm.machine)` (`GRun.of_fragmentSpec (M := machine) hsub hcl …`). `X86Asm.isCall`
+  stays (it is the instance's `GuardedMachine.isCall`, `guardedMachine_isCall`), and so do
+  `step1_withResolver_of_free` (now with the directive-level hypothesis spelled out),
+  `geventually_of_interp`, `DataImage`, `RipFits` and `AbsFits`.
 
 - **Generic fragments (milestone 17, step 17.1a).** Breaking, with no compatibility path
   (nothing has shipped). `X86Asm.Fragment` and `X86Asm.Verified G` are abbreviations of the

@@ -218,7 +218,7 @@ theorem abs_runs (Rs : SymbolResolver) (jt : Kraken.Label) (cases : List Kraken.
     (idx : Reg64) (nt : Bool) (W : _root_.Program) [WellFormedLayout W] (i : Nat)
     (hget : W[i]? = some (absJmp jt idx nt)) (A : Kraken.Label → Int64)
     (hres : Resolves W (jt :: cases) A) (R : Mem 64 → Prop) :
-    LRuns Rs W i
+    LRuns machine Rs W i
       (fun s => (s.regs.get64 idx).toNat < cases.length ∧
         s.dmem =⋆ DataImage A (absEntries cases) (A jt) ⋆ R)
       (fun s st => (st.pc = A (cases.getD (s.regs.get64 idx).toNat "") ∧
@@ -252,7 +252,7 @@ theorem rel_runs (Rs : SymbolResolver) (jt : Kraken.Label) (cases : List Kraken.
     (i : Nat) (hget : ∀ k < (relCode jt idx tmp nt).length,
       W[i + k]? = (relCode jt idx tmp nt)[k]?) (A : Kraken.Label → Int64)
     (hres : Resolves W (jt :: cases) A) (R : Mem 64 → Prop) :
-    LRuns Rs W i
+    LRuns machine Rs W i
       (fun s => (s.regs.get64 idx).toNat < cases.length ∧
         (∀ c ∈ cases, -2^31 ≤ (A c - A jt).toInt ∧ (A c - A jt).toInt < 2^31) ∧
         s.dmem =⋆ DataImage A (relEntries cases 0) (A jt) ⋆ R)
@@ -402,7 +402,7 @@ theorem code_runs (Rs : SymbolResolver) (form : Form) (jt : Kraken.Label)
     (cases : List Kraken.Label) (r : Regs) (cet : Cet) (W : _root_.Program) [WellFormedLayout W]
     (i : Nat) (hget : ∀ k < (code form jt r cet).length, W[i + k]? = (code form jt r cet)[k]?)
     (A : Kraken.Label → Int64) (hres : Resolves W (jt :: cases) A) (R : Mem 64 → Prop) :
-    LRuns Rs W i (Pre form jt cases r A R)
+    LRuns machine Rs W i (Pre form jt cases r A R)
       (fun s st => Post cases r A s st ∧ (clobbers form r).Agree s st.data) := by
   cases form
   · intro s ⟨hi, _, hm⟩
@@ -466,7 +466,7 @@ theorem table_jumps (Rs : SymbolResolver) (form : Form) (cet : Cet) (jt : Kraken
     cases form
     · exact hcode
     · show RipFits _ (addrIn _ _ 1)
-      rw [show addrIn _ _ 1 = _ from @Sub.addr _ (midLayout pfx _ rest).toLayout _ _ _ hsub 1
+      rw [show addrIn _ _ 1 = _ from @Sub.addr _ _ _ (midLayout pfx _ rest).toLayout _ _ _ hsub 1
         (by simp [table, code, relCode])]
       exact hcode
   refine eventually_weaken _ _ _ _ ?_
@@ -550,7 +550,7 @@ theorem checked_runs (Rs : SymbolResolver) (form : Form) (jt dflt : Kraken.Label
     (hget : ∀ k < (checkCode r.idx cases.length dflt ++ code form jt r cet).length,
       W[i + k]? = (checkCode r.idx cases.length dflt ++ code form jt r cet)[k]?)
     (A : Kraken.Label → Int64) (hres : Resolves W (dflt :: jt :: cases) A) (R : Mem 64 → Prop) :
-    LRuns Rs W i
+    LRuns machine Rs W i
       (fun s => EntriesFit form A jt cases ∧
         s.dmem =⋆ DataImage A (entries form cases) (A jt) ⋆ R)
       (fun s st => CheckedPost cases dflt r A s st ∧ (checkedClobbers form r).Agree s st.data) := by

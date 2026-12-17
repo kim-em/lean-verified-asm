@@ -76,7 +76,8 @@ def LibBack (d : Nat) (R' : DataMem → Prop) (s t' : MachineData) : Prop :=
     t'.gsBase = s.gsBase ∧
     (t'.dmem =⋆ Owned 8 (s.regs.rsp.toBitVec - 8) ⋆ (Reserve d (s.regs.rsp.toBitVec - 8) ⋆ R'))
 
-theorem setupProg_resolverFree (args : List (Reg64 × Arg)) : ResolverFree (setupProg args) := by
+theorem setupProg_resolverFree (args : List (Reg64 × Arg)) :
+    ResolverFree machine (setupProg args) := by
   intro d hd L R₁ R₂
   obtain ⟨⟨r, x⟩, -, rfl⟩ := List.mem_map.mp hd
   cases x <;> rfl
