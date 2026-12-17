@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import X86Asm.Frame.Code
+import CfiRows
 import Kraken.X64.Parser
 
 /-!
@@ -43,7 +44,7 @@ register, a release from the wrong slot) must each be reported by these checks.
 
 namespace BlockInvariantsTests
 
-open X86Asm VerifiedAsm X86Asm.Frame
+open X86Asm VerifiedAsm X86Asm.Frame CfiRows
 open Kraken.X64.Parser
 
 /-! ## Pseudo-random numbers (xorshift64) -/
@@ -186,48 +187,12 @@ def memProblems (wins allowed : List Window) (s s' : MachineData) : List String 
 
 /-! ### CFI -/
 
-/-- An unwind row: the CFA rule and the registers saved at `CFA + off`. -/
-structure Row where
-  cfaReg : Nat
-  cfaOff : Int
-  saved : List (Nat × Int) := []
-  deriving Repr, Inhabited
-
-def Row.same (a b : Row) : Bool :=
-  a.cfaReg == b.cfaReg && a.cfaOff == b.cfaOff && a.saved.length == b.saved.length &&
-    a.saved.all (b.saved.contains ·)
-
 /-- The row at a function's entry (the x86-64 CIE): CFA = `%rsp + 8`, every register unchanged. -/
 def cie : Row := { cfaReg := dwarfRsp, cfaOff := 8 }
 
-def Row.setSaved (r : Row) (reg : Nat) (o : Option Int) : Row :=
-  { r with saved := r.saved.filter (·.1 != reg) ++ (match o with | some o => [(reg, o)] | none => []) }
-
-/-- The row before each directive `0..n` (the row at directive `j`'s address, if it is an
-instruction): the CFI attached to indices `≤ j`, in emission order. -/
-def interp (init : Row) (cfi : List (Nat × CfiDirective)) (n : Nat) : Except String (Array Row) := do
-  if cfi.any (·.1 > n) then throw "CFI attached beyond the fragment"
-  let mut row := init
-  let mut stk : List Row := []
-  let mut rows : Array Row := #[]
-  for j in [0:n+1] do
-    for (k, d) in cfi do
-      if k == j then
-        match d with
-        | .defCfa r o => row := { row with cfaReg := r, cfaOff := o }
-        | .defCfaRegister r => row := { row with cfaReg := r }
-        | .defCfaOffset o => row := { row with cfaOff := o }
-        | .offset r o => row := row.setSaved r (some o)
-        | .adjustCfaOffset d => row := { row with cfaOff := row.cfaOff + d }
-        | .relOffset r o => row := row.setSaved r (some (o - row.cfaOff))
-        | .restore r => row := row.setSaved r (cie.saved.lookup r)
-        | .rememberState => stk := row :: stk
-        | .restoreState => match stk with
-          | r :: rs => row := r; stk := rs
-          | [] => throw ".cfi_restore_state without .cfi_remember_state"
-        | .startproc | .endproc => throw ".cfi_startproc/.cfi_endproc inside a fragment"
-    rows := rows.push row
-  return rows
+/-- The row before each directive `0..n` (`CfiRows.interp` with the x86-64 CIE). -/
+def interp (init : Row) (cfi : List (Nat × CfiDirective)) (n : Nat) : Except String (Array Row) :=
+  CfiRows.interp cie init cfi n
 
 /-- The function's entry: `%rsp`, the return address and the callee-saved registers' values. -/
 structure Ctx where

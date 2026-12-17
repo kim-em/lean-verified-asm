@@ -134,9 +134,14 @@ srcDir = "tests"
 name = "A64LinkTests"
 srcDir = "tests"
 
-# The AArch64 frame geometry (milestone 17, step 17.3).
+# The AArch64 frame geometry and frame code (milestone 17, steps 17.3 and 17.4).
 [[lean_lib]]
 name = "A64FrameTests"
+srcDir = "tests"
+
+# The CFI row interpreter of the block-invariants and AArch64 frame tests (step 17.4).
+[[lean_lib]]
+name = "CfiRows"
 srcDir = "tests"
 
 # The AArch64 code-model samples (milestone 16, step 16.9).
