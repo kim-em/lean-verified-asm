@@ -5,7 +5,8 @@
  * AArch64 frames harness driver (milestone 17, step 17.8): runs every generated function
  * (frames_cases.h, from a64-frames-gen) through frames_call (trampoline.S) and checks
  *   - x19-x29 and sp preserved across the call, and x30 at return equal to the call's return
- *     address;
+ *     address, from a snapshot frames_call wrote on this very call (out is poisoned before each
+ *     call, and frames_call writes a marker after its snapshot);
  *   - the function's own checks (the argument registers and the general-purpose save area
  *     after the prologue, every slot's pattern and alignment, before and after each trap and
  *     call): a failed one executes `brk #0xbad`, reported here with its address;
@@ -14,7 +15,8 @@
  *     at entry (QEMU user mode never faults on a misaligned sp, so this is checked explicitly);
  *   - the traps (`brk #0x7a1`, SIGTRAP; `udf #0x7a2`, SIGILL) and helper calls happen in the
  *     expected order (one sequence of events: the kind of each trap, and each call), each trap
- *     with sp 16-byte aligned in the ucontext; any other trap is a failure that stops the driver;
+ *     inside the case's own function (frames_sizes, from frames.s) and with sp 16-byte aligned
+ *     in the ucontext; any other trap is a failure that stops the driver;
  *   - functions with an early epilogue run again with bit 0 of x8 set, so the early return is
  *     taken: before any helper call or trap, with x19-x29, x30 and sp as above;
  *   - _Unwind_Backtrace from every helper call and every trap goes through the generated
@@ -53,10 +55,12 @@ struct frames_case {
 #include "frames_cases.h"
 
 #define HIDDEN __attribute__((visibility("hidden")))
-extern void frames_call(void (*fn)(void), const uint64_t vals[11], uint64_t out[14],
+extern void frames_call(void (*fn)(void), const uint64_t vals[11], uint64_t out[15],
                         const uint64_t args[9]) HIDDEN;
 extern void frames_misalign(void) HIDDEN;
 uint64_t frames_top HIDDEN, *frames_out HIDDEN;
+extern const uint64_t frames_sizes[] HIDDEN; /* each gen_f<i>'s size, from frames.s */
+#define SNAPSHOT_MARKER 0x5eedu /* out[14], written by frames_call after the snapshot */
 
 #define SMALL_STACK (256u << 10)
 #define CALLEE_STACK (64u << 10)
@@ -182,6 +186,12 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
     failures++;
   } else if ((sig == SIGTRAP && insn == (0xd4200000u | (0x7a1 << 5))) ||
              (sig == SIGILL && insn == 0x7a2)) {
+    /* Counted only where it interrupts the generated function itself. */
+    uintptr_t fn = (uintptr_t)frames_cases[cur_case].fn;
+    if (pc < fn || pc - fn >= frames_sizes[cur_case]) {
+      printf("case %d: a trap at %p, outside gen_f%d\n", cur_case, (void *)pc, cur_case);
+      failures++;
+    }
     event(sig == SIGTRAP ? 'B' : 'U');
     check_unwind("a trap");
   } else {
@@ -221,10 +231,16 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   args[8] = 0x8000 + (early ? 1 : 0);
   n_events = 0;
   memset(events, 0, sizeof events);
+  memset(out, 0xa5, 15 * sizeof *out); /* poisoned: a snapshot not written by this call fails */
   frames_call(frames_cases[i].fn, cur_vals, out, args);
 }
 
 static void check_case(int i, const uint64_t *out, const char *mode, const char *expected) {
+  if (out[14] != SNAPSHOT_MARKER) {
+    printf("case %d%s: frames_call returned without writing its snapshot\n", i, mode);
+    failures++;
+    return;
+  }
   for (int r = 0; r < 11; r++)
     if (out[r] != cur_vals[r]) {
       printf("case %d%s: x%d not preserved (%#lx, expected %#lx)\n", i, mode, 19 + r,
@@ -249,7 +265,7 @@ static void check_case(int i, const uint64_t *out, const char *mode, const char 
 }
 
 static void run_both(int i, const char *mode) {
-  uint64_t out[14];
+  uint64_t out[15];
   run_case(i, 0, out);
   check_case(i, out, mode, frames_cases[i].events);
   if (frames_cases[i].early) {

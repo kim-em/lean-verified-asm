@@ -2,12 +2,13 @@
  * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
  * Released under the Apache License 2.0; see LICENSE.
  *
- * void frames_call(void (*fn)(void), const uint64_t vals[11], uint64_t out[14],
+ * void frames_call(void (*fn)(void), const uint64_t vals[11], uint64_t out[15],
  *                  const uint64_t args[9])
  *
  * Saves the callee-saved registers and the frame record, loads x19-x29 from vals and x0-x8
  * from args, records the entry sp of fn in frames_top, calls fn, and stores in out x19-x29 and
- * x30 after the call, the call's return address, and sp after the call; then puts sp back from
+ * x30 after the call, the call's return address, sp after the call, and the marker 0x5eed
+ * (out[14]: the snapshot was written by this call); then puts sp back from
  * frames_top (so a function that returned with sp wrong is reported, not crashed on) and
  * restores. No frame pointer: x29 is one of the registers under test, so the CFA is sp-based.
  *
@@ -74,6 +75,8 @@ frames_call:
 	stp x27, x28, [x11, #64]
 	stp x29, x30, [x11, #80]
 	stp x10, x12, [x11, #96]
+	mov x10, #0x5eed
+	str x10, [x11, #112]
 	adrp x11, frames_top
 	ldr x12, [x11, :lo12:frames_top]
 	mov sp, x12

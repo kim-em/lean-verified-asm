@@ -62,7 +62,9 @@ for seed in "${seeds[@]}"; do
   else
     tail -n 1 "$out/run.log"
   fi
-  python3 "$dir/check_cfi.py" "$out/frames.o" || fail=1
+  # Exactly the generated functions, gen_f0 .. gen_f<n-1>, from the case table.
+  n=$(sed -n 's/^#define FRAMES_NCASES \([0-9][0-9]*\)$/\1/p' "$out/frames_cases.h")
+  python3 "$dir/check_cfi.py" --expect "${n:?no FRAMES_NCASES in frames_cases.h}" "$out/frames.o" || fail=1
 done
 [ $fail -eq 0 ] && echo "frames: ok"
 exit $fail
