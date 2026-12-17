@@ -2287,7 +2287,8 @@ AArch64 cross toolchain and QEMU.
 Milestone 17 builds AAPCS64 frames in the same three layers as x86-64's (`docs/FRAMES.md`): a
 declarative description, a layout from which everything else is generated, and the code, CFI
 and contracts over it. Step 17.3 adds the first two; the frame code and the CFI (17.4), the
-contracts (17.5) and `va_start` (17.7) read the layout's `Geometry` and recompute no address.
+contracts (17.5) and `va_start` (17.7, `Frame.vaOps`) read the layout's `Geometry` and recompute
+no address.
 
 **The description** (`AArch64Asm.Frame.Config`). `FrameConfig` extends the core's `FrameDesc`
 over `CalleeSaved` (`x19`–`x28`) with `start : Option Varargs.Start`, the named parameters of a
@@ -2466,10 +2467,12 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* the frame contracts, the frames harness and varargs (milestone 17, integer part, after the
+* the frame contracts and the frames harness (milestone 17, integer part, after the
   frame geometry, code and CFI of "Frames on AArch64"; floating point and HFAs in milestone
   18). The classifier's integer part is there ([`CALLS.md`](CALLS.md), "AAPCS64 calls"): it
-  detects HFAs and refuses them, and FP arguments, until milestone 18;
+  detects HFAs and refuses them, and FP arguments, until milestone 18; and so is `va_start`
+  ([`CALLS.md`](CALLS.md), "AAPCS64 variadic functions"), with no FP/SIMD save area until
+  milestone 18;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,

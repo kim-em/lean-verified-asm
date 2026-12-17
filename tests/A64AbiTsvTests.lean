@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import VerifiedAsm.Call.Types
 import AArch64Asm.Call.Classify
+import AArch64Asm.Call.Varargs
 import Std.Data.HashMap
 
 /-!
@@ -24,8 +25,9 @@ not know, fails. The probe prints `sizeof`, `alignof` and every named member's o
 bit mask, and `scripts/check-abi-tsv.py` checks that each TSV has exactly the rows the generator
 expects, so no assertion can be lost by a missing row. `passingFailures`, the passing half
 (step 17.6), checks every `arg`, `ret`, `callee`, `retcaller`, `psabi` and `asm` row against
-the AAPCS64 classifier, `AArch64Asm.Call.classify` (below, "The passing half"); the `va` rows
-are step 17.7's. `scripts/check-abi-tsv.py` also checks that the TSVs of different GCC versions
+the AAPCS64 classifier, `AArch64Asm.Call.classify` (below, "The passing half"), and every
+`va` row against `va_start`'s model, `AArch64Asm.Varargs` (step 17.7, "The `va_list` after
+`va_start`"). `scripts/check-abi-tsv.py` also checks that the TSVs of different GCC versions
 agree.
 
 The `#guard`s at the end are the fixed layout cases of the plan's step 17.2, each against both
@@ -823,7 +825,8 @@ def layoutFailures : IO (List String) := do
 
 Every `arg`, `ret`, `callee`, `retcaller`, `psabi` and `asm` row is checked against the
 AAPCS64 classifier, `AArch64Asm.Call.classify`. (The `va` rows, the `va_list` after
-`va_start`, are step 17.7's.)
+`va_start`, are checked against `AArch64Asm.Varargs`, step 17.7: "The `va_list` after
+`va_start`", below.)
 
 * An `arg` row's item is `INDEX:TYPE`, or `INDEX:TYPE:unnamed` for an unnamed argument, as the
   generator writes it (`scripts/check-abi-tsv.py` checks that each TSV has exactly the
@@ -1380,6 +1383,67 @@ def asmFailures (fn text : String) (f : NarrowFn) : List String :=
       | some (.ext i ..) => [s!"{fn}: the callee extends its result ({i.mn})"]
       | some (.plain _) => []
 
+/-! ### The `va_list` after `va_start` (plan step 17.7)
+
+A `va` row is a fact about the `va_list` that GCC's callee's `va_start` made, for a case
+`va.TYPE.nK` (or `va.none.nK`, `va.named_TYPE.n9`, `va.gro.nK`) whose named parameters are
+those of its `arg` rows: `__stack-E` (`__stack` minus the entry `sp`), `__gr_offs`,
+`__vr_offs`, `__gr_top%16` and `__vr_top%16`. Each is checked against the model:
+`FrameConfig.ofSignature` of the named parameters over each frame of `vaFrames` (every shape
+but `empty`), checked, `Frame.vaOps` for a `va_list` in its slot 0, and
+`StartOps.vaList`'s fields evaluated in the body (`Geometry.bodyRegs`) for two entry `sp`s
+(which move the realigned frame's gap). The model has no FP/SIMD save area, as GCC's callee
+with `-mgeneral-regs-only` (the `va.gro` cases), whose `__vr_offs` is the model's 0; the other
+callees save `q0`–`q7`, and their `__vr_offs` is −16 × 8, milestone 18's value, checked as
+such. Where GCC put its save areas (`vaaddr`) is the callee's choice, not checked. -/
+
+/-- The frames `va_start` is modelled in, each with a 32-byte `va_list` in slot 0: `noRecord`,
+`onePush` (with a frame pointer), `twoStep` (a non-leaf with an outgoing area, so with a record
+and no frame pointer) and `realigned`. -/
+def vaFrames : List AArch64Asm.Frame.FrameConfig :=
+  [{ leaf := true, slots := [{ size := 32 }] },
+   { framePointer := true, slots := [{ size := 32 }] },
+   { slots := [{ size := 32 }, { size := 8, purpose := .outgoingArgs }] },
+   { leaf := true, slots := [{ size := 32, log2Align := 6 }] }]
+
+/-- The `va` items of the model, for a variadic function with the named parameters `named` and
+the frame `base`, entered with `sp = E`. -/
+def vaModel (named : List CType) (base : AArch64Asm.Frame.FrameConfig) (E : Nat) :
+    Except String (List (String × Int)) := do
+  let cfg ← AArch64Asm.Frame.FrameConfig.ofSignature
+    { ret := none, params := named, variadic := true } base
+  let c ← cfg.checked
+  let o ← AArch64Asm.Frame.vaOps c (AArch64Asm.Frame.slotAddr c 0) ⟨.X9, .X10⟩
+  let some s := cfg.start | throw "FrameConfig.ofSignature stored no Start"
+  let v := AArch64Asm.Varargs.StartOps.vaList s o
+  let regs := (AArch64Asm.Frame.geometry cfg).bodyRegs E
+  let some st := v.stack.value regs | throw "__stack has no value in the body"
+  let some gt := v.grTop.value regs | throw "__gr_top has no value in the body"
+  let some vt := v.vrTop.value regs | throw "__vr_top has no value in the body"
+  return [("__stack-E", st - E), ("__gr_offs", v.grOffs), ("__vr_offs", v.vrOffs),
+          ("__gr_top%16", gt % 16), ("__vr_top%16", vt % 16)]
+
+/-- The failures of the `va` rows `items` of one case, whose `arg` rows are `rows`, against the
+model in every frame of `vaFrames`. -/
+def vaFailures (case : String) (rows : Array ArgRow) (items : List (String × String)) :
+    List String :=
+  match (rows.toList.filter (!·.unnamed)).mapM (typeOf ·.ty) with
+  | none => [s!"{case}: a named parameter has no layoutTable entry"]
+  | some named =>
+    let gro := case.startsWith "va.gro."
+    vaFrames.zipIdx.flatMap fun (base, i) => [1 <<< 20, (1 <<< 20) + 16].flatMap fun E =>
+      match vaModel named base E with
+      | .error e => [s!"{case}: the model refuses it in vaFrames[{i}]: {e}"]
+      | .ok model => items.filterMap fun (item, value) =>
+        match model.lookup item, value.toInt? with
+        | none, _ => some s!"{case}: an unexpected item {item}"
+        | _, none => some s!"{case} {item}: {value} is not an integer"
+        | some m, some g =>
+          -- Without `-mgeneral-regs-only`, GCC saves the FP/SIMD argument registers too.
+          let want := if item == "__vr_offs" && !gro then -16 * 8 else m
+          if g == want then none
+          else some s!"{case} {item}: GCC {g}, expected {want} (vaFrames[{i}], E = {E})"
+
 /-! ### Reading the tables -/
 
 /-- The `(probe, case, item)` keys of `tests/aarch64/abi/unresolved.tsv`. -/
@@ -1399,8 +1463,8 @@ def cid (case : String) : String := case.replace "." "_"
 def bump (m : Std.HashMap String Nat) (p : String) (k : Nat) : Std.HashMap String Nat :=
   m.insert p (m.getD p 0 + k)
 
-/-- Every passing row of every TSV against `classify`; and how many rows of each probe were
-checked. -/
+/-- Every passing row of every TSV against `classify` (the `va` rows against `vaModel`), and how
+many rows of each probe were checked. -/
 def passingFailures : IO (List String × List (String × Nat)) := do
   let files ← tsvFiles
   if files.isEmpty then return ([s!"no {abiDir}/*/results.tsv"], [])
@@ -1422,6 +1486,15 @@ def passingFailures : IO (List String × List (String × Nat)) := do
     for (c, rs) in cases.toList do
       for m in argCaseFailures c rs do fails := fails.push s!"{f}: arg {m}"
       counts := bump counts "arg" rs.size
+    -- va rows, by case, against the model
+    let mut vas : Std.HashMap String (Array (String × String)) := {}
+    for (p, c, i, v) in rows do
+      if p == "va" then vas := vas.insert c ((vas.getD c #[]).push (i, v))
+    for (c, vs) in vas.toList do
+      counts := bump counts "va" vs.size
+      match cases.get? c with
+      | none => fails := fails.push s!"{f}: va {c}: no arg rows"
+      | some rs => for m in vaFailures c rs vs.toList do fails := fails.push s!"{f}: va {m}"
     -- ret rows
     let mut rets : Std.HashMap String String := {}
     for (p, c, i, v) in rows do
@@ -1462,7 +1535,7 @@ def passingFailures : IO (List String × List (String × Nat)) := do
         match narrowTable.find? (·.1 == i) with
         | none => fails := fails.push s!"{f}: asm {c} {i}: not in narrowTable"
         | some (_, _, fn) => for m in asmFailures i v fn do fails := fails.push s!"{f}: asm {m}"
-  for p in ["arg", "ret", "callee", "retcaller", "psabi", "asm"] do
+  for p in ["arg", "ret", "callee", "retcaller", "psabi", "asm", "va"] do
     if counts.getD p 0 == 0 then fails := fails.push s!"no {p} rows"
   return (fails.toList, counts.toList)
 

@@ -131,8 +131,8 @@ sources of every case, and `run.sh` compiles them with `lib.c`, `lib.h`, `probe.
 `narrowcall.c`, runs them and writes the TSV. `layoutTable` in `tests/A64AbiTsvTests.lean` is
 generated from `gen.py`'s declarations by `c2lean.py`, and `lake test` checks every `layout`
 row (`sizeof`, `alignof`, every named member's offset or bit-field mask) against
-`Layout … .aapcs64`; the passing rows are asserted with the AAPCS64 classifier ("AAPCS64
-calls", "The probe tables as assertions"; the `va` rows in milestone 17's step 17.7). The `callee` and `retcaller` rows replay the located argument or result
+`Layout … .aapcs64`; the passing rows are asserted with the AAPCS64 classifier, and the `va`
+rows with `va_start`'s model ("AAPCS64 calls", "The probe tables as assertions"). The `callee` and `retcaller` rows replay the located argument or result
 into the compiled callee or caller, with every other bit poisoned, once with each of the two
 values the probe passed (which differ in every bit the C value holds; padding is not compared),
 and say `ok` when it read both. The bits a value holds are its leaves: `gen.py` refuses a type
@@ -152,10 +152,10 @@ whole 8-byte slots; a run in the result buffer at `x8` ends at the result's last
 `__stack` relative to the entry `sp`, `__gr_offs`, `__vr_offs`, and that `__gr_top` and
 `__vr_top` are 16-byte aligned. Where the callee put its save areas (`vaaddr`, `__gr_top` and
 `__vr_top` relative to the entry `sp`) is a diagnostic only: that is the callee's own choice.
-GCC 15.2 puts the GP save area just below the entry `sp` and the FP/SIMD one below that; the
-emitter's choice, `__gr_top` at the entry `sp` and `__vr_top` at `E − alignUp(G, 16)` for a GP
-area of `G` bytes (milestone 17, step 17.7), is the same, but it is one valid layout, not one
-the ABI or GCC requires. Nor does AAPCS64 say what `x0` holds after a result returned through
+GCC 15.2 puts the GP save area just below the entry `sp` and the FP/SIMD one below that;
+`va_start`'s choice, `__gr_top` at the entry `sp` and `__vr_top` at `E − alignUp(G, 16)` for a GP
+area of `G` bytes ("AAPCS64 variadic functions"), is the same, but it is one valid layout, not
+one the ABI or GCC requires. Nor does AAPCS64 say what `x0` holds after a result returned through
 `x8` (`retx0`, another diagnostic). The `psabi` rows are the notes GCC printed, each with its
 count. A type the compiler rejects (`run.sh` compiles each type's declaration alone first) is
 one `unsupported` row; `run.sh` reruns `gen.py --exclude` to leave it out of that compiler's
@@ -607,8 +607,61 @@ GCC's locations hard-coded.
   extension; each stack argument is loaded with exactly its size. A narrow result is neither
   extended nor produced by an unrecognised instruction.
 
-All 19034 `arg`, 598 `ret`, 3006 `callee`, 598 `retcaller`, 324 `psabi` and 60 `asm` rows of the
-three tables pass.
+- A `va` row is a fact about the `va_list` after GCC's callee's `va_start` (`vaFailures`), for a
+  case whose named parameters are those of its `arg` rows. `__stack-E`, `__gr_offs`,
+  `__gr_top%16` and `__vr_top%16` must be the model's ("AAPCS64 variadic functions"):
+  `FrameConfig.ofSignature` of the named parameters over a `noRecord`, a `onePush`, a `twoStep`
+  and a `realigned` frame (`vaFrames`), `Frame.vaOps` for a `va_list` in a slot, and the fields
+  evaluated in the body for two entry `sp`s. `__vr_offs` must be the model's 0 for the callees
+  built with `-mgeneral-regs-only` (`va.gro.…`), and −128 (the eight `q` registers' save area,
+  milestone 18) for the others.
+
+All 19034 `arg`, 598 `ret`, 3006 `callee`, 598 `retcaller`, 324 `psabi`, 60 `asm` and 3025 `va`
+rows of the three tables pass.
+
+### AAPCS64 variadic functions
+
+`AArch64Asm/Call/Varargs.lean` has `va_start` for AAPCS64 ("Variable argument lists"), with the
+entry points of x86-64's `Call.Varargs` (above) and a pair of scratch registers. A `va_list` is
+32 bytes, 8-aligned: `__stack` at 0, `__gr_top` at 8, `__vr_top` at 16, `__gr_offs` (an `int`)
+at 24 and `__vr_offs` at 28 (`VaList`).
+
+- `Varargs.Start.ofSignature sig : Except String Start` classifies the named parameters once
+  (`classify`, without the result: an indirect result's `x8` takes no NGRN), giving NGRN and
+  the named stack size (`Start`, `AArch64Asm/Call/Start.lean`). It refuses an FP or HFA named
+  parameter (milestone 18) and an x87 one. `Frame.FrameConfig.ofSignature sig cfg` stores it as
+  `cfg.start` for a variadic signature (`none` otherwise), which sizes the prologue's
+  general-purpose save area, `x_NGRN`–`x7` in the `G = 8 × (8 − NGRN)` bytes below the CFA;
+  the consumer passes the same `Start` to `Varargs.start`.
+- `Varargs.Addr` is a base (`sp` or an `x` register) and an `Int` displacement.
+  `Varargs.StartOps.check va save cfa scratch` makes `start`'s operands: the `va_list`'s address,
+  the save area's start, the CFA and a `Scratch`, a value register `S` and an address register
+  `T`, distinct, in `x9`–`x17`, and neither the base of `va`, `save` or `cfa`. `Frame.vaOps c va
+  scratch` makes them for a checked variadic frame from its `Geometry`: the CFA is `x29 +
+  fpToCfa` with a frame pointer and `sp + N` without one (there is no realignment then), and
+  the save area starts `G` below it, both valid in the body. `Frame.slotAddr c i` is slot `i`,
+  `sp`-relative; for a `va_list` it must be a local slot of at least 32 bytes and alignment 8,
+  which `areas_disjoint` keeps apart from the rest of the frame.
+- `Varargs.start s o : Code` stores `__stack = cfa + stackOffset`, `__gr_top = save + G` (the
+  CFA), `__vr_top = __gr_top − alignUp(G, 16)`, `__gr_offs = −G` (`movn`, or `movz` for 0) and
+  `__vr_offs = 0` (`str wzr`). Milestone 17 saves no FP/SIMD registers, as GCC with
+  `-mgeneral-regs-only`, so `va_arg` never reads `__vr_top`; its value is GCC's, not one the ABI
+  requires. Each value is computed in `S` in the classes of `Frame.Adjust` (one `add`/`sub`
+  immediate, a shifted one and a second, or `movz`/`movk S` and `add`/`sub S, base, S, uxtx`).
+  The stores use `va`'s base and displacement when it is a multiple of 8 in `[0, 16352]`
+  (`Addr.direct`: the 32-bit stores need multiples of 4 up to 16380); otherwise `T` is set to
+  the `va_list`'s address first. `StartOps.clobbers o` is `S`, and `T` when used; the flags are
+  not written.
+
+Proved (`AArch64Asm.Varargs`): `grOffs_eq` and `stackOffset_eq` (the `Start` is the
+classification's NGRN, at most 8, and NSAA, a multiple of 8), `ofSignature_start`
+(`FrameConfig.ofSignature` stores it and passes `FrameConfig.check`'s NGRN and named-stack
+conditions), `gpArea_end_aligned`, `vaList_offs`, and for `Frame.vaOps`'s operands in every
+shape, evaluated in the body of a frame entered with `sp = E`: `grTop_eq_cfa` (the CFA operand
+and `__gr_top` are `E`, `__stack` is `E + stackOffset`) and `vrTop_eq` (`__vr_top = E −
+alignUp(G, 16)`). `direct_offsets` and `direct_iff` give the stores' offsets. That the code
+stores these values is milestone 19's; `tests/A64VarargsTests.lean` pins the code and the
+values for the plan's cases, and the probe tables' `va` rows are checked against the model.
 
 ## Not covered
 
@@ -617,5 +670,6 @@ three tables pass.
 - The rest of this library doesn't operate on x87 values; `long double` is classified so that
   calls involving it are laid out correctly.
 - C++ rules (non-trivial copy constructors, empty classes) don't apply to C.
-- AAPCS64: floating-point arguments and results and HFAs (refused until milestone 18), and the
-  AAPCS64 calls harness (milestone 17, step 17.9).
+- AAPCS64: floating-point arguments and results and HFAs (refused until milestone 18), the
+  FP/SIMD save area and a nonzero `__vr_offs` (milestone 18), and the AAPCS64 calls and varargs
+  harness (milestone 17, step 17.9).

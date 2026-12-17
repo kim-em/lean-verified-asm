@@ -11,8 +11,8 @@
 #   tables (BASELINES) are present;
 # * every row of every tests/aarch64/abi/*/results.tsv belongs to a known probe: one the Lean
 #   tests assert (COVERED: the layout rows against `layoutTable`; ASSERTED: the passing rows
-#   against the AAPCS64 classifier, each by the Lean definition named, which must exist), one a
-#   later step will (PENDING, with the step), or one that is not an ABI fact (EXCLUDED, with the
+#   against the AAPCS64 classifier and the `va` rows against `va_start`'s model, each by the
+#   Lean definition named, which must exist), or one that is not an ABI fact (EXCLUDED, with the
 #   reason);
 # * the TSVs of the GCC versions agree on every row outside EXCLUDED, except the differences
 #   listed, each with its reason and every compiler's value, in
@@ -51,13 +51,13 @@ LEAN = os.path.join(ROOT, 'tests', 'A64AbiTsvTests.lean')
 # probe -> the Lean table that asserts its rows.
 COVERED = {'layout': 'layoutTable'}
 # probe -> the Lean definition that asserts its rows against the classifier
-# (`AArch64Asm.Call.classify`; tests/A64AbiTsvTests.lean, "The passing half").
+# (`AArch64Asm.Call.classify`; tests/A64AbiTsvTests.lean, "The passing half"), or, for `va`,
+# against `va_start`'s model (`AArch64Asm.Varargs`, "The `va_list` after `va_start`").
 ASSERTED = {
     'arg': 'argCaseFailures', 'ret': 'retFailure', 'callee': 'passingFailures',
     'retcaller': 'passingFailures', 'psabi': 'noteRule', 'asm': 'asmFailures',
+    'va': 'vaFailures',
 }
-# probe -> the step that adds its assertions.
-PENDING = {'va': '17.7'}
 # probe -> why its rows are not ABI facts (and are not compared between compilers).
 EXCLUDED = {
     'argcopy': 'frame offsets of the caller\'s argument copies, not ABI',
@@ -134,9 +134,9 @@ for d in BASELINES:
 # Every probe is known.
 for d, rows in tsvs.items():
     for probe in sorted({k[0] for k in rows}):
-        if probe not in COVERED and probe not in ASSERTED and probe not in PENDING \
+        if probe not in COVERED and probe not in ASSERTED \
                 and probe not in EXCLUDED and probe != 'unsupported':
-            err(f'{d}: unknown probe {probe!r} (add it to COVERED, ASSERTED, PENDING or EXCLUDED)')
+            err(f'{d}: unknown probe {probe!r} (add it to COVERED, ASSERTED or EXCLUDED)')
 
 # The generator's declarations, and what it generates for each compiler: every type, less those
 # the compiler rejected (its `unsupported` rows, which run.sh got by rerunning gen.py with
@@ -367,5 +367,4 @@ if errors:
 print(f'check-abi-tsv: {len(tsvs)} compilers ({", ".join(names)}), agreeing; '
       + '; '.join(f'{p}: {counts.get(p, 0)} rows in all, asserted by {t}'
                   for p, t in list(COVERED.items()) + sorted(ASSERTED.items()))
-      + '; pending: ' + ', '.join(f'{p} ({s})' for p, s in sorted(PENDING.items()))
       + '; excluded: ' + ', '.join(sorted(EXCLUDED)))
