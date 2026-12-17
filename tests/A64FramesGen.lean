@@ -22,8 +22,9 @@ step 17.3, an early return from every shape, and frames past 1 MiB and past 2^24
 driver runs on a stack of their own).
 
 Each body (between the generated prologue and epilogue):
-* checks that `x0`–`x7` still hold the arguments the driver passed (`regArg`) and `x8` the
-  driver's mode (`0x8000`, or `0x8001` for an early return): the prologue writes none of them;
+* checks that `x0`–`x7` still hold the arguments the driver passed (`regArg`) and `x8` exactly
+  the run's mode (`0x8000` on a normal run, `0x8001` on an early-return one, checked on each
+  side of the early-return branch): the prologue writes none of them;
 * checks the general-purpose save area: `x_NGRN`–`x7` stored where `Geometry` puts them, read
   back from `x29` in a realigned frame and from `sp` otherwise;
 * overwrites every callee-saved register the prologue saved, `x30` when there is a record, and
@@ -212,14 +213,12 @@ def checkSlots (c : Case) (g : Geometry) (id : Nat) (afterCall : Bool) : Gen Cod
         [ins (.SUBS_e wzr (wsp .X9) (Frame.imm12 (pattern id i j)))] ++ (← expect id .EQ)
   return p
 
-/-- `x0`–`x7` hold the arguments, and `x8` the mode (`0x8000` or `0x8001`). -/
+/-- `x0`–`x7` hold the arguments. (`x8`, the mode, is checked against the run's exact mode by
+`body`.) -/
 def checkArgs (id : Nat) : Gen Code := do
   let mut p : Code := []
   for i in [0:8] do
     p := p ++ (← expectReg id (XReg.ofNat i) (regArg id i))
-  p := p ++ movImm .X12 0x8000 ++
-    [ins (.SUB_s (xr .X9) (xr .X8) { reg := xr .X12, amount := 0, shift := .LSL }),
-     ins (.SUBS_e xzr (xsp .X9) (Frame.imm12 1))] ++ (← expect id .LS)
   return p
 where
   XReg.ofNat : Nat → XReg
@@ -270,11 +269,15 @@ def body (c : Case) (id : Nat) : List Frame.FnPart := Id.run do
       pure ((← callHelper c g id) ++ (← checkSlots c g id true) ++ trap { c with udf := !c.udf } ++
         (← checkSlots c g id true))
     let rest := trap c ++ (← checkSlots c g id false) ++ after
+    -- `x8` is exactly the mode the driver passed: `0x8000` on a normal run, `0x8001` on an
+    -- early-return one (checked on each side of the branch).
     if c.early then
       let cont ← fresh id
-      return [.code { prog := pre ++ [ins (.TBZ (xr .X8) 0 (lbl cont))] }, .earlyReturn,
-              .code { prog := .label cont :: rest }]
-    else return [.code { prog := pre ++ rest }]
+      let early ← expectReg id .X8 0x8001
+      let normal ← expectReg id .X8 0x8000
+      return [.code { prog := pre ++ [ins (.TBZ (xr .X8) 0 (lbl cont))] ++ early }, .earlyReturn,
+              .code { prog := .label cont :: normal ++ rest }]
+    else return [.code { prog := pre ++ (← expectReg id .X8 0x8000) ++ rest }]
   return (gen.run' 0)
 
 /-! ## The program -/
