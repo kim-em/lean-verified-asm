@@ -51,8 +51,10 @@ CFA after each (`cfaAt`, `cfaLeaveAt`). Each step carries its operands, so the e
 the steps without going back to the configuration: `Adjust` gives how `sp` is moved by a
 constant (one 12-bit immediate, a shifted immediate and a second one, or `movz`/`movk x16` and
 an extended-register `sub`/`add`), and `Step.realign a k` the computation of `x16` and the
-mask `-2^k`. The slot offsets are computed once, in one pass (`slotOffsets`, indexed by slot;
-`Geometry.slotOff` and `layout` read it).
+mask `-2^k`. The slot offsets are computed once, in one tail-recursive pass (`slotOffsets`,
+indexed by slot; `Geometry.slotOff` and `layout` read it), and `geometry` computes every
+quantity that walks the slots once: its functions (`slotOff`, `bodyFromE`, `gap`, `gpSlot`,
+`cfaAt`, `cfaLeaveAt`) close over those values, so resolving every slot's address is linear.
 
 Proved here, for every configuration:
 * shapes and geometry: `shape_spec` and `geometry_spec`;
@@ -412,23 +414,34 @@ def Tiles : List (Area × Nat × Nat) → Nat → Nat → Prop
 
 /-! ## Placing the slots in linear time -/
 
-/-- `place` over slots given with their indices: each at the next multiple of its alignment.
-It reads no list by index, so placing `n` slots takes `O(n)` steps (`placeSpecs_map`: it is
-the core's `place`). -/
-def placeSpecs : List (Nat × SlotSpec) → Nat → List (Nat × Nat)
-  | [], _ => []
-  | (i, s) :: ps, cur => (i, alignUp cur s.align) :: placeSpecs ps (alignUp cur s.align + s.size)
+/-- `place` over slots given with their indices: each at the next multiple of its alignment,
+accumulating the placements in reverse in `acc`. It is tail-recursive and reads no list by index,
+so placing `n` slots takes `O(n)` steps and constant stack (`placeSpecs_map`: it is the core's
+`place`). -/
+def placeSpecsAux : List (Nat × SlotSpec) → Nat → List (Nat × Nat) → List (Nat × Nat)
+  | [], _, acc => acc.reverse
+  | (i, s) :: ps, cur, acc =>
+    placeSpecsAux ps (alignUp cur s.align + s.size) ((i, alignUp cur s.align) :: acc)
+
+/-- The placements of `ps` from `cur`. -/
+def placeSpecs (ps : List (Nat × SlotSpec)) (cur : Nat) : List (Nat × Nat) :=
+  placeSpecsAux ps cur []
 
 /-- The end of `placeSpecs`. -/
 def placeEndSpecs : List (Nat × SlotSpec) → Nat → Nat
   | [], cur => cur
   | (_, s) :: ps, cur => placeEndSpecs ps (alignUp cur s.align + s.size)
 
+theorem placeSpecsAux_map (slots : List SlotSpec) (l : List Nat) (cur : Nat)
+    (acc : List (Nat × Nat)) :
+    placeSpecsAux (l.map fun i => (i, slotAt slots i)) cur acc = acc.reverse ++ place slots l cur := by
+  induction l generalizing cur acc with
+  | nil => simp [placeSpecsAux, place]
+  | cons i l ih => simp [placeSpecsAux, place, ih]
+
 theorem placeSpecs_map (slots : List SlotSpec) (l : List Nat) (cur : Nat) :
     placeSpecs (l.map fun i => (i, slotAt slots i)) cur = place slots l cur := by
-  induction l generalizing cur with
-  | nil => rfl
-  | cons i l ih => simp [placeSpecs, place, ih]
+  simp [placeSpecs, placeSpecsAux_map]
 
 theorem placeEndSpecs_map (slots : List SlotSpec) (l : List Nat) (cur : Nat) :
     placeEndSpecs (l.map fun i => (i, slotAt slots i)) cur = placeEnd slots l cur := by
@@ -1304,30 +1317,67 @@ structure Geometry where
   cfaAt : Nat → Cfa
   cfaLeaveAt : Nat → Cfa
 
-/-- The geometry of a frame. The slot offsets are computed once (`slotOffsets`). -/
-def geometry (cfg : FrameConfig) : Geometry where
-  shape := cfg.shape
-  N := cfg.N
-  P := cfg.P
-  A_b := cfg.A_b
-  out := cfg.out
-  bodyBase := cfg.bodyBase
-  slotOff := let offs := cfg.slotOffsets; fun i => offs.getD i 0
-  outOff := 0
-  recordFromE := cfg.recordFromE
-  saveSlots := cfg.saveSlots
-  gpFromE := cfg.G
-  gpSlot := cfg.gpSlot
-  storeDepth := cfg.storeDepth
-  fpToCfa := cfg.fpToCfa
-  bodyFromE := cfg.bodyFromE
-  gap := cfg.gap
-  prologue := cfg.prologue
-  epilogue := cfg.epilogue
-  cfaAt := cfg.cfaAt
-  cfaLeaveAt := cfg.cfaLeaveAt
+/-- The geometry of a frame. Everything that walks the slots (the sizes, the shape, the
+offset table, the steps) is computed once, here; the functions it holds (`slotOff`,
+`bodyFromE`, `gap`, `gpSlot`, `cfaAt`, `cfaLeaveAt`) close over those values and never go
+back to the configuration, so resolving every slot's address from `E` is linear. -/
+def geometry (cfg : FrameConfig) : Geometry :=
+  let shape := cfg.shape
+  let N := cfg.N
+  let realign := cfg.realign
+  let align := 2 ^ cfg.maxLog2Align
+  let G := cfg.G
+  let offs := cfg.slotOffsets
+  let pro := cfg.prologue
+  let epi := cfg.epilogue
+  let body := Step.run pro .entry
+  { shape := shape
+    N := N
+    P := cfg.P
+    A_b := cfg.A_b
+    out := cfg.out
+    bodyBase := if shape = .onePush then 16 else 0
+    slotOff := fun i => offs.getD i 0
+    outOff := 0
+    recordFromE := cfg.recordFromE
+    saveSlots := cfg.saveSlots
+    gpFromE := G
+    gpSlot := fun i => G - 8 * i
+    storeDepth := cfg.storeDepth
+    fpToCfa := cfg.fpToCfa
+    bodyFromE := fun E => if realign then alignDown (E - N) align else E - N
+    gap := fun E => if realign then (E - N) % align else 0
+    prologue := pro
+    epilogue := epi
+    cfaAt := fun k => (Step.run (pro.take k) .entry).cfa
+    cfaLeaveAt := fun k => (Step.run (epi.take k) body).cfa }
 
-theorem geometry_slotOff (cfg : FrameConfig) (i : Nat) :
+/-! The geometry's fields are the configuration's quantities. -/
+
+section
+variable (cfg : FrameConfig)
+@[simp] theorem geometry_shape : (geometry cfg).shape = cfg.shape := rfl
+@[simp] theorem geometry_N : (geometry cfg).N = cfg.N := rfl
+@[simp] theorem geometry_P : (geometry cfg).P = cfg.P := rfl
+@[simp] theorem geometry_A_b : (geometry cfg).A_b = cfg.A_b := rfl
+@[simp] theorem geometry_out : (geometry cfg).out = cfg.out := rfl
+@[simp] theorem geometry_bodyBase : (geometry cfg).bodyBase = cfg.bodyBase := rfl
+@[simp] theorem geometry_outOff : (geometry cfg).outOff = 0 := rfl
+@[simp] theorem geometry_recordFromE : (geometry cfg).recordFromE = cfg.recordFromE := rfl
+@[simp] theorem geometry_saveSlots : (geometry cfg).saveSlots = cfg.saveSlots := rfl
+@[simp] theorem geometry_gpFromE : (geometry cfg).gpFromE = cfg.G := rfl
+@[simp] theorem geometry_gpSlot (i : Nat) : (geometry cfg).gpSlot i = cfg.gpSlot i := rfl
+@[simp] theorem geometry_storeDepth : (geometry cfg).storeDepth = cfg.storeDepth := rfl
+@[simp] theorem geometry_fpToCfa : (geometry cfg).fpToCfa = cfg.fpToCfa := rfl
+@[simp] theorem geometry_bodyFromE (E : Nat) : (geometry cfg).bodyFromE E = cfg.bodyFromE E := rfl
+@[simp] theorem geometry_gap (E : Nat) : (geometry cfg).gap E = cfg.gap E := rfl
+@[simp] theorem geometry_prologue : (geometry cfg).prologue = cfg.prologue := rfl
+@[simp] theorem geometry_epilogue : (geometry cfg).epilogue = cfg.epilogue := rfl
+@[simp] theorem geometry_cfaAt (k : Nat) : (geometry cfg).cfaAt k = cfg.cfaAt k := rfl
+@[simp] theorem geometry_cfaLeaveAt (k : Nat) : (geometry cfg).cfaLeaveAt k = cfg.cfaLeaveAt k := rfl
+end
+
+@[simp] theorem geometry_slotOff (cfg : FrameConfig) (i : Nat) :
     (geometry cfg).slotOff i = cfg.slotOff i := cfg.slotOffsets_getD i
 
 namespace FrameConfig
@@ -1360,7 +1410,9 @@ theorem geometry_spec (E : Nat) :
       g.cfaAt g.prologue.length = ⟨dwarfFp, g.P⟩) := by
   have hb := cfg.bodyTrack_spec
   have hc := cfg.cfaAt_body
-  simp only [geometry]
+  simp only [geometry_shape, geometry_N, geometry_P, geometry_bodyBase, geometry_recordFromE,
+    geometry_storeDepth, geometry_fpToCfa, geometry_bodyFromE, geometry_prologue,
+    geometry_epilogue, geometry_cfaAt]
   refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩
   · have hN := cfg.shape_empty h
     have hrec : cfg.record = false := by

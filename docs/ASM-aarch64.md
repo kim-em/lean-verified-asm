@@ -2318,7 +2318,9 @@ a second one below `2^24`, or `movz`/`movk x16` and an extended-register `sub`/`
 `Geometry.prologue` and `epilogue` list the instructions that move `sp` or set `x29` (`Step`),
 each with its operands (the realignment's `Step.realign a k` holds the `x16` computation and
 the mask), and `cfaAt`/`cfaLeaveAt` the CFA after each, so the frame code lowers `Geometry`
-without going back to the configuration. The slot offsets are computed once, in one pass.
+without going back to the configuration. The slot offsets are computed once, in one
+tail-recursive pass, and `geometry` computes the sizes once, so its functions (`slotOff`,
+`bodyFromE`, `gap`, `cfaAt`, …) never walk the slots again.
 
 The layout's theorems hold for every configuration (the module docstring lists them): the
 slots are disjoint, aligned (from the body's `sp`, for every 16-aligned `E`) and inside the body

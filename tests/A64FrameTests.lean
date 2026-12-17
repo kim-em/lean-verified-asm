@@ -293,4 +293,21 @@ def many : FrameConfig := { slots := (List.range 20000).map fun i =>
 #guard (geometry many).slotOff 0 == 0 && (geometry many).slotOff 3 == 8
 #guard (geometry many).slotOff 1 == many.out && many.out == 8 * 6667
 
+-- Every slot's address from the entry `sp`, through one `Geometry`: linear, as `bodyFromE`,
+-- `bodyBase` and `slotOff` close over the precomputed sizes and offset table.
+def manyAddrs (E : Nat) : List Nat :=
+  let g := geometry many
+  (List.range many.slots.length).map fun i => g.bodyFromE E + g.bodyBase + g.slotOff i
+
+#guard (manyAddrs (2 ^ 40)).length == 20000
+#guard (manyAddrs (2 ^ 40)).all fun a => 2 ^ 40 - many.N ≤ a && a < 2 ^ 40
+#guard (manyAddrs (2 ^ 40))[3]! == 2 ^ 40 - many.N + 8
+
+-- About 100000 zero-sized slots (which the check accepts, as they take no bytes): the
+-- placement is tail-recursive, so `layout` needs no stack proportional to the slots.
+def zeros : FrameConfig := { slots := List.replicate 100000 { size := 0 } }
+
+#guard zeros.valid && zeros.N == 16
+#guard (layout zeros).spOffsets.length == 100000 && (layout zeros).spOffsets.all (· == 16)
+
 end A64FrameTests
