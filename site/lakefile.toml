@@ -17,7 +17,7 @@ relaxedAutoImplicit = false
 [[require]]
 name = "verso"
 git = "https://github.com/leanprover/verso.git"
-rev = "v4.37.0"
+rev = "9d8dce8ee988017e005bf4565b4bbefcb3146528"
 
 [[require]]
 name = "lean-verified-asm"
