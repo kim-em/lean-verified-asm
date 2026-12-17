@@ -10,7 +10,7 @@ import CfiRows
 
 The frame code of `AArch64Asm.Frame.Code` (the prologue `Frame.enter`, the epilogues
 `Frame.epilogue` with `last` true and false, and `Geometry.gpSaveProg` on its own) and
-`Frame.vaStart` (`Varargs.startRaw` with a frame's operands) are run in Kraken's AArch64
+`Frame.vaStart` (`Varargs.start` with a frame's operands) are run in Kraken's AArch64
 executable semantics (`Executable.step` at the synthetic layout `Program.fakeLayout`, one
 instruction at a time) from many pseudo-random states and configurations of every shape
 (`LXA_BLOCK_STATES` configurations, default 300, nightly 3000, with a seed varied by
@@ -683,7 +683,7 @@ def negatives : G (List (String × Bool)) := do
     clean := clean && cleanPs.isEmpty
     -- a va_start storing another start's va_list
     let bad ← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot sc fun _ =>
-      startRaw ⟨5, 24⟩ ((g.vaOps slot sc).toOption.map (·.ops) |>.getD default)
+      Varargs.start ⟨5, 24⟩ ((g.vaOps slot sc).toOption.map (·.ops) |>.getD default)
     hits := hits.push !bad.isEmpty
     -- a store outside the region (an extra store of x9 at sp + o)
     hits := hits.push !(← checkVaStart g ctx wins [bodyWindow g ctx] bodyRow s1 slot sc fun p =>

@@ -213,6 +213,13 @@ jobs:
         # declares names in another's namespace (PLAN.md, milestone 13); with self-tests.
         run: scripts/check-layering.sh
 
+      - name: Architecture parity
+        # The parity table tests/parity.txt (milestone 17, step 17.11): every entry point exists
+        # for both architectures or is marked architecture-specific with a reason, and the two
+        # printed signatures agree up to the architecture namespace or the row lists the
+        # difference (scripts/check-parity.py, from the built libraries); with self-tests.
+        run: scripts/check-parity.py --self-test
+
       - name: Audit self-test
         run: scripts/audit-selftest.sh
 
@@ -345,6 +352,13 @@ jobs:
         # The core library `VerifiedAsm` imports nothing architecture-specific, and no library
         # declares names in another's namespace (PLAN.md, milestone 13); with self-tests.
         run: scripts/check-layering.sh
+
+      - name: Architecture parity
+        # The parity table tests/parity.txt (milestone 17, step 17.11): every entry point exists
+        # for both architectures or is marked architecture-specific with a reason, and the two
+        # printed signatures agree up to the architecture namespace or the row lists the
+        # difference (scripts/check-parity.py, from the built libraries); with self-tests.
+        run: scripts/check-parity.py --self-test
 
       - name: Audit self-test
         run: scripts/audit-selftest.sh

@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests", "A64LinkTests", "A64FrameTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ParityShape", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests", "A64LinkTests", "A64FrameTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -66,6 +66,12 @@ name = "ModuleUse"
 srcDir = "tests"
 # SseStepUse imports only X86Asm.Sse.Step, never the builtins.
 globs = ["ModuleUse", "SseStepUse"]
+
+# The architecture-parity shape test (milestone 17, step 17.11): imports `X86Asm` and
+# `AArch64Asm` alone.
+[[lean_lib]]
+name = "ParityShape"
+srcDir = "tests"
 
 [[lean_lib]]
 name = "Encoding"

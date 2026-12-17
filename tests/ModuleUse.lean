@@ -150,3 +150,182 @@ example : (Instr.regular .W64 .W64 .ret false == Instr.regular .W64 .W64 .ret fa
 example : X86Asm.Feature.adx ≠ X86Asm.Feature.bmi2 := by decide
 example : ({ bytes := [0xc3] } : X86Asm.Encode.Fragment) ≠ { bytes := [0x90] } := by decide
 example : X86Asm.Encode.encode (Instr.regular .W64 .W64 .ret false) = .ok { bytes := [0xc3] } := rfl
+
+/-! ## The common entry points, from a downstream module (milestone 17, step 17.11)
+
+Each entry point of the parity table (`tests/parity.txt`, `scripts/check-parity.py`) that a
+consumer builds code or states a proof with, used on both architectures. Each example reduces the
+definition (`decide`, `rfl`, or applying a contract to its arguments), so it fails to elaborate if
+the entry point is missing or its body is hidden (`private`, `@[irreducible]`, not exposed). -/
+
+namespace ParityUse
+
+/-- `long f(long, ...)`. -/
+def sigV : VerifiedAsm.Call.Signature :=
+  { ret := some VerifiedAsm.Call.CType.long, params := [VerifiedAsm.Call.CType.long],
+    variadic := true }
+
+/-! ### x86-64 -/
+
+-- `FrameConfig` and `Frame.layout`: one slot and `%rbx`, below the pushed `%rbx`.
+example : (X86Asm.Frame.layout { slots := [{ size := 8 }], saved := [.rbx] }).frameSize = 16 := by
+  decide
+-- `Frame.function` over a list of parts, with an early return.
+example : (X86Asm.Frame.function { saved := [.rbx] } "f"
+    [.code { prog := ⸨prog| nop ⸩ }, .earlyReturn]).toBool = true := by decide
+-- `Frame.enter`, `leave` and `epilogue` of the default (empty) checked frame.
+example : ((X86Asm.Frame.enter default).prog.length, (X86Asm.Frame.leave default).prog.length,
+    (X86Asm.Frame.epilogue default).prog.length) = (1, 1, 2) := by decide
+-- `Call.classify` of a `Signature`, read through `CallLayout`.
+example : (X86Asm.Call.classify sigV : X86Asm.Call.CallLayout).gpUsed = 1 := by decide
+-- `Varargs.Start.ofSignature`, `StartOps.check`, `Varargs.start` and `StartOps.clobbers`.
+example : X86Asm.Varargs.Start.ofSignature sigV = .ok ⟨8, 48, 0⟩ := rfl
+example : (match X86Asm.Varargs.StartOps.check ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ ⟨.rsp, 16⟩ .rax with
+    | .ok o => ((X86Asm.Varargs.start ⟨8, 48, 0⟩ o).length, (X86Asm.Varargs.StartOps.clobbers o).gprs)
+    | .error _ => (0, [])) = (6, [.rax]) := by decide
+-- `VerifiedAsm.Fragment`'s append, and the core's `Verified.seq` and `Linked.seq`, at x86-64.
+example (f g : X86Asm.Fragment) : (f ++ g).prog = f.prog ++ g.prog := rfl
+example (a b : X86Asm.Verified Unit) (h : a.Chains b) :
+    (VerifiedAsm.Verified.seq a b h).prog = a.prog ++ b.prog := rfl
+example (a b : X86Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b) :
+    (VerifiedAsm.Linked.seq a b hft h).prog = a.prog ++ b.prog := rfl
+-- The resolver instance's resolvers are Kraken's.
+example : VerifiedAsm.ResolverMachine.Resolver X86Asm.machine = SymbolResolver := rfl
+-- `GRun` unfolds to a guarded run.
+example (A : MachineData → Prop) (e : Kraken.Executable Instr ConstExpr) (a b : Int64)
+    (P : MachineData → Prop) (Q : MachineData → MachineData → Prop)
+    (h : VerifiedAsm.GRun X86Asm.machine A e a b P Q) (s : MachineData) (hs : P s) :
+    Eventually (VerifiedAsm.gstep X86Asm.machine A e)
+      (fun st => st.pc = b ∧ Q s st.data) ⟨s, a⟩ := h s hs
+-- `FrameInv` unfolds: DF is clear in the body.
+example (cfg : X86Asm.Frame.FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) (h : X86Asm.Frame.FrameInv cfg e R ra t s) : s.df = false := h.2.2.2.2.1
+example (cfg : X86Asm.Frame.FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64)
+    (t s : MachineData) (h : X86Asm.Frame.FrameInvS cfg e S R ra t s) : s.df = false := h.2.2.2.2.1
+-- The machines' clobber sets are the architectures' `Clobbers`.
+example : X86Asm.machine.Clob = X86Asm.Clobbers := rfl
+example : AArch64Asm.machine.Clob = AArch64Asm.Clobbers := rfl
+-- `FrameConfig.check`/`checked`, `functionWith` (with `endbr64`), the frame blocks as `Verified`
+-- fragments, and `Varargs.spill`.
+example : (X86Asm.Frame.FrameConfig.check { saved := [.rbx] }).toBool = true := by decide
+example : (X86Asm.Frame.FrameConfig.checked {}).toBool = true := by decide
+example : (X86Asm.Frame.functionWith { saved := [.rbx] } "f" [.earlyReturn] { endbr := true }).toBool =
+    true := by decide
+example : (X86Asm.Frame.enterVerified default (by decide)).prog = (X86Asm.Frame.enter default).prog :=
+  rfl
+example : (X86Asm.Frame.leaveVerified default (by decide)).prog = (X86Asm.Frame.leave default).prog :=
+  rfl
+example : (X86Asm.Varargs.spill ⟨8, 48, 0⟩ ⟨.rsp, 0⟩ ".Lskip").length = 16 := by decide
+
+/-! ### AArch64 -/
+
+/-- `nop`. -/
+def a64nop : AArch64Asm.Fragment := { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] }
+
+example : (AArch64Asm.Frame.layout { slots := [{ size := 8 }], saved := [.x19] }).frameBytes =
+    48 := by decide
+example : (AArch64Asm.Frame.function { saved := [.x19] } "f" [.code a64nop, .earlyReturn]).toBool =
+    true := by decide
+example : ((AArch64Asm.Frame.enter default).prog.length, (AArch64Asm.Frame.leave default).prog.length,
+    (AArch64Asm.Frame.epilogue default).prog.length) = (1, 1, 2) := by decide
+example : ((AArch64Asm.Call.classify sigV).map (·.ngrn) : Except AArch64Asm.Call.Unsupported Nat) =
+    .ok 1 := rfl
+example : AArch64Asm.Varargs.Start.ofSignature sigV = .ok ⟨1, 0⟩ := rfl
+example : (match AArch64Asm.Varargs.StartOps.check ⟨.SP, 0⟩ ⟨.SP, 8⟩ ⟨.reg .X29, 16⟩ ⟨.X9, .X10⟩ with
+    | .ok o => ((AArch64Asm.Varargs.start ⟨1, 0⟩ o).length,
+      (AArch64Asm.Varargs.StartOps.clobbers o).xregs)
+    | .error _ => (0, [])) = (9, [.X9]) := by decide
+example (f g : AArch64Asm.Fragment) : (f ++ g).prog = f.prog ++ g.prog := rfl
+example (a b : AArch64Asm.Verified Unit) (h : a.Chains b) :
+    (VerifiedAsm.Verified.seq a b h).prog = a.prog ++ b.prog := rfl
+example (a b : AArch64Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b) :
+    (VerifiedAsm.Linked.seq a b hft h).prog = a.prog ++ b.prog := rfl
+example : VerifiedAsm.ResolverMachine.Resolver AArch64Asm.machine = Kraken.AArch64.SymbolResolver :=
+  rfl
+example (A : Kraken.AArch64.MachineData → Prop) (e : Kraken.AArch64.Executable) (a b : Int64)
+    (P : Kraken.AArch64.MachineData → Prop)
+    (Q : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop)
+    (h : VerifiedAsm.GRun AArch64Asm.machine A e a b P Q) (s : Kraken.AArch64.MachineData)
+    (hs : P s) :
+    Eventually (VerifiedAsm.gstep AArch64Asm.machine A e)
+      (fun st => st.pc = b ∧ Q s st.data) ⟨s, a⟩ := h s hs
+-- `FrameInv` unfolds to `FrameInvS` with the body area owned, and that to its conjuncts.
+example (cfg : AArch64Asm.Frame.FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
+    (t s : Kraken.AArch64.MachineData) (h : AArch64Asm.Frame.FrameInv cfg e R ra t s) :
+    AArch64Asm.SpAligned t := h.1
+-- The stated contracts unfold to their quantified statements, applied to every argument, with
+-- their conclusions' shapes as the expected types: an added argument or premise, or another
+-- conclusion, fails to elaborate.
+example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRule cfg)
+    (cm : VerifiedAsm.CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
+    (before rest : AArch64Asm.Code)
+    [Kraken.WellFormedLayout (AArch64Asm.Link.callUnit before cm nullable sym skip off rest)]
+    (M : AArch64Asm.Link.LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
+    (T : Kraken.Label → Int → Int → Option Int) (e : Nat) (args : List UInt8)
+    (L L' R₀ R₀' : Mem 64 → Prop) (ra : Int64) (t : Kraken.AArch64.MachineData)
+    (Stop : Kraken.AArch64.MachineState → Prop) (Pre : Kraken.AArch64.MachineData → Prop)
+    (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop) : True := by
+  -- Twelve premises, then the run from every call-site state.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
+      ∀ s, Pre s → AArch64Asm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
+        AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
+    h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Pre Mres
+  trivial
+example (s : AArch64Asm.Varargs.Start) (o : AArch64Asm.Varargs.StartOps)
+    (h : AArch64Asm.Frame.StartContract s o)
+    [Kraken.WellFormedLayout (AArch64Asm.Varargs.start s o)] (E va : Int) (gs : List UInt8)
+    (F : Mem 64 → Prop) (hg : gs.length = s.gpSize) : True := by
+  have _ : Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Varargs.start s o) _ _ :=
+    h E va gs F hg
+  trivial
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.EnterContract c)
+    [Kraken.WellFormedLayout (AArch64Asm.Frame.enter c).prog] (e : Nat) (R : Mem 64 → Prop)
+    (ra : Int64) (t : Kraken.AArch64.MachineData) : True := by
+  have _ : _ → _ → Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Frame.enter c).prog _ _ :=
+    h e R ra t
+  trivial
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (h : AArch64Asm.Frame.LeaveContract c)
+    [Kraken.WellFormedLayout (AArch64Asm.Frame.leave c).prog] (e : Nat) (R : Mem 64 → Prop)
+    (ra : Int64) (t : Kraken.AArch64.MachineData) : True := by
+  have _ : Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Frame.leave c).prog _ _ :=
+    h e R ra t
+  trivial
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart)
+    (h : AArch64Asm.Frame.FunctionContract c parts) (before fl after : AArch64Asm.Code)
+    [Kraken.WellFormedLayout (before ++ (fl ++ after))] (Rs : Kraken.AArch64.SymbolResolver)
+    (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
+    (Q : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop)
+    (d : AArch64Asm.Clobbers) (t : Kraken.AArch64.MachineData) (name : String)
+    (ValidEntry : Int64 → Prop) : True := by
+  -- Eight premises, then the run to the return address.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → Eventually _ _ _ :=
+    h before fl after Rs e R R' ra Q d t name ValidEntry
+  trivial
+example (cfg : AArch64Asm.Frame.FrameConfig) (v : AArch64Asm.Frame.VaStart (AArch64Asm.Frame.geometry cfg))
+    (h : AArch64Asm.Frame.FrameStartContract cfg v) [Kraken.WellFormedLayout (AArch64Asm.Frame.vaStart v)]
+    (e : Nat) (S R : Mem 64 → Prop) (ra : Int64) (t : Kraken.AArch64.MachineData) (va : Int)
+    (inBody : Bool) : True := by
+  have _ : Kraken.FragmentSpec AArch64Asm.alignedStep (AArch64Asm.Frame.vaStart v) _ _ :=
+    h e S R ra t va inBody
+  trivial
+
+-- The frame-facing varargs entry points reduce: a variadic frame from its signature, its
+-- geometry, a `va_list` in its slot (`Frame.slotAddr`), the operands from the geometry
+-- (`Frame.vaOps`) and the code (`Frame.vaStart`); and the body's checks (`FnPart.ok`).
+/-- `long f(long, ...)`'s frame, with a 32-byte slot for its `va_list`. -/
+def a64va : Except String AArch64Asm.Frame.CheckedFrameConfig := do
+  (← AArch64Asm.Frame.FrameConfig.ofSignature sigV { slots := [{ size := 32 }] }).checked
+example : (a64va.toOption.map fun c => (c.cfg.start, (AArch64Asm.Frame.geometry c.cfg).N)) =
+    some (some ⟨1, 0⟩, 112) := by decide
+example : (a64va.toOption.map fun c => AArch64Asm.Frame.slotAddr c 0) = some ⟨.SP, 16⟩ := by decide
+example : (match a64va with
+    | .ok c => match AArch64Asm.Frame.vaOps c (AArch64Asm.Frame.slotAddr c 0) ⟨.X9, .X10⟩ with
+      | .ok v => some (v.ops.va, v.ops.save, v.ops.cfa, (AArch64Asm.Frame.vaStart v).length)
+      | .error _ => none
+    | .error _ => none) = some (⟨.SP, 16⟩, ⟨.SP, 56⟩, ⟨.SP, 112⟩, 9) := by decide
+example : (AArch64Asm.Frame.FnPart.ok {} "f" [.code a64nop, .earlyReturn],
+    AArch64Asm.Frame.FnPart.ok { leaf := true } "f"
+      [.code { prog := [AArch64Asm.Emit.ins (.BL (.label "ext"))] }]) = (true, false) := by
+  decide
+
+end ParityUse

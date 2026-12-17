@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Everything audited below, built here, so the script needs no earlier build step: the CLI
 # (for Main), the tools, the test libraries and every harness executable.
-lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
+lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ParityShape ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests PeepholeTests InlineAsmTests \
   DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen pic-harness builtins-gen blocks-gen \
@@ -36,6 +36,7 @@ lake exe audit --theorems-only InlineAsmKrakenDiff
 mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z)
 lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse SseStepUse
+lake exe audit ParityShape
 lake exe audit ProgramTests
 lake exe audit A64ProgramTests A64Printed
 lake exe audit ToyArch ToyElf

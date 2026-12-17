@@ -23,6 +23,7 @@ import InlineAsmTests
 import A64ProgramTests
 import A64EncodeTests
 import A64DecodeTests
+import ParityShape
 
 /-!
 # Test driver (`lake test`)

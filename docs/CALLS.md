@@ -349,13 +349,14 @@ counts), `fpOffset = 48 + 16 × sseUsed`, and `overflowOffset = stackSize`, the 
 stack argument being at `CFA + overflowOffset` (`va_arg` aligns it further for 16-byte types).
 Seven and eight named `long`s both give `gpOffset = 48`, but `overflowOffset` 8 and 16.
 
-- `Varargs.spill s save skip : Program` is the prologue: `movq` of each INTEGER argument
+- `Varargs.spill s save skip : Program` (Kraken's directive list `_root_.Program`, not the
+  sectioned `X86Asm.Program`) is the prologue: `movq` of each INTEGER argument
   register not taken by named parameters to its slot, then, unless `%al` is zero
   (`testb %al, %al; je skip`), `movaps` of each SSE argument register not taken by named
   parameters. Named registers aren't stored, since `va_arg` never reads their slots. It must
   run before anything changes the argument registers or `%al`; `save` must be 16-byte aligned;
   `skip` must be a fresh label. Writes only the save area; clobbers the flags.
-- `Varargs.start s ops : Program` is `va_start`: two `movl` of the offsets and two
+- `Varargs.start s ops : Program` (also `_root_.Program`) is `va_start`: two `movl` of the offsets and two
   `lea`/`movq` pairs for the pointers. `ops : StartOps` holds the `va_list` address `va`, the
   save area `save`, the CFA `cfa` (the address just above the return address, `16(%rbp)` with
   a frame pointer) and a `scratch` register, with proofs that `scratch` is neither the base of
@@ -635,7 +636,7 @@ at 24 and `__vr_offs` at 28 (`VaList`).
   general-purpose save area, `x_NGRN`–`x7` in the `G = 8 × (8 − NGRN)` bytes below the CFA;
   `Geometry.vaOps` takes the `Start` from there.
 - `Varargs.Addr` is a base (`sp` or an `x` register) and an `Int` displacement.
-  `Varargs.StartOps.check va save cfa scratch` makes `startRaw`'s operands: the `va_list`'s address,
+  `Varargs.StartOps.check va save cfa scratch` makes `Varargs.start`'s operands: the `va_list`'s address,
   the save area's start, the CFA and a `Scratch`, a value register `S` and an address register
   `T`, distinct, in `x9`–`x17`, and neither the base of `va`, `save` or `cfa`. `Geometry.vaOps g va
   scratch : Except String (VaStart g)` gives a variadic frame's `Start` (`g.start`) and the
@@ -648,9 +649,10 @@ at 24 and `__vr_offs` at 28 (`VaList`).
   of at least 32 bytes and alignment 8, which `areas_disjoint` keeps apart from the rest of the
   frame. Compute `geometry cfg` once and resolve every slot and `va_list` from it;
   `Frame.vaOps c` and `Frame.slotAddr c` are the one-lookup wrappers for a checked frame.
-- `Frame.vaStart v : Code` is `va_start` for a frame's `VaStart`: `Varargs.startRaw v.start v.ops`.
-  `startRaw s o` is the raw form, for operands not from a frame: nothing checks `s` against
-  `o.save`. It stores `__stack = cfa + stackOffset`, `__gr_top = save + G` (the
+- `Frame.vaStart v : Code` is `va_start` for a frame's `VaStart`: `Varargs.start v.start v.ops`.
+  `Varargs.start s o : Kraken.AArch64.Program` (x86-64's shape: Kraken's directive list, the
+  same type as `Code`, not the sectioned `AArch64Asm.Program`) is the raw form, for operands not
+  from a frame: nothing checks `s` against `o.save`. It stores `__stack = cfa + stackOffset`, `__gr_top = save + G` (the
   CFA), `__vr_top = __gr_top − alignUp(G, 16)`, `__gr_offs = −G` (`movn`, or `movz` for 0) and
   `__vr_offs = 0` (`str wzr`). Milestone 17 saves no FP/SIMD registers, as GCC with
   `-mgeneral-regs-only`, so `va_arg` never reads `__vr_top`; its value is GCC's, not one the ABI

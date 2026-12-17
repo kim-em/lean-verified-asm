@@ -150,4 +150,8 @@ abbrev machine : Machine where
   lift_left p₁ p₂ l hc post init h := @Eventually.append_left p₁ p₂ l hc post init h
   lift_right p₁ p₂ l hc post init h := @Eventually.append_right p₁ p₂ l hc post init h
 
+/-- An AArch64 fragment with a proved contract (`VerifiedAsm.Verified`), as x86-64's
+`X86Asm.Verified`. Its operations (`seq`, `seqFrame`, `weaken`, `comap`) are the core's. -/
+abbrev Verified (G : Type) := VerifiedAsm.Verified machine G
+
 end AArch64Asm
