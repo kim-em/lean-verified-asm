@@ -21,7 +21,8 @@
 #   generator expects (tests/aarch64/abi/gen.py, run into a scratch directory, lists them in
 #   expected-rows.tsv: sizeof, alignof and every named member's offset or bit mask; every
 #   argument of every case; the va_list facts of each variadic case; each result), and a row for
-#   every case it generates (cases.txt), the generator's member items being those of the
+#   every case it generates (cases.txt), one `asm` row per function of narrowcall.c, the
+#   generator's member items being those of the
 #   declarations as c2lean.py parses them;
 # * every `callee` and `retcaller` row (the replay of the located values into the compiled
 #   callee or caller) is `ok`, unless tests/aarch64/abi/unresolved.tsv lists it with its reason
@@ -254,6 +255,15 @@ probed = {k for k in expected.get('layout', set()) if k[0] in decls and k[0] not
           and k[1] not in ('sizeof', 'alignof')}
 for k in sorted(parsed - probed): err(f'gen.py does not probe {k[0]} {k[1]}, a member c2lean.py reads')
 for k in sorted(probed - parsed): err(f'gen.py probes {k[0]} {k[1]}, not a member c2lean.py reads')
+
+# One asm row per function of narrowcall.c, whatever its instructions.
+asmfns = set(re.findall(r'^[A-Za-z_][A-Za-z_ ]*?\b([a-z]_[a-z0-9_]+)\([^;{]*\)\s*\{', open(os.path.join(ABI, 'narrowcall.c')).read(), re.M))
+if not asmfns: err('narrowcall.c: no functions found')
+for d, rows in tsvs.items():
+    have = {k[2] for k in rows if k[0] == 'asm' and k[1] == 'narrowcall'}
+    for f in sorted(asmfns - have): err(f'{d}: no asm row for narrowcall.c function {f}')
+    for f in sorted(have - asmfns): err(f'{d}: asm row for {f}, not a function of narrowcall.c')
+    for k in sorted(k for k in rows if k[0] == 'asm' and k[1] != 'narrowcall'): err(f'{d}: unexpected asm row {k}')
 
 # Every expected row is present, and no other.
 for d, rows in tsvs.items():

@@ -238,6 +238,14 @@ def run : StateT (Array String) IO Unit := do
   -- eightbyte of padding).
   let a4 := Layout.struct .amd64 [.field .float, .field (Layout.struct .amd64 [.field .float]
     (minAlign := 8)) (typeAlign := 4)]
+  -- `typedef struct { float f[4]; } F4; typedef F4 A16 __attribute__((aligned(16)));`:
+  -- `union { A16 a; float p[3]; }` is 16/16 and GCC 14 passes it in `%xmm0`, `%xmm1`; the
+  -- member is over-aligned by its typedef.
+  let f4 := Layout.struct .amd64 [.field (.array .float 4)]
+  let ua := Layout.union .amd64 [.field f4 (typeAlign := 16), .field (.array .float 3)]
+  check "gccRules: union member over-aligned by its typedef"
+    (ua.size == 16 && ua.align == 16 && classifyType ua == [.sse, .sse] &&
+      rules [ua] == [.unionOverAlignedMember])
   check "gccRules: aggregate aligned for its typedef"
     (a4.size == 12 && a4.align == 4 && rules [a4] == [] && classifyType a4 == [.sse, .noClass])
   check "gccRules: unnamed bit-field"

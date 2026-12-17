@@ -119,8 +119,8 @@ probe_replay:
 	ret
 	.size probe_replay, .-probe_replay
 
-/* probe_fakeret: returns with x0-x7 and q0-q7 from probe_retstate; if probe_retind != 0,
-   first copies probe_retind bytes of probe_retmem to [x8]. */
+/* probe_fakeret: returns with x0-x8 and q0-q7 from probe_retstate (x8 poisoned like the rest);
+   if probe_retind != 0, first copies probe_retind bytes of probe_retmem to [x8]. */
 	.globl probe_fakeret
 	.type probe_fakeret, %function
 probe_fakeret:
@@ -144,6 +144,7 @@ probe_fakeret:
 	ldp x2, x3, [x9, #16]
 	ldp x4, x5, [x9, #32]
 	ldp x6, x7, [x9, #48]
+	ldr x8, [x9, #64]	/* x8 too: the caller may not rely on its buffer address surviving */
 	ret
 	.size probe_fakeret, .-probe_fakeret
 	.section .note.GNU-stack,"",%progbits

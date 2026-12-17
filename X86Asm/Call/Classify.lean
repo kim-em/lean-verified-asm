@@ -453,7 +453,10 @@ def CType.gccRules : CType → (abs al : Nat) → List GccRule
 def Member.gccRulesList (k : AggKind) : List Member → (abs : Nat) → List GccRule
   | [], _ => []
   | .field o t a :: ms, abs =>
-      (if k = .union && CType.hasOverAligned t then [.unionOverAlignedMember] else []) ++
+      -- the member itself is over-aligned when its declared (typedef) alignment is above its
+      -- scalars', and so is any aggregate inside it
+      (if k = .union && (a > CType.posAlign t || CType.hasOverAligned t) then [.unionOverAlignedMember]
+        else []) ++
         CType.gccRules t (abs + o) a ++ Member.gccRulesList k ms abs
   | .bitfield _ _ _ w named :: ms, abs =>
       (if w = 0 then [.zeroWidthBitfield] else
