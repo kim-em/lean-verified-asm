@@ -847,8 +847,9 @@ AAPCS64 classifier, `AArch64Asm.Call.classify`. (The `va` rows, the `va_list` af
 * An `asm` row is a function of `tests/aarch64/abi/narrowcall.c` (`narrowTable`), and its
   instructions agree with where `classify` passes each narrow integer and with `valueBits`:
   callers neither extend a narrow argument in its register (`producerRev`: the instruction
-  that produced its value, through register copies) nor store other than its size on the
-  stack (the last store into its slot before the call); callees extend it from exactly its
+  that produced its value, through register copies, a `w` copy of an `x`-width value being a
+  zero-extension) nor store other than its size on the stack (the last store into its slot
+  after the last write to `sp`, writebacks included, with no store elsewhere than `[sp, N]`); callees extend it from exactly its
   value bits (`_Bool`'s 8 included) or load exactly its size; callees do not extend a narrow
   result.
 -/
@@ -1107,16 +1108,50 @@ def parseInsn (s : String) : Insn :=
 def regNum (o : String) : Option Nat :=
   if o.startsWith "w" || o.startsWith "x" then (o.drop 1).toString.toNat? else none
 
-/-- Whether the instruction writes its first operand. -/
+/-- Whether the instruction writes its first operand: not a store (other than the
+store-exclusives, which write their status register), a comparison, a branch or a prefetch. -/
 def Insn.writes (i : Insn) : Bool :=
-  !(i.mn.startsWith "st" || ["tst", "cmp", "cmn", "b", "bl", "br", "blr", "ret", "cbz", "cbnz"].contains i.mn)
+  if i.mn.startsWith "st" then ["stxr", "stlxr", "stxp", "stlxp", "stxrb", "stlxrb", "stxrh",
+    "stlxrh"].contains i.mn
+  else !(i.mn.startsWith "b." || ["tst", "cmp", "cmn", "ccmp", "ccmn", "fcmp", "fcmpe", "fccmp",
+    "fccmpe", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "prfm", "nop"].contains i.mn)
 
-def Insn.writesReg (i : Insn) (r : Nat) : Bool := i.writes && (i.ops.head? >>= regNum) == some r
+/-- The base register of a memory operand `[base]` or `[base, …]`. -/
+def memBase (o : String) : Option String :=
+  if o.startsWith "[" then some (((o.drop 1).toString.splitOn ",").head!.replace "]" "" |>.replace "!" "")
+  else none
+
+/-- The base register an instruction writes back: pre-indexed (`[sp, #-16]!`) or post-indexed
+(`[sp], #16`, a memory operand followed by another operand). -/
+def Insn.writeback (i : Insn) : Option String :=
+  match i.ops.findIdx? (·.startsWith "[") with
+  | some k =>
+      let m := i.ops[k]!
+      if m.endsWith "]!" || k + 1 < i.ops.length then memBase m else none
+  | none => none
+
+/-- The register operands an instruction writes: its first operand (`Insn.writes`), the second
+of a load pair, a written-back base register, and, for a call, the registers it may clobber
+(`x0`–`x18`, `x30`, given as `x`). -/
+def Insn.written (i : Insn) : List String :=
+  (if i.writes then i.ops.take 1 else []) ++
+  (if ["ldp", "ldnp", "ldpsw", "ldxp", "ldaxp"].contains i.mn then (i.ops.drop 1).take 1 else []) ++
+  i.writeback.toList ++
+  (if i.mn == "bl" || i.mn == "blr" then (List.range 19 ++ [30]).map (s!"x{·}") else [])
+
+/-- The operand of `i` that writes register `r`, if any. -/
+def Insn.writesRegOp (i : Insn) (r : Nat) : Option String :=
+  i.written.find? (regNum · == some r)
+
+def Insn.writesReg (i : Insn) (r : Nat) : Bool := (i.writesRegOp r).isSome
 
 def Insn.readsReg (i : Insn) (r : Nat) : Bool :=
-  ((if i.writes then i.ops.drop 1 else i.ops).any fun o => regNum o == some r)
+  ((if i.writes then i.ops.drop 1 else i.ops).any fun o => regNum o == some r) ||
+    (i.ops.any fun o => (memBase o >>= regNum) == some r)
 
-def Insn.writesSp (i : Insn) : Bool := i.writes && i.ops.head? == some "sp"
+/-- Whether the instruction writes `sp`: as its destination, or by a pre- or post-indexed
+writeback. -/
+def Insn.writesSp (i : Insn) : Bool := i.written.contains "sp"
 
 /-- The `[sp]` or `[sp, N]` offset of a memory operand. -/
 def spOffset (o : String) : Option Nat :=
@@ -1180,16 +1215,25 @@ def Insn.copySource (i : Insn) : Option Nat :=
   | _, _ => none
 
 /-- The instruction that produced the value in register `r` at the end of the instructions
-`rev`, given last first: the last one writing `r`, followed back through register copies
-(`Insn.copySource`) to the instruction that wrote the register copied. A copy of a register
-nothing before writes (an incoming argument) is that copy. -/
-def producerRev : List Insn → Nat → Option Insn
+`rev`, given last first, with the extension it applies (`Insn.extension`): the last one writing
+`r`, followed back through register copies (`Insn.copySource`) to the instruction that wrote
+the register copied. A `w` copy of a value produced at `x` width (or of a register nothing
+before writes, an incoming argument) zero-extends its low 32 bits, so it is the producer, as
+the extension `(32, false)`; an `x` copy, or a `w` copy of a value produced at `w` width, is
+transparent. An `x` copy of a register nothing before writes is that copy. -/
+def producerRev : List Insn → Nat → Option (Insn × Option (Nat × Bool))
   | [], _ => none
   | i :: is, r =>
       if i.writesReg r then
         match i.copySource with
-        | some src => (producerRev is src).getD i
-        | none => some i
+        | some src =>
+            let w := (i.writesRegOp r).any (·.startsWith "w")
+            match producerRev is src with
+            | some (j, e) =>
+                if w && !(j.writesRegOp src).any (·.startsWith "w") then some (i, some (32, false))
+                else some (j, e)
+            | none => some (i, if w then some (32, false) else none)
+        | none => some (i, i.extension)
       else producerRev is r
 
 /-- The bytes a register operand holds. -/
@@ -1236,10 +1280,14 @@ def asmFailures (fn text : String) (f : NarrowFn) : List String :=
           | .regs [r] =>
               match producerRev pre.reverse r with
               | none => some s!"{fn}: x{r} is not set"
-              | some i => if n < 8 && i.extension.isSome
+              | some (i, e) => if n < 8 && e.isSome
                   then some s!"{fn}: the caller extends x{r} ({i.mn})" else none
           | .stack off =>
-              -- the last store into the slot's bytes is the one the call sees
+              -- the last store into the slot's bytes is the one the call sees; a store this
+              -- does not locate (not at `[sp, N]`) could be into the slot
+              match tail.find? (fun i => i.mn.startsWith "st" && i.storeRange.isNone) with
+              | some i => some s!"{fn}: a store not at [sp, N] before the call ({i.mn} {i.ops})"
+              | none =>
               match tail.reverse.find? (·.storesInto off n) with
               | some i => if i.movesAt true false n off then none
                   else some s!"{fn}: the last store into [sp, {off}] is not {n} bytes ({i.mn})"
@@ -1271,7 +1319,7 @@ def asmFailures (fn text : String) (f : NarrowFn) : List String :=
       if l.ret != .regs [0] then [s!"{fn}: the result is not in x0"] else
       match producerRev insns.reverse 0 with
       | none => [s!"{fn}: x0 is not set"]
-      | some i => if i.extension.isSome then [s!"{fn}: the callee extends its result ({i.mn})"] else []
+      | some (i, e) => if e.isSome then [s!"{fn}: the callee extends its result ({i.mn})"] else []
 
 /-! ### Reading the tables -/
 
@@ -1391,6 +1439,46 @@ def run : StateT (Array String) IO Unit := do
     asmFailures "c_stack" (text "str x3, [sp]; strb w1, [sp]; ") fn == [] &&
     asmFailures "c_stack" (text "strb w1, [sp]; str x3, [sp]; ") fn != [] &&
     asmFailures "c_stack" (text "strb w1, [sp]; stp x3, x4, [sp]; ") fn != []
+
+/-! ## The checker's own cases (Codex round 3) -/
+
+-- An `sp` writeback ends the stores the call sees, and a store not at `[sp, N]` is rejected
+-- (`c_stack`, its register arguments set to 0).
+#guard
+  let fn := NarrowFn.caller "k_stack" (List.replicate 8 .long ++ [.char, .short, .int])
+  let text (extra : String) :=
+    "sub sp, sp, #48; " ++ String.join ((List.range 8).map (s!"mov x{·}, 0; ")) ++
+      s!"str w2, [sp, 16]; strb w1, [sp]; strh w2, [sp, 8]; {extra}bl k_stack"
+  asmFailures "c_stack" (text "") fn == [] &&
+    asmFailures "c_stack" (text "stp x29, x30, [sp, #-16]!; ") fn != [] &&
+    asmFailures "c_stack" (text "str x3, [sp], #16; ") fn != [] &&
+    asmFailures "c_stack" (text "str x3, [x29, -32]; ") fn != [] &&
+    asmFailures "c_stack" (text "stp x29, x30, [sp, 32]; ") fn == []
+#guard (parseInsn "stp x29, x30, [sp, #-16]!").writesSp && (parseInsn "ldp x29, x30, [sp], 16").writesSp &&
+  !(parseInsn "stp x29, x30, [sp, 32]").writesSp && (parseInsn "add sp, sp, 48").writesSp
+
+-- A `w` copy of a value produced at `x` width zero-extends it; of one produced at `w` width it
+-- is a copy. The second register of a load pair, a call and a written-back base are writes;
+-- a test-and-branch is not.
+#guard asmFailures "c_u32" "add x1, x0, x1; mov w0, w1; b k_u32" (.caller "k_u32" [uint]) != []
+#guard asmFailures "c_u32" "add w1, w0, w1; mov w0, w1; b k_u32" (.caller "k_u32" [uint]) == []
+#guard asmFailures "c_u32" "mov w0, w1; b k_u32" (.caller "k_u32" [uint]) != []
+#guard asmFailures "c_u32" "mov x0, x1; b k_u32" (.caller "k_u32" [uint]) == []
+#guard asmFailures "r_s32" "add x1, x0, x1; mov w0, w1; ret" (.result .int) != []
+#guard asmFailures "r_s32" "add w1, w0, w1; mov w0, w1; ret" (.result .int) == []
+#guard asmFailures "c_s8" "sxtb x0, w1; ldp x2, x0, [x3]; b k_s8" (.caller "k_s8" [.char]) == []
+#guard asmFailures "c_s8" "sxtb x0, w1; bl g; b k_s8" (.caller "k_s8" [.char]) == []
+#guard asmFailures "c_s8" "sxtb x0, w1; ldr x2, [x0], 8; b k_s8" (.caller "k_s8" [.char]) == []
+#guard asmFailures "c_s8" "sxtb x0, w1; tbz w0, 3, .L1; b k_s8" (.caller "k_s8" [.char]) != []
+
+-- `CType.wf` checks a bit-field's declared alignment; every probed type is well formed.
+#guard
+  let t (a : Nat) : CType := .agg .struct 16 1 [.bitfield .b16 true 0 3 true a] 1
+  !(t 0).wf && !(t 3).wf && (t 8).wf && (t 16).wf
+#guard layoutTable.all (·.2.2.1.ctype.wf)
+
+-- A mask field that selects an array element (`*a[1]` of `struct { float a[2]; }`).
+#guard pathMask (st [F "a" (.array .float 2 0)]) [0, 1] == some 0xf0
 
 /-! ## Fixed cases (plan step 17.2) -/
 

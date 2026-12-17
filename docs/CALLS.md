@@ -49,7 +49,7 @@ classifier never recomputes them:
   and `align` *(GCC)*; they are kept as members so that `gccRules` can report them. GNU empty
   structures have size 0.
 - `CType.wf` checks the structural conditions (power-of-two alignments and natural
-  alignments, sizes multiples of both, members inside their aggregate; the alignment and the
+  alignments, members' declared alignments included, sizes multiples of both, members inside their aggregate; the alignment and the
   natural alignment need not divide each other, since an `aligned` typedef can lower the
   alignment below the natural one). The classifier is total, but only meaningful
   on well-formed types.
@@ -593,8 +593,11 @@ GCC's locations hard-coded.
 - An `asm` row is a function of `narrowcall.c` (`narrowTable`, which the script checks against
   the file). For a call, each narrow argument's register is not extended before the call (the
   instruction that produced its value, followed back through register copies, is not an
-  extension), and each stack argument's slot is last stored before the call with exactly its
-  size at its `classify` offset (no later store overlaps it); for a callee,
+  extension; a `w` copy of a value produced at `x` width zero-extends it, so it counts as one),
+  and each stack argument's slot is last stored before the call with exactly its size at its
+  `classify` offset (no later store overlaps it). The stores counted are those after the last
+  write to `sp`, pre- and post-indexed writebacks included, and any store among them not at
+  `[sp, N]` fails the row, since it could be into a slot; for a callee,
   each narrow register argument is first extended from exactly its value bits (`_Bool`'s 8),
   and each stack argument is loaded with exactly its size; a narrow result is not extended
   (followed back through register copies as for a call).

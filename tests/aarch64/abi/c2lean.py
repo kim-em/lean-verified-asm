@@ -119,25 +119,38 @@ def mem(m):
     ta=f' (typeAlign := {bt[2]})' if bt[2] else ''
     return f'B "{n}" .{base[1]} {"true" if base[2] else "false"} {w}{ta}'
 def maskpath(agg,f):
-    # The path of mask field f in the aggregate agg (c2lean's parse), or [] for the whole object.
+    # The path of mask field f in the aggregate agg (c2lean's parse), or [] for the whole object:
+    # `*F` sets a field or an array element F whole, `=F` a bit-field; F is a member name followed
+    # by `.member` and `[index]` steps (`*s.a`, `*e[0].a`, `*a[0]`).
     if f in ('*','b'): return []
-    assert f[0] in '*=', f
-    toks=re.findall(r'([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]|(\.)',f[1:])
-    assert ''.join(a or (f'[{b}]' if b else '.') for a,b,_ in toks)==f[1:], f
+    assert f[0] in '*=' and re.fullmatch(r'[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*',f[1:]), f
     bt=('agg',agg); path=[]; last=None
-    for name,idx,dot in toks:
-        if dot: continue
+    for name,idx in re.findall(r'([A-Za-z_]\w*)|\[(\d+)\]',f[1:]):
         if idx:
-            assert bt[0]=='arr' and int(idx)<bt[2], (f,bt); path.append(int(idx)); bt=bt[1]; last=None
+            assert bt[0]=='arr' and int(idx)<bt[2], (f,bt); path.append(int(idx)); bt=bt[1]; last='elem'
             continue
-        assert bt[0]=='agg', (f,bt)
+        assert last in (None,'fld','elem') and bt[0]=='agg', (f,bt)
         kind,ms,_,_=bt[1]
         # a union lays out no member for a flexible array member
         ms=[x for x in ms if not (kind=='un' and x[0]=='flex')]
         i=[k for k,x in enumerate(ms) if x[1]==name]; assert len(i)==1, (f,name)
-        path.append(i[0]); last=ms[i[0]]; bt=last[2]
-    assert last is not None and (last[0]=='bf')==(f[0]=='='), f
+        path.append(i[0]); last=ms[i[0]][0]; bt=ms[i[0]][2]
+    # a flexible array member has no size to set, and only a bit-field is assigned
+    assert last in (('bf',) if f[0]=='=' else ('fld','elem')), f
     return path
+# maskpath's own cases
+_t=lambda b: P(b+' ').agg()
+assert maskpath(_t('struct { float a[2]; }'),'*a[1]')==[0,1]
+assert maskpath(_t('struct { char c; struct { long a; } e[2]; }'),'*e[1].a')==[1,1,0]
+assert maskpath(_t('union { struct { float a, b; } s; float c[2]; }'),'*s.b')==[0,1]
+assert maskpath(_t('struct { char c; int f : 3; }'),'=f')==[1]
+for _b,_f in [('struct { char c; int f : 3; }','*f'),('struct { char c; int f; }','=f'),
+              ('struct { float a[2]; }','*a[2]'),('struct { float a[2]; }','*a.b'),
+              ('struct { char c; char t[]; }','*t'),('struct { float a[2]; }','*a[0]x'),
+              ('struct { float a[2]; }','*a..b')]:
+    try: maskpath(_t(_b),_f)
+    except AssertionError: continue
+    raise Exception(('maskpath accepts',_b,_f))
 for l in lines:
     m=re.fullmatch(r'typedef (.*) t_([A-Za-z0-9_]+);\n',l); body,name=m.groups()
     c=body.replace('long_a16_t','long_a16')

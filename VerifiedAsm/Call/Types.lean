@@ -200,7 +200,8 @@ abbrev complexLongDouble : CType := .scalar .complexLongDouble
 def isPow2 (n : Nat) : Bool := n > 0 && n &&& (n - 1) == 0
 
 mutual
-/-- Structural well-formedness: alignments and natural alignments are powers of two, aggregate
+/-- Structural well-formedness: alignments and natural alignments, members' declared alignments
+(`Member.field`'s, `Member.bitfield`'s and `Member.flexible`'s `align`) included, are powers of two, aggregate
 sizes are multiples of both (which need not divide each other: an `aligned` typedef lowers the
 alignment, an `aligned` attribute raises it), and every member lies inside its aggregate. The
 classifier is total, but its result is only meaningful for well-formed types. -/
@@ -213,8 +214,8 @@ def wfMembers (sz : Nat) : List Member → Bool
   | [] => true
   | .field off t a aa :: ms =>
       wf t && isPow2 a && (aa == 0 || isPow2 aa) && off + t.size ≤ sz && wfMembers sz ms
-  | .bitfield u _ bo w _ _ :: ms =>
-      w ≤ 8 * u.bytes && bo + w ≤ 8 * sz && wfMembers sz ms
+  | .bitfield u _ bo w _ a :: ms =>
+      isPow2 a && w ≤ 8 * u.bytes && bo + w ≤ 8 * sz && wfMembers sz ms
   | .flexible off e a aa :: ms =>
       wf e && isPow2 a && (aa == 0 || isPow2 aa) && off ≤ sz && wfMembers sz ms
 end
