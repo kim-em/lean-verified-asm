@@ -61,8 +61,9 @@ label with an addend, not a literal or `.`-relative displacement, and no other k
 since a non-`.L` label can be preempted or replaced at link time while `as` keeps no `.L` name
 in the symbol table); no data (`Directive.byteArray`, `Directive.word`) is in a code part, since
 data executed as code would bypass the other rules; no `br`, `ret`, `retaa` or `retab` is in a
-code part (the body leaves only through the generated epilogues); and in a leaf configuration no
-call (`isCall`: `bl`, `blr`, `blr` of a TLS descriptor) is in the body. A code part is a
+code part (the body leaves only through the generated epilogues); no CFI directive is in a code
+part, so the row at each generated epilogue is the one `Geometry` predicts; and in a leaf
+configuration no call (`isCall`: `bl`, `blr`, `blr` of a TLS descriptor) is in the body. A code part is a
 `Fragment`, a list of Kraken directives, so it cannot switch section or hold the core's
 `.zero`/`.align` items. That a recordless body keeps `x30` is a contract obligation (milestone
 17, step 17.5), not checked here.
@@ -201,8 +202,23 @@ def stepProg : Step → Code
 def piece (c : Code) (d : List CfiDirective := []) : Fragment :=
   { prog := c, cfi := d.map (c.length, ·) }
 
-/-- One fragment after another, for a list. -/
-def concat (l : List Fragment) : Fragment := l.foldl (· ++ ·) { prog := [] }
+/-- Fragments one after another, in one pass: each fragment's directives and CFI are copied
+once, its CFI shifted by the running length (as `++` does, without rebuilding the prefix). -/
+def concat (l : List Fragment) : Fragment := Id.run do
+  let mut prog : Array Directive := #[]
+  let mut cfi : Array (Nat × CfiDirective) := #[]
+  let mut xregs : Array XReg := #[]
+  let mut sp := false
+  let mut nzcv := false
+  for f in l do
+    let n := prog.size
+    cfi := f.cfi.foldl (fun a (k, d) => a.push (k + n, d)) cfi
+    prog := f.prog.foldl Array.push prog
+    xregs := f.clobbers.xregs.foldl Array.push xregs
+    sp := sp || f.clobbers.sp
+    nzcv := nzcv || f.clobbers.nzcv
+  return { prog := prog.toList, cfi := cfi.toList,
+           clobbers := { xregs := xregs.toList, sp, nzcv } }
 
 /-- The CFI for a change of the CFA rule from `a` to `b`: `.cfi_def_cfa` when the register
 changes, `.cfi_def_cfa_offset` when only the offset does, nothing otherwise. -/
@@ -315,22 +331,35 @@ def leaveClobbers : Clobbers :=
 
 end Geometry
 
+namespace Geometry
+
+variable (g : AArch64Asm.Frame.Geometry)
+
+/-- The prologue fragment of the geometry. -/
+def enter : Fragment := { prog := g.enterProg, cfi := g.enterCfi, clobbers := g.enterClobbers }
+
+/-- The epilogue fragment of the geometry, without the `ret`. -/
+def leave : Fragment := { prog := g.leaveProg, cfi := g.leaveCfi, clobbers := g.leaveClobbers }
+
+/-- The epilogue and `ret`; unless `last`, bracketed by `.cfi_remember_state` and
+`.cfi_restore_state`. -/
+def epilogueFrag (last : Bool := true) : Fragment :=
+  let f := g.leave ++ { prog := [retInstr] }
+  if last then f
+  else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
+
+end Geometry
+
 /-- The prologue fragment, for a checked configuration. -/
-def enter (c : CheckedFrameConfig) : Fragment :=
-  let g := geometry c.cfg
-  { prog := g.enterProg, cfi := g.enterCfi, clobbers := g.enterClobbers }
+def enter (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).enter
 
 /-- The epilogue fragment, without the `ret` (for a checked configuration). -/
-def leave (c : CheckedFrameConfig) : Fragment :=
-  let g := geometry c.cfg
-  { prog := g.leaveProg, cfi := g.leaveCfi, clobbers := g.leaveClobbers }
+def leave (c : CheckedFrameConfig) : Fragment := (geometry c.cfg).leave
 
 /-- The epilogue and `ret`. Unless it is the function's last, the unwind state is saved before
 it and restored after it, so the code that follows it unwinds as the body does. -/
 def epilogue (c : CheckedFrameConfig) (last : Bool := true) : Fragment :=
-  let f := leave c ++ { prog := [retInstr] }
-  if last then f
-  else { f with cfi := (0, .rememberState) :: f.cfi ++ [(f.prog.length, .restoreState)] }
+  (geometry c.cfg).epilogueFrag last
 
 /-! ## Functions -/
 
@@ -381,9 +410,17 @@ def directiveProblem (leaf : Bool) (defs : Std.HashSet Kraken.Label) :
       | some _ =>
         some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
 
-/-- The first problem of a part, if any. -/
+/-- The first problem of a part, if any: a directive's (`directiveProblem`), or CFI. A code part
+carries no CFI directive: the frame code's rows are the whole function's, so the row at every
+`earlyReturn` and at the final epilogue is the body's row `Geometry` predicts, which the
+generated epilogue starts from. (Body CFI that changed the row, such as
+`.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame pointer, would
+leave the epilogue's rules wrong: its reload of `x29` would then move the CFA.) -/
 def problem? (leaf : Bool) (defs : Std.HashSet Kraken.Label) : FnPart → Option String
-  | .code f => f.prog.findSome? (directiveProblem leaf defs)
+  | .code f => match f.prog.findSome? (directiveProblem leaf defs), f.cfi with
+    | some e, _ => some e
+    | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+    | none, [] => none
   | .earlyReturn => none
 
 /-- The labels a body defines. -/
@@ -404,15 +441,19 @@ end FnPart
 obligations (`FnPart.ok`). -/
 def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) := do
-  let c ← cfg.checked
+  let _ ← cfg.checked
   let defs := FnPart.bodyLabels parts
   for p in parts do
     if let some e := p.problem? cfg.leaf defs then throw s!"Frame.function {name}: {e}"
-  let body := concat <| parts.map fun
-    | .code f => f
-    | .earlyReturn => epilogue c (last := false)
-  return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++
-    (enter c ++ body ++ epilogue c).items ++ [.cfi .endproc]
+  -- One geometry, and one early epilogue, for the whole function; the parts are flattened
+  -- into items in one pass.
+  let g := geometry cfg
+  let early := (g.epilogueFrag (last := false)).items
+  let body := parts.foldl (init := (#[] : Array Item)) fun acc p => match p with
+    | .code f => f.items.foldl Array.push acc
+    | .earlyReturn => early.foldl Array.push acc
+  return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++ g.enter.items ++
+    body.toList ++ g.epilogueFrag.items ++ [.cfi .endproc]
 
 end Frame
 

@@ -483,8 +483,8 @@
       `Geometry.enterProg`/`leaveProg` with `enterCfi`/`leaveCfi`, `enterClobbers` and
       `leaveClobbers`; `Frame.enter`, `Frame.leave`, `Frame.epilogue (last := false)`; and
       `FnPart`, `FnPart.ok` and `Frame.function`, with the plan's control-flow obligations
-      (branches only to `.L` labels of the body, no data in code, no returns, no calls in a
-      leaf). `AArch64Asm.Fragment` abbreviates the core's `Fragment aarch64 Clobbers`.
+      (branches only to `.L` labels of the body, no data or CFI in code, no returns, no calls
+      in a leaf). `AArch64Asm.Fragment` abbreviates the core's `Fragment aarch64 Clobbers`.
     - New `tests/CfiRows.lean`: the CFI row interpreter, moved out of
       `tests/BlockInvariantsTests.lean` and taking the CIE row; the x86-64 test uses it with
       its CIE, unchanged.

@@ -617,6 +617,8 @@ structure St where
   sp : V := .ptr 0
   regs : Array V := (Array.range 31).map (V.entry ·)
   mem : List (Int × V) := []
+  /-- Each realignment `and sp, x16, #m` run, as `(o, m)` with `x16 = E + o`. -/
+  realigns : List (Int × Int) := []
   deriving Inhabited
 
 def St.get (s : St) (r : XReg) : V := s.regs.getD (num r) .junk
@@ -680,8 +682,8 @@ def exec (s : St) : Kraken.AArch64.Directive → Except String St
     | .MOVK (.low (.reg r) _) (.int64 v) sh => match s.get r with
       | .num n => return s.set r (.num (movk n v.toInt.toNat (shiftOf sh)))
       | _ => throw "movk of an unknown register"
-    | .AND_i (.low .SP _) (.low (.reg r) _) (.int64 _) => match s.get r with
-      | .ptr _ => return { s with sp := .rel 0 }
+    | .AND_i (.low .SP _) (.low (.reg r) _) (.int64 m) => match s.get r with
+      | .ptr o => return { s with sp := .rel 0, realigns := s.realigns ++ [(o, m.toInt)] }
       | _ => throw "the realignment of a register that is not a known offset from E"
     | .STP a b addr => do
       let (o, sp) ← spAccess s addr
@@ -755,20 +757,31 @@ def aCie : Row := runChecked.aCie
 /-- The registers whose value differs between `a` and `b`. -/
 def changed (a b : St) : List XReg := xregs.filter fun r => !(a.get r == b.get r)
 
-/-- The frame code of `cfg`, checked: the prologue's rows and its effect as `Geometry` predicts
-(the record, the saved registers and the general-purpose save area at their slots, `sp` at `B`,
+/-- Representative 16-aligned entry `sp`s: one of each residue modulo a page (`2 ^ 12`, the
+largest slot alignment), above any frame. -/
+def entries : List Nat := (List.range 256).map fun j => 2 ^ 40 + 16 * j
+
+/-- `and` of `x` with the 64-bit pattern of `m`. -/
+def andMask (x : Nat) (m : Int) : Nat := x &&& (m % 2 ^ 64).toNat
+
+/-- The prologue `en` of `cfg`, checked: its rows, and its effect as `Geometry` predicts (the
+record, the saved registers and the general-purpose save area at their slots, `sp` at `B`,
 `x29` at `E − fpToCfa`, the CFA `cfaAt`, memory written only in `[E − N, E)`, only its clobbers
-changed); then, after a body that clobbers every saved register (and `x29` without a frame
-pointer, `x30` with a record), the epilogue's rows, every register restored, `sp` back at `E`,
-no memory written, only its clobbers changed; and an early epilogue's rows end as the body's. -/
-def frameProblems (cfg : FrameConfig) : Except String Unit := do
-  let c ← cfg.checked
+changed). In a
+realigned frame, its one `and sp, x16, #m`, evaluated at every representative entry `sp` `E`
+(`entries`) with `x16 = E + o` as executed, gives `Geometry.bodyFromE E`. -/
+def enterProblems (cfg : FrameConfig) (en : AArch64Asm.Fragment) :
+    Except String (St × Row) := do
   let g := geometry cfg
-  let en := Frame.enter c
   let (s, bodyRow) ← runChecked aCie en {}
   -- As `Geometry` predicts.
   unless s.sp == (if g.shape == .realigned then .rel 0 else .ptr (-(g.N : Int))) do
     throw "sp in the body"
+  if g.shape == .realigned then
+    let [(o, m)] := s.realigns | throw "not exactly one realignment"
+    unless entries.all fun E => andMask (E + o).toNat m == g.bodyFromE E do
+      throw "the realigned sp is not Geometry.bodyFromE"
+  else unless s.realigns.isEmpty do throw "a realignment in a frame that is not realigned"
   let cfa := g.cfaAt g.prologue.length
   unless bodyRow.cfaReg == cfa.reg && bodyRow.cfaOff == cfa.offset do throw "the body's CFA"
   for (r, k) in g.saveSlots do
@@ -783,6 +796,16 @@ def frameProblems (cfg : FrameConfig) : Except String Unit := do
     unless s.get .X29 == .ptr (-(f : Int)) do throw "x29 in the body"
   unless s.mem.all fun (o, _) => -(g.N : Int) ≤ o && o < 0 do throw "a write outside the frame"
   unless (changed {} s).all (en.clobbers.xregs.contains ·) do throw "the prologue's clobbers"
+  return (s, bodyRow)
+
+/-- The frame code of `cfg`, checked: the prologue (`enterProblems`); then, after a body that
+clobbers every saved register (and `x29` without a frame pointer, `x30` with a record), the
+epilogue's rows, every register restored, `sp` back at `E`, no memory written, only its clobbers
+changed; and an early epilogue's rows end as the body's. -/
+def frameProblems (cfg : FrameConfig) : Except String Unit := do
+  let c ← cfg.checked
+  let g := geometry cfg
+  let (s, bodyRow) ← enterProblems cfg (Frame.enter c)
   -- The body clobbers what it may.
   let clob := g.saveSlots.map (·.1.xreg) ++
     (if g.recordFromE.isSome then [.X30] else []) ++
@@ -854,6 +877,53 @@ def leaveWith (cfg : FrameConfig) (m : List (Nat × CfiDirective) → List (Nat 
 #guard leaveWith twoFp id
 #guard !leaveWith twoFp (·.filter fun | (_, .restore 19) => false | _ => true)
 #guard !leaveWith twoFp (·.filter fun | (_, .restore 30) => false | _ => true)
+
+-- The realignment is evaluated: `realignedPage`'s mask `-4096` passes, and `-32` (which still
+-- assembles) is caught, as is a wrong source offset.
+def withAnd (f : AArch64Asm.Fragment) (g : Kraken.AArch64.Directive → Kraken.AArch64.Directive) :
+    AArch64Asm.Fragment := { f with prog := f.prog.map g }
+def realignOk (cfg : FrameConfig) (g : Kraken.AArch64.Directive → Kraken.AArch64.Directive) :
+    Bool := (enterProblems cfg (withAnd (Frame.enter (ck cfg)) g)) matches .ok _
+#guard realignOk realignedPage id
+#guard !realignOk realignedPage fun
+  | .instr ⟨.W64, .AND_i d r _⟩ => ins (.AND_i d r (.int64 (-32)))
+  | d => d
+#guard !realignOk realignedPage fun
+  | .instr ⟨.W64, .SUB_e (.low (.reg .X16) _) a (.imm _)⟩ =>
+    ins (.SUB_e (.low (.reg .X16) .W64) a (.imm { imm := .int64 4096, shift := .S0 }))
+  | d => d
+
+/-! ### Many parts and early returns -/
+
+-- 4000 parts, half of them early returns, in a frame of 20000 slots: the parts are flattened in
+-- one pass, and the geometry and the early epilogue are built once.
+def manyParts : List Frame.FnPart :=
+  (List.range 2000).flatMap fun _ => [code [nop], .earlyReturn]
+#guard match Frame.function many "f" manyParts with
+  | .ok items =>
+    let early := (Frame.epilogue (ck many) (last := false)).items.length
+    items.length == 2 + (Frame.enter (ck many)).items.length + 2000 * (1 + early) +
+      (Frame.epilogue (ck many)).items.length + 1
+  | .error _ => false
+
+/-! ### Body CFI -/
+
+-- Codex's example: a frame without a frame pointer whose body copies `sp` to `x29` and moves
+-- the CFA to it. Its rows are right in the body, but the epilogue's reload of `x29` would then
+-- move the CFA; `Frame.function` refuses any CFI directive in a code part.
+def fpCopyFrag : AArch64Asm.Fragment :=
+  { prog := [ins (.ADD_e (.low (.reg .X29) .W64) (.low .SP .W64)
+      (.imm { imm := .int64 0, shift := .S0 }))],
+    cfi := [(1, .defCfaRegister 29)] }
+def fpCopy : Frame.FnPart := .code fpCopyFrag
+#guard callerLocal.fp == false && refused callerLocal [fpCopy]
+#guard refused callerLocal [code [nop], .earlyReturn, fpCopy]
+-- Any CFI directive, even one that leaves the row as it is.
+#guard [CfiDirective.defCfaOffset 32, .offset 19 (-8), .restore 19, .rememberState,
+    .restoreState, .adjustCfaOffset 0].all fun d =>
+  refused callerLocal [.code { prog := [nop], cfi := [(0, d)] }]
+-- The same body without the CFI is accepted.
+#guard !refused callerLocal [.code { fpCopyFrag with cfi := [] }]
 
 /-! ### The printed shapes (`tests/aarch64/printed.sh`) -/
 

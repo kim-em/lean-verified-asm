@@ -2377,7 +2377,8 @@ NZCV.
 
 **Functions** (`Frame.function cfg name parts`). The body is a list of `FnPart`s, `code f` and
 `earlyReturn`, which becomes `Frame.epilogue c (last := false)`; the result is `name:`,
-`.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`.
+`.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`. It
+computes the geometry and the early epilogue once, and flattens the parts in one pass.
 `Frame.function` refuses a configuration `FrameConfig.check` refuses, and a body that breaks its
 control-flow obligations (`FnPart.ok`):
 * every direct branch (`b`, `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`) targets exactly a `.L` local
@@ -2391,6 +2392,10 @@ control-flow obligations (`FnPart.ok`):
   as `ret`. A code part is a `Fragment`, so it cannot switch section or hold `.zero` or `.align`;
   read-only data goes in its own section, outside the function;
 * no `br`, `ret`, `retaa` or `retab`: the body leaves only through the generated epilogues;
+* no CFI directive in a code part: the frame code's rows are the whole function's, so every
+  generated epilogue starts from the body row `Geometry` predicts. (Body CFI that moved the CFA,
+  such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame
+  pointer, would be right in the body but wrong after the epilogue reloads `x29`.)
 * in a leaf configuration, no call (`isCall`: `bl`, `blr` and the TLS descriptor call), so no
   `CodeModel.call` sequence either.
 
