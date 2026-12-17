@@ -604,7 +604,8 @@ def r64 (r : Reg64) : Reg .W64 := .low r .W64
 /-- The assembly of variadic function `vfun{k}`: frame, save area at `-176(%rbp)`, two
 `va_list`s at `-200(%rbp)` and `-224(%rbp)`, the hidden return pointer saved at `-232(%rbp)`. -/
 def vfunItems (mutated : Bool) (k : Nat) (g : GSig) : List (X86Asm.Item) :=
-  let st := Start.ofSignature g.sig
+  -- x86-64's `Start.ofSignature` never fails (`Start.ofSignature_ok`).
+  let st := (Start.ofSignature g.sig).toOption.getD default
   let st := if mutated then { st with gpOffset := st.gpOffset + 8 } else st
   let sret := (classify g.sig).sret
   let rbp : Addr := ⟨.rbp, 0⟩

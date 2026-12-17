@@ -6,6 +6,7 @@ module
 
 public import X86Asm.Call.Properties
 public import Kraken.X64.Syntax
+public import X86Asm.Verified
 
 /-!
 # Variadic functions: the register save area and `va_start`
@@ -67,20 +68,28 @@ structure Start where
   deriving Repr, DecidableEq, Inhabited
 
 /-- `va_start`'s state for the callee of `sig`, from the classification of its named
-parameters. -/
-def Start.ofSignature (sig : Signature) : Start :=
+parameters. It never fails (`Start.ofSignature_ok`); the `Except` is the common shape of both
+architectures' entry point (AArch64's refuses floating-point named parameters). -/
+def Start.ofSignature (sig : Signature) : Except String Start :=
   let l := classify sig
-  ⟨8 * l.gpUsed, 48 + 16 * l.sseUsed, l.stackSize⟩
+  .ok ⟨8 * l.gpUsed, 48 + 16 * l.sseUsed, l.stackSize⟩
+
+theorem Start.ofSignature_ok (sig : Signature) :
+    Start.ofSignature sig =
+      .ok ⟨8 * (classify sig).gpUsed, 48 + 16 * (classify sig).sseUsed, (classify sig).stackSize⟩ :=
+  rfl
 
 /-- Named INTEGER and SSE registers, recovered from the offsets. -/
 def Start.namedGp (s : Start) : Nat := s.gpOffset / 8
 def Start.namedSse (s : Start) : Nat := (s.fpOffset - 48) / 16
 
-theorem Start.offsets_bounded (sig : Signature) :
-    (Start.ofSignature sig).gpOffset ≤ 48 ∧ (Start.ofSignature sig).fpOffset ≤ 176 := by
+theorem Start.offsets_bounded {sig : Signature} {s : Start} (h : Start.ofSignature sig = .ok s) :
+    s.gpOffset ≤ 48 ∧ s.fpOffset ≤ 176 := by
   have hg := (classify_gpRegs sig []).2
   have hs := (classify_xmmRegs sig []).2
-  simp only [Start.ofSignature]
+  rw [Start.ofSignature_ok] at h
+  cases h
+  dsimp only
   omega
 
 /-! ## Instructions -/
@@ -133,7 +142,7 @@ registers), the SSE argument registers not taken by named parameters, with `mova
 `save` must be 16-byte aligned. Registers holding named parameters are not stored, since
 `va_arg` never reads their slots. `skip` is a fresh local label. Only memory is written;
 flags are clobbered when the SSE part is present. -/
-def spill (s : Start) (save : Addr) (skip : String) : Program :=
+def spill (s : Start) (save : Addr) (skip : String) : _root_.Program :=
   let gps := (List.range' s.namedGp (6 - s.namedGp)).map fun i =>
     Kraken.Directive.instr (storeQ (intArgReg i).toReg64 (save.at (gpSlot i)))
   let xmms := (List.range' s.namedSse (8 - s.namedSse)).map fun i =>
@@ -164,10 +173,13 @@ def StartOps.check (va save cfa : Addr) (scratch : Reg64) : Except String StartO
   else if h3 : scratch = .rsp then .error "Varargs.start: scratch is %rsp"
   else .ok ⟨va, save, cfa, scratch, h1, h2, h3⟩
 
+/-- The registers `start` writes: `scratch`. -/
+def StartOps.clobbers (o : StartOps) : Clobbers := { gprs := [o.scratch] }
+
 /-- `va_start`: initialise the `va_list` at `o.va` for a function whose register save area is
-at `o.save` and whose CFA is `o.cfa`. Clobbers `o.scratch`; writes the 24 bytes at `o.va`.
-Each use initialises its `va_list` independently. -/
-def start (s : Start) (o : StartOps) : Program :=
+at `o.save` and whose CFA is `o.cfa`. Clobbers `o.scratch` (`StartOps.clobbers`); writes the
+24 bytes at `o.va`. Each use initialises its `va_list` independently. -/
+def start (s : Start) (o : StartOps) : _root_.Program :=
   [ .instr (storeImmL s.gpOffset (o.va.at gpOffsetField)),
     .instr (storeImmL s.fpOffset (o.va.at fpOffsetField)),
     .instr (leaQ (o.cfa.at s.overflowOffset) o.scratch),

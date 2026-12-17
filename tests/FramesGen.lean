@@ -24,7 +24,7 @@ Each body:
 * overwrites every callee-saved register the prologue saved;
 * writes a distinct byte pattern to every slot (both ends of a big one), through the layout's
   offsets, and checks each slot's address is aligned;
-* in some functions, contains an early epilogue (`epilogue (last := false)`), taken when the
+* in some functions, contains an early return (`FnPart.earlyReturn`), taken when the
   driver sets `frames_zero` (the driver runs those functions both ways), so the
   remember/restore CFI is exercised and the early return is checked at run time;
 * in a dynamic frame, saves `%rsp` in `frames_sp`, then runs one to three cycles: `Frame.mark`
@@ -365,16 +365,14 @@ def rspBelow (glob : String) : _root_.Program := ⸨prog|
   orb %al, frames_bad(%rip)
 ⸩
 
-/-- The early epilogue, taken when the driver sets `frames_zero` (checking the canary in a
-protected frame). -/
-def earlyExit (c : Case) (id : Nat) : Fragment :=
+/-- The early return, taken when the driver sets `frames_zero` (`Frame.function` checks the
+canary there in a protected frame). -/
+def earlyExit (id : Nat) : List FnPart :=
   let cont := s!".Lcont{id}"
-  { prog := ⸨prog|
+  [.code { prog := ⸨prog|
       cmpb $0, frames_zero(%rip)
       je ❰cont❱
-    ⸩ } ++ (if c.cfg.stackProtector then
-      protectedEpilogue (checked c.cfg) (FnOptions.fail {} s!"gen_f{id}") (last := false)
-    else epilogue (checked c.cfg) (last := false)) ++ { prog := [.label cont] }
+    ⸩ }, .earlyReturn, .code { prog := [.label cont] }]
 
 def nestedPart (c : Case) (id : Nat) (m1 m2 : Nat) : Fragment :=
   match c.cycles with
@@ -399,25 +397,25 @@ def nestedPart (c : Case) (id : Nat) (m1 m2 : Nat) : Fragment :=
 release `%rsp` must equal it again (so a wrong mark, or a leak per cycle, is caught). Each
 block's ends are written, and checked again after the helper call (whose stack arguments sit
 just below the block) or the trap. A `live` case runs `livePart` instead, a nested one `nestedPart`. -/
-def dynPart (c : Case) (id : Nat) : Fragment :=
-  if c.live then livePart c id else
-  if let (some m1, some m2) := (c.markSlot, c.mark2) then nestedPart c id m1 m2 else
+def dynPart (c : Case) (id : Nat) : List FnPart :=
+  if c.live then [.code (livePart c id)] else
+  if let (some m1, some m2) := (c.markSlot, c.mark2) then [.code (nestedPart c id m1 m2)] else
   match c.markSlot with
-  | none => {prog := []}
+  | none => []
   | some m =>
     let save : Fragment := { prog := ⸨prog| movq %rsp, frames_sp(%rip) ⸩ }
-    (c.cycles.zipIdx).foldl (init := save) fun acc (cy, k) =>
+    (c.cycles.zipIdx).foldl (init := [.code save]) fun acc (cy, k) =>
       let lbl := s!".Ldyn{id}_{k}"
       let a := 2 ^ (max 4 cy.log2Align)
-      acc ++ checkedMark c m ++ allocOf c cy lbl ++
+      acc ++ [.code (checkedMark c m ++ allocOf c cy lbl ++
         { prog := recordLow s!".Llow{id}_{k}" 0 ++ ⸨prog|
             testq $❰imm (a - 1)❱, %r11
           ⸩ ++ recordNe ++ ⸨prog|
             movb $90, (%r11)
             movb $❰imm (lastByte cy)❱, ❰imm (cy.size - 1)❱(%r11)
             movq %r11, frames_blk(%rip)
-          ⸩ } ++ (if c.earlyLive && k == 0 then earlyExit c id else {prog := []}) ++
-        { prog := (if c.cfg.leaf then trap else callHelper c id) ++ ⸨prog|
+          ⸩ })] ++ (if c.earlyLive && k == 0 then earlyExit id else []) ++
+        [.code ({ prog := (if c.cfg.leaf then trap else callHelper c id) ++ ⸨prog|
             movq frames_blk(%rip), %r11
             cmpb $90, (%r11)
           ⸩ ++ recordNe ++ ⸨prog|
@@ -425,10 +423,10 @@ def dynPart (c : Case) (id : Nat) : Fragment :=
           ⸩ ++ recordNe } ++
         orFail (release (checked c.cfg) m) ++ { prog := ⸨prog|
           cmpq frames_sp(%rip), %rsp
-        ⸩ ++ recordNe }
+        ⸩ ++ recordNe })]
 
-def earlyPart (c : Case) (id : Nat) : Fragment :=
-  if c.early && !c.earlyLive then earlyExit c id else {prog := []}
+def earlyPart (c : Case) (id : Nat) : List FnPart :=
+  if c.early && !c.earlyLive then earlyExit id else []
 
 /-- The helper calls and traps a case makes. -/
 def dynEvents (c : Case) : Nat :=
@@ -447,15 +445,15 @@ def entryBelow (c : Case) : Nat :=
   let below := if c.cfg.useRedZone then c.cfg.frameSize else 0
   if below == 0 && c.cfg.saves == 0 && !c.cfg.allocates then 8 else below
 
-def body (c : Case) (id : Nat) : Fragment :=
+def body (c : Case) (id : Nat) : List FnPart :=
   -- The first trap and call come after the dynamic cycles, so nothing below `%rsp` is touched
   -- before the first `dynAlloc` (whose own probes the fresh-stack check then sees alone).
-  { prog := (if c.selfMove then ⸨prog| movq %rbx, %rbx ⸩ else []) ++
+  [.code { prog := (if c.selfMove then ⸨prog| movq %rbx, %rbx ⸩ else []) ++
       recordLow s!".Llow{id}" (entryBelow c) ++
-      clobber c ++ writeSlots c id } ++
+      clobber c ++ writeSlots c id }] ++
     earlyPart c id ++ dynPart c id ++
-    { prog := trap ++ checkSlots c id false ++
-        (if c.cfg.leaf then [] else callHelper c id) ++ checkSlots c id !c.cfg.leaf }
+    [.code { prog := trap ++ checkSlots c id false ++
+        (if c.cfg.leaf then [] else callHelper c id) ++ checkSlots c id !c.cfg.leaf }]
 
 /-! ## The program -/
 
@@ -505,7 +503,7 @@ abbrev Checks := List Item → List String
 
 /-- A function's items (16-byte aligned, ending at `.Lend_{name}`), its symbol, and its hardening
 checks (whether the shadow-stack check must accept it is decided on the function's own items). -/
-def functionItems (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions := {})
+def functionItems (cfg : FrameConfig) (name : String) (body : List FnPart) (opts : FnOptions := {})
     (shstk : Option Bool := none) : List Item × Symbol × Checks :=
   let fn := throwE (Frame.functionWith cfg name body opts)
   let sh := shstk.getD !releaseAfterCall fn
@@ -563,7 +561,7 @@ def ovfFunction (k : Nat) : List Item × Symbol × Checks :=
     ⸩
   let body := { prog := ⸨prog| movq %rsp, frames_sp(%rip) ⸩ ++ size } ++
     orFail (dynAlloc (checked cfg) (.reg .r10) .r11 s!".Lovf{k}")
-  functionItems cfg s!"gen_ovf{k}" body (shstk := some true)
+  functionItems cfg s!"gen_ovf{k}" [.code body] (shstk := some true)
 
 /-- The driver's globals and helpers the functions refer to (hidden: the driver defines them in
 the same executable, so direct references to them pass the PIE code-model check), and

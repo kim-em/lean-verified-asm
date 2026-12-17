@@ -488,31 +488,122 @@ def failPath (fail : Kraken.Label) (cm : CodeModel) : Fragment where
 /-- `endbr64`. -/
 def endbrProg : _root_.Program := ⸨prog| endbr64 ⸩
 
+/-- A part of a function body: code, or an early return (`Frame.function` puts the epilogue
+there: `epilogue c (last := false)`, or `protectedEpilogue c (opts.fail name) (last := false)` in
+a protected frame). The constructors are AArch64's `AArch64Asm.Frame.FnPart`'s; x86-64 checks
+nothing of the code parts. Not the proof-side `BodyPart` (`X86Asm.Frame.Body`). -/
+inductive FnPart where
+  | code (f : Fragment)
+  | earlyReturn
+
+namespace FnPart
+
+/-- A part as a fragment: `early` for an `earlyReturn`. -/
+def frag (early : Fragment) : FnPart → Fragment
+  | .code f => f
+  | .earlyReturn => early
+
+/-- What `expand` accumulates: a fragment's directives, CFI entries and clobbers in arrays, so
+that adding a part costs the part's size, not the prefix's (`Fragment.append` copies its left
+operand). -/
+structure Acc where
+  prog : Array (Kraken.Directive _root_.Instr _root_.ConstExpr) := #[]
+  cfi : Array (Nat × CfiDirective) := #[]
+  gprs : Array Reg64 := #[]
+  vecs : Array RegMm := #[]
+  flags : Bool := false
+  df : Bool := false
+
+namespace Acc
+
+/-- The fragment `f` after the accumulated ones: its CFI entries shifted by the directives
+before it. `a` is taken apart first, and the CFI fold captures only the number `n`, so each
+array is pushed to while it is the only reference to it (a shared one would be copied whole on
+its first push, making `expand` quadratic). -/
+def push (a : Acc) (f : Fragment) : Acc :=
+  let ⟨prog, cfi, gprs, vecs, flags, df⟩ := a
+  let n := prog.size
+  { prog := f.prog.foldl Array.push prog
+    cfi := f.cfi.foldl (fun c x => c.push (x.1 + n, x.2)) cfi
+    gprs := f.clobbers.gprs.foldl Array.push gprs
+    vecs := f.clobbers.vecs.foldl Array.push vecs
+    flags := flags || f.clobbers.flags
+    df := df || f.clobbers.df }
+
+/-- The accumulated fragment. -/
+def toFragment (a : Acc) : Fragment where
+  prog := a.prog.toList
+  cfi := a.cfi.toList
+  clobbers := ⟨a.gprs.toList, a.vecs.toList, a.flags, a.df⟩
+
+/-- Pushing the images of a list's elements appends them. -/
+theorem toList_foldl_push {α β : Type} (g : α → β) (l : List α) (arr : Array β) :
+    (l.foldl (fun c x => c.push (g x)) arr).toList = arr.toList ++ l.map g := by
+  induction l generalizing arr with
+  | nil => simp
+  | cons x l ih => simp only [List.foldl_cons, ih, Array.toList_push, List.map_cons,
+      List.append_assoc, List.singleton_append]
+
+/-- Pushing a list's elements appends them. -/
+theorem toList_foldl_push' {β : Type} (l : List β) (arr : Array β) :
+    (l.foldl Array.push arr).toList = arr.toList ++ l := by
+  simp
+
+/-- `push` is `Fragment.append`. -/
+theorem toFragment_push (a : Acc) (f : Fragment) :
+    (a.push f).toFragment = a.toFragment ++ f := by
+  show _ = Fragment.append _ _
+  obtain ⟨prog, cfi, gprs, vecs, flags, df⟩ := a
+  have hc := toList_foldl_push (fun (x : Nat × CfiDirective) => (x.1 + prog.size, x.2)) f.cfi cfi
+  simp only [push, toFragment, Fragment.append, toList_foldl_push', hc, Array.length_toList]
+  rfl
+
+end Acc
+
+/-- The body `parts` as one fragment, each `earlyReturn` replaced by `early`, in one pass
+(`expand_eq`). -/
+def expand (early : Fragment) (parts : List FnPart) : Fragment :=
+  (parts.foldl (fun (a : Acc) p => a.push (p.frag early)) {}).toFragment
+
+/-- `expand` is the parts' fragments appended in order. -/
+theorem expand_eq (early : Fragment) (parts : List FnPart) :
+    expand early parts = parts.foldl (fun acc p => acc ++ p.frag early) { prog := [] } := by
+  have h : ∀ (a : Acc), (parts.foldl (fun (a : Acc) p => a.push (p.frag early)) a).toFragment =
+      parts.foldl (fun acc p => acc ++ p.frag early) a.toFragment := by
+    induction parts with
+    | nil => intro a; rfl
+    | cons p ps ih => intro a; simp only [List.foldl_cons, ih, Acc.toFragment_push]
+  exact h {}
+
+end FnPart
+
 /-- A whole function as program items, with options (`FnOptions`): `name:`, `.cfi_startproc`,
-`endbr64` (if `endbr`), the prologue (with the canary store if protected), the body, the final
-epilogue (with the canary check if protected) and `ret`, the failure call if protected (with
-the body's unwind rows, by `.cfi_remember_state`/`.cfi_restore_state` around the final
-epilogue), `.cfi_endproc`. A protected body's own early epilogues must be
-`protectedEpilogue c (opts.fail name) (last := false)`. -/
-def functionWith (cfg : FrameConfig) (name : String) (body : Fragment) (opts : FnOptions) :
+`endbr64` (if `endbr`), the prologue (with the canary store if protected), the body (each
+`earlyReturn` replaced by `epilogue c (last := false)`, or by `protectedEpilogue c
+(opts.fail name) (last := false)` if protected), the final epilogue (with the canary check if
+protected) and `ret`, the failure call if protected (with the body's unwind rows, by
+`.cfi_remember_state`/`.cfi_restore_state` around the final epilogue), `.cfi_endproc`. -/
+def functionWith (cfg : FrameConfig) (name : String) (parts : List FnPart) (opts : FnOptions) :
     Except String (List Item) := do
   let c ← cfg.checked
   let sp := cfg.stackProtector
   let fail := opts.fail name
   let pre : Fragment := if opts.endbr then { prog := endbrProg } else { prog := [] }
+  let early : Fragment :=
+    if sp then protectedEpilogue c fail (last := false) else epilogue c (last := false)
   let tail : Fragment :=
     if sp then protectedEpilogue c fail (last := false) ++ failPath fail opts.codeModel
     else epilogue c
   return [Item.kraken (A := x86_64) (.label name), .cfi .startproc] ++
     (pre ++ enter c ++ { prog := cfg.canaryStore, clobbers := if sp then
-      { gprs := [dynScratch], flags := true } else {} } ++ body ++ tail).items ++ [.cfi .endproc]
+      { gprs := [dynScratch], flags := true } else {} } ++ FnPart.expand early parts ++
+      tail).items ++ [.cfi .endproc]
 
 /-- A whole function as program items, with the default options (no `endbr64`, non-PIC failure
-call): `name:`, `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`,
-`.cfi_endproc` (see `functionWith`). The body may contain further epilogues
-(`epilogue c (last := false)`, or `protectedEpilogue` in a protected frame). -/
-def function (cfg : FrameConfig) (name : String) (body : Fragment) :
+call): `name:`, `.cfi_startproc`, the prologue, the body (each `earlyReturn` replaced by an
+early epilogue), the final epilogue and `ret`, `.cfi_endproc` (see `functionWith`). -/
+def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     Except String (List Item) :=
-  functionWith cfg name body {}
+  functionWith cfg name parts {}
 
 end X86Asm.Frame

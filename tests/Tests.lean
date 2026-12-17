@@ -268,11 +268,25 @@ def frameTests : TestM Unit := do
   -- Linear-time items: a frame of 64 MiB (16384 probe steps) in well under a second.
   let huge : FrameConfig := { slots := [{ size := 2 ^ 26 }] }
   let t0 ← IO.monoMsNow
-  let n := match function huge "f" { prog := [] } with
+  let n := match function huge "f" [] with
     | .ok f => f.length
     | .error _ => 0
   let t1 ← IO.monoMsNow
   check "items: 64 MiB frame" (n > 2 * 16384 && t1 - t0 < 5000) s!"{n} items, {t1 - t0} ms"
+  -- Many parts: 40000, half of them early returns, in a frame with a saved register and a
+  -- slot. `FnPart.expand` adds each part once (appending the parts' fragments one at a time
+  -- copies the prefix every time, about a minute here). No time bound: the count is exact.
+  let nRet := 20000
+  let manyCfg : FrameConfig := { saved := [.rbx], slots := [{ size := 16 }] }
+  let nop : Fragment := { prog := ⸨prog| movq %rax, %rax ⸩ }
+  let parts : List FnPart := (List.range nRet).flatMap fun _ => [.code nop, .earlyReturn]
+  let manyOk := match manyCfg.checked, function manyCfg "f" parts with
+    | .ok c, .ok f =>
+      let early := (epilogue c (last := false)).items.length
+      early > 0 && f.length ==
+        2 + (enter c).items.length + nRet * (1 + early) + (epilogue c).items.length + 1
+    | _, _ => false
+  check "items: 40000 body parts" manyOk
   -- Linear-time landing-pad check: 200000 pads (each twice) and 200000 missing ones. Linear,
   -- this is well under a second; the earlier per-pad scan, or any quadratic pass such as
   -- `eraseDups` over the 400000 requested labels (about 8·10^10 comparisons), takes minutes.
@@ -313,7 +327,7 @@ def frameTests : TestM Unit := do
   let t1 ← IO.monoMsNow
   check "landing pads: empty request is free" (e3 == 0 && t1 - t0 < 500) s!"{e3}, {t1 - t0} ms"
   check "function: rejects" <|
-    !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" { prog := [] })
+    !isOk (function { dynamic := true, slots := [{ size := 8, log2Align := 5 }] } "f" [])
   -- The exact red-zone extent: one 120-byte, 16-aligned slot fits below the entry %rsp.
   let rz : FrameConfig := { leaf := true, slots := [{ size := 120, log2Align := 4 }] }
   check "red zone: exact extent" (rz.useRedZone && rz.frameSize == 120) s!"{rz.frameSize}"

@@ -64,7 +64,7 @@ def fnSym (n : String) : Symbol :=
   { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
 
 /-- A function through `Frame.functionWith` with the target's frame and options. -/
-def function (t : Target) (cfg : FrameConfig) (name : String) (body : Fragment) :
+def function (t : Target) (cfg : FrameConfig) (name : String) (body : List FnPart) :
     Except String (List Item) := do
   let items ← Frame.functionWith (t.frame cfg) name body t.fnOptions
   return [Item.align 4 .explicit] ++ items ++ [Item.kraken (.label s!".Lend_{name}")]
@@ -72,24 +72,24 @@ def function (t : Target) (cfg : FrameConfig) (name : String) (body : Fragment) 
 /-! ## The CET program -/
 
 /-- `h_leaf(x) = 3x + 1`. -/
-def leafFn (t : Target) := function t { leaf := true } "h_leaf" (frag ⸨prog|
+def leafFn (t : Target) := function t { leaf := true } "h_leaf" [.code (frag ⸨prog|
     leaq 1(%rdi,%rdi,2), %rax
-  ⸩)
+  ⸩)]
 
 /-- `h_frame(fp, x) = fp(x) + 1`, through a tracked indirect call. -/
 def frameFn (t : Target) :=
-  function t { saved := [.rbx], slots := [{ size := 16 }] } "h_frame" (frag ⸨prog|
+  function t { saved := [.rbx], slots := [{ size := 16 }] } "h_frame" [.code (frag ⸨prog|
     movq %rdi, %rax
     movq %rsi, %rdi
     call *%rax
     addq $1, %rax
-  ⸩)
+  ⸩)]
 
 /-- `h_callc(x) = c_twice(x) + 2`, a direct call to C. -/
 def callcFn (t : Target) :=
-  function t { saved := [.rbx] } "h_callc" (callC t.codeModel "c_twice" ++ frag ⸨prog|
+  function t { saved := [.rbx] } "h_callc" [.code (callC t.codeModel "c_twice" ++ frag ⸨prog|
     addq $2, %rax
-  ⸩)
+  ⸩)]
 
 def dynCfg : FrameConfig := { dynamic := true, saved := [.rbx], slots := [{ size := 8 }] }
 
@@ -98,7 +98,7 @@ first and last byte (14). -/
 def dynFn (t : Target) (name : String) (prot : Bool) :=
   let cfg := { dynCfg with stackProtector := prot }
   let c := checked (t.frame cfg)
-  function t cfg name (frag ⸨prog|
+  function t cfg name [.code (frag ⸨prog|
       leaq 1(%rdi), %rbx
     ⸩ ++ orFail (mark c 0) ++ orFail (dynAlloc c (.reg .rbx) .rdx s!".L{name}_a") ++ frag ⸨prog|
       movq %rdx, %rdi
@@ -108,15 +108,15 @@ def dynFn (t : Target) (name : String) (prot : Bool) :=
       movzbl (%rdx), %eax
       movzbl -1(%rdx,%rbx), %ecx
       addl %ecx, %eax
-    ⸩ ++ orFail (release c 0))
+    ⸩ ++ orFail (release c 0))]
 
 /-- `h_prot(x) = x + 5`, in a protected frame with a slot. -/
 def protFn (t : Target) :=
-  function t { stackProtector := true, slots := [{ size := 32 }] } "h_prot" (frag ⸨prog|
+  function t { stackProtector := true, slots := [{ size := 32 }] } "h_prot" [.code (frag ⸨prog|
     movq %rdi, (%rsp)
     movq (%rsp), %rax
     addq $5, %rax
-  ⸩)
+  ⸩)]
 
 /-- A dense switch `name(x)`: case `j` returns `100 + 7j`, out of range `-1`. -/
 def switchFn (t : Target) (name : String) (cet : Jump.Cet) (n : Nat) :
@@ -126,12 +126,11 @@ def switchFn (t : Target) (name : String) (cet : Jump.Cet) (n : Nat) :
   let cases := (List.range n).map fun j => s!".L{name}_c{j}"
   let r : Jump.Regs := ⟨.rdi, .rcx, by decide, by decide, by decide⟩
   let block := Jump.tableChecked (Jump.Form.ofCodeModel t.codeModel) cet jt dflt cases r
-  let c := checked {}
   let entry : Fragment := if t.cet then frag ⸨prog| endbr64 ⸩ else frag []
-  let body := block.toFragment ++ ((List.range n).foldl (init := frag []) fun acc j =>
-      acc ++ frag [.label (cases.getD j "")] ++ entry ++
-        frag ⸨prog| movq $❰.int64 (.ofNat (100 + 7 * j))❱, %rax ⸩ ++ epilogue c (last := false)) ++
-    frag [.label dflt] ++ entry ++ frag ⸨prog| movq $-1, %rax ⸩
+  let body : List FnPart := .code block.toFragment :: (List.range n).flatMap (fun j =>
+      [.code (frag [.label (cases.getD j "")] ++ entry ++
+        frag ⸨prog| movq $❰.int64 (.ofNat (100 + 7 * j))❱, %rax ⸩), .earlyReturn]) ++
+    [.code (frag [.label dflt] ++ entry ++ frag ⸨prog| movq $-1, %rax ⸩)]
   (function t {} name body, block.dataSections)
 
 /-- The CET-program functions (all shadow-stack compatible). -/
@@ -172,7 +171,7 @@ def copyFn (t : Target) (name : String) (cfg : FrameConfig) :
   let pre := if cfg.dynamic then
       orFail (dynAlloc c (.imm 200) .rax s!".L{name}_a") ++ frag ⸨prog| movb $1, (%rax) ⸩
     else frag []
-  function t cfg name (frag ⸨prog|
+  function t cfg name [.code (frag ⸨prog|
       movq %rdi, %rbx
       movq %rsi, %r12
     ⸩ ++ pre ++ frag [lea .rdi buf, movFrom .rsi cfg.canaryAddr, lea .rdx cfg.canaryAddr] ++
@@ -180,7 +179,7 @@ def copyFn (t : Target) (name : String) (cfg : FrameConfig) :
       movq %rbx, %rsi
       movq %r12, %rcx
       rep movsb
-    ⸩ ++ frag [movFrom .rax buf])
+    ⸩ ++ frag [movFrom .rax buf])]
 
 def copyCfgs : List (String × FrameConfig) :=
   let slots : List SlotSpec := [{ size := 32 }]

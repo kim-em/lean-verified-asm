@@ -62,7 +62,7 @@ def fixture (what : String) (e : Except String Fragment) : T Fragment :=
   | .error err => do modify (·.push s!"fixture {what}: {err}"); pure { prog := [] }
 
 /-- The function `f` with frame `cfg` and body `body`; a construction failure fails the test. -/
-def fn (what : String) (cfg : FrameConfig) (body : Fragment) (opts : FnOptions := {}) :
+def fn (what : String) (cfg : FrameConfig) (body : List FnPart) (opts : FnOptions := {}) :
     T X86Asm.Program :=
   match functionWith cfg "f" body opts with
   | .ok items => pure (prog1 "f" items)
@@ -121,29 +121,26 @@ def run : T Unit := do
     { stackProtector := true, slots := [{ size := 32 }] }, { stackProtector := true, leaf := true },
     { stackProtector := true, slots := [{ size := 64, log2Align := 6 }], saved := [.rbx] }]
   for (cfg, k) in cfgs.zipIdx do
-    check s!"shstk: frame {k}" (why (← fn s!"frame {k}" cfg { prog := [] }) == [])
+    check s!"shstk: frame {k}" (why (← fn s!"frame {k}" cfg []) == [])
     check s!"shstk: frame {k} with endbr"
-      (why (← fn s!"frame {k}" cfg { prog := [] } { endbr := true }) == [])
-  check "shstk: dynamic frame" (why (← fn "dyn" dyn dynBody) == [])
-  check "shstk: alloca frame" (why (← fn "alloca" dynA allocaBody) == [])
+      (why (← fn s!"frame {k}" cfg [] { endbr := true }) == [])
+  check "shstk: dynamic frame" (why (← fn "dyn" dyn [.code dynBody]) == [])
+  check "shstk: alloca frame" (why (← fn "alloca" dynA [.code allocaBody]) == [])
   let dynSp := { dyn with stackProtector := true }
-  check "shstk: protected dynamic frame" (why (← fn "dynSp" dynSp dynBody) == [])
-  let early (cfg : FrameConfig) : T Fragment := do
-    let c ← checkedCfg "early" cfg
-    return { prog := ⸨prog|
+  check "shstk: protected dynamic frame" (why (← fn "dynSp" dynSp [.code dynBody]) == [])
+  let early : List FnPart := [.code { prog := ⸨prog|
         testq %rdi, %rdi
         je .Lcont
-      ⸩ } ++ (if cfg.stackProtector then protectedEpilogue c ".Lssp_fail.f" (last := false)
-        else epilogue c (last := false)) ++ { prog := [.label ".Lcont"] }
-  check "shstk: early epilogue" (why (← fn "early" dyn ((← early dyn) ++ dynBody)) == [])
+      ⸩ }, .earlyReturn, .code { prog := [.label ".Lcont"] }]
+  check "shstk: early epilogue" (why (← fn "early" dyn (early ++ [.code dynBody])) == [])
   check "shstk: protected early epilogue"
-    (why (← fn "early" dynSp ((← early dynSp) ++ dynBody)) == [])
+    (why (← fn "early" dynSp (early ++ [.code dynBody])) == [])
   -- Stores after allocations and releases are known to stay below the return address.
   let stores ← fixture "stores" do
     return (← mark cd 0) ++ (← dynAlloc cd (.reg .rdi) .rax ".La") ++ (← release cd 0) ++
       { prog := ⸨prog| movq %rax, (%rsp); movq %rax, 16(%rsp) ⸩ } ++
       (← dynAlloc cd (.reg .rdi) .rax ".Lb") ++ { prog := ⸨prog| movq %rax, (%rsp); movq %rax, 8(%rsp) ⸩ }
-  check "shstk: stores in a dynamic frame" (why (← fn "stores" dyn stores) == [])
+  check "shstk: stores in a dynamic frame" (why (← fn "stores" dyn [.code stores]) == [])
   check "shstk: hand-written leaf" (why (raw "g" ⸨prog| movl $7, %eax; ret ⸩) == [])
   check "shstk: loop" (why (raw "g" ⸨prog|
       xorl %eax, %eax
@@ -588,8 +585,8 @@ def run : T Unit := do
   let relStore ← fixture "relStore" do
     return (← mark cd 0) ++ (← dynAlloc cd (.reg .rdi) .rax ".La") ++ (← release cd 0) ++
       { prog := ⸨prog| movq %rax, 56(%rsp) ⸩ }
-  check "shstk: store to the return address after a release" (refuses (← fn "relStore" dyn relStore)
-    "writes the return-address slot")
+  check "shstk: store to the return address after a release"
+    (refuses (← fn "relStore" dyn [.code relStore]) "writes the return-address slot")
   -- A store at `%rsp` after an allocation may be the mark slot (a zero-size allocation): the
   -- release then restores an unknown depth.
   let markHit ← fixture "markHit" do
@@ -597,7 +594,7 @@ def run : T Unit := do
       { prog := ⸨prog| movq %rax, (%rsp) ⸩ } ++ (← release cd 0) ++
       { prog := ⸨prog| movq %rax, (%rsp) ⸩ }
   check "shstk: store after a release of a possibly overwritten mark"
-    (refuses (← fn "markHit" dyn markHit) "writes the return-address slot, or may")
+    (refuses (← fn "markHit" dyn [.code markHit]) "writes the return-address slot, or may")
   check "shstk: release of a mark a call may have overwritten" (refuses (raw "g" (⸨prog|
       pushq %rbp
       movq %rsp, %rbp
@@ -830,15 +827,16 @@ def run : T Unit := do
     kr ⸨prog| pushq %rbx ⸩ ++ gd ++ kr ⸨prog| popq %rbx; ret ⸩)) == [])
   check "shstk: bytes after a jump are not executed" (why (prog1 "g" ([.kraken (.label "g")] ++
     kr jmpExt ++ [.kraken (.byteArray ⟨#[0xc3]⟩)])) == [])
-  check "shstk: compatible" (Hardening.shstkCompatible (← fn "dyn" dyn dynBody))
+  check "shstk: compatible" (Hardening.shstkCompatible (← fn "dyn" dyn [.code dynBody]))
   -- The stack-protector shape.
-  let prot (cfg : FrameConfig) (body : Fragment) : T (List String) := do
+  let prot (cfg : FrameConfig) (body : List FnPart) : T (List String) := do
     return (Hardening.protectorIssues (← fn "prot" cfg body)).map (·.2)
   for (cfg, k) in cfgs.zipIdx do
-    let issues ← prot cfg { prog := [] }
+    let issues ← prot cfg []
     check s!"protector: frame {k}" (if cfg.stackProtector then issues == [] else issues.length == 1)
-  check "protector: dynamic, early epilogue" ((← prot dynSp ((← early dynSp) ++ dynBody)) == [])
-  check "protector: unprotected early epilogue" ((← prot dyn ((← early dyn) ++ dynBody)).length == 2)
+  check "protector: dynamic, early epilogue" ((← prot dynSp (early ++ [.code dynBody])) == [])
+  check "protector: unprotected early epilogue"
+    ((← prot dyn (early ++ [.code dynBody])).length == 2)
   let store : _root_.Program := ⸨prog|
       subq $24, %rsp
       movq %fs:40, %r11
@@ -1024,18 +1022,33 @@ def run : T Unit := do
   -- The note bits, through `emit`.
   let protCfg : FrameConfig := { slots := [{ size := 16 }] }
   let t : Target := { cet := true, stackProtector := true }
-  let p ← fn "emit" (t.frame protCfg) { prog := [] } t.fnOptions
+  let p ← fn "emit" (t.frame protCfg) [] t.fnOptions
   match emit t p with
   | .ok s =>
     check "emit: SHSTK bit" ((s.splitOn "\t.long 3\n").length == 2)
     check "emit: endbr64" ((s.splitOn "endbr64").length == 2)
     check "emit: canary" ((s.splitOn "%fs:40").length == 3)
   | .error es => check s!"emit: protected function: {es.map toString}" false
+  -- `FnPart.earlyReturn` is the early epilogue: with the canary check in a protected frame.
+  -- (Taken conditionally: code after an unconditional return is unreachable, so the scan
+  -- could not locate the canary at the final epilogue.)
+  let early : List FnPart := [.code { prog := ⸨prog|
+        testq %rdi, %rdi
+        je .Lcont
+      ⸩ }, .earlyReturn, .code { prog := [.label ".Lcont"] }]
+  match emit t (← fn "emit" (t.frame protCfg) early t.fnOptions) with
+  | .ok s => check "emit: protected earlyReturn" ((s.splitOn "%fs:40").length == 4 &&
+      (s.splitOn ".cfi_remember_state").length == 3)
+  | .error es => check s!"emit: protected earlyReturn: {es.map toString}" false
+  match emit {} (← fn "emit" protCfg early) with
+  | .ok s => check "emit: earlyReturn" ((s.splitOn "%fs:40").length == 1 &&
+      (s.splitOn ".cfi_remember_state").length == 2)
+  | .error es => check s!"emit: earlyReturn: {es.map toString}" false
   match emit { cet := true } (raw "g" ⸨prog| endbr64; pushq %rdi; ret ⸩) with
   | .ok s =>
     check "emit: IBT only" ((s.splitOn "\t.long 1\n").length == 2 && (s.splitOn "\t.long 3\n").length == 1)
   | .error es => check s!"emit: push+ret: {es.map toString}" false
-  match emit { stackProtector := true } (← fn "emit" protCfg { prog := [] }) with
+  match emit { stackProtector := true } (← fn "emit" protCfg []) with
   | .ok _ => check "emit: unprotected under --stack-protector" false
   | .error es => check "emit: protector error" (es.size == 1 &&
       es.all (· matches .stackProtector ..))
