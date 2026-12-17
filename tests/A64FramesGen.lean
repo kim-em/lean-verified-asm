@@ -255,11 +255,11 @@ def callHelper (c : Case) (g : Geometry) (id : Nat) : Gen Code := do
 
 def trap (c : Case) : Code := [if c.udf then ins (.UDF 0x7a2) else ins (.BRK 0x7a1)]
 
-def calls (c : Case) : Nat := if c.cfg.leaf then 0 else 1
-/-- The traps, in order: `B` for `brk`, `U` for `udf`. -/
-def traps (c : Case) : String :=
+/-- The driver's events, in order: `B` for a `brk` trap, `U` for a `udf` one, `H` for the helper
+call. -/
+def events (c : Case) : String :=
   let k (u : Bool) := if u then "U" else "B"
-  if c.cfg.leaf then k c.udf else k c.udf ++ k !c.udf
+  if c.cfg.leaf then k c.udf else k c.udf ++ "H" ++ k !c.udf
 
 def body (c : Case) (id : Nat) : List Frame.FnPart := Id.run do
   let g := geometry c.cfg
@@ -382,7 +382,7 @@ def main (args : List String) : IO UInt32 := do
   hdr := hdr ++ s!"#define FRAMES_NCASES {cases.length}\n"
   hdr := hdr ++ "static const struct frames_case frames_cases[] = {\n"
   for (c, i) in cases.zipIdx do
-    hdr := hdr ++ s!"  \{gen_f{i}, {calls c}, \"{traps c}\", {if c.early then 1 else 0}, {need c}ul, " ++
+    hdr := hdr ++ s!"  \{gen_f{i}, \"{events c}\", {if c.early then 1 else 0}, {need c}ul, " ++
       s!"{nStackArgs (geometry c.cfg)}},\n"
   hdr := hdr ++ "};\n"
   IO.FS.createDirAll out

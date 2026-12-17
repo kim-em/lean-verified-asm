@@ -12,9 +12,9 @@
  *   - the helpers frames_helper0..4 (taking exactly 0..4 stack arguments) are reached the
  *     expected number of times, with the expected stack arguments, and with sp 16-byte aligned
  *     at entry (QEMU user mode never faults on a misaligned sp, so this is checked explicitly);
- *   - the traps (`brk #0x7a1`, SIGTRAP; `udf #0x7a2`, SIGILL) are taken in the expected
- *     sequence (the kind of each, in order), each with sp 16-byte aligned in the ucontext; any
- *     other trap is a failure that stops the driver;
+ *   - the traps (`brk #0x7a1`, SIGTRAP; `udf #0x7a2`, SIGILL) and helper calls happen in the
+ *     expected order (one sequence of events: the kind of each trap, and each call), each trap
+ *     with sp 16-byte aligned in the ucontext; any other trap is a failure that stops the driver;
  *   - functions with an early epilogue run again with bit 0 of x8 set, so the early return is
  *     taken: before any helper call or trap, with x19-x29, x30 and sp as above;
  *   - _Unwind_Backtrace from every helper call and every trap goes through the generated
@@ -45,8 +45,7 @@
 
 struct frames_case {
   void (*fn)(void);
-  int calls;
-  const char *traps;    /* the traps, in order: B for brk #0x7a1, U for udf #0x7a2 */
+  const char *events;   /* in order: B for brk #0x7a1, U for udf #0x7a2, H for a helper call */
   int early;            /* has an early epilogue, taken when bit 0 of x8 is set */
   unsigned long need;   /* the stack the frame needs below its entry sp */
   int nargs;            /* the helper's stack arguments */
@@ -65,8 +64,13 @@ uint64_t frames_top HIDDEN, *frames_out HIDDEN;
 
 static uint64_t cur_vals[11];
 static int cur_case;
-static int helper_calls, trap_count, failures;
-static char trap_seen[8]; /* the kinds of the traps taken, as in frames_case.traps */
+static int n_events, failures;
+static char events[8]; /* the events seen, as in frames_case.events */
+
+static void event(char e) {
+  if (n_events < (int)sizeof events - 1) events[n_events] = e;
+  n_events++;
+}
 static void *outer_fn; /* the outermost function the unwinder must reach */
 
 /* As in A64FramesGen: x_i's value in case id, and stack argument k's. */
@@ -118,7 +122,7 @@ static void check_unwind(const char *from) {
 
 /* Reached from frames_helper<n> (trampoline.S) with its entry sp. */
 HIDDEN void frames_helper_common(long id, long n, const uint64_t *sp) {
-  helper_calls++;
+  event('H');
   if (id != cur_case) {
     printf("case %d: helper called with id %ld\n", cur_case, id);
     failures++;
@@ -178,8 +182,7 @@ static void on_trap(int sig, siginfo_t *info, void *uctx) {
     failures++;
   } else if ((sig == SIGTRAP && insn == (0xd4200000u | (0x7a1 << 5))) ||
              (sig == SIGILL && insn == 0x7a2)) {
-    if (trap_count < (int)sizeof trap_seen - 1) trap_seen[trap_count] = sig == SIGTRAP ? 'B' : 'U';
-    trap_count++;
+    event(sig == SIGTRAP ? 'B' : 'U');
     check_unwind("a trap");
   } else {
     printf("case %d: unexpected signal %d at %s (instruction %#x)\n", cur_case, sig,
@@ -216,14 +219,12 @@ static __attribute__((noinline)) void run_case(int i, int early, uint64_t *out) 
   uint64_t args[9];
   for (int r = 0; r < 8; r++) args[r] = reg_arg(i, r);
   args[8] = 0x8000 + (early ? 1 : 0);
-  helper_calls = 0;
-  trap_count = 0;
-  memset(trap_seen, 0, sizeof trap_seen);
+  n_events = 0;
+  memset(events, 0, sizeof events);
   frames_call(frames_cases[i].fn, cur_vals, out, args);
 }
 
-static void check_case(int i, const uint64_t *out, const char *mode, int calls,
-                       const char *traps) {
+static void check_case(int i, const uint64_t *out, const char *mode, const char *expected) {
   for (int r = 0; r < 11; r++)
     if (out[r] != cur_vals[r]) {
       printf("case %d%s: x%d not preserved (%#lx, expected %#lx)\n", i, mode, 19 + r,
@@ -240,13 +241,9 @@ static void check_case(int i, const uint64_t *out, const char *mode, int calls,
            (unsigned long)frames_top);
     failures++;
   }
-  if (helper_calls != calls) {
-    printf("case %d%s: helper called %d times, expected %d\n", i, mode, helper_calls, calls);
-    failures++;
-  }
-  if (trap_count != (int)strlen(traps) || strcmp(trap_seen, traps) != 0) {
-    printf("case %d%s: %d traps (%s), expected %d (%s)\n", i, mode, trap_count, trap_seen,
-           (int)strlen(traps), traps);
+  if (n_events != (int)strlen(expected) || strcmp(events, expected) != 0) {
+    printf("case %d%s: %d events (%s), expected %d (%s)\n", i, mode, n_events, events,
+           (int)strlen(expected), expected);
     failures++;
   }
 }
@@ -254,13 +251,13 @@ static void check_case(int i, const uint64_t *out, const char *mode, int calls,
 static void run_both(int i, const char *mode) {
   uint64_t out[14];
   run_case(i, 0, out);
-  check_case(i, out, mode, frames_cases[i].calls, frames_cases[i].traps);
+  check_case(i, out, mode, frames_cases[i].events);
   if (frames_cases[i].early) {
     /* The early epilogue comes before every helper call and trap. */
     char m[64];
     snprintf(m, sizeof m, "%s (early return)", mode);
     run_case(i, 1, out);
-    check_case(i, out, m, 0, "");
+    check_case(i, out, m, "");
   }
 }
 
