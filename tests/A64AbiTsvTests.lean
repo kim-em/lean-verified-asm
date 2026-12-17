@@ -1392,7 +1392,7 @@ those of its `arg` rows: `__stack-E` (`__stack` minus the entry `sp`), `__gr_off
 `FrameConfig.ofSignature` of the named parameters (in argument order) over each frame of
 `vaFrames` (every shape but `empty`), checked, and its geometry's `vaOps` for a `va_list` in
 its slot 0 (`Geometry.slotAddr`), and
-`StartOps.vaList`'s fields evaluated in the body (`Geometry.bodyRegs`) for two entry `sp`s
+the `VaStart`'s `vaList` fields evaluated in the body (`Geometry.bodyRegs`) for two entry `sp`s
 (which move the realigned frame's gap). The model has no FP/SIMD save area, as GCC's callee
 with `-mgeneral-regs-only` (the `va.gro` cases), whose `__vr_offs` is the model's 0; the other
 callees save `q0`–`q7`, and their `__vr_offs` is −16 × 8, milestone 18's value, checked as
@@ -1435,9 +1435,8 @@ def vaModel (named : List CType) (base : AArch64Asm.Frame.FrameConfig) (E : Nat)
     { ret := none, params := named, variadic := true } base
   let _ ← cfg.checked
   let g := AArch64Asm.Frame.geometry cfg
-  let o ← g.vaOps (g.slotAddr 0) ⟨.X9, .X10⟩
-  let some s := cfg.start | throw "FrameConfig.ofSignature stored no Start"
-  let v := AArch64Asm.Varargs.StartOps.vaList s o
+  let fv ← g.vaOps (g.slotAddr 0) ⟨.X9, .X10⟩
+  let v := fv.vaList
   let regs := g.bodyRegs E
   let some st := v.stack.value regs | throw "__stack has no value in the body"
   let some gt := v.grTop.value regs | throw "__gr_top has no value in the body"

@@ -522,14 +522,16 @@
     functions").
     - New `AArch64Asm/Call/Varargs.lean`: `Varargs.Start.ofSignature` (the named parameters'
       classification, refusing FP and x87 ones), `FrameConfig.ofSignature`, `VaList`, `Addr`,
-      `Scratch`, `StartOps`, `StartOps.check`, `StartOps.clobbers` and `Varargs.start`, with
-      x86-64's shapes and a scratch pair; and `Geometry.vaOps` and `Geometry.slotAddr`, from one
-      computed `Geometry` (`Frame.vaOps` and `Frame.slotAddr` wrap them for a checked frame). `start` stores through the `va_list`'s base when its displacement is a
+      `Scratch`, `StartOps`, `StartOps.check`, `StartOps.clobbers` and `Varargs.startRaw`, with
+      x86-64's shapes and a scratch pair; and `Geometry.vaOps` (a `VaStart`: the frame's own
+      `Start` and operands, proved to be the geometry's) with `Frame.vaStart`, and
+      `Geometry.slotAddr`, from one computed `Geometry` (`Frame.vaOps` and `Frame.slotAddr`
+      wrap them for a checked frame). The code stores through the `va_list`'s base when its displacement is a
       multiple of 8 in `[0, 16352]`, else through the address scratch, and builds its own
       instructions (it does not use step 17.4's builders). Proved: `grOffs_eq`,
       `stackOffset_eq`, `ofSignature_start`, `gpArea_end_aligned`, `vaList_offs`,
-      `grTop_eq_cfa` and `vrTop_eq` (`__vr_top = E − alignUp G 16`, GCC's value) for
-      `Geometry.vaOps`'s operands in every shape, `direct_offsets` and `direct_iff`.
+      `VaStart.start_unique`, `VaStart.cursor_eq_save`, `grTop_eq_cfa` and `vrTop_eq`
+      (`__vr_top = E − alignUp G 16`, GCC's value) for a frame's `VaStart` in every shape, `direct_offsets` and `direct_iff`.
     - `tests/A64AbiTsvTests.lean` checks all 3025 `va` rows of the three probe tables against
       the model (`vaFailures`), in four frame shapes; `scripts/check-abi-tsv.py` lists `va` as
       asserted, and nothing is pending. `tests/A64VarargsTests.lean` has the plan's `#guard`s

@@ -14,10 +14,11 @@ seven, eight and nine named `long`s; a named 16-aligned composite and an `__int1
 after eight `long`s; `__int128` after a `long`), the `va_list` that `Frame.vaOps`'s operands give
 in `onePush`, `twoStep`, `noRecord` and `realigned` frames (Codex's `onePush` case included), as
 offsets from the entry `sp` `E`, `__vr_top = E − alignUp G 16` at NGRN 1, 7 and 8 and
-`__vr_offs = 0`, `start`'s code on the immediate path at displacement 16352 and through the
+`__vr_offs = 0`, that a frame's `VaStart` has the frame's `Start` (Codex's mismatched-`Start`
+case cannot be written) and its cursor is the save area's start, the code on the immediate path at displacement 16352 and through the
 address scratch at 16360, for a far slot and for a negative `x29` displacement, and every
 refusal. The `va` rows of the GCC probe tables are checked against the same model by
-`A64AbiTsvTests`. `vaProgram`, every shape of `start`'s code in one program, passes
+`A64AbiTsvTests`. `vaProgram`, every shape of `va_start`'s code in one program, passes
 `AArch64Asm.check` here, and `tests/aarch64/printed.sh` assembles it with GNU `as`.
 -/
 
@@ -93,9 +94,9 @@ offsets from `E`: `__stack`, `__gr_top`, `__vr_top`, then `__gr_offs` and `__vr_
 CFA operand's. -/
 def vals (c : CheckedFrameConfig) (va : Addr) (E : Nat := 1 <<< 20) : Option (List Int) := do
   let g := geometry c.cfg
-  let o ← (g.vaOps va sc).toOption
-  let s ← c.cfg.start
-  let v := StartOps.vaList s o
+  let fv ← (g.vaOps va sc).toOption
+  let o := fv.ops
+  let v := fv.vaList
   let regs := g.bodyRegs E
   let st ← v.stack.value regs
   let gt ← v.grTop.value regs
@@ -195,6 +196,36 @@ def realigned : CheckedFrameConfig :=
 #guard valsSlot (frameOf (longs 8 ++ [sM16]) { framePointer := true, slots := [vaSlot] }) 0 ==
   some [16, 0, 0, 0, 0, 0]
 
+/-! ## The frame's `Start` -/
+
+-- The frame path takes its `Start` from the frame: `VaStart g` holds `g.start`, and its
+-- operands' save area and CFA are `g`'s. Codex's mismatch (a frame that saved `x1`–`x7`, and
+-- `va_start` given NGRN 8, so `__gr_offs = 0` with `__gr_top = CFA − 56`) cannot be written:
+-- no `VaStart` of such a frame holds `⟨8, 0⟩`.
+def onePush1Cfg : FrameConfig := { framePointer := true, slots := [vaSlot], start := some ⟨1, 0⟩ }
+#guard onePush1.cfg == onePush1Cfg
+theorem onePush1_start (v : VaStart (geometry onePush1Cfg)) : v.start = ⟨1, 0⟩ :=
+  v.start_unique rfl
+theorem onePush1_no_ngrn8 (v : VaStart (geometry onePush1Cfg)) : v.start ≠ ⟨8, 0⟩ := by
+  rw [onePush1_start v]; decide
+
+-- In every frame, the `VaStart`'s `Start` is the frame's, `__gr_offs` is minus the save area's
+-- size, and the cursor `__gr_top + __gr_offs` is the save area's start (`VaStart.cursor_eq_save`).
+#guard [(codexCase, 0), (onePush1, 0), (twoFp, 1), (twoNoFp, 1), (leaf7, 0),
+    (realigned, 0)].all fun (c, i) =>
+  let g := geometry c.cfg
+  match g.vaOps (g.slotAddr i) sc with
+  | .ok v =>
+    let regs := g.bodyRegs (1 <<< 20)
+    some v.start == c.cfg.start && v.vaList.grOffs == -(g.gpFromE : Int) &&
+      (v.vaList.grTop.offset v.vaList.grOffs).value regs == g.gpAddr.value regs &&
+      g.gpAddr.value regs == some ((1 <<< 20 : Int) - (8 * (8 - v.start.ngrn) : Nat))
+  | .error _ => false
+-- The NGRN 1 frame: `__gr_offs = −56`, and the cursor is the save area's start, `x29 + 56`.
+#guard match (geometry onePush1.cfg).vaOps (slotAddr onePush1 0) sc with
+  | .ok v => v.vaList.grOffs == -56 && v.vaList.grTop.offset v.vaList.grOffs == ⟨.reg .X29, 56⟩
+  | .error _ => false
+
 /-! ## The code -/
 
 def text (c : AArch64Asm.Code) : List String := c.map toString
@@ -208,7 +239,7 @@ def ops (va save cfa : Addr) (s : Scratch := sc) : StartOps :=
 -- The immediate path at the largest displacement, 16352: the last store is `[sp, #16380]`.
 def at16352 : StartOps := ops ⟨.SP, 16352⟩ ⟨.reg .X29, 40⟩ ⟨.reg .X29, 96⟩
 #guard at16352.va.direct && !at16352.usesAddr && at16352.clobbers == { xregs := [.X9] }
-#guard text (start ⟨1, 8⟩ at16352) ==
+#guard text (startRaw ⟨1, 8⟩ at16352) ==
   ["add x9, x29, #104", "str x9, [sp, #16352]",
    "add x9, x29, #96", "str x9, [sp, #16360]",
    "add x9, x29, #32", "str x9, [sp, #16368]",
@@ -218,7 +249,7 @@ def at16352 : StartOps := ops ⟨.SP, 16352⟩ ⟨.reg .X29, 40⟩ ⟨.reg .X29,
 -- stores are relative to it.
 def at16360 : StartOps := ops ⟨.SP, 16360⟩ ⟨.reg .X29, 40⟩ ⟨.reg .X29, 96⟩
 #guard !at16360.va.direct && at16360.usesAddr && at16360.clobbers == { xregs := [.X9, .X10] }
-#guard text (start ⟨1, 8⟩ at16360) ==
+#guard text (startRaw ⟨1, 8⟩ at16360) ==
   ["add x10, sp, #3, lsl #12", "add x10, x10, #4072",
    "add x9, x29, #104", "str x9, [x10]",
    "add x9, x29, #96", "str x9, [x10, #8]",
@@ -232,12 +263,10 @@ def at16360 : StartOps := ops ⟨.SP, 16360⟩ ⟨.reg .X29, 40⟩ ⟨.reg .X29,
 -- the save area and the CFA are `sp`-relative beyond 2^12 (a leaf without a frame pointer).
 def far : CheckedFrameConfig :=
   frameOf [.int] { leaf := true, slots := [{ size := 20000 }, vaSlot] }
-def farOps : StartOps := match vaOps far (slotAddr far 1) sc with
-  | .ok o => o
-  | .error _ => default
-#guard slotAddr far 1 == ⟨.SP, 20000⟩ && farOps.usesAddr
+def farVa : Option (VaStart (geometry far.cfg)) := (vaOps far (slotAddr far 1) sc).toOption
+#guard slotAddr far 1 == ⟨.SP, 20000⟩ && (farVa.map (·.ops.usesAddr)) == some true
 #guard far.cfg.N == 20096 && (geometry far.cfg).cfaAddr == ⟨.SP, 20096⟩
-#guard text (start ⟨1, 0⟩ farOps) ==
+#guard (farVa.map (text ∘ vaStart)) == some
   ["add x10, sp, #4, lsl #12", "add x10, x10, #3616",
    "add x9, sp, #4, lsl #12", "add x9, x9, #3712", "str x9, [x10]",
    "add x9, sp, #4, lsl #12", "add x9, x9, #3712", "str x9, [x10, #8]",
@@ -250,7 +279,7 @@ def farOps : StartOps := match vaOps far (slotAddr far 1) sc with
 -- CFA displacement, `movz`/`movk` and `add … uxtx`; NGRN 8 gives `movz w9, #0`.
 def negFp : StartOps := ops ⟨.reg .X29, -32⟩ ⟨.reg .X29, -70000⟩ ⟨.reg .X29, 0x123456789⟩
 #guard negFp.usesAddr
-#guard text (start ⟨8, 16⟩ negFp) ==
+#guard text (startRaw ⟨8, 16⟩ negFp) ==
   ["sub x10, x29, #32",
    "movz x9, #26521, lsl #0", "movk x9, #9029, lsl #16", "movk x9, #1, lsl #32",
    "add x9, x29, x9, uxtx #0", "str x9, [x10]",
@@ -280,7 +309,7 @@ def manySlots : CheckedFrameConfig :=
 #guard
   let g := geometry manySlots.cfg
   (List.range 100000).all fun i => match g.vaOps (g.slotAddr i) sc with
-    | .ok o => o.cfa == ⟨.SP, manySlots.cfg.N⟩ && o.usesAddr == decide (32 * i > 16352)
+    | .ok v => v.ops.cfa == ⟨.SP, manySlots.cfg.N⟩ && v.ops.usesAddr == decide (32 * i > 16352)
     | .error _ => false
 #guard (geometry manySlots.cfg).slotAddr 99999 == slotAddr manySlots 99999
 
@@ -309,20 +338,21 @@ def fpA : Addr := ⟨.reg .X29, 0⟩
 -- The messages.
 #guard (StartOps.check spA fpA fpA ⟨.X9, .X9⟩).toOption.isNone &&
   (match StartOps.check spA fpA fpA ⟨.X9, .X9⟩ with
-   | .error e => e == "Varargs.start: the two scratch registers are the same" | _ => false)
+   | .error e => e == "Varargs.StartOps.check: the two scratch registers are the same" | _ => false)
 -- `Frame.vaOps` refuses a frame that is not variadic, and passes on `check`'s refusals.
 #guard !(vaOps (ck { leaf := true, slots := [vaSlot] }) (slotAddr (ck { leaf := true, slots := [vaSlot] }) 0) sc).toBool
 #guard !(vaOps codexCase ⟨.reg .X9, 0⟩ sc).toBool
 #guard !(vaOps codexCase (slotAddr codexCase 0) ⟨.X8, .X9⟩).toBool
 
-/-! ## The program: every shape of `start`'s code -/
+/-! ## The program: every shape of `va_start`'s code -/
 
-/-- `start` for each case above, one after another, in one function. -/
+/-- `va_start` for each case above, one after another, in one function. -/
 def vaCode : AArch64Asm.Code :=
-  start ⟨1, 8⟩ at16352 ++ start ⟨1, 8⟩ at16360 ++ start ⟨1, 0⟩ farOps ++ start ⟨8, 16⟩ negFp ++
+  startRaw ⟨1, 8⟩ at16352 ++ startRaw ⟨1, 8⟩ at16360 ++ (farVa.map vaStart).getD [] ++
+  startRaw ⟨8, 16⟩ negFp ++
   addrInto .X11 ⟨.SP, -0x1000000⟩ ++ addrInto .X11 ⟨.reg .X29, 0x3000⟩ ++
   (match vaOps codexCase (slotAddr codexCase 0) ⟨.X16, .X17⟩ with
-   | .ok o => start ⟨8, 0⟩ o
+   | .ok v => vaStart v
    | .error _ => []) ++
   [Emit.ins (.RET (.low (.reg .X30) .W64 : RegOrZr .W64))]
 

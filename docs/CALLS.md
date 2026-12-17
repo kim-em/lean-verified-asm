@@ -632,19 +632,24 @@ at 24 and `__vr_offs` at 28 (`VaList`).
   parameter (milestone 18) and an x87 one. `Frame.FrameConfig.ofSignature sig cfg` stores it as
   `cfg.start` for a variadic signature (`none` otherwise), which sizes the prologue's
   general-purpose save area, `x_NGRN`–`x7` in the `G = 8 × (8 − NGRN)` bytes below the CFA;
-  the consumer passes the same `Start` to `Varargs.start`.
+  `Geometry.vaOps` takes the `Start` from there.
 - `Varargs.Addr` is a base (`sp` or an `x` register) and an `Int` displacement.
-  `Varargs.StartOps.check va save cfa scratch` makes `start`'s operands: the `va_list`'s address,
+  `Varargs.StartOps.check va save cfa scratch` makes `startRaw`'s operands: the `va_list`'s address,
   the save area's start, the CFA and a `Scratch`, a value register `S` and an address register
   `T`, distinct, in `x9`–`x17`, and neither the base of `va`, `save` or `cfa`. `Geometry.vaOps g va
-  scratch` makes them for a variadic frame from its `Geometry`: the CFA is `x29 + fpToCfa`
+  scratch : Except String (VaStart g)` gives a variadic frame's `Start` (`g.start`) and the
+  operands from its `Geometry`, with proofs that the `Start`, the save area and the CFA are
+  `g`'s, so `va_start` cannot be given a `Start` other than the one the prologue's save area is
+  sized by (`VaStart.start_unique`). The CFA is `x29 + fpToCfa`
   with a frame pointer and `sp + N` without one (there is no realignment then), and the save
   area starts `G` below it, both valid in the body. `Geometry.slotAddr g i` is slot `i`,
   `sp`-relative, read from the geometry's offset table; for a `va_list` it must be a local slot
   of at least 32 bytes and alignment 8, which `areas_disjoint` keeps apart from the rest of the
   frame. Compute `geometry cfg` once and resolve every slot and `va_list` from it;
   `Frame.vaOps c` and `Frame.slotAddr c` are the one-lookup wrappers for a checked frame.
-- `Varargs.start s o : Code` stores `__stack = cfa + stackOffset`, `__gr_top = save + G` (the
+- `Frame.vaStart v : Code` is `va_start` for a frame's `VaStart`: `Varargs.startRaw v.start v.ops`.
+  `startRaw s o` is the raw form, for operands not from a frame: nothing checks `s` against
+  `o.save`. It stores `__stack = cfa + stackOffset`, `__gr_top = save + G` (the
   CFA), `__vr_top = __gr_top − alignUp(G, 16)`, `__gr_offs = −G` (`movn`, or `movz` for 0) and
   `__vr_offs = 0` (`str wzr`). Milestone 17 saves no FP/SIMD registers, as GCC with
   `-mgeneral-regs-only`, so `va_arg` never reads `__vr_top`; its value is GCC's, not one the ABI
@@ -658,8 +663,9 @@ at 24 and `__vr_offs` at 28 (`VaList`).
 Proved (`AArch64Asm.Varargs`): `grOffs_eq` and `stackOffset_eq` (the `Start` is the
 classification's NGRN, at most 8, and NSAA, a multiple of 8), `ofSignature_start`
 (`FrameConfig.ofSignature` stores it and passes `FrameConfig.check`'s NGRN and named-stack
-conditions), `gpArea_end_aligned`, `vaList_offs`, and for `Geometry.vaOps`'s operands in every
-shape, evaluated in the body of a frame entered with `sp = E`: `grTop_eq_cfa` (the CFA operand
+conditions), `gpArea_end_aligned`, `vaList_offs`, and for a frame's `VaStart` in every shape:
+`VaStart.cursor_eq_save` (`G = 8 × (8 − NGRN)` for the `VaStart`'s own NGRN, and the cursor
+`__gr_top + __gr_offs` is the save area's start), and, evaluated in the body of a frame entered with `sp = E`: `grTop_eq_cfa` (the CFA operand
 and `__gr_top` are `E`, `__stack` is `E + stackOffset`) and `vrTop_eq` (`__vr_top = E −
 alignUp(G, 16)`). `direct_offsets` and `direct_iff` give the stores' offsets. That the code
 stores these values is milestone 19's; `tests/A64VarargsTests.lean` pins the code and the
