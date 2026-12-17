@@ -41,13 +41,13 @@ prologue's general-purpose save area is sized. `Geometry.vaOps` takes that `Star
 frame's `Geometry`, with the save area and the CFA, into a `VaStart g`, whose fields prove all
 three are `g`'s (so a `Start` other than the frame's cannot be passed, `VaStart.start_unique`),
 and `vaStart` emits it. `StartOps.check va save cfa scratch` makes the raw operands (the shape
-of x86-64's `X86Asm.Varargs`, with a pair of scratch registers) for `startRaw`, which takes a
+of x86-64's `X86Asm.Varargs`, with a pair of scratch registers) for `start`, which takes a
 `Start` separately and does not check it against the save area;
 `Geometry.slotAddr` is a `va_list` in one of the frame's slots. Both read one geometry, computed
 once for every lookup; `Frame.vaOps` and `Frame.slotAddr` are their wrappers for a checked
 frame, each computing its geometry.
 
-**The code.** `startRaw s o` (and so `vaStart`) materialises each field's value in the value scratch `S` and stores
+**The code.** `start s o` (and so `vaStart`) materialises each field's value in the value scratch `S` and stores
 it. When the five stores cannot all use `o.va`'s base and displacement as an unsigned
 immediate (`Addr.direct`: an 8-aligned displacement in `[0, 16352]`, since the 32-bit fields
 need multiples of 4 up to 16380 and the 64-bit ones multiples of 8 up to 32760), the address
@@ -66,7 +66,7 @@ aligned), `vaList_offs` (`__gr_offs = −G`, `__vr_offs = 0`), and, for every fr
 `VaStart` in every shape, `VaStart.cursor_eq_save` (`G` is the `VaStart`'s own `8 × (8 − NGRN)`,
 and `__gr_top + __gr_offs` is the save area's start), `grTop_eq_cfa` (`__gr_top` and the CFA operand are both `E`, and `__stack` is
 `E + stackOffset`) and `vrTop_eq` (`__vr_top = E − alignUp G 16`). `direct_iff` and
-`direct_offsets` give the stores' offsets, all encodable. That `startRaw` writes those values is
+`direct_offsets` give the stores' offsets, all encodable. That `start` writes those values is
 milestone 19's; the calls harness tests it against GCC's `va_arg` (step 17.9).
 -/
 
@@ -132,7 +132,7 @@ def vrOffsField : Nat := 28
 
 end VaList
 
-/-- `startRaw`'s two scratch registers: `val`, `S`, which holds each value before it is stored,
+/-- `start`'s two scratch registers: `val`, `S`, which holds each value before it is stored,
 and `addr`, `T`, which holds the `va_list`'s address when a field's offset is not encodable
 from its base. -/
 structure Scratch where
@@ -145,9 +145,9 @@ result's buffer), `x18` (the platform register), the callee-saved `x19`–`x28`,
 `x30` (the frame record). -/
 def scratchRegs : List XReg := [.X9, .X10, .X11, .X12, .X13, .X14, .X15, .X16, .X17]
 
-/-- Why `va`, `save`, `cfa` and `scratch` are not valid operands of `startRaw`, if they are not:
+/-- Why `va`, `save`, `cfa` and `scratch` are not valid operands of `start`, if they are not:
 `S` and `T` must be distinct registers of `scratchRegs`, and neither may be the base of `va`,
-`save` or `cfa` (which `startRaw` reads after writing them). -/
+`save` or `cfa` (which `start` reads after writing them). -/
 def problem (va save cfa : Addr) (sc : Scratch) : Option String :=
   if sc.val = sc.addr then some "Varargs.StartOps.check: the two scratch registers are the same"
   else if !scratchRegs.contains sc.val then
@@ -162,7 +162,7 @@ def problem (va save cfa : Addr) (sc : Scratch) : Option String :=
     some "Varargs.StartOps.check: a scratch register is the CFA's base register"
   else none
 
-/-- The operands of `startRaw`: the `va_list` at `va` (the contract's precondition: 8-byte
+/-- The operands of `start`: the `va_list` at `va` (the contract's precondition: 8-byte
 aligned, its 32 bytes writable and disjoint from the frame's live data, as a `Geometry.slotAddr`
 of a 32-byte, 8-aligned local slot is, by `areas_disjoint`), the general-purpose save area's
 start `save`, the CFA `cfa`, and the scratch registers. Build one with `StartOps.check`, or
@@ -202,14 +202,14 @@ def Addr.direct (a : Addr) : Bool := decide (0 ≤ a.disp ∧ a.disp ≤ 16352 �
 
 namespace StartOps
 
-/-- `startRaw` stores through `T` (the `va_list`'s address is not `direct`). -/
+/-- `start` stores through `T` (the `va_list`'s address is not `direct`). -/
 def usesAddr (o : StartOps) : Bool := !o.va.direct
 
-/-- The registers `startRaw` writes: `S`, and `T` when it uses it. -/
+/-- The registers `start` writes: `S`, and `T` when it uses it. -/
 def clobbers (o : StartOps) : Clobbers :=
   { xregs := o.scratch.val :: (if o.usesAddr then [o.scratch.addr] else []) }
 
-/-- The `va_list` `startRaw` stores for the named parameters `s`: `__stack = cfa + stackOffset`,
+/-- The `va_list` `start` stores for the named parameters `s`: `__stack = cfa + stackOffset`,
 `__gr_top = save + G`, `__vr_top = __gr_top − alignUp G 16`, `__gr_offs = −G` and
 `__vr_offs = 0`, with `G = s.gpSize`. -/
 def vaList (s : Start) (o : StartOps) : VaList where
@@ -272,12 +272,12 @@ def movNegW (r : XReg) (g : Nat) : Kraken.AArch64.Directive :=
   if g = 0 then ins (.MOVZ (.low (.reg r) .W32 : RegOrZr .W32) (.int64 0) .LSL0)
   else ins (.MOVN (.low (.reg r) .W32 : RegOrZr .W32) (.int64 (.ofNat (g - 1))) .LSL0)
 
-/-- **`va_start`, raw**: initialise the `va_list` at `o.va` for a function whose named
+/-- **`va_start`**: initialise the `va_list` at `o.va` for a function whose named
 parameters are `s`, whose general-purpose save area starts at `o.save` and whose CFA is `o.cfa`.
 Writes the 32 bytes at `o.va` and `StartOps.clobbers o`. Each use initialises its `va_list`
 independently. Nothing ties `s` to the save area here: that `o.save` holds `x_NGRN`–`x7` is
 the caller's to ensure. For a frame, use `Frame.vaStart`, whose `Start` is the frame's own. -/
-def startRaw (s : Start) (o : StartOps) : Code :=
+def start (s : Start) (o : StartOps) : Kraken.AArch64.Program :=
   let S := o.scratch.val
   let v := StartOps.vaList s o
   let (b, d) := o.storeBase
@@ -342,8 +342,8 @@ structure VaStart (g : Geometry) where
 /-- The `va_list` a `VaStart` stores. -/
 def VaStart.vaList {g : Geometry} (v : VaStart g) : VaList := StartOps.vaList v.start v.ops
 
-/-- **`va_start` in a frame**: `Varargs.startRaw` with the frame's `Start` and operands. -/
-def vaStart {g : Geometry} (v : VaStart g) : Code := startRaw v.start v.ops
+/-- **`va_start` in a frame**: `Varargs.start` with the frame's `Start` and operands. -/
+def vaStart {g : Geometry} (v : VaStart g) : Code := Varargs.start v.start v.ops
 
 namespace Geometry
 
@@ -587,7 +587,7 @@ theorem gpArea_end_aligned (cfg : FrameConfig) (s : Start) (hs : cfg.start = som
   refine ⟨hG, h64, h8, by omega, by omega, hE16, ?_, ?_, ?_⟩ <;> simp only [VerifiedAsm.Frame.alignUp] <;>
     omega
 
-/-- **`__gr_offs = −G` and `__vr_offs = 0`**: the offsets `startRaw` stores (`__gr_offs` by
+/-- **`__gr_offs = −G` and `__vr_offs = 0`**: the offsets `start` stores (`__gr_offs` by
 `movNegW` of its magnitude, at most 64). -/
 theorem vaList_offs (s : Start) (o : StartOps) :
     (StartOps.vaList s o).grOffs = -(s.gpSize : Int) ∧

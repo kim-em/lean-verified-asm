@@ -69,7 +69,7 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   cross early, and a taken call's callee is not its continuation;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer`;
-* `StartContract s o`: `Varargs.startRaw s o` (so `Frame.vaStart`) stores the `va_list` of
+* `StartContract s o`: `Varargs.start s o` (so `Frame.vaStart`) stores the `va_list` of
   section 2 of the plan, at a destination disjoint from the live general-purpose save area,
   changing only `StartOps.clobbers o`.
 * `FrameStartContract cfg v`: `Frame.vaStart v` in a frame's body, with the `va_list` in the
@@ -937,16 +937,16 @@ state where the `va_list`'s address `va` is 8-byte aligned and its 32 bytes are 
 from the live general-purpose save area `[E − G, E)` (its bytes `gs`, the saved `x_NGRN`–`x7`
 that `va_arg` reads through the `va_list`) and from the rest `F`, the save-area operand is `E − G` and the CFA operand `E` (`G = s.gpSize`;
 what `Frame.vaOps` gives in a frame's body, `FrameInvS.vaStart_operands`), and `sp` is aligned,
-`startRaw s o` runs aligned to its end and leaves the `va_list` of the plan's section 2:
+`Varargs.start s o` runs aligned to its end and leaves the `va_list` of the plan's section 2:
 `__stack = E + stackOffset`, `__gr_top = E`, `__vr_top = E − alignUp G 16`, `__gr_offs = −G` and
 `__vr_offs = 0`, with the save area unchanged; it changes only `StartOps.clobbers o` (`S`, and
 `T` when used), not the flags, and no other memory. A `va_list` over the save area (say
 `va = save`) is excluded (`StartContract.va_ne_save`): it would overwrite saved arguments while
 still storing every field right. -/
 def StartContract (s : Start) (o : StartOps) : Prop :=
-  ∀ [WellFormedLayout (startRaw s o)] (E va : Int) (gs : List UInt8) (F : Mem 64 → Prop),
+  ∀ [WellFormedLayout (Varargs.start s o)] (E va : Int) (gs : List UInt8) (F : Mem 64 → Prop),
     gs.length = s.gpSize →
-    Kraken.FragmentSpec alignedStep (startRaw s o)
+    Kraken.FragmentSpec alignedStep (Varargs.start s o)
       (fun st => o.va.value (regsOf st) = some va ∧ va % 8 = 0 ∧
         o.save.value (regsOf st) = some (E - s.gpSize) ∧ o.cfa.value (regsOf st) = some E ∧
         SpAligned st ∧

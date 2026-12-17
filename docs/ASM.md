@@ -4,7 +4,8 @@ This document describes the types a compiler backend builds to target this libra
 the library does with them, for every target architecture. It is meant to be read instead of
 the Lean sources. It covers what all targets share: the program model (sections, items,
 symbols, names, the printer and the structural checker), the code and link models, the JSON
-format, the CLI and its exit codes. Each target's own part is a separate document:
+format, the CLI and its exit codes, and the entry points both targets share (*Architecture
+parity*). Each target's own part is a separate document:
 
 | Target | Document | Lean library |
 |---|---|---|
@@ -784,7 +785,7 @@ general-purpose and vector registers, the status flags and DF, and `Agree` also 
 segment bases), with `X86Asm.Verified G := VerifiedAsm.Verified machine G`; and
 `AArch64Asm.machine` (`AArch64Asm/Clobbers.lean`; `AArch64Asm.Clobbers` names `x0`–`x30`, `sp`,
 which is not one of Kraken's `XReg`s, and NZCV, and `Agree` also keeps the pointer-authentication
-state and `TPIDR_EL0`). Each machine has a `GuardedMachine` and a `ResolverMachine` instance:
+state and `TPIDR_EL0`), with `AArch64Asm.Verified G` likewise. Each machine has a `GuardedMachine` and a `ResolverMachine` instance:
 `X86Asm.guardedMachine` (calls are `call`) and `X86Asm.resolverMachine`
 (`X86Asm/Guarded.lean`, `X86Asm/Linked.lean`), and `AArch64Asm.guardedMachine` (calls are `BL`,
 `BLR` and `BLR_tlsdesc`) and `AArch64Asm.resolverMachine` (`AArch64Asm/Guarded.lean`,
@@ -792,6 +793,60 @@ state and `TPIDR_EL0`). Each machine has a `GuardedMachine` and a `ResolverMachi
 (`step1_withResolver_of_free`, by induction over the sized directives a step runs, through
 Kraken's `withResolver` simp lemmas); AArch64 also has a decidable syntactic check,
 `resolverFreeB` (no relocation modifier in any operand), with `resolverFree_of_resolverFreeB`.
+
+## Architecture parity
+
+The two architectures expose the same frame, calling-convention, varargs and composition entry
+points, with the same signature shapes, so that a consumer is written once against either
+namespace:
+
+* frames: `Frame.FrameConfig`, `FrameConfig.check`/`checked`, `Frame.layout`,
+  `Frame.enter`/`leave`/`epilogue`, and `Frame.function cfg name parts` over a list of
+  `Frame.FnPart` (`code f` or `earlyReturn`, where the function puts an early epilogue), and the
+  frame invariants `Frame.FrameInv`/`FrameInvS`;
+* calls: `Call.classify` of a core `VerifiedAsm.Call.Signature`, giving a `Call.CallLayout`;
+* varargs: `Varargs.Start.ofSignature : Signature → Except String Start`, `Varargs.Addr` (a base
+  register and an `Int` displacement), `Varargs.StartOps.check va save cfa scratch`,
+  `Varargs.start s o : Program` and `StartOps.clobbers o`;
+* fragments: each architecture's `Clobbers`, `machine`, `Fragment`, `Verified` and `Linked`, its
+  `guardedMachine` and `resolverMachine`, and the core's `Verified.seq`, `Linked.seq` and `GRun`
+  over them.
+
+The checked-in **parity table** `tests/parity.txt` lists them. Each row names an entry point
+relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.function` and
+`AArch64Asm.Frame.function`), or a core one by its full name, with the module that declares it
+on each architecture and its printed signature: its binders and result type, its constructors
+if it is an inductive type or a structure, and its definition if it is a type abbreviation,
+with the namespace prefixes `X86Asm.`, `AArch64Asm.` and `Kraken.AArch64.` deleted and the
+architectures `x86_64` and `aarch64` written `ARCH`. A row that exists on one architecture only
+is marked `only ARCH: REASON` (AArch64's `Frame.vaOps` and `Frame.slotAddr`, whose general-purpose
+save area is part of the frame, and its stated contracts `Frame.EnterContract` … `CallRule` and
+`StartContract`; x86-64's `Varargs.spill`, `Frame.functionWith` and `Frame.enterVerified`). A row
+whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
+constructors are each ABI's registers, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
+`Reg64` and AArch64's pair of `XReg`s (`Varargs.Scratch`), and AArch64's `Call.classify` returns
+`Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18.
+
+`scripts/check-parity.py` (CI step "Architecture parity", in both jobs) prints every name with
+`scripts/Parity.lean` (`lake env lean --run`, from the built libraries) and fails if a name is
+missing on an architecture its row does not mark specific, or is declared in another module,
+if a mark is stale (the name exists on both), if a printed signature differs from the table's,
+or if the two differ without a `differs:` reason (or agree despite one). `--self-test` also
+injects such faults into the table and checks that each is caught. A change to an entry point's
+shape therefore changes the table, in the same commit. Later milestones add their rows.
+
+Two tests in `tests/ModuleUse.lean` complement it. Its examples use each entry point from a
+downstream `module` on both architectures, by `decide`, `rfl` or applying a contract (AArch64's
+`FrameInv`, `FrameInvS`, `CallRule` and `StartContract`, x86-64's `FrameInv`), so they fail to
+elaborate if an entry point is missing or its body hidden. Its **shape test** is one consumer,
+the local macro `parity_consumer ns`, whose body is the same source text for both architectures,
+instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm` from the public imports
+alone: it checks a `FrameConfig` with one slot and a saved register, builds `Frame.function cfg
+"f" [.code f₁, .earlyReturn, .code f₂]`, classifies a variadic `Signature`, and emits
+`Varargs.start s o` for `Start.ofSignature` and `StartOps.check` of three `Addr`s, reading
+`StartOps.clobbers o`. Only the fragments, the base registers and the scratch are passed in, so
+a difference in an entry point's name, argument order, argument types or constructor names fails
+to elaborate in one instance.
 
 ## Object output
 

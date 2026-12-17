@@ -522,7 +522,7 @@
     functions").
     - New `AArch64Asm/Call/Varargs.lean`: `Varargs.Start.ofSignature` (the named parameters'
       classification, refusing FP and x87 ones), `FrameConfig.ofSignature`, `VaList`, `Addr`,
-      `Scratch`, `StartOps`, `StartOps.check`, `StartOps.clobbers` and `Varargs.startRaw`, with
+      `Scratch`, `StartOps`, `StartOps.check`, `StartOps.clobbers` and `Varargs.start`, with
       x86-64's shapes and a scratch pair; and `Geometry.vaOps` (a `VaStart`: the frame's own
       `Start` and operands, proved to be the geometry's) with `Frame.vaStart`, and
       `Geometry.slotAddr`, from one computed `Geometry` (`Frame.vaOps` and `Frame.slotAddr`
@@ -538,6 +538,20 @@
       asserted, and nothing is pending. `tests/A64VarargsTests.lean` has the plan's `#guard`s
       and every refusal; its `vaProgram` passes `AArch64Asm.check`, and `tests/aarch64/printed.sh`
       assembles it.
+  - **17.11: architecture parity** (#118, the x86-64 API, and branch `m17-parity-table`;
+    `docs/ASM.md`, "Architecture parity").
+    - x86-64's `Frame.function` and `functionWith` take a `List FnPart` (`code f` or
+      `earlyReturn`), `Varargs.Start.ofSignature` returns `Except String Start`, and
+      `StartOps.clobbers` is new. AArch64's raw `va_start`, `Varargs.startRaw … : Code`, is
+      `Varargs.start … : Program`, x86-64's shape, and `AArch64Asm.Verified G` is new.
+    - The parity table `tests/parity.txt` and `scripts/check-parity.py` (CI step "Architecture
+      parity", both jobs, with self-tests): every frame, call, varargs and fragment entry point
+      exists on both architectures with the same printed signature up to the architecture
+      namespace, or its row says why not.
+    - `tests/ModuleUse.lean` uses every entry point on both architectures from a downstream
+      `module`, unfolding AArch64's `FrameInv`, `FrameInvS`, `CallRule` and `StartContract` and
+      x86-64's `FrameInv`, and has the shape test `parity_consumer`, one consumer instantiated
+      for `X86Asm` and `AArch64Asm`.
 
 - **Milestone 16: AArch64 program structure** (PLAN.md, milestone 16): done. The steps are those
   of the milestone-16 plan, and the guide is `docs/ASM-aarch64.md`, "Code models on AArch64" and

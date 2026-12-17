@@ -1,0 +1,78 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import Lean
+
+/-!
+# Printed signatures for the parity table
+
+`scripts/check-parity.py` runs this file with `lake env lean --run scripts/Parity.lean MODULE...
+-- NAME...`. It imports the modules and prints, for each name, the module that declares it and
+its signature, as the table `tests/parity.txt` records them:
+
+```
+##decl NAME
+module MODULE
+type SIGNATURE
+ctor CONSTRUCTOR SIGNATURE     (an inductive type or structure: each constructor)
+value VALUE                    (an `abbrev` of a type, or of a type former: its definition)
+```
+
+or `##missing NAME` for a name the imported modules do not declare. Signatures are printed as
+`#check` prints them (binder names, types and the result type), with full names and no width
+limit, the declaration's own name left out. `check-parity.py` normalises the architecture
+namespaces away and compares.
+-/
+
+open Lean Meta
+
+namespace Parity
+
+/-- `e`, printed on one line. -/
+def pp (e : Expr) : MetaM String := return (← ppExpr e).pretty 1000000
+
+/-- The signature of `n` without its name: the binders and the result type. -/
+def signature (n : Name) : MetaM String := do
+  let s := (← PrettyPrinter.ppSignature n).fmt.pretty 1000000
+  let name := n.toString
+  return if s.startsWith name then (s.drop name.length).trimAscii.toString else s
+
+/-- `ty`'s result, past its binders, is a sort: `ty` is the type of a type or a type former. -/
+def isTypeFormer (ty : Expr) : MetaM Bool :=
+  forallTelescopeReducing ty fun _ r => return r.isSort
+
+/-- The lines for `n`. -/
+def describe (env : Environment) (n : Name) : MetaM (List String) := do
+  let some ci := env.find? n | return [s!"##missing {n}"]
+  let mod := match env.getModuleIdxFor? n with
+    | some i => env.header.moduleNames[i.toNat]!.toString
+    | none => "?"
+  let mut out := [s!"##decl {n}", s!"module {mod}", s!"type {← signature n}"]
+  if let .inductInfo ii := ci then
+    for c in ii.ctors do
+      out := out ++ [s!"ctor {c.componentsRev.head!} {← signature c}"]
+  if let .defnInfo di := ci then
+    if ((← getReducibilityStatus n) == .reducible) && (← isTypeFormer di.type) then
+      out := out ++ [s!"value {← lambdaTelescope di.value fun _ b => pp b}"]
+  return out
+
+end Parity
+
+unsafe def main (args : List String) : IO UInt32 := do
+  let (mods, names) := match args.span (· != "--") with
+    | (m, _ :: n) => (m, n)
+    | (m, []) => (m, [])
+  if mods.isEmpty then
+    throw <| IO.userError "usage: lean --run scripts/Parity.lean MODULE... -- NAME..."
+  initSearchPath (← findSysroot)
+  enableInitializersExecution
+  let env ← importModules (mods.map fun m => { module := m.toName }).toArray {}
+    (trustLevel := 1024) (loadExts := true)
+  let opts : Options := ({} : Options) |>.setBool `pp.fullNames true
+  let ctx : Core.Context := { fileName := "<parity>", fileMap := default, options := opts }
+  let out ← IO.getStdout
+  for n in names do
+    let (ls, _) ← (MetaM.run' (Parity.describe env n.toName)).toIO ctx { env := env }
+    for l in ls do out.putStrLn l
+  return 0

@@ -635,7 +635,7 @@ at 24 and `__vr_offs` at 28 (`VaList`).
   general-purpose save area, `x_NGRN`–`x7` in the `G = 8 × (8 − NGRN)` bytes below the CFA;
   `Geometry.vaOps` takes the `Start` from there.
 - `Varargs.Addr` is a base (`sp` or an `x` register) and an `Int` displacement.
-  `Varargs.StartOps.check va save cfa scratch` makes `startRaw`'s operands: the `va_list`'s address,
+  `Varargs.StartOps.check va save cfa scratch` makes `Varargs.start`'s operands: the `va_list`'s address,
   the save area's start, the CFA and a `Scratch`, a value register `S` and an address register
   `T`, distinct, in `x9`–`x17`, and neither the base of `va`, `save` or `cfa`. `Geometry.vaOps g va
   scratch : Except String (VaStart g)` gives a variadic frame's `Start` (`g.start`) and the
@@ -648,8 +648,8 @@ at 24 and `__vr_offs` at 28 (`VaList`).
   of at least 32 bytes and alignment 8, which `areas_disjoint` keeps apart from the rest of the
   frame. Compute `geometry cfg` once and resolve every slot and `va_list` from it;
   `Frame.vaOps c` and `Frame.slotAddr c` are the one-lookup wrappers for a checked frame.
-- `Frame.vaStart v : Code` is `va_start` for a frame's `VaStart`: `Varargs.startRaw v.start v.ops`.
-  `startRaw s o` is the raw form, for operands not from a frame: nothing checks `s` against
+- `Frame.vaStart v : Code` is `va_start` for a frame's `VaStart`: `Varargs.start v.start v.ops`.
+  `Varargs.start s o : Program` (x86-64's shape) is the raw form, for operands not from a frame: nothing checks `s` against
   `o.save`. It stores `__stack = cfa + stackOffset`, `__gr_top = save + G` (the
   CFA), `__vr_top = __gr_top − alignUp(G, 16)`, `__gr_offs = −G` (`movn`, or `movz` for 0) and
   `__vr_offs = 0` (`str wzr`). Milestone 17 saves no FP/SIMD registers, as GCC with

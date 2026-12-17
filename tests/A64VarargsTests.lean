@@ -239,7 +239,7 @@ def ops (va save cfa : Addr) (s : Scratch := sc) : StartOps :=
 -- The immediate path at the largest displacement, 16352: the last store is `[sp, #16380]`.
 def at16352 : StartOps := ops ⟨.SP, 16352⟩ ⟨.reg .X29, 40⟩ ⟨.reg .X29, 96⟩
 #guard at16352.va.direct && !at16352.usesAddr && at16352.clobbers == { xregs := [.X9] }
-#guard text (startRaw ⟨1, 8⟩ at16352) ==
+#guard text (Varargs.start ⟨1, 8⟩ at16352) ==
   ["add x9, x29, #104", "str x9, [sp, #16352]",
    "add x9, x29, #96", "str x9, [sp, #16360]",
    "add x9, x29, #32", "str x9, [sp, #16368]",
@@ -249,7 +249,7 @@ def at16352 : StartOps := ops ⟨.SP, 16352⟩ ⟨.reg .X29, 40⟩ ⟨.reg .X29,
 -- stores are relative to it.
 def at16360 : StartOps := ops ⟨.SP, 16360⟩ ⟨.reg .X29, 40⟩ ⟨.reg .X29, 96⟩
 #guard !at16360.va.direct && at16360.usesAddr && at16360.clobbers == { xregs := [.X9, .X10] }
-#guard text (startRaw ⟨1, 8⟩ at16360) ==
+#guard text (Varargs.start ⟨1, 8⟩ at16360) ==
   ["add x10, sp, #3, lsl #12", "add x10, x10, #4072",
    "add x9, x29, #104", "str x9, [x10]",
    "add x9, x29, #96", "str x9, [x10, #8]",
@@ -279,7 +279,7 @@ def farVa : Option (VaStart (geometry far.cfg)) := (vaOps far (slotAddr far 1) s
 -- CFA displacement, `movz`/`movk` and `add … uxtx`; NGRN 8 gives `movz w9, #0`.
 def negFp : StartOps := ops ⟨.reg .X29, -32⟩ ⟨.reg .X29, -70000⟩ ⟨.reg .X29, 0x123456789⟩
 #guard negFp.usesAddr
-#guard text (startRaw ⟨8, 16⟩ negFp) ==
+#guard text (Varargs.start ⟨8, 16⟩ negFp) ==
   ["sub x10, x29, #32",
    "movz x9, #26521, lsl #0", "movk x9, #9029, lsl #16", "movk x9, #1, lsl #32",
    "add x9, x29, x9, uxtx #0", "str x9, [x10]",
@@ -348,8 +348,8 @@ def fpA : Addr := ⟨.reg .X29, 0⟩
 
 /-- `va_start` for each case above, one after another, in one function. -/
 def vaCode : AArch64Asm.Code :=
-  startRaw ⟨1, 8⟩ at16352 ++ startRaw ⟨1, 8⟩ at16360 ++ (farVa.map vaStart).getD [] ++
-  startRaw ⟨8, 16⟩ negFp ++
+  Varargs.start ⟨1, 8⟩ at16352 ++ Varargs.start ⟨1, 8⟩ at16360 ++ (farVa.map vaStart).getD [] ++
+  Varargs.start ⟨8, 16⟩ negFp ++
   addrInto .X11 ⟨.SP, -0x1000000⟩ ++ addrInto .X11 ⟨.reg .X29, 0x3000⟩ ++
   (match vaOps codexCase (slotAddr codexCase 0) ⟨.X16, .X17⟩ with
    | .ok v => vaStart v

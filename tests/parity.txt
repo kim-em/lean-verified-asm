@@ -1,0 +1,349 @@
+# The architecture parity table (milestone 17, step 17.11), checked by scripts/check-parity.py
+# (CI step "Architecture parity"; docs/ASM.md, "Architecture parity").
+#
+# Each row is an entry point of the public API: `== NAME`, relative to the architecture's
+# namespace (`X86Asm.NAME`, `AArch64Asm.NAME`), or absolute for a `core` row; the module declaring
+# it on each architecture; and its printed signature, constructors (an inductive type or a
+# structure) and definition (a type abbreviation), with `X86Asm.`, `AArch64Asm.` and
+# `Kraken.AArch64.` deleted and `x86_64`/`aarch64` written `ARCH`. A row present on one
+# architecture alone says why (`only ARCH: REASON`); a row whose two signatures differ says why
+# (`differs: REASON`) and gives each one (`type@ARCH`, `ctor@ARCH`). Milestone 17 fills the
+# frame, call, varargs and fragment rows; later milestones add theirs.
+
+# ## Frames
+
+== Frame.FrameConfig
+x86_64   X86Asm.Frame.Config
+aarch64  AArch64Asm.Frame.Config
+differs: the core's `FrameDesc` with one field of each architecture's own: x86-64's `redZone`; AArch64's `start`, the named parameters of a variadic function, whose save area is part of AArch64's frame
+type : Type
+ctor@x86_64 mk (toFrameDesc : VerifiedAsm.Frame.FrameDesc Frame.CalleeSaved) (redZone : Bool) : Frame.FrameConfig
+ctor@aarch64 mk (toFrameDesc : VerifiedAsm.Frame.FrameDesc Frame.CalleeSaved) (start : Option Varargs.Start) : Frame.FrameConfig
+
+== Frame.CalleeSaved
+x86_64   X86Asm.Frame.Config
+aarch64  AArch64Asm.Frame.Config
+differs: the constructors are each ABI's callee-saved registers
+type : Type
+ctor@x86_64 rbx : Frame.CalleeSaved
+ctor@x86_64 rbp : Frame.CalleeSaved
+ctor@x86_64 r12 : Frame.CalleeSaved
+ctor@x86_64 r13 : Frame.CalleeSaved
+ctor@x86_64 r14 : Frame.CalleeSaved
+ctor@x86_64 r15 : Frame.CalleeSaved
+ctor@aarch64 x19 : Frame.CalleeSaved
+ctor@aarch64 x20 : Frame.CalleeSaved
+ctor@aarch64 x21 : Frame.CalleeSaved
+ctor@aarch64 x22 : Frame.CalleeSaved
+ctor@aarch64 x23 : Frame.CalleeSaved
+ctor@aarch64 x24 : Frame.CalleeSaved
+ctor@aarch64 x25 : Frame.CalleeSaved
+ctor@aarch64 x26 : Frame.CalleeSaved
+ctor@aarch64 x27 : Frame.CalleeSaved
+ctor@aarch64 x28 : Frame.CalleeSaved
+
+== Frame.CheckedFrameConfig
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Layout
+type : Type
+ctor mk (cfg : Frame.FrameConfig) (valid : cfg.valid = Bool.true) : Frame.CheckedFrameConfig
+
+== Frame.FrameConfig.check
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Layout
+type (cfg : Frame.FrameConfig) : Except String Unit
+
+== Frame.FrameConfig.checked
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Layout
+type (cfg : Frame.FrameConfig) : Except String Frame.CheckedFrameConfig
+
+== Frame.FrameLayout
+x86_64   X86Asm.Frame.Layout
+aarch64  AArch64Asm.Frame.Layout
+differs: each frame's own layout summary: x86-64's pushes, red zone and `%rsp`-relative offsets (which a red-zone frame makes negative); AArch64's shape, frame record and saves
+type : Type
+ctor@x86_64 mk (fp realign redZone : Bool) (pushes : List Frame.CalleeSaved) (frameSize : Nat) (spOffsets : List Int) : Frame.FrameLayout
+ctor@aarch64 mk (shape : Frame.Shape) (fp record realign : Bool) (saves : List Frame.CalleeSaved) (frameBytes : Nat) (spOffsets : List Nat) : Frame.FrameLayout
+
+== Frame.layout
+x86_64   X86Asm.Frame.Layout
+aarch64  AArch64Asm.Frame.Layout
+type (cfg : Frame.FrameConfig) : Frame.FrameLayout
+
+== Frame.enter
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Code
+type (c : Frame.CheckedFrameConfig) : Fragment
+
+== Frame.leave
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Code
+type (c : Frame.CheckedFrameConfig) : Fragment
+
+== Frame.epilogue
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Code
+type (c : Frame.CheckedFrameConfig) (last : Bool := Bool.true) : Fragment
+
+== Frame.FnPart
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Code
+type : Type
+ctor code (f : Fragment) : Frame.FnPart
+ctor earlyReturn : Frame.FnPart
+
+== Frame.function
+x86_64   X86Asm.Frame.Code
+aarch64  AArch64Asm.Frame.Code
+type (cfg : Frame.FrameConfig) (name : String) (parts : List Frame.FnPart) : Except String (List Item)
+
+== Frame.functionWith
+x86_64   X86Asm.Frame.Code
+only x86_64: its options (`FnOptions`) are `endbr64` and the stack protector's failure call; AArch64 has neither BTI nor a stack protector before milestone 21
+type (cfg : Frame.FrameConfig) (name : String) (parts : List Frame.FnPart) (opts : Frame.FnOptions) : Except String (List Item)
+
+== Frame.FnOptions
+x86_64   X86Asm.Frame.Code
+only x86_64: `Frame.functionWith`'s options (`endbr64`, the stack protector's failure call); AArch64's come with BTI and the stack protector in milestone 21
+type : Type
+ctor mk (endbr : Bool) (codeModel : VerifiedAsm.CodeModel) (failLabel : Option Kraken.Label) : Frame.FnOptions
+
+== Frame.FnPart.ok
+aarch64  AArch64Asm.Frame.Code
+only aarch64: the body's control-flow obligations, which AArch64's `Frame.function` checks; x86-64 gets no new control-flow checks in milestone 17
+type (cfg : Frame.FrameConfig) (entry : Kraken.Label) (parts : List Frame.FnPart) : Bool
+
+== Frame.FrameInv
+x86_64   X86Asm.Frame.Spec
+aarch64  AArch64Asm.Frame.Spec
+type (cfg : Frame.FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64) (t s : MachineData) : Prop
+
+== Frame.FrameInvS
+x86_64   X86Asm.Frame.Spec
+aarch64  AArch64Asm.Frame.Spec
+type (cfg : Frame.FrameConfig) (e : Nat) (S R : Mem 64 → Prop) (ra : Int64) (t s : MachineData) : Prop
+
+== Frame.enterVerified
+x86_64   X86Asm.Frame.Spec
+only x86_64: the prologue as a `Verified` fragment, from x86-64's proved `enter_spec`; AArch64's frame blocks are proved in milestone 19 (`Frame.EnterContract` states the prologue's contract)
+type (c : Frame.CheckedFrameConfig) (hst : c.cfg.static = Bool.true) : Verified Frame.FrameGhost
+
+== Frame.leaveVerified
+x86_64   X86Asm.Frame.Spec
+only x86_64: the epilogue as a `Verified` fragment (see `Frame.enterVerified`)
+type (c : Frame.CheckedFrameConfig) (hst : c.cfg.static = Bool.true) : Verified Frame.FrameGhost
+
+== Frame.EnterContract
+aarch64  AArch64Asm.Frame.Spec
+only aarch64: AArch64's frame contracts are stated in milestone 17 and proved in milestone 19; x86-64 proves its frame blocks instead (`enter_spec`, `Frame.enterVerified`)
+type (c : Frame.CheckedFrameConfig) : Prop
+
+== Frame.LeaveContract
+aarch64  AArch64Asm.Frame.Spec
+only aarch64: stated in milestone 17, proved in milestone 19 (see `Frame.EnterContract`)
+type (c : Frame.CheckedFrameConfig) : Prop
+
+== Frame.FunctionContract
+aarch64  AArch64Asm.Frame.Spec
+only aarch64: stated in milestone 17, proved in milestone 19 (see `Frame.EnterContract`)
+type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
+
+== Frame.CallRule
+aarch64  AArch64Asm.Frame.Spec
+only aarch64: stated in milestone 17, proved in milestone 19 (see `Frame.EnterContract`)
+type (cfg : Frame.FrameConfig) : Prop
+
+== Frame.StartContract
+aarch64  AArch64Asm.Frame.Spec
+only aarch64: stated in milestone 17, proved in milestone 19 (see `Frame.EnterContract`)
+type (s : Varargs.Start) (o : Varargs.StartOps) : Prop
+
+== Frame.FrameStartContract
+aarch64  AArch64Asm.Frame.Spec
+only aarch64: stated in milestone 17, proved in milestone 19 (see `Frame.EnterContract`)
+type (cfg : Frame.FrameConfig) (v : Frame.VaStart (Frame.geometry cfg)) : Prop
+
+== Frame.geometry
+aarch64  AArch64Asm.Frame.Layout
+only aarch64: AArch64's frame geometry, the offset table that `Frame.vaOps` and `Frame.slotAddr` read; x86-64's layout is `FrameConfig`'s own functions
+type (cfg : Frame.FrameConfig) : Frame.Geometry
+
+== Frame.vaOps
+aarch64  AArch64Asm.Call.Varargs
+only aarch64: AArch64's general-purpose save area is part of the frame, so `StartOps.check`'s save area and CFA come from its geometry; x86-64's save area is placed by the consumer and filled by `Varargs.spill`
+type (c : Frame.CheckedFrameConfig) (va : Varargs.Addr) (scratch : Varargs.Scratch) : Except String (Frame.VaStart (Frame.geometry c.cfg))
+
+== Frame.slotAddr
+aarch64  AArch64Asm.Call.Varargs
+only aarch64: a `va_list` in a frame slot, for `Frame.vaOps`; x86-64 addresses its slots with `FrameConfig.spOffset`
+type (c : Frame.CheckedFrameConfig) (i : Nat) : Varargs.Addr
+
+== Frame.VaStart
+aarch64  AArch64Asm.Call.Varargs
+only aarch64: `Frame.vaOps`'s result, tied to the frame's geometry (see `Frame.vaOps`)
+type (g : Frame.Geometry) : Type
+ctor mk {g : Frame.Geometry} (start : Varargs.Start) (ops : Varargs.StartOps) (start_eq : g.start = Option.some start) (save_eq : ops.save = g.gpAddr) (cfa_eq : ops.cfa = g.cfaAddr) : Frame.VaStart g
+
+== Frame.vaStart
+aarch64  AArch64Asm.Call.Varargs
+only aarch64: `Varargs.start` with `Frame.vaOps`'s operands (see `Frame.vaOps`)
+type {g : Frame.Geometry} (v : Frame.VaStart g) : Code
+
+== Frame.FrameConfig.ofSignature
+aarch64  AArch64Asm.Call.Varargs
+only aarch64: sizes the frame's general-purpose save area from a variadic signature (see `Frame.vaOps`)
+type (sig : VerifiedAsm.Call.Signature) (cfg : Frame.FrameConfig := { }) : Except String Frame.FrameConfig
+
+# ## Calls
+
+== VerifiedAsm.Call.Signature
+core     VerifiedAsm.Call.Types
+type : Type
+ctor mk (ret : Option VerifiedAsm.Call.CType) (params : List VerifiedAsm.Call.CType) (variadic : Bool) : VerifiedAsm.Call.Signature
+
+== Call.classify
+x86_64   X86Asm.Call.Classify
+aarch64  AArch64Asm.Call.Classify
+differs: AArch64's classifier refuses floating-point and HFA arguments and results until milestone 18, and x87 types always (`Unsupported`); x86-64's classifies every type
+type@x86_64 (sig : VerifiedAsm.Call.Signature) (varArgs : List VerifiedAsm.Call.CType := []) : Call.CallLayout
+type@aarch64 (sig : VerifiedAsm.Call.Signature) (varArgs : List VerifiedAsm.Call.CType := []) : Except Call.Unsupported Call.CallLayout
+
+== Call.CallLayout
+x86_64   X86Asm.Call.Classify
+aarch64  AArch64Asm.Call.Classify
+differs: each ABI's register and stack assignment (System V's classes, `%al` and `gpUsed`/`sseUsed`; AAPCS64's NGRN, NSRN and by-reference copies)
+type : Type
+ctor@x86_64 mk (retClasses : List Call.ArgClass) (ret : Call.RetLoc) (args : List Call.ArgInfo) (gpUsed sseUsed stackSize stackAlign : Nat) (al : Option Nat) (gccRules : List Call.GccRule) : Call.CallLayout
+ctor@aarch64 mk (ret : Call.RetLoc) (args : List Call.ArgInfo) (ngrn nsrn stackSize : Nat) (byRefCopies : List Call.ByRefCopy) (gccRules : List Call.A64GccRule) : Call.CallLayout
+
+== Call.Unsupported
+aarch64  AArch64Asm.Call.Classify
+only aarch64: why AArch64's `Call.classify` refuses a signature (see `Call.classify`)
+type : Type
+ctor fp : Call.Unsupported
+ctor x87 : Call.Unsupported
+
+# ## Varargs
+
+== Varargs.Start
+x86_64   X86Asm.Call.Varargs
+aarch64  AArch64Asm.Call.Start
+differs: each ABI's `va_start` state: System V's `gp_offset`, `fp_offset` and overflow offset; AAPCS64's NGRN and stack offset
+type : Type
+ctor@x86_64 mk (gpOffset fpOffset overflowOffset : Nat) : Varargs.Start
+ctor@aarch64 mk (ngrn stackOffset : Nat) : Varargs.Start
+
+== Varargs.Start.ofSignature
+x86_64   X86Asm.Call.Varargs
+aarch64  AArch64Asm.Call.Varargs
+type (sig : VerifiedAsm.Call.Signature) : Except String Varargs.Start
+
+== Varargs.Addr
+x86_64   X86Asm.Call.Varargs
+aarch64  AArch64Asm.Call.Varargs
+differs: the base is each architecture's register: x86-64's `Reg64`, AArch64's `XRegOrSp`
+type : Type
+ctor@x86_64 mk (base : Reg64) (disp : Int) : Varargs.Addr
+ctor@aarch64 mk (base : XRegOrSp) (disp : Int) : Varargs.Addr
+
+== Varargs.StartOps
+x86_64   X86Asm.Call.Varargs
+aarch64  AArch64Asm.Call.Varargs
+differs: the scratch (`StartOps.check`) and the proofs of its side conditions
+type : Type
+ctor@x86_64 mk (va save cfa : Varargs.Addr) (scratch : Reg64) (scratch_ne_va : scratch ≠ va.base) (scratch_ne_save : scratch ≠ save.base) (scratch_ne_rsp : scratch ≠ Reg64.rsp) : Varargs.StartOps
+ctor@aarch64 mk (va save cfa : Varargs.Addr) (scratch : Varargs.Scratch) (ok : Varargs.problem va save cfa scratch = Option.none) : Varargs.StartOps
+
+== Varargs.StartOps.check
+x86_64   X86Asm.Call.Varargs
+aarch64  AArch64Asm.Call.Varargs
+differs: the `Scratch` argument: x86-64's single `Reg64`, AArch64's pair of `XReg`s (`Varargs.Scratch`)
+type@x86_64 (va save cfa : Varargs.Addr) (scratch : Reg64) : Except String Varargs.StartOps
+type@aarch64 (va save cfa : Varargs.Addr) (scratch : Varargs.Scratch) : Except String Varargs.StartOps
+
+== Varargs.StartOps.clobbers
+x86_64   X86Asm.Call.Varargs
+aarch64  AArch64Asm.Call.Varargs
+type (o : Varargs.StartOps) : Clobbers
+
+== Varargs.start
+x86_64   X86Asm.Call.Varargs
+aarch64  AArch64Asm.Call.Varargs
+type (s : Varargs.Start) (o : Varargs.StartOps) : Program
+
+== Varargs.spill
+x86_64   X86Asm.Call.Varargs
+only x86_64: x86-64's register save area is placed by the consumer and filled by this prologue; AArch64's is part of the frame (`Frame.vaOps`), stored by `Frame.enter`
+type (s : Varargs.Start) (save : Varargs.Addr) (skip : String) : Program
+
+== Varargs.Scratch
+aarch64  AArch64Asm.Call.Varargs
+only aarch64: `StartOps.check`'s scratch pair; x86-64's scratch is a single `Reg64`
+type : Type
+ctor mk (val addr : XReg) : Varargs.Scratch
+
+# ## Fragments and composition
+
+== VerifiedAsm.Fragment
+core     VerifiedAsm.Fragment
+type (A : VerifiedAsm.Arch) (C : Type) : Type
+ctor mk {A : VerifiedAsm.Arch} {C : Type} (prog : Kraken.Program A.Instr A.Const) (cfi : List (Nat × VerifiedAsm.CfiDirective)) (clobbers : C := by exact { }) : VerifiedAsm.Fragment A C
+
+== VerifiedAsm.Frame.FrameDesc
+core     VerifiedAsm.Frame.Config
+type (Saved : Type) : Type
+ctor mk {Saved : Type} (slots : List VerifiedAsm.Frame.SlotSpec) (saved : List Saved) (leaf framePointer dynamic alloca stackProtector : Bool) : VerifiedAsm.Frame.FrameDesc Saved
+
+== VerifiedAsm.Verified.seq
+core     VerifiedAsm.Verified
+type {M : VerifiedAsm.Machine} {G : Type} (a b : VerifiedAsm.Verified M G) (h : a.Chains b) : VerifiedAsm.Verified M G
+
+== VerifiedAsm.Linked.seq
+core     VerifiedAsm.Linked
+type {M : VerifiedAsm.Machine} [VerifiedAsm.ResolverMachine M] {G : Type} (a b : VerifiedAsm.Linked M G) (hft : a.FallsThrough) (h : a.Chains b) : VerifiedAsm.Linked M G
+
+== VerifiedAsm.GRun
+core     VerifiedAsm.Guarded
+type (M : VerifiedAsm.Machine) [VerifiedAsm.GuardedMachine M] (A : M.Data → Prop) (e : Kraken.Executable M.A.Instr M.A.Const) (a b : Int64) (P : M.Data → Prop) (Q : M.Data → M.Data → Prop) : Prop
+
+== Clobbers
+x86_64   X86Asm.Verified
+aarch64  AArch64Asm.Clobbers
+differs: what each architecture's code may change: x86-64's registers, vector registers, flags and DF; AArch64's `x` registers, `sp` and NZCV
+type : Type
+ctor@x86_64 mk (gprs : List Reg64) (vecs : List RegMm) (flags df : Bool) : Clobbers
+ctor@aarch64 mk (xregs : List XReg) (sp nzcv : Bool) : Clobbers
+
+== machine
+x86_64   X86Asm.Verified
+aarch64  AArch64Asm.Clobbers
+type : VerifiedAsm.Machine
+
+== Fragment
+x86_64   X86Asm.Verified
+aarch64  AArch64Asm.Frame.Code
+type : Type
+value VerifiedAsm.Fragment ARCH Clobbers
+
+== Verified
+x86_64   X86Asm.Verified
+aarch64  AArch64Asm.Clobbers
+type (G : Type) : Type
+value VerifiedAsm.Verified machine G
+
+== Linked
+x86_64   X86Asm.Linked
+aarch64  AArch64Asm.Linked
+type (G : Type) : Type
+value VerifiedAsm.Linked machine G
+
+== guardedMachine
+x86_64   X86Asm.Guarded
+aarch64  AArch64Asm.Guarded
+type : VerifiedAsm.GuardedMachine machine
+
+== resolverMachine
+x86_64   X86Asm.Linked
+aarch64  AArch64Asm.Linked
+type : VerifiedAsm.ResolverMachine machine
