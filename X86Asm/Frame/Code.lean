@@ -517,14 +517,18 @@ structure Acc where
 namespace Acc
 
 /-- The fragment `f` after the accumulated ones: its CFI entries shifted by the directives
-before it. -/
-def push (a : Acc) (f : Fragment) : Acc where
-  prog := f.prog.foldl Array.push a.prog
-  cfi := f.cfi.foldl (fun c x => c.push (x.1 + a.prog.size, x.2)) a.cfi
-  gprs := f.clobbers.gprs.foldl Array.push a.gprs
-  vecs := f.clobbers.vecs.foldl Array.push a.vecs
-  flags := a.flags || f.clobbers.flags
-  df := a.df || f.clobbers.df
+before it. `a` is taken apart first, and the CFI fold captures only the number `n`, so each
+array is pushed to while it is the only reference to it (a shared one would be copied whole on
+its first push, making `expand` quadratic). -/
+def push (a : Acc) (f : Fragment) : Acc :=
+  let ⟨prog, cfi, gprs, vecs, flags, df⟩ := a
+  let n := prog.size
+  { prog := f.prog.foldl Array.push prog
+    cfi := f.cfi.foldl (fun c x => c.push (x.1 + n, x.2)) cfi
+    gprs := f.clobbers.gprs.foldl Array.push gprs
+    vecs := f.clobbers.vecs.foldl Array.push vecs
+    flags := flags || f.clobbers.flags
+    df := df || f.clobbers.df }
 
 /-- The accumulated fragment. -/
 def toFragment (a : Acc) : Fragment where
@@ -549,8 +553,8 @@ theorem toList_foldl_push' {β : Type} (l : List β) (arr : Array β) :
 theorem toFragment_push (a : Acc) (f : Fragment) :
     (a.push f).toFragment = a.toFragment ++ f := by
   show _ = Fragment.append _ _
-  have hc := toList_foldl_push (fun (x : Nat × CfiDirective) => (x.1 + a.prog.size, x.2)) f.cfi
-    a.cfi
+  obtain ⟨prog, cfi, gprs, vecs, flags, df⟩ := a
+  have hc := toList_foldl_push (fun (x : Nat × CfiDirective) => (x.1 + prog.size, x.2)) f.cfi cfi
   simp only [push, toFragment, Fragment.append, toList_foldl_push', hc, Array.length_toList]
   rfl
 
