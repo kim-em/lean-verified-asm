@@ -39,9 +39,11 @@ CFA (`AArch64Asm.Frame`, `FrameConfig.G`), and `va_start` sets, `E` being the CF
 `FrameConfig.ofSignature` stores the result in the frame description, from which the
 prologue's general-purpose save area is sized; the consumer passes the same `Start` to
 `start`. `StartOps.check va save cfa scratch` makes `start`'s operands (the shape of x86-64's
-`X86Asm.Varargs`, with a pair of scratch registers), and `Frame.vaOps` makes them from a
-checked frame's `Geometry`, so that the consumer does not recompute the save area or the CFA;
-`Frame.slotAddr` is a `va_list` in one of the frame's slots.
+`X86Asm.Varargs`, with a pair of scratch registers), and `Geometry.vaOps` makes them from a
+frame's `Geometry`, so that the consumer does not recompute the save area or the CFA;
+`Geometry.slotAddr` is a `va_list` in one of the frame's slots. Both read one geometry, computed
+once for every lookup; `Frame.vaOps` and `Frame.slotAddr` are their wrappers for a checked
+frame, each computing its geometry.
 
 **The code.** `start s o` materialises each field's value in the value scratch `S` and stores
 it. When the five stores cannot all use `o.va`'s base and displacement as an unsigned
@@ -58,11 +60,11 @@ Proved here, for every signature and every valid frame: `grOffs_eq` and `stackOf
 `Start` is the classification's NGRN and NSAA), `ofSignature_start` (`FrameConfig.ofSignature`
 stores it, and the result passes the frame check's NGRN and named-stack conditions),
 `gpArea_end_aligned` (the save area ends at the CFA, and `__gr_top` and `__vr_top` are 16-byte
-aligned), `vaList_offs` (`__gr_offs = −G`, `__vr_offs = 0`), and, for `Frame.vaOps`'s operands
-in every shape, `grTop_eq_cfa` (`__gr_top` and the CFA operand are both `E`, and `__stack` is
+aligned), `vaList_offs` (`__gr_offs = −G`, `__vr_offs = 0`), and, for `Geometry.vaOps`'s
+operands in every shape, `grTop_eq_cfa` (`__gr_top` and the CFA operand are both `E`, and `__stack` is
 `E + stackOffset`) and `vrTop_eq` (`__vr_top = E − alignUp G 16`). `direct_iff` and
-`direct_offsets` give the stores' offsets, all encodable. That `start` writes those values is milestone 19's; the calls harness
-tests it against GCC's `va_arg` (step 17.9).
+`direct_offsets` give the stores' offsets, all encodable. That `start` writes those values is
+milestone 19's; the calls harness tests it against GCC's `va_arg` (step 17.9).
 -/
 
 @[expose] public section
@@ -158,10 +160,10 @@ def problem (va save cfa : Addr) (sc : Scratch) : Option String :=
   else none
 
 /-- The operands of `start`: the `va_list` at `va` (the contract's precondition: 8-byte
-aligned, its 32 bytes writable and disjoint from the frame's live data, as a `Frame.slotAddr`
+aligned, its 32 bytes writable and disjoint from the frame's live data, as a `Geometry.slotAddr`
 of a 32-byte, 8-aligned local slot is, by `areas_disjoint`), the general-purpose save area's
 start `save`, the CFA `cfa`, and the scratch registers. Build one with `StartOps.check`, or
-from a frame with `Frame.vaOps`. -/
+from a frame with `Geometry.vaOps`. -/
 structure StartOps where
   va : Addr
   save : Addr
@@ -323,21 +325,32 @@ def bodyRegs (g : Geometry) (E : Nat) : XRegOrSp → Option Int
 
 end Geometry
 
-/-- **`va_start`'s operands for a frame**: the `va_list` at `va`, the general-purpose save area
-and the CFA from the frame's `Geometry` (`Geometry.gpAddr`, `Geometry.cfaAddr`, valid in the
+namespace Geometry
+
+/-- **`va_start`'s operands for a frame of geometry `g`**: the `va_list` at `va`, the
+general-purpose save area and the CFA from the geometry (`gpAddr`, `cfaAddr`, valid in the
 body), and `scratch`. Refused for a frame that is not variadic (`start = none`), and as
-`StartOps.check` refuses. -/
-def vaOps (c : CheckedFrameConfig) (va : Addr) (scratch : Scratch) : Except String StartOps :=
-  let g := geometry c.cfg
+`StartOps.check` refuses. Computing the geometry once and passing it here and to `slotAddr`
+resolves every slot, and the operands, from one offset table. -/
+def vaOps (g : Geometry) (va : Addr) (scratch : Scratch) : Except String StartOps :=
   match g.start with
   | none => .error "Frame.vaOps: the frame is not variadic (no FrameConfig.start)"
   | some _ => StartOps.check va g.gpAddr g.cfaAddr scratch
 
-/-- Slot `i` as an address in the body, `sp`-relative: `sp + bodyBase + slotOff i`. For a
-`va_list`, the slot must be a local one of at least 32 bytes and alignment at least 8. -/
-def slotAddr (c : CheckedFrameConfig) (i : Nat) : Addr :=
-  let g := geometry c.cfg
-  ⟨.SP, (g.bodyBase + g.slotOff i : Nat)⟩
+/-- Slot `i` as an address in the body, `sp`-relative: `sp + bodyBase + slotOff i`, read from
+the geometry's offset table (constant work per slot). For a `va_list`, the slot must be a local
+one of at least 32 bytes and alignment at least 8. -/
+def slotAddr (g : Geometry) (i : Nat) : Addr := ⟨.SP, (g.bodyBase + g.slotOff i : Nat)⟩
+
+end Geometry
+
+/-- `Geometry.vaOps` of a checked frame's geometry. To resolve several slots as well, compute
+`geometry c.cfg` once and use `Geometry.vaOps` and `Geometry.slotAddr` on it. -/
+def vaOps (c : CheckedFrameConfig) (va : Addr) (scratch : Scratch) : Except String StartOps :=
+  (geometry c.cfg).vaOps va scratch
+
+/-- `Geometry.slotAddr` of a checked frame's geometry, for a single lookup. -/
+def slotAddr (c : CheckedFrameConfig) (i : Nat) : Addr := (geometry c.cfg).slotAddr i
 
 end AArch64Asm.Frame
 
@@ -420,17 +433,25 @@ theorem check_ok {va save cfa : Addr} {sc : Scratch} {o : StartOps}
   · simp only [Except.ok.injEq] at h; subst h; exact ⟨rfl, rfl, rfl, rfl⟩
   · cases h
 
-/-- What `Frame.vaOps` gives: the `va_list` at `va`, the geometry's save area and CFA, and the
-scratch registers; and the frame is variadic. -/
-theorem vaOps_ok {c : CheckedFrameConfig} {va : Addr} {sc : Scratch} {o : StartOps}
-    (h : vaOps c va sc = .ok o) :
-    (∃ s, c.cfg.start = some s) ∧ o.va = va ∧ o.save = (geometry c.cfg).gpAddr ∧
-      o.cfa = (geometry c.cfg).cfaAddr ∧ o.scratch = sc := by
-  cases hs : c.cfg.start with
-  | none => simp [vaOps, hs] at h
-  | some s =>
-    simp only [vaOps, geometry_start, hs] at h
-    exact ⟨⟨s, rfl⟩, check_ok h⟩
+/-- What `Geometry.vaOps` gives: the `va_list` at `va`, the geometry's save area and CFA, and
+the scratch registers; and the frame is variadic. (`Frame.vaOps c` is
+`(geometry c.cfg).vaOps`, so this and the theorems below apply to it as well.) -/
+theorem vaOps_ok {g : Geometry} {va : Addr} {sc : Scratch} {o : StartOps}
+    (h : g.vaOps va sc = .ok o) :
+    (∃ s, g.start = some s) ∧ o.va = va ∧ o.save = g.gpAddr ∧ o.cfa = g.cfaAddr ∧
+      o.scratch = sc := by
+  unfold Geometry.vaOps at h
+  split at h
+  · cases h
+  · rename_i s hs
+    exact ⟨⟨s, hs⟩, check_ok h⟩
+
+theorem vaOps_eq (c : CheckedFrameConfig) (va : Addr) (sc : Scratch) :
+    vaOps c va sc = (geometry c.cfg).vaOps va sc := rfl
+
+theorem slotAddr_eq (c : CheckedFrameConfig) (i : Nat) :
+    slotAddr c i = ⟨.SP, (c.cfg.bodyBase + c.cfg.slotOff i : Nat)⟩ := by
+  simp [slotAddr, Geometry.slotAddr]
 
 /-- Without a frame pointer the body's `sp` is `E − N`: there is no realignment. -/
 theorem bodyFromE_noFp {cfg : FrameConfig} (h : cfg.fpToCfa = none) (E : Nat) :
@@ -466,35 +487,36 @@ theorem value_offset (regs : XRegOrSp → Option Int) (a : Addr) (d : Int) :
   congr 1; funext x; simp only [Function.comp]; omega
 
 section
-variable {c : CheckedFrameConfig} {va : Addr} {sc : Scratch} {o : StartOps} {s : Start}
+variable {cfg : FrameConfig} {va : Addr} {sc : Scratch} {o : StartOps} {s : Start}
   {E : Nat}
 
-/-- **`__gr_top` is the CFA**, for `Frame.vaOps`'s operands in every shape: in the body of a
-frame entered with `sp = E`, the CFA operand and `__gr_top = save + G` both evaluate to `E`
+/-- **`__gr_top` is the CFA**, for `Geometry.vaOps`'s (and `Frame.vaOps`'s) operands in every
+shape: in the body of a frame entered with `sp = E`, the CFA operand and `__gr_top = save + G` both evaluate to `E`
 (`x29 + fpToCfa` with a frame pointer, `sp + N` without one); and `__stack` to
 `E + stackOffset`. -/
-theorem grTop_eq_cfa (h : vaOps c va sc = .ok o) (hs : c.cfg.start = some s)
-    (hE : c.cfg.N ≤ E) :
-    let regs := (geometry c.cfg).bodyRegs E
+theorem grTop_eq_cfa (h : (geometry cfg).vaOps va sc = .ok o) (hs : cfg.start = some s)
+    (hE : cfg.N ≤ E) :
+    let regs := (geometry cfg).bodyRegs E
     o.cfa.value regs = some (E : Int) ∧ (StartOps.vaList s o).grTop.value regs = some (E : Int) ∧
       (StartOps.vaList s o).stack.value regs = some ((E : Int) + s.stackOffset) := by
   obtain ⟨-, -, hsave, hcfa, -⟩ := vaOps_ok h
-  have hv := cfaAddr_value c.cfg hE
-  have hG : (geometry c.cfg).gpFromE = s.gpSize := by
+  have hv := cfaAddr_value cfg hE
+  have hG : (geometry cfg).gpFromE = s.gpSize := by
     simp [FrameConfig.G, hs]
   refine ⟨by rw [hcfa]; exact hv, ?_, ?_⟩
   · simp only [StartOps.vaList, hsave, Geometry.gpAddr, value_offset, hv, hG, Option.map_some]
     congr 1; omega
   · simp only [StartOps.vaList, hcfa, value_offset, hv, Option.map_some]
 
-/-- **`__vr_top = E − alignUp G 16`**, for `Frame.vaOps`'s operands in every shape: `E − 64` at
-NGRN 1, `E − 16` at NGRN 7, `E` at NGRN 8. -/
-theorem vrTop_eq (h : vaOps c va sc = .ok o) (hs : c.cfg.start = some s) (hE : c.cfg.N ≤ E) :
-    (StartOps.vaList s o).vrTop.value ((geometry c.cfg).bodyRegs E) =
+/-- **`__vr_top = E − alignUp G 16`**, for `Geometry.vaOps`'s (and `Frame.vaOps`'s) operands in
+every shape: `E − 64` at NGRN 1, `E − 16` at NGRN 7, `E` at NGRN 8. -/
+theorem vrTop_eq (h : (geometry cfg).vaOps va sc = .ok o) (hs : cfg.start = some s)
+    (hE : cfg.N ≤ E) :
+    (StartOps.vaList s o).vrTop.value ((geometry cfg).bodyRegs E) =
       some ((E : Int) - (VerifiedAsm.Frame.alignUp s.gpSize 16 : Nat)) := by
   obtain ⟨-, -, hsave, -, -⟩ := vaOps_ok h
-  have hv := cfaAddr_value c.cfg hE
-  have hG : (geometry c.cfg).gpFromE = s.gpSize := by
+  have hv := cfaAddr_value cfg hE
+  have hG : (geometry cfg).gpFromE = s.gpSize := by
     simp [FrameConfig.G, hs]
   simp only [StartOps.vaList, hsave, Geometry.gpAddr, value_offset, hv, hG, Option.map_some]
   congr 1; omega

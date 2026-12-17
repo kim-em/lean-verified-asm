@@ -611,7 +611,7 @@ GCC's locations hard-coded.
   case whose named parameters are those of its `arg` rows. `__stack-E`, `__gr_offs`,
   `__gr_top%16` and `__vr_top%16` must be the model's ("AAPCS64 variadic functions"):
   `FrameConfig.ofSignature` of the named parameters over a `noRecord`, a `onePush`, a `twoStep`
-  and a `realigned` frame (`vaFrames`), `Frame.vaOps` for a `va_list` in a slot, and the fields
+  and a `realigned` frame (`vaFrames`), `Geometry.vaOps` for a `va_list` in a slot, and the fields
   evaluated in the body for two entry `sp`s. `__vr_offs` must be the model's 0 for the callees
   built with `-mgeneral-regs-only` (`va.gro.…`), and −128 (the eight `q` registers' save area,
   milestone 18) for the others.
@@ -636,12 +636,14 @@ at 24 and `__vr_offs` at 28 (`VaList`).
 - `Varargs.Addr` is a base (`sp` or an `x` register) and an `Int` displacement.
   `Varargs.StartOps.check va save cfa scratch` makes `start`'s operands: the `va_list`'s address,
   the save area's start, the CFA and a `Scratch`, a value register `S` and an address register
-  `T`, distinct, in `x9`–`x17`, and neither the base of `va`, `save` or `cfa`. `Frame.vaOps c va
-  scratch` makes them for a checked variadic frame from its `Geometry`: the CFA is `x29 +
-  fpToCfa` with a frame pointer and `sp + N` without one (there is no realignment then), and
-  the save area starts `G` below it, both valid in the body. `Frame.slotAddr c i` is slot `i`,
-  `sp`-relative; for a `va_list` it must be a local slot of at least 32 bytes and alignment 8,
-  which `areas_disjoint` keeps apart from the rest of the frame.
+  `T`, distinct, in `x9`–`x17`, and neither the base of `va`, `save` or `cfa`. `Geometry.vaOps g va
+  scratch` makes them for a variadic frame from its `Geometry`: the CFA is `x29 + fpToCfa`
+  with a frame pointer and `sp + N` without one (there is no realignment then), and the save
+  area starts `G` below it, both valid in the body. `Geometry.slotAddr g i` is slot `i`,
+  `sp`-relative, read from the geometry's offset table; for a `va_list` it must be a local slot
+  of at least 32 bytes and alignment 8, which `areas_disjoint` keeps apart from the rest of the
+  frame. Compute `geometry cfg` once and resolve every slot and `va_list` from it;
+  `Frame.vaOps c` and `Frame.slotAddr c` are the one-lookup wrappers for a checked frame.
 - `Varargs.start s o : Code` stores `__stack = cfa + stackOffset`, `__gr_top = save + G` (the
   CFA), `__vr_top = __gr_top − alignUp(G, 16)`, `__gr_offs = −G` (`movn`, or `movz` for 0) and
   `__vr_offs = 0` (`str wzr`). Milestone 17 saves no FP/SIMD registers, as GCC with
@@ -656,7 +658,7 @@ at 24 and `__vr_offs` at 28 (`VaList`).
 Proved (`AArch64Asm.Varargs`): `grOffs_eq` and `stackOffset_eq` (the `Start` is the
 classification's NGRN, at most 8, and NSAA, a multiple of 8), `ofSignature_start`
 (`FrameConfig.ofSignature` stores it and passes `FrameConfig.check`'s NGRN and named-stack
-conditions), `gpArea_end_aligned`, `vaList_offs`, and for `Frame.vaOps`'s operands in every
+conditions), `gpArea_end_aligned`, `vaList_offs`, and for `Geometry.vaOps`'s operands in every
 shape, evaluated in the body of a frame entered with `sp = E`: `grTop_eq_cfa` (the CFA operand
 and `__gr_top` are `E`, `__stack` is `E + stackOffset`) and `vrTop_eq` (`__vr_top = E −
 alignUp(G, 16)`). `direct_offsets` and `direct_iff` give the stores' offsets. That the code

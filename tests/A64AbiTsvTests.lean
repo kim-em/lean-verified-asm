@@ -1389,8 +1389,9 @@ A `va` row is a fact about the `va_list` that GCC's callee's `va_start` made, fo
 `va.TYPE.nK` (or `va.none.nK`, `va.named_TYPE.n9`, `va.gro.nK`) whose named parameters are
 those of its `arg` rows: `__stack-E` (`__stack` minus the entry `sp`), `__gr_offs`,
 `__vr_offs`, `__gr_top%16` and `__vr_top%16`. Each is checked against the model:
-`FrameConfig.ofSignature` of the named parameters over each frame of `vaFrames` (every shape
-but `empty`), checked, `Frame.vaOps` for a `va_list` in its slot 0, and
+`FrameConfig.ofSignature` of the named parameters (in argument order) over each frame of
+`vaFrames` (every shape but `empty`), checked, and its geometry's `vaOps` for a `va_list` in
+its slot 0 (`Geometry.slotAddr`), and
 `StartOps.vaList`'s fields evaluated in the body (`Geometry.bodyRegs`) for two entry `sp`s
 (which move the realigned frame's gap). The model has no FP/SIMD save area, as GCC's callee
 with `-mgeneral-regs-only` (the `va.gro` cases), whose `__vr_offs` is the model's 0; the other
@@ -1412,22 +1413,24 @@ def vaModel (named : List CType) (base : AArch64Asm.Frame.FrameConfig) (E : Nat)
     Except String (List (String × Int)) := do
   let cfg ← AArch64Asm.Frame.FrameConfig.ofSignature
     { ret := none, params := named, variadic := true } base
-  let c ← cfg.checked
-  let o ← AArch64Asm.Frame.vaOps c (AArch64Asm.Frame.slotAddr c 0) ⟨.X9, .X10⟩
+  let _ ← cfg.checked
+  let g := AArch64Asm.Frame.geometry cfg
+  let o ← g.vaOps (g.slotAddr 0) ⟨.X9, .X10⟩
   let some s := cfg.start | throw "FrameConfig.ofSignature stored no Start"
   let v := AArch64Asm.Varargs.StartOps.vaList s o
-  let regs := (AArch64Asm.Frame.geometry cfg).bodyRegs E
+  let regs := g.bodyRegs E
   let some st := v.stack.value regs | throw "__stack has no value in the body"
   let some gt := v.grTop.value regs | throw "__gr_top has no value in the body"
   let some vt := v.vrTop.value regs | throw "__vr_top has no value in the body"
   return [("__stack-E", st - E), ("__gr_offs", v.grOffs), ("__vr_offs", v.vrOffs),
           ("__gr_top%16", gt % 16), ("__vr_top%16", vt % 16)]
 
-/-- The failures of the `va` rows `items` of one case, whose `arg` rows are `rows`, against the
-model in every frame of `vaFrames`. -/
+/-- The failures of the `va` rows `items` of one case, whose `arg` rows are `rows` (in any order:
+the named parameters are taken in argument order, as in `argCaseFailures`), against the model in
+every frame of `vaFrames`. -/
 def vaFailures (case : String) (rows : Array ArgRow) (items : List (String × String)) :
     List String :=
-  match (rows.toList.filter (!·.unnamed)).mapM (typeOf ·.ty) with
+  match ((rows.qsort (·.idx < ·.idx)).toList.filter (!·.unnamed)).mapM (typeOf ·.ty) with
   | none => [s!"{case}: a named parameter has no layoutTable entry"]
   | some named =>
     let gro := case.startsWith "va.gro."
@@ -1658,6 +1661,30 @@ def run : StateT (Array String) IO Unit := do
 #guard noteRule "note: parameter passing for argument of type ‘t_x’ changed in GCC 10.1" == none
 #guard noteRule "note: parameter passing for argument of type ‘t_x y’ changed in GCC 9.1" == none
 #guard noteRule "note: parameter passing for argument of type ‘t_x’ changed in GCC 9.1 extra" == none
+
+/-! ## The `va` check's own cases (Codex round 1 of step 17.7) -/
+
+-- `va.named_i128.n9`'s rows: eight named `long`s, a named `__int128` on the stack, an unnamed
+-- `long`; `__stack-E` is 16. The rows may come in any order: with `8:i128` before `7:long`,
+-- taking the named parameters in row order would round NGRN 7 up to 8 for the `__int128`, put
+-- it on the stack and the last `long` after it (`__stack-E` 24), so they are taken in argument
+-- order. The second permutation reverses the rows.
+def namedI128Rows : Array ArgRow :=
+  ((List.range 8).map fun i => ⟨i, "long", false, s!"x{i}"⟩).toArray ++
+    #[⟨8, "i128", false, "sp+0..15"⟩, ⟨9, "long", true, "sp+16"⟩]
+def namedI128Items : List (String × String) :=
+  [("__stack-E", "16"), ("__gr_offs", "0"), ("__vr_offs", "-128"), ("__gr_top%16", "0"),
+   ("__vr_top%16", "0")]
+
+#guard vaFailures "va.named_i128.n9" namedI128Rows namedI128Items == []
+#guard vaFailures "va.named_i128.n9"
+  (namedI128Rows.extract 0 7 ++ #[namedI128Rows[8]!, namedI128Rows[7]!, namedI128Rows[9]!])
+  namedI128Items == []
+#guard vaFailures "va.named_i128.n9" namedI128Rows.reverse namedI128Items == []
+-- The check is not vacuous: a wrong `__stack-E` fails, in every frame and entry `sp`.
+#guard (vaFailures "va.named_i128.n9" namedI128Rows
+  (namedI128Items.map fun (k, v) => if k == "__stack-E" then (k, "8") else (k, v))).length ==
+    vaFrames.length * 2
 
 /-! ## Fixed cases (plan step 17.2) -/
 

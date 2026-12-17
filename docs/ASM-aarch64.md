@@ -2287,7 +2287,7 @@ AArch64 cross toolchain and QEMU.
 Milestone 17 builds AAPCS64 frames in the same three layers as x86-64's (`docs/FRAMES.md`): a
 declarative description, a layout from which everything else is generated, and the code, CFI
 and contracts over it. Step 17.3 adds the first two; the frame code and the CFI (17.4), the
-contracts (17.5) and `va_start` (17.7, `Frame.vaOps`) read the layout's `Geometry` and recompute
+contracts (17.5) and `va_start` (17.7, `Geometry.vaOps`) read the layout's `Geometry` and recompute
 no address.
 
 **The description** (`AArch64Asm.Frame.Config`). `FrameConfig` extends the core's `FrameDesc`

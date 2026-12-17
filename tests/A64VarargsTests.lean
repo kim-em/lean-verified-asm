@@ -92,19 +92,34 @@ def sc : Scratch := ⟨.X9, .X10⟩
 offsets from `E`: `__stack`, `__gr_top`, `__vr_top`, then `__gr_offs` and `__vr_offs`, then the
 CFA operand's. -/
 def vals (c : CheckedFrameConfig) (va : Addr) (E : Nat := 1 <<< 20) : Option (List Int) := do
-  let o ← (vaOps c va sc).toOption
+  let g := geometry c.cfg
+  let o ← (g.vaOps va sc).toOption
   let s ← c.cfg.start
   let v := StartOps.vaList s o
-  let regs := (geometry c.cfg).bodyRegs E
+  let regs := g.bodyRegs E
   let st ← v.stack.value regs
   let gt ← v.grTop.value regs
   let vt ← v.vrTop.value regs
   let cfa ← o.cfa.value regs
   return [st - E, gt - E, vt - E, v.grOffs, v.vrOffs, cfa - E]
 
-/-- The `va_list` in slot 0. -/
-def valsSlot (c : CheckedFrameConfig) (E : Nat := 1 <<< 20) : Option (List Int) :=
-  vals c (slotAddr c 0) E
+/-- The 32 bytes of a `va_list` at `va` lie inside slot `i` of `c`, a local slot of alignment
+at least 8: `va` is `sp`-relative, and `[va, va + 32)` is within the slot's bytes from the body
+`sp` (`bodyBase + slotOff i`, its size on). -/
+def vaInSlot (c : CheckedFrameConfig) (i : Nat) (va : Addr) : Bool :=
+  match c.cfg.slots[i]? with
+  | none => false
+  | some sl =>
+    let lo : Int := (c.cfg.bodyBase + c.cfg.slotOff i : Nat)
+    sl.purpose == .local && sl.align ≥ 8 && va.base == .SP &&
+      lo ≤ va.disp && va.disp + 32 ≤ lo + sl.size
+
+/-- The `va_list` in slot `i` (`Geometry.slotAddr`), which must hold it (`vaInSlot`: `none`
+otherwise). -/
+def valsSlot (c : CheckedFrameConfig) (i : Nat) (E : Nat := 1 <<< 20) : Option (List Int) := do
+  let va := (geometry c.cfg).slotAddr i
+  guard (vaInSlot c i va)
+  vals c va E
 
 /-- A 32-byte `va_list` slot. -/
 def vaSlot : SlotSpec := { size := 32 }
@@ -116,7 +131,7 @@ def codexCase : CheckedFrameConfig := frameOf (longs 8) { framePointer := true, 
 #guard (geometry codexCase.cfg).cfaAddr == ⟨.reg .X29, 48⟩
 #guard (geometry codexCase.cfg).gpAddr == ⟨.reg .X29, 48⟩
 #guard (geometry codexCase.cfg).bodyRegs 4096 (.reg .X29) == some (4096 - 48)
-#guard valsSlot codexCase 4096 == some [0, 0, 0, 0, 0, 0]
+#guard valsSlot codexCase 0 4096 == some [0, 0, 0, 0, 0, 0]
 -- The slot is `sp + 16` (above the record), and the stores are direct.
 #guard slotAddr codexCase 0 == ⟨.SP, 16⟩
 
@@ -126,7 +141,7 @@ def onePush1 : CheckedFrameConfig := frameOf [.int] { framePointer := true, slot
 #guard onePush1.cfg.shape == .onePush && onePush1.cfg.N == 112
 #guard (geometry onePush1.cfg).cfaAddr == ⟨.reg .X29, 112⟩
 #guard (geometry onePush1.cfg).gpAddr == ⟨.reg .X29, 56⟩
-#guard valsSlot onePush1 == some [0, 0, -64, -56, 0, 0]
+#guard valsSlot onePush1 0 == some [0, 0, -64, -56, 0, 0]
 
 -- `twoStep`, with a frame pointer (`x29 + P`) and without one (`sp + N`): a non-leaf with an
 -- outgoing area, at NGRN 1.
@@ -139,39 +154,45 @@ def twoNoFp : CheckedFrameConfig :=
 #guard (geometry twoFp.cfg).cfaAddr == ⟨.reg .X29, 80⟩
 #guard (geometry twoNoFp.cfg).cfaAddr == ⟨.SP, 128⟩
 #guard (geometry twoNoFp.cfg).gpAddr == ⟨.SP, 72⟩
-#guard valsSlot twoFp == some [0, 0, -64, -56, 0, 0]
-#guard valsSlot twoNoFp == some [0, 0, -64, -56, 0, 0]
--- The slot is above the outgoing area.
+#guard valsSlot twoFp 1 == some [0, 0, -64, -56, 0, 0]
+#guard valsSlot twoNoFp 1 == some [0, 0, -64, -56, 0, 0]
+-- The slot is above the outgoing area. Slot 0, the 8-byte outgoing area, cannot hold the
+-- `va_list`: `vaInSlot` refuses it, so these checks fail if they use the wrong slot.
 #guard slotAddr twoFp 1 == ⟨.SP, 8⟩
+#guard valsSlot twoFp 0 == none && valsSlot twoNoFp 0 == none
+#guard !vaInSlot twoFp 0 (slotAddr twoFp 0) && vaInSlot twoFp 1 (slotAddr twoFp 1)
+-- Nor does a destination that runs past the slot's end, or one in another slot.
+#guard !vaInSlot twoFp 1 ⟨.SP, 16⟩ && !vaInSlot twoFp 1 (slotAddr twoFp 0)
 
 -- `noRecord`: a leaf without a frame pointer, `sp + N`.
 def leaf7 : CheckedFrameConfig := frameOf (longs 7) { leaf := true, slots := [vaSlot] }
 #guard leaf7.cfg.shape == .noRecord && (geometry leaf7.cfg).cfaAddr == ⟨.SP, leaf7.cfg.N⟩
-#guard valsSlot leaf7 == some [0, 0, -16, -8, 0, 0]
+#guard valsSlot leaf7 0 == some [0, 0, -16, -8, 0, 0]
 
 -- `realigned`: a 64-aligned slot forces a frame pointer; the CFA is `x29 + P` whatever the gap.
 def realigned : CheckedFrameConfig :=
   frameOf [.int] { leaf := true, slots := [{ size := 32, log2Align := 6 }] }
 #guard realigned.cfg.shape == .realigned
 #guard (geometry realigned.cfg).cfaAddr == ⟨.reg .X29, realigned.cfg.P⟩
-#guard [4096, 4096 + 16, 4096 + 32, 4096 + 48].all fun E => valsSlot realigned E == some [0, 0, -64, -56, 0, 0]
+#guard [4096, 4096 + 16, 4096 + 32, 4096 + 48].all fun E => valsSlot realigned 0 E == some [0, 0, -64, -56, 0, 0]
 
 -- `__vr_top = E − alignUp G 16`: E − 64 at NGRN 1, E − 16 at NGRN 7, E at NGRN 8 (probe 2's
 -- values), and `__vr_offs = 0`, in every shape.
-#guard [codexCase, onePush1, twoFp, twoNoFp, leaf7, realigned].all fun c =>
-  match c.cfg.start, valsSlot c with
+#guard [(codexCase, 0), (onePush1, 0), (twoFp, 1), (twoNoFp, 1), (leaf7, 0), (realigned, 0)].all
+    fun (c, i) =>
+  match c.cfg.start, valsSlot c i with
   | some s, some [_, _, vr, _, vro, _] =>
     vr == -((VerifiedAsm.Frame.alignUp s.gpSize 16 : Nat) : Int) && vro == 0
   | _, _ => false
-#guard (valsSlot (frameOf [.int] { leaf := true, slots := [vaSlot] })).map (·[2]!) == some (-64)
-#guard (valsSlot (frameOf (longs 7) { leaf := true, slots := [vaSlot] })).map (·[2]!) == some (-16)
-#guard (valsSlot (frameOf (longs 8) { leaf := true, slots := [vaSlot] })).map (·[2]!) == some 0
+#guard (valsSlot (frameOf [.int] { leaf := true, slots := [vaSlot] }) 0).map (·[2]!) == some (-64)
+#guard (valsSlot (frameOf (longs 7) { leaf := true, slots := [vaSlot] }) 0).map (·[2]!) == some (-16)
+#guard (valsSlot (frameOf (longs 8) { leaf := true, slots := [vaSlot] }) 0).map (·[2]!) == some 0
 -- An even NGRN pads nothing: NGRN 2, G = 48, `__vr_top = E − 48`.
-#guard (valsSlot (frameOf [.long, .long] { leaf := true, slots := [vaSlot] })).map (·[2]!) == some (-48)
+#guard (valsSlot (frameOf [.long, .long] { leaf := true, slots := [vaSlot] }) 0).map (·[2]!) == some (-48)
 
 -- `__stack = CFA + stackOffset`: nine named `long`s, and the 16-aligned composite after eight.
-#guard valsSlot (frameOf (longs 9) { leaf := true, slots := [vaSlot] }) == some [8, 0, 0, 0, 0, 0]
-#guard valsSlot (frameOf (longs 8 ++ [sM16]) { framePointer := true, slots := [vaSlot] }) ==
+#guard valsSlot (frameOf (longs 9) { leaf := true, slots := [vaSlot] }) 0 == some [8, 0, 0, 0, 0, 0]
+#guard valsSlot (frameOf (longs 8 ++ [sM16]) { framePointer := true, slots := [vaSlot] }) 0 ==
   some [16, 0, 0, 0, 0, 0]
 
 /-! ## The code -/
@@ -223,7 +244,7 @@ def farOps : StartOps := match vaOps far (slotAddr far 1) sc with
    "add x9, sp, #4, lsl #12", "add x9, x9, #3648", "str x9, [x10, #16]",
    "movn w9, #55, lsl #0", "str w9, [x10, #24]",
    "str wzr, [x10, #28]"]
-#guard valsSlot far |>.isSome
+#guard valsSlot far 1 |>.isSome
 
 -- A negative `x29` displacement (a `va_list` below the record) uses `T`, by `sub`; with a large
 -- CFA displacement, `movz`/`movk` and `add … uxtx`; NGRN 8 gives `movz w9, #0`.
@@ -243,6 +264,25 @@ def negFp : StartOps := ops ⟨.reg .X29, -32⟩ ⟨.reg .X29, -70000⟩ ⟨.reg
 -- Zero, and a shifted immediate with no low part.
 #guard text (addrInto .X11 ⟨.reg .X29, 0⟩) == ["add x11, x29, #0"]
 #guard text (addrInto .X11 ⟨.reg .X29, 0x3000⟩) == ["add x11, x29, #3, lsl #12"]
+
+/-! ## Many slots through one geometry -/
+
+-- 100000 locals of 32 bytes (3.2 MB): `geometry` is computed once, and each slot's address
+-- and each `va_list`'s operands are read from it (`Geometry.slotAddr` is a table lookup), so
+-- resolving all of them is linear. Slot `i` is at `sp + 32 i`; the last one, far from `sp`,
+-- uses the address scratch.
+def manySlots : CheckedFrameConfig :=
+  frameOf [.int] { leaf := true, slots := List.replicate 100000 vaSlot }
+#guard manySlots.cfg.slots.length == 100000 && manySlots.cfg.shape == .noRecord
+#guard
+  let g := geometry manySlots.cfg
+  (List.range 100000).all fun i => g.slotAddr i == ⟨.SP, 32 * i⟩
+#guard
+  let g := geometry manySlots.cfg
+  (List.range 100000).all fun i => match g.vaOps (g.slotAddr i) sc with
+    | .ok o => o.cfa == ⟨.SP, manySlots.cfg.N⟩ && o.usesAddr == decide (32 * i > 16352)
+    | .error _ => false
+#guard (geometry manySlots.cfg).slotAddr 99999 == slotAddr manySlots 99999
 
 /-! ## Refusals -/
 
