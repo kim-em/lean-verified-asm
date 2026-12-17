@@ -117,11 +117,11 @@ refer to them.
 - **Language and dependencies:** Lean 4 and Lake, with Lean core, `Std`,
   `lean-x86-float` (which provides both the x86 SSE and the AArch64
   floating-point profiles) and Kraken. No Mathlib. Everything must be executable.
-  - **Toolchain: `leanprover/lean4:v4.37.0`.** All four repositories
+  - **Toolchain: the one in `lean-toolchain`.** All four repositories
     (`lean-c-frontend`, `lean-x86-64-asm`, `lean-x86-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
     everything builds in one process.
-    - Upstream Kraken `main` is on `v4.37.0` too (AeneasVerif/kraken#369).
+    - Upstream Kraken `main` reached `v4.37.0` (AeneasVerif/kraken#369).
       Until then Kraken came from the `bump/v4.37.0-rc2` branch of
       `kim-em/kraken`, an upstream toolchain-bump PR.
     - Bump the toolchain only for all four repositories and Kraken at
