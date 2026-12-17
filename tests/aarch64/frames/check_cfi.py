@@ -24,9 +24,11 @@ selected symbol with no size, outside the disassembled sections, or with a gap i
 page of the same symbol and addend; a GOT slot's value only a 64-bit `ldr` through the page of
 the same slot (any other use of a GOT relocation gives an unknown value), and any other
 relocated memory operand has an unknown address (the displacement in the unlinked object is not
-the linked one). A global's address plus a runtime index is an unknown address, too. Every word
-of a selected function must be an instruction this script interprets, reachable or not.
-Addresses and offsets wrap modulo 2^64, as on the machine.
+the linked one). A global's address plus an offset stays off the stack only while the access
+lies inside the global's object (by its size in the symbol table); a runtime index, an offset
+past the end, or a global of unknown size gives an unknown address. Every word of a selected
+function must be an instruction this script interprets, reachable or not. Addresses and offsets
+wrap modulo 2^64, as on the machine.
 
 **Aliases.** objdump's aliases are normalised to base forms before interpretation: `mov xD, sp`
 / `mov sp, xN` / `mov sp, sp` to `add ..., #0`; `add`/`sub` with `sp` and a register and no
@@ -35,7 +37,7 @@ to `movz` or `movn` (or `orr` from the zero register for a bitmask immediate); `
 `orr xD, xzr, xN`; `cmp`/`cmn`/`tst` to `subs`/`adds`/`ands` into the zero register; `neg` to
 `sub` from the zero register. An instruction this script does not know, or a relocation it does
 not model (on an `add` immediate, anything but `R_AARCH64_ADD_ABS_LO12_NC`), is an error, not a
-skip. `b.al` and `b.nv` always branch.
+skip. `b.al` and `b.nv` always branch, and a branch whose target cannot be decoded is an error.
 
 **The abstract state.** Values are the entry `sp` `E` (the CFA) plus an offset in an interval
 with a known residue (`E + x`, `lo <= x <= hi`, `x = r (mod m)`), so the realigned body `sp`
@@ -54,7 +56,7 @@ successors of every conditional branch are followed, joining the states at merge
 * a selected name is on function symbols only, and (`--expect N`) the functions are exactly the
   generated ones;
 * exactly one FDE overlaps the function, and no two FDEs overlap, and both readelf views give
-  it the same range; only `.eh_frame` counts (not
+  it the same range (and the two views list the same FDEs); only `.eh_frame` counts (not
   `.debug_frame`), and an FDE belongs to the section its `pc_begin` relocation names
   (`.rela.eh_frame`), so an FDE of another section at the same offset does not cover it;
 * the row exists (an FDE covers the instruction), its CFA rule is `sp + n` or `x29 + n` and
@@ -108,9 +110,10 @@ base feeding a `blr`, a store through a global plus a runtime index, rules for `
 `x1`, data after the `ret`, an FDE of another section at the same offset, an FDE in
 `.debug_frame` only, a selected name on an object symbol, a missing generated function, the
 record's `x30` word overwritten on one path into a join, `b.al` and `b.nv` over a call, a TLS
-relocation on an `add` to `sp`, a frames-interp FDE range shortened, a `ret` with `sp` not
-restored, and a `frames-interp` dump that disagrees with the raw one. Each is reported on its
-own line.
+relocation on an `add` to `sp`, a frames-interp FDE range shortened, an FDE in frames-interp
+only, a global plus a constant index past its end (and, clean, inside it), a bad row reached
+only by a taken branch, a `ret` with `sp` not restored, and a `frames-interp` dump that
+disagrees with the raw one. Each is reported on its own line.
 
 Usage:
   check_cfi.py [--functions REGEX] [--callee SYM=BYTES]... [--interp FILE] [--frames FILE]
@@ -149,7 +152,7 @@ RA_COL = 30
 #   ("gotpage", (sym, a)): the page of sym's GOT slot (adrp :got:), a the addend
 #   ("fn", sym):           the contents of sym's GOT slot: sym's address
 #   ("page", (sym, a)):    the page of sym + a (adrp)
-#   ("glob", sym):         the address of the global sym (never on the stack)
+#   ("glob", (sym, a)):    the address sym + a, of a global (never on the stack)
 # ---------------------------------------------------------------------------------------------
 
 TWO64, TWO63 = 1 << 64, 1 << 63
@@ -622,7 +625,18 @@ class Ctx:
         return self.callee_args.get(callee)
 
 
-def address(st, op, insn):
+# The sizes of the object's defined symbols (set by `check`): a global's address plus a constant
+# stays off the stack only within its symbol.
+SYM_SIZES = {}
+
+
+def in_global(g, off, width):
+    """g + off .. + width lies inside the global object (sym, addend) = g, of a known size."""
+    size = SYM_SIZES.get(g[0])
+    return size is not None and 0 <= g[1] + off and g[1] + off + width <= size
+
+
+def address(st, op, insn, width):
     """The abstract address of a memory operand `[base{, #off | , xm{, ext}}]{!}` and the
     write-back (base register, new value) or None. Post-index `[base], #off` is handled by the
     caller. Returns (address, writeback) or raises ValueError."""
@@ -661,18 +675,19 @@ def address(st, op, insn):
                       "R_AARCH64_LDST128_ABS_LO12_NC")
     if lo12:
         # Only through the page of the same symbol and addend; anything else is unknown.
-        if bv == ("page", lo12):
-            return ("glob", lo12[0]), None
+        if bv == ("page", lo12) and in_global(lo12, 0, width):
+            return ("glob", lo12), None
         return None, None
     if insn.relocs:
         # Any other relocated offset (a GOT slot's, say): the displacement objdump shows in the
         # unlinked object is not the one the linker supplies, so the address is unknown.
         return None, (base[1], None) if m.group(2) == "!" else None
     if bv is not None and bv[0] == "glob":
-        # Off the stack only at a known offset from the global; a runtime index can reach
-        # anything.
-        if off is not None and exact(off, "abs") is not None:
-            return ("glob", bv[1]), None
+        # Off the stack only at a known offset that stays inside the global object; a runtime
+        # index, or one past its end, can reach anything.
+        k = exact(off, "abs") if off is not None else None
+        if k is not None and in_global(bv[1], k, width):
+            return ("glob", (bv[1][0], bv[1][1] + k)), None
         return None, (base[1], None) if m.group(2) == "!" else None
     a = vsum(bv, off, 1) if off is not None else None
     wb = (base[1], a) if m.group(2) == "!" else None
@@ -762,6 +777,8 @@ def step_raw(st, insn, mn, o, ctx, errors, where):
             errors.append(f"{where}: {insn.raw}: a branch to {rel[0]} (relocated), out of the "
                           f"function")
             return mn not in ("b", "b.al", "b.nv"), None, None
+        if insn.target is None:
+            raise ValueError("cannot decode the branch target")
         # b.al and b.nv always branch.
         return mn not in ("b", "b.al", "b.nv"), insn.target, None
     if mn in ("bl", "blr"):
@@ -797,7 +814,7 @@ def step_raw(st, insn, mn, o, ctx, errors, where):
                 raise ValueError(f"unhandled relocation {insn.relocs[0][0]}")
             nv = get(st, n)
             if lo12 and sign > 0 and nv == ("page", lo12):
-                val = ("glob", lo12[0])
+                val = ("glob", lo12)
             elif lo12:
                 val = None
             elif m_.startswith(":"):
@@ -873,8 +890,8 @@ def step_raw(st, insn, mn, o, ctx, errors, where):
         a, b = o[0], o[1]
         mem = o[2]
         post = o[3] if len(o) > 3 else None
-        addr, wb = address(st, mem if post is None else mem, insn)
         width = reg_of(a)[2] if mn != "ldpsw" else 4
+        addr, wb = address(st, mem if post is None else mem, insn, 2 * width)
         if mn.startswith("st"):
             store(st, addr, width, content(st, a, width))
             store(st, vadd(addr, width) if is_num(addr) else addr, width, content(st, b, width))
@@ -890,8 +907,8 @@ def step_raw(st, insn, mn, o, ctx, errors, where):
         t = o[0]
         mem = o[1]
         post = o[2] if len(o) > 2 else None
-        addr, wb = address(st, mem, insn)
         width = (LOADS if base in LOADS else STORES)[base] or reg_of(t)[2]
+        addr, wb = address(st, mem, insn, width)
         if base in STORES:
             store(st, addr, width, content(st, t, width))
         else:
@@ -1347,11 +1364,19 @@ def check(obj, select, callee_args, interp_file=None, frames_file=None, expect=N
     interp = interp_rows(itext)
     # Each FDE's section, from its pc_begin relocation. An FDE without one (none in an object
     # `as` writes) is an error, and is taken to cover its range in every section.
+    SYM_SIZES.clear()
+    SYM_SIZES.update({n: size for n, _, size, _, ndx in symbols(obj) if ndx is not None and size})
     fsecs = fde_sections(obj)
     for f in fdes:
         if f[5] not in fsecs:
             errors.append(f"the FDE at .eh_frame+{f[5]:#x} has no pc relocation")
         f.append(fsecs.get(f[5], "*"))
+    # The two views list the same FDEs (by offset in .eh_frame).
+    raw_offs, interp_offs = {f[5] for f in fdes}, set(interp[0])
+    for off in sorted(interp_offs - raw_offs):
+        errors.append(f"frames-interp has an FDE at .eh_frame+{off:#x} that frames does not")
+    for off in sorted(raw_offs - interp_offs):
+        errors.append(f"frames has an FDE at .eh_frame+{off:#x} that frames-interp does not")
     spans = sorted((f[6], f[0], f[1]) for f in fdes)
     for (s0, a0, a1), (s1, b0, b1) in zip(spans, spans[1:]):
         if b0 < a1 and (s0 == s1 or "*" in (s0, s1)):
@@ -1548,6 +1573,10 @@ def drop_last(src, old):
     return src[:i] + src[i + len(old):]
 
 
+# A 16-byte global object, gobj.
+GOBJ = ("\t.data\n\t.globl gobj\n\t.type gobj, %object\n\t.p2align 3\ngobj:\n\t.quad 0, 0\n"
+        "\t.size gobj, 16\n\t.text\n")
+
 SELF_TESTS = [
     # name, source, expected: "clean" or a regex some error must match
     ("clean twoStep (early return, GOT call, call, trap)", TWO_STEP, "clean"),
@@ -1686,6 +1715,19 @@ SELF_TESTS = [
     ("a TLS relocation on an add to sp",
      mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tadd sp, sp, #:tprel_lo12_nc:tsym\n"),
      r"cannot interpret `mov sp, sp` \(unhandled relocation R_AARCH64_TLSLE_ADD_TPREL_LO12_NC\)"),
+    ("a global plus a constant index past its end",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\tadrp x10, gobj\n"
+            "\tadd x10, x10, :lo12:gobj\n\tmovz x11, #64\n\tstr xzr, [x10, x11]\n"),
+     r"the frame record's x30 word at CFA-24 does not hold|ra \(x30\) rule c-24 wrong", GOBJ),
+    ("a global plus a constant index inside it",
+     mutate(ONE_PUSH, "\tmovz x9, #5\n", "\tmovz x9, #5\n\tadrp x10, gobj\n"
+            "\tadd x10, x10, :lo12:gobj\n\tmovz x11, #8\n\tstr xzr, [x10, x11]\n"),
+     "clean", GOBJ),
+    # Only the taken edge of the b.al reaches the bad row (sp moved without CFI).
+    ("a bad row reached only by a taken branch",
+     mutate(NO_RECORD, "\tmovz x19, #3\n", "\tmovz x19, #3\n\tb.al 1f\n\tret\n"
+            "1:\tsub sp, sp, #16\n\tadd sp, sp, #16\n"),
+     r"CFA rule sp\+48 wrong"),
     ("a GOT-relocated ldrsw through the slot's page",
      mutate(TWO_STEP, "\tldr x16, [x16, :got_lo12:frames_helper1]\n",
             "\tldrsw x16, [x16, :got_lo12:frames_helper1]\n"),
@@ -1791,6 +1833,18 @@ def self_test():
         n, errors = check(obj, select, {}, interp_file=bad)
         fail |= report("frames-interp with a shortened FDE range", n, errors,
                        r"disagree on the FDE's range: 0x0\.\.0x8 \(frames\) but 0x0\.\.0x4")
+        # frames-interp doctored with an FDE of its own over the function.
+        obj, err = assemble(d, "tinterp-extra", EMPTY)
+        text = run(["readelf", "--debug-dump=frames-interp", obj])
+        m = re.search(r"FDE cie=([0-9a-f]+) pc=", text)
+        bad = os.path.join(d, "interp-extra.txt")
+        with open(bad, "w") as f:
+            f.write(text + f"\n00000100 0000000000000010 00000104 FDE cie={m.group(1)} "
+                    "pc=0000000000000000..0000000000000008\n"
+                    "   LOC           CFA      ra\n0000000000000000 sp+16    c-8\n")
+        n, errors = check(obj, select, {}, interp_file=bad)
+        fail |= report("an FDE in frames-interp only", n, errors,
+                       r"frames-interp has an FDE at \.eh_frame\+0x100 that frames does not")
         # The expected functions: two, and the object has one.
         obj, err = assemble(d, "texpect", NO_RECORD)
         n, errors = check(obj, select, {}, expect=2)
