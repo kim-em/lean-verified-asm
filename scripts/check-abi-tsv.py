@@ -33,8 +33,9 @@
 #   callee or caller) is `ok`, unless tests/aarch64/abi/unresolved.tsv lists it with its reason
 #   (and every listed row is one that is not `ok`);
 # * the Lean table's generated part is what tests/aarch64/abi/c2lean.py makes of the generator's
-#   declarations (types.h), so every case has an entry with the generator's C declaration, and
-#   no entry is stale; every type an `arg` or `ret` row names has an entry;
+#   declarations (types.h) and mask fields (masks.txt), so every case has an entry with the
+#   generator's C declaration and the bytes its probe values set, and no entry is stale; every
+#   type an `arg` or `ret` row names has an entry;
 # * the Lean table of narrowcall.c's functions (`narrowTable`, what each does with narrow
 #   integers, for the `asm` rows) has exactly its functions, each with its C text.
 # After a new probe run (tests/aarch64/abi/run.sh, see docs/CALLS.md), copy each compiler's
@@ -168,7 +169,8 @@ with tempfile.TemporaryDirectory() as tmp:
     if r.returncode != 0:
         sys.exit(f'check-abi-tsv: c2lean.py --members failed: {r.stderr}')
     parsed = {tuple(l.split('\t')) for l in r.stdout.splitlines()}
-    r = subprocess.run([sys.executable, '-I', os.path.join(ABI, 'c2lean.py'), os.path.join(tmp, 'types.h')],
+    r = subprocess.run([sys.executable, '-I', os.path.join(ABI, 'c2lean.py'), os.path.join(tmp, 'types.h'),
+                        os.path.join(tmp, 'masks.txt')],
                        capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f'check-abi-tsv: c2lean.py failed: {r.stderr}')

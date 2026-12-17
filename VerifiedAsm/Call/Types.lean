@@ -144,8 +144,11 @@ inductive Member where
   | field (offset : Nat) (ty : CType) (align alignAs : Nat)
   /-- A bit-field of declared type `unit`, occupying bits
   `[bitOffset, bitOffset + width)` of the aggregate (bit `8 * k + j` is bit `j` of byte `k`).
-  Unnamed bit-fields are padding in C; they are kept because they still occupy bytes. -/
-  | bitfield (unit : BitUnit) (signed : Bool) (bitOffset width : Nat) (named : Bool)
+  Unnamed bit-fields are padding in C; they are kept because they still occupy bytes. `align` is
+  the alignment the declared type has, `unit`'s or that of an `aligned` typedef of it
+  (`Layout.bitfieldTypeAlign`), as for `field`: packing does not reduce it, and the AAPCS64
+  GCC-compatibility rules see it (`A64GccRule.packedBitfield`). -/
+  | bitfield (unit : BitUnit) (signed : Bool) (bitOffset width : Nat) (named : Bool) (align : Nat)
   /-- A flexible array member `elem name[]` at `offset`, last in a structure. It occupies no
   bytes and does not take part in classification. `align` and `alignAs` are as for `field`: the
   alignment its element type is declared with (`elem.align`, or an `aligned` typedef's) and its
@@ -210,7 +213,7 @@ def wfMembers (sz : Nat) : List Member → Bool
   | [] => true
   | .field off t a aa :: ms =>
       wf t && isPow2 a && (aa == 0 || isPow2 aa) && off + t.size ≤ sz && wfMembers sz ms
-  | .bitfield u _ bo w _ :: ms =>
+  | .bitfield u _ bo w _ _ :: ms =>
       w ≤ 8 * u.bytes && bo + w ≤ 8 * sz && wfMembers sz ms
   | .flexible off e a aa :: ms =>
       wf e && isPow2 a && (aa == 0 || isPow2 aa) && off ≤ sz && wfMembers sz ms
@@ -327,7 +330,7 @@ def placeStruct (rules : LayoutRules) (packed : Bool) (st : State) : Decl → St
   | .bitfield u s w named ta =>
       let pos := bitfieldPos packed st.bit u w ta
       { bit := pos + w, align := max st.align (bitfieldAlign rules packed u w named ta),
-        members := st.members ++ [.bitfield u s pos w (named && w != 0)] }
+        members := st.members ++ [.bitfield u s pos w (named && w != 0) (bitfieldTypeAlign u ta)] }
 
 /-- The layout of a structure under `rules`. `minAlign` is an `aligned` attribute on the
 structure as a whole: it raises the alignment but not the natural alignment. -/
@@ -346,7 +349,7 @@ def union (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
     | .flexible .. => st
     | .bitfield u s w named ta =>
         (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed u w named ta),
-         st.2.2 ++ [.bitfield u s 0 w (named && w != 0)])
+         st.2.2 ++ [.bitfield u s 0 w (named && w != 0) (bitfieldTypeAlign u ta)])
   let (sz, al, ms) := decls.foldl step (0, 1, [])
   let a := max al minAlign
   .agg .union (alignUp sz a) a ms al

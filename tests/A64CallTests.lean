@@ -187,6 +187,12 @@ def regs8 : List ArgLoc := (List.range 8).map r
 #guard gccRulesOf (st [.field .char, .bitfield .b16 true 3, .field .char] (packed := true)) ==
   [.packedBitfield]
 #guard gccRulesOf (st [.field .float, .bitfield .b4 true 0 false, .field .float]) == [.hfaZeroWidth]
+-- The bit-field's declared alignment, not its unit's size: `packed {_Alignas(8) long a;
+-- long_a16 b : 3;}` has natural alignment 8 and a bit-field declared with alignment 16
+-- (Codex round 2); with `long b : 3` it lacks nothing.
+#guard gccRulesOf (st [.field .long 8, .bitfield .b8 true 3 true 16] (packed := true)) ==
+  [.packedBitfield]
+#guard gccRulesOf (st [.field .long 8, .bitfield .b8 true 3] (packed := true)) == []
 #guard gccRulesOf (st [.field .long, .field .long]) == []
 #guard gccRulesOf (st [.bitfield .b8 true 3]) == []
 #guard ((classify { ret := none, params := [.long, st [], st [.bitfield .b16 true 3]] }).map

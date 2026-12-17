@@ -37,8 +37,10 @@ classifier never recomputes them:
   scalar element by the scalar's own alignment, as GCC does: `struct { int i; la4 a[1]; }` is
   MEMORY.
 - `agg kind size align members natural`, with `kind` `struct` or `union` and each member
-  `field offset ty`, `bitfield unit signed bitOffset width named` (`unit : BitUnit`, the
-  declared type's size, 1 to 16 bytes), or `flexible offset elem` (a flexible array member).
+  `field offset ty`, `bitfield unit signed bitOffset width named align` (`unit : BitUnit`, the
+  declared type's size, 1 to 16 bytes; `align`, the declared type's alignment, that of an
+  `aligned` typedef included, which only AAPCS64's `A64GccRule.packedBitfield` reads), or
+  `flexible offset elem` (a flexible array member).
   `natural` is the natural alignment, which only AAPCS64 reads (below); the x86-64
   classifier ignores it. Members may overlap
   (unions) and need not be aligned (packed structures). Bit `8k + j` of the aggregate is bit
@@ -535,14 +537,14 @@ variadic function: classify its named parameters only), `nsrn` (0 in milestone 1
 decides what AAPCS64 does not, or where GCC printed a `-Wpsabi` note that passing changed in a
 GCC release. All of those releases predate GCC 13, the oldest supported, and GCC 13.3 and 15.2
 pass every probed type alike; code compiled by an older GCC, or by another compiler, may
-disagree there. The rules over-approximate (`CType` records neither packing nor a bit-field's
-`aligned` typedef), being reported when their construct is present.
+disagree there. The rules over-approximate (`CType` does not record packing), being reported
+when their construct is present.
 
 | Rule | Construct | GCC |
 |---|---|---|
 | `emptyNoSlot` | an argument or result of size 0, passed nowhere | GNU C |
 | `bitfieldAlign` | a composite of at most 16 bytes with a bit-field and natural alignment 16 (`{__int128 a : 3}`, `{char a; __int128 : 1}`, `{long_a16 a : 3}`): an even register, a 16-aligned slot | 9.1 |
-| `packedBitfield` | a composite of at most 16 bytes, natural alignment at most 8, with a nonzero-width bit-field of an 8- or 16-byte type whose alignment it lacks (`packed {char a; __int128 b : 3; char c;}`): an 8-aligned slot | 13.1 |
+| `packedBitfield` | a composite of at most 16 bytes, natural alignment at most 8, with a nonzero-width bit-field of an 8- or 16-byte type whose declared alignment (an `aligned` typedef's included) it lacks, as only a packed one can (`packed {char a; __int128 b : 3; char c;}`, `packed {_Alignas(8) long a; long_a16 b : 3;}`): an 8-aligned slot | 13.1 |
 | `hfaZeroWidth` | an HFA with a zero-width bit-field (refused until milestone 18) | 12.1 |
 
 ### Proved properties (`AArch64Asm.Call.Properties`)
@@ -570,9 +572,12 @@ GCC's locations hard-coded.
 - An `arg` row's item, `INDEX:TYPE` or `INDEX:TYPE:unnamed` (exactly the generator's, as
   `scripts/check-abi-tsv.py` checks), gives the case's signature, the types from `layoutTable`.
   Its value must be the location `classify` gives, in the probe's notation: registers, with
-  `pad` for a doubleword with no named data, `sp+N` or a run `sp+N..M`, `ref(xN)` or
-  `ref(sp+N)`, `none` for size 0 (where `classify` must give `regs []`) and `nosig` for a type
-  of nonzero size with no named data. A case `classify` refuses is checked argument by
+  `pad` for a doubleword none of whose bytes the probe's values set, `sp+N` or a run `sp+N..M`,
+  `ref(xN)` or `ref(sp+N)`, `none` for size 0 (where `classify` must give `regs []`) and
+  `nosig` for a type of nonzero size whose values set no byte. The bytes set are those of the
+  generator's mask fields for the type (its named members, or the leaves or union alternatives
+  it lists), which `c2lean.py` carries into `layoutTable` as member and element index paths
+  (`dataMask`). A case `classify` refuses is checked argument by
   argument: an argument refused as FP must have a row entirely in FP registers (`fp(qN:K,…)` or
   `qN,…`, not a mixed one such as `q0,x1`), and the others must be where `classify` puts them without the FP
   arguments (AAPCS64 places those with NSRN, apart from NGRN and NSAA, and every probed FP
@@ -586,10 +591,13 @@ GCC's locations hard-coded.
   `gccRulesOf` must report for the type it names (or, for an anonymous type, for a type of the
   case). Any other note fails.
 - An `asm` row is a function of `narrowcall.c` (`narrowTable`, which the script checks against
-  the file). For a call, each narrow argument's register is not extended before the call, and
-  each stack argument is stored with exactly its size at its `classify` offset; for a callee,
+  the file). For a call, each narrow argument's register is not extended before the call (the
+  instruction that produced its value, followed back through register copies, is not an
+  extension), and each stack argument's slot is last stored before the call with exactly its
+  size at its `classify` offset (no later store overlaps it); for a callee,
   each narrow register argument is first extended from exactly its value bits (`_Bool`'s 8),
-  and each stack argument is loaded with exactly its size; a narrow result is not extended.
+  and each stack argument is loaded with exactly its size; a narrow result is not extended
+  (followed back through register copies as for a call).
 
 All 19034 `arg`, 598 `ret`, 3006 `callee`, 598 `retcaller`, 324 `psabi` and 60 `asm` rows of the
 three tables pass.

@@ -158,7 +158,7 @@ def structHom : List Member → Option Hom
       match typeHom t, structHom ms with
       | some h, some r => (h.shift o).join r
       | _, _ => none
-  | .bitfield _ _ _ w _ :: ms => if w = 0 then structHom ms else none
+  | .bitfield _ _ _ w _ _ :: ms => if w = 0 then structHom ms else none
   | .flexible .. :: _ => none
 def unionHom : List Member → Option Hom
   | [] => some {}
@@ -166,7 +166,7 @@ def unionHom : List Member → Option Hom
       match typeHom t, unionHom ms with
       | some h, some r => if Hom.tight h t.size then h.join r else none
       | _, _ => none
-  | .bitfield _ _ _ w _ :: ms => if w = 0 then unionHom ms else none
+  | .bitfield _ _ _ w _ _ :: ms => if w = 0 then unionHom ms else none
   | .flexible .. :: _ => none
 end
 
@@ -191,10 +191,11 @@ def isHomogeneous (t : CType) : Bool :=
 
 /-! ## The parts of a type -/
 
-/-- A scalar or a bit-field (declared type and width) somewhere in a type. -/
+/-- A scalar or a bit-field (declared type, width, and the declared type's alignment,
+`Member.bitfield`'s `align`) somewhere in a type. -/
 inductive Part where
   | scalar (s : Scalar)
-  | bitfield (unit : BitUnit) (width : Nat)
+  | bitfield (unit : BitUnit) (width align : Nat)
   deriving Repr, DecidableEq, Inhabited
 
 mutual
@@ -207,7 +208,7 @@ def typeParts : CType → List Part
 def memberParts : List Member → List Part
   | [] => []
   | .field _ t _ _ :: ms => typeParts t ++ memberParts ms
-  | .bitfield u _ _ w _ :: ms => .bitfield u w :: memberParts ms
+  | .bitfield u _ _ w _ a :: ms => .bitfield u w a :: memberParts ms
   | .flexible _ e _ _ :: ms => typeParts e ++ memberParts ms
 end
 
@@ -289,11 +290,12 @@ inductive A64GccRule where
   since 9.1 ("parameter passing … changed in GCC 9.1"). -/
   | bitfieldAlign
   /-- A composite of at most 16 bytes with natural alignment at most 8 and a nonzero-width
-  bit-field of an 8- or 16-byte declared type whose alignment it lacks (as in a packed
-  aggregate, `packed {char a; __int128 b : 3; char c;}`): it is marshalled at alignment 8, as
-  GCC does since 13.1 ("changed in GCC 13.1"; before, the bit-field's type aligned its stack
-  slot). `CType` does not record packing or a bit-field's `aligned` typedef, so this is also
-  reported for 8-byte units that would not change. -/
+  bit-field of an 8- or 16-byte declared type whose declared alignment (`Member.bitfield`'s
+  `align`, an `aligned` typedef's included) it lacks, as only a packed aggregate can
+  (`packed {char a; __int128 b : 3; char c;}`, `packed {_Alignas(8) long a; long_a16 b : 3;}`):
+  it is marshalled at alignment 8, as GCC does since 13.1 ("changed in GCC 13.1"; before, the
+  bit-field's type aligned its stack slot). It is also reported where the slot would be the
+  same either way (`packed {char a; long b : 3;}`). -/
   | packedBitfield
   /-- An HFA with a zero-width bit-field (`{float a; int : 0; float b;}`), which the bit-field
   does not break, as in GCC since 12.1 ("changed in GCC 12.1"). Milestone 17 refuses HFAs, so a
@@ -311,10 +313,10 @@ def gccRulesOf (t : CType) : List A64GccRule :=
     then [.bitfieldAlign] else []) ++
   (if byValue && t.naturalAlign ≤ 8 &&
       (typeParts t).any (fun
-        | .bitfield u w => w != 0 && 8 ≤ u.bytes && t.naturalAlign < u.bytes
+        | .bitfield u w a => w != 0 && 8 ≤ u.bytes && t.naturalAlign < a
         | _ => false)
     then [.packedBitfield] else []) ++
-  (if isHomogeneous t && (typeParts t).any (fun | .bitfield _ 0 => true | _ => false)
+  (if isHomogeneous t && (typeParts t).any (fun | .bitfield _ 0 _ => true | _ => false)
     then [.hfaZeroWidth] else [])
 
 /-! ## Stage C -/

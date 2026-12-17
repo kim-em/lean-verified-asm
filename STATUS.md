@@ -487,7 +487,8 @@
       GCC-compatibility rules `A64GccRule` (`emptyNoSlot`, and the GCC 9.1, 13.1 and 12.1
       notes as `bitfieldAlign`, `packedBitfield` and `hfaZeroWidth`). HFA detection
       (`isHomogeneous`) follows GCC's classification of size-0 members and the padding rule.
-      `valueBits` gives a narrow integer's value bits (`_Bool`: 8).
+      `valueBits` gives a narrow integer's value bits (`_Bool`: 8). `Member.bitfield` records
+      the declared type's alignment for `packedBitfield` (Notes for consumers).
     - New `AArch64Asm/Call/Properties.lean`: `classify_gpRegs`, `gpRegs_nodup`,
       `even_of_align16`, `whole`, `exhausted`, `zeroSize_nowhere`, `stack_aligned`,
       `stackSlots_disjoint`, `stackSlots_bounded`, `stackSize_mod8`, `byRef_iff`,
@@ -2264,6 +2265,12 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **`Member.bitfield` records its declared alignment (milestone 17, step 17.6).** Breaking, with
+  no compatibility path. `Member.bitfield` has a sixth field, `align`, the bit-field's declared
+  type's alignment (`unit`'s, or that of an `aligned` typedef, `Layout.bitfieldTypeAlign`), not
+  reduced by packing; `Layout.struct` and `Layout.union` set it. A pattern
+  `.bitfield u s bo w n` becomes `.bitfield u s bo w n _`, and a hand-built member gives it.
+  Only `A64GccRule.packedBitfield` reads it; no layout or x86-64 classification changes.
 - **The shared frame description, `Signature` and the AAPCS64 layout (milestone 17, step
   17.2).** Breaking, with no compatibility path (nothing has shipped).
   - `Layout.struct` and `Layout.union` take the layout rules first, with no default: write

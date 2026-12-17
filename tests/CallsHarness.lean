@@ -161,7 +161,7 @@ def maskOf : CType → Array Nat
 def membersMask (sz : Nat) : List Member → Array Nat
   | [] => Array.replicate sz 0
   | .field off t _ _ :: ms => orAt (membersMask sz ms) off (maskOf t)
-  | .bitfield _ _ bo w named :: ms =>
+  | .bitfield _ _ bo w named _ :: ms =>
       if named then orAt (membersMask sz ms) 0 (bitMask sz bo w) else membersMask sz ms
   | .flexible .. :: ms => membersMask sz ms
 end
@@ -206,7 +206,7 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
         for j in idx do
           fixes := fixes ++ t.fixes.map fun (p, k) => (s!".{fname}{j}{p}", k)
         checks := checks ++ s!"  _Static_assert(offsetof({tag}, {fname}) == {off}, \"off t{id}.{fname}\");\n"
-    | .bf u s w named, .bitfield _ _ bo _ _ =>
+    | .bf u s w named, .bitfield _ _ bo _ _ _ =>
         if named then
           body := body ++ s!"  {BitUnit.cName u s} {fname} : {w};\n"
           let m := bitMask ty.size bo w
