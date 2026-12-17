@@ -51,7 +51,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   `Frame.function` emits), linked (`LinkedAs`: each call site's `bl` resolved, the executable
   `CallRule` runs in), from `AAPCS64.Call` to `pc = ra ∧ AAPCS64.Ret ∧ Q`, for a body whose
   every guarded aligned run reaches an epilogue (the final one or an `earlyReturn`'s) in
-  `FrameInv` with `Q`;
+  `FrameInv` with `Q`, keeping the unwind cells and entering only valid callees at every state
+  of the activation's body (`BodyInv`);
 * `CallRule cfg`: a call `CodeModel.call` emits, as linked in its unit, from the caller's
   call-site states `Pre` (each in `FrameInvS` with the outgoing arguments at the body area's
   bottom), given the callee's contract unless the call is skipped (`CalleeContract`: from the
@@ -65,13 +66,16 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer`;
 * `StartContract s o`: `Varargs.startRaw s o` (so `Frame.vaStart`) stores the `va_list` of
-  section 2 of the plan, changing only `StartOps.clobbers o`.
+  section 2 of the plan, at a destination disjoint from the live general-purpose save area,
+  changing only `StartOps.clobbers o`.
 
 Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`,
 `AlignedVeneer.refl`, `frameInv_eq`, `FrameInvS.toFrameInv`, `FrameInvS.body_nonempty` (the body
 area's footprint is fixed), `LinkedAs.refl`, `LinkedAs.length_eq`, `LinkedAs.append` and
 `linkedAs_call` (a function's calls, linked, give `CallRule`'s unit),
-`AlignedVeneerAvoiding.toAlignedVeneer` and `.refl`, `Called.not_returned` (a callee entry is
+`AlignedVeneerAvoiding.toAlignedVeneer` and `.refl`, `FrameInvS.unwindCells` (the body
+invariant's cells hold in the frame invariant), `StartContract.va_ne_save` (no `va_list` at the
+save area), `Called.not_returned` (a callee entry is
 not a return when `a ≠ ret`), `Geometry.bodyArea_of_parts` (the memory a callee returns is the body
 area `FrameInvS` needs back), `CallRule.callee_of_skipped` and `CalleeContract.of_eq` (the call
 rule's callee premise asks nothing of a skipped call, and only of the caller's call-site states),
@@ -588,6 +592,69 @@ theorem linkedAs_call (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Labe
   · rw [linkedCall_gotCall sym skip off hacc]
     exact LinkedAs.refl _
 
+/-- The callee has returned to `ra'`: `pc = ra'` with `sp` back at the caller's `B`. A nested
+activation running the code at `ra'` (a recursive call) does so at a lower `sp`, so it is not a
+return from this call; a callee contract that stops at `Returned` describes the first state
+matching both. -/
+def Returned (ra' : Int64) (B : BitVec 64) (st : MachineState) : Prop :=
+  st.pc = ra' ∧ st.data.regs.SP.toBitVec = B
+
+/-- **The unwind cells hold**: the frame record and the saved registers' slots of a function
+entered in `t` with return address `ra` still hold their saved values (the caller's `x29`, `ra`,
+and each saved register's entry value), whatever the rest of memory holds. The unwind row says
+they do at every boundary of the body, and the epilogue reloads them. -/
+def UnwindCells (cfg : FrameConfig) (ra : Int64) (t s : MachineData) : Prop :=
+  let g := geometry cfg
+  s.dmem =⋆ g.SaveArea t ⋆ g.RecordCell t.regs.X29 ra t.regs.SP.toBitVec ⋆ fun _ => True
+
+theorem sep_true_left {P Q : Mem 64 → Prop} {m : Mem 64} (h : ((P ⋆ Q) ⋆ fun _ => True) m) :
+    (P ⋆ fun _ => True) m := by
+  rw [sep_assoc] at h
+  exact sep_mono (fun _ h => h) (fun _ _ => trivial) h
+
+theorem sep_true_right {P Q : Mem 64 → Prop} {m : Mem 64} (h : ((P ⋆ Q) ⋆ fun _ => True) m) :
+    (Q ⋆ fun _ => True) m := by
+  rw [sep_comm P Q] at h
+  exact sep_true_left h
+
+/-- The unwind cells hold in every state of `FrameInvS` (so at the body's start, from the
+prologue's `FrameInv`): they are part of the frame's own parts. -/
+theorem FrameInvS.unwindCells {cfg : FrameConfig} {e : Nat} {S R : Mem 64 → Prop} {ra : Int64}
+    {t s : MachineData} (h : FrameInvS cfg e S R ra t s) : UnwindCells cfg ra t s := by
+  obtain ⟨-, -, -, -, -, -, hm⟩ := h
+  have h1 := sep_true_left (sep_true_left (sep_true_left
+    (sep_mono (fun _ h => h) (fun _ _ => trivial) hm)))
+  unfold FrameParts at h1
+  have h2 := sep_true_left h1
+  rw [sep_assoc ((geometry cfg).GpArea t)] at h2
+  exact sep_true_right h2
+
+/-- A directive at `st.pc` is a call (`bl`, `blr`, the TLS descriptor call). -/
+def CallAt (X : Executable) (st : MachineState) : Prop :=
+  ∃ c ∈ X.directivesAtAddress st.pc, isCall c.directive = true
+
+/-- **The call at `st` enters a valid callee**: every state its step reaches (the callee's entry,
+or a veneer's first instruction on the way to it) is one from which every guarded aligned run
+stops at the first return to the return address the call wrote (`x30`) with `sp` back at `B`
+(`Returned`), aligned and with `x19`–`x29` as at that entry (`AAPCS64.SavedRegs`). A target
+that is not a procedure, such as a label of the caller's own body or epilogue, does not return
+so. -/
+def EntersValidCallee (X : Executable) (B : BitVec 64) (st : MachineState) : Prop :=
+  alignedStep X st fun t' =>
+    Eventually (gstepUntil alignedMachine SpAligned X (Returned t'.data.regs.X30.toInt64 B))
+      (fun u => Returned t'.data.regs.X30.toInt64 B u ∧ SpAligned u.data ∧
+        AAPCS64.SavedRegs t'.data u.data)
+      t'
+
+/-- **The body's invariant at a state of this activation**: at every state of the body run whose
+`pc` is in the body (`inBody`) and whose `sp` is this activation's `B` (so not a callee's, nor
+a recursive activation's), the unwind cells hold, and a call there enters a valid callee. -/
+def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
+    (inBody : Int64 → Prop) (st : MachineState) : Prop :=
+  let B := (geometry cfg).bodySp t.regs.SP.toBitVec
+  inBody st.pc → st.data.regs.SP.toBitVec = B →
+    UnwindCells cfg ra t st.data ∧ (CallAt X st → EntersValidCallee X B st)
+
 /-- **The function's contract** (stated), the counterpart of the feasibility theorem's
 `frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
 `fnProg c parts` with each call site's `bl` resolved (`LinkedAs`), in a unit
@@ -600,7 +667,12 @@ which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
   (calls at aligned states: `gstepUntil alignedMachine SpAligned`) stops at the first state at
   an epilogue's entry (the final one, or an `earlyReturn`'s) **with `sp` at this activation's
   `B`** (`atExit`; a recursive activation reaches the same addresses at a lower `sp`, as in
-  `Returned`), in `FrameInv` with the rest of memory now `R'`, with `Q t`, and aligned;
+  `Returned`), in `FrameInv` with the rest of memory now `R'`, with `Q t`, and aligned; and
+  **at every state of the run** (`Always`), the stopping one included, `BodyInv`: in this activation's body
+  the record and the saved registers' slots hold their saved values (`UnwindCells`: the unwind
+  row is right at every boundary, not only at the ends), and every call taken there enters a
+  valid callee (`EntersValidCallee`), the body's semantic obligations of
+  `docs/ASM-aarch64.md`;
 * **`Q`** reads only state disjoint from `leaveClobbers` (`d`: say `x0`–`x7`), and memory, which
   the epilogue does not write (`LeavePreservesMem`);
 * **the conclusion**: from `AAPCS64.Call (stackNeed c.cfg e t) R ra t`, an aligned run of the
@@ -617,12 +689,15 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let atExit : MachineState → Prop := fun st =>
       (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
         st.data.regs.SP.toBitVec = B
+    let inBody : Int64 → Prop := fun pc =>
+      ∃ j < (bodyProg c parts).length, pc = W.toExecutable.addrOf (base + j)
+    let I := BodyInv c.cfg ra t X inBody
     LinkedAs (fnProg c parts) fl →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
     (∀ s s', d.AgreeOn s s' → s'.dmem = s.dmem → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s →
-      Eventually (gstepUntil alignedMachine SpAligned X atExit)
+      Always I (gstepUntil alignedMachine SpAligned X atExit)
         (fun st => atExit st ∧ FrameInv c.cfg e R' ra t st.data ∧ Q t st.data ∧
           SpAligned st.data)
         ⟨s, W.toExecutable.addrOf base⟩) →
@@ -634,12 +709,6 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
 
 /-! ## Calls from the body -/
 
-/-- The callee has returned to `ra'`: `pc = ra'` with `sp` back at the caller's `B`. A nested
-activation running the code at `ra'` (a recursive call) does so at a lower `sp`, so it is not a
-return from this call; a callee contract that stops at `Returned` describes the first state
-matching both. -/
-def Returned (ra' : Int64) (B : BitVec 64) (st : MachineState) : Prop :=
-  st.pc = ra' ∧ st.data.regs.SP.toBitVec = B
 
 /-- **The callee's contract at a call**, as `CallRule` takes it: from every call-site state `s`
 satisfying `Pre` and every state `t'` the call reaches at `a` (`Called`: only `x16`, `x17` and
@@ -806,24 +875,55 @@ def VaListCell (stack grTop vrTop grOffs vrOffs : Int) (a : BitVec 64) : Mem 64 
     Int.toBytes 4 grOffs ++ Int.toBytes 4 vrOffs).At a)
 
 /-- **`va_start`'s contract** (stated), for the named parameters `s` and the operands `o`. From a
-state where the `va_list`'s address `va` is 8-byte aligned and its 32 bytes are owned (disjoint
-from the rest `F`), the save-area operand is `E − G` and the CFA operand `E` (`G = s.gpSize`;
+state where the `va_list`'s address `va` is 8-byte aligned and its 32 bytes are owned, disjoint
+from the live general-purpose save area `[E − G, E)` (its bytes `gs`, the saved `x_NGRN`–`x7`
+that `va_arg` reads through the `va_list`) and from the rest `F`, the save-area operand is `E − G` and the CFA operand `E` (`G = s.gpSize`;
 what `Frame.vaOps` gives in a frame's body, `FrameInvS.vaStart_operands`), and `sp` is aligned,
 `startRaw s o` runs aligned to its end and leaves the `va_list` of the plan's section 2:
 `__stack = E + stackOffset`, `__gr_top = E`, `__vr_top = E − alignUp G 16`, `__gr_offs = −G` and
-`__vr_offs = 0`; it changes only `StartOps.clobbers o` (`S`, and `T` when used), not the flags,
-and no other memory. -/
+`__vr_offs = 0`, with the save area unchanged; it changes only `StartOps.clobbers o` (`S`, and
+`T` when used), not the flags, and no other memory. A `va_list` over the save area (say
+`va = save`) is excluded (`StartContract.va_ne_save`): it would overwrite saved arguments while
+still storing every field right. -/
 def StartContract (s : Start) (o : StartOps) : Prop :=
-  ∀ [WellFormedLayout (startRaw s o)] (E va : Int) (F : Mem 64 → Prop),
+  ∀ [WellFormedLayout (startRaw s o)] (E va : Int) (gs : List UInt8) (F : Mem 64 → Prop),
+    gs.length = s.gpSize →
     Kraken.FragmentSpec alignedStep (startRaw s o)
       (fun st => o.va.value (regsOf st) = some va ∧ va % 8 = 0 ∧
         o.save.value (regsOf st) = some (E - s.gpSize) ∧ o.cfa.value (regsOf st) = some E ∧
-        SpAligned st ∧ (st.dmem =⋆ Owned 32 (.ofInt 64 va) ⋆ F))
+        SpAligned st ∧
+        (st.dmem =⋆ Owned 32 (.ofInt 64 va) ⋆ Eq (gs.At (.ofInt 64 (E - s.gpSize))) ⋆ F))
       (fun st st' =>
         (st'.dmem =⋆ VaListCell (E + s.stackOffset) E
           (E - (VerifiedAsm.Frame.alignUp s.gpSize 16 : Nat)) (-(s.gpSize : Int)) 0
-          (.ofInt 64 va) ⋆ F) ∧
+          (.ofInt 64 va) ⋆ Eq (gs.At (.ofInt 64 (E - s.gpSize))) ⋆ F) ∧
         (StartOps.clobbers o).Agree st st' ∧ SpAligned st')
+
+/-- Owned bytes at `a` and bytes `gs` at `a`, separately, leave `gs` empty: both would hold `a`. -/
+theorem owned_sep_at_eq_nil {n : Nat} {a : BitVec 64} {gs : List UInt8} {F : Mem 64 → Prop}
+    {m : Mem 64} (hn : 0 < n) (h : (Owned n a ⋆ Eq (gs.At a) ⋆ F) m) : gs = [] := by
+  obtain ⟨_, _, -, -, ⟨x1, x2, -, hd, ⟨bs, hl, hbs⟩, hx2⟩, -⟩ := h
+  cases gs with
+  | nil => rfl
+  | cons g gs =>
+    exfalso
+    have h1 : a ∈ x1 := hbs ▸ (mem_At_iff bs a a).2 ⟨0, by omega, by simp⟩
+    have h2 : a ∈ x2 := hx2 ▸ (mem_At_iff (g :: gs) a a).2 ⟨0, by simp, by simp⟩
+    have := Std.ExtHashMap.eq_empty_iff_forall_not_mem.mp hd a
+    simp only [Std.ExtHashMap.inter_eq, Std.ExtHashMap.mem_inter_iff] at this
+    exact this ⟨h1, h2⟩
+
+/-- **`StartContract` excludes a `va_list` at the save area**: with a nonempty save area, no
+memory satisfies its precondition with `va = save = E − G`. -/
+theorem StartContract.va_ne_save {G : Nat} {E va : Int} {gs : List UInt8} {F : Mem 64 → Prop}
+    {m : Mem 64} (hG : 0 < G) (hl : gs.length = G)
+    (h : m =⋆ Owned 32 (.ofInt 64 va) ⋆ Eq (gs.At (.ofInt 64 (E - G))) ⋆ F) : va ≠ E - G := by
+  intro heq
+  rw [heq] at h
+  have := owned_sep_at_eq_nil (by decide) h
+  subst this
+  simp at hl
+  omega
 
 /-- A register whose `toBitVec` is `E − f` (without wrapping) has value `E − f`. -/
 theorem toNat_below {v : UInt64} {E : BitVec 64} {f : Nat} (hv : v.toBitVec = below E f)
