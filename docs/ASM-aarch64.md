@@ -2023,8 +2023,8 @@ same invocation, in two variables (separated by spaces). `LXA_A64_EXTRA_BIN` nam
 binutils directories (tools under native names): `encoding-oracle.sh` reruns the oracle with
 each directory's six tools (`data-oracle.sh` with its `as`, `readelf` and `objdump`), its `as`, `ld` and `objdump` included, while `printed.sh`,
 `layout.sh`, `cli.sh` and `e2e.sh` take each directory's `as`, to assemble again, and
-`toolchain.sh` ignores it; `link-oracle.sh` reruns with each directory first on PATH and given to
-`gcc -B`, so that it assembles and links with that version. Otherwise linking stays with the
+`toolchain.sh` ignores it; `link-oracle.sh` and `blocks/run.sh` rerun with each directory first
+on PATH and given to `gcc -B`, so that they assemble and link with that version. Otherwise linking stays with the
 tools on PATH; so does disassembly, except in
 `layout.sh`, which disassembles each `as`'s objects with the `objdump` beside it (the same path
 with `objdump` for `as`, so the directory's own), falling back to the one on PATH.
@@ -2355,6 +2355,54 @@ With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PAT
 2.46, and every result is the same with 2.42. The nightly run also runs it on x86-64 with Ubuntu's
 AArch64 cross toolchain and QEMU.
 
+**The builtins and select harness** (`tests/aarch64/builtins/run.sh [quick|long] [SEED...]`, CI
+step "AArch64: builtins and select harness", quick mode on the arm job and long mode nightly under
+QEMU; milestone 19, step 19.3) runs the blocks of `AArch64Asm.Builtin`, `AArch64Asm.Select` and
+`AArch64Asm.Const.MovImm` against GCC. `lake exe a64-builtins-gen SEED COUNT OUTDIR`
+(`tests/A64BuiltinsGen.lean`) writes one function per case (an optional `cmp`, the block's code
+from its verified fragment, then `ret`), each checked under `nonPic`, `pie` and `pic`: every
+builtin at 16, 32 and 64 bits, `Select.gpr` and `Select.csel` at every condition and both widths,
+`Const.movImm` in each of its forms, `trap`, and random cases with aliased registers. The C driver
+(`driver.c`, through `bt_call` in `trampoline.S`) runs each from random registers and checks:
+* `bswap` against `__builtin_bswap16/32/64`, and `clz` and `ctz` against `__builtin_clz`/`clzll`
+  and `__builtin_ctz`/`ctzll` where the low bits are nonzero and against the width where they are
+  zero (GCC's builtins are undefined there), on every single bit, edge values and random ones, with
+  the bits above the width set;
+* the selects against a C ternary, with NZCV from `msr nzcv` (all 16 values; the condition from
+  the flag bits) or from the emitted `cmp` (edge pairs and random ones; the condition from C's
+  comparisons of the values, and NZCV after the block against the subtraction's flags);
+* `Const.movImm`'s constant;
+* every result zero-extended in all 64 bits, every other register of `x0`–`x29`, `x30`, NZCV,
+  `sp` and `d8`–`d15` (the callee-saved halves of `v8`–`v15`, entered with random values)
+  unchanged, and `sp` 16-byte aligned at the call (QEMU does not fault on a misaligned `sp`);
+* `trap`: `SIGTRAP` at its `brk #0x3e8`, the same word as GCC's `__builtin_trap()`, with the
+  registers, NZCV, `sp` and `d8`–`d15` of the signal context as at the call, and, in a forked
+  child with the default action and `RLIMIT_CORE` 0, death by `SIGTRAP` (the script also sets
+  `ulimit -c 0`: QEMU writes a core file for a fatal guest signal otherwise).
+
+`run.sh` computes the cases, runs and checks the driver must report, and its tallies of runs per
+builtin and width and per select kind, condition, width and flag source (with the operands
+differing both where the condition held and where it did not), from the generator's inventory,
+which must hold exactly the directed families, each case of its kind and in its operand shape;
+each table entry must call its own function (`bt_f<i>`, from a table `run.sh` writes from the
+case count). The driver takes every tally from the values loaded for a run, and counts a run
+only once it has reached its last check. The tallies must show every single-bit input, all 16
+NZCV values, a whole-register zero in each narrow builtin case (not only a zero low half), at
+least 20 random inputs in each builtin case that are no edge value and new in the case, and,
+from the `cmp` cases with two comparison registers, every `cmp` edge pair (written out in
+`run.sh`) as the operands the comparison saw at its width and at least 14 random operand pairs
+in each case that are not two named values and new. With `LXA_A64_EXTRA_BIN`, every compile and
+link that builds the harness runs traced (`gcc -v` with `-Wa,-v` or `-Wl,-v`, which print the
+tool's version and go on): the assembler and linker it runs must be the directory's and print
+that tool's own version. Before that, each of fifteen mutants (a block broken one way: a missing
+`and` or `orr`, the wrong width, swapped operands, the inverse condition, a write to another
+register, to NZCV or to `sp`, a wrong constant, `trap` as `nop` or `udf`) must fail with exactly
+its listed classes of failure, after exactly its expected runs and checks, while its pristine twin
+passes on the same inputs. A short run, a trampoline entering every block with `sp` off by 8 or
+with `d9` changed, a function table with two entries swapped, and an inventory without a directed
+case must each fail the check they target. `LXA_A64_EXTRA_BIN` reruns it with other binutils,
+as above.
+
 **The PIC and interposition harness** (`tests/A64PicHarness.lean`, `lake exe a64-pic-harness`,
 driven by `tests/aarch64/pic-harness.sh [quick|long] [SEED]`, step "AArch64: PIC and
 interposition harness"; milestone 19, step 19.9; PLAN.md, *Testing*, "PIC"). The AArch64 port of
@@ -2495,6 +2543,92 @@ theorems cover the emitted sequences for names bound to ordinary definitions, bu
 `strlen`, which glibc defines as an `STT_GNU_IFUNC`: `call_correct` excludes IFUNC
 definitions (an IFUNC's symbol value is its resolver, not its callable address), so the
 harness's `strlen` call and address are tested only.
+
+**The blocks harness** (`tests/A64BlockGen.lean`, `lake exe a64-blocks-gen`, driven by
+`tests/aarch64/blocks/run.sh`, step "AArch64: blocks harness"; milestone 19, step 19.6) runs
+`Block.copy` and `Block.set` against GCC's `memcpy` and `memset`, as `tests/blocks/run.sh` does
+on x86-64, and makes every check it relies on fail on purpose first.
+
+* **The cases.** Every size 0 to 512 at every alignment 1 to 16, a copy and a set each (four of
+  each in long mode), with a random form (the default threshold, forced unrolled, forced loop;
+  `run.sh` requires loops below 256 bytes and unrolled blocks from 256 among the forced ones),
+  misaligned accesses allowed or not, random scratch and base registers (`x0`–`x29` or `sp`),
+  displacements of every class, fills and placements; then the directed families, each of
+  which must be accepted whole: every size class at the ends of the pair, scaled and unscaled
+  offset ranges and beyond (so the base is set up), at ±4096, ±2^31 and 64-bit displacements,
+  unrolled and as loops; `sp` as the source, the destination and both; one base for both
+  operands; a fill register that is the destination base (at a fixed address, fill 0 or `0xff`);
+  equal data registers where no pair is moved; every kind of fill; aligned accesses only; large
+  loops; the default threshold's two sides (255 bytes unrolled, 256 the loop); and the scaled
+  halfword and word forms' last offsets and the first beyond them (8190 and 8192, 16380 and
+  16384), where the access must be direct and the base set up respectively; and unused scratch
+  registers equal to an operand base (`scratch-alias`, including a copy where only one operand
+  is set up, in both directions), which the constructors allow. `run.sh`
+  writes out every directed input tuple, the operands' placements included, and requires each
+  exactly once, so no family can shrink, change, or move its operands off the guard pages
+  silently.
+* **The runs.** Each block is a function of its own: the fragment `Block.copy` or `Block.set`
+  returns, and `ret`, checked, printed, assembled with `as --fatal-warnings` and linked `-pie`
+  with `driver.c` and `trampoline.S`. The driver runs each case twice, in a 4096-byte arena
+  against an inaccessible guard page at its low end and then at its high end (the generator puts
+  operands against either end), with random contents in the whole mapping and random values in
+  `x0`–`x29`, and NZCV random in one run and complemented in the other. The two arenas are mapped
+  at fixed addresses that are multiples of 720720, the least common multiple of 1 to 16, so an
+  operand placed at a multiple of its alignment meets the precondition at every alignment,
+  powers of two or not; the driver checks that before each call. A `fill-is-base` case is the
+  one exception to the two runs: its displacement holds its absolute address, so it runs once,
+  in a third arena at a fixed address against its low guard, with one NZCV value. The driver
+  checks the whole mapping against `memcpy`/`memset`, a fault (a read or write past an end),
+  every register outside the fragment's declared clobbers, NZCV, `sp` after the call and `sp`
+  at the call (16-byte aligned, which QEMU does not enforce). It must report exactly the number
+  of cases, runs and checks `run.sh` computes from the inventory.
+* **The model.** `check_blocks.py` executes every disassembled function (`objdump -M
+  no-aliases`) on its own model of the instructions the blocks use, from the driver's state:
+  reads exactly inside the source and writes exactly the destination, each byte once, with the
+  right values; every access naturally aligned when misaligned accesses are off (which neither
+  hardware under Linux nor QEMU faults on), for every operand address the alignment allows: the
+  access size must divide the requested alignment and the access's offset from its operand;
+  declared clobbers exactly those the specification derives from the registers the request
+  offers, written exactly, and neither `sp` nor NZCV declared (at every size, 0 included) or
+  the form the threshold specifies, derived from the size and threshold alone, a loop's one
+  backward `cbnz`, on the count register offered, taken once per further iteration, each
+  iteration exactly one post-indexed move per operand; and each operand's accesses as Block's
+  specification gives them, written out in the model: the move list's sizes and encodings
+  (scaled whenever the offset allows it), through the operand's base at the displacement plus
+  the offset when every move has an addressing form there and through the address scratch
+  register offered for it otherwise, or the loop's post-indexed steps and its tail, so every displacement boundary checks the form chosen (and the `scaled` cases the one
+  they want). It also checks that the driver's table lists the
+  inventory's functions in order, once each, with their values and the right count, and that
+  unaligned pair, 8-, 4- and 2-byte accesses all occurred.
+* **The checks fail when they should.** Twenty-one mutants (a dropped, extra, widened or moved
+  store, an over- or under-read against a guard page, a displacement of the wrong sign, a wrong
+  fill, an unlisted clobber, a flag write, an `sp` write, a misaligned access, a missing
+  `cbnz`, an extra iteration, a loop unrolled with a `cbnz` on another register, a pair past
+  `stp`'s range split into two direct stores, a setup through a register the caller did not
+  offer (declared clobbered, so the driver does not check it), a loop counting down with no
+  move in it, an `stur` where `str` is specified, and two broken sets) must each fail the driver's check
+  and the model's check `run.sh` names for it; the model is given the mutants' table too, so
+  each row the driver ran is the intended mutant. The four that read or write past an end must
+  fault in the block, at an address in the guard page beyond that end. Six are the exception:
+  the misaligned access, the dead loop, the split pair, the wrong scratch register, the empty
+  loop and the `stur` compute the right bytes, and neither Linux on hardware nor QEMU faults on
+  a misaligned access, so only the model can catch them; the driver must record both of their
+  runs as completed with no failure (`trace`), and every run of every other mutant must be
+  accounted for by a failure or a completion. A run of all but the last case
+  must pass with exactly its own counts and fail the full count; an `sp` off by 8 must fail the
+  `sp` check; an inventory without a grid or a directed case, with every grid threshold the
+  default, or with a directed operand moved off its arena end, must fail the coverage check; the
+  model must refuse an inventory without a function, with a loop's threshold raised past its
+  size, with a direct access marked as wanting a set-up base, with an alignment smaller than
+  its accesses' (every sampled address aligned), with `sp` or NZCV declared
+  clobbered (also by an empty block), or with a clobber list one register short or long; and it must refuse a table with
+  a row repeated, a row dropped, a short count or a wrong alignment, and a mutants' table with a
+  row running another mutant.
+
+Natively, the driver first checks that a load through a misaligned `sp` raises SIGBUS, at that
+load. Under QEMU, which never faults on one, the script builds that probe (on every run, so a
+cross run catches a build failure) but skips running it, and says so. The misaligned accesses of
+the blocks run on real hardware only in the hosted arm job (step 19.0's open question 2).
 
 ## Frames on AArch64
 
@@ -3076,6 +3210,43 @@ cases, with no store and the registers outside the clobbers unchanged. `printed.
 slot's `R_AARCH64_PREL32` relocation in the assembled `jumps` programs (`NAME.slots`, which
 must exist and be nonempty for each), late slots past the end of `.text` among them, with every
 given `as`.
+
+**The jump-table harness** (`tests/aarch64/jump-harness.sh`, step 19.8; generator
+`tests/A64JumpHarness.lean`) links the switches with C and runs them. Its directed switches (one
+case; holes first and last; index or scratch `x0`, `x16`–`x18`; tables of 4095, 4096, 65535,
+65536 and 65537 entries, so every form of the bounds check; unchecked tables) and random ones
+are leaf `Frame.function`s around `Jump.tableCheckedPart` or `Jump.tablePart`, declared and
+accepted by `check` under all three code models, with `Bti.off` and `Bti.on`. They are linked
+`-no-pie`, `-pie -z text` and in a `-shared -z text` library called from a PIE, and every call
+(every index in range; for a checked switch also negative indices, 64-bit indices whose low 32
+bits are in range, and random ones) is compared with GCC's compilation of the same switch as a C
+`switch` statement, with every register outside the declared clobbers (and `x0`, the result),
+`x30`, `sp`, `d8`–`d15` and, for `Jump.table`, NZCV unchanged. The inputs are checked as the
+callee is entered with them: the trampoline records `x0` from the one load that passes it, and
+reads NZCV back after setting it. Each checked switch's indices in range must appear once each,
+and its indices out of range must be exactly the fixed list followed by 16 distinct random
+others, none of them fixed. Each unchecked switch must run all 16 n of its (index, NZCV) pairs.
+The mutants' inputs are checked the same way before their failure lists are compared. Random
+switches must meet diversity minimums: both kinds, every index register, long tables of both
+kinds, and holes first and last. `jump_check.py` reads
+every table entry of each linked output from the ELF itself. Each table's length comes from its
+end label `.LJTE<k>`, and each entry's target must be the label of its own case, or of the
+default for a hole, as given by the generator's case map (`cases.txt`). `objdump` must decode
+an instruction at every target (a `.word` or `.inst` line is data, not an instruction), and under `Bti.on` that instruction must be `bti j` by both a
+hand-written bit check and `objdump`. No output has `TEXTREL`. No relocation the loader applies
+writes a table: `DT_RELA`, `DT_REL`, `DT_JMPREL` and `DT_RELR` (its bitmaps decoded) are all read
+through `PT_DYNAMIC`, as are the relocation sections, and
+formats the checker cannot read fail (`ld` resolves the `PREL32` words). A static link places
+one table entry exactly at `2^31 - 4` and, in another, `-2^31`. Both link and run, and 4 bytes
+further `ld` refuses each with exactly one diagnostic, `relocation truncated to fit:
+R_AARCH64_PREL32`, at that entry. Only recognised trace lines are dropped before that comparison. Mutants show that each check fails when it should, each
+failing at exactly its expected indices: an entry swapped, the bound one short, `b.hs` to a
+case, a wrong value, a write outside the clobbers, NZCV written by `Jump.table`, `sp` moved and
+`d9` written. Self-tests do the same for the harness's own checks: entries swapped or moved, a
+short inventory, data at a target, a relocation moved onto a table (one reachable only through
+a `DT_RELR` bitmap bit and `PT_DYNAMIC`), edited inputs, collapsed random switches, and an
+indented diagnostic or three overflows where one overflow is expected. BTI is not enforced (QEMU, and no BTI property note): that is
+milestone 21's.
 
 ## The feasibility theorems
 

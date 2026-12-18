@@ -23,6 +23,11 @@ public import AArch64Asm.Frame.Proof.Call
 public import AArch64Asm.Frame.Proof.Function
 public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Block.Code
+public import AArch64Asm.Builtin
+public import AArch64Asm.Builtin.Spec
+public import AArch64Asm.Select
+public import AArch64Asm.Select.Spec
+public import AArch64Asm.Const.MovImm
 public import AArch64Asm.Block.Spec
 public import AArch64Asm.Jump.Table
 public import AArch64Asm.Program.LandingPads

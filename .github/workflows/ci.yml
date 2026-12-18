@@ -483,6 +483,32 @@ jobs:
         # (check_cfi.py, with each call's writable ranges).
         run: tests/aarch64/calls-harness.sh quick 1 2
 
+      - name: "AArch64: jump-table harness"
+        # tests/aarch64/jump-harness.sh (milestone 19, step 19.8), quick mode (long in the nightly
+        # run): the directed and 20 random dense switches through Jump.tableChecked and
+        # Jump.table (every table declared and accepted by check under all three code models),
+        # with Bti.off and Bti.on, linked -no-pie, -pie -z text and in a -shared -z text library
+        # called from a PIE, and run against GCC's C switch statements at every index in range
+        # and at negative, 32-bit-aliasing and random 64-bit indices out of range; every register
+        # outside the declared clobbers, x30, sp, d8-d15 and (unchecked) NZCV kept, the counts
+        # exact and the inputs entered with checked; no TEXTREL; jump_check.py reading every
+        # linked table entry from the ELF (each table's length, each target its own case's or
+        # the default's label, decoded by objdump, and bti j under Bti.on by a bit check and
+        # objdump; no loader relocation, DT_RELR included, on a table); the entries at 2^31 - 4
+        # and -2^31 linked and run, and 4 bytes further refused by ld with exactly its PREL32
+        # overflow; the mutants and self-tests that show each check fails.
+        run: tests/aarch64/jump-harness.sh quick 1
+      - name: "AArch64: builtins and select harness"
+        # tests/aarch64/builtins/run.sh (milestone 19, step 19.3), quick mode (long in the nightly
+        # run), seeds 1 and 2: Builtin.bswap, clz and ctz at 16, 32 and 64 bits against GCC's
+        # __builtin_bswap*/clz*/ctz* (the width at zero), Select.gpr and Select.csel at every
+        # condition and width against a C ternary with NZCV from `msr nzcv` or an emitted cmp,
+        # Const.movImm, and trap raising SIGTRAP at GCC's brk #0x3e8; every other register, x30,
+        # NZCV and sp preserved, sp aligned at every call, and exactly the checks and tallies the
+        # inventory gives; the mutants and self-tests that show each check fails; and the native
+        # SIGBUS self-test of a misaligned sp (skipped under QEMU). Natively, the traps run on
+        # hardware.
+        run: tests/aarch64/builtins/run.sh quick 1 2
       - name: "AArch64: PIC and interposition harness"
         # tests/aarch64/pic-harness.sh (milestone 19, step 19.9), quick mode (long in the nightly
         # run): generated `pic` shared libraries (every binding, visibility and interposer, the
@@ -493,3 +519,17 @@ jobs:
         # the protected copy-relocation and canonical-PLT links refused by ld (-no-pie) or
         # agreeing (-pie).
         run: tests/aarch64/pic-harness.sh quick
+      - name: "AArch64: blocks harness"
+        # tests/aarch64/blocks/run.sh (milestone 19, step 19.6), quick mode (long in the nightly
+        # run): Block.copy and Block.set at every size 0-512 and alignment 1-16 with random
+        # forms, registers, displacements, fills and placements, and the directed families
+        # (every addressing form's ends and beyond, sp bases, one base for both operands, the
+        # fill register as the base, equal data registers, every fill, aligned accesses only,
+        # large loops), linked with the C driver and run against memcpy/memset in an arena
+        # between guard pages with canaries: every register outside the clobbers, NZCV and sp
+        # preserved, sp aligned, and exactly the number of checks the inventory gives; the
+        # model of the assembled instructions (check_blocks.py) on every function; the
+        # mutants and self-tests that show each check fails; and the native SIGBUS self-test of
+        # a misaligned sp (skipped under QEMU). Natively, the misaligned accesses run on
+        # hardware.
+        run: tests/aarch64/blocks/run.sh quick 1
