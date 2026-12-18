@@ -15,6 +15,8 @@ public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
 public import AArch64Asm.Frame.Spec
 public import AArch64Asm.Block.Code
+public import AArch64Asm.Jump.Table
+public import AArch64Asm.Program.LandingPads
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Program.AArch64

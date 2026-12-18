@@ -887,7 +887,11 @@ relies on it, say), or link without discarding it.
 These also apply under every code model:
 
 * **Addends.** A relocated reference to a label of this program stays within the label's
-  section, at the final layout (from its start to its end, inclusive). For a weak definition,
+  section, at the final layout (from its start to its end, inclusive). For a PC-relative data
+  word (`.4byte l + A - .`) only `l` itself does: the word's value is a difference, which `ld`
+  checks against the field, and a jump table's entry `.Lcase_k + 4k - .` (the place is
+  `.LJT + 4k`, so `4k` cancels) has `l + A` past the end of `l`'s section when `.Lcase_k` is
+  near it. For a weak definition,
   `|A| ≤ 2^22` as well: a strong definition in another object of the link replaces it, and `as`
   writes the relocation against the symbol, not the section, so the address follows that
   definition (black box: with a weak `w` and a strong `w` elsewhere, `adrp`/`ldr
@@ -2444,8 +2448,9 @@ code it holds.
 
 ### Functions and the body's obligations
 
-`Frame.function cfg name parts` takes the body as a list of `FnPart`s, `code f` and
-`earlyReturn`, which becomes `Frame.epilogue c (last := false)`; the result is `name:`,
+`Frame.function cfg name parts` takes the body as a list of `FnPart`s, `code f`,
+`earlyReturn`, which becomes `Frame.epilogue c (last := false)`, and `dispatch f targets`, a
+register branch's code (a jump table's, `Jump.tablePart`) with the labels its `br` may reach; the result is `name:`,
 `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`. It
 computes the geometry and the early epilogue once, and flattens the parts in one pass.
 `Frame.function` refuses a configuration `FrameConfig.check` refuses, and a body that breaks its
@@ -2460,7 +2465,10 @@ syntactic obligations (`FnPart.ok`):
 * no data (`Directive.byteArray`, `Directive.word`) in a code part: `.4byte 0xd65f03c0` executes
   as `ret`. A code part is a `Fragment`, so it cannot switch section or hold `.zero` or `.align`;
   read-only data goes in its own section, outside the function;
-* no `br`, `ret`, `retaa` or `retab`: the body leaves only through the generated epilogues;
+* no `br`, `ret`, `retaa` or `retab`: the body leaves only through the generated epilogues.
+  A `dispatch f targets` part may hold `br`, and only it: its `targets` are non-empty, and each is
+  a `.L` label defined in the body, as for a direct branch. That the `br` lands on one of them is
+  semantic, a `BodyInv` premise below (for a jump table, `Jump.br_lands` with `Jump.toBr_runs`);
 * no CFI directive in a code part: the frame code's rows are the whole function's, so every
   generated epilogue starts from the body row `Geometry` predicts. (Body CFI that moved the CFA,
   such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame
@@ -2555,7 +2563,8 @@ body area is just owned (`frameInv_eq`).
   `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
   whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
   and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
-  pointer, `x29` is the CFA's base; and a call enters a valid callee (`EntersValidCallee`): its
+  pointer, `x29` is the CFA's base; a `br` lands on a label a `dispatch` part declares
+  (`FnPart.brTargets`, at its address in the unit); and a call enters a valid callee (`EntersValidCallee`): its
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
   every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
@@ -2786,6 +2795,32 @@ against GCC, predictions from the public variadic `classify`, a GCC oracle that 
 refusals without trusting the detector, and every unwind row of every generated function
 checked by `check_cfi.py`.
 
+## Jump tables on AArch64
+
+`AArch64Asm.Jump.Table` is x86-64's relative `Jump.table` with the AArch64 dispatch
+(`adrp xT, .LJT; add xT, xT, :lo12:.LJT; ldrsw xI, [xT, xI, lsl #2]; add xT, xT, xI; br xT`)
+over a 4-aligned `.rodata` table whose entry `k` is the PC-relative word `.Lcase_k + 4k - .`
+(`relTable`), the value `.Lcase_k - .LJT` at its place `.LJT + 4k`. The checker refuses
+`.Lcase - .LJT` as written (a difference of labels in two sections); GNU `as` assembles both
+forms to the same `R_AARCH64_PREL32`, whose signed 32-bit range `ld` checks. `Jump.table` is the
+`Linked` fragment, the same under every code model; `Jump.tableChecked` prepends `cmp xI, #n;
+b.hs dflt` (or `movz`/`movk xT, #n; cmp xI, xT` for `n ≥ 4096`), and clobbers NZCV too. Under
+`Bti.on` each case starts with `bti j` (`caseEntry`) and the fragment records the cases as
+landing pads, which `Program.checkLandingPads` checks (`bti j` or `bti jc`: a `br` through `x16`
+or `x17` would also accept `bti c`, but the dispatch's scratch is any register).
+
+Proved: `table_runs`/`checked_runs` (the fragments' runs at any index, against any resolver),
+`table_jumps` (the contract at `pfx ++ prog ++ rest`), `table_jumps_aligned` (under
+`alignedStep`, for a frame body), `toBr_runs` and `br_lands` (the run up to the `br` and where
+it lands, for `BodyInv`), and `checked_traps` (an out-of-range index into a trapping arm). The
+precondition takes `Prel32Fits` for the selected entry (the fit `ld` checks) and the `adrp`'s
+`AdrpFits`. In a frame body the dispatch is a `FnPart.dispatch` (`Jump.tablePart`,
+`tableCheckedPart`) with the cases as its targets. `tests/A64JumpTests.lean` checks the text,
+the checker and landing-pad results (a 4096-case switch in a frame body under every code model
+among them), and runs the dispatch in Kraken's executable semantics: every index of tables of 1,
+2 and 7 cases, and in- and out-of-bounds indices of checked tables of 1, 3, 4095, 4096 and 4097
+cases, with no store and the registers outside the clobbers unchanged.
+
 ## The feasibility theorems
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's
@@ -2832,8 +2867,7 @@ it. In outline:
   tested property, with no proof planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
-* the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
-  the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
+* the encoder's inverse theorem, and the building blocks: block copy and set, the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
   18);
 * the PIC and interposition harnesses: the two-library interposition test and its
   hidden-visibility counterpart (milestone 19; the link oracle already links shared libraries

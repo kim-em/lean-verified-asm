@@ -15,10 +15,10 @@ public import AArch64Asm.Linked
 run leaves has `sp % 16 = 0`. A block proved over `AArch64Asm.machine` that never writes `sp`
 runs the same under `alignedStep` from an aligned state, because `sp` keeps its initial value in
 every state of the run. This file proves that once, for every program, so the blocks are proved
-over the plain machine and used in frame bodies, provided the frame checker accepts them. This
-file does not change what the checker accepts: a jump-table dispatch ending in `br` is
-classified as a return (`Frame.FnPart.isReturn`) and rejected in a checked frame body, so jump
-tables in frame bodies are not covered yet (step 19.7's design work):
+over the plain machine and used in frame bodies, provided the frame checker accepts them. A
+jump-table dispatch, which ends in `br`, is accepted in a frame body as a `Frame.FnPart.dispatch`
+part with its cases declared (`Jump.tablePart`; `Jump.table_jumps_aligned` is its aligned run).
+The pieces:
 
 * `Operation.writesSp`: the instruction may write `sp`, decided on its syntax: an `add`, `sub`,
   `and`, `orr` or `eor` whose destination is `sp`, or a load or store addressing through `sp` with
