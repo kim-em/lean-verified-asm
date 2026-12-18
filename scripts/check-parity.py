@@ -235,7 +235,7 @@ def mutations(lines):
 
     sub("an architecture-specific mark removed", r"^only aarch64: .*\n", "")
     sub("a type changed", r"^(type \(cfg : Frame\.FrameConfig\) \(name : String\)) ", r"\1 (x : Nat) ")
-    sub("a constructor changed", r"^ctor earlyReturn ", "ctor earlyExit ")
+    sub("a constructor changed", r"^ctor mk \(cfg : Frame\.FrameConfig\) ", "ctor mk (config : Frame.FrameConfig) ")
     sub("a listed difference removed", r"^differs: .*\n", "")
     sub("a module wrong", r"^(== Frame\.function\nx86_64 +)X86Asm\.Frame\.Code", r"\1X86Asm.Frame.Spec")
     sub("an entry point missing", r"^== Frame\.function$", "== Frame.functionAt")
