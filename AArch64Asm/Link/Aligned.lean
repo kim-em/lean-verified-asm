@@ -23,7 +23,8 @@ veneer premise describes a resolved, non-authenticating PLT entry.
 * `AlwaysRun R p I Halt`: the runs `CallRule` describes, `Always I` over
   `gstepUntil alignedMachine SpAligned`: every state the run leaves has `sp` aligned, satisfies
   the call guard and is not a `Halt` state, and every state, the last included, satisfies `I`.
-  `AlwaysRun.step_at` takes one such step at an instruction, from Kraken's semantics of it
+  `Halt` is a step boundary, not an endpoint: no step is taken from a `Halt` state, but the
+  final state (`post`) need not satisfy `Halt`. `AlwaysRun.step_at` takes one such step at an instruction, from Kraken's semantics of it
   (`Step.step1_at`).
 * The sequences, in continuation style at any index of any unit: `blRel_runs_aligned` (the
   linked `bl`), `pageAddr_runs_aligned` (`adrp` and `add :lo12:`, for a label of the unit),
@@ -34,7 +35,7 @@ veneer premise describes a resolved, non-authenticating PLT entry.
 * **`callSeq_always`**, the call-sequence lemma `CallRule` (step 19.15) consumes: for every
   memory invariant `I` (true of every state with the call site's memory) and every `Halt` that
   holds at none of the call's own addresses (`Frame.callAddrs`), from an aligned call-site
-  state, every such run reaches either the continuation with only `x16` changed, to 0 (a null
+  state, every such run, which never steps from a `Halt` state, reaches either the continuation with only `x16` changed, to 0 (a null
   weak reference), or the callee's entry (`Called`) with, on the GOT path, `x16 = a` and `x17`
   and the flags as at the call (`CallRule`'s `Reach`). On the direct path the veneer must avoid
   `Halt` and the states outside `I`, from the state the `bl` leaves. `Frame.halt_not_mem_callAddrs`
@@ -66,8 +67,9 @@ variable (R : SymbolResolver) {p : Code} [WellFormedLayout p] {k : Nat}
   {I : MachineData → Prop} {Halt : MachineState → Prop} {post : MachineState → Prop}
   {s : MachineData}
 
-/-- The guarded aligned runs of `p` linked against `R` that stop at `Halt`, keeping `I` at
-every state. -/
+/-- The guarded aligned runs of `p` linked against `R` that never step from a `Halt` state,
+keeping `I` at every state. `Halt` is a boundary on the steps, not on the end: the run's final
+state satisfies `post`, which need not imply `Halt`. -/
 abbrev AlwaysRun (R : SymbolResolver) (p : Code) [Layout p] (I : MachineData → Prop)
     (Halt : MachineState → Prop) (post : MachineState → Prop) : MachineState → Prop :=
   Always (fun u => I u.data)
@@ -185,17 +187,13 @@ theorem gotCall_runs_aligned (sym skip : Kraken.Label) {slot a : Int64}
   refine gotAddr_runs_aligned R sym .X16 hslot hk hk1 h_mem hI
     (fun st h' => ⟨by simpa using hH st h' 0 (by omega), hH st h' 1 (by omega)⟩) ha ?_
   refine AlwaysRun.step_at R hk2 (hI _ rfl) (fun h' => hH _ h' 2 (by omega) rfl) ha1 ?_
-  simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
-    getRegOrZr_low_reg, getXReg_setXReg_self, ConstExpr.evalBranchTarget, ConstExpr.interp!,
-    Labels.label!_of_label? hskip]
-  simp only [RegWidth.bits, BitVec.setWidth_eq]
+  rw [Interp.cbz]
+  simp only [getRegOrZr_low_reg, getXReg_setXReg_self, RegWidth.bits, BitVec.setWidth_eq,
+    ConstExpr.evalBranchTarget, ConstExpr.interp!, Labels.label!_of_label? hskip]
   by_cases ha0 : a = 0
-  · have hc : (a.toBitVec == 0) = true := by simp [ha0]
-    simp only [hc, ite_true, Kraken.Effects.All]
+  · rw [ite_eq_left (by rw [ha0]; rfl)]
     exact .done _ ⟨hI _ rfl, ha1, by rw [ite_eq_left ha0]; exact ⟨rfl, rfl⟩⟩
-  · have hc : ¬(a.toBitVec == 0) = true := by
-      simpa [← Int64.toBitVec_inj] using ha0
-    simp only [hc, Bool.false_eq_true, ite_false, Kraken.Effects.All]
+  · rw [ite_eq_right (by simpa [← Int64.toBitVec_inj] using ha0)]
     refine AlwaysRun.step_at R hk3 (hI _ rfl) (fun h' => hH _ h' 3 (by omega) rfl) ha1 ?_
     simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
       MachineData.setRegOrZr, RegOrZr.X30, setRegOrZr_low_reg, getRegOrZr_low_reg,
@@ -207,9 +205,11 @@ theorem gotCall_runs_aligned (sym skip : Kraken.Label) {slot a : Int64}
 
 end Steps
 
-/-- **An avoiding veneer's run is a guarded aligned run that keeps `I`**, stopping at `Halt`:
-the veneer avoids `Halt` and the states outside `I`, and keeps memory, so `I` holds where it
-arrives too when `I` depends on memory only. -/
+/-- **An avoiding veneer's run is a guarded aligned run that keeps `I`**, never stepping from a
+`Halt` state: the veneer avoids `Halt` and the states outside `I` at every state it steps from,
+and on arrival its memory is the start's (`Keeps`), so `I` holds there too when `I` holds of
+every state with that memory. Between the two the veneer may write memory and restore it; only
+`I` is kept at those states. -/
 theorem AlignedVeneerAvoiding.always {E : Executable} {T a : Int64} {I : MachineData → Prop}
     {Halt : MachineState → Prop} {Pv : MachineData → Prop}
     (hV : AlignedVeneerAvoiding E T a (fun st => Halt st ∨ ¬I st.data) Pv) {s : MachineData}
@@ -244,7 +244,9 @@ theorem Frame.halt_not_mem_callAddrs {cm : CodeModel} {nullable : Bool} {P : Int
 /-- **The call sequence, as a guarded aligned run that keeps `I`**: the stronger form of
 `call_correct` that `CallRule` needs (`Always I` under `gstepUntil … Halt`, not only a run).
 From a call-site state `s` with `sp` aligned and the call's memory (`CallReady`), every guarded
-aligned run of the unit that stops at `Halt` keeps `I` at every state and ends aligned, either
+aligned run of the unit that never steps from a `Halt` state keeps `I` at every state and ends
+aligned (`Halt` is a boundary on the steps: a taken call ends at the callee's entry whether or
+not `Halt` holds there), either
 at the continuation `ret` with only `x16` changed, to 0 (the call skipped: a nullable `sym`
 bound to 0), or at the callee's entry `a` (`Called`) with, on the GOT path, `x16 = a` and `x17`
 and the flags as at the call. The premises:
@@ -254,7 +256,9 @@ and the flags as at the call. The premises:
 * `Halt` holds at none of the call's own addresses (`Frame.callAddrs`), so no step of the call
   is from a `Halt` state (`Frame.halt_not_mem_callAddrs` for `CallRule`'s);
 * `I` holds of every state with the call site's memory (an invariant of memory, such as the
-  caller's unwind cells): the call writes no memory;
+  caller's unwind cells): the emitted call instructions write no memory. A veneer may (and
+  restore it before reaching `a`); at its states `I` comes from the veneer premise, not from
+  memory being unchanged;
 * on the direct path, a veneer from `P + off` to `a` that avoids `Halt` and the states outside
   `I`, from every state satisfying `Pv`, which the state the `bl` leaves (`x30 = ret`) does. -/
 theorem callSeq_always (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label)

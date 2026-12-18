@@ -17,9 +17,13 @@ meet, or a conclusion that says nothing about the call, does not build:
   state and stopping at `CallRule`'s boundary (the return to the continuation at the caller's
   `sp`, or a `Stop` at none of the call's addresses); a null slot skips to `0x1010` with only
   `x16` changed (`gotCall_skipped`);
-* `blUnit`, a `bl` by 8 to a definition two instructions on, with no veneer
-  (`AlignedVeneerAvoiding.refl`): the call reaches it, by `call_correct_aligned`'s aligned run
-  (`blCall_aligned`).
+* `blUnit`, a `bl` by 8 to `f`, two instructions on, with no veneer (`AlignedVeneer.refl`),
+  under `directModel`, which binds `f` where the unit lays it out (`blUnit_f`, `blModel_f`):
+  the call reaches it, by `call_correct_aligned`'s aligned run (`blCall_aligned`);
+* `vnUnit`, a `bl` to a veneer, a `b` that takes one step to `f` (`vn_veneer`, avoiding
+  `CallRule`'s `Halt` and the states outside `I`), with the veneer premise over the state the
+  `bl` leaves (`vnPv` checks its `x30`): `callSeq_always`'s guarded run keeps `I` and reaches
+  `f` with `x30 = 0x3004` (`vnCall_guarded`).
 -/
 
 namespace A64CallAlignedTests
@@ -119,22 +123,110 @@ theorem blUnit_a64 : A64Layout blUnit :=
     rcases j with _ | _ | _ | _ | j <;> first | rfl | simp [blUnit, linkedCall,
       CodeModel.callAccess, Seq.blRel] at hj⟩
 
-/-- **A direct call**: the `bl` at `0x2000`, resolved to `0x2008` (with no veneer), reaches it
-with `x30 = 0x2004`, by an aligned run. The call site's resolution is the premise
-`Call26At`, here for the site target `T` that is `0x2008`. -/
-theorem blCall_aligned (M : LinkModel) (null : Kraken.Label → Bool) (hnull : null "f" = false)
-    (hval : M.addrValue null "f" = some 0x2008) (s : MachineData) (ha : SpAligned s) :
-    Eventually (alignedStep (Executable.withResolver blUnit.toExecutable M.resolver))
+/-- A link model binding every name, directly, to the unit's definition at `addr`. -/
+def directModel (addr : Int64) : LinkModel where
+  pre _ := false
+  localDef _ := some ⟨addr⟩
+  sel _ := some ⟨addr⟩
+  got _ := none
+  plt _ := none
+
+/-- `f` is laid out at `0x2008`. -/
+theorem blUnit_f : blUnit.toExecutable.labels.label? "f" = some 0x2008 :=
+  Kraken.label?_eq_some_addrOf (p := blUnit) (lbl := "f") (k := 2) rfl
+
+/-- `directModel` binds `f` where the unit lays it out, and `f` is not nullable. -/
+theorem blModel_f : (directModel 0x2008).addrValue (fun _ => false) "f" = some 0x2008 := rfl
+
+/-- **A direct call**: the `bl` at `0x2000`, resolved to `0x2008`, the address of `f` and its
+binding under `directModel` (with no veneer), reaches it with `x30 = 0x2004`, by an aligned
+run. The call site's resolution is the premise `Call26At`, here for the site target `T` that
+is `0x2008`. -/
+theorem blCall_aligned (s : MachineData) (ha : SpAligned s) :
+    Eventually (alignedStep (Executable.withResolver blUnit.toExecutable
+        (directModel 0x2008).resolver))
       (fun st => st.pc = 0x2008 ∧ st.data.regs.X30 = 0x2004)
       ⟨s, 0x2000⟩ := by
-  have hsite : M.Call26At null (fun _ _ _ => some 0x2008) 0x2000 "f" 8 := by
+  have hsite : (directModel 0x2008).Call26At (fun _ => false) (fun _ _ _ => some 0x2008)
+      0x2000 "f" 8 := by
     refine ⟨0x2008, ?_, by decide, by decide⟩
     simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.viaGot]
-  have h := call_correct_aligned M .pic false "f" ".Lskip" 8 [] _ null 0x2008
-    (fun _ _ _ => some 0x2008) 0 (fun _ => True) s blUnit_a64 hnull hval (fun _ => by decide)
-    (fun _ => hsite) (fun h => nomatch h) (fun _ => AlignedVeneer.refl _ _ _) trivial ha
+  have h := call_correct_aligned (directModel 0x2008) .pic false "f" ".Lskip" 8 [] _
+    (fun _ => false) 0x2008 (fun _ _ _ => some 0x2008) 0 (fun _ => True) s blUnit_a64 rfl
+    blModel_f (fun _ => by decide) (fun _ => hsite) (fun h => nomatch h)
+    (fun _ => AlignedVeneer.refl _ _ _) trivial ha
   exact eventually_weaken _ _ _ _ (fun st hst => by
     rw [ite_eq_right fun h => nomatch h.1] at hst
     exact ⟨hst.2.1, hst.2.2.2.1⟩) h
+
+/-! ## A direct call through a stepping veneer -/
+
+/-- A direct call through a veneer: the `bl` at `0x3000` by 8 to the veneer `b .+8` at
+`0x3008`, which branches to `f` at `0x3010`. -/
+abbrev vnUnit : Code :=
+  callUnit [] .pic false "f" ".Lskip" 8
+    [.instr ⟨.W64, .MOVZ (.low (.reg .X0) .W64) (.int64 1) .LSL0⟩,
+     .instr ⟨.W64, .B (.int64 8)⟩,
+     .instr ⟨.W64, .MOVZ (.low (.reg .X0) .W64) (.int64 2) .LSL0⟩, .label "f",
+     .instr ⟨.W64, .MOVZ (.low (.reg .X0) .W64) (.int64 3) .LSL0⟩]
+
+@[instance_reducible]
+def vnLayout : Kraken.WellFormedLayout vnUnit where
+  start := 0x3000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] vnLayout
+
+theorem vnUnit_a64 : A64Layout vnUnit :=
+  ⟨fun _ _ _ => rfl, fun j ins hj => by
+    rcases j with _ | _ | _ | _ | _ | _ | j <;> first | rfl | simp [vnUnit, linkedCall,
+      CodeModel.callAccess, Seq.blRel] at hj⟩
+
+/-- The veneer premise's state predicate: the return address the `bl` wrote, and the memory
+invariant. -/
+def vnPv (I : MachineData → Prop) (s : MachineData) : Prop := s.regs.X30 = 0x3004 ∧ I s
+
+/-- **The veneer**: one step, the `b` at `0x3008`, from a state that is not a return to `0x3004`
+and keeps `I`, to `f`. -/
+theorem vn_veneer (I : MachineData → Prop) (B : BitVec 64) :
+    AlignedVeneerAvoiding (Executable.withResolver vnUnit.toExecutable
+        (directModel 0x3010).resolver)
+      0x3008 0x3010 (fun st => (Frame.Returned 0x3004 B st ∨ False) ∨ ¬I st.data) (vnPv I) := by
+  intro s hP hs
+  have hk : vnUnit[2]? = some (.instr ⟨.W64, .B (.int64 8)⟩) := rfl
+  refine .step _ _ ⟨?_, show (0x3008 : Int64) ≠ 0x3010 by decide, hs, ?_⟩ fun st h => .done st h
+  · rintro ((⟨hpc, -⟩ | h) | h)
+    · exact (show ¬((0x3008 : Int64) = 0x3004) by decide) hpc
+    · exact h
+    · exact h hP.2
+  · rw [show (0x3008 : Int64) = vnUnit.toExecutable.addrOf 2 from rfl,
+      Step.step1_at _ hk, Interp.b]
+    exact ⟨rfl, Keeps.refl _ _, hs⟩
+
+/-- **A guarded direct call through the veneer**: with `CallRule`'s `Halt` (the return to
+`0x3004` at `sp = B`, no `Stop`) and a memory invariant `I`, every guarded aligned run from the
+`bl` keeps `I`, steps through the veneer and reaches `f` at `0x3010` with `x30 = 0x3004`. The
+veneer premise is asked of the state the `bl` leaves (`vnPv` checks its `x30`). -/
+theorem vnCall_guarded (I : MachineData → Prop) (B : BitVec 64) (s : MachineData)
+    (hI : ∀ u : MachineData, u.dmem = s.dmem → I u) (ha : SpAligned s) :
+    Always (fun u => I u.data)
+      (gstepUntil alignedMachine SpAligned
+        (Executable.withResolver vnUnit.toExecutable (directModel 0x3010).resolver)
+        (fun st => Frame.Returned 0x3004 B st ∨ False))
+      (fun st => st.pc = 0x3010 ∧ st.data.regs.X30 = 0x3004)
+      ⟨s, 0x3000⟩ := by
+  have h := callSeq_always (directModel 0x3010) .pic false "f" ".Lskip" 8 [] _ 0x3010 0
+    (fun _ => True) I (fun st => Frame.Returned 0x3004 B st ∨ False) (vnPv I) s vnUnit_a64
+    (fun _ => by decide) (fun h => nomatch h)
+    (Frame.halt_not_mem_callAddrs (cm := .pic) (nullable := false) (P := 0x3000)
+      (Stop := fun _ => False) (fun _ h => h.elim) B) (fun _ => vn_veneer I B)
+    (fun _ => ⟨rfl, hI _ rfl⟩) trivial hI ha
+  refine eventually_weaken _ _ _ _ ?_ h
+  rintro st ⟨hIst, -, hst⟩
+  rw [ite_eq_right fun h => nomatch h.1] at hst
+  exact ⟨hIst, hst.1.1, hst.1.2.2.1⟩
 
 end A64CallAlignedTests
