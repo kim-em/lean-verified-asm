@@ -353,6 +353,42 @@ def run (p : Code) (s : MachineData) (fuel : Nat := 200000) : Except String Mach
     st ← (e.step st .done).run (hash st.data.regs)
   throw "out of fuel"
 
+/-- A byte span `[lo, hi)` a load or store of a step asked access to. -/
+abbrev Span := Nat × Nat
+
+/-- `Effects.run`, also collecting the spans of every `require_read_access` and
+`require_write_access` on the way (as `A64BlockInvariantsTests.runEffects` does for writes). -/
+def runEffects (h : UInt64) : Effects → Except String (MachineState × List Span × List Span)
+  | .require_read_access p ok => do
+    let (s, rs, ws) ← runEffects h (ok ())
+    return (s, (p.lower.val, p.upper.val) :: rs, ws)
+  | .require_write_access p ok => do
+    let (s, rs, ws) ← runEffects h (ok ())
+    return (s, rs, (p.lower.val, p.upper.val) :: ws)
+  | .require_exec_access _ ok => runEffects h (ok ())
+  | @Kraken.Effects.undefined _ _ t cont => runEffects h (cont (t.from_hash h))
+  | e => (e.run h).map (·, [], [])
+
+/-- Run `p` from `s` to its end, with every span read and written. -/
+def runSpans (p : Code) (s : MachineData) (fuel : Nat := 200000) :
+    Except String (MachineData × List Span × List Span) := do
+  let e := Program.fakeLayout p
+  let stop := e.addrOf p.length
+  let mut st : MachineState := { data := s, pc := e.startAddr }
+  let mut rs : List Span := []
+  let mut ws : List Span := []
+  for _ in [0:fuel] do
+    if st.pc == stop then return (st.data, rs, ws)
+    let (st', r, w) ← runEffects (hash st.data.regs) (e.step st .done)
+    st := st'
+    rs := r ++ rs
+    ws := w ++ ws
+  throw "out of fuel"
+
+/-- Every span lies in `[A, A + n)`. -/
+def within (A : UInt64) (n : Nat) (sp : List Span) : Bool :=
+  sp.all fun (lo, hi) => A.toNat ≤ lo && hi ≤ A.toNat + n
+
 def srcAt : UInt64 := 0x100000
 def dstAt : UInt64 := 0x200000
 def spAt : UInt64 := 0x300000
@@ -400,30 +436,32 @@ def outsideSame (at_ : List UInt64) (n : Nat) (D : UInt64) (s s' : MachineData) 
 
 /-- The run of a copy (followed by `extra`, for the negative checks): `[D, D + n)` holds the
 source's bytes, every other mapped byte (the source and the guards around both operands) is
-unchanged, and so is everything outside the clobbers. `S` and `D` are the operands' addresses in
+unchanged, every load reads inside `[S, S + n)` and every store writes inside `[D, D + n)` (so
+an overread into the source's guard, which a source ending at an unmapped page would fault on,
+is caught), and everything outside the clobbers is unchanged. `S` and `D` are the operands' addresses in
 the initial state. -/
 def copyRuns (a : CopyArgs) (S D : UInt64) (extra : Code := []) : Bool :=
   match copy a with
   | .error _ => false
   | .ok f =>
     let s := init [S, D] a.n
-    match run (f.prog ++ extra) s with
+    match runSpans (f.prog ++ extra) s with
     | .error _ => false
-    | .ok s' =>
+    | .ok (s', rs, ws) =>
       bytes s'.dmem D a.n == bytes s.dmem S a.n && outsideSame [S, D] a.n D s s' &&
-      keeps f.clobbers.xregs s s'
+      within S a.n rs && within D a.n ws && keeps f.clobbers.xregs s s'
 
-/-- The run of a set with fill byte `b`. -/
+/-- The run of a set with fill byte `b`: no load at all, and every store inside `[D, D + n)`. -/
 def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) (extra : Code := []) : Bool :=
   match set a with
   | .error _ => false
   | .ok f =>
     let s := init [D] a.n
-    match run (f.prog ++ extra) s with
+    match runSpans (f.prog ++ extra) s with
     | .error _ => false
-    | .ok s' =>
+    | .ok (s', rs, ws) =>
       bytes s'.dmem D a.n == some (List.replicate a.n b) && outsideSame [D] a.n D s s' &&
-      keeps f.clobbers.xregs s s'
+      rs.isEmpty && within D a.n ws && keeps f.clobbers.xregs s s'
 
 -- Every size 0–80, unrolled, at displacements of every class, and through `sp`.
 #guard (List.range 81).all fun n =>
@@ -530,5 +568,40 @@ def stray (r : XReg) (k : Int) : Code := [store .b1 ⟨.reg r, k⟩ 0 .XZR .XZR]
 #guard !copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt dstAt (stray .X0 (-1))
 #guard !copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt dstAt (stray .X0 31)
 #guard !setRuns (st 31 (.imm 2)) dstAt 2 (stray .X1 31)
+
+-- An overread is caught: the 2-byte loop's `ldrh w9, [x11], #2` widened to `ldr w9, [x11], #2`
+-- (stride and store unchanged, so the copied bytes are still right) reads two bytes past the
+-- source on its last iteration.
+def widen (d : Directive) : Directive :=
+  if d = postLoad .b2 .X11 .X9 .X10 then Emit.ins (.LDR (wz (.reg .X9)) (.addr (postMem .X11 2)))
+  else d
+
+def widenCopy (a : CopyArgs) : Except String Fragment :=
+  (copy a).map fun f => { f with prog := f.prog.map widen }
+
+def widenRuns (a : CopyArgs) : Bool :=
+  match widenCopy a, copy a with
+  | .ok f, .ok g =>
+    let s := init [srcAt, dstAt] a.n
+    f.prog != g.prog &&
+    match runSpans f.prog s with
+    | .error _ => false
+    | .ok (s', rs, _) =>
+      -- The payload is right; only the read range shows the fault.
+      bytes s'.dmem dstAt a.n == bytes s.dmem srcAt a.n && !within srcAt a.n rs
+  | _, _ => false
+
+#guard copyRuns { lp 33 with misaligned := false, align := 2, loopThreshold := 16 } srcAt dstAt
+#guard widenRuns { lp 33 with misaligned := false, align := 2, loopThreshold := 16 }
+
+-- The fill register is the destination base: `x5` holds `rep8 0xc3`, used as an address with
+-- a displacement into the buffer, unrolled, set up (`add`), and in the loop.
+def x5At (d : Int) : UInt64 := addD (UInt64.ofBitVec (rep8 0xc3)) d
+
+#guard [0, 8, 40, 504, 70000].all fun d =>
+  setRuns { st 37 (.reg .X5) with dst := ax .X5 d } (x5At d) 0xc3 &&
+  setRuns { st 300 (.reg .X5) with dst := ax .X5 d } (x5At d) 0xc3 &&
+  setRuns { st 263 (.reg .X5) with dst := ax .X5 d, misaligned := false, align := 1 }
+    (x5At d) 0xc3
 
 end A64BlockTests
