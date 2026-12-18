@@ -799,6 +799,18 @@ def enterProblems (cfg : FrameConfig) (en : AArch64Asm.Fragment) :
   unless (changed {} s).all (en.clobbers.xregs.contains ·) do throw "the prologue's clobbers"
   return (s, bodyRow)
 
+/-- **`sp` is at `E` only at the code's ends**: before each directive of `prog` from `s`, `sp`
+is the entry `sp` exactly when `atE j` says so. In a frame with a record, a recursive activation,
+entered at the caller's `B`, is at that `sp` only at its entry and at its epilogues' `ret`s, so
+the rest of the function's code is the caller's own (`Frame.ownCode`). -/
+def spAtE (prog : List Kraken.AArch64.Directive) (s : St) (atE : Nat → Bool) :
+    Except String Unit := do
+  let mut u := s
+  for h : j in [0:prog.length] do
+    unless (u.sp == .ptr 0) == atE j do throw s!"sp at E before directive {j}: {atE j}"
+    u ← exec u prog[j]
+  pure ()
+
 /-- The frame code of `cfg`, checked: the prologue (`enterProblems`); then, after a body that
 clobbers every saved register (and `x29` without a frame pointer, `x30` with a record), the
 epilogue's rows, every register restored, `sp` back at `E`, no memory written, only its clobbers
@@ -825,6 +837,14 @@ def frameProblems (cfg : FrameConfig) : Except String Unit := do
   let early := Frame.epilogue c (last := false)
   let (_, afterRow) ← runChecked bodyRow early b (atEnd := false)
   unless afterRow.same bodyRow do throw "the rows after an early epilogue"
+  -- With a record (every frame that may call, so may recurse), `sp` is at `E` at the
+  -- prologue's entry only, and in each epilogue at its `ret` only. (A large `noRecord` leaf
+  -- frame computes its adjustment in `x16` first.)
+  let en := (Frame.enter c).prog
+  if g.recordFromE.isSome then
+    spAtE en {} (· == 0)
+    spAtE ep.prog b (· + 1 == ep.prog.length)
+    spAtE early.prog b (· + 1 == early.prog.length)
 
 def frameOk (cfg : FrameConfig) : Bool := (frameProblems cfg) matches .ok _
 

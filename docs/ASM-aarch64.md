@@ -2944,8 +2944,8 @@ body area is just owned (`frameInv_eq`).
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
   every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry, the caller's
-  unwind cells kept throughout, and the body's code never run at `sp = B` before the return
-  (`StaysOut`, with `Own` the body's addresses).
+  unwind cells kept throughout, and the function's own code never run at `sp = B` before the
+  return (`StaysOut`, with `Own` the function's `ownCode`).
   Proved (milestone 19): `function_correct`, for every frame and parts, in
   `AArch64Asm.Frame.Proof.Function`; `AArch64Asm.Frame.Proof.CallExample` applies it to a
   function with a frame pointer whose body is a `bl`, with the body premise discharged from
@@ -2975,7 +2975,7 @@ body area is just owned (`frameInv_eq`).
   stepping from a return, a `Stop` state, one where the caller's unwind cells fail, or one in
   the caller's own code `Own` at `sp = B`), and the GOT path needs the
   slot filled in the frame's rest. The caller's unwind cells hold throughout the call. The
-  caller names its own code, `Own` (for a function's body, `FunctionContract`'s `inBody`), and
+  caller names its own code, `Own` (for a function, `FunctionContract`'s `ownCode`), and
   the callee's contract says it stays out of it at `sp = B` until it returns (`StaysOut`). In
   return, every state of the call's first phase at an `Own` address with `sp = B` is the return
   or one of the call sequence's own states (`CallStaysOut`; `CallSeqState`: the call site's
@@ -3257,14 +3257,17 @@ caller's `x29`-based CFI and gets the CFA wrong, and `BodyInv`'s frame-pointer, 
 dispatch clauses fail. Milestone 17's `CallRule` allowed such a callee (it kept only the unwind
 cells), so its summary could not give the body premise in general.
 
-Decision 29 closes this in `CallRule` itself. The caller names its own code, `Own` (the body's
-addresses, `inBody`, without the interiors of its early epilogues: a recursive activation's early
-return runs the `ret` there with `sp` already back at the caller's `B`, `earlyInterior`), and the callee's contract (`CalleeContract`) says that before its first
-return it never runs at an `Own` address with `sp = B` (`StaysOut`); the direct path's veneer
-avoids those states too. Honest code meets it: a callee's code is not the caller's, a recursive
-activation runs the caller's body at a lower `sp` (and its epilogue, once `sp` is back at `B`,
-is outside `inBody`), and `ValidEntry` already keeps the entry out
-of the body. `CallRule` concludes that every state of the call at an `Own` address with
+Decision 29 closes this in `CallRule` itself. The caller names its own code, `Own`: for a
+function, `ownCode`, every address of `fnProg` past its entry but its epilogues' `ret`s. The
+callee's contract (`CalleeContract`) says that before its first return it never runs at an
+`Own` address with `sp = B` (`StaysOut`); the direct path's veneer avoids those states too.
+Honest code meets it. A callee's code is not the caller's. A recursive activation, entered at
+the caller's `B`, is at that `sp` only at its entry and at an epilogue's `ret`, after the
+epilogue restored `sp` (in a frame with a record; `tests/A64FrameTests.lean` checks it for
+every shape, `spAtE`), and both are left out of `ownCode`. The rest of each epilogue, its
+reloads and its pop, stays `Own`, so a callee cannot run them at `B` with a clobbered `x29`
+while their unwind rows read it. `ValidEntry` already keeps a call's entry out of the
+function's code past its entry. `CallRule` concludes that every state of the call at an `Own` address with
 `sp = B` is the return or one of the call sequence's own states (`CallStaysOut`,
 `CallSeqState`: on the GOT path with `x16` exactly the slot's page at the `ldr` and `a` at the
 `cbz` and `blr`). `bodyInv_of_staysOut` (`AArch64Asm.Frame.Proof.Call`) then gives `BodyInv` at
@@ -3273,8 +3276,12 @@ rest of the body's run from the return. At the own states, `CallSeqState.keeps` 
 registers, flags and memory of the call site (so `UnwindCells` and the `x29`/`x30` clauses),
 not the clauses that depend on the instruction there: on the direct path the `bl`'s
 `EntersValidCallee`; on the GOT path, where `CallAt` is vacuous at the `adrp`, `ldr` and `cbz`,
-the `blr`'s (`P + 12`, with `x16 = a`), that it enters a `ValidEntry` and a valid callee, which
-the prover shows from the callee's contract. `EntersValidCallee` asks the same of a
+the `blr`'s (`P + 12`, with `x16 = a`). There the prover owes two separate facts. The first is
+`ValidEntry a`, `FunctionContract`'s own premise, of which the callee's contract says nothing:
+the slot may hold a veneer's or a PLT entry's address rather than the procedure's, and
+`ValidEntry` must admit it. The second is `EntersValidCallee`'s run from `a`, which the
+callee's contract gives, since `CalleeContract` covers the run from `a`, whatever code is there,
+a veneer's included. `EntersValidCallee` asks the same of a
 body's calls, so the body's own obligation at a call has the shape `CallRule` produces.
 `CallExample.ex_correct` uses it in a frame with a frame pointer: `BodyInv` at the `bl`'s state
 (`bodyInv_site`, its `x29 = E − 16` from `FrameInv`) is all it proves about the body's

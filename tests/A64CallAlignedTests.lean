@@ -303,24 +303,32 @@ theorem vnCall_guarded (I : MachineData → Prop) (B : BitVec 64) (s : MachineDa
   rw [ite_eq_right fun h => nomatch h.1] at hst
   exact ⟨hIst, hst.1.1, hst.1.2.2.1⟩
 
-/-! ## A recursive early return stays out of the caller's body -/
+/-! ## A recursive function's returns stay out of the caller's code -/
 
-/-- A recursive function with an early return: `bl ex_rec`, then an `earlyReturn`, in the frame
-with a record and a frame pointer. -/
-def recCfg : Frame.CheckedFrameConfig := ⟨{ framePointer := true }, by decide⟩
+/-- A frame with a record, a frame pointer and a saved `x19`, so each epilogue reloads `x19`
+before it pops the record (the pop's unwind row still reads `x29`). -/
+def recCfg : Frame.CheckedFrameConfig :=
+  ⟨{ framePointer := true, saved := [.x19] }, by decide⟩
 
+/-- A terminating recursive function that takes both epilogues: with `x0 = 0` it branches to
+`.Lrec_done` and leaves through the final epilogue; otherwise it decrements `x0`, calls
+itself, and leaves through the early epilogue. From `x0 = 1` the outer activation leaves
+early and the recursive one through the final epilogue, each with its `ret` run at the
+other's `B`. -/
 def recParts : List Frame.FnPart :=
-  [.code { prog := CodeModel.call .nonPic false "ex_rec" ".Lrec_skip" }, .earlyReturn]
+  [.code { prog := [.instr ⟨.W64, .CBZ (.low (.reg .X0) .W64) (.label ".Lrec_done")⟩,
+      .instr ⟨.W64, .SUB_e (.low (.reg .X0) .W64) (.low (.reg .X0) .W64)
+        (.imm { imm := .int64 1, shift := .S0 })⟩] ++
+      CodeModel.call .nonPic false "ex_rec" ".Lrec_skip" },
+   .earlyReturn,
+   .code { prog := [.label ".Lrec_done"] }]
 
-/-- The body is the `bl`, then the early epilogue's `ldp` and `ret`; the epilogues start at 1
-(the early one) and 3 (the final one); only the early `ret`, at 2, is inside an early
-epilogue. -/
-example : (Frame.bodyProg recCfg recParts).length = 3 := by decide
-example : Frame.exits recCfg recParts = [1, 3] := by decide
-example : (List.range 3).map (Frame.earlyInterior recCfg recParts) = [false, false, true] := by
-  decide
+-- `Frame.function` accepts it: the call is to the function's own name, the branch to a label
+-- of the body.
+#guard (Frame.function recCfg.cfg "ex_rec" recParts).isOk
 
-/-- The function's code, at `0x4000`: the two-instruction prologue, then the body at index 2. -/
+/-- The function's code: the prologue, then the body (`cbz`, `sub`, `bl`, the early epilogue,
+the label), then the final epilogue. -/
 abbrev recProg : Code := Frame.fnProg recCfg recParts
 
 @[instance_reducible]
@@ -333,27 +341,39 @@ def recLayout : Kraken.WellFormedLayout recProg where
 
 attribute [local instance] recLayout
 
-/-- `FunctionContract`'s `inBody` for this function. -/
-def recInBody (pc : Int64) : Prop :=
-  ∃ j < (Frame.bodyProg recCfg recParts).length, Frame.earlyInterior recCfg recParts j = false ∧
-    pc = recProg.toExecutable.addrOf (2 + j)
+/-- The shape of the code: the prologue's length, the two epilogues' `ret`s (`fnRets`), and each
+epilogue's first two instructions (the `x19` reload and the record's pop) before its `ret`. -/
+example : (Frame.enter recCfg).prog.length = 3 := by decide
+example : (Frame.epilogue recCfg (last := false)).prog.length = 3 := by decide
+example : (Frame.fnProg recCfg recParts).length = 13 := by decide
+example : Frame.fnRets recCfg recParts = [8, 12] := by decide
 
-/-- The early `ret` is a body address (index 2 of the body), so before decision 29's fix a
-recursive activation's return through it was at the caller's own code. -/
-example : ∃ j < (Frame.bodyProg recCfg recParts).length,
-    recProg.toExecutable.addrOf (2 + 2) = recProg.toExecutable.addrOf (2 + j) :=
-  ⟨2, by decide, rfl⟩
+/-- `FunctionContract`'s own code for this function, as linked alone at index 0. -/
+abbrev recOwn : Int64 → Prop := Frame.ownCode recCfg recParts recProg 0
 
-/-- **The regression**: a recursive activation entered from the `bl` at `sp = B` runs its early
-epilogue, whose `ldp` restores `sp` to its entry value, the outer activation's `B`, and reaches
-the early `ret` there, which is not the outer call's continuation. That state stays out of the
-outer activation's code (`StaysOut`), whatever its registers: the early epilogue's interior is
-not in `inBody`, while its entry still stops the body's run (`exits`). -/
-theorem recursive_early_ret_staysOut (ret : Int64) (B : BitVec 64) (u : MachineData) :
-    Frame.StaysOut recInBody ret B ⟨u, recProg.toExecutable.addrOf (2 + 2)⟩ := by
-  rintro - ⟨j, hj, hint, hpc⟩
-  have h : ∀ j < 3, Frame.earlyInterior recCfg recParts j = false →
-      recProg.toExecutable.addrOf (2 + 2) ≠ recProg.toExecutable.addrOf (2 + j) := by decide
-  exact absurd hpc (h j hj hint)
+/-- **The regression**: a recursive activation, entered from the `bl` at the caller's `B`,
+leaves through either epilogue, whose pop restores `sp` to its entry value, the caller's `B`,
+before its `ret`. That state, at either `ret` and not at the caller's continuation, stays out of
+the caller's own code (`StaysOut`), whatever its registers. -/
+theorem recursive_rets_staysOut (ret : Int64) (B : BitVec 64) (u : MachineData) :
+    Frame.StaysOut recOwn ret B ⟨u, recProg.toExecutable.addrOf 8⟩ ∧
+      Frame.StaysOut recOwn ret B ⟨u, recProg.toExecutable.addrOf 12⟩ := by
+  have h : ∀ k ∈ [8, 12], ∀ j < 13, j ∉ [8, 12] →
+      recProg.toExecutable.addrOf k ≠ recProg.toExecutable.addrOf (0 + j) := by decide
+  refine ⟨?_, ?_⟩ <;> rintro - ⟨j, -, hj, hr, hpc⟩ <;>
+    exact absurd hpc (h _ (by simp) j hj (by rwa [show Frame.fnRets recCfg recParts = [8, 12]
+      by decide] at hr))
+
+/-- **And only the `ret`s are exempt**: every other address of the function past its entry is
+its own, the epilogues' `x19` reloads and pops included, so a callee cannot run them at the
+caller's `B` with a clobbered `x29`. The entry is not, as a recursive call enters there at `B`. -/
+example : ∀ j, 0 < j → j < 13 → j ∉ [8, 12] → recOwn (recProg.toExecutable.addrOf j) :=
+  fun j h0 h1 h2 => ⟨j, h0, h1, by rwa [show Frame.fnRets recCfg recParts = [8, 12] by decide],
+    by rw [Nat.zero_add]⟩
+example : ¬recOwn (recProg.toExecutable.addrOf 0) := by
+  rintro ⟨j, hj0, hj, -, hpc⟩
+  have h : ∀ j < 13, 0 < j → recProg.toExecutable.addrOf 0 ≠ recProg.toExecutable.addrOf (0 + j) := by
+    decide
+  exact h j hj hj0 hpc
 
 end A64CallAlignedTests

@@ -572,9 +572,8 @@
     veneer) never runs at an `Own` address with `sp = B` before it returns (`StaysOut`), and
     `CallRule` concludes that every state of the call there is the return or one of the call
     sequence's own states (`CallStaysOut`, `CallSeqState`). `EntersValidCallee` has the same
-    clause, with `Own` the body. `FunctionContract`'s `inBody` leaves out the interiors of the
-    early epilogues (`earlyInterior`), where a recursive activation's early return runs at the
-    caller's `B`. `callSeq_always` and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body),
+    clause, with `Own` the function's own code (`ownCode`: its addresses past the entry but its
+    epilogues' `ret`s, where a recursive activation is at the caller's `B`). `callSeq_always` and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body),
     `CallRule.cells` (`Own := fun _ => False` gives the rule as 17.5 stated it); the example
     moved to a frame with a frame pointer.
   - **19.17 to 19.22, the encoder's inverse** (#126, #129, #130, #131, #128, #135). New
@@ -2695,14 +2694,15 @@ this library at `076f3f98` (the milestone-13 split):
   page at the `ldr` and `a` at the `cbz` and `blr`), and every state of the
   callee's phase stays out (`StaysOut`). `bodyInv_of_staysOut` turns that into
   `FunctionContract`'s `BodyInv` at every state of a call, for any body, from `BodyInv` at the
-  call sequence's own states. `EntersValidCallee` (in `BodyInv`) takes `Own` too, the body's
-  addresses, with the same clause. `FunctionContract`'s `inBody`, the body's addresses, now
-  leaves out each early epilogue's interior past its entry (`earlyInterior`): the activation
-  never runs there itself, and a recursive activation's early return runs its `ret` there with
-  `sp` already back at the caller's `B`. With `Own := fun _ => False` the rule is the one milestone 17
+  call sequence's own states. `EntersValidCallee` (in `BodyInv`) takes `Own` too, with the same
+  clause. `FunctionContract`'s `BodyInv` and calls now use the function's own code (`ownCode`,
+  replacing the body's addresses `inBody`): every address of `fnProg` past its entry, the
+  final epilogue's included, but its epilogues' `ret`s. A recursive activation, entered at the
+  caller's `B`, is at that `sp` only at its entry and at a `ret` once its epilogue has restored
+  `sp`. With `Own := fun _ => False` the rule is the one milestone 17
   stated (`CallRule.cells`). Honest callees meet the new obligation: their code is not the
-  caller's, and a recursive activation runs the caller's body at a lower `sp` (its early
-  epilogues' interiors are not `inBody`, and the final epilogue is outside the body). `callSeq_always`,
+  caller's, and a recursive activation runs the caller's code at a lower `sp` except at its
+  entry and its `ret`s, which `ownCode` leaves out. `callSeq_always`,
   `AlwaysRun` and `AlignedVeneerAvoiding.always` now take state invariants
   (`MachineState → Prop`) with premises at the call sequence's states, not memory invariants.
   x86-64 is unchanged.

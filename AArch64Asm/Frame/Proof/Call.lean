@@ -324,11 +324,12 @@ theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRu
 /-! ## The body's invariant over a call -/
 
 /-- **`BodyInv` at every state of a call**, for any body: a run that keeps the caller's unwind
-cells and stays out of the body (`inBody`) at the body's `sp` `B`, except at the return to `ret`
+cells and stays out of the function's own code (`Own`, `FunctionContract`'s `ownCode`) at the
+body's `sp` `B`, except at the return to `ret`
 and at states `Q` where the body's prover knows `BodyInv` (`hQ`), is a run that keeps `BodyInv`,
 given `BodyInv` from its end on (`hk`, the rest of the body's run). The run stops at `Halt`, which
 includes the return and the body's own stop `Stop`, so it is a run of the body's `gstepUntil …
-Stop`. Each phase of `CallRule`'s conclusion is such a run, with `Own := inBody`: the first, the
+Stop`. Each phase of `CallRule`'s conclusion is such a run, with that `Own`: the first, the
 call sequence and the veneer, with `Q` the call sequence's own states (`CallSeqState`); the
 second, the callee's, with no `Q` (`StaysOut`). At each own state the body's prover owes
 `BodyInv` there (`hQ`). `CallSeqState.keeps` gives that state's registers, flags and memory
@@ -336,24 +337,28 @@ from the call site's, which settles `UnwindCells` and the `x29`/`x30` clauses, b
 clauses that depend on the instruction at the state's `pc`. On the direct path the only own
 state is the call site's, at the `bl`, whose `CallAt` clause asks for `EntersValidCallee`. On the
 GOT path, `CallAt` is vacuous at the `adrp`, `ldr` and `cbz`, and at the `blr` (`P + 12`, reached
-only when `a ≠ 0`, with `x16 = a`) the prover must show that it enters a `ValidEntry` and
-satisfies `EntersValidCallee`, from the callee's contract. -/
+only when `a ≠ 0`, with `x16 = a`) the prover owes two things. First, `ValidEntry a`:
+`FunctionContract`'s own premise, of which `CalleeContract` says nothing. The slot's `a` may be
+a veneer or a PLT entry rather than the procedure itself, and `ValidEntry` must admit it as
+such. Second, the run `EntersValidCallee` asks for from `a`, with `x30 = ret`: the callee's
+contract gives it, since `CalleeContract` is about the run from `a`, whatever code is there,
+a veneer's included. -/
 theorem bodyInv_of_staysOut {cfg : FrameConfig} {ra : Int64} {t : MachineData} {X : Executable}
-    {inBody ValidEntry : Int64 → Prop} {Targets : Int64 → Int64 → Prop}
+    {Own ValidEntry : Int64 → Prop} {Targets : Int64 → Int64 → Prop}
     {J Q Halt Stop : MachineState → Prop} {ret : Int64} {post post' : MachineState → Prop}
     {init : MachineState}
     (h : Always J (gstepUntil alignedMachine SpAligned X Halt) post init)
     (hJ : ∀ u, J u → UnwindCells cfg ra t u.data ∧
-      (u.data.regs.SP.toBitVec = (geometry cfg).bodySp t.regs.SP.toBitVec → inBody u.pc →
+      (u.data.regs.SP.toBitVec = (geometry cfg).bodySp t.regs.SP.toBitVec → Own u.pc →
         Returned ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u ∨ Q u))
     (hRet : ∀ u, Returned ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u → Halt u)
     (hStop : ∀ u, Stop u → Halt u)
     (hQ : ∀ u, UnwindCells cfg ra t u.data → Q u →
-      BodyInv cfg ra t X inBody ValidEntry Targets u)
+      BodyInv cfg ra t X Own ValidEntry Targets u)
     (hk : ∀ u, J u → post u →
-      Always (BodyInv cfg ra t X inBody ValidEntry Targets)
+      Always (BodyInv cfg ra t X Own ValidEntry Targets)
         (gstepUntil alignedMachine SpAligned X Stop) post' u) :
-    Always (BodyInv cfg ra t X inBody ValidEntry Targets)
+    Always (BodyInv cfg ra t X Own ValidEntry Targets)
       (gstepUntil alignedMachine SpAligned X Stop) post' init := by
   induction h with
   | done u hp => exact hk u hp.1 hp.2
@@ -367,11 +372,11 @@ theorem bodyInv_of_staysOut {cfg : FrameConfig} {ra : Int64} {t : MachineData} {
 
 /-- **`StaysOut` gives `bodyInv_of_staysOut`'s premise**, with no `Q`: the callee's phase. -/
 theorem staysOut_cells {cfg : FrameConfig} {ra : Int64} {t : MachineData}
-    {inBody : Int64 → Prop} {ret : Int64} {u : MachineState}
+    {Own : Int64 → Prop} {ret : Int64} {u : MachineState}
     (h : UnwindCells cfg ra t u.data ∧
-      StaysOut inBody ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u) :
+      StaysOut Own ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u) :
     UnwindCells cfg ra t u.data ∧
-      (u.data.regs.SP.toBitVec = (geometry cfg).bodySp t.regs.SP.toBitVec → inBody u.pc →
+      (u.data.regs.SP.toBitVec = (geometry cfg).bodySp t.regs.SP.toBitVec → Own u.pc →
         Returned ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u ∨ False) :=
   ⟨h.1, fun hsp hin => .inl (h.2 hsp hin)⟩
 
