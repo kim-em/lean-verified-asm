@@ -19,6 +19,7 @@ public import AArch64Asm.Frame.Proof.Step
 public import AArch64Asm.Frame.Proof.Mem
 public import AArch64Asm.Frame.Proof.Varargs
 public import AArch64Asm.Frame.Proof.Enter
+public import AArch64Asm.Frame.Proof.Call
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Block.Spec
 public import AArch64Asm.Feasibility.ConstPool
