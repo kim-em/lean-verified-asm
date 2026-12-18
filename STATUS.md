@@ -409,8 +409,8 @@
     returns `Except Unsupported`: `.fp` for a floating-point or HFA argument or result (until
     milestone 18) and `.x87` for a type containing an x87 type, which AAPCS64 does not have.
     `CallLayout.gccRules` lists the GCC-specific rules (`A64GccRule`) a signature may hit. `lake
-    test` checks it against every passing row of the committed GCC 13.3, 15.2.0 and 15.2.1
-    probe tables (`docs/CALLS.md`, "AAPCS64 calls"). A typedef's `aligned` on a scalar argument
+    test` checks its locations against every passing `arg` and `ret` row of the committed GCC
+    13.3, 15.2.0 and 15.2.1 probe tables (`docs/CALLS.md`, "AAPCS64 calls"). A typedef's `aligned` on a scalar argument
     is dropped: pass the base scalar. For a variadic callee, `FrameConfig.ofSignature` sizes the
     frame's general-purpose save area and `Frame.vaOps`/`Frame.vaStart` emit `va_start` from the
     frame's own geometry (`docs/ASM-aarch64.md`, "Calls and varargs on AArch64").
@@ -591,8 +591,10 @@
       `stackSlots_disjoint`, `stackSlots_bounded`, `stackSize_mod8`, `byRef_iff`,
       `ret_indirect_iff` and `unnamed_eq`.
     - `tests/A64AbiTsvTests.lean` checks every `arg`, `ret`, `callee`, `retcaller`, `psabi` and
-      `asm` row of the three probe tables against `classify` (19034, 598, 3006, 598, 324 and 60
-      rows), all passing; `scripts/check-abi-tsv.py` lists those probes as asserted and checks
+      `asm` row of the three probe tables (19034, 598, 3006, 598, 324 and 60 rows), all
+      passing: the `arg` and `ret` rows against `classify`'s locations, the `callee` and
+      `retcaller` rows for a passing replay, the `psabi` rows against `gccRulesOf` and the `asm`
+      rows against `narrowTable`; `scripts/check-abi-tsv.py` lists those probes as asserted and checks
       `narrowTable` against `narrowcall.c`.
       `tests/A64CallTests.lean` has the plan's fixed cases, with GCC's locations hard-coded.
   - **17.7: varargs** (branch `m17-a64-varargs`; `docs/CALLS.md`, "AAPCS64 variadic
@@ -642,8 +644,9 @@
       pointers, `_Bool`, `__int128`, bit-fields of every unit, zero-length and flexible arrays,
       empty structures, `packed`, whole-aggregate and member alignment, `float` and `double`
       members), each asserted against GCC; the GCC oracle, which finds by replay where a GCC
-      callee consumes each composite with a float member, size-0 and blank ones included, and
-      requires the classifier to refuse exactly those in FP lanes, with every accepted fixed
+      callee consumes each composite with a float member (size-0 ones included) and requires
+      the classifier to refuse exactly those in FP lanes, and, for a composite of nonzero size
+      with no value byte, checks the general-purpose cursor's advance rather than a location, with every accepted fixed
       candidate also run in its own signatures (`cand<j>`, `cand<j>v`); directions A (GCC calls a generated `Frame.function`), R (a
       recording stub), B (a generated caller calls GCC, with each by-reference pointer checked
       to be its copy slot, not the original) and C (a generated variadic function runs

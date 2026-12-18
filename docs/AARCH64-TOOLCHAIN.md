@@ -147,10 +147,15 @@ can check:
   `tests/aarch64/abi/ubuntu-13.3.0/` was made on a hosted runner;
 - the nightly QEMU job installs Ubuntu's AArch64 cross packages (`gcc-aarch64-linux-gnu`,
   `binutils-aarch64-linux-gnu`, `libc6-dev-arm64-cross`);
-- the local gate uses the toolchain this document builds: GCC 15.2.0 and 15.2.1, binutils
-  2.45.1 or 2.46, and other binutils only where a step takes `LXA_A64_EXTRA_BIN`.
+- the local gate uses the toolchain this document builds: `scripts/setup-aarch64-cross.sh`
+  installs the Arm GNU 15.2.Rel1 bundle, whose GCC is 15.2.1, with binutils 2.45.1 or 2.46,
+  and other binutils only where a step takes `LXA_A64_EXTRA_BIN`.
 
-`calls-harness.sh` runs with any GCC 13 or later on `PATH`.
+The committed probe tables come from GCC 13.3.0, 15.2.0 (Ubuntu's `aarch64-linux-gnu-gcc-15`)
+and 15.2.1 (`docs/CALLS.md`, "The probe tables"); following this document gives only the
+15.2.1 one. `calls-harness.sh` needs an AArch64-targeting GCC 13 or later as `gcc` on `PATH`:
+its version check reads only the major version, so an x86-64 GCC passes it but cannot compile
+and link the harness.
 
 A step that skips a check under QEMU prints the skip, and a change that adds one needs a passing
 hosted arm job before it merges.

@@ -721,7 +721,9 @@ checks every unwind row of every one, with each call's writable ranges (`gen.cfi
   too, from the location none, which the sentinel confirms. For a candidate with no value byte
   (`struct { float z[0]; unsigned : 1; }`) the sentinel alone decides: exactly one advance of
   the general-purpose cursor must succeed, and it must be the classifier's (none means GCC
-  uses no general-purpose register, which must be a refusal). Each refusal is reported with
+  uses no general-purpose register, which must be a refusal). This is a check of the cursor,
+  not of the location: a by-reference pointer in `x0` and a one-register value both advance
+  it by one. Each refusal is reported with
   GCC's location. The accepted candidates go into random signatures, and each fixed candidate
   the classifier accepts also runs in a fixed signature of its own, as a named and as an
   unnamed argument (`cand<j>` and `cand<j>v`).
@@ -784,7 +786,10 @@ to the argument location that points to it, `LOC`: `x0`–`x8`, or `s<k>` for th
 word at `sp + k`; `LEN` is what the callee may write through it. At such a call, each range's
 location must hold its start, and every frame address passed in `x0`–`x8` or in a
 stack-argument word must be the start of a range bound to that location, so a pointer
-redirected to another range is caught. Across the call, the tracked words a callee may write are
+redirected to another range is caught. That reverse check sees only the values the
+interpreter knows as CFA-relative and possibly below the CFA: an unknown value in `x0`–`x8`
+or a stack-argument word is not taken for a frame address, so passing `check_cfi.py` does not
+prove that every frame pointer passed has a declared range. Across the call, the tracked words a callee may write are
 forgotten: those below `sp` plus its stack-argument bytes, those overlapping a range, and
 those at or above the CFA; a call to a callee with no `--callee` declaration forgets every
 tracked word. In a realigned frame, where `sp` is known only as an

@@ -2336,10 +2336,12 @@ with their realignment gap (`N + realignMax ≥ 2^31`). `FrameConfig.checked` gi
 **The geometry** (`AArch64Asm.Frame.Layout`). The derived flags are `fp := framePointer ||
 overAligned`, `record := fp || !leaf` and `realign := overAligned`. From the entry `sp` `E` (the
 CFA) down: the general-purpose save area (`x_NGRN`–`x7`, `G = 8 × (8 − NGRN)` bytes ending at the
-CFA), the saved registers in register order and padding to 16. In every shape but `onePush`
-the frame record comes next, then, in a realigned frame, the realignment gap, then the body
-area, whose bottom is the body's `sp` (`B`). In `onePush` the record is at `B` and the body
-area starts at `B + 16` (`bodyBase`); `areas` lists each shape's parts from `B` up. The body
+CFA), the saved registers (in register order from lower to higher addresses, so the highest
+register is nearest the CFA) and padding to 16. In `twoStep` and `realigned` the frame record
+comes next, then, in `realigned`, the realignment gap, then the body area, whose bottom is the
+body's `sp` (`B`); `empty` and `noRecord` have no record (`areas` gives it size 0), so the body
+area follows the padding. In `onePush` the record is at `B` and the body area starts at
+`B + 16` (`bodyBase`); `areas` lists each shape's parts from `B` up. The body
 area holds its outgoing-argument slots at its bottom and the locals above them, each at the
 next multiple of its alignment, rounded up to 16 (`A_b`). The outgoing extent `out`
 is the end of the `outgoingArgs` slots; a consumer gives one such slot, as large as the largest
@@ -2498,10 +2500,15 @@ are milestone 19's. Every address in them comes from `Geometry`.
 **Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
 interface and wherever memory is accessed through `sp`. The contracts require more, an aligned
 `sp` in every state of the frame code, the body and the callees they assume: a restriction of
-the contracts, not an ABI rule, which the frame code meets (`prologue_aligned`,
-`epilogue_aligned`) and the body keeps, as it never writes `sp`. `alignedStep e` is Kraken's AArch64 `step1 e` restricted to states
-with `sp % 16 = 0` (`SpAligned`). It constrains every state a run leaves, but not the state it
-stops in, so every contract also has `SpAligned` in its final state; `aligned_run_all` (proved)
+the contracts, not an ABI rule. What is proved is about the layout, not about execution:
+`prologue_aligned` and `epilogue_aligned` show that the distance from `E` to `sp` the steps
+describe is a multiple of 16 after each step. That the emitted instructions run aligned is a
+contract still to prove, which the block-invariants test checks on concrete runs; the body's
+ban on writing `sp` says nothing of its callees, whose alignment the contracts assume.
+`alignedStep e` is Kraken's AArch64 `step1 e` restricted to states with `sp % 16 = 0`
+(`SpAligned`). It constrains every state a run leaves, but not the state it stops in, so every
+run contract also has `SpAligned` in its final state (`LeavePreservesMem`, which states only
+memory, does not); `aligned_run_all` (proved)
 says the two together give alignment at every instruction boundary. `alignedMachine` is the
 core's `Machine` over `alignedStep`, with `AArch64Asm.machine`'s clobbers and its lift laws
 proved, and `alignedGuardedMachine` its `GuardedMachine` instance, so `Verified`, `seq` and the
@@ -2510,9 +2517,10 @@ guarded runs work over it unchanged.
 **The frame invariant.** `FrameInvS cfg e S R ra t s` is the state in the body of a function
 entered in `t` (entry `sp` `E`) with `AAPCS64.Call (stackNeed cfg e t) R ra t`, the caller
 reserving exactly `stackNeed cfg e t = N + gap E + e` bytes below `E` (the frame, this `E`'s
-realignment gap, and `e` bytes for callees). Separately, `FrameInvS`, `EnterContract` and
-`FunctionContract` take the no-wrap bound `N + realignMax + e ≤ E` (`noWrap`'s), which holds
-for every `E` whatever its gap. In `FrameInvS`, `E` is 16-aligned; `sp` is the body's `B`; `x29 = E − fpToCfa` with a frame pointer; without a record, `x30` is still `ra`
+realignment gap, and `e` bytes for callees). Separately, `FrameInvS` requires, and `EnterContract` and
+`FunctionContract` take as a premise, the no-wrap bound `N + realignMax + e ≤ E` (`noWrap`'s):
+a precondition on the entry `sp`, which an aligned `E` too low for the frame and its callees'
+reservation fails. It is independent of the actual gap, not of `E`. In `FrameInvS`, `E` is 16-aligned; `sp` is the body's `B`; `x29 = E − fpToCfa` with a frame pointer; without a record, `x30` is still `ra`
 and `x29` the caller's; every callee-saved register the frame does not save is as on entry; and
 memory is the frame's own parts (`FrameParts`: the general-purpose save area holding the entry
 `x_NGRN`–`x7`, the saved registers' entry values, the record `(t.x29, ra)`, the padding and the
@@ -2526,8 +2534,10 @@ body area is just owned (`frameInv_eq`).
 * `EnterContract c`: the prologue, from `AAPCS64.Call` to `FrameInv ∧ SameArgs ∧ SpAligned`,
   changing only `enterClobbers` (`SameArgs`: `x0`–`x8` as on entry);
 * `LeaveContract c`: the epilogue without `ret`, from `FrameInv` to `AfterLeave`, changing only
-  `leaveClobbers` and writing no memory (`LeavePreservesMem`, its memory half), so a result
-  predicate over registers outside `leaveClobbers` and over memory survives it;
+  `leaveClobbers` and with final memory equal to the initial memory (`LeavePreservesMem`, its
+  memory half, without `SpAligned`), so a result predicate over registers outside
+  `leaveClobbers` and over memory survives it. Equal final memory does not exclude a store that
+  is later undone; the block-invariants test rejects every epilogue store;
 * `FunctionContract c parts`: the prologue, body and epilogue (`fnProg`, the code
   `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`: each call site's `bl`
   resolved to its displacement), from `AAPCS64.Call` to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`.
@@ -2536,33 +2546,41 @@ body area is just owned (`frameInv_eq`).
   `leaveClobbers`, and memory (agreement on `d` with equal memory preserves `Q`), so a fact
   about a saved register's value in the body does not carry past its reload. The body premise
   is that every guarded aligned run reaches an epilogue (the final one or an `earlyReturn`'s)
-  in `FrameInv` with `Q`, at this activation's `sp`, while at every state of the body
-  (`BodyInv`) the unwind cells hold (`UnwindCells`: the record and the save slots), the live
-  unwind registers keep their values, and every call taken enters a valid callee
-  (`EntersValidCallee`, over a parameter `ValidEntry` that excludes the function's own code past
-  its entry);
+  in `FrameInv` with `Q`, at this activation's `sp`, with `BodyInv` at every state of the run.
+  `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
+  whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
+  and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
+  pointer, `x29` is the CFA's base; and a call enters a valid callee (`EntersValidCallee`): its
+  step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
+  excludes the function's own code past its entry) that is not the continuation, from which
+  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
+  unwind cells kept throughout;
 * `CallRule cfg`: a call that `CodeModel.call` emits, as linked in its unit, from call-site
   states `Pre` in `FrameInvS` with the outgoing arguments at the bottom of the body area, in a
   frame with a record. A return
   (`Returned ret B`) is the continuation's `pc` **and** this activation's `sp = B`, so a
-  recursive activation reaching the same code is not one; the runs stop at the first state
-  that is a return or in the enclosing run's stop condition `Stop` (say `FunctionContract`'s
-  epilogue entries), and `Stop` must not hold in the call's own code. Given the callee's
+  recursive activation reaching the same code is not one. A return or the enclosing run's stop
+  condition `Stop` (say `FunctionContract`'s epilogue entries), together `Halt`, is a boundary
+  that no run steps past; `Stop` must not hold in the call's own code. Given the callee's
   contract (`CalleeContract`: from `AAPCS64.CallArgs`, every guarded aligned run stops at the
-  first state that is a return or in `Stop`, and that state is a return, with
-  `AAPCS64.RetArgs`, the caller's locals in place (`LocalArea`) and the result facts `Mres`),
-  and a taken call's callee that is not its continuation (`a ≠ ret`), it reaches the callee's
-  actual entry and from there the first return in `FrameInvS` with `Mres`; a null weak
-  reference skips the call with only `x16` changed. The
+  first `Halt` state, and that state is a return, with `AAPCS64.RetArgs`, the caller's locals
+  in place (`LocalArea`) and the result facts `Mres`), and a taken call's callee that is not
+  its continuation (`a ≠ ret`), the rule has two phases. A taken call's first phase ends at
+  the state the call actually reaches at the callee's entry; the second goes from there to the
+  first return, in `FrameInvS` with `Mres` of that entry state. A skipped call (a null weak
+  reference) ends directly at the continuation, with only `x16` changed. The
   direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
   `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
   slot filled in the frame's rest. The caller's unwind cells hold throughout the call;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer`;
-* `StartContract s o`: `Varargs.start s o` stores the `va_list` ("Calls and varargs on
-  AArch64") at an 8-aligned destination disjoint from the live general-purpose save area,
-  changing only `StartOps.clobbers o`; `FrameStartContract cfg v` is `Frame.vaStart v` in a
+* `StartContract s o`: from a state with `sp` aligned, the save operand evaluating to
+  `E − G` and the CFA operand to `E` (`G = s.gpSize`; a frame's operands do,
+  `FrameInvS.vaStart_operands`, raw ones must), and the `va_list`'s 32 bytes owned, 8-aligned
+  and disjoint from the live general-purpose save area and the rest, `Varargs.start s o`
+  stores the `va_list` ("Calls and varargs on AArch64"), changing only
+  `StartOps.clobbers o`; `FrameStartContract cfg v` is `Frame.vaStart v` in a
   frame's body, with the `va_list` in the body area or in the rest, back in `FrameInvS`.
 
 Proved there, besides the aligned machine and `aligned_run_all`: `AlignedVeneer.refl`, the
@@ -2618,8 +2636,9 @@ a `sigaltstack`.
 against its instructions. It reads `objdump -drz` of the object, normalises `objdump`'s aliases
 (an unknown mnemonic is an error), and runs an abstract interpreter that tracks `sp`, `x29` and
 the address registers as `E` plus an interval with a known residue (the realigned `B` too), the
-entry values of `x19`–`x30` and the stack words at known CFA offsets, following both successors
-of every branch. At every instruction of the FDE it compares the rows of
+entry values of `x19`–`x30` and the stack words at known CFA offsets, following the target and, for a conditional
+branch that can fall through, the next instruction (`b`, `b.al` and `b.nv` only branch, so the
+next instruction has an abstract state only if another path reaches it). At every instruction of the FDE it compares the rows of
 `readelf --debug-dump=frames` and `frames-interp` with each other (allowing for the two
 `readelf` quirks: a duplicate row at each `remember_state` and no table for an FDE without CFA
 instructions), and refuses any explicit `DW_CFA_undefined`. At every reachable instruction it
@@ -2659,8 +2678,9 @@ observed behaviour, not by the prose of AAPCS64 or of this document: the black-b
 `tests/aarch64/abi/` ran GCC 13.3.0, 15.2.0 and 15.2.1 over every case, and its committed
 `results.tsv` tables are test assertions. `tests/A64AbiTsvTests.lean` (`lake test`) checks
 every `layout` row against `Layout … .aapcs64` (the `va_list` rows against `VaList`'s
-constants), every `arg`, `ret`, `callee`, `retcaller`, `psabi` and `asm` row against
-`classify`, and every `va` row against `va_start`'s model, except `__vr_offs` in the rows
+constants), every `arg` and `ret` row against `classify`'s locations, every `callee` and
+`retcaller` row for a passing replay into GCC's code, every `psabi` row against `gccRulesOf`,
+every `asm` row (GCC's code for narrow values) against `narrowTable` (`asmFailures`), and every `va` row against `va_start`'s model, except `__vr_offs` in the rows
 GCC produced without `-mgeneral-regs-only`, where it saves the FP/SIMD registers too and the
 expectation is GCC's `−128`, and
 `scripts/check-abi-tsv.py` (CI step "AArch64: ABI probe tables") fails if a case has no Lean
@@ -2719,7 +2739,8 @@ once, and `FrameConfig.ofSignature` stores the result in the frame, whose prolog
 `x_NGRN`–`x7` in the `G` bytes below the CFA ("Frames on AArch64"). `Frame.vaOps` builds
 `va_start`'s operands from the frame's own `Geometry` (the CFA and the save area's start
 `E − G`), so `va_start` cannot be given a `Start` other than the one the save area was sized
-by. `Varargs.start s o` stores `__stack = cfa + stackOffset`, `__gr_top = save + G`,
+by. A `CheckedFrameConfig` need not be variadic: `vaOps` refuses a frame without `start`, and
+then whatever `StartOps.check` refuses. `Varargs.start s o` stores `__stack = cfa + stackOffset`, `__gr_top = save + G`,
 `__gr_offs = −G`, `__vr_top = __gr_top − alignUp(G, 16)` (GCC's value) and `__vr_offs = 0`;
 with a frame's operands (`Frame.vaStart`) `save + G` is the CFA, and with raw operands that is
 the caller's to ensure. `StartOps.check` checks only the scratch registers (two distinct

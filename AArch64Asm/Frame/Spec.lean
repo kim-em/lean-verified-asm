@@ -25,7 +25,8 @@ address comes from the frame's `Geometry` (`AArch64Asm.Frame.Layout`); none is r
 interface and wherever memory is accessed through `sp`. The contracts require more, an aligned
 `sp` at every instruction: their own restriction, not an ABI rule. `alignedStep e` is Kraken's AArch64 `step1 e` restricted to states
 with `sp % 16 = 0` (`SpAligned`); it constrains the state of every step a run *leaves*, but not
-the state it stops in, so every contract below also has `SpAligned` in its final state, and the
+the state it stops in, so every run contract below also has `SpAligned` in its final state (`LeavePreservesMem`, a
+statement about memory only, does not), and the
 two together are "`sp` is aligned at every instruction boundary" (`aligned_run_all`, proved).
 `alignedMachine` is the `VerifiedAsm.Machine` over `alignedStep` (the clobbers of
 `AArch64Asm.machine`), with its lift laws proved from the guarded machine's step laws, so
@@ -47,7 +48,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 **The contracts** (all `Prop`s; `tests/ModuleUse.lean` unfolds them from a downstream module):
 * `EnterContract c`: the prologue, from `AAPCS64.Call` to `FrameInv ∧ SameArgs ∧ SpAligned`;
 * `LeaveContract c`: the epilogue (without `ret`), from `FrameInv` to `AfterLeave`, changing
-  only `leaveClobbers` and writing no memory (`LeavePreservesMem`, its memory half);
+  only `leaveClobbers`, with final memory equal to the initial memory (`LeavePreservesMem`, its
+  memory half);
 * `FunctionContract c parts`: prologue, body and epilogue (`fnProg`, the code
   `Frame.function` emits, for `parts` it accepted), linked (`LinkedAs`: each call site's `bl` resolved, the executable
   `CallRule` runs in), from `AAPCS64.Call` to `pc = ra ∧ AAPCS64.Ret ∧ Q`, for a body whose
@@ -518,8 +520,9 @@ def EnterContract (c : CheckedFrameConfig) : Prop :=
       (fun _ s => FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned s ∧
         (enter c).clobbers.Agree t s)
 
-/-- **The epilogue writes no memory** (stated): it reloads the frame's own areas and stores
-nothing, so the rest of memory, and a result predicate over it (an `x8` buffer), survive.
+/-- **The epilogue leaves memory as it was** (stated): its final memory equals its initial
+memory, so the rest of memory, and a result predicate over it (an `x8` buffer), survive. This
+does not exclude a store later undone; the block-invariants test rejects every epilogue store.
 `Clobbers` covers registers and flags only, hence this separate statement. -/
 def LeavePreservesMem (c : CheckedFrameConfig) : Prop :=
   ∀ [WellFormedLayout (leave c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
