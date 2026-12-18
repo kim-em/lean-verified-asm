@@ -391,7 +391,10 @@
     `libgen.so` needs `liboth.so` and exports exactly its default and protected own names, with
     their visibility and binding, and no hidden weak reference; GOT and PLT relocations exactly for the preemptible names
     (`GLOB_DAT`, and `JUMP_SLOT` for the functions the library calls); a symbolic `ABS64` for
-    every preemptible name (and also, bound locally, for protected ones), none for hidden ones;
+    every preemptible name (and also, bound locally, for protected ones), and no relocation
+    naming a hidden one (a defined hidden name's word is a symbol-less `RELATIVE`); each run's
+    check count equal to one computed from the inventories, which are checked against `gen.o`
+    and pinned for variant 0;
     the protected copy-relocation and canonical-PLT links refused by `ld` (`-no-pie`) or
     agreeing (`-pie`). CI step "AArch64: PIC and interposition harness" (arm job, quick), and
     the nightly long run under QEMU with Ubuntu's cross toolchain. Nothing is skipped under

@@ -44,8 +44,9 @@ definition, while C sees the interposer (`dlsym(RTLD_DEFAULT)` finds no hidden s
 `main.c` is built as a `-no-pie` and a `-pie` executable linked against the libraries, and
 (`LX_DLOPEN`) as a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`.
 
-The generator also writes `own.txt`, a line `NAME KIND VISIBILITY BINDING` per own symbol
-(`data` or `func`; `default`, `protected` or `hidden`; `global` or `weak`), and `weak.txt`, a
+The generator also writes `own.txt`, a line `NAME KIND VISIBILITY BINDING INTERPOSER` per own
+symbol (`data` or `func`; `default`, `protected` or `hidden`; `global` or `weak`; `none`,
+`exe`, `lib` or `both`), and `weak.txt`, a
 line `NAME KIND VISIBILITY WHERE` per undefined weak reference (`absent`, `exe` or `oth`), for
 the script's checks of `gen.o`'s symbol table and `libgen.so`'s dynamic symbols and
 relocations; and `prot-data.c` and `prot-fn.c` (`protC`), executables that need
@@ -485,10 +486,10 @@ def protC (v : Variant) (k : Kind) : Option String :=
     match k with
     | .func => s!"extern long {n}(void);\nextern void *{n}_addr(void);\n" ++
         "#include <stdio.h>\n" ++
-        s!"int main(void) \{ if ({n}_addr() != (void *)&{n}) return 1; puts(\"lx-prot ok\"); return 0; }\n"
+        s!"int main(void) \{ if ({n}_addr() != (void *)&{n}) return 1; puts(\"lx-prot ok {n}\"); return 0; }\n"
     | .data => s!"extern long {n};\nextern long *{n}_addr(void);\nextern long {n}_load(void);\n" ++
         "#include <stdio.h>\n" ++
-        s!"int main(void) \{ {n} = 5; if ({n}_addr() != &{n} || {n}_load() != 5) return 1; puts(\"lx-prot ok\"); return 0; }\n"
+        s!"int main(void) \{ {n} = 5; if ({n}_addr() != &{n} || {n}_load() != 5) return 1; puts(\"lx-prot ok {n}\"); return 0; }\n"
 
 def visName : Visibility → String
   | .default => "default" | .«protected» => "protected" | .hidden => "hidden"
@@ -500,11 +501,16 @@ def kindName : Kind → String
 def bindName : Binding → String
   | .global => "global" | .weak => "weak" | .«local» => "local"
 
-/-- `own.txt`: each own symbol's name, kind, visibility and binding (it is preemptible under
-`pic` exactly when its visibility is default). -/
+def interpName : Interp → String
+  | .none => "none" | .exe => "exe" | .lib => "lib" | .both => "both"
+
+/-- `own.txt`: each own symbol's name, kind, visibility, binding and interposer (it is
+preemptible under `pic` exactly when its visibility is default). The script checks it against
+`gen.o`, pins variant 0's to every combination, and derives each executable's expected number
+of checks from it and `weak.txt` by its own formula, not from `main.c`. -/
 def ownList (v : Variant) : String :=
   String.join <| v.own.map fun o =>
-    s!"{o.name} {kindName o.kind} {visName o.vis} {bindName o.binding}\n"
+    s!"{o.name} {kindName o.kind} {visName o.vis} {bindName o.binding} {interpName o.interp}\n"
 
 /-- `weak.txt`: each undefined weak reference's name, kind, visibility and where it is
 defined. -/

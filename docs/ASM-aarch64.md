@@ -2316,8 +2316,13 @@ libc's `strlen` and `environ`, and to undefined weak names of default and hidden
 absent or defined by the executable or `liboth.so`. Their calls use the nullable sequence, so an
 absent one's call is skipped. Every name also has an absolute 8-byte word in `.data`. A C
 `main.c` is linked against the libraries `-no-pie` and `-pie` (load order `libint.so`,
-`libgen.so`, `liboth.so`), and as a PIE that `dlopen`s `libgen.so`; each runs with lazy and
-with eager (`LD_BIND_NOW`) binding. The checks:
+`libgen.so`, `liboth.so`), and as a PIE that `dlopen`s `libgen.so`, all three `-z lazy` (none
+is `BIND_NOW`); each runs with lazy and with eager (`LD_BIND_NOW`) binding. The generator lists
+its own symbols (`own.txt`: kind, visibility, binding, interposer) and weak references
+(`weak.txt`); the script checks the lists against `gen.o` (every own symbol and undefined weak
+reference it has is listed), pins variant 0's to every combination, and computes each
+executable's number of checks from them by its own formula, which the run must report exactly.
+The checks:
 
 * every address, load and call agrees with C. A default-visibility name reaches its interposer
   (the executable before `libint.so`) from inside the library too, and a protected or hidden one
@@ -2335,17 +2340,21 @@ with eager (`LD_BIND_NOW`) binding. The checks:
   `GLOB_DAT`;
 * `libgen.so`'s dynamic relocations. GOT and PLT relocations are exactly for the preemptible
   own names: each has a `GLOB_DAT` (its address accessors), each function also a `JUMP_SLOT`
-  (the generated `bl`), and no other own name has either; the external functions the library
-  calls have a `JUMP_SLOT`. Each preemptible name also has a symbolic `ABS64` (its word), but
-  that is not exclusive: a protected name's word stays a symbolic `ABS64` too, which the loader
-  binds locally. A hidden name has no dynamic relocation at all;
+  (the generated `bl`), and no other own name has either; every import with an address or load
+  accessor has a `GLOB_DAT`, and the external functions the library calls a `JUMP_SLOT`. Each
+  preemptible name also has a symbolic `ABS64` (its word), but that is not exclusive: a
+  protected name's word stays a symbolic `ABS64` too, which the loader binds locally. No
+  dynamic relocation names a hidden symbol: a defined hidden one's word becomes a symbol-less
+  `R_AARCH64_RELATIVE`, and only an undefined hidden weak one's word is resolved to 0 by `ld`,
+  with no relocation;
 * lazy binding: in the `dlopen` build a probe sees a library `dlopen`ed `RTLD_GLOBAL` before
   its PLT slot's first call (2), and the eager run does not (1); `libgen.so` is not `BIND_NOW`;
 * an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
-  a protected function: linked `-no-pie`, `ld` refuses it ("copy relocation against non-copyable
-  protected symbol"; 2.42, 2.45.1 and 2.46 alike, step 19.0's probes, so a change fails loudly);
-  linked `-pie`, GCC's code reaches both through the GOT, and the accesses agree (the program
-  prints a marker only then).
+  a protected function (each probe present exactly when there is such a symbol, and checked to
+  refer to it): linked `-no-pie`, `ld` refuses it, naming that symbol ("copy relocation against
+  non-copyable protected symbol"; 2.42, 2.45.1 and 2.46 alike, step 19.0's probes, so a change
+  fails loudly); linked `-pie`, GCC's code reaches both through the GOT, and the accesses agree
+  (the program prints a marker naming the symbol only then).
 
 Variant 0 has every combination; quick mode adds 5 random variants, long mode 60. Every program
 runs under `${LXA_EXEC:-}`, bounded by `timeout` (`LXA_PIC_TIMEOUT`, 120 seconds by default).
