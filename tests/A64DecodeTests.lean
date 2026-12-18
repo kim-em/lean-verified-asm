@@ -6,6 +6,7 @@ import A64EncodeTests
 import AArch64Asm.Decode.Normalise
 import AArch64Asm.Decode.Inverse.Branch
 import AArch64Asm.Decode.Inverse.Resolve
+import AArch64Asm.Decode.Inverse.DataReg
 
 /-!
 # AArch64 decoder unit tests (milestone 15, step 15.4)
@@ -783,6 +784,15 @@ private theorem inv_nop {w : RegWidth} {f : Fragment RelocKind} {L G : Kraken.La
     (hr : f.resolveWith (withGot L G) pc = .ok bs) :
     decodeBytes bs = some (normalise L G pc ⟨w, .NOP⟩) :=
   AArch64Asm.Decode.Inverse.Branch.inverse (.NOP _) h hr
+
+/-- The data-processing register class's inverse (step 19.19), instantiated on known words, so
+that a vacuous statement shows: `smulh x0, x1, x2` (`Ra = 31`) and `add x0, sp, w1, uxtw #2`. -/
+example : decodeBytes (Elf.le 4 0x9b427c20) = some (normalise L0 G0 0 ⟨.W64, .SMULH .X0 .X1 .X2⟩) :=
+  Inverse.DataReg.inverse (.SMULH _ _ _) rfl rfl
+
+example : decodeBytes (Elf.le 4 0x8b214be0) =
+    some (normalise L0 G0 0 ⟨.W64, .ADD_e .X0 .SP (.ext ⟨⟨.W32, .W1⟩, ⟨.UXTW, .E2⟩⟩)⟩) :=
+  Inverse.DataReg.inverse (.ADD_e _ _ _) rfl rfl
 
 end Inverse
 

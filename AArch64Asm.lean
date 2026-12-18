@@ -24,6 +24,7 @@ public import AArch64Asm.Decode.Inverse.Bits
 public import AArch64Asm.Decode.Inverse.Branch
 public import AArch64Asm.Decode.Inverse.Resolve
 public import AArch64Asm.Decode.Inverse.DataImm
+public import AArch64Asm.Decode.Inverse.DataReg
 public import AArch64Asm.Json.Program
 public import AArch64Asm.Layout
 public import AArch64Asm.Interface
