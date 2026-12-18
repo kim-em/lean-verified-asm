@@ -27,7 +27,8 @@ AArch64. Their contracts are in `AArch64Asm.Builtin.Spec` (the `Verified` fragme
 itself defined at zero (the register width), so the 32- and 64-bit forms are one instruction and
 `ctz` is `clz` of the bit reversal. At 16 bits there is no 16-bit register: `clz` shifts the
 halfword to the top of a W register and sets bit 15 below it, so a zero halfword counts 16;
-`ctz` sets bit 16 above the halfword, so a zero halfword counts 16 as well.
+`ctz` sets bit 16 above the halfword, so a zero halfword counts 16 as well. The `lsl` is Kraken's
+`ubfm` alias (`ubfm wd, wn, #16, #15`), and prints in that form.
 
 Every result is **zero-extended** to 64 bits: the code writes `dst` as a W or X register, and the
 16-bit `bswap` clears bits 31:16 with its `and` (bits 63:32 by the W write). x86-64's `bswap`
