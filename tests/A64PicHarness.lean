@@ -46,9 +46,11 @@ wrong-sign or wrong-offset access fails.
 `main.c` is built as a `-no-pie` and a `-pie` executable linked against the libraries, and
 (`LX_DLOPEN`) as a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`.
 
-The generator also writes `own.txt`, a line `NAME KIND VISIBILITY BINDING INTERPOSER` per own
-symbol (`data` or `func`; `default`, `protected` or `hidden`; `global` or `weak`; `none`,
-`exe`, `lib` or `both`), and `weak.txt`, a
+The generator also writes `own.txt`, a line `NAME KIND VISIBILITY BINDING INTERPOSER IBINDING`
+per own symbol (`data` or `func`; `default`, `protected` or `hidden`; `global` or `weak`;
+`none`, `exe`, `lib` or `both`; the interposers' binding, `global` or `weak`, or `-` when there
+is no interposer: the script checks the C fixtures' and the executables' definitions against
+it, and variant 0's against the symbol's own binding), and `weak.txt`, a
 line `NAME KIND VISIBILITY WHERE` per undefined weak reference (`absent`, `exe` or `oth`), for
 the script's checks of `gen.o`'s symbol table and `libgen.so`'s dynamic symbols and
 relocations; and `prot-data.c` and `prot-fn.c` (`protC`), executables that need

@@ -50,13 +50,15 @@
 # a call but a weak reference's, which goes through the GOT), and its .data ones exactly lx_ptrs'
 # ABS64 words, every addend 0; and every instruction of its .text (objdump, targets and move-wide
 # immediates abstracted) exactly the own functions' and accessors' sequences, every operand
-# 64-bit, the nullable call's `cbz x16` skipping just its `blr`; no GOT or PLT relocation against
-# a non-preemptible own symbol, and no dynamic relocation at all against a hidden one (a protected
-# one's lx_ptrs word may stay a symbolic ABS64, which the loader binds locally), and each lx_ptrs
-# word's relocation must be at its own entry. The executables must pass every check and print
-# their count of checks, with lazy and with eager (LD_BIND_NOW) binding (in the dlopen PIE a
-# probe, lazy.c and late.c, checks that the lazy run really binds libgen.so's PLT slot at the
-# first call, and libgen.so must not be BIND_NOW). Variant 0 must have both protected-symbol
+# 64-bit, the nullable call's `cbz x16` skipping just its `blr`; its GOT and PLT inventory exact
+# (per symbol the number of GLOB_DAT and JUMP_SLOT relocations, no COPY; a default weak function
+# may also have a JUMP_SLOT, and the crt names at most one of each); no GOT or PLT relocation
+# against a non-preemptible own symbol, and no dynamic relocation at all against a hidden one (a
+# protected one's lx_ptrs word may stay a symbolic ABS64, which the loader binds locally), and
+# each lx_ptrs word's relocation must be at its own entry. The executables must pass every check
+# and print their count of checks, with lazy and with eager (LD_BIND_NOW) binding (in the dlopen
+# PIE a probe, lazy.c and late.c, checks that the lazy run really binds libgen.so's PLT slot at
+# the first call, and libgen.so must not be BIND_NOW). Variant 0 must have both protected-symbol
 # programs. An executable needing a copy relocation of protected data or a canonical PLT entry of
 # a protected function: linked -no-pie, ld must refuse it with its diagnostic ("copy relocation
 # against non-copyable protected symbol" and the name) (step 19.0's probes: 2.42, 2.45.1 and 2.46
@@ -508,20 +510,23 @@ for ((i = 0; i < count; i++)); do
   # externals, the weak references), then moves it to x0; a call accessor has a frame record;
   # the nullable call tests all of x16 (`cbz x16`) and skips just the `blr`.
   objdump -d --no-show-raw-insn gen.o > dis.txt || note "objdump -d gen.o fails"
+  # The cbz's target must be the instruction right after its blr, in the same function: the
+  # check is decided at that next instruction, and a function that ends first (or a blr with no
+  # cbz before it) records the failure in that function's own sequence, at once.
   awk -F'\t' '
-    /^[0-9a-f]+ <[^>]*>:$/ { if (f != "") print f, seq; f = $0; sub(/^[0-9a-f]+ </, "", f); sub(/>:$/, "", f); seq = ""; after = 0; next }
+    function flush() { if (f != "") { if (after) seq = seq "BADTARGET;"; print f, seq } }
+    /^[0-9a-f]+ <[^>]*>:$/ { flush(); f = $0; sub(/^[0-9a-f]+ </, "", f); sub(/>:$/, "", f); seq = ""; after = 0; tgt = ""; next }
     f != "" && $1 ~ /^ *[0-9a-f]+:$/ {
       a = $1; gsub(/[ :]/, "", a)
-      if (after) { if (a != tgt) bad = 1; after = 0 }
+      if (after) { if (a != tgt) seq = seq "BADTARGET;"; after = 0; tgt = "" }
       op = $3; sub(/ +$/, "", op)
       if ($2 == "cbz") { tgt = op; sub(/^[^,]*, /, "", tgt); sub(/ .*/, "", tgt) }
       if ($2 == "blr") after = 1
       gsub(/[0-9a-f]+ <[^>]*>/, "T", op)
       if ($2 == "mov" || $2 == "movk") sub(/#0x[0-9a-f]+/, "#K", op)
       seq = seq $2 (op == "" ? "" : " " op) ";"
-      if ($2 == "cbz" && bad) seq = seq "BADTARGET;"
     }
-    END { if (f != "") print f, seq }' dis.txt | sed 's/ /|/' | sort > insns.txt
+    END { flush() }' dis.txt | sed 's/ /|/' | sort > insns.txt
   {
     k='mov x0, #K;movk x0, #K, lsl #16;movk x0, #K, lsl #32;movk x0, #K, lsl #48;'
     fr='stp x29, x30, [sp, #-16]!;'; to='ldp x29, x30, [sp], #16;ret;'
@@ -561,6 +566,31 @@ for ((i = 0; i < count; i++)); do
   done
   # The lazy-binding probe calls lx_late through a PLT slot, and libgen.so is not BIND_NOW.
   has R_AARCH64_JUMP_SLOT lx_late || note "no JUMP_SLOT for lx_late"
+  # The exact GOT and PLT inventory of libgen.so: for every symbol, how many GLOB_DAT and
+  # JUMP_SLOT relocations name it (and no COPY). One GOT slot per name with an address or load
+  # accessor (both accessors share it), one PLT slot per name called with `bl`: a preemptible
+  # own data symbol 1/0, a preemptible own function 1/1, the data imports and environ 1/0,
+  # lx_exe_fn, lx_oth_fn and strlen 1/1, lx_late 0/1, a default weak data reference 1/0; a
+  # default weak function 1 and 0 or 1 (it is called only through its GOT slot, but GNU ld
+  # gives a function a shared library defines a PLT entry too). The toolchain's crt names
+  # (_ITM_*, __cxa_finalize, __gmon_start__) may have at most one of each; nothing else any.
+  readelf -rW libgen.so | awk '$1 ~ /^[0-9a-f]+$/ && $3 ~ /^R_AARCH64_(GLOB_DAT|JUMP_SLOT|COPY)$/ {
+      n = $5; sub(/@.*/, "", n); c[n] = c[n] " " $3 } END { for (n in c) print n c[n] }' |
+    awk '{ g = 0; j = 0; o = 0; for (i = 2; i <= NF; i++) { if ($i == "R_AARCH64_GLOB_DAT") g++
+      else if ($i == "R_AARCH64_JUMP_SLOT") j++; else o++ } print $1, g, j, o }' | sort > gotplt.txt
+  { awk '$3 == "default" { print $1, 1, ($2 == "func") ? 1 : 0 }' own.txt
+    printf '%s\n' "lx_exe_data 1 0" "lx_exe_fn 1 1" "lx_oth_data 1 0" "lx_oth_fn 1 1" \
+      "environ 1 0" "strlen 1 1" "lx_late 0 1"
+    awk '$3 == "default" { print $1, 1, ($2 == "func") ? "01" : 0 }' weak.txt
+    printf '%s\n' "_ITM_deregisterTMCloneTable 01 01" "_ITM_registerTMCloneTable 01 01" \
+      "__cxa_finalize 01 01" "__gmon_start__ 01 01"; } > gotplt-want.txt
+  m=$(awk 'FILENAME == "gotplt-want.txt" { g[$1] = $2; j[$1] = $3; next }
+      !($1 in g) || index(g[$1], $2) == 0 || index(j[$1], $3) == 0 || $4 != 0 { print $1 "(" $2 "/" $3 "/" $4 ")" }' \
+      gotplt-want.txt gotplt.txt | tr '\n' ' ')
+  [ -z "$m" ] || note "libgen.so: GOT/PLT relocations (GLOB_DAT/JUMP_SLOT/COPY) not as expected: $m"
+  m=$(awk 'FILENAME == "gotplt.txt" { have[$1] = 1; next } (index($2, "0") == 0 || index($3, "0") == 0) && !have[$1] { print $1 }' \
+      gotplt.txt gotplt-want.txt | tr '\n' ' ')
+  [ -z "$m" ] || note "libgen.so: no GOT/PLT relocation for $m"
   grep -qE 'BIND_NOW|FLAGS.*NOW' <<< "${dyn:-}" && note "libgen.so is BIND_NOW"
   # All three executables, each run twice (lazy and eager): six runs per variant.
   r0=$nrun
