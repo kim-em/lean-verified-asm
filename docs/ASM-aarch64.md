@@ -2612,11 +2612,15 @@ on x86-64, and makes every check it relies on fail on purpose first.
   one exception to the two runs: its displacement holds its absolute address, so it runs once,
   in a third arena at a fixed address against its low guard, with one NZCV value. The driver
   checks the whole mapping against `memcpy`/`memset`, a fault (a read or write past an end),
-  every register outside the fragment's declared clobbers, NZCV, `sp` after the call and `sp`
+  every register of `x0`–`x29` outside the fragment's declared clobbers (not `x30` or the SIMD
+  registers), NZCV, `sp` after the call and `sp`
   at the call (16-byte aligned, which QEMU does not enforce). It must report exactly the number
   of cases, runs and checks `run.sh` computes from the inventory.
 * **The model.** `check_blocks.py` executes every disassembled function (`objdump -M
-  no-aliases`) on its own model of the instructions the blocks use, from the driver's state:
+  no-aliases`) on its own model of the instructions the blocks use, an execution of the same
+  requests independent of the driver's: the inventory's operand offsets, registers and fills,
+  but its own arena address for ordinary cases, fixed register values and a source-byte pattern
+  derived from the address, where the driver uses seeded random bytes and registers. It checks:
   reads exactly inside the source and writes exactly the destination, each byte once, with the
   right values; every access naturally aligned when misaligned accesses are off (which neither
   hardware under Linux nor QEMU faults on), for every operand address the alignment allows: the
@@ -2912,8 +2916,11 @@ body area is just owned (`frameInv_eq`).
 * `FunctionContract c parts`: the prologue, body and epilogue (`fnProg`, the code
   `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`, a shape relation: each
   directive is unchanged, or a symbolic `bl` replaced by a `bl` with some displacement; it does
-  not require every call resolved, nor that a displacement reaches its symbol, which are
-  separate premises), from `AAPCS64.Call` to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`.
+  not require every call resolved, nor that a displacement reaches its symbol. Neither does the
+  rest of `FunctionContract`: its body premise checks a call's actual target against the
+  caller's `ValidEntry` and `BodyInv`, not against the original symbol. The binding premises
+  are `CallRule`'s (`Call26At`, `addrValue`, the GOT slot), which a caller may use in proving
+  the body premise), from `AAPCS64.Call` to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`.
   `pc = ra` is stated because Kraken's `AAPCS64.Ret` has no condition on `pc`. `Q` survives
   the epilogue only by a premise: it reads an observation set `d` of registers disjoint from
   `leaveClobbers`, and memory (agreement on `d` with equal memory preserves `Q`), so a fact
@@ -3245,8 +3252,8 @@ single `bl` to a helper that returns from any state; `bodyInv_of_cells` proves t
 `BodyInv` from the unwind cells at every state by stepping the concrete `bl`, showing the
 helper is a valid entry, and using `helper_run` for the helper's return. A body with a frame
 pointer, a second call, a jump table or a callee with a precondition needs such a proof of its
-own. What is missing is a generic route. A stronger `CallRule` would give
-one; it changes a proved contract, so it is the human's decision, and it is still open.
+own. What is missing is a generic route. A stronger `CallRule` would give one; a decision on
+strengthening `CallRule` is open.
 
 ## Building blocks on AArch64
 
@@ -3315,7 +3322,9 @@ alignedMachine`, which does not exist: the resolver machine's step law has no al
   `Builtin.Result` merges into the low bits instead (`mergeLow`), a `differs:` row of the parity
   table ([`ASM.md`](ASM.md), "Architecture parity").
 * `AtBrk p st`: the state is at a `brk` of `p`, where the step is Kraken's breakpoint
-  exception and no state follows (`AtBrk.faults`, `AtBrk.stuck`, under every resolver).
+  exception and no state follows: `AtBrk.faults` gives the step's effect for `p.toExecutable`
+  as linked (an execute-access requirement, then the breakpoint), and `AtBrk.stuck` says no
+  state follows under every resolver (`Executable.withResolver`).
 * `Terminal G`: a fragment that ends at a `brk` instead of falling through, with
   `Verified.seqTerminal` and `Terminal.run_in` (a terminal fragment inside a larger program,
   such as the failing arm of a bounds check, runs to a `brk` of the fragment there).
@@ -3486,7 +3495,10 @@ In a frame body `FnPart.ok` already requires each case to be a `.L` label of the
 `Jump.tableChecked` prepends `cmp xI, #n;
 b.hs dflt` (or `movz`/`movk xT, #n; cmp xI, xT` for `n ≥ 4096`), and clobbers NZCV too. Under
 `Bti.on` each case starts with `bti j` (`caseEntry`) and the fragment records the cases as
-landing pads, which `Program.checkLandingPads` checks (`bti j` or `bti jc`: a `br` through `x16`
+landing pads. `Bti.on` neither inserts the pads at the cases nor makes `AArch64Asm.check`
+verify them: the backend emits them (`caseEntry`) and calls `Program.checkLandingPads`
+separately, and a `Bti.on` switch without its pads passes `check` but fails that check
+(`tests/A64JumpTests.lean`). `Program.checkLandingPads` accepts `bti j` or `bti jc` (a `br` through `x16`
 or `x17` would also accept `bti c`, but the dispatch's scratch is any register), following the
 assembled section as `check` does (a case ending one `.text` entry, `bti j` beginning the next). A default more
 than 1 MiB from its `b.hs` would be relaxed to `b.lo #8; b dflt`; `checked_runs` is about the
@@ -3606,8 +3618,7 @@ it. In outline:
   constrain where a callee or veneer runs, so its summary alone does not give `BodyInv` for a
   body with a frame pointer, a second call, a jump table or a callee with a precondition. Such
   a body's prover can still meet the premise from its particular callees ("What
-  `FunctionContract` cannot yet compose"). A stronger `CallRule` would change a proved contract,
-  and that decision is the human's, still open;
+  `FunctionContract` cannot yet compose"). A decision on strengthening `CallRule` is open;
 * **`Block.copy` and `Block.set` return a plain `Fragment`**, where x86-64's return the
   `Verified` fragment: `copy_eq_ok` and `set_eq_ok` tie the result to `copyVerified` and
   `setVerified`, but the types differ, a parity gap the table records (`tests/parity.txt`'s

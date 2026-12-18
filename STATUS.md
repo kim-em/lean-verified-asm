@@ -450,8 +450,8 @@
       for a body with no frame pointer, one `bl` and a helper that returns from any state: its
       `bodyInv_of_cells` steps the concrete `bl`, shows the helper is a valid entry, and uses
       `helper_run` for the helper's return. A body with a frame pointer, a second call, a jump
-      table or a callee with a precondition needs such a proof of its own. A stronger `CallRule` would give a generic
-      route; it changes a proved contract, so it is the human's decision, still open
+      table or a callee with a precondition needs such a proof of its own. A stronger `CallRule`
+      would give a generic route; a decision on strengthening `CallRule` is open
       (`docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet compose");
     - **`Block.copy` and `Block.set` return a plain `Fragment`** on AArch64, the `Verified`
       fragment on x86-64; `copy_eq_ok`/`set_eq_ok` tie the two, and the parity table records
@@ -2632,9 +2632,9 @@ milestones 15, 16, 17 and 19, the rows marked done above.
 
 ## Waiting on
 
-Nothing blocks this repository's current work. One decision is the human's: whether, and how,
-to strengthen the proved `CallRule` so that it gives a generic route into `FunctionContract`'s
-body premise for bodies that make calls; meanwhile such a body's prover can meet the premise
+Nothing blocks this repository's current work. A decision on strengthening `CallRule` is open:
+it would give a generic route into `FunctionContract`'s body premise for bodies that make calls;
+meanwhile such a body's prover can meet the premise
 from its particular callees ("Milestone 19", "Known limits"). Open with the compiler core,
 `lean-verified-c-compiler`, which has completed its milestones 1–3 (its `STATUS.md`) and pins
 this library at `076f3f98` (the milestone-13 split):

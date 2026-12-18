@@ -850,8 +850,9 @@ tag := "status"
 The x86-64 target has the whole pipeline: the checker, the printer, the
 direct ELF writer, the building blocks, the peephole pass, and the oracles
 and harnesses above. Most building blocks have proved contracts, and
-`STATUS.md` lists the gaps. AArch64 has completed milestones 15, 16, 17
-and 19 of 14 to 22: its encoder, decoder, encoding oracle, layout and branch
+`STATUS.md` lists the gaps. AArch64 has completed milestones 14, 15, 16, 17
+and 19 of 14 to 22: the three feasibility theorems and the Kraken
+groundwork (14), its encoder, decoder, encoding oracle, layout and branch
 relaxation, checker, JSON codec, CLI backend and end-to-end tests (15), its
 program structure: the GOT, the code models with their checker rules and
 emitters, the link model with its range and lowering theorems, and the data
