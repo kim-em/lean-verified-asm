@@ -30,8 +30,9 @@ The library then:
   instructions `as` encodes differently from the encoder (`xchgq %rax, %rax`, say), and
   layout-sensitive references such as a data word holding a label difference across a jump `as`
   may relax. The GNU `as` path remains for those;
-- **supplies building blocks** (on x86-64 so far): frames, calls and varargs, block copies,
-  jump tables, constant pools, builtins, atomics, TLS and hardening, as Lean functions that
+- **supplies building blocks**: frames, calls and varargs, block copies, jump tables, constant
+  pools, builtins, atomics, TLS and hardening on x86-64, and the integer frames, calls, varargs,
+  block copies, jump tables, builtins and selects on AArch64, as Lean functions that
   return instructions, most with a theorem about what they do under the instruction semantics
   of [Kraken](https://github.com/AeneasVerif/kraken), whose instruction types the library uses
   unchanged.
@@ -39,7 +40,7 @@ The library then:
 What it assumes about the GNU tools it tests: oracles compare the encoder and printer with GNU
 `as`, `ld` and `objdump` on generated instances in every CI run, and harnesses link generated
 code with C built by GCC and run it. On x86-64 the encoder is also proved consistent with a
-decoder; on AArch64 that is tested, and the proof is planned (milestone 19). What is proved, what is
+decoder, and on AArch64 too (milestone 19). What is proved, what is
 tested and what is trusted is set out on the **tour page**, with live Lean: what the library
 is for, a program built, checked and printed for each target, what the checker refuses, a
 verified building block, and the trust base: <https://kim-em.github.io/lean-verified-asm/>.
@@ -52,8 +53,10 @@ milestone 16 it also has the program structure: the GOT, the three code models w
 relocations and canonical PLT entries as opt-ins, their emitters, and the link model with its
 range and lowering theorems, proved relative to the model. The data oracle checks the objects'
 layout and the link oracle selected behaviours of linked programs; neither checks the model
-against a linked image. The building blocks and direct object output are later milestones
-(`STATUS.md`).
+against a linked image. Milestone 17 added the AAPCS64 frames, calls and varargs, and milestone
+19 the integer building blocks (block copy and set, jump tables, the builtins, `Select`), the
+proofs of the frame, call and `va_start` contracts, and the encoder's inverse theorem. Floating
+point, atomics and TLS, hardening and direct object output are later milestones (`STATUS.md`).
 
 **Documents.** [`docs/ASM.md`](docs/ASM.md) is the guide for backend authors (the program
 types, the checker, JSON and the CLI), with the target parts

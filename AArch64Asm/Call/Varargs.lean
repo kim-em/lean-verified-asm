@@ -67,7 +67,8 @@ aligned), `vaList_offs` (`__gr_offs = −G`, `__vr_offs = 0`), and, for every fr
 and `__gr_top + __gr_offs` is the save area's start), `grTop_eq_cfa` (`__gr_top` and the CFA operand are both `E`, and `__stack` is
 `E + stackOffset`) and `vrTop_eq` (`__vr_top = E − alignUp G 16`). `direct_iff` and
 `direct_offsets` give the stores' offsets, all encodable. That `start` writes those values is
-milestone 19's; the calls harness tests it against GCC's `va_arg` (step 17.9).
+proved in milestone 19 (`start_correct` and `frameStart_correct`, in
+`AArch64Asm.Frame.Proof.Varargs`); the calls harness tests it against GCC's `va_arg` (step 17.9).
 -/
 
 @[expose] public section

@@ -6,7 +6,7 @@ This document is the AArch64 part of the guide for backend authors: what `--targ
 checker, code and link models, the JSON format and the CLI that every target shares. Read that
 first. The x86-64 part is [`ASM-x86_64.md`](ASM-x86_64.md).
 
-**Status: milestone 17 complete.** A backend can build an AArch64 program of integer
+**Status: milestone 19 complete.** A backend can build an AArch64 program of integer
 instructions (in Lean, or as JSON for the CLI), have it checked and its out-of-range
 conditional branches relaxed, and get GNU `as` source for it. The output assembles with
 `as --fatal-warnings`. The end-to-end fixtures (`tests/aarch64/e2e/`) also link with C built by
@@ -24,22 +24,31 @@ GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch6
 Frames and calls, for integer code:
 - AAPCS64 frames (`Frame.function`, with the frame record, the callee-saved registers,
   realignment, early returns and the CFI), with the body's control-flow obligations checked;
-- the frame, call and `va_start` contracts, stated. Two are proved: `CallCorrectAligned`
-  (`call_correct_aligned`) and, for every frame with a record, `CallRule` (`callRule_correct`).
-  The proofs of the others are milestone 19's. There is also a block-invariants test that runs the prologue, the epilogues, the general-purpose save code
-  and `va_start` in Kraken's semantics;
+- the frame, call and `va_start` contracts, stated in milestone 17 and proved in milestone 19
+  (see "Frame and call proofs"). There is also a block-invariants test that runs the prologue,
+  the epilogues, the general-purpose save code and `va_start` in Kraken's semantics;
 - the AAPCS64 classifier for integer, pointer and non-HFA composite arguments and results,
   and `va_start`, both checked against GCC's probe tables;
 - the frames harness, and the calls and varargs harness with the milestone's acceptance test.
 
-See "Code models on AArch64", "The AArch64 link model", "Frames on AArch64" and "Calls and
-varargs on AArch64". Linking is not guaranteed for every checked program. Some conditions are
-only the final link's: for example the ±4 GiB reach of an `adrp`, which only the final layout
+Milestone 19 added the integer building blocks and the proofs:
+- `Block.copy` and `Block.set`, `Jump.table` and `Jump.tableChecked`, the builtins `bswap`,
+  `clz`, `ctz` and `trap`, `Select.gpr` and `Select.csel`, and `Const.movImm`, each proved for
+  every accepted request and every layout (see "Building blocks on AArch64");
+- the proofs of the frame, call and `va_start` contracts, over the stepping lemmas of
+  `AArch64Asm.Step` and the aligned runs of `AArch64Asm.Aligned` (see "Frame and call proofs");
+- the encoder's inverse theorem (see "The decoder");
+- the blocks, builtins, jump-table and PIC and interposition harnesses (see "Testing on
+  AArch64").
+
+See "Code models on AArch64", "The AArch64 link model", "Frames on AArch64", "Calls and
+varargs on AArch64", "Building blocks on AArch64" and "Frame and call proofs". Linking is not
+guaranteed for every checked program. Some conditions are only the final link's: for example the ±4 GiB reach of an `adrp`, which only the final layout
 fixes, and which GNU `ld` does not check for `ADR_GOT_PAGE`. The range theorem takes each one as
 a stated hypothesis.
 
-What AArch64 does not have yet: floating point, HFAs and the FP/SIMD save area (18); the proofs
-of the frame and call contracts and the other building blocks (19); atomics and TLS (20);
+What AArch64 does not have yet: floating point (18), with HFAs, the FP/SIMD save area, the
+floating-point builtins and the constant pool; atomics and TLS (20);
 stack-clash probes, the dynamic stack, BTI, PAC-ret and the stack protector (21); and the direct
 object writer and the peephole pass (22). See "What is not there yet".
 
@@ -53,12 +62,17 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Program.CodeModel` | the references, the code-model rules, the forcing rules of copy relocations and canonical PLT entries, the access sequences and the emitters (see "Code models on AArch64") |
 | `AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`, `AArch64Asm.Link.Relocs` | the link model over the core's `LinkCore`; `CodeModel.kindOk`, `LinkModel.SmallModel` and the range theorem; the emitted relocations, the link check's relocation rules and the range theorem for a program (see "The AArch64 link model") |
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
+| `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
+| `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
+| `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
+| `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
 | `AArch64Asm.Interface` | `Target`, `check`, `CheckedProgram`, `print`, `emit` (see "The phase-safe API on AArch64") |
 | `AArch64Asm.Json.*` | the instruction codec and its round trip (see "JSON on AArch64") |
 | `AArch64Asm.Driver` | `AArch64Asm.backend`, the CLI's AArch64 backend (see "The AArch64 backend of the CLI") |
 | `AArch64Asm.Feasibility.*` | the three feasibility theorems of milestone 14 (see "The feasibility theorems") |
 | `AArch64Asm.Clobbers`, `AArch64Asm.Guarded`, `AArch64Asm.Linked` | the clobber sets and `AArch64Asm.machine`, its `GuardedMachine` and `ResolverMachine` instances, `Fragment`, `Verified` and `Linked` ([`ASM.md`](ASM.md), "Verified fragments") |
-| `AArch64Asm.Frame.Config`, `Frame.Layout`, `Frame.Code`, `Frame.Spec` | the AAPCS64 frame: the description, the geometry and its theorems, the frame code and CFI, `Frame.function`, and the stated contracts (see "Frames on AArch64") |
+| `AArch64Asm.Frame.Config`, `Frame.Layout`, `Frame.Code`, `Frame.Spec` | the AAPCS64 frame: the description, the geometry and its theorems, the frame code and CFI, `Frame.function`, and the contracts (see "Frames on AArch64") |
+| `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned` | the proofs of the frame, call and `va_start` contracts (see "Frame and call proofs") |
 | `AArch64Asm.Call.Classify`, `Call.Properties`, `Call.Start`, `Call.Varargs` | the AAPCS64 argument classifier for integer, pointer and non-HFA composite arguments and results (`classify`; FP and HFAs refused until milestone 18), its proved properties, and `va_start` (see "Calls and varargs on AArch64") |
 
 Instructions, registers, operands and constant expressions are Kraken's AArch64 AST
@@ -2067,7 +2081,19 @@ and the oracle does not.
 * `tests/A64FrameTests.lean` and `tests/A64BlockInvariantsTests.lean`: the frames (see "Frames on
   AArch64", "Tests and the frames harness");
 * `tests/A64CallTests.lean`, `tests/A64VarargsTests.lean` and `tests/A64AbiTsvTests.lean`: the
-  classifier, `va_start` and the probe tables (see "Calls and varargs on AArch64").
+  classifier, `va_start` and the probe tables (see "Calls and varargs on AArch64");
+* `tests/A64StepTests.lean`: each stepping lemma of `AArch64Asm.Step` against one step of
+  Kraken's executable semantics from random states, `writesSp` against the semantics, and the
+  lemmas applied to small programs (see "Results, terminal fragments and the stepping lemmas");
+* `tests/A64BlockTests.lean`, `tests/A64BuiltinTests.lean` and `tests/A64JumpTests.lean`: the
+  building blocks' text, refusals, aliasing and clobbers, `check` under every code model, and
+  runs in Kraken's executable semantics against independent models (every read and write
+  inside its operand, for copy and set); the blocks' section of
+  `tests/A64BlockInvariantsTests.lean` runs copy, set, the builtins, `Select` and
+  `Const.movImm` from random states and requests, with broken variants each reported by the
+  check it targets (see "Building blocks on AArch64");
+* `tests/A64CallAlignedTests.lean`: the aligned call lemmas of `AArch64Asm.Link.Aligned` applied
+  to concrete units, every premise about the unit discharged (see "Frame and call proofs").
 
 **The printer** (`tests/aarch64/printed.sh`, step "AArch64: printed programs assemble"). `lake
 exe a64-printed` prints the hand-built programs of `tests/A64ProgramTests.lean`: `forms`
@@ -2544,6 +2570,11 @@ theorems cover the emitted sequences for names bound to ordinary definitions, bu
 definitions (an IFUNC's symbol value is its resolver, not its callable address), so the
 harness's `strlen` call and address are tested only.
 
+**The jump-table harness** (`tests/aarch64/jump-harness.sh`, step "AArch64: jump-table
+harness"; milestone 19, step 19.8) links the switches of `Jump.table` and `Jump.tableChecked`
+with C and runs them against GCC's `switch` statements; it is described with the block, under
+"Jump tables on AArch64".
+
 **The blocks harness** (`tests/A64BlockGen.lean`, `lake exe a64-blocks-gen`, driven by
 `tests/aarch64/blocks/run.sh`, step "AArch64: blocks harness"; milestone 19, step 19.6) runs
 `Block.copy` and `Block.set` against GCC's `memcpy` and `memset`, as `tests/blocks/run.sh` does
@@ -2645,7 +2676,8 @@ stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's, and the
 | `AArch64Asm.Frame.Config` | `CalleeSaved` (`x19`–`x28`), the DWARF numbers `dwarfSp`, `dwarfFp`, `dwarfLr`, and `FrameConfig` |
 | `AArch64Asm.Frame.Layout` | the derived flags, the sizes, the five shapes, `Geometry`/`geometry`, `FrameLayout`/`layout`, `FrameConfig.check` and `CheckedFrameConfig`, and the layout theorems |
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave`, `epilogue`, `FnPart`, `FnPart.ok` and `Frame.function`, with the CFI |
-| `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts, stated |
+| `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
+| `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
 
 ### The description and the geometry
 
@@ -2825,18 +2857,18 @@ at its entry. Slots relative to `sp` in the body area are the body's to use.
 ### The contracts
 
 `AArch64Asm.Frame.Spec` states the contracts of the frame code, of calls from a frame and of
-`va_start` as `Prop`s. `CallCorrectAligned` and, for frames with a record, `CallRule` are
-proved (below); the other proofs, and the Kraken infrastructure they need
-([`KRAKEN.md`](KRAKEN.md), "Kraken gaps for the AArch64 frame and call proofs (milestone 17)"),
-are milestone 19's. Every address in them comes from `Geometry`.
+`va_start` as `Prop`s (milestone 17). Milestone 19 proves every one of them ("Frame and call
+proofs"), `CallRule` for every frame with a record; the Kraken gaps the proofs work around are
+[`KRAKEN.md`](KRAKEN.md), "Kraken gaps for the AArch64 frame and call proofs (milestone 17)"
+and "Kraken gaps met by the milestone 19 proofs". Every address in them comes from `Geometry`.
 
 **Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
 interface and wherever memory is accessed through `sp`. The contracts require more, an aligned
 `sp` in every state of the frame code, the body and the callees they assume: a restriction of
-the contracts, not an ABI rule. What is proved is about the layout, not about execution:
-`prologue_aligned` and `epilogue_aligned` show that the distance from `E` to `sp` the steps
-describe is a multiple of 16 after each step. That the emitted instructions run aligned is a
-contract still to prove, which the block-invariants test checks on concrete runs; the body's
+the contracts, not an ABI rule. The layout theorems `prologue_aligned` and `epilogue_aligned`
+show that the distance from `E` to `sp` the steps describe is a multiple of 16 after each step;
+that the emitted instructions run aligned is part of `enter_correct` and `leave_correct`, whose
+runs are aligned runs, and the block-invariants test checks it on concrete runs too. The body's
 ban on writing `sp` says nothing of its callees, whose alignment the contracts assume.
 `alignedStep e` is Kraken's AArch64 `step1 e` restricted to states with `sp % 16 = 0`
 (`SpAligned`). It constrains every state a run leaves, but not the state it stops in, so every
@@ -2865,12 +2897,14 @@ body area is just owned (`frameInv_eq`).
 
 **The contracts:**
 * `EnterContract c`: the prologue, from `AAPCS64.Call` to `FrameInv ∧ SameArgs ∧ SpAligned`,
-  changing only `enterClobbers` (`SameArgs`: `x0`–`x8` as on entry);
+  changing only `enterClobbers` (`SameArgs`: `x0`–`x8` as on entry). Proved (milestone 19):
+  `enter_correct`, for every checked configuration;
 * `LeaveContract c`: the epilogue without `ret`, from `FrameInv` to `AfterLeave`, changing only
   `leaveClobbers` and with final memory equal to the initial memory (`LeavePreservesMem`, its
   memory half, without `SpAligned`), so a result predicate over registers outside
   `leaveClobbers` and over memory survives it. Equal final memory does not exclude a store that
-  is later undone; the block-invariants test rejects every epilogue store;
+  is later undone; the block-invariants test rejects every epilogue store. Proved (milestone
+  19): `leave_correct` and `leave_preservesMem`, for every checked configuration;
 * `FunctionContract c parts`: the prologue, body and epilogue (`fnProg`, the code
   `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`, a shape relation: each
   directive is unchanged, or a symbolic `bl` replaced by a `bl` with some displacement; it does
@@ -2896,7 +2930,9 @@ body area is just owned (`frameInv_eq`).
   unwind cells kept throughout.
   Proved (milestone 19): `function_correct`, for every frame and parts, in
   `AArch64Asm.Frame.Proof.Function`; `AArch64Asm.Frame.Proof.CallExample` applies it to a
-  function whose body is a `bl`, with the body premise discharged by `callRule_correct`;
+  function whose body is a `bl`, with the body premise discharged by `callRule_correct`. The
+  body premise cannot yet be met by every body that makes calls ("Frame and call proofs", "What
+  `FunctionContract` cannot yet compose");
 * `CallRule cfg`: a call that `CodeModel.call` emits, as linked in its unit, from call-site
   states `Pre` in `FrameInvS` with the outgoing arguments at the bottom of the body area, in a
   frame with a record. A return
@@ -2921,7 +2957,8 @@ body area is just owned (`frameInv_eq`).
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
   slot filled in the frame's rest. The caller's unwind cells hold throughout the call.
   Proved (milestone 19): `callRule_correct`, for every frame with a record, in
-  `AArch64Asm.Frame.Proof.Call`;
+  `AArch64Asm.Frame.Proof.Call`. That is every frame that may call: a frame without a record is
+  a leaf, where `Frame.function` refuses calls;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer`. Proved (milestone 19): `call_correct_aligned`, from the stronger
   `callSeq_always` that `CallRule` uses, both in `AArch64Asm.Link.Aligned`;
@@ -2932,6 +2969,8 @@ body area is just owned (`frameInv_eq`).
   stores the `va_list` ("Calls and varargs on AArch64"), changing only
   `StartOps.clobbers o`; `FrameStartContract cfg v` is `Frame.vaStart v` in a
   frame's body, with the `va_list` in the body area or in the rest, back in `FrameInvS`.
+  Proved (milestone 19): `start_correct` and `frameStart_correct`, for every start state,
+  operand set and configuration.
 
 Proved there, besides the aligned machine and `aligned_run_all`: `AlignedVeneer.refl`, the
 bridges `FrameInvS.toFrameInv`, `FrameInvS.sp_aligned`, `FrameInvS.unwindCells` and
@@ -3109,8 +3148,8 @@ save area. The entry points have x86-64's shapes ([`ASM.md`](ASM.md), "Architect
 the scratch is a pair of registers in `x9`–`x17`, the second needed only when the `va_list`'s
 displacement is not a multiple of 8 in `[0, 16352]`. The `va_list` arithmetic is proved
 (`grTop_eq_cfa`, `vrTop_eq`, `VaStart.cursor_eq_save`, …); that the code stores those values is
-stated (`StartContract`) and run in Kraken's semantics by the block-invariants test, and its
-proof is milestone 19's.
+`StartContract`, proved by `start_correct` (and in a frame `frameStart_correct`), and run in
+Kraken's semantics by the block-invariants test.
 
 **Tests.** `tests/A64CallTests.lean` has the fixed cases with GCC's locations hard-coded (the
 HFA cases among them, not derived from the detector), `tests/A64VarargsTests.lean` the `va_list`
@@ -3126,7 +3165,234 @@ against GCC, predictions from the public variadic `classify`, a GCC oracle that 
 refusals without trusting the detector, and every unwind row of every generated function
 checked by `check_cfi.py`.
 
-## Jump tables on AArch64
+## Frame and call proofs
+
+Milestone 19 proves every contract of "The contracts", as milestone 17 stated them, with one
+correction, made to `FunctionContract` while it was unproved (below). x86-64 proves its frame blocks only for static
+frames (`FrameConfig.static`) and has no execution theorem for `va_start`. The AArch64 proofs
+cover every frame shape, realignment included, `va_start`, direct, GOT and veneer calls, early
+returns, and the unwind cells at every state of a call.
+
+| Module | Proves |
+|---|---|
+| `AArch64Asm.Frame.Proof.Step` | the frame code's instructions as aligned runs at a symbolic index, register and offset (`ARun`, `CodeAt`): the record's push and pop, loads and stores through `sp`, every `Adjust` class (`allocProg_run`, `deallocProg_run`), `movInto_run`, the realignment (`realignProg_run`, through the align-down lemma `and_neg_pow` for `and sp, x16, #-2^k`); `enter_closed`, `leave_closed`, `epilogue_closed` and their resolver-free and call-free forms |
+| `AArch64Asm.Frame.Proof.Mem` | the frame's memory: the save areas as one block (`gpArea_eq`, `saveArea_eq`), the reservation split exactly into the frame, the body area and the callees' reservation (`reserve_split`) and merged back (`reserve_merge`), the body area at a call (`Geometry.bodyArea_split`), and the stores and reloads by induction (`storesProg_run`, `reloadsProg_run`) |
+| `AArch64Asm.Frame.Proof.Enter` | `enter_correct`, `leave_correct` and `leave_preservesMem`, for every `CheckedFrameConfig`; `Frame.enterVerified` and `Frame.leaveVerified`, the prologue and the epilogue as `Verified alignedMachine FrameGhost` fragments |
+| `AArch64Asm.Frame.Proof.Varargs` | `start_correct` (every named-parameter state and operand set) and `frameStart_correct` (every configuration and `VaStart` of it) |
+| `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (an invariant of memory kept at every state of the call, a boundary `Halt` never stepped from) and `call_correct_aligned` |
+| `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return) |
+| `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
+| `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` |
+
+**How.** The frame code is stepped by `AArch64Asm.Step`'s lemmas, lifted to `alignedStep`
+(`alignedStep_at`): every lemma is in continuation style at an index, so one lemma serves a
+standalone prologue, the prologue inside a function and an epilogue in the middle of a linked
+unit. Every prologue ends in one state description (`EnterOut`) and every epilogue in another
+(`LeaveOut`), from which the contracts' postconditions follow whatever the shape; the shapes
+differ only in their steps (`enter_run`, `leave_run`). Every address comes from `geometry_spec`.
+
+**What the theorems take that the proofs do not use.** Each module docstring lists them:
+* `callRule_correct` does not use `null sym = nullable`, `M.addrValue null sym = some a`,
+  `M.Call26At` or `a ≠ ret`: the first three tie the call to the link model, not to the run, as
+  in `call_correct_aligned`, and `a ≠ ret` keeps a callee's contract from being met by the run of
+  zero steps at its entry (`Called.not_returned`).
+* `function_correct` does not use `Frame.function` accepting `parts` or `ValidEntry`, which the
+  user supplies directly, and drops `BodyInv` (`Always.toAligned`): `BodyInv` is an obligation of
+  whoever proves the body premise, not something the proof reads.
+* `start_correct` does not use `va % 8 = 0`: Kraken has no alignment faults on data accesses
+  ([`KRAKEN.md`](KRAKEN.md), gap L6). The premise stays, as the ABI's requirement.
+
+**The contract change.** One milestone-17 contract changed while it was unproved, in step 19.7:
+`FunctionContract`'s `BodyInv` takes a `Targets` relation (from `Frame.dispatchBrs`, each `br`
+of a `FnPart.dispatch` matched by its own address to that part's targets) and requires a `br`
+of the activation to land on one of them. It is the semantic counterpart of the `dispatch`
+part's syntactic rule, met for a jump table by `Jump.br_lands` with `Jump.toBr_runs`, and
+vacuous for a body without `br`. The other contracts are proved as stated. Since their proofs
+merged, changing any of them needs the human (PLAN.md, *Ground rules*).
+
+### What `FunctionContract` cannot yet compose
+
+`function_correct` proves `FunctionContract` for every body, but the body premise is the
+body's prover's to meet, and `callRule_correct` does not meet it for every body that makes
+calls. The body premise asks `BodyInv` at every state of the flat run whose `pc` is a body
+address and whose `sp` is the activation's `B`, callee and veneer states included. `CallRule`'s
+conclusion, like the callee's contract it takes (`CalleeContract`), keeps only `UnwindCells` at
+the states of the call. `ValidEntry` keeps only a callee's *entry* out of the body: nothing in
+`CalleeContract` stops a callee or a veneer from later running at a caller's body address with
+`sp = B`. At such a state the rest of `BodyInv` does not follow: `x29 = E − f` with a frame
+pointer, a valid callee at a call, and a declared target at a dispatch `br`, the last two even
+without a frame pointer. A callee that branches back into the caller's own `bl` with `x29`
+changed meets `CalleeContract` and makes the body premise false, so no proof can close the gap
+with `CallRule` as it stands.
+
+`CallExample.ex_correct` avoids it: its frame has no frame pointer, and its body is a single
+`bl` to a helper that returns from any state, so `BodyInv` follows from `UnwindCells` alone
+(`bodyInv_of_cells`). A frame pointer, a second call, a jump table or a callee with a
+precondition each takes the body outside what `CallRule` composes today. Closing the gap needs
+a stronger `CallRule`, which is proved and so needs the human's decision.
+
+## Building blocks on AArch64
+
+Milestone 19's integer building blocks, the AArch64 counterparts of x86-64's
+([`ASM-x86_64.md`](ASM-x86_64.md), "Building blocks"). Every one is proved for every request it
+accepts, every register choice the request allows, every width and condition, and every
+well-formed layout. The proofs step the code with the lemmas of `AArch64Asm.Step` (below). The
+blocks are checked by `AArch64Asm.check` under every code model (`tests/A64BlockTests.lean`,
+`tests/A64BuiltinTests.lean`, `tests/A64JumpTests.lean`) and run against GCC by the harnesses
+of "Testing on AArch64". The floating-point blocks (the FP builtins, `Const.loadFloat` and the
+constant pool, FP select) are milestone 18's.
+
+| Block | Module | Fragment | Clobbers |
+|---|---|---|---|
+| `Block.copy a`, `Block.set a` | `AArch64Asm.Block.Code`, `Block.Spec` | `Except String Fragment`; `copyVerified a h`, `setVerified a h : Verified …` | the scratch registers the request uses (`usedScratch`) |
+| `Builtin.bswap w dst src`, `clz`, `ctz` | `AArch64Asm.Builtin`, `Builtin.Spec` | `Verified Unit` | `dst` |
+| `Builtin.trap`, `trapTerminal G` | `AArch64Asm.Builtin.Spec` | `Fragment`; `Terminal G` | none |
+| `Select.gpr cc w dst src`, `Select.csel cc w dst a b` | `AArch64Asm.Select`, `Select.Spec` | `Verified Unit` | `dst` |
+| `Const.movImm w dst v` | `AArch64Asm.Const.MovImm` | `Verified Unit` | `dst` |
+| `Jump.table`, `Jump.tableChecked` | `AArch64Asm.Jump.Table` | `Linked` | the scratch register, the index register, and for `tableChecked` NZCV |
+
+None of them writes `sp`, and none writes NZCV but `Jump.tableChecked`'s `cmp`. The
+register-result blocks are also resolver-free (`bswap_resolverFree`, …) and keep `sp`
+(`bswap_keepsSp`, …), so `Verified.thenLinked` puts them before a linked fragment and
+`Verified.toAligned` lifts them to the aligned machine of a frame body.
+
+### Results, terminal fragments and the stepping lemmas
+
+**`AArch64Asm.Step`** (step 19.1) steps one instruction at index `k` of any program, linked
+against any resolver, at symbolic registers, widths and offsets, so a block is proved once and
+reused at every position. Each form has two lemmas: `Interp.*`, an equation for the directive's
+semantics that serves every machine built on Kraken's `step1`, and `Step.*`, the same at an
+index of a program, in continuation style. The forms are the integer ones the blocks and the
+frame proofs use: `add`/`sub`, `and`/`orr`, `subs`/`cmp` with their flags (`subs_c`, `subs_z`),
+`ubfm` and its `lsl` alias, `movz`/`movk`/`movn`, `clz`, `rbit`, `rev`, `rev16`, `csel`; the
+loads and stores at 1, 2, 4 and 8 bytes with every immediate indexing and unscaled, `ldrsw`
+with a register offset, `ldp`/`stp`; `b`, `b.cond`, `cbz`, `cbnz`, `br` and `brk`. A load or
+store takes its bytes as a separation premise and, through `sp`, `SpAligned` (Kraken gap A2).
+`AArch64Asm.StepLemmas` has the `@[simp]` register laws at a symbolic register (gap A1).
+`tests/A64StepTests.lean` checks every lemma's conclusion against one step of Kraken's
+executable semantics from random states, and applies the lemmas to small programs.
+
+**`AArch64Asm.Aligned`** lifts runs that keep `sp` to the aligned machine of the frame
+contracts: `Operation.writesSp` and `keepsSpB`, a syntactic check, and `KeepsSp`, proved for
+every instruction that does not write `sp`; `eventually_aligned`, `gstepUntil_aligned` (for a
+unit that writes `sp` elsewhere, such as a prologue), `Verified.toAligned` and
+`Linked.toAligned`. The last is a theorem about aligned runs rather than a `Linked
+alignedMachine`, which does not exist: the resolver machine's step law has no alignment premise.
+
+**`AArch64Asm.Result`** has the vocabulary of the register-result and trapping blocks:
+* `Result dst v s s'`: `dst` holds the `n`-bit `v` **zero-extended**, as every W write leaves
+  it, with memory and `sp` unchanged; `n ≤ 64` is part of the contract. x86-64's
+  `Builtin.Result` merges into the low bits instead (`mergeLow`), a `differs:` row of the parity
+  table ([`ASM.md`](ASM.md), "Architecture parity").
+* `AtBrk p st`: the state is at a `brk` of `p`, where the step is Kraken's breakpoint
+  exception and no state follows (`AtBrk.faults`, `AtBrk.stuck`, under every resolver).
+* `Terminal G`: a fragment that ends at a `brk` instead of falling through, with
+  `Verified.seqTerminal` and `Terminal.run_in` (a terminal fragment inside a larger program,
+  such as the failing arm of a bounds check, runs to a `brk` of the fragment there).
+  `Terminal.run_in_withResolver` is the same for a program linked against any resolver.
+  x86-64's `Builtin.Terminal` ends at `ud2`.
+
+### Copy and set
+
+`Block.copy (a : CopyArgs)` copies `n` bytes from `src` to `dst`; `Block.set (a : SetArgs)` fills
+`n` bytes at `dst` with one byte (`Fill`: `zero`, `imm b`, or `reg r` holding the byte
+replicated eight times, `rep8 b`). Each operand is an `Addr`, a base (a general-purpose register
+or `sp`) and a displacement. The expansion is PLAN's, *Block operations*:
+* **unrolled** below `loopThreshold` (256 by default): the move list `moves n align misaligned`
+  (16-byte `ldp`/`stp` pairs, then 8, 4, 2 and 1 bytes) tiles the block, each move naturally
+  aligned, and with `misaligned := false` also aligned for `align`. A pair uses `ldp`/`stp`, a
+  single access the scaled unsigned offset or `ldur`/`stur`. An operand some move cannot reach
+  from its base is first put into its `addr` scratch register (`setup`). `n = 0` emits nothing;
+* **a counted loop** from the threshold up: both addresses into `addr`, the count `n / w` into
+  `count`, then `ldp`/`stp` post-indexed by 16, `sub` and a backward `cbnz`, and the unrolled
+  tail of `n % w` bytes. With `misaligned := false` and an `align` that is not a multiple of 8,
+  the loop moves `w` = 4, 2 or 1 bytes at a time (`loopSize`), so every access stays aligned. A
+  set stores `xzr`, the fill register, or the `data` register loaded by an `orr` of a logical
+  immediate or by `movz`/`movk`.
+
+**Clobbers** are exactly the scratch registers the request uses (`usedScratch`): nothing for
+`n = 0`, `data.2` only when a pair is moved, `addr` only when an operand is set up or for the
+loop, `count` only for the loop, a set's `data` only for an immediate fill other than 0. Never
+`sp` (only ever a base, with no writeback) or NZCV (the loop counts down with `sub`, not `subs`).
+
+**Aliasing.** The two bases may be the same register, and so may `data.1` and `data.2` when no
+pair is moved. A set's fill register may be the destination's base. A scratch register the form
+does not use may alias anything.
+
+**Refusals** (`CopyArgs.errors`, `SetArgs.errors`): an alignment of 0; a size of 2 GiB or more;
+a displacement outside the signed 64-bit range; the loop form without `addr`, without `count`,
+without a plain `.L` `loopLabel`, or for fewer bytes than one iteration; an unrolled form of
+more than 512 bytes (`maxUnrolled`); a displacement no addressing form reaches, without `addr`;
+a used scratch register used twice or equal to a base; and a set's fill register among the used
+scratch registers.
+
+**The contracts** (`AArch64Asm.Block.Spec`, step 19.5), for every accepted request (`a.ok`):
+* `CopyArgs.spec`: from `CopyArgs.pre` (the `n` source bytes `bs` at `src`, the `n` owned bytes
+  at `dst` and the rest of memory `R`, separated, so the two operands do not overlap; and
+  `spPre`) to `CopyArgs.post` (the destination holds `bs`, the source is unchanged and `R`
+  holds), changing only the clobbers;
+* `SetArgs.spec`: from `SetArgs.pre` (for a nonempty set the fill available, `Fill.Holds`; the
+  owned destination and `R`; `spPre`) to `n` copies of the byte;
+* `spPre` asks `sp` to be 16-byte aligned only when a load or store has `sp` as its base
+  (`srcDirect`, `dstDirect`). Kraken checks the alignment only there, not for the `add t, sp, …`
+  of a set-up operand.
+
+`copyVerified` and `setVerified` are the code as `Verified` fragments, and `copy_eq_ok` and
+`set_eq_ok` show that what `Block.copy` and `Block.set` return is their fragment. Unlike x86-64,
+whose `Block.copy` and `Block.set` return the `Verified` fragment itself, the checked
+constructors return a plain `Fragment` (see "What is not there yet"). The loops are the first
+backward branches proved on AArch64: `copyLoop_run` and `setLoop_run` are inductions on the
+remaining count, each iteration moving `w` bytes into the frame, and `cbnz` taking the branch
+back exactly while the count is not zero.
+
+**Hardware obligations stay the caller's.** Kraken has no access permissions and no
+data-alignment faults ([`KRAKEN.md`](KRAKEN.md), gaps L3 and L6), so the contracts do not say
+that the source is readable and the destination writable, that with `misaligned := false` the
+addresses are multiples of `align`, or that with `misaligned` the environment allows unaligned
+accesses to normal memory (Linux user space does).
+
+### The builtins, `Select` and `Const.movImm`
+
+| Block | Code |
+|---|---|
+| `Builtin.bswap .w16 dst src` | `rev16 wd, wn; and wd, wd, #0xffff` |
+| `bswap .w32` / `.w64` | `rev wd, wn` / `rev xd, xn` |
+| `Builtin.clz .w32` / `.w64` | `clz` |
+| `clz .w16` | `lsl wd, wn, #16` (printed `ubfm wd, wn, #16, #15`); `orr wd, wd, #0x8000`; `clz wd, wd` |
+| `Builtin.ctz .w32` / `.w64` | `rbit; clz` |
+| `ctz .w16` | `orr wd, wn, #0x10000; rbit wd, wd; clz wd, wd` |
+| `Builtin.trap` | `brk #0x3e8` |
+| `Select.gpr cc w dst src` | `csel dst, src, dst, cc` |
+| `Select.csel cc w dst a b` | `csel dst, a, b, cc` |
+| `Const.movImm w dst v` | `movz`/`movk`, `movn`/`movk`, or `orr dst, xzr, #v` |
+
+* **Contracts.** `bswap_spec`, `clz_spec` and `ctz_spec` (`AArch64Asm.Builtin.Spec`): `dst`
+  holds `byteSwap`, `BitVec.clz` or `BitVec.ctz` of the low `w` bits of `src` as a `Result`.
+  `clz` and `ctz` are the width at zero, as PLAN's *Builtins* asks; AArch64's `clz` is defined
+  there itself, so the blocks take no feature argument and always succeed (x86-64's need
+  `lzcnt`/`bmi1` and a scratch register). `csel_spec` and `gpr_spec` (`AArch64Asm.Select.Spec`):
+  the low `w` bits of the first source if `cc` holds on the current NZCV, else of the second.
+  `movImm_spec`: `Result dst v`, for every width, register and value.
+* **Widths and aliasing.** Every result is zero-extended to 64 bits; at 32 bits a `csel` clears
+  bits 63:32 whichever source it picks, `dst` included. Every source is read before `dst` is
+  written, so `src` may be `dst`. `Select` accepts all sixteen conditions, with `al` and `nv` both
+  picking the first source, as the Arm ARM's `ConditionHolds` defines them. The condition is
+  Kraken's AArch64 `CondCode`, and the select reads NZCV and never writes it: the comparison is
+  the caller's.
+* **`trap`** is `brk #0x3e8`, GCC's `__builtin_trap()`, for which Linux delivers `SIGTRAP`. It
+  does not fall through (`trap_no_fallthrough`: no fall-through contract of it has a
+  satisfiable precondition), so it is a plain `Fragment` with no clobbers, and `trapTerminal` is
+  its `Terminal`. Kraken's breakpoint has no step (`brk_stuck`), so the contract says only that
+  the run stops there: what the signal does is outside the model (Kraken gap B6, as on x86-64).
+* **`Const.movImm`** is AArch64-only (x86-64 loads any constant with one `mov`). It follows the
+  preference order of the Arm ARM's `MOV` aliases: `movz` or, when more halfwords are `0xffff`
+  than `0`, `movn` for the first halfword that differs from that background, a `movk` for each
+  other one, and a single `orr dst, xzr, #v` when that would take more than one instruction and
+  `v` is a logical immediate.
+* **Refusals.** None: every register choice, width and value is accepted. The registers are
+  `XReg`s, so neither `sp` nor `xzr` can be one.
+
+### Jump tables on AArch64
 
 `AArch64Asm.Jump.Table` is x86-64's relative `Jump.table` with the AArch64 dispatch
 (`adrp xT, .LJT; add xT, xT, :lo12:.LJT; ldrsw xI, [xT, xI, lsl #2]; add xT, xT, xI; br xT`)
@@ -3290,17 +3556,23 @@ it. In outline:
 * floating point in frames and calls (milestone 18): HFAs and floating-point arguments and
   results, which the classifier detects and refuses, the saves of `d8`–`d15`, the FP/SIMD save
   area of a variadic function and a nonzero `__vr_offs`, and an FP calls harness;
-* the proofs of the frame and `va_start` contracts of "Frames on AArch64" (`EnterContract`,
-  `LeaveContract`, `FunctionContract`, `StartContract` and `FrameStartContract`), which are
-  stated, with the Kraken infrastructure they need (milestone 19). The call contracts are
-  proved: `CallCorrectAligned`, and `CallRule` for every frame with a record (a call from a
-  recordless frame would overwrite the live `x30`). CFI correctness stays a
-  tested property, with no proof planned;
+* the floating-point building blocks (milestone 18): the FP builtins, `Const.loadFloat` and the
+  constant pool (the feasibility theorem's `ldr dN` waits on the SIMD and FP registers), FP
+  select, and copies through `q` registers;
+* **the composition of calls into `FunctionContract`'s body premise** (not assigned): the
+  proved `CallRule` keeps only the unwind cells at the states of a call, and does not constrain
+  where a callee or veneer runs, so it does not establish `BodyInv` for a body with a frame
+  pointer, a second call, a jump table or a callee with a precondition ("What
+  `FunctionContract` cannot yet compose"). Strengthening `CallRule` changes a proved contract,
+  which waits on the human;
+* **`Block.copy` and `Block.set` return a plain `Fragment`**, where x86-64's return the
+  `Verified` fragment: `copy_eq_ok` and `set_eq_ok` tie the result to `copyVerified` and
+  `setVerified`, but the types differ, a parity gap the table records (`tests/parity.txt`'s
+  `Block.copy` and `Block.set` rows). Aligning them means moving the checked constructors into
+  `AArch64Asm.Block.Spec` (not assigned);
+* a proof of CFI correctness, which stays a tested property, with none planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
-* the building blocks: the constant pool, the integer builtins, `csel`-based select
-  (milestone 19; floating point in
-  18);
 * atomics and thread-local storage, with the TLS relocation kinds, their link-model slots and
   the TLS lowering (20);
 * stack-clash probes, the dynamic stack and `alloca`, BTI, PAC-ret (with

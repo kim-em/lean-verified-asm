@@ -35,7 +35,7 @@ code; `tests/A64BuiltinTests.lean` checks it).
 resolver): `Result dst v`, and only `dst` changes. The proof follows the bits: after the first
 instruction and any prefix of the `movk`s, every bit of the register outside the halfwords still
 to be set is `v`'s (`Inv`), because the halfwords that are never set are the background, which
-the first instruction leaves there (`movz_bit`, `movn_bit`, `movk_bit`).
+the first instruction leaves there (`getLsbD_movz`, `getLsbD_movn`, `getLsbD_movk`).
 -/
 
 open Kraken (WellFormedLayout)

@@ -836,6 +836,26 @@ frame contracts are stated over a second machine, `AArch64Asm.alignedMachine`
 with `AArch64Asm.machine`'s clobbers and its own lift laws and `GuardedMachine` instance
 ([`ASM-aarch64.md`](ASM-aarch64.md), "The contracts").
 
+Two more pieces of vocabulary are each architecture's, with the same shape, for the
+register-result and trapping blocks:
+
+* **`Result dst v s s'`**: the block's result `v` is in `dst`, and memory is unchanged.
+  x86-64's `X86Asm.Builtin.Result w dst v` holds `v` as a `w`-bit write leaves it
+  (`mergeLow`: bits 63:16 kept at 16 bits, zero-extended at 32); AArch64's top-level
+  `AArch64Asm.Result dst v`, for any `n`-bit `v` with `n ≤ 64`, holds it zero-extended, as
+  every W write leaves a register, and also keeps `sp`. The builtins, `Select` and AArch64's
+  `Const.movImm` state their postconditions with it.
+* **`Terminal G`**: a fragment that does not fall through but ends at a trap, x86-64's
+  `X86Asm.Builtin.Terminal` at a `ud2` (`Builtin.AtUd2`) and AArch64's `AArch64Asm.Terminal` at a
+  `brk` (`AtBrk`), where Kraken's semantics has no next state. `Verified.seqTerminal` puts one
+  after a `Verified` fragment, and `Terminal.run_in` runs one inside a larger program (the
+  failing arm of a bounds check); AArch64's also says which `brk` of the fragment is reached,
+  and `Terminal.run_in_withResolver` runs it in a program linked against any resolver.
+  `Builtin.trapTerminal` is each architecture's trap as one.
+
+The blocks built on them are in [`ASM-x86_64.md`](ASM-x86_64.md), "Building blocks", and
+[`ASM-aarch64.md`](ASM-aarch64.md), "Building blocks on AArch64".
+
 ## Architecture parity
 
 The two architectures expose the same frame, calling-convention, varargs and composition entry
@@ -854,7 +874,12 @@ namespace:
   and `StartOps.clobbers o`;
 * fragments: each architecture's `Clobbers`, `machine`, `Fragment`, `Verified` and `Linked`, its
   `guardedMachine` and `resolverMachine`, and the core's `Verified.seq`, `Linked.seq` and `GRun`
-  over them.
+  over them;
+* building blocks (milestone 19): `Block.copy`/`set` over `Block.CopyArgs`/`SetArgs`, with
+  `copyVerified`/`setVerified` and the contracts `CopyArgs.spec`/`SetArgs.spec`; `Jump.table`,
+  `Jump.tableChecked` and `Jump.table_jumps`; the builtins `Builtin.bswap`, `clz`, `ctz` and
+  `trap`, with `Result`, `Terminal`, `trapTerminal`, `Verified.seqTerminal` and
+  `Terminal.run_in`; and `Select.gpr`.
 
 The checked-in **parity table** `tests/parity.txt` lists them. Each row names an entry point
 relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.function` and
@@ -868,14 +893,24 @@ libraries' `X86Asm.NAME` and `AArch64Asm.NAME` are written `NAME`, and the archi
 `x86_64` and `aarch64` are written `ARCH`. The two families stay apart: `Varargs.start`'s
 `Kraken.Program` (a directive list) is not `Program` (the sectioned `X86Asm.Program`). A row that exists on one architecture only
 is marked `only ARCH: REASON` (AArch64's `Frame.vaOps` and `Frame.slotAddr`, whose general-purpose
-save area is part of the frame, and its stated contracts `Frame.EnterContract` … `CallRule` and
-`StartContract`; x86-64's `Varargs.spill` and `Frame.functionWith`). A row
+save area is part of the frame, its frame and call contracts `Frame.EnterContract` …
+`CallCorrectAligned`, each row naming the theorem that proves it, `Select.csel` and
+`Const.movImm`; x86-64's `Varargs.spill`, `Frame.functionWith` and the `rep` forms
+`Block.repCopyProg` and `repSetProg`). A row
 whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
 constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVerified` are
 x86-64's for static frames over its machine and AArch64's for every configuration over the
 aligned machine, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
 `Reg64` and AArch64's pair of `XReg`s (`Varargs.Scratch`), and AArch64's `Call.classify` returns
-`Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18. An
+`Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18.
+Among the blocks: `Builtin.Result` zero-extends on AArch64 and merges into the low bits on
+x86-64 (`mergeLow`); `Terminal` ends at `brk` against `ud2`; `CopyArgs`/`SetArgs` have
+x86-64's `rep` threshold against AArch64's loop threshold, loop label and scratch pair;
+`Jump.table` has x86-64's `Form` and `Cet` against AArch64's `Bti`; `clz`/`ctz` take x86-64's
+`lzcnt`/`bmi1` feature and a scratch register, and can fail there; the select's condition is
+each architecture's Kraken `CondCode`; and `Block.copy`/`set` return the `Verified` fragment on
+x86-64 but a plain `Fragment` on AArch64 (tied to `copyVerified`/`setVerified` by
+`copy_eq_ok`/`set_eq_ok`). An
 entry point declared in another namespace on one architecture is named there by a `name@ARCH NAME`
 line of a `differs:` row: x86-64's `Builtin.Terminal` and `Builtin.Result` are AArch64's top-level
 `Terminal` and `Result`.
@@ -897,11 +932,15 @@ fail to elaborate if an entry point is missing or its body hidden. They include 
 frame-facing varargs (`FrameConfig.ofSignature`, `Frame.geometry`, `Frame.slotAddr`,
 `Frame.vaOps`, `Frame.vaStart`) and `FnPart.ok`, both architectures' `enterVerified` and
 `leaveVerified`, x86-64's `functionWith` and `Varargs.spill`, and the invariants and contracts: x86-64's `FrameInv`, and
-AArch64's `FrameInv`, `FrameInvS` and stated contracts (`EnterContract`, `LeaveContract`,
+AArch64's `FrameInv`, `FrameInvS` and contracts (`EnterContract`, `LeaveContract`,
 `FunctionContract`, `CallRule`, `StartContract`, `FrameStartContract`), each applied to every
 argument with its conclusion's shape (`Kraken.FragmentSpec`, `Always`, `Eventually`, after the
 expected number of premises) as the expected type, so that an added argument or premise fails
-too. The **shape test**,
+too, and each proved contract given by its theorem. They also use the building blocks of
+milestone 19 on both architectures: `Block.copy`/`set` by `decide`, their verified fragments and
+contracts, the rep forms, `Jump.table`/`tableChecked` and `table_jumps`, the builtins with
+`trapTerminal`, `seqTerminal` and `Terminal.run_in`, `Result`, `Select.gpr`, and AArch64's
+`Select.csel` and `Const.movImm`. The **shape test**,
 `tests/ParityShape.lean` (library `ParityShape`, in `lake test` and the audit), is one consumer,
 the local macro `parity_consumer ns`, whose body is the same source text for both architectures,
 instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm` in a module that imports
@@ -910,7 +949,9 @@ those two umbrellas and nothing else: it checks a `FrameConfig` with one slot an
 `Varargs.start s o` for `Start.ofSignature` and `StartOps.check` of three `Addr`s, reading
 `StartOps.clobbers o` and checking that the operands it gets back are the three distinct
 inputs in their positions (`va`, `save`, `cfa` all have type `Addr`, so a swap would otherwise
-elaborate). Only the fragments, the base registers and the scratch are passed in, so a
+elaborate); and it builds a `Block.copy` of 24 bytes between two of its base registers, a
+`Select.gpr` and a two-case `Jump.table` whose cases are landing pads. Only the fragments, the base registers, the scratch, and the select's and
+table's condition, width, registers and mode (whose types differ) are passed in, so a
 difference in an entry point's name, argument order, argument types or constructor names fails
 to elaborate in one instance.
 

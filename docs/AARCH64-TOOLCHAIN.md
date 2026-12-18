@@ -46,7 +46,7 @@ x86-64 with the cross tools. To make that work, a step and the scripts it runs f
 | `AArch64: ABI probe tables` | `scripts/check-abi-tsv.py` | The GCC probe results of `tests/aarch64/abi/` (milestone 17): the compilers' TSVs agree outside `differences.tsv`, and every probed case has an entry, with the probe generator's C declaration, in the Lean tables of `tests/A64AbiTsvTests.lean`, which `lake test` checks every `layout` row against |
 | `AArch64: toolchain` | `tests/aarch64/toolchain.sh` | The AArch64 tools preprocess, assemble (with `as --fatal-warnings` and with `gcc -c`, to the same bytes), link (default, `-pie`, `-static`) and run `tests/aarch64/toolchain.S`, a hand-written program. They must also give the expected relocations, mapping symbols, disassembly and unwind rows |
 | `AArch64: branch veneers` | `tests/aarch64/veneer.sh` | How `ld` resolves an out-of-reach `bl`/`b` with an addend (milestone 16, step 16.6; `docs/ASM-aarch64.md`, "The range theorem"): `bl f+4` and `b f+8` to a definition 512 MiB away target the veneer's entry, and the veneer goes to `f` plus the addend, as `LinkModel.relocSym` models it; with `bl f` and `bl f+4`, both calls go through one of the two veneers, the hazard the checker refuses within a program (`Interface.sharedVeneers`); through a PLT entry, `bl ext+4` goes to `ext@plt+4`. It links with `as` and `ld` and disassembles with `objdump`, but runs nothing, so `LXA_EXEC` is unused |
-| `AArch64: printed programs assemble` | `tests/aarch64/printed.sh` | `as --fatal-warnings` assembles what the AArch64 printer writes (`lake exe a64-printed`: every instruction form `aarch64` accepts, `retaa`/`retab`, data then alignment in code, CFI and data words) to objects whose `.text` has exactly the expected size, labels and mapping symbols (milestone 15). Further assemblers given in `LXA_A64_EXTRA_AS` (other binutils versions) must accept them too |
+| `AArch64: printed programs assemble` | `tests/aarch64/printed.sh` | `as --fatal-warnings` assembles what the AArch64 printer writes (`lake exe a64-printed`: every instruction form `aarch64` accepts, `retaa`/`retab`, data then alignment in code, CFI and data words) to objects whose `.text` has exactly the expected size, labels and mapping symbols (milestone 15); since milestone 19 also the block copy and set sample (`blocks`) and the switch programs (`jumps`, `jumps-bti`, `jumps-far`), each slot of whose tables must be exactly its expected `R_AARCH64_PREL32` relocation. Further assemblers given in `LXA_A64_EXTRA_AS` (other binutils versions) must accept them too |
 | `AArch64: layout and relaxation agree with as` | `tests/aarch64/layout.sh` | `as --fatal-warnings` assembles the checked, relaxed programs of `tests/A64LayoutTests.lean` (`lake exe a64-layout`: each branch class at the edges of its range, relaxation rounds, alignment padding that shrinks and grows, same-named sections, `b.al`/`b.nv`, `adr`) with every section of the size, every label at the offset and every literal symbol size of our layout (step 15.6), and every branch and `adr` it resolves going, in `objdump`, where the program as given means (both instructions of each relaxed pair), and rejects, as out of range, each such program one word past a branch's range, unrelaxed. `LXA_A64_EXTRA_AS` and `LXA_A64_EXTRA_BIN` as above |
 | `AArch64: encoding oracle` | `tests/aarch64/encoding-oracle.sh quick` | The AArch64 encoder against `as`, `ld` and `objdump` (milestone 15, step 15.5; `docs/ASM-aarch64.md`, "Testing on AArch64"): every accepted sample's word, relocations and disassembly, the linked word (`ld`) of the samples with a fixup against an external symbol and of the far samples, every refused sample rejected by `as` or a documented refusal. It uses `as`, `ld`, `objcopy`, `nm`, `readelf` and `objdump`, and links but runs nothing, so `LXA_EXEC` is unused. The nightly run runs it in large mode, with Ubuntu's `binutils-aarch64-linux-gnu` on the x86-64 runner. Further binutils directories given in `LXA_A64_EXTRA_BIN` (other versions) are run too |
 | `AArch64: data oracle` | `tests/aarch64/data-oracle.sh quick` | The AArch64 data layer against `as`, `readelf` and `objdump` (milestone 16, step 16.8b; `docs/ASM-aarch64.md`, "Testing on AArch64"): programs the checker accepts under each code model, their sections, contents, symbols, `$x`/`$d` mapping runs, relocations and notes against the layout model, and the checker's refusals. It assembles but links and runs nothing, so `LXA_EXEC` is unused. The nightly run runs it in large mode, with Ubuntu's `binutils-aarch64-linux-gnu` on the x86-64 runner. Further binutils directories given in `LXA_A64_EXTRA_BIN` are run too |
@@ -137,12 +137,17 @@ To run one step by hand:
 PATH=$LXA_AARCH64_CROSS/wrap:$LXA_AARCH64_CROSS/bin:$PATH tests/aarch64/toolchain.sh
 ```
 
-**What only the hosted job checks.** Every `AArch64: …` step runs in both settings, but one
-check runs only on the arm runner: **a native fault on a misaligned `sp`.** QEMU user mode
-never faults on one, so the harnesses check `sp`'s alignment explicitly (at every helper and
-stub entry, in every trap's `ucontext`, and statically at every reachable instruction with
-`check_cfi.py`), which works in both settings; the frames harness's SIGBUS self-test needs
-real hardware, and `run.sh` skips it, with a message, when `LXA_EXEC` is set.
+**What only the hosted job checks.** Every `AArch64: …` step runs in both settings, but two
+things run only on the arm runner:
+- **a native fault on a misaligned `sp`.** QEMU user mode never faults on one, so the
+  harnesses check `sp`'s alignment explicitly (at every helper and stub entry, in every trap's
+  `ucontext`, and statically at every reachable instruction with `check_cfi.py`), which works
+  in both settings. The SIGBUS self-tests of the frames, builtins and select, and blocks
+  harnesses need real hardware: each `run.sh` skips its self-test, with a message, when
+  `LXA_EXEC` is set (the blocks harness still builds its probe, so a cross run catches a build
+  failure);
+- **unaligned data accesses on hardware.** The blocks harness's misaligned copies and sets run
+  on real hardware only in the hosted job; under QEMU they run in emulation.
 
 **The jobs' tools.** The jobs differ in the tools they are configured with, not in what they
 can check:

@@ -17,9 +17,12 @@ import all Kraken.Separation
 # The AArch64 frame and call contracts
 
 The contracts of the frame code (`AArch64Asm.Frame.Code`), of calls from a frame and of
-`va_start` (`AArch64Asm.Call.Varargs`), **stated**: milestone 17, step 17.5. Their proofs are
-milestone 19's, with the Kraken infrastructure they need; the execution test
-`tests/A64BlockInvariantsTests.lean` runs the same code in Kraken's semantics meanwhile. Every
+`va_start` (`AArch64Asm.Call.Varargs`), stated in milestone 17, step 17.5. Milestone 19 proves
+them: `enter_correct`, `leave_correct` and `leave_preservesMem` (`AArch64Asm.Frame.Proof.Enter`),
+`function_correct` (`AArch64Asm.Frame.Proof.Function`), `callRule_correct` for every frame with
+a record (`AArch64Asm.Frame.Proof.Call`), `call_correct_aligned` (`AArch64Asm.Link.Aligned`),
+and `start_correct` and `frameStart_correct` (`AArch64Asm.Frame.Proof.Varargs`). The execution
+test `tests/A64BlockInvariantsTests.lean` runs the same code in Kraken's semantics. Every
 address comes from the frame's `Geometry` (`AArch64Asm.Frame.Layout`); none is recomputed here.
 
 **Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
@@ -507,7 +510,7 @@ def AfterLeave (cfg : FrameConfig) (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
 
 /-! ## The prologue and the epilogue -/
 
-/-- **The prologue's contract** (stated): from the entry state `t`, with
+/-- **The prologue's contract** (proved: `enter_correct`, in `AArch64Asm.Frame.Proof.Enter`): from the entry state `t`, with
 `AAPCS64.Call (stackNeed cfg e t) R ra t` and room for the frame, the prologue runs aligned to
 its end in `FrameInv`, with the arguments unchanged (`enterClobbers` is disjoint from `x0`–`x8`),
 `sp` aligned, and only `enterClobbers` changed. -/
@@ -520,7 +523,7 @@ def EnterContract (c : CheckedFrameConfig) : Prop :=
       (fun _ s => FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned s ∧
         (enter c).clobbers.Agree t s)
 
-/-- **The epilogue leaves memory as it was** (stated): its final memory equals its initial
+/-- **The epilogue leaves memory as it was** (proved: `leave_preservesMem`): its final memory equals its initial
 memory, so the rest of memory, and a result predicate over it (an `x8` buffer), survive. This
 does not exclude a store later undone; the block-invariants test rejects every epilogue store.
 `Clobbers` covers registers and flags only, hence this separate statement. -/
@@ -530,7 +533,7 @@ def LeavePreservesMem (c : CheckedFrameConfig) : Prop :=
     Kraken.FragmentSpec alignedStep (leave c).prog (FrameInv c.cfg e R ra t)
       (fun s s' => s'.dmem = s.dmem)
 
-/-- **The epilogue's contract** (stated, without `ret`): from `FrameInv`, an aligned run to its
+/-- **The epilogue's contract** (without `ret`; proved: `leave_correct`): from `FrameInv`, an aligned run to its
 end in `AfterLeave`, `sp` aligned, only `leaveClobbers` changed, and memory unchanged. -/
 def LeaveContract (c : CheckedFrameConfig) : Prop :=
   ∀ [WellFormedLayout (leave c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
@@ -722,7 +725,7 @@ def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
       (CallAt X st → EntersValidCallee X B ValidEntry (UnwindCells cfg ra t) st) ∧
       (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
 
-/-- **The function's contract** (stated), the counterpart of the feasibility theorem's
+/-- **The function's contract**, the counterpart of the feasibility theorem's
 `frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
 `fnProg c parts` with each call site's `bl` resolved (`LinkedAs`), in a unit
 `before ++ (fl ++ after)` (which may hold its callees) run under `Rs`: the same executable in
@@ -978,7 +981,7 @@ def VaListCell (stack grTop vrTop grOffs vrOffs : Int) (a : BitVec 64) : Mem 64 
   Eq ((Int.toBytes 8 stack ++ Int.toBytes 8 grTop ++ Int.toBytes 8 vrTop ++
     Int.toBytes 4 grOffs ++ Int.toBytes 4 vrOffs).At a)
 
-/-- **`va_start`'s contract** (stated), for the named parameters `s` and the operands `o`. From a
+/-- **`va_start`'s contract** (proved: `start_correct`, in `AArch64Asm.Frame.Proof.Varargs`), for the named parameters `s` and the operands `o`. From a
 state where the `va_list`'s address `va` is 8-byte aligned and its 32 bytes are owned, disjoint
 from the live general-purpose save area `[E − G, E)` (its bytes `gs`, the saved `x_NGRN`–`x7`
 that `va_arg` reads through the `va_list`) and from the rest `F`, the save-area operand is `E − G` and the CFA operand `E` (`G = s.gpSize`;
@@ -1029,7 +1032,7 @@ theorem StartContract.va_ne_save {G : Nat} {E va : Int} {gs : List UInt8} {F : M
   simp at hl
   omega
 
-/-- **`va_start` in a frame** (stated), the frame-facing contract: `Frame.vaStart v`, for the
+/-- **`va_start` in a frame** (proved: `frameStart_correct`), the frame-facing contract: `Frame.vaStart v`, for the
 frame's `VaStart` (`Frame.vaOps`), in the body of a frame (`FrameInvS`), with the `va_list`'s
 32 bytes in the body area's contents (`inBody`) or in the rest of memory (a buffer the caller
 owns), so **disjoint from all the frame's own data** (`FrameParts`: the record, the saved
