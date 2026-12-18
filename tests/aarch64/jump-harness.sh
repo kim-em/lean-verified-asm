@@ -29,34 +29,40 @@
 # negative, and 64-bit indices whose low 32 bits are in range) and 16 random ones, and every
 # index of an unchecked one with each NZCV value, each result equal to GCC's switch, and x1-x29
 # outside the switch's index and scratch registers, x30, sp, d8-d15 and (unchecked) NZCV
-# unchanged. The driver's tallies, read as numbers, must match the inventory: the calls in and
-# out of range,
-# at least 8 negative and 6 32-bit-aliasing indices and the index n for a checked switch, every
-# NZCV value entered with, and the registers changed exactly x0 and the index and scratch
-# registers. The driver's table must be the inventory's, and the inventory must hold exactly the
-# directed shapes written out below (coverage) and COUNT random switches of both kinds.
-# jump_check.py then reads every table entry from each linked output (the library for the shared
-# link) and checks that its target is an instruction of its own function, the tables' lengths and
-# places in .rodata, no dynamic relocation inside a table and, under Bti.on, that every target is
-# `bti j` by a hand-written bit check and by objdump (under Bti.off: that none is).
+# unchanged. The driver's inputs, as the trampoline read them back at entry, must be the
+# inventory's (jump_check.py inputs): a checked switch's indices in range once each, its indices
+# out of range the 18 fixed ones and 16 distinct others, an unchecked switch's every (index, NZCV)
+# pair once, every NZCV value entered with, and the registers changed the index and scratch
+# registers and at most x0 besides. The driver's table must be the inventory's, and the inventory
+# must hold exactly the directed shapes written out below (coverage) and COUNT random switches
+# meeting the diversity minimums there. jump_check.py then reads every table entry from each
+# linked output (the library for the shared link), with the case map (cases.txt), and checks each
+# table's length (its end label), that each entry's target is its case's label (the default's
+# for a hole), decoded by objdump, the tables' places in .rodata, that no relocation the loader
+# applies (DT_RELA, DT_REL, DT_JMPREL, DT_RELR) writes a table, and, under Bti.on, that every
+# target is `bti j` by a hand-written bit check and by objdump (under Bti.off: that none is).
 #
 # The out-of-range entry: the edge switch (edge/edge.s, three entries) is linked static with
 # edge.c (no C library) and GCC's c_sw0, at `-Ttext` and `--section-start=.rodata` computed from
 # edge.o's own PREL32 relocations, so that its largest entry is exactly 2^31 - 4 and, in a second
 # link, its smallest exactly -2^31 (jump_check.py reads the linked value); both must link and run
 # (13 calls against GCC's switch). With the text 4 bytes further away, each must fail to link
-# with exactly one diagnostic: ld's "relocation truncated to fit: R_AARCH64_PREL32 against
-# `.text'" at that entry's offset in .rodata (step 19.0's probe).
+# with exactly one diagnostic, every other line of the log a known trace or context line: ld's
+# "relocation truncated to fit: R_AARCH64_PREL32 against `.text'" at that entry's offset in
+# .rodata (step 19.0's probe); 1 MiB further, the three overflows must be refused by that check.
 #
 # Each check is shown to fail: the mutants (mut/: a switch broken one way, after its pristine
 # twin, the same switch, which must complete all its calls and checks without a failure) must
-# complete their calls and fail with exactly the classes, the number of failing checks and the
-# first failing index listed below; the Bti.on program without its pads (sw-nopads.s,
-# which checkLandingPads refuses) and the Bti.on output checked as Bti.off must fail jump_check.py
-# at every entry, and an entry moved 4 bytes or out of its function at that entry only; a run of
-# all but the last switch must give a complete, clean report of the shortened inventory and fail
-# the count and tally checks of the full one; edited tallies, inventories without a directed
-# switch or with one reshaped or duplicated must fail; and a function table with a duplicated
+# complete their calls and fail with exactly the class and the failing indices listed below; the
+# Bti.on program without its pads (sw-nopads.s, which checkLandingPads refuses), the Bti.on
+# output checked as Bti.off, and a check with no disassembly must fail jump_check.py at every
+# entry; an entry moved 4 bytes or out of its function, or two entries swapped, at those entries
+# only; the last table one entry short in the inventory, at its length; and a DT_RELA or a
+# DT_RELR relocation (of a -z pack-relative-relocs link) moved onto a table, at [dynrel]. A run
+# of all but the last switch must give a complete, clean report of the shortened inventory and
+# fail the count and input checks of the full one; edited inputs (one with x0 unchanged excepted,
+# which must pass), inventories without a directed switch, with one reshaped or duplicated, or
+# with the random switches collapsed or short, must fail; and a function table with a duplicated
 # or missing row must be refused by the driver.
 set -uo pipefail
 export LC_ALL=C
@@ -152,10 +158,22 @@ traced() {
   done
   return $st
 }
-# The tools' diagnostics in LOG, without the trace's own lines: ld's (an object or section
-# location, or `ld:`), the compiler's (`file:line:`) and collect2's, the location lines `in
-# function` excepted.
-diag() { grep -E '^\(|\.o: |(^|/)ld: |^[^ ]*\.[chS]:[0-9]|^collect2: ' "$@" | grep -v ": in function \`"; }
+# The tools' diagnostics in LOG: every line but the known lines of the traces (gcc -v's command
+# lines, which start with a space, collect2's, which start with the tool's absolute path and a
+# space, gcc's settings, version and configuration lines, cc1's include
+# search, and the version lines -Wa,-v and -Wl,-v print) and ld's context lines (`FILE: in
+# function `SYM':`), with ld's own `PATH/ld: ` prefix and the object before a section location
+# (`FILE.o:(.rodata+0x4): ...`) dropped. Any other line is kept, so an unexpected diagnostic is
+# never filtered away.
+diag() {
+  awk '
+  /^[ \t]/ || /^(COLLECT_[A-Z_]+|COMPILER_PATH|LIBRARY_PATH)=/ { next }
+  /^\/[^ :]*\/(ld|ld\.bfd|as|collect2|cc1) / { next }
+  /^(Using built-in specs\.|Target: |Configured with: |Thread model: |Supported LTO compression algorithms: |gcc version |collect2 version |GNU ld |GNU assembler version |Reading specs from |#include |End of search list\.|ignoring (nonexistent|duplicate) directory |GNU C[0-9]* |GGC heuristics: |Compiler executable checksum: )/ { next }
+  { sub(/^[^ :]*ld(\.bfd)?: /, "") }
+  /^[^ ]*: in function `[^ ]*'"'"':$/ { next }
+  { sub(/^[^ :(]*\.o:\(/, "("); print }' "$@"
+}
 
 cflags=(-O2 -Wall -Wextra -Werror)
 traced as "$tmp/trampoline.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -c -o "$tmp/trampoline.o" "$dir/trampoline.S" ||
@@ -249,39 +267,16 @@ expect() {
 }
 report_ok() { [ "$(tail -n 1 "$1")" = "jump: $2, 0 failures" ]; }
 
-# The tallies of log $2 against inventory $1, every count read as a number: one tally a switch;
-# checked: n calls in range, 34 out, at least 8 negative, 6 with the low 32 bits in range and 1
-# at n; unchecked: 16 n in range and none out; every NZCV value entered with (0xffff); and the
-# registers that changed exactly x0, the index and the scratch register.
-tallies() {
-  awk '
-  function get(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
-  function hex(s,   v, i, c) { v = 0; s = tolower(s); sub(/^0x/, "", s)
-    for (i = 1; i <= length(s); i++) { c = index("0123456789abcdef", substr(s, i, 1)); if (c == 0) return -1; v = v * 16 + c - 1 }
-    return v }
-  FNR == NR { k = get("sw"); n[k] = get("n") + 0; chk[k] = (get("kind") == "checked")
-    i = get("idx") + 0; t = get("tmp") + 0
-    mask[k] = 1 + (i == 0 ? 0 : 2 ^ i) + (t == 0 ? 0 : 2 ^ t); ns++; next }
-  $1 == "tally" {
-    k = get("sw"); seen[k]++
-    if (!(k in n)) { printf "a tally of unknown switch %s\n", k; err++; next }
-    ir = get("inrange") + 0; oo = get("oob") + 0; ng = get("neg") + 0; al = get("alias32") + 0; at = get("atn") + 0
-    if (chk[k]) {
-      if (ir != n[k] || oo != 34 || ng < 8 || al < 6 || at < 1) { printf "switch %s: inrange=%d oob=%d neg=%d alias32=%d atn=%d, expected %d, 34, >= 8, >= 6, >= 1\n", k, ir, oo, ng, al, at, n[k]; err++ }
-    } else if (ir != 16 * n[k] || oo != 0 || ng != 0 || al != 0 || at != 0) {
-      printf "switch %s: inrange=%d oob=%d, expected %d, 0\n", k, ir, oo, 16 * n[k]; err++ }
-    if (hex(get("nzcvin")) != 65535) { printf "switch %s: NZCV values entered %s, expected all 16\n", k, get("nzcvin"); err++ }
-    if (hex(get("changed")) != mask[k]) { printf "switch %s: registers changed %s, expected %#x\n", k, get("changed"), mask[k]; err++ }
-  }
-  END {
-    for (k in n) if (seen[k] + 0 != 1) { printf "switch %s: %d tallies\n", k, seen[k]; err++ }
-    exit err > 0
-  }' "$1" "$2"
-}
+# The inputs of log $2 against inventory $1 (jump_check.py inputs: the indices and NZCV values the
+# calls were entered with, and the registers they changed).
+tallies() { python3 -I "$check" inputs "$1" "$2"; }
 
 # The inventory $1 holds exactly the directed switches below, each in its shape (kind, length,
 # index and scratch registers, holes, and whether the first and last entries are cases or
-# holes), and $2 random ones, of both kinds; no switch number twice.
+# holes), and $2 random ones; no switch number twice. Of the c random ones: at least c/4
+# (rounded down) unchecked and c/2 checked; min(19, c) index registers (all of x0-x18) and
+# min(5, c) scratch registers; c/2 of 1 to 40 entries and c/8 of more (up to 600), with more than
+# 400 in one if c >= 100; c/5 each with a hole first, a hole last, and no hole.
 coverage() {
   awk -v count="$2" '
   function get(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
@@ -305,14 +300,21 @@ coverage() {
   { k = get("sw"); if (k in nums) { printf "switch %s twice\n", k; err++ }; nums[k] = 1
     tag = get("tag")
     sh = get("kind") " " get("n") " " get("idx") " " get("tmp") " " get("holes") " " get("first") " " get("last")
-    if (tag == "random") { nr++; kinds[get("kind")]++; next }
+    if (tag == "random") { nr++; kinds[get("kind")]++; ri[get("idx")] = 1; rt[get("tmp")] = 1
+      n = get("n") + 0; if (n > 40) rlong++; else rshort++; if (n > rmax) rmax = n
+      if (get("first") == "hole") rfirst++; if (get("last") == "hole") rlast++; if (get("holes") == "0") rnone++
+      next }
     if (!(tag in want)) { printf "unexpected tag %s\n", tag; err++; next }
     got[tag]++
     if (sh != want[tag]) { printf "directed %s: shape %s, expected %s\n", tag, sh, want[tag]; err++ } }
   END {
     for (t in want) if (got[t] + 0 != 1) { printf "directed %s: %d switches, expected 1\n", t, got[t]; err++ }
     if (nr + 0 != count + 0) { printf "%d random switches, expected %d\n", nr, count; err++ }
-    if (count + 0 > 0 && (kinds["checked"] + 0 < 1 || kinds["plain"] + 0 < 1)) { printf "random switches of one kind only\n"; err++ }
+    c = nr + 0; ni = 0; nt = 0; for (r in ri) ni++; for (r in rt) nt++
+    if (kinds["plain"] + 0 < int(c / 4) || kinds["checked"] + 0 < int(c / 2)) { printf "random: %d unchecked and %d checked, expected at least %d and %d\n", kinds["plain"], kinds["checked"], int(c / 4), int(c / 2); err++ }
+    if (ni != (c < 19 ? c : 19) || nt < (c < 5 ? c : 5)) { printf "random: %d index and %d scratch registers, expected %d and at least %d\n", ni, nt, (c < 19 ? c : 19), (c < 5 ? c : 5); err++ }
+    if (rshort + 0 < int(c / 2) || rlong + 0 < int(c / 8) || (c >= 100 && rmax + 0 <= 400)) { printf "random: %d of at most 40 entries, %d of more, at most %d, expected at least %d, %d and (from 100 switches) above 400\n", rshort, rlong, rmax, int(c / 2), int(c / 8); err++ }
+    if (rfirst + 0 < int(c / 5) || rlast + 0 < int(c / 5) || rnone + 0 < int(c / 5)) { printf "random: %d with a hole first, %d last, %d with none, expected at least %d each\n", rfirst, rlast, rnone, int(c / 5); err++ }
     exit err > 0
   }' "$1"
 }
@@ -325,6 +327,7 @@ table_ok() {
 out=$tmp/g
 "$gen" "$out" "$seed" "$count" > "$tmp/gen.log" 2>&1 || { bad "a64-jump-harness:"; head -10 "$tmp/gen.log"; exit 1; }
 inv=$out/sw.txt
+cases=$out/cases.txt
 coverage "$inv" "$count" > "$tmp/coverage.log" || { bad "coverage:"; head -20 "$tmp/coverage.log"; }
 want=$(expect "$inv")
 nsw=$(wc -l < "$inv")
@@ -353,8 +356,8 @@ for bti in off on; do
       bad "sw-$bti ($cm): the driver (exit $st), expected \"jump: $want, 0 failures\":"
       grep -m 10 -E '^(FAIL|jump)' "$e.log"
     fi
-    tallies "$inv" "$e.log" > "$e.tallies" || { bad "sw-$bti ($cm): the tallies:"; head -10 "$e.tallies"; }
-    if python3 -I "$check" tables "${o[0]}" "$inv" $bti objdump > "$e.check" 2>&1; then
+    tallies "$inv" "$e.log" > "$e.tallies" || { bad "sw-$bti ($cm): the inputs:"; head -10 "$e.tallies"; }
+    if python3 -I "$check" tables "${o[0]}" "$inv" "$cases" $bti objdump > "$e.check" 2>&1; then
       sed 's/^/  /' "$e.check"
       # The entries it read, and (Bti.on) found bti j at, must be every one of the inventory's.
       ne=$(sed -n -E 's/.* ([0-9]+) tables, ([0-9]+) entries .*/\1 \2/p' "$e.check")
@@ -367,31 +370,77 @@ for bti in off on; do
 done
 pie=$out/sw-on-pie
 
-# jump_check.py fails when it should: the program without pads (refused by checkLandingPads)
-# and the Bti.on output checked as Bti.off, at every entry and only that; one entry 4 bytes on
-# (past its bti j) at that entry only; one entry out of its function, likewise.
-# jfails LOG CLASS N: LOG has exactly N failures, all of class CLASS.
+# jump_check.py fails when it should, each exactly as listed (jexpect LOG "CLASS:N ..." CLASS
+# [ENTRY]: exit 1, exactly N failures of each CLASS and no other, and if ENTRY is given, each
+# failure of CLASS naming it): the program without pads (refused by checkLandingPads) and the
+# Bti.on output checked as Bti.off, at every entry; objdump replaced by /bin/true (nothing
+# decoded), at every entry; one entry 4 bytes on (past its bti j: neither its label nor a pad)
+# and one out of its function, at that entry; two entries of .LJT1 (its default and its case 1)
+# swapped, at both; the last table's length one short in the inventory (and the case map); a
+# DT_RELA relocation, and (in a -z pack-relative-relocs link, whose DT_RELR entries must be
+# read) a DT_RELR address, moved onto .LJT0.
 f0=$fail
-jfails() {
-  [ "$(grep -c '^FAIL ' "$1")" -eq "$3" ] && [ "$(grep -c "^FAIL \[$2\] " "$1")" -eq "$3" ]
+jexpect() {
+  local log=$1 want=$2 cls=${3:-} ent=${4:-} got
+  got=$(sed -n -E 's/^FAIL \[([a-z-]+)\] .*/\1/p' "$log" | sort | uniq -c | awk '{ printf "%s%s:%d", (NR > 1 ? " " : ""), $2, $1 }')
+  [ "$got" = "$want" ] || return 1
+  [ -z "$ent" ] || [ "$(grep "^FAIL \[$cls\] " "$log" | grep -vcF "$ent")" -eq 0 ]
+}
+# jrun LOG WANT CLASS ENTRY -- ARGS...: run jump_check.py ARGS to LOG and jexpect it.
+jrun() {
+  local log=$1 want=$2 cls=$3 ent=$4 st=0; shift 5
+  python3 -I "$check" "$@" > "$log" 2>&1 || st=$?
+  { [ $st -eq 1 ] && jexpect "$log" "$want" "$cls" "$ent"; } ||
+    bad "jump_check.py $* (exit $st): expected $want${ent:+ at $ent}, got: $(grep -m 3 '^FAIL' "$log")"
 }
 if asm "$out/sw-nopads" && outs=$(link "$out" sw-nopads pie); then
-  st=0; python3 -I "$check" tables "$outs" "$inv" on objdump > "$tmp/nopads.log" 2>&1 || st=$?
-  { [ $st -eq 1 ] && jfails "$tmp/nopads.log" no-pad "$nent"; } ||
-    bad "jump_check.py on the program without pads: exit $st, $(grep -c '^FAIL \[no-pad\]' "$tmp/nopads.log") [no-pad] of $(grep -c '^FAIL' "$tmp/nopads.log") failures, expected $nent"
+  jrun "$tmp/nopads.log" "no-pad:$nent" "" "" -- tables "$outs" "$inv" "$cases" on objdump
 else bad "the program without pads does not build"; fi
-st=0; python3 -I "$check" tables "$pie" "$inv" off objdump > "$tmp/asoff.log" 2>&1 || st=$?
-{ [ $st -eq 1 ] && jfails "$tmp/asoff.log" pad "$nent"; } ||
-  bad "jump_check.py (off) on the Bti.on output: exit $st, $(grep -c '^FAIL \[pad\]' "$tmp/asoff.log") [pad] of $(grep -c '^FAIL' "$tmp/asoff.log") failures, expected $nent"
-for p in "4 no-pad" "1048576 range"; do
-  read -r delta cls <<< "$p"
+jrun "$tmp/asoff.log" "pad:$nent" "" "" -- tables "$pie" "$inv" "$cases" off objdump
+jrun "$tmp/nodec.log" "decode:$nent" "" "" -- tables "$pie" "$inv" "$cases" on /bin/true
+jrun "$tmp/nodec-off.log" "decode:$nent" "" "" -- tables "$out/sw-off-pie" "$inv" "$cases" off /bin/true
+for p in "4 no-pad:1 target:1" "1048576 range:1"; do
+  read -r delta w1 w2 <<< "$p"
   python3 -I "$check" poke "$pie" "$tmp/poked" 0 0 "$delta" || { bad "jump_check.py poke"; continue; }
-  st=0; python3 -I "$check" tables "$tmp/poked" "$inv" on objdump > "$tmp/poked.log" 2>&1 || st=$?
-  { [ $st -eq 1 ] && jfails "$tmp/poked.log" "$cls" 1 && grep -q "^FAIL \[$cls\] .*\.LJT0\[0\]" "$tmp/poked.log"; } ||
-    bad "jump_check.py with .LJT0[0] moved by $delta: exit $st, $(grep '^FAIL' "$tmp/poked.log" | head -3)"
+  jrun "$tmp/poked.log" "$w1${w2:+ $w2}" "${w1%%:*}" ".LJT0[0]" -- tables "$tmp/poked" "$inv" "$cases" on objdump
 done
+python3 -I "$check" swap "$pie" "$tmp/swapped" 1 0 1 || bad "jump_check.py swap"
+jrun "$tmp/swapped.log" "target:2" target ".LJT1[" -- tables "$tmp/swapped" "$inv" "$cases" on objdump
+# The last table one entry short: its last entry dropped from the inventory and the case map.
+awk -v l="$nsw" 'NR == l { for (i = 1; i <= NF; i++) { if ($i ~ /^n=/) $i = "n=" (substr($i, 3) - 1); if ($i == "last=hole") h = 1 }
+  if (h) for (i = 1; i <= NF; i++) if ($i ~ /^holes=/) $i = "holes=" (substr($i, 7) - 1) } { print }' "$inv" > "$tmp/short-inv.txt"
+awk -v l="$nsw" -v n="$(awk -v l="$nsw" 'NR == l { for (i = 1; i <= NF; i++) if ($i ~ /^n=/) print substr($i, 3) - 1 }' "$inv")" \
+  'NR == l { split(substr($2, 7), c, ","); s = ""; for (i = 1; i in c; i++) if (c[i] != "" && c[i] + 0 != n) s = s (s == "" ? "" : ",") c[i]; $2 = "cases=" s } { print }' \
+  "$cases" > "$tmp/short-cases.txt"
+cmp -s "$inv" "$tmp/short-inv.txt" && bad "the shortened inventory is the inventory"
+jrun "$tmp/shortlen.log" "length:1" length ".LJT$((nsw - 1))" -- tables "$pie" "$tmp/short-inv.txt" "$tmp/short-cases.txt" on objdump
+# Relocations: the -pie output's DT_RELA, and a DT_RELR link's, each with one moved onto .LJT0.
+python3 -I "$check" retarget "$pie" "$tmp/rela-moved" rela 0 || bad "jump_check.py retarget rela"
+jrun "$tmp/rela.log" "dynrel:1" dynrel "writes .LJT0" -- tables "$tmp/rela-moved" "$inv" "$cases" on objdump
+grep -qE ' [1-9][0-9]* relocations read \([^)]*DT_RELA[,)]' "$pie.check" || bad "jump_check.py read no DT_RELA relocation in $pie: $(tail -n 1 "$pie.check")"
+relr=$out/sw-on-relr
+# An ld without AArch64 DT_RELR (before 2.43) ignores the option, saying so: its output must then
+# have no DT_RELR, and the moved DT_RELA relocation above is the control.
+nrelr=0
+if traced ld "$relr.err" cc ${Tl[@]+"${Tl[@]}"} -pie -Wl,-z,text -Wl,-z,pack-relative-relocs "${ldflags[@]}" -o "$relr" \
+    "$out/driver.o" "$out/fns.o" "$out/ref.o" "$tmp/trampoline.o" "$out/sw-on.o"; then
+  if grep -q 'warning: -z pack-relative-relocs ignored' "$relr.err"; then
+    readelf -dW "$relr" | grep -q '(RELR)' && bad "ld ignores -z pack-relative-relocs but $relr has DT_RELR"
+    echo "ld ignores -z pack-relative-relocs (no AArch64 DT_RELR): the DT_RELR control is not run with it"
+  elif python3 -I "$check" tables "$relr" "$inv" "$cases" on objdump > "$relr.check" 2>&1 &&
+      grep -qE ' [1-9][0-9]* relocations read \([^)]*DT_RELR' "$relr.check"; then
+    python3 -I "$check" retarget "$relr" "$tmp/relr-moved" relr 0 || bad "jump_check.py retarget relr"
+    st=0; python3 -I "$check" tables "$tmp/relr-moved" "$inv" "$cases" on objdump > "$tmp/relr.log" 2>&1 || st=$?
+    # The moved address entry carries the bitmaps after it, so it may put several on tables.
+    { [ $st -eq 1 ] && [ "$(grep -c '^FAIL ' "$tmp/relr.log")" -ge 1 ] &&
+        [ "$(grep -c '^FAIL ' "$tmp/relr.log")" -eq "$(grep -c '^FAIL \[dynrel\] .*DT_RELR' "$tmp/relr.log")" ] &&
+        grep -q '^FAIL \[dynrel\] .* writes \.LJT0' "$tmp/relr.log"; } ||
+      bad "jump_check.py with a DT_RELR address moved onto .LJT0 (exit $st): $(grep -m 3 '^FAIL' "$tmp/relr.log")"
+    nrelr=1
+  else bad "jump_check.py on the DT_RELR link: $(grep -m 3 -E '^FAIL|relocations read' "$relr.check")"; fi
+else bad "the -z pack-relative-relocs link fails:"; diag "$relr.err" | head -5; fi
 
-[ $fail -eq "$f0" ] && echo "jump_check.py self-tests: the program without pads, and the Bti.on output as Bti.off, fail at all $nent entries; .LJT0[0] moved 4 bytes or out of its function fails at that entry only"
+[ $fail -eq "$f0" ] && echo "jump_check.py self-tests: the program without pads, the Bti.on output as Bti.off, and no disassembly fail at all $nent entries; .LJT0[0] moved 4 bytes or out of its function, and two entries of .LJT1 swapped, fail at those entries only; the last table one entry short fails its length; a DT_RELA$([ $nrelr -eq 1 ] && echo " and a DT_RELR") relocation moved onto .LJT0 fail [dynrel]"
 
 # The driver's own checks fail when they should.
 f0=$fail
@@ -406,15 +455,29 @@ if [ $st -ne 0 ] || ! report_ok "$tmp/short.log" "$(expect "$tmp/short.txt")" ||
 fi
 report_ok "$tmp/short.log" "$want" && bad "a run of $last switches passes the count check"
 tallies "$inv" "$tmp/short.log" > /dev/null && bad "a run of $last switches passes the tally check"
-# Tallies with one register missing from the changed set, too few negative indices, one NZCV
-# value missing, one call in range less. (Each edit, RE|REPLACEMENT, on the first line matching.)
-for e in '^(tally sw=0 .*changed=0x)([0-9a-f]*)7$|\1\23' '^(tally sw=0 .*neg=)[0-9]+ |\17 ' \
-    '^(tally sw=0 .*nzcvin=)0xffff |\10x7fff ' '^(tally sw=1 inrange=)2 |\11 '; do
+# The inputs edited (each RE|REPLACEMENT, on the first line matching): the scratch register
+# missing from the changed set, or one more register in it; one NZCV value never entered with;
+# one index in range fewer; one (index, NZCV) pair of the unchecked plain-len1 fewer; the last
+# random index out of range of switch 0 replaced by n (1, already a fixed one), or the first fixed
+# one by 2^40. And an edit that must pass: x0 missing from the changed set (a switch may return
+# its index).
+pl=$(grep -m 1 ' tag=plain-len1$' "$inv" | sed -E 's/^sw=([0-9]+) .*/\1/')
+for e in '^(inputs sw=0 .*changed=0x)7$|\13' '^(inputs sw=0 .*changed=0x)7$|\1f' \
+    '^(inputs sw=0 .*nzcvin=)0xffff |\10x7fff ' '^(inputs sw=1 calls=36 inrange=)2 |\11 ' \
+    "^(inputs sw=$pl calls=16 inrange=1 pairs=)16 |\\115 " '^(oob sw=0 x=.*,)0x[0-9a-f]+$|\10x1' \
+    '^(oob sw=0 x=)0x1,|\10x10000000000,'; do
   re=${e%%|*}; to=${e#*|}
   sed -E "0,/$re/{s/$re/$to/}" "$pie.log" > "$tmp/tallies-bad.log"
-  cmp -s "$pie.log" "$tmp/tallies-bad.log" && { bad "the tally edit $e changes nothing"; continue; }
-  tallies "$inv" "$tmp/tallies-bad.log" > /dev/null && bad "tallies edited by $e pass the tally check"
+  cmp -s "$pie.log" "$tmp/tallies-bad.log" && { bad "the inputs edit $e changes nothing"; continue; }
+  tallies "$inv" "$tmp/tallies-bad.log" > /dev/null && bad "inputs edited by $e pass the inputs check"
 done
+sed -E '0,/^(inputs sw=0 .*changed=0x)7$/{s//\16/}' "$pie.log" > "$tmp/tallies-x0.log"
+{ ! cmp -s "$pie.log" "$tmp/tallies-x0.log" && tallies "$inv" "$tmp/tallies-x0.log" > /dev/null; } ||
+  bad "inputs with x0 unchanged (a switch returning its index) fail the inputs check"
+# All 16 random indices out of range of switch 0 replaced by its n (1).
+awk -F, -v OFS=, '/^oob sw=0 x=/ && !d { for (i = 19; i <= NF; i++) $i = "0x1"; d = 1 } { print }' "$pie.log" > "$tmp/tallies-atn.log"
+{ ! cmp -s "$pie.log" "$tmp/tallies-atn.log" && ! tallies "$inv" "$tmp/tallies-atn.log" > /dev/null; } ||
+  bad "inputs with the random indices out of range all n pass the inputs check"
 # Inventories without a directed switch, with one reshaped, or with a row twice.
 for t in len1 movk plain-holes; do
   grep -v " tag=$t\$" "$inv" > "$tmp/shrunk.txt"
@@ -430,34 +493,41 @@ for e in 'tag=imm-max$|n=4095 |n=4094 ' 'tag=idx-x0$|idx=0 |idx=1 ' 'tag=last-ho
 done
 { cat "$inv"; head -n 1 "$inv"; } > "$tmp/dup.txt"
 coverage "$tmp/dup.txt" "$count" > /dev/null && bad "an inventory with a row twice passes the coverage check"
+# The random rows collapsed to one entry with fixed registers (kinds alternating), or kept but
+# none longer than 40 entries: the minimums refuse both.
+awk '/ tag=random$/ { $2 = (NR % 2 ? "kind=checked" : "kind=plain"); $3 = "n=1"; $4 = "idx=1"; $5 = "tmp=2"; $6 = "holes=0"; $7 = "first=case"; $8 = "last=case" } { print }' "$inv" > "$tmp/collapsed.txt"
+coverage "$tmp/collapsed.txt" "$count" > /dev/null && bad "an inventory with its random switches collapsed passes the coverage check"
+awk '/ tag=random$/ { n = substr($3, 3) + 0; if (n > 40) $3 = "n=40" } { print }' "$inv" > "$tmp/nolong.txt"
+cmp -s "$inv" "$tmp/nolong.txt" && bad "no random switch has more than 40 entries"
+coverage "$tmp/nolong.txt" "$count" > /dev/null && bad "an inventory without a random switch of more than 40 entries passes the coverage check"
 # A function table with row 1 a copy of row 0, or one row short: the driver refuses it.
 mkdir -p "$tmp/badfn"
 for v in dup short; do
   if [ $v = dup ]; then fns "$tmp/badfn" "$nsw" 1; else fns "$tmp/badfn" $((nsw - 1)); fi
-  cc -fPIE -O2 -c -o "$tmp/badfn/fns.o" "$tmp/badfn/fns.c" &&
-    cc -pie -o "$tmp/badfn/t" "$out/driver.o" "$tmp/badfn/fns.o" "$out/ref.o" "$tmp/trampoline.o" "$out/sw-on.o" ||
+  traced as "$tmp/badfn/fns.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -c -o "$tmp/badfn/fns.o" "$tmp/badfn/fns.c" &&
+    traced ld "$tmp/badfn/t.err" cc ${Tl[@]+"${Tl[@]}"} -pie -o "$tmp/badfn/t" "$out/driver.o" "$tmp/badfn/fns.o" "$out/ref.o" "$tmp/trampoline.o" "$out/sw-on.o" ||
     { bad "the $v function table does not build"; continue; }
   st=0; xrun "$tmp/badfn/run.log" "$tmp/badfn/t" "$seed" || st=$?
   { [ $st -eq 2 ] && grep -q '^jump: a bad table' "$tmp/badfn/run.log"; } ||
     bad "a function table ($v): exit $st, $(head -1 "$tmp/badfn/run.log")"
 done
 
-[ $fail -eq "$f0" ] && echo "driver self-tests: a run of $last switches is complete and fails the full counts and tallies; 4 edited tallies, 8 edited inventories and 2 bad function tables are refused"
+[ $fail -eq "$f0" ] && echo "driver self-tests: a run of $last switches is complete and fails the full counts and tallies; 8 edited inputs are refused and one with x0 unchanged accepted; 10 edited inventories and 2 bad function tables are refused"
 
 # The mutants (A64JumpHarness.mutants, each on the switch x3/x9 [100, 101, hole, 103, 104],
-# default 105), the classes of failure each must cause, exactly, the number of failing checks and
-# the index of the first: entry 0 and 1 swapped (indices 0 and 1); the bound 4 (index 4); b.hs to
-# case 0 (the 34 indices out of range, from 5); case 3's value 102 (index 3); x5 written before
-# the br (the 5 calls in range); NZCV written in an unchecked dispatch (cmp sets 0b0010: the 75
-# of 80 calls entering with another value); sp moved in case 1 (index 1); d9 zeroed in case 3
-# (index 3).
-declare -A mclass mfails mfirst
+# default 105, checked unless stated), the one class of failure each must cause and the index of
+# every failing check, in call order (the driver's `fails` line), exactly: entry 0 and 1 swapped
+# (indices 0 and 1); the bound 4 (index 4); b.hs to case 0 (the 34 indices out of range, the
+# switch's own oob line); case 3's value 102 (index 3); x5 written before the br (the 5 indices in
+# range); NZCV written in an unchecked dispatch (cmp sets 0b0010: each index 0 to 4 in the 15
+# calls entering with another value); sp moved in case 1 (index 1); d9 zeroed in case 3 (index 3).
+nzl=$(for i in 0 1 2 3 4; do for ((v = 0; v < 15; v++)); do echo "0x$i"; done; done | paste -sd,)
+declare -A mclass mlist
 mclass=([entry-swap]="value" [bound-low]="value" [bhs-case0]="value" [case-value]="value"
   [extra-reg]="reg" [nzcv]="nzcv" [sp]="sp" [simd]="simd")
-mfails=([entry-swap]=2 [bound-low]=1 [bhs-case0]=34 [case-value]=1 [extra-reg]=5 [nzcv]=75 [sp]=1
-  [simd]=1)
-mfirst=([entry-swap]=0 [bound-low]=0x4 [bhs-case0]=0x5 [case-value]=0x3 [extra-reg]=0 [nzcv]=0 [sp]=0x1
-  [simd]=0x3)
+mlist=([entry-swap]=0x0,0x1 [bound-low]=0x4 [bhs-case0]=oob [case-value]=0x3
+  [extra-reg]=0x0,0x1,0x2,0x3,0x4 [nzcv]=$nzl
+  [sp]=0x1 [simd]=0x3)
 m=$out/mut
 nm=0
 if cdriver "$m" && asm "$m/sw" && outs=$(link "$m" sw pie); then
@@ -480,12 +550,15 @@ if cdriver "$m" && asm "$m/sw" && outs=$(link "$m" sw pie); then
     grep -qx "done sw $((k - 1)) $c failed=0" "$m/run.log" ||
       bad "the twin of mutant $name did not complete with $c and no failure"
     grep -q "^FAIL sw $((k - 1)) " "$m/run.log" && bad "the twin of mutant $name fails"
-    grep -qx "done sw $k $c failed=${mfails[$name]}" "$m/run.log" ||
-      bad "mutant $name did not complete with $c and ${mfails[$name]} failures: $(grep "^done sw $k " "$m/run.log")"
-    grep -m 1 -E "^FAIL sw $k call " "$m/run.log" | grep -qE "^FAIL sw $k call [0-9]+ x=${mfirst[$name]} " ||
-      bad "mutant $name: the first failure is not at index ${mfirst[$name]}: $(grep -m 1 -E "^FAIL sw $k " "$m/run.log")"
-    got=$(grep -E "^FAIL sw $k call " "$m/run.log" | sed -E 's/^[^[]*\[([a-z0-9-]+)\].*/\1/' | sort -u | tr '\n' ' ' | sed 's/ $//')
-    [ "$got" = "${mclass[$name]}" ] || bad "mutant $name: the driver reports [$got], expected [${mclass[$name]}]"
+    want=${mlist[$name]}
+    [ "$want" = oob ] && want=$(sed -n "s/^oob sw=$k x=//p" "$m/run.log")
+    nf=$(tr ',' '\n' <<< "$want" | grep -c .)
+    grep -qx "done sw $k $c failed=$nf" "$m/run.log" ||
+      bad "mutant $name did not complete with $c and $nf failures: $(grep "^done sw $k " "$m/run.log")"
+    got=$(grep "^fails sw=$k " "$m/run.log")
+    [ "$got" = "fails sw=$k class=${mclass[$name]} x=$want" ] ||
+      bad "mutant $name: the driver reports '$got', expected [${mclass[$name]}] at $want"
+    grep -q "^fails sw=$((k - 1)) " "$m/run.log" && bad "the twin of mutant $name reports failures"
     nm=$((nm + 1))
   done
   [ $fail -eq "$f0" ] && echo "mut: $nm mutants, each failing exactly as expected, and their twins completing without a failure"
@@ -522,6 +595,11 @@ if asm "$e/edge" &&
         -Wl,--section-start=.eh_frame="$(printf '0x%x' $(($2 + 0x100000)))" \
         -o "$e/$1" "$e/edge.o" "$e/main.o" "$e/ref.o"
     }
+    # overflow_ok LOG J: LOG's diagnostics (diag) are exactly ld's PREL32 overflow at entry J and
+    # collect2's summary.
+    overflow_ok() {
+      [ "$(diag "$1")" = "(.rodata+$(printf '0x%x' $((4 * $2)))): relocation truncated to fit: R_AARCH64_PREL32 against \`.text'"$'\n'"collect2: error: ld returned 1 exit status" ]
+    }
     # pos: the largest entry at 2^31 - 4, then 2^31; neg: the smallest at -2^31, then -2^31 - 4.
     for side in pos neg; do
       if [ $side = pos ]; then R=$((0x10000000)); T=$((R + (1 << 31) - 4 - amax)); j=$jmax; v=$(((1 << 31) - 4)); T2=$((T + 4)); R2=$R
@@ -529,7 +607,7 @@ if asm "$e/edge" &&
       [ $((T % 4)) -eq 0 ] && [ $((R % 4)) -eq 0 ] || { bad "edge ($side): T $T or R $R not 4-aligned"; continue; }
       if edgelink "$side" $T $R; then
         python3 -I "$check" entry "$e/$side" 0 "$j" "$v" > "$e/$side.entry" || { bad "edge ($side):"; cat "$e/$side.entry"; }
-        python3 -I "$check" tables "$e/$side" "$e/sw.txt" on objdump > "$e/$side.check" 2>&1 || { bad "edge ($side): jump_check.py:"; head -5 "$e/$side.check"; }
+        python3 -I "$check" tables "$e/$side" "$e/sw.txt" "$e/cases.txt" on objdump > "$e/$side.check" 2>&1 || { bad "edge ($side): jump_check.py:"; head -5 "$e/$side.check"; }
         st=0; xrun "$e/$side.log" "$e/$side" || st=$?
         { [ $st -eq 0 ] && [ "$(cat "$e/$side.log")" = "edge: ok 13 checks" ]; } ||
           bad "edge ($side): the run (exit $st): $(head -2 "$e/$side.log")"
@@ -537,10 +615,17 @@ if asm "$e/edge" &&
       # 4 bytes further: exactly ld's PREL32 overflow at that entry, and no output.
       if edgelink "$side-over" $T2 $R2; then bad "edge ($side): .LJT0[$j] 4 bytes past $v links"
       else
-        want="(.rodata+$(printf '0x%x' $((4 * j)))): relocation truncated to fit: R_AARCH64_PREL32 against \`.text'"
         got=$(grep 'relocation truncated' "$e/$side-over.err")
-        [ "$(diag "$e/$side-over.err")" = "$want"$'\n'"collect2: error: ld returned 1 exit status" ] &&
-          [ ! -e "$e/$side-over" ] || { bad "edge ($side): ld's diagnostics 4 bytes past $v, expected only $want:"; diag "$e/$side-over.err" | head -5; }
+        overflow_ok "$e/$side-over.err" "$j" && [ ! -e "$e/$side-over" ] ||
+          { bad "edge ($side): ld's diagnostics 4 bytes past $v, expected only the overflow at entry $j:"; diag "$e/$side-over.err" | head -5; }
+        # 1 MiB further, every entry overflows: three diagnostics, which overflow_ok refuses.
+        if [ $side = pos ]; then T3=$((T2 + 0x100000)); R3=$R2; else T3=$T2; R3=$((R2 + 0x100000)); fi
+        if edgelink "$side-far" $T3 $R3; then bad "edge ($side): the link 1 MiB further succeeds"
+        else
+          [ "$(diag "$e/$side-far.err" | grep -c 'relocation truncated to fit: R_AARCH64_PREL32')" -eq 3 ] &&
+            ! overflow_ok "$e/$side-far.err" "$j" ||
+            { bad "edge ($side): the link 1 MiB further, three overflows, is not refused by the diagnostics check:"; diag "$e/$side-far.err" | head -5; }
+        fi
         [ $fail -eq 0 ] && nedge=$((nedge + 1)) && echo "edge ($side): .LJT0[$j] = $v links and runs ($(cat "$e/$side.log")); 4 bytes further, ld: $got"
       fi
     done

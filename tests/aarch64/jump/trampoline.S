@@ -11,7 +11,8 @@
  * halves of v8-v15, entered with jh_in[34..41]) into jh_out[34..41]. Every register a switch may
  * not write is then compared by driver.c. x19-x30, d8-d15 and sp are saved in jh_save, not on the
  * stack, so that a callee returning with sp moved is reported rather than fatal; they are
- * restored from there.
+ * restored from there. jh_entry[0] and jh_entry[1] receive the index (x0) and NZCV the callee is
+ * entered with, read back after they are set, so that driver.c counts the inputs actually run.
  */
 	.text
 	.p2align 2
@@ -40,6 +41,13 @@ jh_call:
 	ldp d14, d15, [x0, #320]
 	ldr x1, [x0, #240]
 	msr nzcv, x1
+	// What the callee is entered with, read back from the registers: NZCV now (nothing below
+	// sets the flags) and x0 as loaded (from the same jh_in[0] as the final load).
+	mrs x1, nzcv
+	adrp x2, jh_entry
+	add x2, x2, :lo12:jh_entry
+	ldr x3, [x0]
+	stp x3, x1, [x2]
 	ldr x30, [x9, #104]
 	ldr x29, [x0, #232]
 	ldp x27, x28, [x0, #216]
@@ -126,5 +134,11 @@ jh_out:
 	.size jh_save, 176
 jh_save:
 	.zero 176
+	.globl jh_entry
+	.hidden jh_entry
+	.type jh_entry, %object
+	.size jh_entry, 16
+jh_entry:
+	.zero 16
 
 	.section .note.GNU-stack,"",@progbits

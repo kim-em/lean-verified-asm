@@ -490,10 +490,11 @@ jobs:
         # with Bti.off and Bti.on, linked -no-pie, -pie -z text and in a -shared -z text library
         # called from a PIE, and run against GCC's C switch statements at every index in range
         # and at negative, 32-bit-aliasing and random 64-bit indices out of range; every register
-        # outside the declared clobbers, x30, sp, d8-d15 and (unchecked) NZCV kept, and the
-        # counts and tallies exact; no TEXTREL; jump_check.py reading every linked table entry
-        # from the ELF (each target in its own function, and bti j under Bti.on by a bit check
-        # and objdump); the entries at 2^31 - 4 and -2^31 linked and run, and 4 bytes further
-        # refused by ld with its PREL32 overflow; the mutants and self-tests that show each
-        # check fails.
+        # outside the declared clobbers, x30, sp, d8-d15 and (unchecked) NZCV kept, the counts
+        # exact and the inputs entered with checked; no TEXTREL; jump_check.py reading every
+        # linked table entry from the ELF (each table's length, each target its own case's or
+        # the default's label, decoded by objdump, and bti j under Bti.on by a bit check and
+        # objdump; no loader relocation, DT_RELR included, on a table); the entries at 2^31 - 4
+        # and -2^31 linked and run, and 4 bytes further refused by ld with exactly its PREL32
+        # overflow; the mutants and self-tests that show each check fails.
         run: tests/aarch64/jump-harness.sh quick 1

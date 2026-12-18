@@ -23,6 +23,8 @@ trampoline and `tests/aarch64/jump_check.py`) into `DIR`:
   `checkLandingPads` must refuse at every pad (a negative control for `jump_check.py`), printed
   unchecked;
 * `ref.c`: every switch as a C `switch` statement (`c_sw{k}`), the reference GCC compiles;
+* `cases.txt`: the case map, each switch's entries that are cases (the others are holes), from
+  which `jump_check.py` names the label each linked entry must reach;
 * `jump_cases.h`: the table the driver runs (kind, length, index and scratch registers);
 * `sw.txt`: the inventory, one line per switch, from which the script computes the calls and
   checks the driver must report and checks the directed shapes;
@@ -31,7 +33,8 @@ trampoline and `tests/aarch64/jump_check.py`) into `DIR`:
 * `edge/`: one bounds-checked switch (`edge.s`, `ref.c`) for the static links that put its
   table's farthest entry exactly at, and 4 bytes past, each end of the signed 32-bit range.
 
-The switches' case values and defaults are 64-bit; holes go to the default label. The index and
+Each table is followed by the label `.LJTE{k}` (`withEnd`), so that its length can be read from
+the linked ELF. The switches' case values and defaults are 64-bit; holes go to the default label. The index and
 scratch registers are drawn from `x0`–`x18`, which a leaf body may write.
 -/
 
@@ -115,6 +118,15 @@ def HSwitch.items (h : HSwitch) (bti : Bti) (k : Nat) (pads : Bool) :
   let items ← Frame.function { leaf := true } (fnName k) (← h.parts bti k pads)
   return items ++ [Item.label s!".Lend_{fnName k}"]
 
+/-- The label `.LJTE{k}` after table `k`'s last entry, so that `jump_check.py` reads every table's
+length from the linked ELF (its symbols `.LJT{k}` and `.LJTE{k}`). -/
+def endLabel (k : Nat) : String := s!".LJTE{k}"
+
+def withEnd (k : Nat) (secs : List Section) : List Section :=
+  match secs.reverse with
+  | s :: rest => (rest.reverse ++ [{ s with items := s.items ++ [Item.label (endLabel k)] }])
+  | [] => []
+
 /-- The program of the switches `hs`; `edit k items` rewrites switch `k`'s function and
 `editData k secs` its table (for the mutants). -/
 def program (bti : Bti) (hs : List HSwitch) (pads : Bool := true)
@@ -123,7 +135,7 @@ def program (bti : Bti) (hs : List HSwitch) (pads : Bool := true)
     Except String AArch64Asm.Program := do
   let fns ← hs.zipIdx.mapM fun (h, k) => return edit k (← h.items bti k pads)
   return { sections := [{ name := .text, items := fns.flatten }] ++
-             hs.zipIdx.flatMap (fun (h, k) => editData k (h.block bti k).dataSections)
+             hs.zipIdx.flatMap (fun (h, k) => withEnd k (editData k (h.block bti k).dataSections))
            symbols := hs.zipIdx.map fun (_, k) => fnSym (fnName k) }
 
 def decls (hs : List HSwitch) : List JumpTableDecl := hs.zipIdx.map fun (h, k) => h.decl k
@@ -169,23 +181,34 @@ def directed : List HSwitch :=
    ⟨sw .X0 .X3 [none, some 61, none, some 63, none] 64, false, "plain-holes"⟩,
    ⟨sw .X17 .X18 [some 70, some 71, some 72, some 73] 74, false, "plain-x17"⟩]
 
-def randSwitch (long : Bool) : Rand HSwitch := do
-  let i ← below regs.size
+/-- Random switch `k`. Its diversity is partly fixed by `k`, so that the script's minimums
+(`coverage`) hold for every seed: the index register is `x(k mod 19)` (the scratch register is
+random), every fourth switch is unchecked, every eighth has 41 to 600 entries (the others 1 to
+40), and of every five the first has a hole first, the second a hole last and the third no hole
+(the others a hole at random a quarter of the time). -/
+def randSwitch (k : Nat) : Rand HSwitch := do
+  let i := k % regs.size
   let j ← below (regs.size - 1)
   let idx := reg i
-  let tmp := reg (if j < i then j else j + 1)
-  let checked := (← below 4) != 0
-  let len := 1 + (← below (if long then 600 else 40))
+  let tmp := reg ((i + 1 + j) % regs.size)
+  let checked := k % 4 != 3
+  let r ← below 560
+  let len := if k % 8 == 7 then 41 + r else 1 + r % 40
   let mut cases := #[]
-  for _ in [0:len] do
+  for e in [0:len] do
     let h ← below 4
     let v ← randVal
-    cases := cases.push (if h == 0 then none else some v)
+    let hole := match k % 5 with
+      | 0 => e == 0 || (e != len - 1 && h == 0)
+      | 1 => e == len - 1 || (e != 0 && h == 0)
+      | 2 => false
+      | _ => h == 0
+    cases := cases.push (if hole then none else some v)
   let d ← randVal
   return ⟨{ idx, tmp, cases := cases.toList, dflt := d }, checked, "random"⟩
 
 def randSwitches (seed count : Nat) : List HSwitch :=
-  ((List.range count).mapM fun k => randSwitch (k % 8 == 7)) |>.run' (UInt64.ofNat (2 * seed + 1))
+  ((List.range count).mapM randSwitch) |>.run' (UInt64.ofNat (2 * seed + 1))
 
 /-! ## The C side -/
 
@@ -221,6 +244,14 @@ def header (hs : List HSwitch) (gen : String) : String :=
       s!"  \{{k}, {if h.checked then 1 else 0}, {h.sw.cases.length}, " ++
         s!"{regNum h.sw.idx}, {regNum h.sw.tmp}},\n") ++
     "};\n"
+
+/-- The case map, from the switches themselves (not the generated tables): switch `k`'s entries
+that are cases, so that `jump_check.py` can name the label each entry must reach (`.Lc{k}_{j}`
+for a case `j`, `.Ld{k}` for a hole). -/
+def caseMap (hs : List HSwitch) : String :=
+  String.join (hs.zipIdx.map fun (h, k) =>
+    let cs := h.sw.cases.zipIdx.filterMap fun (c, j) => c.map fun _ => toString j
+    s!"sw={k} cases={",".intercalate cs}\n")
 
 def inventory (hs : List HSwitch) (roles : Nat → String := fun _ => "") : String :=
   String.join (hs.zipIdx.map fun (h, k) => line h k (roles k) ++ "\n")
@@ -330,6 +361,7 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile s!"{dir}/ref.c" (refC hs gen)
   IO.FS.writeFile s!"{dir}/jump_cases.h" (header hs gen)
   IO.FS.writeFile s!"{dir}/sw.txt" (inventory hs)
+  IO.FS.writeFile s!"{dir}/cases.txt" (caseMap hs)
   -- The mutants, each after its twin.
   let mhs := mutants.flatMap fun (_, h, _, _) => [h, h]
   let role := fun k => match mutants[k / 2]? with
@@ -373,6 +405,7 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile s!"{dir}/edge/edge.s" s
     IO.FS.writeFile s!"{dir}/edge/ref.c" (refC [eh] s!"{gen} (edge)")
     IO.FS.writeFile s!"{dir}/edge/sw.txt" (inventory [eh])
+    IO.FS.writeFile s!"{dir}/edge/cases.txt" (caseMap [eh])
   return 0
 
 end A64JumpHarness
