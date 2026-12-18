@@ -388,15 +388,16 @@
     access agrees with C; default-visibility names are interposed (the executable before an
     earlier library) and protected and hidden ones are not; `dlsym` finds no hidden name; no
     `TEXTREL` and the right ELF kind on every output; `gen.o`'s bindings, visibilities and ELF
-    types; the interposers defined exactly where the inventories say, and the executable's
-    exported by every driver; `libgen.so` needs `liboth.so` and, among its own definitions,
-    exports exactly the default and protected ones, with their visibility and binding (besides
-    them exactly the accessors and helpers, by name), and no hidden weak reference; every
-    non-nullable call a `bl` (one `CALL26` in its accessor in `gen.o`); GOT and PLT relocations
-    exactly for the preemptible names (`GLOB_DAT`, and `JUMP_SLOT` for the functions the library
-    calls); a symbolic `ABS64` for every preemptible name (and also, bound locally, for
-    protected ones), and no relocation naming a hidden one (a defined hidden name's word is a
-    symbol-less `RELATIVE`), each `lx_ptrs` word checked at its own entry; each run's check
+    types; every fixture symbol's provider pinned (the interposers, the weak definitions and the
+    fixed externals), and the executable's definitions exported by every driver; `libgen.so`
+    needs `liboth.so` and, among its own definitions, exports exactly the default and protected
+    ones, with their visibility and binding (besides them exactly the accessors and helpers, by
+    name), and no hidden weak reference; every lowering choice (GOT or direct, `bl` or the
+    nullable call) pinned by `gen.o`'s relocations, accessor by accessor; GOT and PLT
+    relocations exactly for the preemptible names (`GLOB_DAT`, and `JUMP_SLOT` for the functions
+    the library calls); a symbolic `ABS64` for every preemptible name (and also, bound locally,
+    for protected ones), and no relocation naming a hidden one (a defined hidden name's word is
+    a symbol-less `RELATIVE`), each `lx_ptrs` word checked at its own entry; each run's check
     count equal to one computed from the inventories, which are checked against `gen.o` and
     pinned for variant 0; the protected copy-relocation and canonical-PLT links refused by `ld`
     with its exact diagnostic (`-no-pie`) or agreeing (`-pie`). CI step "AArch64: PIC and

@@ -476,8 +476,12 @@ def main_c (v : Variant) : String :=
 /-- C programs that refer directly to a protected data symbol (`data`), or take the address of
 a protected function (`func`), of the library that nothing interposes: an executable then needs
 a copy relocation or a canonical PLT entry, which the library's own direct references would
-miss. The linker must reject them (as AArch64's `ld` does, step 19.0), or the accesses must
-agree (the program exits 0). -/
+miss. The script links each program twice, with a separate verdict for each mode (no outcome
+stands in for the other). Linked `-no-pie`, `ld` must refuse it with "copy relocation against
+non-copyable protected symbol" naming the symbol (step 19.0's probes); a link that succeeds is
+a failure, even if the program would agree. Linked `-pie`, where GCC's code reaches the symbol
+through the GOT, it must link (a PIE, without `TEXTREL`) and run to the marker `lx-prot ok NAME`,
+which it prints only after its accesses agree with the library's. -/
 def protC (v : Variant) (k : Kind) : Option String :=
   (v.own.find? fun o => o.kind == k && o.vis == .«protected» && o.interp == .none).map fun o =>
     let n := o.name

@@ -2334,10 +2334,13 @@ The checks:
 * `gen.o` defines each own name with its binding, visibility and ELF type (`OBJECT` for data,
   `FUNC` for a function), and has each undefined weak reference undefined, weak and with its
   visibility;
-* the interposers and the weak names' definitions are where the lists say: `main.c` defines
-  exactly the own names the executable interposes on and the weak names defined there,
-  `libint.so` exactly the own names it interposes on, `liboth.so` exactly the weak names
-  defined there; and each linked executable exports the executable's ones (the `-no-pie` and
+* every fixture symbol's provider is pinned: the global definitions of each C fixture are
+  exactly those the lists and the fixed externals put there. `main.c` has the own names the
+  executable interposes on, the weak names defined there, `lx_exe_data`, `lx_exe_fn` and
+  `main`. `libint.so` has the own names it interposes on and `lx_int_present`. `liboth.so` has
+  the weak names defined there, `lx_oth_data` and `lx_oth_fn`. `liblate.so` has `lx_late`.
+  `libgen.so`'s undefined `lx_` names are exactly the fixed externals and the default weak
+  references. Each linked executable exports the executable's definitions (the `-no-pie` and
   `-pie` drivers with `--export-dynamic-symbol`), so the loader sees an interposer even of a
   protected or hidden name, which the library must not reach;
 * `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and among its own definitions exactly
@@ -2345,10 +2348,18 @@ The checks:
   (besides those, it exports exactly `lx_ptrs`, the accessors by their names derived from the
   lists, the lazy-binding probe, each with its type, and the section symbols AArch64's `ld`
   adds);
-* every call that is not to a nullable name is a `bl` at its call site: `gen.o`'s branch
-  relocations are exactly one `R_AARCH64_CALL26` against each own function, `lx_exe_fn`,
-  `lx_oth_fn` and `strlen`, inside that name's call accessor (a `JUMP_SLOT` alone does not
-  show it, since `ld` makes one for a function loaded from the GOT too). A hidden undefined weak reference is neither a dynamic symbol nor relocated
+* every lowering choice `CodeModel` makes is pinned in `gen.o`: its `.text` relocations are
+  exactly the accessors' sequences, each inside its accessor and in order, as the script
+  derives them from the lists. An indirect name (a preemptible own one, an import, a weak
+  reference, `strlen`) is reached through its GOT slot (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`).
+  A protected or hidden own name is reached directly: `ADR_PREL_PG_HI21`, then
+  `ADD_ABS_LO12_NC` for an address, or `LDST64_ABS_LO12_NC` or `ADD_ABS_LO12_NC` for an
+  aligned or unaligned load (variant 0 must have both). A call is a `bl` (`CALL26`), except to
+  a weak reference, which uses the nullable sequence through its GOT slot. A `JUMP_SLOT` or a
+  `RELATIVE` alone does not show the lowering, since `ld` makes one for a GOT-loaded function
+  and fills a GOT slot of a hidden name too. `gen.o`'s `.data` relocations are exactly
+  `lx_ptrs`' `ABS64` words, in order;
+* a hidden undefined weak reference is neither a dynamic symbol nor relocated
   against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
   `GLOB_DAT`;
 * `libgen.so`'s dynamic relocations. GOT and PLT relocations are exactly for the preemptible
