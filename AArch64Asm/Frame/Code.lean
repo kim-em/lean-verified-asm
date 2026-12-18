@@ -61,7 +61,11 @@ label with an addend, not a literal or `.`-relative displacement, and no other k
 since a non-`.L` label can be preempted or replaced at link time while `as` keeps no `.L` name
 in the symbol table); no data (`Directive.byteArray`, `Directive.word`) is in a code part, since
 data executed as code would bypass the other rules; no `br`, `ret`, `retaa` or `retab` is in a
-code part (the body leaves only through the generated epilogues); no CFI directive is in a code
+code part (the body leaves only through the generated epilogues), except a `br` in a `dispatch`
+part, a code part that declares the labels its `br`s reach (a jump table's cases,
+`Jump.tablePart`): each declared target must be a `.L` label defined in the body, as a direct
+branch's must, and `FunctionContract` requires that every `br` of the body lands on one
+(`BodyInv`); no CFI directive is in a code
 part, so the row at each generated epilogue is the one `Geometry` predicts; and in a leaf
 configuration no call (`isCall`: `bl`, `blr`, `blr` of a TLS descriptor) is in the body. A code part is a
 `Fragment`, a list of Kraken directives, so it cannot switch section or hold the core's
@@ -515,13 +519,23 @@ label.) -/
 inductive FnPart where
   | code (f : Fragment)
   | earlyReturn
+  /-- A code part whose register branches `br` reach the labels `targets`, each a `.L` label
+  defined in the body (a jump table's dispatch, `Jump.tablePart`); its other directives are
+  checked as a code part's. -/
+  | dispatch (f : Fragment) (targets : List Kraken.Label)
 
 namespace FnPart
 
 /-- The labels a part defines. -/
 def labels : FnPart → List Kraken.Label
-  | .code f => f.prog.filterMap fun | .label l => some l | _ => none
+  | .code f | .dispatch f _ => f.prog.filterMap fun | .label l => some l | _ => none
   | .earlyReturn => []
+
+/-- The labels the body's `br`s may reach: the declared targets of its `dispatch` parts. -/
+def brTargets : List FnPart → List Kraken.Label
+  | [] => []
+  | .dispatch _ ts :: ps => ts ++ brTargets ps
+  | _ :: ps => brTargets ps
 
 /-- The direct branch target of an instruction (`b`, `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`),
 if it is one. -/
@@ -533,6 +547,11 @@ def branchTarget? : Instr → Option ConstExpr
 /-- The instruction leaves the function by a register: `br`, `ret`, `retaa`, `retab`. -/
 def isReturn : Instr → Bool
   | ⟨_, .BR _⟩ | ⟨_, .RET _⟩ | ⟨_, .RETA _⟩ => true
+  | _ => false
+
+/-- The instruction is a register branch `br` (allowed in a `dispatch` part). -/
+def isBr : Instr → Bool
+  | ⟨_, .BR _⟩ => true
   | _ => false
 
 /-- The registers `x19`–`x30`, with their names: the CIE gives each the same-value rule. -/
@@ -577,28 +596,33 @@ def callProblem (cx : Ctx) (d : Kraken.AArch64.Directive) : Kraken.AArch64.Const
     else none
   | _ => some s!"a call whose target is not exactly a label: {Print.directive d}"
 
+/-- Why a branch to the label `l` breaks the body's obligations: it must be a `.L` local label
+that the body defines. `what` names the branch in the message. -/
+def targetProblem (cx : Ctx) (what : String) (l : Kraken.Label) : Option String :=
+  if !Names.isLocalLabel l then
+    some s!"a branch to {l}, which is not a .L local label: {what}"
+  else if !cx.defs.contains l then
+    some s!"a branch to {l}, which the body does not define: {what}"
+  else none
+
 /-- Why a directive of a code part breaks the body's obligations (see the module docstring),
-in the context `cx`; `none` if it does not. -/
-def directiveProblem (cx : Ctx) : Kraken.AArch64.Directive → Option String
+in the context `cx`; `none` if it does not. With `br` (a `dispatch` part), a `br` is allowed. -/
+def directiveProblem (cx : Ctx) (br : Bool := false) : Kraken.AArch64.Directive → Option String
   | .byteArray _ => some "data (raw bytes) in a code part"
   | .word n _ => some s!"data (a {n}-byte word) in a code part"
   | .label _ => none
   | d@(.instr i) =>
     let w := Writes.ofInstr i
     if cx.leaf && isCall d then some s!"a call in a leaf function: {Print.directive d}"
-    else if isReturn i then some s!"a return or register branch in the body: {Print.directive d}"
+    else if isReturn i && !(br && isBr i) then
+      some s!"a return or register branch in the body: {Print.directive d}"
     else if w.sp then some s!"a write to sp in the body: {Print.directive d}"
     else if let some (_, n) := cx.keep.find? (w.xregs.contains ·.1) then
       some s!"a write to {n}, which the body must keep: {Print.directive d}"
     else if let ⟨_, .BL t⟩ := i then callProblem cx d t
     else match branchTarget? i with
       | none => none
-      | some (.label l) =>
-        if !Names.isLocalLabel l then
-          some s!"a branch to {l}, which is not a .L local label: {Print.directive d}"
-        else if !cx.defs.contains l then
-          some s!"a branch to {l}, which the body does not define: {Print.directive d}"
-        else none
+      | some (.label l) => targetProblem cx (Print.directive d) l
       | some _ =>
         some s!"a branch whose target is not exactly a label of the body: {Print.directive d}"
 
@@ -614,6 +638,13 @@ def problem? (cx : Ctx) : FnPart → Option String
     | none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
     | none, [] => none
   | .earlyReturn => none
+  | .dispatch f ts =>
+    if ts.isEmpty then some "a dispatch part with no targets"
+    else match ts.findSome? (targetProblem cx "a dispatch target"),
+        f.prog.findSome? (directiveProblem cx (br := true)), f.cfi with
+    | some e, _, _ | none, some e, _ => some e
+    | none, none, (_, d) :: _ => some s!"a CFI directive in a code part: {VerifiedAsm.Print.cfi d}"
+    | none, none, [] => none
 
 /-- The labels a body defines. -/
 def bodyLabels (parts : List FnPart) : Std.HashSet Kraken.Label :=
@@ -649,7 +680,7 @@ def function (cfg : FrameConfig) (name : String) (parts : List FnPart) :
     if let some e := p.problem? cx then throw s!"Frame.function {name}: {e}"
   let early := (g.epilogueFrag (last := false)).items
   let body := parts.foldl (init := (#[] : Array Item)) fun acc p => match p with
-    | .code f => f.items.foldl Array.push acc
+    | .code f | .dispatch f _ => f.items.foldl Array.push acc
     | .earlyReturn => early.foldl Array.push acc
   return [Item.kraken (A := aarch64) (.label name), .cfi .startproc] ++ g.enter.items ++
     body.toList ++ g.epilogueFrag.items ++ [.cfi .endproc]

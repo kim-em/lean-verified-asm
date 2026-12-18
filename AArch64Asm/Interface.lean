@@ -592,7 +592,10 @@ def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
 `l`'s section at the layout `L` (from its start to its end, inclusive), so that it is in the
-window the code model guarantees for the section, and for a weak definition `|a|` is also at
+window the code model guarantees for the section (for a PC-relative data word, `l - . + a`, only
+`l` itself: its value is a difference, which the link checks against the field, and a jump
+table's entry `.Lcase_k + 4k - .` puts `l + a` past the end of `l`'s section when `.Lcase_k`
+is near it, with `4k` cancelled by the place, `.LJT + 4k`), and for a weak definition `|a|` is also at
 most `Check.addendBound` (a strong definition in another object replaces it, and `as` writes the
 relocation against the symbol, so the address follows that definition: black box); to a common
 symbol (which has no label),
@@ -604,7 +607,8 @@ def addendIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   let a := r.addend
   match L.labels[r.sym]? with
   | some (ls, o) =>
-    let off : Int := (o : Int) + a
+    let pcRel := r.field matches .data true _
+    let off : Int := if pcRel then (o : Int) else (o : Int) + a
     let size := L.sizes.getD ls 0
     if off < 0 || off > size then
       some s!"the address {repr r.sym}{AArch64.addendText a} is at offset {off} of section {ls}, \
