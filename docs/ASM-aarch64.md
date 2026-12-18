@@ -6,7 +6,7 @@ This document is the AArch64 part of the guide for backend authors: what `--targ
 checker, code and link models, the JSON format and the CLI that every target shares. Read that
 first. The x86-64 part is [`ASM-x86_64.md`](ASM-x86_64.md).
 
-**Status: milestone 16 complete.** A backend can build an AArch64 program of integer
+**Status: milestone 17 complete.** A backend can build an AArch64 program of integer
 instructions (in Lean, or as JSON for the CLI), have it checked and its out-of-range
 conditional branches relaxed, and get GNU `as` source for it. The output assembles with
 `as --fatal-warnings`. The end-to-end fixtures (`tests/aarch64/e2e/`) also link with C built by
@@ -21,16 +21,27 @@ GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch6
   sequences;
 - the data and link oracles, with the ELF hygiene checks.
 
-See "Code models on AArch64" and "The AArch64 link model". Linking is not guaranteed for every
-checked program. Some conditions are only the final link's: for example the ±4 GiB reach of an
-`adrp`, which only the final layout fixes, and which GNU `ld` does not check for
-`ADR_GOT_PAGE`. The range theorem takes each one as a stated hypothesis.
+Frames and calls, for integer code:
+- AAPCS64 frames (`Frame.function`, with the frame record, the callee-saved registers,
+  realignment, early returns and the CFI), with the body's control-flow obligations checked;
+- the frame, call and `va_start` contracts, stated (their proofs are milestone 19's), and a
+  block-invariants test that runs the prologue, the epilogues, the general-purpose save code
+  and `va_start` in Kraken's semantics;
+- the AAPCS64 classifier for integer, pointer and non-HFA composite arguments and results,
+  and `va_start`, both checked against GCC's probe tables;
+- the frames harness, and the calls and varargs harness with the milestone's acceptance test.
 
-What AArch64 does not have yet: frames, CFI and calls as building blocks (17; the AAPCS64
-argument classifier is there, [`CALLS.md`](CALLS.md), "AAPCS64 calls"), floating point
-(18), the other building blocks, the encoder's inverse theorem and the PIC and interposition
-harnesses (19), atomics and TLS (20), BTI, PAC-ret and the stack protector (21), and the direct
-object writer and the peephole pass (22); see "What is not there yet".
+See "Code models on AArch64", "The AArch64 link model", "Frames on AArch64" and "Calls and
+varargs on AArch64". Linking is not guaranteed for every checked program. Some conditions are
+only the final link's: for example the ±4 GiB reach of an `adrp`, which only the final layout
+fixes, and which GNU `ld` does not check for `ADR_GOT_PAGE`. The range theorem takes each one as
+a stated hypothesis.
+
+What AArch64 does not have yet: floating point, HFAs and the FP/SIMD save area (18); the proofs
+of the frame and call contracts, the other building blocks, the encoder's inverse theorem and
+the PIC and interposition harnesses (19); atomics and TLS (20); stack-clash probes, the dynamic
+stack, BTI, PAC-ret and the stack protector (21); and the direct object writer and the peephole
+pass (22). See "What is not there yet".
 
 | Module | Contents |
 |---|---|
@@ -46,7 +57,9 @@ object writer and the peephole pass (22); see "What is not there yet".
 | `AArch64Asm.Json.*` | the instruction codec and its round trip (see "JSON on AArch64") |
 | `AArch64Asm.Driver` | `AArch64Asm.backend`, the CLI's AArch64 backend (see "The AArch64 backend of the CLI") |
 | `AArch64Asm.Feasibility.*` | the three feasibility theorems of milestone 14 (see "The feasibility theorems") |
-| `AArch64Asm.Call.Classify`, `AArch64Asm.Call.Properties` | the AAPCS64 argument classifier for integer, pointer and non-HFA composite arguments and results (`classify`; FP and HFAs refused until milestone 18) and its proved properties ([`CALLS.md`](CALLS.md), "AAPCS64 calls") |
+| `AArch64Asm.Clobbers`, `AArch64Asm.Guarded`, `AArch64Asm.Linked` | the clobber sets and `AArch64Asm.machine`, its `GuardedMachine` and `ResolverMachine` instances, `Fragment`, `Verified` and `Linked` ([`ASM.md`](ASM.md), "Verified fragments") |
+| `AArch64Asm.Frame.Config`, `Frame.Layout`, `Frame.Code`, `Frame.Spec` | the AAPCS64 frame: the description, the geometry and its theorems, the frame code and CFI, `Frame.function`, and the stated contracts (see "Frames on AArch64") |
+| `AArch64Asm.Call.Classify`, `Call.Properties`, `Call.Start`, `Call.Varargs` | the AAPCS64 argument classifier for integer, pointer and non-HFA composite arguments and results (`classify`; FP and HFAs refused until milestone 18), its proved properties, and `va_start` (see "Calls and varargs on AArch64") |
 
 Instructions, registers, operands and constant expressions are Kraken's AArch64 AST
 (`Kraken.AArch64.Instr`, `Operation`, `AddrExpr`, `ConstExpr`, …), unchanged. `AArch64Asm`
@@ -1997,15 +2010,22 @@ and the oracle does not.
   `CheckedProgram.relocs_ok` (`Wf`, `SmallModel`) proved, its premises about each fixup and its
   conclusion evaluated, and one application of the theorem as a proof (see "The range
   theorem");
-* `tests/A64JsonTests.lean`: the codec (see "JSON on AArch64").
+* `tests/A64JsonTests.lean`: the codec (see "JSON on AArch64");
+* `tests/A64FrameTests.lean` and `tests/A64BlockInvariantsTests.lean`: the frames (see "Frames on
+  AArch64", "Tests and the frames harness");
+* `tests/A64CallTests.lean`, `tests/A64VarargsTests.lean` and `tests/A64AbiTsvTests.lean`: the
+  classifier, `va_start` and the probe tables (see "Calls and varargs on AArch64").
 
 **The printer** (`tests/aarch64/printed.sh`, step "AArch64: printed programs assemble"). `lake
-exe a64-printed` prints four hand-built programs of `tests/A64ProgramTests.lean`: `forms`
+exe a64-printed` prints the hand-built programs of `tests/A64ProgramTests.lean`: `forms`
 (representative encodable forms, one or more per constructor of Kraken's `Operation` but the
 refused ones; not every form `instrIssues` accepts, since a W index with `uxtx` passes it and is
 the encoder's to refuse), `pauthForms` (`retaa`/`retab` after `.arch_extension pauth`),
-`aligned` (data then explicit alignment in code), and `sample` (CFI, line information,
-comments, code alignment and every data-word shape); `as --fatal-warnings` must assemble each to an AArch64 object whose `.text`
+`gotForms` (the GOT forms), `aligned` (data then explicit alignment in code) and `sample` (CFI,
+line information, comments, code alignment and every data-word shape), and with them `frames`
+(`Frame.function`'s output for configurations of every frame shape, from
+`tests/A64FrameTests.lean`) and `varargs` (every shape of `va_start`'s code, from
+`tests/A64VarargsTests.lean`); `as --fatal-warnings` must assemble each to an AArch64 object whose `.text`
 has exactly the expected size, with each of its labels at the offset the core's layout gives it
 and each of its bytes mapped as code or data (`$x`, `$d`) as the layout says.
 
@@ -2284,28 +2304,51 @@ AArch64 cross toolchain and QEMU.
 
 ## Frames on AArch64
 
-Milestone 17 builds AAPCS64 frames in the same three layers as x86-64's (`docs/FRAMES.md`): a
-declarative description, a layout from which everything else is generated, and the code, CFI
-and contracts over it. Step 17.3 adds the first two; the frame code and the CFI (17.4), the
-contracts (17.5) and `va_start` (17.7, `Geometry.vaOps`) read the layout's `Geometry` and recompute
-no address.
+AAPCS64 frames are built in the same three layers as x86-64's ([`FRAMES.md`](FRAMES.md)): a
+declarative description, a layout from which everything else is generated, and the code, the
+CFI and the contracts over it. The prologue, the epilogue, the CFI, `va_start` ("Calls and
+varargs on AArch64") and the contracts all read the layout's `Geometry`, and none recomputes an
+address. This section covers static frames for integer code: the dynamic area, `alloca`, the
+stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's, and the saves of
+`d8`–`d15` milestone 18's.
+
+| Module | Contents |
+|---|---|
+| `AArch64Asm.Frame.Config` | `CalleeSaved` (`x19`–`x28`), the DWARF numbers `dwarfSp`, `dwarfFp`, `dwarfLr`, and `FrameConfig` |
+| `AArch64Asm.Frame.Layout` | the derived flags, the sizes, the five shapes, `Geometry`/`geometry`, `FrameLayout`/`layout`, `FrameConfig.check` and `CheckedFrameConfig`, and the layout theorems |
+| `AArch64Asm.Frame.Code` | `Frame.enter`, `leave`, `epilogue`, `FnPart`, `FnPart.ok` and `Frame.function`, with the CFI |
+| `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts, stated |
+
+### The description and the geometry
 
 **The description** (`AArch64Asm.Frame.Config`). `FrameConfig` extends the core's `FrameDesc`
-over `CalleeSaved` (`x19`–`x28`) with `start : Option Varargs.Start`, the named parameters of a
-variadic function (`AArch64Asm.Call.Start`: NGRN and the named stack arguments' size), which
-sizes the general-purpose save area. `x29` and `x30` are saved together as the frame record, in
-every function with a frame pointer or that makes calls. There is no red zone, and
-`FrameConfig.check` refuses a dynamic area, `alloca` and the stack protector (milestone 21),
-slot alignments above a page, an NGRN above 8, named stack arguments that are not a multiple
-of 8 bytes, and frames of 2 GiB or more with their realignment gap.
+([`ASM.md`](ASM.md), "Frames and calls in the core") over `CalleeSaved` with
+`start : Option Varargs.Start`, the named parameters of a variadic function
+(`AArch64Asm.Call.Start`: NGRN and the named stack arguments' size), which sizes the
+general-purpose save area; `FrameConfig.ofSignature` sets it from a `Signature`. `x29` and `x30`
+are not `CalleeSaved`: they are saved together as the frame record, in every function with a
+frame pointer or that makes calls. There is no red zone. `FrameConfig.check` refuses a dynamic
+area, `alloca` and the stack protector (milestone 21), slot alignments above a page, an NGRN
+above 8, named stack arguments that are not a multiple of 8 bytes, and frames of 2 GiB or more
+with their realignment gap (`N + realignMax ≥ 2^31`). `FrameConfig.checked` gives a
+`CheckedFrameConfig`, which the emitters take.
 
-**The geometry** (`AArch64Asm.Frame.Layout`). From the entry `sp` `E` (the CFA) down: the
-general-purpose save area (`x_NGRN`–`x7`, ending at the CFA), the saved registers in register
-order, padding to 16, the frame record, then the body area: its outgoing-argument slots at its
-bottom, where `sp` points, and the locals above them, rounded up to 16 (`A_b`). The save area
-and record take `P` bytes (at most 160) and the frame `N = P + A_b`. Over-aligned slots force a
-frame pointer and realign `sp` after the saves, leaving a gap of at most `2^k − 16` bytes
-(`realignMax`). Five shapes cover every frame, and `shape_spec` gives their conditions:
+**The geometry** (`AArch64Asm.Frame.Layout`). The derived flags are `fp := framePointer ||
+overAligned`, `record := fp || !leaf` and `realign := overAligned`. From the entry `sp` `E` (the
+CFA) down: the general-purpose save area (`x_NGRN`–`x7`, `G = 8 × (8 − NGRN)` bytes ending at the
+CFA), the saved registers (in register order from lower to higher addresses, so the highest
+register is nearest the CFA) and padding to 16. In `twoStep` and `realigned` the frame record
+comes next, then, in `realigned`, the realignment gap, then the body area, whose bottom is the
+body's `sp` (`B`); `empty` and `noRecord` have no record (`areas` gives it size 0), so the body
+area follows the padding. In `onePush` the record is at `B` and the body area starts at
+`B + 16` (`bodyBase`); `areas` lists each shape's parts from `B` up. The body
+area holds its outgoing-argument slots at its bottom and the locals above them, each at the
+next multiple of its alignment, rounded up to 16 (`A_b`). The outgoing extent `out`
+is the end of the `outgoingArgs` slots; a consumer gives one such slot, as large as the largest
+`CallLayout.stackSize` of the calls the body makes. The save area and the record take `P` bytes
+(at most 160) and the frame `N = P + A_b`. Over-aligned slots force a frame pointer and realign
+`sp` after the saves, leaving a gap of at most `2^k − 16` bytes (`realignMax`). Five shapes
+cover every frame, and `shape_spec` gives their conditions:
 
 | Shape | When | Prologue |
 |---|---|---|
@@ -2316,39 +2359,55 @@ frame pointer and realign `sp` after the saves, leaving a gap of at most `2^k �
 | `realigned` | an over-aligned slot | as `twoStep`, then `x16 = sp − A_b` (`mov x16, sp` when `A_b = 0`) and `and sp, x16, #-2^k` |
 
 `add x29, sp, #0` follows the saves when there is a frame pointer, so `x29` points at the record.
+The epilogue undoes the prologue: `realigned` starts with `add sp, x29, #0`, and `onePush` ends
+with `ldp x29, x30, [sp], #N`.
 An adjustment of `sp` by a constant (`Adjust`) is one 12-bit immediate, a shifted immediate and
 a second one below `2^24`, or `movz`/`movk x16` and an extended-register `sub`/`add` above.
 `Geometry.prologue` and `epilogue` list the instructions that move `sp` or set `x29` (`Step`),
 each with its operands (the realignment's `Step.realign a k` holds the `x16` computation and
 the mask), and `cfaAt`/`cfaLeaveAt` the CFA after each, so the frame code lowers `Geometry`
-without going back to the configuration. The slots are indexed and split into outgoing and
-local once; the outgoing extent, the body's end and the slot offsets (one tail-recursive pass)
-all come from that one partition, and `geometry` computes the sizes once and builds the shape and the steps
-from them, so neither its construction nor its functions (`slotOff`, `bodyFromE`, `gap`,
-`cfaAt`, …) walk the slots more than once. `Geometry.start` carries a variadic function's NGRN
-and named stack size, which `va_start` needs.
+without going back to the configuration. The record, the saves and the general-purpose save
+area are placed relative to `E` (`recordFromE`, `saveSlots`, `gpSlot`), because in a realigned
+frame their distance from the body's `sp` depends on `E` through the gap; the slots are placed
+relative to the body's base (`bodyBase`, `slotOff`). `geometry` is linear in the slots:
+it makes a fixed number of passes over them (the largest alignment, the partition into
+outgoing and other slots, their extents and the offset table), and its functions (`slotOff`,
+`bodyFromE`, `gap`, `cfaAt`, …) close over the results and never walk the slots again. `Geometry.start`
+carries a variadic function's NGRN and named stack size, which `va_start` needs. `Frame.layout`
+gives a consumer the shape, the flags, the saves, the frame's size and each slot's offset from
+`sp` in the body (`FrameLayout`).
 
-The layout's theorems hold for every configuration (the module docstring lists them): the
-slots are disjoint, aligned (from the body's `sp`, for every 16-aligned `E`) and inside the body
-area, the outgoing area at its bottom; `sp` is 16-byte aligned after every step of the prologue
-and the epilogue, which undoes the prologue exactly, no upward move passing the entry `sp`
-(`epilogue_returns`); the record push and pop, the
-save offsets, every adjustment and the realignment mask (`realignMask_encodable`, for every
-`5 ≤ k ≤ 12`) are encodable; the areas tile `[B, E)` (`areas_disjoint`);
-the realignment gap is at most `realignMax`, which is reached; no address of the frame wraps;
-and `check_static` says exactly what the check accepts. `tests/A64FrameTests.lean` pins the
-numbers for each shape. There is no stack-clash probing: a static frame of 4 KiB or more is
-allocated without probes (milestone 21).
+The layout's theorems (the module docstring lists them) hold for every configuration, under
+the hypotheses noted: the slots are disjoint, aligned (from the body's `sp`, for every 16-aligned `E`) and inside the body
+area, the outgoing area at its bottom (`slots_disjoint`, `slot_aligned`, `slot_addr_aligned`,
+`slot_within`, `outgoing_first`, `slot_ge_out`); `sp` is 16-byte aligned after every step of
+the prologue and the epilogue (`prologue_aligned`, `epilogue_aligned`, `realign_aligned`), and
+the epilogue undoes the prologue exactly, no upward move passing the entry `sp`
+(`epilogue_returns`); the record push and pop and the save offsets are encodable
+(`push_imm_ok`, `save_offsets_ok`), so is every adjustment below `2^64` (`alloc_encodable`; a
+checked configuration's are below `2^31`), and so is the realignment mask for `5 ≤ k ≤ 12`
+(`realignMask_encodable`), the range the check's page limit leaves an over-aligned slot; for
+`N ≤ E`, the areas tile `[B, E)` (`areas_disjoint`); for a 16-aligned `E` with `N ≤ E`, the
+realignment gap is at most `realignMax`, which is reached (`realignGap_le`,
+`realignGap_max`); for a 16-aligned `E` with `N + realignMax + e ≤ E`, no address of
+`[B − e, E)` wraps (`noWrap`), a condition on the entry `sp` that no check of the
+configuration can give, and which the contracts take as a hypothesis; and `check_static` says
+exactly what the check accepts. `tests/A64FrameTests.lean` pins the numbers for each shape.
 
-**The frame code and the CFI** (`AArch64Asm.Frame.Code`, step 17.4). `Frame.enter c` and
-`Frame.leave c` (for a `CheckedFrameConfig`) are fragments built from `geometry c.cfg` alone:
-each step of `Geometry.prologue` and `epilogue` is lowered to its instructions (`stepProg`:
-`pushProg`, `allocProg`, `realignProg`, `deallocProg`, `popProg`, `add x29, sp, #0` and
-`add sp, x29, #0`), the saved registers are stored after the first step and reloaded before
-the last, in pairs (`stp`/`ldp`, an odd last one with `str`/`ldr`) at their `saveSlots` from
-`sp = E − storeDepth`, and a variadic function's `x_NGRN`–`x7` are stored likewise
-(`gpSaveProg`). For example, a `twoStep` frame with a frame pointer, `x19`–`x22` and a body of
-`0x12340` bytes is
+**No stack-clash guarantee.** There is no stack-clash probing: a static frame of 4 KiB or more is
+allocated without probes, and a frame larger than the guard region can skip it. Probing comes
+with the dynamic area in milestone 21.
+
+### The frame code and the CFI
+
+`Frame.enter c` and `Frame.leave c` (for a `CheckedFrameConfig`) are fragments built from
+`geometry c.cfg` alone (`AArch64Asm.Frame.Code`): each step of `Geometry.prologue` and
+`epilogue` is lowered to its instructions (`stepProg`: `pushProg`, `allocProg`, `realignProg`,
+`deallocProg`, `popProg`, `add x29, sp, #0` and `add sp, x29, #0`), the saved registers are
+stored after the first step and reloaded before the last, in pairs (`stp`/`ldp`, an odd last
+one with `str`/`ldr`) at their `saveSlots` from `sp = E − storeDepth`, and a variadic
+function's `x_NGRN`–`x7` are stored likewise (`gpSaveProg`). For example, a `twoStep` frame
+with a frame pointer, `x19`–`x22` and a body of `0x12340` bytes is
 
     stp x29, x30, [sp, #-48]!      .cfi_def_cfa_offset 48; .cfi_offset 29, -48; .cfi_offset 30, -40
     stp x19, x20, [sp, #16]        .cfi_offset 19, -32; .cfi_offset 20, -24
@@ -2371,14 +2430,21 @@ the allocation and deallocation of a frame with a frame pointer emit none. The r
 `.cfi_offset 29`/`30` after its push and `.cfi_restore` after its reload, every saved register
 `.cfi_offset` after its store and `.cfi_restore` after its reload; the general-purpose save area
 gets no rule. `Frame.epilogue c (last := false)` brackets the epilogue and its `ret` with
-`.cfi_remember_state`/`.cfi_restore_state`. The prologue clobbers `sp`, `x16` and, with a
-record, `x29` (`enterClobbers`); the epilogue `sp`, `x16`, `x29` and `x30` with a record, and
-every saved register (`leaveClobbers`). Neither writes `x0`–`x8`, uses `x17` or `x18`, or sets
-NZCV. The pieces they are built from (each step's code, the saves and the reloads, and
-`Geometry.enterFrag`/`leaveFrag`) are `Fragment`s too, each with the clobbers of exactly the code
-it holds.
+`.cfi_remember_state`/`.cfi_restore_state`. CFI correctness is tested, not proved: by the CFI
+rows of `tests/A64FrameTests.lean`, the block-invariants test and `check_cfi.py` (below).
 
-**Functions** (`Frame.function cfg name parts`). The body is a list of `FnPart`s, `code f` and
+The public fragments' clobbers are what they *may* change, a conservative summary: the
+prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's
+`sp`, `x16`, `x29` and `x30` with a record, and every saved register (`leaveClobbers`), even
+where the code writes fewer (an empty frame moves no register; the prologue of a frame with a
+record and no frame pointer never sets `x29`, though the epilogue's pop of the record does). Neither writes `x0`–`x8`, uses `x17` or `x18`, or sets NZCV.
+The pieces they are built from (each step's code, the saves and the reloads, and
+`Geometry.enterFrag`/`leaveFrag`) are `Fragment`s too, each with the clobbers of exactly the
+code it holds.
+
+### Functions and the body's obligations
+
+`Frame.function cfg name parts` takes the body as a list of `FnPart`s, `code f` and
 `earlyReturn`, which becomes `Frame.epilogue c (last := false)`; the result is `name:`,
 `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`. It
 computes the geometry and the early epilogue once, and flattens the parts in one pass.
@@ -2412,22 +2478,313 @@ syntactic obligations (`FnPart.ok`):
   reloads from `sp`;
 * no write to a register of `x19`–`x30` that the row keeps (`FnPart.keeps`): the body may write
   only the saved registers, `x30` when there is a record (calls write it), and `x29` when there
-  is a record but no frame pointer. With a frame pointer `x29` is the CFA's base, and without a
-  record `x29` and `x30` keep the caller's values (and `ret` uses `x30`). What an instruction
-  writes is `Writes.ofInstr`: its destination registers, the base of a pre- or post-indexed
-  access, and `x30` for `bl`, `blr`, `pacisp` and `autisp`.
+  is a record but no frame pointer (`FnPart.mayWrite`). With a frame pointer `x29` is the CFA's
+  base, and without a record `x29` and `x30` keep the caller's values (and `ret` uses `x30`).
+  What an instruction writes is `Writes.ofInstr`: its destination registers, the base of a pre-
+  or post-indexed access, `x30` for `bl`, `blr`, `pacisp` and `autisp`, and `x0` and `x30` for the TLS descriptor call
+(`BLR_tlsdesc`).
 
-The body must also leave the frame record and the saved registers' slots in memory alone: the
-row says they hold the caller's values, and the epilogue reloads them. And every other call (a
-`bl` to a name defined elsewhere, `blr`, the TLS descriptor call) must enter a valid callee at
-its entry. Both are semantic, the body's obligations in the frame contracts (17.5), not
-syntactic checks. Slots relative to `sp`
-in the body area are the body's to use.
-`tests/A64FrameTests.lean` has the text of each shape, `Frame.function`'s output for every shape
-passing `check` under `nonPic`, `pie` and `pic`, the refusals, and for about a thousand
-configurations the CFI rows (`tests/CfiRows.lean`, the row interpreter shared with x86-64's
-block-invariants test) at every instruction against a symbolic execution of the frame code;
-`tests/aarch64/printed.sh` assembles the shapes' functions.
+Two obligations are semantic, and are the body's premises in the frame contracts below rather
+than checks: the body leaves the frame record and the saved registers' slots in memory alone
+(the row says they hold the caller's values, and the epilogue reloads them), and every other
+call (a `bl` to a name defined elsewhere, `blr`, the TLS descriptor call) enters a valid callee
+at its entry. Slots relative to `sp` in the body area are the body's to use.
+
+### The contracts
+
+`AArch64Asm.Frame.Spec` states the contracts of the frame code, of calls from a frame and of
+`va_start` as `Prop`s; their proofs, and the Kraken infrastructure they need
+([`KRAKEN.md`](KRAKEN.md), "Kraken gaps for the AArch64 frame and call proofs (milestone 17)"),
+are milestone 19's. Every address in them comes from `Geometry`.
+
+**Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
+interface and wherever memory is accessed through `sp`. The contracts require more, an aligned
+`sp` in every state of the frame code, the body and the callees they assume: a restriction of
+the contracts, not an ABI rule. What is proved is about the layout, not about execution:
+`prologue_aligned` and `epilogue_aligned` show that the distance from `E` to `sp` the steps
+describe is a multiple of 16 after each step. That the emitted instructions run aligned is a
+contract still to prove, which the block-invariants test checks on concrete runs; the body's
+ban on writing `sp` says nothing of its callees, whose alignment the contracts assume.
+`alignedStep e` is Kraken's AArch64 `step1 e` restricted to states with `sp % 16 = 0`
+(`SpAligned`). It constrains every state a run leaves, but not the state it stops in, so every
+run contract also has `SpAligned` in its final state (`LeavePreservesMem`, which states only
+memory, does not); `aligned_run_all` (proved)
+says the two together give alignment at every instruction boundary. `alignedMachine` is the
+core's `Machine` over `alignedStep`, with `AArch64Asm.machine`'s clobbers and its lift laws
+proved, and `alignedGuardedMachine` its `GuardedMachine` instance, so `Verified`, `seq` and the
+guarded runs work over it unchanged.
+
+**The frame invariant.** `FrameInvS cfg e S R ra t s` is the state in the body of a function
+entered in `t` (entry `sp` `E`) with `AAPCS64.Call (stackNeed cfg e t) R ra t`, the caller
+reserving exactly `stackNeed cfg e t = N + gap E + e` bytes below `E` (the frame, this `E`'s
+realignment gap, and `e` bytes for callees). Separately, `FrameInvS` requires, and `EnterContract` and
+`FunctionContract` take as a premise, the no-wrap bound `N + realignMax + e ≤ E` (`noWrap`'s):
+a precondition on the entry `sp`, which an aligned `E` too low for the frame and its callees'
+reservation fails. It is independent of the actual gap, not of `E`. In `FrameInvS`, `E` is 16-aligned; `sp` is the body's `B`; `x29 = E − fpToCfa` with a frame pointer; without a record, `x30` is still `ra`
+and `x29` the caller's; every callee-saved register the frame does not save is as on entry; and
+memory is the frame's own parts (`FrameParts`: the general-purpose save area holding the entry
+`x_NGRN`–`x7`, the saved registers' entry values, the record `(t.x29, ra)`, the padding and the
+realignment gap), the body area (exactly its bytes, `BodyArea`) with contents described by `S`,
+the callees' reservation `Reserve e B` and the rest `R`. `areas_disjoint` makes the frame's parts
+and the body area tile `[B, E)`; with `Reserve e B` below `B`, they split the reservation
+`[B − e, E)` exactly. `FrameInv` is the instance where the
+body area is just owned (`frameInv_eq`).
+
+**The contracts:**
+* `EnterContract c`: the prologue, from `AAPCS64.Call` to `FrameInv ∧ SameArgs ∧ SpAligned`,
+  changing only `enterClobbers` (`SameArgs`: `x0`–`x8` as on entry);
+* `LeaveContract c`: the epilogue without `ret`, from `FrameInv` to `AfterLeave`, changing only
+  `leaveClobbers` and with final memory equal to the initial memory (`LeavePreservesMem`, its
+  memory half, without `SpAligned`), so a result predicate over registers outside
+  `leaveClobbers` and over memory survives it. Equal final memory does not exclude a store that
+  is later undone; the block-invariants test rejects every epilogue store;
+* `FunctionContract c parts`: the prologue, body and epilogue (`fnProg`, the code
+  `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`, a shape relation: each
+  directive is unchanged, or a symbolic `bl` replaced by a `bl` with some displacement; it does
+  not require every call resolved, nor that a displacement reaches its symbol, which are
+  separate premises), from `AAPCS64.Call` to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`.
+  `pc = ra` is stated because Kraken's `AAPCS64.Ret` has no condition on `pc`. `Q` survives
+  the epilogue only by a premise: it reads an observation set `d` of registers disjoint from
+  `leaveClobbers`, and memory (agreement on `d` with equal memory preserves `Q`), so a fact
+  about a saved register's value in the body does not carry past its reload. The body premise
+  starts the body at its entry address, from every state in `FrameInv … R` with the arguments
+  as on entry (`SameArgs t s`: `x0`–`x8` as at the function's entry, which the body may rely
+  on), and requires every guarded aligned run to reach an epilogue (the final one or an
+  `earlyReturn`'s) in `FrameInv … R'`, the rest of memory now `R'`, with `Q`, at this
+  activation's `sp`, with `BodyInv` at every state of the run.
+  `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
+  whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
+  and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
+  pointer, `x29` is the CFA's base; and a call enters a valid callee (`EntersValidCallee`): its
+  step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
+  excludes the function's own code past its entry) that is not the continuation, from which
+  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
+  unwind cells kept throughout;
+* `CallRule cfg`: a call that `CodeModel.call` emits, as linked in its unit, from call-site
+  states `Pre` in `FrameInvS` with the outgoing arguments at the bottom of the body area, in a
+  frame with a record. A return
+  (`Returned ret B`) is the continuation's `pc` **and** this activation's `sp = B`, so a
+  recursive activation reaching the same code is not one. A return or the enclosing run's stop
+  condition `Stop` (say `FunctionContract`'s epilogue entries), together `Halt`, is a boundary
+  that no run steps past; `Stop` must not hold in the call's own code. Given the callee's
+  contract (`CalleeContract`: from `AAPCS64.CallArgs`, every guarded aligned run stops at the
+  first `Halt` state, and that state is a return, with `AAPCS64.RetArgs`, the caller's locals
+  in place (`LocalArea`) and the result facts `Mres`), and a taken call's callee that is not
+  its continuation (`a ≠ ret`), the rule has two phases. A taken call's first phase ends at
+  the state the call actually reaches at the callee's entry; the second goes from there to the
+  first return, in `FrameInvS` with `Mres` of that entry state. A skipped call (a null weak
+  reference) ends directly at the continuation, with only `x16` changed. The link
+  model's premises tie the emitted call to the callee: a well-formed AArch64 layout of the call's
+  unit (`A64Layout`), the model's binding of the symbol with matching nullability
+  (`null sym = nullable`, `M.addrValue null sym = some a`), and a 4-aligned target for a taken
+  call; on the direct path the call site's resolution (`M.Call26At`), and on the GOT path
+  `M.got sym = some slot` as well as the filled slot. The
+  direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
+  `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
+  stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
+  slot filled in the frame's rest. The caller's unwind cells hold throughout the call;
+* `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
+  an `AlignedVeneer`;
+* `StartContract s o`: from a state with `sp` aligned, the save operand evaluating to
+  `E − G` and the CFA operand to `E` (`G = s.gpSize`; a frame's operands do,
+  `FrameInvS.vaStart_operands`, raw ones must), and the `va_list`'s 32 bytes owned, 8-aligned
+  and disjoint from the live general-purpose save area and the rest, `Varargs.start s o`
+  stores the `va_list` ("Calls and varargs on AArch64"), changing only
+  `StartOps.clobbers o`; `FrameStartContract cfg v` is `Frame.vaStart v` in a
+  frame's body, with the `va_list` in the body area or in the rest, back in `FrameInvS`.
+
+Proved there, besides the aligned machine and `aligned_run_all`: `AlignedVeneer.refl`, the
+bridges `FrameInvS.toFrameInv`, `FrameInvS.sp_aligned`, `FrameInvS.unwindCells` and
+`FrameInvS.vaStart_operands` (a frame's `va_start` operands are the `save = E − G` and
+`cfa = E` that `StartContract` takes), `LinkedAs.append` and `linkedAs_call` (a function's
+linked call sites are `CallRule`'s units), and checks that the contracts are not vacuous:
+`FrameInvS.body_nonempty`, `Geometry.bodyArea_of_parts` (the memory a callee returns is the body
+area `FrameInvS` needs back), `CallRule.callee_of_skipped`, `CalleeContract.of_eq`,
+`Called.not_returned` and `StartContract.va_ne_save`.
+
+### Tests and the frames harness
+
+**Unit tests.** `tests/A64FrameTests.lean` has the numbers and the text of each shape,
+`Frame.function`'s output for every shape passing `check` under `nonPic`, `pie` and `pic`, the
+refusals of `FnPart.ok`, and, for about a thousand configurations, the CFI rows
+(`tests/CfiRows.lean`, the row interpreter shared with x86-64's block-invariants test) at every
+instruction against a symbolic execution of the frame code; `tests/aarch64/printed.sh`
+assembles the shapes' functions. `tests/A64BlockInvariantsTests.lean` runs `Frame.enter`,
+`Frame.epilogue` (with `last` true and false), `Geometry.gpSaveProg` and `Frame.vaStart` in
+Kraken's AArch64 semantics, from a fixed configuration of each shape and random ones (300 in
+`lake test`, 3000 nightly through `LXA_BLOCK_STATES`), half of them with pointer
+authentication enabled, and checks the clobbers, that every store is inside the region the
+contracts allow, `FrameInv`'s registers and cells after the prologue, the `va_list` fields of
+`StartContract`, `sp % 16 = 0` in every state, that the epilogue restores `x19`–`x30` after a
+body that changed them, the live `x29` and `x30` in recordless frames, and that
+`CfiRows.interp` recovers `E` and `x19`–`x30` at every instruction boundary. Its fifteen broken
+fragments must each be reported.
+
+**The frames harness** (`tests/aarch64/frames/run.sh [COUNT] [SEED...]`, CI step "AArch64:
+frames harness", four seeds of 150 on the arm job and ten seeds of 2000 nightly under QEMU).
+`lake exe a64-frames-gen SEED COUNT OUTDIR` (`tests/A64FramesGen.lean`) writes random
+`Frame.function`s of every shape (slots up to 4096-aligned, outgoing areas, callee-saved sets
+with duplicates, leaves, frame pointers, early epilogues, the general-purpose save area at NGRN
+0–8) and directed ones (the fixed `onePush` and `noRecord` cases, an early return from every
+shape, frames past 1 MiB and past 2^24 bytes), each checked by `AArch64Asm.emit`. Each body
+checks that the prologue left `x0`–`x8` alone and the general-purpose save area where
+`Geometry` puts it, clobbers what `FnPart.mayWrite` allows, writes every slot of nonzero size
+(every byte up to 256 bytes, the first and last 8 bytes of a larger one) and checks its
+alignment, traps and checks the slots again, and in a non-leaf calls
+`frames_helper0`…`frames_helper4` (0 to 4 stack arguments) through `CodeModel.call`, directly
+or through the GOT, then checks the slots other than the outgoing ones, traps with the other
+instruction and checks them again. A normal run of a leaf traps once (`brk` or `udf`), of a
+non-leaf once with each; an early return leaves before the first trap. The C driver (`driver.c`, through `frames_call` in `trampoline.S`) checks
+that `x19`–`x29` and `sp` are preserved and `x30` at return is the call's return address, the
+helpers' stack arguments and their entry `sp`'s alignment, the order of the traps, each inside
+its function with `sp % 16 = 0` in the `ucontext`, the early returns, and that
+`_Unwind_Backtrace` from the helpers and the traps recovers `x19`–`x29`. Large frames run on an
+`mmap`'d, pre-touched stack of their own, entered by `makecontext`, with the signal handlers on
+a `sigaltstack`.
+
+`tests/aarch64/frames/check_cfi.py` then checks every unwind row of every generated function
+against its instructions. It reads `objdump -drz` of the object, normalises `objdump`'s aliases
+(an unknown mnemonic is an error), and runs an abstract interpreter that tracks `sp`, `x29` and
+the address registers as `E` plus an interval with a known residue (the realigned `B` too), the
+entry values of `x19`–`x30` and the stack words at known CFA offsets, following the target and, for a conditional
+branch that can fall through, the next instruction (`b`, `b.al` and `b.nv` only branch, so the
+next instruction has an abstract state only if another path reaches it). At every instruction of the FDE it compares the rows of
+`readelf --debug-dump=frames` and `frames-interp` with each other (allowing for the two
+`readelf` quirks: a duplicate row at each `remember_state` and no table for an FDE without CFA
+instructions), and refuses any explicit `DW_CFA_undefined`. At every reachable instruction it
+also compares the row's CFA and the rules of `x19`–`x30` with the abstract state, checks that
+the return address is in `x30` or the record's `x30` word, and checks `sp ≡ 0 (mod 16)`. At every
+`ret`, `sp` must be `E` and `x19`–`x29` their entry values. `--callee` declares a callee's
+stack arguments and the ranges of the frame it may write, each bound to the register or
+stack-argument word that points to it, realigned frames included, and `--self-test` runs its
+fault cases (a wrong offset, a missing `.cfi_restore`, a wrong CFA register, an added `.cfi_undefined`, an
+overwritten return address, a clobbered `x30` in a recordless leaf, a wrong row on one side of
+an early return, and more), which pass with binutils 2.41, 2.42, 2.45.1 and 2.46.
+
+QEMU user mode never faults on a misaligned `sp`, so every alignment check above is explicit.
+Natively, the driver also treats a SIGBUS as a failure, and `run.sh` first checks that a load
+through a misaligned `sp` does fault; under QEMU that self-test is skipped, and `run.sh` says
+so, so the hosted arm job is the one that runs it ([`AARCH64-TOOLCHAIN.md`](AARCH64-TOOLCHAIN.md),
+"The steps").
+
+## Calls and varargs on AArch64
+
+AAPCS64's calling convention for integer, pointer and non-HFA composite arguments and results,
+and `va_start` for unnamed arguments of those types. The types and the layout are the core's
+(`VerifiedAsm.Call.Types`, with `LayoutRules.aapcs64`); the full rules, the GCC-compatibility
+table, the proved properties and the probe tables are in [`CALLS.md`](CALLS.md), "AAPCS64
+layout", "AAPCS64 calls" and "AAPCS64 variadic functions". Floating-point arguments and results,
+HFAs, the FP/SIMD save area and a nonzero `__vr_offs` are milestone 18's.
+
+| Module | Contents |
+|---|---|
+| `AArch64Asm.Call.Classify` | `classify`, `marshal`, `isHomogeneous`, `CallLayout`, `A64GccRule`, `valueBits`; imports only `VerifiedAsm.Call.Types`, so the compiler core can import it |
+| `AArch64Asm.Call.Properties` | the classifier's proved properties |
+| `AArch64Asm.Call.Start` | `Varargs.Start`: the named parameters' NGRN and stack size |
+| `AArch64Asm.Call.Varargs` | `Start.ofSignature`, `FrameConfig.ofSignature`, `VaList`, `Addr`, `StartOps`, `Varargs.start`, and the frame-facing `Geometry.vaOps`, `Frame.vaOps`, `Frame.slotAddr` and `Frame.vaStart` |
+
+**The probe tables are the specification.** The layout and passing rules are fixed by GCC's
+observed behaviour, not by the prose of AAPCS64 or of this document: the black-box probe of
+`tests/aarch64/abi/` ran GCC 13.3.0, 15.2.0 and 15.2.1 over every case, and its committed
+`results.tsv` tables are test assertions. `tests/A64AbiTsvTests.lean` (`lake test`) checks
+every `layout` row against `Layout … .aapcs64` (the `va_list` rows against `VaList`'s
+constants), every `arg` and `ret` row against `classify`'s locations, every `callee` and
+`retcaller` row for a passing replay into GCC's code, every `psabi` row against `gccRulesOf`,
+every `asm` row (GCC's code for narrow values) against `narrowTable` (`asmFailures`), and every `va` row against `va_start`'s model, except `__vr_offs` in the rows
+GCC produced without `-mgeneral-regs-only`, where it saves the FP/SIMD registers too and the
+expectation is GCC's `−128`, and
+An FP argument or result row is checked for its refusal, not for a location; in a case
+mixing FP and other arguments the locations are compared with the FP arguments left out.
+`scripts/check-abi-tsv.py` (CI step "AArch64: ABI probe tables") fails if a case has no Lean
+entry or the compilers disagree on a row not listed in `differences.tsv`, outside the probes it
+excludes as not ABI facts (`EXCLUDED`: the caller's copy offsets in `argcopy`, `x0` after an
+indirect result, the callee's save-area addresses, the random values' signs, …), whose rows may
+differ between compilers. Where a rule stated in
+prose and a row disagree, the row wins and the prose is corrected. AAPCS64 is cited by section
+name ("Data types and alignment", "Homogeneous aggregates", "Parameter passing rules" stages B
+and C, "Result return", "Variable argument lists"), in the release Kraken's AAPCS64 contract
+cites, 2026Q3.
+
+**The classifier.** `AArch64Asm.Call.classify sig varArgs : Except Unsupported CallLayout`
+follows AAPCS64's stages: stage B (`marshal`) classifies each type after layout and stage C
+(`placeArg`) assigns registers and stack. In outline:
+* **a type containing an x87 type comes first:** `.longDouble` or `.complexLongDouble`, which
+  AAPCS64 does not have, anywhere in the type (in a zero-length or flexible array's element
+  type too) is refused (`.error .x87`);
+* **then the zero-size rule:** a type of size 0 (a GNU empty struct, a zero-length array,
+  a struct of only zero-width bit-fields and a flexible member) is passed nowhere, and moves
+  neither NGRN nor NSAA. Size-0 types are GNU extensions in C, and this is GCC's rule for
+  them, `A64GccRule.emptyNoSlot`;
+* floating-point scalars and HFAs are refused (`.error .fp`). `isHomogeneous` detects HFAs with GCC's treatment of
+  size-0 members and of padding added by an `aligned` attribute;
+* a composite over 16 bytes is passed by reference, through a copy the caller makes
+  (`CallLayout.byRefCopies`); any other is rounded up to doublewords and marshalled at
+  alignment 16 when its *natural* alignment (`CType.naturalAlign`) is above 8, else 8, so an
+  `aligned` attribute on the aggregate as a whole does not move it to an even register;
+* an argument at alignment 16 passed in registers starts at an even register (NGRN rounded
+  up); an argument that does not fit in the remaining registers goes whole on the stack and
+  sets NGRN to 8, so no later argument takes a register, though later ones can still take
+  stack slots;
+* a result (`RetLoc`) is `.void`, `.regs []` for a size-0 type, `x0` or `x0`–`x1`, or, over
+  16 bytes, `.indirect`, through the buffer whose address the caller passes in `x8`;
+* the bits of a register or stack slot above a narrow integer's value bits (`valueBits`;
+  `_Bool` has 8) are unspecified: callers do not extend arguments, callees do, and callees do
+  not extend results.
+
+`CallLayout` has `args`, an `ArgInfo` per argument (its type, its marshalled form and its
+`ArgLoc`: registers, `.regs []` for a size-0 argument, a stack offset from `sp` at the call, or
+a by-reference pointer in a register or a stack slot), `ret`, `ngrn`, `nsrn` (0, until milestone 18), `stackSize`,
+`byRefCopies` and `gccRules`, the `A64GccRule`s a signature may hit (`emptyNoSlot`, and the
+GCC 9.1 and 13.1 `-Wpsabi` changes as `bitfieldAlign` and `packedBitfield`), for a consumer
+that must interoperate with other compilers. The rule for GCC 12.1's change, `hfaZeroWidth`,
+concerns HFAs, which `classify` refuses, so only `gccRulesOf` reports it. GCC 13, the oldest
+supported, and GCC 15.2 pass every probed type both accept; `differences.tsv` lists the two
+types GCC 13.3 rejects and GCC 15.2 accepts (a flexible member after only a zero-width
+bit-field). `AArch64Asm.Call.Properties` proves,
+for every accepted signature, that no register is assigned twice, alignment-16 arguments passed in registers start
+at even registers, arguments are never split, the registers are exhausted once the stack is
+used, size-0
+arguments are passed nowhere, stack slots are aligned, ordered, disjoint and bounded,
+by-reference passing and `x8` results are exactly the composites over 16 bytes, and unnamed
+arguments are classified as named ones.
+
+**Varargs.** The `va_list` is 32 bytes (`__stack`, `__gr_top`, `__vr_top`, `__gr_offs`,
+`__vr_offs`). `Varargs.Start.ofSignature` classifies a variadic function's named parameters
+once, and `FrameConfig.ofSignature` stores the result in the frame, whose prologue saves
+`x_NGRN`–`x7` in the `G` bytes below the CFA ("Frames on AArch64"). `Frame.vaOps` builds
+`va_start`'s operands from the frame's own `Geometry` (the CFA and the save area's start
+`E − G`), so `va_start` cannot be given a `Start` other than the one the save area was sized
+by. A `CheckedFrameConfig` need not be variadic: `vaOps` refuses a frame without `start`, and
+then whatever `StartOps.check` refuses. `Varargs.start s o` stores `__stack = cfa + stackOffset`, `__gr_top = save + G`,
+`__gr_offs = −G`, `__vr_top = __gr_top − alignUp(G, 16)` (GCC's value) and `__vr_offs = 0`;
+with a frame's operands (`Frame.vaStart`) `save + G` is the CFA, and with raw operands that is
+the caller's to ensure. `StartOps.check` checks only the scratch registers (two distinct
+registers of `x9`–`x17`, neither a base of `va`, `save` or `cfa`); that the `va_list`'s 32
+bytes are writable, 8-aligned and disjoint from the live save area is `StartContract`'s
+precondition, not checked. `Frame.slotAddr` only computes a slot's address from `sp`,
+and does not check its index: an index that names no slot gives offset 0, the body area's
+start. A consumer gives the index of a 32-byte, 8-aligned local slot for the `va_list`. milestone 17 saves no
+FP/SIMD registers, as GCC does with `-mgeneral-regs-only`, so `va_arg` never reads the FP/SIMD
+save area. The entry points have x86-64's shapes ([`ASM.md`](ASM.md), "Architecture parity");
+the scratch is a pair of registers in `x9`–`x17`, the second needed only when the `va_list`'s
+displacement is not a multiple of 8 in `[0, 16352]`. The `va_list` arithmetic is proved
+(`grTop_eq_cfa`, `vrTop_eq`, `VaStart.cursor_eq_save`, …); that the code stores those values is
+stated (`StartContract`) and run in Kraken's semantics by the block-invariants test, and its
+proof is milestone 19's.
+
+**Tests.** `tests/A64CallTests.lean` has the fixed cases with GCC's locations hard-coded (the
+HFA cases among them, not derived from the detector), `tests/A64VarargsTests.lean` the `va_list`
+values in every frame shape, both store paths and every refusal, and `tests/A64AbiTsvTests.lean`
+the probe tables. The calls and varargs harness (`tests/aarch64/calls-harness.sh`, CI step
+"AArch64: calls and varargs harness"; [`CALLS.md`](CALLS.md), "The AAPCS64 calls and varargs
+harness") is the milestone's acceptance test: random `.aapcs64` signatures and the fixed
+acceptance ones (a mixed integer and float composite, an `__int128` at an odd NGRN, a
+by-reference composite, an `x8` result, a named stack argument, and two variadic versions)
+run against GCC as a generated callee called by GCC (A), a generated caller calling GCC (B)
+and, for a variadic signature, a generated variadic callee (C), with every layout asserted
+against GCC, predictions from the public variadic `classify`, a GCC oracle that checks the HFA
+refusals without trusting the detector, and every unwind row of every generated function
+checked by `check_cfi.py`.
 
 ## The feasibility theorems
 
@@ -2467,12 +2824,12 @@ registers of milestone 18.
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
 it. In outline:
 
-* the frame contracts and the frames harness (milestone 17, integer part, after the
-  frame geometry, code and CFI of "Frames on AArch64"; floating point and HFAs in milestone
-  18). The classifier's integer part is there ([`CALLS.md`](CALLS.md), "AAPCS64 calls"): it
-  detects HFAs and refuses them, and FP arguments, until milestone 18; and so is `va_start`
-  ([`CALLS.md`](CALLS.md), "AAPCS64 variadic functions"), with no FP/SIMD save area until
-  milestone 18;
+* floating point in frames and calls (milestone 18): HFAs and floating-point arguments and
+  results, which the classifier detects and refuses, the saves of `d8`–`d15`, the FP/SIMD save
+  area of a variadic function and a nonzero `__vr_offs`, and an FP calls harness;
+* the proofs of the frame, call and `va_start` contracts of "Frames on AArch64", which are
+  stated, with the Kraken infrastructure they need (milestone 19). CFI correctness stays a
+  tested property, with no proof planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
@@ -2483,7 +2840,8 @@ it. In outline:
   and interposes their globals from an executable);
 * atomics and thread-local storage, with the TLS relocation kinds, their link-model slots and
   the TLS lowering (20);
-* the dynamic stack, BTI, PAC-ret and the stack protector with the property note (21);
+* stack-clash probes, the dynamic stack and `alloca`, BTI, PAC-ret (with
+  `.cfi_negate_ra_state`) and the stack protector with the property note (21);
 * the peephole pass and direct ELF output with the mapping symbols (22);
 * inline assembly for AArch64 (not assigned).
 

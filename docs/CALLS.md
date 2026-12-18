@@ -1,9 +1,15 @@
-# x86-64 calls and varargs
+# Calls and varargs
 
-The System V x86-64 calling convention, as used by this library and by the compiler core.
-`Call.classify` is **the** argument classifier of the project: the compiler core
-(`lean-verified-c-compiler`) imports it rather than having its own. AArch64's, for AAPCS64, is
-`AArch64Asm.Call.classify` ("AAPCS64 calls" below), over the same `CType` and `Signature`.
+The calling conventions as used by this library and by the compiler core: System V x86-64
+(`X86Asm.Call`), and AAPCS64 (`AArch64Asm.Call`, from "AAPCS64 calls" on; overview in
+[`ASM-aarch64.md`](ASM-aarch64.md), "Calls and varargs on AArch64"). `X86Asm.Call.classify` is **the**
+x86-64 argument classifier of the project: the compiler core (`lean-verified-c-compiler`)
+imports it rather than having its own. `AArch64Asm.Call.classify` is this library's AAPCS64
+classifier, which the compiler core does not import yet. Both take the
+core's `CType` and `Signature` (`VerifiedAsm.Call.Types`, [`ASM.md`](ASM.md), "Frames and calls
+in the core"), whose layout functions take the ABI's rules (`LayoutRules.amd64` or `.aapcs64`).
+The varargs entry points have the same shapes on both ([`ASM.md`](ASM.md), "Architecture
+parity").
 
 | Module | Contents | Depends on |
 |---|---|---|
@@ -13,9 +19,11 @@ The System V x86-64 calling convention, as used by this library and by the compi
 | `X86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |
 | `AArch64Asm.Call.Classify` | AAPCS64: `marshal`, `isHomogeneous`, `classify`, `CallLayout`, `A64GccRule` | `Types` |
 | `AArch64Asm.Call.Properties` | proofs about AAPCS64's `classify` | `Classify` |
+| `AArch64Asm.Call.Start` | AAPCS64: `Varargs.Start`, the named parameters' NGRN and stack size | Lean core only |
+| `AArch64Asm.Call.Varargs` | AAPCS64: `Start.ofSignature`, `va_list`, `Varargs.start`, the frame-facing `Frame.vaOps` and `Frame.vaStart` | `Properties`, `AArch64Asm.Frame.Code` |
 
-Sources: the System V psABI (section 3.2.3 for classification and passing, 3.5.7 for
-variable argument lists). Where the psABI is silent (bit-fields, zero-length arrays, GNU
+Sources for x86-64: the System V psABI (section 3.2.3 for classification and passing, 3.5.7
+for variable argument lists); for AAPCS64, see "AAPCS64 calls". Where the psABI is silent (bit-fields, zero-length arrays, GNU
 extensions), the behaviour is GCC's, observed as a black box with the harness below; each
 such rule is marked *(GCC)*, and listed with its `GccRule` tag under "GCC-compatibility
 rules" below. The target is GCC 12 and later (CI uses GCC 13; GCC 15 was also
@@ -375,11 +383,10 @@ Seven and eight named `long`s both give `gpOffset = 48`, but `overflowOffset` 8 
 
 Their contracts are proved in milestone 8.
 
-**Unwind information.** The frame and its CFI come from the shared frame emitter, which is on
-the `m5-frames` branch and not merged yet. The variadic functions of the harness build their
-own frame without CFI, so the unwind part of the milestone-5 acceptance test (checking the
-intermediate unwind rows) is not covered here; it is wired in when the frame emitter lands,
-by building these functions with it.
+**Unwind information.** The variadic functions of the x86-64 harness build their own frame
+without CFI, so the unwind part of the milestone-5 acceptance test (checking the intermediate
+unwind rows) is not covered on x86-64. AArch64's calls harness builds every generated function
+with `Frame.function` and checks its unwind rows ("The AAPCS64 calls and varargs harness").
 
 ## Harness (`tests/calls-harness.sh`)
 
@@ -499,20 +506,24 @@ expanded, so `struct { float s[100000]; }` is classified (by reference) without 
 its elements.
 
 **Stage B** (`marshal`), in this order:
-1. A type of size 0 (a GNU empty struct, also `aligned(16)`, a zero-length array, a struct of only
+1. A type containing an x87 type anywhere, a zero-length or flexible array's element type
+   included, is refused (`.x87`): a zero-length array of `.longDouble` is refused, not
+   passed nowhere.
+2. A type of size 0 (a GNU empty struct, also `aligned(16)`, a zero-length array, a struct of only
    zero-width bit-fields and a flexible member) is passed nowhere (`.none`): no register, no
-   stack slot, and neither NGRN nor NSAA moves or is rounded. AAPCS64's B.5 would round it to 8
-   bytes, so this is GCC's rule *(GCC, `A64GccRule.emptyNoSlot`)*. A composite of size 16 with a
+   stack slot, and neither NGRN nor NSAA moves or is rounded. Size-0 types are GNU
+   extensions in C, and this is GCC's rule for them *(GCC, `A64GccRule.emptyNoSlot`)*. A composite of size 16 with a
    zero-length 16-aligned tail, such as `{long; __int128 z[0]}`, is not size 0.
-2. A floating-point scalar or an HFA is refused.
-3. A composite over 16 bytes is passed by reference (B.4): the caller makes a copy, listed in
+3. A floating-point scalar or an HFA is refused.
+4. A composite over 16 bytes is passed by reference (B.4): the caller makes a copy, listed in
    `CallLayout.byRefCopies`, and passes its address as an 8-byte integer argument.
-4. Any other composite takes its size rounded up to 8 bytes, in doublewords (B.5), at alignment
+5. Any other composite takes its size rounded up to 8 bytes, in doublewords (B.5), at alignment
    16 if its natural alignment (`CType.naturalAlign`) is above 8, else 8 (B.6). The alignment of
    the composite as a whole does not count: `{long a, b} aligned(16)` can start at an odd
    register, `{_Alignas(16) long a; long b}` cannot.
-5. A scalar takes one doubleword, or two for `__int128`, at its own alignment (16 only for
-   `__int128`). A scalar has no alignment override, so an argument of an `aligned` typedef of a
+6. A scalar takes one doubleword, or two for `__int128`, marshalled at alignment 16 for
+   `__int128` and 8 for every other supported scalar (`Marshalled.stackAlign`), so a `char` on
+   the stack has an 8-aligned slot. A scalar has no alignment override, so an argument of an `aligned` typedef of a
    fundamental type (`long aligned(16)`, `__int128 aligned(8)`) passes as the type itself; the
    consumer passes the base scalar.
 
@@ -563,7 +574,7 @@ when their construct is present.
 For every signature and unnamed arguments that `classify` accepts:
 - the general-purpose registers used are among `x0`–`x<ngrn - 1>`, in increasing order, with
   `ngrn ≤ 8`, so none is assigned twice (`classify_gpRegs`, `gpRegs_nodup`);
-- an argument at alignment 16 starts at an even register (`even_of_align16`);
+- an argument at alignment 16 passed in registers starts at an even register (`even_of_align16`);
 - an argument is never split: in registers it has all its doublewords, consecutive, and on the
   stack one slot of all of them (`whole`);
 - once an argument is on the stack no later one is in a register, and NGRN is 8 (`exhausted`);
@@ -683,6 +694,118 @@ alignUp(G, 16)`). `direct_offsets` and `direct_iff` give the stores' offsets. Th
 stores these values is milestone 19's; `tests/A64VarargsTests.lean` pins the code and the
 values for the plan's cases, and the probe tables' `va` rows are checked against the model.
 
+### The AAPCS64 calls and varargs harness
+
+`tests/aarch64/calls-harness.sh [quick|long] [SEED...]` (CI step "AArch64: calls and varargs
+harness": quick mode, seeds 1 and 2, on the arm job; five seeds of 2000 nightly with Ubuntu's
+AArch64 cross toolchain under QEMU) is the milestone-17 acceptance test. `lake exe
+a64-calls-harness DIR SEED COUNT` (`tests/A64CallsHarness.lean`) generates random signatures
+(150 in quick mode, 2000 in long mode), the boundary ones and the acceptance ones, the C side
+is compiled with the `gcc` on PATH (GCC 13 or later), and the result runs
+under `${LXA_EXEC:-}` with `tests/aarch64/calls/{stubs.S,harness.c,harness.h}`. Every generated
+function is a `Frame.function`, and `check_cfi.py` ("Frames on AArch64", `docs/ASM-aarch64.md`)
+checks every unwind row of every one, with each call's writable ranges (`gen.cfi`).
+
+- **The types** are random `.aapcs64` layouts of integers, pointers, `_Bool`, `__int128`,
+  bit-fields (of every unit, `__int128` and an over-aligned `long` typedef included; named,
+  unnamed and zero-width), zero-length and flexible arrays, empty structures, `packed`,
+  whole-aggregate and member alignment, and `float` and `double` members. Every layout is
+  asserted against GCC (`sizeof`, `_Alignof`, `offsetof`, the bits of each named bit-field).
+- **The oracle.** The classifier must refuse exactly the composites a GCC callee takes in FP
+  lanes, and the candidates are found from the type (a floating-point member at any depth),
+  not by the HFA detector under test. For each, `a64_oracle` (`harness.c`) replays the value
+  into a GCC callee `void f(T, long)` from every location it can consume the value from as
+  its first argument (none, FP lanes, general registers from `x0`, and by reference through a
+  pointer in `x0`), with every other bit poisoned and the callee's
+  entry `sp` checked, and the sentinel `long` must be recovered where the cursors put it;
+  exactly one location must succeed. Size-0 candidates (`struct { float z[0]; }`) are replayed
+  too, from the location none, which the sentinel confirms. For a candidate with no value byte
+  (`struct { float z[0]; unsigned : 1; }`) the sentinel alone decides: exactly one advance of
+  the general-purpose cursor must succeed, and it must be the classifier's (none means GCC
+  uses no general-purpose register, which must be a refusal). This is a check of the cursor,
+  not of the location: a by-reference pointer in `x0` and a one-register value both advance
+  it by one. Each refusal is reported with
+  GCC's location. The accepted candidates go into random signatures, and each fixed candidate
+  the classifier accepts also runs in a fixed signature of its own, as a named and as an
+  unnamed argument (`cand<j>` and `cand<j>v`).
+- **A**, GCC calls a generated callee: `gen_a<k>`, from `FrameConfig.ofSignature`, stores each
+  argument from its predicted location (a register, a stack slot through the CFA, or a
+  by-reference pointer's copy) to a buffer the C side checks, and builds the result (through
+  `x8`, kept in `x19` across the helper call of a non-leaf). **R**, the prediction-only variant:
+  GCC calls the recording stub `a64_rec`, which returns an indirect result through the
+  predicted register.
+- **B**, a generated caller calls GCC: `gen_b<k>`, with an outgoing area, a slot for each
+  by-reference copy and one for the `x8` buffer, calls a GCC function through `a64_bstub`, which
+  records the registers and the stack area before any C runs. The GCC function checks every
+  parameter, named ones directly and unnamed ones with `va_arg(ap, T)`, and, for each
+  by-reference one, that the incoming pointer is its copy slot in `gen_b<k>`'s frame holding the
+  value, not the original's address; the original is checked unchanged afterwards.
+- **C**, GCC calls a generated variadic callee through a capturing stub: `gen_c<k>`, from
+  `FrameConfig.ofSignature`, runs `Frame.vaStart` twice. Before any `va_arg`, both lists are
+  checked against the captured entry registers and `sp` (`x_NGRN`–`x7` in the general-purpose
+  save area, `__stack`, `__gr_offs` and `__vr_offs`); then GCC code reads every unnamed
+  argument from each, and from a `va_copy` of the second. The last named parameter always has a
+  type that default promotion leaves unchanged, as `va_start` requires.
+- **The acceptance signatures** `acc`, `accV1` and `accV2` have a mixed integer and float
+  composite in `x0`, an `__int128` at the odd NGRN 1 (rounded up to `x2`–`x3`), a 32-byte
+  composite (three `long`s and a `char`) passed by reference in `x4` and a 24-byte result
+  through `x8`; `acc` also has three `long`s in `x5`–`x7` and a named stack argument. `accV1`
+  is variadic with a nonempty general-purpose save area (`x5`–`x7`) and unnamed arguments that
+  overflow onto the stack; in `accV2` the named parameters take NGRN to 8 (`x1` skipped) and
+  put one argument on the stack (`stackOffset = 8`), followed by unnamed stack arguments.
+  The generator checks with `classify` the properties the acceptance test needs: an `x8`
+  result, a by-reference argument, a composite with a float member in general registers, a
+  16-aligned argument at an odd NGRN rounded up to the next pair, and the stack conditions of
+  each (a named stack argument; an unnamed overflow with a nonempty save area; NGRN 8 with
+  a named stack argument and an unnamed overflow). HFAs
+  wait for milestone 18.
+- **The predictions** are the public `classify`'s result on the real signature, variadic with
+  its unnamed suffix; the harness builds a layout of its own only for the mutations that
+  change it.
+- **Common checks:** A, R and B run for every signature, C for the variadic ones. Narrow
+  values have exactly their unspecified bits poisoned (for `_Bool`, bits 8–63) in B and in the
+  oracle; `sp`'s alignment is checked at every stub and GCC-side entry (QEMU never faults on a
+  misaligned `sp`, so nothing is skipped under QEMU); in a non-leaf A case, the generated
+  callee calls the helper `a64_helper`, from which `_Unwind_Backtrace` must pass through the
+  generated function.
+- **Mutations.** Quick mode first runs every mutation of `a64-calls-harness --mutate`, and each
+  must be caught in every direction it affects: `swap67` (`x6`/`x7` swapped), `stackMove`,
+  `noPair` (no even-pair rounding), `grOffs` (`__gr_offs` off by 8), `x8ToX0`, `naturalAlign`
+  (the alignment for the natural alignment), `emptySlot`, `hfaDropZero`, `hfaCountZero`,
+  `hfaUnpadded` (three wrong HFA detectors), `noCopy` (a by-reference argument passed as the
+  original's address, named and unnamed), `spSkew` (`sp` 8 bytes low on the paths it instruments:
+  the generated functions' calls, through the skew stubs `a64_skew_<target>`, to `a64_helper`
+  and `a64_bstub`; the entry of the generated variadic callee in C; and the oracle's replay.
+  GCC's calls into `gen_a<k>`, `gen_b<k>` and the recording stub are not skewed), `resX7` (only the indirect
+  result's pointer moved, to `x7`), `saveX7` (`x7`'s word of the general-purpose save area
+  overwritten after the prologue), `refusePadding` (float composites with no value byte
+  refused) and `zwUnionSkew` (a union with a zero-width bit-field predicted one doubleword too
+  large).
+
+`check_cfi.py`'s options for calls: `--callee [FUNC:]SYM=BYTES[,OFF:LEN@LOC]...` gives a
+callee's stack arguments and the ranges, relative to `sp` at the call, it may write (an `x8`
+result buffer, a by-reference copy), for every function or only for FUNC. Each range is bound
+to the argument location that points to it, `LOC`: `x0`–`x8`, or `s<k>` for the stack-argument
+word at `sp + k`; `LEN` is what the callee may write through it. At such a call, each range's
+location must hold its start, and every frame address passed in `x0`–`x8` or in a
+stack-argument word must be the start of a range bound to that location, so a pointer
+redirected to another range is caught. That reverse check sees only the values the
+interpreter knows as CFA-relative and possibly below the CFA: an unknown value in `x0`–`x8`
+or a stack-argument word is not taken for a frame address, so passing `check_cfi.py` does not
+prove that every frame pointer passed has a declared range. Across the call, the tracked words a callee may write are
+forgotten: those below `sp` plus its stack-argument bytes, those overlapping a range, and
+those at or above the CFA; a call to a callee with no spec forgets every tracked word. The
+checker has built-in specs for `frames_helper<n>` (`8n` bytes of stack arguments, no range)
+and `__stack_chk_fail`, which the frames harness relies on, and takes the others from
+`--callee`. In a realigned frame, where `sp` is known only as an
+interval, the outgoing words, spills and reloads are tracked by their exact offset from `sp`,
+so the same checks apply there. A pre-indexed access through the result pointer
+(`str x1, [x8, #-8]!`) moves the tracked `x8`. `--result FUNC=BYTES` says that FUNC's `x8`
+points at a result buffer outside its frame, and a store through it at a constant offset
+inside the buffer forgets only the words above the CFA. `--names FILE` gives the exact set of
+functions, and `--args-file FILE` reads options from a file.
+`CALLS_HARNESS_DIR=dir` (empty or new) keeps the generated files.
+
 ## Not covered
 
 - Vector types (`__m128`, `__m256`, …) are not `CType`s; this library has no packed SIMD
@@ -691,5 +814,4 @@ values for the plan's cases, and the probe tables' `va` rows are checked against
   calls involving it are laid out correctly.
 - C++ rules (non-trivial copy constructors, empty classes) don't apply to C.
 - AAPCS64: floating-point arguments and results and HFAs (refused until milestone 18), the
-  FP/SIMD save area and a nonzero `__vr_offs` (milestone 18), and the AAPCS64 calls and varargs
-  harness (milestone 17, step 17.9).
+  FP/SIMD save area and a nonzero `__vr_offs`, and an FP calls harness (milestone 18).

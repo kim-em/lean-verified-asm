@@ -2,8 +2,18 @@
 
 Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a procedure needs, and
 `Frame.layout`, `Frame.enter`, `Frame.leave` and the CFI all come from it. The code is in
-`X86Asm/Frame/`. The fragment types it uses are the core's (`VerifiedAsm/Fragment.lean`,
-`VerifiedAsm/Verified.lean`) at the x86-64 machine (`X86Asm/Verified.lean`).
+`X86Asm/Frame/`. AArch64's frames are in [`ASM-aarch64.md`](ASM-aarch64.md), "Frames on
+AArch64".
+
+What the two architectures share is in the core ([`ASM.md`](ASM.md), "Frames and calls in the
+core" and "Verified fragments"): the frame description `FrameDesc` that `FrameConfig` extends,
+the slots and their placement (`VerifiedAsm.Frame.Slots`), and the fragment types with their
+composition, `Fragment`, `Verified`, `Linked` and the guarded runs (`VerifiedAsm/Fragment.lean`,
+`Verified.lean`, `Linked.lean`, `Guarded.lean`), here at the x86-64 machine
+(`X86Asm/Verified.lean`). The consumer-facing entry points (`FrameConfig.check`,
+`Frame.layout`, `Frame.enter`/`leave`/`epilogue`, `Frame.function` over a list of `FnPart`s)
+have the same shapes on both architectures (`docs/ASM.md`, "Architecture parity"). The CFI row
+interpreter of the block-invariants tests is shared too (`tests/CfiRows.lean`).
 
 ## `Verified` fragments (`X86Asm.Verified`)
 
@@ -36,8 +46,7 @@ Stack frames for SysV x86-64 procedures: a `FrameConfig` describes what a proced
 `FrameConfig` extends the core's architecture-neutral frame description,
 `VerifiedAsm.Frame.FrameDesc CalleeSaved` (`VerifiedAsm/Frame/Config.lean`), which has every
 field below except `redZone`, and the derived `maxLog2Align`, `overAligned` and `savedDedup`
-(`saved` without duplicates). AArch64's frame configuration, still to come (milestone 17, step
-17.3), will extend the same description.
+(`saved` without duplicates). AArch64's `FrameConfig` extends the same description.
 
 | field | meaning |
 |---|---|

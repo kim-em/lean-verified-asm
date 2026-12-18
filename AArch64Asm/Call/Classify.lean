@@ -19,9 +19,10 @@ detected and refused, `.error .fp`, until milestone 18 (`Unsupported`). The rule
 GCC's probe results (`tests/aarch64/abi/`, `docs/CALLS.md`, "AAPCS64 calls"): where AAPCS64
 and GCC differ, the rule is GCC's and is listed with its `A64GccRule`.
 
-* **Zero size first.** A type of size 0 (a GNU empty struct, `struct {} aligned(16)`, a
-  zero-length array, a struct of only zero-width bit-fields and a flexible member) is passed
-  nowhere and moves neither NGRN nor NSAA (`A64GccRule.emptyNoSlot`: B.5 would give it 8 bytes).
+* **Zero size first,** after the refusal of a type containing an x87 type. A type of size 0 (a
+  GNU empty struct, `struct {} aligned(16)`, a zero-length array, a struct of only zero-width
+  bit-fields and a flexible member) is passed nowhere and moves neither NGRN nor NSAA
+  (`A64GccRule.emptyNoSlot`: size-0 types are GNU extensions in C, and this is GCC's rule).
 * **Stage B** (`marshal`). An FP scalar or an HFA (`isHomogeneous`) is refused. A composite
   over 16 bytes is passed by reference (B.4), as a pointer to a copy the caller makes
   (`CallLayout.byRefCopies`). Other composites are rounded up to a multiple of 8 bytes (B.5)
@@ -284,7 +285,8 @@ changed in a GCC release (all before GCC 13, the oldest GCC supported, which fol
 here). Code compiled by an older GCC, or by another compiler, may disagree there. -/
 inductive A64GccRule where
   /-- A size-0 type is passed and returned nowhere, taking no register and no stack slot, and
-  moving neither NGRN nor NSAA: GCC's GNU-C rule, where AAPCS64's B.5 would round it to 8. -/
+  moving neither NGRN nor NSAA: GCC's rule for size-0 types, which are GNU extensions in C
+  (AAPCS64's B.5 rounds a composite's size up to a multiple of 8, which leaves 0 at 0). -/
   | emptyNoSlot
   /-- A composite of at most 16 bytes with a bit-field and natural alignment 16, which may come
   from the bit-field's declared type (`{__int128 a : 3}`, `{char a; __int128 : 1}`,
