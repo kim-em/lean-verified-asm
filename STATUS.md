@@ -577,7 +577,8 @@
     calls").
     - New `AArch64Asm/Call/Classify.lean` (imports only `VerifiedAsm.Call.Types`):
       `classify : Signature → List CType → Except Unsupported CallLayout`, with stage B
-      (`marshal`: the zero-size rule first, then FP scalars and HFAs refused as `.error .fp`,
+      (`marshal`: a type containing an x87 type refused first as `.error .x87`, then the
+      zero-size rule, then FP scalars and HFAs refused as `.error .fp`,
       by reference over 16 bytes, B.5 rounding and B.6's natural-alignment rule) and stage C
       (`placeArg`: C.10 even pairs, C.13 exhaustion, C.14 slot alignment), results in
       `x0`/`x0`–`x1` or through `x8`, `byRefCopies`, `ngrn`, `stackSize`, `nsrn = 0`, and the
@@ -2454,21 +2455,23 @@ this library at `076f3f98` (the milestone-13 split):
   width is 8, 16, 32, 64 or 128 bits and which starts at a multiple of its width is laid out as
   an ordinary field of that integer mode, as GCC does (`Layout.bitfieldAsField`; a GCC rule,
   which neither AAPCS64 nor the psABI states, since `aligned` typedefs are a GNU extension): it stays where
-  it is whatever its declared type's alignment, and its alignment is at least the mode's, under
-  both `LayoutRules`. The rule matters only for a bit-field with a declared-type alignment (`typeAlign`)
+  it is whatever its declared type's alignment, under both `LayoutRules`, and it raises the
+  aggregate's alignment to at least the mode's, except an unnamed one under `.amd64`, which adds
+  no alignment there (`Layout.bitfieldAlign`). The rule matters only for a bit-field with a declared-type alignment (`typeAlign`)
   that differs from its width's; with `typeAlign = 0` the layout is the usual one.
   Bit-fields of a type aligned above 16 bytes are not modelled. And AArch64's `isHomogeneous`
   treats a zero-width bit-field in a union as breaking an HFA (in a structure it is skipped):
   such a union is not refused as an HFA, and is classified as any other composite, so
   `union { int : 0; double d; }` is passed in `x0`.
 - **Common frame and varargs entry points (milestone 17, step 17.11).** On x86-64,
-  `X86Asm.Frame.function cfg name parts` and `functionWith cfg name parts opts` take the body
-  as a `List FnPart`: `.code f` for a `Fragment`, and `.earlyReturn` where an early epilogue
+  `X86Asm.Frame.function cfg name parts` and the x86-64-only `functionWith cfg name parts opts`
+  take the body as a `List FnPart`: `.code f` for a `Fragment`, and `.earlyReturn` where an early epilogue
   goes, which `Frame.function` expands to the right one (the protected epilogue in a protected
   frame). `Varargs.Start.ofSignature` returns `Except String Start` (it never fails on x86-64,
   `Start.ofSignature_ok`), and `Varargs.StartOps.clobbers` gives the registers
-  `Varargs.start` writes. The AArch64 entry points have the same shapes (`docs/ASM.md`, "Architecture parity"),
-  so a consumer can be written once against either namespace.
+  `Varargs.start` writes. AArch64's `Frame.function`, `Start.ofSignature` and `StartOps.clobbers` have the same
+  shapes (`docs/ASM.md`, "Architecture parity"), so a consumer of those can be written once
+  against either namespace; `functionWith` has no AArch64 counterpart (`tests/parity.txt`).
 - **`Member.bitfield` records its declared alignment (milestone 17, step 17.6).** Breaking, with
   no compatibility path. `Member.bitfield` has a sixth field, `align`, the bit-field's declared
   type's alignment (`unit`'s, or that of an `aligned` typedef, `Layout.bitfieldTypeAlign`), not

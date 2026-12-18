@@ -51,7 +51,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   only `leaveClobbers`, with final memory equal to the initial memory (`LeavePreservesMem`, its
   memory half);
 * `FunctionContract c parts`: prologue, body and epilogue (`fnProg`, the code
-  `Frame.function` emits, for `parts` it accepted), linked (`LinkedAs`: each call site's `bl` resolved, the executable
+  `Frame.function` emits, for `parts` it accepted), linked (`LinkedAs`, a shape relation: a symbolic `bl` may be replaced by a `bl` with
+  some displacement, which need not reach its symbol, a separate premise; the executable
   `CallRule` runs in), from `AAPCS64.Call` to `pc = ra ∧ AAPCS64.Ret ∧ Q`, for a body whose
   every guarded aligned run reaches an epilogue (the final one or an `earlyReturn`'s) in
   `FrameInv` with `Q`, keeping the unwind cells and the live unwind registers (`x30` and `x29`

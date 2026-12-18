@@ -750,7 +750,8 @@ architecture-neutral; each architecture's layout, code and classifier read them
 * **Layout rules.** `Layout.struct rules decls` and `Layout.union rules decls` lay out member
   declarations (`Decl.field` and `Decl.flexible`, with an optional `_Alignas` (`alignAs`) and
   typedef alignment (`typeAlign`), and `Decl.bitfield`, with an optional typedef alignment
-  only) under `LayoutRules.amd64` (the System V psABI) or `LayoutRules.aapcs64`
+  only; a flexible member is modelled in a structure only, and `Layout.union` leaves it out)
+  under `LayoutRules.amd64` (the System V psABI) or `LayoutRules.aapcs64`
   (AAPCS64), with no default. The two agree on ordinary members and differ in what a bit-field
   adds to the aggregate's alignment: under `.aapcs64` every unpacked bit-field does, unnamed and
   zero-width ones included. Both follow GCC, and the AAPCS64 rules are fixed by GCC's probe

@@ -157,8 +157,9 @@ and 15.2.1 (`docs/CALLS.md`, "The probe tables"); following this document gives 
 its version check reads only the major version, so an x86-64 GCC passes it but cannot compile
 and link the harness.
 
-A step that skips a check under QEMU prints the skip, and a change that adds one needs a passing
-hosted arm job before it merges.
+A step that skips a check under QEMU prints the skip. A PR that touches a step that skips a
+check under QEMU, an existing skip such as the frames harness's SIGBUS self-test included,
+needs a passing hosted arm job on its head before it merges.
 
 **Differences from the runner.** The tools on `ubuntu-24.04-arm` are Ubuntu 24.04's: GCC 13,
 binutils 2.42, glibc 2.39, with PIE by default. The cross GCC is newer and builds non-PIE by

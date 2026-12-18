@@ -2436,8 +2436,8 @@ rows of `tests/A64FrameTests.lean`, the block-invariants test and `check_cfi.py`
 The public fragments' clobbers are what they *may* change, a conservative summary: the
 prologue's are `sp`, `x16` and, with a record, `x29` (`enterClobbers`), and the epilogue's
 `sp`, `x16`, `x29` and `x30` with a record, and every saved register (`leaveClobbers`), even
-where the code writes fewer (an empty frame moves no register; a frame with a record and no
-frame pointer never sets `x29`). Neither writes `x0`–`x8`, uses `x17` or `x18`, or sets NZCV.
+where the code writes fewer (an empty frame moves no register; the prologue of a frame with a
+record and no frame pointer never sets `x29`, though the epilogue's pop of the record does). Neither writes `x0`–`x8`, uses `x17` or `x18`, or sets NZCV.
 The pieces they are built from (each step's code, the saves and the reloads, and
 `Geometry.enterFrag`/`leaveFrag`) are `Fragment`s too, each with the clobbers of exactly the
 code it holds.
@@ -2539,14 +2539,19 @@ body area is just owned (`frameInv_eq`).
   `leaveClobbers` and over memory survives it. Equal final memory does not exclude a store that
   is later undone; the block-invariants test rejects every epilogue store;
 * `FunctionContract c parts`: the prologue, body and epilogue (`fnProg`, the code
-  `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`: each call site's `bl`
-  resolved to its displacement), from `AAPCS64.Call` to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`.
+  `Frame.function` emits for `parts` it accepted), linked (`LinkedAs`, a shape relation: each
+  directive is unchanged, or a symbolic `bl` replaced by a `bl` with some displacement; it does
+  not require every call resolved, nor that a displacement reaches its symbol, which are
+  separate premises), from `AAPCS64.Call` to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`.
   `pc = ra` is stated because Kraken's `AAPCS64.Ret` has no condition on `pc`. `Q` survives
   the epilogue only by a premise: it reads an observation set `d` of registers disjoint from
   `leaveClobbers`, and memory (agreement on `d` with equal memory preserves `Q`), so a fact
   about a saved register's value in the body does not carry past its reload. The body premise
-  is that every guarded aligned run reaches an epilogue (the final one or an `earlyReturn`'s)
-  in `FrameInv` with `Q`, at this activation's `sp`, with `BodyInv` at every state of the run.
+  starts the body at its entry address, from every state in `FrameInv … R` with the arguments
+  as on entry (`SameArgs t s`: `x0`–`x8` as at the function's entry, which the body may rely
+  on), and requires every guarded aligned run to reach an epilogue (the final one or an
+  `earlyReturn`'s) in `FrameInv … R'`, the rest of memory now `R'`, with `Q`, at this
+  activation's `sp`, with `BodyInv` at every state of the run.
   `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
   whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
   and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
@@ -2568,7 +2573,12 @@ body area is just owned (`frameInv_eq`).
   its continuation (`a ≠ ret`), the rule has two phases. A taken call's first phase ends at
   the state the call actually reaches at the callee's entry; the second goes from there to the
   first return, in `FrameInvS` with `Mres` of that entry state. A skipped call (a null weak
-  reference) ends directly at the continuation, with only `x16` changed. The
+  reference) ends directly at the continuation, with only `x16` changed. The link
+  model's premises tie the emitted call to the callee: a well-formed AArch64 layout of the call's
+  unit (`A64Layout`), the model's binding of the symbol with matching nullability
+  (`null sym = nullable`, `M.addrValue null sym = some a`), and a 4-aligned target for a taken
+  call; on the direct path the call site's resolution (`M.Call26At`), and on the GOT path
+  `M.got sym = some slot` as well as the filled slot. The
   direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
   `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
@@ -2683,8 +2693,13 @@ constants), every `arg` and `ret` row against `classify`'s locations, every `cal
 every `asm` row (GCC's code for narrow values) against `narrowTable` (`asmFailures`), and every `va` row against `va_start`'s model, except `__vr_offs` in the rows
 GCC produced without `-mgeneral-regs-only`, where it saves the FP/SIMD registers too and the
 expectation is GCC's `−128`, and
+An FP argument or result row is checked for its refusal, not for a location; in a case
+mixing FP and other arguments the locations are compared with the FP arguments left out.
 `scripts/check-abi-tsv.py` (CI step "AArch64: ABI probe tables") fails if a case has no Lean
-entry or the compilers disagree on a row not listed in `differences.tsv`. Where a rule stated in
+entry or the compilers disagree on a row not listed in `differences.tsv`, outside the probes it
+excludes as not ABI facts (`EXCLUDED`: the caller's copy offsets in `argcopy`, `x0` after an
+indirect result, the callee's save-area addresses, the random values' signs, …), whose rows may
+differ between compilers. Where a rule stated in
 prose and a row disagree, the row wins and the prose is corrected. AAPCS64 is cited by section
 name ("Data types and alignment", "Homogeneous aggregates", "Parameter passing rules" stages B
 and C, "Result return", "Variable argument lists"), in the release Kraken's AAPCS64 contract
@@ -2746,8 +2761,9 @@ with a frame's operands (`Frame.vaStart`) `save + G` is the CFA, and with raw op
 the caller's to ensure. `StartOps.check` checks only the scratch registers (two distinct
 registers of `x9`–`x17`, neither a base of `va`, `save` or `cfa`); that the `va_list`'s 32
 bytes are writable, 8-aligned and disjoint from the live save area is `StartContract`'s
-precondition, not checked. `Frame.slotAddr` only computes a slot's address from `sp`: a
-consumer gives a 32-byte, 8-aligned local slot for the `va_list`. milestone 17 saves no
+precondition, not checked. `Frame.slotAddr` only computes a slot's address from `sp`,
+and does not check its index: an index that names no slot gives offset 0, the body area's
+start. A consumer gives the index of a 32-byte, 8-aligned local slot for the `va_list`. milestone 17 saves no
 FP/SIMD registers, as GCC does with `-mgeneral-regs-only`, so `va_arg` never reads the FP/SIMD
 save area. The entry points have x86-64's shapes ([`ASM.md`](ASM.md), "Architecture parity");
 the scratch is a pair of registers in `x9`–`x17`, the second needed only when the `va_list`'s

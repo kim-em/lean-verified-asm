@@ -521,8 +521,9 @@ its elements.
    16 if its natural alignment (`CType.naturalAlign`) is above 8, else 8 (B.6). The alignment of
    the composite as a whole does not count: `{long a, b} aligned(16)` can start at an odd
    register, `{_Alignas(16) long a; long b}` cannot.
-6. A scalar takes one doubleword, or two for `__int128`, at its own alignment (16 only for
-   `__int128`). A scalar has no alignment override, so an argument of an `aligned` typedef of a
+6. A scalar takes one doubleword, or two for `__int128`, marshalled at alignment 16 for
+   `__int128` and 8 for every other supported scalar (`Marshalled.stackAlign`), so a `char` on
+   the stack has an 8-aligned slot. A scalar has no alignment override, so an argument of an `aligned` typedef of a
    fundamental type (`long aligned(16)`, `__int128 aligned(8)`) passes as the type itself; the
    consumer passes the base scalar.
 
@@ -772,8 +773,10 @@ checks every unwind row of every one, with each call's writable ranges (`gen.cfi
   `noPair` (no even-pair rounding), `grOffs` (`__gr_offs` off by 8), `x8ToX0`, `naturalAlign`
   (the alignment for the natural alignment), `emptySlot`, `hfaDropZero`, `hfaCountZero`,
   `hfaUnpadded` (three wrong HFA detectors), `noCopy` (a by-reference argument passed as the
-  original's address, named and unnamed), `spSkew` (every call with `sp` 8 bytes low, caught in
-  A, B, C, the variadic callee's entry and the oracle's replay), `resX7` (only the indirect
+  original's address, named and unnamed), `spSkew` (`sp` 8 bytes low on the paths it instruments:
+  the generated functions' calls, through the skew stubs `a64_skew_<target>`, to `a64_helper`
+  and `a64_bstub`; the entry of the generated variadic callee in C; and the oracle's replay.
+  GCC's calls into `gen_a<k>`, `gen_b<k>` and the recording stub are not skewed), `resX7` (only the indirect
   result's pointer moved, to `x7`), `saveX7` (`x7`'s word of the general-purpose save area
   overwritten after the prologue), `refusePadding` (float composites with no value byte
   refused) and `zwUnionSkew` (a union with a zero-width bit-field predicted one doubleword too
@@ -791,8 +794,10 @@ interpreter knows as CFA-relative and possibly below the CFA: an unknown value i
 or a stack-argument word is not taken for a frame address, so passing `check_cfi.py` does not
 prove that every frame pointer passed has a declared range. Across the call, the tracked words a callee may write are
 forgotten: those below `sp` plus its stack-argument bytes, those overlapping a range, and
-those at or above the CFA; a call to a callee with no `--callee` declaration forgets every
-tracked word. In a realigned frame, where `sp` is known only as an
+those at or above the CFA; a call to a callee with no spec forgets every tracked word. The
+checker has built-in specs for `frames_helper<n>` (`8n` bytes of stack arguments, no range)
+and `__stack_chk_fail`, which the frames harness relies on, and takes the others from
+`--callee`. In a realigned frame, where `sp` is known only as an
 interval, the outgoing words, spills and reloads are tracked by their exact offset from `sp`,
 so the same checks apply there. A pre-indexed access through the result pointer
 (`str x1, [x8, #-8]!`) moves the tracked `x8`. `--result FUNC=BYTES` says that FUNC's `x8`
