@@ -78,7 +78,8 @@ and aliased `csel` operands, random NZCV and values, memory filled around `sp` a
 register): every register but `dst`, `sp`, NZCV, `tpidr_el0` and the pointer-authentication state
 are unchanged (`dstClobbers`), no store is executed at all and memory is unchanged, and `sp` stays
 aligned. A broken block (a `bswap` that also writes another register, a `csel` that sets the
-flags, a `movImm` that stores its register) must be reported.
+flags, a `movImm` followed by a store of the value already in memory) must be reported, the
+last as exactly a store, since memory ends unchanged.
 -/
 
 namespace A64BlockInvariantsTests
@@ -802,13 +803,14 @@ def resultNegatives : G (List (String × Bool)) := do
     -- a `csel` that sets the flags (`cmp` before it)
     let bad₂ := [Emit.ins (.SUBS_e (.low .XZR .W64) (.low (.reg .X4) .W64)
       (.imm ⟨.int64 1, .S0⟩))] ++ Select.gprProg .EQ .W64 d .X4
-    -- a `movImm` that stores its register below `sp`
-    let bad₃ := Const.movImmProg .W64 d 5#64 ++ [strSp d 0]
+    -- a `movImm` followed by a store of the value already in the slot at `sp`: memory and
+    -- every register outside `dst` end unchanged, so only the store check can see it
+    let bad₃ := Const.movImmProg .W64 d 5#64 ++ [ldrSp d 0, strSp d 0]
     hits := #[hits[0]! || !(resultProblems "" bad₁ d s).isEmpty,
       hits[1]! || !(resultProblems "" bad₂ d s).isEmpty,
-      hits[2]! || !(resultProblems "" bad₃ d s).isEmpty]
+      hits[2]! || resultProblems "" bad₃ d s == [": a store was executed"]]
   return [("bswap writing another register", hits[0]!), ("csel setting the flags", hits[1]!),
-    ("movImm storing its register", hits[2]!)]
+    ("movImm storing the value already in memory", hits[2]!)]
 
 def statesPerConfig : IO Nat := do
   return ((← IO.getEnv "LXA_BLOCK_STATES").bind String.toNat?).getD 300
