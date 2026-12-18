@@ -8,6 +8,8 @@ public import AArch64Asm.Layout
 public import AArch64Asm.Check
 public import AArch64Asm.Link.Relocs
 public import VerifiedAsm.Diagnostics
+public import AArch64Asm.Program.LandingPads
+public import AArch64Asm.Jump.Code
 
 /-!
 # The AArch64 phase-safe API
@@ -51,7 +53,8 @@ relaxation (`Layout.finalLayout`):
    grows), no literal branch or `adr` displacement in that section name and no label plus a
    nonzero addend into it, since relaxation would move the address they mean, and no symbol of a
    literal size there whose extent ends inside an item (`relaxationErrors`; the others get the
-   size of the same extent after relaxation, `Layout.expand`);
+   size of the same extent after relaxation, `Layout.expand`), except a declared jump table's
+   entry (`Target.jumpTables`, `validSlots`);
 7. **the link checker** `checkLink` under the target's code model (`Target.codeModel`) and opt-ins
    (`Target.assumeCopyRelocs`, `Target.assumeCanonicalPlt`): the code-model checker
    `checkCodeModel`, which applies the rules of `AArch64Asm.Program.CodeModel` to every reference
@@ -67,7 +70,8 @@ relaxation (`Layout.finalLayout`):
    from an allocated section no reference, a GOT form included, names a label of a non-allocated one
    (`loadIssue`; for a symbol another object defines, such as a hidden import, that its section is
    allocated is a whole-link requirement, the user's); a relocated reference to a label of this
-   program stays within the label's section, to a common symbol within the symbol, to another
+   program stays within the label's section (for a 4-byte PC-relative word to a section that is
+   not mergeable, the label itself does), to a common symbol within the symbol, to another
    external name has an addend of at most `2 ^ 22`, and an `adrp` or a 4-byte word has an addend in
    `[-2^31, 2^31)` (`addendIssue`); a scaled `:lo12:` access is at a multiple of its size, at the
    final layout, in a section guaranteed that alignment, or within a common symbol or a canonical
@@ -83,7 +87,20 @@ relaxation (`Layout.finalLayout`):
    code to a label of a non-allocated one, and has no addend when it may go through the PLT
    (`bRuleErrors`);
 8. **section size**: every executable section is at most 127 MiB, so that every branch within it
-   reaches (PLAN.md, *Code models*), and every section is under `2 ^ 64` bytes (ELF64).
+   reaches (PLAN.md, *Code models*), and every section is under `2 ^ 64` bytes (ELF64);
+9. **jump tables and indirect branch targets**: every dispatch of `Jump.code`'s shape the
+   program emits (found in the assembled sections, comments, zero-size labels and alignment that
+   emits no bytes skipped) has exactly one declaration (`Target.jumpTables`) for the base it
+   loads, with its registers, and every declaration such a dispatch; a declaration with a default
+   is preceded by exactly `Jump.checkCode` for its case count and default, its `b.hs` unrelaxed,
+   and one without may not follow a bounds check of its index; from the bounds check (or the
+   `adrp`) to the `br` the program's items are those instructions and comments only (no label
+   inside), and no direct branch or `adr` of the program goes past its first instruction; each
+   declared base is non-replaceable, word-aligned
+   in a non-executable allocated section guaranteed that alignment, and followed by its exact
+   entries (`tableErrors`); each of `Target.branchTargets` and the tables' cases and defaults is a
+   non-replaceable label followed by an instruction in an allocated code section
+   (`branchTargetErrors`).
 
 A conditional branch to a local label of its own section name is relaxed when it does not reach
 (`[-2^20, 2^20 - 4]` for `b.cond`/`cbz`/`cbnz`, `[-2^15, 2^15 - 4]` for `tbz`/`tbnz`), so it is
@@ -119,6 +136,16 @@ structure Target where
   that the link keeps a forcing reference wherever it keeps a reference accepted on the strength
   of the forcing. -/
   assumeCanonicalPlt : Bool := false
+  /-- Labels an indirect branch of the program reaches, besides the declared tables' cases: each
+  must be followed by an instruction in an allocated code section and be a definition nothing
+  can replace (`branchTargetErrors`), whatever BTI says. None from the CLI. -/
+  branchTargets : List Kraken.Label := []
+  /-- The program's jump tables (`Jump.decl`, `Jump.checkedDecl`): each table's base, ordered
+  cases, dispatch registers and default (`tableErrors`, and the cases and default as branch
+  targets). The checker finds the dispatches and matches each to its declaration, but cannot
+  infer a declaration: a table word is a PC-relative word like any other, and the cases' order is
+  the table's meaning. None from the CLI. -/
+  jumpTables : List JumpTableDecl := []
   deriving Repr, Inhabited
 
 /-- Why `check` refuses a program. -/
@@ -451,6 +478,287 @@ def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
     | none => []
   | _ => []
 
+/-- **The assembled sections, indexed once** for the jump-table checks: the occupying items of
+each section name (`Program.assembled`, `occupying`: comments, zero-size labels and alignment that
+emits no bytes set aside), and for each label its first definition, its section name and the index
+there of the next occupying item (where a table's slots start). -/
+structure TableIndex where
+  occ : Std.HashMap String (Array Placed)
+  firstAt : Std.HashMap Kraken.Label (ItemPos × String × Nat)
+
+/-- `TableIndex` of `p` at the layout: one pass over the assembled sections. -/
+def tableIndex (p : Program) (L : Layout.Layout) (R : ItemPos → Bool) : TableIndex :=
+  (p.assembled L R).fold (init := ⟨{}, {}⟩) fun ix n a =>
+    let (occ, fa) := a.foldl (init := ((#[] : Array Placed), ix.firstAt)) fun (occ, fa) pl =>
+      match pl.1 with
+      | .kraken (.label l) =>
+        (occ, if fa.contains l then fa else fa.insert l (pl.2.1, n, occ.size))
+      | _ => (if pl.2.2 != 0 then occ.push pl else occ, fa)
+    ⟨ix.occ.insert n occ, fa⟩
+
+/-- **A jump-table dispatch** found in the program: `Jump.code base regs` (`adrp`/`add` of the
+base, the entry's load, the add, the `br`), as consecutive occupying items of one assembled
+section, `start` the index of its `adrp` there. -/
+structure DispatchSite where
+  base : Kraken.Label
+  regs : Jump.Regs
+  sec : String
+  start : Nat
+  brPos : ItemPos
+
+/-- The Kraken directive of an item, if it is one. -/
+def itemDirective : Item → Option (Kraken.Directive aarch64.Instr aarch64.Const)
+  | .kraken d => some d
+  | _ => none
+
+/-- The directives of the items `a[i, i + n)` (`none` for an item that is not one). -/
+def itemsAt (a : Array Placed) (i n : Nat) : List (Option (Kraken.Directive aarch64.Instr aarch64.Const)) :=
+  ((a.extract i (i + n)).toList.map (itemDirective ·.1))
+
+/-- The directive at index `i` of `a`. -/
+def dirAt (a : Array Placed) (i : Nat) : Option (Kraken.Directive aarch64.Instr aarch64.Const) :=
+  a[i]?.bind (itemDirective ·.1)
+
+/-- **Every jump-table dispatch** in the occupying sections `O`: each `br xT` whose four occupying
+predecessors and itself are exactly `Jump.code b ⟨xI, xT⟩`, `b` the `adrp`'s label and `xI` the
+add's index register. -/
+def dispatchSites (O : Std.HashMap String (Array Placed)) : List DispatchSite :=
+  O.fold (init := []) fun acc sec a =>
+    (List.range a.size).foldl (init := acc) fun acc q =>
+      if q < 4 then acc else
+      match dirAt a q, dirAt a (q - 1), dirAt a (q - 4) with
+      | some (.instr ⟨_, .BR (.low (.reg t) _)⟩),
+        some (.instr ⟨_, .ADD_s _ _ ⟨.low (.reg i) _, _, _⟩⟩),
+        some (.instr ⟨_, .ADRP _ (.label b)⟩) =>
+        match Jump.Regs.mk? i t with
+        | some r =>
+          if itemsAt a (q - 4) 5 == (Jump.code b r).map some then
+            { base := b, regs := r, sec, start := q - 4,
+              brPos := (a[q]?.map (·.2.1)).getD (0, 0) } :: acc
+          else acc
+        | none => acc
+      | _, _, _ => acc
+
+/-- Whether the dispatch starting at index `i` of `a` follows a bounds check of its index
+register: `b.hs`, just after `cmp xI, #n` or `cmp xI, xT` (`Jump.cmpImm`, `Jump.cmpReg`), the
+shape `Jump.checkCode` emits. Another conditional branch, or a `b.hs` after another comparison,
+is not one. -/
+def boundsCheckBefore (a : Array Placed) (i : Nat) (r : Jump.Regs) : Bool :=
+  match dirAt a (i - 1), dirAt a (i - 2) with
+  | some (.instr ⟨_, .B_cond .CS _⟩), some c@(.instr ⟨_, .SUBS_e _ _ (.imm ⟨.int64 v, _⟩)⟩) =>
+    c == Jump.cmpImm r.idx v.toNatClampNeg
+  | some (.instr ⟨_, .B_cond .CS _⟩), some c => c == Jump.cmpReg r.idx r.tmp
+  | _, _ => false
+
+/-- **Nothing to enter in the middle of a dispatch**: the program's own items from the first to
+the last of the occupying items `a[i, i + n)` are in one section entry and are, comments aside,
+exactly those items (`items`: each section entry's items, indexed). So no label, symbol
+definition or other directive sits between them, and the dispatch is a contiguous run of the
+entry's items. (Direct branches to an address inside are refused separately, in
+`tableErrors`.) -/
+def dispatchContiguous (items : Array (Array Item)) (a : Array Placed) (i n : Nat) : Bool :=
+  match a[i]?, a[i + n - 1]? with
+  | some (_, (s0, i0), _), some (_, (s1, i1), _) =>
+    s0 == s1 && i0 ≤ i1 &&
+    let raw := ((items.getD s0 #[]).extract i0 (i1 + 1)).toList.filter (!·.isComment)
+    raw.map itemDirective == itemsAt a i n
+  | _, _ => false
+
+/-- The slots of the declared table `d`: the `d.cases.length` occupying items after its base
+label in the base's assembled section (entries of one name in order), with the base's offset. -/
+def tableSlots (ix : TableIndex) (L : Layout.Layout) (d : JumpTableDecl) :
+    Option (Nat × List Placed) :=
+  match L.labels[d.base]?, ix.firstAt[d.base]? with
+  | some (_, o), some (_, ls, j) =>
+    some (o, ((ix.occ.getD ls #[]).extract j (j + d.cases.length)).toList)
+  | _, _ => none
+
+/-- Whether the slot `pl` is entry `k` of a table at offset `o`, `c` its case: the 4-byte word
+`c + 4k - .` at `o + 4k`. -/
+def slotOk (L : Layout.Layout) (o : Nat) (k : Nat) (c : Kraken.Label) (pl : Placed) : Bool :=
+  L.offset pl.2.1 == o + 4 * k && match pl.1 with
+    | .kraken (.word 4 e) => AArch64.wordShape 4 e == some (.pcRel c (4 * k : Nat))
+    | _ => false
+
+/-- The positions of the declared tables' slots that are exactly their entries (`slotOk`):
+relaxation keeps their addends (`relaxationErrors`). -/
+def validSlots (p : Program) (L : Layout.Layout) (R : ItemPos → Bool) (ds : List JumpTableDecl) :
+    Std.HashSet ItemPos :=
+  if ds.isEmpty then {} else
+  let ix := tableIndex p L R
+  ds.foldl (init := {}) fun m d =>
+    match tableSlots ix L d with
+    | some (o, slots) =>
+      (slots.zip d.cases).zipIdx.foldl (init := m) fun m ((pl, c), k) =>
+        if slotOk L o k c pl then m.insert pl.2.1 else m
+    | none => m
+
+/-- **The jump tables** (`Target.jumpTables`), checked against the dispatches the program emits
+(`dispatchSites`). Every dispatch of `Jump.code`'s shape has exactly one declaration, for the
+base it loads, with its registers; for a declaration with a default (`Jump.tableChecked`), the
+occupying items just before the dispatch are exactly `Jump.checkCode` for the declared cases'
+count and default, and its `b.hs` is not relaxed (`Jump.checked_runs` covers the sequence as
+written: a default within 1 MiB); a declaration without one may not follow a `b.hs`. From the
+bounds check (or the `adrp`) to the `br`, the program's items are those instructions and
+comments only (`dispatchContiguous`): no label inside; and no direct branch or `adr` of the
+program (a label plus an addend, or a literal displacement) has a destination past the
+dispatch's first instruction. A guard that is not `Jump.checkCode` (such as `cmp xI, xLimit`
+with any register but the dispatch's scratch, or another comparison) is not recognized: with
+`Jump.decl` the index's bounds are the caller's. Every declaration has a dispatch. Its base is a label that is not a global or weak symbol
+(another definition could replace it: `adrp`/`add` would load the replacement's address while
+the `PREL32` entries stay relative to this table), in an allocated section that is not
+executable, at a multiple of 4 in a section guaranteed a multiple of 4 (`ldrsw` of a misaligned
+entry faults under alignment checking), and slot `k` after it in the assembled section is the
+word `case_k + 4k - .` at base `+ 4k` (`slotOk`), so that its linked value is `case_k - base`.
+The cases and the default are checked as code targets by `branchTargetErrors`. Linear in the
+program: the assembled sections are indexed once (`tableIndex`), each declaration's case count
+computed once, and only the declared slots read. -/
+def tableErrors (t : Target) (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool) :
+    List Error :=
+  let ds := t.jumpTables
+  let ix := tableIndex p L R
+  let O := ix.occ
+  let sites := dispatchSites O
+  if ds.isEmpty && sites.isEmpty then [] else
+  let items : Array (Array Item) := p.sections.toArray.map (·.items.toArray)
+  -- Each declaration with its case count, computed once.
+  let byBase : Std.HashMap Kraken.Label (List (JumpTableDecl × Nat)) :=
+    ds.foldl (init := {}) fun m d => m.insert d.base ((d, d.cases.length) :: m.getD d.base [])
+  let siteBases : Std.HashSet Kraken.Label := sites.foldl (init := {}) fun m st => m.insert st.base
+  let errAt (pos : Pos) (b : Kraken.Label) (m : String) : Error :=
+    .program ⟨pos, .arch s!"jump table {repr b}: {m}"⟩
+  let inside (pos : Pos) (b : Kraken.Label) (what : String) : Error :=
+    errAt pos b s!"a label or other directive inside the {what}, which a branch could enter \
+      past it: only the instructions (and comments) may be there"
+  let siteErrs := sites.reverse.flatMap fun st =>
+    let pos := Pos.item st.brPos.1 st.brPos.2
+    let a := O.getD st.sec #[]
+    match byBase.getD st.base [] with
+    | [] => [errAt pos st.base "a dispatch loads this table, which has no declaration \
+        (Target.jumpTables, Jump.decl or Jump.checkedDecl)"]
+    | [(d, n)] =>
+      if d.regs.idx != st.regs.idx || d.regs.tmp != st.regs.tmp then
+        [errAt pos st.base "the dispatch's registers are not the declared ones"]
+      else match d.dflt with
+        | some dflt =>
+          let h := (Jump.checkCode d.regs n dflt).map some
+          if st.start < h.length || itemsAt a (st.start - h.length) h.length != h then
+            [errAt pos st.base s!"the bounds check before the dispatch is not Jump.checkCode for \
+              the {n} declared cases and the default {dflt}"]
+          else
+            (if dispatchContiguous items a (st.start - h.length) (h.length + 5) then []
+             else [inside pos st.base "checked dispatch, from its bounds check to its br"]) ++
+            match a[st.start - 1]? with
+            | some (_, bpos, _) =>
+              if R bpos then
+                [errAt (Pos.item bpos.1 bpos.2) st.base "the bounds check's b.hs to the default \
+                  does not reach it (more than 1 MiB away) and would be relaxed, which \
+                  Jump.checked_runs does not cover: place the default nearer"]
+              else []
+            | none => []
+        | none =>
+          if st.start ≥ 2 && boundsCheckBefore a st.start st.regs then
+            [errAt pos st.base "the dispatch follows a bounds check of its index (cmp, b.hs): \
+              declare the table with its default (Jump.checkedDecl)"]
+          else if dispatchContiguous items a st.start 5 then []
+          else [inside pos st.base "dispatch, from its adrp to its br"]
+    | _ => [errAt pos st.base "the table is declared more than once"]
+  let declErrs := ds.flatMap fun d =>
+    let err (pos : Pos) (m : String) : Error := errAt pos d.base m
+    let noSite := if siteBases.contains d.base then []
+      else [err (.section 0) "no dispatch of Jump.code's shape loads this table"]
+    noSite ++ match ix.firstAt[d.base]?, L.labels[d.base]? with
+    | some ((si, ii), _, _), some (ls, o) =>
+      let pos := Pos.item si ii
+      let place :=
+        if !(N.alloc.getD ls false) || N.code.getD ls false then
+          [err pos s!"the table is in section {ls}: it must be in an allocated section that is \
+            not executable (.rodata)"]
+        else []
+      let align :=
+        if o % 4 != 0 || N.align.getD ls 1 % 4 != 0 then
+          [err pos s!"the table is not word-aligned (offset {o} in {ls}, which is guaranteed an \
+            alignment of {N.align.getD ls 1}): ldrsw of its entries would be misaligned; \
+            .p2align 2 before it"]
+        else []
+      let repl :=
+        if N.syms[d.base]?.any (·.binding != .local) then
+          [err pos "the base is a global or weak symbol, which another definition could replace \
+            (the dispatch would load the replacement's address, the entries stay relative to this \
+            one): use a .L label"]
+        else []
+      let slots := match tableSlots ix L d with
+        | some (o, slots) =>
+          (if slots.length < d.cases.length then
+            [err pos s!"{d.cases.length} entries are declared, {slots.length} follow the base"]
+           else []) ++
+          ((slots.zip d.cases).zipIdx.filterMap fun ((pl, c), k) =>
+            if slotOk L o k c pl then none
+            else some (err (Pos.item pl.2.1.1 pl.2.1.2) s!"slot {k} is not the word \
+              .4byte {c}+{4 * k}-. at offset {4 * k} of the table"))
+        | none => []
+      place ++ align ++ repl ++ slots
+    | _, _ => [err (.section 0) "the base is not defined"]
+  -- The interior of each declared dispatch: the offsets of its instructions after the first
+  -- (the bounds check's, or the `adrp`'s), in its section name.
+  let interior : Std.HashSet (String × Nat) := sites.foldl (init := {}) fun m st =>
+    let a := O.getD st.sec #[]
+    let n := match (byBase.getD st.base []) with
+      | [(d, k)] => match d.dflt with
+        | some dflt => (Jump.checkCode d.regs k dflt).length
+        | none => 0
+      | _ => 0
+    let first := if st.start ≥ n then st.start - n else st.start
+    ((a.extract (first + 1) (st.start + 5)).foldl (init := m) fun m pl =>
+      m.insert (st.sec, L.offset pl.2.1))
+  let intoErrs := if interior.isEmpty then [] else
+    (placed p L).flatMap fun (sec, (si, ii), it, off) => match it with
+    | .kraken (.instr i) =>
+      let dest : Option (String × Int) := (targetClass i).bind fun c => match c.target with
+        | .int64 d => some (sec.name.name, (off : Int) + d.toInt)
+        | t => (AArch64.labelAddend t).bind fun (l, a) =>
+          L.labels[l]?.map fun (ls, o) => (ls, (o : Int) + a)
+      match dest with
+      | some (ls, o) =>
+        if o ≥ 0 && interior.contains (ls, o.toNat) then
+          [.program ⟨.item si ii, .arch s!"{Kraken.AArch64.Print.instr i} goes inside a \
+            declared jump-table dispatch, past its first instruction (it would skip the bounds \
+            check, or enter mid-sequence): branch to its start"⟩]
+        else []
+      | none => []
+    | _ => []
+  siteErrs ++ declErrs ++ intoErrs
+
+/-- **The indirect branch targets** (`Target.branchTargets`, and the declared tables' cases and
+defaults): each is a label of this program whose first definition is followed, in its assembled
+section (`Program.labelNext`: entries of one name in order, an alignment that emits no bytes
+skipped), by an instruction in an allocated code section, at a multiple of 4 once `check` accepts
+the program (`instrOffset`); and its definition cannot be replaced, since the table's `PREL32`
+word (or the address an indirect branch takes) would then reach the replacement: not weak, and
+not a global of default visibility under `--pic` (preemptible). -/
+def branchTargetErrors (t : Target) (p : Program) (N : Names) : List Error :=
+  let ts := dedupLabels (t.branchTargets ++ t.jumpTables.flatMap fun d => d.cases ++ d.dflt.toList)
+  if ts.isEmpty then [] else
+  let idx := p.labelNext
+  ts.filterMap fun l =>
+    let err (pos : Pos) (m : String) : Error := .program ⟨pos, .arch s!"the branch target {repr l} {m}"⟩
+    match idx[l]? with
+    | none => some (err (.section 0) "is not defined")
+    | some ((si, ii), nx) =>
+      if !(nx matches some (.kraken (.instr _))) then
+        some (err (.item si ii) "is not followed by an instruction in an allocated code \
+          section (an indirect branch to it would not land on code)")
+      else match N.syms[l]? with
+        | some sym =>
+          if sym.binding == .weak then
+            some (err (.item si ii) "is a weak symbol, which a strong definition elsewhere would \
+              replace: branch to a local alias (a .L label at the same place)")
+          else if sym.binding == .global && sym.visibility == .default && t.codeModel == .pic then
+            some (err (.item si ii) "is preemptible under --pic (global, default visibility): \
+              branch to a local alias (a .L label at the same place)")
+          else none
+        | none => none
+
 /-- **Addresses relaxation would move**: where relaxation inserts
 code, a literal branch or `adr` displacement in that section name, and a label plus a nonzero
 addend into it (in a branch, `adr`, `adrp`, `:lo12:` or a data word), would no longer mean
@@ -459,9 +767,15 @@ address the program names: every label moves with its code. So is a symbol of a 
 (`.atLabel (.bytes n)`) at a label of such a section name whose extent does not end where an
 item ends (`Layout.newExtent`), since its size after relaxation would be unknown; one whose
 extent does end at an item is given the size of the same extent after relaxation
-(`Layout.expand`). -/
-def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool) :
-    List Error :=
+(`Layout.expand`).
+
+One addend is not refused: slot `k` of a declared jump table (`slots`, from `validSlots`: the
+word `case_k + 4k - .` at base `+ 4k`, the table in a section that is not executable, so that
+relaxation does not move it). Its value is `case_k - base`: the addend is the word's offset in the
+table, not an offset into the case's code, so the case moving with its code is what the
+relocation tracks. -/
+def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool)
+    (slots : Std.HashSet ItemPos) : List Error :=
   let G := Layout.growingSections p R
   if G.isEmpty then [] else
   let ends := Layout.itemEnds p R L
@@ -496,8 +810,12 @@ def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos 
         | none => none
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
-      | some (.abs l a) | some (.pcRel l a) =>
+      | some (.abs l a) =>
         if moved l a then [.relaxation pos s!"a data word to {repr l}{AArch64.addendText a}"]
+        else []
+      | some (.pcRel l a) =>
+        if moved l a && !(n == 4 && slots.contains (si, ii)) then
+          [.relaxation pos s!"a data word to {repr l}{AArch64.addendText a}"]
         else []
       | _ => []
     | _ => []
@@ -592,7 +910,12 @@ def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
 `l`'s section at the layout `L` (from its start to its end, inclusive), so that it is in the
-window the code model guarantees for the section, and for a weak definition `|a|` is also at
+window the code model guarantees for the section (for a 4-byte PC-relative data word
+`l + a - .`, `R_AARCH64_PREL32`, to a label of a section that is not mergeable, only `l` itself:
+its value is a difference, whose signed 32-bit range `ld` checks, and a jump table's entry
+`.Lcase_k + 4k - .` puts `l + a` past the end of `l`'s section when `.Lcase_k` is near it,
+with `4k` cancelled by the place, `.LJT + 4k`; `ld` does not range-check `PREL64`, and a
+mergeable section's label plus an addend is outside what the link model describes), and for a weak definition `|a|` is also at
 most `Check.addendBound` (a strong definition in another object replaces it, and `as` writes the
 relocation against the symbol, so the address follows that definition: black box); to a common
 symbol (which has no label),
@@ -604,7 +927,8 @@ def addendIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   let a := r.addend
   match L.labels[r.sym]? with
   | some (ls, o) =>
-    let off : Int := (o : Int) + a
+    let prel32 := r.field == .data true 4 && !N.merge.getD ls false
+    let off : Int := if prel32 then (o : Int) else (o : Int) + a
     let size := L.sizes.getD ls 0
     if off < 0 || off > size then
       some s!"the address {repr r.sym}{AArch64.addendText a} is at offset {off} of section {ls}, \
@@ -1010,10 +1334,11 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let lay := layoutErrors p L
   let R := Layout.relaxedAt F
   let br := branchErrors t.codeModel p N L R
-  let rel := relaxationErrors p N L R
+  let rel := relaxationErrors p N L R (validSlots p L R t.jumpTables)
   let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
-  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size).toArray
+  let tables := tableErrors t p N L R ++ branchTargetErrors t p N
+  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
 def checkErrors (t : Target) (p : Program) : Array Error :=
@@ -1097,20 +1422,63 @@ theorem parts : c.program.check = [] ∧
     Interface.branchErrors c.target.codeModel c.program (Interface.names c.program)
       (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
     Interface.relaxationErrors c.program (Interface.names c.program)
-      (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
+      (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program))
+      (Interface.validSlots c.program (Layout.finalLayout c.program)
+        (Layout.relaxedAt (Layout.relaxFlags c.program)) c.target.jumpTables) = [] ∧
     Interface.checkLink c.target c.program (Interface.names c.program)
       (Layout.finalLayout c.program) = [] ∧
     Interface.sizeErrors c.program (Layout.finalLayout c.program) = [] := by
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩, _⟩ := h
   have hs' : c.program.check = [] := by simpa using hs
   rw [hs', Interface.instrErrorsBeside_nil] at hi
   rw [hs', Interface.instrErrorsBeside_nil, hi] at hr
   simp only [hn, hl, hb, hx, List.map_nil, List.append_nil, Interface.linkErrors,
     List.isEmpty_nil, ite_true] at hr
   exact ⟨hs', hi, hn, hl, hb, hx, hr, hz⟩
+
+/-- **What a passing check gives the jump-table theorems.** In a checked program, every dispatch
+of `Jump.code`'s shape (`dispatchSites`) is matched by base to exactly one declaration with its
+registers, and every declaration to a dispatch (`tableErrors`). For each declaration `d`, with
+respect to the premises of `Jump.checked_runs` and `Jump.table_jumps_placed`:
+
+* *guaranteed, of the program's items*: from the first instruction of the bounds check (for
+  `Jump.checkedDecl`; the `adrp` otherwise) to the `br`, one section entry holds exactly
+  `d.dispatch`'s directives, in order, with only comments between them (`dispatchContiguous`):
+  no label or symbol definition inside, and no zero-size directive shifts the raw index of an
+  instruction; no direct branch or `adr` of the program (a label plus an addend, or a literal
+  displacement) goes past the dispatch's first instruction; the `b.hs` is
+  unrelaxed (the default is within 1 MiB, the form `checked_runs` covers); the base is a label
+  nothing can replace, at a multiple of 4 in an allocated, non-executable section guaranteed that
+  alignment, and slot `k` after it in the assembled section is the word `case_k + 4k - .` at base
+  `+ 4k`, so the table's `DataImage` is `Jump.entries`; every case and the default is defined,
+  not replaceable, and followed by an instruction in an allocated code section at a multiple of 4
+  (`branchTargetErrors`), its first definition being the one `Program.labelNext` finds;
+* *not guaranteed*: the `hget` premise itself, which indexes the linked unit's `Code` (`W`), not
+  the program's items: the bridge from a checked program to `W` (dropping comments and keeping
+  instruction order, label addresses and resolution) is not established here, nor that the
+  linked unit's `findIdx?` of a label is the program's first definition (`Link.A64Layout`);
+  that control enters at the dispatch's first instruction (`checked_runs` starts at the first
+  instruction of `Jump.checkCode`, `table_jumps_placed` at the `adrp`): every other entry, by a
+  computed branch, a return or another module's code, is the caller's obligation; for
+  `Jump.decl`, the index's bounds (a guard that is not `Jump.checkCode`, such as
+  `cmp xI, xLimit` with another register, is not recognized, and the caller must show the index
+  is below the declared case count); `Prel32Fits` and `AdrpFits` (the link's
+  distances; `ld` refuses an entry or `adrp` that overflows); that the loaded image is the
+  assembled one and stays read-only at run time (the loader's); the index value and the `Regs`
+  invariants at the dispatch (the caller's); and BTI enforcement (`bti j` pads are
+  `checkLandingPads`'s, under `--bti`).
+-/
+theorem tables_ok :
+    Interface.tableErrors c.target c.program (Interface.names c.program) (Layout.finalLayout c.program)
+        (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
+      Interface.branchTargetErrors c.target c.program (Interface.names c.program) = [] := by
+  have h := c.errors_empty
+  simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
+    List.map_eq_nil_iff] at h
+  exact h.2
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1
