@@ -132,9 +132,10 @@ theorem shiftLeft_lt_iff {v k n : Nat} (h : k ≤ n) : v <<< k < 2 ^ n ↔ v < 2
     rw [← Nat.pow_add, Nat.sub_add_cancel h]]
   exact Nat.mul_lt_mul_right (Nat.two_pow_pos k)
 
-/-- `word < 2 ^ 32` for an encoder word whose operands' bounds are in the context. -/
+/-- `word < 2 ^ 32` for an encoder word whose operands' bounds are in the context (a word of
+shifted fields, or a bare operand, such as `udf`'s). -/
 macro "word_lt" : tactic => `(tactic| (
-  simp (disch := omega) only [or_lt_iff, shiftLeft_lt_iff, Nat.reduceSub]
+  try simp (disch := omega) only [or_lt_iff, shiftLeft_lt_iff, Nat.reduceSub]
   word_omega))
 
 /-! ## Mask tests -/

@@ -20,6 +20,9 @@ per-class proofs. The theorem they build up to (`AArch64Asm.Decode.Normalise`) i
 and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.Encode`), one
 32-bit word with at most one fixup. So:
 
+* **The encoder's checks.** `require_bind_ok` and `inRange_bind_ok`: a successful
+  `require b e; rest` or `inRange fld v lo hi; rest` gives the proposition checked and the
+  success of `rest`, so that `simp only [bind_eq_ok, require_bind_ok, …] at h` reads an arm.
 * **Bytes.** `decodeBytes_le`: the decoder reads back the word `Elf.le 4` writes
   (`readLe_le_word`).
 * **Resolution of a word.** `resolveWith_word`: a word with no fixup resolves to itself.
@@ -32,12 +35,15 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
   `apply_page` (`ADR_PREL_PG_HI21`, `ADR_GOT_PAGE`), `apply_lo12` (the five `:lo12:` kinds and
   `LD64_GOT_LO12_NC`, and `apply_ldstLo12` by access size). Each states the patched word as the
   word `|||` its fields (`setBits_eq_or`), so that `word_fields` reads them, given that the
-  encoder left them zero. The values come back through `adr_hilo`, `page_hilo` and `lo12_mul`.
+  encoder left them zero. The values come back through `adr_hilo`, `page_hilo` and `lo12_mul`;
+  a literal `adr` or `adrp` operand, which the encoder splits itself into `x / 4` and `x % 4`,
+  through `adr_lit` and `page_lit`.
 * **Normalisation.** Under `h : encode i = .ok f` and `hr : f.resolveWith … = .ok bs`,
   `normalise` is `normaliseCore` (`normalise_of_ok`), whose field rewrites (`fold`,
   `logicalConst`, `target`, `adrpTarget`, `lo12Field`) give the literal of what the encoder
   read (`fold_of_constOf`, `logicalConst_of_constOf`, `target_of_lit`, `target_of_sym`,
-  `adrpTarget_got`, `lo12Field_sym`, `lo12Field_got`). A `:lo12:` kind's value does not depend
+  `adrpTarget_of_lit`, `adrpTarget_of_sym`, `adrpTarget_pg_of_sym`, `adrpTarget_got`,
+  `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_got`). A `:lo12:` kind's value does not depend
   on the place (`value_of_not_pcrel`): normalisation evaluates it at 0, the fixup at `pc`.
 
 **A class proof** (`tests/A64DecodeTests.lean` has one of each kind of field) rewrites
@@ -68,6 +74,25 @@ theorem bind_eq_ok {ε α β} {x : Except ε α} {f : α → Except ε β} {b : 
 
 theorem pure_eq_ok {ε α} {a b : α} : (pure a : Except ε α) = .ok b ↔ a = b := by
   simp [pure, Except.pure]
+
+/-! ## The encoder's checks under success -/
+
+theorem require_eq_ok {b : Bool} {e : EncodeError} {u : Unit} : require b e = .ok u ↔ b = true := by
+  cases b <;> simp [require]
+
+/-- A successful `require b e; rest`: `b` holds, and so does `rest`. -/
+theorem require_bind_ok {α} {b : Bool} {e : EncodeError} {f : Unit → Except EncodeError α} {r : α} :
+    (require b e >>= f) = .ok r ↔ b = true ∧ f () = .ok r := by
+  cases b <;> simp [require, bind, Except.bind]
+
+theorem inRange_eq_ok {fld : String} {v lo hi : Int} {u : Unit} :
+    inRange fld v lo hi = .ok u ↔ lo ≤ v ∧ v ≤ hi := by
+  simp [inRange, require_eq_ok]
+
+/-- A successful `inRange fld v lo hi; rest`: `v` is in `[lo, hi]`, and `rest` succeeds. -/
+theorem inRange_bind_ok {α} {fld : String} {v lo hi : Int} {f : Unit → Except EncodeError α}
+    {r : α} : (inRange fld v lo hi >>= f) = .ok r ↔ (lo ≤ v ∧ v ≤ hi) ∧ f () = .ok r := by
+  simp [inRange, require_bind_ok]
 
 /-! ## Words and bytes -/
 
@@ -319,6 +344,23 @@ theorem apply_ldstLo12 {size : Nat} (hs : size < 4) {v : Int} {w : Nat} {bs : Li
 
 /-! ## The values back -/
 
+/-- A literal `adr`'s `immhi:immlo` (the encoder splits `x := bitsOf d 21` into `x / 4` and
+`x % 4`), sign-extended: the displacement. -/
+theorem adr_lit {d : Int} (h₁ : -2 ^ 20 ≤ d) (h₂ : d < 2 ^ 20) :
+    sext (bitsOf d 21 / 4 * 4 + bitsOf d 21 % 4) 21 = d := by
+  rw [Nat.div_add_mod']
+  exact sext_bitsOf (by decide) h₁ h₂
+
+/-- A literal `adrp`'s `immhi:immlo` (`x := bitsOf (d / 4096) 21`, split into `x / 4` and
+`x % 4`), sign-extended and times 4096: the page displacement. -/
+theorem page_lit {d : Int} (hm : d % 4096 = 0) (h₁ : -2 ^ 32 ≤ d) (h₂ : d < 2 ^ 32) :
+    sext (bitsOf (d / 4096) 21 / 4 * 4 + bitsOf (d / 4096) 21 % 4) 21 * 4096 = d := by
+  rw [Nat.div_add_mod']
+  have := sext_bitsOf_mul (v := d) (n := 21) (s := 12) (by decide) (by simpa using hm)
+    (by simp only [Int.reducePow, Nat.reduceSub]; omega)
+    (by simp only [Int.reducePow, Nat.reduceSub]; omega)
+  simpa using this
+
 /-- `adr`'s `immhi:immlo`, sign-extended: the displacement. -/
 theorem adr_hilo {v : Int} (h₁ : -2 ^ 20 ≤ v) (h₂ : v < 2 ^ 20) :
     sext (bitsOf (v / 4) 19 * 4 + bitsOf v 2) 21 = v := by
@@ -379,6 +421,15 @@ theorem logicalConst_of_constOf {w : RegWidth} {e : ConstExpr} {v : Int}
     (h : constOf e = .ok v) : logicalConst w e = imm (bitsOf v (widthBits w)) := by
   simp [logicalConst, h]
 
+/-- A constant field folds to its literal in `lo12Field` too (`add`'s immediate, an unsigned
+offset): a constant is never `:lo12:`. -/
+theorem lo12Field_of_constOf {L G : Kraken.Label → Option Int} {k : RelocKind} {e : ConstExpr}
+    {v : Int} (h : constOf e = .ok v) : lo12Field L G k e = imm v := by
+  cases e
+  case lo12 e' =>
+    simp [constOf, Value.ofConstExpr, lin] at h
+  all_goals simp only [lo12Field]; exact fold_of_constOf h
+
 /-- A literal target is the literal displacement it holds. -/
 theorem relTarget_lit {e : ConstExpr} {d : Int} (h : relTarget e = .ok (.inl d)) : e = imm d := by
   unfold relTarget at h
@@ -400,6 +451,46 @@ theorem adrpTarget_got {L G : Kraken.Label → Option Int} {pc : Int} {s : Krake
     (hG : G s = some x) :
     adrpTarget L G pc (.pg_hi21 (.sym .got s)) = imm (RelocKind.adrGotPage.value x pc) := by
   simp [adrpTarget, hG]
+
+/-- What `relTarget` accepts is a literal or `sym + k`: never an operator such as `:pg_hi21:`, nor
+a GOT reference. -/
+theorem relTarget_ok_cases {e : ConstExpr} {r : Int ⊕ (Kraken.Label × Int)}
+    (h : relTarget e = .ok r) : (∀ e', e ≠ .pg_hi21 e') ∧ ∀ s, e ≠ .sym .got s := by
+  constructor <;> intro x hx <;> subst hx <;>
+    simp [relTarget, Value.ofConstExpr, lin] at h
+
+/-- `adrp`'s literal target (`.int64 k`, a page displacement) is unchanged. -/
+theorem adrpTarget_of_lit {L G : Kraken.Label → Option Int} {pc : Int} {e : ConstExpr} {d : Int}
+    (h : relTarget e = .ok (.inl d)) : adrpTarget L G pc e = imm d := by
+  have hn := (relTarget_ok_cases h).1
+  unfold adrpTarget
+  split
+  · exact absurd rfl (hn _)
+  · exact absurd rfl (hn _)
+  · exact target_of_lit h
+
+/-- `adrp`'s symbolic target, bare (`sym + k`): `ADR_PREL_PG_HI21`'s value. -/
+theorem adrpTarget_of_sym {L G : Kraken.Label → Option Int} {pc : Int} {e : ConstExpr}
+    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a))) (hL : L s = some x) :
+    adrpTarget L G pc e = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
+  have hn := (relTarget_ok_cases h).1
+  unfold adrpTarget
+  split
+  · exact absurd rfl (hn _)
+  · exact absurd rfl (hn _)
+  · exact target_of_sym h hL
+
+/-- `adrp`'s symbolic target under `:pg_hi21:` (`:pg_hi21:(sym + k)`, not a GOT page):
+`ADR_PREL_PG_HI21`'s value. -/
+theorem adrpTarget_pg_of_sym {L G : Kraken.Label → Option Int} {pc : Int} {e : ConstExpr}
+    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a))) (hL : L s = some x) :
+    adrpTarget L G pc (.pg_hi21 e) = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
+  have hn := (relTarget_ok_cases h).2
+  unfold adrpTarget
+  split
+  · rename_i s' hs; cases hs; exact absurd rfl (hn s')
+  · rename_i e' hs; cases hs; exact target_of_sym h hL
+  · rename_i hne; exact absurd rfl (hne e)
 
 theorem lo12Field_got {L G : Kraken.Label → Option Int} {k : RelocKind} {s : Kraken.Label}
     {x : Int} (hG : G s = some x) :
