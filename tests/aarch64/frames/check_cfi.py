@@ -133,7 +133,11 @@ only by a taken branch, a `ret` with `sp` not restored, a `frames-interp` dump t
 disagrees with the raw one, a call's writable range (an indirect result buffer) placed over the
 saved `x19` or over the record's `x30` word, a frame address passed in a register or a stack
 argument that is not a declared range (in a realigned frame too: directly, through a copy of
-`sp`, and stored before an `sp` adjustment), a result pointer redirected to a by-reference copy's range, a range bound to `x8`
+`sp`, stored before an `sp` adjustment, and spilled to an `sp`-relative local and reloaded; one spilled above the CFA
+is forgotten across a call), a
+pointer in a realigned frame with the interval of a range's start but not proved to be it (in
+a register and in a stack argument), a store through `x8` before the buffer after a pre-indexed
+access moved `x8`, a result pointer redirected to a by-reference copy's range, a range bound to `x8`
 while `x8` points elsewhere, a store through `x8` past the declared result buffer or with no
 `--result` (and, clean, declared ranges, a stack argument pointing to one in a realigned frame,
 and a store inside the buffer), and a value spilled above the CFA reloaded after a call or a
@@ -315,9 +319,11 @@ def show(v):
 
 class State:
     """regs: register (x0-x30, sp) -> value. mem: CFA offset of an 8-byte word -> value.
-    out: offset from the current `sp` of an 8-byte word -> value, and spo: register -> its
-    offset from the current `sp`, both exact even where `sp` is only known as an interval (a
-    realigned frame), for the stack-argument words of a call (`frame_pointers`)."""
+    out: offset from the current `sp` of an 8-byte word -> (value, the offset from the current
+    `sp` it is known to equal, or None), and spo: register -> its offset from the current `sp`,
+    both exact even where `sp` is only known as an interval (a realigned frame), where equal
+    intervals do not prove equal addresses: for the pointers a call is given (`frame_pointers`)
+    and for reloads of spilled pointers."""
 
     def __init__(self, regs, mem, out=None, spo=None):
         self.regs, self.mem = regs, mem
@@ -738,9 +744,12 @@ def address(st, op, insn, width):
     if bv is not None and bv[0] == "ind":
         # Inside the indirect result buffer (of a known size) at a constant offset, or unknown.
         k = exact(off, "abs") if off is not None else None
+        # A pre-indexed access writes the moved pointer back (in the buffer or not).
+        wb = ((base[1], ("ind", bv[1] + k, bv[2]) if k is not None else None)
+              if m.group(2) == "!" else None)
         if k is not None and 0 <= bv[1] + k and bv[1] + k + width <= bv[2]:
-            return ("ind", bv[1] + k, bv[2]), None
-        return None, (base[1], None) if m.group(2) == "!" else None
+            return ("ind", bv[1] + k, bv[2]), wb
+        return None, wb
     if bv is not None and bv[0] == "glob":
         # Off the stack only at a known offset that stays inside the global object; a runtime
         # index, or one past its end, can reach anything.
@@ -807,8 +816,9 @@ def step(st, insn, ctx, errors, where):
     try:
         before = dict(st.regs)
         stores = sp_stores(st, insn)
+        loads = sp_loads(st, insn)
         res = step_raw(st, insn, mn, o, ctx, errors, where)
-        track_sp(st, insn, before, stores)
+        track_sp(st, insn, before, stores, loads)
         return res
     except (ValueError, IndexError) as e:
         raise Unknown(f"cannot interpret `{insn.raw}` ({e})")
@@ -854,10 +864,42 @@ def sp_stores(st, insn):
             addr, _ = address(st, mem, insn, width * len(regs))
         except ValueError:
             addr = None
-        if addr is not None and addr[0] in ("glob", "ind"):
+        if addr is not None and addr[0] == "glob":
             return []
+        if addr is not None and addr[0] == "ind":
+            return [("above", 0, None)]   # the result buffer: perhaps the caller's frame
         return [(None, width, None)]
-    return [(off + width * i, width, content(st, r, width)) for i, r in enumerate(regs)]
+    return [(off + width * i, width, (content(st, r, width), ident(st, r, width)))
+            for i, r in enumerate(regs)]
+
+
+def ident(st, r, width):
+    """The offset from `sp` register operand `r` is known to hold, or None."""
+    rr = reg_of(r)
+    return st.spo.get(rr[1]) if width == 8 and rr and rr[0] == "x" else None
+
+
+def sp_loads(st, insn):
+    """The 8-byte loads of `insn` from sp-relative words where sp is not exact (a realigned
+    frame), in the state before it: a list of (destination register, (value, offset from sp or
+    None))."""
+    mn, o = insn.mnem, insn.ops
+    sp = st.regs.get("sp")
+    if insn.relocs or (is_num(sp, "cfa") and sp[1] == sp[2]):
+        return []   # where sp is exact, the CFA-relative memory gives the value
+    if mn == "ldp":
+        regs, mem = o[:2], o[2]
+    elif mn in ("ldr", "ldur"):
+        regs, mem = o[:1], o[1]
+    else:
+        return []
+    if any(reg_of(r) is None or reg_of(r)[0] != "x" or reg_of(r)[2] != 8 for r in regs):
+        return []
+    off = sp_operand(st, mem)
+    if off is None:
+        return []
+    return [(reg_of(r)[1], st.out[off + 8 * i]) for i, r in enumerate(regs)
+            if off + 8 * i in st.out]
 
 
 def sp_delta(insn):
@@ -880,8 +922,17 @@ def sp_delta(insn):
     return False, 0
 
 
-def track_sp(st, insn, before, stores):
-    """Update the sp-relative words (`out`) and registers (`spo`) after `insn`."""
+def out_below_cfa(sp, out):
+    """The sp-relative words of `out` wholly below the CFA (those a callee or a store through
+    the result buffer cannot reach), with sp's value `sp`."""
+    if not is_num(sp, "cfa") or abs(sp[2]) == INF:
+        return {}
+    return {w: v for w, v in out.items() if sp[2] + w + 8 <= 0}
+
+
+def track_sp(st, insn, before, stores, loads=()):
+    """Update the sp-relative words (`out`) and registers (`spo`) after `insn`, and give a
+    register reloaded from an sp-relative word that word's value and identity."""
     mn, o = insn.mnem, insn.ops
     spo = {}
     for r, k in st.spo.items():
@@ -903,19 +954,29 @@ def track_sp(st, insn, before, stores):
     if mn == "orr" and len(o) == 3 and o[1] == "xzr" and reg_of(o[2]) and \
             st.spo.get(reg_of(o[2])[1]) is not None:
         spo[reg_of(o[0])[1]] = st.spo[reg_of(o[2])[1]]
+    for r, (v, k) in loads:
+        if v is not None:
+            st.regs[r] = v
+        if k is not None:
+            spo[r] = k
+        else:
+            spo.pop(r, None)
     out = dict(st.out)
     for off, width, what in stores:
         if off is None:
             out = {}
             continue
+        if off == "above":
+            out = out_below_cfa(st.regs.get("sp"), out)
+            continue
         out = {w: v for w, v in out.items() if not (off < w + 8 and w < off + width)}
-        if width == 8 and what is not None:
+        if width == 8 and what[0] is not None:
             out[off] = what
     writes, delta = sp_delta(insn)
     if writes and delta is None:
         out, spo = {}, {}
     elif writes:
-        out = {w - delta: v for w, v in out.items()}
+        out = {w - delta: (v, k - delta if k is not None else None) for w, (v, k) in out.items()}
         spo = {r: k - delta for r, k in spo.items()}
     # Only words at or above sp survive (a signal may write below it).
     st.out = {w: v for w, v in out.items() if w >= 0}
@@ -931,8 +992,9 @@ def callee_writes(st, spec):
         st.mem, st.out = {}, {}
         return
     nargs, ranges = spec
-    st.out = {w: v for w, v in st.out.items() if w >= nargs and
-              not any(off < w + 8 and w < off + length for off, length, _ in ranges)}
+    st.out = out_below_cfa(st.regs.get("sp"), {
+        w: v for w, v in st.out.items() if w >= nargs and
+        not any(off < w + 8 and w < off + length for off, length, _ in ranges)})
     sp = st.regs.get("sp")
     keep_above(st, nargs)
     if not is_num(sp, "cfa") or abs(sp[1]) == INF or abs(sp[2]) == INF:
@@ -954,8 +1016,12 @@ def frame_pointers(st, spec, errors, where):
     frame address passed in a location must be the start of a range bound to it: a callee
     writes only its stack arguments and, through each pointer, the range of that pointer, so a
     pointer to anything else in the frame, or to another argument's (perhaps smaller) range, is
-    a write the analysis cannot bound. The stack-argument words are read from the tracked memory
-    when sp is exact, and from the sp-relative words (`State.out`) in a realigned frame."""
+    a write the analysis cannot bound. Where sp is exact, equal values are equal addresses, and
+    the stack-argument words are read from the tracked memory. In a realigned frame sp is only
+    an interval, and equal intervals are not equal addresses (alignDown(E-96, 64) + 32 and
+    alignDown(E-80, 64) + 16 have the same bounds and residue), so a pointer must be proved
+    `sp` plus the range's offset (`State.spo`, and the identity of a word in `State.out`), and
+    a frame address of no proven offset is not accepted."""
     if spec is None:
         return
     nargs, ranges = spec
@@ -963,20 +1029,29 @@ def frame_pointers(st, spec, errors, where):
     exact_sp = is_num(sp, "cfa") and sp[1] == sp[2]
 
     def at(loc):
+        """(value, proven offset from sp or None) of a location."""
         if loc.startswith("x"):
-            return st.regs.get(loc)
+            return st.regs.get(loc), st.spo.get(loc)
         w = int(loc[1:])
-        return st.mem.get(int(sp[1]) + w) if exact_sp else st.out.get(w)
+        if exact_sp:
+            return st.mem.get(int(sp[1]) + w), None
+        return st.out.get(w, (None, None))
+
+    def points_to(loc, off):
+        v, k = at(loc)
+        return v == vadd(sp, off) if exact_sp else k == off
 
     for off, length, loc in ranges:
-        if at(loc) != vadd(sp, off):
+        if not points_to(loc, off):
+            v, k = at(loc)
+            held = show(v) if exact_sp or k is None else f"sp+{k}"
             errors.append(f"{where}: the writable range {off}:{length} is bound to "
-                          f"{loc_name(loc)}, which holds {show(at(loc))}, not sp+{off}")
+                          f"{loc_name(loc)}, which holds {held}, not sp+{off}")
     locs = [f"x{r}" for r in range(9)] + [f"s{w}" for w in range(0, nargs, 8)]
     for loc in locs:
-        v = at(loc)
+        v, _ = at(loc)
         if is_num(v, "cfa") and v[1] < 0 and \
-                v not in [vadd(sp, off) for off, _, b in ranges if b == loc]:
+                not any(points_to(loc, off) for off, _, b in ranges if b == loc):
             errors.append(f"{where}: passes a frame address ({show(v)}) in {loc_name(loc)}, "
                           "which is not the start of a writable range of the call bound to it")
 
@@ -2130,6 +2205,43 @@ CALL_SELF_TESTS = [
     ("a frame address in a stack argument, through a copy of sp (realigned frame)",
      REALIGNED_ARG.format(ptr="\tadd x10, sp, #8\n\tadd x9, x29, #24\n\tstur x9, [x10, #-8]\n"),
      r"passes a frame address \(E-8\) in the stack argument at sp\+0", buf(8, []), {}),
+    # Equal intervals are not equal addresses: alignDown(E-80, 64) + 16 has the bounds and
+    # residue of sp + 32 = alignDown(E-96, 64) + 32, but is not proved to be it.
+    ("a pointer of sp+32's interval, not proved sp+32 (realigned frame)",
+     REALIGNED_ARG.format(ptr="\tsub x16, x29, #48\n\tand x16, x16, #-64\n\tadd x0, x16, #16\n"),
+     r"the writable range 32:16 is bound to x0, which holds E\+\[-112, -64\]",
+     buf(0, [(32, 16, "x0")]), {}),
+    ("a pointer of sp+32's interval, not proved sp+32, in a stack argument (realigned frame)",
+     REALIGNED_ARG.format(ptr="\tsub x16, x29, #48\n\tand x16, x16, #-64\n\tadd x9, x16, #16\n"
+                          "\tstr x9, [sp]\n"),
+     r"the writable range 32:16 is bound to the stack argument at sp\+0, which holds E\+\[-112, -64\]",
+     buf(8, [(32, 16, "s0")]), {}),
+    # Spilled to an sp-relative local and reloaded: the value and its identity survive.
+    ("clean pointer to a declared range spilled and reloaded (realigned frame)",
+     REALIGNED_ARG.format(ptr="\tadd x9, sp, #32\n\tstr x9, [sp, #16]\n\tldr x0, [sp, #16]\n"),
+     "clean", buf(0, [(32, 16, "x0")]), {}),
+    ("a frame address spilled and reloaded into x0 (realigned frame)",
+     REALIGNED_ARG.format(ptr="\tadd x9, x29, #24\n\tstr x9, [sp, #16]\n\tldr x0, [sp, #16]\n"),
+     r"passes a frame address \(E-8\) in x0", buf(0, []), {}),
+    # A word above the CFA (the caller's memory) does not survive a call: a pointer spilled
+    # there and reloaded after one is unknown.
+    ("a pointer spilled above the CFA and reloaded after a call (realigned frame)",
+     mutate(REALIGNED_ARG.format(ptr="\tadd x0, sp, #32\n\tstr x0, [sp, #160]\n"),
+            "\tbl callee\n", "\tbl callee\n\tldr x0, [sp, #160]\n\tbl callee\n"),
+     r"the writable range 32:16 is bound to x0, which holds unknown, not sp\+32",
+     {(None, "callee"): (0, [(32, 16, "x0")])}, {}),
+    ("clean pointer spilled below the CFA and reloaded after a call (realigned frame)",
+     mutate(REALIGNED_ARG.format(ptr="\tadd x0, sp, #32\n\tstr x0, [sp, #16]\n"),
+            "\tbl callee\n", "\tbl callee\n\tldr x0, [sp, #16]\n\tbl callee\n"),
+     "clean", {(None, "callee"): (0, [(32, 16, "x0")])}, {}),
+    # A pre-indexed access through x8 moves it: x8 at buffer+8, back to +0, then a store at -8.
+    ("clean pre-indexed store through x8 inside the result buffer",
+     mutate(CALL_BUF, "\tmovz x19, #1\n", "\tmovz x19, #1\n\tadd x8, x8, #8\n\tstr x1, [x8, #-8]!\n"),
+     "clean", buf(0, [(16, 16, "x0")]), {"gen_f0": 16}),
+    ("a store through x8 before the result buffer, after a pre-indexed one moved it",
+     mutate(CALL_BUF, "\tmovz x19, #1\n",
+            "\tmovz x19, #1\n\tadd x8, x8, #8\n\tstr x1, [x8, #-8]!\n\tstr x1, [x8, #-8]\n"),
+     r"gen_f0\+0x\w+: x19 rule c-16 wrong", buf(0, [(16, 16, "x0")]), {"gen_f0": 16}),
     ("a frame address in a stack argument stored before an sp adjustment (realigned frame)",
      REALIGNED_ARG.format(ptr="\tadd x9, x29, #24\n\tstr x9, [sp, #16]\n\tadd sp, sp, #16\n"),
      r"passes a frame address \(E-8\) in the stack argument at sp\+0", buf(8, []), {}),

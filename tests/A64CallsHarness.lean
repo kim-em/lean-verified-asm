@@ -90,6 +90,10 @@ inductive Mutation where
   | resX7
   /-- `x7`'s word of the GP save area overwritten after the prologue saved it. -/
   | saveX7
+  /-- The detector refusing every float composite of nonzero size with no value byte. -/
+  | refusePadding
+  /-- A union with a zero-width bit-field (not an HFA) predicted one doubleword too large. -/
+  | zwUnionSkew
   deriving DecidableEq, Inhabited
 
 def Mutation.ofString : String → Option Mutation
@@ -98,7 +102,8 @@ def Mutation.ofString : String → Option Mutation
   | "emptySlot" => some .emptySlot | "hfaDropZero" => some .hfaDropZero
   | "hfaCountZero" => some .hfaCountZero | "hfaUnpadded" => some .hfaUnpadded
   | "noCopy" => some .noCopy | "spSkew" => some .spSkew | "resX7" => some .resX7
-  | "saveX7" => some .saveX7
+  | "saveX7" => some .saveX7 | "refusePadding" => some .refusePadding
+  | "zwUnionSkew" => some .zwUnionSkew
   | _ => none
 
 /-- Whether the mutation changes the classification (`classifyM`), rather than the code or the
@@ -249,6 +254,11 @@ def countZeroMembers : List Member → List Member
   | m :: ms => m :: countZeroMembers ms
 end
 
+/-- A union with a zero-width bit-field member (mutation `zwUnionSkew`). -/
+def zwUnion : CType → Bool
+  | .agg .union _ _ ms _ => ms.any fun | .bitfield _ _ _ 0 _ _ => true | _ => false
+  | _ => false
+
 /-- The classifier refuses `t` (floating point: an FP scalar or an HFA). -/
 def realRefuses (t : CType) : Bool := !(marshal t).toBool
 
@@ -259,6 +269,7 @@ def refuses (m : Mutation) (t : CType) : Bool :=
   | .hfaDropZero => fpScalar || (t.size > 0 && isHomogeneous (dropZero t))
   | .hfaCountZero => fpScalar || (t.size > 0 && isHomogeneous (countZero t))
   | .hfaUnpadded => fpScalar || (t.size > 0 && isHomogeneous t && t.align ≤ t.naturalAlign)
+  | .refusePadding => realRefuses t || (t.size > 0 && hasFloat t && (maskOf t).all (· == 0))
   | _ => realRefuses t
 
 /-- The type the (mutated) classifier sees: with `naturalAlign`, the natural alignment replaced
@@ -278,20 +289,25 @@ structure Lay where
 
 def swap67 : Nat → Nat | 6 => 7 | 7 => 6 | n => n
 
-/-- `classify`'s layout, with the mutation applied. -/
-def classifyM (m : Mutation) (ret : Option CType) (args : List CType) : Except String Lay := do
-  -- Unless the mutation changes the classification, the public classifier's own result, as a
-  -- consumer gets it (the reconstruction below is only for the mutations).
+/-- `classify`'s layout of a call with the named parameters `named` and, for a variadic
+function (`variadic`), the unnamed arguments `unnamed`, with the mutation applied. -/
+def classifyM (m : Mutation) (ret : Option CType) (named : List CType) (variadic : Bool := false)
+    (unnamed : List CType := []) : Except String Lay := do
+  -- Unless the mutation changes the classification, the public classifier's own result for the
+  -- real signature and unnamed suffix, as a consumer gets it (the reconstruction below is only
+  -- for the mutations).
   if !m.changesLayout then
-    match classify ⟨ret, args, false⟩ with
+    match classify ⟨ret, named, variadic⟩ unnamed with
     | .ok l => return { l }
     | .error _ => throw "refused"
+  let args := named ++ unnamed
   let ret := ret.map (prep m)
   let some r := (retLocOf ret).toOption | throw "the result is refused"
   let .ok ms := marshalAll (args.map (prep m)) | throw "an argument is refused"
   let ms := ms.map fun (t, mm) => match m, mm with
     | .noPair, .gp n _ => (t, .gp n false)
     | .emptySlot, .none => (t, .gp 1 false)
+    | .zwUnionSkew, .gp n p => (t, if zwUnion t then .gp (n + 1) p else .gp n p)
     | _, mm => (t, mm)
   let x0 := m == .x8ToX0 && r == .indirect
   let (args, st) := placeArgs ⟨if x0 then 1 else 0, 0⟩ ms
@@ -409,11 +425,10 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
     layoutChecks := s.layoutChecks.push checks }
   let nestable := !fields.any fun | .fam _ => true | _ => false
   let g : GType := { ty, name := tag, nestable }
-  -- Every composite with a floating-point member is an oracle candidate, but for those of
-  -- nonzero size with no value byte (all padding), which a callee reads the same from a
-  -- register and by reference. A size-0 one (`struct { float z[0]; }`) has only the location
-  -- none, which the sentinel after it confirms.
-  if hasFloat ty && (ty.size == 0 || (maskOf ty).any (· != 0)) then
+  -- Every composite with a floating-point member is an oracle candidate. For one with no value
+  -- byte (size 0, `struct { float z[0]; }`, or all padding, `{float z[0]; unsigned : 1;}`), the
+  -- sentinel after it alone tells where GCC takes it from: how far it advances the GP cursor.
+  if hasFloat ty then
     modify fun s => { s with candidates := s.candidates.push (s!"t{id}", ty) }
   return g
 
@@ -567,12 +582,18 @@ def fixedSigs (m : Mutation) : GenM (List (String × GSig)) := do
     ← st [.ty F, .ty F] (al := 8), ← un [.ty F, .ty F],
     ← un [.ty (← st [.ty F, .ty F]), .arr F 2], ← un [.ty D, .arr F 2],
     ← un [.bf .b4 false 0 false, .ty D], ← un [.ty F, .ty F, .bf .b4 true 0 false],
-    ← un [.ty (← st []), .ty F], ← st [.bf .b4 true 0 false, .ty D]]
+    ← un [.ty (← st []), .ty F], ← st [.bf .b4 true 0 false, .ty D],
+    -- nonzero size, no value byte: GCC passes it in x0 (the zero-length array breaks an HFA)
+    ← st [.arr F 0, .bf .b4 false 1 false]]
   -- Under a detector mutation, the HFAs it accepts, in signatures (so that GCC passing them in
   -- FP registers fails directions A, R and B too); none without one.
   let probes := (cands.filter fun t => realRefuses t.ty && !refuses m t.ty).zipIdx.map fun (t, j) =>
     (s!"hfa{j}", sig (some t) [t, L, t, I])
-  return probes ++ [
+  -- The fixed candidates the classifier accepts (non-HFAs), in every direction: as the result
+  -- and named parameters, and as unnamed arguments.
+  let accepted := (cands.filter fun t => !realRefuses t.ty && !refuses m t.ty).zipIdx.flatMap
+    fun (t, j) => [(s!"cand{j}", sig (some t) [t, L, t, I]), (s!"cand{j}v", sig none [L] true [t, L, t, I])]
+  return probes ++ accepted ++ [
     -- The acceptance signature: `mixed` in x0, `__int128` at the odd NGRN 1 rounded up to
     -- x2-x3, `big` by reference in x4, three longs in x5-x7, a long on the stack, a result
     -- through x8.
@@ -1099,6 +1120,7 @@ def emitC (m : Mutation) (t : Test) (lay : Lay) (named : Lay) : Except String Ou
     s!"static int vbad{k};\n" ++
     s!"__attribute__((noipa)) static void vcheck{k}(va_list *a, va_list *b, void *ret) \{\n" ++
     s!"  int bad = 0;\n  CHECK(a64_cap.sp % 16 == 0, \"{test}\", \"sp not 16-byte aligned at vcheck's entry\");\n" ++
+    s!"  CHECK(a64_ecap.sp % 16 == 0, \"{test}\", \"sp not 16-byte aligned at the generated callee's entry\");\n" ++
     entry "a" ++ entry "b" ++
     reads "*a" 1 ++ "  va_list cp; va_copy(cp, *b);\n" ++ reads "*b" 2 ++ reads "cp" 4 ++
     s!"  va_end(cp);\n  vbad{k} = bad;\n" ++
@@ -1107,7 +1129,7 @@ def emitC (m : Mutation) (t : Test) (lay : Lay) (named : Lay) : Except String Ou
   c := c ++ s!"static void testC{k}(void) \{\n  init{k}();\n  vbad{k} = -1;\n" ++
     s!"  a64_btarget = (void *)vcheck{k};\n  a64_etarget = (void *){name};\n  a64_gen = (void *){name};\n" ++
     (if g.ret.isSome then s!"  {retName g} got = " else "  ") ++
-    s!"(({retName g} (*)({paramList g false}))a64_estub)({callArgs k g});\n" ++
+    s!"(({retName g} (*)({paramList g false})){callM.skewM m "a64_estub"})({callArgs k g});\n" ++
     s!"  CHECK(vbad{k} == 0, \"{test}\", \"va_arg values\");\n"
   if g.ret.isSome then
     c := c ++ s!"  CHECK(!cmpmask(&got, &r{k}, sizeof got, mr{k}), \"{test}\", \"result\");\n"
@@ -1117,7 +1139,8 @@ def emitC (m : Mutation) (t : Test) (lay : Lay) (named : Lay) : Except String Ou
 /-- One test: its values, then each direction. -/
 def emitTest (m : Mutation) (t : Test) : Except String Out := do
   let g := t.g
-  let lay ← throwE t.name (classifyM m (g.ret.map (·.ty)) (g.all.map (·.ty)))
+  let lay ← throwE t.name (classifyM m (g.ret.map (·.ty)) (g.params.map (·.ty)) g.variadic
+    (g.unnamed.map (·.ty)))
   -- The stubs capture `A64_STK` (512) bytes of stack arguments.
   if lay.l.stackSize > 512 then throw s!"{t.name}: {lay.l.stackSize} bytes of stack arguments"
   let a ← emitA m t lay
@@ -1128,7 +1151,7 @@ def emitTest (m : Mutation) (t : Test) : Except String Out := do
     s!"  a64_run(\"B{t.k}\", testB{t.k});\n"
   let mut out : Out := { asm := a.asm ++ b.asm, cfi := a.cfi ++ b.cfi, names := a.names ++ b.names }
   if g.variadic then
-    let named ← throwE t.name (classifyM m (g.ret.map (·.ty)) (g.params.map (·.ty)))
+    let named ← throwE t.name (classifyM m (g.ret.map (·.ty)) (g.params.map (·.ty)) true)
     let cc ← emitC m t lay named
     c := c ++ cc.c
     runs := runs ++ s!"  a64_run(\"C{t.k}\", testC{t.k});\n"
@@ -1248,7 +1271,8 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile s!"{dir}/main.c" (header ++ defs ++
     String.join (runs.toList.map fun r => s!"void {r}(void);\n") ++
     "static void layout(void) {\n" ++ checks ++ "}\n" ++
-    "int run_all(void) {\n  a64_run(\"layout\", layout);\n" ++
+    s!"int run_all(void) \{\n  a64_replay_skew = {if mutation == .spSkew then 8 else 0};\n" ++
+    "  a64_run(\"layout\", layout);\n" ++
     String.join (runs.toList.map fun r => s!"  {r}();\n") ++ "  return 0;\n}\n")
   IO.FS.writeFile s!"{dir}/gen.s" (asm ++ "\t.section .note.GNU-stack,\"\",@progbits\n")
   IO.FS.writeFile s!"{dir}/gen.cfi" (String.join (cfi.toList.map (· ++ "\n")))

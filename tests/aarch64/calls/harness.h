@@ -46,6 +46,9 @@ extern unsigned char a64_rec_retmem[4096] HIDDEN;
 extern struct a64_regs a64_ecap HIDDEN;     /* written by a64_estub */
 extern void *a64_etarget HIDDEN;            /* where a64_estub goes */
 void a64_estub(void) HIDDEN;
+void a64_skew_estub(void) HIDDEN;            /* a64_estub with sp 8 lower (--mutate spSkew) */
+extern uint64_t a64_replay_skew HIDDEN;     /* bytes a64_replay lowers sp by (8 under spSkew) */
+extern uint64_t a64_replay_sp HIDDEN;       /* sp at the replayed callee's entry */
 void a64_helper(void) HIDDEN;
 void a64_replay(void *fn, struct a64_regs *st) HIDDEN;
 

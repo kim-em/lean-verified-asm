@@ -34,6 +34,7 @@ uint64_t a64_rec_retsize HIDDEN;
 uint64_t a64_rec_resreg HIDDEN = 8;
 struct a64_regs a64_ecap HIDDEN;
 void *a64_etarget HIDDEN;
+uint64_t a64_replay_skew HIDDEN, a64_replay_sp HIDDEN;
 unsigned char a64_rec_retmem[4096] HIDDEN;
 unsigned char a64_oc_got[A64_OC_MAX] HIDDEN;
 long a64_oc_s HIDDEN;
@@ -163,13 +164,16 @@ static int replay(const struct oc_case *c, int kind, int base, int n, int round)
   else memcpy(st.stk, &sent, 8);
   memset(a64_oc_got, 0, sizeof a64_oc_got);
   a64_oc_s = 0;
+  a64_replay_sp = 1;
   if (sigsetjmp(replay_jmp, 1) != 0) {
     in_replay = 0;
+    CHECK(a64_replay_sp % 16 == 0, "O", "sp not 16-byte aligned at the replayed callee's entry");
     return 0;
   }
   in_replay = 1;
   a64_replay((void *)c->fn, &st);
   in_replay = 0;
+  CHECK(a64_replay_sp % 16 == 0, "O", "sp not 16-byte aligned at the replayed callee's entry");
   return !cmpmask(a64_oc_got, v, c->size, c->mask) && a64_oc_s == sent;
 }
 
@@ -201,6 +205,38 @@ void a64_oracle(const struct oc_case *c) {
   }
   int ok = -1, nok = 0;
   char buf[64], what[256];
+  /* No value byte, but a nonzero size: every location "recovers" the value, so only the
+     sentinel tells them apart, by how far each advances the GP cursor (FP lanes and none: 0,
+     GP: n, by reference: 1). Exactly one advance must succeed: 0 is FP lanes, which the
+     classifier must refuse; otherwise it must accept with that many GP registers. */
+  int blank = c->size > 0;
+  for (size_t i = 0; i < c->size; i++) if (c->mask[i]) blank = 0;
+  if (blank) {
+    unsigned advs = 0;
+    for (int i = 0; i < nc; i++)
+      if (replay(c, kinds[i], bases[i], ns[i], 0) && replay(c, kinds[i], bases[i], ns[i], 1))
+        advs |= 1u << (kinds[i] == L_GP ? ns[i] : kinds[i] == L_REF ? 1 : 0);
+    int nadv = __builtin_popcount(advs), adv = advs ? __builtin_ctz(advs) : -1;
+    if (nadv != 1) {
+      snprintf(what, sizeof what, "%s (no value byte): %s GP advances by the GCC callee, not "
+               "exactly one", c->name, nadv ? "several" : "no");
+      CHECK(0, "O", what);
+      return;
+    }
+    if (adv == 0) {
+      n_refused++;
+      printf("O: %s refused (GCC: no GP register, so FP lanes; no value byte)\n", c->name);
+      snprintf(what, sizeof what, "%s: GCC consumes FP lanes, but the classifier accepts it", c->name);
+      CHECK(c->verdict == OC_FP, "O", what);
+      return;
+    }
+    n_accepted++;
+    int k = c->verdict == OC_GP ? c->k : c->verdict == OC_REF ? 1 : -1;
+    snprintf(what, sizeof what, "%s (no value byte): GCC advances the GP cursor by %d, but the "
+             "classifier %s", c->name, adv, c->verdict == OC_FP ? "refuses it" : "predicts another");
+    CHECK(k == adv, "O", what);
+    return;
+  }
   for (int i = 0; i < nc; i++)
     if (replay(c, kinds[i], bases[i], ns[i], 0) && replay(c, kinds[i], bases[i], ns[i], 1)) {
       if (ok < 0) ok = i;

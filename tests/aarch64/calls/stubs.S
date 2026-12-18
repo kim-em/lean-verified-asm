@@ -25,10 +25,11 @@
  *   x0-x17 poisoned, x8 included, so a callee that kept its result pointer in x8 across the call
  *   writes through a wrong one.
  * a64_replay(fn, state): the oracle's call: loads x0-x8 and q0-q7 from *state, copies A64_RSTK
- *   bytes of its stack image to a fresh area at sp, and calls fn.
- * a64_skew_helper, a64_skew_bstub: for the harness's self-test only (`--mutate spSkew`), call
- *   a64_helper or a64_bstub with sp 8 bytes below a 16-byte boundary (x0-x8 unchanged), so that
- *   the entry sp checks of the callees must fail. A generated function cannot misalign sp itself
+ *   bytes of its stack image to a fresh area at sp, and calls fn, recording its sp at the call
+ *   in a64_replay_sp (lowered by a64_replay_skew, 0 but under `--mutate spSkew`).
+ * a64_skew_helper, a64_skew_bstub, a64_skew_estub: for the harness's self-test only
+ *   (`--mutate spSkew`), call a64_helper, a64_bstub or a64_estub with sp 8 bytes below a 16-byte
+ *   boundary (x0-x8 unchanged), so that the entry sp checks of the callees must fail. A generated function cannot misalign sp itself
  *   (Frame.function refuses a body that writes sp).
  */
 #define A64_STK 512
@@ -174,6 +175,13 @@ a64_replay:
 	ldp x4, x5, [x20, #32]
 	ldp x6, x7, [x20, #48]
 	ldr x8, [x20, #64]
+	/* sp at the callee's entry, lowered by a64_replay_skew (the harness's self-test). */
+	adrp x16, a64_replay_skew
+	ldr x16, [x16, :lo12:a64_replay_skew]
+	sub sp, sp, x16
+	mov x17, sp
+	adrp x16, a64_replay_sp
+	str x17, [x16, :lo12:a64_replay_sp]
 	blr x19
 	mov sp, x29
 	ldp x19, x20, [sp, #16]
@@ -231,4 +239,26 @@ a64_skew_bstub:
 	ret
 	.cfi_endproc
 	.size a64_skew_bstub, .-a64_skew_bstub
+	.globl a64_skew_estub
+	.hidden a64_skew_estub
+	.type a64_skew_estub, %function
+a64_skew_estub:
+	.cfi_startproc
+	stp x29, x30, [sp, #-16]!
+	.cfi_def_cfa_offset 16
+	.cfi_offset 29, -16
+	.cfi_offset 30, -8
+	mov x29, sp
+	.cfi_def_cfa_register 29
+	sub sp, sp, #8
+	bl a64_estub
+	mov sp, x29
+	.cfi_def_cfa_register 31
+	ldp x29, x30, [sp], #16
+	.cfi_restore 29
+	.cfi_restore 30
+	.cfi_def_cfa_offset 0
+	ret
+	.cfi_endproc
+	.size a64_skew_estub, .-a64_skew_estub
 	.section .note.GNU-stack,"",%progbits

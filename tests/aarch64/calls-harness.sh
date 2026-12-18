@@ -91,14 +91,15 @@ if [ "$mode" = quick ]; then
   python3 "$cfi" --self-test || fail=1
   # Each mutation, and the directions it must be caught in (FAIL lines of A<k>, R<k>, B<k>,
   # C<k> tests and the oracle O; patterns of their own for the by-reference copies and for the
-  # entry sp checks of each direction's callee, sp-A sp-B sp-C, which under QEMU must be the
+  # entry sp checks of each direction's callee, sp-A sp-B sp-C, of the generated variadic
+  # callee, sp-E, and of the oracle's replayed callee, sp-O, which under QEMU must be the
   # explicit checks; and save-C for direction C's comparison of the GP save area with the
   # entry registers).
   muts=(
     "swap67:A R B" "stackMove:A R B C" "noPair:A R B C" "grOffs:C" "x8ToX0:A R B C"
     "naturalAlign:A R B C" "emptySlot:O A R B C" "hfaDropZero:O" "hfaCountZero:O A R B"
-    "hfaUnpadded:O A R B" "noCopy:copy-named copy-unnamed" "spSkew:sp-A sp-B sp-C"
-    "resX7:A R B C" "saveX7:save-C")
+    "hfaUnpadded:O A R B" "noCopy:copy-named copy-unnamed" "spSkew:sp-A sp-B sp-C sp-E sp-O"
+    "resX7:A R B C" "saveX7:save-C" "refusePadding:O" "zwUnionSkew:O A R B C")
   for entry in "${muts[@]}"; do
     m=${entry%%:*}; want=${entry#*:}
     out=$tmp/mut-$m
@@ -112,6 +113,12 @@ if [ "$mode" = quick ]; then
         O) pat="^FAIL O: " ;;
         save-C) pat="^FAIL C[0-9]+: entry register x7 not in the GP save area" ;;
         # Natively the callee's first sp access may fault first (SIGBUS, signal 7) instead.
+        # The generated variadic callee's entry (C) and the oracle's replayed GCC callee.
+        sp-E)
+          if [ -n "${LXA_EXEC:-}" ]; then
+            pat="^FAIL C[0-9]+: sp not 16-byte aligned at the generated callee's entry"
+          else pat="^FAIL C[0-9]+: (sp not 16-byte aligned at the generated callee's entry|signal 7 )"; fi ;;
+        sp-O) pat="^FAIL O: sp not 16-byte aligned at the replayed callee's entry" ;;
         sp-?)
           if [ -n "${LXA_EXEC:-}" ]; then pat="^FAIL ${d#sp-}[0-9]+: sp not 16-byte aligned at "
           else pat="^FAIL ${d#sp-}[0-9]+: (sp not 16-byte aligned at |signal 7 )"; fi ;;
