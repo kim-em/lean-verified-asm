@@ -35,11 +35,16 @@ a difference of labels in two sections; it accepts the PC-relative word under ev
 (`wordShape`'s `.pcRel`), and prints it as `.4byte .Lcase+4-.`. Its addend rule bounds a
 4-byte PC-relative word's label, not the label plus the addend (`addendIssue`): `.Lcase_k + 4k` is
 past the end of `.text` when a late case is near it, while the word's value is
-`.Lcase_k - .LJT`; and its relaxation rule keeps the entries when a branch in `.text` grows
-(`relaxationErrors`: `4k` is the word's offset from `.LJT`). The cases are the program's branch
-targets: listed in `Target.branchTargets`, `check` requires each to be followed by an
-instruction in an allocated code section (`Program.checkBranchTargets`), whatever BTI says;
-`Resolves` and `table_jumps` give only the address the dispatch reaches. The table is position-independent,
+`.Lcase_k - .LJT`. The caller declares each table to the checker (`decl`, in
+`Target.jumpTables`): `check` then requires slot `k` to be exactly `.Lcase_k + 4k - .` at
+`.LJT + 4k` (so its linked value is `case_k - .LJT`, what the dispatch adds to the base it
+loads), keeps those slots when a branch in `.text` grows (`relaxationErrors`: `4k` is the word's
+offset in the table), requires the base to be a non-replaceable label in a non-executable section,
+the cases to be non-replaceable labels followed by instructions (`branchTargetErrors`, whatever
+BTI says), and the bounds check not to be relaxed (`tableErrors`). `table?`, `tableChecked?` and
+the frame parts refuse a base that is not a `.L` label (`problem?`). `Resolves` and `table_jumps`
+give only the address the dispatch reaches; `table_jumps_placed` adds the placement the checker
+establishes: an aligned instruction. The table is position-independent,
 so the block is the same under every code model. There is no absolute form and no narrow
 (`ldrb`/`ldrh`) entry.
 
@@ -62,7 +67,10 @@ milestone 21's; Kraken checks no landing pad.
 
 or, for a larger table, `movz`/`movk xT, #n` (`Frame.movInto`) and `cmp xI, xT`: `xT` is the
 dispatch's scratch, overwritten by its `adrp`, so no third register is needed. An index `≥ n`
-(unsigned) goes to `dflt`; NZCV is clobbered.
+(unsigned) goes to `dflt`; NZCV is clobbered. `checked_runs` is about this sequence as written:
+a `b.hs` that does not reach `dflt` (more than 1 MiB away) would be relaxed by `check` to
+`b.lo #8; b dflt`, which no theorem here covers, so `check` refuses the relaxation for a declared
+table (`Interface.tableErrors`) rather than accept a sequence the proof does not describe.
 
 **The theorems.** One lemma per step (`adrpBase_runs`, from `Link.pageAddr_at`; `loadEntry_runs`;
 `addBase_runs`; `br_runs`), with `prel32_entry`, the entry's value read through `ldrsw`;
@@ -71,9 +79,9 @@ linked against any resolver; `table_jumps`, the contract at `pfx ++ prog ++ rest
 `table_jumps_aligned`, the same under `alignedStep` for a frame body (`Linked.toAligned`: the
 dispatch never writes `sp`); `toBr_runs` and `br_lands`, the dispatch split at its `br`, for a
 frame body's `BodyInv`; and `checked_traps`, an out-of-range index into a trapping arm
-(`Terminal.run_in_withResolver`). That the case labels are followed by instructions, at multiples
-of 4, is not part of the theorems (`Resolves` holds for a label anywhere): `case_aligned` derives
-the alignment from the AArch64 layout.
+(`Terminal.run_in_withResolver`). `Resolves` holds for a label anywhere, so `table_jumps` gives
+only the address; `case_aligned` derives the alignment of a label followed by an instruction from
+the AArch64 layout, and `table_jumps_placed` combines the two.
 
 **In a frame body.** The dispatch ends in `br`, which `Frame.FnPart.ok` refuses in a code part;
 `tablePart` wraps it as a `FnPart.dispatch` whose declared targets are the cases, each of which
@@ -440,6 +448,43 @@ theorem case_aligned {W : Code} [Kraken.Layout W] (hl : Link.A64Layout W) {k : N
   rw [← he]
   exact hl.2 _ ins hn
 
+/-- **`Jump.table` reaches an aligned instruction**: `table_jumps` for a unit under the AArch64
+layout (`Link.A64Layout`, which `AArch64Asm.check`'s layout gives) whose first definition of the
+selected case label is followed, past zero-size directives, by an instruction (what
+`Interface.branchTargetErrors` checks for a declared table's cases): the run reaches that label's
+address, a multiple of 4, where the instruction is. -/
+theorem table_jumps_placed (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
+    (cases : List Kraken.Label) (r : Regs) (pfx rest : Code)
+    [WellFormedLayout (pfx ++ ((table bti jt cases r).prog ++ rest))] (A : Kraken.Label → Int64)
+    (hres : Resolves (pfx ++ ((table bti jt cases r).prog ++ rest)) (jt :: cases) A)
+    (Rm : Mem 64 → Prop) (s : MachineData) (i : Nat) (hidx : (s.regs.getXReg r.idx).toNat = i)
+    (hi : i < cases.length) (hfit : Prel32Fits (A cases[i]) (A jt))
+    (hadrp : AdrpFits (A jt)
+      ((pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length))
+    (hmem : s.dmem =⋆ DataImage A (entries cases) (A jt) ⋆ Rm)
+    (hl : Link.A64Layout (pfx ++ ((table bti jt cases r).prog ++ rest))) {kc : Nat}
+    (hfirst : (pfx ++ ((table bti jt cases r).prog ++ rest)).findIdx? (·.isLabel cases[i]) = some kc)
+    (hstart : Feasibility.JumpTable.startsWithInstr
+      ((pfx ++ ((table bti jt cases r).prog ++ rest)).drop (kc + 1)) = true) :
+    Eventually (step1 (Executable.withResolver
+        (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable Rs))
+      (fun st => st.pc = (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf kc ∧
+        st.pc.toBitVec.toNat % 4 = 0 ∧ st.data.dmem = s.dmem ∧ (clobbers r).Agree s st.data)
+      ⟨s, (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
+  have hA : A cases[i] = (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf kc := by
+    have h1 := hres cases[i] (List.mem_cons_of_mem _ (List.getElem_mem hi))
+    rw [Kraken.label?_eq_some_addrOf hfirst] at h1
+    exact (Option.some.inj h1).symm
+  have hk : (pfx ++ ((table bti jt cases r).prog ++ rest))[kc]? = some (.label cases[i]) := by
+    obtain ⟨h, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hfirst
+    rw [List.getElem?_eq_getElem h]
+    simpa using hp
+  refine eventually_weaken _ _ _ _ ?_
+    (table_jumps Rs bti jt cases r pfx rest A hres Rm s i hidx hi hfit hadrp hmem)
+  rintro st ⟨hpc, hm, ha⟩
+  rw [hA] at hpc
+  exact ⟨hpc, hpc ▸ case_aligned hl hk hstart, hm, ha⟩
+
 /-! ## The bounds-checked variant -/
 
 /-- `cmp xI, #n` (`subs xzr, xI, #n`). -/
@@ -656,8 +701,8 @@ theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List
 /-- **`Jump.tableChecked`**: `Jump.table` behind a bounds check (`checkCode`): any index is
 allowed, and an index `≥ n` (unsigned) goes to `dflt`. NZCV is clobbered as well. The length
 must be below `2 ^ 32`; the `adrp`'s page displacement to the table must fit (`AdrpFits`, at the
-dispatch's first instruction), unused by the proof; `b.hs dflt`'s reach is the layout's
-(`AArch64Asm.check` relaxes it). -/
+dispatch's first instruction), unused by the proof; `b.hs dflt` must reach `dflt` unrelaxed
+(within 1 MiB), which `AArch64Asm.check` requires of a declared table (`decl`). -/
 def tableChecked (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
     Linked (Mem 64 → Prop) where
   prog := checkCode r cases.length dflt ++ code jt r
@@ -699,19 +744,55 @@ theorem checked_traps {G : Type} (R : SymbolResolver) (jt dflt : Kraken.Label)
   rintro st ⟨h1, h2, h3, h4⟩
   exact ⟨h1, h2, d, ha, h3, h4⟩
 
+/-! ## The checked constructors -/
+
+/-- The table's declaration for the checker (`Target.jumpTables`): its base and ordered cases.
+`AArch64Asm.check` then requires the emitted slots to be exactly the entries, the base to be a
+non-replaceable label in a non-executable section, the cases to be non-replaceable labels
+followed by instructions, and the bounds check not to be relaxed (`Interface.tableErrors`,
+`Interface.branchTargetErrors`). -/
+def decl (jt : Kraken.Label) (cases : List Kraken.Label) : JumpTableDecl := ⟨jt, cases⟩
+
+/-- Why `jt` and `cases` cannot make a table: no cases, or a base that is not a `.L` label. A
+global or weak base could be replaced by another definition, and the dispatch would load the
+replacement's address while the entries stay relative to this table (`.L` names are never
+symbols: `as` keeps none in the symbol table, and the checker refuses one among the program's
+symbols). -/
+def problem? (jt : Kraken.Label) (cases : List Kraken.Label) : Option String :=
+  if cases.isEmpty then some "a jump table needs at least one case"
+  else if !Names.isLocalLabel jt then
+    some s!"the jump table's base {jt} is not a .L local label (a global or weak base could be \
+      replaced by another definition)"
+  else none
+
+/-- **`Jump.table`, checked**: refused when `problem?` says so. -/
+def table? (bti : Bti) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
+    Except String (Linked (Mem 64 → Prop)) :=
+  match problem? jt cases with
+  | some e => .error e
+  | none => .ok (table bti jt cases r)
+
+/-- **`Jump.tableChecked`, checked**: refused when `problem?` says so. -/
+def tableChecked? (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
+    Except String (Linked (Mem 64 → Prop)) :=
+  match problem? jt cases with
+  | some e => .error e
+  | none => .ok (tableChecked bti jt dflt cases r)
+
 /-! ## In a frame body -/
 
 /-- **`Jump.table` as a frame body part**: its code as a `Frame.FnPart.dispatch` whose declared
-`br` targets are the cases, which `Frame.function` requires to be `.L` labels of the body. The
-table itself is data, emitted outside the function (`Linked.dataSections`). -/
+`br` targets are the cases, which `Frame.function` requires to be `.L` labels of the body; refused
+as `table?` refuses. The table itself is data, emitted outside the function
+(`Linked.dataSections`). -/
 def tablePart (bti : Bti) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
-    Frame.FnPart :=
-  .dispatch (table bti jt cases r).toFragment cases
+    Except String Frame.FnPart :=
+  (table? bti jt cases r).map fun t => .dispatch t.toFragment cases
 
 /-- **`Jump.tableChecked` as a frame body part** (see `tablePart`); `dflt`, reached by `b.hs`,
 must be a `.L` label of the body too, as every direct branch's target. -/
 def tableCheckedPart (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
-    Frame.FnPart :=
-  .dispatch (tableChecked bti jt dflt cases r).toFragment cases
+    Except String Frame.FnPart :=
+  (tableChecked? bti jt dflt cases r).map fun t => .dispatch t.toFragment cases
 
 end AArch64Asm.Jump

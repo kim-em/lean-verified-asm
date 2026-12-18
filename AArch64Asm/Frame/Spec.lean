@@ -564,17 +564,26 @@ def exitsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
 /-- The indices in `bodyProg c parts` where an epilogue starts. -/
 def exits (c : CheckedFrameConfig) (parts : List FnPart) : List Nat := exitsFrom c 0 parts
 
-/-- The `dispatch` parts of `bodyProg c parts`, from `k`: each one's start index, its length and
-its declared targets. -/
-def dispatchesFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat × Nat × List Kraken.Label)
-  | _, [] => []
-  | k, .code f :: ps => dispatchesFrom c (k + f.prog.length) ps
-  | k, .dispatch f ts :: ps => (k, f.prog.length, ts) :: dispatchesFrom c (k + f.prog.length) ps
-  | k, .earlyReturn :: ps => dispatchesFrom c (k + (epilogue c (last := false)).prog.length) ps
+/-- The directive is a register branch `br` (`FnPart.isBr`). -/
+def isBrDir : Kraken.AArch64.Directive → Bool
+  | .instr i => FnPart.isBr i
+  | _ => false
 
-/-- The `dispatch` parts of `bodyProg c parts`: start index, length and declared targets. -/
-def dispatches (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × Nat × List Kraken.Label) :=
-  dispatchesFrom c 0 parts
+/-- The `br` instructions of the `dispatch` parts of `bodyProg c parts`, from `k`: each one's
+index in `bodyProg` and the targets its part declares. Only the `br`s themselves: a zero-size
+label at the end of one part has the address of the next part's first instruction, so matching
+any directive of a part would let an adjacent part's `br` use its targets. -/
+def dispatchBrsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat × List Kraken.Label)
+  | _, [] => []
+  | k, .code f :: ps => dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .dispatch f ts :: ps =>
+    (f.prog.zipIdx.filterMap fun (d, j) => if isBrDir d then some (k + j, ts) else none) ++
+      dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .earlyReturn :: ps => dispatchBrsFrom c (k + (epilogue c (last := false)).prog.length) ps
+
+/-- The `br`s of the `dispatch` parts of `bodyProg c parts`: index and declared targets. -/
+def dispatchBrs (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × List Kraken.Label) :=
+  dispatchBrsFrom c 0 parts
 
 /-- The code of a function, as `Frame.function` emits it (its label and CFI aside): the
 prologue, the body (`bodyProg`) and the final epilogue with its `ret`. -/
@@ -658,11 +667,6 @@ theorem FrameInvS.unwindCells {cfg : FrameConfig} {e : Nat} {S R : Mem 64 → Pr
 def CallAt (X : Executable) (st : MachineState) : Prop :=
   ∃ c ∈ X.directivesAtAddress st.pc, isCall c.directive = true
 
-/-- The directive is a register branch `br` (`FnPart.isBr`). -/
-def isBrDir : Kraken.AArch64.Directive → Bool
-  | .instr i => FnPart.isBr i
-  | _ => false
-
 /-- A directive at `st.pc` is a register branch `br`, which the body may hold only in a
 `dispatch` part (`FnPart.ok`). -/
 def BrAt (X : Executable) (st : MachineState) : Prop :=
@@ -742,8 +746,8 @@ which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
   the record and the saved registers' slots hold their saved values (`UnwindCells`: the unwind
   row is right at every boundary, not only at the ends), every call taken there enters a
   valid callee (`EntersValidCallee`), and every `br` taken there lands on a label that the
-  `dispatch` part holding it declares (`dispatches`: each part's indices and targets; a label at
-  its address in the unit; `Jump.br_lands` with `Jump.toBr_runs` for a jump table), the body's
+  `dispatch` part holding it declares (`dispatchBrs`: the index of each `br` of a dispatch part,
+  matched by its own address, with its part's targets; a label at its address in the unit; `Jump.br_lands` with `Jump.toBr_runs` for a jump table), the body's
   semantic obligations of
   `docs/ASM-aarch64.md`;
 * **`Q`** reads only state disjoint from `leaveClobbers` (`d`: say `x0`–`x7`), and memory, which
@@ -766,9 +770,8 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     let inBody : Int64 → Prop := fun pc =>
       ∃ j < (bodyProg c parts).length, pc = W.toExecutable.addrOf (base + j)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
-      ∃ dsp ∈ dispatches c parts,
-        (∃ j < dsp.2.1, brPc = W.toExecutable.addrOf (base + dsp.1 + j)) ∧
-        ∃ l ∈ dsp.2.2, W.toExecutable.labels.label? l = some pc
+      ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
+        ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
     let I := BodyInv c.cfg ra t X inBody ValidEntry targets
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c parts) fl →

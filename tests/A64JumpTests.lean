@@ -73,16 +73,16 @@ def sws : List Switch :=
    { sw with cases := (List.range 4096).map fun i => if i % 7 == 0 then none else some i }]
 def cms : List CodeModel := [.nonPic, .pie, .pic]
 
-/-- The target `check` is run with: the code model, and the dispatches' branch targets. -/
-def tgt (cm : CodeModel) : AArch64Asm.Target := { codeModel := cm, branchTargets := switchTargets sws }
+/-- The target `check` is run with: the code model, and the switches' tables. -/
+def tgt (cm : CodeModel) : AArch64Asm.Target := { codeModel := cm, jumpTables := switchDecls sws }
 
 def checks (p : Except String AArch64Asm.Program) : Bool := match p with
   | .ok p => cms.all fun cm => ((AArch64Asm.check (tgt cm) p) matches .ok _)
   | .error _ => false
 
 -- Accepted under every code model, with and without `bti j`, and with an unrelated branch
--- relaxed before the switches (review P2: the table entries' addends are offsets in the table,
--- which relaxation in `.text` does not move).
+-- relaxed before the switches (the declared tables' entries keep their addends, offsets in the
+-- table, which relaxation in `.text` does not move).
 #guard checks (switchProgram .off sws) && checks (switchProgram .on sws)
 #guard checks (switchProgram .off sws (far := true)) && checks (switchProgram .on sws (far := true))
 #guard ((switchProgram .off sws (far := true)).toOption.map fun p =>
@@ -95,58 +95,126 @@ def checked (p : Except String AArch64Asm.Program) : AArch64Asm.Program :=
   | _ => { sections := [], symbols := [] }
 
 /-- The switches' program, checked (printed by `lake exe a64-printed` as `jumps`, `jumps-bti` and
-`jumps-far`, which `tests/aarch64/printed.sh` assembles with GNU `as`): the last, 4096-case
-switch's late hole entries `.Ld3 + 4k - .` name an address past the end of `.text`, and with
-`far` an unrelated `tbz` before the switches is relaxed. -/
+`jumps-far`, which `tests/aarch64/printed.sh` assembles with GNU `as`, checking every slot's
+relocation, `jumpsSlots`): the last, 4096-case switch's late hole entries `.Ld3 + 4k - .` name an
+address past the end of `.text`, and with `far` an unrelated `tbz` before the switches is
+relaxed. -/
 def jumpsProgram (bti : Bti) (far : Bool := false) : AArch64Asm.Program :=
   checked (switchProgram bti sws (far := far))
 #guard !(jumpsProgram .off).sections.isEmpty && !(jumpsProgram .on).sections.isEmpty &&
   !(jumpsProgram .off true).sections.isEmpty
 
-/-- The `check` errors of `p` under `nonPic` with branch targets `ts`, as strings. -/
-def errsWith (ts : List Kraken.Label) (p : AArch64Asm.Program) : List String :=
-  match AArch64Asm.check { branchTargets := ts } p with
+/-- The `PREL32` relocation each slot of the switches' tables must have in `p`'s object (for
+`printed.sh`): its offset in `.rodata` and its addend against `.text`, the case's offset there
+plus `4k`, at `p`'s final layout. -/
+def jumpsSlots (p : AArch64Asm.Program) : List (Nat × Nat) :=
+  let L := Layout.finalLayout p
+  (switchDecls sws).flatMap fun d => match L.labels[d.base]? with
+    | some (_, o) => d.cases.zipIdx.filterMap fun (c, k) =>
+      (L.labels[c]?).map fun (_, oc) => (o + 4 * k, oc + 4 * k)
+    | none => []
+-- Some late slots' addends are past the end of `.text`.
+#guard let p := jumpsProgram .off
+  ((jumpsSlots p).filter fun (_, a) => a > (Layout.finalLayout p).sizes.getD ".text" 0).length > 1000
+
+/-- The `check` errors of `p` under `t`, as strings. -/
+def errsT (t : AArch64Asm.Target) (p : AArch64Asm.Program) : List String :=
+  match AArch64Asm.check t p with
   | .ok _ => []
   | .error es => es.toList.map toString
 
--- A relaxed branch still refuses a PC-relative word whose addend is not its offset from the last
--- label before it (`.Lc+8-.` at `.LT+4`), and an absolute word with an addend.
-def relaxedWord (w : Directive) : AArch64Asm.Program :=
-  { sections := [{ name := .text, items := farFn ++ [Item.label ".Lc", Item.kraken (Emit.ins (w := .W64) .NOP)] },
-      { name := .rodata, items := [Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0)),
-        Item.kraken w] }],
+/-- The `check` errors of `p` under `nonPic` with branch targets `ts`. -/
+def errsWith (ts : List Kraken.Label) (p : AArch64Asm.Program) : List String :=
+  errsT { branchTargets := ts } p
+
+/-- The errors among `es` that mention `what`. -/
+def count (what : String) (es : List String) : Nat :=
+  (es.filter (fun e => decide ((e.splitOn what).length > 1))).length
+
+/-! ### Declared tables (review round 2) -/
+
+def nopI : AArch64Asm.Item := Item.kraken (Emit.ins (w := .W64) .NOP)
+
+/-- A table `.LT` of words `ws` in `.rodata` (`extra` items after its label first), with
+`lx_far`'s relaxed branch before a case `.Lc` in `.text`. -/
+def tableProg (extra : List AArch64Asm.Item) (ws : List ConstExpr) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := farFn ++ [Item.label ".Lc", nopI, Item.label ".Lc2", nopI] },
+      { name := .rodata, items := Item.label ".LT" :: extra ++ ws.map fun e => Item.kraken (.word 4 e) }],
     symbols := [fnSym "lx_far"] }
-#guard errsWith [] (relaxedWord (.word 4 (pcRelWord ".Lc" 4))) == []
-#guard (errsWith [] (relaxedWord (.word 4 (pcRelWord ".Lc" 8)))).length == 1
-#guard (errsWith [] (relaxedWord (.word 8 (.add (.label ".Lc") (.int64 4))))).length ≥ 1
+def ltDecl (cs : List Kraken.Label) : AArch64Asm.Target := { jumpTables := [⟨".LT", cs⟩] }
 
--- The addend rule (review P3): a 4-byte PC-relative word to a label of a section that is not
--- mergeable is bounded by its label alone, so `.Lm + 16 - .` past the end of `.rodata` is
--- accepted; to a mergeable section, or as an 8-byte word (`PREL64`, which `ld` does not
--- range-check), `.Lm + 16` must stay in the section.
-def addendProg (sec : SectionName) (n : Nat) : AArch64Asm.Program :=
-  { sections := [{ name := sec, items := [Item.label ".La", .zero 8, Item.label ".Lm", .zero 8] },
-      { name := .data, items := [Item.kraken (.word n (pcRelWord ".Lm" 16))] }], symbols := [] }
-#guard errsWith [] (addendProg .rodata 4) == []
-#guard (errsWith [] (addendProg .rodataCst8 4)).length == 1
-#guard (errsWith [] (addendProg .rodata 8)).length == 1
-#guard errsWith [] (addendProg .rodata 4 |> fun p =>
-  { p with sections := p.sections.map fun sec =>
-      if sec.name == .data then { sec with items := [Item.kraken (.word 8 (pcRelWord ".Lm" 8))] }
-      else sec }) == []
+-- Declared, the entries are kept across the relaxation.
+#guard errsT (ltDecl [".Lc", ".Lc", ".Lc2"])
+  (tableProg [] [pcRelWord ".Lc" 0, pcRelWord ".Lc" 4, pcRelWord ".Lc2" 8]) == []
+-- Undeclared, a nonzero addend into the growing section is refused: no base is inferred.
+#guard count "relaxation" (errsT {} (tableProg [] [pcRelWord ".Lc" 0, pcRelWord ".Lc" 4])) == 1
+-- Codex's probe: an intervening label at `.LT + 4` and slot 2 written `.Lc+4-.` (linked
+-- `.Lc - .LT - 4`): the slot is not entry 2 of the declared table, and its addend stays refused.
+def probe : AArch64Asm.Program :=
+  tableProg [] [pcRelWord ".Lc" 0, pcRelWord ".Lc" 4, pcRelWord ".Lc" 4]
+def probeSec (sec : AArch64Asm.Section) : AArch64Asm.Section :=
+  if sec.name == .rodata then { sec with items := sec.items.take 2 ++ [Item.label ".LT1"] ++ sec.items.drop 2 }
+  else sec
+def probe' : AArch64Asm.Program := { probe with sections := probe.sections.map probeSec }
+#guard count "slot 2 is not" (errsT (ltDecl [".Lc", ".Lc", ".Lc"]) probe') == 1 &&
+  count "relaxation" (errsT (ltDecl [".Lc", ".Lc", ".Lc"]) probe') == 1
+-- Without relaxation too, a slot naming another case is refused (a swapped late slot).
+def plain (ws : List ConstExpr) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f", Item.label ".Lc", nopI, Item.label ".Lc2",
+      nopI, Item.label ".Lend_f"] },
+      { name := .rodata, items := Item.label ".LT" :: ws.map fun e => Item.kraken (.word 4 e) }],
+    symbols := [fnSym "f"] }
+#guard errsT (ltDecl [".Lc", ".Lc2"]) (plain [pcRelWord ".Lc" 0, pcRelWord ".Lc2" 4]) == []
+#guard count "slot 1 is not" (errsT (ltDecl [".Lc", ".Lc2"]) (plain [pcRelWord ".Lc" 0, pcRelWord ".Lc" 4])) == 1
+#guard count "entries are declared" (errsT (ltDecl [".Lc", ".Lc2", ".Lc"]) (plain [pcRelWord ".Lc" 0, pcRelWord ".Lc2" 4])) == 1
+#guard count "the base is not defined" (errsT { jumpTables := [⟨".Lnone", [".Lc"]⟩] } (plain [])) == 1
+-- A table in `.text` is refused.
+#guard count "must be in an allocated section" (errsT { jumpTables := [⟨".Lc", [".Lc2"]⟩] }
+  (plain [])) == 1
 
--- Branch targets (review P2): each must be followed by an instruction in an allocated code
--- section, with or without BTI. A table whose case is its own label, a label before data in
--- `.text`, an undefined label: refused.
+-- A replaceable base (review P2): weak or global, refused by the checker; `Jump.table?` and the
+-- frame parts refuse a base that is not a `.L` label.
+/-- A defined symbol of 4 bytes at its label. -/
+def defSym (n : String) (b : Binding) (v : Visibility) (t : SymType) : Symbol :=
+  { name := n, binding := b, visibility := v, type := t, definition := some (.atLabel (.bytes 4)) }
+def baseSec : AArch64Asm.Section :=
+  { name := .rodata, items := [Item.label "jtw", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }
+def baseProg (b : Binding) : AArch64Asm.Program :=
+  { sections := (plain []).sections ++ [baseSec],
+    symbols := (plain []).symbols ++ [defSym "jtw" b .default .object] }
+#guard count "global or weak symbol" (errsT { jumpTables := [⟨"jtw", [".Lc"]⟩] } (baseProg .weak)) == 1
+#guard count "global or weak symbol" (errsT { jumpTables := [⟨"jtw", [".Lc"]⟩] } (baseProg .global)) == 1
+#guard count "global or weak symbol" (errsT { jumpTables := [⟨"jtw", [".Lc"]⟩] } (baseProg .«local»)) == 0
+#guard (table? .off "jtw" [".Lc"] r).toOption.isNone && (table? .off jt [".Lc"] r).toOption.isSome
+#guard (tableChecked? .off "jtw" ".Ld" [".Lc"] r).toOption.isNone && (table? .off jt [] r).toOption.isNone
+#guard (tablePart .off "jtw" [".Lc"] r).toOption.isNone
+
+-- A replaceable case (review P2): a weak case, or a global of default visibility under `--pic`,
+-- is refused with the advice to use a local alias.
+def caseText : AArch64Asm.Section :=
+  { name := .text, items := [Item.label "f", Item.label "wc", nopI, Item.label ".Lend_f"] }
+def caseTable : AArch64Asm.Section :=
+  { name := .rodata, items := [Item.label ".LT", Item.kraken (.word 4 (pcRelWord "wc" 0))] }
+def caseProg (b : Binding) (v : Visibility := .default) : AArch64Asm.Program :=
+  { sections := [caseText, caseTable], symbols := [fnSym "f", defSym "wc" b v .function] }
+#guard count "branch to a local alias" (errsT { jumpTables := [⟨".LT", ["wc"]⟩] } (caseProg .weak)) == 1
+#guard count "branch to a local alias" (errsT { jumpTables := [⟨".LT", ["wc"]⟩] } (caseProg .global)) == 0
+#guard count "branch to a local alias" (errsT { codeModel := .pic, jumpTables := [⟨".LT", ["wc"]⟩] } (caseProg .global)) == 1
+#guard count "branch to a local alias" (errsT { codeModel := .pic, jumpTables := [⟨".LT", ["wc"]⟩] }
+  (caseProg .global .hidden)) == 0
+#guard count "branch to a local alias" (errsWith ["wc"] (caseProg .weak)) == 1
+
+-- Branch targets: each must be followed by an instruction in an allocated code section, with or
+-- without BTI. A table whose case is its own label, a label before data in `.text`, an undefined
+-- label: refused.
 def selfTable : AArch64Asm.Program :=
   let b := table .off ".LJT" [".LJT"] r
   { sections := [{ name := .text, items := [Item.label "f"] ++ (b.prog.map .kraken) ++
       [Item.label ".Lend_f"] }] ++ b.dataSections,
     symbols := [fnSym "f"] }
-/-- The branch-target errors among `es`. -/
-def targetErrs (es : List String) : Nat :=
-  (es.filter (fun e => decide ((e.splitOn "the branch target").length > 1))).length
+def targetErrs (es : List String) : Nat := count "the branch target" es
 #guard targetErrs (errsWith [] selfTable) == 0
+#guard targetErrs (errsT { jumpTables := [decl ".LJT" [".LJT"]] } selfTable) == 1
 #guard targetErrs (errsWith [".LJT"] selfTable) == 1
 #guard targetErrs (errsWith ["f"] selfTable) == 0
 #guard targetErrs (errsWith [".Lnowhere"] selfTable) == 1
@@ -154,6 +222,24 @@ def dataInText : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label "f", Item.kraken (Emit.ins (w := .W64) .NOP),
       Item.label ".Lx", Item.kraken (.word 4 (.int64 0))] }], symbols := [] }
 #guard targetErrs (errsWith [".Lx", "f"] dataInText) == 1
+-- A label at the end of one `.text` entry names the first instruction of the next `.text` entry,
+-- across a `.rodata` entry (review P3: `as` concatenates the entries).
+def acrossEntries : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f", nopI, Item.label ".Lx"] },
+      { name := .rodata, items := [Item.label ".Lr", .zero 4] },
+      { name := .text, items := [nopI, Item.label ".Lend_f"] }], symbols := [fnSym "f"] }
+#guard targetErrs (errsWith [".Lx"] acrossEntries) == 0
+#guard targetErrs (errsWith [".Lend_f"] acrossEntries) == 1
+
+-- A far default (review P3): a bounds check whose `b.hs` would be relaxed is refused for a
+-- declared table (`checked_runs` covers the unrelaxed sequence); undeclared, it is relaxed.
+def farDefault : AArch64Asm.Program :=
+  let b := tableChecked .off ".LT" ".Ld" [".Lc"] r
+  { sections := [{ name := .text, items := [Item.label "f"] ++ b.prog.map .kraken ++
+      [Item.label ".Lc", nopI, .zero (2 ^ 20), Item.label ".Ld", nopI, Item.label ".Lend_f"] }] ++
+      b.dataSections, symbols := [fnSym "f"] }
+#guard count "bounds check" (errsT { jumpTables := [decl ".LT" [".Lc"]] } farDefault) == 1
+#guard errsT {} farDefault == []
 
 -- BTI landing pads: under `Bti.on` every case label (and the default, a hole's target) starts with
 -- `bti j`. `AArch64Asm.check` does not see it; `Program.checkLandingPads` does.
@@ -190,7 +276,9 @@ def refused (cfg : Frame.FrameConfig) (parts : List Frame.FnPart) : Bool :=
 def brPart (ts : List Kraken.Label) : Frame.FnPart := .dispatch { prog := [Emit.ins (.BR (xr .X9))] } ts
 
 #guard !refused {} [brPart [".La", ".Lb"], .code { prog := [.label ".La", nop, .label ".Lb", nop] }]
-#guard !refused { leaf := true } [tablePart .on jt [".La"] r, .code { prog := [.label ".La", nop] }]
+/-- The part, or a part `Frame.function` refuses. -/
+def part! (p : Except String Frame.FnPart) : Frame.FnPart := p.toOption.getD (.dispatch { prog := [] } [])
+#guard !refused { leaf := true } [part! (tablePart .on jt [".La"] r), .code { prog := [.label ".La", nop] }]
 -- A target that is not a `.L` label, one the body does not define, no targets.
 #guard refused {} [brPart ["a"], .code { prog := [.label "a", nop] }]
 #guard refused {} [brPart [".Lout"], .code { prog := [.label ".La", nop] }]
@@ -199,13 +287,21 @@ def brPart (ts : List Kraken.Label) : Frame.FnPart := .dispatch { prog := [Emit.
 -- a register the row keeps, no direct branch out of the body.
 #guard refused {} [.dispatch { prog := [Emit.ins (.RET (xr .X30))] } [".La"], .code { prog := [.label ".La"] }]
 #guard refused {} [.dispatch { prog := [.word 4 (.int64 0)] } [".La"], .code { prog := [.label ".La"] }]
-#guard refused {} [tablePart .off jt [".La"] ⟨.X3, .X19, by decide⟩, .code { prog := [.label ".La", nop] }]
-#guard refused {} [tableCheckedPart .off jt ".Lout" [".La"] r, .code { prog := [.label ".La", nop] }]
+#guard refused {} [part! (tablePart .off jt [".La"] ⟨.X3, .X19, by decide⟩), .code { prog := [.label ".La", nop] }]
+#guard refused {} [part! (tableCheckedPart .off jt ".Lout" [".La"] r), .code { prog := [.label ".La", nop] }]
 -- A `br` in a plain code part stays refused.
 #guard refused {} [.code { prog := [Emit.ins (.BR (xr .X9)), .label ".La", nop] }]
 -- The declared targets.
 #guard Frame.FnPart.brTargets [.code { prog := [] }, brPart [".La"], .earlyReturn, brPart [".Lb"]] ==
   [".La", ".Lb"]
+-- Each `br` is matched to its own part's targets by its own index (review P2): two adjacent
+-- dispatches, the first ending in a label (which has the second `br`'s address), give the first
+-- `br` (index 0) `.La` and the second (index 2) `.Lb` only.
+#guard Frame.dispatchBrs default
+    [.dispatch { prog := [Emit.ins (.BR (xr .X9)), .label ".Lmid"] } [".La"], brPart [".Lb"]] ==
+  [(0, [".La"]), (2, [".Lb"])]
+#guard Frame.dispatchBrs default [.code { prog := [nop] }, brPart [".La"], .earlyReturn, brPart [".Lb"]] ==
+  [(1, [".La"]), (2 + (Frame.epilogue default (last := false)).prog.length, [".Lb"])]
 
 /-! ## Runs in Kraken's executable semantics -/
 

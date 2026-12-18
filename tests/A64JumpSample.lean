@@ -58,9 +58,10 @@ def caseCode (l : Kraken.Label) (bti : Bti) (pads : Bool) (v : Nat) : Frame.FnPa
   .code { prog := .label l :: (if pads then caseEntry bti else []) ++ Frame.movInto .X0 v }
 
 /-- The body of switch `k`'s function. -/
-def Switch.parts (sw : Switch) (bti : Bti) (k : Nat) (pads : Bool := true) : List Frame.FnPart :=
-  [.code { prog := movIdx sw.idx },
-   tableCheckedPart bti (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs] ++
+def Switch.parts (sw : Switch) (bti : Bti) (k : Nat) (pads : Bool := true) :
+    Except String (List Frame.FnPart) := do
+  let d ← tableCheckedPart bti (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs
+  return [.code { prog := movIdx sw.idx }, d] ++
   (sw.cases.zipIdx.flatMap fun (c, j) => match c with
     | some v => [caseCode (caseLabel k j) bti pads v, .earlyReturn]
     | none => []) ++
@@ -83,17 +84,16 @@ def farFn : List Item :=
 def switchProgram (bti : Bti) (sws : List Switch) (pads : Bool := true) (far : Bool := false) :
     Except String AArch64Asm.Program := do
   let fns ← sws.zipIdx.mapM fun (sw, k) => do
-    let items ← Frame.function { leaf := true } (fnName k) (sw.parts bti k pads)
+    let items ← Frame.function { leaf := true } (fnName k) (← sw.parts bti k pads)
     return items ++ [Item.label s!".Lend_{fnName k}"]
   return { sections := [{ name := .text, items := (if far then farFn else []) ++ fns.flatten }] ++
              sws.zipIdx.flatMap (fun (sw, k) => (sw.block bti k).dataSections)
            symbols := (if far then [fnSym "lx_far"] else []) ++
              sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
 
-/-- The labels the dispatches' `br`s reach (`Target.branchTargets`): every switch's cases and
-default. -/
-def switchTargets (sws : List Switch) : List Kraken.Label :=
-  sws.zipIdx.flatMap fun (sw, k) => sw.targets k
+/-- The switches' tables, declared for the checker (`Target.jumpTables`, `Jump.decl`). -/
+def switchDecls (sws : List Switch) : List JumpTableDecl :=
+  sws.zipIdx.map fun (sw, k) => decl (tableLabel k) (sw.targets k)
 
 /-- The landing pads the dispatches require (`Linked.landingPads`): the case labels under
 `Bti.on`. -/

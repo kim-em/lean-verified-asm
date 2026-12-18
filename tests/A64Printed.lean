@@ -18,7 +18,9 @@ configurations of every frame shape, with their CFI) and
 `A64BlockTests.blocksProgram` (`blocks`: `Block.copy` and `Block.set` in every form) and
 `A64JumpTests.jumpsProgram` (`jumps`, and `jumps-bti` with `bti j` case entries: dense switches
 through `Jump.tableChecked`, both bound forms, up to 4096 cases; `jumps-far` with an unrelated
-branch relaxed before them) as GNU `as` source into `DIR`, one `NAME.s`
+branch relaxed before them, with `NAME.slots`, a line `OFFSET ADDEND` in hexadecimal per table slot:
+the `R_AARCH64_PREL32` relocation against `.text` it must have, at its `.rodata` offset) as GNU
+`as` source into `DIR`, one `NAME.s`
 each, and their `.text` layouts (`textLayout`): `DIR/sizes`,
 a line `NAME SIZE` per program with the size of its `.text` in bytes, and `DIR/NAME.labels`, a
 line `LABEL OFFSET` per label of its `.text`, and `DIR/NAME.map`, a line `OFFSET LENGTH x|d` per
@@ -51,4 +53,11 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile (System.FilePath.mk dir / s!"{name}.map")
       (String.join ((textMapping p).map fun (o, n, c) => s!"{o} {n} {c}\n"))
   IO.FS.writeFile (System.FilePath.mk dir / "sizes") sizes
+  -- The jump tables' slots: the `PREL32` relocation each must have (`.rodata` offset, `.text`
+  -- addend, in hexadecimal as `readelf` prints them).
+  for (name, _, p) in programs do
+    if name.startsWith "jumps" then
+      IO.FS.writeFile (System.FilePath.mk dir / s!"{name}.slots")
+        (String.join ((A64JumpTests.jumpsSlots p).map fun (o, a) =>
+          s!"{String.ofList (Nat.toDigits 16 o)} {String.ofList (Nat.toDigits 16 a)}\n"))
   return 0

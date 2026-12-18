@@ -59,23 +59,13 @@ order. -/
 def Program.checkLandingPads (p : Program) (pads : List Kraken.Label) : List CheckError :=
   p.checkLandingPadsWith AArch64.isBtiJ pads
 
-/-- **The branch-target check**, independent of BTI: an error for each of `ts` (the labels an
-indirect branch of the program reaches, a jump table's cases) that is not defined in an allocated
-code section of `p` with an instruction as the next item that occupies bytes (the core's
-`Program.padIndexWith` with every instruction a pad), once per distinct label, in order. The
-instruction is at a multiple of 4 when `AArch64Asm.check` accepts `p` (`instrOffset`), so the
-branch lands on an aligned instruction, not on data (a label of the table itself, say). `check`
-runs it on `Target.branchTargets`. -/
-def Program.checkBranchTargets (p : Program) (ts : List Kraken.Label) : List CheckError :=
-  if ts.isEmpty then [] else
-  let idx := p.padIndexWith fun _ => true
-  (dedupLabels ts).filterMap fun l =>
-    match idx[l]? with
-    | some (_, _, true) => none
-    | some (si, ii, false) => some ⟨.item si ii, .arch s!"the branch target {repr l} is not \
-        followed by an instruction in an allocated code section (an indirect branch to it would \
-        not land on code)"⟩
-    | none => some ⟨.section 0, .arch s!"the branch target {repr l} is not defined"⟩
+/-- **A declared jump table** (`Target.jumpTables`, `Jump.decl`): the label of its base, which
+the dispatch loads, and its cases in order, slot `k` being the PC-relative word
+`cases[k] + 4k - .` at base `+ 4k`. -/
+structure JumpTableDecl where
+  base : Kraken.Label
+  cases : List Kraken.Label
+  deriving Repr, Inhabited, BEq, DecidableEq
 
 theorem Program.checkLandingPads_eq (p : Program) (pads : List Kraken.Label) :
     p.checkLandingPads pads = p.checkLandingPadsWith AArch64.isBtiJ pads := rfl
