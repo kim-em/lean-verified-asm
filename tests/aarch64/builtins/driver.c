@@ -22,9 +22,10 @@
  *   - every result zero-extended from the width (a W write clears bits 63:32, the 16-bit bswap
  *     bits 63:16): the full 64 bits are compared;
  *   - every register of x0-x29 other than dst unchanged (callee-saved or not), x30 back at the
- *     call's return address, NZCV unchanged (no block writes it; each run's NZCV is random, and
- *     every other run's is the complement of the one before, so a block that writes a constant
- *     to a flag fails in one of them), sp after the call equal to sp at the call, and sp at the
+ *     call's return address, NZCV unchanged (no block writes it; a builtin's even runs take the
+ *     16 values in turn, from one chosen by the seed and key, and each odd run the complement of
+ *     the one before, so a block that writes a constant to a flag fails in one of them), sp
+ *     after the call equal to sp at the call, and sp at the
  *     call 16-byte aligned (QEMU user mode never faults on a misaligned sp, so this is checked
  *     explicitly);
  *   - trap: with a SIGTRAP handler, the signal is SIGTRAP at the block's first instruction,
@@ -35,7 +36,8 @@
  * A failure is classified: value (the low w bits wrong), zero (clz or ctz wrong where the low w
  * bits of the input are zero), upper (the low w bits right, bits 63:w not zero), select (a
  * select gave the other operand), reg, x30, nzcv, sp, spcall, fault (a signal in a block other
- * than trap) or trap. The pristine twin of each mutant must pass, and each mutant must fail
+ * than trap); for trap, with the handler, trap-return (no signal), trap-signal (not SIGTRAP),
+ * trap-pc, trap-word or trap-sp, and in the child, child-return or child-signal. The pristine twin of each mutant must pass, and each mutant must fail
  * exactly with the classes run.sh lists for it.
  *
  * Each case's runs and checks: a bswap, clz or ctz case 96 runs, a select 64 (flags from the
@@ -45,7 +47,11 @@
  * The tallies count the runs of every builtin and width (and those with the low w bits zero),
  * of every select kind, condition, width and flag source (and the runs in which the two
  * operands differ at the width, as the condition held or not), of movImm at both widths, and of
- * trap. run.sh computes the expected totals and tallies from the inventory.
+ * trap; and which inputs ran: the single-bit inputs (a mask of the bits) and all-ones runs of
+ * each builtin and width, the NZCV values (a mask) of each builtin and width and of each
+ * trampoline-flag select, and the edge pairs (a mask, per cmp width) of each cmp select. After
+ * each case it prints `done case I runs=R checks=K failed=F`. run.sh computes the expected
+ * totals and tallies from the inventory.
  *
  * Usage: builtins_test SEED [LIMIT [sp]] runs every case (the first LIMIT; with `sp`, the
  * trampoline enters every block with sp off by 8, which the sp check must catch, and trap cases
@@ -53,7 +59,7 @@
  * tallies, and the summary `builtins: C cases, R runs, K checks, F failures`; exits 1 on a
  * failure. `builtins_test --table` prints the case table as inventory lines (run.sh compares
  * them with builtins.txt). `builtins_test --sigbus-selftest` checks that a load through a
- * misaligned sp raises SIGBUS (natively only; run.sh skips it under QEMU, saying so).
+ * misaligned sp raises SIGBUS at the load (natively only; run.sh skips it under QEMU, saying so).
  */
 #define _GNU_SOURCE
 #include <setjmp.h>
@@ -285,14 +291,18 @@ static void fail(int i, int run, const char *cls, const char *fmt, ...) {
 static long b_runs[3][3], b_zero[3][3];             /* kind, width 16/32/64 */
 static long s_runs[2][16][2][2], s_taken[2][16][2][2], s_not[2][16][2][2]; /* kind, cc, w, cmp */
 static long m_runs[2], t_runs;
+/* The inputs that ran: the single-bit inputs (bit i: 1 << i) and all-ones runs of each builtin
+   and width, the NZCV values (bit v: NZCV v) of each builtin and width and each select with NZCV
+   from the trampoline, and the edge pairs (bit j: pair j) of each select with NZCV from a cmp. */
+static uint64_t b_bits[3][3];
+static long b_ones[3][3];
+static unsigned b_nzcv[3][3], s_nzcv[2][16][2], s_pairs[2][16][2][2];
 static int wi(int w) { return w == 16 ? 0 : w == 32 ? 1 : 2; }
 
-/* The run's NZCV in: random on even runs, the complement of the one before on odd runs. */
+/* The run's NZCV in: on even runs, the values in turn from one chosen by the seed and the key
+(so every 32 runs see all 16); on odd runs, the complement of the one before. */
 static unsigned nzcv_in(uint64_t seed, unsigned key, int r) {
-  uint64_t save = rng;
-  seed_rng(seed ^ 0x5bd1e995ULL, key, r / 2);
-  unsigned nz = (unsigned)(next() >> 60);
-  rng = save;
+  unsigned nz = (unsigned)((seed * 7 + key * 5 + (uint64_t)(r / 2)) % 16);
   return r % 2 ? (~nz & 15) : nz;
 }
 
@@ -319,12 +329,16 @@ static void run_block(int i, int r, uint64_t seed) {
     zero_in = (v & m) == 0;
     b_runs[c->kind][wi(c->w)]++;
     if (zero_in) b_zero[c->kind][wi(c->w)]++;
+    if (v != 0 && (v & (v - 1)) == 0) b_bits[c->kind][wi(c->w)] |= v;
+    if (v == ~0ULL) b_ones[c->kind][wi(c->w)]++;
+    b_nzcv[c->kind][wi(c->w)] |= 1u << nz_in;
   } else if (sel) {
     int cond;
     if (c->cmp) {
       uint64_t a, b;
       if (r < CMP_PAIRS) {
         cmp_pair(c->cw, r, &a, &b);
+        s_pairs[c->kind - K_GPR][c->cc][c->w == 64][c->cw == 64] |= 1u << r;
         if (c->cw == 32) {
           a |= next() << 32;
           b |= next() << 32;
@@ -347,6 +361,7 @@ static void run_block(int i, int r, uint64_t seed) {
     } else {
       nz_in = (unsigned)r % 16;
       nz_out = nz_in;
+      s_nzcv[c->kind - K_GPR][c->cc][c->w == 64] |= 1u << nz_in;
       cond = cond_flags(c->cc, nz_in);
     }
     uint64_t t = c->kind == K_GPR ? bt_in[c->src] : bt_in[c->a];
@@ -441,21 +456,21 @@ static void run_trap(int i, uint64_t seed) {
          (unsigned long long)bt_sp_call, (unsigned long long)bt_saved_sp);
   checks++;
   if (sig != SIGTRAP) {
-    if (sig == 0) fail(i, 0, "trap", "the block returned");
-    else fail(i, 0, "trap", "signal %d, not SIGTRAP (%d)", sig, SIGTRAP);
+    if (sig == 0) fail(i, 0, "trap-return", "the block returned");
+    else fail(i, 0, "trap-signal", "signal %d, not SIGTRAP (%d)", sig, SIGTRAP);
   } else {
     checks++;
     if (sig_pc != (uintptr_t)c->fn)
-      fail(i, 0, "trap", "SIGTRAP at pc %#llx, not the block's first instruction %p",
+      fail(i, 0, "trap-pc", "SIGTRAP at pc %#llx, not the block's first instruction %p",
            (unsigned long long)sig_pc, (void *)(uintptr_t)c->fn);
     checks++;
     uint32_t word = *(const uint32_t *)(uintptr_t)c->fn, gw = gcc_brk_word();
     if (word != BRK_3E8 || word != gw)
-      fail(i, 0, "trap", "the word at the block is %#x, brk #0x3e8 is %#x, GCC's trap %#x", word,
+      fail(i, 0, "trap-word", "the word at the block is %#x, brk #0x3e8 is %#x, GCC's trap %#x", word,
            BRK_3E8, gw);
     checks++;
     if (sig_sp != bt_sp_call)
-      fail(i, 0, "trap", "sp %#llx at the trap, entered with %#llx", (unsigned long long)sig_sp,
+      fail(i, 0, "trap-sp", "sp %#llx at the trap, entered with %#llx", (unsigned long long)sig_sp,
            (unsigned long long)bt_sp_call);
     for (int k = 0; k < NREGS; k++) {
       checks++;
@@ -497,22 +512,30 @@ static void run_trap(int i, uint64_t seed) {
   }
   checks++;
   if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGTRAP) {
-    if (WIFEXITED(st)) fail(i, 1, "trap", "the child exited %d: the block returned", WEXITSTATUS(st));
-    else fail(i, 1, "trap", "the child was killed by signal %d, not SIGTRAP (%d)",
+    if (WIFEXITED(st)) fail(i, 1, "child-return", "the child exited %d: the block returned", WEXITSTATUS(st));
+    else fail(i, 1, "child-signal", "the child was killed by signal %d, not SIGTRAP (%d)",
               WIFSIGNALED(st) ? WTERMSIG(st) : -1, SIGTRAP);
   }
 }
 
+/* bt_misalign's load is its second instruction (trampoline.S): the fault must be SIGBUS there. */
 static int sigbus_selftest(void) {
   bus_mode = 1;
-  if (sigsetjmp(jb, 1) == 0) {
+  int sig = sigsetjmp(jb, 1);
+  if (sig == 0) {
     bt_misalign();
     bus_mode = 0;
     printf("sigbus self-test: FAILED: a load through a misaligned sp did not fault\n");
     return 1;
   }
   bus_mode = 0;
-  printf("sigbus self-test: ok (a load through a misaligned sp raises SIGBUS)\n");
+  uintptr_t load = (uintptr_t)bt_misalign + 4;
+  if (sig != SIGBUS || sig_pc != load) {
+    printf("sigbus self-test: FAILED: signal %d at pc %#llx, expected SIGBUS (%d) at the load %#llx\n",
+           sig, (unsigned long long)sig_pc, SIGBUS, (unsigned long long)load);
+    return 1;
+  }
+  printf("sigbus self-test: ok (a load through a misaligned sp raises SIGBUS at the load)\n");
   return 0;
 }
 
@@ -531,14 +554,20 @@ static void print_tallies(void) {
   static const int ws[3] = {16, 32, 64};
   for (int k = 0; k < 3; k++)
     for (int x = 0; x < 3; x++)
-      printf("tally %s %d runs=%ld zero=%ld\n", kind_names[k], ws[x], b_runs[k][x], b_zero[k][x]);
+      printf("tally %s %d runs=%ld zero=%ld ones=%ld bits=0x%llx nzcv=0x%x\n", kind_names[k], ws[x],
+             b_runs[k][x], b_zero[k][x], b_ones[k][x], (unsigned long long)b_bits[k][x], b_nzcv[k][x]);
   for (int k = 0; k < 2; k++)
     for (int cc = 0; cc < 16; cc++)
       for (int x = 0; x < 2; x++)
         for (int y = 0; y < 2; y++)
-          printf("tally %s %s %d %s runs=%ld taken=%ld not=%ld\n", kind_names[K_GPR + k], cc_names[cc],
-                 x ? 64 : 32, y ? "cmp" : "tramp", s_runs[k][cc][x][y], s_taken[k][cc][x][y],
-                 s_not[k][cc][x][y]);
+          if (y)
+            printf("tally %s %s %d cmp runs=%ld taken=%ld not=%ld pairs32=0x%x pairs64=0x%x\n",
+                   kind_names[K_GPR + k], cc_names[cc], x ? 64 : 32, s_runs[k][cc][x][y],
+                   s_taken[k][cc][x][y], s_not[k][cc][x][y], s_pairs[k][cc][x][0], s_pairs[k][cc][x][1]);
+          else
+            printf("tally %s %s %d tramp runs=%ld taken=%ld not=%ld nzcv=0x%x\n", kind_names[K_GPR + k],
+                   cc_names[cc], x ? 64 : 32, s_runs[k][cc][x][y], s_taken[k][cc][x][y],
+                   s_not[k][cc][x][y], s_nzcv[k][cc][x]);
   printf("tally movimm 32 runs=%ld\ntally movimm 64 runs=%ld\ntally trap runs=%ld\n", m_runs[0],
          m_runs[1], t_runs);
 }
@@ -571,17 +600,20 @@ int main(int argc, char **argv) {
   for (int i = 0; i < limit; i++) {
     const struct bt_case *c = &bt_cases[i];
     cur_failed = 0;
+    long long checks0 = checks;
+    int n;
     if (c->kind == K_TRAP) {
       if (break_sp) continue;
       run_trap(i, seed);
-      runs += 2;
+      n = 2;
     } else {
-      int n = c->kind <= K_CTZ ? BUILTIN_RUNS
-              : c->kind == K_MOVIMM ? MOVIMM_RUNS
-              : c->cmp ? CMP_RUNS : TRAMP_RUNS;
+      n = c->kind <= K_CTZ ? BUILTIN_RUNS
+          : c->kind == K_MOVIMM ? MOVIMM_RUNS
+          : c->cmp ? CMP_RUNS : TRAMP_RUNS;
       for (int r = 0; r < n; r++) run_block(i, r, seed);
-      runs += n;
     }
+    runs += n;
+    printf("done case %d runs=%d checks=%lld failed=%d\n", i, n, checks - checks0, cur_failed);
     failures += cur_failed;
   }
   print_tallies();
