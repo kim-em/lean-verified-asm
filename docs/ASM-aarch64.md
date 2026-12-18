@@ -1650,7 +1650,8 @@ after relaxation, and the positions are those of the program given to `check`:
    by exactly `Jump.checkCode` for its case count and default, its `b.hs` unrelaxed, and one
    without (`Jump.decl`) may not follow a bounds check of its index; from the bounds check (or
    the `adrp`) to the `br`, one section entry holds those instructions and comments only (no
-   label a branch could enter past the check); each declared base is a label that is not a
+   label inside), and no direct branch or `adr` of the program goes past its first instruction;
+   each declared base is a label that is not a
    global or weak symbol, at a multiple of 4 in an allocated section that is not executable and
    is guaranteed that alignment, followed in its assembled section by its slots, exactly its
    entries; each label of
@@ -2835,12 +2836,17 @@ free-floating metadata. It requires:
   dispatch (an undeclared `Jump.tableChecked`, or one declared with fewer cases, is refused);
 * for `checkedDecl`, the items before the dispatch to be exactly `Jump.checkCode` for the
   declared case count and default (the count the bounds check uses is the slots'); for `decl`,
-  no bounds check of the index (`cmp xI, ...; b.hs`) before it (an unrelated conditional branch
-  is not one);
+  no bounds check of the index (`cmp xI, #n` or `cmp xI, xT` with the dispatch's scratch, then
+  `b.hs`) before it (an unrelated conditional branch is not one). A guard of another shape, such
+  as `cmp xI, xLimit` with another register, is not recognized: with `Jump.decl` the index's
+  bounds are the caller's;
 * no label, or any directive but a comment, inside the dispatch, from its bounds check (or its
   `adrp`) to its `br`, all in one section entry: `checked_runs` starts at the first instruction
   of `Jump.checkCode`, and a branch to a label past it would skip the check (an out-of-range
-  index would read past the table); callers must not enter elsewhere by a computed branch;
+  index would read past the table);
+* no direct branch or `adr` of the program (a label plus an addend, or a literal displacement)
+  to an address past the dispatch's first instruction. Every other entry there (a computed
+  branch, a return, another module's code) is the caller's obligation;
 * slot `k` to be exactly `.Lcase_k + 4k - .` at `.LJT + 4k`, so that its linked value is
   `case_k - .LJT`, what the dispatch adds to the base it loads (the base comes from the
   declaration: a label between the slots changes nothing);
@@ -2883,8 +2889,10 @@ precondition takes `Prel32Fits` for the selected entry (the fit `ld` checks) and
 these theorems' premises a passing check establishes (the program's items at the dispatch, the
 unrelaxed bounds check, the slots, the cases' and default's placement) and which it does not:
 `hget` itself, which indexes the linked unit's code (the bridge from a checked program to it is
-not established), entry at the bounds check, `Prel32Fits` and `AdrpFits` (which `ld` checks),
-the run-time image, the index, and BTI enforcement.
+not established), entry at the dispatch's first instruction other than by the program's direct
+branches (computed branches, returns and other modules' code are the caller's), `Prel32Fits` and
+`AdrpFits` (which `ld` checks), the run-time image, the index (for `Jump.decl`, its bounds,
+whatever guard precedes it), and BTI enforcement.
 `tests/A64JumpTests.lean` checks the text,
 the checker and landing-pad results (a 4096-case switch in a frame body under every code model
 among them), and runs the dispatch in Kraken's executable semantics: every index of tables of 1,

@@ -56,13 +56,18 @@ abbrev Placed := Item × Layout.ItemPos × Nat
 
 /-- **The assembled sections** of `p` at the layout `L` (with `R` the relaxed branches): for each
 section name, its entries' items in order, as GNU `as` concatenates them, each with its position
-and its size (`Layout.itemSize`, so an alignment that emits no bytes has size 0). -/
+and its size (`Layout.itemSize`, so an alignment that emits no bytes has size 0). Linear: each
+entry becomes its own array, consed onto its name's list, and each name's list is flattened once
+(no entry copies the items before it). -/
 def Program.assembled (p : Program) (L : Layout.Layout) (R : Layout.ItemPos → Bool) :
     Std.HashMap String (Array Placed) :=
-  p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
-    let arr := s.items.zipIdx.foldl (init := m.getD s.name.name #[]) fun a (it, ii) =>
-      a.push (it, (si, ii), Layout.itemSize (R (si, ii)) (L.offset (si, ii)) it)
-    m.insert s.name.name arr
+  let frags : Std.HashMap String (List (Array Placed)) :=
+    p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
+      let arr := s.items.zipIdx.foldl (init := #[]) fun a (it, ii) =>
+        a.push (it, (si, ii), Layout.itemSize (R (si, ii)) (L.offset (si, ii)) it)
+      m.insert s.name.name (arr :: m.getD s.name.name [])
+  frags.fold (init := {}) fun m n fs =>
+    m.insert n (fs.reverse.foldl (init := #[]) (· ++ ·))
 
 /-- The items of an assembled section that occupy bytes, in order. -/
 def occupying (a : Array Placed) : Array Placed := a.filter (·.2.2 != 0)

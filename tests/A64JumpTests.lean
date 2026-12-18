@@ -292,6 +292,21 @@ def cdecl (cs : List Kraken.Label) (d : Kraken.Label := ".Ld") : AArch64Asm.Targ
 #guard count "inside the checked dispatch" (errsT (cdecl [".Lc"]) (siteProg [".Lc"] [.align 2 .explicit])) == 1
 #guard count "does not reach it" (errsT (cdecl [".Lc"]) (siteProg [".Lc"] [.comment "x"] (2 ^ 20))) == 1
 #guard count "does not reach it" (errsT (cdecl [".Lc"]) (siteProg [".Lc"] [Item.label ".Lmid"] (2 ^ 20))) == 1
+-- A direct branch past a checked dispatch's first instruction (review round 5): to its `b.hs` or
+-- its `adrp`, by a label plus an addend or a literal displacement, refused; to its first
+-- instruction, or to the case after its `br`, accepted. `b` is at 0, `.Ls` (the `cmp`) at 4, the
+-- `adrp` at 12, `.Lc` at 32.
+def intoProg (t : ConstExpr) : AArch64Asm.Program :=
+  let b := tableChecked .off ".LT" ".Ld" [".Lc"] r
+  let body := [Item.label "f", Item.kraken (Emit.ins (.B t)), Item.label ".Ls"] ++
+    its (checkCode r 1 ".Ld") ++ ltCode ++
+    [Item.label ".Lc", nopI, Item.label ".Ld", nopI, Item.label ".Lend_f"]
+  { sections := [{ name := .text, items := body }] ++ b.dataSections, symbols := [fnSym "f"] }
+def intoErrs (t : ConstExpr) : Nat := count "goes inside a declared jump-table dispatch" (errsT (cdecl [".Lc"]) (intoProg t))
+#guard intoErrs (.add (.label ".Ls") (.int64 8)) == 1 && intoErrs (.add (.label ".Ls") (.int64 4)) == 1
+#guard intoErrs (.int64 12) == 1 && intoErrs (.int64 4) == 0
+#guard errsT (cdecl [".Lc"]) (intoProg (.label ".Ls")) == [] &&
+  errsT (cdecl [".Lc"]) (intoProg (.add (.label ".Ls") (.int64 28))) == []
 -- A label inside an unchecked dispatch: refused.
 def midDispatch : AArch64Asm.Program :=
   let b := table .off ".LT" [".Lc"] r

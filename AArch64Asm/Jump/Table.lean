@@ -598,9 +598,11 @@ def checkedClobbers (r : Regs) : Clobbers := { xregs := [r.idx, r.tmp], nzcv := 
 /-- **The bounds-checked dispatch's run**, from the first instruction of `checkCode` (`W`'s index
 `k`): an index below the table's length reaches its case, any other `dflt`. The run starts at
 the bounds check; a path entering past it (at the `b.hs`'s successor or inside `code`) is not
-covered, and would read past the table with an out-of-range index. Callers must rule such entries
-out; `AArch64Asm.check` refuses any label inside a declared dispatch, from its bounds check to its
-`br` (`Interface.dispatchContiguous`), so only a computed branch could enter there. -/
+covered, and would read past the table with an out-of-range index. Every entry other than at the
+first instruction, direct or computed, is the caller's obligation to rule out. `AArch64Asm.check`
+discharges part of it for a declared dispatch: no label inside it (`Interface.dispatchContiguous`)
+and no direct branch or `adr` of the program past its first instruction (`Interface.tableErrors`);
+computed branches, returns and other modules' code remain the caller's. -/
 theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List Kraken.Label)
     (r : Regs) (hn : cases.length < 2 ^ 32) (W : Code) [WellFormedLayout W] (k : Nat)
     (hget : ∀ j < (checkCode r cases.length dflt ++ code jt r).length,
@@ -700,7 +702,8 @@ theorem checked_traps {G : Type} (R : SymbolResolver) (jt dflt : Kraken.Label)
 /-- **`Jump.table`'s declaration** for the checker (`Target.jumpTables`): its base, ordered cases
 and dispatch registers. `AArch64Asm.check` finds the dispatch the program emits for that base
 (`Interface.dispatchSites`), requires it to use these registers and not to follow a bounds check
-of its index (that is `checkedDecl`'s), the emitted slots to be exactly the entries, the base to
+of its index (that is `checkedDecl`'s; a guard of another shape, such as `cmp xI, xLimit` with
+another register, is not recognized, and the index's bounds are the caller's), the emitted slots to be exactly the entries, the base to
 be a non-replaceable label in a non-executable section, and the cases to be non-replaceable
 labels followed by instructions (`Interface.tableErrors`, `Interface.branchTargetErrors`). -/
 def decl (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) : JumpTableDecl :=
