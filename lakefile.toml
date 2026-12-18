@@ -270,6 +270,13 @@ name = "a64-frames-gen"
 root = "A64FramesGen"
 srcDir = "tests"
 
+# The AArch64 builtins and select harness's generator (tests/aarch64/builtins/run.sh; milestone 19,
+# step 19.3).
+[[lean_exe]]
+name = "a64-builtins-gen"
+root = "A64BuiltinsGen"
+srcDir = "tests"
+
 # The AArch64 blocks harness's generator (tests/aarch64/blocks/run.sh; milestone 19, step 19.6).
 [[lean_exe]]
 name = "a64-blocks-gen"

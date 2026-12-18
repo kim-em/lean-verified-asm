@@ -483,6 +483,17 @@ jobs:
         # (check_cfi.py, with each call's writable ranges).
         run: tests/aarch64/calls-harness.sh quick 1 2
 
+      - name: "AArch64: builtins and select harness"
+        # tests/aarch64/builtins/run.sh (milestone 19, step 19.3), quick mode (long in the nightly
+        # run), seeds 1 and 2: Builtin.bswap, clz and ctz at 16, 32 and 64 bits against GCC's
+        # __builtin_bswap*/clz*/ctz* (the width at zero), Select.gpr and Select.csel at every
+        # condition and width against a C ternary with NZCV from `msr nzcv` or an emitted cmp,
+        # Const.movImm, and trap raising SIGTRAP at GCC's brk #0x3e8; every other register, x30,
+        # NZCV and sp preserved, sp aligned at every call, and exactly the checks and tallies the
+        # inventory gives; the mutants and self-tests that show each check fails; and the native
+        # SIGBUS self-test of a misaligned sp (skipped under QEMU). Natively, the traps run on
+        # hardware.
+        run: tests/aarch64/builtins/run.sh quick 1 2
       - name: "AArch64: PIC and interposition harness"
         # tests/aarch64/pic-harness.sh (milestone 19, step 19.9), quick mode (long in the nightly
         # run): generated `pic` shared libraries (every binding, visibility and interposer, the

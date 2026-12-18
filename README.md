@@ -99,6 +99,7 @@ tests/aarch64/cli.sh                        # AArch64: the CLI's output assemble
 tests/aarch64/veneer.sh                     # AArch64: ld's veneers for a branch with an addend
 tests/aarch64/e2e.sh                        # AArch64: programs linked with C and run, non-PIC and PIE
 tests/aarch64/link-oracle.sh                # AArch64: the code models linked and run, ELF hygiene, ld's behaviour
+tests/aarch64/builtins/run.sh [quick|long] [SEED...]  # AArch64: builtins and Select against GCC
 tests/aarch64/pic-harness.sh [quick|long] [SEED]  # AArch64: PIC shared libraries and interposition
 tests/aarch64/blocks/run.sh [quick|long] [SEED...]  # AArch64: Block.copy and Block.set against memcpy and memset
 ```
