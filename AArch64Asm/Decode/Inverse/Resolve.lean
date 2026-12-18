@@ -24,7 +24,10 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
   `require b e; rest` or `inRange fld v lo hi; rest` gives the proposition checked and the
   success of `rest`. They must rewrite before `bind_eq_ok` (which would leave an existential
   `Unit` instead), so an arm is read by `simp only [↓require_bind_ok, ↓inRange_bind_ok,
-  bind_eq_ok, pure_eq_ok] at h`, the checks pre-order.
+  bind_eq_ok, decide_eq_true_eq, pure_eq_ok] at h`, the checks pre-order
+  (`decide_eq_true_eq` turns a check `require (decide p) e` into `p`). Unfold the arm's helpers
+  that the check mentions (`unfold sgl at h`) before this pass: `simp` does not rewrite inside
+  `decide`'s instance, so unfolding them in the same pass leaves `decide p = true` behind.
 * **Bytes.** `decodeBytes_le`: the decoder reads back the word `Elf.le 4` writes
   (`readLe_le_word`).
 * **Resolution of a word.** `resolveWith_word`: a word with no fixup resolves to itself.
@@ -36,7 +39,8 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
   `apply_call26`, `apply_jump26`, `apply_condbr19` and `apply_tstbr14` (each fixing its field;
   `apply_branch` is all four), `apply_adr` (`ADR_PREL_LO21`), `apply_page` (`ADR_PREL_PG_HI21`,
   `ADR_GOT_PAGE`), `apply_lo12` (the five `:lo12:` kinds and `LD64_GOT_LO12_NC`, and
-  `apply_ldstLo12` by access size). Each states the patched word as the word `|||` its fields
+  `apply_addLo12`, `apply_ld64GotLo12` and `apply_ldstLo12`, by access size, with the scale
+  fixed). Each states the patched word as the word `|||` its fields
   (`setBits_eq_or`), so that `word_fields` reads them, given that the encoder left them zero.
   The values come back through `adr_hilo`, `page_hilo` and `lo12_mul`; a literal `adr` or `adrp`
   operand, which the encoder splits itself into `x / 4` and `x % 4`, through `adr_lit` and
@@ -48,10 +52,10 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
   `adrpTarget_of_lit`, `adrpTarget_of_sym`, `adrpTarget_pg_of_sym`, `adrpTarget_got`,
   `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_got`). The non-GOT side conditions come
   from the encoder's own success (`relTarget_ok_cases`, `symOf_ok_not_got`). A `:lo12:` kind's
-  value does not depend on the place (`value_of_not_pcrel`): normalisation evaluates it at 0,
-  the fixup at `pc`.
+  value does not depend on the place (`value_of_not_pcrel`, with `ldstLo12_pcrel` at any access
+  size): normalisation evaluates it at 0, the fixup at `pc`.
 
-**A class proof** (`tests/A64DecodeTests.lean` has one of each kind of field) rewrites
+**A class proof** (`tests/A64DecodeTests.lean` has representative ones) rewrites
 `normalise` with `normalise_of_ok`, unfolds the encoder's arm to `word w` or `wordFix w k s a`
 (reading its checks with `↓require_bind_ok` and `↓inRange_bind_ok`, as above), takes the
 resolved bytes from `resolveWith_word` or `resolveWith_wordFix` and the kind's
@@ -361,6 +365,20 @@ theorem apply_lo12 {k : RelocKind} {s : Nat}
     obtain ⟨h1, -, -, rfl⟩ := packField_word hw hf h
     exact ⟨rfl, h1⟩
 
+/-- `ADD_ABS_LO12_NC` (`add :lo12:`): the unscaled low 12 bits of the value at bit 10. -/
+theorem apply_addLo12 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 10 12 = 0) (h : RelocKind.addAbsLo12Nc.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v % 4096) 12 <<< 10) := by
+  have := (apply_lo12 (s := 0) (.inl ⟨rfl, rfl⟩) hw hf h).1
+  simpa only [Int.pow_zero, Int.ediv_one] using this
+
+/-- `LD64_GOT_LO12_NC` (`ldr x, [xn, :got_lo12:sym]`): the GOT slot's low 12 bits, scaled by 8,
+at bit 10. -/
+theorem apply_ld64GotLo12 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 10 12 = 0) (h : RelocKind.ld64GotLo12Nc.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v % 4096 / 2 ^ 3) 12 <<< 10) ∧ v % 4096 % 2 ^ 3 = 0 :=
+  apply_lo12 (.inr (.inr (.inr (.inr (.inr ⟨rfl, rfl⟩))))) hw hf h
+
 /-- `apply_lo12` for the `:lo12:` kind of a load or store of `2 ^ size` bytes
 (`RelocKind.ldstLo12`). -/
 theorem apply_ldstLo12 {size : Nat} (hs : size < 4) {v : Int} {w : Nat} {bs : List UInt8}
@@ -429,6 +447,16 @@ evaluates a `:lo12:` field at place 0, the fixup at the instruction). -/
 theorem value_of_not_pcrel {k : RelocKind} (h : k.pcrel = false) (t p p' : Int) :
     k.value t p = k.value t p' := by
   cases k <;> simp_all [RelocKind.value, RelocKind.pcrel]
+
+/-- A load or store's `:lo12:` kind, at any access size, is not PC-relative (so
+`value_of_not_pcrel` moves its value from the place to 0). -/
+theorem ldstLo12_pcrel (size : Nat) : (RelocKind.ldstLo12 size).pcrel = false := by
+  unfold RelocKind.ldstLo12; split <;> rfl
+
+/-- A load or store's `:lo12:` kind, at any access size, resolves against `L`, not the GOT
+(`AArch64Asm.Encode.ldstLo12_viaGot`, without importing the link model's relocations). -/
+theorem ldstLo12_not_viaGot (size : Nat) : (RelocKind.ldstLo12 size).viaGot = false := by
+  unfold RelocKind.ldstLo12; split <;> rfl
 
 /-- Bits 11 to 0 of a `:lo12:` kind's value are those of the target. -/
 theorem value_lo12 {k : RelocKind} (h : k.pcrel = false) (t p : Int) :

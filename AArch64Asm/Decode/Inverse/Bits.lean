@@ -42,7 +42,8 @@ with `field x lo n` and mask tests `x &&& M = V`. No `bv_decide`: everything her
   back through `ofNat_toNat_toInt`, and a logical immediate's fields fit theirs
   (`encodeBitMask_bounds`). At a symbolic width `w`, an operand the encoder checks against
   `widthBits w` (`EXTR`'s and the bitfields' `lsb`, a shift amount) needs `widthBits_le w` in
-  the context too.
+  the context too, and a load or store's width-dependent fields `regSize_lt w` and
+  `signedOpc_lt w`.
 -/
 
 @[expose] public section
@@ -470,6 +471,12 @@ context (an `EXTR` or bitfield `lsb` checked below `widthBits w`, a shift amount
 `omega`, and so `word_fields` and `word_lt`, read such an operand as a field of at most 6 bits. -/
 theorem widthBits_le (w : RegWidth) : 32 ≤ widthBits w ∧ widthBits w ≤ 64 := by
   cases w <;> decide
+
+/-- The width-dependent fields of a load or store: `size` (`regSize`) and a sign-extending
+load's `opc` (`signedOpc`), for a word proof at a symbolic width. -/
+theorem regSize_lt (w : RegWidth) : regSize w < 4 := by cases w <;> decide
+
+theorem signedOpc_lt (w : RegWidth) : signedOpc w < 4 := by cases w <;> decide
 
 theorem widthBits_width_sf (w : RegWidth) : widthBits (width (sf w)) = widthBits w := by
   cases w <;> rfl
