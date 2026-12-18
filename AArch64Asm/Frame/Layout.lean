@@ -986,6 +986,14 @@ theorem realign_aligned (h : cfg.realign = true) (E : Nat) :
   simp only [bodyFromE, h, ↓reduceIte, alignDown]
   exact Nat.sub_mod_eq_zero_of_mod_eq (Nat.mod_mod _ _).symm
 
+/-- **The body's `sp`, the frame and the gap make up `E`**: `B + N + gap = E`, for `N ≤ E`.
+The one place the realignment arithmetic (`bodyFromE`, `gap`, `alignDown`) is unfolded. -/
+theorem bodyFromE_add {E : Nat} (h : cfg.N ≤ E) : cfg.bodyFromE E + cfg.N + cfg.gap E = E := by
+  unfold bodyFromE gap alignDown
+  split
+  · have := Nat.mod_le (E - cfg.N) (2 ^ cfg.maxLog2Align); omega
+  · omega
+
 /-- **No wrap.** With `N + realignMax + e` bytes of stack below a 16-aligned entry `sp` (the
 frame, its gap and `e` bytes for the body's callees), the body base is at least `e` and at
 most `E`, so no address in `[B − e, E)` wraps: subtracting from `E` any distance down to
@@ -996,8 +1004,7 @@ theorem noWrap (E : BitVec 64) (e : Nat) (hE : E.toNat % 16 = 0)
       ∀ d, d ≤ E.toNat - (cfg.bodyFromE E.toNat - e) →
         (E - BitVec.ofNat 64 d).toNat = E.toNat - d := by
   have hg := cfg.realignGap_le hE (by omega)
-  have hB : cfg.bodyFromE E.toNat = E.toNat - cfg.N - cfg.gap E.toNat := by
-    unfold bodyFromE gap alignDown; split <;> omega
+  have hB := cfg.bodyFromE_add (E := E.toNat) (by omega)
   refine ⟨by omega, by omega, fun d hd => ?_⟩
   have hlt := E.isLt
   rw [BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : d < 2 ^ 64)]
@@ -1274,11 +1281,7 @@ theorem areas_disjoint {E : Nat} (hN : cfg.N ≤ E) :
     rw [cfg.bodyFromE_static hre]
     simp only [Tiles, true_and]
     and_intros <;> omega
-  · have hB : cfg.bodyFromE E + cfg.A_b + cfg.gap E = E - cfg.P := by
-      unfold bodyFromE gap alignDown
-      split
-      · have := Nat.mod_le (E - cfg.N) (2 ^ cfg.maxLog2Align); omega
-      · omega
+  · have hB := cfg.bodyFromE_add hN
     simp only [Tiles, true_and]
     and_intros <;> omega
 
