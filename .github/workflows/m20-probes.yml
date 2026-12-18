@@ -10,6 +10,8 @@ name: m20 probes
 # cross-boundary rows separately.
 on:
   workflow_dispatch:
+  push:
+    branches: [m20-probes]
 
 permissions:
   contents: read
