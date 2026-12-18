@@ -1,0 +1,62 @@
+name: m20 probes
+
+# Milestone 20, step 20.0: the probes on real AArch64 hardware (no PR to main).
+# Run by hand only. It builds and runs tests/aarch64/m20-probes natively, records
+# the CPU (/proc/cpuinfo, the auxiliary-vector HWCAP bits, MIDR_EL1 from sysfs and,
+# where EL0 may read it, from the register), and uploads every result as the
+# artifact `m20-probes-results`. The alignment analysis (align/analysis.txt) gives,
+# per CPU, whether sp alignment checking is enabled (a naturally aligned plain LDR at
+# a misaligned sp), the three evidence files, and the FEAT_LSE2 within-16-byte and
+# cross-boundary rows separately.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probes:
+    name: m20 probes (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tool versions
+        run: |
+          uname -a
+          gcc --version | head -1
+          as --version | head -1
+          ld --version | head -1
+          ldd --version | head -1
+          python3 --version
+
+      - name: CPU features
+        run: |
+          mkdir -p m20-results/cpu
+          cat /proc/cpuinfo | tee m20-results/cpu/proc-cpuinfo.txt | head -40
+          for f in /sys/devices/system/cpu/cpu*/regs/identification/midr_el1 \
+                   /sys/devices/system/cpu/cpu*/regs/identification/revidr_el1; do
+            if [ -r "$f" ]; then echo "$f $(cat "$f")"; fi
+          done | tee m20-results/cpu/sysfs-id-regs.txt
+          LD_SHOW_AUXV=1 /bin/true | tee m20-results/cpu/auxv.txt
+          lscpu | tee m20-results/cpu/lscpu.txt
+
+      - name: Probes
+        run: tests/aarch64/m20-probes/run.sh m20-results 2>&1 | tee m20-results/run.log
+
+      - name: Alignment analysis (job summary)
+        if: always()
+        run: |
+          if [ -f m20-results/align/analysis.txt ]; then
+            { echo '## m20 alignment-order analysis'; echo '```'; cat m20-results/align/analysis.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m20-probes-results
+          path: m20-results/
+          if-no-files-found: error
+          retention-days: 30

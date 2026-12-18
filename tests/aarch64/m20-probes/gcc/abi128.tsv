@@ -1,0 +1,90 @@
+# atomicsabi64 (ARM-software/abi-aa, atomicsabi64/atomicsabi64.rst, main branch as fetched
+# 2026-12-18), section "128-bit types", transcribed row by row by rstgrid.py (cell order).
+# X4 = loc, X2:X3 = val, X0:X1 = exp (compare-exchange) and the result.
+# Columns: operation(orders) <TAB> feature <TAB> cell (rows with the same cell number share
+# one code cell in the table) <TAB> the exact sequence, instructions separated by " ; ".
+#
+# Order combinations the table does not list:
+#  - consume, for every operation;
+#  - exchange/fetch_add: no consume row (acq_rel and seq_cst share a cell);
+#  - fetch_sub, fetch_xor, fetch_nand: not listed (the Overview says only some fetch_<op>
+#    variants are listed; the others are fetch_add's with a different <op>);
+#  - fetch_or, fetch_and: only FEAT_LSE128 rows; no Armv8-A or FEAT_LSE row;
+#  - compare_exchange_strong: only (relaxed,relaxed), (acquire,acquire)=(acquire,relaxed),
+#    (release,relaxed), (acq_rel,acquire)=(seq_cst,acquire). Not listed: any consume pair,
+#    (acq_rel,relaxed), (seq_cst,relaxed), (seq_cst,seq_cst);
+#  - compare_exchange_weak: not listed;
+#  - store_<op> (non-returning) at 128 bits: not listed.
+store(loc,val,relaxed)	Armv8-A	1	loop: ; LDXP XZR, X1, [X4] ; STXP W5, X2, X3, [X4] ; CBNZ W5, loop
+store(loc,val,relaxed)	FEAT_LSE	2	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASP X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+store(loc,val,relaxed)	FEAT_LSE2	3	STP X2, X3, [X4]
+store(loc,val,release)	Armv8-A	4	loop: ; LDXP XZR, X1, [X4] ; STLXP W5, X2, X3, [X4] ; CBNZ W5, loop
+store(loc,val,release)	FEAT_LSE	5	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASPL X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+store(loc,val,release)	FEAT_LSE2	6	DMB ISH ; STP X2, X3, [X4]
+store(loc,val,release)	FEAT_LRCPC3	7	STILP X2, X3, [X4]
+store(loc,val,release)	FEAT_LSCP	8	STLP X2, X3, [X4]
+store(loc,val,seq_cst)	Armv8-A	9	loop: ; LDAXP XZR, X1, [X4] ; STLXP W5, X2, X3, [X4] ; CBNZ W5, loop
+store(loc,val,seq_cst)	FEAT_LSE	10	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASPAL X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+store(loc,val,seq_cst)	FEAT_LSE2	11	DMB ISH ; STP X2, X3, [X4] ; DMB ISH
+store(loc,val,seq_cst)	FEAT_LRCPC3	12	STILP X2, X3, [X4]
+store(loc,val,seq_cst)	FEAT_LSCP	13	STLP X2, X3, [X4]
+load(loc,relaxed)	Armv8-A	14	loop: ; LDXP X0, X1, [X4] ; STXP W5, X0, X1, [X4] ; CBNZ W5, loop
+load(loc,relaxed)	FEAT_LSE	15	CASP X0, X1, X0, X1, [X4]
+load(loc,relaxed)	FEAT_LSE2	16	LDP X0, X1, [X4]
+load(loc,acquire)	Armv8-A	17	loop: ; LDAXP X0, X1, [X4] ; STXP W5, X0, X1, [X4] ; CBNZ W5, loop
+load(loc,acquire)	FEAT_LSE	18	CASPA X0, X1, X0, X1, [X4]
+load(loc,acquire)	FEAT_LSE2	19	LDP X0, X1, [X4] ; DMB ISHLD
+load(loc,acquire)	FEAT_LRCPC3	20	LDIAPP X0, X1, [X4]
+load(loc,acquire)	FEAT_LSCP	21	LDAPP X0, X1, [X4]
+load(loc,seq_cst)	Armv8-A	22	loop: ; LDAXP X0, X1, [X4] ; STXP W5, X0, X1, [X4] ; CBNZ W5, loop
+load(loc,seq_cst)	FEAT_LSE	23	CASPA X0, X1, X0, X1, [X4]
+load(loc,seq_cst)	FEAT_LSE2	24	LDAR X5, [X4] ; LDP X0, X1, [X4] ; DMB ISHLD
+load(loc,seq_cst)	FEAT_LRCPC3	25	LDAR X5, [X4] ; LDIAPP X0, X1, [X4]
+load(loc,seq_cst)	FEAT_LSCP	26	LDAP X0, X1, [X4]
+exchange(loc,val,relaxed)	Armv8-A	27	loop: ; LDXP X0, X1, [X4] ; STXP W5, X2, X3, [X4] ; CBNZ W5, loop
+exchange(loc,val,relaxed)	FEAT_LSE	28	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASP X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+exchange(loc,val,relaxed)	FEAT_LSE128	29	MOV X0, X2 ; MOV X1, X3 ; SWPP X0, X1, [X4]
+exchange(loc,val,acquire)	Armv8-A	30	loop: ; LDAXP X0, X1, [X4] ; STXP W5, X2, X3, [X4] ; CBNZ W5, loop
+exchange(loc,val,acquire)	FEAT_LSE	31	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASPA X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+exchange(loc,val,acquire)	FEAT_LSE128	32	MOV X0, X2 ; MOV X1, X3 ; SWPPA X0, X1, [X4]
+exchange(loc,val,release)	Armv8-A	33	loop: ; LDXP X0, X1, [X4] ; STLXP W5, X2, X3, [X4] ; CBNZ W5, loop
+exchange(loc,val,release)	FEAT_LSE	34	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASPL X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+exchange(loc,val,release)	FEAT_LSE128	35	MOV X0, X2 ; MOV X1, X3 ; SWPPL X0, X1, [X4]
+exchange(loc,val,acq_rel)	Armv8-A	36	loop: ; LDAXP X0, X1, [X4] ; STLXP W5, X2, X3, [X4] ; CBNZ W5, loop
+exchange(loc,val,seq_cst)	Armv8-A	36	loop: ; LDAXP X0, X1, [X4] ; STLXP W5, X2, X3, [X4] ; CBNZ W5, loop
+exchange(loc,val,acq_rel)	FEAT_LSE	37	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASPAL X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+exchange(loc,val,seq_cst)	FEAT_LSE	37	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; CASPAL X0, X1, X2, X3, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+exchange(loc,val,acq_rel)	FEAT_LSE128	38	MOV X0, X2 ; MOV X1, X3 ; SWPPAL X0, X1, [X4]
+exchange(loc,val,seq_cst)	FEAT_LSE128	38	MOV X0, X2 ; MOV X1, X3 ; SWPPAL X0, X1, [X4]
+fetch_add(loc,val,relaxed)	Armv8-A	39	loop: ; LDXP X0, X1, [X4] ; ADDS X0, X0, X2 ; ADC X1, X1, X3 ; STXP W5, X0, X1, [X4] ; CBNZ W5, loop
+fetch_add(loc,val,relaxed)	FEAT_LSE	40	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; ADDS X8, X0, X2 ; ADC X9, X1, X3 ; CASP X0, X1, X8, X9, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+fetch_add(loc,val,acquire)	Armv8-A	41	loop: ; LDAXP X0, X1, [X4] ; ADDS X0, X0, X2 ; ADC X1, X1, X3 ; STXP W5, X0, X1, [X4] ; CBNZ W5, loop
+fetch_add(loc,val,acquire)	FEAT_LSE	42	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; ADDS X8, X0, X2 ; ADC X9, X1, X3 ; CASPA X0, X1, X8, X9, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+fetch_add(loc,val,release)	Armv8-A	43	loop: ; LDXP X0, X1, [X4] ; ADDS X0, X0, X2 ; ADC X1, X1, X3 ; STLXP W5, X0, X1, [X4] ; CBNZ W5, loop
+fetch_add(loc,val,release)	FEAT_LSE	44	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; ADDS X8, X0, X2 ; ADC X9, X1, X3 ; CASPL X0, X1, X8, X9, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+fetch_add(loc,val,acq_rel)	Armv8-A	45	loop: ; LDAXP X0, X1, [X4] ; ADDS X0, X0, X2 ; ADC X1, X1, X3 ; STLXP W5, X0, X1, [X4] ; CBNZ W5, loop
+fetch_add(loc,val,seq_cst)	Armv8-A	45	loop: ; LDAXP X0, X1, [X4] ; ADDS X0, X0, X2 ; ADC X1, X1, X3 ; STLXP W5, X0, X1, [X4] ; CBNZ W5, loop
+fetch_add(loc,val,acq_rel)	FEAT_LSE	46	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; ADDS X8, X0, X2 ; ADC X9, X1, X3 ; CASPAL X0, X1, X8, X9, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+fetch_add(loc,val,seq_cst)	FEAT_LSE	46	LDP X0, X1, [X4] ; loop: ; MOV X6, X0 ; MOV X7, X1 ; ADDS X8, X0, X2 ; ADC X9, X1, X3 ; CASPAL X0, X1, X8, X9, [X4] ; CMP X0, X6 ; CCMP X1, X7, 0, EQ ; B.NE loop
+fetch_or(loc,val,relaxed)	FEAT_LSE128	47	MOV X0, X2 ; MOV X1, X3 ; LDSETP X0, X1, [X4]
+fetch_or(loc,val,acquire)	FEAT_LSE128	48	MOV X0, X2 ; MOV X1, X3 ; LDSETPA X0, X1, [X4]
+fetch_or(loc,val,release)	FEAT_LSE128	49	MOV X0, X2 ; MOV X1, X3 ; LDSETPL X0, X1, [X4]
+fetch_or(loc,val,acq_rel)	FEAT_LSE128	50	MOV X0, X2 ; MOV X1, X3 ; LDSETPAL X0, X1, [X4]
+fetch_or(loc,val,seq_cst)	FEAT_LSE128	50	MOV X0, X2 ; MOV X1, X3 ; LDSETPAL X0, X1, [X4]
+fetch_and(loc,val,relaxed)	FEAT_LSE128	51	MVN X0, X2 ; MVN X1, X3 ; LDCLRP X0, X1, [X4]
+fetch_and(loc,val,acquire)	FEAT_LSE128	52	MVN X0, X2 ; MVN X1, X3 ; LDCLRPA X0, X1, [X4]
+fetch_and(loc,val,release)	FEAT_LSE128	53	MVN X0, X2 ; MVN X1, X3 ; LDCLRPL X0, X1, [X4]
+fetch_and(loc,val,acq_rel)	FEAT_LSE128	54	MVN X0, X2 ; MVN X1, X3 ; LDCLRPAL X0, X1, [X4]
+fetch_and(loc,val,seq_cst)	FEAT_LSE128	54	MVN X0, X2 ; MVN X1, X3 ; LDCLRPAL X0, X1, [X4]
+compare_exchange_strong(loc,exp,val,relaxed,relaxed)	Armv8-A	55	loop: ; LDXP X6, X7, [X4] ; CMP X6, X0 ; CCMP X7, X1, 0, EQ ; CSEL X8, X2, X6, EQ ; CSEL X9, X3, X7, EQ ; STXP W5, X8, X9, [X4] ; CBNZ W5, loop ; MOV X0, X6 ; MOV X1, X7
+compare_exchange_strong(loc,exp,val,relaxed,relaxed)	FEAT_LSE	56	CASP X0, X1, X2, X3, [X4]
+compare_exchange_strong(loc,exp,val,acquire,acquire)	Armv8-A	57	loop: ; LDAXP X6, X7, [X4] ; CMP X6, X0 ; CCMP X7, X1, 0, EQ ; CSEL X8, X2, X6, EQ ; CSEL X9, X3, X7, EQ ; STXP W5, X8, X9, [X4] ; CBNZ W5, loop ; MOV X0, X6 ; MOV X1, X7
+compare_exchange_strong(loc,exp,val,acquire,relaxed)	Armv8-A	57	loop: ; LDAXP X6, X7, [X4] ; CMP X6, X0 ; CCMP X7, X1, 0, EQ ; CSEL X8, X2, X6, EQ ; CSEL X9, X3, X7, EQ ; STXP W5, X8, X9, [X4] ; CBNZ W5, loop ; MOV X0, X6 ; MOV X1, X7
+compare_exchange_strong(loc,exp,val,acquire,acquire)	FEAT_LSE	58	CASPA X0, X1, X2, X3, [X4]
+compare_exchange_strong(loc,exp,val,acquire,relaxed)	FEAT_LSE	58	CASPA X0, X1, X2, X3, [X4]
+compare_exchange_strong(loc,exp,val,release,relaxed)	Armv8-A	59	loop: ; LDXP X6, X7, [X4] ; CMP X6, X0 ; CCMP X7, X1, 0, EQ ; CSEL X8, X2, X6, EQ ; CSEL X9, X3, X7, EQ ; STLXP W5, X8, X9, [X4] ; CBNZ W5, loop ; MOV X0, X6 ; MOV X1, X7
+compare_exchange_strong(loc,exp,val,release,relaxed)	FEAT_LSE	60	CASPL X0, X1, X2, X3, [X4]
+compare_exchange_strong(loc,exp,val,acq_rel,acquire)	Armv8-A	61	loop: ; LDAXP X6, X7, [X4] ; CMP X6, X0 ; CCMP X7, X1, 0, EQ ; CSEL X8, X2, X6, EQ ; CSEL X9, X3, X7, EQ ; STLXP W5, X8, X9, [X4] ; CBNZ W5, loop ; MOV X0, X6 ; MOV X1, X7
+compare_exchange_strong(loc,exp,val,seq_cst,acquire)	Armv8-A	61	loop: ; LDAXP X6, X7, [X4] ; CMP X6, X0 ; CCMP X7, X1, 0, EQ ; CSEL X8, X2, X6, EQ ; CSEL X9, X3, X7, EQ ; STLXP W5, X8, X9, [X4] ; CBNZ W5, loop ; MOV X0, X6 ; MOV X1, X7
+compare_exchange_strong(loc,exp,val,acq_rel,acquire)	FEAT_LSE	62	CASPAL X0, X1, X2, X3, [X4]
+compare_exchange_strong(loc,exp,val,seq_cst,acquire)	FEAT_LSE	62	CASPAL X0, X1, X2, X3, [X4]

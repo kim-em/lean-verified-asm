@@ -1,0 +1,51 @@
+# atomicsabi64 32-bit table and fence table, transcribed by rstgrid.py (same columns as abi128.tsv).
+# 8/16/64-bit: as 32-bit with B/H suffixes or X registers (the document's own rule). '*' = must not use WZR/XZR as destination.
+fence:atomic_thread_fence(relaxed)	(only)	1	NOP
+fence:atomic_thread_fence(acquire)	(only)	2	DMB ISHLD
+fence:atomic_thread_fence(release)	(only)	3	DMB ISHLD ; DMB ISHST
+fence:atomic_thread_fence(release)	(only)	4	DMB ISH
+fence:atomic_thread_fence(acq_rel)	(only)	5	DMB ISH
+fence:atomic_thread_fence(seq_cst)	(only)	5	DMB ISH
+store(loc,val,relaxed)	(only)	1	STR W2, [X1]
+store(loc,val,release)	(only)	2	STLR W2, [X1]
+store(loc,val,seq_cst)	(only)	2	STLR W2, [X1]
+load(loc,relaxed)	(only)	3	LDR W2, [X1]
+load(loc,acquire)	Armv8-A	4	LDAR W2, [X1]
+load(loc,acquire)	FEAT_RCPC	5	LDAPR W2, [X1]
+load(loc,seq_cst)	(only)	6	LDAR W2, [X1]
+exchange(loc,val,relaxed)	Armv8-A	7	loop: ; LDXR W0, [X1] ; STXR W3, W2, [X1] ; CBNZ W3, loop
+exchange(loc,val,relaxed)	FEAT_LSE	8	SWP W2, W0, [X1] *
+exchange(loc,val,acquire)	Armv8-A	9	loop: ; LDAXR W0, [X1] ; STXR W3, W2, [X1] ; CBNZ W3, loop
+exchange(loc,val,acquire)	FEAT_LSE	10	SWPA W2, W0, [X1] *
+exchange(loc,val,release)	Armv8-A	11	loop: ; LDXR W0, [X1] ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+exchange(loc,val,release)	FEAT_LSE	12	SWPL W2, W0, [X1] *
+exchange(loc,val,acq_rel)	Armv8-A	13	loop: ; LDAXR W0, [X1] ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+exchange(loc,val,seq_cst)	Armv8-A	13	loop: ; LDAXR W0, [X1] ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+exchange(loc,val,acq_rel)	FEAT_LSE	14	SWPAL W2, W0, [X1] *
+exchange(loc,val,seq_cst)	FEAT_LSE	14	SWPAL W2, W0, [X1] *
+fetch_add(loc,val,relaxed)	Armv8-A	15	loop: ; LDXR W0, [X1] ; ADD W2, W2, W0 ; STXR W3, W2, [X1] ; CBNZ W3, loop
+fetch_add(loc,val,relaxed)	FEAT_LSE	16	LDADD W2, W0, [X1] *
+fetch_add(loc,val,acquire)	Armv8-A	17	loop: ; LDAXR W0, [X1] ; ADD W2, W2, W0 ; STXR W3, W2, [X1] ; CBNZ W3, loop
+fetch_add(loc,val,acquire)	FEAT_LSE	18	LDADDA W2, W0, [X1] *
+fetch_add(loc,val,release)	Armv8-A	19	loop: ; LDXR W0, [X1] ; ADD W2, W2, W0 ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+fetch_add(loc,val,release)	FEAT_LSE	20	LDADDL W2, W0, [X1] *
+fetch_add(loc,val,acq_rel)	Armv8-A	21	loop: ; LDAXR W0, [X1] ; ADD W2, W2, W0 ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+fetch_add(loc,val,seq_cst)	Armv8-A	21	loop: ; LDAXR W0, [X1] ; ADD W2, W2, W0 ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+fetch_add(loc,val,acq_rel)	FEAT_LSE	22	LDADDAL W2, W0, [X1] *
+fetch_add(loc,val,seq_cst)	FEAT_LSE	22	LDADDAL W2, W0, [X1] *
+store_add(loc,val,relaxed)	Armv8-A	23	loop: ; LDXR W0, [X1] ; ADD W2, W2, W0 ; STXR W3, W2, [X1] ; CBNZ W3, loop
+store_add(loc,val,relaxed)	FEAT_LSE	24	STADD W2, [X1]
+store_add(loc,val,release)	Armv8-A	25	loop: ; LDXR W0, [X1] ; ADD W2, W2, W0 ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+store_add(loc,val,seq_cst)	Armv8-A	25	loop: ; LDXR W0, [X1] ; ADD W2, W2, W0 ; STLXR W3, W2, [X1] ; CBNZ W3, loop
+store_add(loc,val,release)	FEAT_LSE	26	STADDL W2, [X1]
+store_add(loc,val,seq_cst)	FEAT_LSE	26	STADDL W2, [X1]
+compare_exchange_strong(loc,exp,val,relaxed,relaxed)	Armv8-A	27	MOV W4, W0 ; loop: ; LDXR W0, [X1] ; CMP W0, W4 ; B.NE fail ; STXR W3, W2, [X1] ; CBNZ W3, loop ; fail:
+compare_exchange_strong(loc,exp,val,relaxed,relaxed)	FEAT_LSE	28	CAS W0, W2, [X1] *
+compare_exchange_strong(loc,exp,val,acquire,acquire)	Armv8-A	29	MOV W4, W0 ; loop: ; LDAXR W0, [X1] ; CMP W0, W4 ; B.NE fail ; STXR W3, W2, [X1] ; CBNZ W3, loop ; fail:
+compare_exchange_strong(loc,exp,val,acquire,acquire)	FEAT_LSE	30	CASA W0, W2, [X1] *
+compare_exchange_strong(loc,exp,val,release,release)	Armv8-A	31	MOV W4, W0 ; loop: ; LDXR W0, [X1] ; CMP W0, W4 ; B.NE fail ; STLXR W3, W2, [X1] ; CBNZ W3, loop ; fail:
+compare_exchange_strong(loc,exp,val,release,release)	FEAT_LSE	32	CASL W0, W2, [X1] *
+compare_exchange_strong(loc,exp,val,acq_rel,acquire)	Armv8-A	33	MOV W4, W0 ; loop: ; LDAXR W0, [X1] ; CMP W0, W4 ; B.NE fail ; STLXR W3, W2, [X1] ; CBNZ W3, loop ; fail:
+compare_exchange_strong(loc,exp,val,seq_cst,seq_cst)	Armv8-A	33	MOV W4, W0 ; loop: ; LDAXR W0, [X1] ; CMP W0, W4 ; B.NE fail ; STLXR W3, W2, [X1] ; CBNZ W3, loop ; fail:
+compare_exchange_strong(loc,exp,val,acq_rel,acquire)	FEAT_LSE	34	CASAL W0, W2, [X1] *
+compare_exchange_strong(loc,exp,val,seq_cst,seq_cst)	FEAT_LSE	34	CASAL W0, W2, [X1] *
