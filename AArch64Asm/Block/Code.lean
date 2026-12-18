@@ -22,7 +22,11 @@ are about the run-time addresses): a copy reads `[src, src + n)` and writes `[ds
 which must be readable and writable respectively and must **not overlap** (the code copies
 forwards in chunks of up to 16 bytes, so an overlapping destination can overwrite source bytes
 before they are read); a set writes `[dst, dst + n)`, which must be writable. Without
-`misaligned`, the addresses must be multiples of `align`. `n = 0` is allowed and emits nothing.
+`misaligned`, the addresses must be multiples of `align`; with it (the default), the accesses
+may be unaligned, which needs an environment that allows unaligned accesses to normal memory
+(Linux user space: `SCTLR_EL1.A = 0`). An `sp` base is accessed directly (`[sp, #k]`, or
+`add t, sp, …` for a set-up base), and a direct access through `sp` needs `sp` 16-byte aligned
+(SP alignment checking), which frame bodies keep. `n = 0` is allowed and emits nothing.
 
 **The move list.** `moves n align misaligned` is a list of offsets and sizes (`Size`: 16 bytes,
 a pair of X registers, then 8, 4, 2 and 1) tiling `[0, n)` in increasing order (`moves_tiles`).
@@ -45,7 +49,7 @@ every access is naturally aligned when the block's addresses are multiples of `a
   `add`, `Frame.movInto`), and its accesses then use offset `o` from it, which always fits
   (`fits_rel`, for `n ≤ maxUnrolled`). So every emitted offset fits its form
   (`access_encodable`). `n = 0` gives no code at all.
-* **loop** (`n ≥ 16`): both addresses into the `addr` pair, `N = n / w` into `count`, where
+* **loop** (`n ≥ w`, so at least one iteration): both addresses into the `addr` pair, `N = n / w` into `count`, where
   `w` is the loop's size (`loopSize`: 16, a pair of X registers, unless misaligned accesses are
   off and `align` is not a multiple of 8; then the widest of 4, 2 and 1 dividing `align`, so
   every access stays naturally aligned, `loopSize_aligned`), then
@@ -70,10 +74,12 @@ for `Fill.reg r` (which must hold the byte replicated eight times, `rep8`); for 
 `data` scratch register, loaded first with `orr x_t, xzr, #rep8 b` when `rep8 b` is a logical
 immediate, and by `movz`/`movk` otherwise.
 
-**Registers.** The scratch registers a request uses (`usedScratch`: `data.1` for any copy,
-`data.2` when a pair is moved, `addr` when an operand is set up or for the loop, `count` for the
-loop, and a set's `data` for an immediate fill; an absent `addr` or `count` the form needs is
-refused, and is not listed) are its clobbers. No form writes `sp` or NZCV
+**Registers.** The scratch registers a request uses (`usedScratch`) are its clobbers, and every
+other register is left as it is: nothing at all for `n = 0`; otherwise `data.1` for a copy,
+`data.2` only when a pair is moved (an unrolled 16-byte move, or the 16-byte loop), `addr` when
+an operand is set up or for the loop, `count` for the loop, and a set's `data` only for an
+immediate fill other than 0 (`Fill.zero` and `Fill.imm 0` store `xzr`, `Fill.reg` its
+register). An absent `addr` or `count` the form needs is refused, and is not listed. No form writes `sp` or NZCV
 (`sub`, not `subs`, and `cbnz`); `sp` is only ever a base, with no writeback. The checked
 constructors (`copy`, `set`; the reasons are `CopyArgs.errors` and `SetArgs.errors`) refuse a
 used scratch register twice or equal to a base, a set's fill register among the used scratch,
@@ -409,12 +415,13 @@ structure SetArgs where
   deriving DecidableEq, Repr
 
 /-- The reasons shared by copy and set: size, alignment and the loop's needs. -/
-def commonErrors (n align : Nat) (useLoop : Bool) (hasAddr hasCount : Bool)
+def commonErrors (n align w : Nat) (useLoop : Bool) (hasAddr hasCount : Bool)
     (label : Kraken.Label) : List String :=
   (if align = 0 then ["alignment 0"] else []) ++
   (if n < 2 ^ 31 then [] else ["size of 2 GiB or more"]) ++
   (if useLoop then
-    (if n < 16 then ["loop form for fewer than 16 bytes: raise loopThreshold"] else []) ++
+    (if n < w then [s!"loop form for fewer than {w} bytes (one iteration): raise loopThreshold"]
+     else []) ++
     (if hasAddr then [] else ["loop form without the address scratch registers (addr)"]) ++
     (if hasCount then [] else ["loop form without the count register (count)"]) ++
     (if Names.isLocalLabel label && Names.isPlain label then [] else
@@ -481,7 +488,7 @@ def usedScratch : List XReg :=
 
 /-- The reasons the request is refused (none: accepted). -/
 def errors : List String :=
-  commonErrors a.n a.align a.useLoop a.addr.isSome a.count.isSome a.loopLabel ++
+  commonErrors a.n a.align a.loopSz.bytes a.useLoop a.addr.isSome a.count.isSome a.loopLabel ++
   (if a.src.dispOk then [] else ["source displacement out of the signed 64-bit range"]) ++
   (if a.dst.dispOk then [] else ["destination displacement out of the signed 64-bit range"]) ++
   (if a.tooBig then [] else
@@ -550,7 +557,7 @@ def usedScratch : List XReg :=
      else if a.dstVia then a.addr.toList else [])
 
 def errors : List String :=
-  commonErrors a.n a.align a.useLoop a.addr.isSome a.count.isSome a.loopLabel ++
+  commonErrors a.n a.align a.loopSz.bytes a.useLoop a.addr.isSome a.count.isSome a.loopLabel ++
   (if a.dst.dispOk then [] else ["destination displacement out of the signed 64-bit range"]) ++
   (if a.tooBig then [] else
     (if !a.useLoop && a.dstVia && a.addr.isNone then
@@ -758,17 +765,17 @@ theorem loopSize_aligned (align : Nat) :
   repeat' split
   all_goals simp only [Size.align, Size.bytes] <;> first | omega | decide
 
-/-- The loop moves at most 16 bytes per iteration, so `n ≥ 16` gives at least one. -/
+/-- The loop moves at most 16 bytes per iteration. -/
 theorem loopSize_le (align : Nat) (mis : Bool) : (loopSize align mis).bytes ≤ 16 := by
   unfold loopSize; repeat' split
   all_goals decide
 
 /-! ### What `ok` gives -/
 
-theorem commonErrors_nil {n align : Nat} {useLoop hasAddr hasCount : Bool} {l : Kraken.Label}
-    (h : commonErrors n align useLoop hasAddr hasCount l = []) :
+theorem commonErrors_nil {n align w : Nat} {useLoop hasAddr hasCount : Bool} {l : Kraken.Label}
+    (h : commonErrors n align w useLoop hasAddr hasCount l = []) :
     0 < align ∧ n < 2 ^ 31 ∧
-      (useLoop = true → 16 ≤ n ∧ hasAddr = true ∧ hasCount = true ∧
+      (useLoop = true → w ≤ n ∧ hasAddr = true ∧ hasCount = true ∧
         Names.isLocalLabel l = true ∧ Names.isPlain l = true) ∧
       (useLoop = false → n ≤ maxUnrolled) := by
   unfold commonErrors at h
@@ -804,7 +811,7 @@ variable {a : CopyArgs}
 /-- What an accepted copy request satisfies (for step 19.5). -/
 theorem ok_spec (h : a.ok = true) :
     0 < a.align ∧ a.n < 2 ^ 31 ∧
-      (a.useLoop = true → 16 ≤ a.n ∧ a.addr.isSome ∧ a.count.isSome ∧
+      (a.useLoop = true → a.loopSz.bytes ≤ a.n ∧ a.addr.isSome ∧ a.count.isSome ∧
         Names.isLocalLabel a.loopLabel = true ∧ Names.isPlain a.loopLabel = true) ∧
       (a.useLoop = false → a.n ≤ maxUnrolled ∧
         ((a.srcVia || a.dstVia) = true → a.addr.isSome)) ∧
@@ -836,7 +843,7 @@ variable {a : SetArgs}
 /-- What an accepted set request satisfies (for step 19.5). -/
 theorem ok_spec (h : a.ok = true) :
     0 < a.align ∧ a.n < 2 ^ 31 ∧
-      (a.useLoop = true → 16 ≤ a.n ∧ a.addr.isSome ∧ a.count.isSome ∧
+      (a.useLoop = true → a.loopSz.bytes ≤ a.n ∧ a.addr.isSome ∧ a.count.isSome ∧
         Names.isLocalLabel a.loopLabel = true ∧ Names.isPlain a.loopLabel = true) ∧
       (a.useLoop = false → a.n ≤ maxUnrolled ∧ (a.dstVia = true → a.addr.isSome)) ∧
       a.dst.dispOk ∧

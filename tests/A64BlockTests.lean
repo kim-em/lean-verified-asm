@@ -435,10 +435,26 @@ def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) (extra : Code := []) : Bool :
   setRuns { st n (.imm 0xab) with dst := asp 504 } (spAt + 504) 0xab &&
   setRuns { st n (.reg .X5) with dst := ax .X1 (-257) } (dstAt - 257) 0xc3
 
--- Without misaligned accesses, every alignment up to 16.
+/-- The displacement from `base` down to the nearest multiple of `al` (so the operand
+`[base, #alignDisp base al]` is `al`-aligned, as `align := al` requires). -/
+def alignDisp (base : UInt64) (al : Nat) : Int := -((base.toNat % al : Nat) : Int)
+
+/-- `base + d` as an address. -/
+def addD (base : UInt64) (d : Int) : UInt64 := UInt64.ofBitVec (base.toBitVec + BitVec.ofInt 64 d)
+
+-- The fixtures meet each declared alignment.
+#guard (List.range 16).all fun a => [srcAt, dstAt, spAt].all fun b =>
+  (addD b (alignDisp b (a + 1))).toNat % (a + 1) == 0
+
+-- Without misaligned accesses, every alignment up to 16, at addresses that meet it.
 #guard (List.range 16).all fun a => [0, 1, 9, 17, 40].all fun n =>
-  copyRuns { cp n (ax .X0) (ax .X1) with align := a + 1, misaligned := false } srcAt dstAt &&
-  setRuns { st n (.imm 1) with align := a + 1, misaligned := false } dstAt 1
+  let al := a + 1
+  let ds := alignDisp srcAt al
+  let dd := alignDisp dstAt al
+  copyRuns { cp n (ax .X0 ds) (ax .X1 dd) with align := al, misaligned := false }
+    (addD srcAt ds) (addD dstAt dd) &&
+  setRuns { st n (.imm 1) with align := al, misaligned := false, dst := ax .X1 dd }
+    (addD dstAt dd) 1
 
 -- The loop, around its threshold and with tails of every length (256–271).
 #guard ([16, 17, 31, 32, 47, 255, 300, 527] ++ (List.range 16).map (256 + ·)).all fun n =>
@@ -450,6 +466,9 @@ def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) (extra : Code := []) : Bool :
 
 -- The narrow loops, without misaligned accesses: every tail length of each loop size, at
 -- alignments 1, 2, 4 (and 8, which moves pairs).
+-- (`srcAt`, `dstAt` and `spAt` are multiples of 2^20, so every address here meets `al`.)
+#guard [1, 2, 4, 8].all fun al => [srcAt, dstAt, spAt - (4 * al).toUInt64,
+  dstAt + (8 * al).toUInt64].all (·.toNat % al == 0)
 #guard [1, 2, 4, 8].all fun al => (List.range 17).all fun k =>
   let n := 16 + k
   copyRuns { lp n with loopThreshold := 16, misaligned := false, align := al } srcAt dstAt &&
@@ -460,6 +479,24 @@ def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) (extra : Code := []) : Bool :
   setRuns { st n (.imm 0x81) with loopThreshold := 16, misaligned := false, align := al }
     dstAt 0x81
 #guard copyRuns { lp 513 with misaligned := false, align := 2 } srcAt dstAt
+-- Non-power-of-two alignments in the loop, at addresses that meet them.
+#guard [3, 6, 12].all fun al =>
+  let ds := alignDisp srcAt al
+  let dd := alignDisp dstAt al
+  copyRuns { lp 301 with misaligned := false, align := al, src := ax .X0 ds, dst := ax .X1 dd }
+    (addD srcAt ds) (addD dstAt dd)
+-- The narrow loop moves no pair, so `data.2` may alias `data.1` or a live scratch register.
+#guard copyRuns { lp 300 with misaligned := false, align := 4, data := (.X9, .X9) } srcAt dstAt
+#guard copyRuns { lp 300 with misaligned := false, align := 2, data := (.X9, .X11) } srcAt dstAt
+#guard refused (copy { lp 300 with data := (.X9, .X9) }) "used twice"
+-- The loop's minimum is one iteration of its own size: a 7-byte loop at alignment 4 (one word
+-- and a 3-byte tail), but no 3-byte one.
+#guard copyRuns { lp 7 with misaligned := false, align := 4, loopThreshold := 4 } srcAt dstAt
+#guard (lines (copy { lp 7 with misaligned := false, align := 4, loopThreshold := 4 })).contains
+  "cbnz x13, .Lcp"
+#guard refused (copy { lp 3 with misaligned := false, align := 4, loopThreshold := 2 })
+  "fewer than 4 bytes"
+#guard setRuns { st 1 (.imm 5) with misaligned := false, align := 1, loopThreshold := 1 } dstAt 5
 #guard setRuns { st 777 (.reg .X5) with misaligned := false, align := 1 } dstAt 0xc3
 
 -- The largest unrolled size, and the default threshold's first loop size.
