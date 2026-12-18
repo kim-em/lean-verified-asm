@@ -14,13 +14,17 @@ Agents never act on `AeneasVerif/kraken`.
   float library required at its `v4.37.0` tag (`775e797c4`), then the toolchain bumped to
   `v4.38.0-rc1` (`70202c2b7` moves the `ToExpr` deriving import; `6819b3fa6` bumps
   `lean-toolchain`) and the float library required at its `v4.38.0-rc1` tag (`35c1bf141`).
-  This repository pins it, by its GitHub URL.
+- **Pinned branch:** `prep/hwfloat-value-types` (`ced3a53db`): `integration` `35c1bf141` plus
+  one commit, the port to lean-hardware-float's value-type API (see the table). This repository
+  pins it, by its GitHub URL. It is not merged into `integration`; the branch is kept (never
+  deleted or force-pushed) because this repository's history pins its commits.
 - **lean-hardware-float:** `x64-sse-scalar` makes Kraken require the float library (a
   module-system revision, which Kraken, built with the module system, can import); this
   repository gets it through Kraken's manifest. Since `hwfloat-rename` Kraken requires it as
   Lake package `hardwarefloat` from
   [`kim-em/lean-hardware-float`](https://github.com/kim-em/lean-hardware-float), at its tag
-  `v4.38.0-rc1` (`030807f8b`) since `35c1bf141`, at its tag `v4.37.0` (`1863eea3c`) from `775e797c4` and at `c4fd9b38c` before that; until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
+  `cc7213acf` (the value-type API, to be tagged `v4.38.0-rc1-patch1`) since `ced3a53db`, at its tag
+  `v4.38.0-rc1` (`030807f8b`) from `35c1bf141`, at its tag `v4.37.0` (`1863eea3c`) from `775e797c4` and at `c4fd9b38c` before that; until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
   `6e4f0bc52`.
 
 Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the human),
@@ -50,6 +54,7 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `SysV.Call` docstring states the floating-point environment assumption (see "Floating-point environment" below), replacing the MXCSR/x87 part of the `SysV.lean` TODO | `x64-packed-hwfloat` | on the fork | `9d064c654`, on top of `f122d7893`, the `integration` tip (fast-forwarded); documentation only |
 | the float library's rename: Kraken requires `hardwarefloat` from `kim-em/lean-hardware-float` at `c4fd9b38c` (was `x86float` from `kim-em/lean-x86-float` at `6e4f0bc52`) | `hwfloat-rename` | on the fork | `e250fa0bb`, based on `integration` `9d064c654` and fast-forwarded into it; `lakefile.toml` and `lake-manifest.json` only: the `X86Float.F32`/`F64` functions Kraken uses keep their names and values (asm tests 172/172 native and SDE, fuzzer 1000 sequences clean) |
 | AArch64 linked executables: `Kraken.AArch64.Executable.withResolver` (a separate constant from x64's `Kraken.Executable.withResolver`) and its simp lemmas, `LinkedFragmentSpec`, `step_at_withResolver`, `Eventually.append_left_withResolver`/`append_right_withResolver`; `kprologue` and `kstep` recognise the AArch64 form | `a64-linked` | on the fork | `f88280b3f`, based on `integration` `e250fa0bb` and fast-forwarded into it; AArch64-only apart from two lines in `Kraken/Tactics.lean` (the x64 code is unchanged); `resolver_toExecutable` is replaced by `step1_withResolver_resolver`; test `gotProgram` in `Kraken/AArch64/LabelSetTests.lean`. Needed by the milestone-16 lowering proofs; see gap L1 below |
+| the float library's value-type API: Kraken requires `hardwarefloat` at `cc7213acf`, whose x86 API takes and returns `IEEEFloat.F32`/`F64` (and core `Int32`/`Int64`/`UInt64` for integers) instead of `BitVec` | `prep/hwfloat-value-types` | on the fork | `ced3a53db`, based on `integration` `35c1bf141` (not merged into it); `Kraken/X64/Semantics.lean` converts at the register boundary: lanes go in with `F32`/`F64.ofBits` and come out with `toBits`, integers with `Int32`/`Int64.ofBitVec` and `toBitVec`; the values are unchanged. x64 only; the AArch64 model is unchanged |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
 second of the two branches when that one is offered upstream):
@@ -116,7 +121,7 @@ Candidates for further fork changes (see `X86Asm/Feasibility/`):
 ## Kraken gaps found by the AArch64 feasibility proofs (milestone 14)
 
 Candidates for further fork changes (see `AArch64Asm/Feasibility/`), found at `00992c82d` and
-unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb`, `f88280b3f`, `f458ac488` and `775e797c4`, and at the current pin `35c1bf141` (the feasibility proofs build unchanged there).
+unchanged at `46dc5a28c`, `9d064c654`, `e250fa0bb`, `f88280b3f`, `f458ac488` `775e797c4` and `35c1bf141`, and at the current pin `ced3a53db` (the feasibility proofs build unchanged there).
 Every instruction, addressing mode and relocation modifier the three theorems use (`stp`/`ldp`
 pre- and post-indexed, `mov` to and from `sp`, `adrp`, `:lo12:`, `adr`, `ldrsw` with a shifted
 register offset, `br`, `ret`) is there.
@@ -155,7 +160,7 @@ A5. **No alignment in the layout model.** There is no `.balign`/`.p2align` direc
 
 ## Kraken gaps found by the AArch64 program layer (milestone 15)
 
-Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at `e250fa0bb` and unchanged at `f88280b3f` and `775e797c4`, and at the current pin `35c1bf141`)
+Forms of Kraken's AArch64 AST that its printer (`Kraken.AArch64.Print`, at `e250fa0bb` and unchanged at `f88280b3f`, `775e797c4` and `35c1bf141`, and at the current pin `ced3a53db`)
 writes as text GNU `as` rejects or reads differently. None needs a fork change for milestone
 15: the checker refuses each form, `AArch64.instrIssues` all but P2 (`docs/ASM-aarch64.md`,
 "Forms the printer cannot render faithfully"), and the encoder P2 (`AArch64Asm.Encode.single`,
@@ -228,7 +233,7 @@ L6. **No alignment check on data accesses** other than the 16-byte check through
 
 Milestone 17 needed no fork change: every instruction form a frame, a call or `va_start` uses
 is in Kraken's AArch64 AST, with no printer gap, and its contracts are stated over Kraken's
-model as it is at the pin `35c1bf141` (`AArch64Asm.Frame.Spec`; `docs/ASM-aarch64.md`, "The
+model as it is at the pin `ced3a53db` (`AArch64Asm.Frame.Spec`; `docs/ASM-aarch64.md`, "The
 contracts"). Milestone 19 proves them; these are what that work started from, and "Kraken gaps
 met by the milestone 19 proofs" says how each was met.
 
@@ -292,7 +297,7 @@ names.
 ## Kraken gaps met by the milestone 19 proofs
 
 Milestone 19 needed no fork change either. Every integer instruction its blocks and proofs use is
-in Kraken's AArch64 model at the pin `35c1bf141`: `brk` (its effect `.breakpoint`), `clz` (defined
+in Kraken's AArch64 model at the pin `ced3a53db`: `brk` (its effect `.breakpoint`), `clz` (defined
 at zero), `rbit`, `rev`, `rev16`, `csel`, `ldrsw` with a shifted register offset, `ldp`/`stp`
 with writeback, `cbnz`, `br`, and the frame code's `movz`/`movk`, `sub … uxtx`, `and` into `sp`
 and `str w`. No proof found a new gap. The known ones were worked around as before:
@@ -337,7 +342,7 @@ cannot yet compose"), is in this repository's statements, not in Kraken.
 
 ## Kraken gaps found by the encoder (milestone 3)
 
-Status at `3c7208bc7` (unchanged at `9d064c654`, `e250fa0bb`, `f88280b3f` and `775e797c4`, and at the current pin `35c1bf141`):
+Status at `3c7208bc7` (unchanged at `9d064c654`, `e250fa0bb`, `f88280b3f`, `775e797c4` and `35c1bf141`, and at the current pin `ced3a53db`):
 
 8. ~~Printer: `nop N` is read by GNU `as` as a memory operand.~~ Fixed for 1–9 bytes (the SDM's
    forms); 10 and 11 bytes (GNU `as`'s padding `nop`s) still print as `nop N`, and the oracle

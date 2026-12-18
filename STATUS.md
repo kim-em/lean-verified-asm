@@ -2654,14 +2654,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`35c1bf141`: `ConstExpr.sym` symbol modifiers, the
+- Kraken is pinned to the `prep/hwfloat-value-types` branch (`ced3a53db`: `integration` `35c1bf141`
+  plus the port to lean-hardware-float's value-type API; `integration` has `ConstExpr.sym` symbol modifiers, the
   AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
   operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
   semantics, the FMA3 scalar fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64`
   with `brk`/`udf`, `mrs` of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack
   arguments, the GOT and TLS relocation operators and linked AArch64 executables, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
-  at its `v4.38.0-rc1` tag `030807f8b`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
+  at `cc7213acf`, the commit to be tagged `v4.38.0-rc1-patch1`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
@@ -2676,6 +2677,25 @@ this library at `076f3f98` (the milestone-13 split):
   `v4.38.0-rc1` tag, and its `v4.37.0` tag does not build on rc1.
 
 ## Notes for consumers
+
+- **The float library's value-type API** (breaking for code that names the library's
+  functions; `docs/KRAKEN.md`): Kraken is pinned to `prep/hwfloat-value-types` `ced3a53db`,
+  which requires lean-hardware-float at `cc7213acf`. The library's x86 API now takes and returns
+  `IEEEFloat.F32`/`F64` (core `Int32`/`Int64`/`UInt32`/`UInt64` for integers) instead of
+  `BitVec`, and `X86Float.Spec` is gone (`IEEEFloat.Spec.* x86Policy` and `X86Float.SSE`).
+  Kraken's semantics still holds registers as `BitVec` and converts at that boundary, so the
+  statements that name a library function read each lane with `F32`/`F64.ofBits` and write the
+  result back with `toBits` (`toBitVec` for an integer register): the `Feasibility.Float`
+  theorems, the `X86Asm.Step` SSE stepping lemmas (`addsd`, `addsd_interp`, `addsdMem_linked`, …)
+  and `fmaLane_eq_f32`/`f64`. For example `addsdReg_correct` now says the low lane is
+  `(X86Float.F64.add (.ofBits a) (.ofBits b)).toBits`. Every changed statement differs from the
+  old one only by these conversions (`ofBits`/`toBits` are inverse, by `rfl`) and by the
+  library's renames (`X86Float.Spec.Cmp.rflags` to `X86Float.SSE.rflags`, `Spec.min`/`max` to
+  `SSE.min`/`max`, `Spec.add f` to `IEEEFloat.Spec.add x86Policy f`, `Spec.cvtt f 64` to
+  `IEEEFloat.Spec.toInt x86Policy f .towardZero true 64`); the values are the library's, as
+  before. The builtins' `FloatWidth` lane functions are on `BitVec` as before, so
+  `u32ToFloat_spec`, `u64ToFloat_spec`, `floatToU32_spec`, `floatToU64_spec`, `minmax_spec` and
+  `fma_spec` keep their statements.
 
 - **AArch64's frame and call contracts are proved (milestone 19).** One milestone-17 contract
   changed while it was unproved: in step 19.7, `FunctionContract`'s `BodyInv` gained a
@@ -2893,8 +2913,9 @@ this library at `076f3f98` (the milestone-13 split):
   silent wildcard problem. JSON is unaffected: `{"align": k}` is the explicit form,
   `{"alignAssemblerFill": k}` the new one.
 - **Float library renamed.** This repository gets the float library through Kraken, now as Lake
-  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float`, now at its
-  `v4.38.0-rc1` tag `030807f8b` (`1863eea3c`, its `v4.37.0` tag, before the rc1 bump;
+  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float`, now at
+  `cc7213acf` (the value-type API; `030807f8b`, its `v4.38.0-rc1` tag, before that;
+  `1863eea3c`, its `v4.37.0` tag, before the rc1 bump;
   `c4fd9b38c` before the `v4.37.0` bump; was `x86float` from
   `kim-em/lean-x86-float`). A consumer that also requires it directly
   must use the same name and a compatible rev, and switch from `x86float` in the same bump:
