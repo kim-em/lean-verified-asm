@@ -388,19 +388,21 @@
     access agrees with C; default-visibility names are interposed (the executable before an
     earlier library) and protected and hidden ones are not; `dlsym` finds no hidden name; no
     `TEXTREL` and the right ELF kind on every output; `gen.o`'s bindings, visibilities and ELF
-    types; the interposers defined exactly where the inventories say; `libgen.so` needs
-    `liboth.so` and, among its own definitions, exports exactly the default and protected ones,
-    with their visibility and binding, and no hidden weak reference; GOT and PLT relocations exactly for the preemptible names
-    (`GLOB_DAT`, and `JUMP_SLOT` for the functions the library calls); a symbolic `ABS64` for
-    every preemptible name (and also, bound locally, for protected ones), and no relocation
-    naming a hidden one (a defined hidden name's word is a symbol-less `RELATIVE`), each
-    `lx_ptrs` word checked at its own entry; each run's
-    check count equal to one computed from the inventories, which are checked against `gen.o`
-    and pinned for variant 0;
-    the protected copy-relocation and canonical-PLT links refused by `ld` (`-no-pie`) or
-    agreeing (`-pie`). CI step "AArch64: PIC and interposition harness" (arm job, quick), and
-    the nightly long run under QEMU with Ubuntu's cross toolchain. Nothing is skipped under
-    QEMU. It found no code-model, checker or printer bug. Tested only.
+    types; the interposers defined exactly where the inventories say, and the executable's
+    exported by every driver; `libgen.so` needs `liboth.so` and, among its own definitions,
+    exports exactly the default and protected ones, with their visibility and binding (besides
+    them exactly the accessors and helpers, by name), and no hidden weak reference; every
+    non-nullable call a `bl` (one `CALL26` in its accessor in `gen.o`); GOT and PLT relocations
+    exactly for the preemptible names (`GLOB_DAT`, and `JUMP_SLOT` for the functions the library
+    calls); a symbolic `ABS64` for every preemptible name (and also, bound locally, for
+    protected ones), and no relocation naming a hidden one (a defined hidden name's word is a
+    symbol-less `RELATIVE`), each `lx_ptrs` word checked at its own entry; each run's check
+    count equal to one computed from the inventories, which are checked against `gen.o` and
+    pinned for variant 0; the protected copy-relocation and canonical-PLT links refused by `ld`
+    with its exact diagnostic (`-no-pie`) or agreeing (`-pie`). CI step "AArch64: PIC and
+    interposition harness" (arm job, quick), and the nightly long run under QEMU with Ubuntu's
+    cross toolchain. Nothing is skipped under QEMU. It found no code-model, checker or printer
+    bug. Tested only (`strlen`, an IFUNC, is outside the lowering theorems).
 - **Milestone 17: AArch64 frames and calls, integer part** (PLAN.md, milestone 17): done. The
   guide is `docs/ASM-aarch64.md`, "Frames on AArch64" and "Calls and varargs on AArch64", with
   the AAPCS64 sections of `docs/CALLS.md`; the core's part is `docs/ASM.md`, "Frames and calls in

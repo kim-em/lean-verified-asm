@@ -28,26 +28,31 @@
 # for -shared). gen.o must define each own symbol with its binding, visibility and ELF type, and
 # have each undefined weak reference undefined, weak and with its visibility. main.c, libint.so
 # and liboth.so must define exactly the interposers and weak references own.txt and weak.txt put
-# there. libgen.so must itself need liboth.so (DT_NEEDED); among its own definitions, exactly
-# those of default and protected visibility must be dynamic symbols, each with that visibility and
-# binding; a hidden undefined weak reference must be neither a dynamic symbol nor relocated
+# there, and each linked executable must export the executable's (the -no-pie and -pie drivers are
+# linked with --export-dynamic-symbol for its interposers). libgen.so must itself need liboth.so
+# (DT_NEEDED); among its own definitions, exactly those of default and protected visibility must
+# be dynamic symbols, each with that visibility and binding, and besides them exactly lx_ptrs, the
+# accessors (by their names, derived from the inventories), lazy.c's functions and ld's section
+# symbols; a hidden undefined weak reference must be neither a dynamic symbol nor relocated
 # against, and a default one a dynamic undefined weak symbol with a GLOB_DAT; every import with an
 # address accessor must have a GLOB_DAT; it must have an R_AARCH64_GLOB_DAT (the address
 # accessors' GOT slot) and a symbolic R_AARCH64_ABS64 (the lx_ptrs word) against each preemptible
 # own symbol, and an R_AARCH64_JUMP_SLOT against each preemptible own function and each external
-# function it calls (the generated `bl`s go through the PLT); no GOT or PLT relocation against a
-# non-preemptible own symbol, and no dynamic relocation at all against a hidden one (a protected
-# one's lx_ptrs word may stay a symbolic ABS64, which the loader binds locally), and each lx_ptrs
-# word's relocation must be at its own entry. The executables must pass every check and print
-# their count of checks, with lazy and with eager (LD_BIND_NOW) binding (in the dlopen PIE a
-# probe, lazy.c and late.c, checks that the lazy run really binds libgen.so's PLT slot at the
-# first call, and libgen.so must not be BIND_NOW). Variant 0 must have both protected-symbol
-# programs. An executable needing a copy relocation of protected data or a canonical PLT entry of
-# a protected function: linked -no-pie, ld must refuse it with its diagnostic (step 19.0's probes:
-# 2.42, 2.45.1 and 2.46 alike, so that a binutils change fails loudly); linked -pie (GCC's code
-# reaches both through the GOT), it must link and its accesses agree (it prints `lx-prot ok NAME`
-# only then). Each probe must exist exactly when own.txt has such a symbol, refer to it, and ld's
-# refusal must name it.
+# function it calls (the generated `bl`s go through the PLT; gen.o must have exactly one
+# R_AARCH64_CALL26 against each name called that way, inside its call accessor, and no other
+# branch relocation); no GOT or PLT relocation against a non-preemptible own symbol, and no
+# dynamic relocation at all against a hidden one (a protected one's lx_ptrs word may stay a
+# symbolic ABS64, which the loader binds locally), and each lx_ptrs word's relocation must be at
+# its own entry. The executables must pass every check and print their count of checks, with lazy
+# and with eager (LD_BIND_NOW) binding (in the dlopen PIE a probe, lazy.c and late.c, checks that
+# the lazy run really binds libgen.so's PLT slot at the first call, and libgen.so must not be
+# BIND_NOW). Variant 0 must have both protected-symbol programs. An executable needing a copy
+# relocation of protected data or a canonical PLT entry of a protected function: linked -no-pie,
+# ld must refuse it with its diagnostic ("copy relocation against non-copyable protected symbol"
+# and the name) (step 19.0's probes: 2.42, 2.45.1 and 2.46 alike, so that a binutils change fails
+# loudly); linked -pie (GCC's code reaches both through the GOT), it must link and its accesses
+# agree (it prints `lx-prot ok NAME` only then). Each probe must exist exactly when own.txt has
+# such a symbol, refer to it, and ld's refusal must name it.
 set -uo pipefail
 # The tools' messages are parsed, so in the C locale.
 export LC_ALL=C
@@ -194,10 +199,15 @@ for ((i = 0; i < count; i++)); do
   fi
   libs=(-L. -Wl,--no-as-needed -lint -lgen -loth -ldl -Wl,-rpath,"$d")
   # The drivers are linked -z lazy too (Ubuntu's gcc makes a PIE BIND_NOW by default), so that
-  # the lazy run really binds their own PLT slots lazily.
-  cc "${cflags[@]}" -Wl,-z,lazy -fno-pie -no-pie -o nopie main.c "${libs[@]}" 2> nopie.err ||
+  # the lazy run really binds their own PLT slots lazily. The executable's interposers are
+  # exported, so that the loader sees them even where nothing refers to them dynamically (an
+  # interposer of a protected or hidden symbol, which the library must not reach); the dlopen
+  # PIE exports everything.
+  xexp=()
+  for n in $(awk '$5 == "exe" || $5 == "both" { print $1 }' own.txt); do xexp+=("-Wl,--export-dynamic-symbol=$n"); done
+  cc "${cflags[@]}" -Wl,-z,lazy -fno-pie -no-pie ${xexp[@]+"${xexp[@]}"} -o nopie main.c "${libs[@]}" 2> nopie.err ||
     { note "linking nopie failed"; head -5 nopie.err; }
-  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie -o pie main.c "${libs[@]}" 2> pie.err ||
+  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie ${xexp[@]+"${xexp[@]}"} -o pie main.c "${libs[@]}" 2> pie.err ||
     { note "linking pie failed"; head -5 pie.err; }
   cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie -DLX_DLOPEN -Wl,--export-dynamic -o piedl main.c \
     -L. -Wl,--no-as-needed -lint -loth -ldl -Wl,-rpath,"$d" 2> piedl.err ||
@@ -219,7 +229,7 @@ for ((i = 0; i < count; i++)); do
   [ -s own.txt ] || note "no own.txt"
   # libgen.so's dynamic symbols (defined, without the version) and their visibility: exactly
   # the own symbols that are not hidden, each with its visibility.
-  readelf --dyn-syms -W libgen.so | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 { sub(/@.*/, "", $8); print $8, $6, $5, $7 }' > alldyn.txt ||
+  readelf --dyn-syms -W libgen.so | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 { sub(/@.*/, "", $8); print $8, $6, $5, $7, $4 }' > alldyn.txt ||
     note "readelf --dyn-syms libgen.so fails"
   awk '$4 != "UND"' alldyn.txt > dynsyms.txt
   # gen.o's symbol table (name, visibility, binding, section index, type): it keeps each
@@ -236,7 +246,7 @@ for ((i = 0; i < count; i++)); do
   # empty, which would make an empty LIST list everything).
   unlisted() {
     awk -v f="$1" 'BEGIN { while ((getline x < f) > 0) { split(x, a, " "); l[a[1]] = 1 } }
-      !l[$1] { print $1 }' | tr '\n' ' '
+      NF && !l[$1] { print $1 }' | tr '\n' ' '
   }
   m=$(awk '$1 ~ /^lx_s[0-9]+$/' objsyms.txt | unlisted own.txt)
   [ -z "$m" ] || note "own.txt does not list gen.o's own symbols $m"
@@ -308,8 +318,15 @@ for ((i = 0; i < count; i++)); do
   # nowhere else: main.c (in both builds) defines exactly the own symbols interposed by the
   # executable (exe, both) and the weak references defined there (exe), libint.so exactly the
   # own symbols it interposes on (lib, both), liboth.so exactly the weak references defined
-  # there (oth).
+  # there (oth). Each linked executable exports the executable's ones (defined dynamic symbols
+  # of default visibility), so that the loader sees them.
   want=$(awk '$5 == "exe" || $5 == "both" { print $1 }' own.txt; awk '$4 == "exe" { print $1 }' weak.txt)
+  for e in nopie pie piedl; do
+    [ -e "$e" ] || continue
+    got=$(readelf --dyn-syms -W $e | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" && $6 == "DEFAULT" { sub(/@.*/, "", $8); print $8 }')
+    m=$(unlisted <(echo "$got") <<< "$want")
+    [ -z "$m" ] || note "$e does not export the executable's definitions $m"
+  done
   for dl in "" -DLX_DLOPEN; do
     if cc "${cflags[@]}" -fPIE $dl -c -o main$dl.o main.c 2> main$dl.err; then
       got=$(readelf -sW main$dl.o | awk '$1 ~ /^[0-9]+:$/ && $7 != "UND" && $8 ~ /^lx_[sw][0-9]+$/ { print $8 }' | sort)
@@ -363,11 +380,46 @@ for ((i = 0; i < count; i++)); do
     [ ${#at[@]} -eq 0 ] || note "lx_ptrs: relocations past its entries: ${at[*]}"
     unset at
   else note "libgen.so: no lx_ptrs in its symbol table ('${pv:-} ${ps:-}')"; fi
-  # Nothing else exported but the accessors, lx_ptrs, lazy.c's functions and the section
-  # symbols AArch64's ld puts in .dynsym (.init, .data).
-  awk 'BEGIN { while ((getline x < "own.txt") > 0) { split(x, a, " "); own[a[1]] = 1 } }
-    !own[$1] && $1 !~ /^(\.[a-z_.]+|lx_(ptrs|late|lazy_probe)|(lx_.*|environ)_(addr|load|call))$/' \
-    dynsyms.txt | grep . > extra-syms.txt && note "libgen.so exports unexpected symbols: $(tr '\n' ' ' < extra-syms.txt)"
+  # Nothing else exported but the accessors (their exact names, derived from the inventories:
+  # an address accessor for every name, a load accessor for every data name that is present, a
+  # call accessor for every function name), lx_ptrs, lazy.c's functions and the section symbols
+  # AArch64's ld puts in .dynsym (.init, .data); and each of those exported, with its type.
+  { awk '{ print $1 "_addr", "FUNC"; print $1 "_" (($2 == "data") ? "load" : "call"), "FUNC" }' own.txt
+    printf '%s FUNC\n' lx_exe_data_addr lx_exe_data_load lx_exe_fn_addr lx_exe_fn_call \
+      lx_oth_data_addr lx_oth_data_load lx_oth_fn_addr lx_oth_fn_call environ_addr environ_load \
+      lx_strlen_call lx_strlen_addr lx_late lx_lazy_probe
+    awk '{ print $1 "_addr", "FUNC"; if ($2 == "func") print $1 "_call", "FUNC"
+      else if ($4 != "absent") print $1 "_load", "FUNC" }' weak.txt
+    echo "lx_ptrs OBJECT"; } > exports-want.txt
+  awk 'BEGIN { while ((getline x < "own.txt") > 0) { split(x, a, " "); own[a[1]] = 1 }
+      while ((getline x < "exports-want.txt") > 0) { split(x, a, " "); ok[a[1]] = 1 } }
+    !own[$1] && !ok[$1] && !($1 ~ /^\.[a-z_.]+$/ && $5 == "SECTION")' \
+    dynsyms.txt | grep . > extra-syms.txt && note "libgen.so exports unexpected symbols: $(cut -d' ' -f1 extra-syms.txt | tr '\n' ' ')"
+  while read -r n t; do
+    g=$(awk -v s="$n" '$1 == s { print $2, $5 }' dynsyms.txt)
+    [ "$g" = "DEFAULT $t" ] || note "libgen.so: $n is '${g:-not exported}', expected an exported $t"
+  done < exports-want.txt
+  # Every call that is not to a nullable name is a `bl` at its call site: gen.o's CALL26 and
+  # JUMP26 relocations are exactly one R_AARCH64_CALL26 against each own function, lx_exe_fn,
+  # lx_oth_fn and strlen, inside that name's call accessor (a JUMP_SLOT alone does not show it:
+  # ld makes one for a GOT-loaded function too). A weak reference's call is the nullable
+  # sequence, through its GOT slot, with no CALL26.
+  { awk '$2 == "func" { print $1 "_call", $1 }' own.txt
+    echo "lx_exe_fn_call lx_exe_fn"; echo "lx_oth_fn_call lx_oth_fn"; echo "lx_strlen_call strlen"; } > calls-want.txt
+  readelf -rW gen.o | awk '$1 ~ /^[0-9a-f]+$/ && ($3 == "R_AARCH64_CALL26" || $3 == "R_AARCH64_JUMP26") { print $1, $3, $5 }' > calls.txt
+  [ "$(wc -l < calls.txt)" -eq "$(wc -l < calls-want.txt)" ] ||
+    note "gen.o has $(wc -l < calls.txt) CALL26/JUMP26 relocations, expected $(wc -l < calls-want.txt): $(awk '{ print $3 }' calls.txt | tr '\n' ' ')"
+  while read -r a n; do
+    read -r av as < <(awk -v s="$a" '$8 == s && $4 == "FUNC" && $7 != "UND" { print $2, $3; exit }' <(readelf -sW gen.o))
+    if [ -z "${av:-}" ]; then note "gen.o has no call accessor $a"; continue; fi
+    k=0
+    while read -r off t x; do
+      [ "$t" = R_AARCH64_CALL26 ] && [ "$x" = "$n" ] || continue
+      [ $((16#$off)) -ge $((16#$av)) ] && [ $((16#$off)) -lt $((16#$av + as)) ] && k=$((k + 1))
+    done < calls.txt
+    [ $k -eq 1 ] || note "$a: $k R_AARCH64_CALL26 against $n inside it in gen.o, expected 1 (a bl)"
+    av=""
+  done < calls-want.txt
   # The external functions the library calls with `bl`, through its PLT; and every import with
   # an address or load accessor, through its GOT slot.
   for f in lx_exe_fn lx_oth_fn strlen; do has R_AARCH64_JUMP_SLOT $f || note "no JUMP_SLOT for the call to $f"; done
@@ -422,7 +474,8 @@ for ((i = 0; i < count; i++)); do
         else note "$b links, and its accesses disagree with the library's (status $s):"; head -5 "$b.out"; fi
       elif [ "$pie" = -no-pie ]; then
         # ld must refuse it for that symbol.
-        grep -F "protected" "$b.err" | grep -qF "\`$n'" || { note "$b fails to link, but not for the protected $n:"; head -3 "$b.err"; }
+        grep -qF "copy relocation against non-copyable protected symbol \`$n'" "$b.err" ||
+          { note "$b fails to link, but not with ld's refusal of the protected $n:"; head -3 "$b.err"; }
         nprot=$((nprot + 1))
       else note "$b fails to link:"; grep -v collect2 "$b.err" | head -3; fi
     done

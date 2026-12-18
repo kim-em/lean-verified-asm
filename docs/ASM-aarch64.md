@@ -2337,11 +2337,18 @@ The checks:
 * the interposers and the weak names' definitions are where the lists say: `main.c` defines
   exactly the own names the executable interposes on and the weak names defined there,
   `libint.so` exactly the own names it interposes on, `liboth.so` exactly the weak names
-  defined there;
+  defined there; and each linked executable exports the executable's ones (the `-no-pie` and
+  `-pie` drivers with `--export-dynamic-symbol`), so the loader sees an interposer even of a
+  protected or hidden name, which the library must not reach;
 * `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and among its own definitions exactly
   the default and protected ones are dynamic symbols, each with that visibility and binding
-  (besides those, it exports only `lx_ptrs`, the accessors, the lazy-binding probe and the
-  section symbols AArch64's `ld` adds). A hidden undefined weak reference is neither a dynamic symbol nor relocated
+  (besides those, it exports exactly `lx_ptrs`, the accessors by their names derived from the
+  lists, the lazy-binding probe, each with its type, and the section symbols AArch64's `ld`
+  adds);
+* every call that is not to a nullable name is a `bl` at its call site: `gen.o`'s branch
+  relocations are exactly one `R_AARCH64_CALL26` against each own function, `lx_exe_fn`,
+  `lx_oth_fn` and `strlen`, inside that name's call accessor (a `JUMP_SLOT` alone does not
+  show it, since `ld` makes one for a function loaded from the GOT too). A hidden undefined weak reference is neither a dynamic symbol nor relocated
   against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
   `GLOB_DAT`;
 * `libgen.so`'s dynamic relocations. GOT and PLT relocations are exactly for the preemptible
@@ -2361,16 +2368,20 @@ The checks:
   its PLT slot's first call (2), and the eager run does not (1); `libgen.so` is not `BIND_NOW`;
 * an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
   a protected function (each probe present exactly when there is such a symbol, and checked to
-  refer to it): linked `-no-pie`, `ld` refuses it, naming that symbol ("copy relocation against
-  non-copyable protected symbol"; 2.42, 2.45.1 and 2.46 alike, step 19.0's probes, so a change
+  refer to it): linked `-no-pie`, `ld` refuses it with exactly "copy relocation against
+  non-copyable protected symbol" and that symbol's name (not only its "copy reloc against
+  protected ... is dangerous" warning; 2.42, 2.45.1 and 2.46 alike, step 19.0's probes, so a change
   fails loudly); linked `-pie`, GCC's code reaches both through the GOT, and the accesses agree
   (the program prints a marker naming the symbol only then).
 
 Variant 0 has every combination; quick mode adds 5 random variants, long mode 60. Every program
 runs under `${LXA_EXEC:-}`, bounded by `timeout` (`LXA_PIC_TIMEOUT`, 120 seconds by default).
 `LXA_A64_EXTRA_BIN` reruns the harness with each directory first on PATH and given to
-`gcc -B`, as for the link oracle. Nothing is skipped under QEMU. Tested only: the lowering
-theorems cover the emitted sequences.
+`gcc -B`, as for the link oracle. Nothing is skipped under QEMU. Tested only. The lowering
+theorems cover the emitted sequences for names bound to ordinary definitions, but not
+`strlen`, which glibc defines as an `STT_GNU_IFUNC`: `call_correct` excludes IFUNC
+definitions (an IFUNC's symbol value is its resolver, not its callable address), so the
+harness's `strlen` call and address are tested only.
 
 ## Frames on AArch64
 
