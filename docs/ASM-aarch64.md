@@ -2902,6 +2902,27 @@ slot's `R_AARCH64_PREL32` relocation in the assembled `jumps` programs (`NAME.sl
 must exist and be nonempty for each), late slots past the end of `.text` among them, with every
 given `as`.
 
+**The jump-table harness** (`tests/aarch64/jump-harness.sh`, step 19.8; generator
+`tests/A64JumpHarness.lean`) links the switches with C and runs them. Its directed switches (one
+case; holes first and last; index or scratch `x0`, `x16`–`x18`; tables of 4095, 4096, 65535,
+65536 and 65537 entries, so every form of the bounds check; unchecked tables) and random ones
+are leaf `Frame.function`s around `Jump.tableCheckedPart` or `Jump.tablePart`, declared and
+accepted by `check` under all three code models, with `Bti.off` and `Bti.on`. They are linked
+`-no-pie`, `-pie -z text` and in a `-shared -z text` library called from a PIE, and every call
+(every index in range; for a checked switch also negative indices, 64-bit indices whose low 32
+bits are in range, and random ones) is compared with GCC's compilation of the same switch as a C
+`switch` statement, with every register outside the declared clobbers (and `x0`, the result),
+`x30`, `sp` and, for `Jump.table`, NZCV unchanged. `jump_check.py` reads every table entry of
+each linked output from the ELF itself and checks that its target is an instruction of its own
+function and, under `Bti.on`, `bti j` by both a hand-written bit check and `objdump`; no output
+has `TEXTREL`, and no dynamic relocation lands in a table (`ld` resolves the `PREL32` words). A
+static link places one table entry exactly at `2^31 - 4` and, in another, `-2^31`; both link and
+run, and 4 bytes further `ld` refuses each with `relocation truncated to fit: R_AARCH64_PREL32`
+at that entry. Mutants (an entry swapped, the bound one short, `b.hs` to a case, a wrong value,
+a write outside the clobbers, NZCV written by `Jump.table`, `sp` moved) and self-tests show that
+each check fails when it should. BTI is not enforced (QEMU, and no BTI property note): that is
+milestone 21's.
+
 ## The feasibility theorems
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's

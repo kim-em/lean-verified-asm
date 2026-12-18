@@ -1,0 +1,113 @@
+/*
+ * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+ * Released under the Apache License 2.0; see LICENSE.
+ *
+ * The jump-table harness's trampoline (tests/aarch64/jump-harness.sh, driver.c).
+ *
+ * void jh_call(void *fn): loads x0-x29 from jh_in[0..29] and NZCV from jh_in[30] (bits 31:28),
+ * calls fn with blr x30, and stores x0-x29 into jh_out[0..29], NZCV into jh_out[30], the
+ * callee's sp change (sp at its return minus sp at the call) into jh_out[31], x30 at the return
+ * into jh_out[32] and the call's return address into jh_out[33]. Every register a
+ * switch may not write is then compared by driver.c. x19-x30 and sp are saved in jh_save, not on
+ * the stack, so that a callee returning with sp moved is reported rather than fatal; sp is
+ * restored from there.
+ */
+	.text
+	.p2align 2
+	.globl jh_call
+	.type jh_call, %function
+jh_call:
+	adrp x9, jh_save
+	add x9, x9, :lo12:jh_save
+	stp x19, x20, [x9, #0]
+	stp x21, x22, [x9, #16]
+	stp x23, x24, [x9, #32]
+	stp x25, x26, [x9, #48]
+	stp x27, x28, [x9, #64]
+	stp x29, x30, [x9, #80]
+	mov x10, sp
+	stp x10, x0, [x9, #96]
+	adrp x0, jh_in
+	add x0, x0, :lo12:jh_in
+	ldr x1, [x0, #240]
+	msr nzcv, x1
+	ldr x30, [x9, #104]
+	ldr x29, [x0, #232]
+	ldp x27, x28, [x0, #216]
+	ldp x25, x26, [x0, #200]
+	ldp x23, x24, [x0, #184]
+	ldp x21, x22, [x0, #168]
+	ldp x19, x20, [x0, #152]
+	ldp x17, x18, [x0, #136]
+	ldp x15, x16, [x0, #120]
+	ldp x13, x14, [x0, #104]
+	ldp x11, x12, [x0, #88]
+	ldp x9, x10, [x0, #72]
+	ldp x7, x8, [x0, #56]
+	ldp x5, x6, [x0, #40]
+	ldp x3, x4, [x0, #24]
+	ldp x1, x2, [x0, #8]
+	ldr x0, [x0]
+	blr x30
+	// Nothing below sets the flags before they are read, or writes x30.
+1:	str x0, [sp, #-16]!
+	adrp x0, jh_out
+	add x0, x0, :lo12:jh_out
+	stp x1, x2, [x0, #8]
+	stp x3, x4, [x0, #24]
+	stp x5, x6, [x0, #40]
+	stp x7, x8, [x0, #56]
+	stp x9, x10, [x0, #72]
+	stp x11, x12, [x0, #88]
+	stp x13, x14, [x0, #104]
+	stp x15, x16, [x0, #120]
+	stp x17, x18, [x0, #136]
+	stp x19, x20, [x0, #152]
+	stp x21, x22, [x0, #168]
+	stp x23, x24, [x0, #184]
+	stp x25, x26, [x0, #200]
+	stp x27, x28, [x0, #216]
+	str x29, [x0, #232]
+	mrs x1, nzcv
+	str x1, [x0, #240]
+	str x30, [x0, #256]
+	adr x1, 1b
+	str x1, [x0, #264]
+	ldr x1, [sp], #16
+	str x1, [x0]
+	mov x1, sp
+	adrp x9, jh_save
+	add x9, x9, :lo12:jh_save
+	ldr x2, [x9, #96]
+	sub x1, x1, x2
+	str x1, [x0, #248]
+	mov sp, x2
+	ldp x19, x20, [x9, #0]
+	ldp x21, x22, [x9, #16]
+	ldp x23, x24, [x9, #32]
+	ldp x25, x26, [x9, #48]
+	ldp x27, x28, [x9, #64]
+	ldp x29, x30, [x9, #80]
+	ret
+	.size jh_call, . - jh_call
+
+	.bss
+	.p2align 4
+	.globl jh_in
+	.hidden jh_in
+	.type jh_in, %object
+	.size jh_in, 272
+jh_in:
+	.zero 272
+	.globl jh_out
+	.hidden jh_out
+	.type jh_out, %object
+	.size jh_out, 272
+jh_out:
+	.zero 272
+	.type jh_save, %object
+	.size jh_save, 112
+jh_save:
+	.zero 112
+
+	.section .note.GNU-stack,"",@progbits

@@ -16,8 +16,9 @@ an early epilogue. Under `Bti.on` each case label starts with `bti j` (`caseEntr
 is false (a negative test of the landing-pad check). The tables are in `.rodata`
 (`Linked.dataSections`).
 
-Used by `tests/A64JumpTests.lean` (printing, the checkers and runs in Kraken's semantics); the
-harness against C `switch` statements is step 19.8's.
+Used by `tests/A64JumpTests.lean` (printing, the checkers and runs in Kraken's semantics) and by
+`tests/A64JumpHarness.lean`, the harness against C `switch` statements
+(`tests/aarch64/jump-harness.sh`).
 -/
 
 open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Jump
