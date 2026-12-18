@@ -58,8 +58,11 @@ equivalences transfer a range fact proved for the actual addresses, such as one 
 feasibility bounds below. For entry `i` of a relative table the premise is at target
 `case + 4 i` and place `table + 4 i`, and `Prel32Fits.of_entry` cancels the addend
 (`prel32_inRange_entry`).
-The unbounded differences of the addresses' `toNat`s, which the feasibility theorem
-(`AArch64Asm.Feasibility.JumpTable`) bounds, imply them (`Prel32Fits.of_toNat`). The semantic use
+For `PREL32`, the unbounded difference of the addresses' `toNat`s, which the feasibility theorem
+(`AArch64Asm.Feasibility.JumpTable`) bounds, implies the fit (`Prel32Fits.of_toNat`). No such
+byte-distance bound gives `AdrpFits`: two addresses less than 4 GiB apart can have pages exactly
+2^32 apart (a place at 4 and a target at 2^32). For `adrp`, use the page-aligned window
+condition of `RelocKind.inRange_page_of_window` and then `adrpFits_iff_inRange`. The semantic use
 of `Prel32Fits` is `Prel32Fits.ldrsw`: `ldrsw` reads the word back as `target - place`.
 
 **A decidable check.** `resolverFreeB p` is the syntactic check that no directive of `p` has a

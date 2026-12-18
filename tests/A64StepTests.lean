@@ -9,19 +9,21 @@ import AArch64Asm.Aligned
 /-!
 # The AArch64 step lemmas against Kraken's executable semantics (milestone 19, step 19.1)
 
-Each step lemma of `AArch64Asm.Step` states the state and `pc` one instruction leads to. Here
-every form is run once in Kraken's executable semantics (`Executable.step` of a one-instruction
-program at the synthetic layout `Program.fakeLayout`, then `Effects.run`) from pseudo-random
-states, and the result must be the lemma's conclusion, computed from the formula the lemma
-states: registers of both widths, `sp` and `xzr` operands, every shift and extension, the three
-indexings of `ldr`/`str`, their B/H forms and `ldp`/`stp`, bases in a general register and in `sp`, and both outcomes of every
-conditional branch. Loads read memory filled with random bytes around the base; their lemmas'
-bytes `bs` are read from it (`Mem.loadBytes`). A `brk` must raise Kraken's breakpoint with its
-immediate. The `Step.*` theorems themselves are also applied to concrete programs (`progA_run`,
-`progB_run`, `progC_run`, `progD_run`: loads, a pair store with post-index writeback, a taken
-`cbnz` to a label, a post-indexed `ldr`/`str` pair), their premises discharged, so that a lemma
-with an unsatisfiable premise or a wrong conclusion does not build; `relTable_entry_two` reads a
-relative jump table's entry 2 from the range premise of the fixup its word leaves, and
+Each step lemma of `AArch64Asm.Step` states the state and `pc` one instruction leads to. Here every
+form is run once in Kraken's executable semantics (`Executable.step` of a one-instruction program at
+the synthetic layout `Program.fakeLayout`, then `Effects.run`) from pseudo-random states, and the
+result must be the lemma's conclusion, computed from the formula the lemma states: registers of both
+widths, `sp` and `xzr` operands, every shift and extension, the three indexings of `ldr`/`str`,
+their B/H forms and `ldp`/`stp`, bases in a general register and in `sp`, and both outcomes of every
+conditional branch. Loads read memory filled with random bytes around the base; their lemmas' bytes
+`bs` are read from it (`Mem.loadBytes`). `cmp` is also run with its operand just below, at and just
+above the immediate, checking carry, zero and the `b.hs` that follows. A `brk` must raise Kraken's
+breakpoint with its immediate. The `Step.*` theorems themselves are also applied to concrete
+programs (`progA_run`, `progB_run`, `progC_run`, `progD_run`: loads, a pair store with post-index
+writeback, a taken `cbnz` to a label, a post-indexed `ldr`/`str` pair), their premises discharged,
+so that a lemma with an unsatisfiable premise or a wrong conclusion does not build;
+`relTable_entry_two` reads a relative jump table's entry 2 from the range premise of the fixup its
+word leaves, `progF_run` loads a negative entry with `Step.ldrsw_reg` from the table's image, and
 `progE_aligned` lifts a run to an aligned one in a unit whose prologue writes `sp`
 (`gstepUntil_aligned`).
 
@@ -173,6 +175,42 @@ def addSub : G (List String) := do
   let fz := if (StatusFlags.subs (a - b) a b).z == decide (a = b) then []
     else ["subs_z: the zero flag differs"]
   return fa ++ fs ++ fae ++ fse ++ fsub ++ fcmp ++ fc ++ fz
+
+/-- `cmp xn, #c` with `xn` just below, at and just above `c`: the carry (`subs_c`) and zero
+(`subs_z`) flags Kraken sets, the lemma's formula for them, and the `b.hs` decision on them
+(`cs_subs`, taken exactly when `xn ≥ c`): the bound check of a jump table. Random operands
+almost never meet these three cases. -/
+def cmpDirected : G (List String) := do
+  let w ← randW
+  let r ← randX
+  let c : Nat := (← below 4095) + 1
+  let off : Int64 := .ofInt (((← below 64 : Nat) : Int) * 4 - 128)
+  let s₀ ← randState (← randBase)
+  let cases : List (Int × Bool × Bool) := [(-1, false, false), (0, true, true), (1, true, false)]
+  let mut fs : List String := []
+  for (d, expC, expZ) in cases do
+    let s := { s₀ with regs := s₀.regs.setXReg r (BitVec.ofInt 64 (c + d)) }
+    let i : Instr := ⟨w, .SUBS_e (.low .XZR w) (.low (.reg r) w) (.imm ⟨.int64 (.ofNat c), .S0⟩)⟩
+    let e := Program.fakeLayout [.instr i]
+    match (Executable.step e ⟨s, e.startAddr⟩ .done).run (hash s.regs) with
+    | .error msg => fs := fs ++ [s!"cmp at {d}: the step failed ({msg})"]
+    | .ok st =>
+      let a := s.regs.getRegOrSp (.low (.reg r) w)
+      let b := immValue w (.ofNat c) .S0
+      if st.data.status != StatusFlags.subs (a - b) a b then
+        fs := fs ++ [s!"cmp at {d}: the flags differ from the lemma's"]
+      if st.data.status.c != expC then fs := fs ++ [s!"cmp at {d}: carry {st.data.status.c}"]
+      if st.data.status.z != expZ then fs := fs ++ [s!"cmp at {d}: zero {st.data.status.z}"]
+      if CondCode.CS.interp st.data.status != expC then
+        fs := fs ++ [s!"cmp at {d}: cs_subs's b.hs decision differs"]
+      -- `b.hs` itself, from the state the `cmp` leaves.
+      let eb := Program.fakeLayout [.instr ⟨.W64, .B_cond .CS (.int64 off)⟩]
+      match (Executable.step eb ⟨st.data, eb.startAddr⟩ .done).run (hash st.data.regs) with
+      | .error msg => fs := fs ++ [s!"b.hs at {d}: the step failed ({msg})"]
+      | .ok st' =>
+        let want := if expC then eb.addrOf 0 + off else eb.addrOf 1
+        if st'.pc != want then fs := fs ++ [s!"b.hs at {d}: pc {st'.pc}, expected {want}"]
+  return fs
 
 def shifted : G (List String) := do
   let w ← randW
@@ -668,6 +706,56 @@ theorem progD_run (R : SymbolResolver) [Kraken.WellFormedLayout progD] (s : Mach
     rw [sep_comm_l, ← sep_assoc] at hst
     simpa [getXReg_setXReg_ne, getXReg_setXReg_self] using hst
 
+/-- The labels of `relTable_entry_two`'s table at `0x2000`, with case `c` below it, so its
+entry is negative. -/
+def tblA (l : Kraken.Label) : Int64 := if l == "c" then 0x1000 else 0x3000
+
+open Std.ExtHashMap in
+/-- `L: ldrsw x0, [x1, x0, lsl #2]`: the jump-table load, at index 1, its destination the index. -/
+def progF : Kraken.AArch64.Program :=
+  [.label "L",
+   .instr ⟨.W64, .LDRSW (.low (.reg .X0) .W64)
+     (.addr ⟨.low (.reg .X1) .W64, .reg ⟨⟨.W64, .low (.reg .X0) .W64⟩, ⟨.UXTX, .E2⟩⟩⟩)⟩]
+
+open Std.ExtHashMap in
+/-- **`Step.ldrsw_reg` on a table's image**: with the table `relTable ["a", "b", "c"]` at
+`0x2000` (`x1`) and index 2 (`x0`), the bytes of entry 2 come from the table's image
+(`DataImage.relTable_entry`), its fit from the relocation the word leaves
+(`Prel32Fits.of_wordFixup`, its range premise decided), and `x0` ends holding the sign-extended
+entry, `0x1000 - 0x2000`, negative. -/
+theorem progF_run (R : SymbolResolver) [Kraken.WellFormedLayout progF] (s : MachineData)
+    {Rm : Mem 64 → Prop} (hx0 : s.regs.getXReg .X0 = 2) (hx1 : s.regs.getXReg .X1 = 0x2000)
+    (h : s.dmem =⋆ DataImage tblA ((relTable ["a", "b", "c"]).map (.word 4 ·)) 0x2000 ⋆ Rm) :
+    Step.Run R progF (fun st => st.pc = progF.toExecutable.addrOf 2 ∧
+      st.data.regs.getXReg .X0 = 0xFFFF_FFFF_FFFF_F000)
+      ⟨s, progF.toExecutable.addrOf 1⟩ := by
+  have hw : AArch64.wordFixup 4 ((relTable ["a", "b", "c"])[2]'(by decide)) =
+      some { offset := 0, kind := .prel32, symbol := "c", addend := 8 } :=
+    wordFixup_pcRelWord "c" (.ofNat (4 * 2)) (by decide)
+  have hR : ∀ f ∈ itemFixups (.kraken (.word 4 ((relTable ["a", "b", "c"])[2]'(by decide)))),
+      f.kind.InRange (0x1000 + f.addend) (0x2000 + 8 + f.offset) := by
+    simp only [itemFixups, hw, Option.toList_some, List.mem_singleton, forall_eq]
+    decide
+  have hf : Prel32Fits (tblA "c") (Int64.ofInt 0x2000) := by
+    have h8 : (Int64.ofNat (4 * 2)).toInt = 8 := by decide
+    exact Prel32Fits.of_wordFixup (S := 0x1000) (k := .ofNat (4 * 2)) hw (by omega)
+      (hR _ (by simp [itemFixups, hw]))
+  obtain ⟨R', hm⟩ := DataImage.relTable_entry tblA (cs := ["a", "b", "c"]) (i := 2) (by decide) h
+  refine Step.ldrsw_reg (k := 1) (bs := Int.toBytes 4 (tblA "c" - 0x2000).toInt) (Rest := R') rfl
+    (fun h => nomatch h) ?_ (Int.toBytes_length ..) ?_
+  · have ha : s.regs.getRegOrSp64 (.reg .X1) + BitVec.ofInt 64
+        ((s.regs.getRegOrZr64 (.reg .X0)).apply_mem_extend ⟨.UXTX, .E2⟩) =
+        ((0x2000 : Int64) + .ofNat (4 * 2)).toBitVec := by
+      simp only [getRegOrSp64_reg, getRegOrZr64_reg, hx0, hx1]
+      decide
+    exact ha ▸ hm
+  refine .done _ ⟨rfl, ?_⟩
+  have hx := Prel32Fits.ldrsw hf
+  simp only [setRegOrZr_low_reg, getXReg_setXReg_self]
+  rw [show (Int64.ofInt 0x2000 : Int64) = 0x2000 from rfl] at hx
+  rw [BitVec.setWidth_eq, hx]
+  decide
+
 /-! ### A local alignment lift in a unit that writes `sp`
 
 `progE` opens with a prologue that writes `sp` (`sub sp, sp, #16`), so `keepsSpB progE` is false
@@ -760,7 +848,8 @@ theorem progE_aligned [Kraken.WellFormedLayout progE] (s : MachineData) (ha : Sp
 def iterations : Nat := 300
 
 def run : StateT (Array String) IO Unit := do
-  let gens : List (String × G (List String)) := [("add/sub", addSub), ("shifted", shifted),
+  let gens : List (String × G (List String)) := [("add/sub", addSub),
+    ("cmp bounds", cmpDirected), ("shifted", shifted),
     ("logical", logicalImm), ("moves", moves), ("bits", bits), ("load/store", loadStore),
     ("ldrsw", ldrswReg), ("pairs", pairs), ("branches", branches)]
   let mut seed : UInt64 := 0x9e3779b97f4a7c15

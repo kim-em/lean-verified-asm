@@ -27,10 +27,11 @@ shared by their contracts:
 * `Terminal G`: a fragment that does not fall through but ends at a `brk` (`AtBrk`), with
   `Verified.seqTerminal` (a `Verified` fragment, then a terminal one) and `Terminal.run_in` (a
   terminal fragment anywhere inside a larger program, such as the failing arm of a bounds check,
-  runs to the `brk` there). `Terminal.run_in_withResolver` is the same for the program linked
-  against any resolver (`Step.Run`'s runs), given only that the terminal fragment is
-  resolver-free. x86-64's `Terminal` ends at a `ud2` (`#UD`); Kraken's AArch64 `brk` is
-  `.breakpoint`, which `Effects.All` rejects in the same way.
+  runs to a `brk` of the fragment there, given both as the fragment's and as `W`'s).
+  `Terminal.run_in_withResolver` is the same for the program linked against any resolver
+  (`Step.Run`'s runs), given only that the terminal fragment is resolver-free. x86-64's `Terminal`
+  ends at a `ud2` (`#UD`); Kraken's AArch64 `brk` is `.breakpoint`, which `Effects.All` rejects in
+  the same way.
 
 The blocks' clobbers (`Clobbers.Agree`) are stated beside `Result`, as on x86-64.
 -/
@@ -118,13 +119,16 @@ structure Terminal (G : Type) extends Fragment aarch64 Clobbers where
 
 /-- **A terminal fragment inside a larger program.** If `t` is the part of `W` at index `i` (at
 the layout `W` induces on it), then from `t`'s precondition, `W` run from `t`'s start reaches a
-`brk` of `W`, where it stops (`AtBrk.stuck`). This is the form for a trapping arm reached by a
-branch (a bounds check's `b.hs`, say). -/
+`brk` of `W`, where it stops (`AtBrk.stuck`). The `brk` is also given as one of `t`
+(`AtBrk t.prog`, at `t`'s layout), so a caller can tell which trap it is, and its immediate, when
+`W` has several. This is the form for a trapping arm reached by a branch (a bounds check's
+`b.hs`, say). -/
 theorem Terminal.run_in {G : Type} (t : Terminal G) {W : Kraken.AArch64.Program}
     [WellFormedLayout W] {lt : WellFormedLayout t.prog} {i : Nat} (hsub : Sub t.prog W i) (g : G)
     (s : MachineData) (hs : t.pre lt g s) :
     Eventually (step1 W.toExecutable)
-      (fun st => AtBrk W st ∧ t.post lt g s st.data ∧ t.clobbers.Agree s st.data)
+      (fun st => @AtBrk t.prog lt.toLayout st ∧ AtBrk W st ∧ t.post lt g s st.data ∧
+        t.clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   have h0 := hsub.addr 0 (Nat.zero_le _)
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at h0
@@ -135,7 +139,7 @@ theorem Terminal.run_in {G : Type} (t : Terminal G) {W : Kraken.AArch64.Program}
   refine eventually_weaken _ _ _ _ ?_
     (Eventually.mono_of_zeroSizePrefix _ hsub.labels t.closed hsub.dirs hr)
   rintro st ⟨hat, hp, ha⟩
-  exact ⟨hat.sub hsub, hp, ha⟩
+  exact ⟨hat, hat.sub hsub, hp, ha⟩
 
 /-- **A terminal fragment inside a larger program, linked against any resolver.** As
 `Terminal.run_in`, for `W` linked against `R` (the runs of `Step.Run`, so the trapping arm can be
@@ -146,7 +150,8 @@ theorem Terminal.run_in_withResolver {G : Type} (t : Terminal G) (R : SymbolReso
     {lt : WellFormedLayout t.prog} {i : Nat} (hsub : Sub t.prog W i) (g : G) (s : MachineData)
     (hs : t.pre lt g s) :
     Eventually (step1 (Executable.withResolver W.toExecutable R))
-      (fun st => AtBrk W st ∧ t.post lt g s st.data ∧ t.clobbers.Agree s st.data)
+      (fun st => @AtBrk t.prog lt.toLayout st ∧ AtBrk W st ∧ t.post lt g s st.data ∧
+        t.clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   have h0 := hsub.addr 0 (Nat.zero_le _)
   rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at h0
@@ -154,7 +159,7 @@ theorem Terminal.run_in_withResolver {G : Type} (t : Terminal G) (R : SymbolReso
   refine eventually_weaken _ _ _ _ ?_
     (Eventually.of_sub (M := machine) R hsub t.closed hrf (t.spec lt g s hs))
   rintro st ⟨hat, hp, ha⟩
-  exact ⟨hat.sub hsub, hp, ha⟩
+  exact ⟨hat, hat.sub hsub, hp, ha⟩
 
 /-- **A `Verified` fragment, then a terminal one.** -/
 def Verified.seqTerminal {G : Type} (a : Verified G) (t : Terminal G)
