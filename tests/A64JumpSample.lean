@@ -91,9 +91,9 @@ def switchProgram (bti : Bti) (sws : List Switch) (pads : Bool := true) (far : B
            symbols := (if far then [fnSym "lx_far"] else []) ++
              sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
 
-/-- The switches' tables, declared for the checker (`Target.jumpTables`, `Jump.decl`). -/
+/-- The switches' tables, declared for the checker (`Target.jumpTables`, `Jump.checkedDecl`). -/
 def switchDecls (sws : List Switch) : List JumpTableDecl :=
-  sws.zipIdx.map fun (sw, k) => decl (tableLabel k) (sw.targets k)
+  sws.zipIdx.map fun (sw, k) => checkedDecl (tableLabel k) (dfltLabel k) (sw.targets k) sw.regs
 
 /-- The landing pads the dispatches require (`Linked.landingPads`): the case labels under
 `Bti.on`. -/

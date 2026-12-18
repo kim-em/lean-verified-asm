@@ -90,8 +90,14 @@ for asm in as "${extra[@]}"; do
     fi
     # A jump table's slots (`NAME.slots`, `OFFSET ADDEND`): exactly these R_AARCH64_PREL32
     # relocations against .text in .rela.rodata, each slot's addend its case's offset plus 4k, so
-    # its linked value is case - table (late slots' addends are past the end of .text).
-    if [ -f "$tmp/$name.slots" ]; then
+    # its linked value is case - table (late slots' addends are past the end of .text). Every
+    # `jumps*` program must have a nonempty one: a missing sidecar fails, it is not skipped.
+    case "$name" in
+      jumps*) if [ ! -s "$tmp/$name.slots" ]; then
+          echo "FAIL: $name: no nonempty $name.slots from a64-printed"; fail=1
+        fi ;;
+    esac
+    if [ -s "$tmp/$name.slots" ]; then
       readelf -rW "$o" | awk '/^Relocation section/ { sec = $3 }
         sec == "'"'"'.rela.rodata'"'"'" && $3 == "R_AARCH64_PREL32" && $5 == ".text" {
           o = $1; sub(/^0+/, "", o); if (o == "") o = "0"

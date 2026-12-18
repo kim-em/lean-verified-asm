@@ -587,7 +587,7 @@ nonzero addend into it, in a branch, `adr`, `adrp`, `:lo12:` or a data word. One
 kept: slot `k` of a declared jump table (`Target.jumpTables`), exactly the word
 `.Lcase_k + 4k - .` at `.LJT + 4k` in a section that is not executable: `4k` is the word's offset
 in the table, so `.Lcase_k` moving with its code is what the relocation tracks. The base is
-taken from the declaration, not inferred from a nearby label. Every label moves
+taken from the declaration, bound to the dispatch that loads it, not inferred from a nearby label. Every label moves
 with its code, and every other address the program writes is a label's, so each reference
 follows the label it names. The distances between labels need not stay the same: a data word
 `.4byte .Lafter - .Lbefore`, with a `.p2align 4` between the labels that needs no padding
@@ -1643,12 +1643,17 @@ after relaxation, and the positions are those of the program given to `check`:
    section, local commons in `.bss` included, is under `2^64` bytes (`Error.sectionOverflow`),
    so that every size and offset is representable in ELF64.
 9. jump tables and indirect branch targets (`Interface.tableErrors`,
-   `Interface.branchTargetErrors`): each declared table (`Target.jumpTables`) has its base, a
-   label that is not a global or weak symbol, in an allocated section that is not executable, its
-   slots exactly its entries, and an unrelaxed bounds check; each label of `Target.branchTargets`
-   and each table's case is followed, in the assembled section (entries of one name in order), by
-   an instruction in an allocated code section, and is not weak, nor preemptible under `--pic`
-   (use a local alias).
+   `Interface.branchTargetErrors`): every dispatch of `Jump.code`'s shape in the assembled
+   sections (comments, zero-size labels and alignment that emits no bytes skipped) has exactly
+   one declaration (`Target.jumpTables`) for the base it loads, with its registers, and every
+   declaration has such a dispatch; a declaration with a default (`Jump.checkedDecl`) is preceded
+   by exactly `Jump.checkCode` for its case count and default, its `b.hs` unrelaxed, and one
+   without (`Jump.decl`) may not follow a bounds check of its index; each declared base is a
+   label that is not a global or weak symbol, in an allocated section that is not executable,
+   followed in its assembled section by its slots, exactly its entries; each label of
+   `Target.branchTargets` and each table's case and default is followed, in the assembled section
+   (entries of one name in order, items of no bytes skipped), by an instruction in an allocated
+   code section, and is not weak, nor preemptible under `--pic` (use a local alias).
 
 ## The encoder
 
@@ -2817,14 +2822,27 @@ over a 4-aligned `.rodata` table whose entry `k` is the PC-relative word `.Lcase
 `.Lcase - .LJT` as written (a difference of labels in two sections); GNU `as` assembles both
 forms to the same `R_AARCH64_PREL32`, whose signed 32-bit range `ld` checks. `Jump.table` is the
 `Linked` fragment, the same under every code model. The caller declares each table to the
-checker (`Jump.decl`, in `Target.jumpTables`), which then requires:
+checker (`Jump.decl` for `Jump.table`, `Jump.checkedDecl` for `Jump.tableChecked`, in
+`Target.jumpTables`: base, cases, registers and default). `check` finds every dispatch the
+program emits (the five instructions of `Jump.code`, consecutive in the assembled section once
+comments, zero-size labels and alignment that emits no bytes are set aside) and binds it by the
+base its `adrp` loads to its declaration, so the declaration is a fact about emitted code, not
+free-floating metadata. It requires:
+* every dispatch to have exactly one declaration, with its registers, and every declaration a
+  dispatch (an undeclared `Jump.tableChecked`, or one declared with fewer cases, is refused);
+* for `checkedDecl`, the items before the dispatch to be exactly `Jump.checkCode` for the
+  declared case count and default (the count the bounds check uses is the slots'); for `decl`,
+  no bounds check of the index (`cmp xI, ...; b.hs`) before it (an unrelated conditional branch
+  is not one);
 * slot `k` to be exactly `.Lcase_k + 4k - .` at `.LJT + 4k`, so that its linked value is
   `case_k - .LJT`, what the dispatch adds to the base it loads (the base comes from the
   declaration: a label between the slots changes nothing);
 * the base to be a label that is not a global or weak symbol (another definition could replace
   it: `adrp`/`add` would load the replacement's address, while the entries stay relative to this
-  table; black box, `ld` 2.42) in an allocated section that is not executable;
-* each case to be followed by an instruction in an allocated code section (a table whose case is
+  table; black box, `ld` 2.42) in an allocated section that is not executable, its slots read
+  across entries of that section's name (a base ending one `.rodata` entry has its slots in the
+  next);
+* each case, and the default, to be followed by an instruction in an allocated code section (a table whose case is
   its own `.rodata` label would branch into the table), with or without BTI, and to be a
   definition nothing replaces: not weak (a strong definition elsewhere would take the `PREL32`
   word, black box, `ld` 2.42), and not preemptible under `--pic`; the message says to use a local
@@ -2837,7 +2855,8 @@ In a frame body `FnPart.ok` already requires each case to be a `.L` label of the
 b.hs dflt` (or `movz`/`movk xT, #n; cmp xI, xT` for `n ≥ 4096`), and clobbers NZCV too. Under
 `Bti.on` each case starts with `bti j` (`caseEntry`) and the fragment records the cases as
 landing pads, which `Program.checkLandingPads` checks (`bti j` or `bti jc`: a `br` through `x16`
-or `x17` would also accept `bti c`, but the dispatch's scratch is any register). A default more
+or `x17` would also accept `bti c`, but the dispatch's scratch is any register), following the
+assembled section as `check` does (a case ending one `.text` entry, `bti j` beginning the next). A default more
 than 1 MiB from its `b.hs` would be relaxed to `b.lo #8; b dflt`; `checked_runs` is about the
 sequence as written, so `check` refuses that relaxation for a declared table rather than accept
 a form no theorem covers (a proof of the relaxed form, and a relaxed form in
@@ -2851,13 +2870,18 @@ it lands, for `BodyInv`), `checked_traps` (an out-of-range index into a trapping
 layout: the destination is that label's address, a multiple of 4, as the checker establishes). The
 precondition takes `Prel32Fits` for the selected entry (the fit `ld` checks) and the `adrp`'s
 `AdrpFits`. In a frame body the dispatch is a `FnPart.dispatch` (`Jump.tablePart`,
-`tableCheckedPart`) with the cases as its targets. `tests/A64JumpTests.lean` checks the text,
+`tableCheckedPart`) with the cases as its targets. `CheckedProgram.tables_ok` lists which of
+these theorems' premises a passing check establishes (the code at the dispatch, the unrelaxed
+bounds check, the slots, the cases' and default's placement) and which it does not
+(`Prel32Fits` and `AdrpFits`, which `ld` checks; the run-time image; the index; BTI enforcement).
+`tests/A64JumpTests.lean` checks the text,
 the checker and landing-pad results (a 4096-case switch in a frame body under every code model
 among them), and runs the dispatch in Kraken's executable semantics: every index of tables of 1,
 2 and 7 cases, and in- and out-of-bounds indices of checked tables of 1, 3, 4095, 4096 and 4097
 cases, with no store and the registers outside the clobbers unchanged. `printed.sh` checks every
-slot's `R_AARCH64_PREL32` relocation in the assembled `jumps` programs (`NAME.slots`), late slots
-past the end of `.text` among them, with every given `as`.
+slot's `R_AARCH64_PREL32` relocation in the assembled `jumps` programs (`NAME.slots`, which
+must exist and be nonempty for each), late slots past the end of `.text` among them, with every
+given `as`.
 
 ## The feasibility theorems
 

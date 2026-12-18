@@ -10,6 +10,7 @@ public import AArch64Asm.Aligned
 public import AArch64Asm.Link.Lowering
 public import AArch64Asm.Frame.Code
 public import AArch64Asm.Program.LandingPads
+public import AArch64Asm.Jump.Code
 public import AArch64Asm.Feasibility.JumpTable
 
 /-!
@@ -35,13 +36,18 @@ a difference of labels in two sections; it accepts the PC-relative word under ev
 (`wordShape`'s `.pcRel`), and prints it as `.4byte .Lcase+4-.`. Its addend rule bounds a
 4-byte PC-relative word's label, not the label plus the addend (`addendIssue`): `.Lcase_k + 4k` is
 past the end of `.text` when a late case is near it, while the word's value is
-`.Lcase_k - .LJT`. The caller declares each table to the checker (`decl`, in
-`Target.jumpTables`): `check` then requires slot `k` to be exactly `.Lcase_k + 4k - .` at
+`.Lcase_k - .LJT`. The caller declares each table to the checker (`decl` or `checkedDecl`, in
+`Target.jumpTables`); `check` finds every dispatch of `code`'s shape the program emits and binds
+it by base to its declaration, refusing a dispatch with none, a declaration with no dispatch, other
+registers, and a bounds check that is not exactly `checkCode` for the declared cases and default
+(or one before a declaration without a default). It then requires slot `k` to be exactly `.Lcase_k + 4k - .` at
 `.LJT + 4k` (so its linked value is `case_k - .LJT`, what the dispatch adds to the base it
 loads), keeps those slots when a branch in `.text` grows (`relaxationErrors`: `4k` is the word's
 offset in the table), requires the base to be a non-replaceable label in a non-executable section,
-the cases to be non-replaceable labels followed by instructions (`branchTargetErrors`, whatever
-BTI says), and the bounds check not to be relaxed (`tableErrors`). `table?`, `tableChecked?` and
+the cases and default to be non-replaceable labels followed by instructions
+(`branchTargetErrors`, whatever BTI says), and the bounds check not to be relaxed (`tableErrors`;
+`AArch64Asm.CheckedProgram.tables_ok` lists what this gives the theorems' premises and what it
+does not). `table?`, `tableChecked?` and
 the frame parts refuse a base that is not a `.L` label (`problem?`). `Resolves` and `table_jumps`
 give only the address the dispatch reaches; `table_jumps_placed` adds the placement the checker
 establishes: an aligned instruction. The table is position-independent,
@@ -102,49 +108,6 @@ namespace AArch64Asm.Jump
 
 open Emit (ins)
 open Frame (xs xz)
-
-/-! ## Registers -/
-
-/-- The dispatch's registers: the index `idx` and the scratch `tmp`, which differ (`ldrsw`
-overwrites the index while the base is still needed). Both are general-purpose registers, so
-neither is `xzr` nor `sp`. -/
-structure Regs where
-  idx : XReg
-  tmp : XReg
-  tmp_ne_idx : tmp ≠ idx := by decide
-  deriving Repr
-
-/-- `Regs`, checked at run time. -/
-def Regs.mk? (idx tmp : XReg) : Option Regs :=
-  if h : tmp ≠ idx then some ⟨idx, tmp, h⟩ else none
-
-/-! ## The code -/
-
-/-- `ldrsw xI, [xT, xI, lsl #2]`. -/
-def loadEntry (idx tmp : XReg) : Directive :=
-  ins (.LDRSW (xz idx) (.addr ⟨.low (.reg tmp) .W64, .reg ⟨⟨.W64, xz idx⟩, ⟨.UXTX, .E2⟩⟩⟩))
-
-/-- `add xT, xT, xI`. -/
-def addBase (idx tmp : XReg) : Directive :=
-  ins (.ADD_s (xz tmp) (xz tmp) ⟨xz idx, 0, .LSL⟩)
-
-/-- `br xT`. -/
-def brDir (tmp : XReg) : Directive := ins (.BR (xz tmp))
-
-/-- The dispatch: `adrp xT, .LJT; add xT, xT, :lo12:.LJT` (`Link.Seq.pageAddr`), the entry's
-load, the add and the `br`. -/
-def code (jt : Kraken.Label) (r : Regs) : Code :=
-  Link.Seq.pageAddr jt r.tmp ++ [loadEntry r.idx r.tmp, addBase r.idx r.tmp, brDir r.tmp]
-
-/-- The table's entries: entry `k` is the word `cases[k] + 4k - .` (`relTable`). -/
-def entries (cases : List Kraken.Label) : Code := (relTable cases).map (.word 4 ·)
-
-/-- The table, in `.rodata` at the label `jt`, aligned to 4. -/
-def tableBlock (jt : Kraken.Label) (cases : List Kraken.Label) : DataBlock where
-  sec := .rodata
-  log2Align := 2
-  label := jt
-  body := entries cases
 
 /-- The registers the dispatch changes: `idx` and `tmp`. NZCV is not changed. -/
 def clobbers (r : Regs) : Clobbers := { xregs := [r.idx, r.tmp] }
@@ -487,26 +450,6 @@ theorem table_jumps_placed (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
 
 /-! ## The bounds-checked variant -/
 
-/-- `cmp xI, #n` (`subs xzr, xI, #n`). -/
-def cmpImm (idx : XReg) (n : Nat) : Directive :=
-  ins (.SUBS_e (.low .XZR .W64) (xs idx) (.imm ⟨.int64 (.ofNat n), .S0⟩))
-
-/-- `cmp xI, xT` (`subs xzr, xI, xT`). -/
-def cmpReg (idx tmp : XReg) : Directive :=
-  ins (.SUBS_s (.low .XZR .W64) (xz idx) ⟨xz tmp, 0, .LSL⟩)
-
-/-- `b.hs dflt` (printed `b.cs`): taken when `idx ≥ n` unsigned. -/
-def bhs (dflt : Kraken.Label) : Directive := ins (.B_cond .CS (.label dflt))
-
-/-- The comparison with the table's length `n`: `cmp xI, #n` when `n` is a 12-bit immediate,
-otherwise `n` into `tmp` (`Frame.movInto`, a `movz` and at most one `movk` for `n < 2^32`) and
-`cmp xI, xT`. -/
-def bound (r : Regs) (n : Nat) : Code :=
-  if n < 4096 then [cmpImm r.idx n] else Frame.movInto r.tmp n ++ [cmpReg r.idx r.tmp]
-
-/-- The bounds check: the comparison, then `b.hs dflt`. -/
-def checkCode (r : Regs) (n : Nat) (dflt : Kraken.Label) : Code := bound r n ++ [bhs dflt]
-
 /-- `movInto` below `2 ^ 32`: a `movz` of the low halfword, and a `movk` of the high one unless it
 is zero. -/
 theorem movInto_lt (tmp : XReg) {n : Nat} (hn : n < 2 ^ 32) :
@@ -702,7 +645,7 @@ theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List
 allowed, and an index `≥ n` (unsigned) goes to `dflt`. NZCV is clobbered as well. The length
 must be below `2 ^ 32`; the `adrp`'s page displacement to the table must fit (`AdrpFits`, at the
 dispatch's first instruction), unused by the proof; `b.hs dflt` must reach `dflt` unrelaxed
-(within 1 MiB), which `AArch64Asm.check` requires of a declared table (`decl`). -/
+(within 1 MiB), which `AArch64Asm.check` requires of a declared table (`checkedDecl`). -/
 def tableChecked (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
     Linked (Mem 64 → Prop) where
   prog := checkCode r cases.length dflt ++ code jt r
@@ -746,12 +689,30 @@ theorem checked_traps {G : Type} (R : SymbolResolver) (jt dflt : Kraken.Label)
 
 /-! ## The checked constructors -/
 
-/-- The table's declaration for the checker (`Target.jumpTables`): its base and ordered cases.
-`AArch64Asm.check` then requires the emitted slots to be exactly the entries, the base to be a
-non-replaceable label in a non-executable section, the cases to be non-replaceable labels
-followed by instructions, and the bounds check not to be relaxed (`Interface.tableErrors`,
-`Interface.branchTargetErrors`). -/
-def decl (jt : Kraken.Label) (cases : List Kraken.Label) : JumpTableDecl := ⟨jt, cases⟩
+/-- **`Jump.table`'s declaration** for the checker (`Target.jumpTables`): its base, ordered cases
+and dispatch registers. `AArch64Asm.check` finds the dispatch the program emits for that base
+(`Interface.dispatchSites`), requires it to use these registers and not to follow a bounds check
+of its index (that is `checkedDecl`'s), the emitted slots to be exactly the entries, the base to
+be a non-replaceable label in a non-executable section, and the cases to be non-replaceable
+labels followed by instructions (`Interface.tableErrors`, `Interface.branchTargetErrors`). -/
+def decl (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) : JumpTableDecl :=
+  { base := jt, cases, regs := r }
+
+/-- **`Jump.tableChecked`'s declaration**: `decl` with the default, which `check` requires the
+dispatch to be preceded by exactly `checkCode r cases.length dflt`, with its `b.hs` unrelaxed, and
+to be a code target like the cases. -/
+def checkedDecl (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) : JumpTableDecl :=
+  { base := jt, cases, regs := r, dflt := some dflt }
+
+/-- The code `check` matches for `decl` is `table`'s. -/
+theorem decl_dispatch (bti : Bti) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
+    (decl jt cases r).dispatch = (table bti jt cases r).prog := by
+  simp [decl, JumpTableDecl.dispatch, table]
+
+/-- The code `check` matches for `checkedDecl` is `tableChecked`'s. -/
+theorem checkedDecl_dispatch (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label)
+    (r : Regs) : (checkedDecl jt dflt cases r).dispatch = (tableChecked bti jt dflt cases r).prog :=
+  rfl
 
 /-- Why `jt` and `cases` cannot make a table: no cases, or a base that is not a `.L` label. A
 global or weak base could be replaced by another definition, and the dispatch would load the

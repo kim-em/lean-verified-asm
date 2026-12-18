@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import AArch64Asm.Program.AArch64
+public import AArch64Asm.Layout
 public import VerifiedAsm.Program.LandingPads
 
 /-!
@@ -21,10 +22,14 @@ its case labels; the labels are its `Linked.landingPads`) starts each of those l
 `bti j`. `AArch64Asm.check` does not know which labels are branch targets, so this is a separate
 check, which a backend runs with the landing pads of the fragments it emitted:
 
-`Program.checkLandingPads p pads` is the core's `VerifiedAsm.Program.checkLandingPadsWith` with
-`isBtiJ` (`Program.checkLandingPads_eq`): a `missingLandingPad l` for each `l ∈ pads` that is not
-defined in an allocated code section of `p` with a `bti j` or `bti jc` as the next item that
-occupies bytes (see that module for what may come between). The landing pads of indirect *calls*
+`Program.checkLandingPads p pads` reports a `missingLandingPad l` for each `l ∈ pads` whose first
+definition is not followed, as the next item that occupies bytes in its *assembled* section, by a
+`bti j` or `bti jc` in an allocated code section. The assembled section (`Program.assembled`) is
+the section name's entries in order, as GNU `as` concatenates them, with each item's size at the
+final layout, so a label at the end of one entry names the first instruction of the next, and an
+alignment that emits no bytes is skipped. `AArch64Asm.check`'s branch-target check uses the same
+traversal (`Program.labelNext`). (The core's `checkLandingPadsWith`, which x86-64 uses, scans
+each entry on its own.) The landing pads of indirect *calls*
 (`blr`, which need `bti c` or `bti jc`) are a different class, checked separately when milestone
 21 adds `--bti` and its check over the whole object; this file does not check them.
 
@@ -43,31 +48,67 @@ def AArch64.isBtiJ : Kraken.AArch64.Instr → Bool
   | ⟨_, .BTI .J⟩ | ⟨_, .BTI .JC⟩ => true
   | _ => false
 
-/-- Every label's first definition in `p`: its section and item index, and whether it is a
-landing pad for `br` (in an allocated code section, followed past zero-size items by `bti j` or
-`bti jc`). -/
-def Program.padIndex (p : Program) : Std.HashMap Kraken.Label (Nat × Nat × Bool) :=
-  p.padIndexWith AArch64.isBtiJ
+/-! ## The assembled sections -/
 
-/-- Whether `l` is a landing pad for `br` in `p`. -/
+/-- An item of the assembled program: the item, its position in `p` (for diagnostics) and its
+size at the layout. -/
+abbrev Placed := Item × Layout.ItemPos × Nat
+
+/-- **The assembled sections** of `p` at the layout `L` (with `R` the relaxed branches): for each
+section name, its entries' items in order, as GNU `as` concatenates them, each with its position
+and its size (`Layout.itemSize`, so an alignment that emits no bytes has size 0). -/
+def Program.assembled (p : Program) (L : Layout.Layout) (R : Layout.ItemPos → Bool) :
+    Std.HashMap String (Array Placed) :=
+  p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
+    let arr := s.items.zipIdx.foldl (init := m.getD s.name.name #[]) fun a (it, ii) =>
+      a.push (it, (si, ii), Layout.itemSize (R (si, ii)) (L.offset (si, ii)) it)
+    m.insert s.name.name arr
+
+/-- The items of an assembled section that occupy bytes, in order. -/
+def occupying (a : Array Placed) : Array Placed := a.filter (·.2.2 != 0)
+
+/-- Every label's first definition in `p`, at the final layout: its position, and the next item
+that occupies bytes after it in its assembled section (`Program.assembled`: a label at the end of
+one entry names the first item of the next entry of the same name), if its section is allocated
+code (`none` otherwise, or when nothing follows). -/
+def Program.labelNext (p : Program) : Std.HashMap Kraken.Label (Layout.ItemPos × Option Item) :=
+  let F := Layout.relaxFlags p
+  let L := Layout.layoutWith p F
+  let code : Std.HashMap String Bool := p.sections.foldl (init := {}) fun m s =>
+    m.insert s.name.name (s.name.isCode && s.name.flags.alloc)
+  -- Labels in program order: the first definition wins.
+  let labels := p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.filterMap fun (it, ii) =>
+    match it with | .kraken (.label l) => some (l, s.name.name, (si, ii)) | _ => none
+  -- For each section name, the next occupying item after each position.
+  let nexts : Std.HashMap Layout.ItemPos (Option Item) :=
+    (p.assembled L (Layout.relaxedAt F)).fold (init := {}) fun m _ arr =>
+      (arr.foldr (init := ((none : Option Item), m)) fun (it, pos, n) (nx, m) =>
+        (if n != 0 then some it else nx, m.insert pos nx)).2
+  labels.foldl (init := {}) fun m (l, sec, pos) =>
+    if m.contains l then m else
+      m.insert l (pos, if code.getD sec false then (nexts.getD pos none) else none)
+
+/-- The next item after a label (`Program.labelNext`) is `bti j` or `bti jc`. -/
+def nextIsBtiJ : Option AArch64Asm.Item → Bool
+  | some (.kraken (.instr i)) => AArch64.isBtiJ i
+  | _ => false
+
+/-- Whether `l` is a landing pad for `br` in `p`: its first definition is followed, in its
+assembled section, by `bti j` or `bti jc` in an allocated code section (`Program.labelNext`). -/
 def Program.isLandingPad (p : Program) (l : Kraken.Label) : Bool :=
-  p.isLandingPadWith AArch64.isBtiJ l
+  (p.labelNext[l]?).any (nextIsBtiJ ·.2)
 
 /-- **The landing-pad check for `br` targets**: a `missingLandingPad` error for each of `pads`
-that is not a landing pad of `p` (see the module documentation), once per distinct label, in
-order. -/
+that is not a landing pad of `p` (`isLandingPad`: in its assembled section, entries of one name
+in order and an alignment that emits no bytes skipped, as `AArch64Asm.check`'s branch-target check
+sees it), once per distinct label, in order, at the label's first definition. -/
 def Program.checkLandingPads (p : Program) (pads : List Kraken.Label) : List CheckError :=
-  p.checkLandingPadsWith AArch64.isBtiJ pads
-
-/-- **A declared jump table** (`Target.jumpTables`, `Jump.decl`): the label of its base, which
-the dispatch loads, and its cases in order, slot `k` being the PC-relative word
-`cases[k] + 4k - .` at base `+ 4k`. -/
-structure JumpTableDecl where
-  base : Kraken.Label
-  cases : List Kraken.Label
-  deriving Repr, Inhabited, BEq, DecidableEq
-
-theorem Program.checkLandingPads_eq (p : Program) (pads : List Kraken.Label) :
-    p.checkLandingPads pads = p.checkLandingPadsWith AArch64.isBtiJ pads := rfl
+  if pads.isEmpty then [] else
+  let idx := p.labelNext
+  (dedupLabels pads).filterMap fun l =>
+    match idx[l]? with
+    | some ((si, ii), nx) =>
+      if nextIsBtiJ nx then none else some ⟨.item si ii, .missingLandingPad l⟩
+    | none => some ⟨.section 0, .missingLandingPad l⟩
 
 end AArch64Asm
