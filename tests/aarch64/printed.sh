@@ -9,8 +9,11 @@
 # code alignment and every data-word shape) and of tests/A64FrameTests.lean (`frames`: the
 # functions `Frame.function` emits for configurations of every frame shape, with their
 # prologues, early and final epilogues and CFI), of tests/A64VarargsTests.lean (`varargs`:
-# every shape of `va_start`'s code) and of tests/A64BlockTests.lean (`blocks`: `Block.copy` and
-# `Block.set` in every form), and the AArch64 `as` on PATH must assemble each with
+# every shape of `va_start`'s code), of tests/A64BlockTests.lean (`blocks`: `Block.copy` and
+# `Block.set` in every form) and of tests/A64JumpTests.lean (`jumps`, `jumps-bti`, `jumps-far`: dense switches
+# through `Jump.tableChecked` in frame bodies, up to 4096 cases, without and with `bti j`, and
+# with an unrelated branch relaxed before them, whose `.rela.rodata` must be exactly the
+# R_AARCH64_PREL32 relocations their slots give, `NAME.slots`), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings, to an AArch64 object whose `.text` has exactly the size of the program's
 # instructions, data and alignment, with each of its labels at the offset the core's layout gives
 # it (no literal pool or padding added or left out by `as`), and every byte of it mapped as code
@@ -84,6 +87,30 @@ for asm in as "${extra[@]}"; do
           exit bad
         }' "$tmp/nm" > "$tmp/maperr"; then
       echo "FAIL: $name: mapping symbols with $asm: $(head -3 "$tmp/maperr" | tr '\n' ' ')"; fail=1
+    fi
+    # A jump table's slots (`NAME.slots`, `OFFSET ADDEND`): exactly these R_AARCH64_PREL32
+    # relocations against .text in .rela.rodata, each slot's addend its case's offset plus 4k, so
+    # its linked value is case - table (late slots' addends are past the end of .text). Every
+    # `jumps*` program must have a nonempty one: a missing sidecar fails, it is not skipped.
+    case "$name" in
+      jumps*) if [ ! -s "$tmp/$name.slots" ]; then
+          echo "FAIL: $name: no nonempty $name.slots from a64-printed"; fail=1
+        fi ;;
+    esac
+    if [ -s "$tmp/$name.slots" ]; then
+      readelf -rW "$o" | awk '/^Relocation section/ { sec = $3 }
+        sec == "'"'"'.rela.rodata'"'"'" && $3 == "R_AARCH64_PREL32" && $5 == ".text" {
+          o = $1; sub(/^0+/, "", o); if (o == "") o = "0"
+          a = $7; sub(/^0+/, "", a); if (a == "") a = "0"; print o, a }
+        sec == "'"'"'.rela.rodata'"'"'" && /R_AARCH64/ && !($3 == "R_AARCH64_PREL32" && $5 == ".text") { print "other", $0 }' \
+        | sort > "$tmp/slots.got"
+      sort "$tmp/$name.slots" > "$tmp/slots.want"
+      if cmp -s "$tmp/slots.got" "$tmp/slots.want"; then
+        echo "printed: $name.s: $(wc -l < "$tmp/slots.want") jump-table slots as declared"
+      else
+        echo "FAIL: $name: jump-table relocations with $asm differ from the slots:"
+        diff "$tmp/slots.want" "$tmp/slots.got" | head -5; fail=1
+      fi
     fi
   done < "$tmp/sizes"
   n=$((n + 1))

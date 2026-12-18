@@ -551,18 +551,39 @@ theorem LeaveContract.preservesMem {c : CheckedFrameConfig} (h : LeaveContract c
 early epilogue `Frame.function` puts there (`epilogue c (last := false)`, with its `ret`). -/
 def bodyProg (c : CheckedFrameConfig) : List FnPart → Code
   | [] => []
-  | .code f :: ps => f.prog ++ bodyProg c ps
+  | .code f :: ps | .dispatch f _ :: ps => f.prog ++ bodyProg c ps
   | .earlyReturn :: ps => (epilogue c (last := false)).prog ++ bodyProg c ps
 
 /-- The indices in `bodyProg c parts`, from `k`, where an epilogue starts: each
 `earlyReturn`'s, then the final one's, at the end. -/
 def exitsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
   | k, [] => [k]
-  | k, .code f :: ps => exitsFrom c (k + f.prog.length) ps
+  | k, .code f :: ps | k, .dispatch f _ :: ps => exitsFrom c (k + f.prog.length) ps
   | k, .earlyReturn :: ps => k :: exitsFrom c (k + (epilogue c (last := false)).prog.length) ps
 
 /-- The indices in `bodyProg c parts` where an epilogue starts. -/
 def exits (c : CheckedFrameConfig) (parts : List FnPart) : List Nat := exitsFrom c 0 parts
+
+/-- The directive is a register branch `br` (`FnPart.isBr`). -/
+def isBrDir : Kraken.AArch64.Directive → Bool
+  | .instr i => FnPart.isBr i
+  | _ => false
+
+/-- The `br` instructions of the `dispatch` parts of `bodyProg c parts`, from `k`: each one's
+index in `bodyProg` and the targets its part declares. Only the `br`s themselves: a zero-size
+label at the end of one part has the address of the next part's first instruction, so matching
+any directive of a part would let an adjacent part's `br` use its targets. -/
+def dispatchBrsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat × List Kraken.Label)
+  | _, [] => []
+  | k, .code f :: ps => dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .dispatch f ts :: ps =>
+    (f.prog.zipIdx.filterMap fun (d, j) => if isBrDir d then some (k + j, ts) else none) ++
+      dispatchBrsFrom c (k + f.prog.length) ps
+  | k, .earlyReturn :: ps => dispatchBrsFrom c (k + (epilogue c (last := false)).prog.length) ps
+
+/-- The `br`s of the `dispatch` parts of `bodyProg c parts`: index and declared targets. -/
+def dispatchBrs (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × List Kraken.Label) :=
+  dispatchBrsFrom c 0 parts
 
 /-- The code of a function, as `Frame.function` emits it (its label and CFI aside): the
 prologue, the body (`bodyProg`) and the final epilogue with its `ret`. -/
@@ -646,6 +667,11 @@ theorem FrameInvS.unwindCells {cfg : FrameConfig} {e : Nat} {S R : Mem 64 → Pr
 def CallAt (X : Executable) (st : MachineState) : Prop :=
   ∃ c ∈ X.directivesAtAddress st.pc, isCall c.directive = true
 
+/-- A directive at `st.pc` is a register branch `br`, which the body may hold only in a
+`dispatch` part (`FnPart.ok`). -/
+def BrAt (X : Executable) (st : MachineState) : Prop :=
+  ∃ c ∈ X.directivesAtAddress st.pc, isBrDir c.directive = true
+
 /-- **The call at `st` enters a valid callee**: every state `t'` its step reaches (the callee's
 entry, or a veneer's first instruction on the way to it) is at a valid entry (`ValidEntry`: a
 procedure entry of the linked image, or a veneer or PLT entry to one; `FunctionContract` takes it
@@ -677,9 +703,14 @@ theorem not_returned_of_pc_ne {ret : Int64} {B : BitVec 64} {st : MachineState}
 `pc` is in the body (`inBody`) and whose `sp` is this activation's `B` (so not a callee's, nor
 a recursive activation's), the unwind cells hold, the live unwind registers are intact (without
 a record, `x30 = ra` and `x29` the caller's, as the CIE's same-value rule says; with a frame
-pointer, `x29 = E − fpToCfa`, the CFA's base), and a call there enters a valid callee. -/
+pointer, `x29 = E − fpToCfa`, the CFA's base), a call there enters a valid callee, and a register
+branch `br` there lands on one of `Targets st.pc`, the targets allowed to a `br` at that address
+(`FunctionContract`: the addresses of the labels that the `dispatch` part holding it declares),
+the semantic counterpart of `FnPart.ok`'s rule that a `br` is only in a `dispatch` part, to
+labels of the body. -/
 def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
-    (inBody : Int64 → Prop) (ValidEntry : Int64 → Prop) (st : MachineState) : Prop :=
+    (inBody : Int64 → Prop) (ValidEntry : Int64 → Prop) (Targets : Int64 → Int64 → Prop)
+    (st : MachineState) : Prop :=
   let g := geometry cfg
   let E := t.regs.SP.toBitVec
   let B := g.bodySp E
@@ -688,7 +719,8 @@ def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
       (g.record = false →
         st.data.regs.X30.toBitVec = ra.toBitVec ∧ st.data.regs.X29 = t.regs.X29) ∧
       (∀ f, g.fpToCfa = some f → st.data.regs.X29.toBitVec = below E f) ∧
-      (CallAt X st → EntersValidCallee X B ValidEntry (UnwindCells cfg ra t) st)
+      (CallAt X st → EntersValidCallee X B ValidEntry (UnwindCells cfg ra t) st) ∧
+      (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
 
 /-- **The function's contract** (stated), the counterpart of the feasibility theorem's
 `frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
@@ -698,8 +730,9 @@ which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
 `linkedAs_call`), so the call rule can discharge the body premise. For the chosen entry state
 `t`:
 * **the checked body**: `Frame.function` accepted `parts` (the syntactic rules of 17.4: no
-  write to `sp` or to a register the unwind row keeps, branches inside the function, calls to
-  names defined elsewhere or the function's own entry);
+  write to `sp` or to a register the unwind row keeps, branches inside the function, a `br` only
+  in a `dispatch` part whose declared targets are labels of the body, calls to names defined
+  elsewhere or the function's own entry);
 * **the valid entries**: `ValidEntry`, the addresses a call may enter (the linked image's
   procedure entries, and veneers and PLT entries to them), which exclude the function's own code
   past its entry (recursion enters at the prologue);
@@ -711,8 +744,11 @@ which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
   `Returned`), in `FrameInv` with the rest of memory now `R'`, with `Q t`, and aligned; and
   **at every state of the run** (`Always`), the stopping one included, `BodyInv`: in this activation's body
   the record and the saved registers' slots hold their saved values (`UnwindCells`: the unwind
-  row is right at every boundary, not only at the ends), and every call taken there enters a
-  valid callee (`EntersValidCallee`), the body's semantic obligations of
+  row is right at every boundary, not only at the ends), every call taken there enters a
+  valid callee (`EntersValidCallee`), and every `br` taken there lands on a label that the
+  `dispatch` part holding it declares (`dispatchBrs`: the index of each `br` of a dispatch part,
+  matched by its own address, with its part's targets; a label at its address in the unit; `Jump.br_lands` with `Jump.toBr_runs` for a jump table), the body's
+  semantic obligations of
   `docs/ASM-aarch64.md`;
 * **`Q`** reads only state disjoint from `leaveClobbers` (`d`: say `x0`–`x7`), and memory, which
   the epilogue does not write (`LeavePreservesMem`);
@@ -733,7 +769,10 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
         st.data.regs.SP.toBitVec = B
     let inBody : Int64 → Prop := fun pc =>
       ∃ j < (bodyProg c parts).length, pc = W.toExecutable.addrOf (base + j)
-    let I := BodyInv c.cfg ra t X inBody ValidEntry
+    let targets : Int64 → Int64 → Prop := fun brPc pc =>
+      ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
+        ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
+    let I := BodyInv c.cfg ra t X inBody ValidEntry targets
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c parts) fl →
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →

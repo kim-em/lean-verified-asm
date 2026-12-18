@@ -93,9 +93,13 @@ type (c : Frame.CheckedFrameConfig) (last : Bool := Bool.true) : Fragment
 == Frame.FnPart
 x86_64   X86Asm.Frame.Code
 aarch64  AArch64Asm.Frame.Code
+differs: AArch64's body also takes a `br` dispatch with its declared in-body targets (`dispatch`, a jump table, milestone 19); x86-64's frame bodies have no `br` check
 type : Type
-ctor code (f : Fragment) : Frame.FnPart
-ctor earlyReturn : Frame.FnPart
+ctor@x86_64 code (f : Fragment) : Frame.FnPart
+ctor@x86_64 earlyReturn : Frame.FnPart
+ctor@aarch64 code (f : Fragment) : Frame.FnPart
+ctor@aarch64 earlyReturn : Frame.FnPart
+ctor@aarch64 dispatch (f : Fragment) (targets : List Kraken.Label) : Frame.FnPart
 
 == Frame.function
 x86_64   X86Asm.Frame.Code

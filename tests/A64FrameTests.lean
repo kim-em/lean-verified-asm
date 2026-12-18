@@ -1097,6 +1097,8 @@ def framesProgram : AArch64Asm.Program :=
     let body := body.map fun
       | .code f => Frame.FnPart.code { f with prog := f.prog.map (rename i) }
       | .earlyReturn => .earlyReturn
+      | .dispatch f ts => .dispatch { f with prog := f.prog.map (rename i) }
+          (ts.map fun l => if Names.isLocalLabel l then s!"{l}_{i}" else l)
     match Frame.function cfg name body with
     | .ok items => items ++ [Item.label s!".L{name}_end"]
     | .error _ => []

@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ParityShape", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests", "A64LinkTests", "A64FrameTests", "A64BlockTests", "A64BuiltinTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ParityShape", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests", "A64LinkTests", "A64FrameTests", "A64BlockTests", "A64BuiltinTests", "A64JumpTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -154,6 +154,12 @@ srcDir = "tests"
 [[lean_lib]]
 name = "A64BlockTests"
 srcDir = "tests"
+
+# The AArch64 jump table (milestone 19, step 19.7).
+[[lean_lib]]
+name = "A64JumpTests"
+srcDir = "tests"
+globs = ["A64JumpSample", "A64JumpTests"]
 
 # The AArch64 builtins, `Select` and `Const.movImm` (milestone 19, step 19.2).
 [[lean_lib]]

@@ -583,7 +583,11 @@ combination of taken and not-taken branches it tries.
 names by an offset rather than a label. Where it does (a section name holding a relaxed branch
 that grows), `check` refuses (`Error.relaxation`) a literal branch or `adr` displacement in that
 section name (`b #8` over a relaxed branch would land on the `b` it becomes), and a label plus a
-nonzero addend into it, in a branch, `adr`, `adrp`, `:lo12:` or a data word. Every label moves
+nonzero addend into it, in a branch, `adr`, `adrp`, `:lo12:` or a data word. One addend is
+kept: slot `k` of a declared jump table (`Target.jumpTables`), exactly the word
+`.Lcase_k + 4k - .` at `.LJT + 4k` in a section that is not executable: `4k` is the word's offset
+in the table, so `.Lcase_k` moving with its code is what the relocation tracks. The base is
+taken from the declaration, bound to the dispatch that loads it, not inferred from a nearby label. Every label moves
 with its code, and every other address the program writes is a label's, so each reference
 follows the label it names. The distances between labels need not stay the same: a data word
 `.4byte .Lafter - .Lbefore`, with a `.p2align 4` between the labels that needs no padding
@@ -887,7 +891,13 @@ relies on it, say), or link without discarding it.
 These also apply under every code model:
 
 * **Addends.** A relocated reference to a label of this program stays within the label's
-  section, at the final layout (from its start to its end, inclusive). For a weak definition,
+  section, at the final layout (from its start to its end, inclusive). For a 4-byte PC-relative
+  data word (`.4byte l + A - .`, `R_AARCH64_PREL32`) to a label of a section that is not
+  mergeable, only `l` itself does: the word's value is a difference, whose signed 32-bit range
+  `ld` checks (black box, 2.42, 2.45.1, 2.46), and a jump table's entry `.Lcase_k + 4k - .` (the
+  place is `.LJT + 4k`, so `4k` cancels) has `l + A` past the end of `l`'s section when
+  `.Lcase_k` is near it. An 8-byte one (`PREL64`, which `ld` does not range-check) and one to a
+  mergeable section keep the bound on `l + A`. For a weak definition,
   `|A| ≤ 2^22` as well: a strong definition in another object of the link replaces it, and `as`
   writes the relocation against the symbol, not the section, so the address follows that
   definition (black box: with a weak `w` and a strong `w` elsewhere, `adrp`/`ldr
@@ -1632,6 +1642,22 @@ after relaxation, and the positions are those of the program given to `check`:
 8. section size: an executable section is at most 127 MiB (`Error.sectionSize`), and every
    section, local commons in `.bss` included, is under `2^64` bytes (`Error.sectionOverflow`),
    so that every size and offset is representable in ELF64.
+9. jump tables and indirect branch targets (`Interface.tableErrors`,
+   `Interface.branchTargetErrors`): every dispatch of `Jump.code`'s shape in the assembled
+   sections (comments, zero-size labels and alignment that emits no bytes skipped) has exactly
+   one declaration (`Target.jumpTables`) for the base it loads, with its registers, and every
+   declaration has such a dispatch; a declaration with a default (`Jump.checkedDecl`) is preceded
+   by exactly `Jump.checkCode` for its case count and default, its `b.hs` unrelaxed, and one
+   without (`Jump.decl`) may not follow a bounds check of its index; from the bounds check (or
+   the `adrp`) to the `br`, one section entry holds those instructions and comments only (no
+   label inside), and no direct branch or `adr` of the program goes past its first instruction;
+   each declared base is a label that is not a
+   global or weak symbol, at a multiple of 4 in an allocated section that is not executable and
+   is guaranteed that alignment, followed in its assembled section by its slots, exactly its
+   entries; each label of
+   `Target.branchTargets` and each table's case and default is followed, in the assembled section
+   (entries of one name in order, items of no bytes skipped), by an instruction in an allocated
+   code section, and is not weak, nor preemptible under `--pic` (use a local alias).
 
 ## The encoder
 
@@ -2746,8 +2772,9 @@ code it holds.
 
 ### Functions and the body's obligations
 
-`Frame.function cfg name parts` takes the body as a list of `FnPart`s, `code f` and
-`earlyReturn`, which becomes `Frame.epilogue c (last := false)`; the result is `name:`,
+`Frame.function cfg name parts` takes the body as a list of `FnPart`s, `code f`,
+`earlyReturn`, which becomes `Frame.epilogue c (last := false)`, and `dispatch f targets`, a
+register branch's code (a jump table's, `Jump.tablePart`) with the labels its `br` may reach; the result is `name:`,
 `.cfi_startproc`, the prologue, the body, the final epilogue and `ret`, and `.cfi_endproc`. It
 computes the geometry and the early epilogue once, and flattens the parts in one pass.
 `Frame.function` refuses a configuration `FrameConfig.check` refuses, and a body that breaks its
@@ -2762,7 +2789,10 @@ syntactic obligations (`FnPart.ok`):
 * no data (`Directive.byteArray`, `Directive.word`) in a code part: `.4byte 0xd65f03c0` executes
   as `ret`. A code part is a `Fragment`, so it cannot switch section or hold `.zero` or `.align`;
   read-only data goes in its own section, outside the function;
-* no `br`, `ret`, `retaa` or `retab`: the body leaves only through the generated epilogues;
+* no `br`, `ret`, `retaa` or `retab`: the body leaves only through the generated epilogues.
+  A `dispatch f targets` part may hold `br`, and only it: its `targets` are non-empty, and each is
+  a `.L` label defined in the body, as for a direct branch. That the `br` lands on one of them is
+  semantic, a `BodyInv` premise below (for a jump table, `Jump.br_lands` with `Jump.toBr_runs`);
 * no CFI directive in a code part: the frame code's rows are the whole function's, so every
   generated epilogue starts from the body row `Geometry` predicts. (Body CFI that moved the CFA,
   such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame
@@ -2858,7 +2888,8 @@ body area is just owned (`frameInv_eq`).
   `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
   whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
   and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
-  pointer, `x29` is the CFA's base; and a call enters a valid callee (`EntersValidCallee`): its
+  pointer, `x29` is the CFA's base; a `br` lands on a label that the `dispatch` part holding it
+  declares (`dispatchBrs`: each `br` matched by its own address); and a call enters a valid callee (`EntersValidCallee`): its
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
   every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
@@ -3092,6 +3123,91 @@ against GCC, predictions from the public variadic `classify`, a GCC oracle that 
 refusals without trusting the detector, and every unwind row of every generated function
 checked by `check_cfi.py`.
 
+## Jump tables on AArch64
+
+`AArch64Asm.Jump.Table` is x86-64's relative `Jump.table` with the AArch64 dispatch
+(`adrp xT, .LJT; add xT, xT, :lo12:.LJT; ldrsw xI, [xT, xI, lsl #2]; add xT, xT, xI; br xT`)
+over a 4-aligned `.rodata` table whose entry `k` is the PC-relative word `.Lcase_k + 4k - .`
+(`relTable`), the value `.Lcase_k - .LJT` at its place `.LJT + 4k`. The checker refuses
+`.Lcase - .LJT` as written (a difference of labels in two sections); GNU `as` assembles both
+forms to the same `R_AARCH64_PREL32`, whose signed 32-bit range `ld` checks. `Jump.table` is the
+`Linked` fragment, the same under every code model. The caller declares each table to the
+checker (`Jump.decl` for `Jump.table`, `Jump.checkedDecl` for `Jump.tableChecked`, in
+`Target.jumpTables`: base, cases, registers and default). `check` finds every dispatch the
+program emits (the five instructions of `Jump.code`, consecutive in the assembled section once
+comments, zero-size labels and alignment that emits no bytes are set aside) and binds it by the
+base its `adrp` loads to its declaration, so the declaration is a fact about emitted code, not
+free-floating metadata. It requires:
+* every dispatch to have exactly one declaration, with its registers, and every declaration a
+  dispatch (an undeclared `Jump.tableChecked`, or one declared with fewer cases, is refused);
+* for `checkedDecl`, the items before the dispatch to be exactly `Jump.checkCode` for the
+  declared case count and default (the count the bounds check uses is the slots'); for `decl`,
+  no bounds check of the index (`cmp xI, #n` or `cmp xI, xT` with the dispatch's scratch, then
+  `b.hs`) before it (an unrelated conditional branch is not one). A guard of another shape, such
+  as `cmp xI, xLimit` with another register, is not recognized: with `Jump.decl` the index's
+  bounds are the caller's;
+* no label, or any directive but a comment, inside the dispatch, from its bounds check (or its
+  `adrp`) to its `br`, all in one section entry: `checked_runs` starts at the first instruction
+  of `Jump.checkCode`, and a branch to a label past it would skip the check (an out-of-range
+  index would read past the table);
+* no direct branch or `adr` of the program (a label plus an addend, or a literal displacement)
+  to an address past the dispatch's first instruction. Every other entry there (a computed
+  branch, a return, another module's code) is the caller's obligation;
+* slot `k` to be exactly `.Lcase_k + 4k - .` at `.LJT + 4k`, so that its linked value is
+  `case_k - .LJT`, what the dispatch adds to the base it loads (the base comes from the
+  declaration: a label between the slots changes nothing);
+* the base to be a label that is not a global or weak symbol (another definition could replace
+  it: `adrp`/`add` would load the replacement's address, while the entries stay relative to this
+  table; black box, `ld` 2.42) at a multiple of 4 (`ldrsw` of a misaligned entry faults under
+  alignment checking) in an allocated section that is not executable and is guaranteed an
+  alignment of 4 (a `.p2align 2`, as `Jump.tableBlock` emits), its slots read
+  across entries of that section's name (a base ending one `.rodata` entry has its slots in the
+  next);
+* each case, and the default, to be followed by an instruction in an allocated code section (a table whose case is
+  its own `.rodata` label would branch into the table), with or without BTI, and to be a
+  definition nothing replaces: not weak (a strong definition elsewhere would take the `PREL32`
+  word, black box, `ld` 2.42), and not preemptible under `--pic`; the message says to use a local
+  alias;
+* the bounds check not to be relaxed (below).
+
+`Jump.table?`, `Jump.tableChecked?` and the frame parts refuse a base that is not a `.L` label.
+In a frame body `FnPart.ok` already requires each case to be a `.L` label of the body.
+`Jump.tableChecked` prepends `cmp xI, #n;
+b.hs dflt` (or `movz`/`movk xT, #n; cmp xI, xT` for `n ≥ 4096`), and clobbers NZCV too. Under
+`Bti.on` each case starts with `bti j` (`caseEntry`) and the fragment records the cases as
+landing pads, which `Program.checkLandingPads` checks (`bti j` or `bti jc`: a `br` through `x16`
+or `x17` would also accept `bti c`, but the dispatch's scratch is any register), following the
+assembled section as `check` does (a case ending one `.text` entry, `bti j` beginning the next). A default more
+than 1 MiB from its `b.hs` would be relaxed to `b.lo #8; b dflt`; `checked_runs` is about the
+sequence as written, so `check` refuses that relaxation for a declared table rather than accept
+a form no theorem covers (a proof of the relaxed form, and a relaxed form in
+`Frame.LinkedAs`, would be needed for nothing GCC emits: its default is beside the switch).
+
+Proved: `table_runs`/`checked_runs` (the fragments' runs at any index, against any resolver),
+`table_jumps` (the contract at `pfx ++ prog ++ rest`), `table_jumps_aligned` (under
+`alignedStep`, for a frame body), `toBr_runs` and `br_lands` (the run up to the `br` and where
+it lands, for `BodyInv`), `checked_traps` (an out-of-range index into a trapping arm), and
+`table_jumps_placed` (with the case label first defined before an instruction, under the AArch64
+layout: the destination is that label's address, a multiple of 4, as the checker establishes). The
+precondition takes `Prel32Fits` for the selected entry (the fit `ld` checks) and the `adrp`'s
+`AdrpFits`. In a frame body the dispatch is a `FnPart.dispatch` (`Jump.tablePart`,
+`tableCheckedPart`) with the cases as its targets. `CheckedProgram.tables_ok` lists which of
+these theorems' premises a passing check establishes (the program's items at the dispatch, the
+unrelaxed bounds check, the slots, the cases' and default's placement) and which it does not:
+`hget` itself, which indexes the linked unit's code (the bridge from a checked program to it is
+not established), entry at the dispatch's first instruction other than by the program's direct
+branches (computed branches, returns and other modules' code are the caller's), `Prel32Fits` and
+`AdrpFits` (which `ld` checks), the run-time image, the index (for `Jump.decl`, its bounds,
+whatever guard precedes it), and BTI enforcement.
+`tests/A64JumpTests.lean` checks the text,
+the checker and landing-pad results (a 4096-case switch in a frame body under every code model
+among them), and runs the dispatch in Kraken's executable semantics: every index of tables of 1,
+2 and 7 cases, and in- and out-of-bounds indices of checked tables of 1, 3, 4095, 4096 and 4097
+cases, with no store and the registers outside the clobbers unchanged. `printed.sh` checks every
+slot's `R_AARCH64_PREL32` relocation in the assembled `jumps` programs (`NAME.slots`, which
+must exist and be nonempty for each), late slots past the end of `.text` among them, with every
+given `as`.
+
 ## The feasibility theorems
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's
@@ -3119,7 +3235,8 @@ check, so a pool placed more than ±4 GiB from the code passes `check` and fails
 is within the ±1 MiB of `adr`, which the proof does not use, and that the selected entry's
 offset fits in a signed 32-bit word, which it does use, since `ldrsw` sign-extends the stored
 word. GNU `as` does not refuse a `.word` label difference outside that range (it stores the low
-32 bits), so the entries' signed range is for the jump-table block (milestone 19) to enforce.
+32 bits), so the entries' signed range is the jump-table block's to state: `Jump.table` takes it
+as `Prel32Fits` ("Jump tables on AArch64"), and its `PREL32` entries are range-checked by `ld`.
 The stepping workarounds and layout gaps the proofs found are Kraken's AArch64 feasibility gaps
 A1–A5 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps found by the AArch64 feasibility proofs
 (milestone 14)"). The floating-point form of the pool load (`ldr dN`) waits on the SIMD and FP
@@ -3141,8 +3258,8 @@ it. In outline:
   tested property, with no proof planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
-* the building blocks: block copy and set, jump tables,
-  the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
+* the building blocks: the constant pool, the integer builtins, `csel`-based select
+  (milestone 19; floating point in
   18);
 * atomics and thread-local storage, with the TLS relocation kinds, their link-model slots and
   the TLS lowering (20);
