@@ -1298,8 +1298,11 @@ or signed is the same address. The kinds with no overflow check (`RelocKind.chec
 every code model, with `S` from `LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds,
 and for `CALL26`/`JUMP26` the branch's target less the addend; nothing yet for the TLS kinds
 (their link-model tables are step 20.8's), whose arithmetic is proved against supplied tables:
-`RelocKind.apply_ok`, `Fixup.valueWith_ok` and `Fixup.withLink_value_ok`, for every `T`, `I`
-and `D` whose entry for the fixup satisfies the kind's check. Its hypotheses are stated per
+`RelocKind.apply_ok`, `Fixup.valueWith_ok`, `Fixup.withLink_tprel_value_ok` (the local-exec
+kinds: the value of `TPREL(S) + A`, `T l + A`, for every `T`) and
+`Fixup.withLink_indirect_value_ok` (the initial-exec and descriptor kinds: the value of the
+unadjusted entry `I l` or `D l`, for a fixup with addend 0, which these kinds require), each
+for every table whose entry satisfies the kind's check. Its hypotheses are stated per
 relocation where they can be (PLAN.md, *Code models*):
 
 * **Arithmetic relative to the model, plus an unformalised image assumption.** The theorems

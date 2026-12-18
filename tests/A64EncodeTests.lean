@@ -587,6 +587,15 @@ def refused : List (Instr × Expect) := [
   (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "tv"), some .Pre⟩⟩)⟩, .unsupported),
   (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.add (.sym .tlsdesc "tv") (.int64 8)), none⟩⟩)⟩,
     .unsupported),
+  -- The rest of the addend forms GNU `as` accepts (`:gottprel:tv+8` and so on), refused for
+  -- good (`GTPREL` and `GTLSDESC` take no addend): each operator, both signs, either order.
+  (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.add (.sym .gottprel "tv") (.int64 8)), none⟩⟩)⟩,
+    .unsupported),
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.sym .tlsdesc "tv") (.int64 8)))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.sub (.sym .gottprel "tv") (.int64 8)))⟩, .unsupported),
+  (⟨.W64, .ADRP .X0 (.pg_hi21 (.add (.int64 8) (.sym .tlsdesc "tv")))⟩, .unsupported),
+  (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sub (.sym .tlsdesc "tv") (.int64 8)), .S0⟩)⟩,
+    .unsupported),
   -- Literal loads (decision D6).
   (⟨.W64, .LDR .X0 (.lit (.addr ⟨"label"⟩))⟩, .unsupported),
   (⟨.W64, .LDR .X0 (.lit (.pool ⟨.int64 5⟩))⟩, .unsupported),
@@ -643,7 +652,7 @@ def refused : List (Instr × Expect) := [
 #guard_msgs in
 #eval failing refused
 
-#guard refused.length = 149
+#guard refused.length = 154
 
 -- The diagnostics name what GNU `as` would have done instead.
 #guard mentions ⟨.W64, .LDR .X0 (.addr (at_ .X1 4))⟩ "ldur/stur"

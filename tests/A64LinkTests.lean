@@ -1091,6 +1091,26 @@ def sites : Kraken.Label → Int → Int → Option Int := fun l a p =>
 #guard decide (RelocKind.call26.InRange 0x1004 0x400) && decide (RelocKind.call26.InRange 0x10000400 0x10000000) &&
   !decide (RelocKind.call26.InRange 0x1004 0x10000000)
 
+/-- A descriptor `add` and a local-exec `add` with addend 16, against `s`. -/
+def descAddFix : VerifiedAsm.Encode.Fixup Encode.RelocKind :=
+  { offset := 0, kind := .tlsdescAddLo12, symbol := "s", addend := 0 }
+def tprelLoFix : VerifiedAsm.Encode.Fixup Encode.RelocKind :=
+  { offset := 0, kind := .tlsleAddTprelLo12Nc, symbol := "s", addend := 16 }
+
+/-- The TLS arithmetic, instantiated (so that a vacuous statement shows): the descriptor `add`
+with its descriptor at 0x3010 gets the value of the unadjusted entry, 0x3010 (its field the low
+12 bits, 0x10); the local-exec `add` with `TPREL(S) = 0x123456` and addend 16 gets
+`0x123466`. -/
+private theorem tls_value_ok_instances :
+    descAddFix.valueWith (VerifiedAsm.Encode.withLink (fun _ => none) (fun _ => none)
+        (fun _ => none) (fun _ => none) (fun _ => some 0x3010)) 0 = .ok 0x3010 ∧
+    tprelLoFix.valueWith (VerifiedAsm.Encode.withLink (fun _ => none) (fun _ => none)
+        (fun _ => some 0x123456) (fun _ => none) (fun _ => none)) 0 = .ok 0x123466 :=
+  ⟨(Fixup.withLink_indirect_value_ok _ _ _ _ (fun _ => some 0x3010) descAddFix 0 (.inr rfl)
+      (fun _ => rfl) rfl (by decide) (by decide)).1,
+   (Fixup.withLink_tprel_value_ok _ _ (fun _ => some 0x123456) _ _ tprelLoFix 0 rfl rfl
+      (by decide)).1⟩
+
 -- The per-relocation ranges (`RelocKind.InRange`), at both ends. The page kinds: AAELF64's
 -- `[-2 ^ 32, 2 ^ 32)` page displacement, whose endpoints are `-2 ^ 32` (no one window holds that
 -- pair) and `2 ^ 32 - 4096`, and a 4 GiB window as a sufficient condition.

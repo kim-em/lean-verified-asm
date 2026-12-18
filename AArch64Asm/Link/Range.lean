@@ -18,8 +18,10 @@ alignment as the linker does. The kind-level arithmetic is `RelocKind.apply_ok`:
 kind's range (`RelocKind.InRange`) whose target is aligned to the kind's scale
 (`RelocKind.lo12Scale`) is patched into every word of the kind's width, and its fields hold the
 value's bits (`RelocKind.Writes`); `Fixup.valueWith_ok` lifts it to a fixup under any symbol map,
-and so to the TLS kinds against supplied tables (`Fixup.withLink_value_ok`, for every `T`, `I`
-and `D`: milestone 20 step 20.7; the link model's TLS tables are step 20.8's). With the link
+and so to the TLS kinds against supplied tables (milestone 20 step 20.7; the link model's TLS
+tables are step 20.8's): `Fixup.withLink_tprel_value_ok`, the value of `TPREL(S) + A` for every
+`T`, and `Fixup.withLink_indirect_value_ok`, the value of the unadjusted entry of `I` or `D`,
+for a fixup with addend 0 (these kinds take none). With the link
 model's values (`LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds, and for
 `CALL26`/`JUMP26` the call site's destination less the addend; nothing yet for the TLS
 classes):
@@ -633,29 +635,61 @@ theorem Fixup.valueWith_ok (S : RelocKind → Kraken.Label → Option Int) (f : 
           f.kind.Writes (f.kind.value (x + f.addend) (pc + f.offset)) w' :=
   ⟨by simp only [Fixup.valueWith, hS]; rfl, f.kind.apply_ok hR hAl⟩
 
+/-- The GOT-indirect and descriptor kinds take no addend. -/
+theorem Encode.RelocKind.addendZero_of_indirect {k : RelocKind}
+    (h : k.targetClass = .gottprel ∨ k.targetClass = .tlsdesc) : k.addendZero = true := by
+  cases k <;> simp_all [RelocKind.targetClass, RelocKind.addendZero]
+
 open Encode in
-/-- **The TLS kinds, against supplied tables** (milestone 20, step 20.7). For every link's tables
-`L`, `G`, `T` (thread-pointer offsets), `I` (the GOT slots holding them) and `D` (TLS
-descriptors), a fixup of a TLS kind whose entry `x` its class's table gives (`withLink`: for the
-local-exec kinds `T l`, `TPREL(S)`; for the initial-exec ones `I l`, `G(GTPREL(S))`; for the
-descriptor ones `D l`, `G(GTLSDESC(S))`) and whose value satisfies the kind's check (`hR`: the
-page displacement in `[-2 ^ 32, 2 ^ 32)`, `TPREL(S + A)` in `[0, 2 ^ 24)` for
-`TLSLE_ADD_TPREL_HI12`, nothing for the `_NC`, `_LO12` and marker kinds; `hAl`: an 8-aligned
-slot or descriptor for the two `ldr` kinds) resolves to that value, and the encoded fields are
-exactly its bits (`RelocKind.Writes`). `TLSDESC_CALL` leaves the word unchanged
-(`RelocKind.apply_tlsdescCall`). That the link model gives these tables is step 20.8's. -/
-theorem Fixup.withLink_value_ok (L G T I D : Kraken.Label → Option Int) (f : Fixup RelocKind)
-    (pc : Int) {x : Int} (_htls : f.kind.targetClass.tls = true)
-    (hS : VerifiedAsm.Encode.withLink L G T I D f.kind f.symbol = some x)
-    (hR : f.kind.InRange (x + f.addend) (pc + f.offset))
-    (hAl : (x + f.addend) % f.kind.lo12Scale = 0) :
+/-- **The local-exec kinds, against a supplied table** (milestone 20, step 20.7). For every
+link's tables `L`, `G`, `T` (thread-pointer offsets), `I` and `D`, a fixup of a local-exec kind
+(`TLSLE_ADD_TPREL_HI12`, `_LO12_NC`) whose symbol's offset `T l = some o` is given, and whose
+value `TPREL(S) + A = o + A` satisfies the kind's check (`hR`: in `[0, 2 ^ 24)` for `_HI12`,
+nothing for `_LO12_NC`), resolves to that value, and the encoded fields are exactly its bits
+(`RelocKind.Writes`). That the link model gives `T` is step 20.8's. -/
+theorem Fixup.withLink_tprel_value_ok (L G T I D : Kraken.Label → Option Int)
+    (f : Fixup RelocKind) (pc : Int) {o : Int} (hc : f.kind.targetClass = .tprel)
+    (hT : T f.symbol = some o) (hR : f.kind.InRange (o + f.addend) (pc + f.offset)) :
     f.valueWith (VerifiedAsm.Encode.withLink L G T I D) pc =
-        .ok (f.kind.value (x + f.addend) (pc + f.offset)) ∧
+        .ok (f.kind.value (o + f.addend) (pc + f.offset)) ∧
       ∀ w : List UInt8, w.length = f.kind.bytes →
-        ∃ w', f.kind.apply (f.kind.value (x + f.addend) (pc + f.offset)) w = .ok w' ∧
+        ∃ w', f.kind.apply (f.kind.value (o + f.addend) (pc + f.offset)) w = .ok w' ∧
           w'.length = w.length ∧
-          f.kind.Writes (f.kind.value (x + f.addend) (pc + f.offset)) w' :=
-  Fixup.valueWith_ok _ f pc hS hR hAl
+          f.kind.Writes (f.kind.value (o + f.addend) (pc + f.offset)) w' := by
+  have hS : VerifiedAsm.Encode.withLink L G T I D f.kind f.symbol = some o := by
+    simp only [VerifiedAsm.Encode.withLink]
+    exact (show RelocInfo.targetClass f.kind = .tprel from hc) ▸ hT
+  have hAl : (o + f.addend) % f.kind.lo12Scale = 0 := by
+    rcases f with ⟨_, k, _, _⟩
+    cases k <;> simp_all [RelocKind.targetClass, RelocKind.lo12Scale]
+  exact Fixup.valueWith_ok _ f pc hS hR hAl
+
+open Encode in
+/-- **The initial-exec and descriptor kinds, against supplied tables** (milestone 20, step
+20.7). For every link's tables `L`, `G`, `T`, `I` (the GOT slots holding the thread-pointer
+offsets, `G(GTPREL(S))`) and `D` (the TLS descriptors, `G(GTLSDESC(S))`), a fixup of an
+initial-exec or descriptor kind, with addend 0 (`hA`: these kinds take none, `addendZero`, as
+the encoder's fixups have and `Fragment.check` requires), whose entry `x` its class's table gives
+(`I l` or `D l`), unadjusted, and which satisfies the kind's check (`hR`: the page displacement
+`Page(x) - Page(P)` in `[-2 ^ 32, 2 ^ 32)`, nothing for the `_LO12` and marker kinds; `hAl`: an
+8-aligned slot or descriptor for the two `ldr` kinds) resolves to the kind's value of `x`, and
+the encoded fields are exactly its bits (`RelocKind.Writes`). `TLSDESC_CALL` leaves the word
+unchanged (`RelocKind.apply_tlsdescCall`). That the link model gives these tables is step
+20.8's. -/
+theorem Fixup.withLink_indirect_value_ok (L G T I D : Kraken.Label → Option Int)
+    (f : Fixup RelocKind) (pc : Int) {x : Int}
+    (hc : f.kind.targetClass = .gottprel ∨ f.kind.targetClass = .tlsdesc)
+    (hA : f.kind.addendZero = true → f.addend = 0)
+    (hS : VerifiedAsm.Encode.withLink L G T I D f.kind f.symbol = some x)
+    (hR : f.kind.InRange x (pc + f.offset)) (hAl : x % f.kind.lo12Scale = 0) :
+    f.valueWith (VerifiedAsm.Encode.withLink L G T I D) pc =
+        .ok (f.kind.value x (pc + f.offset)) ∧
+      ∀ w : List UInt8, w.length = f.kind.bytes →
+        ∃ w', f.kind.apply (f.kind.value x (pc + f.offset)) w = .ok w' ∧
+          w'.length = w.length ∧ f.kind.Writes (f.kind.value x (pc + f.offset)) w' := by
+  have h0 := hA (RelocKind.addendZero_of_indirect hc)
+  have := Fixup.valueWith_ok _ f pc hS (by rwa [h0, Int.add_zero]) (by rwa [h0, Int.add_zero])
+  rwa [h0, Int.add_zero] at this
 
 open Encode in
 /-- **Range.** Under the small model, a fixup resolves to the value the linker computes,
