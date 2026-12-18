@@ -1,6 +1,6 @@
 name = "lean-verified-asm"
 version = "0.1.0"
-defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ParityShape", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests", "A64LinkTests", "A64FrameTests", "A64BlockTests"]
+defaultTargets = ["VerifiedAsm", "X86Asm", "AArch64Asm", "lean-verified-asm", "ModuleUse", "ParityShape", "ProgramTests", "ToyArch", "LinkTests", "ChainTests", "JumpTests", "JsonTests", "A64JsonTests", "ElfTests", "A64EncodeTests", "A64ProgramTests", "A64DecodeTests", "A64LayoutTests", "A64LinkTests", "A64FrameTests", "A64BlockTests", "A64BuiltinTests"]
 testDriver = "tests"
 
 [leanOptions]
@@ -153,6 +153,11 @@ srcDir = "tests"
 # The AArch64 block copy and block set code (milestone 19, step 19.4).
 [[lean_lib]]
 name = "A64BlockTests"
+srcDir = "tests"
+
+# The AArch64 builtins, `Select` and `Const.movImm` (milestone 19, step 19.2).
+[[lean_lib]]
+name = "A64BuiltinTests"
 srcDir = "tests"
 
 # The CFI row interpreter of the block-invariants and AArch64 frame tests (step 17.4).

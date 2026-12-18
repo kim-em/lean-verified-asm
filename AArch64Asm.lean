@@ -15,6 +15,11 @@ public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
 public import AArch64Asm.Frame.Spec
 public import AArch64Asm.Block.Code
+public import AArch64Asm.Builtin
+public import AArch64Asm.Builtin.Spec
+public import AArch64Asm.Select
+public import AArch64Asm.Select.Spec
+public import AArch64Asm.Const.MovImm
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Program.AArch64

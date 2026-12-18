@@ -19,6 +19,7 @@ import A64JsonTests
 import A64LinkTests
 import A64FrameTests
 import A64BlockTests
+import A64BuiltinTests
 import PeepholeTests
 import ElfTests
 import InlineAsmTests

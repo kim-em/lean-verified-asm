@@ -3,6 +3,8 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Frame.Spec
+import AArch64Asm.Select.Spec
+import AArch64Asm.Const.MovImm
 import CfiRows
 
 /-!
@@ -68,6 +70,15 @@ reloads, an adjustment that leaves `sp` misaligned without accessing memory, a `
 the wrong `va_list`, a store outside the region, a store of the old value outside the region, a
 `va_start` moving `x29` and putting it back, and a destination `Frame.vaOps` refuses) must each
 be reported by these checks, while the unbroken `va_start` in the same frame passes.
+
+**The register-result blocks of step 19.2** (`Builtin.bswap`, `clz` and `ctz` at every width,
+`Select.gpr` and `Select.csel` at every condition and both widths, and `Const.movImm`) are run
+the same way from `LXA_BLOCK_STATES` random states each (random registers, among them `src = dst`
+and aliased `csel` operands, random NZCV and values, memory filled around `sp` and a random
+register): every register but `dst`, `sp`, NZCV, `tpidr_el0` and the pointer-authentication state
+are unchanged (`dstClobbers`), no store is executed at all and memory is unchanged, and `sp` stays
+aligned. A broken block (a `bswap` that also writes another register, a `csel` that sets the
+flags, a `movImm` that stores its register) must be reported.
 -/
 
 namespace A64BlockInvariantsTests
@@ -734,6 +745,71 @@ def negatives : G (List (String × Bool)) := do
   if names.length != found.size then res := res ++ [("negative test count", false)]
   return res
 
+/-! ## The register-result blocks (step 19.2) -/
+
+/-- The register-result blocks on registers `d`, `a`, `b`, a condition and a value. -/
+def resultBlocks (d a b : XReg) (cc : CondCode) (v : UInt64) : List (String × Code) :=
+  (OpWidth.all.flatMap fun w =>
+    [(s!"bswap {reprStr w}", Builtin.bswapProg w d a), (s!"clz {reprStr w}", Builtin.clzProg w d a),
+     (s!"ctz {reprStr w}", Builtin.ctzProg w d a)]) ++
+  ([RegWidth.W32, .W64].flatMap fun w =>
+    [(s!"gpr {reprStr cc}", Select.gprProg cc w d a), (s!"csel {reprStr cc}", Select.cselProg cc w d a b),
+     (s!"movImm {v}", Const.movImmProg w d (BitVec.ofNat _ v.toNat))])
+
+/-- The problems of `p` from `s`: clobbers outside `dst`, any store, any change of memory, and
+`sp` misaligned. -/
+def resultProblems (name : String) (p : Code) (dst : XReg) (s : MachineData) : List String :=
+  match runP p s (atIndex p.length) with
+  | .error e => [s!"{name}: the run failed ({e})"]
+  | .ok r =>
+    (regProblems (AArch64Asm.dstClobbers dst) s r.final.data ++
+      (if r.writes.isEmpty then [] else ["a store was executed"]) ++
+      (if r.final.data.dmem == s.dmem then [] else ["memory changed"]) ++
+      alignProblems r).map (s!"{name}: " ++ ·)
+
+/-- A random state for the register-result blocks: random registers, NZCV and `tpidr_el0`, `sp`
+aligned, memory filled around `sp` and around `x0`. -/
+def resultState : G MachineData := do
+  let mut regs : Reg64s := {}
+  for r in xregs do regs := regs.setXReg r (← rand).toBitVec
+  regs := { regs with SP := ((← rand) &&& 0x0000_7fff_ffff_fff0) + 0x10000 }
+  let m ← fill {} (regs.SP - 128) 256
+  let m ← fill m (regs.getXReg .X0 - 64) 128
+  return { regs, status := ← randFlags, tpidrEL0 := ← rand, dmem := m }
+
+def resultRuns (n : Nat) : G (List String) := do
+  let mut out : List String := []
+  for _ in [0:n] do
+    let s ← resultState
+    let d := xreg (← below 31)
+    let a ← if (← below 4) == 0 then pure d else pure (xreg (← below 31))
+    let b ← if (← below 4) == 0 then pure a else pure (xreg (← below 31))
+    let cc := Select.allCondCodes.getD (← below 16) .AL
+    let v ← rand
+    for (name, p) in resultBlocks d a b cc v do
+      out := out ++ resultProblems name p d s
+  return out.take 20
+
+/-- Broken register-result blocks: each must be reported on some state. -/
+def resultNegatives : G (List (String × Bool)) := do
+  let mut hits : Array Bool := #[false, false, false]
+  for _ in [0:6] do
+    let s ← resultState
+    let other : XReg := .X9
+    let d : XReg := .X3
+    -- a `bswap` that also writes another register
+    let bad₁ := Builtin.bswapProg .w32 d .X4 ++ [addImm (xs other) (xs other) 1]
+    -- a `csel` that sets the flags (`cmp` before it)
+    let bad₂ := [Emit.ins (.SUBS_e (.low .XZR .W64) (.low (.reg .X4) .W64)
+      (.imm ⟨.int64 1, .S0⟩))] ++ Select.gprProg .EQ .W64 d .X4
+    -- a `movImm` that stores its register below `sp`
+    let bad₃ := Const.movImmProg .W64 d 5#64 ++ [strSp d 0]
+    hits := #[hits[0]! || !(resultProblems "" bad₁ d s).isEmpty,
+      hits[1]! || !(resultProblems "" bad₂ d s).isEmpty,
+      hits[2]! || !(resultProblems "" bad₃ d s).isEmpty]
+  return [("bswap writing another register", hits[0]!), ("csel setting the flags", hits[1]!),
+    ("movImm storing its register", hits[2]!)]
+
 def statesPerConfig : IO Nat := do
   return ((← IO.getEnv "LXA_BLOCK_STATES").bind String.toNat?).getD 300
 
@@ -788,6 +864,14 @@ def run : StateT (Array String) IO Unit := do
       failures := failures.push s!"a64 block invariants: no va_start executed at {k}"
   if 2 * rejected > n then
     failures := failures.push s!"a64 block invariants: {rejected} of {n} random configurations rejected"
+  let ((resultFails, resultNeg), seed') := (do
+    let f ← resultRuns n
+    let ng ← resultNegatives
+    return (f, ng)).run seed
+  seed := seed'
+  for p in resultFails do failures := failures.push s!"a64 block invariants: {p}"
+  for (name, hit) in resultNeg do
+    unless hit do failures := failures.push s!"a64 block invariants: negative test not detected: {name}"
   let (neg, _) := negatives.run seed
   for (name, hit) in neg do
     unless hit do failures := failures.push s!"a64 block invariants: negative test not detected: {name}"
