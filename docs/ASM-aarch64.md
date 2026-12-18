@@ -1811,8 +1811,8 @@ and milestone 20 to the atomic and TLS ones. `BLR_tlsdesc` and the literal loads
 | Module | Classes |
 |---|---|
 | `AArch64Asm.Decode.Inverse.Bits` | the bit-level lemmas: fields of a word, mask tests and the decoder's dispatch, immediates, the operand decoders' inverses |
-| `AArch64Asm.Decode.Inverse.Resolve` | bytes, resolution of a word and its fixup, one lemma per relocation kind, `normalise` under success, the shared PC-relative branch |
-| `AArch64Asm.Decode.Inverse.DataImm` | PC-relative addressing, add/subtract (with `:lo12:`), logical and move-wide immediates, bitfield, extract |
+| `AArch64Asm.Decode.Inverse.Resolve` | bytes, resolution of a word and its fixup, one lemma per instruction relocation kind (not the data relocations `ABS32`, `ABS64`, `PREL32`, `PREL64`), `normalise` under success, the shared PC-relative branch |
+| `AArch64Asm.Decode.Inverse.DataImm` | PC-relative addressing, add/subtract (`:lo12:` only in an `add` immediate without `lsl #12`), logical and move-wide immediates, bitfield, extract |
 | `AArch64Asm.Decode.Inverse.DataReg` | logical and add/subtract (shifted and extended register), with carry, conditional compare and select, 1, 2 and 3 source |
 | `AArch64Asm.Decode.Inverse.LoadStore` | single loads and stores in every addressing form (unsigned offset, with `:lo12:` at every access size and `:got_lo12:` in a 64-bit `ldr`; pre- and post-index; register offset), unscaled, pairs, `ldpsw`, `prfm` |
 | `AArch64Asm.Decode.Inverse.Branch` | branches, `cbz`/`tbz`, branch register, hints, BTI, PAC, `mrs`, `brk`, `udf` |

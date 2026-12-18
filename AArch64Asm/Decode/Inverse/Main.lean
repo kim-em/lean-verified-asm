@@ -50,8 +50,8 @@ resolved word decodes to `normalise` of the instruction: the four class proofs, 
 It holds for every arm of `encodeOp`, but for three only vacuously, because the encoder refuses
 them whatever their operands: `BLR_tlsdesc` (TLS descriptors, milestone 20) and the literal
 loads, `LDR` and `LDRSW` of a `.lit` (decision D6). Every other arm accepts some instructions,
-and the instances at the end of this file and of each class file instantiate it on known
-words. -/
+and the instances at the end of this file, of the `Branch`, `DataImm` and `LoadStore` class
+files, and (for `DataReg`) in `tests/A64DecodeTests.lean` instantiate it on known words. -/
 theorem encodeOp_inverse {w : RegWidth} {op : Operation w} {f : Fragment RelocKind}
     {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8} (h : encodeOp op = .ok f)
     (hr : f.resolveWith (withGot L G) pc = .ok bs) :
