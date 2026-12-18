@@ -14,12 +14,14 @@ every form is run once in Kraken's executable semantics (`Executable.step` of a 
 program at the synthetic layout `Program.fakeLayout`, then `Effects.run`) from pseudo-random
 states, and the result must be the lemma's conclusion, computed from the formula the lemma
 states: registers of both widths, `sp` and `xzr` operands, every shift and extension, the three
-indexings of `ldp`/`stp`, bases in a general register and in `sp`, and both outcomes of every
+indexings of `ldr`/`str`, their B/H forms and `ldp`/`stp`, bases in a general register and in `sp`, and both outcomes of every
 conditional branch. Loads read memory filled with random bytes around the base; their lemmas'
 bytes `bs` are read from it (`Mem.loadBytes`). A `brk` must raise Kraken's breakpoint with its
 immediate. The `Step.*` theorems themselves are also applied to concrete programs (`progA_run`,
-`progB_run`), their premises discharged, so that a lemma with an unsatisfiable premise or a wrong
-conclusion does not build.
+`progB_run`, `progC_run`: loads, a pair store with post-index writeback, a taken `cbnz` to a
+label), their premises discharged, so that a lemma with an unsatisfiable premise or a wrong
+conclusion does not build; `relTable_entry_two` reads a relative jump table's entry 2 from its
+`PREL32` fixup's range premise.
 
 `AArch64Asm.Aligned`'s syntactic check is tested in the same way: random instructions, among them
 every kind that may write `sp`; each whose check says it does not write `sp` (`writesSp` false)
@@ -264,38 +266,48 @@ def loadStore : G (List String) := do
   let base ← randBase
   let b ← randBaseReg
   let c : Int64 := .ofInt ((← below 192 : Nat) - 96 : Int)
+  -- The immediate forms take an offset, a pre- or a post-index; the unscaled ones an offset.
+  let i ← pick [none, some Index.Pre, some .Post]
   let dst ← randZr w
   let src ← randZr w
   let dst32 ← randZr .W32
   let src32 ← randZr .W32
   let s := setBase (← randState base) b base
   let a := s.regs.getRegOrSp64 b + c.toBitVec
-  let m : AddrExpr := ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩
+  let ai := immAddr s.regs b c i
+  let wb := immWb s.regs b c i
+  let m : AddrExpr := ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩
   let u : UnscaledAddrExpr := ⟨.low b .W64, .int64 c⟩
-  let ld (bs : List UInt8) (r : RegOrZr w) : MachineData :=
-    { s with regs := s.regs.setRegOrZr r (BitVec.ofInt w.bits (Int.ofBytes bs)) }
-  let ld8 (bs : List UInt8) : MachineData :=
-    { s with regs := s.regs.setRegOrZr dst32 ((BitVec.ofInt 8 (Int.ofBytes bs)).setWidth 32) }
-  let ld16 (bs : List UInt8) : MachineData :=
-    { s with regs := s.regs.setRegOrZr dst32 ((BitVec.ofInt 16 (Int.ofBytes bs)).setWidth 32) }
-  let st : MachineData :=
-    { s with dmem := Mem.storeInt s.dmem a w.bytes (s.regs.getRegOrZr src).toInt }
-  let st8 : MachineData :=
-    { s with dmem := Mem.storeInt s.dmem a 1 ((s.regs.getRegOrZr src32).setWidth 8).toInt }
-  let st16 : MachineData :=
-    { s with dmem := Mem.storeInt s.dmem a 2 ((s.regs.getRegOrZr src32).setWidth 16).toInt }
-  return check "ldr" ⟨w, .LDR dst (.addr m)⟩ s (fun e => (ld (bytesAt s.dmem a w.bytes) dst, fall e)) ++
-    check "ldrb" ⟨.W32, .LDRB dst32 m⟩ s (fun e => (ld8 (bytesAt s.dmem a 1), fall e)) ++
-    check "ldrh" ⟨.W32, .LDRH dst32 m⟩ s (fun e => (ld16 (bytesAt s.dmem a 2), fall e)) ++
-    check "str" ⟨w, .STR src m⟩ s (fun e => (st, fall e)) ++
-    check "strb" ⟨.W32, .STRB src32 m⟩ s (fun e => (st8, fall e)) ++
-    check "strh" ⟨.W32, .STRH src32 m⟩ s (fun e => (st16, fall e)) ++
-    check "ldur" ⟨w, .LDUR dst u⟩ s (fun e => (ld (bytesAt s.dmem a w.bytes) dst, fall e)) ++
-    check "ldurb" ⟨.W32, .LDURB dst32 u⟩ s (fun e => (ld8 (bytesAt s.dmem a 1), fall e)) ++
-    check "ldurh" ⟨.W32, .LDURH dst32 u⟩ s (fun e => (ld16 (bytesAt s.dmem a 2), fall e)) ++
-    check "stur" ⟨w, .STUR src u⟩ s (fun e => (st, fall e)) ++
-    check "sturb" ⟨.W32, .STURB src32 u⟩ s (fun e => (st8, fall e)) ++
-    check "sturh" ⟨.W32, .STURH src32 u⟩ s (fun e => (st16, fall e))
+  let ld (rs : Reg64s) (bs : List UInt8) (r : RegOrZr w) : MachineData :=
+    { s with regs := rs.setRegOrZr r (BitVec.ofInt w.bits (Int.ofBytes bs)) }
+  let ld8 (rs : Reg64s) (bs : List UInt8) : MachineData :=
+    { s with regs := rs.setRegOrZr dst32 ((BitVec.ofInt 8 (Int.ofBytes bs)).setWidth 32) }
+  let ld16 (rs : Reg64s) (bs : List UInt8) : MachineData :=
+    { s with regs := rs.setRegOrZr dst32 ((BitVec.ofInt 16 (Int.ofBytes bs)).setWidth 32) }
+  let st (rs : Reg64s) (x : BitVec 64) : MachineData :=
+    { s with regs := rs, dmem := Mem.storeInt s.dmem x w.bytes (s.regs.getRegOrZr src).toInt }
+  let st8 (rs : Reg64s) (x : BitVec 64) : MachineData :=
+    { s with regs := rs,
+             dmem := Mem.storeInt s.dmem x 1 ((s.regs.getRegOrZr src32).setWidth 8).toInt }
+  let st16 (rs : Reg64s) (x : BitVec 64) : MachineData :=
+    { s with regs := rs,
+             dmem := Mem.storeInt s.dmem x 2 ((s.regs.getRegOrZr src32).setWidth 16).toInt }
+  let ix := reprStr i
+  return check s!"ldr ({ix})" ⟨w, .LDR dst (.addr m)⟩ s
+      (fun e => (ld wb (bytesAt s.dmem ai w.bytes) dst, fall e)) ++
+    check s!"ldrb ({ix})" ⟨.W32, .LDRB dst32 m⟩ s
+      (fun e => (ld8 wb (bytesAt s.dmem ai 1), fall e)) ++
+    check s!"ldrh ({ix})" ⟨.W32, .LDRH dst32 m⟩ s
+      (fun e => (ld16 wb (bytesAt s.dmem ai 2), fall e)) ++
+    check s!"str ({ix})" ⟨w, .STR src m⟩ s (fun e => (st wb ai, fall e)) ++
+    check s!"strb ({ix})" ⟨.W32, .STRB src32 m⟩ s (fun e => (st8 wb ai, fall e)) ++
+    check s!"strh ({ix})" ⟨.W32, .STRH src32 m⟩ s (fun e => (st16 wb ai, fall e)) ++
+    check "ldur" ⟨w, .LDUR dst u⟩ s (fun e => (ld s.regs (bytesAt s.dmem a w.bytes) dst, fall e)) ++
+    check "ldurb" ⟨.W32, .LDURB dst32 u⟩ s (fun e => (ld8 s.regs (bytesAt s.dmem a 1), fall e)) ++
+    check "ldurh" ⟨.W32, .LDURH dst32 u⟩ s (fun e => (ld16 s.regs (bytesAt s.dmem a 2), fall e)) ++
+    check "stur" ⟨w, .STUR src u⟩ s (fun e => (st s.regs a, fall e)) ++
+    check "sturb" ⟨.W32, .STURB src32 u⟩ s (fun e => (st8 s.regs a, fall e)) ++
+    check "sturh" ⟨.W32, .STURH src32 u⟩ s (fun e => (st16 s.regs a, fall e))
 
 def ldrswReg : G (List String) := do
   let base ← randBase
@@ -470,8 +482,8 @@ def keepsSpBFailures : List String :=
 The runtime cases compare the semantics with each lemma's formula; here the `Step.*` theorems
 themselves are applied to concrete programs, their premises discharged and their conclusions
 carried to a concrete final state, so a lemma with an unsatisfiable premise or a wrong
-conclusion fails to build. The steps are at nonzero indices, and the loads read memory framed off
-by the separation premise. -/
+conclusion fails to build. The steps are at nonzero indices, the loads read memory framed off
+by the separation premise, and the stores' bytes are checked in separation form. -/
 
 open Std.ExtHashMap in
 /-- `movz x0, #7; ldr x1, [x2, #8]; cmp x1, #5; lsl w3, w0, #16`. -/
@@ -533,6 +545,81 @@ theorem progB_run (R : SymbolResolver) [Kraken.WellFormedLayout progB] (s : Mach
   refine .done _ ⟨rfl, ?_, ?_, rfl⟩
   · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
   · simp [getXReg_setXReg_self]
+
+open Std.ExtHashMap in
+/-- `cbnz x0, L; brk #0; L: stp x3, x4, [x5], #16`: a taken branch to a label, then a pair store
+with post-index writeback. -/
+def progC : Kraken.AArch64.Program :=
+  [.instr ⟨.W64, .CBNZ (.low (.reg .X0) .W64) (.label "L")⟩,
+   .instr ⟨.W64, .BRK 0⟩,
+   .label "L",
+   .instr ⟨.W64, .STP (.low (.reg .X3) .W64) (.low (.reg .X4) .W64)
+     ⟨.low (.reg .X5) .W64, .imm ⟨.int64 16, some .Post⟩⟩⟩]
+
+open Std.ExtHashMap in
+/-- The branch lands on `L` (not the `brk`, which has no step), and the store writes `x3` at the
+old `x5` and `x4` after it, and advances `x5` by 16. -/
+theorem progC_run (R : SymbolResolver) [Kraken.WellFormedLayout progC] (s : MachineData)
+    (bs bs₂ : List UInt8) (hl : bs.length = 8) (hl₂ : bs₂.length = 8)
+    (hx : s.regs.getXReg .X0 ≠ 0)
+    (hd : s.dmem = (bs ++ bs₂).At (s.regs.getXReg .X5).toBitVec) :
+    Step.Run R progC (fun st => st.pc = progC.toExecutable.addrOf 4 ∧
+      st.data.regs.getXReg .X5 = s.regs.getXReg .X5 + 16 ∧
+      st.data.dmem =⋆
+        Eq ((Int.toBytes 8 (s.regs.getXReg .X3).toBitVec.toInt).At
+          (s.regs.getXReg .X5).toBitVec) ⋆
+        Eq ((Int.toBytes 8 (s.regs.getXReg .X4).toBitVec.toInt).At
+          ((s.regs.getXReg .X5).toBitVec + 8#64)) ⋆ emp)
+      ⟨s, progC.toExecutable.addrOf 0⟩ := by
+  have key : (Eq (bs.At (s.regs.getXReg .X5).toBitVec) ⋆
+      Eq (bs₂.At ((s.regs.getXReg .X5).toBitVec + 8#64)) ⋆ emp) s.dmem := by
+    rw [sep_emp]
+    have h := (Mem.At_append_sep bs bs₂ (s.regs.getXReg .X5).toBitVec
+      (by simp [hl, hl₂])).symm ▸ hd.symm
+    rw [hl] at h
+    exact h
+  refine Step.cbnz (k := 0) rfl (fun _ => ?_) (fun h => absurd ?_ hx)
+  · have ht : Step.target R progC 0 (.label "L") = progC.toExecutable.addrOf 2 := by
+      simp only [Step.target, evalBranchTarget_label]
+      exact Kraken.Labels.label!_of_label? (Kraken.label?_eq_some_addrOf (p := progC)
+        (lbl := "L") rfl)
+    rw [ht]
+    refine Step.label (k := 2) rfl ?_
+    refine Step.stp (k := 3) (bs := bs) (bs₂ := bs₂) (Rest := emp) rfl (fun h => nomatch h)
+      (by simpa using key) hl hl₂ ?_
+    refine .done _ ⟨rfl, ?_, ?_⟩
+    · dsimp only
+      simp only [immWb_some, setRegOrSp64_reg, getRegOrSp64_reg, getXReg_setXReg_self]
+      rfl
+    · have e3 : s.regs.getRegOrZr (.low (.reg .X3) .W64) = (s.regs.getXReg .X3).toBitVec := by
+        simp
+      have e4 : s.regs.getRegOrZr (.low (.reg .X4) .W64) = (s.regs.getXReg .X4).toBitVec := by
+        simp
+      dsimp only
+      simp only [immAddr_post, getRegOrSp64_reg, e3, e4]
+      exact Interp.storeInt_sep₂ key hl hl₂ _ _
+  · have e0 : s.regs.getRegOrZr (.low (.reg .X0) .W64) = (s.regs.getXReg .X0).toBitVec := by
+      simp
+    rw [e0] at h
+    exact UInt64.toBitVec_inj.1 h
+
+/-- **A relative jump table's entry 2**, from its `PREL32` fixup's range premise (target
+`c + 8`, place `t + 8`: the addend not yet cancelled): the image holds `c - t` at `t + 8`, and
+`ldrsw` reads it back. -/
+theorem relTable_entry_two (A : Kraken.Label → Int64) (c t : Int) (hc : A "c" = Int64.ofInt c)
+    {R : Mem 64 → Prop} {m : Mem 64}
+    (h : m =⋆ DataImage A ((relTable ["a", "b", "c"]).map (.word 4 ·)) (Int64.ofInt t) ⋆ R)
+    (hR : Encode.RelocKind.prel32.InRange (c + 4 * 2) (t + 4 * 2)) :
+    (∃ R', m =⋆ Eq ((Int.toBytes 4 (A "c" - Int64.ofInt t).toInt).At
+        (Int64.ofInt t + 8).toBitVec) ⋆ R') ∧
+      BitVec.signExtend 64 (BitVec.ofInt 32
+        (Int.ofBytes (Int.toBytes 4 (A "c" - Int64.ofInt t).toInt))) =
+        (A "c" - Int64.ofInt t).toBitVec := by
+  have hf : Prel32Fits (A "c") (Int64.ofInt t) := by
+    rw [hc]; exact Prel32Fits.of_entry hR
+  refine ⟨?_, Prel32Fits.ldrsw hf⟩
+  have := DataImage.relTable_entry A (cs := ["a", "b", "c"]) (i := 2) (by simp) h
+  exact this
 
 /-! ## The driver -/
 

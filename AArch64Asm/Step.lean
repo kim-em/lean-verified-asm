@@ -33,10 +33,12 @@ chain with `refine Step.add_imm hk ?_`.
   `rbit`, `rev`, `rev16`, `csel`; `subs` and `cmp` (immediate and shifted register) with the
   flags they set (`subs_c`: the carry is the unsigned `b ≤ a` that `b.hs` tests); `ubfm` and
   its `lsl` alias (`evalUBFM_lsl`);
-* loads and stores at 1, 2, 4 and 8 bytes, with an immediate offset (`ldr`, `str` and the
-  B/H forms) or unscaled (`ldur`, `stur` and the B/H forms), through any base, `sp` included;
-  `ldrsw` with a register offset; `ldp`/`stp` with an offset, pre- or post-index;
-* branches: `b`, `b.cond`, `cbz`, `cbnz` (to any target expression, a label included), `br`;
+* loads and stores at 1, 2, 4 and 8 bytes, with an immediate offset, pre- or post-index
+  (`ldr`, `str` and the B/H forms) or unscaled (`ldur`, `stur` and the B/H forms), through any
+  base, `sp` included; `ldrsw` with a register offset; `ldp`/`stp` with an offset, pre- or
+  post-index;
+* branches: `b`, `b.cond`, `cbz`, `cbnz` (to any target expression, a label included), `br`,
+  and the label a branch lands on (`Step.label`);
   and `brk`, whose effect is Kraken's `.breakpoint`, for which no step exists (`Step.brk_stuck`,
   `Step.eventually_of_brk`).
 
@@ -268,28 +270,30 @@ theorem eval_imm (b : XRegOrSp) (c : Int64) (i : Option Index) :
     simp [AddrExpr.eval, ConstExpr.interp!, hb, immAddr, immWb, Reg64s.setRegOrSp,
       BitVec.signed, BitVec.ofInt_toInt, ofInt_toInt_add]
 
-/-- An immediate-offset load (no writeback). -/
-theorem interpLoad_imm {w : MemWidth} (b : XRegOrSp) (c : Int64)
+/-- An immediate-offset load, with an offset or pre- or post-index: the bytes at `immAddr`,
+returned in the state after the writeback (`immWb`). -/
+theorem interpLoad_imm {w : MemWidth} (b : XRegOrSp) (c : Int64) (i : Option Index)
     (ret : w.type → MachineData → Effects) (hsp : b = .SP → SpAligned s) (bs : List UInt8)
-    (Rest : DataMem → Prop) (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+    (Rest : DataMem → Prop) (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@AddrExpr.interpLoad L R w ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩ s q ret).All P =
-      (ret (.ofInt w.bits (Int.ofBytes bs)) s).All P := by
+    (@AddrExpr.interpLoad L R w ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩ s q ret).All P =
+      (ret (.ofInt w.bits (Int.ofBytes bs)) { s with regs := immWb s.regs b c i }).All P := by
   simp only [AddrExpr.interpLoad]
   rw [checkSPAlignment_ok (fun h => hsp (by cases h; rfl)), eval_imm]
-  exact load_eq _ ret bs Rest hm hl
+  exact load_eq (s := { s with regs := immWb s.regs b c i }) _ ret bs Rest hm hl
 
-/-- An immediate-offset store (no writeback). -/
-theorem interpStore_imm {w : MemWidth} (b : XRegOrSp) (c : Int64) (v : w.type)
-    (ret : MachineData → Effects) (hsp : b = .SP → SpAligned s) (bs : List UInt8)
-    (Rest : DataMem → Prop) (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+/-- An immediate-offset store, with an offset or pre- or post-index: the bytes at `immAddr`,
+after the writeback (`immWb`). -/
+theorem interpStore_imm {w : MemWidth} (b : XRegOrSp) (c : Int64) (i : Option Index)
+    (v : w.type) (ret : MachineData → Effects) (hsp : b = .SP → SpAligned s) (bs : List UInt8)
+    (Rest : DataMem → Prop) (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@AddrExpr.interpStore L R w ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩ s q v ret).All P =
-      (ret { s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec) w.bytes
-        v.toInt) }).All P := by
+    (@AddrExpr.interpStore L R w ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩ s q v ret).All P =
+      (ret { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
+        (immAddr s.regs b c i) w.bytes v.toInt) }).All P := by
   simp only [AddrExpr.interpStore]
   rw [checkSPAlignment_ok (fun h => hsp (by cases h; rfl)), eval_imm]
-  exact store_eq _ v ret bs Rest hm hl
+  exact store_eq (s := { s with regs := immWb s.regs b c i }) _ v ret bs Rest hm hl
 
 /-- An unscaled load (`ldur`). -/
 theorem unscaledLoad {w : MemWidth} (b : XRegOrSp) (c : Int64)
@@ -496,68 +500,79 @@ end
 section
 variable {w : RegWidth} {b : XRegOrSp} {c : Int64} {bs : List UInt8} {Rest : DataMem → Prop}
 
-/-- `ldr` (4 or 8 bytes, by the width) with an immediate offset. -/
-theorem ldr (dst : RegOrZr w) (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+/-- `ldr` (4 or 8 bytes, by the width) with an immediate offset, pre- or post-index: the bytes
+at `immAddr`, after the writeback (`immWb`). -/
+theorem ldr (dst : RegOrZr w) (i : Option Index)
+    (hsp : b = .SP → SpAligned s)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .LDR dst (.addr ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩)⟩)
+    (@Directive.interp L R (.instr ⟨w, .LDR dst (.addr ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩)⟩)
         s q next jmp).All P =
-      (next { s with regs := (s.regs.setRegOrZr dst
+      (next { s with regs := ((immWb s.regs b c i).setRegOrZr dst
         (BitVec.ofInt w.bits (Int.ofBytes bs))) }).All P :=
-  interpLoad_imm (w := (w : MemWidth)) b c _ hsp bs Rest hm hl
+  interpLoad_imm (w := (w : MemWidth)) b c i _ hsp bs Rest hm hl
 
 /-- `ldrb` (zero-extended to 32 bits, then by the write to 64). -/
-theorem ldrb (dst : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+theorem ldrb (dst : RegOrZr .W32) (i : Option Index)
+    (hsp : b = .SP → SpAligned s)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDRB dst ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩)
+    (@Directive.interp L R (.instr ⟨.W32, .LDRB dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
-      (next { s with regs := (s.regs.setRegOrZr dst
+      (next { s with regs := ((immWb s.regs b c i).setRegOrZr dst
         ((BitVec.ofInt 8 (Int.ofBytes bs)).setWidth 32)) }).All P :=
-  interpLoad_imm (w := .W8) b c _ hsp bs Rest hm hl
+  interpLoad_imm (w := .W8) b c i _ hsp bs Rest hm hl
 
 /-- `ldrh` (zero-extended). -/
-theorem ldrh (dst : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+theorem ldrh (dst : RegOrZr .W32) (i : Option Index)
+    (hsp : b = .SP → SpAligned s)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .LDRH dst ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩)
+    (@Directive.interp L R (.instr ⟨.W32, .LDRH dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
-      (next { s with regs := (s.regs.setRegOrZr dst
+      (next { s with regs := ((immWb s.regs b c i).setRegOrZr dst
         ((BitVec.ofInt 16 (Int.ofBytes bs)).setWidth 32)) }).All P :=
-  interpLoad_imm (w := .W16) b c _ hsp bs Rest hm hl
+  interpLoad_imm (w := .W16) b c i _ hsp bs Rest hm hl
 
-/-- `str` (4 or 8 bytes) with an immediate offset. -/
-theorem str (src : RegOrZr w) (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+/-- `str` (4 or 8 bytes) with an immediate offset, pre- or post-index: the bytes at `immAddr`, after
+the writeback (`immWb`). -/
+theorem str (src : RegOrZr w) (i : Option Index)
+    (hsp : b = .SP → SpAligned s)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes) :
-    (@Directive.interp L R (.instr ⟨w, .STR src ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩)
+    (@Directive.interp L R (.instr ⟨w, .STR src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
-      (next { s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec) w.bytes
+      (next { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
+        (immAddr s.regs b c i) w.bytes
         (s.regs.getRegOrZr src).toInt) }).All P :=
-  interpStore_imm (w := (w : MemWidth)) b c _ _ hsp bs Rest hm hl
+  interpStore_imm (w := (w : MemWidth)) b c i _ _ hsp bs Rest hm hl
 
 /-- `strb`: the low byte. -/
-theorem strb (src : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+theorem strb (src : RegOrZr .W32) (i : Option Index)
+    (hsp : b = .SP → SpAligned s)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 1) :
-    (@Directive.interp L R (.instr ⟨.W32, .STRB src ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩)
+    (@Directive.interp L R (.instr ⟨.W32, .STRB src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
-      (next { s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec) 1
+      (next { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
+        (immAddr s.regs b c i) 1
         ((s.regs.getRegOrZr src).setWidth 8).toInt) }).All P := by
-  have := interpStore_imm (L := L) (R := R) (q := q) (P := P) (w := .W8) b c
+  have := interpStore_imm (L := L) (R := R) (q := q) (P := P) (w := .W8) b c i
     ((s.regs.getRegOrZr src).take 8) next hsp bs Rest hm hl
   simpa [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All, BitVec.take,
     extractLsb'_zero_eq_setWidth] using this
 
 /-- `strh`: the low halfword. -/
-theorem strh (src : RegOrZr .W32) (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+theorem strh (src : RegOrZr .W32) (i : Option Index)
+    (hsp : b = .SP → SpAligned s)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 2) :
-    (@Directive.interp L R (.instr ⟨.W32, .STRH src ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩)
+    (@Directive.interp L R (.instr ⟨.W32, .STRH src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩)
         s q next jmp).All P =
-      (next { s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec) 2
+      (next { s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
+        (immAddr s.regs b c i) 2
         ((s.regs.getRegOrZr src).setWidth 16).toInt) }).All P := by
-  have := interpStore_imm (L := L) (R := R) (q := q) (P := P) (w := .W16) b c
+  have := interpStore_imm (L := L) (R := R) (q := q) (P := P) (w := .W16) b c i
     ((s.regs.getRegOrZr src).take 16) next hsp bs Rest hm hl
   simpa [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All, BitVec.take,
     extractLsb'_zero_eq_setWidth] using this
@@ -764,6 +779,12 @@ theorem jump {d : Directive} (hk : p[k]? = some d) {a : Int64} {s' : MachineData
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
   step_at_withResolver R hk (by rw [hd]; exact h)
 
+/-- **A label** (where a branch to it lands): no effect. -/
+theorem label {l : Kraken.Label} (hk : p[k]? = some (.label l))
+    (h : Run R p post ⟨s, p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  next hk (fun _ _ _ => rfl) h
+
 /-- The value of a branch target at directive `k` (`label! l` for a label `l`:
 `evalBranchTarget_label`). -/
 abbrev target (R : SymbolResolver) (p : Kraken.AArch64.Program) [Kraken.Layout p] (k : Nat)
@@ -959,65 +980,68 @@ end
 section
 variable {w : RegWidth} {b : XRegOrSp} {c : Int64} {bs : List UInt8} {Rest : DataMem → Prop}
 
-theorem ldr {dst : RegOrZr w}
-    (hk : p[k]? = some (.instr ⟨w, .LDR dst (.addr ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩)⟩))
+theorem ldr {dst : RegOrZr w} {i : Option Index}
+    (hk : p[k]? = some (.instr ⟨w, .LDR dst (.addr ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩)⟩))
     (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes)
-    (h : Run R p post ⟨{ s with regs := (s.regs.setRegOrZr dst
+    (h : Run R p post ⟨{ s with regs := ((immWb s.regs b c i).setRegOrZr dst
       (BitVec.ofInt w.bits (Int.ofBytes bs))) }, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  next hk (fun _ _ _ => Interp.ldr dst hsp hm hl) h
+  next hk (fun _ _ _ => Interp.ldr dst i hsp hm hl) h
 
-theorem ldrb {dst : RegOrZr .W32}
-    (hk : p[k]? = some (.instr ⟨.W32, .LDRB dst ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩))
+theorem ldrb {dst : RegOrZr .W32} {i : Option Index}
+    (hk : p[k]? = some (.instr ⟨.W32, .LDRB dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩))
     (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 1)
-    (h : Run R p post ⟨{ s with regs := (s.regs.setRegOrZr dst
+    (h : Run R p post ⟨{ s with regs := ((immWb s.regs b c i).setRegOrZr dst
       ((BitVec.ofInt 8 (Int.ofBytes bs)).setWidth 32)) }, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  next hk (fun _ _ _ => Interp.ldrb dst hsp hm hl) h
+  next hk (fun _ _ _ => Interp.ldrb dst i hsp hm hl) h
 
-theorem ldrh {dst : RegOrZr .W32}
-    (hk : p[k]? = some (.instr ⟨.W32, .LDRH dst ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩))
+theorem ldrh {dst : RegOrZr .W32} {i : Option Index}
+    (hk : p[k]? = some (.instr ⟨.W32, .LDRH dst ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩))
     (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 2)
-    (h : Run R p post ⟨{ s with regs := (s.regs.setRegOrZr dst
+    (h : Run R p post ⟨{ s with regs := ((immWb s.regs b c i).setRegOrZr dst
       ((BitVec.ofInt 16 (Int.ofBytes bs)).setWidth 32)) }, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  next hk (fun _ _ _ => Interp.ldrh dst hsp hm hl) h
+  next hk (fun _ _ _ => Interp.ldrh dst i hsp hm hl) h
 
-theorem str {src : RegOrZr w}
-    (hk : p[k]? = some (.instr ⟨w, .STR src ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩))
+theorem str {src : RegOrZr w} {i : Option Index}
+    (hk : p[k]? = some (.instr ⟨w, .STR src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩))
     (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = w.bytes)
-    (h : Run R p post ⟨{ s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec)
-      w.bytes (s.regs.getRegOrZr src).toInt) }, p.toExecutable.addrOf (k + 1)⟩) :
+    (h : Run R p post ⟨{ s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
+      (immAddr s.regs b c i) w.bytes (s.regs.getRegOrZr src).toInt) },
+      p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  next hk (fun _ _ _ => Interp.str src hsp hm hl) h
+  next hk (fun _ _ _ => Interp.str src i hsp hm hl) h
 
-theorem strb {src : RegOrZr .W32}
-    (hk : p[k]? = some (.instr ⟨.W32, .STRB src ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩))
+theorem strb {src : RegOrZr .W32} {i : Option Index}
+    (hk : p[k]? = some (.instr ⟨.W32, .STRB src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩))
     (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 1)
-    (h : Run R p post ⟨{ s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec)
-      1 ((s.regs.getRegOrZr src).setWidth 8).toInt) }, p.toExecutable.addrOf (k + 1)⟩) :
+    (h : Run R p post ⟨{ s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
+      (immAddr s.regs b c i) 1 ((s.regs.getRegOrZr src).setWidth 8).toInt) },
+      p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  next hk (fun _ _ _ => Interp.strb src hsp hm hl) h
+  next hk (fun _ _ _ => Interp.strb src i hsp hm hl) h
 
-theorem strh {src : RegOrZr .W32}
-    (hk : p[k]? = some (.instr ⟨.W32, .STRH src ⟨.low b .W64, .imm ⟨.int64 c, none⟩⟩⟩))
+theorem strh {src : RegOrZr .W32} {i : Option Index}
+    (hk : p[k]? = some (.instr ⟨.W32, .STRH src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩))
     (hsp : b = .SP → SpAligned s)
-    (hm : s.dmem =⋆ Eq (bs.At (s.regs.getRegOrSp64 b + c.toBitVec)) ⋆ Rest)
+    (hm : s.dmem =⋆ Eq (bs.At (immAddr s.regs b c i)) ⋆ Rest)
     (hl : bs.length = 2)
-    (h : Run R p post ⟨{ s with dmem := (Mem.storeInt s.dmem (s.regs.getRegOrSp64 b + c.toBitVec)
-      2 ((s.regs.getRegOrZr src).setWidth 16).toInt) }, p.toExecutable.addrOf (k + 1)⟩) :
+    (h : Run R p post ⟨{ s with regs := immWb s.regs b c i, dmem := (Mem.storeInt s.dmem
+      (immAddr s.regs b c i) 2 ((s.regs.getRegOrZr src).setWidth 16).toInt) },
+      p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  next hk (fun _ _ _ => Interp.strh src hsp hm hl) h
+  next hk (fun _ _ _ => Interp.strh src i hsp hm hl) h
 
 theorem ldur {dst : RegOrZr w}
     (hk : p[k]? = some (.instr ⟨w, .LDUR dst ⟨.low b .W64, .int64 c⟩⟩))

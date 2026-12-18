@@ -52,7 +52,9 @@ condition (`adrpFits_iff_inRange`, `prel32Fits_iff_inRange`), for the `Int` addr
 `Int64`s are (`Int64.ofInt`). The range is a *premise* of the range theorem
 (`CheckedProgram.relocs_ok`'s `hR`), not something checking guarantees at a placement: these
 equivalences transfer a range fact proved for the actual addresses, such as one from the
-feasibility bounds below.
+feasibility bounds below. For entry `i` of a relative table the premise is at target
+`case + 4 i` and place `table + 4 i`, and `Prel32Fits.of_entry` cancels the addend
+(`prel32_inRange_entry`).
 The unbounded differences of the addresses' `toNat`s, which the feasibility theorem
 (`AArch64Asm.Feasibility.JumpTable`) bounds, imply them (`Prel32Fits.of_toNat`). The semantic use
 of `Prel32Fits` is `Prel32Fits.ldrsw`: `ldrsw` reads the word back as `target - place`.
@@ -426,6 +428,23 @@ theorem prel32Fits_iff_inRange (t p : Int) :
     rw [← Int64.ofInt_sub, Int64.toInt_ofInt]
   simp only [Prel32Fits, RelocKind.InRange, RelocKind.Fits, RelocKind.value, RelocKind.pcrel, h,
     ite_true]
+
+open AArch64Asm.Encode in
+/-- **The `PREL32` fixup of a relative jump-table entry.** Entry `i`'s word `case + 4 i - .` sits
+at `table + 4 i`, so its relocation's range premise is at target `case + 4 i` and place
+`table + 4 i`; the addend cancels against the place (the relocation side of
+`wordValue_pcRel_entry`). -/
+theorem prel32_inRange_entry (c t k : Int) :
+    RelocKind.prel32.InRange (c + k) (t + k) ↔ RelocKind.prel32.InRange c t := by
+  simp only [RelocKind.InRange, RelocKind.Fits, RelocKind.value, RelocKind.pcrel, ite_true,
+    show c + k - (t + k) = c - t by omega]
+
+open AArch64Asm.Encode in
+/-- The range premise of entry `i`'s fixup gives the `Prel32Fits case table` that
+`DataImage.relTable_entry` and `Prel32Fits.ldrsw` use. -/
+theorem Prel32Fits.of_entry {c t k : Int} (h : RelocKind.prel32.InRange (c + k) (t + k)) :
+    Prel32Fits (Int64.ofInt c) (Int64.ofInt t) :=
+  (prel32Fits_iff_inRange c t).2 ((prel32_inRange_entry c t k).1 h)
 
 /-- Clearing the low 12 bits of a 64-bit number rounds it down to a multiple of 4096. -/
 theorem and_page_mask (x : Nat) (hx : x < 2 ^ 64) :

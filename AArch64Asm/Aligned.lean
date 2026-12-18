@@ -30,7 +30,8 @@ over the plain machine and used in frame bodies:
 * the local lifts, in a unit that writes `sp` elsewhere (a prologue): `alignedStep_of_keepsSp_at`
   (one step at directives that keep `sp`), `eventually_aligned_guarded` (a run whose steps are
   from states satisfying a guard or invariant `G` that implies it, `G` kept in the aligned run)
-  and `gstepUntil_aligned` (the guarded runs until a stop, for the call sequences).
+  and `gstepUntil_aligned` (the guarded runs until a stop, for the call sequences, given a
+  run-local invariant `I`, separate from the stop, that puts the pc at such directives).
 * `Verified.toAligned`: a `Verified` fragment over `machine` whose program keeps `sp` is one over
   `alignedMachine`, with `SpAligned` added to its precondition and `sp` unchanged added to its
   postcondition.
@@ -40,7 +41,7 @@ over the plain machine and used in frame bodies:
   contains the fragment unchanged; the fragment's spec applies there, and a run of the replaced
   unit is one of `W`, because the replaced instructions never execute. There is no
   `ResolverMachine alignedMachine` (its step law has no alignment premise), so the result is the
-  aligned run itself (`Linked.alignedRuns`), not a `Linked alignedMachine`.
+  aligned run itself (`Linked.toAligned`), not a `Linked alignedMachine`.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -439,19 +440,23 @@ theorem eventually_aligned_guarded {e : Executable} (G : MachineState → Prop)
       fun st ⟨hm, hsp⟩ => ih st hm (hsp.trans hs)
 
 /-- **The guarded runs until `stop`** (`gstepUntil`) of `machine` are those of `alignedMachine`,
-from an aligned state, where every state that is not `stop` is at directives that keep `sp`. -/
+from an aligned state, given a run-local invariant `I` that every step's state satisfies and that
+puts the pc at directives that keep `sp` (say, the call sequence's instructions). `I` is separate
+from `stop`, so the unit may write `sp` elsewhere (a prologue the run never reaches); `stop`, the
+call guard and `I` are kept in the aligned run. -/
 theorem gstepUntil_aligned {e : Executable} {A : MachineData → Prop}
-    {stop : MachineState → Prop}
-    (hloc : ∀ st, ¬ stop st → ∀ c ∈ e.directivesAtAddress st.pc,
+    {stop : MachineState → Prop} (I : MachineState → Prop)
+    (hloc : ∀ st, I st → ∀ c ∈ e.directivesAtAddress st.pc,
       Directive.keepsSp c.directive = true)
     {post : MachineState → Prop} {init : MachineState}
-    (h : Eventually (gstepUntil machine A e stop) post init) (ha : SpAligned init.data) :
-    Eventually (gstepUntil alignedMachine A e stop)
+    (h : Eventually (fun st P => I st ∧ gstepUntil machine A e stop st P) post init)
+    (ha : SpAligned init.data) :
+    Eventually (fun st P => I st ∧ gstepUntil alignedMachine A e stop st P)
       (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init :=
-  Eventually.mono_trans (fun _ _ h => ⟨h.1.1, h.1.2, h.2⟩)
-    (eventually_aligned_guarded (fun st => ¬ stop st ∧ CallGuard machine A e st)
+  Eventually.mono_trans (fun _ _ h => ⟨h.1.1, h.1.2.1, h.1.2.2, h.2⟩)
+    (eventually_aligned_guarded (fun st => I st ∧ ¬ stop st ∧ CallGuard machine A e st)
       (fun st h => hloc st h.1)
-      (Eventually.mono_trans (fun _ _ h => ⟨⟨h.1, h.2.1⟩, h.2.2⟩) h) ha)
+      (Eventually.mono_trans (fun _ _ h => ⟨⟨h.1, h.2.1, h.2.2.1⟩, h.2.2.2⟩) h) ha)
 
 /-- **A verified fragment that keeps `sp` runs aligned**: from an aligned state (`SpAligned` is
 added to the precondition) its runs are aligned runs, ending with `sp` unchanged (added to the
