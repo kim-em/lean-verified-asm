@@ -366,6 +366,54 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
+- **Milestone 19: AArch64 remaining integer building blocks** (PLAN.md, milestone 19): in
+  progress. Done so far:
+  - **19.0, the probes** (no PR; `lxa-scratch/m19-probe/FINDINGS.md`). Black-box runs of GNU
+    `as`/`ld` 2.42, 2.45.1 and 2.46 with GCC 15.2 under QEMU 10.2 and 11.1, all alike. A jump
+    table's `.4byte .Lcase - .LJT` (table in `.rodata`, cases in `.text`) assembles to a
+    `PREL32` against `.text` that `ld` checks exactly in `[-2^31, 2^31)`, but the checker
+    refuses that word (`diffSections`); the same relocation written `.Lcase + 4k - .` is
+    accepted. `brk #0x3e8` raises `SIGTRAP` and `udf` `SIGILL`; unaligned `ldp`/`ldr`/`stp`/`str`
+    on normal memory succeed. `ld` refuses a copy relocation of protected data and a canonical
+    PLT entry of a protected function in a `-no-pie` executable; lazy binding, `-z now`,
+    `LD_BIND_NOW`, `dlsym` of hidden names and the `DT_NEEDED` interposition order behave as on
+    x86-64. Open until the hosted arm job runs: hardware, and GCC 13.3.
+  - **19.9, the PIC and interposition harness** (branch `m19-pic`; `docs/ASM-aarch64.md`,
+    "Testing on AArch64"). New `tests/A64PicHarness.lean` (`lake exe a64-pic-harness`) and
+    `tests/aarch64/pic-harness.sh`, the AArch64 port of `tests/pic-harness.sh` without TLS:
+    generated `pic` libraries (every binding, visibility and interposer; references to the
+    executable, a second library, libc and undefined weak names, with the nullable call
+    sequence; every accessor a `Frame.function` over the code-model emitters) loaded from GCC
+    `-no-pie` and `-pie` executables and by `dlopen`, with lazy and eager binding. Every
+    access agrees with C; default-visibility names are interposed (the executable before an
+    earlier library) and protected and hidden ones are not; `dlsym` finds no uninterposed hidden
+    name; 64-bit test values that a wrong-width, wrong-sign or wrong-offset access misses, every
+    returned function address called, the library's own definition of every interposed name
+    called through `dlsym` on its handle, and a function at 4 GiB (a strong definition in the
+    executable that `libgen.so` reaches through a weak reference); no `TEXTREL` and the right
+    ELF kind on every output; `gen.o`'s bindings, visibilities and ELF types; every fixture
+    symbol's provider and binding pinned (the interposers, the weak definitions and the fixed
+    externals), and the executable's definitions exported by every driver; `libgen.so` needs
+    `liboth.so` and, among its own definitions, exports exactly the default and protected ones,
+    with their visibility and binding (besides them exactly the accessors and helpers, by name),
+    and no hidden weak reference; every lowering choice (GOT or direct, `bl` or the nullable
+    call) pinned by `gen.o`'s relocations, accessor by accessor, and every instruction of
+    `gen.o`'s `.text` pinned (64-bit operands, `cbz x16`); all of `gen.o` against the script's own
+    model: every word of `.text` (move-wide immediates included), the bytes of `.data` and
+    `.rodata`, every section header (alignment, flags, type, entry size, link, info), every
+    symbol's whole symtab entry, every relocation section entry by entry (the FDEs' against
+    `.text` at their functions) and every FDE; an
+    exact GOT and PLT inventory, exactly for the preemptible names (`GLOB_DAT`, and `JUMP_SLOT`
+    for the functions the library calls, and for a default weak function exactly when `liboth.so`
+    provides it); a symbolic `ABS64` for every preemptible name (and also, bound locally, for
+    protected ones), and no relocation naming a hidden one (a defined hidden name's word is a
+    symbol-less `RELATIVE`), each `lx_ptrs` word checked at its own entry; each run's check
+    count equal to one computed from the inventories, which are checked against `gen.o` and
+    pinned for variant 0; the protected copy-relocation and canonical-PLT links refused by `ld`
+    with its exact diagnostic (`-no-pie`) or agreeing (`-pie`). CI step "AArch64: PIC and
+    interposition harness" (arm job, quick), and the nightly long run under QEMU with Ubuntu's
+    cross toolchain. Nothing is skipped under QEMU. It found no code-model, checker or printer
+    bug. Tested only (`strlen`, an IFUNC, is outside the lowering theorems).
 - **Milestone 17: AArch64 frames and calls, integer part** (PLAN.md, milestone 17): done. The
   guide is `docs/ASM-aarch64.md`, "Frames on AArch64" and "Calls and varargs on AArch64", with
   the AAPCS64 sections of `docs/CALLS.md`; the core's part is `docs/ASM.md`, "Frames and calls in
@@ -713,8 +761,8 @@
     entry and where the veneer goes, and that a branch lands at a PLT entry (the offset into it
     included), but not where the PLT entry goes. Nothing checks the whole `Veneer` contract.
   - Not done here: the PIC and interposition harnesses (the two-library test and its
-    hidden-visibility counterpart, milestone 19), the TLS kinds (20), and the property note
-    (21).
+    hidden-visibility counterpart; done in milestone 19, step 19.9), the TLS kinds (20), and
+    the property note (21).
   - Each step's entry is below, newest first. Three steps have no entry of their own:
     - **16.0** (black-box probes of GNU `ld` 2.42, 2.45.1 and 2.46,
       `lxa-scratch/m16-probe/v3/REPORT.md`; no PR). Its results are in the 16.4 rules and in
@@ -2383,7 +2431,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The `Arch` instance: instruction printing, operand-form checks (`FormIssue`), data-word shapes | `X86Asm.Program.X86` | done (15.2: `AArch64Asm.Program.AArch64`) |
 | The instruction checker and features (`Feature`, `--features=`) | `X86Asm.Check`, `X86Asm.Feature` | done (15.3, 15.8: `AArch64Asm.Check`, `AArch64Asm.Feature`, `--features=pauth`) |
 | The encoder and decoder, `Encode.Fragment`, `Fixup` and `RelocKind` (AArch64 uses the generic `VerifiedAsm.Encode.Fragment K`, 15.1; x86-64 keeps its own, since about 6000 lines of `Decode/Inverse` proofs unfold its `Fragment.resolve`) | `X86Asm.Encode`, `X86Asm.Decode` | done (15.3, 15.4: `AArch64Asm.Encode`, `AArch64Asm.Decode`, `normalise`) |
-| The encoder's inverse theorem (`Decode.encode_resolve_decode`) | `X86Asm.Decode.Inverse` | 19 (tested today by `tests/A64DecodeTests.lean` and the encoding oracle) |
+| The encoder's inverse theorem (`Decode.encode_resolve_decode`) | `X86Asm.Decode.Inverse` | done (19.17–19.22: `AArch64Asm.Decode.Inverse`, `encode_resolveWith_decode` and `checkInstr_resolveWith_decode`, for every form `encode` accepts; `tests/A64DecodeTests.lean` and the encoding oracle stay as regressions) |
 | The encoding oracle | `tests/encoding-oracle.sh` | done (15.5: `tests/aarch64/encoding-oracle.sh`) |
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | done (15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the code-model rules and link check 16.4) |
@@ -2392,7 +2440,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6) | `X86Asm.Verified` | done (17.1a: `VerifiedAsm.Fragment`, `VerifiedAsm.Verified`, `AArch64Asm.Clobbers`) |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
-| ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
+| ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`, without TLS, which is 20's) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
 | Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`; their proofs 19); the frames harness (17.8: `tests/aarch64/frames/`). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area, `alloca`, the stack protector: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |

@@ -19,7 +19,7 @@ The inverse for the branch, system and exception classes (milestone 19, step 19.
 class), so that the dispatch over `encodeOp` (step 19.22) can call it on each arm.
 
 * **The PC-relative branches** (`b`, `bl`, `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`) share
-  `branchRel`, read once by `branchRel_ok`: the resolved word is `base ||| (q <<< lo)`, the
+  `branchRel`, read once by `branchRel_ok` (in `Resolve`): the resolved word is `base ||| (q <<< lo)`, the
   field `q` at bit `lo` (0 for `b` and `bl`, 5 for the others), and the normalised target is `q`
   sign-extended, times 4, whether the target was a literal (the encoder's `require`s) or a
   symbol (`apply_branch`). Each arm then only dispatches the word and reads its fields.
@@ -41,54 +41,6 @@ open AArch64Asm.Encode
 open AArch64Asm.Decode
 open VerifiedAsm
 open VerifiedAsm.Encode (Fragment withGot)
-
-/-! ## Helpers -/
-
-/-- A register read back at another width keeps its register (`tbz`'s normal form changes the
-width). -/
-theorem zr_zrNum_low (r : XRegOrXzr) (w w' : RegWidth) :
-    zr w' (zrNum (RegOrZr.low r w)) = .low r w' := by
-  cases r
-  · simp [zr, zrNum, xregNum_lt, xreg_xregNum]
-  · simp [zr, zrNum]
-
-/-- A successful `branchRel` of one of the four branch kinds (none via the GOT), resolved: the
-word is `base` with the field `q`, and the normalised target is `q` sign-extended, times 4. A
-literal displacement is the encoder's own check; a symbol's is `apply_branch`. -/
-theorem branchRel_ok {mn : String} {base : Nat} {k : RelocKind} {lo n : Nat} {t : ConstExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (hk : k = .call26 ∧ lo = 0 ∧ n = 26 ∨ k = .jump26 ∧ lo = 0 ∧ n = 26 ∨
-      k = .condbr19 ∧ lo = 5 ∧ n = 19 ∨ k = .tstbr14 ∧ lo = 5 ∧ n = 14)
-    (hb : base < 2 ^ 32) (hf : field base lo n = 0)
-    (h : branchRel mn base k lo n t = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    ∃ q, q < 2 ^ n ∧ bs = Elf.le 4 (base ||| q <<< lo) ∧
-      target L pc k t = imm (sext q n * 4) := by
-  have hv : k.viaGot = false := by
-    rcases hk with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> rfl
-  have hn : 0 < n := by
-    rcases hk with ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ <;> decide
-  simp only [branchRel, bind_eq_ok] at h
-  obtain ⟨r, hrt, h⟩ := h
-  rcases r with d | ⟨l, a⟩
-  · simp only [↓require_bind_ok, decide_eq_true_eq, pure_eq_ok] at h
-    obtain ⟨h4, hd, rfl⟩ := h
-    rw [resolveWith_word] at hr; cases hr
-    refine ⟨_, bitsOf_lt _ _, rfl, ?_⟩
-    rw [target_of_lit hrt]
-    have h1 : -2 ^ (n - 1) ≤ d / 2 ^ 2 ∧ d / 2 ^ 2 < 2 ^ (n - 1) := by
-      rcases hk with ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ <;>
-        simp only [Nat.reduceAdd, Nat.reduceSub, Int.reducePow] at hd ⊢ <;> omega
-    rw [show sext (bitsOf (d / 4) n) n * 4 = d from
-      sext_bitsOf_mul (s := 2) hn h4 h1.1 h1.2]
-  · simp only [pure_eq_ok] at h
-    subst h
-    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    simp only [withGot_eq, hv, Bool.false_eq_true, ↓reduceIte] at hx
-    obtain ⟨rfl, h4, h1, h2⟩ := apply_branch hk hb hf hap
-    refine ⟨_, bitsOf_lt _ _, rfl, ?_⟩
-    rw [target_of_sym hrt hx]
-    rw [show sext (bitsOf (k.value (x + a) pc / 4) n) n * 4 = k.value (x + a) pc from
-      sext_bitsOf_mul (s := 2) hn h4 h1 h2]
 
 section arms
 
@@ -251,16 +203,6 @@ theorem inverse_blrTlsdesc {s : Kraken.Label} {r : RegOrZr .W64}
   cases h
 
 /-! ## Fixed words -/
-
-/-- An instruction the encoder gives as the fixed word `x`, which decodes to its normal form. -/
-theorem inverse_word {i : Instr} {x : Nat} (he : encode i = .ok (word x)) (hx : x < 2 ^ 32)
-    (hd : decodeNat x = some (normaliseCore L G pc i)) (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) := by
-  rw [normalise_of_ok h hr]
-  rw [he] at h; cases h
-  rw [resolveWith_word] at hr; cases hr
-  rw [decodeBytes_le hx, hd]
 
 /-- `retaa` and `retab`. -/
 theorem inverse_reta {k : PACKey} (h : encode ⟨.W64, .RETA k⟩ = .ok f)
