@@ -33,9 +33,17 @@ frame code's own resolver. The frame code has no relocation modifier (`enter_res
 `leave_resolverFree`), so a step at one of its addresses is the same under every resolver, and a
 run of a part is one of the linked unit (`alignedRun_of_sub`).
 
-`FunctionContract`'s other premises (`Frame.function` accepted `parts`, the valid entries, `Q`
-and `I` beyond what is used here) are requirements on the body premise's provider, not
-dependencies of this proof: the body premise is taken as given.
+**What the proof uses, and what the user supplies.** Three kinds of hypothesis:
+* **Used:** the link (`LinkedAs`), the room on the stack, `AAPCS64.Call`, the body premise's
+  run and its postcondition at the epilogue's entry (`atExit`, `FrameInv … R'`, `Q`), and `Q`'s
+  preservation premise with `d`'s disjointness from `leaveClobbers`, which carry `Q` through
+  the epilogue.
+* **Separate premises, unused here:** `Frame.function` accepting `parts`, and `ValidEntry`
+  excluding the function's own code past its entry. The user supplies them directly; proving
+  the body premise does not establish them.
+* **Obligations inside the body premise, discarded here:** `BodyInv` at every state of the run
+  (`I`). The body premise's prover must establish it, but `Always.toAligned` drops it, and this
+  proof reads none of it.
 -/
 
 open Kraken (WellFormedLayout Layout)

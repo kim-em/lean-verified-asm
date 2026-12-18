@@ -44,10 +44,18 @@ step and `helper_run`) whatever the state's registers; there is no frame pointer
 record nothing is live in `x29` or `x30`. The callee's contract that `CallRule` takes is
 `helper_run` too.
 
-What this example does not show: with a frame pointer, `BodyInv` also asks `x29 = E − f` at
-every state of this activation's body; at a callee state that is at a body address with `sp = B`
-that is not a consequence of `CallRule`, whose conclusion keeps only the unwind cells. Here the
-frame has none. A jump table (`FnPart.dispatch`) is not in this example either.
+**The composition obligation.** `BodyInv` is asked at every state of the flat run, callee
+and veneer states included, whenever the state's `pc` is a body address and its `sp` is this
+activation's `B`. `ValidEntry` keeps a callee's entry out of the body, but nothing keeps a later
+callee or veneer step from reaching a body address with `sp = B`. `CallRule`'s conclusion gives
+only `UnwindCells` at such a state. So composing `CallRule` into the body premise in general
+takes one of two things: excluding those overlapping states, or proving the rest of `BodyInv`
+at them. The rest of `BodyInv` is `x29 = E − f` with a frame pointer, a valid callee at a call,
+and a declared target at a dispatch `br`, and a frame pointer is not needed for the problem to
+arise. This example proves the rest at them. Its body has one address, the `bl`'s; no `br` is
+there; the call there enters a helper that returns from any state; and the frame has no frame
+pointer. Neither a body with a second call or a jump table (`FnPart.dispatch`), nor a callee
+with a precondition, nor a frame pointer meets that, and none is in this example.
 -/
 
 open Kraken (WellFormedLayout Layout)
