@@ -120,8 +120,9 @@ theorem unwindCells_of_dmem {cfg : FrameConfig} {ra : Int64} {t s u : MachineDat
 
 /-- **From the frame to the callee's entry**: from a call-site state `s` in `FrameInvS`, with the
 outgoing arguments `args` at the body area's start, the rest of the outgoing area owned and the
-locals `L` above it, the callee's entry `t'` the call reaches (only `x16`, `x17` and `x30 = ret`
-changed: `Called`) is in `AAPCS64.CallArgs` with the frame's reservation `e` below `B`, the
+locals `L` above it, the callee's entry `t'` the call reaches (only `x16`, `x17`, `x30 = ret` and the flags
+changed: `Called`; NZCV is not kept on the direct path, where a veneer may change it, and only
+`Reach` keeps it on the GOT path) is in `AAPCS64.CallArgs` with the frame's reservation `e` below `B`, the
 arguments at `B`, and the frame's own parts, the locals' part of the body area (`LocalArea`), the
 rest of the outgoing area and the rest of memory as its untouched rest (`bodyArea_split`). -/
 theorem FrameInvS.callArgs {cfg : FrameConfig} {e : Nat} {args : List UInt8}
@@ -164,11 +165,13 @@ theorem FrameInvS.callArgs {cfg : FrameConfig} {e : Nat} {args : List UInt8}
     exact sep_of_eq hm' (by ac_rfl)
 
 /-- **From the callee's return to the frame**: a return `u` from the callee entered at `t'` (only
-`x16`, `x17` and `x30` changed from the call-site state `s`), with `AAPCS64.RetArgs` over the
+`x16`, `x17`, `x30` and the flags changed from the call-site state `s`: `Keeps` does not keep
+NZCV, which a direct call's veneer may change), with `AAPCS64.RetArgs` over the
 callee's rest `Fr ⋆ LocalArea L' ⋆ outRest ⋆ R'`, is back in `FrameInvS` with the body area's
 contents `Owned out base ⋆ L'` (the outgoing area owned, its contents forgotten:
 `bodyArea_of_parts`) and the rest `R'`. The registers come from `s`, through `t'`
-(`AAPCS64.SavedRegs`): `sp` is `B`, `x29` the frame pointer, and every callee-saved register the
+(`AAPCS64.SavedRegs`): `sp` is `B`, `x29` is kept (so, when `fpToCfa = some f`, it is the
+frame pointer `E − f`; a record without a frame pointer says nothing of `x29`), and every callee-saved register the
 frame does not save is as on entry. The frame has a record, so it keeps nothing live in `x30`. -/
 theorem FrameInvS.of_retArgs {cfg : FrameConfig} {e : Nat} {args : List UInt8}
     {S L' R R' : Mem 64 → Prop} {ra ret : Int64} {t s t' u : MachineData}
@@ -231,7 +234,17 @@ theorem FrameInvS.of_retArgs {cfg : FrameConfig} {e : Nat} {args : List UInt8}
 /-! ## The call rule -/
 
 /-- **The call rule** (`CallRule`, stated in `AArch64Asm.Frame.Spec`), for every frame with a
-record. -/
+record.
+
+Some of `CallRule`'s premises are requirements of the contract, not dependencies of this proof:
+* its own `cfg.record = true` is the outer `hrec`, which supplies it;
+* `null sym = nullable`, `M.addrValue null sym = some a` and the `M.Call26At` half of the
+  direct-path premise tie `a` and `off` to the symbol's binding in the link model; running the
+  sequence, already linked with `off` and with `a` given, does not need them (as in
+  `call_correct_aligned`);
+* `a ≠ ret` (a taken call's callee is not its continuation) makes the callee's entry not a
+  zero-step return (`Called.not_returned`), so a `CalleeContract` cannot be met by the empty run
+  at the entry; the proof passes the callee's contract through, so it does not use it. -/
 theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRule cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Pre
     Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach _ hlen hPre h4 _hnull

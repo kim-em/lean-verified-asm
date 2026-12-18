@@ -24,8 +24,9 @@ GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch6
 Frames and calls, for integer code:
 - AAPCS64 frames (`Frame.function`, with the frame record, the callee-saved registers,
   realignment, early returns and the CFI), with the body's control-flow obligations checked;
-- the frame, call and `va_start` contracts, stated (their proofs are milestone 19's), and a
-  block-invariants test that runs the prologue, the epilogues, the general-purpose save code
+- the frame, call and `va_start` contracts, stated. Two are proved: `CallCorrectAligned`
+  (`call_correct_aligned`) and, for every frame with a record, `CallRule` (`callRule_correct`).
+  The proofs of the others are milestone 19's. There is also a block-invariants test that runs the prologue, the epilogues, the general-purpose save code
   and `va_start` in Kraken's semantics;
 - the AAPCS64 classifier for integer, pointer and non-HFA composite arguments and results,
   and `va_start`, both checked against GCC's probe tables;
@@ -2660,7 +2661,8 @@ at its entry. Slots relative to `sp` in the body area are the body's to use.
 ### The contracts
 
 `AArch64Asm.Frame.Spec` states the contracts of the frame code, of calls from a frame and of
-`va_start` as `Prop`s; their proofs, and the Kraken infrastructure they need
+`va_start` as `Prop`s. `CallCorrectAligned` and, for frames with a record, `CallRule` are
+proved (below); the other proofs, and the Kraken infrastructure they need
 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps for the AArch64 frame and call proofs (milestone 17)"),
 are milestone 19's. Every address in them comes from `Geometry`.
 
@@ -2997,8 +2999,11 @@ it. In outline:
 * floating point in frames and calls (milestone 18): HFAs and floating-point arguments and
   results, which the classifier detects and refuses, the saves of `d8`–`d15`, the FP/SIMD save
   area of a variadic function and a nonzero `__vr_offs`, and an FP calls harness;
-* the proofs of the frame, call and `va_start` contracts of "Frames on AArch64", which are
-  stated, with the Kraken infrastructure they need (milestone 19). CFI correctness stays a
+* the proofs of the frame and `va_start` contracts of "Frames on AArch64" (`EnterContract`,
+  `LeaveContract`, `FunctionContract`, `StartContract` and `FrameStartContract`), which are
+  stated, with the Kraken infrastructure they need (milestone 19). The call contracts are
+  proved: `CallCorrectAligned`, and `CallRule` for every frame with a record (a call from a
+  recordless frame would overwrite the live `x30`). CFI correctness stays a
   tested property, with no proof planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
