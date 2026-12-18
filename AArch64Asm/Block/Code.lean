@@ -17,16 +17,26 @@ when misaligned accesses are not allowed, see `moves`). This is x86-64's `X86Asm
 AArch64 expansion of PLAN's *Block operations*: unrolled `ldp`/`stp` of X registers and a counted
 loop for large sizes. Copies through `q` registers wait for milestone 18.
 
-**Preconditions** (the contracts of step 19.5 state them; `ok` does not check them, since they
-are about the run-time addresses): a copy reads `[src, src + n)` and writes `[dst, dst + n)`,
+**Preconditions** (`ok` does not check them, since they are about the run-time addresses; the
+contracts of step 19.5, `CopyArgs.pre` and `SetArgs.pre`, state those Kraken models, see
+below): a copy reads `[src, src + n)` and writes `[dst, dst + n)`,
 which must be readable and writable respectively and must **not overlap** (the code copies
 forwards in chunks of up to 16 bytes, so an overlapping destination can overwrite source bytes
 before they are read); a set writes `[dst, dst + n)`, which must be writable. Without
 `misaligned`, the addresses must be multiples of `align`; with it (the default), the accesses
 may be unaligned, which needs an environment that allows unaligned accesses to normal memory
-(Linux user space: `SCTLR_EL1.A = 0`). An `sp` base is accessed directly (`[sp, #k]`, or
-`add t, sp, …` for a set-up base), and a direct access through `sp` needs `sp` 16-byte aligned
-(SP alignment checking), which frame bodies keep. `n = 0` is allowed and emits nothing.
+(Linux user space: `SCTLR_EL1.A = 0`). An `sp` base is either used as the base of the loads and
+stores (`[sp, #k]`) or copied into a scratch register first (`add t, sp, …`, for a set-up base).
+SP alignment checking applies only to a load or store whose base register is `sp`, so only the
+first form needs `sp` 16-byte aligned, which frame bodies keep; the `add` and the accesses
+through `t` are not checked. `n = 0` is allowed and emits nothing.
+The contracts are about Kraken's model (`docs/KRAKEN.md`), which has no access permissions and
+no data-alignment faults: `Owned` and the source's bytes say only that the bytes exist. So three
+obligations stay the caller's on hardware, outside the Kraken theorem: the source readable and
+the destination writable (page permissions); with `misaligned = false`, the effective addresses
+multiples of `align`; and with `misaligned`, an environment that supports unaligned accesses.
+The contracts state the `sp` condition only for a load or store that runs with `sp` as its
+base.
 
 **The move list.** `moves n align misaligned` is a list of offsets and sizes (`Size`: 16 bytes,
 a pair of X registers, then 8, 4, 2 and 1) tiling `[0, n)` in increasing order (`moves_tiles`).
