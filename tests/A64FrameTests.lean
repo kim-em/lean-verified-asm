@@ -801,8 +801,8 @@ def enterProblems (cfg : FrameConfig) (en : AArch64Asm.Fragment) :
 
 /-- **`sp` is at `E` only at the code's ends**: before each directive of `prog` from `s`, `sp`
 is the entry `sp` exactly when `atE j` says so. In a frame with a record, a recursive activation,
-entered at the caller's `B`, is at that `sp` only at its entry and at its epilogues' `ret`s, so
-the rest of the function's code is the caller's own (`Frame.ownCode`). -/
+entered at the caller's `B`, is at that `sp` only at its entry and at its epilogues' `ret`s,
+where it passes through the caller's code (`Frame.PassesThrough`; `Frame.OwnState`). -/
 def spAtE (prog : List Kraken.AArch64.Directive) (s : St) (atE : Nat → Bool) :
     Except String Unit := do
   let mut u := s

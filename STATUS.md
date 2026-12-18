@@ -430,10 +430,13 @@
       frame with a record, which is every frame that may call) and `function_correct` (every
       configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`
       (a frame with a frame pointer, its body premise met by `callRule_correct` through the
-      generic `bodyInv_of_staysOut`: with `CallRule`'s `Own` the body's addresses, every state
-      of a call at a body address with `sp = B` is the call sequence's own or the return, so
-      `BodyInv` at the call sequence's own states (for a `bl`, the call site's) gives it at every
-      state of the call);
+      generic `bodyInv_of_staysOut`: with `CallRule`'s `Own` the function's own states
+      (`OwnState`), every state of a call at the function's code with `sp = B` is the call
+      sequence's own, the return, or passes through (`PassesThrough`), so `BodyInv` at the call
+      sequence's own states (for a `bl`, the call site's: `bodyInv_site`) gives it at every state
+      of the call; the call's return, the final epilogue's `ldp`, is the function's code too, and
+      `BodyInv` there is a separate obligation of the rest of the body's run, which the example
+      meets with `bodyInv_exit`);
     - the encoder's inverse, up to normalisation: `encode_resolveWith_decode`, for every
       instruction `encode` accepts whose fixups resolve, decodes the bytes to
       `normalise L G pc i` (a symbolic branch, say, comes back with its displacement), and
@@ -568,14 +571,19 @@
   - **19.16, `FunctionContract`** (#145). New `AArch64Asm/Frame/Proof/Function.lean`
     (`function_correct`) and `Proof/CallExample.lean` (`CallExample.ex_correct`).
   - **Decision 29, `CallRule`: callees stay out of the caller's code.** `CallRule` and
-    `CalleeContract` take the caller's code addresses `Own`; the callee (and the direct path's
-    veneer) never runs at an `Own` address with `sp = B` before it returns (`StaysOut`), and
-    `CallRule` concludes that every state of the call there is the return or one of the call
-    sequence's own states (`CallStaysOut`, `CallSeqState`). `EntersValidCallee` has the same
-    clause, with `Own` the function's own code (`ownCode`: its addresses past the entry but its
-    epilogues' `ret`s, where a recursive activation is at the caller's `B`). `callSeq_always` and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body),
-    `CallRule.cells` (`Own := fun _ => False` gives the rule as 17.5 stated it); the example
-    moved to a frame with a frame pointer.
+    `CalleeContract` take the caller's own states `Own : MachineState → Prop`; the callee (and
+    the direct path's veneer) is in no `Own` state with `sp = B` before it returns
+    (`StaysOut`), and `CallRule` concludes that every own state of the call there is the return
+    or one of the call sequence's own states (`CallStaysOut`, `CallSeqState`).
+    `EntersValidCallee` has the same clause, with `Own` the function's `OwnState`: a state at
+    its code (`fnCode`, every address of `fnProg`) that does not pass through
+    (`PassesThrough`: the unwind state intact, `UnwindOk`, and no call or `br` there), which a
+    recursive activation does at its entry and its `ret`s. `BodyInv` applies at all of
+    `fnCode`. `callSeq_always` and the `AlwaysRun` lemmas keep state invariants. New:
+    `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body),
+    `BodyInv.of_passesThrough`, `CallRule.cells` (`Own := fun _ => False` gives the rule as
+    17.5 stated it); the example moved to a frame with a frame pointer, and proves `BodyInv` at
+    the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`).
   - **19.17 to 19.22, the encoder's inverse** (#126, #129, #130, #131, #128, #135). New
     `AArch64Asm/Decode/Inverse/`: `Bits` and `Resolve` (19.17), `DataImm` (19.18), `DataReg`
     (19.19), `LoadStore` (19.20, with the decoder's pair table split out as `Decode.pairOp`),
@@ -2685,25 +2693,27 @@ this library at `076f3f98` (the milestone-13 split):
   them, and `FunctionContract` as revised in 19.7 and decision 29. Now that they are proved,
   any change to them goes to the human.
 - **`CallRule` changed after it was proved (decision 29).** `CallRule` and `CalleeContract`
-  take a new argument, the caller's code addresses `Own : Int64 → Prop` (after `Stop`, before
-  `Pre`). A callee's contract now also says that before its first return it never runs at an
-  `Own` address with `sp` at the caller's `B` (`StaysOut`); the direct path's veneer avoids those
-  states too. In return, `CallRule`'s conclusion says every state of the call at an `Own`
-  address with `sp = B` is the return or one of the call sequence's own states
-  (`CallStaysOut`, `CallSeqState`: the call site's state but for `x16`, which is the GOT slot's
-  page at the `ldr` and `a` at the `cbz` and `blr`), and every state of the
-  callee's phase stays out (`StaysOut`). `bodyInv_of_staysOut` turns that into
-  `FunctionContract`'s `BodyInv` at every state of a call, for any body, from `BodyInv` at the
-  call sequence's own states. `EntersValidCallee` (in `BodyInv`) takes `Own` too, with the same
-  clause. `FunctionContract`'s `BodyInv` and calls now use the function's own code (`ownCode`,
-  replacing the body's addresses `inBody`): every address of `fnProg` past its entry, the
-  final epilogue's included, but its epilogues' `ret`s. A recursive activation, entered at the
-  caller's `B`, is at that `sp` only at its entry and at a `ret` once its epilogue has restored
-  `sp`. With `Own := fun _ => False` the rule is the one milestone 17
-  stated (`CallRule.cells`). Honest callees meet the new obligation: their code is not the
-  caller's, and a recursive activation runs the caller's code at a lower `sp` except at its
-  entry and its `ret`s, which `ownCode` leaves out. `callSeq_always`,
-  `AlwaysRun` and `AlignedVeneerAvoiding.always` now take state invariants
+  take a new argument, the caller's own states `Own : MachineState → Prop` (after `Stop`, before
+  `Pre`). A callee's contract now also says that before its first return it is in no `Own`
+  state with `sp` at the caller's `B` (`StaysOut`); the direct path's veneer avoids those
+  states too. In return, `CallRule`'s conclusion says every own state of the call with
+  `sp = B` is the return or one of the call sequence's own states (`CallStaysOut`,
+  `CallSeqState`: the call site's state but for `x16`, which is the GOT slot's page at the
+  `ldr` and `a` at the `cbz` and `blr`), and every state of the callee's phase stays out
+  (`StaysOut`). `EntersValidCallee` (in `BodyInv`) takes `Own` too, with the same clause.
+  `FunctionContract`'s `BodyInv` now applies at the function's code (`fnCode`, replacing the
+  body's addresses `inBody`: every address of `fnProg`, prologue and epilogues included), and
+  its first conjunct is `UnwindOk` (the unwind cells and the live `x29`/`x30` clauses, grouped).
+  Its calls take `Own := OwnState`: a state at `fnCode` that does not pass through
+  (`PassesThrough`: `UnwindOk`, and no call or `br` at its `pc`). A recursive activation,
+  entered at the caller's `B`, is at that `sp` only at its entry and at a `ret` once its
+  epilogue has restored `sp`, `x29` and the saved registers, and passes through there; a callee
+  at those addresses with `x29` clobbered does not. `bodyInv_of_staysOut` turns `CallRule`'s
+  conclusion into `BodyInv` at every state of a call, for any body, from `BodyInv` at the call
+  sequence's own states; `BodyInv` at the call's return, and from there on, stays the body
+  prover's obligation (the example's `bodyInv_exit`, at the final epilogue's `ldp`). With
+  `Own := fun _ => False` the rule is the one milestone 17 stated (`CallRule.cells`).
+  `callSeq_always`, `AlwaysRun` and `AlignedVeneerAvoiding.always` now take state invariants
   (`MachineState → Prop`) with premises at the call sequence's states, not memory invariants.
   x86-64 is unchanged.
 - **AArch64 API changes in milestone 19** (breaking, with no compatibility path; downstream code
