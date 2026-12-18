@@ -81,10 +81,12 @@ theorem fma_spec (fw : FloatWidth) (acc x y : RegMm) [WellFormedLayout (fmaProg 
 /-! ## The low lane -/
 
 /-- C's `fma` (`fmaf`) on the lanes is `X86Float`'s `fma`. -/
-theorem fmaLane_eq_f32 (a b c : BitVec 32) : FloatWidth.fmaLane .f32 a b c = X86Float.F32.fma a b c := by
+theorem fmaLane_eq_f32 (a b c : BitVec 32) : FloatWidth.fmaLane .f32 a b c =
+    (X86Float.F32.fma (.ofBits a) (.ofBits b) (.ofBits c)).toBits := by
   simp [FloatWidth.fmaLane, fmaNeg32]
 
-theorem fmaLane_eq_f64 (a b c : BitVec 64) : FloatWidth.fmaLane .f64 a b c = X86Float.F64.fma a b c := by
+theorem fmaLane_eq_f64 (a b c : BitVec 64) : FloatWidth.fmaLane .f64 a b c =
+    (X86Float.F64.fma (.ofBits a) (.ofBits b) (.ofBits c)).toBits := by
   simp [FloatWidth.fmaLane, fmaNeg64]
 
 /-- **The low lane of the result is the fused multiply-add** of the lanes of `x`, `y` and

@@ -47,9 +47,9 @@ theorem addSpilled_correct [WellFormedLayout addSpilled] (s : MachineData) (x y 
     Eventually (step1 addSpilled.toExecutable)
       (fun st => st.pc = addSpilled.toExecutable.addrOf 3 ∧
         st.data.regs.get64 .rax =
-          X86Float.F64.cvtt64 (X86Float.F64.add (BitVec.ofInt 64 x) (BitVec.ofInt 64 y)) ∧
+          (X86Float.F64.cvtt64 (X86Float.F64.add (.ofBits (BitVec.ofInt 64 x)) (.ofBits (BitVec.ofInt 64 y)))).toBitVec ∧
         st.data.regs.get64 .rsp = s.regs.get64 .rsp ∧
-        lane st.data.zmms .mm0 64 = X86Float.F64.add (BitVec.ofInt 64 x) (BitVec.ofInt 64 y) ∧
+        lane st.data.zmms .mm0 64 = (X86Float.F64.add (.ofBits (BitVec.ofInt 64 x)) (.ofBits (BitVec.ofInt 64 y))).toBits ∧
         st.data.dmem = s.dmem)
       ⟨s, addSpilled.toExecutable.addrOf 0⟩ := by
   refine movsdLoad (k := 0) rfl (by rw [ea_baseDisp]; exact hx) ?_
@@ -57,7 +57,7 @@ theorem addSpilled_correct [WellFormedLayout addSpilled] (s : MachineData) (x y 
   refine cvttsd2siq (k := 2) rfl ?_
   refine .done _ ⟨rfl, ?_, get64_set64_ne (x := .rax) (y := .rsp) _ _ (by decide), ?_, rfl⟩
   · rw [get64_set64_self, lane_set512_legacyLow _ _ _ _ (by decide),
-      lane_set512_replaceLow _ _ _ _ (by decide)]
+      lane_set512_replaceLow _ _ _ _ (by decide), IEEEFloat.F64.ofBits_toBits]
   · rw [lane_set512_legacyLow _ _ _ _ (by decide),
       lane_set512_replaceLow _ _ _ _ (by decide)]
 
@@ -85,7 +85,7 @@ theorem addsd_wp [WellFormedLayout addSpilled] (s : MachineData) (y : Int)
       span.upper.val = (s.regs.get64 .rsp + 16).toNat + 8 → ¬ R span → F span) :
     Wp R F X
       (fun st => st.pc = addSpilled.toExecutable.addrOf 2 ∧
-        lane st.data.zmms .mm0 64 = X86Float.F64.add (lane s.zmms .mm0 64) (BitVec.ofInt 64 y))
+        lane st.data.zmms .mm0 64 = (X86Float.F64.add (.ofBits (lane s.zmms .mm0 64)) (.ofBits (BitVec.ofInt 64 y))).toBits)
       (Executable.step addSpilled.toExecutable ⟨s, addSpilled.toExecutable.addrOf 1⟩ .done) := by
   letI := addSpilled.toExecutable.labels
   letI := addSpilled.toExecutable.resolver
@@ -124,7 +124,7 @@ theorem addsd_linked [WellFormedLayout addSpilled] (R : SymbolResolver) (s : Mac
     (hy : Mem.loadInt s.dmem (s.regs.get64 .rsp + 16) 8 = some y)
     (h : Eventually (step1 (addSpilled.toExecutable.withResolver R)) post
       ⟨{ s with zmms := s.zmms.set512 .mm0 (Feasibility.Float.legacyLow (s.zmms.get512 .mm0)
-          (X86Float.F64.add (lane s.zmms .mm0 64) (BitVec.ofInt 64 y))) },
+          (X86Float.F64.add (.ofBits (lane s.zmms .mm0 64)) (.ofBits (BitVec.ofInt 64 y))).toBits) },
         addSpilled.toExecutable.addrOf 2⟩) :
     Eventually (step1 (addSpilled.toExecutable.withResolver R)) post
       ⟨s, addSpilled.toExecutable.addrOf 1⟩ :=
