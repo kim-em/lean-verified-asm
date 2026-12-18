@@ -74,7 +74,7 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   or the enclosing run's `Stop`, which the veneer (`AlignedVeneerAvoiding`) and the callee do not
   cross early, and a taken call's callee is not its continuation;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
-  an `AlignedVeneer`;
+  an `AlignedVeneer` (proved: `call_correct_aligned`, in `AArch64Asm.Link.Aligned`);
 * `StartContract s o`: `Varargs.start s o` (so `Frame.vaStart`) stores the `va_list` of
   section 2 of the plan, at a destination disjoint from the live general-purpose save area,
   changing only `StartOps.clobbers o`.
@@ -273,7 +273,7 @@ theorem AlignedVeneerAvoiding.refl (E : Executable) (a : Int64) (Avoid : Machine
     (P : MachineData → Prop) : AlignedVeneerAvoiding E a a Avoid P :=
   fun s _ hs => .done _ ⟨rfl, Keeps.refl _ s, hs⟩
 
-/-- **`call_correct`, aligned (stated; milestone 19 proves it, following `call_correct`)**: the
+/-- **`call_correct`, aligned (proved: `call_correct_aligned`, in `AArch64Asm.Link.Aligned`)**: the
 same call, from a state whose `sp` is 16-byte aligned, through an `AlignedVeneer`, by an aligned
 run, whose final state is aligned too (stated: so `aligned_run_all` applies directly). -/
 def CallCorrectAligned : Prop :=

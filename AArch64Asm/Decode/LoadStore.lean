@@ -130,6 +130,17 @@ def singleOther (x : Nat) : Option Instr := do
     let reg : RegOrZrW := if option % 4 = 3 then ⟨.W64, zr .W64 rm⟩ else ⟨.W32, zr .W32 rm⟩
     singleOp size opc rt ⟨sp .W64 rn, .reg ⟨reg, ⟨type, amount⟩⟩⟩
 
+/-- The pair of `opc` and `L` through `a`, transferring registers `rt` and `rt2`: `opc` 0 (W),
+2 (X), or 1 with `L = 1` (`ldpsw`). -/
+def pairOp (opc l rt rt2 : Nat) (a : AddrExpr) : Option Instr :=
+  match opc, l with
+  | 0, 0 => some ⟨.W32, .STP (zr .W32 rt) (zr .W32 rt2) a⟩
+  | 0, _ => some ⟨.W32, .LDP (zr .W32 rt) (zr .W32 rt2) a⟩
+  | 2, 0 => some ⟨.W64, .STP (zr .W64 rt) (zr .W64 rt2) a⟩
+  | 2, _ => some ⟨.W64, .LDP (zr .W64 rt) (zr .W64 rt2) a⟩
+  | 1, 1 => some ⟨.W64, .LDPSW (zr .W64 rt) (zr .W64 rt2) a⟩
+  | _, _ => none
+
 /-- "Load/store register pair": `opc 101 0 idx L imm7 Rt2 Rn Rt`, `idx` post-index 1, offset
 2, pre-index 3; `opc` 0 (W), 2 (X), or 1 with `L = 1` (`ldpsw`); the offset `imm7` scaled by
 the register size. -/
@@ -144,12 +155,6 @@ def pair (x : Nat) : Option Instr := do
   let scale := if opc = 2 then 3 else 2
   let index : Option Index := if idx = 1 then some .Post else if idx = 3 then some .Pre else none
   let a : AddrExpr := ⟨sp .W64 rn, .imm ⟨imm (sext (field x 15 7) 7 * 2 ^ scale), index⟩⟩
-  match opc, l with
-  | 0, 0 => some ⟨.W32, .STP (zr .W32 rt) (zr .W32 rt2) a⟩
-  | 0, _ => some ⟨.W32, .LDP (zr .W32 rt) (zr .W32 rt2) a⟩
-  | 2, 0 => some ⟨.W64, .STP (zr .W64 rt) (zr .W64 rt2) a⟩
-  | 2, _ => some ⟨.W64, .LDP (zr .W64 rt) (zr .W64 rt2) a⟩
-  | 1, 1 => some ⟨.W64, .LDPSW (zr .W64 rt) (zr .W64 rt2) a⟩
-  | _, _ => none
+  pairOp opc l rt rt2 a
 
 end AArch64Asm.Decode
