@@ -2749,7 +2749,9 @@ body area is just owned (`frameInv_eq`).
   direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
   `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
-  slot filled in the frame's rest. The caller's unwind cells hold throughout the call;
+  slot filled in the frame's rest. The caller's unwind cells hold throughout the call.
+  Proved (milestone 19): `callRule_correct`, for every frame with a record, in
+  `AArch64Asm.Frame.Proof.Call`;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer`. Proved (milestone 19): `call_correct_aligned`, from the stronger
   `callSeq_always` that `CallRule` uses, both in `AArch64Asm.Link.Aligned`;
