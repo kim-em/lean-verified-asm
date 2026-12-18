@@ -34,8 +34,8 @@ Frames and calls, for integer code:
 Milestone 19 added the integer building blocks and the proofs:
 - `Block.copy` and `Block.set`, `Jump.table` and `Jump.tableChecked`, the builtins `bswap`,
   `clz`, `ctz` and `trap`, `Select.gpr` and `Select.csel`, and `Const.movImm`, each proved for
-  every accepted request and every well-formed layout, the jump tables given also the link
-  premises of their theorems (see "Building blocks on AArch64");
+  every accepted request and every well-formed layout, the jump tables under the further
+  premises in their theorems' statements (see "Building blocks on AArch64");
 - the proofs of the frame, call and `va_start` contracts, over the stepping lemmas of
   `AArch64Asm.Step` and the aligned runs of `AArch64Asm.Aligned` (see "Frame and call proofs");
 - the encoder's inverse theorem (see "The decoder");
@@ -2826,7 +2826,9 @@ syntactic obligations (`FnPart.ok`):
 * no `br`, `ret`, `retaa` or `retab`: the body leaves only through the generated epilogues.
   A `dispatch f targets` part may hold `br`, and only it: its `targets` are non-empty, and each is
   a `.L` label defined in the body, as for a direct branch. That the `br` lands on one of them is
-  semantic, a `BodyInv` premise below (for a jump table, `Jump.br_lands` with `Jump.toBr_runs`);
+  semantic, a `BodyInv` premise below (for a jump table, `Jump.toBr_runs` and `Jump.br_lands`
+  give it at a `br` reached through the dispatch, under their premises; see "The contract
+  change");
 * no CFI directive in a code part: the frame code's rows are the whole function's, so every
   generated epilogue starts from the body row `Geometry` predicts. (Body CFI that moved the CFA,
   such as `.cfi_def_cfa_register 29` after copying `sp` to `x29` in a frame without a frame
@@ -3172,11 +3174,12 @@ checked by `check_cfi.py`.
 ## Frame and call proofs
 
 Milestone 19 proves every contract of "The contracts", as milestone 17 stated them, with one
-correction, made to `FunctionContract` while it was unproved (below). On x86-64 only the
-`Verified` wrappers `enterVerified` and `leaveVerified` are restricted to static frames
-(`FrameConfig.static`): its execution proofs cover dynamic frames too (the prologue by
-`enter_spec_gen` in `X86Asm.Frame.Spec`, probed allocations included; `leave_dyn_spec` and
-`function_correct_dyn` in `X86Asm.Frame.Dynamic`), but not realignment, and it has no execution theorem for `va_start`. The AArch64
+correction, made to `FunctionContract` while it was unproved (below). On x86-64 the frame
+contracts `enter_spec`, `leave_spec` and `function_correct` and the `Verified` wrappers
+`enterVerified` and `leaveVerified` take `cfg.static = true`; dynamic frames have their own
+theorems, under the premises in their statements (`enter_spec_gen` in `X86Asm.Frame.Spec`, and
+`leave_dyn_spec` and `function_correct_dyn` in `X86Asm.Frame.Dynamic`). None covers
+realignment, and it has no execution theorem for `va_start`. The AArch64
 proofs cover every frame shape, realignment included, `va_start`, direct, GOT and veneer calls,
 early returns, and the unwind cells at every state of a call.
 
@@ -3213,9 +3216,10 @@ differ only in their steps (`enter_run`, `leave_run`). Every address comes from 
 `FunctionContract`'s `BodyInv` takes a `Targets` relation (from `Frame.dispatchBrs`, each `br`
 of a `FnPart.dispatch` matched by its own address to that part's targets) and requires a `br`
 of the activation to land on one of them. It is the semantic counterpart of the `dispatch`
-part's syntactic rule, met for a jump table by `Jump.br_lands` with `Jump.toBr_runs`, given
-the latter's premises (an in-bounds index, the table's bytes, `Resolves`), and vacuous for a
-body without `br`. The other contracts are proved as stated. Since their proofs
+part's syntactic rule, and vacuous for a body without `br`. For a jump table,
+`Jump.toBr_runs` and `Jump.br_lands`, under the premises in their statements, give the target
+at a `br` reached through the dispatch's prefix; the body's proof must rule out other ways of
+reaching the `br`, or give the target there separately. The other contracts are proved as stated. Since their proofs
 merged, changing any of them needs the human (PLAN.md, *Ground rules*).
 
 ### What `FunctionContract` cannot yet compose
@@ -3249,11 +3253,9 @@ one; it changes a proved contract, so it is the human's decision, and it is stil
 Milestone 19's integer building blocks, the AArch64 counterparts of x86-64's
 ([`ASM-x86_64.md`](ASM-x86_64.md), "Building blocks"). Every one is proved for every request it
 accepts, every register choice the request allows, every width and condition, and every
-well-formed layout. The jump tables also take link premises that `check` does not establish:
-`Jump.table_jumps` takes the resolved labels (`Resolves`), the table's bytes at run time, an
-in-bounds index, `Prel32Fits` and `AdrpFits`, and `table_jumps_placed` adds `A64Layout` and the
-cases' placement; the bounds-checked `checked_runs` takes any index, and `checked_traps` an
-out-of-range one with a terminal default (see "Jump tables on AArch64"). The proofs step the code with the lemmas of `AArch64Asm.Step` (below). The
+well-formed layout. The jump-table theorems also take premises that `check` does not
+establish (resolved labels, the table's bytes at run time, range facts and more), different for
+each theorem: see their statements and "Jump tables on AArch64". The proofs step the code with the lemmas of `AArch64Asm.Step` (below). The
 blocks are checked by `AArch64Asm.check` under every code model (`tests/A64BlockTests.lean`,
 `tests/A64BuiltinTests.lean`, `tests/A64JumpTests.lean`) and run against GCC by the harnesses
 of "Testing on AArch64". The floating-point blocks (the FP builtins, `Const.loadFloat` and the
@@ -3270,7 +3272,10 @@ constant pool, FP select) are milestone 18's.
 
 None of them writes `sp`, and none writes NZCV but `Jump.tableChecked`'s `cmp`. The
 register-result blocks are also resolver-free (`bswap_resolverFree`, …) and keep `sp`
-(`bswap_keepsSp`, …), so `Verified.thenLinked` puts them before a linked fragment and
+(`bswap_keepsSp`, …), so `Verified.thenLinked` can put them before a linked fragment of the
+same ghost type (after `Verified.comap`, say, for a `Verified Unit` before `Jump.table`'s
+`Linked (Mem 64 → Prop)`), given a proof that the block's postcondition gives the fragment's
+precondition, and
 `Verified.toAligned` lifts them to the aligned machine of a frame body.
 
 ### Results, terminal fragments and the stepping lemmas
@@ -3286,7 +3291,10 @@ aligned `bl` of `AArch64Asm.Link.Aligned`, and the jump dispatch's `adrp`/`add` 
 `Link.pageAddr_at`). The shared forms are `add`/`sub`, `and`/`orr`, `subs`/`cmp` with their flags (`subs_c`, `subs_z`),
 `ubfm` and its `lsl` alias, `movz`/`movk`/`movn`, `clz`, `rbit`, `rev`, `rev16`, `csel`; the
 loads and stores at 1, 2, 4 and 8 bytes with every immediate indexing and unscaled, `ldrsw`
-with a register offset, `ldp`/`stp`; `b`, `b.cond`, `cbz`, `cbnz`, `br` and `brk`. A load or
+with a register offset, `ldp`/`stp`; `b`, `b.cond`, `cbz`, `cbnz` and `br`. `brk` has no
+continuation lemma, since no state follows it: `Interp.brk` says no postcondition holds of its interpretation,
+`Step.step_brk` gives Kraken's breakpoint effect at it, and `Step.brk_stuck` that it has no
+successor. A load or
 store takes its bytes as a separation premise and, through `sp`, `SpAligned` (Kraken gap A2).
 `AArch64Asm.StepLemmas` has the `@[simp]` register laws at a symbolic register (gap A1).
 `tests/A64StepTests.lean` runs sampled instances of each form in Kraken's executable semantics
@@ -3336,8 +3344,10 @@ or `sp`) and a displacement. The expansion is PLAN's, *Block operations*:
   `ldrh`/`strh` or `ldrb`/`strb`), `sub` and a backward `cbnz`, and the unrolled tail of
   `n % w` bytes. With `misaligned := false` and an `align` that is not a multiple of 8,
   the loop moves `w` = 4, 2 or 1 bytes at a time (`loopSize`), whose alignment divides `align`
-  (`loopSize_aligned`), so every access is aligned when the operands are. A
-  set stores `xzr`, the fill register, or the `data` register loaded by an `orr` of a logical
+  (`loopSize_aligned`), so every access is aligned when the operands are. The loop defines
+  `loopLabel` as well as branching to it, so the label must be a plain `.L` name unique in the
+  program: give each emitted loop a fresh one (two loops with one label do not make a
+  well-formed program). A set stores `xzr`, the fill register, or the `data` register loaded by an `orr` of a logical
   immediate or by `movz`/`movk`.
 
 **Clobbers** are exactly the scratch registers the request uses (`usedScratch`): nothing for

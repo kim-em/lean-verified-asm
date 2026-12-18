@@ -732,7 +732,10 @@ unchanged or replaced by a `bl` with some displacement, which it does not requir
 symbol), in a unit
 `before ++ (fl ++ after)` (which may hold its callees) run under `Rs`: the same executable in
 which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
-`linkedAs_call`), so the call rule can discharge the body premise. For the chosen entry state
+`linkedAs_call`), so the call rule's run and its `UnwindCells` apply to the body's calls. That
+does not by itself discharge the body premise: a callee or veneer may reach a body address with
+`sp = B`, where `BodyInv` also asks for the frame pointer and a valid call or dispatch target,
+which the body's prover must establish (as `CallExample.bodyInv_of_cells` does). For the chosen entry state
 `t`:
 * **the checked body**: `Frame.function` accepted `parts` (the syntactic rules of 17.4: no
   write to `sp` or to a register the unwind row keeps, branches inside the function, a `br` only

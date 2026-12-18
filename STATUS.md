@@ -415,21 +415,16 @@
       (`copyVerified`, `setVerified`; `copy_eq_ok`, `set_eq_ok`), `bswap_spec`, `clz_spec`,
       `ctz_spec`, `trap_no_fallthrough` and `trapTerminal`, `csel_spec` and `gpr_spec`,
       `movImm_spec`; `Jump.table_runs`, `checked_runs`, `table_jumps`, `table_jumps_aligned`,
-      `table_jumps_placed`, `toBr_runs`, `br_lands` and `checked_traps`. These take link
-      premises that `check` does not establish, and not the same ones: `table_jumps` takes
-      `Resolves`, the table's bytes at run time, an in-bounds index with its entry's
-      `Prel32Fits`, and `AdrpFits`; `table_jumps_aligned` the same and an aligned `sp`;
-      `table_jumps_placed` adds `A64Layout` and the case's placement; `table_runs` and
-      `toBr_runs` take `Resolves`, the bytes and the in-bounds index with its `Prel32Fits`, but
-      no `AdrpFits`; `checked_runs` takes `Resolves` and the bytes, and `Prel32Fits` only for an
-      in-bounds index, any other index reaching the default; `checked_traps` takes an
-      out-of-bounds index and a resolver-free terminal default; `br_lands` is one aligned `br`
-      step, with no table premise;
+      `table_jumps_placed`, `toBr_runs`, `br_lands` and `checked_traps`, each under the
+      premises in its statement, which differ from theorem to theorem and include link facts
+      that `check` does not establish (resolved labels, the table's bytes at run time, range
+      facts); the bounds-checked `checked_runs` also covers an out-of-range index, which reaches
+      the default;
     - the contracts: `enter_correct`, `leave_correct` and `leave_preservesMem` (every checked
       configuration, every shape), `start_correct` and `frameStart_correct`,
       `call_correct_aligned` (with the stronger `callSeq_always`), `callRule_correct` (every
       frame with a record, which is every frame that may call) and `function_correct` (every
-      configuration and body), with the example `CallExample.ex_correct`;
+      configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`;
     - the encoder's inverse, up to normalisation: `encode_resolveWith_decode`, for every
       instruction `encode` accepts whose fixups resolve, decodes the bytes to
       `normalise L G pc i` (a symbolic branch, say, comes back with its displacement), and
@@ -586,7 +581,8 @@
     `tests/A64DecodeTests.lean` and the encoding oracle stay as regressions.
   - **19.23, architecture parity and downstream use** (#146). `tests/parity.txt` gains the
     blocks', jump tables', builtins' and `Select`'s rows, and the milestone-17 contract rows
-    name their theorems; `scripts/check-parity.py` gains `name@ARCH` for an entry point in
+    other than `FunctionContract`'s name their theorems (that row still said "not yet proved";
+    it names `Frame.function_correct`, proved in 19.16, from step 19.24); `scripts/check-parity.py` gains `name@ARCH` for an entry point in
     another namespace on one architecture (x86-64's `Builtin.Terminal` and `Builtin.Result` are
     AArch64's top-level `Terminal` and `Result`). `tests/ModuleUse.lean` and
     `tests/ParityShape.lean` use the new entry points on both architectures.
@@ -2681,8 +2677,10 @@ this library at `076f3f98` (the milestone-13 split):
   changed while it was unproved: in step 19.7, `FunctionContract`'s `BodyInv` gained a
   `Targets` parameter and the clause that every `br` of the activation lands on a target its own
   `FnPart.dispatch` part declares (`Frame.dispatchBrs`, matched by the `br`'s address). A body
-  without `br` meets it vacuously; for a jump table, `Jump.br_lands` with `Jump.toBr_runs`
-  discharges it. `EnterContract`, `LeaveContract`, `LeavePreservesMem`, `StartContract`,
+  without `br` meets it vacuously. For a jump table, `Jump.toBr_runs` and `Jump.br_lands`,
+  under the premises in their statements, give the target at a `br` reached through the
+  dispatch's prefix; the body's proof must rule out other ways of reaching the `br`, or give
+  the target there separately. `EnterContract`, `LeaveContract`, `LeavePreservesMem`, `StartContract`,
   `FrameStartContract`, `CallCorrectAligned` and `CallRule` are proved exactly as milestone 17
   stated them, and `FunctionContract` as revised in 19.7. Now that they are proved, any change
   to them goes to the human. `CallRule`'s summary alone does not give `FunctionContract`'s body
@@ -2698,8 +2696,12 @@ this library at `076f3f98` (the milestone-13 split):
     every dispatch of `Jump.code`'s shape the program emits, and checks it against the code.
   - The checker accepts a 4-byte PC-relative word to a label of a non-mergeable section whose
     label plus addend lies past the section's end (the jump table's `.Lcase_k + 4k - .`), and
-    keeps a declared table's slots when a branch in `.text` is relaxed. `CheckedProgram.parts`
-    keeps its statement, but `relaxationErrors` takes the declared slots (`validSlots`).
+    keeps a declared table's slots when a branch in `.text` is relaxed. `relaxationErrors`
+    takes the declared slots as a new argument, so the relaxation conjunct of
+    `CheckedProgram.parts` changed type: it is now `Interface.relaxationErrors c.program …
+    (Interface.validSlots c.program (Layout.finalLayout c.program) (Layout.relaxedAt …)
+    c.target.jumpTables) = []`. The conjuncts' number and order are unchanged, but a proof that
+    used this one at its old type must change.
 - **AArch64 additions in milestone 19** (new names, nothing to change downstream):
   - `Block.copy` and `Block.set` are new on AArch64 and return `Except String Fragment`; the
     contracts are `copyVerified`/`setVerified` (`copy_eq_ok`, `set_eq_ok`). This differs from

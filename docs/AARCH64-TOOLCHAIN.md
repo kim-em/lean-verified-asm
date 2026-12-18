@@ -140,9 +140,11 @@ PATH=$LXA_AARCH64_CROSS/wrap:$LXA_AARCH64_CROSS/bin:$PATH tests/aarch64/toolchai
 **What only the hosted job checks.** Every `AArch64: …` step runs in both settings, but two
 things run only on the arm runner:
 - **a native fault on a misaligned `sp`.** QEMU user mode never faults on one, so the
-  harnesses check `sp`'s alignment explicitly (at every helper and stub entry, in every trap's
-  `ucontext`, and statically at every reachable instruction with `check_cfi.py`), which works
-  in both settings. The SIGBUS self-tests of the frames, builtins and select, and blocks
+  harnesses check `sp`'s alignment explicitly, in ways that work in both settings: the frames
+  and calls harnesses at every helper and stub entry, in every trap's `ucontext`, and
+  statically at every reachable instruction with `check_cfi.py`; the builtins and select
+  harness at each call, at run time; the blocks harness in its driver, with `check_blocks.py`
+  checking the disassembled accesses. The SIGBUS self-tests of the frames, builtins and select, and blocks
   harnesses need real hardware: each `run.sh` skips its self-test, with a message, when
   `LXA_EXEC` is set (the blocks harness still builds its probe, so a cross run catches a build
   failure);

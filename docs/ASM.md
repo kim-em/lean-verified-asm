@@ -850,9 +850,10 @@ register-result and trapping blocks:
   `brk` (`AtBrk`), where Kraken's semantics has no next state. `Verified.seqTerminal` puts one
   after a `Verified` fragment, and `Terminal.run_in` runs one inside a larger program (the
   failing arm of a bounds check); AArch64's also says which `brk` of the fragment is reached,
-  and `Terminal.run_in_withResolver` runs it in a program linked against any resolver, given
-  that the terminal fragment itself is resolver-free (`ResolverFree machine t.prog`): the rest
-  of the program may hold resolver-dependent references, the terminal arm may not.
+  and `Terminal.run_in_withResolver` runs it in a program linked against any resolver, under
+  the premises in its statement, among them that the terminal fragment itself is
+  resolver-free (`ResolverFree machine t.prog`): the rest of the program may hold
+  resolver-dependent references, the terminal arm may not.
   `Builtin.trapTerminal` is each architecture's trap as one.
 
 The blocks built on them are in [`ASM-x86_64.md`](ASM-x86_64.md), "Building blocks", and
@@ -907,7 +908,8 @@ aligned machine, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
 `Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18.
 Among the blocks: `Builtin.Result` zero-extends on AArch64 and merges into the low bits on
 x86-64 (`mergeLow`); `Terminal` ends at `brk` against `ud2`; `CopyArgs`/`SetArgs` have
-x86-64's `rep` threshold against AArch64's loop threshold, loop label and scratch pair;
+x86-64's `rep` threshold against AArch64's loop threshold, loop label and scratch registers
+(a copy's `data` pair and optional `addr` pair, a set's one `data` and optional `addr`);
 `Jump.table` has x86-64's `Form` and `Cet` against AArch64's `Bti`; `clz`/`ctz` take x86-64's
 `lzcnt`/`bmi1` feature and a scratch register, and can fail there; the select's condition is
 each architecture's Kraken `CondCode`; and `Block.copy`/`set` return the `Verified` fragment on
