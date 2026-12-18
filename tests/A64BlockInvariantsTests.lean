@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Frame.Spec
+import AArch64Asm.Block.Code
 import CfiRows
 
 /-!
@@ -61,6 +62,20 @@ large enough for every displacement. Every destination run must be accepted by `
 `va_start` must run in every shape (`empty` with NGRN 8 through the buffer). The general-purpose
 save area's expected registers come from NGRN alone (`x_NGRN`, …, `x7` in AAPCS64's order), not
 from the list the emitter uses.
+
+The block copy and set of `AArch64Asm.Block.Code` (milestone 19, step 19.5) are run the same
+way (section "Block copy and block set"), checking `CopyArgs.spec` and `SetArgs.spec`: `2 ·
+LXA_BLOCK_STATES` random requests (sizes up to 2000 bytes, every alignment 1–16, with and
+without misaligned accesses, the loop and the unrolled form, bases in registers or `sp` with
+displacements of every addressing class, shared bases, every fill), the refused ones skipped
+(a quarter of each kind must be accepted, and the loop, the unrolled form, an `sp` base, a
+set-up operand and every fill must run), from random registers, flags, `tpidr_el0` and
+pointer-authentication state, with only the source and destination (and 64 guard bytes around
+each) in memory: the clobbers (`Clobbers.Agree`: every other register, `sp`, NZCV,
+`tpidr_el0` and the authentication state kept), no store outside the destination's `n` bytes
+and no other byte changed, `sp` aligned throughout, and the destination holding the source's
+bytes (or `n` copies of the fill byte). Broken variants (an undeclared data register, NZCV
+changed, a byte stored past the destination, a wrong fill byte) must each be reported.
 
 Deliberately broken fragments (a wrong `.cfi_offset`, a wrong `.cfi_def_cfa_offset`, a prologue
 with undeclared clobbers, an epilogue missing a reload, an epilogue not declaring a register it
@@ -734,6 +749,258 @@ def negatives : G (List (String × Bool)) := do
   if names.length != found.size then res := res ++ [("negative test count", false)]
   return res
 
+/-! ## Block copy and block set (milestone 19, step 19.5)
+
+`Block.copy` and `Block.set` (`AArch64Asm.Block.Code`) are run from random states and random
+accepted requests, checking what `CopyArgs.spec` and `SetArgs.spec` state: the clobbers
+(`Clobbers.Agree`, so `sp`, NZCV, `tpidr_el0` and the pointer-authentication state kept), no
+store outside the destination's `n` bytes and no other byte changed, and the destination's
+bytes (the source's, or `n` copies of the fill byte). -/
+
+namespace Blocks
+
+open AArch64Asm.Block
+
+/-- A displacement of each class: zero, `add`/`sub` of 12 bits, the scaled and unscaled
+offsets, `movz`/`movk` of 20 bits, and any 64-bit value. -/
+def disp : G Int := do
+  match ← below 6 with
+  | 0 => return 0
+  | 1 => return ((← below 4096 : Nat) : Int)
+  | 2 => return -(((← below 4095 : Nat) : Int) + 1)
+  | 3 => return ((← below 1024 : Nat) : Int) - 512
+  | 4 => return ((← below (2 ^ 20) : Nat) : Int) - 2 ^ 19
+  | _ => return ((← rand).toNat : Int) - 2 ^ 63
+
+/-- A random register. -/
+def anyReg : G XReg := return xreg (← below 31)
+
+def base : G XRegOrSp := do
+  if (← below 5) == 0 then return .SP else return .reg (← anyReg)
+
+def u64 (i : Int) : UInt64 := UInt64.ofBitVec (BitVec.ofInt 64 i)
+
+/-- The window of `n` bytes at `a` with `g` guard bytes on each side. -/
+def guarded (a : UInt64) (n g : Nat) : Window := (a - g.toUInt64, n + 2 * g)
+
+/-- Two windows are disjoint (modulo `2 ^ 64`). -/
+def apart (w v : Window) : Bool :=
+  !(w.2 > 0 && v.2 > 0 && (inWin v.1 w || inWin w.1 v))
+
+/-- A base value: `sp` 16-byte aligned, a register anywhere. -/
+def baseValue (b : XRegOrSp) : G UInt64 := do
+  let v := (← rand)
+  return if b == .SP then v &&& ~~~15 else v
+
+/-- A displacement from base value `V` whose target is a multiple of `align`, and the target. -/
+def target (V : UInt64) (align : Nat) : G (Int × UInt64) := do
+  let d ← disp
+  let t := V + u64 d
+  let r := (t.toNat % align : Nat)
+  return (d - r, t - r.toUInt64)
+
+/-- The register state: random, with `regs` set. -/
+def regsWith (sets : List (XRegOrSp × UInt64)) : G Reg64s := do
+  let mut regs : Reg64s := {}
+  for r in xregs do regs := regs.setXReg r (← rand)
+  regs := { regs with SP := (← rand) &&& ~~~15 }
+  for (b, v) in sets do
+    regs := match b with
+      | .SP => { regs with SP := v }
+      | .reg r => regs.setXReg r v
+  return regs
+
+def stateWith (regs : Reg64s) (m : DataMem) : G MachineData := do
+  let pa ← coin
+  let key : G (BitVec 128) := return ((← rand).toNat * 2 ^ 64 + (← rand).toNat : Nat)
+  let pauthState : Option PAuth ←
+    if pa then pure (some { keyA := ← key, keyB := ← key, fieldMask := pacField.toBitVec })
+    else pure none
+  return { regs, status := ← randFlags, tpidrEL0 := ← rand, pauth := pauthState, dmem := m }
+
+def bytesAt (m : DataMem) (a : UInt64) (n : Nat) : List (Option UInt8) :=
+  (List.range n).map fun i => m.get? (a + i.toUInt64).toBitVec
+
+/-- A size: small, around the unrolled limit, or large (the loop's). -/
+def size : G Nat := do
+  match ← below 4 with
+  | 0 => below 64
+  | 1 => below 513
+  | 2 => return 400 + (← below 200)
+  | _ => below 2000
+
+/-- What one run gives: its problems, and its coverage. -/
+structure Outcome where
+  problems : List String := []
+  accepted : Bool := false
+  loop : Bool := false
+  spBase : Bool := false
+  via : Bool := false
+  fill : Option Fill := none
+
+def guardBytes : Nat := 64
+
+/-- Run `prog` (declaring `cl`) from `s`, with `wins` filled and only `dst` writable. -/
+def checkRun (prog : Code) (cl : Clobbers) (s : MachineData) (wins : List Window) (dst : Window)
+    (expect : List (Option UInt8)) : List String :=
+  match runP prog s (atIndex prog.length) with
+  | .error e => [s!"run failed: {e}"]
+  | .ok r =>
+    let s' := r.final.data
+    regProblems cl s s' ++ memProblems wins [dst] s s' ++ writeProblems [dst] r ++
+      alignProblems r ++
+      need (bytesAt s'.dmem dst.1 dst.2 == expect) "the destination does not hold the expected bytes"
+
+/-- A random copy request and state; `mutate` breaks the fragment (for the negative tests). -/
+def copyCase (mutate : CopyArgs → Fragment → Fragment := fun _ f => f) : G Outcome := do
+  let n ← size
+  let align := 1 + (← below 16)
+  let misaligned ← coin
+  let loopThreshold ← if ← coin then pure (n + 1) else below (n + 1)
+  let addr ← if (← below 4) == 0 then pure none else pure (some (← anyReg, ← anyReg))
+  let count ← if (← below 4) == 0 then pure none else pure (some (← anyReg))
+  let dr := (← anyReg, ← anyReg)
+  let bs ← base
+  let bd ← if (← below 4) == 0 then pure bs else base
+  let Vs ← baseValue bs
+  let Vd ← if bd == bs then pure Vs else baseValue bd
+  let (ds, S) ← target Vs align
+  let (dd₀, D₀) ← target Vd align
+  -- the destination apart from the source
+  let (dd, D) :=
+    if apart (guarded S n guardBytes) (guarded D₀ n guardBytes) then (dd₀, D₀)
+    else
+      let k := ((n + 4 * guardBytes + align - 1) / align) * align
+      (ds + k, S + k.toUInt64)
+  let a : CopyArgs :=
+    { n, align, src := ⟨bs, ds⟩, dst := ⟨bd, dd⟩, data := dr, addr, count, loopThreshold,
+      misaligned, loopLabel := ".Lblock_copy" }
+  if !a.ok then return {}
+  let wS := guarded S n guardBytes
+  let wD := guarded D n guardBytes
+  let m ← fill ∅ wS.1 wS.2
+  let m ← fill m wD.1 wD.2
+  let regs ← regsWith [(bs, Vs), (bd, Vd)]
+  let s ← stateWith regs m
+  let f := mutate a a.frag
+  return { problems := checkRun f.prog f.clobbers s [wS, wD] (D, n) (bytesAt m S n),
+           accepted := true, loop := a.useLoop, spBase := bs == .SP || bd == .SP,
+           via := !a.useLoop && (a.srcVia || a.dstVia) }
+
+/-- A random set request and state. -/
+def setCase (mutate : SetArgs → Fragment → Fragment := fun _ f => f) : G Outcome := do
+  let n ← size
+  let align := 1 + (← below 16)
+  let misaligned ← coin
+  let loopThreshold ← if ← coin then pure (n + 1) else below (n + 1)
+  let addr ← if (← below 4) == 0 then pure none else pure (some (← anyReg))
+  let count ← if (← below 4) == 0 then pure none else pure (some (← anyReg))
+  let dr ← anyReg
+  let r0 ← below 4
+  let rb ← rand
+  let b : UInt8 := if r0 == 0 then 0 else rb.toUInt8
+  let fill' : Fill ← match ← below 3 with
+    | 0 => pure .zero
+    | 1 => pure (.imm b)
+    | _ => pure (.reg (← anyReg))
+  let b := if fill' == .zero then 0 else b
+  let bd ← base
+  -- a fill register equal to the destination base holds both
+  let Vd ← match fill', bd with
+    | .reg r, .reg r' => if r == r' then pure (UInt64.ofBitVec (rep8 b)) else baseValue bd
+    | _, _ => baseValue bd
+  let (dd, D) ← target Vd align
+  let a : SetArgs :=
+    { n, align, dst := ⟨bd, dd⟩, fill := fill', data := dr, addr, count, loopThreshold,
+      misaligned, loopLabel := ".Lblock_set" }
+  if !a.ok then return {}
+  let wD := guarded D n guardBytes
+  let m ← fill ∅ wD.1 wD.2
+  let fsets : List (XRegOrSp × UInt64) := match fill' with
+    | .reg r => [(.reg r, UInt64.ofBitVec (rep8 b))]
+    | _ => []
+  let regs ← regsWith ((bd, Vd) :: fsets)
+  let s ← stateWith regs m
+  let f := mutate a a.frag
+  return { problems := checkRun f.prog f.clobbers s [wD] (D, n) (List.replicate n (some b)),
+           accepted := true, loop := a.useLoop, spBase := bd == .SP,
+           via := !a.useLoop && a.dstVia, fill := some fill' }
+
+/-! ### Negative tests -/
+
+/-- A clobber the code writes, not declared. -/
+def undeclared (cl : Clobbers) (r : XReg) : Clobbers := { cl with xregs := cl.xregs.erase r }
+
+/-- `cmp x0, #1`: NZCV changes. -/
+def cmpX0 : Directive := Emit.ins (.SUBS_e (.low .XZR .W64) (Frame.xs .X0) (Frame.imm12 1))
+
+/-- A byte stored just past the destination's end, through the loop's advanced destination
+pointer `x_r` (`n % w` below the end). -/
+def strayAfter (r : XReg) (k : Nat) : Code := [store .b1 ⟨.reg r, k⟩ 0 .XZR .XZR]
+
+/-- The broken fragments: each must be reported. -/
+def negatives (k : Nat) : G (List (String × Bool)) := do
+  let mut hits : Array Bool := #[false, false, false, false]
+  for _ in [0:k] do
+    -- the first data register (always written for `n > 0`), not declared
+    let o ← copyCase fun a f => if a.n = 0 then f else { f with clobbers := undeclared f.clobbers a.data.1 }
+    hits := hits.set! 0 (hits[0]! || !o.problems.isEmpty)
+    -- NZCV changed at the end
+    let o ← setCase fun _ f => { f with prog := f.prog ++ [cmpX0] }
+    hits := hits.set! 1 (hits[1]! || !o.problems.isEmpty)
+    -- the last store's byte duplicated one past the end, through the loop's advanced pointer
+    let o ← copyCase fun a f =>
+      if a.useLoop then
+        { f with prog := f.prog ++ strayAfter a.addrRegs.2 (a.n % a.loopSz.bytes) }
+      else f
+    hits := hits.set! 2 (hits[2]! || (o.loop && !o.problems.isEmpty))
+    -- a set whose fill byte is off by one
+    let o ← setCase fun a f => match a.fill with
+      | .reg r => { f with prog := Frame.addImm (Frame.xs r) (Frame.xs r) 1 :: f.prog ++
+          [Frame.subImm (Frame.xs r) (Frame.xs r) 1] }
+      | _ => f
+    hits := hits.set! 3 (hits[3]! || (o.fill matches some (.reg _) && !o.problems.isEmpty))
+  return ["undeclared data register", "NZCV changed", "store past the destination",
+    "wrong fill byte"].zip hits.toList
+
+/-- `n` copies and `n` sets, from `seed`: the problems found. -/
+def run (n : Nat) (seed : UInt64) : List String := Id.run do
+  let mut seed := seed
+  let mut out : Array String := #[]
+  let mut acceptedC := 0
+  let mut acceptedS := 0
+  let mut loops := 0
+  let mut unrolled := 0
+  let mut sps := 0
+  let mut vias := 0
+  let mut fills : List Fill := []
+  for i in [0:2 * n] do
+    let c : G Outcome := if i % 2 == 0 then copyCase else setCase
+    let (o, seed') := c.run seed
+    seed := seed'
+    if o.accepted then
+      if i % 2 == 0 then acceptedC := acceptedC + 1 else acceptedS := acceptedS + 1
+      if o.loop then loops := loops + 1 else unrolled := unrolled + 1
+      if o.spBase then sps := sps + 1
+      if o.via then vias := vias + 1
+      if let some f := o.fill then
+        let k : Fill := match f with | .zero => .zero | .imm _ => .imm 0 | .reg _ => .reg .X0
+        unless fills.contains k do fills := k :: fills
+    for p in o.problems do
+      if out.size < 40 then out := out.push s!"a64 block invariants (blocks): #{i}: {p}"
+  if 4 * acceptedC < n || 4 * acceptedS < n then
+    out := out.push s!"a64 block invariants (blocks): only {acceptedC} copies and {acceptedS} sets of {n} each accepted"
+  if loops == 0 || unrolled == 0 || sps == 0 || vias == 0 then
+    out := out.push s!"a64 block invariants (blocks): coverage: {loops} loops, {unrolled} unrolled, {sps} sp-based, {vias} set up"
+  if fills.length < 3 then
+    out := out.push s!"a64 block invariants (blocks): not every fill kind ran"
+  let (neg, _) := (negatives 40).run seed
+  for (name, hit) in neg do
+    unless hit do out := out.push s!"a64 block invariants (blocks): negative test not detected: {name}"
+  return out.toList
+
+end Blocks
+
 def statesPerConfig : IO Nat := do
   return ((← IO.getEnv "LXA_BLOCK_STATES").bind String.toNat?).getD 300
 
@@ -792,6 +1059,7 @@ def run : StateT (Array String) IO Unit := do
   for (name, hit) in neg do
     unless hit do failures := failures.push s!"a64 block invariants: negative test not detected: {name}"
   if more > 0 then failures := failures.push s!"a64 block invariants: ... and {more} more"
+  failures := failures ++ (Blocks.run n seed).toArray
   modify (· ++ failures)
 
 end A64BlockInvariantsTests
