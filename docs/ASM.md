@@ -850,7 +850,9 @@ register-result and trapping blocks:
   `brk` (`AtBrk`), where Kraken's semantics has no next state. `Verified.seqTerminal` puts one
   after a `Verified` fragment, and `Terminal.run_in` runs one inside a larger program (the
   failing arm of a bounds check); AArch64's also says which `brk` of the fragment is reached,
-  and `Terminal.run_in_withResolver` runs it in a program linked against any resolver.
+  and `Terminal.run_in_withResolver` runs it in a program linked against any resolver, given
+  that the terminal fragment itself is resolver-free (`ResolverFree machine t.prog`): the rest
+  of the program may hold resolver-dependent references, the terminal arm may not.
   `Builtin.trapTerminal` is each architecture's trap as one.
 
 The blocks built on them are in [`ASM-x86_64.md`](ASM-x86_64.md), "Building blocks", and
@@ -936,7 +938,8 @@ AArch64's `FrameInv`, `FrameInvS` and contracts (`EnterContract`, `LeaveContract
 `FunctionContract`, `CallRule`, `StartContract`, `FrameStartContract`), each applied to every
 argument with its conclusion's shape (`Kraken.FragmentSpec`, `Always`, `Eventually`, after the
 expected number of premises) as the expected type, so that an added argument or premise fails
-too, and each proved contract given by its theorem. They also use the building blocks of
+too, and each proved contract is also given by its theorem (`FunctionContract` by
+`Frame.function_correct`). They also use the building blocks of
 milestone 19 on both architectures: `Block.copy`/`set` by `decide`, their verified fragments and
 contracts, the rep forms, `Jump.table`/`tableChecked` and `table_jumps`, the builtins with
 `trapTerminal`, `seqTerminal` and `Terminal.run_in`, `Result`, `Select.gpr`, and AArch64's

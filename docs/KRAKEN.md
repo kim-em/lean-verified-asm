@@ -321,7 +321,9 @@ and `str w`. No proof found a new gap. The known ones were worked around as befo
 - **L4, BTI not enforced.** The jump table's `bti j` landing pads are checked syntactically
   (`Program.checkLandingPads`) and run as no-ops.
 - **B6 on AArch64, faults are not specifiable.** `brk`'s `.breakpoint` has no next state, so
-  `trap` is a `Terminal` (`AtBrk`, `Builtin.trap_no_fallthrough`): its contract says only that
+  `Builtin.trap` is a plain `Fragment` with no satisfiable fall-through contract
+  (`Builtin.trap_no_fallthrough`), and `Builtin.trapTerminal G` packages the same code as a
+  `Terminal` (`AtBrk`), the value to pass to `Verified.seqTerminal`: its contract says only that
   the run stops at the `brk`, not what the signal does.
 
 Of the milestone-17 list above, F3 is done here, in this repository (`AArch64Asm.Link.Aligned`,

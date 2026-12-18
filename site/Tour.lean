@@ -706,8 +706,12 @@ linker's veneers and PLT entries behave as `Veneer` says, are assumptions,
 not proved. The AArch64 link oracle and `tests/aarch64/veneer.sh` give
 evidence for selected behaviours these rely on, by running linked samples
 and checking where branches go, but neither compares a model with a linked
-image. The encoder's inverse theorem is milestone 19, and is tested until
-then. The proofs depend only on Lean's three standard axioms. `sorry`,
+image. The encoder's inverse theorem is proved too (milestone 19):
+{name AArch64Asm.Decode.Inverse.encode_resolveWith_decode}`encode_resolveWith_decode`
+says that decoding an encoded instruction gives it back. So are the
+contracts of the AArch64 frames, calls and `va_start`
+({name AArch64Asm.Frame.function_correct}`Frame.function_correct` and its
+companions) and of the integer building blocks. The proofs depend only on Lean's three standard axioms. `sorry`,
 `axiom`, `@[extern]`, `@[implemented_by]` and
 `native_decide` are forbidden, and CI audits the theorems' dependencies
 transitively.
@@ -839,15 +843,17 @@ tag := "status"
 The x86-64 target has the whole pipeline: the checker, the printer, the
 direct ELF writer, the building blocks, the peephole pass, and the oracles
 and harnesses above. Most building blocks have proved contracts, and
-`STATUS.md` lists the gaps. AArch64 has completed milestones 15 and 16 of
-14 to 22: its encoder, decoder, encoding oracle, layout and branch
-relaxation, checker, JSON codec, CLI backend and end-to-end tests (15), and
-its program structure: the GOT, the code models with their checker rules
-and emitters, the link model with its range and lowering theorems, and the
-data and link oracles (16). Then come frames and calls (milestone 17),
-floating point (18), the other building blocks (19), atomics and
-thread-local storage (20), hardening (21), and the peephole pass and direct
-ELF output (22).
+`STATUS.md` lists the gaps. AArch64 has completed milestones 15, 16, 17
+and 19 of 14 to 22: its encoder, decoder, encoding oracle, layout and branch
+relaxation, checker, JSON codec, CLI backend and end-to-end tests (15), its
+program structure: the GOT, the code models with their checker rules and
+emitters, the link model with its range and lowering theorems, and the data
+and link oracles (16), the integer part of frames and calls, with their
+contracts stated (17), and the integer building blocks with their proofs,
+the proofs of the frame and call contracts, and the encoder's inverse
+theorem (19). Then come floating point (18), atomics and thread-local
+storage (20), hardening (21), and the peephole pass and direct ELF output
+(22).
 
 The compiler core, lean-verified-c-compiler, has completed its milestones
 1 to 3. Its driver `lean-cc` compiles a first slice of C, with that slice

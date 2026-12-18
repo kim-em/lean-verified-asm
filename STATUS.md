@@ -396,7 +396,10 @@
       (`copyVerified`, `setVerified`; `copy_eq_ok`, `set_eq_ok`), `bswap_spec`, `clz_spec`,
       `ctz_spec`, `trap_no_fallthrough` and `trapTerminal`, `csel_spec` and `gpr_spec`,
       `movImm_spec`; `Jump.table_runs`, `checked_runs`, `table_jumps`, `table_jumps_aligned`,
-      `table_jumps_placed`, `toBr_runs`, `br_lands` and `checked_traps`;
+      `table_jumps_placed`, `toBr_runs`, `br_lands` and `checked_traps` (the jump theorems
+      also take link premises `check` does not establish: `Resolves`, the table's bytes at run
+      time, an in-bounds index, `Prel32Fits` and `AdrpFits`, and for `table_jumps_placed`
+      `A64Layout` and the cases' placement);
     - the contracts: `enter_correct`, `leave_correct` and `leave_preservesMem` (every checked
       configuration, every shape), `start_correct` and `frameStart_correct`,
       `call_correct_aligned` (with the stronger `callSeq_always`), `callRule_correct` (every
@@ -405,19 +408,26 @@
     - the encoder's inverse: `encode_resolveWith_decode` and `checkInstr_resolveWith_decode`,
       for every form `encode` accepts (Kraken's `Operation` has no FP form yet).
   - Tested, not proved: CFI correctness (as in milestone 17); the PIC harness's `strlen`, an
-    IFUNC, which the lowering theorems exclude; and on hardware, the blocks' unaligned accesses
-    and the alignment of their addresses with `misaligned := false`, which Kraken does not model
-    (the blocks harness; natively only in the hosted arm job).
+    IFUNC, which the lowering theorems exclude; and the blocks' unaligned accesses on hardware,
+    which Kraken does not model (the blocks harness, natively only in the hosted arm job). With
+    `misaligned := false` the alignment is not left to hardware: the harness's driver checks the
+    operands' alignment and `check_blocks.py` the disassembled access sizes and offsets, native
+    and under QEMU alike, and Lean proves the relative facts (`moves_aligned`,
+    `loopSize_aligned`); the operands' actual alignment is the caller's obligation, which the
+    execution contracts leave to it.
   - **Known limits**, recorded for a decision, not changed:
-    - **`FunctionContract`'s body premise cannot be met by every body that makes calls.**
-      `BodyInv` is asked at every state of the flat run whose `pc` is in the body and whose `sp`
-      is the activation's, callee and veneer states included; the proved `CallRule` (and the
+    - **No generic route from `CallRule` to `FunctionContract`'s body premise.** `BodyInv` is
+      asked at every state of the flat run whose `pc` is in the body and whose `sp` is the
+      activation's, callee and veneer states included; the proved `CallRule` (and the
       `CalleeContract` it takes) keeps only the unwind cells there and does not keep a callee
-      out of the caller's code. So `callRule_correct` composes into the body premise only for a
+      out of the caller's code. So `CallRule`'s summary alone gives the body premise only for a
       body like the example's: no frame pointer, one `bl`, and a callee that returns from any
-      state. A frame pointer, a second call, a jump table or a callee with a precondition
-      breaks it. Closing it needs a stronger `CallRule`, a proved contract, so it waits on the
-      human (`docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet compose");
+      state. A body with a frame pointer, a second call, a jump table or a callee with a
+      precondition can still meet the premise, but its prover must show from the particular
+      callees that the overlapping states are unreachable, or that `BodyInv` holds at them
+      (`Frame/Proof/CallExample.lean`'s module doc). A stronger `CallRule` would give a generic
+      route; it changes a proved contract, so it is the human's decision, still open
+      (`docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet compose");
     - **`Block.copy` and `Block.set` return a plain `Fragment`** on AArch64, the `Verified`
       fragment on x86-64; `copy_eq_ok`/`set_eq_ok` tie the two, and the parity table records
       the difference.
@@ -472,8 +482,10 @@
     cross toolchain. Nothing is skipped under QEMU. It found no code-model, checker or printer
     bug. Tested only (`strlen`, an IFUNC, is outside the lowering theorems).
   - **19.1, step lemmas, results, linked data and aligned runs** (#127). New
-    `AArch64Asm/Step.lean` (`Interp.*` equations and `Step.*` steps at an index, for every
-    integer form the blocks and frame proofs use, at symbolic registers, widths and offsets),
+    `AArch64Asm/Step.lean` (the shared stepping lemmas: `Interp.*` equations and `Step.*` steps
+    at an index, for the integer forms most blocks and frame proofs use, at symbolic registers,
+    widths and offsets; other forms are proved where they are used, such as `ret` in
+    `Frame/Proof/Function.lean` and the aligned `bl` in `Link/Aligned.lean`),
     `AArch64Asm/Result.lean` (`Result`, `AtBrk`, `Terminal`, `Terminal.run_in`,
     `run_in_withResolver`, `Verified.seqTerminal`) and `AArch64Asm/Aligned.lean`
     (`Operation.writesSp`, `keepsSpB`, `KeepsSp`, `eventually_aligned`, `gstepUntil_aligned`,
@@ -2572,10 +2584,10 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`, without TLS, which is 20's) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), which go beyond x86-64's static frames; the frames harness (17.8: `tests/aarch64/frames/`). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area, `alloca`, the stack protector: 21 |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area, `alloca`, the stack protector: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
-| Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
+| Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | done, each with its proof: `Block.copy`/`set` (19.4, 19.5: `AArch64Asm.Block.Code` and `AArch64Asm.Block.Spec`, returning a plain `Fragment` where x86-64's return the `Verified` one, tied by `copy_eq_ok`/`set_eq_ok`); `Jump.table`/`tableChecked` (19.7: `AArch64Asm.Jump.Table`, a `br` dispatch in a frame body as `Frame.FnPart.dispatch`, `bti j` landing pads checked by `AArch64Asm.Program.LandingPads`); the builtins `bswap`, `clz`, `ctz`, `trap`, `Select.gpr`/`csel` and the AArch64-only `Const.movImm` (19.2: `AArch64Asm.Builtin`, `Select`, `Const.MovImm`) |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
 | The dynamic stack, the stack protector, the shadow-stack and landing-pad checks (BTI and PAC on AArch64); the property note (`Arch.cetNote`, `PrintOptions.cet`/`shstk`, becoming a generic note spec) | `X86Asm.Frame.Dynamic`, `Frame.Protector`, `Program.Hardening` | 21 |
 | The peephole pass (`Flags`, `RInstr`, the observation relation over x86-64's `step1`) | `X86Asm.Peephole` | 22 |
@@ -2591,8 +2603,9 @@ milestones 15, 16, 17 and 19, the rows marked done above.
 ## Waiting on
 
 Nothing blocks this repository's current work. One decision is the human's: whether, and how,
-to strengthen the proved `CallRule` so that it composes into `FunctionContract`'s body premise
-for every body that makes calls ("Milestone 19", "Known limits"). Open with the compiler core,
+to strengthen the proved `CallRule` so that it gives a generic route into `FunctionContract`'s
+body premise for bodies that make calls; meanwhile such a body's prover can meet the premise
+from its particular callees ("Milestone 19", "Known limits"). Open with the compiler core,
 `lean-verified-c-compiler`, which has completed its milestones 1–3 (its `STATUS.md`) and pins
 this library at `076f3f98` (the milestone-13 split):
 
@@ -2638,9 +2651,10 @@ this library at `076f3f98` (the milestone-13 split):
   discharges it. `EnterContract`, `LeaveContract`, `LeavePreservesMem`, `StartContract`,
   `FrameStartContract`, `CallCorrectAligned` and `CallRule` are proved exactly as milestone 17
   stated them, and `FunctionContract` as revised in 19.7. Now that they are proved, any change
-  to them goes to the human. `callRule_correct` does not discharge `FunctionContract`'s body
-  premise for every body that makes calls ("Milestone 19", "Known limits"; `docs/ASM-aarch64.md`,
-  "What `FunctionContract` cannot yet compose").
+  to them goes to the human. `CallRule`'s summary alone does not give `FunctionContract`'s body
+  premise for every body that makes calls; such a body's prover must use its particular callees
+  ("Milestone 19", "Known limits"; `docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet
+  compose").
 - **AArch64 API changes in milestone 19** (breaking, with no compatibility path):
   - `Frame.FnPart` has a third constructor, `dispatch f targets`, the only part that may hold
     `br`; `Jump.tablePart` and `tableCheckedPart` build one and return `Except`.
@@ -2650,13 +2664,14 @@ this library at `076f3f98` (the milestone-13 split):
     label plus addend lies past the section's end (the jump table's `.Lcase_k + 4k - .`), and
     keeps a declared table's slots when a branch in `.text` is relaxed. `CheckedProgram.parts`
     keeps its statement, but `relaxationErrors` takes the declared slots (`validSlots`).
-  - `SpAligned` is declared in `AArch64Asm.StepLemmas`, no longer in `AArch64Asm.Frame.Spec`,
-    with the same name and definition.
   - AArch64's `Block.copy` and `Block.set` return `Except String Fragment`; the contracts are
     `copyVerified`/`setVerified` (`copy_eq_ok`, `set_eq_ok`), unlike x86-64's, which return the
     `Verified` fragment.
   - New on AArch64: `Frame.enterVerified` and `Frame.leaveVerified`, for every checked
     configuration over `alignedMachine`, where x86-64's are for static frames over its machine.
+- **`SpAligned` moved (milestone 19, not breaking).** It is declared in `AArch64Asm.StepLemmas`,
+  no longer in `AArch64Asm.Frame.Spec`, with the same name and definition. `Frame.Spec` imports
+  `StepLemmas` publicly, so a consumer importing `Frame.Spec` still sees it.
 - **Bit-fields laid out as ordinary fields, and zero-width bit-fields in unions (milestone 17,
   step 17.9).** An unpacked bit-field whose
   width is 8, 16, 32, 64 or 128 bits and which starts at a multiple of its width is laid out as
