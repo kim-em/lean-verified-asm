@@ -6,6 +6,8 @@ module
 
 public import Kraken.AArch64.OmniSemantics
 public import AArch64Asm.Clobbers
+public import AArch64Asm.Link.Range
+public import Kraken.AArch64.Sep
 public import VerifiedAsm.Linked
 
 /-!
@@ -30,6 +32,25 @@ documentation describes them): `resolverMachine`, the `VerifiedAsm.ResolverMachi
 Kraken's `step1_withResolver_resolver` is not enough for this: it only reinstalls an
 executable's own resolver.
 
+**Linked data.** A linked block states the memory image of its data as `DataImage` (a data
+block's bytes at its label, `DataBlock.Image`, with the labels at `A`): a byte array holds its
+bytes, a `.word n e` the `n` little-endian bytes of `wordValue A n e a`, the value of `e` with
+`.` at the word's address `a`. A jump table's entries are label differences
+`.word 4 (.sub (.label c) (.label t))`, whose value is `A c - A t` (`wordValue_sub`).
+
+**Encodability.** Kraken computes an `adrp` page and a `PREL32` word in 64 bits, with no reach
+check, but the instruction and the word encode them in 33 and 32 signed bits. A linked block's
+precondition therefore requires that each reference it makes fits *at the fragment's actual
+addresses*: `AdrpFits target place`, the page displacement of an `adrp` at `place`
+(`R_AARCH64_ADR_PREL_PG_HI21`, ±4 GiB), and `Prel32Fits target place`, the 32-bit word
+`target - place` (`R_AARCH64_PREL32`). Both are stated on the 64-bit (wrapped) differences, as the
+linker computes them and as the range theorem bounds them: `RelocKind.InRange` is exactly each
+condition (`adrpFits_iff_inRange`, `prel32Fits_iff_inRange`), for the `Int` addresses the
+`Int64`s are (`Int64.ofInt`), so the range theorem (`CheckedProgram.relocs_ok`) discharges them.
+The unbounded differences of the addresses' `toNat`s, which the feasibility theorem
+(`AArch64Asm.Feasibility.JumpTable`) bounds, imply them (`Prel32Fits.of_toNat`). The semantic use
+of `Prel32Fits` is `Prel32Fits.ldrsw`: `ldrsw` reads the word back as `target - place`.
+
 **A decidable check.** `resolverFreeB p` is the syntactic check that no directive of `p` has a
 relocation modifier (`ConstExpr.sym`, `:got:` and the TLS operators) in any operand, and
 `resolverFree_of_resolverFreeB` proves that it implies `ResolverFree machine p`: the semantics
@@ -40,6 +61,7 @@ evaluation of a directive without one is the same under every resolver
 
 open Kraken (Layout WellFormedLayout Labels)
 open Kraken.AArch64
+open Std.ExtHashMap
 
 @[expose] public section
 
@@ -290,5 +312,157 @@ theorem resolverFree_of_resolverFreeB {p : Kraken.AArch64.Program} (h : resolver
 
 /-- An AArch64 linked fragment (`VerifiedAsm.Linked`). -/
 abbrev Linked (G : Type) := VerifiedAsm.Linked machine G
+
+/-- An out-of-line AArch64 data block (`VerifiedAsm.DataBlock`). -/
+abbrev DataBlock := VerifiedAsm.DataBlock aarch64
+
+/-! ## Label addresses and memory images of data -/
+
+/-- Label addresses as a `Labels` instance: `l` resolves to `A l`. -/
+@[reducible] def labelsOf (A : Kraken.Label → Int64) : Labels := ⟨fun l => some (A l)⟩
+
+@[simp] theorem label!_labelsOf (A : Kraken.Label → Int64) (l : Kraken.Label) :
+    @Kraken.label! (labelsOf A) l = A l := rfl
+
+/-- The value of a data word's expression `e` stored at `a` (`n` bytes), with labels at `A`: `.`
+is `a`. No relocation modifier is resolved (the default resolver). -/
+def wordValue (A : Kraken.Label → Int64) (n : Nat) (e : ConstExpr) (a : Int64) : Int64 :=
+  @ConstExpr.interp! (labelsOf A) inferInstance e ⟨a, a + .ofNat n⟩
+
+/-- A label difference `c - t` (a relative jump-table entry) is the difference of the
+addresses. -/
+@[simp] theorem wordValue_sub (A : Kraken.Label → Int64) (n : Nat) (c t : Kraken.Label)
+    (a : Int64) : wordValue A n (.sub (.label c) (.label t)) a = A c - A t := rfl
+
+@[simp] theorem wordValue_label (A : Kraken.Label → Int64) (n : Nat) (c : Kraken.Label)
+    (a : Int64) : wordValue A n (.label c) a = A c := rfl
+
+@[simp] theorem wordValue_int64 (A : Kraken.Label → Int64) (n : Nat) (v a : Int64) :
+    wordValue A n (.int64 v) a = v := rfl
+
+/-- The memory image of data directives `ds` placed from address `a`, labels at `A`: a byte
+array holds its bytes, a word of `n` bytes the little-endian bytes of its value
+(`wordValue`), labels occupy nothing, and instructions are not data (`False`). -/
+def DataImage (A : Kraken.Label → Int64) : Kraken.AArch64.Program → Int64 → Mem 64 → Prop
+  | [], _ => emp
+  | .label _ :: ds, a => DataImage A ds a
+  | .byteArray b :: ds, a => Eq (b.data.toList.At a.toBitVec) ⋆ DataImage A ds (a + .ofNat b.size)
+  | .word n e :: ds, a =>
+    Eq ((Int.toBytes n (wordValue A n e a).toInt).At a.toBitVec) ⋆ DataImage A ds (a + .ofNat n)
+  | .instr _ :: _, _ => fun _ => False
+
+/-- The block's bytes are in memory at its label. -/
+def DataBlock.Image (b : DataBlock) (A : Kraken.Label → Int64) : Mem 64 → Prop :=
+  DataImage A b.body (A b.label)
+
+/-- The image of `n`-byte words `es` from `a`: entry `i` is at `a + n i`. -/
+theorem DataImage.word_entry (A : Kraken.Label → Int64) (n : Nat) :
+    ∀ {es : List ConstExpr} {a : Int64} {R : Mem 64 → Prop} {m : Mem 64} {i : Nat}
+      (hi : i < es.length), (m =⋆ DataImage A (es.map (.word n ·)) a ⋆ R) →
+      ∃ R', m =⋆ Eq ((Int.toBytes n (wordValue A n es[i] (a + .ofNat (n * i))).toInt).At
+        (a + .ofNat (n * i)).toBitVec) ⋆ R'
+  | e :: es, a, R, m, 0, _, h => ⟨_, by
+      simp only [List.map_cons, DataImage, sep_assoc] at h; simpa using h⟩
+  | e :: es, a, R, m, i + 1, hi, h => by
+    simp only [List.map_cons, DataImage] at h
+    rw [sep_assoc, sep_comm_l] at h
+    obtain ⟨R', h'⟩ := DataImage.word_entry A n (i := i) (by simpa using hi) h
+    refine ⟨R', ?_⟩
+    have ha : a + Int64.ofNat n + Int64.ofNat (n * i) = a + Int64.ofNat (n * (i + 1)) := by
+      rw [Int64.add_assoc, ← Int64.ofNat_add, Nat.mul_succ, Nat.add_comm (n * i)]
+    rw [ha] at h'
+    exact h'
+
+/-! ## Encodable references -/
+
+/-- The 4 KiB page of a 64-bit address (`adrp` clears bits 11:0). -/
+def page64 (a : Int64) : BitVec 64 := a.toBitVec &&& ~~~4095#64
+
+/-- **An `adrp` at `place` reaches `target`'s page**: the page displacement, in 64-bit
+arithmetic as the linker computes it, is a signed 33-bit value (`R_AARCH64_ADR_PREL_PG_HI21`,
+±4 GiB). -/
+def AdrpFits (target place : Int64) : Prop :=
+  -2 ^ 32 ≤ (page64 target - page64 place).toInt ∧ (page64 target - page64 place).toInt < 2 ^ 32
+
+/-- **A 32-bit relative word at `place` holds `target - place`**: the difference, in 64-bit
+arithmetic as the linker computes it, is a signed 32-bit value (`R_AARCH64_PREL32`). -/
+def Prel32Fits (target place : Int64) : Prop :=
+  -2 ^ 31 ≤ (target - place).toInt ∧ (target - place).toInt < 2 ^ 31
+
+instance (target place : Int64) : Decidable (AdrpFits target place) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+instance (target place : Int64) : Decidable (Prel32Fits target place) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+open AArch64Asm.Encode in
+/-- `Prel32Fits` is the range theorem's `PREL32` range. -/
+theorem prel32Fits_iff_inRange (t p : Int) :
+    Prel32Fits (Int64.ofInt t) (Int64.ofInt p) ↔ RelocKind.prel32.InRange t p := by
+  have h : (Int64.ofInt t - Int64.ofInt p).toInt = Int.bmod (t - p) (2 ^ 64) := by
+    rw [← Int64.ofInt_sub, Int64.toInt_ofInt]
+  simp only [Prel32Fits, RelocKind.InRange, RelocKind.Fits, RelocKind.value, RelocKind.pcrel, h,
+    ite_true]
+
+/-- Clearing the low 12 bits of a 64-bit number rounds it down to a multiple of 4096. -/
+theorem and_page_mask (x : Nat) (hx : x < 2 ^ 64) :
+    x &&& ((2 ^ 52 - 1) <<< 12) = x / 4096 * 4096 := by
+  apply Nat.eq_of_testBit_eq; intro i
+  rw [Nat.testBit_and, Nat.testBit_shiftLeft, Nat.testBit_two_pow_sub_one,
+    show x / 4096 * 4096 = (x >>> 12) <<< 12 by rw [Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow],
+    Nat.testBit_shiftLeft, Nat.testBit_shiftRight]
+  by_cases h1 : 12 ≤ i
+  · rw [Nat.add_sub_cancel' h1]
+    by_cases h2 : i - 12 < 52
+    · simp [h1, h2]
+    · have : x.testBit i = false := Nat.testBit_lt_two_pow
+        (Nat.lt_of_lt_of_le hx (Nat.pow_le_pow_right (by decide) (by omega)))
+      simp [h1, h2, this]
+  · simp [h1]
+
+/-- `adrp`'s page of an address given as an `Int` (`Int64.ofInt`) is the linker's `page` of it,
+modulo `2^64`. -/
+theorem page64_ofInt (t : Int) : page64 (Int64.ofInt t) = BitVec.ofInt 64 (Encode.page t) := by
+  apply BitVec.eq_of_toNat_eq
+  have hm : (~~~4095#64 : BitVec 64).toNat = (2 ^ 52 - 1) <<< 12 := by decide
+  rw [page64, Int64.toBitVec_ofInt, BitVec.toNat_and, hm, and_page_mask _ (BitVec.isLt _),
+    BitVec.toNat_ofInt, BitVec.toNat_ofInt, Encode.page]
+  omega
+
+open AArch64Asm.Encode in
+/-- `AdrpFits` is the range theorem's `ADR_PREL_PG_HI21` range. -/
+theorem adrpFits_iff_inRange (t p : Int) :
+    AdrpFits (Int64.ofInt t) (Int64.ofInt p) ↔ RelocKind.adrPrelPgHi21.InRange t p := by
+  have h : (page64 (Int64.ofInt t) - page64 (Int64.ofInt p)).toInt =
+      Int.bmod (page t - page p) (2 ^ 64) := by
+    rw [page64_ofInt, page64_ofInt]
+    simp [BitVec.toInt_sub, BitVec.toInt_ofInt]
+  simp only [AdrpFits, RelocKind.InRange, RelocKind.Fits, RelocKind.value, h]
+
+/-- The unbounded difference of the addresses (as the feasibility theorem bounds it) in the
+signed 32-bit range implies `Prel32Fits`. -/
+theorem Prel32Fits.of_toNat {target place : Int64}
+    (hlo : -2 ^ 31 ≤ (target.toBitVec.toNat : Int) - place.toBitVec.toNat)
+    (hhi : (target.toBitVec.toNat : Int) - place.toBitVec.toNat < 2 ^ 31) :
+    Prel32Fits target place := by
+  have hd : (target - place).toInt = (target.toBitVec.toNat : Int) - place.toBitVec.toNat := by
+    rw [show (target - place).toInt = (target - place).toBitVec.toInt from rfl, Int64.toBitVec_sub,
+      BitVec.toInt_eq_toNat_cond, BitVec.toNat_sub]
+    have := target.toBitVec.isLt
+    have := place.toBitVec.isLt
+    split <;> omega
+  exact ⟨hd ▸ hlo, hd ▸ hhi⟩
+
+/-- **`ldrsw` of a `PREL32` word**: the 4 bytes of `target - place`, sign-extended, are
+`target - place` when it fits. -/
+theorem Prel32Fits.ldrsw {target place : Int64} (h : Prel32Fits target place) :
+    BitVec.signExtend 64 (BitVec.ofInt 32 (Int.ofBytes (Int.toBytes 4 (target - place).toInt))) =
+      (target - place).toBitVec := by
+  have h32 : (target - place).toInt = (BitVec.ofInt 32 (target - place).toInt).toInt := by
+    rw [BitVec.toInt_ofInt]; exact (Int.bmod_eq_of_le h.1 h.2).symm
+  rw [h32, BitVec.ofInt_ofBytes_toBytes 32 4 rfl]
+  apply BitVec.eq_of_toInt_eq
+  rw [BitVec.toInt_signExtend_of_le (by decide), ← h32]
+  rfl
 
 end AArch64Asm

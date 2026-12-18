@@ -10,6 +10,7 @@ public import AArch64Asm.Frame.Code
 public import AArch64Asm.Call.Varargs
 public import AArch64Asm.Link.Lowering
 public import AArch64Asm.Guarded
+public import AArch64Asm.StepLemmas
 import all Kraken.Separation
 
 /-!
@@ -107,9 +108,6 @@ namespace AArch64Asm
 open VerifiedAsm
 
 /-! ## Aligned runs -/
-
-/-- `sp` is 16-byte aligned. -/
-abbrev SpAligned (s : MachineData) : Prop := s.regs.SP.toBitVec.toNat % 16 = 0
 
 /-- **A step from an aligned state**: Kraken's AArch64 `step1`, from a state whose `sp` is
 16-byte aligned. A run of it is aligned in every state it leaves; its final state is not
