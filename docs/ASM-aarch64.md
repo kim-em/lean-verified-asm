@@ -24,8 +24,9 @@ GCC, non-PIC and PIE, and run with the results C expects (see "Testing on AArch6
 Frames and calls, for integer code:
 - AAPCS64 frames (`Frame.function`, with the frame record, the callee-saved registers,
   realignment, early returns and the CFI), with the body's control-flow obligations checked;
-- the frame, call and `va_start` contracts, stated (their proofs are milestone 19's), and a
-  block-invariants test that runs the prologue, the epilogues, the general-purpose save code
+- the frame, call and `va_start` contracts, stated. Two are proved: `CallCorrectAligned`
+  (`call_correct_aligned`) and, for every frame with a record, `CallRule` (`callRule_correct`).
+  The proofs of the others are milestone 19's. There is also a block-invariants test that runs the prologue, the epilogues, the general-purpose save code
   and `va_start` in Kraken's semantics;
 - the AAPCS64 classifier for integer, pointer and non-HFA composite arguments and results,
   and `va_start`, both checked against GCC's probe tables;
@@ -1996,8 +1997,8 @@ same invocation, in two variables (separated by spaces). `LXA_A64_EXTRA_BIN` nam
 binutils directories (tools under native names): `encoding-oracle.sh` reruns the oracle with
 each directory's six tools (`data-oracle.sh` with its `as`, `readelf` and `objdump`), its `as`, `ld` and `objdump` included, while `printed.sh`,
 `layout.sh`, `cli.sh` and `e2e.sh` take each directory's `as`, to assemble again, and
-`toolchain.sh` ignores it; `link-oracle.sh` reruns with each directory first on PATH and given to
-`gcc -B`, so that it assembles and links with that version. Otherwise linking stays with the
+`toolchain.sh` ignores it; `link-oracle.sh` and `blocks/run.sh` rerun with each directory first
+on PATH and given to `gcc -B`, so that they assemble and link with that version. Otherwise linking stays with the
 tools on PATH; so does disassembly, except in
 `layout.sh`, which disassembles each `as`'s objects with the `objdump` beside it (the same path
 with `objdump` for `as`, so the directory's own), falling back to the one on PATH.
@@ -2469,6 +2470,92 @@ theorems cover the emitted sequences for names bound to ordinary definitions, bu
 definitions (an IFUNC's symbol value is its resolver, not its callable address), so the
 harness's `strlen` call and address are tested only.
 
+**The blocks harness** (`tests/A64BlockGen.lean`, `lake exe a64-blocks-gen`, driven by
+`tests/aarch64/blocks/run.sh`, step "AArch64: blocks harness"; milestone 19, step 19.6) runs
+`Block.copy` and `Block.set` against GCC's `memcpy` and `memset`, as `tests/blocks/run.sh` does
+on x86-64, and makes every check it relies on fail on purpose first.
+
+* **The cases.** Every size 0 to 512 at every alignment 1 to 16, a copy and a set each (four of
+  each in long mode), with a random form (the default threshold, forced unrolled, forced loop;
+  `run.sh` requires loops below 256 bytes and unrolled blocks from 256 among the forced ones),
+  misaligned accesses allowed or not, random scratch and base registers (`x0`–`x29` or `sp`),
+  displacements of every class, fills and placements; then the directed families, each of
+  which must be accepted whole: every size class at the ends of the pair, scaled and unscaled
+  offset ranges and beyond (so the base is set up), at ±4096, ±2^31 and 64-bit displacements,
+  unrolled and as loops; `sp` as the source, the destination and both; one base for both
+  operands; a fill register that is the destination base (at a fixed address, fill 0 or `0xff`);
+  equal data registers where no pair is moved; every kind of fill; aligned accesses only; large
+  loops; the default threshold's two sides (255 bytes unrolled, 256 the loop); and the scaled
+  halfword and word forms' last offsets and the first beyond them (8190 and 8192, 16380 and
+  16384), where the access must be direct and the base set up respectively; and unused scratch
+  registers equal to an operand base (`scratch-alias`, including a copy where only one operand
+  is set up, in both directions), which the constructors allow. `run.sh`
+  writes out every directed input tuple, the operands' placements included, and requires each
+  exactly once, so no family can shrink, change, or move its operands off the guard pages
+  silently.
+* **The runs.** Each block is a function of its own: the fragment `Block.copy` or `Block.set`
+  returns, and `ret`, checked, printed, assembled with `as --fatal-warnings` and linked `-pie`
+  with `driver.c` and `trampoline.S`. The driver runs each case twice, in a 4096-byte arena
+  against an inaccessible guard page at its low end and then at its high end (the generator puts
+  operands against either end), with random contents in the whole mapping and random values in
+  `x0`–`x29`, and NZCV random in one run and complemented in the other. The two arenas are mapped
+  at fixed addresses that are multiples of 720720, the least common multiple of 1 to 16, so an
+  operand placed at a multiple of its alignment meets the precondition at every alignment,
+  powers of two or not; the driver checks that before each call. A `fill-is-base` case is the
+  one exception to the two runs: its displacement holds its absolute address, so it runs once,
+  in a third arena at a fixed address against its low guard, with one NZCV value. The driver
+  checks the whole mapping against `memcpy`/`memset`, a fault (a read or write past an end),
+  every register outside the fragment's declared clobbers, NZCV, `sp` after the call and `sp`
+  at the call (16-byte aligned, which QEMU does not enforce). It must report exactly the number
+  of cases, runs and checks `run.sh` computes from the inventory.
+* **The model.** `check_blocks.py` executes every disassembled function (`objdump -M
+  no-aliases`) on its own model of the instructions the blocks use, from the driver's state:
+  reads exactly inside the source and writes exactly the destination, each byte once, with the
+  right values; every access naturally aligned when misaligned accesses are off (which neither
+  hardware under Linux nor QEMU faults on), for every operand address the alignment allows: the
+  access size must divide the requested alignment and the access's offset from its operand;
+  declared clobbers exactly those the specification derives from the registers the request
+  offers, written exactly, and neither `sp` nor NZCV declared (at every size, 0 included) or
+  the form the threshold specifies, derived from the size and threshold alone, a loop's one
+  backward `cbnz`, on the count register offered, taken once per further iteration, each
+  iteration exactly one post-indexed move per operand; and each operand's accesses as Block's
+  specification gives them, written out in the model: the move list's sizes and encodings
+  (scaled whenever the offset allows it), through the operand's base at the displacement plus
+  the offset when every move has an addressing form there and through the address scratch
+  register offered for it otherwise, or the loop's post-indexed steps and its tail, so every displacement boundary checks the form chosen (and the `scaled` cases the one
+  they want). It also checks that the driver's table lists the
+  inventory's functions in order, once each, with their values and the right count, and that
+  unaligned pair, 8-, 4- and 2-byte accesses all occurred.
+* **The checks fail when they should.** Twenty-one mutants (a dropped, extra, widened or moved
+  store, an over- or under-read against a guard page, a displacement of the wrong sign, a wrong
+  fill, an unlisted clobber, a flag write, an `sp` write, a misaligned access, a missing
+  `cbnz`, an extra iteration, a loop unrolled with a `cbnz` on another register, a pair past
+  `stp`'s range split into two direct stores, a setup through a register the caller did not
+  offer (declared clobbered, so the driver does not check it), a loop counting down with no
+  move in it, an `stur` where `str` is specified, and two broken sets) must each fail the driver's check
+  and the model's check `run.sh` names for it; the model is given the mutants' table too, so
+  each row the driver ran is the intended mutant. The four that read or write past an end must
+  fault in the block, at an address in the guard page beyond that end. Six are the exception:
+  the misaligned access, the dead loop, the split pair, the wrong scratch register, the empty
+  loop and the `stur` compute the right bytes, and neither Linux on hardware nor QEMU faults on
+  a misaligned access, so only the model can catch them; the driver must record both of their
+  runs as completed with no failure (`trace`), and every run of every other mutant must be
+  accounted for by a failure or a completion. A run of all but the last case
+  must pass with exactly its own counts and fail the full count; an `sp` off by 8 must fail the
+  `sp` check; an inventory without a grid or a directed case, with every grid threshold the
+  default, or with a directed operand moved off its arena end, must fail the coverage check; the
+  model must refuse an inventory without a function, with a loop's threshold raised past its
+  size, with a direct access marked as wanting a set-up base, with an alignment smaller than
+  its accesses' (every sampled address aligned), with `sp` or NZCV declared
+  clobbered (also by an empty block), or with a clobber list one register short or long; and it must refuse a table with
+  a row repeated, a row dropped, a short count or a wrong alignment, and a mutants' table with a
+  row running another mutant.
+
+Natively, the driver first checks that a load through a misaligned `sp` raises SIGBUS, at that
+load. Under QEMU, which never faults on one, the script builds that probe (on every run, so a
+cross run catches a build failure) but skips running it, and says so. The misaligned accesses of
+the blocks run on real hardware only in the hosted arm job (step 19.0's open question 2).
+
 ## Frames on AArch64
 
 AAPCS64 frames are built in the same three layers as x86-64's ([`FRAMES.md`](FRAMES.md)): a
@@ -2660,7 +2747,8 @@ at its entry. Slots relative to `sp` in the body area are the body's to use.
 ### The contracts
 
 `AArch64Asm.Frame.Spec` states the contracts of the frame code, of calls from a frame and of
-`va_start` as `Prop`s; their proofs, and the Kraken infrastructure they need
+`va_start` as `Prop`s. `CallCorrectAligned` and, for frames with a record, `CallRule` are
+proved (below); the other proofs, and the Kraken infrastructure they need
 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps for the AArch64 frame and call proofs (milestone 17)"),
 are milestone 19's. Every address in them comes from `Geometry`.
 
@@ -2749,7 +2837,9 @@ body area is just owned (`frameInv_eq`).
   direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
   `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
-  slot filled in the frame's rest. The caller's unwind cells hold throughout the call;
+  slot filled in the frame's rest. The caller's unwind cells hold throughout the call.
+  Proved (milestone 19): `callRule_correct`, for every frame with a record, in
+  `AArch64Asm.Frame.Proof.Call`;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer`. Proved (milestone 19): `call_correct_aligned`, from the stronger
   `callSeq_always` that `CallRule` uses, both in `AArch64Asm.Link.Aligned`;
@@ -2995,8 +3085,11 @@ it. In outline:
 * floating point in frames and calls (milestone 18): HFAs and floating-point arguments and
   results, which the classifier detects and refuses, the saves of `d8`–`d15`, the FP/SIMD save
   area of a variadic function and a nonzero `__vr_offs`, and an FP calls harness;
-* the proofs of the frame, call and `va_start` contracts of "Frames on AArch64", which are
-  stated, with the Kraken infrastructure they need (milestone 19). CFI correctness stays a
+* the proofs of the frame and `va_start` contracts of "Frames on AArch64" (`EnterContract`,
+  `LeaveContract`, `FunctionContract`, `StartContract` and `FrameStartContract`), which are
+  stated, with the Kraken infrastructure they need (milestone 19). The call contracts are
+  proved: `CallCorrectAligned`, and `CallRule` for every frame with a record (a call from a
+  recordless frame would overwrite the live `x30`). CFI correctness stays a
   tested property, with no proof planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);

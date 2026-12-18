@@ -869,9 +869,11 @@ libraries' `X86Asm.NAME` and `AArch64Asm.NAME` are written `NAME`, and the archi
 `Kraken.Program` (a directive list) is not `Program` (the sectioned `X86Asm.Program`). A row that exists on one architecture only
 is marked `only ARCH: REASON` (AArch64's `Frame.vaOps` and `Frame.slotAddr`, whose general-purpose
 save area is part of the frame, and its stated contracts `Frame.EnterContract` … `CallRule` and
-`StartContract`; x86-64's `Varargs.spill`, `Frame.functionWith` and `Frame.enterVerified`). A row
+`StartContract`; x86-64's `Varargs.spill` and `Frame.functionWith`). A row
 whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
-constructors are each ABI's registers, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
+constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVerified` are
+x86-64's for static frames over its machine and AArch64's for every configuration over the
+aligned machine, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
 `Reg64` and AArch64's pair of `XReg`s (`Varargs.Scratch`), and AArch64's `Call.classify` returns
 `Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18.
 
@@ -890,8 +892,8 @@ Two tests complement it. The examples of `tests/ModuleUse.lean` use each entry p
 downstream `module` on both architectures, by `decide`, `rfl` or applying a contract, so they
 fail to elaborate if an entry point is missing or its body hidden. They include AArch64's
 frame-facing varargs (`FrameConfig.ofSignature`, `Frame.geometry`, `Frame.slotAddr`,
-`Frame.vaOps`, `Frame.vaStart`) and `FnPart.ok`, x86-64's `functionWith`, `enterVerified`,
-`leaveVerified` and `Varargs.spill`, and the invariants and contracts: x86-64's `FrameInv`, and
+`Frame.vaOps`, `Frame.vaStart`) and `FnPart.ok`, both architectures' `enterVerified` and
+`leaveVerified`, x86-64's `functionWith` and `Varargs.spill`, and the invariants and contracts: x86-64's `FrameInv`, and
 AArch64's `FrameInv`, `FrameInvS` and stated contracts (`EnterContract`, `LeaveContract`,
 `FunctionContract`, `CallRule`, `StartContract`, `FrameStartContract`), each applied to every
 argument with its conclusion's shape (`Kraken.FragmentSpec`, `Always`, `Eventually`, after the
