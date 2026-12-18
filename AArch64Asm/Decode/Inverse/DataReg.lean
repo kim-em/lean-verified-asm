@@ -49,23 +49,7 @@ open VerifiedAsm.Encode (Fragment withGot)
 
 /-! ## Helpers -/
 
-/-- An encoder arm that always succeeds, with a word and no fixup. -/
-abbrev okWord (W : Nat) : Except EncodeError (Fragment RelocKind) := .ok (word W)
-
-/-- A word with no fixup, resolved: its bytes. -/
-theorem word_bytes {S : RelocKind → Kraken.Label → Option Int} {pc : Int} {W : Nat}
-    {f : Fragment RelocKind} {bs : List UInt8} (h : okWord W = .ok f)
-    (hr : f.resolveWith S pc = .ok bs) : bs = Elf.le 4 W := by
-  cases h; rw [resolveWith_word] at hr; cases hr; rfl
-
 variable {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-
-/-- A successful `shiftAmount`: the amount is in `[0, width)`, and is its `Nat`. -/
-theorem shiftAmount_eq_ok {mn : String} {w : RegWidth} {r : ShiftRegExpr w} {a : Nat} :
-    shiftAmount mn w r = .ok a ↔
-      (0 ≤ r.amount.toInt ∧ r.amount.toInt ≤ widthBits w - 1) ∧ a = r.amount.toInt.toNat := by
-  simp only [shiftAmount, ↓inRange_bind_ok, pure_eq_ok]
-  exact and_congr_right fun _ => eq_comm
 
 /-- The shifted register operand of a word, for an amount the encoder accepted: the amount fits
 its 6-bit field and the decoder's bound, and `shiftedReg` reads back the operand from any word
@@ -135,16 +119,6 @@ theorem condCompare_ok {mn : String} {w : RegWidth} {op rn m nzcv : Nat} {imm : 
     simp only [↓inRange_bind_ok, pure_eq_ok] at h
     obtain ⟨⟨-, h0⟩, ⟨-, h1⟩, rfl⟩ := h
     exact ⟨fun _ => by omega, by omega, rfl⟩
-
-/-- The extended register read back: a W register, or an X register at 64 bits with
-`uxtx`/`sxtx`, as `addSubExt` checks. -/
-theorem extReg_eq {w : RegWidth} {r : RegOrZrW} {t : ExtendType}
-    (h : r.w = (if w == .W64 && (match t with | .UXTX | .SXTX => true | _ => false)
-      then .W64 else .W32)) :
-    (if sf w = 1 ∧ extendNum t % 4 = 3 then (⟨.W64, zr .W64 (zrNum r.reg)⟩ : RegOrZrW)
-      else ⟨.W32, zr .W32 (zrNum r.reg)⟩) = r := by
-  obtain ⟨rw, rr⟩ := r
-  cases w <;> cases t <;> simp +decide at h <;> subst h <;> simp [sf, extendNum, zr_zrNum]
 
 /-- The decoding half of an arm whose resolved bytes are `Elf.le 4 W`, with its operands'
 bounds in the context: read the bytes as `W`, dispatch to the class with `hdec` (a
