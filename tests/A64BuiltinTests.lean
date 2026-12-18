@@ -130,6 +130,10 @@ def orrCases : List (RegWidth × Nat) :=
    (.W64, 0x8000_8000_8000_8000), (.W64, 0xaaaa_aaaa_aaaa_aaaa), (.W64, 0x8000_0000_0000_0001),
    (.W64, 0xfffe_fffe_fffe_fffe)]
 
+-- The 32-bit `movz` and `movk` fallback.
+#guard mi .W32 0x1234_5678 == ["movz w3, #22136, lsl #0", "movk w3, #4660, lsl #16"] &&
+  checks (Const.movImmProg .W32 .X3 0x1234_5678#32)
+
 #guard orrCases.all fun (w, n) =>
   let p := Const.movImmProg w .X4 (BitVec.ofNat _ n)
   (lines p).length == 1 && ((lines p).headD "").startsWith
