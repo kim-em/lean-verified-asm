@@ -18,10 +18,12 @@ indexings of `ldr`/`str`, their B/H forms and `ldp`/`stp`, bases in a general re
 conditional branch. Loads read memory filled with random bytes around the base; their lemmas'
 bytes `bs` are read from it (`Mem.loadBytes`). A `brk` must raise Kraken's breakpoint with its
 immediate. The `Step.*` theorems themselves are also applied to concrete programs (`progA_run`,
-`progB_run`, `progC_run`: loads, a pair store with post-index writeback, a taken `cbnz` to a
-label), their premises discharged, so that a lemma with an unsatisfiable premise or a wrong
-conclusion does not build; `relTable_entry_two` reads a relative jump table's entry 2 from its
-`PREL32` fixup's range premise.
+`progB_run`, `progC_run`, `progD_run`: loads, a pair store with post-index writeback, a taken
+`cbnz` to a label, a post-indexed `ldr`/`str` pair), their premises discharged, so that a lemma
+with an unsatisfiable premise or a wrong conclusion does not build; `relTable_entry_two` reads a
+relative jump table's entry 2 from the range premise of the fixup its word leaves, and
+`progE_aligned` lifts a run to an aligned one in a unit whose prologue writes `sp`
+(`gstepUntil_aligned`).
 
 `AArch64Asm.Aligned`'s syntactic check is tested in the same way: random instructions, among them
 every kind that may write `sp`; each whose check says it does not write `sp` (`writesSp` false)
@@ -603,23 +605,155 @@ theorem progC_run (R : SymbolResolver) [Kraken.WellFormedLayout progC] (s : Mach
     rw [e0] at h
     exact UInt64.toBitVec_inj.1 h
 
-/-- **A relative jump table's entry 2**, from its `PREL32` fixup's range premise (target
-`c + 8`, place `t + 8`: the addend not yet cancelled): the image holds `c - t` at `t + 8`, and
-`ldrsw` reads it back. -/
+/-- **A relative jump table's entry 2**, from the range premise of the relocation its word
+actually leaves (`itemFixups` of the word, as `CheckedProgram.relocs_ok` takes it: every fixup's
+`InRange (S + addend) (place + offset)`, the entry at `t + 8`): the image holds `c - t` at
+`t + 8`, and `ldrsw` reads it back. -/
 theorem relTable_entry_two (A : Kraken.Label → Int64) (c t : Int) (hc : A "c" = Int64.ofInt c)
     {R : Mem 64 → Prop} {m : Mem 64}
     (h : m =⋆ DataImage A ((relTable ["a", "b", "c"]).map (.word 4 ·)) (Int64.ofInt t) ⋆ R)
-    (hR : Encode.RelocKind.prel32.InRange (c + 4 * 2) (t + 4 * 2)) :
+    (hR : ∀ f ∈ itemFixups (.kraken (.word 4 ((relTable ["a", "b", "c"])[2]'(by decide)))),
+      f.kind.InRange (c + f.addend) (t + 8 + f.offset)) :
     (∃ R', m =⋆ Eq ((Int.toBytes 4 (A "c" - Int64.ofInt t).toInt).At
         (Int64.ofInt t + 8).toBitVec) ⋆ R') ∧
       BitVec.signExtend 64 (BitVec.ofInt 32
         (Int.ofBytes (Int.toBytes 4 (A "c" - Int64.ofInt t).toInt))) =
         (A "c" - Int64.ofInt t).toBitVec := by
+  have hw : AArch64.wordFixup 4 ((relTable ["a", "b", "c"])[2]'(by decide)) =
+      some { offset := 0, kind := .prel32, symbol := "c", addend := 8 } :=
+    wordFixup_pcRelWord "c" (.ofNat (4 * 2)) (by decide)
   have hf : Prel32Fits (A "c") (Int64.ofInt t) := by
-    rw [hc]; exact Prel32Fits.of_entry hR
+    rw [hc]
+    have h8 : (Int64.ofNat (4 * 2)).toInt = 8 := by decide
+    exact Prel32Fits.of_wordFixup (k := .ofNat (4 * 2)) hw (by omega)
+      (hR _ (by simp [itemFixups, hw]))
   refine ⟨?_, Prel32Fits.ldrsw hf⟩
-  have := DataImage.relTable_entry A (cs := ["a", "b", "c"]) (i := 2) (by simp) h
-  exact this
+  exact DataImage.relTable_entry A (cs := ["a", "b", "c"]) (i := 2) (by simp) h
+
+open Std.ExtHashMap in
+/-- `ldr w1, [x2], #4; str w1, [x3], #4`: one iteration of a 4-byte copy loop, post-indexed. -/
+def progD : Kraken.AArch64.Program :=
+  [.instr ⟨.W32, .LDR (.low (.reg .X1) .W32)
+     (.addr ⟨.low (.reg .X2) .W64, .imm ⟨.int64 4, some .Post⟩⟩)⟩,
+   .instr ⟨.W32, .STR (.low (.reg .X1) .W32) ⟨.low (.reg .X3) .W64, .imm ⟨.int64 4, some .Post⟩⟩⟩]
+
+open Std.ExtHashMap in
+/-- The word is read at the old `x2` and written at the old `x3`, and both advance by 4. -/
+theorem progD_run (R : SymbolResolver) [Kraken.WellFormedLayout progD] (s : MachineData)
+    (bs bs₂ : List UInt8) (hl : bs.length = 4) (hl₂ : bs₂.length = 4)
+    (hd : s.dmem =⋆ Eq (bs.At (s.regs.getXReg .X2).toBitVec) ⋆
+      Eq (bs₂.At (s.regs.getXReg .X3).toBitVec) ⋆ emp) :
+    Step.Run R progD (fun st => st.pc = progD.toExecutable.addrOf 2 ∧
+      st.data.regs.getXReg .X2 = s.regs.getXReg .X2 + 4 ∧
+      st.data.regs.getXReg .X3 = s.regs.getXReg .X3 + 4 ∧
+      st.data.regs.getXReg .X1 =
+        UInt64.ofBitVec ((BitVec.ofInt 32 (Int.ofBytes bs)).setWidth 64) ∧
+      st.data.dmem =⋆ Eq (bs.At (s.regs.getXReg .X2).toBitVec) ⋆
+        Eq ((Int.toBytes 4 (BitVec.ofInt 32 (Int.ofBytes bs)).toInt).At
+          (s.regs.getXReg .X3).toBitVec) ⋆ emp)
+      ⟨s, progD.toExecutable.addrOf 0⟩ := by
+  refine Step.ldr (k := 0) (bs := bs)
+    (Rest := Eq (bs₂.At (s.regs.getXReg .X3).toBitVec) ⋆ emp) rfl (fun h => nomatch h)
+    (by simp only [immAddr_post, getRegOrSp64_reg]; rw [← sep_assoc]; exact hd) hl ?_
+  have hd₂ := hd
+  rw [sep_assoc, sep_comm_l] at hd₂
+  refine Step.str (k := 1) (bs := bs₂) rfl (fun h => nomatch h)
+    (by simpa [getXReg_setXReg_ne] using hd₂) hl₂ ?_
+  refine .done _ ⟨rfl, ?_, ?_, ?_, ?_⟩
+  · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
+  · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
+  · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
+  · have hst := Mem.storeInt_sep _ 4 bs₂ _ s.dmem ⟨hd₂, hl₂⟩
+      (BitVec.ofInt 32 (Int.ofBytes bs)).toInt
+    rw [sep_comm_l, ← sep_assoc] at hst
+    simpa [getXReg_setXReg_ne, getXReg_setXReg_self] using hst
+
+/-! ### A local alignment lift in a unit that writes `sp`
+
+`progE` opens with a prologue that writes `sp` (`sub sp, sp, #16`), so `keepsSpB progE` is false
+and neither `eventually_aligned` nor `Verified.toAligned` applies. The run from index 1 (the call
+sequence, say) stays at indices 1 and 2 (the invariant `I`), stops at the end (index 3), and the
+prologue is neither in `I` nor a stop; `gstepUntil_aligned` lifts it. -/
+
+open Std.ExtHashMap in
+/-- `sub sp, sp, #16; movz x0, #1; movz x1, #2`. -/
+def progE : Kraken.AArch64.Program :=
+  [.instr ⟨.W64, .SUB_e (.low .SP .W64) (.low .SP .W64) (.imm ⟨.int64 16, .S0⟩)⟩,
+   .instr ⟨.W64, .MOVZ (.low (.reg .X0) .W64) (.int64 1) .LSL0⟩,
+   .instr ⟨.W64, .MOVZ (.low (.reg .X1) .W64) (.int64 2) .LSL0⟩]
+
+/-- The prologue writes `sp`. -/
+example : keepsSpB progE = false := by decide
+
+open Std.ExtHashMap in
+/-- `progE`'s addresses `0`–`3` are distinct (every directive is an instruction). -/
+theorem progE_addrOf_inj [l : Kraken.WellFormedLayout progE] {j k : Nat} (hj : j ≤ 3)
+    (hk : k ≤ 3) (h : progE.toExecutable.addrOf j = progE.toExecutable.addrOf k) : j = k := by
+  have he := Kraken.Program.sizeBefore_eq_of_addrOf_eq progE h
+  have hsz (i : Nat) (hi : i < 3) : 0 < l.size i ∧ progE.toExecutable.sizeBefore (i + 1) =
+      progE.toExecutable.sizeBefore i + l.size i := by
+    obtain ⟨d, hd, hdi⟩ : ∃ d, progE[i]? = some d ∧ ∃ op, d = .instr op := by
+      rcases (by omega : i = 0 ∨ i = 1 ∨ i = 2) with rfl | rfl | rfl <;> exact ⟨_, rfl, _, rfl⟩
+    obtain ⟨op, rfl⟩ := hdi
+    refine ⟨?_, progE.toExecutable.sizeBefore_succ (c := ⟨.instr op, l.size i⟩) ?_⟩
+    · simp only [Kraken.Layout.size, hd]; exact l.instrSize_pos i
+    · simp [Kraken.Layout.apply_getElem?, hd]
+  have h0 : (Kraken.Program.toExecutable progE).sizeBefore 0 = 0 := by
+    simp [Kraken.Executable.sizeBefore]
+  have p0 := (hsz 0 (by decide)).1
+  have p1 := (hsz 1 (by decide)).1
+  have p2 := (hsz 2 (by decide)).1
+  have s1 : (Kraken.Program.toExecutable progE).sizeBefore 1 =
+      (Kraken.Program.toExecutable progE).sizeBefore 0 + l.size 0 := (hsz 0 (by decide)).2
+  have s2 : (Kraken.Program.toExecutable progE).sizeBefore 2 =
+      (Kraken.Program.toExecutable progE).sizeBefore 1 + l.size 1 := (hsz 1 (by decide)).2
+  have s3 : (Kraken.Program.toExecutable progE).sizeBefore 3 =
+      (Kraken.Program.toExecutable progE).sizeBefore 2 + l.size 2 := (hsz 2 (by decide)).2
+  rcases (by omega : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3) with rfl | rfl | rfl | rfl <;>
+    rcases (by omega : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3) with rfl | rfl | rfl | rfl <;> omega
+
+open Std.ExtHashMap VerifiedAsm in
+theorem progE_aligned [Kraken.WellFormedLayout progE] (s : MachineData) (ha : SpAligned s) :
+    Eventually (fun st P => (st.pc = progE.toExecutable.addrOf 1 ∨
+        st.pc = progE.toExecutable.addrOf 2) ∧
+      gstepUntil alignedMachine (fun _ => True) progE.toExecutable
+        (fun st => st.pc = progE.toExecutable.addrOf 3) st P)
+      (fun st => (st.pc = progE.toExecutable.addrOf 3 ∧ st.data.regs.getXReg .X1 = 2) ∧
+        st.data.regs.SP = s.regs.SP)
+      ⟨s, progE.toExecutable.addrOf 1⟩ := by
+  let e := progE.toExecutable
+  -- The invariant puts the pc at the movz instructions only: not at the prologue.
+  have hloc : ∀ st : MachineState, (st.pc = e.addrOf 1 ∨ st.pc = e.addrOf 2) →
+      ∀ c ∈ e.directivesAtAddress st.pc, Directive.keepsSp c.directive = true := by
+    intro st hI c hc
+    obtain ⟨⟨i, hi⟩, rfl, hpc⟩ := Kraken.Program.mem_directivesAtAddress progE hc
+    have hi3 : i < 3 := by simpa [progE] using hi
+    change e.addrOf i = st.pc at hpc
+    have hi1 : 1 ≤ i := by
+      rcases hI with h | h <;> rw [h] at hpc
+      · have := progE_addrOf_inj (j := i) (k := 1) (by omega) (by omega) hpc; omega
+      · have := progE_addrOf_inj (j := i) (k := 2) (by omega) (by omega) hpc; omega
+    rcases (by omega : i = 1 ∨ i = 2) with rfl | rfl <;> rfl
+  have hstep (k : Nat) (i : Instr) (hk : progE[k]? = some (.instr i)) (s' : MachineData)
+      (mid : MachineState → Prop) :
+      step1 e ⟨s', e.addrOf k⟩ mid =
+        (@Directive.interp e.labels (Executable.resolver e) (.instr i) s'
+          (Step.range progE k) (fun s'' => .done ⟨s'', e.addrOf (k + 1)⟩)
+          (fun a s'' => .done ⟨s'', a⟩)).All mid := by
+    rw [← step1_withResolver_resolver]; exact Step.step1_at _ hk s' mid
+  have hns (k : Nat) (hk : k < 3) : ¬ e.addrOf k = e.addrOf 3 := fun h => by
+    have := progE_addrOf_inj (j := k) (k := 3) (by omega) (Nat.le_refl 3) h; omega
+  have h : Eventually (fun st P => (st.pc = e.addrOf 1 ∨ st.pc = e.addrOf 2) ∧
+      gstepUntil machine (fun _ => True) e (fun st => st.pc = e.addrOf 3) st P)
+      (fun st => st.pc = e.addrOf 3 ∧ st.data.regs.getXReg .X1 = 2) ⟨s, e.addrOf 1⟩ := by
+    refine .step _ _ ⟨.inl rfl, hns 1 (by decide), fun _ _ _ => trivial,
+      (hstep 1 _ rfl s _).mpr (by rw [Interp.movz]; exact rfl)⟩ ?_
+    rintro _ rfl
+    refine .step _ _ ⟨.inr rfl, hns 2 (by decide), fun _ _ _ => trivial,
+      (hstep 2 _ rfl _ _).mpr (by rw [Interp.movz]; exact rfl)⟩ ?_
+    rintro _ rfl
+    exact .done _ ⟨rfl, by simp [getXReg_setXReg_self]⟩
+  exact gstepUntil_aligned _ hloc h ha
 
 /-! ## The driver -/
 

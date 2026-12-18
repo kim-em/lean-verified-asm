@@ -7,6 +7,7 @@ module
 public import AArch64Asm.Step
 public import AArch64Asm.Clobbers
 public import AArch64Asm.Guarded
+public import AArch64Asm.Linked
 public import VerifiedAsm.Guarded
 
 /-!
@@ -15,18 +16,20 @@ public import VerifiedAsm.Guarded
 The vocabulary of the register-result blocks (the builtins, `Select`) and of the trapping ones,
 shared by their contracts:
 
-* `Result dst v s s'`: `dst` holds the `n`-bit value `v` **zero-extended** to 64 bits, as every
-  W write leaves a register (`setRegOrZr_low_reg`), and memory and `sp` are unchanged. A 16-bit
-  result is zero-extended too: the AArch64 blocks clear bits 63:16 (`and #0xffff` or its
-  equivalent). x86-64's `X86Asm.Builtin.Result` merges into the low bits (`mergeLow`) instead.
-  `Result.of_setXReg` is the state a block's last write leaves; `Result.low` and `Result.toNat`
-  read the value back.
+* `Result dst v s s'`: `dst` holds the `n`-bit value `v` (`n ≤ 64`, part of the contract)
+  **zero-extended** to 64 bits, as every W write leaves a register (`setRegOrZr_low_reg`), and
+  memory and `sp` are unchanged. A 16-bit result is zero-extended too: the AArch64 blocks clear
+  bits 63:16 (`and #0xffff` or its equivalent). x86-64's `X86Asm.Builtin.Result` merges into the
+  low bits (`mergeLow`) instead. `Result.of_setXReg` is the state a block's last write leaves;
+  `Result.low` and `Result.toNat` read the value back.
 * `AtBrk p st`: the state is at a `brk` of `p`, where the step is Kraken's breakpoint exception
   (`AtBrk.faults`) and no state follows (`AtBrk.stuck`, under every resolver).
 * `Terminal G`: a fragment that does not fall through but ends at a `brk` (`AtBrk`), with
   `Verified.seqTerminal` (a `Verified` fragment, then a terminal one) and `Terminal.run_in` (a
   terminal fragment anywhere inside a larger program, such as the failing arm of a bounds check,
-  runs to the `brk` there). x86-64's `Terminal` ends at a `ud2` (`#UD`); Kraken's AArch64 `brk` is
+  runs to the `brk` there). `Terminal.run_in_withResolver` is the same for the program linked
+  against any resolver (`Step.Run`'s runs), given only that the terminal fragment is
+  resolver-free. x86-64's `Terminal` ends at a `ud2` (`#UD`); Kraken's AArch64 `brk` is
   `.breakpoint`, which `Effects.All` rejects in the same way.
 
 The blocks' clobbers (`Clobbers.Agree`) are stated beside `Result`, as on x86-64.
@@ -43,25 +46,27 @@ open VerifiedAsm
 
 /-! ## Results -/
 
-/-- `dst` holds `v` zero-extended to 64 bits, and memory and `sp` are unchanged. -/
+/-- `dst` holds the `n`-bit `v` zero-extended to 64 bits, and memory and `sp` are unchanged. The
+width is at most 64 (`n ≤ 64` is part of the contract), so the register holds all of `v`: a wider
+value would be truncated by the `setWidth 64`. -/
 def Result {n : Nat} (dst : XReg) (v : BitVec n) (s s' : MachineData) : Prop :=
-  s'.regs.getXReg dst = UInt64.ofBitVec (v.setWidth 64) ∧ s'.dmem = s.dmem ∧
+  n ≤ 64 ∧ s'.regs.getXReg dst = UInt64.ofBitVec (v.setWidth 64) ∧ s'.dmem = s.dmem ∧
     s'.regs.SP = s.regs.SP
 
 /-- The state a block's last write to `dst` leaves is a result. -/
-theorem Result.of_setXReg {n : Nat} (dst : XReg) (v : BitVec n) (s : MachineData) :
-    Result dst v s { s with regs := s.regs.setXReg dst (v.setWidth 64) } :=
-  ⟨getXReg_setXReg_self .., rfl, SP_setXReg ..⟩
+theorem Result.of_setXReg {n : Nat} (dst : XReg) (v : BitVec n) (s : MachineData)
+    (hn : n ≤ 64) : Result dst v s { s with regs := s.regs.setXReg dst (v.setWidth 64) } :=
+  ⟨hn, getXReg_setXReg_self .., rfl, SP_setXReg ..⟩
 
 /-- The result's low `n` bits are the value. -/
 theorem Result.low {n : Nat} {dst : XReg} {v : BitVec n} {s s' : MachineData}
-    (h : Result dst v s s') (hn : n ≤ 64) : (s'.regs.getXReg dst).toBitVec.setWidth n = v := by
-  rw [h.1, UInt64.toBitVec_ofBitVec, setWidth_setWidth_low v hn]
+    (h : Result dst v s s') : (s'.regs.getXReg dst).toBitVec.setWidth n = v := by
+  rw [h.2.1, UInt64.toBitVec_ofBitVec, setWidth_setWidth_low v h.1]
 
 /-- The result's 64 bits, as a number, are the value: the bits above `n` are zero. -/
 theorem Result.toNat {n : Nat} {dst : XReg} {v : BitVec n} {s s' : MachineData}
-    (h : Result dst v s s') (hn : n ≤ 64) : (s'.regs.getXReg dst).toNat = v.toNat := by
-  rw [h.1, ← UInt64.toNat_toBitVec, UInt64.toBitVec_ofBitVec, toNat_setWidth_64 v hn]
+    (h : Result dst v s s') : (s'.regs.getXReg dst).toNat = v.toNat := by
+  rw [h.2.1, ← UInt64.toNat_toBitVec, UInt64.toBitVec_ofBitVec, toNat_setWidth_64 v h.1]
 
 /-! ## Terminal fragments -/
 
@@ -129,6 +134,25 @@ theorem Terminal.run_in {G : Type} (t : Terminal G) {W : Kraken.AArch64.Program}
   rw [← step1_withResolver_resolver, toExecutable_resolver]
   refine eventually_weaken _ _ _ _ ?_
     (Eventually.mono_of_zeroSizePrefix _ hsub.labels t.closed hsub.dirs hr)
+  rintro st ⟨hat, hp, ha⟩
+  exact ⟨hat.sub hsub, hp, ha⟩
+
+/-- **A terminal fragment inside a larger program, linked against any resolver.** As
+`Terminal.run_in`, for `W` linked against `R` (the runs of `Step.Run`, so the trapping arm can be
+a continuation of `Step.b_cond`): only the terminal fragment need be resolver-free, not `W`,
+which may hold GOT and other resolver-dependent references elsewhere. -/
+theorem Terminal.run_in_withResolver {G : Type} (t : Terminal G) (R : SymbolResolver)
+    (hrf : ResolverFree machine t.prog) {W : Kraken.AArch64.Program} [WellFormedLayout W]
+    {lt : WellFormedLayout t.prog} {i : Nat} (hsub : Sub t.prog W i) (g : G) (s : MachineData)
+    (hs : t.pre lt g s) :
+    Eventually (step1 (Executable.withResolver W.toExecutable R))
+      (fun st => AtBrk W st ∧ t.post lt g s st.data ∧ t.clobbers.Agree s st.data)
+      ⟨s, W.toExecutable.addrOf i⟩ := by
+  have h0 := hsub.addr 0 (Nat.zero_le _)
+  rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at h0
+  rw [← h0]
+  refine eventually_weaken _ _ _ _ ?_
+    (Eventually.of_sub (M := machine) R hsub t.closed hrf (t.spec lt g s hs))
   rintro st ⟨hat, hp, ha⟩
   exact ⟨hat.sub hsub, hp, ha⟩
 

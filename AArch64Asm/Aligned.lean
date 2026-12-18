@@ -89,9 +89,11 @@ def keepsSpB (p : Kraken.AArch64.Program) : Bool := List.all p Directive.keepsSp
 
 /-! ## Effects that keep `sp` -/
 
-/-- **`e'` admits, with `sp = v`, every final state `e` admits**: `e` and `e'` are the same
-effect (`e = e'`, the case of a fragment's own runs), or `e'` is `e` with some continuations
-weakened in the same way. -/
+/-- **Every postcondition `e` establishes, `e'` establishes with `sp = v` added**: for every
+`P`, `e.All P` implies `e'.All (P ∧ sp = v)`. This transfers postconditions from `e` to `e'`
+only; it does not say that `e'` keeps every outcome of `e`, or the converse (`KeepsSp.fail`
+holds for any `e'` when `e` establishes no postcondition). The uses take `e = e'` (a fragment's
+own runs) or `e'` as `e` with some continuations replaced. -/
 def KeepsSp (v : UInt64) (e e' : Effects) : Prop :=
   ∀ P, e.All P → e'.All (fun st => P st ∧ st.data.regs.SP = v)
 

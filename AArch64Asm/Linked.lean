@@ -7,6 +7,7 @@ module
 public import Kraken.AArch64.OmniSemantics
 public import AArch64Asm.Clobbers
 public import AArch64Asm.Link.Range
+public import AArch64Asm.Link.Relocs
 public import Kraken.AArch64.Sep
 public import VerifiedAsm.Linked
 
@@ -39,7 +40,9 @@ bytes, a `.word n e` the `n` little-endian bytes of `wordValue A n e a`, the val
 (the checker refuses `c - t` across sections): entry `i`, at `t + 4 i`, is `.word 4 (c + 4 i - .)`
 (`pcRelWord`, which `wordShape` reads as `.pcRel`), whose value there is `A c - t`
 (`wordValue_pcRel_entry`); `relTable` is such a table and `DataImage.relTable_entry` reads entry
-`i` of its image. A same-section difference `c - t` is `wordValue_sub`.
+`i` of its image. The word's relocation is `PREL32` to `c` with addend `4 i`
+(`wordFixup_pcRelWord`), and `Prel32Fits.of_wordFixup` turns that fixup's range premise into
+`Prel32Fits (A c) t`. A same-section difference `c - t` is `wordValue_sub`.
 
 **Encodability.** Kraken computes an `adrp` page and a `PREL32` word in 64 bits, with no reach
 check, but the instruction and the word encode them in 33 and 32 signed bits. A linked block's
@@ -445,6 +448,32 @@ open AArch64Asm.Encode in
 theorem Prel32Fits.of_entry {c t k : Int} (h : RelocKind.prel32.InRange (c + k) (t + k)) :
     Prel32Fits (Int64.ofInt c) (Int64.ofInt t) :=
   (prel32Fits_iff_inRange c t).2 ((prel32_inRange_entry c t k).1 h)
+
+/-- **The relocation a relative table entry leaves**: the 4-byte word `c + k - .` has the `PREL32`
+fixup to `c` with addend `k`, at offset 0 (`AArch64.wordFixup`, `itemFixups` of the word). -/
+theorem wordFixup_pcRelWord (c : Kraken.Label) (k : Int64) (hk : k ≠ Int64.minValue) :
+    AArch64.wordFixup 4 (pcRelWord c k) =
+      some { offset := 0, kind := .prel32, symbol := c, addend := k.toInt } := by
+  simp [AArch64.wordFixup, AArch64.wordRef, AArch64.wordShape, VerifiedAsm.validWidth,
+    AArch64.constValue, AArch64.labelAddend, Ref.kind?, hk]
+
+open AArch64Asm.Encode in
+/-- **The range premise of a relative table entry's own fixup** gives `Prel32Fits`: whatever
+fixup `f` the word `c + k - .` at `place` leaves, `relocs_ok`'s premise
+`f.kind.InRange (S + f.addend) (place + f.offset)`, for `c` at `S` and the entry at
+`place = t + k`, is `Prel32Fits S t`. -/
+theorem Prel32Fits.of_wordFixup {c : Kraken.Label} {k : Int64}
+    {f : VerifiedAsm.Encode.Fixup RelocKind}
+    (hf : AArch64.wordFixup 4 (pcRelWord c k) = some f) {S t place : Int}
+    (hplace : place = t + k.toInt) (hR : f.kind.InRange (S + f.addend) (place + f.offset)) :
+    Prel32Fits (Int64.ofInt S) (Int64.ofInt t) := by
+  have hk : k ≠ Int64.minValue := by
+    rintro rfl
+    simp [AArch64.wordFixup, AArch64.wordRef, AArch64.wordShape, VerifiedAsm.validWidth,
+      AArch64.constValue, AArch64.labelAddend] at hf
+  rw [wordFixup_pcRelWord c k hk, Option.some.injEq] at hf
+  subst hf hplace
+  exact Prel32Fits.of_entry (k := k.toInt) (by simpa using hR)
 
 /-- Clearing the low 12 bits of a 64-bit number rounds it down to a multiple of 4096. -/
 theorem and_page_mask (x : Nat) (hx : x < 2 ^ 64) :
