@@ -130,9 +130,16 @@ theorem pageAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {a : Int64}
   rw [page_add_lo12_bv]
   exact h
 
+/-- The value `adrp :got:` computes for a slot at `slot` is its page. -/
+theorem adrp_got_page (slot : Int64) :
+    BitVec.setWidth 64 (BitVec.ofInt 64 (Int64.ofNat (BitVec.ofInt 64 slot.toInt &&&
+      ~~~4095#64).toNat).toInt &&& ~~~4095#64) = Frame.gotPage slot := by
+  rw [BitVec.setWidth_eq, ofInt_ofNat_toNat, BitVec.and_assoc, BitVec.and_self, ofInt_int64_toInt]
+  rfl
+
 /-- **`adrp :got:` and `ldr :got_lo12:`** at index `k` leave the contents `a` of `sym`'s GOT slot
 in `r`: `Lowering.gotAddr_runs`, as an aligned guarded run at any index of a unit. `I` holds at the
-`adrp`'s state and at the `ldr`'s, with any value (the slot's page) in `r`. -/
+`adrp`'s state and at the `ldr`'s, with the slot's page (`Frame.gotPage`) in `r`. -/
 theorem gotAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {slot a : Int64}
     (hslot : R.symbol? .got sym = some slot) {Rest : DataMem → Prop}
     (hk : p[k]? = some (.instr ⟨.W64, .ADRP (.low (.reg r) .W64) (.pg_hi21 (.sym .got sym))⟩))
@@ -141,7 +148,7 @@ theorem gotAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {slot a : Int64}
                off := .imm { imm := .lo12 (.sym .got sym), index := none } })⟩))
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest)
     (hI0 : I ⟨s, p.toExecutable.addrOf k⟩)
-    (hI1 : ∀ v, I ⟨{ s with regs := s.regs.setXReg r v }, p.toExecutable.addrOf (k + 1)⟩)
+    (hI1 : I ⟨{ s with regs := s.regs.setXReg r (Frame.gotPage slot) }, p.toExecutable.addrOf (k + 1)⟩)
     (hH : ∀ st, Halt st → st.pc ≠ p.toExecutable.addrOf k ∧ st.pc ≠ p.toExecutable.addrOf (k + 1))
     (ha : SpAligned s)
     (h : AlwaysRun R p I Halt post
@@ -151,7 +158,7 @@ theorem gotAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {slot a : Int64}
   simp only [Directive.interp, Instr.interp, Operation.interp, MachineData.setRegOrZr,
     setRegOrZr_low_reg, Kraken.Effects.All, Step.range, ConstExpr.interp!,
     SymbolResolver.symbol!_of_symbol? hslot]
-  refine AlwaysRun.step_at R hk1 (hI1 _) (fun h' => (hH _ h').2 rfl)
+  refine AlwaysRun.step_at R hk1 (by rw [adrp_got_page]; exact hI1) (fun h' => (hH _ h').2 rfl)
     (by simpa [SpAligned, SP_setXReg] using ha) ?_
   simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
     AddrOrLit.interpLoad, AddrExpr.interpLoad, AddrExpr.checkSPAlignment, AddrExpr.eval,
@@ -170,7 +177,7 @@ theorem gotAddr_runs_aligned (sym : Kraken.Label) (r : XReg) {slot a : Int64}
 `Lowering.gotCall_runs`, as an aligned guarded run. With `a`, the slot's contents, 0 the run
 reaches the label (the continuation `ret`) with only `x16` changed; otherwise it reaches `a`
 with `x16 = a` and `x30 = ret`. `I` holds at each state the run passes through: the four
-instructions' (`x16` any value at the `ldr`, `a` at the `cbz` and the `blr`, which a zero `a`
+instructions' (`x16` the slot's page at the `ldr`, `a` at the `cbz` and the `blr`, which a zero `a`
 skips) and the end it reaches. -/
 theorem gotCall_runs_aligned (sym skip : Kraken.Label) {slot a : Int64}
     (hslot : R.symbol? .got sym = some slot) {Rest : DataMem → Prop}
@@ -183,7 +190,8 @@ theorem gotCall_runs_aligned (sym skip : Kraken.Label) {slot a : Int64}
     (hskip : p.toExecutable.labels.label? skip = some (p.toExecutable.addrOf (k + 4)))
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest)
     (hI0 : I ⟨s, p.toExecutable.addrOf k⟩)
-    (hI1 : ∀ v, I ⟨{ s with regs := s.regs.setXReg .X16 v }, p.toExecutable.addrOf (k + 1)⟩)
+    (hI1 : I ⟨{ s with regs := s.regs.setXReg .X16 (Frame.gotPage slot) },
+      p.toExecutable.addrOf (k + 1)⟩)
     (hI2 : I ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, p.toExecutable.addrOf (k + 2)⟩)
     (hI3 : a ≠ 0 →
       I ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, p.toExecutable.addrOf (k + 3)⟩)
@@ -309,7 +317,7 @@ theorem callSeq_always (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym s
     (acc = .branch → AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬I st) Pv) →
     (acc = .branch → Pv { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) →
     (s.dmem =⋆ LinkModel.CallReady acc slot a Rest) →
-    (∀ u, Frame.CallSeqState cm nullable P a s u → I u) →
+    (∀ u, Frame.CallSeqState cm nullable P a slot s u → I u) →
     (nullable = true ∧ a = 0 → I ⟨{ s with regs := s.regs.setXReg .X16 0 }, ret⟩) →
     (¬(nullable = true ∧ a = 0) → ∀ st, Called a ret s st → Reach st.data → I st) →
     SpAligned s →
@@ -404,7 +412,7 @@ theorem callSeq_always (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym s
       fun _ => ⟨rfl, rfl, rfl⟩
     have h := gotCall_runs_aligned M.resolver sym skip (hslot rfl) hk hk1 hk2 hk3 hskip h_mem
       (I := I) (Halt := Halt) (hI _ (Or.inl rfl))
-      (fun v => by rw [hA1]; exact hI _ (Or.inr (Or.inl ⟨v, rfl⟩)))
+      (by rw [hA1]; exact hI _ (Or.inr (Or.inl rfl)))
       (by rw [hA2]; exact hI _ (Or.inr (Or.inr (Or.inl rfl))))
       (fun ha0 => by rw [hA3]; exact hI _ (Or.inr (Or.inr (Or.inr ⟨ha0, rfl⟩))))
       (fun ha0 => by

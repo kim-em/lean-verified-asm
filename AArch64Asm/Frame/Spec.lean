@@ -596,6 +596,22 @@ def exitsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
 /-- The indices in `bodyProg c parts` where an epilogue starts. -/
 def exits (c : CheckedFrameConfig) (parts : List FnPart) : List Nat := exitsFrom c 0 parts
 
+/-- Whether index `j` of `bodyProg c parts`, from `k`, is inside an early epilogue, past its
+entry. An activation never runs there itself: its body run stops at the entry (`exits`). A
+recursive activation's early return does, with `sp` already back at its entry value, the outer
+activation's `B`, so these indices are not the activation's own code (`FunctionContract`'s
+`inBody`). -/
+def earlyInteriorFrom (c : CheckedFrameConfig) : Nat → List FnPart → Nat → Bool
+  | _, [], _ => false
+  | k, .code f :: ps, j | k, .dispatch f _ :: ps, j => earlyInteriorFrom c (k + f.prog.length) ps j
+  | k, .earlyReturn :: ps, j =>
+    (decide (k < j) && decide (j < k + (epilogue c (last := false)).prog.length)) ||
+      earlyInteriorFrom c (k + (epilogue c (last := false)).prog.length) ps j
+
+/-- Whether index `j` of `bodyProg c parts` is inside an early epilogue, past its entry. -/
+def earlyInterior (c : CheckedFrameConfig) (parts : List FnPart) (j : Nat) : Bool :=
+  earlyInteriorFrom c 0 parts j
+
 /-- The directive is a register branch `br` (`FnPart.isBr`). -/
 def isBrDir : Kraken.AArch64.Directive → Bool
   | .instr i => FnPart.isBr i
@@ -670,7 +686,9 @@ code addresses (`Own`) is the return to `ra'`. A callee's run, and a veneer's, s
 state (`CalleeContract`, `EntersValidCallee`): before it returns, a callee never runs the caller's
 code as the caller's own activation would, where an unwinder would apply the caller's unwind
 rules to it. A callee's own code is not the caller's, and a recursive activation of the caller
-runs its code at a lower `sp`, so honest callees satisfy it. -/
+runs its body at a lower `sp`; once its epilogue has restored `sp` to the caller's `B` it is in
+an epilogue's interior, which a function's `Own` leaves out (`FunctionContract`'s `inBody`,
+`earlyInterior`). So honest callees satisfy it. -/
 def StaysOut (Own : Int64 → Prop) (ra' : Int64) (B : BitVec 64) (st : MachineState) : Prop :=
   st.data.regs.SP.toBitVec = B → Own st.pc → Returned ra' B st
 
@@ -748,7 +766,8 @@ theorem not_returned_of_pc_ne {ret : Int64} {B : BitVec 64} {st : MachineState}
   fun hr => h hr.1
 
 /-- **The body's invariant at a state of this activation**: at every state of the body run whose
-`pc` is in the body (`inBody`) and whose `sp` is this activation's `B` (so not a callee's, nor
+`pc` is in the body (`inBody`: `FunctionContract`'s body addresses, outside the interiors of its
+early epilogues) and whose `sp` is this activation's `B` (so not a callee's, nor
 a recursive activation's), the unwind cells hold, the live unwind registers are intact (without
 a record, `x30 = ra` and `x29` the caller's, as the CIE's same-value rule says; with a frame
 pointer, `x29 = E − fpToCfa`, the CFA's base), a call there enters a valid callee that stays out
@@ -781,7 +800,8 @@ which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
 `linkedAs_call`), so the call rule's run applies to the body's calls. With `CallRule`'s `Own`
 the body's addresses (`inBody`), every state of a call at a body address with `sp = B` is the
 call sequence's own or the return (`CallStaysOut`), so `BodyInv` at every state of the call
-follows from `BodyInv` at the call sequence's own states alone (`bodyInv_of_staysOut`, in
+follows from `BodyInv` at the call sequence's own states alone (for a GOT call, the `blr`'s
+included, where its `EntersValidCallee` is a separate obligation; `bodyInv_of_staysOut`, in
 `AArch64Asm.Frame.Proof.Call`). For the chosen entry state
 `t`:
 * **the checked body**: `Frame.function` accepted `parts` (the syntactic rules of 17.4: no
@@ -791,6 +811,11 @@ follows from `BodyInv` at the call sequence's own states alone (`bodyInv_of_stay
 * **the valid entries**: `ValidEntry`, the addresses a call may enter (the linked image's
   procedure entries, and veneers and PLT entries to them), which exclude the function's own code
   past its entry (recursion enters at the prologue);
+* **the body's own code**: `inBody`, the addresses of `bodyProg c parts` but those inside an
+  early epilogue past its entry (`earlyInterior`). The activation never runs there itself,
+  since its run stops at the epilogue's entry; a recursive activation's early return does, with
+  `sp` already back at this activation's `B` before its `ret`, so those addresses are not this
+  activation's (the final epilogue is outside `bodyProg`);
 * **the body premise**: from every state in `FrameInv` with the arguments as on entry
   (`SameArgs`, which the prologue guarantees), at the body's start, every guarded aligned run
   (calls at aligned states: `gstepUntil alignedMachine SpAligned`) stops at the first state at
@@ -825,7 +850,8 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
       (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
         st.data.regs.SP.toBitVec = B
     let inBody : Int64 → Prop := fun pc =>
-      ∃ j < (bodyProg c parts).length, pc = W.toExecutable.addrOf (base + j)
+      ∃ j < (bodyProg c parts).length, earlyInterior c parts j = false ∧
+        pc = W.toExecutable.addrOf (base + j)
     let targets : Int64 → Int64 → Prop := fun brPc pc =>
       ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
         ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
@@ -888,30 +914,34 @@ def callAddrs (cm : CodeModel) (nullable : Bool) (P : Int64) : List Int64 :=
   | .branch => [P]
   | .gotCall => [P, P + 4, P + 8, P + 12]
 
+/-- The 4 KiB page of a GOT slot at `slot`, which `adrp :got:` puts in its register. -/
+def gotPage (slot : Int64) : BitVec 64 := slot.toBitVec &&& ~~~4095#64
+
 /-- **The call sequence's own states** from the call-site state `s` at `P`, the states its run
 passes through at its own addresses (`callAddrs`) before it reaches the callee's entry or the
-continuation: on the direct path the `bl`'s, `s` itself; on the GOT path the `adrp`'s (`s`), the
-`ldr`'s (`x16` the slot's page, any value here), the `cbz`'s (`x16 = a`, the slot's contents) and,
-unless the slot holds 0 (the call skipped), the `blr`'s (`x16 = a`). Nothing else changes. -/
-def CallSeqState (cm : CodeModel) (nullable : Bool) (P a : Int64) (s : MachineData)
+continuation: on the direct path the `bl`'s, `s` itself; on the GOT path, with the slot at
+`slot`, the `adrp`'s (`s`), the `ldr`'s (`x16` the slot's page, `gotPage slot`), the `cbz`'s
+(`x16 = a`, the slot's contents) and, unless the slot holds 0 (the call skipped), the `blr`'s
+(`x16 = a`). Nothing else changes. -/
+def CallSeqState (cm : CodeModel) (nullable : Bool) (P a slot : Int64) (s : MachineData)
     (u : MachineState) : Prop :=
   match CodeModel.callAccess cm nullable with
   | .branch => u = ⟨s, P⟩
-  | .gotCall => u = ⟨s, P⟩ ∨ (∃ v, u = ⟨{ s with regs := s.regs.setXReg .X16 v }, P + 4⟩) ∨
+  | .gotCall => u = ⟨s, P⟩ ∨ u = ⟨{ s with regs := s.regs.setXReg .X16 (gotPage slot) }, P + 4⟩ ∨
       u = ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 8⟩ ∨
       (a ≠ 0 ∧ u = ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 12⟩)
 
 /-- **A call sequence's own state is the call site's state but for `x16`**: every other
 general-purpose register, `sp`, `tpidr_el0`, the pointer-authentication state, memory and the
 flags are as at `s`, and the `pc` is one of the call's own addresses. -/
-theorem CallSeqState.keeps {cm : CodeModel} {nullable : Bool} {P a : Int64} {s : MachineData}
-    {u : MachineState} (h : CallSeqState cm nullable P a s u) :
+theorem CallSeqState.keeps {cm : CodeModel} {nullable : Bool} {P a slot : Int64}
+    {s : MachineData} {u : MachineState} (h : CallSeqState cm nullable P a slot s u) :
     Keeps [.X16] s u.data ∧ u.data.status = s.status ∧ u.pc ∈ callAddrs cm nullable P := by
   unfold CallSeqState at h
   unfold callAddrs
   cases hacc : CodeModel.callAccess cm nullable <;> rw [hacc] at h <;> simp only
   · subst h; exact ⟨Keeps.refl _ _, rfl, List.mem_singleton_self _⟩
-  · rcases h with rfl | ⟨v, rfl⟩ | rfl | ⟨-, rfl⟩
+  · rcases h with rfl | rfl | rfl | ⟨-, rfl⟩
     · exact ⟨Keeps.refl _ _, rfl, by simp⟩
     · exact ⟨Keeps.setXReg _ _ (by simp) _, rfl, by simp⟩
     · exact ⟨Keeps.setXReg _ _ (by simp) _, rfl, by simp⟩
@@ -922,9 +952,10 @@ at the caller's `sp` `B` and at one of the caller's own addresses (`Own`) is the
 continuation `ret`, or one of the call sequence's own states (`CallSeqState`). `CallRule`
 concludes it at every state of the call's first phase, the veneer's and the callee's entry
 included; from the callee's entry on, it concludes `StaysOut`. -/
-def CallStaysOut (Own : Int64 → Prop) (cm : CodeModel) (nullable : Bool) (P a ret : Int64)
+def CallStaysOut (Own : Int64 → Prop) (cm : CodeModel) (nullable : Bool) (P a slot ret : Int64)
     (B : BitVec 64) (s : MachineData) (u : MachineState) : Prop :=
-  u.data.regs.SP.toBitVec = B → Own u.pc → Returned ret B u ∨ CallSeqState cm nullable P a s u
+  u.data.regs.SP.toBitVec = B → Own u.pc →
+    Returned ret B u ∨ CallSeqState cm nullable P a slot s u
 
 /-- **The call rule** (proved for every frame with a record: `callRule_correct`, in
 `AArch64Asm.Frame.Proof.Call`), the counterpart of x86-64's `call_rule` (`X86Asm.Frame.Body`),
@@ -1030,7 +1061,7 @@ def CallRule (cfg : FrameConfig) : Prop :=
       CalleeContract X a ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
         (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Stop (UnwindCells cfg ra t) Own Reach Pre Mres) →
     ∀ s, Pre s →
-      Always (fun u => UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a ret B s u)
+      Always (fun u => UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a slot ret B s u)
         (gstepUntil alignedMachine SpAligned X Halt)
         (fun st => if skipped then
             Returned ret B st ∧ SpAligned st.data ∧

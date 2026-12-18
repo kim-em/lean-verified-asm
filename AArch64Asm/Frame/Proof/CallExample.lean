@@ -316,8 +316,8 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
     rw [← hsB]; exact hinv.sp_aligned
   -- The body's addresses: the `bl`'s.
   let inBody : Int64 → Prop := fun pc => ∃ j < (bodyProg exCfg exParts).length,
-    pc = (exUnit off).toExecutable.addrOf (0 + 2 + j)
-  have hin : ∀ pc, inBody pc → pc = addr (off := off) 2 := fun pc ⟨j, hj, hpc⟩ => by
+    earlyInterior exCfg exParts j = false ∧ pc = (exUnit off).toExecutable.addrOf (0 + 2 + j)
+  have hin : ∀ pc, inBody pc → pc = addr (off := off) 2 := fun pc ⟨j, hj, _, hpc⟩ => by
     have : j = 0 := by
       simpa [bodyProg, exParts, CodeModel.call, Emit.callSeq, CodeModel.callAccess] using hj
     subst this

@@ -262,7 +262,7 @@ theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRu
       (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) :=
     callReady_frame hF.2.2.2.2.2.2
   let I : MachineState → Prop := fun u =>
-    UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a ret B s u
+    UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a slot ret B s u
   have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
     fun u hu => unwindCells_of_dmem hF.unwindCells hu
   -- The callee's entry stays out: the callee's contract holds there, and its first state is in
@@ -329,9 +329,15 @@ and at states `Q` where the body's prover knows `BodyInv` (`hQ`), is a run that 
 given `BodyInv` from its end on (`hk`, the rest of the body's run). The run stops at `Halt`, which
 includes the return and the body's own stop `Stop`, so it is a run of the body's `gstepUntil …
 Stop`. Each phase of `CallRule`'s conclusion is such a run, with `Own := inBody`: the first, the
-call sequence and the veneer, with `Q` the call sequence's own states (`CallSeqState`, at which
-`BodyInv` follows from the call site's: `CallSeqState.keeps`); the second, the callee's, with no
-`Q` (`StaysOut`). -/
+call sequence and the veneer, with `Q` the call sequence's own states (`CallSeqState`); the
+second, the callee's, with no `Q` (`StaysOut`). At each own state the body's prover owes
+`BodyInv` there (`hQ`). `CallSeqState.keeps` gives that state's registers, flags and memory
+from the call site's, which settles `UnwindCells` and the `x29`/`x30` clauses, but not the
+clauses that depend on the instruction at the state's `pc`. On the direct path the only own
+state is the call site's, at the `bl`, whose `CallAt` clause asks for `EntersValidCallee`. On the
+GOT path, `CallAt` is vacuous at the `adrp`, `ldr` and `cbz`, and at the `blr` (`P + 12`, reached
+only when `a ≠ 0`, with `x16 = a`) the prover must show that it enters a `ValidEntry` and
+satisfies `EntersValidCallee`, from the callee's contract. -/
 theorem bodyInv_of_staysOut {cfg : FrameConfig} {ra : Int64} {t : MachineData} {X : Executable}
     {inBody ValidEntry : Int64 → Prop} {Targets : Int64 → Int64 → Prop}
     {J Q Halt Stop : MachineState → Prop} {ret : Int64} {post post' : MachineState → Prop}

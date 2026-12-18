@@ -108,6 +108,41 @@ theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat %
   obtain ⟨hx16, -, hfl⟩ := hreach rfl
   exact ⟨hI, hpc, hx30, hx16, hfl⟩
 
+/-- **The `ldr`'s state holds the slot's page**: `callSeq_always`'s invariant may pin `x16` at
+the `ldr` (`0x1004`) to the page of the slot, `Frame.gotPage slot`, which the `adrp` put there.
+`Frame.CallSeqState` lists that state exactly, so the premise at the call's own states is
+provable; with any value of `x16` allowed there it would not be. -/
+theorem gotCall_ldr_page (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
+    (hane : a ≠ 0x1004) (Rest : DataMem → Prop) (B : BitVec 64) (s : MachineData)
+    (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
+    Always (fun u => u.pc = 0x1004 → u.data.regs.X16.toBitVec = Frame.gotPage slot)
+      (gstepUntil alignedMachine SpAligned
+        (Executable.withResolver gotUnit.toExecutable (boundModel slot a).resolver)
+        (fun st => Frame.Returned 0x1010 B st))
+      (fun st => st.pc = a)
+      ⟨s, 0x1000⟩ := by
+  have hStop : ∀ st : MachineState, False → st.pc ∉ Frame.callAddrs .pic true 0x1000 :=
+    fun _ h => h.elim
+  have h := callSeq_always (boundModel slot a) .pic true "f" ".Lskip" 0 [] [] a slot Rest
+    (fun u => u.pc = 0x1004 → u.data.regs.X16.toBitVec = Frame.gotPage slot)
+    (fun st => Frame.Returned 0x1010 B st) (fun _ => True) s gotUnit_a64
+    (fun _ => ha4) (fun _ => rfl)
+    (fun st hr => Frame.halt_not_mem_callAddrs (Stop := fun _ => False) hStop B st (.inl hr)) (fun h => nomatch h)
+    (fun h => nomatch h) h_mem
+    (fun u hu hpc => by
+      rcases hu with rfl | rfl | rfl | ⟨-, rfl⟩
+      · exact absurd (show (0x1000 : Int64) = 0x1004 from hpc) (by decide)
+      · show (s.regs.setXReg .X16 (Frame.gotPage slot)).X16.toBitVec = _
+        rw [show (s.regs.setXReg .X16 (Frame.gotPage slot)).X16 =
+          (s.regs.setXReg .X16 (Frame.gotPage slot)).getXReg .X16 from rfl, getXReg_setXReg_self]
+      · exact absurd (show (0x1000 + 8 : Int64) = 0x1004 from hpc) (by decide)
+      · exact absurd (show (0x1000 + 12 : Int64) = 0x1004 from hpc) (by decide))
+    (fun h => absurd h.2 ha0) (fun _ _ hc _ hpc => absurd (hc.1.symm.trans hpc) hane) ha
+  refine eventually_weaken _ _ _ _ ?_ h
+  rintro st ⟨hI, -, hst⟩
+  rw [ite_eq_right fun h => ha0 h.2] at hst
+  exact ⟨hI, hst.1.1⟩
+
 /-- **The taken GOT call through `call_correct_aligned`**, whose binding premise is
 discharged by `boundModel_f`: the run reaches `a` (`Called`). -/
 theorem gotCall_taken_correct (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
@@ -267,5 +302,58 @@ theorem vnCall_guarded (I : MachineData → Prop) (B : BitVec 64) (s : MachineDa
   rintro st ⟨hIst, -, hst⟩
   rw [ite_eq_right fun h => nomatch h.1] at hst
   exact ⟨hIst, hst.1.1, hst.1.2.2.1⟩
+
+/-! ## A recursive early return stays out of the caller's body -/
+
+/-- A recursive function with an early return: `bl ex_rec`, then an `earlyReturn`, in the frame
+with a record and a frame pointer. -/
+def recCfg : Frame.CheckedFrameConfig := ⟨{ framePointer := true }, by decide⟩
+
+def recParts : List Frame.FnPart :=
+  [.code { prog := CodeModel.call .nonPic false "ex_rec" ".Lrec_skip" }, .earlyReturn]
+
+/-- The body is the `bl`, then the early epilogue's `ldp` and `ret`; the epilogues start at 1
+(the early one) and 3 (the final one); only the early `ret`, at 2, is inside an early
+epilogue. -/
+example : (Frame.bodyProg recCfg recParts).length = 3 := by decide
+example : Frame.exits recCfg recParts = [1, 3] := by decide
+example : (List.range 3).map (Frame.earlyInterior recCfg recParts) = [false, false, true] := by
+  decide
+
+/-- The function's code, at `0x4000`: the two-instruction prologue, then the body at index 2. -/
+abbrev recProg : Code := Frame.fnProg recCfg recParts
+
+@[instance_reducible]
+def recLayout : Kraken.WellFormedLayout recProg where
+  start := 0x4000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] recLayout
+
+/-- `FunctionContract`'s `inBody` for this function. -/
+def recInBody (pc : Int64) : Prop :=
+  ∃ j < (Frame.bodyProg recCfg recParts).length, Frame.earlyInterior recCfg recParts j = false ∧
+    pc = recProg.toExecutable.addrOf (2 + j)
+
+/-- The early `ret` is a body address (index 2 of the body), so before decision 29's fix a
+recursive activation's return through it was at the caller's own code. -/
+example : ∃ j < (Frame.bodyProg recCfg recParts).length,
+    recProg.toExecutable.addrOf (2 + 2) = recProg.toExecutable.addrOf (2 + j) :=
+  ⟨2, by decide, rfl⟩
+
+/-- **The regression**: a recursive activation entered from the `bl` at `sp = B` runs its early
+epilogue, whose `ldp` restores `sp` to its entry value, the outer activation's `B`, and reaches
+the early `ret` there, which is not the outer call's continuation. That state stays out of the
+outer activation's code (`StaysOut`), whatever its registers: the early epilogue's interior is
+not in `inBody`, while its entry still stops the body's run (`exits`). -/
+theorem recursive_early_ret_staysOut (ret : Int64) (B : BitVec 64) (u : MachineData) :
+    Frame.StaysOut recInBody ret B ⟨u, recProg.toExecutable.addrOf (2 + 2)⟩ := by
+  rintro - ⟨j, hj, hint, hpc⟩
+  have h : ∀ j < 3, Frame.earlyInterior recCfg recParts j = false →
+      recProg.toExecutable.addrOf (2 + 2) ≠ recProg.toExecutable.addrOf (2 + j) := by decide
+  exact absurd hpc (h j hj hint)
 
 end A64CallAlignedTests

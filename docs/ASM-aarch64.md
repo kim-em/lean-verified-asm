@@ -3258,16 +3258,23 @@ dispatch clauses fail. Milestone 17's `CallRule` allowed such a callee (it kept 
 cells), so its summary could not give the body premise in general.
 
 Decision 29 closes this in `CallRule` itself. The caller names its own code, `Own` (the body's
-addresses, `inBody`), and the callee's contract (`CalleeContract`) says that before its first
+addresses, `inBody`, without the interiors of its early epilogues: a recursive activation's early
+return runs the `ret` there with `sp` already back at the caller's `B`, `earlyInterior`), and the callee's contract (`CalleeContract`) says that before its first
 return it never runs at an `Own` address with `sp = B` (`StaysOut`); the direct path's veneer
 avoids those states too. Honest code meets it: a callee's code is not the caller's, a recursive
-activation runs the caller's code at a lower `sp`, and `ValidEntry` already keeps the entry out
+activation runs the caller's body at a lower `sp` (and its epilogue, once `sp` is back at `B`,
+is outside `inBody`), and `ValidEntry` already keeps the entry out
 of the body. `CallRule` concludes that every state of the call at an `Own` address with
 `sp = B` is the return or one of the call sequence's own states (`CallStaysOut`,
-`CallSeqState`), at which the body's prover knows the state: the call site's, but for `x16`
-(`CallSeqState.keeps`). `bodyInv_of_staysOut` (`AArch64Asm.Frame.Proof.Call`) then gives
-`BodyInv` at every state of each phase of a call, for any body, from `BodyInv` at those own
-states and the rest of the body's run from the return. `EntersValidCallee` asks the same of a
+`CallSeqState`: on the GOT path with `x16` exactly the slot's page at the `ldr` and `a` at the
+`cbz` and `blr`). `bodyInv_of_staysOut` (`AArch64Asm.Frame.Proof.Call`) then gives `BodyInv` at
+every state of each phase of a call, for any body, from `BodyInv` at those own states and the
+rest of the body's run from the return. At the own states, `CallSeqState.keeps` gives the
+registers, flags and memory of the call site (so `UnwindCells` and the `x29`/`x30` clauses),
+not the clauses that depend on the instruction there: on the direct path the `bl`'s
+`EntersValidCallee`; on the GOT path, where `CallAt` is vacuous at the `adrp`, `ldr` and `cbz`,
+the `blr`'s (`P + 12`, with `x16 = a`), that it enters a `ValidEntry` and a valid callee, which
+the prover shows from the callee's contract. `EntersValidCallee` asks the same of a
 body's calls, so the body's own obligation at a call has the shape `CallRule` produces.
 `CallExample.ex_correct` uses it in a frame with a frame pointer: `BodyInv` at the `bl`'s state
 (`bodyInv_site`, its `x29 = E − 16` from `FrameInv`) is all it proves about the body's
