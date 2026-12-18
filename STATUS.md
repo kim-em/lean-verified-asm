@@ -400,7 +400,9 @@
     call) pinned by `gen.o`'s relocations, accessor by accessor, and every instruction of
     `gen.o`'s `.text` pinned (64-bit operands, `cbz x16`); all of `gen.o` against the script's own
     model: every word of `.text` (move-wide immediates included), the bytes of `.data` and
-    `.rodata`, the section set, every non-local symbol's whole symtab entry and every FDE; an
+    `.rodata`, every section header (alignment, flags, type, entry size, link, info), every
+    symbol's whole symtab entry, every relocation section entry by entry (the FDEs' against
+    `.text` at their functions) and every FDE; an
     exact GOT and PLT inventory, exactly for the preemptible names (`GLOB_DAT`, and `JUMP_SLOT`
     for the functions the library calls, and for a default weak function exactly when `liboth.so`
     provides it); a symbolic `ABS64` for every preemptible name (and also, bound locally, for

@@ -51,16 +51,20 @@
 # a call but a weak reference's, which goes through the GOT), and its .data ones exactly lx_ptrs'
 # ABS64 words, every addend 0; and every instruction of its .text (objdump, targets and move-wide
 # immediates abstracted) exactly the own functions' and accessors' sequences, every operand
-# 64-bit, the nullable call's `cbz x16` skipping just its `blr`; and all of gen.o against this script's
-# own model (objdump --disassemble-zeroes, objcopy, readelf): its section set, every word of .text
-# (move-wide immediates and adrp/ldr/add operands included), the bytes of .data and .rodata,
-# every non-local symbol's whole symtab entry (section, value, size, type, binding, visibility)
-# and the mapping symbols, and the CIE and every FDE; its GOT and PLT inventory exact (per symbol
-# the number of GLOB_DAT and JUMP_SLOT relocations, no COPY; a default weak function has a
-# JUMP_SLOT exactly when liboth.so provides it, and the crt names at most one of each); no GOT or PLT relocation
-# against a non-preemptible own symbol, and no dynamic relocation at all against a hidden one (a
-# protected one's lx_ptrs word may stay a symbolic ABS64, which the loader binds locally), and
-# each lx_ptrs word's relocation must be at its own entry. The executables must pass every check
+# 64-bit, the nullable call's `cbz x16` skipping just its `blr`; and all of gen.o against this
+# script's own model (objdump --disassemble-zeroes, objcopy, readelf): its section headers
+# (type, flags, entry size, link, info, alignment, address), every word of .text (move-wide
+# immediates and adrp/ldr/add operands included), the bytes of .data and .rodata, every symbol's
+# whole symtab entry (section, value, size, type, binding, visibility; local mapping and section
+# symbols included), every relocation's offset (.rela.text at the model's relocated words,
+# .rela.data at lx_ptrs' entries, .rela.eh_frame one PREL32 per FDE against .text at its
+# function), and the CIE and every FDE (a leaf's with no CFA instructions); its GOT and PLT
+# inventory exact (per symbol the number of GLOB_DAT and JUMP_SLOT relocations, no COPY; a
+# default weak function has a JUMP_SLOT exactly when liboth.so provides it, and the crt names at
+# most one of each); no GOT or PLT relocation against a non-preemptible own symbol, and no
+# dynamic relocation at all against a hidden one (a protected one's lx_ptrs word may stay a
+# symbolic ABS64, which the loader binds locally), and each lx_ptrs word's relocation must be at
+# its own entry. The executables must pass every check
 # and print their count of checks, with lazy and with eager (LD_BIND_NOW) binding (in the dlopen
 # PIE a probe, lazy.c and late.c, checks that the lazy run really binds libgen.so's PLT slot at
 # the first call, and libgen.so must not be BIND_NOW). Variant 0 must have both protected-symbol
@@ -566,8 +570,9 @@ for ((i = 0; i < count; i++)); do
   fi
   # gen.o, all of it, against this script's own model (from own.txt and weak.txt, with its own
   # encoder for the dozen instruction forms the generator uses): every generated section's bytes
-  # (relocated fields are 0 in a RELA object, and the relocations are checked above), every
-  # generated symbol's whole symbol-table entry, and every FDE. So nothing the generator emits
+  # (relocated fields are 0 in a RELA object), every section header, every symbol's whole
+  # symbol-table entry, every relocation's offset (their types, symbols and addends are checked
+  # above), and every FDE. So nothing the generator emits
   # is unchecked, whether or not a run executes it (an interposed function's own body is also
   # called at run time, through the library's handle).
   # w: a 32-bit instruction word; val SRC J: the generator's test value; mov0 V: V into x0.
@@ -613,6 +618,28 @@ for ((i = 0; i < count; i++)); do
   [ "$got" = ".bss .data .eh_frame .note.GNU-stack .rela.data .rela.eh_frame .rela.text .rodata .shstrtab .strtab .symtab .text " ] ||
     note "gen.o's sections are '$got'"
   for e in .bss .note.GNU-stack; do grep -qx "$e 0" secs.txt || note "gen.o's $e is not empty"; done
+  # Every section header's other fields, exactly, in order: type, flags, entry size, link and
+  # info (by section name for a relocation section's; .symtab's info is its count of local
+  # symbols), alignment, and address 0. So .data is 8-aligned in the object itself, as the
+  # scaled LDST64_ABS_LO12_NC loads need, whatever the link places before it.
+  readelf -SW gen.o > shdr.txt
+  nloc=$(readelf -sW gen.o | awk '$1 ~ /^[0-9]+:$/ && $5 == "LOCAL"' | wc -l)
+  awk '/^ *\[ *[0-9]+\]/ { s = $0; sub(/^ *\[ */, "", s); i = s + 0; sub(/^[0-9]+\] */, "", s); n = split(s, f, " ")
+      if (f[1] == "NULL") next
+      if (n == 10) { fl = f[7]; lk = f[8]; inf = f[9]; al = f[10] } else { fl = "-"; lk = f[7]; inf = f[8]; al = f[9] }
+      k++; name[k] = f[1]; idx[i] = f[1]; line[k] = f[2] " " fl " " f[6] " " lk " " inf " " al " " f[3] }
+    END { for (j = 1; j <= k; j++) { split(line[j], g, " ")
+        lk = (g[4] == 0) ? "-" : idx[g[4]]; inf = (g[1] == "RELA") ? idx[g[5]] : g[5]
+        print name[j], g[1], g[2], g[3], lk, inf, g[6], g[7] } }' shdr.txt > shdr-got.txt
+  { a=0000000000000000
+    printf '%s\n' ".text PROGBITS AX 00 - 0 4 $a" ".rela.text RELA I 18 .symtab .text 8 $a" \
+      ".data PROGBITS WA 00 - 0 8 $a" ".rela.data RELA I 18 .symtab .data 8 $a" ".bss NOBITS WA 00 - 0 1 $a" \
+      ".rodata PROGBITS A 00 - 0 1 $a" ".note.GNU-stack PROGBITS - 00 - 0 1 $a" ".eh_frame PROGBITS A 00 - 0 8 $a" \
+      ".rela.eh_frame RELA I 18 .symtab .eh_frame 8 $a" ".symtab SYMTAB - 18 .strtab $nloc 8 $a" \
+      ".strtab STRTAB - 00 - 0 1 $a" ".shstrtab STRTAB - 00 - 0 1 $a"; } > shdr-want.txt
+  if ! cmp -s shdr-got.txt shdr-want.txt; then
+    note "gen.o's section headers differ from the model's:"; diff shdr-want.txt shdr-got.txt | head -6
+  fi
   # sameBytes SEC FMT WANT WHAT: section SEC of gen.o, as od -tFMT words, one per line, must be
   # exactly file WANT's lines; an objcopy failure (a non-AArch64 one, say) is reported as such.
   # (Not in a pipeline: note must run in this shell.)
@@ -636,14 +663,15 @@ for ((i = 0; i < count; i++)); do
   str=$(sed -n 's/.*p_lx_strlen_addr())("\([^"]*\)").*/\1/p' main.c | head -1)
   printf '%s\0' "$str" | od -An -v -tx1 | tr -s ' \n' '\n\n' | grep . > rodata-want.txt
   sameBytes .rodata x1 rodata-want.txt "is not the string '$str'"
-  # The symbol table: every global and weak symbol's whole entry (name, section, value, size,
-  # type, binding, visibility), exactly, and the mapping symbols $x at .text's start and $d at
-  # .data's (the assembler's $d in .eh_frame aside).
+  # The symbol table: every symbol's whole entry (name, section, value, size, type, binding,
+  # visibility), exactly, local ones included: the mapping symbols ($x at .text's start, $d at
+  # .data's and at .eh_frame's first FDE) and the section symbols (named by their section, which
+  # readelf versions print differently). The .symtab header's info pins how many are local.
   readelf -SW gen.o | awk '/^ *\[ *[0-9]+\]/ { s = $0; sub(/^ *\[ */, "", s); i = s + 0; sub(/^[0-9]+\] */, "", s); split(s, f, " "); print i, f[1] }' > secidx.txt
   readelf -sW gen.o | awk 'FILENAME == "secidx.txt" { sec[$1] = $2; next }
-    $1 ~ /^[0-9]+:$/ && NF >= 8 && ($5 != "LOCAL" || $8 ~ /^\$/) {
-      s = ($7 == "UND") ? "UND" : sec[$7]; if ($8 ~ /^\$/ && s == ".eh_frame") next
-      v = $2; sub(/^0+/, "", v); print $8, s, (v == "") ? 0 : v, $3, $4, $5, $6 }' secidx.txt - | sort > syms.txt
+    $1 ~ /^[0-9]+:$/ && $1 != "0:" && NF >= 7 {
+      s = ($7 == "UND") ? "UND" : sec[$7]; n = ($4 == "SECTION") ? "section:" s : $8
+      v = $2; sub(/^0+/, "", v); print n, s, (v == "") ? 0 : v, $3, $4, $5, $6 }' secidx.txt - | sort > syms.txt
   {
     awk '{ print $1, $2, $3, $4 + 0, NF - 4 }' model.txt | { off=0
       while read -r n b vis fr k; do printf '%s .text %x %d FUNC %s %s\n' "$n" "$off" $((4 * k)) "$b" "$vis"; off=$((off + 4 * k)); done; }
@@ -651,6 +679,9 @@ for ((i = 0; i < count; i++)); do
     printf '%s UND 0 0 NOTYPE GLOBAL DEFAULT\n' lx_exe_data lx_exe_fn lx_oth_data lx_oth_fn environ strlen
     awk '{ print $1, "UND 0 0 NOTYPE WEAK", toupper($3) }' weak.txt
     echo '$x .text 0 0 NOTYPE LOCAL DEFAULT'; echo '$d .data 0 0 NOTYPE LOCAL DEFAULT'
+    # The assembler's $d at .eh_frame's first FDE (after the 0x14-byte CIE), and its section symbols.
+    echo '$d .eh_frame 14 0 NOTYPE LOCAL DEFAULT'
+    for x in .text .data .bss .rodata .note.GNU-stack .eh_frame; do echo "section:$x $x 0 0 SECTION LOCAL DEFAULT"; done
   } | sort > syms-want.txt
   if ! cmp -s syms.txt syms-want.txt; then
     note "gen.o's symbol table differs from the model's:"; diff syms-want.txt syms.txt | head -6
@@ -678,6 +709,26 @@ for ((i = 0; i < count; i++)); do
   } > cfi-want.txt
   if ! cmp -s cfi.txt cfi-want.txt; then
     note "gen.o's .eh_frame differs from the model's:"; diff cfi-want.txt cfi.txt | head -6
+  fi
+  # The relocation sections, every entry's offset pinned (their types, symbols and addends are
+  # checked above for .text and .data). .rela.text: the model's relocated words, in order,
+  # exactly: each adrp and the word after it (its :lo12: or GOT load), and each bl.
+  awk 'BEGIN { o = 0 } { for (i = 5; i <= NF; i++) { if ($i ~ /^900000[01][0-9a-f]$/) { print o; print o + 4 } else if ($i == "94000000") print o; o += 4 } }' \
+    model.txt > textoffs-want.txt
+  awk '{ print $1 }' textrels.txt | while read -r x; do echo $((16#$x)); done > textoffs.txt
+  cmp -s textoffs.txt textoffs-want.txt ||
+    note "gen.o's .text relocations are not at the model's relocated words, in order"
+  # .rela.eh_frame: exactly one R_AARCH64_PREL32 per FDE, at its pc_begin (8 bytes in), against
+  # .text plus its function's offset (.text and .data both have address 0 in gen.o, so the
+  # decoded ranges alone would not show the section).
+  readelf --debug-dump=frames gen.o | awk '/ FDE / { print $1 }' > fdeoffs.txt
+  readelf -rW gen.o | awk -v t="'.rela.eh_frame'" '/^Relocation section/ { sec = $3 } $1 ~ /^[0-9a-f]+$/ && sec == t {
+      print $1, $3, $5, $6, $7 }' | while read -r o t x p ad; do echo "$((16#$o)) $t $x$p$((16#${ad:-0}))"; done > ehrels.txt
+  awk '{ print NF - 4 }' model.txt | { off=0
+    while read -r k && read -r f <&3; do echo "$((16#$f + 8)) R_AARCH64_PREL32 .text+$off"; off=$((off + 4 * k)); done; } 3< fdeoffs.txt > ehrels-want.txt
+  [ "$(wc -l < fdeoffs.txt)" -eq "$(wc -l < model.txt)" ] || note "gen.o has $(wc -l < fdeoffs.txt) FDEs, the model $(wc -l < model.txt)"
+  if ! cmp -s ehrels.txt ehrels-want.txt; then
+    note "gen.o's .eh_frame relocations differ from the model's:"; diff ehrels-want.txt ehrels.txt | head -6
   fi
   # The external functions the library calls with `bl`, through its PLT; and every import with
   # an address or load accessor, through its GOT slot.

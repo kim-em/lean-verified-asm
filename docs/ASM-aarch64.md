@@ -2380,16 +2380,28 @@ The checks:
   page targets and the move-wide immediates abstracted): exactly the own functions and the
   accessors, each exactly its sequence, in the register the generator gives its target, with
   every operand 64-bit and the nullable call's `cbz x16` skipping just its `blr`;
-* all of `gen.o` against the script's own model of it, rebuilt from the lists: the exact set of
-  sections (`.bss` and `.note.GNU-stack` empty); every word of `.text` (`objcopy -O binary`;
-  each function's words in generation order, tiling the section, with the move-wide immediates
-  of every own function's value and the registers of every `adrp`, `add` and `ldr`, the
-  relocated fields being 0 in the object); the bytes of `.data` (each own data symbol's initial
-  value, then `lx_ptrs`' zero words) and of `.rodata` (the `strlen` test string); every
-  non-local symbol's whole symbol-table entry (section, value, size, type, binding and
-  visibility) and the mapping symbols; and the CIE and every function's FDE (`readelf
-  --debug-dump=frames`: none for a leaf, the frame record's push and pop for the others). The
-  disassembly runs with `--disassemble-zeroes`, so a run of zero words is not elided;
+* all of `gen.o` against the script's own model of it, rebuilt from the lists:
+  * the exact set of sections, in order, with every header field but the file offsets: type,
+    flags, entry size, link and info (a relocation section's by section name; `.symtab`'s is
+    its count of local symbols), alignment (`.data` 8, so the scaled `:lo12:` loads stay valid
+    whatever the link puts before it), address 0, and `.bss` and `.note.GNU-stack` empty;
+  * every word of `.text` (`objcopy -O binary`; each function's words in generation order,
+    tiling the section, with the move-wide immediates of every own function's value and the
+    registers of every `adrp`, `add` and `ldr`, the relocated fields being 0 in the object);
+    the bytes of `.data` (each own data symbol's initial value, then `lx_ptrs`' zero words) and
+    of `.rodata` (the `strlen` test string);
+  * every symbol's whole symbol-table entry (section, value, size, type, binding and
+    visibility), the local mapping and section symbols included;
+  * every relocation section, entry by entry: `.rela.text` at exactly the model's relocated
+    words (each `adrp` and the word after it, each `bl`), `.rela.data` at exactly `lx_ptrs`'
+    entries, and `.rela.eh_frame` exactly one `R_AARCH64_PREL32` per FDE, at its `pc_begin`,
+    against `.text` plus its function's offset (`.text` and `.data` both have address 0 in
+    the object, so the decoded ranges alone would not show the section);
+  * the CIE and one FDE per function, covering exactly it (`readelf --debug-dump=frames`). A
+    leaf function's FDE has no CFA instructions (padding aside); a frame-record function's has
+    the rules for its `stp` and its `ldp`.
+
+  The disassembly runs with `--disassemble-zeroes`, so a run of zero words is not elided;
 * a hidden undefined weak reference is neither a dynamic symbol nor relocated
   against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
   `GLOB_DAT`;
