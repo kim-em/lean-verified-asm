@@ -1970,8 +1970,8 @@ same invocation, in two variables (separated by spaces). `LXA_A64_EXTRA_BIN` nam
 binutils directories (tools under native names): `encoding-oracle.sh` reruns the oracle with
 each directory's six tools (`data-oracle.sh` with its `as`, `readelf` and `objdump`), its `as`, `ld` and `objdump` included, while `printed.sh`,
 `layout.sh`, `cli.sh` and `e2e.sh` take each directory's `as`, to assemble again, and
-`toolchain.sh` ignores it; `link-oracle.sh` reruns with each directory first on PATH and given to
-`gcc -B`, so that it assembles and links with that version. Otherwise linking stays with the
+`toolchain.sh` ignores it; `link-oracle.sh` and `blocks/run.sh` rerun with each directory first
+on PATH and given to `gcc -B`, so that they assemble and link with that version. Otherwise linking stays with the
 tools on PATH; so does disassembly, except in
 `layout.sh`, which disassembles each `as`'s objects with the `objdump` beside it (the same path
 with `objdump` for `as`, so the directory's own), falling back to the one on PATH.
@@ -2301,6 +2301,50 @@ With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PAT
 `gcc -B`, so that its `as` and `ld` do the assembling and linking. The local gate runs 2.45.1 and
 2.46, and every result is the same with 2.42. The nightly run also runs it on x86-64 with Ubuntu's
 AArch64 cross toolchain and QEMU.
+
+**The blocks harness** (`tests/A64BlockGen.lean`, `lake exe a64-blocks-gen`, driven by
+`tests/aarch64/blocks/run.sh`, step "AArch64: blocks harness"; milestone 19, step 19.6) runs
+`Block.copy` and `Block.set` against GCC's `memcpy` and `memset`, as `tests/blocks/run.sh` does
+on x86-64, and makes every check it relies on fail on purpose first.
+
+* **The cases.** Every size 0 to 512 at every alignment 1 to 16, a copy and a set each (four of
+  each in long mode), with a random form (the default threshold, forced unrolled, forced loop),
+  misaligned accesses allowed or not, random scratch and base registers (`x0`–`x29` or `sp`),
+  displacements of every class, fills and placements; then the directed families, each of
+  which must be accepted whole: every size class at the ends of the pair, scaled and unscaled
+  offset ranges and beyond (so the base is set up), at ±4096, ±2^31 and 64-bit displacements,
+  unrolled and as loops; `sp` as the source, the destination and both; one base for both
+  operands; a fill register that is the destination base (at a fixed address, fill 0 or `0xff`);
+  equal data registers where no pair is moved; every kind of fill; aligned accesses only; large
+  loops; and the default threshold's two sides.
+* **The runs.** Each block is a function of its own (the fragment and `ret`), checked, printed,
+  assembled with `as --fatal-warnings` and linked `-pie` with `driver.c` and `trampoline.S`. The
+  driver runs each case twice, in a 4096-byte arena against an inaccessible guard page at its
+  low end and then at its high end (the generator puts operands against either end), with
+  random contents in the whole mapping and random values in `x0`–`x29`, and NZCV random in one
+  run and complemented in the other. It checks the whole mapping against `memcpy`/`memset`, a
+  fault (a read or write past an end), every register outside the clobbers, NZCV, `sp` after the
+  call and `sp` at the call (16-byte aligned, which QEMU does not enforce). It must report
+  exactly the number of cases, runs and checks `run.sh` computes from the inventory.
+* **The model.** `check_blocks.py` executes every disassembled function (`objdump -M
+  no-aliases`) on its own model of the instructions the blocks use, from the driver's state:
+  reads exactly inside the source and writes exactly the destination, each byte once, with the
+  right values; every access naturally aligned when misaligned accesses are off (which neither
+  hardware under Linux nor QEMU faults on); exactly the clobbers written, never `sp` or NZCV;
+  and the inventory's form. It also checks the driver's table against the inventory, and that
+  unaligned pair, 8-, 4- and 2-byte accesses all occurred.
+* **The checks fail when they should.** Sixteen mutants (a dropped, extra, widened or moved
+  store, an over- or under-read against a guard page, a displacement of the wrong sign, a wrong
+  fill, an unlisted clobber, a flag write, an `sp` write, a misaligned access, a missing
+  `cbnz`, an extra iteration, and two broken sets) must each fail the driver's check and the
+  model's check `run.sh` names for it; a run of all but the last case must fail the count; an
+  `sp` off by 8 must fail the `sp` check; an inventory without a grid or a directed case must
+  fail the coverage check; and the model must refuse an inventory without a function, with a
+  loop marked unrolled, or with a clobber list one register short or long.
+
+Natively, the driver first checks that a load through a misaligned `sp` raises SIGBUS; under
+QEMU, which never faults on one, the script skips that and says so. The misaligned accesses of
+the blocks run on real hardware only in the hosted arm job (step 19.0's open question 2).
 
 ## Frames on AArch64
 
