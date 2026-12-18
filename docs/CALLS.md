@@ -384,7 +384,8 @@ Their contracts are proved in milestone 8.
 
 **Unwind information.** The variadic functions of the x86-64 harness build their own frame
 without CFI, so the unwind part of the milestone-5 acceptance test (checking the intermediate
-unwind rows) is not covered on x86-64.
+unwind rows) is not covered on x86-64. AArch64's calls harness builds every generated function
+with `Frame.function` and checks its unwind rows ("The AAPCS64 calls and varargs harness").
 
 ## Harness (`tests/calls-harness.sh`)
 
@@ -687,6 +688,73 @@ and `__gr_top` are `E`, `__stack` is `E + stackOffset`) and `vrTop_eq` (`__vr_to
 alignUp(G, 16)`). `direct_offsets` and `direct_iff` give the stores' offsets. That the code
 stores these values is milestone 19's; `tests/A64VarargsTests.lean` pins the code and the
 values for the plan's cases, and the probe tables' `va` rows are checked against the model.
+
+### The AAPCS64 calls and varargs harness
+
+`tests/aarch64/calls-harness.sh [quick|long] [SEED...]` (CI step "AArch64: calls and varargs
+harness": quick mode, seeds 1 and 2, on the arm job; five seeds of 2000 nightly with Ubuntu's
+AArch64 cross toolchain under QEMU) is the milestone-17 acceptance test. `lake exe
+a64-calls-harness DIR SEED COUNT` (`tests/A64CallsHarness.lean`) generates random signatures
+(150 in quick mode, 2000 in long mode), the boundary ones and the acceptance ones, the C side
+is compiled with the `gcc` on PATH (GCC 13 or later), and the result runs
+under `${LXA_EXEC:-}` with `tests/aarch64/calls/{stubs.S,harness.c,harness.h}`. Every generated
+function is a `Frame.function`, and `check_cfi.py` ("Frames on AArch64", `docs/ASM-aarch64.md`)
+checks every unwind row of every one, with each call's writable ranges (`gen.cfi`).
+
+- **The types** are random `.aapcs64` layouts of integers, pointers, `_Bool`, `__int128`,
+  bit-fields (of every unit, `__int128` and an over-aligned `long` typedef included; named,
+  unnamed and zero-width), zero-length and flexible arrays, empty structures, `packed`,
+  whole-aggregate and member alignment, and `float` and `double` members. Every layout is
+  asserted against GCC (`sizeof`, `_Alignof`, `offsetof`, the bits of each named bit-field).
+- **The oracle.** The classifier must refuse exactly the composites a GCC callee takes in FP
+  lanes, and the candidates are found from the type (a floating-point member at any depth),
+  not by the HFA detector under test. For each, `a64_oracle` (`harness.c`) replays the value
+  into a GCC callee `void f(T, long)` from every possible location (none, FP lanes, general
+  registers or the stack, and by reference), with every other bit poisoned, and the sentinel
+  `long` must be recovered where the cursors put it; exactly one location must succeed. Each
+  refusal is reported with GCC's location, and only the accepted candidates go into
+  signatures.
+- **A**, GCC calls a generated callee: `gen_a<k>`, from `FrameConfig.ofSignature`, stores each
+  argument from its predicted location (a register, a stack slot through the CFA, or a
+  by-reference pointer's copy) to a buffer the C side checks, and builds the result (through
+  `x8`, kept in `x19` across the helper call of a non-leaf). **R**, the prediction-only variant:
+  GCC calls the recording stub `a64_rec`.
+- **B**, a generated caller calls GCC: `gen_b<k>`, with an outgoing area, a slot for each
+  by-reference copy and one for the `x8` buffer, calls a GCC function through `a64_bstub`, which
+  records the registers and the stack area before any C runs. The GCC function checks every
+  parameter, named ones directly and unnamed ones with `va_arg(ap, T)`, and, for each
+  by-reference one, that the incoming pointer is its copy slot in `gen_b<k>`'s frame holding the
+  value, not the original's address; the original is checked unchanged afterwards.
+- **C**, GCC calls a generated variadic callee: `gen_c<k>`, from `FrameConfig.ofSignature`, runs
+  `Frame.vaStart` twice and passes both lists to GCC code that reads every unnamed argument from
+  each, and from a `va_copy` of the second.
+- **The acceptance signatures** `acc`, `accV1` and `accV2` have a mixed integer and float
+  composite in `x0`, an `__int128` at the odd NGRN 1 (rounded up to `x2`–`x3`), a 25-byte
+  composite passed by reference and a 24-byte result through `x8`; `acc` also has a named
+  stack argument. `accV1` is variadic with a nonempty general-purpose save area (`x5`–`x7`) and
+  unnamed arguments that overflow onto the stack; in `accV2` the named parameters fill
+  `x0`–`x7` and put one argument on the stack (`stackOffset = 8`), followed by unnamed stack
+  arguments. The generator checks with `classify` that each still has these properties. HFAs
+  wait for milestone 18.
+- **Checks in every direction:** narrow values have exactly their unspecified bits poisoned
+  (for `_Bool`, bits 8–63); `sp`'s alignment is checked at every stub and GCC-side entry (QEMU
+  never faults on a misaligned `sp`, so nothing is skipped under QEMU); `_Unwind_Backtrace`
+  runs from the helper.
+- **Mutations.** Quick mode first runs every mutation of `a64-calls-harness --mutate`, and each
+  must be caught in every direction it affects: `swap67` (`x6`/`x7` swapped), `stackMove`,
+  `noPair` (no even-pair rounding), `grOffs` (`__gr_offs` off by 8), `x8ToX0`, `naturalAlign`
+  (the alignment for the natural alignment), `emptySlot`, `hfaDropZero`, `hfaCountZero`,
+  `hfaUnpadded` (three wrong HFA detectors), `noCopy` (a by-reference argument passed as the
+  original's address, named and unnamed) and `spSkew` (every call with `sp` 8 bytes low).
+
+`check_cfi.py`'s options for calls: `--callee [FUNC:]SYM=BYTES[,OFF:LEN]...` gives a callee's
+stack arguments and the ranges, relative to `sp` at the call, it may write (an `x8` result
+buffer, a by-reference copy), for every function or only for FUNC; every frame address passed
+in `x0`–`x8` or a stack argument must start a declared range. `--result FUNC=BYTES` says that
+FUNC's `x8` points at a result buffer outside its frame. `--names FILE` gives the exact set of
+functions, and `--args-file FILE` reads options from a file. In a realigned frame, frame
+addresses passed in stack-argument words are not checked; register arguments are.
+`CALLS_HARNESS_DIR=dir` (empty or new) keeps the generated files.
 
 ## Not covered
 

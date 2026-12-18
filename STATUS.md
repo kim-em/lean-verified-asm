@@ -620,6 +620,30 @@
       `ret` checked; `--self-test` passes with binutils 2.41, 2.42, 2.45.1 and 2.46.
     - CI: "AArch64: frames harness" (`run.sh 150 1 2 3 4`) on the arm job, and ten seeds of
       2000 nightly with Ubuntu's AArch64 cross toolchain under QEMU.
+  - **17.9: the calls and varargs harness and the acceptance test** (`docs/CALLS.md`, "The
+    AAPCS64 calls and varargs harness").
+    - `tests/A64CallsHarness.lean` (`lake exe a64-calls-harness`) and
+      `tests/aarch64/calls-harness.sh [quick|long] [SEED...]`, with
+      `tests/aarch64/calls/{stubs.S,harness.c,harness.h}`: random `.aapcs64` layouts (integers,
+      pointers, `_Bool`, `__int128`, bit-fields of every unit, zero-length and flexible arrays,
+      empty structures, `packed`, whole-aggregate and member alignment, `float` and `double`
+      members), each asserted against GCC; the GCC oracle, which finds by replay where a GCC
+      callee consumes each composite with a float member and requires the classifier to refuse
+      exactly those in FP lanes; directions A (GCC calls a generated `Frame.function`), R (a
+      recording stub), B (a generated caller calls GCC, with each by-reference pointer checked
+      to be its copy slot, not the original) and C (a generated variadic function runs
+      `Frame.vaStart` twice, read by GCC with `va_arg` and `va_copy`); the acceptance
+      signatures `acc`, `accV1` and `accV2`; poisoned unspecified bits; `sp`'s alignment at
+      every stub and GCC-side entry; and the twelve mutations, each caught in every direction
+      it affects.
+    - `check_cfi.py` checks every generated function, with each call's writable ranges
+      (`--callee [FUNC:]SYM=BYTES[,OFF:LEN]...`, `--result`, `--names`).
+    - Two library fixes the harness found: `isHomogeneous` no longer skips a zero-width
+      bit-field in a union (GCC passes `union { int : 0; double d; }` in `x0`), and an unpacked
+      bit-field whose width is an integer mode's and which starts at a multiple of it is laid
+      out as an ordinary field of that mode (`Layout.bitfieldAsField`), on both architectures.
+    - CI: "AArch64: calls and varargs harness" (`quick 1 2`) on the arm job, and five seeds of
+      2000 nightly with Ubuntu's AArch64 cross toolchain under QEMU.
   - **17.11: architecture parity** (#118, the x86-64 API, and branch `m17-parity-table`;
     `docs/ASM.md`, "Architecture parity").
     - x86-64's `Frame.function` and `functionWith` take a `List FnPart` (`code f` or
@@ -2402,6 +2426,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **Two layout and classification fixes (milestone 17, step 17.9).** An unpacked bit-field whose
+  width is 8, 16, 32, 64 or 128 bits and which starts at a multiple of its width is laid out as
+  an ordinary field of that integer mode, as GCC does (`Layout.bitfieldAsField`): it stays where
+  it is whatever its declared type's alignment, and its alignment is at least the mode's, under
+  both `LayoutRules`. A layout changes only for a bit-field with a declared-type alignment
+  (`typeAlign`) that differs from its width's; with `typeAlign = 0` nothing changes.
+  Bit-fields of a type aligned above 16 bytes are not modelled. And AArch64's `isHomogeneous`
+  treats a zero-width bit-field in a union as breaking an HFA (it is skipped in a structure),
+  so such unions are accepted and passed in `x` registers.
 - **Common frame and varargs entry points (milestone 17, step 17.11).** Breaking for x86-64,
   with no compatibility path (nothing has shipped). `X86Asm.Frame.function cfg name parts` and
   `functionWith cfg name parts opts` take the body as a `List FnPart` (`.code f` for a

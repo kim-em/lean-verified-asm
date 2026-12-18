@@ -2592,8 +2592,9 @@ from both `readelf --debug-dump=frames` and `frames-interp` (allowing for the tw
 quirks: a duplicate row at each `remember_state` and no table for an FDE without CFA
 instructions) with the abstract state, refuses any explicit `DW_CFA_undefined`, checks that the
 return address is in `x30` or the record's `x30` word, and checks `sp ≡ 0 (mod 16)`. At every
-`ret`, `sp` must be `E` and `x19`–`x29` their entry values. `--callee SYM=BYTES` gives the
-size of a callee's stack arguments, and `--self-test` runs its fault cases (a
+`ret`, `sp` must be `E` and `x19`–`x29` their entry values. `--callee` declares a callee's
+stack arguments and the ranges of the frame it may write, and `--self-test` runs its fault
+cases (a
 wrong offset, a missing `.cfi_restore`, a wrong CFA register, an added `.cfi_undefined`, an
 overwritten return address, a clobbered `x30` in a recordless leaf, a wrong row on one side of
 an early return, and more), which pass with binutils 2.41, 2.42, 2.45.1 and 2.46.
@@ -2687,7 +2688,15 @@ proof is milestone 19's.
 **Tests.** `tests/A64CallTests.lean` has the fixed cases with GCC's locations hard-coded (the
 HFA cases among them, not derived from the detector), `tests/A64VarargsTests.lean` the `va_list`
 values in every frame shape, both store paths and every refusal, and `tests/A64AbiTsvTests.lean`
-the probe tables.
+the probe tables. The calls and varargs harness (`tests/aarch64/calls-harness.sh`, CI step
+"AArch64: calls and varargs harness"; [`CALLS.md`](CALLS.md), "The AAPCS64 calls and varargs
+harness") is the milestone's acceptance test: random `.aapcs64` signatures and the fixed
+acceptance ones (a mixed integer and float composite, an `__int128` at an odd NGRN, a
+by-reference composite, an `x8` result, a named stack argument, and two variadic versions)
+run in every direction against GCC, a generated callee called by GCC (A), a generated caller
+calling GCC (B) and a generated variadic callee (C), with every layout asserted against GCC,
+a GCC oracle that checks the HFA refusals without trusting the detector, and every unwind row
+of every generated function checked by `check_cfi.py`.
 
 ## The feasibility theorems
 
