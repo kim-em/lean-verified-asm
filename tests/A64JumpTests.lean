@@ -80,6 +80,12 @@ def checks (p : Except String AArch64Asm.Program) : Bool := match p with
 -- Accepted under every code model, with and without `bti j`.
 #guard checks (switchProgram .off sws) && checks (switchProgram .on sws)
 
+/-- The switches' program (printed by `lake exe a64-printed` as `jumps` and, under `Bti.on`,
+`jumps-bti`, which `tests/aarch64/printed.sh` assembles with GNU `as`): the last, 4096-case
+switch's late hole entries `.Ld3 + 4k - .` name an address past the end of `.text`. -/
+def jumpsProgram (bti : Bti) : AArch64Asm.Program :=
+  (switchProgram bti sws).toOption.getD { sections := [], symbols := [] }
+
 -- BTI landing pads: under `Bti.on` every case label (and the default, a hole's target) starts with
 -- `bti j`. `AArch64Asm.check` does not see it; `Program.checkLandingPads` does.
 def padsOk (bti : Bti) (pads : Bool) : Option (List CheckError) :=
