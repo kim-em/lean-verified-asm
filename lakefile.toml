@@ -159,8 +159,11 @@ srcDir = "tests"
 [[lean_lib]]
 name = "A64BuiltinTests"
 srcDir = "tests"
+
 # The AArch64 jump table (milestone 19, step 19.7).
+[[lean_lib]]
 name = "A64JumpTests"
+srcDir = "tests"
 globs = ["A64JumpSample", "A64JumpTests"]
 
 # The CFI row interpreter of the block-invariants and AArch64 frame tests (step 17.4).
