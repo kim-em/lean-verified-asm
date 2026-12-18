@@ -8,8 +8,9 @@
 # `ldr Xt, [Xn, :got_lo12:s]`), and a program with CFI, line information, comments,
 # code alignment and every data-word shape) and of tests/A64FrameTests.lean (`frames`: the
 # functions `Frame.function` emits for configurations of every frame shape, with their
-# prologues, early and final epilogues and CFI) and of tests/A64VarargsTests.lean (`varargs`:
-# every shape of `va_start`'s code), and the AArch64 `as` on PATH must assemble each with
+# prologues, early and final epilogues and CFI), of tests/A64VarargsTests.lean (`varargs`:
+# every shape of `va_start`'s code) and of tests/A64BlockTests.lean (`blocks`: `Block.copy` and
+# `Block.set` in every form), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings, to an AArch64 object whose `.text` has exactly the size of the program's
 # instructions, data and alignment, with each of its labels at the offset the core's layout gives
 # it (no literal pool or padding added or left out by `as`), and every byte of it mapped as code
