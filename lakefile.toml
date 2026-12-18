@@ -262,6 +262,13 @@ name = "a64-calls-harness"
 root = "A64CallsHarness"
 srcDir = "tests"
 
+# The AArch64 PIC and interposition harness's generator (tests/aarch64/pic-harness.sh; milestone
+# 19, step 19.9).
+[[lean_exe]]
+name = "a64-pic-harness"
+root = "A64PicHarness"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"

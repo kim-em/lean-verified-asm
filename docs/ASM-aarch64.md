@@ -38,8 +38,8 @@ fixes, and which GNU `ld` does not check for `ADR_GOT_PAGE`. The range theorem t
 a stated hypothesis.
 
 What AArch64 does not have yet: floating point, HFAs and the FP/SIMD save area (18); the proofs
-of the frame and call contracts, the other building blocks, the encoder's inverse theorem and
-the PIC and interposition harnesses (19); atomics and TLS (20); stack-clash probes, the dynamic
+of the frame and call contracts, the other building blocks and the encoder's inverse theorem
+(19); atomics and TLS (20); stack-clash probes, the dynamic
 stack, BTI, PAC-ret and the stack protector (21); and the direct object writer and the peephole
 pass (22). See "What is not there yet".
 
@@ -2302,6 +2302,44 @@ With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PAT
 2.46, and every result is the same with 2.42. The nightly run also runs it on x86-64 with Ubuntu's
 AArch64 cross toolchain and QEMU.
 
+**The PIC and interposition harness** (`tests/A64PicHarness.lean`, `lake exe a64-pic-harness`,
+driven by `tests/aarch64/pic-harness.sh [quick|long] [SEED]`, step "AArch64: PIC and
+interposition harness"; milestone 19, step 19.9; PLAN.md, *Testing*, "PIC"). The AArch64 port of
+x86-64's `tests/pic-harness.sh`, without TLS (milestone 20). Per variant the generator writes a
+`pic` shared library `libgen.so`, accepted by the full `check`, whose own data and functions
+have every binding (global, weak), visibility (default, protected, hidden) and interposer (none,
+the executable, an earlier-loaded `libint.so`, or both). Every accessor is a `Frame.function`
+(a leaf frame for an address or a load, a frame record for a call) whose body is
+`CodeModel.dataAddr`, `dataLoad` (aligned and not), `funcAddr` or `call`. It also refers to the
+executable's data and functions, to those of `liboth.so` (a `DT_NEEDED` of `libgen.so`), to
+libc's `strlen` and `environ`, and to undefined weak names of default and hidden visibility,
+absent or defined by the executable or `liboth.so`. Their calls use the nullable sequence, so an
+absent one's call is skipped. Every name also has an absolute 8-byte word in `.data`. A C
+`main.c` is linked against the libraries `-no-pie` and `-pie` (load order `libint.so`,
+`libgen.so`, `liboth.so`), and as a PIE that `dlopen`s `libgen.so`; each runs with lazy and
+with eager (`LD_BIND_NOW`) binding. The checks:
+
+* every address, load and call agrees with C. A default-visibility name reaches its interposer
+  (the executable before `libint.so`) from inside the library too, and a protected or hidden one
+  reaches the library's own definition; `dlsym` finds no hidden name;
+* no `TEXTREL` on any output;
+* `libgen.so`'s dynamic relocations: a `GLOB_DAT` or `JUMP_SLOT` and a symbolic `ABS64` for
+  exactly the preemptible own names, no GOT or PLT relocation for the others, and no dynamic
+  relocation at all against a hidden one. A protected name's word stays a symbolic `ABS64`, which
+  the loader binds locally;
+* lazy binding: in the `dlopen` build a probe sees a library `dlopen`ed `RTLD_GLOBAL` before
+  its PLT slot's first call (2), and the eager run does not (1); `libgen.so` is not `BIND_NOW`;
+* an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
+  a protected function: linked `-no-pie`, `ld` refuses it ("copy relocation against non-copyable
+  protected symbol"; 2.42, 2.45.1 and 2.46 alike, step 19.0's probes, so a change fails loudly);
+  linked `-pie`, GCC's code reaches both through the GOT, and the accesses agree.
+
+Variant 0 has every combination; quick mode adds 5 random variants, long mode 60. Every program
+runs under `${LXA_EXEC:-}`, bounded by `timeout` (`LXA_PIC_TIMEOUT`, 120 seconds by default).
+`LXA_A64_EXTRA_BIN` reruns the harness with each directory first on PATH and given to
+`gcc -B`, as for the link oracle. Nothing is skipped under QEMU. Tested only: the lowering
+theorems cover the emitted sequences.
+
 ## Frames on AArch64
 
 AAPCS64 frames are built in the same three layers as x86-64's ([`FRAMES.md`](FRAMES.md)): a
@@ -2835,9 +2873,6 @@ it. In outline:
 * the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
   the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
   18);
-* the PIC and interposition harnesses: the two-library interposition test and its
-  hidden-visibility counterpart (milestone 19; the link oracle already links shared libraries
-  and interposes their globals from an executable);
 * atomics and thread-local storage, with the TLS relocation kinds, their link-model slots and
   the TLS lowering (20);
 * stack-clash probes, the dynamic stack and `alloca`, BTI, PAC-ret (with

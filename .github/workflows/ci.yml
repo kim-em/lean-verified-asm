@@ -482,3 +482,13 @@ jobs:
         # every stub and GCC-side entry, and every generated function's unwind rows
         # (check_cfi.py, with each call's writable ranges).
         run: tests/aarch64/calls-harness.sh quick 1 2
+
+      - name: "AArch64: PIC and interposition harness"
+        # tests/aarch64/pic-harness.sh (milestone 19, step 19.9), quick mode (long in the nightly
+        # run): generated `pic` shared libraries (every binding, visibility and interposer, the
+        # nullable weak calls) loaded from -no-pie and -pie executables and by dlopen, with lazy
+        # and eager binding; every access equal to C's, default-visibility names interposed
+        # (the executable before an earlier library), protected and hidden ones not; no TEXTREL;
+        # GLOB_DAT/JUMP_SLOT exactly for the preemptible names; the protected copy-relocation
+        # and canonical-PLT links refused by ld (-no-pie) or agreeing (-pie).
+        run: tests/aarch64/pic-harness.sh quick
