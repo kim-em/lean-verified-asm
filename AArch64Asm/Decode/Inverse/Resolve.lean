@@ -22,7 +22,9 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
 
 * **The encoder's checks.** `require_bind_ok` and `inRange_bind_ok`: a successful
   `require b e; rest` or `inRange fld v lo hi; rest` gives the proposition checked and the
-  success of `rest`, so that `simp only [bind_eq_ok, require_bind_ok, …] at h` reads an arm.
+  success of `rest`. They must rewrite before `bind_eq_ok` (which would leave an existential
+  `Unit` instead), so an arm is read by `simp only [↓require_bind_ok, ↓inRange_bind_ok,
+  bind_eq_ok, pure_eq_ok] at h`, the checks pre-order.
 * **Bytes.** `decodeBytes_le`: the decoder reads back the word `Elf.le 4` writes
   (`readLe_le_word`).
 * **Resolution of a word.** `resolveWith_word`: a word with no fixup resolves to itself.
@@ -31,24 +33,28 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
   `k.value (x + a) pc`; the resolved bytes are `apply`'s.
 * **One lemma per relocation kind**, from `apply`'s success to the patched word and the range
   of the value (the converse of `AArch64Asm.Fixup.value_ok`'s `apply` part):
-  `apply_branch` (`CALL26`, `JUMP26`, `CONDBR19`, `TSTBR14`), `apply_adr` (`ADR_PREL_LO21`),
-  `apply_page` (`ADR_PREL_PG_HI21`, `ADR_GOT_PAGE`), `apply_lo12` (the five `:lo12:` kinds and
-  `LD64_GOT_LO12_NC`, and `apply_ldstLo12` by access size). Each states the patched word as the
-  word `|||` its fields (`setBits_eq_or`), so that `word_fields` reads them, given that the
-  encoder left them zero. The values come back through `adr_hilo`, `page_hilo` and `lo12_mul`;
-  a literal `adr` or `adrp` operand, which the encoder splits itself into `x / 4` and `x % 4`,
-  through `adr_lit` and `page_lit`.
+  `apply_call26`, `apply_jump26`, `apply_condbr19` and `apply_tstbr14` (each fixing its field;
+  `apply_branch` is all four), `apply_adr` (`ADR_PREL_LO21`), `apply_page` (`ADR_PREL_PG_HI21`,
+  `ADR_GOT_PAGE`), `apply_lo12` (the five `:lo12:` kinds and `LD64_GOT_LO12_NC`, and
+  `apply_ldstLo12` by access size). Each states the patched word as the word `|||` its fields
+  (`setBits_eq_or`), so that `word_fields` reads them, given that the encoder left them zero.
+  The values come back through `adr_hilo`, `page_hilo` and `lo12_mul`; a literal `adr` or `adrp`
+  operand, which the encoder splits itself into `x / 4` and `x % 4`, through `adr_lit` and
+  `page_lit`.
 * **Normalisation.** Under `h : encode i = .ok f` and `hr : f.resolveWith … = .ok bs`,
   `normalise` is `normaliseCore` (`normalise_of_ok`), whose field rewrites (`fold`,
   `logicalConst`, `target`, `adrpTarget`, `lo12Field`) give the literal of what the encoder
   read (`fold_of_constOf`, `logicalConst_of_constOf`, `target_of_lit`, `target_of_sym`,
   `adrpTarget_of_lit`, `adrpTarget_of_sym`, `adrpTarget_pg_of_sym`, `adrpTarget_got`,
-  `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_got`). A `:lo12:` kind's value does not depend
-  on the place (`value_of_not_pcrel`): normalisation evaluates it at 0, the fixup at `pc`.
+  `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_got`). The non-GOT side conditions come
+  from the encoder's own success (`relTarget_ok_cases`, `symOf_ok_not_got`). A `:lo12:` kind's
+  value does not depend on the place (`value_of_not_pcrel`): normalisation evaluates it at 0,
+  the fixup at `pc`.
 
 **A class proof** (`tests/A64DecodeTests.lean` has one of each kind of field) rewrites
-`normalise` with `normalise_of_ok`, unfolds the encoder's arm to `word w` or `wordFix w k s a`,
-takes the resolved bytes from `resolveWith_word` or `resolveWith_wordFix` and the kind's
+`normalise` with `normalise_of_ok`, unfolds the encoder's arm to `word w` or `wordFix w k s a`
+(reading its checks with `↓require_bind_ok` and `↓inRange_bind_ok`, as above), takes the
+resolved bytes from `resolveWith_word` or `resolveWith_wordFix` and the kind's
 `apply_*` lemma (its side conditions by `word_lt` and `word_fields`), rewrites `decodeBytes`
 with `decodeBytes_le` (`word_lt`) and `decodeNat` with the class's `decodeNat_*` (its selecting
 fields by `word_fields`), unfolds the class's decoder, and closes it with `word_fields`, the
@@ -270,6 +276,32 @@ theorem apply_branch {k : RelocKind} {lo n : Nat}
     obtain ⟨h1, h2, -, rfl⟩ := packField_word hw hf h
     simp only [Fits, Int.reducePow] at h1 h2
     exact ⟨rfl, h1, h2⟩
+
+/-- `CALL26` (`bl`): `imm26` at bit 0. -/
+theorem apply_call26 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 0 26 = 0) (h : RelocKind.call26.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v / 4) 26) ∧ v % 4 = 0 ∧ -2 ^ 25 ≤ v / 4 ∧ v / 4 < 2 ^ 25 :=
+  apply_branch (.inl ⟨rfl, rfl, rfl⟩) hw hf h
+
+/-- `JUMP26` (`b`): `imm26` at bit 0. -/
+theorem apply_jump26 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 0 26 = 0) (h : RelocKind.jump26.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v / 4) 26) ∧ v % 4 = 0 ∧ -2 ^ 25 ≤ v / 4 ∧ v / 4 < 2 ^ 25 :=
+  apply_branch (.inr (.inl ⟨rfl, rfl, rfl⟩)) hw hf h
+
+/-- `CONDBR19` (`b.cond`, `cbz`, `cbnz`): `imm19` at bit 5. -/
+theorem apply_condbr19 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 5 19 = 0) (h : RelocKind.condbr19.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v / 4) 19 <<< 5) ∧ v % 4 = 0 ∧ -2 ^ 18 ≤ v / 4 ∧
+      v / 4 < 2 ^ 18 :=
+  apply_branch (.inr (.inr (.inl ⟨rfl, rfl, rfl⟩))) hw hf h
+
+/-- `TSTBR14` (`tbz`, `tbnz`): `imm14` at bit 5. -/
+theorem apply_tstbr14 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 5 14 = 0) (h : RelocKind.tstbr14.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v / 4) 14 <<< 5) ∧ v % 4 = 0 ∧ -2 ^ 13 ≤ v / 4 ∧
+      v / 4 < 2 ^ 13 :=
+  apply_branch (.inr (.inr (.inr ⟨rfl, rfl, rfl⟩))) hw hf h
 
 /-- `ADR_PREL_LO21`: the displacement is in `[-2 ^ 20, 2 ^ 20)`; `immlo` (bits 30 and 29) holds
 its low two bits and `immhi` (bits 23 to 5) the rest. -/
@@ -497,9 +529,16 @@ theorem lo12Field_got {L G : Kraken.Label → Option Int} {k : RelocKind} {s : K
     lo12Field L G k (.lo12 (.sym .got s)) = imm (RelocKind.ld64GotLo12Nc.value x 0 % 4096) := by
   simp [lo12Field, hG]
 
+/-- A successful `symOf` is not of a GOT slot (`lin` refuses `.sym .got _`). -/
+theorem symOf_ok_not_got {o e : ConstExpr} {p : Kraken.Label × Int} (h : symOf o e = .ok p) :
+    ∀ l, e ≠ .sym .got l := by
+  intro l hl; subst hl
+  simp [symOf, Value.ofConstExpr, lin] at h
+
 theorem lo12Field_sym {L G : Kraken.Label → Option Int} {k : RelocKind} {e : ConstExpr}
-    {s : Kraken.Label} {a x : Int} (hn : ∀ l, e ≠ .sym .got l) (h : symOf (.lo12 e) e = .ok (s, a))
+    {s : Kraken.Label} {a x : Int} (h : symOf (.lo12 e) e = .ok (s, a))
     (hL : L s = some x) : lo12Field L G k (.lo12 e) = imm (k.value (x + a) 0 % 4096) := by
+  have hn := symOf_ok_not_got h
   unfold lo12Field
   split
   · rename_i l hl; cases hl; exact absurd rfl (hn l)

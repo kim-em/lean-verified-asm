@@ -40,7 +40,9 @@ with `field x lo n` and mask tests `x &&& M = V`. No `bv_decide`: everything her
   `sp`, `cond`, `shiftType`, `extendType`, `extendAmount`, `memExtendType`, `prfop` and `width`,
   with the bounds of the encoder's numbers (`zrNum_lt`, …) for `omega`; a shift amount comes
   back through `ofNat_toNat_toInt`, and a logical immediate's fields fit theirs
-  (`encodeBitMask_bounds`).
+  (`encodeBitMask_bounds`). At a symbolic width `w`, an operand the encoder checks against
+  `widthBits w` (`EXTR`'s and the bitfields' `lsb`, a shift amount) needs `widthBits_le w` in
+  the context too.
 -/
 
 @[expose] public section
@@ -462,6 +464,15 @@ theorem sp_spNum {w} (r : RegOrSp w) : sp w (spNum r) = r := by
   · simp [sp, spNum]
 
 theorem sf_lt (w : RegWidth) : sf w < 2 := by cases w <;> decide
+
+/-- The bounds on a register's width that a word proof at a symbolic width `w` needs in the
+context (an `EXTR` or bitfield `lsb` checked below `widthBits w`, a shift amount): with them,
+`omega`, and so `word_fields` and `word_lt`, read such an operand as a field of at most 6 bits. -/
+theorem widthBits_le (w : RegWidth) : 32 ≤ widthBits w ∧ widthBits w ≤ 64 := by
+  cases w <;> decide
+
+theorem widthBits_width_sf (w : RegWidth) : widthBits (width (sf w)) = widthBits w := by
+  cases w <;> rfl
 
 theorem width_sf (w : RegWidth) : width (sf w) = w := by cases w <;> rfl
 
