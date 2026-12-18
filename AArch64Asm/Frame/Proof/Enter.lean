@@ -11,10 +11,11 @@ import all Kraken.Separation
 /-!
 # The prologue's and the epilogue's contracts
 
-Milestone 19, step 19.11: `EnterContract` and `LeaveContract` (`AArch64Asm.Frame.Spec`) for the
-four frame shapes without realignment, `empty`, `noRecord`, `onePush` and `twoStep`
-(`enter_correct`, `leave_correct`, `leave_preservesMem`), and the frame blocks as `Verified`
-fragments over the aligned machine (`enterVerified`, `leaveVerified`). The proofs compose the
+Milestone 19, steps 19.11 and 19.12: `EnterContract` and `LeaveContract`
+(`AArch64Asm.Frame.Spec`) for every checked configuration, of each of the five frame shapes
+`empty`, `noRecord`, `onePush`, `twoStep` and `realigned` (`enter_correct`, `leave_correct`,
+`leave_preservesMem`), and the frame blocks as `Verified` fragments over the aligned machine
+(`enterVerified`, `leaveVerified`). The proofs compose the
 run lemmas of `AArch64Asm.Frame.Proof.Step` and `.Mem` (step 19.10); every address comes from
 `geometry_spec`.
 
@@ -29,12 +30,16 @@ postcondition, whatever the shape. The memory starts as `reserve_split`'s owned 
 * `noRecord` with saves (`enter_noRecord_run`): `sub sp, sp, #P` (`allocProg_run`), then
   `rest_run`;
 * `empty`, and `noRecord` without saves (`P = 0`; `enter_noSave_run`): `rest_run` from the entry
-  state, whose saves are empty.
+  state, whose saves are empty;
+* `realigned` (`enter_realigned_run`): the record's push, `rest_run` with `add x29, sp, #0` and
+  no `sub sp`, then the realignment (`realignProg_run`): `x16 := sp − A_b`, which is `E − N`,
+  and `and sp, x16, #-2^k`, which is `alignDown (E − N) 2^k` (`and_neg_pow`), the body's `B`.
+  The gap between `B + A_b` and `E − P` stays owned.
 
 `rest_run` is the rest of the prologue from `sp = E − storeDepth`: the saves (`saves_run`, by
 `storesProg_run`, filling `SaveArea` and `GpArea`), `add x29, sp, #0` with a frame pointer, then
 the `sub sp`s by the pieces of `A_b` (`downs_run`, by induction over the pieces). `enter_run`
-picks the shape; the `realigned` shape is step 19.12's, the one case it adds.
+picks the shape.
 
 **The epilogue.** Every shape's epilogue ends in `LeaveOut`, from the body's state: memory, the
 flags and the system registers as in the body, `sp` back at `E`, each saved register and the
@@ -42,13 +47,17 @@ record's `x29` and `x30` reloaded with their entry values, every other register 
 the body. `leave_of_out` turns it into `LeaveContract`'s postcondition: `AfterLeave` from the
 frame invariant (an unsaved callee-saved register, and without a record `x29` and `x30`, were
 already as on entry), the memory merged back into the caller's reservation (`reserve_merge`).
-The code is, by `leaveProg_eq_snoc`, the `add sp`s by the pieces of `A_b` in reverse (`ups_run`)
-and the reloads at `sp = E − storeDepth` (`reloadsProg_run`), together `ups_reloads_run`, then:
-* `onePush` and `twoStep` (`leave_pop_run`): the record's pop (`pop_run`);
-* `noRecord` with saves (`leave_noRecord_run`): `add sp, sp, #P` (`deallocProg_run`);
-* `empty`, and `noRecord` without saves (`leave_noSave_run`): nothing more.
+The code is, by `leaveProg_eq_snoc`, a move of `sp` back to `E − storeDepth`, then the reloads
+there (`reloads_from_run`, by `reloadsProg_run`), then:
+* `onePush` and `twoStep` (`leave_pop_run`): the `add sp`s by the pieces of `A_b` in reverse
+  (`ups_run`), the reloads, the record's pop (`pop_run`; `reloads_pop_run`);
+* `realigned` (`leave_realigned_run`): `add sp, x29, #0` (`fromFp_run`; `x29` is the record's
+  address, `E − P`, whatever the gap), the reloads and the record's pop (`reloads_pop_run`);
+* `noRecord` with saves (`leave_noRecord_run`): the `add sp`s and the reloads
+  (`ups_reloads_run`), then `add sp, sp, #P` (`deallocProg_run`);
+* `empty`, and `noRecord` without saves (`leave_noSave_run`): the `add sp`s.
 
-`leave_run` picks the shape, again with `realigned` left to step 19.12.
+`leave_run` picks the shape.
 
 `Moved s sp' s'` is the state after `sp` adjustments: `sp = sp'`, `x16` possibly written,
 everything else as in `s`.
@@ -404,17 +413,11 @@ theorem bodySp_static (h : cfg.realign = false) {E : BitVec 64} (hN : cfg.N ≤ 
   rw [Geometry.bodySp, geometry_bodyFromE, bodyFromE_static _ h]
   exact ofNat_sub_toNat E hN
 
-theorem gap_static (h : cfg.realign = false) (E : Nat) : cfg.gap E = 0 := by
-  simp [gap, h]
-
-theorem realignMax_static (h : cfg.realign = false) : cfg.realignMax = 0 := by
-  simp [realignMax, h]
-
 end FrameConfig
 
-/-- The caller's reservation without realignment, split: the frame's parts, owned, the body area,
-owned, the callees' reservation and the rest. -/
-theorem enter_mem {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {e : Nat}
+/-- The caller's reservation, split: the frame's parts (the realignment gap among them), owned,
+the body area, owned, the callees' reservation and the rest. -/
+theorem enter_mem {c : CheckedFrameConfig} {e : Nat}
     {R : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) R ra t) :
@@ -422,8 +425,8 @@ theorem enter_mem {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {e : Na
       Owned c.cfg.A_b ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
       Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ R := by
   have hs : stackNeed c.cfg e t ≤ t.regs.SP.toBitVec.toNat := by
-    simp only [stackNeed, geometry_N, geometry_gap, c.cfg.gap_static hre] at hroom ⊢
-    rw [c.cfg.realignMax_static hre] at hroom; omega
+    have := c.cfg.stackNeed_le hcall.1 (by simpa using hroom)
+    simpa [stackNeed] using this
   have := hcall.2.2
   rw [reserve_stackNeed c.cfg e t hs] at this
   exact this
@@ -455,7 +458,7 @@ theorem enter_push_run {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {n
     · rfl
   have hE := hcall.1
   have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
-  have hm := enter_mem hre hroom hcall
+  have hm := enter_mem hroom hcall
   have hlt := t.regs.SP.toBitVec.isLt
   have hprog : (enter c).prog = pushProg n ++ ((geometry c.cfg).saveProg.prog ++
       ((geometry c.cfg).gpSaveProg.prog ++ (((if c.cfg.fp then [Step.setFp] else []) ++
@@ -549,7 +552,7 @@ theorem enter_noRecord_run {c : CheckedFrameConfig} (hsh : c.cfg.shape = .noReco
     at hrecE hdepth hfpE
   have hE := hcall.1
   have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
-  have hm := enter_mem hre hroom hcall
+  have hm := enter_mem hroom hcall
   have hlt := t.regs.SP.toBitVec.isLt
   have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
   have hP16 := c.cfg.P_mod16
@@ -621,7 +624,7 @@ theorem enter_noSave_run {c : CheckedFrameConfig}
     exact List.eq_nil_of_length_eq_zero (by omega)
   have hE := hcall.1
   have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
-  have hm := enter_mem hre hroom hcall
+  have hm := enter_mem hroom hcall
   have hlt := t.regs.SP.toBitVec.isLt
   have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
   have hL : c.cfg.prologue = ((Adjust.of c.cfg.A_b).pieces).map Step.down := by
@@ -657,8 +660,95 @@ theorem enter_noSave_run {c : CheckedFrameConfig}
     simp only [Geometry.RecordCell, geometry_recordFromE, hrecE]
     simp only [geometry_A_b] at hm' ⊢
     ecancel
-/-- **The prologue runs to `EnterOut`**, shape by shape (`realigned` aside: step 19.12). -/
-theorem enter_run {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {e : Nat}
+/-- **The `realigned` prologue**: `stp x29, x30, [sp, #-P]!`, the saves, `add x29, sp, #0`, then
+`x16 := sp − A_b` and `and sp, x16, #-2^k`, which puts `sp` at the body's `B`,
+`alignDown (E − N) 2^k`. The gap above `B` stays owned. -/
+theorem enter_realigned_run {c : CheckedFrameConfig} (hsh : c.cfg.shape = .realigned) {e : Nat}
+    {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
+    (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed c.cfg e t) Rm ra t)
+    (hc : CodeAt p 0 (enter c).prog)
+    (h : ∀ s, EnterOut c.cfg e Rm ra t s →
+      ARun R p post ⟨s, p.toExecutable.addrOf (enter c).prog.length⟩) :
+    ARun R p post ⟨t, p.toExecutable.addrOf 0⟩ := by
+  have hre := c.cfg.shape_realigned hsh
+  have hrec : c.cfg.record = true := c.cfg.fp_record (c.cfg.realign_fp hre)
+  obtain ⟨hpro, -, hsum, henc, -, hk12, -⟩ := c.cfg.realign_step hsh
+  have hk : c.cfg.maxLog2Align < 64 := by have := hk12 c.valid; omega
+  obtain ⟨hbody, -, hrecE, hdepth, hfpE, -⟩ :=
+    (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
+  simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P,
+    geometry_bodyFromE, geometry_N] at hbody hrecE hdepth hfpE
+  have hE := hcall.1
+  have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  have hm := enter_mem hroom hcall
+  have hlt := t.regs.SP.toBitVec.isLt
+  have hNd : c.cfg.N = c.cfg.P + c.cfg.A_b := rfl
+  have hP16 := c.cfg.P_mod16
+  have hprog : (enter c).prog = (pushProg c.cfg.P ++ ((geometry c.cfg).saveProg.prog ++
+      ((geometry c.cfg).gpSaveProg.prog ++ (((if true then [Step.setFp] else []) ++
+        ([] : List Nat).map Step.down).flatMap stepProg)))) ++
+      realignProg (Adjust.fromSp c.cfg.A_b) c.cfg.maxLog2Align := by
+    show (geometry c.cfg).enterProg = _
+    rw [Geometry.enterProg_eq, geometry_prologue, hpro]
+    simp [stepProg]
+  rw [hprog] at hc h
+  have hc₁ := CodeAt.left hc
+  have hc₂ := CodeAt.right hc
+  rw [List.length_append, ← Nat.add_assoc] at hc₂
+  unfold FrameOwned at hm
+  simp only [Geometry.RecordOwned, geometry_recordFromE, hrecE] at hm
+  refine push_run (n := c.cfg.P) (Rest := Owned c.cfg.G (below t.regs.SP.toBitVec c.cfg.G) ⋆
+      Owned c.cfg.Sv (below t.regs.SP.toBitVec (c.cfg.G + c.cfg.Sv)) ⋆
+      Owned (geometry c.cfg).padSize
+        (below t.regs.SP.toBitVec ((geometry c.cfg).P - (geometry c.cfg).recordSize)) ⋆
+      Owned ((geometry c.cfg).gap t.regs.SP.toBitVec.toNat)
+        ((geometry c.cfg).bodySp t.regs.SP.toBitVec + .ofNat 64 (geometry c.cfg).A_b) ⋆
+      Owned c.cfg.A_b ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
+      Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ Rm)
+    (CodeAt.left hc₁) hE (by ecancel) fun m hm1 => ?_
+  refine rest_run (t := t) (fp := true) (L := []) (CodeAt.right hc₁) (by simp)
+    (by rw [hdepth, List.sum_nil]; omega) (aligned_sub hE hP16) (by simp [hdepth])
+    (fun r _ => by simp) (by ecancel) fun s' hst hpa htp hsp h29 hregs hm' => ?_
+  have ha' : SpAligned s' := by
+    have h1 : (below t.regs.SP.toBitVec c.cfg.P).toNat = t.regs.SP.toBitVec.toNat - c.cfg.P := by
+      rw [← ofNat_sub_toNat _ (by omega), BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt (by omega)
+    have hE' : t.regs.SP.toBitVec.toNat % 16 = 0 := hE
+    show s'.regs.SP.toBitVec.toNat % 16 = 0
+    rw [hsp, hdepth, List.sum_nil, Nat.add_zero, h1]; omega
+  refine realignProg_run (henc (by omega)) hc₂ ha' fun s'' hs'' => ?_
+  obtain ⟨hd, hst', hpa', htp', hsp', hx⟩ := hs''
+  have hB : (s'.regs.SP.toBitVec - .ofNat 64 (Adjust.fromSp c.cfg.A_b).pieces.sum) &&&
+      -(BitVec.ofNat 64 (2 ^ c.cfg.maxLog2Align)) = (geometry c.cfg).bodySp t.regs.SP.toBitVec := by
+    apply BitVec.eq_of_toNat_eq
+    rw [and_neg_pow _ hk, hsum, hsp, hdepth, List.sum_nil, Nat.add_zero, Geometry.bodySp,
+      BitVec.toNat_ofNat, geometry_bodyFromE, hbody]
+    have h1 : below t.regs.SP.toBitVec c.cfg.P - .ofNat 64 c.cfg.A_b =
+        below t.regs.SP.toBitVec c.cfg.N := by
+      rw [below, below, BitVec.sub_sub, ← BitVec.ofNat_add, hNd]
+    rw [h1, ← ofNat_sub_toNat _ hN, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega),
+      Nat.mod_eq_of_lt (by unfold alignDown; omega)]
+  have := h s'' ⟨hst'.trans hst, hpa'.trans hpa, htp'.trans htp, hsp'.trans hB, ?_, ?_, ?_, ?_⟩
+  · simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm, pushProg] using this
+  · intro f hf
+    rw [geometry_fpToCfa, hfpE] at hf
+    cases hf
+    have h29'' : s''.regs.X29 = s'.regs.X29 := by
+      have := hx .X29; simp at this; exact this
+    rw [h29'', h29]; simp
+  · simp [geometry_record, hrec]
+  · intro r h16 h29'
+    rw [hx r]; simp only [h16, ↓reduceIte]; exact hregs r h16 h29'
+  · unfold FrameParts
+    simp only [Geometry.RecordCell, geometry_recordFromE, hrecE]
+    rw [cell_eq_raCell hcall.2.1] at hm'
+    rw [hd]
+    simp only [geometry_A_b] at hm' ⊢
+    ecancel
+
+/-- **The prologue runs to `EnterOut`**, shape by shape. -/
+theorem enter_run {c : CheckedFrameConfig} {e : Nat}
     {Rm : Mem 64 → Prop} {ra : Int64} {t : MachineData}
     (hroom : (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
     (hcall : AAPCS64.Call (stackNeed c.cfg e t) Rm ra t)
@@ -674,19 +764,19 @@ theorem enter_run {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {e : Na
     · exact enter_noRecord_run hsh hP hroom hcall hc h
   | onePush => exact enter_onePush_run hsh hroom hcall hc h
   | twoStep => exact enter_twoStep_run hsh hroom hcall hc h
-  | realigned => rw [c.cfg.shape_realigned hsh] at hre; cases hre
+  | realigned => exact enter_realigned_run hsh hroom hcall hc h
 
 end
 
 /-! ## `EnterContract` -/
 
-/-- **The prologue meets its contract** for every configuration without realignment. -/
-theorem enter_correct (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
+/-- **The prologue meets its contract** for every configuration. -/
+theorem enter_correct (c : CheckedFrameConfig) :
     EnterContract c := by
   intro _ e R ra t hroom hcall
   refine fragmentSpec_of_run fun s hs => ?_
   subst hs
-  exact enter_run hre hroom hcall (CodeAt.refl _)
+  exact enter_run hroom hcall (CodeAt.refl _)
     fun s' hs' => .done _ ⟨rfl, enter_of_out hroom hcall hs'⟩
 
 /-! ## The epilogue -/
@@ -797,8 +887,87 @@ section
 variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p]
   {post : MachineState → Prop}
 
-/-- **The epilogue before its last step**: from the body's state, `add sp`s by `L`, back to
-`sp = E − storeDepth`, then the reloads of the saved registers. -/
+/-- Without realignment, `add sp`s by `d` from the body's `B = E − N` reach `E − D`, for
+`D + d = N`. -/
+theorem bodySp_add {cfg : FrameConfig} (hre : cfg.realign = false) {E : BitVec 64}
+    (hN : cfg.N ≤ E.toNat) {D d : Nat} (hsum : D + d = cfg.N) :
+    (geometry cfg).bodySp E + .ofNat 64 d = below E D := by
+  rw [cfg.bodySp_static hre hN, ← below_add _ (show D ≤ cfg.N by omega),
+    show cfg.N - D = d by omega]
+
+theorem FrameConfig.storeDepth_le_N (cfg : FrameConfig) : cfg.storeDepth ≤ cfg.N := by
+  unfold FrameConfig.storeDepth
+  have : cfg.N = cfg.P + cfg.A_b := rfl
+  split <;> omega
+
+/-- **The reloads** from a state `s₁` the body's state `s` reaches by moving `sp` to
+`E − storeDepth` (the `add sp`s, or `add sp, x29, #0` in `realigned`): the saved registers get
+their entry values, nothing else changes but `x16`. -/
+theorem reloads_from_run {cfg : FrameConfig} {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64}
+    {t s s₁ : MachineData} {k : Nat} {sp₁ : BitVec 64}
+    (hinv : FrameInv cfg e Rm ra t s) (hmv : Moved s sp₁ s₁)
+    (hsp₁ : sp₁ = below t.regs.SP.toBitVec cfg.storeDepth)
+    (hc : CodeAt p k (geometry cfg).reloadProg.prog)
+    (h : ∀ s', s'.dmem = s.dmem → s'.status = s.status → s'.pauth = s.pauth →
+      s'.tpidrEL0 = s.tpidrEL0 →
+      s'.regs.SP.toBitVec = below t.regs.SP.toBitVec cfg.storeDepth →
+      (∀ r : CalleeSaved, r ∈ (geometry cfg).saved →
+        s'.regs.getXReg r.xreg = t.regs.getXReg r.xreg) →
+      (∀ r, r ≠ .X16 → r ∉ (geometry cfg).saved.map CalleeSaved.xreg →
+        s'.regs.getXReg r = s.regs.getXReg r) →
+      ARun R p post ⟨s', p.toExecutable.addrOf (k + (geometry cfg).reloadProg.prog.length)⟩) :
+    ARun R p post ⟨s₁, p.toExecutable.addrOf k⟩ := by
+  obtain ⟨hE, hroom, -, -, -, -, hm⟩ := hinv
+  have hN : cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  have hlt := t.regs.SP.toBitVec.isLt
+  have hdepth := cfg.storeDepth_ge
+  have hdN := cfg.storeDepth_le_N
+  have hP := cfg.P_ge
+  have hG := cfg.G_le
+  have hsp₁' : s₁.regs.SP.toBitVec = below t.regs.SP.toBitVec cfg.storeDepth :=
+    hmv.2.2.2.2.1.trans hsp₁
+  have ha₁ : SpAligned s₁ := by
+    show s₁.regs.SP.toBitVec.toNat % 16 = 0
+    have := hdepth.2.2
+    have hE' : t.regs.SP.toBitVec.toNat % 16 = 0 := hE
+    have hle : cfg.storeDepth ≤ t.regs.SP.toBitVec.toNat := by omega
+    have h1 : (below t.regs.SP.toBitVec cfg.storeDepth).toNat =
+        t.regs.SP.toBitVec.toNat - cfg.storeDepth := by
+      rw [← ofNat_sub_toNat _ hle, BitVec.toNat_ofNat]
+      exact Nat.mod_eq_of_lt (by omega)
+    rw [hsp₁', h1]
+    omega
+  have hsv := saveSlots_run8 cfg
+  refine reloadsProg_run (E := t.regs.SP.toBitVec) (v := t.regs.getXReg) (c := cfg.G + cfg.Sv)
+    (Rest := (geometry cfg).GpArea t ⋆
+      (geometry cfg).RecordCell t.regs.X29 ra t.regs.SP.toBitVec ⋆
+      Owned (geometry cfg).padSize
+        (below t.regs.SP.toBitVec ((geometry cfg).P - (geometry cfg).recordSize)) ⋆
+      Owned ((geometry cfg).gap t.regs.SP.toBitVec.toNat)
+        ((geometry cfg).bodySp t.regs.SP.toBitVec + .ofNat 64 (geometry cfg).A_b) ⋆
+      (geometry cfg).BodyArea t.regs.SP.toBitVec
+        (Owned (geometry cfg).A_b ((geometry cfg).bodyAddr t.regs.SP.toBitVec)) ⋆
+      Reserve e ((geometry cfg).bodySp t.regs.SP.toBitVec) ⋆ Rm)
+    (by rw [List.map_map]; exact hsv) (by simp; omega) hc ha₁ (by simpa using hsp₁')
+    (by
+      rw [List.map_map, saveArea_cells, hmv.1]
+      dsimp only [FrameParts] at hm
+      ecancel) fun s' hs' => ?_
+  obtain ⟨hd, hst, hpa, htp, hsp', hx⟩ := hs'
+  have hfst : ((geometry cfg).saveSlots.map fun x => (x.1.xreg, x.2,
+      [CfiDirective.restore x.1.dwarf])).map Prod.fst =
+      (geometry cfg).saved.map CalleeSaved.xreg := by
+    simp [Geometry.saved]
+  exact h s' (hd.trans hmv.1) (hst.trans hmv.2.1) (hpa.trans hmv.2.2.1) (htp.trans hmv.2.2.2.1)
+    (hsp'.trans hsp₁') (fun r hr => by
+      rw [hx r.xreg]
+      exact reloaded_of_mem (by rw [hfst]; exact List.mem_map_of_mem hr))
+    (fun r h16 hr => by
+      rw [hx r, reloaded_of_not_mem (by rw [hfst]; exact hr)]
+      exact hmv.2.2.2.2.2 r h16)
+
+/-- **The epilogue before its last step**, without realignment: from the body's state, `add sp`s
+by `L`, back to `sp = E − storeDepth`, then the reloads of the saved registers. -/
 theorem ups_reloads_run {cfg : FrameConfig} (hre : cfg.realign = false) {e : Nat}
     {Rm : Mem 64 → Prop} {ra : Int64} {t s : MachineData} {k : Nat} {L : List Nat}
     (hinv : FrameInv cfg e Rm ra t s)
@@ -815,57 +984,76 @@ theorem ups_reloads_run {cfg : FrameConfig} (hre : cfg.realign = false) {e : Nat
         ((L.map Step.up).flatMap stepProg ++ (geometry cfg).reloadProg.prog).length)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
   have ha := hinv.sp_aligned
-  obtain ⟨hE, hroom, hsp, -, -, -, hm⟩ := hinv
+  have hroom := hinv.2.1
   have hN : cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
-  have hlt := t.regs.SP.toBitVec.isLt
-  have hdepth := cfg.storeDepth_ge
-  have hP := cfg.P_ge
-  have hG := cfg.G_le
-  refine ups_run L hL16 (by omega) (CodeAt.left hc) ha fun s₁ hs₁ => ?_
-  have hsp₁ : s₁.regs.SP.toBitVec = below t.regs.SP.toBitVec cfg.storeDepth := by
-    rw [hs₁.2.2.2.2.1, hsp, cfg.bodySp_static hre hN, ← below_add _ (show cfg.storeDepth ≤ cfg.N
-      by omega), show cfg.N - cfg.storeDepth = L.sum by omega]
-  have ha₁ : SpAligned s₁ := by
-    show s₁.regs.SP.toBitVec.toNat % 16 = 0
-    have := hdepth.2.2
-    have hE' : t.regs.SP.toBitVec.toNat % 16 = 0 := hE
-    have hle : cfg.storeDepth ≤ t.regs.SP.toBitVec.toNat := by omega
-    have h1 : (below t.regs.SP.toBitVec cfg.storeDepth).toNat =
-        t.regs.SP.toBitVec.toNat - cfg.storeDepth := by
+  refine ups_run L hL16 (by have := t.regs.SP.toBitVec.isLt; omega) (CodeAt.left hc) ha
+    fun s₁ hs₁ => ?_
+  rw [hinv.2.2.1, bodySp_add hre hN hsum] at hs₁
+  refine reloads_from_run hinv hs₁ rfl (CodeAt.right hc) fun s' a b c d e f g => ?_
+  have := h s' a b c d e f g
+  rwa [List.length_append, ← Nat.add_assoc] at this
+
+/-- **The reloads and the record's pop**, from a state `s₁` the body's state `s` reaches by moving
+`sp` to `E − n`, with the record at `E − n`: `ldp x29, x30, [sp], #n` after the reloads, to
+`LeaveOut`. -/
+theorem reloads_pop_run {cfg : FrameConfig} {n : Nat} (hrecE : cfg.recordFromE = some n)
+    (hdepth : cfg.storeDepth = n) {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64}
+    {t s s₁ : MachineData} {k : Nat} {sp₁ : BitVec 64}
+    (hinv : FrameInv cfg e Rm ra t s) (hmv : Moved s sp₁ s₁)
+    (hsp₁ : sp₁ = below t.regs.SP.toBitVec n)
+    (hc : CodeAt p k ((geometry cfg).reloadProg.prog ++ popProg n))
+    (h : ∀ s', LeaveOut cfg ra t s s' →
+      ARun R p post ⟨s', p.toExecutable.addrOf (k +
+        ((geometry cfg).reloadProg.prog ++ popProg n).length)⟩) :
+    ARun R p post ⟨s₁, p.toExecutable.addrOf k⟩ := by
+  have hrec : (geometry cfg).record = true := by
+    simp [Geometry.record, geometry_recordFromE, hrecE]
+  have hm := hinv.2.2.2.2.2.2
+  refine reloads_from_run hinv hmv (by rw [hsp₁, hdepth]) (CodeAt.left hc)
+    fun s₂ hd hst hpa htp hsp hsaved hregs => ?_
+  have hsp' : s₂.regs.SP.toBitVec = below t.regs.SP.toBitVec n := by rw [hsp, hdepth]
+  have ha₂ : SpAligned s₂ := by
+    have := (FrameConfig.storeDepth_ge cfg).2.2
+    have hdN := cfg.storeDepth_le_N
+    have hE : t.regs.SP.toBitVec.toNat % 16 = 0 := hinv.1
+    have hroom := hinv.2.1
+    have hle : n ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+    have h1 : (below t.regs.SP.toBitVec n).toNat = t.regs.SP.toBitVec.toNat - n := by
       rw [← ofNat_sub_toNat _ hle, BitVec.toNat_ofNat]
-      exact Nat.mod_eq_of_lt (by omega)
-    rw [hsp₁, h1]
-    omega
-  have hsv := saveSlots_run8 cfg
-  refine reloadsProg_run (E := t.regs.SP.toBitVec) (v := t.regs.getXReg) (c := cfg.G + cfg.Sv)
-    (Rest := (geometry cfg).GpArea t ⋆
-      (geometry cfg).RecordCell t.regs.X29 ra t.regs.SP.toBitVec ⋆
-      Owned (geometry cfg).padSize
-        (below t.regs.SP.toBitVec ((geometry cfg).P - (geometry cfg).recordSize)) ⋆
-      Owned ((geometry cfg).gap t.regs.SP.toBitVec.toNat)
-        ((geometry cfg).bodySp t.regs.SP.toBitVec + .ofNat 64 (geometry cfg).A_b) ⋆
-      (geometry cfg).BodyArea t.regs.SP.toBitVec
-        (Owned (geometry cfg).A_b ((geometry cfg).bodyAddr t.regs.SP.toBitVec)) ⋆
-      Reserve e ((geometry cfg).bodySp t.regs.SP.toBitVec) ⋆ Rm)
-    (by rw [List.map_map]; exact hsv) (by simp; omega) (CodeAt.right hc) ha₁ (by simpa using hsp₁)
-    (by
-      rw [List.map_map, saveArea_cells, hs₁.1]
-      dsimp only [FrameParts] at hm
-      ecancel) fun s' hs' => ?_
-  obtain ⟨hd, hst, hpa, htp, hsp', hx⟩ := hs'
-  have hfst : ((geometry cfg).saveSlots.map fun x => (x.1.xreg, x.2,
-      [CfiDirective.restore x.1.dwarf])).map Prod.fst =
-      (geometry cfg).saved.map CalleeSaved.xreg := by
-    simp [Geometry.saved]
-  have := h s' (hd.trans hs₁.1) (hst.trans hs₁.2.1) (hpa.trans hs₁.2.2.1) (htp.trans hs₁.2.2.2.1)
-    (hsp'.trans hsp₁) (fun r hr => by
-      rw [hx r.xreg]
-      exact reloaded_of_mem (by rw [hfst]; exact List.mem_map_of_mem hr))
-    (fun r h16 hr => by
-      rw [hx r, reloaded_of_not_mem (by rw [hfst]; exact hr)]
-      exact hs₁.2.2.2.2.2 r h16)
-  rw [List.length_append, ← Nat.add_assoc] at this
-  exact this
+      exact Nat.mod_eq_of_lt (by have := t.regs.SP.toBitVec.isLt; omega)
+    show s₂.regs.SP.toBitVec.toNat % 16 = 0
+    rw [hsp', h1]; omega
+  have hm₂ : s₂.dmem =⋆ Cell t.regs.X29 s₂.regs.SP.toBitVec ⋆
+      Cell (UInt64.ofBitVec ra.toBitVec) (s₂.regs.SP.toBitVec + 8) ⋆
+      ((geometry cfg).GpArea t ⋆ (geometry cfg).SaveArea t ⋆
+        Owned (geometry cfg).padSize
+          (below t.regs.SP.toBitVec ((geometry cfg).P - (geometry cfg).recordSize)) ⋆
+        Owned ((geometry cfg).gap t.regs.SP.toBitVec.toNat)
+          ((geometry cfg).bodySp t.regs.SP.toBitVec + .ofNat 64 (geometry cfg).A_b) ⋆
+        (geometry cfg).BodyArea t.regs.SP.toBitVec
+          (Owned (geometry cfg).A_b ((geometry cfg).bodyAddr t.regs.SP.toBitVec)) ⋆
+        Reserve e ((geometry cfg).bodySp t.regs.SP.toBitVec) ⋆ Rm) := by
+    dsimp only [FrameParts] at hm
+    simp only [Geometry.RecordCell, geometry_recordFromE, hrecE] at hm
+    rw [← cell_eq_raCell (v := UInt64.ofBitVec ra.toBitVec) (ra := ra) rfl] at hm
+    rw [hd, hsp']
+    ecancel
+  refine pop_run (n := n) (CodeAt.right hc) ha₂ hm₂ fun s' hs' => ?_
+  obtain ⟨hd', hst', hpa', htp', hsp'', hx⟩ := hs'
+  have := h s' ⟨hd'.trans hd, hst'.trans hst, hpa'.trans hpa, htp'.trans htp, ?_, ?_, ?_, ?_⟩
+  · simpa [popProg, Nat.add_assoc] using this
+  · rw [hsp'', hsp', below_add_self]
+  · intro r hr
+    obtain ⟨-, h29, h30⟩ := r.xreg_ne
+    rw [hx]; simp only [h29, h30, ↓reduceIte]; exact hsaved r hr
+  · intro _
+    have h29 := hx .X29
+    have h30 := hx .X30
+    simp only [↓reduceIte, reduceCtorEq] at h29 h30
+    exact ⟨h29, by rw [show s'.regs.X30 = _ from h30]⟩
+  · intro r h16 hsv h2
+    obtain ⟨h29, h30⟩ := h2 hrec
+    rw [hx]; simp only [h29, h30, ↓reduceIte]; exact hregs r h16 hsv
 
 end
 
@@ -885,59 +1073,52 @@ theorem leave_pop_run {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {n 
     (h : ∀ s', LeaveOut c.cfg ra t s s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (leave c).prog.length⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf 0⟩ := by
-  have hrec : (geometry c.cfg).record = true := by
-    simp [Geometry.record, geometry_recordFromE, hrecE]
-  have hm := hinv.2.2.2.2.2.2
-  have hprog : (leave c).prog = ((L.map Step.up).flatMap stepProg ++
-      (geometry c.cfg).reloadProg.prog) ++ popProg n := by
+  have hprog : (leave c).prog = (L.map Step.up).flatMap stepProg ++
+      ((geometry c.cfg).reloadProg.prog ++ popProg n) := by
     show (geometry c.cfg).leaveProg = _
-    rw [Geometry.leaveProg_eq_snoc _ (by rw [geometry_epilogue, hepi]), List.append_assoc]
+    rw [Geometry.leaveProg_eq_snoc _ (by rw [geometry_epilogue, hepi])]
     rfl
   rw [hprog] at hc h
-  refine ups_reloads_run (L := L) hre hinv (CodeAt.left hc) hL16 (by rw [hdepth]; exact hsum)
-    fun s₁ hd hst hpa htp hsp hsaved hregs => ?_
-  have hsp' : s₁.regs.SP.toBitVec = below t.regs.SP.toBitVec n := by rw [hsp, hdepth]
-  have ha₁ : SpAligned s₁ := by
-    have := (FrameConfig.storeDepth_ge c.cfg).2.2
-    have hE : t.regs.SP.toBitVec.toNat % 16 = 0 := hinv.1
-    have hroom := hinv.2.1
-    have hle : n ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
-    have h1 : (below t.regs.SP.toBitVec n).toNat = t.regs.SP.toBitVec.toNat - n := by
-      rw [← ofNat_sub_toNat _ hle, BitVec.toNat_ofNat]
-      exact Nat.mod_eq_of_lt (by have := t.regs.SP.toBitVec.isLt; omega)
-    show s₁.regs.SP.toBitVec.toNat % 16 = 0
-    rw [hsp', h1]; omega
-  have hm₁ : s₁.dmem =⋆ Cell t.regs.X29 s₁.regs.SP.toBitVec ⋆
-      Cell (UInt64.ofBitVec ra.toBitVec) (s₁.regs.SP.toBitVec + 8) ⋆
-      ((geometry c.cfg).GpArea t ⋆ (geometry c.cfg).SaveArea t ⋆
-        Owned (geometry c.cfg).padSize
-          (below t.regs.SP.toBitVec ((geometry c.cfg).P - (geometry c.cfg).recordSize)) ⋆
-        Owned ((geometry c.cfg).gap t.regs.SP.toBitVec.toNat)
-          ((geometry c.cfg).bodySp t.regs.SP.toBitVec + .ofNat 64 (geometry c.cfg).A_b) ⋆
-        (geometry c.cfg).BodyArea t.regs.SP.toBitVec
-          (Owned (geometry c.cfg).A_b ((geometry c.cfg).bodyAddr t.regs.SP.toBitVec)) ⋆
-        Reserve e ((geometry c.cfg).bodySp t.regs.SP.toBitVec) ⋆ Rm) := by
-    dsimp only [FrameParts] at hm
-    simp only [Geometry.RecordCell, geometry_recordFromE, hrecE] at hm
-    rw [← cell_eq_raCell (v := UInt64.ofBitVec ra.toBitVec) (ra := ra) rfl] at hm
-    rw [hd, hsp']
-    ecancel
-  refine pop_run (n := n) (CodeAt.right hc) ha₁ hm₁ fun s' hs' => ?_
-  obtain ⟨hd', hst', hpa', htp', hsp'', hx⟩ := hs'
-  have := h s' ⟨hd'.trans hd, hst'.trans hst, hpa'.trans hpa, htp'.trans htp, ?_, ?_, ?_, ?_⟩
-  · simpa [popProg, Nat.add_assoc] using this
-  · rw [hsp'', hsp', below_add_self]
-  · intro r hr
-    obtain ⟨-, h29, h30⟩ := r.xreg_ne
-    rw [hx]; simp only [h29, h30, ↓reduceIte]; exact hsaved r hr
-  · intro _
-    have h29 := hx .X29
-    have h30 := hx .X30
-    simp only [↓reduceIte, reduceCtorEq] at h29 h30
-    exact ⟨h29, by rw [show s'.regs.X30 = _ from h30]⟩
-  · intro r h16 hsv h2
-    obtain ⟨h29, h30⟩ := h2 hrec
-    rw [hx]; simp only [h29, h30, ↓reduceIte]; exact hregs r h16 hsv
+  have hroom := hinv.2.1
+  have hN : c.cfg.N ≤ t.regs.SP.toBitVec.toNat := by simp only [geometry_N] at hroom; omega
+  refine ups_run L hL16 (by have := t.regs.SP.toBitVec.isLt; omega) (CodeAt.left hc)
+    hinv.sp_aligned fun s₁ hs₁ => ?_
+  rw [hinv.2.2.1, bodySp_add hre hN hsum] at hs₁
+  refine reloads_pop_run hrecE hdepth hinv hs₁ rfl (CodeAt.right hc) fun s' hs' => ?_
+  have := h s' hs'
+  rw [List.length_append] at this
+  simpa only [Nat.zero_add] using this
+
+/-- **The `realigned` epilogue**: `add sp, x29, #0` (`sp` back at the record, `E − P`), the
+reloads, then `ldp x29, x30, [sp], #P`. The gap is never walked: `x29` gives the record's
+address whatever the realignment took. -/
+theorem leave_realigned_run {c : CheckedFrameConfig} (hsh : c.cfg.shape = .realigned)
+    {e : Nat} {Rm : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
+    (hinv : FrameInv c.cfg e Rm ra t s) (hc : CodeAt p 0 (leave c).prog)
+    (h : ∀ s', LeaveOut c.cfg ra t s s' →
+      ARun R p post ⟨s', p.toExecutable.addrOf (leave c).prog.length⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf 0⟩ := by
+  obtain ⟨-, -, hrecE, hdepth, hfpE, -⟩ :=
+    (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.2 hsh
+  simp only [geometry_recordFromE, geometry_storeDepth, geometry_fpToCfa, geometry_P]
+    at hrecE hdepth hfpE
+  have hepi : c.cfg.epilogue = [Step.fromFp] ++ [.popRecord c.cfg.P] := by
+    simp [FrameConfig.epilogue, epilogueOf, hsh]
+  have hprog : (leave c).prog = stepProg .fromFp ++
+      ((geometry c.cfg).reloadProg.prog ++ popProg c.cfg.P) := by
+    show (geometry c.cfg).leaveProg = _
+    rw [Geometry.leaveProg_eq_snoc _ (by rw [geometry_epilogue, hepi])]
+    rfl
+  rw [hprog] at hc h
+  have h29 : s.regs.X29.toBitVec = below t.regs.SP.toBitVec c.cfg.P :=
+    hinv.2.2.2.1 _ (by rw [geometry_fpToCfa, hfpE])
+  refine fromFp_run (CodeAt.left hc) hinv.sp_aligned fun s₁ hs₁ => ?_
+  have hmv : Moved s s.regs.X29.toBitVec s₁ :=
+    ⟨hs₁.1, hs₁.2.1, hs₁.2.2.1, hs₁.2.2.2.1, hs₁.2.2.2.2.1, fun r _ => hs₁.2.2.2.2.2 r⟩
+  refine reloads_pop_run hrecE hdepth hinv hmv h29 (CodeAt.right hc) fun s' hs' => ?_
+  have := h s' hs'
+  rw [List.length_append] at this
+  exact this
 
 /-- **The `noRecord` epilogue with saves** (`P ≠ 0`): `add sp`s by the pieces of `A_b`, the
 reloads, then `add sp, sp, #P`. -/
@@ -1047,8 +1228,8 @@ theorem leave_noSave_run {c : CheckedFrameConfig}
   exact h s' ⟨hd, hst, hpa, htp, (by rw [hsp, hdepth]; simp [below]), hsaved,
     (fun h => by rw [hrec'] at h; cases h), fun r h16 hsv _ => hregs r h16 hsv⟩
 
-/-- **The epilogue runs to `LeaveOut`**, shape by shape (`realigned` aside: step 19.12). -/
-theorem leave_run {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {e : Nat}
+/-- **The epilogue runs to `LeaveOut`**, shape by shape. -/
+theorem leave_run {c : CheckedFrameConfig} {e : Nat}
     {Rm : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
     (hinv : FrameInv c.cfg e Rm ra t s) (hc : CodeAt p 0 (leave c).prog)
     (h : ∀ s', LeaveOut c.cfg ra t s s' →
@@ -1064,32 +1245,31 @@ theorem leave_run {c : CheckedFrameConfig} (hre : c.cfg.realign = false) {e : Na
     obtain ⟨-, -, hrecE, hdepth, -, -⟩ :=
       (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.1 hsh
     simp only [geometry_recordFromE, geometry_storeDepth, geometry_N] at hrecE hdepth
-    exact leave_pop_run hre (c.cfg.epilogue_onePush hsh) hrecE hdepth (by simp) (by simp)
+    exact leave_pop_run (c.cfg.shape_onePush hsh).2.1 (c.cfg.epilogue_onePush hsh) hrecE hdepth (by simp) (by simp)
       hinv hc h
   | twoStep =>
     obtain ⟨-, -, hrecE, hdepth, -, -⟩ :=
       (c.cfg.geometry_spec t.regs.SP.toBitVec.toNat).2.2.2.1 hsh
     simp only [geometry_recordFromE, geometry_storeDepth, geometry_P] at hrecE hdepth
-    exact leave_pop_run hre (c.cfg.epilogue_twoStep hsh) hrecE hdepth
+    exact leave_pop_run (c.cfg.shape_twoStep hsh).2.1 (c.cfg.epilogue_twoStep hsh) hrecE hdepth
       (fun d hd => Adjust.pieces_mod16 c.cfg.A_b_mod16 d (List.mem_reverse.mp hd))
       (by rw [List.sum_reverse, Adjust.pieces_sum]; rfl) hinv hc h
-  | realigned => rw [c.cfg.shape_realigned hsh] at hre; cases hre
+  | realigned => exact leave_realigned_run hsh hinv hc h
 
 end
 
 /-! ## `LeaveContract` -/
 
-/-- **The epilogue meets its contract** for every configuration without realignment. -/
-theorem leave_correct (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
+/-- **The epilogue meets its contract** for every configuration. -/
+theorem leave_correct (c : CheckedFrameConfig) :
     LeaveContract c := by
   intro _ e R ra t
   refine fragmentSpec_of_run fun s hs => ?_
-  exact leave_run hre hs (CodeAt.refl _) fun s' hs' => .done _ ⟨rfl, leave_of_out hs hs'⟩
+  exact leave_run hs (CodeAt.refl _) fun s' hs' => .done _ ⟨rfl, leave_of_out hs hs'⟩
 
-/-- **The epilogue leaves memory as it was**, without realignment. -/
-theorem leave_preservesMem (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
-    LeavePreservesMem c :=
-  LeaveContract.preservesMem (leave_correct c hre)
+/-- **The epilogue leaves memory as it was.** -/
+theorem leave_preservesMem (c : CheckedFrameConfig) : LeavePreservesMem c :=
+  LeaveContract.preservesMem (leave_correct c)
 
 /-! ## As `Verified` fragments -/
 
@@ -1103,9 +1283,8 @@ structure FrameGhost where
 
 /-- `Frame.enter` with its contract (`enter_correct`), over the aligned machine: from
 `AAPCS64.Call` in the entry state, with room for the frame, to the frame invariant, the
-arguments unchanged and `sp` aligned. For configurations without realignment (step 19.12 adds
-the `realigned` shape). -/
-def enterVerified (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
+arguments unchanged and `sp` aligned. -/
+def enterVerified (c : CheckedFrameConfig) :
     VerifiedAsm.Verified alignedMachine FrameGhost where
   toFragment := enter c
   pre _ g s := s = g.entry ∧
@@ -1117,12 +1296,11 @@ def enterVerified (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
     subst hs
     letI := l
     exact eventually_weaken _ _ _ _ (fun _ ⟨hpc, hi, ha, hsp, hag⟩ => ⟨hpc, ⟨hi, ha, hsp⟩, hag⟩)
-      (enter_correct c hre g.e g.R g.ra g.entry hroom hcall g.entry rfl)
+      (enter_correct c g.e g.R g.ra g.entry hroom hcall g.entry rfl)
 
 /-- `Frame.leave` (without the `ret`) with its contract (`leave_correct`), over the aligned
-machine: from the frame invariant to `AfterLeave`, `sp` aligned and memory unchanged. For
-configurations without realignment (step 19.12 adds the `realigned` shape). -/
-def leaveVerified (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
+machine: from the frame invariant to `AfterLeave`, `sp` aligned and memory unchanged. -/
+def leaveVerified (c : CheckedFrameConfig) :
     VerifiedAsm.Verified alignedMachine FrameGhost where
   toFragment := leave c
   pre _ g s := FrameInv c.cfg g.e g.R g.ra g.entry s
@@ -1131,6 +1309,6 @@ def leaveVerified (c : CheckedFrameConfig) (hre : c.cfg.realign = false) :
   spec l g := fun s hs => by
     letI := l
     exact eventually_weaken _ _ _ _ (fun _ ⟨hpc, ha, hsp, hag, hm⟩ => ⟨hpc, ⟨ha, hsp, hm⟩, hag⟩)
-      (leave_correct c hre g.e g.R g.ra g.entry s hs)
+      (leave_correct c g.e g.R g.ra g.entry s hs)
 
 end AArch64Asm.Frame

@@ -872,8 +872,8 @@ save area is part of the frame, and its stated contracts `Frame.EnterContract` â
 `StartContract`; x86-64's `Varargs.spill` and `Frame.functionWith`). A row
 whose two signatures differ says why (`differs: REASON`) and gives each: `Frame.CalleeSaved`'s
 constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVerified` are
-x86-64's for static frames over its machine and AArch64's for frames without realignment over
-the aligned machine, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
+x86-64's for static frames over its machine and AArch64's for every configuration over the
+aligned machine, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
 `Reg64` and AArch64's pair of `XReg`s (`Varargs.Scratch`), and AArch64's `Call.classify` returns
 `Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18.
 
