@@ -388,7 +388,9 @@
     access agrees with C; default-visibility names are interposed (the executable before an
     earlier library) and protected and hidden ones are not; `dlsym` finds no uninterposed hidden
     name; 64-bit test values that a wrong-width, wrong-sign or wrong-offset access misses, every
-    returned function address called, and a weak function at 4 GiB; no `TEXTREL` and the right
+    returned function address called, the library's own definition of every interposed name
+    called through `dlsym` on its handle, and a function at 4 GiB (a strong definition in the
+    executable that `libgen.so` reaches through a weak reference); no `TEXTREL` and the right
     ELF kind on every output; `gen.o`'s bindings, visibilities and ELF types; every fixture
     symbol's provider and binding pinned (the interposers, the weak definitions and the fixed
     externals), and the executable's definitions exported by every driver; `libgen.so` needs
@@ -396,9 +398,12 @@
     with their visibility and binding (besides them exactly the accessors and helpers, by name),
     and no hidden weak reference; every lowering choice (GOT or direct, `bl` or the nullable
     call) pinned by `gen.o`'s relocations, accessor by accessor, and every instruction of
-    `gen.o`'s `.text` pinned (64-bit operands, `cbz x16`); an exact GOT and PLT inventory,
-    exactly for the preemptible names (`GLOB_DAT`, and `JUMP_SLOT` for the functions the library
-    calls); a symbolic `ABS64` for every preemptible name (and also, bound locally, for
+    `gen.o`'s `.text` pinned (64-bit operands, `cbz x16`); all of `gen.o` against the script's own
+    model: every word of `.text` (move-wide immediates included), the bytes of `.data` and
+    `.rodata`, the section set, every non-local symbol's whole symtab entry and every FDE; an
+    exact GOT and PLT inventory, exactly for the preemptible names (`GLOB_DAT`, and `JUMP_SLOT`
+    for the functions the library calls, and for a default weak function exactly when `liboth.so`
+    provides it); a symbolic `ABS64` for every preemptible name (and also, bound locally, for
     protected ones), and no relocation naming a hidden one (a defined hidden name's word is a
     symbol-less `RELATIVE`), each `lx_ptrs` word checked at its own entry; each run's check
     count equal to one computed from the inventories, which are checked against `gen.o` and

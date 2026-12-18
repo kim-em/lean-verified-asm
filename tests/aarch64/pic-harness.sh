@@ -33,8 +33,9 @@
 # variant 0's its symbol's own; every other one global), libgen.so must import exactly the fixed
 # externals and default weak references, and each linked executable must export the executable's,
 # with their bindings, (the -no-pie and -pie drivers are linked with --export-dynamic-symbol for
-# its interposers). In the -no-pie one the executable's weak functions are linked at 4 GiB
-# (.lxhi), so the first one's address, which must be there, has a zero low half. libgen.so must
+# its interposers). In the -no-pie one the executable's definitions of weak references (strong
+# definitions, reached through libgen.so's weak references) are linked at 4 GiB (.lxhi), so the
+# first one's address, which must be there, has a zero low half. libgen.so must
 # itself need liboth.so (DT_NEEDED); among its own definitions, exactly those of default and
 # protected visibility must be dynamic symbols, each with that visibility and binding, and besides
 # them exactly lx_ptrs, the accessors (by their names, derived from the inventories), lazy.c's
@@ -50,9 +51,13 @@
 # a call but a weak reference's, which goes through the GOT), and its .data ones exactly lx_ptrs'
 # ABS64 words, every addend 0; and every instruction of its .text (objdump, targets and move-wide
 # immediates abstracted) exactly the own functions' and accessors' sequences, every operand
-# 64-bit, the nullable call's `cbz x16` skipping just its `blr`; its GOT and PLT inventory exact
-# (per symbol the number of GLOB_DAT and JUMP_SLOT relocations, no COPY; a default weak function
-# may also have a JUMP_SLOT, and the crt names at most one of each); no GOT or PLT relocation
+# 64-bit, the nullable call's `cbz x16` skipping just its `blr`; and all of gen.o against this script's
+# own model (objdump --disassemble-zeroes, objcopy, readelf): its section set, every word of .text
+# (move-wide immediates and adrp/ldr/add operands included), the bytes of .data and .rodata,
+# every non-local symbol's whole symtab entry (section, value, size, type, binding, visibility)
+# and the mapping symbols, and the CIE and every FDE; its GOT and PLT inventory exact (per symbol
+# the number of GLOB_DAT and JUMP_SLOT relocations, no COPY; a default weak function has a
+# JUMP_SLOT exactly when liboth.so provides it, and the crt names at most one of each); no GOT or PLT relocation
 # against a non-preemptible own symbol, and no dynamic relocation at all against a hidden one (a
 # protected one's lx_ptrs word may stay a symbolic ABS64, which the loader binds locally), and
 # each lx_ptrs word's relocation must be at its own entry. The executables must pass every check
@@ -69,7 +74,7 @@ set -uo pipefail
 # The tools' messages are parsed, so in the C locale.
 export LC_ALL=C
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
-tools="as ld readelf objdump"
+tools="as ld readelf objdump objcopy"
 if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_PIC_INNER:-}" ]; then
   abs=""
   for d in $LXA_A64_EXTRA_BIN; do
@@ -174,7 +179,8 @@ isa() {
 # weak.txt by this script's own formula (not from main.c, so that a generator that drops
 # comparisons from main.c is caught). Per own symbol: its two accesses, the address against C's,
 # the lx_ptrs word, and where C can see it its value through C (and for a function a direct
-# call, except a library-only one in the dlopen build); per own data symbol the store and its
+# call, except a library-only one in the dlopen build), and for an interposed default one the
+# library's own definition through its handle; per own data symbol the store and its
 # reload, and C's view of the store where there is one. Per weak reference: the address, the
 # word, and the load or call when present (the skipped call when an absent function), and a
 # present function's call through its address. The rest: lx_int_present, the externals
@@ -183,7 +189,7 @@ isa() {
 expected() {
   awk -v dl="$1" '
     FILENAME == "own.txt" {
-      c = 4
+      c = 4 + ($3 == "default" && $5 != "none")
       if ($5 != "none" || $3 != "hidden") c += ($2 == "func") ? 1 + (dl == 0 || $5 != "none") : 1
       if ($2 == "data") c += 1 + (($3 == "default" || ($5 == "none" && $3 == "protected")) || $5 != "none")
       n += c; next }
@@ -218,8 +224,8 @@ for ((i = 0; i < count; i++)); do
   # PIE exports everything.
   xexp=()
   for n in $(awk '$5 == "exe" || $5 == "both" { print $1 }' own.txt); do xexp+=("-Wl,--export-dynamic-symbol=$n"); done
-  # The executable's weak functions (in .lxhi) start at 4 GiB in nopie, so the first one's address
-  # has a zero low half (without unwind tables, whose PREL32 would not reach it; main.c does not
+  # The executable's (strong) definitions of weak functions (in .lxhi) start at 4 GiB in nopie,
+  # so the first one's address has a zero low half (without unwind tables, whose PREL32 would not reach it; main.c does not
   # unwind).
   cc "${cflags[@]}" -Wl,-z,lazy -fno-pie -no-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -Wl,--section-start=.lxhi=0x100000000 ${xexp[@]+"${xexp[@]}"} \
@@ -367,7 +373,7 @@ for ((i = 0; i < count; i++)); do
     m=$(unlisted <(echo "$got") <<< "$(tr ' ' '@' <<< "$exeprov")")
     [ -z "$m" ] || note "$e does not export the executable's definitions with their bindings: $m"
   done
-  # In nopie, the first weak function the executable defines is at 4 GiB (a zero low half).
+  # In nopie, the first function the executable defines for a weak reference is at 4 GiB (a zero low half).
   hi=$(awk '$2 == "func" && $4 == "exe" { print $1; exit }' weak.txt)
   if [ -n "$hi" ] && [ -e nopie ]; then
     a=$(readelf --dyn-syms -W nopie | awk -v s="$hi" '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" { sub(/@.*/, "", $8) } $8 == s && $7 != "UND" { print $2; exit }')
@@ -509,7 +515,7 @@ for ((i = 0; i < count; i++)); do
   # x0, x1, x7, x9, x15, x16, x17, x3 in turn, by the target's index: own symbols, the
   # externals, the weak references), then moves it to x0; a call accessor has a frame record;
   # the nullable call tests all of x16 (`cbz x16`) and skips just the `blr`.
-  objdump -d --no-show-raw-insn gen.o > dis.txt || note "objdump -d gen.o fails"
+  objdump -d --no-show-raw-insn --disassemble-zeroes gen.o > dis.txt || note "objdump -d gen.o fails"
   # The cbz's target must be the instruction right after its blr, in the same function: the
   # check is decided at that next instruction, and a function that ends first (or a blr with no
   # cbz before it) records the failure in that function's own sequence, at once.
@@ -558,6 +564,121 @@ for ((i = 0; i < count; i++)); do
     note "gen.o's instructions differ from the accessors' and functions' sequences:"
     diff insns-want.txt insns.txt | head -6
   fi
+  # gen.o, all of it, against this script's own model (from own.txt and weak.txt, with its own
+  # encoder for the dozen instruction forms the generator uses): every generated section's bytes
+  # (relocated fields are 0 in a RELA object, and the relocations are checked above), every
+  # generated symbol's whole symbol-table entry, and every FDE. So nothing the generator emits
+  # is unchecked, whether or not a run executes it (an interposed function's own body is also
+  # called at run time, through the library's handle).
+  # w: a 32-bit instruction word; val SRC J: the generator's test value; mov0 V: V into x0.
+  w() { printf '%08x\n' $(( $1 & 0xffffffff )); }
+  val() { echo $(( ($1 << 56) | ($2 << 40) | (0x5A << 32) | 0x80000000 | ($1 << 16) | $2 )); }
+  mov0() {
+    w $(( 0xd2800000 | (($1 & 0xffff) << 5) )); w $(( 0xf2a00000 | ((($1 >> 16) & 0xffff) << 5) ))
+    w $(( 0xf2c00000 | ((($1 >> 32) & 0xffff) << 5) )); w $(( 0xf2e00000 | ((($1 >> 48) & 0xffff) << 5) ))
+  }
+  ret=d65f03c0; stp=a9bf7bfd; ldp=a8c17bfd
+  adrp() { w $(( 0x90000000 | $1 )); }; addi() { w $(( 0x91000000 | ($1 << 5) | $1 )); }
+  ldr0() { w $(( 0xf9400000 | ($1 << 5) | $1 )); }; movx0() { [ "$1" -eq 0 ] || w $(( 0xaa0003e0 | ($1 << 16) )); }
+  skip=$(val 0x55 0)
+  # model.txt: per function, in the generator's order: NAME BINDING VISIBILITY FRAME WORDS...
+  {
+    awk '$2 == "func" { print NR - 1, $1, toupper($4), toupper($3) }' own.txt | while read -r j n b vis; do
+      echo "$n $b $vis 0 $(mov0 "$(val 0x91 "$j")" | tr '\n' ' ')$ret"
+    done
+    { awk '{ print $1, $2, ($3 == "default") ? "got" : "dir", ((NR - 1) % 2 == 0) ? "ld" : "add", "present", "own" }' own.txt
+      printf '%s\n' "lx_exe_data data got - present ext" "lx_exe_fn func got - present ext" \
+        "lx_oth_data data got - present ext" "lx_oth_fn func got - present ext" "environ data got - present ext"
+      awk '{ print $1, $2, "got", "-", ($4 == "absent") ? "absent" : "present", "weak" }' weak.txt; } |
+    awk '{ print NR - 1, $0 }' | while read -r i n kd acc form pres src; do
+      r=$(echo 0 1 7 9 15 16 17 3 | cut -d' ' -f$((i % 8 + 1)))
+      if [ $acc = got ]; then get="$(adrp $r) $(ldr0 $r)"; else get="$(adrp $r) $(addi $r)"; fi
+      echo "${n}_addr GLOBAL DEFAULT 0 $get $(movx0 $r) $ret"
+      if [ $kd = data ]; then
+        [ $pres = present ] || continue
+        if [ $acc = got ] || [ $form = add ]; then l="$get $(ldr0 $r)"; else l="$(adrp $r) $(ldr0 $r)"; fi
+        echo "${n}_load GLOBAL DEFAULT 0 $l $(movx0 $r) $ret"
+      elif [ $src = weak ]; then
+        echo "${n}_call GLOBAL DEFAULT 1 $stp $(mov0 "$skip" | tr '\n' ' ')$(adrp 16) $(ldr0 16) b4000050 d63f0200 $ldp $ret"
+      else echo "${n}_call GLOBAL DEFAULT 1 $stp $(mov0 "$skip" | tr '\n' ' ')94000000 $ldp $ret"; fi
+    done
+    echo "lx_strlen_call GLOBAL DEFAULT 1 $stp $(adrp 0) $(addi 0) 94000000 $ldp $ret"
+    echo "lx_strlen_addr GLOBAL DEFAULT 0 $(adrp 9) $(ldr0 9) $(movx0 9) $ret"
+  } | tr -s ' ' > model.txt
+  # The sections: exactly .text, .data, .rodata, .eh_frame, an empty .bss and .note.GNU-stack,
+  # and their relocation, symbol and string tables.
+  readelf -SW gen.o | awk '/^ *\[ *[0-9]+\]/ { sub(/^ *\[ *[0-9]+\] */, ""); if ($1 != "NULL") print $1, $5 }' |
+    while read -r n sz; do echo "$n $((16#$sz))"; done > secs.txt
+  got=$(awk '{ print $1 }' secs.txt | sort | tr '\n' ' ')
+  [ "$got" = ".bss .data .eh_frame .note.GNU-stack .rela.data .rela.eh_frame .rela.text .rodata .shstrtab .strtab .symtab .text " ] ||
+    note "gen.o's sections are '$got'"
+  for e in .bss .note.GNU-stack; do grep -qx "$e 0" secs.txt || note "gen.o's $e is not empty"; done
+  # sameBytes SEC FMT WANT WHAT: section SEC of gen.o, as od -tFMT words, one per line, must be
+  # exactly file WANT's lines; an objcopy failure (a non-AArch64 one, say) is reported as such.
+  # (Not in a pipeline: note must run in this shell.)
+  sameBytes() {
+    rm -f sec.bin
+    if ! objcopy -O binary -j "$1" gen.o sec.bin 2> objcopy.err; then
+      note "objcopy -O binary -j $1 gen.o fails: $(head -1 objcopy.err)"; return
+    fi
+    od -An -v -t"$2" sec.bin | tr -s ' \n' '\n\n' | grep . > sec-got.txt
+    cmp -s "$3" sec-got.txt || note "gen.o's $1 $4"
+  }
+  # .text: the model's words, the functions back to back.
+  awk '{ for (i = 5; i <= NF; i++) print $i }' model.txt > text-want.txt
+  sameBytes .text x4 text-want.txt "bytes differ from the model's"
+  # .data: each own data symbol's value (8 bytes, in own.txt's order), then lx_ptrs' zero words.
+  nptrs=$(wc -l < ptrs-want.txt)
+  { awk '$2 == "data" { print NR - 1 }' own.txt | while read -r j; do printf '%016x\n' "$(val 0x91 "$j")"; done
+    for ((k = 0; k < nptrs; k++)); do echo 0000000000000000; done; } > data-want.txt
+  sameBytes .data x8 data-want.txt "bytes differ from the model's"
+  # .rodata: the string main.c passes to strlen, and its terminating NUL.
+  str=$(sed -n 's/.*p_lx_strlen_addr())("\([^"]*\)").*/\1/p' main.c | head -1)
+  printf '%s\0' "$str" | od -An -v -tx1 | tr -s ' \n' '\n\n' | grep . > rodata-want.txt
+  sameBytes .rodata x1 rodata-want.txt "is not the string '$str'"
+  # The symbol table: every global and weak symbol's whole entry (name, section, value, size,
+  # type, binding, visibility), exactly, and the mapping symbols $x at .text's start and $d at
+  # .data's (the assembler's $d in .eh_frame aside).
+  readelf -SW gen.o | awk '/^ *\[ *[0-9]+\]/ { s = $0; sub(/^ *\[ */, "", s); i = s + 0; sub(/^[0-9]+\] */, "", s); split(s, f, " "); print i, f[1] }' > secidx.txt
+  readelf -sW gen.o | awk 'FILENAME == "secidx.txt" { sec[$1] = $2; next }
+    $1 ~ /^[0-9]+:$/ && NF >= 8 && ($5 != "LOCAL" || $8 ~ /^\$/) {
+      s = ($7 == "UND") ? "UND" : sec[$7]; if ($8 ~ /^\$/ && s == ".eh_frame") next
+      v = $2; sub(/^0+/, "", v); print $8, s, (v == "") ? 0 : v, $3, $4, $5, $6 }' secidx.txt - | sort > syms.txt
+  {
+    awk '{ print $1, $2, $3, $4 + 0, NF - 4 }' model.txt | { off=0
+      while read -r n b vis fr k; do printf '%s .text %x %d FUNC %s %s\n' "$n" "$off" $((4 * k)) "$b" "$vis"; off=$((off + 4 * k)); done; }
+    awk '$2 == "data" { printf "%s .data %x 8 OBJECT %s %s\n", $1, 8 * k++, toupper($4), toupper($3) } END { printf "lx_ptrs .data %x %d OBJECT GLOBAL DEFAULT\n", 8 * k, 8 * n }' n="$nptrs" own.txt
+    printf '%s UND 0 0 NOTYPE GLOBAL DEFAULT\n' lx_exe_data lx_exe_fn lx_oth_data lx_oth_fn environ strlen
+    awk '{ print $1, "UND 0 0 NOTYPE WEAK", toupper($3) }' weak.txt
+    echo '$x .text 0 0 NOTYPE LOCAL DEFAULT'; echo '$d .data 0 0 NOTYPE LOCAL DEFAULT'
+  } | sort > syms-want.txt
+  if ! cmp -s syms.txt syms-want.txt; then
+    note "gen.o's symbol table differs from the model's:"; diff syms-want.txt syms.txt | head -6
+  fi
+  # .eh_frame: one CIE (sp+0, return address x30) and one FDE per function, in order, covering
+  # exactly it; a frame-record function's CFI follows its stp and its ldp.
+  readelf --debug-dump=frames gen.o | awk '
+    / CIE$/ { k = "CIE"; print k; next }
+    / FDE / { r = $0; sub(/.*pc=/, "", r); split(r, p, /\.\./); print "FDE", p[1], p[2]; next }
+    /Code alignment factor|Data alignment factor|Return address column|Augmentation:/ { x = $0; sub(/^ */, "", x); print "  " x }
+    /DW_CFA_/ && !/DW_CFA_nop/ { x = $0; sub(/^ */, "", x); sub(/ to [0-9a-f]+$/, "", x); gsub(/ \([^)]*\)/, "", x); print "  " x }' > cfi.txt
+  {
+    echo CIE; echo '  Augmentation:          "zR"'; echo '  Code alignment factor: 4'
+    echo '  Data alignment factor: -8'; echo '  Return address column: 30'; echo '  DW_CFA_def_cfa: r31 ofs 0'
+    awk '{ print $4 + 0, NF - 4 }' model.txt | { off=0
+      while read -r fr k; do
+        printf 'FDE %016x %016x\n' "$off" $((off + 4 * k))
+        if [ "$fr" = 1 ]; then
+          printf '  %s\n' "DW_CFA_advance_loc: 4" "DW_CFA_def_cfa_offset: 16" "DW_CFA_offset: r29 at cfa-16" \
+            "DW_CFA_offset: r30 at cfa-8" "DW_CFA_advance_loc: $((4 * (k - 1) - 4))" "DW_CFA_restore: r30" \
+            "DW_CFA_restore: r29" "DW_CFA_def_cfa_offset: 0"
+        fi
+        off=$((off + 4 * k))
+      done; }
+  } > cfi-want.txt
+  if ! cmp -s cfi.txt cfi-want.txt; then
+    note "gen.o's .eh_frame differs from the model's:"; diff cfi-want.txt cfi.txt | head -6
+  fi
   # The external functions the library calls with `bl`, through its PLT; and every import with
   # an address or load accessor, through its GOT slot.
   for f in lx_exe_fn lx_oth_fn strlen; do has R_AARCH64_JUMP_SLOT $f || note "no JUMP_SLOT for the call to $f"; done
@@ -571,8 +692,9 @@ for ((i = 0; i < count; i++)); do
   # accessor (both accessors share it), one PLT slot per name called with `bl`: a preemptible
   # own data symbol 1/0, a preemptible own function 1/1, the data imports and environ 1/0,
   # lx_exe_fn, lx_oth_fn and strlen 1/1, lx_late 0/1, a default weak data reference 1/0; a
-  # default weak function 1 and 0 or 1 (it is called only through its GOT slot, but GNU ld
-  # gives a function a shared library defines a PLT entry too). The toolchain's crt names
+  # default weak function 1/0, but 1/1 when liboth.so defines it (it is called only through its
+  # GOT slot, but GNU ld gives a function another shared library defines a PLT entry too:
+  # 2.42, 2.45.1 and 2.46 alike). The toolchain's crt names
   # (_ITM_*, __cxa_finalize, __gmon_start__) may have at most one of each; nothing else any.
   readelf -rW libgen.so | awk '$1 ~ /^[0-9a-f]+$/ && $3 ~ /^R_AARCH64_(GLOB_DAT|JUMP_SLOT|COPY)$/ {
       n = $5; sub(/@.*/, "", n); c[n] = c[n] " " $3 } END { for (n in c) print n c[n] }' |
@@ -581,7 +703,7 @@ for ((i = 0; i < count; i++)); do
   { awk '$3 == "default" { print $1, 1, ($2 == "func") ? 1 : 0 }' own.txt
     printf '%s\n' "lx_exe_data 1 0" "lx_exe_fn 1 1" "lx_oth_data 1 0" "lx_oth_fn 1 1" \
       "environ 1 0" "strlen 1 1" "lx_late 0 1"
-    awk '$3 == "default" { print $1, 1, ($2 == "func") ? "01" : 0 }' weak.txt
+    awk '$3 == "default" { print $1, 1, ($2 == "func" && $4 == "oth") ? 1 : 0 }' weak.txt
     printf '%s\n' "_ITM_deregisterTMCloneTable 01 01" "_ITM_registerTMCloneTable 01 01" \
       "__cxa_finalize 01 01" "__gmon_start__ 01 01"; } > gotplt-want.txt
   m=$(awk 'FILENAME == "gotplt-want.txt" { g[$1] = $2; j[$1] = $3; next }

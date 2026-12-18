@@ -2335,8 +2335,12 @@ The checks:
   one, and each half alone determines the value (the index in bits 0-7 and 40-47, the source
   in bits 16-23 and 56-63), so a wrong-width, wrong-sign or wrong-offset access gives a
   different value. Every function address an accessor returns is also called, `strlen`'s
-  included, and the first weak function the executable defines is placed at 4 GiB in the
-  `-no-pie` one, so a nullable call must test all 64 bits of its pointer;
+  included, and in the `-no-pie` executable the first function it defines for a weak
+  reference (a strong definition, which `libgen.so` reaches through its weak reference) is placed
+  at 4 GiB, so a nullable call must test all 64 bits of its pointer. The library's own
+  definition of every default-visibility name with an interposer is also called (a function) or
+  read (data) through `dlsym` on `libgen.so`'s handle, so code and data that no access reaches
+  still run and are checked;
 * no `TEXTREL` on any output;
 * every requested variant is there, with all three executables passing both runs; every
   linked output has its ELF kind (`ET_EXEC` for `-no-pie`, `ET_DYN` with `DF_1_PIE` for `-pie`,
@@ -2376,14 +2380,26 @@ The checks:
   page targets and the move-wide immediates abstracted): exactly the own functions and the
   accessors, each exactly its sequence, in the register the generator gives its target, with
   every operand 64-bit and the nullable call's `cbz x16` skipping just its `blr`;
+* all of `gen.o` against the script's own model of it, rebuilt from the lists: the exact set of
+  sections (`.bss` and `.note.GNU-stack` empty); every word of `.text` (`objcopy -O binary`;
+  each function's words in generation order, tiling the section, with the move-wide immediates
+  of every own function's value and the registers of every `adrp`, `add` and `ldr`, the
+  relocated fields being 0 in the object); the bytes of `.data` (each own data symbol's initial
+  value, then `lx_ptrs`' zero words) and of `.rodata` (the `strlen` test string); every
+  non-local symbol's whole symbol-table entry (section, value, size, type, binding and
+  visibility) and the mapping symbols; and the CIE and every function's FDE (`readelf
+  --debug-dump=frames`: none for a leaf, the frame record's push and pop for the others). The
+  disassembly runs with `--disassemble-zeroes`, so a run of zero words is not elided;
 * a hidden undefined weak reference is neither a dynamic symbol nor relocated
   against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
   `GLOB_DAT`;
 * `libgen.so`'s dynamic relocations. Its GOT and PLT inventory is exact: for every symbol the
   number of `GLOB_DAT` and `JUMP_SLOT` relocations naming it (and no `COPY`) is one GOT slot per
-  name with an address or load accessor and one PLT slot per name called with `bl`. The only
-  latitude is a `JUMP_SLOT` for a default weak function, which GNU `ld` may add for a function a
-  shared library defines, and at most one of each for the toolchain's crt names. So GOT and PLT
+  name with an address or load accessor and one PLT slot per name called with `bl`, and also a
+  `JUMP_SLOT` for a default weak function exactly when `liboth.so` provides it (GNU `ld` adds one
+  for a function another shared library defines, though it is called only through its GOT slot:
+  2.42, 2.45.1 and 2.46 alike). The only latitude is at most one of each for the toolchain's crt
+  names. So GOT and PLT
   relocations are exactly for the preemptible own names: each has a `GLOB_DAT` (its address
   accessors), each function also a `JUMP_SLOT` (the generated `bl`), and no other own name has
   either; every import with an address or load accessor has a `GLOB_DAT`, and the external

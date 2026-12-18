@@ -414,6 +414,13 @@ def ownChecks (v : Variant) (ptrIdx : String → Nat) : String :=
           check s!"{n}() == {cv (o.cSees j)}" ++ (if o.interp == .none then "#endif\n" else "")
         else check s!"*(long *){ca} == {cv (o.cSees j)}")
      else "") ++
+    -- An interposed default-visibility symbol: nothing above reaches the library's own
+    -- definition, so it is read or called through `dlsym` on the library's handle.
+    (if o.vis == .default && o.interp != .none then
+       (match o.kind with
+        | .data => check s!"*(long *)need(\"{n}\") == {cv (libVal j)}"
+        | .func => check s!"((long (*)(void))need(\"{n}\"))() == {cv (libVal j)}")
+     else "") ++
     check s!"ptrs[{ptrIdx n}] == {addr}"
 
 def main_c (v : Variant) : String :=
@@ -431,7 +438,8 @@ def main_c (v : Variant) : String :=
     ["extern void *lx_ptrs[];\nextern int lx_int_present;\n"]
   let exeDefs := String.join <|
     (externals.filter (·.1.startsWith "lx_exe") |>.map fun (n, k, x) => cDef n k x false) ++
-    -- The weak functions defined here go to `.lxhi`, which the script links at 4 GiB in
+    -- The functions defined here for weak references (strong definitions, which `libgen.so`
+    -- reaches through its weak references) go to `.lxhi`, which the script links at 4 GiB in
     -- the `-no-pie` executable: the first one's address has a zero low half, which a nullable
     -- call that tests only 32 bits of the pointer would take for absent.
     (v.weak.zipIdx.filterMap fun (w, j) =>
@@ -484,10 +492,13 @@ def main_c (v : Variant) : String :=
   "#include <unistd.h>\n" ++
   "static int bad, nchecks;\n" ++
   "#define CHECK(c) do { nchecks++; if (!(c)) { printf(\"FAIL: %s\\n\", #c); bad = 1; } } while (0)\n" ++
-  "#ifdef LX_DLOPEN\nstatic void *lib;\n" ++
+  -- `lib` is libgen.so's handle (in the linked builds, the loaded library's, `RTLD_NOLOAD`):
+  -- `dlsym` on it finds the library's own definitions first, interposed or not.
+  "static void *lib;\n" ++
   "static void *need(const char *n) {\n" ++
   "  void *p = dlsym(lib, n);\n" ++
   "  if (!p) { printf(\"FAIL: dlsym %s\\n\", n); exit(1); }\n  return p;\n}\n" ++
+  "#ifdef LX_DLOPEN\n" ++
   "#define GET(n) need(#n)\n#define FIND(n) dlsym(lib, n)\n#define LIBADDR(n) FIND(#n)\n" ++
   "#else\n#define GET(n) (n)\n#define FIND(n) dlsym(RTLD_DEFAULT, n)\n" ++
   "#define LIBADDR(n) ((void *)&(n))\n#endif\n" ++
@@ -498,7 +509,9 @@ def main_c (v : Variant) : String :=
   "  lib = dlopen(\"libgen.so\", RTLD_LAZY);\n" ++
   "  if (!lib) { printf(\"FAIL: dlopen: %s\\n\", dlerror()); return 1; }\n" ++
   "  void **ptrs = need(\"lx_ptrs\");\n" ++
-  "#else\n  void **ptrs = lx_ptrs;\n#endif\n" ++
+  "#else\n  lib = dlopen(\"libgen.so\", RTLD_LAZY | RTLD_NOLOAD);\n" ++
+  "  if (!lib) { printf(\"FAIL: dlopen NOLOAD: %s\\n\", dlerror()); return 1; }\n" ++
+  "  void **ptrs = lx_ptrs;\n#endif\n" ++
   "  CHECK(lx_int_present == 1);\n" ++
   init ++ ownChecks v ptrIdx ++ extChecks ++ weakChecks ++ strChecks ++ stores ++
   "#ifdef LX_DLOPEN\n" ++
