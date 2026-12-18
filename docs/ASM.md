@@ -648,9 +648,10 @@ copy relocations, thread-local storage and the PIC and interposition harness are
 For x86-64 they are in [`ASM-x86_64.md`](ASM-x86_64.md), "Code models on x86-64"
 (`X86Asm/Program/CodeModel.lean`, `X86Asm/Link/`); for AArch64 in
 [`ASM-aarch64.md`](ASM-aarch64.md), "Code models on AArch64"
-(`AArch64Asm/Program/CodeModel.lean`, `AArch64Asm/Link/`). The PIC and interposition harness is
-x86-64's alone until milestone 19; AArch64's link oracle already links shared libraries and
-interposes their globals.
+(`AArch64Asm/Program/CodeModel.lean`, `AArch64Asm/Link/`). Each has its own PIC and
+interposition harness: x86-64's `tests/pic-harness.sh`, and AArch64's
+`tests/aarch64/pic-harness.sh` (milestone 19, step 19.9; [`ASM-aarch64.md`](ASM-aarch64.md),
+"Testing on AArch64"), which has no TLS yet (milestone 20).
 
 ## Link model
 

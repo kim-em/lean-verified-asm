@@ -10,10 +10,13 @@ public import AArch64Asm.Linked
 public import AArch64Asm.Step
 public import AArch64Asm.Result
 public import AArch64Asm.Aligned
+public import AArch64Asm.Link.Aligned
 public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
 public import AArch64Asm.Frame.Spec
+public import AArch64Asm.Frame.Proof.Step
+public import AArch64Asm.Frame.Proof.Mem
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Feasibility.ConstPool
 public import AArch64Asm.Feasibility.JumpTable
