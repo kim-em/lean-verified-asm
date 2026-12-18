@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import A64EncodeTests
 import AArch64Asm.Decode.Normalise
+import AArch64Asm.Decode.Inverse.Resolve
 
 /-!
 # AArch64 decoder unit tests (milestone 15, step 15.4)
@@ -24,6 +25,12 @@ import AArch64Asm.Decode.Normalise
   registers), and the forms the encoder refuses (writeback to a transferred register, a pair
   load into one register, the byte register offset with `S = 0`, a logical immediate with
   `immr` above its element size, `smulh` with `Ra ≠ 31`, …).
+* **The inverse's toolkit** (milestone 19, step 19.17: `AArch64Asm.Decode.Inverse.Bits` and
+  `Resolve`), on one form of each kind of field the class proofs meet: `clz` (registers and
+  fixed fields), `b` with a literal displacement and with a symbol (`JUMP26`), `adrp` of a GOT
+  page (`ADR_GOT_PAGE`, `immhi:immlo`), `ldr` with `:lo12:` (`LDST64_ABS_LO12_NC`, a scaled
+  field), and a fixed word (`nop`), each the full statement `encode i = .ok f →
+  f.resolveWith (withGot L G) pc = .ok bs → decodeBytes bs = some (normalise L G pc i)`.
 -/
 
 open Kraken.AArch64 AArch64Asm.Encode AArch64Asm.Decode VerifiedAsm.Encode
@@ -556,5 +563,117 @@ def failures : List String :=
     (if bitmaskSweep 1 == (5334, 5334, true) && bitmaskSweep 0 == (1302, 1302, true) then []
      else ["logical immediates"]) ++
     ((outside.filter fun x => decodeNat x != none).map fun x => s!"word {x} decodes")
+
+/-! ## The inverse's toolkit (step 19.17)
+
+One instance of each kind of field, proved with `word_fields`, the `decodeNat_*` dispatch, and
+the resolution lemmas, so that a change that breaks the technique shows here, before the class
+proofs. -/
+
+section Inverse
+
+open VerifiedAsm
+
+/-- `clz`: registers and fixed fields, at either width. -/
+example (w : RegWidth) (d s : RegOrZr w) :
+    decodeNat (sf w <<< 31 ||| 0x5AC00000 ||| 4 <<< 10 ||| zrNum s <<< 5 ||| zrNum d) =
+      some ⟨w, .CLZ d s⟩ := by
+  have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s
+  rw [decodeNat_dp1 (by word_fields) (by word_fields)]
+  simp only [AArch64Asm.Decode.dp1]
+  word_fields
+  simp [byWidth_sf, zr_zrNum, guard]
+
+/-- `b`: a literal displacement, and a symbol (`JUMP26`, a signed field scaled by 4). -/
+example {t : ConstExpr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int}
+    {bs : List UInt8} (h : encode ⟨.W64, .B t⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .B t⟩) := by
+  rw [normalise_of_ok h hr]
+  replace h : branchRel "b" 0x14000000 .jump26 0 26 t = .ok f := h
+  simp only [branchRel, bind_eq_ok] at h
+  obtain ⟨r, hrt, h⟩ := h
+  rcases r with d | ⟨l, a⟩
+  · simp only [require, bind_eq_ok, pure_eq_ok] at h
+    split at h
+    · rename_i h4
+      obtain ⟨_, -, h⟩ := h
+      split at h
+      · rename_i hr'
+        obtain ⟨_, -, rfl⟩ := h
+        simp only [decide_eq_true_eq] at h4 hr'
+        rw [resolveWith_word] at hr; cases hr
+        rw [decodeBytes_le (or_field_lt (by decide) (by decide)),
+          decodeNat_branchImm (by word_fields)]
+        simp only [AArch64Asm.Decode.branchImm, normaliseCore, normaliseBranch, target_of_lit hrt]
+        word_fields
+        rw [show ((sext (bitsOf (d / 4) 26) 26) * 4 : Int) = d from
+          sext_bitsOf_mul (s := 2) (by decide) h4 (by omega) (by omega)]
+      · simp at h
+    · simp at h
+  · simp only [pure_eq_ok] at h
+    subst h
+    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+    simp only [withGot_eq, RelocKind.viaGot, Bool.false_eq_true, ↓reduceIte] at hx
+    obtain ⟨rfl, h4, h1, h2⟩ :=
+      apply_branch (.inr (.inl ⟨rfl, rfl, rfl⟩)) (by decide) (by decide) hap
+    rw [decodeBytes_le (or_field_lt (by decide) (by decide)), decodeNat_branchImm (by word_fields)]
+    simp only [AArch64Asm.Decode.branchImm, normaliseCore, normaliseBranch, target_of_sym hrt hx]
+    word_fields
+    simp only [Nat.reduceSub] at h1 h2
+    rw [show ((sext (bitsOf (RelocKind.jump26.value (x + a) pc / 4) 26) 26) * 4 : Int) = _ from
+      sext_bitsOf_mul (s := 2) (by decide) h4 h1 h2]
+
+/-- `adrp` of a GOT page (`ADR_GOT_PAGE`): `immhi:immlo` of the page number. -/
+example {d : RegOrZr .W64} {s : Kraken.Label} {f : Fragment RelocKind}
+    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .ADRP d (.pg_hi21 (.sym .got s))⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .ADRP d (.pg_hi21 (.sym .got s))⟩) := by
+  rw [normalise_of_ok h hr]
+  replace h : adrp (zrNum d) (.pg_hi21 (.sym .got s)) = .ok f := h
+  simp only [adrp, pure_eq_ok] at h
+  subst h
+  have hd := zrNum_lt d
+  obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+  simp only [withGot_eq, RelocKind.viaGot, ↓reduceIte, Int.add_zero] at hx hap
+  obtain ⟨rfl, hm, h1, h2⟩ :=
+    apply_page (.inr rfl) (by word_lt) (by word_fields) (by word_fields) hap
+  rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
+  simp only [AArch64Asm.Decode.pcRel, normaliseCore, normaliseBranch, adrpTarget_got hx]
+  word_fields
+  rw [page_hilo hm h1 h2, zr_zrNum]
+
+/-- `ldr` of an X register with `:lo12:` (`LDST64_ABS_LO12_NC`): a field scaled by the access
+size, whose value does not depend on the place. -/
+example {d : RegOrZr .W64} {b : RegOrSp .W64} {e : ConstExpr} (hn : ∀ l, e ≠ .sym .got l)
+    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.lo12 e, none⟩⟩)⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.lo12 e, none⟩⟩)⟩) := by
+  rw [normalise_of_ok h hr]
+  have hd := zrNum_lt d; have hb := spNum_lt b
+  replace h : single (sgl "ldr" 3 1 d) ⟨b, .imm ⟨.lo12 e, none⟩⟩ = .ok f := h
+  simp only [single, sgl, bind_eq_ok, pure_eq_ok] at h
+  obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
+  obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+  simp only [withGot_eq, RelocKind.ldstLo12, RelocKind.viaGot, Bool.false_eq_true,
+    ↓reduceIte] at hx hap
+  obtain ⟨rfl, hm⟩ := apply_ldstLo12 (size := 3) (by decide)
+    (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
+  rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+    decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+  simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+    normaliseMem, normaliseData, regSize, normAddrOrLit, normAddr,
+    lo12Field_sym (k := RelocKind.ldstLo12 3) hn hs hx]
+  word_fields
+  simp only [singleOp, zr_zrNum, sp_spNum, RelocKind.ldstLo12]
+  rw [lo12_mul hm, value_of_not_pcrel rfl _ pc 0]
+
+/-- A fixed word (`nop`): `decide` after `decodeBytes_le`. -/
+example : decodeBytes (Elf.le 4 (0xD503201F : Nat)) = some ⟨.W64, .NOP⟩ := by
+  rw [decodeBytes_le (by decide)]; decide
+
+end Inverse
 
 end A64DecodeTests
