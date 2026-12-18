@@ -30,6 +30,8 @@ Table format: `#` starts a comment line. A row starts with `== NAME`; its lines 
   type SIG | ctor C SIG | value V  the normalised printed signature, each constructor, and a
                                    type abbreviation's definition, for both architectures
   type@ARCH ... (and ctor@, value@) the same for ARCH alone (in a `differs` row)
+  name@ARCH NAME                   ARCH's entry point is NAME, in another namespace than the
+                                   row's (in a `differs` row, whose reason says why)
 
 Usage: scripts/check-parity.py [--self-test] [TABLE]
   --self-test: also check that the check fails on injected faults (a mark removed, a type
@@ -51,6 +53,7 @@ class Row:
         self.line = line
         self.modules = {}  # arch or "core" -> module
         self.only = None   # (arch, reason)
+        self.names = {}    # arch -> its own NAME (`name@ARCH`), where it is not the row's
         self.differs = None
         self.shape = []    # (arch or None, "type"/"ctor"/"value", text)
 
@@ -85,6 +88,12 @@ def parse(lines):
             if not rest:
                 errs.append(f"line {k}: {cur.name}: `differs:` without a reason")
             cur.differs = rest
+        elif key.startswith("name@"):
+            arch = key[len("name@"):]
+            if arch not in ARCHS or not rest or arch in cur.names:
+                errs.append(f"line {k}: {cur.name}: `name@ARCH NAME`, once per architecture")
+            else:
+                cur.names[arch] = rest
         else:
             kind, _, arch = key.partition("@")
             if kind not in ("type", "ctor", "value") or (arch and arch not in ARCHS):
@@ -98,7 +107,7 @@ def full_names(row):
     """The declarations the row names, by architecture (or "core")."""
     if "core" in row.modules:
         return {"core": row.name}
-    return {a: f"{ns}.{row.name}" for a, ns in ARCHS.items()}
+    return {a: f"{ns}.{row.names.get(a, row.name)}" for a, ns in ARCHS.items()}
 
 
 def normalise(s, kraken_roots=()):
@@ -160,6 +169,9 @@ def check(rows, decls):
             errs.append(f"{where}: a second row for it")
         seen.add(r.name)
         names = full_names(r)
+        if r.names and ("core" in r.modules or r.only or not r.differs):
+            errs.append(f"{where}: a per-architecture name (`name@ARCH`) outside a two-architecture "
+                        f"`differs:` row")
         if "core" in r.modules:
             if set(r.modules) != {"core"} or r.only or r.differs:
                 errs.append(f"{where}: a core row has its one module only")
@@ -247,6 +259,8 @@ def mutations(lines):
     sub("Kraken's directive list for the sectioned program",
         r"^(type \(s : Varargs\.Start\) \(o : Varargs\.StartOps\) : )Kraken\.Program$", r"\1Program")
     sub("a stale difference", r"^(== Frame\.function\n)", r"\1differs: none\n")
+    sub("a per-architecture name wrong", r"^name@aarch64 Terminal$", "name@aarch64 Builtin.Terminal")
+    sub("a per-architecture name removed", r"^name@aarch64 Terminal\n", "")
     return out
 
 

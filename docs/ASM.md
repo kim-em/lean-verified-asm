@@ -875,7 +875,10 @@ constructors are each ABI's registers, `Frame.enterVerified` and `Frame.leaveVer
 x86-64's for static frames over its machine and AArch64's for every configuration over the
 aligned machine, `Varargs.StartOps.check`'s `Scratch` is x86-64's one
 `Reg64` and AArch64's pair of `XReg`s (`Varargs.Scratch`), and AArch64's `Call.classify` returns
-`Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18.
+`Except Unsupported CallLayout`, refusing floating-point and HFA types until milestone 18. An
+entry point declared in another namespace on one architecture is named there by a `name@ARCH NAME`
+line of a `differs:` row: x86-64's `Builtin.Terminal` and `Builtin.Result` are AArch64's top-level
+`Terminal` and `Result`.
 
 `scripts/check-parity.py` (CI step "Architecture parity", in both jobs) prints every name with
 `scripts/Parity.lean` (`lake env lean --run`, from the built libraries), in the environment a

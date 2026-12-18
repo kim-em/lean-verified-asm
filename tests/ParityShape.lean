@@ -17,10 +17,15 @@ architectures, instantiated as `parity_consumer X86Asm` and `parity_consumer AAr
 module imports the umbrella modules `X86Asm` and `AArch64Asm` only, so it elaborates only if each
 entry point is exported by them (unlike `tests/ModuleUse.lean`, which also imports declaring
 modules). Only the two one-instruction fragments, the three base registers and the scratch are
-passed in. A difference between the architectures in an entry point's name, argument order,
+passed in, and for milestone 19's blocks a condition, a width, two registers and the jump table's
+mode, whose types differ (`differs:` rows of `tests/parity.txt`): x86-64's `Form` and `Cet`,
+AArch64's `Bti`. A difference between the architectures in an entry point's name, argument order,
 argument types or constructor names makes one of the two instances fail to elaborate; the three
 `Addr` arguments of `StartOps.check` have the same type, so the consumer also checks that the
 operands it gets back are `va`, `save` and `cfa` in that order, from three distinct inputs.
+
+Milestone 19 (step 19.23) adds a `Block.copy` between two of the base registers, a `Select.gpr`
+and a two-case `Jump.table` whose cases are landing pads.
 -/
 
 /-- The call layout in a classifier's result: x86-64's `Call.classify` returns a `CallLayout`,
@@ -33,10 +38,11 @@ instance (β : Type) : ParityShape.LayoutOf β β := ⟨some⟩
 instance (ε β : Type) : ParityShape.LayoutOf (Except ε β) β := ⟨Except.toOption⟩
 
 set_option hygiene false in
-/-- `parity_consumer ns f₁ f₂ b₁ b₂ b₃ scratch`: the common consumer, in namespace `Parity<ns>`,
-against the architecture namespace `ns`. -/
+/-- `parity_consumer ns f₁ f₂ b₁ b₂ b₃ scratch cc w r₁ r₂ mode*`: the common consumer, in
+namespace `Parity<ns>`, against the architecture namespace `ns`. -/
 local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:max b₂:term:max
-    b₃:term:max sc:term:max : command => do
+    b₃:term:max sc:term:max cc:term:max w:term:max r₁:term:max r₂:term:max
+    mode:term:max* : command => do
   let nsFrame := Lean.mkIdent (ns.getId ++ `Frame)
   let here := Lean.mkIdent (.mkSimple s!"Parity{ns.getId}")
   `(namespace $here
@@ -81,9 +87,26 @@ local macro "parity_consumer " ns:ident f₁:term:max f₂:term:max b₁:term:ma
         some (va, save, cfa) := by
       decide
 
+    /-- A 24-byte copy from `b₁` to `b₃ + 8`, with the default scratch registers. -/
+    def copyLength := match Block.copy { n := 24, src := ⟨$b₁, 0⟩, dst := ⟨$b₃, 8⟩ } with
+      | .ok f => f.prog.length
+      | .error _ => 0
+    example : (copyLength != 0) = true := by decide
+
+    /-- `r₁ := cc ? r₂ : r₁`, one instruction. -/
+    def select := Select.gpr $cc $w $r₁ $r₂
+    example : select.prog.length = 1 := by decide
+
+    /-- A two-case table, indexed by `r₁` through `r₂`, with its cases as landing pads. -/
+    def jump := Jump.table $mode* ".LJT" [".Lc0", ".Lc1"] { idx := $r₁, tmp := $r₂ }
+    example : (jump.prog.length != 0, jump.data.length, jump.landingPads) =
+        (true, 1, [".Lc0", ".Lc1"]) := by decide
+
     end $here)
 
 parity_consumer X86Asm { prog := [.instr (Instr.regular .W64 .W64 (.nop 1) false)] }
   { prog := [.instr (Instr.regular .W64 .W64 (.nop 1) false)] } .rsp .rsp .rsp .rax
+  .z .w64 .rax .rcx .rel .endbr
 parity_consumer AArch64Asm { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] }
   { prog := [AArch64Asm.Emit.ins (.NOP (w := .W64))] } .SP .SP (.reg .X29) ⟨.X9, .X10⟩
+  .EQ .W64 .X0 .X1 .on

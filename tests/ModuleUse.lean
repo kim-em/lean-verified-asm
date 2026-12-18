@@ -336,4 +336,163 @@ example : (AArch64Asm.Frame.FnPart.ok {} "f" [.code a64nop, .earlyReturn],
       [.code { prog := [AArch64Asm.Emit.ins (.BL (.label "ext"))] }]) = (true, false) := by
   decide
 
+/-! ## The milestone-19 entry points, from a downstream module (step 19.23)
+
+The blocks, jump tables, builtins and `Select` of the parity table, on both architectures, and
+AArch64's proofs of milestone 17's contracts. As above, each example reduces the definition or
+applies the contract to every argument with its conclusion's shape as the expected type. -/
+
+/-! ### x86-64 -/
+
+/-- A 24-byte copy from `%rsi` to `%rdi`: three unrolled 8-byte moves. -/
+def x64copy : X86Asm.Block.CopyArgs := { n := 24, src := ⟨.rsi, 0⟩, dst := ⟨.rdi, 0⟩ }
+/-- A 24-byte set of `0xab` at `%rdi`: the pattern into `%rax`, then three 8-byte stores. -/
+def x64set : X86Asm.Block.SetArgs := { n := 24, dst := ⟨.rdi, 0⟩, fill := .imm 0xab }
+-- `Block.copy` and `Block.set` accept them, with `copyVerified`'s and `setVerified`'s code; and
+-- refuse a scratch register that is a base.
+example : (match X86Asm.Block.copy x64copy with | .ok v => v.prog.length | .error _ => 0) = 6 := by
+  decide
+example : (match X86Asm.Block.set x64set with | .ok v => v.prog.length | .error _ => 0) = 4 := by
+  decide
+example : (X86Asm.Block.copy { x64copy with scratch := .rsi }).toBool = false := by decide
+example (h : x64copy.ok = true) : (X86Asm.Block.copyVerified x64copy h).prog = x64copy.prog := rfl
+example (h : x64set.ok = true) : (X86Asm.Block.setVerified x64set h).prog = x64set.prog := rfl
+-- The contracts, applied, and their preconditions unfolded.
+example (a : X86Asm.Block.CopyArgs) (h : a.ok = true) [Kraken.WellFormedLayout a.prog]
+    (g : X86Asm.Block.CopyGhost) (s : MachineData) (hs : a.pre g s) : g.bs.length = a.n := by
+  have _ : FragmentSpec a.prog _ _ := X86Asm.Block.CopyArgs.spec a h g
+  exact hs.2.1
+example (a : X86Asm.Block.SetArgs) (h : a.ok = true) [Kraken.WellFormedLayout a.prog]
+    (g : X86Asm.Block.SetGhost) (s : MachineData) (hs : a.pre g s) : s.df = false := by
+  have _ : FragmentSpec a.prog _ _ := X86Asm.Block.SetArgs.spec a h g
+  exact hs.1
+-- The rep forms.
+example : (X86Asm.Block.repCopyProg ⟨.rsi, 0⟩ ⟨.rdi, 0⟩ 4096).length = 2 := by decide
+example : (X86Asm.Block.repSetProg ⟨.rdi, 0⟩ (.reg .rax) 4096).length = 2 := by decide
+
+/-- A two-case relative table under `Cet.endbr`, indexed by `%rax` through `%rcx`. -/
+def x64jump := X86Asm.Jump.table .rel .endbr ".LJT" [".Lc0", ".Lc1"] { idx := .rax, tmp := .rcx }
+-- `Jump.table` and `Jump.tableChecked`: the dispatch, its one data block, and the cases as
+-- landing pads.
+example : (x64jump.prog.length, x64jump.data.length, x64jump.landingPads) =
+    (4, 1, [".Lc0", ".Lc1"]) := by decide
+example : (X86Asm.Jump.tableChecked .rel .notrack ".LJT" ".Ld" [".Lc0"]
+    { idx := .rax, tmp := .rcx }).landingPads = [] := rfl
+-- `Jump.table_jumps`, applied: from an index in bounds, four more premises (the labels resolved,
+-- the entries' and the dispatch's encodability, and the table's image), then the run to the case.
+example (Rs : SymbolResolver) (form : X86Asm.Jump.Form) (cet : X86Asm.Jump.Cet) (jt : Kraken.Label)
+    (cases : List Kraken.Label) (r : X86Asm.Jump.Regs) (pfx rest : _root_.Program)
+    [Kraken.WellFormedLayout (pfx ++ ((X86Asm.Jump.table form cet jt cases r).prog ++ rest))]
+    (A : Kraken.Label → Int64) (R : Mem 64 → Prop) (s : MachineData) (i : Nat)
+    (hidx : (s.regs.get64 r.idx).toNat = i) (hi : i < cases.length) : True := by
+  have _ : _ → _ → _ → _ → Eventually _ _ _ := fun hres =>
+    X86Asm.Jump.table_jumps Rs form cet jt cases r pfx rest A hres R s i hidx hi
+  trivial
+
+-- The builtins: `bswap`, `clz` and `ctz` (with the feature, or with a scratch register that is
+-- not the destination), `trap`, its terminal contract, `seqTerminal` and `Terminal.run_in`.
+example : (X86Asm.Builtin.bswap .w16 .rax).prog.length = 1 := rfl
+example : ((X86Asm.Builtin.clz true .w64 .rax .rbx .rax).toBool,
+    (X86Asm.Builtin.clz false .w64 .rax .rbx .rax).toBool,
+    (X86Asm.Builtin.ctz false .w32 .rax .rbx .rcx).toBool) = (true, false, true) := by decide
+example : X86Asm.Builtin.trap.prog.length = 1 := rfl
+example : X86Asm.OpWidth.w16.bits = 16 := rfl
+example : (X86Asm.Builtin.trapTerminal Unit).toFragment = X86Asm.Builtin.trap := rfl
+example (a : X86Asm.Verified Unit) (t : X86Asm.Builtin.Terminal Unit) (h) :
+    (X86Asm.Verified.seqTerminal a t h).prog = a.prog ++ t.prog := rfl
+example (t : X86Asm.Builtin.Terminal Unit) (W : _root_.Program) [Kraken.WellFormedLayout W]
+    {lt : Kraken.WellFormedLayout t.prog} (i : Nat) (hsub : VerifiedAsm.Sub t.prog W i) (s : MachineData)
+    (hs : t.pre lt () s) : True := by
+  have _ : Eventually _ _ _ := X86Asm.Builtin.Terminal.run_in t hsub () s hs
+  trivial
+-- `Select.gpr`: one `cmov`, whose postcondition is a `Result`.
+example : (X86Asm.Select.gpr .z .w64 .rax .rbx).prog.length = 1 := rfl
+example (l : Kraken.WellFormedLayout (X86Asm.Select.gpr .z .w32 .rax .rbx).prog) (s s' : MachineData) :
+    (X86Asm.Select.gpr .z .w32 .rax .rbx).post l () s s' =
+      X86Asm.Builtin.Result .w32 .rax (X86Asm.Select.gprValue .z .w32 .rax .rbx s) s s' := rfl
+
+/-! ### AArch64 -/
+
+/-- A 24-byte copy from `[sp]` to `[x1]`: a pair move and an 8-byte move. -/
+def a64copy : AArch64Asm.Block.CopyArgs := { n := 24, src := ⟨.SP, 0⟩, dst := ⟨.reg .X1, 0⟩ }
+/-- A 24-byte set of zero at `[x1]`: `xzr` stored as a pair and once more. -/
+def a64set : AArch64Asm.Block.SetArgs := { n := 24, dst := ⟨.reg .X1, 0⟩, fill := .zero }
+example : (match AArch64Asm.Block.copy a64copy with | .ok f => f.prog.length | .error _ => 0) =
+    4 := by decide
+example : (match AArch64Asm.Block.set a64set with | .ok f => f.prog.length | .error _ => 0) =
+    2 := by decide
+example : (AArch64Asm.Block.copy { a64copy with data := (.X1, .X10) }).toBool = false := by decide
+example (h : a64copy.ok = true) :
+    (AArch64Asm.Block.copyVerified a64copy h).prog = a64copy.prog := rfl
+example (h : a64set.ok = true) : (AArch64Asm.Block.setVerified a64set h).prog = a64set.prog := rfl
+example (a : AArch64Asm.Block.CopyArgs) (h : a.ok = true) [Kraken.WellFormedLayout a.prog]
+    (g : AArch64Asm.Block.CopyGhost) (s : Kraken.AArch64.MachineData) (hs : a.pre g s) :
+    g.bs.length = a.n := by
+  have _ : Kraken.FragmentSpec Kraken.AArch64.step1 a.prog _ _ :=
+    AArch64Asm.Block.CopyArgs.spec a h g
+  exact hs.1
+example (a : AArch64Asm.Block.SetArgs) (h : a.ok = true) [Kraken.WellFormedLayout a.prog]
+    (g : AArch64Asm.Block.SetGhost) (s : Kraken.AArch64.MachineData) (hs : a.pre g s) :
+    a.spPre s := by
+  have _ : Kraken.FragmentSpec Kraken.AArch64.step1 a.prog _ _ :=
+    AArch64Asm.Block.SetArgs.spec a h g
+  exact hs.2.1
+
+/-- A two-case table under `Bti.on`, indexed by `x0` through `x1`. -/
+def a64jump := AArch64Asm.Jump.table .on ".LJT" [".Lc0", ".Lc1"] { idx := .X0, tmp := .X1 }
+example : (a64jump.prog.length, a64jump.data.length, a64jump.landingPads) =
+    (5, 1, [".Lc0", ".Lc1"]) := by decide
+example : (AArch64Asm.Jump.tableChecked .off ".LJT" ".Ld" [".Lc0"]
+    { idx := .X0, tmp := .X1 }).landingPads = [] := rfl
+example (Rs : Kraken.AArch64.SymbolResolver) (bti : AArch64Asm.Jump.Bti) (jt : Kraken.Label)
+    (cases : List Kraken.Label) (r : AArch64Asm.Jump.Regs) (pfx rest : AArch64Asm.Code)
+    [Kraken.WellFormedLayout (pfx ++ ((AArch64Asm.Jump.table bti jt cases r).prog ++ rest))]
+    (A : Kraken.Label → Int64) (R : Mem 64 → Prop) (s : Kraken.AArch64.MachineData) (i : Nat)
+    (hidx : (s.regs.getXReg r.idx).toNat = i) (hi : i < cases.length) : True := by
+  have _ : _ → _ → _ → _ → Eventually _ _ _ := fun hres =>
+    AArch64Asm.Jump.table_jumps Rs bti jt cases r pfx rest A hres R s i hidx hi
+  trivial
+
+example : (AArch64Asm.Builtin.bswap .w16 .X0 .X1).prog.length = 2 := rfl
+example : ((AArch64Asm.Builtin.clz .w16 .X0 .X1).prog.length,
+    (AArch64Asm.Builtin.ctz .w64 .X0 .X0).prog.length) = (3, 2) := rfl
+example : AArch64Asm.Builtin.trap.prog.length = 1 := rfl
+example : AArch64Asm.OpWidth.w16.bits = 16 := rfl
+example : (AArch64Asm.Builtin.trapTerminal Unit).toFragment = AArch64Asm.Builtin.trap := rfl
+example (a : AArch64Asm.Verified Unit) (t : AArch64Asm.Terminal Unit) (h) :
+    (AArch64Asm.Verified.seqTerminal a t h).prog = a.prog ++ t.prog := rfl
+example (t : AArch64Asm.Terminal Unit) (W : Kraken.AArch64.Program) [Kraken.WellFormedLayout W]
+    {lt : Kraken.WellFormedLayout t.prog} (i : Nat) (hsub : VerifiedAsm.Sub t.prog W i)
+    (s : Kraken.AArch64.MachineData) (hs : t.pre lt () s) : True := by
+  have _ : Eventually _ _ _ := AArch64Asm.Terminal.run_in t hsub () s hs
+  trivial
+-- `Result` zero-extends, and keeps `sp`.
+example {n : Nat} (v : BitVec n) (s s' : Kraken.AArch64.MachineData)
+    (h : AArch64Asm.Result .X0 v s s') : s'.regs.SP = s.regs.SP := h.2.2.2
+example : (AArch64Asm.Select.gpr .EQ .W64 .X0 .X1).prog.length = 1 := rfl
+example : (AArch64Asm.Select.csel .NE .W32 .X0 .X1 .X2).prog.length = 1 := rfl
+example (l : Kraken.WellFormedLayout (AArch64Asm.Select.gpr .EQ .W32 .X0 .X1).prog)
+    (s s' : Kraken.AArch64.MachineData) :
+    (AArch64Asm.Select.gpr .EQ .W32 .X0 .X1).post l () s s' =
+      AArch64Asm.Result .X0 (AArch64Asm.Select.gprValue .EQ .W32 .X0 .X1 s) s s' := rfl
+example : (AArch64Asm.Const.movImm .W64 .X0 0).prog.length = 1 := by decide
+
+-- The stated contracts of milestone 17, proved (steps 19.11–19.15). `FunctionContract` is not
+-- yet proved.
+example (c : AArch64Asm.Frame.CheckedFrameConfig) : AArch64Asm.Frame.EnterContract c :=
+  AArch64Asm.Frame.enter_correct c
+example (c : AArch64Asm.Frame.CheckedFrameConfig) : AArch64Asm.Frame.LeaveContract c :=
+  AArch64Asm.Frame.leave_correct c
+example (cfg : AArch64Asm.Frame.FrameConfig) (h : cfg.record = true) :
+    AArch64Asm.Frame.CallRule cfg :=
+  AArch64Asm.Frame.callRule_correct cfg h
+example : AArch64Asm.CallCorrectAligned := AArch64Asm.call_correct_aligned
+example (s : AArch64Asm.Varargs.Start) (o : AArch64Asm.Varargs.StartOps) :
+    AArch64Asm.Frame.StartContract s o :=
+  AArch64Asm.Frame.start_correct s o
+example (cfg : AArch64Asm.Frame.FrameConfig)
+    (v : AArch64Asm.Frame.VaStart (AArch64Asm.Frame.geometry cfg)) :
+    AArch64Asm.Frame.FrameStartContract cfg v :=
+  AArch64Asm.Frame.frameStart_correct cfg v
+
 end ParityUse
