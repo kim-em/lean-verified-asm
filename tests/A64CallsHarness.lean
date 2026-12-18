@@ -86,6 +86,10 @@ inductive Mutation where
   | noCopy
   /-- Every call from a generated function made with `sp` 8 bytes lower (not 16-aligned). -/
   | spSkew
+  /-- The indirect result's pointer in `x7`, the arguments where they are. -/
+  | resX7
+  /-- `x7`'s word of the GP save area overwritten after the prologue saved it. -/
+  | saveX7
   deriving DecidableEq, Inhabited
 
 def Mutation.ofString : String → Option Mutation
@@ -93,8 +97,15 @@ def Mutation.ofString : String → Option Mutation
   | "grOffs" => some .grOffs | "x8ToX0" => some .x8ToX0 | "naturalAlign" => some .naturalAlign
   | "emptySlot" => some .emptySlot | "hfaDropZero" => some .hfaDropZero
   | "hfaCountZero" => some .hfaCountZero | "hfaUnpadded" => some .hfaUnpadded
-  | "noCopy" => some .noCopy | "spSkew" => some .spSkew
+  | "noCopy" => some .noCopy | "spSkew" => some .spSkew | "resX7" => some .resX7
+  | "saveX7" => some .saveX7
   | _ => none
+
+/-- Whether the mutation changes the classification (`classifyM`), rather than the code or the
+checks built from it. -/
+def Mutation.changesLayout : Mutation → Bool
+  | .none | .grOffs | .noCopy | .spSkew | .saveX7 => false
+  | _ => true
 
 /-! ## Random numbers (xorshift64*) -/
 
@@ -269,6 +280,12 @@ def swap67 : Nat → Nat | 6 => 7 | 7 => 6 | n => n
 
 /-- `classify`'s layout, with the mutation applied. -/
 def classifyM (m : Mutation) (ret : Option CType) (args : List CType) : Except String Lay := do
+  -- Unless the mutation changes the classification, the public classifier's own result, as a
+  -- consumer gets it (the reconstruction below is only for the mutations).
+  if !m.changesLayout then
+    match classify ⟨ret, args, false⟩ with
+    | .ok l => return { l }
+    | .error _ => throw "refused"
   let ret := ret.map (prep m)
   let some r := (retLocOf ret).toOption | throw "the result is refused"
   let .ok ms := marshalAll (args.map (prep m)) | throw "an argument is refused"
@@ -287,7 +304,7 @@ def classifyM (m : Mutation) (ret : Option CType) (args : List CType) : Except S
     | _, _ => a
   let stackSize := if m == .stackMove && anyStack then st.nsaa + 8 else st.nsaa
   return { l := { ret := r, args, ngrn := st.ngrn, stackSize, byRefCopies := byRefCopiesOf 0 args },
-           resReg := if x0 then 0 else 8 }
+           resReg := if x0 then 0 else if m == .resX7 && r == .indirect then 7 else 8 }
 
 /-! ## Generated C types -/
 
@@ -392,9 +409,11 @@ def mkAgg (kind : AggKind) (fields : List GField) (packed : Bool) (minAlign : Na
     layoutChecks := s.layoutChecks.push checks }
   let nestable := !fields.any fun | .fam _ => true | _ => false
   let g : GType := { ty, name := tag, nestable }
-  -- Every composite with a floating-point member is an oracle candidate, but for those with no
-  -- value byte (all padding), which a callee reads the same from a register and by reference.
-  if hasFloat ty && (maskOf ty).any (· != 0) then
+  -- Every composite with a floating-point member is an oracle candidate, but for those of
+  -- nonzero size with no value byte (all padding), which a callee reads the same from a
+  -- register and by reference. A size-0 one (`struct { float z[0]; }`) has only the location
+  -- none, which the sentinel after it confirms.
+  if hasFloat ty && (ty.size == 0 || (maskOf ty).any (· != 0)) then
     modify fun s => { s with candidates := s.candidates.push (s!"t{id}", ty) }
   return g
 
@@ -496,7 +515,9 @@ def genSig (m : Mutation) : GenM GSig := do
   let np ← rand (if variadic then 9 else 12)
   let np := if variadic then np + 1 else np
   let mut params := #[]
-  for _ in [0:np] do params := params.push (← genArg m false)
+  -- The last named parameter of a variadic function, given to `va_start`, has a type its
+  -- default promotion leaves unchanged (C11 7.16.1.4).
+  for i in [0:np] do params := params.push (← genArg m (variadic && i + 1 == np))
   let mut unnamed := #[]
   if variadic then
     for _ in [0:← rand 9] do unnamed := unnamed.push (← genArg m true)
@@ -531,6 +552,9 @@ def fixedSigs (m : Mutation) : GenM (List (String × GSig)) := do
   let b128 ← st [.bf .b16 true 3 true]
   let la16 ← st [.bf .b8 true 3 true true]
   let fz ← st [.ty F, .arr F 0]
+  -- `struct { float z[0]; }`: size 0, passed nowhere (the plan's example of the oracle's
+  -- location none; the following argument takes the unchanged cursors).
+  let fz0 ← st [.arr F 0]
   let flex ← st [.ty L, .ty F, .fam F]
   let ff8 ← st [.ty F, .ty F] (al := 16)
   let d16 ← st [.ty D] (al := 16)
@@ -576,7 +600,9 @@ def fixedSigs (m : Mutation) : GenM (List (String × GSig)) := do
     -- Natural alignment 8 against alignment 16 in the named parameters, so the save area and
     -- `__stack` depend on it: `w16` in x7 (not x8 rounded up), and at stack offset 8 (not 16).
     ("b15", sig none (ls 7 L ++ [w16]) true [L, L]),
-    ("b16", sig none (ls 8 L ++ [L, w16]) true [L, L]) ]
+    ("b16", sig none (ls 8 L ++ [L, w16]) true [L, L]),
+    ("b17", sig (some fz0) [fz0, L, fz0, I, fz0]),
+    ("b18", sig none (ls 7 L ++ [fz0, L, fz0]) true [fz0, L, fz0, I]) ]
 
 /-- Whether the acceptance signature `nm` (`acc`, `accV1` or `accV2`) has, by `classify`, what
 plan 17.9 asks of it, so that a change to a type or to the parameter order cannot silently drop
@@ -867,7 +893,7 @@ def emitR (t : Test) (lay : Lay) : String := Id.run do
       chk := chk ++ checkArg test what s!"(void *){p}" k i a.ty.size
   chk := chk ++ "}\n"
   let mut c := chk ++ s!"static void testR{k}(void) \{\n  init{k}();\n  a64_rec_check = recchk{k};\n" ++
-    "  a64_rec_retsize = 0; poisonfill(a64_rec_x, sizeof a64_rec_x, 9);\n"
+    s!"  a64_rec_retsize = 0; a64_rec_resreg = {lay.resReg}; poisonfill(a64_rec_x, sizeof a64_rec_x, 9);\n"
   match l.ret with
   | .regs rs => if rs.length > 0 then c := c ++ s!"  memcpy(a64_rec_x, &r{k}, sizeof r{k});\n"
   | .indirect =>
@@ -946,9 +972,16 @@ def emitB (m : Mutation) (t : Test) (lay : Lay) : Except String Out := do
   let retSize := (retTy.map (·.size)).getD 0
   let asm ← emitFunction name cfg [.code { prog := code }] [(img, imgSize), (bret, retSize)]
     [callM.skewM m "a64_bstub"]
-  -- The writable ranges of the call: the outgoing area, the copies, the x8 buffer.
-  let ranges := l.byRefCopies.map (fun c => s!",{(copyAt c.index).getD 0}:{c.ty.size}") ++
-    (match retTy, indirect with | some r, true => [s!",{bufAt}:{r.size}"] | _, _ => [])
+  -- The writable ranges of the call, each bound to the argument location that points to it,
+  -- of the size the callee may write through it: each copy (its argument's type) and the x8
+  -- buffer (the result type). The outgoing area is the callee's stack arguments.
+  let refLoc (i : Nat) : String := match (l.args[i]?.map (·.loc) : Option ArgLoc) with
+    | some (.ref (.reg r)) => s!"x{r}"
+    | some (.ref (.stack so)) => s!"s{so}"
+    | _ => "?"
+  let ranges := l.byRefCopies.map (fun c =>
+      s!",{(copyAt c.index).getD 0}:{c.ty.size}@{refLoc c.index}") ++
+    (match retTy, indirect with | some r, true => [s!",{bufAt}:{r.size}@x{lay.resReg}"] | _, _ => [])
   let cfi := #[s!"--callee {name}:a64_bstub={l.stackSize}{String.join ranges}"]
   -- The C side: the GCC callee, then the test.
   let nNamed := g.params.length
@@ -1026,6 +1059,10 @@ def emitC (m : Mutation) (t : Test) (lay : Lay) (named : Lay) : Except String Ou
   let res := XReg.ofNat lay.resReg
   let mut code : Code := clobberSaved e
   if indirect then code := code ++ [addTo .X19 (.x res) 0]
+  -- Mutation `saveX7`: the prologue's save of x7 lost (overwritten), for the entry-register check.
+  if m == .saveX7 && s.gpSize ≥ 8 then
+    code := code ++ Frame.movInto .X11 (poison 7) ++
+      Varargs.addrInto .X10 (v1.ops.save.offset (s.gpSize - 8 : Nat)) ++ [strX .X11 (.x .X10) 0]
   code := code ++ grOffs (Frame.vaStart v1) ++ grOffs (Frame.vaStart v2) ++
     [addTo .X0 .sp (slotSp geo 0), addTo .X1 .sp (slotSp geo 1)] ++
     (if indirect then [addTo .X2 (.x .X19) 0]
@@ -1034,8 +1071,8 @@ def emitC (m : Mutation) (t : Test) (lay : Lay) (named : Lay) : Except String Ou
     callM m "a64_bstub" s!".Lskip_{name}"
   if regsRet then code := code ++ [ldrX .X0 .sp (slotSp geo 2), ldrX .X1 .sp (slotSp geo 2 + 8)]
   let asm ← emitFunction name cfg [.code { prog := code }] [] [callM.skewM m "a64_bstub"]
-  let ranges := s!",{slotSp geo 0}:32,{slotSp geo 1}:32" ++
-    (if regsRet then s!",{slotSp geo 2}:16" else "")
+  let ranges := s!",{slotSp geo 0}:32@x0,{slotSp geo 1}:32@x1" ++
+    (if regsRet then s!",{slotSp geo 2}:16@x2" else "")
   let cfi := #[s!"--callee {name}:a64_bstub=0{ranges}"]
   -- The C side.
   let nNamed := g.params.length
@@ -1046,16 +1083,31 @@ def emitC (m : Mutation) (t : Test) (lay : Lay) (named : Lay) : Except String Ou
         s!"if (cmpmask(&x, &v{k}_{i}, sizeof x, m{k}_{i})) \{ bad |= {bit}; " ++
         s!"a64_fail(\"{test}\", \"unnamed argument {i} ({locName lay.l.args[i]!}) from {ap}\"); } "
        else "(void)x; ") ++ "}\n"
+  -- Each list, before any `va_arg`, against the registers and `sp` at `gen_c<k>`'s entry (the
+  -- capture of `a64_estub`): x<NGRN>-x7 in the GP save area below `__gr_top`, whether or not an
+  -- unnamed argument reads them, `__stack` = entry sp + the named stack bytes, `__gr_offs` and
+  -- `__vr_offs`.
+  let entry (ap : String) : String :=
+    s!"  \{ const struct a64_va *l = (const void *){ap};\n" ++
+    String.join ((List.range 8).filter (· ≥ s.ngrn) |>.map fun r =>
+      s!"    CHECK(((const uint64_t *)l->gr_top)[{r} - 8] == a64_ecap.x[{r}], \"{test}\", " ++
+      s!"\"entry register x{r} not in the GP save area of {ap}\");\n") ++
+    s!"    CHECK((uint64_t)l->stack == a64_ecap.sp + {s.stackOffset}, \"{test}\", \"__stack of {ap}\");\n" ++
+    s!"    CHECK(l->gr_offs == -{s.gpSize} && l->vr_offs == 0, \"{test}\", \"__gr_offs or __vr_offs of {ap}\"); }\n"
+  let retSize := (g.ret.map (·.ty.size)).getD 0
   let mut c := s!"{retName g} {name}({paramList g false}) HIDDEN;\n" ++
     s!"static int vbad{k};\n" ++
     s!"__attribute__((noipa)) static void vcheck{k}(va_list *a, va_list *b, void *ret) \{\n" ++
     s!"  int bad = 0;\n  CHECK(a64_cap.sp % 16 == 0, \"{test}\", \"sp not 16-byte aligned at vcheck's entry\");\n" ++
+    entry "a" ++ entry "b" ++
     reads "*a" 1 ++ "  va_list cp; va_copy(cp, *b);\n" ++ reads "*b" 2 ++ reads "cp" 4 ++
     s!"  va_end(cp);\n  vbad{k} = bad;\n" ++
-    (if g.ret.isSome then s!"  memcpy(ret, &r{k}, sizeof r{k});\n" else "  (void)ret;\n") ++ "}\n"
+    -- No copy for a size-0 result, whose `ret` is null.
+    (if retSize > 0 then s!"  memcpy(ret, &r{k}, sizeof r{k});\n" else "  (void)ret;\n") ++ "}\n"
   c := c ++ s!"static void testC{k}(void) \{\n  init{k}();\n  vbad{k} = -1;\n" ++
-    s!"  a64_btarget = (void *)vcheck{k};\n  a64_gen = (void *){name};\n" ++
-    (if g.ret.isSome then s!"  {retName g} got = " else "  ") ++ s!"{name}({callArgs k g});\n" ++
+    s!"  a64_btarget = (void *)vcheck{k};\n  a64_etarget = (void *){name};\n  a64_gen = (void *){name};\n" ++
+    (if g.ret.isSome then s!"  {retName g} got = " else "  ") ++
+    s!"(({retName g} (*)({paramList g false}))a64_estub)({callArgs k g});\n" ++
     s!"  CHECK(vbad{k} == 0, \"{test}\", \"va_arg values\");\n"
   if g.ret.isSome then
     c := c ++ s!"  CHECK(!cmpmask(&got, &r{k}, sizeof got, mr{k}), \"{test}\", \"result\");\n"
@@ -1144,6 +1196,15 @@ def main (args : List String) : IO UInt32 := do
     if t.name.startsWith "acc" then
       if let .error e := acceptanceCheck t.name t.g then
         IO.eprintln s!"a64-calls-harness: {e}"; return 1
+    -- `va_start`'s last named parameter must have a type its default promotion leaves
+    -- unchanged (C11 7.16.1.4).
+    if t.g.variadic then
+      match (t.g.params.getLast?.map (·.ty) : Option CType) with
+      | some (.scalar s) =>
+        if s matches .bool | .int .b1 _ | .int .b2 _ | .float then
+          IO.eprintln s!"a64-calls-harness: test {t.k} ({t.name}): the last named parameter of a variadic function is a promotable {t.g.params.getLast!.name}"
+          return 1
+      | _ => pure ()
   let defs := String.join st.defs.toList
   IO.FS.createDirAll dir
   let mut asm := ""

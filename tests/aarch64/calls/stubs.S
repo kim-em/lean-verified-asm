@@ -12,9 +12,13 @@
  *   runs, and branches to *a64_btarget with every argument register, sp and x30 unchanged (the
  *   entry of each GCC callee of directions B and C, so the harness reads the pointers and the
  *   stack arguments actually passed).
+ * a64_estub: the same into a64_ecap, branching to *a64_etarget (the entry of each generated
+ *   variadic callee of direction C, so the harness compares its GP save area with the entry
+ *   registers).
  * a64_rec: the recording callee of direction A's prediction-only variant: records like a64_bstub,
  *   calls *a64_rec_check (which checks the capture while the caller's by-reference copies are
- *   still live), copies a64_rec_retsize bytes of a64_rec_retmem to [x8], and returns with x0 and
+ *   still live), copies a64_rec_retsize bytes of a64_rec_retmem to where the captured
+ *   x<a64_rec_resreg> (the predicted result register) points, and returns with x0 and
  *   x1 from a64_rec_x.
  * a64_helper: the helper the non-leaf generated callees of direction A call: passes its entry sp
  *   to a64_helper_c (harness.c: the sp alignment check and the unwinding check), then returns with
@@ -31,9 +35,9 @@
 #define A64_RSTK 256
 	.text
 
-	.macro CAPTURE
-	adrp x16, a64_cap
-	add x16, x16, :lo12:a64_cap
+	.macro CAPTURE cap=a64_cap
+	adrp x16, \cap
+	add x16, x16, :lo12:\cap
 	stp x0, x1, [x16, #0]
 	stp x2, x3, [x16, #16]
 	stp x4, x5, [x16, #32]
@@ -63,6 +67,16 @@ a64_bstub:
 	br x16
 	.size a64_bstub, .-a64_bstub
 
+	.globl a64_estub
+	.hidden a64_estub
+	.type a64_estub, %function
+a64_estub:
+	CAPTURE a64_ecap
+	adrp x16, a64_etarget
+	ldr x16, [x16, :lo12:a64_etarget]
+	br x16
+	.size a64_estub, .-a64_estub
+
 	.globl a64_rec
 	.hidden a64_rec
 	.type a64_rec, %function
@@ -74,17 +88,20 @@ a64_rec:
 	.cfi_offset 29, -32
 	.cfi_offset 30, -24
 	mov x29, sp
-	str x8, [sp, #16]
 	adrp x16, a64_rec_check
 	ldr x16, [x16, :lo12:a64_rec_check]
 	blr x16
-	ldr x8, [sp, #16]
 	adrp x9, a64_rec_retsize
 	ldr x10, [x9, :lo12:a64_rec_retsize]
 	cbz x10, 2f
 	adrp x11, a64_rec_retmem
 	add x11, x11, :lo12:a64_rec_retmem
-	mov x12, x8
+	/* The result pointer: the captured x<a64_rec_resreg> (0-8), the predicted register. */
+	adrp x9, a64_rec_resreg
+	ldr x12, [x9, :lo12:a64_rec_resreg]
+	adrp x9, a64_cap
+	add x9, x9, :lo12:a64_cap
+	ldr x12, [x9, x12, lsl #3]
 1:	ldrb w13, [x11], #1
 	strb w13, [x12], #1
 	subs x10, x10, #1

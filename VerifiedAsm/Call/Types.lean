@@ -293,7 +293,9 @@ is a multiple of it: it then stays at `bit` whatever its declared type's alignme
 (`long_a16 a : 16` after 2 bytes is at byte 2, not 16), and its alignment is at least the
 mode's (`{i128_a8 a : 128}` has alignment 16, and natural alignment 16; `{i128_a8 a : 120}` 8).
 The GCC 15.2 AArch64 and GCC 11 x86-64 probes of the calls harness (milestone 17, step 17.9),
-named and unnamed alike. -/
+named and unnamed alike. This is GCC's behaviour, not a rule of AAPCS64 or of the System V
+psABI, which say nothing about bit-fields of over- or under-aligned typedefs (a GNU extension);
+another compiler may lay these out differently. -/
 def bitfieldAsField (packed : Bool) (bit width : Nat) : Bool :=
   !packed && (width == 8 || width == 16 || width == 32 || width == 64 || width == 128) &&
     bit % width == 0

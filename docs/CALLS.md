@@ -110,7 +110,9 @@ disagree, the row wins. Ordinary members are laid out as on x86-64. Bit-fields d
   that width, when GCC lays it out as an ordinary field of the mode, there and with at least
   the mode's alignment (`{char a[2]; long_a16 b : 16}` has `b` at byte 2, and
   `{i128_a8 a : 128}` is 16/16 with natural alignment 16, on x86-64 too; found by the calls
-  harness's layout checks). Bit-fields of a type aligned above 16 bytes are not modelled;
+  harness's layout checks). This exception is GCC's, not AAPCS64's or the System V psABI's
+  (neither covers bit-fields of an `aligned` typedef, a GNU extension). Bit-fields of a type
+  aligned above 16 bytes are not modelled;
 - under `packed`, a bit-field of nonzero width adds nothing, an over-aligned typedef
   included, and is placed at the next bit (`packed {char; long_a16 b : 3; char}` is 3/1),
   while a zero-width bit-field still aligns to its declared type's alignment

@@ -29,6 +29,10 @@ _Static_assert(offsetof(struct a64_regs, sp) == 72, "a64_regs layout");
 _Static_assert(offsetof(struct a64_regs, q) == 80, "a64_regs layout");
 _Static_assert(offsetof(struct a64_regs, stk) == 208, "a64_regs layout");
 
+/* The AAPCS64 `va_list` (AAPCS64, appendix "Variable argument lists"). */
+struct a64_va { void *stack, *gr_top, *vr_top; int gr_offs, vr_offs; };
+_Static_assert(sizeof(struct a64_va) == sizeof(va_list), "a64_va layout");
+
 /* stubs.S */
 extern struct a64_regs a64_cap HIDDEN;      /* written by a64_bstub and a64_rec */
 extern void *a64_btarget HIDDEN;            /* where a64_bstub goes */
@@ -36,8 +40,12 @@ void a64_bstub(void) HIDDEN;
 void a64_rec(void) HIDDEN;
 extern void (*a64_rec_check)(void) HIDDEN;  /* called by a64_rec after its capture */
 extern uint64_t a64_rec_x[2] HIDDEN;        /* a64_rec's x0 and x1 at return */
-extern uint64_t a64_rec_retsize HIDDEN;     /* bytes of a64_rec_retmem a64_rec copies to [x8] */
+extern uint64_t a64_rec_retsize HIDDEN;     /* bytes of a64_rec_retmem a64_rec copies to */
+extern uint64_t a64_rec_resreg HIDDEN;      /* ... [x<a64_rec_resreg>] (0-8, from a64_cap) */
 extern unsigned char a64_rec_retmem[4096] HIDDEN;
+extern struct a64_regs a64_ecap HIDDEN;     /* written by a64_estub */
+extern void *a64_etarget HIDDEN;            /* where a64_estub goes */
+void a64_estub(void) HIDDEN;
 void a64_helper(void) HIDDEN;
 void a64_replay(void *fn, struct a64_regs *st) HIDDEN;
 
