@@ -628,20 +628,26 @@
       pointers, `_Bool`, `__int128`, bit-fields of every unit, zero-length and flexible arrays,
       empty structures, `packed`, whole-aggregate and member alignment, `float` and `double`
       members), each asserted against GCC; the GCC oracle, which finds by replay where a GCC
-      callee consumes each composite with a float member and requires the classifier to refuse
-      exactly those in FP lanes; directions A (GCC calls a generated `Frame.function`), R (a
+      callee consumes each composite with a float member, size-0 and blank ones included, and
+      requires the classifier to refuse exactly those in FP lanes, with every accepted fixed
+      candidate also run in its own signatures (`cand<j>`, `cand<j>v`); directions A (GCC calls a generated `Frame.function`), R (a
       recording stub), B (a generated caller calls GCC, with each by-reference pointer checked
       to be its copy slot, not the original) and C (a generated variadic function runs
-      `Frame.vaStart` twice, read by GCC with `va_arg` and `va_copy`); the acceptance
+      `Frame.vaStart` twice, checked against the captured entry registers, then read by GCC with
+      `va_arg` and `va_copy`), all predicted by the public variadic `classify`; the acceptance
       signatures `acc`, `accV1` and `accV2`; poisoned unspecified bits; `sp`'s alignment at
-      every stub and GCC-side entry; and the twelve mutations, each caught in every direction
-      it affects.
+      every stub and GCC-side entry; and the sixteen mutations (`resX7`, `saveX7`, `refusePadding`
+      and `zwUnionSkew` among them), each caught in every direction it affects.
     - `check_cfi.py` checks every generated function, with each call's writable ranges
-      (`--callee [FUNC:]SYM=BYTES[,OFF:LEN]...`, `--result`, `--names`).
+      (`--callee [FUNC:]SYM=BYTES[,OFF:LEN@LOC]...`, each range bound to the `x0`–`x8` register or
+      stack word that points to it; `--result`; `--names`), realigned frames included, with
+      `sp`-relative outgoing words, spills and reloads tracked and pre-indexed stores through
+      `x8` modelled.
     - Two library fixes the harness found: `isHomogeneous` no longer skips a zero-width
       bit-field in a union (GCC passes `union { int : 0; double d; }` in `x0`), and an unpacked
       bit-field whose width is an integer mode's and which starts at a multiple of it is laid
-      out as an ordinary field of that mode (`Layout.bitfieldAsField`), on both architectures.
+      out as an ordinary field of that mode (`Layout.bitfieldAsField`), on both architectures;
+      this is GCC's rule, not AAPCS64's or the psABI's.
     - CI: "AArch64: calls and varargs harness" (`quick 1 2`) on the arm job, and five seeds of
       2000 nightly with Ubuntu's AArch64 cross toolchain under QEMU.
   - **17.11: architecture parity** (#118, the x86-64 API, and branch `m17-parity-table`;
@@ -2428,7 +2434,8 @@ this library at `076f3f98` (the milestone-13 split):
 
 - **Two layout and classification fixes (milestone 17, step 17.9).** An unpacked bit-field whose
   width is 8, 16, 32, 64 or 128 bits and which starts at a multiple of its width is laid out as
-  an ordinary field of that integer mode, as GCC does (`Layout.bitfieldAsField`): it stays where
+  an ordinary field of that integer mode, as GCC does (`Layout.bitfieldAsField`; a GCC rule,
+  which neither AAPCS64 nor the psABI states, since `aligned` typedefs are a GNU extension): it stays where
   it is whatever its declared type's alignment, and its alignment is at least the mode's, under
   both `LayoutRules`. A layout changes only for a bit-field with a declared-type alignment
   (`typeAlign`) that differs from its width's; with `typeAlign = 0` nothing changes.

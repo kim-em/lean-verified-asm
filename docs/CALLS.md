@@ -710,24 +710,34 @@ checks every unwind row of every one, with each call's writable ranges (`gen.cfi
   lanes, and the candidates are found from the type (a floating-point member at any depth),
   not by the HFA detector under test. For each, `a64_oracle` (`harness.c`) replays the value
   into a GCC callee `void f(T, long)` from every possible location (none, FP lanes, general
-  registers or the stack, and by reference), with every other bit poisoned, and the sentinel
-  `long` must be recovered where the cursors put it; exactly one location must succeed. Each
-  refusal is reported with GCC's location, and only the accepted candidates go into
-  signatures.
+  registers or the stack, and by reference), with every other bit poisoned and the callee's
+  entry `sp` checked, and the sentinel `long` must be recovered where the cursors put it;
+  exactly one location must succeed. Size-0 candidates (`struct { float z[0]; }`) are replayed
+  too, from the location none, which the sentinel confirms. For a candidate with no value byte
+  (`struct { float z[0]; unsigned : 1; }`) the sentinel alone decides: exactly one advance of
+  the general-purpose cursor must succeed, and it must be the classifier's (none means GCC
+  uses no general-purpose register, which must be a refusal). Each refusal is reported with
+  GCC's location. The accepted candidates go into random signatures, and each fixed candidate
+  the classifier accepts also runs in a fixed signature of its own, as a named and as an
+  unnamed argument (`cand<j>` and `cand<j>v`).
 - **A**, GCC calls a generated callee: `gen_a<k>`, from `FrameConfig.ofSignature`, stores each
   argument from its predicted location (a register, a stack slot through the CFA, or a
   by-reference pointer's copy) to a buffer the C side checks, and builds the result (through
   `x8`, kept in `x19` across the helper call of a non-leaf). **R**, the prediction-only variant:
-  GCC calls the recording stub `a64_rec`.
+  GCC calls the recording stub `a64_rec`, which returns an indirect result through the
+  predicted register.
 - **B**, a generated caller calls GCC: `gen_b<k>`, with an outgoing area, a slot for each
   by-reference copy and one for the `x8` buffer, calls a GCC function through `a64_bstub`, which
   records the registers and the stack area before any C runs. The GCC function checks every
   parameter, named ones directly and unnamed ones with `va_arg(ap, T)`, and, for each
   by-reference one, that the incoming pointer is its copy slot in `gen_b<k>`'s frame holding the
   value, not the original's address; the original is checked unchanged afterwards.
-- **C**, GCC calls a generated variadic callee: `gen_c<k>`, from `FrameConfig.ofSignature`, runs
-  `Frame.vaStart` twice and passes both lists to GCC code that reads every unnamed argument from
-  each, and from a `va_copy` of the second.
+- **C**, GCC calls a generated variadic callee through a capturing stub: `gen_c<k>`, from
+  `FrameConfig.ofSignature`, runs `Frame.vaStart` twice. Before any `va_arg`, both lists are
+  checked against the captured entry registers and `sp` (`x_NGRN`–`x7` in the general-purpose
+  save area, `__stack`, `__gr_offs` and `__vr_offs`); then GCC code reads every unnamed
+  argument from each, and from a `va_copy` of the second. The last named parameter always has a
+  type that default promotion leaves unchanged, as `va_start` requires.
 - **The acceptance signatures** `acc`, `accV1` and `accV2` have a mixed integer and float
   composite in `x0`, an `__int128` at the odd NGRN 1 (rounded up to `x2`–`x3`), a 25-byte
   composite passed by reference and a 24-byte result through `x8`; `acc` also has a named
@@ -736,6 +746,9 @@ checks every unwind row of every one, with each call's writable ranges (`gen.cfi
   `x0`–`x7` and put one argument on the stack (`stackOffset = 8`), followed by unnamed stack
   arguments. The generator checks with `classify` that each still has these properties. HFAs
   wait for milestone 18.
+- **The predictions** are the public `classify`'s result on the real signature, variadic with
+  its unnamed suffix; the harness builds a layout of its own only for the mutations that
+  change it.
 - **Checks in every direction:** narrow values have exactly their unspecified bits poisoned
   (for `_Bool`, bits 8–63); `sp`'s alignment is checked at every stub and GCC-side entry (QEMU
   never faults on a misaligned `sp`, so nothing is skipped under QEMU); `_Unwind_Backtrace`
@@ -745,15 +758,28 @@ checks every unwind row of every one, with each call's writable ranges (`gen.cfi
   `noPair` (no even-pair rounding), `grOffs` (`__gr_offs` off by 8), `x8ToX0`, `naturalAlign`
   (the alignment for the natural alignment), `emptySlot`, `hfaDropZero`, `hfaCountZero`,
   `hfaUnpadded` (three wrong HFA detectors), `noCopy` (a by-reference argument passed as the
-  original's address, named and unnamed) and `spSkew` (every call with `sp` 8 bytes low).
+  original's address, named and unnamed), `spSkew` (every call with `sp` 8 bytes low, caught in
+  A, B, C, the variadic callee's entry and the oracle's replay), `resX7` (only the indirect
+  result's pointer moved, to `x7`), `saveX7` (`x7`'s word of the general-purpose save area
+  overwritten after the prologue), `refusePadding` (float composites with no value byte
+  refused) and `zwUnionSkew` (a union with a zero-width bit-field predicted one doubleword too
+  large).
 
-`check_cfi.py`'s options for calls: `--callee [FUNC:]SYM=BYTES[,OFF:LEN]...` gives a callee's
-stack arguments and the ranges, relative to `sp` at the call, it may write (an `x8` result
-buffer, a by-reference copy), for every function or only for FUNC; every frame address passed
-in `x0`–`x8` or a stack argument must start a declared range. `--result FUNC=BYTES` says that
-FUNC's `x8` points at a result buffer outside its frame. `--names FILE` gives the exact set of
-functions, and `--args-file FILE` reads options from a file. In a realigned frame, frame
-addresses passed in stack-argument words are not checked; register arguments are.
+`check_cfi.py`'s options for calls: `--callee [FUNC:]SYM=BYTES[,OFF:LEN@LOC]...` gives a
+callee's stack arguments and the ranges, relative to `sp` at the call, it may write (an `x8`
+result buffer, a by-reference copy), for every function or only for FUNC. Each range is bound
+to the argument location that points to it, `LOC`: `x0`–`x8`, or `s<k>` for the stack-argument
+word at `sp + k`; `LEN` is what the callee may write through it. At such a call, each range's
+location must hold its start, and every frame address passed in `x0`–`x8` or in a
+stack-argument word must be the start of a range bound to that location, so a pointer
+redirected to another range is caught. Across the call, the words overlapping a range, and the
+words at or above the CFA, are forgotten. In a realigned frame, where `sp` is known only as an
+interval, the outgoing words, spills and reloads are tracked by their exact offset from `sp`,
+so the same checks apply there. A pre-indexed access through the result pointer
+(`str x1, [x8, #-8]!`) moves the tracked `x8`. `--result FUNC=BYTES` says that FUNC's `x8`
+points at a result buffer outside its frame, and a store through it at a constant offset
+inside the buffer forgets only the words above the CFA. `--names FILE` gives the exact set of
+functions, and `--args-file FILE` reads options from a file.
 `CALLS_HARNESS_DIR=dir` (empty or new) keeps the generated files.
 
 ## Not covered
