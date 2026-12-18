@@ -22,19 +22,22 @@ The arms share three encoders, and each is proved once, for any descriptor:
 * **`single`** (`single_inverse`), by the address's form, against the decoder's `singleOp`
   (hypothesis `hop`, which each arm proves by unfolding `singleOp` at its `size` and `opc`):
   - *unsigned offset* (`single_unsigned`, `decodeNat_singleUnsigned`): a literal multiple of
-    the access size (`toNat_div_mul`), `:lo12:sym + k` at any access size (`apply_ldstLo12`,
-    `ldstLo12_pcrel`), or `:got_lo12:s`, which the encoder takes only at `size` 3
-    (`apply_ld64GotLo12`);
+    the access size (`toNat_div_mul`), `:lo12:sym + k` at all four access sizes
+    (`apply_ldstLo12`, `ldstLo12_pcrel`), or `:got_lo12:s`, which the encoder takes only in a
+    64-bit `ldr` (`size` 3 and `opc` 1; not in `str` or `prfm`, though their `size` is 3 too;
+    `apply_ld64GotLo12`);
   - *pre- and post-index* (`single_index`, `decodeNat_singleOther`): the 9-bit signed offset,
     and the writeback check: the encoder's `checkWriteback` passing gives the decoder's
     `writebackOk` (`writebackOk_of_check`), and `prfm`, which the decoder refuses with
     writeback, is encoded with `writeback := false`;
   - *register offset* (`single_reg`): the index register's width from its extend, and the `S`
-    bit (`sBit_bind_ok`: 1 for a byte access's shift 0, which `memExtendAmount` reads back).
+    bit (`sBitOf`, the encoder's choice, 1 for a byte access's shift 0, which
+    `memExtendAmount` reads back by `memExtendAmount_sBitOf`; `sBitOf_bind` puts the
+    encoder's term in that form).
 * **`unscaled`** (`unscaled_inverse`), against `unscaledOp`.
-* **`pair`** (`pair_inverse`), against the decoder's `pair` with its last `match` as `pairOp`
-  (`pair_eq`): the offset scaled by the register size, a pair load into one register twice
-  refused by both sides, and writeback as for `single`.
+* **`pair`** (`pair_inverse`), against the decoder's `pairOp`: the offset scaled by the
+  memory element size (4 bytes for `ldpsw`, which loads 32-bit elements into X registers),
+  a pair load into one register twice refused by both sides, and writeback as for `single`.
 
 The literal loads (`ldr`, `ldrsw` of a `.lit`) are refused by the encoder: their statements
 hold vacuously.
@@ -100,19 +103,37 @@ theorem writebackOk_of_check {mn : String} {b : RegOrSp .W64} {regs : List (Opti
         exact absurd h.1 (by cases x <;> decide)
   · rfl
 
-/-- The `S` bit the encoder writes for a register offset's shift, read back. -/
-theorem sBit_bind_ok {size : Nat} {amount : MemExtendAmount} {e : EncodeError}
-    {g : Nat → Fragment RelocKind} {f : Fragment RelocKind} (hsz : size < 4)
-    (h : (if memExtendAmountNum amount = 0 then
+/-- The `S` bit of a register offset's shift, as the encoder chooses it (`single`): 1 for a
+byte access's shift 0, 0 for any other shift 0, 1 for a shift of the access size, and otherwise
+the error `e`. -/
+def sBitOf (size : Nat) (amount : MemExtendAmount) (e : EncodeError) : Except EncodeError Nat :=
+  if memExtendAmountNum amount = 0 then pure (if size = 0 then 1 else 0)
+  else if memExtendAmountNum amount = size then pure 1 else throw e
+
+/-- The `S` bit the encoder chooses is a bit, and the decoder's `memExtendAmount` reads the
+shift back from it. -/
+theorem memExtendAmount_sBitOf {size sBit : Nat} {amount : MemExtendAmount} {e : EncodeError}
+    (hsz : size < 4) (h : sBitOf size amount e = .ok sBit) :
+    sBit < 2 ∧ memExtendAmount size sBit = some amount := by
+  rcases size with _ | _ | _ | _ | _ <;> cases amount <;>
+    simp [sBitOf, memExtendAmountNum, memExtendAmount, pure, Except.pure, throw, throwThe,
+      MonadExceptOf.throw] at h ⊢ <;>
+    first | omega | (subst h; decide)
+
+/-- `single`'s register-offset tail as `sBitOf` and a bind. The `do` block inlines `sBitOf`'s
+`if` and distributes the bind over its branches; this is the one lemma that depends on that
+shape. -/
+theorem sBitOf_bind {size : Nat} {amount : MemExtendAmount} {e : EncodeError}
+    {g : Nat → Fragment RelocKind} :
+    (if memExtendAmountNum amount = 0 then
         ((pure (if size = 0 then 1 else 0) : Except EncodeError Nat) >>= fun sBit => pure (g sBit))
       else if memExtendAmountNum amount = size then
         ((pure 1 : Except EncodeError Nat) >>= fun sBit => pure (g sBit))
-      else ((throw e : Except EncodeError Nat) >>= fun sBit => pure (g sBit))) = .ok f) :
-    ∃ sBit, sBit < 2 ∧ memExtendAmount size sBit = some amount ∧ g sBit = f := by
-  rcases size with _ | _ | _ | _ | _ <;> cases amount <;>
-    simp [memExtendAmountNum, memExtendAmount, bind, Except.bind, pure, Except.pure, throw,
-      throwThe, MonadExceptOf.throw] at h ⊢ <;>
-    first | omega | exact ⟨_, by decide, by decide, h⟩
+      else ((throw e : Except EncodeError Nat) >>= fun sBit => pure (g sBit))) =
+    (sBitOf size amount e >>= fun sBit => pure (g sBit)) := by
+  unfold sBitOf; split
+  · rfl
+  · split <;> rfl
 
 /-- A check under a condition (`if c then require b e`, then the rest): `b` holds if `c` does,
 and the rest succeeds. -/
@@ -219,7 +240,11 @@ theorem single_reg {s : Single} {b : RegOrSp .W64} {r : RegOrZrW} {x : MemExtend
     obtain ⟨hw, h⟩ := h
     simp only [Bool.false_eq_true, ↓reduceIte] at hw
     subst hw
-    obtain ⟨sBit, hs1, hsa, rfl⟩ := sBit_bind_ok hsz h
+    rw [sBitOf_bind, bind_eq_ok] at h
+    obtain ⟨sBit, hsb, h⟩ := h
+    rw [pure_eq_ok] at h
+    subst h
+    obtain ⟨hs1, hsa⟩ := memExtendAmount_sBitOf hsz hsb
     rw [resolveWith_word] at hr; cases hr
     rw [decodeBytes_le (by simp only [Single.base, memExtendNum]; word_lt),
       decodeNat_singleOther (by simp only [Single.base, memExtendNum]; word_fields)]
@@ -262,28 +287,6 @@ theorem unscaled_inverse {s : Single} {a : UnscaledAddrExpr}
   word_fields
   simp_all [sp_spNum]
 
-/-- The pair the decoder builds from `opc` and `L` (the last `match` of
-`AArch64Asm.Decode.pair`). -/
-def pairOp (opc l rt rt2 : Nat) (a : AddrExpr) : Option Instr :=
-  match opc, l with
-  | 0, 0 => some ⟨.W32, .STP (zr .W32 rt) (zr .W32 rt2) a⟩
-  | 0, _ => some ⟨.W32, .LDP (zr .W32 rt) (zr .W32 rt2) a⟩
-  | 2, 0 => some ⟨.W64, .STP (zr .W64 rt) (zr .W64 rt2) a⟩
-  | 2, _ => some ⟨.W64, .LDP (zr .W64 rt) (zr .W64 rt2) a⟩
-  | 1, 1 => some ⟨.W64, .LDPSW (zr .W64 rt) (zr .W64 rt2) a⟩
-  | _, _ => none
-
-/-- `AArch64Asm.Decode.pair` with its last `match` as `pairOp`. -/
-theorem pair_eq (x : Nat) : AArch64Asm.Decode.pair x =
-    (guard (field x 23 2 ≠ 0 ∧ (field x 22 1 = 1 → field x 0 5 ≠ field x 10 5) ∧
-        (field x 23 2 = 2 || writebackOk (field x 5 5) [field x 0 5, field x 10 5])) >>= fun _ =>
-      pairOp (field x 30 2) (field x 22 1) (field x 0 5) (field x 10 5)
-        ⟨sp .W64 (field x 5 5), .imm ⟨imm (sext (field x 15 7) 7 *
-          2 ^ (if field x 30 2 = 2 then 3 else 2)),
-          if field x 23 2 = 1 then some .Post
-          else if field x 23 2 = 3 then some .Pre else none⟩⟩) :=
-  rfl
-
 /-- `pair`: the decoder gives back the instruction `mk` of the normalised address, given that
 `pairOp` builds `mk` (`hop`), the scale is the decoder's (`hsc`) and the transferred registers
 are the writeback check's (`hr1`, `hr2`). -/
@@ -319,7 +322,7 @@ theorem pair_inverse {mn : String} {opc l scale rt rt2 : Nat} {r1 r2 : Option XR
     all_goals
       rw [resolveWith_word] at hr; cases hr
       rw [decodeBytes_le (by word_lt), decodeNat_pair (by word_fields)]
-      simp only [pair_eq, normPairAddr, fold_of_constOf hv]
+      simp only [AArch64Asm.Decode.pair, normPairAddr, fold_of_constOf hv]
       word_fields
       rw [← hsc, hsx, sp_spNum, guard, ite_eq_left (by
         refine ⟨trivial, hne', ?_⟩
