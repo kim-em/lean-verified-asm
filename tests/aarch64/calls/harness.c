@@ -16,7 +16,10 @@
  * cursors imply next; once with each of two values that differ in every meaningful bit. A
  * location succeeds when the callee recovers both `a` and `s` both times. Exactly one must
  * succeed, and it must be what the classifier predicted: a refusal (floating point) exactly
- * where GCC consumes FP lanes, and otherwise the same registers or reference.
+ * where GCC consumes FP lanes, and otherwise the same registers or reference. A candidate of
+ * nonzero size with no value byte is recovered from every location, so for it only the
+ * sentinel decides: exactly one GP advance (0 for FP lanes, n for GP, 1 by reference) must
+ * succeed. Every replay checks the callee's entry sp is 16-byte aligned (a64_replay_sp).
  */
 #define _GNU_SOURCE
 #include "harness.h"

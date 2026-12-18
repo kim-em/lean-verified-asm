@@ -22,12 +22,15 @@ flexible array members, empty structures, `packed`, whole-aggregate and member a
 `_Alignof`, `offsetof`, the bits of each named bit-field).
 
 **The oracle.** Every generated composite with a floating-point member, at any depth (counted
-from the type, not by the HFA detector), is a candidate, unless it has no value byte (every byte
-padding: a callee then reads it the same from a register as by reference). The C runtime (`a64_oracle`,
+from the type, not by the HFA detector), is a candidate. The C runtime (`a64_oracle`,
 `tests/aarch64/calls/harness.c`) finds by replay which location a GCC callee `void f(T, long)`
 consumes it from, and requires exactly one, and the classifier's prediction there: a refusal
-exactly where GCC consumes FP lanes. Only the accepted candidates go into signatures, where they
-run in every direction; the refusals are reported with GCC's location.
+exactly where GCC consumes FP lanes. For a candidate with no value byte (size 0, or all
+padding) the sentinel alone decides, by how far GCC advances the GP cursor. Only the accepted
+candidates go into signatures, where they run in every direction (the fixed ones in fixed
+signatures, `cand<j>` and `cand<j>v`); the refusals are reported with GCC's location. The
+classification is the public `classify` of the real signature and unnamed suffix (but under a
+mutation that changes it).
 
 **The directions,** for every signature (random ones, the boundary ones and the acceptance ones):
 * **A**: GCC calls `gen_a<k>`, a `Frame.function` (from `FrameConfig.ofSignature`) whose body
