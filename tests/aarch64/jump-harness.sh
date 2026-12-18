@@ -28,8 +28,9 @@
 # failure: every index of a bounds-checked switch in range, 18 fixed ones out of range (n,
 # negative, and 64-bit indices whose low 32 bits are in range) and 16 random ones, and every
 # index of an unchecked one with each NZCV value, each result equal to GCC's switch, and x1-x29
-# outside the switch's index and scratch registers, x30, sp and (unchecked) NZCV unchanged. The
-# driver's tallies, read as numbers, must match the inventory: the calls in and out of range,
+# outside the switch's index and scratch registers, x30, sp, d8-d15 and (unchecked) NZCV
+# unchanged. The driver's tallies, read as numbers, must match the inventory: the calls in and
+# out of range,
 # at least 8 negative and 6 32-bit-aliasing indices and the index n for a checked switch, every
 # NZCV value entered with, and the registers changed exactly x0 and the index and scratch
 # registers. The driver's table must be the inventory's, and the inventory must hold exactly the
@@ -49,7 +50,8 @@
 #
 # Each check is shown to fail: the mutants (mut/: a switch broken one way, after its pristine
 # twin, the same switch, which must complete all its calls and checks without a failure) must
-# fail with exactly the classes listed below; the Bti.on program without its pads (sw-nopads.s,
+# complete their calls and fail with exactly the classes, the number of failing checks and the
+# first failing index listed below; the Bti.on program without its pads (sw-nopads.s,
 # which checkLandingPads refuses) and the Bti.on output checked as Bti.off must fail jump_check.py
 # at every entry, and an entry moved 4 bytes or out of its function at that entry only; a run of
 # all but the last switch must give a complete, clean report of the shortened inventory and fail
@@ -233,7 +235,7 @@ xrun() {
 
 # The counts the driver must report for inventory $1, from this script's own formula: a checked
 # switch of n entries makes n + 34 calls, an unchecked one 16 n; each call checks x0, every one of
-# x1-x29 but the index and scratch registers, sp, x30, and for an unchecked switch NZCV.
+# x1-x29 but the index and scratch registers, sp, x30, d8-d15, and for an unchecked switch NZCV.
 expect() {
   awk '
   function get(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
@@ -242,7 +244,7 @@ expect() {
     r = 29; i = get("idx") + 0; t = get("tmp") + 0
     if (i >= 1 && i <= 29) r--
     if (t >= 1 && t <= 29) r--
-    S++; C += c; X += c * (1 + r + 2 + (chk ? 0 : 1)) }
+    S++; C += c; X += c * (1 + r + 2 + 8 + (chk ? 0 : 1)) }
   END { printf "%d switches, %d calls, %d checks", S, C, X }' "$1"
 }
 report_ok() { [ "$(tail -n 1 "$1")" = "jump: $2, 0 failures" ]; }
@@ -329,7 +331,8 @@ nsw=$(wc -l < "$inv")
 cdriver "$out" || { bad "the driver does not build"; exit 1; }
 
 # The switches, under each BTI mode and code model.
-nrun=0; nchk=0
+nent=$(awk '{ s += substr($3, 3) } END { print s }' "$inv")
+nrun=0; nchk=0; nread=0
 for bti in off on; do
   asm "$out/sw-$bti" || { bad "sw-$bti.s does not assemble"; continue; }
   for cm in nonpic pie pic; do
@@ -352,12 +355,17 @@ for bti in off on; do
     fi
     tallies "$inv" "$e.log" > "$e.tallies" || { bad "sw-$bti ($cm): the tallies:"; head -10 "$e.tallies"; }
     if python3 -I "$check" tables "${o[0]}" "$inv" $bti objdump > "$e.check" 2>&1; then
-      nchk=$((nchk + 1)); sed 's/^/  /' "$e.check"
+      sed 's/^/  /' "$e.check"
+      # The entries it read, and (Bti.on) found bti j at, must be every one of the inventory's.
+      ne=$(sed -n -E 's/.* ([0-9]+) tables, ([0-9]+) entries .*/\1 \2/p' "$e.check")
+      np=$(sed -n -E 's/.*; ([0-9]+) of them bti j .*/\1/p' "$e.check")
+      if [ "$ne" = "$nsw $nent" ] && [ "$np" -eq "$([ $bti = on ] && echo "$nent" || echo 0)" ]; then
+        nchk=$((nchk + 1)); nread=$((nread + ${ne#* }))
+      else bad "jump_check.py ($bti) on ${o[0]} read '$ne' tables and entries ($np bti j), expected $nsw $nent"; fi
     else bad "jump_check.py ($bti) on ${o[0]}:"; head -10 "$e.check"; fi
   done
 done
 pie=$out/sw-on-pie
-nent=$(awk '{ s += substr($3, 3) } END { print s }' "$inv")
 
 # jump_check.py fails when it should: the program without pads (refused by checkLandingPads)
 # and the Bti.on output checked as Bti.off, at every entry and only that; one entry 4 bytes on
@@ -436,10 +444,20 @@ done
 
 [ $fail -eq "$f0" ] && echo "driver self-tests: a run of $last switches is complete and fails the full counts and tallies; 4 edited tallies, 8 edited inventories and 2 bad function tables are refused"
 
-# The mutants (A64JumpHarness.mutants) and the classes of failure each must cause, exactly.
-declare -A mclass
+# The mutants (A64JumpHarness.mutants, each on the switch x3/x9 [100, 101, hole, 103, 104],
+# default 105), the classes of failure each must cause, exactly, the number of failing checks and
+# the index of the first: entry 0 and 1 swapped (indices 0 and 1); the bound 4 (index 4); b.hs to
+# case 0 (the 34 indices out of range, from 5); case 3's value 102 (index 3); x5 written before
+# the br (the 5 calls in range); NZCV written in an unchecked dispatch (cmp sets 0b0010: the 75
+# of 80 calls entering with another value); sp moved in case 1 (index 1); d9 zeroed in case 3
+# (index 3).
+declare -A mclass mfails mfirst
 mclass=([entry-swap]="value" [bound-low]="value" [bhs-case0]="value" [case-value]="value"
-  [extra-reg]="reg" [nzcv]="nzcv" [sp]="sp")
+  [extra-reg]="reg" [nzcv]="nzcv" [sp]="sp" [simd]="simd")
+mfails=([entry-swap]=2 [bound-low]=1 [bhs-case0]=34 [case-value]=1 [extra-reg]=5 [nzcv]=75 [sp]=1
+  [simd]=1)
+mfirst=([entry-swap]=0 [bound-low]=0x4 [bhs-case0]=0x5 [case-value]=0x3 [extra-reg]=0 [nzcv]=0 [sp]=0x1
+  [simd]=0x3)
 m=$out/mut
 nm=0
 if cdriver "$m" && asm "$m/sw" && outs=$(link "$m" sw pie); then
@@ -462,8 +480,10 @@ if cdriver "$m" && asm "$m/sw" && outs=$(link "$m" sw pie); then
     grep -qx "done sw $((k - 1)) $c failed=0" "$m/run.log" ||
       bad "the twin of mutant $name did not complete with $c and no failure"
     grep -q "^FAIL sw $((k - 1)) " "$m/run.log" && bad "the twin of mutant $name fails"
-    grep -qE "^done sw $k $c failed=[1-9][0-9]*$" "$m/run.log" ||
-      bad "mutant $name did not complete with $c and a failure: $(grep "^done sw $k " "$m/run.log")"
+    grep -qx "done sw $k $c failed=${mfails[$name]}" "$m/run.log" ||
+      bad "mutant $name did not complete with $c and ${mfails[$name]} failures: $(grep "^done sw $k " "$m/run.log")"
+    grep -m 1 -E "^FAIL sw $k call " "$m/run.log" | grep -qE "^FAIL sw $k call [0-9]+ x=${mfirst[$name]} " ||
+      bad "mutant $name: the first failure is not at index ${mfirst[$name]}: $(grep -m 1 -E "^FAIL sw $k " "$m/run.log")"
     got=$(grep -E "^FAIL sw $k call " "$m/run.log" | sed -E 's/^[^[]*\[([a-z0-9-]+)\].*/\1/' | sort -u | tr '\n' ' ' | sed 's/ $//')
     [ "$got" = "${mclass[$name]}" ] || bad "mutant $name: the driver reports [$got], expected [${mclass[$name]}]"
     nm=$((nm + 1))
@@ -530,7 +550,7 @@ else bad "the edge program does not build"; fi
 if [ $fail -eq 0 ]; then
   echo "a64-jump: ok ($mode, seed $seed: $nsw switches ($count random) in $nrun linked programs (Bti.off" \
     "and Bti.on; -no-pie, -pie and a -shared library from a -pie), each report exact, $nchk ELF table checks" \
-    "($nent entries each), no TEXTREL; the edge entries at 2^31 - 4 and -2^31 linked and run and 4" \
+    "($nread entries read), no TEXTREL; the edge entries at 2^31 - 4 and -2^31 linked and run and 4" \
     "bytes past refused by ld in $nedge links; $nm mutants and every self-test failing as expected)"
 fi
 exit $fail

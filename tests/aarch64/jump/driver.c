@@ -10,14 +10,15 @@
  *   driver SEED [N]   run the first N switches (all by default)
  *   driver --table    print the table, one line per switch, in the inventory's format
  *
- * Every call goes through jh_call (trampoline.S) with fresh random values in x1-x29 and the
- * index in x0, and is checked against GCC's switch:
+ * Every call goes through jh_call (trampoline.S) with fresh random values in x1-x29 and
+ * d8-d15 and the index in x0, and is checked against GCC's switch:
  *   [value]  x0 is not c_sw<k>(index);
  *   [reg]    a register of x1-x29 other than the switch's index and scratch registers changed;
  *   [nzcv]   NZCV changed, for an unchecked dispatch (Jump.table keeps it; the checked one
  *            declares it);
  *   [sp]     sp moved;
- *   [x30]    x30 is not the call's return address.
+ *   [x30]    x30 is not the call's return address;
+ *   [simd]   d8-d15 (the callee-saved halves of v8-v15, entered with random values) changed.
  * A bounds-checked switch of n entries is called at every index in [0, n), at 18 fixed
  * indices out of range (n, n + 1, n + 2, 2n + 1, 2^31 - 1, 2^31, 2^32 - 1, 2^32,
  * 2^32 + n - 1, INT64_MAX, -1, -2, -n, -2^31, -2^32, -2^32 + n - 1, INT64_MIN and
@@ -47,7 +48,7 @@ struct jh_sw { int k, checked; long n; int idx, tmp; };
 struct jh_fn { long (*lx)(long); long (*c)(long); };
 extern const struct jh_fn jh_fns[];
 extern const int jh_nfns;
-extern uint64_t jh_in[34], jh_out[34];
+extern uint64_t jh_in[42], jh_out[42];
 void jh_call(long (*fn)(long));
 
 static uint64_t rs;
@@ -56,8 +57,8 @@ static uint64_t rnd(void) {
   return rs;
 }
 
-enum { C_VALUE, C_REG, C_NZCV, C_SP, C_X30, NCLASS };
-static const char *const cname[NCLASS] = {"value", "reg", "nzcv", "sp", "x30"};
+enum { C_VALUE, C_REG, C_NZCV, C_SP, C_X30, C_SIMD, NCLASS };
+static const char *const cname[NCLASS] = {"value", "reg", "nzcv", "sp", "x30", "simd"};
 
 struct st { long calls, checks, failed, inrange, oob, neg, alias32, atn; unsigned nzcvin;
   uint32_t changed; int seen[NCLASS]; };
@@ -74,6 +75,7 @@ static void one(const struct jh_sw *w, const struct jh_fn *f, struct st *s, long
   jh_in[0] = (uint64_t)x;
   for (int r = 1; r < 30; r++) jh_in[r] = rnd();
   jh_in[30] = (uint64_t)nzcv << 28;
+  for (int r = 34; r < 42; r++) jh_in[r] = rnd();
   jh_call(f->lx);
   s->nzcvin |= 1u << nzcv;
   if (x >= 0 && x < w->n) s->inrange++;
@@ -113,6 +115,13 @@ static void one(const struct jh_sw *w, const struct jh_fn *f, struct st *s, long
   if (jh_out[32] != jh_out[33]) {
     snprintf(msg, sizeof msg, "x30 = %#" PRIx64 ", not the return address %#" PRIx64, jh_out[32], jh_out[33]);
     fail(s, w->k, call, x, C_X30, msg);
+  }
+  for (int r = 34; r < 42; r++) {
+    s->checks++;
+    if (jh_out[r] != jh_in[r]) {
+      snprintf(msg, sizeof msg, "d%d changed from %#" PRIx64 " to %#" PRIx64, r - 26, jh_in[r], jh_out[r]);
+      fail(s, w->k, call, x, C_SIMD, msg);
+    }
   }
 }
 

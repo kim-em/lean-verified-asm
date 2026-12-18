@@ -7,9 +7,10 @@
  * void jh_call(void *fn): loads x0-x29 from jh_in[0..29] and NZCV from jh_in[30] (bits 31:28),
  * calls fn with blr x30, and stores x0-x29 into jh_out[0..29], NZCV into jh_out[30], the
  * callee's sp change (sp at its return minus sp at the call) into jh_out[31], x30 at the return
- * into jh_out[32] and the call's return address into jh_out[33]. Every register a
- * switch may not write is then compared by driver.c. x19-x30 and sp are saved in jh_save, not on
- * the stack, so that a callee returning with sp moved is reported rather than fatal; sp is
+ * into jh_out[32], the call's return address into jh_out[33], and d8-d15 (the callee-saved
+ * halves of v8-v15, entered with jh_in[34..41]) into jh_out[34..41]. Every register a switch may
+ * not write is then compared by driver.c. x19-x30, d8-d15 and sp are saved in jh_save, not on the
+ * stack, so that a callee returning with sp moved is reported rather than fatal; they are
  * restored from there.
  */
 	.text
@@ -27,8 +28,16 @@ jh_call:
 	stp x29, x30, [x9, #80]
 	mov x10, sp
 	stp x10, x0, [x9, #96]
+	stp d8, d9, [x9, #112]
+	stp d10, d11, [x9, #128]
+	stp d12, d13, [x9, #144]
+	stp d14, d15, [x9, #160]
 	adrp x0, jh_in
 	add x0, x0, :lo12:jh_in
+	ldp d8, d9, [x0, #272]
+	ldp d10, d11, [x0, #288]
+	ldp d12, d13, [x0, #304]
+	ldp d14, d15, [x0, #320]
 	ldr x1, [x0, #240]
 	msr nzcv, x1
 	ldr x30, [x9, #104]
@@ -73,6 +82,10 @@ jh_call:
 	str x30, [x0, #256]
 	adr x1, 1b
 	str x1, [x0, #264]
+	stp d8, d9, [x0, #272]
+	stp d10, d11, [x0, #288]
+	stp d12, d13, [x0, #304]
+	stp d14, d15, [x0, #320]
 	ldr x1, [sp], #16
 	str x1, [x0]
 	mov x1, sp
@@ -82,6 +95,10 @@ jh_call:
 	sub x1, x1, x2
 	str x1, [x0, #248]
 	mov sp, x2
+	ldp d8, d9, [x9, #112]
+	ldp d10, d11, [x9, #128]
+	ldp d12, d13, [x9, #144]
+	ldp d14, d15, [x9, #160]
 	ldp x19, x20, [x9, #0]
 	ldp x21, x22, [x9, #16]
 	ldp x23, x24, [x9, #32]
@@ -96,18 +113,18 @@ jh_call:
 	.globl jh_in
 	.hidden jh_in
 	.type jh_in, %object
-	.size jh_in, 272
+	.size jh_in, 336
 jh_in:
-	.zero 272
+	.zero 336
 	.globl jh_out
 	.hidden jh_out
 	.type jh_out, %object
-	.size jh_out, 272
+	.size jh_out, 336
 jh_out:
-	.zero 272
+	.zero 336
 	.type jh_save, %object
-	.size jh_save, 112
+	.size jh_save, 176
 jh_save:
-	.zero 112
+	.zero 176
 
 	.section .note.GNU-stack,"",@progbits
