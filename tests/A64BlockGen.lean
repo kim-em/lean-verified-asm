@@ -11,8 +11,10 @@ import AArch64Asm.Interface
 `a64-blocks-gen MODE SEED OUTDIR` (milestone 19, step 19.6; `tests/aarch64/blocks/run.sh`)
 writes, in `OUTDIR`:
 
-* `blocks.s`: the functions `blk0`, `blk1`, ..., each one `Block.copy` or `Block.set` fragment
-  followed by `ret`, each checked as a program of its own (`AArch64Asm.emit`, PIE);
+* `blocks.s`: the functions `blk0`, `blk1`, ..., each the code of the fragment `Block.copy` or
+  `Block.set` returns followed by `ret`, each checked as a program of its own (`AArch64Asm.emit`,
+  PIE), and `blocks_sizes`, their sizes; the inventory and the table record the fragment's
+  declared clobbers, which the driver and the model check;
 * `blocks_cases.h`: the table the C driver `tests/aarch64/blocks/driver.c` runs;
 * `blocks.txt`: the inventory, one line per function, which `run.sh` checks for coverage and
   from which it computes the number of checks the driver must report, and which
@@ -36,8 +38,9 @@ displacements at each addressing form's ends and beyond (`disp`, `loop-disp`), `
 (`sp`), one base register for both operands (`same-base`), a fill register that is the
 destination base (`fill-is-base`, in the driver's low arena at a fixed address, fill 0 or `0xff`),
 equal data registers when no pair is moved (`data-equal`), every kind of fill (`fill`), aligned
-accesses only (`aligned`), large loops (`loop-big`) and the default threshold's two sides
-(`threshold`).
+accesses only (`aligned`), large loops (`loop-big`), the default threshold's two sides
+(`threshold`), and the scaled halfword and word forms' last offsets and the first beyond them
+(`scaled`, with the addressing each must use, `want=`). `run.sh` pins every directed input tuple.
 
 Registers are `x0`–`x29` (the driver sets them all; `x30` holds the return address), numbered as
 in the driver; `sp` is 31.
@@ -112,6 +115,9 @@ structure Case where
   tag : String
   /-- A mutant's name and its code (the mutants only). -/
   mutant : Option (String × Code) := none
+  /-- What `check_blocks.py` must see of the addressing: `direct` (no instruction sets up a
+  base) or `setup` (the `scaled` family only). -/
+  want : String := ""
   deriving Inhabited
 
 def Case.n : Case → Nat
@@ -419,9 +425,23 @@ def thresholdFamily : List Case :=
         n, dst := x .X1, fill := .imm 0x11, addr := some .X11,
         count := some .X12 } 2112 0x11]
 
+/-- The scaled halfword and word forms' last offset and the first beyond it (8190 and 8192,
+16380 and 16384): a copy (both operands at the displacement) and a set of one access of that
+width, unrolled. In range the access is direct; beyond it the base is set up (`want`). -/
+def scaledFamily : List Case :=
+  ([(2, 8190, "direct"), (2, 8192, "setup"), (4, 16380, "direct"), (4, 16384, "setup")] :
+      List (Nat × Int × String)).flatMap fun (n, d, want) =>
+    [{ copyCase "scaled" {
+          n, src := x .X0 d, dst := x .X1 d, addr := some (.X11, .X12)
+          loopThreshold := maxUnrolled + 1 } 64 2112 with want },
+     { setCase "scaled" {
+          n, dst := x .X2 d, fill := .imm 0x5a, addr := some .X11
+          loopThreshold := maxUnrolled + 1 } 2112 0x5a with want }]
+
 def directed : List Case :=
   dispFamily ++ loopDispFamily ++ spFamily ++ sameBaseFamily ++ fillIsBaseFamily ++
-    dataEqualFamily ++ fillFamily ++ alignedFamily ++ loopBigFamily ++ thresholdFamily
+    dataEqualFamily ++ fillFamily ++ alignedFamily ++ loopBigFamily ++ thresholdFamily ++
+    scaledFamily
 
 /-! ## The mutants
 
@@ -488,26 +508,27 @@ def Case.errors (c : Case) : List String :=
   | .copy a => a.errors
   | .set a => a.errors
 
-def Case.code (c : Case) : Code :=
-  match c.mutant, c.op with
-  | some (_, code), _ => code
-  | none, .copy a => a.prog
-  | none, .set a => a.prog
+/-- The fragment the checked constructor returns: `Block.copy` or `Block.set`. The harness runs
+its code (or, for a mutant, the mutated code) and checks its declared clobbers. -/
+def Case.frag (c : Case) : Except String Fragment :=
+  match c.op with
+  | .copy a => Block.copy a
+  | .set a => Block.set a
 
-def Case.usedScratch : Case → List XReg
-  | { op := .copy a, .. } => a.usedScratch
-  | { op := .set a, .. } => a.usedScratch
+/-- The code run: the fragment's, or the mutant's. -/
+def Case.code (c : Case) (f : Fragment) : Code :=
+  match c.mutant with
+  | some (_, code) => code
+  | none => f.prog
 
-def Case.useLoop : Case → Bool
-  | { op := .copy a, .. } => a.useLoop
-  | { op := .set a, .. } => a.useLoop
+def Case.threshold : Case → Nat
+  | { op := .copy a, .. } => a.loopThreshold
+  | { op := .set a, .. } => a.loopThreshold
 
 def mask (rs : List XReg) : Nat := rs.foldl (fun m r => m ||| (1 <<< regIdx r)) 0
 
 def cInt (i : Int) : String :=
   if i = -2 ^ 63 then "(-9223372036854775807LL - 1)" else if i < 0 then s!"({i}LL)" else s!"{i}LL"
-
-def addrText (a : Addr) : String := s!"[{baseName a.base}, #{a.disp}]"
 
 def fillText : Fill → String
   | .zero => "zero"
@@ -517,67 +538,81 @@ def fillText : Fill → String
 def regsText (rs : List XReg) : String :=
   if rs.isEmpty then "-" else ",".intercalate (rs.map regName)
 
-def Case.form (c : Case) : String :=
-  if c.n = 0 then "empty" else if c.useLoop then "loop" else "unrolled"
+def bit (b : Bool) : Nat := if b then 1 else 0
 
-/-- The case's line in the inventory (`blocks.txt`). -/
-def Case.line (c : Case) (fn : String) : String :=
-  let common := s!"form={c.form} srcoff={c.srcOff} dstoff={c.dstOff} " ++
-    s!"clob={regsText c.usedScratch} low={if c.low then 1 else 0}"
+/-- The case's line in the inventory (`blocks.txt`), with the clobbers `f` declares. The form is
+not recorded: `check_blocks.py` derives it from `n` and `thr` (the threshold's specification:
+the loop from `thr` bytes up, nothing for 0 bytes). -/
+def Case.line (c : Case) (fn : String) (f : Fragment) : String :=
+  let common := s!"thr={c.threshold} srcoff={c.srcOff} dstoff={c.dstOff} " ++
+    s!"clob={regsText f.clobbers.xregs} clsp={bit f.clobbers.sp} " ++
+    s!"clnzcv={bit f.clobbers.nzcv} low={bit c.low}" ++
+    (if c.want.isEmpty then "" else s!" want={c.want}")
   let mut' := match c.mutant with | some (m, _) => s!" mutant={m}" | none => ""
   match c.op with
   | .copy a =>
-    s!"{fn} tag={c.tag} kind=copy n={a.n} align={a.align} mis={if a.misaligned then 1 else 0} " ++
+    s!"{fn} tag={c.tag} kind=copy n={a.n} align={a.align} mis={bit a.misaligned} " ++
       s!"src={baseName a.src.base}:{a.src.disp} dst={baseName a.dst.base}:{a.dst.disp} " ++
       s!"fill=- byte=0 data={regName a.data.1},{regName a.data.2} {common}{mut'}"
   | .set a =>
-    s!"{fn} tag={c.tag} kind=set n={a.n} align={a.align} mis={if a.misaligned then 1 else 0} " ++
+    s!"{fn} tag={c.tag} kind=set n={a.n} align={a.align} mis={bit a.misaligned} " ++
       s!"src=- dst={baseName a.dst.base}:{a.dst.disp} fill={fillText a.fill} " ++
       s!"byte={c.fill.toNat} data={regName a.data} {common}{mut'}"
 
-/-- `{fn, kind, n, src reg (-1: none, 31: sp), src disp, src offset, dst reg, dst disp, dst
-offset, fill reg (-1: none), fill byte, clobber mask, low, description}`. -/
-def Case.row (c : Case) (fn : String) : String :=
-  let (kind, src, srcReg, dst, fillReg) : Nat × Addr × Int × Addr × Int := match c.op with
-    | .copy a => (0, a.src, baseIdx a.src.base, a.dst, -1)
-    | .set a => (1, ⟨.SP, 0⟩, -1, a.dst,
+/-- `{fn, kind, n, align, src reg (-1: none, 31: sp), src disp, src offset, dst reg, dst disp,
+dst offset, fill reg (-1: none), fill byte, clobber mask, low, description}`, the clobber mask
+from the fragment `f`. -/
+def Case.row (c : Case) (fn : String) (f : Fragment) : String :=
+  let (kind, align, src, srcReg, dst, fillReg) : Nat × Nat × Addr × Int × Addr × Int :=
+    match c.op with
+    | .copy a => (0, a.align, a.src, baseIdx a.src.base, a.dst, -1)
+    | .set a => (1, a.align, ⟨.SP, 0⟩, -1, a.dst,
         match a.fill with | .reg r => (regIdx r : Int) | _ => -1)
   let mutName := match c.mutant with | some (m, _) => s!" {m}" | none => ""
-  s!"  \{{fn}, {kind}, {c.n}, {srcReg}, {cInt src.disp}, {c.srcOff}, {baseIdx dst.base}, " ++
-    s!"{cInt dst.disp}, {c.dstOff}, {fillReg}, {c.fill.toNat}, {mask c.usedScratch}u, " ++
-    s!"{if c.low then 1 else 0}, \"{c.tag}{mutName}" ++ s!" {c.form} n={c.n}\"},\n"
+  s!"  \{{fn}, {kind}, {c.n}, {align}, {srcReg}, {cInt src.disp}, {c.srcOff}, " ++
+    s!"{baseIdx dst.base}, {cInt dst.disp}, {c.dstOff}, {fillReg}, {c.fill.toNat}, " ++
+    s!"{mask f.clobbers.xregs}u, {bit c.low}, \"{c.tag}{mutName} n={c.n}\"},\n"
 
 def fnSym (name : String) : Symbol :=
   { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}")) }
 
 /-- The function `name`: the block's code and `ret`, as a program of its own. -/
-def program (c : Case) (name : String) : AArch64Asm.Program :=
+def program (code : Code) (name : String) : AArch64Asm.Program :=
   let body := [Item.align 2 .explicit, Item.kraken (A := aarch64) (.label name)] ++
-    c.code.map (Item.kraken (A := aarch64)) ++
+    code.map (Item.kraken (A := aarch64)) ++
     [Item.kraken (A := aarch64) Frame.retInstr,
      Item.kraken (A := aarch64) (.label s!".Lend_{name}")]
   { sections := [{ name := .text, items := body }], symbols := [fnSym name] }
 
-/-- Write `blocks.s`, `blocks_cases.h` and `blocks.txt` for `cases` (functions `pfx0`, ...). -/
+/-- Write `blocks.s`, `blocks_cases.h` and `blocks.txt` for `cases` (functions `pfx0`, ...), each
+from the fragment its checked constructor returns (a refusal fails the generator). `blocks.s`
+ends with `blocks_sizes`, each function's size, for the driver's report of where a fault is. -/
 def write (dir pfx : String) (cases : List Case) : IO UInt32 := do
   IO.FS.createDirAll dir
   let mut src := ""
   let mut hdr := "/* Generated by a64-blocks-gen. */\n"
   let mut inv := ""
+  let mut rows := ""
   for (c, i) in cases.zipIdx do
     let fn := s!"{pfx}{i}"
-    match AArch64Asm.emit { codeModel := .pie } (program c fn) with
+    let f ← match c.frag with
+      | .ok f => pure f
+      | .error e => IO.eprintln s!"a64-blocks-gen: {fn} ({c.tag}): refused: {e}"; return 1
+    match AArch64Asm.emit { codeModel := .pie } (program (c.code f) fn) with
     | .ok s => src := src ++ s
     | .error es =>
       for e in es.toList.take 5 do IO.eprintln s!"a64-blocks-gen: {fn} ({c.tag}): check: {e}"
       return 1
     hdr := hdr ++ s!"extern void {fn}(void);\n"
-    inv := inv ++ c.line fn ++ "\n"
+    inv := inv ++ c.line fn f ++ "\n"
+    rows := rows ++ c.row fn f
   hdr := hdr ++ s!"#define BLOCKS_NCASES {cases.length}\n"
-  hdr := hdr ++ "static const struct blocks_case blocks_cases[] = {\n"
-  for (c, i) in cases.zipIdx do
-    hdr := hdr ++ c.row s!"{pfx}{i}"
-  hdr := hdr ++ "};\n"
+  hdr := hdr ++ "static const struct blocks_case blocks_cases[] = {\n" ++ rows ++ "};\n"
+  src := src ++ "\t.section .rodata\n\t.globl blocks_sizes\n\t.hidden blocks_sizes\n" ++
+    "\t.p2align 3\nblocks_sizes:\n" ++
+    String.join ((List.range cases.length).map fun i =>
+      s!"\t.quad .Lend_{pfx}{i}-{pfx}{i}\n") ++
+    "\t.section .note.GNU-stack,\"\",@progbits\n"
   IO.FS.writeFile (dir ++ "/blocks.s") src
   IO.FS.writeFile (dir ++ "/blocks_cases.h") hdr
   IO.FS.writeFile (dir ++ "/blocks.txt") inv

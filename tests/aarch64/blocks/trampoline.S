@@ -13,8 +13,8 @@
  * blocks_out[31], then puts sp back from blocks_saved_sp and restores. Nothing between the msr
  * and the mrs writes the flags (adrp, ldr, ldp, mov to and from sp, cbz, blr, stp).
  *
- * blocks_misalign: leaves sp misaligned by 8 and loads through it (the native SIGBUS self-test;
- * QEMU user mode never faults on it).
+ * blocks_misalign: leaves sp misaligned by 8 and loads through it, at blocks_misalign_load (the
+ * native SIGBUS self-test, which requires SIGBUS at that load; QEMU user mode never faults on it).
  */
 	.text
 	.globl blocks_call
@@ -125,6 +125,8 @@ blocks_call:
 	.type blocks_misalign, %function
 blocks_misalign:
 	sub sp, sp, #8
+	.globl blocks_misalign_load
+blocks_misalign_load:
 	ldr x0, [sp]
 	add sp, sp, #8
 	ret

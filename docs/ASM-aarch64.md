@@ -2316,33 +2316,55 @@ on x86-64, and makes every check it relies on fail on purpose first.
   unrolled and as loops; `sp` as the source, the destination and both; one base for both
   operands; a fill register that is the destination base (at a fixed address, fill 0 or `0xff`);
   equal data registers where no pair is moved; every kind of fill; aligned accesses only; large
-  loops; and the default threshold's two sides.
-* **The runs.** Each block is a function of its own (the fragment and `ret`), checked, printed,
-  assembled with `as --fatal-warnings` and linked `-pie` with `driver.c` and `trampoline.S`. The
-  driver runs each case twice, in a 4096-byte arena against an inaccessible guard page at its
-  low end and then at its high end (the generator puts operands against either end), with
-  random contents in the whole mapping and random values in `x0`–`x29`, and NZCV random in one
-  run and complemented in the other. It checks the whole mapping against `memcpy`/`memset`, a
-  fault (a read or write past an end), every register outside the clobbers, NZCV, `sp` after the
-  call and `sp` at the call (16-byte aligned, which QEMU does not enforce). It must report
-  exactly the number of cases, runs and checks `run.sh` computes from the inventory.
+  loops; the default threshold's two sides (255 bytes unrolled, 256 the loop); and the scaled
+  halfword and word forms' last offsets and the first beyond them (8190 and 8192, 16380 and
+  16384), where the access must be direct and the base set up respectively. `run.sh` writes out
+  every directed input tuple and requires each exactly once, so no family can shrink or change
+  silently.
+* **The runs.** Each block is a function of its own: the fragment `Block.copy` or `Block.set`
+  returns, and `ret`, checked, printed, assembled with `as --fatal-warnings` and linked `-pie`
+  with `driver.c` and `trampoline.S`. The driver runs each case twice, in a 4096-byte arena
+  against an inaccessible guard page at its low end and then at its high end (the generator puts
+  operands against either end), with random contents in the whole mapping and random values in
+  `x0`–`x29`, and NZCV random in one run and complemented in the other. The two arenas are mapped
+  at fixed addresses that are multiples of 720720, the least common multiple of 1 to 16, so an
+  operand placed at a multiple of its alignment meets the precondition at every alignment,
+  powers of two or not; the driver checks that before each call. A `fill-is-base` case is the
+  one exception to the two runs: its displacement holds its absolute address, so it runs once,
+  in a third arena at a fixed address against its low guard, with one NZCV value. The driver
+  checks the whole mapping against `memcpy`/`memset`, a fault (a read or write past an end),
+  every register outside the fragment's declared clobbers, NZCV, `sp` after the call and `sp`
+  at the call (16-byte aligned, which QEMU does not enforce). It must report exactly the number
+  of cases, runs and checks `run.sh` computes from the inventory.
 * **The model.** `check_blocks.py` executes every disassembled function (`objdump -M
   no-aliases`) on its own model of the instructions the blocks use, from the driver's state:
   reads exactly inside the source and writes exactly the destination, each byte once, with the
   right values; every access naturally aligned when misaligned accesses are off (which neither
-  hardware under Linux nor QEMU faults on); exactly the clobbers written, never `sp` or NZCV;
-  and the inventory's form. It also checks the driver's table against the inventory, and that
+  hardware under Linux nor QEMU faults on), for every operand address the alignment allows: the
+  access size must divide the requested alignment and the access's offset from its operand;
+  exactly the fragment's declared clobbers written, and neither `sp` nor NZCV declared or
+  written; the form the threshold specifies, derived from the size and threshold alone; and the
+  addressing the `scaled` cases want. It also checks that the driver's table lists the
+  inventory's functions in order, once each, with their values and the right count, and that
   unaligned pair, 8-, 4- and 2-byte accesses all occurred.
 * **The checks fail when they should.** Sixteen mutants (a dropped, extra, widened or moved
   store, an over- or under-read against a guard page, a displacement of the wrong sign, a wrong
   fill, an unlisted clobber, a flag write, an `sp` write, a misaligned access, a missing
   `cbnz`, an extra iteration, and two broken sets) must each fail the driver's check and the
-  model's check `run.sh` names for it; a run of all but the last case must fail the count; an
-  `sp` off by 8 must fail the `sp` check; an inventory without a grid or a directed case must
-  fail the coverage check; and the model must refuse an inventory without a function, with a
-  loop marked unrolled, or with a clobber list one register short or long.
+  model's check `run.sh` names for it. The four that read or write past an end must fault in
+  the block, at an address in the guard page beyond that end. The misaligned mutant is the one
+  exception: only the model can catch it, since neither Linux on hardware nor QEMU faults on a
+  misaligned access, so the driver must report nothing for it. A run of all but the last case
+  must pass with exactly its own counts and fail the full count; an `sp` off by 8 must fail the
+  `sp` check; an inventory without a grid or a directed case must fail the coverage check; the
+  model must refuse an inventory without a function, with a loop's threshold raised past its
+  size, with a direct access marked as wanting a set-up base, with an alignment smaller than
+  its accesses' (every sampled address aligned), with `sp` or NZCV declared
+  clobbered, or with a clobber list one register short or long; and it must refuse a table with
+  a row repeated, a row dropped, a short count or a wrong alignment.
 
-Natively, the driver first checks that a load through a misaligned `sp` raises SIGBUS; under
+Natively, the driver first checks that a load through a misaligned `sp` raises SIGBUS, at that
+load; under
 QEMU, which never faults on one, the script skips that and says so. The misaligned accesses of
 the blocks run on real hardware only in the hosted arm job (step 19.0's open question 2).
 

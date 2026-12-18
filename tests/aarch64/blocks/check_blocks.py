@@ -15,15 +15,21 @@ displacements, a fill register holding the replicated fill byte), and must:
   * write only the destination, `[D, D + n)`: `write-outside`; every byte of it exactly once:
     `unwritten`, `twice`; with the source's bytes (a copy) or the fill byte (a set): `value`;
   * without misaligned accesses (`mis=0`), make every access naturally aligned (8 bytes for each
-    register of a pair, the size otherwise), the operands being multiples of the alignment:
-    `unaligned`;
-  * write exactly the registers of its clobber list (`clob=`), never sp: `clobbers`, `sp`;
+    register of a pair, the size otherwise) for every operand address the alignment allows:
+    the size must divide the requested alignment and the access's offset from its operand,
+    not merely the address sampled: `unaligned`;
+  * write exactly the registers of the clobber list its fragment declares (`clob=`), never sp,
+    and declare neither sp nor NZCV clobbered (`clsp=0`, `clnzcv=0`): `clobbers`, `sp`;
   * contain only the instructions the blocks use (none of which writes NZCV): `instruction`;
-  * have the inventory's form: a `cbnz` exactly in a loop, nothing but `ret` for n = 0: `form`;
+  * have the form the threshold specifies, derived here from `n` and `thr` (nothing but `ret`
+    for n = 0, a loop, with its one `cbnz`, from `thr` bytes up, unrolled below), and for the
+    directed `want=` cases the addressing asked for (`setup`: an `add`/`sub` of the address,
+    `direct`: none): `form`;
   * end at its `ret`: `runaway`.
 
-With `--table`, every row of the driver's table must hold the inventory line's values (class
-`table`). With `--only`, only the functions listed are executed (the self-tests of run.sh).
+With `--table`, the driver's table must list the inventory's functions in its order, each
+once, `BLOCKS_NCASES` must be their number, and every row must hold the inventory line's values
+(class `table`). With `--only`, only the functions listed are executed (the self-tests of run.sh).
 
 Prints `MODEL FAIL FN [CLASS]: ...` for each function that fails (its first failure), and
 the summary `check_blocks: F functions agree with the model (L loops; unaligned accesses with
@@ -159,10 +165,13 @@ class Machine:
             raise Fail(f'{what}-outside',
                        f'{what} of [{addr:#x}, +{size}) outside [{lo:#x}, +{self.n})')
         for e in range(0, size, elem):
+            # Without misaligned accesses, each access must be aligned for every operand the
+            # request allows: its natural alignment divides the requested one, and its offset
+            # from the operand is a multiple of it.
+            if not self.mis and (self.align % elem or (addr + e - lo) % elem):
+                raise Fail('unaligned', f'{elem}-byte access at offset {addr + e - lo} of an'
+                           f' operand aligned to {self.align}')
             if (addr + e) % elem:
-                if not self.mis:
-                    raise Fail('unaligned',
-                               f'{elem}-byte access at {addr + e:#x} (align {self.align})')
                 self.unaligned[16 if size == 16 else elem] += 1
         if store:
             for k in range(size):
@@ -278,10 +287,20 @@ class Machine:
             self.set(base, self.reg(base) + post)
 
     def check_form(self, insns):
+        # The expected form, from the request alone (Block's specification: no code for 0
+        # bytes, the loop from `thr` bytes up), not from the generator's lowering.
         has_cbnz = any(mn == 'cbnz' for _, mn, _ in insns)
-        form = self.case['form']
+        n, thr = int(self.case['n']), int(self.case['thr'])
+        form = 'empty' if n == 0 else 'loop' if n >= thr else 'unrolled'
         if (form == 'loop') != has_cbnz or (form == 'empty') != (len(insns) == 1):
             raise Fail('form', f'form {form}, {len(insns)} instructions, cbnz {has_cbnz}')
+        setup = any(mn in ('add', 'sub') for _, mn, _ in insns)
+        want = self.case.get('want')
+        if want is not None and (want == 'setup') != setup:
+            raise Fail('form', f'addressing {want} expected, base set up: {setup}')
+        if self.case['clsp'] != '0' or self.case['clnzcv'] != '0':
+            raise Fail('clobbers', f'the fragment declares sp {self.case["clsp"]}, NZCV'
+                       f' {self.case["clnzcv"]}')
 
     def finish(self):
         for k in range(self.n):
@@ -310,13 +329,17 @@ def c_int(x):
 
 
 def table_rows(text):
-    """The rows of blocks_cases.h: {function: [its 12 numeric fields]}."""
-    rows = {}
+    """The rows of blocks_cases.h, in order: [(function, [its 13 numeric fields])], and the
+    BLOCKS_NCASES it defines."""
+    rows, ncases = [], None
     for line in text.split('\n'):
         m = re.match(r'^  \{(\w+), (.*), "[^"]*"\},$', line)
         if m:
-            rows[m.group(1)] = [c_int(x) for x in m.group(2).split(',')]
-    return rows
+            rows.append((m.group(1), [c_int(x) for x in m.group(2).split(',')]))
+        d = re.match(r'^#define BLOCKS_NCASES (\d+)$', line)
+        if d:
+            ncases = int(d.group(1))
+    return rows, ncases
 
 
 def expected_row(c):
@@ -327,7 +350,7 @@ def expected_row(c):
     db, dd = c['dst'].split(':')
     fill = c['fill']
     clob = 0 if c['clob'] == '-' else sum(1 << int(r[1:]) for r in c['clob'].split(','))
-    return [0 if copy else 1, int(c['n']), reg(sb) if copy else -1, int(sd), int(c['srcoff']),
+    return [0 if copy else 1, int(c['n']), int(c['align']), reg(sb) if copy else -1, int(sd), int(c['srcoff']),
             reg(db), int(dd), int(c['dstoff']), int(fill.split(':')[1][1:])
             if fill.startswith('reg:') else -1, int(c['byte']), clob, int(c['low'])]
 
@@ -356,11 +379,15 @@ def main():
               f' lists {len(names)} ({sorted(set(fns) ^ set(names))[:5]} differ)')
         bad += 1
     if table is not None:
-        rows = table_rows(open(table).read())
-        if sorted(rows) != sorted(names):
-            print(f'MODEL FAIL - [table]: the table has {len(rows)} rows,'
-                  f' the inventory {len(names)}')
+        # The driver runs the first BLOCKS_NCASES rows in order: they must be exactly the
+        # inventory's functions, in its order, each once, and the array no longer.
+        rows, ncases = table_rows(open(table).read())
+        if [r[0] for r in rows] != names or ncases != len(names):
+            print(f'MODEL FAIL - [table]: the table has {len(rows)} rows (BLOCKS_NCASES {ncases}),'
+                  f' {len(set(r[0] for r in rows))} distinct, not the inventory\'s {len(names)}'
+                  ' in order')
             bad += 1
+        rows = dict(rows)
         for c in cases:
             if c['fn'] in rows and rows[c['fn']] != expected_row(c):
                 print(f'MODEL FAIL {c["fn"]} [table]: row {rows[c["fn"]]},'

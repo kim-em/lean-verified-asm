@@ -4,11 +4,14 @@
  *
  * AArch64 blocks harness driver (milestone 19, step 19.6; tests/aarch64/blocks/run.sh). For each
  * generated case (blocks_cases.h, from a64-blocks-gen) and each of its runs:
- *   - the arena: 4096 bytes in a mapping with an inaccessible guard page on each side. A case
- *     runs twice, once with the arena against the low guard (arena[-1] faults) and once against
- *     the high one (arena[4096] faults), so an operand the generator put against an end of the
- *     arena has a guard right next to it; a fill-is-base case runs once, in the low arena at the
- *     fixed address LOW_ARENA (its displacement holds the address);
+ *   - the arena: 4096 bytes in a mapping with an inaccessible guard page on each side, at an
+ *     address that is a multiple of every alignment 1 to 16 (so an operand at an offset that is
+ *     a multiple of its alignment meets the block's precondition, which is checked before the
+ *     call). A case runs twice, once with the arena against the low guard (arena[-1] faults)
+ *     and once against the high one (arena[4096] faults), so an operand the generator put
+ *     against an end of the arena has a guard right next to it. A fill-is-base case runs only
+ *     once, in the low arena at the fixed address LOW_ARENA (its displacement holds the
+ *     address, so it cannot move), against its low guard, with one NZCV value;
  *   - fill the whole mapping between the guards with random bytes (the source bytes and the
  *     canaries), and compute the expected contents with GCC's memcpy or memset;
  *   - set x0-x29 to random values, the base registers (or sp) to the operand addresses minus
@@ -30,8 +33,10 @@
  * is off by 8, which the sp check must catch: run.sh's self-test), prints a line per failed
  * check, `FAIL case I run R [CLASS] (DESC): ...`, CLASS being fault, memory, reg, nzcv, sp or
  * spcall, and the summary `blocks: C cases, R runs, K checks, F failures`; exits 1 on a failure.
- * `blocks_test --sigbus-selftest` checks that a load through a misaligned sp raises SIGBUS
- * (natively only; run.sh skips it under QEMU, saying so).
+ * A fault is reported with where it happened: in the block or not (blocks_sizes, from the
+ * generator), and whether its address is in the mapping's low guard page, its high one, or
+ * neither. `blocks_test --sigbus-selftest` checks that a load through a misaligned sp raises
+ * SIGBUS at that load (natively only; run.sh skips it under QEMU, saying so).
  */
 #include <setjmp.h>
 #include <stdarg.h>
@@ -47,6 +52,7 @@ struct blocks_case {
   void (*fn)(void);
   int kind; /* 0: copy, 1: set */
   int n;
+  int align; /* the operands' addresses are multiples of it */
   int src_reg; /* -1: none (a set), 31: sp */
   long long src_disp;
   int src_off;
@@ -61,6 +67,9 @@ struct blocks_case {
 };
 
 #include "blocks_cases.h"
+/* The generator's count is the table's length (check_blocks.py checks the rows themselves). */
+_Static_assert(sizeof blocks_cases / sizeof blocks_cases[0] == BLOCKS_NCASES,
+               "BLOCKS_NCASES is not the length of blocks_cases");
 
 #define NREGS 30
 #define SP_REG 31
@@ -69,6 +78,9 @@ struct blocks_case {
 
 void blocks_call(void);
 void blocks_misalign(void);
+extern const char blocks_misalign_load[];
+/* Each function's size (blocks.s); absent in the SIGBUS self-test's build. */
+extern const uint64_t blocks_sizes[] __attribute__((weak));
 void (*blocks_fn)(void);
 uint64_t blocks_in[NREGS], blocks_out[NREGS + 2];
 uint64_t blocks_nzcv_in, blocks_sp_in, blocks_sp_call, blocks_saved_sp;
@@ -104,15 +116,16 @@ static void on_fault(int sig, siginfo_t *info, void *uctx) {
   siglongjmp(jb, sig);
 }
 
-/* A mapping of `rw` bytes between two guard pages, at `at` (MAP_FIXED_NOREPLACE) or anywhere. */
+/* A mapping of `rw` bytes between two guard pages, at `at` (MAP_FIXED_NOREPLACE); NULL if the
+address is taken. */
 static unsigned char *guarded(uintptr_t at) {
   size_t total = rw + 2 * (size_t)page;
-  int fl = MAP_PRIVATE | MAP_ANONYMOUS | (at ? MAP_FIXED_NOREPLACE : 0);
-  unsigned char *base = mmap((void *)(at ? at - (uintptr_t)page : 0), total,
-                             PROT_READ | PROT_WRITE, fl, -1, 0);
-  if (base == MAP_FAILED || (at && base != (unsigned char *)(at - (uintptr_t)page))) {
-    printf("blocks: cannot map an arena%s\n", at ? " at LOW_ARENA" : "");
-    exit(2);
+  unsigned char *base = mmap((void *)(at - (uintptr_t)page), total, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (base == MAP_FAILED) return NULL;
+  if (base != (unsigned char *)(at - (uintptr_t)page)) {
+    munmap(base, total);
+    return NULL;
   }
   if (mprotect(base, (size_t)page, PROT_NONE) != 0 ||
       mprotect(base + page + rw, (size_t)page, PROT_NONE) != 0) {
@@ -120,6 +133,25 @@ static unsigned char *guarded(uintptr_t at) {
     exit(2);
   }
   return base + page;
+}
+
+/* The arenas' addresses are multiples of every alignment 1 to 16 (ALIGNS, their least common
+   multiple), so an operand at an offset that is a multiple of its alignment is at such an
+   address; a low-guard arena starts its mapping, a high-guard one ends it. The first free
+   address from `from` up. */
+#define ALIGNS 720720UL
+static unsigned char *arena_from(uintptr_t from, int high, unsigned char **region_out) {
+  for (uintptr_t m = from / ALIGNS + 1; m < from / ALIGNS + 1 + 4 * (uintptr_t)page; m++) {
+    uintptr_t a = m * ALIGNS, r = high ? a + ARENA - rw : a;
+    if (r % (uintptr_t)page != 0) continue;
+    unsigned char *reg = guarded(r);
+    if (reg) {
+      *region_out = reg;
+      return (unsigned char *)a;
+    }
+  }
+  printf("blocks: cannot map an arena near %#lx\n", (unsigned long)from);
+  exit(2);
 }
 
 static long long checks;
@@ -197,6 +229,12 @@ static void run(int i, int k, int run_no, uint64_t seed, unsigned nzcv4) {
     fail(i, run_no, "setup", "inconsistent base or fill registers");
     return;
   }
+  /* The block's precondition: both operands at multiples of the alignment. */
+  if ((uintptr_t)(a + c->dst_off) % (uintptr_t)c->align != 0 ||
+      (c->kind == 0 && (uintptr_t)(a + c->src_off) % (uintptr_t)c->align != 0)) {
+    fail(i, run_no, "setup", "an operand is not a multiple of the alignment %d", c->align);
+    return;
+  }
   blocks_sp_in = sp_val;
   blocks_nzcv_in = (uint64_t)(nzcv4 & 0xf) << 28;
   blocks_fn = c->fn;
@@ -213,9 +251,17 @@ static void run(int i, int k, int run_no, uint64_t seed, unsigned nzcv4) {
          (unsigned long long)sp_val);
   checks++;
   if (sig != 0) {
-    long off = (long)(fault_pc - (uintptr_t)c->fn);
-    fail(i, run_no, "fault", "signal %d at %s+%ld, address %p (arena %p)", sig,
-         off >= 0 && off < 65536 ? "the block" : "?", off, (void *)fault_addr, (void *)a);
+    /* Where: in the block (its size from blocks_sizes) or not; the address in the mapping's
+       low guard page, its high one, or neither. */
+    uintptr_t off = fault_pc - (uintptr_t)c->fn;
+    int inside = blocks_sizes && fault_pc >= (uintptr_t)c->fn && off < blocks_sizes[i];
+    uintptr_t lo = (uintptr_t)reg - (uintptr_t)page, hi = (uintptr_t)reg + rw;
+    const char *g = fault_addr >= lo && fault_addr < (uintptr_t)reg ? "the low guard"
+                    : fault_addr >= hi && fault_addr < hi + (uintptr_t)page ? "the high guard"
+                                                                         : "no guard";
+    fail(i, run_no, "fault", "signal %d %s (pc +%#lx), address %p in %s (arena %p)", sig,
+         inside ? "in the block" : "outside the block", (unsigned long)off, (void *)fault_addr,
+         g, (void *)a);
     return;
   }
   checks++;
@@ -245,14 +291,20 @@ static void run(int i, int k, int run_no, uint64_t seed, unsigned nzcv4) {
 
 static int sigbus_selftest(void) {
   bus_mode = 1;
-  if (sigsetjmp(jb, 1) == 0) {
+  int sig = sigsetjmp(jb, 1);
+  if (sig == 0) {
     blocks_misalign();
     bus_mode = 0;
     printf("sigbus self-test: FAILED: a load through a misaligned sp did not fault\n");
     return 1;
   }
   bus_mode = 0;
-  printf("sigbus self-test: ok (a load through a misaligned sp raises SIGBUS)\n");
+  if (sig != SIGBUS || fault_pc != (uintptr_t)blocks_misalign_load) {
+    printf("sigbus self-test: FAILED: signal %d at pc %#lx, not SIGBUS at the load (%p)\n", sig,
+           (unsigned long)fault_pc, (const void *)blocks_misalign_load);
+    return 1;
+  }
+  printf("sigbus self-test: ok (a load through a misaligned sp raises SIGBUS, at the load)\n");
   return 0;
 }
 
@@ -276,11 +328,13 @@ int main(int argc, char **argv) {
   if (limit > BLOCKS_NCASES) limit = BLOCKS_NCASES;
   page = sysconf(_SC_PAGESIZE);
   rw = ((size_t)ARENA + (size_t)page - 1) / (size_t)page * (size_t)page;
-  region[0] = guarded(0);
-  region[1] = guarded(0);
+  arena_at[0] = arena_from(0x200000000UL, 0, &region[0]);
+  arena_at[1] = arena_from(0x300000000UL, 1, &region[1]);
   region[2] = guarded(LOW_ARENA);
-  arena_at[0] = region[0];
-  arena_at[1] = region[1] + rw - ARENA;
+  if (!region[2]) {
+    printf("blocks: cannot map the low arena at %#lx\n", LOW_ARENA);
+    return 2;
+  }
   arena_at[2] = region[2];
   expected = malloc(rw);
   if (!expected) return 2;
