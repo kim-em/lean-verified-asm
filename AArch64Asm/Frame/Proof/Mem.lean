@@ -30,7 +30,8 @@ the prologue's starting point; and the frame invariant's memory gives the reserv
 **The body area at a call.** `Geometry.bodyArea_split`: the body area holding the outgoing
 arguments, the rest of the outgoing area and `L` is those two and `LocalArea E L`, because the
 first two have a fixed footprint (`sep_cancel_footprint`). `CallRule` hands `LocalArea E L` to
-the callee; `bodyArea_of_parts` is the way back.
+the callee; on the way back, `bodyArea_of_parts` rebuilds the body area with the outgoing
+area owned, its contents forgotten.
 
 **The stores and the reloads.** `storesProg_run`: the stores of `storesProg depth l` from
 `sp = E − depth`, over a run of owned cells, leave the cells holding the registers' values;
@@ -524,12 +525,6 @@ namespace FrameConfig
 
 variable (cfg : FrameConfig)
 
-theorem bodyFromE_add {E : Nat} (h : cfg.N ≤ E) : cfg.bodyFromE E + cfg.N + cfg.gap E = E := by
-  unfold bodyFromE gap alignDown
-  split
-  · have := Nat.mod_le (E - cfg.N) (2 ^ cfg.maxLog2Align); omega
-  · omega
-
 /-- The caller's reservation covers the frame: from the prologue's precondition. -/
 theorem stackNeed_le {E : Nat} {e : Nat} (hE : E % 16 = 0) (h : cfg.N + cfg.realignMax + e ≤ E) :
     cfg.N + cfg.gap E + e ≤ E := by
@@ -677,7 +672,9 @@ theorem Owned.mem {n : Nat} {a : BitVec 64} {x : Mem 64} (h : Owned n a x) (k : 
 its base, the rest of the outgoing area owned, and `L`, is the arguments, the rest of the
 outgoing area, and the locals' part holding `L` (`LocalArea`). The arguments and the rest of the
 outgoing area have a fixed footprint, the first `out` bytes, so `L` holds of exactly the bytes
-above them. The converse is `bodyArea_of_parts`. -/
+above them. The return side, `bodyArea_of_parts`, is weaker: it rebuilds the body area as
+`Owned out base ⋆ L` from the callee's returned memory, the outgoing arguments' contents
+forgotten (`RetArgs` returns ownership of them, not their bytes). -/
 theorem Geometry.bodyArea_split (g : Geometry) {E : BitVec 64} {args : List UInt8}
     {L : Mem 64 → Prop} {m : Mem 64} (hlen : args.length ≤ g.out) (hout : g.out ≤ g.A_b)
     (hA : g.A_b ≤ 2 ^ 64)

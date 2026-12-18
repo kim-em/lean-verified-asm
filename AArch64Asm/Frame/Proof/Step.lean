@@ -236,8 +236,9 @@ theorem stp_sp_run {a b : XReg} {c : Int64} {i : Option Index}
     ((s.regs.getRegOrZr (xz b)).toInt)
   simpa [Cell, xz, BitVec.setWidth_eq] using this
 
-/-- `ldp a, b, [sp, …]` (offset, pre- or post-index) of two cells: `a` and `b` get their
-values, memory is unchanged. -/
+/-- `ldp a, b, [sp, …]` (offset, pre- or post-index) of two cells: after the base's writeback,
+`a` gets the first cell's value and then `b` the second's (so for `a = b` the second value
+wins), memory is unchanged. -/
 theorem ldp_sp_run {a b : XReg} {c : Int64} {i : Option Index} {va vb : UInt64}
     (hk : p[k]? = some (.instr ⟨.W64, .LDP (xz a) (xz b) ⟨spReg, .imm ⟨.int64 c, i⟩⟩⟩))
     (ha : SpAligned s)
@@ -545,7 +546,7 @@ variable {R : SymbolResolver} {p : Kraken.AArch64.Program} [WellFormedLayout p] 
 immediate, a shifted immediate and a second one, or `movz`/`movk x16` and `sub sp, sp, x16,
 uxtx`): `sp` down by `a`'s amount, `x16` the amount in the register class. Only the first state
 need be aligned: a shifted immediate moves `sp` by a multiple of `2^12` first. -/
-theorem subSp_run {a : Adjust} (henc : a.Encodable) (hlt : a.pieces.sum < 2 ^ 64)
+theorem subSp_run {a : Adjust} (henc : a.Encodable)
     (hc : CodeAt p k (subSp a)) (ha : SpAligned s)
     (h : ∀ s', RegsOut s (s.regs.SP.toBitVec - .ofNat 64 a.pieces.sum) (a.xregs s.regs) s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + (subSp a).length)⟩) :
@@ -577,7 +578,6 @@ theorem subSp_run {a : Adjust} (henc : a.Encodable) (hlt : a.pieces.sum < 2 ^ 64
           (fun r => by simp [Adjust.xregs]))
         simpa [spReg, subSp, hz] using this
   | reg n =>
-    have hn : n < 2 ^ 64 := by simpa [Adjust.pieces] using hlt
     unfold subSp at hc h
     refine movInto_run (CodeAt.left hc) ha ?_
     refine subX16_run (d := spReg) (src := spReg) (CodeAt.head (CodeAt.right hc))
@@ -590,7 +590,7 @@ theorem subSp_run {a : Adjust} (henc : a.Encodable) (hlt : a.pieces.sum < 2 ^ 64
 
 /-- **`add sp, sp, …`** by an encodable adjustment (`addSp a`, the low part first): `sp` up by
 the amount. Every intermediate state is aligned when the pieces are multiples of 16. -/
-theorem addSp_run {a : Adjust} (henc : a.Encodable) (hlt : a.pieces.sum < 2 ^ 64)
+theorem addSp_run {a : Adjust} (henc : a.Encodable)
     (h16 : ∀ d ∈ a.pieces, d % 16 = 0)
     (hc : CodeAt p k (addSp a)) (ha : SpAligned s)
     (h : ∀ s', RegsOut s (s.regs.SP.toBitVec + .ofNat 64 a.pieces.sum) (a.xregs s.regs) s' →
@@ -627,7 +627,6 @@ theorem addSp_run {a : Adjust} (henc : a.Encodable) (hlt : a.pieces.sum < 2 ^ 64
           (fun r => by simp [Adjust.xregs]))
         simpa [spReg] using this
   | reg n =>
-    have hn : n < 2 ^ 64 := by simpa [Adjust.pieces] using hlt
     unfold addSp at hc h
     refine movInto_run (CodeAt.left hc) ha ?_
     refine addX16_run (d := spReg) (src := spReg) (CodeAt.head (CodeAt.right hc))
@@ -652,7 +651,7 @@ theorem allocProg_run {d : Nat} (hd : d < 2 ^ 64) (hc : CodeAt p k (allocProg d)
     (h : ∀ s', RegsOut s (s.regs.SP.toBitVec - .ofNat 64 d) ((Adjust.of d).xregs s.regs) s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + (allocProg d).length)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  subSp_run (Adjust.alloc_encodable hd) (by rw [Adjust.pieces_sum]; exact hd) hc ha
+  subSp_run (Adjust.alloc_encodable hd) hc ha
     (by rw [Adjust.pieces_sum]; exact h)
 
 /-- **`Step.up d`** (`deallocProg d`, for `d < 2^64` a multiple of 16): `sp` up by `d`. -/
@@ -661,8 +660,7 @@ theorem deallocProg_run {d : Nat} (hd : d < 2 ^ 64) (h16 : d % 16 = 0)
     (h : ∀ s', RegsOut s (s.regs.SP.toBitVec + .ofNat 64 d) ((Adjust.of d).xregs s.regs) s' →
       ARun R p post ⟨s', p.toExecutable.addrOf (k + (deallocProg d).length)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  addSp_run (Adjust.alloc_encodable hd) (by rw [Adjust.pieces_sum]; exact hd)
-    (Adjust.pieces_mod16 h16) hc ha (by rw [Adjust.pieces_sum]; exact h)
+  addSp_run (Adjust.alloc_encodable hd) (Adjust.pieces_mod16 h16) hc ha (by rw [Adjust.pieces_sum]; exact h)
 
 /-- **`Step.setFp`** (`add x29, sp, #0`): `x29 := sp`. -/
 theorem setFp_run (hc : CodeAt p k (stepProg .setFp)) (ha : SpAligned s)
@@ -703,11 +701,11 @@ theorem RegsOut.congr {s s' : MachineData} {sp₁ sp₂ : BitVec 64} {x₁ x₂ 
     (h : RegsOut s sp₁ x₁ s') (hsp : sp₁ = sp₂) (hx : ∀ r, x₁ r = x₂ r) : RegsOut s sp₂ x₂ s' :=
   ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, hsp ▸ h.2.2.2.2.1, fun r => (h.2.2.2.2.2 r).trans (hx r)⟩
 
-/-- **`Step.realign a kk`** (`realignProg a kk`, `a` encodable with amount `n < 2^64`): `x16 :=
+/-- **`Step.realign a kk`** (`realignProg a kk`, `a` encodable with amount `n`): `x16 :=
 sp − n`, then `sp := x16 &&& -2^kk`, which is `x16` rounded down to a multiple of `2^kk`
 (`and_neg_pow`). -/
 theorem realignProg_run {a : Adjust} {kk : Nat} (henc : a.Encodable)
-    (hlt : a.pieces.sum < 2 ^ 64) (hc : CodeAt p k (realignProg a kk)) (ha : SpAligned s)
+    (hc : CodeAt p k (realignProg a kk)) (ha : SpAligned s)
     (h : ∀ s', RegsOut s ((s.regs.SP.toBitVec - .ofNat 64 a.pieces.sum) &&&
         -(BitVec.ofNat 64 (2 ^ kk)))
         (fun r => if r = .X16 then .ofBitVec (s.regs.SP.toBitVec - .ofNat 64 a.pieces.sum)
@@ -758,7 +756,6 @@ theorem realignProg_run {a : Adjust} {kk : Nat} (henc : a.Encodable)
             simp [xs, spReg, hr, Adjust.pieces, hz, BitVec.sub_sub, BitVec.ofNat_add])
         (CodeAt.head (CodeAt.tail (CodeAt.tail hc)))
   | reg n =>
-    have hn : n < 2 ^ 64 := by simpa [Adjust.pieces] using hlt
     simp only [realignProg, List.append_assoc, List.singleton_append] at hc fin
     refine movInto_run (CodeAt.left hc) ha ?_
     have hc' := CodeAt.right hc
