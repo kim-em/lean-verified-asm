@@ -8,6 +8,7 @@ public import AArch64Asm.Layout
 public import AArch64Asm.Check
 public import AArch64Asm.Link.Relocs
 public import VerifiedAsm.Diagnostics
+public import AArch64Asm.Program.LandingPads
 
 /-!
 # The AArch64 phase-safe API
@@ -51,7 +52,8 @@ relaxation (`Layout.finalLayout`):
    grows), no literal branch or `adr` displacement in that section name and no label plus a
    nonzero addend into it, since relaxation would move the address they mean, and no symbol of a
    literal size there whose extent ends inside an item (`relaxationErrors`; the others get the
-   size of the same extent after relaxation, `Layout.expand`);
+   size of the same extent after relaxation, `Layout.expand`), except a jump table's entry, a
+   4-byte PC-relative word whose addend is its offset from the last label before it;
 7. **the link checker** `checkLink` under the target's code model (`Target.codeModel`) and opt-ins
    (`Target.assumeCopyRelocs`, `Target.assumeCanonicalPlt`): the code-model checker
    `checkCodeModel`, which applies the rules of `AArch64Asm.Program.CodeModel` to every reference
@@ -67,7 +69,8 @@ relaxation (`Layout.finalLayout`):
    from an allocated section no reference, a GOT form included, names a label of a non-allocated one
    (`loadIssue`; for a symbol another object defines, such as a hidden import, that its section is
    allocated is a whole-link requirement, the user's); a relocated reference to a label of this
-   program stays within the label's section, to a common symbol within the symbol, to another
+   program stays within the label's section (for a 4-byte PC-relative word to a section that is
+   not mergeable, the label itself does), to a common symbol within the symbol, to another
    external name has an addend of at most `2 ^ 22`, and an `adrp` or a 4-byte word has an addend in
    `[-2^31, 2^31)` (`addendIssue`); a scaled `:lo12:` access is at a multiple of its size, at the
    final layout, in a section guaranteed that alignment, or within a common symbol or a canonical
@@ -83,7 +86,9 @@ relaxation (`Layout.finalLayout`):
    code to a label of a non-allocated one, and has no addend when it may go through the PLT
    (`bRuleErrors`);
 8. **section size**: every executable section is at most 127 MiB, so that every branch within it
-   reaches (PLAN.md, *Code models*), and every section is under `2 ^ 64` bytes (ELF64).
+   reaches (PLAN.md, *Code models*), and every section is under `2 ^ 64` bytes (ELF64);
+9. **indirect branch targets**: each of `Target.branchTargets` is followed by an instruction in an
+   allocated code section (`Program.checkBranchTargets`).
 
 A conditional branch to a local label of its own section name is relaxed when it does not reach
 (`[-2^20, 2^20 - 4]` for `b.cond`/`cbz`/`cbnz`, `[-2^15, 2^15 - 4]` for `tbz`/`tbnz`), so it is
@@ -119,6 +124,11 @@ structure Target where
   that the link keeps a forcing reference wherever it keeps a reference accepted on the strength
   of the forcing. -/
   assumeCanonicalPlt : Bool := false
+  /-- Labels an indirect branch of the program reaches (a jump table's cases, `Jump.table`'s
+  `cases`): each must be followed by an instruction in an allocated code section
+  (`Program.checkBranchTargets`), whatever BTI says. The checker cannot find them itself: a
+  table word is a PC-relative word like any other. None from the CLI. -/
+  branchTargets : List Kraken.Label := []
   deriving Repr, Inhabited
 
 /-- Why `check` refuses a program. -/
@@ -451,6 +461,14 @@ def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
     | none => []
   | _ => []
 
+/-- Each item of a section entry with the last label at or before it (the label itself, for a
+label). -/
+def lastLabels (items : List Item) : List (Item × Option Kraken.Label) :=
+  (items.foldl (init := ((none : Option Kraken.Label), ([] : List (Item × Option Kraken.Label))))
+    fun (t, out) it =>
+      let t := match it with | .kraken (.label l) => some l | _ => t
+      (t, (it, t) :: out)).2.reverse
+
 /-- **Addresses relaxation would move**: where relaxation inserts
 code, a literal branch or `adr` displacement in that section name, and a label plus a nonzero
 addend into it (in a branch, `adr`, `adrp`, `:lo12:` or a data word), would no longer mean
@@ -459,7 +477,13 @@ address the program names: every label moves with its code. So is a symbol of a 
 (`.atLabel (.bytes n)`) at a label of such a section name whose extent does not end where an
 item ends (`Layout.newExtent`), since its size after relaxation would be unknown; one whose
 extent does end at an item is given the size of the same extent after relaxation
-(`Layout.expand`). -/
+(`Layout.expand`).
+
+One addend is not refused: a 4-byte PC-relative word `l + a - .` exactly `a` bytes past the last
+label `t` before it in its section entry, in a section relaxation does not grow
+(`tableEntry`). Its value is `l - t`, a jump table's entry `.Lcase_k + 4k - .` (`Jump.table`): the
+addend is the word's offset in the table, not an offset into `l`'s code, so `l` moving with its
+code is what the relocation tracks, and `t` does not move. -/
 def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos → Bool) :
     List Error :=
   let G := Layout.growingSections p R
@@ -476,8 +500,14 @@ def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos 
   extents ++
   let moved (l : Kraken.Label) (a : Int) : Bool :=
     a != 0 && match N.secs[l]? with | some ls => G.contains ls | none => false
-  p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
+  p.sections.zipIdx.flatMap fun (s, si) => (lastLabels s.items).zipIdx.flatMap fun ((it, t), ii) =>
     let pos := Pos.item si ii
+    let tableEntry (a : Int) : Bool :=
+      !G.contains s.name.name && match t with
+        | some t => match L.labels[t]? with
+          | some (ts, o) => ts == s.name.name && (o : Int) + a == (L.offset (si, ii) : Int)
+          | none => false
+        | none => false
     match it with
     | .kraken (.instr i) =>
       let txt := Kraken.AArch64.Print.instr i
@@ -496,8 +526,12 @@ def relaxationErrors (p : Program) (N : Names) (L : Layout.Layout) (R : ItemPos 
         | none => none
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
-      | some (.abs l a) | some (.pcRel l a) =>
+      | some (.abs l a) =>
         if moved l a then [.relaxation pos s!"a data word to {repr l}{AArch64.addendText a}"]
+        else []
+      | some (.pcRel l a) =>
+        if moved l a && !(n == 4 && tableEntry a) then
+          [.relaxation pos s!"a data word to {repr l}{AArch64.addendText a}"]
         else []
       | _ => []
     | _ => []
@@ -592,10 +626,12 @@ def foldedWordIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
 /-- The addend rules of a relocated reference `r` (an `adrp`, a `:lo12:` operand, a `b`/`bl`
 the assembler does not resolve, or a data word): to a label of this program, `l + a` is within
 `l`'s section at the layout `L` (from its start to its end, inclusive), so that it is in the
-window the code model guarantees for the section (for a PC-relative data word, `l - . + a`, only
-`l` itself: its value is a difference, which the link checks against the field, and a jump
-table's entry `.Lcase_k + 4k - .` puts `l + a` past the end of `l`'s section when `.Lcase_k`
-is near it, with `4k` cancelled by the place, `.LJT + 4k`), and for a weak definition `|a|` is also at
+window the code model guarantees for the section (for a 4-byte PC-relative data word
+`l + a - .`, `R_AARCH64_PREL32`, to a label of a section that is not mergeable, only `l` itself:
+its value is a difference, whose signed 32-bit range `ld` checks, and a jump table's entry
+`.Lcase_k + 4k - .` puts `l + a` past the end of `l`'s section when `.Lcase_k` is near it,
+with `4k` cancelled by the place, `.LJT + 4k`; `ld` does not range-check `PREL64`, and a
+mergeable section's label plus an addend is outside what the link model describes), and for a weak definition `|a|` is also at
 most `Check.addendBound` (a strong definition in another object replaces it, and `as` writes the
 relocation against the symbol, so the address follows that definition: black box); to a common
 symbol (which has no label),
@@ -607,8 +643,8 @@ def addendIssue (N : Names) (L : Layout.Layout) (r : Ref) : Option String :=
   let a := r.addend
   match L.labels[r.sym]? with
   | some (ls, o) =>
-    let pcRel := r.field matches .data true _
-    let off : Int := if pcRel then (o : Int) else (o : Int) + a
+    let prel32 := r.field == .data true 4 && !N.merge.getD ls false
+    let off : Int := if prel32 then (o : Int) else (o : Int) + a
     let size := L.sizes.getD ls 0
     if off < 0 || off > size then
       some s!"the address {repr r.sym}{AArch64.addendText a} is at offset {off} of section {ls}, \
@@ -1017,7 +1053,8 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let rel := relaxationErrors p N L R
   let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
-  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size).toArray
+  let targets := (p.checkBranchTargets t.branchTargets).map .program
+  (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ targets).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
 def checkErrors (t : Target) (p : Program) : Array Error :=
@@ -1104,17 +1141,23 @@ theorem parts : c.program.check = [] ∧
       (Layout.finalLayout c.program) (Layout.relaxedAt (Layout.relaxFlags c.program)) = [] ∧
     Interface.checkLink c.target c.program (Interface.names c.program)
       (Layout.finalLayout c.program) = [] ∧
-    Interface.sizeErrors c.program (Layout.finalLayout c.program) = [] := by
+    Interface.sizeErrors c.program (Layout.finalLayout c.program) = [] ∧
+    c.program.checkBranchTargets c.target.branchTargets = [] := by
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hs, hi⟩, hn⟩, hl⟩, hb⟩, hx⟩, hr⟩, hz⟩, ht⟩ := h
   have hs' : c.program.check = [] := by simpa using hs
   rw [hs', Interface.instrErrorsBeside_nil] at hi
   rw [hs', Interface.instrErrorsBeside_nil, hi] at hr
   simp only [hn, hl, hb, hx, List.map_nil, List.append_nil, Interface.linkErrors,
     List.isEmpty_nil, ite_true] at hr
-  exact ⟨hs', hi, hn, hl, hb, hx, hr, hz⟩
+  exact ⟨hs', hi, hn, hl, hb, hx, hr, hz, ht⟩
+
+/-- A checked program's `Target.branchTargets` are each followed by an instruction in an
+allocated code section (`Program.checkBranchTargets`). -/
+theorem branchTargets_ok : c.program.checkBranchTargets c.target.branchTargets = [] :=
+  c.parts.2.2.2.2.2.2.2.2
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1

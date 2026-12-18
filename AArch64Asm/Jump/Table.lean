@@ -33,8 +33,13 @@ relocation (against `.text`, with the same addend) as GCC's `.Lcase_k - .LJT`, a
 signed 32-bit range exactly (milestone 19's probe). The checker refuses `.Lcase - .LJT` as written,
 a difference of labels in two sections; it accepts the PC-relative word under every code model
 (`wordShape`'s `.pcRel`), and prints it as `.4byte .Lcase+4-.`. Its addend rule bounds a
-PC-relative word's label, not the label plus the addend (`addendIssue`): `.Lcase_k + 4k` is past
-the end of `.text` when a late case is near it, while the word's value is `.Lcase_k - .LJT`. The table is position-independent,
+4-byte PC-relative word's label, not the label plus the addend (`addendIssue`): `.Lcase_k + 4k` is
+past the end of `.text` when a late case is near it, while the word's value is
+`.Lcase_k - .LJT`; and its relaxation rule keeps the entries when a branch in `.text` grows
+(`relaxationErrors`: `4k` is the word's offset from `.LJT`). The cases are the program's branch
+targets: listed in `Target.branchTargets`, `check` requires each to be followed by an
+instruction in an allocated code section (`Program.checkBranchTargets`), whatever BTI says;
+`Resolves` and `table_jumps` give only the address the dispatch reaches. The table is position-independent,
 so the block is the same under every code model. There is no absolute form and no narrow
 (`ldrb`/`ldrh`) entry.
 
@@ -73,7 +78,7 @@ the alignment from the AArch64 layout.
 **In a frame body.** The dispatch ends in `br`, which `Frame.FnPart.ok` refuses in a code part;
 `tablePart` wraps it as a `FnPart.dispatch` whose declared targets are the cases, each of which
 must be a `.L` label of the body (see `AArch64Asm.Frame.Code`), and `FunctionContract`'s
-`BodyInv` requires that a `br` of this activation lands on a declared target, which
+`BodyInv` requires that a `br` of this activation lands on a target its own part declares, which
 `br_lands` proves for the dispatch.
 -/
 

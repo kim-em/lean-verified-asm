@@ -583,7 +583,11 @@ combination of taken and not-taken branches it tries.
 names by an offset rather than a label. Where it does (a section name holding a relaxed branch
 that grows), `check` refuses (`Error.relaxation`) a literal branch or `adr` displacement in that
 section name (`b #8` over a relaxed branch would land on the `b` it becomes), and a label plus a
-nonzero addend into it, in a branch, `adr`, `adrp`, `:lo12:` or a data word. Every label moves
+nonzero addend into it, in a branch, `adr`, `adrp`, `:lo12:` or a data word. One addend is
+kept: a 4-byte PC-relative word `l + A - .` exactly `A` bytes past the last label `t` before it,
+in a section that does not grow, which is the jump-table entry `l - t` (`.Lcase_k + 4k - .`):
+`A` is the word's offset in the table, so `l` moving with its code is what the relocation
+tracks. Every label moves
 with its code, and every other address the program writes is a label's, so each reference
 follows the label it names. The distances between labels need not stay the same: a data word
 `.4byte .Lafter - .Lbefore`, with a `.p2align 4` between the labels that needs no padding
@@ -887,11 +891,13 @@ relies on it, say), or link without discarding it.
 These also apply under every code model:
 
 * **Addends.** A relocated reference to a label of this program stays within the label's
-  section, at the final layout (from its start to its end, inclusive). For a PC-relative data
-  word (`.4byte l + A - .`) only `l` itself does: the word's value is a difference, which `ld`
-  checks against the field, and a jump table's entry `.Lcase_k + 4k - .` (the place is
-  `.LJT + 4k`, so `4k` cancels) has `l + A` past the end of `l`'s section when `.Lcase_k` is
-  near it. For a weak definition,
+  section, at the final layout (from its start to its end, inclusive). For a 4-byte PC-relative
+  data word (`.4byte l + A - .`, `R_AARCH64_PREL32`) to a label of a section that is not
+  mergeable, only `l` itself does: the word's value is a difference, whose signed 32-bit range
+  `ld` checks (black box, 2.42, 2.45.1, 2.46), and a jump table's entry `.Lcase_k + 4k - .` (the
+  place is `.LJT + 4k`, so `4k` cancels) has `l + A` past the end of `l`'s section when
+  `.Lcase_k` is near it. An 8-byte one (`PREL64`, which `ld` does not range-check) and one to a
+  mergeable section keep the bound on `l + A`. For a weak definition,
   `|A| ≤ 2^22` as well: a strong definition in another object of the link replaces it, and `as`
   writes the relocation against the symbol, not the section, so the address follows that
   definition (black box: with a weak `w` and a strong `w` elsewhere, `adrp`/`ldr
@@ -1636,6 +1642,9 @@ after relaxation, and the positions are those of the program given to `check`:
 8. section size: an executable section is at most 127 MiB (`Error.sectionSize`), and every
    section, local commons in `.bss` included, is under `2^64` bytes (`Error.sectionOverflow`),
    so that every size and offset is representable in ELF64.
+9. branch targets (`Target.branchTargets`, `Program.checkBranchTargets`): each label an indirect
+   branch reaches (a jump table's cases) is followed by an instruction in an allocated code
+   section.
 
 ## The encoder
 
@@ -2563,8 +2572,8 @@ body area is just owned (`frameInv_eq`).
   `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
   whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
   and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
-  pointer, `x29` is the CFA's base; a `br` lands on a label a `dispatch` part declares
-  (`FnPart.brTargets`, at its address in the unit); and a call enters a valid callee (`EntersValidCallee`): its
+  pointer, `x29` is the CFA's base; a `br` lands on a label that the `dispatch` part holding it
+  declares (`dispatches`, at its address in the unit); and a call enters a valid callee (`EntersValidCallee`): its
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
   every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
@@ -2803,7 +2812,11 @@ over a 4-aligned `.rodata` table whose entry `k` is the PC-relative word `.Lcase
 (`relTable`), the value `.Lcase_k - .LJT` at its place `.LJT + 4k`. The checker refuses
 `.Lcase - .LJT` as written (a difference of labels in two sections); GNU `as` assembles both
 forms to the same `R_AARCH64_PREL32`, whose signed 32-bit range `ld` checks. `Jump.table` is the
-`Linked` fragment, the same under every code model; `Jump.tableChecked` prepends `cmp xI, #n;
+`Linked` fragment, the same under every code model. Its cases are the program's branch targets,
+which the caller lists in `Target.branchTargets`, so that `check` refuses a case that is not
+followed by an instruction in a code section (a table whose case is its own `.rodata` label
+would branch into the table), with or without BTI; in a frame body `FnPart.ok` already
+requires each to be a label of the body; `Jump.tableChecked` prepends `cmp xI, #n;
 b.hs dflt` (or `movz`/`movk xT, #n; cmp xI, xT` for `n ≥ 4096`), and clobbers NZCV too. Under
 `Bti.on` each case starts with `bti j` (`caseEntry`) and the fragment records the cases as
 landing pads, which `Program.checkLandingPads` checks (`bti j` or `bti jc`: a `br` through `x16`

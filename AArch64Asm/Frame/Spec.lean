@@ -564,6 +564,18 @@ def exitsFrom (c : CheckedFrameConfig) : Nat → List FnPart → List Nat
 /-- The indices in `bodyProg c parts` where an epilogue starts. -/
 def exits (c : CheckedFrameConfig) (parts : List FnPart) : List Nat := exitsFrom c 0 parts
 
+/-- The `dispatch` parts of `bodyProg c parts`, from `k`: each one's start index, its length and
+its declared targets. -/
+def dispatchesFrom (c : CheckedFrameConfig) : Nat → List FnPart → List (Nat × Nat × List Kraken.Label)
+  | _, [] => []
+  | k, .code f :: ps => dispatchesFrom c (k + f.prog.length) ps
+  | k, .dispatch f ts :: ps => (k, f.prog.length, ts) :: dispatchesFrom c (k + f.prog.length) ps
+  | k, .earlyReturn :: ps => dispatchesFrom c (k + (epilogue c (last := false)).prog.length) ps
+
+/-- The `dispatch` parts of `bodyProg c parts`: start index, length and declared targets. -/
+def dispatches (c : CheckedFrameConfig) (parts : List FnPart) : List (Nat × Nat × List Kraken.Label) :=
+  dispatchesFrom c 0 parts
+
 /-- The code of a function, as `Frame.function` emits it (its label and CFI aside): the
 prologue, the body (`bodyProg`) and the final epilogue with its `ret`. -/
 def fnProg (c : CheckedFrameConfig) (parts : List FnPart) : Code :=
@@ -688,11 +700,12 @@ theorem not_returned_of_pc_ne {ret : Int64} {B : BitVec 64} {st : MachineState}
 a recursive activation's), the unwind cells hold, the live unwind registers are intact (without
 a record, `x30 = ra` and `x29` the caller's, as the CIE's same-value rule says; with a frame
 pointer, `x29 = E − fpToCfa`, the CFA's base), a call there enters a valid callee, and a register
-branch `br` there lands on one of `Targets` (`FunctionContract`: the addresses of the labels the
-body's `dispatch` parts declare, `FnPart.brTargets`), the semantic counterpart of `FnPart.ok`'s
-rule that a `br` is only in a `dispatch` part, to labels of the body. -/
+branch `br` there lands on one of `Targets st.pc`, the targets allowed to a `br` at that address
+(`FunctionContract`: the addresses of the labels that the `dispatch` part holding it declares),
+the semantic counterpart of `FnPart.ok`'s rule that a `br` is only in a `dispatch` part, to
+labels of the body. -/
 def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
-    (inBody : Int64 → Prop) (ValidEntry : Int64 → Prop) (Targets : Int64 → Prop)
+    (inBody : Int64 → Prop) (ValidEntry : Int64 → Prop) (Targets : Int64 → Int64 → Prop)
     (st : MachineState) : Prop :=
   let g := geometry cfg
   let E := t.regs.SP.toBitVec
@@ -703,7 +716,7 @@ def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
         st.data.regs.X30.toBitVec = ra.toBitVec ∧ st.data.regs.X29 = t.regs.X29) ∧
       (∀ f, g.fpToCfa = some f → st.data.regs.X29.toBitVec = below E f) ∧
       (CallAt X st → EntersValidCallee X B ValidEntry (UnwindCells cfg ra t) st) ∧
-      (BrAt X st → alignedStep X st fun t' => Targets t'.pc)
+      (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
 
 /-- **The function's contract** (stated), the counterpart of the feasibility theorem's
 `frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
@@ -728,9 +741,10 @@ which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
   **at every state of the run** (`Always`), the stopping one included, `BodyInv`: in this activation's body
   the record and the saved registers' slots hold their saved values (`UnwindCells`: the unwind
   row is right at every boundary, not only at the ends), every call taken there enters a
-  valid callee (`EntersValidCallee`), and every `br` taken there lands on a label a `dispatch`
-  part declares (`FnPart.brTargets`, at its address in the unit; `Jump.br_lands` with
-  `Jump.toBr_runs` for a jump table), the body's semantic obligations of
+  valid callee (`EntersValidCallee`), and every `br` taken there lands on a label that the
+  `dispatch` part holding it declares (`dispatches`: each part's indices and targets; a label at
+  its address in the unit; `Jump.br_lands` with `Jump.toBr_runs` for a jump table), the body's
+  semantic obligations of
   `docs/ASM-aarch64.md`;
 * **`Q`** reads only state disjoint from `leaveClobbers` (`d`: say `x0`–`x7`), and memory, which
   the epilogue does not write (`LeavePreservesMem`);
@@ -751,8 +765,10 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
         st.data.regs.SP.toBitVec = B
     let inBody : Int64 → Prop := fun pc =>
       ∃ j < (bodyProg c parts).length, pc = W.toExecutable.addrOf (base + j)
-    let targets : Int64 → Prop := fun pc =>
-      ∃ l ∈ FnPart.brTargets parts, W.toExecutable.labels.label? l = some pc
+    let targets : Int64 → Int64 → Prop := fun brPc pc =>
+      ∃ dsp ∈ dispatches c parts,
+        (∃ j < dsp.2.1, brPc = W.toExecutable.addrOf (base + dsp.1 + j)) ∧
+        ∃ l ∈ dsp.2.2, W.toExecutable.labels.label? l = some pc
     let I := BodyInv c.cfg ra t X inBody ValidEntry targets
     (∃ items, Frame.function c.cfg name parts = .ok items) →
     LinkedAs (fnProg c parts) fl →

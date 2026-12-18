@@ -10,8 +10,9 @@
 # functions `Frame.function` emits for configurations of every frame shape, with their
 # prologues, early and final epilogues and CFI), of tests/A64VarargsTests.lean (`varargs`:
 # every shape of `va_start`'s code), of tests/A64BlockTests.lean (`blocks`: `Block.copy` and
-# `Block.set` in every form) and of tests/A64JumpTests.lean (`jumps`, `jumps-bti`: dense switches
-# through `Jump.tableChecked` in frame bodies, up to 4096 cases, without and with `bti j`), and the AArch64 `as` on PATH must assemble each with
+# `Block.set` in every form) and of tests/A64JumpTests.lean (`jumps`, `jumps-bti`, `jumps-far`: dense switches
+# through `Jump.tableChecked` in frame bodies, up to 4096 cases, without and with `bti j`, and
+# with an unrelated branch relaxed before them), and the AArch64 `as` on PATH must assemble each with
 # --fatal-warnings, to an AArch64 object whose `.text` has exactly the size of the program's
 # instructions, data and alignment, with each of its labels at the offset the core's layout gives
 # it (no literal pool or padding added or left out by `as`), and every byte of it mapped as code

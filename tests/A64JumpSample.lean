@@ -69,15 +69,31 @@ def Switch.parts (sw : Switch) (bti : Bti) (k : Nat) (pads : Bool := true) : Lis
 def fnSym (n : String) : Symbol :=
   { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
 
-/-- The program of the switches, or the reason `Frame.function` refused one. -/
-def switchProgram (bti : Bti) (sws : List Switch) (pads : Bool := true) :
+/-- `lx_far(long x)`, which returns `x`: a `tbz x0, #63` over `2 ^ 15` zero bytes, out of its
+range, so relaxation rewrites it to `tbnz x0, #63, #8; b .Lfar` and grows `.text` before the
+switches, moving their case labels but not their tables. -/
+def farFn : List Item :=
+  [Item.label "lx_far",
+   Item.kraken (Emit.ins (.TBZ (.low (.reg .X0) .W64) 63 (.label ".Lfar"))), .zero (2 ^ 15),
+   Item.label ".Lfar", Item.kraken (Emit.ins (.RET (.low (.reg .X30) .W64))),
+   Item.label ".Lend_lx_far"]
+
+/-- The program of the switches, or the reason `Frame.function` refused one; with `far`,
+`farFn` first. -/
+def switchProgram (bti : Bti) (sws : List Switch) (pads : Bool := true) (far : Bool := false) :
     Except String AArch64Asm.Program := do
   let fns ← sws.zipIdx.mapM fun (sw, k) => do
     let items ← Frame.function { leaf := true } (fnName k) (sw.parts bti k pads)
     return items ++ [Item.label s!".Lend_{fnName k}"]
-  return { sections := [{ name := .text, items := fns.flatten }] ++
+  return { sections := [{ name := .text, items := (if far then farFn else []) ++ fns.flatten }] ++
              sws.zipIdx.flatMap (fun (sw, k) => (sw.block bti k).dataSections)
-           symbols := sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
+           symbols := (if far then [fnSym "lx_far"] else []) ++
+             sws.zipIdx.map fun (_, k) => fnSym (fnName k) }
+
+/-- The labels the dispatches' `br`s reach (`Target.branchTargets`): every switch's cases and
+default. -/
+def switchTargets (sws : List Switch) : List Kraken.Label :=
+  sws.zipIdx.flatMap fun (sw, k) => sw.targets k
 
 /-- The landing pads the dispatches require (`Linked.landingPads`): the case labels under
 `Bti.on`. -/

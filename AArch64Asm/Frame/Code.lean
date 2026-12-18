@@ -64,8 +64,8 @@ data executed as code would bypass the other rules; no `br`, `ret`, `retaa` or `
 code part (the body leaves only through the generated epilogues), except a `br` in a `dispatch`
 part, a code part that declares the labels its `br`s reach (a jump table's cases,
 `Jump.tablePart`): each declared target must be a `.L` label defined in the body, as a direct
-branch's must, and `FunctionContract` requires that every `br` of the body lands on one
-(`BodyInv`); no CFI directive is in a code
+branch's must, and `FunctionContract` requires that every `br` of the body lands on one of
+the targets its own part declares (`BodyInv`); no CFI directive is in a code
 part, so the row at each generated epilogue is the one `Geometry` predicts; and in a leaf
 configuration no call (`isCall`: `bl`, `blr`, `blr` of a TLS descriptor) is in the body. A code part is a
 `Fragment`, a list of Kraken directives, so it cannot switch section or hold the core's

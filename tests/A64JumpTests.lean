@@ -73,18 +73,87 @@ def sws : List Switch :=
    { sw with cases := (List.range 4096).map fun i => if i % 7 == 0 then none else some i }]
 def cms : List CodeModel := [.nonPic, .pie, .pic]
 
+/-- The target `check` is run with: the code model, and the dispatches' branch targets. -/
+def tgt (cm : CodeModel) : AArch64Asm.Target := { codeModel := cm, branchTargets := switchTargets sws }
+
 def checks (p : Except String AArch64Asm.Program) : Bool := match p with
-  | .ok p => cms.all fun cm => ((AArch64Asm.check { codeModel := cm } p) matches .ok _)
+  | .ok p => cms.all fun cm => ((AArch64Asm.check (tgt cm) p) matches .ok _)
   | .error _ => false
 
--- Accepted under every code model, with and without `bti j`.
+-- Accepted under every code model, with and without `bti j`, and with an unrelated branch
+-- relaxed before the switches (review P2: the table entries' addends are offsets in the table,
+-- which relaxation in `.text` does not move).
 #guard checks (switchProgram .off sws) && checks (switchProgram .on sws)
+#guard checks (switchProgram .off sws (far := true)) && checks (switchProgram .on sws (far := true))
+#guard ((switchProgram .off sws (far := true)).toOption.map fun p =>
+  (Layout.relaxFlags p).map (·.2) |>.contains true) == some true
 
-/-- The switches' program (printed by `lake exe a64-printed` as `jumps` and, under `Bti.on`,
-`jumps-bti`, which `tests/aarch64/printed.sh` assembles with GNU `as`): the last, 4096-case
-switch's late hole entries `.Ld3 + 4k - .` name an address past the end of `.text`. -/
-def jumpsProgram (bti : Bti) : AArch64Asm.Program :=
-  (switchProgram bti sws).toOption.getD { sections := [], symbols := [] }
+/-- The checked (relaxed) program, or the empty one. -/
+def checked (p : Except String AArch64Asm.Program) : AArch64Asm.Program :=
+  match p.toOption.map (AArch64Asm.check (tgt .nonPic)) with
+  | some (.ok c) => c.program
+  | _ => { sections := [], symbols := [] }
+
+/-- The switches' program, checked (printed by `lake exe a64-printed` as `jumps`, `jumps-bti` and
+`jumps-far`, which `tests/aarch64/printed.sh` assembles with GNU `as`): the last, 4096-case
+switch's late hole entries `.Ld3 + 4k - .` name an address past the end of `.text`, and with
+`far` an unrelated `tbz` before the switches is relaxed. -/
+def jumpsProgram (bti : Bti) (far : Bool := false) : AArch64Asm.Program :=
+  checked (switchProgram bti sws (far := far))
+#guard !(jumpsProgram .off).sections.isEmpty && !(jumpsProgram .on).sections.isEmpty &&
+  !(jumpsProgram .off true).sections.isEmpty
+
+/-- The `check` errors of `p` under `nonPic` with branch targets `ts`, as strings. -/
+def errsWith (ts : List Kraken.Label) (p : AArch64Asm.Program) : List String :=
+  match AArch64Asm.check { branchTargets := ts } p with
+  | .ok _ => []
+  | .error es => es.toList.map toString
+
+-- A relaxed branch still refuses a PC-relative word whose addend is not its offset from the last
+-- label before it (`.Lc+8-.` at `.LT+4`), and an absolute word with an addend.
+def relaxedWord (w : Directive) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := farFn ++ [Item.label ".Lc", Item.kraken (Emit.ins (w := .W64) .NOP)] },
+      { name := .rodata, items := [Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0)),
+        Item.kraken w] }],
+    symbols := [fnSym "lx_far"] }
+#guard errsWith [] (relaxedWord (.word 4 (pcRelWord ".Lc" 4))) == []
+#guard (errsWith [] (relaxedWord (.word 4 (pcRelWord ".Lc" 8)))).length == 1
+#guard (errsWith [] (relaxedWord (.word 8 (.add (.label ".Lc") (.int64 4))))).length ≥ 1
+
+-- The addend rule (review P3): a 4-byte PC-relative word to a label of a section that is not
+-- mergeable is bounded by its label alone, so `.Lm + 16 - .` past the end of `.rodata` is
+-- accepted; to a mergeable section, or as an 8-byte word (`PREL64`, which `ld` does not
+-- range-check), `.Lm + 16` must stay in the section.
+def addendProg (sec : SectionName) (n : Nat) : AArch64Asm.Program :=
+  { sections := [{ name := sec, items := [Item.label ".La", .zero 8, Item.label ".Lm", .zero 8] },
+      { name := .data, items := [Item.kraken (.word n (pcRelWord ".Lm" 16))] }], symbols := [] }
+#guard errsWith [] (addendProg .rodata 4) == []
+#guard (errsWith [] (addendProg .rodataCst8 4)).length == 1
+#guard (errsWith [] (addendProg .rodata 8)).length == 1
+#guard errsWith [] (addendProg .rodata 4 |> fun p =>
+  { p with sections := p.sections.map fun sec =>
+      if sec.name == .data then { sec with items := [Item.kraken (.word 8 (pcRelWord ".Lm" 8))] }
+      else sec }) == []
+
+-- Branch targets (review P2): each must be followed by an instruction in an allocated code
+-- section, with or without BTI. A table whose case is its own label, a label before data in
+-- `.text`, an undefined label: refused.
+def selfTable : AArch64Asm.Program :=
+  let b := table .off ".LJT" [".LJT"] r
+  { sections := [{ name := .text, items := [Item.label "f"] ++ (b.prog.map .kraken) ++
+      [Item.label ".Lend_f"] }] ++ b.dataSections,
+    symbols := [fnSym "f"] }
+/-- The branch-target errors among `es`. -/
+def targetErrs (es : List String) : Nat :=
+  (es.filter (fun e => decide ((e.splitOn "the branch target").length > 1))).length
+#guard targetErrs (errsWith [] selfTable) == 0
+#guard targetErrs (errsWith [".LJT"] selfTable) == 1
+#guard targetErrs (errsWith ["f"] selfTable) == 0
+#guard targetErrs (errsWith [".Lnowhere"] selfTable) == 1
+def dataInText : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f", Item.kraken (Emit.ins (w := .W64) .NOP),
+      Item.label ".Lx", Item.kraken (.word 4 (.int64 0))] }], symbols := [] }
+#guard targetErrs (errsWith [".Lx", "f"] dataInText) == 1
 
 -- BTI landing pads: under `Bti.on` every case label (and the default, a hole's target) starts with
 -- `bti j`. `AArch64Asm.check` does not see it; `Program.checkLandingPads` does.
