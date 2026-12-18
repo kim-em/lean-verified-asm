@@ -2725,7 +2725,8 @@ body area is just owned (`frameInv_eq`).
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
   slot filled in the frame's rest. The caller's unwind cells hold throughout the call;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
-  an `AlignedVeneer`;
+  an `AlignedVeneer`. Proved (milestone 19): `call_correct_aligned`, from the stronger
+  `callSeq_always` that `CallRule` uses, both in `AArch64Asm.Link.Aligned`;
 * `StartContract s o`: from a state with `sp` aligned, the save operand evaluating to
   `E − G` and the CFA operand to `E` (`G = s.gpSize`; a frame's operands do,
   `FrameInvS.vaStart_operands`, raw ones must), and the `va_list`'s 32 bytes owned, 8-aligned
