@@ -1648,9 +1648,12 @@ after relaxation, and the positions are those of the program given to `check`:
    one declaration (`Target.jumpTables`) for the base it loads, with its registers, and every
    declaration has such a dispatch; a declaration with a default (`Jump.checkedDecl`) is preceded
    by exactly `Jump.checkCode` for its case count and default, its `b.hs` unrelaxed, and one
-   without (`Jump.decl`) may not follow a bounds check of its index; each declared base is a
-   label that is not a global or weak symbol, in an allocated section that is not executable,
-   followed in its assembled section by its slots, exactly its entries; each label of
+   without (`Jump.decl`) may not follow a bounds check of its index; from the bounds check (or
+   the `adrp`) to the `br`, one section entry holds those instructions and comments only (no
+   label a branch could enter past the check); each declared base is a label that is not a
+   global or weak symbol, at a multiple of 4 in an allocated section that is not executable and
+   is guaranteed that alignment, followed in its assembled section by its slots, exactly its
+   entries; each label of
    `Target.branchTargets` and each table's case and default is followed, in the assembled section
    (entries of one name in order, items of no bytes skipped), by an instruction in an allocated
    code section, and is not weak, nor preemptible under `--pic` (use a local alias).
@@ -2834,12 +2837,18 @@ free-floating metadata. It requires:
   declared case count and default (the count the bounds check uses is the slots'); for `decl`,
   no bounds check of the index (`cmp xI, ...; b.hs`) before it (an unrelated conditional branch
   is not one);
+* no label, or any directive but a comment, inside the dispatch, from its bounds check (or its
+  `adrp`) to its `br`, all in one section entry: `checked_runs` starts at the first instruction
+  of `Jump.checkCode`, and a branch to a label past it would skip the check (an out-of-range
+  index would read past the table); callers must not enter elsewhere by a computed branch;
 * slot `k` to be exactly `.Lcase_k + 4k - .` at `.LJT + 4k`, so that its linked value is
   `case_k - .LJT`, what the dispatch adds to the base it loads (the base comes from the
   declaration: a label between the slots changes nothing);
 * the base to be a label that is not a global or weak symbol (another definition could replace
   it: `adrp`/`add` would load the replacement's address, while the entries stay relative to this
-  table; black box, `ld` 2.42) in an allocated section that is not executable, its slots read
+  table; black box, `ld` 2.42) at a multiple of 4 (`ldrsw` of a misaligned entry faults under
+  alignment checking) in an allocated section that is not executable and is guaranteed an
+  alignment of 4 (a `.p2align 2`, as `Jump.tableBlock` emits), its slots read
   across entries of that section's name (a base ending one `.rodata` entry has its slots in the
   next);
 * each case, and the default, to be followed by an instruction in an allocated code section (a table whose case is
@@ -2871,9 +2880,11 @@ layout: the destination is that label's address, a multiple of 4, as the checker
 precondition takes `Prel32Fits` for the selected entry (the fit `ld` checks) and the `adrp`'s
 `AdrpFits`. In a frame body the dispatch is a `FnPart.dispatch` (`Jump.tablePart`,
 `tableCheckedPart`) with the cases as its targets. `CheckedProgram.tables_ok` lists which of
-these theorems' premises a passing check establishes (the code at the dispatch, the unrelaxed
-bounds check, the slots, the cases' and default's placement) and which it does not
-(`Prel32Fits` and `AdrpFits`, which `ld` checks; the run-time image; the index; BTI enforcement).
+these theorems' premises a passing check establishes (the program's items at the dispatch, the
+unrelaxed bounds check, the slots, the cases' and default's placement) and which it does not:
+`hget` itself, which indexes the linked unit's code (the bridge from a checked program to it is
+not established), entry at the bounds check, `Prel32Fits` and `AdrpFits` (which `ld` checks),
+the run-time image, the index, and BTI enforcement.
 `tests/A64JumpTests.lean` checks the text,
 the checker and landing-pad results (a 4096-case switch in a frame body under every code model
 among them), and runs the dispatch in Kraken's executable semantics: every index of tables of 1,

@@ -595,6 +595,12 @@ def CheckedPost (cases : List Kraken.Label) (dflt : Kraken.Label) (r : Regs)
 /-- The bounds-checked dispatch's clobbers: the dispatch's, and NZCV. -/
 def checkedClobbers (r : Regs) : Clobbers := { xregs := [r.idx, r.tmp], nzcv := true }
 
+/-- **The bounds-checked dispatch's run**, from the first instruction of `checkCode` (`W`'s index
+`k`): an index below the table's length reaches its case, any other `dflt`. The run starts at
+the bounds check; a path entering past it (at the `b.hs`'s successor or inside `code`) is not
+covered, and would read past the table with an out-of-range index. Callers must rule such entries
+out; `AArch64Asm.check` refuses any label inside a declared dispatch, from its bounds check to its
+`br` (`Interface.dispatchContiguous`), so only a computed branch could enter there. -/
 theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List Kraken.Label)
     (r : Regs) (hn : cases.length < 2 ^ 32) (W : Code) [WellFormedLayout W] (k : Nat)
     (hget : ∀ j < (checkCode r cases.length dflt ++ code jt r).length,
@@ -645,7 +651,9 @@ theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List
 allowed, and an index `≥ n` (unsigned) goes to `dflt`. NZCV is clobbered as well. The length
 must be below `2 ^ 32`; the `adrp`'s page displacement to the table must fit (`AdrpFits`, at the
 dispatch's first instruction), unused by the proof; `b.hs dflt` must reach `dflt` unrelaxed
-(within 1 MiB), which `AArch64Asm.check` requires of a declared table (`checkedDecl`). -/
+(within 1 MiB), which `AArch64Asm.check` requires of a declared table (`checkedDecl`). The
+specification is for entry at the bounds check's first instruction (`checked_runs`): the
+caller must not branch past it. -/
 def tableChecked (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) :
     Linked (Mem 64 → Prop) where
   prog := checkCode r cases.length dflt ++ code jt r

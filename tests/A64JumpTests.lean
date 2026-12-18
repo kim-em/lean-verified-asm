@@ -146,7 +146,7 @@ def ltCode : List AArch64Asm.Item := its (Jump.code ".LT" r)
 def tableProg (extra : List AArch64Asm.Item) (ws : List ConstExpr) : AArch64Asm.Program :=
   { sections := [{ name := .text, items := farFn ++ ltCode ++
       [Item.label ".Lc", nopI, Item.label ".Lc2", nopI] },
-      { name := .rodata, items := Item.label ".LT" :: extra ++ ws.map fun e => Item.kraken (.word 4 e) }],
+      { name := .rodata, items := .align 2 .explicit :: Item.label ".LT" :: extra ++ ws.map fun e => Item.kraken (.word 4 e) }],
     symbols := [fnSym "lx_far"] }
 def ltDecl (cs : List Kraken.Label) : AArch64Asm.Target := { jumpTables := [decl ".LT" cs r] }
 
@@ -169,7 +169,7 @@ def probe' : AArch64Asm.Program := { probe with sections := probe.sections.map p
 def plain (ws : List ConstExpr) : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label "f"] ++ ltCode ++ [Item.label ".Lc", nopI,
       Item.label ".Lc2", nopI, Item.label ".Lend_f"] },
-      { name := .rodata, items := Item.label ".LT" :: ws.map fun e => Item.kraken (.word 4 e) }],
+      { name := .rodata, items := .align 2 .explicit :: Item.label ".LT" :: ws.map fun e => Item.kraken (.word 4 e) }],
     symbols := [fnSym "f"] }
 #guard errsT (ltDecl [".Lc", ".Lc2"]) (plain [pcRelWord ".Lc" 0, pcRelWord ".Lc2" 4]) == []
 #guard count "slot 1 is not" (errsT (ltDecl [".Lc", ".Lc2"]) (plain [pcRelWord ".Lc" 0, pcRelWord ".Lc" 4])) == 1
@@ -185,7 +185,7 @@ def plain (ws : List ConstExpr) : AArch64Asm.Program :=
 def defSym (n : String) (b : Binding) (v : Visibility) (t : SymType) : Symbol :=
   { name := n, binding := b, visibility := v, type := t, definition := some (.atLabel (.bytes 4)) }
 def baseSec : AArch64Asm.Section :=
-  { name := .rodata, items := [Item.label "jtw", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }
+  { name := .rodata, items := [.align 2 .explicit, Item.label "jtw", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }
 def baseProg (b : Binding) : AArch64Asm.Program :=
   { sections := (plain []).sections ++ [baseSec],
     symbols := (plain []).symbols ++ [defSym "jtw" b .default .object] }
@@ -201,7 +201,7 @@ def baseProg (b : Binding) : AArch64Asm.Program :=
 def caseText : AArch64Asm.Section :=
   { name := .text, items := [Item.label "f", Item.label "wc", nopI, Item.label ".Lend_f"] }
 def caseTable : AArch64Asm.Section :=
-  { name := .rodata, items := [Item.label ".LT", Item.kraken (.word 4 (pcRelWord "wc" 0))] }
+  { name := .rodata, items := [.align 2 .explicit, Item.label ".LT", Item.kraken (.word 4 (pcRelWord "wc" 0))] }
 def caseProg (b : Binding) (v : Visibility := .default) : AArch64Asm.Program :=
   { sections := [caseText, caseTable], symbols := [fnSym "f", defSym "wc" b v .function] }
 #guard count "branch to a local alias" (errsT { jumpTables := [decl ".LT" ["wc"] r] } (caseProg .weak)) == 1
@@ -252,13 +252,13 @@ def farDecl : AArch64Asm.Target := { jumpTables := [checkedDecl ".LT" ".Ld" [".L
 
 /-! ### Declarations bound to their dispatches (review round 3) -/
 
--- `extra` between the bounds check and the dispatch, cases `cs` (table words for all of them),
--- then `.Lc: nop`, `gap` bytes, `.Ld: dflt`, `.Lx: .4byte 0` (data in `.text`).
+-- `extra` between the bounds check (to `d`) and the dispatch, cases `cs` (table words for all of
+-- them), then `.Lc: nop`, `gap` bytes, `.Ld: dflt`, `.Lx: .4byte 0` (data in `.text`).
 def siteProg (cs : List Kraken.Label) (extra : List AArch64Asm.Item) (gap : Nat := 0)
-    (dflt : List AArch64Asm.Item := [nopI]) : AArch64Asm.Program :=
-  let b := tableChecked .off ".LT" ".Ld" cs r
+    (dflt : List AArch64Asm.Item := [nopI]) (d : Kraken.Label := ".Ld") : AArch64Asm.Program :=
+  let b := tableChecked .off ".LT" d cs r
   let gapItems : List AArch64Asm.Item := if gap = 0 then [] else [.zero gap]
-  let body := [Item.label "f"] ++ its (checkCode r cs.length ".Ld") ++ extra ++ ltCode ++
+  let body := [Item.label "f"] ++ its (checkCode r cs.length d) ++ extra ++ ltCode ++
     [Item.label ".Lc", nopI] ++ gapItems ++ [Item.label ".Ld"] ++ dflt ++
     [Item.label ".Lx", Item.kraken (.word 4 (ConstExpr.int64 0)), Item.label ".Lend_f"]
   { sections := [{ name := .text, items := body }] ++ b.dataSections, symbols := [fnSym "f"] }
@@ -279,14 +279,37 @@ def cdecl (cs : List Kraken.Label) (d : Kraken.Label := ".Ld") : AArch64Asm.Targ
   (plain [pcRelWord ".Lc" 0])) == 1
 #guard count "more than once" (errsT { jumpTables := [decl ".LT" [".Lc"] r, decl ".LT" [".Lc"] r] }
   (plain [pcRelWord ".Lc" 0])) == 1
--- An exact declaration whose default is an aligned data word in `.text`: refused.
-#guard targetErrs (errsT (cdecl [".Lc"] ".Lx") (siteProg [".Lc"] [])) == 1
--- A comment, or a zero-size label, between the `b.hs` and the `adrp` does not break the match:
--- accepted near, and with a far default the relaxed `b.hs` is still refused.
+-- An exact declaration whose default is an aligned data word in `.text`, the `b.hs` emitted to
+-- it: refused as a branch target, and for nothing else.
+#guard (errsT (cdecl [".Lc"] ".Lx") (siteProg [".Lc"] [] (d := ".Lx"))).length == 1 &&
+  targetErrs (errsT (cdecl [".Lc"] ".Lx") (siteProg [".Lc"] [] (d := ".Lx"))) == 1
+#guard errsT (cdecl [".Lc"]) (siteProg [".Lc"] []) == []
+-- A comment between the `b.hs` and the `adrp` does not break the match: accepted near, and with
+-- a far default the relaxed `b.hs` is still refused. A label there (review round 4) is refused:
+-- a branch to it would skip the bounds check; so is a label inside the dispatch itself.
 #guard errsT (cdecl [".Lc"]) (siteProg [".Lc"] [.comment "between"]) == []
-#guard errsT (cdecl [".Lc"]) (siteProg [".Lc"] [Item.label ".Lmid"]) == []
+#guard count "inside the checked dispatch" (errsT (cdecl [".Lc"]) (siteProg [".Lc"] [Item.label ".Lmid"])) == 1
+#guard count "inside the checked dispatch" (errsT (cdecl [".Lc"]) (siteProg [".Lc"] [.align 2 .explicit])) == 1
 #guard count "does not reach it" (errsT (cdecl [".Lc"]) (siteProg [".Lc"] [.comment "x"] (2 ^ 20))) == 1
 #guard count "does not reach it" (errsT (cdecl [".Lc"]) (siteProg [".Lc"] [Item.label ".Lmid"] (2 ^ 20))) == 1
+-- A label inside an unchecked dispatch: refused.
+def midDispatch : AArch64Asm.Program :=
+  let b := table .off ".LT" [".Lc"] r
+  let body := [Item.label "f"] ++ ltCode.take 2 ++ [Item.label ".Lin"] ++ ltCode.drop 2 ++
+    [Item.label ".Lc", nopI, Item.label ".Lend_f"]
+  { sections := [{ name := .text, items := body }] ++ b.dataSections, symbols := [fnSym "f"] }
+#guard count "inside the dispatch" (errsT { jumpTables := [decl ".LT" [".Lc"] r] } midDispatch) == 1
+-- A table that is not word-aligned (review round 4): at an odd offset, or in a section guaranteed
+-- no alignment of 4.
+def oddTable (pre : List AArch64Asm.Item) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := [Item.label "f"] ++ ltCode ++
+      [Item.label ".Lc", nopI, Item.label ".Lend_f"] },
+      { name := .rodata, items := pre ++ [Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }],
+    symbols := [fnSym "f"] }
+#guard errsT { jumpTables := [decl ".LT" [".Lc"] r] } (oddTable [.align 2 .explicit]) == []
+#guard count "not word-aligned" (errsT { jumpTables := [decl ".LT" [".Lc"] r] }
+  (oddTable [.align 2 .explicit, .zero 1])) == 1
+#guard count "not word-aligned" (errsT { jumpTables := [decl ".LT" [".Lc"] r] } (oddTable [])) == 1
 -- Something that is not the declared bounds check before the dispatch is not taken for one: an
 -- unrelated far `b.eq`, or a `b.hs` after a comparison of another register, before `Jump.code`
 -- declared without a default, is accepted (and relaxed).
@@ -314,7 +337,7 @@ def splitBase : AArch64Asm.Program :=
 def alignedCase : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label "f"] ++ ltCode ++
       [Item.label ".Lc", .align 2 .explicit, nopI, Item.label ".Lend_f"] },
-      { name := .rodata, items := [Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }],
+      { name := .rodata, items := [.align 2 .explicit, Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] }],
     symbols := [fnSym "f"] }
 #guard errsT { jumpTables := [decl ".LT" [".Lc"] r] } alignedCase == []
 -- So with a `.p2align 2` that emits no bytes between the base and its first slot.
@@ -323,7 +346,7 @@ def alignedCase : AArch64Asm.Program :=
 -- check follows the assembled section as `check` does.
 def padAcross : AArch64Asm.Program :=
   { sections := [{ name := .text, items := [Item.label "f"] ++ ltCode ++ [Item.label ".Lc"] },
-      { name := .rodata, items := [Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] },
+      { name := .rodata, items := [.align 2 .explicit, Item.label ".LT", Item.kraken (.word 4 (pcRelWord ".Lc" 0))] },
       { name := .text, items := [Item.kraken (Emit.ins (.BTI .J)), nopI, Item.label ".Lend_f"] }],
     symbols := [fnSym "f"] }
 #guard errsT { jumpTables := [decl ".LT" [".Lc"] r] } padAcross == []
