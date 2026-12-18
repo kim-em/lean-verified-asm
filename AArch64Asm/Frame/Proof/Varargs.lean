@@ -33,7 +33,8 @@ for every named-parameter state, every operand set and every frame.
   four classes of `Adjust.of |disp|` (`add #0`; one `add`/`sub` immediate; a shifted one and a
   second; `movz`/`movk` and an `uxtx` register `add`/`sub`), for an `sp` or register base and a
   displacement of either sign (`Adjust.of_cases`);
-* `movNegW_run` (`w := −g`), `strImm_run` (a store at `[b, #off]` of any width),
+* `movNegW_run` (`w := −g`), `strImm_run` (a store at `[b, #off]` of any width, for any
+  offset; encodability is `Varargs.direct_offsets`),
   `field64_run` (one pointer field: `addrInto` then `str x`);
 * `fields_run`: the five stores from any base `b` and displacement `d` addressing the `va_list`;
 * `start_run`: all of `Varargs.start`, on the direct path (`b, d` are `o.va`'s) and on the `T`
@@ -50,8 +51,10 @@ are owned as a whole (`BodyArea`), so the `va_list`'s part, of fixed footprint, 
 (`owned_replace`, from `owned_of_dom`: a memory whose addresses are exactly `[a, a + n)` is `n`
 owned bytes at `a`).
 
-`StartContract`'s `va % 8 = 0` is not used: Kraken does not model alignment faults on data
-accesses (`docs/KRAKEN.md`, gap L6).
+`StartContract`'s premise on the `va_list`'s address, `va % 8 = 0`, is not used: Kraken does not
+check the natural alignment of a data access's address (`docs/KRAKEN.md`, gap L6). It does check
+16-byte `sp` alignment on every access through `sp`, so the proofs still require `SpAligned` (in
+the precondition) and preserve it (no instruction of `start` writes `sp`).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -369,8 +372,11 @@ theorem movNegW_run {r : XReg} {g : Nat} (hg : g ≤ 2 ^ 16)
     rw [not_ofNat_pred (by omega) hg]
     exact h
 
-/-- `str` of any width with an unsigned immediate offset (`[b, #off]`, Varargs's `strX` and
-`strW`), over owned bytes at `A = b + off`: they then hold the register's low bytes. -/
+/-- `str` of any width without writeback at `[b, #off]` (Varargs's `strX` and `strW`), over
+owned bytes at `A = b + off`: they then hold the register's low bytes. A semantics lemma: `off`
+is any `Int`, taken through `Int64.ofInt` as Kraken's `.STR` does, including offsets the
+unsigned-offset encoding cannot hold. That the offsets `va_start` emits are encodable is
+`Varargs.direct_offsets`. -/
 theorem strImm_run {w : RegWidth} {src : RegOrZr w} {b : XRegOrSp} {off : Int} {A : BitVec 64}
     {Rest : Mem 64 → Prop}
     (hk : p[k]? = some (Emit.ins (.STR src (Varargs.mem b off)))) (ha : SpAligned s)
