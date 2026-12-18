@@ -2759,7 +2759,10 @@ body area is just owned (`frameInv_eq`).
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
   every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
-  unwind cells kept throughout;
+  unwind cells kept throughout.
+  Proved (milestone 19): `function_correct`, for every frame and parts, in
+  `AArch64Asm.Frame.Proof.Function`; `AArch64Asm.Frame.Proof.CallExample` applies it to a
+  function whose body is a `bl`, with the body premise discharged by `callRule_correct`;
 * `CallRule cfg`: a call that `CodeModel.call` emits, as linked in its unit, from call-site
   states `Pre` in `FrameInvS` with the outgoing arguments at the bottom of the body area, in a
   frame with a record. A return

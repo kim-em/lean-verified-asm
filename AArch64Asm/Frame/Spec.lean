@@ -754,7 +754,9 @@ which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
   the epilogue does not write (`LeavePreservesMem`);
 * **the conclusion**: from `AAPCS64.Call (stackNeed c.cfg e t) R ra t`, an aligned run of the
   whole unit from the prologue reaches `pc = ra` (stated explicitly: `AAPCS64.Ret` says nothing
-  of `pc`) with `sp` aligned, `AAPCS64.Ret` and `Q`. -/
+  of `pc`) with `sp` aligned, `AAPCS64.Ret` and `Q`.
+
+Proved for every frame and parts: `function_correct`, in `AArch64Asm.Frame.Proof.Function`. -/
 def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
   ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
     (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
