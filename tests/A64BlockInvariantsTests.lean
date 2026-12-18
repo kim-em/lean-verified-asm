@@ -3,6 +3,8 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Frame.Spec
+import AArch64Asm.Select.Spec
+import AArch64Asm.Const.MovImm
 import AArch64Asm.Block.Spec
 import CfiRows
 
@@ -95,6 +97,17 @@ reloads, an adjustment that leaves `sp` misaligned without accessing memory, a `
 the wrong `va_list`, a store outside the region, a store of the old value outside the region, a
 `va_start` moving `x29` and putting it back, and a destination `Frame.vaOps` refuses) must each
 be reported by these checks, while the unbroken `va_start` in the same frame passes.
+
+**The register-result blocks of step 19.2** (`Builtin.bswap`, `clz` and `ctz` at every width,
+`Select.gpr` and `Select.csel` at every condition and both widths, and `Const.movImm`) are run
+the same way from `LXA_BLOCK_STATES` random states each (random registers, among them `src = dst`
+and aliased `csel` operands, random NZCV and values, memory filled around `sp` and a random
+register): every register but `dst`, `sp`, NZCV, `tpidr_el0` and the pointer-authentication state
+are unchanged, each fragment declares exactly `dst` clobbered, no store is executed at all and
+memory is unchanged, and `sp` stays aligned. A broken block (a `bswap` that also writes another register, a `csel` that sets the
+flags, a `movImm` followed by a store of the value already in memory, a `Select.gpr` declaring
+NZCV clobbered) must be reported, the last three by exactly their own diagnostic. The clobbers
+checked are the ones the public `Verified` fragments declare, against `dst` alone written out.
 -/
 
 namespace A64BlockInvariantsTests
@@ -761,6 +774,92 @@ def negatives : G (List (String × Bool)) := do
   if names.length != found.size then res := res ++ [("negative test count", false)]
   return res
 
+/-! ## The register-result blocks (step 19.2) -/
+
+/-- The public register-result fragments on registers `d`, `a`, `b`, a condition and a
+value. -/
+def resultBlocks (d a b : XReg) (cc : CondCode) (v : UInt64) :
+    List (String × AArch64Asm.Verified Unit) :=
+  (OpWidth.all.flatMap fun w =>
+    [(s!"bswap {reprStr w}", Builtin.bswap w d a), (s!"clz {reprStr w}", Builtin.clz w d a),
+     (s!"ctz {reprStr w}", Builtin.ctz w d a)]) ++
+  ([RegWidth.W32, .W64].flatMap fun w =>
+    [(s!"gpr {reprStr cc}", Select.gpr cc w d a), (s!"csel {reprStr cc}", Select.csel cc w d a b),
+     (s!"movImm {v}", Const.movImm w d (BitVec.ofNat _ v.toNat))])
+
+/-- The problems of running `p` from `s` with declared clobbers `cl`: changes outside `cl`, any
+store, any change of memory, and `sp` misaligned. -/
+def codeProblems (name : String) (p : Code) (cl : AArch64Asm.Clobbers) (s : MachineData) :
+    List String :=
+  match runP p s (atIndex p.length) with
+  | .error e => [s!"{name}: the run failed ({e})"]
+  | .ok r =>
+    (regProblems cl s r.final.data ++
+      (if r.writes.isEmpty then [] else ["a store was executed"]) ++
+      (if r.final.data.dmem == s.dmem then [] else ["memory changed"]) ++
+      alignProblems r).map (s!"{name}: " ++ ·)
+
+/-- The problems of a fragment writing `dst`, with declared clobbers `cl` and code `p`, from
+`s`: `cl` is not exactly `dst` (written out here, not through `dstClobbers`: no NZCV, no `sp`,
+no other register), or `p` has a problem of `codeProblems` against that set. -/
+def resultProblems (name : String) (cl : AArch64Asm.Clobbers) (p : Code) (dst : XReg)
+    (s : MachineData) : List String :=
+  let expected : AArch64Asm.Clobbers := { xregs := [dst], sp := false, nzcv := false }
+  (if cl == expected then []
+   else [s!"{name}: declares clobbers {reprStr cl}, not just {reprStr dst}"]) ++
+  codeProblems name p expected s
+
+/-- A random state for the register-result blocks: random registers, NZCV and `tpidr_el0`, `sp`
+aligned, memory filled around `sp` and around `x0`. -/
+def resultState : G MachineData := do
+  let mut regs : Reg64s := {}
+  for r in xregs do regs := regs.setXReg r (← rand).toBitVec
+  regs := { regs with SP := ((← rand) &&& 0x0000_7fff_ffff_fff0) + 0x10000 }
+  let m ← fill {} (regs.SP - 128) 256
+  let m ← fill m (regs.getXReg .X0 - 64) 128
+  return { regs, status := ← randFlags, tpidrEL0 := ← rand, dmem := m }
+
+def resultRuns (n : Nat) : G (List String) := do
+  let mut out : List String := []
+  for _ in [0:n] do
+    let s ← resultState
+    let d := xreg (← below 31)
+    let a ← if (← below 4) == 0 then pure d else pure (xreg (← below 31))
+    let b ← if (← below 4) == 0 then pure a else pure (xreg (← below 31))
+    let cc := Select.allCondCodes.getD (← below 16) .AL
+    let v ← rand
+    for (name, f) in resultBlocks d a b cc v do
+      out := out ++ resultProblems name f.clobbers f.prog d s
+  return out.take 20
+
+/-- Broken register-result blocks: each must be reported on some state. -/
+def resultNegatives : G (List (String × Bool)) := do
+  let mut hits : Array Bool := #[false, false, false, false]
+  let d : XReg := .X3
+  let dOnly : AArch64Asm.Clobbers := { xregs := [d] }
+  for _ in [0:6] do
+    let s ← resultState
+    let other : XReg := .X9
+    -- a `bswap` that also writes another register
+    let bad₁ := Builtin.bswapProg .w32 d .X4 ++ [addImm (xs other) (xs other) 1]
+    -- a `csel` that sets the flags (`cmp x4, #1` before it). With `x4 = 0` and NZCV clear on
+    -- entry, the comparison sets N, so NZCV always changes.
+    let sFlags := { s with regs := s.regs.setXReg .X4 0, status := ⟨false, false, false, false⟩ }
+    let bad₂ := [Emit.ins (.SUBS_e (.low .XZR .W64) (.low (.reg .X4) .W64)
+      (.imm ⟨.int64 1, .S0⟩))] ++ Select.gprProg .EQ .W64 d .X4
+    -- a `movImm` followed by a store of the value already in the slot at `sp`: memory and
+    -- every register outside `dst` end unchanged, so only the store check can see it
+    let bad₃ := Const.movImmProg .W64 d 5#64 ++ [ldrSp d 0, strSp d 0]
+    -- `Select.gpr`'s code, declaring NZCV clobbered as well
+    let bad₄ :=
+      resultProblems "" { xregs := [d], nzcv := true } (Select.gpr .EQ .W64 d .X4).prog d s
+    hits := #[hits[0]! || !(codeProblems "" bad₁ dOnly s).isEmpty,
+      hits[1]! || codeProblems "" bad₂ dOnly sFlags == [": NZCV changed but is not clobbered"],
+      hits[2]! || codeProblems "" bad₃ dOnly s == [": a store was executed"],
+      hits[3]! || bad₄.length == 1 && (bad₄.headD "").startsWith ": declares clobbers "]
+  return [("bswap writing another register", hits[0]!), ("csel setting the flags", hits[1]!),
+    ("movImm storing the value already in memory", hits[2]!),
+    ("gpr declaring NZCV clobbered", hits[3]!)]
 /-! ## Block copy and block set (milestone 19, step 19.5)
 
 `Block.copy` and `Block.set` (`AArch64Asm.Block.Code`) are run from random states and random
@@ -1307,6 +1406,14 @@ def run : StateT (Array String) IO Unit := do
       failures := failures.push s!"a64 block invariants: no va_start executed at {k}"
   if 2 * rejected > n then
     failures := failures.push s!"a64 block invariants: {rejected} of {n} random configurations rejected"
+  let ((resultFails, resultNeg), seed') := (do
+    let f ← resultRuns n
+    let ng ← resultNegatives
+    return (f, ng)).run seed
+  seed := seed'
+  for p in resultFails do failures := failures.push s!"a64 block invariants: {p}"
+  for (name, hit) in resultNeg do
+    unless hit do failures := failures.push s!"a64 block invariants: negative test not detected: {name}"
   let (neg, _) := negatives.run seed
   for (name, hit) in neg do
     unless hit do failures := failures.push s!"a64 block invariants: negative test not detected: {name}"
