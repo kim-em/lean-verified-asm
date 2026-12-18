@@ -691,7 +691,8 @@ conditions), `gpArea_end_aligned`, `vaList_offs`, and for a frame's `VaStart` in
 `__gr_top + __gr_offs` is the save area's start), and, evaluated in the body of a frame entered with `sp = E`: `grTop_eq_cfa` (the CFA operand
 and `__gr_top` are `E`, `__stack` is `E + stackOffset`) and `vrTop_eq` (`__vr_top = E −
 alignUp(G, 16)`). `direct_offsets` and `direct_iff` give the stores' offsets. That the code
-stores these values is milestone 19's; `tests/A64VarargsTests.lean` pins the code and the
+stores these values is `StartContract`, proved in milestone 19 (`start_correct`, and in a frame
+`frameStart_correct`; `docs/ASM-aarch64.md`, "Frame and call proofs"); `tests/A64VarargsTests.lean` pins the code and the
 values for the plan's cases, and the probe tables' `va` rows are checked against the model.
 
 ### The AAPCS64 calls and varargs harness

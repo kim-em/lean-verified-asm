@@ -229,7 +229,8 @@ L6. **No alignment check on data accesses** other than the 16-byte check through
 Milestone 17 needed no fork change: every instruction form a frame, a call or `va_start` uses
 is in Kraken's AArch64 AST, with no printer gap, and its contracts are stated over Kraken's
 model as it is at the pin `35c1bf141` (`AArch64Asm.Frame.Spec`; `docs/ASM-aarch64.md`, "The
-contracts"). Proving them is milestone 19's, and these are what that work starts from.
+contracts"). Milestone 19 proves them; these are what that work started from, and "Kraken gaps
+met by the milestone 19 proofs" says how each was met.
 
 **What Kraken provides.** `Kraken/AArch64/AAPCS64.lean` (which cites AAPCS64 release 2026Q3) has
 `SavedRegs` (`x19`–`x29`), `Call d R ra t` (the entry `sp` 16-aligned, `x30 = ra`, and exact
@@ -287,6 +288,52 @@ executes concrete `sp`-based accesses, so the block-invariants test
 executable semantics, is unaffected. The pinned x86-64 model is in Kraken's root
 namespace (its `FragmentSpec` and `step1` included), and `X86Asm.machine` is built over those
 names.
+
+## Kraken gaps met by the milestone 19 proofs
+
+Milestone 19 needed no fork change either. Every integer instruction its blocks and proofs use is
+in Kraken's AArch64 model at the pin `35c1bf141`: `brk` (its effect `.breakpoint`), `clz` (defined
+at zero), `rbit`, `rev`, `rev16`, `csel`, `ldrsw` with a shifted register offset, `ldp`/`stp`
+with writeback, `cbnz`, `br`, and the frame code's `movz`/`movk`, `sub … uxtx`, `and` into `sp`
+and `str w`. No proof found a new gap. The known ones were worked around as before:
+
+- **A1 and A2, symbolic registers and `sp`-based accesses.** `AArch64Asm.Step` states the shared
+  forms once at symbolic registers and offsets, with Kraken's `sp` check as a premise
+  (`b = .SP → SpAligned s`), and the block and frame proofs step through it rather than
+  `kstep`. A few forms are stepped where they are used instead: the jump dispatch's
+  `adrp`/`add` pair through `Link.pageAddr_at`, the function's `ret` by `interp_ret` in
+  `AArch64Asm.Frame.Proof.Function`, and the aligned `bl` in `AArch64Asm.Link.Aligned`. `Block.copy`'s contract asks for an aligned `sp` only where a load or store has `sp`
+  as its base (`CopyArgs.spPre`), the only place Kraken checks it.
+- **L2, a branch to a label held in a variable: the loop proof.** The copy and set loops'
+  backward `cbnz` (step 19.5), the first backward branch proved on AArch64, branches to the
+  request's `loopLabel`, a variable. It is stepped by `Step.cbnz`, with the target's address
+  from `loop_target` (`AArch64Asm.Block.Spec`): Kraken's `label?_eq_some_addrOf` and
+  `Labels.label!_of_label?`, with the label's index proved by `simp`, so the kernel never
+  evaluates `String` equality on a variable. The induction on the remaining count
+  needed nothing more from Kraken.
+- **`and` into `sp`.** The realigned prologue's `and sp, x16, #-2^k` steps by Kraken's `AND_i`
+  semantics as a plain write of `sp` (`Interp.and_imm`, by `rfl`; no alignment check applies to
+  it). The arithmetic, that the mask rounds down to a multiple of `2^k`, is this repository's
+  (`and_neg_pow`, in `AArch64Asm.Frame.Proof.Step`).
+- **A5, no 4-byte layout.** The call rule's units and the function example take `A64Layout` as a
+  premise, and `Jump.table_jumps_placed` derives a case's alignment from it (`case_aligned`).
+- **L3 and L6, no access permissions and no data-alignment faults.** The block contracts leave
+  the operands' permissions and, with `misaligned := false`, their alignment to the caller
+  (`AArch64Asm.Block.Spec`). `start_correct` does not use its `va % 8 = 0` premise.
+- **L4, BTI not enforced.** The jump table's `bti j` landing pads are checked syntactically
+  (`Program.checkLandingPads`) and run as no-ops.
+- **B6 on AArch64, faults are not specifiable.** `brk`'s `.breakpoint` has no next state, so
+  `Builtin.trap` is a plain `Fragment` with no satisfiable fall-through contract
+  (`Builtin.trap_no_fallthrough`), and `Builtin.trapTerminal G` packages the same code as a
+  `Terminal` (`AtBrk`), the value to pass to `Verified.seqTerminal`: its contract says only that
+  the run stops at the `brk`, not what the signal does.
+
+Of the milestone-17 list above, F3 is done here, in this repository (`AArch64Asm.Link.Aligned`,
+`callRule_correct`), and F2 and F4 stand as stated. F1 remains: arguments beyond `x0` are still
+the caller's predicates (`CallRule`'s `Pre` and the callee's `Mres`). F5 waits for milestone 18.
+The one gap the proofs found in composing the contracts, that `CallRule`'s summary does not
+keep a callee out of the caller's body, so that a body's prover must use its particular callees ([`ASM-aarch64.md`](ASM-aarch64.md), "What `FunctionContract`
+cannot yet compose"), is in this repository's statements, not in Kraken.
 
 ## Kraken gaps found by the encoder (milestone 3)
 

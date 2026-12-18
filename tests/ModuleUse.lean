@@ -493,8 +493,10 @@ example (l : Kraken.WellFormedLayout (AArch64Asm.Select.gpr .EQ .W32 .X0 .X1).pr
       AArch64Asm.Result .X0 (AArch64Asm.Select.gprValue .EQ .W32 .X0 .X1 s) s s' := rfl
 example : (AArch64Asm.Const.movImm .W64 .X0 0).prog.length = 1 := by decide
 
--- The stated contracts of milestone 17, proved (steps 19.11–19.15). `FunctionContract` is not
--- yet proved.
+-- The stated contracts of milestone 17, proved (steps 19.11–19.16).
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
+    AArch64Asm.Frame.FunctionContract c parts :=
+  AArch64Asm.Frame.function_correct c parts
 example (c : AArch64Asm.Frame.CheckedFrameConfig) : AArch64Asm.Frame.EnterContract c :=
   AArch64Asm.Frame.enter_correct c
 example (c : AArch64Asm.Frame.CheckedFrameConfig) : AArch64Asm.Frame.LeaveContract c :=

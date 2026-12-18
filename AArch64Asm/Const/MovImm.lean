@@ -31,11 +31,12 @@ So every immediate is encodable: each `movz`/`movk`/`movn` immediate is below 2^
 multiple of 16 inside the width, and the `orr` one is a bitmask (`AArch64Asm.check` accepts the
 code; `tests/A64BuiltinTests.lean` checks it).
 
-**The contract** (`movImm_spec`, for every width, register and value, at every layout and
-resolver): `Result dst v`, and only `dst` changes. The proof follows the bits: after the first
+**The contract**, for every width, register and value and every well-formed layout: `Result dst
+v`, and only `dst` changes. `movImm_run` states it as a run against any resolver (`Step.Run R`),
+and `movImm_spec` as a `FragmentSpec` under the program's own `step1`. The proof follows the bits: after the first
 instruction and any prefix of the `movk`s, every bit of the register outside the halfwords still
 to be set is `v`'s (`Inv`), because the halfwords that are never set are the background, which
-the first instruction leaves there (`movz_bit`, `movn_bit`, `movk_bit`).
+the first instruction leaves there (`getLsbD_movz`, `getLsbD_movn`, `getLsbD_movk`).
 -/
 
 open Kraken (WellFormedLayout)

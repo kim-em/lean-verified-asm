@@ -18,7 +18,8 @@ milestone 19, after x86-64's `X86Asm.Decode.Inverse`) is then
   `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
      decodeBytes bs = some (normalise L G pc i)`
 
-and it is tested on every encoder class (`tests/A64DecodeTests.lean`).
+proved for every form the encoder accepts (`encode_resolveWith_decode`, in
+`AArch64Asm.Decode.Inverse.Main`), and tested on every encoder class (`tests/A64DecodeTests.lean`).
 
 **Resolution.** Each symbolic field becomes the literal the resolved word holds:
 * a branch, `cbz`/`tbz` or `adr` target `sym + k` becomes the displacement `S + A - P`, and an

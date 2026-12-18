@@ -160,7 +160,7 @@ type (c : Frame.CheckedFrameConfig) : Prop
 
 == Frame.FunctionContract
 aarch64  AArch64Asm.Frame.Spec
-only aarch64: stated in milestone 17 (see `Frame.EnterContract`), and not yet proved (milestone 19, step 19.16)
+only aarch64: stated in milestone 17, proved in milestone 19 for every configuration and every body by `Frame.function_correct` (see `Frame.EnterContract`)
 type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
 
 == Frame.CallRule
