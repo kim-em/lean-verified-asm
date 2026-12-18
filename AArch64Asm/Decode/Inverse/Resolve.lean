@@ -28,12 +28,17 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
   (`decide_eq_true_eq` turns a check `require (decide p) e` into `p`). Unfold the arm's helpers
   that the check mentions (`unfold sgl at h`) before this pass: `simp` does not rewrite inside
   `decide`'s instance, so unfolding them in the same pass leaves `decide p = true` behind.
+  A check under a condition, `if c then require b e` (or `inRange`) then the rest, which the
+  `do` block distributes over the `if`, is read by `ite_require_bind_ok` and
+  `ite_inRange_bind_ok`; a shift amount by `shiftAmount_eq_ok`.
 * **Bytes.** `decodeBytes_le`: the decoder reads back the word `Elf.le 4` writes
   (`readLe_le_word`).
 * **Resolution of a word.** `resolveWith_word`: a word with no fixup resolves to itself.
   `resolveWith_wordFix`: a word with a fixup resolves only if its symbol (or GOT slot) is
   defined, at `x`, and its kind's `apply` patches the word with the relocation's value
-  `k.value (x + a) pc`; the resolved bytes are `apply`'s.
+  `k.value (x + a) pc`; the resolved bytes are `apply`'s. An arm that always gives a word is
+  taken as `okWord W` and resolved by `word_bytes`; a fixed word that decodes to its normal
+  form is the whole inverse (`inverse_word`).
 * **One lemma per relocation kind**, from `apply`'s success to the patched word and the range
   of the value (the converse of `AArch64Asm.Fixup.value_ok`'s `apply` part):
   `apply_call26`, `apply_jump26`, `apply_condbr19` and `apply_tstbr14` (each fixing its field;
@@ -54,6 +59,9 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
   from the encoder's own success (`relTarget_ok_cases`, `symOf_ok_not_got`). A `:lo12:` kind's
   value does not depend on the place (`value_of_not_pcrel`, with `ldstLo12_pcrel` at any access
   size): normalisation evaluates it at 0, the fixup at `pc`.
+* **A PC-relative branch.** `branchRel_ok` reads the encoder's shared `branchRel` once, for
+  `b`, `bl`, `b.cond`, `cbz` and `tbz`: the word is the base with the field `q`, and the
+  normalised target is `q` sign-extended, times 4, for a literal and a symbol alike.
 
 **A class proof** (`tests/A64DecodeTests.lean` has representative ones) rewrites
 `normalise` with `normalise_of_ok`, unfolds the encoder's arm to `word w` or `wordFix w k s a`
@@ -104,6 +112,28 @@ theorem inRange_bind_ok {α} {fld : String} {v lo hi : Int} {f : Unit → Except
     {r : α} : (inRange fld v lo hi >>= f) = .ok r ↔ (lo ≤ v ∧ v ≤ hi) ∧ f () = .ok r := by
   simp [inRange, require_bind_ok]
 
+/-- A check under a condition (`if c then require b e`, then the rest, which the `do` block
+distributes over the `if`): `b` holds if `c` does, and the rest succeeds. -/
+theorem ite_require_bind_ok {α} {c : Prop} [Decidable c] {b : Bool} {e : EncodeError}
+    {k : Except EncodeError α} {r : α} :
+    (if c then (require b e >>= fun _ => k) else k) = .ok r ↔ (c → b = true) ∧ k = .ok r := by
+  by_cases hc : c <;> simp [hc, require_bind_ok]
+
+/-- A range check under a condition (`if c then inRange fld v lo hi`, then the rest): `v` is
+in `[lo, hi]` if `c` holds, and the rest succeeds. -/
+theorem ite_inRange_bind_ok {α} {c : Prop} [Decidable c] {fld : String} {v lo hi : Int}
+    {k : Except EncodeError α} {r : α} :
+    (if c then (inRange fld v lo hi >>= fun _ => k) else k) = .ok r ↔
+      (c → lo ≤ v ∧ v ≤ hi) ∧ k = .ok r := by
+  simp only [inRange, ite_require_bind_ok, decide_eq_true_eq]
+
+/-- A successful `shiftAmount`: the amount is in `[0, width)`, and is its `Nat`. -/
+theorem shiftAmount_eq_ok {mn : String} {w : RegWidth} {r : ShiftRegExpr w} {a : Nat} :
+    shiftAmount mn w r = .ok a ↔
+      (0 ≤ r.amount.toInt ∧ r.amount.toInt ≤ widthBits w - 1) ∧ a = r.amount.toInt.toNat := by
+  simp only [shiftAmount, ↓inRange_bind_ok, pure_eq_ok]
+  exact and_congr_right fun _ => eq_comm
+
 /-! ## Words and bytes -/
 
 theorem readLe_le_word {w : Nat} (h : w < 2 ^ 32) : readLe (Elf.le 4 w) = w := by
@@ -130,6 +160,16 @@ theorem decodeBytes_le {w : Nat} (h : w < 2 ^ 32) : decodeBytes (Elf.le 4 w) = d
 /-- A word with no fixup resolves to its bytes. -/
 theorem resolveWith_word (S : RelocKind → Kraken.Label → Option Int) (pc : Int) (w : Nat) :
     (word w).resolveWith S pc = .ok (Elf.le 4 w) := rfl
+
+/-- An encoder arm that always succeeds, with a word and no fixup. An arm's success `h` is
+taken in this form by unfolding (`replace h : okWord … = .ok f := h`). -/
+abbrev okWord (W : Nat) : Except EncodeError (Fragment RelocKind) := .ok (word W)
+
+/-- A word with no fixup, resolved: its bytes. -/
+theorem word_bytes {S : RelocKind → Kraken.Label → Option Int} {pc : Int} {W : Nat}
+    {f : Fragment RelocKind} {bs : List UInt8} (h : okWord W = .ok f)
+    (hr : f.resolveWith S pc = .ok bs) : bs = Elf.le 4 W := by
+  cases h; rw [resolveWith_word] at hr; cases hr; rfl
 
 /-- A word with a fixup of kind `k` against `s + a` resolves only if the symbol map gives `s` an
 address `x` (for a GOT kind, its slot's), the addend is 0 if the kind takes none, the kind
@@ -474,6 +514,16 @@ theorem normalise_of_ok {L G : Kraken.Label → Option Int} {pc : Int} {i : Inst
     normalise L G pc i = normaliseCore L G pc i := by
   simp [normalise, h, hr]
 
+/-- An instruction the encoder gives as the fixed word `x`, which decodes to its normal form. -/
+theorem inverse_word {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int}
+    {bs : List UInt8} {i : Instr} {x : Nat} (he : encode i = .ok (word x)) (hx : x < 2 ^ 32)
+    (hd : decodeNat x = some (normaliseCore L G pc i)) (h : encode i = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc i) := by
+  rw [normalise_of_ok h hr]
+  rw [he] at h
+  rw [word_bytes h hr, decodeBytes_le hx, hd]
+
 theorem fold_of_constOf {e : ConstExpr} {v : Int} (h : constOf e = .ok v) : fold e = imm v := by
   simp [fold, h]
 
@@ -572,5 +622,45 @@ theorem lo12Field_sym {L G : Kraken.Label → Option Int} {k : RelocKind} {e : C
   · rename_i l hl; cases hl; exact absurd rfl (hn l)
   · rename_i e' he; cases he; simp [h, hL]
   · rename_i hne; exact absurd rfl (hne e)
+
+/-! ## A PC-relative branch -/
+
+/-- A successful `branchRel` of one of the four branch kinds (none via the GOT), resolved: the
+word is `base` with the field `q`, and the normalised target is `q` sign-extended, times 4. A
+literal displacement is the encoder's own check; a symbol's is `apply_branch`. -/
+theorem branchRel_ok {mn : String} {base : Nat} {k : RelocKind} {lo n : Nat} {t : ConstExpr}
+    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (hk : k = .call26 ∧ lo = 0 ∧ n = 26 ∨ k = .jump26 ∧ lo = 0 ∧ n = 26 ∨
+      k = .condbr19 ∧ lo = 5 ∧ n = 19 ∨ k = .tstbr14 ∧ lo = 5 ∧ n = 14)
+    (hb : base < 2 ^ 32) (hf : field base lo n = 0)
+    (h : branchRel mn base k lo n t = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    ∃ q, q < 2 ^ n ∧ bs = Elf.le 4 (base ||| q <<< lo) ∧
+      target L pc k t = imm (sext q n * 4) := by
+  have hv : k.viaGot = false := by
+    rcases hk with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> rfl
+  have hn : 0 < n := by
+    rcases hk with ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ <;> decide
+  simp only [branchRel, bind_eq_ok] at h
+  obtain ⟨r, hrt, h⟩ := h
+  rcases r with d | ⟨l, a⟩
+  · simp only [↓require_bind_ok, decide_eq_true_eq, pure_eq_ok] at h
+    obtain ⟨h4, hd, rfl⟩ := h
+    rw [resolveWith_word] at hr; cases hr
+    refine ⟨_, bitsOf_lt _ _, rfl, ?_⟩
+    rw [target_of_lit hrt]
+    have h1 : -2 ^ (n - 1) ≤ d / 2 ^ 2 ∧ d / 2 ^ 2 < 2 ^ (n - 1) := by
+      rcases hk with ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ <;>
+        simp only [Nat.reduceAdd, Nat.reduceSub, Int.reducePow] at hd ⊢ <;> omega
+    rw [show sext (bitsOf (d / 4) n) n * 4 = d from
+      sext_bitsOf_mul (s := 2) hn h4 h1.1 h1.2]
+  · simp only [pure_eq_ok] at h
+    subst h
+    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+    simp only [withGot_eq, hv, Bool.false_eq_true, ↓reduceIte] at hx
+    obtain ⟨rfl, h4, h1, h2⟩ := apply_branch hk hb hf hap
+    refine ⟨_, bitsOf_lt _ _, rfl, ?_⟩
+    rw [target_of_sym hrt hx]
+    rw [show sext (bitsOf (k.value (x + a) pc / 4) n) n * 4 = k.value (x + a) pc from
+      sext_bitsOf_mul (s := 2) hn h4 h1 h2]
 
 end AArch64Asm.Decode
