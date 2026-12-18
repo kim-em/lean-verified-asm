@@ -12,11 +12,13 @@ link units, with every premise about the unit discharged here, so that a premise
 meet, or a conclusion that says nothing about the call, does not build:
 
 * `gotUnit`, the GOT call `CodeModel.call .pic true "f" ".Lskip"` alone at `0x1000`, under the
-  AArch64 layout (`gotLayout`, `gotUnit_a64`): a taken call reaches the callee's address with
-  the return address `0x1010` in `x30` (`gotCall_taken`), keeping a memory invariant at every
-  state and stopping at `CallRule`'s boundary (the return to the continuation at the caller's
-  `sp`, or a `Stop` at none of the call's addresses); a null slot skips to `0x1010` with only
-  `x16` changed (`gotCall_skipped`);
+  AArch64 layout (`gotLayout`, `gotUnit_a64`): under `boundModel`, which binds `f` to `a`
+  (`boundModel_f`), a taken call reaches the callee's entry `a` with the return address
+  `0x1010` in `x30` (`gotCall_taken`, `gotCall_taken_correct`), keeping a memory invariant at
+  every state and never stepping from `CallRule`'s boundary (the return to the continuation at
+  the caller's `sp`, or a `Stop` at none of the call's addresses); under `model`, where `f` is
+  unbound (`model_f`), the null slot skips to `0x1010` with only `x16` changed
+  (`gotCall_skipped`);
 * `blUnit`, a `bl` by 8 to `f`, two instructions on, with no veneer (`AlignedVeneer.refl`),
   under `directModel`, which binds `f` where the unit lays it out (`blUnit_f`, `blModel_f`):
   the call reaches it, by `call_correct_aligned`'s aligned run (`blCall_aligned`);
@@ -30,13 +32,30 @@ namespace A64CallAlignedTests
 
 open Kraken.AArch64 AArch64Asm AArch64Asm.Link VerifiedAsm
 
-/-- A link model with every name's GOT slot at `slot`. -/
+/-- A link model with every name's GOT slot at `slot` and no binding (so a nullable name's
+address is 0: the skipped call). -/
 def model (slot : Int64) : LinkModel where
   pre _ := true
   localDef _ := none
   sel _ := none
   got _ := some slot
   plt _ := none
+
+/-- A link model with every name's GOT slot at `slot`, bound (preemptibly) to a definition at
+`a`: the taken call. -/
+def boundModel (slot a : Int64) : LinkModel where
+  pre _ := true
+  localDef _ := none
+  sel _ := some ⟨a⟩
+  got _ := some slot
+  plt _ := none
+
+/-- `boundModel` binds the nullable `f` to `a`. -/
+theorem boundModel_f (slot a : Int64) :
+    (boundModel slot a).addrValue (fun _ => true) "f" = some a := rfl
+
+/-- `model` leaves `f` unbound: as a nullable name, its address is 0. -/
+theorem model_f (slot : Int64) : (model slot).addrValue (fun _ => true) "f" = some 0 := rfl
 
 /-! ## The GOT call -/
 
@@ -59,22 +78,24 @@ theorem gotUnit_a64 : A64Layout gotUnit :=
     rcases j with _ | _ | _ | _ | _ | j <;> first | rfl | simp [gotUnit, linkedCall, CodeModel.call,
       CodeModel.callAccess, Emit.callSeq, Emit.gotLoad, Emit.cbz, Emit.blr] at hj⟩
 
-/-- **A taken GOT call**: from a state whose GOT slot holds a nonzero 4-aligned `a`, every guarded
-aligned run that stops at the return to `0x1010` with `sp` at `B`, or at a `Stop` that is at
-none of the call's addresses, keeps the slot's contents at every state and reaches `a` with
-`x30 = 0x1010`, `x16 = a` and the flags unchanged. -/
+/-- **A taken GOT call**, under `boundModel`, which binds `f` to `a` (`boundModel_f`): from a
+state whose GOT slot holds a nonzero 4-aligned `a`, every guarded aligned run that never steps
+from a `Halt` state (the return to `0x1010` with `sp` at `B`, or a `Stop` at none of the call's
+addresses) keeps the slot's contents at every state and reaches the callee's entry `a` with
+`x30 = 0x1010`, `x16 = a` and the flags unchanged. The entry need not be a `Halt` state; the
+callee's run to its return is a separate phase. -/
 theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
     (Rest : DataMem → Prop) (B : BitVec 64) (Stop : MachineState → Prop)
     (hStop : ∀ st, Stop st → st.pc ∉ Frame.callAddrs .pic true 0x1000) (s : MachineData)
     (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
     Always (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.data.dmem)
       (gstepUntil alignedMachine SpAligned
-        (Executable.withResolver gotUnit.toExecutable (model slot).resolver)
+        (Executable.withResolver gotUnit.toExecutable (boundModel slot a).resolver)
         (fun st => Frame.Returned 0x1010 B st ∨ Stop st))
       (fun st => st.pc = a ∧ st.data.regs.X30 = 0x1010 ∧ st.data.regs.X16 = a.toUInt64 ∧
         st.data.status = s.status)
       ⟨s, 0x1000⟩ := by
-  have h := callSeq_always (model slot) .pic true "f" ".Lskip" 0 [] [] a slot Rest
+  have h := callSeq_always (boundModel slot a) .pic true "f" ".Lskip" 0 [] [] a slot Rest
     (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.dmem)
     (fun st => Frame.Returned 0x1010 B st ∨ Stop st) (fun _ => True) s gotUnit_a64
     (fun _ => ha4) (fun _ => rfl) (Frame.halt_not_mem_callAddrs hStop B) (fun h => nomatch h)
@@ -86,6 +107,22 @@ theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat %
   obtain ⟨hx16, -, hfl⟩ := hreach rfl
   exact ⟨hI, hpc, hx30, hx16, hfl⟩
 
+/-- **The taken GOT call through `call_correct_aligned`**, whose binding premise is
+discharged by `boundModel_f`: the run reaches `a` (`Called`). -/
+theorem gotCall_taken_correct (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
+    (Rest : DataMem → Prop) (s : MachineData)
+    (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
+    Eventually (alignedStep (Executable.withResolver gotUnit.toExecutable
+        (boundModel slot a).resolver))
+      (fun st => st.pc = a ∧ st.data.regs.X30 = 0x1010)
+      ⟨s, 0x1000⟩ := by
+  have h := call_correct_aligned (boundModel slot a) .pic true "f" ".Lskip" 0 [] []
+    (fun _ => true) a (fun _ _ _ => none) slot Rest s gotUnit_a64 rfl (boundModel_f slot a)
+    (fun _ => ha4) (fun h => nomatch h) (fun _ => rfl) (fun h => nomatch h) h_mem ha
+  exact eventually_weaken _ _ _ _ (fun st hst => by
+    rw [ite_eq_right fun h => ha0 h.2] at hst
+    exact ⟨hst.2.1, hst.2.2.2.1⟩) h
+
 /-- **A skipped GOT call**: with 0 in the slot (an absent weak name), the run reaches the
 continuation `0x1010` with only `x16` changed, to 0. -/
 theorem gotCall_skipped (slot : Int64) (Rest : DataMem → Prop) (s : MachineData)
@@ -94,7 +131,7 @@ theorem gotCall_skipped (slot : Int64) (Rest : DataMem → Prop) (s : MachineDat
       (fun st => st.pc = 0x1010 ∧ st.data = { s with regs := s.regs.setXReg .X16 0 })
       ⟨s, 0x1000⟩ := by
   have h := call_correct_aligned (model slot) .pic true "f" ".Lskip" 0 [] [] (fun _ => true) 0
-    (fun _ _ _ => none) slot Rest s gotUnit_a64 rfl rfl (fun h => absurd ⟨rfl, rfl⟩ h)
+    (fun _ _ _ => none) slot Rest s gotUnit_a64 rfl (model_f slot) (fun h => absurd ⟨rfl, rfl⟩ h)
     (fun h => nomatch h) (fun _ => rfl) (fun h => nomatch h) h_mem ha
   exact eventually_weaken _ _ _ _ (fun st hst => by
     rw [ite_eq_left ⟨rfl, rfl⟩] at hst
