@@ -18,13 +18,19 @@
 # Per variant: libgen.so (generated, `pic`, checked by `check`, assembled with
 # `as --fatal-warnings`), liboth.so and libint.so (C, -fPIC), all linked with -z text; main.c
 # linked against them as a -no-pie and a -pie executable (load order: libint.so, then libgen.so,
-# then liboth.so), and as a PIE that dlopens libgen.so. Every output must have no TEXTREL;
-# libgen.so must have a GOT or PLT relocation (R_AARCH64_GLOB_DAT or R_AARCH64_JUMP_SLOT) and a
-# symbolic R_AARCH64_ABS64 (its lx_ptrs word) against each preemptible own symbol, no GOT or
-# PLT relocation against the others, and no dynamic relocation at all against a hidden one; the
-# executables must pass every check, with lazy and with eager (LD_BIND_NOW) binding (in the
-# dlopen PIE a probe, lazy.c and late.c, checks that the lazy run really binds libgen.so's PLT
-# slot at the first call, and libgen.so must not be BIND_NOW). An executable needing a copy
+# then liboth.so), and as a PIE that dlopens libgen.so. Every output must have no TEXTREL
+# (readelf must succeed); libgen.so must itself need liboth.so (DT_NEEDED); its dynamic symbols
+# must be the own symbols of default and protected visibility, each with that visibility, and
+# no hidden one; it must have an R_AARCH64_GLOB_DAT (the address accessors' GOT slot) and a
+# symbolic R_AARCH64_ABS64 (the lx_ptrs word) against each preemptible own symbol, and an
+# R_AARCH64_JUMP_SLOT against each preemptible own function and each external function it
+# calls (the generated `bl`s go through the PLT); no GOT or PLT relocation against a
+# non-preemptible own symbol, and no dynamic relocation at all against a hidden one (a
+# protected one's lx_ptrs word may stay a symbolic ABS64, which the loader binds locally). The
+# executables must pass every check and print their count of checks, with lazy and with eager
+# (LD_BIND_NOW) binding (in the dlopen PIE a probe, lazy.c and late.c, checks that the lazy run
+# really binds libgen.so's PLT slot at the first call, and libgen.so must not be BIND_NOW).
+# Variant 0 must have both protected-symbol programs. An executable needing a copy
 # relocation of protected data or a canonical PLT entry of a protected function: linked
 # -no-pie, ld must refuse it with its diagnostic (step 19.0's probes: 2.42, 2.45.1 and 2.46
 # alike, so that a binutils change fails loudly); linked -pie (GCC's code reaches both through
@@ -90,20 +96,25 @@ timeout_s=${LXA_PIC_TIMEOUT:-120}
 fail=0
 note() { echo "FAIL ($v): $*"; fail=1; }
 notextrel() {
-  if readelf -dW "$1" | grep -q TEXTREL; then note "$1 has TEXTREL"; fi
+  local dyn
+  dyn=$(readelf -dW "$1" 2>&1) || { note "readelf -dW $1 fails: $(head -2 <<< "$dyn")"; return; }
+  if grep -q TEXTREL <<< "$dyn"; then note "$1 has TEXTREL"; fi
 }
 nrun=0; nchecks=0
 # Run with lazy and with eager (LD_BIND_NOW) PLT binding; the program is told which, for its
 # lazy-binding probe (lazy.c, late.c). Under QEMU, LD_BIND_NOW reaches the guest's loader
 # through the environment, as natively.
 run() {
-  local now bind s
+  local now bind s k
   for now in "" 1; do
     if [ -n "$now" ]; then bind=eager; else bind=lazy; fi
     s=0
     LD_BIND_NOW=$now timeout "$timeout_s" ${ex[@]+"${ex[@]}"} ./"$1" "$bind" > "$1.out" 2>&1 || s=$?
     if [ $s -eq 0 ]; then
-      nrun=$((nrun + 1)); nchecks=$((nchecks + $(sed -n 's/^ok \([0-9]*\) checks$/\1/p' "$1.out")))
+      # Exactly one line `ok N checks`, N positive: a run that exits 0 without it ran no checks.
+      k=$(sed -n 's/^ok \([0-9][0-9]*\) checks$/\1/p' "$1.out")
+      if [[ $k =~ ^[0-9]+$ ]] && [ "$k" -gt 0 ]; then nrun=$((nrun + 1)); nchecks=$((nchecks + k))
+      else note "$1 exits 0 without reporting its checks (LD_BIND_NOW=$now):"; head -5 "$1.out"; fi
     elif [ $s -eq 124 ]; then note "$1 timed out after ${timeout_s}s (LD_BIND_NOW=$now)"
     else note "$1 fails (LD_BIND_NOW=$now, status $s):"; head -20 "$1.out"; fi
   done
@@ -132,33 +143,56 @@ for d in "$tmp"/v*; do
   # libint.so comes before libgen.so in the load order.
   needed=$(readelf -dW nopie | sed -n 's/.*Shared library: \[\(lib[a-z]*\)\.so\].*/\1/p' | tr '\n' ' ')
   case $needed in *"libint libgen liboth"*) ;; *) note "nopie needs: $needed" ;; esac
-  # Dynamic relocations of libgen.so against its own symbols (type and symbol, without the
-  # version): every preemptible one has a GOT or PLT slot the loader binds, and a symbolic
-  # ABS64 (its lx_ptrs word); no other one has a GOT or PLT slot, and a hidden one no symbolic
-  # relocation at all. (A protected symbol's lx_ptrs word may stay a symbolic ABS64, which the
-  # loader binds locally: the executables check its value.)
-  readelf -rW libgen.so | awk 'NF >= 5 && $1 ~ /^[0-9a-f]+$/ { sub(/@.*/, "", $5); print $3, $5 }' > rels.txt
-  while read -r s; do
+  # libgen.so itself needs liboth.so (the executables need it too, so a run would not show it).
+  if dyn=$(readelf -dW libgen.so 2>&1); then
+    grep -qF 'Shared library: [liboth.so]' <<< "$dyn" || note "libgen.so does not need liboth.so"
+  else note "readelf -dW libgen.so fails"; fi
+  [ -s own.txt ] || note "no own.txt"
+  # libgen.so's dynamic symbols (defined, without the version) and their visibility: exactly
+  # the own symbols that are not hidden, each with its visibility.
+  readelf --dyn-syms -W libgen.so | awk '$1 ~ /^[0-9]+:$/ && $7 != "UND" { sub(/@.*/, "", $8); print $8, $6 }' > dynsyms.txt ||
+    note "readelf --dyn-syms libgen.so fails"
+  # Dynamic relocations of libgen.so (type and symbol, without the version).
+  readelf -rW libgen.so | awk 'NF >= 5 && $1 ~ /^[0-9a-f]+$/ { sub(/@.*/, "", $5); print $3, $5 }' > rels.txt ||
+    note "readelf -rW libgen.so fails"
+  has() { grep -qE "^$1 $2\$" rels.txt; }
+  while read -r s k vis; do
     nrel=$((nrel + 1))
-    grep -qE "^R_AARCH64_(GLOB_DAT|JUMP_SLOT) $s\$" rels.txt || note "no GOT or PLT relocation against preemptible $s"
-    grep -qE "^R_AARCH64_ABS64 $s\$" rels.txt || note "no symbolic ABS64 against preemptible $s"
-  done < pre.txt
+    got=$(awk -v s="$s" '$1 == s { print $2 }' dynsyms.txt)
+    case $vis in
+      default) [ "$got" = DEFAULT ] || note "$s: default visibility, but libgen.so's dynamic symbol is '${got:-absent}'"
+        # A preemptible own symbol: a GOT slot the loader binds, a symbolic word, and for a
+        # function the PLT slot of the generated `bl`.
+        has R_AARCH64_GLOB_DAT "$s" || note "no GLOB_DAT against preemptible $s"
+        has R_AARCH64_ABS64 "$s" || note "no symbolic ABS64 against preemptible $s"
+        [ "$k" = data ] || has R_AARCH64_JUMP_SLOT "$s" || note "no JUMP_SLOT against preemptible function $s" ;;
+      protected|hidden)
+        if [ $vis = protected ]; then [ "$got" = PROTECTED ] || note "$s: protected, but libgen.so's dynamic symbol is '${got:-absent}'"
+        else [ -z "$got" ] || note "$s: hidden, but libgen.so exports it ($got)"
+          grep -qE " $s\$" rels.txt && note "a dynamic relocation against hidden $s: $(grep -E " $s\$" rels.txt | head -1)"
+        fi
+        grep -qE "^R_AARCH64_(GLOB_DAT|JUMP_SLOT) $s\$" rels.txt &&
+          note "GOT or PLT relocation against non-preemptible $s" ;;
+      *) note "own.txt: bad line: $s $k $vis" ;;
+    esac
+  done < own.txt
+  # Nothing else exported but the accessors, lx_ptrs, lazy.c's functions and the section
+  # symbols AArch64's ld puts in .dynsym (.init, .data).
+  awk 'NR == FNR { own[$1] = 1; next } !own[$1] && $1 !~ /^(\.[a-z_.]+|lx_(ptrs|late|lazy_probe)|(lx_.*|environ)_(addr|load|call))$/' \
+    own.txt dynsyms.txt | grep . > extra-syms.txt && note "libgen.so exports unexpected symbols: $(tr '\n' ' ' < extra-syms.txt)"
+  # The external functions the library calls with `bl`, through its PLT.
+  for f in lx_exe_fn lx_oth_fn strlen; do has R_AARCH64_JUMP_SLOT $f || note "no JUMP_SLOT for the call to $f"; done
   # The lazy-binding probe calls lx_late through a PLT slot, and libgen.so is not BIND_NOW.
-  grep -qE "^R_AARCH64_JUMP_SLOT lx_late\$" rels.txt || note "no JUMP_SLOT for lx_late"
-  readelf -dW libgen.so | grep -qE 'BIND_NOW|FLAGS.*NOW' && note "libgen.so is BIND_NOW"
-  while read -r s; do
-    nrel=$((nrel + 1))
-    grep -qE "^R_AARCH64_(GLOB_DAT|JUMP_SLOT) $s\$" rels.txt &&
-      note "GOT or PLT relocation against non-preemptible $s"
-    if readelf --dyn-syms -W libgen.so | awk -v s="$s" '$8 == s { print $6 }' | grep -qx HIDDEN ||
-        ! readelf --dyn-syms -W libgen.so | awk '{ print $8 }' | grep -qx "$s"; then
-      grep -qE " $s\$" rels.txt && note "a dynamic relocation against hidden $s: $(grep -E " $s\$" rels.txt | head -1)"
-    fi
-  done < nonpre.txt
+  has R_AARCH64_JUMP_SLOT lx_late || note "no JUMP_SLOT for lx_late"
+  grep -qE 'BIND_NOW|FLAGS.*NOW' <<< "${dyn:-}" && note "libgen.so is BIND_NOW"
   for e in nopie pie piedl; do [ -x "$e" ] && run "$e"; done
   # A copy relocation of protected data, or a canonical PLT entry of a protected function, would
   # escape the library's own direct references. -no-pie: ld refuses both (step 19.0). -pie:
   # GCC's code goes through the GOT, so the link succeeds and the accesses must agree.
+  # The exhaustive variant has a protected object and a protected function nothing interposes.
+  if [ "$v" = v0 ]; then
+    for c in prot-data.c prot-fn.c; do [ -e "$c" ] || note "variant 0 has no $c"; done
+  fi
   for c in prot-*.c; do
     [ -e "$c" ] || continue
     for pie in -no-pie -pie; do

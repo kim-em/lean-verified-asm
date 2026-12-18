@@ -41,12 +41,12 @@ definition, while C sees the interposer (`dlsym(RTLD_DEFAULT)` finds no hidden s
 `main.c` is built as a `-no-pie` and a `-pie` executable linked against the libraries, and
 (`LX_DLOPEN`) as a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`.
 
-The generator also writes `pre.txt` and `nonpre.txt`, the own symbols that are and are not
-preemptible, for the script's check of `libgen.so`'s dynamic relocations; and `prot-data.c`
-and `prot-fn.c` (`protC`), executables that need a copy relocation of a protected data symbol
-or a canonical PLT entry of a protected function. `ld` refuses both on AArch64 (step 19.0's
-probes, 2.42, 2.45.1 and 2.46); the script accepts a refusal with that diagnostic, or a link
-whose accesses agree.
+The generator also writes `own.txt`, a line `NAME KIND VISIBILITY` per own symbol (`data` or
+`func`; `default`, `protected` or `hidden`), for the script's checks of `libgen.so`'s dynamic
+symbols and relocations; and `prot-data.c` and `prot-fn.c` (`protC`), executables that need
+a copy relocation of a protected data symbol or a canonical PLT entry of a protected function
+(variant 0 always has both). `ld` refuses both linked `-no-pie` on AArch64 (step 19.0's
+probes, 2.42, 2.45.1 and 2.46), which the script requires; linked `-pie` they must agree.
 
 Variant 0 has every combination of kind, binding, visibility and interposer, and every kind of
 undefined weak reference; the others are random. Usage: `a64-pic-harness DIR SEED COUNT`
@@ -483,10 +483,15 @@ def protC (v : Variant) (k : Kind) : Option String :=
     | .data => s!"extern long {n};\nextern long *{n}_addr(void);\nextern long {n}_load(void);\n" ++
         s!"int main(void) \{ {n} = 5; return {n}_addr() == &{n} && {n}_load() == 5 ? 0 : 1; }\n"
 
-/-- The own symbols that are (`true`) or are not preemptible under `pic`. -/
-def preNames (v : Variant) (pre : Bool) : String :=
-  String.join <| v.own.filterMap fun o =>
-    if (o.vis == .default) == pre then some (o.name ++ "\n") else none
+def visName : Visibility → String
+  | .default => "default" | .«protected» => "protected" | .hidden => "hidden"
+  | .internal => "internal"
+
+/-- `own.txt`: each own symbol's name, kind and visibility (it is preemptible under `pic`
+exactly when its visibility is default). -/
+def ownList (v : Variant) : String :=
+  String.join <| v.own.map fun o =>
+    s!"{o.name} {if o.kind == .data then "data" else "func"} {visName o.vis}\n"
 
 end A64PicHarness
 
@@ -523,6 +528,5 @@ def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile s!"{d}/late.c" lateC
     if let some c := protC v .data then IO.FS.writeFile s!"{d}/prot-data.c" c
     if let some c := protC v .func then IO.FS.writeFile s!"{d}/prot-fn.c" c
-    IO.FS.writeFile s!"{d}/pre.txt" (preNames v true)
-    IO.FS.writeFile s!"{d}/nonpre.txt" (preNames v false)
+    IO.FS.writeFile s!"{d}/own.txt" (ownList v)
   return if bad then 1 else 0

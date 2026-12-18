@@ -2323,10 +2323,14 @@ with eager (`LD_BIND_NOW`) binding. The checks:
   (the executable before `libint.so`) from inside the library too, and a protected or hidden one
   reaches the library's own definition; `dlsym` finds no hidden name;
 * no `TEXTREL` on any output;
-* `libgen.so`'s dynamic relocations: a `GLOB_DAT` or `JUMP_SLOT` and a symbolic `ABS64` for
-  exactly the preemptible own names, no GOT or PLT relocation for the others, and no dynamic
-  relocation at all against a hidden one. A protected name's word stays a symbolic `ABS64`, which
-  the loader binds locally;
+* `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and its dynamic symbols are exactly the
+  own names of default and protected visibility, each with that visibility, with no hidden one;
+* `libgen.so`'s dynamic relocations. GOT and PLT relocations are exactly for the preemptible
+  own names: each has a `GLOB_DAT` (its address accessors), each function also a `JUMP_SLOT`
+  (the generated `bl`), and no other own name has either; the external functions the library
+  calls have a `JUMP_SLOT`. Each preemptible name also has a symbolic `ABS64` (its word), but
+  that is not exclusive: a protected name's word stays a symbolic `ABS64` too, which the loader
+  binds locally. A hidden name has no dynamic relocation at all;
 * lazy binding: in the `dlopen` build a probe sees a library `dlopen`ed `RTLD_GLOBAL` before
   its PLT slot's first call (2), and the eager run does not (1); `libgen.so` is not `BIND_NOW`;
 * an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
