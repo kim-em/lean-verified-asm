@@ -22,7 +22,9 @@
 # computes from the generator's inventory (blocks.txt), with no failure. The inventory must cover
 # the grid exactly (every size and alignment, copy and set, `draws` times each) with every
 # combination of kind, form (derived from the size and threshold, as the model derives it) and
-# misaligned accesses at least 100 times and sp bases, one base for both operands and register
+# misaligned accesses at least 100 times, the default threshold and the forced forms counted
+# apart (default unrolled below 256 and loop from 256, forced loops below 256, forced unrolled
+# blocks from 256, 100 each per kind and misaligned setting), and sp bases, one base for both operands and register
 # fills among the random cases, and each directed family exactly: every input tuple written out
 # below from the families' specifications (sizes, alignments, operands, fills, thresholds, the
 # addressing wanted, the operands' placements in the arena, the scratch registers of
@@ -30,27 +32,32 @@
 # order, once each, BLOCKS_NCASES of them, with its values; and check_blocks.py's model of the
 # assembled instructions (objdump) must agree with every function: exact source and destination
 # footprints, values, accesses aligned for every operand address the alignment allows without
-# misaligned ones, exactly the declared clobbers and neither sp nor NZCV declared or written, the
-# form the threshold specifies (a loop's one backward branch taken once per further iteration),
-# each operand's accesses (their sizes, base and offsets: direct or through a set-up register,
-# as the move list and the addressing forms' ranges specify); and must have seen unaligned
+# misaligned ones, declared clobbers exactly those the request's offered registers give by the
+# specification, written exactly, neither sp nor NZCV declared (at every size) or written, the
+# form the threshold specifies (a loop's one backward cbnz on the offered count, taken once per
+# further iteration, each iteration one post-indexed move per operand), each operand's accesses
+# (their sizes, encodings, base and offsets: direct or through the address scratch register
+# offered for it, as the move list and the addressing forms' ranges specify); and must have seen unaligned
 # accesses of every width among the cases that allow them.
 #
 # Before that, each check is shown to fail: the mutants (mut/: blocks broken one way each) must
 # fail the driver's and the model's checks this script expects of each by name, the model given
-# the mutants' table too (so each row the driver ran is the intended mutant), those that read
+# the mutants' table too (so each row the driver ran is the intended mutant), every run of each
+# accounted for once by a failure or a completion record (the driver's `trace`), those that read
 # or write past an end faulting in the block at an address in the guard page beyond that end (a
-# misaligned access without misaligned accesses allowed, a loop whose branch is never taken and a
-# pair split into two direct stores past the pair's range are the model's alone: they compute
-# the right bytes, and Linux user space does not fault on a misaligned access, natively or under
-# QEMU); a run of all but the last case must pass with
+# misaligned access without misaligned accesses allowed, a loop branching on another register,
+# a pair split into two direct stores past the pair's range, a setup through a register the
+# caller did not offer (declared clobbered), a loop with no move in it and an `stur` where the
+# scaled `str` is specified are the model's alone: they compute the right bytes, and Linux user
+# space does not fault on a misaligned access, natively or under QEMU, so both their runs must
+# complete with no failure); a run of all but the last case must pass with
 # exactly its own counts and fail the full count check; a driver whose sp is off by 8 must fail
-# its sp check; an inventory with a grid or a directed case removed, or a directed operand moved
-# off its arena end, must fail the coverage check;
+# its sp check; an inventory with a grid or a directed case removed, every grid threshold the
+# default, or a directed operand moved off its arena end, must fail the coverage check;
 # the model must refuse an inventory without its last function, with a loop's threshold raised
 # past its size, with a direct access marked as wanting its base set up, with an alignment
 # smaller than the accesses' though every sampled address is aligned, with sp or NZCV
-# declared clobbered, and with a clobber list one register short or one too long; and a table
+# declared clobbered (also by an empty block), and with a clobber list one register short or one too long; and a table
 # with a row repeated, the last row dropped, a count one short or a wrong alignment, and a
 # mutants' table with a row running another mutant. Natively (LXA_EXEC unset) the driver's
 # --sigbus-selftest must see SIGBUS at a load through a misaligned sp (so sp-based blocks would
@@ -165,6 +172,13 @@ coverage() {
     if (tag == "grid") {
       grid[kind " " n " " al]++
       combo[kind " " form " " get("mis")]++
+      # The default threshold and the forced forms, counted apart: a generator that always
+      # used the default would still give both forms, but no loop below 256 bytes and no
+      # unrolled block from 256 up.
+      thr = get("thr") + 0
+      if (n > 0 && thr == 256) fcombo[kind " " (n < 256 ? "default-unrolled" : "default-loop") " " get("mis")]++
+      if (thr != 256 && n < 256 && form == "loop") fcombo[kind " forced-loop-below-256 " get("mis")]++
+      if (thr != 256 && n >= 256 && form == "unrolled") fcombo[kind " forced-unrolled-from-256 " get("mis")]++
       if (s[1] == "sp") gsp_src++
       if (d[1] == "sp") gsp_dst++
       if (kind == "copy" && s[1] == d[1]) gsame++
@@ -191,6 +205,10 @@ coverage() {
     for (k in kinds) for (f in forms) for (m = 0; m < 2; m++)
       if (combo[kinds[k] " " forms[f] " " m] < 100) {
         printf "grid: %d %s %s cases with mis=%d, expected at least 100\n", combo[kinds[k] " " forms[f] " " m], kinds[k], forms[f], m; err++ }
+    split("default-unrolled default-loop forced-loop-below-256 forced-unrolled-from-256", fclass, " ")
+    for (k in kinds) for (f in fclass) for (m = 0; m < 2; m++)
+      if (fcombo[kinds[k] " " fclass[f] " " m] < 100) {
+        printf "grid: %d %s %s cases with mis=%d, expected at least 100\n", fcombo[kinds[k] " " fclass[f] " " m], kinds[k], fclass[f], m; err++ }
     if (gsp_src < 100 || gsp_dst < 100 || gsame < 100 || gfreg < 100) {
       printf "grid: %d sp sources, %d sp destinations, %d copies with one base, %d register fills, expected 100 each\n", gsp_src, gsp_dst, gsame, gfreg; err++ }
     directed()
@@ -200,7 +218,7 @@ coverage() {
     want["disp"] = 12 * 24 * 2; want["loop-disp"] = 24 * 3; want["sp"] = 9 * 5 * 4
     want["same-base"] = 4 * 6 * 3 * 2; want["fill-is-base"] = 5 * 12 * 2; want["data-equal"] = 8 * 2
     want["fill"] = 4 * 17; want["aligned"] = 5 * 3 * 2; want["loop-big"] = (2 + 3) * 2
-    want["threshold"] = 4; want["scaled"] = 8; want["scratch-alias"] = 6; want["grid"] = 513 * 16 * 2 * draws
+    want["threshold"] = 4; want["scaled"] = 8; want["scratch-alias"] = 8; want["grid"] = 513 * 16 * 2 * draws
     for (t in want) if (tags[t] != want[t]) { printf "family %s: %d cases, expected %d\n", t, tags[t], want[t]; err++ }
     for (t in tags) if (!(t in want)) { printf "unexpected family %s (%d cases)\n", t, tags[t]; err++ }
     exit err > 0
@@ -271,6 +289,8 @@ coverage() {
     cp("scratch-alias", 7, "x0:0", "x1:0", 256, 64, 2112, "x9,x0 x11,x12 -")
     cp("scratch-alias", 7, "x0:0", "x1:0", 256, 64, 2112, "x9,x1 x11,x12 -")
     cp("scratch-alias", 24, "x0:0", "x1:0", 256, 64, 2112, "x9,x10 x0,x1 -")
+    cp("scratch-alias", 24, "x0:0", "x1:512", 256, 64, 2112, "x9,x10 x0,x12 -")
+    cp("scratch-alias", 24, "x0:512", "x1:0", 256, 64, 2112, "x9,x10 x11,x1 -")
     cp("scratch-alias", 24, "x0:0", "x1:0", 256, 64, 2112, "x9,x10 x11,x12 x0")
     e("scratch-alias", "set", 7, 1, 1, "-", "x2:0", "zero", 0, 256, 0, "", 0, 2112, "x2 - -")
     e("scratch-alias", "set", 24, 1, 1, "-", "x2:0", "imm:90", 90, 256, 0, "", 0, 2112, "x9 x2 x2")
@@ -320,11 +340,13 @@ declare -A mrun mmodel
 mrun=([drop-store]=memory [extra-store]=memory [widen]=memory [offset]=memory [over-read]=fault
   [under-read]=fault [disp-sign]=memory [value]=memory [clobber]=reg [flags]=nzcv [sp]=sp
   [misalign]="" [skip-loop]=memory [loop-extra]=fault [dead-loop]="" [split-pair]=""
+  [wrong-scratch]="" [empty-loop]="" [stur]=""
   [set-drop]=memory [set-over]=fault)
 mmodel=([drop-store]=unwritten [extra-store]=write-outside [widen]=write-outside [offset]=twice
   [over-read]=read-outside [under-read]=read-outside [disp-sign]=read-outside [value]=value
   [clobber]=clobbers [flags]=instruction [sp]=sp [misalign]=unaligned [skip-loop]=form
-  [loop-extra]=read-outside [dead-loop]=form [split-pair]=addressing [set-drop]=unwritten
+  [loop-extra]=read-outside [dead-loop]=form [split-pair]=addressing [wrong-scratch]=clobbers
+  [empty-loop]=form [stur]=addressing [set-drop]=unwritten
   [set-over]=write-outside)
 # The guard page each faulting mutant must fault in, at a pc in the block.
 declare -A mguard
@@ -344,7 +366,8 @@ for seed in "${seeds[@]}"; do
   names=$(sed -E 's/.* mutant=([a-z-]+)$/\1/' "$out/mut/blocks.txt" | sort | tr '\n' ' ')
   [ "$names" = "$(printf '%s\n' "${!mrun[@]}" | sort | tr '\n' ' ')" ] ||
     bad "seed $seed: the mutants are $names"
-  st=0; timeout "$timeout_s" "${ex[@]}" "$out/mut/blocks_test" "$seed" > "$out/mut/run.log" 2>&1 || st=$?
+  # With completion records (`trace`): every run of every mutant must be accounted for.
+  st=0; timeout "$timeout_s" "${ex[@]}" "$out/mut/blocks_test" "$seed" "$(wc -l < "$out/mut/blocks.txt")" trace > "$out/mut/run.log" 2>&1 || st=$?
   [ $st -eq 1 ] || bad "seed $seed: the mutants' driver exited $st, not 1"
   f0=$fail
   # With the mutants' table, so each row the driver ran is shown to be the intended mutant.
@@ -355,9 +378,17 @@ for seed in "${seeds[@]}"; do
   while read -r line; do
     fn=${line%% *}; m=${line##*mutant=}
     got=$(classes "$out/mut/run.log" "$k")
+    # Each of its two runs either completed (PASS) or failed, not both, not neither.
+    runs=$(grep -E "^(PASS case $k run [0-9]+$|FAIL case $k run [0-9]+ )" "$out/mut/run.log" |
+      sed -E 's/^(PASS|FAIL) case [0-9]+ run ([0-9]+).*/\1 \2/' | sort -u | tr '\n' ' ')
     if [ -z "${mrun[$m]}" ]; then
-      [ -z "$got" ] || bad "seed $seed: mutant $m fails the driver's checks ($got), which cannot see it"
+      # Only the model can catch it: both runs must complete, with no failure.
+      [ -z "$got" ] && [ "$runs" = "PASS 0 PASS 1 " ] ||
+        bad "seed $seed: mutant $m, which the driver cannot see, did not complete both runs cleanly ($runs; $got)"
     else
+      [ "$(echo "$runs" | grep -oE '[01] ' | sort -u | tr -d '\n')" = "0 1 " ] &&
+        [ "$(echo "$runs" | grep -oE '[01] ' | wc -l)" -eq 2 ] ||
+        bad "seed $seed: mutant $m's runs are not each accounted for once ($runs)"
       [[ " $got " == *" ${mrun[$m]} "* ]] || bad "seed $seed: mutant $m: the driver reports [${got}], expected ${mrun[$m]}"
     fi
     if [ "${mrun[$m]}" = fault ]; then
@@ -408,6 +439,9 @@ for seed in "${seeds[@]}"; do
     sed "${l}d" "$inv" > "$out/shrunk.txt"
     coverage "$out/shrunk.txt" "$draws" > /dev/null && bad "seed $seed: an inventory without line $l passes the coverage check"
   done
+  # Every grid case at the default threshold (no forced form).
+  sed -E '/ tag=grid /s/ thr=[0-9]+ / thr=256 /' "$inv" > "$out/default.txt"
+  coverage "$out/default.txt" "$draws" > /dev/null && bad "seed $seed: an inventory without forced forms passes the coverage check"
   # A loop-disp copy whose source is moved off the arena's end into its middle.
   sed -E '0,/ tag=loop-disp kind=copy /s/( tag=loop-disp kind=copy .* srcoff=)[0-9]+ /\11000 /' "$inv" > "$out/moved.txt"
   cmp -s "$inv" "$out/moved.txt" && bad "seed $seed: no loop-disp copy to move"
@@ -425,12 +459,15 @@ for seed in "${seeds[@]}"; do
   sed "/^$af /s/ align=8 / align=4 /" "$inv" > "$out/inv-align.txt"
   sed "/^$lf /s/ clsp=0 / clsp=1 /" "$inv" > "$out/inv-clsp.txt"
   sed "/^$lf /s/ clnzcv=0 / clnzcv=1 /" "$inv" > "$out/inv-clnzcv.txt"
+  # An empty block (n = 0, only `ret`) declaring sp and NZCV clobbered.
+  ef=$(grep -m 1 ' kind=copy n=0 ' "$inv" | cut -d' ' -f1)
+  sed -E "/^$ef /s/ clsp=0 clnzcv=0 / clsp=1 clnzcv=1 /" "$inv" > "$out/inv-empty.txt"
   cf=$(grep -m 1 -E ' clob=x[0-9]+,' "$inv" | cut -d' ' -f1)
   sed -E "/^$cf /s/ clob=(x[0-9]+),/ clob=/" "$inv" > "$out/inv-clob-short.txt"
   sed -E "/^$cf /s/ clob=/ clob=x29,/" "$inv" > "$out/inv-clob-long.txt"
   grep -q "^$cf .*clob=.*x29" "$inv" && sed -E "/^$cf /s/ clob=/ clob=x30,/" "$inv" > "$out/inv-clob-long.txt"
   for t in "short inventory $(tail -n 1 "$inv" | cut -d' ' -f1)" "form form $lf" "want addressing $wf" "align unaligned $af" \
-      "clsp clobbers $lf" "clnzcv clobbers $lf" "clob-short clobbers $cf" "clob-long clobbers $cf"; do
+      "clsp clobbers $lf" "clnzcv clobbers $lf" "empty clobbers $ef" "clob-short clobbers $cf" "clob-long clobbers $cf"; do
     set -- $t; f=$1; cls=$2; fn=$3
     model "$out/m-$f.log" --only "$fn" "$out/od.txt" "$out/inv-$f.txt"
     [[ " $(classes "$out/m-$f.log" "$fn") $(classes "$out/m-$f.log" -) " == *" $cls "* ]] ||

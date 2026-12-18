@@ -18,20 +18,26 @@ displacements, a fill register holding the replicated fill byte), and must:
     register of a pair, the size otherwise) for every operand address the alignment allows:
     the size must divide the requested alignment and the access's offset from its operand,
     not merely the address sampled: `unaligned`;
-  * write exactly the registers of the clobber list its fragment declares (`clob=`), never sp,
-    and declare neither sp nor NZCV clobbered (`clsp=0`, `clnzcv=0`): `clobbers`, `sp`;
+  * declare neither sp nor NZCV clobbered (`clsp=0`, `clnzcv=0`, checked at every size, n = 0
+    included), and declare exactly the scratch registers the specification derives from the
+    request (`data=`, `addr=`, `count=`: the registers the caller offered; see
+    `expected_clobbers`), and write exactly those, never sp: `clobbers`, `sp`;
   * contain only the instructions the blocks use (none of which writes NZCV): `instruction`;
   * have the form the threshold specifies, derived here from `n` and `thr` (nothing but `ret`
     for n = 0, a loop from `thr` bytes up, unrolled below, no branch): a loop has one `cbnz`, a
     backward one, taken n / step - 1 times in the execution (the step: 16 bytes, or without
     misaligned accesses at an alignment not a multiple of 8, the widest of 4, 2, 1 dividing it):
-    `form`;
+    the `cbnz` tests the count register offered, and each of its executions, the final untaken
+    one included, ends an iteration of exactly one post-indexed move per operand since the
+    branch target (a load and a store for a copy): `form`;
   * access each operand as Block's specification says, written out here (`moves`, `fits`,
     `loop_step`): unrolled, the move list's sizes in order, through the operand's base at
     displacement + offset when every move has an addressing form there, otherwise all through
-    one other (set-up) register at the moves' offsets; a loop, n / step accesses of the step
-    post-indexed by it, then the tail's moves, through one register other than the base; and for
-    the `want=` cases, direct or set up as asked: `addressing`;
+    the address scratch register the request offers for that operand at the moves' offsets; a
+    loop, n / step accesses of the step post-indexed by it, then the tail's moves, through that
+    register; each in its encoding (`ldp`/`stp` for a pair, the scaled form whenever the offset
+    is a multiple of the size in [0, 4095 x size], the unscaled otherwise, post-indexed in the
+    loop); and for the `want=` cases, direct or set up as asked: `addressing`;
   * end at its `ret`: `runaway`.
 
 With `--table`, the driver's table must list the inventory's functions in its order, each
@@ -231,13 +237,16 @@ class Machine:
     def run(self, insns):
         pc_of = {a: i for i, (a, _, _) in enumerate(insns)}
         i, steps = 0, 0
+        mark = None   # the accesses made before the last arrival at the loop's target
         while True:
             if i >= len(insns):
                 raise Fail('runaway', 'ran off the end of the function')
             steps += 1
             if steps > 200000:
                 raise Fail('runaway', 'no ret after 200000 instructions')
-            _, mn, ops = insns[i]
+            pc, mn, ops = insns[i]
+            if pc == self.loop_at:
+                mark = len(self.acc)
             i += 1
             if mn == 'ret':
                 if ops not in ('', 'x30'):
@@ -277,6 +286,16 @@ class Machine:
                 t = re.match(r'^([0-9a-f]+)\b', a[1])
                 if not t or int(t.group(1), 16) not in pc_of:
                     raise Fail('instruction', f'cbnz to {a[1]}')
+                # Every execution of the loop's branch, taken or not, ends an iteration: one
+                # post-indexed move per operand since the branch target (a load and a store
+                # for a copy, a store for a set).
+                seg = [] if mark is None else self.acc[mark:]
+                kinds = sorted(x[0] for x in seg)
+                if (mark is None or kinds != ([False, True] if self.copy else [True]) or
+                        any(x[4] is None for x in seg)):
+                    raise Fail('form', f'a loop iteration made {len(seg)} accesses'
+                               f' ({[x[5] for x in seg]}), not one post-indexed move per'
+                               ' operand')
                 if self.reg(a[0]) != 0:
                     j = pc_of[int(t.group(1), 16)]
                     if j < i:
@@ -317,7 +336,9 @@ class Machine:
             raise Fail('instruction', f'{mn} {ops}')
         addr = (self.reg(base) + off) & MASK
         size = elem * len(rts)
-        self.acc.append((mn in STORES, size, base, off, post))
+        form = ('post' if post is not None else 'pair' if pair else
+                'unscaled' if mn in UNSCALED else 'scaled')
+        self.acc.append((mn in STORES, size, base, off, post, form))
         if mn in STORES:
             v = 0
             for k, r in enumerate(rts):
@@ -339,54 +360,117 @@ class Machine:
         self.form = form = 'empty' if n == 0 else 'loop' if n >= thr else 'unrolled'
         if (form == 'empty') != (len(insns) == 1) or len(cbnz) != (form == 'loop'):
             raise Fail('form', f'form {form}, {len(insns)} instructions, {len(cbnz)} cbnz')
+        self.loop_at = None
         if cbnz:
-            t = re.match(r'^[^,]+,\s*([0-9a-f]+)\b', cbnz[0][1])
-            if not t or int(t.group(1), 16) >= cbnz[0][0]:
+            # On the count register the request offers, back to an earlier instruction.
+            t = re.match(r'^([^,]+),\s*([0-9a-f]+)\b', cbnz[0][1])
+            if not t or int(t.group(2), 16) >= cbnz[0][0]:
                 raise Fail('form', f'the loop\'s cbnz {cbnz[0][1]} is not a backward branch')
+            if t.group(1) != self.case['count']:
+                raise Fail('form', f'the loop\'s cbnz tests {t.group(1)}, not the count'
+                           f' {self.case["count"]}')
+            self.loop_at = int(t.group(2), 16)
+
+    def request(self):
+        """The scratch registers the request offers: the data registers, the address scratch
+        registers ([] when absent; source then destination for a copy) and the count (None)."""
+        c = self.case
+        addr = [] if c['addr'] == '-' else c['addr'].split(',')
+        return c['data'].split(','), addr, None if c['count'] == '-' else c['count']
+
+    def operands(self):
+        """[(which, base, displacement, address scratch register offered or None)]."""
+        _, addr, _ = self.request()
+        out = []
+        for k, which in enumerate(('src', 'dst') if self.copy else ('dst',)):
+            base, d = self.case[which].split(':')
+            out.append((which, base, int(d), addr[k] if k < len(addr) else None))
+        return out
+
+    def direct(self, d):
+        """Unrolled, an operand at displacement d is accessed through its own base exactly when
+        every move has an addressing form there."""
+        return all(fits(k, d + o) for o, k in moves(self.n, self.align, self.mis))
+
+    def expected_clobbers(self):
+        """The registers the specification says the block writes, all from those the request
+        offers: a copy's first data register, its second when a pair is moved (a loop of pairs,
+        or a pair among the unrolled moves), an operand's address scratch register when it is
+        set up (always in a loop), the count in a loop; a set's data register for an immediate
+        fill other than 0, its address scratch register and count likewise. None for n = 0."""
+        if self.n == 0:
+            return set()
+        data, _, count = self.request()
+        loop = self.form == 'loop'
+        out = set()
+        if self.copy:
+            out.add(data[0])
+            pair = (loop_step(self.align, self.mis) == 16 if loop else
+                    any(k == 16 for _, k in moves(self.n, self.align, self.mis)))
+            if pair:
+                out.add(data[1])
+        elif self.case['fill'].startswith('imm:') and int(self.case['byte']) != 0:
+            out.add(data[0])
+        for which, _, d, t in self.operands():
+            if loop or not self.direct(d):
+                if t is None:
+                    raise Fail('setup', f'the {which} needs an address scratch register')
+                out.add(t)
+        if loop:
+            if count is None:
+                raise Fail('setup', 'the loop needs a count register')
+            out.add(count)
+        return out
 
     def check_shape(self):
-        """Each operand's accesses, in order, against the specification: unrolled, the moves'
-        sizes, each through the operand's base at displacement + offset when every move has an
-        addressing form there (direct), otherwise all through one other register (set up) at
+        """The declared clobbers against the request, then each operand's accesses, in order,
+        against the specification: unrolled, the moves' sizes, each through the operand's base
+        at displacement + offset when every move has an addressing form there (direct),
+        otherwise through the address scratch register the request offers for it (set up) at
         the move's offset; a loop, n / step accesses of the step post-indexed by it, then the
-        tail's moves at their offsets, all through one register other than the base, and its
-        backward branch taken n / step - 1 times."""
+        tail's moves at their offsets, through that register, and its backward branch taken
+        n / step - 1 times. Each access in its encoding: `ldp`/`stp` for a pair, the scaled
+        form when its offset is a multiple of its size in [0, 4095 x size], the unscaled
+        otherwise, post-indexed in the loop."""
+        if self.case['clsp'] != '0' or self.case['clnzcv'] != '0':
+            raise Fail('clobbers', f'the fragment declares sp {self.case["clsp"]}, NZCV'
+                       f' {self.case["clnzcv"]}')
+        declared = set() if self.case['clob'] == '-' else set(self.case['clob'].split(','))
+        exp = self.expected_clobbers()
+        if declared != exp:
+            raise Fail('clobbers', f'declares {sorted(declared)}, the request specifies'
+                       f' {sorted(exp)}')
         n, al = self.n, self.align
         if n == 0:
             return
+        enc = lambda k, off: 'pair' if k == 16 else 'scaled' if (
+            0 <= off < 4096 * k and off % k == 0) else 'unscaled'
         direct_all = True
-        for which in (('src', 'dst') if self.copy else ('dst',)):
+        for which, base, d, t in self.operands():
             acc = [a for a in self.acc if a[0] == (which == 'dst')]
-            base, d = self.case[which].split(':')
-            d = int(d)
             if self.form == 'unrolled':
                 ms = moves(n, al, self.mis)
-                direct = all(fits(k, d + o) for o, k in ms)
+                direct = self.direct(d)
                 direct_all = direct_all and direct
-                want = [(k, base, d + o, None) for o, k in ms] if direct else None
-                if not direct:
-                    t = acc[0][2] if acc else '?'
-                    want = [(k, t, o, None) for o, k in ms]
+                want = ([(k, base, d + o, None, enc(k, d + o)) for o, k in ms] if direct else
+                        [(k, t, o, None, enc(k, o)) for o, k in ms])
             else:
                 w = loop_step(al, self.mis)
                 tail = moves(n % w, math.gcd(al, w), self.mis)
-                t = acc[0][2] if acc else '?'
-                want = [(w, t, 0, w)] * (n // w) + [(k, t, o, None) for o, k in tail]
+                want = ([(w, t, 0, w, 'post')] * (n // w) +
+                        [(k, t, o, None, enc(k, o)) for o, k in tail])
                 if self.loops != n // w - 1:
                     raise Fail('form', f'the loop branched back {self.loops} times, expected'
                                f' {n // w - 1}')
                 direct = False
             got = [a[1:] for a in acc]
-            if got != want or (not direct and want and want[0][1] == base):
-                raise Fail('addressing', f'{which} accesses {got[:4]}... ({len(got)}), expected'
-                           f' {want[:4]}... ({len(want)}) {"direct" if direct else "set up"}'
+            if got != want:
+                raise Fail('addressing', f'{which} accesses {got[:3]}... ({len(got)}), expected'
+                           f' {want[:3]}... ({len(want)}): {"direct" if direct else "set up"}'
                            f' from {base}{d:+d}')
         want = self.case.get('want')
         if want is not None and (want == 'direct') != direct_all:
             raise Fail('addressing', f'addressing {want} expected, direct: {direct_all}')
-        if self.case['clsp'] != '0' or self.case['clnzcv'] != '0':
-            raise Fail('clobbers', f'the fragment declares sp {self.case["clsp"]}, NZCV'
-                       f' {self.case["clnzcv"]}')
 
     def finish(self):
         for k in range(self.n):

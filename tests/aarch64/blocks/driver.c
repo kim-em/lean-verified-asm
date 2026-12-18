@@ -29,10 +29,12 @@
  * after the call, so 35 minus the number of clobbers. run.sh computes the total from the
  * inventory.
  *
- * Usage: blocks_test SEED [LIMIT [sp]] runs every case (the first LIMIT; with `sp`, every sp base
- * is off by 8, which the sp check must catch: run.sh's self-test), prints a line per failed
- * check, `FAIL case I run R [CLASS] (DESC): ...`, CLASS being fault, memory, reg, nzcv, sp or
- * spcall, and the summary `blocks: C cases, R runs, K checks, F failures`; exits 1 on a failure.
+ * Usage: blocks_test SEED [LIMIT [sp|trace]] runs every case (the first LIMIT; with `sp`, every
+ * sp base is off by 8, which the sp check must catch: run.sh's self-test), prints a line per
+ * failed check, `FAIL case I run R [CLASS] (DESC): ...`, CLASS being fault, memory, reg, nzcv,
+ * sp, spcall or setup, with `trace` also `PASS case I run R` for each run without a failure
+ * (run.sh's record that the mutants only the model can catch ran), and the summary
+ * `blocks: C cases, R runs, K checks, F failures`; exits 1 on a failure.
  * A fault is reported with where it happened: in the block or not (blocks_sizes, from the
  * generator), and whether its address is in the mapping's low guard page, its high one, or
  * neither. `blocks_test --sigbus-selftest` checks that a load through a misaligned sp raises
@@ -163,7 +165,7 @@ static unsigned char *arena_from(uintptr_t from, int high, unsigned char **regio
 
 static long long checks;
 static int break_sp; /* the self-test of the sp check: an sp base off by 8 */
-static int failures, cur_failed;
+static int failures, cur_failed, run_fails, trace;
 
 static void fail(int i, int run, const char *cls, const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
@@ -175,6 +177,15 @@ static void fail(int i, int run, const char *cls, const char *fmt, ...) {
   va_end(ap);
   printf("\n");
   cur_failed = 1;
+  run_fails++;
+}
+
+/* One run, and with `trace` its completion record. */
+static void run(int i, int k, int run_no, uint64_t seed, unsigned nzcv4);
+static void run_traced(int i, int k, int run_no, uint64_t seed, unsigned nzcv4) {
+  int before = run_fails;
+  run(i, k, run_no, seed, nzcv4);
+  if (trace && run_fails == before) printf("PASS case %d run %d\n", i, run_no);
 }
 
 /* Put v in the base register `reg`; a register (or sp) already given a value must get the same
@@ -332,6 +343,7 @@ int main(int argc, char **argv) {
   uint64_t seed = argc > 1 ? strtoull(argv[1], 0, 10) : 1;
   int limit = argc > 2 ? atoi(argv[2]) : BLOCKS_NCASES;
   break_sp = argc > 3 && strcmp(argv[3], "sp") == 0;
+  trace = argc > 3 && strcmp(argv[3], "trace") == 0;
   if (limit > BLOCKS_NCASES) limit = BLOCKS_NCASES;
   page = sysconf(_SC_PAGESIZE);
   rw = ((size_t)ARENA + (size_t)page - 1) / (size_t)page * (size_t)page;
@@ -353,11 +365,11 @@ int main(int argc, char **argv) {
     for (int r = 0; r < 5; r++) next();
     unsigned nzcv4 = (unsigned)(next() >> 60);
     if (c->low) {
-      run(i, 2, 0, seed, nzcv4);
+      run_traced(i, 2, 0, seed, nzcv4);
       runs++;
     } else {
-      run(i, 0, 0, seed, nzcv4);
-      run(i, 1, 1, seed, ~nzcv4);
+      run_traced(i, 0, 0, seed, nzcv4);
+      run_traced(i, 1, 1, seed, ~nzcv4);
       runs += 2;
     }
     failures += cur_failed;

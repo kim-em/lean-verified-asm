@@ -120,6 +120,9 @@ structure Case where
   access through the operand's base) or `setup` (through a set-up register); the `scaled` family
   only. -/
   want : String := ""
+  /-- The clobbers recorded instead of the fragment's (the `wrong-scratch` mutant only: a block
+  that writes a register the caller did not offer, and declares it). -/
+  declare : Option (List XReg) := none
   deriving Inhabited
 
 def Case.n : Case → Nat
@@ -443,8 +446,10 @@ def scaledFamily : List Case :=
 /-- Scratch registers the block does not use, equal to an operand base (allowed: only the
 scratch registers used are checked against the bases): the second data register of a copy that
 moves no pair, as the source or the destination base; the address scratch registers of a direct
-unrolled copy, as both bases; the count of an unrolled copy, as the source base; the data
-register of a zero set and the address register of a direct set, as the destination base. -/
+unrolled copy, as both bases; when only one copy operand is set up, the other's address scratch
+register as that other operand's base (both ways); the count of an unrolled copy, as the source
+base; the data register of a zero set and the address register of a direct set, as the
+destination base. -/
 def scratchAliasFamily : List Case :=
   [copyCase "scratch-alias" {
       n := 7, src := x .X0, dst := x .X1, data := (.X9, .X0), addr := some (.X11, .X12) } 64 2112,
@@ -452,6 +457,10 @@ def scratchAliasFamily : List Case :=
       n := 7, src := x .X0, dst := x .X1, data := (.X9, .X1), addr := some (.X11, .X12) } 64 2112,
    copyCase "scratch-alias" {
       n := 24, src := x .X0, dst := x .X1, addr := some (.X0, .X1) } 64 2112,
+   copyCase "scratch-alias" {
+      n := 24, src := x .X0, dst := x .X1 512, addr := some (.X0, .X12) } 64 2112,
+   copyCase "scratch-alias" {
+      n := 24, src := x .X0 512, dst := x .X1, addr := some (.X11, .X1) } 64 2112,
    copyCase "scratch-alias" {
       n := 24, src := x .X0, dst := x .X1, addr := some (.X11, .X12), count := some .X0 } 64 2112,
    setCase "scratch-alias" { n := 7, dst := x .X2, fill := .zero, data := .X2 } 2112 0,
@@ -497,6 +506,10 @@ def mutants : List Case :=
   let sp512 : SetArgs := {
     n := 16, dst := x .X2 512, fill := .imm 0x5a, addr := some .X11,
     loopThreshold := maxUnrolled + 1 }
+  let st32 : SetArgs := {
+    n := 32, dst := x .X1, fill := .imm 0x11, addr := some .X11, count := some .X12,
+    loopThreshold := 0, loopLabel := ".Lloop" }
+  let z8 : SetArgs := { n := 8, dst := x .X1 8, fill := .zero, loopThreshold := maxUnrolled + 1 }
   [ mutCopy "drop-store" cp37 64 2112 (·.dropLast),
     mutCopy "extra-store" cp37 64 2112 (· ++ [store .b1 (x .X1) 37 (.reg .X9) (.reg .X9)]),
     mutCopy "widen" cp37 64 2112 (·.dropLast ++ [store .b2 (x .X1) 36 (.reg .X9) (.reg .X9)]),
@@ -528,6 +541,19 @@ def mutants : List Case :=
     mutSet "split-pair" sp512 2112 0x5a (fun _ =>
       movInto .X9 (rep8 0x5a).toNat ++
         [store .b8 (x .X2 512) 0 (.reg .X9) (.reg .X9), store .b8 (x .X2 512) 8 (.reg .X9) (.reg .X9)]),
+    -- `sp512` set up through `x20`, which the caller did not offer, declared clobbered (so the
+    -- driver does not check it) instead of `x11`.
+    { mutSet "wrong-scratch" sp512 2112 0x5a (fun _ =>
+        movInto .X9 (rep8 0x5a).toNat ++ setup (x .X2 512) .X20 ++
+          [store .b16 ⟨.reg .X20, 0⟩ 0 (.reg .X9) (.reg .X9)]) with
+      declare := some [.X9, .X20] },
+    -- A 32-byte loop set whose loop counts down with no store in it, the two stores after it.
+    mutSet "empty-loop" st32 2112 0x11 (fun _ =>
+      movInto .X9 (rep8 0x11).toNat ++ setup (x .X1) .X11 ++ movInto .X12 2 ++
+        [.label ".Lloop"] ++ loopTail .X12 ".Lloop" ++
+        [postStore .b16 .X11 (.reg .X9) (.reg .X9), postStore .b16 .X11 (.reg .X9) (.reg .X9)]),
+    -- `str xzr, [x1, #8]`, the scaled form the specification prefers, as `stur`.
+    mutSet "stur" z8 2112 0 (fun _ => [Emit.ins (.STUR (xzr' .XZR) (umem (x .X1 8) 8))]),
     mutSet "set-drop" st300 2112 0 (·.dropLast),
     mutSet "set-over" st37 (arena - 37) 0x5a (· ++ [store .b1 (x .X1) 37 (.reg .X9) (.reg .X9)]) ]
 
@@ -585,7 +611,7 @@ def Case.line (c : Case) (fn : String) (f : Fragment) : String :=
     | .set a => (a.addr.map regName, a.count)
   let common := s!"thr={c.threshold} srcoff={c.srcOff} dstoff={c.dstOff} " ++
     s!"addr={addr.getD "-"} count={(count.map regName).getD "-"} " ++
-    s!"clob={regsText f.clobbers.xregs} clsp={bit f.clobbers.sp} " ++
+    s!"clob={regsText (c.declare.getD f.clobbers.xregs)} clsp={bit f.clobbers.sp} " ++
     s!"clnzcv={bit f.clobbers.nzcv} low={bit c.low}" ++
     (if c.want.isEmpty then "" else s!" want={c.want}")
   let mut' := match c.mutant with | some (m, _) => s!" mutant={m}" | none => ""
@@ -611,7 +637,7 @@ def Case.row (c : Case) (fn : String) (f : Fragment) : String :=
   let mutName := match c.mutant with | some (m, _) => s!" {m}" | none => ""
   s!"  \{{fn}, {kind}, {c.n}, {align}, {srcReg}, {cInt src.disp}, {c.srcOff}, " ++
     s!"{baseIdx dst.base}, {cInt dst.disp}, {c.dstOff}, {fillReg}, {c.fill.toNat}, " ++
-    s!"{mask f.clobbers.xregs}u, {bit c.low}, \"{c.tag}{mutName} n={c.n}\"},\n"
+    s!"{mask (c.declare.getD f.clobbers.xregs)}u, {bit c.low}, \"{c.tag}{mutName} n={c.n}\"},\n"
 
 def fnSym (name : String) : Symbol :=
   { name, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{name}")) }
