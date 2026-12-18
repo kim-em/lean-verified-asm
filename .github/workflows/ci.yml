@@ -493,3 +493,17 @@ jobs:
         # the protected copy-relocation and canonical-PLT links refused by ld (-no-pie) or
         # agreeing (-pie).
         run: tests/aarch64/pic-harness.sh quick
+      - name: "AArch64: blocks harness"
+        # tests/aarch64/blocks/run.sh (milestone 19, step 19.6), quick mode (long in the nightly
+        # run): Block.copy and Block.set at every size 0-512 and alignment 1-16 with random
+        # forms, registers, displacements, fills and placements, and the directed families
+        # (every addressing form's ends and beyond, sp bases, one base for both operands, the
+        # fill register as the base, equal data registers, every fill, aligned accesses only,
+        # large loops), linked with the C driver and run against memcpy/memset in an arena
+        # between guard pages with canaries: every register outside the clobbers, NZCV and sp
+        # preserved, sp aligned, and exactly the number of checks the inventory gives; the
+        # model of the assembled instructions (check_blocks.py) on every function; the
+        # mutants and self-tests that show each check fails; and the native SIGBUS self-test of
+        # a misaligned sp (skipped under QEMU). Natively, the misaligned accesses run on
+        # hardware.
+        run: tests/aarch64/blocks/run.sh quick 1
