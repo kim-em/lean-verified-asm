@@ -275,8 +275,10 @@ srcDir = "tests"
 [[lean_exe]]
 name = "a64-builtins-gen"
 root = "A64BuiltinsGen"
+srcDir = "tests"
 
 # The AArch64 blocks harness's generator (tests/aarch64/blocks/run.sh; milestone 19, step 19.6).
+[[lean_exe]]
 name = "a64-blocks-gen"
 root = "A64BlockGen"
 srcDir = "tests"
