@@ -155,16 +155,16 @@ srcDir = "tests"
 name = "A64BlockTests"
 srcDir = "tests"
 
-# The AArch64 builtins, `Select` and `Const.movImm` (milestone 19, step 19.2).
-[[lean_lib]]
-name = "A64BuiltinTests"
-srcDir = "tests"
-
 # The AArch64 jump table (milestone 19, step 19.7).
 [[lean_lib]]
 name = "A64JumpTests"
 srcDir = "tests"
 globs = ["A64JumpSample", "A64JumpTests"]
+
+# The AArch64 builtins, `Select` and `Const.movImm` (milestone 19, step 19.2).
+[[lean_lib]]
+name = "A64BuiltinTests"
+srcDir = "tests"
 
 # The CFI row interpreter of the block-invariants and AArch64 frame tests (step 17.4).
 [[lean_lib]]
@@ -274,6 +274,26 @@ srcDir = "tests"
 [[lean_exe]]
 name = "a64-frames-gen"
 root = "A64FramesGen"
+srcDir = "tests"
+
+# The AArch64 jump-table harness's generator (tests/aarch64/jump-harness.sh; milestone 19, step
+# 19.8).
+[[lean_exe]]
+name = "a64-jump-harness"
+root = "A64JumpHarness"
+srcDir = "tests"
+
+# The AArch64 builtins and select harness's generator (tests/aarch64/builtins/run.sh; milestone 19,
+# step 19.3).
+[[lean_exe]]
+name = "a64-builtins-gen"
+root = "A64BuiltinsGen"
+srcDir = "tests"
+
+# The AArch64 blocks harness's generator (tests/aarch64/blocks/run.sh; milestone 19, step 19.6).
+[[lean_exe]]
+name = "a64-blocks-gen"
+root = "A64BlockGen"
 srcDir = "tests"
 
 # The AArch64 calls and varargs harness's generator (tests/aarch64/calls-harness.sh; milestone 17,
