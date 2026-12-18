@@ -228,6 +228,14 @@ example : (AArch64Asm.Frame.function { saved := [.x19] } "f" [.code a64nop, .ear
     true := by decide
 example : ((AArch64Asm.Frame.enter default).prog.length, (AArch64Asm.Frame.leave default).prog.length,
     (AArch64Asm.Frame.epilogue default).prog.length) = (1, 1, 2) := by decide
+-- The frame blocks as `Verified` fragments over the aligned machine, and the epilogue's memory
+-- half, for every configuration (steps 19.11 and 19.12).
+example : (AArch64Asm.Frame.enterVerified default).prog = (AArch64Asm.Frame.enter default).prog :=
+  rfl
+example : (AArch64Asm.Frame.leaveVerified default).prog = (AArch64Asm.Frame.leave default).prog :=
+  rfl
+example (c : AArch64Asm.Frame.CheckedFrameConfig) : AArch64Asm.Frame.LeavePreservesMem c :=
+  AArch64Asm.Frame.leave_preservesMem c
 example : ((AArch64Asm.Call.classify sigV).map (·.ngrn) : Except AArch64Asm.Call.Unsupported Nat) =
     .ok 1 := rfl
 example : AArch64Asm.Varargs.Start.ofSignature sigV = .ok ⟨1, 0⟩ := rfl

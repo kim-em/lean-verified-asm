@@ -134,13 +134,17 @@ type (cfg : Frame.FrameConfig) (e : Nat) (S R : Kraken.Mem (@OfNat.ofNat Nat (na
 
 == Frame.enterVerified
 x86_64   X86Asm.Frame.Spec
-only x86_64: the prologue as a `Verified` fragment, from x86-64's proved `enter_spec`; AArch64's frame blocks are proved in milestone 19 (`Frame.EnterContract` states the prologue's contract)
-type (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+aarch64  AArch64Asm.Frame.Proof.Enter
+differs: the prologue as a `Verified` fragment, from each architecture's proof (x86-64's `enter_spec`, AArch64's `enter_correct`); x86-64's for static frames, over its machine; AArch64's for every configuration, over the aligned machine its frame contracts run on
+type@x86_64 (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+type@aarch64 (c : Frame.CheckedFrameConfig) : VerifiedAsm.Verified alignedMachine Frame.FrameGhost
 
 == Frame.leaveVerified
 x86_64   X86Asm.Frame.Spec
-only x86_64: the epilogue as a `Verified` fragment (see `Frame.enterVerified`)
-type (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+aarch64  AArch64Asm.Frame.Proof.Enter
+differs: the epilogue as a `Verified` fragment (see `Frame.enterVerified`)
+type@x86_64 (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+type@aarch64 (c : Frame.CheckedFrameConfig) : VerifiedAsm.Verified alignedMachine Frame.FrameGhost
 
 == Frame.EnterContract
 aarch64  AArch64Asm.Frame.Spec
@@ -355,3 +359,17 @@ type : VerifiedAsm.GuardedMachine machine
 x86_64   X86Asm.Linked
 aarch64  AArch64Asm.Linked
 type : VerifiedAsm.ResolverMachine machine
+
+# ## Builtins and constants (milestone 19)
+
+== Builtin.bswap
+x86_64   X86Asm.Builtin.Spec
+aarch64  AArch64Asm.Builtin.Spec
+differs: the result's upper bits (Q7 of the milestone-19 plan): x86-64 swaps `r` in place and keeps bits 63:16 at 16 bits (`rolw`, `mergeLow`); AArch64 reads `src`, writes `dst` and zero-extends at every width (`rev16` then `and #0xffff`, a W write), the natural AArch64 result
+type@x86_64 (w : OpWidth) (r : Kraken.Reg64) : Verified Unit
+type@aarch64 (w : OpWidth) (dst src : Kraken.XReg) : Verified Unit
+
+== Const.movImm
+aarch64  AArch64Asm.Const.MovImm
+only aarch64: AArch64 builds an integer constant from `movz`/`movk`/`movn` or a bitmask `orr`; x86-64 loads any constant with one `mov` and has no block for it
+type (w : Kraken.RegWidth) (dst : Kraken.XReg) (v : BitVec w.bits) : Verified Unit
