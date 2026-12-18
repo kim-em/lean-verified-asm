@@ -748,8 +748,9 @@ architecture-neutral; each architecture's layout, code and classifier read them
   reads it for every type. `Signature` (`ret`, `params`, `variadic`) is the function type both
   classifiers take.
 * **Layout rules.** `Layout.struct rules decls` and `Layout.union rules decls` lay out member
-  declarations (`Decl.field`, `Decl.bitfield`, `Decl.flexible`, with optional `_Alignas` and
-  typedef alignments) under `LayoutRules.amd64` (the System V psABI) or `LayoutRules.aapcs64`
+  declarations (`Decl.field` and `Decl.flexible`, with an optional `_Alignas` (`alignAs`) and
+  typedef alignment (`typeAlign`), and `Decl.bitfield`, with an optional typedef alignment
+  only) under `LayoutRules.amd64` (the System V psABI) or `LayoutRules.aapcs64`
   (AAPCS64), with no default. The two agree on ordinary members and differ in what a bit-field
   adds to the aggregate's alignment: under `.aapcs64` every unpacked bit-field does, unnamed and
   zero-width ones included. Both follow GCC, and the AAPCS64 rules are fixed by GCC's probe

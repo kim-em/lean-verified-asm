@@ -133,18 +133,24 @@ To run one step by hand:
 PATH=$LXA_AARCH64_CROSS/wrap:$LXA_AARCH64_CROSS/bin:$PATH tests/aarch64/toolchain.sh
 ```
 
-**What only the hosted job checks.** Every `AArch64: …` step runs in both settings, but three
-things are checked only on the arm runner:
-- **a native fault on a misaligned `sp`.** QEMU user mode never faults on one, so the harnesses
-  check `sp`'s alignment explicitly (at every helper and stub entry, in every trap's
-  `ucontext`, and statically at every instruction boundary with `check_cfi.py`), which works in
-  both settings; the frames harness's SIGBUS self-test needs real hardware, and is skipped,
-  with a message, under QEMU;
-- **GCC 13**, the oldest supported compiler and the runner's. The local tools are GCC 15.2.0
-  and 15.2.1, so the calls harness runs against GCC 13.3 only on the runner. The GCC 13.3 probe
-  table under `tests/aarch64/abi/ubuntu-13.3.0/` was made on a hosted runner;
-- **Ubuntu 24.04's binutils 2.42 and glibc 2.39** as the tools every step uses (the local gate
-  uses 2.45.1 or 2.46, and runs other binutils only where a step takes `LXA_A64_EXTRA_BIN`).
+**What only the hosted job checks.** Every `AArch64: …` step runs in both settings, but one
+check runs only on the arm runner: **a native fault on a misaligned `sp`.** QEMU user mode
+never faults on one, so the harnesses check `sp`'s alignment explicitly (at every helper and
+stub entry, in every trap's `ucontext`, and statically at every reachable instruction with
+`check_cfi.py`), which works in both settings; the frames harness's SIGBUS self-test needs
+real hardware, and `run.sh` skips it, with a message, when `LXA_EXEC` is set.
+
+**The jobs' tools.** The jobs differ in the tools they are configured with, not in what they
+can check:
+- the hosted arm job uses the runner's Ubuntu 24.04 tools: GCC 13.3, the oldest supported
+  compiler, binutils 2.42 and glibc 2.39. The GCC 13.3 probe table under
+  `tests/aarch64/abi/ubuntu-13.3.0/` was made on a hosted runner;
+- the nightly QEMU job installs Ubuntu's AArch64 cross packages (`gcc-aarch64-linux-gnu`,
+  `binutils-aarch64-linux-gnu`, `libc6-dev-arm64-cross`);
+- the local gate uses the toolchain this document builds: GCC 15.2.0 and 15.2.1, binutils
+  2.45.1 or 2.46, and other binutils only where a step takes `LXA_A64_EXTRA_BIN`.
+
+`calls-harness.sh` runs with any GCC 13 or later on `PATH`.
 
 A step that skips a check under QEMU prints the skip, and a change that adds one needs a passing
 hosted arm job before it merges.

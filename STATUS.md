@@ -400,6 +400,20 @@
     the AArch64 frame and call proofs (milestone 17)"); stack-clash probes, the dynamic area,
     `alloca`, the stack protector, BTI and PAC-ret (21). Static frames of 4 KiB or more are
     allocated without probes.
+  - The AAPCS64 classifier, `AArch64Asm.Call.classify` (`AArch64Asm.Call.Classify`, which
+    imports only `VerifiedAsm.Call.Types`), over the core's `CType` and `Signature`: lay types
+    out with `Layout.struct .aapcs64` (or give their layout, the natural alignment of each
+    aggregate included), call `classify sig unnamedArgs`, and read from the `CallLayout` each
+    argument's `ArgInfo` (registers, a stack offset from `sp` at the call, or a by-reference
+    copy's pointer) and the result's `RetLoc` (`.void`, registers, or the `x8` buffer). It
+    returns `Except Unsupported`: `.fp` for a floating-point or HFA argument or result (until
+    milestone 18) and `.x87` for a type containing an x87 type, which AAPCS64 does not have.
+    `CallLayout.gccRules` lists the GCC-specific rules (`A64GccRule`) a signature may hit. `lake
+    test` checks it against every passing row of the committed GCC 13.3, 15.2.0 and 15.2.1
+    probe tables (`docs/CALLS.md`, "AAPCS64 calls"). A typedef's `aligned` on a scalar argument
+    is dropped: pass the base scalar. For a variadic callee, `FrameConfig.ofSignature` sizes the
+    frame's general-purpose save area and `Frame.vaOps`/`Frame.vaStart` emit `va_start` from the
+    frame's own geometry (`docs/ASM-aarch64.md`, "Calls and varargs on AArch64").
   - Each step's entry is below. Step 17.0 (the black-box probes of GCC, binutils and QEMU) has
     no entry of its own: its results are the committed probe tables (17.2) and the facts the
     frames harness relies on (17.8). Step 17.10 is these documents.
@@ -616,8 +630,8 @@
       self-test runs first (skipped, with a message, under QEMU).
     - `tests/aarch64/frames/check_cfi.py`: every unwind row of every generated function
       against an abstract interpretation of its instructions, from both `readelf` views, with
-      the return address, `sp`'s alignment at every instruction boundary and the state at every
-      `ret` checked; `--self-test` passes with binutils 2.41, 2.42, 2.45.1 and 2.46.
+      the two views compared at every instruction and, at every reachable one, the return
+      address and `sp`'s alignment, and the state at every `ret`, checked; `--self-test` passes with binutils 2.41, 2.42, 2.45.1 and 2.46.
     - CI: "AArch64: frames harness" (`run.sh 150 1 2 3 4`) on the arm job, and ten seeds of
       2000 nightly with Ubuntu's AArch64 cross toolchain under QEMU.
   - **17.9: the calls and varargs harness and the acceptance test** (`docs/CALLS.md`, "The
@@ -643,8 +657,8 @@
       stack word that points to it; `--result`; `--names`), realigned frames included, with
       `sp`-relative outgoing words, spills and reloads tracked and pre-indexed stores through
       `x8` modelled.
-    - Two library fixes the harness found: `isHomogeneous` no longer skips a zero-width
-      bit-field in a union (GCC passes `union { int : 0; double d; }` in `x0`), and an unpacked
+    - Two library rules the harness found: in a union, a zero-width bit-field breaks an HFA
+      (`isHomogeneous`; GCC passes `union { int : 0; double d; }` in `x0`), and an unpacked
       bit-field whose width is an integer mode's and which starts at a multiple of it is laid
       out as an ordinary field of that mode (`Layout.bitfieldAsField`), on both architectures;
       this is GCC's rule, not AAPCS64's or the psABI's.
@@ -2432,24 +2446,25 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
-- **Two layout and classification fixes (milestone 17, step 17.9).** An unpacked bit-field whose
+- **Bit-fields laid out as ordinary fields, and zero-width bit-fields in unions (milestone 17,
+  step 17.9).** An unpacked bit-field whose
   width is 8, 16, 32, 64 or 128 bits and which starts at a multiple of its width is laid out as
   an ordinary field of that integer mode, as GCC does (`Layout.bitfieldAsField`; a GCC rule,
   which neither AAPCS64 nor the psABI states, since `aligned` typedefs are a GNU extension): it stays where
   it is whatever its declared type's alignment, and its alignment is at least the mode's, under
-  both `LayoutRules`. A layout changes only for a bit-field with a declared-type alignment
-  (`typeAlign`) that differs from its width's; with `typeAlign = 0` nothing changes.
+  both `LayoutRules`. The rule matters only for a bit-field with a declared-type alignment (`typeAlign`)
+  that differs from its width's; with `typeAlign = 0` the layout is the usual one.
   Bit-fields of a type aligned above 16 bytes are not modelled. And AArch64's `isHomogeneous`
-  treats a zero-width bit-field in a union as breaking an HFA (it is skipped in a structure),
-  so such unions are accepted and passed in `x` registers.
-- **Common frame and varargs entry points (milestone 17, step 17.11).** Breaking for x86-64,
-  with no compatibility path (nothing has shipped). `X86Asm.Frame.function cfg name parts` and
-  `functionWith cfg name parts opts` take the body as a `List FnPart` (`.code f` for a
-  `Fragment`, `.earlyReturn` where an early epilogue goes, which `Frame.function` expands to
-  the right one, the protected epilogue in a protected frame), not a `Fragment`: write
-  `[.code body]` for the old argument. `Varargs.Start.ofSignature` returns `Except String
-  Start` (it never fails on x86-64, `Start.ofSignature_ok`), and `Varargs.StartOps.clobbers` is
-  new. The AArch64 entry points have the same shapes (`docs/ASM.md`, "Architecture parity"),
+  treats a zero-width bit-field in a union as breaking an HFA (in a structure it is skipped):
+  such a union is not refused as an HFA, and is classified as any other composite, so
+  `union { int : 0; double d; }` is passed in `x0`.
+- **Common frame and varargs entry points (milestone 17, step 17.11).** On x86-64,
+  `X86Asm.Frame.function cfg name parts` and `functionWith cfg name parts opts` take the body
+  as a `List FnPart`: `.code f` for a `Fragment`, and `.earlyReturn` where an early epilogue
+  goes, which `Frame.function` expands to the right one (the protected epilogue in a protected
+  frame). `Varargs.Start.ofSignature` returns `Except String Start` (it never fails on x86-64,
+  `Start.ofSignature_ok`), and `Varargs.StartOps.clobbers` gives the registers
+  `Varargs.start` writes. The AArch64 entry points have the same shapes (`docs/ASM.md`, "Architecture parity"),
   so a consumer can be written once against either namespace.
 - **`Member.bitfield` records its declared alignment (milestone 17, step 17.6).** Breaking, with
   no compatibility path. `Member.bitfield` has a sixth field, `align`, the bit-field's declared
@@ -2793,19 +2808,6 @@ this library at `076f3f98` (the milestone-13 split):
   Argument promotions are the caller's job; for an unprototyped call set `variadic` so that
   `%al` is set. `Varargs.start` takes `StartOps`, whose checked constructor rejects a scratch
   register aliasing the `va_list` or save-area base.
-- `AArch64Asm.Call.classify` (`AArch64Asm.Call.Classify`, which imports only
-  `VerifiedAsm.Call.Types`) is the AAPCS64 classifier, over the same `CType` and `Signature`:
-  lay types out with `Layout.struct .aapcs64` (or give their layout, the natural alignment of
-  each aggregate included), call `classify sig unnamedArgs`, and read each argument's registers,
-  stack offset (from `sp` at the call) or by-reference copy, and the result's location (`x0`,
-  `x0`–`x1`, or the `x8` buffer), from the `CallLayout`. It returns `Except Unsupported`: a
-  signature with a floating-point or HFA argument or result is refused until milestone 18.
-  `CallLayout.gccRules` lists the GCC-specific rules (`A64GccRule`) a signature may hit. `lake
-  test` checks it against every passing row of the committed GCC 13.3, 15.2.0 and 15.2.1 probe
-  tables (`docs/CALLS.md`, "AAPCS64 calls"). A typedef's `aligned` on a scalar argument is dropped:
-  pass the base scalar. For a variadic callee, `FrameConfig.ofSignature` sizes the frame's
-  general-purpose save area and `Frame.vaOps`/`Frame.vaStart` emit `va_start` from the frame's
-  own geometry (`docs/ASM-aarch64.md`, "Calls and varargs on AArch64").
 
 - The x86-64 milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
   functions) is not covered: the x86-64 calls harness's variadic functions build their own
