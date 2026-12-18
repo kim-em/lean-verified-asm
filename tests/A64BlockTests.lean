@@ -137,6 +137,15 @@ def lp (n : Nat) : CopyArgs :=
 #guard (lines (copy { lp 16 with loopThreshold := 16 })).contains "cbnz x13, .Lcp"
 #guard !(lines (copy { lp 512 with loopThreshold := 513 })).contains "cbnz x13, .Lcp"
 
+-- The narrow loop: no misaligned accesses at alignment 4 moves words, then a halfword and a byte.
+#guard lines (copy { lp 263 with misaligned := false, align := 4 }) ==
+  ["add x11, x0, #0", "add x12, x1, #0", "movz x13, #65, lsl #0", ".Lcp:",
+   "ldr w9, [x11], #4", "str w9, [x12], #4", "sub x13, x13, #1", "cbnz x13, .Lcp",
+   "ldrh w9, [x11]", "strh w9, [x12]", "ldrb w9, [x11, #2]", "strb w9, [x12, #2]"]
+-- At alignment 8 without misaligned accesses, the loop still moves pairs.
+#guard (lines (copy { lp 300 with misaligned := false, align := 8 })).contains
+  "ldp x9, x10, [x11], #16"
+
 -- The fills.
 def st (n : Nat) (fill : Fill) : SetArgs :=
   { n, dst := ax .X1, fill, addr := some .X11, count := some .X13, loopLabel := ".Lst" }
@@ -144,6 +153,8 @@ def st (n : Nat) (fill : Fill) : SetArgs :=
 #guard lines (set (st 21 .zero)) == ["stp xzr, xzr, [x1]", "str wzr, [x1, #16]", "strb wzr, [x1, #20]"]
 #guard lines (set (st 3 (.imm 0))) == ["strh wzr, [x1]", "strb wzr, [x1, #2]"]
 #guard lines (set (st 8 (.imm 1))) == ["orr x9, xzr, #72340172838076673", "str x9, [x1]"]
+-- A logical immediate with the top bit set prints as a negative decimal (in `samples` too).
+#guard lines (set (st 8 (.imm 0x81))) == ["orr x9, xzr, #-9114861777597660799", "str x9, [x1]"]
 #guard lines (set (st 8 (.imm 0xab))) ==
   ["movz x9, #43947, lsl #0", "movk x9, #43947, lsl #16", "movk x9, #43947, lsl #32",
    "movk x9, #43947, lsl #48", "str x9, [x1]"]
@@ -156,27 +167,40 @@ def st (n : Nat) (fill : Fill) : SetArgs :=
   ["add x11, sp, #16", "movz x13, #16, lsl #0", ".Lst:", "stp xzr, xzr, [x11], #16",
    "sub x13, x13, #1", "cbnz x13, .Lst", "strh wzr, [x11]", "strb wzr, [x11, #2]"]
 
+-- The narrow set loop at alignment 1: bytes.
+#guard lines (set { st 300 .zero with misaligned := false, align := 1 }) ==
+  ["add x11, x1, #0", "movz x13, #300, lsl #0", ".Lst:", "strb wzr, [x11], #1",
+   "sub x13, x13, #1", "cbnz x13, .Lst"]
+
 /-! ## The clobbers -/
 
-def clob (f : Except String Fragment) : List XReg := match f with
-  | .ok f => f.clobbers.xregs
-  | .error _ => []
+/-- The clobbered registers of an accepted request (`none` for a refused one, so a guard expecting
+`some []` fails on a refusal). -/
+def clob (f : Except String Fragment) : Option (List XReg) := match f with
+  | .ok f => some f.clobbers.xregs
+  | .error _ => none
 
 def noFlagsNoSp (f : Except String Fragment) : Bool := match f with
   | .ok f => !f.clobbers.sp && !f.clobbers.nzcv
   | .error _ => false
 
-#guard clob (copy (cp 8 (ax .X0) (ax .X1))) == [.X9]
-#guard clob (copy (cp 16 (ax .X0) (ax .X1))) == [.X9, .X10]
-#guard clob (copy (cp 16 (ax .X0 4) (ax .X1))) == [.X9, .X10, .X11]
-#guard clob (copy (cp 8 (ax .X0) (ax .X1 (-300)))) == [.X9, .X12]
-#guard clob (copy (lp 300)) == [.X9, .X10, .X11, .X12, .X13]
-#guard clob (copy (cp 0 (ax .X0) (ax .X1))) == []
-#guard clob (set (st 21 .zero)) == []
-#guard clob (set (st 21 (.reg .X5))) == []
-#guard clob (set (st 21 (.imm 3))) == [.X9]
-#guard clob (set (st 300 (.imm 3))) == [.X9, .X11, .X13]
-#guard clob (set (st 300 .zero)) == [.X11, .X13]
+#guard clob (copy (cp 8 (ax .X0) (ax .X1))) == some [.X9]
+#guard clob (copy (cp 16 (ax .X0) (ax .X1))) == some [.X9, .X10]
+#guard clob (copy (cp 16 (ax .X0 4) (ax .X1))) == some [.X9, .X10, .X11]
+#guard clob (copy (cp 8 (ax .X0) (ax .X1 (-300)))) == some [.X9, .X12]
+#guard clob (copy (lp 300)) == some [.X9, .X10, .X11, .X12, .X13]
+#guard clob (copy (cp 0 (ax .X0) (ax .X1))) == some []
+#guard clob (set (st 21 .zero)) == some []
+#guard clob (set (st 21 (.reg .X5))) == some []
+#guard clob (set (st 21 (.imm 3))) == some [.X9]
+#guard clob (set (st 300 (.imm 3))) == some [.X9, .X11, .X13]
+#guard clob (set (st 300 .zero)) == some [.X11, .X13]
+-- The narrow loop (no misaligned accesses, alignment 4) has no pair, so no second data register.
+#guard clob (copy { lp 300 with misaligned := false, align := 4 }) == some [.X9, .X11, .X12, .X13]
+#guard clob (set { st 300 (.imm 3) with misaligned := false, align := 2 }) ==
+  some [.X9, .X11, .X13]
+-- An absent `addr` the form needs is not listed (the request is refused).
+#guard clob (copy { lp 300 with addr := none }) == none
 #guard [copy (lp 300), copy (cp 31 (asp 3) (ax .X1 70000)), copy (cp 5 (ax .X0) (ax .X1))].all
   noFlagsNoSp
 #guard [set (st 300 (.imm 3)), set (st 7 .zero), set { st 40 (.reg .X5) with dst := asp 1 }].all
@@ -201,14 +225,26 @@ def accepted (f : Except String Fragment) : Bool := f matches .ok _
 #guard refused (copy { lp 300 with count := none }) "count"
 #guard refused (copy { lp 300 with loopLabel := "" }) "loopLabel"
 #guard refused (copy { lp 300 with loopLabel := "loop" }) "loopLabel"
+-- A `.L` label that is not a plain name (the checker refuses quoted names in instructions).
+#guard refused (copy { lp 300 with loopLabel := ".Ltwo words" }) "loopLabel"
+#guard refused (set { st 300 .zero with loopLabel := ".L\"q" }) "loopLabel"
+#guard accepted (copy { lp 300 with loopLabel := ".Lcp$1.x_2" })
 #guard refused (copy { lp 15 with loopThreshold := 8 }) "fewer than 16 bytes"
-#guard refused (copy { lp 300 with misaligned := false, align := 4 }) "multiple of 8"
-#guard accepted (copy { lp 300 with misaligned := false, align := 8 })
+-- `n = 0` needs nothing, even with a zero threshold.
+#guard lines (copy { n := 0, src := ax .X0, dst := ax .X1, loopThreshold := 0 }) == []
+#guard lines (set { n := 0, dst := ax .X1, fill := .imm 9, loopThreshold := 0 }) == []
+-- Without misaligned accesses, every alignment has a loop.
+#guard [1, 2, 3, 4, 6, 8, 12, 16].all fun al =>
+  accepted (copy { lp 2049 with misaligned := false, align := al }) &&
+  accepted (set { st 2049 (.imm 7) with misaligned := false, align := al })
 -- A missing register gives only its own reason, not a clash of the placeholders.
 #guard match copy { lp 300 with addr := none, count := none } with
   | .error e => (e.splitOn "used twice").length == 1 | .ok _ => false
--- The unrolled form's limit.
+-- The unrolled form's limit, refused without building the move list (a 2^30-move list would
+-- exhaust the stack).
 #guard refused (copy { lp 513 with loopThreshold := 514 }) "maxUnrolled"
+#guard refused (copy { lp (2 ^ 30) with loopThreshold := 2 ^ 31 }) "maxUnrolled"
+#guard refused (set { st (2 ^ 30) (.reg .X5) with loopThreshold := 2 ^ 31 }) "maxUnrolled"
 -- A displacement no form reaches, without `addr`.
 #guard refused (copy { n := 16, src := ax .X0 4, dst := ax .X1 }) "addr"
 #guard refused (set { n := 1, dst := ax .X1 (-300), fill := .zero }) "addr"
@@ -229,6 +265,11 @@ def accepted (f : Except String Fragment) : Bool := f matches .ok _
 #guard refused (set (st 300 (.reg .X13))) "fill register"
 #guard refused (set { st 8 (.reg .X12) with dst := ax .X1 (-300), addr := some .X12 })
   "fill register"
+-- A missing register is not reported as a clash with the fill (the placeholder for an absent
+-- `addr` is `data`).
+#guard match set { st 300 (.reg .X9) with addr := none } with
+  | .error e => (e.splitOn "fill register").length == 1 && (e.splitOn "addr").length > 1
+  | .ok _ => false
 
 -- Allowed aliasing.
 -- Equal bases (and equal displacements: a copy onto itself, which the contract excludes by
@@ -282,7 +323,15 @@ def samples : List (Except String Fragment) :=
   (disps.zipIdx.flatMap fun (d, j) =>
     [copy { lp 300 with src := ax .X0 d, dst := asp (-d), loopLabel := label (5000 + j) },
      set { st 273 .zero with dst := ax .X1 d, loopLabel := label (6000 + j) },
-     set { st 4095 (.reg .X5) with dst := asp d, loopLabel := label (7000 + j) }])
+     set { st 4095 (.reg .X5) with dst := asp d, loopLabel := label (7000 + j) }]) ++
+  -- A logical-immediate fill (`orr`, printed as a negative decimal), and the narrow loops.
+  (disps.zipIdx.flatMap fun (d, j) =>
+    [set { st 37 (.imm 0x81) with dst := ax .X1 d },
+     set { st 300 (.imm 0x81) with dst := asp d, loopLabel := label (8000 + j) }]) ++
+  ([1, 2, 4].zipIdx.flatMap fun (al, j) =>
+    [copy { lp 263 with misaligned := false, align := al, loopLabel := label (9000 + j) },
+     set { st 263 (.imm 0x81) with
+       misaligned := false, align := al, loopLabel := label (9100 + j) }])
 
 /-- The samples' program (printed by `lake exe a64-printed` as `blocks`, which
 `tests/aarch64/printed.sh` assembles with GNU `as`). -/
@@ -343,35 +392,37 @@ def keeps (cl : List XReg) (s s' : MachineData) : Bool :=
   xregs.all (fun r => cl.contains r || s.regs.getXReg r == s'.regs.getXReg r) &&
     s.regs.SP == s'.regs.SP && s.status == s'.status
 
-/-- The run of a copy: `[D, D + n)` holds the source's bytes, the `guard` bytes on each side of
-it and the source are unchanged, and so is everything outside the clobbers. `S` and `D` are the
-operands' addresses in the initial state. -/
-def copyRuns (a : CopyArgs) (S D : UInt64) : Bool :=
+/-- Every byte of the filled windows (`init at_ n`) outside `[D, D + n)` is unchanged. -/
+def outsideSame (at_ : List UInt64) (n : Nat) (D : UInt64) (s s' : MachineData) : Bool :=
+  at_.all fun a => (List.range (n + 2 * guard)).all fun i =>
+    let x := a - guard.toUInt64 + i.toUInt64
+    (x - D).toNat < n || bytes s'.dmem x 1 == bytes s.dmem x 1
+
+/-- The run of a copy (followed by `extra`, for the negative checks): `[D, D + n)` holds the
+source's bytes, every other mapped byte (the source and the guards around both operands) is
+unchanged, and so is everything outside the clobbers. `S` and `D` are the operands' addresses in
+the initial state. -/
+def copyRuns (a : CopyArgs) (S D : UInt64) (extra : Code := []) : Bool :=
   match copy a with
   | .error _ => false
   | .ok f =>
     let s := init [S, D] a.n
-    match run f.prog s with
+    match run (f.prog ++ extra) s with
     | .error _ => false
     | .ok s' =>
-      bytes s'.dmem D a.n == bytes s.dmem S a.n &&
-      bytes s'.dmem S a.n == bytes s.dmem S a.n &&
-      bytes s'.dmem (D - guard.toUInt64) guard == bytes s.dmem (D - guard.toUInt64) guard &&
-      bytes s'.dmem (D + a.n.toUInt64) guard == bytes s.dmem (D + a.n.toUInt64) guard &&
+      bytes s'.dmem D a.n == bytes s.dmem S a.n && outsideSame [S, D] a.n D s s' &&
       keeps f.clobbers.xregs s s'
 
 /-- The run of a set with fill byte `b`. -/
-def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) : Bool :=
+def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) (extra : Code := []) : Bool :=
   match set a with
   | .error _ => false
   | .ok f =>
     let s := init [D] a.n
-    match run f.prog s with
+    match run (f.prog ++ extra) s with
     | .error _ => false
     | .ok s' =>
-      bytes s'.dmem D a.n == some (List.replicate a.n b) &&
-      bytes s'.dmem (D - guard.toUInt64) guard == bytes s.dmem (D - guard.toUInt64) guard &&
-      bytes s'.dmem (D + a.n.toUInt64) guard == bytes s.dmem (D + a.n.toUInt64) guard &&
+      bytes s'.dmem D a.n == some (List.replicate a.n b) && outsideSame [D] a.n D s s' &&
       keeps f.clobbers.xregs s s'
 
 -- Every size 0–80, unrolled, at displacements of every class, and through `sp`.
@@ -389,13 +440,27 @@ def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) : Bool :=
   copyRuns { cp n (ax .X0) (ax .X1) with align := a + 1, misaligned := false } srcAt dstAt &&
   setRuns { st n (.imm 1) with align := a + 1, misaligned := false } dstAt 1
 
--- The loop, around its threshold and with tails of every length.
-#guard [16, 17, 31, 32, 47, 255, 256, 257, 300, 527].all fun n =>
+-- The loop, around its threshold and with tails of every length (256–271).
+#guard ([16, 17, 31, 32, 47, 255, 300, 527] ++ (List.range 16).map (256 + ·)).all fun n =>
   copyRuns { lp n with loopThreshold := 16 } srcAt dstAt &&
   copyRuns { lp n with loopThreshold := 16, src := asp (-8), dst := ax .X1 70000 } (spAt - 8)
     (dstAt + 70000) &&
   setRuns { st n (.imm 0x7f) with loopThreshold := 16 } dstAt 0x7f &&
   setRuns { st n (.reg .X5) with loopThreshold := 16, dst := asp (-4096) } (spAt - 4096) 0xc3
+
+-- The narrow loops, without misaligned accesses: every tail length of each loop size, at
+-- alignments 1, 2, 4 (and 8, which moves pairs).
+#guard [1, 2, 4, 8].all fun al => (List.range 17).all fun k =>
+  let n := 16 + k
+  copyRuns { lp n with loopThreshold := 16, misaligned := false, align := al } srcAt dstAt &&
+  copyRuns { lp n with
+      loopThreshold := 16, misaligned := false, align := al, src := asp (-4 * al : Int),
+      dst := ax .X1 (8 * al : Int) }
+    (spAt - (4 * al).toUInt64) (dstAt + (8 * al).toUInt64) &&
+  setRuns { st n (.imm 0x81) with loopThreshold := 16, misaligned := false, align := al }
+    dstAt 0x81
+#guard copyRuns { lp 513 with misaligned := false, align := 2 } srcAt dstAt
+#guard setRuns { st 777 (.reg .X5) with misaligned := false, align := 1 } dstAt 0xc3
 
 -- The largest unrolled size, and the default threshold's first loop size.
 #guard copyRuns { lp 512 with loopThreshold := 513 } srcAt dstAt
@@ -406,16 +471,27 @@ def setRuns (a : SetArgs) (D : UInt64) (b : UInt8) : Bool :=
 #guard copyRuns { cp 40 (ax .X0) (ax .X0 64) with data := (.X9, .X10) } srcAt (srcAt + 64)
 #guard copyRuns { lp 300 with dst := ax .X0 4096 } srcAt (srcAt + 4096)
 
--- The checks catch a broken run: a copy missing its last store, a set of the wrong byte, and a
--- copy that writes one byte past the destination.
+-- The checks catch a broken run: a copy missing its last store; a set of the wrong byte; and,
+-- with the payload left correct, one extra byte stored just past the destination, just before
+-- it, or into the source's guard.
 def dropLast (a : CopyArgs) : Bool :=
   let s := init [srcAt, dstAt] a.n
   match run a.prog.dropLast s with
   | .error _ => false
   | .ok s' => bytes s'.dmem dstAt a.n == bytes s.dmem srcAt a.n
 
+/-- `strb wzr, [r, #k]` (or `sturb` for a negative `k`): a stray byte store. -/
+def stray (r : XReg) (k : Int) : Code := [store .b1 ⟨.reg r, k⟩ 0 .XZR .XZR]
+
+-- The pattern is not zero at the stray bytes, so the stray stores change them.
+#guard [dstAt + 31, dstAt - 1, srcAt - 1, srcAt + 31].all (pat · != 0)
+
 #guard copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt dstAt && !dropLast (cp 31 (ax .X0) (ax .X1))
 #guard !setRuns (st 31 (.imm 2)) dstAt 3
-#guard !copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt (dstAt + 1)
+#guard !copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt dstAt (stray .X1 31)
+#guard !copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt dstAt (stray .X1 (-1))
+#guard !copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt dstAt (stray .X0 (-1))
+#guard !copyRuns (cp 31 (ax .X0) (ax .X1)) srcAt dstAt (stray .X0 31)
+#guard !setRuns (st 31 (.imm 2)) dstAt 2 (stray .X1 31)
 
 end A64BlockTests
