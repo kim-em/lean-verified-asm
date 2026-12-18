@@ -727,7 +727,9 @@ def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
 
 /-- **The function's contract**, the counterpart of the feasibility theorem's
 `frame_correct` (`AArch64Asm.Feasibility.Frame`). The function is linked as `fl`, the code
-`fnProg c parts` with each call site's `bl` resolved (`LinkedAs`), in a unit
+`fnProg c parts` as linked (`LinkedAs`, a shape relation: each call site's `bl` either
+unchanged or replaced by a `bl` with some displacement, which it does not require to reach the
+symbol), in a unit
 `before ++ (fl ++ after)` (which may hold its callees) run under `Rs`: the same executable in
 which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
 `linkedAs_call`), so the call rule can discharge the body premise. For the chosen entry state

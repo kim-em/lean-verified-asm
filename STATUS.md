@@ -391,22 +391,50 @@
     - the blocks, builtins and select, jump-table, and PIC and interposition harnesses, in the
       arm job (quick) and nightly under QEMU (long);
     - the parity table's rows for the blocks, and their downstream-use and shape tests.
+  - First on `main` (each step's merge commit; `git log --oneline 1d76418..82cb97c`):
+    - the stepping lemmas, `Result`, `Terminal`, the aligned runs and the jump table's linked
+      data (19.1): `6099823`;
+    - `Block.copy` and `Block.set` (19.4): `29b4945`, with their proofs (19.5): `61f8d34`;
+    - the builtins, `Select` and `Const.movImm`, with their proofs (19.2): `3eb2f0e`;
+    - `Jump.table`, `Jump.tableChecked`, `FnPart.dispatch` and the jump-table declarations, with
+      their proofs (19.7): `89267b6`;
+    - the frame stepping and memory lemmas (19.10): `f59d3f4`; `enter_correct`,
+      `leave_correct`, `leave_preservesMem`, `Frame.enterVerified` and `leaveVerified` without
+      realignment (19.11): `6c40d95`, and with it (19.12): `fc69c4a`;
+    - `start_correct` and `frameStart_correct` (19.13): `495293f`;
+    - `call_correct_aligned` and `AArch64Asm.Link.Aligned` (19.14): `fd37d63`;
+    - `callRule_correct` (19.15): `aac4160`;
+    - `function_correct` and `CallExample.ex_correct` (19.16): `82cb97c`;
+    - the encoder's inverse theorem (19.22): `7b24859`, over the lemmas of 19.17–19.21
+      (`c28909c`, `e541599`, `82da657`, `305be1a`, `246e22b`);
+    - the harnesses: PIC and interposition (19.9) `a94d067`, blocks (19.6) `975add1`,
+      builtins and select (19.3) `dc30487`, jump table (19.8) `0da356d`;
+    - the parity rows and downstream-use tests for the blocks (19.23): `1b8fa11`.
   - Proved:
     - the blocks: `CopyArgs.spec` and `SetArgs.spec` for every accepted request
       (`copyVerified`, `setVerified`; `copy_eq_ok`, `set_eq_ok`), `bswap_spec`, `clz_spec`,
       `ctz_spec`, `trap_no_fallthrough` and `trapTerminal`, `csel_spec` and `gpr_spec`,
       `movImm_spec`; `Jump.table_runs`, `checked_runs`, `table_jumps`, `table_jumps_aligned`,
-      `table_jumps_placed`, `toBr_runs`, `br_lands` and `checked_traps` (the jump theorems
-      also take link premises `check` does not establish: `Resolves`, the table's bytes at run
-      time, an in-bounds index, `Prel32Fits` and `AdrpFits`, and for `table_jumps_placed`
-      `A64Layout` and the cases' placement);
+      `table_jumps_placed`, `toBr_runs`, `br_lands` and `checked_traps`. These take link
+      premises that `check` does not establish, and not the same ones: `table_jumps` takes
+      `Resolves`, the table's bytes at run time, an in-bounds index with its entry's
+      `Prel32Fits`, and `AdrpFits`; `table_jumps_aligned` the same and an aligned `sp`;
+      `table_jumps_placed` adds `A64Layout` and the case's placement; `table_runs` and
+      `toBr_runs` take `Resolves`, the bytes and the in-bounds index with its `Prel32Fits`, but
+      no `AdrpFits`; `checked_runs` takes `Resolves` and the bytes, and `Prel32Fits` only for an
+      in-bounds index, any other index reaching the default; `checked_traps` takes an
+      out-of-bounds index and a resolver-free terminal default; `br_lands` is one aligned `br`
+      step, with no table premise;
     - the contracts: `enter_correct`, `leave_correct` and `leave_preservesMem` (every checked
       configuration, every shape), `start_correct` and `frameStart_correct`,
       `call_correct_aligned` (with the stronger `callSeq_always`), `callRule_correct` (every
       frame with a record, which is every frame that may call) and `function_correct` (every
       configuration and body), with the example `CallExample.ex_correct`;
-    - the encoder's inverse: `encode_resolveWith_decode` and `checkInstr_resolveWith_decode`,
-      for every form `encode` accepts (Kraken's `Operation` has no FP form yet).
+    - the encoder's inverse, up to normalisation: `encode_resolveWith_decode`, for every
+      instruction `encode` accepts whose fixups resolve, decodes the bytes to
+      `normalise L G pc i` (a symbolic branch, say, comes back with its displacement), and
+      `checkInstr_resolveWith_decode` the same for every instruction `checkInstr fs` accepts
+      (Kraken's `Operation` has no FP form yet).
   - Tested, not proved: CFI correctness (as in milestone 17); the PIC harness's `strlen`, an
     IFUNC, which the lowering theorems exclude; and the blocks' unaligned accesses on hardware,
     which Kraken does not model (the blocks harness, natively only in the hosted arm job). With
@@ -420,12 +448,14 @@
       asked at every state of the flat run whose `pc` is in the body and whose `sp` is the
       activation's, callee and veneer states included; the proved `CallRule` (and the
       `CalleeContract` it takes) keeps only the unwind cells there and does not keep a callee
-      out of the caller's code. So `CallRule`'s summary alone gives the body premise only for a
-      body like the example's: no frame pointer, one `bl`, and a callee that returns from any
-      state. A body with a frame pointer, a second call, a jump table or a callee with a
-      precondition can still meet the premise, but its prover must show from the particular
-      callees that the overlapping states are unreachable, or that `BodyInv` holds at them
-      (`Frame/Proof/CallExample.lean`'s module doc). A stronger `CallRule` would give a generic
+      out of the caller's code. So `CallRule`'s summary alone does not give the body premise:
+      the rest of `BodyInv` at the call's states must be proved from the particular callees,
+      by showing that the overlapping states are unreachable or that `BodyInv` holds at them
+      (`Frame/Proof/CallExample.lean`'s module doc). `CallExample.ex_correct` shows one way,
+      for a body with no frame pointer, one `bl` and a helper that returns from any state: its
+      `bodyInv_of_cells` steps the concrete `bl`, shows the helper is a valid entry, and uses
+      `helper_run` for the helper's return. A body with a frame pointer, a second call, a jump
+      table or a callee with a precondition needs such a proof of its own. A stronger `CallRule` would give a generic
       route; it changes a proved contract, so it is the human's decision, still open
       (`docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet compose");
     - **`Block.copy` and `Block.set` return a plain `Fragment`** on AArch64, the `Verified`
@@ -445,7 +475,7 @@
     PLT entry of a protected function in a `-no-pie` executable; lazy binding, `-z now`,
     `LD_BIND_NOW`, `dlsym` of hidden names and the `DT_NEEDED` interposition order behave as on
     x86-64. Open until the hosted arm job runs: hardware, and GCC 13.3.
-  - **19.9, the PIC and interposition harness** (branch `m19-pic`; `docs/ASM-aarch64.md`,
+  - **19.9, the PIC and interposition harness** (#124; `docs/ASM-aarch64.md`,
     "Testing on AArch64"). New `tests/A64PicHarness.lean` (`lake exe a64-pic-harness`) and
     `tests/aarch64/pic-harness.sh`, the AArch64 port of `tests/pic-harness.sh` without TLS:
     generated `pic` libraries (every binding, visibility and interposer; references to the
@@ -485,19 +515,23 @@
     `AArch64Asm/Step.lean` (the shared stepping lemmas: `Interp.*` equations and `Step.*` steps
     at an index, for the integer forms most blocks and frame proofs use, at symbolic registers,
     widths and offsets; other forms are proved where they are used, such as `ret` in
-    `Frame/Proof/Function.lean` and the aligned `bl` in `Link/Aligned.lean`),
+    `Frame/Proof/Function.lean`, the aligned `bl` in `Link/Aligned.lean` and the jump dispatch's
+    `adrp`/`add` through `Link.pageAddr_at`),
     `AArch64Asm/Result.lean` (`Result`, `AtBrk`, `Terminal`, `Terminal.run_in`,
     `run_in_withResolver`, `Verified.seqTerminal`) and `AArch64Asm/Aligned.lean`
     (`Operation.writesSp`, `keepsSpB`, `KeepsSp`, `eventually_aligned`, `gstepUntil_aligned`,
     `Verified.toAligned`, `Linked.toAligned`). `AArch64Asm.Linked` gains `wordValue`,
     `DataImage`, the PC-relative table entry and `relTable`, `AdrpFits` and `Prel32Fits` with
     their bridges to the relocation range checks; `StepLemmas` gains the register laws, and
-    `SpAligned` moves there from `Frame/Spec.lean`. `tests/A64StepTests.lean` checks each lemma
-    against Kraken's executable step from random states and applies them to small programs.
+    `SpAligned` moves there from `Frame/Spec.lean`. `tests/A64StepTests.lean` runs sampled
+    instances of the forms in Kraken's executable semantics from random states, compares them
+    with the lemmas' formulas, and applies selected lemmas to small programs; it does not test
+    every case of every lemma (its `ubfm` runs use only the `lsl` alias).
   - **19.2, the builtins, `Select` and `Const.movImm`** (#137). New `AArch64Asm/Builtin.lean`,
     `Builtin/Spec.lean`, `Select.lean`, `Select/Spec.lean` and `Const/MovImm.lean`: every block
-    a closed, resolver-free `Verified` fragment that keeps `sp`, proved for every register,
-    width, condition and value (`trap` a `Terminal`). New `tests/A64BuiltinTests.lean`, and
+    but `trap` a closed, resolver-free `Verified` fragment that keeps `sp`, proved for every
+    register, width, condition and value; `trap` is a plain `Fragment` that does not fall
+    through (`trap_no_fallthrough`), and `trapTerminal` its `Terminal`. New `tests/A64BuiltinTests.lean`, and
     random-state runs with negative controls in `tests/A64BlockInvariantsTests.lean`.
   - **19.3, the builtins and select harness** (#141; `tests/aarch64/builtins/run.sh`, CI step
     "AArch64: builtins and select harness").
@@ -2652,10 +2686,12 @@ this library at `076f3f98` (the milestone-13 split):
   `FrameStartContract`, `CallCorrectAligned` and `CallRule` are proved exactly as milestone 17
   stated them, and `FunctionContract` as revised in 19.7. Now that they are proved, any change
   to them goes to the human. `CallRule`'s summary alone does not give `FunctionContract`'s body
-  premise for every body that makes calls; such a body's prover must use its particular callees
+  premise for a body that makes calls; its prover must use the particular callees, as
+  `CallExample.ex_correct` does
   ("Milestone 19", "Known limits"; `docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet
   compose").
-- **AArch64 API changes in milestone 19** (breaking, with no compatibility path):
+- **AArch64 API changes in milestone 19** (breaking, with no compatibility path; downstream code
+  must change):
   - `Frame.FnPart` has a third constructor, `dispatch f targets`, the only part that may hold
     `br`; `Jump.tablePart` and `tableCheckedPart` build one and return `Except`.
   - `check` requires a declaration in `Target.jumpTables` (`Jump.decl`, `Jump.checkedDecl`) for
@@ -2664,11 +2700,13 @@ this library at `076f3f98` (the milestone-13 split):
     label plus addend lies past the section's end (the jump table's `.Lcase_k + 4k - .`), and
     keeps a declared table's slots when a branch in `.text` is relaxed. `CheckedProgram.parts`
     keeps its statement, but `relaxationErrors` takes the declared slots (`validSlots`).
-  - AArch64's `Block.copy` and `Block.set` return `Except String Fragment`; the contracts are
-    `copyVerified`/`setVerified` (`copy_eq_ok`, `set_eq_ok`), unlike x86-64's, which return the
-    `Verified` fragment.
-  - New on AArch64: `Frame.enterVerified` and `Frame.leaveVerified`, for every checked
-    configuration over `alignedMachine`, where x86-64's are for static frames over its machine.
+- **AArch64 additions in milestone 19** (new names, nothing to change downstream):
+  - `Block.copy` and `Block.set` are new on AArch64 and return `Except String Fragment`; the
+    contracts are `copyVerified`/`setVerified` (`copy_eq_ok`, `set_eq_ok`). This differs from
+    x86-64's, which return the `Verified` fragment, an architecture difference the parity table
+    records.
+  - `Frame.enterVerified` and `Frame.leaveVerified`, for every checked configuration over
+    `alignedMachine`, where x86-64's are for static frames over its machine.
 - **`SpAligned` moved (milestone 19, not breaking).** It is declared in `AArch64Asm.StepLemmas`,
   no longer in `AArch64Asm.Frame.Spec`, with the same name and definition. `Frame.Spec` imports
   `StepLemmas` publicly, so a consumer importing `Frame.Spec` still sees it.

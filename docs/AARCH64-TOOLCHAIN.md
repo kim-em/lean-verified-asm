@@ -149,8 +149,8 @@ things run only on the arm runner:
 - **unaligned data accesses on hardware.** The blocks harness's misaligned copies and sets run
   on real hardware only in the hosted job; under QEMU they run in emulation.
 
-**The jobs' tools.** The jobs differ in the tools they are configured with, not in what they
-can check:
+**The jobs' tools.** Apart from the two hardware-only checks above, the jobs differ in the
+tools they are configured with, not in what they can check:
 - the hosted arm job uses the runner's Ubuntu 24.04 tools: GCC 13.3, the oldest supported
   compiler, binutils 2.42 and glibc 2.39. The GCC 13.3 probe table under
   `tests/aarch64/abi/ubuntu-13.3.0/` was made on a hosted runner;

@@ -955,8 +955,11 @@ inputs in their positions (`va`, `save`, `cfa` all have type `Addr`, so a swap w
 elaborate); and it builds a `Block.copy` of 24 bytes between two of its base registers, a
 `Select.gpr` and a two-case `Jump.table` whose cases are landing pads. Only the fragments, the base registers, the scratch, and the select's and
 table's condition, width, registers and mode (whose types differ) are passed in, so a
-difference in an entry point's name, argument order, argument types or constructor names fails
-to elaborate in one instance.
+difference in an entry point's name, argument types or constructor names, or in the order of
+arguments of different types, fails to elaborate in one instance. A swap of two arguments of the
+same type elaborates: the shape test catches it only where it checks a value, as for
+`StartOps.check` above, and not for `Select.gpr`'s registers, whose result it checks only for
+its length.
 
 ## Object output
 

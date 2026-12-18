@@ -297,10 +297,12 @@ at zero), `rbit`, `rev`, `rev16`, `csel`, `ldrsw` with a shifted register offset
 with writeback, `cbnz`, `br`, and the frame code's `movz`/`movk`, `sub … uxtx`, `and` into `sp`
 and `str w`. No proof found a new gap. The known ones were worked around as before:
 
-- **A1 and A2, symbolic registers and `sp`-based accesses.** `AArch64Asm.Step` states each form
-  once at symbolic registers and offsets, with Kraken's `sp` check as a premise
-  (`b = .SP → SpAligned s`), and every block and frame proof steps through it rather than
-  `kstep`. `Block.copy`'s contract asks for an aligned `sp` only where a load or store has `sp`
+- **A1 and A2, symbolic registers and `sp`-based accesses.** `AArch64Asm.Step` states the shared
+  forms once at symbolic registers and offsets, with Kraken's `sp` check as a premise
+  (`b = .SP → SpAligned s`), and the block and frame proofs step through it rather than
+  `kstep`. A few forms are stepped where they are used instead: the jump dispatch's
+  `adrp`/`add` pair through `Link.pageAddr_at`, the function's `ret` by `interp_ret` in
+  `AArch64Asm.Frame.Proof.Function`, and the aligned `bl` in `AArch64Asm.Link.Aligned`. `Block.copy`'s contract asks for an aligned `sp` only where a load or store has `sp`
   as its base (`CopyArgs.spPre`), the only place Kraken checks it.
 - **L2, a branch to a label held in a variable: the loop proof.** The copy and set loops'
   backward `cbnz` (step 19.5), the first backward branch proved on AArch64, branches to the
@@ -329,8 +331,8 @@ and `str w`. No proof found a new gap. The known ones were worked around as befo
 Of the milestone-17 list above, F3 is done here, in this repository (`AArch64Asm.Link.Aligned`,
 `callRule_correct`), and F2 and F4 stand as stated. F1 remains: arguments beyond `x0` are still
 the caller's predicates (`CallRule`'s `Pre` and the callee's `Mres`). F5 waits for milestone 18.
-The one gap the proofs found in composing the contracts, that `CallRule` does not keep a
-callee out of the caller's body ([`ASM-aarch64.md`](ASM-aarch64.md), "What `FunctionContract`
+The one gap the proofs found in composing the contracts, that `CallRule`'s summary does not
+keep a callee out of the caller's body, so that a body's prover must use its particular callees ([`ASM-aarch64.md`](ASM-aarch64.md), "What `FunctionContract`
 cannot yet compose"), is in this repository's statements, not in Kraken.
 
 ## Kraken gaps found by the encoder (milestone 3)

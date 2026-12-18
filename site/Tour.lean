@@ -85,8 +85,11 @@ lowering theorems, proved relative to the model. The data oracle checks
 the objects' layout and the link oracle selected behaviours of linked
 programs; neither checks the model against a linked image. The compiler core
 emits x86-64 only for now; AArch64 is a target of this library, not yet of
-the compiler. The direct ELF writer for AArch64 is milestone 22, and the
-building blocks and their proofs come in the milestones between.
+the compiler. Since milestone 17 it has the integer part of frames and
+calls, and since milestone 19 the integer building blocks, with proofs of
+their contracts and of the frame and call contracts. Floating point,
+atomics and thread-local storage, and hardening come in the milestones
+between, and the direct ELF writer for AArch64 is milestone 22.
 
 ```
    C source
@@ -133,9 +136,11 @@ own, so Kraken's semantics is the meaning of every instruction.
    checker and CPU features; code models    oracle; layout and branch
    and the link model; frames, calls,       relaxation; the program
    varargs, blocks, builtins, jump tables,  checker and printer; JSON
-   atomics, TLS, hardening; peephole        and the CLI backend
-   pass; direct ELF output                  (building blocks: later
-                                            milestones)
+   atomics, TLS, hardening; peephole        and the CLI backend; code
+   pass; direct ELF output                  models and the link model;
+                                            integer frames, calls,
+                                            blocks, builtins, jump
+                                            tables, with proofs
               \                                       /
                  Kraken  (kim-em/kraken, a fork of AeneasVerif/kraken)
    instruction ASTs, printers and parsers; executable semantics fuzzed
@@ -708,7 +713,9 @@ evidence for selected behaviours these rely on, by running linked samples
 and checking where branches go, but neither compares a model with a linked
 image. The encoder's inverse theorem is proved too (milestone 19):
 {name AArch64Asm.Decode.Inverse.encode_resolveWith_decode}`encode_resolveWith_decode`
-says that decoding an encoded instruction gives it back. So are the
+says that when an encoded instruction's fixups resolve, decoding the bytes
+gives the instruction back up to normalisation (a symbolic branch, for
+instance, comes back with its resolved displacement). So are the
 contracts of the AArch64 frames, calls and `va_start`
 ({name AArch64Asm.Frame.function_correct}`Frame.function_correct` and its
 companions) and of the integer building blocks. The proofs depend only on Lean's three standard axioms. `sorry`,
