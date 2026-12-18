@@ -19,9 +19,11 @@ forms (unrolled and loop):
 
 * `CopyArgs.spec`: from `CopyArgs.pre` (the source bytes `bs` readable at `src`, the `n`
   destination bytes owned at `dst`, the rest of memory `R`, all separated; `sp` 16-byte aligned
-  if an access runs directly through an `sp` base, `CopyArgs.srcDirect`/`dstDirect`) to `CopyArgs.post` (the destination holds `bs`; the
+  if an access runs directly through an `sp` base, `CopyArgs.spPre`) to `CopyArgs.post` (the
+  destination holds `bs`; the
   source unchanged, the frame predicate `R` preserved), changing only `CopyArgs.clobbers`;
-* `SetArgs.spec`: likewise from `SetArgs.pre` (the fill pattern available, `Fill.Holds`) to
+* `SetArgs.spec`: likewise from `SetArgs.pre` (the fill pattern available, `Fill.Holds`, for a
+  nonempty set) to
   `SetArgs.post` (the destination holds `n` copies of the byte);
 * `copyVerified`/`setVerified`, the code as `Verified` fragments; `copy_eq_ok`/`set_eq_ok`:
   what the checked constructors `Block.copy`/`Block.set` return is that fragment.
@@ -567,6 +569,9 @@ theorem agree_sub_xregs {a c : List XReg} {s s' : MachineData}
 
 /-- `sp` is 16-byte aligned if `a` is addressed through it. -/
 def Addr.SpOk (a : Addr) (s : MachineData) : Prop := a.base = .SP → SpAligned s
+
+instance (a : Addr) (s : MachineData) : Decidable (a.SpOk s) :=
+  inferInstanceAs (Decidable (a.base = .SP → SpAligned s))
 
 /-! ## The unrolled copy -/
 
@@ -1593,6 +1598,59 @@ theorem viaAddr_spOk {a : Addr} {t : XReg} {v : Bool} {rs : List XReg} {s s' : M
   · exact spOk_agree ag rfl (h rfl)
   · intro h'; simp [viaAddr] at h'
 
+/-- `copyMoves_spec`, needing `sp` aligned only when a move runs (`ms ≠ []`). -/
+theorem copyMoves_spec' (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
+    (hsrc : ∀ r ∈ ds, src.base ≠ .reg r) (hdst : ∀ r ∈ ds, dst.base ≠ .reg r)
+    (ms : List (Nat × Size)) (o e : Nat) (ht : Tiles o ms e) (he : e ≤ 2 ^ 64)
+    (hne : ∀ m ∈ ms, m.2 = .b16 → d1 ≠ d2) (hds : ∀ m ∈ ms, ∀ r ∈ dataRegs m.2 d1 d2, r ∈ ds)
+    (A B : BitVec 64) (cs : List UInt8) (hcs : cs.length = e - o) (F : DataMem → Prop)
+    [l : WellFormedLayout (copyMoves src dst d1 d2 ms)] :
+    Kraken.FragmentSpec step1 (copyMoves src dst d1 d2 ms)
+      (fun s => src.val s = A ∧ dst.val s = B ∧ (ms ≠ [] → src.SpOk s) ∧
+        (ms ≠ [] → dst.SpOk s) ∧
+        (s.dmem =⋆ Eq (cs.At (A + .ofNat 64 o)) ⋆ Owned (e - o) (B + .ofNat 64 o) ⋆ F))
+      (fun s s' => (s'.dmem =⋆ Eq (cs.At (A + .ofNat 64 o)) ⋆ Eq (cs.At (B + .ofNat 64 o)) ⋆ F) ∧
+        ({ xregs := ds } : Clobbers).Agree s s') := by
+  cases ms with
+  | nil =>
+    simp only [Tiles] at ht
+    subst ht
+    rw [Nat.sub_self, List.length_eq_zero_iff] at hcs
+    subst hcs
+    refine FragmentSpec.weaken machine (FragmentSpec.nil machine (l := l) _) (fun _ h => h) ?_
+    rintro s s' ⟨-, -, -, -, hm⟩ rfl
+    refine ⟨?_, Clobbers.Agree.refl _ _⟩
+    rw [Nat.sub_self, Owned.zero] at hm
+    simp only [eq_nil_At] at hm ⊢
+    exact hm
+  | cons m ms =>
+    exact FragmentSpec.weaken machine (copyMoves_spec src dst d1 d2 ds hsrc hdst (m :: ms) o e ht he
+      hne hds A B cs hcs F) (fun _ ⟨hA, hB, h1, h2, hm⟩ =>
+        ⟨hA, hB, h1 (List.cons_ne_nil _ _), h2 (List.cons_ne_nil _ _), hm⟩) (fun _ _ _ h => h)
+
+/-- `setMoves_spec`, needing `sp` aligned only when a store runs (`ms ≠ []`). -/
+theorem setMoves_spec' (dst : Addr) (f : XRegOrXzr) (ms : List (Nat × Size)) (o e : Nat)
+    (ht : Tiles o ms e) (he : e ≤ 2 ^ 64) (B : BitVec 64) (b : UInt8) (F : DataMem → Prop)
+    [l : WellFormedLayout (setMoves dst f ms)] :
+    Kraken.FragmentSpec step1 (setMoves dst f ms)
+      (fun s => dst.val s = B ∧ (ms ≠ [] → dst.SpOk s) ∧ rz s f = rep8 b ∧
+        (s.dmem =⋆ Owned (e - o) (B + .ofNat 64 o) ⋆ F))
+      (fun s s' => (s'.dmem =⋆ Eq ((List.replicate (e - o) b).At (B + .ofNat 64 o)) ⋆ F) ∧
+        ({} : Clobbers).Agree s s') := by
+  cases ms with
+  | nil =>
+    simp only [Tiles] at ht
+    subst ht
+    refine FragmentSpec.weaken machine (FragmentSpec.nil machine (l := l) _) (fun _ h => h) ?_
+    rintro s s' ⟨-, -, -, hm⟩ rfl
+    refine ⟨?_, Clobbers.Agree.refl _ _⟩
+    rw [Nat.sub_self, Owned.zero] at hm
+    simp only [Nat.sub_self, List.replicate_zero, eq_nil_At]
+    exact hm
+  | cons m ms =>
+    exact FragmentSpec.weaken machine (setMoves_spec dst f (m :: ms) o e ht he B b F)
+      (fun _ ⟨hB, h1, hf, hm⟩ => ⟨hB, h1 (List.cons_ne_nil _ _), hf, hm⟩) (fun _ _ _ h => h)
+
 /-- **The unrolled copy**: the optional setups, then the moves through the operands. -/
 theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
     (ms : List (Nat × Size)) (n : Nat) (ht : Tiles 0 ms n) (hn : n ≤ 2 ^ 64) (ds : List XReg)
@@ -1604,7 +1662,7 @@ theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
       copyMoves (viaAddr src t1 sv) (viaAddr dst t2 dv) d1 d2 ms)] :
     Kraken.FragmentSpec step1 ((if sv then setup src t1 else []) ++
       (if dv then setup dst t2 else []) ++ copyMoves (viaAddr src t1 sv) (viaAddr dst t2 dv) d1 d2 ms)
-      (fun s => (sv = false → src.SpOk s) ∧ (dv = false → dst.SpOk s) ∧
+      (fun s => (ms ≠ [] → sv = false → src.SpOk s) ∧ (ms ≠ [] → dv = false → dst.SpOk s) ∧
         (s.dmem =⋆ Eq (bs.At (src.val s)) ⋆ Owned n (dst.val s) ⋆ R))
       (fun s s' => (s'.dmem =⋆ Eq (bs.At (src.val s)) ⋆ Eq (bs.At (dst.val s)) ⋆ R) ∧
         ({ xregs := ds ++ optReg sv t1 ++ optReg dv t2 } : Clobbers).Agree s s') := by
@@ -1662,10 +1720,10 @@ theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
         exact (hb' _ (.inr (.inl ⟨rfl, rfl⟩))).2 h
   · rintro s ⟨hs1, hs2, hm⟩
     letI := layoutRight l
-    refine FragmentSpec.weaken machine (copyMoves_spec (viaAddr src t1 sv) (viaAddr dst t2 dv)
+    refine FragmentSpec.weaken machine (copyMoves_spec' (viaAddr src t1 sv) (viaAddr dst t2 dv)
       d1 d2 ds hvs hvd ms 0 n ht hn hne hds (src.val s) (dst.val s) bs (by rw [hbs]; rfl) R) ?_ ?_
     · rintro s1 ⟨hv1, hv2, hm1, ag1⟩
-      refine ⟨hv1, hv2, viaAddr_spOk hs1 ag1, viaAddr_spOk hs2 ag1, ?_⟩
+      refine ⟨hv1, hv2, fun h => viaAddr_spOk (hs1 h) ag1, fun h => viaAddr_spOk (hs2 h) ag1, ?_⟩
       rw [hm1]; simpa using hm
     · rintro s1 s2 ⟨-, -, -, ag1⟩ ⟨hm2, ag2⟩
       refine ⟨by simpa using hm2, agree_trans_xregs ag1 ag2 fun r h => ?_⟩
@@ -1783,7 +1841,8 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool)
       setMoves (viaAddr dst ta dv) (f.src t) ms)] :
     Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else []) ++
       setMoves (viaAddr dst ta dv) (f.src t) ms)
-      (fun s => f.Holds b s ∧ (dv = false → dst.SpOk s) ∧ (s.dmem =⋆ Owned n (dst.val s) ⋆ R))
+      (fun s => f.Holds b s ∧ (ms ≠ [] → dv = false → dst.SpOk s) ∧
+        (s.dmem =⋆ Owned n (dst.val s) ⋆ R))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate n b).At (dst.val s)) ⋆ R) ∧
         ({ xregs := fillRegs f t ++ optReg dv ta } : Clobbers).Agree s s') := by
   refine seq' (Machine.closed_append (closed_fillCode _ _) (closed_optSetup _ _ _))
@@ -1791,10 +1850,10 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool)
     (fun _ h => h.1) ?_
   rintro s ⟨-, hsp, hm⟩
   letI := layoutRight l
-  refine FragmentSpec.weaken machine (setMoves_spec (viaAddr dst ta dv) (f.src t) ms 0 n ht hn
+  refine FragmentSpec.weaken machine (setMoves_spec' (viaAddr dst ta dv) (f.src t) ms 0 n ht hn
     (dst.val s) b R) ?_ ?_
   · rintro s1 ⟨hr1, hv1, hm1, ag1⟩
-    refine ⟨hv1, viaAddr_spOk hsp ag1, hr1, ?_⟩
+    refine ⟨hv1, fun h => viaAddr_spOk (hsp h) ag1, hr1, ?_⟩
     rw [hm1]; simpa using hm
   · rintro s1 s2 ⟨-, -, -, ag1⟩ ⟨hm2, ag2⟩
     exact ⟨by simpa using hm2, agree_trans_xregs ag1 ag2 fun r h => by simpa using h⟩
@@ -1919,12 +1978,17 @@ def srcDirect : Bool := a.n != 0 && !a.useLoop && !a.srcVia
 /-- The destination is accessed directly through its base (see `srcDirect`). -/
 def dstDirect : Bool := a.n != 0 && !a.useLoop && !a.dstVia
 
+/-- `sp` is 16-byte aligned if an access goes directly through an `sp` base (`srcDirect`,
+`dstDirect`: Kraken checks the alignment only there; an operand set up into a scratch register,
+the loop form and `n = 0` need nothing of `sp`). Decidable, so tests evaluate it. -/
+def spPre (s : MachineData) : Prop := (a.srcDirect → a.src.SpOk s) ∧ (a.dstDirect → a.dst.SpOk s)
+
+instance (s : MachineData) : Decidable (a.spPre s) := inferInstanceAs (Decidable (_ ∧ _))
+
 /-- The precondition: the `n` source bytes `bs` readable at `src`, the `n` bytes at `dst` owned,
-and the rest of memory `R`, all disjoint; and `sp` 16-byte aligned if an access goes directly
-through an `sp` base (`srcDirect`, `dstDirect`: Kraken checks the alignment only there; an
-operand set up into a scratch register, the loop form and `n = 0` need nothing of `sp`). -/
+and the rest of memory `R`, all disjoint; and `spPre`. -/
 def pre (g : CopyGhost) (s : MachineData) : Prop :=
-  g.bs.length = a.n ∧ (a.srcDirect → a.src.SpOk s) ∧ (a.dstDirect → a.dst.SpOk s) ∧
+  g.bs.length = a.n ∧ a.spPre s ∧
     (s.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Owned a.n (a.dst.val s) ⋆ g.R)
 
 /-- The postcondition: the destination holds `bs`, the source is unchanged and the rest of
@@ -1971,7 +2035,7 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : CopyGhost) :
   · refine FragmentSpec.of_eq machine (show a.prog = [] by simp [prog, h0]) ?_
     intro l
     refine FragmentSpec.weaken machine (FragmentSpec.nil machine (l := l) _) (fun _ h => h) ?_
-    rintro s s' ⟨hl, -, -, hm⟩ rfl
+    rintro s s' ⟨hl, -, hm⟩ rfl
     rw [h0, List.length_eq_zero_iff] at hl
     refine ⟨?_, Clobbers.Agree.refl _ _⟩
     rw [h0, Owned.zero] at hm
@@ -2005,8 +2069,8 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : CopyGhost) :
       a.data.1 a.data.2 a.srcVia a.dstVia a.moveList a.n (moves_tiles _ _ _) (by omega)
       ([a.data.1] ++ (if a.hasPair then [a.data.2] else []))
       (fun m hm h2 => hpair (hpm m hm h2)) (fun m hm r hr => ?_) (hus ▸ hnd)
-      (fun r hr => hb r (hus ▸ hr)) g.bs hbs g.R) (fun s ⟨_, h1, h2, hm⟩ => ⟨fun hv => h1 (by simp [srcDirect, h0, hu, hv]),
-        fun hv => h2 (by simp [dstDirect, h0, hu, hv]), hm⟩) ?_
+      (fun r hr => hb r (hus ▸ hr)) g.bs hbs g.R) (fun s ⟨_, ⟨h1, h2⟩, hm⟩ => ⟨fun _ hv => h1 (by simp [srcDirect, h0, hu, hv]),
+        fun _ hv => h2 (by simp [dstDirect, h0, hu, hv]), hm⟩) ?_
     · by_cases h2 : m.2 = .b16
       · have := hpm m hm h2
         simp only [dataRegs, h2, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hr
@@ -2030,7 +2094,7 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : CopyGhost) :
     refine FragmentSpec.weaken machine (loopCopy_spec a.src a.dst a.loopSz a.addrRegs.1
       a.addrRegs.2 a.countReg a.data.1 a.data.2 a.loopLabel a.n a.tailList (hus ▸ hnd)
       (fun r hr => hb r (hus ▸ hr)) hw hn (moves_tiles _ _ _) g.bs hbs g.R)
-      (fun s ⟨_, _, _, hm⟩ => hm) ?_
+      (fun s ⟨_, _, hm⟩ => hm) ?_
     rintro s s' - ⟨hm, ag⟩
     exact ⟨hm, by rw [clobbers, hus]; exact ag⟩
 
@@ -2043,11 +2107,17 @@ variable (a : SetArgs)
 form, and the destination is not set up into a scratch register. -/
 def dstDirect : Bool := a.n != 0 && !a.useLoop && !a.dstVia
 
-/-- The precondition: the fill pattern for `b` available (`Fill.Holds`); the `n` bytes at `dst`
-owned, disjoint from the rest of memory `R`; and `sp` 16-byte aligned if a store goes directly
-through an `sp` base (`dstDirect`; see `CopyArgs.pre`). -/
+/-- `sp` is 16-byte aligned if a store goes directly through an `sp` base (`dstDirect`; see
+`CopyArgs.spPre`). Decidable, so tests evaluate it. -/
+def spPre (s : MachineData) : Prop := a.dstDirect → a.dst.SpOk s
+
+instance (s : MachineData) : Decidable (a.spPre s) := inferInstanceAs (Decidable (_ → _))
+
+/-- The precondition: for a nonempty set, the fill pattern for `b` available (`Fill.Holds`;
+an empty set runs no code and needs none); the `n` bytes at `dst` owned, disjoint from the
+rest of memory `R`; and `spPre`. -/
 def pre (g : SetGhost) (s : MachineData) : Prop :=
-  a.fill.Holds g.b s ∧ (a.dstDirect → a.dst.SpOk s) ∧ (s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R)
+  (a.n ≠ 0 → a.fill.Holds g.b s) ∧ a.spPre s ∧ (s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R)
 
 /-- The postcondition: the destination holds `n` copies of `b`, and the rest of memory again
 satisfies `R` (`R` is preserved; `R := Eq m` gives byte-for-byte preservation). -/
@@ -2121,7 +2191,7 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : SetGhost) :
     refine FragmentSpec.weaken machine (unrolledSet_spec a.dst a.fill a.data a.addrReg a.dstVia
       a.moveList a.n (moves_tiles _ _ _) (by omega) (fun r hr => hb r (hus ▸ hr))
       (a.src_not_mem h _ hus) g.b g.R)
-      (fun s ⟨hf, h2, hm⟩ => ⟨hf, fun hv => h2 (by simp [dstDirect, h0, hu, hv]), hm⟩) ?_
+      (fun s ⟨hf, h2, hm⟩ => ⟨hf h0, fun _ hv => h2 (by simp [dstDirect, h0, hu, hv]), hm⟩) ?_
     rintro s s' - ⟨hm, ag⟩
     exact ⟨hm, by rw [clobbers, hus]; exact ag⟩
   · -- the loop
@@ -2139,7 +2209,7 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : SetGhost) :
         have := a.src_not_mem h _ hus r hr
         simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at this
         exact this) hw hn (moves_tiles _ _ _) g.b g.R (l := l))
-      (fun s ⟨hf, _, hm⟩ => ⟨hf, hm⟩) ?_
+      (fun s ⟨hf, _, hm⟩ => ⟨hf h0, hm⟩) ?_
     rintro s s' - ⟨hm, ag⟩
     exact ⟨hm, by rw [clobbers, hus]; exact ag⟩
 

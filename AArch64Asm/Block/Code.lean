@@ -18,8 +18,8 @@ AArch64 expansion of PLAN's *Block operations*: unrolled `ldp`/`stp` of X regist
 loop for large sizes. Copies through `q` registers wait for milestone 18.
 
 **Preconditions** (`ok` does not check them, since they are about the run-time addresses; the
-contracts of step 19.5, `CopyArgs.pre` and `SetArgs.pre`, state all but the alignment to
-`align`, see below): a copy reads `[src, src + n)` and writes `[dst, dst + n)`,
+contracts of step 19.5, `CopyArgs.pre` and `SetArgs.pre`, state those Kraken models, see
+below): a copy reads `[src, src + n)` and writes `[dst, dst + n)`,
 which must be readable and writable respectively and must **not overlap** (the code copies
 forwards in chunks of up to 16 bytes, so an overlapping destination can overwrite source bytes
 before they are read); a set writes `[dst, dst + n)`, which must be writable. Without
@@ -28,10 +28,13 @@ may be unaligned, which needs an environment that allows unaligned accesses to n
 (Linux user space: `SCTLR_EL1.A = 0`). An `sp` base is accessed directly (`[sp, #k]`, or
 `add t, sp, …` for a set-up base), and a direct access through `sp` needs `sp` 16-byte aligned
 (SP alignment checking), which frame bodies keep. `n = 0` is allowed and emits nothing.
-Kraken has no data-alignment faults (`docs/KRAKEN.md`), so the contracts do not state the
-alignment of the addresses to `align`: with `misaligned = false`, that the effective addresses
-are multiples of `align` is the caller's obligation on hardware, outside the Kraken theorem.
-They state the `sp` condition only for an access that runs directly through an `sp` base.
+The contracts are about Kraken's model (`docs/KRAKEN.md`), which has no access permissions and
+no data-alignment faults: `Owned` and the source's bytes say only that the bytes exist. So three
+obligations stay the caller's on hardware, outside the Kraken theorem: the source readable and
+the destination writable (page permissions); with `misaligned = false`, the effective addresses
+multiples of `align`; and with `misaligned`, an environment that supports unaligned accesses.
+The contracts state the `sp` condition only for an access that runs directly through an `sp`
+base.
 
 **The move list.** `moves n align misaligned` is a list of offsets and sizes (`Size`: 16 bytes,
 a pair of X registers, then 8, 4, 2 and 1) tiling `[0, n)` in increasing order (`moves_tiles`).
