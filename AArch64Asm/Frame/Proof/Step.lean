@@ -31,9 +31,9 @@ equations): its step from an aligned state is an aligned step. Then, for the fra
   store and the stored cell (`Cell`) after it; `str_run`, a store of any width from any base
   (`str w`, as `va_start` uses);
 * `add`/`sub` by a 12-bit immediate, either shift (`addImm_run`, `subImm_run`), and by
-  `x16, uxtx` (`addX16_run`, `subX16_run`);
-* `movInto_run`: the `movz`/`movk` sequence of `Frame.movInto r n` puts `n` in `r`, through
-  `Adjust.movValue_movParts`;
+  any register with `uxtx` (`addUxtx_run`, `subUxtx_run`; at `x16`, `addX16_run`, `subX16_run`);
+* `movInto_run`: the `movz`/`movk` sequence of `Frame.movInto r n` puts `n` modulo `2^64` in
+  `r`, for any `n` (each `movk` inserts the next halfword, `movk_value`);
 * `sub sp`/`add sp` by an `Adjust` in each class (`subSp_run`, `addSp_run`, `allocProg_run`,
   `deallocProg_run`), stated with `RegsOut`, which determines the state: `sp` moved by the
   amount, `x16` the amount in the register class (`Adjust.xregs`), nothing else changed;
@@ -318,23 +318,43 @@ theorem apply_extend_uxtx (v : BitVec 64) :
     BitVec.ofInt 64 (v.apply_extend ⟨.UXTX, .E0⟩) = v := by
   simp [BitVec.apply_extend, BitVec.unsigned]
 
-/-- `add d, s, x16, uxtx`. -/
+/-- `add d, s, m, uxtx`, for any register `m` (`Varargs.addrInto`'s `add r, base, r, uxtx`). -/
+theorem addUxtx_run {d src : RegOrSp .W64} {m : XReg}
+    (hk : p[k]? = some (.instr ⟨.W64, .ADD_e d src
+      (.ext { reg := ⟨.W64, xz m⟩, ext := { type := .UXTX, amount := .E0 } })⟩))
+    (ha : SpAligned s)
+    (h : ARun R p post ⟨{ s with regs := s.regs.setRegOrSp d (s.regs.getRegOrSp src +
+      (s.regs.getXReg m).toBitVec) }, p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  alignedStep_at hk ha (fun _ _ _ => Interp.add_ext ..)
+    (by simp only [apply_extend_uxtx]; exact h)
+
+/-- `sub d, s, m, uxtx`, for any register `m`. -/
+theorem subUxtx_run {d src : RegOrSp .W64} {m : XReg}
+    (hk : p[k]? = some (.instr ⟨.W64, .SUB_e d src
+      (.ext { reg := ⟨.W64, xz m⟩, ext := { type := .UXTX, amount := .E0 } })⟩))
+    (ha : SpAligned s)
+    (h : ARun R p post ⟨{ s with regs := s.regs.setRegOrSp d (s.regs.getRegOrSp src -
+      (s.regs.getXReg m).toBitVec) }, p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  alignedStep_at hk ha (fun _ _ _ => Interp.sub_ext ..)
+    (by simp only [apply_extend_uxtx]; exact h)
+
+/-- `add d, s, x16, uxtx` (`addUxtx_run` at `x16`). -/
 theorem addX16_run {d src : RegOrSp .W64}
     (hk : p[k]? = some (.instr ⟨.W64, .ADD_e d src x16uxtx⟩)) (ha : SpAligned s)
     (h : ARun R p post ⟨{ s with regs := s.regs.setRegOrSp d (s.regs.getRegOrSp src +
       (s.regs.getXReg .X16).toBitVec) }, p.toExecutable.addrOf (k + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  alignedStep_at hk ha (fun _ _ _ => Interp.add_ext ..)
-    (by simp only [apply_extend_uxtx]; exact h)
+  addUxtx_run (m := .X16) hk ha h
 
-/-- `sub d, s, x16, uxtx`. -/
+/-- `sub d, s, x16, uxtx` (`subUxtx_run` at `x16`). -/
 theorem subX16_run {d src : RegOrSp .W64}
     (hk : p[k]? = some (.instr ⟨.W64, .SUB_e d src x16uxtx⟩)) (ha : SpAligned s)
     (h : ARun R p post ⟨{ s with regs := s.regs.setRegOrSp d (s.regs.getRegOrSp src -
       (s.regs.getXReg .X16).toBitVec) }, p.toExecutable.addrOf (k + 1)⟩) :
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ :=
-  alignedStep_at hk ha (fun _ _ _ => Interp.sub_ext ..)
-    (by simp only [apply_extend_uxtx]; exact h)
+  subUxtx_run (m := .X16) hk ha h
 
 end
 
@@ -450,9 +470,9 @@ theorem movPart_run {r : XReg} {n sh : Nat} (hsh : sh = 16 ∨ sh = 32 ∨ sh = 
     rw [movk_value]
     exact h
 
-/-- **`movInto r n`** (`movz` and the `movk`s of `Adjust.movParts n`) puts `n` into `r`, for
-`n < 2^64`, and changes nothing else. -/
-theorem movInto_run {r : XReg} {n : Nat} (hn : n < 2 ^ 64) (hc : CodeAt p k (movInto r n))
+/-- **`movInto r n`** (`movz` and the `movk`s of `Adjust.movParts n`) puts `n` modulo `2^64`
+into `r` (`movInto` emits `n`'s low four halfwords), and changes nothing else. -/
+theorem movInto_run {r : XReg} {n : Nat} (hc : CodeAt p k (movInto r n))
     (ha : SpAligned s)
     (h : ARun R p post ⟨{ s with regs := s.regs.setXReg r (.ofNat 64 n) },
       p.toExecutable.addrOf (k + (movInto r n).length)⟩) :
@@ -479,7 +499,8 @@ theorem movInto_run {r : XReg} {n : Nat} (hn : n < 2 ^ 64) (hc : CodeAt p k (mov
   have hc3 := CodeAt.right hc1
   simp only [List.length_append, List.length_map] at hc3
   refine movPart_run (.inr (.inr rfl)) (by simpa [Nat.add_assoc] using hc3) ha ?_
-  rw [show n % 2 ^ (48 + 16) = n by simp only [Nat.reduceAdd]; exact Nat.mod_eq_of_lt hn]
+  rw [show BitVec.ofNat 64 (n % 2 ^ (48 + 16)) = BitVec.ofNat 64 n from
+    BitVec.eq_of_toNat_eq (by simp)]
   simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using h
 
 end
@@ -558,7 +579,7 @@ theorem subSp_run {a : Adjust} (henc : a.Encodable) (hlt : a.pieces.sum < 2 ^ 64
   | reg n =>
     have hn : n < 2 ^ 64 := by simpa [Adjust.pieces] using hlt
     unfold subSp at hc h
-    refine movInto_run hn (CodeAt.left hc) ha ?_
+    refine movInto_run (CodeAt.left hc) ha ?_
     refine subX16_run (d := spReg) (src := spReg) (CodeAt.head (CodeAt.right hc))
       (by simpa [SpAligned, SP_setXReg] using ha) ?_
     have := h _ (RegsOut.of_regs (rs := { s.regs.setXReg .X16 (.ofNat 64 n) with SP := (UInt64.ofBitVec
@@ -608,7 +629,7 @@ theorem addSp_run {a : Adjust} (henc : a.Encodable) (hlt : a.pieces.sum < 2 ^ 64
   | reg n =>
     have hn : n < 2 ^ 64 := by simpa [Adjust.pieces] using hlt
     unfold addSp at hc h
-    refine movInto_run hn (CodeAt.left hc) ha ?_
+    refine movInto_run (CodeAt.left hc) ha ?_
     refine addX16_run (d := spReg) (src := spReg) (CodeAt.head (CodeAt.right hc))
       (by simpa [SpAligned, SP_setXReg] using ha) ?_
     have := h _ (RegsOut.of_regs (rs := { s.regs.setXReg .X16 (.ofNat 64 n) with SP := (UInt64.ofBitVec
@@ -739,7 +760,7 @@ theorem realignProg_run {a : Adjust} {kk : Nat} (henc : a.Encodable)
   | reg n =>
     have hn : n < 2 ^ 64 := by simpa [Adjust.pieces] using hlt
     simp only [realignProg, List.append_assoc, List.singleton_append] at hc fin
-    refine movInto_run hn (CodeAt.left hc) ha ?_
+    refine movInto_run (CodeAt.left hc) ha ?_
     have hc' := CodeAt.right hc
     refine subX16_run (d := xs .X16) (src := spReg) (CodeAt.head hc')
       (by simpa [SpAligned, SP_setXReg] using ha) ?_

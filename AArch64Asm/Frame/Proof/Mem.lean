@@ -6,6 +6,7 @@ module
 
 public import AArch64Asm.Frame.Proof.Step
 import Kraken.SeparationTactics
+import all Kraken.Separation
 
 /-!
 # The frame's memory
@@ -25,6 +26,11 @@ contents forgotten. The caller's reservation `Reserve (stackNeed cfg e t) E` is 
 `FrameOwned ⋆ Owned A_b (bodyAddr E) ⋆ Reserve e B` (`reserve_split`, from `areas_disjoint`),
 the prologue's starting point; and the frame invariant's memory gives the reservation back
 (`reserve_merge`), the epilogue's end.
+
+**The body area at a call.** `Geometry.bodyArea_split`: the body area holding the outgoing
+arguments, the rest of the outgoing area and `L` is those two and `LocalArea E L`, because the
+first two have a fixed footprint (`sep_cancel_footprint`). `CallRule` hands `LocalArea E L` to
+the callee; `bodyArea_of_parts` is the way back.
 
 **The stores and the reloads.** `storesProg_run`: the stores of `storesProg depth l` from
 `sp = E − depth`, over a run of owned cells, leave the cells holding the registers' values;
@@ -531,6 +537,29 @@ theorem stackNeed_le {E : Nat} {e : Nat} (hE : E % 16 = 0) (h : cfg.N + cfg.real
 
 end FrameConfig
 
+/-- The record outside `onePush`: `recordSize` bytes at `E − P` (`geometry_spec`). -/
+theorem recordOwned_of_ne_onePush (cfg : FrameConfig) (hs : cfg.shape ≠ .onePush)
+    (E : BitVec 64) :
+    (geometry cfg).RecordOwned E = Owned cfg.recordSize (below E cfg.P) := by
+  have hspec := cfg.geometry_spec E.toNat
+  rw [← geometry_recordSize]
+  have hnone : (geometry cfg).recordFromE = none →
+      (geometry cfg).RecordOwned E = Owned (geometry cfg).recordSize (below E cfg.P) := by
+    intro h
+    rw [Geometry.recordOwned_none _ h, Geometry.recordSize, Geometry.record, h]
+    simp
+  have hsome : (geometry cfg).recordFromE = some (geometry cfg).P →
+      (geometry cfg).RecordOwned E = Owned (geometry cfg).recordSize (below E cfg.P) := by
+    intro h
+    rw [Geometry.recordOwned_some _ h, Geometry.recordSize, Geometry.record, h]
+    simp
+  cases hsh : cfg.shape with
+  | empty => exact hnone (hspec.1 hsh).2.2.2.1
+  | noRecord => exact hnone (hspec.2.1 hsh).2.2.1
+  | onePush => exact absurd hsh hs
+  | twoStep => exact hsome (hspec.2.2.2.1 hsh).2.2.1
+  | realigned => exact hsome (hspec.2.2.2.2 hsh).2.2.1
+
 /-- **The caller's reservation, split**: for an entry `sp` `E` with room for the frame and its
 gap, the `N + gap + e` bytes below `E` are the frame's parts, owned, the body area, owned, and
 the `e` bytes below the body's `sp` `B` for the callees. From `areas_disjoint`. -/
@@ -565,36 +594,37 @@ theorem reserve_split (cfg : FrameConfig) (e : Nat) (E : BitVec 64)
   have hba : (geometry cfg).bodyAddr E = .ofNat 64 (cfg.bodyFromE E.toNat + cfg.bodyBase) := by
     rw [Geometry.bodyAddr, hbs, geometry_bodyBase, BitVec.ofNat_add]
   rw [hba, hbs, ← BitVec.ofNat_add]
+  -- The tiles' starts as addresses below `E`.
+  have hrs : cfg.recordSize ≤ 16 := by unfold FrameConfig.recordSize; split <;> omega
+  have hgpA : BitVec.ofNat 64 (E.toNat - cfg.G) = below E cfg.G := ofNat_sub_toNat E (by omega)
+  have hsvA : BitVec.ofNat 64 (E.toNat - cfg.G - cfg.Sv) = below E (cfg.G + cfg.Sv) := by
+    rw [Nat.sub_sub]; exact ofNat_sub_toNat E (by omega)
+  have hpadA : BitVec.ofNat 64 (E.toNat - cfg.P + cfg.recordSize) =
+      below E (cfg.P - cfg.recordSize) := by
+    rw [show E.toNat - cfg.P + cfg.recordSize = E.toNat - (cfg.P - cfg.recordSize) by omega]
+    exact ofNat_sub_toNat E (by omega)
+  have hrecA : BitVec.ofNat 64 (E.toNat - cfg.P) = below E cfg.P := ofNat_sub_toNat E (by omega)
   unfold FrameConfig.areas
   by_cases hs : cfg.shape = .onePush
-  · obtain ⟨hrec, hre, -, -⟩ := cfg.shape_onePush hs
+  · -- `onePush`: the record at `B = E − N`, the body above it (`geometry_spec`).
+    obtain ⟨hB1, hbb, hrecE, -, -, -⟩ := (cfg.geometry_spec E.toNat).2.2.1 hs
+    simp only [geometry_bodyFromE, geometry_N, geometry_bodyBase] at hB1 hbb
+    have hrec : cfg.record = true := (cfg.shape_onePush hs).1
     have hr : cfg.recordSize = 16 := by simp [FrameConfig.recordSize, hrec]
-    have hgap : cfg.gap E.toNat = 0 := by simp [FrameConfig.gap, hre]
-    have hbb : cfg.bodyBase = 16 := by simp [FrameConfig.bodyBase, hs]
+    have hgap : cfg.gap E.toNat = 0 := by simp [FrameConfig.gap, (cfg.shape_onePush hs).2.1]
+    have hbodyA : BitVec.ofNat 64 (cfg.bodyFromE E.toNat) = below E cfg.N := by
+      rw [hB1]; exact ofNat_sub_toNat E (by omega)
     have hro : (geometry cfg).RecordOwned E = Owned 16 (below E cfg.N) :=
-      Geometry.recordOwned_some _ (by simp [FrameConfig.recordFromE, hrec, hs])
+      Geometry.recordOwned_some _ hrecE
+    rw [hr] at hpadA
     simp only [hs, ↓reduceIte, List.map_cons, List.map_nil, sepAll_cons, sepAll_nil, hro, hgap,
-      Owned.zero, sep_emp, hbb, hr]
-    rw [ofNat_sub_toNat E (by omega), show cfg.bodyFromE E.toNat = E.toNat - cfg.N by omega,
-      ofNat_sub_toNat E (by omega), show E.toNat - cfg.P + 16 = E.toNat - (cfg.P - 16) by omega,
-      ofNat_sub_toNat E (by omega), show E.toNat - cfg.G - cfg.Sv = E.toNat - (cfg.G + cfg.Sv)
-      by omega, ofNat_sub_toNat E (by omega)]
+      Owned.zero, sep_emp, hbb, hr, hbodyA, hpadA, hsvA, hgpA]
     ac_rfl
-  · have hbb : cfg.bodyBase = 0 := by simp [FrameConfig.bodyBase, hs]
-    have hro : (geometry cfg).RecordOwned E = Owned cfg.recordSize (below E cfg.P) := by
-      cases hrec : cfg.record
-      · rw [Geometry.recordOwned_none _ (by simp [FrameConfig.recordFromE, hrec])]
-        simp [FrameConfig.recordSize, hrec]
-      · rw [Geometry.recordOwned_some (r := cfg.P) _
-          (by simp [FrameConfig.recordFromE, hrec, hs])]
-        simp [FrameConfig.recordSize, hrec]
-    have hrs : cfg.recordSize ≤ 16 := by unfold FrameConfig.recordSize; split <;> omega
+  · -- The other shapes: the body at `B`, the record (if any) at `E − P`.
+    have hbb : cfg.bodyBase = 0 := by simp [FrameConfig.bodyBase, hs]
+    have hro := recordOwned_of_ne_onePush cfg hs E
     simp only [hs, ↓reduceIte, List.map_cons, List.map_nil, sepAll_cons, sepAll_nil, hro,
-      sep_emp, hbb, Nat.add_zero]
-    rw [ofNat_sub_toNat E (show cfg.P ≤ E.toNat by omega),
-      show E.toNat - cfg.P + cfg.recordSize = E.toNat - (cfg.P - cfg.recordSize) by omega,
-      ofNat_sub_toNat E (by omega), show E.toNat - cfg.G - cfg.Sv = E.toNat - (cfg.G + cfg.Sv)
-      by omega, ofNat_sub_toNat E (by omega), ofNat_sub_toNat E (by omega)]
+      sep_emp, hbb, Nat.add_zero, hrecA, hpadA, hsvA, hgpA]
     ac_rfl
 
 /-- **The caller's reservation, split** (`reserve_split`), for a function entered in `t`. -/
@@ -615,5 +645,61 @@ theorem reserve_merge {cfg : FrameConfig} {e : Nat} {ra : Int64} {t : MachineDat
   rw [reserve_stackNeed cfg e t h]
   exact sep_mono (fun _ h => sep_mono (fun _ h => sep_mono (fun _ h => frameParts_owned h)
     (fun _ h => bodyArea_owned h) h) (fun _ h => h) h) (fun _ h => h) hm
+
+
+/-! ## The body area at a call -/
+
+/-- **Separation cancels over a fixed footprint**: two splits of one memory whose left parts
+have the same addresses have the same right part. -/
+theorem sep_cancel_footprint {a b a' b' m : Mem 64} (hu : a.union b = m) (hd : a.inter b = ∅)
+    (hu' : a'.union b' = m) (hd' : a'.inter b' = ∅) (hdom : ∀ k, k ∈ a ↔ k ∈ a') : b = b' := by
+  apply Std.ExtHashMap.ext_getElem?
+  intro k
+  have h1 := eq_empty_iff_forall_not_mem.mp hd k
+  have h2 := eq_empty_iff_forall_not_mem.mp hd' k
+  simp only [inter_eq, mem_inter_iff] at h1 h2
+  have hm : (a.union b)[k]? = (a'.union b')[k]? := by rw [hu, hu']
+  simp only [union_eq, getElem?_union] at hm
+  by_cases ha : k ∈ a
+  · have ha' := (hdom k).1 ha
+    rw [getElem?_eq_none fun hb => h1 ⟨ha, hb⟩, getElem?_eq_none fun hb => h2 ⟨ha', hb⟩]
+  · have ha' : k ∉ a' := fun h => ha ((hdom k).2 h)
+    rw [getElem?_eq_none ha, getElem?_eq_none ha'] at hm
+    simpa using hm
+
+/-- The addresses of `n` owned bytes at `a`. -/
+theorem Owned.mem {n : Nat} {a : BitVec 64} {x : Mem 64} (h : Owned n a x) (k : BitVec 64) :
+    k ∈ x ↔ ∃ i < n, k = a + .ofNat 64 i := by
+  obtain ⟨bs, hl, rfl⟩ := h
+  rw [mem_At_iff, hl]
+
+/-- **The body area at a call, split**: the body area holding the outgoing arguments `args` at
+its base, the rest of the outgoing area owned, and `L`, is the arguments, the rest of the
+outgoing area, and the locals' part holding `L` (`LocalArea`). The arguments and the rest of the
+outgoing area have a fixed footprint, the first `out` bytes, so `L` holds of exactly the bytes
+above them. The converse is `bodyArea_of_parts`. -/
+theorem Geometry.bodyArea_split (g : Geometry) {E : BitVec 64} {args : List UInt8}
+    {L : Mem 64 → Prop} {m : Mem 64} (hlen : args.length ≤ g.out) (hout : g.out ≤ g.A_b)
+    (hA : g.A_b ≤ 2 ^ 64)
+    (h : g.BodyArea E (Args args (g.bodyAddr E) ⋆
+      Owned (g.out - args.length) (g.bodyAddr E + .ofNat 64 args.length) ⋆ L) m) :
+    (Args args (g.bodyAddr E) ⋆
+      Owned (g.out - args.length) (g.bodyAddr E + .ofNat 64 args.length) ⋆ g.LocalArea E L) m := by
+  obtain ⟨hown, x, y, hu, hd, hx, hL⟩ := h
+  -- The arguments and the rest of the outgoing area are the first `out` bytes.
+  have hxo : Owned g.out (g.bodyAddr E) x := by
+    have hs := Owned.split args.length (g.out - args.length) (g.bodyAddr E) (by omega)
+    rw [show args.length + (g.out - args.length) = g.out by omega] at hs
+    rw [hs]
+    exact sep_mono (fun _ h => ⟨args, rfl, h⟩) (fun _ h => h) hx
+  -- The body area is the first `out` bytes and the locals' part.
+  have hs := Owned.split g.out (g.A_b - g.out) (g.bodyAddr E) (by omega)
+  rw [show g.out + (g.A_b - g.out) = g.A_b by omega] at hs
+  rw [hs] at hown
+  obtain ⟨x', y', hu', hd', hx', hy'⟩ := hown
+  have hy : y = y' := sep_cancel_footprint hu hd hu' hd' fun k => by
+    rw [Owned.mem hxo, Owned.mem hx']
+  subst hy
+  exact ⟨x, y, hu, hd, hx, hy', hL⟩
 
 end AArch64Asm.Frame
