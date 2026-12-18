@@ -101,6 +101,7 @@ tests/aarch64/e2e.sh                        # AArch64: programs linked with C an
 tests/aarch64/link-oracle.sh                # AArch64: the code models linked and run, ELF hygiene, ld's behaviour
 tests/aarch64/builtins/run.sh [quick|long] [SEED...]  # AArch64: builtins and Select against GCC
 tests/aarch64/pic-harness.sh [quick|long] [SEED]  # AArch64: PIC shared libraries and interposition
+tests/aarch64/blocks/run.sh [quick|long] [SEED...]  # AArch64: Block.copy and Block.set against memcpy and memset
 ```
 
 On a machine that is not x86-64, `tests/cli-smoke.sh --no-native` and `tests/json/run.py

@@ -791,7 +791,8 @@ def callAddrs (cm : CodeModel) (nullable : Bool) (P : Int64) : List Int64 :=
   | .branch => [P]
   | .gotCall => [P, P + 4, P + 8, P + 12]
 
-/-- **The call rule** (stated), the counterpart of x86-64's `call_rule` (`X86Asm.Frame.Body`),
+/-- **The call rule** (proved for every frame with a record: `callRule_correct`, in
+`AArch64Asm.Frame.Proof.Call`), the counterpart of x86-64's `call_rule` (`X86Asm.Frame.Body`),
 for the call `CodeModel.call cm nullable sym skip` emits, as linked (`linkedCall`) at `P` in its
 unit `U = callUnit before cm nullable sym skip off rest`, from a frame of configuration `cfg`
 entered in `t`. With `B` the body's `sp`, `base = B + bodyBase` the body area's start, and the
