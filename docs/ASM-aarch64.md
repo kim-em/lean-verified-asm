@@ -223,8 +223,9 @@ AArch64"), not proved.
 ## Instruction forms
 
 Every constructor of Kraken's `Operation` is a JSON instruction and has a Lean value. The
-checker accepts all of them, with the operand ranges below, except the literal loads and
-`BLR_tlsdesc` (see "Refusals"). Kraken prints each as the base instruction, in GNU `as` syntax.
+checker accepts all of them, with the operand ranges below, except the literal loads and, until
+the TLS checker rules (milestone 20, step 20.9), `BLR_tlsdesc` (see "Refusals"), which the
+encoder and the instruction checker `checkInstr` already take (step 20.7). Kraken prints each as the base instruction, in GNU `as` syntax.
 
 ### Registers and widths
 
@@ -405,7 +406,9 @@ them:
   mapping symbols, and is out of range beyond 1 MiB. A constant pool is explicit data reached
   through `adrp` and `ldr :lo12:`, as in the feasibility proof.
 * **The TLS relocation modifiers** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
-  `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20).
+  `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20). The
+  encoder and `checkInstr` take their forms (step 20.7, "The encoder"); the printer's rules and
+  the link check refuse them until the TLS link model and checker rules (steps 20.8 and 20.9).
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -414,7 +417,8 @@ them:
   the slot or a prefetch of it, not an access to `s`. That is not supported either.
   (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
   `s`: a different thing, not a replacement.)
-* **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20).
+* **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20; encoded
+  from step 20.7, as the modifiers are).
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
 * **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
@@ -440,7 +444,7 @@ the form has no encoding, and the encoder refuses it (`unencodable: no encoding 
 64-bit index register is needed with this extend`; [`KRAKEN.md`](KRAKEN.md), P2).
 
 The encoder stops at its first error, so its message is left out only where the form issues
-give the same reason: an instruction refused as a whole (a literal load, `.tlsdesccall`), an
+give the same reason: an instruction refused as a whole (a literal load), an
 operand constant no field takes, where the form issues judged the constant's place, and the
 missing addressing mode of a pair or of `prfm`. Beside `:hi12:` and the current instruction's
 address only the outer operator's place is judged (`:lo12:` in an immediate that takes none,
@@ -1040,7 +1044,10 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
 * for a *remote* name (indirect, and not relying on a copy or canonical PLT entry the user opted
   into and the program forces: `Program.forced`, the code-model checker's own evidence), only
   the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
-* `ABS32` only under `nonPic`.
+* `ABS32` only under `nonPic`;
+* no TLS kind, under any code model, until the TLS link model (milestone 20, step 20.8) says
+  which are allowed: the encoder makes them, and the printer's rules already refuse their
+  operators.
 
 Every instruction must also encode, and every data word must have a modelled shape
 (`AArch64.wordUnmodelled`: the words the structural checker refuses, `.2byte g` and `.4byte .`
@@ -1228,7 +1235,7 @@ than deriving them all from one span. So the model's part about the whole link,
 |---|---|---|
 | `gotAlign` | every GOT slot `M.got l` is a multiple of 8 | ELF64's GOT is an array of 8-byte words; `LD64_GOT_LO12_NC` scales its offset by 8 |
 
-The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has none), so with
+The GOT kinds' addend is 0 (`Encode.encode_addendZero`; AAELF64's `GDAT(S)` has none), so with
 `gotAlign`, `LD64_GOT_LO12_NC`'s scaled offset fits. The bounds per fixup:
 
 * **Per relocation** (`RelocKind.InRange` of the target `S + A`, addend included, and the place
@@ -1257,14 +1264,15 @@ The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has 
 
 | Kinds | `Fits` of the value |
 |---|---|
-| `ADR_PREL_PG_HI21`, `ADR_GOT_PAGE` | `Page(S + A) - Page(P)` in `[-2^32, 2^32)` |
+| `ADR_PREL_PG_HI21`, `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21` | `Page(S + A) - Page(P)` in `[-2^32, 2^32)` |
 | `CALL26`, `JUMP26` | `T - P` in `[-2^27, 2^27)` and a multiple of 4, for the site's target `T` (see "Branches through a veneer" below) |
 | `CONDBR19` | `S + A - P` in `[-2^20, 2^20)` and a multiple of 4 |
 | `TSTBR14` | `S + A - P` in `[-2^15, 2^15)` and a multiple of 4 |
 | `ADR_PREL_LO21` | `S + A - P` in `[-2^20, 2^20)` |
 | `PREL32` | `S + A - P` in `[-2^31, 2^31)` |
 | `ABS32` | `S + A` in `[-2^31, 2^32)` |
-| `ABS64`, `PREL64`, the `:lo12:` kinds, `LD64_GOT_LO12_NC` | none (`RelocKind.checked` is false: the low bits are written, whatever the value) |
+| `TLSLE_ADD_TPREL_HI12` | `TPREL(S) + A` in `[0, 2^24)` |
+| `ABS64`, `PREL64`, the `:lo12:` kinds, `LD64_GOT_LO12_NC`, the TLS `:lo12:` kinds, `TLSDESC_CALL` | none (`RelocKind.checked` is false: the low bits are written, whatever the value; the call marker writes nothing) |
 
 `Fits` is the range only. `RelocKind.apply` also needs the alignment the field's scale implies (a
 scaled `:lo12:` target a multiple of the access size), which the range theorem takes separately.
@@ -1288,7 +1296,10 @@ value (`RelocKind.InRange` is `RelocKind.Fits` of `RelocKind.value`), so an addr
 or signed is the same address. The kinds with no overflow check (`RelocKind.checked`: `ABS64`,
 `PREL64` and the `:lo12:` kinds) write its low bits, whatever it is. It is pure arithmetic, under
 every code model, with `S` from `LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds,
-and for `CALL26`/`JUMP26` the branch's target less the addend. Its hypotheses are stated per
+and for `CALL26`/`JUMP26` the branch's target less the addend; nothing yet for the TLS kinds
+(their link-model tables are step 20.8's), whose arithmetic is proved against supplied tables:
+`RelocKind.apply_ok`, `Fixup.valueWith_ok` and `Fixup.withLink_value_ok`, for every `T`, `I`
+and `D` whose entry for the fixup satisfies the kind's check. Its hypotheses are stated per
 relocation where they can be (PLAN.md, *Code models*):
 
 * **Arithmetic relative to the model, plus an unformalised image assumption.** The theorems
@@ -1700,7 +1711,8 @@ not share that reading (it rejects Kraken's spelling `adrp x0, #4096`, and reads
 `adrp x0, 4096` as an absolute relocation target), so the encoder accepts the displacement only
 as the normal form the decoder produces, and the printer's rules refuse it.
 
-**Relocation kinds.** `AArch64Asm.Encode.RelocKind` has the 17 kinds of milestones 15 and 16,
+**Relocation kinds.** `AArch64Asm.Encode.RelocKind` has the 17 kinds of milestones 15 and 16
+and the 8 TLS kinds of milestone 20,
 named and numbered as in AAELF64 (`RelocKind.elfName`, `elfType`). `RelocInfo.apply` checks range,
 scaling and alignment. As the linker does, the value (`S + A`, `S + A - P`, the page delta) is
 computed in 64-bit arithmetic, read as a signed 64-bit number (`RelocKind.value`), before the
@@ -1729,6 +1741,14 @@ kinds.
 | `PREL32` | 261 | `.4byte l+a-.` | `S + A - P` | `[-2^31, 2^31)` |
 | `ADR_GOT_PAGE` | 311 | `adrp Xd, :got:s` | `Page(G(GDAT(S))) - Page(P)` | `[-2^32, 2^32)` (±4 GiB) |
 | `LD64_GOT_LO12_NC` | 312 | `ldr Xt, [Xn, :got_lo12:s]`, 64-bit, unsigned offset | `G(GDAT(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero (the slot 8-aligned) |
+| `TLSLE_ADD_TPREL_HI12` | 549 | `add Rd, Rn, :tprel_hi12:s+a, lsl #12` | `TPREL(S) + A`; the field gets bits 23 to 12 | `[0, 2^24)` |
+| `TLSLE_ADD_TPREL_LO12_NC` | 551 | `add Rd, Rn, :tprel_lo12_nc:s+a` | `TPREL(S) + A`; the field gets bits 11 to 0 | none |
+| `TLSIE_ADR_GOTTPREL_PAGE21` | 541 | `adrp Xd, :gottprel:s` | `Page(G(GTPREL(S))) - Page(P)` | `[-2^32, 2^32)` |
+| `TLSIE_LD64_GOTTPREL_LO12_NC` | 542 | `ldr Xt, [Xn, :gottprel_lo12:s]`, 64-bit, unsigned offset | `G(GTPREL(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero |
+| `TLSDESC_ADR_PAGE21` | 562 | `adrp Xd, :tlsdesc:s` | `Page(G(GTLSDESC(S))) - Page(P)` | `[-2^32, 2^32)` |
+| `TLSDESC_LD64_LO12` | 563 | `ldr Xt, [Xn, :tlsdesc_lo12:s]`, 64-bit, unsigned offset | `G(GTLSDESC(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero |
+| `TLSDESC_ADD_LO12` | 564 | `add Rd, Rn, :tlsdesc_lo12:s` | `G(GTLSDESC(S))`; the field gets bits 11 to 0 | none |
+| `TLSDESC_CALL` | 569 | `.tlsdesccall s` before `blr Xn` (`BLR_tlsdesc`) | none: a marker | the descriptor present; the word unchanged |
 
 Notes on the table:
 
@@ -1736,12 +1756,25 @@ Notes on the table:
 * `PREL32`'s range is signed, `[-2^31, 2^31)`, the link model's bound in PLAN.md: a positive
   displacement from `2^31` up would read back negative.
 * The GOT kinds were added in milestone 16. Their `S` is the slot's address `G(GDAT(S))`
-  (`RelocInfo.viaGot`), and their addend is 0 (`RelocInfo.addendZero`). `Fragment.check`, and so
-  `resolve` and `relocs`, refuse a fixup of either with another addend, as only a hand-made
-  `Fixup` can have.
-* A fragment with a GOT kind is resolved with `Fragment.resolveWith (withGot L G) pc`, the
-  symbols at `L` and their slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments").
-  `Fragment.resolve L`, with one address per symbol, refuses them.
+  (`RelocInfo.targetClass` is `got`), and their addend is 0 (`RelocInfo.addendZero`).
+  `Fragment.check`, and so `resolve` and `relocs`, refuse a fixup of either with another addend,
+  as only a hand-made `Fixup` can have.
+* The TLS kinds were added in milestone 20 (step 20.7). Their `S` is the symbol's offset from
+  the thread pointer (`tprel`, the local-exec kinds), the GOT slot holding it (`gottprel`, the
+  initial-exec kinds) or its TLS descriptor (`tlsdesc`). The GOT-indirect and descriptor kinds
+  take no addend (`GTPREL` and `GTLSDESC` have none, so the encoder takes a bare symbol and
+  `Fragment.check` refuses another addend); the local-exec ones take `TPREL(S + A)`, which is
+  `TPREL(S) + A`. A 32-bit `add` takes the TLS `:lo12:` and `:tprel_hi12:` forms with the same
+  relocation, as GNU `as` does. The forms GNU `as` also assembles but the encoder refuses: a
+  TLS `:lo12:` with `lsl #12` (it keeps the shift), `:tprel_hi12:` without it (it adds it), a
+  GOT-indirect or descriptor `:lo12:` in another load or store than a 64-bit `ldr` (with the
+  64-bit relocation), those modifiers with an addend, and a TP-relative `:lo12:` in a load
+  (`TLSLE_LDST*_TPREL_LO12_NC`, not among the kinds).
+* A fragment with a GOT or TLS kind is resolved with `Fragment.resolveWith (withLink L G T I D)
+  pc`: the symbols at `L`, their GOT slots at `G`, their thread-pointer offsets at `T`, those
+  offsets' GOT slots at `I` and their descriptors at `D` (`withGot L G` is the map with no TLS
+  tables; see [`ASM.md`](ASM.md), "Machine-code fragments"). `Fragment.resolve L`, with one
+  address per symbol, refuses them.
 * What the code model allows of each kind is `CodeModel.kindOk` (see "The link check"). At the
   final link each needs its range, `RelocKind.InRange`, and, for the scaled `:lo12:` kinds, a
   target that is a multiple of the access size, which `InRange` does not say and
@@ -1768,7 +1801,9 @@ supplies, and no copy relocation; it does not match relocations to reference sit
 * `LDST128_ABS_LO12_NC`: it needs `q` loads and stores (milestone 18).
 * `GOTREL64`, `GOTREL32`, `LD64_GOTOFF_LO15` and `LD64_GOTPAGE_LO15` (GCC's `-fpic`), and
   `PLT32` and `GOTPCREL32`: Kraken's AArch64 printer has no operator for them.
-* The TLS kinds: milestone 20.
+* The other TLS kinds: the general- and local-dynamic ones (`TLSGD_*`, `TLSLD_*`), the
+  `MOVW` ones and the TP-relative loads and stores (`TLSLE_LDST*_TPREL_LO12*`): milestone 20's
+  sequences use the local-exec `add`s, the initial-exec `adrp` and `ldr`, and descriptors.
 
 ## The decoder
 
@@ -1806,20 +1841,23 @@ So a decoded instruction runs directly in Kraken's semantics.
 There is one function per encoding class, each the inverse of its encoder, so that the inverse
 theorem goes class by class, as x86-64's `X86Asm.Decode.Inverse` does.
 
-**The normal form.** `normalise (L G : Label → Option Int) (pc : Int) (i : Instr) : Instr` is
-the instruction the decoder gives back for `i` encoded and resolved at `pc` with symbols at `L`
-and their GOT slots at `G`:
+**The normal form.** `normalise (S : SymMap) (pc : Int) (i : Instr) : Instr` is the instruction
+the decoder gives back for `i` encoded and resolved at `pc` with the symbol map `S`
+(`SymMap := RelocKind → Label → Option Int`, the address or value each kind uses for each
+symbol: `withLink L G T I D`, or any other):
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs → decodeBytes bs = some (normalise L G pc i)`
+  `encode i = .ok f → f.resolveWith S pc = .ok bs → decodeBytes bs = some (normalise S pc i)`
 
 This is the inverse theorem, `AArch64Asm.Decode.Inverse.encode_resolveWith_decode`
 (milestone 19), proved below ("The inverse theorem"). `normalise`
 resolves each symbolic field as its fixup does: a branch, `cbz`/`tbz` or `adr` target `sym + k`
 becomes `S + A - P`, an `adrp` target (`sym + k` or `:pg_hi21:(sym + k)`)
 `Page(S + A) - Page(P)`, both in 64-bit arithmetic (`RelocKind.value`), and `:lo12:(sym + k)`
-the low 12 bits of `S + A`; the GOT forms the same with the slot `G s` for `S + A`
-(`:got:s` the page displacement `Page(G s) - Page(P)`, `:got_lo12:s` the low 12 bits of `G s`).
-The decoder needs nothing new for them: the words are an ordinary `adrp` and `ldr`. It applies only to an instruction the encoder accepts and whose fixup
+the low 12 bits of `S + A`; the GOT and TLS forms the same with their kind's entry for `S`
+(`:got:s` the page displacement `Page(G s) - Page(P)`, `:got_lo12:s` the low 12 bits of `G s`,
+`:tprel_hi12:(s + a)` bits 23 to 12 of `T s + a`, and so on), and `BLR_tlsdesc s r` is `BLR r`.
+The decoder needs nothing new for them: the words are an ordinary `adrp`, `ldr`, `add` and
+`blr`. It applies only to an instruction the encoder accepts and whose fixup
 resolves at `pc` under `L`: any other instruction is returned unchanged, so normalising never
 turns a refused form into a different, valid one. It makes canonical every choice the encoding
 loses:
@@ -1838,12 +1876,13 @@ Nothing else is lost: registers, shift and extend types and amounts, widths, con
 register are all distinct bit patterns.
 
 **The inverse theorem.** `AArch64Asm.Decode.Inverse.encode_resolveWith_decode` proves the
-statement above for every instruction `encode` accepts, at every `L`, `G` and `pc` under which
-its fragment resolves, and `checkInstr_resolveWith_decode` for every instruction the checker
+statement above for every instruction `encode` accepts, at every symbol map `S` and `pc` under
+which its fragment resolves, and `checkInstr_resolveWith_decode` for every instruction the checker
 accepts. Kraken's `Operation` has no floating-point constructor yet, so this is every form the
 encoder has, with no integer-only premise; milestone 18 extends it to its floating-point forms
-and milestone 20 to the atomic and TLS ones. `BLR_tlsdesc` and the literal loads (`ldr` and
-`ldrsw` of a label or `=constant`) are covered only vacuously: the encoder refuses them.
+and milestone 20 to the atomic and TLS ones (the TLS forms from step 20.7). The literal loads
+(`ldr` and `ldrsw` of a label or `=constant`) are covered only vacuously: the encoder refuses
+them.
 
 `encodeOp_inverse` splits on the operation (one case per `Operation` constructor, and `add`,
 `adds`, `sub` and `subs` on their operand) and calls one of four class proofs, each an
@@ -2178,6 +2217,19 @@ on):
     of the script: `as` must accept them with an addend of 8 in both relocations, and `ld`
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
     checker refuses an addend);
+  - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
+    `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs, in
+    GNU's own syntax since Kraken's printer renders a TLS addend only after step 20.3b) are
+    accepted samples like the others: `as`'s words and relocations must be ours, and fully
+    resolved with supplied tables (the thread-pointer offsets, their GOT slots and the
+    descriptors, apart from the symbols, at the ends of each page kind's reach and of
+    `TPREL_HI12`'s `[0, 2^24)`, and misaligned for the 64-bit loads) both must give the same word,
+    decoding to `normalise`. They are not linked: `ld` links them against TLS definitions, with
+    the link model of step 20.8 (step 20.12's stage). The printer's rules refuse them until step
+    20.9, which the oracle counts apart. The misplaced TLS modifiers are refused samples, and the
+    ones `as` assembles (a `:lo12:` with `lsl #12`, `:tprel_hi12:` without it, a GOT-indirect or
+    descriptor `:lo12:` in another load or store, those with an addend, a TP-relative `ldr`) are
+    documented refusals, which `as` must assemble with the relocation named;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -2191,7 +2243,8 @@ on):
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
   `.arch_extension pauth`, and the checker without `pauth`.
-* **The printer's rules**: `instrIssues` must accept every accepted sample.
+* **The printer's rules**: `instrIssues` must accept every accepted sample but the TLS forms,
+  which it refuses until step 20.9 of milestone 20 (counted apart).
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
 

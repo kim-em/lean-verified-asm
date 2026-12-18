@@ -22,12 +22,15 @@ kind `K` of the architecture. What the core needs to know of a kind is a `RelocI
 * `value`: what the relocation computes from the target `S + A` and the place `P` (by default
   `S + A - P` or `S + A`, after `pcrel`; AArch64's page-relative kinds compute
   `Page(S + A) - Page(P)`);
-* `viaGot`: whether the relocation is against the symbol's GOT slot rather than the symbol
-  (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, whose `S` is the slot's address
-  `G(GDAT(S))`); `false` by default;
-* `addendZero`: whether the kind takes no addend (AAELF64 defines `ADR_GOT_PAGE` and
-  `LD64_GOT_LO12_NC` only with `A = 0`): `Fragment.check`, and so `resolve` and `relocs`, refuse
-  a fixup of such a kind with a nonzero addend; `false` by default;
+* `targetClass`: what the relocation's `S` is the address or value of (`TargetClass`): the
+  symbol (`plain`, the default), its GOT slot (`got`: AArch64's `ADR_GOT_PAGE` and
+  `LD64_GOT_LO12_NC`, whose `S` is the slot's address `G(GDAT(S))`), its offset from the thread
+  pointer (`tprel`: `TPREL(S)`), the GOT slot holding that offset (`gottprel`: `G(GTPREL(S))`),
+  or its TLS descriptor (`tlsdesc`: `G(GTLSDESC(S))`);
+* `addendZero`: whether the kind takes no addend (AAELF64 defines `ADR_GOT_PAGE`,
+  `LD64_GOT_LO12_NC` and the `GTPREL` and `GTLSDESC` kinds only with `A = 0`): `Fragment.check`, and
+  so `resolve` and `relocs`, refuse a fixup of such a kind with a nonzero addend; `false` by
+  default;
 * `apply`: patch the field's bytes with that value, checking the range, scaling and alignment
   the kind requires (as a static linker checks them), or say why it can't.
 
@@ -41,24 +44,62 @@ address modulo the page size, unless its alignment fixes that), whose relocation
 Tests use it to compare resolved bytes with resolved instructions. `Fragment.relocs` gives the
 ELF relocations the object writer (`VerifiedAsm.Elf.writeObject`) records, in offset order.
 
-`Fragment.resolveWith S pc f` is the same with a symbol map per kind, `S k l` the address a fixup
-of kind `k` against `l` uses. `withGot L G` is the map of a link with a GOT: the symbols at `L`,
-and their GOT slots at `G` for the `viaGot` kinds (a missing slot is "no GOT slot for l", not
-an undefined symbol). The symbol-only entry points refuse what one address per symbol can't
-say, where a GOT slot is: `Fixup.value L` a fixup of a `viaGot` kind, pointing to
-`valueWith (withGot L G)`, and `Fragment.resolve L` a fragment with one (`Fragment.hasGot`),
-pointing to `resolveWith (withGot L G)`. On anything else they are `valueWith` and
-`resolveWith` with `fun _ => L` (`Fixup.value_eq_valueWith`,
-`Fragment.resolve_eq_resolveWith`), and so the same as under `withGot L G`.
+`Fragment.resolveWith S pc f` is the same with a symbol map per kind, `S k l` the address (or
+value) a fixup of kind `k` against `l` uses. `withLink L G T I D` is the map of a link: the
+symbols at `L`, and for the other target classes the link's tables, their GOT slots at `G`,
+their thread-pointer offsets at `T`, the GOT slots of those offsets at `I` (initial-exec) and
+their TLS descriptors at `D` (a missing entry is "no GOT slot for l", and so on, not an
+undefined symbol). `withGot L G` is the map of a link with a GOT and no TLS tables
+(`withGot_eq_withLink`). The symbol-only entry points refuse what one address per symbol
+can't say, which is anything but a `plain` target: `Fixup.value L` a fixup of another class,
+pointing to `valueWith (withLink L G T I D)`, and `Fragment.resolve L` a fragment with one
+(`Fragment.hasTable`), pointing to `resolveWith (withLink L G T I D)`. On anything else they
+are `valueWith` and `resolveWith` with `fun _ => L` (`Fixup.value_eq_valueWith`,
+`Fragment.resolve_eq_resolveWith`), and so the same as under `withLink L G T I D` for every
+choice of tables (`Fragment.resolveWith_withLink`).
 
-Milestone 15 (step 15.1) adds these for AArch64; the x86-64 encoder keeps its own fragments
-(`X86Asm.Encode.Fragment`, over `X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
+Milestone 15 (step 15.1) adds these for AArch64, milestone 16 the GOT class and milestone 20 the
+TLS classes; the x86-64 encoder keeps its own fragments (`X86Asm.Encode.Fragment`, over
+`X86Asm.Encode.RelocKind`), with its GOT, PLT and TLS kinds.
 The toy architecture of `tests/ToyArch.lean` is this module's first client and its tests.
 -/
 
 @[expose] public section
 
 namespace VerifiedAsm.Encode
+
+/-- What a relocation's `S` is the address or value of: the symbol itself, or an entry the link
+makes for it in one of its tables (see the module documentation). -/
+inductive TargetClass where
+  /-- The symbol's address. -/
+  | plain
+  /-- The address of the symbol's GOT slot, `G(GDAT(S))`. -/
+  | got
+  /-- The symbol's offset from the thread pointer, `TPREL(S)` (local-exec TLS). -/
+  | tprel
+  /-- The address of the GOT slot holding the symbol's `TPREL(S)`, `G(GTPREL(S))`
+  (initial-exec TLS). -/
+  | gottprel
+  /-- The address of the symbol's TLS descriptor, a pair of GOT slots, `G(GTLSDESC(S))`. -/
+  | tlsdesc
+  deriving DecidableEq, Repr, Inhabited
+
+/-- How a class's table entry is named in messages. -/
+def TargetClass.what : TargetClass → String
+  | .plain => "a symbol"
+  | .got => "a GOT slot"
+  | .tprel => "a thread-pointer offset"
+  | .gottprel => "a GOT slot of a thread-pointer offset"
+  | .tlsdesc => "a TLS descriptor"
+
+/-- The argument of `withLink L G T I D` that holds a class's entries. -/
+def TargetClass.table : TargetClass → String
+  | .plain => "L" | .got => "G" | .tprel => "T" | .gottprel => "I" | .tlsdesc => "D"
+
+/-- Whether the class is one of thread-local storage's. -/
+def TargetClass.tls : TargetClass → Bool
+  | .tprel | .gottprel | .tlsdesc => true
+  | .plain | .got => false
 
 /-- What the core needs to know of a relocation kind `K` (see the module documentation). -/
 class RelocInfo (K : Type) where
@@ -73,9 +114,9 @@ class RelocInfo (K : Type) where
   /-- The value the relocation computes from the target `S + A` and the place `P`, the address
   of the patched field. -/
   value (k : K) (target place : Int) : Int := if pcrel k then target - place else target
-  /-- Whether the relocation is against the symbol's GOT slot: its `S` is the address of the
-  slot, `G(GDAT(S))`, not of the symbol. -/
-  viaGot : K → Bool := fun _ => false
+  /-- What the relocation's `S` is the address or value of: the symbol (`plain`), or its entry
+  in one of the link's tables (`TargetClass`). -/
+  targetClass : K → TargetClass := fun _ => .plain
   /-- Whether the relocation takes no addend: a fixup of this kind must have addend 0. -/
   addendZero : K → Bool := fun _ => false
   /-- Patch the field's `bytes k` bytes (the instruction word or data around the field) with
@@ -150,35 +191,80 @@ variable [RelocInfo K]
 def Fixup.describe (x : Fixup K) : String :=
   s!"{RelocInfo.elfName x.kind} against {x.symbol} at offset {x.offset}"
 
-/-- The value a fixup puts in its field, for a fragment at `pc`, with the address a fixup of
-kind `k` against `l` uses at `S k l` (the symbol's, or for a `viaGot` kind its GOT slot's). -/
+/-- Why a fixup of class `c` against `l` does not resolve: `l` is undefined, or the link's table
+has no entry for it. -/
+def TargetClass.missing (c : TargetClass) (l : Kraken.Label) : String :=
+  match c with
+  | .plain => s!"undefined symbol {l}"
+  | .got => s!"no GOT slot for {l}"
+  | .tprel => s!"no thread-pointer offset for {l}"
+  | .gottprel => s!"no GOT slot of a thread-pointer offset for {l}"
+  | .tlsdesc => s!"no TLS descriptor for {l}"
+
+/-- The value a fixup puts in its field, for a fragment at `pc`, with the address (or value) a
+fixup of kind `k` against `l` uses at `S k l` (the symbol's, or the entry of its target class,
+`RelocInfo.targetClass`). -/
 def Fixup.valueWith (S : K → Kraken.Label → Option Int) (pc : Int) (f : Fixup K) :
     Except String Int :=
   match S f.kind f.symbol with
   | some s => .ok (RelocInfo.value f.kind (s + f.addend) (pc + f.offset))
-  | none => .error <| match RelocInfo.viaGot f.kind with
-    | true => s!"no GOT slot for {f.symbol}"
-    | false => s!"undefined symbol {f.symbol}"
+  | none => .error ((RelocInfo.targetClass f.kind).missing f.symbol)
+
+/-- The refusal of a symbol-only entry point (`Fixup.value`, `Fragment.resolve`), named by
+`what`, of a fixup whose target class is not `plain`. -/
+def Fixup.tableError (what with_ : String) (x : Fixup K) : String :=
+  let c := RelocInfo.targetClass x.kind
+  s!"{x.describe}: a fixup against {c.what}, which {what} (one address per symbol) can't \
+    resolve: use {with_} (withLink L G T I D), with {c.what} at {c.table}"
 
 /-- The value a fixup puts in its field, for a fragment at `pc`, with symbols at `L`. One
-address per symbol can't resolve a fixup against a GOT slot (`RelocInfo.viaGot`), so one is
-refused: it is resolved by `valueWith (withGot L G)`, with the slots at `G`. -/
+address per symbol can't resolve a fixup against anything but the symbol (a `plain` target,
+`RelocInfo.targetClass`), so any other is refused: it is resolved by
+`valueWith (withLink L G T I D)`, with the link's tables. -/
 def Fixup.value (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K) : Except String Int :=
-  match RelocInfo.viaGot f.kind with
-  | true => .error s!"{f.describe}: a fixup against a GOT slot, which Fixup.value (one address \
-      per symbol) can't resolve: use Fixup.valueWith (withGot L G), the slots at G"
-  | false => f.valueWith (fun _ => L) pc
+  match RelocInfo.targetClass f.kind with
+  | .plain => f.valueWith (fun _ => L) pc
+  | _ => .error (f.tableError "Fixup.value" "Fixup.valueWith")
 
-/-- On a fixup of a kind that is not `viaGot`, `value L` is `valueWith` with `L` for every
-kind. -/
+/-- On a fixup of a `plain` kind, `value L` is `valueWith` with `L` for every kind. -/
 theorem Fixup.value_eq_valueWith (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K)
-    (h : RelocInfo.viaGot f.kind = false) : f.value L pc = f.valueWith (fun _ => L) pc := by
+    (h : RelocInfo.targetClass f.kind = .plain) : f.value L pc = f.valueWith (fun _ => L) pc := by
   simp only [Fixup.value, h]
 
-/-- The symbol map of a link with a GOT: a fixup of a `viaGot` kind against `l` uses the
-address of `l`'s GOT slot, `G l`; any other, the address of `l`, `L l`. -/
+/-- The symbol map of a link: a fixup of kind `k` against `l` uses `l`'s entry in the table of
+`k`'s target class (`RelocInfo.targetClass`): its address `L l`, its GOT slot `G l`, its
+thread-pointer offset `T l`, the GOT slot of that offset `I l`, or its TLS descriptor `D l`. -/
+def withLink (L G T I D : Kraken.Label → Option Int) : K → Kraken.Label → Option Int :=
+  fun k => match RelocInfo.targetClass k with
+    | .plain => L
+    | .got => G
+    | .tprel => T
+    | .gottprel => I
+    | .tlsdesc => D
+
+/-- The symbol map of a link with a GOT and no TLS tables: the symbols at `L`, their GOT slots
+at `G`. -/
 def withGot (L G : Kraken.Label → Option Int) : K → Kraken.Label → Option Int :=
-  fun k => if RelocInfo.viaGot k then G else L
+  withLink L G (fun _ => none) (fun _ => none) (fun _ => none)
+
+/-- `withGot` is `withLink` with empty TLS tables. -/
+theorem withGot_eq_withLink (L G : Kraken.Label → Option Int) :
+    (withGot L G : K → Kraken.Label → Option Int) =
+      withLink L G (fun _ => none) (fun _ => none) (fun _ => none) := rfl
+
+/-- `withLink` on a kind of a `plain` target is the symbol's address. -/
+theorem withLink_plain {L G T I D : Kraken.Label → Option Int} {k : K}
+    (h : RelocInfo.targetClass k = .plain) : withLink L G T I D k = L := by
+  simp only [withLink, h]
+
+/-- `withGot` on a kind of a `plain` or `got` target: its GOT slot for a `got` one, else the
+symbol's address (as before the TLS classes). -/
+theorem withGot_of_not_tls {L G : Kraken.Label → Option Int} {k : K}
+    (h : (RelocInfo.targetClass k).tls = false) :
+    withGot L G k = if RelocInfo.targetClass k = .got then G else L := by
+  simp only [withGot, withLink]
+  revert h
+  cases RelocInfo.targetClass k <;> simp [TargetClass.tls]
 
 /-- Check that the fixup's addend is 0 if its kind takes none (`RelocInfo.addendZero`), and that
 its field lies inside a fragment of `size` bytes. -/
@@ -210,28 +296,62 @@ def Fragment.resolveWith (S : K → Kraken.Label → Option Int) (pc : Int) (f :
       throw s!"{at_}: the patched field has {new.length} bytes, not {n}"
     return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
 
-/-- Whether a fragment has a fixup of a `viaGot` kind (against a GOT slot). -/
-def Fragment.hasGot (f : Fragment K) : Bool := f.fixups.any (RelocInfo.viaGot ·.kind)
+/-- Whether a fragment has a fixup against an entry of one of the link's tables (a target class
+other than `plain`: a GOT slot, a thread-pointer offset, its GOT slot, or a TLS descriptor). -/
+def Fragment.hasTable (f : Fragment K) : Bool :=
+  f.fixups.any (RelocInfo.targetClass ·.kind != .plain)
 
 /-- Apply every fixup of `f`, placed at `pc`, with symbols at `L`: each field must lie inside
 the fragment (`Fragment.check`), and its value fit it (`RelocInfo.apply`). One address per
-symbol can't resolve a fixup against a GOT slot (`RelocInfo.viaGot`), so a fragment with one
-is refused: it is resolved by `resolveWith (withGot L G)`, with the slots at `G`. -/
+symbol can't resolve a fixup against anything but the symbol (a `plain` target,
+`RelocInfo.targetClass`), so a fragment with any other is refused: it is resolved by
+`resolveWith (withLink L G T I D)`, with the link's tables. -/
 def Fragment.resolve (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) :
     Except String (List UInt8) := do
-  if let some x := f.fixups.find? (RelocInfo.viaGot ·.kind) then
-    throw s!"{x.describe}: a fixup against a GOT slot, which Fragment.resolve (one address per \
-      symbol) can't resolve: use Fragment.resolveWith (withGot L G), the slots at G"
+  if let some x := f.fixups.find? (RelocInfo.targetClass ·.kind != .plain) then
+    throw (x.tableError "Fragment.resolve" "Fragment.resolveWith")
   f.resolveWith (fun _ => L) pc
 
-/-- On a fragment with no GOT fixup, `resolve L` is `resolveWith` with `L` for every kind (so
-also `resolveWith (withGot L G)`, for any `G`). -/
+/-- `resolveWith` reads its symbol map only at the fragment's own fixups: two maps that agree
+there resolve it alike. -/
+theorem Fragment.resolveWith_congr {S S' : K → Kraken.Label → Option Int} (pc : Int)
+    (f : Fragment K) (h : ∀ x ∈ f.fixups, S x.kind x.symbol = S' x.kind x.symbol) :
+    f.resolveWith S pc = f.resolveWith S' pc := by
+  have hv : ∀ x ∈ f.fixups, x.valueWith S pc = x.valueWith S' pc := by
+    intro x hx; simp only [Fixup.valueWith, h x hx]
+  simp only [Fragment.resolveWith]
+  congr 1; funext _
+  generalize f.bytes = init
+  revert hv
+  generalize f.fixups = xs
+  intro hv
+  induction xs generalizing init with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.foldlM_cons]
+    rw [hv x List.mem_cons_self]
+    congr 1; funext bs
+    exact ih bs (fun y hy => hv y (List.mem_cons_of_mem _ hy))
+
+/-- On a fragment with only `plain` fixups, `resolve L` is `resolveWith` with `L` for every
+kind. -/
 theorem Fragment.resolve_eq_resolveWith (L : Kraken.Label → Option Int) (pc : Int)
-    (f : Fragment K) (h : f.hasGot = false) : f.resolve L pc = f.resolveWith (fun _ => L) pc := by
-  have : f.fixups.find? (RelocInfo.viaGot ·.kind) = none := by
-    simp only [Fragment.hasGot, List.any_eq_false] at h
+    (f : Fragment K) (h : f.hasTable = false) : f.resolve L pc = f.resolveWith (fun _ => L) pc := by
+  have : f.fixups.find? (RelocInfo.targetClass ·.kind != .plain) = none := by
+    simp only [Fragment.hasTable, List.any_eq_false] at h
     simpa [List.find?_eq_none] using h
   simp [Fragment.resolve, this]
+
+/-- On a fragment with only `plain` fixups, the link's tables do not matter:
+`resolveWith (withLink L G T I D)` is `resolveWith` with `L` for every kind, and so `resolve L`
+(`resolve_eq_resolveWith`). -/
+theorem Fragment.resolveWith_withLink (L G T I D : Kraken.Label → Option Int) (pc : Int)
+    (f : Fragment K) (h : f.hasTable = false) :
+    f.resolveWith (withLink L G T I D) pc = f.resolveWith (fun _ => L) pc := by
+  apply Fragment.resolveWith_congr
+  intro x hx
+  simp only [Fragment.hasTable, List.any_eq_false, bne_iff_ne, ne_eq, Decidable.not_not] at h
+  rw [withLink_plain (h x hx)]
 
 /-- A fixup as the ELF relocation the object writer records, for a fragment at offset `base`
 of its section. -/

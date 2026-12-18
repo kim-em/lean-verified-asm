@@ -431,7 +431,7 @@
       configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`;
     - the encoder's inverse, up to normalisation: `encode_resolveWith_decode`, for every
       instruction `encode` accepts whose fixups resolve, decodes the bytes to
-      `normalise L G pc i` (a symbolic branch, say, comes back with its displacement), and
+      `normalise S pc i` (a symbolic branch, say, comes back with its displacement), and
       `checkInstr_resolveWith_decode` the same for every instruction `checkInstr fs` accepts
       (Kraken's `Operation` has no FP form yet).
   - Tested, not proved: CFI correctness (as in milestone 17); the PIC harness's `strlen`, an
@@ -1508,13 +1508,13 @@
       `Branch`, dispatched in `Decode/Decode`), one function per class, so that milestone 19's
       inverse proof (now done, `AArch64Asm.Decode.Inverse`) can follow x86-64's `Decode/Inverse/*`. Each file elaborates in under half
       a second.
-    - `AArch64Asm.Decode.normalise L G pc i : Instr` (`Decode/Normalise`; `G`, the GOT slots,
-      since milestone 16, step 16.3): resolves `i`'s fixup as `Fragment.resolveWith
-      (withGot L G) pc` does (`RelocKind.value`), and makes canonical what the encoding loses:
+    - `AArch64Asm.Decode.normalise S pc i : Instr` (`Decode/Normalise`; `G`, the GOT slots,
+      since milestone 16, step 16.3, and a symbol map per kind, `S`, since milestone 20, step
+      20.7): resolves `i`'s fixup as `Fragment.resolveWith S pc` does (`RelocKind.value`), and makes canonical what the encoding loses:
       constant expressions folded, `nop` at 64 bits, `tbz`/`tbnz` of an X register below bit 32
       as the W form, logical immediates as their `w`-bit value. The statement,
-      proved in milestone 19 (`encode_resolveWith_decode`): `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-      decodeBytes bs = some (normalise L G pc i)`.
+      proved in milestone 19 (`encode_resolveWith_decode`): `encode i = .ok f → f.resolveWith S pc = .ok bs →
+      decodeBytes bs = some (normalise S pc i)`.
     - `tests/A64DecodeTests.lean` (built by `lake build`, rerun with larger sweeps by `lake
       test`): every known word of `A64EncodeTests` decodes to its normal form; decode ∘ encode
       = normalise on 34533 generated instances of every class (15894 encode, under four
@@ -2830,6 +2830,32 @@ this library at `076f3f98` (the milestone-13 split):
     - `b`/`bl` to an undefined weak symbol;
     - a relocated reference whose target leaves its label's section;
     - a reference to an external name with an addend beyond `2^22`.
+
+- **AArch64 TLS relocation kinds (milestone 20, step 20.7).** Breaking, with no compatibility
+  path:
+  - `RelocInfo.viaGot` is replaced by `RelocInfo.targetClass : K → TargetClass` (`plain`,
+    `got`, `tprel`, `gottprel`, `tlsdesc`; default `plain`), and `RelocKind.viaGot` by
+    `RelocKind.targetClass`. `Fragment.hasGot` is `Fragment.hasTable`.
+  - `withLink L G T I D` gives each class its table; `withGot L G` is `withLink` with empty TLS
+    tables (`withGot_eq_withLink`). `Fixup.value L` and `Fragment.resolve L` refuse every class
+    but `plain`, pointing to `valueWith`/`resolveWith (withLink L G T I D)`;
+    `Fixup.value_eq_valueWith` and `Fragment.resolve_eq_resolveWith` take `targetClass = .plain`
+    and `hasTable = false`.
+  - `AArch64Asm.Decode.normalise S pc i` takes a symbol map per kind, `S : SymMap` (was
+    `normalise L G pc i`: pass `withGot L G`), and `encode_resolveWith_decode` holds for every
+    `S`.
+  - The encoder and `checkInstr` accept the eight TLS forms (`TLSLE_ADD_TPREL_HI12` and
+    `_LO12_NC`, `TLSIE_ADR_GOTTPREL_PAGE21` and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21`,
+    `_LD64_LO12`, `_ADD_LO12` and `BLR_tlsdesc`'s `TLSDESC_CALL`). The program checker still
+    refuses them (`instrIssues`, and `CodeModel.kindOk`, false for every TLS kind until step
+    20.8; `LinkModel.relocSym` is `none` for them).
+  - Renamed and restated in `Link/Range` and `Link/Relocs`: `Fixup.value_ok`'s addend premise
+    is `addendZero → addend = 0` and its alignment premise is for `plain` fixups;
+    `Program.relocs_ok`'s and `instr_relocs_ok`'s alignment premise likewise;
+    `CodeModel.kindOk_true` is `!direct && !targetClass.tls`, and `kindOk_of_not_direct` takes
+    `targetClass.tls = false`; `encode_got_addend`, `itemFixups_got_addend` and
+    `GotAddendZero` are `encode_addendZero`, `itemFixups_addendZero` and `AddendZero` (every
+    kind with `addendZero`). `CheckedProgram.relocs_ok` is unchanged. x86-64 is unchanged.
 
 - **AArch64 GOT relocation kinds (milestone 16, step 16.3).** Breaking, with no compatibility
   path (nothing has shipped): `AArch64Asm.Decode.normalise` takes the GOT slots too,

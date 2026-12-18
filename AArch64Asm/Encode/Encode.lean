@@ -14,8 +14,9 @@ public import AArch64Asm.Encode.Branch
 `encode : Instr → Except EncodeError (Fragment RelocKind)` gives the one 32-bit little-endian
 word of a Kraken AArch64 instruction, with at most one fixup (a symbol's field), or says why it
 has none. Every integer form of Kraken's `Operation` encodes, by the Arm ARM's A64 encoding
-index, except the literal loads (`LDR`/`LDRSW` of a label or a literal pool entry, decision D6)
-and `BLR_tlsdesc` (TLS descriptors, milestone 20), which are `unsupported`.
+index, except the literal loads (`LDR`/`LDRSW` of a label or a literal pool entry, decision D6),
+which are `unsupported`. `BLR_tlsdesc` (a `blr` marked `.tlsdesccall s`, milestone 20) is the
+`blr` word with a `TLSDESC_CALL` marker against `s`, which leaves it unchanged.
 
 The dispatch here only selects the class and its fixed fields; `DataProc`, `LoadStore` and
 `Branch` build the words and check the ranges.
@@ -157,7 +158,7 @@ def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment Re
   | _, .B_cond c t => branchRel "b.cond" (0x54000000 ||| condNum c) .condbr19 5 19 t
   | _, .BL t => branchRel "bl" 0x94000000 .call26 0 26 t
   | _, .BLR r => .ok (word (0xD63F0000 ||| zrNum r <<< 5))
-  | _, .BLR_tlsdesc .. => .error (.unsupported "blr marked .tlsdesccall (TLS descriptors)")
+  | _, .BLR_tlsdesc s r => .ok (wordFix (0xD63F0000 ||| zrNum r <<< 5) .tlsdescCall s 0)
   | _, .BR r => .ok (word (0xD61F0000 ||| zrNum r <<< 5))
   | _, .RET r => .ok (word (0xD65F0000 ||| zrNum r <<< 5))
   | _, .RETA .A => .ok (word 0xD65F0BFF)

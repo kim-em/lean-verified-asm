@@ -524,6 +524,12 @@ def printed (t : Target) (p : AArch64Asm.Program) : Option String :=
     .condbr19, .tstbr14, .adrPrelLo21].all (!CodeModel.kindOk .nonPic true ·)
 #guard CodeModel.kindOk .nonPic false .abs32 && !CodeModel.kindOk .pie false .abs32 &&
   CodeModel.kindOk .pie false .prel32
+-- The TLS kinds under no code model, local or remote, until the link model resolves them
+-- (milestone 20, step 20.8).
+#guard [Encode.RelocKind.tlsleAddTprelHi12, .tlsleAddTprelLo12Nc, .tlsieAdrGottprelPage21,
+    .tlsieLd64GottprelLo12Nc, .tlsdescAdrPage21, .tlsdescLd64Lo12, .tlsdescAddLo12,
+    .tlsdescCall].all fun k => [CodeModel.nonPic, .pie, .pic].all fun c =>
+      !CodeModel.kindOk c false k && !CodeModel.kindOk c true k
 
 -- The link checker reports an emitted relocation the code model does not allow; `check` leaves
 -- it out where an earlier check reports the item (a `cbz` to a name defined elsewhere: its
@@ -1052,6 +1058,9 @@ def far : Kraken.Label → Int → Int → Option Int := fun _ _ _ => some 0x300
   linkM.relocSym noNull far 0 0x400 .call26 "e" == some 0x3000 &&
   linkM.relocSym noNull far 4 0x400 .call26 "e" == some 0x2ffc &&
   linkM.relocSym noNull far 0 0x400 .abs64 "e" == some 0x7fff00000000
+-- and nothing yet for a TLS kind (step 20.8).
+#guard [Encode.RelocKind.tlsleAddTprelLo12Nc, .tlsieAdrGottprelPage21, .tlsdescCall].all
+  fun k => linkM.relocSym noNull far 0 0x400 k "e" == none
 -- `Fixup.valueWith` with `relocSym` computes `RelocKind.exact`: a GOT page and a GOT `lo12` for
 -- the remote `e`, from a place at `0x400`.
 #guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull noT 0 0x400) 0x400

@@ -23,9 +23,25 @@ namespace AArch64Asm.Encode
 open Kraken.AArch64
 open VerifiedAsm.Encode (Fragment)
 
+/-- The kind, symbol and addend of an `add` immediate `:lo12:` operand `e` (in `outer`):
+`:tlsdesc_lo12:s` of a bare symbol (`TLSDESC_ADD_LO12`, addend 0), `:tprel_lo12_nc:(s + k)`
+(`TLSLE_ADD_TPREL_LO12_NC`, `tprelOf`), or `:lo12:(s + k)` (`ADD_ABS_LO12_NC`, `symOf`). -/
+def addLo12 (outer e : ConstExpr) : Except EncodeError (RelocKind × Kraken.Label × Int) :=
+  match e with
+  | .sym .tlsdesc l => .ok (.tlsdescAddLo12, l, 0)
+  | e =>
+    match tprelOf outer e with
+    | .ok (l, a) => .ok (.tlsleAddTprelLo12Nc, l, a)
+    | .error _ => do
+      let (l, a) ← symOf outer e
+      return (.addAbsLo12Nc, l, a)
+
 /-- `ADD`/`ADDS`/`SUB`/`SUBS` (immediate), "Add/subtract (immediate)":
-`sf op S 100010 sh imm12 Rn Rd`. A `:lo12:sym` immediate (`ADD_ABS_LO12_NC`) is taken only by
-`add` without `lsl #12` (`lo12`), as GNU `as` takes it. -/
+`sf op S 100010 sh imm12 Rn Rd`. A `:lo12:` immediate (`addLo12`: `ADD_ABS_LO12_NC`,
+`TLSLE_ADD_TPREL_LO12_NC` or `TLSDESC_ADD_LO12`) is taken only by `add` without `lsl #12`
+(`lo12`), and `:tprel_hi12:(s + k)` (`TLSLE_ADD_TPREL_HI12`, `tprelOf`) only by `add` with it,
+as GNU `as` takes them (it keeps the shift of a `:lo12:` with `lsl #12`, and puts the low 12
+bits in the shifted field). -/
 def addSubImm (mn : String) (w : RegWidth) (op s : Nat) (rd rn : Nat) (i : ImmExpr)
     (lo12 : Bool) : Except EncodeError (Fragment RelocKind) := do
   let sh := match i.shift with | .S0 => 0 | .S12 => 1
@@ -33,8 +49,12 @@ def addSubImm (mn : String) (w : RegWidth) (op s : Nat) (rd rn : Nat) (i : ImmEx
   match i.imm with
   | .lo12 e =>
     unless lo12 && sh = 0 do throw (.unsupportedExpr i.imm)
-    let (l, a) ← symOf i.imm e
-    return wordFix base .addAbsLo12Nc l a
+    let (k, l, a) ← addLo12 i.imm e
+    return wordFix base k l a
+  | .hi12 e =>
+    unless lo12 && sh = 1 do throw (.unsupportedExpr i.imm)
+    let (l, a) ← tprelOf i.imm e
+    return wordFix base .tlsleAddTprelHi12 l a
   | e =>
     let v ← constOf e
     let other := if op = 0 then "sub" else "add"

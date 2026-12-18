@@ -13,12 +13,14 @@ public import AArch64Asm.Check
 /-!
 # The inverse theorem
 
-For every instruction `encode` accepts, and every symbol map `L`, GOT map `G` and address `pc`
-under which its fragment resolves, the decoder reads the resolved bytes back as
-`normalise L G pc i` (milestone 19, step 19.22):
+For every instruction `encode` accepts, and every symbol map `S` (a kind-indexed map: for a
+link, `withLink L G T I D`, the symbols and the link's GOT, TP-offset, GOT TP-offset and
+descriptor tables; `withGot L G` without TLS) and address `pc` under which its fragment
+resolves, the decoder reads the resolved bytes back as `normalise S pc i` (milestone 19, step
+19.22; the TLS forms, milestone 20 step 20.7):
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-     decodeBytes bs = some (normalise L G pc i)`
+  `encode i = .ok f → f.resolveWith S pc = .ok bs →
+     decodeBytes bs = some (normalise S pc i)`
 
 (`encode_resolveWith_decode`, and `checkInstr_resolveWith_decode` for the checker).
 
@@ -29,8 +31,10 @@ immediate or extended register), and calls the class whose `Covers` has it. So i
 `encodeOp`'s arms, case by case: every one of them is covered, and none twice.
 
 Kraken's `Operation` has no floating-point constructor (milestone 18 adds them), so the theorem
-needs no integer-only premise: it covers every form `encode` accepts. Milestone 20 extends it
-to the atomic and TLS forms.
+needs no integer-only premise: it covers every form `encode` accepts, the TLS forms included
+(`adrp` of `:gottprel:` and `:tlsdesc:`, `ldr` of `:gottprel_lo12:` and `:tlsdesc_lo12:`,
+`add` of `:tlsdesc_lo12:`, `:tprel_lo12_nc:` and `:tprel_hi12:`, and `blr` marked
+`.tlsdesccall`). Milestone 20 extends it to the atomic forms.
 -/
 
 @[expose] public section
@@ -41,21 +45,20 @@ open Kraken.AArch64
 open AArch64Asm.Encode
 open AArch64Asm.Decode
 open VerifiedAsm
-open VerifiedAsm.Encode (Fragment withGot)
+open VerifiedAsm.Encode (Fragment)
 
 /-- **The encoder inverse, arm by arm.** For every operation `op` that `encodeOp` accepts, the
 resolved word decodes to `normalise` of the instruction: the four class proofs, one case per
 `Operation` constructor.
 
-It holds for every arm of `encodeOp`, but for three only vacuously, because the encoder refuses
-them whatever their operands: `BLR_tlsdesc` (TLS descriptors, milestone 20) and the literal
-loads, `LDR` and `LDRSW` of a `.lit` (decision D6). Every other arm accepts some instructions,
-and the instances at the end of this file, of the `Branch`, `DataImm` and `LoadStore` class
-files, and (for `DataReg`) in `tests/A64DecodeTests.lean` instantiate it on known words. -/
-theorem encodeOp_inverse {w : RegWidth} {op : Operation w} {f : Fragment RelocKind}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8} (h : encodeOp op = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, op⟩) := by
+It holds for every arm of `encodeOp`, but for two only vacuously, because the encoder refuses them
+whatever their operands: the literal loads, `LDR` and `LDRSW` of a `.lit` (decision D6). Every other
+arm accepts some instructions, and the instances at the end of this file, of the `Branch`, `DataImm`
+and `LoadStore` class files, and (for `DataReg`) in `tests/A64DecodeTests.lean` instantiate it on
+known words. -/ theorem encodeOp_inverse {w : RegWidth} {op : Operation w} {f : Fragment RelocKind}
+    {S : SymMap} {pc : Int} {bs : List UInt8} (h : encodeOp op = .ok f)
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, op⟩) := by
   cases op with
   -- Loads and stores.
   | LDR => exact LoadStore.inverse (.LDR _ _) h hr
@@ -184,25 +187,25 @@ theorem encodeOp_inverse {w : RegWidth} {op : Operation w} {f : Fragment RelocKi
   | UDF => exact Branch.inverse (.UDF _) h hr
 
 /-- **The encode–resolve–decode inverse.** For every instruction `i` that `encode` accepts, and
-every symbol map `L`, GOT map `G` and address `pc` under which its fragment resolves, the
-decoder reads the resolved bytes (one word: `decodeBytes` refuses any other length) back as
-`normalise L G pc i`.
+every symbol map `S` (for a link, `withLink L G T I D`) and address `pc` under which its
+fragment resolves, the decoder reads the resolved bytes (one word: `decodeBytes` refuses any
+other length) back as `normalise S pc i`.
 
 This is every form `encode` accepts: Kraken's `Operation` has no floating-point constructor
-yet, so there is no integer-only premise. `BLR_tlsdesc` and the literal loads are covered only
-vacuously, since `encode` refuses them (`encodeOp_inverse`). -/
+yet, so there is no integer-only premise. The literal loads are covered only vacuously, since
+`encode` refuses them (`encodeOp_inverse`). -/
 theorem encode_resolveWith_decode {i : Instr} {f : Fragment RelocKind}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8} (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) :=
+    {S : SymMap} {pc : Int} {bs : List UInt8} (h : encode i = .ok f)
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc i) :=
   encodeOp_inverse (op := i.operation) h hr
 
 /-- The inverse for every instruction the checker accepts (`checkInstr_ok_iff`: it accepts
 only what `encode` does). -/
 theorem checkInstr_resolveWith_decode {fs : FeatureSet} {i : Instr} {f : Fragment RelocKind}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8} (h : checkInstr fs i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) :=
+    {S : SymMap} {pc : Int} {bs : List UInt8} (h : checkInstr fs i = .ok f)
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc i) :=
   encode_resolveWith_decode ((checkInstr_ok_iff fs i f).mp h).1 hr
 
 /-! ## Instances
@@ -212,23 +215,23 @@ cannot hold shows: `add x0, x1, #4095`, `smulh x0, x1, x2`, `ldr x0, [x1, #8]` a
 
 section instances
 
-variable (N : Kraken.Label → Option Int)
+variable (N : SymMap)
 
 example : decodeBytes (Elf.le 4 0x913ffc20) =
-    some (normalise N N 0 ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.int64 4095, .S0⟩)⟩) :=
+    some (normalise N 0 ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.int64 4095, .S0⟩)⟩) :=
   encode_resolveWith_decode (f := word 0x913ffc20) rfl rfl
 
 example : decodeBytes (Elf.le 4 0x9B427C20) =
-    some (normalise N N 0 ⟨.W64, .SMULH .X0 .X1 .X2⟩) :=
+    some (normalise N 0 ⟨.W64, .SMULH .X0 .X1 .X2⟩) :=
   encode_resolveWith_decode rfl rfl
 
 example : decodeBytes (Elf.le 4 0xF9400420) =
-    some (normalise N N 0 ⟨.W64, .LDR (.low (.reg .X0) .W64)
+    some (normalise N 0 ⟨.W64, .LDR (.low (.reg .X0) .W64)
       (.addr ⟨.low (.reg .X1) .W64, .imm ⟨.int64 8, none⟩⟩)⟩) :=
   checkInstr_resolveWith_decode (fs := []) rfl rfl
 
 example : decodeBytes (Elf.le 4 0xD65F03C0) =
-    some (normalise N N 0 ⟨.W64, .RET (.low (.reg .X30) .W64)⟩) :=
+    some (normalise N 0 ⟨.W64, .RET (.low (.reg .X30) .W64)⟩) :=
   checkInstr_resolveWith_decode (fs := []) rfl rfl
 
 end instances
