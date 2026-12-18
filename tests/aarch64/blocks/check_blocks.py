@@ -22,9 +22,16 @@ displacements, a fill register holding the replicated fill byte), and must:
     and declare neither sp nor NZCV clobbered (`clsp=0`, `clnzcv=0`): `clobbers`, `sp`;
   * contain only the instructions the blocks use (none of which writes NZCV): `instruction`;
   * have the form the threshold specifies, derived here from `n` and `thr` (nothing but `ret`
-    for n = 0, a loop, with its one `cbnz`, from `thr` bytes up, unrolled below), and for the
-    directed `want=` cases the addressing asked for (`setup`: an `add`/`sub` of the address,
-    `direct`: none): `form`;
+    for n = 0, a loop from `thr` bytes up, unrolled below, no branch): a loop has one `cbnz`, a
+    backward one, taken n / step - 1 times in the execution (the step: 16 bytes, or without
+    misaligned accesses at an alignment not a multiple of 8, the widest of 4, 2, 1 dividing it):
+    `form`;
+  * access each operand as Block's specification says, written out here (`moves`, `fits`,
+    `loop_step`): unrolled, the move list's sizes in order, through the operand's base at
+    displacement + offset when every move has an addressing form there, otherwise all through
+    one other (set-up) register at the moves' offsets; a loop, n / step accesses of the step
+    post-indexed by it, then the tail's moves, through one register other than the base; and for
+    the `want=` cases, direct or set up as asked: `addressing`;
   * end at its `ret`: `runaway`.
 
 With `--table`, the driver's table must list the inventory's functions in its order, each
@@ -37,6 +44,7 @@ misaligned allowed: pair P, 8-byte E, 4-byte W, 2-byte H)`; exits 1 on a failure
 written from the Arm ARM's descriptions of these instructions, independently of the generator
 and of the driver.
 """
+import math
 import re
 import sys
 
@@ -95,6 +103,40 @@ def rep8(b):
     return (b & 0xff) * 0x0101010101010101
 
 
+# The expected shape of a block, from Block's specification (AArch64Asm/Block/Code.lean's
+# docstrings), written out here: the move list, the addressing forms' ranges (the Arm ARM's
+# LDP/STP, LDR/STR (immediate, unsigned offset) and LDUR/STUR), and the loop's step.
+
+def moves(n, align, mis):
+    """[(offset, bytes)]: from offset 0, the largest of 16, 8, 4, 2, 1 bytes that fits in what
+    is left, whose natural alignment (8 for a pair) divides the offset and, without misaligned
+    accesses, the alignment."""
+    out, o = [], 0
+    while o < n:
+        for k in (16, 8, 4, 2, 1):
+            ka = 8 if k == 16 else k
+            if k <= n - o and o % ka == 0 and (mis or align % ka == 0):
+                break
+        out.append((o, k))
+        o += k
+    return out
+
+
+def fits(k, d):
+    """An access of k bytes at offset d from its base has an addressing form."""
+    if k == 16:
+        return d % 8 == 0 and -512 <= d <= 504
+    return (0 <= d < 4096 * k and d % k == 0) or -256 <= d <= 255
+
+
+def loop_step(align, mis):
+    """The bytes one loop iteration moves: a pair, unless misaligned accesses are off and the
+    alignment is not a multiple of 8; then the widest of 4, 2, 1 dividing it."""
+    if mis or align % 8 == 0:
+        return 16
+    return 4 if align % 4 == 0 else 2 if align % 2 == 0 else 1
+
+
 class Machine:
     def __init__(self, case):
         self.case = case
@@ -113,6 +155,7 @@ class Machine:
         self.wcount = {}
         self.unaligned = {16: 0, 8: 0, 4: 0, 2: 0}
         self.loops = 0
+        self.acc = []        # (store, bytes, base, offset, post-index) of each access, in order
         have = set()
         if case['kind'] == 'set' and case['fill'].startswith('reg:'):
             fr = case['fill'].split(':')[1]
@@ -274,6 +317,7 @@ class Machine:
             raise Fail('instruction', f'{mn} {ops}')
         addr = (self.reg(base) + off) & MASK
         size = elem * len(rts)
+        self.acc.append((mn in STORES, size, base, off, post))
         if mn in STORES:
             v = 0
             for k, r in enumerate(rts):
@@ -288,16 +332,58 @@ class Machine:
 
     def check_form(self, insns):
         # The expected form, from the request alone (Block's specification: no code for 0
-        # bytes, the loop from `thr` bytes up), not from the generator's lowering.
-        has_cbnz = any(mn == 'cbnz' for _, mn, _ in insns)
+        # bytes, the loop from `thr` bytes up), not from the generator's lowering. A loop has
+        # exactly one branch, a backward `cbnz`; the other forms none.
+        cbnz = [(a, ops) for a, mn, ops in insns if mn == 'cbnz']
         n, thr = int(self.case['n']), int(self.case['thr'])
-        form = 'empty' if n == 0 else 'loop' if n >= thr else 'unrolled'
-        if (form == 'loop') != has_cbnz or (form == 'empty') != (len(insns) == 1):
-            raise Fail('form', f'form {form}, {len(insns)} instructions, cbnz {has_cbnz}')
-        setup = any(mn in ('add', 'sub') for _, mn, _ in insns)
+        self.form = form = 'empty' if n == 0 else 'loop' if n >= thr else 'unrolled'
+        if (form == 'empty') != (len(insns) == 1) or len(cbnz) != (form == 'loop'):
+            raise Fail('form', f'form {form}, {len(insns)} instructions, {len(cbnz)} cbnz')
+        if cbnz:
+            t = re.match(r'^[^,]+,\s*([0-9a-f]+)\b', cbnz[0][1])
+            if not t or int(t.group(1), 16) >= cbnz[0][0]:
+                raise Fail('form', f'the loop\'s cbnz {cbnz[0][1]} is not a backward branch')
+
+    def check_shape(self):
+        """Each operand's accesses, in order, against the specification: unrolled, the moves'
+        sizes, each through the operand's base at displacement + offset when every move has an
+        addressing form there (direct), otherwise all through one other register (set up) at
+        the move's offset; a loop, n / step accesses of the step post-indexed by it, then the
+        tail's moves at their offsets, all through one register other than the base, and its
+        backward branch taken n / step - 1 times."""
+        n, al = self.n, self.align
+        if n == 0:
+            return
+        direct_all = True
+        for which in (('src', 'dst') if self.copy else ('dst',)):
+            acc = [a for a in self.acc if a[0] == (which == 'dst')]
+            base, d = self.case[which].split(':')
+            d = int(d)
+            if self.form == 'unrolled':
+                ms = moves(n, al, self.mis)
+                direct = all(fits(k, d + o) for o, k in ms)
+                direct_all = direct_all and direct
+                want = [(k, base, d + o, None) for o, k in ms] if direct else None
+                if not direct:
+                    t = acc[0][2] if acc else '?'
+                    want = [(k, t, o, None) for o, k in ms]
+            else:
+                w = loop_step(al, self.mis)
+                tail = moves(n % w, math.gcd(al, w), self.mis)
+                t = acc[0][2] if acc else '?'
+                want = [(w, t, 0, w)] * (n // w) + [(k, t, o, None) for o, k in tail]
+                if self.loops != n // w - 1:
+                    raise Fail('form', f'the loop branched back {self.loops} times, expected'
+                               f' {n // w - 1}')
+                direct = False
+            got = [a[1:] for a in acc]
+            if got != want or (not direct and want and want[0][1] == base):
+                raise Fail('addressing', f'{which} accesses {got[:4]}... ({len(got)}), expected'
+                           f' {want[:4]}... ({len(want)}) {"direct" if direct else "set up"}'
+                           f' from {base}{d:+d}')
         want = self.case.get('want')
-        if want is not None and (want == 'setup') != setup:
-            raise Fail('form', f'addressing {want} expected, base set up: {setup}')
+        if want is not None and (want == 'direct') != direct_all:
+            raise Fail('addressing', f'addressing {want} expected, direct: {direct_all}')
         if self.case['clsp'] != '0' or self.case['clnzcv'] != '0':
             raise Fail('clobbers', f'the fragment declares sp {self.case["clsp"]}, NZCV'
                        f' {self.case["clnzcv"]}')
@@ -313,6 +399,7 @@ class Machine:
             want = self.src_byte(self.S + k) if self.copy else int(self.case['byte'])
             if self.mem[a] != want:
                 raise Fail('value', f'destination byte {k} is {self.mem[a]:#x}, expected {want:#x}')
+        self.check_shape()
         clob = set() if self.case['clob'] == '-' else set(self.case['clob'].split(','))
         if self.written != clob:
             raise Fail('clobbers', f'writes {sorted(self.written)}, clobbers {sorted(clob)}')

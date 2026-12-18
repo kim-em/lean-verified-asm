@@ -25,29 +25,37 @@
 # misaligned accesses at least 100 times and sp bases, one base for both operands and register
 # fills among the random cases, and each directed family exactly: every input tuple written out
 # below from the families' specifications (sizes, alignments, operands, fills, thresholds, the
-# addressing wanted) exactly once; the driver's table must list the inventory's functions in
+# addressing wanted, the operands' placements in the arena, the scratch registers of
+# scratch-alias) exactly once; the driver's table must list the inventory's functions in
 # order, once each, BLOCKS_NCASES of them, with its values; and check_blocks.py's model of the
 # assembled instructions (objdump) must agree with every function: exact source and destination
 # footprints, values, accesses aligned for every operand address the alignment allows without
 # misaligned ones, exactly the declared clobbers and neither sp nor NZCV declared or written, the
-# form the threshold specifies, the addressing wanted; and must have seen unaligned accesses of
-# every width among the cases that allow them.
+# form the threshold specifies (a loop's one backward branch taken once per further iteration),
+# each operand's accesses (their sizes, base and offsets: direct or through a set-up register,
+# as the move list and the addressing forms' ranges specify); and must have seen unaligned
+# accesses of every width among the cases that allow them.
 #
 # Before that, each check is shown to fail: the mutants (mut/: blocks broken one way each) must
-# fail the driver's and the model's checks this script expects of each by name, those that read
+# fail the driver's and the model's checks this script expects of each by name, the model given
+# the mutants' table too (so each row the driver ran is the intended mutant), those that read
 # or write past an end faulting in the block at an address in the guard page beyond that end (a
-# misaligned access without misaligned accesses allowed is the model's alone: Linux user space
-# does not fault on it, natively or under QEMU); a run of all but the last case must pass with
+# misaligned access without misaligned accesses allowed, a loop whose branch is never taken and a
+# pair split into two direct stores past the pair's range are the model's alone: they compute
+# the right bytes, and Linux user space does not fault on a misaligned access, natively or under
+# QEMU); a run of all but the last case must pass with
 # exactly its own counts and fail the full count check; a driver whose sp is off by 8 must fail
-# its sp check; an inventory with a grid or a directed case removed must fail the coverage check;
+# its sp check; an inventory with a grid or a directed case removed, or a directed operand moved
+# off its arena end, must fail the coverage check;
 # the model must refuse an inventory without its last function, with a loop's threshold raised
 # past its size, with a direct access marked as wanting its base set up, with an alignment
 # smaller than the accesses' though every sampled address is aligned, with sp or NZCV
 # declared clobbered, and with a clobber list one register short or one too long; and a table
-# with a row repeated, the last row dropped, a count one short or a wrong alignment. Natively
-# (LXA_EXEC unset) the driver's --sigbus-selftest must see SIGBUS at a load through a misaligned
-# sp (so sp-based blocks would fault on a misaligned sp); under QEMU, which never faults on one,
-# it is skipped and the skip is printed, and the driver's explicit sp check stands in for it.
+# with a row repeated, the last row dropped, a count one short or a wrong alignment, and a
+# mutants' table with a row running another mutant. Natively (LXA_EXEC unset) the driver's
+# --sigbus-selftest must see SIGBUS at a load through a misaligned sp (so sp-based blocks would
+# fault on a misaligned sp); under QEMU, which never faults on one, it is built (as on every run)
+# but not run, the skip is printed, and the driver's explicit sp check stands in for it.
 # With LXA_A64_EXTRA_BIN, each directory must provide `as`, `ld` and `objdump` that run, and GCC
 # must resolve its `as` and `ld` there (as tests/aarch64/link-oracle.sh checks).
 set -uo pipefail
@@ -162,7 +170,7 @@ coverage() {
       if (kind == "copy" && s[1] == d[1]) gsame++
       if (get("fill") ~ /^reg:/) gfreg++
     } else {
-      got[tag " " kind " " n " " al " " get("mis") " " get("src") " " get("dst") " " get("fill") " " get("byte") " " get("thr") " " get("low") " " get("want") (tag == "data-equal" ? " " get("data") : "")]++
+      got[tag " " kind " " n " " al " " get("mis") " " get("src") " " get("dst") " " get("fill") " " get("byte") " " get("thr") " " get("low") " " get("want") " " get("srcoff") " " get("dstoff") (tag == "data-equal" ? " " get("data") : "") (tag == "scratch-alias" ? " " get("data") " " get("addr") " " get("count") : "")]++
     }
     if (tag == "sp" && s[1] != "sp" && d[1] != "sp") { print "a sp case without an sp base: " $0; err++ }
     if (tag == "same-base" && s[1] != d[1]) { print "a same-base case with two bases: " $0; err++ }
@@ -192,7 +200,7 @@ coverage() {
     want["disp"] = 12 * 24 * 2; want["loop-disp"] = 24 * 3; want["sp"] = 9 * 5 * 4
     want["same-base"] = 4 * 6 * 3 * 2; want["fill-is-base"] = 5 * 12 * 2; want["data-equal"] = 8 * 2
     want["fill"] = 4 * 17; want["aligned"] = 5 * 3 * 2; want["loop-big"] = (2 + 3) * 2
-    want["threshold"] = 4; want["scaled"] = 8; want["grid"] = 513 * 16 * 2 * draws
+    want["threshold"] = 4; want["scaled"] = 8; want["scratch-alias"] = 6; want["grid"] = 513 * 16 * 2 * draws
     for (t in want) if (tags[t] != want[t]) { printf "family %s: %d cases, expected %d\n", t, tags[t], want[t]; err++ }
     for (t in tags) if (!(t in want)) { printf "unexpected family %s (%d cases)\n", t, tags[t]; err++ }
     exit err > 0
@@ -200,60 +208,72 @@ coverage() {
   # The directed cases, written out here from the specifications of the families (A64BlockGen.lean):
   # each input tuple (family, kind, size, alignment, misaligned, operands, fill, threshold, low,
   # addressing wanted; the data registers for data-equal) exactly once.
-  function e(tag, kind, n, al, mis, src, dst, fill, byte, thr, low, want) {
-    pin[tag " " kind " " n " " al " " mis " " src " " dst " " fill " " byte " " thr " " low " " want]++ }
-  function cp(tag, n, src, dst, thr) { e(tag, "copy", n, 1, 1, src, dst, "-", 0, thr, 0, "") }
+  # Each tuple ends with the offsets so (a set: 0) and dof: each operand where its family puts
+  # it (against an end of the arena for disp, loop-disp, fill-is-base and loop-big, so its guard
+  # is next to it); data-equal and scratch-alias add their scratch registers (x).
+  function e(tag, kind, n, al, mis, src, dst, fill, byte, thr, low, want, so, dof, x) {
+    pin[tag " " kind " " n " " al " " mis " " src " " dst " " fill " " byte " " thr " " low " " want " " so " " dof (x == "" ? "" : " " x)]++ }
+  function cp(tag, n, src, dst, thr, so, dof, x) { e(tag, "copy", n, 1, 1, src, dst, "-", 0, thr, 0, "", so, dof, x) }
   function neg(v) { return v == "0" ? v : v == "-9223372036854775808" ? "9223372036854775807" : v ~ /^-/ ? substr(v, 2) : "-" v }
-  function directed(   ns, sz, nd, ds, i, j, r, rs, b, nf, fs, sh, al, de, k, t) {
+  function directed(   ns, sz, nd, ds, i, j, r, rs, b, nf, fs, sh, al, de, k, t, lo) {
     ns = split("1 2 3 4 7 8 15 16 31 33 255 512", sz, " ")
     nd = split("0 1 7 255 256 504 505 4095 4096 32760 32768 70000 -1 -256 -257 -512 -520 -4095 -4096 -70000 2147483648 -2147483648 1099511627779 -9223372036854775808", ds, " ")
     for (i = 1; i <= ns; i++) for (j = 1; j <= nd; j++) {
-      cp("disp", sz[i], "x0:" ds[j], "x1:" neg(ds[j]), 513)
-      e("disp", "set", sz[i], 1, 1, "-", "x2:" ds[j], "imm:90", 90, 513, 0, "") }
+      lo = j % 2 ? 0 : 4096 - sz[i]
+      cp("disp", sz[i], "x0:" ds[j], "x1:" neg(ds[j]), 513, lo, 2112)
+      e("disp", "set", sz[i], 1, 1, "-", "x2:" ds[j], "imm:90", 90, 513, 0, "", 0, lo) }
     for (j = 1; j <= nd; j++) {
-      cp("loop-disp", 300, "x3:" ds[j], "x4:" neg(ds[j]), 256)
-      e("loop-disp", "set", 273, 1, 1, "-", "x8:" ds[j], "zero", 0, 256, 0, "")
-      e("loop-disp", "set", 1000, 1, 1, "-", "x16:" ds[j], "reg:x15", 195, 256, 0, "") }
+      lo = j % 2
+      cp("loop-disp", 300, "x3:" ds[j], "x4:" neg(ds[j]), 256, lo ? 0 : 3796, lo ? 3796 : 0)
+      e("loop-disp", "set", 273, 1, 1, "-", "x8:" ds[j], "zero", 0, 256, 0, "", 0, lo ? 0 : 3823)
+      e("loop-disp", "set", 1000, 1, 1, "-", "x16:" ds[j], "reg:x15", 195, 256, 0, "", 0, lo ? 3096 : 0) }
     ns = split("0 1 7 16 24 129 300 512 1000", sz, " "); nd = split("0 32 -48 4080 70000", ds, " ")
     for (i = 1; i <= ns; i++) for (j = 1; j <= nd; j++) {
-      cp("sp", sz[i], "sp:" ds[j], "x1:0", 256)
-      cp("sp", sz[i], "x0:0", "sp:" ds[j], 256)
-      cp("sp", sz[i], "sp:" ds[j], "sp:" (ds[j] + 2048), 256)
-      e("sp", "set", sz[i], 1, 1, "-", "sp:" ds[j], "imm:129", 129, 256, 0, "") }
+      cp("sp", sz[i], "sp:" ds[j], "x1:0", 256, 0, 2048)
+      cp("sp", sz[i], "x0:0", "sp:" ds[j], 256, 0, 2048)
+      cp("sp", sz[i], "sp:" ds[j], "sp:" (ds[j] + 2048), 256, 0, 2048)
+      e("sp", "set", sz[i], 1, 1, "-", "sp:" ds[j], "imm:129", 129, 256, 0, "", 0, 2048) }
     split("x0 x5 x17 x28", rs, " "); ns = split("1 7 24 129 300 512", sz, " "); nd = split("0 -16 4000", ds, " ")
     for (r = 1; r <= 4; r++) for (i = 1; i <= ns; i++) for (j = 1; j <= nd; j++) {
-      cp("same-base", sz[i], rs[r] ":" ds[j], rs[r] ":" (ds[j] + 2048), 256)
-      cp("same-base", sz[i], rs[r] ":" ds[j], rs[r] ":" (ds[j] - 2048), 256) }
+      cp("same-base", sz[i], rs[r] ":" ds[j], rs[r] ":" (ds[j] + 2048), 256, 64, 2112)
+      cp("same-base", sz[i], rs[r] ":" ds[j], rs[r] ":" (ds[j] - 2048), 256, 2112, 64) }
     split("x0 x7 x9 x16 x29", rs, " ")
     ns = split("1:513 7:513 24:513 24:0 129:513 129:0 300:513 300:0 512:513 512:0 1000:0 4095:0", sh, " ")
     for (r = 1; r <= 5; r++) for (i = 1; i <= ns; i++) for (b = 0; b <= 255; b += 255) {
-      split(sh[i], t, ":")
-      e("fill-is-base", "set", t[1], 1, 1, "-", rs[r] ":" sprintf("%d", 268435456 + (i % 2 ? 0 : 4096 - t[1]) + (b == 255)), "reg:" rs[r], b, t[2], 1, "") }
+      split(sh[i], t, ":"); lo = i % 2 ? 0 : 4096 - t[1]
+      e("fill-is-base", "set", t[1], 1, 1, "-", rs[r] ":" sprintf("%d", 268435456 + lo + (b == 255)), "reg:" rs[r], b, t[2], 1, "", 0, lo) }
     ns = split("1:1:1:513 7:1:1:513 15:1:1:513 24:4:0:513 100:4:0:513 300:1:0:0 300:2:0:0 300:4:0:0", de, " ")
     for (i = 1; i <= ns; i++) { split(de[i], t, ":")
-      for (k = 0; k < 2; k++) pin["data-equal copy " t[1] " " t[2] " " t[3] " x0:0 x1:0 - 0 " t[4] " 0  " (k ? "x3,x3" : "x9,x9")]++ }
+      for (k = 0; k < 2; k++) e("data-equal", "copy", t[1], t[2], t[3], "x0:0", "x1:0", "-", 0, t[4], 0, "", 64, 2112, k ? "x3,x3" : "x9,x9") }
     nf = split("imm:0:0 imm:1:1 imm:15:15 imm:51:51 imm:85:85 imm:90:90 imm:127:127 imm:128:128 imm:129:129 imm:165:165 imm:170:170 imm:240:240 imm:254:254 imm:255:255 zero:-:0 reg:x5:150 reg:x5:0", fs, " ")
     ns = split("1 9 37 300", sz, " ")
     for (i = 1; i <= ns; i++) for (j = 1; j <= nf; j++) { split(fs[j], t, ":")
-      e("fill", "set", sz[i], 1, 1, "-", "x1:0", t[1] (t[2] == "-" ? "" : ":" t[2]), t[3], 256, 0, "") }
+      e("fill", "set", sz[i], 1, 1, "-", "x1:0", t[1] (t[2] == "-" ? "" : ":" t[2]), t[3], 256, 0, "", 0, 2112) }
     split("1 2 4 8 16", al, " "); ns = split("7 33 300", sz, " ")
     for (k = 1; k <= 5; k++) for (i = 1; i <= ns; i++) {
-      e("aligned", "copy", sz[i], al[k], 0, "x0:0", "x1:0", "-", 0, 256, 0, "")
-      e("aligned", "set", sz[i], al[k], 0, "-", "x1:0", "imm:165", 165, 256, 0, "") }
+      e("aligned", "copy", sz[i], al[k], 0, "x0:0", "x1:0", "-", 0, 256, 0, "", 64, 2112)
+      e("aligned", "set", sz[i], al[k], 0, "-", "x1:0", "imm:165", 165, 256, 0, "", 0, 2112) }
     for (k = 0; k < 2; k++) {
-      e("loop-big", "copy", 1024, 8, k, "x0:0", "x1:0", "-", 0, 256, 0, "")
-      e("loop-big", "copy", 2000, 8, k, "x0:0", "x1:0", "-", 0, 256, 0, "")
-      e("loop-big", "set", 2048, 8, k, "-", "x1:0", "imm:60", 60, 256, 0, "")
-      e("loop-big", "set", 4095, 8, k, "-", "x1:0", "imm:60", 60, 256, 0, "")
-      e("loop-big", "set", 4096, 8, k, "-", "x1:0", "imm:60", 60, 256, 0, "") }
+      e("loop-big", "copy", 1024, 8, k, "x0:0", "x1:0", "-", 0, 256, 0, "", 0, 3072)
+      e("loop-big", "copy", 2000, 8, k, "x0:0", "x1:0", "-", 0, 256, 0, "", 0, 2096)
+      e("loop-big", "set", 2048, 8, k, "-", "x1:0", "imm:60", 60, 256, 0, "", 0, 2048)
+      e("loop-big", "set", 4095, 8, k, "-", "x1:0", "imm:60", 60, 256, 0, "", 0, 0)
+      e("loop-big", "set", 4096, 8, k, "-", "x1:0", "imm:60", 60, 256, 0, "", 0, 0) }
     # The default threshold (256), on both sides: 255 bytes unrolled, 256 the loop.
     for (i = 255; i <= 256; i++) {
-      cp("threshold", i, "x0:0", "x1:0", 256)
-      e("threshold", "set", i, 1, 1, "-", "x1:0", "imm:17", 17, 256, 0, "") }
+      cp("threshold", i, "x0:0", "x1:0", 256, 64, 2112)
+      e("threshold", "set", i, 1, 1, "-", "x1:0", "imm:17", 17, 256, 0, "", 0, 2112) }
     ns = split("2:8190:direct 2:8192:setup 4:16380:direct 4:16384:setup", sz, " ")
     for (i = 1; i <= ns; i++) { split(sz[i], t, ":")
-      e("scaled", "copy", t[1], 1, 1, "x0:" t[2], "x1:" t[2], "-", 0, 513, 0, t[3])
-      e("scaled", "set", t[1], 1, 1, "-", "x2:" t[2], "imm:90", 90, 513, 0, t[3]) }
+      e("scaled", "copy", t[1], 1, 1, "x0:" t[2], "x1:" t[2], "-", 0, 513, 0, t[3], 64, 2112)
+      e("scaled", "set", t[1], 1, 1, "-", "x2:" t[2], "imm:90", 90, 513, 0, t[3], 0, 2112) }
+    # Unused scratch registers equal to a base (data, addr, count).
+    cp("scratch-alias", 7, "x0:0", "x1:0", 256, 64, 2112, "x9,x0 x11,x12 -")
+    cp("scratch-alias", 7, "x0:0", "x1:0", 256, 64, 2112, "x9,x1 x11,x12 -")
+    cp("scratch-alias", 24, "x0:0", "x1:0", 256, 64, 2112, "x9,x10 x0,x1 -")
+    cp("scratch-alias", 24, "x0:0", "x1:0", 256, 64, 2112, "x9,x10 x11,x12 x0")
+    e("scratch-alias", "set", 7, 1, 1, "-", "x2:0", "zero", 0, 256, 0, "", 0, 2112, "x2 - -")
+    e("scratch-alias", "set", 24, 1, 1, "-", "x2:0", "imm:90", 90, 256, 0, "", 0, 2112, "x9 x2 x2")
   }' "$1"
 }
 
@@ -270,10 +290,14 @@ classes() {
     sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 
+# The SIGBUS self-test's driver (no cases) is built on every run, with the flags of the real
+# one, so a cross run catches a build failure the native run would hit; it runs natively only.
+mkdir -p "$tmp/sigbus"
+probe_ok=0
+cc -fPIE -O2 -Wall -Wextra -Werror -DBLOCKS_PROBE -c -o "$tmp/sigbus/driver.o" "$dir/driver.c" &&
+  cc -pie -o "$tmp/sigbus/t" "$tmp/sigbus/driver.o" "$tmp/trampoline.o" && probe_ok=1
 if [ -z "${LXA_EXEC:-}" ]; then
-  printf '#define BLOCKS_NCASES 0\nstatic const struct blocks_case blocks_cases[1];\n' > "$tmp/empty.h"
-  mkdir -p "$tmp/sigbus" && cp "$tmp/empty.h" "$tmp/sigbus/blocks_cases.h"
-  if cc -fPIE -O2 -I"$tmp/sigbus" -o "$tmp/sigbus/t" "$dir/driver.c" "$tmp/trampoline.o" -pie; then
+  if [ $probe_ok -eq 1 ]; then
     st=0; timeout "$timeout_s" "$tmp/sigbus/t" --sigbus-selftest > "$tmp/sigbus/log" 2>&1 || st=$?
     # It must see SIGBUS, at the load through the misaligned sp.
     if [ $st -eq 0 ] && [ "$(cat "$tmp/sigbus/log")" = "sigbus self-test: ok (a load through a misaligned sp raises SIGBUS, at the load)" ]; then
@@ -285,7 +309,8 @@ if [ -z "${LXA_EXEC:-}" ]; then
     bad "the SIGBUS self-test does not build"
   fi
 else
-  echo "a64-blocks: skipped under QEMU (LXA_EXEC set): the native SIGBUS self-test of a misaligned"\
+  [ $probe_ok -eq 1 ] || bad "the SIGBUS self-test does not build"
+  echo "a64-blocks: skipped under QEMU (LXA_EXEC set): running the native SIGBUS self-test of a misaligned"\
     "sp (QEMU user mode never faults on one, step 17.0a's probe 3); the driver checks sp's"\
     "alignment at every block's entry explicitly instead"
 fi
@@ -294,11 +319,13 @@ fi
 declare -A mrun mmodel
 mrun=([drop-store]=memory [extra-store]=memory [widen]=memory [offset]=memory [over-read]=fault
   [under-read]=fault [disp-sign]=memory [value]=memory [clobber]=reg [flags]=nzcv [sp]=sp
-  [misalign]="" [skip-loop]=memory [loop-extra]=fault [set-drop]=memory [set-over]=fault)
+  [misalign]="" [skip-loop]=memory [loop-extra]=fault [dead-loop]="" [split-pair]=""
+  [set-drop]=memory [set-over]=fault)
 mmodel=([drop-store]=unwritten [extra-store]=write-outside [widen]=write-outside [offset]=twice
   [over-read]=read-outside [under-read]=read-outside [disp-sign]=read-outside [value]=value
   [clobber]=clobbers [flags]=instruction [sp]=sp [misalign]=unaligned [skip-loop]=form
-  [loop-extra]=read-outside [set-drop]=unwritten [set-over]=write-outside)
+  [loop-extra]=read-outside [dead-loop]=form [split-pair]=addressing [set-drop]=unwritten
+  [set-over]=write-outside)
 # The guard page each faulting mutant must fault in, at a pc in the block.
 declare -A mguard
 mguard=([over-read]="the high guard" [under-read]="the low guard" [loop-extra]="the high guard"
@@ -319,8 +346,12 @@ for seed in "${seeds[@]}"; do
     bad "seed $seed: the mutants are $names"
   st=0; timeout "$timeout_s" "${ex[@]}" "$out/mut/blocks_test" "$seed" > "$out/mut/run.log" 2>&1 || st=$?
   [ $st -eq 1 ] || bad "seed $seed: the mutants' driver exited $st, not 1"
-  model "$out/mut/model.log" "$out/mut/od.txt" "$out/mut/blocks.txt" && bad "seed $seed: the model passes the mutants"
-  k=0; f0=$fail
+  f0=$fail
+  # With the mutants' table, so each row the driver ran is shown to be the intended mutant.
+  model "$out/mut/model.log" --table "$out/mut/blocks_cases.h" "$out/mut/od.txt" "$out/mut/blocks.txt" &&
+    bad "seed $seed: the model passes the mutants"
+  grep -q '^MODEL FAIL - ' "$out/mut/model.log" && { bad "seed $seed: the mutants' table or inventory:"; grep '^MODEL FAIL - ' "$out/mut/model.log"; }
+  k=0
   while read -r line; do
     fn=${line%% *}; m=${line##*mutant=}
     got=$(classes "$out/mut/run.log" "$k")
@@ -377,6 +408,10 @@ for seed in "${seeds[@]}"; do
     sed "${l}d" "$inv" > "$out/shrunk.txt"
     coverage "$out/shrunk.txt" "$draws" > /dev/null && bad "seed $seed: an inventory without line $l passes the coverage check"
   done
+  # A loop-disp copy whose source is moved off the arena's end into its middle.
+  sed -E '0,/ tag=loop-disp kind=copy /s/( tag=loop-disp kind=copy .* srcoff=)[0-9]+ /\11000 /' "$inv" > "$out/moved.txt"
+  cmp -s "$inv" "$out/moved.txt" && bad "seed $seed: no loop-disp copy to move"
+  coverage "$out/moved.txt" "$draws" > /dev/null && bad "seed $seed: an inventory with a directed operand moved passes the coverage check"
   sed '$d' "$inv" > "$out/inv-short.txt"
   # A loop whose threshold is raised past its size (so unrolled is expected), and a direct
   # scaled access marked as wanting its base set up.
@@ -394,7 +429,7 @@ for seed in "${seeds[@]}"; do
   sed -E "/^$cf /s/ clob=(x[0-9]+),/ clob=/" "$inv" > "$out/inv-clob-short.txt"
   sed -E "/^$cf /s/ clob=/ clob=x29,/" "$inv" > "$out/inv-clob-long.txt"
   grep -q "^$cf .*clob=.*x29" "$inv" && sed -E "/^$cf /s/ clob=/ clob=x30,/" "$inv" > "$out/inv-clob-long.txt"
-  for t in "short inventory $(tail -n 1 "$inv" | cut -d' ' -f1)" "form form $lf" "want form $wf" "align unaligned $af" \
+  for t in "short inventory $(tail -n 1 "$inv" | cut -d' ' -f1)" "form form $lf" "want addressing $wf" "align unaligned $af" \
       "clsp clobbers $lf" "clnzcv clobbers $lf" "clob-short clobbers $cf" "clob-long clobbers $cf"; do
     set -- $t; f=$1; cls=$2; fn=$3
     model "$out/m-$f.log" --only "$fn" "$out/od.txt" "$out/inv-$f.txt"
@@ -416,6 +451,12 @@ for seed in "${seeds[@]}"; do
     [[ " $(classes "$out/t-$t.log" -) $(classes "$out/t-$t.log" "$f1") " == *" table "* ]] ||
       bad "seed $seed: the model accepts a table with $t"
   done
+  # The mutants' table with one row's function replaced by the next mutant's (both rows then
+  # run, and fail, the same block).
+  sed -E 's/^  \{mut2, /  {mut1, /' "$out/mut/blocks_cases.h" > "$out/t-mswap.h"
+  model "$out/t-mswap.log" --only mut0 --table "$out/t-mswap.h" "$out/mut/od.txt" "$out/mut/blocks.txt"
+  [[ " $(classes "$out/t-mswap.log" -) " == *" table "* ]] ||
+    bad "seed $seed: the model accepts a mutants' table with a row running another mutant"
 done
 [ $fail -eq 0 ] && echo "a64-blocks: ok"
 exit $fail

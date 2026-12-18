@@ -36,7 +36,8 @@
  * A fault is reported with where it happened: in the block or not (blocks_sizes, from the
  * generator), and whether its address is in the mapping's low guard page, its high one, or
  * neither. `blocks_test --sigbus-selftest` checks that a load through a misaligned sp raises
- * SIGBUS at that load (natively only; run.sh skips it under QEMU, saying so).
+ * SIGBUS at that load; it is built with -DBLOCKS_PROBE and no table (run.sh builds it on every
+ * run and runs it natively only, saying so under QEMU).
  */
 #include <setjmp.h>
 #include <stdarg.h>
@@ -66,10 +67,16 @@ struct blocks_case {
   const char *desc;
 };
 
+#ifdef BLOCKS_PROBE
+/* The SIGBUS self-test's build (-DBLOCKS_PROBE): no cases. */
+#define BLOCKS_NCASES 0
+static const struct blocks_case *const blocks_cases = 0;
+#else
 #include "blocks_cases.h"
 /* The generator's count is the table's length (check_blocks.py checks the rows themselves). */
 _Static_assert(sizeof blocks_cases / sizeof blocks_cases[0] == BLOCKS_NCASES,
                "BLOCKS_NCASES is not the length of blocks_cases");
+#endif
 
 #define NREGS 30
 #define SP_REG 31

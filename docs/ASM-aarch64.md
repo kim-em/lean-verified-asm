@@ -2318,8 +2318,10 @@ on x86-64, and makes every check it relies on fail on purpose first.
   equal data registers where no pair is moved; every kind of fill; aligned accesses only; large
   loops; the default threshold's two sides (255 bytes unrolled, 256 the loop); and the scaled
   halfword and word forms' last offsets and the first beyond them (8190 and 8192, 16380 and
-  16384), where the access must be direct and the base set up respectively. `run.sh` writes out
-  every directed input tuple and requires each exactly once, so no family can shrink or change
+  16384), where the access must be direct and the base set up respectively; and unused scratch
+  registers equal to an operand base (`scratch-alias`), which the constructors allow. `run.sh`
+  writes out every directed input tuple, the operands' placements included, and requires each
+  exactly once, so no family can shrink, change, or move its operands off the guard pages
   silently.
 * **The runs.** Each block is a function of its own: the fragment `Block.copy` or `Block.set`
   returns, and `ret`, checked, printed, assembled with `as --fatal-warnings` and linked `-pie`
@@ -2343,29 +2345,39 @@ on x86-64, and makes every check it relies on fail on purpose first.
   hardware under Linux nor QEMU faults on), for every operand address the alignment allows: the
   access size must divide the requested alignment and the access's offset from its operand;
   exactly the fragment's declared clobbers written, and neither `sp` nor NZCV declared or
-  written; the form the threshold specifies, derived from the size and threshold alone; and the
-  addressing the `scaled` cases want. It also checks that the driver's table lists the
+  written; the form the threshold specifies, derived from the size and threshold alone, a loop's
+  one backward branch taken once per further iteration; and each operand's accesses as Block's
+  specification gives them, written out in the model: the move list's sizes, through the
+  operand's base at the displacement plus the offset when every move has an addressing form
+  there and through one set-up register otherwise, or the loop's post-indexed steps and its
+  tail, so every displacement boundary checks the form chosen (and the `scaled` cases the one
+  they want). It also checks that the driver's table lists the
   inventory's functions in order, once each, with their values and the right count, and that
   unaligned pair, 8-, 4- and 2-byte accesses all occurred.
-* **The checks fail when they should.** Sixteen mutants (a dropped, extra, widened or moved
+* **The checks fail when they should.** Eighteen mutants (a dropped, extra, widened or moved
   store, an over- or under-read against a guard page, a displacement of the wrong sign, a wrong
   fill, an unlisted clobber, a flag write, an `sp` write, a misaligned access, a missing
-  `cbnz`, an extra iteration, and two broken sets) must each fail the driver's check and the
-  model's check `run.sh` names for it. The four that read or write past an end must fault in
-  the block, at an address in the guard page beyond that end. The misaligned mutant is the one
-  exception: only the model can catch it, since neither Linux on hardware nor QEMU faults on a
-  misaligned access, so the driver must report nothing for it. A run of all but the last case
+  `cbnz`, an extra iteration, a loop unrolled with a `cbnz` never taken, a pair past `stp`'s
+  range split into two direct stores, and two broken sets) must each fail the driver's check
+  and the model's check `run.sh` names for it; the model is given the mutants' table too, so
+  each row the driver ran is the intended mutant. The four that read or write past an end must
+  fault in the block, at an address in the guard page beyond that end. Three are the
+  exception: the misaligned access, the dead loop and the split pair compute the right bytes,
+  and neither Linux on hardware nor QEMU faults on a misaligned access, so only the model can
+  catch them and the driver must report nothing for them. A run of all but the last case
   must pass with exactly its own counts and fail the full count; an `sp` off by 8 must fail the
-  `sp` check; an inventory without a grid or a directed case must fail the coverage check; the
+  `sp` check; an inventory without a grid or a directed case, or with a directed operand moved
+  off its arena end, must fail the coverage check; the
   model must refuse an inventory without a function, with a loop's threshold raised past its
   size, with a direct access marked as wanting a set-up base, with an alignment smaller than
   its accesses' (every sampled address aligned), with `sp` or NZCV declared
   clobbered, or with a clobber list one register short or long; and it must refuse a table with
-  a row repeated, a row dropped, a short count or a wrong alignment.
+  a row repeated, a row dropped, a short count or a wrong alignment, and a mutants' table with a
+  row running another mutant.
 
 Natively, the driver first checks that a load through a misaligned `sp` raises SIGBUS, at that
-load; under
-QEMU, which never faults on one, the script skips that and says so. The misaligned accesses of
+load. Under QEMU, which never faults on one, the script builds that probe (on every run, so a
+cross run catches a build failure) but skips running it, and says so. The misaligned accesses of
 the blocks run on real hardware only in the hosted arm job (step 19.0's open question 2).
 
 ## Frames on AArch64

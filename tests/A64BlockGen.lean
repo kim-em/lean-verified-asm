@@ -40,7 +40,8 @@ destination base (`fill-is-base`, in the driver's low arena at a fixed address, 
 equal data registers when no pair is moved (`data-equal`), every kind of fill (`fill`), aligned
 accesses only (`aligned`), large loops (`loop-big`), the default threshold's two sides
 (`threshold`), and the scaled halfword and word forms' last offsets and the first beyond them
-(`scaled`, with the addressing each must use, `want=`). `run.sh` pins every directed input tuple.
+(`scaled`, with the addressing each must use, `want=`), and unused scratch registers equal to an
+operand base (`scratch-alias`). `run.sh` pins every directed input tuple, placements included.
 
 Registers are `x0`–`x29` (the driver sets them all; `x30` holds the return address), numbered as
 in the driver; `sp` is 31.
@@ -115,8 +116,9 @@ structure Case where
   tag : String
   /-- A mutant's name and its code (the mutants only). -/
   mutant : Option (String × Code) := none
-  /-- What `check_blocks.py` must see of the addressing: `direct` (no instruction sets up a
-  base) or `setup` (the `scaled` family only). -/
+  /-- The addressing `check_blocks.py` must see, besides what it derives itself: `direct` (every
+  access through the operand's base) or `setup` (through a set-up register); the `scaled` family
+  only. -/
   want : String := ""
   deriving Inhabited
 
@@ -438,10 +440,28 @@ def scaledFamily : List Case :=
           n, dst := x .X2 d, fill := .imm 0x5a, addr := some .X11
           loopThreshold := maxUnrolled + 1 } 2112 0x5a with want }]
 
+/-- Scratch registers the block does not use, equal to an operand base (allowed: only the
+scratch registers used are checked against the bases): the second data register of a copy that
+moves no pair, as the source or the destination base; the address scratch registers of a direct
+unrolled copy, as both bases; the count of an unrolled copy, as the source base; the data
+register of a zero set and the address register of a direct set, as the destination base. -/
+def scratchAliasFamily : List Case :=
+  [copyCase "scratch-alias" {
+      n := 7, src := x .X0, dst := x .X1, data := (.X9, .X0), addr := some (.X11, .X12) } 64 2112,
+   copyCase "scratch-alias" {
+      n := 7, src := x .X0, dst := x .X1, data := (.X9, .X1), addr := some (.X11, .X12) } 64 2112,
+   copyCase "scratch-alias" {
+      n := 24, src := x .X0, dst := x .X1, addr := some (.X0, .X1) } 64 2112,
+   copyCase "scratch-alias" {
+      n := 24, src := x .X0, dst := x .X1, addr := some (.X11, .X12), count := some .X0 } 64 2112,
+   setCase "scratch-alias" { n := 7, dst := x .X2, fill := .zero, data := .X2 } 2112 0,
+   setCase "scratch-alias" {
+      n := 24, dst := x .X2, fill := .imm 0x5a, addr := some .X2, count := some .X2 } 2112 0x5a]
+
 def directed : List Case :=
   dispFamily ++ loopDispFamily ++ spFamily ++ sameBaseFamily ++ fillIsBaseFamily ++
     dataEqualFamily ++ fillFamily ++ alignedFamily ++ loopBigFamily ++ thresholdFamily ++
-    scaledFamily
+    scaledFamily ++ scratchAliasFamily
 
 /-! ## The mutants
 
@@ -471,6 +491,12 @@ def mutants : List Case :=
   let st300 : SetArgs := {
     n := 300, dst := x .X1, fill := .zero, addr := some .X11,
     count := some .X12, loopThreshold := 0, loopLabel := ".Lloop" }
+  let st256 : SetArgs := {
+    n := 256, dst := x .X1, fill := .imm 0x11, addr := some .X11, count := some .X12,
+    loopLabel := ".Lloop" }
+  let sp512 : SetArgs := {
+    n := 16, dst := x .X2 512, fill := .imm 0x5a, addr := some .X11,
+    loopThreshold := maxUnrolled + 1 }
   [ mutCopy "drop-store" cp37 64 2112 (·.dropLast),
     mutCopy "extra-store" cp37 64 2112 (· ++ [store .b1 (x .X1) 37 (.reg .X9) (.reg .X9)]),
     mutCopy "widen" cp37 64 2112 (·.dropLast ++ [store .b2 (x .X1) 36 (.reg .X9) (.reg .X9)]),
@@ -492,6 +518,16 @@ def mutants : List Case :=
     mutCopy "loop-extra" loop300 (arena - 300) 64 (fun c =>
       (setup (x .X0) .X11 ++ setup (x .X1) .X12) ++ movInto .X13 19 ++
         c.drop (setup (x .X0) .X11 ++ setup (x .X1) .X12 ++ movInto .X13 18).length),
+    -- A 256-byte set, which the default threshold makes a loop, unrolled, with a backward
+    -- `cbnz xzr` that is never taken.
+    mutSet "dead-loop" st256 2112 0x11 (fun _ =>
+      [.label ".Lloop"] ++ ({ st256 with loopThreshold := maxUnrolled + 1 } : SetArgs).prog ++
+        [Emit.ins (.CBNZ (.low .XZR .W64) (.label ".Lloop"))]),
+    -- A 16-byte set at `x2 + 512`, the first pair offset beyond `stp`'s 504, as two direct
+    -- 8-byte stores instead of the base set up and one `stp`.
+    mutSet "split-pair" sp512 2112 0x5a (fun _ =>
+      movInto .X9 (rep8 0x5a).toNat ++
+        [store .b8 (x .X2 512) 0 (.reg .X9) (.reg .X9), store .b8 (x .X2 512) 8 (.reg .X9) (.reg .X9)]),
     mutSet "set-drop" st300 2112 0 (·.dropLast),
     mutSet "set-over" st37 (arena - 37) 0x5a (· ++ [store .b1 (x .X1) 37 (.reg .X9) (.reg .X9)]) ]
 
@@ -544,7 +580,11 @@ def bit (b : Bool) : Nat := if b then 1 else 0
 not recorded: `check_blocks.py` derives it from `n` and `thr` (the threshold's specification:
 the loop from `thr` bytes up, nothing for 0 bytes). -/
 def Case.line (c : Case) (fn : String) (f : Fragment) : String :=
+  let (addr, count) := match c.op with
+    | .copy a => (a.addr.map (fun (s, d) => s!"{regName s},{regName d}"), a.count)
+    | .set a => (a.addr.map regName, a.count)
   let common := s!"thr={c.threshold} srcoff={c.srcOff} dstoff={c.dstOff} " ++
+    s!"addr={addr.getD "-"} count={(count.map regName).getD "-"} " ++
     s!"clob={regsText f.clobbers.xregs} clsp={bit f.clobbers.sp} " ++
     s!"clnzcv={bit f.clobbers.nzcv} low={bit c.low}" ++
     (if c.want.isEmpty then "" else s!" want={c.want}")
