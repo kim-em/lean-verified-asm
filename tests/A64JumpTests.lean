@@ -23,7 +23,8 @@ import A64JumpSample
 * runs in Kraken's executable semantics (`Program.fakeLayout`): every index in and out of bounds,
   for tables of several sizes, both bound forms and several register pairs, reaches the indexed
   case (or the default), with memory and every register outside the clobbers (NZCV too, for the
-  unchecked dispatch) unchanged. The harness against C `switch` statements is step 19.8's.
+  unchecked dispatch) unchanged. The harness against C `switch` statements is
+  `tests/aarch64/jump-harness.sh`.
 -/
 
 open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Jump A64JumpSample

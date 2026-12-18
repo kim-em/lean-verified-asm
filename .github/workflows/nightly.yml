@@ -90,6 +90,13 @@ jobs:
           PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
             tests/aarch64/calls-harness.sh long $(seq $((${{ github.run_number }} * 5)) $((${{ github.run_number }} * 5 + 4)))
 
+      - name: AArch64 jump-table harness (long, Ubuntu's AArch64 cross toolchain, under QEMU)
+        # 300 random switches, seed = run number, with the cross tools installed above; the arm
+        # job runs the quick mode natively on every push.
+        run: |
+          d=$RUNNER_TEMP/aarch64-cross
+          PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+            tests/aarch64/jump-harness.sh long ${{ github.run_number }}
       - name: AArch64 builtins and select harness (long, Ubuntu's AArch64 cross toolchain, under QEMU)
         # 3000 random cases, seed = run number, with the cross tools installed above; the arm job
         # runs the quick mode natively on every push. Under QEMU the native SIGBUS self-test is

@@ -3208,6 +3208,43 @@ slot's `R_AARCH64_PREL32` relocation in the assembled `jumps` programs (`NAME.sl
 must exist and be nonempty for each), late slots past the end of `.text` among them, with every
 given `as`.
 
+**The jump-table harness** (`tests/aarch64/jump-harness.sh`, step 19.8; generator
+`tests/A64JumpHarness.lean`) links the switches with C and runs them. Its directed switches (one
+case; holes first and last; index or scratch `x0`, `x16`–`x18`; tables of 4095, 4096, 65535,
+65536 and 65537 entries, so every form of the bounds check; unchecked tables) and random ones
+are leaf `Frame.function`s around `Jump.tableCheckedPart` or `Jump.tablePart`, declared and
+accepted by `check` under all three code models, with `Bti.off` and `Bti.on`. They are linked
+`-no-pie`, `-pie -z text` and in a `-shared -z text` library called from a PIE, and every call
+(every index in range; for a checked switch also negative indices, 64-bit indices whose low 32
+bits are in range, and random ones) is compared with GCC's compilation of the same switch as a C
+`switch` statement, with every register outside the declared clobbers (and `x0`, the result),
+`x30`, `sp`, `d8`–`d15` and, for `Jump.table`, NZCV unchanged. The inputs are checked as the
+callee is entered with them: the trampoline records `x0` from the one load that passes it, and
+reads NZCV back after setting it. Each checked switch's indices in range must appear once each,
+and its indices out of range must be exactly the fixed list followed by 16 distinct random
+others, none of them fixed. Each unchecked switch must run all 16 n of its (index, NZCV) pairs.
+The mutants' inputs are checked the same way before their failure lists are compared. Random
+switches must meet diversity minimums: both kinds, every index register, long tables of both
+kinds, and holes first and last. `jump_check.py` reads
+every table entry of each linked output from the ELF itself. Each table's length comes from its
+end label `.LJTE<k>`, and each entry's target must be the label of its own case, or of the
+default for a hole, as given by the generator's case map (`cases.txt`). `objdump` must decode
+an instruction at every target (a `.word` or `.inst` line is data, not an instruction), and under `Bti.on` that instruction must be `bti j` by both a
+hand-written bit check and `objdump`. No output has `TEXTREL`. No relocation the loader applies
+writes a table: `DT_RELA`, `DT_REL`, `DT_JMPREL` and `DT_RELR` (its bitmaps decoded) are all read
+through `PT_DYNAMIC`, as are the relocation sections, and
+formats the checker cannot read fail (`ld` resolves the `PREL32` words). A static link places
+one table entry exactly at `2^31 - 4` and, in another, `-2^31`. Both link and run, and 4 bytes
+further `ld` refuses each with exactly one diagnostic, `relocation truncated to fit:
+R_AARCH64_PREL32`, at that entry. Only recognised trace lines are dropped before that comparison. Mutants show that each check fails when it should, each
+failing at exactly its expected indices: an entry swapped, the bound one short, `b.hs` to a
+case, a wrong value, a write outside the clobbers, NZCV written by `Jump.table`, `sp` moved and
+`d9` written. Self-tests do the same for the harness's own checks: entries swapped or moved, a
+short inventory, data at a target, a relocation moved onto a table (one reachable only through
+a `DT_RELR` bitmap bit and `PT_DYNAMIC`), edited inputs, collapsed random switches, and an
+indented diagnostic or three overflows where one overflow is expected. BTI is not enforced (QEMU, and no BTI property note): that is
+milestone 21's.
+
 ## The feasibility theorems
 
 Milestone 14 proved three AArch64 feasibility theorems of PLAN.md, *Proofs*, against Kraken's
