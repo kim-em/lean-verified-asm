@@ -378,6 +378,12 @@ example : (x64jump.prog.length, x64jump.data.length, x64jump.landingPads) =
     (4, 1, [".Lc0", ".Lc1"]) := by decide
 example : (X86Asm.Jump.tableChecked .rel .notrack ".LJT" ".Ld" [".Lc0"]
     { idx := .rax, tmp := .rcx }).landingPads = [] := rfl
+-- `tableChecked`'s bounds check: `cmpq $1, %rax; jae .Ld` before the dispatch, with `.Ld` among
+-- its references.
+example : ((X86Asm.Jump.tableChecked .rel .notrack ".LJT" ".Ld" [".Lc0"]
+      { idx := .rax, tmp := .rcx }).prog.take 2, (X86Asm.Jump.tableChecked .rel .notrack ".LJT"
+      ".Ld" [".Lc0"] { idx := .rax, tmp := .rcx }).externs) =
+    (X86Asm.Jump.checkCode .rax 1 ".Ld", [".Ld", ".LJT", ".Lc0"]) := by decide
 -- `Jump.table_jumps`, applied: from an index in bounds, four more premises (the labels resolved,
 -- the entries' and the dispatch's encodability, and the table's image), then the run to the case.
 example (Rs : SymbolResolver) (form : X86Asm.Jump.Form) (cet : X86Asm.Jump.Cet) (jt : Kraken.Label)
@@ -410,6 +416,9 @@ example : (X86Asm.Select.gpr .z .w64 .rax .rbx).prog.length = 1 := rfl
 example (l : Kraken.WellFormedLayout (X86Asm.Select.gpr .z .w32 .rax .rbx).prog) (s s' : MachineData) :
     (X86Asm.Select.gpr .z .w32 .rax .rbx).post l () s s' =
       X86Asm.Builtin.Result .w32 .rax (X86Asm.Select.gprValue .z .w32 .rax .rbx s) s s' := rfl
+-- `Builtin.Result` unfolds: the destination holds the value merged into its old bits.
+example (v : BitVec 16) (s s' : MachineData) (h : X86Asm.Builtin.Result .w16 .rax v s s') :
+    s'.regs.get64 .rax = X86Asm.mergeLow .W16 (s.regs.get64 .rax) v := h.1
 
 /-! ### AArch64 -/
 
@@ -444,6 +453,13 @@ example : (a64jump.prog.length, a64jump.data.length, a64jump.landingPads) =
     (5, 1, [".Lc0", ".Lc1"]) := by decide
 example : (AArch64Asm.Jump.tableChecked .off ".LJT" ".Ld" [".Lc0"]
     { idx := .X0, tmp := .X1 }).landingPads = [] := rfl
+-- `tableChecked`'s bounds check: `cmp x0, #1; b.hs .Ld` before the dispatch, with `.Ld` among
+-- its references.
+example : ((AArch64Asm.Jump.tableChecked .off ".LJT" ".Ld" [".Lc0"]
+      { idx := .X0, tmp := .X1 }).prog.take 2, (AArch64Asm.Jump.tableChecked .off ".LJT" ".Ld"
+      [".Lc0"] { idx := .X0, tmp := .X1 }).externs) =
+    (AArch64Asm.Jump.checkCode { idx := .X0, tmp := .X1 } 1 ".Ld", [".Ld", ".LJT", ".Lc0"]) := by
+  decide
 example (Rs : Kraken.AArch64.SymbolResolver) (bti : AArch64Asm.Jump.Bti) (jt : Kraken.Label)
     (cases : List Kraken.Label) (r : AArch64Asm.Jump.Regs) (pfx rest : AArch64Asm.Code)
     [Kraken.WellFormedLayout (pfx ++ ((AArch64Asm.Jump.table bti jt cases r).prog ++ rest))]

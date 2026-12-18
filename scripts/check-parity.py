@@ -163,6 +163,7 @@ def check(rows, decls):
     what its umbrella exports (`query`). A core row's name must be exported by both."""
     errs = []
     seen = set()
+    resolved = {}  # (arch, declaration) -> the first row that checks it
     for r in rows:
         where = f"{r.name} (line {r.line})"
         if r.name in seen:
@@ -197,6 +198,12 @@ def check(rows, decls):
                                     f"architecture-specific (`only ARCH: REASON`)")
             arches = [a for a in ARCHS if a in r.modules]
             mods = r.modules
+        # Each declaration is checked by one row only: a `name@ARCH` line must not point a row
+        # at another row's declaration (which would leave its own unchecked).
+        for a in arches:
+            first = resolved.setdefault((a, names[a]), where)
+            if first != where:
+                errs.append(f"{where}: {names[a]} is already checked by the row {first}")
         # Existence (in the umbrella's exports) and the declaring module.
         actual = {}
         for a in arches:
@@ -261,6 +268,8 @@ def mutations(lines):
     sub("a stale difference", r"^(== Frame\.function\n)", r"\1differs: none\n")
     sub("a per-architecture name wrong", r"^name@aarch64 Terminal$", "name@aarch64 Builtin.Terminal")
     sub("a per-architecture name removed", r"^name@aarch64 Terminal\n", "")
+    sub("a per-architecture name pointing at another row's declaration",
+        r"^(== Builtin\.clz\nx86_64 .*\naarch64 .*\n)", r"\1name@aarch64 Builtin.ctz\n")
     return out
 
 

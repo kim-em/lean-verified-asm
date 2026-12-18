@@ -393,7 +393,7 @@ ctor@aarch64 reg (r : Kraken.XReg) : Block.Fill
 == Block.CopyArgs
 x86_64   X86Asm.Block.Code
 aarch64  AArch64Asm.Block.Code
-differs: the forms' registers and thresholds: x86-64 has one `scratch` register (the unrolled form) and a `repThreshold`, from which it uses `rep movs` through `%rsi`, `%rdi` and `%rcx`; AArch64 has no rep threshold, but a `loopThreshold` from which it uses a counted loop (`ldp`/`stp` pairs, or naturally aligned single accesses when `misaligned` is off and `align` is not a multiple of 8), labelled `loopLabel`; a `data` pair (the first register for every move, the second for pairs); and the optional `addr` pair (the loop's pointers, and a base whose displacement no addressing form reaches) and `count` (the loop's counter). `Addr` and the registers are each architecture's
+differs: the forms' registers and thresholds: x86-64 has one `scratch` register (the unrolled form) and a `repThreshold`, from which it uses `rep movs` through `%rsi`, `%rdi` and `%rcx`; AArch64 has no rep threshold, but a `loopThreshold` from which it uses a counted loop (`ldp`/`stp` pairs, or naturally aligned single accesses when `misaligned` is off and `align` is not a multiple of 8), labelled `loopLabel`; a `data` pair (the first register for every move, the second for pairs); and the optional `addr` pair (the loop's pointers, and an operand's base set up when, for some move, the displacement plus the move's offset fits no addressing form) and `count` (the loop's counter). `Addr` and the registers are each architecture's
 type@x86_64 : Type
 ctor@x86_64 mk (n align : Nat) (src dst : Block.Addr) (scratch : Kraken.Reg64) (repThreshold : Nat) (misaligned : Bool) : Block.CopyArgs
 type@aarch64 : Type
@@ -541,7 +541,7 @@ type@aarch64 (w : OpWidth) (dst src : Kraken.XReg) : Verified Unit
 == Builtin.ctz
 x86_64   X86Asm.Builtin.Spec
 aarch64  AArch64Asm.Builtin.Spec
-differs: x86-64's takes the `bmi1` feature (`tzcnt`, else `bsf` and `cmovz` through `tmp`), and can fail; AArch64's is `rbit` then `clz`, with no feature or scratch
+differs: x86-64's takes the `bmi1` feature (`tzcnt`, else `bsf` and `cmovz` through `tmp`), and can fail; AArch64's is `rbit` then `clz`, at 16 bits after an `orr` of `0x10000` into the source (so a zero halfword gives 16 whatever the upper bits), with no feature or scratch
 type@x86_64 (bmi1 : Bool) (w : OpWidth) (dst src tmp : Kraken.Reg64) : Except String (Verified Unit)
 type@aarch64 (w : OpWidth) (dst src : Kraken.XReg) : Verified Unit
 
