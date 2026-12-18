@@ -15,21 +15,28 @@ import all Kraken.Mem
 
 Milestone 19, step 19.15: `callRule_correct : ∀ cfg, cfg.record → CallRule cfg`, the call rule
 of `AArch64Asm.Frame.Spec` for the call `CodeModel.call` emits, as linked, from the body of a
-frame with a record. `CallRule`'s statement is proved as 17.5 stated it.
+frame with a record, as decision 29 strengthened it: the callee stays out of the caller's code
+`Own` at the caller's `sp` (`StaysOut`), and the rule concludes that every state of the call
+there is the return or one of the call sequence's own (`CallStaysOut`). `CallRule.cells` is the
+rule as 17.5 stated it, `Own := fun _ => False`. `bodyInv_of_staysOut` is the generic route from
+the rule's conclusion to `FunctionContract`'s `BodyInv`, for any body.
 
-The proof has two phases, each an `Always (UnwindCells cfg ra t)` run under
+The proof has two phases, each an `Always` run keeping the unwind cells under
 `gstepUntil alignedMachine SpAligned X Halt`, `Halt` being the return to the continuation or the
 enclosing run's `Stop`:
 * **the call sequence**, from the call-site state to the continuation (skipped) or the callee's
-  entry, is `callSeq_always` (`AArch64Asm.Link.Aligned`), with the caller's unwind cells as the
-  invariant. They are a property of memory (`unwindCells_of_dmem`) and hold at the call site
-  (`FrameInvS.unwindCells`); the veneer keeps them by `CallRule`'s `AlignedVeneerAvoiding`
-  premise, and `Frame.halt_not_mem_callAddrs` keeps `Halt` off the call's own instructions. The
+  entry, is `callSeq_always` (`AArch64Asm.Link.Aligned`), with the caller's unwind cells and
+  `CallStaysOut` as the invariant. The cells are a property of memory (`unwindCells_of_dmem`)
+  and hold at the call site (`FrameInvS.unwindCells`); `CallStaysOut` holds at the call
+  sequence's own states by definition, at the skipped call's continuation (a return), and at the
+  callee's entry from the callee's contract (`Always.init`); the veneer keeps both by
+  `CallRule`'s `AlignedVeneerAvoiding` premise (`AlignedVeneerAvoiding.mono`), and `Frame.halt_not_mem_callAddrs` keeps `Halt` off the call's own instructions. The
   call site's memory is `CallReady` with the frame as part of its rest (`callReady_frame`). A
   skipped call changes only `x16`, so `sp` is still `B` and the continuation is a `Returned`
   state; a taken call reaches `Called` with `CallRule`'s `Reach`.
 * **the callee**, from that entry, is `CallRule`'s `CalleeContract`, applied to the entry the call
-  actually reached, with the caller's unwind cells as its `Keep`: its result facts `Mres t'` are
+  actually reached, with the caller's unwind cells as its `Keep` and its `StaysOut` as the
+  second phase's: its result facts `Mres t'` are
   those of the callee's entry `t'`, the state the first phase ends in.
 
 Between the two are the frame's memory and registers:
@@ -246,19 +253,46 @@ Some of `CallRule`'s premises are requirements of the contract, not dependencies
   zero-step return (`Called.not_returned`), so a `CalleeContract` cannot be met by the empty run
   at the entry; the proof passes the callee's contract through, so it does not use it. -/
 theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRule cfg := by
-  intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Pre
-    Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach _ hlen hPre h4 _hnull
+  intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own
+    Pre Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach _ hlen hPre h4 _hnull
     _hval halign hne hStop hbr hgot hcallee s hs
   have hF := hPre s hs
   have hsa := hF.sp_aligned
   have hmem : s.dmem =⋆ LinkModel.CallReady acc slot a
       (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) :=
     callReady_frame hF.2.2.2.2.2.2
+  let I : MachineState → Prop := fun u =>
+    UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a ret B s u
+  have hcells : ∀ u : MachineData, u.dmem = s.dmem → UnwindCells cfg ra t u :=
+    fun u hu => unwindCells_of_dmem hF.unwindCells hu
+  -- The callee's entry stays out: the callee's contract holds there, and its first state is in
+  -- its invariant.
+  have hentry : ¬skipped → ∀ st : MachineState, Called a ret s st → Reach s st.data → I st := by
+    intro hsk ⟨std, pc⟩ hcall hreach
+    have hpc : pc = a := hcall.1
+    subst hpc
+    have hk := hcall.2.2.2
+    have hargs := FrameInvS.callArgs hlen hF hk hcall.2.2.1
+    have h0 := (hcallee hsk s hs std hcall hreach hargs).init
+    exact ⟨hcells _ hk.2.2.2.2, fun hsp hown => .inl (h0.2 hsp hown)⟩
   have hseq := callSeq_always M cm nullable sym skip off before rest a slot
-    (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) (UnwindCells cfg ra t) Halt
+    (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) I Halt
     (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) s h4
-    halign hgot (Frame.halt_not_mem_callAddrs hStop B) (fun hb => (hbr hb).2)
-    (fun _ => ⟨s, hs, rfl⟩) hmem (fun u hu => unwindCells_of_dmem hF.unwindCells hu) hsa
+    halign hgot (Frame.halt_not_mem_callAddrs hStop B)
+    (fun hb => (hbr hb).2.mono fun st h => by
+      rcases h with h | h
+      · exact .inl h
+      · by_cases hc : UnwindCells cfg ra t st.data
+        · refine .inr (.inr (Classical.byContradiction fun hn => h ⟨hc, fun hsp hown => ?_⟩))
+          exact absurd ⟨hsp, hown⟩ hn
+        · exact .inr (.inl hc))
+    (fun _ => ⟨s, hs, rfl⟩) hmem
+    (fun u hu => ⟨hcells _ hu.keeps.1.2.2.2.2, fun _ _ => .inr hu⟩)
+    (fun _ => ⟨hcells _ rfl, fun _ _ => .inl ⟨rfl, by
+      show (s.regs.setXReg .X16 0).SP.toBitVec = B
+      rw [SP_setXReg]
+      exact hF.2.2.1⟩⟩)
+    (fun hsk st hc hr => hentry hsk st hc hr) hsa
   refine eventually_weaken _ _ _ _ ?_ hseq
   rintro ⟨std, pc⟩ ⟨hIst, hsa', hst⟩
   refine ⟨hIst, ?_⟩
@@ -286,5 +320,134 @@ theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRu
     refine eventually_weaken _ _ _ _ ?_ (hcallee hsk s hs std hcall hreach hargs)
     rintro u ⟨hIu, hret, hsau, hra, hmres⟩
     exact ⟨hIu, hret, hsau, FrameInvS.of_retArgs hrec hlen hF hk hra, hmres⟩
+
+/-! ## The body's invariant over a call -/
+
+/-- **`BodyInv` at every state of a call**, for any body: a run that keeps the caller's unwind
+cells and stays out of the body (`inBody`) at the body's `sp` `B`, except at the return to `ret`
+and at states `Q` where the body's prover knows `BodyInv` (`hQ`), is a run that keeps `BodyInv`,
+given `BodyInv` from its end on (`hk`, the rest of the body's run). The run stops at `Halt`, which
+includes the return and the body's own stop `Stop`, so it is a run of the body's `gstepUntil …
+Stop`. Each phase of `CallRule`'s conclusion is such a run, with `Own := inBody`: the first, the
+call sequence and the veneer, with `Q` the call sequence's own states (`CallSeqState`, at which
+`BodyInv` follows from the call site's: `CallSeqState.keeps`); the second, the callee's, with no
+`Q` (`StaysOut`). -/
+theorem bodyInv_of_staysOut {cfg : FrameConfig} {ra : Int64} {t : MachineData} {X : Executable}
+    {inBody ValidEntry : Int64 → Prop} {Targets : Int64 → Int64 → Prop}
+    {J Q Halt Stop : MachineState → Prop} {ret : Int64} {post post' : MachineState → Prop}
+    {init : MachineState}
+    (h : Always J (gstepUntil alignedMachine SpAligned X Halt) post init)
+    (hJ : ∀ u, J u → UnwindCells cfg ra t u.data ∧
+      (u.data.regs.SP.toBitVec = (geometry cfg).bodySp t.regs.SP.toBitVec → inBody u.pc →
+        Returned ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u ∨ Q u))
+    (hRet : ∀ u, Returned ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u → Halt u)
+    (hStop : ∀ u, Stop u → Halt u)
+    (hQ : ∀ u, UnwindCells cfg ra t u.data → Q u →
+      BodyInv cfg ra t X inBody ValidEntry Targets u)
+    (hk : ∀ u, J u → post u →
+      Always (BodyInv cfg ra t X inBody ValidEntry Targets)
+        (gstepUntil alignedMachine SpAligned X Stop) post' u) :
+    Always (BodyInv cfg ra t X inBody ValidEntry Targets)
+      (gstepUntil alignedMachine SpAligned X Stop) post' init := by
+  induction h with
+  | done u hp => exact hk u hp.1 hp.2
+  | step u mid hs _ ih =>
+    obtain ⟨hj, hnH, hg⟩ := hs
+    refine .step u mid ⟨?_, fun hs => hnH (hStop u hs), hg⟩ ih
+    intro hin hsp
+    rcases (hJ u hj).2 hsp hin with hr | hq
+    · exact absurd (hRet u hr) hnH
+    · exact hQ u (hJ u hj).1 hq hin hsp
+
+/-- **`StaysOut` gives `bodyInv_of_staysOut`'s premise**, with no `Q`: the callee's phase. -/
+theorem staysOut_cells {cfg : FrameConfig} {ra : Int64} {t : MachineData}
+    {inBody : Int64 → Prop} {ret : Int64} {u : MachineState}
+    (h : UnwindCells cfg ra t u.data ∧
+      StaysOut inBody ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u) :
+    UnwindCells cfg ra t u.data ∧
+      (u.data.regs.SP.toBitVec = (geometry cfg).bodySp t.regs.SP.toBitVec → inBody u.pc →
+        Returned ret ((geometry cfg).bodySp t.regs.SP.toBitVec) u ∨ False) :=
+  ⟨h.1, fun hsp hin => .inl (h.2 hsp hin)⟩
+
+/-! ## Without the caller's own code -/
+
+/-- **`CallRule` without `Own`** (`Own := fun _ => False`): the rule as 17.5 stated it, before the
+callee had to stay out of the caller's code. Every callee and veneer stays out of no code, so the
+callee's contract is the one with the unwind cells alone, the veneer avoids `Halt` and the states
+without the cells, and the conclusion keeps the unwind cells at every state. -/
+theorem CallRule.cells {cfg : FrameConfig} (h : CallRule cfg) :
+  ∀ (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
+    (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
+    (M : LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
+    (T : Kraken.Label → Int → Int → Option Int)
+    (e : Nat) (args : List UInt8) (L L' R₀ R₀' : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+    (Stop : MachineState → Prop) (Pre : MachineData → Prop)
+    (Mres : MachineData → MachineData → Prop),
+    let U := callUnit before cm nullable sym skip off rest
+    let X := Executable.withResolver U.toExecutable M.resolver
+    let P := U.toExecutable.addrOf before.length
+    let ret := P + callBytes cm nullable
+    let acc := CodeModel.callAccess cm nullable
+    let g := geometry cfg
+    let E := t.regs.SP.toBitVec
+    let B := g.bodySp E
+    let base := g.bodyAddr E
+    let outRest := Owned (g.out - args.length) (base + .ofNat 64 args.length)
+    let R := LinkModel.CallReady acc slot a R₀
+    let R' := LinkModel.CallReady acc slot a R₀'
+    let Fr := FrameParts cfg ra t
+    let S := Args args base ⋆ outRest ⋆ L
+    let skipped := nullable = true ∧ a = 0
+    let Halt : MachineState → Prop := fun st => Returned ret B st ∨ Stop st
+    let Reach : MachineData → MachineData → Prop := fun s t' =>
+      acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
+    cfg.record = true → args.length ≤ g.out →
+    (∀ s, Pre s → FrameInvS cfg e S R ra t s) →
+    A64Layout U → null sym = nullable → M.addrValue null sym = some a →
+    (¬skipped → a.toBitVec.toNat % 4 = 0) →
+    (¬skipped → a ≠ ret) →
+    (∀ st, Stop st → st.pc ∉ callAddrs cm nullable P) →
+    (acc = .branch → M.Call26At null T P sym off ∧
+      AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬UnwindCells cfg ra t st.data)
+        (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })) →
+    (acc = .gotCall → M.got sym = some slot) →
+    (¬skipped →
+      ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' →
+        AAPCS64.CallArgs e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R) ret t' →
+        Always (fun u => UnwindCells cfg ra t u.data)
+          (gstepUntil alignedMachine SpAligned X (fun st => Returned ret B st ∨ Stop st))
+          (fun st => Returned ret B st ∧ SpAligned st.data ∧
+            AAPCS64.RetArgs e args (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') ret t' st.data ∧
+            Mres t' st.data)
+          ⟨t', a⟩) →
+    ∀ s, Pre s →
+      Always (fun u => UnwindCells cfg ra t u.data) (gstepUntil alignedMachine SpAligned X Halt)
+        (fun st => if skipped then
+            Returned ret B st ∧ SpAligned st.data ∧
+              st.data = { s with regs := s.regs.setXReg .X16 0 }
+          else Called a ret s st ∧ Reach s st.data ∧ SpAligned st.data ∧
+            Always (fun u => UnwindCells cfg ra t u.data)
+              (gstepUntil alignedMachine SpAligned X Halt)
+              (fun st' => Returned ret B st' ∧ SpAligned st'.data ∧
+                FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t st'.data ∧ Mres st.data st'.data)
+              st)
+        ⟨s, P⟩
+ := by
+  intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Pre
+    Mres U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach hrec hlen hPre h4 hnull
+    hval halign hne hStop hbr hgot hcallee s hs
+  have hrule := h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t
+    Stop (fun _ => False) Pre Mres hrec hlen hPre h4 hnull hval halign hne hStop
+    (fun hb => ⟨(hbr hb).1, (hbr hb).2.mono fun _ h =>
+      h.elim Or.inl fun h => h.elim Or.inr fun h => h.2.elim⟩) hgot
+    (fun hsk s hs t' hc hr ha => Always.mono (fun u h => ⟨h, StaysOut.of_false _ _ u⟩)
+      (fun _ _ _ h => h) (fun _ _ h => h) (hcallee hsk s hs t' hc hr ha)) s hs
+  refine Always.mono (fun _ h => h.1) (fun _ _ _ h => h) ?_ hrule
+  intro st _ hst
+  by_cases hsk : nullable = true ∧ a = 0
+  · rw [ite_eq_left hsk] at hst ⊢; exact hst
+  · rw [ite_eq_right hsk] at hst ⊢
+    obtain ⟨h1, h2, h3, h4⟩ := hst
+    exact ⟨h1, h2, h3, Always.mono (fun _ h => h.1) (fun _ _ _ h => h) (fun _ _ h => h) h4⟩
 
 end AArch64Asm.Frame

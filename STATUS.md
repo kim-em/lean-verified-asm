@@ -428,7 +428,11 @@
       `leave_correct` and `leave_preservesMem` (every checked configuration, every shape), `start_correct` and `frameStart_correct`,
       `call_correct_aligned` (with the stronger `callSeq_always`), `callRule_correct` (every
       frame with a record, which is every frame that may call) and `function_correct` (every
-      configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`;
+      configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`
+      (a frame with a frame pointer, its body premise met by `callRule_correct` through the
+      generic `bodyInv_of_staysOut`: with `CallRule`'s `Own` the body's addresses, every state
+      of a call at a body address with `sp = B` is the call sequence's own or the return, so
+      `BodyInv` at the call site gives it at every state of the call);
     - the encoder's inverse, up to normalisation: `encode_resolveWith_decode`, for every
       instruction `encode` accepts whose fixups resolve, decodes the bytes to
       `normalise L G pc i` (a symbolic branch, say, comes back with its displacement), and
@@ -442,21 +446,7 @@
     and under QEMU alike, and Lean proves the relative facts (`moves_aligned`,
     `loopSize_aligned`); the operands' actual alignment is the caller's obligation, which the
     execution contracts leave to it.
-  - **Known limits**, recorded for a decision, not changed:
-    - **No generic route from `CallRule` to `FunctionContract`'s body premise.** `BodyInv` is
-      asked at every state of the flat run whose `pc` is in the body and whose `sp` is the
-      activation's, callee and veneer states included; the proved `CallRule` (and the
-      `CalleeContract` it takes) keeps only the unwind cells there and does not keep a callee
-      out of the caller's code. So `CallRule`'s summary alone does not give the body premise:
-      the rest of `BodyInv` at the call's states must be proved from the particular callees,
-      by showing that the overlapping states are unreachable or that `BodyInv` holds at them
-      (`Frame/Proof/CallExample.lean`'s module doc). `CallExample.ex_correct` shows one way,
-      for a body with no frame pointer, one `bl` and a helper that returns from any state: its
-      `bodyInv_of_cells` steps the concrete `bl`, shows the helper is a valid entry, and uses
-      `helper_run` for the helper's return. A body with a frame pointer, a second call, a jump
-      table or a callee with a precondition needs such a proof of its own. A stronger `CallRule`
-      would give a generic route; a decision on strengthening `CallRule` is open
-      (`docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet compose");
+  - **Known limits**:
     - **`Block.copy` and `Block.set` return a plain `Fragment`** on AArch64, the `Verified`
       fragment on x86-64; `copy_eq_ok`/`set_eq_ok` tie the two, and the parity table records
       the difference.
@@ -575,8 +565,16 @@
     `tests/A64CallAlignedTests.lean` applies them to concrete units.
   - **19.15, `CallRule`** (#143). New `AArch64Asm/Frame/Proof/Call.lean`: `callRule_correct`.
   - **19.16, `FunctionContract`** (#145). New `AArch64Asm/Frame/Proof/Function.lean`
-    (`function_correct`) and `Proof/CallExample.lean` (`CallExample.ex_correct`). The gap in
-    composing `CallRule` into the body premise is under "Known limits" above.
+    (`function_correct`) and `Proof/CallExample.lean` (`CallExample.ex_correct`).
+  - **Decision 29, `CallRule`: callees stay out of the caller's code.** `CallRule` and
+    `CalleeContract` take the caller's code addresses `Own`; the callee (and the direct path's
+    veneer) never runs at an `Own` address with `sp = B` before it returns (`StaysOut`), and
+    `CallRule` concludes that every state of the call there is the return or one of the call
+    sequence's own states (`CallStaysOut`, `CallSeqState`). `EntersValidCallee` has the same
+    clause, with `Own` the body. `callSeq_always` and the `AlwaysRun` lemmas keep state
+    invariants. New: `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body),
+    `CallRule.cells` (`Own := fun _ => False` gives the rule as 17.5 stated it); the example
+    moved to a frame with a frame pointer.
   - **19.17 to 19.22, the encoder's inverse** (#126, #129, #130, #131, #128, #135). New
     `AArch64Asm/Decode/Inverse/`: `Bits` and `Resolve` (19.17), `DataImm` (19.18), `DataReg`
     (19.19), `LoadStore` (19.20, with the decoder's pair table split out as `Decode.pairOp`),
@@ -2636,10 +2634,7 @@ milestones 15, 16, 17 and 19, the rows marked done above.
 
 ## Waiting on
 
-Nothing blocks this repository's current work. A decision on strengthening `CallRule` is open:
-it would give a generic route into `FunctionContract`'s body premise for bodies that make calls;
-meanwhile such a body's prover can meet the premise
-from its particular callees ("Milestone 19", "Known limits"). Open with the compiler core,
+Nothing blocks this repository's current work. Open with the compiler core,
 `lean-verified-c-compiler`, which has completed its milestones 1–3 (its `STATUS.md`) and pins
 this library at `076f3f98` (the milestone-13 split):
 
@@ -2685,13 +2680,25 @@ this library at `076f3f98` (the milestone-13 split):
   under the premises in their statements, give the target at a `br` reached through the
   dispatch's prefix; the body's proof must rule out other ways of reaching the `br`, or give
   the target there separately. `EnterContract`, `LeaveContract`, `LeavePreservesMem`, `StartContract`,
-  `FrameStartContract`, `CallCorrectAligned` and `CallRule` are proved exactly as milestone 17
-  stated them, and `FunctionContract` as revised in 19.7. Now that they are proved, any change
-  to them goes to the human. `CallRule`'s summary alone does not give `FunctionContract`'s body
-  premise for a body that makes calls; its prover must use the particular callees, as
-  `CallExample.ex_correct` does
-  ("Milestone 19", "Known limits"; `docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet
-  compose").
+  `FrameStartContract` and `CallCorrectAligned` are proved exactly as milestone 17 stated
+  them, and `FunctionContract` as revised in 19.7 and decision 29. Now that they are proved,
+  any change to them goes to the human.
+- **`CallRule` changed after it was proved (decision 29).** `CallRule` and `CalleeContract`
+  take a new argument, the caller's code addresses `Own : Int64 → Prop` (after `Stop`, before
+  `Pre`). A callee's contract now also says that before its first return it never runs at an
+  `Own` address with `sp` at the caller's `B` (`StaysOut`); the direct path's veneer avoids those
+  states too. In return, `CallRule`'s conclusion says every state of the call at an `Own`
+  address with `sp = B` is the return or one of the call sequence's own states
+  (`CallStaysOut`, `CallSeqState`: the call site's state but for `x16`), and every state of the
+  callee's phase stays out (`StaysOut`). `bodyInv_of_staysOut` turns that into
+  `FunctionContract`'s `BodyInv` at every state of a call, for any body, from `BodyInv` at the
+  call sequence's own states. `EntersValidCallee` (in `BodyInv`) takes `Own` too, the body's
+  addresses, with the same clause. With `Own := fun _ => False` the rule is the one milestone 17
+  stated (`CallRule.cells`). Honest callees meet the new obligation: their code is not the
+  caller's, and a recursive activation runs the caller's code at a lower `sp`. `callSeq_always`,
+  `AlwaysRun` and `AlignedVeneerAvoiding.always` now take state invariants
+  (`MachineState → Prop`) with premises at the call sequence's states, not memory invariants.
+  x86-64 is unchanged.
 - **AArch64 API changes in milestone 19** (breaking, with no compatibility path; downstream code
   must change):
   - `Frame.FnPart` has a third constructor, `dispatch f targets`, the only part that may hold

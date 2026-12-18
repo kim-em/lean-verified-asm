@@ -271,13 +271,14 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRule cfg)
     (M : AArch64Asm.Link.LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
     (T : Kraken.Label → Int → Int → Option Int) (e : Nat) (args : List UInt8)
     (L L' R₀ R₀' : Mem 64 → Prop) (ra : Int64) (t : Kraken.AArch64.MachineData)
-    (Stop : Kraken.AArch64.MachineState → Prop) (Pre : Kraken.AArch64.MachineData → Prop)
+    (Stop : Kraken.AArch64.MachineState → Prop) (Own : Int64 → Prop)
+    (Pre : Kraken.AArch64.MachineData → Prop)
     (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop) : True := by
   -- Twelve premises, then the run from every call-site state.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
       ∀ s, Pre s → AArch64Asm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
         AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
-    h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Pre Mres
+    h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own Pre Mres
   trivial
 example (s : AArch64Asm.Varargs.Start) (o : AArch64Asm.Varargs.StartOps)
     (h : AArch64Asm.Frame.StartContract s o)

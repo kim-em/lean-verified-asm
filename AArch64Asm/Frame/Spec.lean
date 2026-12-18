@@ -79,7 +79,9 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   only of entries the call can reach (`Reach`), the veneer's only of the state the `bl` leaves;
   both phases stop at the return
   or the enclosing run's `Stop`, which the veneer (`AlignedVeneerAvoiding`) and the callee do not
-  cross early, and a taken call's callee is not its continuation;
+  cross early, and a taken call's callee is not its continuation; the veneer and the callee stay
+  out of the caller's code `Own` at the caller's `sp` (`StaysOut`, decision 29), so every state
+  of the call there is the return or one of the call sequence's own (`CallStaysOut`);
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
   an `AlignedVeneer` (proved: `call_correct_aligned`, in `AArch64Asm.Link.Aligned`);
 * `StartContract s o`: `Varargs.start s o` (so `Frame.vaStart`) stores the `va_list` of
@@ -89,6 +91,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
   body area or the rest, so disjoint from all the frame's own data, back in `FrameInvS`.
 
 Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`,
+`Always.mono`, `Always.trans` and `Always.init`, `StaysOut.of_false`, `CallSeqState.keeps` (a
+call sequence's own state is the call site's but for `x16`),
 `AlignedVeneer.refl`, `frameInv_eq`, `FrameInvS.toFrameInv`, `FrameInvS.body_nonempty` (the body
 area's footprint is fixed), `LinkedAs.refl`, `LinkedAs.length_eq`, `LinkedAs.append` and
 `linkedAs_call` (a function's calls, linked, give `CallRule`'s unit),
@@ -200,6 +204,27 @@ instance alignedGuardedMachine : GuardedMachine alignedMachine where
 def Always {State : Type} (I : State → Prop) (T : State → @Post State → Prop)
     (post : State → Prop) (init : State) : Prop :=
   Eventually (fun st P => I st ∧ T st P) (fun st => I st ∧ post st) init
+
+/-- `Always`, monotone in the invariant, the step and the postcondition. -/
+theorem Always.mono {State : Type} {I I' : State → Prop} {T T' : State → @Post State → Prop}
+    {post post' : State → Prop} {init : State} (hI : ∀ s, I s → I' s)
+    (hT : ∀ s P, I s → T s P → T' s P) (hpost : ∀ s, I s → post s → post' s)
+    (h : Always I T post init) : Always I' T' post' init :=
+  eventually_weaken _ _ _ _ (fun s ⟨hi, hp⟩ => ⟨hI s hi, hpost s hi hp⟩)
+    (Eventually.mono_trans (fun s P ⟨hi, ht⟩ => ⟨hI s hi, hT s P hi ht⟩) h)
+
+/-- `Always` runs compose. -/
+theorem Always.trans {State : Type} {I : State → Prop} {T : State → @Post State → Prop}
+    {mid post : State → Prop} {init : State} (h : Always I T mid init)
+    (h' : ∀ s, I s → mid s → Always I T post s) : Always I T post init :=
+  eventually_trans _ _ _ _ h fun s ⟨hi, hm⟩ => h' s hi hm
+
+/-- The invariant holds at the run's first state. -/
+theorem Always.init {State : Type} {I : State → Prop} {T : State → @Post State → Prop}
+    {post : State → Prop} {init : State} (h : Always I T post init) : I init := by
+  cases h with
+  | done _ h => exact h.1
+  | step _ _ h _ => exact h.1
 
 /-- **`sp` is aligned at every instruction boundary** of an aligned run whose final states are
 aligned: every state of every run of `step1 e`, the last included, has `sp % 16 = 0`. -/
@@ -640,6 +665,20 @@ matching both. -/
 def Returned (ra' : Int64) (B : BitVec 64) (st : MachineState) : Prop :=
   st.pc = ra' ∧ st.data.regs.SP.toBitVec = B
 
+/-- **Out of the caller's code**: a state at the caller's `sp` `B` and at one of the caller's own
+code addresses (`Own`) is the return to `ra'`. A callee's run, and a veneer's, satisfy it at every
+state (`CalleeContract`, `EntersValidCallee`): before it returns, a callee never runs the caller's
+code as the caller's own activation would, where an unwinder would apply the caller's unwind
+rules to it. A callee's own code is not the caller's, and a recursive activation of the caller
+runs its code at a lower `sp`, so honest callees satisfy it. -/
+def StaysOut (Own : Int64 → Prop) (ra' : Int64) (B : BitVec 64) (st : MachineState) : Prop :=
+  st.data.regs.SP.toBitVec = B → Own st.pc → Returned ra' B st
+
+/-- With no own code, every state stays out. -/
+theorem StaysOut.of_false (ra' : Int64) (B : BitVec 64) (st : MachineState) :
+    StaysOut (fun _ => False) ra' B st :=
+  fun _ h => h.elim
+
 /-- **The unwind cells hold**: the frame record and the saved registers' slots of a function
 entered in `t` with return address `ra` still hold their saved values (the caller's `x29`, `ra`,
 and each saved register's entry value), whatever the rest of memory holds. The unwind row says
@@ -685,16 +724,18 @@ procedure entry of the linked image, or a veneer or PLT entry to one; `FunctionC
 as a parameter, excluding the function's own code past its entry), is not the continuation (`t'.pc` is not
 the return address `x30` the call wrote, so entering is not returning: `not_returned_of_pc_ne`),
 and from it every guarded aligned run stops at the first return to that address with `sp` back at
-`B` (`Returned`), aligned and with `x19`–`x29` as at `t'` (`AAPCS64.SavedRegs`), keeping the
-caller's `Cells` (its unwind cells) **at every state** of the veneer's and the callee's run
-(`Always`), so an unwind from inside the callee finds the caller's record and saves. A target
-that is not a procedure, such as a label of the caller's own body or epilogue, does not return
-so. -/
+`B` (`Returned`), aligned and with `x19`–`x29` as at `t'` (`AAPCS64.SavedRegs`), **at every state**
+of the veneer's and the callee's run (`Always`) keeping the caller's `Cells` (its unwind cells),
+so an unwind from inside the callee finds the caller's record and saves, and staying out of the
+caller's code `Own` at `sp = B` (`StaysOut`), so no state of the callee is taken for one of the
+caller's activation. That is the shape of `CalleeContract`'s invariant, which `CallRule` takes. A
+target that is not a procedure, such as a label of the caller's own body or epilogue, does not
+return so. -/
 def EntersValidCallee (X : Executable) (B : BitVec 64) (ValidEntry : Int64 → Prop)
-    (Cells : MachineData → Prop) (st : MachineState) : Prop :=
+    (Cells : MachineData → Prop) (Own : Int64 → Prop) (st : MachineState) : Prop :=
   alignedStep X st fun t' =>
     ValidEntry t'.pc ∧ t'.pc ≠ t'.data.regs.X30.toInt64 ∧
-      Always (fun u => Cells u.data)
+      Always (fun u => Cells u.data ∧ StaysOut Own t'.data.regs.X30.toInt64 B u)
         (gstepUntil alignedMachine SpAligned X (Returned t'.data.regs.X30.toInt64 B))
         (fun u => Returned t'.data.regs.X30.toInt64 B u ∧ SpAligned u.data ∧
           AAPCS64.SavedRegs t'.data u.data)
@@ -710,7 +751,8 @@ theorem not_returned_of_pc_ne {ret : Int64} {B : BitVec 64} {st : MachineState}
 `pc` is in the body (`inBody`) and whose `sp` is this activation's `B` (so not a callee's, nor
 a recursive activation's), the unwind cells hold, the live unwind registers are intact (without
 a record, `x30 = ra` and `x29` the caller's, as the CIE's same-value rule says; with a frame
-pointer, `x29 = E − fpToCfa`, the CFA's base), a call there enters a valid callee, and a register
+pointer, `x29 = E − fpToCfa`, the CFA's base), a call there enters a valid callee that stays out
+of the body at `B` until it returns (`EntersValidCallee` with `Own := inBody`), and a register
 branch `br` there lands on one of `Targets st.pc`, the targets allowed to a `br` at that address
 (`FunctionContract`: the addresses of the labels that the `dispatch` part holding it declares),
 the semantic counterpart of `FnPart.ok`'s rule that a `br` is only in a `dispatch` part, to
@@ -726,7 +768,7 @@ def BodyInv (cfg : FrameConfig) (ra : Int64) (t : MachineData) (X : Executable)
       (g.record = false →
         st.data.regs.X30.toBitVec = ra.toBitVec ∧ st.data.regs.X29 = t.regs.X29) ∧
       (∀ f, g.fpToCfa = some f → st.data.regs.X29.toBitVec = below E f) ∧
-      (CallAt X st → EntersValidCallee X B ValidEntry (UnwindCells cfg ra t) st) ∧
+      (CallAt X st → EntersValidCallee X B ValidEntry (UnwindCells cfg ra t) inBody st) ∧
       (BrAt X st → alignedStep X st fun t' => Targets st.pc t'.pc)
 
 /-- **The function's contract**, the counterpart of the feasibility theorem's
@@ -736,10 +778,11 @@ unchanged or replaced by a `bl` with some displacement, which it does not requir
 symbol), in a unit
 `before ++ (fl ++ after)` (which may hold its callees) run under `Rs`: the same executable in
 which `CallRule` runs each call (its `callUnit` is this unit, split at the call;
-`linkedAs_call`), so the call rule's run and its `UnwindCells` apply to the body's calls. That
-does not by itself discharge the body premise: a callee or veneer may reach a body address with
-`sp = B`, where `BodyInv` also asks for the frame pointer and a valid call or dispatch target,
-which the body's prover must establish (as `CallExample.bodyInv_of_cells` does). For the chosen entry state
+`linkedAs_call`), so the call rule's run applies to the body's calls. With `CallRule`'s `Own`
+the body's addresses (`inBody`), every state of a call at a body address with `sp = B` is the
+call sequence's own or the return (`CallStaysOut`), so `BodyInv` at every state of the call
+follows from `BodyInv` at the call sequence's own states alone (`bodyInv_of_staysOut`, in
+`AArch64Asm.Frame.Proof.Call`). For the chosen entry state
 `t`:
 * **the checked body**: `Frame.function` accepted `parts` (the syntactic rules of 17.4: no
   write to `sp` or to a register the unwind row keeps, branches inside the function, a `br` only
@@ -815,16 +858,17 @@ stops at the first state that is a return (`Returned ret B`) or in the enclosing
 condition `Stop`, and that state is a return: aligned, with `AAPCS64.RetArgs e args Rc' ret t'`
 and the callee's result facts `Mres t'`, indexed by the callee's entry state (so a callee
 returning its incoming `x30` gives `Mres t'`, not a fact about the caller's `x30`). So the callee
-reaches no `Stop` state before it returns, and it keeps `Keep` (`CallRule`: the caller's unwind
-cells) at every state of its run (`Always`), not only on return. `Reach s t'` narrows the entries
-to those the call can produce (`CallRule`: on the GOT path, `x16 = a` with `x17` and the flags as
-at the call), so a stop condition is never asked of an impossible entry. -/
+reaches no `Stop` state before it returns, and at every state of its run (`Always`), not only on
+return, it keeps `Keep` (`CallRule`: the caller's unwind cells) and stays out of the caller's
+code `Own` at the caller's `sp` (`StaysOut`: such a state is the return). `Reach s t'` narrows
+the entries to those the call can produce (`CallRule`: on the GOT path, `x16 = a` with `x17` and
+the flags as at the call), so a stop condition is never asked of an impossible entry. -/
 def CalleeContract (X : Executable) (a ret : Int64) (B : BitVec 64) (e : Nat) (args : List UInt8)
     (Rc Rc' : Mem 64 → Prop) (Stop : MachineState → Prop) (Keep : MachineData → Prop)
-    (Reach : MachineData → MachineData → Prop) (Pre : MachineData → Prop)
+    (Own : Int64 → Prop) (Reach : MachineData → MachineData → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop) : Prop :=
   ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' → AAPCS64.CallArgs e args Rc ret t' →
-    Always (fun u => Keep u.data)
+    Always (fun u => Keep u.data ∧ StaysOut Own ret B u)
       (gstepUntil alignedMachine SpAligned X (fun st => Returned ret B st ∨ Stop st))
       (fun st => Returned ret B st ∧ SpAligned st.data ∧
         AAPCS64.RetArgs e args Rc' ret t' st.data ∧ Mres t' st.data)
@@ -843,6 +887,44 @@ def callAddrs (cm : CodeModel) (nullable : Bool) (P : Int64) : List Int64 :=
   match CodeModel.callAccess cm nullable with
   | .branch => [P]
   | .gotCall => [P, P + 4, P + 8, P + 12]
+
+/-- **The call sequence's own states** from the call-site state `s` at `P`, the states its run
+passes through at its own addresses (`callAddrs`) before it reaches the callee's entry or the
+continuation: on the direct path the `bl`'s, `s` itself; on the GOT path the `adrp`'s (`s`), the
+`ldr`'s (`x16` the slot's page, any value here), the `cbz`'s (`x16 = a`, the slot's contents) and,
+unless the slot holds 0 (the call skipped), the `blr`'s (`x16 = a`). Nothing else changes. -/
+def CallSeqState (cm : CodeModel) (nullable : Bool) (P a : Int64) (s : MachineData)
+    (u : MachineState) : Prop :=
+  match CodeModel.callAccess cm nullable with
+  | .branch => u = ⟨s, P⟩
+  | .gotCall => u = ⟨s, P⟩ ∨ (∃ v, u = ⟨{ s with regs := s.regs.setXReg .X16 v }, P + 4⟩) ∨
+      u = ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 8⟩ ∨
+      (a ≠ 0 ∧ u = ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 12⟩)
+
+/-- **A call sequence's own state is the call site's state but for `x16`**: every other
+general-purpose register, `sp`, `tpidr_el0`, the pointer-authentication state, memory and the
+flags are as at `s`, and the `pc` is one of the call's own addresses. -/
+theorem CallSeqState.keeps {cm : CodeModel} {nullable : Bool} {P a : Int64} {s : MachineData}
+    {u : MachineState} (h : CallSeqState cm nullable P a s u) :
+    Keeps [.X16] s u.data ∧ u.data.status = s.status ∧ u.pc ∈ callAddrs cm nullable P := by
+  unfold CallSeqState at h
+  unfold callAddrs
+  cases hacc : CodeModel.callAccess cm nullable <;> rw [hacc] at h <;> simp only
+  · subst h; exact ⟨Keeps.refl _ _, rfl, List.mem_singleton_self _⟩
+  · rcases h with rfl | ⟨v, rfl⟩ | rfl | ⟨-, rfl⟩
+    · exact ⟨Keeps.refl _ _, rfl, by simp⟩
+    · exact ⟨Keeps.setXReg _ _ (by simp) _, rfl, by simp⟩
+    · exact ⟨Keeps.setXReg _ _ (by simp) _, rfl, by simp⟩
+    · exact ⟨Keeps.setXReg _ _ (by simp) _, rfl, by simp⟩
+
+/-- **A call stays out of the caller's code**, from the call-site state `s`: a state of the call
+at the caller's `sp` `B` and at one of the caller's own addresses (`Own`) is the return to the
+continuation `ret`, or one of the call sequence's own states (`CallSeqState`). `CallRule`
+concludes it at every state of the call's first phase, the veneer's and the callee's entry
+included; from the callee's entry on, it concludes `StaysOut`. -/
+def CallStaysOut (Own : Int64 → Prop) (cm : CodeModel) (nullable : Bool) (P a ret : Int64)
+    (B : BitVec 64) (s : MachineData) (u : MachineState) : Prop :=
+  u.data.regs.SP.toBitVec = B → Own u.pc → Returned ret B u ∨ CallSeqState cm nullable P a s u
 
 /-- **The call rule** (proved for every frame with a record: `callRule_correct`, in
 `AArch64Asm.Frame.Proof.Call`), the counterpart of x86-64's `call_rule` (`X86Asm.Frame.Body`),
@@ -871,13 +953,19 @@ call's stack arguments `args` at `base`:
   or at the enclosing run's stop condition `Stop` (say `FunctionContract`'s epilogue entries;
   `fun _ => False` for none), together `Halt`. `Stop` does not hold in the call's own code
   (`callAddrs`); the veneer reaches `a` without stepping from a `Halt` state or one where the
-  caller's unwind cells fail (`AlignedVeneerAvoiding`); and a taken call's callee is not its
+  caller's unwind cells fail, or one in the caller's own code `Own` at `sp = B`
+  (`AlignedVeneerAvoiding`); and a taken call's callee is not its
   continuation (`a ≠ ret`), so entering the callee is not returning from it
   (`Called.not_returned`).
 * **the caller's unwind cells** (`UnwindCells`) hold at every state of the call, the veneer's
   and the callee's included (`CalleeContract`'s `Keep`, and `Always` in the conclusion), so an
   unwind from inside the callee finds the caller's record and saves, as `EntersValidCallee`
   requires of a body's calls.
+* **the caller's own code** `Own` (`FunctionContract`'s body addresses, `inBody`; `fun _ => False`
+  for none, which gives back the rule without it, `CallRule.cells`): the veneer and the callee
+  stay out of it at the caller's `sp` `B` until the return (`StaysOut`; the veneer avoids those
+  states), so every state of the call there is one of the call sequence's own or the return
+  (`CallStaysOut`), at which the body's prover knows its own invariant (`bodyInv_of_staysOut`).
 * **the callee**, unless the call is skipped (a null weak reference, where no callee runs):
   `CalleeContract` from `Pre`, for `Stop`, with the callee's rest `Fr ⋆ LocalArea L ⋆ outRest ⋆ R` (it gets
   the frame's reservation `e`, unchanged, at `sp = B`, the arguments at `B`, and the frame's own
@@ -898,14 +986,16 @@ call's stack arguments `args` at `base`:
   continuation, with `sp` aligned, the frame in `FrameInvS` with the body area's contents
   `Owned out base ⋆ L'` and the rest `R'`, and `Mres st.data`: the result facts about that
   entry. Neither phase crosses `Halt` early, so the summary is a run of the enclosing body's
-  `gstepUntil … Stop`. -/
+  `gstepUntil … Stop`. At every state of the first phase the call stays out of `Own`
+  (`CallStaysOut` from `s`), and at every state of the second, the callee's, it stays out
+  outright (`StaysOut`). -/
 def CallRule (cfg : FrameConfig) : Prop :=
   ∀ (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
     (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
     (M : LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
     (T : Kraken.Label → Int → Int → Option Int)
     (e : Nat) (args : List UInt8) (L L' R₀ R₀' : Mem 64 → Prop) (ra : Int64) (t : MachineData)
-    (Stop : MachineState → Prop) (Pre : MachineData → Prop)
+    (Stop : MachineState → Prop) (Own : Int64 → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop),
     let U := callUnit before cm nullable sym skip off rest
     let X := Executable.withResolver U.toExecutable M.resolver
@@ -932,19 +1022,21 @@ def CallRule (cfg : FrameConfig) : Prop :=
     (¬skipped → a ≠ ret) →
     (∀ st, Stop st → st.pc ∉ callAddrs cm nullable P) →
     (acc = .branch → M.Call26At null T P sym off ∧
-      AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬UnwindCells cfg ra t st.data)
+      AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬UnwindCells cfg ra t st.data ∨
+          (st.data.regs.SP.toBitVec = B ∧ Own st.pc))
         (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })) →
     (acc = .gotCall → M.got sym = some slot) →
     (¬skipped →
       CalleeContract X a ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
-        (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Stop (UnwindCells cfg ra t) Reach Pre Mres) →
+        (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Stop (UnwindCells cfg ra t) Own Reach Pre Mres) →
     ∀ s, Pre s →
-      Always (fun u => UnwindCells cfg ra t u.data) (gstepUntil alignedMachine SpAligned X Halt)
+      Always (fun u => UnwindCells cfg ra t u.data ∧ CallStaysOut Own cm nullable P a ret B s u)
+        (gstepUntil alignedMachine SpAligned X Halt)
         (fun st => if skipped then
             Returned ret B st ∧ SpAligned st.data ∧
               st.data = { s with regs := s.regs.setXReg .X16 0 }
           else Called a ret s st ∧ Reach s st.data ∧ SpAligned st.data ∧
-            Always (fun u => UnwindCells cfg ra t u.data)
+            Always (fun u => UnwindCells cfg ra t u.data ∧ StaysOut Own ret B u)
               (gstepUntil alignedMachine SpAligned X Halt)
               (fun st' => Returned ret B st' ∧ SpAligned st'.data ∧
                 FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t st'.data ∧ Mres st.data st'.data)
@@ -962,15 +1054,15 @@ state only: the caller's register arguments (an `x8` buffer, by-reference pointe
 `Pre` fixes, not arbitrary. -/
 theorem CalleeContract.of_eq {X : Executable} {a ret : Int64} {B : BitVec 64} {e : Nat}
     {args : List UInt8} {Rc Rc' : Mem 64 → Prop} {Stop : MachineState → Prop}
-    {Keep : MachineData → Prop} {Reach : MachineData → MachineData → Prop}
+    {Keep : MachineData → Prop} {Own : Int64 → Prop} {Reach : MachineData → MachineData → Prop}
     {Mres : MachineData → MachineData → Prop} {s₀ : MachineData}
     (h : ∀ t', Called a ret s₀ ⟨t', a⟩ → Reach s₀ t' → AAPCS64.CallArgs e args Rc ret t' →
-      Always (fun u => Keep u.data)
+      Always (fun u => Keep u.data ∧ StaysOut Own ret B u)
         (gstepUntil alignedMachine SpAligned X (fun st => Returned ret B st ∨ Stop st))
         (fun st => Returned ret B st ∧ SpAligned st.data ∧
           AAPCS64.RetArgs e args Rc' ret t' st.data ∧ Mres t' st.data)
         ⟨t', a⟩) :
-    CalleeContract X a ret B e args Rc Rc' Stop Keep Reach (· = s₀) Mres := by
+    CalleeContract X a ret B e args Rc Rc' Stop Keep Own Reach (· = s₀) Mres := by
   rintro s rfl
   exact h
 
