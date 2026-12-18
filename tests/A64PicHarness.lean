@@ -29,8 +29,11 @@ of the executable and of a second C library `liboth.so` (a `DT_NEEDED` of `libge
 (null) or defined by the executable or by `liboth.so`. The calls to the undefined weak
 functions go through the GOT and are skipped when the slot holds 0, so an absent one's call
 accessor returns the value it put in `x0` first (`skipped`). A writable table `lx_ptrs` holds
-absolute 64-bit words (`R_AARCH64_ABS64` dynamic relocations) for every data and function
-symbol.
+an absolute 64-bit word (`.8byte`, an `R_AARCH64_ABS64` in `gen.o`) for every data and
+function symbol. What survives the shared-library link differs by symbol: a symbolic
+`R_AARCH64_ABS64` for a preemptible or protected one (which the loader binds locally), an
+`R_AARCH64_RELATIVE` for a defined hidden one, and nothing for an undefined hidden weak one,
+which `ld` resolves to 0.
 
 **The C side.** `main.c` checks every accessor against what C computes. A default-visibility
 symbol's accesses from inside the library reach the interposer when there is one (the
@@ -41,9 +44,11 @@ definition, while C sees the interposer (`dlsym(RTLD_DEFAULT)` finds no hidden s
 `main.c` is built as a `-no-pie` and a `-pie` executable linked against the libraries, and
 (`LX_DLOPEN`) as a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`.
 
-The generator also writes `own.txt`, a line `NAME KIND VISIBILITY` per own symbol (`data` or
-`func`; `default`, `protected` or `hidden`), for the script's checks of `libgen.so`'s dynamic
-symbols and relocations; and `prot-data.c` and `prot-fn.c` (`protC`), executables that need
+The generator also writes `own.txt`, a line `NAME KIND VISIBILITY BINDING` per own symbol
+(`data` or `func`; `default`, `protected` or `hidden`; `global` or `weak`), and `weak.txt`, a
+line `NAME KIND VISIBILITY WHERE` per undefined weak reference (`absent`, `exe` or `oth`), for
+the script's checks of `gen.o`'s symbol table and `libgen.so`'s dynamic symbols and
+relocations; and `prot-data.c` and `prot-fn.c` (`protC`), executables that need
 a copy relocation of a protected data symbol or a canonical PLT entry of a protected function
 (variant 0 always has both). `ld` refuses both linked `-no-pie` on AArch64 (step 19.0's
 probes, 2.42, 2.45.1 and 2.46), which the script requires; linked `-pie` they must agree.
@@ -479,19 +484,34 @@ def protC (v : Variant) (k : Kind) : Option String :=
     String.join ((externals.filter (·.1.startsWith "lx_exe")).map fun (n, k, x) => cDef n k x false) ++
     match k with
     | .func => s!"extern long {n}(void);\nextern void *{n}_addr(void);\n" ++
-        s!"int main(void) \{ return {n}_addr() == (void *)&{n} ? 0 : 1; }\n"
+        "#include <stdio.h>\n" ++
+        s!"int main(void) \{ if ({n}_addr() != (void *)&{n}) return 1; puts(\"lx-prot ok\"); return 0; }\n"
     | .data => s!"extern long {n};\nextern long *{n}_addr(void);\nextern long {n}_load(void);\n" ++
-        s!"int main(void) \{ {n} = 5; return {n}_addr() == &{n} && {n}_load() == 5 ? 0 : 1; }\n"
+        "#include <stdio.h>\n" ++
+        s!"int main(void) \{ {n} = 5; if ({n}_addr() != &{n} || {n}_load() != 5) return 1; puts(\"lx-prot ok\"); return 0; }\n"
 
 def visName : Visibility → String
   | .default => "default" | .«protected» => "protected" | .hidden => "hidden"
   | .internal => "internal"
 
-/-- `own.txt`: each own symbol's name, kind and visibility (it is preemptible under `pic`
-exactly when its visibility is default). -/
+def kindName : Kind → String
+  | .data => "data" | .func => "func"
+
+def bindName : Binding → String
+  | .global => "global" | .weak => "weak" | .«local» => "local"
+
+/-- `own.txt`: each own symbol's name, kind, visibility and binding (it is preemptible under
+`pic` exactly when its visibility is default). -/
 def ownList (v : Variant) : String :=
   String.join <| v.own.map fun o =>
-    s!"{o.name} {if o.kind == .data then "data" else "func"} {visName o.vis}\n"
+    s!"{o.name} {kindName o.kind} {visName o.vis} {bindName o.binding}\n"
+
+/-- `weak.txt`: each undefined weak reference's name, kind, visibility and where it is
+defined. -/
+def weakList (v : Variant) : String :=
+  String.join <| v.weak.map fun w =>
+    s!"{w.name} {kindName w.kind} {visName w.vis} {match w.at_ with
+      | .absent => "absent" | .exe => "exe" | .oth => "oth"}\n"
 
 end A64PicHarness
 
@@ -529,4 +549,5 @@ def main (args : List String) : IO UInt32 := do
     if let some c := protC v .data then IO.FS.writeFile s!"{d}/prot-data.c" c
     if let some c := protC v .func then IO.FS.writeFile s!"{d}/prot-fn.c" c
     IO.FS.writeFile s!"{d}/own.txt" (ownList v)
+    IO.FS.writeFile s!"{d}/weak.txt" (weakList v)
   return if bad then 1 else 0

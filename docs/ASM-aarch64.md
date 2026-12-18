@@ -2323,8 +2323,16 @@ with eager (`LD_BIND_NOW`) binding. The checks:
   (the executable before `libint.so`) from inside the library too, and a protected or hidden one
   reaches the library's own definition; `dlsym` finds no hidden name;
 * no `TEXTREL` on any output;
+* every requested variant is there, with all three executables passing both runs; every
+  linked output has its ELF kind (`ET_EXEC` for `-no-pie`, `ET_DYN` with `DF_1_PIE` for `-pie`,
+  `ET_DYN` without it for `-shared`);
+* `gen.o` defines each own name with its binding and visibility, and has each undefined weak
+  reference undefined, weak and with its visibility;
 * `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and its dynamic symbols are exactly the
-  own names of default and protected visibility, each with that visibility, with no hidden one;
+  own names of default and protected visibility, each with that visibility and binding, with no
+  hidden one. A hidden undefined weak reference is neither a dynamic symbol nor relocated
+  against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
+  `GLOB_DAT`;
 * `libgen.so`'s dynamic relocations. GOT and PLT relocations are exactly for the preemptible
   own names: each has a `GLOB_DAT` (its address accessors), each function also a `JUMP_SLOT`
   (the generated `bl`), and no other own name has either; the external functions the library
@@ -2336,7 +2344,8 @@ with eager (`LD_BIND_NOW`) binding. The checks:
 * an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
   a protected function: linked `-no-pie`, `ld` refuses it ("copy relocation against non-copyable
   protected symbol"; 2.42, 2.45.1 and 2.46 alike, step 19.0's probes, so a change fails loudly);
-  linked `-pie`, GCC's code reaches both through the GOT, and the accesses agree.
+  linked `-pie`, GCC's code reaches both through the GOT, and the accesses agree (the program
+  prints a marker only then).
 
 Variant 0 has every combination; quick mode adds 5 random variants, long mode 60. Every program
 runs under `${LXA_EXEC:-}`, bounded by `timeout` (`LXA_PIC_TIMEOUT`, 120 seconds by default).

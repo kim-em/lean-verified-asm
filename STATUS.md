@@ -387,8 +387,9 @@
     `-no-pie` and `-pie` executables and by `dlopen`, with lazy and eager binding. Every
     access agrees with C; default-visibility names are interposed (the executable before an
     earlier library) and protected and hidden ones are not; `dlsym` finds no hidden name; no
-    `TEXTREL`; `libgen.so` needs `liboth.so` and exports exactly its default and protected own
-    names, with their visibility; GOT and PLT relocations exactly for the preemptible names
+    `TEXTREL` and the right ELF kind on every output; `gen.o`'s bindings and visibilities;
+    `libgen.so` needs `liboth.so` and exports exactly its default and protected own names, with
+    their visibility and binding, and no hidden weak reference; GOT and PLT relocations exactly for the preemptible names
     (`GLOB_DAT`, and `JUMP_SLOT` for the functions the library calls); a symbolic `ABS64` for
     every preemptible name (and also, bound locally, for protected ones), none for hidden ones;
     the protected copy-relocation and canonical-PLT links refused by `ld` (`-no-pie`) or
