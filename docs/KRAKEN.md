@@ -219,6 +219,65 @@ L6. **No alignment check on data accesses** other than the 16-byte check through
     needs the run-time environment to permit unaligned accesses (`SCTLR_EL1.A` clear, normal
     memory).
 
+## Kraken gaps for the AArch64 frame and call proofs (milestone 17)
+
+Milestone 17 needed no fork change: every instruction form a frame, a call or `va_start` uses
+is in Kraken's AArch64 AST, with no printer gap, and its contracts are stated over Kraken's
+model as it is at the pin `35c1bf141` (`AArch64Asm.Frame.Spec`; `docs/ASM-aarch64.md`, "The
+contracts"). Proving them is milestone 19's, and these are what that work starts from.
+
+**What Kraken provides.** `Kraken/AArch64/AAPCS64.lean` (which cites AAPCS64 release 2026Q3) has
+`SavedRegs` (`x19`–`x29`), `Call d R ra t` (the entry `sp` 16-aligned, `x30 = ra`, and exact
+ownership of `d` reserved bytes below `sp`, `Reserve d sp ⋆ R`), `Ret` (`sp` restored,
+`SavedRegs`, and the same memory shape), `CallArgs`/`RetArgs` (stack arguments at the entry
+`sp`, returned as `Owned`) and `ArgU64`/`RetU64` for `x0`. Kraken's linked semantics
+(`Kraken/AArch64/OmniSemantics.lean`) has `LinkedFragmentSpec`, `step_at_withResolver` and
+`Eventually.append_left`/`append_right` with their `withResolver` forms.
+
+**What this repository adds, so no fork change is needed for it:**
+- `AAPCS64.Ret` says nothing about `pc`: the frame contracts state `pc = ra` explicitly.
+- `AAPCS64.Call` requires an aligned `sp` only at entry: AArch64 requires it at every
+  instruction, so the contracts run over `alignedStep` (`alignedMachine`), Kraken's `step1`
+  restricted to aligned states.
+- Kraken's `step1_withResolver_resolver` only reinstalls an executable's own resolver, which is
+  not resolver independence. `AArch64Asm.Linked` proves it (`step1_withResolver_of_free`),
+  through Kraken's `withResolver` simp lemmas.
+- Lifting a run into a concatenation is a law of the core's `Machine`, proved for both
+  architectures from Kraken's `Eventually.append_left`/`append_right`; Kraken's own
+  `FragmentSpec` is generic over the step relation.
+- Guarded runs (calls checked at every executed call) are the core's `VerifiedAsm.Guarded`,
+  with an AArch64 instance (`AArch64Asm.Guarded`: `bl`, `blr` and the TLS descriptor call).
+
+**Missing, for milestone 19:**
+
+F1. **Argument and result helpers beyond `x0`.** Kraken has `ArgU64` and `RetU64` for `x0` only.
+    The call proofs need `x1`–`x7` arguments, `x0`–`x1` pair results and the indirect result's
+    `x8` buffer; the stated contracts leave them to the caller's predicates (`CallRule`'s `Pre`
+    and the callee's result facts `Mres`).
+F2. **A frame-record predicate.** Kraken has none; `AArch64Asm.Frame.Spec` defines the record
+    cell (`Geometry.RecordCell`, with `RaCell`) and the cells an unwinder reads
+    (`UnwindCells`) over Kraken's `Mem` predicates.
+F3. **A return-side call rule.** Kraken has no counterpart of x86-64's `call_rule` (`Returned`,
+    in `X86Asm/Frame/Body.lean`) for AArch64. `CallRule`, `CalleeContract` and
+    `CallCorrectAligned` state it here; their proofs need stepping the call sequences
+    (`blRel_runs`, `gotCall_runs` in `AArch64Asm/Link/Lowering.lean`) under `alignedStep`, and
+    the veneer premise in its aligned form (`AlignedVeneer`).
+F4. **No CFI in the model.** Kraken's AArch64 directives have no CFI, so the unwind rows a
+    frame's CFI describes cannot be stated over a Kraken run. CFI correctness is a tested
+    property (the CFI rows of `tests/A64FrameTests.lean`, the block-invariants test and
+    `check_cfi.py`), with no proof planned.
+F5. **No FP/SIMD callee-saved registers.** `SavedRegs` has no `d8`–`d15` (a TODO in
+    `AAPCS64.lean`), which milestone 18's frames need.
+
+The two `kstep` gaps of milestone 14 (A1, symbolic registers; A2, `checkSPAlignment` left as an
+`if` on `sp`-based accesses) are **tactic gaps only**: they make the proofs step those
+instructions by hand, as `AArch64Asm/Feasibility/Frame.lean` does, but Kraken's semantics
+executes concrete `sp`-based accesses, so the block-invariants test
+(`tests/A64BlockInvariantsTests.lean`), which runs the frame code and `va_start` in Kraken's
+executable semantics, is unaffected. The pinned x86-64 model is still in Kraken's root
+namespace (its `FragmentSpec` and `step1` included; the `Kraken.X64` move of #367 is not in the
+pin), and `X86Asm.machine` is built over those names.
+
 ## Kraken gaps found by the encoder (milestone 3)
 
 Status at `3c7208bc7` (unchanged at `9d064c654`, `e250fa0bb`, `f88280b3f` and `775e797c4`, and at the current pin `35c1bf141`):

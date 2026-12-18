@@ -1,9 +1,14 @@
-# x86-64 calls and varargs
+# Calls and varargs
 
-The System V x86-64 calling convention, as used by this library and by the compiler core.
-`Call.classify` is **the** argument classifier of the project: the compiler core
-(`lean-verified-c-compiler`) imports it rather than having its own. AArch64's, for AAPCS64, is
-`AArch64Asm.Call.classify` ("AAPCS64 calls" below), over the same `CType` and `Signature`.
+The calling conventions as used by this library and by the compiler core: System V x86-64
+(`X86Asm.Call`), and AAPCS64 (`AArch64Asm.Call`, from "AAPCS64 calls" on; overview in
+[`ASM-aarch64.md`](ASM-aarch64.md), "Calls and varargs on AArch64"). Each architecture's
+`Call.classify` is **the** argument classifier of the project for that architecture: the
+compiler core (`lean-verified-c-compiler`) imports it rather than having its own. Both take the
+core's `CType` and `Signature` (`VerifiedAsm.Call.Types`, [`ASM.md`](ASM.md), "Frames and calls
+in the core"), whose layout functions take the ABI's rules (`LayoutRules.amd64` or `.aapcs64`).
+The varargs entry points have the same shapes on both ([`ASM.md`](ASM.md), "Architecture
+parity").
 
 | Module | Contents | Depends on |
 |---|---|---|
@@ -13,9 +18,11 @@ The System V x86-64 calling convention, as used by this library and by the compi
 | `X86Asm.Call.Varargs` | save area, `va_list`, `Varargs.spill`, `Varargs.start` | `Properties`, Kraken syntax |
 | `AArch64Asm.Call.Classify` | AAPCS64: `marshal`, `isHomogeneous`, `classify`, `CallLayout`, `A64GccRule` | `Types` |
 | `AArch64Asm.Call.Properties` | proofs about AAPCS64's `classify` | `Classify` |
+| `AArch64Asm.Call.Start` | AAPCS64: `Varargs.Start`, the named parameters' NGRN and stack size | Lean core only |
+| `AArch64Asm.Call.Varargs` | AAPCS64: `Start.ofSignature`, `va_list`, `Varargs.start`, the frame-facing `Frame.vaOps` and `Frame.vaStart` | `Properties`, `AArch64Asm.Frame.Code` |
 
-Sources: the System V psABI (section 3.2.3 for classification and passing, 3.5.7 for
-variable argument lists). Where the psABI is silent (bit-fields, zero-length arrays, GNU
+Sources for x86-64: the System V psABI (section 3.2.3 for classification and passing, 3.5.7
+for variable argument lists); for AAPCS64, see "AAPCS64 calls". Where the psABI is silent (bit-fields, zero-length arrays, GNU
 extensions), the behaviour is GCC's, observed as a black box with the harness below; each
 such rule is marked *(GCC)*, and listed with its `GccRule` tag under "GCC-compatibility
 rules" below. The target is GCC 12 and later (CI uses GCC 13; GCC 15 was also
@@ -375,11 +382,9 @@ Seven and eight named `long`s both give `gpOffset = 48`, but `overflowOffset` 8 
 
 Their contracts are proved in milestone 8.
 
-**Unwind information.** The frame and its CFI come from the shared frame emitter, which is on
-the `m5-frames` branch and not merged yet. The variadic functions of the harness build their
-own frame without CFI, so the unwind part of the milestone-5 acceptance test (checking the
-intermediate unwind rows) is not covered here; it is wired in when the frame emitter lands,
-by building these functions with it.
+**Unwind information.** The variadic functions of the x86-64 harness build their own frame
+without CFI, so the unwind part of the milestone-5 acceptance test (checking the intermediate
+unwind rows) is not covered on x86-64.
 
 ## Harness (`tests/calls-harness.sh`)
 
@@ -691,5 +696,4 @@ values for the plan's cases, and the probe tables' `va` rows are checked against
   calls involving it are laid out correctly.
 - C++ rules (non-trivial copy constructors, empty classes) don't apply to C.
 - AAPCS64: floating-point arguments and results and HFAs (refused until milestone 18), the
-  FP/SIMD save area and a nonzero `__vr_offs` (milestone 18), and the AAPCS64 calls and varargs
-  harness (milestone 17, step 17.9).
+  FP/SIMD save area and a nonzero `__vr_offs`, and an FP calls harness (milestone 18).

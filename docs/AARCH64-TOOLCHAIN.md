@@ -36,7 +36,7 @@ x86-64 with the cross tools. To make that work, a step and the scripts it runs f
     `$LXA_X86_BIN` there: on the runner, links to Ubuntu's `binutils-x86-64-linux-gnu`; in the
     local gate, the pinned binutils 2.46.
 
-## The steps (milestones 13, 15 and 16)
+## The steps
 
 | Step | Script | What it checks |
 |---|---|---|
@@ -53,6 +53,7 @@ x86-64 with the cross tools. To make that work, a step and the scripts it runs f
 | `AArch64: CLI output assembles` | `tests/aarch64/cli.sh` | The CLI (`--target=aarch64`, step 15.8) writes the source of every successful AArch64 case of `tests/json/cases.json` and of every fixture of `tests/json/aarch64/cases.json` that `check` accepts; `as --fatal-warnings` assembles each to an AArch64 object (also with `LXA_A64_EXTRA_AS`), with the expected relocation types (`a64relocs`) and relocations (`a64fixups`, or the alternative `a64fixupsFolded` where the case gives one: GNU `as` 2.42 and 2.45.1 fold a local function into its section symbol, as in `valid/localfn.json`, where 2.46 keeps the function's symbol) where the case gives them. Every case with `a64run` is linked with `gcc` and run under `${LXA_EXEC:-}` for its expected output: `valid/hello.json` (`-no-pie` and `-pie`, printing `hello`), and the milestone-16 fixtures `got.json`, `copyreloc.json`, the `canonical_plt*.json` cases, `interpose.json` and the `weak_*.json` calls, some against a shared library built from an assembly file (`dso`) or linked `-shared` with an executable (`main`) |
 | `AArch64: end to end` | `tests/aarch64/e2e.sh` | The programs of `tests/aarch64/e2e/` (step 15.9: a framed function with a loop, a `bl` to C and a global counter; logical immediates, bitfields, `csel`/`csinc`, `madd`/`smulh`/`udiv`, `clz`/`rev`; branches relaxed across 40 KiB and 1.1 MiB), written by the CLI non-PIC and with `--pie`, assemble with `as --fatal-warnings` (also with `LXA_A64_EXTRA_AS`) to objects with exactly the expected relocation types, link with the C driver `e2e.c` (`gcc -fno-PIE -no-pie` and `-fPIE -pie`, to an EXEC and a DYN executable) and run, every result equal to C's; the printed source has exactly the far branches relaxed |
 | `AArch64: link oracle` | `tests/aarch64/link-oracle.sh` | The code-model samples of `tests/A64LinkSample.lean` (step 16.9) linked with `gcc -no-pie`, `-pie -Wl,-z,text` and `-shared -Wl,-z,text` (with a PIE harness that interposes) and run under `${LXA_EXEC:-}`, every access equal to C's; the ELF type, no `TEXTREL` and `GNU_STACK` `RW` on every linked output, and `.note.GNU-stack` on every object it assembles or compiles on its own; the negatives refused by `ld`; the `ld` facts of step 16.0; the copy-relocation and canonical-PLT samples and cases; veneers to a section 512 MiB away; the edges of the `ADR_PREL_PG_HI21`, `ADR_GOT_PAGE` and `PREL32` ranges, linked with `ld`. With `LXA_A64_EXTRA_BIN`, rerun with each directory first on PATH and given to `gcc -B`. The nightly run also runs it with Ubuntu's AArch64 cross toolchain and QEMU on the x86-64 runner |
+| `AArch64: frames harness` | `tests/aarch64/frames/run.sh 150 1 2 3 4` | The frames harness (milestone 17; `docs/ASM-aarch64.md`, "Tests and the frames harness"): `check_cfi.py`'s self-tests, then four seeds of 150 random and the directed `Frame.function`s of every frame shape, assembled, linked `-pie` with the C driver and run under `${LXA_EXEC:-}`, with every unwind row checked against the instructions by `check_cfi.py`. Natively, it first checks that a load through a misaligned `sp` raises SIGBUS; under QEMU that self-test is skipped, and the script prints the skip. The nightly run runs ten seeds of 2000 with Ubuntu's AArch64 cross toolchain under QEMU |
 
 The arm job's other steps either don't depend on the machine (build, unit tests, audits,
 headers, layering, the toy ELF writer) or only install tools.
@@ -130,6 +131,22 @@ To run one step by hand:
 . DIR/env.sh
 PATH=$LXA_AARCH64_CROSS/wrap:$LXA_AARCH64_CROSS/bin:$PATH tests/aarch64/toolchain.sh
 ```
+
+**What only the hosted job checks.** Every `AArch64: …` step runs in both settings, but three
+things are checked only on the arm runner:
+- **a native fault on a misaligned `sp`.** QEMU user mode never faults on one, so the harnesses
+  check `sp`'s alignment explicitly (at every helper and stub entry, in every trap's
+  `ucontext`, and statically at every instruction boundary with `check_cfi.py`), which works in
+  both settings; the frames harness's SIGBUS self-test needs real hardware, and is skipped,
+  with a message, under QEMU;
+- **GCC 13**, the oldest supported compiler and the runner's. The local tools are GCC 15.2.0
+  and 15.2.1. The GCC 13.3 probe table under `tests/aarch64/abi/ubuntu-13.3.0/` was made on a
+  hosted runner;
+- **Ubuntu 24.04's binutils 2.42 and glibc 2.39** as the tools every step uses (the local gate
+  uses 2.45.1 or 2.46, and runs other binutils only where a step takes `LXA_A64_EXTRA_BIN`).
+
+A step that skips a check under QEMU prints the skip, and a change that adds one needs a passing
+hosted arm job before it merges.
 
 **Differences from the runner.** The tools on `ubuntu-24.04-arm` are Ubuntu 24.04's: GCC 13,
 binutils 2.42, glibc 2.39, with PIE by default. The cross GCC is newer and builds non-PIE by

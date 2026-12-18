@@ -39,6 +39,9 @@
 - 16 (AArch64 program structure: the GOT relocation kinds, the code-model checker and link
   check, the emitters, the link model with its range and lowering theorems, ELF hygiene, and the
   data and link oracles; see "Milestone 16" below)
+- 17 (AArch64 frames and calls, integer part: the core's generic fragments and frame and call
+  descriptions, the AAPCS64 frame, CFI, classifier and `va_start`, their stated contracts, the
+  frames and calls harnesses and the acceptance test; see "Milestone 17" below)
 
 ## Available
 
@@ -363,8 +366,43 @@
     not feasible (imperative passes over hash maps); the probe states it as a test.
   - **Found, not fixed** (in `4cf4749` too): `frames-gen 3 300` gives 47 `check_cfi.py`
     errors (`gen_f165`, a dynamic frame-pointer frame: `r15 rule c-32 wrong`); CI runs seed 1.
-- **Milestone 17: AArch64 frames and calls, integer part** (PLAN.md, milestone 17): in
-  progress. Done so far:
+- **Milestone 17: AArch64 frames and calls, integer part** (PLAN.md, milestone 17): done. The
+  guide is `docs/ASM-aarch64.md`, "Frames on AArch64" and "Calls and varargs on AArch64", with
+  the AAPCS64 sections of `docs/CALLS.md`; the core's part is `docs/ASM.md`, "Frames and calls in
+  the core", "Verified fragments" and "Architecture parity".
+  - What landed:
+    - the core's generic fragments, `Verified`, linked and guarded fragments and the resolver
+      lemmas, over a `Machine`, with x86-64 and AArch64 instances (this completes step 13.6);
+    - the shared frame description `FrameDesc`, `Signature` in the core, and AAPCS64's type
+      layout (`LayoutRules.aapcs64`, the natural alignment on `CType.agg`), checked against
+      GCC 13.3, 15.2.0 and 15.2.1's probe tables;
+    - the AAPCS64 frame for static configurations: five shapes, the frame record, `x19`–`x28`
+      in pairs, `sp` 16-aligned at every instruction, no red zone, realignment, early returns
+      and the CFI, with `Frame.function` checking the body's control-flow obligations;
+    - the AAPCS64 classifier for integer, pointer and non-HFA composite arguments and results,
+      with HFA detection (HFAs and floating point refused until milestone 18), and `va_start`
+      with the general-purpose save area (`__vr_offs = 0`);
+    - the frame, call and `va_start` contracts, stated, and the block-invariants test that runs
+      the frame code and `va_start` in Kraken's semantics;
+    - the frames harness, and the calls and varargs harness with the milestone's acceptance
+      test;
+    - the architecture parity table and its check, and the downstream-use and shape tests.
+  - Proved: the layout theorems (`shape_spec`, `geometry_spec`, the slot, alignment and
+    encodability theorems, `areas_disjoint`, `noWrap`, `check_static`), the classifier's
+    properties (`classify_gpRegs` … `unnamed_eq`), the `va_list` arithmetic (`grTop_eq_cfa`,
+    `vrTop_eq`, `VaStart.cursor_eq_save`, …), the generic fragment, linked and guarded laws and
+    both instances' resolver independence, `alignedMachine`'s lift laws and `aligned_run_all`.
+  - Stated, not proved (milestone 19): `EnterContract`, `LeaveContract`, `FunctionContract`,
+    `CallRule`, `CallCorrectAligned`, `StartContract` and `FrameStartContract`. CFI correctness
+    is tested only.
+  - Not done here: floating point, HFAs, `d8`–`d15` and the FP/SIMD save area (18); the
+    contracts' proofs and their Kraken infrastructure (19; `docs/KRAKEN.md`, "Kraken gaps for
+    the AArch64 frame and call proofs (milestone 17)"); stack-clash probes, the dynamic area,
+    `alloca`, the stack protector, BTI and PAC-ret (21). Static frames of 4 KiB or more are
+    allocated without probes.
+  - Each step's entry is below. Step 17.0 (the black-box probes of GCC, binutils and QEMU) has
+    no entry of its own: its results are the committed probe tables (17.2) and the facts the
+    frames harness relies on (17.8). Step 17.10 is these documents.
   - **17.1a, generic fragments and `Verified` (step 13.6)** (branch `m17-generic-fragments`).
     New `VerifiedAsm/Fragment.lean`: `Fragment A C` (directives over the architecture `A`,
     CFI, clobbers of type `C`, `{}` when omitted), with `append`/`++`, `cfiAt`, `cfiBuckets` and
@@ -496,6 +534,31 @@
       `AArch64Asm.check` under every code model; the refusals; the CFI rows at every
       instruction of about a thousand configurations against a symbolic execution of the frame
       code. `tests/aarch64/printed.sh` assembles the shapes' functions (`frames`).
+  - **17.5: the AArch64 frame and call contracts, stated; block invariants** (#119;
+    `docs/ASM-aarch64.md`, "The contracts").
+    - New `AArch64Asm/Frame/Spec.lean`: `SpAligned`, `alignedStep`, `alignedMachine` (the
+      core's `Machine` over Kraken's `step1` restricted to aligned states, its lift laws
+      proved) and `alignedGuardedMachine`; the frame's memory from `Geometry` (`GpArea`,
+      `SaveArea`, `RecordCell`, `BodyArea`, `LocalArea`, `FrameParts`, `stackNeed`); the
+      invariants `FrameInvS`, `FrameInv`, `SameArgs` and `AfterLeave`; and the contracts, as
+      `Prop`s: `EnterContract`, `LeavePreservesMem`, `LeaveContract`, `FunctionContract` (over
+      `fnProg` linked as `LinkedAs`, with the body's semantic obligations in `BodyInv`:
+      `UnwindCells`, the live unwind registers, and calls only to valid entries,
+      `EntersValidCallee`), `CalleeContract`, `CallRule`, `AlignedVeneer`,
+      `AlignedVeneerAvoiding`, `CallCorrectAligned`, `StartContract` and `FrameStartContract`.
+      Proved: the aligned machine's laws, `aligned_run_all`, `AlignedVeneer.refl`,
+      `FrameInvS.sp_aligned`, `FrameInvS.vaStart_operands`, `FrameInvS.toFrameInv`,
+      `FrameInvS.unwindCells`, `LinkedAs.append`, `linkedAs_call`, and the non-vacuity checks
+      `FrameInvS.body_nonempty`, `Geometry.bodyArea_of_parts`, `CallRule.callee_of_skipped`,
+      `CalleeContract.of_eq`, `Called.not_returned` and `StartContract.va_ne_save`. The proofs
+      of the contracts are milestone 19's.
+    - New `tests/A64BlockInvariantsTests.lean` (`lake test`; 3000 random configurations
+      nightly through `LXA_BLOCK_STATES`): `Frame.enter`, both epilogues, `gpSaveProg` and
+      `Frame.vaStart` run in Kraken's AArch64 semantics from every shape, with the clobbers,
+      every store's address, `FrameInv`'s registers and cells, the `va_list` fields, `sp`'s
+      alignment in every state, the restored registers, the live `x29`/`x30` of recordless
+      frames and the CFI rows at every boundary checked, half the runs with pointer
+      authentication on; fifteen broken fragments are each reported.
   - **17.6: the AAPCS64 classifier** (branch `m17-a64-classify`; `docs/CALLS.md`, "AAPCS64
     calls").
     - New `AArch64Asm/Call/Classify.lean` (imports only `VerifiedAsm.Call.Types`):
@@ -527,8 +590,8 @@
       `Start` and operands, proved to be the geometry's) with `Frame.vaStart`, and
       `Geometry.slotAddr`, from one computed `Geometry` (`Frame.vaOps` and `Frame.slotAddr`
       wrap them for a checked frame). The code stores through the `va_list`'s base when its displacement is a
-      multiple of 8 in `[0, 16352]`, else through the address scratch. It shares step 17.4's
-      `Frame.movInto` (which replaces 17.4's `movX16`, now `movInto .X16`) and `movShift`.
+      multiple of 8 in `[0, 16352]`, else through the address scratch. It shares the frame
+      code's `Frame.movInto` and `movShift`.
       Proved: `grOffs_eq`,
       `stackOffset_eq`, `ofSignature_start`, `gpArea_end_aligned`, `vaList_offs`,
       `VaStart.start_unique`, `VaStart.cursor_eq_save`, `grTop_eq_cfa` and `vrTop_eq`
@@ -538,12 +601,32 @@
       asserted, and nothing is pending. `tests/A64VarargsTests.lean` has the plan's `#guard`s
       and every refusal; its `vaProgram` passes `AArch64Asm.check`, and `tests/aarch64/printed.sh`
       assembles it.
+  - **17.8: the frames harness** (#117; `docs/ASM-aarch64.md`, "Tests and the frames
+    harness").
+    - `tests/A64FramesGen.lean` (`lake exe a64-frames-gen`): random `Frame.function`s of every
+      shape and the directed cases (17.3's fixed `onePush` and `noRecord` cases, an early
+      return from every shape, frames past 1 MiB and past 2^24 bytes), each checked as a
+      program of its own; bodies that check the arguments and the general-purpose save area,
+      clobber what they may, write and check every slot, trap with `brk`/`udf` and call
+      helpers with 0 to 4 stack arguments through `CodeModel.call`.
+    - `tests/aarch64/frames/{run.sh,driver.c,trampoline.S}`: the C driver checks `x19`–`x29`,
+      `x30` and `sp`, the helpers' arguments and entry `sp` alignment, the traps (each with
+      `sp % 16 = 0` in the `ucontext`), the early returns and `_Unwind_Backtrace`; large frames
+      run on `mmap`'d stacks of their own; natively, a SIGBUS is a failure and a SIGBUS
+      self-test runs first (skipped, with a message, under QEMU).
+    - `tests/aarch64/frames/check_cfi.py`: every unwind row of every generated function
+      against an abstract interpretation of its instructions, from both `readelf` views, with
+      the return address, `sp`'s alignment at every instruction boundary and the state at every
+      `ret` checked; `--self-test` passes with binutils 2.41, 2.42, 2.45.1 and 2.46.
+    - CI: "AArch64: frames harness" (`run.sh 150 1 2 3 4`) on the arm job, and ten seeds of
+      2000 nightly with Ubuntu's AArch64 cross toolchain under QEMU.
   - **17.11: architecture parity** (#118, the x86-64 API, and branch `m17-parity-table`;
     `docs/ASM.md`, "Architecture parity").
     - x86-64's `Frame.function` and `functionWith` take a `List FnPart` (`code f` or
       `earlyReturn`), `Varargs.Start.ofSignature` returns `Except String Start`, and
-      `StartOps.clobbers` is new. AArch64's raw `va_start`, `Varargs.startRaw … : Code`, is
-      `Varargs.start … : Program`, x86-64's shape, and `AArch64Asm.Verified G` is new.
+      `StartOps.clobbers` is new. AArch64's raw `va_start` is `Varargs.start s o :
+      Kraken.AArch64.Program`, x86-64's shape, and `AArch64Asm.Verified G` has x86-64's
+      definition.
     - The parity table `tests/parity.txt` and `scripts/check-parity.py` (CI step "Architecture
       parity", both jobs, with self-tests): every frame, call, varargs and fragment entry point
       is exported by both umbrella modules with the same printed signature up to the architecture
@@ -2257,14 +2340,14 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | The instruction and operand JSON codec, and its schema definitions | `X86Asm.Json.X86`, `schema/program.schema.json` | done (15.7: `AArch64Asm.Json`, the schema's `aarch64` branch; the whole AST, relocation operators included) |
 | Branch relaxation, the program checker and the phase-safe API (`Target`, `check`, `CheckedProgram`, `print`) | `X86Asm.Interface` | done (15.6: `AArch64Asm.Layout`, `AArch64Asm.Interface`; the code-model rules and link check 16.4) |
 | A CLI backend | `X86Asm.Driver` | done (15.8: `AArch64Asm.Driver`, assembly source only; `--emit=obj` and `--peephole` are 22, `--stack-protector` 21, `inline-asm` unassigned; `--assume-copy-relocs` and `--assume-canonical-plt` since 16.4) |
-| End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE) and for the code models (16.9: the link oracle); the other per-feature harnesses come with milestones 17–22 |
+| End-to-end tests linked with C and run | the harnesses | done for integer code (15.9: `tests/aarch64/e2e.sh`, non-PIC and PIE) and for the code models (16.9: the link oracle); the frames and the calls and varargs harnesses done (17.8, 17.9); the other per-feature harnesses come with milestones 18–22 |
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6) | `X86Asm.Verified` | done (17.1a: `VerifiedAsm.Fragment`, `VerifiedAsm.Verified`, `AArch64Asm.Clobbers`) |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
 | ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harnesses 19 |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions and stepping lemmas come with the blocks that need them (19) |
-| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | the shared description done (17.2: the core's `FrameDesc Saved`, which x86-64's `FrameConfig` extends); AArch64's description, geometry and check done (17.3: `AArch64Asm.Frame.Config`, `AArch64Asm.Frame.Layout`), and its frame code and CFI emitter (17.4: `AArch64Asm.Frame.Code`); the rest 17 (FP saves: 18) |
-| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | `Signature` and the AAPCS64 type layout done (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier done for integer, pointer and non-HFA composite arguments (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` done (17.7: `AArch64Asm.Call.Varargs`, the `va` rows of the probe tables checked); the calls harness 17 (HFAs and FP arguments: 18) |
+| Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`; their proofs 19); the frames harness (17.8: `tests/aarch64/frames/`). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area, `alloca`, the stack protector: 21 |
+| The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
 | Scalar floating point: the SSE forms and their stepping lemmas, the FP builtins, `Const.loadFloat`, FP select | `X86Asm.Sse`, `Builtin`, `Const`, `Select` | 18 |
 | Integer building blocks: `Block.copy`/`set`, `Jump.table`, the integer builtins, `Select` (`csel`) | `X86Asm.Block`, `Jump`, `Builtin`, `Select` | 19 |
 | Atomics and thread-local storage | `X86Asm.Atomic`, `X86Asm.Tls`, `X86Asm.Link.Tls` | 20 |
@@ -2277,7 +2360,7 @@ Done for AArch64: the three feasibility theorems and the Kraken groundwork (mile
 `AArch64Asm/Feasibility/`, `docs/KRAKEN.md`); the generic ELF writer, exercised on an AArch64
 object (13.5); the arm CI job's architecture-neutral steps (13.1b), and its `AArch64: …` steps
 with the cross-toolchain and QEMU local gate (13.9, `docs/AARCH64-TOOLCHAIN.md`); and
-milestones 15 and 16, the rows marked done above.
+milestones 15, 16 and 17, the rows marked done above.
 
 ## Waiting on
 
@@ -2319,6 +2402,15 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes for consumers
 
+- **Common frame and varargs entry points (milestone 17, step 17.11).** Breaking for x86-64,
+  with no compatibility path (nothing has shipped). `X86Asm.Frame.function cfg name parts` and
+  `functionWith cfg name parts opts` take the body as a `List FnPart` (`.code f` for a
+  `Fragment`, `.earlyReturn` where an early epilogue goes, which `Frame.function` expands to
+  the right one, the protected epilogue in a protected frame), not a `Fragment`: write
+  `[.code body]` for the old argument. `Varargs.Start.ofSignature` returns `Except String
+  Start` (it never fails on x86-64, `Start.ofSignature_ok`), and `Varargs.StartOps.clobbers` is
+  new. The AArch64 entry points have the same shapes (`docs/ASM.md`, "Architecture parity"),
+  so a consumer can be written once against either namespace.
 - **`Member.bitfield` records its declared alignment (milestone 17, step 17.6).** Breaking, with
   no compatibility path. `Member.bitfield` has a sixth field, `align`, the bit-field's declared
   type's alignment (`unit`'s, or that of an `aligned` typedef, `Layout.bitfieldTypeAlign`), not
@@ -2661,10 +2753,23 @@ this library at `076f3f98` (the milestone-13 split):
   Argument promotions are the caller's job; for an unprototyped call set `variadic` so that
   `%al` is set. `Varargs.start` takes `StartOps`, whose checked constructor rejects a scratch
   register aliasing the `va_list` or save-area base.
+- `AArch64Asm.Call.classify` (`AArch64Asm.Call.Classify`, which imports only
+  `VerifiedAsm.Call.Types`) is the AAPCS64 classifier, over the same `CType` and `Signature`:
+  lay types out with `Layout.struct .aapcs64` (or give their layout, the natural alignment of
+  each aggregate included), call `classify sig unnamedArgs`, and read each argument's registers,
+  stack offset (from `sp` at the call) or by-reference copy, and the result's location (`x0`,
+  `x0`–`x1`, or the `x8` buffer), from the `CallLayout`. It returns `Except Unsupported`: a
+  signature with a floating-point or HFA argument or result is refused until milestone 18.
+  `CallLayout.gccRules` lists the GCC-specific rules (`A64GccRule`) a signature may hit. `lake
+  test` checks it against every passing row of the committed GCC 13.3, 15.2.0 and 15.2.1 probe
+  tables (`docs/CALLS.md`, "AAPCS64 calls"). A typedef's `aligned` on a scalar argument is dropped:
+  pass the base scalar. For a variadic callee, `FrameConfig.ofSignature` sizes the frame's
+  general-purpose save area and `Frame.vaOps`/`Frame.vaStart` emit `va_start` from the frame's
+  own geometry (`docs/ASM-aarch64.md`, "Calls and varargs on AArch64").
 
-- The milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
-  functions) is not covered yet. Both the classifier and the frame emitter are now on this
-  branch; wiring the frame emitter into the calls harness is still to do.
+- The x86-64 milestone-5 acceptance test's unwind part (intermediate CFI rows of the variadic
+  functions) is not covered: the x86-64 calls harness's variadic functions build their own
+  frame without CFI. AArch64's calls harness checks every generated function's unwind rows.
 
 - **Objects without `as`:** `lean-verified-asm input.json -o out.o --emit=obj` (or
   `X86Asm.emitObject`/`encodeObject`) writes the relocatable object directly. It links like

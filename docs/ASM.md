@@ -4,13 +4,14 @@ This document describes the types a compiler backend builds to target this libra
 the library does with them, for every target architecture. It is meant to be read instead of
 the Lean sources. It covers what all targets share: the program model (sections, items,
 symbols, names, the printer and the structural checker), the code and link models, the JSON
-format, the CLI and its exit codes, and the entry points both targets share (*Architecture
+format, the CLI and its exit codes, the frame and call descriptions both targets build on
+(*Frames and calls in the core*), and the entry points both targets share (*Architecture
 parity*). Each target's own part is a separate document:
 
 | Target | Document | Lean library |
 |---|---|---|
 | x86-64 (`--target=x86_64`) | [`ASM-x86_64.md`](ASM-x86_64.md): instruction and data forms, code-model emitters and rules, the link model's x86-64 instance, frames, hardening, the building blocks, inline assembly, the instruction codec, the phase-safe API, direct ELF output and the peephole pass; with [`CALLS.md`](CALLS.md), [`FRAMES.md`](FRAMES.md) and [`ENCODING.md`](ENCODING.md) | `X86Asm` |
-| AArch64 (`--target=aarch64`: integer instructions, assembly source) | [`ASM-aarch64.md`](ASM-aarch64.md): the accepted instruction forms and aliases, the refusals, branch relaxation, the code models' rules and emitters, the link model with its range and lowering theorems, the `pauth` feature, the phase-safe API, the encoder and decoder, the instruction codec, the CLI backend, the tests, the feasibility theorems, and what is not there yet | `AArch64Asm` |
+| AArch64 (`--target=aarch64`: integer instructions, assembly source) | [`ASM-aarch64.md`](ASM-aarch64.md): the accepted instruction forms and aliases, the refusals, branch relaxation, the code models' rules and emitters, the link model with its range and lowering theorems, the `pauth` feature, the phase-safe API, the encoder and decoder, the instruction codec, the CLI backend, the tests, frames, calls and varargs, the feasibility theorems, and what is not there yet; with the AAPCS64 sections of [`CALLS.md`](CALLS.md) | `AArch64Asm` |
 
 The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 
@@ -720,6 +721,40 @@ relocation arithmetic, small model, call-resolution assumption and theorems are 
 [`ASM-aarch64.md`](ASM-aarch64.md), "The AArch64 link model", "The range theorem" and "The
 lowering theorems".
 
+## Frames and calls in the core
+
+The two architectures' frames and calling conventions share their descriptions, which are
+architecture-neutral; each architecture's layout, code and classifier read them
+([`FRAMES.md`](FRAMES.md) and [`CALLS.md`](CALLS.md) for x86-64, [`ASM-aarch64.md`](ASM-aarch64.md),
+"Frames on AArch64" and "Calls and varargs on AArch64").
+
+* **Slots** (`VerifiedAsm.Frame.Slots`). A `SlotSpec` is a size, an alignment `2 ^ log2Align`
+  and a purpose (`SlotPurpose`: `local`, `spill`, `outgoingArgs`, `regSaveArea`); `place` and
+  `placeEnd` lay slots out in a given order from a start offset, each at the next multiple of
+  its alignment. Where each purpose goes is the architecture's choice.
+* **The frame description** (`VerifiedAsm.Frame.Config`). `FrameDesc Saved` holds what a
+  function's frame needs, over the architecture's type of callee-saved registers: `slots`,
+  `saved` (any order, duplicates ignored), `leaf`, `framePointer`, `dynamic`, `alloca` and
+  `stackProtector`, with the derived `maxLog2Align`, `overAligned` (a slot aligned above 16
+  bytes) and `savedDedup`. x86-64's `FrameConfig` extends `FrameDesc CalleeSaved` with
+  `redZone`, and AArch64's with `start`, the named parameters of a variadic function. Each
+  architecture's `FrameConfig.check` says which combinations it supports.
+* **C types and signatures** (`VerifiedAsm.Call.Types`). `CType` carries its layout explicitly
+  (sizes, alignments, member offsets and bit positions), so a front end states it and the
+  classifiers never recompute it. An aggregate, `CType.agg kind size align members natural`,
+  also carries its **natural alignment**: the largest effective alignment of its members after
+  packing and member modifiers, before any `aligned` attribute on the aggregate as a whole.
+  Only AAPCS64 reads it (an argument's marshalled alignment, rule B.6), and `CType.naturalAlign`
+  reads it for every type. `Signature` (`ret`, `params`, `variadic`) is the function type both
+  classifiers take.
+* **Layout rules.** `Layout.struct rules decls` and `Layout.union rules decls` lay out member
+  declarations (`Decl.field`, `Decl.bitfield`, `Decl.flexible`, with optional `_Alignas` and
+  typedef alignments) under `LayoutRules.amd64` (the System V psABI) or `LayoutRules.aapcs64`
+  (AAPCS64), with no default. The two agree on ordinary members and differ in what a bit-field
+  adds to the aggregate's alignment: under `.aapcs64` every unpacked bit-field does, unnamed and
+  zero-width ones included. Both follow GCC, and the AAPCS64 rules are fixed by GCC's probe
+  tables ([`CALLS.md`](CALLS.md), "AAPCS64 layout").
+
 ## Verified fragments
 
 Building blocks are verified fragments, over a **machine** (`VerifiedAsm.Machine`, in
@@ -792,7 +827,11 @@ state and `TPIDR_EL0`), with `AArch64Asm.Verified G` likewise. Each machine has 
 `AArch64Asm/Linked.lean`). Each proves its resolver-independence law
 (`step1_withResolver_of_free`, by induction over the sized directives a step runs, through
 Kraken's `withResolver` simp lemmas); AArch64 also has a decidable syntactic check,
-`resolverFreeB` (no relocation modifier in any operand), with `resolverFree_of_resolverFreeB`.
+`resolverFreeB` (no relocation modifier in any operand), with `resolverFree_of_resolverFreeB`. AArch64's
+frame contracts are stated over a second machine, `AArch64Asm.alignedMachine`
+(`AArch64Asm/Frame/Spec.lean`): Kraken's step restricted to states with `sp` 16-byte aligned,
+with `AArch64Asm.machine`'s clobbers and its own lift laws and `GuardedMachine` instance
+([`ASM-aarch64.md`](ASM-aarch64.md), "The contracts").
 
 ## Architecture parity
 
