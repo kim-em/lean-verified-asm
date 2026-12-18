@@ -2326,7 +2326,13 @@ The checks:
 
 * every address, load and call agrees with C. A default-visibility name reaches its interposer
   (the executable before `libint.so`) from inside the library too, and a protected or hidden one
-  reaches the library's own definition; `dlsym` finds no hidden name;
+  reaches the library's own definition. At run time `dlsym` finds no hidden name that nothing
+  interposes (C's lookup of it must give NULL); a hidden name with an interposer is instead
+  checked to differ from the interposer C sees, with no `dlsym`. That no hidden name is
+  visible to the loader at all is the `.dynsym` check below, which covers every hidden
+  definition. The test values are 64-bit, with distinct nonzero halves, bit 31 set in the lower
+  one and every byte differing between neighbours, so a wrong-width, wrong-sign or
+  wrong-offset access gives a different value;
 * no `TEXTREL` on any output;
 * every requested variant is there, with all three executables passing both runs; every
   linked output has its ELF kind (`ET_EXEC` for `-no-pie`, `ET_DYN` with `DF_1_PIE` for `-pie`,
@@ -2340,7 +2346,9 @@ The checks:
   `main`. `libint.so` has the own names it interposes on and `lx_int_present`. `liboth.so` has
   the weak names defined there, `lx_oth_data` and `lx_oth_fn`. `liblate.so` has `lx_late`.
   `libgen.so`'s undefined `lx_` names are exactly the fixed externals and the default weak
-  references. Each linked executable exports the executable's definitions (the `-no-pie` and
+  references. Each definition has its binding: an interposer's is the list's (variant 0's is
+  its symbol's own, so there are weak and strong interposers), every other one global. Each
+  linked executable exports the executable's definitions (the `-no-pie` and
   `-pie` drivers with `--export-dynamic-symbol`), so the loader sees an interposer even of a
   protected or hidden name, which the library must not reach;
 * `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and among its own definitions exactly
@@ -2353,12 +2361,13 @@ The checks:
   derives them from the lists. An indirect name (a preemptible own one, an import, a weak
   reference, `strlen`) is reached through its GOT slot (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`).
   A protected or hidden own name is reached directly: `ADR_PREL_PG_HI21`, then
-  `ADD_ABS_LO12_NC` for an address, or `LDST64_ABS_LO12_NC` or `ADD_ABS_LO12_NC` for an
-  aligned or unaligned load (variant 0 must have both). A call is a `bl` (`CALL26`), except to
-  a weak reference, which uses the nullable sequence through its GOT slot. A `JUMP_SLOT` or a
+  `ADD_ABS_LO12_NC` for an address, and for a load `LDST64_ABS_LO12_NC` where the generator
+  asks for the aligned form (exactly at an even index in `own.txt`), else `ADD_ABS_LO12_NC`.
+  A call is a `bl` (`CALL26`), except to a weak reference, which uses the nullable sequence
+  through its GOT slot. Every addend is 0. A `JUMP_SLOT` or a
   `RELATIVE` alone does not show the lowering, since `ld` makes one for a GOT-loaded function
   and fills a GOT slot of a hidden name too. `gen.o`'s `.data` relocations are exactly
-  `lx_ptrs`' `ABS64` words, in order;
+  `lx_ptrs`' `ABS64` words, in order, with addend 0;
 * a hidden undefined weak reference is neither a dynamic symbol nor relocated
   against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
   `GLOB_DAT`;

@@ -40,7 +40,9 @@ symbol's accesses from inside the library reach the interposer when there is one
 executable wins over `libint.so`), and otherwise the library's definition, at the same address
 C sees (also through a copy relocation or a canonical PLT entry of a `-no-pie` executable). A
 protected or hidden symbol's accesses from inside the library always reach the library's own
-definition, while C sees the interposer (`dlsym(RTLD_DEFAULT)` finds no hidden symbol).
+definition, while C sees the interposer; for a hidden one without an interposer C's lookup
+(`dlsym(RTLD_DEFAULT)`) must find nothing. Every value is 64-bit (`val`), so that a wrong-width,
+wrong-sign or wrong-offset access fails.
 `main.c` is built as a `-no-pie` and a `-pie` executable linked against the libraries, and
 (`LX_DLOPEN`) as a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`.
 
@@ -123,15 +125,30 @@ structure Variant where
   /-- The string passed to `strlen`. -/
   str : String
 
-/-- The values the definitions return or hold: the library's, the executable's and
-`libint.so`'s. Below `2^16`, so that a function returns its value with one `movz`. -/
-def libVal (j : Nat) : Nat := 0x1000 + j
-def exeVal (j : Nat) : Nat := 0x2000 + j
-def intVal (j : Nat) : Nat := 0x3000 + j
-def weakVal (j : Nat) : Nat := 0x700 + j
+/-- A 64-bit test value for source `src` (a byte) and index `j` (below `2^8`), chosen so that a
+wrong-width, wrong-sign or wrong-offset access gives a different value: its two 32-bit halves
+differ and neither is 0, the lower one has bit 31 set (so a 32-bit load, zero- or
+sign-extended, differs), each byte position differs between neighbouring indices and between
+sources, and no two (`src`, `j`) give the same value or the same either half. -/
+def val (src j : Nat) : Nat :=
+  (src <<< 56) ||| (j <<< 40) ||| (0x5A <<< 32) ||| 0x80000000 ||| (src <<< 16) ||| j
+
+/-- The values the definitions return or hold: the library's (with bit 63 set), the
+executable's, `libint.so`'s and the weak references' definitions'. -/
+def libVal (j : Nat) : Nat := val 0x91 j
+def exeVal (j : Nat) : Nat := val 0x22 j
+def intVal (j : Nat) : Nat := val 0x33 j
+def weakVal (j : Nat) : Nat := val 0x44 j
 
 /-- What a skipped call to an absent undefined weak function leaves in `x0`. -/
-def skipped : Nat := 5
+def skipped : Nat := val 0x55 0
+
+/-- What the stores write into the own data, and the protected-data probe's store. -/
+def storeVal (j : Nat) : Nat := val 0x88 j
+def protVal : Nat := val 0x99 0
+
+/-- A value as a C expression of type `long`. -/
+def cv (k : Nat) : String := s!"(long)0x{String.mk (Nat.toDigits 16 k)}UL"
 
 /-- The value the library's own references see: the interposer's for a default-visibility
 symbol (the executable first), else the library's. -/
@@ -185,8 +202,8 @@ def genVariant : GenM Variant := do
 
 /-- The external symbols the library refers to: name, kind, the value C defines it with. -/
 def externals : List (String × Kind × Nat) :=
-  [("lx_exe_data", .data, 0x501), ("lx_exe_fn", .func, 0x502),
-   ("lx_oth_data", .data, 0x601), ("lx_oth_fn", .func, 0x602),
+  [("lx_exe_data", .data, val 0x66 1), ("lx_exe_fn", .func, val 0x66 2),
+   ("lx_oth_data", .data, val 0x77 1), ("lx_oth_fn", .func, val 0x77 2),
    ("environ", .data, 0)]
 
 def symType : Kind → SymType
@@ -252,9 +269,13 @@ def into0 (r : XReg) (body : Code) : Code :=
   body ++ (if r == .X0 then [] else [Emit.ins (.ORR_s (w := .W64) (.low (.reg .X0) .W64) .XZR
     { reg := .low (.reg r) .W64, amount := 0, shift := .LSL })])
 
-/-- `movz x0, #k`. -/
-def movz0 (k : Nat) : Kraken.AArch64.Directive :=
-  Emit.ins (.MOVZ (w := .W64) (.low (.reg .X0) .W64) (.int64 (Int64.ofNat k)) .LSL0)
+/-- `k` (below `2^64`) in `x0`: `movz x0, #k0` and `movk x0, #ki, lsl #16i`. -/
+def mov0 (k : Nat) : Code :=
+  let part (i : Nat) : ConstExpr := .int64 (Int64.ofNat ((k >>> (16 * i)) % 0x10000))
+  [Emit.ins (.MOVZ (w := .W64) (.low (.reg .X0) .W64) (part 0) .LSL0),
+   Emit.ins (.MOVK (w := .W64) (.low (.reg .X0) .W64) (part 1) .LSL16),
+   Emit.ins (.MOVK (w := .W64) (.low (.reg .X0) .W64) (part 2) .LSL32),
+   Emit.ins (.MOVK (w := .W64) (.low (.reg .X0) .W64) (part 3) .LSL48)]
 
 def text (v : Variant) : Except String (List AArch64Asm.Item) := do
   let syms := symbols v
@@ -264,7 +285,7 @@ def text (v : Variant) : Except String (List AArch64Asm.Item) := do
   let mut out : Array AArch64Asm.Item := #[]
   for (o, j) in v.own.zipIdx do
     if o.kind == .func then
-      out := out ++ (← frameFn leafCfg o.name [movz0 (libVal j)])
+      out := out ++ (← frameFn leafCfg o.name (mov0 (libVal j)))
   for ((n, k, d), i) in (targets v).zipIdx do
     for (a, _) in accessors k d do
       let name := s!"{n}_{a}"
@@ -272,12 +293,14 @@ def text (v : Variant) : Except String (List AArch64Asm.Item) := do
       let f ← match k, a with
         | .data, "addr" => frameFn leafCfg name (into0 r (CodeModel.dataAddr cm (pre n) n r))
         -- The direct load's scaled `:lo12:` on every other target, and the load through the
-        -- address on the others (every own data symbol is 8-aligned in an 8-aligned `.data`).
+        -- address on the others (every own data symbol is 8-aligned in an 8-aligned `.data`):
+        -- `aligned` exactly for an even target index, which for an own symbol is its index in
+        -- `own.txt`, so the script derives each direct load's form from it.
         | .data, _ =>
           frameFn leafCfg name (into0 r (CodeModel.dataLoad cm (pre n) n r (i % 2 == 0)))
         | .func, "addr" => frameFn leafCfg name (into0 r (CodeModel.funcAddr cm (pre n) n r))
         | .func, _ =>
-          frameFn callCfg name (movz0 skipped :: CodeModel.call cm (nul n) n s!".Lskip_{n}")
+          frameFn callCfg name (mov0 skipped ++ CodeModel.call cm (nul n) n s!".Lskip_{n}")
       out := out ++ f
   out := out ++ (← frameFn callCfg "lx_strlen_call"
     (CodeModel.dataAddr cm (pre strLabel) strLabel .X0 ++
@@ -310,8 +333,8 @@ def cDecl (n : String) : Kind → String
 def cDef (n : String) (k : Kind) (val : Nat) (weak : Bool) : String :=
   let w := if weak then "__attribute__((weak)) " else ""
   match k with
-  | .data => s!"{w}long {n} = {val};\n"
-  | .func => s!"{w}long {n}(void) \{ return {val}; }\n"
+  | .data => s!"{w}long {n} = {cv val};\n"
+  | .func => s!"{w}long {n}(void) \{ return {cv val}; }\n"
 
 /-- The C file defining the interposers of `libint.so` (`inLib`), or those of the executable. -/
 def interposers (v : Variant) (inLib : Bool) : String :=
@@ -373,8 +396,8 @@ def ownChecks (v : Variant) (ptrIdx : String → Nat) : String :=
     let addr := s!"p_{n}_addr()"
     s!"  /* {n}: {repr o.kind} {repr o.binding} {repr o.vis}, interposer {repr o.interp} */\n" ++
     (match o.kind with
-     | .data => check s!"p_{n}_load() == {w}" ++ check s!"*(long *){addr} == {w}"
-     | .func => check s!"p_{n}_call() == {w}" ++ check s!"((long (*)(void)){addr})() == {w}") ++
+     | .data => check s!"p_{n}_load() == {cv w}" ++ check s!"*(long *){addr} == {cv w}"
+     | .func => check s!"p_{n}_call() == {cv w}" ++ check s!"((long (*)(void)){addr})() == {cv w}") ++
     (if o.vis == .default then check s!"{addr} == {ca}"
      else if o.interp != .none then check s!"{addr} != {ca}"
      else if o.vis == .«protected» then check s!"{addr} == {ca}"
@@ -382,11 +405,11 @@ def ownChecks (v : Variant) (ptrIdx : String → Nat) : String :=
     -- What C finds is the first definition in the global scope.
     (if o.interp != .none || o.vis != .hidden then
        (if o.kind == .func then
-          check s!"((long (*)(void)){ca})() == {o.cSees j}" ++
+          check s!"((long (*)(void)){ca})() == {cv (o.cSees j)}" ++
           -- A direct call from C (through the executable's PLT).
           (if o.interp == .none then "#ifndef LX_DLOPEN\n" else "") ++
-          check s!"{n}() == {o.cSees j}" ++ (if o.interp == .none then "#endif\n" else "")
-        else check s!"*(long *){ca} == {o.cSees j}")
+          check s!"{n}() == {cv (o.cSees j)}" ++ (if o.interp == .none then "#endif\n" else "")
+        else check s!"*(long *){ca} == {cv (o.cSees j)}")
      else "") ++
     check s!"ptrs[{ptrIdx n}] == {addr}"
 
@@ -414,10 +437,10 @@ def main_c (v : Variant) : String :=
     match k with
     | .data =>
       check s!"p_{n}_addr() == (void *)&{n}" ++ check s!"p_{n}_load() == (long){n}" ++
-      (if n == "environ" then "" else check s!"p_{n}_load() == {x}") ++
+      (if n == "environ" then "" else check s!"p_{n}_load() == {cv x}") ++
       check s!"ptrs[{ptrIdx n}] == p_{n}_addr()"
     | .func =>
-      check s!"p_{n}_addr() == (void *)&{n}" ++ check s!"p_{n}_call() == {x}" ++
+      check s!"p_{n}_addr() == (void *)&{n}" ++ check s!"p_{n}_call() == {cv x}" ++
       check s!"ptrs[{ptrIdx n}] == p_{n}_addr()"
   let weakChecks := String.join <| v.weak.zipIdx.map fun (w, j) =>
     let n := w.name
@@ -425,9 +448,9 @@ def main_c (v : Variant) : String :=
     (if w.at_ == .absent then
        check s!"p_{n}_addr() == NULL" ++
        -- The call through the null GOT slot is skipped (the nullable call sequence).
-       (if w.kind == .func then check s!"p_{n}_call() == {skipped}" else "")
+       (if w.kind == .func then check s!"p_{n}_call() == {cv skipped}" else "")
      else check s!"p_{n}_addr() == (void *)&{n}" ++
-       check s!"p_{n}_{if w.kind == .data then "load" else "call"}() == {weakVal j}") ++
+       check s!"p_{n}_{if w.kind == .data then "load" else "call"}() == {cv (weakVal j)}") ++
     check s!"ptrs[{ptrIdx n}] == p_{n}_addr()"
   let strChecks :=
     check s!"p_lx_strlen_call() == {v.str.length}" ++
@@ -437,12 +460,12 @@ def main_c (v : Variant) : String :=
   -- Stores through the library's address are seen by its loads, and by C.
   let stores := String.join <| v.own.zipIdx.filterMap fun (o, j) =>
     if o.kind != .data then none else
-    some (s!"  *(long *)p_{o.name}_addr() = {0x900000 + j};\n" ++
-      check s!"p_{o.name}_load() == {0x900000 + j}" ++
+    some (s!"  *(long *)p_{o.name}_addr() = {cv (storeVal j)};\n" ++
+      check s!"p_{o.name}_load() == {cv (storeVal j)}" ++
       (if o.vis == .default || o.interp == .none && o.vis == .«protected» then
-        check s!"*(long *){cAddr o} == {0x900000 + j}"
+        check s!"*(long *){cAddr o} == {cv (storeVal j)}"
        -- The interposer C sees is not the library's object.
-       else if o.interp != .none then check s!"*(long *){cAddr o} == {o.cSees j}" else ""))
+       else if o.interp != .none then check s!"*(long *){cAddr o} == {cv (o.cSees j)}" else ""))
   "/* Generated by tests/A64PicHarness.lean. */\n#define _GNU_SOURCE\n" ++
   "#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" ++
   "#include <unistd.h>\n" ++
@@ -493,7 +516,7 @@ def protC (v : Variant) (k : Kind) : Option String :=
         s!"int main(void) \{ if ({n}_addr() != (void *)&{n}) return 1; puts(\"lx-prot ok {n}\"); return 0; }\n"
     | .data => s!"extern long {n};\nextern long *{n}_addr(void);\nextern long {n}_load(void);\n" ++
         "#include <stdio.h>\n" ++
-        s!"int main(void) \{ {n} = 5; if ({n}_addr() != &{n} || {n}_load() != 5) return 1; puts(\"lx-prot ok {n}\"); return 0; }\n"
+        s!"int main(void) \{ {n} = {cv protVal}; if ({n}_addr() != &{n} || {n}_load() != {cv protVal}) return 1; puts(\"lx-prot ok {n}\"); return 0; }\n"
 
 def visName : Visibility → String
   | .default => "default" | .«protected» => "protected" | .hidden => "hidden"
@@ -508,13 +531,15 @@ def bindName : Binding → String
 def interpName : Interp → String
   | .none => "none" | .exe => "exe" | .lib => "lib" | .both => "both"
 
-/-- `own.txt`: each own symbol's name, kind, visibility, binding and interposer (it is
+/-- `own.txt`: each own symbol's name, kind, visibility, binding, interposer and the
+interposers' binding (`-` without one; it is
 preemptible under `pic` exactly when its visibility is default). The script checks it against
 `gen.o`, pins variant 0's to every combination, and derives each executable's expected number
 of checks from it and `weak.txt` by its own formula, not from `main.c`. -/
 def ownList (v : Variant) : String :=
   String.join <| v.own.map fun o =>
-    s!"{o.name} {kindName o.kind} {visName o.vis} {bindName o.binding} {interpName o.interp}\n"
+    s!"{o.name} {kindName o.kind} {visName o.vis} {bindName o.binding} {interpName o.interp} " ++
+      s!"{if o.interp == .none then "-" else if o.weakInterp then "weak" else "global"}\n"
 
 /-- `weak.txt`: each undefined weak reference's name, kind, visibility and where it is
 defined. -/

@@ -29,34 +29,36 @@
 # have each undefined weak reference undefined, weak and with its visibility. Every fixture
 # symbol's provider is pinned: main.c, libint.so, liboth.so and liblate.so must define exactly the
 # interposers, weak references and fixed externals (lx_exe_*, lx_int_present, lx_oth_*, lx_late)
-# the inventories and the script put there, libgen.so must import exactly the fixed externals and
-# default weak references, and each linked executable must export the executable's (the -no-pie
-# and -pie drivers are linked with --export-dynamic-symbol for its interposers). libgen.so must
-# itself need liboth.so (DT_NEEDED); among its own definitions, exactly those of default and
-# protected visibility must be dynamic symbols, each with that visibility and binding, and besides
-# them exactly lx_ptrs, the accessors (by their names, derived from the inventories), lazy.c's
-# functions and ld's section symbols; a hidden undefined weak reference must be neither a dynamic
-# symbol nor relocated against, and a default one a dynamic undefined weak symbol with a GLOB_DAT;
-# every import with an address accessor must have a GLOB_DAT; it must have an R_AARCH64_GLOB_DAT
-# (the address accessors' GOT slot) and a symbolic R_AARCH64_ABS64 (the lx_ptrs word) against each
-# preemptible own symbol, and an R_AARCH64_JUMP_SLOT against each preemptible own function and
-# each external function it calls (the generated `bl`s go through the PLT). Every lowering choice
-# is pinned in gen.o: its .text relocations must be exactly each accessor's sequence, inside it
-# (the GOT pair for an indirect name, adrp and a :lo12: for a protected or hidden own one, a
-# CALL26 for a call but a weak reference's, which goes through the GOT), and its .data ones
-# exactly lx_ptrs' ABS64 words; no GOT or PLT relocation against a non-preemptible own symbol, and
-# no dynamic relocation at all against a hidden one (a protected one's lx_ptrs word may stay a
-# symbolic ABS64, which the loader binds locally), and each lx_ptrs word's relocation must be at
-# its own entry. The executables must pass every check and print their count of checks, with lazy
-# and with eager (LD_BIND_NOW) binding (in the dlopen PIE a probe, lazy.c and late.c, checks that
-# the lazy run really binds libgen.so's PLT slot at the first call, and libgen.so must not be
-# BIND_NOW). Variant 0 must have both protected-symbol programs. An executable needing a copy
-# relocation of protected data or a canonical PLT entry of a protected function: linked -no-pie,
-# ld must refuse it with its diagnostic ("copy relocation against non-copyable protected symbol"
-# and the name) (step 19.0's probes: 2.42, 2.45.1 and 2.46 alike, so that a binutils change fails
-# loudly); linked -pie (GCC's code reaches both through the GOT), it must link and its accesses
-# agree (it prints `lx-prot ok NAME` only then). Each probe must exist exactly when own.txt has
-# such a symbol, refer to it, and ld's refusal must name it.
+# the inventories and the script put there, each with its binding (an interposer's from own.txt,
+# variant 0's its symbol's own; every other one global), libgen.so must import exactly the fixed
+# externals and default weak references, and each linked executable must export the executable's
+# (the -no-pie and -pie drivers are linked with --export-dynamic-symbol for its interposers).
+# libgen.so must itself need liboth.so (DT_NEEDED); among its own definitions, exactly those of
+# default and protected visibility must be dynamic symbols, each with that visibility and binding,
+# and besides them exactly lx_ptrs, the accessors (by their names, derived from the inventories),
+# lazy.c's functions and ld's section symbols; a hidden undefined weak reference must be neither a
+# dynamic symbol nor relocated against, and a default one a dynamic undefined weak symbol with a
+# GLOB_DAT; every import with an address accessor must have a GLOB_DAT; it must have an
+# R_AARCH64_GLOB_DAT (the address accessors' GOT slot) and a symbolic R_AARCH64_ABS64 (the lx_ptrs
+# word) against each preemptible own symbol, and an R_AARCH64_JUMP_SLOT against each preemptible
+# own function and each external function it calls (the generated `bl`s go through the PLT). Every
+# lowering choice is pinned in gen.o: its .text relocations must be exactly each accessor's
+# sequence, inside it (the GOT pair for an indirect name, adrp and a :lo12: for a protected or
+# hidden own one, the scaled :lo12: load exactly where the generator asks for it (an even own.txt
+# index), a CALL26 for a call but a weak reference's, which goes through the GOT), and its .data
+# ones exactly lx_ptrs' ABS64 words, every addend 0; no GOT or PLT relocation against a
+# non-preemptible own symbol, and no dynamic relocation at all against a hidden one (a protected
+# one's lx_ptrs word may stay a symbolic ABS64, which the loader binds locally), and each lx_ptrs
+# word's relocation must be at its own entry. The executables must pass every check and print
+# their count of checks, with lazy and with eager (LD_BIND_NOW) binding (in the dlopen PIE a
+# probe, lazy.c and late.c, checks that the lazy run really binds libgen.so's PLT slot at the
+# first call, and libgen.so must not be BIND_NOW). Variant 0 must have both protected-symbol
+# programs. An executable needing a copy relocation of protected data or a canonical PLT entry of
+# a protected function: linked -no-pie, ld must refuse it with its diagnostic ("copy relocation
+# against non-copyable protected symbol" and the name) (step 19.0's probes: 2.42, 2.45.1 and 2.46
+# alike, so that a binutils change fails loudly); linked -pie (GCC's code reaches both through the
+# GOT), it must link and its accesses agree (it prints `lx-prot ok NAME` only then). Each probe
+# must exist exactly when own.txt has such a symbol, refer to it, and ld's refusal must name it.
 set -uo pipefail
 # The tools' messages are parsed, so in the C locale.
 export LC_ALL=C
@@ -266,7 +268,7 @@ for ((i = 0; i < count; i++)); do
   readelf -rW libgen.so | awk 'NF >= 5 && $1 ~ /^[0-9a-f]+$/ { sub(/@.*/, "", $5); print $3, $5 }' > rels.txt ||
     note "readelf -rW libgen.so fails"
   has() { grep -qE "^$1 $2\$" rels.txt; }
-  while read -r s k vis bind interp; do
+  while read -r s k vis bind interp _; do
     nrel=$((nrel + 1))
     case $interp in none|exe|lib|both) ;; *) note "own.txt: bad interposer for $s: '$interp'" ;; esac
     got=$(awk -v s="$s" '$1 == s { print $2 }' dynsyms.txt)
@@ -324,15 +326,23 @@ for ((i = 0; i < count; i++)); do
   # defined there (exe), lx_exe_data, lx_exe_fn and main. libint.so: the own symbols it
   # interposes on (lib, both) and lx_int_present. liboth.so: the weak references defined there
   # (oth), lx_oth_data and lx_oth_fn. liblate.so: lx_late. (libgen.so's are its exact exports,
-  # below.) A shared fixture's definitions are its dynamic symbols, so this also checks that it
-  # exports them; each linked executable must export the executable's (defined dynamic symbols
-  # of default visibility), so that the loader sees them.
-  exeprov=$(awk '$5 == "exe" || $5 == "both" { print $1 }' own.txt; awk '$4 == "exe" { print $1 }' weak.txt
-    printf '%s\n' lx_exe_data lx_exe_fn)
-  # gdefs FILE [--dyn-syms]: FILE's defined global and weak symbols, sorted.
+  # below.) Each with its binding: an interposer's is own.txt's last column (weak or global;
+  # variant 0's is its symbol's own binding, so both kinds of interposer are there), every
+  # other definition global. A shared fixture's definitions are its dynamic symbols, so this
+  # also checks that it exports them; each linked executable must export the executable's
+  # (defined dynamic symbols of default visibility), so that the loader sees them.
+  awk '!(($5 == "none" && $6 == "-") || ($5 != "none" && ($6 == "weak" || $6 == "global")))' own.txt |
+    grep . > badbind.txt && note "own.txt: bad interposer binding: $(head -2 badbind.txt | tr '\n' ' ')"
+  [ "$v" != v0 ] || ! awk '$5 != "none" && $6 != $4' own.txt | grep -q . ||
+    note "variant 0's interposers do not have their symbols' bindings"
+  # interp WHERE...: the own symbols interposed in WHERE, with their interposers' binding.
+  interp() { awk -v w=" $* " 'index(w, " " $5 " ") { print $1, toupper($6) }' own.txt; }
+  exeprov=$(interp exe both; awk '$4 == "exe" { print $1, "GLOBAL" }' weak.txt
+    printf '%s GLOBAL\n' lx_exe_data lx_exe_fn)
+  # gdefs FILE [--dyn-syms]: FILE's defined global and weak symbols, with their binding, sorted.
   gdefs() {
     readelf ${2:--s} -W "$1" | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" && $5 != "LOCAL" {
-      sub(/@.*/, "", $8); print $8 }' | sort
+      sub(/@.*/, "", $8); print $8, $5 }' | sort
   }
   provides() {
     local what=$1 got=$2 want; want=$(sort <<< "$3")
@@ -341,17 +351,17 @@ for ((i = 0; i < count; i++)); do
   for e in nopie pie piedl; do
     [ -e "$e" ] || continue
     got=$(readelf --dyn-syms -W $e | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" && $6 == "DEFAULT" { sub(/@.*/, "", $8); print $8 }')
-    m=$(unlisted <(echo "$got") <<< "$exeprov")
+    m=$(unlisted <(echo "$got") <<< "$(cut -d' ' -f1 <<< "$exeprov")")
     [ -z "$m" ] || note "$e does not export the executable's definitions $m"
   done
   for dl in "" -DLX_DLOPEN; do
     if cc "${cflags[@]}" -fPIE $dl -c -o main$dl.o main.c 2> main$dl.err; then
-      provides "main.c${dl:+ ($dl)}" "$(gdefs main$dl.o)" "$(echo "$exeprov"; echo main)"
+      provides "main.c${dl:+ ($dl)}" "$(gdefs main$dl.o)" "$(echo "$exeprov"; echo main GLOBAL)"
     else note "main.c${dl:+ ($dl)} does not compile"; head -3 main$dl.err; fi
   done
-  provides libint.so "$(gdefs libint.so --dyn-syms)" "$(awk '$5 == "lib" || $5 == "both" { print $1 }' own.txt; echo lx_int_present)"
-  provides liboth.so "$(gdefs liboth.so --dyn-syms)" "$(awk '$4 == "oth" { print $1 }' weak.txt; printf '%s\n' lx_oth_data lx_oth_fn)"
-  provides liblate.so "$(gdefs liblate.so --dyn-syms)" lx_late
+  provides libint.so "$(gdefs libint.so --dyn-syms)" "$(interp lib both; echo lx_int_present GLOBAL)"
+  provides liboth.so "$(gdefs liboth.so --dyn-syms)" "$(awk '$4 == "oth" { print $1, "GLOBAL" }' weak.txt; printf '%s GLOBAL\n' lx_oth_data lx_oth_fn)"
+  provides liblate.so "$(gdefs liblate.so --dyn-syms)" "lx_late GLOBAL"
   # libgen.so's own imports (its undefined lx_ names) are exactly the fixed externals and the
   # default weak references.
   provides "libgen.so (undefined)" "$(awk '$4 == "UND" && $1 ~ /^lx_/ { print $1 }' alldyn.txt | sort)" \
@@ -376,16 +386,16 @@ for ((i = 0; i < count; i++)); do
       [ $((o % 8)) -eq 0 ] || note "lx_ptrs: $t at offset $o, not an entry"
       at[$((o / 8))]+="$t $x;"
     done < <(readelf -rW libgen.so | awk '$1 ~ /^[0-9a-f]+$/ && NF >= 4 {
-      if ($3 == "R_AARCH64_RELATIVE") print $1, $3, $4; else { sub(/@.*/, "", $5); print $1, $3, $5 } }')
+      if ($3 == "R_AARCH64_RELATIVE") print $1, $3, $4; else { sub(/@.*/, "", $5); print $1, $3, $5 $6 $7 } }')
     j=0
     while read -r n w; do
       g=${at[$j]:-none}; unset "at[$j]"
       a=$(awk -v s="$n" '$1 == s { print $2; exit }' libsyms.txt)
       r="R_AARCH64_RELATIVE ${a:-?};"
       case $w in
-        sym) [ "$g" = "R_AARCH64_ABS64 $n;" ] ;;
+        sym) [ "$g" = "R_AARCH64_ABS64 $n+0;" ] ;;
         rel) [[ $g =~ ^R_AARCH64_RELATIVE\ ([0-9a-f]+)\;$ ]] && [ -n "$a" ] && [ $((16#${BASH_REMATCH[1]})) -eq $((16#$a)) ] ;;
-        prot) [ "$g" = "R_AARCH64_ABS64 $n;" ] ||
+        prot) [ "$g" = "R_AARCH64_ABS64 $n+0;" ] ||
           { [[ $g =~ ^R_AARCH64_RELATIVE\ ([0-9a-f]+)\;$ ]] && [ -n "$a" ] && [ $((16#${BASH_REMATCH[1]})) -eq $((16#$a)) ]; } ;;
         none) [ "$g" = none ] ;;
       esac || note "lx_ptrs[$j] ($n, $w): relocated by '$g', expected $(case $w in sym) echo "R_AARCH64_ABS64 $n" ;; rel) echo "$r" ;; prot) echo "R_AARCH64_ABS64 $n or $r" ;; *) echo none ;; esac)"
@@ -400,9 +410,9 @@ for ((i = 0; i < count; i++)); do
   ov=$(readelf -sW gen.o | awk '$1 ~ /^[0-9]+:$/ && $8 == "lx_ptrs" && $7 != "UND" { print $2; exit }')
   if [[ ${ov:-} =~ ^[0-9a-f]+$ ]]; then
     got=$(readelf -rW gen.o | awk -v t="'.rela.data'" '/^Relocation section/ { sec = $3 }
-        $1 ~ /^[0-9a-f]+$/ && sec == t { print $1, $3, $5 }' |
+        $1 ~ /^[0-9a-f]+$/ && sec == t { print $1, $3, $5 $6 $7 }' |
       while read -r off t x; do echo "$(( (16#$off - 16#$ov) / 8 )):$((16#$off - 16#$ov)) $t $x"; done | sort -n | tr '\n' ';')
-    w=$(awk '{ printf "%d:%d R_AARCH64_ABS64 %s;", NR - 1, 8 * (NR - 1), $1 }' ptrs-want.txt)
+    w=$(awk '{ printf "%d:%d R_AARCH64_ABS64 %s+0;", NR - 1, 8 * (NR - 1), $1 }' ptrs-want.txt)
     [ "$got" = "$w" ] || note "gen.o's .data relocations are not exactly lx_ptrs' ABS64 words in order"
   else note "gen.o: no lx_ptrs"; fi
   # Nothing else exported but the accessors (their exact names, derived from the inventories:
@@ -429,13 +439,15 @@ for ((i = 0; i < count; i++)); do
   # chooses (derived here from the inventories, not from the generator). An indirect name (a
   # preemptible own symbol, an import, a weak reference, strlen) is reached through its GOT
   # slot (ADR_GOT_PAGE, LD64_GOT_LO12_NC); a protected or hidden own symbol directly (adrp,
-  # ADR_PREL_PG_HI21, then ADD_ABS_LO12_NC for an address, LDST64_ABS_LO12_NC or
-  # ADD_ABS_LO12_NC for an aligned or unaligned load; variant 0 must have both); a call is a `bl`
+  # ADR_PREL_PG_HI21, then ADD_ABS_LO12_NC for an address; for a load LDST64_ABS_LO12_NC when
+  # the generator asks for the aligned form, which it does exactly for an even index in own.txt,
+  # else ADD_ABS_LO12_NC); every addend 0; a call is a `bl`
   # (CALL26: a JUMP_SLOT alone does not show it, ld makes one for a GOT-loaded function too),
   # except to a weak reference, the nullable sequence through its GOT slot. Nothing else in
   # .text is relocated.
   { awk '{ d = ($3 == "default") ? "got" : "dir"
-      print $1 "_addr", $1, d; print $1 "_" (($2 == "data") ? "load" : "call"), $1, ($2 == "func") ? "bl" : d "load" }' own.txt
+      l = (d == "got") ? "gotload" : ((NR - 1) % 2 == 0) ? "dirld" : "diradd"
+      print $1 "_addr", $1, d; print $1 "_" (($2 == "data") ? "load" : "call"), $1, ($2 == "func") ? "bl" : l }' own.txt
     printf '%s\n' "lx_exe_data_addr lx_exe_data got" "lx_exe_data_load lx_exe_data gotload" \
       "lx_exe_fn_addr lx_exe_fn got" "lx_exe_fn_call lx_exe_fn bl" \
       "lx_oth_data_addr lx_oth_data got" "lx_oth_data_load lx_oth_data gotload" \
@@ -445,9 +457,9 @@ for ((i = 0; i < count; i++)); do
     awk '{ print $1 "_addr", $1, "got"; if ($2 == "func") print $1 "_call", $1, "got"
       else if ($4 != "absent") print $1 "_load", $1, "gotload" }' weak.txt; } > seqs-want.txt
   readelf -rW gen.o | awk -v t="'.rela.text'" '/^Relocation section/ { sec = $3 } $1 ~ /^[0-9a-f]+$/ && sec == t {
-      sub(/^R_AARCH64_/, "", $3); print $1, $3, $5 }' > textrels.txt
+      sub(/^R_AARCH64_/, "", $3); print $1, $3, $5 $6 $7 }' > textrels.txt
   readelf -sW gen.o | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $4 == "FUNC" && $7 != "UND" { print $8, $2, $3 }' > funcs.txt
-  nseq=0; nld=0; nadd=0
+  nseq=0
   while read -r a n how; do
     read -r av asz < <(awk -v s="$a" '$1 == s { print $2, $3; exit }' funcs.txt)
     if [ -z "${av:-}" ]; then note "gen.o has no accessor $a"; continue; fi
@@ -457,20 +469,19 @@ for ((i = 0; i < count; i++)); do
     case $how in
       got|gotload) w="ADR_GOT_PAGE $n;LD64_GOT_LO12_NC $n;" ;;
       dir) w="ADR_PREL_PG_HI21 $n;ADD_ABS_LO12_NC $n;" ;;
-      dirload) w="ADR_PREL_PG_HI21 $n;LDST64_ABS_LO12_NC $n;"
-        if [ "$got" = "ADR_PREL_PG_HI21 $n;ADD_ABS_LO12_NC $n;" ]; then w=$got; nadd=$((nadd + 1))
-        elif [ "$got" = "$w" ]; then nld=$((nld + 1)); fi ;;
+      dirld) w="ADR_PREL_PG_HI21 $n;LDST64_ABS_LO12_NC $n;" ;;
+      diradd) w="ADR_PREL_PG_HI21 $n;ADD_ABS_LO12_NC $n;" ;;
       bl) w="CALL26 $n;" ;;
       strcall) w="ADR_PREL_PG_HI21 .rodata;ADD_ABS_LO12_NC .rodata;CALL26 $n;" ;;
     esac
+    # Every reference's addend is 0.
+    w=${w//;/+0;}
     [ "$got" = "$w" ] || note "$a: gen.o relocates it by '$got', expected '$w' ($how)"
     nseq=$((nseq + $(tr -cd ';' <<< "$w" | wc -c)))
     av=""
   done < seqs-want.txt
   [ "$(wc -l < textrels.txt)" -eq "$nseq" ] ||
     note "gen.o has $(wc -l < textrels.txt) .text relocations, its accessors' sequences $nseq"
-  [ "$v" != v0 ] || { [ $nld -gt 0 ] && [ $nadd -gt 0 ]; } ||
-    note "variant 0 lacks a direct load form (aligned $nld, unaligned $nadd)"
   # The external functions the library calls with `bl`, through its PLT; and every import with
   # an address or load accessor, through its GOT slot.
   for f in lx_exe_fn lx_oth_fn strlen; do has R_AARCH64_JUMP_SLOT $f || note "no JUMP_SLOT for the call to $f"; done
@@ -499,7 +510,7 @@ for ((i = 0; i < count; i++)); do
     n=$(awk -v k=$k '$2 == k && $3 == "protected" && $5 == "none" { print $1; exit }' own.txt)
     if [ -z "$n" ]; then [ -e "$c" ] && note "$c exists, but own.txt has no protected $k without an interposer"; continue; fi
     [ -e "$c" ] || { note "no $c for the protected $k $n"; continue; }
-    if [ $k = data ]; then grep -qF "extern long $n;" "$c" && grep -qF "{ $n = 5;" "$c"
+    if [ $k = data ]; then grep -qF "extern long $n;" "$c" && grep -qF "{ $n = (long)0x" "$c"
     else grep -qF "extern long $n(void);" "$c" && grep -qF "(void *)&$n)" "$c"; fi ||
       note "$c does not refer to the protected $k $n"
   done
