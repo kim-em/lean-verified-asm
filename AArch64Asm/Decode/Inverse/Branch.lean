@@ -19,15 +19,16 @@ The inverse for the branch, system and exception classes (milestone 19, step 19.
 class), so that the dispatch over `encodeOp` (step 19.22) can call it on each arm.
 
 * **The PC-relative branches** (`b`, `bl`, `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`) share
-  `branchRel`, read once by `branchRel_ok`: the resolved word is the base `|||` the field `q`, and
-  the normalised target is `q` sign-extended, times 4, whether the target was a literal (the
-  encoder's `require`s) or a symbol (`apply_branch`). Each arm then only dispatches the word and
-  reads its fields. `tbz`/`tbnz` also take the encoder's `inRange` on the bit; a bit below 32
-  decodes to the 32-bit form on the same register (`zr_zrNum_low`), which is `normalise`'s.
+  `branchRel`, read once by `branchRel_ok`: the resolved word is `base ||| (q <<< lo)`, the
+  field `q` at bit `lo` (0 for `b` and `bl`, 5 for the others), and the normalised target is `q`
+  sign-extended, times 4, whether the target was a literal (the encoder's `require`s) or a
+  symbol (`apply_branch`). Each arm then only dispatches the word and reads its fields.
+  `tbz`/`tbnz` also take the encoder's `inRange` on the bit; a bit below 32 decodes to the
+  32-bit form on the same register (`zr_zrNum_low`), which is `normalise`'s.
 * **The register branches** (`br`, `blr`, `ret`), `mrs` and `brk` go through
   `decodeNat_system` and `system_br`, …; `udf` through `decodeNat_udf`.
 * **The fixed words** (`retaa`, `retab`, `nop`, `bti`, `paciasp`, …) decode by `decide`
-  (`inverse_word`).
+  (`inverse_word`, one lemma per constructor: `inverse_reta`, `inverse_nop`, …).
 * **`blr` marked `.tlsdesccall`** is refused by the encoder: its statement holds vacuously.
 -/
 
@@ -133,7 +134,8 @@ theorem inverse_bCond {c : CondCode} {t : ConstExpr} (h : encode ⟨.W64, .B_con
   word_fields
   rw [cond_condNum]
 
-/-- `cbz` and `cbnz` (`CONDBR19`), at either width: `op` is 0 for `cbz`, 1 for `cbnz`. -/
+/-- `cbz` and `cbnz` (`CONDBR19`), at either width. `hop` selects the constructor; the word's
+`op` bit (bit 24) is 0 for `cbz` and 1 for `cbnz`. -/
 theorem inverse_cb {w : RegWidth} {r : RegOrZr w} {t : ConstExpr} {op : Operation w}
     (hop : op = .CBZ r t ∨ op = .CBNZ r t) (h : encode ⟨w, op⟩ = .ok f)
     (hr : f.resolveWith (withGot L G) pc = .ok bs) :
@@ -260,19 +262,44 @@ theorem inverse_word {i : Instr} {x : Nat} (he : encode i = .ok (word x)) (hx : 
   rw [resolveWith_word] at hr; cases hr
   rw [decodeBytes_le hx, hd]
 
-/-- The fixed words: `retaa`, `retab`, `nop` (at either width; the normal form is 64-bit),
-`bti c`/`j`/`jc`, `paciasp`, `pacibsp`, `autiasp` and `autibsp`. -/
-theorem inverse_fixed {i : Instr}
-    (hi : i = ⟨.W64, .RETA .A⟩ ∨ i = ⟨.W64, .RETA .B⟩ ∨ i = ⟨.W32, .NOP⟩ ∨ i = ⟨.W64, .NOP⟩ ∨
-      i = ⟨.W64, .BTI .C⟩ ∨ i = ⟨.W64, .BTI .J⟩ ∨ i = ⟨.W64, .BTI .JC⟩ ∨
-      i = ⟨.W64, .PACISP .A⟩ ∨ i = ⟨.W64, .PACISP .B⟩ ∨ i = ⟨.W64, .AUTISP .A⟩ ∨
-      i = ⟨.W64, .AUTISP .B⟩)
-    (h : encode i = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) := by
-  rcases hi with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-  · refine inverse_word rfl (by decide) ?_ h hr
-    simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
-    decide
+/-- `retaa` and `retab`. -/
+theorem inverse_reta {k : PACKey} (h : encode ⟨.W64, .RETA k⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .RETA k⟩) := by
+  cases k <;>
+    exact inverse_word rfl (by decide) (by
+      simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
+
+/-- `nop`, at either width (the normal form is 64-bit). -/
+theorem inverse_nop {w : RegWidth} (h : encode ⟨w, .NOP⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨w, .NOP⟩) := by
+  cases w <;>
+    exact inverse_word rfl (by decide) (by simp only [normaliseCore, normaliseBranch]; decide) h hr
+
+/-- `bti c`, `bti j` and `bti jc`. -/
+theorem inverse_bti {b : BTITargets} (h : encode ⟨.W64, .BTI b⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .BTI b⟩) := by
+  cases b <;>
+    exact inverse_word rfl (by decide) (by
+      simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
+
+/-- `paciasp` and `pacibsp`. -/
+theorem inverse_pacisp {k : PACKey} (h : encode ⟨.W64, .PACISP k⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .PACISP k⟩) := by
+  cases k <;>
+    exact inverse_word rfl (by decide) (by
+      simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
+
+/-- `autiasp` and `autibsp`. -/
+theorem inverse_autisp {k : PACKey} (h : encode ⟨.W64, .AUTISP k⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .AUTISP k⟩) := by
+  cases k <;>
+    exact inverse_word rfl (by decide) (by
+      simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
 
 /-! ## System register move and exceptions -/
 
@@ -367,29 +394,11 @@ theorem inverse {i : Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Opt
   | BLR => exact inverse_blr h hr
   | BLR_tlsdesc => exact inverse_blrTlsdesc h hr
   | RET => exact inverse_ret h hr
-  | RETA k =>
-    cases k
-    · exact inverse_fixed (.inl rfl) h hr
-    · exact inverse_fixed (.inr (.inl rfl)) h hr
-  | NOP w =>
-    cases w
-    · exact inverse_fixed (.inr (.inr (.inl rfl))) h hr
-    · exact inverse_fixed (.inr (.inr (.inr (.inl rfl)))) h hr
-  | BTI b =>
-    cases b
-    · exact inverse_fixed (.inr (.inr (.inr (.inr (.inl rfl))))) h hr
-    · exact inverse_fixed (.inr (.inr (.inr (.inr (.inr (.inl rfl)))))) h hr
-    · exact inverse_fixed (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl))))))) h hr
-  | PACISP k =>
-    cases k
-    · exact inverse_fixed (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl)))))))) h hr
-    · exact inverse_fixed (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl))))))))) h hr
-  | AUTISP k =>
-    cases k
-    · exact inverse_fixed
-        (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl)))))))))) h hr
-    · exact inverse_fixed
-        (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr rfl)))))))))) h hr
+  | RETA => exact inverse_reta h hr
+  | NOP => exact inverse_nop h hr
+  | BTI => exact inverse_bti h hr
+  | PACISP => exact inverse_pacisp h hr
+  | AUTISP => exact inverse_autisp h hr
   | MRS d s => cases s; exact inverse_mrs h hr
   | BRK => exact inverse_brk h hr
   | UDF => exact inverse_udf h hr
