@@ -21,8 +21,9 @@ milestone 19's, with the Kraken infrastructure they need; the execution test
 `tests/A64BlockInvariantsTests.lean` runs the same code in Kraken's semantics meanwhile. Every
 address comes from the frame's `Geometry` (`AArch64Asm.Frame.Layout`); none is recomputed here.
 
-**Aligned runs.** AArch64 requires `sp` to be 16-byte aligned at every instruction, not only at
-calls (AAPCS64, "The stack"). `alignedStep e` is Kraken's AArch64 `step1 e` restricted to states
+**Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
+interface and wherever memory is accessed through `sp`. The contracts require more, an aligned
+`sp` at every instruction: their own restriction, not an ABI rule. `alignedStep e` is Kraken's AArch64 `step1 e` restricted to states
 with `sp % 16 = 0` (`SpAligned`); it constrains the state of every step a run *leaves*, but not
 the state it stops in, so every contract below also has `SpAligned` in its final state, and the
 two together are "`sp` is aligned at every instruction boundary" (`aligned_run_all`, proved).
