@@ -4,6 +4,9 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import A64EncodeTests
 import AArch64Asm.Decode.Normalise
+import AArch64Asm.Decode.Inverse.Branch
+import AArch64Asm.Decode.Inverse.Resolve
+import AArch64Asm.Decode.Inverse.DataReg
 
 /-!
 # AArch64 decoder unit tests (milestone 15, step 15.4)
@@ -24,6 +27,17 @@ import AArch64Asm.Decode.Normalise
   registers), and the forms the encoder refuses (writeback to a transferred register, a pair
   load into one register, the byte register offset with `S = 0`, a logical immediate with
   `immr` above its element size, `smulh` with `Ra ≠ 31`, …).
+* **The inverse's toolkit** (milestone 19, step 19.17: `AArch64Asm.Decode.Inverse.Bits` and
+  `Resolve`), on representative forms (not every field kind the class proofs meet; the logical
+  immediates' bitmask, for one, is not exercised): `clz` (registers and fixed fields); `b` and
+  `adr` with a literal displacement and with a symbol (`JUMP26`, `ADR_PREL_LO21`); `adrp` of a
+  GOT page (`ADR_GOT_PAGE`, `immhi:immlo`); `ldr` with `:lo12:` (`LDST64_ABS_LO12_NC`, a scaled
+  field, or `LD64_GOT_LO12_NC`); at a symbolic width, `ldr` with a literal offset, `ldrsb` with
+  `:lo12:` and `extr`; `udf` (a bare operand); and a fixed word (`nop`). Each is the full
+  statement `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
+  decodeBytes bs = some (normalise L G pc i)`, as a private theorem the audit checks. The `b`,
+  `udf` and `nop` ones call the class proof (`AArch64Asm.Decode.Inverse.Branch.inverse`, step
+  19.21).
 -/
 
 open Kraken.AArch64 AArch64Asm.Encode AArch64Asm.Decode VerifiedAsm.Encode
@@ -556,5 +570,230 @@ def failures : List String :=
     (if bitmaskSweep 1 == (5334, 5334, true) && bitmaskSweep 0 == (1302, 1302, true) then []
      else ["logical immediates"]) ++
     ((outside.filter fun x => decodeNat x != none).map fun x => s!"word {x} decodes")
+
+/-! ## The inverse's toolkit (step 19.17)
+
+The full inverse statement on representative forms (not every field kind), proved with
+`word_fields`, the `decodeNat_*` dispatch and the resolution lemmas, so that a change that breaks
+the technique shows here, before the class proofs; the `b`, `udf` and `nop` ones are now the
+class proof's (`AArch64Asm.Decode.Inverse.Branch.inverse`). Private theorems, not `example`s,
+so that the dependency audit (`lake exe audit A64DecodeTests`) checks their proofs. -/
+
+section Inverse
+
+open VerifiedAsm
+
+/-- `clz`: registers and fixed fields, at either width. -/
+private theorem inv_clz {w : RegWidth} {d s : RegOrZr w} {f : Fragment RelocKind}
+    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .CLZ d s⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨w, .CLZ d s⟩) := by
+  rw [normalise_of_ok h hr]
+  replace h : Except.ok (AArch64Asm.Encode.dp1 w 4 (zrNum d) (zrNum s)) = .ok f := h
+  cases h
+  rw [AArch64Asm.Encode.dp1, resolveWith_word] at hr; cases hr
+  have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s
+  rw [decodeBytes_le (by word_lt), decodeNat_dp1 (by word_fields) (by word_fields)]
+  simp only [AArch64Asm.Decode.dp1, normaliseCore, normaliseBranch, normaliseMem, normaliseData]
+  word_fields
+  simp [byWidth_sf, zr_zrNum, guard]
+
+/-- `b`: a literal displacement (the encoder's `require`s), and a symbol (`JUMP26`, a signed
+field scaled by 4), by the class proof. -/
+private theorem inv_b {t : ConstExpr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {pc : Int} {bs : List UInt8} (h : encode ⟨.W64, .B t⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .B t⟩) :=
+  AArch64Asm.Decode.Inverse.Branch.inverse (.B _) h hr
+
+/-- `adr`: a literal displacement (split by the encoder into `x / 4` and `x % 4`), and a symbol
+(`ADR_PREL_LO21`). -/
+private theorem inv_adr {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
+    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .ADR d t⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .ADR d t⟩) := by
+  rw [normalise_of_ok h hr]
+  replace h : adr (zrNum d) t = .ok f := h
+  have hd := zrNum_lt d
+  simp only [adr, bind_eq_ok] at h
+  obtain ⟨r, hrt, h⟩ := h
+  rcases r with v | ⟨l, a⟩
+  · simp only [↓require_bind_ok, decide_eq_true_eq, pure_eq_ok] at h
+    obtain ⟨⟨h1, h2⟩, rfl⟩ := h
+    rw [resolveWith_word] at hr; cases hr
+    rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
+    simp only [AArch64Asm.Decode.pcRel, normaliseCore, normaliseBranch, target_of_lit hrt]
+    word_fields
+    rw [adr_lit h1 h2, zr_zrNum]
+  · simp only [pure_eq_ok] at h
+    subst h
+    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+    simp only [withGot_eq, RelocKind.viaGot, Bool.false_eq_true, ↓reduceIte] at hx
+    obtain ⟨rfl, h1, h2⟩ := apply_adr (by word_lt) (by word_fields) (by word_fields) hap
+    rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
+    simp only [AArch64Asm.Decode.pcRel, normaliseCore, normaliseBranch, target_of_sym hrt hx]
+    word_fields
+    rw [adr_hilo h1 h2, zr_zrNum]
+
+/-- `adrp` of a GOT page (`ADR_GOT_PAGE`): `immhi:immlo` of the page number. -/
+private theorem inv_adrp_got {d : RegOrZr .W64} {s : Kraken.Label} {f : Fragment RelocKind}
+    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .ADRP d (.pg_hi21 (.sym .got s))⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .ADRP d (.pg_hi21 (.sym .got s))⟩) := by
+  rw [normalise_of_ok h hr]
+  replace h : adrp (zrNum d) (.pg_hi21 (.sym .got s)) = .ok f := h
+  simp only [adrp, pure_eq_ok] at h
+  subst h
+  have hd := zrNum_lt d
+  obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+  simp only [withGot_eq, RelocKind.viaGot, ↓reduceIte, Int.add_zero] at hx hap
+  obtain ⟨rfl, hm, h1, h2⟩ :=
+    apply_page (.inr rfl) (by word_lt) (by word_fields) (by word_fields) hap
+  rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
+  simp only [AArch64Asm.Decode.pcRel, normaliseCore, normaliseBranch, adrpTarget_got hx]
+  word_fields
+  rw [page_hilo hm h1 h2, zr_zrNum]
+
+/-- `ldr` of an X register with `:lo12:` (`LDST64_ABS_LO12_NC`): a field scaled by the access
+size, whose value does not depend on the place; and of a GOT slot (`LD64_GOT_LO12_NC`). -/
+private theorem inv_ldr_lo12 {d : RegOrZr .W64} {b : RegOrSp .W64} {e : ConstExpr}
+    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.lo12 e, none⟩⟩)⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .LDR d (.addr ⟨b, .imm ⟨.lo12 e, none⟩⟩)⟩) := by
+  rw [normalise_of_ok h hr]
+  have hd := zrNum_lt d; have hb := spNum_lt b
+  replace h : single (sgl "ldr" 3 1 d) ⟨b, .imm ⟨.lo12 e, none⟩⟩ = .ok f := h
+  by_cases hg : ∃ l, e = .sym .got l
+  · obtain ⟨l, rfl⟩ := hg
+    simp only [single, sgl, ↓require_bind_ok, pure_eq_ok] at h
+    obtain ⟨-, rfl⟩ := h
+    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+    simp only [withGot_eq, RelocKind.viaGot, ↓reduceIte, Int.add_zero] at hx hap
+    obtain ⟨rfl, hm⟩ := apply_ld64GotLo12
+      (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
+    rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+      decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+      normaliseMem, normaliseData, regSize, normAddrOrLit, normAddr, lo12Field_got hx]
+    word_fields
+    simp only [singleOp, zr_zrNum, sp_spNum]
+    rw [lo12_mul hm, value_of_not_pcrel rfl _ pc 0]
+  · -- `simp`'s discharger reads `hn` to take the encoder's second `:lo12:` arm.
+    have hn : ∀ l, e ≠ .sym .got l := fun l he => hg ⟨l, he⟩
+    simp only [single, sgl, bind_eq_ok, pure_eq_ok] at h
+    obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
+    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+    simp only [withGot_eq, ldstLo12_not_viaGot, Bool.false_eq_true, ↓reduceIte] at hx
+    obtain ⟨rfl, hm⟩ := apply_ldstLo12 (size := 3) (by decide)
+      (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
+    rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+      decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+      normaliseMem, normaliseData, regSize, normAddrOrLit, normAddr,
+      lo12Field_sym (k := RelocKind.ldstLo12 3) hs hx]
+    word_fields
+    simp only [singleOp, zr_zrNum, sp_spNum]
+    rw [lo12_mul hm, value_of_not_pcrel (ldstLo12_pcrel 3) _ pc 0]
+
+/-- `ldr` at a symbolic width with a literal offset: the encoder's `require` on the offset,
+`regSize_lt` for its `size` field, and `toNat_div_mul` for the scaled unsigned offset. -/
+private theorem inv_ldr_imm {w : RegWidth} {d : RegOrZr w} {b : RegOrSp .W64} {k : Int64}
+    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .LDR d (.addr ⟨b, .imm ⟨.int64 k, none⟩⟩)⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨w, .LDR d (.addr ⟨b, .imm ⟨.int64 k, none⟩⟩)⟩) := by
+  rw [normalise_of_ok h hr]
+  have hd := zrNum_lt d; have hb := spNum_lt b; have hs := regSize_lt w
+  replace h : single (sgl "ldr" (regSize w) 1 d) ⟨b, .imm ⟨.int64 k, none⟩⟩ = .ok f := h
+  unfold sgl at h
+  simp only [single, ↓require_bind_ok, bind_eq_ok, decide_eq_true_eq, pure_eq_ok] at h
+  obtain ⟨v, hv, ⟨h0, hm, hlt⟩, rfl⟩ := h
+  rw [resolveWith_word] at hr; cases hr
+  simp only [Int.natCast_pow, Int.reduceNatCast'] at hm hlt ⊢
+  have hq : (v / 2 ^ regSize w).toNat < 4096 := by omega
+  rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+    decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+  simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+    normaliseMem, normAddrOrLit, normAddr, lo12Field_of_constOf hv]
+  word_fields
+  rw [toNat_div_mul h0 hm, sp_spNum]
+  cases w <;> simp [singleOp, regSize, zr_zrNum, normaliseData]
+
+/-- `ldrsb` at a symbolic width with `:lo12:`: `signedOpc_lt` for its `opc` field,
+`LDST8_ABS_LO12_NC` through `apply_ldstLo12` and `ldstLo12_pcrel`, and the GOT form refused (a
+byte load has no GOT `:lo12:`). -/
+private theorem inv_ldrsb_lo12 {w : RegWidth} {d : RegOrZr w} {b : RegOrSp .W64} {e : ConstExpr}
+    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .LDRSB d ⟨b, .imm ⟨.lo12 e, none⟩⟩⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨w, .LDRSB d ⟨b, .imm ⟨.lo12 e, none⟩⟩⟩) := by
+  rw [normalise_of_ok h hr]
+  have hd := zrNum_lt d; have hb := spNum_lt b; have ho := signedOpc_lt w
+  replace h : single (sgl "ldrsb" 0 (signedOpc w) d) ⟨b, .imm ⟨.lo12 e, none⟩⟩ = .ok f := h
+  by_cases hg : ∃ l, e = .sym .got l
+  · obtain ⟨l, rfl⟩ := hg
+    simp [single, sgl, require, Functor.map, Except.map] at h
+  · have hn : ∀ l, e ≠ .sym .got l := fun l he => hg ⟨l, he⟩
+    simp only [single, sgl, bind_eq_ok, pure_eq_ok] at h
+    obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
+    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+    simp only [withGot_eq, ldstLo12_not_viaGot, Bool.false_eq_true, ↓reduceIte] at hx
+    obtain ⟨rfl, hm⟩ := apply_ldstLo12 (size := 0) (by decide)
+      (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
+    rw [decodeBytes_le (by simp only [Single.base]; word_lt),
+      decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
+    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normaliseCore, normaliseBranch,
+      normaliseMem, normAddr, lo12Field_sym (k := RelocKind.ldstLo12 0) hs hx]
+    word_fields
+    rw [lo12_mul hm, value_of_not_pcrel (ldstLo12_pcrel 0) _ pc 0, sp_spNum]
+    cases w <;> simp [singleOp, signedOpc, zr_zrNum, normaliseData]
+
+/-- `extr` at a symbolic width: the encoder's `inRange` bound on `lsb` against `widthBits w`,
+read by `word_fields` and `word_lt` with `widthBits_le` in the context. -/
+private theorem inv_extr {w : RegWidth} {d s1 s2 : RegOrZr w} {lsb : Nat}
+    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .EXTR d s1 s2 lsb⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨w, .EXTR d s1 s2 lsb⟩) := by
+  rw [normalise_of_ok h hr]
+  replace h : AArch64Asm.Encode.extract w (zrNum d) (zrNum s1) (zrNum s2) lsb = .ok f := h
+  simp only [AArch64Asm.Encode.extract, ↓inRange_bind_ok, pure_eq_ok] at h
+  obtain ⟨⟨-, hl⟩, rfl⟩ := h
+  rw [resolveWith_word] at hr; cases hr
+  have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2
+  have := widthBits_le w
+  rw [decodeBytes_le (by word_lt), decodeNat_extract (by word_fields)]
+  simp only [AArch64Asm.Decode.extract, normaliseCore, normaliseBranch, normaliseMem,
+    normaliseData]
+  word_fields
+  have hl : lsb < widthBits w := by omega
+  simp [widthBits_width_sf, byWidth_sf, zr_zrNum, guard, hl]
+
+/-- `udf`: a word that is a bare operand (the encoder's `inRange`, and `word_lt` with no shifted
+field), by the class proof. -/
+private theorem inv_udf {i : Nat} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {pc : Int} {bs : List UInt8} (h : encode ⟨.W64, .UDF i⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨.W64, .UDF i⟩) :=
+  AArch64Asm.Decode.Inverse.Branch.inverse (.UDF _) h hr
+
+/-- A fixed word (`nop`, at either width: the normal form is 64-bit), by the class proof. -/
+private theorem inv_nop {w : RegWidth} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {pc : Int} {bs : List UInt8} (h : encode ⟨w, .NOP⟩ = .ok f)
+    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    decodeBytes bs = some (normalise L G pc ⟨w, .NOP⟩) :=
+  AArch64Asm.Decode.Inverse.Branch.inverse (.NOP _) h hr
+
+/-- The data-processing register class's inverse (step 19.19), instantiated on known words, so
+that a vacuous statement shows: `smulh x0, x1, x2` (`Ra = 31`) and `add x0, sp, w1, uxtw #2`. -/
+example : decodeBytes (Elf.le 4 0x9b427c20) = some (normalise L0 G0 0 ⟨.W64, .SMULH .X0 .X1 .X2⟩) :=
+  Inverse.DataReg.inverse (.SMULH _ _ _) rfl rfl
+
+example : decodeBytes (Elf.le 4 0x8b214be0) =
+    some (normalise L0 G0 0 ⟨.W64, .ADD_e .X0 .SP (.ext ⟨⟨.W32, .W1⟩, ⟨.UXTW, .E2⟩⟩)⟩) :=
+  Inverse.DataReg.inverse (.ADD_e _ _ _) rfl rfl
+
+end Inverse
 
 end A64DecodeTests

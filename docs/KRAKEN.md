@@ -129,10 +129,15 @@ A1. **`kstep` with a symbolic register.** On an instruction whose register is a 
     there (`pageAddr_at`, `pageLoad_at`, `pageAddrLoad_at`) instead step by hand with a symbolic
     register (`step_at_withResolver`, with `setRegOrZr_reg`, `setRegOrSp_reg`, `getRegOrSp_reg`,
     `setXReg_setXReg`), the pattern for a sequence at an unknown index of a program.
+    `AArch64Asm.Step` (milestone 19) states that pattern once per instruction form the blocks
+    use, with symbolic registers and offsets: an equation for the directive's semantics
+    (`AArch64Asm.Interp.*`) and a step at an index of a program (`AArch64Asm.Step.*`).
 A2. **`sp`-based accesses are not stepped by `kstep`.** `AddrExpr.checkSPAlignment`'s test is
     left as an `if`, so the `load_sep`/`store_sep` spec lemmas are not applied; `Frame.lean`
     steps each `stp`/`ldp`/`str`/`ldr` through `sp` with `kstep 1`, discharges the test and
     rewrites with `load_sep`/`store_sep` (as Kraken's `CallConv/AAPCS64Inc.lean` does).
+    `AArch64Asm.Step`'s load and store lemmas take the test as a premise on the state
+    (`b = .SP → SpAligned s`, `Interp.checkSPAlignment_ok`).
 A3. **No data directives in the AArch64 parser** (`.word`, `.xword`, `.quad`): the pool and the
     table are antiquoted `Directive.word`s. (`ldr xN, =imm` exists, but as a value, not a pool.)
 A4. **No sequencing lemmas** (gap 3, for AArch64): this repository's are shared by both

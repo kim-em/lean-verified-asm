@@ -7,6 +7,9 @@ module
 public import AArch64Asm.Clobbers
 public import AArch64Asm.Guarded
 public import AArch64Asm.Linked
+public import AArch64Asm.Step
+public import AArch64Asm.Result
+public import AArch64Asm.Aligned
 public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
@@ -17,6 +20,12 @@ public import AArch64Asm.Feasibility.JumpTable
 public import AArch64Asm.Program.AArch64
 public import AArch64Asm.Check
 public import AArch64Asm.Decode.Normalise
+public import AArch64Asm.Decode.Inverse.Bits
+public import AArch64Asm.Decode.Inverse.Branch
+public import AArch64Asm.Decode.Inverse.Resolve
+public import AArch64Asm.Decode.Inverse.DataImm
+public import AArch64Asm.Decode.Inverse.DataReg
+public import AArch64Asm.Decode.Inverse.LoadStore
 public import AArch64Asm.Json.Program
 public import AArch64Asm.Layout
 public import AArch64Asm.Interface
