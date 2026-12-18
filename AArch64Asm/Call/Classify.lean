@@ -130,9 +130,11 @@ mutual
 an integer, pointer or x87 scalar, a bit-field of nonzero width, a zero-length array or a
 flexible array member (both break an HFA, though they add no bytes: GCC passes
 `{float f; float z[0];}` and `{float f; float z[];}` in `x0`), members of two base types, or a
-union alternative with padding. An empty member and a zero-width bit-field are skipped
-(`{float a; struct {} e; float b;}` and `{float a; int : 0; float b;}` are HFAs; for the
-latter GCC notes a GCC 12.1 change, `A64GccRule.hfaZeroWidth`). Each union alternative must
+union alternative with padding. An empty member is skipped, and so is a zero-width bit-field
+of a structure (`{float a; struct {} e; float b;}` and `{float a; int : 0; float b;}` are HFAs;
+for the latter GCC notes a GCC 12.1 change, `A64GccRule.hfaZeroWidth`), but in a union any
+bit-field breaks an HFA, a zero-width one included (GCC passes `union { int : 0; double d; }` in
+`x0`, and `union { struct {} e; float f; }` in `s0`). Each union alternative must
 itself have no padding (`Hom.tight`) before the alternatives' members are combined: the union of
 `double[2]` and `struct { double a; _Alignas(16) double b; double c; }` has four distinct
 `double` offsets in 32 bytes, but its second alternative has a hole, so it is not an HFA. -/
@@ -166,7 +168,7 @@ def unionHom : List Member → Option Hom
       match typeHom t, unionHom ms with
       | some h, some r => if Hom.tight h t.size then h.join r else none
       | _, _ => none
-  | .bitfield _ _ _ w _ _ :: ms => if w = 0 then unionHom ms else none
+  | .bitfield .. :: _ => none
   | .flexible .. :: _ => none
 end
 

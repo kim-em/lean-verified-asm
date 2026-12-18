@@ -253,7 +253,8 @@ raises it, and survives `packed`) and on where a bit-field goes (`Layout.bitfiel
 next bit if it then stays within a container of its declared type's size starting at a multiple
 of that type's alignment, otherwise at the next multiple of the alignment; a zero-width
 bit-field moves to the next multiple of the alignment, even in a packed aggregate; an unpacked
-bit-field of an over-aligned declared type starts at a multiple of its alignment). They differ
+bit-field of an over-aligned declared type starts at a multiple of its alignment, unless GCC lays
+it out as an ordinary field, `Layout.bitfieldAsField`). They differ
 in what a bit-field adds to the aggregate's alignment. Here a bit-field's alignment is its
 declared type's (`Decl.bitfield`'s `typeAlign`, else `unit`'s). -/
 inductive LayoutRules where
@@ -286,25 +287,45 @@ else `u`'s. -/
 def bitfieldTypeAlign (u : BitUnit) (typeAlign : Nat) : Nat :=
   if typeAlign = 0 then u.bytes else typeAlign
 
-/-- The alignment a bit-field adds to its aggregate (`LayoutRules`). -/
-def bitfieldAlign (rules : LayoutRules) (packed : Bool) (u : BitUnit) (width : Nat)
+/-- Whether an unpacked bit-field at bit `bit` is laid out as an ordinary integer field, as GCC
+does (`layout_decl`) when its width is an integer mode's (8, 16, 32, 64 or 128 bits) and `bit`
+is a multiple of it: it then stays at `bit` whatever its declared type's alignment
+(`long_a16 a : 16` after 2 bytes is at byte 2, not 16), and its alignment is at least the
+mode's (`{i128_a8 a : 128}` has alignment 16, and natural alignment 16; `{i128_a8 a : 120}` 8).
+The GCC 15.2 AArch64 and GCC 11 x86-64 probes of the calls harness (milestone 17, step 17.9),
+named and unnamed alike. This is GCC's behaviour, not a rule of AAPCS64 or of the System V
+psABI, which say nothing about bit-fields of over- or under-aligned typedefs (a GNU extension);
+another compiler may lay these out differently. -/
+def bitfieldAsField (packed : Bool) (bit width : Nat) : Bool :=
+  !packed && (width == 8 || width == 16 || width == 32 || width == 64 || width == 128) &&
+    bit % width == 0
+
+/-- The alignment a bit-field at bit `bit` adds to its aggregate (`LayoutRules`): its declared
+type's, raised to its mode's when it is laid out as an ordinary field (`bitfieldAsField`). -/
+def bitfieldAlign (rules : LayoutRules) (packed : Bool) (bit : Nat) (u : BitUnit) (width : Nat)
     (named : Bool) (typeAlign : Nat) : Nat :=
+  let a := max (bitfieldTypeAlign u typeAlign)
+    (if bitfieldAsField packed bit width then width / 8 else 0)
   match rules with
-  | .amd64 => if named && !packed && width != 0 then bitfieldTypeAlign u typeAlign else 1
-  | .aapcs64 => if packed && width != 0 then 1 else bitfieldTypeAlign u typeAlign
+  | .amd64 => if named && !packed && width != 0 then a else 1
+  | .aapcs64 => if packed && width != 0 then 1 else a
 
 /-- The first bit of a bit-field laid out at bit `bit`, under both `LayoutRules` (the GCC 15.2
 probes for AAPCS64, GCC 11 and 14 for x86-64). With `a` the bit-field's alignment in bits: a
 zero-width bit-field goes to the next multiple of `a`, packed or not; a packed one at `bit`.
-Otherwise it starts at `bit`, or at the next multiple of `a` if its type is over-aligned (`a`
-above the unit's size), and moves to the next multiple of `a` if it would not fit in a
-container of the unit's size starting at a multiple of `a`. So `i128_a8 v : 100` after 72 bits
-stays at bit 72 (72 mod 64 + 100 ≤ 128), and `long_a4 v : 40` after 32 bits at bit 32. -/
+One laid out as an ordinary field (`bitfieldAsField`) stays at `bit`. Otherwise it starts at
+`bit`, or at the next multiple of `a` if its type is over-aligned (`a` above the unit's size),
+and moves to the next multiple of `a` if it would not fit in a container of the unit's size
+starting at a multiple of `a`. So `i128_a8 v : 100` after 72 bits stays at bit 72
+(72 mod 64 + 100 ≤ 128), `long_a4 v : 40` after 32 bits at bit 32, `long_a16 v : 16` after
+96 bits at bit 96, and `long_a16 v : 15` after 96 bits at bit 128. A declared type aligned
+above 16 bytes is not modelled: GCC then rounds relative to the last 16-byte boundary
+(`long_a32 v : 1` after 136 bits is at bit 384). -/
 def bitfieldPos (packed : Bool) (bit : Nat) (u : BitUnit) (width typeAlign : Nat) : Nat :=
   let ub := 8 * u.bytes
   let a := 8 * bitfieldTypeAlign u typeAlign
   if width = 0 then alignUp bit a
-  else if packed then bit
+  else if packed || bitfieldAsField packed bit width then bit
   else
     let start := if a > ub then alignUp bit a else bit
     if start % a + width ≤ ub then start else alignUp start a
@@ -330,7 +351,7 @@ def placeStruct (rules : LayoutRules) (packed : Bool) (st : State) : Decl → St
       { bit := 8 * off, align := max st.align a, members := st.members ++ [.flexible off e (typeAlignOr e ta) aa] }
   | .bitfield u s w named ta =>
       let pos := bitfieldPos packed st.bit u w ta
-      { bit := pos + w, align := max st.align (bitfieldAlign rules packed u w named ta),
+      { bit := pos + w, align := max st.align (bitfieldAlign rules packed st.bit u w named ta),
         members := st.members ++ [.bitfield u s pos w (named && w != 0) (bitfieldTypeAlign u ta)] }
 
 /-- The layout of a structure under `rules`. `minAlign` is an `aligned` attribute on the
@@ -349,7 +370,7 @@ def union (rules : LayoutRules) (decls : List Decl) (packed : Bool := false)
         st.2.2 ++ [.field 0 t (typeAlignOr t ta) aa])
     | .flexible .. => st
     | .bitfield u s w named ta =>
-        (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed u w named ta),
+        (max st.1 ((w + 7) / 8), max st.2.1 (bitfieldAlign rules packed 0 u w named ta),
          st.2.2 ++ [.bitfield u s 0 w (named && w != 0) (bitfieldTypeAlign u ta)])
   let (sz, al, ms) := decls.foldl step (0, 1, [])
   let a := max al minAlign

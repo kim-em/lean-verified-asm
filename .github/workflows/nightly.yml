@@ -81,6 +81,15 @@ jobs:
           PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
             tests/aarch64/frames/run.sh 2000 $(seq $((${{ github.run_number }} * 10)) $((${{ github.run_number }} * 10 + 9)))
 
+      - name: AArch64 calls and varargs harness (long, Ubuntu's AArch64 cross toolchain, under QEMU)
+        # Five fresh seeds a night (from the run number), 2000 random signatures each, with the
+        # cross tools installed above; the arm job runs the quick mode (the mutations and two
+        # seeds of 150) natively on every push.
+        run: |
+          d=$RUNNER_TEMP/aarch64-cross
+          PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+            tests/aarch64/calls-harness.sh long $(seq $((${{ github.run_number }} * 5)) $((${{ github.run_number }} * 5 + 4)))
+
       - name: AT&T parser round trip (large, seeds 20261212 and run number)
         run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
 
