@@ -111,6 +111,23 @@ bad() { echo "a64-builtins: FAIL: $*"; fail=1; }
 
 cc -fPIE -O2 -Wall -Wextra -Werror -c -o "$tmp/trampoline.o" "$dir/trampoline.S" ||
   { echo "a64-builtins: trampoline.S does not assemble"; exit 1; }
+# With extra binutils, the tools gcc actually runs: the assembler of a real compile (`-v` shows its
+# command, `-Wa,--version` its version) and the linker of a real -pie link (collect2 prints the
+# command it runs with `-Wl,--version`, then the linker prints its version), each the directory's
+# own, by path and by version (a `real-ld` in the directory, or a wrapper, would show here).
+if [ -n "${LXA_A64_BUILTINS_DIR:-}" ]; then
+  D=$LXA_A64_BUILTINS_DIR
+  printf 'int main(void) { return 0; }\n' > "$tmp/probe.c"
+  ran=$(cc -v -fPIE -c -o "$tmp/probe.o" "$tmp/probe.c" 2>&1 | awk '$1 ~ /(^|\/)as$/ { print $1; exit }')
+  av=$(cc -fPIE -c -o "$tmp/probe2.o" -Wa,--version "$tmp/probe.c" 2>&1 | grep -m 1 '^GNU assembler')
+  [ "$ran" = "$D/as" ] && [ "$av" = "$("$D/as" --version | head -1)" ] ||
+    { echo "a64-builtins: gcc assembles with '$ran' ($av), not $D/as"; exit 2; }
+  out=$(cc -pie -o "$tmp/probe" "$tmp/probe.o" "$tmp/trampoline.o" -Wl,--version 2>&1)
+  ran=$(printf '%s\n' "$out" | awk '$1 ~ /\// && $0 ~ / -pie / { print $1; exit }')
+  lv=$(printf '%s\n' "$out" | grep -m 1 '^GNU ld')
+  [ "$ran" = "$D/ld" ] && [ "$lv" = "$("$D/ld" --version | head -1)" ] ||
+    { echo "a64-builtins: gcc links with '$ran' ($lv), not $D/ld"; exit 2; }
+fi
 
 # Assemble DIR/builtins.s and link DIR/builtins_test.
 build() {
@@ -165,7 +182,7 @@ tallies() {
     else if (k == "movimm") key = k " " w
     else key = k
     want[key] += runs(k, get("flags")); ncase[key]++
-    if (get("flags") == "cmp") cws[key " " get("cw")]++
+    if (get("flags") == "cmp" && get("ra") != get("rb")) cws[key " " get("cw")]++
     next
   }
   $1 == "tally" {
@@ -179,14 +196,22 @@ tallies() {
       if (o < ncase[key]) { printf "tally %s: %d all-ones runs, expected at least %d\n", key, o, ncase[key]; err++ }
       if (get("bits") != "0xffffffffffffffff") { printf "tally %s: single-bit inputs %s, expected every bit\n", key, get("bits"); err++ }
       if (get("nzcv") != "0xffff") { printf "tally %s: NZCV values %s, expected all 16\n", key, get("nzcv"); err++ }
+      # The 24 random runs of each case: at least 20 inputs no edge value and new in the case.
+      if (get("randmin") + 0 < 20 || get("rand") + 0 < 20 * ncase[key]) { printf "tally %s: %d random inputs that are no edge and new, at least %d in a case, expected at least 20 in each\n", key, get("rand"), get("randmin"); err++ }
     }
     if ($2 == "gpr" || $2 == "csel") {
       t = get("taken") + 0; n = get("not") + 0; always = ($3 == "al" || $3 == "nv")
       if (t < 1 || (always ? n != 0 : n < 1)) { printf "tally %s: %d distinguishing runs taken, %d not\n", key, t, n; err++ }
       if ($5 == "tramp" && get("nzcv") != "0xffff") { printf "tally %s: NZCV values %s, expected all 16\n", key, get("nzcv"); err++ }
+      # The 24 edge pairs (a:b, as the driver names values: m1 = -1, mn and mx the signed
+      # extremes), written out here rather than read from the table in the driver: every one must
+      # have been compared at each cmp width the key uses, and none at a width it does not.
       if ($5 == "cmp") for (cw = 32; cw <= 64; cw += 32) {
-        e = (cws[key " " cw] + 0 > 0) ? "0xffffff" : "0x0"
-        if (get("pairs" cw) != e) { printf "tally %s: cmp edge pairs at %d bits %s, expected %s\n", key, cw, get("pairs" cw), e; err++ }
+        p = get("pairs" cw)
+        if (cws[key " " cw] + 0 == 0) { if (p != "-") { printf "tally %s: cmp pairs at %d bits %s, expected none\n", key, cw, p; err++ }; continue }
+        np = split("0:0 1:0 0:1 m1:0 0:m1 mn:1 mx:m1 mn:mn mx:mx mn:mx mx:mn 5:5 -5:5 5:-5 1:m1 m1:1 mn:0 0:mn mx:0 0:mx 0x1234:0x1235 0x1235:0x1234 m1:m1 mn+1:mn", ep, " ")
+        for (q = 1; q <= np; q++)
+          if (index("," p ",", "," ep[q] ",") == 0) { printf "tally %s: cmp edge pair %s never compared at %d bits\n", key, ep[q], cw; err++ }
       }
     }
   }
@@ -239,8 +264,15 @@ coverage() {
     }
     return "other"
   }
+  BEGIN {
+    fam["bit"] = "bswap clz ctz"; fam["sel-gpr"] = "gpr"; fam["sel-csel"] = "csel"
+    fam["movimm"] = "movimm"; fam["trap"] = "trap"
+    fam["random"] = "bswap clz ctz gpr csel movimm trap"
+  }
   {
     tag = get("tag"); k = get("kind"); w = get("w"); f = get("flags"); tags[tag]++
+    # The kinds of each family.
+    if (tag in fam && index(" " fam[tag] " ", " " k " ") == 0) { printf "family %s: a %s case\n", tag, k; err++ }
     if (tag == "bit") shp["bit " k " " w " " shape(k, f)]++
     else if (tag == "sel-gpr" || tag == "sel-csel") shp[tag " " k " " get("cc") " " w " " shape(k, f)]++
     else if (tag == "movimm") mi[w " " get("imm")]++
@@ -355,9 +387,12 @@ for seed in "${seeds[@]}"; do
       bad "seed $seed: the twin of mutant $m did not complete with $tc and no failure"
     got=$(classes "$out/mut/run.log" "$((k - 1))")
     [ -z "$got" ] || bad "seed $seed: the twin of mutant $m fails ($got)"
-    mr=$(case_counts "$ml"); mr=${mr%% *}
-    grep -qE "^done case $k $mr checks=[0-9]+ failed=1\$" "$out/mut/run.log" ||
-      bad "seed $seed: mutant $m did not complete its $mr"
+    # A returning mutant completes all its runs and checks; a trap mutant both its runs, with the
+    # signal check failing in the first (so only sp at the call and the signal: 2) and the child's
+    # check (1).
+    case $m in trap-*) mc="runs=2 checks=3" ;; *) mc=$(case_counts "$ml") ;; esac
+    grep -qx "done case $k $mc failed=1" "$out/mut/run.log" ||
+      bad "seed $seed: mutant $m did not complete with $mc: $(grep "^done case $k " "$out/mut/run.log")"
     got=$(classes "$out/mut/run.log" "$k")
     [ "$got" = "${mclass[$m]}" ] || bad "seed $seed: mutant $m: the driver reports [$got], expected [${mclass[$m]}]"
     if [ "$m" = trap-udf ]; then
@@ -399,10 +434,12 @@ for seed in "${seeds[@]}"; do
   fi
   report_ok "$out/short.log" "$want" && bad "seed $seed: a run of $last cases passes the count check"
   tallies "$inv" "$out/short.log" > /dev/null && bad "seed $seed: a run of $last cases passes the tally check"
-  # Tallies missing one single-bit input, one NZCV value or one cmp edge pair.
+  # Tallies missing one single-bit input, one NZCV value or one cmp edge pair, or with too few
+  # random inputs in a case.
   # (Each edit, RE|REPLACEMENT, is made on the first line matching RE.)
-  for e in 'bits=0xffffffffffffffff|bits=0xfffffffffffdffff' '^(tally [a-z]+ [0-9]+ .*nzcv=)0xffff$|\10xfffe' \
-      '^(tally [a-z]+ [a-z]+ [0-9]+ tramp .*nzcv=)0xffff$|\10x7fff' 'pairs32=0xffffff|pairs32=0xfffffe'; do
+  for e in 'bits=0xffffffffffffffff|bits=0xfffffffffffdffff' '^(tally [a-z]+ [0-9]+ .*nzcv=)0xffff |\10xfffe ' \
+      '^(tally [a-z]+ [a-z]+ [0-9]+ tramp .*nzcv=)0xffff$|\10x7fff' 'pairs32=0:0,|pairs32=' \
+      '^(tally [a-z]+ [0-9]+ .*randmin=)[0-9]+$|\119'; do
     re=${e%%|*}; to=${e#*|}
     sed -E "0,/$re/{s/$re/$to/}" "$out/run.log" > "$out/tallies-bad.log"
     cmp -s "$out/run.log" "$out/tallies-bad.log" && { bad "seed $seed: the tally edit $e changes nothing"; continue; }
@@ -414,15 +451,17 @@ for seed in "${seeds[@]}"; do
   { [ $st -eq 1 ] && [ "$nsp" -eq "$nontrap" ] && ! grep -E '^FAIL' "$out/badsp.log" | grep -vq '\[spcall\]'; } ||
     bad "seed $seed: a trampoline with sp off by 8: exit $st, $nsp of $nontrap cases fail the sp check"
   # Inventories without a directed case, and with a directed case in another shape: Select.gpr's
-  # src = dst case made a copy of its distinct one, a builtin's alias case made distinct, and a
-  # disjoint cmp at the other width.
+  # src = dst case made a copy of its distinct one, a builtin's alias case made distinct, a
+  # disjoint cmp at the other width, the directed trap made a movimm and a directed constant a
+  # trap.
   for t in bit sel-csel movimm trap; do
     l=$(grep -n -m 1 " tag=$t\$" "$inv" | cut -d: -f1)
     sed "${l}d" "$inv" > "$out/shrunk.txt"
     coverage "$out/shrunk.txt" "$count" > /dev/null && bad "seed $seed: an inventory without line $l ($t) passes the coverage check"
   done
   for e in 'gpr .*dst=28 src=28 .*flags=tramp|dst=28 src=28|dst=2 src=3' 'bswap .*dst=29 src=29 .*tag=bit|dst=29 src=29|dst=29 src=28' \
-      'csel w=32 .*flags=cmp ra=22 rb=23 cw=32|cw=32|cw=64'; do
+      'csel w=32 .*flags=cmp ra=22 rb=23 cw=32|cw=32|cw=64' 'kind=trap .*tag=trap$|kind=trap|kind=movimm' \
+      'kind=movimm .*tag=movimm$|kind=movimm|kind=trap'; do
     IFS='|' read -r sel from to <<< "$e"
     l=$(grep -n -m 1 -E "$sel" "$inv" | cut -d: -f1)
     [ -n "$l" ] || { bad "seed $seed: no directed line matches $sel"; continue; }
