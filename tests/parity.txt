@@ -130,13 +130,17 @@ type (cfg : Frame.FrameConfig) (e : Nat) (S R : Kraken.Mem (@OfNat.ofNat Nat (na
 
 == Frame.enterVerified
 x86_64   X86Asm.Frame.Spec
-only x86_64: the prologue as a `Verified` fragment, from x86-64's proved `enter_spec`; AArch64's frame blocks are proved in milestone 19 (`Frame.EnterContract` states the prologue's contract)
-type (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+aarch64  AArch64Asm.Frame.Proof.Enter
+differs: the prologue as a `Verified` fragment, from each architecture's proof (x86-64's `enter_spec`, AArch64's `enter_correct`); x86-64's for static frames, over its machine; AArch64's for frames without realignment (until step 19.12), over the aligned machine its frame contracts run on
+type@x86_64 (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+type@aarch64 (c : Frame.CheckedFrameConfig) (hre : @Eq Bool c.cfg.realign Bool.false) : VerifiedAsm.Verified alignedMachine Frame.FrameGhost
 
 == Frame.leaveVerified
 x86_64   X86Asm.Frame.Spec
-only x86_64: the epilogue as a `Verified` fragment (see `Frame.enterVerified`)
-type (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+aarch64  AArch64Asm.Frame.Proof.Enter
+differs: the epilogue as a `Verified` fragment (see `Frame.enterVerified`)
+type@x86_64 (c : Frame.CheckedFrameConfig) (hst : @Eq Bool c.cfg.static Bool.true) : Verified Frame.FrameGhost
+type@aarch64 (c : Frame.CheckedFrameConfig) (hre : @Eq Bool c.cfg.realign Bool.false) : VerifiedAsm.Verified alignedMachine Frame.FrameGhost
 
 == Frame.EnterContract
 aarch64  AArch64Asm.Frame.Spec
