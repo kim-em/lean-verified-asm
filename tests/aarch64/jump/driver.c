@@ -23,7 +23,8 @@
  * A bounds-checked switch of n entries is called at every index in [0, n), at 18 fixed
  * indices out of range (n, n + 1, n + 2, 2n + 1, 2^31 - 1, 2^31, 2^32 - 1, 2^32,
  * 2^32 + n - 1, INT64_MAX, -1, -2, -n, -2^31, -2^32, -2^32 + n - 1, INT64_MIN and
- * INT64_MIN + n - 1) and at 16 random 64-bit values out of range, entering with NZCV = the
+ * INT64_MIN + n - 1) and at 16 random 64-bit values out of range (distinct, and none of the
+ * fixed ones), entering with NZCV = the
  * call's number modulo 16; an unchecked one at every index in range with each of the 16 NZCV
  * values. Per switch it prints what the calls were entered with, from jh_entry, for
  * jump_check.py's `inputs` to check against the inventory:
@@ -110,7 +111,8 @@ static void one(const struct jh_sw *w, const struct jh_fn *f, struct st *s, long
     if (s->seen[ix] >> fl & 1) s->pairdup++; else s->pairs++;
     s->seen[ix] |= (uint16_t)(1u << fl);
   } else push(&s->oob, ix);
-  for (int r = 0; r < 30; r++) if (jh_out[r] != jh_in[r]) s->changed |= 1u << r;
+  if (jh_out[0] != ix) s->changed |= 1u;
+  for (int r = 1; r < 30; r++) if (jh_out[r] != jh_in[r]) s->changed |= 1u << r;
   s->checks++;
   if ((long)jh_out[0] != want) {
     snprintf(msg, sizeof msg, "x0 = %#" PRIx64 ", GCC's switch gives %#lx", jh_out[0], (unsigned long)want);
@@ -190,9 +192,18 @@ int main(int argc, char **argv) {
         0xffffffffL, 1L << 32, (1L << 32) + n - 1, INT64_MAX, -1, -2, -n, -0x80000000L,
         -(1L << 32), -(1L << 32) + n - 1, INT64_MIN, INT64_MIN + n - 1};
       for (int i = 0; i < 18; i++) one(w, f, &s, fixed[i], (unsigned)(s.calls % 16));
+      /* Each random index out of range, and neither a fixed one nor an earlier draw. */
+      int64_t drawn[16];
       for (int i = 0; i < 16; i++) {
-        long x;
-        do x = (long)rnd(); while (x >= 0 && x < n);
+        int64_t x;
+        int again;
+        do {
+          x = (int64_t)rnd();
+          again = x >= 0 && x < n;
+          for (int j = 0; j < 18 && !again; j++) again = x == fixed[j];
+          for (int j = 0; j < i && !again; j++) again = x == drawn[j];
+        } while (again);
+        drawn[i] = x;
         one(w, f, &s, x, (unsigned)(s.calls % 16));
       }
     } else {

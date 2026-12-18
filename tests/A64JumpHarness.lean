@@ -183,9 +183,10 @@ def directed : List HSwitch :=
 
 /-- Random switch `k`. Its diversity is partly fixed by `k`, so that the script's minimums
 (`coverage`) hold for every seed: the index register is `x(k mod 19)` (the scratch register is
-random), every fourth switch is unchecked, every eighth has 41 to 600 entries (the others 1 to
-40), and of every five the first has a hole first, the second a hole last and the third no hole
-(the others a hole at random a quarter of the time). -/
+random), every fourth switch (`k % 4 = 3`) is unchecked, two of every sixteen (`k % 16` = 7,
+unchecked, and 14, checked) have 41 to 600 entries (the others 1 to 40), and of every five the
+first has a hole first, the second a hole last and the third no hole (the others a hole at
+random a quarter of the time). -/
 def randSwitch (k : Nat) : Rand HSwitch := do
   let i := k % regs.size
   let j ← below (regs.size - 1)
@@ -193,7 +194,7 @@ def randSwitch (k : Nat) : Rand HSwitch := do
   let tmp := reg ((i + 1 + j) % regs.size)
   let checked := k % 4 != 3
   let r ← below 560
-  let len := if k % 8 == 7 then 41 + r else 1 + r % 40
+  let len := if k % 16 == 7 || k % 16 == 14 then 41 + r else 1 + r % 40
   let mut cases := #[]
   for e in [0:len] do
     let h ← below 4

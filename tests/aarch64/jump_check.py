@@ -4,11 +4,11 @@
 """The AArch64 jump-table harness's ELF and input checks (tests/aarch64/jump-harness.sh).
 
     jump_check.py tables ELF INVENTORY CASES on|off OBJDUMP
-    jump_check.py inputs INVENTORY LOG
+    jump_check.py inputs INVENTORY LOG [K1,K2,...]
     jump_check.py entry ELF TABLE ENTRY VALUE
     jump_check.py poke ELF OUT TABLE ENTRY DELTA
     jump_check.py swap ELF OUT TABLE ENTRY1 ENTRY2
-    jump_check.py retarget ELF OUT rela|relr TABLE
+    jump_check.py retarget ELF OUT rela|relr|relr-bitmap TABLE
 
 `tables` reads every jump table of the linked ELF itself: its own small ELF64 reader finds each
 switch's table `.LJT<k>`, the label `.LJTE<k>` after its last entry, its function `lx_sw<k>` and
@@ -29,7 +29,8 @@ switch's entries that are cases, the others holes) the label each entry must rea
   [target]   entry j's target is the address of `.Lc<k>_<j>` if j is a case, else of `.Ld<k>`;
   [targets]  each table's distinct targets: one per case and one for the default if there is a
              hole;
-  [decode]   objdump disassembles an instruction at every target;
+  [decode]   objdump disassembles an instruction at every target (not data: a `.word` or
+             `.inst` line, or `(bad)`, is no instruction);
   [no-pad]   (on) each target's instruction is `bti j`, by both decoders;
   [pad]      (off) no target's instruction is `bti j`, by either decoder;
   [decoder]  the two decoders agree on every instruction objdump disassembles in an executable
@@ -56,7 +57,9 @@ x0.
 `entry` checks that entry ENTRY of table TABLE holds VALUE (a signed decimal); `poke` writes a
 copy of ELF with that entry's word changed by DELTA, `swap` one with two entries exchanged, and
 `retarget` one whose first DT_RELA relocation, or first DT_RELR address, is moved onto table
-TABLE (the script's negative controls)."""
+TABLE, or (relr-bitmap) whose DT_RELR table is an address off the tables and a bitmap selecting
+TABLE's first word, found only through PT_DYNAMIC (the script's negative controls). `inputs`
+with switch numbers checks those switches only."""
 import re
 import struct
 import subprocess
@@ -249,14 +252,19 @@ def case_map(path, sws):
 
 
 def objdump_insns(objdump, path):
-    """Every instruction objdump disassembles: address -> its text, whitespace normalised."""
+    """Every instruction objdump disassembles: address -> its text, whitespace normalised. A line
+    that is not an instruction is not one: data (`.word`, `.byte`, ...: objdump prints `.inst` for
+    an encoding it cannot decode, and a directive for data its mapping symbols mark), `(bad)`, and
+    an empty one; such an address has no instruction."""
     out = subprocess.run([objdump, '-d', '--no-show-raw-insn', path], capture_output=True,
                          text=True, check=True).stdout
     insns = {}
     for line in out.splitlines():
         m = re.match(r'^\s*([0-9a-f]+):\t(.*)$', line)
         if m:
-            insns[int(m.group(1), 16)] = ' '.join(m.group(2).split('//')[0].split())
+            t = ' '.join(m.group(2).split('//')[0].split())
+            if t and not t.startswith('.') and not t.startswith('(bad)') and '<unknown>' not in t:
+                insns[int(m.group(1), 16)] = t
     return insns
 
 
@@ -383,8 +391,10 @@ def fixed_oob(n):
                               -2**32 + n - 1, -2**63, -2**63 + n - 1)]
 
 
-def inputs(inv, log):
+def inputs(inv, log, only=None):
     sws = inventory(inv)
+    if only is not None:
+        sws = [w for w in sws if w['k'] in only]
     got, oob, fails = {}, {}, []
     for line in open(log):
         if line.startswith('inputs ') or line.startswith('oob '):
@@ -431,7 +441,7 @@ def inputs(inv, log):
             fails.append(f'switch {k}: registers changed {sorted(ch)}, expected {sorted(need)} and '
                          f'perhaps x0')
     extra = (set(got) | set(oob)) - {w['k'] for w in sws}
-    if extra:
+    if extra and only is None:
         fails.append(f'inputs of switches {sorted(extra)}, not in the inventory')
     for m in fails:
         print(f'FAIL [inputs] {log}: {m}')
@@ -485,7 +495,45 @@ def swap(path, out, table, j1, j2):
     return 0
 
 
+def dyn_off(e, tag):
+    """The file offset of the value of the dynamic entry TAG."""
+    for p in e.phdrs:
+        if p['type'] != PT_DYNAMIC:
+            continue
+        for o in range(p['off'], p['off'] + p['filesz'], 16):
+            t, = struct.unpack_from('<q', e.b, o)
+            if t == tag:
+                return o + 8
+    raise SystemExit(f'{e.path}: no dynamic entry {tag}')
+
+
+def retarget_bitmap(path, out, table):
+    """A copy of ELF whose DT_RELR table is two words, an address just before table TABLE (on no
+    table) and a bitmap selecting only the word after it, the table's first, and whose
+    relocation sections are no longer SHT_RELR (so that only the loader's view, PT_DYNAMIC, finds
+    the relocation)."""
+    e = Elf(path)
+    t = find(e, f'.LJT{table}', [])
+    tags = dict(e.dynamic())
+    if DT_RELR not in tags or tags.get(DT_RELRSZ, 0) < 16 or t is None:
+        raise SystemExit(f'{path}: no DT_RELR table of two words, or no .LJT{table}')
+    a = (t['value'] & ~7) - 8
+    b = bytearray(e.b)
+    o = e.load_off(tags[DT_RELR], 16)
+    struct.pack_into('<QQ', b, o, a, 0b11)
+    struct.pack_into('<Q', b, dyn_off(e, DT_RELRSZ), 16)
+    shoff, = struct.unpack_from('<Q', b, 0x28)
+    shentsize, = struct.unpack_from('<H', b, 0x3a)
+    for i, s in enumerate(e.secs):
+        if s['type'] == SHT_RELR:
+            struct.pack_into('<I', b, shoff + i * shentsize + 4, 1)
+    open(out, 'wb').write(b)
+    return 0
+
+
 def retarget(path, out, kind, table):
+    if kind == 'relr-bitmap':
+        return retarget_bitmap(path, out, table)
     e = Elf(path)
     t = find(e, f'.LJT{table}', [])
     tags = dict(e.dynamic())
@@ -505,13 +553,15 @@ def main(a):
         return tables(a[1], a[2], a[3], a[4], a[5])
     if len(a) == 3 and a[0] == 'inputs':
         return inputs(a[1], a[2])
+    if len(a) == 4 and a[0] == 'inputs':
+        return inputs(a[1], a[2], {int(k) for k in a[3].split(',')})
     if len(a) == 5 and a[0] == 'entry':
         return entry(a[1], int(a[2]), int(a[3]), int(a[4]))
     if len(a) == 6 and a[0] == 'poke':
         return poke(a[1], a[2], int(a[3]), int(a[4]), int(a[5]))
     if len(a) == 6 and a[0] == 'swap':
         return swap(a[1], a[2], int(a[3]), int(a[4]), int(a[5]))
-    if len(a) == 5 and a[0] == 'retarget' and a[3] in ('rela', 'relr'):
+    if len(a) == 5 and a[0] == 'retarget' and a[3] in ('rela', 'relr', 'relr-bitmap'):
         return retarget(a[1], a[2], a[3], int(a[4]))
     print(__doc__.split('\n\n')[1])
     return 2

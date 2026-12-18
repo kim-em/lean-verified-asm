@@ -49,7 +49,8 @@
 # (13 calls against GCC's switch). With the text 4 bytes further away, each must fail to link
 # with exactly one diagnostic, every other line of the log a known trace or context line: ld's
 # "relocation truncated to fit: R_AARCH64_PREL32 against `.text'" at that entry's offset in
-# .rodata (step 19.0's probe); 1 MiB further, the three overflows must be refused by that check.
+# .rodata (step 19.0's probe); that log with an indented diagnostic added, and the three
+# overflows 1 MiB further, must be refused by that check.
 #
 # Each check is shown to fail: the mutants (mut/: a switch broken one way, after its pristine
 # twin, the same switch, which must complete all its calls and checks without a failure) must
@@ -159,17 +160,21 @@ traced() {
   done
   return $st
 }
-# The tools' diagnostics in LOG: every line but the known lines of the traces (gcc -v's command
-# lines, which start with a space, collect2's, which start with the tool's absolute path and a
-# space, gcc's settings, version and configuration lines, cc1's include
+# The tools' diagnostics in LOG: every line but the known lines of the traces (the command lines
+# gcc -v and collect2 print, a tool's absolute path then a space, gcc's after a space; cc1's
+# include directories between its search lines; gcc's settings, version and configuration lines, cc1's include
 # search, and the version lines -Wa,-v and -Wl,-v print) and ld's context lines (`FILE: in
 # function `SYM':`), with ld's own `PATH/ld: ` prefix and the object before a section location
 # (`FILE.o:(.rodata+0x4): ...`) dropped. Any other line is kept, so an unexpected diagnostic is
 # never filtered away.
 diag() {
   awk '
-  /^[ \t]/ || /^(COLLECT_[A-Z_]+|COMPILER_PATH|LIBRARY_PATH)=/ { next }
-  /^\/[^ :]*\/(ld|ld\.bfd|as|collect2|cc1) / { next }
+  /^#include .* search starts here:$/ { inc = 1; next }
+  /^End of search list\.$/ { inc = 0; next }
+  inc && /^ \/[^ ]*$/ { next }
+  /^(COLLECT_[A-Z_]+|COMPILER_PATH|LIBRARY_PATH)=/ { next }
+  /^ ?\/[^ :]*\/(ld|ld\.bfd|as|collect2|cc1|lto-wrapper|lto1) / { next }
+  /^\tcompiled by GNU C version / { next }
   /^(Using built-in specs\.|Target: |Configured with: |Thread model: |Supported LTO compression algorithms: |gcc version |collect2 version |GNU ld |GNU assembler version |Reading specs from |#include |End of search list\.|ignoring (nonexistent|duplicate) directory |GNU C[0-9]* |GGC heuristics: |Compiler executable checksum: )/ { next }
   { sub(/^[^ :]*ld(\.bfd)?: /, "") }
   /^[^ ]*: in function `[^ ]*'"'"':$/ { next }
@@ -268,16 +273,17 @@ expect() {
 }
 report_ok() { [ "$(tail -n 1 "$1")" = "jump: $2, 0 failures" ]; }
 
-# The inputs of log $2 against inventory $1 (jump_check.py inputs: the indices and NZCV values the
-# calls were entered with, and the registers they changed).
-tallies() { python3 -I "$check" inputs "$1" "$2"; }
+# The inputs of log $2 against inventory $1, of the switches $3 (a list) if given (jump_check.py
+# inputs: the indices and NZCV values the calls were entered with, and the registers they
+# changed).
+tallies() { python3 -I "$check" inputs "$@"; }
 
 # The inventory $1 holds exactly the directed switches below, each in its shape (kind, length,
 # index and scratch registers, holes, and whether the first and last entries are cases or
 # holes), and $2 random ones; no switch number twice. Of the c random ones: at least c/4
 # (rounded down) unchecked and c/2 checked; min(19, c) index registers (all of x0-x18) and
-# min(5, c) scratch registers; c/2 of 1 to 40 entries and c/8 of more (up to 600), with more than
-# 400 in one if c >= 100; c/5 each with a hole first, a hole last, and no hole.
+# min(5, c) scratch registers; c/2 of 1 to 40 entries and c/8 of more (up to 600), c/16 of them
+# checked and c/16 unchecked, with more than 400 in one if c >= 100; c/5 each with a hole first, a hole last, and no hole.
 coverage() {
   awk -v count="$2" '
   function get(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
@@ -302,7 +308,7 @@ coverage() {
     tag = get("tag")
     sh = get("kind") " " get("n") " " get("idx") " " get("tmp") " " get("holes") " " get("first") " " get("last")
     if (tag == "random") { nr++; kinds[get("kind")]++; ri[get("idx")] = 1; rt[get("tmp")] = 1
-      n = get("n") + 0; if (n > 40) rlong++; else rshort++; if (n > rmax) rmax = n
+      n = get("n") + 0; if (n > 40) { rlong++; rlk[get("kind")]++ } else rshort++; if (n > rmax) rmax = n
       if (get("first") == "hole") rfirst++; if (get("last") == "hole") rlast++; if (get("holes") == "0") rnone++
       next }
     if (!(tag in want)) { printf "unexpected tag %s\n", tag; err++; next }
@@ -315,6 +321,7 @@ coverage() {
     if (kinds["plain"] + 0 < int(c / 4) || kinds["checked"] + 0 < int(c / 2)) { printf "random: %d unchecked and %d checked, expected at least %d and %d\n", kinds["plain"], kinds["checked"], int(c / 4), int(c / 2); err++ }
     if (ni != (c < 19 ? c : 19) || nt < (c < 5 ? c : 5)) { printf "random: %d index and %d scratch registers, expected %d and at least %d\n", ni, nt, (c < 19 ? c : 19), (c < 5 ? c : 5); err++ }
     if (rshort + 0 < int(c / 2) || rlong + 0 < int(c / 8) || (c >= 100 && rmax + 0 <= 400)) { printf "random: %d of at most 40 entries, %d of more, at most %d, expected at least %d, %d and (from 100 switches) above 400\n", rshort, rlong, rmax, int(c / 2), int(c / 8); err++ }
+    if (rlk["checked"] + 0 < int(c / 16) || rlk["plain"] + 0 < int(c / 16)) { printf "random: %d checked and %d unchecked of more than 40 entries, expected at least %d each\n", rlk["checked"], rlk["plain"], int(c / 16); err++ }
     if (rfirst + 0 < int(c / 5) || rlast + 0 < int(c / 5) || rnone + 0 < int(c / 5)) { printf "random: %d with a hole first, %d last, %d with none, expected at least %d each\n", rfirst, rlast, rnone, int(c / 5); err++ }
     exit err > 0
   }' "$1"
@@ -407,6 +414,37 @@ for p in "4 no-pad:1 target:1" "1048576 range:1"; do
 done
 python3 -I "$check" swap "$pie" "$tmp/swapped" 1 0 1 || bad "jump_check.py swap"
 jrun "$tmp/swapped.log" "target:2" target ".LJT1[" -- tables "$tmp/swapped" "$inv" "$cases" on objdump
+# Data at a target: a two-entry table whose cases label a `.word` (data, by its mapping symbol)
+# and an `.inst` objdump cannot decode, each fails [decode] under either mode, and nothing else.
+mkdir -p "$tmp/data"
+cat > "$tmp/data/d.s" <<'EOF'
+	.text
+	.p2align 2
+	.globl lx_sw0
+	.type lx_sw0, %function
+lx_sw0:
+	nop
+.Lc0_0:
+	.word 0xd503249f
+.Lc0_1:
+	.inst 0xffffffff
+	ret
+	.size lx_sw0, . - lx_sw0
+	.section .rodata
+	.p2align 2
+.LJT0:
+	.4byte .Lc0_0 - .LJT0
+	.4byte .Lc0_1 - .LJT0
+.LJTE0:
+EOF
+echo "sw=0 kind=checked n=2 idx=1 tmp=2 holes=0 first=case last=case tag=data" > "$tmp/data/sw.txt"
+echo "sw=0 cases=0,1" > "$tmp/data/cases.txt"
+if traced as "$tmp/data/d.err" as ${Av[@]+"${Av[@]}"} --fatal-warnings -L -o "$tmp/data/d.o" "$tmp/data/d.s" &&
+    traced ld "$tmp/data/so.err" cc ${Tl[@]+"${Tl[@]}"} -shared -nostdlib "${ldflags[@]}" -o "$tmp/data/d.so" "$tmp/data/d.o"; then
+  for b in on off; do
+    jrun "$tmp/data/$b.log" "decode:2" decode ".LJT0[" -- tables "$tmp/data/d.so" "$tmp/data/sw.txt" "$tmp/data/cases.txt" $b objdump
+  done
+else bad "the data-target library does not build:"; diag "$tmp/data/d.err" "$tmp/data/so.err" | head -5; fi
 # The last table one entry short: its last entry dropped from the inventory and the case map.
 awk -v l="$nsw" 'NR == l { for (i = 1; i <= NF; i++) { if ($i ~ /^n=/) $i = "n=" (substr($i, 3) - 1); if ($i == "last=hole") h = 1 }
   if (h) for (i = 1; i <= NF; i++) if ($i ~ /^holes=/) $i = "holes=" (substr($i, 7) - 1) } { print }' "$inv" > "$tmp/short-inv.txt"
@@ -437,11 +475,16 @@ if traced ld "$relr.err" cc ${Tl[@]+"${Tl[@]}"} -pie -Wl,-z,text -Wl,-z,pack-rel
         [ "$(grep -c '^FAIL ' "$tmp/relr.log")" -eq "$(grep -c '^FAIL \[dynrel\] .*DT_RELR' "$tmp/relr.log")" ] &&
         grep -q '^FAIL \[dynrel\] .* writes \.LJT0' "$tmp/relr.log"; } ||
       bad "jump_check.py with a DT_RELR address moved onto .LJT0 (exit $st): $(grep -m 3 '^FAIL' "$tmp/relr.log")"
+    # Only a bitmap's bit on .LJT0 (its address entry is just before the tables), and only the
+    # dynamic section's DT_RELR to find it (the section is no longer SHT_RELR).
+    python3 -I "$check" retarget "$relr" "$tmp/relr-bitmap" relr-bitmap 0 || bad "jump_check.py retarget relr-bitmap"
+    readelf -SW "$tmp/relr-bitmap" | grep -q ' RELR ' && bad "$tmp/relr-bitmap still has an SHT_RELR section"
+    jrun "$tmp/relr-bitmap.log" "dynrel:1" dynrel "(DT_RELR) writes .LJT0" -- tables "$tmp/relr-bitmap" "$inv" "$cases" on objdump
     nrelr=1
   else bad "jump_check.py on the DT_RELR link: $(grep -m 3 -E '^FAIL|relocations read' "$relr.check")"; fi
 else bad "the -z pack-relative-relocs link fails:"; diag "$relr.err" | head -5; fi
 
-[ $fail -eq "$f0" ] && echo "jump_check.py self-tests: the program without pads, the Bti.on output as Bti.off, and no disassembly fail at all $nent entries; .LJT0[0] moved 4 bytes or out of its function, and two entries of .LJT1 swapped, fail at those entries only; the last table one entry short fails its length; a DT_RELA$([ $nrelr -eq 1 ] && echo " and a DT_RELR") relocation moved onto .LJT0 fail [dynrel]"
+[ $fail -eq "$f0" ] && echo "jump_check.py self-tests: the program without pads, the Bti.on output as Bti.off, and no disassembly fail at all $nent entries; .LJT0[0] moved 4 bytes or out of its function, and two entries of .LJT1 swapped, fail at those entries only; the last table one entry short fails its length; a DT_RELA relocation$([ $nrelr -eq 1 ] && echo ", a DT_RELR address and a DT_RELR bitmap bit (found only through PT_DYNAMIC)") moved onto .LJT0 fail [dynrel]; data at two targets fails [decode]"
 
 # The driver's own checks fail when they should.
 f0=$fail
@@ -501,6 +544,9 @@ coverage "$tmp/collapsed.txt" "$count" > /dev/null && bad "an inventory with its
 awk '/ tag=random$/ { n = substr($3, 3) + 0; if (n > 40) $3 = "n=40" } { print }' "$inv" > "$tmp/nolong.txt"
 cmp -s "$inv" "$tmp/nolong.txt" && bad "no random switch has more than 40 entries"
 coverage "$tmp/nolong.txt" "$count" > /dev/null && bad "an inventory without a random switch of more than 40 entries passes the coverage check"
+awk '/ tag=random$/ { n = substr($3, 3) + 0; if (n > 40) $2 = "kind=plain" } { print }' "$inv" > "$tmp/longplain.txt"
+cmp -s "$inv" "$tmp/longplain.txt" && bad "no random checked switch has more than 40 entries"
+coverage "$tmp/longplain.txt" "$count" > /dev/null && bad "an inventory whose long random switches are all unchecked passes the coverage check"
 # A function table with row 1 a copy of row 0, or one row short: the driver refuses it.
 mkdir -p "$tmp/badfn"
 for v in dup short; do
@@ -513,7 +559,7 @@ for v in dup short; do
     bad "a function table ($v): exit $st, $(head -1 "$tmp/badfn/run.log")"
 done
 
-[ $fail -eq "$f0" ] && echo "driver self-tests: a run of $last switches is complete and fails the full counts and tallies; 8 edited inputs are refused and one with x0 unchanged accepted; 10 edited inventories and 2 bad function tables are refused"
+[ $fail -eq "$f0" ] && echo "driver self-tests: a run of $last switches is complete and fails the full counts and tallies; 8 edited inputs are refused and one with x0 unchanged accepted; 11 edited inventories and 2 bad function tables are refused"
 
 # The mutants (A64JumpHarness.mutants, each on the switch x3/x9 [100, 101, hole, 103, 104],
 # default 105, checked unless stated), the one class of failure each must cause and the index of
@@ -540,6 +586,16 @@ if cdriver "$m" && asm "$m/sw" && outs=$(link "$m" sw pie); then
   { [ $st -eq 1 ] && tail -n 1 "$m/run.log" | grep -q '^jump: '; } || bad "the mutants' driver exited $st, not 1 after its summary"
   mapfile -t ml < "$m/sw.txt"
   f0=$fail
+  # The inputs of every twin and mutant, before any failure list is read from them (the
+  # extra-reg mutant excepted, whose changed registers include x5 by design: its list is fixed
+  # indices in range); the bhs-case0 mutant's oob line, edited to call index 0 once instead, must
+  # be refused.
+  chk=$(grep -v ' mutant=extra-reg$' "$m/sw.txt" | sed -E 's/^sw=([0-9]+) .*/\1/' | paste -sd,)
+  tallies "$m/sw.txt" "$m/run.log" "$chk" > "$m/inputs.log" || { bad "mut: the inputs:"; head -5 "$m/inputs.log"; }
+  kb=$(sed -n -E 's/^sw=([0-9]+) .* mutant=bhs-case0$/\1/p' "$m/sw.txt")
+  sed -E "s/^(oob sw=$kb x=.*,)0x[0-9a-f]+\$/\10x0/" "$m/run.log" > "$m/run-bad.log"
+  { ! cmp -s "$m/run.log" "$m/run-bad.log" && ! tallies "$m/sw.txt" "$m/run-bad.log" "$kb" > /dev/null; } ||
+    bad "mut: the bhs-case0 mutant's inputs with index 0 for one out of range pass the inputs check"
   for ((k = 1; k < ${#ml[@]}; k += 2)); do
     tl=${ml[$((k - 1))]}; mu=${ml[$k]}; name=${mu##* mutant=}
     t2=${tl#* }; m2=${mu#* }
@@ -620,6 +676,10 @@ if asm "$e/edge" &&
         got=$(grep 'relocation truncated' "$e/$side-over.err")
         overflow_ok "$e/$side-over.err" "$j" && [ ! -e "$e/$side-over" ] ||
           { bad "edge ($side): ld's diagnostics 4 bytes past $v, expected only the overflow at entry $j:"; diag "$e/$side-over.err" | head -5; }
+        # The same log with an indented diagnostic before collect2's line: refused too.
+        sed '/^collect2: error: ld returned 1 exit status$/i\  error: an indented diagnostic' "$e/$side-over.err" > "$e/$side-indent.err"
+        { ! cmp -s "$e/$side-over.err" "$e/$side-indent.err" && ! overflow_ok "$e/$side-indent.err" "$j"; } ||
+          bad "edge ($side): the overflow with an indented diagnostic added passes the diagnostics check"
         # 1 MiB further, every entry overflows: three diagnostics, which overflow_ok refuses.
         if [ $side = pos ]; then T3=$((T2 + 0x100000)); R3=$R2; else T3=$T2; R3=$((R2 + 0x100000)); fi
         if edgelink "$side-far" $T3 $R3; then bad "edge ($side): the link 1 MiB further succeeds"

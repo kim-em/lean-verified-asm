@@ -11,8 +11,9 @@
  * halves of v8-v15, entered with jh_in[34..41]) into jh_out[34..41]. Every register a switch may
  * not write is then compared by driver.c. x19-x30, d8-d15 and sp are saved in jh_save, not on the
  * stack, so that a callee returning with sp moved is reported rather than fatal; they are
- * restored from there. jh_entry[0] and jh_entry[1] receive the index (x0) and NZCV the callee is
- * entered with, read back after they are set, so that driver.c counts the inputs actually run.
+ * restored from there. jh_entry[0] and jh_entry[1] receive the index and NZCV the callee is
+ * entered with: x0 itself, stored from the one load that gives the call its argument, and the
+ * flags read back after they are set, so that driver.c counts and checks the inputs actually run.
  */
 	.text
 	.p2align 2
@@ -33,38 +34,40 @@ jh_call:
 	stp d10, d11, [x9, #128]
 	stp d12, d13, [x9, #144]
 	stp d14, d15, [x9, #160]
-	adrp x0, jh_in
-	add x0, x0, :lo12:jh_in
-	ldp d8, d9, [x0, #272]
-	ldp d10, d11, [x0, #288]
-	ldp d12, d13, [x0, #304]
-	ldp d14, d15, [x0, #320]
-	ldr x1, [x0, #240]
+	adrp x30, jh_in
+	add x30, x30, :lo12:jh_in
+	// The callee, kept in jh_in[33] (an output slot) so that it is loaded last, into x30.
+	ldr x1, [x9, #104]
+	str x1, [x30, #264]
+	ldp d8, d9, [x30, #272]
+	ldp d10, d11, [x30, #288]
+	ldp d12, d13, [x30, #304]
+	ldp d14, d15, [x30, #320]
+	ldr x1, [x30, #240]
 	msr nzcv, x1
-	// What the callee is entered with, read back from the registers: NZCV now (nothing below
-	// sets the flags) and x0 as loaded (from the same jh_in[0] as the final load).
+	// What the callee is entered with: x0, loaded once here and not written again before the
+	// call, and NZCV read back now (nothing below sets the flags).
+	ldr x0, [x30]
 	mrs x1, nzcv
 	adrp x2, jh_entry
 	add x2, x2, :lo12:jh_entry
-	ldr x3, [x0]
-	stp x3, x1, [x2]
-	ldr x30, [x9, #104]
-	ldr x29, [x0, #232]
-	ldp x27, x28, [x0, #216]
-	ldp x25, x26, [x0, #200]
-	ldp x23, x24, [x0, #184]
-	ldp x21, x22, [x0, #168]
-	ldp x19, x20, [x0, #152]
-	ldp x17, x18, [x0, #136]
-	ldp x15, x16, [x0, #120]
-	ldp x13, x14, [x0, #104]
-	ldp x11, x12, [x0, #88]
-	ldp x9, x10, [x0, #72]
-	ldp x7, x8, [x0, #56]
-	ldp x5, x6, [x0, #40]
-	ldp x3, x4, [x0, #24]
-	ldp x1, x2, [x0, #8]
-	ldr x0, [x0]
+	stp x0, x1, [x2]
+	ldr x29, [x30, #232]
+	ldp x27, x28, [x30, #216]
+	ldp x25, x26, [x30, #200]
+	ldp x23, x24, [x30, #184]
+	ldp x21, x22, [x30, #168]
+	ldp x19, x20, [x30, #152]
+	ldp x17, x18, [x30, #136]
+	ldp x15, x16, [x30, #120]
+	ldp x13, x14, [x30, #104]
+	ldp x11, x12, [x30, #88]
+	ldp x9, x10, [x30, #72]
+	ldp x7, x8, [x30, #56]
+	ldp x5, x6, [x30, #40]
+	ldp x3, x4, [x30, #24]
+	ldp x1, x2, [x30, #8]
+	ldr x30, [x30, #264]
 	blr x30
 	// Nothing below sets the flags before they are read, or writes x30.
 1:	str x0, [sp, #-16]!
