@@ -2095,7 +2095,9 @@ and the oracle does not.
   `Const.movImm` from random states and requests, with broken variants each reported by the
   check it targets (see "Building blocks on AArch64");
 * `tests/A64CallAlignedTests.lean`: the aligned call lemmas of `AArch64Asm.Link.Aligned` applied
-  to concrete units, every premise about the unit discharged (see "Frame and call proofs").
+  to concrete units, with the layout and binding premises about the unit proved; the taken GOT
+  example (`gotCall_taken`) still takes the caller's boundary premise `hStop` (`Stop` holds at
+  none of the call's addresses), as `callSeq_always` does (see "Frame and call proofs").
 
 **The printer** (`tests/aarch64/printed.sh`, step "AArch64: printed programs assemble"). `lake
 exe a64-printed` prints the hand-built programs of `tests/A64ProgramTests.lean`: `forms`
@@ -2904,8 +2906,9 @@ and the body area tile `[B, E)`; with `Reserve e B` below `B`, they split the re
 body area is just owned (`frameInv_eq`).
 
 **The contracts:**
-* `EnterContract c`: the prologue, from `AAPCS64.Call` to `FrameInv ∧ SameArgs ∧ SpAligned`,
-  changing only `enterClobbers` (`SameArgs`: `x0`–`x8` as on entry). Proved (milestone 19):
+* `EnterContract c`: the prologue, from `AAPCS64.Call` and the no-wrap bound
+  `N + realignMax + e ≤ E` (above; `AAPCS64.Call` alone does not give it) to
+  `FrameInv ∧ SameArgs ∧ SpAligned`, changing only `enterClobbers` (`SameArgs`: `x0`–`x8` as on entry). Proved (milestone 19):
   `enter_correct`, for every checked configuration;
 * `LeaveContract c`: the epilogue without `ret`, from `FrameInv` to `AfterLeave`, changing only
   `leaveClobbers` and with final memory equal to the initial memory (`LeavePreservesMem`, its
@@ -2920,7 +2923,10 @@ body area is just owned (`frameInv_eq`).
   rest of `FunctionContract`: its body premise checks a call's actual target against the
   caller's `ValidEntry` and `BodyInv`, not against the original symbol. The binding premises
   are `CallRule`'s (`Call26At`, `addrValue`, the GOT slot), which a caller may use in proving
-  the body premise), from `AAPCS64.Call` to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`.
+  the body premise), from `AAPCS64.Call` and the no-wrap bound `N + realignMax + e ≤ E`
+  (above) to `pc = ra ∧ SpAligned ∧ AAPCS64.Ret ∧ Q`, under the other premises in its
+  statement as well: `Frame.function` accepted `parts`, `ValidEntry` excludes the function's
+  code past its entry, `d` is disjoint from `leaveClobbers`, and the two below.
   `pc = ra` is stated because Kraken's `AAPCS64.Ret` has no condition on `pc`. `Q` survives
   the epilogue only by a premise: it reads an observation set `d` of registers disjoint from
   `leaveClobbers`, and memory (agreement on `d` with equal memory preserves `Q`), so a fact
@@ -2968,7 +2974,8 @@ body area is just owned (`frameInv_eq`).
   direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
   `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
-  slot filled in the frame's rest. The caller's unwind cells hold throughout the call.
+  slot filled in the frame's rest. The caller's unwind cells hold throughout the call. These
+  summarise the premises; the full list is the statement's.
   Proved (milestone 19): `callRule_correct`, for every frame with a record, in
   `AArch64Asm.Frame.Proof.Call`. That is every frame that may call: a frame without a record is
   a leaf, where `Frame.function` refuses calls;
@@ -2977,8 +2984,9 @@ body area is just owned (`frameInv_eq`).
   `callSeq_always` that `CallRule` uses, both in `AArch64Asm.Link.Aligned`;
 * `StartContract s o`: from a state with `sp` aligned, the save operand evaluating to
   `E − G` and the CFA operand to `E` (`G = s.gpSize`; a frame's operands do,
-  `FrameInvS.vaStart_operands`, raw ones must), and the `va_list`'s 32 bytes owned, 8-aligned
-  and disjoint from the live general-purpose save area and the rest, `Varargs.start s o`
+  `FrameInvS.vaStart_operands`, raw ones must), and the `va_list`'s 32 bytes owned in the
+  model's memory (their hardware write permission is the caller's), 8-aligned and disjoint
+  from the live general-purpose save area and the rest, `Varargs.start s o`
   stores the `va_list` ("Calls and varargs on AArch64"), changing only
   `StartOps.clobbers o`; `FrameStartContract cfg v` is `Frame.vaStart v` in a
   frame's body, with the `va_list` in the body area or in the rest, back in `FrameInvS`.
@@ -3152,8 +3160,9 @@ then whatever `StartOps.check` refuses. `Varargs.start s o` stores `__stack = cf
 with a frame's operands (`Frame.vaStart`) `save + G` is the CFA, and with raw operands that is
 the caller's to ensure. `StartOps.check` checks only the scratch registers (two distinct
 registers of `x9`–`x17`, neither a base of `va`, `save` or `cfa`); that the `va_list`'s 32
-bytes are writable, 8-aligned and disjoint from the live save area is `StartContract`'s
-precondition, not checked. `Frame.slotAddr` only computes a slot's address from `sp`,
+bytes are owned in the model's memory (`Owned 32`), 8-aligned and disjoint from the live save
+area is `StartContract`'s precondition, not checked; that they are writable on hardware is the
+caller's, since Kraken has no access permissions ([`KRAKEN.md`](KRAKEN.md), gap L3). `Frame.slotAddr` only computes a slot's address from `sp`,
 and does not check its index: an index that names no slot gives offset 0, the body area's
 start. A consumer gives the index of a 32-byte, 8-aligned local slot for the `va_list`. milestone 17 saves no
 FP/SIMD registers, as GCC does with `-mgeneral-regs-only`, so `va_arg` never reads the FP/SIMD
@@ -3413,7 +3422,7 @@ accesses to normal memory (Linux user space does).
 | `Builtin.trap` | `brk #0x3e8` |
 | `Select.gpr cc w dst src` | `csel dst, src, dst, cc` |
 | `Select.csel cc w dst a b` | `csel dst, a, b, cc` |
-| `Const.movImm w dst v` | `movz`/`movk`, `movn`/`movk`, or `orr dst, xzr, #v` |
+| `Const.movImm w dst v` | `movz`/`movk`, `movn`/`movk`, or `orr xd, xzr, #v` (64 bits) / `orr wd, wzr, #v` (32 bits) |
 
 * **Contracts.** `bswap_spec`, `clz_spec` and `ctz_spec` (`AArch64Asm.Builtin.Spec`): `dst`
   holds `byteSwap`, `BitVec.clz` or `BitVec.ctz` of the low `w` bits of `src` as a `Result`.
@@ -3438,7 +3447,8 @@ accesses to normal memory (Linux user space does).
 * **`Const.movImm`** is AArch64-only (x86-64 loads any constant with one `mov`). It follows the
   preference order of the Arm ARM's `MOV` aliases: `movz` or, when more halfwords are `0xffff`
   than `0`, `movn` for the first halfword that differs from that background, a `movk` for each
-  other one, and a single `orr dst, xzr, #v` when that would take more than one instruction and
+  other one, and a single `orr` from the zero register of the width (`orr xd, xzr, #v` or
+  `orr wd, wzr, #v`) when that would take more than one instruction and
   `v` is a logical immediate.
 * **Refusals.** None: every register choice, width and value is accepted. The registers are
   `XReg`s, so neither `sp` nor `xzr` can be one.

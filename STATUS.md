@@ -420,8 +420,12 @@
       that `check` does not establish (resolved labels, the table's bytes at run time, range
       facts); the bounds-checked `checked_runs` also covers an out-of-range index, which reaches
       the default;
-    - the contracts: `enter_correct`, `leave_correct` and `leave_preservesMem` (every checked
-      configuration, every shape), `start_correct` and `frameStart_correct`,
+    - the contracts, each under the premises in its statement (among them, for
+      `EnterContract` and `FunctionContract`, the no-wrap stack bound
+      `N + realignMax + e ≤ E`, which `AAPCS64.Call` does not give; for `StartContract`, the
+      `va_list` bytes owned in the model's memory, not their hardware permissions; for
+      `CallRule`, a `Stop` that holds at none of the call's addresses): `enter_correct`,
+      `leave_correct` and `leave_preservesMem` (every checked configuration, every shape), `start_correct` and `frameStart_correct`,
       `call_correct_aligned` (with the stronger `callSeq_always`), `callRule_correct` (every
       frame with a record, which is every frame that may call) and `function_correct` (every
       configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`;

@@ -666,10 +666,13 @@ general-dynamic TLS sequence with its padding prefixes, which Kraken does
 not execute. `STATUS.md` lists these and the other gaps; the harnesses
 test them.
 
-These are x86-64's. The AArch64 building blocks and their proofs are
-milestones 16 to 22. Milestone 14 has already proved the three AArch64
-feasibility theorems: a prologue, body and epilogue with a frame record,
-an `adrp` and `ldr` load from a constant pool, and a jump-table dispatch.
+These are x86-64's. On AArch64, milestone 14 proved the three
+feasibility theorems (a prologue, body and epilogue with a frame record,
+an `adrp` and `ldr` load from a constant pool, and a jump-table dispatch),
+and milestone 19 the integer building blocks (block copy and set, jump
+tables, the builtins, `Select`, `Const.movImm`) and the frame, call and
+`va_start` contracts. The floating-point blocks (18), atomics and TLS
+(20), hardening (21) and direct ELF output (22) are still to come.
 
 # Proved, tested and trusted
 %%%

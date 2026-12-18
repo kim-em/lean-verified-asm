@@ -22,7 +22,9 @@ them: `enter_correct`, `leave_correct` and `leave_preservesMem` (`AArch64Asm.Fra
 `function_correct` (`AArch64Asm.Frame.Proof.Function`), `callRule_correct` for every frame with
 a record (`AArch64Asm.Frame.Proof.Call`), `call_correct_aligned` (`AArch64Asm.Link.Aligned`),
 and `start_correct` and `frameStart_correct` (`AArch64Asm.Frame.Proof.Varargs`). The execution
-test `tests/A64BlockInvariantsTests.lean` runs the same code in Kraken's semantics. Every
+test `tests/A64BlockInvariantsTests.lean` runs pieces of the frame code in Kraken's semantics:
+`Frame.enter`, the two epilogues, `gpSaveProg` and `Frame.vaStart`, not whole function bodies or
+linked calls. Every
 address comes from the frame's `Geometry` (`AArch64Asm.Frame.Layout`); none is recomputed here.
 
 **Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
