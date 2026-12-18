@@ -19,7 +19,7 @@ forms (unrolled and loop):
 
 * `CopyArgs.spec`: from `CopyArgs.pre` (the source bytes `bs` readable at `src`, the `n`
   destination bytes owned at `dst`, the rest of memory `R`, all separated; `sp` 16-byte aligned
-  if an operand is addressed through it) to `CopyArgs.post` (the destination holds `bs`; the
+  if an access runs directly through an `sp` base, `CopyArgs.srcDirect`/`dstDirect`) to `CopyArgs.post` (the destination holds `bs`; the
   source unchanged, the frame predicate `R` preserved), changing only `CopyArgs.clobbers`;
 * `SetArgs.spec`: likewise from `SetArgs.pre` (the fill pattern available, `Fill.Holds`) to
   `SetArgs.post` (the destination holds `n` copies of the byte);
@@ -28,6 +28,13 @@ forms (unrolled and loop):
 
 The separating conjunction makes the source and destination disjoint, so overlapping copies are
 outside the contract. Zero length is allowed (the code is then empty).
+
+**Alignment is not part of the theorem.** Kraken has no data-alignment faults (only the `sp`
+check), so the contracts say nothing about the addresses' alignment to `align`. With
+`misaligned = false` the code relies on the effective addresses being multiples of `align` so
+that every access is naturally aligned on hardware (`moves_aligned`, `loopSize_aligned`); that
+is the caller's obligation, discharged separately, and not established by `CopyArgs.pre` or
+`SetArgs.pre`.
 
 How:
 
@@ -1580,9 +1587,10 @@ theorem optSetup_spec (a : Addr) (t : XReg) (v : Bool) (hb : v = true → a.base
     simp [viaAddr, Addr.val, ht]
 
 theorem viaAddr_spOk {a : Addr} {t : XReg} {v : Bool} {rs : List XReg} {s s' : MachineData}
-    (h : a.SpOk s) (ag : ({ xregs := rs } : Clobbers).Agree s s') : (viaAddr a t v).SpOk s' := by
+    (h : v = false → a.SpOk s) (ag : ({ xregs := rs } : Clobbers).Agree s s') :
+    (viaAddr a t v).SpOk s' := by
   cases v
-  · exact spOk_agree ag rfl h
+  · exact spOk_agree ag rfl (h rfl)
   · intro h'; simp [viaAddr] at h'
 
 /-- **The unrolled copy**: the optional setups, then the moves through the operands. -/
@@ -1596,7 +1604,7 @@ theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
       copyMoves (viaAddr src t1 sv) (viaAddr dst t2 dv) d1 d2 ms)] :
     Kraken.FragmentSpec step1 ((if sv then setup src t1 else []) ++
       (if dv then setup dst t2 else []) ++ copyMoves (viaAddr src t1 sv) (viaAddr dst t2 dv) d1 d2 ms)
-      (fun s => src.SpOk s ∧ dst.SpOk s ∧
+      (fun s => (sv = false → src.SpOk s) ∧ (dv = false → dst.SpOk s) ∧
         (s.dmem =⋆ Eq (bs.At (src.val s)) ⋆ Owned n (dst.val s) ⋆ R))
       (fun s s' => (s'.dmem =⋆ Eq (bs.At (src.val s)) ⋆ Eq (bs.At (dst.val s)) ⋆ R) ∧
         ({ xregs := ds ++ optReg sv t1 ++ optReg dv t2 } : Clobbers).Agree s s') := by
@@ -1775,7 +1783,7 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool)
       setMoves (viaAddr dst ta dv) (f.src t) ms)] :
     Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else []) ++
       setMoves (viaAddr dst ta dv) (f.src t) ms)
-      (fun s => f.Holds b s ∧ dst.SpOk s ∧ (s.dmem =⋆ Owned n (dst.val s) ⋆ R))
+      (fun s => f.Holds b s ∧ (dv = false → dst.SpOk s) ∧ (s.dmem =⋆ Owned n (dst.val s) ⋆ R))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate n b).At (dst.val s)) ⋆ R) ∧
         ({ xregs := fillRegs f t ++ optReg dv ta } : Clobbers).Agree s s') := by
   refine seq' (Machine.closed_append (closed_fillCode _ _) (closed_optSetup _ _ _))
@@ -1903,11 +1911,20 @@ structure SetGhost where
 namespace CopyArgs
 variable (a : CopyArgs)
 
+/-- The source is accessed directly through its base (code is emitted, in the unrolled form,
+and the source is not set up into a scratch register): only then does an `sp` base need `sp`
+aligned. -/
+def srcDirect : Bool := a.n != 0 && !a.useLoop && !a.srcVia
+
+/-- The destination is accessed directly through its base (see `srcDirect`). -/
+def dstDirect : Bool := a.n != 0 && !a.useLoop && !a.dstVia
+
 /-- The precondition: the `n` source bytes `bs` readable at `src`, the `n` bytes at `dst` owned,
-and the rest of memory `R`, all disjoint; and `sp` 16-byte aligned if an operand is addressed
-through it. -/
+and the rest of memory `R`, all disjoint; and `sp` 16-byte aligned if an access goes directly
+through an `sp` base (`srcDirect`, `dstDirect`: Kraken checks the alignment only there; an
+operand set up into a scratch register, the loop form and `n = 0` need nothing of `sp`). -/
 def pre (g : CopyGhost) (s : MachineData) : Prop :=
-  g.bs.length = a.n ∧ a.src.SpOk s ∧ a.dst.SpOk s ∧
+  g.bs.length = a.n ∧ (a.srcDirect → a.src.SpOk s) ∧ (a.dstDirect → a.dst.SpOk s) ∧
     (s.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Owned a.n (a.dst.val s) ⋆ g.R)
 
 /-- The postcondition: the destination holds `bs`, the source is unchanged and the rest of
@@ -1988,7 +2005,8 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : CopyGhost) :
       a.data.1 a.data.2 a.srcVia a.dstVia a.moveList a.n (moves_tiles _ _ _) (by omega)
       ([a.data.1] ++ (if a.hasPair then [a.data.2] else []))
       (fun m hm h2 => hpair (hpm m hm h2)) (fun m hm r hr => ?_) (hus ▸ hnd)
-      (fun r hr => hb r (hus ▸ hr)) g.bs hbs g.R) (fun s ⟨_, h1, h2, hm⟩ => ⟨h1, h2, hm⟩) ?_
+      (fun r hr => hb r (hus ▸ hr)) g.bs hbs g.R) (fun s ⟨_, h1, h2, hm⟩ => ⟨fun hv => h1 (by simp [srcDirect, h0, hu, hv]),
+        fun hv => h2 (by simp [dstDirect, h0, hu, hv]), hm⟩) ?_
     · by_cases h2 : m.2 = .b16
       · have := hpm m hm h2
         simp only [dataRegs, h2, ↓reduceIte, List.mem_cons, List.not_mem_nil, or_false] at hr
@@ -2021,11 +2039,15 @@ end CopyArgs
 namespace SetArgs
 variable (a : SetArgs)
 
+/-- The destination is accessed directly through its base: code is emitted, in the unrolled
+form, and the destination is not set up into a scratch register. -/
+def dstDirect : Bool := a.n != 0 && !a.useLoop && !a.dstVia
+
 /-- The precondition: the fill pattern for `b` available (`Fill.Holds`); the `n` bytes at `dst`
-owned, disjoint from the rest of memory `R`; and `sp` 16-byte aligned if `dst` is addressed
-through it. -/
+owned, disjoint from the rest of memory `R`; and `sp` 16-byte aligned if a store goes directly
+through an `sp` base (`dstDirect`; see `CopyArgs.pre`). -/
 def pre (g : SetGhost) (s : MachineData) : Prop :=
-  a.fill.Holds g.b s ∧ a.dst.SpOk s ∧ (s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R)
+  a.fill.Holds g.b s ∧ (a.dstDirect → a.dst.SpOk s) ∧ (s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R)
 
 /-- The postcondition: the destination holds `n` copies of `b`, and the rest of memory again
 satisfies `R` (`R` is preserved; `R := Eq m` gives byte-for-byte preservation). -/
@@ -2098,7 +2120,8 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : SetGhost) :
     intro l
     refine FragmentSpec.weaken machine (unrolledSet_spec a.dst a.fill a.data a.addrReg a.dstVia
       a.moveList a.n (moves_tiles _ _ _) (by omega) (fun r hr => hb r (hus ▸ hr))
-      (a.src_not_mem h _ hus) g.b g.R) (fun _ h => h) ?_
+      (a.src_not_mem h _ hus) g.b g.R)
+      (fun s ⟨hf, h2, hm⟩ => ⟨hf, fun hv => h2 (by simp [dstDirect, h0, hu, hv]), hm⟩) ?_
     rintro s s' - ⟨hm, ag⟩
     exact ⟨hm, by rw [clobbers, hus]; exact ag⟩
   · -- the loop
