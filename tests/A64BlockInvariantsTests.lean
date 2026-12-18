@@ -15,8 +15,8 @@ The frame code of `AArch64Asm.Frame.Code` (the prologue `Frame.enter`, the epilo
 executable semantics (`Executable.step` at the synthetic layout `Program.fakeLayout`, one
 instruction at a time) from many pseudo-random states and configurations of every shape
 (`LXA_BLOCK_STATES` configurations, default 300, nightly 3000, with a seed varied by
-`LXA_BLOCK_SEED`; and a fixed configuration of each shape). Kraken faults on an `sp`-based access
-with `sp` misaligned, and on any access to memory the state does not hold: only the 1 KiB below
+`LXA_BLOCK_SEED`; and a fixed configuration of each shape). Kraken faults on a load or store with
+base `sp` when `sp` is misaligned, and on any access to memory the state does not hold: only the 1 KiB below
 the entry `sp` `E` (and 64 bytes above it) and the `va_list` destinations are filled, with random
 bytes, so a run touching anything else fails. For every run, what `AArch64Asm.Frame.Spec`
 states:
@@ -80,10 +80,14 @@ runs the loop, the unrolled form, a direct `sp`-based access, a set-up operand a
 register; NZCV changed, also when declared clobbered; `sp` moved and declared clobbered; the
 guard byte past the destination stored with its own value; a wrong fill byte from a register
 that is not the destination base) run on the same input as a clean baseline, which must pass,
-and must each be reported by the check it targets. Fixed cases evaluate the contracts' `sp` premise
-(`CopyArgs.spPre`, `SetArgs.spPre`) from a misaligned entry `sp` with the memory mapped: the
-direct accesses through `sp` are excluded and fault in Kraken; the set-up, loop and empty forms
-are admitted and run with `sp` unchanged. Two more run a multi-byte store crossing `2 ^ 64`.
+and must each be reported by the check it targets. Fixed cases evaluate the decidable part of the
+contracts' preconditions (`copyPreCond`, `setPreCond`: with the separation the fixed state builds,
+`CopyArgs.pre` and `SetArgs.pre`, by `copy_pre_of` and `set_pre_of`) from a misaligned entry `sp`
+with the memory mapped: the loads and stores with base `sp` are excluded and stop at Kraken's
+`sp` alignment check (`.unaligned_sp`, nothing else); the set-up, loop and empty forms are
+admitted and run with `sp` unchanged. `emptyRegSet_pre` and `setupSpCopy_pre` prove `pre` for two
+of them at a misaligned `sp`, the first with its fill register holding no replicated byte. Two
+more run a multi-byte store crossing `2 ^ 64`.
 
 Deliberately broken fragments (a wrong `.cfi_offset`, a wrong `.cfi_def_cfa_offset`, a prologue
 with undeclared clobbers, an epilogue missing a reload, an epilogue not declaring a register it
@@ -767,7 +771,7 @@ bytes (the source's, or `n` copies of the fill byte). -/
 
 namespace Blocks
 
-open AArch64Asm.Block
+open AArch64Asm.Block Kraken.Stack
 
 /-- A displacement of each class: zero, `add`/`sub` of 12 bits, the scaled and unscaled
 offsets, `movz`/`movk` of 20 bits, and any 64-bit value. -/
@@ -1073,22 +1077,62 @@ def fixedState (sets : List (XRegOrSp × UInt64)) (wins : List Window) : Machine
 /-- A misaligned entry `sp` (8 modulo 16). -/
 def badSp : UInt64 := 0x7ff000001008
 
+/-- Kraken's diagnostic for its `.unaligned_sp` effect at `sp` (`Effects.run`). -/
+def unalignedSpFault (sp : UInt64) : String :=
+  match (Kraken.Effects.unaligned_sp (Data := MachineData) sp.toBitVec).run 0 with
+  | .error e => e
+  | .ok _ => ""
+
+/-- An excluded run must stop at Kraken's `sp` alignment check (the entry `sp` is never moved
+before the first access), not at any other fault. -/
+def excludedProblems (r : Except String Run) (sp : UInt64) : List String :=
+  match r with
+  | .error e => need (e == unalignedSpFault sp)
+      s!"the excluded run faulted with {e}, not with {unalignedSpFault sp}"
+  | .ok _ => ["the excluded run did not fault"]
+
+/-- The decidable part of `CopyArgs.pre`: the length and `spPre`. -/
+def copyPreCond (a : CopyArgs) (g : CopyGhost) (s : MachineData) : Bool :=
+  g.bs.length == a.n && decide (a.spPre s)
+
+/-- `copyPreCond` and the separation of the windows (which `fixedState` builds) give
+`CopyArgs.pre`. -/
+theorem copy_pre_of (a : CopyArgs) (g : CopyGhost) (s : MachineData)
+    (h : copyPreCond a g s = true)
+    (hm : s.dmem =⋆ Eq (g.bs.At (a.src.val s)) ⋆ Owned a.n (a.dst.val s) ⋆ g.R) :
+    a.pre g s := by
+  simp only [copyPreCond, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  exact ⟨h.1, h.2, hm⟩
+
+/-- The decidable part of `SetArgs.pre`: the fill for a nonempty set, and `spPre`. -/
+def setPreCond (a : SetArgs) (g : SetGhost) (s : MachineData) : Bool :=
+  decide (a.n ≠ 0 → a.fill.Holds g.b s) && decide (a.spPre s)
+
+/-- `setPreCond` and the separation of the window give `SetArgs.pre`. -/
+theorem set_pre_of (a : SetArgs) (g : SetGhost) (s : MachineData)
+    (h : setPreCond a g s = true) (hm : s.dmem =⋆ Owned a.n (a.dst.val s) ⋆ g.R) :
+    a.pre g s := by
+  simp only [setPreCond, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1, h.2, hm⟩
+
 /-- A copy from `S` to `D` in state `s` (with the windows around both mapped): `admitted` is
-what `CopyArgs.spPre` must give (the rest of `pre` holds by construction); an admitted run must
-pass every check (`sp` unchanged, not required aligned when `aligned` is false), and an excluded
-one must fault in Kraken. -/
+what the decidable part of `CopyArgs.pre` must give (`copyPreCond`, which with the separation
+`fixedState` builds is `pre`, `copy_pre_of`); an admitted run must pass every check (`sp`
+unchanged, not required aligned when `aligned` is false), and an excluded one must stop at
+Kraken's `sp` alignment check. -/
 def fixedCopy (name : String) (a : CopyArgs) (sets : List (XRegOrSp × UInt64)) (S D : UInt64)
     (admitted : Bool) (aligned := true) : List String :=
   let wS := guarded S a.n guardBytes
   let wD := guarded D a.n guardBytes
   let s := fixedState sets [wS, wD]
   let f := a.frag
-  (need a.ok "refused" ++ need (decide (a.spPre s) == admitted)
-      s!"spPre is {decide (a.spPre s)}, expected {admitted}" ++
+  let bs := (bytesAt s.dmem S a.n).filterMap id
+  let c := copyPreCond a ⟨bs, fun _ => True⟩ s
+  (need a.ok "refused" ++ need (c == admitted) s!"copyPreCond is {c}, expected {admitted}" ++
     (if admitted then
       (checkRun f.prog f.clobbers s [wS, wD] (D, a.n) (bytesAt s.dmem S a.n) aligned).map (·.2)
-    else need (runP f.prog s (atIndex f.prog.length) matches .error _)
-      "the excluded run did not fault")).map (s!"fixed copy {name}: " ++ ·)
+    else excludedProblems (runP f.prog s (atIndex f.prog.length)) s.regs.SP)).map
+      (s!"fixed copy {name}: " ++ ·)
 
 /-- A set at `D` (as `fixedCopy`), with fill byte `b`. -/
 def fixedSet (name : String) (a : SetArgs) (b : UInt8) (sets : List (XRegOrSp × UInt64))
@@ -1096,15 +1140,50 @@ def fixedSet (name : String) (a : SetArgs) (b : UInt8) (sets : List (XRegOrSp ×
   let wD := guarded D a.n guardBytes
   let s := fixedState sets [wD]
   let f := a.frag
-  (need a.ok "refused" ++ need (decide (a.spPre s) == admitted)
-      s!"spPre is {decide (a.spPre s)}, expected {admitted}" ++
+  let c := setPreCond a ⟨b, fun _ => True⟩ s
+  (need a.ok "refused" ++ need (c == admitted) s!"setPreCond is {c}, expected {admitted}" ++
     (if admitted then
       (checkRun f.prog f.clobbers s [wD] (D, a.n) (List.replicate a.n (some b)) aligned).map (·.2)
-    else need (runP f.prog s (atIndex f.prog.length) matches .error _)
-      "the excluded run did not fault")).map (s!"fixed set {name}: " ++ ·)
+    else excludedProblems (runP f.prog s (atIndex f.prog.length)) s.regs.SP)).map
+      (s!"fixed set {name}: " ++ ·)
 
-/-- The fixed cases: a misaligned entry `sp` with each form (`pre` excludes only the direct
-accesses, which fault; the set-up, loop and empty forms are admitted and keep `sp`), and
+/-- A value of `x5` that is no replicated byte. -/
+def x5Value : UInt64 := 0x0123456789abcdef
+
+/-- The empty register-fill set of the fixed cases. -/
+def emptyRegSet : SetArgs := { n := 0, dst := ⟨.SP, 0⟩, fill := .reg .X5 }
+
+/-- A witness of `SetArgs.pre` for `emptyRegSet` at a misaligned `sp`, with `x5` holding
+`x5Value`: `pre` holds although neither the fill pattern (`Fill.Holds`) nor the `sp`
+alignment does. -/
+theorem emptyRegSet_pre (s : MachineData) (hsp : s.regs.SP = badSp)
+    (h5 : s.regs.getXReg .X5 = x5Value) :
+    emptyRegSet.pre ⟨0x5a, Eq s.dmem⟩ s ∧ ¬ emptyRegSet.fill.Holds 0x5a s ∧ ¬ SpAligned s := by
+  refine ⟨⟨fun h => absurd rfl h, fun h => absurd h (by decide), ?_⟩, ?_, ?_⟩
+  · show s.dmem =⋆ Owned 0 _ ⋆ Eq s.dmem
+    rw [Kraken.Stack.Owned.zero, Std.ExtHashMap.emp_sep]
+  · simp only [emptyRegSet, Fill.Holds, h5]
+    decide
+  · simp only [SpAligned, hsp]
+    decide
+
+/-- The set-up `sp` source copy of the fixed cases. -/
+def setupSpCopy : CopyArgs :=
+  { n := 40, src := ⟨.SP, 2 ^ 20⟩, dst := ⟨.reg .X1, 0⟩, addr := some (.X11, .X12) }
+
+/-- A witness of `CopyArgs.pre` for `setupSpCopy` at a misaligned `sp`, for any source bytes
+and memory: `pre` holds without the `sp` alignment. -/
+theorem setupSpCopy_pre (s : MachineData) (hsp : s.regs.SP = badSp) (bs : List UInt8)
+    (hl : bs.length = 40) (R : DataMem → Prop)
+    (hm : s.dmem =⋆ Eq (bs.At (setupSpCopy.src.val s)) ⋆ Owned 40 (setupSpCopy.dst.val s) ⋆ R) :
+    setupSpCopy.pre ⟨bs, R⟩ s ∧ ¬ SpAligned s := by
+  refine ⟨⟨hl, ⟨fun h => absurd h (by decide), fun _ h => absurd h (by decide)⟩, hm⟩, ?_⟩
+  simp only [SpAligned, hsp]
+  decide
+
+/-- The fixed cases: a misaligned entry `sp` with each form (`pre` excludes only the loads and
+stores with base `sp`, which stop at the `sp` check; the set-up, loop and empty forms are
+admitted and keep `sp`), and
 multi-byte stores crossing `2 ^ 64`. -/
 def fixedProblems : List String :=
   let X1 : UInt64 := 0x500000000
@@ -1115,9 +1194,8 @@ def fixedProblems : List String :=
       { n := 24, src := ⟨.reg .X1, 0⟩, dst := ⟨.SP, 64⟩ } sp X1 (badSp + 64) false ++
     fixedSet "direct sp destination, sp misaligned" { n := 8, dst := ⟨.SP, 32⟩, fill := .zero } 0
       sp (badSp + 32) false ++
-    fixedCopy "set-up sp source, sp misaligned"
-      { n := 40, src := ⟨.SP, 2 ^ 20⟩, dst := ⟨.reg .X1, 0⟩, addr := some (.X11, .X12) }
-      sp (badSp + 2 ^ 20) X1 true (aligned := false) ++
+    fixedCopy "set-up sp source, sp misaligned" setupSpCopy sp (badSp + 2 ^ 20) X1 true
+      (aligned := false) ++
     fixedSet "set-up sp destination, sp misaligned"
       { n := 40, dst := ⟨.SP, -(2 ^ 20)⟩, fill := .imm 0x5a, addr := some .X11 } 0x5a
       sp (badSp - 2 ^ 20) true (aligned := false) ++
@@ -1129,8 +1207,9 @@ def fixedProblems : List String :=
         loopLabel := ".Lfixed_set" } 3 sp badSp true (aligned := false) ++
     fixedCopy "empty, sp misaligned" { n := 0, src := ⟨.SP, 0⟩, dst := ⟨.SP, 64⟩ }
       sp badSp (badSp + 64) true (aligned := false) ++
-    fixedSet "empty, sp misaligned" { n := 0, dst := ⟨.SP, 0⟩, fill := .reg .X5 } 0 sp badSp true
-      (aligned := false) ++
+    -- `x5` holds no replicated byte, so `Fill.Holds` fails (`emptyRegSet_pre`)
+    fixedSet "empty register fill, sp misaligned" emptyRegSet 0x5a (sp ++ [(.reg .X5, x5Value)])
+      badSp true (aligned := false) ++
     -- a pair store at `2 ^ 64 − 5` (unrolled, so the first move is a 16-byte `stp`)
     fixedCopy "destination crossing 2^64"
       { n := 24, src := ⟨.reg .X0, 0⟩, dst := ⟨.reg .X1, 0⟩ }

@@ -19,7 +19,7 @@ forms (unrolled and loop):
 
 * `CopyArgs.spec`: from `CopyArgs.pre` (the source bytes `bs` readable at `src`, the `n`
   destination bytes owned at `dst`, the rest of memory `R`, all separated; `sp` 16-byte aligned
-  if an access runs directly through an `sp` base, `CopyArgs.spPre`) to `CopyArgs.post` (the
+  if a load or store runs with `sp` as its base, `CopyArgs.spPre`) to `CopyArgs.post` (the
   destination holds `bs`; the
   source unchanged, the frame predicate `R` preserved), changing only `CopyArgs.clobbers`;
 * `SetArgs.spec`: likewise from `SetArgs.pre` (the fill pattern available, `Fill.Holds`, for a
@@ -1628,12 +1628,13 @@ theorem copyMoves_spec' (src dst : Addr) (d1 d2 : XReg) (ds : List XReg)
       hne hds A B cs hcs F) (fun _ ⟨hA, hB, h1, h2, hm⟩ =>
         ⟨hA, hB, h1 (List.cons_ne_nil _ _), h2 (List.cons_ne_nil _ _), hm⟩) (fun _ _ _ h => h)
 
-/-- `setMoves_spec`, needing `sp` aligned only when a store runs (`ms ≠ []`). -/
+/-- `setMoves_spec`, needing `sp` aligned and the fill in place only when a store runs
+(`ms ≠ []`). -/
 theorem setMoves_spec' (dst : Addr) (f : XRegOrXzr) (ms : List (Nat × Size)) (o e : Nat)
     (ht : Tiles o ms e) (he : e ≤ 2 ^ 64) (B : BitVec 64) (b : UInt8) (F : DataMem → Prop)
     [l : WellFormedLayout (setMoves dst f ms)] :
     Kraken.FragmentSpec step1 (setMoves dst f ms)
-      (fun s => dst.val s = B ∧ (ms ≠ [] → dst.SpOk s) ∧ rz s f = rep8 b ∧
+      (fun s => dst.val s = B ∧ (ms ≠ [] → dst.SpOk s) ∧ (ms ≠ [] → rz s f = rep8 b) ∧
         (s.dmem =⋆ Owned (e - o) (B + .ofNat 64 o) ⋆ F))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate (e - o) b).At (B + .ofNat 64 o)) ⋆ F) ∧
         ({} : Clobbers).Agree s s') := by
@@ -1649,7 +1650,8 @@ theorem setMoves_spec' (dst : Addr) (f : XRegOrXzr) (ms : List (Nat × Size)) (o
     exact hm
   | cons m ms =>
     exact FragmentSpec.weaken machine (setMoves_spec dst f (m :: ms) o e ht he B b F)
-      (fun _ ⟨hB, h1, hf, hm⟩ => ⟨hB, h1 (List.cons_ne_nil _ _), hf, hm⟩) (fun _ _ _ h => h)
+      (fun _ ⟨hB, h1, hf, hm⟩ => ⟨hB, h1 (List.cons_ne_nil _ _), hf (List.cons_ne_nil _ _), hm⟩)
+      (fun _ _ _ h => h)
 
 /-- **The unrolled copy**: the optional setups, then the moves through the operands. -/
 theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
@@ -1740,6 +1742,9 @@ def Fill.Holds (f : Fill) (b : UInt8) (s : MachineData) : Prop :=
   | .imm b' => b = b'
   | .reg r => (s.regs.getXReg r).toBitVec = rep8 b
 
+instance (f : Fill) (b : UInt8) (s : MachineData) : Decidable (f.Holds b s) := by
+  cases f <;> unfold Fill.Holds <;> infer_instance
+
 /-- The scratch register the fill code writes. -/
 def fillRegs (f : Fill) (t : XReg) : List XReg := if f.needsData then [t] else []
 
@@ -1755,10 +1760,11 @@ theorem closed_fillCode (f : Fill) (t : XReg) : machine.Closed (fillCode f t) :=
     · exact closed_movInto _ _
   · exact usedLabels_nil rfl
 
-/-- **The fill code**: afterwards the stores' source `f.src t` holds `rep8 b`. -/
+/-- **The fill code**: it always runs, and when the fill pattern for `b` is available the stores'
+source `f.src t` holds `rep8 b` afterwards. -/
 theorem fillCode_spec (f : Fill) (t : XReg) (b : UInt8) [l : WellFormedLayout (fillCode f t)] :
-    Kraken.FragmentSpec step1 (fillCode f t) (Fill.Holds f b)
-      (fun s s' => rz s' (f.src t) = rep8 b ∧ s'.dmem = s.dmem ∧
+    Kraken.FragmentSpec step1 (fillCode f t) (fun _ => True)
+      (fun s s' => (f.Holds b s → rz s' (f.src t) = rep8 b) ∧ s'.dmem = s.dmem ∧
         ({ xregs := fillRegs f t } : Clobbers).Agree s s') := by
   have hnil : ∀ [l : WellFormedLayout ([] : Kraken.AArch64.Program)] (P : MachineData → Prop)
       (Q : MachineData → MachineData → Prop), (∀ s, P s → Q s s) →
@@ -1767,17 +1773,17 @@ theorem fillCode_spec (f : Fill) (t : XReg) (b : UInt8) [l : WellFormedLayout (f
       (fun s _ hs he => he ▸ h s hs)
   cases f with
   | zero =>
-    exact hnil (l := l) _ _ fun s hb => ⟨by simp [Fill.Holds] at hb; simp [hb, rep8_zero, Fill.src],
-      rfl, Clobbers.Agree.refl _ _⟩
+    exact hnil (l := l) _ _ fun s _ => ⟨fun hb => by
+      simp [Fill.Holds] at hb; simp [hb, rep8_zero, Fill.src], rfl, Clobbers.Agree.refl _ _⟩
   | reg r =>
-    exact hnil (l := l) _ _ fun s hb => ⟨by simpa [Fill.src, Fill.Holds] using hb, rfl,
+    exact hnil (l := l) _ _ fun s _ => ⟨fun hb => by simpa [Fill.src, Fill.Holds] using hb, rfl,
       Clobbers.Agree.refl _ _⟩
   | imm b' =>
     by_cases h0 : b' = 0
     · refine FragmentSpec.of_eq machine (show fillCode (.imm b') t = [] by simp [fillCode, h0]) ?_
       intro l
-      exact hnil (l := l) _ _ fun s hb => ⟨by simp [Fill.Holds] at hb; simp [hb, h0, rep8_zero,
-        Fill.src], rfl, Clobbers.Agree.refl _ _⟩
+      exact hnil (l := l) _ _ fun s _ => ⟨fun hb => by simp [Fill.Holds] at hb; simp [hb, h0,
+        rep8_zero, Fill.src], rfl, Clobbers.Agree.refl _ _⟩
     have hfr : fillRegs (.imm b') t = [t] := by simp [fillRegs, Fill.needsData, h0]
     have hsrc : Fill.src (.imm b') t = .reg t := by simp [Fill.src, h0]
     rw [hfr, hsrc]
@@ -1791,11 +1797,11 @@ theorem fillCode_spec (f : Fill) (t : XReg) (b : UInt8) [l : WellFormedLayout (f
           simp [fillCode, h0, ho]) ?_
       intro l
       apply spec_of_run
-      intro s hb
-      simp only [Fill.Holds] at hb
-      subst hb
-      refine Step.orr_imm (k := 0) rfl (.done _ ⟨rfl, ?_, rfl, ?_⟩)
-      · simp only [rz, xs, xzr', setRegOrSp_low_reg, getRegOrZr64_reg, getXReg_setXReg_self,
+      intro s _
+      refine Step.orr_imm (k := 0) rfl (.done _ ⟨rfl, fun hb => ?_, rfl, ?_⟩)
+      · simp only [Fill.Holds] at hb
+        subst hb
+        simp only [rz, xs, xzr', setRegOrSp_low_reg, getRegOrZr64_reg, getXReg_setXReg_self,
           UInt64.toBitVec_ofBitVec, getRegOrZr_low, getRegOrZr64_xzr, BitVec.setWidth_eq,
           RegWidth.bits]
         show 0 ||| BitVec.ofInt 64 (Int64.ofBitVec (rep8 b)).toBitVec.toInt = rep8 b
@@ -1806,10 +1812,10 @@ theorem fillCode_spec (f : Fill) (t : XReg) (b : UInt8) [l : WellFormedLayout (f
       intro l
       refine FragmentSpec.weaken machine (movInto_spec t (rep8 b').toNat (lm := l))
         (fun _ _ => trivial) ?_
-      rintro s s' hb ⟨hv, hm, ag⟩
+      rintro s s' - ⟨hv, hm, ag⟩
+      refine ⟨fun hb => ?_, hm, ag⟩
       simp only [Fill.Holds] at hb
       subst hb
-      refine ⟨?_, hm, ag⟩
       simp only [rz, getRegOrZr64_reg, hv, BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
 /-! ## The set forms -/
@@ -1819,9 +1825,10 @@ theorem fillSetup_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool) (b : UI
     (hb : ∀ r ∈ fillRegs f t ++ optReg dv ta, dst.base ≠ .reg r)
     (hf : ∀ r, f.src t = .reg r → r ∉ optReg dv ta)
     [l : WellFormedLayout (fillCode f t ++ (if dv then setup dst ta else []))] :
-    Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else [])) (f.Holds b)
-      (fun s s' => rz s' (f.src t) = rep8 b ∧ (viaAddr dst ta dv).val s' = dst.val s ∧
-        s'.dmem = s.dmem ∧ ({ xregs := fillRegs f t ++ optReg dv ta } : Clobbers).Agree s s') := by
+    Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else [])) (fun _ => True)
+      (fun s s' => (f.Holds b s → rz s' (f.src t) = rep8 b) ∧
+        (viaAddr dst ta dv).val s' = dst.val s ∧ s'.dmem = s.dmem ∧
+        ({ xregs := fillRegs f t ++ optReg dv ta } : Clobbers).Agree s s') := by
   refine seq' (closed_fillCode _ _) (closed_optSetup _ _ _)
     (fillCode_spec f t b (l := layoutLeft l)) (fun _ h => h) fun s _ => ?_
   refine FragmentSpec.weaken machine (optSetup_spec dst ta dv
@@ -1829,7 +1836,7 @@ theorem fillSetup_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool) (b : UI
   rintro s1 s2 ⟨hr1, hm1, ag1⟩ ⟨hv2, hm2, ag2⟩
   refine ⟨?_, ?_, hm2.trans hm1, agree_trans_xregs ag1 ag2 fun r h => by
     simp only [List.mem_append] at h ⊢; exact h⟩
-  · rw [rz_agree ag2 hf, hr1]
+  · exact fun h => by rw [rz_agree ag2 hf, hr1 h]
   · rw [hv2, val_agree ag1 fun r hr => hb r (by simp [hr])]
 
 /-- **The unrolled set**: the fill, the optional setup, then the stores. -/
@@ -1841,19 +1848,19 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool)
       setMoves (viaAddr dst ta dv) (f.src t) ms)] :
     Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else []) ++
       setMoves (viaAddr dst ta dv) (f.src t) ms)
-      (fun s => f.Holds b s ∧ (ms ≠ [] → dv = false → dst.SpOk s) ∧
+      (fun s => (ms ≠ [] → f.Holds b s) ∧ (ms ≠ [] → dv = false → dst.SpOk s) ∧
         (s.dmem =⋆ Owned n (dst.val s) ⋆ R))
       (fun s s' => (s'.dmem =⋆ Eq ((List.replicate n b).At (dst.val s)) ⋆ R) ∧
         ({ xregs := fillRegs f t ++ optReg dv ta } : Clobbers).Agree s s') := by
   refine seq' (Machine.closed_append (closed_fillCode _ _) (closed_optSetup _ _ _))
     (closed_setMoves ..) (fillSetup_spec dst f t ta dv b hb hf (l := layoutLeft l))
-    (fun _ h => h.1) ?_
-  rintro s ⟨-, hsp, hm⟩
+    (fun _ _ => trivial) ?_
+  rintro s ⟨hfs, hsp, hm⟩
   letI := layoutRight l
   refine FragmentSpec.weaken machine (setMoves_spec' (viaAddr dst ta dv) (f.src t) ms 0 n ht hn
     (dst.val s) b R) ?_ ?_
   · rintro s1 ⟨hr1, hv1, hm1, ag1⟩
-    refine ⟨hv1, fun h => viaAddr_spOk (hsp h) ag1, hr1, ?_⟩
+    refine ⟨hv1, fun h => viaAddr_spOk (hsp h) ag1, fun h => hr1 (hfs h), ?_⟩
     rw [hm1]; simpa using hm
   · rintro s1 s2 ⟨-, -, -, ag1⟩ ⟨hm2, ag2⟩
     exact ⟨by simpa using hm2, agree_trans_xregs ag1 ag2 fun r h => by simpa using h⟩
@@ -1869,13 +1876,14 @@ theorem prepSet_spec (dst : Addr) (f : Fill) (t ta c : XReg) (j : Nat) (b : UInt
         ({ xregs := fillRegs f t ++ [ta, c] } : Clobbers).Agree s s') := by
   refine seq' (Machine.closed_append (closed_fillCode _ _) (closed_setup _ _)) (closed_movInto _ _)
     (fillSetup_spec dst f t ta true b (fun r hr => hb r (by simp [optReg] at hr ⊢; grind))
-      (fun r hr => by simp [optReg, (hf r hr).1]) (l := layoutLeft l)) (fun _ h => h) fun s _ => ?_
+      (fun r hr => by simp [optReg, (hf r hr).1]) (l := layoutLeft l)) (fun _ _ => trivial)
+      fun s hs => ?_
   refine FragmentSpec.weaken machine (movInto_spec c j (lm := layoutRight l))
     (fun _ _ => trivial) ?_
   rintro s1 s2 ⟨hr1, hv1, hm1, ag1⟩ ⟨hc2, hm2, ag2⟩
   refine ⟨?_, ?_, hc2, hm2.trans hm1, agree_trans_xregs ag1 ag2 fun r h => by
     simp [optReg] at h ⊢; grind⟩
-  · rw [rz_agree ag2 fun r hr => by simp [(hf r hr).2]]; exact hr1
+  · rw [rz_agree ag2 fun r hr => by simp [(hf r hr).2]]; exact hr1 hs
   · rw [ag2.1 ta (by simpa using Ne.symm hc)]
     simpa [viaAddr, Addr.val] using hv1
 
@@ -1970,15 +1978,16 @@ structure SetGhost where
 namespace CopyArgs
 variable (a : CopyArgs)
 
-/-- The source is accessed directly through its base (code is emitted, in the unrolled form,
+/-- The loads use the source's base register itself (code is emitted, in the unrolled form,
 and the source is not set up into a scratch register): only then does an `sp` base need `sp`
-aligned. -/
+aligned, since Kraken checks the alignment only for a load or store whose base is `sp`, not for
+the `add t, sp, …` of a setup. -/
 def srcDirect : Bool := a.n != 0 && !a.useLoop && !a.srcVia
 
-/-- The destination is accessed directly through its base (see `srcDirect`). -/
+/-- The stores use the destination's base register itself (see `srcDirect`). -/
 def dstDirect : Bool := a.n != 0 && !a.useLoop && !a.dstVia
 
-/-- `sp` is 16-byte aligned if an access goes directly through an `sp` base (`srcDirect`,
+/-- `sp` is 16-byte aligned if a load or store has `sp` as its base (`srcDirect`,
 `dstDirect`: Kraken checks the alignment only there; an operand set up into a scratch register,
 the loop form and `n = 0` need nothing of `sp`). Decidable, so tests evaluate it. -/
 def spPre (s : MachineData) : Prop := (a.srcDirect → a.src.SpOk s) ∧ (a.dstDirect → a.dst.SpOk s)
@@ -2103,11 +2112,11 @@ end CopyArgs
 namespace SetArgs
 variable (a : SetArgs)
 
-/-- The destination is accessed directly through its base: code is emitted, in the unrolled
+/-- The stores use the destination's base register itself: code is emitted, in the unrolled
 form, and the destination is not set up into a scratch register. -/
 def dstDirect : Bool := a.n != 0 && !a.useLoop && !a.dstVia
 
-/-- `sp` is 16-byte aligned if a store goes directly through an `sp` base (`dstDirect`; see
+/-- `sp` is 16-byte aligned if a store has `sp` as its base (`dstDirect`; see
 `CopyArgs.spPre`). Decidable, so tests evaluate it. -/
 def spPre (s : MachineData) : Prop := a.dstDirect → a.dst.SpOk s
 
@@ -2191,7 +2200,8 @@ theorem spec (h : a.ok = true) [l : WellFormedLayout a.prog] (g : SetGhost) :
     refine FragmentSpec.weaken machine (unrolledSet_spec a.dst a.fill a.data a.addrReg a.dstVia
       a.moveList a.n (moves_tiles _ _ _) (by omega) (fun r hr => hb r (hus ▸ hr))
       (a.src_not_mem h _ hus) g.b g.R)
-      (fun s ⟨hf, h2, hm⟩ => ⟨hf h0, fun _ hv => h2 (by simp [dstDirect, h0, hu, hv]), hm⟩) ?_
+      (fun s ⟨hf, h2, hm⟩ => ⟨fun _ => hf h0, fun _ hv => h2 (by simp [dstDirect, h0, hu, hv]),
+        hm⟩) ?_
     rintro s s' - ⟨hm, ag⟩
     exact ⟨hm, by rw [clobbers, hus]; exact ag⟩
   · -- the loop
