@@ -184,30 +184,29 @@ theorem logicalImm_word {mn : String} {w : RegWidth} {opc rd rn : Nat} (ho : opc
   simp only [AArch64Asm.Encode.logicalImm, bind_eq_ok] at h
   obtain ⟨v, hv, h⟩ := h
   -- Strip the 32-bit range check, then split on the encoder's bitmask match.
-  split at h <;> try replace h := (inRange_bind_ok.1 h).2
-  all_goals
-    split at h
-    · cases h
-    · rename_i b hb
-      simp only [pure_eq_ok] at h
-      subst h
-      rw [resolveWith_word] at hr; cases hr
-      rw [logicalConst_of_constOf hv]
-      have := sf_lt w
-      obtain ⟨b1, b2, b3⟩ := encodeBitMask_bounds hb
-      have hdec := decodeBitMask_encodeBitMask hb
-      have hlt : sf w <<< 31 ||| opc <<< 29 ||| 0x12000000 ||| b.n <<< 22 ||| b.immr <<< 16 |||
-          b.imms <<< 10 ||| rn <<< 5 ||| rd < 2 ^ 32 := by word_lt
-      generalize hx : sf w <<< 31 ||| opc <<< 29 ||| 0x12000000 ||| b.n <<< 22 ||| b.immr <<< 16 |||
-          b.imms <<< 10 ||| rn <<< 5 ||| rd = x at hlt
-      -- The width is read first, and the rest of the instruction depends on it.
-      have h31 : field x 31 1 = sf w := by subst hx; word_fields
-      rw [decodeBytes_le hlt, decodeNat_logicalImm (by subst hx; word_fields)]
-      simp only [AArch64Asm.Decode.logicalImm]
-      rw [h31, width_sf]
-      subst hx
-      word_fields
-      simp [hdec, hb, guard]
+  replace h := (ite_inRange_bind_ok.1 h).2
+  split at h
+  · cases h
+  · rename_i b hb
+    simp only [pure_eq_ok] at h
+    subst h
+    rw [resolveWith_word] at hr; cases hr
+    rw [logicalConst_of_constOf hv]
+    have := sf_lt w
+    obtain ⟨b1, b2, b3⟩ := encodeBitMask_bounds hb
+    have hdec := decodeBitMask_encodeBitMask hb
+    have hlt : sf w <<< 31 ||| opc <<< 29 ||| 0x12000000 ||| b.n <<< 22 ||| b.immr <<< 16 |||
+        b.imms <<< 10 ||| rn <<< 5 ||| rd < 2 ^ 32 := by word_lt
+    generalize hx : sf w <<< 31 ||| opc <<< 29 ||| 0x12000000 ||| b.n <<< 22 ||| b.immr <<< 16 |||
+        b.imms <<< 10 ||| rn <<< 5 ||| rd = x at hlt
+    -- The width is read first, and the rest of the instruction depends on it.
+    have h31 : field x 31 1 = sf w := by subst hx; word_fields
+    rw [decodeBytes_le hlt, decodeNat_logicalImm (by subst hx; word_fields)]
+    simp only [AArch64Asm.Decode.logicalImm]
+    rw [h31, width_sf]
+    subst hx
+    word_fields
+    simp [hdec, hb, guard]
 
 /-- `and` (immediate): `opc` 0. -/
 theorem and_i {w : RegWidth} {d : RegOrSp w} {s : RegOrZr w} {e : ConstExpr}

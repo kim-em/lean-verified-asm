@@ -38,8 +38,8 @@ fixes, and which GNU `ld` does not check for `ADR_GOT_PAGE`. The range theorem t
 a stated hypothesis.
 
 What AArch64 does not have yet: floating point, HFAs and the FP/SIMD save area (18); the proofs
-of the frame and call contracts, the other building blocks, the encoder's inverse theorem and
-the PIC and interposition harnesses (19); atomics and TLS (20); stack-clash probes, the dynamic
+of the frame and call contracts, the other building blocks and the PIC and interposition
+harnesses (19); atomics and TLS (20); stack-clash probes, the dynamic
 stack, BTI, PAC-ret and the stack protector (21); and the direct object writer and the peephole
 pass (22). See "What is not there yet".
 
@@ -1763,7 +1763,7 @@ So a decoded instruction runs directly in Kraken's semantics.
 | `AArch64Asm.Decode.Normalise` | `normalise` |
 
 There is one function per encoding class, each the inverse of its encoder, so that the inverse
-theorem (milestone 19) can go class by class, as x86-64's `X86Asm.Decode.Inverse` does.
+theorem goes class by class, as x86-64's `X86Asm.Decode.Inverse` does.
 
 **The normal form.** `normalise (L G : Label → Option Int) (pc : Int) (i : Instr) : Instr` is
 the instruction the decoder gives back for `i` encoded and resolved at `pc` with symbols at `L`
@@ -1771,7 +1771,8 @@ and their GOT slots at `G`:
 
   `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs → decodeBytes bs = some (normalise L G pc i)`
 
-This is the inverse theorem of milestone 19; today it is tested, not proved. `normalise`
+This is the inverse theorem, `AArch64Asm.Decode.Inverse.encode_resolveWith_decode`
+(milestone 19), proved below ("The inverse theorem"). `normalise`
 resolves each symbolic field as its fixup does: a branch, `cbz`/`tbz` or `adr` target `sym + k`
 becomes `S + A - P`, an `adrp` target (`sym + k` or `:pg_hi21:(sym + k)`)
 `Page(S + A) - Page(P)`, both in 64-bit arithmetic (`RelocKind.value`), and `:lo12:(sym + k)`
@@ -1794,6 +1795,32 @@ loses:
 Nothing else is lost: registers, shift and extend types and amounts, widths, conditions,
 `nzcv`, bit numbers, immediates of `brk`/`udf`, prefetch operations, indexing, and `ret`'s
 register are all distinct bit patterns.
+
+**The inverse theorem.** `AArch64Asm.Decode.Inverse.encode_resolveWith_decode` proves the
+statement above for every instruction `encode` accepts, at every `L`, `G` and `pc` under which
+its fragment resolves, and `checkInstr_resolveWith_decode` for every instruction the checker
+accepts. Kraken's `Operation` has no floating-point constructor yet, so this is every form the
+encoder has, with no integer-only premise; milestone 18 extends it to its floating-point forms
+and milestone 20 to the atomic and TLS ones. `BLR_tlsdesc` and the literal loads (`ldr` and
+`ldrsw` of a label or `=constant`) are covered only vacuously: the encoder refuses them.
+
+`encodeOp_inverse` splits on the operation (one case per `Operation` constructor, and `add`,
+`adds`, `sub` and `subs` on their operand) and calls one of four class proofs, each an
+`inverse` theorem under the class's `Covers`:
+
+| Module | Classes |
+|---|---|
+| `AArch64Asm.Decode.Inverse.Bits` | the bit-level lemmas: fields of a word, mask tests and the decoder's dispatch, immediates, the operand decoders' inverses |
+| `AArch64Asm.Decode.Inverse.Resolve` | bytes, resolution of a word and its fixup, one lemma per relocation kind, `normalise` under success, the shared PC-relative branch |
+| `AArch64Asm.Decode.Inverse.DataImm` | PC-relative addressing, add/subtract (with `:lo12:`), logical and move-wide immediates, bitfield, extract |
+| `AArch64Asm.Decode.Inverse.DataReg` | logical and add/subtract (shifted and extended register), with carry, conditional compare and select, 1, 2 and 3 source |
+| `AArch64Asm.Decode.Inverse.LoadStore` | single loads and stores in every addressing form (with `:lo12:` and `:got_lo12:`), unscaled, pairs, `ldpsw`, `prfm` |
+| `AArch64Asm.Decode.Inverse.Branch` | branches, `cbz`/`tbz`, branch register, hints, BTI, PAC, `mrs`, `brk`, `udf` |
+| `AArch64Asm.Decode.Inverse.Main` | `encodeOp_inverse`, `encode_resolveWith_decode`, `checkInstr_resolveWith_decode` |
+
+The proofs use `simp` and `omega`, with no `bv_decide` or `native_decide`, and depend only on
+`propext`, `Classical.choice` and `Quot.sound`. `tests/A64DecodeTests.lean` and the encoding
+oracle stay as regressions.
 
 ## JSON on AArch64
 
@@ -2832,7 +2859,7 @@ it. In outline:
   tested property, with no proof planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
-* the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
+* the building blocks: block copy and set, jump tables,
   the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
   18);
 * the PIC and interposition harnesses: the two-library interposition test and its
