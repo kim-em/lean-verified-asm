@@ -128,8 +128,9 @@ structure Variant where
 /-- A 64-bit test value for source `src` (a byte) and index `j` (below `2^8`), chosen so that a
 wrong-width, wrong-sign or wrong-offset access gives a different value: its two 32-bit halves
 differ and neither is 0, the lower one has bit 31 set (so a 32-bit load, zero- or
-sign-extended, differs), each byte position differs between neighbouring indices and between
-sources, and no two (`src`, `j`) give the same value or the same either half. -/
+sign-extended, differs), and each half alone determines (`src`, `j`): the index is in bits 0-7
+and 40-47, the source in bits 16-23 and 56-63, so no two values share a half, and a load of a
+neighbouring object, or of the wrong half, reads a different value. -/
 def val (src j : Nat) : Nat :=
   (src <<< 56) ||| (j <<< 40) ||| (0x5A <<< 32) ||| 0x80000000 ||| (src <<< 16) ||| j
 
@@ -428,8 +429,14 @@ def main_c (v : Variant) : String :=
     ["extern void *lx_ptrs[];\nextern int lx_int_present;\n"]
   let exeDefs := String.join <|
     (externals.filter (·.1.startsWith "lx_exe") |>.map fun (n, k, x) => cDef n k x false) ++
+    -- The weak functions defined here go to `.lxhi`, which the script links at 4 GiB in
+    -- the `-no-pie` executable: the first one's address has a zero low half, which a nullable
+    -- call that tests only 32 bits of the pointer would take for absent.
     (v.weak.zipIdx.filterMap fun (w, j) =>
-      if w.at_ == .exe then some (cDef w.name w.kind (weakVal j) false) else none) ++
+      if w.at_ == .exe then
+        some ((if w.kind == .func then "__attribute__((section(\".lxhi\"))) " else "") ++
+          cDef w.name w.kind (weakVal j) false)
+      else none) ++
     [interposers v false]
   let init := String.join <| accs.map fun (a, p) =>
     s!"  p_{a} = ({fp p})GET({a});\n"
@@ -441,6 +448,7 @@ def main_c (v : Variant) : String :=
       check s!"ptrs[{ptrIdx n}] == p_{n}_addr()"
     | .func =>
       check s!"p_{n}_addr() == (void *)&{n}" ++ check s!"p_{n}_call() == {cv x}" ++
+      check s!"((long (*)(void))p_{n}_addr())() == {cv x}" ++
       check s!"ptrs[{ptrIdx n}] == p_{n}_addr()"
   let weakChecks := String.join <| v.weak.zipIdx.map fun (w, j) =>
     let n := w.name
@@ -450,11 +458,14 @@ def main_c (v : Variant) : String :=
        -- The call through the null GOT slot is skipped (the nullable call sequence).
        (if w.kind == .func then check s!"p_{n}_call() == {cv skipped}" else "")
      else check s!"p_{n}_addr() == (void *)&{n}" ++
-       check s!"p_{n}_{if w.kind == .data then "load" else "call"}() == {cv (weakVal j)}") ++
+       check s!"p_{n}_{if w.kind == .data then "load" else "call"}() == {cv (weakVal j)}" ++
+       -- A function's address is called too.
+       (if w.kind == .func then check s!"((long (*)(void))p_{n}_addr())() == {cv (weakVal j)}" else "")) ++
     check s!"ptrs[{ptrIdx n}] == p_{n}_addr()"
   let strChecks :=
     check s!"p_lx_strlen_call() == {v.str.length}" ++
-    check s!"p_lx_strlen_call() == (long)strlen(\"{v.str}\")" ++
+    -- Through the address the library takes (GCC would fold a C `strlen` of the literal).
+    check s!"((size_t (*)(const char *))p_lx_strlen_addr())(\"{v.str}\") == {v.str.length}" ++
     check "p_lx_strlen_addr() == (void *)&strlen" ++
     check s!"ptrs[{ptrIdx "strlen"}] == p_lx_strlen_addr()"
   -- Stores through the library's address are seen by its loads, and by C.

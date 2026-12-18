@@ -2330,9 +2330,12 @@ The checks:
   interposes (C's lookup of it must give NULL); a hidden name with an interposer is instead
   checked to differ from the interposer C sees, with no `dlsym`. That no hidden name is
   visible to the loader at all is the `.dynsym` check below, which covers every hidden
-  definition. The test values are 64-bit, with distinct nonzero halves, bit 31 set in the lower
-  one and every byte differing between neighbours, so a wrong-width, wrong-sign or
-  wrong-offset access gives a different value;
+  definition. The test values are 64-bit, with distinct nonzero halves and bit 31 set in the lower
+  one, and each half alone determines the value (the index in bits 0-7 and 40-47, the source
+  in bits 16-23 and 56-63), so a wrong-width, wrong-sign or wrong-offset access gives a
+  different value. Every function address an accessor returns is also called, `strlen`'s
+  included, and the first weak function the executable defines is placed at 4 GiB in the
+  `-no-pie` one, so a nullable call must test all 64 bits of its pointer;
 * no `TEXTREL` on any output;
 * every requested variant is there, with all three executables passing both runs; every
   linked output has its ELF kind (`ET_EXEC` for `-no-pie`, `ET_DYN` with `DF_1_PIE` for `-pie`,
@@ -2347,8 +2350,8 @@ The checks:
   the weak names defined there, `lx_oth_data` and `lx_oth_fn`. `liblate.so` has `lx_late`.
   `libgen.so`'s undefined `lx_` names are exactly the fixed externals and the default weak
   references. Each definition has its binding: an interposer's is the list's (variant 0's is
-  its symbol's own, so there are weak and strong interposers), every other one global. Each
-  linked executable exports the executable's definitions (the `-no-pie` and
+  its symbol's own, so there are weak and strong interposers), every other one global, in the
+  objects and in each linked executable's `.dynsym`. Each linked executable exports the executable's definitions (the `-no-pie` and
   `-pie` drivers with `--export-dynamic-symbol`), so the loader sees an interposer even of a
   protected or hidden name, which the library must not reach;
 * `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and among its own definitions exactly
@@ -2368,6 +2371,10 @@ The checks:
   `RELATIVE` alone does not show the lowering, since `ld` makes one for a GOT-loaded function
   and fills a GOT slot of a hidden name too. `gen.o`'s `.data` relocations are exactly
   `lx_ptrs`' `ABS64` words, in order, with addend 0;
+* every instruction in `gen.o`'s `.text` is pinned (its `objdump` disassembly, with branch and
+  page targets and the move-wide immediates abstracted): exactly the own functions and the
+  accessors, each exactly its sequence, in the register the generator gives its target, with
+  every operand 64-bit and the nullable call's `cbz x16` skipping just its `blr`;
 * a hidden undefined weak reference is neither a dynamic symbol nor relocated
   against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
   `GLOB_DAT`;
