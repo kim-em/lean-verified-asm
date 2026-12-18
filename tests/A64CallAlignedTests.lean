@@ -1,0 +1,140 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Link.Aligned
+
+/-!
+# The aligned call sequence on concrete units (milestone 19, step 19.14)
+
+`callSeq_always` and `call_correct_aligned` (`AArch64Asm.Link.Aligned`) are applied to concrete
+link units, with every premise about the unit discharged here, so that a premise no unit can
+meet, or a conclusion that says nothing about the call, does not build:
+
+* `gotUnit`, the GOT call `CodeModel.call .pic true "f" ".Lskip"` alone at `0x1000`, under the
+  AArch64 layout (`gotLayout`, `gotUnit_a64`): a taken call reaches the callee's address with
+  the return address `0x1010` in `x30` (`gotCall_taken`), keeping a memory invariant at every
+  state and stopping at `CallRule`'s boundary (the return to the continuation at the caller's
+  `sp`, or a `Stop` at none of the call's addresses); a null slot skips to `0x1010` with only
+  `x16` changed (`gotCall_skipped`);
+* `blUnit`, a `bl` by 8 to a definition two instructions on, with no veneer
+  (`AlignedVeneerAvoiding.refl`): the call reaches it, by `call_correct_aligned`'s aligned run
+  (`blCall_aligned`).
+-/
+
+namespace A64CallAlignedTests
+
+open Kraken.AArch64 AArch64Asm AArch64Asm.Link VerifiedAsm
+
+/-- A link model with every name's GOT slot at `slot`. -/
+def model (slot : Int64) : LinkModel where
+  pre _ := true
+  localDef _ := none
+  sel _ := none
+  got _ := some slot
+  plt _ := none
+
+/-! ## The GOT call -/
+
+/-- The GOT call alone in its unit. -/
+abbrev gotUnit : Code := callUnit [] .pic true "f" ".Lskip" 0 []
+
+/-- The AArch64 layout of `gotUnit`, at `0x1000`. -/
+@[instance_reducible]
+def gotLayout : Kraken.WellFormedLayout gotUnit where
+  start := 0x1000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] gotLayout
+
+theorem gotUnit_a64 : A64Layout gotUnit :=
+  ⟨fun _ _ _ => rfl, fun j ins hj => by
+    rcases j with _ | _ | _ | _ | _ | j <;> first | rfl | simp [gotUnit, linkedCall, CodeModel.call,
+      CodeModel.callAccess, Emit.callSeq, Emit.gotLoad, Emit.cbz, Emit.blr] at hj⟩
+
+/-- **A taken GOT call**: from a state whose GOT slot holds a nonzero 4-aligned `a`, every guarded
+aligned run that stops at the return to `0x1010` with `sp` at `B`, or at a `Stop` that is at
+none of the call's addresses, keeps the slot's contents at every state and reaches `a` with
+`x30 = 0x1010`, `x16 = a` and the flags unchanged. -/
+theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
+    (Rest : DataMem → Prop) (B : BitVec 64) (Stop : MachineState → Prop)
+    (hStop : ∀ st, Stop st → st.pc ∉ Frame.callAddrs .pic true 0x1000) (s : MachineData)
+    (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
+    Always (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.data.dmem)
+      (gstepUntil alignedMachine SpAligned
+        (Executable.withResolver gotUnit.toExecutable (model slot).resolver)
+        (fun st => Frame.Returned 0x1010 B st ∨ Stop st))
+      (fun st => st.pc = a ∧ st.data.regs.X30 = 0x1010 ∧ st.data.regs.X16 = a.toUInt64 ∧
+        st.data.status = s.status)
+      ⟨s, 0x1000⟩ := by
+  have h := callSeq_always (model slot) .pic true "f" ".Lskip" 0 [] [] a slot Rest
+    (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.dmem)
+    (fun st => Frame.Returned 0x1010 B st ∨ Stop st) (fun _ => True) s gotUnit_a64
+    (fun _ => ha4) (fun _ => rfl) (Frame.halt_not_mem_callAddrs hStop B) (fun h => nomatch h)
+    (fun h => nomatch h) h_mem (fun u hu => hu ▸ h_mem) ha
+  refine eventually_weaken _ _ _ _ ?_ h
+  rintro st ⟨hI, -, hst⟩
+  rw [ite_eq_right fun h => ha0 h.2] at hst
+  obtain ⟨⟨hpc, -, hx30, -⟩, hreach⟩ := hst
+  obtain ⟨hx16, -, hfl⟩ := hreach rfl
+  exact ⟨hI, hpc, hx30, hx16, hfl⟩
+
+/-- **A skipped GOT call**: with 0 in the slot (an absent weak name), the run reaches the
+continuation `0x1010` with only `x16` changed, to 0. -/
+theorem gotCall_skipped (slot : Int64) (Rest : DataMem → Prop) (s : MachineData)
+    (h_mem : s.dmem =⋆ LinkModel.GotFilled slot 0 ⋆ Rest) (ha : SpAligned s) :
+    Eventually (alignedStep (Executable.withResolver gotUnit.toExecutable (model slot).resolver))
+      (fun st => st.pc = 0x1010 ∧ st.data = { s with regs := s.regs.setXReg .X16 0 })
+      ⟨s, 0x1000⟩ := by
+  have h := call_correct_aligned (model slot) .pic true "f" ".Lskip" 0 [] [] (fun _ => true) 0
+    (fun _ _ _ => none) slot Rest s gotUnit_a64 rfl rfl (fun h => absurd ⟨rfl, rfl⟩ h)
+    (fun h => nomatch h) (fun _ => rfl) (fun h => nomatch h) h_mem ha
+  exact eventually_weaken _ _ _ _ (fun st hst => by
+    rw [ite_eq_left ⟨rfl, rfl⟩] at hst
+    exact hst.2) h
+
+/-! ## The direct call -/
+
+/-- A direct call as linked: the `bl` by 8, a `movz`, then `f:` and another `movz`. -/
+abbrev blUnit : Code :=
+  callUnit [] .pic false "f" ".Lskip" 8
+    [.instr ⟨.W64, .MOVZ (.low (.reg .X0) .W64) (.int64 1) .LSL0⟩, .label "f",
+     .instr ⟨.W64, .MOVZ (.low (.reg .X0) .W64) (.int64 2) .LSL0⟩]
+
+@[instance_reducible]
+def blLayout : Kraken.WellFormedLayout blUnit where
+  start := 0x2000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] blLayout
+
+theorem blUnit_a64 : A64Layout blUnit :=
+  ⟨fun _ _ _ => rfl, fun j ins hj => by
+    rcases j with _ | _ | _ | _ | j <;> first | rfl | simp [blUnit, linkedCall,
+      CodeModel.callAccess, Seq.blRel] at hj⟩
+
+/-- **A direct call**: the `bl` at `0x2000`, resolved to `0x2008` (with no veneer), reaches it
+with `x30 = 0x2004`, by an aligned run. The call site's resolution is the premise
+`Call26At`, here for the site target `T` that is `0x2008`. -/
+theorem blCall_aligned (M : LinkModel) (null : Kraken.Label → Bool) (hnull : null "f" = false)
+    (hval : M.addrValue null "f" = some 0x2008) (s : MachineData) (ha : SpAligned s) :
+    Eventually (alignedStep (Executable.withResolver blUnit.toExecutable M.resolver))
+      (fun st => st.pc = 0x2008 ∧ st.data.regs.X30 = 0x2004)
+      ⟨s, 0x2000⟩ := by
+  have hsite : M.Call26At null (fun _ _ _ => some 0x2008) 0x2000 "f" 8 := by
+    refine ⟨0x2008, ?_, by decide, by decide⟩
+    simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.viaGot]
+  have h := call_correct_aligned M .pic false "f" ".Lskip" 8 [] _ null 0x2008
+    (fun _ _ _ => some 0x2008) 0 (fun _ => True) s blUnit_a64 hnull hval (fun _ => by decide)
+    (fun _ => hsite) (fun h => nomatch h) (fun _ => AlignedVeneer.refl _ _ _) trivial ha
+  exact eventually_weaken _ _ _ _ (fun st hst => by
+    rw [ite_eq_right fun h => nomatch h.1] at hst
+    exact ⟨hst.2.1, hst.2.2.2.1⟩) h
+
+end A64CallAlignedTests

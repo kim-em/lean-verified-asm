@@ -249,6 +249,11 @@ srcDir = "tests"
 name = "A64StepTests"
 srcDir = "tests"
 
+# The aligned call sequence on concrete units (milestone 19, step 19.14).
+[[lean_lib]]
+name = "A64CallAlignedTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"
