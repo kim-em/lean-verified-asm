@@ -125,7 +125,8 @@ tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "a64-jump: mktemp -d failed"; exit 2
 trap 'rm -rf "$tmp"' EXIT
 timeout_s=${LXA_JUMP_TIMEOUT:-600}
 fail=0
-bad() { echo "a64-jump: FAIL: $*"; fail=1; }
+# fail counts the failures, so that each part can tell whether it added one.
+bad() { echo "a64-jump: FAIL: $*"; fail=$((fail + 1)); }
 echo "a64-jump: $mode ($count random switches), seed $seed"
 echo "as: $(command -v as): $(as --version | head -1)"
 echo "ld: $(command -v ld): $(ld --version | head -1)"
@@ -602,6 +603,7 @@ if asm "$e/edge" &&
     }
     # pos: the largest entry at 2^31 - 4, then 2^31; neg: the smallest at -2^31, then -2^31 - 4.
     for side in pos neg; do
+      fe=$fail
       if [ $side = pos ]; then R=$((0x10000000)); T=$((R + (1 << 31) - 4 - amax)); j=$jmax; v=$(((1 << 31) - 4)); T2=$((T + 4)); R2=$R
       else T=$((0x10000000)); R=$((T + amin + (1 << 31))); j=$jmin; v=$((-(1 << 31))); T2=$T; R2=$((R + 4)); fi
       [ $((T % 4)) -eq 0 ] && [ $((R % 4)) -eq 0 ] || { bad "edge ($side): T $T or R $R not 4-aligned"; continue; }
@@ -626,7 +628,7 @@ if asm "$e/edge" &&
             ! overflow_ok "$e/$side-far.err" "$j" ||
             { bad "edge ($side): the link 1 MiB further, three overflows, is not refused by the diagnostics check:"; diag "$e/$side-far.err" | head -5; }
         fi
-        [ $fail -eq 0 ] && nedge=$((nedge + 1)) && echo "edge ($side): .LJT0[$j] = $v links and runs ($(cat "$e/$side.log")); 4 bytes further, ld: $got"
+        [ $fail -eq "$fe" ] && nedge=$((nedge + 1)) && echo "edge ($side): .LJT0[$j] = $v links and runs ($(cat "$e/$side.log")); 4 bytes further, ld: $got"
       fi
     done
   fi
@@ -638,4 +640,4 @@ if [ $fail -eq 0 ]; then
     "($nread entries read), no TEXTREL; the edge entries at 2^31 - 4 and -2^31 linked and run and 4" \
     "bytes past refused by ld in $nedge links; $nm mutants and every self-test failing as expected)"
 fi
-exit $fail
+exit $((fail > 0))
