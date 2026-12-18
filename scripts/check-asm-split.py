@@ -50,7 +50,7 @@ PLACE = {
     'x86-64 instruction and data forms': (X86, None, []),
     'Observed `as` behaviour worth knowing': (X86, None, []),
     # CodeModel, preemptibility and indirection are the core's; the access sequences,
-    # emitters, checker rules, copy relocations, TLS and the PIC harness are x86-64's.
+    # emitters, checker rules, copy relocations, TLS and the PIC harness are the target's.
     'Code models': (SHARED, None, [(X86, 'Code models on x86-64')]),
     # The shared section summarises the model; the Lean model is x86-64's (milestones 16, 20).
     'Link model': (SHARED, None, [(X86, 'The x86-64 link model')]),
