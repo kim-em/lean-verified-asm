@@ -25,43 +25,48 @@
  *     call's return address, NZCV unchanged (no block writes it; a builtin's even runs take the
  *     16 values in turn, from one chosen by the seed and key, and each odd run the complement of
  *     the one before, so a block that writes a constant to a flag fails in one of them), sp
- *     after the call equal to sp at the call, and sp at the
- *     call 16-byte aligned (QEMU user mode never faults on a misaligned sp, so this is checked
- *     explicitly);
+ *     after the call equal to sp at the call, sp at the call 16-byte aligned (QEMU user mode
+ *     never faults on a misaligned sp, so this is checked explicitly), and d8-d15 (the
+ *     callee-saved halves of v8-v15, entered with random values) unchanged;
  *   - trap: with a SIGTRAP handler, the signal is SIGTRAP at the block's first instruction,
  *     whose word is brk #0x3e8 (0xd4207d00) and the same as GCC's __builtin_trap()'s, with sp,
- *     x0-x29, x30 and NZCV in the signal context as at the call; and in a forked child with the
+ *     x0-x29, x30, NZCV and d8-d15 in the signal context as at the call; and in a forked child with the
  *     default action (and RLIMIT_CORE 0: QEMU would otherwise write a core file), the child is
  *     killed by SIGTRAP. A block that falls through returns, and fails both.
  * A failure is classified: value (the low w bits wrong), zero (clz or ctz wrong where the low w
  * bits of the input are zero), upper (the low w bits right, bits 63:w not zero), select (a
- * select gave the other operand), reg, x30, nzcv, sp, spcall, fault (a signal in a block other
+ * select gave the other operand), reg, x30, nzcv, sp, spcall, simd, fault (a signal in a block other
  * than trap); for trap, with the handler, trap-return (no signal), trap-signal (not SIGTRAP),
  * trap-pc, trap-word or trap-sp, and in the child, child-return or child-signal. The pristine twin of each mutant must pass, and each mutant must fail
  * exactly with the classes run.sh lists for it.
  *
  * Each case's runs and checks: a bswap, clz or ctz case 96 runs, a select 64 (flags from the
- * trampoline) or 40 (from a cmp), a movImm 4, each run with 35 checks (sp at the call, the
- * fault check, the value, x0-x29 less dst, x30, NZCV, sp); a trap case 2 runs, with 37 checks
- * (sp at the call, the signal, pc, the word, sp, x0-x29, x30, NZCV) and 1 (the child's signal).
- * The tallies count the runs of every builtin and width (and those with the low w bits zero),
- * of every select kind, condition, width and flag source (and the runs in which the two
- * operands differ at the width, as the condition held or not), of movImm at both widths, and of
- * trap; and which inputs ran: the single-bit inputs (a mask of the bits) and all-ones runs of
- * each builtin and width, its random inputs that are no edge value at the width and new within
- * their case (the sum and the minimum over the cases), the NZCV values (a mask) of each builtin
- * and width and of each trampoline-flag select, and the pairs of named values (val_name: 0, 1,
- * -1, the signed extremes and others, named independently of cmp_pair) that the operands of each
- * cmp select's comparison were at the cmp's width, from its cases with two comparison registers;
- * run.sh lists the 24 edge pairs that must be among them. Every tally is read from what was
- * loaded for the run (bt_in, bt_nzcv_in) just before the call. After each case it prints `done case I runs=R checks=K failed=F`, R the
- * runs that completed (reached their last check) and K the checks made; the summary's runs are
- * the completed ones too. run.sh computes the expected
- * totals and tallies from the inventory.
+ * trampoline) or 40 (from a cmp), a movImm 4, each run with 43 checks (sp at the call, the
+ * fault check, the value, x0-x29 less dst, x30, NZCV, sp, d8-d15); a trap case 2 runs, with 45
+ * checks (sp at the call, the signal, pc, the word, sp, x0-x29, x30, NZCV, d8-d15) and 1 (the
+ * child's signal). Before anything else, every table entry's function must be bt_f<i>
+ * (bt_fns, written by run.sh), or the driver exits 2.
+ * The tallies count the runs of every builtin and width (and those with the low w bits zero,
+ * and those with the whole register zero), of every select kind, condition, width and flag
+ * source (and the runs in which the two operands differ at the width, as the condition held or
+ * not), of movImm at both widths, and of trap; and which inputs ran: the single-bit inputs (a
+ * mask of the bits) and all-ones runs of each builtin and width, its random inputs that are no
+ * edge value at the width and new within their case (the sum and the minimum over the cases),
+ * the NZCV values (a mask) of each builtin and width and of each trampoline-flag select, and,
+ * for each cmp select, the pairs of named values (val_name: 0, 1, -1, the signed extremes and
+ * others, named independently of cmp_pair) that the operands of its comparison were at the cmp's
+ * width (run.sh lists the 24 edge pairs that must be among them) and its random operand pairs
+ * that are not two named values and new within their case (the sum and the minimum over the
+ * cases), both from its cases with two comparison registers. Every tally is read from what was
+ * loaded for the run (bt_in, bt_nzcv_in) just before the call. After each case it prints
+ * `done case I runs=R checks=K failed=F`, R the runs that completed (reached their last check)
+ * and K the checks made; the summary's runs are the completed ones too. run.sh computes the
+ * expected totals and tallies from the inventory.
  *
- * Usage: builtins_test SEED [LIMIT [sp]] runs every case (the first LIMIT; with `sp`, the
- * trampoline enters every block with sp off by 8, which the sp check must catch, and trap cases
- * are skipped), prints a line per failed check, `FAIL case I run R [CLASS] (DESC): ...`, the
+ * Usage: builtins_test SEED [LIMIT [sp|simd]] runs every case (the first LIMIT; with `sp`, the
+ * trampoline enters every block with sp off by 8, which the sp check must catch, and with
+ * `simd` it enters every block with d9 changed, which the d8-d15 check must catch; in both,
+ * trap cases are skipped), prints a line per failed check, `FAIL case I run R [CLASS] (DESC): ...`, the
  * tallies, and the summary `builtins: C cases, R runs, K checks, F failures`; exits 1 on a
  * failure. `builtins_test --table` prints the case table as inventory lines (run.sh compares
  * them with builtins.txt). `builtins_test --sigbus-selftest` checks that a load through a
@@ -108,8 +113,11 @@ static const char *cc_names[16] = {"eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc
 void bt_call(void);
 void bt_misalign(void);
 void (*bt_fn)(void);
-uint64_t bt_in[NREGS], bt_out[NREGS + 3];
-uint64_t bt_nzcv_in, bt_sp_off, bt_sp_call, bt_saved_sp, bt_saved_tpidr, bt_ret;
+uint64_t bt_in[NREGS], bt_out[NREGS + 3], bt_vin[8], bt_vout[8];
+uint64_t bt_nzcv_in, bt_sp_off, bt_sp_call, bt_saved_sp, bt_saved_tpidr, bt_ret, bt_v_clobber;
+/* bt_fns[i] is bt_f<i>, from fns.c, which run.sh writes from the case count alone: each table
+   entry's function must be its own (main checks). */
+extern void (*const bt_fns[])(void);
 
 /* GCC's own trap, to compare its instruction word with ours. */
 __attribute__((noinline, used)) static void gcc_trap(void) { __builtin_trap(); }
@@ -244,7 +252,8 @@ static void cmp_pair(int w, int r, uint64_t *a, uint64_t *b) {
 
 static sigjmp_buf jb;
 static volatile sig_atomic_t in_block, bus_mode, caught;
-static uint64_t sig_regs[31], sig_sp, sig_pc, sig_pstate;
+static uint64_t sig_regs[31], sig_sp, sig_pc, sig_pstate, sig_v[8];
+static int sig_have_v;
 static char altstack[1 << 16];
 
 static void on_signal(int sig, siginfo_t *info, void *uctx) {
@@ -260,6 +269,22 @@ static void on_signal(int sig, siginfo_t *info, void *uctx) {
   sig_sp = uc->uc_mcontext.sp;
   sig_pc = uc->uc_mcontext.pc;
   sig_pstate = uc->uc_mcontext.pstate;
+  /* d8-d15: the low halves of v8-v15 in the signal frame's fpsimd_context record (magic
+     0x46508001: the header, fpsr and fpcr, then the 32 vregs of 16 bytes). */
+  sig_have_v = 0;
+  const unsigned char *rs = (const unsigned char *)uc->uc_mcontext.__reserved;
+  for (size_t o = 0; o + 8 <= sizeof uc->uc_mcontext.__reserved;) {
+    uint32_t magic, size;
+    memcpy(&magic, rs + o, 4);
+    memcpy(&size, rs + o + 4, 4);
+    if (magic == 0 || size < 8) break;
+    if (magic == 0x46508001u && size >= 16 + 32 * 16) {
+      for (int j = 0; j < 8; j++) memcpy(&sig_v[j], rs + o + 16 + 16 * (8 + j), 8);
+      sig_have_v = 1;
+      break;
+    }
+    o += size;
+  }
   caught = sig;
   siglongjmp(jb, 1);
 }
@@ -279,7 +304,7 @@ static __attribute__((noinline)) int call_block(void) {
 }
 
 static long long checks;
-static int break_sp;
+static int break_sp, break_v;
 static int failures, cur_failed;
 
 static void fail(int i, int run, const char *cls, const char *fmt, ...)
@@ -297,7 +322,7 @@ static void fail(int i, int run, const char *cls, const char *fmt, ...) {
 }
 
 /* The tallies. */
-static long b_runs[3][3], b_zero[3][3];             /* kind, width 16/32/64 */
+static long b_runs[3][3], b_zero[3][3], b_zraw[3][3]; /* kind, width 16/32/64 */
 static long s_runs[2][16][2][2], s_taken[2][16][2][2], s_not[2][16][2][2]; /* kind, cc, w, cmp */
 static long m_runs[2], t_runs;
 /* The inputs that ran: the single-bit inputs (bit i: 1 << i) and all-ones runs of each builtin
@@ -325,9 +350,15 @@ static int val_name(int w, uint64_t x) {
    (its low w bits) is no edge value at that width and differs from the case's earlier random
    inputs, summed, and its minimum over the cases. */
 static long b_rand[3][3], b_randmin[3][3], b_rcases[3][3];
-/* The current case: its completed runs, and its random inputs so far. */
+/* The random cmp operands of the selects: per select kind, condition and width, the number of
+   random runs whose two loaded operands (at the cmp's width) are not both named values (val_name)
+   and differ from the case's earlier ones, from the cases with two comparison registers, summed,
+   and its minimum over those cases. */
+static long s_rand[2][16][2], s_randmin[2][16][2], s_rcases[2][16][2];
+/* The current case: its completed runs, and its random inputs (builtins) or random cmp operand
+   pairs (selects) so far. */
 static int cur_runs, cur_nrnd;
-static uint64_t cur_rnd[RANDOMS];
+static uint64_t cur_rnd[RANDOMS], cur_rpair[CMP_RUNS - CMP_PAIRS][2];
 /* Every tally is taken from what was loaded for the run (bt_in, bt_nzcv_in) just before the call,
    and a run counts as completed only after its last check. */
 static int wi(int w) { return w == 16 ? 0 : w == 32 ? 1 : 2; }
@@ -341,6 +372,7 @@ static unsigned nzcv_in(uint64_t seed, unsigned key, int r) {
 
 static void set_regs(void) {
   for (int r = 0; r < NREGS; r++) bt_in[r] = next();
+  for (int j = 0; j < 8; j++) bt_vin[j] = next();
 }
 
 /* Tally run r of case c from what is loaded for it: bt_in and bt_nzcv_in. cond is a select's
@@ -353,6 +385,7 @@ static void observe(const struct bt_case *c, int r, int cond) {
     uint64_t u = bt_in[c->src];
     b_runs[k][x]++;
     if ((u & m) == 0) b_zero[k][x]++;
+    if (u == 0) b_zraw[k][x]++;
     if (u != 0 && (u & (u - 1)) == 0) b_bits[k][x] |= u;
     if (u == ~0ULL) b_ones[k][x]++;
     b_nzcv[k][x] |= 1u << nz;
@@ -372,6 +405,10 @@ static void observe(const struct bt_case *c, int r, int cond) {
       /* The operands the cmp compares, at its width, by name. */
       int na = val_name(c->cw, bt_in[c->ra]), nb = val_name(c->cw, bt_in[c->rb]);
       if (na >= 0 && nb >= 0) s_seen[k][c->cc][x][c->cw == 64][na][nb] = 1;
+      if (r >= CMP_PAIRS && cur_nrnd < CMP_RUNS - CMP_PAIRS) {
+        cur_rpair[cur_nrnd][0] = bt_in[c->ra] & mask(c->cw);
+        cur_rpair[cur_nrnd++][1] = bt_in[c->rb] & mask(c->cw);
+      }
     }
   } else if (c->kind == K_MOVIMM) {
     m_runs[c->w == 64]++;
@@ -393,6 +430,21 @@ static void finish_random(const struct bt_case *c) {
   int k = c->kind, x = wi(c->w);
   if (b_rcases[k][x]++ == 0 || n < b_randmin[k][x]) b_randmin[k][x] = n;
   b_rand[k][x] += n;
+}
+
+/* After a cmp select case with two comparison registers: its random operand pairs that are not
+   two named values and new. */
+static void finish_cmp_random(const struct bt_case *c) {
+  long n = 0;
+  for (int j = 0; j < cur_nrnd; j++) {
+    int fresh = val_name(c->cw, cur_rpair[j][0]) < 0 || val_name(c->cw, cur_rpair[j][1]) < 0;
+    for (int q = 0; q < j && fresh; q++)
+      if (cur_rpair[q][0] == cur_rpair[j][0] && cur_rpair[q][1] == cur_rpair[j][1]) fresh = 0;
+    n += fresh;
+  }
+  int k = c->kind - K_GPR, x = c->w == 64;
+  if (s_rcases[k][c->cc][x]++ == 0 || n < s_randmin[k][c->cc][x]) s_randmin[k][c->cc][x] = n;
+  s_rand[k][c->cc][x] += n;
 }
 
 /* One run of a case other than trap. */
@@ -462,7 +514,9 @@ static void run_block(int i, int r, uint64_t seed) {
   observe(c, r, sel_cond);
   bt_fn = c->fn;
   bt_sp_off = break_sp ? 8 : 0;
+  bt_v_clobber = break_v ? ~bt_vin[1] | 1 : 0;
   memset(bt_out, 0xa5, sizeof bt_out);
+  memset(bt_vout, 0xa5, sizeof bt_vout);
   bt_sp_call = 1; /* poisoned: misaligned */
   int sig = call_block();
   checks++;
@@ -503,6 +557,12 @@ static void run_block(int i, int r, uint64_t seed) {
   if (bt_out[NREGS + 1] != bt_sp_call)
     fail(i, r, "sp", "sp moved: %#llx, entered with %#llx", (unsigned long long)bt_out[NREGS + 1],
          (unsigned long long)bt_sp_call);
+  for (int j = 0; j < 8; j++) {
+    checks++;
+    if (bt_vout[j] != bt_vin[j])
+      fail(i, r, "simd", "d%d changed: %#llx, was %#llx", 8 + j, (unsigned long long)bt_vout[j],
+           (unsigned long long)bt_vin[j]);
+  }
   cur_runs++;
 }
 
@@ -523,6 +583,7 @@ static void run_trap(int i, uint64_t seed) {
   bt_nzcv_in = (uint64_t)nz << 28;
   bt_fn = c->fn;
   bt_sp_off = 0;
+  bt_v_clobber = 0;
   bt_sp_call = 1;
   int sig = call_block();
   checks++;
@@ -561,6 +622,13 @@ static void run_trap(int i, uint64_t seed) {
     if ((sig_pstate & 0xf0000000ULL) != bt_nzcv_in)
       fail(i, 0, "nzcv", "NZCV %#llx at the trap, was %#llx",
            (unsigned long long)(sig_pstate & 0xf0000000ULL), (unsigned long long)bt_nzcv_in);
+    for (int j = 0; j < 8; j++) {
+      checks++;
+      if (!sig_have_v) fail(i, 0, "simd", "no fpsimd record in the signal context for d%d", 8 + j);
+      else if (sig_v[j] != bt_vin[j])
+        fail(i, 0, "simd", "d%d %#llx at the trap, was %#llx", 8 + j, (unsigned long long)sig_v[j],
+             (unsigned long long)bt_vin[j]);
+    }
   }
   cur_runs++;
   t_runs++;
@@ -634,8 +702,8 @@ static void print_tallies(void) {
   static const int ws[3] = {16, 32, 64};
   for (int k = 0; k < 3; k++)
     for (int x = 0; x < 3; x++)
-      printf("tally %s %d runs=%ld zero=%ld ones=%ld bits=0x%llx nzcv=0x%x rand=%ld randmin=%ld\n",
-             kind_names[k], ws[x], b_runs[k][x], b_zero[k][x], b_ones[k][x],
+      printf("tally %s %d runs=%ld zero=%ld zraw=%ld ones=%ld bits=0x%llx nzcv=0x%x rand=%ld randmin=%ld\n",
+             kind_names[k], ws[x], b_runs[k][x], b_zero[k][x], b_zraw[k][x], b_ones[k][x],
              (unsigned long long)b_bits[k][x], b_nzcv[k][x], b_rand[k][x], b_randmin[k][x]);
   for (int k = 0; k < 2; k++)
     for (int cc = 0; cc < 16; cc++)
@@ -652,7 +720,7 @@ static void print_tallies(void) {
                   if (s_seen[k][cc][x][q][a][b]) printf("%s%s:%s", any++ ? "," : "", val_names[a], val_names[b]);
               if (!any) printf("-");
             }
-            printf("\n");
+            printf(" rand=%ld randmin=%ld\n", s_rand[k][cc][x], s_randmin[k][cc][x]);
           } else
             printf("tally %s %s %d tramp runs=%ld taken=%ld not=%ld nzcv=0x%x\n", kind_names[K_GPR + k],
                    cc_names[cc], x ? 64 : 32, s_runs[k][cc][x][y], s_taken[k][cc][x][y],
@@ -663,6 +731,12 @@ static void print_tallies(void) {
 
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IOLBF, 0);
+  for (int i = 0; i < BT_NCASES; i++)
+    if (bt_cases[i].fn != bt_fns[i]) {
+      printf("builtins: case %d calls %p, not its function bt_f%d at %p\n", i,
+             (void *)(uintptr_t)bt_cases[i].fn, i, (void *)(uintptr_t)bt_fns[i]);
+      return 2;
+    }
   if (argc == 2 && strcmp(argv[1], "--table") == 0) {
     print_table();
     return 0;
@@ -684,6 +758,7 @@ int main(int argc, char **argv) {
   uint64_t seed = argc > 1 ? strtoull(argv[1], 0, 10) : 1;
   int limit = argc > 2 ? atoi(argv[2]) : BT_NCASES;
   break_sp = argc > 3 && strcmp(argv[3], "sp") == 0;
+  break_v = argc > 3 && strcmp(argv[3], "simd") == 0;
   if (limit > BT_NCASES) limit = BT_NCASES;
   long runs = 0;
   for (int i = 0; i < limit; i++) {
@@ -693,7 +768,7 @@ int main(int argc, char **argv) {
     cur_nrnd = 0;
     long long checks0 = checks;
     if (c->kind == K_TRAP) {
-      if (break_sp) continue;
+      if (break_sp || break_v) continue;
       run_trap(i, seed);
     } else {
       int n = c->kind <= K_CTZ ? BUILTIN_RUNS
@@ -701,6 +776,7 @@ int main(int argc, char **argv) {
           : c->cmp ? CMP_RUNS : TRAMP_RUNS;
       for (int r = 0; r < n; r++) run_block(i, r, seed);
       if (c->kind <= K_CTZ) finish_random(c);
+      if (c->cmp && c->ra != c->rb) finish_cmp_random(c);
     }
     runs += cur_runs;
     printf("done case %d runs=%d checks=%lld failed=%d\n", i, cur_runs, checks - checks0, cur_failed);

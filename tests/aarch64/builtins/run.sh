@@ -18,20 +18,24 @@
 # first on PATH and given to `gcc -B`.
 #
 # With LXA_A64_EXTRA_BIN, gcc must itself resolve `as` and `ld` (`-print-prog-name`) to the
-# directory in use. Per seed, the blocks (builtins.s, assembled with `as --fatal-warnings`) are
-# linked -pie with the C driver and trampoline and run (driver.c: every run of every case against
-# GCC's builtins and C's comparisons and ternaries, every register but dst, x30, NZCV and sp
-# preserved, sp aligned at the call; trap raising SIGTRAP at its brk #0x3e8, GCC's
-# __builtin_trap()); the driver must report exactly the cases, runs and checks this script
+# directory in use, and every command that builds the harness runs traced (`gcc -v`, `-Wa,-v`,
+# `-Wl,-v`): the as and ld it runs must be the directory's, printing their own versions. Per
+# seed, the blocks (builtins.s, assembled with `as --fatal-warnings`) are linked -pie with the C
+# driver and trampoline and run (driver.c: every run of every case against GCC's builtins and
+# C's comparisons and ternaries, every register but dst, x30, NZCV, sp and d8-d15 preserved,
+# sp aligned at the call; trap raising SIGTRAP at its brk #0x3e8, GCC's __builtin_trap()); the
+# driver must report exactly the cases, runs and checks this script
 # computes from the generator's inventory (builtins.txt), with no failure, and its tallies, read
 # as numbers, must match the inventory too: the runs of every builtin and width (with at least the
-# edge values whose low bits are zero and the all-ones ones, every single-bit input and all 16
-# NZCV values), and of every select kind, condition, width and flag source, in which the operands
-# differed both with the condition holding and not (only holding, for al and nv), with all 16
-# NZCV values from the trampoline or all 24 edge pairs at each cmp width used. The inventory must
+# edge values whose low bits are zero, the all-ones and whole-register-zero ones, every
+# single-bit input, all 16 NZCV values and fresh random inputs), and of every select kind,
+# condition, width and flag source, in which the operands differed both with the condition
+# holding and not (only holding, for al and nv), with all 16 NZCV values from the trampoline, or
+# all 24 edge pairs at each cmp width used and fresh random pairs. The inventory must
 # hold exactly the directed families written out below, each case in its operand shape (the
 # registers' equalities and the cmp's width), and random cases of every kind but trap, with
-# aliased registers; the driver's table must be the inventory.
+# aliased registers; the driver's table must be the inventory, and each entry's function the
+# case's own bt_f<i> (fns.c, written here from the case count).
 #
 # Before that, each check is shown to fail: every mutant (mut/: a block broken one way) must fail
 # with exactly the classes of failure listed below for it (trap-udf as SIGILL with the handler
@@ -39,9 +43,11 @@
 # the same case with the same key) must complete all its runs and checks without a failure; a run
 # of all but the last case must give a complete, clean report of the shortened inventory and fail
 # the count and tally checks of the full one; tallies with one single-bit input, NZCV value or
-# edge pair missing must fail the tally check; a trampoline that enters every block with sp off by
-# 8 must fail the sp check in every case run; an inventory without one directed case, or with
-# one in another shape, must fail the coverage check. Natively (LXA_EXEC unset) the driver's
+# edge pair missing, or too few random inputs, random cmp pairs or whole-register zeros, must fail
+# the tally check; a trampoline that enters every block with sp off by 8, or with d9 changed, must
+# fail the sp or d8-d15 check in every case run; a function table with two entries swapped must
+# be refused; an inventory without one directed case, or with one in another shape, must fail
+# the coverage check. Natively (LXA_EXEC unset) the driver's
 # --sigbus-selftest must see SIGBUS at the load through a misaligned sp; under QEMU, which never
 # faults on one, it is skipped and the skip is printed, and the driver's explicit sp check stands
 # in for it.
@@ -109,32 +115,61 @@ echo "as: $(command -v as): $(as --version | head -1)"
 echo "gcc: $(command -v gcc)${B[*]:+ ${B[*]}}: $(gcc --version | head -1); as and ld for gcc: $(cc -print-prog-name=as), $(cc -print-prog-name=ld)"
 bad() { echo "a64-builtins: FAIL: $*"; fail=1; }
 
-cc -fPIE -O2 -Wall -Wextra -Werror -c -o "$tmp/trampoline.o" "$dir/trampoline.S" ||
-  { echo "a64-builtins: trampoline.S does not assemble"; exit 1; }
-# With extra binutils, the tools gcc actually runs: the assembler of a real compile (`-v` shows its
-# command, `-Wa,--version` its version) and the linker of a real -pie link (collect2 prints the
-# command it runs with `-Wl,--version`, then the linker prints its version), each the directory's
-# own, by path and by version (a `real-ld` in the directory, or a wrapper, would show here).
+# With extra binutils, every command that builds the harness runs traced: gcc with -v (its
+# command trace) and -Wa,-v or -Wl,-v (the tool prints its version and goes on assembling or
+# linking), `as` with -v. Each must succeed, and its trace must show the directory's own as or ld
+# (by path: the assembler gcc runs, the linker collect2 runs) and only that tool's version, as
+# `$D/as -v` and `$D/ld -v` print it; a `real-ld` in the directory, or a wrapper delegating to
+# another tool, shows here. traced TOOLS LOG CMD...: output to LOG (ld -v prints to stdout);
+# exits 2 on a wrong tool.
+Av=(); Ta=(); Tl=()
 if [ -n "${LXA_A64_BUILTINS_DIR:-}" ]; then
   D=$LXA_A64_BUILTINS_DIR
-  printf 'int main(void) { return 0; }\n' > "$tmp/probe.c"
-  ran=$(cc -v -fPIE -c -o "$tmp/probe.o" "$tmp/probe.c" 2>&1 | awk '$1 ~ /(^|\/)as$/ { print $1; exit }')
-  av=$(cc -fPIE -c -o "$tmp/probe2.o" -Wa,--version "$tmp/probe.c" 2>&1 | grep -m 1 '^GNU assembler')
-  [ "$ran" = "$D/as" ] && [ "$av" = "$("$D/as" --version | head -1)" ] ||
-    { echo "a64-builtins: gcc assembles with '$ran' ($av), not $D/as"; exit 2; }
-  out=$(cc -pie -o "$tmp/probe" "$tmp/probe.o" "$tmp/trampoline.o" -Wl,--version 2>&1)
-  ran=$(printf '%s\n' "$out" | awk '$1 ~ /\// && $0 ~ / -pie / { print $1; exit }')
-  lv=$(printf '%s\n' "$out" | grep -m 1 '^GNU ld')
-  [ "$ran" = "$D/ld" ] && [ "$lv" = "$("$D/ld" --version | head -1)" ] ||
-    { echo "a64-builtins: gcc links with '$ran' ($lv), not $D/ld"; exit 2; }
+  Av=(-v); Ta=(-v -Wa,-v); Tl=(-v -Wl,-v)
+  declare -A tref tver
+  tref=([as]="$("$D/as" -v -o "$tmp/null.o" /dev/null 2>&1 | head -1)" [ld]="$("$D/ld" -v | head -1)")
+  tver=([as]='^GNU assembler version' [ld]='^GNU ld')
 fi
+traced() {
+  local tools=$1 log=$2 t ran ver; shift 2
+  "$@" > "$log" 2>&1 || return 1
+  [ -n "${LXA_A64_BUILTINS_DIR:-}" ] || return 0
+  for t in $tools; do
+    # The tool itself run directly (`as ...`): the one on PATH; otherwise the one in gcc's trace.
+    if [ "$1" = "$t" ]; then ran=$(command -v "$t") && ran=$(cd "$(dirname "$ran")" && pwd -P)/$t
+    else ran=$(awk -v t="$t" '$1 ~ ("(^|/)" t "$") { print $1 }' "$log" | sort -u); fi
+    ver=$(grep -E "${tver[$t]}" "$log" | sort -u)
+    [ "$ran" = "$D/$t" ] && [ "$ver" = "${tref[$t]}" ] ||
+      { echo "a64-builtins: '$*' runs $t '$ran' ($ver), not $D/$t (${tref[$t]})"; exit 2; }
+  done
+}
+traced as "$tmp/trampoline.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -Wall -Wextra -Werror -c -o "$tmp/trampoline.o" "$dir/trampoline.S" ||
+  { echo "a64-builtins: trampoline.S does not assemble"; cat "$tmp/trampoline.err"; exit 1; }
 
-# Assemble DIR/builtins.s and link DIR/builtins_test.
+# Write DIR/fns.c, bt_fns[i] = bt_f<i> for the N cases (from N alone, not the generator's table):
+# fns DIR N [I J] (with I and J, entries I and J swapped, for the self-test).
+fns() {
+  local i n=$2 a=${3:--1} b=${4:--1}
+  { for ((i = 0; i < n; i++)); do echo "extern void bt_f$i(void);"; done
+    echo "void (*const bt_fns[])(void) = {"
+    for ((i = 0; i < n; i++)); do
+      if [ $i -eq "$a" ]; then echo "  bt_f$b,"; elif [ $i -eq "$b" ]; then echo "  bt_f$a,"; else echo "  bt_f$i,"; fi
+    done
+    echo "  0};"; } > "$1/fns.c"
+}
+
+# Assemble DIR/builtins.s and link DIR/builtins_test (each command traced: see traced).
 build() {
-  as --fatal-warnings -o "$1/builtins.o" "$1/builtins.s" 2> "$1/as.err" ||
+  local n
+  n=$(sed -n 's/^#define BT_NCASES \([0-9][0-9]*\)$/\1/p' "$1/builtins_cases.h")
+  [ -n "$n" ] || { echo "no BT_NCASES in $1/builtins_cases.h"; return 1; }
+  fns "$1" "$n"
+  traced as "$1/as.err" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "$1/builtins.o" "$1/builtins.s" ||
     { echo "as rejects $1/builtins.s:"; head -5 "$1/as.err"; return 1; }
-  cc -fPIE -O2 -Wall -Wextra -Werror -I"$1" -c -o "$1/driver.o" "$dir/driver.c" &&
-    cc -pie -o "$1/builtins_test" "$1/driver.o" "$tmp/trampoline.o" "$1/builtins.o"
+  traced as "$1/driver.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -Wall -Wextra -Werror -I"$1" -c -o "$1/driver.o" "$dir/driver.c" &&
+    traced as "$1/fns.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -Wall -Wextra -Werror -c -o "$1/fns.o" "$1/fns.c" &&
+    traced ld "$1/link.err" cc ${Tl[@]+"${Tl[@]}"} -pie -o "$1/builtins_test" "$1/driver.o" "$1/fns.o" "$tmp/trampoline.o" "$1/builtins.o" ||
+    { echo "the driver does not build:"; grep -v '^ \|^GNU \|^collect2 \|^/' "$1"/*.err | head -10; return 1; }
 }
 
 # Run DIR/builtins_test ARGS... in DIR (where any core file would go), stdout to LOG: xrun DIR LOG ARGS...
@@ -144,7 +179,7 @@ xrun() {
 }
 
 # The runs of a case (driver.c: 96 for a builtin, 64 or 40 for a select with NZCV from the
-# trampoline or a cmp, 4 for movImm, 2 for trap) and its checks (35 a run; 38 for trap).
+# trampoline or a cmp, 4 for movImm, 2 for trap) and its checks (43 a run; 46 for trap).
 runs_awk='
 function get(k,   i) { for (i = 2; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
 function runs(kind, flags) {
@@ -157,7 +192,7 @@ function runs(kind, flags) {
 # The number of cases, runs and checks the driver must report for inventory $1.
 expect() {
   awk "$runs_awk"'
-  { k = get("kind"); r = runs(k, get("flags")); R += r; K += (k == "trap") ? 38 : 35 * r; C++ }
+  { k = get("kind"); r = runs(k, get("flags")); R += r; K += (k == "trap") ? 46 : 43 * r; C++ }
   END { printf "%d cases, %d runs, %d checks", C, R, K }' "$1"
 }
 
@@ -169,10 +204,12 @@ report_ok() {
 # The driver's tallies in log $2 against inventory $1 (every count read as a number): every key
 # once, its runs exactly; for a builtin and width, at least the zero-input runs of the edge values
 # (0, the low bits zero under ones, and the single bits at or above the width: 66 - w a case) and
-# one all-ones run a case, every single-bit input (all 64 bits) and all 16 NZCV values; for a
-# select, runs whose operands differ with the condition holding and with it failing (al and nv:
-# holding only), all 16 NZCV values from the trampoline, and all 24 edge pairs at each cmp width
-# a case of the key uses.
+# one all-ones run and one run with the whole register zero a case, every single-bit input (all 64
+# bits), all 16 NZCV values and at least 20 random inputs a case that are no edge value and new;
+# for a select, runs whose operands differ with the condition holding and with it failing (al and
+# nv: holding only), all 16 NZCV values from the trampoline, and, from the cmp cases with two
+# comparison registers, all 24 edge pairs at each cmp width a case of the key uses and at least
+# 14 random operand pairs a case that are not two named values and new.
 tallies() {
   awk "$runs_awk"'
   FNR == NR {
@@ -182,7 +219,7 @@ tallies() {
     else if (k == "movimm") key = k " " w
     else key = k
     want[key] += runs(k, get("flags")); ncase[key]++
-    if (get("flags") == "cmp" && get("ra") != get("rb")) cws[key " " get("cw")]++
+    if (get("flags") == "cmp" && get("ra") != get("rb")) { cws[key " " get("cw")]++; ncmp2[key]++ }
     next
   }
   $1 == "tally" {
@@ -194,6 +231,8 @@ tallies() {
       z = get("zero") + 0; o = get("ones") + 0
       if (z < zmin[key]) { printf "tally %s: %d runs at a zero input, expected at least %d\n", key, z, zmin[key]; err++ }
       if (o < ncase[key]) { printf "tally %s: %d all-ones runs, expected at least %d\n", key, o, ncase[key]; err++ }
+      # The whole register zero (not only the low w bits) at least once a case.
+      if (get("zraw") + 0 < ncase[key]) { printf "tally %s: %d runs with the whole register zero, expected at least %d\n", key, get("zraw"), ncase[key]; err++ }
       if (get("bits") != "0xffffffffffffffff") { printf "tally %s: single-bit inputs %s, expected every bit\n", key, get("bits"); err++ }
       if (get("nzcv") != "0xffff") { printf "tally %s: NZCV values %s, expected all 16\n", key, get("nzcv"); err++ }
       # The 24 random runs of each case: at least 20 inputs no edge value and new in the case.
@@ -212,6 +251,12 @@ tallies() {
         np = split("0:0 1:0 0:1 m1:0 0:m1 mn:1 mx:m1 mn:mn mx:mx mn:mx mx:mn 5:5 -5:5 5:-5 1:m1 m1:1 mn:0 0:mn mx:0 0:mx 0x1234:0x1235 0x1235:0x1234 m1:m1 mn+1:mn", ep, " ")
         for (q = 1; q <= np; q++)
           if (index("," p ",", "," ep[q] ",") == 0) { printf "tally %s: cmp edge pair %s never compared at %d bits\n", key, ep[q], cw; err++ }
+      }
+      # The 16 random runs of each cmp case with two comparison registers: at least 14 operand
+      # pairs that are not two named values and new in the case.
+      if ($5 == "cmp") {
+        nc = ncmp2[key] + 0; rr = get("rand") + 0; rm = get("randmin") + 0
+        if (nc > 0 ? (rm < 14 || rr < 14 * nc) : (rr != 0 || rm != 0)) { printf "tally %s: %d random cmp operand pairs that are not two named values and new, at least %d in a case, expected at least 14 in each of %d cases\n", key, rr, rm, nc; err++ }
       }
     }
   }
@@ -326,7 +371,8 @@ classes() {
 if [ -z "${LXA_EXEC:-}" ]; then
   mkdir -p "$tmp/sigbus"
   printf '#define BT_NCASES 0\nstatic const struct bt_case bt_cases[1];\n' > "$tmp/sigbus/builtins_cases.h"
-  if cc -fPIE -O2 -I"$tmp/sigbus" -o "$tmp/sigbus/builtins_test" "$dir/driver.c" "$tmp/trampoline.o" -pie; then
+  fns "$tmp/sigbus" 0
+  if traced "as ld" "$tmp/sigbus/build.err" cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} -fPIE -O2 -I"$tmp/sigbus" -o "$tmp/sigbus/builtins_test" "$dir/driver.c" "$tmp/sigbus/fns.c" "$tmp/trampoline.o" -pie; then
     xrun "$tmp/sigbus" "$tmp/sigbus/run.log" --sigbus-selftest || { bad "the SIGBUS self-test"; cat "$tmp/sigbus/run.log"; }
   else
     bad "the SIGBUS self-test does not build"
@@ -347,7 +393,7 @@ mclass=([bswap16-no-and]="upper" [bswap32-as-x]="upper value" [clz16-no-orr]="ze
 
 # The runs and checks driver.c makes of the case on inventory line $1 (as in expect).
 case_counts() {
-  echo "$1" | awk "$runs_awk"'{ k = get("kind"); r = runs(k, get("flags")); printf "runs=%d checks=%d", r, (k == "trap") ? 38 : 35 * r }'
+  echo "$1" | awk "$runs_awk"'{ k = get("kind"); r = runs(k, get("flags")); printf "runs=%d checks=%d", r, (k == "trap") ? 46 : 43 * r }'
 }
 
 for seed in "${seeds[@]}"; do
@@ -439,7 +485,8 @@ for seed in "${seeds[@]}"; do
   # (Each edit, RE|REPLACEMENT, is made on the first line matching RE.)
   for e in 'bits=0xffffffffffffffff|bits=0xfffffffffffdffff' '^(tally [a-z]+ [0-9]+ .*nzcv=)0xffff |\10xfffe ' \
       '^(tally [a-z]+ [a-z]+ [0-9]+ tramp .*nzcv=)0xffff$|\10x7fff' 'pairs32=0:0,|pairs32=' \
-      '^(tally [a-z]+ [0-9]+ .*randmin=)[0-9]+$|\119'; do
+      '^(tally [a-z]+ [0-9]+ .*randmin=)[0-9]+$|\119' '^(tally [a-z]+ [13][62] .*zraw=)[0-9]+ |\10 ' \
+      '^(tally [a-z]+ [a-z]+ [0-9]+ cmp .*randmin=)[0-9]+$|\113'; do
     re=${e%%|*}; to=${e#*|}
     sed -E "0,/$re/{s/$re/$to/}" "$out/run.log" > "$out/tallies-bad.log"
     cmp -s "$out/run.log" "$out/tallies-bad.log" && { bad "seed $seed: the tally edit $e changes nothing"; continue; }
@@ -450,6 +497,19 @@ for seed in "${seeds[@]}"; do
   nsp=$(grep -E '^FAIL case [0-9]+ run [0-9]+ \[spcall\]' "$out/badsp.log" | awk '{print $3}' | sort -u | wc -l)
   { [ $st -eq 1 ] && [ "$nsp" -eq "$nontrap" ] && ! grep -E '^FAIL' "$out/badsp.log" | grep -vq '\[spcall\]'; } ||
     bad "seed $seed: a trampoline with sp off by 8: exit $st, $nsp of $nontrap cases fail the sp check"
+  st=0; xrun "$out" "$out/badv.log" "$seed" "$ncases" simd || st=$?
+  nv=$(grep -E '^FAIL case [0-9]+ run [0-9]+ \[simd\] .*: d9 changed' "$out/badv.log" | awk '{print $3}' | sort -u | wc -l)
+  { [ $st -eq 1 ] && [ "$nv" -eq "$nontrap" ] && ! grep -E '^FAIL' "$out/badv.log" | grep -vq '\[simd\]'; } ||
+    bad "seed $seed: a trampoline entering every block with d9 changed: exit $st, $nv of $nontrap cases fail the d8-d15 check"
+  # A function table with two entries swapped: the driver must refuse it before running anything.
+  mkdir -p "$out/badfn"
+  fns "$out/badfn" "$ncases" 0 1
+  cc -fPIE -O2 -c -o "$out/badfn/fns.o" "$out/badfn/fns.c" &&
+    cc -pie -o "$out/badfn/builtins_test" "$out/driver.o" "$out/badfn/fns.o" "$tmp/trampoline.o" "$out/builtins.o" ||
+    bad "seed $seed: the swapped function table does not build"
+  st=0; xrun "$out/badfn" "$out/badfn/run.log" --table || st=$?
+  { [ $st -eq 2 ] && grep -qx 'builtins: case 0 calls .*, not its function bt_f0 at .*' "$out/badfn/run.log"; } ||
+    bad "seed $seed: a function table with bt_f0 and bt_f1 swapped: exit $st, $(head -1 "$out/badfn/run.log")"
   # Inventories without a directed case, and with a directed case in another shape: Select.gpr's
   # src = dst case made a copy of its distinct one, a builtin's alias case made distinct, a
   # disjoint cmp at the other width, the directed trap made a movimm and a directed constant a

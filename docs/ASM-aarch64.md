@@ -2319,29 +2319,36 @@ builtin at 16, 32 and 64 bits, `Select.gpr` and `Select.csel` at every condition
   the flag bits) or from the emitted `cmp` (edge pairs and random ones; the condition from C's
   comparisons of the values, and NZCV after the block against the subtraction's flags);
 * `Const.movImm`'s constant;
-* every result zero-extended in all 64 bits, every other register of `x0`–`x29`, `x30`, NZCV and
-  `sp` unchanged, and `sp` 16-byte aligned at the call (QEMU does not fault on a misaligned `sp`);
+* every result zero-extended in all 64 bits, every other register of `x0`–`x29`, `x30`, NZCV,
+  `sp` and `d8`–`d15` (the callee-saved halves of `v8`–`v15`, entered with random values)
+  unchanged, and `sp` 16-byte aligned at the call (QEMU does not fault on a misaligned `sp`);
 * `trap`: `SIGTRAP` at its `brk #0x3e8`, the same word as GCC's `__builtin_trap()`, with the
-  registers, NZCV and `sp` of the signal context as at the call, and, in a forked child with the
+  registers, NZCV, `sp` and `d8`–`d15` of the signal context as at the call, and, in a forked child with the
   default action and `RLIMIT_CORE` 0, death by `SIGTRAP` (the script also sets `ulimit -c 0`: QEMU
   writes a core file for a fatal guest signal otherwise).
 
 `run.sh` computes the cases, runs and checks the driver must report, and its tallies of runs per
 builtin and width and per select kind, condition, width and flag source (with the operands
 differing both where the condition held and where it did not), from the generator's inventory,
-which must hold exactly the directed families, each case of its kind and in its operand shape.
-The driver takes every tally from the values loaded for a run, and counts a run only once it has
-reached its last check. The tallies must show every single-bit input, all 16 NZCV values, at least
-20 random inputs in each builtin case that are no edge value and new in the case, and every `cmp`
-edge pair (written out in `run.sh`) as the operands the comparison saw at its width, in cases
-with two comparison registers. With `LXA_A64_EXTRA_BIN`, the assembler and linker that a
-compile and a `-pie` link actually run (from `gcc -v` and `-Wl,--version`) must be the
-directory's. Before that, each of fifteen mutants (a block broken one way: a missing `and` or `orr`, the wrong width, swapped operands, the inverse condition, a
+which must hold exactly the directed families, each case of its kind and in its operand shape;
+each table entry must call its own function (`bt_f<i>`, from a table `run.sh` writes from the
+case count). The driver takes every tally from the values loaded for a run, and counts a run
+only once it has reached its last check. The tallies must show every single-bit input, all 16
+NZCV values, a whole-register zero in each narrow builtin case (not only a zero low half), at
+least 20 random inputs in each builtin case that are no edge value and new in the case, and,
+from the `cmp` cases with two comparison registers, every `cmp` edge pair (written out in
+`run.sh`) as the operands the comparison saw at its width and at least 14 random operand pairs
+in each case that are not two named values and new. With `LXA_A64_EXTRA_BIN`, every compile and
+link that builds the harness runs traced (`gcc -v` with `-Wa,-v` or `-Wl,-v`, which print the
+tool's version and go on): the assembler and linker it runs must be the directory's and print
+that tool's own version. Before that, each of fifteen mutants (a block broken one way: a missing
+`and` or `orr`, the wrong width, swapped operands, the inverse condition, a
 write to another register, to NZCV or to `sp`, a wrong constant, `trap` as `nop` or `udf`) must
 fail with exactly its listed classes of failure, after exactly its expected runs and checks,
 while its pristine twin passes on the same inputs,
-and a short run, a trampoline entering every block with `sp` off by 8 and an inventory without a
-directed case must each fail the check they target. `LXA_A64_EXTRA_BIN` reruns it with other
+and a short run, a trampoline entering every block with `sp` off by 8 or with `d9` changed, a
+function table with two entries swapped, and an inventory without a directed case must each fail
+the check they target. `LXA_A64_EXTRA_BIN` reruns it with other
 binutils, as above.
 
 ## Frames on AArch64
