@@ -100,6 +100,7 @@ tests/aarch64/veneer.sh                     # AArch64: ld's veneers for a branch
 tests/aarch64/e2e.sh                        # AArch64: programs linked with C and run, non-PIC and PIE
 tests/aarch64/link-oracle.sh                # AArch64: the code models linked and run, ELF hygiene, ld's behaviour
 tests/aarch64/builtins/run.sh [quick|long] [SEED...]  # AArch64: builtins and Select against GCC
+tests/aarch64/pic-harness.sh [quick|long] [SEED]  # AArch64: PIC shared libraries and interposition
 ```
 
 On a machine that is not x86-64, `tests/cli-smoke.sh --no-native` and `tests/json/run.py

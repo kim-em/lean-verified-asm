@@ -21,6 +21,13 @@ with `field x lo n` and mask tests `x &&& M = V`. No `bv_decide`: everything her
   fields outside the one read and keep the one inside, their side conditions (`rn < 2 ^ 10`,
   with the bounds of the operands in the context) closed by `omega`. The tactic `word_fields`
   runs this to the end: `field (word) 5 5` becomes `rn`.
+  - *A field the rest of the decoding depends on.* `word_fields` rewrites with `simp`, which
+    cannot rewrite a term that the type of a later one depends on. The decoder of logical
+    immediates reads the width (`field x 31 1`) first, and the operands and `decodeBitMask`
+    are at that width, so a proof rewrites `field x 31 1 = sf w` with `rw` first (and
+    `width_sf`), then runs `word_fields` (`DataImm.logicalImm_word`). The immediate comes back
+    through `decodeBitMask_encodeBitMask`: the decoder's check that the fields are
+    `encodeBitMask`'s is the encoder's own choice, and they fit by `encodeBitMask_bounds`.
 * **Word bounds** (`word_lt`): `word < 2 ^ 32` from the operands' bounds (`or_lt_iff`,
   `shiftLeft_lt_iff`).
 * **Mask tests.** `and_run` reads a mask test of one run of ones as a field; `and_conflict`
@@ -38,7 +45,9 @@ with `field x lo n` and mask tests `x &&& M = V`. No `bv_decide`: everything her
   `2 ^ 64`).
 * **Operands.** The decoder's operand readers invert the encoder's numbering: `xreg`, `zr`,
   `sp`, `cond`, `shiftType`, `extendType`, `extendAmount`, `memExtendType`, `prfop` and `width`,
-  with the bounds of the encoder's numbers (`zrNum_lt`, …) for `omega`; a shift amount comes
+  with the bounds of the encoder's numbers (`zrNum_lt`, …) for `omega`, `xregNum_inj`,
+  `zr_zrNum_low` (a register read back at another width), and `extReg_eq` (an extended
+  register's width from `sf` and the extend type); a shift amount comes
   back through `ofNat_toNat_toInt`, and a logical immediate's fields fit theirs
   (`encodeBitMask_bounds`). At a symbolic width `w`, an operand the encoder checks against
   `widthBits w` (`EXTR`'s and the bitfields' `lsb`, a shift amount) needs `widthBits_le w` in
@@ -448,6 +457,10 @@ theorem imm_toInt (k : Int64) : imm k.toInt = .int64 k := by simp [imm]
 
 theorem xreg_xregNum (r : XReg) : xreg (xregNum r) = r := by cases r <;> rfl
 
+/-- `xregNum` is injective (`xreg` inverts it). -/
+theorem xregNum_inj {r r' : XReg} (h : xregNum r = xregNum r') : r = r' := by
+  rw [← xreg_xregNum r, h, xreg_xregNum]
+
 theorem zrNum_lt {w} (r : RegOrZr w) : zrNum r < 32 := by
   rcases r with ⟨_ | _, _⟩ <;> simp only [zrNum] <;> first | omega | (have := xregNum_lt ‹_›; omega)
 
@@ -456,6 +469,14 @@ theorem spNum_lt {w} (r : RegOrSp w) : spNum r < 32 := by
 
 theorem zr_zrNum {w} (r : RegOrZr w) : zr w (zrNum r) = r := by
   rcases r with ⟨r | _, _⟩
+  · simp [zr, zrNum, xregNum_lt, xreg_xregNum]
+  · simp [zr, zrNum]
+
+/-- A register read back at another width keeps its register (`tbz`'s normal form changes the
+width). -/
+theorem zr_zrNum_low (r : XRegOrXzr) (w w' : RegWidth) :
+    zr w' (zrNum (RegOrZr.low r w)) = .low r w' := by
+  cases r
   · simp [zr, zrNum, xregNum_lt, xreg_xregNum]
   · simp [zr, zrNum]
 
@@ -498,6 +519,16 @@ theorem extendNum_lt (t : ExtendType) : extendNum t < 8 := by cases t <;> decide
 
 theorem extendType_extendNum (t : ExtendType) : extendType (extendNum t) = t := by
   cases t <;> rfl
+
+/-- The extended register read back: a W register, or an X register at 64 bits with
+`uxtx`/`sxtx`, as the encoder's `addSubExt` checks. -/
+theorem extReg_eq {w : RegWidth} {r : RegOrZrW} {t : ExtendType}
+    (h : r.w = (if w == .W64 && (match t with | .UXTX | .SXTX => true | _ => false)
+      then .W64 else .W32)) :
+    (if sf w = 1 ∧ extendNum t % 4 = 3 then (⟨.W64, zr .W64 (zrNum r.reg)⟩ : RegOrZrW)
+      else ⟨.W32, zr .W32 (zrNum r.reg)⟩) = r := by
+  obtain ⟨rw, rr⟩ := r
+  cases w <;> cases t <;> simp +decide at h <;> subst h <;> simp [sf, extendNum, zr_zrNum]
 
 theorem extendAmountNum_le (a : ExtendAmount) : extendAmountNum a ≤ 4 := by cases a <;> decide
 

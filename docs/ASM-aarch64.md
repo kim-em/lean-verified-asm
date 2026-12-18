@@ -38,10 +38,9 @@ fixes, and which GNU `ld` does not check for `ADR_GOT_PAGE`. The range theorem t
 a stated hypothesis.
 
 What AArch64 does not have yet: floating point, HFAs and the FP/SIMD save area (18); the proofs
-of the frame and call contracts, the other building blocks, the encoder's inverse theorem and
-the PIC and interposition harnesses (19); atomics and TLS (20); stack-clash probes, the dynamic
-stack, BTI, PAC-ret and the stack protector (21); and the direct object writer and the peephole
-pass (22). See "What is not there yet".
+of the frame and call contracts and the other building blocks (19); atomics and TLS (20);
+stack-clash probes, the dynamic stack, BTI, PAC-ret and the stack protector (21); and the direct
+object writer and the peephole pass (22). See "What is not there yet".
 
 | Module | Contents |
 |---|---|
@@ -1763,7 +1762,7 @@ So a decoded instruction runs directly in Kraken's semantics.
 | `AArch64Asm.Decode.Normalise` | `normalise` |
 
 There is one function per encoding class, each the inverse of its encoder, so that the inverse
-theorem (milestone 19) can go class by class, as x86-64's `X86Asm.Decode.Inverse` does.
+theorem goes class by class, as x86-64's `X86Asm.Decode.Inverse` does.
 
 **The normal form.** `normalise (L G : Label → Option Int) (pc : Int) (i : Instr) : Instr` is
 the instruction the decoder gives back for `i` encoded and resolved at `pc` with symbols at `L`
@@ -1771,7 +1770,8 @@ and their GOT slots at `G`:
 
   `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs → decodeBytes bs = some (normalise L G pc i)`
 
-This is the inverse theorem of milestone 19; today it is tested, not proved. `normalise`
+This is the inverse theorem, `AArch64Asm.Decode.Inverse.encode_resolveWith_decode`
+(milestone 19), proved below ("The inverse theorem"). `normalise`
 resolves each symbolic field as its fixup does: a branch, `cbz`/`tbz` or `adr` target `sym + k`
 becomes `S + A - P`, an `adrp` target (`sym + k` or `:pg_hi21:(sym + k)`)
 `Page(S + A) - Page(P)`, both in 64-bit arithmetic (`RelocKind.value`), and `:lo12:(sym + k)`
@@ -1794,6 +1794,32 @@ loses:
 Nothing else is lost: registers, shift and extend types and amounts, widths, conditions,
 `nzcv`, bit numbers, immediates of `brk`/`udf`, prefetch operations, indexing, and `ret`'s
 register are all distinct bit patterns.
+
+**The inverse theorem.** `AArch64Asm.Decode.Inverse.encode_resolveWith_decode` proves the
+statement above for every instruction `encode` accepts, at every `L`, `G` and `pc` under which
+its fragment resolves, and `checkInstr_resolveWith_decode` for every instruction the checker
+accepts. Kraken's `Operation` has no floating-point constructor yet, so this is every form the
+encoder has, with no integer-only premise; milestone 18 extends it to its floating-point forms
+and milestone 20 to the atomic and TLS ones. `BLR_tlsdesc` and the literal loads (`ldr` and
+`ldrsw` of a label or `=constant`) are covered only vacuously: the encoder refuses them.
+
+`encodeOp_inverse` splits on the operation (one case per `Operation` constructor, and `add`,
+`adds`, `sub` and `subs` on their operand) and calls one of four class proofs, each an
+`inverse` theorem under the class's `Covers`:
+
+| Module | Classes |
+|---|---|
+| `AArch64Asm.Decode.Inverse.Bits` | the bit-level lemmas: fields of a word, mask tests and the decoder's dispatch, immediates, the operand decoders' inverses |
+| `AArch64Asm.Decode.Inverse.Resolve` | bytes, resolution of a word and its fixup, one lemma per instruction relocation kind (not the data relocations `ABS32`, `ABS64`, `PREL32`, `PREL64`), `normalise` under success, the shared PC-relative branch |
+| `AArch64Asm.Decode.Inverse.DataImm` | PC-relative addressing, add/subtract (`:lo12:` only in an `add` immediate without `lsl #12`), logical and move-wide immediates, bitfield, extract |
+| `AArch64Asm.Decode.Inverse.DataReg` | logical and add/subtract (shifted and extended register), with carry, conditional compare and select, 1, 2 and 3 source |
+| `AArch64Asm.Decode.Inverse.LoadStore` | single loads and stores in every addressing form (unsigned offset, with `:lo12:` at every access size and `:got_lo12:` in a 64-bit `ldr`; pre- and post-index; register offset), unscaled, pairs, `ldpsw`, `prfm` |
+| `AArch64Asm.Decode.Inverse.Branch` | branches, `cbz`/`tbz`, branch register, hints, BTI, PAC, `mrs`, `brk`, `udf` |
+| `AArch64Asm.Decode.Inverse.Main` | `encodeOp_inverse`, `encode_resolveWith_decode`, `checkInstr_resolveWith_decode` |
+
+The proofs use `simp` and `omega`, with no `bv_decide` or `native_decide`, and depend only on
+`propext`, `Classical.choice` and `Quot.sound`. `tests/A64DecodeTests.lean` and the encoding
+oracle stay as regressions.
 
 ## JSON on AArch64
 
@@ -2323,9 +2349,9 @@ builtin at 16, 32 and 64 bits, `Select.gpr` and `Select.csel` at every condition
   `sp` and `d8`–`d15` (the callee-saved halves of `v8`–`v15`, entered with random values)
   unchanged, and `sp` 16-byte aligned at the call (QEMU does not fault on a misaligned `sp`);
 * `trap`: `SIGTRAP` at its `brk #0x3e8`, the same word as GCC's `__builtin_trap()`, with the
-  registers, NZCV, `sp` and `d8`–`d15` of the signal context as at the call, and, in a forked child with the
-  default action and `RLIMIT_CORE` 0, death by `SIGTRAP` (the script also sets `ulimit -c 0`: QEMU
-  writes a core file for a fatal guest signal otherwise).
+  registers, NZCV, `sp` and `d8`–`d15` of the signal context as at the call, and, in a forked
+  child with the default action and `RLIMIT_CORE` 0, death by `SIGTRAP` (the script also sets
+  `ulimit -c 0`: QEMU writes a core file for a fatal guest signal otherwise).
 
 `run.sh` computes the cases, runs and checks the driver must report, and its tallies of runs per
 builtin and width and per select kind, condition, width and flag source (with the operands
@@ -2342,14 +2368,154 @@ in each case that are not two named values and new. With `LXA_A64_EXTRA_BIN`, ev
 link that builds the harness runs traced (`gcc -v` with `-Wa,-v` or `-Wl,-v`, which print the
 tool's version and go on): the assembler and linker it runs must be the directory's and print
 that tool's own version. Before that, each of fifteen mutants (a block broken one way: a missing
-`and` or `orr`, the wrong width, swapped operands, the inverse condition, a
-write to another register, to NZCV or to `sp`, a wrong constant, `trap` as `nop` or `udf`) must
-fail with exactly its listed classes of failure, after exactly its expected runs and checks,
-while its pristine twin passes on the same inputs,
-and a short run, a trampoline entering every block with `sp` off by 8 or with `d9` changed, a
-function table with two entries swapped, and an inventory without a directed case must each fail
-the check they target. `LXA_A64_EXTRA_BIN` reruns it with other
-binutils, as above.
+`and` or `orr`, the wrong width, swapped operands, the inverse condition, a write to another
+register, to NZCV or to `sp`, a wrong constant, `trap` as `nop` or `udf`) must fail with exactly
+its listed classes of failure, after exactly its expected runs and checks, while its pristine twin
+passes on the same inputs. A short run, a trampoline entering every block with `sp` off by 8 or
+with `d9` changed, a function table with two entries swapped, and an inventory without a directed
+case must each fail the check they target. `LXA_A64_EXTRA_BIN` reruns it with other binutils,
+as above.
+
+**The PIC and interposition harness** (`tests/A64PicHarness.lean`, `lake exe a64-pic-harness`,
+driven by `tests/aarch64/pic-harness.sh [quick|long] [SEED]`, step "AArch64: PIC and
+interposition harness"; milestone 19, step 19.9; PLAN.md, *Testing*, "PIC"). The AArch64 port of
+x86-64's `tests/pic-harness.sh`, without TLS (milestone 20). Per variant the generator writes a
+`pic` shared library `libgen.so`, accepted by the full `check`, whose own data and functions
+have every binding (global, weak), visibility (default, protected, hidden) and interposer (none,
+the executable, an earlier-loaded `libint.so`, or both). Every accessor is a `Frame.function`
+(a leaf frame for an address or a load, a frame record for a call) whose body is
+`CodeModel.dataAddr`, `dataLoad` (aligned and not), `funcAddr` or `call`. It also refers to the
+executable's data and functions, to those of `liboth.so` (a `DT_NEEDED` of `libgen.so`), to
+libc's `strlen` and `environ`, and to undefined weak names of default and hidden visibility,
+absent or defined by the executable or `liboth.so`. Their calls use the nullable sequence, so an
+absent one's call is skipped. Every name also has an absolute 8-byte word in `.data`. A C
+`main.c` is linked against the libraries `-no-pie` and `-pie` (load order `libint.so`,
+`libgen.so`, `liboth.so`), and as a PIE that `dlopen`s `libgen.so`, all three `-z lazy` (none is
+`BIND_NOW`); each runs with lazy and with eager (`LD_BIND_NOW`) binding. The generator lists its
+own symbols (`own.txt`: kind, visibility, binding, interposer, and the interposers' binding,
+`global` or `weak`, or `-` without one) and weak references (`weak.txt`); the script checks the
+lists against `gen.o` (every own symbol, undefined weak reference and weak name it has is
+listed), pins variant 0's to every combination, and computes each executable's number of checks
+from them by its own formula, which the run must report exactly.
+The checks:
+
+* every address, load and call agrees with C. A default-visibility name reaches its interposer
+  (the executable before `libint.so`) from inside the library too, and a protected or hidden one
+  reaches the library's own definition. At run time `dlsym` finds no hidden name that nothing
+  interposes (C's lookup of it must give NULL); a hidden name with an interposer is instead
+  checked to differ from the interposer C sees, with no `dlsym`. That no hidden name is
+  visible to the loader at all is the `.dynsym` check below, which covers every hidden
+  definition. The test values are 64-bit, with distinct nonzero halves and bit 31 set in the lower
+  one, and each half alone determines the value (the index in bits 0-7 and 40-47, the source
+  in bits 16-23 and 56-63), so a wrong-width, wrong-sign or wrong-offset access gives a
+  different value. Every function address an accessor returns is also called, `strlen`'s
+  included, and in the `-no-pie` executable the first function it defines for a weak
+  reference (a strong definition, which `libgen.so` reaches through its weak reference) is placed
+  at 4 GiB, so a nullable call must test all 64 bits of its pointer. The library's own
+  definition of every default-visibility name with an interposer is also called (a function) or
+  read (data) through `dlsym` on `libgen.so`'s handle, so code and data that no access reaches
+  still run and are checked;
+* no `TEXTREL` on any output;
+* every requested variant is there, with all three executables passing both runs; every
+  linked output has its ELF kind (`ET_EXEC` for `-no-pie`, `ET_DYN` with `DF_1_PIE` for `-pie`,
+  `ET_DYN` without it for `-shared`);
+* `gen.o` defines each own name with its binding, visibility and ELF type (`OBJECT` for data,
+  `FUNC` for a function), and has each undefined weak reference undefined, weak and with its
+  visibility;
+* every fixture symbol's provider is pinned: the global definitions of each C fixture are
+  exactly those the lists and the fixed externals put there. `main.c` has the own names the
+  executable interposes on, the weak names defined there, `lx_exe_data`, `lx_exe_fn` and
+  `main`. `libint.so` has the own names it interposes on and `lx_int_present`. `liboth.so` has
+  the weak names defined there, `lx_oth_data` and `lx_oth_fn`. `liblate.so` has `lx_late`.
+  `libgen.so`'s undefined `lx_` names are exactly the fixed externals and the default weak
+  references. Each definition has its binding: an interposer's is the list's (variant 0's is
+  its symbol's own, so there are weak and strong interposers), every other one global, in the
+  objects and in each linked executable's `.dynsym`. Each linked executable exports the executable's definitions (the `-no-pie` and
+  `-pie` drivers with `--export-dynamic-symbol`), so the loader sees an interposer even of a
+  protected or hidden name, which the library must not reach;
+* `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and among its own definitions exactly
+  the default and protected ones are dynamic symbols, each with that visibility and binding
+  (besides those, it exports exactly `lx_ptrs`, the accessors by their names derived from the
+  lists, the lazy-binding probe, each with its type, and the section symbols AArch64's `ld`
+  adds);
+* every lowering choice `CodeModel` makes is pinned in `gen.o`: its `.text` relocations are
+  exactly the accessors' sequences, each inside its accessor and in order, as the script
+  derives them from the lists. An indirect name (a preemptible own one, an import, a weak
+  reference, `strlen`) is reached through its GOT slot (`ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`).
+  A protected or hidden own name is reached directly: `ADR_PREL_PG_HI21`, then
+  `ADD_ABS_LO12_NC` for an address, and for a load `LDST64_ABS_LO12_NC` where the generator
+  asks for the aligned form (exactly at an even index in `own.txt`), else `ADD_ABS_LO12_NC`.
+  A call is a `bl` (`CALL26`), except to a weak reference, which uses the nullable sequence
+  through its GOT slot. Every addend is 0. A `JUMP_SLOT` or a
+  `RELATIVE` alone does not show the lowering, since `ld` makes one for a GOT-loaded function
+  and fills a GOT slot of a hidden name too. `gen.o`'s `.data` relocations are exactly
+  `lx_ptrs`' `ABS64` words, in order, with addend 0;
+* every instruction in `gen.o`'s `.text` is pinned (its `objdump` disassembly, with branch and
+  page targets and the move-wide immediates abstracted): exactly the own functions and the
+  accessors, each exactly its sequence, in the register the generator gives its target, with
+  every operand 64-bit and the nullable call's `cbz x16` skipping just its `blr`;
+* all of `gen.o` against the script's own model of it, rebuilt from the lists:
+  * the exact set of sections, in order, with every header field but the file offsets: type,
+    flags, entry size, link and info (a relocation section's by section name; `.symtab`'s is
+    its count of local symbols), alignment (`.data` 8, so the scaled `:lo12:` loads stay valid
+    whatever the link puts before it), address 0, and `.bss` and `.note.GNU-stack` empty;
+  * every word of `.text` (`objcopy -O binary`; each function's words in generation order,
+    tiling the section, with the move-wide immediates of every own function's value and the
+    registers of every `adrp`, `add` and `ldr`, the relocated fields being 0 in the object);
+    the bytes of `.data` (each own data symbol's initial value, then `lx_ptrs`' zero words) and
+    of `.rodata` (the `strlen` test string);
+  * every symbol's whole symbol-table entry (section, value, size, type, binding and
+    visibility), the local mapping and section symbols included;
+  * every relocation section, entry by entry: `.rela.text` at exactly the model's relocated
+    words (each `adrp` and the word after it, each `bl`), `.rela.data` at exactly `lx_ptrs`'
+    entries, and `.rela.eh_frame` exactly one `R_AARCH64_PREL32` per FDE, at its `pc_begin`,
+    against `.text` plus its function's offset (`.text` and `.data` both have address 0 in
+    the object, so the decoded ranges alone would not show the section);
+  * the CIE and one FDE per function, covering exactly it (`readelf --debug-dump=frames`). A
+    leaf function's FDE has no CFA instructions (padding aside); a frame-record function's has
+    the rules for its `stp` and its `ldp`.
+
+  The disassembly runs with `--disassemble-zeroes`, so a run of zero words is not elided;
+* a hidden undefined weak reference is neither a dynamic symbol nor relocated
+  against (`ld` resolves it to 0), and a default one is a dynamic undefined weak symbol with a
+  `GLOB_DAT`;
+* `libgen.so`'s dynamic relocations. Its GOT and PLT inventory is exact: for every symbol the
+  number of `GLOB_DAT` and `JUMP_SLOT` relocations naming it (and no `COPY`) is one GOT slot per
+  name with an address or load accessor and one PLT slot per name called with `bl`, and also a
+  `JUMP_SLOT` for a default weak function exactly when `liboth.so` provides it (GNU `ld` adds one
+  for a function another shared library defines, though it is called only through its GOT slot:
+  2.42, 2.45.1 and 2.46 alike). The only latitude is at most one of each for the toolchain's crt
+  names. So GOT and PLT
+  relocations are exactly for the preemptible own names: each has a `GLOB_DAT` (its address
+  accessors), each function also a `JUMP_SLOT` (the generated `bl`), and no other own name has
+  either; every import with an address or load accessor has a `GLOB_DAT`, and the external
+  functions the library calls a `JUMP_SLOT`. Each preemptible name also has a symbolic `ABS64`
+  (its word), but that is not exclusive: a protected name's word stays a symbolic `ABS64` too,
+  which the loader binds locally. No dynamic relocation names a hidden symbol: a defined hidden
+  one's word becomes a symbol-less `R_AARCH64_RELATIVE`, and only an undefined hidden weak one's
+  word is resolved to 0 by `ld`, with no relocation. These words are checked entry by entry, at
+  their place in `lx_ptrs` (in the generator's order, which the script derives from the lists):
+  a symbolic `ABS64` against that entry's name for a preemptible own name, an import and a
+  default weak reference, a `RELATIVE` to the symbol's address for a hidden own one, either for
+  a protected one, nothing for a hidden weak reference, and no other relocation in the table;
+* lazy binding: in the `dlopen` build a probe sees a library `dlopen`ed `RTLD_GLOBAL` before
+  its PLT slot's first call (2), and the eager run does not (1); `libgen.so` is not `BIND_NOW`;
+* an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
+  a protected function (each probe present exactly when there is such a symbol, and checked to
+  refer to it): linked `-no-pie`, `ld` refuses it with exactly "copy relocation against
+  non-copyable protected symbol" and that symbol's name (not only its "copy reloc against
+  protected ... is dangerous" warning; 2.42, 2.45.1 and 2.46 alike, step 19.0's probes, so a change
+  fails loudly); linked `-pie`, GCC's code reaches both through the GOT, and the accesses agree
+  (the program prints a marker naming the symbol only then).
+
+Variant 0 has every combination; quick mode adds 5 random variants, long mode 60. Every program
+runs under `${LXA_EXEC:-}`, bounded by `timeout` (`LXA_PIC_TIMEOUT`, 120 seconds by default).
+`LXA_A64_EXTRA_BIN` reruns the harness with each directory first on PATH and given to
+`gcc -B`, as for the link oracle. Nothing is skipped under QEMU. Tested only. The lowering
+theorems cover the emitted sequences for names bound to ordinary definitions, but not
+`strlen`, which glibc defines as an `STT_GNU_IFUNC`: `call_correct` excludes IFUNC
+definitions (an IFUNC's symbol value is its resolver, not its callable address), so the
+harness's `strlen` call and address are tested only.
 
 ## Frames on AArch64
 
@@ -2633,7 +2799,8 @@ body area is just owned (`frameInv_eq`).
   stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
   slot filled in the frame's rest. The caller's unwind cells hold throughout the call;
 * `CallCorrectAligned`: `call_correct` (`AArch64Asm.Link.Lowering`) for aligned runs, through
-  an `AlignedVeneer`;
+  an `AlignedVeneer`. Proved (milestone 19): `call_correct_aligned`, from the stronger
+  `callSeq_always` that `CallRule` uses, both in `AArch64Asm.Link.Aligned`;
 * `StartContract s o`: from a state with `sp` aligned, the save operand evaluating to
   `E − G` and the CFA operand to `E` (`G = s.gpSize`; a frame's operands do,
   `FrameInvS.vaStart_operands`, raw ones must), and the `va_list`'s 32 bytes owned, 8-aligned
@@ -2881,12 +3048,9 @@ it. In outline:
   tested property, with no proof planned;
 * a model of the relocations `as` generates for metadata (`.eh_frame` from the CFI directives),
   which the link check's guarantee does not cover (not assigned);
-* the encoder's inverse theorem, and the building blocks: block copy and set, jump tables,
+* the building blocks: block copy and set, jump tables,
   the constant pool, the integer builtins, `csel`-based select (milestone 19; floating point in
   18);
-* the PIC and interposition harnesses: the two-library interposition test and its
-  hidden-visibility counterpart (milestone 19; the link oracle already links shared libraries
-  and interposes their globals from an executable);
 * atomics and thread-local storage, with the TLS relocation kinds, their link-model slots and
   the TLS lowering (20);
 * stack-clash probes, the dynamic stack and `alloca`, BTI, PAC-ret (with

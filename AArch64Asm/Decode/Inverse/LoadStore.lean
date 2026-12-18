@@ -53,13 +53,7 @@ open AArch64Asm.Decode
 open VerifiedAsm
 open VerifiedAsm.Encode (Fragment withGot)
 
-/-! ## Helpers
-
-General lemmas, candidates for `Bits.lean` (step 19.22 consolidates). -/
-
-/-- `xregNum` is injective (`xreg` inverts it). -/
-theorem xregNum_inj {r r' : XReg} (h : xregNum r = xregNum r') : r = r' := by
-  rw [← xreg_xregNum r, h, xreg_xregNum]
+/-! ## Helpers -/
 
 /-- The transferred register the encoder's writeback check sees (`some r`, or `none` for the zero
 register) and the `Rt` field it writes. -/
@@ -134,13 +128,6 @@ theorem sBitOf_bind {size : Nat} {amount : MemExtendAmount} {e : EncodeError}
   unfold sBitOf; split
   · rfl
   · split <;> rfl
-
-/-- A check under a condition (`if c then require b e`, then the rest): `b` holds if `c` does,
-and the rest succeeds. -/
-theorem ite_require_bind_ok {α} {c : Prop} [Decidable c] {b : Bool} {e : EncodeError}
-    {k : Except EncodeError α} {r : α} :
-    (if c then (require b e >>= fun _ => k) else k) = .ok r ↔ (c → b = true) ∧ k = .ok r := by
-  by_cases hc : c <;> simp [hc, require_bind_ok]
 
 /-! ## The encoders, for any descriptor -/
 
