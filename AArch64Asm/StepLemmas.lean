@@ -61,8 +61,10 @@ theorem setXReg_comm (regs : Reg64s) {r r' : XReg} (v v' : BitVec 64) (h : r ≠
     (regs.setXReg r v).setXReg r' v' = (regs.setXReg r' v').setXReg r v := by
   cases r <;> cases r' <;> first | exact absurd rfl h | rfl
 
-/-- `sp` is 16-byte aligned, as AArch64 requires of every access through `sp` (Kraken's
-`checkSPAlignment`) and AAPCS64 at every instruction boundary. -/
+/-- `sp` is 16-byte aligned. AArch64 requires it of every access through `sp` (Kraken's
+`checkSPAlignment`), and AAPCS64 at public interfaces and whenever memory is accessed through
+`sp`, not at every instruction. Requiring it at every instruction boundary of a run is
+`alignedStep`'s restriction (`AArch64Asm.Frame.Spec`), stronger than the ABI's rule. -/
 abbrev SpAligned (s : MachineData) : Prop := s.regs.SP.toBitVec.toNat % 16 = 0
 
 /-! ## Operand reads and writes at a symbolic register

@@ -27,6 +27,10 @@ over the plain machine and used in frame bodies:
   directives keep `sp` (at every `pc`: off the program's directives a step changes nothing).
 * `eventually_aligned`: a run of `step1` of such a program, from a state whose `sp` is aligned, is
   an aligned run (`alignedStep`) that ends with `sp` unchanged.
+* the local lifts, in a unit that writes `sp` elsewhere (a prologue): `alignedStep_of_keepsSp_at`
+  (one step at directives that keep `sp`), `eventually_aligned_guarded` (a run whose steps are
+  from states satisfying a guard or invariant `G` that implies it, `G` kept in the aligned run)
+  and `gstepUntil_aligned` (the guarded runs until a stop, for the call sequences).
 * `Verified.toAligned`: a `Verified` fragment over `machine` whose program keeps `sp` is one over
   `alignedMachine`, with `SpAligned` added to its precondition and `sp` unchanged added to its
   postcondition.
@@ -344,14 +348,30 @@ theorem labels_spFreeExec (e : Executable) : (spFreeExec e).labels = e.labels :=
 theorem withResolver_spFreeExec (e : Executable) (R : SymbolResolver) :
     Executable.withResolver (spFreeExec e) R = spFreeExec (Executable.withResolver e R) := rfl
 
+/-- **One step keeps `sp`** at a state whose directives (those at its `pc`) keep `sp`: the
+local form, for a unit that writes `sp` elsewhere. -/
+theorem step1_keepsSp_at {e : Executable} {st : MachineState}
+    (he : ∀ c ∈ e.directivesAtAddress st.pc, Directive.keepsSp c.directive = true)
+    {P : MachineState → Prop} (h : step1 e st P) :
+    step1 e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
+  @Directives.interp_keepsSp e.labels e.resolver (e.directivesAtAddress st.pc) he
+    st.data st.pc (fun pc s => .done ⟨s, pc⟩) st.data.regs.SP (fun _ _ hs => KeepsSp.done hs) P h
+
 /-- **One step keeps `sp`** at every state, if every directive at every address does (off the
 program's directives the step changes nothing). -/
 theorem step1_keepsSp {e : Executable}
     (he : ∀ pc, ∀ c ∈ e.directivesAtAddress pc, Directive.keepsSp c.directive = true)
     (st : MachineState) {P : MachineState → Prop} (h : step1 e st P) :
     step1 e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
-  @Directives.interp_keepsSp e.labels e.resolver (e.directivesAtAddress st.pc) (he st.pc)
-    st.data st.pc (fun pc s => .done ⟨s, pc⟩) st.data.regs.SP (fun _ _ hs => KeepsSp.done hs) P h
+  step1_keepsSp_at (he st.pc) h
+
+/-- **A step at directives that keep `sp`, from an aligned state, is an aligned step** that
+keeps `sp`. -/
+theorem alignedStep_of_keepsSp_at {e : Executable} {st : MachineState}
+    (he : ∀ c ∈ e.directivesAtAddress st.pc, Directive.keepsSp c.directive = true)
+    (ha : SpAligned st.data) {P : MachineState → Prop} (h : step1 e st P) :
+    alignedStep e st (fun st' => P st' ∧ st'.data.regs.SP = st.data.regs.SP) :=
+  ⟨ha, step1_keepsSp_at he h⟩
 
 /-- **A step of `spFreeExec e` is one of `e` that keeps `sp`**, at every state. -/
 theorem step1_spFree {e : Executable} (st : MachineState) {P : MachineState → Prop}
@@ -392,6 +412,46 @@ theorem eventually_aligned {e e' : Executable}
     intro hs
     exact .step s _ ⟨by simpa only [SpAligned, hs] using hv, he s mid hstep⟩
       fun st ⟨hm, hsp⟩ => ih st hm (hsp.trans hs)
+
+/-- **A guarded run is aligned where its code keeps `sp`** (the local lift, in the unit itself):
+a run of `step1 e` each of whose steps is taken from a state satisfying `G` (a call guard, the
+avoidance of a stop, an `Always` invariant), where `G` implies that the directives at the state's
+`pc` keep `sp`, from an aligned state, is an aligned run of the same `e` whose steps still satisfy
+`G`, ending with `sp` unchanged. `e` may write `sp` at other addresses (a prologue). -/
+theorem eventually_aligned_guarded {e : Executable} (G : MachineState → Prop)
+    (hloc : ∀ st, G st → ∀ c ∈ e.directivesAtAddress st.pc, Directive.keepsSp c.directive = true)
+    {post : MachineState → Prop} {init : MachineState}
+    (h : Eventually (fun st P => G st ∧ step1 e st P) post init) (ha : SpAligned init.data) :
+    Eventually (fun st P => G st ∧ alignedStep e st P)
+      (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init := by
+  suffices ∀ v, v.toBitVec.toNat % 16 = 0 → init.data.regs.SP = v →
+      Eventually (fun st P => G st ∧ alignedStep e st P)
+        (fun st => post st ∧ st.data.regs.SP = v) init from
+    this _ ha rfl
+  intro v hv
+  clear ha
+  induction h with
+  | done s hp => exact fun hs => .done s ⟨hp, hs⟩
+  | step s mid hstep _ ih =>
+    intro hs
+    exact .step s _ ⟨hstep.1, alignedStep_of_keepsSp_at (hloc s hstep.1)
+      (by simpa only [SpAligned, hs] using hv) hstep.2⟩
+      fun st ⟨hm, hsp⟩ => ih st hm (hsp.trans hs)
+
+/-- **The guarded runs until `stop`** (`gstepUntil`) of `machine` are those of `alignedMachine`,
+from an aligned state, where every state that is not `stop` is at directives that keep `sp`. -/
+theorem gstepUntil_aligned {e : Executable} {A : MachineData → Prop}
+    {stop : MachineState → Prop}
+    (hloc : ∀ st, ¬ stop st → ∀ c ∈ e.directivesAtAddress st.pc,
+      Directive.keepsSp c.directive = true)
+    {post : MachineState → Prop} {init : MachineState}
+    (h : Eventually (gstepUntil machine A e stop) post init) (ha : SpAligned init.data) :
+    Eventually (gstepUntil alignedMachine A e stop)
+      (fun st => post st ∧ st.data.regs.SP = init.data.regs.SP) init :=
+  Eventually.mono_trans (fun _ _ h => ⟨h.1.1, h.1.2, h.2⟩)
+    (eventually_aligned_guarded (fun st => ¬ stop st ∧ CallGuard machine A e st)
+      (fun st h => hloc st h.1)
+      (Eventually.mono_trans (fun _ _ h => ⟨⟨h.1, h.2.1⟩, h.2.2⟩) h) ha)
 
 /-- **A verified fragment that keeps `sp` runs aligned**: from an aligned state (`SpAligned` is
 added to the precondition) its runs are aligned runs, ending with `sp` unchanged (added to the

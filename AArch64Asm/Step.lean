@@ -30,7 +30,9 @@ chain with `refine Step.add_imm hk ?_`.
 **The forms** (the integer forms the milestone 19 blocks and the frame proofs use):
 * data processing: `add`/`sub` with an immediate (either shift) or an extended or shifted
   register, `orr`/`and` with an immediate or a shifted register, `movz`/`movk`/`movn`, `clz`,
-  `rbit`, `rev`, `rev16`, `csel`;
+  `rbit`, `rev`, `rev16`, `csel`; `subs` and `cmp` (immediate and shifted register) with the
+  flags they set (`subs_c`: the carry is the unsigned `b ≤ a` that `b.hs` tests); `ubfm` and
+  its `lsl` alias (`evalUBFM_lsl`);
 * loads and stores at 1, 2, 4 and 8 bytes, with an immediate offset (`ldr`, `str` and the
   B/H forms) or unscaled (`ldur`, `stur` and the B/H forms), through any base, `sp` included;
   `ldrsw` with a register offset; `ldp`/`stp` with an offset, pre- or post-index;
@@ -141,6 +143,69 @@ theorem ofInt_signed (x : BitVec 64) : Int64.ofInt x.signed = Int64.ofBitVec x :
     v.apply_mem_extend ⟨.UXTX, a⟩ = (v.toNat : Int) * 2 ^ (match a with
       | .E0 => 0 | .E1 => 1 | .E2 => 2 | .E3 => 3) := by
   cases a <;> simp [BitVec.apply_mem_extend, BitVec.unsigned, Int.shiftLeft_eq]
+
+/-- Kraken's carry after `subs` (`cmp`) is "no borrow": the unsigned `b ≤ a`, the condition
+`hs` (`cs`) tests. -/
+theorem subs_c {n : Nat} (a b : BitVec n) :
+    (StatusFlags.subs (a - b) a b).c = decide (b.toNat ≤ a.toNat) := by
+  simp only [StatusFlags.subs, StatusFlags.from_result, BitVec.unsigned, BitVec.toNat_sub]
+  have := a.isLt; have := b.isLt
+  by_cases hab : b.toNat ≤ a.toNat
+  · have : (2 ^ n - b.toNat + a.toNat) % 2 ^ n = a.toNat - b.toNat := by
+      rw [show 2 ^ n - b.toNat + a.toNat = (a.toNat - b.toNat) + 2 ^ n by omega, Nat.add_mod_right,
+        Nat.mod_eq_of_lt (by omega)]
+    simp [this, hab]; omega
+  · have : (2 ^ n - b.toNat + a.toNat) % 2 ^ n = 2 ^ n - b.toNat + a.toNat :=
+      Nat.mod_eq_of_lt (by omega)
+    simp [this, hab]; omega
+
+/-- Kraken's zero flag after `subs` (`cmp`): the operands are equal. -/
+theorem subs_z {n : Nat} (a b : BitVec n) :
+    (StatusFlags.subs (a - b) a b).z = decide (a = b) := by
+  simp only [StatusFlags.subs, StatusFlags.from_result]
+  by_cases h : a = b
+  · simp [h]
+  · have : a - b ≠ 0#n := fun h' => h (by
+      have := congrArg (· + b) h'
+      simpa [BitVec.sub_add_cancel] using this)
+    simp [h, this]
+
+/-- `b.hs` after `cmp a, b`: taken exactly when `b ≤ a` unsigned. -/
+@[simp] theorem cs_subs {n : Nat} (a b : BitVec n) :
+    CondCode.CS.interp (StatusFlags.subs (a - b) a b) = decide (b.toNat ≤ a.toNat) := by
+  simp only [CondCode.interp, subs_c]
+
+/-- `b.lo` after `cmp a, b`: taken exactly when `a < b` unsigned. -/
+@[simp] theorem cc_subs {n : Nat} (a b : BitVec n) :
+    CondCode.CC.interp (StatusFlags.subs (a - b) a b) = decide (a.toNat < b.toNat) := by
+  simp only [CondCode.interp, subs_c]; by_cases h : b.toNat ≤ a.toNat <;> simp [h] <;> omega
+
+/-- `(v.take len).zeroExtend m <<< n` is `v <<< n` when `len + n = m`: the bits `take` drops are
+shifted out. -/
+theorem take_setWidth_shiftLeft {m : Nat} (v : BitVec m) (n len : Nat) (h : len + n = m) :
+    (v.take len).zeroExtend m <<< n = v <<< n := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.take, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_extractLsb', BitVec.truncate_eq_setWidth]
+  by_cases h1 : i < n
+  · simp [h1, hi]
+  · have h2 : i - n < m := by omega
+    have h3 : i - n < len := by omega
+    simp [h1, hi, h2, h3]
+
+/-- **`lsl` by an immediate** is Kraken's `UBFM` with the alias's fields (`immr = (w - n) % w`,
+`imms = w - 1 - n`, as Kraken's parser writes it): the left shift. -/
+theorem evalUBFM_lsl (w : RegWidth) (v : BitVec w.bits) (n : Nat) (h : n < w.bits) :
+    evalUBFM (w := w) v ((w.bits - n) % w.bits) (w.bits - 1 - n) = v <<< n := by
+  rcases Nat.eq_zero_or_pos n with rfl | hn
+  · cases w <;> simp [evalUBFM, BitVec.take]
+  · have h1 : (w.bits - n) % w.bits = w.bits - n := Nat.mod_eq_of_lt (by omega)
+    have h2 : (w.bits - 1 - n) % w.bits = w.bits - 1 - n := Nat.mod_eq_of_lt (by omega)
+    have h3 : ¬ (w.bits - 1 - n ≥ w.bits - n) := by omega
+    simp only [evalUBFM, h1, h2, h3, ↓reduceIte]
+    rw [show w.bits - (w.bits - n) = n by omega]
+    exact take_setWidth_shiftLeft v n _ (by omega)
 
 /-! ## The semantics of each form -/
 
@@ -377,6 +442,52 @@ theorem csel (dst src₁ src₂ : RegOrZr w) (cc : CondCode) :
     (@Directive.interp L R (.instr ⟨w, .CSEL dst src₁ src₂ cc⟩) s q next jmp).All P =
       (next { s with regs := (s.regs.setRegOrZr dst (if cc.interp s.status then
         s.regs.getRegOrZr src₁ else s.regs.getRegOrZr src₂)) }).All P := rfl
+
+/-- `subs` with an immediate: the difference, and the flags from it (`subs_c`, `subs_z`). With
+`dst` `xzr` it is `cmp` (`cmp_imm`). -/
+theorem subs_imm (dst : RegOrZr w) (src : RegOrSp w) (c : Int64) (sh : ImmShift) :
+    (@Directive.interp L R (.instr ⟨w, .SUBS_e dst src (.imm ⟨.int64 c, sh⟩)⟩) s q next jmp).All P =
+      (next { s with
+        regs := s.regs.setRegOrZr dst (s.regs.getRegOrSp src - immValue w c sh),
+        status := (StatusFlags.subs (s.regs.getRegOrSp src - immValue w c sh)
+          (s.regs.getRegOrSp src) (immValue w c sh)) }).All P := by
+  cases sh <;> rfl
+
+/-- `subs` with a shifted register (`cmp_reg` with `dst` `xzr`). -/
+theorem subs_reg (dst src : RegOrZr w) (e : ShiftRegExpr w) :
+    (@Directive.interp L R (.instr ⟨w, .SUBS_s dst src e⟩) s q next jmp).All P =
+      (next { s with
+        regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src - e.interp s.regs q),
+        status := (StatusFlags.subs (s.regs.getRegOrZr src - e.interp s.regs q)
+          (s.regs.getRegOrZr src) (e.interp s.regs q)) }).All P := rfl
+
+/-- **`cmp` with an immediate** (`subs` to `xzr`): only the flags change. -/
+theorem cmp_imm (src : RegOrSp w) (c : Int64) (sh : ImmShift) :
+    (@Directive.interp L R (.instr ⟨w, .SUBS_e (.low .XZR w) src (.imm ⟨.int64 c, sh⟩)⟩)
+        s q next jmp).All P =
+      (next { s with status := (StatusFlags.subs (s.regs.getRegOrSp src - immValue w c sh)
+        (s.regs.getRegOrSp src) (immValue w c sh)) }).All P := by
+  rw [subs_imm, setRegOrZr_low_xzr]
+
+/-- **`cmp` with a shifted register** (`subs` to `xzr`). -/
+theorem cmp_reg (src : RegOrZr w) (e : ShiftRegExpr w) :
+    (@Directive.interp L R (.instr ⟨w, .SUBS_s (.low .XZR w) src e⟩) s q next jmp).All P =
+      (next { s with status := (StatusFlags.subs (s.regs.getRegOrZr src - e.interp s.regs q)
+        (s.regs.getRegOrZr src) (e.interp s.regs q)) }).All P := by
+  rw [subs_reg, setRegOrZr_low_xzr]
+
+/-- `ubfm` (Kraken's `evalUBFM`). -/
+theorem ubfm (dst src : RegOrZr w) (immr imms : Nat) :
+    (@Directive.interp L R (.instr ⟨w, .UBFM dst src immr imms⟩) s q next jmp).All P =
+      (next { s with regs := (s.regs.setRegOrZr dst
+        (evalUBFM (s.regs.getRegOrZr src) immr imms)) }).All P := rfl
+
+/-- **`lsl` by an immediate `n`** (the `ubfm` alias, `evalUBFM_lsl`). -/
+theorem lsl_imm (dst src : RegOrZr w) (n : Nat) (h : n < w.bits) :
+    (@Directive.interp L R (.instr ⟨w, .UBFM dst src ((w.bits - n) % w.bits) (w.bits - 1 - n)⟩)
+        s q next jmp).All P =
+      (next { s with regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src <<< n) }).All P := by
+  rw [ubfm, evalUBFM_lsl w _ n h]
 
 end
 
@@ -791,6 +902,55 @@ theorem csel {dst src₁ src₂ : RegOrZr w} {cc : CondCode}
       s.regs.getRegOrZr src₁ else s.regs.getRegOrZr src₂)) }, p.toExecutable.addrOf (k + 1)⟩) :
     Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
   next hk (fun _ _ _ => Interp.csel ..) h
+
+theorem subs_imm {dst : RegOrZr w} {src : RegOrSp w} {c : Int64} {sh : ImmShift}
+    (hk : p[k]? = some (.instr ⟨w, .SUBS_e dst src (.imm ⟨.int64 c, sh⟩)⟩))
+    (h : Run R p post ⟨{ s with
+      regs := s.regs.setRegOrZr dst (s.regs.getRegOrSp src - immValue w c sh),
+      status := (StatusFlags.subs (s.regs.getRegOrSp src - immValue w c sh)
+        (s.regs.getRegOrSp src) (immValue w c sh)) }, p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  next hk (fun _ _ _ => Interp.subs_imm ..) h
+
+theorem subs_reg {dst src : RegOrZr w} {e : ShiftRegExpr w}
+    (hk : p[k]? = some (.instr ⟨w, .SUBS_s dst src e⟩))
+    (h : Run R p post ⟨{ s with
+      regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src - e.interp s.regs (range p k)),
+      status := (StatusFlags.subs (s.regs.getRegOrZr src - e.interp s.regs (range p k))
+        (s.regs.getRegOrZr src) (e.interp s.regs (range p k))) },
+      p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  next hk (fun _ _ _ => Interp.subs_reg ..) h
+
+theorem cmp_imm {src : RegOrSp w} {c : Int64} {sh : ImmShift}
+    (hk : p[k]? = some (.instr ⟨w, .SUBS_e (.low .XZR w) src (.imm ⟨.int64 c, sh⟩)⟩))
+    (h : Run R p post ⟨{ s with status := (StatusFlags.subs
+      (s.regs.getRegOrSp src - immValue w c sh) (s.regs.getRegOrSp src) (immValue w c sh)) },
+      p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  next hk (fun _ _ _ => Interp.cmp_imm ..) h
+
+theorem cmp_reg {src : RegOrZr w} {e : ShiftRegExpr w}
+    (hk : p[k]? = some (.instr ⟨w, .SUBS_s (.low .XZR w) src e⟩))
+    (h : Run R p post ⟨{ s with status := (StatusFlags.subs
+      (s.regs.getRegOrZr src - e.interp s.regs (range p k)) (s.regs.getRegOrZr src)
+      (e.interp s.regs (range p k))) }, p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  next hk (fun _ _ _ => Interp.cmp_reg ..) h
+
+theorem ubfm {dst src : RegOrZr w} {immr imms : Nat}
+    (hk : p[k]? = some (.instr ⟨w, .UBFM dst src immr imms⟩))
+    (h : Run R p post ⟨{ s with regs := (s.regs.setRegOrZr dst
+      (evalUBFM (s.regs.getRegOrZr src) immr imms)) }, p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  next hk (fun _ _ _ => Interp.ubfm ..) h
+
+theorem lsl_imm {dst src : RegOrZr w} {n : Nat} (hn : n < w.bits)
+    (hk : p[k]? = some (.instr ⟨w, .UBFM dst src ((w.bits - n) % w.bits) (w.bits - 1 - n)⟩))
+    (h : Run R p post ⟨{ s with regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src <<< n) },
+      p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  next hk (fun _ _ _ => Interp.lsl_imm _ _ _ hn) h
 
 end
 

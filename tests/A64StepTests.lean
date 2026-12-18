@@ -16,12 +16,16 @@ states, and the result must be the lemma's conclusion, computed from the formula
 states: registers of both widths, `sp` and `xzr` operands, every shift and extension, the three
 indexings of `ldp`/`stp`, bases in a general register and in `sp`, and both outcomes of every
 conditional branch. Loads read memory filled with random bytes around the base; their lemmas'
-bytes `bs` are read from it (`Mem.loadBytes`). A `brk` must fault.
+bytes `bs` are read from it (`Mem.loadBytes`). A `brk` must raise Kraken's breakpoint with its
+immediate. The `Step.*` theorems themselves are also applied to concrete programs (`progA_run`,
+`progB_run`), their premises discharged, so that a lemma with an unsatisfiable premise or a wrong
+conclusion does not build.
 
 `AArch64Asm.Aligned`'s syntactic check is tested in the same way: random instructions, among them
 every kind that may write `sp`; each whose check says it does not write `sp` (`writesSp` false)
-must leave `sp` unchanged, and the `sp` writers in the pool must change it in some run (a positive
-control for the test itself).
+must leave `sp` unchanged (and most must execute); one fixed control of each kind it flags (the
+`add`/`sub`/`and`/`orr`/`eor` destinations and every load and store with `sp` writeback, pre and
+post) must execute and change `sp`.
 -/
 
 namespace A64StepTests
@@ -151,7 +155,20 @@ def addSub : G (List String) := do
     ({ s with regs := s.regs.setRegOrSp dst (s.regs.getRegOrSp src + ev) }, fall e)
   let fse := check "sub (extended register)" ⟨w, .SUB_e dst src (.ext ext)⟩ s fun e =>
     ({ s with regs := s.regs.setRegOrSp dst (s.regs.getRegOrSp src - ev) }, fall e)
-  return fa ++ fs ++ fae ++ fse
+  let zd ← randZr w
+  let a := s.regs.getRegOrSp src
+  let b := immValue w c sh
+  let fsub := check "subs (immediate)" ⟨w, .SUBS_e zd src (.imm ⟨.int64 c, sh⟩)⟩ s fun e =>
+    ({ s with regs := s.regs.setRegOrZr zd (a - b), status := StatusFlags.subs (a - b) a b },
+      fall e)
+  let fcmp := check "cmp (immediate)" ⟨w, .SUBS_e (.low .XZR w) src (.imm ⟨.int64 c, sh⟩)⟩ s
+    fun e => ({ s with status := StatusFlags.subs (a - b) a b }, fall e)
+  -- `subs_c` and `subs_z`: the carry is the unsigned `≥`, zero is equality.
+  let fc := if (StatusFlags.subs (a - b) a b).c == decide (b.toNat ≤ a.toNat) then []
+    else ["subs_c: the carry differs"]
+  let fz := if (StatusFlags.subs (a - b) a b).z == decide (a = b) then []
+    else ["subs_z: the zero flag differs"]
+  return fa ++ fs ++ fae ++ fse ++ fsub ++ fcmp ++ fc ++ fz
 
 def shifted : G (List String) := do
   let w ← randW
@@ -169,7 +186,16 @@ def shifted : G (List String) := do
     ({ s with regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src &&& v e) }, fall e)
   let f4 := check "orr (shifted register)" ⟨w, .ORR_s dst src sr⟩ s fun e =>
     ({ s with regs := s.regs.setRegOrZr dst (s.regs.getRegOrZr src ||| v e) }, fall e)
-  return f1 ++ f2 ++ f3 ++ f4
+  let a := s.regs.getRegOrZr src
+  let f5 := check "subs (shifted register)" ⟨w, .SUBS_s dst src sr⟩ s fun e =>
+    ({ s with regs := s.regs.setRegOrZr dst (a - v e),
+              status := StatusFlags.subs (a - v e) a (v e) }, fall e)
+  let f6 := check "cmp (shifted register)" ⟨w, .SUBS_s (.low .XZR w) src sr⟩ s fun e =>
+    ({ s with status := StatusFlags.subs (a - v e) a (v e) }, fall e)
+  let n ← below w.bits
+  let f7 := check "lsl (immediate)" ⟨w, .UBFM dst src ((w.bits - n) % w.bits) (w.bits - 1 - n)⟩ s
+    fun e => ({ s with regs := s.regs.setRegOrZr dst (a <<< n) }, fall e)
+  return f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7
 
 def logicalImm : G (List String) := do
   let w ← randW
@@ -328,10 +354,14 @@ def branches : G (List String) := do
   let f4 := check "cbnz" ⟨w, .CBNZ r (.int64 off)⟩ s fun e =>
     (s, if s.regs.getRegOrZr r ≠ 0 then tgt e else fall e)
   let f5 := check "br" ⟨.W64, .BR rr⟩ s fun _ => (s, Int64.ofBitVec (s.regs.getRegOrZr rr))
-  let e := Program.fakeLayout [.instr ⟨.W64, .BRK 1⟩]
-  let f6 := match (Executable.step e ⟨s, e.startAddr⟩ .done).run 0 with
-    | .ok _ => ["brk: the step completed"]
-    | .error _ => []
+  let imm ← below 65536
+  let e := Program.fakeLayout [.instr ⟨.W64, .BRK imm⟩]
+  -- The step's effect: the execute access, then the breakpoint with its immediate.
+  let f6 := match Executable.step e ⟨s, e.startAddr⟩ .done with
+    | .require_exec_access _ k => match k () with
+      | .breakpoint i => if i == BitVec.ofNat 16 imm then [] else [s!"brk #{imm}: immediate {i}"]
+      | _ => [s!"brk #{imm}: not a breakpoint"]
+    | _ => [s!"brk #{imm}: not an execute access then a breakpoint"]
   return f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6
 
 /-! ## `writesSp` -/
@@ -344,7 +374,8 @@ def randOp : G Instr := do
   let c : Int64 := .ofInt (((← below 12 : Nat) : Int) * 16 - 96)
   let m : AddrExpr := ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩
   let k : Int64 := .ofNat ((← below 8) * 16)
-  match ← below 12 with
+  match ← below 13 with
+  | 12 => return ⟨w, .EOR_i (← randSp w) (← randZr w) (.int64 k)⟩
   | 0 => return ⟨w, .ADD_e (← randSp w) (← randSp w) (.imm ⟨.int64 k, .S0⟩)⟩
   | 1 => return ⟨w, .SUB_e (← randSp w) (← randSp w) (.imm ⟨.int64 k, .S0⟩)⟩
   | 2 => return ⟨w, .AND_i (← randSp w) (← randZr w) (.int64 (-16))⟩
@@ -359,8 +390,8 @@ def randOp : G Instr := do
   | _ => return ⟨w, .ADD_s (← randZr w) (← randZr w) ⟨← randZr w, 0, .LSL⟩⟩
 
 /-- Every instruction `writesSp` clears leaves `sp` alone; returns the failures and whether an
-`sp` writer changed `sp`. -/
-def keepsSpCase : G (List String × Bool) := do
+`sp` writer changed `sp`, and whether the instruction executed. -/
+def keepsSpCase : G (List String × Bool × Bool) := do
   let op ← randOp
   let base ← randBase
   let b ← randBaseReg
@@ -370,12 +401,52 @@ def keepsSpCase : G (List String × Bool) := do
   let s := { s with regs := { s.regs with SP := base } }
   let e := Program.fakeLayout [.instr op]
   match (Executable.step e ⟨s, e.startAddr⟩ .done).run (hash s.regs) with
-  | .error _ => return ([], false)
+  | .error _ => return ([], false, false)
   | .ok st =>
     let changed := st.data.regs.SP != s.regs.SP
-    if Operation.writesSp op.operation then return ([], changed)
-    else if changed then return ([s!"writesSp: {reprStr op} changed sp but is not flagged"], false)
-    else return ([], false)
+    if Operation.writesSp op.operation then return ([], changed, true)
+    else if changed then
+      return ([s!"writesSp: {reprStr op} changed sp but is not flagged"], false, true)
+    else return ([], false, true)
+
+/-- **The `sp` writers, one per kind `writesSp` flags**, each from a state where it executes
+(`sp` aligned and pointing into filled memory) and changes `sp`: the destination forms to `sp`
+and every load and store kind with `sp` writeback, pre- and post-indexed. -/
+def spControls : List (String × Instr) :=
+  let sp64 : RegOrSp .W64 := .low .SP .W64
+  let x (r : XReg) (w : RegWidth) : RegOrZr w := .low (.reg r) w
+  let pre : AddrExpr := ⟨sp64, .imm ⟨.int64 (-16), some .Pre⟩⟩
+  let post : AddrExpr := ⟨sp64, .imm ⟨.int64 16, some .Post⟩⟩
+  [("add sp", ⟨.W64, .ADD_e sp64 sp64 (.imm ⟨.int64 16, .S0⟩)⟩),
+   ("sub sp", ⟨.W64, .SUB_e sp64 sp64 (.imm ⟨.int64 16, .S0⟩)⟩),
+   ("and sp", ⟨.W64, .AND_i sp64 (x .X1 .W64) (.int64 (-16))⟩),
+   ("orr sp", ⟨.W64, .ORR_i sp64 (x .X1 .W64) (.int64 32)⟩),
+   ("eor sp", ⟨.W64, .EOR_i sp64 (x .X1 .W64) (.int64 32)⟩)] ++
+  ([("pre", pre), ("post", post)].flatMap fun (n, m) =>
+    [(s!"ldr ({n})", ⟨.W64, .LDR (x .X0 .W64) (.addr m)⟩),
+     (s!"ldrsw ({n})", ⟨.W64, .LDRSW (x .X0 .W64) (.addr m)⟩),
+     (s!"str ({n})", ⟨.W64, .STR (x .X0 .W64) m⟩),
+     (s!"ldp ({n})", ⟨.W64, .LDP (x .X0 .W64) (x .X2 .W64) m⟩),
+     (s!"stp ({n})", ⟨.W64, .STP (x .X0 .W64) (x .X2 .W64) m⟩),
+     (s!"ldrb ({n})", ⟨.W32, .LDRB (x .X0 .W32) m⟩),
+     (s!"strb ({n})", ⟨.W32, .STRB (x .X0 .W32) m⟩),
+     (s!"ldrsb ({n})", ⟨.W64, .LDRSB (x .X0 .W64) m⟩),
+     (s!"ldrh ({n})", ⟨.W32, .LDRH (x .X0 .W32) m⟩),
+     (s!"strh ({n})", ⟨.W32, .STRH (x .X0 .W32) m⟩),
+     (s!"ldrsh ({n})", ⟨.W64, .LDRSH (x .X0 .W64) m⟩),
+     (s!"ldpsw ({n})", ⟨.W64, .LDPSW (x .X0 .W64) (x .X2 .W64) m⟩)])
+
+/-- Each control is flagged, executes, and changes `sp`. -/
+def spControlFailures (base : UInt64) (s : MachineData) : List String :=
+  -- `x1` holds a 16-byte-aligned value other than `sp`'s, for the logical forms.
+  let s := { s with regs := { s.regs.setXReg .X1 (base + 0x100).toBitVec with SP := base } }
+  spControls.flatMap fun (name, op) =>
+    let e := Program.fakeLayout [.instr op]
+    (if Operation.writesSp op.operation then [] else [s!"writesSp: {name} is not flagged"]) ++
+    match (Executable.step e ⟨s, e.startAddr⟩ .done).run (hash s.regs) with
+    | .error msg => [s!"writesSp control {name} did not execute: {msg}"]
+    | .ok st => if st.data.regs.SP != s.regs.SP then []
+      else [s!"writesSp control {name} left sp unchanged"]
 
 /-- `keepsSpB` on a few programs. -/
 def keepsSpBFailures : List String :=
@@ -394,6 +465,75 @@ def keepsSpBFailures : List String :=
   (if keepsSpB [add, sub] then ["keepsSpB: accepts sub sp, sp, #16"] else []) ++
   (if keepsSpB [ldr, stpPre] then ["keepsSpB: accepts stp with sp writeback"] else [])
 
+/-! ## The theorems, applied
+
+The runtime cases compare the semantics with each lemma's formula; here the `Step.*` theorems
+themselves are applied to concrete programs, their premises discharged and their conclusions
+carried to a concrete final state, so a lemma with an unsatisfiable premise or a wrong
+conclusion fails to build. The steps are at nonzero indices, and the loads read memory framed off
+by the separation premise. -/
+
+open Std.ExtHashMap in
+/-- `movz x0, #7; ldr x1, [x2, #8]; cmp x1, #5; lsl w3, w0, #16`. -/
+def progA : Kraken.AArch64.Program :=
+  [.instr ⟨.W64, .MOVZ (.low (.reg .X0) .W64) (.int64 7) .LSL0⟩,
+   .instr ⟨.W64, .LDR (.low (.reg .X1) .W64) (.addr ⟨.low (.reg .X2) .W64, .imm ⟨.int64 8, none⟩⟩)⟩,
+   .instr ⟨.W64, .SUBS_e (.low .XZR .W64) (.low (.reg .X1) .W64) (.imm ⟨.int64 5, .S0⟩)⟩,
+   .instr ⟨.W32, .UBFM (.low (.reg .X3) .W32) (.low (.reg .X0) .W32) 16 15⟩]
+
+open Std.ExtHashMap in
+theorem progA_run (R : SymbolResolver) [Kraken.WellFormedLayout progA] (s : MachineData)
+    (bs : List UInt8) (hl : bs.length = 8)
+    (hd : s.dmem = bs.At ((s.regs.getXReg .X2).toBitVec + 8#64)) :
+    Step.Run R progA (fun st => st.pc = progA.toExecutable.addrOf 4 ∧
+      st.data.regs.getXReg .X0 = 7 ∧
+      st.data.regs.getXReg .X1 = UInt64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes bs)) ∧
+      st.data.regs.getXReg .X3 = 0x70000 ∧
+      st.data.status.c = decide (5 ≤ (BitVec.ofInt 64 (Int.ofBytes bs)).toNat) ∧
+      st.data.dmem = s.dmem)
+      ⟨s, progA.toExecutable.addrOf 0⟩ := by
+  refine Step.movz (k := 0) rfl ?_
+  refine Step.ldr (k := 1) (bs := bs) (Rest := emp) rfl (fun h => nomatch h) ?_ hl ?_
+  · rw [sep_emp]
+    simp [getXReg_setXReg_ne, hd]
+  refine Step.cmp_imm (k := 2) rfl ?_
+  refine Step.lsl_imm (k := 3) (n := 16) (by decide) rfl ?_
+  refine .done _ ⟨rfl, ?_, ?_, ?_, ?_, rfl⟩
+  · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
+  · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
+  · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
+  · dsimp only
+    rw [subs_c]
+    simp [getXReg_setXReg_self]
+
+open Std.ExtHashMap in
+/-- `ldp x3, x4, [sp, #16]` after a label: a pair load through `sp` at index 1. -/
+def progB : Kraken.AArch64.Program :=
+  [.label "f",
+   .instr ⟨.W64, .LDP (.low (.reg .X3) .W64) (.low (.reg .X4) .W64)
+     ⟨.low .SP .W64, .imm ⟨.int64 16, none⟩⟩⟩]
+
+open Std.ExtHashMap in
+theorem progB_run (R : SymbolResolver) [Kraken.WellFormedLayout progB] (s : MachineData)
+    (bs bs₂ : List UInt8) (hl : bs.length = 8) (hl₂ : bs₂.length = 8) (ha : SpAligned s)
+    (hd : s.dmem = (bs ++ bs₂).At (s.regs.SP.toBitVec + 16#64)) :
+    Step.Run R progB (fun st => st.pc = progB.toExecutable.addrOf 2 ∧
+      st.data.regs.getXReg .X3 = UInt64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes bs)) ∧
+      st.data.regs.getXReg .X4 = UInt64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes bs₂)) ∧
+      st.data.regs.SP = s.regs.SP)
+      ⟨s, progB.toExecutable.addrOf 1⟩ := by
+  refine Step.ldp (k := 1) (bs := bs) (bs₂ := bs₂) (Rest := emp) (i := none) rfl (fun _ => ha) ?_
+    hl hl₂ ?_
+  · rw [sep_emp]
+    have key : (Eq (bs.At (s.regs.SP.toBitVec + 16#64)) ⋆
+        Eq (bs₂.At (s.regs.SP.toBitVec + 16#64 + BitVec.ofNat 64 bs.length))) s.dmem := by
+      rw [← Mem.At_append_sep _ _ _ (by simp [hl, hl₂])]; exact hd.symm
+    rw [hl] at key
+    exact key
+  refine .done _ ⟨rfl, ?_, ?_, rfl⟩
+  · simp [getXReg_setXReg_ne, getXReg_setXReg_self]
+  · simp [getXReg_setXReg_self]
+
 /-! ## The driver -/
 
 def iterations : Nat := 300
@@ -410,12 +550,21 @@ def run : StateT (Array String) IO Unit := do
       seed := seed'
       failures := failures ++ fs.toArray
   let mut spChanged := false
+  let mut executed := 0
   for _ in [0:iterations * 4] do
-    let ((fs, ch), seed') := keepsSpCase.run seed
+    let ((fs, ch, ex), seed') := keepsSpCase.run seed
     seed := seed'
     failures := failures ++ fs.toArray
     spChanged := spChanged || ch
+    if ex then executed := executed + 1
+  -- Most random instructions must execute, or the check above says little.
+  if executed < iterations * 2 then
+    failures := failures.push
+      s!"writesSp: only {executed} of {iterations * 4} random instructions executed"
   if !spChanged then failures := failures.push "writesSp: no sp writer changed sp (test is vacuous)"
+  let ((base, s), seed') := (do let b ← randBase; return (b, ← randState b)).run seed
+  seed := seed'
+  failures := failures ++ (spControlFailures base s).toArray
   failures := failures ++ keepsSpBFailures.toArray
   -- One message per distinct failure.
   let distinct := failures.foldl (fun acc f => if acc.contains f then acc else acc.push f) #[]

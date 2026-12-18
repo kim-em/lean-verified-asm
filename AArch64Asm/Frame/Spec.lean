@@ -24,11 +24,12 @@ address comes from the frame's `Geometry` (`AArch64Asm.Frame.Layout`); none is r
 
 **Aligned runs.** AAPCS64 ("The stack") requires `sp` to be 16-byte aligned at a public
 interface and wherever memory is accessed through `sp`. The contracts require more, an aligned
-`sp` at every instruction: their own restriction, not an ABI rule. `alignedStep e` is Kraken's AArch64 `step1 e` restricted to states
-with `sp % 16 = 0` (`SpAligned`); it constrains the state of every step a run *leaves*, but not
-the state it stops in, so every run contract below also has `SpAligned` in its final state (`LeavePreservesMem`, a
-statement about memory only, does not), and the
-two together are "`sp` is aligned at every instruction boundary" (`aligned_run_all`, proved).
+`sp` at every instruction boundary: a restriction of these runs, not an ABI rule. `alignedStep e`
+is Kraken's AArch64 `step1 e` restricted to states with `sp % 16 = 0` (`SpAligned`); it
+constrains the state of every step a run *leaves*, but not the state it stops in, so every run
+contract below also has `SpAligned` in its final state (`LeavePreservesMem`, a statement about
+memory only, does not), and the two together are "`sp` is aligned at every instruction boundary"
+(`aligned_run_all`, proved).
 `alignedMachine` is the `VerifiedAsm.Machine` over `alignedStep` (the clobbers of
 `AArch64Asm.machine`), with its lift laws proved from the guarded machine's step laws, so
 `Verified`, `seq` and the guarded runs (`alignedGuardedMachine`) work over it unchanged.

@@ -35,8 +35,11 @@ executable's own resolver.
 **Linked data.** A linked block states the memory image of its data as `DataImage` (a data
 block's bytes at its label, `DataBlock.Image`, with the labels at `A`): a byte array holds its
 bytes, a `.word n e` the `n` little-endian bytes of `wordValue A n e a`, the value of `e` with
-`.` at the word's address `a`. A jump table's entries are label differences
-`.word 4 (.sub (.label c) (.label t))`, whose value is `A c - A t` (`wordValue_sub`).
+`.` at the word's address `a`. A relative jump table at `t` is emitted with PC-relative entries
+(the checker refuses `c - t` across sections): entry `i`, at `t + 4 i`, is `.word 4 (c + 4 i - .)`
+(`pcRelWord`, which `wordShape` reads as `.pcRel`), whose value there is `A c - t`
+(`wordValue_pcRel_entry`); `relTable` is such a table and `DataImage.relTable_entry` reads entry
+`i` of its image. A same-section difference `c - t` is `wordValue_sub`.
 
 **Encodability.** Kraken computes an `adrp` page and a `PREL32` word in 64 bits, with no reach
 check, but the instruction and the word encode them in 33 and 32 signed bits. A linked block's
@@ -46,7 +49,10 @@ addresses*: `AdrpFits target place`, the page displacement of an `adrp` at `plac
 `target - place` (`R_AARCH64_PREL32`). Both are stated on the 64-bit (wrapped) differences, as the
 linker computes them and as the range theorem bounds them: `RelocKind.InRange` is exactly each
 condition (`adrpFits_iff_inRange`, `prel32Fits_iff_inRange`), for the `Int` addresses the
-`Int64`s are (`Int64.ofInt`), so the range theorem (`CheckedProgram.relocs_ok`) discharges them.
+`Int64`s are (`Int64.ofInt`). The range is a *premise* of the range theorem
+(`CheckedProgram.relocs_ok`'s `hR`), not something checking guarantees at a placement: these
+equivalences transfer a range fact proved for the actual addresses, such as one from the
+feasibility bounds below.
 The unbounded differences of the addresses' `toNat`s, which the feasibility theorem
 (`AArch64Asm.Feasibility.JumpTable`) bounds, imply them (`Prel32Fits.of_toNat`). The semantic use
 of `Prel32Fits` is `Prel32Fits.ldrsw`: `ldrsw` reads the word back as `target - place`.
@@ -340,6 +346,23 @@ addresses. -/
 @[simp] theorem wordValue_int64 (A : Kraken.Label → Int64) (n : Nat) (v a : Int64) :
     wordValue A n (.int64 v) a = v := rfl
 
+/-- A PC-relative word `c + k - .`: what `wordShape` reads as `.pcRel c k`. -/
+abbrev pcRelWord (c : Kraken.Label) (k : Int64) : ConstExpr :=
+  .sub (.add (.label c) (.int64 k)) .before_current_instruction
+
+@[simp] theorem wordValue_pcRel (A : Kraken.Label → Int64) (n : Nat) (c : Kraken.Label)
+    (k a : Int64) : wordValue A n (pcRelWord c k) a = A c + k - a := rfl
+
+/-- **A PC-relative table entry** `c + k - .`, at `t + k`, holds `A c - t`: the addend cancels
+the entry's offset in the table. -/
+theorem wordValue_pcRel_entry (A : Kraken.Label → Int64) (n : Nat) (c : Kraken.Label)
+    (t k : Int64) : wordValue A n (pcRelWord c k) (t + k) = A c - t := by
+  rw [wordValue_pcRel]; grind
+
+/-- A relative jump table's entries: entry `i` is `cs[i] + 4 i - .`. -/
+def relTable (cs : List Kraken.Label) : List ConstExpr :=
+  cs.mapIdx fun i c => pcRelWord c (.ofNat (4 * i))
+
 /-- The memory image of data directives `ds` placed from address `a`, labels at `A`: a byte
 array holds its bytes, a word of `n` bytes the little-endian bytes of its value
 (`wordValue`), labels occupy nothing, and instructions are not data (`False`). -/
@@ -464,5 +487,17 @@ theorem Prel32Fits.ldrsw {target place : Int64} (h : Prel32Fits target place) :
   apply BitVec.eq_of_toInt_eq
   rw [BitVec.toInt_signExtend_of_le (by decide), ← h32]
   rfl
+
+/-- **Entry `i` of a relative jump table** at `t` (4-byte words `relTable cs`) holds
+`cs[i] - t`, at `t + 4 i`. -/
+theorem DataImage.relTable_entry (A : Kraken.Label → Int64) {cs : List Kraken.Label} {t : Int64}
+    {R : Mem 64 → Prop} {m : Mem 64} {i : Nat} (hi : i < cs.length)
+    (h : m =⋆ DataImage A ((relTable cs).map (.word 4 ·)) t ⋆ R) :
+    ∃ R', m =⋆ Eq ((Int.toBytes 4 (A cs[i] - t).toInt).At (t + .ofNat (4 * i)).toBitVec) ⋆ R' := by
+  have hi' : i < (relTable cs).length := by simpa [relTable] using hi
+  obtain ⟨R', h'⟩ := DataImage.word_entry A 4 hi' h
+  refine ⟨R', ?_⟩
+  simp only [relTable, List.getElem_mapIdx, wordValue_pcRel_entry] at h'
+  exact h'
 
 end AArch64Asm
