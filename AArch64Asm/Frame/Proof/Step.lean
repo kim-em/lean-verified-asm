@@ -26,26 +26,28 @@ style: it reduces a run from `addrOf k` to a run from the state the code leaves 
 **One instruction** (`alignedStep_at`, from 19.1's `Step.step1_at` and the `Interp.*`
 equations): its step from an aligned state is an aligned step. Then, for the frame's builders:
 * the record: `stp x29, x30, [sp, #-n]!` (`push_run`) and `ldp x29, x30, [sp], #n` (`pop_run`);
-* the saves: `stp`/`str` and `ldp`/`ldr` at `[sp, #off]` (`stpSp_run`, `strSp_run`,
-  `ldpSp_run`, `ldrSp_run`), with the owned bytes framed off (`Owned`) before a store and the
-  stored cell (`Cell`) after it;
-* `sp` by an immediate (`subSp_imm_run`, `addSp_imm_run`, either shift) and by `x16, uxtx`
-  (`subSp_x16_run`, `addSp_x16_run`); `x16 := sp − n` (`subX16_imm_run`, `subX16_x16_imm_run`,
-  `subX16_ext_run`);
+* the saves: `stp`/`str` and `ldp`/`ldr` at `[sp, …]`, any offset and index (`stp_sp_run`,
+  `str_sp_run`, `ldp_sp_run`, `ldr_sp_run`), with the owned bytes framed off (`Owned`) before a
+  store and the stored cell (`Cell`) after it; `str_run`, a store of any width from any base
+  (`str w`, as `va_start` uses);
+* `add`/`sub` by a 12-bit immediate, either shift (`addImm_run`, `subImm_run`), and by
+  `x16, uxtx` (`addX16_run`, `subX16_run`);
 * `movInto_run`: the `movz`/`movk` sequence of `Frame.movInto r n` puts `n` in `r`, through
   `Adjust.movValue_movParts`;
+* `sub sp`/`add sp` by an `Adjust` in each class (`subSp_run`, `addSp_run`, `allocProg_run`,
+  `deallocProg_run`), stated with `RegsOut`, which determines the state: `sp` moved by the
+  amount, `x16` the amount in the register class (`Adjust.xregs`), nothing else changed;
 * `add x29, sp, #0` (`setFp_run`) and `add sp, x29, #0` (`fromFp_run`);
-* `and sp, x16, #-2^k` (`andSp_run`), with the align-down lemma `and_neg_pow`;
-* `stepProg_run`: each `Step` of the prologue and the epilogue, at once: the state after it, from
-  the `sp` it starts at (`StepOut`). The record's two steps need memory and are `push_run`/
-  `pop_run`; `StepOut` covers the others.
+* `and sp, x16, #-2^k` (`andSp_run`), with the align-down lemma `and_neg_pow`, and the whole
+  realignment `x16 := sp − A_b; and sp, x16, #-2^k` (`realignProg_run`).
 
 **Program structure.** `concat_prog` (and `concat_clobbers`): `Frame.concat` is `++`.
-`enterProg_eq`/`leaveProg_eq`: the prologue is the first step's code, the saves, the
-general-purpose save area and the other steps' code; the epilogue the steps' code with the
-reloads before the last. `storesProg_prog`/`reloadsProg_prog` by `pairs`. `frameSafe`: every
-directive of the frame code (`enter`, `leave`, `epilogue`) uses no label, has no relocation
-modifier and is not a call, so the frame code is label-closed (`enter_closed`, …),
+`enterProg_eq`, `leaveProg_eq_nil`/`leaveProg_eq_snoc`, `epilogueFrag_prog`: the prologue is the
+first step's code, the saves, the general-purpose save area and the other steps' code; the
+epilogue the steps' code with the reloads before the last, then `ret`. `storesProg_cons₂`,
+`reloadsProg_cons₂` (and `_nil`, `_one`): the stores and the reloads by `pairs`. `frameSafe`:
+every directive of the frame code (`enter`, `leave`, `epilogue`) uses no label, has no
+relocation modifier and is not a call, so the frame code is label-closed (`enter_closed`, …),
 resolver-free (`enter_resolverFree`, …) and call-free (`enter_noCalls`, …).
 -/
 
@@ -278,6 +280,23 @@ theorem ldr_sp_run {a : XReg} {c : Int64} {i : Option Index} {va : UInt64}
     (fun _ _ _ => Interp.ldr (b := .SP) (w := .W64) (xz a) i (fun _ => ha) hm
       (Int.toBytes_length _ _)) ?_
   simpa [xz, load_cell] using h
+
+/-- `str` of any width (`str x`, `str w`, `wzr` included) at `[b, #off]` (offset, pre- or
+post-index) for any base `b`, over owned bytes: they then hold the register's low bytes. The
+`va_list` stores of `va_start` are of this form. -/
+theorem str_run {w : RegWidth} {src : RegOrZr w} {b : XRegOrSp} {c : Int64} {i : Option Index}
+    (hk : p[k]? = some (.instr ⟨w, .STR src ⟨.low b .W64, .imm ⟨.int64 c, i⟩⟩⟩))
+    (ha : SpAligned s)
+    (hm : s.dmem =⋆ Owned w.bytes (immAddr s.regs b c i) ⋆ Rest)
+    (h : ∀ m, (m =⋆ Eq ((Int.toBytes w.bytes (s.regs.getRegOrZr src).toInt).At
+        (immAddr s.regs b c i)) ⋆ Rest) →
+      ARun R p post ⟨{ s with regs := immWb s.regs b c i, dmem := m },
+        p.toExecutable.addrOf (k + 1)⟩) :
+    ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  obtain ⟨bs, hl, hm⟩ := Owned.elim hm
+  exact alignedStep_at hk ha
+    (fun _ _ _ => Interp.str (b := b) (w := w) (bs := bs) src i (fun _ => ha) hm hl)
+    (h _ (Mem.storeInt_sep _ _ bs _ s.dmem ⟨hm, hl⟩ _))
 
 /-- `add d, s, #n` (with `lsl #12` when `hi`) on `sp` or a register. -/
 theorem addImm_run {d src : RegOrSp .W64} {n : Nat} {hi : Bool} (hn : n < 2 ^ 12)
