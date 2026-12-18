@@ -1814,7 +1814,7 @@ and milestone 20 to the atomic and TLS ones. `BLR_tlsdesc` and the literal loads
 | `AArch64Asm.Decode.Inverse.Resolve` | bytes, resolution of a word and its fixup, one lemma per relocation kind, `normalise` under success, the shared PC-relative branch |
 | `AArch64Asm.Decode.Inverse.DataImm` | PC-relative addressing, add/subtract (with `:lo12:`), logical and move-wide immediates, bitfield, extract |
 | `AArch64Asm.Decode.Inverse.DataReg` | logical and add/subtract (shifted and extended register), with carry, conditional compare and select, 1, 2 and 3 source |
-| `AArch64Asm.Decode.Inverse.LoadStore` | single loads and stores in every addressing form (with `:lo12:` and `:got_lo12:`), unscaled, pairs, `ldpsw`, `prfm` |
+| `AArch64Asm.Decode.Inverse.LoadStore` | single loads and stores in every addressing form (unsigned offset, with `:lo12:` at every access size and `:got_lo12:` in a 64-bit `ldr`; pre- and post-index; register offset), unscaled, pairs, `ldpsw`, `prfm` |
 | `AArch64Asm.Decode.Inverse.Branch` | branches, `cbz`/`tbz`, branch register, hints, BTI, PAC, `mrs`, `brk`, `udf` |
 | `AArch64Asm.Decode.Inverse.Main` | `encodeOp_inverse`, `encode_resolveWith_decode`, `checkInstr_resolveWith_decode` |
 

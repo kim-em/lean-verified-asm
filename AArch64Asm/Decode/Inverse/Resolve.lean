@@ -515,8 +515,8 @@ theorem normalise_of_ok {L G : Kraken.Label → Option Int} {pc : Int} {i : Inst
   simp [normalise, h, hr]
 
 /-- An instruction the encoder gives as the fixed word `x`, which decodes to its normal form. -/
-theorem inverse_word {L G : Kraken.Label → Option Int} {pc : Int} {i : Instr} {x : Nat}
-    {f : Fragment RelocKind} {bs : List UInt8} (he : encode i = .ok (word x)) (hx : x < 2 ^ 32)
+theorem inverse_word {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int}
+    {bs : List UInt8} {i : Instr} {x : Nat} (he : encode i = .ok (word x)) (hx : x < 2 ^ 32)
     (hd : decodeNat x = some (normaliseCore L G pc i)) (h : encode i = .ok f)
     (hr : f.resolveWith (withGot L G) pc = .ok bs) :
     decodeBytes bs = some (normalise L G pc i) := by
