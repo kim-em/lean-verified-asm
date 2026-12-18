@@ -10,6 +10,7 @@ public import AArch64Asm.Linked
 public import AArch64Asm.Step
 public import AArch64Asm.Result
 public import AArch64Asm.Aligned
+public import AArch64Asm.Link.Aligned
 public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
