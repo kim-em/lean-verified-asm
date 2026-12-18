@@ -24,14 +24,15 @@ its checks (`logicalShift_ok`, `addSubShift_ok`, `addSubExt_ok`, `condCompare_re
 `condCompare_imm_ok`), and decode the word (`decode_word`).
 
 * **Shift amounts.** The shifted-register forms check the amount against the width
-  (`shiftAmount_eq_ok`); it comes back through `ofNat_toNat_toInt`, and the decoder's own bound
-  through `widthBits_width_sf`. Add/subtract also refuses `ror`, which the decoder refuses as
-  shift 3.
+  (`shiftAmount_eq_ok`). One lemma, `shiftedReg_word`, gives all twelve shift arms the amount's
+  bounds (its field's, and the decoder's own) and the operand `shiftedReg` reads back.
+  Add/subtract also refuses `ror`, which the decoder refuses as shift 3.
 * **The extended-register width rule.** `Rm` is an X register exactly at 64 bits with
   `uxtx`/`sxtx`, and a W register otherwise. The encoder checks the operand's width against that
   rule and the decoder rebuilds it from `sf` and `option` (`extReg_eq`).
 * **`smulh`/`umulh`.** The encoder writes `Ra = 31` and `o0 = 0`, which the decoder requires.
-  The long multiplies (`smaddl`, …) read their sources as W registers.
+  The long multiplies (`smaddl`, …) read their multiplicands `Rn` and `Rm` as W registers, and
+  the accumulator `Ra` as an X register.
 * **`rev`.** Its opcode depends on the width (3 at 64 bits, 2 at 32, where 64-bit 2 is
   `rev32`), so its arm splits on the width.
 -/
@@ -65,6 +66,19 @@ theorem shiftAmount_eq_ok {mn : String} {w : RegWidth} {r : ShiftRegExpr w} {a :
       (0 ≤ r.amount.toInt ∧ r.amount.toInt ≤ widthBits w - 1) ∧ a = r.amount.toInt.toNat := by
   simp only [shiftAmount, ↓inRange_bind_ok, pure_eq_ok]
   exact and_congr_right fun _ => eq_comm
+
+/-- The shifted register operand of a word, for an amount the encoder accepted: the amount fits
+its 6-bit field and the decoder's bound, and `shiftedReg` reads back the operand from any word
+whose `Rm`, `imm6` and `shift` fields are the operand's. -/
+theorem shiftedReg_word {w : RegWidth} {r : ShiftRegExpr w}
+    (hb : 0 ≤ r.amount.toInt ∧ r.amount.toInt ≤ widthBits w - 1) :
+    r.amount.toInt.toNat < 64 ∧ r.amount.toInt.toNat < widthBits (width (sf w)) ∧
+      ∀ x, field x 16 5 = zrNum r.reg → field x 10 6 = r.amount.toInt.toNat →
+        field x 22 2 = shiftNum r.shift → shiftedReg w x = r := by
+  have := widthBits_le w
+  refine ⟨by omega, by rw [widthBits_width_sf]; omega, fun x hm ha hs => ?_⟩
+  obtain ⟨reg, amount, shift⟩ := r
+  simp only [shiftedReg, hm, ha, hs, zr_zrNum, shiftType_shiftNum, ofNat_toNat_toInt hb.1]
 
 /-- A successful logical (shifted register) encoding: the amount is below the width, and the
 word is the fields'. -/
@@ -573,15 +587,16 @@ theorem inverse_andShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .AND_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "and" w 0 0 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 theorem inverse_andsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ANDS_s d s1 s2⟩ = .ok f)
@@ -589,15 +604,16 @@ theorem inverse_andsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
     decodeBytes bs = some (normalise L G pc ⟨w, .ANDS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "ands" w 3 0 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 theorem inverse_orrShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ORR_s d s1 s2⟩ = .ok f)
@@ -605,15 +621,16 @@ theorem inverse_orrShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .ORR_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "orr" w 1 0 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 theorem inverse_ornShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ORN_s d s1 s2⟩ = .ok f)
@@ -621,15 +638,16 @@ theorem inverse_ornShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .ORN_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "orn" w 1 1 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 theorem inverse_eorShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .EOR_s d s1 s2⟩ = .ok f)
@@ -637,15 +655,16 @@ theorem inverse_eorShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .EOR_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "eor" w 2 0 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 theorem inverse_eonShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .EON_s d s1 s2⟩ = .ok f)
@@ -653,15 +672,16 @@ theorem inverse_eonShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .EON_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "eon" w 2 1 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 theorem inverse_bicShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .BIC_s d s1 s2⟩ = .ok f)
@@ -669,15 +689,16 @@ theorem inverse_bicShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .BIC_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "bic" w 0 1 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 theorem inverse_bicsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .BICS_s d s1 s2⟩ = .ok f)
@@ -685,15 +706,16 @@ theorem inverse_bicsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
     decodeBytes bs = some (normalise L G pc ⟨w, .BICS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "bics" w 3 1 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨⟨h0, h1⟩, rfl⟩ := logicalShift_ok h
+  obtain ⟨hb, rfl⟩ := logicalShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
-  decode_word (decodeNat_logicalShift (by word_fields))
-    using [AArch64Asm.Decode.logicalShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, guard]
+  have := shiftNum_lt s2.shift
+  decode_word (decodeNat_logicalShift (by word_fields)) using [AArch64Asm.Decode.logicalShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, guard]
+  all_goals word_fields
 
 /-! ## Add/subtract (shifted register) -/
 
@@ -703,16 +725,18 @@ theorem inverse_addShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .ADD_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "add" w 0 0 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨hs, ⟨h0, h1⟩, rfl⟩ := addSubShift_ok h
+  obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
+  have := shiftNum_lt s2.shift
   have h3 : shiftNum s2.shift ≠ 3 := by revert hs; cases s2.shift <;> decide
   decode_word (decodeNat_addSubShift (by word_fields) (by word_fields))
-    using [AArch64Asm.Decode.addSubShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, h3, guard]
+    using [AArch64Asm.Decode.addSubShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, h3, guard]
+  all_goals word_fields
 
 theorem inverse_addsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ADDS_s d s1 s2⟩ = .ok f)
@@ -720,16 +744,18 @@ theorem inverse_addsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
     decodeBytes bs = some (normalise L G pc ⟨w, .ADDS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "adds" w 0 1 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨hs, ⟨h0, h1⟩, rfl⟩ := addSubShift_ok h
+  obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
+  have := shiftNum_lt s2.shift
   have h3 : shiftNum s2.shift ≠ 3 := by revert hs; cases s2.shift <;> decide
   decode_word (decodeNat_addSubShift (by word_fields) (by word_fields))
-    using [AArch64Asm.Decode.addSubShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, h3, guard]
+    using [AArch64Asm.Decode.addSubShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, h3, guard]
+  all_goals word_fields
 
 theorem inverse_subShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .SUB_s d s1 s2⟩ = .ok f)
@@ -737,16 +763,18 @@ theorem inverse_subShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     decodeBytes bs = some (normalise L G pc ⟨w, .SUB_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "sub" w 1 0 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨hs, ⟨h0, h1⟩, rfl⟩ := addSubShift_ok h
+  obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
+  have := shiftNum_lt s2.shift
   have h3 : shiftNum s2.shift ≠ 3 := by revert hs; cases s2.shift <;> decide
   decode_word (decodeNat_addSubShift (by word_fields) (by word_fields))
-    using [AArch64Asm.Decode.addSubShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, h3, guard]
+    using [AArch64Asm.Decode.addSubShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, h3, guard]
+  all_goals word_fields
 
 theorem inverse_subsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .SUBS_s d s1 s2⟩ = .ok f)
@@ -754,16 +782,18 @@ theorem inverse_subsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
     decodeBytes bs = some (normalise L G pc ⟨w, .SUBS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "subs" w 1 1 (zrNum d) (zrNum s1) s2 = .ok f := h
-  obtain ⟨hs, ⟨h0, h1⟩, rfl⟩ := addSubShift_ok h
+  obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
+  obtain ⟨ha, hl, hsr⟩ := shiftedReg_word hb
   rw [resolveWith_word] at hr; cases hr
   have := sf_lt w; have := zrNum_lt d; have := zrNum_lt s1; have := zrNum_lt s2.reg
-  have := shiftNum_lt s2.shift; have := widthBits_le w
-  have hl : s2.amount.toInt.toNat < widthBits w := by omega
+  have := shiftNum_lt s2.shift
   have h3 : shiftNum s2.shift ≠ 3 := by revert hs; cases s2.shift <;> decide
   decode_word (decodeNat_addSubShift (by word_fields) (by word_fields))
-    using [AArch64Asm.Decode.addSubShift, shiftedReg]
-  simp only [widthBits_width_sf, hl, ofNat_toNat_toInt h0]
-  simp [byWidth_sf, zr_zrNum, shiftType_shiftNum, h3, guard]
+    using [AArch64Asm.Decode.addSubShift]
+  simp only [byWidth_sf, hl]
+  rw [hsr _ ?_ ?_ ?_]
+  · simp [zr_zrNum, h3, guard]
+  all_goals word_fields
 
 /-! ## Add/subtract (extended register) -/
 
