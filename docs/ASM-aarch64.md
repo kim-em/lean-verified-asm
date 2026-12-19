@@ -1324,7 +1324,7 @@ code is `CodeModel.tlsAddr cm pre sym dst tmp iePic`, `Emit.tlsAddrSeq` of the m
 
 * local-exec (`Emit.localExecSeq`): `mrs Xd, tpidr_el0; add Xd, Xd, :tprel_hi12:s, lsl #12;
   add Xd, Xd, :tprel_lo12_nc:s`, clobbering `dst`. The emitter takes an addend, which the
-  checker refuses as the printer gap until the pin includes Kraken's `a64-tls-addend`;
+  checker accepts only once the pin includes Kraken's `a64-tls-addend` (step 20.3b);
   `Tls.address` emits none;
 * initial-exec (`Emit.initialExecSeq`): `adrp Xd, :gottprel:s; ldr Xd, [Xd, :gottprel_lo12:s];
   mrs Xtmp, tpidr_el0; add Xd, Xd, Xtmp`, clobbering `dst` and `tmp`;

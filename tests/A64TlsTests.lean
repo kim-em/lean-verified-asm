@@ -164,13 +164,11 @@ def regCases : List ((CodeModel × Bool) × String × TlsModel) :=
     notes (tprog (Emit.items gd)) == []
   | _, _, _ => false
 
--- A local-exec addend: the sequence carries it (one sequence, addend 8), and the checker
--- refuses it as the printer gap until the pin includes Kraken's `a64-tls-addend` (20.3b).
+-- A local-exec addend: the emitter's sequence carries it (one sequence, addend 8). Whether the
+-- checker accepts it depends on the pinned printer (Kraken's `a64-tls-addend`, step 20.3b), and
+-- is `A64LinkTests`' to check.
 #guard (seqsOf (tprog (Emit.items (Emit.localExecSeq "tv" .X0 8)))).map
-    (fun q => (q.model, q.sym, q.addend)) == [(.localExec, "tv", 8)] &&
-  !ok (tgt .nonPic) (tprog (Emit.items (Emit.localExecSeq "tv" .X0 8))) &&
-  (tlsErrs (tgt .nonPic) (tprog (Emit.items (Emit.localExecSeq "tv" .X0 8)))).any
-    (·.endsWith AArch64.tprelAddendGap)
+    (fun q => (q.model, q.sym, q.addend, q.items)) == [(.localExec, "tv", 8, [3, 4, 5])]
 
 /-! ## The checker reads each access as its sequence -/
 

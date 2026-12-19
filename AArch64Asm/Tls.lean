@@ -90,8 +90,7 @@ theorem clobbersOf_descriptor (dst tmp : XReg) :
 /-- The descriptor access declares everything the resolver's summary does. -/
 theorem tlsDescClobbers_sub (dst tmp : XReg) :
     Link.LinkModel.tlsDescClobbers.Sub (clobbersOf .generalDynamic dst tmp) :=
-  ⟨fun r hr => List.mem_append_left _ hr, fun h => by simp [clobbersOf, h],
-    fun h => by simp [clobbersOf, h]⟩
+  Clobbers.sub_union_left _ _
 
 /-- The access is the descriptor call. -/
 def Access.isCall (a : Access) : Bool :=

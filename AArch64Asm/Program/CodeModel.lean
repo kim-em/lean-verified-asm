@@ -751,8 +751,8 @@ def tprelOf (sym : Kraken.Label) (a : Int64) : ConstExpr :=
 
 /-- Local-exec: `mrs Xd, tpidr_el0; add Xd, Xd, :tprel_hi12:sym+a, lsl #12;
 add Xd, Xd, :tprel_lo12_nc:sym+a`, the thread pointer plus `TPREL(S + A)`. Only `dst` is written.
-A nonzero addend is refused by the checker until the pin's printer renders it
-(`AArch64.tprelAddendGap`); `CodeModel.tlsAddr` emits `a = 0`. -/
+Whether the checker accepts a nonzero addend depends on the pinned printer (Kraken's
+`a64-tls-addend`, step 20.3b); `CodeModel.tlsAddr` emits `a = 0`. -/
 def localExecSeq (sym : Kraken.Label) (dst : XReg) (a : Int64 := 0) : Code :=
   [mrsTp dst, addImmHi dst dst (.hi12 (tprelOf sym a)), addImm dst dst (.lo12 (tprelOf sym a))]
 
