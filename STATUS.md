@@ -2886,9 +2886,12 @@ this library at `076f3f98` (the milestone-13 split):
     section's alignment)` plus the offset, `Interface.tprelBound`). The TLS storage is checked
     referenced or not (`Interface.tlsDefErrors`): every TLS section allocated, and every TLS
     object the program defines within the section's contents and one merge entry (one
-    NUL-terminated string in a string section); a referenced or exported zero-size one needs a
-    nonempty TLS section in the unit; and a global or weak definition of `_TLS_MODULE_BASE_`
-    (GNU ld's) is refused.
+    NUL-terminated string in a string section); a referenced or exported zero-size one needs
+    its own section to have TLS bytes; and a global or weak definition of `_TLS_MODULE_BASE_`
+    (GNU ld's) is refused. The sequences are found in each assembled section, its entries of
+    one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries;
+    `Interface.tlsErrors` takes the assembled section and the item's index there. The
+    local-exec note's bound for a definition in a mergeable section is `16 + A`.
   - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
     (another object's strong definition may replace it).
   - `Interface.Names` gains `entsize`; `Interface.tlsErrors` takes the unit's initial-exec names

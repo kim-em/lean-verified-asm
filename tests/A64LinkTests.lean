@@ -622,6 +622,43 @@ def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
 #guard tlsErrs (tgt .nonPic) (tprog (le "tv" "tl")) ==
   ["sections[0].items[4]: add x0, x1, :tprel_hi12:tv, lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend",
    "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tl: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend"]
+-- The same symbol with unequal addends (Codex's round 4): no sequence, and the error names both
+-- addends; with equal addends, one local-exec sequence with that addend (the printer gap then
+-- refuses the addends themselves, at every code model).
+def leK (k k' : Int64) : List AArch64Asm.Item :=
+  [ins (.MRS .X1 .TPIDR_EL0),
+   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (.add (tp .tprel "tv") (.int64 k)), shift := .S12 })),
+   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (tp .tprel "tv") (.int64 k')))))]
+#guard seqsOf (tprog (leK 4 8)) == [] &&
+  (seqsOf (tprog (leK 4 4))).map (fun q => (q.model, q.sym, q.addend, q.items)) ==
+    [(.localExec, "tv", 4, [3, 4, 5])]
+#guard (tlsErrs (tgt .nonPic) (tprog (leK 4 8))).filter (·.endsWith "both relocations must carry the same symbol and addend") ==
+  ["sections[0].items[4]: add x0, x1, :hi12:(tv@tprel + 4), lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend",
+   "sections[0].items[5]: add x0, x0, :lo12:(tv@tprel + 8): the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend"] &&
+  !(tlsErrs (tgt .nonPic) (tprog (leK 4 4))).any (·.endsWith "both relocations must carry the same symbol and addend")
+-- A sequence split across two entries of one section (Codex's round 4): GNU `as` continues the
+-- section, so the sequence is whole in the assembled `.text` (black box, 2.46: the same object
+-- as unsplit). Accepted as the unsplit twin is, with `.tdata` between the two entries; the
+-- note's position is the item's own. A label at the second entry's start breaks it, as inside
+-- one entry.
+def splitSeq (q : List AArch64Asm.Item) (n : Nat) (lead : List AArch64Asm.Item := []) :
+    AArch64Asm.Program :=
+  let p := tprog (q.take n)
+  { p with sections := p.sections ++ [{ name := .text, items := lead ++ q.drop n }] }
+#guard [(ie "tv", 1, [true, true, false]), (le "tv", 1, [true, true, false]),
+    (le "tv", 2, [true, true, false]), (desc "tv", 3, [false, false, true])].all fun (q, n, v) =>
+  tlsVerdicts (tprog q) == v && tlsVerdicts (splitSeq q n) == v &&
+  tlsVerdicts (splitSeq q n [Item.label ".Lsplit"]) == [false, false, false]
+#guard (Interface.tprelRefs (splitSeq (le "tv") 1)).map (fun r => (r.pos, r.bound)) ==
+  [(.item 3 0, some 16)]
+#guard tlsErrs (tgt .nonPic) (splitSeq (ie "tv") 1 [Item.label ".Lsplit"]) ==
+  ["sections[0].items[3]: adrp x2, :gottprel:tv: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)",
+   "sections[3].items[1]: ldr x2, [x2, :gottprel_lo12:tv]: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)"]
+-- A branch into the split sequence's second entry, past its first instruction, is refused: the
+-- entry check reads the assembled order too.
+#guard tlsVerdicts (splitSeq (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: Item.label ".Lq" :: le "tv") 3) ==
+    [false, false, false] &&
+  tlsVerdicts (splitSeq (ins (.B (L ".Lq")) :: Item.label ".Lq" :: le "tv") 3) == [true, true, false]
 -- A lone TLS instruction: not in a sequence.
 #guard tlsErrs (tgt .pic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
   ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]
@@ -664,28 +701,34 @@ def tzSec (n : Nat) : AArch64Asm.Section :=
 #guard tlsVerdicts (tprog (le "tz") [tzSec 8] [tobj "tz"]) == [true, true, false]
 #guard tlsVerdicts (tprog (desc "tz") [tzSec 0] [tobj "tz"]) == [false, false, false] &&
   tlsVerdicts (tprog (desc "tz") [tzSec 8] [tobj "tz"]) == [false, false, true]
--- A zero-size TLS object claims no storage: at the end of its section, even an empty `.tbss`,
--- it is accepted when the unit has TLS storage (here `.tdata`; the data oracle's generated
--- symbols include such ones).
+-- A zero-size TLS object claims no storage: at the end of a nonempty section it is accepted,
+-- exported and referenced (the data oracle's generated symbols include such ones); a local one
+-- nothing references is accepted even in an empty `.tbss`.
 def tz0 (b : Binding := .global) : Symbol := { tobj "tz" b with definition := some (.atLabel (.bytes 0)) }
-#guard verdicts (tprog [] [tzSec 0] [tz0]) == [true, true, true] &&
-  tlsVerdicts (tprog (le "tz") [tzSec 0] [tz0]) == [true, true, false]
--- When the unit's TLS sections are all empty (Codex's round 3): GNU ld emits no PT_TLS, so a
--- zero-size object has no module block (black box: a descriptor for a lone zero-size `tv` under
--- `--pic` returned 0x1). Refused when exported (global or weak) or referenced, at its label;
--- a local one nothing references is accepted, and so is the exported one beside one byte of
--- `.tdata`.
+def tzEnd : AArch64Asm.Section := { name := .tbss, items := [.zero 8, Item.label "tz"] }
+#guard verdicts (tprog [] [tzEnd] [tz0]) == [true, true, true] &&
+  tlsVerdicts (tprog (le "tz") [tzEnd] [tz0]) == [true, true, false] &&
+  verdicts (tprog [] [tzSec 0] [tz0 .local]) == [true, true, true]
+-- Referenced or exported, its own section must have TLS bytes (Codex's rounds 3 and 4): with
+-- none linked, GNU ld emits no PT_TLS, so there is no module block (black box: a descriptor
+-- for a lone zero-size `tv` under `--pic` returned 0x1). Only its own section is sure to
+-- survive `--gc-sections` with the reference: Codex's repro, a descriptor for a local
+-- zero-size `tz` whose unit's only TLS bytes are an unreferenced `.tdata.support`, links with
+-- `--gc-sections` to no PT_TLS and returned 0x1. Refused at its label, global, weak or
+-- referenced, whatever the unit's other TLS sections (`.tdata` here); a conservative refusal
+-- when the bytes would survive.
 def tzOnly (items : List AArch64Asm.Item) (y : Symbol) (more : List AArch64Asm.Section := []) :
     AArch64Asm.Program := prog items ([tzSec 0] ++ more) [y]
-def tzEmptyErr : String := "sections[2].items[0]: the TLS object \"tz\" is referenced or exported, but this unit's TLS sections are empty: GNU ld then emits no PT_TLS, so there is no module block for its address (give the unit's TLS storage at least one byte)"
+def tdSupport : AArch64Asm.Section :=
+  { name := .custom ".tdata.support" { write := true, tls := true }, items := [Item.int 1 1] }
+def tzEmptyErr (k : Nat := 2) : String := s!"sections[{k}].items[0]: the TLS object \"tz\" is referenced or exported, but its section .tbss is empty: if no other TLS bytes are linked (another section may be dropped by --gc-sections), GNU ld emits no PT_TLS, so there is no module block for its address (give its section at least one byte)"
 #guard [Binding.global, .weak].all fun b => tlsErrs (tgt .pic) (tzOnly [] (tz0 b)) == [tzEmptyErr]
 #guard tlsVerdicts (tzOnly (desc "tz") (tz0 .local)) == [false, false, false] &&
-  (tlsErrs (tgt .pic) (tzOnly (desc "tz") (tz0 .local))) == [tzEmptyErr] &&
+  tlsErrs (tgt .pic) (tzOnly (desc "tz") (tz0 .local)) == [tzEmptyErr] &&
   tlsVerdicts (tzOnly (le "tz") (tz0 .local)) == [false, false, false]
-#guard verdicts (tzOnly [] (tz0 .local)) == [true, true, true] &&
-  verdicts (tzOnly [] tz0 [{ name := .tdata, items := [Item.int 1 1] }]) == [true, true, true] &&
-  tlsVerdicts (tzOnly (desc "tz") tz0 [{ name := .tdata, items := [Item.int 1 1] }]) ==
-    [false, false, true]
+#guard tlsErrs (tgt .pic) (tzOnly (desc "tz") (tz0 .local) [tdSupport]) == [tzEmptyErr] &&
+  tlsErrs (tgt .nonPic) (tprog [] [tzSec 0] [tz0]) == [tzEmptyErr 3] &&
+  verdicts (tzOnly [] (tz0 .local) [tdSupport]) == [true, true, true]
 #guard [le "tz", []].all fun q => tlsErrs (tgt .nonPic) (tprog q [tzSec 0] [tobj "tz"]) ==
   ["sections[3].items[0]: the TLS object \"tz\" (8 bytes at offset 0 of .tbss) is not within the 0 bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"]
 -- A branch or `adr` the assembler resolves stays within its section, its end included: past the
@@ -849,14 +892,15 @@ def ownSec (n : String) : AArch64Asm.Section := { name := .tbss, items := [Item.
   ["note:   sections[0].items[4]: \"tb\": at least 16"]
 #guard (Interface.tprelNote (tprog (le "tb") [padThen "tb"] [tobj "tb" (b := .weak)])).drop 1 ==
   ["note:   sections[0].items[4]: \"tb\": no bound (a weak definition: a strong one elsewhere may replace it)"]
--- No bound for a definition in a mergeable TLS section: `ld` may merge its entries (black box:
--- two equal 8-byte entries of a `SHF_MERGE` `.tdata.m`, the second's `TPREL` 16, not 24). Its
--- clean twin, the same section without `merge`, has the bound 24.
+-- Only the conservative bound `16 + A` for a definition in a mergeable TLS section (Codex's
+-- round 4): `ld` may merge its entries (black box: two equal 8-byte entries of a `SHF_MERGE`
+-- `.tdata.m`, the second's `TPREL` 16, not 24), but the TLS block still starts 16 bytes past
+-- the thread pointer. Its clean twin, the same section without `merge`, has the bound 24.
 def tmSec (merge : Bool) : AArch64Asm.Section :=
   { name := .custom ".tdata.m" { write := true, tls := true, merge, entsize := if merge then 8 else 0 },
     items := [Item.label "tm0", Item.int 8 1, Item.label "tm", Item.int 8 1] }
 #guard (Interface.tprelNote (tprog (le "tm") [tmSec true] [tobj "tm0", tobj "tm"])).drop 1 ==
-  ["note:   sections[0].items[4]: \"tm\": no bound (in the mergeable section .tdata.m, whose entries ld may merge)"]
+  ["note:   sections[0].items[4]: \"tm\": at least 16"]
 #guard (Interface.tprelRefs (tprog (le "tm") [tmSec false] [tobj "tm0", tobj "tm"])).map (·.bound) == [some 24]
 -- The backend's notes are the note's lines (the driver prefixes the input's name).
 #guard AArch64Asm.notes (tprog (le "tv")) == Interface.tprelNote (tprog (le "tv"))

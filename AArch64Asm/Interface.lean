@@ -1275,7 +1275,8 @@ def tprelAt (items : Array Item) (op : AArch64.TlsOp) (j : Option Nat) :
   guard (op' == op)
   return (l, k)
 
-/-- Why a TLS instruction at index `ii` of `items` is in no TLS access sequence (`TlsSeq`): for
+/-- Why a TLS instruction at index `ii` of `items` (an assembled section, `streams`) is in no
+TLS access sequence (`TlsSeq`): for
 a local-exec `add` next to the other one with another symbol or addend, that; otherwise the
 sequence it must be in (`tlsSeqText`). -/
 def tlsSeqIssue (items : Array Item) (ii : Nat) (i : Instr) (m : TlsModel) : String :=
@@ -1294,12 +1295,49 @@ def tlsSeqIssue (items : Array Item) (ii : Nat) (i : Instr) (m : TlsModel) : Str
       carry the same symbol and addend"
   | none => s!"not in {tlsSeqText m}"
 
+/-- **The program's sections as GNU `as` assembles them**, for the TLS sequences: for each
+section name, in the order of its first entry, the items of its entries concatenated in order,
+each with its position in `p` (section and item index); and for each section entry, its name's
+index and the index there of the entry's first item. GNU `as` continues a section where its
+previous entry ended, so a sequence may span two entries of one name (black box, 2.46: the
+initial-exec sequence split after its `adrp`, with a `.tdata` entry between the two `.text`
+ones, assembles to the same object as the unsplit one). Unlike `Program.assembled`, it needs no
+layout. -/
+structure Streams where
+  names : Array String
+  items : Array (Array Item)
+  pos : Array (Array (Nat × Nat))
+  base : Array (Nat × Nat)
+
+/-- `Streams` of `p`: one pass over its sections. -/
+def streams (p : Program) : Streams := Id.run do
+  let mut idx : Std.HashMap String Nat := {}
+  let mut S : Streams := ⟨#[], #[], #[], #[]⟩
+  for (s, si) in p.sections.zipIdx do
+    let k := idx.getD s.name.name S.items.size
+    if k == S.items.size then
+      idx := idx.insert s.name.name k
+      S := { S with names := S.names.push s.name.name, items := S.items.push #[],
+                    pos := S.pos.push #[] }
+    S := { S with
+      base := S.base.push (k, (S.items.getD k #[]).size)
+      items := S.items.modify k (· ++ s.items.toArray)
+      pos := S.pos.modify k (· ++ ((List.range s.items.length).map ((si, ·))).toArray) }
+  return S
+
+/-- Every TLS access sequence of the program (`AArch64.tlsSeqs` of each assembled section,
+`streams`), with its section name and the positions in `p` of its items, in order: by section
+name in the order of its first entry, then in assembled order. -/
+def tlsSeqPos (p : Program) : List (String × AArch64.TlsSeq × List (Nat × Nat)) :=
+  let S := streams p
+  S.items.zipIdx.toList.flatMap fun (a, k) =>
+    (AArch64.tlsSeqs a).map fun q =>
+      (S.names.getD k "", q, q.items.map fun j => (S.pos.getD k #[]).getD j (0, 0))
+
 /-- The items of a program (section and item index) that are in a TLS access sequence
-(`AArch64.tlsSeqs`). -/
+(`tlsSeqPos`). -/
 def tlsSeqItems (p : Program) : Std.HashSet (Nat × Nat) :=
-  p.sections.zipIdx.foldl (init := {}) fun S (s, si) =>
-    (AArch64.tlsSeqs s.items.toArray).foldl (init := S) fun S q =>
-      q.items.foldl (init := S) fun S ii => S.insert (si, ii)
+  (tlsSeqPos p).foldl (init := {}) fun S (_, _, ps) => ps.foldl (init := S) (·.insert ·)
 
 /-- The names some instruction of the program reaches by initial-exec (`:gottprel:` or
 `:gottprel_lo12:`). -/
@@ -1329,9 +1367,8 @@ does for the jump-table dispatches: GNU `ld` rewrites the initial-exec and descr
 as wholes, and the local-exec one's registers are set by its first instruction. -/
 def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
   let interior : Std.HashSet (String × Nat) :=
-    p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
-      (AArch64.tlsSeqs s.items.toArray).foldl (init := m) fun m q =>
-        q.items.drop 1 |>.foldl (init := m) fun m ii => m.insert (s.name.name, L.offset (si, ii))
+    (tlsSeqPos p).foldl (init := {}) fun m (n, _, ps) =>
+      ps.drop 1 |>.foldl (init := m) fun m pos => m.insert (n, L.offset pos)
   if interior.isEmpty then [] else
   (placed p L).flatMap fun (sec, (si, ii), it, off) => match it with
     | .kraken (.instr i) =>
@@ -1356,14 +1393,15 @@ after the thread pointer (SYSVABI64's variant I, its TCB), GNU `ld` places the s
 byte at `TPREL` `max(16, p_align)` with `p_align` at least `a_s` (black box, 2.42, 2.45.1, 2.46),
 and the section is at or after the segment's start, at a multiple of `a_s`. It is exact only when
 the section starts the segment and nothing else raises its alignment.
-None for a weak definition (a strong one elsewhere may replace it), a definition in a mergeable
-section (`ld` may merge its entries, so that its input offset is not kept: black box, a
-`.tdata.m` with `SHF_MERGE` whose two equal entries `ld` merged, `TPREL` 16 for the second), or
-a name not defined here. -/
+For a definition in a mergeable section, only `16 + A`: `ld` may merge its entries, so its input
+offset is not kept (black box, a `.tdata.m` with `SHF_MERGE` whose two equal entries `ld`
+merged, `TPREL` 16 for the second), but the TLS block still starts 16 bytes past the thread
+pointer. None for a weak definition (a strong one elsewhere may replace it) or a name not defined
+here. -/
 def tprelBound (N : Names) (L : Layout.Layout) (l : Kraken.Label) (a : Int) : Option Int :=
   if N.syms[l]?.any (fun y : Symbol => y.binding == Binding.weak) then none else
   L.labels[l]?.bind fun (ls, o) =>
-    if N.merge.getD ls false then none else
+    if N.merge.getD ls false then some (16 + a) else
     some ((max 16 (N.align.getD ls 1) : Nat) + (o : Int) + a)
 
 /-- The first offset in `[lo, hi)` of a NUL character (`e` zero bytes at a multiple of `e`) of the
@@ -1452,9 +1490,13 @@ unit may (an exported definition, which that unit's checker cannot see):
   zero bytes of one beside a valid `.tdata` give a `PT_TLS` with `p_filesz > p_memsz`);
 * every TLS object this program defines (a `tlsObject` symbol with an `atLabel` definition), at
   its first label, is within its section's contents and one merge entry (`tlsExtentIssue`);
-* a zero-size TLS object that is referenced or not local needs a nonempty TLS segment: when the
-  unit's TLS sections are all empty, GNU `ld` emits no `PT_TLS`, so there is no module block for
-  its address (black box: a descriptor for a lone zero-size `tv` returned `0x1`);
+* a zero-size TLS object that is referenced or not local needs its own section to have TLS
+  bytes: when the linked TLS sections are all empty, GNU `ld` emits no `PT_TLS`, so there is no
+  module block for its address (black box: a descriptor for a lone zero-size `tv` returned
+  `0x1`). Only its own section is sure to survive `--gc-sections` with the reference (black box:
+  an unreferenced `.tdata.support` holding the unit's only TLS bytes is dropped, and the
+  descriptor returned `0x1`), so storage elsewhere, in this unit or another input, does not count:
+  a conservative refusal when another input supplies it;
 * no global or weak definition of `_TLS_MODULE_BASE_`, which GNU `ld` defines itself, at the
   TLS segment's start: it replaces a weak one even when linking that object alone (an access
   then reads the segment's first bytes), and a strong one is a multiple definition (black box,
@@ -1479,9 +1521,8 @@ def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
     if y.type == .tlsObject && (y.definition matches some (.atLabel _ _)) && !S.contains y.name
     then S.insert y.name y else S
   if tls.isEmpty then secErrs ++ baseErrs else
-  let tlsBytes := (tlsSec.map fun (s, _) => s.name.name).eraseDups.foldl (init := 0)
-    fun n ls => n + L.sizes.getD ls 0
-  let refs := if tlsBytes == 0 then tlsRefNames p else {}
+  let emptyTls := tlsSec.any fun (s, _) => L.sizes.getD s.name.name 0 == 0
+  let refs := if emptyTls then tlsRefNames p else {}
   let objErrs := (p.sections.zipIdx.foldl (init := (({} : Std.HashSet Kraken.Label), ([] : List Error)))
     fun acc (s, si) => s.items.zipIdx.foldl (init := acc) fun (seen, es) (it, ii) =>
       match it with
@@ -1492,10 +1533,11 @@ def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
           if seen.contains l || !s.name.flags.alloc then (seen.insert l, es) else
           let pos := Pos.item si ii
           let w := (tlsExtentIssue p N L l).orElse fun _ =>
-            if tlsBytes == 0 && (y.binding != .local || refs.contains l) then
-              some s!"the TLS object {repr l} is referenced or exported, but this unit's TLS \
-                sections are empty: GNU ld then emits no PT_TLS, so there is no module block for \
-                its address (give the unit's TLS storage at least one byte)"
+            if L.sizes.getD s.name.name 0 == 0 && (y.binding != .local || refs.contains l) then
+              some s!"the TLS object {repr l} is referenced or exported, but its section \
+                {s.name.name} is empty: if no other TLS bytes are linked (another section may be \
+                dropped by --gc-sections), GNU ld emits no PT_TLS, so there is no module block for \
+                its address (give its section at least one byte)"
             else none
           (seen.insert l, es ++ (w.map fun m => Error.program ⟨pos, .arch m⟩).toList)
       | _ => (seen, es)).2
@@ -1514,11 +1556,13 @@ def ieOverflowIssue (l : Kraken.Label) (b : Int) : String :=
 body): the code-model rule on its reference (`Check.tlsError?`), else, for initial-exec, that the
 offset the unit shows is below `2 ^ 32` (`tprelBound`, `ieOverflowIssue`), else, for a
 descriptor, that the unit does not also reach its name by initial-exec (`IE`, `ieNames`;
-`descWithIeIssue`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
+`descWithIeIssue`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`); `items` is
+its assembled section (`streams`) and `j` its index there, for `tlsSeqIssue`. `iePic` allows
 initial-exec under `pic`. The storage of the TLS objects this program defines is checked at their
 definitions, referenced or not (`tlsDefErrors`). -/
 def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
-    (C : Std.HashSet (Nat × Nat)) (IE : Std.HashSet Kraken.Label) (s : Section) (items : Array Item) (si ii : Nat) (i : Instr) : List Error :=
+    (C : Std.HashSet (Nat × Nat)) (IE : Std.HashSet Kraken.Label) (s : Section)
+    (items : Array Item) (j si ii : Nat) (i : Instr) : List Error :=
   if !AArch64.isTlsInstr i then [] else
   let pos := Pos.item si ii
   let txt := instrLine i
@@ -1537,7 +1581,7 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
         some (Error.reference pos s!"{txt}: {descWithIeIssue l}")
       else none
     let sq := if C.contains (si, ii) then [] else
-      [Error.reference pos s!"{txt}: {tlsSeqIssue items ii i m}"]
+      [Error.reference pos s!"{txt}: {tlsSeqIssue items j i m}"]
     cm.toList ++ sq
 
 /-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
@@ -1554,8 +1598,11 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
   let C := tlsSeqItems p
   let IE := ieNames p
   let iePic := t.iePic
+  let S := streams p
   p.sections.zipIdx.flatMap fun (s, si) =>
-    let items := s.items.toArray
+    -- The entry's assembled section and the index there of its first item.
+    let kb := S.base.getD si (0, 0)
+    let items := S.items.getD kb.1 #[]
     s.items.zipIdx.flatMap fun (it, ii) =>
     let pos := Pos.item si ii
     let info (l : Kraken.Label) : SymInfo := withForced F l (N.info cm s l)
@@ -1575,7 +1622,7 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
       w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
-      let tls := tlsErrors t iePic N L C IE s items si ii i
+      let tls := tlsErrors t iePic N L C IE s items (kb.2 + ii) si ii i
       if !refs.isEmpty || !tls.isEmpty then refs ++ tls
       else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
     | .kraken (.word n e) =>
@@ -1685,14 +1732,13 @@ structure TprelRef where
 relaxation, `Layout.relaxFlags`), and the positions of `p` as given. The sites are collected
 first, and the program laid out only if there is one. -/
 def tprelRefs (p : Program) : List TprelRef :=
-  let sites := p.sections.zipIdx.flatMap fun (s, si) =>
-    (AArch64.tlsSeqs s.items.toArray).filterMap fun q =>
-      if q.model != .localExec then none else some (si, q)
+  let sites := (tlsSeqPos p).filter (·.2.1.model == .localExec)
   if sites.isEmpty then [] else
   let N := names p
   let L := Layout.finalLayout p
-  sites.map fun (si, q) =>
-    { pos := .item si (q.items[1]?.getD 0), sym := q.sym, addend := q.addend,
+  sites.map fun (_, q, ps) =>
+    let (si, ii) := ps[1]?.getD (0, 0)
+    { pos := .item si ii, sym := q.sym, addend := q.addend,
       bound := tprelBound N L q.sym q.addend }
 
 /-- **The local-exec note** (milestone 20, step 20.9): one informational note for the unit,
@@ -1718,11 +1764,9 @@ def tprelNote (p : Program) : List String :=
         if b ≥ 2 ^ 24 then s!"at least {b}, out of range if linked as written" else s!"at least {b}"
       | none =>
         let weak := N.syms[r.sym]?.any fun y : Symbol => y.binding == Binding.weak
-        match N.secs[r.sym]? with
-        | some ls =>
-          if weak then "no bound (a weak definition: a strong one elsewhere may replace it)"
-          else s!"no bound (in the mergeable section {ls}, whose entries ld may merge)"
-        | none => "no bound (not defined here)"
+        if weak && N.secs.contains r.sym then
+          "no bound (a weak definition: a strong one elsewhere may replace it)"
+        else "no bound (not defined here)"
     Encode.escapeControl s!"note:   {r.pos.describe}: {target}: {what}"
 
 end Interface

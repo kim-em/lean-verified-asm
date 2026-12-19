@@ -1066,9 +1066,14 @@ These also apply under every code model:
 The TLS checker rules (milestone 20, step 20.9) are part of `checkCodeModel`
 (`AArch64Asm.Interface.tlsErrors`, over `AArch64Asm.Program.CodeModel`'s "Thread-local access").
 A TLS operator or `.tlsdesccall` (the forms of "Symbolic operands") may appear only in one of
-three sequences (`AArch64.tlsSeqs`), consecutive in a section but for comments (a label or
-anything else breaks one), and no direct branch or `adr` may go inside one past its first
-instruction (`Interface.tlsEntryErrors`, as for the jump-table dispatches):
+three sequences (`AArch64.tlsSeqs`), consecutive in an assembled section but for comments (a
+label or anything else breaks one), and no direct branch or `adr` may go inside one past its
+first instruction (`Interface.tlsEntryErrors`, as for the jump-table dispatches). The assembled
+section is the entries of one name concatenated in order (`Interface.streams`), as GNU `as`
+continues a section where its previous entry ended, so a sequence may span two entries (black
+box, 2.46: the initial-exec sequence split after its `adrp`, with a `.tdata` entry between,
+assembles to the same object as the unsplit one); errors and the note keep each item's own
+position:
 
 | Model | Sequence | Why these registers |
 |---|---|---|
@@ -1123,10 +1128,14 @@ unit may (an exported definition, which that unit's checker cannot see):
 * each object lies within its section's contents (`tlsExtentIssue`): black box, 2.42 and 2.46,
   an 8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16` with no
   `PT_TLS`, so nothing is allocated. A zero-size object claims no storage, and may be at the
-  section's end, but one that is referenced or not local needs the unit to have TLS storage:
-  when the unit's TLS sections are all empty, `ld` emits no `PT_TLS`, so there is no module
-  block for its address (black box: a descriptor for a lone zero-size `tv` under `--pic`
-  returned `0x1`);
+  section's end, but one that is referenced or not local needs its own section to have TLS
+  bytes: when the linked TLS sections are all empty, `ld` emits no `PT_TLS`, so there is no
+  module block for its address (black box: a descriptor for a lone zero-size `tv` under `--pic`
+  returned `0x1`). Only its own section is sure to survive `--gc-sections` with the reference:
+  black box, a descriptor for a local zero-size `tz` whose unit's only TLS bytes are an
+  unreferenced `.tdata.support` links with `--gc-sections` to no `PT_TLS`, and returned `0x1`.
+  So TLS bytes in another section of the unit, or in another input, do not count: when another
+  input would supply them, the refusal is conservative (give the object's section a byte);
 * in a mergeable TLS section, it lies within one entry: `ld` merges identical entries, and an
   8-byte object over two equal 4-byte entries of a custom `SHF_MERGE` TLS section links to a
   4-byte `PT_TLS` (black box, 2.45.1 and 2.46; with 8-byte entries, to an 8-byte one). In a
@@ -1156,10 +1165,11 @@ AArch64's TLS block starts 16 bytes after the thread pointer (the TCB of variant
 places the segment's first byte at `TPREL` `max(16, p_align)` with `p_align` at least `a`, and
 the section is at or after its start. The bound is exact only when the section starts the TLS
 segment and nothing else raises its alignment, and the note
-flags a bound of `2^24` or more as out of range if linked as written. A weak definition (a strong
-one elsewhere may replace it, at any offset), a definition in a mergeable section (`ld` may merge
-its entries, so the input offset is not kept: black box, the second of two equal entries of a
-`SHF_MERGE` `.tdata.m` linked at `TPREL` 16) and a name not defined here have no bound, so the
+flags a bound of `2^24` or more as out of range if linked as written. A definition in a
+mergeable section gets only `16 + A`: `ld` may merge its entries, so the input offset is not
+kept (black box, the second of two equal entries of a `SHF_MERGE` `.tdata.m` linked at `TPREL`
+16), but the TLS block still starts 16 bytes past the thread pointer. A weak definition (a strong
+one elsewhere may replace it, at any offset) and a name not defined here have no bound, so the
 note never flags an access that may be in range. The
 offset is within the symbol's own section: another TLS section of the unit may be placed before
 it, so a 16 MiB `.tbss.pad` before a separate `.tbss` does not raise its symbols' bounds.
@@ -1172,7 +1182,9 @@ defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
 `R_AARCH64_TLS_TPREL64`; `tls_descriptor.json` is a
 shared library with the descriptor sequence, run under `--pic` with `-shared` and the executable
 `tests/aarch64/lib/tls_descriptor_main.s`, and refused under `nonPic`. `tls_refused.json` holds the
-refusals under `nonPic`, and `tests/json/cases.json` the `--pic` ones. The rules' unit tests are in
+refusals under `nonPic`, and `tests/json/cases.json` the `--pic` ones, among them
+`tls_descriptor_addend.json`, the descriptor library with an addend under its `:tlsdesc:`
+(exit 4 under `--pic`, where the code model allows the descriptor). The rules' unit tests are in
 `tests/A64LinkTests.lean` ("Thread-local access").
 
 ### The link check
@@ -1395,8 +1407,14 @@ diagnose a larger one (black box, 2.45.1 and 2.46: `TPREL` `0x100000010` becomes
 checker refuses an access whose offset it already shows to be at least `2^32` (a strong or local
 definition in this unit, at `max(16, a) +` its offset in its section, where `a` is the section's
 alignment: black box, 2.42 and 2.46, an object at `2^32 - 32` of a 64-aligned `.tbss` links to
-`TP + 0x20`; `Interface.ieOverflowIssue`); for
-any other, which only the final link fixes, the bound is the user's. In a shared library, where
+`TP + 0x20`; `Interface.ieOverflowIssue`). That bound counts only the symbol's own section.
+Everything else that raises the final `TPREL` is the user's, under this assumption: the
+alignment of other TLS sections (`ld` places the segment's first byte at `TPREL`
+`max(16, p_align)`, and a 64-aligned `.tbss.aligned` of this unit or another input raises
+`p_align`), the TLS sections placed before the symbol's, from this unit or other inputs, and
+which of them `--gc-sections` keeps; and for a name not defined here, or weak, the whole offset.
+The checker cannot bound these from one unit, so it refuses only what it knows overflows. In a
+shared library, where
 `ld` keeps the GOT load, the slot holds the full 64-bit offset.
 
 **Platform assumption: the resolver's stack.** The resolver's writes below the entry `sp` (its

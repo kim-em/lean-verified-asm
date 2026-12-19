@@ -377,9 +377,10 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
 * initial-exec, linked into an executable, needs the final `TPREL(S)` below `2 ^ 32`: GNU `ld`
   relaxes the sequence there to `movz`/`movk` of the low 32 bits, even with `--no-relax`, without
   a diagnostic (black box, 2.45.1 and 2.46). The checker refuses an offset it already shows to be
-  that large (`Interface.ieOverflowIssue`); for the others, which only the final link fixes, it
-  is a link-time assumption the user guarantees (docs/ASM-aarch64.md, "Platform assumption:
-  initial-exec offsets");
+  that large from the symbol's own section (`Interface.ieOverflowIssue`); the rest, which only
+  the final link fixes (the alignment and placement of the other TLS sections, of this unit or
+  other inputs, included), is a link-time assumption the user guarantees (docs/ASM-aarch64.md,
+  "Platform assumption: initial-exec offsets");
 * a descriptor only under `pic` (`descriptorExe`: GNU `ld` relaxes a descriptor in an executable,
   to initial-exec or local-exec, so the linked words are not the sequence's, and
   `CodeModel.kindOk` allows the descriptor kinds only under `pic`), and not to a name the unit
