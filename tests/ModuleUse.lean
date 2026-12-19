@@ -248,6 +248,12 @@ example (a b : AArch64Asm.Verified Unit) (h : a.Chains b) :
     (VerifiedAsm.Verified.seq a b h).prog = a.prog ++ b.prog := rfl
 example (a b : AArch64Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b) :
     (VerifiedAsm.Linked.seq a b hft h).prog = a.prog ++ b.prog := rfl
+-- The resolver requirement: sequencing conjoins the parts', a closed fragment has none.
+example (a b : AArch64Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b)
+    (R : Kraken.AArch64.SymbolResolver) :
+    (VerifiedAsm.Linked.seq a b hft h).req R = (a.req R ∧ b.req R) := rfl
+example (v : AArch64Asm.Verified Unit) (hrf) (R : Kraken.AArch64.SymbolResolver) :
+    (v.toLinked hrf).req R = True := rfl
 example : VerifiedAsm.ResolverMachine.Resolver AArch64Asm.machine = Kraken.AArch64.SymbolResolver :=
   rfl
 example (A : Kraken.AArch64.MachineData → Prop) (e : Kraken.AArch64.Executable) (a b : Int64)

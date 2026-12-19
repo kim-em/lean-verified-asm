@@ -45,8 +45,14 @@ symbol resolvers, the executable linked against one (`withResolver`, with the ex
 resolver `resolver`), the directives' semantics under a resolver (`interp`), and Kraken's
 lemmas about them as laws (`step_withResolver_resolver`, `step_at_withResolver`,
 `mono_withResolver`, from which `append_left_withResolver`/`append_right_withResolver` follow).
-The contract holds linked against every resolver `R`, so a linked block runs in the same
-execution as code proved under a resolver (a GOT load in a PIC body). A closed `Verified`
+The contract holds linked against every resolver `R` that satisfies the fragment's
+requirement `req` (`True` unless the fragment says otherwise), so a linked block runs in the same
+execution as code proved under a resolver (a GOT load in a PIC body). A fragment whose values come
+from the link model, such as a static thread-local access, requires the resolver to agree with
+the model on its own references (`AgreesOn R R₀ (progRefs prog)`), through the machine's lookup
+interface (`Key`, `lookup`, `refs`). Agreement asks every lookup to be **present** in `R₀`: two
+resolvers that both lack a value do not agree on it, so equal resolvers alone do not give
+`AgreesOn` (`AgreesOn.of_eq` also asks for presence). A closed `Verified`
 fragment is proved under the default resolver only; it runs the same under every resolver when
 its directives' semantics do not depend on the resolver (`ResolverFree`, stated through
 `interp`), by the machine's **resolver-independence law** `step_withResolver_of_free`, which
@@ -61,12 +67,13 @@ contract quantifies over `W` and `i`. `spec_mid` is the contract in a unit
 
 **Composition.** `Verified.toLinked` views a closed, resolver-free fragment as a linked one,
 with the same precondition and postcondition at the induced layout (lifted into the unit with
-`Sub`), and `Linked.seqWith` runs a falling-through linked fragment and then another one, each
+`Sub`) and no requirement on the resolver, and `Linked.seqWith` runs a falling-through linked fragment and then another one, each
 at the layout the unit induces on it, from a precondition of the whole that gives the first
 part's precondition and, with its postcondition, the second's (it may state the second part's
 encodability, which no postcondition can give); `Linked.seq` takes the first part's
-precondition. Verified and linked fragments compose in either order (`Linked.thenVerified`,
-`Verified.thenLinked`).
+precondition. Sequencing conjoins the parts' requirements. Verified and linked fragments compose
+in either order (`Linked.thenVerified`, `Verified.thenLinked`), with the linked part's
+requirement; `Linked.strengthenReq` replaces a requirement by a stronger one.
 
 The instances are `X86Asm.resolverMachine` and `AArch64Asm.resolverMachine`.
 -/
@@ -82,6 +89,17 @@ under one, and Kraken's resolver lemmas as laws (see the module docstring). -/
 class ResolverMachine (M : Machine) where
   /-- The values a linker supplies for relocation modifiers (Kraken's `SymbolResolver`). -/
   Resolver : Type
+  /-- What a resolver is asked for: on both instances Kraken's semantic `(SymModifier, Label)`,
+  a relocation modifier and a symbol. A low-12 and a page relocation of the same symbol and
+  modifier ask for the same key. -/
+  Key : Type
+  /-- The value a resolver gives for a key (Kraken's `SymbolResolver.symbol?`). -/
+  lookup : Resolver → Key → Option Int64
+  /-- The keys a directive refers to: every `ConstExpr.sym` in its operands. This is the
+  fragment's own view of its references, for `AgreesOn`; nothing proves it complete for the
+  semantics, and nothing needs to: a fragment whose proof needs a lookup the list misses cannot
+  use its requirement for it. -/
+  refs : Kraken.Directive M.A.Instr M.A.Const → List Key
   /-- The executable's own resolver (Kraken's `Executable.resolver`); `Program.toExecutable`'s
   resolves nothing. -/
   resolver : Kraken.Executable M.A.Instr M.A.Const → Resolver
@@ -187,6 +205,53 @@ variable {M : Machine} [ResolverMachine M]
 theorem ResolverFree.append {p q : M.Prog} (hp : ResolverFree M p) (hq : ResolverFree M q) :
     ResolverFree M (p ++ q) := fun d hd => (List.mem_append.mp hd).elim (hp d) (hq d)
 
+/-! ## Agreement of resolvers on a fragment's references -/
+
+/-- The keys a program refers to (the machine's `refs`, directive by directive). -/
+def progRefs (p : M.Prog) : List (Key M) := p.flatMap refs
+
+theorem progRefs_append (p q : M.Prog) : progRefs (p ++ q) = progRefs p ++ progRefs q :=
+  List.flatMap_append
+
+/-- `R` agrees with `R₀` on the keys `ks`, and `R₀` has a value for each of them: two resolvers
+that both lack a value do not count as agreeing. -/
+def AgreesOn (R R₀ : Resolver M) (ks : List (Key M)) : Prop :=
+  ∀ k ∈ ks, (lookup R₀ k).isSome ∧ lookup R k = lookup R₀ k
+
+namespace AgreesOn
+
+variable {R R₀ : Resolver M} {ks ks' : List (Key M)}
+
+/-- **Discharging agreement at the model's own resolver**: a resolver agrees with `R₀` on `ks`
+when it is `R₀` and every lookup of `ks` is present in it. -/
+theorem of_eq (h : R = R₀) (hp : ∀ k ∈ ks, (lookup R₀ k).isSome) : AgreesOn R R₀ ks :=
+  fun k hk => ⟨hp k hk, by rw [h]⟩
+
+theorem mono (h : AgreesOn R R₀ ks) (hs : ∀ k ∈ ks', k ∈ ks) : AgreesOn R R₀ ks' :=
+  fun k hk => h k (hs k hk)
+
+theorem append (h : AgreesOn R R₀ ks) (h' : AgreesOn R R₀ ks') : AgreesOn R R₀ (ks ++ ks') :=
+  fun k hk => (List.mem_append.mp hk).elim (h k) (h' k)
+
+theorem left (h : AgreesOn R R₀ (ks ++ ks')) : AgreesOn R R₀ ks :=
+  h.mono fun _ hk => List.mem_append_left _ hk
+
+theorem right (h : AgreesOn R R₀ (ks ++ ks')) : AgreesOn R R₀ ks' :=
+  h.mono fun _ hk => List.mem_append_right _ hk
+
+/-- An agreeing resolver gives each key of `ks` the value `R₀` gives it, which is present. -/
+theorem lookup_eq (h : AgreesOn R R₀ ks) {k : Key M} (hk : k ∈ ks) {v : Int64}
+    (hv : lookup R₀ k = some v) : lookup R k = some v := by
+  rw [(h k hk).2, hv]
+
+/-- A resolver that agrees with `R₀` agrees with every resolver that agrees with `R₀` on the
+same keys. -/
+theorem trans_symm {R₁ : Resolver M} (h : AgreesOn R R₀ ks) (h₁ : AgreesOn R₁ R₀ ks) :
+    AgreesOn R R₁ ks :=
+  fun k hk => ⟨by rw [(h₁ k hk).2]; exact (h k hk).1, by rw [(h k hk).2, (h₁ k hk).2]⟩
+
+end AgreesOn
+
 /-! ## Runs inside a link unit -/
 
 /-- The link unit `W` resolves each of `ls` to its address under `A`. -/
@@ -225,7 +290,8 @@ abbrev midLayout {Instr Const : Type} (a b rest : Kraken.Program Instr Const)
   layoutLeft (p₂ := rest) (layoutRight (p₁ := a) l)
 
 /-- A fragment that refers to labels outside itself, with a proved contract at every position
-of every link unit, linked against every resolver (see the module documentation). -/
+of every link unit, linked against every resolver that satisfies its requirement `req` (see the
+module documentation). -/
 structure Linked (M : Machine) [ResolverMachine M] (G : Type) extends Fragment M.A M.Clob where
   /-- Out-of-line data blocks for other sections (emitted with the fragment). -/
   data : List (DataBlock M.A) := []
@@ -240,7 +306,10 @@ structure Linked (M : Machine) [ResolverMachine M] (G : Type) extends Fragment M
   /-- `post lv A g s st`: from `s`, the run ended in `st`. -/
   post : WellFormedLayout prog → (Kraken.Label → Int64) → G → M.Data →
     Kraken.MachineState M.Data → Prop
-  spec : ∀ (R : Resolver M) (W : M.Prog) [WellFormedLayout W] (i : Nat)
+  /-- What the contract needs of the resolver: nothing by default; a fragment whose values come
+  from the link model asks for agreement with it on its own references (`AgreesOn`). -/
+  req : Resolver M → Prop := fun _ => True
+  spec : ∀ (R : Resolver M), req R → ∀ (W : M.Prog) [WellFormedLayout W] (i : Nat)
     (lv : WellFormedLayout prog), @Sub _ _ prog lv.toLayout W _ i →
     ∀ (A : Kraken.Label → Int64) (g : G), Resolves W externs A →
     LRuns M R W i (pre lv A g) (fun s st => post lv A g s st ∧ M.Agree clobbers s st.data)
@@ -254,35 +323,37 @@ def FallsThrough (a : Linked M G) : Prop :=
   ∀ lv A g s st, a.post lv A g s st → st.pc = addrIn a.prog lv a.prog.length
 
 /-- The contract in a unit `pfx ++ (prog ++ rest)`, at the layout it induces. -/
-theorem spec_mid (a : Linked M G) (R : Resolver M) (pfx rest : M.Prog)
+theorem spec_mid (a : Linked M G) (R : Resolver M) (hreq : a.req R) (pfx rest : M.Prog)
     [WellFormedLayout (pfx ++ (a.prog ++ rest))] (A : Kraken.Label → Int64) (g : G)
     (hres : Resolves (pfx ++ (a.prog ++ rest)) a.externs A) (s : M.Data)
     (hs : a.pre (midLayout pfx a.prog rest) A g s) :
     Eventually (M.step (withResolver (pfx ++ (a.prog ++ rest)).toExecutable R))
       (fun st => a.post (midLayout pfx a.prog rest) A g s st ∧ M.Agree a.clobbers s st.data)
       ⟨s, (pfx ++ (a.prog ++ rest)).toExecutable.addrOf pfx.length⟩ :=
-  a.spec R _ pfx.length _ (Sub.middle pfx a.prog rest) A g hres s hs
+  a.spec R hreq _ pfx.length _ (Sub.middle pfx a.prog rest) A g hres s hs
 
 /-- The contract at the start of a unit `prog ++ rest`. -/
-theorem spec_start (a : Linked M G) (R : Resolver M) (rest : M.Prog)
+theorem spec_start (a : Linked M G) (R : Resolver M) (hreq : a.req R) (rest : M.Prog)
     [l : WellFormedLayout (a.prog ++ rest)] (A : Kraken.Label → Int64) (g : G)
     (hres : Resolves (a.prog ++ rest) a.externs A) (s : M.Data)
     (hs : a.pre (layoutLeft l) A g s) :
     Eventually (M.step (withResolver (a.prog ++ rest).toExecutable R))
       (fun st => a.post (layoutLeft l) A g s st ∧ M.Agree a.clobbers s st.data)
       ⟨s, (a.prog ++ rest).toExecutable.startAddr⟩ := by
-  have := a.spec R _ 0 _ (Sub.left a.prog rest) A g hres s hs
+  have := a.spec R hreq _ 0 _ (Sub.left a.prog rest) A g hres s hs
   rwa [Kraken.Executable.addrOf_zero] at this
 
-/-- The contract under the unit's own (default) resolver: the machine's plain `step`. -/
-theorem spec_default (a : Linked M G) (W : M.Prog) [WellFormedLayout W] (i : Nat)
+/-- The contract under the unit's own (default) resolver: the machine's plain `step`, given
+that resolver meets the fragment's requirement. -/
+theorem spec_default (a : Linked M G) (W : M.Prog) [WellFormedLayout W]
+    (hreq : a.req (resolver W.toExecutable)) (i : Nat)
     (lv : WellFormedLayout a.prog) (hsub : @Sub _ _ a.prog lv.toLayout W _ i)
     (A : Kraken.Label → Int64) (g : G) (hres : Resolves W a.externs A) (s : M.Data)
     (hs : a.pre lv A g s) :
     Eventually (M.step W.toExecutable)
       (fun st => a.post lv A g s st ∧ M.Agree a.clobbers s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
-  have := a.spec (resolver W.toExecutable) W i lv hsub A g hres s hs
+  have := a.spec (resolver W.toExecutable) hreq W i lv hsub A g hres s hs
   rwa [step_withResolver_resolver] at this
 
 /-- The code items (CFI interleaved), for the code section. -/
@@ -300,7 +371,8 @@ def comap (a : Linked M G) (f : G' → G) : Linked M G' where
   landingPads := a.landingPads
   pre lv A g := a.pre lv A (f g)
   post lv A g := a.post lv A (f g)
-  spec R W _ i lv hsub A g := a.spec R W i lv hsub A (f g)
+  req := a.req
+  spec R hreq W _ i lv hsub A g := a.spec R hreq W i lv hsub A (f g)
 
 /-- Strengthen the precondition, weaken the postcondition, enlarge the clobbers. -/
 def weaken (a : Linked M G)
@@ -318,9 +390,22 @@ def weaken (a : Linked M G)
   landingPads := a.landingPads
   pre := pre
   post := post
-  spec R W _ i lv hsub A g h s hs :=
+  req := a.req
+  spec R hreq W _ i lv hsub A g h s hs :=
     eventually_weaken _ _ _ _ (fun _ ⟨hp, ha⟩ => ⟨hpost lv A g s _ hs hp, M.agree_mono hc ha⟩)
-      (a.spec R W i lv hsub A g h s (hpre lv A g s hs))
+      (a.spec R hreq W i lv hsub A g h s (hpre lv A g s hs))
+
+/-- Replace the requirement on the resolver by a stronger one. -/
+def strengthenReq (a : Linked M G) (req : Resolver M → Prop) (h : ∀ R, req R → a.req R) :
+    Linked M G where
+  toFragment := a.toFragment
+  data := a.data
+  externs := a.externs
+  landingPads := a.landingPads
+  pre := a.pre
+  post := a.post
+  req := req
+  spec R hreq := a.spec R (h R hreq)
 
 /-- `b`'s precondition (at the layout a layout `lv` of both induces on `b`) follows from `a`'s
 postcondition (at the layout `lv` induces on `a`, `a` falling through). -/
@@ -333,7 +418,8 @@ def Chains (a b : Linked M G) : Prop :=
 fragment's layout): `P` must give `a`'s precondition, and, with `a`'s postcondition (`a` falling
 through), `b`'s. `P` may say more than `a.pre`: in particular it may state `b`'s encodability
 conditions, which are about the layout, not the state, so `a`'s postcondition cannot give them.
-Each part's assertions are at the layout the whole one's induces on it. -/
+Each part's assertions are at the layout the whole one's induces on it. The requirement on the
+resolver is both parts'. -/
 def seqWith (a b : Linked M G)
     (P : WellFormedLayout (a.prog ++ b.prog) → (Kraken.Label → Int64) → G → M.Data → Prop)
     (hP : ∀ lv A g s, P lv A g s → a.pre (layoutLeft lv) A g s) (hft : a.FallsThrough)
@@ -350,16 +436,17 @@ def seqWith (a b : Linked M G)
   post lv A g s st := ∃ s', a.post (layoutLeft lv) A g s
       ⟨s', addrIn a.prog (layoutLeft lv) a.prog.length⟩ ∧
     M.Agree a.clobbers s s' ∧ b.post (layoutRight lv) A g s' st
-  spec R W _ i lv hsub A g hres s hs := by
+  req R := a.req R ∧ b.req R
+  spec R hreq W _ i lv hsub A g hres s hs := by
     have hsa := ((Sub.left a.prog b.prog (l := lv)).trans hsub).congr (Nat.add_zero i)
     have hsb := (Sub.right a.prog b.prog (l := lv)).trans hsub
-    have h₁ := a.spec R W i (layoutLeft lv) hsa A g hres.left s (hP lv A g s hs)
+    have h₁ := a.spec R hreq.1 W i (layoutLeft lv) hsa A g hres.left s (hP lv A g s hs)
     refine eventually_trans _ _ _ _ h₁ ?_
     rintro ⟨s', pc⟩ ⟨hp, hag⟩
     have hpc := hft _ _ _ _ _ hp
     dsimp only at hpc hp hag
     subst hpc
-    have h₂ := b.spec R W (i + a.prog.length) (layoutRight lv) hsb A g hres.right s'
+    have h₂ := b.spec R hreq.2 W (i + a.prog.length) (layoutRight lv) hsb A g hres.right s'
       (h lv A g s s' hs hp hag)
     have he := @Sub.addr _ _ _ (layoutLeft lv).toLayout _ _ _ hsa a.prog.length (Nat.le_refl _)
     rw [← he] at h₂
@@ -428,14 +515,14 @@ namespace Verified
 variable {G : Type}
 
 /-- A closed fragment whose directives do not depend on the resolver, as a linked one without
-external labels: its precondition and postcondition are the fragment's own, at the layout the
-unit induces on it, and it falls through. -/
+external labels and no requirement on the resolver: its precondition and postcondition are the
+fragment's own, at the layout the unit induces on it, and it falls through. -/
 def toLinked (v : Verified M G) (hrf : ResolverFree M v.prog) : Linked M G where
   toFragment := v.toFragment
   externs := []
   pre lv _ g s := v.pre lv g s
   post lv _ g s st := st.pc = addrIn v.prog lv v.prog.length ∧ v.post lv g s st.data
-  spec R W _ i lv hsub A g _ s hs := by
+  spec R _ W _ i lv hsub A g _ s hs := by
     have h₂ := v.spec lv g s hs
     have h0 := hsub.addr 0 (Nat.zero_le _)
     rw [Kraken.Executable.addrOf_zero, Nat.add_zero] at h0
@@ -459,7 +546,8 @@ variable {G : Type}
 
 /-- **A linked fragment, then a closed one.** `a` must fall through; `P` (at the whole
 fragment's layout) must give `a`'s precondition, and with `a`'s postcondition `b`'s
-precondition, at the layout the whole induces on `b`. -/
+precondition, at the layout the whole induces on `b`. The requirement on the resolver is
+`a`'s. -/
 def thenVerified (a : Linked M G) (hft : a.FallsThrough) (b : Verified M G)
     (hrf : ResolverFree M b.prog)
     (P : WellFormedLayout (a.prog ++ b.prog) → (Kraken.Label → Int64) → G → M.Data → Prop)
@@ -467,14 +555,14 @@ def thenVerified (a : Linked M G) (hft : a.FallsThrough) (b : Verified M G)
     (h : ∀ (lv : WellFormedLayout (a.prog ++ b.prog)) A g s s', P lv A g s →
       a.post (layoutLeft lv) A g s ⟨s', addrIn a.prog (layoutLeft lv) a.prog.length⟩ →
       M.Agree a.clobbers s s' → b.pre (layoutRight lv) g s') : Linked M G :=
-  a.seqWith (b.toLinked hrf) P hP hft h
+  (a.seqWith (b.toLinked hrf) P hP hft h).strengthenReq a.req fun _ h => ⟨h, trivial⟩
 
 end Linked
 
 /-- **A closed fragment, then a linked one.** `P` (at the whole fragment's layout) must give
 `v`'s precondition at the layout the whole induces on `v`, and with `v`'s postcondition `a`'s
 precondition at the layout it induces on `a` (which typically includes `a`'s encodability
-conditions: `P` states them). -/
+conditions: `P` states them). The requirement on the resolver is `a`'s. -/
 def Verified.thenLinked {G : Type} (v : Verified M G) (hrf : ResolverFree M v.prog)
     (a : Linked M G)
     (P : WellFormedLayout (v.prog ++ a.prog) → (Kraken.Label → Int64) → G → M.Data → Prop)
@@ -482,7 +570,8 @@ def Verified.thenLinked {G : Type} (v : Verified M G) (hrf : ResolverFree M v.pr
     (h : ∀ (lv : WellFormedLayout (v.prog ++ a.prog)) (A : Kraken.Label → Int64) g s s',
       P lv A g s → v.post (layoutLeft lv) g s s' → M.Agree v.clobbers s s' →
       a.pre (layoutRight lv) A g s') : Linked M G :=
-  (v.toLinked hrf).seqWith a P hP (v.toLinked_fallsThrough hrf)
-    fun lv A g s s' hs hp ha => h lv A g s s' hs hp.2 ha
+  ((v.toLinked hrf).seqWith a P hP (v.toLinked_fallsThrough hrf)
+    fun lv A g s s' hs hp ha => h lv A g s s' hs hp.2 ha).strengthenReq a.req
+      fun _ h => ⟨trivial, h⟩
 
 end VerifiedAsm

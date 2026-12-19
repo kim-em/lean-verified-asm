@@ -407,8 +407,9 @@ them:
   through `adrp` and `ldr :lo12:`, as in the feasibility proof.
 * **The TLS relocation modifiers** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
   `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20). The
-  encoder and `checkInstr` take their forms (step 20.7, "The encoder"); the printer's rules and
-  the link check refuse them until the TLS link model and checker rules (steps 20.8 and 20.9).
+  encoder and `checkInstr` take their forms (step 20.7, "The encoder"), and the link model
+  resolves them (step 20.8); the printer's rules refuse them until the TLS checker rules (step
+  20.9).
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -1045,9 +1046,10 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
   into and the program forces: `Program.forced`, the code-model checker's own evidence), only
   the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
 * `ABS32` only under `nonPic`;
-* no TLS kind, under any code model, until the TLS link model (milestone 20, step 20.8) says
-  which are allowed: the encoder makes them, and the printer's rules already refuse their
-  operators.
+* the local-exec kinds only in an executable (`nonPic`, `pie`) and for a name that is not
+  remote; the initial-exec kinds in an executable, and under `pic` with the opt-in
+  `Target.iePic` (an API field, off by default); the descriptor kinds only under `pic`. The
+  printer's rules still refuse every TLS operator (step 20.9 adds the TLS rules).
 
 Every instruction must also encode, and every data word must have a modelled shape
 (`AArch64.wordUnmodelled`: the words the structural checker refuses, `.2byte g` and `.4byte .`
@@ -1199,9 +1201,61 @@ are the linked image's is a separate, unformalised assumption (see "The range th
 
 **The link model** (`AArch64Asm.Link.Model`) is the core's `LinkCore` (bindings, preemption,
 interposition, `inUnit`, the GOT and PLT slots; `docs/ASM.md`, "Link model") over AArch64's
-definitions, an address each (`Link.Def`; milestone 20 adds the thread-local data):
-`Link.LinkModel` is `LinkCore Def Def.addr`. `LinkModel.resolver` is Kraken's AArch64
-`SymbolResolver` (`:got:` from `got`; the TLS modifiers resolve nothing until milestone 20),
+definitions (`Link.Def`: an address and the core's thread-local data, `TlsDef`), with the
+thread-local slots: `Link.LinkModel` extends `LinkCore Def Def.addr` with `gottprel`, each
+symbol's initial-exec GOT slot (`G(GTPREL(S))`), and `tlsdesc`, its descriptor
+(`G(GTLSDESC(S))`). `LinkModel.tprel l` is the selected definition's offset from the thread
+pointer, present exactly for a definition in static TLS. A thread's TLS state is the core's
+`ThreadTls` (its thread pointer, `tpidr_el0`, and each module's block), well formed
+(`ThreadTls.Wf`) when `th.block (module l) + dtpoff l = th.tp + o` for every definition with
+`tprel l = some o`; `LinkCore.tlsAddr M th l` is a symbol's address in the thread. The loader
+assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
+`TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
+the descriptor call's entry premise is `TlsDescEntry`: `tpidr_el0` is the thread pointer, the
+thread's blocks are those of the current module instances (`ThreadTls.Current`: each block
+carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
+count), and the descriptor, the reserved stack and the caller's frame lie outside the loader's
+memory `Lp`, address by address (`Outside`). `Lp` is a parameter of the call: one opaque region,
+whose internals are not modelled. The descriptor resolver's callee contract is `TlsDescRet`: it
+returns to the return address with the symbol's offset from the thread pointer in `x0`. It may
+allocate the accessed module's block in the thread and drop the blocks of unloaded modules
+(`ThreadTls.Extends` on the model's modules, `LinkCore.Loaded`: no block of the model's modules
+moves, changes instance or disappears). It preserves the descriptor, the stack beyond the
+allowance and the caller's frame, and may change the loader's memory in any way within `Lp`
+(`LoaderMem Lp`). **It promises the address, not the memory there**: a continuation that
+dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
+It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
+
+**Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
+must cover every byte that the TLS descriptor resolver and its callees may write, other than the
+stack below `sp`. The callees include `_dl_tlsdesc_dynamic`, `__tls_get_addr`'s slow path,
+`_dl_update_slotinfo`, `malloc` (with `tcache_init`) and `free`. The bytes covered are:
+- the thread's TCB;
+- its DTV (the DTV pointer in the TCB, `dtv[0].counter` and every entry) and any DTV it replaces;
+- the bytes of the TLS blocks it allocates, initialises or frees (those of modules loaded since
+  the thread last updated, and of unloaded modules);
+- runtime-private TLS variables that it or its callees write, even in a block that is already
+  current, such as libc's allocator state (glibc 2.39's `tcache`, which `tcache_init` sets on the
+  thread's first `malloc`);
+- the allocator's metadata and free memory;
+- the loader's own data (the slot-info list, its lock and generation counter).
+
+The bytes of current blocks that the caller owns, its own TLS variables, are not written. So they
+may lie outside `Lp`, in the caller's frame, as `TlsDescEntry` requires of them.
+
+**Platform assumption: the resolver's stack.** The resolver's writes below the entry `sp` (its
+register spills and frames) are not in `Lp`. `Kraken.Stack.Reserve n` covers them separately: the
+`n` bytes below `sp`, which the contract owns with their contents unconstrained, and which
+`TlsDescEntry` keeps outside `Lp`. `n` is a parameter of the contract. The allowance documented
+for glibc is **4096 bytes**. It is an assumption, not a proved bound. It rests on 20.0's
+measurement, a maximum of 1200 bytes changed below `sp` under glibc 2.39 on the hosted N2 (1192
+under 2.43, 1184 under 2.42), for a module in dynamic TLS. Bytes changed are a lower bound on bytes
+touched, so the allowance is about 3.4 times a lower bound. 20.12 measures it on every
+configuration.
+
+`LinkModel.resolver` is Kraken's AArch64
+`SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
+`:tprel_hi12:`/`:tprel_lo12_nc:` from `tprel`),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the
 loader assumption that a slot holds its binding (or `ld` filled it statically: GNU `ld` does not
 relax GOT loads). The lowering theorems (`AArch64Asm.Link.Lowering`) use them.
@@ -1296,8 +1350,10 @@ value (`RelocKind.InRange` is `RelocKind.Fits` of `RelocKind.value`), so an addr
 or signed is the same address. The kinds with no overflow check (`RelocKind.checked`: `ABS64`,
 `PREL64` and the `:lo12:` kinds) write its low bits, whatever it is. It is pure arithmetic, under
 every code model, with `S` from `LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds,
-and for `CALL26`/`JUMP26` the branch's target less the addend; nothing yet for the TLS kinds
-(their link-model tables are step 20.8's), whose arithmetic is proved against supplied tables:
+for `CALL26`/`JUMP26` the branch's target less the addend, and for the TLS kinds the selected
+definition's `TPREL`, its initial-exec slot or its descriptor, whose alignment
+(`SmallModel.gottprelAlign`, `tlsdescAlign`) gives the scaled `ldr` forms theirs; the TLS
+arithmetic is also proved against supplied tables:
 `RelocKind.apply_ok`, `Fixup.valueWith_ok`, `Fixup.withLink_tprel_value_ok` (the local-exec
 kinds: the value of `TPREL(S) + A`, `T l + A`, for every `T`) and
 `Fixup.withLink_indirect_value_ok` (the initial-exec and descriptor kinds: the value of the

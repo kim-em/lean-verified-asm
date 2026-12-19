@@ -13,7 +13,7 @@ For each reference kind (`RefKind`), the code `CodeModel` emits under `nonPic`, 
 (`CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`) computes the address the reference binds
 to under the link model (`LinkCore.bind`), whichever access it uses: absolute, PC-relative,
 or through the GOT. The same holds for the local-exec and initial-exec TLS sequences, which both
-compute the symbol's address in the current thread (`LinkModel.tlsAddr`), in executables and in
+compute the symbol's address in the current thread (`LinkCore.tlsAddr`), in executables and in
 shared libraries that opt into initial-exec (`iePic`).
 
 **Statements.** Code is run at the start of a link unit `code ++ rest`: `rest` is the rest of
@@ -26,8 +26,9 @@ labels only within the program). `Runs R code rest P Q` says that from every sta
 * the image is mapped as laid out: the layout's labels are the unit's definitions
   (`hplace : ∀ l, label? l = M.defAddr l`), and the model is well formed (`LinkModel.Wf`);
 * for GOT accesses, the loader filled the symbol's GOT slot with its binding
-  (`LinkModel.GotReady`); for TLS, `fsBase` is the thread pointer, the TCB's first word points
-  to itself, and the `gottpoff` slot holds the offset.
+  (`LinkModel.GotReady`); for TLS, the thread's TLS state is well formed (`ThreadTls.Wf`),
+  `fsBase` is its thread pointer, the TCB's first word points to itself, and the `gottpoff` slot
+  holds the offset.
 
 The theorems hold for every destination register (`regVal s r` is register `r`'s value). Kraken's
 `kstep` does not compute with a symbolic register, so each sequence lemma does `cases r` and runs
@@ -61,6 +62,7 @@ namespace X86Asm.Link
 
 open Kraken (WellFormedLayout Labels label! label?)
 open LinkModel
+open VerifiedAsm.Link (ThreadTls LinkCore HasTls)
 
 /-- `code`, at the start of the link unit `code ++ rest` linked against `R`, runs from every state
 satisfying `P` to its end, in a state satisfying `Q` (see the module documentation). -/
@@ -624,38 +626,39 @@ theorem funcAddr_plt_correct (cm : CodeModel) (dst : Reg64) (hunit : M.inUnit sy
       (fun _ s' => regVal s'.regs dst = a.toUInt64) :=
   dataAddr_copy_correct hwf cm dst hunit (l := l) hplace a hbind
 
-include hwf in
 /-- **Thread-local address, static models.** Whenever `CodeModel.tlsAddr` uses a static TLS
 model (local-exec or initial-exec: always under `nonPic` and `pie`, and under `pic` with the
-`iePic` opt-in), it leaves the address of the thread-local `sym` in this thread in `dst`
-(`LinkModel.tlsAddr`, through its module's TLS block), given `fsBase` is the thread pointer,
+`iePic` opt-in), it leaves the address of the thread-local `sym` in the thread `th` in `dst`
+(`LinkCore.tlsAddr`, through its module's TLS block), given the thread's TLS state is well
+formed (`ThreadTls.Wf`), `fsBase` is its thread pointer,
 the TCB points to itself, and for initial-exec the loader filled the `gottpoff` slot. The
 sequence is the one for the model's classification of `sym` (`M.pre sym`, which
 `LinkCore.Agrees` ties to the symbol table), so local-exec is only certified for a direct
 `sym`. -/
-theorem tlsAddr_static_correct (cm : CodeModel) (iePic : Bool) (dst : Reg64)
+theorem tlsAddr_static_correct (th : ThreadTls) (hth : th.Wf M.toLinkCore) (cm : CodeModel)
+    (iePic : Bool) (dst : Reg64)
     (hm : CodeModel.tlsModel cm (M.pre sym) iePic = .localExec ∨
       CodeModel.tlsModel cm (M.pre sym) iePic = .initialExec)
     [l : WellFormedLayout (CodeModel.tlsAddr cm (M.pre sym) sym dst iePic ++ rest)]
-    (o : Int64) (ho : M.tpoff sym = some o) (t : Int64) (ht : M.tlsAddr sym = some t)
+    (o : Int64) (ho : M.tpoff sym = some o) (t : Int64) (ht : M.tlsAddr th sym = some t)
     (slot : Int64)
     (hslot : CodeModel.tlsModel cm (M.pre sym) iePic = .initialExec → M.gottpoff sym = some slot)
     (Rest : DataMem → Prop) :
     Runs M.resolver (CodeModel.tlsAddr cm (M.pre sym) sym dst iePic) rest
-      (fun s => s.fsBase = M.tp.toUInt64 ∧
-        s.dmem =⋆ TcbSelf M.tp ⋆ TlsReady (CodeModel.tlsModel cm (M.pre sym) iePic) slot o Rest)
+      (fun s => s.fsBase = th.tp.toUInt64 ∧
+        s.dmem =⋆ TcbSelf th.tp ⋆ TlsReady (CodeModel.tlsModel cm (M.pre sym) iePic) slot o Rest)
       (fun _ s' => regVal s'.regs dst = t.toUInt64) := by
-  have htp : t = M.tp + o := by
-    have := hwf.tls_static sym o ho; rw [ht] at this; exact Option.some.inj this
+  have htp : t = th.tp + o := by
+    have := hth.static sym o ho; rw [ht] at this; exact Option.some.inj this
   subst htp
   unfold CodeModel.tlsAddr at l ⊢
   revert l hslot hm
   generalize CodeModel.tlsModel cm (M.pre sym) iePic = m
   intro hm l hslot
   rcases hm with rfl | rfl
-  · exact localExec_runs M.resolver sym rest dst (l := l) M.tp o ho Rest
+  · exact localExec_runs M.resolver sym rest dst (l := l) th.tp o ho Rest
   · intro s ⟨hfs, hs⟩
-    refine initialExec_runs M.resolver sym rest dst (l := l) M.tp o slot (hslot rfl) Rest s
+    refine initialExec_runs M.resolver sym rest dst (l := l) th.tp o slot (hslot rfl) Rest s
       ⟨hfs, ?_⟩
     rw [Std.ExtHashMap.sep_assoc]; exact hs
 
