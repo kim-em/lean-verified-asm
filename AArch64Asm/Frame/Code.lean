@@ -481,8 +481,10 @@ def ofAddrOrLit : AddrOrLit → Writes
 
 /-- What an operation writes: its destination registers, the base register of a pre- or
 post-indexed access (unscaled `ldur`/`stur` forms have no writeback), `x30` for `bl`, `blr`,
-`pacisp` and `autisp`, and `x0` and `x30` for a TLS descriptor call. Flags, memory and the
-`pc` are not counted. -/
+`pacisp` and `autisp`, and `x0` and `x30` for a TLS descriptor call. Milestone 20's atomic forms
+write their destinations: a load's, a store-exclusive's status, the old value of an atomic memory
+operation, and a compare and swap's comparison registers. Flags, memory, the exclusive monitor
+and the `pc` are not counted. -/
 def ofOp {w : RegWidth} : Operation w → Writes
   | .LDR d a => ofZr d ++ ofAddrOrLit a
   | .STR _ a => ofAddr a
@@ -544,6 +546,16 @@ def ofOp {w : RegWidth} : Operation w → Writes
   | .PACISP _ | .AUTISP _ => { xregs := [.X30] }
   | .MRS d _ => ofZr d
   | .BRK _ | .UDF _ => {}
+  | .DMB _ | .CLREX => {}
+  | .LDAR d _ | .LDARB d _ | .LDARH d _ | .LDAPR d _ | .LDAPRB d _ | .LDAPRH d _ => ofZr d
+  | .STLR _ _ | .STLRB _ _ | .STLRH _ _ => {}
+  | .LDXR d _ | .LDXRB d _ | .LDXRH d _ | .LDAXR d _ | .LDAXRB d _ | .LDAXRH d _ => ofZr d
+  | .LDXP d₁ d₂ _ | .LDAXP d₁ d₂ _ => ofZr d₁ ++ ofZr d₂
+  | .STXR st _ _ | .STXRB st _ _ | .STXRH st _ _ | .STLXR st _ _ | .STLXRB st _ _
+  | .STLXRH st _ _ | .STXP st _ _ _ | .STLXP st _ _ _ => ofZr st
+  | .ATOMIC _ _ _ d _ | .ATOMICB _ _ _ d _ | .ATOMICH _ _ _ d _ => ofZr d
+  | .CAS _ c _ _ | .CASB _ c _ _ | .CASH _ c _ _ => ofZr c
+  | .CASP _ c₁ c₂ _ _ _ => ofZr c₁ ++ ofZr c₂
 
 /-- What an instruction writes (`ofOp`). -/
 def ofInstr : Instr → Writes

@@ -186,6 +186,8 @@ def runEffects (h : UInt64) : Effects → Except String (MachineState × List Sp
     return (s, (p.lower.val, p.upper.val) :: ws)
   | .require_read_access _ ok | .require_exec_access _ ok => runEffects h (ok ())
   | @Kraken.Effects.undefined _ _ t cont => runEffects h (cont (t.from_hash h))
+  -- A store-exclusive's labelled outcome: the store, as `Effects.run` takes it.
+  | .exclusive_pass cont => runEffects h (cont true)
   | e => (e.run h).map (·, [])
 
 def stepOnce (e : Executable) (s : MachineState) : Except String (MachineState × List Span) :=

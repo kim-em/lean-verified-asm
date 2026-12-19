@@ -93,6 +93,15 @@ theorem key_enc (k : PACKey) : getEnum keyTable "key" (.str (keyName k)) = .ok k
 theorem sysReg_enc (s : SysReg) :
     getEnum sysRegTable "system register" (.str (sysRegName s)) = .ok s := by cases s <;> rfl
 
+theorem barrier_enc (o : BarrierOp) :
+    getEnum barrierTable "barrier option" (.str (barrierName o)) = .ok o := by cases o <;> rfl
+
+theorem atomicOp_enc (o : AtomicOp) :
+    getEnum atomicOpTable "atomic operation" (.str (atomicOpName o)) = .ok o := by cases o <;> rfl
+
+theorem atomicOrder_enc (o : AtomicOrder) :
+    getEnum atomicOrderTable "ordering" (.str (atomicOrderName o)) = .ok o := by cases o <;> rfl
+
 theorem extendAmount_enc (a : ExtendAmount) :
     getNatEnum extendAmountTable "extend amount" (nat (extendAmountNat a)) = .ok a := by
   cases a <;> rfl
@@ -142,7 +151,8 @@ theorem decConst_enc (c : ConstExpr) : decConst (encConst c) = .ok c := by
 
 attribute [local simp] fieldOpt fieldD lookup_obj checkKeys_obj getStr getNat_nat decSp_enc decZr_enc
   decZrW_enc decWidth_enc cond_enc mod_enc shift_enc extend_enc memExtend_enc index_enc prefetch_enc
-  bti_enc key_enc sysReg_enc extendAmount_enc memExtendAmount_enc immShift_enc decMovShift_enc
+  bti_enc key_enc sysReg_enc barrier_enc atomicOp_enc atomicOrder_enc extendAmount_enc
+  memExtendAmount_enc immShift_enc decMovShift_enc
   decInt64_enc decConst_enc
 
 /-! ## Operands and addresses -/
@@ -164,6 +174,10 @@ theorem decAddr_enc (a : AddrExpr) : decAddr (encAddr a) = .ok a := by
   obtain ⟨b, off⟩ := a
   rcases off with ⟨i, (_ | x)⟩ | ⟨r, ⟨t, n⟩⟩ <;> simp [decAddr, encAddr, opt]
 
+theorem decBase_enc (a : BaseAddrExpr) : decBase (encBase a) = .ok a := by
+  obtain ⟨b⟩ := a
+  simp [decBase, encBase]
+
 theorem decUnscaled_enc (a : UnscaledAddrExpr) : decUnscaled (encUnscaled a) = .ok a := by
   obtain ⟨b, i⟩ := a
   simp [decUnscaled, encUnscaled]
@@ -172,7 +186,8 @@ theorem decAddrOrLit_enc (a : AddrOrLit) : decAddrOrLit (encAddrOrLit a) = .ok a
   rcases a with ⟨b, ⟨i, (_ | x)⟩ | ⟨r, ⟨t, n⟩⟩⟩ | (⟨l⟩ | ⟨e⟩) <;>
     simp [decAddrOrLit, encAddrOrLit, encAddr, decAddr, opt]
 
-attribute [local simp] decShiftReg_enc decExtOrImm_enc decAddr_enc decUnscaled_enc decAddrOrLit_enc
+attribute [local simp] decShiftReg_enc decExtOrImm_enc decAddr_enc decBase_enc decUnscaled_enc
+  decAddrOrLit_enc
 
 /-! ## Instructions -/
 

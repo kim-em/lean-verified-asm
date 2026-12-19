@@ -208,7 +208,13 @@ def operation {w} : Operation w → List (Ctx × ConstExpr)
   | .REV16 .. | .REV32 .. | .EXTR .. | .LSLV .. | .LSRV .. | .ASRV .. | .RORV .. | .CSEL ..
   | .CSINC .. | .CSINV .. | .CSNEG .. | .CCMP_reg .. | .CCMP_imm .. | .CCMN_reg .. | .CCMN_imm ..
   | .BLR _ | .BLR_tlsdesc .. | .BR _ | .RET _ | .RETA _ | .NOP | .BTI _ | .PACISP _ | .AUTISP _
-  | .MRS .. | .BRK _ | .UDF _ => []
+  | .MRS .. | .BRK _ | .UDF _
+  -- Milestone 20's atomic forms: their address is a base register alone.
+  | .DMB _ | .CLREX | .LDAR .. | .LDARB .. | .LDARH .. | .LDAPR .. | .LDAPRB .. | .LDAPRH ..
+  | .STLR .. | .STLRB .. | .STLRH .. | .LDXR .. | .LDXRB .. | .LDXRH .. | .LDAXR .. | .LDAXRB ..
+  | .LDAXRH .. | .LDXP .. | .LDAXP .. | .STXR .. | .STXRB .. | .STXRH .. | .STLXR .. | .STLXRB ..
+  | .STLXRH .. | .STXP .. | .STLXP .. | .ATOMIC .. | .ATOMICB .. | .ATOMICH .. | .CAS .. | .CASB ..
+  | .CASH .. | .CASP .. => []
 
 /-- Every constant of an instruction, with where it appears. -/
 def instrConsts (i : Instr) : List (Ctx × ConstExpr) := operation i.operation

@@ -99,6 +99,8 @@ def generate(s):
                                           "amount": {"enum": [0, 1, 2, 3]}}, "required": ["base", "reg"], "additionalProperties": False}]}
     A['a64Unscaled'] = {"description": "An unscaled address (Kraken's UnscaledAddrExpr).", "type": "object",
         "properties": {"base": ref("a64Reg64Sp"), "imm": ref("a64Const")}, "required": ["base"], "additionalProperties": False}
+    A['a64Base'] = {"description": "A base-register address, [Xn|SP] (Kraken's BaseAddrExpr), of the atomic forms.", "type": "object",
+        "properties": {"base": ref("a64Reg64Sp")}, "required": ["base"], "additionalProperties": False}
     A['a64AddrOrLit'] = {"description": "An address, a PC-relative literal at a label, or a literal-pool value (Kraken's AddrOrLit).", "oneOf": [
         ref("a64Addr"),
         {"type": "object", "properties": {"literal": ref("name")}, "required": ["literal"], "additionalProperties": False},
@@ -111,6 +113,10 @@ def generate(s):
      'extOrImm': ref("a64ExtOrImm"), 'movShift': {"enum": [0, 16, 32, 48]}, 'key': {"enum": ["a", "b"]},
      'prfop': {"enum": [f"p{k}l{l}{p}" for k in ("ld", "li", "st") for l in (1, 2, 3) for p in ("keep", "strm")]},
      'bti': {"enum": ["c", "j", "jc"]}, 'sysreg': {"enum": ["tpidr_el0"]}, 'name': ref("name"),
+     'base': ref("a64Base"),
+     'barrier': {"enum": ["oshld", "oshst", "osh", "nshld", "nshst", "nsh", "ishld", "ishst", "ish", "ld", "st", "sy"]},
+     'atomicOp': {"enum": ["add", "clr", "eor", "set", "swp"]},
+     'order': {"enum": ["plain", "acquire", "release", "acquire_release"]},
     }
     # (op, sized, [(field, type, required)])
     def F(*fs): return [(f, t, True) for f, t in fs]
@@ -175,6 +181,24 @@ def generate(s):
     op("MRS", False, ("dst", "zr64"), ("sysreg", "sysreg"))
     op("BRK", False, ("imm", "nat"))
     op("UDF", False, ("imm", "nat"))
+    op("DMB", False, ("opt", "barrier"))
+    op("CLREX", False)
+    for n in ("LDAR", "LDAPR", "LDXR", "LDAXR"):
+        op(n, True, ("dst", "zr"), ("src", "base"))
+        for x in ("B", "H"): op(n + x, False, ("dst", "zr32"), ("src", "base"))
+    op("STLR", True, ("src", "zr"), ("dst", "base"))
+    for n in ("STLRB", "STLRH"): op(n, False, ("src", "zr32"), ("dst", "base"))
+    for n in ("LDXP", "LDAXP"): op(n, True, ("dst1", "zr"), ("dst2", "zr"), ("src", "base"))
+    for n in ("STXR", "STLXR"):
+        op(n, True, ("status", "zr32"), ("src", "zr"), ("dst", "base"))
+        for x in ("B", "H"): op(n + x, False, ("status", "zr32"), ("src", "zr32"), ("dst", "base"))
+    for n in ("STXP", "STLXP"): op(n, True, ("status", "zr32"), ("src1", "zr"), ("src2", "zr"), ("dst", "base"))
+    op("ATOMIC", True, ("operation", "atomicOp"), ("order", "order"), ("src", "zr"), ("dst", "zr"), ("addr", "base"))
+    for n in ("ATOMICB", "ATOMICH"):
+        op(n, False, ("operation", "atomicOp"), ("order", "order"), ("src", "zr32"), ("dst", "zr32"), ("addr", "base"))
+    op("CAS", True, ("order", "order"), ("cmp", "zr"), ("new", "zr"), ("addr", "base"))
+    for n in ("CASB", "CASH"): op(n, False, ("order", "order"), ("cmp", "zr32"), ("new", "zr32"), ("addr", "base"))
+    op("CASP", True, ("order", "order"), ("cmp1", "zr"), ("cmp2", "zr"), ("new1", "zr"), ("new2", "zr"), ("addr", "base"))
     assert len({o[0] for o in ops}) == len(ops)
     allof = []
     for name, sized, fs in ops:
