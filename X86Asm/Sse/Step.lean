@@ -21,7 +21,8 @@ instruction (`p.toExecutable.addrOf (k + 1)`) it concludes `Eventually` at index
 after the step is written with `RegZmms.set512`, `Reg64s.set64`, a record update of `status` or
 `dmem`, `legacyLow` (a legacy scalar write: the low `n` bits of `%zmm{d}` replaced, bits 511:n
 kept), `BitVec.replaceLow` (bits 127:0 replaced, 511:128 kept), and the lean-hardware-float function
-Kraken uses (`X86Float.F32.add`, `X86Float.F64.cvtt64`, …), in the default environment:
+Kraken uses (`X86Float.F32.add`, `X86Float.F64.cvtt64`, …) on the lanes read with
+`F32`/`F64.ofBits` and written back with `toBits` (`toBitVec` for an integer), in the default environment:
 exceptions masked, the arithmetic, `cvtsd2ss` and `cvtsi2s*` rounding to nearest even, and
 `cvttss2si`/`cvttsd2si` truncating toward zero whatever the rounding mode (`1.75` converts to
 `1`), and giving the integer indefinite value (`0x80000000`, or `0x8000000000000000` for a
@@ -562,8 +563,8 @@ theorem addssMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.add (lane s'.zmms d 32) (v))) } :=
-  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.add (fun _ _ _ => rfl)
+            (X86Float.F32.add (.ofBits (lane s'.zmms d 32)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) (fun a b => (X86Float.F32.add (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `addsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -574,8 +575,8 @@ theorem addsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.add (lane s'.zmms d 64) (v))) } :=
-  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.add (fun _ _ _ => rfl)
+            (X86Float.F64.add (.ofBits (lane s'.zmms d 64)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) (fun a b => (X86Float.F64.add (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `subss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -586,8 +587,8 @@ theorem subssMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.sub (lane s'.zmms d 32) (v))) } :=
-  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.sub (fun _ _ _ => rfl)
+            (X86Float.F32.sub (.ofBits (lane s'.zmms d 32)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) (fun a b => (X86Float.F32.sub (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `subsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -598,8 +599,8 @@ theorem subsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.sub (lane s'.zmms d 64) (v))) } :=
-  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.sub (fun _ _ _ => rfl)
+            (X86Float.F64.sub (.ofBits (lane s'.zmms d 64)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) (fun a b => (X86Float.F64.sub (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `mulss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -610,8 +611,8 @@ theorem mulssMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.mul (lane s'.zmms d 32) (v))) } :=
-  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.mul (fun _ _ _ => rfl)
+            (X86Float.F32.mul (.ofBits (lane s'.zmms d 32)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) (fun a b => (X86Float.F32.mul (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `mulsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -622,8 +623,8 @@ theorem mulsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.mul (lane s'.zmms d 64) (v))) } :=
-  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.mul (fun _ _ _ => rfl)
+            (X86Float.F64.mul (.ofBits (lane s'.zmms d 64)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) (fun a b => (X86Float.F64.mul (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `divss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -634,8 +635,8 @@ theorem divssMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.div (lane s'.zmms d 32) (v))) } :=
-  scalarMem_interp_raw (n := .W32) (m := .W32) X86Float.F32.div (fun _ _ _ => rfl)
+            (X86Float.F32.div (.ofBits (lane s'.zmms d 32)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) (fun a b => (X86Float.F32.div (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `divsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -646,8 +647,8 @@ theorem divsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.div (lane s'.zmms d 64) (v))) } :=
-  scalarMem_interp_raw (n := .W64) (m := .W64) X86Float.F64.div (fun _ _ _ => rfl)
+            (X86Float.F64.div (.ofBits (lane s'.zmms d 64)) (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) (fun a b => (X86Float.F64.div (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `sqrtss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -658,8 +659,8 @@ theorem sqrtssMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.sqrt (v))) } :=
-  scalarMem_interp_raw (n := .W32) (m := .W32) (fun _ b => X86Float.F32.sqrt b) (fun _ _ _ => rfl)
+            (X86Float.F32.sqrt (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W32) (fun _ b => (X86Float.F32.sqrt (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `sqrtsd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -670,8 +671,8 @@ theorem sqrtsdMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.sqrt (v))) } :=
-  scalarMem_interp_raw (n := .W64) (m := .W64) (fun _ b => X86Float.F64.sqrt b) (fun _ _ _ => rfl)
+            (X86Float.F64.sqrt (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W64) (fun _ b => (X86Float.F64.sqrt (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `cvtss2sd a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -682,8 +683,8 @@ theorem cvtss2sdMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.toF64 (v))) } :=
-  scalarMem_interp_raw (n := .W32) (m := .W64) (fun _ b => X86Float.F32.toF64 b) (fun _ _ _ => rfl)
+            (X86Float.F32.toF64 (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W32) (m := .W64) (fun _ b => (X86Float.F32.toF64 (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `cvtsd2ss a, %xmm{d}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -694,8 +695,8 @@ theorem cvtsd2ssMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.toF32 (v))) } :=
-  scalarMem_interp_raw (n := .W64) (m := .W32) (fun _ b => X86Float.F64.toF32 b) (fun _ _ _ => rfl)
+            (X86Float.F64.toF32 (.ofBits v)).toBits) } :=
+  scalarMem_interp_raw (n := .W64) (m := .W32) (fun _ b => (X86Float.F64.toF32 (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `ucomiss b, %xmm{a}`, whether or not the operand's bytes are mapped: the
 read access check of its span, then Kraken's memory lookup (`loadCont`). -/
@@ -705,7 +706,7 @@ theorem ucomissMem_interp_raw {a : RegMm} {b : AddrExpr} :
         Kraken.require_access .require_read_access (eaAt q s b) 4 fun _ =>
           loadCont s (eaAt q s b) .W32 fun v s' =>
             next { s' with
-              status := .ofRflags (X86Float.F32.cmpRflags (lane s'.zmms a 32) (v)) } := by
+              status := .ofRflags (X86Float.F32.cmpRflags (.ofBits (lane s'.zmms a 32)) (.ofBits v)).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, take_get_xmm32]
   all_goals rfl
@@ -718,7 +719,7 @@ theorem ucomisdMem_interp_raw {a : RegMm} {b : AddrExpr} :
         Kraken.require_access .require_read_access (eaAt q s b) 8 fun _ =>
           loadCont s (eaAt q s b) .W64 fun v s' =>
             next { s' with
-              status := .ofRflags (X86Float.F64.cmpRflags (lane s'.zmms a 64) (v)) } := by
+              status := .ofRflags (X86Float.F64.cmpRflags (.ofBits (lane s'.zmms a 64)) (.ofBits v)).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, take_get_xmm64]
   all_goals rfl
@@ -732,7 +733,7 @@ theorem cvtsi2ssqMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.ofInt64 (v))) } := by
+            (X86Float.F32.ofInt64 (.ofBitVec v)).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2ss]
   all_goals rfl
@@ -746,7 +747,7 @@ theorem cvtsi2sslMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F32.ofInt32 (v))) } := by
+            (X86Float.F32.ofInt32 (.ofBitVec v)).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2ss]
   all_goals rfl
@@ -760,7 +761,7 @@ theorem cvtsi2sdqMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.ofInt64 (v))) } := by
+            (X86Float.F64.ofInt64 (.ofBitVec v)).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2sd]
   all_goals rfl
@@ -774,7 +775,7 @@ theorem cvtsi2sdlMem_interp_raw {d : RegMm} {a : AddrExpr} :
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
               zmms := s'.zmms.set512 d (legacyLow (s'.zmms.get512 d)
-            (X86Float.F64.ofInt32 (v))) } := by
+            (X86Float.F64.ofInt32 (.ofBitVec v)).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     RegOrMem.interp, load_raw, MachineData.setAvxLegacyReg, setLegacyLow, Width.cvtsi2sd]
   all_goals rfl
@@ -787,7 +788,7 @@ theorem cvttss2siqMem_interp_raw {dst : Reg64} {a : AddrExpr} :
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
-              regs := s'.regs.set64 dst (X86Float.F32.cvtt64 (v)) } := by
+              regs := s'.regs.set64 dst (X86Float.F32.cvtt64 (.ofBits v)).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low64, Width.cvttss2si]
   all_goals rfl
@@ -800,7 +801,7 @@ theorem cvttss2silMem_interp_raw {dst : Reg64} {a : AddrExpr} :
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           loadCont s (eaAt q s a) .W32 fun v s' =>
             next { s' with
-              regs := s'.regs.set64 dst ((X86Float.F32.cvtt32 (v)).zeroExtend 64) } := by
+              regs := s'.regs.set64 dst ((X86Float.F32.cvtt32 (.ofBits v)).toBitVec.zeroExtend 64) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low32, Width.cvttss2si]
   all_goals rfl
@@ -813,7 +814,7 @@ theorem cvttsd2siqMem_interp_raw {dst : Reg64} {a : AddrExpr} :
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
-              regs := s'.regs.set64 dst (X86Float.F64.cvtt64 (v)) } := by
+              regs := s'.regs.set64 dst (X86Float.F64.cvtt64 (.ofBits v)).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low64, Width.cvttsd2si]
   all_goals rfl
@@ -826,7 +827,7 @@ theorem cvttsd2silMem_interp_raw {dst : Reg64} {a : AddrExpr} :
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           loadCont s (eaAt q s a) .W64 fun v s' =>
             next { s' with
-              regs := s'.regs.set64 dst ((X86Float.F64.cvtt32 (v)).zeroExtend 64) } := by
+              regs := s'.regs.set64 dst ((X86Float.F64.cvtt32 (.ofBits v)).toBitVec.zeroExtend 64) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp,
     AvxRegOrMem.interpScalar, RegOrMem.interp, load_raw, MachineData.setReg, set_low32, Width.cvttsd2si]
   all_goals rfl
@@ -904,8 +905,8 @@ theorem addss_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.add (lane s.zmms d 32) (lane s.zmms x 32))) } :=
-  scalarNM_interp (n := .W32) (m := .W32) X86Float.F32.add (fun _ _ _ => rfl)
+            (X86Float.F32.add (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) } :=
+  scalarNM_interp (n := .W32) (m := .W32) (fun a b => (X86Float.F32.add (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `addss a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem addssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -915,7 +916,7 @@ theorem addssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.add (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+            (X86Float.F32.add (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) } := by
   rw [addssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `addsd %xmm{x}, %xmm{d}`. -/
@@ -924,8 +925,8 @@ theorem addsd_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.add (lane s.zmms d 64) (lane s.zmms x 64))) } :=
-  scalarNM_interp (n := .W64) (m := .W64) X86Float.F64.add (fun _ _ _ => rfl)
+            (X86Float.F64.add (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) } :=
+  scalarNM_interp (n := .W64) (m := .W64) (fun a b => (X86Float.F64.add (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `addsd a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem addsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -935,7 +936,7 @@ theorem addsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+            (X86Float.F64.add (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) } := by
   rw [addsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `subss %xmm{x}, %xmm{d}`. -/
@@ -944,8 +945,8 @@ theorem subss_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sub (lane s.zmms d 32) (lane s.zmms x 32))) } :=
-  scalarNM_interp (n := .W32) (m := .W32) X86Float.F32.sub (fun _ _ _ => rfl)
+            (X86Float.F32.sub (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) } :=
+  scalarNM_interp (n := .W32) (m := .W32) (fun a b => (X86Float.F32.sub (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `subss a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem subssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -955,7 +956,7 @@ theorem subssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sub (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+            (X86Float.F32.sub (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) } := by
   rw [subssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `subsd %xmm{x}, %xmm{d}`. -/
@@ -964,8 +965,8 @@ theorem subsd_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sub (lane s.zmms d 64) (lane s.zmms x 64))) } :=
-  scalarNM_interp (n := .W64) (m := .W64) X86Float.F64.sub (fun _ _ _ => rfl)
+            (X86Float.F64.sub (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) } :=
+  scalarNM_interp (n := .W64) (m := .W64) (fun a b => (X86Float.F64.sub (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `subsd a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem subsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -975,7 +976,7 @@ theorem subsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sub (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+            (X86Float.F64.sub (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) } := by
   rw [subsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `mulss %xmm{x}, %xmm{d}`. -/
@@ -984,8 +985,8 @@ theorem mulss_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.mul (lane s.zmms d 32) (lane s.zmms x 32))) } :=
-  scalarNM_interp (n := .W32) (m := .W32) X86Float.F32.mul (fun _ _ _ => rfl)
+            (X86Float.F32.mul (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) } :=
+  scalarNM_interp (n := .W32) (m := .W32) (fun a b => (X86Float.F32.mul (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `mulss a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem mulssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -995,7 +996,7 @@ theorem mulssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.mul (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+            (X86Float.F32.mul (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) } := by
   rw [mulssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `mulsd %xmm{x}, %xmm{d}`. -/
@@ -1004,8 +1005,8 @@ theorem mulsd_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.mul (lane s.zmms d 64) (lane s.zmms x 64))) } :=
-  scalarNM_interp (n := .W64) (m := .W64) X86Float.F64.mul (fun _ _ _ => rfl)
+            (X86Float.F64.mul (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) } :=
+  scalarNM_interp (n := .W64) (m := .W64) (fun a b => (X86Float.F64.mul (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `mulsd a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem mulsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -1015,7 +1016,7 @@ theorem mulsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.mul (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+            (X86Float.F64.mul (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) } := by
   rw [mulsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `divss %xmm{x}, %xmm{d}`. -/
@@ -1024,8 +1025,8 @@ theorem divss_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.div (lane s.zmms d 32) (lane s.zmms x 32))) } :=
-  scalarNM_interp (n := .W32) (m := .W32) X86Float.F32.div (fun _ _ _ => rfl)
+            (X86Float.F32.div (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) } :=
+  scalarNM_interp (n := .W32) (m := .W32) (fun a b => (X86Float.F32.div (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `divss a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem divssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -1035,7 +1036,7 @@ theorem divssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.div (lane s.zmms d 32) (BitVec.ofInt 32 i))) } := by
+            (X86Float.F32.div (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) } := by
   rw [divssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `divsd %xmm{x}, %xmm{d}`. -/
@@ -1044,8 +1045,8 @@ theorem divsd_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.div (lane s.zmms d 64) (lane s.zmms x 64))) } :=
-  scalarNM_interp (n := .W64) (m := .W64) X86Float.F64.div (fun _ _ _ => rfl)
+            (X86Float.F64.div (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) } :=
+  scalarNM_interp (n := .W64) (m := .W64) (fun a b => (X86Float.F64.div (.ofBits a) (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `divsd a, %xmm{d}`: the read access check of the source's span, then the step. -/
 theorem divsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
@@ -1055,7 +1056,7 @@ theorem divsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.div (lane s.zmms d 64) (BitVec.ofInt 64 i))) } := by
+            (X86Float.F64.div (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) } := by
   rw [divsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `sqrtss %xmm{x}, %xmm{d}`. -/
@@ -1064,8 +1065,8 @@ theorem sqrtss_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sqrt (lane s.zmms x 32))) } :=
-  scalarNM_interp (n := .W32) (m := .W32) (fun _ b => X86Float.F32.sqrt b) (fun _ _ _ => rfl)
+            (X86Float.F32.sqrt (.ofBits (lane s.zmms x 32))).toBits) } :=
+  scalarNM_interp (n := .W32) (m := .W32) (fun _ b => (X86Float.F32.sqrt (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `sqrtss a, %xmm{d}`: the read access check of the source's span, then the step.
 -/
@@ -1076,7 +1077,7 @@ theorem sqrtssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sqrt (BitVec.ofInt 32 i))) } := by
+            (X86Float.F32.sqrt (.ofBits (BitVec.ofInt 32 i))).toBits) } := by
   rw [sqrtssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `sqrtsd %xmm{x}, %xmm{d}`. -/
@@ -1085,8 +1086,8 @@ theorem sqrtsd_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sqrt (lane s.zmms x 64))) } :=
-  scalarNM_interp (n := .W64) (m := .W64) (fun _ b => X86Float.F64.sqrt b) (fun _ _ _ => rfl)
+            (X86Float.F64.sqrt (.ofBits (lane s.zmms x 64))).toBits) } :=
+  scalarNM_interp (n := .W64) (m := .W64) (fun _ b => (X86Float.F64.sqrt (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `sqrtsd a, %xmm{d}`: the read access check of the source's span, then the step.
 -/
@@ -1097,7 +1098,7 @@ theorem sqrtsdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sqrt (BitVec.ofInt 64 i))) } := by
+            (X86Float.F64.sqrt (.ofBits (BitVec.ofInt 64 i))).toBits) } := by
   rw [sqrtsdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtss2sd %xmm{x}, %xmm{d}`. -/
@@ -1106,8 +1107,8 @@ theorem cvtss2sd_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.toF64 (lane s.zmms x 32))) } :=
-  scalarNM_interp (n := .W32) (m := .W64) (fun _ b => X86Float.F32.toF64 b) (fun _ _ _ => rfl)
+            (X86Float.F32.toF64 (.ofBits (lane s.zmms x 32))).toBits) } :=
+  scalarNM_interp (n := .W32) (m := .W64) (fun _ b => (X86Float.F32.toF64 (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `cvtss2sd a, %xmm{d}`: the read access check of the source's span, then the step.
 -/
@@ -1118,7 +1119,7 @@ theorem cvtss2sdMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.toF64 (BitVec.ofInt 32 i))) } := by
+            (X86Float.F32.toF64 (.ofBits (BitVec.ofInt 32 i))).toBits) } := by
   rw [cvtss2sdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsd2ss %xmm{x}, %xmm{d}`. -/
@@ -1127,8 +1128,8 @@ theorem cvtsd2ss_interp {d x : RegMm} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.toF32 (lane s.zmms x 64))) } :=
-  scalarNM_interp (n := .W64) (m := .W32) (fun _ b => X86Float.F64.toF32 b) (fun _ _ _ => rfl)
+            (X86Float.F64.toF32 (.ofBits (lane s.zmms x 64))).toBits) } :=
+  scalarNM_interp (n := .W64) (m := .W32) (fun _ b => (X86Float.F64.toF32 (.ofBits b)).toBits) (fun _ _ _ => rfl)
 
 /-- The effects of `cvtsd2ss a, %xmm{d}`: the read access check of the source's span, then the step.
 -/
@@ -1139,7 +1140,7 @@ theorem cvtsd2ssMem_interp {d : RegMm} {a : AddrExpr} {i : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.toF32 (BitVec.ofInt 64 i))) } := by
+            (X86Float.F64.toF32 (.ofBits (BitVec.ofInt 64 i))).toBits) } := by
   rw [cvtsd2ssMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `ucomiss %xmm{b}, %xmm{a}`. -/
@@ -1147,7 +1148,7 @@ theorem ucomiss_interp {a b : RegMm} :
     Directive.interp (sseI (.ucomiss (.xmm a) (.avx (.xmm b)))) s q next jmp =
       .require_exec_access q fun _ =>
         next { s with
-          status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (lane s.zmms b 32)) } := by
+          status := .ofRflags (X86Float.F32.cmpRflags (.ofBits (lane s.zmms a 32)) (.ofBits (lane s.zmms b 32))).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar]
   rw [take_get_xmm _ _ _ (by decide), take_get_xmm _ _ _ (by decide)]
   all_goals rfl
@@ -1160,7 +1161,7 @@ theorem ucomissMem_interp {a : RegMm} {b : AddrExpr} {i : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_read_access (eaAt q s b) 4 fun _ =>
           next { s with
-            status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (BitVec.ofInt 32 i)) } := by
+            status := .ofRflags (X86Float.F32.cmpRflags (.ofBits (lane s.zmms a 32)) (.ofBits (BitVec.ofInt 32 i))).toBitVec } := by
   rw [ucomissMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `ucomisd %xmm{b}, %xmm{a}`. -/
@@ -1168,7 +1169,7 @@ theorem ucomisd_interp {a b : RegMm} :
     Directive.interp (sseI (.ucomisd (.xmm a) (.avx (.xmm b)))) s q next jmp =
       .require_exec_access q fun _ =>
         next { s with
-          status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (lane s.zmms b 64)) } := by
+          status := .ofRflags (X86Float.F64.cmpRflags (.ofBits (lane s.zmms a 64)) (.ofBits (lane s.zmms b 64))).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar]
   rw [take_get_xmm _ _ _ (by decide), take_get_xmm _ _ _ (by decide)]
   all_goals rfl
@@ -1181,7 +1182,7 @@ theorem ucomisdMem_interp {a : RegMm} {b : AddrExpr} {i : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_read_access (eaAt q s b) 8 fun _ =>
           next { s with
-            status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (BitVec.ofInt 64 i)) } := by
+            status := .ofRflags (X86Float.F64.cmpRflags (.ofBits (lane s.zmms a 64)) (.ofBits (BitVec.ofInt 64 i))).toBitVec } := by
   rw [ucomisdMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2ssq %src, %xmm{d}`. -/
@@ -1190,7 +1191,7 @@ theorem cvtsi2ssq_interp {d : RegMm} {src : Reg64} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt64 (s.regs.get64 src))) } := by
+            (X86Float.F32.ofInt64 (.ofBitVec (s.regs.get64 src))).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
     MachineData.setAvxLegacyReg, setLegacyLow, get_low, Width.cvtsi2ss]
   try simp only [BitVec.setWidth_eq]
@@ -1205,7 +1206,7 @@ theorem cvtsi2ssqMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt64 (BitVec.ofInt 64 j))) } := by
+            (X86Float.F32.ofInt64 (.ofBitVec (BitVec.ofInt 64 j))).toBits) } := by
   rw [cvtsi2ssqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2ssl %src, %xmm{d}`. -/
@@ -1214,7 +1215,7 @@ theorem cvtsi2ssl_interp {d : RegMm} {src : Reg64} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt32 ((s.regs.get64 src).setWidth 32))) } := by
+            (X86Float.F32.ofInt32 (.ofBitVec ((s.regs.get64 src).setWidth 32))).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
     MachineData.setAvxLegacyReg, setLegacyLow, get_low, Width.cvtsi2ss]
   try simp only [BitVec.setWidth_eq]
@@ -1229,7 +1230,7 @@ theorem cvtsi2sslMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt32 (BitVec.ofInt 32 j))) } := by
+            (X86Float.F32.ofInt32 (.ofBitVec (BitVec.ofInt 32 j))).toBits) } := by
   rw [cvtsi2sslMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2sdq %src, %xmm{d}`. -/
@@ -1238,7 +1239,7 @@ theorem cvtsi2sdq_interp {d : RegMm} {src : Reg64} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt64 (s.regs.get64 src))) } := by
+            (X86Float.F64.ofInt64 (.ofBitVec (s.regs.get64 src))).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
     MachineData.setAvxLegacyReg, setLegacyLow, get_low, Width.cvtsi2sd]
   try simp only [BitVec.setWidth_eq]
@@ -1253,7 +1254,7 @@ theorem cvtsi2sdqMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt64 (BitVec.ofInt 64 j))) } := by
+            (X86Float.F64.ofInt64 (.ofBitVec (BitVec.ofInt 64 j))).toBits) } := by
   rw [cvtsi2sdqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvtsi2sdl %src, %xmm{d}`. -/
@@ -1262,7 +1263,7 @@ theorem cvtsi2sdl_interp {d : RegMm} {src : Reg64} :
       .require_exec_access q fun _ =>
         next { s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt32 ((s.regs.get64 src).setWidth 32))) } := by
+            (X86Float.F64.ofInt32 (.ofBitVec ((s.regs.get64 src).setWidth 32))).toBits) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, RegOrMem.interp,
     MachineData.setAvxLegacyReg, setLegacyLow, get_low, Width.cvtsi2sd]
   try simp only [BitVec.setWidth_eq]
@@ -1277,7 +1278,7 @@ theorem cvtsi2sdlMem_interp {d : RegMm} {a : AddrExpr} {j : Int}
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
             zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt32 (BitVec.ofInt 32 j))) } := by
+            (X86Float.F64.ofInt32 (.ofBitVec (BitVec.ofInt 32 j))).toBits) } := by
   rw [cvtsi2sdlMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttss2si %xmm{x}, %dst`. -/
@@ -1285,7 +1286,7 @@ theorem cvttss2siq_interp {dst : Reg64} {x : RegMm} :
     Directive.interp (sseI (.cvttss2si .W64 (.low dst .W64) (.avx (.xmm x)))) s q next jmp =
       .require_exec_access q fun _ =>
         next { s with
-          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (lane s.zmms x 32)) } := by
+          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (.ofBits (lane s.zmms x 32))).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
     MachineData.setReg, set_low64, Width.cvttss2si]
   rw [take_get_xmm _ _ _ (by decide)]
@@ -1299,7 +1300,7 @@ theorem cvttss2siqMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
-            regs := s.regs.set64 dst (X86Float.F32.cvtt64 (BitVec.ofInt 32 i)) } := by
+            regs := s.regs.set64 dst (X86Float.F32.cvtt64 (.ofBits (BitVec.ofInt 32 i))).toBitVec } := by
   rw [cvttss2siqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttss2si %xmm{x}, %dst`. -/
@@ -1307,7 +1308,7 @@ theorem cvttss2sil_interp {dst : Reg64} {x : RegMm} :
     Directive.interp (sseI (.cvttss2si .W32 (.low dst .W32) (.avx (.xmm x)))) s q next jmp =
       .require_exec_access q fun _ =>
         next { s with
-          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (lane s.zmms x 32)).zeroExtend 64) } := by
+          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (.ofBits (lane s.zmms x 32))).toBitVec.zeroExtend 64) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
     MachineData.setReg, set_low32, Width.cvttss2si]
   rw [take_get_xmm _ _ _ (by decide)]
@@ -1321,7 +1322,7 @@ theorem cvttss2silMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_read_access (eaAt q s a) 4 fun _ =>
           next { s with
-            regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (BitVec.ofInt 32 i)).zeroExtend 64) } := by
+            regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (.ofBits (BitVec.ofInt 32 i))).toBitVec.zeroExtend 64) } := by
   rw [cvttss2silMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttsd2si %xmm{x}, %dst`. -/
@@ -1329,7 +1330,7 @@ theorem cvttsd2siq_interp {dst : Reg64} {x : RegMm} :
     Directive.interp (sseI (.cvttsd2si .W64 (.low dst .W64) (.avx (.xmm x)))) s q next jmp =
       .require_exec_access q fun _ =>
         next { s with
-          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (lane s.zmms x 64)) } := by
+          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (.ofBits (lane s.zmms x 64))).toBitVec } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
     MachineData.setReg, set_low64, Width.cvttsd2si]
   rw [take_get_xmm _ _ _ (by decide)]
@@ -1343,7 +1344,7 @@ theorem cvttsd2siqMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
-            regs := s.regs.set64 dst (X86Float.F64.cvtt64 (BitVec.ofInt 64 i)) } := by
+            regs := s.regs.set64 dst (X86Float.F64.cvtt64 (.ofBits (BitVec.ofInt 64 i))).toBitVec } := by
   rw [cvttsd2siqMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `cvttsd2si %xmm{x}, %dst`. -/
@@ -1351,7 +1352,7 @@ theorem cvttsd2sil_interp {dst : Reg64} {x : RegMm} :
     Directive.interp (sseI (.cvttsd2si .W32 (.low dst .W32) (.avx (.xmm x)))) s q next jmp =
       .require_exec_access q fun _ =>
         next { s with
-          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (lane s.zmms x 64)).zeroExtend 64) } := by
+          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (.ofBits (lane s.zmms x 64))).toBitVec.zeroExtend 64) } := by
   simp only [Directive.interp, Instr.interp, AvxOperation.interp, AvxRegOrMem.interpScalar,
     MachineData.setReg, set_low32, Width.cvttsd2si]
   rw [take_get_xmm _ _ _ (by decide)]
@@ -1365,7 +1366,7 @@ theorem cvttsd2silMem_interp {dst : Reg64} {a : AddrExpr} {i : Int}
       .require_exec_access q fun _ =>
         Kraken.require_access .require_read_access (eaAt q s a) 8 fun _ =>
           next { s with
-            regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (BitVec.ofInt 64 i)).zeroExtend 64) } := by
+            regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (.ofBits (BitVec.ofInt 64 i))).toBitVec.zeroExtend 64) } := by
   rw [cvttsd2silMem_interp_raw, loadCont_of hm]
 
 /-- The effects of `movss %xmm{x}, %xmm{d}`. -/
@@ -1645,7 +1646,7 @@ theorem addss {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.add (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.add (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1660,7 +1661,7 @@ theorem addssMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.add (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.add (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1674,7 +1675,7 @@ theorem addsd {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.add (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.add (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1689,7 +1690,7 @@ theorem addsdMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.add (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1703,7 +1704,7 @@ theorem subss {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sub (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.sub (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1718,7 +1719,7 @@ theorem subssMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sub (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.sub (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1732,7 +1733,7 @@ theorem subsd {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sub (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.sub (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1747,7 +1748,7 @@ theorem subsdMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sub (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.sub (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1761,7 +1762,7 @@ theorem mulss {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.mul (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.mul (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1776,7 +1777,7 @@ theorem mulssMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.mul (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.mul (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1790,7 +1791,7 @@ theorem mulsd {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.mul (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.mul (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1805,7 +1806,7 @@ theorem mulsdMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.mul (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.mul (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1819,7 +1820,7 @@ theorem divss {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.div (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.div (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1834,7 +1835,7 @@ theorem divssMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.div (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.div (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1848,7 +1849,7 @@ theorem divsd {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.div (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.div (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1863,7 +1864,7 @@ theorem divsdMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.div (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.div (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1877,7 +1878,7 @@ theorem sqrtss {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sqrt (lane s.zmms x 32))) },
+            (X86Float.F32.sqrt (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1891,7 +1892,7 @@ theorem sqrtssMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sqrt (BitVec.ofInt 32 i))) },
+            (X86Float.F32.sqrt (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1905,7 +1906,7 @@ theorem sqrtsd {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sqrt (lane s.zmms x 64))) },
+            (X86Float.F64.sqrt (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1919,7 +1920,7 @@ theorem sqrtsdMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sqrt (BitVec.ofInt 64 i))) },
+            (X86Float.F64.sqrt (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1933,7 +1934,7 @@ theorem cvtss2sd {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.toF64 (lane s.zmms x 32))) },
+            (X86Float.F32.toF64 (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1947,7 +1948,7 @@ theorem cvtss2sdMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.toF64 (BitVec.ofInt 32 i))) },
+            (X86Float.F32.toF64 (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1961,7 +1962,7 @@ theorem cvtsd2ss {d x : RegMm}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.toF32 (lane s.zmms x 64))) },
+            (X86Float.F64.toF32 (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1975,7 +1976,7 @@ theorem cvtsd2ssMem {d : RegMm} {a : AddrExpr} {i : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.toF32 (BitVec.ofInt 64 i))) },
+            (X86Float.F64.toF32 (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -1988,7 +1989,7 @@ theorem ucomiss {a b : RegMm}
     (hk : p[k]? = some (sseI (.ucomiss (.xmm a) (.avx (.xmm b)))))
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (lane s.zmms b 32)) },
+          status := .ofRflags (X86Float.F32.cmpRflags (.ofBits (lane s.zmms a 32)) (.ofBits (lane s.zmms b 32))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2001,7 +2002,7 @@ theorem ucomissMem {a : RegMm} {b : AddrExpr} {i : Int}
     (hm : Mem.loadInt s.dmem (ea p k s b) 4 = some i)
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (BitVec.ofInt 32 i)) },
+          status := .ofRflags (X86Float.F32.cmpRflags (.ofBits (lane s.zmms a 32)) (.ofBits (BitVec.ofInt 32 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2014,7 +2015,7 @@ theorem ucomisd {a b : RegMm}
     (hk : p[k]? = some (sseI (.ucomisd (.xmm a) (.avx (.xmm b)))))
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (lane s.zmms b 64)) },
+          status := .ofRflags (X86Float.F64.cmpRflags (.ofBits (lane s.zmms a 64)) (.ofBits (lane s.zmms b 64))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2027,7 +2028,7 @@ theorem ucomisdMem {a : RegMm} {b : AddrExpr} {i : Int}
     (hm : Mem.loadInt s.dmem (ea p k s b) 8 = some i)
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (BitVec.ofInt 64 i)) },
+          status := .ofRflags (X86Float.F64.cmpRflags (.ofBits (lane s.zmms a 64)) (.ofBits (BitVec.ofInt 64 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2041,7 +2042,7 @@ theorem cvtsi2ssq {d : RegMm} {src : Reg64}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt64 (s.regs.get64 src))) },
+            (X86Float.F32.ofInt64 (.ofBitVec (s.regs.get64 src))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2055,7 +2056,7 @@ theorem cvtsi2ssqMem {d : RegMm} {a : AddrExpr} {j : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt64 (BitVec.ofInt 64 j))) },
+            (X86Float.F32.ofInt64 (.ofBitVec (BitVec.ofInt 64 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2069,7 +2070,7 @@ theorem cvtsi2ssl {d : RegMm} {src : Reg64}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt32 ((s.regs.get64 src).setWidth 32))) },
+            (X86Float.F32.ofInt32 (.ofBitVec ((s.regs.get64 src).setWidth 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2083,7 +2084,7 @@ theorem cvtsi2sslMem {d : RegMm} {a : AddrExpr} {j : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt32 (BitVec.ofInt 32 j))) },
+            (X86Float.F32.ofInt32 (.ofBitVec (BitVec.ofInt 32 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2097,7 +2098,7 @@ theorem cvtsi2sdq {d : RegMm} {src : Reg64}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt64 (s.regs.get64 src))) },
+            (X86Float.F64.ofInt64 (.ofBitVec (s.regs.get64 src))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2111,7 +2112,7 @@ theorem cvtsi2sdqMem {d : RegMm} {a : AddrExpr} {j : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt64 (BitVec.ofInt 64 j))) },
+            (X86Float.F64.ofInt64 (.ofBitVec (BitVec.ofInt 64 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2125,7 +2126,7 @@ theorem cvtsi2sdl {d : RegMm} {src : Reg64}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt32 ((s.regs.get64 src).setWidth 32))) },
+            (X86Float.F64.ofInt32 (.ofBitVec ((s.regs.get64 src).setWidth 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2139,7 +2140,7 @@ theorem cvtsi2sdlMem {d : RegMm} {a : AddrExpr} {j : Int}
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt32 (BitVec.ofInt 32 j))) },
+            (X86Float.F64.ofInt32 (.ofBitVec (BitVec.ofInt 32 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2152,7 +2153,7 @@ theorem cvttss2siq {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttss2si .W64 (.low dst .W64) (.avx (.xmm x)))))
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (lane s.zmms x 32)) },
+          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (.ofBits (lane s.zmms x 32))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2165,7 +2166,7 @@ theorem cvttss2siqMem {dst : Reg64} {a : AddrExpr} {i : Int}
     (hm : Mem.loadInt s.dmem (ea p k s a) 4 = some i)
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (BitVec.ofInt 32 i)) },
+          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (.ofBits (BitVec.ofInt 32 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2178,7 +2179,7 @@ theorem cvttss2sil {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttss2si .W32 (.low dst .W32) (.avx (.xmm x)))))
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (lane s.zmms x 32)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (.ofBits (lane s.zmms x 32))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2191,7 +2192,7 @@ theorem cvttss2silMem {dst : Reg64} {a : AddrExpr} {i : Int}
     (hm : Mem.loadInt s.dmem (ea p k s a) 4 = some i)
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (BitVec.ofInt 32 i)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (.ofBits (BitVec.ofInt 32 i))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2204,7 +2205,7 @@ theorem cvttsd2siq {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttsd2si .W64 (.low dst .W64) (.avx (.xmm x)))))
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (lane s.zmms x 64)) },
+          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (.ofBits (lane s.zmms x 64))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2217,7 +2218,7 @@ theorem cvttsd2siqMem {dst : Reg64} {a : AddrExpr} {i : Int}
     (hm : Mem.loadInt s.dmem (ea p k s a) 8 = some i)
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (BitVec.ofInt 64 i)) },
+          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (.ofBits (BitVec.ofInt 64 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2230,7 +2231,7 @@ theorem cvttsd2sil {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttsd2si .W32 (.low dst .W32) (.avx (.xmm x)))))
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (lane s.zmms x 64)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (.ofBits (lane s.zmms x 64))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2243,7 +2244,7 @@ theorem cvttsd2silMem {dst : Reg64} {a : AddrExpr} {i : Int}
     (hm : Mem.loadInt s.dmem (ea p k s a) 8 = some i)
     (h : Eventually (step1 p.toExecutable) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (BitVec.ofInt 64 i)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (.ofBits (BitVec.ofInt 64 i))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   refine step_at hk ?_
@@ -2518,7 +2519,7 @@ theorem addss_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.add (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.add (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => addss_interp) h
@@ -2530,7 +2531,7 @@ theorem addssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.add (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.add (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => addssMem_interp hm) h
@@ -2541,7 +2542,7 @@ theorem addsd_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.add (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.add (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => addsd_interp) h
@@ -2553,7 +2554,7 @@ theorem addsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.add (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.add (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => addsdMem_interp hm) h
@@ -2564,7 +2565,7 @@ theorem subss_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sub (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.sub (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => subss_interp) h
@@ -2576,7 +2577,7 @@ theorem subssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sub (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.sub (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => subssMem_interp hm) h
@@ -2587,7 +2588,7 @@ theorem subsd_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sub (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.sub (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => subsd_interp) h
@@ -2599,7 +2600,7 @@ theorem subsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sub (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.sub (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => subsdMem_interp hm) h
@@ -2610,7 +2611,7 @@ theorem mulss_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.mul (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.mul (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => mulss_interp) h
@@ -2622,7 +2623,7 @@ theorem mulssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.mul (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.mul (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => mulssMem_interp hm) h
@@ -2633,7 +2634,7 @@ theorem mulsd_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.mul (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.mul (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => mulsd_interp) h
@@ -2645,7 +2646,7 @@ theorem mulsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.mul (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.mul (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => mulsdMem_interp hm) h
@@ -2656,7 +2657,7 @@ theorem divss_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.div (lane s.zmms d 32) (lane s.zmms x 32))) },
+            (X86Float.F32.div (.ofBits (lane s.zmms d 32)) (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => divss_interp) h
@@ -2668,7 +2669,7 @@ theorem divssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.div (lane s.zmms d 32) (BitVec.ofInt 32 i))) },
+            (X86Float.F32.div (.ofBits (lane s.zmms d 32)) (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => divssMem_interp hm) h
@@ -2679,7 +2680,7 @@ theorem divsd_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.div (lane s.zmms d 64) (lane s.zmms x 64))) },
+            (X86Float.F64.div (.ofBits (lane s.zmms d 64)) (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => divsd_interp) h
@@ -2691,7 +2692,7 @@ theorem divsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : Int
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.div (lane s.zmms d 64) (BitVec.ofInt 64 i))) },
+            (X86Float.F64.div (.ofBits (lane s.zmms d 64)) (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => divsdMem_interp hm) h
@@ -2702,7 +2703,7 @@ theorem sqrtss_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sqrt (lane s.zmms x 32))) },
+            (X86Float.F32.sqrt (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => sqrtss_interp) h
@@ -2714,7 +2715,7 @@ theorem sqrtssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : In
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.sqrt (BitVec.ofInt 32 i))) },
+            (X86Float.F32.sqrt (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => sqrtssMem_interp hm) h
@@ -2725,7 +2726,7 @@ theorem sqrtsd_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sqrt (lane s.zmms x 64))) },
+            (X86Float.F64.sqrt (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => sqrtsd_interp) h
@@ -2737,7 +2738,7 @@ theorem sqrtsdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : In
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.sqrt (BitVec.ofInt 64 i))) },
+            (X86Float.F64.sqrt (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => sqrtsdMem_interp hm) h
@@ -2748,7 +2749,7 @@ theorem cvtss2sd_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.toF64 (lane s.zmms x 32))) },
+            (X86Float.F32.toF64 (.ofBits (lane s.zmms x 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvtss2sd_interp) h
@@ -2760,7 +2761,7 @@ theorem cvtss2sdMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : 
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.toF64 (BitVec.ofInt 32 i))) },
+            (X86Float.F32.toF64 (.ofBits (BitVec.ofInt 32 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvtss2sdMem_interp hm) h
@@ -2771,7 +2772,7 @@ theorem cvtsd2ss_linked (R : SymbolResolver) {d x : RegMm}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.toF32 (lane s.zmms x 64))) },
+            (X86Float.F64.toF32 (.ofBits (lane s.zmms x 64))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvtsd2ss_interp) h
@@ -2783,7 +2784,7 @@ theorem cvtsd2ssMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {i : 
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.toF32 (BitVec.ofInt 64 i))) },
+            (X86Float.F64.toF32 (.ofBits (BitVec.ofInt 64 i))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvtsd2ssMem_interp hm) h
@@ -2793,7 +2794,7 @@ theorem ucomiss_linked (R : SymbolResolver) {a b : RegMm}
     (hk : p[k]? = some (sseI (.ucomiss (.xmm a) (.avx (.xmm b)))))
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (lane s.zmms b 32)) },
+          status := .ofRflags (X86Float.F32.cmpRflags (.ofBits (lane s.zmms a 32)) (.ofBits (lane s.zmms b 32))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => ucomiss_interp) h
@@ -2804,7 +2805,7 @@ theorem ucomissMem_linked (R : SymbolResolver) {a : RegMm} {b : AddrExpr} {i : I
     (hm : Mem.loadInt s.dmem (eaL R p k s b) 4 = some i)
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F32.cmpRflags (lane s.zmms a 32) (BitVec.ofInt 32 i)) },
+          status := .ofRflags (X86Float.F32.cmpRflags (.ofBits (lane s.zmms a 32)) (.ofBits (BitVec.ofInt 32 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => ucomissMem_interp hm) h
@@ -2814,7 +2815,7 @@ theorem ucomisd_linked (R : SymbolResolver) {a b : RegMm}
     (hk : p[k]? = some (sseI (.ucomisd (.xmm a) (.avx (.xmm b)))))
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (lane s.zmms b 64)) },
+          status := .ofRflags (X86Float.F64.cmpRflags (.ofBits (lane s.zmms a 64)) (.ofBits (lane s.zmms b 64))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => ucomisd_interp) h
@@ -2825,7 +2826,7 @@ theorem ucomisdMem_linked (R : SymbolResolver) {a : RegMm} {b : AddrExpr} {i : I
     (hm : Mem.loadInt s.dmem (eaL R p k s b) 8 = some i)
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          status := .ofRflags (X86Float.F64.cmpRflags (lane s.zmms a 64) (BitVec.ofInt 64 i)) },
+          status := .ofRflags (X86Float.F64.cmpRflags (.ofBits (lane s.zmms a 64)) (.ofBits (BitVec.ofInt 64 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => ucomisdMem_interp hm) h
@@ -2836,7 +2837,7 @@ theorem cvtsi2ssq_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt64 (s.regs.get64 src))) },
+            (X86Float.F32.ofInt64 (.ofBitVec (s.regs.get64 src))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvtsi2ssq_interp) h
@@ -2848,7 +2849,7 @@ theorem cvtsi2ssqMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j :
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt64 (BitVec.ofInt 64 j))) },
+            (X86Float.F32.ofInt64 (.ofBitVec (BitVec.ofInt 64 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvtsi2ssqMem_interp hm) h
@@ -2859,7 +2860,7 @@ theorem cvtsi2ssl_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt32 ((s.regs.get64 src).setWidth 32))) },
+            (X86Float.F32.ofInt32 (.ofBitVec ((s.regs.get64 src).setWidth 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvtsi2ssl_interp) h
@@ -2871,7 +2872,7 @@ theorem cvtsi2sslMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j :
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F32.ofInt32 (BitVec.ofInt 32 j))) },
+            (X86Float.F32.ofInt32 (.ofBitVec (BitVec.ofInt 32 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvtsi2sslMem_interp hm) h
@@ -2882,7 +2883,7 @@ theorem cvtsi2sdq_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt64 (s.regs.get64 src))) },
+            (X86Float.F64.ofInt64 (.ofBitVec (s.regs.get64 src))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvtsi2sdq_interp) h
@@ -2894,7 +2895,7 @@ theorem cvtsi2sdqMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j :
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt64 (BitVec.ofInt 64 j))) },
+            (X86Float.F64.ofInt64 (.ofBitVec (BitVec.ofInt 64 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvtsi2sdqMem_interp hm) h
@@ -2905,7 +2906,7 @@ theorem cvtsi2sdl_linked (R : SymbolResolver) {d : RegMm} {src : Reg64}
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt32 ((s.regs.get64 src).setWidth 32))) },
+            (X86Float.F64.ofInt32 (.ofBitVec ((s.regs.get64 src).setWidth 32))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvtsi2sdl_interp) h
@@ -2917,7 +2918,7 @@ theorem cvtsi2sdlMem_linked (R : SymbolResolver) {d : RegMm} {a : AddrExpr} {j :
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
           zmms := s.zmms.set512 d (legacyLow (s.zmms.get512 d)
-            (X86Float.F64.ofInt32 (BitVec.ofInt 32 j))) },
+            (X86Float.F64.ofInt32 (.ofBitVec (BitVec.ofInt 32 j))).toBits) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvtsi2sdlMem_interp hm) h
@@ -2927,7 +2928,7 @@ theorem cvttss2siq_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttss2si .W64 (.low dst .W64) (.avx (.xmm x)))))
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (lane s.zmms x 32)) },
+          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (.ofBits (lane s.zmms x 32))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvttss2siq_interp) h
@@ -2938,7 +2939,7 @@ theorem cvttss2siqMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {
     (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (BitVec.ofInt 32 i)) },
+          regs := s.regs.set64 dst (X86Float.F32.cvtt64 (.ofBits (BitVec.ofInt 32 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvttss2siqMem_interp hm) h
@@ -2948,7 +2949,7 @@ theorem cvttss2sil_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttss2si .W32 (.low dst .W32) (.avx (.xmm x)))))
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (lane s.zmms x 32)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (.ofBits (lane s.zmms x 32))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvttss2sil_interp) h
@@ -2959,7 +2960,7 @@ theorem cvttss2silMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {
     (hm : Mem.loadInt s.dmem (eaL R p k s a) 4 = some i)
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (BitVec.ofInt 32 i)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F32.cvtt32 (.ofBits (BitVec.ofInt 32 i))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvttss2silMem_interp hm) h
@@ -2969,7 +2970,7 @@ theorem cvttsd2siq_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttsd2si .W64 (.low dst .W64) (.avx (.xmm x)))))
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (lane s.zmms x 64)) },
+          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (.ofBits (lane s.zmms x 64))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvttsd2siq_interp) h
@@ -2980,7 +2981,7 @@ theorem cvttsd2siqMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {
     (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (BitVec.ofInt 64 i)) },
+          regs := s.regs.set64 dst (X86Float.F64.cvtt64 (.ofBits (BitVec.ofInt 64 i))).toBitVec },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvttsd2siqMem_interp hm) h
@@ -2990,7 +2991,7 @@ theorem cvttsd2sil_linked (R : SymbolResolver) {dst : Reg64} {x : RegMm}
     (hk : p[k]? = some (sseI (.cvttsd2si .W32 (.low dst .W32) (.avx (.xmm x)))))
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (lane s.zmms x 64)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (.ofBits (lane s.zmms x 64))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linked R hk (fun _ _ => cvttsd2sil_interp) h
@@ -3001,7 +3002,7 @@ theorem cvttsd2silMem_linked (R : SymbolResolver) {dst : Reg64} {a : AddrExpr} {
     (hm : Mem.loadInt s.dmem (eaL R p k s a) 8 = some i)
     (h : Eventually (step1 (p.toExecutable.withResolver R)) post
       ⟨{ s with
-          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (BitVec.ofInt 64 i)).zeroExtend 64) },
+          regs := s.regs.set64 dst ((X86Float.F64.cvtt32 (.ofBits (BitVec.ofInt 64 i))).toBitVec.zeroExtend 64) },
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 (p.toExecutable.withResolver R)) post ⟨s, p.toExecutable.addrOf k⟩ :=
   linkedRead R hk (fun _ _ => cvttsd2silMem_interp hm) h
