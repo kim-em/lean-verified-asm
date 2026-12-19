@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Frame.Code
+import AArch64Asm.Frame.Spec
 import AArch64Asm.Encode.BitMask
 import AArch64Asm.Interface
 import CfiRows
@@ -802,7 +803,8 @@ def enterProblems (cfg : FrameConfig) (en : AArch64Asm.Fragment) :
 /-- **`sp` is at `E` only at the code's ends**: before each directive of `prog` from `s`, `sp`
 is the entry `sp` exactly when `atE j` says so. In a frame with a record, a recursive activation,
 entered at the caller's `B`, is at that `sp` only at its entry and at its epilogues' `ret`s,
-where it passes through the caller's code (`Frame.PassesThrough`; `Frame.OwnState`). -/
+the instructions whose row is the CIE's (`Frame.cieIdx`, `rowClasses`), where `Frame.OwnState`
+exempts a state that unwinds there to the call site (`Frame.NestedAt`). -/
 def spAtE (prog : List Kraken.AArch64.Directive) (s : St) (atE : Nat → Bool) :
     Except String Unit := do
   let mut u := s
@@ -810,6 +812,55 @@ def spAtE (prog : List Kraken.AArch64.Directive) (s : St) (atE : Nat → Bool) :
     unless (u.sp == .ptr 0) == atE j do throw s!"sp at E before directive {j}: {atE j}"
     u ← exec u prog[j]
   pure ()
+
+/-- An item as text, for comparing emitted items: instructions printed, labels and CFI named. -/
+def itemKey : AArch64Asm.Item → String
+  | .kraken (.instr i) => Kraken.AArch64.Print.instr i
+  | .kraken (.label l) => s!"{l}:"
+  | .cfi c => VerifiedAsm.Print.cfi c
+  | _ => "other"
+
+/-- A body with an early return, for `rowClasses`. -/
+def rowParts : List Frame.FnPart :=
+  [.code { prog := [nop] }, .earlyReturn, .code { prog := [.label ".Lrow", nop] }]
+
+/-- **The contract's unwind rows are the emitted ones**: `Frame.fnFrag` is the function
+`Frame.function` emits (its label and `.cfi_startproc`/`.cfi_endproc` aside), `Frame.rowAt` on
+its CFI is `CfiRows.interp`'s row (the one `runChecked` checks the meaning of) before every
+directive, and the classes `FunctionContract` reads from them are: the body row (`bodyIdx`) at
+the body's instructions and each epilogue's first (and prologue and epilogue instructions the
+row has not changed at yet, where `runChecked` checks it); and in a frame with a record, the CIE row and not the body's (`cieIdx`) exactly at
+the entry and the two `ret`s, the instructions where `spAtE` finds `sp` at `E`. -/
+def rowClasses (c : Frame.CheckedFrameConfig) : Except String Unit := do
+  let g := geometry c.cfg
+  let f := Frame.fnFrag c rowParts
+  let items ← Frame.function c.cfg "f" rowParts
+  let expect : List AArch64Asm.Item :=
+    [Item.kraken (A := aarch64) (.label "f"), .cfi .startproc] ++ f.items ++ [.cfi .endproc]
+  unless items.map itemKey == expect.map itemKey do
+    throw "fnFrag is not the emitted function"
+  unless f.prog == Frame.fnProg c rowParts do throw "fnFrag's code"
+  let n := f.prog.length
+  let rows ← CfiRows.interp aCie aCie f.cfi n
+  for j in [0:n+1] do
+    let r := Frame.rowAt f.cfi j
+    unless rows[j]!.cfaReg == r.cfaReg && rows[j]!.cfaOff == r.cfaOff &&
+        rows[j]!.saved == r.saved do
+      throw s!"Frame.rowAt and CfiRows.interp differ before directive {j}"
+  let k := (Frame.enter c).prog.length
+  let e := (Frame.epilogue c (last := false)).prog.length
+  let body := [k, k + 1, k + e + 2, k + e + 3]
+  let bi := Frame.bodyIdx c rowParts
+  -- Prologue and epilogue instructions where the row has not changed yet (the general-purpose
+  -- save area's stores, `sp` adjustments under an `x29`-based CFA) have the body's row too;
+  -- `runChecked` checks what it means there.
+  unless body.all bi.contains &&
+      bi.all (fun j => body.contains j || j < k || (k + 1 < j && j < k + e) || k + e + 3 < j) do
+    throw s!"the body-row instructions: {bi}, with {body}"
+  if g.recordFromE.isSome then
+    let cie := [0, k + e, n - 1]
+    unless Frame.cieIdx c rowParts == cie do
+      throw s!"the CIE-row instructions: {Frame.cieIdx c rowParts}, not {cie}"
 
 /-- The frame code of `cfg`, checked: the prologue (`enterProblems`); then, after a body that
 clobbers every saved register (and `x29` without a frame pointer, `x30` with a record), the
@@ -845,6 +896,7 @@ def frameProblems (cfg : FrameConfig) : Except String Unit := do
     spAtE en {} (· == 0)
     spAtE ep.prog b (· + 1 == ep.prog.length)
     spAtE early.prog b (· + 1 == early.prog.length)
+  rowClasses c
 
 def frameOk (cfg : FrameConfig) : Bool := (frameProblems cfg) matches .ok _
 

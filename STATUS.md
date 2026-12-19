@@ -430,11 +430,11 @@
       frame with a record, which is every frame that may call) and `function_correct` (every
       configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`
       (a frame with a frame pointer, its body premise met by `callRule_correct` through the
-      generic `bodyInv_of_staysOut`: with `CallRule`'s `Own` the function's own states
-      (`OwnState`), every state of a call at the function's code with `sp = B` is the call
-      sequence's own, the return, or passes through (`PassesThrough`), so `BodyInv` at the call
-      sequence's own states (for a `bl`, the call site's: `bodyInv_site`) gives it at every state
-      of the call; the call's return, the final epilogue's `ldp`, is the function's code too, and
+      generic `bodyInv_of_staysOut`: with `CallRule`'s `Own` the function's own states for the
+      call (`OwnState`), every state of a call at the function's body-row code with `sp = B` is
+      the call sequence's own or the return, so `BodyInv` at the call sequence's own states (for
+      a `bl`, the call site's: `bodyInv_site`) gives it at every state of the call; the call's
+      return, the final epilogue's `ldp`, is body-row code too, and
       `BodyInv` there is a separate obligation of the rest of the body's run, which the example
       meets with `bodyInv_exit`);
     - the encoder's inverse, up to normalisation: `encode_resolveWith_decode`, for every
@@ -575,13 +575,15 @@
     the direct path's veneer) is in no `Own` state with `sp = B` before it returns
     (`StaysOut`), and `CallRule` concludes that every own state of the call there is the return
     or one of the call sequence's own states (`CallStaysOut`, `CallSeqState`).
-    `EntersValidCallee` has the same clause, with `Own` the function's `OwnState`: a state at
-    its code (`fnCode`, every address of `fnProg`) that does not pass through
-    (`PassesThrough`: the unwind state intact, `UnwindOk`, and no call or `br` there), which a
-    recursive activation does at its entry and its `ret`s. `BodyInv` applies at all of
-    `fnCode`. `callSeq_always` and the `AlwaysRun` lemmas keep state invariants. New:
-    `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body),
-    `BodyInv.of_passesThrough`, `CallRule.cells` (`Own := fun _ => False` gives the rule as
+    `EntersValidCallee` has the same clause, with `Own` the function's `OwnState` for the call:
+    a state at its code (`fnCode`), but at an instruction whose unwind row (read from the
+    emitted CFI: `fnFrag`, `rowAt`) is the CIE's (`cieCode`: the entry and the `ret`s) one that
+    unwinds there to the call site (`NestedAt`: `x30` the continuation, `x19`–`x29` the call
+    site's), as a recursive activation does. `BodyInv` applies at the instructions whose row is
+    the body's (`bodyCode`), where it asks what that row reads (`UnwindOk`). `callSeq_always`
+    and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at
+    every state of a call, for any body), `ownState_of_bodyCode`, `UnwindRow`, `rowAt`,
+    `bodyRow`, `cieRow`, `bodyIdx`, `cieIdx`, `fnFrag`, `CallRule.cells` (`Own := fun _ => False` gives the rule as
     17.5 stated it); the example moved to a frame with a frame pointer, and proves `BodyInv` at
     the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`).
   - **19.17 to 19.22, the encoder's inverse** (#126, #129, #130, #131, #128, #135). New
@@ -2701,14 +2703,18 @@ this library at `076f3f98` (the milestone-13 split):
   `CallSeqState`: the call site's state but for `x16`, which is the GOT slot's page at the
   `ldr` and `a` at the `cbz` and `blr`), and every state of the callee's phase stays out
   (`StaysOut`). `EntersValidCallee` (in `BodyInv`) takes `Own` too, with the same clause.
-  `FunctionContract`'s `BodyInv` now applies at the function's code (`fnCode`, replacing the
-  body's addresses `inBody`: every address of `fnProg`, prologue and epilogues included), and
-  its first conjunct is `UnwindOk` (the unwind cells and the live `x29`/`x30` clauses, grouped).
-  Its calls take `Own := OwnState`: a state at `fnCode` that does not pass through
-  (`PassesThrough`: `UnwindOk`, and no call or `br` at its `pc`). A recursive activation,
+  `FunctionContract`'s code is classified by the unwind row the function's emitted CFI gives
+  each instruction (`fnFrag`, `rowAt`). `BodyInv` now applies at the instructions with the body's
+  row (`bodyCode`, replacing the body's addresses `inBody`), its first conjunct `UnwindOk` (the
+  unwind cells and the live `x29`/`x30` clauses, grouped: what the body row reads); it takes a
+  second set, `Own : MachineData → Int64 → MachineState → Prop`, for its calls. A function's is
+  `OwnState (fnCode …) (cieCode …) s ret`: a state at its code, but at an instruction with the
+  CIE's row (`cieCode`; with a record, exactly the entry and the `ret`s) one unwinding there to
+  the call site (`NestedAt`: `x30 = ret`, `x19`–`x29` as at `s`). A recursive activation,
   entered at the caller's `B`, is at that `sp` only at its entry and at a `ret` once its
-  epilogue has restored `sp`, `x29` and the saved registers, and passes through there; a callee
-  at those addresses with `x29` clobbered does not. `bodyInv_of_staysOut` turns `CallRule`'s
+  epilogue has reloaded `x30`, `x29` and the saved registers, and is `NestedAt` there; a callee
+  at those addresses with `x30` or `x29` clobbered is not. `EntersValidCallee`'s `Own` is
+  indexed by the continuation. `bodyInv_of_staysOut` turns `CallRule`'s
   conclusion into `BodyInv` at every state of a call, for any body, from `BodyInv` at the call
   sequence's own states; `BodyInv` at the call's return, and from there on, stays the body
   prover's obligation (the example's `bodyInv_exit`, at the final epilogue's `ldp`). With
