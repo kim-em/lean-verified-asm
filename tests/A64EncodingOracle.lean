@@ -773,6 +773,15 @@ def withAddend (i : Instr) (op : String) (a : Int) : String :=
   let t := if a < 0 then s!"{op}-{-a}" else s!"{op}+{a}"
   (Print.instr i).replace op t
 
+/-- `i`, of the TP-relative operators of `ext`, in GNU's syntax (`:tprel_hi12:ext`,
+`:tprel_lo12_nc:ext`): Kraken's printer renders those only in `add`'s two forms
+(`:tprel_hi12:` with `lsl #12`, an unshifted `:tprel_lo12_nc:`, `Print.addSrc`), and elsewhere
+prints `:hi12:`/`:lo12:` of `ext@tprel`, which `as` rejects; so the misplaced ones are written by
+hand, and `as` still decides what it makes of each. -/
+def gnuTprel (i : Instr) : String :=
+  ((Print.instr i).replace ":lo12:ext@tprel" ":tprel_lo12_nc:ext").replace ":hi12:ext@tprel"
+    ":tprel_hi12:ext"
+
 /-- AAELF64's TLS forms (`TLSLE_ADD_TPREL_HI12` and `_LO12_NC`, `TLSIE_ADR_GOTTPREL_PAGE21`
 and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21`, `_LD64_LO12`, `_ADD_LO12` and `_CALL`) of
 the global symbols `ext` and `ext2` (not of local labels, as the GOT forms), with random
@@ -811,29 +820,32 @@ def genTls (m : Mode) : Gen Unit := do
       (some (withAddend (add .W64 d n (.lo12 e) .S0) ":tprel_lo12_nc:ext" a))
     emit cls (fun _ => add .W64 d n (.hi12 withA) .S12)
       (some (withAddend (add .W64 d n (.hi12 e) .S12) ":tprel_hi12:ext" a))
+  -- A misplaced TP-relative operator of `ext`, in GNU's spelling (`gnuTprel`).
+  let tp := ConstExpr.sym .tprel "ext"
+  let emitTp (i : Instr) : Gen Unit := emit cls (fun _ => i) (some (gnuTprel i))
   -- Misplaced: the shifts.
-  emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .tprel .ext i)) .S12
+  emitTp (add .W64 1 2 (.lo12 tp) .S12)
   emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) .S12
-  emit cls fun i => add .W64 1 2 (.hi12 (tlsSym .tprel .ext i)) .S0
+  emitTp (add .W64 1 2 (.hi12 tp) .S0)
   -- In the other instructions: every single load and store but the 64-bit `ldr`, `adds`, `sub`,
   -- `subs`, writeback, a pair, an unscaled access, the other operator, the other modifier.
   for (_, _, mk) in singles.drop 1 do
     emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩
     emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .tlsdesc .ext i), none⟩⟩
   for k in [1, 2, 3] do
-    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.lo12 (tlsSym .tprel .ext i), .S0⟩)
-    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.hi12 (tlsSym .tprel .ext i), .S12⟩)
+    emitTp (addSubE k .W64 1 2 (.imm ⟨.lo12 tp, .S0⟩))
+    emitTp (addSubE k .W64 1 2 (.imm ⟨.hi12 tp, .S12⟩))
     emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.lo12 (tlsSym .tlsdesc .ext i), .S0⟩)
   emit cls fun i => ldr 1 2 (.lo12 (tlsSym .gottprel .ext i)) (some .Pre)
   emit cls fun i => ldr 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) (some .Post)
   emit cls fun i => ⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩⟩
   emit cls fun i => ⟨.W64, .LDUR .X0 ⟨.X1, .lo12 (tlsSym .tlsdesc .ext i)⟩⟩
-  emit cls fun i => ldr 0 1 (.lo12 (tlsSym .tprel .ext i))
-  emit cls fun i => ldr 0 1 (.hi12 (tlsSym .tprel .ext i))
+  emitTp (ldr 0 1 (.lo12 tp))
+  emitTp (ldr 0 1 (.hi12 tp))
   emit cls fun i => ldr 0 1 (.pg_hi21 (tlsSym .gottprel .ext i))
   emit cls fun i => ⟨.W64, .ADRP .X0 (.pg_hi21 (tlsSym .tprel .ext i))⟩
   emit cls fun i => ⟨.W64, .ADRP .X0 (.lo12 (tlsSym .gottprel .ext i))⟩
-  emit cls fun i => ⟨.W64, .ADRP .X0 (.hi12 (tlsSym .tprel .ext i))⟩
+  emitTp ⟨.W64, .ADRP .X0 (.hi12 tp)⟩
   emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .gottprel .ext i)) .S0
   emit cls fun i => add .W64 1 2 (.hi12 (tlsSym .tlsdesc .ext i)) .S12
   emit cls fun i => add .W64 1 2 (.hi12 (lbl .ext i)) .S12
@@ -1178,28 +1190,16 @@ def gotMisuseAssembles (i : Instr) : Bool :=
     | some (_, { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. }) => true
     | _ => false
 
-/-- Whether `i`'s immediate or offset is a TP-relative operator (`hi12`/`lo12` of `sym tprel`).
-Outside `:tprel_hi12:` with `lsl #12` and an unshifted `:tprel_lo12_nc:` in `add`, Kraken prints
-one as `:hi12:`/`:lo12:` of `s@tprel` (`Print.addSrc`), which `as` rejects. -/
-def tprelOperator (i : Instr) : Bool :=
-  let tp (e : ConstExpr) : Bool := match modifierAt e with
-    | some (_, .tprel, _, _) => true
-    | _ => false
-  (match addSubImm i with | some (x, _, _) => tp x.imm | none => false) ||
-    match singleAccess i with
-    | some (_, { off := .imm { imm := e, .. }, .. }) => tp e
-    | _ => false
-
 /-- The documented refusals GNU `as` must accept (2.46): the literal loads, the misplaced GOT
 modifiers it accepts (`gotMisuseAssembles`), and the misplaced TLS modifiers `modifierWhy`
-names but the TP-relative ones (`tprelOperator`), so that a broken fixture or printing (`:gto:`)
-is not taken for an expected rejection. (`as` rejects the other misplaced GOT modifiers, in
-`add`, with writeback, in pairs, with an addend, and the TLS ones `modifierWhy.tlsOther` names:
-those may go either way.) -/
+names (the TP-relative ones in GNU's spelling, `gnuTprel`), so that a broken fixture or printing
+(`:gto:`) is not taken for an expected rejection. (`as` rejects the other misplaced GOT
+modifiers, in `add`, with writeback, in pairs, with an addend, and the TLS ones
+`modifierWhy.tlsOther` names: those may go either way.) -/
 def mustAssemble (i : Instr) (why : String) : Bool :=
   why == "a literal load (decision D6)" || (why == modifierWhy.gotWhy && gotMisuseAssembles i) ||
-    ([modifierWhy.tlsShift, modifierWhy.tlsNoShift, modifierWhy.tlsAddend, modifierWhy.tlsNarrow,
-      modifierWhy.tlsLdst].contains why && !tprelOperator i)
+    [modifierWhy.tlsShift, modifierWhy.tlsNoShift, modifierWhy.tlsAddend, modifierWhy.tlsNarrow,
+      modifierWhy.tlsLdst].contains why
 
 /-! ## Far symbols
 
