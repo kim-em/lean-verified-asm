@@ -1,0 +1,32 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "tv", "binding": "global", "type": "tls_object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}},
+    {"name": "tl", "binding": "local", "type": "tls_object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"comment": "local-exec: the address of tv, then of tl"},
+      {"instr": {"op": "MRS", "dst": "x1", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x1", "src2": {"imm": ["hi12", {"sym": "tv", "modifier": "tprel"}], "shift": 12}}},
+      {"comment": "comments may come between the instructions"},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"sym": "tv", "modifier": "tprel"}], "shift": 0}}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w2", "src": {"base": "x0", "imm": 0}}},
+      {"instr": {"op": "MRS", "dst": "x3", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x3", "src1": "x3", "src2": {"imm": ["hi12", {"sym": "tl", "modifier": "tprel"}], "shift": 12}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x3", "src1": "x3", "src2": {"imm": ["lo12", {"sym": "tl", "modifier": "tprel"}], "shift": 0}}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w3", "src": {"base": "x3", "imm": 0}}},
+      {"comment": "tv = 40 and tl = 2: exit 0 when both read back"},
+      {"instr": {"op": "ADD_s", "size": 32, "dst": "w2", "src1": "w2", "src2": "w3"}},
+      {"instr": {"op": "SUB_e", "size": 32, "dst": "w0", "src1": "w2", "src2": {"imm": 42}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".tdata", "items": [
+      {"align": 2}, {"label": "tv"}, {"int": {"size": 4, "value": 40}},
+      {"align": 2}, {"label": "tl"}, {"int": {"size": 4, "value": 2}}
+    ]}
+  ]
+}

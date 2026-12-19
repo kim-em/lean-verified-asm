@@ -308,6 +308,27 @@ def intoErrs (t : ConstExpr) : Nat := count "goes inside a declared jump-table d
 #guard intoErrs (.int64 12) == 1 && intoErrs (.int64 4) == 0
 #guard errsT (cdecl [".Lc"]) (intoProg (.label ".Ls")) == [] &&
   errsT (cdecl [".Lc"]) (intoProg (.add (.label ".Ls") (.int64 28))) == []
+-- The same branch to a weak symbol `ws` at the `cmp` (Codex's review of step 20.9): `as` keeps
+-- a relocation, so another object's strong `ws` may replace it, and `ws + 8` is an offset into
+-- that one, which the dispatch check cannot see. Refused for the nonzero addend itself, as a
+-- weak definition; `b ws` is accepted, and a strong global `ws` keeps the dispatch check.
+def renLs : AArch64Asm.Item → AArch64Asm.Item
+  | .kraken (.label ".Ls") => Item.label "ws"
+  | x => x
+def weakInto (b : Binding) (t : ConstExpr) : AArch64Asm.Program :=
+  let p := intoProg t
+  let ws : Symbol :=
+    { name := "ws", binding := b, type := .function, definition := some (.atLabel (.untilLabel ".Lend_f")) }
+  { p with
+    sections := p.sections.map (fun s => { s with items := s.items.map renLs })
+    symbols := p.symbols ++ [ws] }
+#guard count "a weak definition, with a nonzero addend" (errsT (cdecl [".Lc"])
+    (weakInto .weak (.add (.label "ws") (.int64 8)))) == 1
+#guard errsT (cdecl [".Lc"]) (weakInto .weak (.label "ws")) == []
+#guard count "goes inside a declared jump-table dispatch" (errsT (cdecl [".Lc"])
+    (weakInto .global (.add (.label "ws") (.int64 8)))) == 1 &&
+  count "a weak definition" (errsT (cdecl [".Lc"])
+    (weakInto .global (.add (.label "ws") (.int64 8)))) == 0
 -- A label inside an unchecked dispatch: refused.
 def midDispatch : AArch64Asm.Program :=
   let b := table .off ".LT" [".Lc"] r

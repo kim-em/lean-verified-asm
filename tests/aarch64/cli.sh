@@ -17,7 +17,12 @@
 # by `gcc -shared -nostdlib` into a shared library the program is linked against (found at run
 # time by its run path); with `main`, the object is linked by its `link` flags (`-shared`, with
 # `-Wl,-z,text`) into a shared library, and `main`, an assembly file, into a non-PIE executable
-# against it, which is run instead. The CI step
+# against it, which is run instead. A run with `disasm` (regular expressions, `grep -E`) must have
+# each match some line of `objdump -d --no-show-raw-insn --disassemble=main` of the linked
+# executable (its `main`), one with
+# `disasmAbsent` none; one with `dynRelocs` must have each of those dynamic relocation types
+# (`readelf -r`), so that a run also checks what `ld` made of the code (for example, an
+# initial-exec sequence kept as a GOT load or relaxed to `movz`/`movk`). The CI step
 # "AArch64: CLI output assembles" (docs/AARCH64-TOOLCHAIN.md: native tool names, `LXA_EXEC`).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
@@ -69,6 +74,13 @@ def emit(name, path, flags, c):
             open(os.path.join(tmp, name + ".dso"), "w").write(c["a64run"]["dso"])
         if "main" in c["a64run"]:
             open(os.path.join(tmp, name + ".main"), "w").write(c["a64run"]["main"])
+        for k in ("disasm", "disasmAbsent", "dynRelocs"):
+            v = c["a64run"].get(k)
+            if v is None:
+                continue
+            if not (isinstance(v, list) and v and all(isinstance(r, str) and r and "\n" not in r for r in v)):
+                sys.exit(f"{name}: a64run.{k} is not a non-empty list of one-line strings")
+            open(os.path.join(tmp, name + "." + k), "w").write("".join(r + "\n" for r in v))
 for i, c in enumerate(json.load(open("tests/json/cases.json"))):
     if "--target=aarch64" in c.get("flags", []) and c.get("exit", 0) == 0:
         emit(f"case{i}", os.path.join("tests/json", c["file"]), c["flags"], c)
@@ -128,6 +140,24 @@ while IFS=$'\t' read -r -a f; do
       fi
     elif ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" ${dsolink[@]+"${dsolink[@]}"} 2> "$tmp/err"; then
       echo "FAIL: $name: gcc ${link[*]} cannot link it:"; head -5 "$tmp/err"; fail=1; continue
+    fi
+    if [ -f "$tmp/$name.disasm" ] || [ -f "$tmp/$name.disasmAbsent" ]; then
+      objdump -d --no-show-raw-insn --disassemble=main "$tmp/$name.exe" > "$tmp/disasm"
+      while IFS= read -r re; do
+        grep -qE -- "$re" "$tmp/disasm" ||
+          { echo "FAIL: $name: the linked executable has no instruction matching $re"; fail=1; }
+      done < <(cat "$tmp/$name.disasm" 2>/dev/null || true)
+      while IFS= read -r re; do
+        ! grep -qE -- "$re" "$tmp/disasm" ||
+          { echo "FAIL: $name: the linked executable has an instruction matching $re"; fail=1; }
+      done < <(cat "$tmp/$name.disasmAbsent" 2>/dev/null || true)
+    fi
+    if [ -f "$tmp/$name.dynRelocs" ]; then
+      readelf -r -W "$tmp/$name.exe" | awk '$3 ~ /^R_AARCH64_/ { print $3 }' | sort -u > "$tmp/dynrelocs"
+      while IFS= read -r r; do
+        grep -qxF -- "$r" "$tmp/dynrelocs" ||
+          { echo "FAIL: $name: the linked executable has no $r relocation (it has $(tr '\n' ' ' < "$tmp/dynrelocs"))"; fail=1; }
+      done < "$tmp/$name.dynRelocs"
     fi
     st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
     if [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then

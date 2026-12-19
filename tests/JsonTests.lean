@@ -527,7 +527,7 @@ def toyBackend : Driver.Backend :=
   { name := "toy",
     run := fun o j =>
       if o.emit == .obj then .error (.unsupported "--emit=obj for --target=toy")
-      else .ok fun _ => .ok (.text j.compress) }
+      else .ok { write := fun _ => .ok (.text j.compress) } }
 
 /-- The driver on `args`, with the targets `reserved` reserved (by default `aarch64`, to test
 reservation): its exit code and what it printed. -/
@@ -604,6 +604,34 @@ def driverFailures : IO (List String) := do
   let (got, _) ← runDriver both [mismatch, "-o", out.toString, "--target=toy", "--emit=obj"]
   if got != 2 || (← out.pathExists) then
     fails := fails ++ [s!"driver: the toy backend's unsupported --emit=obj: exit {got}, output written: {← out.pathExists}"]
+  if ← out.pathExists then IO.FS.removeFile out
+  -- A backend's notes (`Accepted.notes`): printed on stderr after the program name, one line
+  -- each, once the output is written, with exit 0; none when its writer refuses.
+  let noting (w : Except Driver.Refusal Driver.Output) : Driver.Backend :=
+    { toyBackend with run := fun _ _ => .ok { write := fun _ => w, notes := ["note: one", "note:   two"] } }
+  let (got, text) ← runDriver [X86Asm.backend, noting (.ok (.text "written"))]
+    [mismatch, "-o", out.toString, "--target=toy"]
+  let written ← if ← out.pathExists then IO.FS.readFile out else pure ""
+  unless got == 0 && written == "written" &&
+      text == "lean-verified-asm: note: one\nlean-verified-asm: note:   two\n" do
+    fails := fails ++ [s!"driver: a backend's notes: exit {got}: {text.take 300} {written.take 100}"]
+  if ← out.pathExists then IO.FS.removeFile out
+  -- A note that cannot be printed (stderr full) does not change the exit code of a written output.
+  let full : IO.FS.Stream :=
+    { flush := pure (), read := fun _ => pure .empty, write := fun _ => throw (.userError "full"),
+      getLine := pure "", putStr := fun _ => throw (.userError "full"), isTty := pure false }
+  let old ← IO.setStderr full
+  let code ← (Driver.run [X86Asm.backend, noting (.ok (.text "written"))] ["aarch64"]
+    [mismatch, "-o", out.toString, "--target=toy"]).toBaseIO
+  let _ ← IO.setStderr old
+  let written ← if ← out.pathExists then IO.FS.readFile out else pure ""
+  unless (code.toOption.map (·.toUInt32)) == some 0 && written == "written" do
+    fails := fails ++ [s!"driver: notes to a full stderr: {(code.toOption.map (·.toUInt32))}"]
+  if ← out.pathExists then IO.FS.removeFile out
+  let (got, text) ← runDriver [X86Asm.backend, noting (.error { code := .rejected, messages := ["no"] })]
+    [mismatch, "-o", out.toString, "--target=toy"]
+  unless got == 4 && text == "lean-verified-asm: no\n" && !(← out.pathExists) do
+    fails := fails ++ [s!"driver: a refused write's notes: exit {got}: {text.take 300}"]
   if ← out.pathExists then IO.FS.removeFile out
   -- The tool's own table (`Main.lean`): both targets, none reserved.
   let tool := [X86Asm.backend, AArch64Asm.backend]

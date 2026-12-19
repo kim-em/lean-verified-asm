@@ -11,7 +11,7 @@ import A64JumpTests
 /-!
 # The printed AArch64 test programs (`lake exe a64-printed DIR`)
 
-Writes the programs of `A64ProgramTests` (`forms`, `pauthForms`, `gotForms`, `aligned`,
+Writes the programs of `A64ProgramTests` (`forms`, `pauthForms`, `gotForms`, `tlsForms`, `aligned`,
 `sample`) and `A64FrameTests.framesProgram` (`frames`: `Frame.function`'s output for
 configurations of every frame shape, with their CFI) and
 `A64VarargsTests.vaProgram` (`varargs`: every shape of `va_start`'s code) and
@@ -34,7 +34,7 @@ open VerifiedAsm A64ProgramTests
 
 def programs : List (String × String × AArch64Asm.Program) :=
   [("forms", "", forms), ("pauth", "\t.arch_extension pauth\n", pauthForms),
-   ("got", "", gotForms), ("aligned", "", aligned), ("sample", "", sample),
+   ("got", "", gotForms), ("tls", "", tlsForms), ("aligned", "", aligned), ("sample", "", sample),
    ("frames", "", A64FrameTests.framesProgram),
    ("varargs", "", A64VarargsTests.vaProgram), ("blocks", "", A64BlockTests.blocksProgram),
    ("jumps", "", A64JumpTests.jumpsProgram .off), ("jumps-bti", "", A64JumpTests.jumpsProgram .on),

@@ -196,7 +196,7 @@ def instrRefList (i : Instr) : List Ref :=
     | (.ldr64, .lo12 (.sym .got l)) => some { sym := l, got := true, field := .lo12 (some 3) }
     | (.adrp, .pg_hi21 x) | (.adrp, x) =>
       (labelAddend x).map fun (l, a) => { sym := l, field := .page, addend := a }
-    | (.lo12Imm, .lo12 x) | (.ldr64, .lo12 x) =>
+    | (.addLo12, .lo12 x) | (.lo12Imm, .lo12 x) | (.ldr64, .lo12 x) =>
       (labelAddend x).map fun (l, a) =>
         { sym := l, field := .lo12 (opLo12Size i.operation), addend := a }
     | (.branch, t) =>
@@ -339,6 +339,235 @@ def refError? (cm : CodeModel) (assumePlt : Bool) (sec : SectionName) (si : SymI
     else if si.pre && !relies then some (if abs32 then .abs32Shared else .preemptibleDirect)
     else if f == .data false 8 && cm != .nonPic && !sec.flags.write then some .textReloc
     else none
+
+end Check
+
+/-! ## Thread-local access (milestone 20, step 20.9)
+
+A TLS access is one of three sequences (`TlsSeq`), each of 64-bit general-purpose registers (not
+`sp` or `xzr`), consecutive in a section body but for comments (no label, CFI directive or other
+item inside, so nothing enters or annotates it part-way):
+
+* **local-exec** (`localExecAt`): `mrs xT, tpidr_el0; add xD, xT, :tprel_hi12:s+a, lsl #12;
+  add xD, xD, :tprel_lo12_nc:s+a`, whose two relocations (`TLSLE_ADD_TPREL_HI12`, `_LO12_NC`)
+  carry the same symbol and addend, so that together they add `TPREL(S + A)`;
+* **initial-exec** (`initialExecAt`): `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s];
+  mrs xT, tpidr_el0; add xD, xA, xT` with `xT` not `xA`. GNU `ld` rewrites the first two in an
+  executable (to `movz xA`/`movk xA` of the offset), register by register, so the `ldr` loads
+  into its own base, the `adrp`'s register;
+* **TLS descriptor** (`descriptorAt`): `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s];
+  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1`: the
+  resolver takes the descriptor in `x0` and returns the offset there (SYSVABI64), and GNU `ld`
+  rewrites the first four instructions, by position, to initial-exec or local-exec ones.
+
+Every instruction with a TLS operator or `.tlsdesccall` must be in one of these (the program-wide
+checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction are the printer's
+(`AArch64.tlsIssues`). The code-model rules on a TLS reference (`Check.tlsError?`), as on x86-64
+(`X86Asm.Check.refError?`):
+
+* no TLS reference to a nullable name (`TlsIssue.nullable`, an undefined weak symbol): an absent
+  symbol has no thread-local storage, and GNU `ld` keeps an unrelaxed descriptor with a dynamic
+  `R_AARCH64_TLSDESC` for one even in an executable (black box, 2.42, 2.45.1, 2.46);
+* local-exec only under `nonPic` and `pie` (`localExecPic`: GNU `ld -shared` accepts it
+  silently against the unit's own symbols and an undefined weak one, with an executable's
+  offsets), and only to a name that is not preemptible (`localExecPreemptible`: one that may be
+  defined in a shared library has no link-time offset from the thread pointer);
+* initial-exec under `pic` only with the opt-in `iePic` (`initialExecPic`: it needs static TLS
+  space in every process that loads the library; GNU `ld` never sets `DF_STATIC_TLS` to say so);
+* initial-exec, linked into an executable, needs the final `TPREL(S)` below `2 ^ 32`: GNU `ld`
+  relaxes the sequence there to `movz`/`movk` of the low 32 bits, even with `--no-relax`, without
+  a diagnostic (black box, 2.45.1 and 2.46). The checker refuses an offset it already shows to be
+  that large from the symbol's own section (`Interface.ieOverflowIssue`); the rest, which only
+  the final link fixes (the alignment and placement of the other TLS sections, of this unit or
+  other inputs, included), is a link-time assumption the user guarantees (docs/ASM-aarch64.md,
+  "Platform assumption: initial-exec offsets");
+* no initial-exec or descriptor access from a non-allocated section (`Interface.entryIssue`, as
+  for the GOT forms): GNU `ld` creates their slots and descriptors only for allocated sections'
+  relocations;
+* a descriptor only under `pic` (`descriptorExe`: GNU `ld` relaxes a descriptor in an executable,
+  to initial-exec or local-exec, so the linked words are not the sequence's, and
+  `CodeModel.kindOk` allows the descriptor kinds only under `pic`), and not to a name the unit
+  also reaches by initial-exec (`Interface.descWithIeIssue`, program-wide: GNU `ld -shared` then
+  relaxes the descriptor to initial-exec). Across link inputs the checker cannot see this: the
+  user must not link a descriptor access and another input's initial-exec access to the same
+  name into one shared library (the plan's shared-library exception: `ld -shared` keeps
+  descriptors except alongside an initial-exec access).
+
+Whether a local-exec offset is in range (`TLSLE_ADD_TPREL_HI12`'s `[0, 2 ^ 24)`) depends on the
+whole link, so it is not checked: the checker accepts such references and reports them
+(`AArch64Asm.Interface.tprelNote`). The names under the TLS operators and `.tlsdesccall` are
+`tlsObject` symbols (the structural checker, through `Arch.instrModRefs`). -/
+
+namespace AArch64
+
+/-- The TLS model an operator belongs to: local-exec (`:tprel_*:`), initial-exec (`:gottprel*:`)
+or general-dynamic through a descriptor (`:tlsdesc*:`). -/
+def TlsOp.model : TlsOp → TlsModel
+  | .gottprelPage | .gottprelLo12 => .initialExec
+  | .tlsdescPage | .tlsdescLo12 => .generalDynamic
+  | .tprelHi12 | .tprelLo12 => .localExec
+
+/-- The TLS reference of an instruction, if it makes one: its model and symbol (the first TLS
+operator of its operands, `tlsOperand`, or the symbol of `.tlsdesccall`). -/
+def instrTlsRef (i : Instr) : Option (TlsModel × Kraken.Label) :=
+  match i with
+  | ⟨_, .BLR_tlsdesc l _⟩ => some (.generalDynamic, l)
+  | _ => (instrConsts i).findSome? fun c => (tlsOperand c.2).map fun (op, l, _) => (op.model, l)
+
+/-- Whether an instruction has a TLS modifier in an operand, or is `.tlsdesccall`'s `blr`. -/
+def isTlsInstr (i : Instr) : Bool :=
+  i matches ⟨_, .BLR_tlsdesc ..⟩ || (instrConsts i).any (hasTls ·.2)
+
+/-- `mrs xT, tpidr_el0`: `xT`. -/
+def mrsTp? : Instr → Option XReg
+  | ⟨.W64, .MRS (.low (.reg t) _) .TPIDR_EL0⟩ => some t
+  | _ => none
+
+/-- `add xD, xN, #imm` with the shift `sh` (`lsl #12` or none): `xD`, `xN` and the immediate. -/
+def addImm? (sh : ImmShift) : Instr → Option (XReg × XReg × ConstExpr)
+  | ⟨.W64, .ADD_e (.low (.reg d) _) (.low (.reg n) _) (.imm { imm, shift })⟩ =>
+    if shift == sh then some (d, n, imm) else none
+  | _ => none
+
+/-- `adrp xD, t`: `xD` and `t`. -/
+def adrp? : Instr → Option (XReg × ConstExpr)
+  | ⟨.W64, .ADRP (.low (.reg d) _) t⟩ => some (d, t)
+  | _ => none
+
+/-- `ldr xT, [xN, #off]`, 64-bit, unsigned offset: `xT`, `xN` and the offset. -/
+def ldr64? : Instr → Option (XReg × XReg × ConstExpr)
+  | ⟨.W64, .LDR (.low (.reg t) _)
+      (.addr { base := .low (.reg n) _, off := .imm { imm, index := none } })⟩ => some (t, n, imm)
+  | _ => none
+
+/-- `add xD, xN, xM` (shifted register, `lsl #0`): `xD`, `xN` and `xM`. -/
+def addReg? : Instr → Option (XReg × XReg × XReg)
+  | ⟨.W64, .ADD_s (.low (.reg d) _) (.low (.reg n) _)
+      { reg := .low (.reg m) _, amount, shift := .LSL }⟩ =>
+    if amount == 0 then some (d, n, m) else none
+  | _ => none
+
+/-- `.tlsdesccall s; blr xN`: `s` and `xN`. -/
+def blrTlsdesc? : Instr → Option (Kraken.Label × XReg)
+  | ⟨.W64, .BLR_tlsdesc l (.low (.reg r) _)⟩ => some (l, r)
+  | _ => none
+
+/-- The index of the first item at or after index `j` that is not a comment, if any. Comments
+occupy no bytes and mean nothing, so the items a sequence reads as adjacent are the ones on
+either side of any comments (as on x86-64, `X86Asm.X86.nextNonComment`). -/
+def nextNonComment (items : Array Item) (j : Nat) : Option Nat :=
+  if h : j < items.size then
+    match items[j] with
+    | .comment _ => nextNonComment items (j + 1)
+    | _ => some j
+  else none
+termination_by items.size - j
+
+/-- The index of the last item before index `j` that is not a comment, if any. -/
+def prevNonComment (items : Array Item) : Nat → Option Nat
+  | 0 => none
+  | j + 1 => match items[j]? with
+    | some (.comment _) => prevNonComment items j
+    | some _ => some j
+    | none => none
+
+/-- `n` instructions from index `i` (an instruction), consecutive but for comments, with their
+indices; `none` if another item comes first. -/
+def instrRun (items : Array Item) : Nat → Nat → Option (List (Nat × Instr))
+  | _, 0 => some []
+  | i, n + 1 => match items[i]? with
+    | some (.kraken (.instr x)) =>
+      if n = 0 then some [(i, x)] else do
+        let j ← nextNonComment items (i + 1)
+        return (i, x) :: (← instrRun items j n)
+    | _ => none
+
+/-- A TLS access sequence of a section body (see the section's documentation): its model, its
+symbol and addend (0 but for local-exec), and the indices of its items, in order. -/
+structure TlsSeq where
+  model : TlsModel
+  sym : Kraken.Label
+  addend : Int
+  items : List Nat
+  deriving DecidableEq, Repr
+
+/-- The local-exec sequence starting at index `i`, if there is one. -/
+def localExecAt (items : Array Item) (i : Nat) : Option TlsSeq := do
+  let [(i0, x0), (i1, x1), (i2, x2)] ← instrRun items i 3 | none
+  let t ← mrsTp? x0
+  let (d, n, hi) ← addImm? .S12 x1
+  let (.tprelHi12, l, k) ← tlsOperand hi | none
+  let (d', n', lo) ← addImm? .S0 x2
+  let (.tprelLo12, l', k') ← tlsOperand lo | none
+  guard (n == t && d' == d && n' == d && l' == l && k' == k)
+  return { model := .localExec, sym := l, addend := k, items := [i0, i1, i2] }
+
+/-- The initial-exec sequence starting at index `i`, if there is one. -/
+def initialExecAt (items : Array Item) (i : Nat) : Option TlsSeq := do
+  let [(i0, x0), (i1, x1), (i2, x2), (i3, x3)] ← instrRun items i 4 | none
+  let (r, pg) ← adrp? x0
+  let (.gottprelPage, l, k) ← tlsOperand pg | none
+  let (r', b, lo) ← ldr64? x1
+  let (.gottprelLo12, l', k') ← tlsOperand lo | none
+  let t ← mrsTp? x2
+  let (_, n, m) ← addReg? x3
+  guard (k == 0 && k' == 0 && l' == l && r' == r && b == r && t != r && n == r && m == t)
+  return { model := .initialExec, sym := l, addend := 0, items := [i0, i1, i2, i3] }
+
+/-- The TLS descriptor sequence starting at index `i`, if there is one. -/
+def descriptorAt (items : Array Item) (i : Nat) : Option TlsSeq := do
+  let [(i0, x0), (i1, x1), (i2, x2), (i3, x3), (i4, x4), (i5, x5)] ← instrRun items i 6 | none
+  let (.X0, pg) ← adrp? x0 | none
+  let (.tlsdescPage, l, k) ← tlsOperand pg | none
+  let (.X1, .X0, lo) ← ldr64? x1 | none
+  let (.tlsdescLo12, l1, k1) ← tlsOperand lo | none
+  let (.X0, .X0, lo') ← addImm? .S0 x2 | none
+  let (.tlsdescLo12, l2, k2) ← tlsOperand lo' | none
+  let (l3, .X1) ← blrTlsdesc? x3 | none
+  let .X1 ← mrsTp? x4 | none
+  let (_, .X0, .X1) ← addReg? x5 | none
+  guard (k == 0 && k1 == 0 && k2 == 0 && l1 == l && l2 == l && l3 == l)
+  return { model := .generalDynamic, sym := l, addend := 0, items := [i0, i1, i2, i3, i4, i5] }
+
+/-- The TLS access sequence starting at index `i` of a section body, if there is one. The three
+start differently (`mrs`, `adrp :gottprel:`, `adrp :tlsdesc:`), and none contains another's
+start followed by its second instruction, so the sequences of a body never overlap. -/
+def tlsSeqAt (items : Array Item) (i : Nat) : Option TlsSeq :=
+  (localExecAt items i).orElse fun _ =>
+    (initialExecAt items i).orElse fun _ => descriptorAt items i
+
+/-- Every TLS access sequence of a section body, by its first index. -/
+def tlsSeqs (items : Array Item) : List TlsSeq :=
+  (List.range items.size).filterMap (tlsSeqAt items)
+
+end AArch64
+
+/-- Why the code model refuses a TLS reference (see the section's documentation). -/
+inductive TlsIssue where
+  /-- A TLS reference to a nullable name (an undefined weak symbol). -/
+  | nullable
+  /-- Local-exec under `pic`. -/
+  | localExecPic
+  /-- Local-exec to a preemptible name. -/
+  | localExecPreemptible
+  /-- Initial-exec under `pic` without the opt-in. -/
+  | initialExecPic
+  /-- A descriptor outside `pic`. -/
+  | descriptorExe
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Check
+
+/-- The code-model error of a TLS reference of model `m` under `cm`, if any (see the section's
+documentation); `si` describes its symbol, and `iePic` allows initial-exec under `pic`. -/
+def tlsError? (cm : CodeModel) (iePic : Bool) (si : SymInfo) (m : TlsModel) :
+    Option TlsIssue :=
+  if si.nullable then some .nullable else
+  match m with
+  | .localExec =>
+    if cm == .pic then some .localExecPic else if si.pre then some .localExecPreemptible else none
+  | .initialExec => if cm == .pic && !iePic then some .initialExecPic else none
+  | .generalDynamic | .localDynamic => if cm == .pic then none else some .descriptorExe
 
 end Check
 
