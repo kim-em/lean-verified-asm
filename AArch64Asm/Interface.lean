@@ -1504,7 +1504,7 @@ not name (orphans, placed after `.tdata` in link order), then the output `.tbss`
 it, so their objects share storage when it is writable (both at `TPREL` offset 8), and the
 `PT_TLS` gets `p_filesz > p_memsz` when it is read-only (Codex's repro, also 2.42). The core's
 family rule (`familyFlagsOk`) gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s
-flags, so with this rule every `NOBITS` TLS section goes in the tail. In 4536 links of up to two
+flags, so with this rule every `NOBITS` TLS section goes in the tail. In 4788 links of one or two
 TLS sections of any type, flags (`aw`, `a`, `awx`) and kind of name (orphan, `.tdata.*`,
 `.tbss.*`) beside `.tdata` and `.tbss`, and 10206 of three sections the rule allows, under
 `-shared` and `-no-pie` (2.46), every link whose `NOBITS` TLS sections are all in the `.tbss`
