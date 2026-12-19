@@ -842,11 +842,18 @@ def rowClasses (c : Frame.CheckedFrameConfig) : Except String Unit := do
   unless f.prog == Frame.fnProg c rowParts do throw "fnFrag's code"
   let n := f.prog.length
   let rows ← CfiRows.interp aCie aCie f.cfi n
+  let b := f.cfiBuckets
+  let fr := Frame.fnRows c rowParts
   for j in [0:n+1] do
     let r := Frame.rowAt f.cfi j
     unless rows[j]!.cfaReg == r.cfaReg && rows[j]!.cfaOff == r.cfaOff &&
         rows[j]!.saved == r.saved do
       throw s!"Frame.rowAt and CfiRows.interp differ before directive {j}"
+    -- The one pass's buckets are the positions' directives, so its rows are `rowAt`'s
+    -- (`rowsScan_getElem`).
+    unless (b[j]?.getD []) == Frame.cfiAtPos f.cfi j do throw s!"the CFI bucket at {j}"
+    if j < n then
+      unless fr[j]? == some r do throw s!"Frame.fnRows differs from Frame.rowAt at {j}"
   let k := (Frame.enter c).prog.length
   let e := (Frame.epilogue c (last := false)).prog.length
   let body := [k, k + 1, k + e + 2, k + e + 3]
@@ -899,6 +906,16 @@ def frameProblems (cfg : FrameConfig) : Except String Unit := do
   rowClasses c
 
 def frameOk (cfg : FrameConfig) : Bool := (frameProblems cfg) matches .ok _
+
+-- The classification is one pass over the function's CFI: a body with 128 early returns (over
+-- a thousand instructions, a CFI directive at most of them) classifies at once, the CIE row at
+-- the entry and at every `ret`.
+#guard match (FrameConfig.checked { framePointer := true, saved := [.x19] }) with
+  | .ok c =>
+    let parts := (List.range 128).flatMap fun _ =>
+      [Frame.FnPart.code { prog := [nop] }, .earlyReturn]
+    (Frame.cieIdx c parts).length == 130
+  | .error _ => false
 
 #guard shapeCfgs.all frameOk
 #guard [twoFp, twoBig, realVa, leafVa, fpBody, realignedEmpty].all frameOk

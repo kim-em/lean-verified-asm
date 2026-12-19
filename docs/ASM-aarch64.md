@@ -3265,7 +3265,8 @@ Decision 29 closes this in `CallRule` itself. The caller names its own states, `
 callee's contract (`CalleeContract`) says that before its first return it is in none of them at
 `sp = B` (`StaysOut`); the direct path's veneer avoids those states too. For a function, what
 counts as its own is read from the unwind rows its emitted CFI gives each instruction (`fnFrag`,
-the function as `Frame.function` emits it; `rowAt`, the row before each directive):
+the function as `Frame.function` emits it; `rowAt`, the row before each directive, computed for
+the whole function in one pass by `fnRows`, which `rowsScan_getElem` proves equal):
 
 * **body-row code** (`bodyCode`): the instructions whose row is the body's (`bodyRow`). `BodyInv`
   applies there, asking what that row reads (`UnwindOk`: the unwind cells, `x29 = E − fpToCfa`

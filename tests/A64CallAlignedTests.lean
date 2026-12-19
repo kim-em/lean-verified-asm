@@ -356,7 +356,7 @@ abbrev recX : Executable := recUnit.toExecutable
 instructions and each epilogue's first, the CIE row at the entry and at both `ret`s (indices
 in `fnProg`), and the other rows (after the record's push, after `x19`'s reload) at none. -/
 example : Frame.bodyIdx recCfg recParts = [3, 4, 5, 6, 10] ∧
-    Frame.cieIdx recCfg recParts = [0, 8, 12] := by decide
+    Frame.cieIdx recCfg recParts = [0, 8, 12] := by decide +kernel
 
 /-- `FunctionContract`'s classes of the function's code, as linked here from index 1 (after the
 label), and its own states for a call from `s` to `ret`. -/
@@ -411,12 +411,15 @@ def recTrace (x0 : UInt64) : Except String (Array MachineState) := do
     acc := acc.push st
   throw "out of fuel"
 
-/-- **`StaysOut` along a trace**: for every call in `tr` (a state at which `Frame.CallAt`
-holds), from the call site `s` with `sp = B` and continuation `ret`, every state of the call up
-to its first return (`pc = ret` with `sp = B`) satisfies `Frame.StaysOut (recOwn s ret) ret B`,
-decided. Returns each call's site index and the addresses at which a state of the call was at
-the function's code with `sp = B`, so exempt (a CIE-row address, `NestedAt`). -/
-def stayOutProblems (tr : Array MachineState) : Except String (List (Nat × List Int64)) := do
+/-- **`StaysOut` along a trace, and the return**: for every call in `tr` (a state at which
+`Frame.CallAt` holds), from the call site `s` with `sp = B` and continuation `ret`, every state
+of the call up to its first return (`Frame.Returned ret B`) satisfies
+`Frame.StaysOut (recOwn s ret) ret B`, and at that return `x19`–`x29` are `s`'s
+(`AAPCS64.SavedRegs`, the callee's obligation at its return), all decided. Returns each call's
+site index, its return's index, and the addresses at which a state of the call was at the
+function's code with `sp = B`, so exempt (a CIE-row address, `NestedAt`). -/
+def stayOutProblems (tr : Array MachineState) :
+    Except String (List (Nat × Nat × List Int64)) := do
   let mut out := []
   for h : i in [0:tr.size] do
     let site := tr[i]
@@ -424,17 +427,19 @@ def stayOutProblems (tr : Array MachineState) : Except String (List (Nat × List
     let B := site.data.regs.SP.toBitVec
     let ret := site.pc + 4
     let mut exempt := []
-    let mut returned := false
+    let mut returned := none
     for h : k in [i + 1:tr.size] do
       let u := tr[k]
-      if u.pc == ret && u.data.regs.SP.toBitVec == B then
-        returned := true
+      if decide (Frame.Returned ret B u) then
+        unless decide (AAPCS64.SavedRegs site.data u.data) do
+          throw s!"the call at {i} returns at {k} with x19–x29 changed"
+        returned := some k
         break
       unless decide (Frame.StaysOut (recOwn site.data ret) ret B u) do
         throw s!"state {k} of the call at {i} is the caller's own"
       if u.data.regs.SP.toBitVec == B && decide (recFn u.pc) then exempt := exempt ++ [u.pc]
-    unless returned do throw s!"the call at {i} does not return"
-    out := out ++ [(i, exempt)]
+    let some r := returned | throw s!"the call at {i} does not return"
+    out := out ++ [(i, r, exempt)]
   return out
 
 -- **The guarded run from `x0 = 2`**: aligned at every state (so every call is at an aligned
@@ -448,8 +453,8 @@ def stayOutProblems (tr : Array MachineState) : Except String (List (Nat × List
     tr.all (fun st => st.data.regs.SP % 16 == 0) &&
       (tr.back?.map fun st => st.pc == recRa && st.data.regs.SP == recE &&
         st.data.regs.X29 == 0x7f00 && st.data.regs.X19 == 0x1919) == some true &&
-      (stayOutProblems tr |>.toOption) == some [(5, [recX.addrOf 1, recX.addrOf 9]),
-        (11, [recX.addrOf 1, recX.addrOf 13])]
+      (stayOutProblems tr |>.toOption) == some [(5, 22, [recX.addrOf 1, recX.addrOf 9]),
+        (11, 19, [recX.addrOf 1, recX.addrOf 13])]
   | .error _ => false
 
 /-- The trace with the state at index `k` changed by `f`. -/
@@ -475,6 +480,18 @@ def atB0 (j : Nat) : Nat :=
   | .ok tr => (stayOutProblems tr matches .error _)
   | .error _ => false
 #guard match recTraceWith 21 fun d => { d with regs.X29 := 0 } with
+  | .ok tr => (stayOutProblems tr matches .error _)
+  | .error _ => false
+
+-- **The return obligation**: at the first recursive continuation (state 19, the inner call's
+-- return to the middle activation), `x19` changed breaks `AAPCS64.SavedRegs` against the call
+-- site, so the check fails there.
+#guard match recTrace 2 with
+  | .ok tr => match tr[11]?, tr[19]? with
+    | some site, some st => decide (Frame.Returned (site.pc + 4) site.data.regs.SP.toBitVec st)
+    | _, _ => false
+  | .error _ => false
+#guard match recTraceWith 19 fun d => { d with regs.X19 := 0x5555 } with
   | .ok tr => (stayOutProblems tr matches .error _)
   | .error _ => false
 
@@ -506,7 +523,7 @@ first instruction (`dispatchBrs`, index 0) and the function's first, and its row
 (here the CIE's, with no stack), so its address is the function's body-row code (`bodyCode`),
 and `BodyInv` there at the body's `sp` asks that the `br` land on `.La`. -/
 example : (Frame.enter leafCfg).prog = [] ∧ Frame.dispatchBrs leafCfg leafParts = [(0, [".La"])] ∧
-    0 ∈ Frame.bodyIdx leafCfg leafParts := by decide
+    0 ∈ Frame.bodyIdx leafCfg leafParts := by decide +kernel
 
 example (ra : Int64) (t d : MachineData) (OwnF : MachineData → Int64 → MachineState → Prop)
     (VE : Int64 → Prop) (Targets : Int64 → Int64 → Prop)
@@ -517,6 +534,6 @@ example (ra : Int64) (t d : MachineData) (OwnF : MachineData → Int64 → Machi
     (hbr : Frame.BrAt leafProg.toExecutable ⟨d, leafProg.toExecutable.addrOf 0⟩) :
     alignedStep leafProg.toExecutable ⟨d, leafProg.toExecutable.addrOf 0⟩
       fun t' => Targets (leafProg.toExecutable.addrOf 0) t'.pc :=
-  (h ⟨0, by decide, rfl⟩ hsp).2.2 hbr
+  (h ⟨0, by decide +kernel, rfl⟩ hsp).2.2 hbr
 
 end A64CallAlignedTests

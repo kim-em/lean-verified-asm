@@ -96,7 +96,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`,
 `Always.mono`, `Always.trans` and `Always.init`, `StaysOut.of_false`,
 `bodyFrag_prog` and `fnFrag_prog` (the function's fragment, whose CFI the unwind rows are read
-from, has the function's code), `CallSeqState.keeps` (a
+from, has the function's code), `rowsScan_eq` and `rowsScan_getElem` (the one-pass rows
+`fnRows` are `rowAt`'s), `CallSeqState.keeps` (a
 call sequence's own state is the call site's but for `x16`),
 `AlignedVeneer.refl`, `frameInv_eq`, `FrameInvS.toFrameInv`, `FrameInvS.body_nonempty` (the body
 area's footprint is fixed), `LinkedAs.refl`, `LinkedAs.length_eq`, `LinkedAs.append` and
@@ -692,39 +693,79 @@ def UnwindRow.step : UnwindRow × List UnwindRow → CfiDirective → UnwindRow 
   | (r, []), .restoreState => (r, [])
   | st, _ => st
 
+/-- The CFI directives at position `k` (emitted just before directive `k`), in list order. -/
+def cfiAtPos (cfi : List (Nat × CfiDirective)) (k : Nat) : List CfiDirective :=
+  (cfi.filter (·.1 == k)).map (·.2)
+
+/-- One position's directives applied to a row and its remember stack. -/
+def rowStepAt (bk : Nat → List CfiDirective) (st : UnwindRow × List UnwindRow) (k : Nat) :
+    UnwindRow × List UnwindRow :=
+  (bk k).foldl UnwindRow.step st
+
 /-- **The row at directive `j`** of a fragment whose CFI is `cfi`: from the CIE row, every
 directive emitted before directive `j` (those at positions `k ≤ j`, position by position, each
-position's in list order, as `Fragment.items` emits them). -/
+position's in list order, as `Fragment.items` emits them). This is the rows' definition;
+`rowsScan` computes them all in one pass (`rowsScan_eq`). -/
 def rowAt (cfi : List (Nat × CfiDirective)) (j : Nat) : UnwindRow :=
-  ((List.range (j + 1)).foldl (fun st k => ((cfi.filter (·.1 == k)).map (·.2)).foldl UnwindRow.step st)
-    (cieRow, [])).1
+  ((List.range (j + 1)).foldl (rowStepAt (cfiAtPos cfi)) (cieRow, [])).1
+
+/-- **The rows in one pass**: the states (row and remember stack) after positions `k`, …,
+`k + m − 1`, from `st`, each from the one before, with the directives at each position given by
+`bk` (`Fragment.cfiBuckets`, computed once, for `fnRows`). -/
+def rowsScan (bk : Nat → List CfiDirective) (st : UnwindRow × List UnwindRow) (k : Nat) :
+    Nat → List (UnwindRow × List UnwindRow)
+  | 0 => []
+  | m + 1 => let st' := rowStepAt bk st k; st' :: rowsScan bk st' (k + 1) m
+
+/-- The one pass is the replay from the start at every position. -/
+theorem rowsScan_eq (bk : Nat → List CfiDirective) :
+    ∀ (m : Nat) (st : UnwindRow × List UnwindRow) (k : Nat),
+      rowsScan bk st k m = (List.range m).map fun i => (List.range' k (i + 1)).foldl (rowStepAt bk) st
+  | 0, _, _ => rfl
+  | m + 1, st, k => by
+    show rowStepAt bk st k :: rowsScan bk (rowStepAt bk st k) (k + 1) m = _
+    rw [rowsScan_eq bk m, List.range_succ_eq_map, List.map_cons, List.map_map]
+    congr 1
+
+/-- So the `j`-th state of the one pass from the CIE row at position 0 is `rowAt`'s, when the
+buckets are the positions' directives. -/
+theorem rowsScan_getElem (cfi : List (Nat × CfiDirective)) (m j : Nat) (h : j < m) :
+    ((rowsScan (cfiAtPos cfi) (cieRow, []) 0 m).map (·.1))[j]? = some (rowAt cfi j) := by
+  rw [rowsScan_eq, List.map_map, List.getElem?_map, List.getElem?_range h]
+  simp [rowAt, List.range_eq_range']
 
 /-- **The body's row**: the row after the prologue, the one at every instruction of the body
 (the CFA `sp + N` or `x29 + fpToCfa`, the record and the saved registers at their slots).
 `UnwindOk` is what it reads. -/
 def bodyRow (c : CheckedFrameConfig) : UnwindRow := rowAt (enter c).cfi (enter c).prog.length
 
-/-- Directive `j` of `fnProg c parts` is an instruction. -/
-def isInstrAt (c : CheckedFrameConfig) (parts : List FnPart) (j : Nat) : Bool :=
-  match (fnProg c parts)[j]? with
-  | some (.instr _) => true
-  | _ => false
+/-- **The function's rows**, before each of its directives, from its emitted CFI (`fnFrag`), in
+one pass over its CFI buckets (`Fragment.cfiBuckets`, computed once). Entry `j` is
+`rowAt (fnFrag c parts).cfi j` (`rowsScan_getElem`, with the buckets' agreement with
+`cfiAtPos` checked for every shape: `tests/A64FrameTests.lean`, `rowClasses`). -/
+def fnRows (c : CheckedFrameConfig) (parts : List FnPart) : Array UnwindRow :=
+  let f := fnFrag c parts
+  let b := f.cfiBuckets
+  ((rowsScan (fun k => b[k]?.getD []) (cieRow, []) 0 f.prog.length).map (·.1)).toArray
 
-/-- The row at directive `j` of the function, from its emitted CFI (`fnFrag`). -/
-def fnRowAt (c : CheckedFrameConfig) (parts : List FnPart) (j : Nat) : UnwindRow :=
-  rowAt (fnFrag c parts).cfi j
+/-- The instructions of `fnProg c parts` whose row is `ok`'s, from `fnRows`, in one pass. -/
+def idxWhere (c : CheckedFrameConfig) (parts : List FnPart) (ok : UnwindRow → Bool) : List Nat :=
+  let p := (fnProg c parts).toArray
+  let rows := fnRows c parts
+  (List.range p.size).filter fun j =>
+    (match p[j]? with | some (.instr _) => true | _ => false) && ok (rows[j]?.getD cieRow)
 
 /-- The instructions of `fnProg c parts` whose row is the body's (`bodyRow`): the body's, each
 epilogue's first, and in a frame without a stack, all of them. -/
 def bodyIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
-  (List.range (fnProg c parts).length).filter fun j =>
-    isInstrAt c parts j && fnRowAt c parts j == bodyRow c
+  let br := bodyRow c
+  idxWhere c parts (· == br)
 
 /-- The instructions of `fnProg c parts` whose row is the CIE's but not the body's: in a frame
 with a record, the entry and each epilogue's `ret`. -/
 def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
-  (List.range (fnProg c parts).length).filter fun j =>
-    isInstrAt c parts j && fnRowAt c parts j == cieRow && fnRowAt c parts j != bodyRow c
+  let br := bodyRow c
+  idxWhere c parts fun r => r == cieRow && r != br
 
 /-- The addresses, linked in `W` from index `start`, of the directives at indices `js`. -/
 def atIdx (W : Code) [Kraken.Layout W] (start : Nat) (js : List Nat) (pc : Int64) : Prop :=

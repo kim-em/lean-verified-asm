@@ -583,7 +583,8 @@
     the body's (`bodyCode`), where it asks what that row reads (`UnwindOk`). `callSeq_always`
     and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at
     every state of a call, for any body), `ownState_of_bodyCode`, `UnwindRow`, `rowAt`,
-    `bodyRow`, `cieRow`, `bodyIdx`, `cieIdx`, `fnFrag`, `CallRule.cells` (`Own := fun _ => False` gives the rule as
+    `bodyRow`, `cieRow`, `bodyIdx`, `cieIdx`, `fnFrag`, `fnRows` (all rows in one pass over the
+    CFI buckets, equal to `rowAt`'s: `rowsScan_getElem`), `CallRule.cells` (`Own := fun _ => False` gives the rule as
     17.5 stated it); the example moved to a frame with a frame pointer, and proves `BodyInv` at
     the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`).
   - **19.17 to 19.22, the encoder's inverse** (#126, #129, #130, #131, #128, #135). New
