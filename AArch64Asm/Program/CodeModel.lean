@@ -36,7 +36,9 @@ requirement (black box: `ld` refuses those forms against an `STT_GNU_IFUNC` symb
 the others to the resolved function).
 
 **The emitters** (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`,
-`call`, `funcAddr`; into any `XReg`) produce the sequences the rules accept, under every code model:
+`call`, `funcAddr`; into any `XReg`) produce the sequences the rules accept, under every code model
+(the TLS emitters, `CodeModel.tlsModel` and `tlsAddr`, under the code models their model allows;
+"Thread-local access" below and `AArch64Asm.Tls`):
 
 | reference | indirect | direct |
 |---|---|---|
@@ -720,6 +722,66 @@ def callSeq (a : CallAccess) (sym skip : Kraken.Label) : Code :=
     gotLoad sym callReg ++ [cbz callReg (.label skip), blr callReg, .label skip]
   | .branch => [bl (.label sym)]
 
+/-! ### The TLS sequences (milestone 20, step 20.10)
+
+Each is one of the checker's TLS sequences (`AArch64.tlsSeqs`, "Thread-local access" above),
+with the register choices the rules leave free fixed: `AArch64.tlsSeqAt_tlsAddrSeq` shows that the
+checker reads each as the sequence of its model, symbol and addend. -/
+
+/-- `mrs Xd, tpidr_el0`: the thread pointer. -/
+def mrsTp (dst : XReg) := ins (.MRS (.low (.reg dst) .W64) .TPIDR_EL0)
+
+/-- `add Xd, Xn, #t, lsl #12`. -/
+def addImmHi (dst src : XReg) (t : ConstExpr) :=
+  ins (.ADD_e (w := .W64) (.low (.reg dst) .W64) (.low (.reg src) .W64)
+    (.imm { imm := t, shift := .S12 }))
+
+/-- `add Xd, Xn, Xm` (shifted register, `lsl #0`). -/
+def addReg (dst n m : XReg) :=
+  ins (.ADD_s (w := .W64) (.low (.reg dst) .W64) (.low (.reg n) .W64)
+    { reg := .low (.reg m) .W64, amount := 0, shift := .LSL })
+
+/-- `.tlsdesccall sym; blr Xn`. -/
+def blrTlsdesc (sym : Kraken.Label) (r : XReg) := ins (.BLR_tlsdesc sym (.low (.reg r) .W64))
+
+/-- `sym@tprel + a`, the operand of both local-exec operators: the bare `sym tprel sym` when `a`
+is 0 (the form the pinned printer renders, `tlsZeroBare`). -/
+def tprelOf (sym : Kraken.Label) (a : Int64) : ConstExpr :=
+  if a == 0 then .sym .tprel sym else .add (.sym .tprel sym) (.int64 a)
+
+/-- Local-exec: `mrs Xd, tpidr_el0; add Xd, Xd, :tprel_hi12:sym+a, lsl #12;
+add Xd, Xd, :tprel_lo12_nc:sym+a`, the thread pointer plus `TPREL(S + A)`. Only `dst` is written.
+A nonzero addend is refused by the checker until the pin's printer renders it
+(`AArch64.tprelAddendGap`); `CodeModel.tlsAddr` emits `a = 0`. -/
+def localExecSeq (sym : Kraken.Label) (dst : XReg) (a : Int64 := 0) : Code :=
+  [mrsTp dst, addImmHi dst dst (.hi12 (tprelOf sym a)), addImm dst dst (.lo12 (tprelOf sym a))]
+
+/-- Initial-exec: `adrp Xd, :gottprel:sym; ldr Xd, [Xd, :gottprel_lo12:sym];
+mrs Xtmp, tpidr_el0; add Xd, Xd, Xtmp`, the thread pointer plus the offset in `sym`'s GOT slot.
+`dst` and `tmp` are written; they must differ (the checker's `xT` not `xA`). -/
+def initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) : Code :=
+  [adrp dst (.pg_hi21 (.sym .gottprel sym)), ldr dst dst (.lo12 (.sym .gottprel sym)),
+   mrsTp tmp, addReg dst dst tmp]
+
+/-- The TLS descriptor call: `adrp x0, :tlsdesc:sym; ldr x1, [x0, :tlsdesc_lo12:sym];
+add x0, x0, :tlsdesc_lo12:sym; .tlsdesccall sym; blr x1; mrs x1, tpidr_el0; add Xd, x0, x1`. The
+resolver returns the offset from the thread pointer in `x0`; the thread pointer goes in `x1`,
+which the sequence already writes. It writes `x0`, `x1`, `x30` and `dst`, and the resolver may
+change NZCV (SYSVABI64). -/
+def descriptorSeq (sym : Kraken.Label) (dst : XReg) : Code :=
+  [adrp .X0 (.pg_hi21 (.sym .tlsdesc sym)), ldr .X1 .X0 (.lo12 (.sym .tlsdesc sym)),
+   addImm .X0 .X0 (.lo12 (.sym .tlsdesc sym)), blrTlsdesc sym .X1, mrsTp .X1, addReg dst .X0 .X1]
+
+/-- The address of the thread-local `sym` in `dst`, by the model `m`. AArch64 has no separate
+local-dynamic sequence: `localDynamic` is the descriptor, as `generalDynamic` (`Check.tlsError?`
+treats them alike, and `CodeModel.tlsModel` never chooses it). `tmp` is used by initial-exec
+only. -/
+def tlsAddrSeq (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg) : Code :=
+  match m with
+  | .localExec => localExecSeq sym dst
+  | .initialExec => initialExecSeq sym dst tmp
+  | .generalDynamic | .localDynamic => descriptorSeq sym dst
+
 /-- Program items. -/
 def items (c : Code) : List Item := c.map .kraken
 
@@ -755,6 +817,103 @@ indirect. -/
 def funcAddr (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst : XReg) : Code :=
   addrSeq (CodeModel.access cm pre) sym dst
 
+/-- The TLS model for a symbol that is (`pre`, `CodeModel.preemptibleName`) or is not
+preemptible: local-exec or initial-exec in an executable, the descriptor under `pic`, or
+initial-exec there with the opt-in `iePic` (the models `Check.tlsError?` allows). AArch64 has no
+local-dynamic sequence: under `pic` a name that is not preemptible also goes through its
+descriptor. -/
+def tlsModel (cm : CodeModel) (pre : Bool) (iePic : Bool := false) : TlsModel :=
+  match cm with
+  | .pic => if iePic then .initialExec else .generalDynamic
+  | .nonPic | .pie => if pre then .initialExec else .localExec
+
+/-- The address of the thread-local `sym` in `dst`, for a symbol that is (`pre`) or is not
+preemptible (`Emit.tlsAddrSeq` of `tlsModel`); `tmp`, distinct from `dst`, is written by
+initial-exec only. Not for an undefined weak `sym`, which no sequence handles
+(`AArch64Asm.Tls.address` rejects it). -/
+def tlsAddr (cm : CodeModel) (pre : Bool) (sym : Kraken.Label) (dst tmp : XReg)
+    (iePic : Bool := false) : Code :=
+  tlsAddrSeq (tlsModel cm pre iePic) sym dst tmp
+
 end CodeModel
+
+/-! ### The emitted TLS sequences are the checker's
+
+Wherever it is placed in a section body, each emitted sequence is the TLS sequence the checker
+reads there (`AArch64.tlsSeqAt`), of its model, symbol and addend, over exactly its items. -/
+
+namespace AArch64
+
+private theorem xreg_beq (a b : XReg) : (a == b) = decide (a = b) := by
+  cases a <;> cases b <;> rfl
+
+/-- `nextNonComment` stops at an item that is not a comment. -/
+theorem nextNonComment_self {items : Array Item} {j : Nat}
+    (h : (items[j]?.any (!·.isComment)) = true) : nextNonComment items j = some j := by
+  rw [nextNonComment]
+  by_cases hj : j < items.size
+  · rw [dite_eq_left_of_eq_true (eq_true hj)]
+    split
+    · simp_all [Item.isComment]
+    · rfl
+  · simp_all
+
+theorem tlsSeqAt_localExecSeq (sym : Kraken.Label) (dst : XReg) (a : Int64)
+    (ha : a ≠ Int64.minValue) (pre rest : List Item) :
+    tlsSeqAt (pre ++ Emit.items (Emit.localExecSeq sym dst a) ++ rest).toArray pre.length =
+      some { model := .localExec, sym, addend := a.toInt,
+             items := [pre.length, pre.length + 1, pre.length + 2] } := by
+  by_cases h0 : a = 0
+  · subst h0
+    simp +decide [tlsSeqAt, localExecAt, instrRun, Emit.items, Emit.localExecSeq, Emit.mrsTp,
+      Emit.ins, Emit.addImmHi, Emit.addImm, Emit.tprelOf, mrsTp?, addImm?, tlsOperand, symAddend,
+      nextNonComment_self, Item.isComment, xreg_beq, guard, Nat.add_sub_cancel_left,
+      Nat.add_assoc]
+  · simp +decide [tlsSeqAt, localExecAt, instrRun, Emit.items, Emit.localExecSeq, Emit.mrsTp,
+      Emit.ins, Emit.addImmHi, Emit.addImm, Emit.tprelOf, mrsTp?, addImm?, tlsOperand, symAddend,
+      nextNonComment_self, Item.isComment, xreg_beq, guard, Nat.add_sub_cancel_left,
+      Nat.add_assoc, h0, ha]
+
+theorem tlsSeqAt_initialExecSeq (sym : Kraken.Label) (dst tmp : XReg) (h : tmp ≠ dst)
+    (pre rest : List Item) :
+    tlsSeqAt (pre ++ Emit.items (Emit.initialExecSeq sym dst tmp) ++ rest).toArray pre.length =
+      some { model := .initialExec, sym, addend := 0,
+             items := [pre.length, pre.length + 1, pre.length + 2, pre.length + 3] } := by
+  simp +decide [tlsSeqAt, localExecAt, initialExecAt, instrRun, Emit.items, Emit.initialExecSeq,
+    Emit.mrsTp, Emit.ins, Emit.addReg, Emit.adrp, Emit.ldr, mrsTp?, addImm?, adrp?, ldr64?,
+    addReg?, tlsOperand, symAddend, nextNonComment_self, Item.isComment, xreg_beq, guard, bne, h,
+    Nat.add_sub_cancel_left, Nat.add_assoc]
+
+theorem tlsSeqAt_descriptorSeq (sym : Kraken.Label) (dst : XReg) (pre rest : List Item) :
+    tlsSeqAt (pre ++ Emit.items (Emit.descriptorSeq sym dst) ++ rest).toArray pre.length =
+      some { model := .generalDynamic, sym, addend := 0,
+             items := [pre.length, pre.length + 1, pre.length + 2, pre.length + 3,
+               pre.length + 4, pre.length + 5] } := by
+  simp +decide [tlsSeqAt, localExecAt, initialExecAt, descriptorAt, instrRun, Emit.items,
+    Emit.descriptorSeq, Emit.mrsTp, Emit.ins, Emit.addReg, Emit.adrp, Emit.ldr, Emit.addImm,
+    Emit.blrTlsdesc, mrsTp?, addImm?, adrp?, ldr64?, addReg?, blrTlsdesc?, tlsOperand, symAddend,
+    nextNonComment_self, Item.isComment, xreg_beq, guard, Nat.add_sub_cancel_left, Nat.add_assoc]
+
+/-- The model of the checker's sequence for code emitted by the model `m`: the descriptor for
+both dynamic models. -/
+def tlsSeqModel : TlsModel → TlsModel
+  | .localDynamic => .generalDynamic
+  | m => m
+
+/-- **The emitted TLS sequence is the checker's.** Wherever `Emit.tlsAddrSeq m sym dst tmp` is
+placed in a section body, the checker reads at its first item the TLS sequence of its model, of
+`sym` with addend 0, over exactly its items; for initial-exec, provided `tmp` is not `dst`. -/
+theorem tlsSeqAt_tlsAddrSeq (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg)
+    (h : m = .initialExec → tmp ≠ dst) (pre rest : List Item) :
+    tlsSeqAt (pre ++ Emit.items (Emit.tlsAddrSeq m sym dst tmp) ++ rest).toArray pre.length =
+      some { model := tlsSeqModel m, sym, addend := 0,
+             items := List.range' pre.length (Emit.tlsAddrSeq m sym dst tmp).length } := by
+  cases m
+  · exact tlsSeqAt_localExecSeq sym dst 0 (by decide) pre rest
+  · exact tlsSeqAt_initialExecSeq sym dst tmp (h rfl) pre rest
+  · exact tlsSeqAt_descriptorSeq sym dst pre rest
+  · exact tlsSeqAt_descriptorSeq sym dst pre rest
+
+end AArch64
 
 end AArch64Asm
