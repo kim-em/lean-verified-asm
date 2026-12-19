@@ -1188,8 +1188,16 @@ unit may (an exported definition, which that unit's checker cannot see):
   item, unless the unit defines it locally: the reference binds to `ld`'s definition, which is
   not a TLS object of another input (black box, 2.46: a local-exec access to an imported hidden
   `_end`, linked with an input whose 16-byte `.tdata` has a global TLS `_end` at offset 8, reads
-  `TP + 0x20`, past the TLS block). Non-TLS references to these names stay accepted (C code
-  reads `_end` and `__bss_start`).
+  `TP + 0x20`, past the TLS block). Also no TLS reference to an import of a name the scripts
+  define only by `PROVIDE` or `PROVIDE_HIDDEN` (`Interface.providedNames`: `end`, `edata`,
+  `etext`, `_etext`, `__etext`, `__data_start`, `__executable_start`, `__tdata_start`, the
+  init, fini and preinit array bounds and `__rela_iplt_start`/`_end`, from the same six
+  scripts) that this unit does not define: when no input defines it, the reference binds to the
+  script's non-TLS address (black box, 2.42 and 2.46: an imported hidden `end` beside 8 bytes of
+  `.tdata` reads `TP + 0x18`, past the block). A definition takes precedence over `PROVIDE`, so a
+  definition here, and the references bound to it, stay accepted; when another input defines
+  the name, the refusal is conservative. Non-TLS references to all these names stay accepted
+  (C code reads `_end` and `__bss_start`).
 
 A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
 with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are

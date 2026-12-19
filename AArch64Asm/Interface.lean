@@ -1484,9 +1484,8 @@ a `-pie` or `-shared` link). The others are the symbols the default executable s
 and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PROVIDE` or
 `PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
 a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
-The `PROVIDE` names (`end`, `edata`, `etext`, `__data_start`, `__executable_start`,
-`__tdata_start`, ...) yield to a definition. The core reserves `_GLOBAL_OFFSET_TABLE_`
-(`Check.reservedNames`). -/
+The `PROVIDE` names yield to a definition (`providedNames`). The core reserves
+`_GLOBAL_OFFSET_TABLE_` (`Check.reservedNames`). -/
 def linkerNames : List (String × String) :=
   [("_TLS_MODULE_BASE_", "at the TLS segment's start (it replaces a weak definition, and a strong \
       one is a multiple definition)"),
@@ -1496,20 +1495,45 @@ def linkerNames : List (String × String) :=
     fun n => (n, "in its default executable linker scripts, unconditionally (the assignment \
       replaces a definition, weak or strong)")
 
+/-- The names GNU `ld`'s default scripts define only by `PROVIDE` or `PROVIDE_HIDDEN`, beyond
+`linkerNames`: the union, over the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.46
+(`ld --verbose`), of the provided names that no executable script assigns unconditionally (the
+`-shared` scripts also `PROVIDE` `linkerNames`' script names). Such a name yields to any
+definition, so a definition of the program, global, weak or local, stays accepted (black box,
+2.42 and 2.46). But an import that no input defines binds to the script's non-TLS address, so
+only a TLS reference to an import of one is refused (`linkerTlsIssue`; Codex's round 10). -/
+def providedNames : List String :=
+  ["end", "edata", "etext", "_etext", "__etext", "__data_start", "__executable_start",
+   "__tdata_start", "__preinit_array_start", "__preinit_array_end", "__init_array_start",
+   "__init_array_end", "__fini_array_start", "__fini_array_end", "__rela_iplt_start",
+   "__rela_iplt_end"]
+
 /-- Why a TLS reference to `l` is refused when `l` is a name GNU `ld` defines itself
 (`linkerNames`) and not a local definition of this unit (Codex's round 9): the reference binds to
 `ld`'s definition, which for every name but `_TLS_MODULE_BASE_` is not a TLS object, whatever
 another input defines (black box, 2.46: a local-exec access to an imported hidden `_end`,
 linked with an input whose 16-byte `.tdata` has a global TLS `_end` at offset 8, reads
-`TP + 0x20`, past the TLS block, not `TP + 0x18`). `_TLS_MODULE_BASE_` is `ld`'s TLS symbol at the segment's start, not an
-object of another input. A global or weak definition here is refused at the symbol too
-(`linkerNameErrors`); a local one is the unit's own, and its references bind to it. Non-TLS
-references to these names stay accepted (C code reads `_end` and `__bss_start`). -/
+`TP + 0x20`, past the TLS block, not `TP + 0x18`). `_TLS_MODULE_BASE_` is `ld`'s TLS symbol at
+the segment's start, not an object of another input. A global or weak definition here is refused
+at the symbol too (`linkerNameErrors`); a local one is the unit's own, and its references bind
+to it. Also refused, a TLS reference to an import of a `PROVIDE` name (`providedNames`) this unit
+does not define (Codex's round 10): when no input defines it, the script's non-TLS address is
+used (black box, 2.42 and 2.46: a local-exec access to an imported hidden `end`, beside 8 bytes
+of `.tdata`, reads `TP + 0x18`, past the TLS block; with another input's TLS `end` it reaches
+that one). The unit cannot see whether another input defines it, so the refusal is conservative
+then; a definition here, which takes precedence over `PROVIDE`, stays accepted. Non-TLS
+references to all these names stay accepted (C code reads `_end` and `__bss_start`). -/
 def linkerTlsIssue (N : Names) (l : Kraken.Label) : Option String :=
-  (linkerNames.lookup l).bind fun why =>
+  match linkerNames.lookup l with
+  | some why =>
     if N.syms[l]?.any (fun y => y.binding == .local && y.definition.isSome) then none else
     some s!"a TLS reference to {repr l}, which GNU ld defines itself {why}: the reference binds \
       to ld's definition, not to a TLS object of another input; use another name"
+  | none =>
+    if !providedNames.contains l || N.syms[l]?.any (·.definition.isSome) then none else
+    some s!"a TLS reference to the import {repr l}, which GNU ld's default scripts PROVIDE as a \
+      non-TLS address when no input defines it: the reference then binds to that address, not \
+      to a TLS object; define it in this unit or use another name"
 
 /-- A global or weak definition of a name GNU `ld` defines itself (`linkerNames`), at the symbol,
 whatever its type, referenced or not: a reference, here or in another unit, then reaches `ld`'s

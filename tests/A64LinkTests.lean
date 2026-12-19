@@ -972,6 +972,24 @@ def endImp (n : String := "_end") : Symbol := { name := n, visibility := .hidden
   (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).length == 2 &&
   (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).all (fun e => (e.splitOn s!"a TLS reference to {repr n}, which GNU ld defines itself").length == 2) &&
   !ok (tgt .pic) (tprog (desc n) [] [endImp n])
+-- The `PROVIDE` names (Codex's round 10): an imported hidden TLS `end`, which no input defines,
+-- binds to the script's `end` (black box, 2.42 and 2.46: beside 8 bytes of `.tdata`, the access
+-- reads `TP + 0x18`, past the block). Refused at both TLS items under `nonPic` and `pie`, with
+-- the exact message; an import of every `PROVIDE` name under initial-exec too. A definition in
+-- this unit takes precedence over `PROVIDE` (black box: `TP + 0x18` is then the object), so a
+-- global, weak or local TLS `end` defined here, with the same access, is accepted.
+def endProvErrs : List String :=
+  ["add x0, x1, :tprel_hi12:end, lsl #12", "add x0, x0, :tprel_lo12_nc:end"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 4}]: {t}: a TLS reference to the import \"end\", which GNU ld's default scripts PROVIDE as a non-TLS address when no input defines it: the reference then binds to that address, not to a TLS object; define it in this unit or use another name"
+#guard tlsVerdicts (tprog (le "end") [] [endImp "end"]) == [false, false, false] &&
+  tlsErrs (tgt .nonPic) (tprog (le "end") [] [endImp "end"]) == endProvErrs &&
+  tlsErrs (tgt .pie) (tprog (le "end") [] [endImp "end"]) == endProvErrs
+#guard Interface.providedNames.all fun n =>
+  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).length == 2 &&
+  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).all (fun e => (e.splitOn s!"a TLS reference to the import {repr n}").length == 2)
+#guard [Binding.global, .weak, .local].all fun b =>
+  tlsVerdicts (tprog (le "end") [endSec "end"] [tobj "end" b]) == [true, true, false]
+#guard Interface.providedNames.all fun n => (Interface.linkerNames.lookup n).isNone
 #guard tlsVerdicts (tprog (ie "te")) == [true, true, false] && ok (tgt .pic) (tprog (desc "te")) &&
   verdicts (prog (got "_end") [] [{ name := "_end" }]) == [true, true, true]
 -- Every name of the table, as a plain data object: refused global or weak, at the symbol only;
@@ -1054,6 +1072,16 @@ def ownSec (n : String) : AArch64Asm.Section := { name := .tbss, items := [Item.
 #guard [tprog (le "tb") [padThen "tb"] [tobj "tb"], tprog (le "tb") [padSec, ownSec "tb"] [tobj "tb"],
     tprog (le "tb") [padThen "tb"] [tobj "tb" (b := .weak)]].all fun p =>
   [CodeModel.nonPic, .pie].all fun cm => (check (tgt cm) p) matches .ok _
+-- The threshold exactly (Codex's round 10): the bound `2^24 - 1` (offset `2^24 - 17`) is not
+-- flagged, `2^24` (offset `2^24 - 16`) is; `check` accepts both.
+def atSec (off : Nat) : AArch64Asm.Section :=
+  { name := .tbss, items := [.zero off, Item.label "tb", .zero 8] }
+#guard (Interface.tprelNote (tprog (le "tb") [atSec (2 ^ 24 - 17)] [tobj "tb"])).drop 1 ==
+    ["note:   sections[0].items[4]: \"tb\": at least 16777215"] &&
+  (Interface.tprelNote (tprog (le "tb") [atSec (2 ^ 24 - 16)] [tobj "tb"])).drop 1 ==
+    ["note:   sections[0].items[4]: \"tb\": at least 16777216, out of range if linked as written"]
+#guard [2 ^ 24 - 17, 2 ^ 24 - 16].all fun off => [CodeModel.nonPic, .pie].all fun cm =>
+  (check (tgt cm) (tprog (le "tb") [atSec off] [tobj "tb"])) matches .ok _
 -- Only the conservative bound `16 + A` for a definition in a mergeable TLS section (Codex's
 -- round 4): `ld` may merge its entries (black box: two equal 8-byte entries of a `SHF_MERGE`
 -- `.tdata.m`, the second's `TPREL` 16, not 24), but the TLS block still starts 16 bytes past
