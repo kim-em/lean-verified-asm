@@ -777,28 +777,41 @@ theorem RunsAt.of_fragment (R : SymbolResolver) (before code rest : Code)
 
 /-! ## Calls -/
 
-/-- `s'` agrees with `s` except on the general-purpose registers `rs` and the flags: every other
-general-purpose register, `sp`, `tpidr_el0`, the pointer-authentication state and memory are as
-in `s`. -/
+/-- `s'` agrees with `s` except on the general-purpose registers `rs` and the flags: everything
+`Clobbers.Agree` covers for `{ xregs := rs, nzcv := true }` (every other general-purpose
+register, `sp`, the exclusive monitor, `tpidr_el0` and the pointer-authentication state), and
+memory (`memory`: the known and the UNKNOWN bytes) are as in `s`. -/
 def Keeps (rs : List XReg) (s s' : MachineData) : Prop :=
-  (∀ r, r ∉ rs → s'.regs.getXReg r = s.regs.getXReg r) ∧ s'.regs.SP = s.regs.SP ∧
-    s'.tpidrEL0 = s.tpidrEL0 ∧ s'.pauth = s.pauth ∧ s'.dmem = s.dmem
+  ({ xregs := rs, nzcv := true } : Clobbers).Agree s s' ∧ memory s' = memory s
+
+theorem Keeps.xreg {rs : List XReg} {s s' : MachineData} (h : Keeps rs s s') {r : XReg}
+    (hr : r ∉ rs) : s'.regs.getXReg r = s.regs.getXReg r :=
+  h.1.1 r hr
+
+theorem Keeps.sp {rs : List XReg} {s s' : MachineData} (h : Keeps rs s s') :
+    s'.regs.SP = s.regs.SP :=
+  h.1.2.1 rfl
+
+theorem Keeps.dmem {rs : List XReg} {s s' : MachineData} (h : Keeps rs s s') : s'.dmem = s.dmem :=
+  dmem_of_memory h.2
 
 theorem Keeps.refl (rs : List XReg) (s : MachineData) : Keeps rs s s :=
-  ⟨fun _ _ => rfl, rfl, rfl, rfl, rfl⟩
-
-theorem Keeps.trans {rs : List XReg} {s₁ s₂ s₃ : MachineData} (h₁ : Keeps rs s₁ s₂)
-    (h₂ : Keeps rs s₂ s₃) : Keeps rs s₁ s₃ :=
-  ⟨fun r hr => (h₂.1 r hr).trans (h₁.1 r hr), h₂.2.1.trans h₁.2.1, h₂.2.2.1.trans h₁.2.2.1,
-    h₂.2.2.2.1.trans h₁.2.2.2.1, h₂.2.2.2.2.trans h₁.2.2.2.2⟩
+  ⟨Clobbers.Agree.refl _ s, rfl⟩
 
 theorem Keeps.mono {rs rs' : List XReg} {s s' : MachineData} (h : Keeps rs s s')
     (hsub : ∀ r, r ∈ rs → r ∈ rs') : Keeps rs' s s' :=
-  ⟨fun r hr => h.1 r (fun h' => hr (hsub r h')), h.2⟩
+  ⟨Clobbers.Agree.mono (a := { xregs := rs, nzcv := true }) (b := { xregs := rs', nzcv := true })
+    ⟨hsub, fun h => h, fun h => h, fun h => h⟩ h.1, h.2⟩
+
+theorem Keeps.trans {rs : List XReg} {s₁ s₂ s₃ : MachineData} (h₁ : Keeps rs s₁ s₂)
+    (h₂ : Keeps rs s₂ s₃) : Keeps rs s₁ s₃ :=
+  ⟨(h₁.1.trans h₂.1).mono ⟨fun r hr => by simpa using hr, fun h => by simp at h,
+    fun _ => rfl, fun h => by simp at h⟩, h₂.2.trans h₁.2⟩
 
 theorem Keeps.setXReg (rs : List XReg) (s : MachineData) {r : XReg} (hr : r ∈ rs)
     (v : BitVec 64) : Keeps rs s { s with regs := s.regs.setXReg r v } :=
-  ⟨fun _ hr' => getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ hr)), SP_setXReg .., rfl, rfl, rfl⟩
+  ⟨⟨fun _ hr' => getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ hr)), fun _ => SP_setXReg ..,
+    fun h => by simp at h, fun _ => rfl, rfl, rfl⟩, rfl⟩
 
 /-- A step of `E` from a state whose PC is not `a`: runs of it stop at the first visit to `a`, so
 `Eventually (stepUntil E a) (fun st => st.pc = a ∧ Q st)` says that `Q` holds at that first
@@ -1116,7 +1129,7 @@ theorem call_correct (cm : CodeModel) (nullable : Bool) (skip : Kraken.Label) (o
     refine ⟨hpc, halign (by simp), ?_,
       (Keeps.setXReg [.X16, .X17, .X30] s (r := .X30) (by simp) _).trans
       (hk.mono (by simp))⟩
-    rw [hk.1 .X30 (by simp)]
+    rw [hk.xreg (r := .X30) (by simp)]
     simp only [getXReg_setXReg_self]; rfl
   · have hend : (linkedCall cm true sym skip off).toExecutable.addrOf 5 = ret := by
       show _ = P + callBytes cm true

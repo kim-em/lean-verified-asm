@@ -351,7 +351,7 @@ theorem callSeq_always (M : LinkModel) (cm : CodeModel) (nullable : Bool) (sym s
         Called a ret s st := fun st hpc hk' => by
       refine ⟨hpc, halign (by simp), ?_, (Keeps.setXReg [.X16, .X17, .X30] s (r := .X30)
         (by simp) _).trans (hk'.mono (by simp))⟩
-      rw [hk'.1 .X30 (by simp)]
+      rw [hk'.xreg (r := .X30) (by simp)]
       simp only [getXReg_setXReg_self]; rfl
     have hreach : ∀ st : MachineState, Reach st.data := fun _ h => by
       simp [acc, CodeModel.callAccess] at h

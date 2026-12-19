@@ -108,8 +108,8 @@ theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat %
     (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.data.dmem)
     (fun st => Frame.Returned 0x1010 B st ∨ Stop st) (fun _ => True) s gotUnit_a64
     (fun _ => ha4) (fun _ => rfl) (Frame.halt_not_mem_callAddrs hStop B) (fun h => nomatch h)
-    (fun h => nomatch h) h_mem (fun _ hu => hu.keeps.1.2.2.2.2 ▸ h_mem) (fun h => absurd h.2 ha0)
-    (fun _ _ hc _ => hc.2.2.2.2.2.2.2 ▸ h_mem) ha
+    (fun h => nomatch h) h_mem (fun _ hu => hu.keeps.1.dmem ▸ h_mem) (fun h => absurd h.2 ha0)
+    (fun _ _ hc _ => hc.2.2.2.dmem ▸ h_mem) ha
   refine eventually_weaken _ _ _ _ ?_ h
   rintro st ⟨hI, -, hst⟩
   rw [ite_eq_right fun h => ha0 h.2] at hst
@@ -305,8 +305,8 @@ theorem vnCall_guarded (I : MachineData → Prop) (B : BitVec 64) (s : MachineDa
     vnUnit_a64 (fun _ => by decide) (fun h => nomatch h)
     (Frame.halt_not_mem_callAddrs (cm := .pic) (nullable := false) (P := 0x3000)
       (Stop := fun _ => False) (fun _ h => h.elim) B) (fun _ => vn_veneer I B)
-    (fun _ => ⟨rfl, hI _ rfl⟩) trivial (fun _ hu => hI _ hu.keeps.1.2.2.2.2)
-    (fun h => nomatch h.1) (fun _ _ hc _ => hI _ hc.2.2.2.2.2.2.2) ha
+    (fun _ => ⟨rfl, hI _ rfl⟩) trivial (fun _ hu => hI _ hu.keeps.1.dmem)
+    (fun h => nomatch h.1) (fun _ _ hc _ => hI _ hc.2.2.2.dmem) ha
   refine eventually_weaken _ _ _ _ ?_ h
   rintro st ⟨hIst, -, hst⟩
   rw [ite_eq_right fun h => nomatch h.1] at hst
