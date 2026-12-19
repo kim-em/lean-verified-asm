@@ -1349,14 +1349,45 @@ def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
       | none => []
     | _ => []
 
+/-- The lower bound the unit shows on `TPREL(S + A)` for a strong or local definition of `l` here
+(at offset `o` of its section at the layout `L`): `16 + o + A`, since AArch64's TLS block starts
+16 bytes after the thread pointer (SYSVABI64's variant I, its TCB) and the section is placed at
+or after its start. It is exact only when the TLS segment's alignment is at most 16: GNU `ld`
+places the segment's first byte at `TPREL` `max(16, p_align)` (black box, 2.42, 2.45.1, 2.46).
+None for a weak definition (a strong one elsewhere may replace it), a definition in a mergeable
+section (`ld` may merge its entries, so that its input offset is not kept: black box, a
+`.tdata.m` with `SHF_MERGE` whose two equal entries `ld` merged, `TPREL` 16 for the second), or
+a name not defined here. -/
+def tprelBound (N : Names) (L : Layout.Layout) (l : Kraken.Label) (a : Int) : Option Int :=
+  if N.syms[l]?.any (fun y : Symbol => y.binding == Binding.weak) then none else
+  L.labels[l]?.bind fun (ls, o) =>
+    if N.merge.getD ls false then none else some (16 + (o : Int) + a)
+
+/-- The bytes of the section name `ls` at the layout `L`: each fragment's bytes and zero fill at
+its items' offsets, alignment padding zero (the contents a mergeable section may have,
+`Check.mergeContents`). -/
+def sectionBytes (p : Program) (L : Layout.Layout) (ls : String) : ByteArray := Id.run do
+  let mut out := ByteArray.mk (Array.replicate (L.sizes.getD ls 0) 0)
+  for (s, si) in p.sections.zipIdx do
+    if s.name.name != ls then continue
+    for (it, ii) in s.items.zipIdx do
+      if let .kraken (.byteArray b) := it then
+        let o := L.offset (si, ii)
+        for k in [0:b.size] do
+          if o + k < out.size then out := out.set! (o + k) b[k]!
+  return out
+
 /-- Why the TLS object `l`, a definition of this program, is not within its section's contents
 at the layout `L` (its bytes, at least one, from its label's offset), if it is not; or, in a
 mergeable section, not within one of its entries. GNU `ld` merges identical entries of a
 `SHF_MERGE` section, so an object that spans two keeps only one entry's worth of storage: black
 box (2.45.1, 2.46), an 8-byte TLS object over two equal 4-byte entries of a custom mergeable TLS
 section links to a 4-byte `PT_TLS`, and its second half reads other storage; with 8-byte entries,
-to an 8-byte one. -/
-def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option String := do
+to an 8-byte one. In a string section (`SHF_STRINGS`), whose entry size is the character width,
+an entry is a NUL-terminated string (as `Check.mergeContents` reads it): the object lies within
+one string, its terminator included, so no character it covers but the last is NUL. -/
+def tlsExtentIssue (p : Program) (N : Names) (L : Layout.Layout) (l : Kraken.Label) :
+    Option String := do
   let (ls, o) ← L.labels[l]?
   let n ← match N.syms[l]?.bind (·.definition) with
     | some (.atLabel (.bytes n) _) => some n
@@ -1364,27 +1395,68 @@ def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option S
     | _ => none
   let size := L.sizes.getD ls 0
   let e := N.entsize.getD ls 0
+  let strings := (p.sections.find? (·.name.name == ls)).any (·.name.flags.strings)
   if o + max n 1 > size then
     some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) is not within the {size} \
       bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
       contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
+  else if e > 0 && strings then
+    let bytes := sectionBytes p L ls
+    let last := (o + max n 1 + e - 1) / e
+    let nul := (List.range (last - o / e)).find? fun k =>
+      let c := o / e + k
+      c + 1 < last && (List.range e).all fun j => bytes.get! (c * e + j) == 0
+    nul.map fun k =>
+      s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) spans more than one string \
+        of the mergeable string section {ls} (a NUL terminator at offset {(o / e + k) * e}): GNU \
+        ld merges strings, so the object's bytes are not kept together (keep a TLS object within \
+        one NUL-terminated string)"
   else if e > 0 && o % e + max n 1 > e then
     some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) crosses an entry boundary \
       of the mergeable section {ls} ({e}-byte entries): GNU ld merges identical entries, so the \
       object's bytes are not kept together (keep a TLS object within one entry)"
   else none
 
+/-- **The TLS definitions' storage**: every TLS object this program defines (a `tlsObject`
+symbol with an `atLabel` definition), at its first label, whether or not the unit references it,
+since another unit may (an exported definition, which that unit's checker cannot see): it is in
+an allocated section (GNU `ld` links a non-allocated one into a `PT_TLS` of no memory size, so an
+access reaches storage the loader never allocated) and within its section's contents and one
+merge entry (`tlsExtentIssue`). -/
+def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
+  let tls : Std.HashSet Kraken.Label := p.symbols.foldl (init := {}) fun S y =>
+    if y.type == .tlsObject && (y.definition matches some (.atLabel _ _)) then S.insert y.name
+    else S
+  if tls.isEmpty then [] else
+  (p.sections.zipIdx.foldl (init := (({} : Std.HashSet Kraken.Label), ([] : List Error)))
+    fun acc (s, si) => s.items.zipIdx.foldl (init := acc) fun (seen, es) (it, ii) =>
+      match it with
+      | .kraken (.label l) =>
+        if !tls.contains l || seen.contains l then (seen, es) else
+        let pos := Pos.item si ii
+        let w := if !s.name.flags.alloc then
+            some s!"the TLS object {repr l} is in the non-allocated section {s.name.name}, which \
+              is not loaded (GNU ld links it into a PT_TLS of no memory size)"
+          else tlsExtentIssue p N L l
+        (seen.insert l, es ++ (w.map fun m => Error.program ⟨pos, .arch m⟩).toList)
+      | _ => (seen, es)).2
+
+/-- Why an initial-exec access to `l` is refused when the unit shows its `TPREL` at least
+`2 ^ 32` (`tprelBound`, a lower bound): in an executable GNU `ld` rewrites the GOT load to
+`movz`/`movk` of the offset's low 32 bits, even with `--no-relax`, and does not diagnose the
+truncation (black box, 2.45.1 and 2.46: `tv` after 4 GiB of `.tbss` reads at `TP + 0x10`). -/
+def ieOverflowIssue (l : Kraken.Label) (b : Int) : String :=
+  s!"an initial-exec TLS reference to {repr l}, whose offset from the thread pointer is at least \
+    {b}, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low \
+    32 bits (even with --no-relax), silently truncating it"
+
 /-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
-body): the code-model rule on its reference (`Check.tlsError?`), else the load rule
-(`loadIssue`: a TLS object of this program in a section that is not allocated, which GNU `ld`
-links into a `PT_TLS` of no memory size, so the access reaches storage the loader never
-allocated), else the extent rule (`tlsExtentIssue`: a TLS object of this program lies within
-its section's contents, at least one byte, and within one entry of a mergeable section, at the
-layout `L`; black box, 2.42 and 2.46: an 8-byte object at a lone label in an otherwise empty
-`.tbss` links to `TP + 16` with no `PT_TLS`), else, for a descriptor, that the unit does not
-also reach its name by initial-exec (`IE`, `ieNames`; `descWithIeIssue`), and that it is in a
-TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
-initial-exec under `pic`. -/
+body): the code-model rule on its reference (`Check.tlsError?`), else, for initial-exec, that the
+offset the unit shows is below `2 ^ 32` (`tprelBound`, `ieOverflowIssue`), else, for a
+descriptor, that the unit does not also reach its name by initial-exec (`IE`, `ieNames`;
+`descWithIeIssue`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
+initial-exec under `pic`. The storage of the TLS objects this program defines is checked at their
+definitions, referenced or not (`tlsDefErrors`). -/
 def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
     (C : Std.HashSet (Nat × Nat)) (IE : Std.HashSet Kraken.Label) (s : Section) (items : Array Item) (si ii : Nat) (i : Instr) : List Error :=
   if !AArch64.isTlsInstr i then [] else
@@ -1397,8 +1469,9 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
     let cm := (Check.tlsError? t.codeModel iePic (N.info t.codeModel s l) m).map fun k =>
       Error.reference pos s!"{txt}: {k.text N l}"
     let cm := cm.orElse fun _ =>
-      ((loadIssue N s l).orElse fun _ => tlsExtentIssue N L l).map fun w =>
-        Error.reference pos s!"{txt}: {w}"
+      if m != .initialExec then none else
+      (tprelBound N L l 0).bind fun b =>
+        if b ≥ 2 ^ 32 then some (Error.reference pos s!"{txt}: {ieOverflowIssue l b}") else none
     let cm := cm.orElse fun _ =>
       if m == .generalDynamic && IE.contains l then
         some (Error.reference pos s!"{txt}: {descWithIeIssue l}")
@@ -1548,20 +1621,6 @@ structure TprelRef where
   bound : Option Int
   deriving DecidableEq, Repr
 
-/-- The lower bound the unit shows on `TPREL(S + A)` for a strong or local definition of `l` here
-(at offset `o` of its section at the layout `L`): `16 + o + A`, since AArch64's TLS block starts
-16 bytes after the thread pointer (SYSVABI64's variant I, its TCB) and the section is placed at
-or after its start. It is exact only when the TLS segment's alignment is at most 16: GNU `ld`
-places the segment's first byte at `TPREL` `max(16, p_align)` (black box, 2.42, 2.45.1, 2.46).
-None for a weak definition (a strong one elsewhere may replace it), a definition in a mergeable
-section (`ld` may merge its entries, so that its input offset is not kept: black box, a
-`.tdata.m` with `SHF_MERGE` whose two equal entries `ld` merged, `TPREL` 16 for the second), or
-a name not defined here. -/
-def tprelBound (N : Names) (L : Layout.Layout) (l : Kraken.Label) (a : Int) : Option Int :=
-  if N.syms[l]?.any (fun y : Symbol => y.binding == Binding.weak) then none else
-  L.labels[l]?.bind fun (ls, o) =>
-    if N.merge.getD ls false then none else some (16 + (o : Int) + a)
-
 /-- Every local-exec reference of `p`, in order, with the bounds at the final layout (after
 relaxation, `Layout.relaxFlags`), and the positions of `p` as given. The sites are collected
 first, and the program laid out only if there is one. -/
@@ -1649,7 +1708,8 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let rel := relaxationErrors p N L R (validSlots p L R t.jumpTables)
   let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
-  let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L
+  let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L ++
+    tlsDefErrors p N L
   (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
@@ -1795,7 +1855,7 @@ theorem tables_ok :
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  exact h.2.1
+  exact h.2.1.1
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1

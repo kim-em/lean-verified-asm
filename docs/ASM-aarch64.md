@@ -1096,15 +1096,12 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 * the descriptor sequence only under `pic`, to any name but an undefined weak one: in an
   executable GNU `ld` relaxes it to initial-exec or local-exec, so the linked words are not the
   sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
-* as for any reference from code, not to a TLS object of this program in a section that is not
-  allocated (`loadIssue`): GNU `ld` links it into a `PT_TLS` of no memory size, so the access
-  reaches storage the loader never allocated;
-* to a TLS object of this program, only one that lies within its section's contents, at least
-  one byte (`tlsExtentIssue`): black box, 2.42 and 2.46, an 8-byte object at a lone label in an
-  otherwise empty `.tbss` links to `TP + 16` with no `PT_TLS`, so nothing is allocated. In a
-  mergeable TLS section, the object lies within one entry: `ld` merges identical entries, and
-  an 8-byte object over two equal 4-byte entries of a custom `SHF_MERGE` TLS section links to a
-  4-byte `PT_TLS` (black box, 2.45.1 and 2.46; with 8-byte entries, to an 8-byte one);
+* initial-exec not to a name whose offset from the thread pointer the unit already shows to be
+  at least `2^32` (`Interface.ieOverflowIssue`, from the note's lower bound `tprelBound`): in an
+  executable `ld` rewrites the sequence to `movz`/`movk` of the low 32 bits, even with
+  `--no-relax`, without a diagnostic (black box, 2.45.1 and 2.46: `tv` after 4 GiB of `.tbss`
+  reads at `TP + 0x10`). For other names the bound is the user's (below, "Platform assumption:
+  initial-exec offsets");
 * no descriptor sequence for a name the unit also reaches by initial-exec
   (`Interface.descWithIeIssue`; only possible under `pic` with `iePic`): `ld -shared` then
   relaxes the descriptor to initial-exec, even with `--no-relax` (black box, 2.45.1 and 2.46: the
@@ -1114,6 +1111,22 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   into one shared library. This is the plan's shared-library exception (milestone 20, finding 8,
   revision 9.2: `ld -shared` keeps descriptors for every symbol except alongside an initial-exec
   access).
+
+**The TLS objects' storage** (`Interface.tlsDefErrors`) is checked at each TLS object this
+program defines, at its label, whether or not the unit references it, since another unit may
+(an exported definition, which that unit's checker cannot see):
+
+* it is in an allocated section: GNU `ld` links a non-allocated one into a `PT_TLS` of no memory
+  size, so an access reaches storage the loader never allocated;
+* it lies within its section's contents, at least one byte (`tlsExtentIssue`): black box, 2.42
+  and 2.46, an 8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16`
+  with no `PT_TLS`, so nothing is allocated;
+* in a mergeable TLS section, it lies within one entry: `ld` merges identical entries, and an
+  8-byte object over two equal 4-byte entries of a custom `SHF_MERGE` TLS section links to a
+  4-byte `PT_TLS` (black box, 2.45.1 and 2.46; with 8-byte entries, to an 8-byte one). In a
+  string section (`SHF_MERGE|SHF_STRINGS`), whose entry size is the character width, an entry is
+  a NUL-terminated string, as the structural checker reads it (`mergeContents`): the object lies
+  within one string, its terminator included, so no character it covers but its last is NUL.
 
 A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
 with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are
@@ -1358,6 +1371,16 @@ stack below `sp`. The callees include `_dl_tlsdesc_dynamic`, `__tls_get_addr`'s 
 
 The bytes of current blocks that the caller owns, its own TLS variables, are not written. So they
 may lie outside `Lp`, in the caller's frame, as `TlsDescEntry` requires of them.
+
+**Platform assumption: initial-exec offsets.** An initial-exec access linked into an executable
+(`nonPic`, `pie`, or `pic` code an executable includes) needs the selected definition's final
+`TPREL(S)` to be in `[0, 2^32)`. GNU `ld` relaxes the sequence there to `movz xA, #hi, lsl #16;
+movk xA, #lo`, which holds the offset's low 32 bits, even with `--no-relax`, and does not
+diagnose a larger one (black box, 2.45.1 and 2.46: `TPREL` `0x100000010` becomes `0x10`). The
+checker refuses an access whose offset it already shows to be at least `2^32` (a strong or local
+definition in this unit, at `16 +` its offset in its section, `Interface.ieOverflowIssue`); for
+any other, which only the final link fixes, the bound is the user's. In a shared library, where
+`ld` keeps the GOT load, the slot holds the full 64-bit offset.
 
 **Platform assumption: the resolver's stack.** The resolver's writes below the entry `sp` (its
 register spills and frames) are not in `Lp`. `Kraken.Stack.Reserve n` covers them separately: the
