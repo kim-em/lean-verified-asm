@@ -654,6 +654,10 @@ def tzSec (n : Nat) : AArch64Asm.Section :=
 #guard tlsVerdicts (tprog (le "tz") [tzSec 8] [tobj "tz"]) == [true, true, false]
 #guard tlsVerdicts (tprog (desc "tz") [tzSec 0] [tobj "tz"]) == [false, false, false] &&
   tlsVerdicts (tprog (desc "tz") [tzSec 8] [tobj "tz"]) == [false, false, true]
+-- A zero-size TLS object claims no storage: at the end of its section, even an empty `.tbss`,
+-- it is accepted (the data oracle's generated symbols include such ones).
+#guard verdicts (tprog [] [tzSec 0] [{ tobj "tz" with definition := some (.atLabel (.bytes 0)) }]) ==
+  [true, true, true]
 #guard [le "tz", []].all fun q => tlsErrs (tgt .nonPic) (tprog q [tzSec 0] [tobj "tz"]) ==
   ["sections[3].items[0]: the TLS object \"tz\" (8 bytes at offset 0 of .tbss) is not within the 0 bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"]
 -- A branch or `adr` the assembler resolves stays within its section, its end included: past the

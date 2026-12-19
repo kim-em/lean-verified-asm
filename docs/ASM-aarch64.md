@@ -1118,9 +1118,10 @@ program defines, at its label, whether or not the unit references it, since anot
 
 * it is in an allocated section: GNU `ld` links a non-allocated one into a `PT_TLS` of no memory
   size, so an access reaches storage the loader never allocated;
-* it lies within its section's contents, at least one byte (`tlsExtentIssue`): black box, 2.42
-  and 2.46, an 8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16`
-  with no `PT_TLS`, so nothing is allocated;
+* it lies within its section's contents (`tlsExtentIssue`): black box, 2.42 and 2.46, an
+  8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16` with no
+  `PT_TLS`, so nothing is allocated. A zero-size object claims no storage, and may be at the
+  section's end;
 * in a mergeable TLS section, it lies within one entry: `ld` merges identical entries, and an
   8-byte object over two equal 4-byte entries of a custom `SHF_MERGE` TLS section links to a
   4-byte `PT_TLS` (black box, 2.45.1 and 2.46; with 8-byte entries, to an 8-byte one). In a

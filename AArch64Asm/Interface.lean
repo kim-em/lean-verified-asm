@@ -1378,7 +1378,7 @@ def sectionBytes (p : Program) (L : Layout.Layout) (ls : String) : ByteArray := 
   return out
 
 /-- Why the TLS object `l`, a definition of this program, is not within its section's contents
-at the layout `L` (its bytes, at least one, from its label's offset), if it is not; or, in a
+at the layout `L` (its bytes from its label's offset), if it is not; or, in a
 mergeable section, not within one of its entries. GNU `ld` merges identical entries of a
 `SHF_MERGE` section, so an object that spans two keeps only one entry's worth of storage: black
 box (2.45.1, 2.46), an 8-byte TLS object over two equal 4-byte entries of a custom mergeable TLS
@@ -1396,13 +1396,13 @@ def tlsExtentIssue (p : Program) (N : Names) (L : Layout.Layout) (l : Kraken.Lab
   let size := L.sizes.getD ls 0
   let e := N.entsize.getD ls 0
   let strings := (p.sections.find? (·.name.name == ls)).any (·.name.flags.strings)
-  if o + max n 1 > size then
+  if o + n > size then
     some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) is not within the {size} \
       bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
       contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
   else if e > 0 && strings then
     let bytes := sectionBytes p L ls
-    let last := (o + max n 1 + e - 1) / e
+    let last := (o + n + e - 1) / e
     let nul := (List.range (last - o / e)).find? fun k =>
       let c := o / e + k
       c + 1 < last && (List.range e).all fun j => bytes.get! (c * e + j) == 0
@@ -1411,7 +1411,7 @@ def tlsExtentIssue (p : Program) (N : Names) (L : Layout.Layout) (l : Kraken.Lab
         of the mergeable string section {ls} (a NUL terminator at offset {(o / e + k) * e}): GNU \
         ld merges strings, so the object's bytes are not kept together (keep a TLS object within \
         one NUL-terminated string)"
-  else if e > 0 && o % e + max n 1 > e then
+  else if e > 0 && o % e + n > e then
     some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) crosses an entry boundary \
       of the mergeable section {ls} ({e}-byte entries): GNU ld merges identical entries, so the \
       object's bytes are not kept together (keep a TLS object within one entry)"
