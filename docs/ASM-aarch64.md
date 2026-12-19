@@ -514,6 +514,14 @@ See "Code models on AArch64" for the rules.
   symbol, black box; the checker refuses the form for every local name.)
 * A GOT form, from an allocated section, to a symbol of a non-allocated one. The slot holds the
   symbol's offset in its section, which is not a loaded address.
+* A GOT form from a non-allocated section (`Interface.entryIssue`). GNU `ld` creates GOT slots,
+  initial-exec slots and TLS descriptors only for allocated sections' relocations
+  (`_bfd_elf_link_check_relocs` skips the others), so the reference has a slot only if an
+  allocated reference of the link creates it. Black box, 2.46: with none, `ld` fails an assertion
+  under `-shared`, `-pie` and `-no-pie`. Code in a non-allocated section is never loaded, so it
+  never runs, and the theorems cover allocated sections only (`Fixup.Loaded`); the refusal is
+  conservative when another reference creates the slot. The same rule refuses initial-exec and
+  descriptor accesses there ("Thread-local access").
 * Non-PIC, an 8-byte word in a writable section to an undefined weak symbol of default
   visibility that is not declared an object. If a shared library defines it as a function, `ld`
   resolves the word to a PLT entry that is not canonical (the executable's dynamic symbol keeps
@@ -1101,6 +1109,11 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 * the descriptor sequence only under `pic`, to any name but an undefined weak one: in an
   executable GNU `ld` relaxes it to initial-exec or local-exec, so the linked words are not the
   sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
+* no initial-exec or descriptor access from a non-allocated section (`Interface.entryIssue`, as
+  for the GOT forms): GNU `ld` makes their slots and descriptors only for allocated sections'
+  relocations, and with no allocated reference to create one, `ld -shared` fails with
+  `relocation truncated to fit` (black box, 2.42 and 2.46: the descriptor fixture's `lib_tv`
+  moved to a non-allocated section). Local-exec needs no entry and is accepted there;
 * initial-exec not to a name whose offset from the thread pointer the unit already shows to be
   at least `2^32` (`Interface.ieOverflowIssue`, from the note's lower bound `tprelBound`): in an
   executable `ld` rewrites the sequence to `movz`/`movk` of the low 32 bits, even with

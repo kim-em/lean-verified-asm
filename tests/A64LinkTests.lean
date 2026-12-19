@@ -659,6 +659,49 @@ def splitSeq (q : List AArch64Asm.Item) (n : Nat) (lead : List AArch64Asm.Item :
 #guard tlsVerdicts (splitSeq (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: Item.label ".Lq" :: le "tv") 3) ==
     [false, false, false] &&
   tlsVerdicts (splitSeq (ins (.B (L ".Lq")) :: Item.label ".Lq" :: le "tv") 3) == [true, true, false]
+-- One relocation naming another valid TLS object (Codex's round 5): the initial-exec `ldr` to
+-- `tl` after `adrp :gottprel:tv` (under `nonPic` and `pie`), and the descriptor's
+-- `.tlsdesccall tl` (under `pic`), are in no sequence, so every TLS item is refused; the
+-- matching sequences are accepted there.
+def ieLdr (s s' : String) : List AArch64Asm.Item :=
+  (ie s).take 1 ++ ((ie s').drop 1).take 1 ++ (ie s).drop 2
+def descCall (s s' : String) : List AArch64Asm.Item :=
+  (desc s).take 3 ++ [ins (.BLR_tlsdesc s' .X1)] ++ (desc s).drop 4
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  ok (tgt cm) (tprog (ieLdr "tv" "tv")) && !ok (tgt cm) (tprog (ieLdr "tv" "tl")) &&
+  tlsErrs (tgt cm) (tprog (ieLdr "tv" "tl")) ==
+    [s!"sections[0].items[3]: adrp x2, :gottprel:tv: not in {Interface.tlsSeqText .initialExec}",
+     s!"sections[0].items[4]: ldr x2, [x2, :gottprel_lo12:tl]: not in {Interface.tlsSeqText .initialExec}"]
+#guard ok (tgt .pic) (tprog (descCall "tv" "tv")) &&
+  tlsErrs (tgt .pic) (tprog (descCall "tv" "tl")) ==
+    ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
+      ".tlsdesccall tl; blr x1"].zipIdx.map fun (t, k) =>
+      s!"sections[0].items[{k + 3}]: {t}: not in {Interface.tlsSeqText .generalDynamic}"
+-- No linker-created entry from a non-allocated section (Codex's round 5): GNU ld makes GOT
+-- slots, initial-exec slots and descriptors only for allocated sections' relocations (black
+-- box, 2.46: with no allocated reference to create it, the descriptor's and the initial-exec
+-- loads fail `ld -shared`, "relocation truncated to fit", also 2.42; a GOT load fails an
+-- assertion under every code model). Refused at each such item; local-exec, which needs no
+-- entry, is accepted there, and the same sequences in an allocated code section are accepted.
+def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Section :=
+  { name := .custom (if alloc then ".text.x" else ".nx") { alloc, exec := true }, items }
+#guard tlsErrs (tgt .pic) (tprog [] [nxs (desc "tv")]) ==
+  ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
+    ".tlsdesccall tv; blr x1"].zipIdx.map fun (t, k) =>
+    s!"sections[3].items[{k}]: {t}: a TLS descriptor reference to \"tv\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"
+#guard tlsVerdicts (tprog [] [nxs (desc "tv")]) == [false, false, false] &&
+  tlsVerdicts (tprog [] [nxs (desc "tv") true]) == [false, false, true] &&
+  tlsVerdicts (tprog [] [nxs (ie "tv")]) == [false, false, false] &&
+  !ok (tgtIe .pic) (tprog [] [nxs (ie "tv")]) &&
+  tlsVerdicts (tprog [] [nxs (ie "tv") true]) == [true, true, false] &&
+  ok (tgtIe .pic) (tprog [] [nxs (ie "tv") true]) &&
+  tlsVerdicts (tprog [] [nxs (le "tv")]) == [true, true, false]
+#guard (tlsErrs (tgt .nonPic) (tprog [] [nxs (ie "tv")])).length == 2 &&
+  verdicts (prog [] [nxs (got "g")]) == [false, false, false] &&
+  verdicts (prog [] [nxs (got "g") true]) == [true, true, true] &&
+  tlsErrs (tgt .pie) (prog [] [nxs (got "g")]) ==
+    ["sections[2].items[0]: adrp x0, :got:g: a GOT reference to \"g\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)",
+     "sections[2].items[1]: ldr x0, [x0, :got_lo12:g]: a GOT reference to \"g\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"]
 -- A lone TLS instruction: not in a sequence.
 #guard tlsErrs (tgt .pic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
   ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]
@@ -892,6 +935,11 @@ def ownSec (n : String) : AArch64Asm.Section := { name := .tbss, items := [Item.
   ["note:   sections[0].items[4]: \"tb\": at least 16"]
 #guard (Interface.tprelNote (tprog (le "tb") [padThen "tb"] [tobj "tb" (b := .weak)])).drop 1 ==
   ["note:   sections[0].items[4]: \"tb\": no bound (a weak definition: a strong one elsewhere may replace it)"]
+-- The note does not refuse (Codex's round 5): `check` itself accepts each of these programs,
+-- the flagged one included, under the code models that allow local-exec.
+#guard [tprog (le "tb") [padThen "tb"] [tobj "tb"], tprog (le "tb") [padSec, ownSec "tb"] [tobj "tb"],
+    tprog (le "tb") [padThen "tb"] [tobj "tb" (b := .weak)]].all fun p =>
+  [CodeModel.nonPic, .pie].all fun cm => (check (tgt cm) p) matches .ok _
 -- Only the conservative bound `16 + A` for a definition in a mergeable TLS section (Codex's
 -- round 4): `ld` may merge its entries (black box: two equal 8-byte entries of a `SHF_MERGE`
 -- `.tdata.m`, the second's `TPREL` 16, not 24), but the TLS block still starts 16 bytes past
