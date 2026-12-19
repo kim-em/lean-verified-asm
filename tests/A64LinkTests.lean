@@ -627,6 +627,31 @@ def tlsSecNamed (n : String) (alloc : Bool) : AArch64Asm.Section :=
 #guard (tlsErrs (tgt .nonPic) (tprog (le "tn") [tlsSecNamed ".tls.na" false] [tobj "tn"])) ==
   ["sections[0].items[4]: add x0, x1, :tprel_hi12:tn, lsl #12: \"tn\" is in the non-allocated section .tls.na, which is not loaded",
    "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tn: \"tn\" is in the non-allocated section .tls.na, which is not loaded"]
+-- A TLS object of this program lies within its section's contents: a lone label in an otherwise
+-- empty `.tbss` (GNU ld then emits no PT_TLS), or an object longer than what follows its label,
+-- is refused at each item of the sequence; with its 8 bytes, it is accepted.
+def tzSec (n : Nat) : AArch64Asm.Section :=
+  { name := .tbss, items := Item.label "tz" :: (if n == 0 then [] else [.zero n]) }
+#guard [0, 4].all fun n => tlsVerdicts (tprog (le "tz") [tzSec n] [tobj "tz"]) == [false, false, false]
+#guard tlsVerdicts (tprog (le "tz") [tzSec 8] [tobj "tz"]) == [true, true, false]
+#guard tlsVerdicts (tprog (desc "tz") [tzSec 0] [tobj "tz"]) == [false, false, false] &&
+  tlsVerdicts (tprog (desc "tz") [tzSec 8] [tobj "tz"]) == [true, true, true]
+#guard tlsErrs (tgt .nonPic) (tprog (le "tz") [tzSec 0] [tobj "tz"]) ==
+  [4, 5].map fun i => s!"sections[0].items[{i}]: {if i == 4 then "add x0, x1, :tprel_hi12:tz, lsl #12" else "add x0, x0, :tprel_lo12_nc:tz"}: the TLS object \"tz\" (8 bytes at offset 0 of .tbss) is not within the 0 bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
+-- A branch or `adr` the assembler resolves stays within its section, its end included: past the
+-- last word of `.text`, `b .La+8` would reach the second instruction of the sequence ld places
+-- next (`.text.tls`), which no check of this unit sees. To the end itself (`.La+4`, at most the
+-- start of what follows), it is accepted.
+def textTls : AArch64Asm.Section := { name := .custom ".text.tls" { exec := true }, items := le "tv" }
+#guard [ins (.B (A64ProgramTests.plus ".La" 8)), ins (.CBZ (w := .W64) .X0 (A64ProgramTests.plus ".La" 8)),
+    ins (.ADR .X0 (A64ProgramTests.plus ".La" 8)), ins (.B (.int64 8))].all fun b =>
+  tlsVerdicts (tprog [Item.label ".La", b] [textTls]) == [false, false, false]
+#guard [ins (.B (A64ProgramTests.plus ".La" 4)), ins (.CBZ (w := .W64) .X0 (A64ProgramTests.plus ".La" 4)),
+    ins (.ADR .X0 (A64ProgramTests.plus ".La" 4)), ins (.B (.int64 4)), ins (.B (.int64 (-4)))].all fun b =>
+  tlsVerdicts (tprog [Item.label ".La", b] [textTls]) == [true, true, false]
+#guard tlsErrs (tgt .nonPic) (tprog [Item.label ".La", ins (.B (A64ProgramTests.plus ".La" 8))] [textTls]) ==
+  ["sections[0].items[4]: b (.La + 8): the destination is at offset 12 of section .text, outside it (0 to 8): GNU as resolves it without a relocation, so it would reach whatever ld places next; a branch or adr stays within its section"]
+#guard tlsVerdicts (tprog [ins (.B (.int64 (-16)))]) == [false, false, false]
 -- A direct branch into a sequence, past its first instruction, is refused (the label before it
 -- leaves the sequence whole); to its start, or a literal displacement to its start, it is not.
 def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".Lq" :: q

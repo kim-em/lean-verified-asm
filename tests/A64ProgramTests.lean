@@ -186,7 +186,7 @@ def formPairs : List (Instr × String) := [
   (I (.ADRP .X0 (.pg_hi21 (L "d"))), "adrp x0, :pg_hi21:d"),
   (I (.ADRP .X0 (.pg_hi21 (minus "d" 4))), "adrp x0, :pg_hi21:(d - 4)"),
   (I (.B (L ".Lt")), "b .Lt"),
-  (I (.B (minus ".Lt" 4)), "b (.Lt - 4)"),
+  (I (.B (minus ".Lf_end" 4)), "b (.Lf_end - 4)"),
   (I (.B (minus ".Lt" (-4))), "b (.Lt - -4)"),
   (I (.B (.int64 8)), "b #8"),
   (I (.B (L "ext")), "b ext"),

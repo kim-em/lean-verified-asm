@@ -328,7 +328,12 @@ The operands that may name a label:
 * **Branch and `adr` targets** are `l`, `l + k` or `l - k`, or a literal displacement `.int64 k`
   (`b #8`), which Kraken and `as` both read as relative to the instruction. No other expression
   is accepted: Kraken reads any other integer expression as an absolute address, and `as` as a
-  relative one.
+  relative one. A destination `as` resolves (a local label of the instruction's own section
+  name plus `k`, or a literal displacement) stays within that section, its end included
+  (`Interface.windowErrors`): past it, the branch reaches whatever `ld` places next, which no
+  check of the unit sees (black box, 2.42 and 2.46: `b .Lanchor+8` at the last word of `.text`
+  lands on the second instruction of the `.text.tls` placed after it). A relocated destination
+  obeys the same window (`addendIssue`).
 * **`adrp` targets** are `l`, `l ± k`, or `:pg_hi21:` of one. Kraken prints each as written
   (`adrp x0, .Lmsg`, `adrp x0, :pg_hi21:.Lmsg`), and `as` assembles both to the same page
   relocation. An integer `adrp` target is refused: `as` rejects it.
@@ -1088,7 +1093,10 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 * the descriptor sequence under every code model, to any name but an undefined weak one;
 * as for any reference from code, not to a TLS object of this program in a section that is not
   allocated (`loadIssue`): GNU `ld` links it into a `PT_TLS` of no memory size, so the access
-  reaches storage the loader never allocated.
+  reaches storage the loader never allocated;
+* to a TLS object of this program, only one that lies within its section's contents, at least
+  one byte (`tlsExtentIssue`): black box, 2.42 and 2.46, an 8-byte object at a lone label in an
+  otherwise empty `.tbss` links to `TP + 16` with no `PT_TLS`, so nothing is allocated.
 
 A rule's error at an item replaces the code model's relocation-kind error there. Until step 20.8
 lets `CodeModel.kindOk` allow the TLS kinds, the link check still refuses the relocations of

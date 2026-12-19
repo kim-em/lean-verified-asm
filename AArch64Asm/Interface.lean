@@ -432,16 +432,44 @@ def bRuleErrors (cm : CodeModel) (N : Names) (sec : Section) (pos : Pos) (txt : 
       would apply it to the PLT stub)"]
   else []
 
+/-- **The section window of a destination the assembler resolves**: a direct branch or `adr` to a
+local label `l` of its own section name plus `a`, or a literal displacement `d` from the
+instruction at offset `off`, stays within that section, from its start to its end inclusive, at
+the layout `L`. GNU `as` resolves it without a relocation, so past the end it reaches whatever
+`ld` places next (black box, 2.42 and 2.46: `b .Lanchor+8` at the last word of `.text`, followed by
+`.text.tls`, lands on that section's second instruction), which no rule of this unit sees: the
+checks that a branch does not enter a jump-table dispatch or a TLS sequence past its start
+(`tableErrors`, `tlsEntryErrors`) compare the destination with offsets of the label's section.
+The end itself is allowed, as for the relocated references (`addendIssue`): it is at most the
+start of what follows, never inside a dispatch or sequence. A relocated reference (to another
+section, or to a global or weak symbol) is `addendIssue`'s. -/
+def windowErrors (L : Layout.Layout) (pos : Pos) (txt sec : String) (off : Nat) (t : ConstExpr)
+    (local? : Option (Kraken.Label × Int)) : List Error :=
+  let dest : Option (String × Int) := match t, local? with
+    | .int64 d, _ => some (sec, (off : Int) + d.toInt)
+    | _, some (l, a) => L.labels[l]?.map fun (ls, o) => (ls, (o : Int) + a)
+    | _, none => none
+  match dest with
+  | some (ls, o) =>
+    let size := L.sizes.getD ls 0
+    if 0 ≤ o && o ≤ size then [] else
+    [.branchTarget pos txt s!"the destination is at offset {o} of section {ls}, outside it (0 to \
+      {size}): GNU as resolves it without a relocation, so it would reach whatever ld places \
+      next; a branch or adr stays within its section"]
+  | none => []
+
 /-- The branch-target rules (see the module documentation); `R` says which candidates are
 relaxed. -/
 def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
     (R : ItemPos → Bool) : List Error :=
-  (placed p L).flatMap fun (s, (si, ii), it, _) => match it with
+  (placed p L).flatMap fun (s, (si, ii), it, off) => match it with
   | .kraken (.instr i) =>
     let pos := Pos.item si ii
     let txt := Kraken.AArch64.Print.instr i
     let sec := s.name.name
     match targetClass i with
+    | some c@(.localOnly (.int64 _) ..) | some c@(.any (.int64 _)) =>
+      windowErrors L pos txt sec off c.target none
     | some (.localOnly t lo hi branch relaxable) =>
       match AArch64.labelAddend t with
       | none => []
@@ -456,6 +484,7 @@ def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
           [.branchTarget pos txt s!"the target {repr l} is in section {N.secs[l]?.getD ""}, \
             not {sec}"]
         else
+          windowErrors L pos txt sec off t (some (l, a)) ++
           (if branch then alignErrors N L pos txt l a else []) ++
           match distance L (si, ii) l a with
           | some d =>
@@ -476,6 +505,7 @@ def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
         if !es.isEmpty then es else
           alignErrors N L pos txt l a ++
           if N.secs[l]? == some sec && !N.ex.contains l then
+            windowErrors L pos txt sec off t (some (l, a)) ++
             match distance L (si, ii) l a with
             | some d => rangeErrors pos txt d (-2 ^ 27) (2 ^ 27 - 4)
             | none => []
@@ -1277,14 +1307,31 @@ def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
       | none => []
     | _ => []
 
+/-- Why the TLS object `l`, a definition of this program, is not within its section's contents
+at the layout `L` (its bytes, at least one, from its label's offset), if it is not. -/
+def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option String := do
+  let (ls, o) ← L.labels[l]?
+  let n ← match N.syms[l]?.bind (·.definition) with
+    | some (.atLabel (.bytes n) _) => some n
+    | some (.atLabel (.untilLabel e) _) => L.labels[e]?.map fun (_, oe) => oe - o
+    | _ => none
+  let size := L.sizes.getD ls 0
+  if o + max n 1 ≤ size then none else
+  some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) is not within the {size} \
+    bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
+    contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
+
 /-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
 body): the code-model rule on its reference (`Check.tlsError?`), else the load rule
 (`loadIssue`: a TLS object of this program in a section that is not allocated, which GNU `ld`
 links into a `PT_TLS` of no memory size, so the access reaches storage the loader never
-allocated), and that it is in a TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
+allocated), else the extent rule (`tlsExtentIssue`: a TLS object of this program lies within
+its section's contents, at least one byte, at the layout `L`; black box, 2.42 and 2.46: an
+8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16` with no
+`PT_TLS`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
 initial-exec under `pic`. -/
-def tlsErrors (t : Target) (iePic : Bool) (N : Names) (C : Std.HashSet (Nat × Nat))
-    (s : Section) (items : Array Item) (si ii : Nat) (i : Instr) : List Error :=
+def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
+    (C : Std.HashSet (Nat × Nat)) (s : Section) (items : Array Item) (si ii : Nat) (i : Instr) : List Error :=
   if !AArch64.isTlsInstr i then [] else
   let pos := Pos.item si ii
   let txt := instrLine i
@@ -1295,7 +1342,8 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (C : Std.HashSet (Nat × N
     let cm := (Check.tlsError? t.codeModel iePic (N.info t.codeModel s l) m).map fun k =>
       Error.reference pos s!"{txt}: {k.text N l}"
     let cm := cm.orElse fun _ =>
-      (loadIssue N s l).map fun w => Error.reference pos s!"{txt}: {w}"
+      ((loadIssue N s l).orElse fun _ => tlsExtentIssue N L l).map fun w =>
+        Error.reference pos s!"{txt}: {w}"
     let sq := if C.contains (si, ii) then [] else
       [Error.reference pos s!"{txt}: {tlsSeqIssue items ii i m}"]
     cm.toList ++ sq
@@ -1335,7 +1383,7 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
       w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
-      let tls := tlsErrors t iePic N C s items si ii i
+      let tls := tlsErrors t iePic N L C s items si ii i
       if !refs.isEmpty || !tls.isEmpty then refs ++ tls
       else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
     | .kraken (.word n e) =>
