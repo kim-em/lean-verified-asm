@@ -1055,7 +1055,11 @@ These also apply under every code model:
 * **`b` and `bl`** do not go to a data symbol (`object`, `tlsObject`) or to a label of a
   non-executable section. One that may go through the PLT (an undefined symbol, or one
   preemptible under the code model) has no addend, since the linker would apply it to the PLT
-  stub.
+  stub. Nor does one to a weak definition (`bRuleErrors`): `as` keeps a relocation, and another
+  object's strong definition may replace it, so `b w+4` lands 4 bytes into the replacement,
+  which no rule of this unit sees (past the `mrs` of a local-exec sequence the replacement
+  starts, or inside a jump-table dispatch: `tlsEntryErrors` and `tableErrors` compare the
+  destination with this unit's definition).
 
 ### Thread-local access
 
@@ -1097,7 +1101,19 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   reaches storage the loader never allocated;
 * to a TLS object of this program, only one that lies within its section's contents, at least
   one byte (`tlsExtentIssue`): black box, 2.42 and 2.46, an 8-byte object at a lone label in an
-  otherwise empty `.tbss` links to `TP + 16` with no `PT_TLS`, so nothing is allocated.
+  otherwise empty `.tbss` links to `TP + 16` with no `PT_TLS`, so nothing is allocated. In a
+  mergeable TLS section, the object lies within one entry: `ld` merges identical entries, and
+  an 8-byte object over two equal 4-byte entries of a custom `SHF_MERGE` TLS section links to a
+  4-byte `PT_TLS` (black box, 2.45.1 and 2.46; with 8-byte entries, to an 8-byte one);
+* no descriptor sequence for a name the unit also reaches by initial-exec
+  (`Interface.descWithIeIssue`; only possible under `pic` with `iePic`): `ld -shared` then
+  relaxes the descriptor to initial-exec, even with `--no-relax` (black box, 2.45.1 and 2.46: the
+  descriptor's `ldr` loads the initial-exec slot, its `add` and `blr` become `nop`s), so the
+  linked words are not the sequence's. The checker sees one unit only: **the user must not
+  link** a descriptor access to a name and another input's initial-exec access to the same name
+  into one shared library. This is the plan's shared-library exception (milestone 20, finding 8,
+  revision 9.2: `ld -shared` keeps descriptors for every symbol except alongside an initial-exec
+  access).
 
 A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
 with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are
@@ -1121,7 +1137,11 @@ offset is within the symbol's own section: another TLS section of the unit may b
 it, so a 16 MiB `.tbss.pad` before a separate `.tbss` does not raise its symbols' bounds.
 
 The CLI fixtures `tests/json/aarch64/valid/tls_local_exec.json` and `tls_initial_exec.json` hold
-the executables' sequences, linked and run under `-no-pie` and `-pie`; `tls_descriptor.json` is a
+the executables' sequences, linked and run under `-no-pie` and `-pie` (`ld` relaxes the
+initial-exec sequence to `movz`/`movk`, which the runs check in the linked `main`);
+`tls_initial_exec_ext.json` reads a `tv` that the shared library `tests/aarch64/lib/tls_tv.s`
+defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
+`R_AARCH64_TLS_TPREL64`; `tls_descriptor.json` is a
 shared library with the descriptor sequence, run under `--pic` with `-shared` and the executable
 `tests/aarch64/lib/tls_descriptor_main.s`, and refused under `nonPic`. `tls_refused.json` holds the
 refusals under `nonPic`, and `tests/json/cases.json` the `--pic` ones. The rules' unit tests are in
@@ -2501,7 +2521,9 @@ object's relocation types, its `a64fixups` the object's relocations (type, offse
 addend), and its `a64run` links the object with `gcc` and the given `-pie` or `-no-pie` (and
 with a shared library built from its `dso`, an assembly file; or, with `main`, links it
 `-shared` and runs `main`, an assembly file, linked against it) and runs it for its expected
-output: `valid/hello.json` prints `hello` as non-PIC and as
+output, after checking the linked `main`'s instructions (`disasm`, `disasmAbsent`: regular
+expressions over `objdump -d`) and the executable's dynamic relocation types (`dynRelocs`) where
+the case gives them: `valid/hello.json` prints `hello` as non-PIC and as
 PIE.
 
 **End to end** (`tests/aarch64/e2e.sh`, step "AArch64: end to end"). The programs of
