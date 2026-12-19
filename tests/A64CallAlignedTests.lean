@@ -414,8 +414,9 @@ def recTrace (x0 : UInt64) : Except String (Array MachineState) := do
 /-- **`StaysOut` along a trace, and the return**: for every call in `tr` (a state at which
 `Frame.CallAt` holds), from the call site `s` with `sp = B` and continuation `ret`, every state
 of the call up to its first return (`Frame.Returned ret B`) satisfies
-`Frame.StaysOut (recOwn s ret) ret B`, and at that return `x19`–`x29` are `s`'s
-(`AAPCS64.SavedRegs`, the callee's obligation at its return), all decided. Returns each call's
+`Frame.StaysOut (recOwn s ret) ret B`, and that return satisfies `Frame.ReturnsFrom e B`, for
+the callee's entry `e` (the state the call's step reaches): `EntersValidCallee`'s own
+postcondition, aligned with `x19`–`x29` as at the entry. All decided. Returns each call's
 site index, its return's index, and the addresses at which a state of the call was at the
 function's code with `sp = B`, so exempt (a CIE-row address, `NestedAt`). -/
 def stayOutProblems (tr : Array MachineState) :
@@ -424,6 +425,7 @@ def stayOutProblems (tr : Array MachineState) :
   for h : i in [0:tr.size] do
     let site := tr[i]
     unless decide (Frame.CallAt recX site) do continue
+    let some entry := tr[i + 1]? | throw s!"the call at {i} does not step"
     let B := site.data.regs.SP.toBitVec
     let ret := site.pc + 4
     let mut exempt := []
@@ -431,8 +433,8 @@ def stayOutProblems (tr : Array MachineState) :
     for h : k in [i + 1:tr.size] do
       let u := tr[k]
       if decide (Frame.Returned ret B u) then
-        unless decide (AAPCS64.SavedRegs site.data u.data) do
-          throw s!"the call at {i} returns at {k} with x19–x29 changed"
+        unless decide (Frame.ReturnsFrom entry B u) do
+          throw s!"the call at {i} returns at {k} without EntersValidCallee's postcondition"
         returned := some k
         break
       unless decide (Frame.StaysOut (recOwn site.data ret) ret B u) do
@@ -484,8 +486,8 @@ def atB0 (j : Nat) : Nat :=
   | .error _ => false
 
 -- **The return obligation**: at the first recursive continuation (state 19, the inner call's
--- return to the middle activation), `x19` changed breaks `AAPCS64.SavedRegs` against the call
--- site, so the check fails there.
+-- return to the middle activation), `x19` changed breaks `Frame.ReturnsFrom` (its
+-- `AAPCS64.SavedRegs` against the callee's entry), so the check fails there.
 #guard match recTrace 2 with
   | .ok tr => match tr[11]?, tr[19]? with
     | some site, some st => decide (Frame.Returned (site.pc + 4) site.data.regs.SP.toBitVec st)
@@ -494,6 +496,30 @@ def atB0 (j : Nat) : Nat :=
 #guard match recTraceWith 19 fun d => { d with regs.X19 := 0x5555 } with
   | .ok tr => (stayOutProblems tr matches .error _)
   | .error _ => false
+-- And the state itself: unchanged it is `Frame.ReturnsFrom` the inner callee's entry (state 12),
+-- with `x19` changed it is not.
+#guard match recTrace 2, recTraceWith 19 fun d => { d with regs.X19 := 0x5555 } with
+  | .ok tr, .ok bad => match tr[12]?, tr[11]?, tr[19]?, bad[19]? with
+    | some e, some site, some u, some u' =>
+      decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u) &&
+        !decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u')
+    | _, _, _, _ => false
+  | _, _ => false
+
+-- **`NestedAt` checks `x19`–`x28` too**: at the middle activation's early `ret` (state 21, a
+-- CIE-row address at the first call's `B`), `x19` changed with `x30` and `x29` intact makes the
+-- state the caller's own, so `StaysOut` rejects it, there and in the trace check.
+#guard match recTrace 2, recTraceWith 21 fun d => { d with regs.X19 := 0x5555 } with
+  | .ok tr, .ok bad => match tr[5]?, bad[21]? with
+    | some site, some u =>
+      let ret := site.pc + 4
+      let B := site.data.regs.SP.toBitVec
+      u.data.regs.X30 == (tr[21]?.map (·.data.regs.X30)).getD 0 &&
+        u.data.regs.X29 == (tr[21]?.map (·.data.regs.X29)).getD 0 &&
+        !decide (Frame.StaysOut (recOwn site.data ret) ret B u) &&
+        (stayOutProblems bad matches .error _)
+    | _, _ => false
+  | _, _ => false
 
 /-! ## A frameless function's first instruction is its body-row code -/
 

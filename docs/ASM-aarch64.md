@@ -2945,7 +2945,7 @@ body area is just owned (`frameInv_eq`).
   declares (`dispatchBrs`: each `br` matched by its own address); and a call enters a valid callee (`EntersValidCallee`): its
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
-  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry, the caller's
+  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry (`ReturnsFrom`), the caller's
   unwind cells kept throughout, and none of the function's own states entered at `sp = B`
   before the return (`StaysOut`, with `Own` the function's `OwnState` for that call: a state at
   its code, but at a CIE-row address one that unwinds there to the call site, `NestedAt`).

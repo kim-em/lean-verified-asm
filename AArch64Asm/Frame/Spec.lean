@@ -95,7 +95,7 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 
 Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`,
 `Always.mono`, `Always.trans` and `Always.init`, `StaysOut.of_false`,
-`bodyFrag_prog` and `fnFrag_prog` (the function's fragment, whose CFI the unwind rows are read
+`bodyFrags_prog` and `fnFrag_prog` (the function's fragment, whose CFI the unwind rows are read
 from, has the function's code), `rowsScan_eq` and `rowsScan_getElem` (the one-pass rows
 `fnRows` are `rowAt`'s), `CallSeqState.keeps` (a
 call sequence's own state is the call site's but for `x16`),
@@ -628,34 +628,33 @@ prologue, the body (`bodyProg`) and the final epilogue with its `ret`. -/
 def fnProg (c : CheckedFrameConfig) (parts : List FnPart) : Code :=
   (enter c).prog ++ (bodyProg c parts ++ (epilogue c).prog)
 
-/-- A function body as a fragment, with its CFI: each part's fragment (a part `Frame.function`
-accepts has none), and for each `earlyReturn` the early epilogue. Its code is `bodyProg c parts`
-(`bodyFrag_prog`). -/
-def bodyFrag (c : CheckedFrameConfig) : List FnPart → Fragment
-  | [] => { prog := [] }
-  | .code f :: ps | .dispatch f _ :: ps => f ++ bodyFrag c ps
-  | .earlyReturn :: ps => epilogue c (last := false) ++ bodyFrag c ps
+/-- A function body's fragments, with their CFI: each part's fragment (a part `Frame.function`
+accepts has none), and for each `earlyReturn` the early epilogue. Their code is
+`bodyProg c parts` (`bodyFrags_prog`). -/
+def bodyFrags (c : CheckedFrameConfig) : List FnPart → List Fragment
+  | [] => []
+  | .code f :: ps | .dispatch f _ :: ps => f :: bodyFrags c ps
+  | .earlyReturn :: ps => epilogue c (last := false) :: bodyFrags c ps
 
 /-- **The function as a fragment**: the prologue, the body and the final epilogue, with the CFI
-`Frame.function` emits between them (`.cfi_startproc` and `.cfi_endproc` aside). Its code is
-`fnProg c parts` (`fnFrag_prog`). -/
+`Frame.function` emits between them (`.cfi_startproc` and `.cfi_endproc` aside), assembled in
+one pass (`concat`: each fragment's CFI shifted once). Its code is `fnProg c parts`
+(`fnFrag_prog`). -/
 def fnFrag (c : CheckedFrameConfig) (parts : List FnPart) : Fragment :=
-  enter c ++ (bodyFrag c parts ++ epilogue c)
+  concat (enter c :: (bodyFrags c parts ++ [epilogue c]))
 
-theorem bodyFrag_prog (c : CheckedFrameConfig) :
-    ∀ parts, (bodyFrag c parts).prog = bodyProg c parts
+theorem bodyFrags_prog (c : CheckedFrameConfig) :
+    ∀ parts, (bodyFrags c parts).flatMap (·.prog) = bodyProg c parts
   | [] => rfl
   | .code f :: ps | .dispatch f _ :: ps => by
-    show f.prog ++ (bodyFrag c ps).prog = _
-    rw [bodyFrag_prog c ps]; rfl
+    rw [bodyFrags, List.flatMap_cons, bodyFrags_prog c ps]; rfl
   | .earlyReturn :: ps => by
-    show (epilogue c (last := false)).prog ++ (bodyFrag c ps).prog = _
-    rw [bodyFrag_prog c ps]; rfl
+    rw [bodyFrags, List.flatMap_cons, bodyFrags_prog c ps]; rfl
 
 theorem fnFrag_prog (c : CheckedFrameConfig) (parts : List FnPart) :
     (fnFrag c parts).prog = fnProg c parts := by
-  show (enter c).prog ++ ((bodyFrag c parts).prog ++ (epilogue c).prog) = _
-  rw [bodyFrag_prog]; rfl
+  rw [fnFrag, concat_prog, List.flatMap_cons, List.flatMap_append, bodyFrags_prog]
+  simp [fnProg]
 
 /-! ### The unwind rows -/
 
@@ -726,6 +725,27 @@ theorem rowsScan_eq (bk : Nat → List CfiDirective) :
     show rowStepAt bk st k :: rowsScan bk (rowStepAt bk st k) (k + 1) m = _
     rw [rowsScan_eq bk m, List.range_succ_eq_map, List.map_cons, List.map_map]
     congr 1
+
+/-- `rowsScan` with the states so far in `acc`, in a loop rather than one native stack frame
+per directive. -/
+def rowsScanTR (bk : Nat → List CfiDirective) (st : UnwindRow × List UnwindRow) (k m : Nat) :
+    List (UnwindRow × List UnwindRow) := go st k m #[]
+where
+  go : UnwindRow × List UnwindRow → Nat → Nat → Array (UnwindRow × List UnwindRow) →
+      List (UnwindRow × List UnwindRow)
+    | _, _, 0, acc => acc.toList
+    | st, k, m + 1, acc => let st' := rowStepAt bk st k; go st' (k + 1) m (acc.push st')
+
+theorem rowsScanTR.go_eq (bk : Nat → List CfiDirective) :
+    ∀ (m : Nat) (st : UnwindRow × List UnwindRow) (k : Nat) (acc : Array _),
+      rowsScanTR.go bk st k m acc = acc.toList ++ rowsScan bk st k m
+  | 0, _, _, _ => by simp [go, rowsScan]
+  | m + 1, st, k, acc => by
+    rw [go, rowsScanTR.go_eq bk m]
+    simp [rowsScan]
+
+@[csimp] theorem rowsScan_eq_rowsScanTR : @rowsScan = @rowsScanTR := by
+  funext bk st k m; simp [rowsScanTR, rowsScanTR.go_eq]
 
 /-- So the `j`-th state of the one pass from the CIE row at position 0 is `rowAt`'s, when the
 buckets are the positions' directives. -/
@@ -926,6 +946,12 @@ def OwnState (InFn InCie : Int64 → Prop) (s : MachineData) (ret : Int64) (st :
     Prop :=
   InFn st.pc ∧ ¬(InCie st.pc ∧ NestedAt s ret st)
 
+/-- **A callee entered at `t'` has returned properly at `u`**: at the continuation `x30` of its
+entry with `sp` back at the caller's `B` (`Returned`), aligned, and with `x19`–`x29` as at the
+entry (`AAPCS64.SavedRegs`). `EntersValidCallee`'s postcondition, at the run's first return. -/
+abbrev ReturnsFrom (t' : MachineState) (B : BitVec 64) (u : MachineState) : Prop :=
+  Returned t'.data.regs.X30.toInt64 B u ∧ SpAligned u.data ∧ AAPCS64.SavedRegs t'.data u.data
+
 /-- **The call at `st` enters a valid callee**: every state `t'` its step reaches (the callee's
 entry, or a veneer's first instruction on the way to it) is at a valid entry (`ValidEntry`: a
 procedure entry of the linked image, or a veneer or PLT entry to one; `FunctionContract` takes it
@@ -946,8 +972,7 @@ def EntersValidCallee (X : Executable) (B : BitVec 64) (ValidEntry : Int64 → P
       Always (fun u => Cells u.data ∧
           StaysOut (Own t'.data.regs.X30.toInt64) t'.data.regs.X30.toInt64 B u)
         (gstepUntil alignedMachine SpAligned X (Returned t'.data.regs.X30.toInt64 B))
-        (fun u => Returned t'.data.regs.X30.toInt64 B u ∧ SpAligned u.data ∧
-          AAPCS64.SavedRegs t'.data u.data)
+        (ReturnsFrom t' B)
         t'
 
 /-- A state whose `pc` is not the continuation is not a return to it: the entry of a call that

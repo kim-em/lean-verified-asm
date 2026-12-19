@@ -907,14 +907,16 @@ def frameProblems (cfg : FrameConfig) : Except String Unit := do
 
 def frameOk (cfg : FrameConfig) : Bool := (frameProblems cfg) matches .ok _
 
--- The classification is one pass over the function's CFI: a body with 128 early returns (over
--- a thousand instructions, a CFI directive at most of them) classifies at once, the CIE row at
--- the entry and at every `ret`.
+-- The classification is linear in the function's size: the fragments are assembled in one pass
+-- (`concat`), the CFI bucketed once and the rows carried forward (`fnRows`). A body with 8000
+-- early returns (about 40000 directives) classifies in well under a second, the CIE row at the
+-- entry and at every `ret`; assembling by `++`, or replaying the CFI per instruction, makes
+-- this guard take minutes.
 #guard match (FrameConfig.checked { framePointer := true, saved := [.x19] }) with
   | .ok c =>
-    let parts := (List.range 128).flatMap fun _ =>
+    let parts := (List.range 8000).flatMap fun _ =>
       [Frame.FnPart.code { prog := [nop] }, .earlyReturn]
-    (Frame.cieIdx c parts).length == 130
+    (Frame.cieIdx c parts).length == 8002
   | .error _ => false
 
 #guard shapeCfgs.all frameOk
