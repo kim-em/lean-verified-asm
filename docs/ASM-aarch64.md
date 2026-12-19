@@ -1330,7 +1330,9 @@ code is `CodeModel.tlsAddr cm pre sym dst tmp iePic`, `Emit.tlsAddrSeq` of the m
   mrs Xtmp, tpidr_el0; add Xd, Xd, Xtmp`, clobbering `dst` and `tmp`;
 * descriptor (`Emit.descriptorSeq`): `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s];
   add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add Xd, x0, x1`,
-  clobbering `x0`, `x1`, `x30`, `dst` and NZCV (the resolver may change the flags). It is a call
+  clobbering what the resolver's call may change (`Link.LinkModel.tlsDescClobbers`, the summary
+  `TlsDescRet` uses: `x0`, `x1`, `x30` and NZCV) and `dst`; `Tls.clobbersOf` takes that summary
+  itself, so whatever it declares the access declares (`clobbersOf_descriptor`). It is a call
   (`Access.isCall`): the function must have saved `x30`, and the resolver needs a 16-byte
   aligned `sp` and the stack allowance below it (**Platform assumption: the resolver's stack**,
   above).

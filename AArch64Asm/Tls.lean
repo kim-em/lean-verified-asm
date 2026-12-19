@@ -6,6 +6,7 @@ module
 
 public import AArch64Asm.Program.CodeModel
 public import AArch64Asm.Clobbers
+public import AArch64Asm.Link.Model
 
 /-!
 # Thread-local access on AArch64: `Tls.address`
@@ -69,13 +70,28 @@ structure Access where
   clobbers : Clobbers
 
 /-- What each model's code changes: `dst` (local-exec); `dst` and `tmp` (initial-exec, whose
-final `add` does not set the flags); and for the descriptor call `x0`, `x1`, `x30`, `dst` and the
-flags, which the resolver may change. -/
+final `add` does not set the flags); and for the descriptor call, what the resolver's call may
+change (`Link.LinkModel.tlsDescClobbers`, the summary its contract `TlsDescRet` uses: `x0`, `x1`, `x30`
+and the flags) and `dst`. The descriptor arm is that summary itself, not a copy of it, so
+anything the summary gains the access declares too; the static arms name only the registers
+their instructions write. -/
 def clobbersOf (m : TlsModel) (dst tmp : XReg) : Clobbers :=
   match m with
   | .localExec => { xregs := [dst] }
   | .initialExec => { xregs := [dst, tmp] }
-  | .generalDynamic | .localDynamic => { xregs := [.X0, .X1, .X30, dst], nzcv := true }
+  | .generalDynamic | .localDynamic => Link.LinkModel.tlsDescClobbers ∪ { xregs := [dst] }
+
+/-- The descriptor access's clobbers are the resolver's summary and `dst`. -/
+theorem clobbersOf_descriptor (dst tmp : XReg) :
+    clobbersOf .generalDynamic dst tmp = Link.LinkModel.tlsDescClobbers ∪ { xregs := [dst] } ∧
+      clobbersOf .localDynamic dst tmp = Link.LinkModel.tlsDescClobbers ∪ { xregs := [dst] } :=
+  ⟨rfl, rfl⟩
+
+/-- The descriptor access declares everything the resolver's summary does. -/
+theorem tlsDescClobbers_sub (dst tmp : XReg) :
+    Link.LinkModel.tlsDescClobbers.Sub (clobbersOf .generalDynamic dst tmp) :=
+  ⟨fun r hr => List.mem_append_left _ hr, fun h => by simp [clobbersOf, h],
+    fun h => by simp [clobbersOf, h]⟩
 
 /-- The access is the descriptor call. -/
 def Access.isCall (a : Access) : Bool :=

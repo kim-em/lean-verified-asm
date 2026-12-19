@@ -215,4 +215,24 @@ def sameRegs (a b : List XReg) : Bool := a.all b.contains && b.all a.contains
     written gd.code == [.X0, .X1, .X30, .X3] && !le.isCall && !ie.isCall && gd.isCall
   | _, _, _ => false
 
+-- The descriptor's clobbers are the resolver's shared summary (`Link.LinkModel.tlsDescClobbers`,
+-- what `TlsDescRet` lets the call change) and `dst`, for every destination and under both
+-- dynamic models: so whatever the summary declares, the access declares. The static models'
+-- clobbers are exactly the registers their instructions write, and nothing else (no `sp`, no
+-- flags, and no other field of `Clobbers`, which a structural equality would catch).
+open Link.LinkModel (tlsDescClobbers) in
+#guard xregs.all fun d =>
+  Tls.clobbersOf .generalDynamic d (other d) == tlsDescClobbers ∪ { xregs := [d] } &&
+  Tls.clobbersOf .localDynamic d (other d) == tlsDescClobbers ∪ { xregs := [d] } &&
+  (match addr (.pic, false) "tv" d (other d) with
+    | .ok a => a.clobbers == tlsDescClobbers ∪ { xregs := [d] } &&
+      tlsDescClobbers.xregs.all a.clobbers.xregs.contains &&
+      (!tlsDescClobbers.sp || a.clobbers.sp) && (!tlsDescClobbers.nzcv || a.clobbers.nzcv)
+    | .error _ => false)
+#guard [((CodeModel.nonPic, false), "tv"), ((.pie, false), "te"), ((.pic, true), "tv")].all
+  fun (t, s) => (xregs.flatMap fun d => [(d, other d), (other d, d)]).all fun (d, tmp) =>
+    match addr t s d tmp with
+    | .ok a => !a.isCall && a.clobbers == { xregs := written a.code }
+    | .error _ => false
+
 end A64TlsTests
