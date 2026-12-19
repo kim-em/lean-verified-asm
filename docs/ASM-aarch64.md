@@ -1293,7 +1293,9 @@ it, so a 16 MiB `.tbss.pad` before a separate `.tbss` does not raise its symbols
 The CLI fixtures `tests/json/aarch64/valid/tls_local_exec.json` and `tls_initial_exec.json` hold
 the executables' sequences, linked and run under `-no-pie` and `-pie` (`ld` relaxes the
 initial-exec sequence to `movz`/`movk`, which the runs check in the linked `main`);
-`tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
+`tls_initial_exec_mrs.json` is `tls_initial_exec.json` with the `mrs` between the `adrp` and the
+`ldr`, and its runs check that `ld` rewrites the two apart (`movz x2`, then the `mrs`, then `movk
+x2`) and that `tv` reads back; `tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
 import) that the shared library `tests/aarch64/lib/tls_tv.s` defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
 `R_AARCH64_TLS_TPREL64`; `tls_descriptor.json` is a
 shared library with the descriptor sequence, run under `--pic` with `-shared` and the executable

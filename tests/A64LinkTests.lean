@@ -709,6 +709,14 @@ def dataflowWrong : List (List AArch64Asm.Item) :=
 #guard ([leR .X3 .X4 .X5] ++ [[mrsR .X3, adrpIe .X2, ldrIe .X2, addS .X7 .X2 .X3],
     [adrpIe .X2, mrsR .X3, ldrIe .X2, addS .X7 .X3 .X2], [adrpIe .X2, ldrIe .X2, mrsR .X3, addS .X7 .X2 .X3]]).all fun q =>
   tlsVerdicts (tprog q) == [true, true, false] && (seqsOf (tprog q)).length == 1
+-- The final destination reusing the thread pointer's register (Codex's round 18): local-exec
+-- `mrs x3; add x4, x3, hi; add x3, x4, lo`, initial-exec `add x3, x2, x3` (the `mrs` in each
+-- position) and the descriptor's `add x1, x0, x1`, accepted where their models are.
+#guard ([leR .X3 .X4 .X3, [mrsR .X3, adrpIe .X2, ldrIe .X2, addS .X3 .X2 .X3],
+    [adrpIe .X2, mrsR .X3, ldrIe .X2, addS .X3 .X2 .X3], [adrpIe .X2, ldrIe .X2, mrsR .X3, addS .X3 .X2 .X3]]).all (fun q =>
+    tlsVerdicts (tprog q) == [true, true, false] && (seqsOf (tprog q)).length == 1) &&
+  tlsVerdicts (tprog (descR .X1 .X1 .X0 .X1)) == [false, false, true] &&
+  (seqsOf (tprog (descR .X1 .X1 .X0 .X1))).length == 1
 -- And each fixed descriptor register on its own, the rest kept: the `adrp`'s destination `x2`,
 -- the `ldr`'s destination `x2` (`blr x1` then reads no resolver address), the `add`'s
 -- destination `x2`, and the call through `x2` with the `ldr` into `x1`. Under `pic`, each
