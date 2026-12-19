@@ -641,10 +641,20 @@ def tlsSecNamed (n : String) (alloc : Bool) : AArch64Asm.Section :=
     (desc "tn", [false, false, true])].all fun (q, v) =>
   tlsVerdicts (tprog q [tlsSecNamed ".tls.na" false] [tobj "tn"]) == [false, false, false] &&
   tlsVerdicts (tprog q [tlsSecNamed ".tls.a" true] [tobj "tn"]) == v
--- The error is at the definition (`tlsDefErrors`), once, whether or not the unit accesses it: a
+-- The error is at the section (`tlsDefErrors`), once, whether or not the unit accesses it: a
 -- provider that only exports `tn` is refused too (another unit may access it).
+def naTlsErr : String := "sections[3]: the TLS section .tls.na is not allocated: GNU ld links it into the PT_TLS with no memory size, which corrupts the segment for the other TLS objects (p_filesz > p_memsz)"
 #guard [le "tn", []].all fun q =>
-  tlsErrs (tgt .nonPic) (tprog q [tlsSecNamed ".tls.na" false] [tobj "tn"]) == ["sections[3].items[0]: the TLS object \"tn\" is in the non-allocated section .tls.na, which is not loaded (GNU ld links it into a PT_TLS of no memory size)"]
+  tlsErrs (tgt .nonPic) (tprog q [tlsSecNamed ".tls.na" false] [tobj "tn"]) == [naTlsErr]
+-- Per section, labels or none (Codex's round 3: 16 zero bytes of an unlabeled non-allocated TLS
+-- section beside a valid `.tdata` give `p_filesz > p_memsz`, black box 2.42 and 2.46): refused
+-- under every code model; its allocated twin is accepted.
+def naTlsBare (alloc : Bool) : AArch64Asm.Section :=
+  { name := .custom ".tls.na" { alloc, write := true, tls := true }, items := [.zero 16] }
+#guard tlsVerdicts (tprog (le "tv") [naTlsBare false]) == [false, false, false] &&
+  tlsErrs (tgt .nonPic) (tprog (le "tv") [naTlsBare false]) == [naTlsErr] &&
+  tlsVerdicts (tprog (le "tv") [naTlsBare true]) == [true, true, false] &&
+  verdicts (tprog [] [naTlsBare true]) == [true, true, true]
 -- A TLS object of this program lies within its section's contents: a lone label in an otherwise
 -- empty `.tbss` (GNU ld then emits no PT_TLS), or an object longer than what follows its label,
 -- is refused at each item of the sequence; with its 8 bytes, it is accepted.
@@ -655,9 +665,27 @@ def tzSec (n : Nat) : AArch64Asm.Section :=
 #guard tlsVerdicts (tprog (desc "tz") [tzSec 0] [tobj "tz"]) == [false, false, false] &&
   tlsVerdicts (tprog (desc "tz") [tzSec 8] [tobj "tz"]) == [false, false, true]
 -- A zero-size TLS object claims no storage: at the end of its section, even an empty `.tbss`,
--- it is accepted (the data oracle's generated symbols include such ones).
-#guard verdicts (tprog [] [tzSec 0] [{ tobj "tz" with definition := some (.atLabel (.bytes 0)) }]) ==
-  [true, true, true]
+-- it is accepted when the unit has TLS storage (here `.tdata`; the data oracle's generated
+-- symbols include such ones).
+def tz0 (b : Binding := .global) : Symbol := { tobj "tz" b with definition := some (.atLabel (.bytes 0)) }
+#guard verdicts (tprog [] [tzSec 0] [tz0]) == [true, true, true] &&
+  tlsVerdicts (tprog (le "tz") [tzSec 0] [tz0]) == [true, true, false]
+-- When the unit's TLS sections are all empty (Codex's round 3): GNU ld emits no PT_TLS, so a
+-- zero-size object has no module block (black box: a descriptor for a lone zero-size `tv` under
+-- `--pic` returned 0x1). Refused when exported (global or weak) or referenced, at its label;
+-- a local one nothing references is accepted, and so is the exported one beside one byte of
+-- `.tdata`.
+def tzOnly (items : List AArch64Asm.Item) (y : Symbol) (more : List AArch64Asm.Section := []) :
+    AArch64Asm.Program := prog items ([tzSec 0] ++ more) [y]
+def tzEmptyErr : String := "sections[2].items[0]: the TLS object \"tz\" is referenced or exported, but this unit's TLS sections are empty: GNU ld then emits no PT_TLS, so there is no module block for its address (give the unit's TLS storage at least one byte)"
+#guard [Binding.global, .weak].all fun b => tlsErrs (tgt .pic) (tzOnly [] (tz0 b)) == [tzEmptyErr]
+#guard tlsVerdicts (tzOnly (desc "tz") (tz0 .local)) == [false, false, false] &&
+  (tlsErrs (tgt .pic) (tzOnly (desc "tz") (tz0 .local))) == [tzEmptyErr] &&
+  tlsVerdicts (tzOnly (le "tz") (tz0 .local)) == [false, false, false]
+#guard verdicts (tzOnly [] (tz0 .local)) == [true, true, true] &&
+  verdicts (tzOnly [] tz0 [{ name := .tdata, items := [Item.int 1 1] }]) == [true, true, true] &&
+  tlsVerdicts (tzOnly (desc "tz") tz0 [{ name := .tdata, items := [Item.int 1 1] }]) ==
+    [false, false, true]
 #guard [le "tz", []].all fun q => tlsErrs (tgt .nonPic) (tprog q [tzSec 0] [tobj "tz"]) ==
   ["sections[3].items[0]: the TLS object \"tz\" (8 bytes at offset 0 of .tbss) is not within the 0 bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"]
 -- A branch or `adr` the assembler resolves stays within its section, its end included: past the
@@ -713,6 +741,18 @@ def tsObj (n : Nat) : Symbol := { tobj "ts" with definition := some (.atLabel (.
 #guard tlsErrs (tgt .nonPic) (tprog [] [strSec [97, 98, 0, 99, 0]] [tsObj 4]) ==
   ["sections[3].items[0]: the TLS object \"ts\" (4 bytes at offset 0 of .tls.s) spans more than one string of the mergeable string section .tls.s (a NUL terminator at offset 2): GNU ld merges strings, so the object's bytes are not kept together (keep a TLS object within one NUL-terminated string)"]
 #guard verdicts (tprog [] [strSec [97, 98, 0, 99, 0]] [tsObj 3]) == [true, true, true]
+-- The check scans the byte arrays, with zero fill and padding as runs, so a 2^30-byte `.zero`
+-- costs no memory (Codex's round 3: materialising it was killed under a 768 MiB cap; this
+-- file builds under `systemd-run -p MemoryMax=4G`). One zero byte is one string, accepted; the
+-- whole fill is 2^30 empty strings, refused at offset 0; "a" then the fill: "a" and its NUL
+-- accepted, one byte more refused at the second NUL, offset 1.
+def bigStr (b : List UInt8) : AArch64Asm.Section :=
+  { strSec b with items := (strSec b).items ++ [.zero (2 ^ 30)] }
+#guard verdicts (tprog [] [bigStr []] [tsObj 1]) == [true, true, true] &&
+  verdicts (tprog [] [bigStr [97]] [tsObj 2]) == [true, true, true]
+#guard [([], 2 ^ 30, 0), ([97], 3, 1)].all fun (b, n, at_) =>
+  tlsErrs (tgt .nonPic) (tprog [] [bigStr b] [tsObj n]) ==
+  [s!"sections[3].items[0]: the TLS object \"ts\" ({n} bytes at offset 0 of .tls.s) spans more than one string of the mergeable string section .tls.s (a NUL terminator at offset {at_}): GNU ld merges strings, so the object's bytes are not kept together (keep a TLS object within one NUL-terminated string)"]
 -- Initial-exec to an object whose offset the unit shows to be at least 2^32 (Codex's round 2):
 -- ld would relax it to movz/movk of the low 32 bits (black box, 2.46: 0x100000010 becomes 0x10).
 -- Refused at both relocated items with the bound, under `pic` with `iePic` too (pic code may be
@@ -727,6 +767,29 @@ def bigTbss (pad : Nat) : AArch64Asm.Section := { name := .tbss, items := [.zero
   tlsVerdicts (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb" (b := .weak)]) == [true, true, false] &&
   !ok (tgtIe .pic) (tprog (ie "tb") [bigTbss (2 ^ 32)] [tobj "tb"]) &&
   ok (tgtIe .pic) (tprog (ie "tb") [bigTbss (2 ^ 32 - 24)] [tobj "tb"])
+-- The bound accounts for the section's alignment (Codex's round 3): GNU ld places a 64-aligned
+-- TLS segment's first byte at TPREL 64, so `tb` at `2^32 - 32` of a 64-aligned `.tbss` links to
+-- TP+0x20 (black box, 2.42 and 2.46). Refused with the bound `2^32 + 32`; without the alignment
+-- (bound `2^32 - 16`), accepted.
+def alTbss (k : Nat) : AArch64Asm.Section :=
+  { name := .tbss, items := [.align k .explicit, .zero (2 ^ 32 - 32), Item.label "tb", .zero 8] }
+#guard tlsErrs (tgt .nonPic) (tprog (ie "tb") [alTbss 6] [tobj "tb"]) ==
+  ["adrp x2, :gottprel:tb", "ldr x2, [x2, :gottprel_lo12:tb]"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967328, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
+#guard tlsVerdicts (tprog (ie "tb") [alTbss 6] [tobj "tb"]) == [false, false, false] &&
+  tlsVerdicts (tprog (ie "tb") [alTbss 4] [tobj "tb"]) == [true, true, false]
+-- `_TLS_MODULE_BASE_` is GNU ld's (Codex's round 3): it replaces a weak definition with its own,
+-- at the TLS segment's start, and a strong one is a multiple definition (black box, 2.45.1 and
+-- 2.46). A global or weak definition is refused at the symbol; a local one is accepted.
+def tmbSec : AArch64Asm.Section :=
+  { name := .custom ".tdata.b" { write := true, tls := true }, items := [Item.label "_TLS_MODULE_BASE_", Item.int 8 5] }
+def tmbErr (k : Nat) : String := s!"symbols[{k}]: a global or weak definition of _TLS_MODULE_BASE_, which GNU ld defines itself at the TLS segment's start (it replaces a weak definition, and a strong one is a multiple definition): use another name"
+#guard [Binding.global, .weak].all fun b =>
+  tlsErrs (tgt .nonPic) (tprog [] [tmbSec] [tobj "_TLS_MODULE_BASE_" b]) ==
+    [tmbErr ((tprog [] [tmbSec]).symbols.length)]
+#guard verdicts (tprog [] [tmbSec] [tobj "_TLS_MODULE_BASE_" .local]) == [true, true, true] &&
+  tlsVerdicts (tprog (le "_TLS_MODULE_BASE_") [tmbSec] [tobj "_TLS_MODULE_BASE_" .local]) ==
+    [true, true, false]
 -- A branch with an addend to a weak definition (Codex's review): another object's strong `wle`
 -- may replace it, so `b wle+4` could skip the `mrs` of that one's sequence. Refused for the
 -- addend; `b wle` is accepted; a strong `wle` keeps the entry check (`b wle+4` enters this
@@ -763,7 +826,7 @@ def wleProg (b : Binding) (a : Int64) : AArch64Asm.Program :=
   [("sections[0].items[4]", "tv", some 16), ("sections[0].items[17]", "tl", some 24)]
 #guard Interface.tprelNote (tprog (ie "tv" ++ desc "tv")) == []
 #guard Interface.tprelNote (tprog (le "tv")) ==
-  ["note: 1 local-exec TLS reference(s), not checked for range: TPREL(S + A) must be in [0, 2^24), which depends on the whole link (GNU ld refuses an offset out of range); the lower bounds the unit shows, 16 + the symbol's offset in its section + A, are exact only when the TLS segment's alignment is at most 16:",
+  ["note: 1 local-exec TLS reference(s), not checked for range: TPREL(S + A) must be in [0, 2^24), which depends on the whole link (GNU ld refuses an offset out of range); the lower bounds the unit shows, max(16, the section's alignment) + the symbol's offset in its section + A, are exact only when its section starts the TLS segment:",
    "note:   sections[0].items[4]: \"tv\": at least 16"]
 -- No bound for a weak definition, even at offset 0 (a strong one elsewhere may replace it, at any
 -- offset), nor for a name not defined here.

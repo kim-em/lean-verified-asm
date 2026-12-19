@@ -2882,10 +2882,13 @@ this library at `076f3f98` (the milestone-13 split):
     in an executable, the descriptor sequence only under `pic` (`TlsIssue.descriptorExe`), and
     initial-exec under `pic` with `Target.iePic`, as `CodeModel.kindOk` allows.
     A descriptor for a name the unit also reaches by initial-exec is refused, and so is an
-    initial-exec access whose offset the unit shows to be at least `2^32`. The storage of every
-    TLS object the program defines is checked at its definition, referenced or not
-    (`Interface.tlsDefErrors`): an allocated section, within the section's contents, and within
-    one merge entry (one NUL-terminated string in a string section).
+    initial-exec access whose offset the unit shows to be at least `2^32` (from `max(16, the
+    section's alignment)` plus the offset, `Interface.tprelBound`). The TLS storage is checked
+    referenced or not (`Interface.tlsDefErrors`): every TLS section allocated, and every TLS
+    object the program defines within the section's contents and one merge entry (one
+    NUL-terminated string in a string section); a referenced or exported zero-size one needs a
+    nonempty TLS section in the unit; and a global or weak definition of `_TLS_MODULE_BASE_`
+    (GNU ld's) is refused.
   - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
     (another object's strong definition may replace it).
   - `Interface.Names` gains `entsize`; `Interface.tlsErrors` takes the unit's initial-exec names

@@ -1350,10 +1350,12 @@ def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
     | _ => []
 
 /-- The lower bound the unit shows on `TPREL(S + A)` for a strong or local definition of `l` here
-(at offset `o` of its section at the layout `L`): `16 + o + A`, since AArch64's TLS block starts
-16 bytes after the thread pointer (SYSVABI64's variant I, its TCB) and the section is placed at
-or after its start. It is exact only when the TLS segment's alignment is at most 16: GNU `ld`
-places the segment's first byte at `TPREL` `max(16, p_align)` (black box, 2.42, 2.45.1, 2.46).
+(at offset `o` of its section at the layout `L`): `max(16, a_s) + o + A`, where `a_s` is the
+alignment the program guarantees the section (`Names.align`). AArch64's TLS block starts 16 bytes
+after the thread pointer (SYSVABI64's variant I, its TCB), GNU `ld` places the segment's first
+byte at `TPREL` `max(16, p_align)` with `p_align` at least `a_s` (black box, 2.42, 2.45.1, 2.46),
+and the section is at or after the segment's start, at a multiple of `a_s`. It is exact only when
+the section starts the segment and nothing else raises its alignment.
 None for a weak definition (a strong one elsewhere may replace it), a definition in a mergeable
 section (`ld` may merge its entries, so that its input offset is not kept: black box, a
 `.tdata.m` with `SHF_MERGE` whose two equal entries `ld` merged, `TPREL` 16 for the second), or
@@ -1361,21 +1363,38 @@ a name not defined here. -/
 def tprelBound (N : Names) (L : Layout.Layout) (l : Kraken.Label) (a : Int) : Option Int :=
   if N.syms[l]?.any (fun y : Symbol => y.binding == Binding.weak) then none else
   L.labels[l]?.bind fun (ls, o) =>
-    if N.merge.getD ls false then none else some (16 + (o : Int) + a)
+    if N.merge.getD ls false then none else
+    some ((max 16 (N.align.getD ls 1) : Nat) + (o : Int) + a)
 
-/-- The bytes of the section name `ls` at the layout `L`: each fragment's bytes and zero fill at
-its items' offsets, alignment padding zero (the contents a mergeable section may have,
-`Check.mergeContents`). -/
-def sectionBytes (p : Program) (L : Layout.Layout) (ls : String) : ByteArray := Id.run do
-  let mut out := ByteArray.mk (Array.replicate (L.sizes.getD ls 0) 0)
-  for (s, si) in p.sections.zipIdx do
-    if s.name.name != ls then continue
-    for (it, ii) in s.items.zipIdx do
-      if let .kraken (.byteArray b) := it then
-        let o := L.offset (si, ii)
-        for k in [0:b.size] do
-          if o + k < out.size then out := out.set! (o + k) b[k]!
-  return out
+/-- The first offset in `[lo, hi)` of a NUL character (`e` zero bytes at a multiple of `e`) of the
+section name `ls` at the layout `L`, if any, without materialising its bytes. In a mergeable
+section (`Check.mergeContents`: bytes, zero fill, labels and alignments) only the byte arrays hold
+nonzero bytes; zero fill and alignment padding are zero. So the zero runs in `[lo, hi)` are the
+gaps between the nonzero bytes of the byte arrays that overlap it, each checked for a whole
+character in constant time: linear in those arrays' bytes in the range, whatever the zero fill. -/
+def stringNulIn (p : Program) (L : Layout.Layout) (ls : String) (e lo hi : Nat) : Option Nat :=
+  if e == 0 || hi ≤ lo then none else
+  -- The nonzero bytes' offsets in `[lo, hi)`, in order.
+  let nz : Array Nat := Id.run do
+    let mut out : Array Nat := #[]
+    for (s, si) in p.sections.zipIdx do
+      if s.name.name != ls then continue
+      for (it, ii) in s.items.zipIdx do
+        if let .kraken (.byteArray b) := it then
+          let o := L.offset (si, ii)
+          if o + b.size ≤ lo || hi ≤ o then continue
+          for k in [lo - min lo o : min b.size (hi - o)] do
+            if b[k]! != 0 then out := out.push (o + k)
+    return out.qsort (· < ·)
+  -- A whole character in the zero run `[a, b)`.
+  let inRun (a b : Nat) : Option Nat :=
+    let c := (a + e - 1) / e * e
+    if c + e ≤ b then some c else none
+  let (found, start) := nz.foldl (init := ((none : Option Nat), lo)) fun (f, st) x =>
+    match f with
+    | some _ => (f, st)
+    | none => (inRun st x, x + 1)
+  found.orElse fun _ => inRun start hi
 
 /-- Why the TLS object `l`, a definition of this program, is not within its section's contents
 at the layout `L` (its bytes from its label's offset), if it is not; or, in a
@@ -1401,14 +1420,12 @@ def tlsExtentIssue (p : Program) (N : Names) (L : Layout.Layout) (l : Kraken.Lab
       bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
       contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
   else if e > 0 && strings then
-    let bytes := sectionBytes p L ls
+    -- Every character the object covers but its last: none may be NUL.
     let last := (o + n + e - 1) / e
-    let nul := (List.range (last - o / e)).find? fun k =>
-      let c := o / e + k
-      c + 1 < last && (List.range e).all fun j => bytes.get! (c * e + j) == 0
-    nul.map fun k =>
+    let nul := if last = 0 then none else stringNulIn p L ls e (o / e * e) ((last - 1) * e)
+    nul.map fun at_ =>
       s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) spans more than one string \
-        of the mergeable string section {ls} (a NUL terminator at offset {(o / e + k) * e}): GNU \
+        of the mergeable string section {ls} (a NUL terminator at offset {at_}): GNU \
         ld merges strings, so the object's bytes are not kept together (keep a TLS object within \
         one NUL-terminated string)"
   else if e > 0 && o % e + n > e then
@@ -1417,29 +1434,72 @@ def tlsExtentIssue (p : Program) (N : Names) (L : Layout.Layout) (l : Kraken.Lab
       object's bytes are not kept together (keep a TLS object within one entry)"
   else none
 
-/-- **The TLS definitions' storage**: every TLS object this program defines (a `tlsObject`
-symbol with an `atLabel` definition), at its first label, whether or not the unit references it,
-since another unit may (an exported definition, which that unit's checker cannot see): it is in
-an allocated section (GNU `ld` links a non-allocated one into a `PT_TLS` of no memory size, so an
-access reaches storage the loader never allocated) and within its section's contents and one
-merge entry (`tlsExtentIssue`). -/
+/-- The TLS names some instruction of the program references (any TLS operator or
+`.tlsdesccall`). -/
+def tlsRefNames (p : Program) : Std.HashSet Kraken.Label :=
+  p.sections.foldl (init := {}) fun S s => s.items.foldl (init := S) fun S it => match it with
+    | .kraken (.instr i) => match AArch64.instrTlsRef i with
+      | some (_, l) => S.insert l
+      | none => S
+    | _ => S
+
+/-- **The TLS storage** (see the module documentation and docs/ASM-aarch64.md, "Thread-local
+access"), checked at its definitions, whether or not the unit references them, since another
+unit may (an exported definition, which that unit's checker cannot see):
+
+* every TLS section (`SHF_TLS`) is allocated, at its first fragment, labels or none: GNU `ld`
+  links a non-allocated one into the `PT_TLS` with no memory size (black box, 2.42 and 2.46: 16
+  zero bytes of one beside a valid `.tdata` give a `PT_TLS` with `p_filesz > p_memsz`);
+* every TLS object this program defines (a `tlsObject` symbol with an `atLabel` definition), at
+  its first label, is within its section's contents and one merge entry (`tlsExtentIssue`);
+* a zero-size TLS object that is referenced or not local needs a nonempty TLS segment: when the
+  unit's TLS sections are all empty, GNU `ld` emits no `PT_TLS`, so there is no module block for
+  its address (black box: a descriptor for a lone zero-size `tv` returned `0x1`);
+* no global or weak definition of `_TLS_MODULE_BASE_`, which GNU `ld` defines itself, at the
+  TLS segment's start: it replaces a weak one even when linking that object alone (an access
+  then reads the segment's first bytes), and a strong one is a multiple definition (black box,
+  2.45.1 and 2.46). It is the only TLS name `ld` reserves on AArch64; the linker script's
+  `__tdata_start` is `PROVIDE_HIDDEN`, which a definition of the program overrides. -/
 def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
-  let tls : Std.HashSet Kraken.Label := p.symbols.foldl (init := {}) fun S y =>
-    if y.type == .tlsObject && (y.definition matches some (.atLabel _ _)) then S.insert y.name
-    else S
-  if tls.isEmpty then [] else
-  (p.sections.zipIdx.foldl (init := (({} : Std.HashSet Kraken.Label), ([] : List Error)))
+  let tlsSec := p.sections.zipIdx.filter (·.1.name.flags.tls)
+  let secErrs := (tlsSec.foldl (init := (({} : Std.HashSet String), ([] : List Error)))
+    fun (seen, es) (s, si) =>
+      if seen.contains s.name.name then (seen, es) else
+      (seen.insert s.name.name, if s.name.flags.alloc then es else
+        es ++ [.program ⟨.section si, .arch s!"the TLS section {s.name.name} is not allocated: \
+          GNU ld links it into the PT_TLS with no memory size, which corrupts the segment for the \
+          other TLS objects (p_filesz > p_memsz)"⟩])).2
+  let baseErrs := p.symbols.zipIdx.filterMap fun (y, k) =>
+    if y.name == "_TLS_MODULE_BASE_" && y.binding != .local && y.definition.isSome then
+      some (.program ⟨.symbol k, .arch "a global or weak definition of _TLS_MODULE_BASE_, which \
+        GNU ld defines itself at the TLS segment's start (it replaces a weak definition, and a \
+        strong one is a multiple definition): use another name"⟩)
+    else none
+  let tls : Std.HashMap Kraken.Label Symbol := p.symbols.foldl (init := {}) fun S y =>
+    if y.type == .tlsObject && (y.definition matches some (.atLabel _ _)) && !S.contains y.name
+    then S.insert y.name y else S
+  if tls.isEmpty then secErrs ++ baseErrs else
+  let tlsBytes := (tlsSec.map fun (s, _) => s.name.name).eraseDups.foldl (init := 0)
+    fun n ls => n + L.sizes.getD ls 0
+  let refs := if tlsBytes == 0 then tlsRefNames p else {}
+  let objErrs := (p.sections.zipIdx.foldl (init := (({} : Std.HashSet Kraken.Label), ([] : List Error)))
     fun acc (s, si) => s.items.zipIdx.foldl (init := acc) fun (seen, es) (it, ii) =>
       match it with
       | .kraken (.label l) =>
-        if !tls.contains l || seen.contains l then (seen, es) else
-        let pos := Pos.item si ii
-        let w := if !s.name.flags.alloc then
-            some s!"the TLS object {repr l} is in the non-allocated section {s.name.name}, which \
-              is not loaded (GNU ld links it into a PT_TLS of no memory size)"
-          else tlsExtentIssue p N L l
-        (seen.insert l, es ++ (w.map fun m => Error.program ⟨pos, .arch m⟩).toList)
+        match tls[l]? with
+        | none => (seen, es)
+        | some y =>
+          if seen.contains l || !s.name.flags.alloc then (seen.insert l, es) else
+          let pos := Pos.item si ii
+          let w := (tlsExtentIssue p N L l).orElse fun _ =>
+            if tlsBytes == 0 && (y.binding != .local || refs.contains l) then
+              some s!"the TLS object {repr l} is referenced or exported, but this unit's TLS \
+                sections are empty: GNU ld then emits no PT_TLS, so there is no module block for \
+                its address (give the unit's TLS storage at least one byte)"
+            else none
+          (seen.insert l, es ++ (w.map fun m => Error.program ⟨pos, .arch m⟩).toList)
       | _ => (seen, es)).2
+  secErrs ++ baseErrs ++ objErrs
 
 /-- Why an initial-exec access to `l` is refused when the unit shows its `TPREL` at least
 `2 ^ 32` (`tprelBound`, a lower bound): in an executable GNU `ld` rewrites the GOT load to
@@ -1649,8 +1709,8 @@ def tprelNote (p : Program) : List String :=
   if rs.isEmpty then [] else
   s!"note: {rs.length} local-exec TLS reference(s), not checked for range: TPREL(S + A) must be \
     in [0, 2^24), which depends on the whole link (GNU ld refuses an offset out of range); the \
-    lower bounds the unit shows, 16 + the symbol's offset in its section + A, are exact only \
-    when the TLS segment's alignment is at most 16:" ::
+    lower bounds the unit shows, max(16, the section's alignment) + the symbol's offset in \
+    its section + A, are exact only when its section starts the TLS segment:" ::
   rs.map fun r =>
     let target := s!"{repr r.sym}{AArch64.addendText r.addend}"
     let what := match r.bound with
