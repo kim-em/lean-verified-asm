@@ -106,6 +106,27 @@ static TLS (the core's static view, `LinkCore.tpoff`): `M.tprel l = some o` is s
 eligibility. -/
 def tprel (l : Kraken.Label) : Option Int64 := M.tpoff l
 
+/-- Static-TLS eligibility is the selected definition's: `l` has a static offset exactly when
+the definition every reference binds to has one, so it follows the binding under
+interposition. -/
+theorem tprel_of_sel {l : Kraken.Label} {d : Def} (hs : M.sel l = some d) {o : Int64}
+    (ho : d.tpoff = some o) : M.tprel l = some o := by
+  simp [tprel, LinkCore.tpoff, hs, HasTls.tls, ho]
+
+/-- A direct thread-local name's static offset is the unit's own definition's. -/
+theorem tprel_local {M : LinkModel} (h : M.Wf) {l : Kraken.Label} (hl : M.pre l = false) :
+    M.tprel l = (M.localDef l).bind (·.tpoff) := by
+  simp only [tprel, LinkCore.tpoff, h.sel_local l hl]
+  rfl
+
+/-- **The static view of a thread's TLS**: for a statically eligible definition (`tprel l =
+some o`), the symbol's address in a thread whose TLS state is well formed is the thread pointer
+plus `o` (`ThreadTls.Wf`). -/
+theorem tlsAddr_of_tprel {M : LinkModel} {th : ThreadTls} (hth : th.Wf M.toLinkCore)
+    {l : Kraken.Label} {o : Int64} (ho : M.tprel l = some o) :
+    M.tlsAddr th l = some (th.tp + o) :=
+  hth.static l o ho
+
 /-- The values of relocation modifiers: Kraken's AArch64 `SymbolResolver`. `:got:` and
 `:got_lo12:` reach the GOT slot, `:gottprel:` and `:gottprel_lo12:` the slot holding the
 symbol's `TPREL`, `:tlsdesc:` and `:tlsdesc_lo12:` its descriptor, and `:tprel_hi12:` and
