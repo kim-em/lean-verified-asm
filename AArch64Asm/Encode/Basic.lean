@@ -12,8 +12,9 @@ public import VerifiedAsm.Encode
 # AArch64 encoder basics
 
 The hardware numbers of Kraken's registers, the values of instruction fields (constants or
-symbol references), the AArch64 relocation kinds of milestones 15 and 16 with their `RelocInfo`
-(AAELF64: the formula, the patched field, its range and scaling), and encoding errors.
+symbol references), the AArch64 relocation kinds of milestones 15, 16 and 20 with their
+`RelocInfo` (AAELF64: the formula, the patched field, its range and scaling), and encoding
+errors.
 
 A field's value comes from a Kraken `ConstExpr`. `Value.ofConstExpr` accepts exactly a
 constant (folded with Kraken's 64-bit arithmetic) or `sym + k` (`sym - k`, `k + sym`), with
@@ -25,8 +26,15 @@ load or store's unsigned offset, `:pg_hi21:` in `adrp`), never inside an express
 two GOT forms (milestone 16), each of a bare symbol: `:got:s` (`pg_hi21 (sym got s)`) as an
 `adrp` target, and `:got_lo12:s` (`lo12 (sym got s)`) as the unsigned offset of a 64-bit `ldr`.
 Their relocation's addend is 0, as AAELF64's `GDAT(S + A)` needs for a slot of `S` itself (and
-Kraken's printer writes only these two forms as `:got:`/`:got_lo12:`). Every other use of a
-modifier is `unsupportedExpr`.
+Kraken's printer writes only these two forms as `:got:`/`:got_lo12:`). So are the TLS forms
+(milestone 20): `:gottprel:s` and `:tlsdesc:s` as an `adrp` target, `:gottprel_lo12:s` and
+`:tlsdesc_lo12:s` as the unsigned offset of a 64-bit `ldr`, and in `add` without `lsl #12`
+`:tlsdesc_lo12:s` (`lo12 (sym tlsdesc s)`), each of a bare symbol, with addend 0 (AAELF64's
+`GTPREL(S)` and `GTLSDESC(S)` take none); and the local-exec ones, `:tprel_lo12_nc:(s + k)` in
+`add` without `lsl #12` and `:tprel_hi12:(s + k)` in `add` with it (`lo12`, `hi12` of
+`sym tprel s + k`, `tprelOf`), whose addend is `k`, since `TPREL(S + A)` is `TPREL(S) + A`. A
+`blr` marked `.tlsdesccall s` is the `blr` word with a `TLSDESC_CALL` marker against `s`. Every
+other use of a modifier is `unsupportedExpr`.
 -/
 
 @[expose] public section
@@ -104,11 +112,14 @@ def lin : ConstExpr → Option (Int × List (Kraken.Label × Int))
 
 /-! ## Relocation kinds -/
 
-/-- The AArch64 relocation kinds of milestones 15 and 16, named after the ELF relocation types
-they become (AAELF64, "Relocation codes"). `S` is the symbol's value, `A` the addend, `P` the
-address of the patched instruction or data word, `Page(x)` is `x` with its low 12 bits clear,
-and `G(GDAT(S + A))` the address of the GOT slot holding `S + A` (the GOT kinds' `S`, through
-`RelocInfo.viaGot`; their addend is always 0).
+/-- The AArch64 relocation kinds of milestones 15, 16 and 20, named after the ELF relocation
+types they become (AAELF64, "Relocation codes"). `S` is the symbol's value, `A` the addend, `P`
+the address of the patched instruction or data word, `Page(x)` is `x` with its low 12 bits
+clear, and `G(GDAT(S + A))` the address of the GOT slot holding `S + A` (the GOT kinds' `S`,
+through `RelocInfo.targetClass`; their addend is always 0). The TLS kinds' `S` is likewise their
+class's entry (`RelocKind.targetClass`): `TPREL(S)`, the symbol's offset from the thread pointer
+(`TPREL(S + A)` is `TPREL(S) + A`); `G(GTPREL(S))`, the GOT slot holding it; and
+`G(GTLSDESC(S))`, the symbol's TLS descriptor, a pair of GOT slots (both with addend 0).
 The instruction kinds patch a 4-byte word; the bit fields are the instructions' own. As in
 AAELF64 and the static linker, the value is computed in 64-bit arithmetic (`RelocKind.value`
 reads it as a signed 64-bit number) before the field's range is checked. The ranges are
@@ -157,6 +168,30 @@ inductive RelocKind where
   `G(GDAT(S + A))`, as `imm12`; the slot must be 8-aligned (bits 2 to 0 zero), as
   `LDST64_ABS_LO12_NC`'s. -/
   | ld64GotLo12Nc
+  /-- `R_AARCH64_TLSLE_ADD_TPREL_HI12` (`add Xd, Xn, #:tprel_hi12:s, lsl #12`): bits 23 to 12 of
+  `TPREL(S + A)`, as `imm12`, in `[0, 2^24)`. -/
+  | tlsleAddTprelHi12
+  /-- `R_AARCH64_TLSLE_ADD_TPREL_LO12_NC` (`add Xd, Xn, #:tprel_lo12_nc:s`): bits 11 to 0 of
+  `TPREL(S + A)`, as `imm12`; no check. -/
+  | tlsleAddTprelLo12Nc
+  /-- `R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21` (`adrp Xd, :gottprel:s`):
+  `Page(G(GTPREL(S))) - Page(P)` in `[-2^32, 2^32)`, as `ADR_PREL_PG_HI21`'s. -/
+  | tlsieAdrGottprelPage21
+  /-- `R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC` (`ldr Xt, [Xn, #:gottprel_lo12:s]`): bits 11 to 3
+  of `G(GTPREL(S))`, as `imm12`; the slot must be 8-aligned. -/
+  | tlsieLd64GottprelLo12Nc
+  /-- `R_AARCH64_TLSDESC_ADR_PAGE21` (`adrp Xd, :tlsdesc:s`): `Page(G(GTLSDESC(S))) - Page(P)` in
+  `[-2^32, 2^32)`, as `ADR_PREL_PG_HI21`'s. -/
+  | tlsdescAdrPage21
+  /-- `R_AARCH64_TLSDESC_LD64_LO12` (`ldr Xt, [Xn, #:tlsdesc_lo12:s]`): bits 11 to 3 of
+  `G(GTLSDESC(S))`, as `imm12`; the descriptor must be 8-aligned. -/
+  | tlsdescLd64Lo12
+  /-- `R_AARCH64_TLSDESC_ADD_LO12` (`add Xd, Xn, #:tlsdesc_lo12:s`): bits 11 to 0 of
+  `G(GTLSDESC(S))`, as `imm12`; no check. -/
+  | tlsdescAddLo12
+  /-- `R_AARCH64_TLSDESC_CALL` (`.tlsdesccall s` before `blr Xn`): a marker for the linker's TLS
+  relaxations, with no value: the word is unchanged. It still needs `s`'s descriptor. -/
+  | tlsdescCall
   deriving DecidableEq, Repr, Inhabited
 
 /-- The ELF relocation type name, as `readelf -r` prints it. -/
@@ -172,6 +207,14 @@ def RelocKind.elfName : RelocKind → String
   | .abs64 => "R_AARCH64_ABS64" | .abs32 => "R_AARCH64_ABS32"
   | .prel32 => "R_AARCH64_PREL32" | .prel64 => "R_AARCH64_PREL64"
   | .adrGotPage => "R_AARCH64_ADR_GOT_PAGE" | .ld64GotLo12Nc => "R_AARCH64_LD64_GOT_LO12_NC"
+  | .tlsleAddTprelHi12 => "R_AARCH64_TLSLE_ADD_TPREL_HI12"
+  | .tlsleAddTprelLo12Nc => "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC"
+  | .tlsieAdrGottprelPage21 => "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21"
+  | .tlsieLd64GottprelLo12Nc => "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
+  | .tlsdescAdrPage21 => "R_AARCH64_TLSDESC_ADR_PAGE21"
+  | .tlsdescLd64Lo12 => "R_AARCH64_TLSDESC_LD64_LO12"
+  | .tlsdescAddLo12 => "R_AARCH64_TLSDESC_ADD_LO12"
+  | .tlsdescCall => "R_AARCH64_TLSDESC_CALL"
 
 /-- The ELF relocation type (AAELF64). -/
 def RelocKind.elfType : RelocKind → Nat
@@ -180,22 +223,34 @@ def RelocKind.elfType : RelocKind → Nat
   | .ldst8AbsLo12Nc => 278 | .ldst16AbsLo12Nc => 284 | .ldst32AbsLo12Nc => 285
   | .ldst64AbsLo12Nc => 286 | .abs64 => 257 | .abs32 => 258 | .prel32 => 261 | .prel64 => 260
   | .adrGotPage => 311 | .ld64GotLo12Nc => 312
+  | .tlsleAddTprelHi12 => 549 | .tlsleAddTprelLo12Nc => 551
+  | .tlsieAdrGottprelPage21 => 541 | .tlsieLd64GottprelLo12Nc => 542
+  | .tlsdescAdrPage21 => 562 | .tlsdescLd64Lo12 => 563 | .tlsdescAddLo12 => 564
+  | .tlsdescCall => 569
 
 /-- Whether the relocation subtracts the address of the patched field. -/
 def RelocKind.pcrel : RelocKind → Bool
   | .call26 | .jump26 | .condbr19 | .tstbr14 | .adrPrelLo21 | .adrPrelPgHi21 | .prel32
-  | .prel64 | .adrGotPage => true
+  | .prel64 | .adrGotPage | .tlsieAdrGottprelPage21 | .tlsdescAdrPage21 => true
   | _ => false
 
-/-- Whether the relocation is against the symbol's GOT slot (`G(GDAT(S))`). -/
-def RelocKind.viaGot : RelocKind → Bool
-  | .adrGotPage | .ld64GotLo12Nc => true
-  | _ => false
+/-- What the relocation's `S` is (`TargetClass`): the GOT slot (`G(GDAT(S))`) for the GOT kinds,
+`TPREL(S)` for the local-exec kinds, `G(GTPREL(S))` for the initial-exec ones, and
+`G(GTLSDESC(S))` for the descriptor ones (`TLSDESC_CALL` too, which needs the descriptor though
+it writes nothing); the symbol's address for the rest. -/
+def RelocKind.targetClass : RelocKind → VerifiedAsm.Encode.TargetClass
+  | .adrGotPage | .ld64GotLo12Nc => .got
+  | .tlsleAddTprelHi12 | .tlsleAddTprelLo12Nc => .tprel
+  | .tlsieAdrGottprelPage21 | .tlsieLd64GottprelLo12Nc => .gottprel
+  | .tlsdescAdrPage21 | .tlsdescLd64Lo12 | .tlsdescAddLo12 | .tlsdescCall => .tlsdesc
+  | _ => .plain
 
 /-- Whether the relocation takes no addend: AAELF64 defines the GOT kinds with `GDAT(S + A)`,
-the slot of `S + A`, and only for `A = 0`. -/
+the slot of `S + A`, and only for `A = 0`, and the `GTPREL(S)` and `GTLSDESC(S)` kinds only with
+a zero addend (`TLSDESC_CALL`, whose marker GNU `as` writes with none, too). -/
 def RelocKind.addendZero : RelocKind → Bool
-  | .adrGotPage | .ld64GotLo12Nc => true
+  | .adrGotPage | .ld64GotLo12Nc | .tlsieAdrGottprelPage21 | .tlsieLd64GottprelLo12Nc
+  | .tlsdescAdrPage21 | .tlsdescLd64Lo12 | .tlsdescAddLo12 | .tlsdescCall => true
   | _ => false
 
 /-- The width of the patched field, in bytes. -/
@@ -211,7 +266,8 @@ arithmetic: the result is read as a signed 64-bit number (so `S + A - P` wraps a
 does; `Page` commutes with the wraparound, since `2^64` is a multiple of the page size). -/
 def RelocKind.value (k : RelocKind) (target place : Int) : Int :=
   Int.bmod (match k with
-    | .adrPrelPgHi21 | .adrGotPage => page target - page place
+    | .adrPrelPgHi21 | .adrGotPage | .tlsieAdrGottprelPage21 | .tlsdescAdrPage21 =>
+      page target - page place
     | k => if k.pcrel then target - place else target) (2 ^ 64)
 
 /-- Pack a 32-bit `ABS32` value, checked against AAELF64's `[-2^31, 2^32)` (signed or
@@ -222,7 +278,9 @@ def packWord32 (w : List UInt8) (v : Int) : Except String (List UInt8) := do
 
 /-- Patch the field of `k` in `w` with the relocation's value `v`. `adr`'s and `adrp`'s
 `immlo` (bits 30 and 29) holds the low two bits of the (page-scaled) value, `immhi` (bits 23
-to 5) the rest. -/
+to 5) the rest. `TLSLE_ADD_TPREL_HI12` writes bits 23 to 12 of a value in `[0, 2^24)` (the
+quotient by `2^12` of its value less its low bits, unsigned in 12 bits), and `TLSDESC_CALL`
+writes nothing. -/
 def RelocKind.apply (k : RelocKind) (v : Int) (w : List UInt8) : Except String (List UInt8) :=
   match k with
   | .call26 | .jump26 => packField w v 2 0 26 .signed
@@ -231,16 +289,20 @@ def RelocKind.apply (k : RelocKind) (v : Int) (w : List UInt8) : Except String (
   | .adrPrelLo21 => do
     let w ← packField w v 0 29 2 .truncate
     packField w (v - v % 4) 2 5 19 .signed
-  | .adrPrelPgHi21 | .adrGotPage => do
+  | .adrPrelPgHi21 | .adrGotPage | .tlsieAdrGottprelPage21 | .tlsdescAdrPage21 => do
     let w ← packField w v 12 29 2 .truncate
     packField w (v - v % 2 ^ 14) 14 5 19 .signed
-  | .addAbsLo12Nc | .ldst8AbsLo12Nc => packField w (v % 4096) 0 10 12 .truncate
+  | .addAbsLo12Nc | .ldst8AbsLo12Nc | .tlsleAddTprelLo12Nc | .tlsdescAddLo12 =>
+    packField w (v % 4096) 0 10 12 .truncate
+  | .tlsleAddTprelHi12 => packField w (v - v % 4096) 12 10 12 .unsigned
   | .ldst16AbsLo12Nc => packField w (v % 4096) 1 10 12 .truncate
   | .ldst32AbsLo12Nc => packField w (v % 4096) 2 10 12 .truncate
-  | .ldst64AbsLo12Nc | .ld64GotLo12Nc => packField w (v % 4096) 3 10 12 .truncate
+  | .ldst64AbsLo12Nc | .ld64GotLo12Nc | .tlsieLd64GottprelLo12Nc | .tlsdescLd64Lo12 =>
+    packField w (v % 4096) 3 10 12 .truncate
   | .abs64 | .prel64 => packField w v 0 0 64 .truncate
   | .abs32 => packWord32 w v
   | .prel32 => packField w v 0 0 32 .signed
+  | .tlsdescCall => .ok w
 
 instance : RelocInfo RelocKind where
   elfName := RelocKind.elfName
@@ -248,9 +310,27 @@ instance : RelocInfo RelocKind where
   pcrel := RelocKind.pcrel
   bytes := RelocKind.bytes
   value := RelocKind.value
-  viaGot := RelocKind.viaGot
+  targetClass := RelocKind.targetClass
   addendZero := RelocKind.addendZero
   apply := RelocKind.apply
+
+/-- The `adrp` kind of a modifier's page (`pg_hi21 (sym m s)`): `:got:s` (`ADR_GOT_PAGE`),
+`:gottprel:s` (`TLSIE_ADR_GOTTPREL_PAGE21`) and `:tlsdesc:s` (`TLSDESC_ADR_PAGE21`); `TPREL`
+has no page. -/
+def RelocKind.modPage : SymModifier → Option RelocKind
+  | .got => some .adrGotPage
+  | .gottprel => some .tlsieAdrGottprelPage21
+  | .tlsdesc => some .tlsdescAdrPage21
+  | .tprel => none
+
+/-- The kind of a modifier's low 12 bits as a 64-bit `ldr`'s offset (`lo12 (sym m s)`):
+`:got_lo12:s` (`LD64_GOT_LO12_NC`), `:gottprel_lo12:s` (`TLSIE_LD64_GOTTPREL_LO12_NC`) and
+`:tlsdesc_lo12:s` (`TLSDESC_LD64_LO12`); `:tprel_lo12_nc:` is an `add`'s only. -/
+def RelocKind.modLd64 : SymModifier → Option RelocKind
+  | .got => some .ld64GotLo12Nc
+  | .gottprel => some .tlsieLd64GottprelLo12Nc
+  | .tlsdesc => some .tlsdescLd64Lo12
+  | .tprel => none
 
 /-- The `:lo12:` kind of a load or store of `2 ^ size` bytes. -/
 def RelocKind.ldstLo12 : Nat → RelocKind
@@ -266,7 +346,7 @@ milestone 15's instruction set (GNU `as` may well accept them); every other erro
 with no A64 encoding, or one GNU `as` would silently assemble as another instruction (see
 `EncodeError.isUnsupported` and `docs/ASM-aarch64.md`). -/
 inductive EncodeError where
-  /-- Outside the supported set: literal loads, `.tlsdesccall`. -/
+  /-- Outside the supported set: literal loads. -/
   | unsupported (what : String)
   /-- A constant expression no field of this instruction takes: a label difference, the
   instruction's position, a relocation modifier, an operator where the field takes none, a
@@ -356,6 +436,31 @@ def symOf (outer e : ConstExpr) : Except EncodeError (Kraken.Label × Int) :=
   match Value.ofConstExpr e with
   | .ok (.sym s a) => .ok (s, a)
   | .ok (.const _) | .error _ => .error (.unsupportedExpr outer)
+
+/-- The linear form of a local-exec operand: a constant and its occurrences of `TPREL` of a
+label (`sym tprel l`), each with its sign, as `lin` (which refuses every modifier) gives
+labels; `none` for anything else, a plain label included. -/
+def linTprel : ConstExpr → Option (Int × List (Kraken.Label × Int))
+  | .int64 i => some (i.toInt, [])
+  | .sym .tprel l => some (0, [(l, 1)])
+  | .add a b => do
+    let (k, s) ← linTprel a
+    let (k', s') ← linTprel b
+    return (k + k', s ++ s')
+  | .sub a b => do
+    let (k, s) ← linTprel a
+    let (k', s') ← linTprel b
+    return (k - k', s ++ s'.map fun (l, c) => (l, -c))
+  | _ => none
+
+/-- The symbol and addend of a local-exec operator's operand (`:tprel_hi12:`,
+`:tprel_lo12_nc:`): `TPREL(s) + k` (`sym tprel s + k`, `sym tprel s - k`, `k + sym tprel s`),
+`TPREL(s)` occurring once and added, the constant folded in 64-bit arithmetic as
+`Value.ofConstExpr` folds it, since `TPREL(S + A)` is `TPREL(S) + A`. Anything else is refused. -/
+def tprelOf (outer e : ConstExpr) : Except EncodeError (Kraken.Label × Int) :=
+  match linTprel e with
+  | some (k, [(l, 1)]) => .ok (l, Int.bmod k (2 ^ 64))
+  | _ => .error (.unsupportedExpr outer)
 
 /-- A PC-relative target (branches, `adr`, `adrp`): a literal `.int64 k` is the displacement
 `k`, which is how both Kraken (`ConstExpr.evalBranchTarget`) and GNU `as` read it; `sym + k` is

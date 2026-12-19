@@ -28,7 +28,7 @@ emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
   evidence) or not. `ABS32` only under `nonPic` and for a name that is not remote; the other
   `direct` kinds (`ADR_PREL_PG_HI21`, the `:lo12:` kinds, `PREL32`/`PREL64`, and the local-only
   branch kinds) only for a name that is not remote; the GOT kinds, `ABS64`, `CALL26` and
-  `JUMP26` always;
+  `JUMP26` always; the TLS kinds never yet (the link model's TLS tables are step 20.8's);
 * `Program.relocErrors`: every other fixup must be `kindOk` for its symbol (`RelocIssue.kind`),
   and an instruction that the encoder cannot encode, or a data word outside the modelled shapes
   (`AArch64.wordUnmodelled`: `.2byte g`, `.4byte .`), is reported (`RelocIssue.unencoded`),
@@ -50,22 +50,21 @@ the program as linked is therefore made on a checked program,
 `CheckedProgram.fixups_allowed`.
 
 **Range** (`Program.relocs_ok`; for a checked program, `AArch64Asm.CheckedProgram.relocs_ok`, the
-statement on a checked program; like `fixups_allowed` it is about `itemFixups`, not
-`.eh_frame`'s relocations): if `relocErrors` finds nothing, then under the small model
-(`LinkModel.SmallModel`, `AArch64Asm.Link.Range`), with a link model that agrees with the symbol
-table on which names are indirect, every fixup of every item that `as` does not resolve has a kind
-the code model allows for its name and resolves to the linker's value (in 64-bit arithmetic), which
-its field takes and holds (`Fixup.value_ok`), for the place and branch targets the caller supplies:
-arithmetic relative to the model, only as good as those inputs, and not a guarantee about the
-linked image's values. Its hypotheses, beyond the model's, are the per-fixup premises of
-`Fixup.value_ok` (the lookup succeeds; for a GOT kind, addend 0, which `Program.relocs_ok`
-derives from `itemFixups_got_addend`; the kind's range `RelocKind.InRange` of the target with its
-addend; and the scaled `:lo12:` alignment, which `AArch64Asm.CheckedProgram.relocs_ok` discharges
-for the program's own labels and common symbols given their placement), and the decidable link
-facts at the fixup, `LinkModel.Faithful`: the winning definition's mergeability
-(`Link.ImageFacts`) and the opt-ins' contracts. There is no other addend premise: the checker's
-addend policy (which addends it accepts for which names) is the checker's, not a premise of
-`Program.relocs_ok`.
+statement on a checked program; like `fixups_allowed` it is about `itemFixups`, not `.eh_frame`'s
+relocations): if `relocErrors` finds nothing, then under the small model (`LinkModel.SmallModel`,
+`AArch64Asm.Link.Range`), with a link model that agrees with the symbol table on which names are
+indirect, every fixup of every item that `as` does not resolve has a kind the code model allows for
+its name and resolves to the linker's value (in 64-bit arithmetic), which its field takes and holds
+(`Fixup.value_ok`), for the place and branch targets the caller supplies: arithmetic relative to the
+model, only as good as those inputs, and not a guarantee about the linked image's values. Its
+hypotheses, beyond the model's, are the per-fixup premises of `Fixup.value_ok` (the lookup succeeds;
+for a kind that takes no addend, addend 0, which `Program.relocs_ok` derives from
+`itemFixups_addendZero`; the kind's range `RelocKind.InRange` of the target with its addend; and the
+scaled `:lo12:` alignment, which `AArch64Asm.CheckedProgram.relocs_ok` discharges for the program's
+own labels and common symbols given their placement), and the decidable link facts at the fixup,
+`LinkModel.Faithful`: the winning definition's mergeability (`Link.ImageFacts`) and the opt-ins'
+contracts. There is no other addend premise: the checker's addend policy (which addends it accepts
+for which names) is the checker's, not a premise of `Program.relocs_ok`.
 
 * **copy relocations** (`Faithful.copy`): under `nonPic` with `--assume-copy-relocs`, a copyable
   name the program forces a copy of (`SymInfo.copyForced`, by any of its references: a read-only
@@ -106,8 +105,10 @@ where it goes, or a PLT entry, but not where the entry goes), and the AArch64 li
 (`tests/aarch64/link-oracle.sh`) runs linked code-model samples, compares each result with C's and
 inspects selected ELF fields. Neither builds a `LinkModel` or compares one with a linked image.
 
-The GOT kinds' addend is 0 (`Encode.encode_got_addend`, `itemFixups_got_addend`: the encoder
-emits them only for a bare `:got:s` and `:got_lo12:s`), so their target is the slot itself,
+The addend of a kind that takes none (`RelocKind.addendZero`: the GOT kinds, and the TLS kinds
+but the local-exec ones) is 0 (`Encode.encode_addendZero`, `itemFixups_addendZero`: the encoder
+emits them only for a bare `:got:s`, `:got_lo12:s`, `:gottprel:s`, `:gottprel_lo12:s`,
+`:tlsdesc:s`, `:tlsdesc_lo12:s` and `.tlsdesccall s`), so a GOT kind's target is the slot itself,
 `G(GDAT(S))`, and `LD64_GOT_LO12_NC`'s alignment follows from `SmallModel.gotAlign`.
 -/
 
@@ -314,20 +315,30 @@ namespace Encode
 
 open VerifiedAsm.Encode (Fragment)
 
-/-! ### The encoder's GOT fixups have addend 0 -/
+/-! ### The encoder's fixups that take no addend have addend 0 -/
 
-/-- Every fixup of the fragment against a GOT slot has addend 0. -/
-def GotAddendZero (f : Fragment RelocKind) : Prop :=
-  ∀ x ∈ f.fixups, x.kind.viaGot = true → x.addend = 0
+/-- Every fixup of the fragment of a kind that takes no addend (`RelocKind.addendZero`) has
+addend 0. -/
+def AddendZero (f : Fragment RelocKind) : Prop :=
+  ∀ x ∈ f.fixups, x.kind.addendZero = true → x.addend = 0
 
-theorem ldstLo12_viaGot (n : Nat) : (RelocKind.ldstLo12 n).viaGot = false := by
+theorem ldstLo12_addendZero (n : Nat) : (RelocKind.ldstLo12 n).addendZero = false := by
   unfold RelocKind.ldstLo12; split <;> rfl
 
-/-- Close `GotAddendZero f` from `h : e = .ok f`, `e` an unfolded encoder `do` block whose
+/-- A modifier's page and 64-bit load kinds (`RelocKind.modPage`, `modLd64`) take no addend. -/
+theorem modPage_addendZero {m : SymModifier} {k : RelocKind} (h : RelocKind.modPage m = some k) :
+    k.addendZero = true := by
+  cases m <;> simp [RelocKind.modPage] at h <;> subst h <;> rfl
+
+theorem modLd64_addendZero {m : SymModifier} {k : RelocKind} (h : RelocKind.modLd64 m = some k) :
+    k.addendZero = true := by
+  cases m <;> simp [RelocKind.modLd64] at h <;> subst h <;> rfl
+
+/-- Close `AddendZero f` from `h : e = .ok f`, `e` an unfolded encoder `do` block whose
 fragments are `word`s and `wordFix`es. -/
-syntax "got_tac " ident : tactic
+syntax "addend_tac " ident : tactic
 macro_rules
-  | `(tactic| got_tac $h) => `(tactic| (
+  | `(tactic| addend_tac $h) => `(tactic| (
       simp only [bind, Except.bind, pure, Except.pure] at $h:ident
       repeat' split at $h:ident
       all_goals first
@@ -336,68 +347,102 @@ macro_rules
            simp only [wordFix, word, List.mem_cons, List.not_mem_nil, or_false] at hx <;>
              subst hx <;> first
                | rfl
-               | (simp [ldstLo12_viaGot] at hg; done)
-               | (simp [RelocKind.viaGot] at hg; done))
-        | simp_all [GotAddendZero, wordFix, word, RelocKind.viaGot, ldstLo12_viaGot]))
+               | (simp [ldstLo12_addendZero] at hg; done)
+               | (simp [RelocKind.addendZero] at hg; done))
+        | simp_all [AddendZero, wordFix, word, RelocKind.addendZero, ldstLo12_addendZero]))
 
-theorem single_gotAddendZero {s a wb f} (h : single s a wb = .ok f) :
-    GotAddendZero f := by
-  unfold single at h; got_tac h
+/-- `addLo12`'s kinds: `TLSDESC_ADD_LO12` with addend 0, or a kind that takes an addend. -/
+theorem addLo12_addendZero {o e : ConstExpr} {k : RelocKind} {l : Kraken.Label} {a : Int}
+    (h : addLo12 o e = .ok (k, l, a)) : k.addendZero = true → a = 0 := by
+  unfold addLo12 at h
+  split at h
+  · cases h; intro; rfl
+  · split at h
+    · cases h; intro hk; cases hk
+    · simp only [bind, Except.bind] at h
+      split at h
+      · cases h
+      · cases h; intro hk; cases hk
 
-theorem unscaled_gotAddendZero {s a f} (h : unscaled s a = .ok f) :
-    GotAddendZero f := by
-  unfold unscaled at h; got_tac h
+theorem single_addendZero {s a wb f} (h : single s a wb = .ok f) :
+    AddendZero f := by
+  unfold single at h; addend_tac h
 
-theorem pair_gotAddendZero {mn opc l scale rt rt2 r1 r2 a f} (h : pair mn opc l scale rt rt2 r1 r2 a = .ok f) :
-    GotAddendZero f := by
-  unfold pair at h; got_tac h
+theorem unscaled_addendZero {s a f} (h : unscaled s a = .ok f) :
+    AddendZero f := by
+  unfold unscaled at h; addend_tac h
 
-theorem adrp_gotAddendZero {rd t f} (h : adrp rd t = .ok f) :
-    GotAddendZero f := by
-  unfold adrp at h; got_tac h
+theorem pair_addendZero {mn opc l scale rt rt2 r1 r2 a f} (h : pair mn opc l scale rt rt2 r1 r2 a = .ok f) :
+    AddendZero f := by
+  unfold pair at h; addend_tac h
 
-theorem adr_gotAddendZero {rd t f} (h : adr rd t = .ok f) :
-    GotAddendZero f := by
-  unfold adr at h; got_tac h
+theorem adrp_addendZero {rd t f} (h : adrp rd t = .ok f) :
+    AddendZero f := by
+  unfold adrp at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (injection h with hh; subst hh; intro x hx hg
+       simp only [wordFix, word, List.mem_cons, List.not_mem_nil, or_false] at hx <;>
+         subst hx <;> first
+           | rfl
+           | (simp [RelocKind.addendZero] at hg; done))
+    | simp_all [AddendZero, wordFix, word, RelocKind.addendZero]
 
-theorem addSubImm_gotAddendZero {mn w op s rd rn i lo f} (h : addSubImm mn w op s rd rn i lo = .ok f) :
-    GotAddendZero f := by
-  unfold addSubImm at h; got_tac h
+theorem adr_addendZero {rd t f} (h : adr rd t = .ok f) :
+    AddendZero f := by
+  unfold adr at h; addend_tac h
 
-theorem addSubExt_gotAddendZero {mn w op s rd rn e f} (h : addSubExt mn w op s rd rn e = .ok f) :
-    GotAddendZero f := by
-  unfold addSubExt at h; got_tac h
+theorem addSubImm_addendZero {mn w op s rd rn i lo f} (h : addSubImm mn w op s rd rn i lo = .ok f) :
+    AddendZero f := by
+  unfold addSubImm at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (injection h with hh; subst hh; intro x hx hg
+       simp only [wordFix, word, List.mem_cons, List.not_mem_nil, or_false] at hx <;>
+         subst hx <;> first
+           | rfl
+           | (simp [RelocKind.addendZero] at hg; done)
+           | exact addLo12_addendZero ‹_› hg)
+    | simp_all [AddendZero, wordFix, word, RelocKind.addendZero]
 
-theorem addSubShift_gotAddendZero {mn w op s rd rn r f} (h : addSubShift mn w op s rd rn r = .ok f) :
-    GotAddendZero f := by
-  unfold addSubShift at h; got_tac h
+theorem addSubExt_addendZero {mn w op s rd rn e f} (h : addSubExt mn w op s rd rn e = .ok f) :
+    AddendZero f := by
+  unfold addSubExt at h; addend_tac h
 
-theorem logicalImm_gotAddendZero {mn w opc rd rn imm f} (h : logicalImm mn w opc rd rn imm = .ok f) :
-    GotAddendZero f := by
-  unfold logicalImm at h; got_tac h
+theorem addSubShift_addendZero {mn w op s rd rn r f} (h : addSubShift mn w op s rd rn r = .ok f) :
+    AddendZero f := by
+  unfold addSubShift at h; addend_tac h
 
-theorem logicalShift_gotAddendZero {mn w opc n rd rn r f} (h : logicalShift mn w opc n rd rn r = .ok f) :
-    GotAddendZero f := by
-  unfold logicalShift at h; got_tac h
+theorem logicalImm_addendZero {mn w opc rd rn imm f} (h : logicalImm mn w opc rd rn imm = .ok f) :
+    AddendZero f := by
+  unfold logicalImm at h; addend_tac h
 
-theorem moveWide_gotAddendZero {mn w opc rd imm sh f} (h : moveWide mn w opc rd imm sh = .ok f) :
-    GotAddendZero f := by
-  unfold moveWide at h; got_tac h
+theorem logicalShift_addendZero {mn w opc n rd rn r f} (h : logicalShift mn w opc n rd rn r = .ok f) :
+    AddendZero f := by
+  unfold logicalShift at h; addend_tac h
 
-theorem bitfield_gotAddendZero {mn w opc rd rn immr imms f} (h : bitfield mn w opc rd rn immr imms = .ok f) :
-    GotAddendZero f := by
-  unfold bitfield at h; got_tac h
+theorem moveWide_addendZero {mn w opc rd imm sh f} (h : moveWide mn w opc rd imm sh = .ok f) :
+    AddendZero f := by
+  unfold moveWide at h; addend_tac h
 
-theorem extract_gotAddendZero {w rd rn rm lsb f} (h : extract w rd rn rm lsb = .ok f) :
-    GotAddendZero f := by
-  unfold extract at h; got_tac h
+theorem bitfield_addendZero {mn w opc rd rn immr imms f} (h : bitfield mn w opc rd rn immr imms = .ok f) :
+    AddendZero f := by
+  unfold bitfield at h; addend_tac h
 
-theorem condCompare_gotAddendZero {mn w op rn r imm nzcv c f} (h : condCompare mn w op rn r imm nzcv c = .ok f) :
-    GotAddendZero f := by
-  unfold condCompare at h; got_tac h
+theorem extract_addendZero {w rd rn rm lsb f} (h : extract w rd rn rm lsb = .ok f) :
+    AddendZero f := by
+  unfold extract at h; addend_tac h
 
-theorem branchRel_gotAddendZero {mn base k lo bits t f} (hk : k.viaGot = false)
-    (h : branchRel mn base k lo bits t = .ok f) : GotAddendZero f := by
+theorem condCompare_addendZero {mn w op rn r imm nzcv c f} (h : condCompare mn w op rn r imm nzcv c = .ok f) :
+    AddendZero f := by
+  unfold condCompare at h; addend_tac h
+
+theorem branchRel_addendZero {mn base k lo bits t f} (hk : k.addendZero = false)
+    (h : branchRel mn base k lo bits t = .ok f) : AddendZero f := by
   unfold branchRel at h
   simp only [bind, Except.bind, pure, Except.pure] at h
   repeat' split at h
@@ -407,57 +452,67 @@ theorem branchRel_gotAddendZero {mn base k lo bits t f} (hk : k.viaGot = false)
        simp only [wordFix, word, List.mem_cons, List.not_mem_nil, or_false] at hx <;>
          subst hx <;> simp_all)
 
-theorem testBranch_gotAddendZero {mn w op rt bit t f} (h : testBranch mn w op rt bit t = .ok f) :
-    GotAddendZero f := by
+theorem testBranch_addendZero {mn w op rt bit t f} (h : testBranch mn w op rt bit t = .ok f) :
+    AddendZero f := by
   unfold testBranch at h
   simp only [bind, Except.bind] at h
   split at h
   · cases h
-  · exact branchRel_gotAddendZero rfl h
+  · exact branchRel_addendZero rfl h
 
 set_option maxHeartbeats 20000000 in
-/-- **The encoder's GOT fixups have addend 0**: it emits `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`
-only for a bare `:got:s` and `:got_lo12:s` (`adrp`, `single`), as AAELF64 defines them. (The
+/-- **The encoder's fixups that take no addend have addend 0**: it emits `ADR_GOT_PAGE`,
+`LD64_GOT_LO12_NC` and the initial-exec and descriptor kinds only for a bare symbol (`:got:s`,
+`:got_lo12:s`, `:gottprel:s`, `:gottprel_lo12:s`, `:tlsdesc:s`, `:tlsdesc_lo12:s`,
+`.tlsdesccall s`: `adrp`, `single`, `addSubImm`, `BLR_tlsdesc`), as AAELF64 defines them. (The
 `split` over every operation is slow, hence the heartbeats.) -/
-theorem encode_got_addend {i : Instr} {frag : Fragment RelocKind} (h : encode i = .ok frag) :
-    ∀ x ∈ frag.fixups, x.kind.viaGot = true → x.addend = 0 := by
-  show GotAddendZero frag
+theorem encode_addendZero {i : Instr} {frag : Fragment RelocKind} (h : encode i = .ok frag) :
+    ∀ x ∈ frag.fixups, x.kind.addendZero = true → x.addend = 0 := by
+  show AddendZero frag
   obtain ⟨w, op⟩ := i
   simp only [encode] at h
   unfold encodeOp at h
   split at h
   all_goals first
-    | exact single_gotAddendZero h
-    | exact unscaled_gotAddendZero h
-    | exact pair_gotAddendZero h
-    | exact adrp_gotAddendZero h
-    | exact adr_gotAddendZero h
-    | exact addSubImm_gotAddendZero h
-    | exact addSubExt_gotAddendZero h
-    | exact addSubShift_gotAddendZero h
-    | exact logicalImm_gotAddendZero h
-    | exact logicalShift_gotAddendZero h
-    | exact moveWide_gotAddendZero h
-    | exact bitfield_gotAddendZero h
-    | exact extract_gotAddendZero h
-    | exact condCompare_gotAddendZero h
-    | exact branchRel_gotAddendZero rfl h
-    | exact testBranch_gotAddendZero h
+    | exact single_addendZero h
+    | exact unscaled_addendZero h
+    | exact pair_addendZero h
+    | exact adrp_addendZero h
+    | exact adr_addendZero h
+    | exact addSubImm_addendZero h
+    | exact addSubExt_addendZero h
+    | exact addSubShift_addendZero h
+    | exact logicalImm_addendZero h
+    | exact logicalShift_addendZero h
+    | exact moveWide_addendZero h
+    | exact bitfield_addendZero h
+    | exact extract_addendZero h
+    | exact condCompare_addendZero h
+    | exact branchRel_addendZero rfl h
+    | exact testBranch_addendZero h
     | (injection h with hh; subst hh
-       simp [GotAddendZero, word, addSubCarry, dp1, dp2, dp3, condSelect]; done)
+       simp [AddendZero, word, wordFix, addSubCarry, dp1, dp2, dp3, condSelect]; done)
     | (simp [literal] at h; done)
-    | got_tac h
+    | addend_tac h
 
 end Encode
 
 
-/-- A data word's relocation is not against a GOT slot. -/
-theorem AArch64.wordFixup_viaGot {n : Nat} {e : ConstExpr} {f : Fixup RelocKind}
-    (h : AArch64.wordFixup n e = some f) : f.kind.viaGot = false := by
+/-- A data word's relocation takes an addend. -/
+theorem AArch64.wordFixup_addendZero {n : Nat} {e : ConstExpr} {f : Fixup RelocKind}
+    (h : AArch64.wordFixup n e = some f) : f.kind.addendZero = false := by
   unfold AArch64.wordFixup AArch64.wordRef at h
   split at h <;> simp only [Option.bind_some, Option.bind_none, reduceCtorEq,
     Option.map_eq_some_iff] at h <;> obtain ⟨k, hk, rfl⟩ := h <;> simp only [Ref.kind?] at hk <;>
-    split at hk <;> (try simp at hk) <;> (try subst hk) <;> simp_all [RelocKind.viaGot]
+    split at hk <;> (try simp at hk) <;> (try subst hk) <;> simp_all [RelocKind.addendZero]
+
+/-- A data word's relocation is of a `plain` target. -/
+theorem AArch64.wordFixup_targetClass {n : Nat} {e : ConstExpr} {f : Fixup RelocKind}
+    (h : AArch64.wordFixup n e = some f) : f.kind.targetClass = .plain := by
+  unfold AArch64.wordFixup AArch64.wordRef at h
+  split at h <;> simp only [Option.bind_some, Option.bind_none, reduceCtorEq,
+    Option.map_eq_some_iff] at h <;> obtain ⟨k, hk, rfl⟩ := h <;> simp only [Ref.kind?] at hk <;>
+    split at hk <;> (try simp at hk) <;> (try subst hk) <;> simp_all [RelocKind.targetClass]
 
 /-- A data word's relocation is not a scaled `:lo12:` kind. -/
 theorem AArch64.wordFixup_ldstScaled {n : Nat} {e : ConstExpr} {f : Fixup RelocKind}
@@ -467,15 +522,14 @@ theorem AArch64.wordFixup_ldstScaled {n : Nat} {e : ConstExpr} {f : Fixup RelocK
     Option.map_eq_some_iff] at h <;> obtain ⟨k, hk, rfl⟩ := h <;> simp only [Ref.kind?] at hk <;>
     split at hk <;> (try simp at hk) <;> (try subst hk) <;> simp_all [RelocKind.ldstScaled]
 
-/-- The fixups of an item against a GOT slot have addend 0: the encoder emits the GOT kinds
-only for a bare `:got:s` and `:got_lo12:s` (`Encode.encode_got_addend`), and a data word has
-none. -/
-theorem itemFixups_got_addend {it : Item} {f : Fixup RelocKind} (hf : f ∈ itemFixups it)
-    (hg : f.kind.viaGot = true) : f.addend = 0 := by
+/-- The fixups of an item of a kind that takes no addend have addend 0: the encoder emits those
+kinds only for a bare symbol (`Encode.encode_addendZero`), and a data word has none. -/
+theorem itemFixups_addendZero {it : Item} {f : Fixup RelocKind} (hf : f ∈ itemFixups it)
+    (hg : f.kind.addendZero = true) : f.addend = 0 := by
   unfold itemFixups at hf
   split at hf
   · split at hf
-    · exact Encode.encode_got_addend ‹_› f hf hg
+    · exact Encode.encode_addendZero ‹_› f hf hg
     · cases hf
   · rename_i n e
     cases hw : AArch64.wordFixup n e with
@@ -483,7 +537,7 @@ theorem itemFixups_got_addend {it : Item} {f : Fixup RelocKind} (hf : f ∈ item
     | some g =>
       simp only [hw, Option.toList, List.mem_cons, List.not_mem_nil, or_false] at hf
       subst hf
-      rw [AArch64.wordFixup_viaGot hw] at hg; cases hg
+      rw [AArch64.wordFixup_addendZero hw] at hg; cases hg
   · cases hf
 
 /-- The link checker's view of whether a name is indirect agrees with the symbol table's
@@ -516,8 +570,10 @@ theorem Program.kindOk_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy
   simp only [fixupAllowed, hres, Bool.false_or] at hal
   have hpre := Program.relocInfo_pre p cm assumeCopy assumePlt s.name.name f.symbol
   rw [← hag f.symbol] at hpre
+  cases ht : f.kind.targetClass.tls
+  case true => rw [CodeModel.kindOk_tls _ _ ht] at hal; cases hal
   cases hd : f.kind.direct
-  · exact CodeModel.kindOk_of_not_direct cm _ hd
+  · exact CodeModel.kindOk_of_not_direct cm _ hd ht
   rw [hpre] at hal
   cases hc : (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).copyForced
   · cases hq : (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced
@@ -639,8 +695,8 @@ has a kind the code model allows for its name (`CodeModel.kindOk`), and resolves
 value (in 64-bit arithmetic), which its field takes and holds (`RelocKind.Writes`), under the small
 model, for a link model that agrees with the symbol table on which names are indirect, given the
 per-fixup premises of `Fixup.value_ok`: the lookup succeeds (`hS`), the kind's range (`hR`), and the
-scaled `:lo12:` alignment but for the GOT kinds (`hAl`). The GOT kinds' addend is 0
-(`itemFixups_got_addend`), and their alignment is the model's.
+scaled `:lo12:` alignment of the `plain` kinds (`hAl`). The addend of a kind that takes none is 0
+(`itemFixups_addendZero`), and the GOT kinds' alignment is the model's.
 
 **Arithmetic relative to the model.** The conclusion is about the model, at the caller's place
 `pc` and branch targets `T`; it is not a guarantee about the linked image's values. That `M` and
@@ -662,7 +718,7 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt :
     (_hload : Fixup.Loaded cm p.symbols
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
-    (hAl : f.kind.viaGot = false → (S + f.addend) % f.kind.lo12Scale = 0) :
+    (hAl : f.kind.targetClass = .plain → (S + f.addend) % f.kind.lo12Scale = 0) :
     CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
       f.valueWith (M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset))
           pc =
@@ -671,7 +727,7 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt :
         ∃ w', f.kind.apply (f.kind.value (S + f.addend) (pc + f.offset)) w = .ok w' ∧
           w'.length = w.length ∧ f.kind.Writes (f.kind.value (S + f.addend) (pc + f.offset)) w' :=
   ⟨Program.kindOk_of_relocErrors h hs hit hf hres hag hfaith.copy hfaith.cplt,
-    Fixup.value_ok hsm _ T f pc hS (itemFixups_got_addend hf) hR hAl⟩
+    Fixup.value_ok hsm _ T f pc hS (itemFixups_addendZero hf) hR hAl⟩
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
 theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
@@ -688,7 +744,7 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assum
     (hload : Fixup.Loaded cm p.symbols
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
-    (hAl : f.kind.viaGot = false → (S + f.addend) % f.kind.lo12Scale = 0) :
+    (hAl : f.kind.targetClass = .plain → (S + f.addend) % f.kind.lo12Scale = 0) :
     CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
       f.valueWith (M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset))
           pc =

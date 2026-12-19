@@ -187,7 +187,7 @@ theorem blCall_aligned (s : MachineData) (ha : SpAligned s) :
   have hsite : (directModel 0x2008).Call26At (fun _ => false) (fun _ _ _ => some 0x2008)
       0x2000 "f" 8 := by
     refine ⟨0x2008, ?_, by decide, by decide⟩
-    simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.viaGot]
+    simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
   have h := call_correct_aligned (directModel 0x2008) .pic false "f" ".Lskip" 8 [] _
     (fun _ => false) 0x2008 (fun _ _ _ => some 0x2008) 0 (fun _ => True) s blUnit_a64 rfl
     blModel_f (fun _ => by decide) (fun _ => hsite) (fun h => nomatch h)

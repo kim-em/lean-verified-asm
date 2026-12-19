@@ -12,8 +12,8 @@ public import AArch64Asm.Decode.Inverse.Resolve
 The inverse for the load and store classes (milestone 19, step 19.20): for each `encodeOp` arm
 of a load, a store or `prfm`,
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-     decodeBytes bs = some (normalise L G pc i)`.
+  `encode i = .ok f → f.resolveWith S pc = .ok bs →
+     decodeBytes bs = some (normalise S pc i)`.
 
 `inverse` covers them all, under `Covers i` (one constructor per `Operation` constructor of the
 class), so that the dispatch over `encodeOp` (step 19.22) can call it on each arm.
@@ -23,9 +23,10 @@ The arms share three encoders, and each is proved once, for any descriptor:
   (hypothesis `hop`, which each arm proves by unfolding `singleOp` at its `size` and `opc`):
   - *unsigned offset* (`single_unsigned`, `decodeNat_singleUnsigned`): a literal multiple of
     the access size (`toNat_div_mul`), `:lo12:sym + k` at all four access sizes
-    (`apply_ldstLo12`, `ldstLo12_pcrel`), or `:got_lo12:s`, which the encoder takes only in a
-    64-bit `ldr` (`size` 3 and `opc` 1; not in `str` or `prfm`, though their `size` is 3 too;
-    `apply_ld64GotLo12`);
+    (`apply_ldstLo12`, `ldstLo12_pcrel`), or a modifier's low 12 bits (`:got_lo12:s`,
+    `:gottprel_lo12:s`, `:tlsdesc_lo12:s`), which the encoder takes only in a 64-bit `ldr`
+    (`size` 3 and `opc` 1; not in `str` or `prfm`, though their `size` is 3 too;
+    `apply_modLd64`);
   - *pre- and post-index* (`single_index`, `decodeNat_singleOther`): the 9-bit signed offset,
     and the writeback check: the encoder's `checkWriteback` passing gives the decoder's
     `writebackOk` (`writebackOk_of_check`), and `prfm`, which the decoder refuses with
@@ -51,7 +52,7 @@ open Kraken.AArch64
 open AArch64Asm.Encode
 open AArch64Asm.Decode
 open VerifiedAsm
-open VerifiedAsm.Encode (Fragment withGot)
+open VerifiedAsm.Encode (Fragment)
 
 /-! ## Helpers -/
 
@@ -131,37 +132,43 @@ theorem sBitOf_bind {size : Nat} {amount : MemExtendAmount} {e : EncodeError}
 
 /-! ## The encoders, for any descriptor -/
 
-/-- `single` with an unsigned offset: a literal, `:lo12:` or `:got_lo12:`. -/
+/-- `single` with an unsigned offset: a literal, `:lo12:`, or a modifier's low 12 bits
+(`:got_lo12:`, `:gottprel_lo12:`, `:tlsdesc_lo12:`, `RelocKind.modLd64`). -/
 theorem single_unsigned {s : Single} {b : RegOrSp .W64} {e : ConstExpr} {wb : Bool}
-    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8}
     (hsz : s.size < 4) (hopc : s.opc < 4) (hrt : s.rt < 32)
     (hop : ∀ a', singleOp s.size s.opc s.rt a' = some (mk a'))
     (h : single s ⟨b, .imm ⟨e, none⟩⟩ wb = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (mk (normAddr L G s.size ⟨b, .imm ⟨e, none⟩⟩)) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (mk (normAddr S s.size ⟨b, .imm ⟨e, none⟩⟩)) := by
   have hb := spNum_lt b
   simp only [single] at h
   split at h
-  · rename_i l
-    simp only [↓require_bind_ok, pure_eq_ok] at h
+  · rename_i m l
+    cases hmk : RelocKind.modLd64 m with
+    | none => simp [hmk, throw, throwThe, MonadExceptOf.throw] at h
+    | some k =>
+    simp only [hmk, ↓require_bind_ok, pure_eq_ok] at h
     obtain ⟨hs, rfl⟩ := h
     simp only [Bool.and_eq_true, beq_iff_eq] at hs
     obtain ⟨hs3, -⟩ := hs
     obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    simp only [withGot_eq, RelocKind.viaGot, ↓reduceIte, Int.add_zero] at hx hap
-    obtain ⟨rfl, hm⟩ := apply_ld64GotLo12
+    simp only [Int.add_zero] at hap
+    have hpc : k.pcrel = false := by
+      cases m <;> simp only [RelocKind.modLd64, Option.some.injEq, reduceCtorEq] at hmk <;>
+        subst hmk <;> rfl
+    obtain ⟨rfl, hm⟩ := apply_modLd64 hmk
       (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
     rw [decodeBytes_le (by simp only [Single.base]; word_lt),
       decodeNat_singleUnsigned (by simp only [Single.base]; word_fields)]
-    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normAddr, lo12Field_got hx]
+    simp only [AArch64Asm.Decode.singleUnsigned, Single.base, normAddr, lo12Field_mod hmk hx]
     word_fields
-    rw [hs3, lo12_mul hm, value_of_not_pcrel rfl _ pc 0, sp_spNum, ← hs3, hop]
+    rw [hs3, lo12_mul hm, value_of_not_pcrel hpc _ pc 0, sp_spNum, ← hs3, hop]
   · rename_i e' hn
     simp only [bind_eq_ok, pure_eq_ok] at h
     obtain ⟨⟨l, k⟩, hs, rfl⟩ := h
     obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    simp only [withGot_eq, ldstLo12_not_viaGot, Bool.false_eq_true, ↓reduceIte] at hx
     obtain ⟨rfl, hm⟩ := apply_ldstLo12 hsz
       (by simp only [Single.base]; word_lt) (by simp only [Single.base]; word_fields) hap
     rw [decodeBytes_le (by simp only [Single.base]; word_lt),
@@ -184,14 +191,14 @@ theorem single_unsigned {s : Single} {b : RegOrSp .W64} {e : ConstExpr} {wb : Bo
 
 /-- `single` with a pre- or post-index offset. -/
 theorem single_index {s : Single} {b : RegOrSp .W64} {e : ConstExpr} {idx : Index} {wb : Bool}
-    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8}
     (hsz : s.size < 4) (hopc : s.opc < 4) (hrt : s.rt < 32)
     (hop : ∀ a', singleOp s.size s.opc s.rt a' = some (mk a'))
     (hwb : wb = true → RegRel s.reg s.rt ∧ ¬(s.size = 3 ∧ s.opc = 2))
     (h : single s ⟨b, .imm ⟨e, some idx⟩⟩ wb = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (mk (normAddr L G s.size ⟨b, .imm ⟨e, some idx⟩⟩)) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (mk (normAddr S s.size ⟨b, .imm ⟨e, some idx⟩⟩)) := by
   have hb := spNum_lt b
   simp only [single, ↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
   obtain ⟨_, hw, v, hv, ⟨h1, h2⟩, u, hc, rfl⟩ := h
@@ -210,13 +217,13 @@ theorem single_index {s : Single} {b : RegOrSp .W64} {e : ConstExpr} {idx : Inde
 
 /-- `single` with a register offset. -/
 theorem single_reg {s : Single} {b : RegOrSp .W64} {r : RegOrZrW} {x : MemExtend} {wb : Bool}
-    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8}
     (hsz : s.size < 4) (hopc : s.opc < 4) (hrt : s.rt < 32)
     (hop : ∀ a', singleOp s.size s.opc s.rt a' = some (mk a'))
     (h : single s ⟨b, .reg ⟨r, x⟩⟩ wb = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (mk (normAddr L G s.size ⟨b, .reg ⟨r, x⟩⟩)) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (mk (normAddr S s.size ⟨b, .reg ⟨r, x⟩⟩)) := by
   have hb := spNum_lt b
   obtain ⟨rw, rr⟩ := r
   obtain ⟨type, amount⟩ := x
@@ -242,13 +249,13 @@ theorem single_reg {s : Single} {b : RegOrSp .W64} {r : RegOrZrW} {x : MemExtend
 /-- `single`, at any address: the decoder gives back the instruction `mk` of the normalised
 address, given that `singleOp` builds `mk` (`hop`). -/
 theorem single_inverse {s : Single} {a : AddrExpr} {wb : Bool}
-    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8}
     (hsz : s.size < 4) (hopc : s.opc < 4) (hrt : s.rt < 32)
     (hop : ∀ a', singleOp s.size s.opc s.rt a' = some (mk a'))
     (hwb : wb = true → RegRel s.reg s.rt ∧ ¬(s.size = 3 ∧ s.opc = 2))
-    (h : single s a wb = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (mk (normAddr L G s.size a)) := by
+    (h : single s a wb = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (mk (normAddr S s.size a)) := by
   obtain ⟨b, ⟨e, _ | idx⟩ | ⟨r, x⟩⟩ := a
   · exact single_unsigned hsz hopc hrt hop h hr
   · exact single_index hsz hopc hrt hop hwb h hr
@@ -256,11 +263,11 @@ theorem single_inverse {s : Single} {a : AddrExpr} {wb : Bool}
 
 /-- `unscaled`: the decoder gives back the instruction `mk` of the normalised address. -/
 theorem unscaled_inverse {s : Single} {a : UnscaledAddrExpr}
-    {mk : UnscaledAddrExpr → Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {mk : UnscaledAddrExpr → Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8}
     (hsz : s.size < 4) (hopc : s.opc < 4) (hrt : s.rt < 32)
     (hop : ∀ a', unscaledOp s.size s.opc s.rt a' = some (mk a'))
-    (h : unscaled s a = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    (h : unscaled s a = .ok f) (hr : f.resolveWith S pc = .ok bs) :
     decodeBytes bs = some (mk (normUnscaled a)) := by
   obtain ⟨b, e⟩ := a
   have hb := spNum_lt b
@@ -279,12 +286,12 @@ theorem unscaled_inverse {s : Single} {a : UnscaledAddrExpr}
 are the writeback check's (`hr1`, `hr2`). -/
 theorem pair_inverse {mn : String} {opc l scale rt rt2 : Nat} {r1 r2 : Option XReg}
     {a : AddrExpr} {mk : AddrExpr → Instr} {f : Fragment RelocKind}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    {S : SymMap} {pc : Int} {bs : List UInt8}
     (hopc : opc < 4) (hl : l < 2) (hsc : scale = if opc = 2 then 3 else 2) (hrt : rt < 32)
     (hrt2 : rt2 < 32) (hr1 : RegRel r1 rt) (hr2 : RegRel r2 rt2)
     (hop : ∀ a', pairOp opc l rt rt2 a' = some (mk a'))
     (h : AArch64Asm.Encode.pair mn opc l scale rt rt2 r1 r2 a = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    (hr : f.resolveWith S pc = .ok bs) :
     decodeBytes bs = some (mk (normPairAddr a)) := by
   obtain ⟨b, ⟨e, index⟩ | ⟨r, x⟩⟩ := a
   · have hb := spNum_lt b
@@ -322,36 +329,36 @@ theorem pair_inverse {mn : String} {opc l scale rt rt2 : Nat} {r1 r2 : Option XR
 /-- A load or store of a general register through `single` (`sgl`): its transfer register is
 the writeback check's. -/
 theorem sgl_inverse {w : RegWidth} {mn : String} {size opc : Nat} {r : RegOrZr w} {a : AddrExpr}
-    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+    {mk : AddrExpr → Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8}
     (hsz : size < 4) (hopc : opc < 4) (hnp : ¬(size = 3 ∧ opc = 2))
     (hop : ∀ a', singleOp size opc (zrNum r) a' = some (mk a'))
-    (h : single (sgl mn size opc r) a = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (mk (normAddr L G size a)) :=
+    (h : single (sgl mn size opc r) a = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (mk (normAddr S size a)) :=
   single_inverse (s := sgl mn size opc r) hsz hopc (zrNum_lt r) hop
     (fun _ => ⟨regRel_zr r, hnp⟩) h hr
 
 /-- An unscaled load or store of a general register (`sgl`). -/
 theorem sglU_inverse {w : RegWidth} {mn : String} {size opc : Nat} {r : RegOrZr w}
     {a : UnscaledAddrExpr} {mk : UnscaledAddrExpr → Instr} {f : Fragment RelocKind}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    {S : SymMap} {pc : Int} {bs : List UInt8}
     (hsz : size < 4) (hopc : opc < 4)
     (hop : ∀ a', unscaledOp size opc (zrNum r) a' = some (mk a'))
-    (h : unscaled (sgl mn size opc r) a = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    (h : unscaled (sgl mn size opc r) a = .ok f) (hr : f.resolveWith S pc = .ok bs) :
     decodeBytes bs = some (mk (normUnscaled a)) :=
   unscaled_inverse (s := sgl mn size opc r) hsz hopc (zrNum_lt r) hop h hr
 
 section arms
 
-variable {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int}
+variable {f : Fragment RelocKind} {S : SymMap} {pc : Int}
   {bs : List UInt8}
 
 /-! ## Single loads and stores -/
 
 /-- `ldr` (`LDR (immediate)`, `LDR (register)`); a literal load is refused. -/
 theorem inverse_ldr {w : RegWidth} {d : RegOrZr w} {a : AddrOrLit}
-    (h : encode ⟨w, .LDR d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LDR d a⟩) := by
+    (h : encode ⟨w, .LDR d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LDR d a⟩) := by
   rw [normalise_of_ok h hr]
   rcases a with a | l
   · exact sgl_inverse (mn := "ldr") (mk := fun a => ⟨w, .LDR d (.addr a)⟩) (regSize_lt w)
@@ -360,32 +367,32 @@ theorem inverse_ldr {w : RegWidth} {d : RegOrZr w} {a : AddrOrLit}
 
 /-- `str`. -/
 theorem inverse_str {w : RegWidth} {d : RegOrZr w} {a : AddrExpr}
-    (h : encode ⟨w, .STR d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .STR d a⟩) := by
+    (h : encode ⟨w, .STR d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .STR d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sgl_inverse (mn := "str") (mk := fun a => ⟨w, .STR d a⟩) (regSize_lt w)
     (by decide) (by omega) (fun _ => by cases w <;> simp [singleOp, regSize, zr_zrNum]) h hr
 
 /-- `ldrb`. -/
 theorem inverse_ldrb {d : RegOrZr .W32} {a : AddrExpr}
-    (h : encode ⟨.W32, .LDRB d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .LDRB d a⟩) := by
+    (h : encode ⟨.W32, .LDRB d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .LDRB d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sgl_inverse (mn := "ldrb") (mk := fun a => ⟨.W32, .LDRB d a⟩) (by decide)
     (by decide) (by omega) (fun _ => by simp [singleOp, zr_zrNum]) h hr
 
 /-- `strb`. -/
 theorem inverse_strb {d : RegOrZr .W32} {a : AddrExpr}
-    (h : encode ⟨.W32, .STRB d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .STRB d a⟩) := by
+    (h : encode ⟨.W32, .STRB d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .STRB d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sgl_inverse (mn := "strb") (mk := fun a => ⟨.W32, .STRB d a⟩) (by decide)
     (by decide) (by omega) (fun _ => by simp [singleOp, zr_zrNum]) h hr
 
 /-- `ldrsb`, to either width. -/
 theorem inverse_ldrsb {w : RegWidth} {d : RegOrZr w} {a : AddrExpr}
-    (h : encode ⟨w, .LDRSB d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LDRSB d a⟩) := by
+    (h : encode ⟨w, .LDRSB d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LDRSB d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sgl_inverse (mn := "ldrsb") (mk := fun a => ⟨w, .LDRSB d a⟩) (by decide)
     (signedOpc_lt w) (by omega) (fun _ => by cases w <;> simp [singleOp, signedOpc, zr_zrNum])
@@ -393,24 +400,24 @@ theorem inverse_ldrsb {w : RegWidth} {d : RegOrZr w} {a : AddrExpr}
 
 /-- `ldrh`. -/
 theorem inverse_ldrh {d : RegOrZr .W32} {a : AddrExpr}
-    (h : encode ⟨.W32, .LDRH d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .LDRH d a⟩) := by
+    (h : encode ⟨.W32, .LDRH d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .LDRH d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sgl_inverse (mn := "ldrh") (mk := fun a => ⟨.W32, .LDRH d a⟩) (by decide)
     (by decide) (by omega) (fun _ => by simp [singleOp, zr_zrNum]) h hr
 
 /-- `strh`. -/
 theorem inverse_strh {d : RegOrZr .W32} {a : AddrExpr}
-    (h : encode ⟨.W32, .STRH d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .STRH d a⟩) := by
+    (h : encode ⟨.W32, .STRH d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .STRH d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sgl_inverse (mn := "strh") (mk := fun a => ⟨.W32, .STRH d a⟩) (by decide)
     (by decide) (by omega) (fun _ => by simp [singleOp, zr_zrNum]) h hr
 
 /-- `ldrsh`, to either width. -/
 theorem inverse_ldrsh {w : RegWidth} {d : RegOrZr w} {a : AddrExpr}
-    (h : encode ⟨w, .LDRSH d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LDRSH d a⟩) := by
+    (h : encode ⟨w, .LDRSH d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LDRSH d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sgl_inverse (mn := "ldrsh") (mk := fun a => ⟨w, .LDRSH d a⟩) (by decide)
     (signedOpc_lt w) (by omega) (fun _ => by cases w <;> simp [singleOp, signedOpc, zr_zrNum])
@@ -418,8 +425,8 @@ theorem inverse_ldrsh {w : RegWidth} {d : RegOrZr w} {a : AddrExpr}
 
 /-- `ldrsw`; a literal load is refused. -/
 theorem inverse_ldrsw {d : RegOrZr .W64} {a : AddrOrLit}
-    (h : encode ⟨.W64, .LDRSW d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .LDRSW d a⟩) := by
+    (h : encode ⟨.W64, .LDRSW d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .LDRSW d a⟩) := by
   rw [normalise_of_ok h hr]
   rcases a with a | l
   · exact sgl_inverse (mn := "ldrsw") (mk := fun a => ⟨.W64, .LDRSW d (.addr a)⟩) (by decide)
@@ -428,8 +435,8 @@ theorem inverse_ldrsw {d : RegOrZr .W64} {a : AddrOrLit}
 
 /-- `prfm`: no writeback form (`single`'s `writeback := false`). -/
 theorem inverse_prfm {p : PrefetchOp} {a : AddrExpr}
-    (h : encode ⟨.W64, .PRFM p a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .PRFM p a⟩) := by
+    (h : encode ⟨.W64, .PRFM p a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .PRFM p a⟩) := by
   rw [normalise_of_ok h hr]
   exact single_inverse (s := { mn := "prfm", size := 3, opc := 2, rt := prfopNum p, reg := none })
     (wb := false) (mk := fun a => ⟨.W64, .PRFM p a⟩) (show 3 < 4 by decide)
@@ -441,72 +448,72 @@ theorem inverse_prfm {p : PrefetchOp} {a : AddrExpr}
 
 /-- `ldur`. -/
 theorem inverse_ldur {w : RegWidth} {d : RegOrZr w} {a : UnscaledAddrExpr}
-    (h : encode ⟨w, .LDUR d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LDUR d a⟩) := by
+    (h : encode ⟨w, .LDUR d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LDUR d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "ldur") (mk := fun a => ⟨w, .LDUR d a⟩) (regSize_lt w)
     (by decide) (fun _ => by cases w <;> simp [unscaledOp, regSize, zr_zrNum]) h hr
 
 /-- `stur`. -/
 theorem inverse_stur {w : RegWidth} {d : RegOrZr w} {a : UnscaledAddrExpr}
-    (h : encode ⟨w, .STUR d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .STUR d a⟩) := by
+    (h : encode ⟨w, .STUR d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .STUR d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "stur") (mk := fun a => ⟨w, .STUR d a⟩) (regSize_lt w)
     (by decide) (fun _ => by cases w <;> simp [unscaledOp, regSize, zr_zrNum]) h hr
 
 /-- `ldurb`. -/
 theorem inverse_ldurb {d : RegOrZr .W32} {a : UnscaledAddrExpr}
-    (h : encode ⟨.W32, .LDURB d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .LDURB d a⟩) := by
+    (h : encode ⟨.W32, .LDURB d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .LDURB d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "ldurb") (mk := fun a => ⟨.W32, .LDURB d a⟩) (by decide)
     (by decide) (fun _ => by simp [unscaledOp, zr_zrNum]) h hr
 
 /-- `sturb`. -/
 theorem inverse_sturb {d : RegOrZr .W32} {a : UnscaledAddrExpr}
-    (h : encode ⟨.W32, .STURB d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .STURB d a⟩) := by
+    (h : encode ⟨.W32, .STURB d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .STURB d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "sturb") (mk := fun a => ⟨.W32, .STURB d a⟩) (by decide)
     (by decide) (fun _ => by simp [unscaledOp, zr_zrNum]) h hr
 
 /-- `ldursb`, to either width. -/
 theorem inverse_ldursb {w : RegWidth} {d : RegOrZr w} {a : UnscaledAddrExpr}
-    (h : encode ⟨w, .LDURSB d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LDURSB d a⟩) := by
+    (h : encode ⟨w, .LDURSB d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LDURSB d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "ldursb") (mk := fun a => ⟨w, .LDURSB d a⟩) (by decide)
     (signedOpc_lt w) (fun _ => by cases w <;> simp [unscaledOp, signedOpc, zr_zrNum]) h hr
 
 /-- `ldurh`. -/
 theorem inverse_ldurh {d : RegOrZr .W32} {a : UnscaledAddrExpr}
-    (h : encode ⟨.W32, .LDURH d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .LDURH d a⟩) := by
+    (h : encode ⟨.W32, .LDURH d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .LDURH d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "ldurh") (mk := fun a => ⟨.W32, .LDURH d a⟩) (by decide)
     (by decide) (fun _ => by simp [unscaledOp, zr_zrNum]) h hr
 
 /-- `sturh`. -/
 theorem inverse_sturh {d : RegOrZr .W32} {a : UnscaledAddrExpr}
-    (h : encode ⟨.W32, .STURH d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W32, .STURH d a⟩) := by
+    (h : encode ⟨.W32, .STURH d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W32, .STURH d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "sturh") (mk := fun a => ⟨.W32, .STURH d a⟩) (by decide)
     (by decide) (fun _ => by simp [unscaledOp, zr_zrNum]) h hr
 
 /-- `ldursh`, to either width. -/
 theorem inverse_ldursh {w : RegWidth} {d : RegOrZr w} {a : UnscaledAddrExpr}
-    (h : encode ⟨w, .LDURSH d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LDURSH d a⟩) := by
+    (h : encode ⟨w, .LDURSH d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LDURSH d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "ldursh") (mk := fun a => ⟨w, .LDURSH d a⟩) (by decide)
     (signedOpc_lt w) (fun _ => by cases w <;> simp [unscaledOp, signedOpc, zr_zrNum]) h hr
 
 /-- `ldursw`. -/
 theorem inverse_ldursw {d : RegOrZr .W64} {a : UnscaledAddrExpr}
-    (h : encode ⟨.W64, .LDURSW d a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .LDURSW d a⟩) := by
+    (h : encode ⟨.W64, .LDURSW d a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .LDURSW d a⟩) := by
   rw [normalise_of_ok h hr]
   exact sglU_inverse (mn := "ldursw") (mk := fun a => ⟨.W64, .LDURSW d a⟩) (by decide)
     (by decide) (fun _ => by simp [unscaledOp, zr_zrNum]) h hr
@@ -515,8 +522,8 @@ theorem inverse_ldursw {d : RegOrZr .W64} {a : UnscaledAddrExpr}
 
 /-- `ldp`, at either width. -/
 theorem inverse_ldp {w : RegWidth} {d1 d2 : RegOrZr w} {a : AddrExpr}
-    (h : encode ⟨w, .LDP d1 d2 a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LDP d1 d2 a⟩) := by
+    (h : encode ⟨w, .LDP d1 d2 a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LDP d1 d2 a⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.pair "ldp" (if w = .W64 then 2 else 0) 1 (regSize w) (zrNum d1)
     (zrNum d2) (zrReg? d1) (zrReg? d2) a = .ok f := h
@@ -526,8 +533,8 @@ theorem inverse_ldp {w : RegWidth} {d1 d2 : RegOrZr w} {a : AddrExpr}
 
 /-- `stp`, at either width. -/
 theorem inverse_stp {w : RegWidth} {d1 d2 : RegOrZr w} {a : AddrExpr}
-    (h : encode ⟨w, .STP d1 d2 a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .STP d1 d2 a⟩) := by
+    (h : encode ⟨w, .STP d1 d2 a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .STP d1 d2 a⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.pair "stp" (if w = .W64 then 2 else 0) 0 (regSize w) (zrNum d1)
     (zrNum d2) (zrReg? d1) (zrReg? d2) a = .ok f := h
@@ -537,8 +544,8 @@ theorem inverse_stp {w : RegWidth} {d1 d2 : RegOrZr w} {a : AddrExpr}
 
 /-- `ldpsw`. -/
 theorem inverse_ldpsw {d1 d2 : RegOrZr .W64} {a : AddrExpr}
-    (h : encode ⟨.W64, .LDPSW d1 d2 a⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .LDPSW d1 d2 a⟩) := by
+    (h : encode ⟨.W64, .LDPSW d1 d2 a⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .LDPSW d1 d2 a⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.pair "ldpsw" 1 1 2 (zrNum d1) (zrNum d2) (zrReg? d1) (zrReg? d2)
     a = .ok f := h
@@ -581,13 +588,13 @@ inductive Covers : Instr → Prop
 `Operation` constructors `LDR`, `STR`, `LDUR`, `STUR`, `LDP`, `STP`, `LDRB`, `LDURB`, `STRB`,
 `STURB`, `LDRSB`, `LDURSB`, `LDRH`, `LDURH`, `STRH`, `STURH`, `LDRSH`, `LDURSH`, `LDRSW`,
 `LDURSW`, `LDPSW` and `PRFM`, at every width and every value of their arguments (`Covers`):
-every addressing form (unsigned offset, literal or `:lo12:`/`:got_lo12:`; pre- and post-index;
+every addressing form (unsigned offset, literal, `:lo12:` or a modifier's; pre- and post-index;
 register offset; unscaled; pair offset and writeback). The literal loads (`LDR`, `LDRSW` of a
 `.lit`) hold vacuously: the encoder refuses them. -/
-theorem inverse {i : Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+theorem inverse {i : Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8} (hc : Covers i) (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc i) := by
   cases hc with
   | LDR => exact inverse_ldr h hr
   | STR => exact inverse_str h hr
@@ -620,25 +627,25 @@ theorem inverse {i : Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Opt
 
 section instances
 
-variable (N : Kraken.Label → Option Int)
+variable (N : SymMap)
 
 example : decodeBytes (Elf.le 4 0xF9400420) =
-    some (normalise N N 0 ⟨.W64, .LDR (.low (.reg .X0) .W64)
+    some (normalise N 0 ⟨.W64, .LDR (.low (.reg .X0) .W64)
       (.addr ⟨.low (.reg .X1) .W64, .imm ⟨.int64 8, none⟩⟩)⟩) :=
   inverse (.LDR _ _) rfl rfl
 
 example : decodeBytes (Elf.le 4 0x38227820) =
-    some (normalise N N 0 ⟨.W32, .STRB (.low (.reg .X0) .W32)
+    some (normalise N 0 ⟨.W32, .STRB (.low (.reg .X0) .W32)
       ⟨.low (.reg .X1) .W64, .reg ⟨⟨.W64, .low (.reg .X2) .W64⟩, ⟨.UXTX, .E0⟩⟩⟩⟩) :=
   inverse (.STRB _ _) rfl rfl
 
 example : decodeBytes (Elf.le 4 0xA9BF7BFD) =
-    some (normalise N N 0 ⟨.W64, .STP (.low (.reg .X29) .W64) (.low (.reg .X30) .W64)
+    some (normalise N 0 ⟨.W64, .STP (.low (.reg .X29) .W64) (.low (.reg .X30) .W64)
       ⟨.low .SP .W64, .imm ⟨.int64 (-16), some .Pre⟩⟩⟩) :=
   inverse (.STP _ _ _) rfl rfl
 
 example : decodeBytes (Elf.le 4 0xB85FF020) =
-    some (normalise N N 0
+    some (normalise N 0
       ⟨.W32, .LDUR (.low (.reg .X0) .W32) ⟨.low (.reg .X1) .W64, .int64 (-1)⟩⟩) :=
   inverse (.LDUR _ _) rfl rfl
 
