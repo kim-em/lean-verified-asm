@@ -721,25 +721,25 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
 -- A negative control's clean twin: the same program with every TLS item gone is accepted.
 #guard verdicts (tprog []) == [true, true, true]
 -- A TLS object in a section that is not allocated: GNU `ld` links it into a `PT_TLS` of no
--- memory size, so the access reaches storage the loader never allocated. Refused at each item of
--- every sequence (the load rule), under each code model; in an allocated custom TLS section, the
--- same sequences are accepted.
+-- memory size, so the access reaches storage the loader never allocated. Named `.tdata.na` (any
+-- other name is refused by the TLS name rule, below), the core's family rule refuses it, as
+-- `.tdata`'s flags are allocated: at the section, once, under every code model, whether or not
+-- the unit accesses it (a provider that only exports `tn` is refused too, as another unit may
+-- access it). Its allocated twin `.tdata.a` is accepted with each sequence.
 def tlsSecNamed (n : String) (alloc : Bool) : AArch64Asm.Section :=
   { name := .custom n { alloc, write := true, tls := true }, items := [Item.label "tn", Item.int 8 5] }
+def naTlsErr : String := "sections[3]: sectionFamilyFlags \".tdata.na\""
 #guard [(le "tn", [true, true, false]), (ie "tn", [true, true, false]),
     (desc "tn", [false, false, true])].all fun (q, v) =>
-  tlsVerdicts (tprog q [tlsSecNamed ".tls.na" false] [tobj "tn"]) == [false, false, false] &&
-  tlsVerdicts (tprog q [tlsSecNamed ".tls.a" true] [tobj "tn"]) == v
--- The error is at the section (`tlsDefErrors`), once, whether or not the unit accesses it: a
--- provider that only exports `tn` is refused too (another unit may access it).
-def naTlsErr : String := "sections[3]: the TLS section .tls.na is not allocated: GNU ld links it into the PT_TLS with no memory size, which corrupts the segment for the other TLS objects (p_filesz > p_memsz)"
+  tlsVerdicts (tprog q [tlsSecNamed ".tdata.na" false] [tobj "tn"]) == [false, false, false] &&
+  tlsVerdicts (tprog q [tlsSecNamed ".tdata.a" true] [tobj "tn"]) == v
 #guard [le "tn", []].all fun q =>
-  tlsErrs (tgt .nonPic) (tprog q [tlsSecNamed ".tls.na" false] [tobj "tn"]) == [naTlsErr]
+  tlsErrs (tgt .nonPic) (tprog q [tlsSecNamed ".tdata.na" false] [tobj "tn"]) == [naTlsErr]
 -- Per section, labels or none (Codex's round 3: 16 zero bytes of an unlabeled non-allocated TLS
 -- section beside a valid `.tdata` give `p_filesz > p_memsz`, black box 2.42 and 2.46): refused
 -- under every code model; its allocated twin is accepted.
 def naTlsBare (alloc : Bool) : AArch64Asm.Section :=
-  { name := .custom ".tls.na" { alloc, write := true, tls := true }, items := [.zero 16] }
+  { name := .custom ".tdata.na" { alloc, write := true, tls := true }, items := [.zero 16] }
 #guard tlsVerdicts (tprog (le "tv") [naTlsBare false]) == [false, false, false] &&
   tlsErrs (tgt .nonPic) (tprog (le "tv") [naTlsBare false]) == [naTlsErr] &&
   tlsVerdicts (tprog (le "tv") [naTlsBare true]) == [true, true, false] &&
@@ -810,44 +810,17 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
 #guard tlsVerdicts (tprog (ins (.B (.int64 8)) :: le "tv")) == [false, false, false] &&
   tlsVerdicts (tprog (ins (.B (.int64 4)) :: le "tv")) == [true, true, false]
 
--- A TLS object of this program within one entry of a mergeable section (Codex's review): an
--- 8-byte `tm` over two equal 4-byte entries of a custom `SHF_MERGE` TLS section is refused (GNU
--- ld folds them into one 4-byte `PT_TLS`, black box 2.46); with 8-byte entries, accepted.
-def tmMerge (e : Nat) : AArch64Asm.Section :=
-  { name := .custom ".tls.m" { write := true, tls := true, merge := true, entsize := e },
+-- A TLS section is never mergeable (Codex's review, rounds 1 to 3, found that GNU ld merges the
+-- entries of a custom `SHF_MERGE` TLS section): named `.tdata.*`, the core's family rule refuses
+-- `SHF_MERGE`; under any other name, the TLS name rule (below) refuses it.
+def tmMerge (n : String) : AArch64Asm.Section :=
+  { name := .custom n { write := true, tls := true, merge := true, entsize := 4 },
     items := [Item.label "tm", Item.int 4 1, Item.int 4 1] }
-#guard tlsVerdicts (tprog (le "tm") [tmMerge 4] [tobj "tm"]) == [false, false, false] &&
-  tlsVerdicts (tprog (le "tm") [tmMerge 8] [tobj "tm"]) == [true, true, false]
--- At the definition, accessed or not (Codex's round 2: a provider that exports `tm` without
--- accessing it); the provider with 8-byte entries is accepted under every code model.
-#guard [le "tm", []].all fun q => tlsErrs (tgt .nonPic) (tprog q [tmMerge 4] [tobj "tm"]) ==
-  ["sections[3].items[0]: the TLS object \"tm\" (8 bytes at offset 0 of .tls.m) crosses an entry boundary of the mergeable section .tls.m (4-byte entries): GNU ld merges identical entries, so the object's bytes are not kept together (keep a TLS object within one entry)"]
-#guard verdicts (tprog [] [tmMerge 4] [tobj "tm"]) == [false, false, false] &&
-  verdicts (tprog [] [tmMerge 8] [tobj "tm"]) == [true, true, true]
--- In a string section (`SHF_MERGE|SHF_STRINGS`, entry size 1, the character width), an entry is
--- a NUL-terminated string (Codex's round 2): a 4-byte `ts` that is the one string "abc", its NUL
--- included, is accepted and reached by local-exec; over "ab" and "c" it is refused at the NUL at
--- offset 2; the 3 bytes "ab" and its NUL are one string, accepted.
-def strSec (b : List UInt8) : AArch64Asm.Section :=
-  { name := .custom ".tls.s" { write := true, tls := true, merge := true, strings := true, entsize := 1 },
-    items := [Item.label "ts", Item.kraken (.byteArray (ByteArray.mk b.toArray))] }
-def tsObj (n : Nat) : Symbol := { tobj "ts" with definition := some (.atLabel (.bytes n)) }
-#guard tlsVerdicts (tprog (le "ts") [strSec [97, 98, 99, 0]] [tsObj 4]) == [true, true, false]
-#guard tlsErrs (tgt .nonPic) (tprog [] [strSec [97, 98, 0, 99, 0]] [tsObj 4]) ==
-  ["sections[3].items[0]: the TLS object \"ts\" (4 bytes at offset 0 of .tls.s) spans more than one string of the mergeable string section .tls.s (a NUL terminator at offset 2): GNU ld merges strings, so the object's bytes are not kept together (keep a TLS object within one NUL-terminated string)"]
-#guard verdicts (tprog [] [strSec [97, 98, 0, 99, 0]] [tsObj 3]) == [true, true, true]
--- The check scans the byte arrays, with zero fill and padding as runs, so a 2^30-byte `.zero`
--- costs no memory (Codex's round 3: materialising it was killed under a 768 MiB cap; this
--- file builds under `systemd-run -p MemoryMax=4G`). One zero byte is one string, accepted; the
--- whole fill is 2^30 empty strings, refused at offset 0; "a" then the fill: "a" and its NUL
--- accepted, one byte more refused at the second NUL, offset 1.
-def bigStr (b : List UInt8) : AArch64Asm.Section :=
-  { strSec b with items := (strSec b).items ++ [.zero (2 ^ 30)] }
-#guard verdicts (tprog [] [bigStr []] [tsObj 1]) == [true, true, true] &&
-  verdicts (tprog [] [bigStr [97]] [tsObj 2]) == [true, true, true]
-#guard [([], 2 ^ 30, 0), ([97], 3, 1)].all fun (b, n, at_) =>
-  tlsErrs (tgt .nonPic) (tprog [] [bigStr b] [tsObj n]) ==
-  [s!"sections[3].items[0]: the TLS object \"ts\" ({n} bytes at offset 0 of .tls.s) spans more than one string of the mergeable string section .tls.s (a NUL terminator at offset {at_}): GNU ld merges strings, so the object's bytes are not kept together (keep a TLS object within one NUL-terminated string)"]
+#guard [le "tm", []].all fun q =>
+  tlsErrs (tgt .nonPic) (tprog q [tmMerge ".tdata.m"] [tobj "tm"]) ==
+    ["sections[3]: sectionFamilyFlags \".tdata.m\""] &&
+  tlsErrs (tgt .nonPic) (tprog q [tmMerge ".tls.m"] [tobj "tm"]) ==
+    [s!"sections[3]: {Interface.tlsNameIssue ".tls.m"}"]
 -- Initial-exec to an object whose offset the unit shows to be at least 2^32 (Codex's round 2):
 -- ld would relax it to movz/movk of the low 32 bits (black box, 2.46: 0x100000010 becomes 0x10).
 -- Refused at both relocated items with the bound, under `pic` with `iePic` too (pic code may be
@@ -873,23 +846,24 @@ def alTbss (k : Nat) : AArch64Asm.Section :=
     s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967328, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
 #guard tlsVerdicts (tprog (ie "tb") [alTbss 6] [tobj "tb"]) == [false, false, false] &&
   tlsVerdicts (tprog (ie "tb") [alTbss 4] [tobj "tb"]) == [true, true, false]
--- A TLS section is NOBITS exactly when it is named `.tbss` or `.tbss.*` (Codex's round 6). GNU
--- ld's default scripts place the TLS sections they do not name after `.tdata`, in link order, and
--- only `.tbss`/`.tbss.*` in the segment's NOBITS tail. Codex's repro: the descriptor's `td` in a
--- writable custom TLS section after an allocated, read-only custom NOBITS one gives the PT_TLS
--- `p_filesz > p_memsz` (black box, 2.42, 2.45.1, 2.46); writable, the two get the same addresses,
--- so their objects share storage. Refused at the section, read-only or writable, under every code
--- model; named `.tbss.z` (with `.tbss`'s flags, which the core's family rule requires: read-only,
--- it refuses it), accepted, as is the program without it. The family rule also refuses a
--- PROGBITS `.tbss.*`, and this rule adds nothing to it.
+-- Every TLS section is named `.tdata`, `.tdata.*`, `.tbss` or `.tbss.*` (Codex's rounds 6 and 7),
+-- the names GNU ld's default scripts put in the TLS segment (2.42 and 2.46, `-no-pie`, `-pie` and
+-- `-shared`); with the core's family rule, it is then `NOBITS` exactly when in `.tbss`.
+def tlsNameErr (k : Nat) (n : String) : String :=
+  s!"sections[{k}]: the TLS section {n} is not named .tdata.* or .tbss.*: GNU ld's default scripts put only those in the TLS segment, and map other names elsewhere (.stub goes in .text) or place them by link order, so the link may fail, the PT_TLS be malformed or objects share storage; name it .tdata.* (contents) or .tbss.* (NOBITS)"
 def zTls (name : String) (write : Bool) : AArch64Asm.Section :=
   { name := .custom name { write, tls := true, nobits := true }, items := [.zero 8] }
-def tdTls : AArch64Asm.Section :=
-  { name := .custom ".tls.d" { write := true, tls := true }, items := [Item.label "td", Item.int 8 7] }
-def zErr : String := "sections[3]: the TLS section .tls.z is NOBITS (no contents) but not named .tbss or .tbss.*: GNU ld's default scripts place it among the TLS sections with contents (after .tdata, in link order), so a later one gets the same addresses (its objects share storage) or the PT_TLS gets p_filesz > p_memsz; name it .tbss or .tbss.*"
+def tdTls (name : String := ".tdata.d") : AArch64Asm.Section :=
+  { name := .custom name { write := true, tls := true }, items := [Item.label "td", Item.int 8 7] }
+-- Codex's round 6 repro: the descriptor's `td` after an allocated custom `NOBITS` TLS orphan
+-- gives the PT_TLS `p_filesz > p_memsz` when the orphan is read-only (black box, 2.42, 2.45.1,
+-- 2.46), and the same addresses as `td` when it is writable, so their objects share storage.
+-- Refused at the orphan, under every code model; named `.tbss.z` (writable, with `.tbss`'s flags,
+-- which the core's family rule requires: read-only, it refuses it), accepted, as is the program
+-- without it. The family rule also refuses a PROGBITS `.tbss.*`, and this rule adds nothing.
 #guard [false, true].all fun w =>
   tlsVerdicts (tprog (desc "td") [zTls ".tls.z" w, tdTls] [tobj "td"]) == [false, false, false] &&
-  tlsErrs (tgt .pic) (tprog (desc "td") [zTls ".tls.z" w, tdTls] [tobj "td"]) == [zErr]
+  tlsErrs (tgt .pic) (tprog (desc "td") [zTls ".tls.z" w, tdTls] [tobj "td"]) == [tlsNameErr 3 ".tls.z"]
 #guard tlsVerdicts (tprog (desc "td") [zTls ".tbss.z" true, tdTls] [tobj "td"]) == [false, false, true] &&
   tlsErrs (tgt .pic) (tprog (desc "td") [zTls ".tbss.z" false, tdTls] [tobj "td"]) ==
     ["sections[3]: sectionFamilyFlags \".tbss.z\""]
@@ -898,6 +872,22 @@ def zErr : String := "sections[3]: the TLS section .tls.z is NOBITS (no contents
     [false, false, false] &&
   tlsErrs (tgt .pic) (tprog [] [{ name := .custom ".tbss.d" { write := true, tls := true }, items := [Item.int 8 1] }]) ==
     ["sections[3]: sectionFamilyFlags \".tbss.d\""]
+-- Codex's round 7 repro: an allocated TLS `.stub` beside a `.rodata`, with the descriptor's `td`.
+-- GNU ld's scripts put `.stub` in the output `.text`, which becomes TLS, and the link fails with
+-- `.rodata` between it and `.tdata` (black box, 2.42 and 2.46). Refused at `.stub`, as is `td`'s
+-- own section under such names (an orphan, a name without the family's dot); as `.tdata.stub`,
+-- accepted.
+def roSec : AArch64Asm.Section := { name := .rodata, items := [Item.int 8 1] }
+def stubSec (n : String) : AArch64Asm.Section :=
+  { name := .custom n { write := true, tls := true }, items := [Item.int 8 9] }
+#guard tlsErrs (tgt .pic) (tprog (desc "td") [stubSec ".stub", roSec, tdTls] [tobj "td"]) ==
+    [tlsNameErr 3 ".stub"] &&
+  tlsVerdicts (tprog (desc "td") [stubSec ".stub", roSec, tdTls] [tobj "td"]) == [false, false, false] &&
+  tlsVerdicts (tprog (desc "td") [stubSec ".tdata.stub", roSec, tdTls] [tobj "td"]) == [false, false, true]
+#guard [".stub", ".tls", ".tdatax", ".tbss_x", "my tls"].all fun n =>
+  tlsErrs (tgt .pic) (tprog (desc "td") [tdTls n] [tobj "td"]) == [tlsNameErr 3 n] &&
+  tlsErrs (tgt .nonPic) (tprog (le "td") [tdTls n] [tobj "td"]) == [tlsNameErr 3 n]
+#guard tlsVerdicts (tprog (le "td") [tdTls ".tdata.x"] [tobj "td"]) == [true, true, false]
 -- `_TLS_MODULE_BASE_` is GNU ld's (Codex's round 3): it replaces a weak definition with its own,
 -- at the TLS segment's start, and a strong one is a multiple definition (black box, 2.45.1 and
 -- 2.46). A global or weak definition is refused at the symbol; a local one is accepted.
@@ -910,6 +900,34 @@ def tmbErr (k : Nat) : String := s!"symbols[{k}]: a global or weak definition of
 #guard verdicts (tprog [] [tmbSec] [tobj "_TLS_MODULE_BASE_" .local]) == [true, true, true] &&
   tlsVerdicts (tprog (le "_TLS_MODULE_BASE_") [tmbSec] [tobj "_TLS_MODULE_BASE_" .local]) ==
     [true, true, false]
+-- The names GNU ld's default executable scripts assign unconditionally (Codex's round 7): with
+-- the local-exec `tv` renamed `_end`, the linked access reads `TP + 0x18`, the script's `_end`,
+-- not the object (black box, 2.42 and 2.46). Refused at the symbol, global or weak, TLS or not,
+-- under every code model (a `pic` object may be linked into an executable); local, accepted.
+def endSec (n : String) : AArch64Asm.Section :=
+  { name := .custom ".tdata.e" { write := true, tls := true }, items := [Item.label n, Item.int 8 5] }
+def endErr (k : Nat) : String := s!"symbols[{k}]: a global or weak definition of _end, which GNU ld defines itself in its default executable linker scripts, unconditionally (the assignment replaces a definition, weak or strong): use another name"
+#guard [Binding.global, .weak].all fun b =>
+  tlsVerdicts (tprog (le "_end") [endSec "_end"] [tobj "_end" b]) == [false, false, false] &&
+  tlsErrs (tgt .nonPic) (tprog (le "_end") [endSec "_end"] [tobj "_end" b]) ==
+    [endErr ((tprog [] []).symbols.length)]
+#guard tlsVerdicts (tprog (le "_end") [endSec "_end"] [tobj "_end" .local]) == [true, true, false]
+-- Every name of the table, as a plain data object: refused global or weak, at the symbol only;
+-- local, accepted. The scripts' `PROVIDE` names yield to a definition (black box, 2.42 and
+-- 2.46), and are accepted.
+def lnSec (n : String) : AArch64Asm.Section :=
+  { name := .custom ".data.ln" { write := true }, items := [Item.label n, Item.int 8 2] }
+def lnSym (n : String) (b : Binding) : Symbol :=
+  { name := n, binding := b, type := .object, definition := some (.atLabel (.bytes 8)) }
+#guard Interface.linkerNames.map (·.1) == ["_TLS_MODULE_BASE_", "_DYNAMIC", "_edata",
+  "__bss_start", "__bss_start__", "_bss_end__", "__bss_end__", "__end__", "_end"]
+#guard Interface.linkerNames.all fun (n, why) => [Binding.global, .weak].all (fun b =>
+    errText (prog [] [lnSec n] [lnSym n b]) (tgt .pie) ==
+      [s!"symbols[{(prog [] []).symbols.length}]: a global or weak definition of {n}, which GNU ld defines itself {why}: use another name"] &&
+    verdicts (prog [] [lnSec n] [lnSym n b]) == [false, false, false]) &&
+  verdicts (prog [] [lnSec n] [lnSym n .local]) == [true, true, true]
+#guard ["end", "edata", "etext", "__data_start", "__executable_start", "__tdata_start"].all fun n =>
+  verdicts (prog [] [lnSec n] [lnSym n .global]) == [true, true, true]
 -- A branch with an addend to a weak definition (Codex's review): another object's strong `wle`
 -- may replace it, so `b wle+4` could skip the `mrs` of that one's sequence. Refused for the
 -- addend; `b wle` is accepted; a strong `wle` keeps the entry check (`b wle+4` enters this

@@ -344,8 +344,6 @@ structure Names where
   alloc : Std.HashMap String Bool
   /-- Whether each section name is mergeable (`ld` may merge and move its entries). -/
   merge : Std.HashMap String Bool
-  /-- The entry size of each mergeable section name (0 for one that is not mergeable). -/
-  entsize : Std.HashMap String Nat
   /-- The alignment each section name is guaranteed: its largest `.align`, and 4 if it holds an
   instruction (the section's address is a multiple of it). -/
   align : Std.HashMap String Nat
@@ -359,8 +357,6 @@ def names (p : Program) : Names where
     if s.items.any (· matches .kraken (.instr _)) then m.insert s.name.name true else m
   alloc := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.alloc
   merge := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.merge
-  entsize := p.sections.foldl (init := {}) fun m s =>
-    m.insert s.name.name (if s.name.flags.merge then s.name.flags.entsize else 0)
   align := p.sections.foldl (init := {}) fun m s =>
     let a := s.items.foldl (init := m.getD s.name.name 1) fun a it => match it with
       | .align k _ => max a (Layout.alignBytes k)
@@ -1424,97 +1420,74 @@ def tprelBound (N : Names) (L : Layout.Layout) (l : Kraken.Label) (a : Int) : Op
     if N.merge.getD ls false then some (16 + a) else
     some ((max 16 (N.align.getD ls 1) : Nat) + (o : Int) + a)
 
-/-- The first offset in `[lo, hi)` of a NUL character (`e` zero bytes at a multiple of `e`) of the
-section name `ls` at the layout `L`, if any, without materialising its bytes. In a mergeable
-section (`Check.mergeContents`: bytes, zero fill, labels and alignments) only the byte arrays hold
-nonzero bytes; zero fill and alignment padding are zero. So the zero runs in `[lo, hi)` are the
-gaps between the nonzero bytes of the byte arrays that overlap it, each checked for a whole
-character in constant time: linear in those arrays' bytes in the range, whatever the zero fill. -/
-def stringNulIn (p : Program) (L : Layout.Layout) (ls : String) (e lo hi : Nat) : Option Nat :=
-  if e == 0 || hi ≤ lo then none else
-  -- The nonzero bytes' offsets in `[lo, hi)`, in order.
-  let nz : Array Nat := Id.run do
-    let mut out : Array Nat := #[]
-    for (s, si) in p.sections.zipIdx do
-      if s.name.name != ls then continue
-      for (it, ii) in s.items.zipIdx do
-        if let .kraken (.byteArray b) := it then
-          let o := L.offset (si, ii)
-          if o + b.size ≤ lo || hi ≤ o then continue
-          for k in [lo - min lo o : min b.size (hi - o)] do
-            if b[k]! != 0 then out := out.push (o + k)
-    return out.qsort (· < ·)
-  -- A whole character in the zero run `[a, b)`.
-  let inRun (a b : Nat) : Option Nat :=
-    let c := (a + e - 1) / e * e
-    if c + e ≤ b then some c else none
-  let (found, start) := nz.foldl (init := ((none : Option Nat), lo)) fun (f, st) x =>
-    match f with
-    | some _ => (f, st)
-    | none => (inRun st x, x + 1)
-  found.orElse fun _ => inRun start hi
-
 /-- Why the TLS object `l`, a definition of this program, is not within its section's contents
-at the layout `L` (its bytes from its label's offset), if it is not; or, in a
-mergeable section, not within one of its entries. GNU `ld` merges identical entries of a
-`SHF_MERGE` section, so an object that spans two keeps only one entry's worth of storage: black
-box (2.45.1, 2.46), an 8-byte TLS object over two equal 4-byte entries of a custom mergeable TLS
-section links to a 4-byte `PT_TLS`, and its second half reads other storage; with 8-byte entries,
-to an 8-byte one. In a string section (`SHF_STRINGS`), whose entry size is the character width,
-an entry is a NUL-terminated string (as `Check.mergeContents` reads it): the object lies within
-one string, its terminator included, so no character it covers but the last is NUL. -/
-def tlsExtentIssue (p : Program) (N : Names) (L : Layout.Layout) (l : Kraken.Label) :
-    Option String := do
+at the layout `L` (its bytes from its label's offset), if it is not. A TLS section is never
+mergeable (`tlsSectionName`: the core gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
+`.tbss`'s flags), so its input offsets are kept. -/
+def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option String := do
   let (ls, o) ← L.labels[l]?
   let n ← match N.syms[l]?.bind (·.definition) with
     | some (.atLabel (.bytes n) _) => some n
     | some (.atLabel (.untilLabel e) _) => L.labels[e]?.map fun (_, oe) => oe - o
     | _ => none
   let size := L.sizes.getD ls 0
-  let e := N.entsize.getD ls 0
-  let strings := (p.sections.find? (·.name.name == ls)).any (·.name.flags.strings)
   if o + n > size then
     some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) is not within the {size} \
       bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
       contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
-  else if e > 0 && strings then
-    -- Every character the object covers but its last: none may be NUL.
-    let last := (o + n + e - 1) / e
-    let nul := if last = 0 then none else stringNulIn p L ls e (o / e * e) ((last - 1) * e)
-    nul.map fun at_ =>
-      s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) spans more than one string \
-        of the mergeable string section {ls} (a NUL terminator at offset {at_}): GNU \
-        ld merges strings, so the object's bytes are not kept together (keep a TLS object within \
-        one NUL-terminated string)"
-  else if e > 0 && o % e + n > e then
-    some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) crosses an entry boundary \
-      of the mergeable section {ls} ({e}-byte entries): GNU ld merges identical entries, so the \
-      object's bytes are not kept together (keep a TLS object within one entry)"
   else none
 
-/-- Whether GNU `ld`'s default linker scripts put a section of this name in the output `.tbss`:
-`.tbss` and `.tbss.*`. -/
-def tbssName (n : String) : Bool := n == ".tbss" || n.startsWith ".tbss."
+/-- Whether GNU `ld`'s default linker scripts put an input section of this name in the TLS
+segment: `.tdata` and `.tdata.*` in the output `.tdata`, `.tbss` and `.tbss.*` in the output
+`.tbss`, its `NOBITS` tail. They list `.gnu.linkonce.td.*` and `.gnu.linkonce.tb.*` there too
+(and `.tcommon`), names a custom section cannot take (`Check.reservedPrefixes` has `.gnu`); the
+lists are the same in the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.46
+(`ld --verbose`). Any other `SHF_TLS` name is either matched by an earlier rule of the script
+and mapped outside the segment (Codex's round 7: `.stub` goes in the output `.text`, which then
+has `SHF_TLS`, and with a `.rodata` between it and `.tdata` the link fails, black box 2.42 and
+2.46) or an orphan, which `ld` places after `.tdata` in link order (Codex's round 6: a `NOBITS`
+one before one with contents shares its addresses, or gives the `PT_TLS` `p_filesz >
+p_memsz`). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
+`.tbss`'s flags (`familyFlagsOk`), so every TLS section is allocated and writable, has no merge
+or execute flag, and is `NOBITS` exactly when it is in `.tbss`. -/
+def tlsSectionName (n : String) : Bool :=
+  [".tdata", ".tbss"].any fun f => n == f || n.startsWith (f ++ ".")
 
-/-- Why a `NOBITS` TLS section outside the `.tbss` family is refused (`tlsDefErrors`). GNU
-`ld`'s default scripts lay the TLS segment out as the output `.tdata`, the TLS sections they do
-not name (orphans, placed after `.tdata` in link order), then the output `.tbss`, the segment's
-`NOBITS` tail. A `NOBITS` TLS orphan may then come before TLS contents: black box, 2.45.1 and
-2.46, a custom `NOBITS` TLS section before a custom `PROGBITS` one gets the same addresses as
-it, so their objects share storage when it is writable (both at `TPREL` offset 8), and the
-`PT_TLS` gets `p_filesz > p_memsz` when it is read-only (Codex's repro, also 2.42). The core's
-family rule (`familyFlagsOk`) gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s
-flags, so with this rule every `NOBITS` TLS section goes in the tail. In 4788 links of one or two
-TLS sections of any type, flags (`aw`, `a`, `awx`) and kind of name (orphan, `.tdata.*`,
-`.tbss.*`) beside `.tdata` and `.tbss`, and 10206 of three sections the rule allows, under
-`-shared` and `-no-pie` (2.46), every link whose `NOBITS` TLS sections are all in the `.tbss`
-family has a `PT_TLS` with its sections disjoint, the contents first and
-`p_filesz ≤ p_memsz`. -/
-def tlsNobitsIssue (n : String) : String :=
-  s!"the TLS section {n} is NOBITS (no contents) but not named .tbss or .tbss.*: GNU ld's \
-    default scripts place it among the TLS sections with contents (after .tdata, in link order), \
-    so a later one gets the same addresses (its objects share storage) or the PT_TLS gets \
-    p_filesz > p_memsz; name it .tbss or .tbss.*"
+/-- Why a TLS section whose name is not in the TLS families is refused (`tlsSectionName`). -/
+def tlsNameIssue (n : String) : String :=
+  s!"the TLS section {n} is not named .tdata.* or .tbss.*: GNU ld's default scripts put only \
+    those in the TLS segment, and map other names elsewhere (.stub goes in .text) or place them \
+    by link order, so the link may fail, the PT_TLS be malformed or objects share storage; name \
+    it .tdata.* (contents) or .tbss.* (NOBITS)"
+
+/-- The names GNU `ld` defines itself, each with how it treats a global or weak definition of the
+program (`linkerNameErrors`). `_TLS_MODULE_BASE_` and `_DYNAMIC` are `ld`'s own (black box, 2.45.1
+and 2.46: it replaces a weak definition, and a strong one is a multiple definition; `_DYNAMIC` in
+a `-pie` or `-shared` link). The others are the symbols the default executable scripts, `-no-pie`
+and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PROVIDE` or
+`PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
+a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
+The `PROVIDE` names (`end`, `edata`, `etext`, `__data_start`, `__executable_start`,
+`__tdata_start`, ...) yield to a definition. The core reserves `_GLOBAL_OFFSET_TABLE_`
+(`Check.reservedNames`). -/
+def linkerNames : List (String × String) :=
+  [("_TLS_MODULE_BASE_", "at the TLS segment's start (it replaces a weak definition, and a strong \
+      one is a multiple definition)"),
+   ("_DYNAMIC", "at .dynamic in a PIE or shared object (it replaces a weak definition, and a \
+      strong one is a multiple definition)")] ++
+  ["_edata", "__bss_start", "__bss_start__", "_bss_end__", "__bss_end__", "__end__", "_end"].map
+    fun n => (n, "in its default executable linker scripts, unconditionally (the assignment \
+      replaces a definition, weak or strong)")
+
+/-- A global or weak definition of a name GNU `ld` defines itself (`linkerNames`), at the symbol,
+whatever its type, referenced or not: a reference, here or in another unit, then reaches `ld`'s
+definition. A local one is the unit's own. -/
+def linkerNameErrors (p : Program) : List Error :=
+  p.symbols.zipIdx.filterMap fun (y, k) =>
+    if y.binding == .local || y.definition.isNone then none else
+    (linkerNames.lookup y.name).map fun why =>
+      .program ⟨.symbol k, .arch s!"a global or weak definition of {y.name}, which GNU ld defines \
+        itself {why}: use another name"⟩
 
 /-- The TLS names some instruction of the program references (any TLS operator or
 `.tlsdesccall`). -/
@@ -1529,48 +1502,33 @@ def tlsRefNames (p : Program) : Std.HashSet Kraken.Label :=
 access"), checked at its definitions, whether or not the unit references them, since another
 unit may (an exported definition, which that unit's checker cannot see):
 
-* every TLS section (`SHF_TLS`) is allocated, at its first fragment, labels or none: GNU `ld`
-  links a non-allocated one into the `PT_TLS` with no memory size (black box, 2.42 and 2.46: 16
-  zero bytes of one beside a valid `.tdata` give a `PT_TLS` with `p_filesz > p_memsz`);
-* every allocated `NOBITS` TLS section is named `.tbss` or `.tbss.*` (`tbssName`,
-  `tlsNobitsIssue`), so GNU `ld`'s default scripts put it in the segment's tail, after all TLS
-  contents;
+* every TLS section (`SHF_TLS`) is named `.tdata`, `.tdata.*`, `.tbss` or `.tbss.*`
+  (`tlsSectionName`, `tlsNameIssue`), at its first fragment, labels or none: with the core's
+  family flags, it is then allocated, and in the segment's `NOBITS` tail exactly when it is
+  `NOBITS`;
 * every TLS object this program defines (a `tlsObject` symbol with an `atLabel` definition), at
-  its first label, is within its section's contents and one merge entry (`tlsExtentIssue`);
+  its first label, is within its section's contents (`tlsExtentIssue`);
 * a zero-size TLS object that is referenced or not local needs its own section to have TLS
   bytes: when the linked TLS sections are all empty, GNU `ld` emits no `PT_TLS`, so there is no
   module block for its address (black box: a descriptor for a lone zero-size `tv` returned
   `0x1`). Only its own section is sure to survive `--gc-sections` with the reference (black box:
   an unreferenced `.tdata.support` holding the unit's only TLS bytes is dropped, and the
   descriptor returned `0x1`), so storage elsewhere, in this unit or another input, does not count:
-  a conservative refusal when another input supplies it;
-* no global or weak definition of `_TLS_MODULE_BASE_`, which GNU `ld` defines itself, at the
-  TLS segment's start: it replaces a weak one even when linking that object alone (an access
-  then reads the segment's first bytes), and a strong one is a multiple definition (black box,
-  2.45.1 and 2.46). It is the only TLS name `ld` reserves on AArch64; the linker script's
-  `__tdata_start` is `PROVIDE_HIDDEN`, which a definition of the program overrides. -/
+  a conservative refusal when another input supplies it.
+
+The names GNU `ld` defines itself, `_TLS_MODULE_BASE_` among them, are checked for every symbol
+(`linkerNameErrors`). -/
 def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let tlsSec := p.sections.zipIdx.filter (·.1.name.flags.tls)
   let secErrs := (tlsSec.foldl (init := (({} : Std.HashSet String), ([] : List Error)))
     fun (seen, es) (s, si) =>
       if seen.contains s.name.name then (seen, es) else
-      (seen.insert s.name.name, if s.name.flags.alloc then
-        if !s.name.flags.nobits || tbssName s.name.name then es else
-        es ++ [.program ⟨.section si, .arch (tlsNobitsIssue s.name.name)⟩]
-      else
-        es ++ [.program ⟨.section si, .arch s!"the TLS section {s.name.name} is not allocated: \
-          GNU ld links it into the PT_TLS with no memory size, which corrupts the segment for the \
-          other TLS objects (p_filesz > p_memsz)"⟩])).2
-  let baseErrs := p.symbols.zipIdx.filterMap fun (y, k) =>
-    if y.name == "_TLS_MODULE_BASE_" && y.binding != .local && y.definition.isSome then
-      some (.program ⟨.symbol k, .arch "a global or weak definition of _TLS_MODULE_BASE_, which \
-        GNU ld defines itself at the TLS segment's start (it replaces a weak definition, and a \
-        strong one is a multiple definition): use another name"⟩)
-    else none
+      (seen.insert s.name.name, if tlsSectionName s.name.name then es else
+        es ++ [.program ⟨.section si, .arch (tlsNameIssue s.name.name)⟩])).2
   let tls : Std.HashMap Kraken.Label Symbol := p.symbols.foldl (init := {}) fun S y =>
     if y.type == .tlsObject && (y.definition matches some (.atLabel _ _)) && !S.contains y.name
     then S.insert y.name y else S
-  if tls.isEmpty then secErrs ++ baseErrs else
+  if tls.isEmpty then secErrs else
   let emptyTls := tlsSec.any fun (s, _) => L.sizes.getD s.name.name 0 == 0
   let refs := if emptyTls then tlsRefNames p else {}
   let objErrs := (p.sections.zipIdx.foldl (init := (({} : Std.HashSet Kraken.Label), ([] : List Error)))
@@ -1582,7 +1540,7 @@ def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
         | some y =>
           if seen.contains l || !s.name.flags.alloc then (seen.insert l, es) else
           let pos := Pos.item si ii
-          let w := (tlsExtentIssue p N L l).orElse fun _ =>
+          let w := (tlsExtentIssue N L l).orElse fun _ =>
             if L.sizes.getD s.name.name 0 == 0 && (y.binding != .local || refs.contains l) then
               some s!"the TLS object {repr l} is referenced or exported, but its section \
                 {s.name.name} is empty: if no other TLS bytes are linked (another section may be \
@@ -1591,7 +1549,7 @@ def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
             else none
           (seen.insert l, es ++ (w.map fun m => Error.program ⟨pos, .arch m⟩).toList)
       | _ => (seen, es)).2
-  secErrs ++ baseErrs ++ objErrs
+  secErrs ++ objErrs
 
 /-- Why an initial-exec access to `l` is refused when the unit shows its `TPREL` at least
 `2 ^ 32` (`tprelBound`, a lower bound): in an executable GNU `ld` rewrites the GOT load to
@@ -1867,7 +1825,7 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
   let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L ++
-    tlsDefErrors p N L
+    tlsDefErrors p N L ++ linkerNameErrors p
   (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
@@ -2013,7 +1971,7 @@ theorem tables_ok :
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  exact h.2.1.1
+  exact h.2.1.1.1
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1

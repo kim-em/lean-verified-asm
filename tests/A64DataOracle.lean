@@ -873,14 +873,17 @@ def libFacts (c : CheckedProgram) (f : Final A) (m : Model) (o : Obj) : Fixups �
 
 /-! ## Driver -/
 
-/-- A random draft with its custom `NOBITS` TLS sections outside the `.tbss` family made
-`PROGBITS` (their items are zero fill, alignment and labels, so the bytes are the same): the
-checker refuses those (`Interface.tlsNobitsIssue`: GNU ld's default scripts place them among the
-TLS contents), and the generator's custom kinds, shared with x86-64, include one. -/
-def tbssOnly (d : Draft A) : Draft A :=
+/-- A random draft with its custom TLS sections renamed into the TLS families, `.tbss.<name>`
+for a `NOBITS` one and `.tdata.<name>` for the others: the checker refuses any other TLS name
+(`Interface.tlsSectionName`: GNU ld's default scripts put only those in the TLS segment), and
+the generator's custom names and kinds, shared with x86-64, pair freely. The generator's TLS
+kinds have exactly `.tbss`'s and `.tdata`'s flags, as the core's family rule requires; the
+renaming is one-to-one, so repeated names still agree. -/
+def tlsFamilies (d : Draft A) : Draft A :=
   { d with sections := d.sections.map fun (n, items) => match n with
     | .custom name f =>
-      if f.tls && f.nobits && !Interface.tbssName name then (.custom name { f with nobits := false }, items)
+      if f.tls && !Interface.tlsSectionName name then
+        (.custom ((if f.nobits then ".tbss." else ".tdata.") ++ name) f, items)
       else (n, items)
     | _ => (n, items) }
 
@@ -891,7 +894,7 @@ relaxed program (`relaxProgram`). Returns the error
 messages, the counts and the number of words replaced. -/
 def runOne (dir tag : String) (d : Draft A) (t : Target) (fixture : Bool := false) :
     IO (Array String × (Nat × Nat × Nat) × Nat) := do
-  let f := (if fixture then d else tbssOnly d).finalize a64Oracle
+  let f := (if fixture then d else tlsFamilies d).finalize a64Oracle
   if fixture && f.dropped > 0 then
     return (#[s!"{tag}: finalize dropped {f.dropped} deferred words"], (0, 0, 0), 0)
   let (f, replaced, es) := if fixture then (f, 0, checkErrors t f.prog) else accept t f

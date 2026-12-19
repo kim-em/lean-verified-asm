@@ -1134,20 +1134,23 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
 object this program defines, at its label, whether or not the unit references it, since another
 unit may (an exported definition, which that unit's checker cannot see):
 
-* every TLS section (`SHF_TLS`) is allocated, at its first fragment, whether or not it has
-  labels: GNU `ld` links a non-allocated one into the `PT_TLS` with no memory size (black box,
-  2.42 and 2.46: 16 zero bytes of an unlabeled one beside a valid `.tdata` give `p_filesz >
-  p_memsz`), so the segment is malformed for every TLS object;
-* every `NOBITS` TLS section is named `.tbss` or `.tbss.*` (`Interface.tlsNobitsIssue`). GNU
-  `ld`'s default scripts lay the segment out as the output `.tdata`, the TLS sections they do not
-  name (orphans, after `.tdata`, in link order), then the output `.tbss`, its `NOBITS` tail. A
-  `NOBITS` orphan may come before TLS contents: black box, 2.45.1 and 2.46, a custom `NOBITS` TLS
-  section before a custom `PROGBITS` one gets the same addresses, so their objects share storage
-  when it is writable, and the `PT_TLS` gets `p_filesz > p_memsz` when it is read-only (also
-  2.42). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s
-  flags (`familyFlagsOk`), so every `NOBITS` TLS section goes in the tail. In probes of up to
-  three TLS sections of every type, flags and kind of name, under `-shared` and `-no-pie`, every
-  link this allows has a well-formed `PT_TLS`, its sections disjoint and their contents first;
+* every TLS section (`SHF_TLS`) is named `.tdata`, `.tdata.*`, `.tbss` or `.tbss.*`
+  (`Interface.tlsSectionName`), at its first fragment, whether or not it has labels: those are
+  the names GNU `ld`'s default scripts put in the TLS segment (`ld --verbose`, 2.42 and 2.46,
+  `-no-pie`, `-pie` and `-shared`; their `.gnu.linkonce.td.*`, `.gnu.linkonce.tb.*` and
+  `.tcommon` are names a custom section cannot take). Any other name is either matched by an
+  earlier rule and mapped outside the segment (black box, 2.42 and 2.46: an allocated TLS
+  `.stub` goes in the output `.text`, which becomes TLS, and with a `.rodata` between it and
+  `.tdata` the link fails) or an orphan, placed after `.tdata` in link order (black box, 2.42,
+  2.45.1 and 2.46: a `NOBITS` orphan before one with contents gets the same addresses when
+  writable, so their objects share storage, and gives the `PT_TLS` `p_filesz > p_memsz` when
+  read-only). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
+  `.tbss`'s flags (`familyFlagsOk`), so every TLS section is also allocated (`ld` links a
+  non-allocated one into the `PT_TLS` with no memory size: black box, 2.42 and 2.46, `p_filesz >
+  p_memsz`), writable, neither mergeable nor executable, and `NOBITS` exactly when in `.tbss`,
+  the segment's tail. In probes of up to three TLS sections of every type, flags and kind of
+  name, under `-shared` and `-no-pie`, every link with only these names has a well-formed
+  `PT_TLS`, its sections disjoint and their contents first;
 * each object lies within its section's contents (`tlsExtentIssue`): black box, 2.42 and 2.46,
   an 8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16` with no
   `PT_TLS`, so nothing is allocated. A zero-size object claims no storage, and may be at the
@@ -1159,19 +1162,18 @@ unit may (an exported definition, which that unit's checker cannot see):
   unreferenced `.tdata.support` links with `--gc-sections` to no `PT_TLS`, and returned `0x1`.
   So TLS bytes in another section of the unit, or in another input, do not count: when another
   input would supply them, the refusal is conservative (give the object's section a byte);
-* in a mergeable TLS section, it lies within one entry: `ld` merges identical entries, and an
-  8-byte object over two equal 4-byte entries of a custom `SHF_MERGE` TLS section links to a
-  4-byte `PT_TLS` (black box, 2.45.1 and 2.46; with 8-byte entries, to an 8-byte one). In a
-  string section (`SHF_MERGE|SHF_STRINGS`), whose entry size is the character width, an entry is
-  a NUL-terminated string, as the structural checker reads it (`mergeContents`): the object lies
-  within one string, its terminator included, so no character it covers but its last is NUL.
-  The scan reads only the byte arrays, with zero fill and alignment padding as runs (the only
-  other contents `mergeContents` allows), so its cost does not grow with a `.zero`;
-* no global or weak definition of `_TLS_MODULE_BASE_`, at the symbol: `ld` defines it itself, at
-  the TLS segment's start, and replaces a weak definition (an access then reads the segment's
-  first bytes) while a strong one is a multiple definition (black box, 2.45.1 and 2.46). It is the
-  only TLS name GNU `ld` reserves on AArch64 (its strings and default linker script, 2.46); the
-  script's `__tdata_start` is `PROVIDE_HIDDEN`, which a definition of the program overrides.
+* no global or weak definition of a name GNU `ld` defines itself (`Interface.linkerNames`,
+  `linkerNameErrors`), at the symbol, for every symbol, TLS or not, under every code model (a
+  `pic` object may be linked into an executable): `_TLS_MODULE_BASE_`, at the TLS segment's
+  start, and `_DYNAMIC`, at `.dynamic` in a PIE or shared object, which replace a weak
+  definition while a strong one is a multiple definition (black box, 2.45.1 and 2.46); and the
+  symbols the default executable scripts (`-no-pie` and `-pie`, 2.42 and 2.46) assign
+  unconditionally, `_edata`, `__bss_start`, `__bss_start__`, `_bss_end__`, `__bss_end__`,
+  `__end__` and `_end`, whose assignment replaces a definition, weak or strong, silently (black
+  box: a local-exec access to a TLS `_end` reads `TP + 0x18`, the script's `_end`, not the
+  object at `TP + 0x10`). The `-shared` scripts only `PROVIDE` them, and the `PROVIDE` and
+  `PROVIDE_HIDDEN` names (`end`, `edata`, `etext`, `__data_start`, `__tdata_start`, ...) yield
+  to a definition. A local definition is the unit's own.
 
 A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
 with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are
