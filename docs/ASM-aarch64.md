@@ -1211,14 +1211,22 @@ pointer, present exactly for a definition in static TLS. A thread's TLS state is
 `tprel l = some o`; `LinkCore.tlsAddr M th l` is a symbol's address in the thread. The loader
 assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
 `TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
-the descriptor resolver's callee contract is `TlsDescRet`: it returns to the return address
+the descriptor call's entry premise is `TlsDescEntry`: `tpidr_el0` is the thread pointer, the
+thread's blocks are those of the current module instances (`ThreadTls.Current`: each block
+carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
+count), and the caller's frame, the descriptor and the reserved stack lie outside the addresses
+`Lp` the loader may change, address by address (`Outside`); `Lp` includes the TCB's DTV pointer.
+The descriptor resolver's callee contract is `TlsDescRet`: it returns to the return address
 with the symbol's offset from the thread pointer in `x0`. It may allocate the accessed module's
 block in the thread and drop the blocks of unloaded modules (`ThreadTls.Extends` on the model's
-modules, `LinkCore.Loaded`: no block of the model's modules moves or disappears). It preserves
-the caller's frame and may change the loader's private memory (`LoaderMem Lp`: the DTVs, the
-TLS blocks, the allocator's and the loader's own data, any extent and contents within the
-addresses `Lp`). It is met from every entry state, whether or not the block exists yet, with the
-loader's memory changed (`tlsDescRet_exists`). `LinkModel.resolver` is Kraken's AArch64
+modules, `LinkCore.Loaded`: no block of the model's modules moves, changes instance or
+disappears). It preserves the caller's frame, gives the caller a newly allocated block
+initialised from the module's TLS image (`tlsImage`, `NewBlock`), so a continuation may
+dereference the address with no further premise, and may change the loader's private memory
+(`LoaderMem Lp`: the DTVs, the allocator's and the loader's own data, any extent and contents
+within `Lp`). It can be met on a first access, with the block allocated and initialised and the
+loader's memory changed (`tlsDescRet_exists_alloc`), and on a later one
+(`tlsDescRet_exists_present`). `LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
 `:tprel_hi12:`/`:tprel_lo12_nc:` from `tprel`),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the
