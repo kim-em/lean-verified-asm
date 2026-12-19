@@ -625,6 +625,9 @@ offsets are in range. Fragments compose by a sequencing lemma, which
 requires the clobbers of one to be disjoint from what the next relies on.
 The backend calls the blocks and concatenates the fragments. The final
 program contains only real instructions, labels, directives and data.
+A linked fragment may require agreement of the resolver on its own
+references (`Linked.req`, `AgreesOn` with present lookups); sequencing
+conjoins the requirements.
 
 Every block's precise specification is in the per-architecture
 `docs/ASM-x86_64.md` and `docs/ASM-aarch64.md`. It covers inputs,
