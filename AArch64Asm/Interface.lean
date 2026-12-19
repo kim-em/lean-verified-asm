@@ -1376,15 +1376,20 @@ def descWithIeIssue (l : Kraken.Label) : String :=
     words are not the sequence's; use one model for {repr l}"
 
 /-- **No branch into a TLS access sequence**: no direct branch or `adr` of the program (a label
-plus an addend, or a literal displacement) has a destination at the offset of an instruction of
-a TLS sequence after its first, at the layout `L` (a label inside one already breaks it,
+plus an addend, or a literal displacement) has a destination inside a TLS sequence, from its
+second instruction's first byte to its last instruction's last, at the layout `L` (a label inside one already breaks it,
 `AArch64.tlsSeqs`; but `b .Lt+4`, `.Lt` before the `mrs`, enters past it). As `tableErrors`
 does for the jump-table dispatches: GNU `ld` rewrites the initial-exec and descriptor sequences
 as wholes, and the local-exec one's registers are set by its first instruction. -/
 def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
+  -- Every byte from the second instruction's start to the sequence's end (an `adr` addresses
+  -- bytes: `adr x5, .Lq+5` is inside the second instruction too; Codex's round 15).
   let interior : Std.HashSet (String × Nat) :=
-    (tlsSeqPos p).foldl (init := {}) fun m (n, _, ps) =>
-      ps.drop 1 |>.foldl (init := m) fun m pos => m.insert (n, L.offset pos)
+    (tlsSeqPos p).foldl (init := {}) fun m (n, _, ps) => match ps.drop 1, ps.getLast? with
+      | second :: _, some last =>
+        let lo := L.offset second
+        (List.range (L.offset last + 4 - lo)).foldl (init := m) fun m d => m.insert (n, lo + d)
+      | _, _ => m
   if interior.isEmpty then [] else
   (placed p L).flatMap fun (sec, (si, ii), it, off) => match it with
     | .kraken (.instr i) =>
@@ -1573,6 +1578,46 @@ def reservedNamespace (l : Kraken.Label) : Bool :=
   | '_' :: '_' :: _ => true
   | _ => false
 
+/-- Whether `l` is a name GNU `ld` gives a raw binary input (`-b binary f`, Codex's round 15):
+`_binary_`, then the file's name as given with every character but an ASCII letter or digit made
+`_`, then `_start`, `_end` or `_size` (black box, 2.42 and 2.46: `a-b.c` gives
+`_binary_a_b_c_start`). `ld` defines them as it reads the input, as ordinary symbols, so like
+`linkerNames` it replaces a weak definition of the program (a TLS one too, its references then
+reaching the input's bytes) and a strong one is a multiple definition (`-no-pie`, `-pie` and
+`-shared`), and it binds a TLS import to them silently: a hidden initial-exec import of
+`_binary_foo_start` beside a 4-byte `.tdata` and a raw `foo` links to `TP + 20`, outside the TLS
+block. Refused as `linkerNames` are (`linkerName?`).
+
+This closes the names `ld` synthesises from its inputs. Of the input formats AArch64's `ld`
+accepts (`ld --help`: ELF, PE COFF, `srec`, `symbolsrec`, `verilog`, `tekhex`, `binary`, `ihex`
+and `plugin`), only `binary` makes names (black box, 2.46, each format made with `objcopy -O`
+from an object defining `named`): `srec` and `ihex` inputs carry no symbols, `verilog` is
+output-only, and `symbolsrec`, `tekhex` and PE COFF ones carry their own symbols, under the
+input's names (`plugin` inputs are compiled to ELF before the final link). Those foreign
+symbols are a stated link-time assumption ("Thread-local access" in `docs/ASM-aarch64.md`): `ld`
+checks a TLS reference against an ELF input's definition ("TLS reference … mismatches non-TLS
+definition"), but not against theirs (black box, 2.42 and 2.46: a TLS import of `named` links
+against a PE COFF input, and against `tekhex` and `symbolsrec` ones with
+`--accept-unknown-input-arch`). `--defsym`, a linker script's assignments and the like are
+the link's own choices, outside the unit. -/
+def binaryInputName (l : Kraken.Label) : Bool :=
+  let cs := l.toList
+  let pre := "_binary_".toList
+  cs.take pre.length == pre && ["_start", "_end", "_size"].any fun suf =>
+    let x := suf.toList
+    cs.length > pre.length + x.length && cs.drop (cs.length - x.length) == x &&
+      ((cs.drop pre.length).take (cs.length - pre.length - x.length)).all
+        fun c => (c.isAlphanum && c.toNat < 128) || c == '_'
+
+/-- How GNU `ld` defines `l` itself, if it does, replacing a weak definition of the program and
+refusing a strong one, or replacing either: `linkerNames`, then `binaryInputName`. -/
+def linkerName? (l : Kraken.Label) : Option String :=
+  (linkerNames.lookup l).orElse fun _ =>
+    if binaryInputName l then
+      some "for a raw binary input (-b binary), as _binary_ and the file's name then _start, \
+        _end or _size (it replaces a weak definition, and a strong one is a multiple definition)"
+    else none
+
 /-- Why a TLS reference to `l` is refused (Codex's rounds 9 to 11), the reference binding to a
 definition by GNU `ld` that is not a TLS object of another input:
 
@@ -1596,11 +1641,11 @@ def linkerTlsIssue (N : Names) (l : Kraken.Label) : Option String :=
   match N.syms[l]?.filter (·.definition.isSome) with
   | some y =>
     if y.binding == .local then none else
-    (linkerNames.lookup l).map fun why =>
+    (linkerName? l).map fun why =>
       s!"a TLS reference to {repr l}, which GNU ld defines itself {why}: the reference binds \
         to ld's definition, not to this one; use another name"
   | none =>
-    if !reservedNamespace l && !providedNames.contains l && (linkerNames.lookup l).isNone then
+    if !reservedNamespace l && !providedNames.contains l && (linkerName? l).isNone then
       none else
     some s!"a TLS reference to the import {repr l}, a name GNU ld may define itself as a non-TLS \
       address when no input defines it (a name starting with __, or one ld defines itself or its \
@@ -1613,7 +1658,7 @@ definition. A local one is the unit's own. -/
 def linkerNameErrors (p : Program) : List Error :=
   p.symbols.zipIdx.filterMap fun (y, k) =>
     if y.binding == .local || y.definition.isNone then none else
-    (linkerNames.lookup y.name).map fun why =>
+    (linkerName? y.name).map fun why =>
       .program ⟨.symbol k, .arch s!"a global or weak definition of {y.name}, which GNU ld defines \
         itself {why}: use another name"⟩
 

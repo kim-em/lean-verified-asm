@@ -902,6 +902,19 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
   let q := if m == "ie" then ie "tv" else if m == "le" then le "tv" else desc "tv"
   tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" 4)) :: seqLabel q)) == [false, false, false] &&
   tlsVerdicts (tprog (ins (.ADR .X5 (L ".Lq")) :: seqLabel q)) == tlsVerdicts (tprog (seqLabel q))
+-- Every byte from the second instruction to the sequence's end, not only instruction starts
+-- (Codex's round 15: `adr x5, .Lq+5` is a byte of the second instruction), refused; the end
+-- itself (`.Lq + 4n`, the section's end here) keeps the sequence's verdicts.
+#guard ["ie", "le", "desc"].all fun m =>
+  let q := if m == "ie" then ie "tv" else if m == "le" then le "tv" else desc "tv"
+  let n := ((seqsOf (tprog q)).head?.map (·.items.length)).getD 0
+  n ≥ 3 && (List.range (4 * n - 4)).all (fun d =>
+    tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" (4 + d).toInt64)) :: seqLabel q)) ==
+      [false, false, false]) &&
+  tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" (4 * n).toInt64)) :: seqLabel q)) ==
+    tlsVerdicts (tprog (seqLabel q))
+#guard tlsErrs (tgt .nonPic) (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" 5)) :: seqLabel (le "tv"))) ==
+  ["sections[0].items[3]: adr x5, (.Lq + 5): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
 #guard tlsVerdicts (tprog (ins (.B (.int64 8)) :: le "tv")) == [false, false, false] &&
   tlsVerdicts (tprog (ins (.B (.int64 4)) :: le "tv")) == [true, true, false]
 
@@ -1080,6 +1093,21 @@ def fooSec : AArch64Asm.Section := { name := .custom "foo" { write := true }, it
 -- An Itanium C++ mangled name is an ordinary TLS import (Codex's round 13; black box, 2.42 and
 -- 2.46: initial-exec to an imported `_ZN3app7counterE` binds to another input's TLS definition):
 -- accepted as `te` is, by initial-exec under `nonPic` and `pie` and by the descriptor under `pic`.
+-- The names GNU ld gives a raw binary input (Codex's round 15, `Interface.binaryInputName`):
+-- `_binary_`, the file's name with every character but an ASCII letter or digit made `_`, then
+-- `_start`, `_end` or `_size`. Black box, 2.42 and 2.46: a hidden initial-exec import of
+-- `_binary_foo_start` beside a 4-byte `.tdata` and a raw `foo` (`-b binary foo`) links to
+-- `TP + 20`, outside the block; a weak definition is replaced, a strong one a multiple
+-- definition. Imported: refused as the table names are, initial-exec and descriptor.
+#guard ["_binary_foo_start", "_binary_foo_end", "_binary_foo_size", "_binary_a_b_c_start",
+    "_binary___start", "_binary_x1_size"].all Interface.binaryInputName &&
+  !["_binary__start", "_binary_foo", "_binary_foo_startx", "_binaryfoo_start", "_binary_f.o_start",
+    "_binary_foo_end_", "binary_foo_start", "_Binary_foo_start", "_binary_fö_start"].any Interface.binaryInputName
+#guard ["_binary_foo_start", "_binary_foo_end", "_binary_foo_size"].all fun n =>
+  !Interface.reservedNamespace n &&
+  tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n]) == ieImpErrs n &&
+  tlsVerdicts (tprog (ie n) [] [endImp n]) == [false, false, false] &&
+  !ok (tgt .pic) (tprog (desc n) [] [endImp n])
 -- So are a Rust v0 mangled name (Codex's round 14; black box, 2.42 and 2.46: it binds to another
 -- input's TLS definition, or keeps its `TPREL64` against a shared library's) and
 -- `_PROCEDURE_LINKAGE_TABLE_`, which AArch64's `ld` does not define (an undefined reference, even
@@ -1114,6 +1142,21 @@ def lnSym (n : String) (b : Binding) : Symbol :=
   verdicts (prog [] [lnSec n] [lnSym n .local]) == [true, true, true]
 #guard ["end", "edata", "etext", "__data_start", "__executable_start", "__tdata_start"].all fun n =>
   verdicts (prog [] [lnSec n] [lnSym n .global]) == [true, true, true]
+-- A definition of a binary-input name (Codex's round 15): global or weak, refused at the symbol
+-- with the exact message, under every code model; local, accepted. A weak TLS one with an
+-- initial-exec access is refused at the reference too.
+def binWhy : String := "for a raw binary input (-b binary), as _binary_ and the file's name then _start, _end or _size (it replaces a weak definition, and a strong one is a multiple definition)"
+#guard ["_binary_foo_start", "_binary_foo_size"].all fun n => [Binding.global, .weak].all (fun b =>
+    errText (prog [] [lnSec n] [lnSym n b]) (tgt .pie) ==
+      [s!"symbols[{(prog [] []).symbols.length}]: a global or weak definition of {n}, which GNU ld defines itself {binWhy}: use another name"] &&
+    verdicts (prog [] [lnSec n] [lnSym n b]) == [false, false, false]) &&
+  verdicts (prog [] [lnSec n] [lnSym n .local]) == [true, true, true]
+#guard tlsVerdicts (tprog (ie "_binary_foo_start") [endSec "_binary_foo_start"] [tobj "_binary_foo_start" .weak]) ==
+    [false, false, false] &&
+  (tlsErrs (tgt .nonPic) (tprog (ie "_binary_foo_start") [endSec "_binary_foo_start"]
+    [tobj "_binary_foo_start" .weak])).any (·.contains s!"a TLS reference to \"_binary_foo_start\", which GNU ld defines itself {binWhy}") &&
+  tlsVerdicts (tprog (ie "_binary_foo_start") [endSec "_binary_foo_start"] [tobj "_binary_foo_start" .local]) ==
+    [true, true, false]
 -- Codex's round 12: the names ld synthesises outside `PROVIDE` but not in the table keep the
 -- program's definition, weak or strong (black box, 2.42 and 2.46, every mode, with and without
 -- `--eh-frame-hdr`), and are accepted: `_PROCEDURE_LINKAGE_TABLE_`, `__ehdr_start`, and

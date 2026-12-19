@@ -1079,7 +1079,9 @@ The TLS checker rules (milestone 20, step 20.9) are part of `checkCodeModel`
 A TLS operator or `.tlsdesccall` (the forms of "Symbolic operands") may appear only in one of
 three sequences (`AArch64.tlsSeqs`), consecutive in an assembled section but for comments (a
 label or anything else breaks one), and no direct branch or `adr` may go inside one past its
-first instruction (`Interface.tlsEntryErrors`, as for the jump-table dispatches), and no `.loc`
+first instruction, to any byte from its second instruction's first to its end
+(`Interface.tlsEntryErrors`, as for the jump-table dispatches; an `adr` addresses bytes, so
+`.Lq+5` is inside), and no `.loc`
 may be consumed by one past its first instruction (`Interface.tlsLocErrors`: GNU `as` attaches a
 pending `.loc` to the next instruction in program order, so with a sequence split across two
 entries, a `.loc` ending an intervening code entry would annotate its interior; black box, 2.46,
@@ -1177,7 +1179,7 @@ unit may (an exported definition, which that unit's checker cannot see):
   So TLS bytes in another section of the unit, or in another input, do not count: when another
   input would supply them, the refusal is conservative (give the object's section a byte);
 * no global or weak definition of a name GNU `ld` defines itself (`Interface.linkerNames`,
-  `linkerNameErrors`), at the symbol, for every symbol, TLS or not, under every code model (a
+  `Interface.binaryInputName`, `linkerNameErrors`), at the symbol, for every symbol, TLS or not, under every code model (a
   `pic` object may be linked into an executable): `_TLS_MODULE_BASE_`, at the TLS segment's
   start, `_DYNAMIC`, at `.dynamic` in a dynamically linked output, and `__GNU_EH_FRAME_HDR`, at
   `.eh_frame_hdr` under `--eh-frame-hdr` (GCC's driver passes it to every dynamic link), which
@@ -1231,7 +1233,26 @@ unit may (an exported definition, which that unit's checker cannot see):
     here takes precedence and stays accepted; when another input defines the name, the refusal
     is conservative.
 
+  * to a name GNU `ld` gives a raw binary input (`-b binary f`; `Interface.binaryInputName`,
+    Codex's round 15), `_binary_`, the file's name with every character but an ASCII letter or
+    digit made `_`, and `_start`, `_end` or `_size`, imported or defined global or weak here, and
+    such a definition at the symbol too: `ld` defines them as ordinary symbols, binding a TLS
+    import silently (black box, 2.42 and 2.46: a hidden initial-exec import of
+    `_binary_foo_start` beside a 4-byte `.tdata` and a raw `foo` links to `TP + 20`, outside the
+    block), replacing a weak definition, TLS or not, and refusing a strong one as a multiple
+    definition (`-no-pie`, `-pie` and `-shared`). Of `ld`'s other input formats, `srec` and
+    `ihex` carry no symbols, `verilog` is output-only, and `symbolsrec`, `tekhex` and PE COFF
+    carry their own (below); `--defsym` and linker-script assignments are the link's choices.
+
   Non-TLS references to all these names stay accepted (C code reads `_end` and `__bss_start`).
+
+  **Platform assumption: the link's other inputs are ELF or raw binary.** GNU `ld` refuses a TLS
+  reference to a non-TLS definition in an ELF input ("TLS reference … mismatches non-TLS
+  definition", 2.42 and 2.46), but not to one in a PE COFF, `tekhex` or `symbolsrec` input
+  (black box, 2.42 and 2.46: a TLS import of `named` links against a PE COFF input defining it,
+  and against `tekhex` and `symbolsrec` ones with `--accept-unknown-input-arch`). The checker
+  cannot see those inputs' names, so linking one that defines a name this unit reaches by TLS
+  is the user's to avoid.
 
 A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
 with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are
@@ -2663,7 +2684,8 @@ addend), and its `a64run` links the object with `gcc` and the given `-pie` or `-
 with a shared library built from its `dso`, an assembly file; or, with `main`, links it
 `-shared` and runs `main`, an assembly file, linked against it) and runs it for its expected
 output, after checking the linked `main`'s instructions (`disasm`, `disasmAbsent`: regular
-expressions over `objdump -d`) and the executable's dynamic relocation types (`dynRelocs`) where
+expressions over `objdump -d`), the executable's dynamic relocation types (`dynRelocs`) and,
+with `main`, the linked library's dynamic relocations by type and symbol (`libDynRelocs`) where
 the case gives them: `valid/hello.json` prints `hello` as non-PIC and as
 PIE.
 

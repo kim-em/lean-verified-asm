@@ -2892,11 +2892,13 @@ this library at `076f3f98` (the milestone-13 split):
     object the program defines is within its section's contents; a referenced or exported zero-size one needs its own
     section to have TLS bytes. A global or weak definition of a name GNU ld defines itself
     (`Interface.linkerNames`: `_TLS_MODULE_BASE_`, `_DYNAMIC`, `__GNU_EH_FRAME_HDR`, and the symbols its default
-    executable scripts assign unconditionally, such as `_end`, `_edata` and `__bss_start`) is
+    executable scripts assign unconditionally, such as `_end`, `_edata` and `__bss_start`; and
+    `Interface.binaryInputName`, the `_binary_<file>_start`, `_end` and `_size` of a raw binary
+    input, `-b binary`) is
     refused for every symbol, and so is a TLS reference to one, imported or not, unless the unit
     defines it locally (`Interface.linkerTlsIssue`), and a TLS reference to an import, not
     defined in the unit, of a name in the C implementation's reserved namespace
-    (`Interface.reservedNamespace`: starting with `__`; the only other names ld defines, `_DYNAMIC`, `_TLS_MODULE_BASE_` and the script names, are in the tables), in `linkerNames` or one the scripts only `PROVIDE`
+    (`Interface.reservedNamespace`: starting with `__`; the only other names ld defines, `_DYNAMIC`, `_TLS_MODULE_BASE_`, the script names and the binary-input ones, are in the tables or `binaryInputName`), in `linkerNames` or one the scripts only `PROVIDE`
     (`Interface.providedNames`). A local-exec operand's explicit zero addend
     (`s+0`) is the bare symbol, accepted and printed bare (`AArch64.tlsZeroBare`). The sequences are found in each assembled section, its entries of
     one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries (and

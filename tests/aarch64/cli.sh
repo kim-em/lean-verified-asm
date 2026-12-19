@@ -22,7 +22,9 @@
 # executable (its `main`), one with
 # `disasmAbsent` none; one with `dynRelocs` must have each of those dynamic relocation types
 # (`readelf -r`), so that a run also checks what `ld` made of the code (for example, an
-# initial-exec sequence kept as a GOT load or relaxed to `movz`/`movk`). The CI step
+# initial-exec sequence kept as a GOT load or relaxed to `movz`/`movk`); one with `main` and
+# `libDynRelocs` (each `TYPE SYMBOL`) must have each of those dynamic relocations, by type and
+# symbol name, in the linked shared library (for example, a TLS descriptor `ld` kept, not relaxed). The CI step
 # "AArch64: CLI output assembles" (docs/AARCH64-TOOLCHAIN.md: native tool names, `LXA_EXEC`).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
@@ -74,7 +76,9 @@ def emit(name, path, flags, c):
             open(os.path.join(tmp, name + ".dso"), "w").write(c["a64run"]["dso"])
         if "main" in c["a64run"]:
             open(os.path.join(tmp, name + ".main"), "w").write(c["a64run"]["main"])
-        for k in ("disasm", "disasmAbsent", "dynRelocs"):
+        if "libDynRelocs" in c["a64run"] and "main" not in c["a64run"]:
+            sys.exit(f"{name}: a64run.libDynRelocs needs a64run.main (it checks the linked library)")
+        for k in ("disasm", "disasmAbsent", "dynRelocs", "libDynRelocs"):
             v = c["a64run"].get(k)
             if v is None:
                 continue
@@ -158,6 +162,13 @@ while IFS=$'\t' read -r -a f; do
         grep -qxF -- "$r" "$tmp/dynrelocs" ||
           { echo "FAIL: $name: the linked executable has no $r relocation (it has $(tr '\n' ' ' < "$tmp/dynrelocs"))"; fail=1; }
       done < "$tmp/$name.dynRelocs"
+    fi
+    if [ -f "$tmp/$name.libDynRelocs" ]; then
+      readelf -r -W "$tmp/lib$name.so" | awk '$3 ~ /^R_AARCH64_/ { print $3, $5 }' | sort -u > "$tmp/libdynrelocs"
+      while IFS= read -r r; do
+        grep -qxF -- "$r" "$tmp/libdynrelocs" ||
+          { echo "FAIL: $name: the linked library has no $r relocation (it has $(tr '\n' ';' < "$tmp/libdynrelocs"))"; fail=1; }
+      done < "$tmp/$name.libDynRelocs"
     fi
     st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
     if [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then
