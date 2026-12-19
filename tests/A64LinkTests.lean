@@ -703,6 +703,42 @@ def dataflowWrong : List (List AArch64Asm.Item) :=
   let t := if k ≥ 6 then tgt .pic else tgt .nonPic
   tlsVerdicts (tprog q) == [false, false, false] && !ok (tgtIe .pic) (tprog q) &&
   let es := tlsErrs t (tprog q); !es.isEmpty && es.all (·.contains ": not in a")
+-- Codex's round 17: each documented freedom pinned on its own. Local-exec with three distinct
+-- registers (`mrs x3; add x4, x3, hi; add x5, x4, lo`), and initial-exec into `x7` with the `mrs`
+-- first, between and after, are accepted where their models are.
+#guard ([leR .X3 .X4 .X5] ++ [[mrsR .X3, adrpIe .X2, ldrIe .X2, addS .X7 .X2 .X3],
+    [adrpIe .X2, mrsR .X3, ldrIe .X2, addS .X7 .X3 .X2], [adrpIe .X2, ldrIe .X2, mrsR .X3, addS .X7 .X2 .X3]]).all fun q =>
+  tlsVerdicts (tprog q) == [true, true, false] && (seqsOf (tprog q)).length == 1
+-- And each fixed descriptor register on its own, the rest kept: the `adrp`'s destination `x2`,
+-- the `ldr`'s destination `x2` (`blr x1` then reads no resolver address), the `add`'s
+-- destination `x2`, and the call through `x2` with the `ldr` into `x1`. Under `pic`, each
+-- refused at its four TLS items with exactly the sequence rule's error.
+def descNotIn : String := "not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"
+def descOne : List (List AArch64Asm.Item × List String) :=
+  [(withItem (desc "tv") 0 (ins (.ADRP .X2 (.pg_hi21 (tp .tlsdesc "tv")))),
+      ["adrp x2, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"]),
+   (withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X0 (.lo12 (tp .tlsdesc "tv")))))),
+      ["adrp x0, :tlsdesc:tv", "ldr x2, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"]),
+   (withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X2 .X0 (immE (.lo12 (tp .tlsdesc "tv"))))),
+      ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x2, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"]),
+   (withItem (desc "tv") 3 (ins (.BLR_tlsdesc "tv" .X2)),
+      ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x2"])]
+#guard descOne.all fun (q, ts) =>
+  tlsErrs (tgt .pic) (tprog q) == ts.zipIdx.map (fun (t, k) => s!"sections[0].items[{k + 3}]: {t}: {descNotIn}") &&
+  tlsVerdicts (tprog q) == [false, false, false]
+-- The other forms each sequence fixes: local-exec's `:tprel_hi12:` `add` without `lsl #12`, its
+-- `:tprel_lo12_nc:` one with it, either at 32 bits; the descriptor's `mrs` before its `adrp`.
+-- Refused; the unmodified twins are accepted above.
+def leHi (sh : ImmShift) (w32 : Bool := false) : AArch64Asm.Item :=
+  if w32 then ins (.ADD_e (w := .W32) .W0 .W1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := sh }))
+  else ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := sh }))
+def leLo (sh : ImmShift) (w32 : Bool := false) : AArch64Asm.Item :=
+  if w32 then ins (.ADD_e (w := .W32) .W0 .W0 (.imm { imm := .lo12 (tp .tprel "tv"), shift := sh }))
+  else ins (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (tp .tprel "tv"), shift := sh }))
+#guard [withItem (le "tv") 1 (leHi .S0), withItem (le "tv") 2 (leLo .S12),
+    withItem (le "tv") 1 (leHi .S12 true), withItem (le "tv") 2 (leLo .S0 true),
+    mrsR .X1 :: (desc "tv").take 4 ++ [addS .X0 .X0 .X1]].all fun q =>
+  tlsVerdicts (tprog q) == [false, false, false]
 -- The compilers' fused forms are not address sequences (docs, "Compiler forms outside the
 -- sequences"): GCC 15 `-O2`'s initial-exec read, `adrp x0; ldr x0; mrs x1; ldr w0, [x1, x0]`,
 -- and the descriptor read with `ldr w0, [x1, x0]` after `mrs x1`, are refused; their address
