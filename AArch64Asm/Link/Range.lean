@@ -22,19 +22,25 @@ and so to the TLS kinds against supplied tables (milestone 20 step 20.7; the lin
 tables are step 20.8's): `Fixup.withLink_tprel_value_ok`, the value of `TPREL(S) + A` for every
 `T`, and `Fixup.withLink_indirect_value_ok`, the value of the unadjusted entry of `I` or `D`,
 for a fixup with addend 0 (these kinds take none). With the link
-model's values (`LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds, and for
-`CALL26`/`JUMP26` the call site's destination less the addend; nothing yet for the TLS
-classes):
+model's values (`LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds, for
+`CALL26`/`JUMP26` the call site's destination less the addend, and for the TLS classes the
+selected definition's `TPREL`, its initial-exec slot or its descriptor):
 
-* `CodeModel.kindOk cm remote k`: the kinds the code model allows for a name that is remote
-  (`LinkCore.remote`: indirect and not `inUnit`) or not: `ABS32` only under `nonPic` and for a
-  name that is not remote; the other `direct` kinds (`ADR_PREL_PG_HI21`, the `:lo12:` kinds,
-  `PREL32`/`PREL64`, and the local-only branch kinds) only for a name that is not remote; the GOT
-  kinds, `ABS64`, `CALL26` and `JUMP26` always; the TLS kinds never yet, since the link model
-  has no TLS tables (step 20.8 adds them, with the initial-exec opt-in);
+* `CodeModel.kindOk cm iePic remote k`: the kinds the code model allows for a name that is remote
+  (`LinkCore.remote`: indirect and not `inUnit`) or not, with the initial-exec opt-in `iePic`
+  (`Target.iePic`): `ABS32` only under `nonPic` and for a name that is not remote; the other
+  `direct` kinds (`ADR_PREL_PG_HI21`, the `:lo12:` kinds, `PREL32`/`PREL64`, and the local-only
+  branch kinds) only for a name that is not remote; the GOT kinds, `ABS64`, `CALL26` and `JUMP26`
+  always; the local-exec kinds only in an executable (`nonPic`, `pie`) and for a name that is not
+  remote; the initial-exec kinds in an executable, and under `pic` with `iePic`; the descriptor
+  kinds only under `pic` (`RelocKind.remoteDep` says which kinds depend on the name);
 * `LinkModel.SmallModel`: the small-model assumption's part about the whole link (PLAN.md,
-  *Code models*): the GOT slots 8-aligned (`gotAlign`, for `LD64_GOT_LO12_NC`'s scaled offset);
-* `RelocKind.InRange`: the bound each relocation class needs of its target `S + A`, addend included,
+  *Code models*): the GOT slots 8-aligned (`gotAlign`, for `LD64_GOT_LO12_NC`'s scaled offset),
+  and so the initial-exec slots and the descriptors (`gottprelAlign`, `tlsdescAlign`, for
+  `TLSIE_LD64_GOTTPREL_LO12_NC`'s and `TLSDESC_LD64_LO12`'s), whatever the alignment of the
+  thread-local object itself;
+* `RelocKind.InRange`: the bound each relocation class needs of its target `S + A`, addend included
+  (for local-exec, `TPREL(S) + A` in `[0, 2 ^ 24)` for `TLSLE_ADD_TPREL_HI12`),
   and its place, per fixup (no binding is padded by an addend, and no window is imposed): for the
   page kinds `Page(S + A) - Page(P)` in `[-2 ^ 32, 2 ^ 32)`, AAELF64's range (`2 ^ 32` excluded;
   a page displacement is a multiple of 4096, so its endpoints are `-2 ^ 32` and `2 ^ 32 - 4096`), of
@@ -65,7 +71,8 @@ classes):
   a checked program (the branch-target checks); `as` resolves them;
 * **scaled `:lo12:` alignment** (hypothesis `hAl`): `S + A` a multiple of the access size for
   `LDST16`/`32`/`64_ABS_LO12_NC`; for `LD64_GOT_LO12_NC` the model's `gotAlign` and the zero
-  addend give it. For labels and common symbols of the program the checker's layout facts
+  addend give it, and for the initial-exec and descriptor loads the slot's (`gottprelAlign`,
+  `tlsdescAlign`) and the zero addend. For labels and common symbols of the program the checker's layout facts
   discharge it given the fixup's placement (`AArch64Asm.CheckedProgram.relocs_ok`);
 * `Fixup.value_ok`: then every fixup whose lookup succeeds (`hS`, a premise: the model may lack
   a binding, slot or destination), with, for a GOT kind, addend 0, and in its kind's range,
@@ -103,29 +110,56 @@ def Encode.RelocKind.direct : RelocKind → Bool
   | .ldst64AbsLo12Nc | .abs32 | .prel32 | .prel64 | .condbr19 | .tstbr14 | .adrPrelLo21 => true
   | _ => false
 
-/-- The kinds the code model allows under `cm` for a name that is remote (`remote`) or not (see
-the module documentation). No TLS kind yet: the link model has no TLS tables. -/
-def CodeModel.kindOk (cm : CodeModel) (remote : Bool) : RelocKind → Bool
+/-- The kinds the code model allows under `cm`, with the initial-exec opt-in `iePic`, for a name
+that is remote (`remote`) or not (see the module documentation). -/
+def CodeModel.kindOk (cm : CodeModel) (iePic remote : Bool) : RelocKind → Bool
   | .abs32 => cm == .nonPic && !remote
-  | k => !k.targetClass.tls && (!k.direct || !remote)
+  | k => match k.targetClass with
+    | .tprel => cm != .pic && !remote
+    | .gottprel => cm != .pic || iePic
+    | .tlsdesc => cm == .pic
+    | .plain | .got => !k.direct || !remote
 
-/-- For a remote name, exactly the kinds that are neither `direct` nor TLS are allowed. -/
-theorem CodeModel.kindOk_true (cm : CodeModel) (k : RelocKind) :
-    CodeModel.kindOk cm true k = (!k.direct && !k.targetClass.tls) := by
-  cases k <;> simp [CodeModel.kindOk, Encode.RelocKind.direct, Encode.RelocKind.targetClass,
-    VerifiedAsm.Encode.TargetClass.tls]
+/-- The kinds whose permission depends on whether the name is remote: the `direct` ones, and the
+local-exec ones (`TPREL` is the unit's own offset). -/
+def Encode.RelocKind.remoteDep (k : RelocKind) : Bool :=
+  k.direct || k.targetClass == .tprel
+
+/-- A kind that depends on the name is refused for a remote one. -/
+theorem CodeModel.kindOk_true_of_dep (cm : CodeModel) (iePic : Bool) {k : RelocKind}
+    (h : k.remoteDep = true) : CodeModel.kindOk cm iePic true k = false := by
+  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.remoteDep, Encode.RelocKind.direct,
+    Encode.RelocKind.targetClass]
+
+/-- The permission of a kind that does not depend on the name is the same for every name. -/
+theorem CodeModel.kindOk_indep (cm : CodeModel) (iePic : Bool) {k : RelocKind}
+    (h : k.remoteDep = false) (remote remote' : Bool) :
+    CodeModel.kindOk cm iePic remote k = CodeModel.kindOk cm iePic remote' k := by
+  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.remoteDep, Encode.RelocKind.direct,
+    Encode.RelocKind.targetClass]
 
 /-- A kind that is neither `direct` nor TLS is allowed for every name. -/
-theorem CodeModel.kindOk_of_not_direct (cm : CodeModel) (remote : Bool) {k : RelocKind}
+theorem CodeModel.kindOk_of_not_direct (cm : CodeModel) (iePic remote : Bool) {k : RelocKind}
     (h : k.direct = false) (ht : k.targetClass.tls = false) :
-    CodeModel.kindOk cm remote k = true := by
-  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.direct]
-
-/-- No TLS kind is allowed yet. -/
-theorem CodeModel.kindOk_tls (cm : CodeModel) (remote : Bool) {k : RelocKind}
-    (ht : k.targetClass.tls = true) : CodeModel.kindOk cm remote k = false := by
-  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.targetClass,
+    CodeModel.kindOk cm iePic remote k = true := by
+  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.direct, Encode.RelocKind.targetClass,
     VerifiedAsm.Encode.TargetClass.tls]
+
+/-- The local-exec kinds: only in an executable, for a name that is not remote. -/
+theorem CodeModel.kindOk_tprel (cm : CodeModel) (iePic remote : Bool) {k : RelocKind}
+    (h : k.targetClass = .tprel) :
+    CodeModel.kindOk cm iePic remote k = (cm != .pic && !remote) := by
+  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.targetClass]
+
+/-- The initial-exec kinds: in an executable, and under `pic` with the opt-in. -/
+theorem CodeModel.kindOk_gottprel (cm : CodeModel) (iePic remote : Bool) {k : RelocKind}
+    (h : k.targetClass = .gottprel) : CodeModel.kindOk cm iePic remote k = (cm != .pic || iePic) := by
+  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.targetClass]
+
+/-- The descriptor kinds: only under `pic`. -/
+theorem CodeModel.kindOk_tlsdesc (cm : CodeModel) (iePic remote : Bool) {k : RelocKind}
+    (h : k.targetClass = .tlsdesc) : CodeModel.kindOk cm iePic remote k = (cm == .pic) := by
+  cases k <;> simp_all [CodeModel.kindOk, Encode.RelocKind.targetClass]
 
 /-! ## The relocation classes -/
 
@@ -267,12 +301,17 @@ fixup, `RelocKind.InRange`). -/
 structure LinkModel.SmallModel (M : Link.LinkModel) : Prop where
   /-- The GOT slots are 8-aligned (ELF64: the GOT is an array of 8-byte words). -/
   gotAlign : ∀ l x, M.got l = some x → x.toInt % 8 = 0
+  /-- The initial-exec slots, GOT words, are 8-aligned. -/
+  gottprelAlign : ∀ l x, M.gottprel l = some x → x.toInt % 8 = 0
+  /-- The TLS descriptors, pairs of GOT words, are 8-aligned. -/
+  tlsdescAlign : ∀ l x, M.tlsdesc l = some x → x.toInt % 8 = 0
 
 namespace Link.LinkModel
 
 /-- `S` for a fixup of kind `k` against `l` with addend `A` at place `P` (`Fixup.valueWith`'s
-symbol map, per fixup): nothing yet for the TLS classes (`RelocKind.targetClass`; the link
-model's TLS tables are step 20.8's), the GOT slot for the GOT kinds, the binding for the
+symbol map, per fixup), by its class (`RelocKind.targetClass`): for the TLS classes, the selected
+definition's offset from the thread pointer (`LinkModel.tprel`, local-exec), the address of its
+initial-exec slot (`gottprel`) or of its descriptor (`tlsdesc`); the GOT slot for the GOT kinds, the binding for the
 kinds that are not `CALL26`/`JUMP26` (for `ABS64`, `LinkModel.absValue`: 0 for a nullable name
 nothing binds, `null` saying which names are nullable; the checker allows no other kind but the
 GOT ones against such a name), and for those (`RelocKind.veneered`) `T l A P - A`, where
@@ -292,7 +331,9 @@ def relocSym (M : Link.LinkModel) (null : Kraken.Label → Bool)
     if k.veneered then (T l A P).map (· - A)
     else if k == .abs64 then M.absValue null l else M.symValue l
   | .got => M.gotValue l
-  | .tprel | .gottprel | .tlsdesc => none
+  | .tprel => (M.tprel l).map Int64.toInt
+  | .gottprel => (M.gottprel l).map Int64.toInt
+  | .tlsdesc => (M.tlsdesc l).map Int64.toInt
 
 end Link.LinkModel
 
@@ -707,11 +748,14 @@ the image assumption (`AArch64Asm.Link.Relocs`), which is not formalised and is 
 empirically.
 
 The hypotheses, per fixup: `hS`, the lookup succeeds, giving `S` (`LinkModel.relocSym`, with `T`
-the branch target of a `CALL26`/`JUMP26` site; never yet for a TLS kind); `hG`, a kind that
-takes no addend has addend 0 (AAELF64's `GDAT(S)` has none; the encoder emits none other,
-`Encode.encode_addendZero`); `hR`, the kind's range (`RelocKind.InRange`) of the target `S + A`
-from the place; `hAl`, a scaled `:lo12:` target of a `plain` kind is a multiple of its scale (a
-GOT slot the model aligns; see the module documentation). -/
+the branch target of a `CALL26`/`JUMP26` site; for a TLS kind, the selected definition's
+`TPREL`, its initial-exec slot or its descriptor); `hG`, a kind that takes no addend has addend
+0 (AAELF64's `GDAT(S)`, `G(GTPREL(S))` and `G(GTLSDESC(S))` have none; the encoder emits none
+other, `Encode.encode_addendZero`); `hR`, the kind's range (`RelocKind.InRange`) of the target
+`S + A` from the place (for local-exec, `TPREL(S) + A`, addend included); `hAl`, a scaled
+`:lo12:` target of a `plain` kind is a multiple of its scale (a GOT slot, an initial-exec slot
+or a descriptor the model aligns, whatever the thread-local object's alignment; see the module
+documentation). -/
 theorem Fixup.value_ok {M : Link.LinkModel} (hsm : LinkModel.SmallModel M)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
     (f : Fixup RelocKind) (pc : Int) {S : Int}
@@ -736,6 +780,85 @@ theorem Fixup.value_ok {M : Link.LinkModel} (hsm : LinkModel.SmallModel M)
     have h8 := hsm.gotAlign _ _ hx
     cases e : f.kind <;> rw [e] at hc hG <;>
       simp_all [RelocKind.targetClass, RelocKind.addendZero, RelocKind.lo12Scale]
-  | tprel | gottprel | tlsdesc => simp [Link.LinkModel.relocSym, hc] at hS
+  | tprel =>
+    -- The local-exec kinds have scale 1.
+    cases e : f.kind <;> rw [e] at hc <;> simp_all [RelocKind.targetClass, RelocKind.lo12Scale]
+  | gottprel =>
+    -- An initial-exec slot is 8-aligned, and the kind's addend is 0.
+    simp only [Link.LinkModel.relocSym, hc, Option.map_eq_some_iff] at hS
+    obtain ⟨x, hx, rfl⟩ := hS
+    have h8 := hsm.gottprelAlign _ _ hx
+    cases e : f.kind <;> rw [e] at hc hG <;>
+      simp_all [RelocKind.targetClass, RelocKind.addendZero, RelocKind.lo12Scale]
+  | tlsdesc =>
+    -- A descriptor is 8-aligned, and the kind's addend is 0.
+    simp only [Link.LinkModel.relocSym, hc, Option.map_eq_some_iff] at hS
+    obtain ⟨x, hx, rfl⟩ := hS
+    have h8 := hsm.tlsdescAlign _ _ hx
+    cases e : f.kind <;> rw [e] at hc hG <;>
+      simp_all [RelocKind.targetClass, RelocKind.addendZero, RelocKind.lo12Scale]
+
+/-! ## The hypotheses can hold
+
+A concrete link model and thread in which the TLS lookups are present and every link-model
+hypothesis of the TLS theorems holds: the model is well formed and small, the thread's TLS state
+is well formed, and `t` has a static offset, an initial-exec slot and a descriptor. -/
+
+namespace Link.LinkModel
+
+/-- The thread-local definition of `sampleModel`: module 1, offset 0 in its block, `TPREL` 16
+(the first byte after the 16-byte TCB). -/
+def sampleDef : Link.Def := { addr := 0x20000, module := some 1, dtpoff := some 0, tpoff := some 16 }
+
+/-- A link model with one thread-local definition `t` (`sampleDef`), its initial-exec slot at
+`0x30000` and its descriptor at `0x30010`. -/
+def sampleModel : Link.LinkModel where
+  pre _ := false
+  localDef l := if l == "t" then some sampleDef else none
+  sel l := if l == "t" then some sampleDef else none
+  got _ := none
+  plt _ := none
+  gottprel l := if l == "t" then some 0x30000 else none
+  tlsdesc l := if l == "t" then some 0x30010 else none
+
+/-- A thread of `sampleModel`: thread pointer `0x7000`, every module's block at `0x7010`. -/
+def sampleThread : VerifiedAsm.Link.ThreadTls where
+  tp := 0x7000
+  block _ := some 0x7010
+
+theorem sampleModel_hyps :
+    sampleModel.Wf ∧ LinkModel.SmallModel sampleModel ∧ sampleThread.Wf sampleModel.toLinkCore ∧
+    sampleModel.tprel "t" = some 16 ∧ sampleModel.gottprel "t" = some 0x30000 ∧
+    sampleModel.tlsdesc "t" = some 0x30010 ∧
+    sampleModel.tlsAddr sampleThread "t" = some (sampleThread.tp + 16) := by
+  have htp : ∀ l o, sampleModel.tpoff l = some o → l = "t" ∧ o = 16 := by
+    intro l o h
+    by_cases e : l = "t"
+    · subst e
+      simp [VerifiedAsm.Link.LinkCore.tpoff, sampleModel, sampleDef,
+        VerifiedAsm.Link.HasTls.tls] at h
+      exact ⟨rfl, h.symm⟩
+    · simp [VerifiedAsm.Link.LinkCore.tpoff, sampleModel, e] at h
+  have haddr : sampleModel.tlsAddr sampleThread "t" = some (sampleThread.tp + 16) := by
+    simp [VerifiedAsm.Link.LinkCore.tlsAddr, VerifiedAsm.Link.LinkCore.module,
+      VerifiedAsm.Link.LinkCore.dtpoff, sampleModel, sampleThread, sampleDef,
+      VerifiedAsm.Link.HasTls.tls]
+  have hal : ∀ (f : Kraken.Label → Option Int64) (a : Int64), a.toInt % 8 = 0 →
+      (f = fun l => if l == "t" then some a else none) → ∀ l x, f l = some x → x.toInt % 8 = 0 := by
+    intro f a ha hf l x h
+    subst hf
+    simp only at h
+    split at h
+    · cases h; exact ha
+    · cases h
+  refine ⟨⟨fun _ _ => rfl, fun _ h => by simp [sampleModel] at h,
+      fun _ h => by simp [sampleModel] at h⟩,
+    ⟨fun _ _ h => by simp [sampleModel] at h, hal _ 0x30000 (by decide) rfl,
+      hal _ 0x30010 (by decide) rfl⟩,
+    ⟨fun l o h => by obtain ⟨rfl, rfl⟩ := htp l o h; exact haddr⟩, ?_, rfl, rfl, haddr⟩
+  simp [tprel, VerifiedAsm.Link.LinkCore.tpoff, sampleModel, sampleDef,
+    VerifiedAsm.Link.HasTls.tls]
+
+end Link.LinkModel
 
 end AArch64Asm

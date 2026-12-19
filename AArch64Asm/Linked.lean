@@ -304,10 +304,36 @@ theorem step1_withResolver_of_free (R : SymbolResolver) {p : Kraken.AArch64.Prog
   obtain ⟨i, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
   exact h _ (List.getElem_mem _)
 
-/-- The AArch64 resolver machine: Kraken's AArch64 symbol resolvers, with Kraken's resolver
-lemmas and `step1_withResolver_of_free` as its laws. -/
+/-- The modifiers and symbols of a constant's `ConstExpr.sym`s. -/
+def ConstExpr.syms : ConstExpr → List (SymModifier × Kraken.Label)
+  | .sym m l => [(m, l)]
+  | .add a b | .sub a b => ConstExpr.syms a ++ ConstExpr.syms b
+  | .pg_hi21 e | .lo12 e | .hi12 e => ConstExpr.syms e
+  | .label _ | .int64 _ | .before_current_instruction | .after_current_instruction => []
+
+/-- The descriptor a `BLR_tlsdesc` marker names (`R_AARCH64_TLSDESC_CALL`): its symbol is not a
+constant expression, but the call is through that symbol's descriptor. -/
+def markerRefs : Kraken.AArch64.Instr → List (SymModifier × Kraken.Label)
+  | ⟨_, .BLR_tlsdesc l _⟩ => [(.tlsdesc, l)]
+  | _ => []
+
+/-- The keys a directive refers to, for `VerifiedAsm.AgreesOn`: the modifier and symbol of each
+`ConstExpr.sym` in an instruction's constants (`AArch64.instrConsts`) or a data word, and the
+descriptor of a `BLR_tlsdesc` marker (`markerRefs`). A page and a low-12 relocation of one
+symbol (`:gottprel:` and `:gottprel_lo12:`) give the same key, and so do a descriptor sequence's
+`:tlsdesc:` operands and its marker. -/
+def directiveRefs : Kraken.AArch64.Directive → List (SymModifier × Kraken.Label)
+  | .instr i => (AArch64.instrConsts i).flatMap (ConstExpr.syms ·.2) ++ markerRefs i
+  | .word _ e => ConstExpr.syms e
+  | _ => []
+
+/-- The AArch64 resolver machine: Kraken's AArch64 symbol resolvers, looked up by modifier and
+symbol, with Kraken's resolver lemmas and `step1_withResolver_of_free` as its laws. -/
 instance resolverMachine : ResolverMachine machine where
   Resolver := SymbolResolver
+  Key := SymModifier × Kraken.Label
+  lookup R k := R.symbol? k.1 k.2
+  refs := directiveRefs
   resolver e := Executable.resolver e
   withResolver e R := Executable.withResolver e R
   interp L R d := @Directive.interp L R d

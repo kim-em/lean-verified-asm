@@ -136,6 +136,11 @@ structure Target where
   that the link keeps a forcing reference wherever it keeps a reference accepted on the strength
   of the forcing. -/
   assumeCanonicalPlt : Bool := false
+  /-- Under `pic`, allow initial-exec TLS (`:gottprel:`) besides the descriptors, as x86-64's
+  `Target.iePic` does: a shared library using it needs static TLS, which the loader may refuse
+  under `dlopen`. An API field, off by default; no CLI flag. (The checker refuses every TLS
+  operator yet; the code model's rules are `CodeModel.kindOk`.) -/
+  iePic : Bool := false
   /-- Labels an indirect branch of the program reaches, besides the declared tables' cases: each
   must be followed by an instruction in an allocated code section and be a definition nothing
   can replace (`branchTargetErrors`), whatever BTI says. None from the CLI. -/
@@ -1432,12 +1437,12 @@ guarantee is `CheckedProgram.fixups_allowed`. -/
 def checkLink (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let e := checkCodeModel t p N L
   let S := reportedItems e
-  e ++ ((p.relocErrors t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt).filter fun (pos, _) =>
-    !atItem S pos).map relocError
+  e ++ ((p.relocErrors t.codeModel t.iePic t.assumeCopyRelocs t.assumeCanonicalPlt).filter
+    fun (pos, _) => !atItem S pos).map relocError
 
 theorem relocErrors_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layout.Layout}
     (h : checkLink t p N L = []) :
-    p.relocErrors t.codeModel t.assumeCopyRelocs t.assumeCanonicalPlt = [] := by
+    p.relocErrors t.codeModel t.iePic t.assumeCopyRelocs t.assumeCanonicalPlt = [] := by
   simp only [checkLink, List.append_eq_nil_iff, List.map_eq_nil_iff] at h
   obtain ⟨h1, h2⟩ := h
   rw [h1] at h2
@@ -1766,7 +1771,7 @@ metadata, such as the `R_AARCH64_PREL32` from `.eh_frame` to the code that the C
 (`.cfi_startproc` …) make; `itemFixups` has none for a CFI item. -/
 theorem fixups_allowed {s : Section} (hs : s ∈ c.program.sections) {it : Item}
     (hit : it ∈ s.items) {f : VerifiedAsm.Encode.Fixup Encode.RelocKind} (hf : f ∈ itemFixups it) :
-    fixupAllowed c.target.codeModel it.isInstr
+    fixupAllowed c.target.codeModel c.target.iePic it.isInstr
       (c.program.relocInfo c.target.codeModel c.target.assumeCopyRelocs c.target.assumeCanonicalPlt
         s.name.name f.symbol) f = true :=
   Program.allowed_of_relocErrors (Interface.relocErrors_of_checkLink c.checkLink) hs hit hf
@@ -1944,6 +1949,14 @@ function's canonical PLT entry, 8-aligned, to which the checker allows only an a
 multiple of the access size) it is the hypothesis `hext` (GNU `ld` refuses a misaligned access,
 black box, so it is a link error, not a mislink).
 
+**Thread-local fixups**, for every value of the opt-in `iePic` (`Target.iePic`): the lookup is
+the selected definition's `TPREL` (local-exec), its initial-exec slot or its descriptor
+(`LinkModel.relocSym`); the scaled `ldr` forms of `:gottprel_lo12:` and `:tlsdesc_lo12:` take
+their alignment from that slot or descriptor (`SmallModel.gottprelAlign`, `tlsdescAlign`), not
+from the thread-local object; and for local-exec `hR` is the bound on `TPREL(S) + A`, addend
+included, which depends on the link, so it is the caller's premise. (The checker refuses every
+TLS operator until its TLS rules land, so no checked program has such a fixup yet.)
+
 **Arithmetic relative to the model.** The conclusion is about the model at the caller's place
 `pc` and branch targets `T`; it is not a guarantee about the linked image's values. That `M` and
 `pc` are the image's is the image assumption (`AArch64Asm.Link.Relocs`), which is not formalised
@@ -1974,7 +1987,7 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
       (∀ size al, ((Interface.names c.program).syms[f.symbol]?.bind (·.definition)) ≠
         some (.common size al)) →
       (S + f.addend) % f.kind.lo12Scale = 0) :
-    CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true ∧
+    CodeModel.kindOk c.target.codeModel c.target.iePic (M.remote f.symbol) f.kind = true ∧
       f.valueWith (M.relocSym (nullableName c.program.symbols) T f.addend (pc + f.offset))
           pc =
         .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
@@ -2013,7 +2026,7 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
   obtain ⟨i, frag, rfl, he, hff⟩ := hinstr
   have hal := Interface.lo12Align_of_checkLink hl hs hit he hff hsc
   have hpl := hplace hsc
-  have hk : CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true :=
+  have hk : CodeModel.kindOk c.target.codeModel c.target.iePic (M.remote f.symbol) f.kind = true :=
     Program.kindOk_of_relocErrors hr hs hit hf hres hag hfaith.copy
       hfaith.cplt
   have hd : f.kind.direct = true ∧ f.kind.veneered = false ∧ f.kind.targetClass = .plain := by
@@ -2023,7 +2036,8 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
   have hrem : M.remote f.symbol = false := by
     cases hm : M.remote f.symbol
     · rfl
-    · simp [hm, CodeModel.kindOk_true, hd.1] at hk
+    · simp [hm, CodeModel.kindOk_true_of_dep _ _ (show f.kind.remoteDep = true by
+        simp [Encode.RelocKind.remoteDep, hd.1])] at hk
   have hab : (f.kind == .abs64) = false := by
     cases e : f.kind <;> rw [e] at hsc <;> simp_all [Encode.RelocKind.ldstScaled]
   simp only [Link.LinkModel.relocSym, hd.2.2, hd.2.1, hab, Bool.false_eq_true, ↓reduceIte,

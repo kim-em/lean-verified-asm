@@ -318,7 +318,7 @@ def table (bti : Bti) (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs)
   landingPads := bti.landingPads cases
   pre lv A R s := Pre jt cases r A R s ∧ AdrpFits (A jt) (addrIn _ lv 0)
   post _ A _ s st := Post cases r A s st
-  spec Rs W _ i _ hsub A R hres s hs := table_runs Rs jt cases r W i hsub.get A hres R s hs.1
+  spec Rs _ W _ i _ hsub A R hres s hs := table_runs Rs jt cases r W i hsub.get A hres R s hs.1
 
 /-- **`Jump.table` jumps to the indexed label**, for every pair of registers, every table length,
 every position in every link unit and every resolver: from an in-bounds index `i` with the
@@ -346,7 +346,7 @@ theorem table_jumps (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
     exact hadrp
   have hpre : Pre jt cases r A Rm s := ⟨hidx ▸ hi, by rw [hidx, getD_eq hi]; exact hfit, hmem⟩
   refine eventually_weaken _ _ _ _ ?_
-    ((table bti jt cases r).spec_mid Rs pfx rest A Rm hres s ⟨hpre, hadrp'⟩)
+    ((table bti jt cases r).spec_mid Rs trivial pfx rest A Rm hres s ⟨hpre, hadrp'⟩)
   rintro st ⟨⟨hpc, hm⟩, ha⟩
   refine ⟨?_, hm, ha⟩
   rw [hpc, hidx, getD_eq hi]
@@ -377,7 +377,7 @@ theorem table_jumps_aligned (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label
     exact hadrp
   have hpre : Pre jt cases r A Rm s := ⟨hidx ▸ hi, by rw [hidx, getD_eq hi]; exact hfit, hmem⟩
   refine eventually_weaken _ _ _ _ ?_ (Linked.toAligned (table bti jt cases r) (keepsSp_code jt r)
-    Rs _ pfx.length _ hsub A Rm (fun l hl => hres l hl) s ⟨hpre, hadrp'⟩ ha)
+    Rs trivial _ pfx.length _ hsub A Rm (fun l hl => hres l hl) s ⟨hpre, hadrp'⟩ ha)
   rintro st ⟨⟨⟨hpc, hm⟩, hag⟩, hsp⟩
   refine ⟨?_, hm, hag, hsp⟩
   rw [hpc, hidx, getD_eq hi]
@@ -667,7 +667,7 @@ def tableChecked (bti : Bti) (jt dflt : Kraken.Label) (cases : List Kraken.Label
     AdrpFits (A jt) (addrIn _ lv (checkCode r cases.length dflt).length) ∧
     CheckedPre jt cases r A R s
   post _ A _ s st := CheckedPost cases dflt r A s st
-  spec Rs W _ i _ hsub A R hres s hs :=
+  spec Rs _ W _ i _ hsub A R hres s hs :=
     checked_runs Rs jt dflt cases r hs.1 W i hsub.get A hres R s hs.2.2
 
 /-- **A trapping default**: when `dflt` is the start of a terminal fragment `t` of the unit

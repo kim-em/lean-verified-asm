@@ -164,7 +164,7 @@ def loadFloatAt (l : Kraken.Label) (c : FloatConst) (dst : LegacyXmm) :
   pre lv A R s := RipFits (A l) (addrIn [loadDir c l dst.1] lv 1) ∧
     s.dmem =⋆ DataImage A [c.dir] (A l) ⋆ R
   post lv _ _ s st := Post c dst.1 (addrIn [loadDir c l dst.1] lv 1) s st
-  spec Rs W _ i lv hsub A R hres s hs := by
+  spec Rs _ W _ i lv hsub A R hres s hs := by
     have he : addrIn [loadDir c l dst.1] lv 1 = _ :=
       @Sub.addr _ _ _ lv.toLayout _ _ _ hsub 1 (Nat.le_refl _)
     rw [he]
@@ -291,7 +291,7 @@ theorem loadFloatAt_loads (Rs : SymbolResolver) (l : Kraken.Label) (c : FloatCon
   have he : addrIn [loadDir c l dst.1] (midLayout pfx (loadFloatAt l c dst).prog rest) 1 = _ :=
     @Sub.addr _ _ _ (midLayout pfx (loadFloatAt l c dst).prog rest).toLayout _ _ _ hsub 1
       (Nat.le_refl _)
-  refine eventually_weaken _ _ _ _ ?_ ((loadFloatAt l c dst).spec_mid Rs pfx rest A R
+  refine eventually_weaken _ _ _ _ ?_ ((loadFloatAt l c dst).spec_mid Rs trivial pfx rest A R
     (fun x hx => by simp only [loadFloatAt, List.mem_singleton] at hx; subst hx; exact hl) s
     ⟨by rw [he]; exact hfit, hmem⟩)
   rintro st ⟨⟨hpc, hld, hm⟩, hg, hv, hf, hd, hfs, hgs⟩

@@ -109,10 +109,20 @@ theorem step1_withResolver_of_free (R : SymbolResolver) {p : _root_.Program} [La
   obtain ⟨i, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
   exact h _ (List.getElem_mem _)
 
-/-- The x86-64 resolver machine: Kraken's x86-64 symbol resolvers, with Kraken's resolver
-lemmas and `step1_withResolver_of_free` as its laws. -/
+/-- The keys a directive refers to, for `VerifiedAsm.AgreesOn`: the modifier and symbol of each
+`sym@m` in an instruction's operands or a data word (`X86.constMods`). -/
+def directiveRefs : Directive → List (SymModifier × Kraken.Label)
+  | .instr i => (X86.instrConsts i).flatMap (X86.constMods ·.2)
+  | .word _ e => X86.constMods e
+  | _ => []
+
+/-- The x86-64 resolver machine: Kraken's x86-64 symbol resolvers, looked up by modifier and
+symbol, with Kraken's resolver lemmas and `step1_withResolver_of_free` as its laws. -/
 instance resolverMachine : ResolverMachine machine where
   Resolver := SymbolResolver
+  Key := SymModifier × Kraken.Label
+  lookup R k := R.symbol? k.1 k.2
+  refs := directiveRefs
   resolver e := e.resolver
   withResolver e R := e.withResolver R
   interp L R d := @Directive.interp L R d

@@ -799,17 +799,26 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   `[ResolverMachine M]`: a fragment that may refer to labels outside itself, with out-of-line
   data blocks (`DataBlock M.A`), externs and landing pads, whose contract holds at every
   position `i` of every link unit `W` it is part of (`Sub`), linked against every symbol
-  resolver (`LRuns M R W i`). `ResolverMachine M` gives the machine's resolvers
-  (`Resolver`, `resolver`, `withResolver`), the directives' semantics under one (`interp`), and
+  resolver that meets its requirement `req` (`LRuns M R W i`; `req` is `True` unless the
+  fragment says otherwise). `ResolverMachine M` gives the machine's resolvers
+  (`Resolver`, `resolver`, `withResolver`), a lookup interface (`Key`, on both instances Kraken's
+  `(SymModifier, Label)`; `lookup`; and `refs`, the keys a directive refers to), the
+  directives' semantics under one (`interp`), and
   Kraken's lemmas as laws (`step_withResolver_resolver`, `step_at_withResolver`,
   `mono_withResolver`, with `append_left_withResolver`/`append_right_withResolver` derived),
   including the **resolver-independence law** `step_withResolver_of_free`: a program that is
   `ResolverFree M` (every directive's `interp` is the same under every two resolvers) steps the
   same linked against every resolver. `Verified.toLinked` turns a closed, resolver-free
-  `Verified` fragment into a linked one; `Linked.seqWith`/`seq`, `thenVerified`,
-  `Verified.thenLinked`, `weaken` and `comap` compose them; `spec_mid`, `spec_start` and
+  `Verified` fragment into a linked one, with no requirement; `Linked.seqWith`/`seq` (which
+  conjoin the requirements), `thenVerified` and `Verified.thenLinked` (which keep the linked
+  part's), `weaken`, `comap` and `strengthenReq` compose them; `spec_mid`, `spec_start` and
   `spec_default` restate the contract in a unit `pfx ++ (prog ++ rest)`, at its start, and
-  under the unit's own resolver.
+  under the unit's own resolver (given that it meets the requirement). A fragment whose values
+  come from the link model, such as a static thread-local access, requires agreement with the
+  model's resolver on its own references, `AgreesOn R R₀ (progRefs prog)`: for every key, `R₀`
+  has a value and `R` gives the same one. Two resolvers that both lack a value do not agree, so
+  equal resolvers alone do not give it; `AgreesOn.of_eq` does, once every lookup is shown
+  present.
 * `VerifiedAsm.gstep M A e` and `GSpec`/`GRun`/`gstepUntil` (`VerifiedAsm/Guarded.lean`), over a
   machine with `[GuardedMachine M]` (which directives are calls, `isCall`, and the step case of
   Kraken's `Eventually.mono_of_zeroSizePrefix` as two laws): runs that check a condition `A` at

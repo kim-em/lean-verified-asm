@@ -25,7 +25,16 @@ meet, or a conclusion that says nothing about the call, does not build:
 * `vnUnit`, a `bl` to a veneer, a `b` that takes one step to `f` (`vn_veneer`, avoiding
   `CallRule`'s `Halt` and the states outside `I`), with the veneer premise over the state the
   `bl` leaves (`vnPv` checks its `x30`): `callSeq_always`'s guarded run keeps `I` and reaches
-  `f` with `x30 = 0x3004` (`vnCall_guarded`).
+  `f` with `x30 = 0x3004` (`vnCall_guarded`);
+* `recUnit`, a recursive function with a frame pointer and both epilogues, run from `x0 = 2` in
+  Kraken's executable semantics: aligned at every state, and at each call `Frame.StaysOut` with
+  `Own := Frame.OwnState` (decided: the production predicate itself) holds along the trace, the
+  recursive activations at the caller's `sp` only at CIE-row addresses (the entry and both
+  `ret`s, by the emitted CFI's rows), unwinding there to the call site; with `x30` clobbered at
+  the entry or at the early `ret`, or `x29` at the early `ret`, it fails;
+* `leafProg`, a frameless leaf whose first instruction is a dispatch `br`: its row is the
+  body's, so its address is `Frame.bodyCode` and `BodyInv` there keeps the `br`'s target
+  obligation.
 -/
 
 namespace A64CallAlignedTests
@@ -46,7 +55,7 @@ def model (slot : Int64) : LinkModel where
 def boundModel (slot a : Int64) : LinkModel where
   pre _ := true
   localDef _ := none
-  sel _ := some ⟨a⟩
+  sel _ := some { addr := a }
   got _ := some slot
   plt _ := none
 
@@ -96,16 +105,52 @@ theorem gotCall_taken (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat %
         st.data.status = s.status)
       ⟨s, 0x1000⟩ := by
   have h := callSeq_always (boundModel slot a) .pic true "f" ".Lskip" 0 [] [] a slot Rest
-    (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.dmem)
+    (fun u => (LinkModel.GotFilled slot a ⋆ Rest) u.data.dmem)
     (fun st => Frame.Returned 0x1010 B st ∨ Stop st) (fun _ => True) s gotUnit_a64
     (fun _ => ha4) (fun _ => rfl) (Frame.halt_not_mem_callAddrs hStop B) (fun h => nomatch h)
-    (fun h => nomatch h) h_mem (fun u hu => hu ▸ h_mem) ha
+    (fun h => nomatch h) h_mem (fun _ hu => hu.keeps.1.2.2.2.2 ▸ h_mem) (fun h => absurd h.2 ha0)
+    (fun _ _ hc _ => hc.2.2.2.2.2.2.2 ▸ h_mem) ha
   refine eventually_weaken _ _ _ _ ?_ h
   rintro st ⟨hI, -, hst⟩
   rw [ite_eq_right fun h => ha0 h.2] at hst
   obtain ⟨⟨hpc, -, hx30, -⟩, hreach⟩ := hst
   obtain ⟨hx16, -, hfl⟩ := hreach rfl
   exact ⟨hI, hpc, hx30, hx16, hfl⟩
+
+/-- **The `ldr`'s state holds the slot's page**: `callSeq_always`'s invariant may pin `x16` at
+the `ldr` (`0x1004`) to the page of the slot, `Frame.gotPage slot`, which the `adrp` put there.
+`Frame.CallSeqState` lists that state exactly, so the premise at the call's own states is
+provable; with any value of `x16` allowed there it would not be. -/
+theorem gotCall_ldr_page (slot a : Int64) (ha0 : a ≠ 0) (ha4 : a.toBitVec.toNat % 4 = 0)
+    (hane : a ≠ 0x1004) (Rest : DataMem → Prop) (B : BitVec 64) (s : MachineData)
+    (h_mem : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest) (ha : SpAligned s) :
+    Always (fun u => u.pc = 0x1004 → u.data.regs.X16.toBitVec = Frame.gotPage slot)
+      (gstepUntil alignedMachine SpAligned
+        (Executable.withResolver gotUnit.toExecutable (boundModel slot a).resolver)
+        (fun st => Frame.Returned 0x1010 B st))
+      (fun st => st.pc = a)
+      ⟨s, 0x1000⟩ := by
+  have hStop : ∀ st : MachineState, False → st.pc ∉ Frame.callAddrs .pic true 0x1000 :=
+    fun _ h => h.elim
+  have h := callSeq_always (boundModel slot a) .pic true "f" ".Lskip" 0 [] [] a slot Rest
+    (fun u => u.pc = 0x1004 → u.data.regs.X16.toBitVec = Frame.gotPage slot)
+    (fun st => Frame.Returned 0x1010 B st) (fun _ => True) s gotUnit_a64
+    (fun _ => ha4) (fun _ => rfl)
+    (fun st hr => Frame.halt_not_mem_callAddrs (Stop := fun _ => False) hStop B st (.inl hr)) (fun h => nomatch h)
+    (fun h => nomatch h) h_mem
+    (fun u hu hpc => by
+      rcases hu with rfl | rfl | rfl | ⟨-, rfl⟩
+      · exact absurd (show (0x1000 : Int64) = 0x1004 from hpc) (by decide)
+      · show (s.regs.setXReg .X16 (Frame.gotPage slot)).X16.toBitVec = _
+        rw [show (s.regs.setXReg .X16 (Frame.gotPage slot)).X16 =
+          (s.regs.setXReg .X16 (Frame.gotPage slot)).getXReg .X16 from rfl, getXReg_setXReg_self]
+      · exact absurd (show (0x1000 + 8 : Int64) = 0x1004 from hpc) (by decide)
+      · exact absurd (show (0x1000 + 12 : Int64) = 0x1004 from hpc) (by decide))
+    (fun h => absurd h.2 ha0) (fun _ _ hc _ hpc => absurd (hc.1.symm.trans hpc) hane) ha
+  refine eventually_weaken _ _ _ _ ?_ h
+  rintro st ⟨hI, -, hst⟩
+  rw [ite_eq_right fun h => ha0 h.2] at hst
+  exact ⟨hI, hst.1.1⟩
 
 /-- **The taken GOT call through `call_correct_aligned`**, whose binding premise is
 discharged by `boundModel_f`: the run reaches `a` (`Called`). -/
@@ -163,8 +208,8 @@ theorem blUnit_a64 : A64Layout blUnit :=
 /-- A link model binding every name, directly, to the unit's definition at `addr`. -/
 def directModel (addr : Int64) : LinkModel where
   pre _ := false
-  localDef _ := some ⟨addr⟩
-  sel _ := some ⟨addr⟩
+  localDef _ := some { addr := addr }
+  sel _ := some { addr := addr }
   got _ := none
   plt _ := none
 
@@ -256,14 +301,251 @@ theorem vnCall_guarded (I : MachineData → Prop) (B : BitVec 64) (s : MachineDa
       (fun st => st.pc = 0x3010 ∧ st.data.regs.X30 = 0x3004)
       ⟨s, 0x3000⟩ := by
   have h := callSeq_always (directModel 0x3010) .pic false "f" ".Lskip" 8 [] _ 0x3010 0
-    (fun _ => True) I (fun st => Frame.Returned 0x3004 B st ∨ False) (vnPv I) s vnUnit_a64
-    (fun _ => by decide) (fun h => nomatch h)
+    (fun _ => True) (fun u => I u.data) (fun st => Frame.Returned 0x3004 B st ∨ False) (vnPv I) s
+    vnUnit_a64 (fun _ => by decide) (fun h => nomatch h)
     (Frame.halt_not_mem_callAddrs (cm := .pic) (nullable := false) (P := 0x3000)
       (Stop := fun _ => False) (fun _ h => h.elim) B) (fun _ => vn_veneer I B)
-    (fun _ => ⟨rfl, hI _ rfl⟩) trivial hI ha
+    (fun _ => ⟨rfl, hI _ rfl⟩) trivial (fun _ hu => hI _ hu.keeps.1.2.2.2.2)
+    (fun h => nomatch h.1) (fun _ _ hc _ => hI _ hc.2.2.2.2.2.2.2) ha
   refine eventually_weaken _ _ _ _ ?_ h
   rintro st ⟨hIst, -, hst⟩
   rw [ite_eq_right fun h => nomatch h.1] at hst
   exact ⟨hIst, hst.1.1, hst.1.2.2.1⟩
+
+/-! ## A recursive function at its caller's `sp`: only at CIE-row code, unwinding to the call -/
+
+/-- A frame with a record, a frame pointer and a saved `x19`, so each epilogue reloads `x19`
+before it pops the record (the pop's unwind row still reads `x29`). -/
+def recCfg : Frame.CheckedFrameConfig :=
+  ⟨{ framePointer := true, saved := [.x19] }, by decide⟩
+
+/-- A terminating recursive function that takes both epilogues: with `x0 = 0` it branches to
+`.Lrec_done` and leaves through the final epilogue; otherwise it decrements `x0`, calls
+itself, and leaves through the early epilogue. From `x0 = 2`, both are taken by recursive
+activations: the innermost (`x0 = 0`) leaves through the final epilogue, the middle one
+(`x0 = 1`) through the early one, each with its `ret` run at its caller's `B`. -/
+def recParts : List Frame.FnPart :=
+  [.code { prog := [.instr ⟨.W64, .CBZ (.low (.reg .X0) .W64) (.label ".Lrec_done")⟩,
+      .instr ⟨.W64, .SUB_e (.low (.reg .X0) .W64) (.low (.reg .X0) .W64)
+        (.imm { imm := .int64 1, shift := .S0 })⟩] ++
+      CodeModel.call .nonPic false "ex_rec" ".Lrec_skip" },
+   .earlyReturn,
+   .code { prog := [.label ".Lrec_done"] }]
+
+-- `Frame.function` accepts it: the call is to the function's own name, the branch to a label
+-- of the body.
+#guard (Frame.function recCfg.cfg "ex_rec" recParts).isOk
+
+/-- The function, its label then its code (`fnProg`: the prologue, the body (`cbz`, `sub`, `bl`,
+the early epilogue, the label), the final epilogue), linked alone at `0x4000`. -/
+abbrev recUnit : Code := .label "ex_rec" :: Frame.fnProg recCfg recParts
+
+@[instance_reducible]
+def recLayout : Kraken.WellFormedLayout recUnit where
+  start := 0x4000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] recLayout
+
+abbrev recX : Executable := recUnit.toExecutable
+
+/-- The function's unwind rows, read from its emitted CFI: the body row at the body's
+instructions and each epilogue's first, the CIE row at the entry and at both `ret`s (indices
+in `fnProg`), and the other rows (after the record's push, after `x19`'s reload) at none. -/
+example : Frame.bodyIdx recCfg recParts = [3, 4, 5, 6, 10] ∧
+    Frame.cieIdx recCfg recParts = [0, 8, 12] := by decide +kernel
+
+/-- `FunctionContract`'s classes of the function's code, as linked here from index 1 (after the
+label), and its own states for a call from `s` to `ret`. -/
+abbrev recFn : Int64 → Prop := Frame.fnCode recCfg recParts recUnit 1
+abbrev recCie : Int64 → Prop := Frame.cieCode recCfg recParts recUnit 1
+abbrev recOwn (s : MachineData) (ret : Int64) : MachineState → Prop :=
+  Frame.OwnState recFn recCie s ret
+
+-- The production predicates are decidable (`AArch64Asm.Frame`'s instances only unfold the
+-- definitions, deciding `atIdx` by `mem_idxAddrs`), so `decide` on them is their Boolean
+-- reflection, correct by construction: the checks below evaluate `Frame.StaysOut` with `recOwn`
+-- itself.
+instance (st : MachineState) : Decidable (Frame.CallAt recX st) :=
+  inferInstanceAs (Decidable (∃ c ∈ _, _))
+
+/-- The frame's size `N` and the frame pointer's offset below the CFA: the body's `sp` is
+`E − 32`, and `x29 = E − 32` too. -/
+example : (Frame.geometry recCfg.cfg).N = 32 ∧ (Frame.geometry recCfg.cfg).fpToCfa = some 32 ∧
+    (Frame.geometry recCfg.cfg).bodySp 0x8000#64 = 0x8000#64 - 32 := by decide
+
+/-- The outer caller's return address, `x29` and `x19`, and the entry `sp`. -/
+def recRa : Int64 := 0x9000
+def recE : UInt64 := 0x8000
+
+/-- The outer activation's entry: `x0` as given, 1 KiB of stack below `E`. -/
+def recInit (x0 : UInt64) : MachineState :=
+  ⟨{ regs := { X0 := x0, X19 := 0x1919, X29 := 0x7f00, X30 := recRa.toUInt64, SP := recE },
+     dmem := (List.replicate 0x400 (0 : UInt8)).At (recE - 0x400).toBitVec },
+   recX.addrOf 0⟩
+
+/-- The run from `recInit x0` in Kraken's executable semantics, to the outer return. -/
+def recTrace (x0 : UInt64) : Except String (Array MachineState) := do
+  let mut st := recInit x0
+  let mut acc := #[st]
+  for _ in [0:500] do
+    if st.pc == recRa then return acc
+    st ← (recX.step st .done).run 0
+    acc := acc.push st
+  throw "out of fuel"
+
+/-- **`StaysOut` along a trace, and the return**: for every call in `tr` (a state at which
+`Frame.CallAt` holds), from the call site `s` with `sp = B` and continuation `ret`, every state
+of the call up to its first return (`Frame.Returned ret B`) satisfies
+`Frame.StaysOut (recOwn s ret) ret B`, and that return satisfies `Frame.ReturnsFrom e B`, for
+the callee's entry `e` (the state the call's step reaches): `EntersValidCallee`'s own
+postcondition, aligned with `x19`–`x29` as at the entry. All decided. Returns each call's
+site index, its return's index, and the addresses at which a state of the call was at the
+function's code with `sp = B`, so exempt (a CIE-row address, `NestedAt`). -/
+def stayOutProblems (tr : Array MachineState) :
+    Except String (List (Nat × Nat × List Int64)) := do
+  let mut out := []
+  for h : i in [0:tr.size] do
+    let site := tr[i]
+    unless decide (Frame.CallAt recX site) do continue
+    let some entry := tr[i + 1]? | throw s!"the call at {i} does not step"
+    let B := site.data.regs.SP.toBitVec
+    let ret := site.pc + 4
+    let mut exempt := []
+    let mut returned := none
+    for h : k in [i + 1:tr.size] do
+      let u := tr[k]
+      if decide (Frame.Returned ret B u) then
+        unless decide (Frame.ReturnsFrom entry B u) do
+          throw s!"the call at {i} returns at {k} without EntersValidCallee's postcondition"
+        returned := some k
+        break
+      unless decide (Frame.StaysOut (recOwn site.data ret) ret B u) do
+        throw s!"state {k} of the call at {i} is the caller's own"
+      if u.data.regs.SP.toBitVec == B && decide (recFn u.pc) then exempt := exempt ++ [u.pc]
+    let some r := returned | throw s!"the call at {i} does not return"
+    out := out ++ [(i, r, exempt)]
+  return out
+
+-- **The guarded run from `x0 = 2`**: aligned at every state (so every call is at an aligned
+-- state, as `gstepUntil alignedMachine SpAligned` needs), back at the outer return with `sp`,
+-- `x29` and `x19` restored; each of its two calls stays out of its caller's own states. The
+-- first's recursive activation (`x0 = 1`) is at its caller's `sp` in its caller's code only at
+-- its entry and at the early epilogue's `ret`; the second's (`x0 = 0`) at its entry and at the
+-- final epilogue's `ret` (indices 0, 8 and 12 of `fnProg`, 1, 9 and 13 of the unit).
+#guard match recTrace 2 with
+  | .ok tr =>
+    tr.all (fun st => st.data.regs.SP % 16 == 0) &&
+      (tr.back?.map fun st => st.pc == recRa && st.data.regs.SP == recE &&
+        st.data.regs.X29 == 0x7f00 && st.data.regs.X19 == 0x1919) == some true &&
+      (stayOutProblems tr |>.toOption) == some [(5, 22, [recX.addrOf 1, recX.addrOf 9]),
+        (11, 19, [recX.addrOf 1, recX.addrOf 13])]
+  | .error _ => false
+
+/-- The trace with the state at index `k` changed by `f`. -/
+def recTraceWith (k : Nat) (f : MachineData → MachineData) : Except String (Array MachineState) :=
+  (recTrace 2).map fun tr => tr.modify k fun st => { st with data := f st.data }
+
+/-- The index in the run of the first state at unit index `j` with `sp = E − 32`, the first
+call's `B`: the middle activation's entry (`j = 1`) or its early `ret` (`j = 9`). -/
+def atB0 (j : Nat) : Nat :=
+  match recTrace 2 with
+  | .ok tr => (tr.findIdx? fun (st : MachineState) =>
+      st.pc == recX.addrOf j && st.data.regs.SP == recE - 32).getD 0
+  | .error _ => 0
+
+-- **The negatives**: a callee state at a CIE-row address that does not unwind there to the call
+-- site is the caller's own, so `StaysOut` fails: `x30` clobbered at the entry, `x30` clobbered at
+-- the early `ret`, `x29` clobbered at the early `ret`.
+#guard atB0 1 == 6 && atB0 9 == 21
+#guard match recTraceWith 6 fun d => { d with regs.X30 := 0x1234 } with
+  | .ok tr => (stayOutProblems tr matches .error _)
+  | .error _ => false
+#guard match recTraceWith 21 fun d => { d with regs.X30 := 0x1234 } with
+  | .ok tr => (stayOutProblems tr matches .error _)
+  | .error _ => false
+#guard match recTraceWith 21 fun d => { d with regs.X29 := 0 } with
+  | .ok tr => (stayOutProblems tr matches .error _)
+  | .error _ => false
+
+-- **The return obligation**: at the first recursive continuation (state 19, the inner call's
+-- return to the middle activation), `x19` changed breaks `Frame.ReturnsFrom` (its
+-- `AAPCS64.SavedRegs` against the callee's entry), so the check fails there.
+#guard match recTrace 2 with
+  | .ok tr => match tr[11]?, tr[19]? with
+    | some site, some st => decide (Frame.Returned (site.pc + 4) site.data.regs.SP.toBitVec st)
+    | _, _ => false
+  | .error _ => false
+#guard match recTraceWith 19 fun d => { d with regs.X19 := 0x5555 } with
+  | .ok tr => (stayOutProblems tr matches .error _)
+  | .error _ => false
+-- And the state itself: unchanged it is `Frame.ReturnsFrom` the inner callee's entry (state 12),
+-- with `x19` changed it is not.
+#guard match recTrace 2, recTraceWith 19 fun d => { d with regs.X19 := 0x5555 } with
+  | .ok tr, .ok bad => match tr[12]?, tr[11]?, tr[19]?, bad[19]? with
+    | some e, some site, some u, some u' =>
+      decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u) &&
+        !decide (Frame.ReturnsFrom e site.data.regs.SP.toBitVec u')
+    | _, _, _, _ => false
+  | _, _ => false
+
+-- **`NestedAt` checks `x19`–`x28` too**: at the middle activation's early `ret` (state 21, a
+-- CIE-row address at the first call's `B`), `x19` changed with `x30` and `x29` intact makes the
+-- state the caller's own, so `StaysOut` rejects it, there and in the trace check.
+#guard match recTrace 2, recTraceWith 21 fun d => { d with regs.X19 := 0x5555 } with
+  | .ok tr, .ok bad => match tr[5]?, bad[21]? with
+    | some site, some u =>
+      let ret := site.pc + 4
+      let B := site.data.regs.SP.toBitVec
+      u.data.regs.X30 == (tr[21]?.map (·.data.regs.X30)).getD 0 &&
+        u.data.regs.X29 == (tr[21]?.map (·.data.regs.X29)).getD 0 &&
+        !decide (Frame.StaysOut (recOwn site.data ret) ret B u) &&
+        (stayOutProblems bad matches .error _)
+    | _, _ => false
+  | _, _ => false
+
+/-! ## A frameless function's first instruction is its body-row code -/
+
+/-- A leaf without a stack (an empty prologue), whose body starts with a dispatch `br`. -/
+def leafCfg : Frame.CheckedFrameConfig := ⟨{ leaf := true }, by decide⟩
+
+def leafParts : List Frame.FnPart :=
+  [.dispatch { prog := [.instr ⟨.W64, .BR (.low (.reg .X9) .W64)⟩] } [".La"],
+   .code { prog := [.label ".La"] }]
+
+#guard (Frame.function leafCfg.cfg "leaf" leafParts).isOk
+
+abbrev leafProg : Code := Frame.fnProg leafCfg leafParts
+
+@[instance_reducible]
+def leafLayout : Kraken.WellFormedLayout leafProg where
+  start := 0x5000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] leafLayout
+
+/-- **The dispatch obligation at the entry**: the prologue is empty, the `br` is the body's
+first instruction (`dispatchBrs`, index 0) and the function's first, and its row is the body's
+(here the CIE's, with no stack), so its address is the function's body-row code (`bodyCode`),
+and `BodyInv` there at the body's `sp` asks that the `br` land on `.La`. -/
+example : (Frame.enter leafCfg).prog = [] ∧ Frame.dispatchBrs leafCfg leafParts = [(0, [".La"])] ∧
+    0 ∈ Frame.bodyIdx leafCfg leafParts := by decide +kernel
+
+example (ra : Int64) (t d : MachineData) (OwnF : MachineData → Int64 → MachineState → Prop)
+    (VE : Int64 → Prop) (Targets : Int64 → Int64 → Prop)
+    (h : Frame.BodyInv leafCfg.cfg ra t leafProg.toExecutable
+      (Frame.bodyCode leafCfg leafParts leafProg 0) OwnF VE Targets
+      ⟨d, leafProg.toExecutable.addrOf 0⟩)
+    (hsp : d.regs.SP.toBitVec = (Frame.geometry leafCfg.cfg).bodySp t.regs.SP.toBitVec)
+    (hbr : Frame.BrAt leafProg.toExecutable ⟨d, leafProg.toExecutable.addrOf 0⟩) :
+    alignedStep leafProg.toExecutable ⟨d, leafProg.toExecutable.addrOf 0⟩
+      fun t' => Targets (leafProg.toExecutable.addrOf 0) t'.pc :=
+  (h ⟨0, by decide +kernel, rfl⟩ hsp).2.2 hbr
 
 end A64CallAlignedTests

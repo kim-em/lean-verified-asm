@@ -22,13 +22,16 @@ emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
 * `fixupResolvedByAs`: the fixups `as` resolves itself (a branch, `adr` or word relative to
   itself to a label of its own section name, not indirect, not weak and, in an instruction, not a
   global symbol), which leave no relocation;
-* `CodeModel.kindOk cm remote k`: the kinds the code model allows for a name that is remote
+* `CodeModel.kindOk cm iePic remote k`: the kinds the code model allows for a name that is remote
   (indirect, and not resolved into the executable by a copy relocation or a canonical PLT
   entry the user opted into and the program forces, `Program.forced`, the code-model checker's
-  evidence) or not. `ABS32` only under `nonPic` and for a name that is not remote; the other
-  `direct` kinds (`ADR_PREL_PG_HI21`, the `:lo12:` kinds, `PREL32`/`PREL64`, and the local-only
-  branch kinds) only for a name that is not remote; the GOT kinds, `ABS64`, `CALL26` and
-  `JUMP26` always; the TLS kinds never yet (the link model's TLS tables are step 20.8's);
+  evidence) or not, with the initial-exec opt-in `iePic` (`Target.iePic`). `ABS32` only under
+  `nonPic` and for a name that is not remote; the other `direct` kinds (`ADR_PREL_PG_HI21`, the
+  `:lo12:` kinds, `PREL32`/`PREL64`, and the local-only branch kinds) only for a name that is
+  not remote; the GOT kinds, `ABS64`, `CALL26` and `JUMP26` always; the local-exec kinds in an
+  executable for a name that is not remote, the initial-exec kinds in an executable and under
+  `pic` with `iePic`, the descriptor kinds under `pic` (`AArch64Asm.Link.Range`). The checker
+  still refuses every TLS operator before this stage (`AArch64.instrIssues`);
 * `Program.relocErrors`: every other fixup must be `kindOk` for its symbol (`RelocIssue.kind`),
   and an instruction that the encoder cannot encode, or a data word outside the modelled shapes
   (`AArch64.wordUnmodelled`: `.2byte g`, `.4byte .`), is reported (`RelocIssue.unencoded`),
@@ -159,9 +162,10 @@ def fixupResolvedByAs (f : Fixup RelocKind) (inCode : Bool) (si : SymInfo) : Boo
 /-- A fixup the code model allows: `as` resolves it, or its kind is allowed for its symbol, which
 is remote when it is indirect and relies on no copy relocation or canonical PLT entry
 (`SymInfo.copyForced`, `cpltForced`: the evidence `withForced` sets). -/
-def fixupAllowed (cm : CodeModel) (inCode : Bool) (si : SymInfo) (f : Fixup RelocKind) : Bool :=
+def fixupAllowed (cm : CodeModel) (iePic : Bool) (inCode : Bool) (si : SymInfo)
+    (f : Fixup RelocKind) : Bool :=
   fixupResolvedByAs f inCode si ||
-    CodeModel.kindOk cm (si.pre && !si.copyForced && !si.cpltForced) f.kind
+    CodeModel.kindOk cm iePic (si.pre && !si.copyForced && !si.cpltForced) f.kind
 
 /-- The references of an item (`AArch64.instrRefList`, `AArch64.wordRef`). -/
 def itemRefs : Item → List Ref
@@ -233,7 +237,7 @@ def Program.relocInfo (p : Program) (cm : CodeModel) (assumeCopy assumePlt : Boo
 /-- The emitted relocations `cm` does not allow, and the instructions with symbolic operands
 whose relocations are unknown, at their items. A name relies on a copy relocation or a
 canonical PLT entry only on the evidence the code-model checker uses (`Program.forced`). -/
-def Program.relocErrors (p : Program) (cm : CodeModel) (assumeCopy assumePlt : Bool) :
+def Program.relocErrors (p : Program) (cm : CodeModel) (iePic assumeCopy assumePlt : Bool) :
     List (Pos × RelocIssue) :=
   let secs := Layout.labelSections p
   let idx := symIndex p.symbols
@@ -242,7 +246,7 @@ def Program.relocErrors (p : Program) (cm : CodeModel) (assumeCopy assumePlt : B
     s.items.zipIdx.flatMap fun (it, ii) =>
       (unencoded it).map (Pos.item si ii, ·) ++
       (itemFixups it).filterMap fun f =>
-        if fixupAllowed cm (Item.isInstr it)
+        if fixupAllowed cm iePic (Item.isInstr it)
             (withForced F f.symbol (symInfo cm secs idx s.name.name f.symbol)) f then none
         else some (Pos.item si ii, .kind f.symbol (RelocKind.elfName f.kind))
 
@@ -255,10 +259,10 @@ theorem List.zipIdx_flatMap_eq_nil {α β} {l : List α} {g : α × Nat → List
   exact List.flatMap_eq_nil_iff.mp h _ hm
 
 /-- A fixup of a program that passes `relocErrors` is allowed. -/
-theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
-    (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
+theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {iePic assumeCopy assumePlt : Bool}
+    (h : p.relocErrors cm iePic assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup RelocKind} (hf : f ∈ itemFixups it) :
-    fixupAllowed cm it.isInstr (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) f =
+    fixupAllowed cm iePic it.isInstr (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) f =
       true := by
   unfold Program.relocErrors at h
   simp only at h
@@ -271,7 +275,7 @@ theorem Program.allowed_of_relocErrors {p : Program} {cm : CodeModel} {assumeCop
 /-- If `relocErrors` finds nothing, every instruction of the program is encoded, so `itemFixups`
 has all its modelled relocations. -/
 theorem Program.encode_ok_of_relocErrors {p : Program} {cm : CodeModel}
-    {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
+    {iePic assumeCopy assumePlt : Bool} (h : p.relocErrors cm iePic assumeCopy assumePlt = [])
     {s : Section} (hs : s ∈ p.sections) {i : Instr}
     (hit : Item.kraken (.instr i) ∈ s.items) :
     ∃ frag, Encode.encode i = .ok frag := by
@@ -295,7 +299,7 @@ refuses a difference across sections (`diffSections`) and the code-model checker
 or mergeable label (`foldIssue`), so a checked program (`CheckedProgram.word_modelled`) has the
 prerequisite; this theorem alone does not give it. -/
 theorem Program.word_modelled_of_relocErrors {p : Program} {cm : CodeModel}
-    {assumeCopy assumePlt : Bool} (h : p.relocErrors cm assumeCopy assumePlt = [])
+    {iePic assumeCopy assumePlt : Bool} (h : p.relocErrors cm iePic assumeCopy assumePlt = [])
     {s : Section} (hs : s ∈ p.sections) {n : Nat} {e : ConstExpr}
     (hit : Item.kraken (.word n e) ∈ s.items) : AArch64.wordUnmodelled n e = false := by
   unfold Program.relocErrors at h
@@ -553,8 +557,8 @@ theorem Program.relocInfo_pre (p : Program) (cm : CodeModel) (assumeCopy assumeP
 kind the code model allows for its symbol in the link model (`CodeModel.kindOk` of
 `LinkCore.remote`), for a model that agrees with the symbol table and meets the opt-ins'
 contracts (`hunit`, `hplt`; see the module documentation). -/
-theorem Program.kindOk_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
-    (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
+theorem Program.kindOk_of_relocErrors {p : Program} {cm : CodeModel} {iePic assumeCopy assumePlt : Bool}
+    (h : p.relocErrors cm iePic assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup RelocKind} (hf : f ∈ itemFixups it)
     (hres : fixupResolvedByAs f it.isInstr
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) = false)
@@ -565,21 +569,22 @@ theorem Program.kindOk_of_relocErrors {p : Program} {cm : CodeModel} {assumeCopy
     (hplt :
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced = true →
       M.inUnit f.symbol = true) :
-    CodeModel.kindOk cm (M.remote f.symbol) f.kind = true := by
+    CodeModel.kindOk cm iePic (M.remote f.symbol) f.kind = true := by
   have hal := Program.allowed_of_relocErrors h hs hit hf
   simp only [fixupAllowed, hres, Bool.false_or] at hal
   have hpre := Program.relocInfo_pre p cm assumeCopy assumePlt s.name.name f.symbol
   rw [← hag f.symbol] at hpre
-  cases ht : f.kind.targetClass.tls
-  case true => rw [CodeModel.kindOk_tls _ _ ht] at hal; cases hal
-  cases hd : f.kind.direct
-  · exact CodeModel.kindOk_of_not_direct cm _ hd ht
+  cases hd : f.kind.remoteDep
+  · rw [CodeModel.kindOk_indep cm iePic hd _ (p.relocInfo cm assumeCopy assumePlt s.name.name
+      f.symbol).pre]
+    rw [CodeModel.kindOk_indep cm iePic hd _ _] at hal
+    exact hal
   rw [hpre] at hal
   cases hc : (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).copyForced
   · cases hq : (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol).cpltForced
     · cases hp : M.pre f.symbol
       · simpa [Link.LinkCore.remote, hp, hc, hq] using hal
-      · simp [hp, hc, hq, CodeModel.kindOk_true, hd] at hal
+      · simp [hp, hc, hq, CodeModel.kindOk_true_of_dep cm iePic hd] at hal
     · simp only [Link.LinkCore.remote, hplt hq, Bool.not_true, Bool.and_false]
       simpa [hc, hq] using hal
   · simp only [Link.LinkCore.remote, hunit hc, Bool.not_true, Bool.and_false]
@@ -705,8 +710,8 @@ and is tested empirically. `hfaith` (`LinkModel.Faithful`) gives the decidable l
 fixup (from the opt-ins' contracts `kindOk` is derived), and `_hload` (`Fixup.Loaded`: an
 allocated section, and an 8-aligned place for an `ABS64` the loader might relocate) scopes the
 run-time reading; the arithmetic uses neither, but the contracts give `kindOk`. -/
-theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
-    (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
+theorem Program.relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy assumePlt : Bool}
+    (h : p.relocErrors cm iePic assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {it : Item} (hit : it ∈ s.items) {f : Fixup RelocKind} (hf : f ∈ itemFixups it)
     (hres : fixupResolvedByAs f it.isInstr
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) = false)
@@ -719,7 +724,7 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt :
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hAl : f.kind.targetClass = .plain → (S + f.addend) % f.kind.lo12Scale = 0) :
-    CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
+    CodeModel.kindOk cm iePic (M.remote f.symbol) f.kind = true ∧
       f.valueWith (M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset))
           pc =
         .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
@@ -730,8 +735,8 @@ theorem Program.relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt :
     Fixup.value_ok hsm _ T f pc hS (itemFixups_addendZero hf) hR hAl⟩
 
 /-- The same, for an instruction of the program and a fixup of its encoded fragment. -/
-theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assumePlt : Bool}
-    (h : p.relocErrors cm assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
+theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {iePic assumeCopy assumePlt : Bool}
+    (h : p.relocErrors cm iePic assumeCopy assumePlt = []) {s : Section} (hs : s ∈ p.sections)
     {i : Instr} (hit : Item.kraken (.instr i) ∈ s.items) {frag : VerifiedAsm.Encode.Fragment RelocKind}
     (he : Encode.encode i = .ok frag) {f : Fixup RelocKind} (hf : f ∈ frag.fixups)
     (hres : fixupResolvedByAs f true
@@ -745,7 +750,7 @@ theorem Program.instr_relocs_ok {p : Program} {cm : CodeModel} {assumeCopy assum
       (p.relocInfo cm assumeCopy assumePlt s.name.name f.symbol) s.name pc f)
     (hR : f.kind.InRange (S + f.addend) (pc + f.offset))
     (hAl : f.kind.targetClass = .plain → (S + f.addend) % f.kind.lo12Scale = 0) :
-    CodeModel.kindOk cm (M.remote f.symbol) f.kind = true ∧
+    CodeModel.kindOk cm iePic (M.remote f.symbol) f.kind = true ∧
       f.valueWith (M.relocSym (nullableName p.symbols) T f.addend (pc + f.offset))
           pc =
         .ok (f.kind.value (S + f.addend) (pc + f.offset)) ∧
