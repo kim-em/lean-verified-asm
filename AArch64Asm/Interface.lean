@@ -1402,6 +1402,37 @@ def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
       | none => []
     | _ => []
 
+/-- **No line row inside a TLS access sequence**: no `.loc` is consumed by an instruction of a TLS
+sequence after its first (Codex's round 13). GNU `as` attaches a pending `.loc` to the next
+instruction in program order, in whatever section (`Check.locErrors`), so with a sequence split
+across two entries of its section, a `.loc` at the end of an intervening code entry annotates
+the second entry's first instruction, inside the sequence (black box, 2.46: `.loc 1 7 0` at the
+end of a `.text.other` entry between the two `.text` ones gives a row at the `ldr`, `.text+4`).
+Within an entry, a `.loc` already breaks the sequence (`AArch64.tlsSeqs`). The error is at the
+`.loc`. -/
+def tlsLocErrors (p : Program) : List Error := Id.run do
+  let interior : Std.HashSet (Nat × Nat) :=
+    (tlsSeqPos p).foldl (init := {}) fun m (_, _, ps) => ps.drop 1 |>.foldl (init := m) (·.insert ·)
+  if interior.isEmpty then return []
+  let mut errs : Array Error := #[]
+  let mut pending : Option (Nat × Nat) := none
+  for (s, si) in p.sections.zipIdx do
+    for (it, ii) in s.items.zipIdx do
+      match it with
+      | .loc .. => pending := some (si, ii)
+      | .kraken (.instr i) =>
+        if let some (ls, li) := pending then
+          if interior.contains (si, ii) then
+            errs := errs.push (.reference (.item ls li) s!"a .loc that GNU as attaches to the \
+              next instruction in program order, {instrLine i} at sections[{si}].items[{ii}], \
+              inside a TLS access sequence past its first instruction (the sequence continues \
+              there from an earlier entry of {s.name.name}): its line row would annotate the \
+              sequence's interior; give the .loc an instruction of its own section entry, or \
+              keep the sequence in one entry")
+        pending := none
+      | _ => pure ()
+  return errs.toList
+
 /-- The lower bound the unit shows on `TPREL(S + A)` for a strong or local definition of `l` here
 (at offset `o` of its section at the layout `L`): `max(16, a_s) + o + A`, where `a_s` is the
 alignment the program guarantees the section (`Names.align`). AArch64's TLS block starts 16 bytes
@@ -1525,10 +1556,15 @@ scripts is in it or in the tables (`linkerNames`, `providedNames`): the script n
 `end`, `edata`, `etext`, `_end`, `_edata`, `_etext` and `_bss_end__`, and the names `ld` synthesises (`_GLOBAL_OFFSET_TABLE_`,
 `_DYNAMIC`, `_PROCEDURE_LINKAGE_TABLE_`, `_TLS_MODULE_BASE_`, `__GNU_EH_FRAME_HDR`,
 `__ehdr_start`, and `__start_X`/`__stop_X` for a section `X` with a C identifier's name: the
-2.46 binary's strings), and so are the C library's own. -/
+2.46 binary's strings), and so are the C library's own. Names starting with `_Z`, the Itanium
+C++ ABI's mangled names, are left out (Codex's round 13): ordinary C++ TLS objects have them, and
+`ld` synthesises none (no `_Z` string in the 2.42 or 2.46 binary, whose BFD is static, nor in
+their default scripts; black box, both versions: an initial-exec access to an imported
+`_ZN3app7counterE` binds to another input's TLS definition, and to a shared library's). -/
 def reservedNamespace (l : Kraken.Label) : Bool :=
   match l.toList with
   | '_' :: '_' :: _ => true
+  | '_' :: 'Z' :: _ => false
   | '_' :: c :: _ => c.isUpper
   | _ => false
 
@@ -1917,7 +1953,7 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let rel := relaxationErrors p N L R (validSlots p L R t.jumpTables)
   let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
-  let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L ++
+  let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L ++ tlsLocErrors p ++
     tlsDefErrors p N L ++ linkerNameErrors p
   (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables).toArray
 
@@ -2064,7 +2100,7 @@ theorem tables_ok :
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  exact h.2.1.1.1
+  exact h.2.1.1.1.1
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1

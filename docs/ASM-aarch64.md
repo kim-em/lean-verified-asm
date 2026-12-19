@@ -1079,7 +1079,11 @@ The TLS checker rules (milestone 20, step 20.9) are part of `checkCodeModel`
 A TLS operator or `.tlsdesccall` (the forms of "Symbolic operands") may appear only in one of
 three sequences (`AArch64.tlsSeqs`), consecutive in an assembled section but for comments (a
 label or anything else breaks one), and no direct branch or `adr` may go inside one past its
-first instruction (`Interface.tlsEntryErrors`, as for the jump-table dispatches). The assembled
+first instruction (`Interface.tlsEntryErrors`, as for the jump-table dispatches), and no `.loc`
+may be consumed by one past its first instruction (`Interface.tlsLocErrors`: GNU `as` attaches a
+pending `.loc` to the next instruction in program order, so with a sequence split across two
+entries, a `.loc` ending an intervening code entry would annotate its interior; black box, 2.46,
+a row at the `ldr`). The assembled
 section is the entries of one name concatenated in order (`Interface.streams`), as GNU `as`
 continues a section where its previous entry ended, so a sequence may span two entries (black
 box, 2.46: the initial-exec sequence split after its `adrp`, with a `.tdata` entry between,
@@ -1196,7 +1200,9 @@ unit may (an exported definition, which that unit's checker cannot see):
     local definition is the unit's own;
   * to an import, not defined here, of a name `ld` may define itself as a non-TLS address when no
     input defines it: the C implementation's reserved namespace (`Interface.reservedNamespace`:
-    `__…`, or `_` and an uppercase letter), the names of `linkerNames`, and those the scripts
+    `__…`, or `_` and an uppercase letter other than `Z`: the Itanium C++ ABI's mangled names,
+    `_Z…`, are ordinary TLS objects, and `ld` synthesises none, no `_Z` string being in the 2.42
+    or 2.46 binary or their scripts), the names of `linkerNames`, and those the scripts
     define only by `PROVIDE` or `PROVIDE_HIDDEN` (`Interface.providedNames`: `end`, `edata`,
     `etext`, `_etext`, `__etext`, `__data_start`, `__executable_start`, `__tdata_start`, the
     init, fini and preinit array bounds and `__rela_iplt_start`/`_end`, from the same six
@@ -1241,8 +1247,8 @@ it, so a 16 MiB `.tbss.pad` before a separate `.tbss` does not raise its symbols
 The CLI fixtures `tests/json/aarch64/valid/tls_local_exec.json` and `tls_initial_exec.json` hold
 the executables' sequences, linked and run under `-no-pie` and `-pie` (`ld` relaxes the
 initial-exec sequence to `movz`/`movk`, which the runs check in the linked `main`);
-`tls_initial_exec_ext.json` reads a `tv` that the shared library `tests/aarch64/lib/tls_tv.s`
-defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
+`tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
+import) that the shared library `tests/aarch64/lib/tls_tv.s` defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
 `R_AARCH64_TLS_TPREL64`; `tls_descriptor.json` is a
 shared library with the descriptor sequence, run under `--pic` with `-shared` and the executable
 `tests/aarch64/lib/tls_descriptor_main.s`, and refused under `nonPic`. `tls_refused.json` holds the

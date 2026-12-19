@@ -2896,10 +2896,11 @@ this library at `076f3f98` (the milestone-13 split):
     refused for every symbol, and so is a TLS reference to one, imported or not, unless the unit
     defines it locally (`Interface.linkerTlsIssue`), and a TLS reference to an import, not
     defined in the unit, of a name in the C implementation's reserved namespace
-    (`Interface.reservedNamespace`), in `linkerNames` or one the scripts only `PROVIDE`
+    (`Interface.reservedNamespace`, but for C++'s mangled `_Z…`), in `linkerNames` or one the scripts only `PROVIDE`
     (`Interface.providedNames`). A local-exec operand's explicit zero addend
     (`s+0`) is the bare symbol, accepted and printed bare (`AArch64.tlsZeroBare`). The sequences are found in each assembled section, its entries of
-    one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries;
+    one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries (and
+    no `.loc` ending an intervening entry may annotate its interior, `Interface.tlsLocErrors`);
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
     local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, an
     initial-exec access or a descriptor access from a non-allocated section is refused
