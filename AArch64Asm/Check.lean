@@ -16,8 +16,9 @@ defined by `AArch64Asm.Encode.encode`.
 
 Rejections fall into three classes:
 
-* `unsupported`: outside milestone 15's instruction set (literal loads, `.tlsdesccall`, the
-  relocation modifiers, constant expressions no field takes). GNU `as` accepts many of these.
+* `unsupported`: outside the encoder's instruction set (literal loads, a relocation modifier
+  outside the instruction forms that take it, constant expressions no field takes). GNU `as`
+  accepts many of these.
 * `unencodable`: no A64 encoding (an immediate out of range, a register of the wrong width,
   an unpredictable writeback), or a form GNU `as` would silently assemble as a different
   instruction (`ldr` with an unscaled offset, `add` of a negative immediate, `movz #-1`):

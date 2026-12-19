@@ -18,8 +18,10 @@ and `opc` (store 0, load 1, signed load to 64 bits 2, signed load to 32 bits 3; 
 
 * `index = none` is the *scaled unsigned* offset only: a multiple of the access size in
   `[0, 4095 × size]`, or `:lo12:sym + k` (`LDSTn_ABS_LO12_NC`), or, in a 64-bit `ldr` only
-  (`size` 3, `opc` 1), `:got_lo12:s` of a bare symbol (`LD64_GOT_LO12_NC`; not in `str`,
-  narrower loads, `ldrsw` or `prfm`). Any other offset is refused
+  (`size` 3, `opc` 1), `:got_lo12:s`, `:gottprel_lo12:s` or `:tlsdesc_lo12:s` of a bare symbol
+  (`LD64_GOT_LO12_NC`, `TLSIE_LD64_GOTTPREL_LO12_NC`, `TLSDESC_LD64_LO12`:
+  `RelocKind.modLd64`; not in `str`, narrower loads, `ldrsw` or `prfm`, where GNU `as` would
+  write the same 8-scaled relocation). Any other offset is refused
   (`EncodeError.unscaledOffset`): GNU `as` would assemble it as `ldur`/`stur`, which Kraken
   writes `LDUR`/`STUR` (decision D3).
 * Pre- and post-index offsets are in `[-256, 255]`.
@@ -77,10 +79,13 @@ def single (s : Single) (a : AddrExpr) (writeback : Bool := true) :
   | .imm { imm, index := none } =>
     let base := s.base rn ||| 0x01000000
     match imm with
-    | .lo12 (.sym .got l) =>
-      -- `LDR (immediate)` of an X register: `size` 3, `opc` 1.
-      require (s.size == 3 && s.opc == 1) (.unsupportedExpr imm)
-      return wordFix base .ld64GotLo12Nc l 0
+    | .lo12 (.sym m l) =>
+      match RelocKind.modLd64 m with
+      | some k =>
+        -- `LDR (immediate)` of an X register: `size` 3, `opc` 1.
+        require (s.size == 3 && s.opc == 1) (.unsupportedExpr imm)
+        return wordFix base k l 0
+      | none => throw (.unsupportedExpr imm)
     | .lo12 e =>
       let (l, k) ← symOf imm e
       return wordFix base (.ldstLo12 s.size) l k

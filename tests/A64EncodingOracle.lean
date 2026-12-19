@@ -14,7 +14,8 @@ Driven by `tests/aarch64/encoding-oracle.sh`, which runs GNU `as`, `ld`, `objcop
 `readelf` and `objdump` for AArch64 (under their native names, `docs/AARCH64-TOOLCHAIN.md`).
 
 The generator (`samples`) is independent of the encoder: for every encoding class of the Arm
-ARM's A64 index that milestone 15 covers, it produces instructions (Kraken `Instr`s) at every
+ARM's A64 index that milestone 15 covers, and the GOT and TLS forms (milestones 16 and 20), it
+produces instructions (Kraken `Instr`s) at every
 operand boundary, on both sides of it, systematically and at random (seeded). Each sample is
 printed with Kraken's printer (`Kraken.AArch64.Print.instr`), or with an explicit spelling (the
 hexadecimal and negative spellings of logical immediates), and the checker
@@ -24,10 +25,11 @@ hexadecimal and negative spellings of logical immediates), and the checker
   every one, and its bytes and relocations must equal the encoder's `Fragment` (local branch
   and `adr` targets resolved at `as`'s addresses; `adrp` and `:lo12:` of a local label are a
   relocation against `.text`, as `as` leaves them), and `.text` must hold exactly those words.
-  Both are then resolved in full, with the external symbols placed far and near, and must give
-  the same word, resolving exactly where the fields' ranges say (`expectResolves`); the
-  instances with an external fixup, and far samples (`farSamples`), linked by GNU `ld`, must
-  give our resolved words. With the
+  Both are then resolved in full, with the external symbols placed far and near and the GOT and
+  TLS tables of `withLink L G T I D` supplied (`Placement`), and must give the same word,
+  resolving exactly where the fields' ranges say (`expectResolves`); the instances with an
+  external fixup and no TLS one (`Inst.linked`; the TLS link stage is step 20.12's), and far
+  samples (`farSamples`), linked by GNU `ld`, must give our resolved words. With the
   decoder (step 15.4), every resolved word must decode to `normalise` of the sample.
 * **refused** samples go to `refused.s`, one per line. Either `as` rejects the line too, or `as`
   accepts it, and then the sample must match `expectedRefusal`, which says why the checker
@@ -758,21 +760,105 @@ def genGot (m : Mode) : Gen Unit := do
   emit cls fun _ => ⟨.W64, .ADRP .X0 (.sym .got "ext")⟩
   emit cls fun _ => ⟨.W64, .MOVZ .X0 (.sym .got "ext") .LSL0⟩
 
-/-- Forms outside milestones 15 and 16 (the checker says `unsupported`), most of which GNU
-`as` accepts. -/
+/-! ### The TLS forms (milestone 20, step 20.7) -/
+
+/-- A TLS modifier of a sample's label. -/
+def tlsSym (m : SymModifier) (r : Ref) : Tgt := fun k => .sym m (r.label k)
+
+/-- `i` printed with its operand `op` (Kraken's printing of a bare TLS operand) given the addend
+`a`, in GNU's syntax (`:tprel_lo12_nc:ext+16`): Kraken's printer renders a TLS operand with an
+addend only from milestone 20's printer change (step 20.3b), so these samples are written by
+hand. -/
+def withAddend (i : Instr) (op : String) (a : Int) : String :=
+  let t := if a < 0 then s!"{op}-{-a}" else s!"{op}+{a}"
+  (Print.instr i).replace op t
+
+/-- AAELF64's TLS forms (`TLSLE_ADD_TPREL_HI12` and `_LO12_NC`, `TLSIE_ADR_GOTTPREL_PAGE21`
+and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21`, `_LD64_LO12`, `_ADD_LO12` and `_CALL`) of
+the global symbols `ext` and `ext2` (not of local labels, as the GOT forms), with random
+registers, at both widths where the `add` has them; the local-exec ones with addends (by hand,
+`withAddend`). Then each modifier where its relocation does not go: GNU `as` assembles many of
+these (a `:lo12:` with `lsl #12`, keeping the shift; a `:tprel_hi12:` without, adding it; the
+GOT-indirect and descriptor `:lo12:` in any load or store, with the 64-bit relocation; their
+addends, which the relocations don't take; a TP-relative load, `TLSLE_LDST64_TPREL_LO12_NC`),
+documented refusals; it rejects the others (`adds` and `sub`, writeback, `adrp` of a TPREL). -/
+def genTls (m : Mode) : Gen Unit := do
+  let cls := "TLS (add, adrp, ldr, blr)"
+  let refs := [Ref.ext, .ext2]
+  let ldr (t b : Nat) (e : ConstExpr) (ix : Option Index := none) : Instr :=
+    ⟨.W64, .LDR (rz .W64 t) (.addr ⟨rs .W64 b, .imm ⟨e, ix⟩⟩)⟩
+  let add (w : RegWidth) (d n : Nat) (e : ConstExpr) (sh : ImmShift) : Instr :=
+    addSubE 0 w d n (.imm ⟨e, sh⟩)
+  for _ in [0:count m 4] do
+    for r in refs do
+      let (d, t, b) := (← liftG reg, ← liftG reg, ← liftG reg)
+      emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (.pg_hi21 (tlsSym .gottprel r i))⟩
+      emit cls fun i => ldr t b (.lo12 (tlsSym .gottprel r i))
+      let (d, t, b, c) := (← liftG reg, ← liftG reg, ← liftG reg, ← liftG reg)
+      emit cls fun i => ⟨.W64, .ADRP (rz .W64 d) (.pg_hi21 (tlsSym .tlsdesc r i))⟩
+      emit cls fun i => ldr t b (.lo12 (tlsSym .tlsdesc r i))
+      emit cls fun i => ⟨.W64, .BLR_tlsdesc (r.label i) (rz .W64 c)⟩
+      for w in widths do
+        for (e, sh) in [(tlsSym .tprel r, ImmShift.S12), (tlsSym .tprel r, .S0), (tlsSym .tlsdesc r, .S0)] do
+          let d ← liftG reg; let n ← liftG reg
+          emit cls fun i => add w d n (if sh == .S12 then .hi12 (e i) else .lo12 (e i)) sh
+  -- The local-exec addends, of both signs, by hand.
+  for a in [16, -8, 4096, 0xfff, -0x1000] do
+    let d ← liftG reg; let n ← liftG reg
+    let e := ConstExpr.sym .tprel "ext"
+    let withA := if a < 0 then ConstExpr.sub e (ci (-a)) else .add e (ci a)
+    emit cls (fun _ => add .W64 d n (.lo12 withA) .S0)
+      (some (withAddend (add .W64 d n (.lo12 e) .S0) ":tprel_lo12_nc:ext" a))
+    emit cls (fun _ => add .W64 d n (.hi12 withA) .S12)
+      (some (withAddend (add .W64 d n (.hi12 e) .S12) ":tprel_hi12:ext" a))
+  -- Misplaced: the shifts.
+  emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .tprel .ext i)) .S12
+  emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) .S12
+  emit cls fun i => add .W64 1 2 (.hi12 (tlsSym .tprel .ext i)) .S0
+  -- In the other instructions: every single load and store but the 64-bit `ldr`, `adds`, `sub`,
+  -- `subs`, writeback, a pair, an unscaled access, the other operator, the other modifier.
+  for (_, _, mk) in singles.drop 1 do
+    emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩
+    emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .tlsdesc .ext i), none⟩⟩
+  for k in [1, 2, 3] do
+    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.lo12 (tlsSym .tprel .ext i), .S0⟩)
+    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.hi12 (tlsSym .tprel .ext i), .S12⟩)
+    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.lo12 (tlsSym .tlsdesc .ext i), .S0⟩)
+  emit cls fun i => ldr 1 2 (.lo12 (tlsSym .gottprel .ext i)) (some .Pre)
+  emit cls fun i => ldr 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) (some .Post)
+  emit cls fun i => ⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩⟩
+  emit cls fun i => ⟨.W64, .LDUR .X0 ⟨.X1, .lo12 (tlsSym .tlsdesc .ext i)⟩⟩
+  emit cls fun i => ldr 0 1 (.lo12 (tlsSym .tprel .ext i))
+  emit cls fun i => ldr 0 1 (.hi12 (tlsSym .tprel .ext i))
+  emit cls fun i => ldr 0 1 (.pg_hi21 (tlsSym .gottprel .ext i))
+  emit cls fun i => ⟨.W64, .ADRP .X0 (.pg_hi21 (tlsSym .tprel .ext i))⟩
+  emit cls fun i => ⟨.W64, .ADRP .X0 (.lo12 (tlsSym .gottprel .ext i))⟩
+  emit cls fun i => ⟨.W64, .ADRP .X0 (.hi12 (tlsSym .tprel .ext i))⟩
+  emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .gottprel .ext i)) .S0
+  emit cls fun i => add .W64 1 2 (.hi12 (tlsSym .tlsdesc .ext i)) .S12
+  emit cls fun i => add .W64 1 2 (.hi12 (lbl .ext i)) .S12
+  emit cls fun i => ⟨.W64, .MOVZ .X0 (tlsSym .tprel .ext i) .LSL0⟩
+  -- The GOT-indirect and descriptor forms with an addend, by hand.
+  let adrpG := (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "ext"))⟩ : Instr)
+  let adrpD := (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "ext"))⟩ : Instr)
+  let addD := add .W64 0 0 (.lo12 (.sym .tlsdesc "ext")) .S0
+  for (bare, mk, op) in [
+      (adrpG, fun e => (⟨.W64, .ADRP .X0 (.pg_hi21 e)⟩ : Instr), ":gottprel:ext"),
+      (ldr 0 0 (.lo12 (.sym .gottprel "ext")), fun e => ldr 0 0 (.lo12 e), ":gottprel_lo12:ext"),
+      (adrpD, fun e => ⟨.W64, .ADRP .X0 (.pg_hi21 e)⟩, ":tlsdesc:ext"),
+      (ldr 1 0 (.lo12 (.sym .tlsdesc "ext")), fun e => ldr 1 0 (.lo12 e), ":tlsdesc_lo12:ext"),
+      (addD, fun e => add .W64 0 0 (.lo12 e) .S0, ":tlsdesc_lo12:ext")] do
+    let m : SymModifier := if (op.splitOn "gottprel").length > 1 then .gottprel else .tlsdesc
+    emit cls (fun _ => mk (.add (.sym m "ext") (ci 8))) (some (withAddend bare op 8))
+
+/-- Forms outside the encoder (the checker says `unsupported`), most of which GNU `as`
+accepts. -/
 def genUnsupported : Gen Unit := do
-  let cls := "outside milestones 15 and 16"
+  let cls := "unsupported (literal loads, expressions)"
   emit' cls ⟨.W64, .LDR .X0 (.lit (.addr ⟨"ext"⟩))⟩
   emit' cls ⟨.W32, .LDR .W0 (.lit (.addr ⟨"ext"⟩))⟩
   emit' cls ⟨.W64, .LDR .X0 (.lit (.pool ⟨ci 5⟩))⟩
   emit' cls ⟨.W64, .LDRSW .X0 (.lit (.addr ⟨"ext"⟩))⟩
-  emit' cls ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "ext"))⟩
-  emit' cls ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "ext"), none⟩⟩)⟩
-  emit' cls ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "ext"))⟩
-  emit' cls ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "ext"), .S0⟩)⟩
-  emit' cls ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "ext"), .S12⟩)⟩
-  emit' cls ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "ext"), .S0⟩)⟩
-  emit' cls ⟨.W64, .BLR_tlsdesc "ext" .X1⟩
   emit' cls ⟨.W64, .B (.add (ci 4) (ci 4))⟩
   emit' cls ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.label "ext", .S0⟩)⟩
 
@@ -781,7 +867,7 @@ def samples (m : Mode) (seed : Nat) : Array Sample :=
   let gen : Gen Unit := do
     genAddSubImm m; genAddSubExt m; genAddSubShift m; genCarry m; genLogicalImm m
     genLogicalShift m; genMoveWide m; genBitfield m; genExtract m; genDataProc m; genCond m
-    genLoadStore m; genBranches m; genGot m; genUnsupported
+    genLoadStore m; genBranches m; genGot m; genTls m; genUnsupported
   ((gen.run #[]).run (UInt64.ofNat seed)).1.2
 
 /-- The feature-gated samples: `as` needs `.arch_extension pauth` for them. -/
@@ -806,6 +892,16 @@ def insts (m : Mode) (seed : Nat) : Array Inst :=
     { k, cls := s.cls, instr := i, text, check := checkInstr allFeatures i }
 
 def Inst.accepted (i : Inst) : Bool := i.check matches .ok _
+
+/-- Whether an accepted instance goes to `ld`'s link: it has a fixup against an external
+symbol, and no TLS one (`ld` links those against a TLS definition, with the link model of step
+20.8: until then the TLS forms are checked against `as`'s relocations and resolved against
+supplied tables, `compare`, but not linked). -/
+def Inst.linked (i : Inst) : Bool :=
+  match i.check with
+  | .ok f => f.fixups.any (fun x => x.symbol = "ext" || x.symbol = "ext2") &&
+    f.fixups.all (!·.kind.targetClass.tls)
+  | .error _ => false
 
 /-! ## Documented refusals -/
 
@@ -854,13 +950,86 @@ def gotForm : Instr → Bool
   | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. })⟩ => true
   | _ => false
 
-/-- Why a modifier other than the two GOT forms is refused. -/
-def modifierWhy (e : ConstExpr) : String :=
-  if hasTls e then tlsWhy else gotWhy
+/-- A modifier's operand `:m:l + a`: the modifier, the label and the constant added to it
+(`sym m l` with integers added or subtracted), independently of the encoder. -/
+def modOperand : ConstExpr → Option (SymModifier × Kraken.Label × Int)
+  | .sym m l => some (m, l, 0)
+  | .add a (.int64 k) => (modOperand a).map fun (m, l, c) => (m, l, c + k.toInt)
+  | .sub a (.int64 k) => (modOperand a).map fun (m, l, c) => (m, l, c - k.toInt)
+  | _ => none
+
+/-- The TLS forms of milestone 20, from AAELF64's TLS relocation table: an `adrp` of a
+GOT-indirect or descriptor page and a 64-bit `ldr` of its low 12 bits (`TLSIE_ADR_GOTTPREL_PAGE21`
+and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21` and `_LD64_LO12`), of a bare symbol (`GTPREL`
+and `GTLSDESC` take no addend); an `add` of `:tprel_hi12:` with `lsl #12` and of
+`:tprel_lo12_nc:` without (`TLSLE_ADD_TPREL_HI12` and `_LO12_NC`, `TPREL(S + A)`), and of a
+bare `:tlsdesc_lo12:` (`TLSDESC_ADD_LO12`); and the `.tlsdesccall` marker (`TLSDESC_CALL`),
+independently of the checker. -/
+def tlsForm : Instr → Bool
+  | ⟨.W64, .ADRP _ (.pg_hi21 (.sym .gottprel _))⟩ | ⟨.W64, .ADRP _ (.pg_hi21 (.sym .tlsdesc _))⟩ =>
+    true
+  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .lo12 (.sym .gottprel _), index := none }, .. })⟩ =>
+    true
+  | ⟨.W64, .LDR _ (.addr { off := .imm { imm := .lo12 (.sym .tlsdesc _), index := none }, .. })⟩ =>
+    true
+  | ⟨_, .ADD_e _ _ (.imm ⟨.hi12 e, .S12⟩)⟩ => (modOperand e matches some (.tprel, _, _))
+  | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 e, .S0⟩)⟩ =>
+    (modOperand e matches some (.tprel, _, _)) || (e matches .sym .tlsdesc _)
+  | ⟨_, .BLR_tlsdesc ..⟩ => true
+  | _ => false
+
+/-- The operator around a modifier (`pg_hi21`, `lo12` or `hi12`) and its operand. -/
+def modifierAt : ConstExpr → Option (String × SymModifier × Kraken.Label × Int)
+  | .pg_hi21 o => (modOperand o).map ("pg_hi21", ·)
+  | .lo12 o => (modOperand o).map ("lo12", ·)
+  | .hi12 o => (modOperand o).map ("hi12", ·)
+  | _ => none
+
+/-- Whether `i` is an `add` (not `adds` or `sub`) of an immediate with shift `sh`. -/
+def isAddImm (i : Instr) (sh : ImmShift) : Bool :=
+  match i with
+  | ⟨_, .ADD_e _ _ (.imm ⟨_, s⟩)⟩ => s == sh
+  | _ => false
+
+/-- Whether `i` is a 64-bit `ldr` with an unsigned offset. -/
+def isLdr64 : Instr → Bool
+  | ⟨.W64, .LDR _ (.addr { off := .imm { index := none, .. }, .. })⟩ => true
+  | _ => false
+
+/-- Whether `i` is a single load or store (or `prfm`) with an unsigned offset. -/
+def isUnsignedAccess (i : Instr) : Bool :=
+  match singleAccess i with
+  | some (_, { off := .imm { index := none, .. }, .. }) => true
+  | _ => false
+
+/-- Why a modifier outside the GOT and TLS forms (`gotForm`, `tlsForm`) is refused. -/
+def modifierWhy (i : Instr) (e : ConstExpr) : String :=
+  if !hasTls e then gotWhy else
+  match modifierAt e with
+  | none => tlsOther
+  | some (op, m, _, a) =>
+    let indirect := m == .gottprel || m == .tlsdesc
+    if op == "lo12" && isAddImm i .S12 && (m == .tprel || (m == .tlsdesc && a == 0)) then tlsShift
+    else if op == "hi12" && isAddImm i .S0 && m == .tprel then tlsNoShift
+    else if indirect && a ≠ 0 && ((op == "pg_hi21" && i matches ⟨.W64, .ADRP ..⟩) ||
+        (op == "lo12" && isLdr64 i) || (op == "lo12" && m == .tlsdesc && isAddImm i .S0)) then
+      tlsAddend
+    else if indirect && a == 0 && op == "lo12" && isUnsignedAccess i && !isLdr64 i then tlsNarrow
+    else if m == .tprel && a == 0 && op == "lo12" && isLdr64 i then tlsLdst
+    else tlsOther
 where
-  tlsWhy := "a TLS relocation modifier (milestone 20)"
   gotWhy := "the GOT modifier outside adrp and a 64-bit ldr (as assembles :got_lo12: in any \
     load or store with LD64_GOT_LO12_NC, scaled by 8)"
+  tlsShift := "a TLS :lo12: with lsl #12: as keeps the shift, the relocation's low 12 bits in \
+    the shifted field"
+  tlsNoShift := "a :tprel_hi12: without lsl #12: as adds the shift"
+  tlsAddend := "a GOT-indirect or descriptor TLS modifier with an addend: as writes it, but \
+    GTPREL and GTLSDESC take none"
+  tlsNarrow := "a GOT-indirect or descriptor TLS :lo12: outside a 64-bit ldr (as assembles it \
+    in any load or store with the 64-bit relocation, scaled by 8)"
+  tlsLdst := "a TP-relative :lo12: in a load (as assembles TLSLE_LDST64_TPREL_LO12_NC, outside \
+    the encoder's kinds)"
+  tlsOther := "a TLS modifier outside its relocations' forms"
 
 /-- An add/sub (immediate) instruction's immediate, and the mnemonics `as` makes of it with a
 negative immediate (the opposite operation) and with an unshifted one above 4095 (the same,
@@ -927,21 +1096,20 @@ where
   exprRule :=
     match i with
     | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
-      if hasSym t then some (modifierWhy t, ["add"])
+      if hasSym t then some (modifierWhy i (.lo12 t), ["add"])
       else some (":lo12: with lsl #12: as keeps the shift and puts ADD_ABS_LO12_NC's low 12 bits in the shifted field", ["add"])
     | ⟨_, .B t⟩ | ⟨_, .BL t⟩ =>
       if !(t matches .int64 _) && (litValue t).isSome then
         some ("an integer expression as a branch target: Kraken reads it as absolute, as as relative", [mnemonicOf i])
       else none
     | _ =>
-      if gotForm i then none else
+      if gotForm i || tlsForm i then none else
       match (AArch64Asm.AArch64.instrConsts i).find? (hasSym ·.2) with
-      | some (_, e) => some (modifierWhy e, [mnemonicOf i])
+      | some (_, e) => some (modifierWhy i e, [mnemonicOf i])
       | none => none
   otherRule :=
     match i with
     | ⟨_, .LDR _ (.lit _)⟩ | ⟨_, .LDRSW _ (.lit _)⟩ => some ("a literal load (decision D6)", ["ldr", "ldrsw"])
-    | ⟨_, .BLR_tlsdesc ..⟩ => some ("TLS descriptors (milestone 20)", ["blr"])
     | _ => none
 
 /-- Why the checker refuses a form GNU `as` accepts, and the mnemonics `objdump` must show for
@@ -950,18 +1118,22 @@ not consulted, so a checker that wrongly refuses a good form is a gap). -/
 def expectedRefusal (i : Instr) (_e : InstrCheckError) : Option (String × List String) :=
   documented i
 
-/-- The relocation GNU `as` emits for a modifier, by where it is (`adrp`'s page, a `:lo12:`, an
-`add`'s `:…_hi12:`). -/
-def modifierReloc : ConstExpr → Option (String × Kraken.Label)
-  | .pg_hi21 (.sym .got l) => some ("R_AARCH64_ADR_GOT_PAGE", l)
-  | .lo12 (.sym .got l) => some ("R_AARCH64_LD64_GOT_LO12_NC", l)
-  | .pg_hi21 (.sym .gottprel l) => some ("R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21", l)
-  | .lo12 (.sym .gottprel l) => some ("R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC", l)
-  | .pg_hi21 (.sym .tlsdesc l) => some ("R_AARCH64_TLSDESC_ADR_PAGE21", l)
-  | .lo12 (.sym .tlsdesc l) => some ("R_AARCH64_TLSDESC_ADD_LO12", l)
-  | .hi12 (.sym .tprel l) => some ("R_AARCH64_TLSLE_ADD_TPREL_HI12", l)
-  | .lo12 (.sym .tprel l) => some ("R_AARCH64_TLSLE_ADD_TPREL_LO12_NC", l)
-  | _ => none
+/-- The relocation GNU `as` emits for a modifier, by where it is (`adrp`'s page, a `:lo12:` in
+a load or store or elsewhere, an `add`'s `:…_hi12:`), with its symbol and addend. -/
+def modifierReloc (inLoad : Bool) (e : ConstExpr) : Option (String × Kraken.Label × Int) := do
+  let (op, m, l, a) ← modifierAt e
+  let ty ← match op, m with
+    | "pg_hi21", .got => some "R_AARCH64_ADR_GOT_PAGE"
+    | "lo12", .got => some "R_AARCH64_LD64_GOT_LO12_NC"
+    | "pg_hi21", .gottprel => some "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21"
+    | "lo12", .gottprel => some "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"
+    | "pg_hi21", .tlsdesc => some "R_AARCH64_TLSDESC_ADR_PAGE21"
+    | "lo12", .tlsdesc => some (if inLoad then "R_AARCH64_TLSDESC_LD64_LO12" else "R_AARCH64_TLSDESC_ADD_LO12")
+    | "hi12", .tprel => some "R_AARCH64_TLSLE_ADD_TPREL_HI12"
+    | "lo12", .tprel =>
+      some (if inLoad then "R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC" else "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC")
+    | _, _ => none
+  return (ty, l, a)
 
 /-- `objdump`'s relocation column, at the end of the line (`$`): the type, then the target
 (`sym`, `sym+0x…`, `sym-0x…`). In `refused-ok.s` the `i_k` labels are undefined symbols. -/
@@ -971,22 +1143,30 @@ def relocText (ty : String) (l : Kraken.Label) (a : Int) : String :=
   s!"{ty}\t{t}$"
 
 /-- What `objdump` must also show (in its line with `$` appended) for a documented refusal:
-`:lo12:` with `lsl #12` keeps the shift, with `ADD_ABS_LO12_NC` filling the (shifted)
-immediate field; a modifier, TLS descriptor call or literal load, its relocation, with the
-symbol and addend. -/
+`:lo12:` with `lsl #12` keeps the shift, with `ADD_ABS_LO12_NC` (or the TLS modifier's
+relocation) filling the (shifted) immediate field, and `:tprel_hi12:` without it gets it; a
+modifier or literal load, its relocation, with the symbol and addend. -/
 def requiredText (i : Instr) : List String :=
   match i with
   | ⟨_, .ADD_e _ _ (.imm ⟨.lo12 t, .S12⟩)⟩ =>
-    if hasSym t then ["(a modifier with lsl #12)"] else
+    if hasTls t then
+      match modifierReloc false (.lo12 t) with
+      | some (ty, l, a) => ["lsl #12", relocText ty l a]
+      | none => ["(an unknown modifier's relocation)"]
+    else if hasSym t then ["(a modifier with lsl #12)"] else
     match lin t with
     | some (c, [(l, 1)]) => ["lsl #12", relocText "R_AARCH64_ADD_ABS_LO12_NC" l c]
     | _ => ["(an unexpected :lo12: target)"]
-  | ⟨_, .BLR_tlsdesc l _⟩ => [relocText "R_AARCH64_TLSDESC_CALL" l 0]
+  | ⟨_, .ADD_e _ _ (.imm ⟨.hi12 t, .S0⟩)⟩ =>
+    match modifierReloc false (.hi12 t) with
+    | some (ty, l, a) => ["lsl #12", relocText ty l a]
+    | none => ["(an unknown modifier's relocation)"]
   | ⟨_, .LDR _ (.lit (.addr { label }))⟩ | ⟨_, .LDRSW _ (.lit (.addr { label }))⟩ =>
     [relocText "R_AARCH64_LD_PREL_LO19" label 0]
   | _ =>
     let cs := AArch64Asm.AArch64.instrConsts i
-    let r := cs.filterMap fun c => (modifierReloc c.2).map fun (ty, l) => relocText ty l 0
+    let r := cs.filterMap fun c =>
+      (modifierReloc (singleAccess i).isSome c.2).map fun (ty, l, a) => relocText ty l a
     -- A modifier this table does not know can't be matched.
     if r.isEmpty && cs.any (hasSym ·.2) then ["(an unknown modifier's relocation)"] else r
 
@@ -998,14 +1178,15 @@ def gotMisuseAssembles (i : Instr) : Bool :=
     | some (_, { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. }) => true
     | _ => false
 
-/-- The documented refusals GNU `as` must accept (every version so far): the forms outside
-milestones 15 and 16 that are supported by `as`, and the misplaced GOT modifiers it accepts
-(`gotMisuseAssembles`), so that a broken fixture or printing (`:gto:`) is not taken for an
-expected rejection. (`as` rejects the other misplaced GOT modifiers, in `add`, with writeback,
-in pairs, with an addend: those may go either way.) -/
+/-- The documented refusals GNU `as` must accept (2.46): the literal loads, the misplaced GOT
+modifiers it accepts (`gotMisuseAssembles`), and the misplaced TLS modifiers `modifierWhy`
+names, so that a broken fixture or printing (`:gto:`) is not taken for an expected rejection.
+(`as` rejects the other misplaced GOT modifiers, in `add`, with writeback, in pairs, with an
+addend, and the TLS ones `modifierWhy.tlsOther` names: those may go either way.) -/
 def mustAssemble (i : Instr) (why : String) : Bool :=
-  why == modifierWhy.tlsWhy || why == "a literal load (decision D6)" ||
-    why == "TLS descriptors (milestone 20)" || (why == modifierWhy.gotWhy && gotMisuseAssembles i)
+  why == "a literal load (decision D6)" || (why == modifierWhy.gotWhy && gotMisuseAssembles i) ||
+    [modifierWhy.tlsShift, modifierWhy.tlsNoShift, modifierWhy.tlsAddend, modifierWhy.tlsNarrow,
+      modifierWhy.tlsLdst].contains why
 
 /-! ## Far symbols
 
@@ -1111,9 +1292,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "refused.s") r
   -- The instances with a fixup against an external symbol, linked by GNU `ld` with the two
   -- symbols defined (global, so `as` leaves the relocations to `ld`) in their middle.
-  let ext := is.filter fun i => match i.check with
-    | .ok f => f.fixups.any fun x => x.symbol = "ext" || x.symbol = "ext2"
-    | .error _ => false
+  let ext := is.filter (·.linked)
   let half := ext.size / 2
   let mut l := header ++ ".globl ext\n.globl ext2\nl_start:\n"
   -- The far samples, first; `ld`'s arguments define their symbols.
@@ -1225,7 +1404,9 @@ def parseRelocs (s : String) : Array Reloc × Nat × Array String := Id.run do
 
 def allKinds : List RelocKind := [.call26, .jump26, .condbr19, .tstbr14, .adrPrelLo21,
   .adrPrelPgHi21, .addAbsLo12Nc, .ldst8AbsLo12Nc, .ldst16AbsLo12Nc, .ldst32AbsLo12Nc,
-  .ldst64AbsLo12Nc, .abs64, .abs32, .prel32, .prel64, .adrGotPage, .ld64GotLo12Nc]
+  .ldst64AbsLo12Nc, .abs64, .abs32, .prel32, .prel64, .adrGotPage, .ld64GotLo12Nc,
+  .tlsleAddTprelHi12, .tlsleAddTprelLo12Nc, .tlsieAdrGottprelPage21, .tlsieLd64GottprelLo12Nc,
+  .tlsdescAdrPage21, .tlsdescLd64Lo12, .tlsdescAddLo12, .tlsdescCall]
 
 def kindOfElf (s : String) : Option RelocKind := allKinds.find? (·.elfName == s)
 
@@ -1244,26 +1425,49 @@ def hexWord (bs : List UInt8) : String := s!"0x{hex8 (readLe bs)}"
 /-! ## The decoder check (step 15.4)
 
 Every fully resolved word (ours, `as`'s with its relocations, and `ld`'s) must decode
-(`AArch64Asm.Decode.decodeBytes`) to `AArch64Asm.Decode.normalise L G pc` of the sample, its
-targets resolved with the labels at `L` and their GOT slots at `G`, at address `pc`. -/
+(`AArch64Asm.Decode.decodeBytes`) to `AArch64Asm.Decode.normalise S pc` of the sample, its
+targets resolved with the symbol map `S` (`withLink L G T I D`: the labels, their GOT slots,
+their thread-pointer offsets, those offsets' GOT slots and their TLS descriptors), at address
+`pc`. -/
 
-/-- Whether `bs`, at `pc` with the labels at `L` and their GOT slots at `G`, decodes to the
-sample's normal form. -/
-def decodesTo (L G : Kraken.Label → Option Int) (pc : Int) (i : Instr) (bs : List UInt8) : Bool :=
-  AArch64Asm.Decode.decodeBytes bs == some (AArch64Asm.Decode.normalise L G pc i)
+/-- Whether `bs`, at `pc` with the symbol map `S`, decodes to the sample's normal form. -/
+def decodesTo (S : AArch64Asm.Decode.SymMap) (pc : Int) (i : Instr) (bs : List UInt8) : Bool :=
+  AArch64Asm.Decode.decodeBytes bs == some (AArch64Asm.Decode.normalise S pc i)
 
 /-! ## Compare -/
 
-/-- A placement for the full resolution: the external symbols at `sym`, and some GOT slots at
-`got` (the others at `slotOf` of their symbol's address). -/
+/-- A placement for the full resolution: the external symbols at `sym`, and some entries of
+the other tables (`withLink`): GOT slots at `got`, thread-pointer offsets at `tprel`, their GOT
+slots at `gottprel` and TLS descriptors at `tlsdesc` (the others at `slotOf`, `tprelOf`,
+`gottprelOf` and `tlsdescOf` of their symbol's address). -/
 structure Placement where
   sym : Kraken.Label → Option Int
   got : Kraken.Label → Option Int := fun _ => none
+  tprel : Kraken.Label → Option Int := fun _ => none
+  gottprel : Kraken.Label → Option Int := fun _ => none
+  tlsdesc : Kraken.Label → Option Int := fun _ => none
   deriving Inhabited
 
 /-- The GOT slot of the symbol at `x`, unless a placement says otherwise: 8-aligned, in reach,
 apart from the symbol, and different for the words of a 128 KiB window. -/
 def slotOf (x : Int) : Int := 0x100000 + 8 * (x / 4 % 0x8000)
+
+/-- The thread-pointer offset, its GOT slot and the TLS descriptor of the symbol at `x`,
+unless a placement says otherwise: the offset in `TLSLE_ADD_TPREL_HI12`'s range, the slots
+8-aligned (a descriptor is two), in reach, apart from the symbol and the other tables, and
+different for the words of a 128 KiB window. -/
+def tprelOf (x : Int) : Int := 0x10 + 0x123 * (x / 4 % 0x8000)
+def gottprelOf (x : Int) : Int := 0x200000 + 8 * (x / 4 % 0x8000)
+def tlsdescOf (x : Int) : Int := 0x300000 + 16 * (x / 4 % 0x8000)
+
+/-- The symbol map of a placement, with the labels at `L`. -/
+def Placement.map (P : Placement) (L : Kraken.Label → Option Int) : AArch64Asm.Decode.SymMap :=
+  let L' : Kraken.Label → Option Int := fun s =>
+    if s = ".text" then some 0 else (L s).orElse fun _ => P.sym s
+  let or (t : Kraken.Label → Option Int) (f : Int → Int) : Kraken.Label → Option Int :=
+    fun s => (t s).orElse fun _ => (L' s).map f
+  withLink L' (or P.got slotOf) (or P.tprel tprelOf) (or P.gottprel gottprelOf)
+    (or P.tlsdesc tlsdescOf)
 
 /-- Where the external symbols are placed for the full resolution: far away (but in reach of
 `adrp`, `b`, `bl`, and aligned for every `:lo12:` access) and close to the instance (in reach of
@@ -1282,24 +1486,33 @@ def boundaryTargets (kind : RelocKind) (P : Int) : List Int :=
   | .condbr19 => (ends (2 ^ 20) 4 ++ [2, -2]).map (P + ·)
   | .tstbr14 => (ends (2 ^ 15) 4 ++ [2, -2]).map (P + ·)
   | .adrPrelLo21 => (ends (2 ^ 20) 1).map (P + ·)
-  | .adrPrelPgHi21 | .adrGotPage => (ends (2 ^ 20) 1).map (page P + 4096 * · + 0x123)
-  | .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc | .ld64GotLo12Nc =>
-    [0x80001, 0x80002, 0x80004]
+  | .adrPrelPgHi21 | .adrGotPage | .tlsieAdrGottprelPage21 | .tlsdescAdrPage21 =>
+    (ends (2 ^ 20) 1).map (page P + 4096 * · + 0x123)
+  | .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc | .ld64GotLo12Nc
+  | .tlsieLd64GottprelLo12Nc | .tlsdescLd64Lo12 => [0x80001, 0x80002, 0x80004]
+  -- `TPREL_HI12`: `[0, 2^24)`, both ends and one past each; the place doesn't matter.
+  | .tlsleAddTprelHi12 => [0, 2 ^ 24 - 1, 2 ^ 24, -1]
   | _ => []
 
 /-- The placements of `f`'s external symbols at its fields' ends (`boundaryTargets`), the other
-external symbol far; for a GOT kind, of the symbol's GOT slot. -/
+external symbol far; for a GOT or TLS kind, of the symbol's entry in its table. -/
 def boundaryPlacements (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment RelocKind) :
     List Placement :=
   let far := (placements pc).head!
   f.fixups.flatMap fun x =>
     if (L x.symbol).isSome then [] else
     (boundaryTargets x.kind (pc + x.offset)).map fun t =>
-      if x.kind.viaGot then { far with got := fun s => if s = x.symbol then some (t - x.addend) else none }
-      else { sym := fun s => if s = x.symbol then some (t - x.addend) else far.sym s }
+      let at_ : Kraken.Label → Option Int := fun s => if s = x.symbol then some (t - x.addend) else none
+      match x.kind.targetClass with
+      | .plain => { sym := fun s => (at_ s).orElse fun _ => far.sym s }
+      | .got => { far with got := at_ }
+      | .tprel => { far with tprel := at_ }
+      | .gottprel => { far with gottprel := at_ }
+      | .tlsdesc => { far with tlsdesc := at_ }
 
-/-- Whether a fixup can resolve with the symbol at `S`, the fixup at `P`: the field ranges and
-alignments of AAELF64's relocation table, independently of `RelocKind.apply`. -/
+/-- Whether a fixup can resolve with the symbol (or its table entry) at `S`, the fixup at `P`:
+the field ranges and alignments of AAELF64's relocation tables, independently of
+`RelocKind.apply`. -/
 def expectResolves (kind : RelocKind) (S A P : Int) : Bool :=
   let x := S + A
   let d := x - P
@@ -1309,11 +1522,13 @@ def expectResolves (kind : RelocKind) (S A P : Int) : Bool :=
   | .condbr19 => d % 4 = 0 && -2 ^ 20 ≤ d && d < 2 ^ 20
   | .tstbr14 => d % 4 = 0 && -2 ^ 15 ≤ d && d < 2 ^ 15
   | .adrPrelLo21 => -2 ^ 20 ≤ d && d < 2 ^ 20
-  | .adrPrelPgHi21 | .adrGotPage => let pd := page x - page P; -2 ^ 20 ≤ pd && pd < 2 ^ 20
-  | .addAbsLo12Nc | .ldst8AbsLo12Nc => true
+  | .adrPrelPgHi21 | .adrGotPage | .tlsieAdrGottprelPage21 | .tlsdescAdrPage21 =>
+    let pd := page x - page P; -2 ^ 20 ≤ pd && pd < 2 ^ 20
+  | .addAbsLo12Nc | .ldst8AbsLo12Nc | .tlsleAddTprelLo12Nc | .tlsdescAddLo12 => true
   | .ldst16AbsLo12Nc => x % 2 = 0
   | .ldst32AbsLo12Nc => x % 4 = 0
-  | .ldst64AbsLo12Nc | .ld64GotLo12Nc => x % 8 = 0
+  | .ldst64AbsLo12Nc | .ld64GotLo12Nc | .tlsieLd64GottprelLo12Nc | .tlsdescLd64Lo12 => x % 8 = 0
+  | .tlsleAddTprelHi12 => 0 ≤ x && x < 2 ^ 24
   | _ => true
 
 def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
@@ -1380,10 +1595,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if asFix.length ≠ asRel.length then
         failures := failures.push (fail s!"unknown relocation types: {repr asRel}")
       for P in placements pc ++ boundaryPlacements L pc f do
-        let L' : Kraken.Label → Option Int := fun s =>
-          if s = ".text" then some 0 else (L s).orElse fun _ => P.sym s
-        let G' : Kraken.Label → Option Int := fun s => (P.got s).orElse fun _ => (L' s).map slotOf
-        let S' := withGot L' G'
+        let S' := P.map L
         let expect := f.fixups.all fun x =>
           match S' x.kind x.symbol with
           | some S => expectResolves x.kind S x.addend (pc + x.offset)
@@ -1396,8 +1608,8 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           if o != t then
             failures := failures.push (fail s!"resolved words differ: ours {hexWord o}, as {hexWord t}")
           for (who, w) in [("our", o), ("as's", t)] do
-            if decodesTo L' G' pc i.instr w then decoded := decoded + 1
-            else failures := failures.push (fail s!"{who} resolved word {hexWord w} decodes to {repr (AArch64Asm.Decode.decodeBytes w)}, not normalise {repr (AArch64Asm.Decode.normalise L' G' pc i.instr)}")
+            if decodesTo S' pc i.instr w then decoded := decoded + 1
+            else failures := failures.push (fail s!"{who} resolved word {hexWord w} decodes to {repr (AArch64Asm.Decode.decodeBytes w)}, not normalise {repr (AArch64Asm.Decode.normalise S' pc i.instr)}")
         | .error e, .error _ =>
           if expect then failures := failures.push (fail s!"resolves neither way where the fields hold the fixups: {e}")
           else
@@ -1408,7 +1620,7 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
                   let d := S + x.addend - (pc + x.offset)
                   let why := if asResolves x.kind && x.kind != .adrPrelLo21 && d % 4 ≠ 0 then "misaligned"
                     else if x.kind matches .ldst16AbsLo12Nc | .ldst32AbsLo12Nc | .ldst64AbsLo12Nc
-                      | .ld64GotLo12Nc then "misaligned"
+                      | .ld64GotLo12Nc | .tlsieLd64GottprelLo12Nc | .tlsdescLd64Lo12 then "misaligned"
                     else "out of range"
                   refusedAt := refusedAt.insert s!"{x.kind.elfName} {why}"
         | .ok _, .error e => failures := failures.push (fail s!"as's relocations don't resolve where ours do: {e}")
@@ -1424,7 +1636,10 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     ["R_AARCH64_ADR_PREL_LO21 out of range", "R_AARCH64_ADR_PREL_PG_HI21 out of range",
      "R_AARCH64_LDST16_ABS_LO12_NC misaligned", "R_AARCH64_LDST32_ABS_LO12_NC misaligned",
      "R_AARCH64_LDST64_ABS_LO12_NC misaligned", "R_AARCH64_ADR_GOT_PAGE out of range",
-     "R_AARCH64_LD64_GOT_LO12_NC misaligned"]
+     "R_AARCH64_LD64_GOT_LO12_NC misaligned", "R_AARCH64_TLSLE_ADD_TPREL_HI12 out of range",
+     "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 out of range",
+     "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC misaligned", "R_AARCH64_TLSDESC_ADR_PAGE21 out of range",
+     "R_AARCH64_TLSDESC_LD64_LO12 misaligned"]
   for w in wanted do
     unless refusedAt.contains w do failures := failures.push s!"no placement exercises {w}"
   IO.FS.writeFile (dir / "ours.s") (ours ++ s!"i_{all.size}:\ni_end:\n")
@@ -1435,8 +1650,8 @@ def compare (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
 
 /-! ## Link
 
-`link.s` (the instances with a fixup against `ext` or `ext2`, the far samples and the far GOT
-samples) assembled and linked by GNU `ld` (`link.bin`, the linked `.text`; `link-syms.txt`,
+`link.s` (the instances with a fixup against `ext` or `ext2` and no TLS fixup, the far samples
+and the far GOT samples) assembled and linked by GNU `ld` (`link.bin`, the linked `.text`; `link-syms.txt`,
 `nm`; `link-sections.txt`, `readelf -SW`; `link-got.bin`, the linked `.got`; `link.SECTION.bin`,
 the far GOT samples' sections): each word must equal our fragment resolved at the linked
 addresses, a GOT kind's at the address of the `.got` slot that `ld` filled with the symbol's
@@ -1484,13 +1699,13 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let mut kinds : Std.HashSet String := {}
   for i in insts m seed do
     let .ok f := i.check | continue
-    unless f.fixups.any (fun x => x.symbol = "ext" || x.symbol = "ext2") do continue
+    unless i.linked do continue
     n := n + 1
     for x in f.fixups do kinds := kinds.insert x.kind.elfName
     let fail (msg : String) := s!"[i_{i.k}] {i.text} ({i.cls}): {msg}"
     let some pc := syms.get? s!"i_{i.k}" | failures := failures.push (fail "no label"); continue
     for x in f.fixups do
-      if x.kind.viaGot then
+      if x.kind.targetClass == .got then
         if (G x.symbol).isNone then failures := failures.push (fail s!"no single .got slot holds the address of {x.symbol}")
         else gotSlots := gotSlots + 1
     let ldBytes := (text.extract (pc - base) (pc - base + 4)).data.toList
@@ -1499,7 +1714,7 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     | .ok o =>
       if o != ldBytes then
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
-      else if !decodesTo L G pc i.instr ldBytes then
+      else if !decodesTo S pc i.instr ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
   -- The far samples, each where `gen` put it, its symbol where `ld --defsym` did.
   let mut reached : Std.HashSet (String × Int) := {}
@@ -1526,7 +1741,7 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     | .ok o =>
       if o != ldBytes then
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
-      else if !decodesTo L G pc i ldBytes then
+      else if !decodesTo S pc i ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
   -- The far GOT samples, each where `gen` put it, its slot where `ld` did.
   for j in List.range farGotSamples.length do
@@ -1557,7 +1772,7 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     | .ok o =>
       if o != ldBytes then
         failures := failures.push (fail s!"linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
-      else if !decodesTo L G pc i ldBytes then
+      else if !decodesTo S pc i ldBytes then
         failures := failures.push (fail s!"ld's word {hexWord ldBytes} does not decode to normalise")
   -- Every PC-relative kind at both ends of its reach (for `adrp`, in pages).
   let ends (k : String) (lim step : Int) : List (String × Int) := [(k, lim - step), (k, -lim)]
@@ -1706,22 +1921,31 @@ def issueText : VerifiedAsm.FormIssue → String
   | .arch w => w
   | e => reprStr e
 
+/-- Whether an issue is the printer's rules' refusal of the TLS forms, which stands until the
+TLS checker rules (milestone 20, step 20.9). -/
+def tlsIssue (x : VerifiedAsm.FormIssue) : Bool :=
+  let t := issueText x
+  (t.splitOn "milestone 20").length > 1 && ((t.splitOn "TLS").length > 1 || (t.splitOn ":hi12:").length > 1)
+
 def issues (m : Mode) (seed : Nat) : IO UInt32 := do
   let mut byIssue : Std.HashMap String (Nat × String) := {}
   let mut clean := 0
+  let mut tls := 0
   let mut failures : Array String := #[]
   let all := insts m seed
   for i in all do
     let iss := AArch64Asm.AArch64.instrIssues i.instr
     if !i.accepted then continue
     if iss.isEmpty then clean := clean + 1; continue
+    -- The TLS forms encode as GNU `as` does, and the printer's rules refuse them until step 20.9.
+    if tlsForm i.instr && iss.all tlsIssue then tls := tls + 1; continue
     failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): encodes as GNU as does, but instrIssues gives {iss.map issueText}"
     for x in iss do
       let t := issueText x
       let (n, ex) := byIssue.getD t (0, i.text)
       byIssue := byIssue.insert t (n + 1, ex)
   let acc := (all.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully; refused by the printer's rules:"
+  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully, {tls} TLS forms refused until step 20.9; refused by the printer's rules:"
   for (t, n, ex) in byIssue.toList.mergeSort (fun a b => a.1 ≤ b.1) do
     IO.println s!"  {n}: {t} (e.g. {ex})"
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"

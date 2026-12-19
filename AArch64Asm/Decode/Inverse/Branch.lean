@@ -12,8 +12,8 @@ public import AArch64Asm.Decode.Inverse.Resolve
 The inverse for the branch, system and exception classes (milestone 19, step 19.21): for each
 `encodeOp` arm below,
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-     decodeBytes bs = some (normalise L G pc i)`.
+  `encode i = .ok f → f.resolveWith S pc = .ok bs →
+     decodeBytes bs = some (normalise S pc i)`.
 
 `inverse` covers them all, under `Covers i` (one constructor per `Operation` constructor of the
 class), so that the dispatch over `encodeOp` (step 19.22) can call it on each arm.
@@ -29,7 +29,9 @@ class), so that the dispatch over `encodeOp` (step 19.22) can call it on each ar
   `decodeNat_system` and `system_br`, …; `udf` through `decodeNat_udf`.
 * **The fixed words** (`retaa`, `retab`, `nop`, `bti`, `paciasp`, …) decode by `decide`
   (`inverse_word`, one lemma per constructor: `inverse_reta`, `inverse_nop`, …).
-* **`blr` marked `.tlsdesccall`** is refused by the encoder: its statement holds vacuously.
+* **`blr` marked `.tlsdesccall s`** is the `blr` word with a `TLSDESC_CALL` marker, which
+  resolves only if `S` gives `s` a descriptor, and leaves the word unchanged
+  (`RelocKind.apply_tlsdescCall`): it decodes to `blr`, its normal form.
 -/
 
 @[expose] public section
@@ -40,19 +42,19 @@ open Kraken.AArch64
 open AArch64Asm.Encode
 open AArch64Asm.Decode
 open VerifiedAsm
-open VerifiedAsm.Encode (Fragment withGot)
+open VerifiedAsm.Encode (Fragment)
 
 section arms
 
-variable {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int}
+variable {f : Fragment RelocKind} {S : SymMap} {pc : Int}
   {bs : List UInt8}
 
 /-! ## Branches (immediate) -/
 
 /-- `b` (`JUMP26`). -/
 theorem inverse_b {t : ConstExpr} (h : encode ⟨.W64, .B t⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .B t⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .B t⟩) := by
   rw [normalise_of_ok h hr]
   replace h : branchRel "b" 0x14000000 .jump26 0 26 t = .ok f := h
   obtain ⟨q, hq, rfl, ht⟩ :=
@@ -63,8 +65,8 @@ theorem inverse_b {t : ConstExpr} (h : encode ⟨.W64, .B t⟩ = .ok f)
 
 /-- `bl` (`CALL26`). -/
 theorem inverse_bl {t : ConstExpr} (h : encode ⟨.W64, .BL t⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .BL t⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .BL t⟩) := by
   rw [normalise_of_ok h hr]
   replace h : branchRel "bl" 0x94000000 .call26 0 26 t = .ok f := h
   obtain ⟨q, hq, rfl, ht⟩ := branchRel_ok (.inl ⟨rfl, rfl, rfl⟩) (by decide) (by decide) h hr
@@ -74,8 +76,8 @@ theorem inverse_bl {t : ConstExpr} (h : encode ⟨.W64, .BL t⟩ = .ok f)
 
 /-- `b.cond` (`CONDBR19`). -/
 theorem inverse_bCond {c : CondCode} {t : ConstExpr} (h : encode ⟨.W64, .B_cond c t⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .B_cond c t⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .B_cond c t⟩) := by
   rw [normalise_of_ok h hr]
   replace h : branchRel "b.cond" (0x54000000 ||| condNum c) .condbr19 5 19 t = .ok f := h
   have := condNum_lt c
@@ -90,8 +92,8 @@ theorem inverse_bCond {c : CondCode} {t : ConstExpr} (h : encode ⟨.W64, .B_con
 `op` bit (bit 24) is 0 for `cbz` and 1 for `cbnz`. -/
 theorem inverse_cb {w : RegWidth} {r : RegOrZr w} {t : ConstExpr} {op : Operation w}
     (hop : op = .CBZ r t ∨ op = .CBNZ r t) (h : encode ⟨w, op⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, op⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, op⟩) := by
   rw [normalise_of_ok h hr]
   have := sf_lt w; have := zrNum_lt r
   rcases hop with rfl | rfl
@@ -116,8 +118,8 @@ theorem inverse_cb {w : RegWidth} {r : RegOrZr w} {t : ConstExpr} {op : Operatio
 (`normalise`'s W normal form), on the same register. -/
 theorem inverse_tb {w : RegWidth} {r : RegOrZr w} {bit : Nat} {t : ConstExpr} {op : Operation w}
     (hop : op = .TBZ r bit t ∨ op = .TBNZ r bit t) (h : encode ⟨w, op⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, op⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, op⟩) := by
   rw [normalise_of_ok h hr]
   obtain ⟨mn, o, ho, h⟩ : ∃ mn o, (o = 0 ∧ op = .TBZ r bit t ∨ o = 1 ∧ op = .TBNZ r bit t) ∧
       AArch64Asm.Encode.testBranch mn w o (zrNum r) bit t = .ok f := by
@@ -150,8 +152,8 @@ theorem inverse_tb {w : RegWidth} {r : RegOrZr w} {bit : Nat} {t : ConstExpr} {o
 
 /-- `br`. -/
 theorem inverse_br {r : RegOrZr .W64} (h : encode ⟨.W64, .BR r⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .BR r⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .BR r⟩) := by
   rw [normalise_of_ok h hr]
   replace h : Except.ok (word (0xD61F0000 ||| zrNum r <<< 5)) = .ok f := h
   cases h
@@ -165,8 +167,8 @@ theorem inverse_br {r : RegOrZr .W64} (h : encode ⟨.W64, .BR r⟩ = .ok f)
 
 /-- `blr`. -/
 theorem inverse_blr {r : RegOrZr .W64} (h : encode ⟨.W64, .BLR r⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .BLR r⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .BLR r⟩) := by
   rw [normalise_of_ok h hr]
   replace h : Except.ok (word (0xD63F0000 ||| zrNum r <<< 5)) = .ok f := h
   cases h
@@ -180,8 +182,8 @@ theorem inverse_blr {r : RegOrZr .W64} (h : encode ⟨.W64, .BLR r⟩ = .ok f)
 
 /-- `ret` (any register). -/
 theorem inverse_ret {r : RegOrZr .W64} (h : encode ⟨.W64, .RET r⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .RET r⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .RET r⟩) := by
   rw [normalise_of_ok h hr]
   replace h : Except.ok (word (0xD65F0000 ||| zrNum r <<< 5)) = .ok f := h
   cases h
@@ -193,52 +195,61 @@ theorem inverse_ret {r : RegOrZr .W64} (h : encode ⟨.W64, .RET r⟩ = .ok f)
   word_fields
   rw [zr_zrNum]
 
-/-- `blr` marked `.tlsdesccall`: the encoder refuses it (TLS descriptors, milestone 20), so the
-statement holds vacuously. -/
+/-- `blr` marked `.tlsdesccall s`: the `blr` word, which the `TLSDESC_CALL` marker leaves
+unchanged once `s`'s descriptor resolves, decodes to `blr`. -/
 theorem inverse_blrTlsdesc {s : Kraken.Label} {r : RegOrZr .W64}
-    (h : encode ⟨.W64, .BLR_tlsdesc s r⟩ = .ok f) (_hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .BLR_tlsdesc s r⟩) := by
-  replace h : Except.error (.unsupported "blr marked .tlsdesccall (TLS descriptors)") =
-    (Except.ok f : Except EncodeError (Fragment RelocKind)) := h
+    (h : encode ⟨.W64, .BLR_tlsdesc s r⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .BLR_tlsdesc s r⟩) := by
+  rw [normalise_of_ok h hr]
+  replace h : Except.ok (wordFix (0xD63F0000 ||| zrNum r <<< 5) .tlsdescCall s 0) = .ok f := h
   cases h
+  obtain ⟨x, -, -, -, hap⟩ := resolveWith_wordFix hr
+  rw [RelocKind.apply_tlsdescCall] at hap
+  cases hap
+  have := zrNum_lt r
+  rw [decodeBytes_le (by word_lt), decodeNat_system (by word_fields),
+    system_blr (by word_fields) (by word_fields)]
+  simp only [normaliseCore, normaliseBranch]
+  word_fields
+  rw [zr_zrNum]
 
 /-! ## Fixed words -/
 
 /-- `retaa` and `retab`. -/
 theorem inverse_reta {k : PACKey} (h : encode ⟨.W64, .RETA k⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .RETA k⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .RETA k⟩) := by
   cases k <;>
     exact inverse_word rfl (by decide) (by
       simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
 
 /-- `nop`, at either width (the normal form is 64-bit). -/
 theorem inverse_nop {w : RegWidth} (h : encode ⟨w, .NOP⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .NOP⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .NOP⟩) := by
   cases w <;>
     exact inverse_word rfl (by decide) (by simp only [normaliseCore, normaliseBranch]; decide) h hr
 
 /-- `bti c`, `bti j` and `bti jc`. -/
 theorem inverse_bti {b : BTITargets} (h : encode ⟨.W64, .BTI b⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .BTI b⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .BTI b⟩) := by
   cases b <;>
     exact inverse_word rfl (by decide) (by
       simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
 
 /-- `paciasp` and `pacibsp`. -/
 theorem inverse_pacisp {k : PACKey} (h : encode ⟨.W64, .PACISP k⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .PACISP k⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .PACISP k⟩) := by
   cases k <;>
     exact inverse_word rfl (by decide) (by
       simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
 
 /-- `autiasp` and `autibsp`. -/
 theorem inverse_autisp {k : PACKey} (h : encode ⟨.W64, .AUTISP k⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .AUTISP k⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .AUTISP k⟩) := by
   cases k <;>
     exact inverse_word rfl (by decide) (by
       simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]; decide) h hr
@@ -247,8 +258,8 @@ theorem inverse_autisp {k : PACKey} (h : encode ⟨.W64, .AUTISP k⟩ = .ok f)
 
 /-- `mrs xN, tpidr_el0`. -/
 theorem inverse_mrs {d : RegOrZr .W64} (h : encode ⟨.W64, .MRS d .TPIDR_EL0⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .MRS d .TPIDR_EL0⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .MRS d .TPIDR_EL0⟩) := by
   rw [normalise_of_ok h hr]
   replace h : Except.ok (word (0xD53BD040 ||| zrNum d)) = .ok f := h
   cases h
@@ -261,8 +272,8 @@ theorem inverse_mrs {d : RegOrZr .W64} (h : encode ⟨.W64, .MRS d .TPIDR_EL0⟩
 
 /-- `brk #imm16` (the encoder's `inRange`). -/
 theorem inverse_brk {i : Nat} (h : encode ⟨.W64, .BRK i⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .BRK i⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .BRK i⟩) := by
   rw [normalise_of_ok h hr]
   replace h : (do return word (0xD4200000 ||| (← imm16 "brk" i) <<< 5)) = Except.ok f := h
   simp only [imm16, ↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
@@ -275,8 +286,8 @@ theorem inverse_brk {i : Nat} (h : encode ⟨.W64, .BRK i⟩ = .ok f)
 
 /-- `udf #imm16`: a word that is a bare operand. -/
 theorem inverse_udf {i : Nat} (h : encode ⟨.W64, .UDF i⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .UDF i⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .UDF i⟩) := by
   rw [normalise_of_ok h hr]
   replace h : (do return word (← imm16 "udf" i)) = Except.ok f := h
   simp only [imm16, ↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
@@ -291,7 +302,7 @@ end arms
 /-! ## The class -/
 
 /-- The instructions of the branch and system class: those of `encodeOp`'s arms for `b`, `bl`,
-`b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`, `br`, `blr`, `blr` marked `.tlsdesccall` (refused),
+`b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`, `br`, `blr`, `blr` marked `.tlsdesccall`,
 `ret`, `retaa`/`retab`, `nop`, `bti`, `paciasp`/`pacibsp`, `autiasp`/`autibsp`, `mrs` and
 `brk`, and `udf`. -/
 inductive Covers : Instr → Prop
@@ -317,13 +328,13 @@ inductive Covers : Instr → Prop
 
 /-- The encoder inverse for the branch and system class (step 19.21). It covers exactly the
 `Operation` constructors `B`, `BL`, `B_cond`, `CBZ`, `CBNZ`, `TBZ`, `TBNZ`, `BR`, `BLR`,
-`BLR_tlsdesc` (vacuously: the encoder refuses it), `RET`, `RETA`, `NOP`, `BTI`, `PACISP`,
+`BLR_tlsdesc`, `RET`, `RETA`, `NOP`, `BTI`, `PACISP`,
 `AUTISP`, `MRS`, `BRK` and `UDF`, at every width and every value of their arguments (`Covers`);
 `ADR`, `ADRP` (data-processing immediate) and `PRFM` (loads and stores) are not here. -/
-theorem inverse {i : Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+theorem inverse {i : Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8} (hc : Covers i) (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc i) := by
   cases hc with
   | B => exact inverse_b h hr
   | BL => exact inverse_bl h hr
@@ -352,18 +363,18 @@ theorem inverse {i : Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Opt
 
 section instances
 
-variable (N : Kraken.Label → Option Int)
+variable (N : SymMap)
 
 example : decodeBytes (Elf.le 4 0x14000002) =
-    some (normalise N N 0 ⟨.W64, .B (.int64 8)⟩) :=
+    some (normalise N 0 ⟨.W64, .B (.int64 8)⟩) :=
   inverse (.B _) rfl rfl
 
 example : decodeBytes (Elf.le 4 0x36180040) =
-    some (normalise N N 0 ⟨.W64, .TBZ (.low (.reg .X0) .W64) 3 (.int64 8)⟩) :=
+    some (normalise N 0 ⟨.W64, .TBZ (.low (.reg .X0) .W64) 3 (.int64 8)⟩) :=
   inverse (.TBZ _ _ _) rfl rfl
 
 example : decodeBytes (Elf.le 4 0xD65F03C0) =
-    some (normalise N N 0 ⟨.W64, .RET (.low (.reg .X30) .W64)⟩) :=
+    some (normalise N 0 ⟨.W64, .RET (.low (.reg .X30) .W64)⟩) :=
   inverse (.RET _) rfl rfl
 
 end instances

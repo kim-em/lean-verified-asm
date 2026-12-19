@@ -14,8 +14,8 @@ The inverse for the nine data-processing register classes (milestone 19, step 19
 add/subtract (with carry), conditional compare (register and immediate), conditional select,
 and data-processing (1, 2 and 3 source). For each of their `encodeOp` arms, `inverse_*` proves
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-     decodeBytes bs = some (normalise L G pc i)`,
+  `encode i = .ok f → f.resolveWith S pc = .ok bs →
+     decodeBytes bs = some (normalise S pc i)`,
 
 and `inverse` covers them all, under `Covers i`. None of these forms has a fixup, and
 normalisation leaves each unchanged, so an arm is the recipe of `AArch64Asm.Decode.Inverse.Resolve`
@@ -45,11 +45,11 @@ open Kraken.AArch64
 open AArch64Asm.Encode
 open AArch64Asm.Decode
 open VerifiedAsm
-open VerifiedAsm.Encode (Fragment withGot)
+open VerifiedAsm.Encode (Fragment)
 
 /-! ## Helpers -/
 
-variable {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+variable {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
 
 /-- The shifted register operand of a word, for an amount the encoder accepted: the amount fits
 its 6-bit field and the decoder's bound, and `shiftedReg` reads back the operand from any word
@@ -151,8 +151,8 @@ theorem condCompare_imm_ok {mn : String} {w : RegWidth} {op rn m nzcv : Nat} {c 
 
 theorem inverse_clz {w : RegWidth} {d s : RegOrZr w}
     (h : encode ⟨w, .CLZ d s⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CLZ d s⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CLZ d s⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x5AC00000 ||| 4 <<< 10 ||| zrNum s <<< 5 |||
     zrNum d) = .ok f := h
@@ -163,8 +163,8 @@ theorem inverse_clz {w : RegWidth} {d s : RegOrZr w}
 
 theorem inverse_cls {w : RegWidth} {d s : RegOrZr w}
     (h : encode ⟨w, .CLS d s⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CLS d s⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CLS d s⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x5AC00000 ||| 5 <<< 10 ||| zrNum s <<< 5 |||
     zrNum d) = .ok f := h
@@ -175,8 +175,8 @@ theorem inverse_cls {w : RegWidth} {d s : RegOrZr w}
 
 theorem inverse_rbit {w : RegWidth} {d s : RegOrZr w}
     (h : encode ⟨w, .RBIT d s⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .RBIT d s⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .RBIT d s⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x5AC00000 ||| 0 <<< 10 ||| zrNum s <<< 5 |||
     zrNum d) = .ok f := h
@@ -187,8 +187,8 @@ theorem inverse_rbit {w : RegWidth} {d s : RegOrZr w}
 
 theorem inverse_rev16 {w : RegWidth} {d s : RegOrZr w}
     (h : encode ⟨w, .REV16 d s⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .REV16 d s⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .REV16 d s⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x5AC00000 ||| 1 <<< 10 ||| zrNum s <<< 5 |||
     zrNum d) = .ok f := h
@@ -199,8 +199,8 @@ theorem inverse_rev16 {w : RegWidth} {d s : RegOrZr w}
 
 /-- `rev`: opcode 3 at 64 bits, 2 at 32 (where 2 at 64 bits is `rev32`). -/
 theorem inverse_rev {w : RegWidth} {d s : RegOrZr w} (h : encode ⟨w, .REV d s⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .REV d s⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .REV d s⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x5AC00000 ||| (if w = .W64 then 3 else 2) <<< 10 |||
     zrNum s <<< 5 ||| zrNum d) = .ok f := h
@@ -213,8 +213,8 @@ theorem inverse_rev {w : RegWidth} {d s : RegOrZr w} (h : encode ⟨w, .REV d s�
 
 theorem inverse_rev32 {d s : RegOrZr .W64}
     (h : encode ⟨.W64, .REV32 d s⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .REV32 d s⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .REV32 d s⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (1 <<< 31 ||| 0x5AC00000 ||| 2 <<< 10 ||| zrNum s <<< 5 |||
     zrNum d) = .ok f := h
@@ -227,8 +227,8 @@ theorem inverse_rev32 {d s : RegOrZr .W64}
 
 theorem inverse_sdiv {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .SDIV d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SDIV d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SDIV d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1AC00000 ||| zrNum s2 <<< 16 ||| 3 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -239,8 +239,8 @@ theorem inverse_sdiv {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_udiv {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .UDIV d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .UDIV d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .UDIV d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1AC00000 ||| zrNum s2 <<< 16 ||| 2 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -251,8 +251,8 @@ theorem inverse_udiv {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_lslv {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .LSLV d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LSLV d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LSLV d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1AC00000 ||| zrNum s2 <<< 16 ||| 8 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -263,8 +263,8 @@ theorem inverse_lslv {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_lsrv {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .LSRV d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .LSRV d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .LSRV d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1AC00000 ||| zrNum s2 <<< 16 ||| 9 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -275,8 +275,8 @@ theorem inverse_lsrv {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_asrv {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .ASRV d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ASRV d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ASRV d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1AC00000 ||| zrNum s2 <<< 16 ||| 10 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -287,8 +287,8 @@ theorem inverse_asrv {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_rorv {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .RORV d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .RORV d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .RORV d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1AC00000 ||| zrNum s2 <<< 16 ||| 11 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -301,8 +301,8 @@ theorem inverse_rorv {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_madd {w : RegWidth} {d s1 s2 s3 : RegOrZr w}
     (h : encode ⟨w, .MADD d s1 s2 s3⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .MADD d s1 s2 s3⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .MADD d s1 s2 s3⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1B000000 ||| zrNum s2 <<< 16 ||| zrNum s3 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -313,8 +313,8 @@ theorem inverse_madd {w : RegWidth} {d s1 s2 s3 : RegOrZr w}
 
 theorem inverse_msub {w : RegWidth} {d s1 s2 s3 : RegOrZr w}
     (h : encode ⟨w, .MSUB d s1 s2 s3⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .MSUB d s1 s2 s3⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .MSUB d s1 s2 s3⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0x1B008000 ||| zrNum s2 <<< 16 ||| zrNum s3 <<< 10 |||
     zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -326,8 +326,8 @@ theorem inverse_msub {w : RegWidth} {d s1 s2 s3 : RegOrZr w}
 /-- `smulh`: the encoder writes `Ra = 31`, which the decoder requires. -/
 theorem inverse_smulh {d s1 s2 : RegOrZr .W64}
     (h : encode ⟨.W64, .SMULH d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .SMULH d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .SMULH d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (0x9B400000 ||| zrNum s2 <<< 16 ||| 31 <<< 10 ||| zrNum s1 <<< 5 |||
     zrNum d) = .ok f := h
@@ -339,8 +339,8 @@ theorem inverse_smulh {d s1 s2 : RegOrZr .W64}
 /-- `umulh`: the encoder writes `Ra = 31`, which the decoder requires. -/
 theorem inverse_umulh {d s1 s2 : RegOrZr .W64}
     (h : encode ⟨.W64, .UMULH d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .UMULH d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .UMULH d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (0x9BC00000 ||| zrNum s2 <<< 16 ||| 31 <<< 10 ||| zrNum s1 <<< 5 |||
     zrNum d) = .ok f := h
@@ -351,8 +351,8 @@ theorem inverse_umulh {d s1 s2 : RegOrZr .W64}
 
 theorem inverse_smaddl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
     (h : encode ⟨.W64, .SMADDL d s1 s2 s3⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .SMADDL d s1 s2 s3⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .SMADDL d s1 s2 s3⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (0x9B200000 ||| zrNum s2 <<< 16 ||| zrNum s3 <<< 10 ||| zrNum s1 <<< 5 |||
     zrNum d) = .ok f := h
@@ -363,8 +363,8 @@ theorem inverse_smaddl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
 
 theorem inverse_umaddl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
     (h : encode ⟨.W64, .UMADDL d s1 s2 s3⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .UMADDL d s1 s2 s3⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .UMADDL d s1 s2 s3⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (0x9BA00000 ||| zrNum s2 <<< 16 ||| zrNum s3 <<< 10 ||| zrNum s1 <<< 5 |||
     zrNum d) = .ok f := h
@@ -375,8 +375,8 @@ theorem inverse_umaddl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
 
 theorem inverse_smsubl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
     (h : encode ⟨.W64, .SMSUBL d s1 s2 s3⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .SMSUBL d s1 s2 s3⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .SMSUBL d s1 s2 s3⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (0x9B208000 ||| zrNum s2 <<< 16 ||| zrNum s3 <<< 10 ||| zrNum s1 <<< 5 |||
     zrNum d) = .ok f := h
@@ -387,8 +387,8 @@ theorem inverse_smsubl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
 
 theorem inverse_umsubl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
     (h : encode ⟨.W64, .UMSUBL d s1 s2 s3⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .UMSUBL d s1 s2 s3⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .UMSUBL d s1 s2 s3⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (0x9BA08000 ||| zrNum s2 <<< 16 ||| zrNum s3 <<< 10 ||| zrNum s1 <<< 5 |||
     zrNum d) = .ok f := h
@@ -401,8 +401,8 @@ theorem inverse_umsubl {d s3 : RegOrZr .W64} {s1 s2 : RegOrZr .W32}
 
 theorem inverse_adc {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .ADC d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADC d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADC d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0 <<< 30 ||| 0 <<< 29 ||| 0x1A000000 |||
     zrNum s2 <<< 16 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -413,8 +413,8 @@ theorem inverse_adc {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_adcs {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .ADCS d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADCS d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADCS d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0 <<< 30 ||| 1 <<< 29 ||| 0x1A000000 |||
     zrNum s2 <<< 16 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -425,8 +425,8 @@ theorem inverse_adcs {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_sbc {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .SBC d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SBC d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SBC d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 1 <<< 30 ||| 0 <<< 29 ||| 0x1A000000 |||
     zrNum s2 <<< 16 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -437,8 +437,8 @@ theorem inverse_sbc {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_sbcs {w : RegWidth} {d s1 s2 : RegOrZr w}
     (h : encode ⟨w, .SBCS d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SBCS d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SBCS d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 1 <<< 30 ||| 1 <<< 29 ||| 0x1A000000 |||
     zrNum s2 <<< 16 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -451,8 +451,8 @@ theorem inverse_sbcs {w : RegWidth} {d s1 s2 : RegOrZr w}
 
 theorem inverse_csel {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
     (h : encode ⟨w, .CSEL d s1 s2 c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CSEL d s1 s2 c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CSEL d s1 s2 c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0 <<< 30 ||| 0x1A800000 ||| zrNum s2 <<< 16 |||
     condNum c <<< 12 ||| 0 <<< 10 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -464,8 +464,8 @@ theorem inverse_csel {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
 
 theorem inverse_csinc {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
     (h : encode ⟨w, .CSINC d s1 s2 c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CSINC d s1 s2 c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CSINC d s1 s2 c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 0 <<< 30 ||| 0x1A800000 ||| zrNum s2 <<< 16 |||
     condNum c <<< 12 ||| 1 <<< 10 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -477,8 +477,8 @@ theorem inverse_csinc {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
 
 theorem inverse_csinv {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
     (h : encode ⟨w, .CSINV d s1 s2 c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CSINV d s1 s2 c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CSINV d s1 s2 c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 1 <<< 30 ||| 0x1A800000 ||| zrNum s2 <<< 16 |||
     condNum c <<< 12 ||| 0 <<< 10 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -490,8 +490,8 @@ theorem inverse_csinv {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
 
 theorem inverse_csneg {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
     (h : encode ⟨w, .CSNEG d s1 s2 c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CSNEG d s1 s2 c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CSNEG d s1 s2 c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : okWord (sf w <<< 31 ||| 1 <<< 30 ||| 0x1A800000 ||| zrNum s2 <<< 16 |||
     condNum c <<< 12 ||| 1 <<< 10 ||| zrNum s1 <<< 5 ||| zrNum d) = .ok f := h
@@ -505,8 +505,8 @@ theorem inverse_csneg {w : RegWidth} {d s1 s2 : RegOrZr w} {c : CondCode}
 
 theorem inverse_ccmpReg {w : RegWidth} {s1 s2 : RegOrZr w} {nzcv : Nat} {c : CondCode}
     (h : encode ⟨w, .CCMP_reg s1 s2 nzcv c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CCMP_reg s1 s2 nzcv c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CCMP_reg s1 s2 nzcv c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.condCompare "ccmp" w 1 (zrNum s1) (zrNum s2) false nzcv c
       = .ok f := h
@@ -518,8 +518,8 @@ theorem inverse_ccmpReg {w : RegWidth} {s1 s2 : RegOrZr w} {nzcv : Nat} {c : Con
 
 theorem inverse_ccmpImm {w : RegWidth} {s1 : RegOrZr w} {i nzcv : Nat} {c : CondCode}
     (h : encode ⟨w, .CCMP_imm s1 i nzcv c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CCMP_imm s1 i nzcv c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CCMP_imm s1 i nzcv c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.condCompare "ccmp" w 1 (zrNum s1) i true nzcv c = .ok f := h
   obtain ⟨hi, hn, rfl⟩ := condCompare_imm_ok h
@@ -530,8 +530,8 @@ theorem inverse_ccmpImm {w : RegWidth} {s1 : RegOrZr w} {i nzcv : Nat} {c : Cond
 
 theorem inverse_ccmnReg {w : RegWidth} {s1 s2 : RegOrZr w} {nzcv : Nat} {c : CondCode}
     (h : encode ⟨w, .CCMN_reg s1 s2 nzcv c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CCMN_reg s1 s2 nzcv c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CCMN_reg s1 s2 nzcv c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.condCompare "ccmn" w 0 (zrNum s1) (zrNum s2) false nzcv c
       = .ok f := h
@@ -543,8 +543,8 @@ theorem inverse_ccmnReg {w : RegWidth} {s1 s2 : RegOrZr w} {nzcv : Nat} {c : Con
 
 theorem inverse_ccmnImm {w : RegWidth} {s1 : RegOrZr w} {i nzcv : Nat} {c : CondCode}
     (h : encode ⟨w, .CCMN_imm s1 i nzcv c⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .CCMN_imm s1 i nzcv c⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .CCMN_imm s1 i nzcv c⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.condCompare "ccmn" w 0 (zrNum s1) i true nzcv c = .ok f := h
   obtain ⟨hi, hn, rfl⟩ := condCompare_imm_ok h
@@ -557,8 +557,8 @@ theorem inverse_ccmnImm {w : RegWidth} {s1 : RegOrZr w} {i nzcv : Nat} {c : Cond
 
 theorem inverse_andShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .AND_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .AND_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .AND_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "and" w 0 0 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -574,8 +574,8 @@ theorem inverse_andShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_andsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ANDS_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ANDS_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ANDS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "ands" w 3 0 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -591,8 +591,8 @@ theorem inverse_andsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
 
 theorem inverse_orrShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ORR_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ORR_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ORR_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "orr" w 1 0 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -608,8 +608,8 @@ theorem inverse_orrShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_ornShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ORN_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ORN_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ORN_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "orn" w 1 1 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -625,8 +625,8 @@ theorem inverse_ornShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_eorShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .EOR_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .EOR_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .EOR_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "eor" w 2 0 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -642,8 +642,8 @@ theorem inverse_eorShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_eonShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .EON_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .EON_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .EON_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "eon" w 2 1 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -659,8 +659,8 @@ theorem inverse_eonShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_bicShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .BIC_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .BIC_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .BIC_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "bic" w 0 1 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -676,8 +676,8 @@ theorem inverse_bicShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_bicsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .BICS_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .BICS_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .BICS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.logicalShift "bics" w 3 1 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hb, rfl⟩ := logicalShift_ok h
@@ -695,8 +695,8 @@ theorem inverse_bicsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
 
 theorem inverse_addShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ADD_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADD_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADD_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "add" w 0 0 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
@@ -714,8 +714,8 @@ theorem inverse_addShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_addsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .ADDS_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADDS_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADDS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "adds" w 0 1 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
@@ -733,8 +733,8 @@ theorem inverse_addsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
 
 theorem inverse_subShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .SUB_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SUB_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SUB_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "sub" w 1 0 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
@@ -752,8 +752,8 @@ theorem inverse_subShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
 
 theorem inverse_subsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w}
     (h : encode ⟨w, .SUBS_s d s1 s2⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SUBS_s d s1 s2⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SUBS_s d s1 s2⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubShift "subs" w 1 1 (zrNum d) (zrNum s1) s2 = .ok f := h
   obtain ⟨hs, hb, rfl⟩ := addSubShift_ok h
@@ -773,8 +773,8 @@ theorem inverse_subsShift {w : RegWidth} {d s1 : RegOrZr w} {s2 : ShiftRegExpr w
 
 theorem inverse_addExt {w : RegWidth} {d : RegOrSp w} {s1 : RegOrSp w} {e : ExtRegExpr}
     (h : encode ⟨w, .ADD_e d s1 (.ext e)⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADD_e d s1 (.ext e)⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADD_e d s1 (.ext e)⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubExt "add" w 0 0 (spNum d) (spNum s1) e = .ok f := h
   obtain ⟨hw, rfl⟩ := addSubExt_ok h
@@ -788,8 +788,8 @@ theorem inverse_addExt {w : RegWidth} {d : RegOrSp w} {s1 : RegOrSp w} {e : ExtR
 
 theorem inverse_addsExt {w : RegWidth} {d : RegOrZr w} {s1 : RegOrSp w} {e : ExtRegExpr}
     (h : encode ⟨w, .ADDS_e d s1 (.ext e)⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADDS_e d s1 (.ext e)⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADDS_e d s1 (.ext e)⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubExt "adds" w 0 1 (zrNum d) (spNum s1) e = .ok f := h
   obtain ⟨hw, rfl⟩ := addSubExt_ok h
@@ -803,8 +803,8 @@ theorem inverse_addsExt {w : RegWidth} {d : RegOrZr w} {s1 : RegOrSp w} {e : Ext
 
 theorem inverse_subExt {w : RegWidth} {d : RegOrSp w} {s1 : RegOrSp w} {e : ExtRegExpr}
     (h : encode ⟨w, .SUB_e d s1 (.ext e)⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SUB_e d s1 (.ext e)⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SUB_e d s1 (.ext e)⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubExt "sub" w 1 0 (spNum d) (spNum s1) e = .ok f := h
   obtain ⟨hw, rfl⟩ := addSubExt_ok h
@@ -818,8 +818,8 @@ theorem inverse_subExt {w : RegWidth} {d : RegOrSp w} {s1 : RegOrSp w} {e : ExtR
 
 theorem inverse_subsExt {w : RegWidth} {d : RegOrZr w} {s1 : RegOrSp w} {e : ExtRegExpr}
     (h : encode ⟨w, .SUBS_e d s1 (.ext e)⟩ = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SUBS_e d s1 (.ext e)⟩) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SUBS_e d s1 (.ext e)⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.addSubExt "subs" w 1 1 (zrNum d) (spNum s1) e = .ok f := h
   obtain ⟨hw, rfl⟩ := addSubExt_ok h
@@ -907,8 +907,8 @@ inductive Covers : Instr → Prop
 arguments, and `ADD_e`, `ADDS_e`, `SUB_e` and `SUBS_e` with an extended-register operand
 (`.ext`) (`Covers`). -/
 theorem inverse {i : Instr} (hc : Covers i) (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc i) := by
   cases hc with
   | CLZ => exact inverse_clz h hr
   | CLS => exact inverse_cls h hr

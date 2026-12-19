@@ -308,9 +308,10 @@ def resolveFails (f : Fragment ToyReloc) (pc a : Int) (what : String) (sym := "s
 
 /-! `Fixup.value` and `Fragment.resolve` are `Fixup.valueWith` and `Fragment.resolveWith` with
 one symbol map for every kind (milestone 16, step 16.3), `resolve` refusing a fragment with a
-GOT fixup and `value` a GOT fixup: their bodies before that change, here verbatim, are equal to
-them on fixups and fragments with no GOT kind (`value` for every architecture, `resolve` for the
-toy, none of whose kinds is a GOT kind), so every such caller is unchanged. -/
+fixup whose target is not `plain` (a GOT slot, milestone 16; a TLS table's entry, milestone 20)
+and `value` such a fixup: their bodies before that change, here verbatim, are equal to them on
+fixups and fragments of `plain` kinds only (`value` for every architecture, `resolve` for the
+toy, all of whose kinds are `plain`), so every such caller is unchanged. -/
 
 section
 open VerifiedAsm.Encode
@@ -334,22 +335,29 @@ def resolveBefore (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment K) 
       throw s!"{at_}: the patched field has {new.length} bytes, not {n}"
     return bs.take x.offset ++ new ++ bs.drop (x.offset + n)
 
--- `value` refuses a GOT fixup, and `resolve` a fragment with one; on any other they are unchanged.
+-- `value` refuses a fixup whose target is not `plain`, and `resolve` a fragment with one; on any
+-- other they are unchanged.
 example (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup K)
-    (h : RelocInfo.viaGot f.kind = false) : f.value L pc = valueBefore L pc f := by
-  rw [Fixup.value_eq_valueWith L pc f h]; simp only [Fixup.valueWith, valueBefore, h]; rfl
--- No toy kind is `viaGot` (the default), so no toy fragment has a GOT fixup: every toy fragment
--- resolves as before, and under `withGot L G` as under `L`.
-theorem toy_hasGot (f : Fragment ToyReloc) : f.hasGot = false :=
-  List.any_eq_false.mpr fun _ _ h => Bool.false_ne_true h
+    (h : RelocInfo.targetClass f.kind = .plain) : f.value L pc = valueBefore L pc f := by
+  rw [Fixup.value_eq_valueWith L pc f h]
+  simp only [Fixup.valueWith, valueBefore, h, TargetClass.missing]; rfl
+-- Every toy kind is `plain` (the default), so no toy fragment has a fixup against a table: every
+-- toy fragment resolves as before, and under `withLink L G T I D` (so `withGot L G`) as under `L`.
+theorem toy_hasTable (f : Fragment ToyReloc) : f.hasTable = false :=
+  List.any_eq_false.mpr fun _ _ h => by simp at h; exact h rfl
 example (L : Kraken.Label → Option Int) (pc : Int) (f : Fixup ToyReloc) :
     f.value L pc = valueBefore L pc f := rfl
 example (L : Kraken.Label → Option Int) (pc : Int) (f : Fragment ToyReloc) :
     f.resolve L pc = resolveBefore L pc f := by
-  rw [Fragment.resolve_eq_resolveWith L pc f (toy_hasGot f)]; rfl
+  rw [Fragment.resolve_eq_resolveWith L pc f (toy_hasTable f)]; rfl
+example (L G T I D : Kraken.Label → Option Int) (pc : Int) (f : Fragment ToyReloc) :
+    f.resolveWith (withLink L G T I D) pc = f.resolve L pc := by
+  rw [Fragment.resolveWith_withLink L G T I D pc f (toy_hasTable f),
+    Fragment.resolve_eq_resolveWith L pc f (toy_hasTable f)]
 example (L G : Kraken.Label → Option Int) (pc : Int) (f : Fragment ToyReloc) :
     f.resolveWith (withGot L G) pc = f.resolve L pc := by
-  rw [Fragment.resolve_eq_resolveWith L pc f (toy_hasGot f)]; rfl
+  rw [withGot_eq_withLink, Fragment.resolveWith_withLink L G _ _ _ pc f (toy_hasTable f),
+    Fragment.resolve_eq_resolveWith L pc f (toy_hasTable f)]
 
 /-- `Fragment.check` before step 16.3 added `RelocInfo.addendZero`, verbatim. -/
 def checkBefore (f : Fragment K) : Except String Unit :=

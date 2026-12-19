@@ -14,11 +14,12 @@ public import AArch64Asm.Link.Range
 The resolution half of the AArch64 encoder inverse (milestone 19, step 19.17), shared by the
 per-class proofs. The theorem they build up to (`AArch64Asm.Decode.Normalise`) is
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-     decodeBytes bs = some (normalise L G pc i)`
+  `encode i = .ok f → f.resolveWith S pc = .ok bs →
+     decodeBytes bs = some (normalise S pc i)`
 
-and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.Encode`), one
-32-bit word with at most one fixup. So:
+for every symbol map `S` (`withLink L G T I D` for a link), and every encoder class gives `f`
+as `word w` or `wordFix w k s a` (`AArch64Asm.Encode`), one 32-bit word with at most one
+fixup. So:
 
 * **The encoder's checks.** `require_bind_ok` and `inRange_bind_ok`: a successful
   `require b e; rest` or `inRange fld v lo hi; rest` gives the proposition checked and the
@@ -34,29 +35,33 @@ and every encoder class gives `f` as `word w` or `wordFix w k s a` (`AArch64Asm.
 * **Bytes.** `decodeBytes_le`: the decoder reads back the word `Elf.le 4` writes
   (`readLe_le_word`).
 * **Resolution of a word.** `resolveWith_word`: a word with no fixup resolves to itself.
-  `resolveWith_wordFix`: a word with a fixup resolves only if its symbol (or GOT slot) is
-  defined, at `x`, and its kind's `apply` patches the word with the relocation's value
-  `k.value (x + a) pc`; the resolved bytes are `apply`'s. An arm that always gives a word is
-  taken as `okWord W` and resolved by `word_bytes`; a fixed word that decodes to its normal
-  form is the whole inverse (`inverse_word`).
+  `resolveWith_wordFix`: a word with a fixup resolves only if `S` gives its symbol (at its kind: the
+  symbol, or its entry in its class's table) a value, at `x`, and its kind's `apply` patches the
+  word with the relocation's value `k.value (x + a) pc`; the resolved bytes are `apply`'s. An arm
+  that always gives a word is taken as `okWord W` and resolved by `word_bytes`; a fixed word that
+  decodes to its normal form is the whole inverse (`inverse_word`).
 * **One lemma per relocation kind**, from `apply`'s success to the patched word and the range
-  of the value (the converse of `AArch64Asm.Fixup.value_ok`'s `apply` part):
-  `apply_call26`, `apply_jump26`, `apply_condbr19` and `apply_tstbr14` (each fixing its field;
-  `apply_branch` is all four), `apply_adr` (`ADR_PREL_LO21`), `apply_page` (`ADR_PREL_PG_HI21`,
-  `ADR_GOT_PAGE`), `apply_lo12` (the five `:lo12:` kinds and `LD64_GOT_LO12_NC`, and
-  `apply_addLo12`, `apply_ld64GotLo12` and `apply_ldstLo12`, by access size, with the scale
-  fixed). Each states the patched word as the word `|||` its fields
-  (`setBits_eq_or`), so that `word_fields` reads them, given that the encoder left them zero.
-  The values come back through `adr_hilo`, `page_hilo` and `lo12_mul`; a literal `adr` or `adrp`
+  of the value (the converse of `AArch64Asm.Fixup.value_ok`'s `apply` part): `apply_call26`,
+  `apply_jump26`, `apply_condbr19` and `apply_tstbr14` (each fixing its field; `apply_branch` is all
+  four), `apply_adr` (`ADR_PREL_LO21`), `apply_page` (the four page kinds: `ADR_PREL_PG_HI21`,
+  `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21`), `apply_lo12` (the five
+  `:lo12:` kinds, the two TLS `add` kinds and the three 64-bit slot loads, and `apply_addLo12`,
+  `apply_modLd64` and `apply_ldstLo12`, by context, with the scale fixed), and `apply_hi12`
+  (`TLSLE_ADD_TPREL_HI12`). `TLSDESC_CALL` leaves the word unchanged
+  (`RelocKind.apply_tlsdescCall`). Each states the patched word as the word `|||` its fields
+  (`setBits_eq_or`), so that `word_fields` reads them, given that the encoder left them zero. The
+  values come back through `adr_hilo`, `page_hilo` and `lo12_mul`; a literal `adr` or `adrp`
   operand, which the encoder splits itself into `x / 4` and `x % 4`, through `adr_lit` and
   `page_lit`.
 * **Normalisation.** Under `h : encode i = .ok f` and `hr : f.resolveWith … = .ok bs`,
   `normalise` is `normaliseCore` (`normalise_of_ok`), whose field rewrites (`fold`,
-  `logicalConst`, `target`, `adrpTarget`, `lo12Field`) give the literal of what the encoder
-  read (`fold_of_constOf`, `logicalConst_of_constOf`, `target_of_lit`, `target_of_sym`,
-  `adrpTarget_of_lit`, `adrpTarget_of_sym`, `adrpTarget_pg_of_sym`, `adrpTarget_got`,
-  `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_got`). The non-GOT side conditions come
-  from the encoder's own success (`relTarget_ok_cases`, `symOf_ok_not_got`). A `:lo12:` kind's
+  `logicalConst`, `target`, `adrpTarget`, `lo12Field`, `addImm`) give the literal of what the
+  encoder read (`fold_of_constOf`, `logicalConst_of_constOf`, `target_of_lit`, `target_of_sym`,
+  `adrpTarget_of_lit`, `adrpTarget_of_sym`, `adrpTarget_pg_of_sym`, `adrpTarget_mod`,
+  `lo12Field_of_constOf`, `lo12Field_sym`, `lo12Field_mod`, `addImm_of_constOf`,
+  `addImm_lo12`, `addImm_hi12`), each at the kind the encoder gave the fixup, so `S` is read
+  where the resolution read it. The side conditions that no modifier is in play come from the
+  encoder's own success (`relTarget_ok_cases`, `symOf_ok_not_sym`). A `:lo12:` kind's
   value does not depend on the place (`value_of_not_pcrel`, with `ldstLo12_pcrel` at any access
   size): normalisation evaluates it at 0, the fixup at `pc`.
 * **A PC-relative branch.** `branchRel_ok` reads the encoder's shared `branchRel` once, for
@@ -82,7 +87,7 @@ namespace AArch64Asm.Decode
 open Kraken.AArch64
 open AArch64Asm.Encode
 open VerifiedAsm
-open VerifiedAsm.Encode (Fragment Fixup readLe setBits packField Overflow withGot)
+open VerifiedAsm.Encode (Fragment Fixup readLe setBits packField Overflow)
 
 /-! ## `Except` -/
 
@@ -215,9 +220,6 @@ theorem resolveWith_wordFix {S : RelocKind → Kraken.Label → Option Int} {pc 
   · simp [Fragment.resolveWith, wordFix, Fragment.check, Fixup.checkIn, e1, hb, hl, bind,
       Except.bind, throw, throwThe, MonadExceptOf.throw] at h
     by_cases hc : Encode.RelocInfo.addendZero k = false ∨ a = 0 <;> simp [hc] at h
-
-theorem withGot_eq (L G : Kraken.Label → Option Int) (k : RelocKind) :
-    withGot L G k = if k.viaGot then G else L := rfl
 
 /-! ## Patching a field -/
 
@@ -367,15 +369,18 @@ theorem apply_adr {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
   rw [e] at h3 ⊢
   exact ⟨rfl, by omega, by omega⟩
 
-/-- `ADR_PREL_PG_HI21` and `ADR_GOT_PAGE`: the page displacement is a multiple of 4096 in
-`[-2 ^ 32, 2 ^ 32)`; `immlo` holds the low two bits of the page number and `immhi` the rest. -/
-theorem apply_page {k : RelocKind} (hk : k = .adrPrelPgHi21 ∨ k = .adrGotPage) {v : Int} {w : Nat}
+/-- The page kinds (`ADR_PREL_PG_HI21`, `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`,
+`TLSDESC_ADR_PAGE21`): the page displacement is a multiple of 4096 in `[-2 ^ 32, 2 ^ 32)`;
+`immlo` holds the low two bits of the page number and `immhi` the rest. -/
+theorem apply_page {k : RelocKind}
+    (hk : k = .adrPrelPgHi21 ∨ k = .adrGotPage ∨ k = .tlsieAdrGottprelPage21 ∨
+      k = .tlsdescAdrPage21) {v : Int} {w : Nat}
     {bs : List UInt8} (hw : w < 2 ^ 32) (hlo : field w 29 2 = 0) (hhi : field w 5 19 = 0)
     (h : k.apply v (Elf.le 4 w) = .ok bs) :
     bs = Elf.le 4 (w ||| bitsOf (v / 4096) 2 <<< 29 ||| bitsOf (v / 16384) 19 <<< 5) ∧
       v % 4096 = 0 ∧ -2 ^ 32 ≤ v ∧ v < 2 ^ 32 := by
   have h' : RelocKind.adrPrelPgHi21.apply v (Elf.le 4 w) = .ok bs := by
-    rcases hk with rfl | rfl <;> exact h
+    rcases hk with rfl | rfl | rfl | rfl <;> exact h
   simp only [RelocKind.apply, bind_eq_ok] at h'
   obtain ⟨w1, h1, h2⟩ := h'
   obtain ⟨hm, -, -, rfl⟩ := packField_word hw hlo h1
@@ -390,34 +395,70 @@ theorem apply_page {k : RelocKind} (hk : k = .adrPrelPgHi21 ∨ k = .adrGotPage)
   simp only [Int.reducePow, Nat.reduceSub] at hm h3 ⊢
   exact ⟨by trivial, hm, by omega, by omega⟩
 
-/-- The `:lo12:` kinds (`ADD_ABS_LO12_NC`, `LDSTn_ABS_LO12_NC`) and `LD64_GOT_LO12_NC`: bits 11
-to 0 of the value, a multiple of the access size `2 ^ s`, divided by it, in `imm12` (bits 21 to
-10). -/
+/-- The `:lo12:` kinds (`ADD_ABS_LO12_NC`, `LDSTn_ABS_LO12_NC`, `TLSLE_ADD_TPREL_LO12_NC`,
+`TLSDESC_ADD_LO12`) and the 64-bit slot loads (`LD64_GOT_LO12_NC`,
+`TLSIE_LD64_GOTTPREL_LO12_NC`, `TLSDESC_LD64_LO12`): bits 11 to 0 of the value, a multiple of
+the access size `2 ^ s`, divided by it, in `imm12` (bits 21 to 10). -/
 theorem apply_lo12 {k : RelocKind} {s : Nat}
     (hk : k = .addAbsLo12Nc ∧ s = 0 ∨ k = .ldst8AbsLo12Nc ∧ s = 0 ∨
       k = .ldst16AbsLo12Nc ∧ s = 1 ∨ k = .ldst32AbsLo12Nc ∧ s = 2 ∨
-      k = .ldst64AbsLo12Nc ∧ s = 3 ∨ k = .ld64GotLo12Nc ∧ s = 3)
+      k = .ldst64AbsLo12Nc ∧ s = 3 ∨ k = .ld64GotLo12Nc ∧ s = 3 ∨
+      k = .tlsleAddTprelLo12Nc ∧ s = 0 ∨ k = .tlsdescAddLo12 ∧ s = 0 ∨
+      k = .tlsieLd64GottprelLo12Nc ∧ s = 3 ∨ k = .tlsdescLd64Lo12 ∧ s = 3)
     {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32) (hf : field w 10 12 = 0)
     (h : k.apply v (Elf.le 4 w) = .ok bs) :
     bs = Elf.le 4 (w ||| bitsOf (v % 4096 / 2 ^ s) 12 <<< 10) ∧ v % 4096 % 2 ^ s = 0 := by
-  rcases hk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+  rcases hk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+    ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
   · simp only [RelocKind.apply] at h
     obtain ⟨h1, -, -, rfl⟩ := packField_word hw hf h
     exact ⟨rfl, h1⟩
 
-/-- `ADD_ABS_LO12_NC` (`add :lo12:`): the unscaled low 12 bits of the value at bit 10. -/
-theorem apply_addLo12 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
-    (hf : field w 10 12 = 0) (h : RelocKind.addAbsLo12Nc.apply v (Elf.le 4 w) = .ok bs) :
+/-- The unscaled `add` kinds (`ADD_ABS_LO12_NC`, `TLSLE_ADD_TPREL_LO12_NC`, `TLSDESC_ADD_LO12`:
+`addLo12`'s): the low 12 bits of the value at bit 10. -/
+theorem apply_addLo12 {k : RelocKind}
+    (hk : k = .addAbsLo12Nc ∨ k = .tlsleAddTprelLo12Nc ∨ k = .tlsdescAddLo12) {v : Int}
+    {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 10 12 = 0) (h : k.apply v (Elf.le 4 w) = .ok bs) :
     bs = Elf.le 4 (w ||| bitsOf (v % 4096) 12 <<< 10) := by
-  have := (apply_lo12 (s := 0) (.inl ⟨rfl, rfl⟩) hw hf h).1
+  have hk' : k = .addAbsLo12Nc ∧ 0 = 0 ∨ k = .ldst8AbsLo12Nc ∧ 0 = 0 ∨
+      k = .ldst16AbsLo12Nc ∧ 0 = 1 ∨ k = .ldst32AbsLo12Nc ∧ 0 = 2 ∨
+      k = .ldst64AbsLo12Nc ∧ 0 = 3 ∨ k = .ld64GotLo12Nc ∧ 0 = 3 ∨
+      k = .tlsleAddTprelLo12Nc ∧ 0 = 0 ∨ k = .tlsdescAddLo12 ∧ 0 = 0 ∨
+      k = .tlsieLd64GottprelLo12Nc ∧ 0 = 3 ∨ k = .tlsdescLd64Lo12 ∧ 0 = 3 := by
+    rcases hk with rfl | rfl | rfl <;> simp
+  have := (apply_lo12 hk' hw hf h).1
   simpa only [Int.pow_zero, Int.ediv_one] using this
 
-/-- `LD64_GOT_LO12_NC` (`ldr x, [xn, :got_lo12:sym]`): the GOT slot's low 12 bits, scaled by 8,
-at bit 10. -/
-theorem apply_ld64GotLo12 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
-    (hf : field w 10 12 = 0) (h : RelocKind.ld64GotLo12Nc.apply v (Elf.le 4 w) = .ok bs) :
-    bs = Elf.le 4 (w ||| bitsOf (v % 4096 / 2 ^ 3) 12 <<< 10) ∧ v % 4096 % 2 ^ 3 = 0 :=
-  apply_lo12 (.inr (.inr (.inr (.inr (.inr ⟨rfl, rfl⟩))))) hw hf h
+/-- A modifier's 64-bit load kind (`RelocKind.modLd64`: `LD64_GOT_LO12_NC`,
+`TLSIE_LD64_GOTTPREL_LO12_NC`, `TLSDESC_LD64_LO12`): the slot's low 12 bits, scaled by 8, at
+bit 10. -/
+theorem apply_modLd64 {m : SymModifier} {k : RelocKind} (hk : RelocKind.modLd64 m = some k)
+    {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 10 12 = 0) (h : k.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v % 4096 / 2 ^ 3) 12 <<< 10) ∧ v % 4096 % 2 ^ 3 = 0 := by
+  cases m <;> simp only [RelocKind.modLd64, Option.some.injEq, reduceCtorEq] at hk <;>
+    subst hk <;> exact apply_lo12 (by simp) hw hf h
+
+/-- A modifier's page kind (`RelocKind.modPage`: `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`,
+`TLSDESC_ADR_PAGE21`) is a page kind (`apply_page`). -/
+theorem modPage_page {m : SymModifier} {k : RelocKind} (hk : RelocKind.modPage m = some k) :
+    k = .adrPrelPgHi21 ∨ k = .adrGotPage ∨ k = .tlsieAdrGottprelPage21 ∨
+      k = .tlsdescAdrPage21 := by
+  cases m <;> simp only [RelocKind.modPage, Option.some.injEq, reduceCtorEq] at hk <;>
+    subst hk <;> simp
+
+/-- `TLSLE_ADD_TPREL_HI12` (`add :tprel_hi12:`, `lsl #12`): the value is in `[0, 2 ^ 24)`, and
+its bits 23 to 12 are at bit 10. -/
+theorem apply_hi12 {v : Int} {w : Nat} {bs : List UInt8} (hw : w < 2 ^ 32)
+    (hf : field w 10 12 = 0) (h : RelocKind.tlsleAddTprelHi12.apply v (Elf.le 4 w) = .ok bs) :
+    bs = Elf.le 4 (w ||| bitsOf (v / 4096) 12 <<< 10) ∧ 0 ≤ v / 4096 ∧ v / 4096 < 4096 := by
+  simp only [RelocKind.apply] at h
+  obtain ⟨-, h2, -, rfl⟩ := packField_word hw hf h
+  have e : (v - v % 4096) / 4096 = v / 4096 := by omega
+  simp only [Fits, Int.reducePow] at h2 ⊢
+  rw [e] at h2 ⊢
+  exact ⟨rfl, h2⟩
 
 /-- `apply_lo12` for the `:lo12:` kind of a load or store of `2 ^ size` bytes
 (`RelocKind.ldstLo12`). -/
@@ -493,11 +534,6 @@ theorem value_of_not_pcrel {k : RelocKind} (h : k.pcrel = false) (t p p' : Int) 
 theorem ldstLo12_pcrel (size : Nat) : (RelocKind.ldstLo12 size).pcrel = false := by
   unfold RelocKind.ldstLo12; split <;> rfl
 
-/-- A load or store's `:lo12:` kind, at any access size, resolves against `L`, not the GOT
-(`AArch64Asm.Encode.ldstLo12_viaGot`, without importing the link model's relocations). -/
-theorem ldstLo12_not_viaGot (size : Nat) : (RelocKind.ldstLo12 size).viaGot = false := by
-  unfold RelocKind.ldstLo12; split <;> rfl
-
 /-- Bits 11 to 0 of a `:lo12:` kind's value are those of the target. -/
 theorem value_lo12 {k : RelocKind} (h : k.pcrel = false) (t p : Int) :
     k.value t p % 4096 = t % 4096 := by
@@ -508,18 +544,18 @@ theorem value_lo12 {k : RelocKind} (h : k.pcrel = false) (t p : Int) :
 /-! ## Normalisation under success -/
 
 /-- For an instruction that encodes and resolves, `normalise` is `normaliseCore`. -/
-theorem normalise_of_ok {L G : Kraken.Label → Option Int} {pc : Int} {i : Instr}
+theorem normalise_of_ok {S : SymMap} {pc : Int} {i : Instr}
     {f : Fragment RelocKind} {bs : List UInt8} (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    normalise L G pc i = normaliseCore L G pc i := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    normalise S pc i = normaliseCore S pc i := by
   simp [normalise, h, hr]
 
 /-- An instruction the encoder gives as the fixed word `x`, which decodes to its normal form. -/
-theorem inverse_word {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int}
+theorem inverse_word {f : Fragment RelocKind} {S : SymMap} {pc : Int}
     {bs : List UInt8} {i : Instr} {x : Nat} (he : encode i = .ok (word x)) (hx : x < 2 ^ 32)
-    (hd : decodeNat x = some (normaliseCore L G pc i)) (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) := by
+    (hd : decodeNat x = some (normaliseCore S pc i)) (h : encode i = .ok f)
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc i) := by
   rw [normalise_of_ok h hr]
   rw [he] at h
   rw [word_bytes h hr, decodeBytes_le hx, hd]
@@ -533,8 +569,8 @@ theorem logicalConst_of_constOf {w : RegWidth} {e : ConstExpr} {v : Int}
 
 /-- A constant field folds to its literal in `lo12Field` too (`add`'s immediate, an unsigned
 offset): a constant is never `:lo12:`. -/
-theorem lo12Field_of_constOf {L G : Kraken.Label → Option Int} {k : RelocKind} {e : ConstExpr}
-    {v : Int} (h : constOf e = .ok v) : lo12Field L G k e = imm v := by
+theorem lo12Field_of_constOf {S : SymMap} {k : RelocKind} {e : ConstExpr}
+    {v : Int} (h : constOf e = .ok v) : lo12Field S k e = imm v := by
   cases e
   case lo12 e' =>
     simp [constOf, Value.ofConstExpr, lin] at h
@@ -547,31 +583,33 @@ theorem relTarget_lit {e : ConstExpr} {d : Int} (h : relTarget e = .ok (.inl d))
   · rename_i k; simp only [Except.ok.injEq, Sum.inl.injEq] at h; subst h; exact (imm_toInt k).symm
   · split at h <;> simp at h
 
-theorem target_of_lit {L : Kraken.Label → Option Int} {pc : Int} {k : RelocKind} {e : ConstExpr}
-    {d : Int} (h : relTarget e = .ok (.inl d)) : target L pc k e = imm d := by
+theorem target_of_lit {S : SymMap} {pc : Int} {k : RelocKind} {e : ConstExpr}
+    {d : Int} (h : relTarget e = .ok (.inl d)) : target S pc k e = imm d := by
   simp only [target, h]; exact relTarget_lit h
 
 /-- A symbolic target defined at `x` is the relocation's value. -/
-theorem target_of_sym {L : Kraken.Label → Option Int} {pc : Int} {k : RelocKind} {e : ConstExpr}
-    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a))) (hL : L s = some x) :
-    target L pc k e = imm (k.value (x + a) pc) := by
+theorem target_of_sym {S : SymMap} {pc : Int} {k : RelocKind} {e : ConstExpr}
+    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a))) (hL : S k s = some x) :
+    target S pc k e = imm (k.value (x + a) pc) := by
   simp [target, h, hL]
 
-theorem adrpTarget_got {L G : Kraken.Label → Option Int} {pc : Int} {s : Kraken.Label} {x : Int}
-    (hG : G s = some x) :
-    adrpTarget L G pc (.pg_hi21 (.sym .got s)) = imm (RelocKind.adrGotPage.value x pc) := by
-  simp [adrpTarget, hG]
+/-- A modifier's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`) whose table entry is `x`. -/
+theorem adrpTarget_mod {S : SymMap} {pc : Int} {m : SymModifier} {k : RelocKind}
+    {s : Kraken.Label} {x : Int} (hm : RelocKind.modPage m = some k) (hx : S k s = some x) :
+    adrpTarget S pc (.pg_hi21 (.sym m s)) = imm (k.value x pc) := by
+  simp [adrpTarget, hm, hx]
 
 /-- What `relTarget` accepts is a literal or `sym + k`: never an operator such as `:pg_hi21:`, nor
-a GOT reference. -/
+a modifier. -/
 theorem relTarget_ok_cases {e : ConstExpr} {r : Int ⊕ (Kraken.Label × Int)}
-    (h : relTarget e = .ok r) : (∀ e', e ≠ .pg_hi21 e') ∧ ∀ s, e ≠ .sym .got s := by
-  constructor <;> intro x hx <;> subst hx <;>
-    simp [relTarget, Value.ofConstExpr, lin] at h
+    (h : relTarget e = .ok r) : (∀ e', e ≠ .pg_hi21 e') ∧ ∀ m s, e ≠ .sym m s := by
+  constructor
+  · intro x hx; subst hx; simp [relTarget, Value.ofConstExpr, lin] at h
+  · intro m x hx; subst hx; simp [relTarget, Value.ofConstExpr, lin] at h
 
 /-- `adrp`'s literal target (`.int64 k`, a page displacement) is unchanged. -/
-theorem adrpTarget_of_lit {L G : Kraken.Label → Option Int} {pc : Int} {e : ConstExpr} {d : Int}
-    (h : relTarget e = .ok (.inl d)) : adrpTarget L G pc e = imm d := by
+theorem adrpTarget_of_lit {S : SymMap} {pc : Int} {e : ConstExpr} {d : Int}
+    (h : relTarget e = .ok (.inl d)) : adrpTarget S pc e = imm d := by
   have hn := (relTarget_ok_cases h).1
   unfold adrpTarget
   split
@@ -580,9 +618,10 @@ theorem adrpTarget_of_lit {L G : Kraken.Label → Option Int} {pc : Int} {e : Co
   · exact target_of_lit h
 
 /-- `adrp`'s symbolic target, bare (`sym + k`): `ADR_PREL_PG_HI21`'s value. -/
-theorem adrpTarget_of_sym {L G : Kraken.Label → Option Int} {pc : Int} {e : ConstExpr}
-    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a))) (hL : L s = some x) :
-    adrpTarget L G pc e = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
+theorem adrpTarget_of_sym {S : SymMap} {pc : Int} {e : ConstExpr}
+    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a)))
+    (hL : S .adrPrelPgHi21 s = some x) :
+    adrpTarget S pc e = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
   have hn := (relTarget_ok_cases h).1
   unfold adrpTarget
   split
@@ -590,38 +629,80 @@ theorem adrpTarget_of_sym {L G : Kraken.Label → Option Int} {pc : Int} {e : Co
   · exact absurd rfl (hn _)
   · exact target_of_sym h hL
 
-/-- `adrp`'s symbolic target under `:pg_hi21:` (`:pg_hi21:(sym + k)`, not a GOT page):
+/-- `adrp`'s symbolic target under `:pg_hi21:` (`:pg_hi21:(sym + k)`, not a modifier's page):
 `ADR_PREL_PG_HI21`'s value. -/
-theorem adrpTarget_pg_of_sym {L G : Kraken.Label → Option Int} {pc : Int} {e : ConstExpr}
-    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a))) (hL : L s = some x) :
-    adrpTarget L G pc (.pg_hi21 e) = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
+theorem adrpTarget_pg_of_sym {S : SymMap} {pc : Int} {e : ConstExpr}
+    {s : Kraken.Label} {a x : Int} (h : relTarget e = .ok (.inr (s, a)))
+    (hL : S .adrPrelPgHi21 s = some x) :
+    adrpTarget S pc (.pg_hi21 e) = imm (RelocKind.adrPrelPgHi21.value (x + a) pc) := by
   have hn := (relTarget_ok_cases h).2
   unfold adrpTarget
   split
-  · rename_i s' hs; cases hs; exact absurd rfl (hn s')
+  · rename_i m s' hs; cases hs; exact absurd rfl (hn m s')
   · rename_i e' hs; cases hs; exact target_of_sym h hL
   · rename_i hne; exact absurd rfl (hne e)
 
-theorem lo12Field_got {L G : Kraken.Label → Option Int} {k : RelocKind} {s : Kraken.Label}
-    {x : Int} (hG : G s = some x) :
-    lo12Field L G k (.lo12 (.sym .got s)) = imm (RelocKind.ld64GotLo12Nc.value x 0 % 4096) := by
-  simp [lo12Field, hG]
+/-- A modifier's low 12 bits in a load (`:got_lo12:s`, `:gottprel_lo12:s`, `:tlsdesc_lo12:s`)
+whose table entry is `x`. -/
+theorem lo12Field_mod {S : SymMap} {k k' : RelocKind} {m : SymModifier} {s : Kraken.Label}
+    {x : Int} (hm : RelocKind.modLd64 m = some k') (hx : S k' s = some x) :
+    lo12Field S k (.lo12 (.sym m s)) = imm (k'.value x 0 % 4096) := by
+  simp [lo12Field, hm, hx]
 
-/-- A successful `symOf` is not of a GOT slot (`lin` refuses `.sym .got _`). -/
-theorem symOf_ok_not_got {o e : ConstExpr} {p : Kraken.Label × Int} (h : symOf o e = .ok p) :
-    ∀ l, e ≠ .sym .got l := by
-  intro l hl; subst hl
+/-- A successful `symOf` is not of a modifier (`lin` refuses `.sym _ _`). -/
+theorem symOf_ok_not_sym {o e : ConstExpr} {p : Kraken.Label × Int} (h : symOf o e = .ok p) :
+    ∀ m l, e ≠ .sym m l := by
+  intro m l hl; subst hl
   simp [symOf, Value.ofConstExpr, lin] at h
 
-theorem lo12Field_sym {L G : Kraken.Label → Option Int} {k : RelocKind} {e : ConstExpr}
+theorem lo12Field_sym {S : SymMap} {k : RelocKind} {e : ConstExpr}
     {s : Kraken.Label} {a x : Int} (h : symOf (.lo12 e) e = .ok (s, a))
-    (hL : L s = some x) : lo12Field L G k (.lo12 e) = imm (k.value (x + a) 0 % 4096) := by
-  have hn := symOf_ok_not_got h
+    (hL : S k s = some x) : lo12Field S k (.lo12 e) = imm (k.value (x + a) 0 % 4096) := by
+  have hn := symOf_ok_not_sym h
   unfold lo12Field
   split
-  · rename_i l hl; cases hl; exact absurd rfl (hn l)
+  · rename_i m l hl; cases hl; exact absurd rfl (hn m l)
   · rename_i e' he; cases he; simp [h, hL]
   · rename_i hne; exact absurd rfl (hne e)
+
+/-- A constant `add` immediate folds to its literal in `addImm` too: a constant is never
+`:lo12:` or `:tprel_hi12:`. -/
+theorem addImm_of_constOf {S : SymMap} {e : ConstExpr} {v : Int} (h : constOf e = .ok v) :
+    addImm S e = imm v := by
+  cases e
+  case lo12 e' => simp [constOf, Value.ofConstExpr, lin] at h
+  case hi12 e' => simp [constOf, Value.ofConstExpr, lin] at h
+  all_goals simp only [addImm]; exact fold_of_constOf h
+
+/-- An `add` immediate `:lo12:` operand of kind `k` (`addLo12`), whose target's entry is `x`. -/
+theorem addImm_lo12 {S : SymMap} {e : ConstExpr} {k : RelocKind} {s : Kraken.Label} {a x : Int}
+    (h : addLo12 (.lo12 e) e = .ok (k, s, a)) (hx : S k s = some x) :
+    addImm S (.lo12 e) = imm (k.value (x + a) 0 % 4096) := by
+  simp [addImm, h, hx]
+
+/-- An `add` immediate `:tprel_hi12:(s + k)`, whose thread-pointer offset is `x`. -/
+theorem addImm_hi12 {S : SymMap} {e : ConstExpr} {s : Kraken.Label} {a x : Int}
+    (h : tprelOf (.hi12 e) e = .ok (s, a)) (hx : S .tlsleAddTprelHi12 s = some x) :
+    addImm S (.hi12 e) = imm (RelocKind.tlsleAddTprelHi12.value (x + a) 0 / 4096) := by
+  simp [addImm, h, hx]
+
+/-- `addLo12`'s kinds are the unscaled `add` kinds, none PC-relative. -/
+theorem addLo12_kind {o e : ConstExpr} {k : RelocKind} {s : Kraken.Label} {a : Int}
+    (h : addLo12 o e = .ok (k, s, a)) :
+    k = .addAbsLo12Nc ∨ k = .tlsleAddTprelLo12Nc ∨ k = .tlsdescAddLo12 := by
+  unfold addLo12 at h
+  split at h
+  · cases h; simp
+  · split at h
+    · cases h; simp
+    · simp only [bind, Except.bind] at h
+      split at h
+      · cases h
+      · cases h; simp
+
+theorem addLo12_pcrel {o e : ConstExpr} {k : RelocKind} {s : Kraken.Label} {a : Int}
+    (h : addLo12 o e = .ok (k, s, a)) : k.pcrel = false := by
+  rcases addLo12_kind h with rfl | rfl | rfl <;> rfl
 
 /-! ## A PC-relative branch -/
 
@@ -629,15 +710,13 @@ theorem lo12Field_sym {L G : Kraken.Label → Option Int} {k : RelocKind} {e : C
 word is `base` with the field `q`, and the normalised target is `q` sign-extended, times 4. A
 literal displacement is the encoder's own check; a symbol's is `apply_branch`. -/
 theorem branchRel_ok {mn : String} {base : Nat} {k : RelocKind} {lo n : Nat} {t : ConstExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
     (hk : k = .call26 ∧ lo = 0 ∧ n = 26 ∨ k = .jump26 ∧ lo = 0 ∧ n = 26 ∨
       k = .condbr19 ∧ lo = 5 ∧ n = 19 ∨ k = .tstbr14 ∧ lo = 5 ∧ n = 14)
     (hb : base < 2 ^ 32) (hf : field base lo n = 0)
-    (h : branchRel mn base k lo n t = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    (h : branchRel mn base k lo n t = .ok f) (hr : f.resolveWith S pc = .ok bs) :
     ∃ q, q < 2 ^ n ∧ bs = Elf.le 4 (base ||| q <<< lo) ∧
-      target L pc k t = imm (sext q n * 4) := by
-  have hv : k.viaGot = false := by
-    rcases hk with ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> rfl
+      target S pc k t = imm (sext q n * 4) := by
   have hn : 0 < n := by
     rcases hk with ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ <;> decide
   simp only [branchRel, bind_eq_ok] at h
@@ -656,7 +735,6 @@ theorem branchRel_ok {mn : String} {base : Nat} {k : RelocKind} {lo n : Nat} {t 
   · simp only [pure_eq_ok] at h
     subst h
     obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    simp only [withGot_eq, hv, Bool.false_eq_true, ↓reduceIte] at hx
     obtain ⟨rfl, h4, h1, h2⟩ := apply_branch hk hb hf hap
     refine ⟨_, bitsOf_lt _ _, rfl, ?_⟩
     rw [target_of_sym hrt hx]

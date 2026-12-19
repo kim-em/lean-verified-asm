@@ -1726,10 +1726,11 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
   refine Program.relocs_ok hr hs hit hf hres hag hfaith hsm T pc hS hload hR ?_
   intro hg
   cases hsc : f.kind.ldstScaled
-  · -- Every other kind but the GOT ones has scale 1.
+  · -- Every other `plain` kind has scale 1.
     have : f.kind.lo12Scale = 1 := by
       cases e : f.kind <;> rw [e] at hsc hg <;>
-        simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.lo12Scale, Encode.RelocKind.viaGot]
+        simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.lo12Scale,
+          Encode.RelocKind.targetClass]
     rw [this]; omega
   -- A scaled `:lo12:` fixup is an instruction's.
   have hinstr : ∃ i frag, it = .kraken (.instr i) ∧ Encode.encode i = .ok frag ∧
@@ -1754,14 +1755,14 @@ theorem relocs_ok (c : CheckedProgram) {s : Section} (hs : s ∈ c.program.secti
   have hk : CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind = true :=
     Program.kindOk_of_relocErrors hr hs hit hf hres hag hfaith.copy
       hfaith.cplt
-  have hd : f.kind.direct = true ∧ f.kind.veneered = false ∧ f.kind.viaGot = false := by
+  have hd : f.kind.direct = true ∧ f.kind.veneered = false ∧ f.kind.targetClass = .plain := by
     cases e : f.kind <;> rw [e] at hsc <;>
       simp_all [Encode.RelocKind.ldstScaled, Encode.RelocKind.direct,
-        Encode.RelocKind.veneered, Encode.RelocKind.viaGot]
+        Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
   have hrem : M.remote f.symbol = false := by
     cases hm : M.remote f.symbol
     · rfl
-    · rw [hm, CodeModel.kindOk_true, hd.1] at hk; cases hk
+    · simp [hm, CodeModel.kindOk_true, hd.1] at hk
   have hab : (f.kind == .abs64) = false := by
     cases e : f.kind <;> rw [e] at hsc <;> simp_all [Encode.RelocKind.ldstScaled]
   simp only [Link.LinkModel.relocSym, hd.2.2, hd.2.1, hab, Bool.false_eq_true, ↓reduceIte,
