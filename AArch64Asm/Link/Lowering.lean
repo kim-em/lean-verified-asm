@@ -801,17 +801,17 @@ theorem Keeps.refl (rs : List XReg) (s : MachineData) : Keeps rs s s :=
 theorem Keeps.mono {rs rs' : List XReg} {s s' : MachineData} (h : Keeps rs s s')
     (hsub : ∀ r, r ∈ rs → r ∈ rs') : Keeps rs' s s' :=
   ⟨Clobbers.Agree.mono (a := { xregs := rs, nzcv := true }) (b := { xregs := rs', nzcv := true })
-    ⟨hsub, fun h => h, fun h => h, fun h => h⟩ h.1, h.2⟩
+    ⟨hsub, fun h => h, fun h => h, fun h => h, fun h => h⟩ h.1, h.2⟩
 
 theorem Keeps.trans {rs : List XReg} {s₁ s₂ s₃ : MachineData} (h₁ : Keeps rs s₁ s₂)
     (h₂ : Keeps rs s₂ s₃) : Keeps rs s₁ s₃ :=
   ⟨(h₁.1.trans h₂.1).mono ⟨fun r hr => by simpa using hr, fun h => by simp at h,
-    fun _ => rfl, fun h => by simp at h⟩, h₂.2.trans h₁.2⟩
+    fun _ => rfl, fun h => by simp at h, fun h => by simp at h⟩, h₂.2.trans h₁.2⟩
 
 theorem Keeps.setXReg (rs : List XReg) (s : MachineData) {r : XReg} (hr : r ∈ rs)
     (v : BitVec 64) : Keeps rs s { s with regs := s.regs.setXReg r v } :=
   ⟨⟨fun _ hr' => getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ hr)), fun _ => SP_setXReg ..,
-    fun h => by simp at h, fun _ => rfl, rfl, rfl⟩, rfl⟩
+    fun h => by simp at h, fun _ => rfl, fun _ => rfl, rfl, rfl⟩, rfl⟩
 
 /-- A step of `E` from a state whose PC is not `a`: runs of it stop at the first visit to `a`, so
 `Eventually (stepUntil E a) (fun st => st.pc = a ∧ Q st)` says that `Q` holds at that first

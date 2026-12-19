@@ -620,7 +620,8 @@ theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List
       List.getElem?_append_left hj]) ?_
   intro s' hcs hidx hm hag
   have hagree : (boundClobbers r).Sub (checkedClobbers r) :=
-    ⟨by simp [checkedClobbers], fun h => by simp at h, fun _ => rfl, fun h => by simp at h⟩
+    ⟨by simp [checkedClobbers], fun h => by simp at h, fun _ => rfl, fun h => by simp at h,
+      fun h => by simp at h⟩
   have hkb : W[k + (bound r cases.length).length]? = some (bhs dflt) := by
     rw [hget _ (by simp [checkCode]), checkCode, List.append_assoc,
       List.getElem?_append_right (by omega)]
@@ -647,7 +648,8 @@ theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List
     refine ⟨⟨?_, hm'.trans hm⟩, ?_⟩
     · rw [hpc, hidx]; simp [hin]
     · exact (hag.trans ha).mono ⟨by simp [checkedClobbers, clobbers],
-        fun h => by simp [clobbers] at h, fun _ => rfl, fun h => by simp [clobbers] at h⟩
+        fun h => by simp [clobbers] at h, fun _ => rfl, fun h => by simp [clobbers] at h,
+        fun h => by simp [clobbers] at h⟩
 
 /-- **`Jump.tableChecked`**: `Jump.table` behind a bounds check (`checkCode`): any index is
 allowed, and an index `≥ n` (unsigned) goes to `dflt`. NZCV is clobbered as well. The length

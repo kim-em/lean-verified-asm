@@ -561,8 +561,8 @@ def EnterContract (c : CheckedFrameConfig) : Prop :=
 /-- **The epilogue leaves memory as it was** (proved: `leave_preservesMem`): its final memory equals its initial
 memory, so the rest of memory, and a result predicate over it (an `x8` buffer), survive. This
 does not exclude a store later undone; the block-invariants test rejects every epilogue store.
-`Clobbers` covers registers, the flags, the exclusive monitor and the system registers, not
-memory, hence this separate statement (`memory`: the known and the UNKNOWN bytes). -/
+`Clobbers` covers the UNKNOWN bytes but not the known ones, hence this separate statement
+(`memory`: the known and the UNKNOWN bytes). -/
 def LeavePreservesMem (c : CheckedFrameConfig) : Prop :=
   ∀ [WellFormedLayout (leave c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
     (t : MachineData),
@@ -1400,7 +1400,8 @@ what `Frame.vaOps` gives in a frame's body, `FrameInvS.vaStart_operands`), and `
 `Varargs.start s o` runs aligned to its end and leaves the `va_list` of the plan's section 2:
 `__stack = E + stackOffset`, `__gr_top = E`, `__vr_top = E − alignUp G 16`, `__gr_offs = −G` and
 `__vr_offs = 0`, with the save area unchanged; it changes only `StartOps.clobbers o` (`S`, and
-`T` when used), not the flags, and no other memory. A `va_list` over the save area (say
+`T` when used), not the flags, and no other memory: no other known byte (the frame `F`) and no
+UNKNOWN byte (`Clobbers.Agree`, with no `unknown`). A `va_list` over the save area (say
 `va = save`) is excluded (`StartContract.va_ne_save`): it would overwrite saved arguments while
 still storing every field right. -/
 def StartContract (s : Start) (o : StartOps) : Prop :=

@@ -227,8 +227,10 @@ theorem tlsDescFilled_eq {l : Kraken.Label} {d : Int64} (h : M.tlsdesc l = some 
   simp [TlsDescFilled, h]
 
 /-- What the descriptor call's `blr` may change: `x0` (the result), `x1`, `x30` (the link
-register), the flags and the exclusive monitor (a resolver, like every callee, may clear it). -/
-def tlsDescClobbers : Clobbers := { xregs := [.X0, .X1, .X30], nzcv := true, excl := true }
+register), the flags, the exclusive monitor (a resolver, like every callee, may clear it) and the
+UNKNOWN bytes. `TlsDescRet` bounds the UNKNOWN bytes it may change by the loader's memory. -/
+def tlsDescClobbers : Clobbers :=
+  { xregs := [.X0, .X1, .X30], nzcv := true, excl := true, unknown := true }
 
 /-- **The loader's memory**, within the addresses `Lp`: one opaque region, a set of bytes. On
 glibc (the platform assumption in `docs/ASM-aarch64.md`) it holds every byte the resolver and its
@@ -238,6 +240,9 @@ TLS variables such as libc's allocator state, the allocator's metadata and free 
 loader's own data. The resolver's internals are not modelled: its extent and contents are
 unconstrained, so it may grow, shrink or change in any way, but never outside `Lp`. -/
 def LoaderMem (Lp : BitVec 64 → Prop) : DataMem → Prop := fun m => ∀ a ∈ m, Lp a
+
+/-- `a` is one of the `n` bytes of stack just below `r`, the bytes of `Kraken.Stack.Reserve n r`. -/
+def InReserve (n : Nat) (r a : BitVec 64) : Prop := (a - (r - .ofNat 64 n)).toNat < n
 
 /-- `P` lies outside the addresses `Lp`, address by address: no memory satisfying `P` has an
 address in `Lp`, whichever bytes the split gives it. -/
@@ -281,8 +286,11 @@ return, the return address `ret`, and the rest as `TlsDescEntry`'s:
 * memory still has the descriptor, the `n` bytes below the entry `sp` (owned, their contents
   unconstrained) and the caller's frame `R'` as it was, and the loader's memory (`LoaderMem Lp`),
   which may have changed in any way within `Lp`;
-* no byte is both known and UNKNOWN (`MemApart`), and the UNKNOWN bytes outside `Lp` are as at
-  entry: the resolver changes memory, known or UNKNOWN, only within `Lp`.
+* no byte is both known and UNKNOWN (`MemApart`), and outside `Lp` the UNKNOWN bytes and, outside
+  the `n` bytes below the entry `sp` too (`InReserve`), the known bytes are as at entry. Separation
+  frames `R'` only as far as `R'` says, and `R'` may own a byte without fixing its value; so the
+  footprint is stated address by address: the resolver changes memory, known or UNKNOWN, only
+  within `Lp` and its stack allowance.
 
 **It promises the address, not the memory there.** A continuation that dereferences the
 symbol's address needs its own premise owning the TLS variable's bytes, in its frame, exactly as
@@ -299,7 +307,9 @@ def TlsDescRet (th th' : ThreadTls) (l : Kraken.Label) (fn arg ret : Int64) (n :
     tlsDescClobbers.Agree t.data t'.data ∧
     (t'.data.dmem =⋆ M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆
       R' ⋆ LoaderMem Lp) ∧
-    MemApart t'.data ∧ ∀ a, ¬ Lp a → t'.data.unknownMem[a]? = t.data.unknownMem[a]?
+    MemApart t'.data ∧
+    ∀ a, ¬ Lp a → (¬ InReserve n t.data.regs.SP.toBitVec a → t'.data.dmem[a]? = t.data.dmem[a]?) ∧
+      t'.data.unknownMem[a]? = t.data.unknownMem[a]?
 
 private theorem inter_empty {p q : DataMem} (h : ∀ k, k ∈ p → k ∈ q → False) : p.inter q = ∅ := by
   rw [Std.ExtHashMap.eq_empty_iff_forall_not_mem]
@@ -343,8 +353,9 @@ theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {m off : Int64} {g
                    dmem := a.union (c.insert y v), unknownMem := t.data.unknownMem.erase y }, ret⟩,
     ⟨rfl, th.extends_withBlock _ m b g, hcur.withBlock hcoh, ⟨_, haddr, rfl⟩,
       ⟨fun r hr => ?_, fun _ => rfl, fun _ => rfl, fun h => by simp [tlsDescClobbers] at h,
-        rfl, rfl⟩,
-      ⟨a, c.insert y v, rfl, hac, ha, ?_⟩, fun k hk hkd => ?_, fun k hk => ?_⟩, rfl, ?_⟩
+        fun h => by simp [tlsDescClobbers] at h, rfl, rfl⟩,
+      ⟨a, c.insert y v, rfl, hac, ha, ?_⟩, fun k hk hkd => ?_, fun k hk => ⟨fun _ => ?_, ?_⟩⟩, rfl,
+      ?_⟩
   · cases r <;> simp_all [tlsDescClobbers, Kraken.AArch64.Reg64s.getXReg]
   · intro k hk
     rw [Std.ExtHashMap.mem_insert] at hk
@@ -360,6 +371,13 @@ theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {m off : Int64} {g
       rcases hkc with hyk | hkc
       · simp only [beq_iff_eq] at hyk; exact hky hyk
       · exact hap k hku (hdm _ (.inr hkc))
+  · -- `k` is not the loader address `y`, so its known byte is as at entry.
+    show (a.union (c.insert y v))[k]? = t.data.dmem[k]?
+    have hyk : (y == k) = false := by
+      simp only [beq_eq_false_iff_ne]; exact fun h => hk (h ▸ hy)
+    rw [← hu, Std.ExtHashMap.union_eq, Std.ExtHashMap.union_eq, Std.ExtHashMap.getElem?_union,
+      Std.ExtHashMap.getElem?_union, Std.ExtHashMap.getElem?_insert]
+    simp [hyk]
   · show (t.data.unknownMem.erase y)[k]? = t.data.unknownMem[k]?
     rw [Std.ExtHashMap.getElem?_erase]
     have : (y == k) = false := by
