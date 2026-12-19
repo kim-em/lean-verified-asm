@@ -628,13 +628,18 @@ prologue, the body (`bodyProg`) and the final epilogue with its `ret`. -/
 def fnProg (c : CheckedFrameConfig) (parts : List FnPart) : Code :=
   (enter c).prog ++ (bodyProg c parts ++ (epilogue c).prog)
 
-/-- A function body's fragments, with their CFI: each part's fragment (a part `Frame.function`
-accepts has none), and for each `earlyReturn` the early epilogue. Their code is
-`bodyProg c parts` (`bodyFrags_prog`). -/
-def bodyFrags (c : CheckedFrameConfig) : List FnPart → List Fragment
-  | [] => []
-  | .code f :: ps | .dispatch f _ :: ps => f :: bodyFrags c ps
-  | .earlyReturn :: ps => epilogue c (last := false) :: bodyFrags c ps
+/-- A body part's fragment, with its CFI (a part `Frame.function` accepts has none), and for an
+`earlyReturn` the early epilogue `early`. -/
+def FnPart.frag (early : Fragment) : FnPart → Fragment
+  | .code f | .dispatch f _ => f
+  | .earlyReturn => early
+
+/-- A function body's fragments, with their CFI: each part's (`FnPart.frag`), the early
+epilogue built once for all the `earlyReturn`s, in one pass (`List.map`, tail-recursive). Their
+code is `bodyProg c parts` (`bodyFrags_prog`). -/
+def bodyFrags (c : CheckedFrameConfig) (parts : List FnPart) : List Fragment :=
+  let early := epilogue c (last := false)
+  parts.map (FnPart.frag early)
 
 /-- **The function as a fragment**: the prologue, the body and the final epilogue, with the CFI
 `Frame.function` emits between them (`.cfi_startproc` and `.cfi_endproc` aside), assembled in
@@ -646,10 +651,10 @@ def fnFrag (c : CheckedFrameConfig) (parts : List FnPart) : Fragment :=
 theorem bodyFrags_prog (c : CheckedFrameConfig) :
     ∀ parts, (bodyFrags c parts).flatMap (·.prog) = bodyProg c parts
   | [] => rfl
-  | .code f :: ps | .dispatch f _ :: ps => by
-    rw [bodyFrags, List.flatMap_cons, bodyFrags_prog c ps]; rfl
-  | .earlyReturn :: ps => by
-    rw [bodyFrags, List.flatMap_cons, bodyFrags_prog c ps]; rfl
+  | .code f :: ps | .dispatch f _ :: ps | .earlyReturn :: ps => by
+    have ih := bodyFrags_prog c ps
+    simp only [bodyFrags, List.map_cons, List.flatMap_cons] at ih ⊢
+    rw [ih]; rfl
 
 theorem fnFrag_prog (c : CheckedFrameConfig) (parts : List FnPart) :
     (fnFrag c parts).prog = fnProg c parts := by
@@ -759,19 +764,24 @@ theorem rowsScan_getElem (cfi : List (Nat × CfiDirective)) (m j : Nat) (h : j <
 `UnwindOk` is what it reads. -/
 def bodyRow (c : CheckedFrameConfig) : UnwindRow := rowAt (enter c).cfi (enter c).prog.length
 
-/-- **The function's rows**, before each of its directives, from its emitted CFI (`fnFrag`), in
-one pass over its CFI buckets (`Fragment.cfiBuckets`, computed once). Entry `j` is
-`rowAt (fnFrag c parts).cfi j` (`rowsScan_getElem`, with the buckets' agreement with
-`cfiAtPos` checked for every shape: `tests/A64FrameTests.lean`, `rowClasses`). -/
-def fnRows (c : CheckedFrameConfig) (parts : List FnPart) : Array UnwindRow :=
-  let f := fnFrag c parts
+/-- **A fragment's rows**, before each of its directives, from its CFI, in one pass over its CFI
+buckets (`Fragment.cfiBuckets`, computed once). Entry `j` is `rowAt f.cfi j`
+(`rowsScan_getElem`, with the buckets' agreement with `cfiAtPos` checked for every shape:
+`tests/A64FrameTests.lean`, `rowClasses`). -/
+def fragRows (f : Fragment) : Array UnwindRow :=
   let b := f.cfiBuckets
   ((rowsScan (fun k => b[k]?.getD []) (cieRow, []) 0 f.prog.length).map (·.1)).toArray
 
-/-- The instructions of `fnProg c parts` whose row is `ok`'s, from `fnRows`, in one pass. -/
+/-- **The function's rows**, from its emitted CFI (`fnFrag`). -/
+def fnRows (c : CheckedFrameConfig) (parts : List FnPart) : Array UnwindRow :=
+  fragRows (fnFrag c parts)
+
+/-- The instructions of `fnProg c parts` whose row is `ok`'s, in one pass over the assembled
+function (`fnFrag`, built once: its code is `fnProg c parts`, `fnFrag_prog`) and its rows. -/
 def idxWhere (c : CheckedFrameConfig) (parts : List FnPart) (ok : UnwindRow → Bool) : List Nat :=
-  let p := (fnProg c parts).toArray
-  let rows := fnRows c parts
+  let f := fnFrag c parts
+  let p := f.prog.toArray
+  let rows := fragRows f
   (List.range p.size).filter fun j =>
     (match p[j]? with | some (.instr _) => true | _ => false) && ok (rows[j]?.getD cieRow)
 

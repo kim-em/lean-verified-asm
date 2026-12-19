@@ -584,8 +584,9 @@
     and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at
     every state of a call, for any body), `ownState_of_bodyCode`, `UnwindRow`, `rowAt`,
     `bodyRow`, `cieRow`, `bodyIdx`, `cieIdx`, `fnFrag`, `fnRows` (all rows in one pass over the
-    CFI buckets, equal to `rowAt`'s: `rowsScan_getElem`; the fragments assembled by `concat`, so
-    the classification is linear), `ReturnsFrom` (`EntersValidCallee`'s return postcondition,
+    CFI buckets, equal to `rowAt`'s: `rowsScan_getElem`; the fragments assembled by `concat`, the early
+    epilogue built once, and every pass tail-recursive, so the classification is linear and
+    stack-safe), `ReturnsFrom` (`EntersValidCallee`'s return postcondition,
     named), `CallRule.cells` (`Own := fun _ => False` gives the rule as
     17.5 stated it); the example moved to a frame with a frame pointer, and proves `BodyInv` at
     the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`).

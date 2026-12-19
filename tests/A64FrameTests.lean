@@ -919,6 +919,35 @@ def frameOk (cfg : FrameConfig) : Bool := (frameProblems cfg) matches .ok _
     (Frame.cieIdx c parts).length == 8002
   | .error _ => false
 
+-- The early epilogue is built once for the function (`bodyFrags`). Its geometry is the
+-- configuration's, so rebuilding it at every `earlyReturn` costs slots × early returns: with
+-- 2000 slots and 2000 early returns the classification takes tens of milliseconds, against
+-- over ten seconds rebuilding it.
+def manySlots : FrameConfig :=
+  { framePointer := true, saved := [.x19], slots := List.replicate 2000 ({ size := 8 } : SlotSpec) }
+
+#guard match manySlots.checked with
+  | .ok c =>
+    let parts := (List.range 2000).flatMap fun _ =>
+      [Frame.FnPart.code { prog := [nop] }, .earlyReturn]
+    (Frame.cieIdx c parts).length == 2002
+  | .error _ => false
+
+/-- **A deep body is classified without exhausting the stack**: a body of 300,000
+one-instruction parts, which `Frame.function` emits, has its rows and indices computed in
+tail-recursive passes (`bodyFrags` is a `List.map`, `concat` and `rowsScan` loops, and the
+indices are read from the assembled fragment, not from a `bodyProg` traversal). Run compiled by
+`lake exe tests`, on the main thread's stack, where a recursion per part overflows. -/
+def deepBodyFailures : List String :=
+  let parts := List.replicate 300000 (Frame.FnPart.code { prog := [nop] })
+  match (FrameConfig.checked { framePointer := true, saved := [.x19] }) with
+  | .ok c =>
+    let ok := (Frame.function c.cfg "deep" parts) matches .ok _
+    (if ok then [] else ["Frame.function refuses the deep body"]) ++
+      (if (Frame.cieIdx c parts).length == 2 then [] else ["cieIdx of the deep body"]) ++
+      (if (Frame.bodyIdx c parts).length == 300001 then [] else ["bodyIdx of the deep body"])
+  | .error e => [e]
+
 #guard shapeCfgs.all frameOk
 #guard [twoFp, twoBig, realVa, leafVa, fpBody, realignedEmpty].all frameOk
 

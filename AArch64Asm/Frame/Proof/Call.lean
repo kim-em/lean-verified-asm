@@ -384,8 +384,8 @@ theorem ownState_of_bodyCode {c : CheckedFrameConfig} {parts : List FnPart} {W :
     OwnState (fnCode c parts W start) (cieCode c parts W start) s ret u := by
   obtain ⟨j, hj, hpc⟩ := h
   refine ⟨⟨j, ?_, hpc⟩, fun hc => hc.1.2 ⟨j, hj, hpc⟩⟩
-  unfold bodyIdx at hj
-  exact (List.mem_filter.1 hj).1
+  unfold bodyIdx idxWhere at hj
+  simpa [fnFrag_prog] using (List.mem_filter.1 hj).1
 
 /-- **`StaysOut` gives `bodyInv_of_staysOut`'s premise**, with no `Q`: the callee's phase. -/
 theorem staysOut_cells {cfg : FrameConfig} {ra : Int64} {t : MachineData}
