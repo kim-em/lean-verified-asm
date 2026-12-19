@@ -230,12 +230,13 @@ theorem tlsDescFilled_eq {l : Kraken.Label} {d : Int64} (h : M.tlsdesc l = some 
 register) and the flags. -/
 def tlsDescClobbers : Clobbers := { xregs := [.X0, .X1, .X30], nzcv := true }
 
-/-- **The loader's memory**, within the addresses `Lp`: one opaque region, all the memory the
-loader owns (on glibc, the platform assumption in `docs/ASM-aarch64.md`: the TCB, the DTVs with
-their counters and entries, the TLS blocks it allocates or frees, the allocator's metadata and
-free memory, and the loader's own data). The resolver's internals are not modelled: its extent
-and contents are unconstrained, so it may grow, shrink or change in any way, but never outside
-`Lp`. -/
+/-- **The loader's memory**, within the addresses `Lp`: one opaque region, a set of bytes. On
+glibc (the platform assumption in `docs/ASM-aarch64.md`) it holds every byte the resolver and its
+callees may write, other than the stack below `sp` (`Kraken.Stack.Reserve`): the TCB, the DTVs
+with their counters and entries, the bytes of the TLS blocks it allocates or frees, runtime-private
+TLS variables such as libc's allocator state, the allocator's metadata and free memory, and the
+loader's own data. The resolver's internals are not modelled: its extent and contents are
+unconstrained, so it may grow, shrink or change in any way, but never outside `Lp`. -/
 def LoaderMem (Lp : BitVec 64 → Prop) : DataMem → Prop := fun m => ∀ a ∈ m, Lp a
 
 /-- `P` lies outside the addresses `Lp`, address by address: no memory satisfying `P` has an

@@ -1226,15 +1226,34 @@ allowance and the caller's frame, and may change the loader's memory in any way 
 dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
 It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
 
-**Platform assumption: the loader's memory on glibc.** `Lp` must cover every byte the TLS
-descriptor resolver (`_dl_tlsdesc_dynamic` and what it calls: `__tls_get_addr`'s slow path,
-`_dl_update_slotinfo`, `malloc` and `free`) may write: the thread's TCB, its DTV (the DTV pointer
-in the TCB, `dtv[0].counter`, every entry) and any DTV it replaces, the TLS blocks it allocates,
-initialises or frees (those of modules loaded since the thread last updated, and of unloaded
-modules), the allocator's metadata and free memory, and the loader's own data (the slot-info
-list, its lock and generation counter). A block that is current when the call is made is not
-written by the resolver, so the bytes of TLS variables in it may lie outside `Lp`, in the
-caller's frame, as `TlsDescEntry` requires of them. `LinkModel.resolver` is Kraken's AArch64
+**Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
+must cover every byte that the TLS descriptor resolver and its callees may write, other than the
+stack below `sp`. The callees include `_dl_tlsdesc_dynamic`, `__tls_get_addr`'s slow path,
+`_dl_update_slotinfo`, `malloc` (with `tcache_init`) and `free`. The bytes covered are:
+- the thread's TCB;
+- its DTV (the DTV pointer in the TCB, `dtv[0].counter` and every entry) and any DTV it replaces;
+- the bytes of the TLS blocks it allocates, initialises or frees (those of modules loaded since
+  the thread last updated, and of unloaded modules);
+- runtime-private TLS variables that it or its callees write, even in a block that is already
+  current, such as libc's allocator state (glibc 2.39's `tcache`, which `tcache_init` sets on the
+  thread's first `malloc`);
+- the allocator's metadata and free memory;
+- the loader's own data (the slot-info list, its lock and generation counter).
+
+The bytes of current blocks that the caller owns, its own TLS variables, are not written. So they
+may lie outside `Lp`, in the caller's frame, as `TlsDescEntry` requires of them.
+
+**Platform assumption: the resolver's stack.** The resolver's writes below the entry `sp` (its
+register spills and frames) are not in `Lp`. `Kraken.Stack.Reserve n` covers them separately: the
+`n` bytes below `sp`, which the contract owns with their contents unconstrained, and which
+`TlsDescEntry` keeps outside `Lp`. `n` is a parameter of the contract. The allowance documented
+for glibc is **4096 bytes**. It is an assumption, not a proved bound. It rests on 20.0's
+measurement, a maximum of 1200 bytes changed below `sp` under glibc 2.39 on the hosted N2 (1192
+under 2.43, 1184 under 2.42), for a module in dynamic TLS. Bytes changed are a lower bound on bytes
+touched, so the allowance is about 3.4 times a lower bound. 20.12 measures it on every
+configuration.
+
+`LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
 `:tprel_hi12:`/`:tprel_lo12_nc:` from `tprel`),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the
