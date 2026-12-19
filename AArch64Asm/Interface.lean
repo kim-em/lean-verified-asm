@@ -67,7 +67,9 @@ relaxation (`Layout.finalLayout`):
    one, `ABS64` under `--pie` and `--pic` only in a writable section, and under `nonPic` in a
    writable section to a name that may be a shared library's function only with
    `--assume-canonical-plt` and not to an undefined weak one), and the rules that need the layout:
-   from an allocated section no reference, a GOT form included, names a label of a non-allocated one
+   from a non-allocated section no reference needs an entry the linker creates (a GOT form, an
+   initial-exec or descriptor access: `entryIssue`); from an allocated section no reference, a GOT
+   form included, names a label of a non-allocated one
    (`loadIssue`; for a symbol another object defines, such as a hidden import, that its section is
    allocated is a whole-link requirement, the user's); a relocated reference to a label of this
    program stays within the label's section (for a 4-byte PC-relative word to a section that is
@@ -138,8 +140,8 @@ structure Target where
   assumeCanonicalPlt : Bool := false
   /-- Under `pic`, allow initial-exec TLS (`:gottprel:`) besides the descriptors, as x86-64's
   `Target.iePic` does: a shared library using it needs static TLS, which the loader may refuse
-  under `dlopen`. An API field, off by default; no CLI flag. (The checker refuses every TLS
-  operator yet; the code model's rules are `CodeModel.kindOk`.) -/
+  under `dlopen`. An API field, off by default; no CLI flag (`Check.tlsError?`,
+  `CodeModel.kindOk`). -/
   iePic : Bool := false
   /-- Labels an indirect branch of the program reaches, besides the declared tables' cases: each
   must be followed by an instruction in an allocated code section and be a definition nothing
@@ -206,6 +208,11 @@ def describeKind : ErrorKind → String
   | .form .wordShape => "a data word outside the supported shapes (1, 2, 4 or 8 bytes: an \
       integer expression or a - b, of any of those widths; sym + k or sym + k - ., of 4 or 8 \
       bytes; no relocation operators)"
+  | .modifierSymbolType l true => s!"a TLS reference (a TLS operator or `.tlsdesccall`) to \
+      {repr l}, which is not a TLS object (symbol type tlsObject; `as` rejects TLS access to \
+      other symbols)"
+  | .modifierSymbolType l false => s!"a GOT reference to {repr l}, a TLS object (its address \
+      is per thread: use one of the TLS sequences)"
   | k => k.describe
 
 /-- The text of an error, before escaping (`ToString Error`). -/
@@ -406,7 +413,13 @@ def maybePlt (cm : CodeModel) (N : Names) (l : Kraken.Label) : Bool :=
 
 /-- The rules on what a `b`/`bl` (in section `sec`) goes to, `l + a`: not a data symbol, not a
 label of a non-executable section, from allocated code not a label of a non-allocated section
-(it is not loaded), and with no addend where the call may go through the PLT. -/
+(it is not loaded), with no addend where the call may go through the PLT, and with no addend to
+a weak definition. GNU `as` keeps a relocation against a weak symbol, and another object's strong
+definition may replace it at static link time: `l + a` is then an offset into that definition,
+which no rule of this unit sees (past the `mrs` of a local-exec sequence it starts, or into a
+jump-table dispatch: the checks that a branch does not enter one, `tlsEntryErrors` and
+`tableErrors`, compare the destination with this unit's definition). A preemptible name with an
+addend is the PLT rule's. -/
 def bRuleErrors (cm : CodeModel) (N : Names) (sec : Section) (pos : Pos) (txt : String)
     (l : Kraken.Label) (a : Int) : List Error :=
   let dataSym : Bool := match N.syms[l]? with
@@ -430,18 +443,50 @@ def bRuleErrors (cm : CodeModel) (N : Names) (sec : Section) (pos : Pos) (txt : 
     [.reference pos s!"{txt}: a branch to {repr l}{AArch64.addendText a}, which may go through \
       the PLT (undefined, or preemptible under --pic), with a nonzero addend (the linker \
       would apply it to the PLT stub)"]
+  else if a != 0 && (N.syms[l]?.any (·.binding == .weak)) && N.secs.contains l then
+    [.reference pos s!"{txt}: a branch to {repr l}{AArch64.addendText a}, a weak definition, \
+      with a nonzero addend (another object's strong definition may replace it, and the branch \
+      would land at that offset into the replacement): branch to a local label instead"]
   else []
+
+/-- **The section window of a destination the assembler resolves**: a direct branch or `adr` to a
+local label `l` of its own section name plus `a`, or a literal displacement `d` from the
+instruction at offset `off`, stays within that section, from its start to its end inclusive, at
+the layout `L`. GNU `as` resolves it without a relocation, so past the end it reaches whatever
+`ld` places next (black box, 2.42 and 2.46: `b .Lanchor+8` at the last word of `.text`, followed by
+`.text.tls`, lands on that section's second instruction), which no rule of this unit sees: the
+checks that a branch does not enter a jump-table dispatch or a TLS sequence past its start
+(`tableErrors`, `tlsEntryErrors`) compare the destination with offsets of the label's section.
+The end itself is allowed, as for the relocated references (`addendIssue`): it is at most the
+start of what follows, never inside a dispatch or sequence. A relocated reference (to another
+section, or to a global or weak symbol) is `addendIssue`'s. -/
+def windowErrors (L : Layout.Layout) (pos : Pos) (txt sec : String) (off : Nat) (t : ConstExpr)
+    (local? : Option (Kraken.Label × Int)) : List Error :=
+  let dest : Option (String × Int) := match t, local? with
+    | .int64 d, _ => some (sec, (off : Int) + d.toInt)
+    | _, some (l, a) => L.labels[l]?.map fun (ls, o) => (ls, (o : Int) + a)
+    | _, none => none
+  match dest with
+  | some (ls, o) =>
+    let size := L.sizes.getD ls 0
+    if 0 ≤ o && o ≤ size then [] else
+    [.branchTarget pos txt s!"the destination is at offset {o} of section {ls}, outside it (0 to \
+      {size}): GNU as resolves it without a relocation, so it would reach whatever ld places \
+      next; a branch or adr stays within its section"]
+  | none => []
 
 /-- The branch-target rules (see the module documentation); `R` says which candidates are
 relaxed. -/
 def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
     (R : ItemPos → Bool) : List Error :=
-  (placed p L).flatMap fun (s, (si, ii), it, _) => match it with
+  (placed p L).flatMap fun (s, (si, ii), it, off) => match it with
   | .kraken (.instr i) =>
     let pos := Pos.item si ii
     let txt := Kraken.AArch64.Print.instr i
     let sec := s.name.name
     match targetClass i with
+    | some c@(.localOnly (.int64 _) ..) | some c@(.any (.int64 _)) =>
+      windowErrors L pos txt sec off c.target none
     | some (.localOnly t lo hi branch relaxable) =>
       match AArch64.labelAddend t with
       | none => []
@@ -456,6 +501,7 @@ def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
           [.branchTarget pos txt s!"the target {repr l} is in section {N.secs[l]?.getD ""}, \
             not {sec}"]
         else
+          windowErrors L pos txt sec off t (some (l, a)) ++
           (if branch then alignErrors N L pos txt l a else []) ++
           match distance L (si, ii) l a with
           | some d =>
@@ -476,6 +522,7 @@ def branchErrors (cm : CodeModel) (p : Program) (N : Names) (L : Layout.Layout)
         if !es.isEmpty then es else
           alignErrors N L pos txt l a ++
           if N.secs[l]? == some sec && !N.ex.contains l then
+            windowErrors L pos txt sec off t (some (l, a)) ++
             match distance L (si, ii) l a with
             | some d => rangeErrors pos txt d (-2 ^ 27) (2 ^ 27 - 4)
             | none => []
@@ -869,6 +916,23 @@ def loadIssue (N : Names) (s : Section) (l : Kraken.Label) : Option String :=
         some s!"{repr l} is in the non-allocated section {ls}, which is not loaded"
     | none => none
 
+/-- **No linker-created entry from a non-allocated section.** GNU `ld` makes the GOT slots, the
+initial-exec slots and the TLS descriptors from the relocations of allocated sections only
+(`_bfd_elf_link_check_relocs` skips the others: "we don't allow them to create GOT or PLT
+entries"), so a reference from a non-allocated section that needs one has none unless an
+allocated reference of the link creates it. Black box, 2.46, with no such reference: a GOT load
+there fails `ld` (an assertion, under `-shared`, `-pie` and `-no-pie`), and the initial-exec
+and descriptor loads fail `ld -shared` (`relocation truncated to fit`, also 2.42). The checker
+refuses each: a non-allocated section is never loaded, so its code never runs, and the theorems
+cover allocated sections only (`Fixup.Loaded`); the refusal is conservative when another
+reference would create the entry. `what` names the reference. -/
+def entryIssue (s : Section) (what : String) : Option String :=
+  if s.name.flags.alloc then none else
+  some s!"{what} from the non-allocated section {s.name.name}: GNU ld creates GOT slots and TLS \
+    descriptors only for allocated sections' relocations, so it links only if an allocated \
+    reference creates the same entry (code there is never loaded, so it never runs; keep the \
+    access in an allocated section)"
+
 /-- The checker's bound on the addend of an `adrp` and a 4-byte data word: `[-2^31, 2^31)`. This
 is the checker's policy, tighter than the tools: black box, `as` keeps a global `.4byte gx+A`
 for `A` up to `2^32 - 8` and refuses `2^32`, and `ld` rejects `adrp x0, .Lx+2^32` at `.Lx`. -/
@@ -1031,7 +1095,8 @@ def refMessage? (t : Target) (N : Names) (L : Layout.Layout) (s : Section) (si :
   match Check.refError? t.codeModel t.assumeCanonicalPlt s.name si dsoFn r with
   | some k => some (k.text t N s si r.sym)
   | none =>
-    if r.got then loadIssue N s r.sym
+    if r.got then (entryIssue s s!"a GOT reference to {repr r.sym}").orElse fun _ =>
+      loadIssue N s r.sym
     else if r.field matches .condbr19 | .tstbr14 | .adr then none
     else if r.field matches .data true _ && si.here then
       (foldIssue t.codeModel N r.sym).orElse fun _ =>
@@ -1177,6 +1242,539 @@ def sharedVeneers (t : Target) (p : Program) (N : Names) (L : Layout.Layout) :
         | some none => m
   adds.fold (init := {}) fun S l a => if a.isNone then S.insert l else S
 
+/-! ### Thread-local access (milestone 20, step 20.9) -/
+
+/-- The text of a code-model error at a TLS reference to `l` (`AArch64Asm.Program.CodeModel`,
+"Thread-local access"). -/
+def _root_.AArch64Asm.TlsIssue.text (N : Names) (l : Kraken.Label) : TlsIssue → String
+  | .nullable => s!"a TLS reference to the undefined weak symbol {repr l} (it may be absent, and \
+      an absent symbol has no thread-local storage: GNU ld keeps an unrelaxed TLS descriptor for \
+      it even in an executable; define it, or declare it strong)"
+  | .localExecPic => s!"a local-exec TLS reference to {repr l} under --pic (a shared library's \
+      thread-local storage is not at a link-time offset from the thread pointer, and GNU ld \
+      -shared accepts the relocations silently; use the TLS descriptor sequence)"
+  | .localExecPreemptible => s!"a local-exec TLS reference to {repr l}, which {preWhy N l}: only \
+      a definition in the executable is at a link-time offset from the thread pointer (use the \
+      initial-exec sequence)"
+  | .initialExecPic => s!"an initial-exec TLS reference to {repr l} under --pic, without the \
+      initial-exec opt-in (`Target.iePic`, an API field): it needs static TLS space in every \
+      process that loads the library (use the TLS descriptor sequence)"
+  | .descriptorExe => s!"a TLS descriptor sequence for {repr l} outside --pic (GNU ld relaxes a \
+      descriptor in an executable, so the linked words are not the sequence's; use the local-exec \
+      or initial-exec sequence)"
+
+/-- The sequence a TLS reference of model `m` must be in, in words. -/
+def tlsSeqText : TlsModel → String
+  | .localExec => "a local-exec sequence, `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl \
+      #12; add xD, xH, :tprel_lo12_nc:s+a` (64-bit general-purpose registers, consecutive but for \
+      comments, with the same symbol and addend in both relocations)"
+  | .initialExec => "an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, \
+      :gottprel_lo12:s]` with `mrs xT, tpidr_el0` before, between or after them, then `add xD, \
+      xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for \
+      comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by \
+      register)"
+  | _ => "a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add \
+      x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or \
+      `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes \
+      x0 and x1, and GNU ld rewrites the first four instructions)"
+
+/-- An instruction's text on one line: Kraken's, with `.tlsdesccall s` and its `blr` joined by
+`; `. -/
+def instrLine (i : Instr) : String := (Kraken.AArch64.Print.instr i).replace "\n" "; "
+
+/-- The symbol and addend of a local-exec operator `op` in the `add` at index `j` of `items`, if
+it is one: `add xD, xN, :tprel_hi12:s+a, lsl #12` or `add xD, xN, :tprel_lo12_nc:s+a`. -/
+def tprelAt (items : Array Item) (op : AArch64.TlsOp) (j : Option Nat) :
+    Option (Kraken.Label × Int) := do
+  let .kraken (.instr x) ← items[← j]? | none
+  let (_, _, e) ← AArch64.addImm? (if op == .tprelHi12 then .S12 else .S0) x
+  let (op', l, k) ← AArch64.tlsOperand e
+  guard (op' == op)
+  return (l, k)
+
+/-- Why a TLS instruction at index `ii` of `items` (an assembled section, `streams`) is in no
+TLS access sequence (`TlsSeq`): for
+a local-exec `add` next to the other one with another symbol or addend, that; otherwise the
+sequence it must be in (`tlsSeqText`). -/
+def tlsSeqIssue (items : Array Item) (ii : Nat) (i : Instr) (m : TlsModel) : String :=
+  let other := match (AArch64.instrConsts i).findSome? (AArch64.tlsOperand ·.2) with
+    | some (.tprelHi12, l, k) =>
+      (tprelAt items .tprelLo12 (AArch64.nextNonComment items (ii + 1))).bind fun (l', k') =>
+        if (l', k') != (l, k) then some ((l, k), (l', k')) else none
+    | some (.tprelLo12, l, k) =>
+      (tprelAt items .tprelHi12 (AArch64.prevNonComment items ii)).bind fun (l', k') =>
+        if (l', k') != (l, k) then some ((l', k'), (l, k)) else none
+    | _ => none
+  match other with
+  | some ((l, k), (l', k')) =>
+    s!"the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \
+      {repr l}{AArch64.addendText k} and {repr l'}{AArch64.addendText k'}: both relocations must \
+      carry the same symbol and addend"
+  | none => s!"not in {tlsSeqText m}"
+
+/-- **The program's sections as GNU `as` assembles them**, for the TLS sequences: for each
+section name, in the order of its first entry, the items of its entries concatenated in order,
+each with its position in `p` (section and item index); and for each section entry, its name's
+index and the index there of the entry's first item. GNU `as` continues a section where its
+previous entry ended, so a sequence may span two entries of one name (black box, 2.46: the
+initial-exec sequence split after its `adrp`, with a `.tdata` entry between the two `.text`
+ones, assembles to the same object as the unsplit one). Unlike `Program.assembled`, it needs no
+layout. -/
+structure Streams where
+  names : Array String
+  items : Array (Array Item)
+  pos : Array (Array (Nat × Nat))
+  base : Array (Nat × Nat)
+
+/-- `Streams` of `p`: one pass over its sections. -/
+def streams (p : Program) : Streams := Id.run do
+  let mut idx : Std.HashMap String Nat := {}
+  let mut S : Streams := ⟨#[], #[], #[], #[]⟩
+  for (s, si) in p.sections.zipIdx do
+    let k := idx.getD s.name.name S.items.size
+    if k == S.items.size then
+      idx := idx.insert s.name.name k
+      S := { S with names := S.names.push s.name.name, items := S.items.push #[],
+                    pos := S.pos.push #[] }
+    S := { S with
+      base := S.base.push (k, (S.items.getD k #[]).size)
+      items := S.items.modify k (· ++ s.items.toArray)
+      pos := S.pos.modify k (· ++ ((List.range s.items.length).map ((si, ·))).toArray) }
+  return S
+
+/-- Every TLS access sequence of the program (`AArch64.tlsSeqs` of each assembled section,
+`streams`), with its section name and the positions in `p` of its items, in order: by section
+name in the order of its first entry, then in assembled order. -/
+def tlsSeqPos (p : Program) : List (String × AArch64.TlsSeq × List (Nat × Nat)) :=
+  let S := streams p
+  S.items.zipIdx.toList.flatMap fun (a, k) =>
+    (AArch64.tlsSeqs a).map fun q =>
+      (S.names.getD k "", q, q.items.map fun j => (S.pos.getD k #[]).getD j (0, 0))
+
+/-- The items of a program (section and item index) that are in a TLS access sequence
+(`tlsSeqPos`). -/
+def tlsSeqItems (p : Program) : Std.HashSet (Nat × Nat) :=
+  (tlsSeqPos p).foldl (init := {}) fun S (_, _, ps) => ps.foldl (init := S) (·.insert ·)
+
+/-- The names some instruction of the program reaches by initial-exec (`:gottprel:` or
+`:gottprel_lo12:`). -/
+def ieNames (p : Program) : Std.HashSet Kraken.Label :=
+  p.sections.foldl (init := {}) fun S s => s.items.foldl (init := S) fun S it => match it with
+    | .kraken (.instr i) => match AArch64.instrTlsRef i with
+      | some (.initialExec, l) => S.insert l
+      | _ => S
+    | _ => S
+
+/-- Why a descriptor access to `l` is refused when the unit also reaches `l` by initial-exec
+(`ieNames`): GNU `ld -shared` then relaxes the descriptor sequence to initial-exec, even with
+`--no-relax` (black box, 2.45.1 and 2.46: the descriptor's `ldr` becomes the initial-exec slot's
+load and its `add` and `blr` become `nop`s; the same sequence alone keeps its `blr`), so the linked words are not the sequence's (the plan's shared-library exception,
+milestone 20's finding 8: `ld -shared` keeps descriptors except alongside an initial-exec
+access). -/
+def descWithIeIssue (l : Kraken.Label) : String :=
+  s!"a TLS descriptor sequence for {repr l}, which this unit also reaches by initial-exec: GNU ld \
+    -shared then relaxes the descriptor to initial-exec (even with --no-relax), so the linked \
+    words are not the sequence's; use one model for {repr l}"
+
+/-- **No branch into a TLS access sequence**: no direct branch or `adr` of the program (a label
+plus an addend, or a literal displacement) has a destination inside a TLS sequence, from its
+second instruction's first byte to its last instruction's last, at the layout `L` (a label inside one already breaks it,
+`AArch64.tlsSeqs`; but `b .Lt+4`, `.Lt` before the `mrs`, enters past it). As `tableErrors`
+does for the jump-table dispatches: GNU `ld` rewrites the initial-exec and descriptor sequences
+as wholes, and the local-exec one's registers are set by its first instruction. -/
+def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
+  -- Every byte from the second instruction's start to the sequence's end (an `adr` addresses
+  -- bytes: `adr x5, .Lq+5` is inside the second instruction too; Codex's round 15).
+  let interior : Std.HashSet (String × Nat) :=
+    (tlsSeqPos p).foldl (init := {}) fun m (n, _, ps) => match ps.drop 1, ps.getLast? with
+      | second :: _, some last =>
+        let lo := L.offset second
+        (List.range (L.offset last + 4 - lo)).foldl (init := m) fun m d => m.insert (n, lo + d)
+      | _, _ => m
+  if interior.isEmpty then [] else
+  (placed p L).flatMap fun (sec, (si, ii), it, off) => match it with
+    | .kraken (.instr i) =>
+      let dest : Option (String × Int) := (targetClass i).bind fun c => match c.target with
+        | .int64 d => some (sec.name.name, (off : Int) + d.toInt)
+        | t => (AArch64.labelAddend t).bind fun (l, a) =>
+          L.labels[l]?.map fun (ls, o) => (ls, (o : Int) + a)
+      match dest with
+      | some (ls, o) =>
+        if o ≥ 0 && interior.contains (ls, o.toNat) then
+          [.reference (.item si ii) s!"{instrLine i}: goes inside a TLS access sequence, past \
+            its first instruction (GNU ld rewrites the sequence as a whole, and its first \
+            instruction sets the registers the rest read): branch to its start"]
+        else []
+      | none => []
+    | _ => []
+
+/-- **No line row inside a TLS access sequence**: no `.loc` is consumed by an instruction of a TLS
+sequence after its first (Codex's round 13). GNU `as` attaches a pending `.loc` to the next
+instruction in program order, in whatever section (`Check.locErrors`), so with a sequence split
+across two entries of its section, a `.loc` at the end of an intervening code entry annotates
+the second entry's first instruction, inside the sequence (black box, 2.46: `.loc 1 7 0` at the
+end of a `.text.other` entry between the two `.text` ones gives a row at the `ldr`, `.text+4`).
+Within an entry, a `.loc` already breaks the sequence (`AArch64.tlsSeqs`). The error is at the
+`.loc`. -/
+def tlsLocErrors (p : Program) : List Error := Id.run do
+  let interior : Std.HashSet (Nat × Nat) :=
+    (tlsSeqPos p).foldl (init := {}) fun m (_, _, ps) => ps.drop 1 |>.foldl (init := m) (·.insert ·)
+  if interior.isEmpty then return []
+  let mut errs : Array Error := #[]
+  let mut pending : Option (Nat × Nat) := none
+  for (s, si) in p.sections.zipIdx do
+    for (it, ii) in s.items.zipIdx do
+      match it with
+      | .loc .. => pending := some (si, ii)
+      | .kraken (.instr i) =>
+        if let some (ls, li) := pending then
+          if interior.contains (si, ii) then
+            errs := errs.push (.reference (.item ls li) s!"a .loc that GNU as attaches to the \
+              next instruction in program order, {instrLine i} at sections[{si}].items[{ii}], \
+              inside a TLS access sequence past its first instruction (the sequence continues \
+              there from an earlier entry of {s.name.name}): its line row would annotate the \
+              sequence's interior; give the .loc an instruction of its own section entry, or \
+              keep the sequence in one entry")
+        pending := none
+      | _ => pure ()
+  return errs.toList
+
+/-- The lower bound the unit shows on `TPREL(S + A)` for a strong or local definition of `l` here
+(at offset `o` of its section at the layout `L`): `max(16, a_s) + o + A`, where `a_s` is the
+alignment the program guarantees the section (`Names.align`). AArch64's TLS block starts 16 bytes
+after the thread pointer (SYSVABI64's variant I, its TCB), GNU `ld` places the segment's first
+byte at `TPREL` `max(16, p_align)` with `p_align` at least `a_s` (black box, 2.42, 2.45.1, 2.46),
+and the section is at or after the segment's start, at a multiple of `a_s`. It is exact only when
+the section starts the segment and nothing else raises its alignment.
+For a definition in a mergeable section, only `16 + A`: `ld` may merge its entries, so its input
+offset is not kept (black box, a `.tdata.m` with `SHF_MERGE` whose two equal entries `ld`
+merged, `TPREL` 16 for the second), but the TLS block still starts 16 bytes past the thread
+pointer. None for a weak definition (a strong one elsewhere may replace it) or a name not defined
+here. -/
+def tprelBound (N : Names) (L : Layout.Layout) (l : Kraken.Label) (a : Int) : Option Int :=
+  if N.syms[l]?.any (fun y : Symbol => y.binding == Binding.weak) then none else
+  L.labels[l]?.bind fun (ls, o) =>
+    if N.merge.getD ls false then some (16 + a) else
+    some ((max 16 (N.align.getD ls 1) : Nat) + (o : Int) + a)
+
+/-- Why the TLS object `l`, a definition of this program, is not within its section's contents
+at the layout `L` (its bytes from its label's offset), if it is not. A TLS section is never
+mergeable (`tlsSectionName`: the core gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
+`.tbss`'s flags), so its input offsets are kept. -/
+def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option String := do
+  let (ls, o) ← L.labels[l]?
+  let n ← match N.syms[l]?.bind (·.definition) with
+    | some (.atLabel (.bytes n) _) => some n
+    | some (.atLabel (.untilLabel e) _) => L.labels[e]?.map fun (_, oe) => oe - o
+    | _ => none
+  let size := L.sizes.getD ls 0
+  if o + n > size then
+    some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) is not within the {size} \
+      bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
+      contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
+  else none
+
+/-- Whether GNU `ld`'s default linker scripts put an input section of this name in the TLS
+segment: `.tdata` and `.tdata.*` in the output `.tdata`, `.tbss` and `.tbss.*` in the output
+`.tbss`, its `NOBITS` tail. They list `.gnu.linkonce.td.*` and `.gnu.linkonce.tb.*` there too
+(and `.tcommon`), names a custom section cannot take (`Check.reservedPrefixes` has `.gnu`); the
+lists are the same in the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.46
+(`ld --verbose`). Any other `SHF_TLS` name is either matched by an earlier rule of the script
+and mapped outside the segment (Codex's round 7: `.stub` goes in the output `.text`, which then
+has `SHF_TLS`, and with a `.rodata` between it and `.tdata` the link fails, black box 2.42 and
+2.46) or an orphan, which `ld` places after `.tdata` in link order (Codex's round 6: a `NOBITS`
+one before one with contents shares its addresses, or gives the `PT_TLS` `p_filesz >
+p_memsz`). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and
+`.tbss`'s flags (`familyFlagsOk`), so every TLS section is allocated and writable, has no merge
+or execute flag, and is `NOBITS` exactly when it is in `.tbss`. -/
+def tlsSectionName (n : String) : Bool :=
+  [".tdata", ".tbss"].any fun f => n == f || n.startsWith (f ++ ".")
+
+/-- Why a TLS section whose name is not in the TLS families is refused (`tlsSectionName`). -/
+def tlsNameIssue (n : String) : String :=
+  s!"the TLS section {n} is not named .tdata.* or .tbss.*: GNU ld's default scripts put only \
+    those in the TLS segment, and map other names elsewhere (.stub goes in .text) or place them \
+    by link order, so the link may fail, the PT_TLS be malformed or objects share storage; name \
+    it .tdata.* (contents) or .tbss.* (NOBITS)"
+
+/-- Why a section named `.tcommon` is refused, whatever its flags (`tlsDefErrors`; Codex's round
+8). The converse of `tlsSectionName`: every input-section pattern the default scripts (2.42 and
+2.46, `-no-pie`, `-pie` and `-shared`, `ld --verbose`) place in the TLS output sections must be TLS.
+Those are `.tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }` and
+`.tbss : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) }`. `.tdata` and `.tbss` are standard
+names, whose flags are fixed; the core's family rule gives `.tdata.*` and `.tbss.*` exactly their
+flags, TLS among them (`familyFlagsOk`); and `.gnu.linkonce.*` is a reserved prefix
+(`Check.reservedPrefixes`). Only the exact name `.tcommon` remains: GNU `ld` folds it into the
+output `.tbss`, so an ordinary object there gets a TLS address. Black box, 2.42 and 2.46: a
+writable `NOBITS` `.tcommon` beside a nonempty `.tbss` puts its object outside every `PT_LOAD`
+under `-no-pie` (Codex's repro faults reading it under QEMU), and a `PROGBITS` one turns the
+output `.tbss` into `PROGBITS`. A TLS `.tcommon` is refused by this rule alone. -/
+def tcommonIssue : String :=
+  "a section named .tcommon: GNU ld's default scripts fold it into the TLS .tbss whatever its \
+    flags, so its objects get TLS addresses (an ordinary one may be outside every loaded \
+    segment); use another name (.bss.* for zero-initialised data, .tbss.* for TLS)"
+
+/-- The names GNU `ld` defines itself, each with how it treats a global or weak definition of the
+program (`linkerNameErrors`). `_TLS_MODULE_BASE_`, `_DYNAMIC` and `__GNU_EH_FRAME_HDR` are `ld`'s
+own (black box, 2.42 and 2.46, `-no-pie`, `-pie` and `-shared`, each with and without
+`--eh-frame-hdr`): it replaces a weak definition of each; a strong `_TLS_MODULE_BASE_` is a
+multiple definition; a strong `_DYNAMIC` is one in a `-pie` or `-shared` link and is replaced
+without a diagnostic in a dynamically linked `-no-pie` one; and `__GNU_EH_FRAME_HDR` is `ld`'s
+only under `--eh-frame-hdr`, which GCC's driver passes to every dynamic link, a strong one then a
+multiple definition. The other names `ld` synthesises outside `PROVIDE` keep the program's
+definition, weak or strong, in every one of those links: `__ehdr_start`, and `__start_X` and
+`__stop_X` for a section `X` (probed with `foo`); their imports are refused by
+`reservedNamespace`. AArch64's `ld` never defines `_PROCEDURE_LINKAGE_TABLE_`, whose string the
+binaries hold for other targets (its import is an undefined reference, even with a PLT). The others are the symbols the default executable scripts, `-no-pie`
+and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PROVIDE` or
+`PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
+a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
+The `PROVIDE` names yield to a definition (`providedNames`). The core reserves
+`_GLOBAL_OFFSET_TABLE_` (`Check.reservedNames`). -/
+def linkerNames : List (String × String) :=
+  [("_TLS_MODULE_BASE_", "at the TLS segment's start (it replaces a weak definition, and a strong \
+      one is a multiple definition)"),
+   ("_DYNAMIC", "at .dynamic in a dynamically linked output (it replaces a weak definition; a \
+      strong one is a multiple definition in a PIE or shared object, and replaced in a non-PIE \
+      executable)"),
+   ("__GNU_EH_FRAME_HDR", "at .eh_frame_hdr under --eh-frame-hdr, which GCC's driver passes to \
+      every dynamic link (it replaces a weak definition, and a strong one is a multiple \
+      definition)")] ++
+  ["_edata", "__bss_start", "__bss_start__", "_bss_end__", "__bss_end__", "__end__", "_end"].map
+    fun n => (n, "in its default executable linker scripts, unconditionally (the assignment \
+      replaces a definition, weak or strong)")
+
+/-- The names GNU `ld`'s default scripts define only by `PROVIDE` or `PROVIDE_HIDDEN`, beyond
+`linkerNames`: the union, over the `-no-pie`, `-pie` and `-shared` scripts of 2.42 and 2.46
+(`ld --verbose`), of the provided names that no executable script assigns unconditionally (the
+`-shared` scripts also `PROVIDE` `linkerNames`' script names). Such a name yields to any
+definition, so a definition of the program, global, weak or local, stays accepted (black box,
+2.42 and 2.46). But an import that no input defines binds to the script's non-TLS address, so
+only a TLS reference to an import of one is refused (`linkerTlsIssue`; Codex's round 10). -/
+def providedNames : List String :=
+  ["end", "edata", "etext", "_etext", "__etext", "__data_start", "__executable_start",
+   "__tdata_start", "__preinit_array_start", "__preinit_array_end", "__init_array_start",
+   "__init_array_end", "__fini_array_start", "__fini_array_end", "__rela_iplt_start",
+   "__rela_iplt_end"]
+
+/-- Whether `l` starts with `__`: the part of the C implementation's reserved namespace (C11 7.1.3)
+in which GNU `ld` defines names of its own, as an open family, so that a TLS import of one may
+bind silently to `ld`'s non-TLS address (`linkerTlsIssue`). Black box, 2.42 and 2.46: an
+initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
+beside a section `foo`, links and reads outside the TLS block; and `ld` makes `__start_X` and
+`__stop_X` for every section `X` with a C identifier's name (the binaries' `__start_%s`).
+
+Not `_` and an uppercase letter (Codex's round 14; C++'s `_Z…` and Rust v0's `_R…` mangled names
+are ordinary TLS objects). There a TLS import risks no silently wrong binary but for the names in
+the tables: every `_` and uppercase string of the 2.42 and 2.46 binaries (295, BFD linked in
+statically), taken as an initial-exec import that no input defines, beside `.tdata` and unwind
+data, linked `-no-pie`, `-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a
+shared library with a PLT call, gives an undefined-reference error in the executables, and an
+undefined dynamic import in the shared object, except for `_GLOBAL_OFFSET_TABLE_` (the core
+reserves it), and `_DYNAMIC` and `_TLS_MODULE_BASE_` (`linkerNames`). Another input's non-TLS
+definition is an error too ("TLS reference … mismatches non-TLS definition", both versions), and
+the only `ld` name format with one `_` is `_binary_%s_%s`, for `-b binary` inputs, lowercase. -/
+def reservedNamespace (l : Kraken.Label) : Bool :=
+  match l.toList with
+  | '_' :: '_' :: _ => true
+  | _ => false
+
+/-- Whether `l` is a name GNU `ld` gives a raw binary input (`-b binary f`, Codex's round 15):
+`_binary_`, then the file's name as given with every character but an ASCII letter or digit made
+`_`, then `_start`, `_end` or `_size` (black box, 2.42 and 2.46: `a-b.c` gives
+`_binary_a_b_c_start`). `ld` defines them as it reads the input, as ordinary symbols, so like
+`linkerNames` it replaces a weak definition of the program (a TLS one too, its references then
+reaching the input's bytes) and a strong one is a multiple definition (`-no-pie`, `-pie` and
+`-shared`), and it binds a TLS import to them silently: a hidden initial-exec import of
+`_binary_foo_start` beside a 4-byte `.tdata` and a raw `foo` links to `TP + 20`, outside the TLS
+block. Refused as `linkerNames` are (`linkerName?`).
+
+This closes the names `ld` synthesises from its inputs. Of the input formats AArch64's `ld`
+accepts (`ld --help`: ELF, PE COFF, `srec`, `symbolsrec`, `verilog`, `tekhex`, `binary`, `ihex`
+and `plugin`), only `binary` makes names (black box, 2.46, each format made with `objcopy -O`
+from an object defining `named`): `srec` and `ihex` inputs carry no symbols, `verilog` is
+output-only, and `symbolsrec`, `tekhex` and PE COFF ones carry their own symbols, under the
+input's names (`plugin` inputs are compiled to ELF before the final link). Those foreign
+symbols are a stated link-time assumption ("Thread-local access" in `docs/ASM-aarch64.md`): `ld`
+checks a TLS reference against an ELF input's definition ("TLS reference … mismatches non-TLS
+definition"), but not against theirs (black box, 2.42 and 2.46: a TLS import of `named` links
+against a PE COFF input, and against `tekhex` and `symbolsrec` ones with
+`--accept-unknown-input-arch`). `--defsym`, a linker script's assignments and the like are
+the link's own choices, outside the unit. -/
+def binaryInputName (l : Kraken.Label) : Bool :=
+  let cs := l.toList
+  let pre := "_binary_".toList
+  cs.take pre.length == pre && ["_start", "_end", "_size"].any fun suf =>
+    let x := suf.toList
+    cs.length > pre.length + x.length && cs.drop (cs.length - x.length) == x &&
+      ((cs.drop pre.length).take (cs.length - pre.length - x.length)).all
+        fun c => (c.isAlphanum && c.toNat < 128) || c == '_'
+
+/-- How GNU `ld` defines `l` itself, if it does, replacing a weak definition of the program and
+refusing a strong one, or replacing either: `linkerNames`, then `binaryInputName`. -/
+def linkerName? (l : Kraken.Label) : Option String :=
+  (linkerNames.lookup l).orElse fun _ =>
+    if binaryInputName l then
+      some "for a raw binary input (-b binary), as _binary_ and the file's name then _start, \
+        _end or _size (it replaces a weak definition, and a strong one is a multiple definition)"
+    else none
+
+/-- Why a TLS reference to `l` is refused (Codex's rounds 9 to 11), the reference binding to a
+definition by GNU `ld` that is not a TLS object of another input:
+
+* `l` is defined here, global or weak, but `ld` replaces that definition (`linkerNames`; refused
+  at the symbol too, `linkerNameErrors`). A local definition is the unit's own, and its
+  references bind to it.
+* `l` is an import, not defined here, starting with `__` (`reservedNamespace`) or in one of the
+  tables (`linkerNames`, `providedNames`; `_DYNAMIC`, `_TLS_MODULE_BASE_`, `_end`, `_edata`,
+  `_etext`, `_bss_end__`, `end`, `edata` and `etext` do not start with `__`): when no input defines it as a TLS object, `ld` may define it
+  itself, as a non-TLS address, and the reference binds to that. Black box, 2.42 and 2.46: an
+  initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
+  beside a section `foo`, links and reads outside the TLS block; a local-exec access to an
+  imported hidden `end` beside 8 bytes of `.tdata` reads `TP + 0x18`, past the block; to an
+  imported `_end` beside another input's TLS `_end`, `TP + 0x20`, the script's. The unit cannot
+  see whether another input defines it, so the refusal is conservative then; a definition here
+  takes precedence (over `PROVIDE` and `ld`'s synthesised names alike) and stays accepted, but
+  for `linkerNames`.
+
+Non-TLS references to all these names stay accepted (C code reads `_end` and `__bss_start`). -/
+def linkerTlsIssue (N : Names) (l : Kraken.Label) : Option String :=
+  match N.syms[l]?.filter (·.definition.isSome) with
+  | some y =>
+    if y.binding == .local then none else
+    (linkerName? l).map fun why =>
+      s!"a TLS reference to {repr l}, which GNU ld defines itself {why}: the reference binds \
+        to ld's definition, not to this one; use another name"
+  | none =>
+    if !reservedNamespace l && !providedNames.contains l && (linkerName? l).isNone then
+      none else
+    some s!"a TLS reference to the import {repr l}, a name GNU ld may define itself as a non-TLS \
+      address when no input defines it (a name starting with __, or one ld defines itself or its \
+      default scripts assign or PROVIDE): the reference then binds to that \
+      address, not to a TLS object; define it in this unit or use another name"
+
+/-- A global or weak definition of a name GNU `ld` defines itself (`linkerNames`), at the symbol,
+whatever its type, referenced or not: a reference, here or in another unit, then reaches `ld`'s
+definition. A local one is the unit's own. -/
+def linkerNameErrors (p : Program) : List Error :=
+  p.symbols.zipIdx.filterMap fun (y, k) =>
+    if y.binding == .local || y.definition.isNone then none else
+    (linkerName? y.name).map fun why =>
+      .program ⟨.symbol k, .arch s!"a global or weak definition of {y.name}, which GNU ld defines \
+        itself {why}: use another name"⟩
+
+/-- The TLS names some instruction of the program references (any TLS operator or
+`.tlsdesccall`). -/
+def tlsRefNames (p : Program) : Std.HashSet Kraken.Label :=
+  p.sections.foldl (init := {}) fun S s => s.items.foldl (init := S) fun S it => match it with
+    | .kraken (.instr i) => match AArch64.instrTlsRef i with
+      | some (_, l) => S.insert l
+      | none => S
+    | _ => S
+
+/-- **The TLS storage** (see the module documentation and docs/ASM-aarch64.md, "Thread-local
+access"), checked at its definitions, whether or not the unit references them, since another
+unit may (an exported definition, which that unit's checker cannot see):
+
+* every TLS section (`SHF_TLS`) is named `.tdata`, `.tdata.*`, `.tbss` or `.tbss.*`
+  (`tlsSectionName`, `tlsNameIssue`), at its first fragment, labels or none: with the core's
+  family flags, it is then allocated, and in the segment's `NOBITS` tail exactly when it is
+  `NOBITS`; conversely no section, TLS or not, is named `.tcommon` (`tcommonIssue`), the one
+  other name the scripts put in the TLS segment that the core does not already make TLS;
+* every TLS object this program defines (a `tlsObject` symbol with an `atLabel` definition), at
+  its first label, is within its section's contents (`tlsExtentIssue`);
+* a zero-size TLS object that is referenced or not local needs its own section to have TLS
+  bytes: when the linked TLS sections are all empty, GNU `ld` emits no `PT_TLS`, so there is no
+  module block for its address (black box: a descriptor for a lone zero-size `tv` returned
+  `0x1`). Only its own section is sure to survive `--gc-sections` with the reference (black box:
+  an unreferenced `.tdata.support` holding the unit's only TLS bytes is dropped, and the
+  descriptor returned `0x1`), so storage elsewhere, in this unit or another input, does not count:
+  a conservative refusal when another input supplies it.
+
+The names GNU `ld` defines itself, `_TLS_MODULE_BASE_` among them, are checked for every symbol
+(`linkerNameErrors`). -/
+def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
+  let tlsSec := p.sections.zipIdx.filter (·.1.name.flags.tls)
+  let secErrs := (p.sections.zipIdx.foldl (init := (({} : Std.HashSet String), ([] : List Error)))
+    fun (seen, es) (s, si) =>
+      if seen.contains s.name.name then (seen, es) else
+      (seen.insert s.name.name,
+        if s.name.name == ".tcommon" then es ++ [.program ⟨.section si, .arch tcommonIssue⟩]
+        else if !s.name.flags.tls || tlsSectionName s.name.name then es
+        else es ++ [.program ⟨.section si, .arch (tlsNameIssue s.name.name)⟩])).2
+  let tls : Std.HashMap Kraken.Label Symbol := p.symbols.foldl (init := {}) fun S y =>
+    if y.type == .tlsObject && (y.definition matches some (.atLabel _ _)) && !S.contains y.name
+    then S.insert y.name y else S
+  if tls.isEmpty then secErrs else
+  let emptyTls := tlsSec.any fun (s, _) => L.sizes.getD s.name.name 0 == 0
+  let refs := if emptyTls then tlsRefNames p else {}
+  let objErrs := (p.sections.zipIdx.foldl (init := (({} : Std.HashSet Kraken.Label), ([] : List Error)))
+    fun acc (s, si) => s.items.zipIdx.foldl (init := acc) fun (seen, es) (it, ii) =>
+      match it with
+      | .kraken (.label l) =>
+        match tls[l]? with
+        | none => (seen, es)
+        | some y =>
+          if seen.contains l || !s.name.flags.alloc then (seen.insert l, es) else
+          let pos := Pos.item si ii
+          let w := (tlsExtentIssue N L l).orElse fun _ =>
+            if L.sizes.getD s.name.name 0 == 0 && (y.binding != .local || refs.contains l) then
+              some s!"the TLS object {repr l} is referenced or exported, but its section \
+                {s.name.name} is empty: if no other TLS bytes are linked (another section may be \
+                dropped by --gc-sections), GNU ld emits no PT_TLS, so there is no module block for \
+                its address (give its section at least one byte)"
+            else none
+          (seen.insert l, es ++ (w.map fun m => Error.program ⟨pos, .arch m⟩).toList)
+      | _ => (seen, es)).2
+  secErrs ++ objErrs
+
+/-- Why an initial-exec access to `l` is refused when the unit shows its `TPREL` at least
+`2 ^ 32` (`tprelBound`, a lower bound): in an executable GNU `ld` rewrites the GOT load to
+`movz`/`movk` of the offset's low 32 bits, even with `--no-relax`, and does not diagnose the
+truncation (black box, 2.45.1 and 2.46: `tv` after 4 GiB of `.tbss` reads at `TP + 0x10`). -/
+def ieOverflowIssue (l : Kraken.Label) (b : Int) : String :=
+  s!"an initial-exec TLS reference to {repr l}, whose offset from the thread pointer is at least \
+    {b}, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low \
+    32 bits (even with --no-relax), silently truncating it"
+
+/-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
+body): the code-model rule on its reference (`Check.tlsError?`), else, for initial-exec, that the
+offset the unit shows is below `2 ^ 32` (`tprelBound`, `ieOverflowIssue`), else, for a
+descriptor, that the unit does not also reach its name by initial-exec (`IE`, `ieNames`;
+`descWithIeIssue`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`); `items` is
+its assembled section (`streams`) and `j` its index there, for `tlsSeqIssue`. `iePic` allows
+initial-exec under `pic`. The storage of the TLS objects this program defines is checked at their
+definitions, referenced or not (`tlsDefErrors`). -/
+def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
+    (C : Std.HashSet (Nat × Nat)) (IE : Std.HashSet Kraken.Label) (s : Section)
+    (items : Array Item) (j si ii : Nat) (i : Instr) : List Error :=
+  if !AArch64.isTlsInstr i then [] else
+  let pos := Pos.item si ii
+  let txt := instrLine i
+  match AArch64.instrTlsRef i with
+  -- A TLS modifier outside the operators, which the structural checker refuses.
+  | none => []
+  | some (m, l) =>
+    let cm := (linkerTlsIssue N l).map fun w => Error.reference pos s!"{txt}: {w}"
+    let cm := cm.orElse fun _ =>
+      (Check.tlsError? t.codeModel iePic (N.info t.codeModel s l) m).map fun k =>
+        Error.reference pos s!"{txt}: {k.text N l}"
+    let cm := cm.orElse fun _ =>
+      if m != .initialExec then none else
+      (tprelBound N L l 0).bind fun b =>
+        if b ≥ 2 ^ 32 then some (Error.reference pos s!"{txt}: {ieOverflowIssue l b}") else none
+    let cm := cm.orElse fun _ =>
+      if m == .localExec then none else
+      (entryIssue s s!"{if m == .initialExec then "an initial-exec" else "a TLS descriptor"} \
+        reference to {repr l}").map fun w => Error.reference pos s!"{txt}: {w}"
+    let cm := cm.orElse fun _ =>
+      if m == .generalDynamic && IE.contains l then
+        some (Error.reference pos s!"{txt}: {descWithIeIssue l}")
+      else none
+    let sq := if C.contains (si, ii) then [] else
+      [Error.reference pos s!"{txt}: {tlsSeqIssue items j i m}"]
+    cm.toList ++ sq
+
 /-- **The code-model checker** (see the module documentation and `AArch64Asm.Program.CodeModel`):
 every reference of every item by `refMessage?`, with the evidence of copy relocations and
 canonical PLT entries (`SymInfo.copyForced`, `cpltForced`: under `nonPic`, opted in, and some
@@ -1188,7 +1786,15 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
   let cm := t.codeModel
   let F := p.forced cm t.assumeCopyRelocs t.assumeCanonicalPlt
   let V := sharedVeneers t p N L
-  p.sections.zipIdx.flatMap fun (s, si) => s.items.zipIdx.flatMap fun (it, ii) =>
+  let C := tlsSeqItems p
+  let IE := ieNames p
+  let iePic := t.iePic
+  let S := streams p
+  p.sections.zipIdx.flatMap fun (s, si) =>
+    -- The entry's assembled section and the index there of its first item.
+    let kb := S.base.getD si (0, 0)
+    let items := S.items.getD kb.1 #[]
+    s.items.zipIdx.flatMap fun (it, ii) =>
     let pos := Pos.item si ii
     let info (l : Kraken.Label) : SymInfo := withForced F l (N.info cm s l)
     let txt := itemText it
@@ -1207,7 +1813,9 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
       w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
-      if !refs.isEmpty then refs else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
+      let tls := tlsErrors t iePic N L C IE s items (kb.2 + ii) si ii i
+      if !refs.isEmpty || !tls.isEmpty then refs ++ tls
+      else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
     | .kraken (.word n e) =>
       match AArch64.wordShape n e with
       | some (.diff a b) =>
@@ -1299,6 +1907,59 @@ def sizeErrors (p : Program) (L : Layout.Layout) : List Error :=
     then none
     else some (.sectionSize n size)
 
+/-! ### The local-exec note -/
+
+/-- A local-exec reference of a program (`AArch64.TlsSeq`): the position of its
+`add :tprel_hi12:`, its symbol and addend, and the lower bound the unit shows on
+`TPREL(S + A)`, if any (`tprelBound`). -/
+structure TprelRef where
+  pos : Pos
+  sym : Kraken.Label
+  addend : Int
+  bound : Option Int
+  deriving DecidableEq, Repr
+
+/-- Every local-exec reference of `p`, in order, with the bounds at the final layout (after
+relaxation, `Layout.relaxFlags`), and the positions of `p` as given. The sites are collected
+first, and the program laid out only if there is one. -/
+def tprelRefs (p : Program) : List TprelRef :=
+  let sites := (tlsSeqPos p).filter (·.2.1.model == .localExec)
+  if sites.isEmpty then [] else
+  let N := names p
+  let L := Layout.finalLayout p
+  sites.map fun (_, q, ps) =>
+    let (si, ii) := ps[1]?.getD (0, 0)
+    { pos := .item si ii, sym := q.sym, addend := q.addend,
+      bound := tprelBound N L q.sym q.addend }
+
+/-- **The local-exec note** (milestone 20, step 20.9): one informational note for the unit,
+listing every local-exec reference (`tprelRefs`), since none can be shown in range from one
+unit: whether `TPREL(S + A)` is in `[0, 2 ^ 24)` depends on the whole link (where the other
+inputs' TLS goes, which definition of a weak symbol wins, what `--gc-sections` drops), and GNU
+`ld` refuses one out of range. For a strong or local definition it gives the lower bound the
+unit shows (`tprelBound`), and flags one that already reaches `2 ^ 24`. Its lines, `[]` when
+the program makes no local-exec reference. It does not refuse the program: `check` accepts
+such references (`Backend.run` returns the note, and the driver prints it with exit 0). -/
+def tprelNote (p : Program) : List String :=
+  let N := names p
+  let rs := tprelRefs p
+  if rs.isEmpty then [] else
+  s!"note: {rs.length} local-exec TLS reference(s), not checked for range: TPREL(S + A) must be \
+    in [0, 2^24), which depends on the whole link (GNU ld refuses an offset out of range); the \
+    lower bounds the unit shows, max(16, the section's alignment) + the symbol's offset in \
+    its section + A, are exact only when its section starts the TLS segment:" ::
+  rs.map fun r =>
+    let target := s!"{repr r.sym}{AArch64.addendText r.addend}"
+    let what := match r.bound with
+      | some b =>
+        if b ≥ 2 ^ 24 then s!"at least {b}, out of range if linked as written" else s!"at least {b}"
+      | none =>
+        let weak := N.syms[r.sym]?.any fun y : Symbol => y.binding == Binding.weak
+        if weak && N.secs.contains r.sym then
+          "no bound (a weak definition: a strong one elsewhere may replace it)"
+        else "no bound (not defined here)"
+    Encode.escapeControl s!"note:   {r.pos.describe}: {target}: {what}"
+
 end Interface
 
 namespace Interface
@@ -1342,7 +2003,8 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let rel := relaxationErrors p N L R (validSlots p L R t.jumpTables)
   let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
-  let tables := tableErrors t p N L R ++ branchTargetErrors t p N
+  let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L ++ tlsLocErrors p ++
+    tlsDefErrors p N L ++ linkerNameErrors p
   (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
@@ -1389,6 +2051,11 @@ def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
 /-- `check`, then `print`. -/
 def emit (t : Target) (p : Program) (opts : PrintOptions := {}) : Except (Array Error) String :=
   (print · opts) <$> check t p
+
+/-- The informational notes on a program `check` accepts, each a line: the local-exec note
+(`Interface.tprelNote`; none when the program makes no local-exec reference). They do not refuse
+the program; the CLI prints them on stderr and exits 0 (`AArch64Asm.runProgram`). -/
+def notes (p : Program) : List String := Interface.tprelNote p
 
 /-! ## What a checked program satisfies -/
 
@@ -1483,7 +2150,7 @@ theorem tables_ok :
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  exact h.2
+  exact h.2.1.1.1.1
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1
@@ -1652,8 +2319,11 @@ theorem lo12Align_of_checkLink {t : Target} {p : Program} {N : Names} {L : Layou
   simp only at h1
   split at h1
   · rename_i hne
-    simp only [Bool.not_eq_true', List.isEmpty_eq_false_iff] at hne
-    exact absurd h1 hne
+    simp only [Bool.or_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hne
+    simp only [List.append_eq_nil_iff] at h1
+    rcases hne with hne | hne
+    · exact absurd h1.1 hne
+    · exact absurd h1.2 hne
   unfold lo12AlignErrors at h1
   rw [he] at h1
   have h2 := List.filterMap_eq_nil_iff.mp h1 f hf
@@ -1693,8 +2363,9 @@ the selected definition's `TPREL` (local-exec), its initial-exec slot or its des
 (`LinkModel.relocSym`); the scaled `ldr` forms of `:gottprel_lo12:` and `:tlsdesc_lo12:` take
 their alignment from that slot or descriptor (`SmallModel.gottprelAlign`, `tlsdescAlign`), not
 from the thread-local object; and for local-exec `hR` is the bound on `TPREL(S) + A`, addend
-included, which depends on the link, so it is the caller's premise. (The checker refuses every
-TLS operator until its TLS rules land, so no checked program has such a fixup yet.)
+included, which depends on the link, so it is the caller's premise. (The checker accepts such
+fixups only in the access sequences of its TLS rules, `Check.tlsError?`; `tests/A64LinkTests.lean`
+applies this theorem to a checked local-exec sequence.)
 
 **Arithmetic relative to the model.** The conclusion is about the model at the caller's place
 `pc` and branch targets `T`; it is not a guarantee about the linked image's values. That `M` and

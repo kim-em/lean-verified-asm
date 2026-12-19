@@ -42,7 +42,10 @@ apply to --emit=obj"), not 2. The options:
 `inline-asm` subcommand (`VerifiedAsm.Driver.runInline`).
 
 Exit codes are the driver's: 3 when the program does not decode, 4 when `check` rejects it
-(every error is printed, then the count).
+(every error is printed, then the count). A program `check` accepts may have notes
+(`AArch64Asm.notes`: the local-exec note, which lists the unit's local-exec TLS references,
+since their range depends on the whole link), which the driver prints on stderr after writing
+the output; the exit code is still 0.
 -/
 
 @[expose] public section
@@ -81,8 +84,7 @@ def Cli.unsupported (o : VerifiedAsm.Cli.Options) : List String :=
 
 /-- Refuse the unsupported options, decode and check a program, and return its writer (see the
 module documentation and `VerifiedAsm.Driver.Backend.run`). -/
-def runProgram (o : VerifiedAsm.Cli.Options) (j : Lean.Json) :
-    Except Refusal ((compDir : String) → Except Refusal Output) := do
+def runProgram (o : VerifiedAsm.Cli.Options) (j : Lean.Json) : Except Refusal Accepted := do
   let un := Cli.unsupported o
   unless un.isEmpty do
     throw { code := .unsupported,
@@ -97,7 +99,8 @@ def runProgram (o : VerifiedAsm.Cli.Options) (j : Lean.Json) :
       throw { code := .rejected,
               messages := errs.toList.map (s!"{Encode.escapeControl o.input}: {·}") ++
                 [s!"{errs.size} error(s); no output written"] }
-  return fun _ => .ok (.text (print c { declsAtUse := o.declsAtUse }))
+  return { write := fun _ => .ok (.text (print c { declsAtUse := o.declsAtUse })),
+           notes := (AArch64Asm.notes p).map (s!"{Encode.escapeControl o.input}: {·}") }
 
 /-- `--target=aarch64` for the core driver. -/
 def backend : Backend :=

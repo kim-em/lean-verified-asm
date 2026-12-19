@@ -17,7 +17,17 @@
 # by `gcc -shared -nostdlib` into a shared library the program is linked against (found at run
 # time by its run path); with `main`, the object is linked by its `link` flags (`-shared`, with
 # `-Wl,-z,text`) into a shared library, and `main`, an assembly file, into a non-PIE executable
-# against it, which is run instead. The CI step
+# against it, which is run instead. A run with `disasm` (regular expressions, `grep -E`) must have
+# each match some line of `objdump -d -z --no-show-raw-insn --disassemble=main` of the linked
+# executable (its `main`), one with
+# `disasmAbsent` none; one with `disasmSeq` must have consecutive instructions of `main` matching
+# its expressions in order, and one with `disasmSeqAbsent` no such run (so an order is checked,
+# not only presence: Codex's round 19; a self-test checks that a gap in the addresses breaks a
+# run, round 21); one with `dynRelocs` must have each of those dynamic relocation types
+# (`readelf -r`), so that a run also checks what `ld` made of the code (for example, an
+# initial-exec sequence kept as a GOT load or relaxed to `movz`/`movk`); one with `main` and
+# `libDynRelocs` (each `TYPE SYMBOL`) must have each of those dynamic relocations, by type and
+# symbol name, in the linked shared library (for example, a TLS descriptor `ld` kept, not relaxed). The CI step
 # "AArch64: CLI output assembles" (docs/AARCH64-TOOLCHAIN.md: native tool names, `LXA_EXEC`).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
@@ -42,7 +52,45 @@ if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
 fi
 lake build lean-verified-asm >/dev/null || { echo "cli: build failed"; exit 2; }
 exe=$PWD/.lake/build/bin/lean-verified-asm
+
+# Whether the `objdump -d` listing $1 has consecutive instructions matching the regular
+# expressions of the file $2, one per line, in order (`disasmSeq`, `disasmSeqAbsent`). Each
+# instruction is its text after the address, tabs made spaces (`movz x2, #0x0, lsl #16`), and
+# consecutive means at successive addresses, 4 bytes apart: the listing is made with `-z`, so no
+# zero words are elided as `...`, and a gap of any kind breaks a run (Codex's round 20).
+disasm_seq() {
+  local -a ins addrs pats
+  local i j ok line
+  while IFS= read -r line; do
+    [[ $line =~ ^\ +([0-9a-f]+):$'\t'(.*)$ ]] || continue
+    addrs+=($((16#${BASH_REMATCH[1]})))
+    ins+=("${BASH_REMATCH[2]//$'\t'/ }")
+  done < "$1"
+  mapfile -t pats < "$2"
+  for ((i = 0; i + ${#pats[@]} <= ${#ins[@]}; i++)); do
+    ok=1
+    for ((j = 0; j < ${#pats[@]}; j++)); do
+      [ "${addrs[i + j]}" -eq $((addrs[i] + 4 * j)) ] && [[ ${ins[i + j]} =~ ${pats[j]} ]] ||
+        { ok=0; break; }
+    done
+    [ "$ok" = 1 ] && return 0
+  done
+  return 1
+}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# A self-test of `disasm_seq`'s adjacency (Codex's round 21): the same two instructions at 0x100
+# and 0x108 (no line between them: a gap the listing does not show) are no run, and at 0x100 and
+# 0x104, its twin, they are.
+printf '%s\n' 'mrs x1, tpidr_el0' 'add x0, x1, x0' > "$tmp/selftest.seq"
+printf '0000000000000100 <main>:\n  100:\tmrs\tx1, tpidr_el0\n  %s:\tadd\tx0, x1, x0\n' 108 \
+  > "$tmp/selftest.gap"
+printf '0000000000000100 <main>:\n  100:\tmrs\tx1, tpidr_el0\n  %s:\tadd\tx0, x1, x0\n' 104 \
+  > "$tmp/selftest.adj"
+if disasm_seq "$tmp/selftest.gap" "$tmp/selftest.seq"; then
+  echo "cli: self-test: disasm_seq matched instructions at 0x100 and 0x108"; exit 1
+fi
+disasm_seq "$tmp/selftest.adj" "$tmp/selftest.seq" ||
+  { echo "cli: self-test: disasm_seq did not match instructions at 0x100 and 0x104"; exit 1; }
 # The cases, one per line: NAME, the input file and the flags, tab-separated; each case's
 # expectations in NAME.source, NAME.relocs, NAME.link and NAME.stdout when it has them.
 python3 - "$tmp" > "$tmp/cases.tsv" <<'PY'
@@ -69,6 +117,15 @@ def emit(name, path, flags, c):
             open(os.path.join(tmp, name + ".dso"), "w").write(c["a64run"]["dso"])
         if "main" in c["a64run"]:
             open(os.path.join(tmp, name + ".main"), "w").write(c["a64run"]["main"])
+        if "libDynRelocs" in c["a64run"] and "main" not in c["a64run"]:
+            sys.exit(f"{name}: a64run.libDynRelocs needs a64run.main (it checks the linked library)")
+        for k in ("disasm", "disasmAbsent", "disasmSeq", "disasmSeqAbsent", "dynRelocs", "libDynRelocs"):
+            v = c["a64run"].get(k)
+            if v is None:
+                continue
+            if not (isinstance(v, list) and v and all(isinstance(r, str) and r and "\n" not in r for r in v)):
+                sys.exit(f"{name}: a64run.{k} is not a non-empty list of one-line strings")
+            open(os.path.join(tmp, name + "." + k), "w").write("".join(r + "\n" for r in v))
 for i, c in enumerate(json.load(open("tests/json/cases.json"))):
     if "--target=aarch64" in c.get("flags", []) and c.get("exit", 0) == 0:
         emit(f"case{i}", os.path.join("tests/json", c["file"]), c["flags"], c)
@@ -128,6 +185,38 @@ while IFS=$'\t' read -r -a f; do
       fi
     elif ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" ${dsolink[@]+"${dsolink[@]}"} 2> "$tmp/err"; then
       echo "FAIL: $name: gcc ${link[*]} cannot link it:"; head -5 "$tmp/err"; fail=1; continue
+    fi
+    if [ -f "$tmp/$name.disasm" ] || [ -f "$tmp/$name.disasmAbsent" ] ||
+       [ -f "$tmp/$name.disasmSeq" ] || [ -f "$tmp/$name.disasmSeqAbsent" ]; then
+      objdump -d -z --no-show-raw-insn --disassemble=main "$tmp/$name.exe" > "$tmp/disasm"
+      while IFS= read -r re; do
+        grep -qE -- "$re" "$tmp/disasm" ||
+          { echo "FAIL: $name: the linked executable has no instruction matching $re"; fail=1; }
+      done < <(cat "$tmp/$name.disasm" 2>/dev/null || true)
+      while IFS= read -r re; do
+        ! grep -qE -- "$re" "$tmp/disasm" ||
+          { echo "FAIL: $name: the linked executable has an instruction matching $re"; fail=1; }
+      done < <(cat "$tmp/$name.disasmAbsent" 2>/dev/null || true)
+      if [ -f "$tmp/$name.disasmSeq" ] && ! disasm_seq "$tmp/disasm" "$tmp/$name.disasmSeq"; then
+        echo "FAIL: $name: the linked executable has no consecutive instructions matching $(tr '\n' ';' < "$tmp/$name.disasmSeq")"; fail=1
+      fi
+      if [ -f "$tmp/$name.disasmSeqAbsent" ] && disasm_seq "$tmp/disasm" "$tmp/$name.disasmSeqAbsent"; then
+        echo "FAIL: $name: the linked executable has consecutive instructions matching $(tr '\n' ';' < "$tmp/$name.disasmSeqAbsent")"; fail=1
+      fi
+    fi
+    if [ -f "$tmp/$name.dynRelocs" ]; then
+      readelf -r -W "$tmp/$name.exe" | awk '$3 ~ /^R_AARCH64_/ { print $3 }' | sort -u > "$tmp/dynrelocs"
+      while IFS= read -r r; do
+        grep -qxF -- "$r" "$tmp/dynrelocs" ||
+          { echo "FAIL: $name: the linked executable has no $r relocation (it has $(tr '\n' ' ' < "$tmp/dynrelocs"))"; fail=1; }
+      done < "$tmp/$name.dynRelocs"
+    fi
+    if [ -f "$tmp/$name.libDynRelocs" ]; then
+      readelf -r -W "$tmp/lib$name.so" | awk '$3 ~ /^R_AARCH64_/ { print $3, $5 }' | sort -u > "$tmp/libdynrelocs"
+      while IFS= read -r r; do
+        grep -qxF -- "$r" "$tmp/libdynrelocs" ||
+          { echo "FAIL: $name: the linked library has no $r relocation (it has $(tr '\n' ';' < "$tmp/libdynrelocs"))"; fail=1; }
+      done < "$tmp/$name.libDynRelocs"
     fi
     st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
     if [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then

@@ -26,13 +26,15 @@ reads its format, version and target (`JsonFmt.header`), checks that the program
 writes the program (for x86-64, `X86Asm.backend`: `X86Asm.check`, `X86Asm.peephole` under
 `--peephole`, `X86Asm.print` or `X86Asm.encodeObject`; for AArch64, `AArch64Asm.backend`:
 `AArch64Asm.check` and `AArch64Asm.print`). The driver writes what the backend
-returns. `inline-asm`, as the first word unless `-o` follows (then it is a JSON input file of
-that name), runs the target's subcommand (`Backend.inline?`) on the other arguments, after taking
-`--target=` out of them.
+returns, and then prints the backend's notes (`Accepted.notes`: informational messages on a
+program it accepts, such as AArch64's local-exec note, `AArch64Asm.notes`) on stderr, each line
+after the program name; they do not change the exit code. `inline-asm`, as the first word unless
+`-o` follows (then it is a JSON input file of that name), runs the target's subcommand
+(`Backend.inline?`) on the other arguments, after taking `--target=` out of them.
 
 Exit codes (`ExitCode`):
 
-* 0: success; the output file is written;
+* 0: success; the output file is written (and the backend's notes, if any, printed on stderr);
 * 1: bad command line (including a missing `--target=`, an unknown target, and a target's own
   option, such as `--cet`, with another target), or the input cannot be read;
 * 2: not yet supported: a reserved target (given in `--target=`, or as a program's
@@ -89,6 +91,14 @@ structure Refusal where
   code : ExitCode
   messages : List String
 
+/-- What a backend returns for a program it accepts: the function that writes it (see
+`Backend.run`), and its notes, informational lines the driver prints on stderr after the
+program name once the output is written, with exit code 0 (for AArch64, the local-exec note,
+`AArch64Asm.notes`). -/
+structure Accepted where
+  write : (compDir : String) → Except Refusal Output
+  notes : List String := []
+
 /-- A backend's refusal of something it does not support yet (an option, such as `--emit=obj`,
 or a form of program), exit 2: the message `not yet supported: {what}`. -/
 def Refusal.unsupported (what : String) : Refusal :=
@@ -99,11 +109,12 @@ turns a program's JSON into the output. -/
 structure Backend extends Cli.TargetSpec where
   /-- Decode and check the program whose JSON value is given (its format, version and target
   already checked by the driver), under the options, and return the function that writes it,
-  given the working directory (the compilation directory of an object's line information). The
-  driver looks the directory up only for `--emit=obj`, and only once the program has passed
-  (`""` for assembly source), so that a missing working directory never hides an invalid or
-  rejected program, and source output never depends on it. Messages name `Options.input`. -/
-  run : Cli.Options → Json → Except Refusal ((compDir : String) → Except Refusal Output)
+  given the working directory (the compilation directory of an object's line information), with
+  the notes on the program (`Accepted`). The driver looks the directory up only for
+  `--emit=obj`, and only once the program has passed (`""` for assembly source), so that a
+  missing working directory never hides an invalid or rejected program, and source output never
+  depends on it. Messages and notes name `Options.input`. -/
+  run : Cli.Options → Json → Except Refusal Accepted
   /-- The `inline-asm` subcommand, if the target has one: given the usage text (to print with a
   command-line error) and its arguments without `--target=`. -/
   inline? : Option (String → List String → IO ExitCode) := none
@@ -232,11 +243,11 @@ def run (backends : List Backend) (reserved : List String) (args : List String) 
         return r.code
       match b.run opts j with
       | .error r => fail r
-      | .ok write =>
+      | .ok acc =>
       -- The working directory is the compilation directory of an object's line information;
       -- it is looked up only for an object, after the checks (see `Backend.run`).
       let compDir ← if opts.emit == .obj then (·.toString) <$> IO.currentDir else pure ""
-      match write compDir with
+      match acc.write compDir with
       | .error r =>
         for m in r.messages do IO.eprintln s!"{progName}: {m}"
         return r.code
@@ -245,10 +256,14 @@ def run (backends : List Backend) (reserved : List String) (args : List String) 
           match out with
           | .bytes b => writeBinOutput opts.output b
           | .text s => writeOutput opts.output s
-          return .ok
         catch e =>
           IO.eprintln s!"{progName}: cannot write '{opts.output}': {e}"
           return .writeFailed
+        -- The notes are informational: a failure to print them (stderr closed or full) does
+        -- not change the exit code of a written output.
+        for n in acc.notes do
+          try IO.eprintln s!"{progName}: {n}" catch _ => pure ()
+        return .ok
 
 /-- `run`, as a process's exit code. -/
 def main (backends : List Backend) (reserved : List String) (args : List String) : IO UInt32 := do
