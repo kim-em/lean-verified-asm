@@ -304,7 +304,7 @@ theorem concat_clobbers (l : List Fragment) :
   unfold concat
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
   obtain ⟨-, h2, h3⟩ := concat_aux l #[] #[] #[] {}
-  simp only [pure, bind, Id.run] at h2 h3 ⊢
+  simp only [pure, bind] at h2 h3 ⊢
   rw [h3, h2, ← foldr_union_xregs l]
   simp [Union.union]
 
