@@ -177,7 +177,10 @@ with each symbol's declarations at its first use under `--decls-at-use`.
   too (`not yet supported: inline-asm for --target=aarch64`; no milestone yet).
 * **Exit codes** are the driver's: 3 for a program the decoder refuses (or one for another
   target: an x86-64 program with `--target=aarch64`, or an AArch64 one with `--target=x86_64`),
-  4 for one `check` rejects (every error, then the count), 0 with the source written. An error
+  4 for one `check` rejects (every error, then the count), 0 with the source written. With 0,
+  the backend's notes follow on stderr (`AArch64Asm.notes`): the local-exec note, when the
+  program makes a local-exec TLS access ("Thread-local access"), each line after
+  `lean-verified-asm:` and the input path. An error
   line is `lean-verified-asm:`, the input path, and the error's position: a JSON path
   (`sections[0].items[3]`) for an item, or the section's name for a section's size. Each error
   is one line: the input path and the names and instructions an error quotes are written with
@@ -223,9 +226,10 @@ AArch64"), not proved.
 ## Instruction forms
 
 Every constructor of Kraken's `Operation` is a JSON instruction and has a Lean value. The
-checker accepts all of them, with the operand ranges below, except the literal loads and, until
-the TLS checker rules (milestone 20, step 20.9), `BLR_tlsdesc` (see "Refusals"), which the
-encoder and the instruction checker `checkInstr` already take (step 20.7). Kraken prints each as the base instruction, in GNU `as` syntax.
+checker accepts all of them, with the operand ranges below, except the literal loads (see
+"Refusals"). `BLR_tlsdesc` (`.tlsdesccall s` before `blr`) only in the TLS descriptor sequence
+(milestone 20, step 20.9; "Thread-local access"). Kraken prints each as the base instruction, in
+GNU `as` syntax.
 
 ### Registers and widths
 
@@ -336,6 +340,17 @@ The operands that may name a label:
   prints only these two shapes as `:got:`/`:got_lo12:` (anything else under the modifier as
   `s@got`, which `as` rejects). They may name any global or weak symbol, but no label or
   symbol of local binding (see "Code models on AArch64").
+* **The TLS operators** (milestone 20, step 20.9; `AArch64.tlsIssues`) are exactly the six
+  Kraken prints for GNU `as` (`Kraken.AArch64.Print.symOperator`), each around a bare symbol:
+  `adrp Xd, :gottprel:s` and `adrp Xd, :tlsdesc:s` (`pg_hi21 (sym gottprel s)`, `pg_hi21 (sym
+  tlsdesc s)`); the unsigned offset, without writeback, of a 64-bit `ldr Xt, [Xn,
+  :gottprel_lo12:s]` or `ldr Xt, [Xn, :tlsdesc_lo12:s]` (`lo12`); the immediate of `add` without
+  `lsl #12` as `:tlsdesc_lo12:s` or `:tprel_lo12_nc:s` (`lo12`), and with it as `:tprel_hi12:s`
+  (`hi12 (sym tprel s)`). Each names a TLS object (`tlsObject`, the core's `modifierSymbolType`),
+  and so does `.tlsdesccall`. A 32-bit `add` takes the `add` operators as `as` does (the same
+  relocations), but no TLS sequence has one. The structural rules say only that the operators
+  print as written; which accesses a program may make, in which sequences, is the code-model
+  checker's ("Thread-local access").
 * **`:lo12:l`** and `:lo12:(l ± k)` appear only as the immediate of `add #imm` (without
   `lsl #12`) and as the unsigned offset, without writeback, of a single load or store (`ldr`,
   `str`, their byte, halfword and signed forms, `ldrsw`) or of `prfm`. Not in pairs, `ldur`/`stur`
@@ -405,10 +420,17 @@ them:
   literal pool for `=value`, after the section or at `.ltorg`, which changes the layout and the
   mapping symbols, and is out of range beyond 1 MiB. A constant pool is explicit data reached
   through `adrp` and `ldr :lo12:`, as in the feasibility proof.
-* **The TLS relocation modifiers** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
-  `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20). The
-  encoder and `checkInstr` take their forms (step 20.7, "The encoder"); the printer's rules and
-  the link check refuse them until the TLS link model and checker rules (steps 20.8 and 20.9).
+* **A TLS relocation modifier** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
+  `tprel`) outside the six operators of "Symbolic operands", or out of its place there (a
+  `:gottprel_lo12:` in a store, a `:tprel_hi12:` without `lsl #12`, `t@tprel` in a `movz`), and
+  `:hi12:` other than `:tprel_hi12:`. The encoder takes some of these (step 20.7, "The
+  encoder"), but Kraken prints them in shapes `as` rejects or reads otherwise.
+* **An addend under a TLS operator.** The initial-exec and descriptor operators for good:
+  AAELF64's `G(GTPREL(S))` and `G(GTLSDESC(S))` take none, though `as` accepts one. The
+  local-exec ones (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`, `TPREL(S + A)`, which the encoder
+  takes) because the pinned Kraken printer renders a local-exec operator only around a bare
+  symbol (`AArch64.tprelAddendGap`): a printer gap until the Kraken pin includes milestone 20's
+  step 20.3b.
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -417,8 +439,6 @@ them:
   the slot or a prefetch of it, not an access to `s`. That is not supported either.
   (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
   `s`: a different thing, not a replacement.)
-* **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20; encoded
-  from step 20.7, as the modifiers are).
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
 * **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
@@ -513,7 +533,7 @@ core's types over it.
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
 | `maxInstrSize`, `cfiOffsetAlign`, `cfiInitialCfaOffset` | 4; 8 (the CIE's data alignment factor is `-8`); 0 (the CFA is `sp + 0` on entry) |
 | `commentPrefix`, `cetNote` | `//`; no note (`--cet` is x86-64's) |
-| `instrModRefs` | the symbol of each relocation modifier, with whether it is a TLS one: the GOT forms' symbols (`false`; the core then requires a symbol-table entry that is not a `tlsObject`), and the TLS modifiers' (`true`; refused by `instrIssues` until milestone 20) |
+| `instrModRefs` | the symbol of each relocation modifier, with whether it is a TLS one: the GOT forms' symbols (`false`; the core then requires a symbol-table entry that is not a `tlsObject`), and the TLS operators' and `.tlsdesccall`'s (`true`; the core then requires a `tlsObject`) |
 | `instrPltRefs`, `instrDiffs` | none: no `@PLT`, and no label differences in operands |
 
 **Code alignment.** The printer cannot see the offset, which in a code section holding data
@@ -1029,6 +1049,63 @@ These also apply under every code model:
   non-executable section. One that may go through the PLT (an undefined symbol, or one
   preemptible under the code model) has no addend, since the linker would apply it to the PLT
   stub.
+
+### Thread-local access
+
+The TLS checker rules (milestone 20, step 20.9) are part of `checkCodeModel`
+(`AArch64Asm.Interface.tlsErrors`, over `AArch64Asm.Program.CodeModel`'s "Thread-local access").
+A TLS operator or `.tlsdesccall` (the forms of "Symbolic operands") may appear only in one of
+three sequences (`AArch64.tlsSeqs`), consecutive in a section but for comments (a label or
+anything else breaks one):
+
+| Model | Sequence | Why these registers |
+|---|---|---|
+| local-exec | `mrs xT, tpidr_el0; add xD, xT, :tprel_hi12:s+a, lsl #12; add xD, xD, :tprel_lo12_nc:s+a` | any 64-bit general-purpose registers |
+| initial-exec | `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` | `xT` not `xA`: GNU `ld` rewrites the `adrp` and the `ldr` in an executable, register by register (to `movz`/`movk` of the offset) |
+| descriptor | `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` | the resolver's convention fixes `x0` and `x1`, and GNU `ld` rewrites the first four instructions |
+
+Both local-exec relocations carry the same symbol and addend (the error names both). Each item of
+a sequence the rules refuse gets the error, and every TLS item outside a sequence gets `not in
+<the sequence its operator belongs to>`. Which sequence is allowed for which name
+(`Check.tlsError?`):
+
+* no TLS reference to an undefined weak symbol, under any code model: an absent symbol has no
+  thread-local storage, and GNU `ld` keeps an unrelaxed TLS descriptor for it even in an
+  executable;
+* local-exec only under `nonPic` and `pie`, and only to a name that is not preemptible there (a
+  definition in this program, or a hidden name defined in another object of the link): a shared
+  library's thread-local storage is not at a link-time offset from the thread pointer, and
+  `ld -shared` accepts the relocations silently;
+* initial-exec under `nonPic` and `pie`; under `pic` only with the opt-in `Target.iePic` (an API
+  field, which the CLI does not set): the library then needs static TLS space in every process
+  that loads it. GNU `ld` never sets `DF_STATIC_TLS` for such a library, and glibc may serve a
+  `dlopen` of it from the static TLS surplus, or refuse it, so the opt-in is the user's promise
+  that the library is loaded at startup (or that the surplus suffices). (Step 20.8 adds the
+  field; until then the rules take it as `false`.)
+* the descriptor sequence under every code model, to any name but an undefined weak one.
+
+A rule's error at an item replaces the code model's relocation-kind error there. Until step 20.8
+lets `CodeModel.kindOk` allow the TLS kinds, the link check still refuses the relocations of
+every TLS sequence the rules accept ("The link check").
+
+**The local-exec note.** Whether `TPREL(S + A)` is in `[0, 2^24)` (`TLSLE_ADD_TPREL_HI12`'s
+range, which `ld` checks) depends on the whole link: where the other inputs' TLS goes, which
+definition of a weak symbol wins, what `--gc-sections` drops. So `check` accepts local-exec
+references unchecked for range, and `Interface.tprelNote` (`AArch64Asm.notes`, which the CLI
+prints with exit 0) lists each, at its `:tprel_hi12:`, with the lower bound the unit shows for a
+strong or local definition here: `16 +` the symbol's offset in its own section `+ A`, since
+AArch64's TLS block starts 16 bytes after the thread pointer (the TCB of variant I) and the
+section is at or after its start. The bound is exact only when the TLS segment's alignment is at
+most 16 (GNU `ld` places the segment's first byte at `TPREL` `max(16, p_align)`), and the note
+flags a bound of `2^24` or more as out of range if linked as written. A weak definition (a strong
+one elsewhere may replace it, at any offset) and a name not defined here have no bound. The
+offset is within the symbol's own section: another TLS section of the unit may be placed before
+it, so a 16 MiB `.tbss.pad` before a separate `.tbss` does not raise its symbols' bounds.
+
+The CLI fixtures `tests/json/aarch64/valid/tls_local_exec.json`, `tls_initial_exec.json` and
+`tls_descriptor.json` hold each sequence; `tls_refused.json` holds the refusals under `nonPic`,
+and `tests/json/cases.json` the `--pic` ones. The rules' unit tests are in
+`tests/A64LinkTests.lean` ("Thread-local access").
 
 ### The link check
 
@@ -2228,8 +2305,8 @@ on):
     descriptors, apart from the symbols, at the ends of each page kind's reach and of
     `TPREL_HI12`'s `[0, 2^24)`, and misaligned for the 64-bit loads) both must give the same word,
     decoding to `normalise`. They are not linked: `ld` links them against TLS definitions, with
-    the link model of step 20.8 (step 20.12's stage). The printer's rules refuse them until step
-    20.9, which the oracle counts apart. The misplaced TLS modifiers are refused samples, and the
+    the link model of step 20.8 (step 20.12's stage). The printer's rules accept them (step
+    20.9) but for the local-exec addends, a printer gap the oracle counts apart. The misplaced TLS modifiers are refused samples, and the
     ones `as` assembles (a `:lo12:` with `lsl #12`, `:tprel_hi12:` without it, a GOT-indirect or
     descriptor `:lo12:` in another load or store, those with an addend, a TP-relative `ldr`) are
     documented refusals, which `as` must assemble with the relocation named;
@@ -2246,8 +2323,9 @@ on):
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
   `.arch_extension pauth`, and the checker without `pauth`.
-* **The printer's rules**: `instrIssues` must accept every accepted sample but the TLS forms,
-  which it refuses until step 20.9 of milestone 20 (counted apart).
+* **The printer's rules**: `instrIssues` must accept every accepted sample but the local-exec
+  ones with an addend, which it refuses until the Kraken pin prints them (milestone 20, step
+  20.3b; `AArch64.tprelAddendGap`, counted apart).
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
 

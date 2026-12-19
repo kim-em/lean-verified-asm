@@ -2831,6 +2831,20 @@ this library at `076f3f98` (the milestone-13 split):
     - a relocated reference whose target leaves its label's section;
     - a reference to an external name with an addend beyond `2^22`.
 
+- **The AArch64 TLS checker rules and the driver's notes (milestone 20, step 20.9).** Breaking,
+  with no compatibility path:
+  - `VerifiedAsm.Driver.Backend.run` returns `Except Refusal Accepted`, where `Accepted` is the
+    writer (`write : String → Except Refusal Output`, the old result) and the notes the driver
+    prints on stderr with exit 0 (`notes`, default `[]`); `AArch64Asm.notes` is the local-exec
+    note (`Interface.tprelNote`).
+  - `AArch64Asm.AArch64.Ctx` splits `add`'s immediate from the load and store offsets
+    (`addLo12`, `addHi12`), and `extOrImm`'s flag is `add`. `instrModRefs` includes
+    `.tlsdesccall`'s symbol (as a TLS one).
+  - The program checker accepts the TLS operators in their places (`AArch64.tlsIssues`) and
+    `BLR_tlsdesc`, and the code-model checker refuses them outside the three sequences and the
+    code models' rules (docs/ASM-aarch64.md, "Thread-local access"). Every accepted sequence is
+    still refused by `CodeModel.kindOk` until step 20.8.
+
 - **AArch64 TLS relocation kinds (milestone 20, step 20.7).** Breaking, with no compatibility
   path:
   - `RelocInfo.viaGot` is replaced by `RelocInfo.targetClass : K → TargetClass` (`plain`,
