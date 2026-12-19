@@ -757,6 +757,24 @@ def ldrAt0 : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (offE .X0 (.int
   !ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, ldrFused])) &&
   tlsVerdicts (tprog [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0, ldrAt0]) == [true, true, false] &&
   ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, addS .X0 .X1 .X0, ldrAt0]))
+-- `sp` (Codex's round 21): local-exec's final `add` into `sp`, its high `add` into `sp` (with the
+-- final `add` reading `sp`, so the flow holds), and the high `add` reading `sp`, are refused at
+-- both `add`s under `nonPic` with exactly the sequence rule's error; the twins with `x0` are
+-- `le "tv"`, accepted above. The register-form final `add` of initial-exec and the descriptor
+-- cannot name `sp` (register 31 there is `xzr`, refused in `ieWrong` and `descWrong`).
+def leNotIn : String := "not in a local-exec sequence, `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl #12; add xD, xH, :tprel_lo12_nc:s+a` (64-bit general-purpose registers, consecutive but for comments, with the same symbol and addend in both relocations)"
+def leSp : List (List AArch64Asm.Item × List String) :=
+  [(withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .SP .X0 (immE (.lo12 (tp .tprel "tv"))))),
+      ["add x0, x1, :tprel_hi12:tv, lsl #12", "add sp, x0, :tprel_lo12_nc:tv"]),
+   ((le "tv").set 1 (ins (.ADD_e (w := .W64) .SP .X1 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 })))
+      |>.set 2 (ins (.ADD_e (w := .W64) .X0 .SP (immE (.lo12 (tp .tprel "tv"))))),
+      ["add sp, x1, :tprel_hi12:tv, lsl #12", "add x0, sp, :tprel_lo12_nc:tv"]),
+   (withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .SP (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
+      ["add x0, sp, :tprel_hi12:tv, lsl #12", "add x0, x0, :tprel_lo12_nc:tv"])]
+#guard leSp.all (fun (q, ts) =>
+    tlsErrs (tgt .nonPic) (tprog q) == ts.zipIdx.map (fun (t, k) => s!"sections[0].items[{k + 4}]: {t}: {leNotIn}") &&
+    tlsVerdicts (tprog q) == [false, false, false]) &&
+  tlsVerdicts (tprog (le "tv")) == [true, true, false]
 -- Their clean twins: `addS` with the same registers is the sequence's own `add`.
 #guard tlsVerdicts (tprog (withItem (ie "tv") 3 (addS .X0 .X2 .X3))) == [true, true, false] &&
   ok (tgt .pic) (tprog (withItem (desc "tv") 5 (addS .X0 .X0 .X1)))

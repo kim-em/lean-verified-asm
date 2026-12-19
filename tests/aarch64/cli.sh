@@ -22,7 +22,8 @@
 # executable (its `main`), one with
 # `disasmAbsent` none; one with `disasmSeq` must have consecutive instructions of `main` matching
 # its expressions in order, and one with `disasmSeqAbsent` no such run (so an order is checked,
-# not only presence: Codex's round 19); one with `dynRelocs` must have each of those dynamic relocation types
+# not only presence: Codex's round 19; a self-test checks that a gap in the addresses breaks a
+# run, round 21); one with `dynRelocs` must have each of those dynamic relocation types
 # (`readelf -r`), so that a run also checks what `ld` made of the code (for example, an
 # initial-exec sequence kept as a GOT load or relaxed to `movz`/`movk`); one with `main` and
 # `libDynRelocs` (each `TYPE SYMBOL`) must have each of those dynamic relocations, by type and
@@ -77,6 +78,19 @@ disasm_seq() {
   return 1
 }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# A self-test of `disasm_seq`'s adjacency (Codex's round 21): the same two instructions at 0x100
+# and 0x108 (no line between them: a gap the listing does not show) are no run, and at 0x100 and
+# 0x104, its twin, they are.
+printf '%s\n' 'mrs x1, tpidr_el0' 'add x0, x1, x0' > "$tmp/selftest.seq"
+printf '0000000000000100 <main>:\n  100:\tmrs\tx1, tpidr_el0\n  %s:\tadd\tx0, x1, x0\n' 108 \
+  > "$tmp/selftest.gap"
+printf '0000000000000100 <main>:\n  100:\tmrs\tx1, tpidr_el0\n  %s:\tadd\tx0, x1, x0\n' 104 \
+  > "$tmp/selftest.adj"
+if disasm_seq "$tmp/selftest.gap" "$tmp/selftest.seq"; then
+  echo "cli: self-test: disasm_seq matched instructions at 0x100 and 0x108"; exit 1
+fi
+disasm_seq "$tmp/selftest.adj" "$tmp/selftest.seq" ||
+  { echo "cli: self-test: disasm_seq did not match instructions at 0x100 and 0x104"; exit 1; }
 # The cases, one per line: NAME, the input file and the flags, tab-separated; each case's
 # expectations in NAME.source, NAME.relocs, NAME.link and NAME.stdout when it has them.
 python3 - "$tmp" > "$tmp/cases.tsv" <<'PY'
