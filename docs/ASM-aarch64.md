@@ -1184,20 +1184,29 @@ unit may (an exported definition, which that unit's checker cannot see):
   object at `TP + 0x10`). The `-shared` scripts only `PROVIDE` them, and the `PROVIDE` and
   `PROVIDE_HIDDEN` names (`end`, `edata`, `etext`, `__data_start`, `__tdata_start`, ...) yield
   to a definition. A local definition is the unit's own.
-* no TLS reference to such a name (`Interface.linkerTlsIssue`), imported or defined, at each TLS
-  item, unless the unit defines it locally: the reference binds to `ld`'s definition, which is
-  not a TLS object of another input (black box, 2.46: a local-exec access to an imported hidden
-  `_end`, linked with an input whose 16-byte `.tdata` has a global TLS `_end` at offset 8, reads
-  `TP + 0x20`, past the TLS block). Also no TLS reference to an import of a name the scripts
-  define only by `PROVIDE` or `PROVIDE_HIDDEN` (`Interface.providedNames`: `end`, `edata`,
-  `etext`, `_etext`, `__etext`, `__data_start`, `__executable_start`, `__tdata_start`, the
-  init, fini and preinit array bounds and `__rela_iplt_start`/`_end`, from the same six
-  scripts) that this unit does not define: when no input defines it, the reference binds to the
-  script's non-TLS address (black box, 2.42 and 2.46: an imported hidden `end` beside 8 bytes of
-  `.tdata` reads `TP + 0x18`, past the block). A definition takes precedence over `PROVIDE`, so a
-  definition here, and the references bound to it, stay accepted; when another input defines
-  the name, the refusal is conservative. Non-TLS references to all these names stay accepted
-  (C code reads `_end` and `__bss_start`).
+* no TLS reference that binds to a definition by `ld` rather than a TLS object
+  (`Interface.linkerTlsIssue`), at each TLS item:
+  * to a name of `linkerNames` defined here, global or weak (`ld` replaces the definition); a
+    local definition is the unit's own;
+  * to an import, not defined here, of a name `ld` may define itself as a non-TLS address when no
+    input defines it: the C implementation's reserved namespace (`Interface.reservedNamespace`:
+    `__…`, or `_` and an uppercase letter), the names of `linkerNames`, and those the scripts
+    define only by `PROVIDE` or `PROVIDE_HIDDEN` (`Interface.providedNames`: `end`, `edata`,
+    `etext`, `_etext`, `__etext`, `__data_start`, `__executable_start`, `__tdata_start`, the
+    init, fini and preinit array bounds and `__rela_iplt_start`/`_end`, from the same six
+    scripts). The namespace holds every name `ld` synthesises outside the scripts
+    (`_GLOBAL_OFFSET_TABLE_`, `_DYNAMIC`, `_PROCEDURE_LINKAGE_TABLE_`, `_TLS_MODULE_BASE_`,
+    `__GNU_EH_FRAME_HDR`, `__ehdr_start`, `__start_X` and `__stop_X`: the 2.46 binary's
+    strings), and the tables the script names outside it (`end`, `edata`, `etext`, `_end`,
+    `_edata`, `_etext`, `_bss_end__`). Black box: an initial-exec access to an imported hidden
+    `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section `foo`, links and reads
+    outside the TLS block (2.42 and 2.46); a local-exec access to an imported `end` beside 8
+    bytes of `.tdata` reads `TP + 0x18`, past the block (2.42 and 2.46), and to an imported
+    `_end` beside another input's TLS `_end`, `TP + 0x20`, the script's (2.46). A definition
+    here takes precedence and stays accepted; when another input defines the name, the refusal
+    is conservative.
+
+  Non-TLS references to all these names stay accepted (C code reads `_end` and `__bss_start`).
 
 A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
 with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are

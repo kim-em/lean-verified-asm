@@ -608,6 +608,32 @@ def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
 #guard tlsVerdicts (tprog (ie "tv" (ld := .X4))) == [false, false, false]
 #guard tlsVerdicts (tprog (ie "tv" (t := .X2) (a := .X2))) == [false, false, false]
 #guard tlsVerdicts (tprog (desc "tv" (c := .X2))) == [false, false, false]
+-- Wrong source registers with the relocations intact (Codex's round 11): an address computation
+-- that reads a register that never got the thread pointer, the GOT slot's value, the page or the
+-- descriptor's result. Each variant is the sequence with one instruction replaced; each is
+-- refused under every code model, while its unmodified twin is accepted (above).
+def withItem (q : List AArch64Asm.Item) (k : Nat) (i : AArch64Asm.Item) : List AArch64Asm.Item := q.set k i
+def addS (d n m : XReg) : AArch64Asm.Item :=
+  ins (.ADD_s (w := .W64) (.low (.reg d) .W64) (.low (.reg n) .W64) { reg := .low (.reg m) .W64, amount := 0, shift := .LSL })
+def leWrong : List (List AArch64Asm.Item) :=
+  [withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .X2 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
+   withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tprel "tv")))))]
+def ieWrong : List (List AArch64Asm.Item) :=
+  [withItem (ie "tv") 3 (addS .X0 .X2 .X4), withItem (ie "tv") 3 (addS .X0 .X5 .X3),
+   withItem (ie "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X5 (.lo12 (tp .gottprel "tv"))))))]
+def descWrong : List (List AArch64Asm.Item) :=
+  [withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X1 (.addr (offE .X2 (.lo12 (tp .tlsdesc "tv")))))),
+   withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tlsdesc "tv"))))),
+   withItem (desc "tv") 5 (addS .X0 .X0 .X2), withItem (desc "tv") 5 (addS .X0 .X2 .X1)]
+#guard (leWrong ++ ieWrong ++ descWrong).all fun q =>
+  tlsVerdicts (tprog q) == [false, false, false] && !ok (tgtIe .pic) (tprog q)
+-- For the sequence rule's reason: every error is "not in a … sequence" (under `nonPic` for
+-- local-exec and initial-exec, `pic` for the descriptor).
+#guard ((leWrong ++ ieWrong).map (tgt .nonPic, ·) ++ descWrong.map (tgt .pic, ·)).all fun (t, q) =>
+  let es := tlsErrs t (tprog q)
+  !es.isEmpty && es.all (·.contains ": not in a")
+#guard tlsVerdicts (tprog (le "tv")) == [true, true, false] &&
+  tlsVerdicts (tprog (ie "tv")) == [true, true, false] && tlsVerdicts (tprog (desc "tv")) == [false, false, true]
 -- A sequence's every item is refused, each with the rule's reason; the structural refusals
 -- come first.
 #guard tlsErrs (tgt .pic) (tprog (le "tv")) ==
@@ -947,7 +973,7 @@ def endErr (k : Nat) : String := s!"symbols[{k}]: a global or weak definition of
 -- Its references are refused too (Codex's round 9, `linkerTlsIssue`): they bind to ld's `_end`.
 def endRefErrs : List String :=
   ["add x0, x1, :tprel_hi12:_end, lsl #12", "add x0, x0, :tprel_lo12_nc:_end"].zipIdx.map fun (t, k) =>
-    s!"sections[0].items[{k + 4}]: {t}: a TLS reference to \"_end\", which GNU ld defines itself in its default executable linker scripts, unconditionally (the assignment replaces a definition, weak or strong): the reference binds to ld's definition, not to a TLS object of another input; use another name"
+    s!"sections[0].items[{k + 4}]: {t}: a TLS reference to \"_end\", which GNU ld defines itself in its default executable linker scripts, unconditionally (the assignment replaces a definition, weak or strong): the reference binds to ld's definition, not to this one; use another name"
 #guard [Binding.global, .weak].all fun b =>
   tlsVerdicts (tprog (le "_end") [endSec "_end"] [tobj "_end" b]) == [false, false, false] &&
   tlsErrs (tgt .nonPic) (tprog (le "_end") [endSec "_end"] [tobj "_end" b]) ==
@@ -955,41 +981,54 @@ def endRefErrs : List String :=
   tlsErrs (tgt .nonPic) (tprog [] [endSec "_end"] [tobj "_end" b]) ==
     [endErr ((tprog [] []).symbols.length)]
 #guard tlsVerdicts (tprog (le "_end") [endSec "_end"] [tobj "_end" .local]) == [true, true, false]
--- Codex's round 9 repro: an imported hidden TLS `_end` under local-exec. GNU ld 2.46 binds it to
--- the script's `_end` even beside an input whose 16-byte `.tdata` has a global TLS `_end` at offset
--- 8: the access reads `TP + 0x20`, past the TLS block, not `TP + 0x18`. Refused at both TLS items
--- under `nonPic` and `pie`, with the exact messages. Every name of the table, imported, gets the
--- same refusal under each model's access (initial-exec, and the descriptor under `pic`), so
--- `_TLS_MODULE_BASE_` too. Its clean twins: the same accesses to an imported `te`, and a non-TLS
--- import of `_end` (a GOT load, as C code reads it), accepted.
+-- TLS imports of names GNU ld may define itself (Codex's rounds 9 to 11): the implementation's
+-- reserved namespace (`__…`, or `_` and an uppercase letter) and the names of both tables
+-- (`_end` and `end` are outside the namespace).
+-- An imported hidden TLS `name`, which no input defines, binds to ld's non-TLS address. Black
+-- box: local-exec to `_end` beside another input's TLS `_end` reads `TP + 0x20`, the script's
+-- (2.46); to `end` beside 8 bytes of `.tdata`, `TP + 0x18`, past the block (2.42 and 2.46);
+-- initial-exec to `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section `foo`, links
+-- and reads outside the block (2.42 and 2.46). Refused at each TLS item, with the exact message.
 def endImp (n : String := "_end") : Symbol := { name := n, visibility := .hidden, type := .tlsObject }
-#guard tlsVerdicts (tprog (le "_end") [] [endImp]) == [false, false, false] &&
-  tlsErrs (tgt .nonPic) (tprog (le "_end") [] [endImp]) == endRefErrs &&
-  tlsErrs (tgt .pie) (tprog (le "_end") [] [endImp]) == endRefErrs &&
-  tlsVerdicts (tprog (le "thx")) == [true, true, false]
-#guard Interface.linkerNames.all fun (n, _) =>
-  tlsVerdicts (tprog (ie n) [] [endImp n]) == [false, false, false] &&
-  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).length == 2 &&
-  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).all (fun e => (e.splitOn s!"a TLS reference to {repr n}, which GNU ld defines itself").length == 2) &&
-  !ok (tgt .pic) (tprog (desc n) [] [endImp n])
--- The `PROVIDE` names (Codex's round 10): an imported hidden TLS `end`, which no input defines,
--- binds to the script's `end` (black box, 2.42 and 2.46: beside 8 bytes of `.tdata`, the access
--- reads `TP + 0x18`, past the block). Refused at both TLS items under `nonPic` and `pie`, with
--- the exact message; an import of every `PROVIDE` name under initial-exec too. A definition in
--- this unit takes precedence over `PROVIDE` (black box: `TP + 0x18` is then the object), so a
--- global, weak or local TLS `end` defined here, with the same access, is accepted.
-def endProvErrs : List String :=
-  ["add x0, x1, :tprel_hi12:end, lsl #12", "add x0, x0, :tprel_lo12_nc:end"].zipIdx.map fun (t, k) =>
-    s!"sections[0].items[{k + 4}]: {t}: a TLS reference to the import \"end\", which GNU ld's default scripts PROVIDE as a non-TLS address when no input defines it: the reference then binds to that address, not to a TLS object; define it in this unit or use another name"
-#guard tlsVerdicts (tprog (le "end") [] [endImp "end"]) == [false, false, false] &&
-  tlsErrs (tgt .nonPic) (tprog (le "end") [] [endImp "end"]) == endProvErrs &&
-  tlsErrs (tgt .pie) (tprog (le "end") [] [endImp "end"]) == endProvErrs
-#guard Interface.providedNames.all fun n =>
-  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).length == 2 &&
-  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).all (fun e => (e.splitOn s!"a TLS reference to the import {repr n}").length == 2)
-#guard [Binding.global, .weak, .local].all fun b =>
-  tlsVerdicts (tprog (le "end") [endSec "end"] [tobj "end" b]) == [true, true, false]
+def impErr (n : String) : String :=
+  s!"a TLS reference to the import {repr n}, a name GNU ld may define itself as a non-TLS address when no input defines it (the implementation's namespace, __ or _ and an uppercase letter, or a name its default scripts assign or PROVIDE): the reference then binds to that address, not to a TLS object; define it in this unit or use another name"
+def leImpErrs (n : String) : List String :=
+  [s!"add x0, x1, :tprel_hi12:{n}, lsl #12", s!"add x0, x0, :tprel_lo12_nc:{n}"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 4}]: {t}: {impErr n}"
+def ieImpErrs (n : String) : List String :=
+  [s!"adrp x2, :gottprel:{n}", s!"ldr x2, [x2, :gottprel_lo12:{n}]"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 3}]: {t}: {impErr n}"
+#guard ["_end", "end"].all fun n =>
+  tlsVerdicts (tprog (le n) [] [endImp n]) == [false, false, false] &&
+  tlsErrs (tgt .nonPic) (tprog (le n) [] [endImp n]) == leImpErrs n &&
+  tlsErrs (tgt .pie) (tprog (le n) [] [endImp n]) == leImpErrs n
+-- Codex's round 11 repros: initial-exec to `__ehdr_start`, and to `__start_foo` and `__stop_foo`
+-- with a section `foo` in the unit.
+def fooSec : AArch64Asm.Section := { name := .custom "foo" { write := true }, items := [Item.int 8 7] }
+#guard ["__ehdr_start", "__start_foo", "__stop_foo"].all fun n =>
+  tlsVerdicts (tprog (ie n) [fooSec] [endImp n]) == [false, false, false] &&
+  tlsErrs (tgt .nonPic) (tprog (ie n) [fooSec] [endImp n]) == ieImpErrs n &&
+  !ok (tgt .pic) (tprog (desc n) [fooSec] [endImp n])
+-- Every name of both tables, and the names ld synthesises, imported: the same refusal (so
+-- `_TLS_MODULE_BASE_` too), and under the descriptor with `pic`.
+#guard (Interface.linkerNames.map (·.1) ++ Interface.providedNames ++
+    ["_GLOBAL_OFFSET_TABLE_", "_PROCEDURE_LINKAGE_TABLE_", "__GNU_EH_FRAME_HDR", "__ehdr_start"]).all fun n =>
+  (Interface.reservedNamespace n || Interface.providedNames.contains n ||
+    (Interface.linkerNames.lookup n).isSome) &&
+  (n == "_GLOBAL_OFFSET_TABLE_" || (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n]) == ieImpErrs n &&
+    !ok (tgt .pic) (tprog (desc n) [] [endImp n])))
+-- The namespace exactly: `__x`, `_X` in it; `_x`, `x__`, `_`, `te` not.
+#guard ["__x", "_X", "_Zfoo"].all Interface.reservedNamespace &&
+  !["_x", "x__", "_", "te", "_1"].any Interface.reservedNamespace
+-- A definition in this unit takes precedence (over `PROVIDE` and ld's synthesised names alike;
+-- black box: `end` defined here at offset 8 is `TP + 0x18`, the object): a global, weak or local
+-- TLS `end`, `__ehdr_start` or `__start_foo` defined here, with the same access, is accepted.
+#guard ["end", "__ehdr_start", "__start_foo"].all fun n => [Binding.global, .weak, .local].all fun b =>
+  tlsVerdicts (tprog (le n) [endSec n, fooSec] [tobj n b]) == [true, true, false]
 #guard Interface.providedNames.all fun n => (Interface.linkerNames.lookup n).isNone
+-- Imports outside the namespace and the `PROVIDE` names are accepted: `te`, `thx`, `_lower`.
+#guard tlsVerdicts (tprog (le "thx")) == [true, true, false] &&
+  tlsVerdicts (tprog (ie "_lower") [] [endImp "_lower"]) == [true, true, false]
 #guard tlsVerdicts (tprog (ie "te")) == [true, true, false] && ok (tgt .pic) (tprog (desc "te")) &&
   verdicts (prog (got "_end") [] [{ name := "_end" }]) == [true, true, true]
 -- Every name of the table, as a plain data object: refused global or weak, at the symbol only;
