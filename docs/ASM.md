@@ -27,7 +27,7 @@ The architecture-neutral core is the library `VerifiedAsm`; its modules are:
 | `VerifiedAsm.Diagnostics` | the text of the structural errors (`Pos.describe`, `ErrorKind.describe`) |
 | `VerifiedAsm.Json.Basic`, `Json.Program`, `Json.RoundTrip` | the JSON format over an architecture's instruction codec: `Program.encodeJson`, `Program.decodeJson` and their round trip (see *JSON*) |
 | `VerifiedAsm.Elf.Bytes`, `Format`, `Dwarf`, `Object` | the ELF writer around an architecture's assembled sections (see *Object output*) |
-| `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve`, `Fragment.resolveWith`, `withGot` (see *Machine-code fragments*) |
+| `VerifiedAsm.Encode` | machine-code fragments over an architecture's relocation kinds: `Fragment K`, `Fixup K`, `RelocInfo K`, `Fragment.resolve`, `Fragment.resolveWith`, `TargetClass`, `withLink`, `withGot` (see *Machine-code fragments*) |
 | `VerifiedAsm.Layout`, `VerifiedAsm.Frame.Slots`, `VerifiedAsm.Frame.Config` | generic layout lemmas; frame slots and their placement; the shared frame description `FrameDesc` |
 | `VerifiedAsm.Fragment`, `VerifiedAsm.Verified` | fragments, the `Machine` interface, verified fragments and their composition (see *Verified fragments*) |
 | `VerifiedAsm.Guarded`, `VerifiedAsm.Linked` | guarded runs over a machine's calls (`GuardedMachine`) and linked fragments over its symbol resolvers (`ResolverMachine`, `ResolverFree`, `Linked`; see *Verified fragments*) |
@@ -799,17 +799,26 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   `[ResolverMachine M]`: a fragment that may refer to labels outside itself, with out-of-line
   data blocks (`DataBlock M.A`), externs and landing pads, whose contract holds at every
   position `i` of every link unit `W` it is part of (`Sub`), linked against every symbol
-  resolver (`LRuns M R W i`). `ResolverMachine M` gives the machine's resolvers
-  (`Resolver`, `resolver`, `withResolver`), the directives' semantics under one (`interp`), and
+  resolver that meets its requirement `req` (`LRuns M R W i`; `req` is `True` unless the
+  fragment says otherwise). `ResolverMachine M` gives the machine's resolvers
+  (`Resolver`, `resolver`, `withResolver`), a lookup interface (`Key`, on both instances Kraken's
+  `(SymModifier, Label)`; `lookup`; and `refs`, the keys a directive refers to), the
+  directives' semantics under one (`interp`), and
   Kraken's lemmas as laws (`step_withResolver_resolver`, `step_at_withResolver`,
   `mono_withResolver`, with `append_left_withResolver`/`append_right_withResolver` derived),
   including the **resolver-independence law** `step_withResolver_of_free`: a program that is
   `ResolverFree M` (every directive's `interp` is the same under every two resolvers) steps the
   same linked against every resolver. `Verified.toLinked` turns a closed, resolver-free
-  `Verified` fragment into a linked one; `Linked.seqWith`/`seq`, `thenVerified`,
-  `Verified.thenLinked`, `weaken` and `comap` compose them; `spec_mid`, `spec_start` and
+  `Verified` fragment into a linked one, with no requirement; `Linked.seqWith`/`seq` (which
+  conjoin the requirements), `thenVerified` and `Verified.thenLinked` (which keep the linked
+  part's), `weaken`, `comap` and `strengthenReq` compose them; `spec_mid`, `spec_start` and
   `spec_default` restate the contract in a unit `pfx ++ (prog ++ rest)`, at its start, and
-  under the unit's own resolver.
+  under the unit's own resolver (given that it meets the requirement). A fragment whose values
+  come from the link model, such as a static thread-local access, requires agreement with the
+  model's resolver on its own references, `AgreesOn R R₀ (progRefs prog)`: for every key, `R₀`
+  has a value and `R` gives the same one. Two resolvers that both lack a value do not agree, so
+  equal resolvers alone do not give it; `AgreesOn.of_eq` does, once every lookup is shown
+  present.
 * `VerifiedAsm.gstep M A e` and `GSpec`/`GRun`/`gstepUntil` (`VerifiedAsm/Guarded.lean`), over a
   machine with `[GuardedMachine M]` (which directives are calls, `isCall`, and the step case of
   Kraken's `Eventually.mono_of_zeroSizePrefix` as two laws): runs that check a condition `A` at
@@ -1004,7 +1013,7 @@ class RelocInfo (K : Type) where
   pcrel : K → Bool        -- `S + A - P` rather than `S + A`
   bytes : K → Nat         -- the width of the patched field
   value (k : K) (target place : Int) : Int := if pcrel k then target - place else target
-  viaGot : K → Bool := fun _ => false   -- against the symbol's GOT slot, `G(GDAT(S))`
+  targetClass : K → TargetClass := fun _ => .plain   -- what `S` is: the symbol, or a table entry
   addendZero : K → Bool := fun _ => false   -- the addend must be 0
   apply : K → Int → List UInt8 → Except String (List UInt8)
 ```
@@ -1024,21 +1033,31 @@ page-relative kind like `ADR_PREL_PG_HI21`, whose page delta depends on the sect
 modulo the page size, so its relocation is kept. `Fragment.relocs base f` gives the ELF
 relocations (`Elf.Reloc`) of a fragment at offset `base` of its section, in offset order, for
 the object writer, after the same check (`Fragment.check`: every fixup's field lies inside the
-fragment, and a fixup of a kind with `addendZero`, AArch64's GOT kinds, whose relocations
-AAELF64 defines only with `A = 0`, has addend 0; `tests/ToyArch.lean` checks by `rfl` that a
+fragment, and a fixup of a kind with `addendZero`, AArch64's GOT, GOT-indirect TLS and TLS
+descriptor kinds, whose relocations AAELF64 defines only with `A = 0`, has addend 0; `tests/ToyArch.lean` checks by `rfl` that a
 kind without it is checked as before).
-A kind with `viaGot` (AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, milestone 16) measures
-to the symbol's GOT slot rather than the symbol. `Fragment.resolveWith S pc f` (and
-`Fixup.valueWith`) take a symbol map per kind, `S k l` the address a fixup of kind `k` against
-`l` uses, and `withGot L G` is the map of a link with a GOT: the symbols at `L`, their slots at
-`G` for the `viaGot` kinds (a slot missing from `G` is "no GOT slot for l", not an undefined
-symbol). The symbol-only entry points refuse what one address per symbol can't say, where a
-slot is: `Fixup.value L` a fixup of a `viaGot` kind, its error pointing to
-`valueWith (withGot L G)`, and `Fragment.resolve L` a fragment with one (`Fragment.hasGot`),
-pointing to `resolveWith (withGot L G)`. On anything else they are `valueWith` and
-`resolveWith` with `fun _ => L` (`Fixup.value_eq_valueWith`, `Fragment.resolve_eq_resolveWith`,
-under the hypothesis that there is no GOT kind), and so the same as under `withGot L G`.
-`tests/ToyArch.lean` checks that both equal the bodies they had before on such fixups and
+A kind's `targetClass` says what its `S` is: the symbol's address (`plain`), the address of its
+GOT slot (`got`, `G(GDAT(S))`: AArch64's `ADR_GOT_PAGE` and `LD64_GOT_LO12_NC`, milestone 16),
+its offset from the thread pointer (`tprel`, `TPREL(S)`: the local-exec `TLSLE_ADD_TPREL_HI12`
+and `_LO12_NC`), the address of the GOT slot holding that offset (`gottprel`, `G(GTPREL(S))`:
+the initial-exec `TLSIE_ADR_GOTTPREL_PAGE21` and `_LD64_GOTTPREL_LO12_NC`), or the address of
+its TLS descriptor (`tlsdesc`, `G(GTLSDESC(S))`: `TLSDESC_ADR_PAGE21`, `_LD64_LO12`, `_ADD_LO12`
+and the call marker `TLSDESC_CALL`, which needs the descriptor and leaves the bytes as they
+are), milestone 20. `Fragment.resolveWith S pc f` (and `Fixup.valueWith`) take a symbol map per
+kind, `S k l` the address or value a fixup of kind `k` against `l` uses, and
+`withLink L G T I D` is the map of a link with every table: the symbols at `L`, their GOT slots
+at `G`, their thread-pointer offsets at `T`, those offsets' GOT slots at `I` and their
+descriptors at `D`, each for its class's kinds (an entry missing from its table is "no GOT slot
+for l", "no thread-pointer offset for l" and so on, not an undefined symbol). `withGot L G`,
+the map of a link with a GOT and no TLS, is `withLink` with empty TLS tables
+(`withGot_eq_withLink`). The symbol-only entry points refuse what one address per symbol can't
+say, where a table entry is: `Fixup.value L` a fixup of any class but `plain`, its error
+naming the class and pointing to `valueWith (withLink L G T I D)` and the table that holds it,
+and `Fragment.resolve L` a fragment with one (`Fragment.hasTable`), pointing to
+`resolveWith (withLink L G T I D)`. On anything else they are `valueWith` and `resolveWith`
+with `fun _ => L` (`Fixup.value_eq_valueWith`, `Fragment.resolve_eq_resolveWith`, under the
+hypothesis that the class is `plain`, or that there is no table kind), and so the same as under
+any `withLink L G T I D` (`Fragment.resolveWith_withLink`). `tests/ToyArch.lean` checks that both equal the bodies they had before on such fixups and
 fragments (every toy one). The AArch64
 instance uses these types; the x86-64 encoder keeps its own (`X86Asm.Encode.Fragment`, over
 `X86Asm.Encode.RelocKind`, with its GOT, PLT and TLS kinds and the inverse proofs over them).

@@ -121,7 +121,7 @@ theorem libCall_through (c : LibCall) (rest : Code)
     simp only [argRegs, List.mem_cons, List.mem_nil_iff, or_false] at this hr
     rcases hr with h | h | h | h | h | h | h <;> rw [h] at this <;>
       rcases this with h' | h' | h' | h' | h' | h' <;> exact absurd h' (by decide)
-  have hsetup := ((c.setup).toLinked (setupProg_resolverFree c.args)).spec_start M.resolver
+  have hsetup := ((c.setup).toLinked (setupProg_resolverFree c.args)).spec_start M.resolver trivial
     (c.call ++ rest) (l := l) (fun _ => 0) () (fun _ h => nomatch h) s trivial
   refine eventually_trans _ _ _ _ hsetup ?_
   rintro ⟨s1, pc⟩ ⟨⟨hpc, hargs, hmem⟩, hag⟩

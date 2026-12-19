@@ -428,10 +428,18 @@
       `leave_correct` and `leave_preservesMem` (every checked configuration, every shape), `start_correct` and `frameStart_correct`,
       `call_correct_aligned` (with the stronger `callSeq_always`), `callRule_correct` (every
       frame with a record, which is every frame that may call) and `function_correct` (every
-      configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`;
+      configuration and body, under the body premise its statement takes), with the example `CallExample.ex_correct`
+      (a frame with a frame pointer, its body premise met by `callRule_correct` through the
+      generic `bodyInv_of_staysOut`: with `CallRule`'s `Own` the function's own states for the
+      call (`OwnState`), every state of a call at the function's body-row code with `sp = B` is
+      the call sequence's own or the return, so `BodyInv` at the call sequence's own states (for
+      a `bl`, the call site's: `bodyInv_site`) gives it at every state of the call; the call's
+      return, the final epilogue's `ldp`, is body-row code too, and
+      `BodyInv` there is a separate obligation of the rest of the body's run, which the example
+      meets with `bodyInv_exit`);
     - the encoder's inverse, up to normalisation: `encode_resolveWith_decode`, for every
       instruction `encode` accepts whose fixups resolve, decodes the bytes to
-      `normalise L G pc i` (a symbolic branch, say, comes back with its displacement), and
+      `normalise S pc i` (a symbolic branch, say, comes back with its displacement), and
       `checkInstr_resolveWith_decode` the same for every instruction `checkInstr fs` accepts
       (Kraken's `Operation` has no FP form yet).
   - Tested, not proved: CFI correctness (as in milestone 17); the PIC harness's `strlen`, an
@@ -442,21 +450,7 @@
     and under QEMU alike, and Lean proves the relative facts (`moves_aligned`,
     `loopSize_aligned`); the operands' actual alignment is the caller's obligation, which the
     execution contracts leave to it.
-  - **Known limits**, recorded for a decision, not changed:
-    - **No generic route from `CallRule` to `FunctionContract`'s body premise.** `BodyInv` is
-      asked at every state of the flat run whose `pc` is in the body and whose `sp` is the
-      activation's, callee and veneer states included; the proved `CallRule` (and the
-      `CalleeContract` it takes) keeps only the unwind cells there and does not keep a callee
-      out of the caller's code. So `CallRule`'s summary alone does not give the body premise:
-      the rest of `BodyInv` at the call's states must be proved from the particular callees,
-      by showing that the overlapping states are unreachable or that `BodyInv` holds at them
-      (`Frame/Proof/CallExample.lean`'s module doc). `CallExample.ex_correct` shows one way,
-      for a body with no frame pointer, one `bl` and a helper that returns from any state: its
-      `bodyInv_of_cells` steps the concrete `bl`, shows the helper is a valid entry, and uses
-      `helper_run` for the helper's return. A body with a frame pointer, a second call, a jump
-      table or a callee with a precondition needs such a proof of its own. A stronger `CallRule`
-      would give a generic route; a decision on strengthening `CallRule` is open
-      (`docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet compose");
+  - **Known limits**:
     - **`Block.copy` and `Block.set` return a plain `Fragment`** on AArch64, the `Verified`
       fragment on x86-64; `copy_eq_ok`/`set_eq_ok` tie the two, and the parity table records
       the difference.
@@ -575,8 +569,29 @@
     `tests/A64CallAlignedTests.lean` applies them to concrete units.
   - **19.15, `CallRule`** (#143). New `AArch64Asm/Frame/Proof/Call.lean`: `callRule_correct`.
   - **19.16, `FunctionContract`** (#145). New `AArch64Asm/Frame/Proof/Function.lean`
-    (`function_correct`) and `Proof/CallExample.lean` (`CallExample.ex_correct`). The gap in
-    composing `CallRule` into the body premise is under "Known limits" above.
+    (`function_correct`) and `Proof/CallExample.lean` (`CallExample.ex_correct`).
+  - **Decision 29, `CallRule`: callees stay out of the caller's code.** `CallRule` and
+    `CalleeContract` take the caller's own states `Own : MachineState → Prop`; the callee (and
+    the direct path's veneer) is in no `Own` state with `sp = B` before it returns
+    (`StaysOut`), and `CallRule` concludes that every own state of the call there is the return
+    or one of the call sequence's own states (`CallStaysOut`, `CallSeqState`).
+    `EntersValidCallee` has the same clause, with `Own` the function's `OwnState` for the call:
+    a state at its code (`fnCode`), but at an instruction whose unwind row (read from the
+    emitted CFI: `fnFrag`, `rowAt`) is the CIE's (`cieCode`: the entry and the `ret`s) one that
+    unwinds there to the call site (`NestedAt`: `x30` the continuation, `x19`–`x29` the call
+    site's), as a recursive activation does. `BodyInv` applies at the instructions whose row is
+    the body's (`bodyCode`), where it asks what that row reads (`UnwindOk`). `callSeq_always`
+    and the `AlwaysRun` lemmas keep state invariants. New: `bodyInv_of_staysOut` (`BodyInv` at
+    every state of a call, for any body), `ownState_of_bodyCode`, `UnwindRow`, `rowAt`,
+    `bodyRow`, `cieRow`, `bodyIdx`, `cieIdx`, `fnFrag`, `fnRows` (all rows in one pass over the
+    CFI buckets, equal to `rowAt`'s: `rowsScan_getElem`; the fragments assembled by `concat`, the early
+    epilogue built once, and every pass tail-recursive, so the classification is linear and
+    stack-safe), the address predicates decidable in linear time (`idxAddrs`, from one table of the
+    link's addresses, `VerifiedAsm.Layout.addrTable`; `Kraken.Layout.apply` and
+    `toExecutable` compile to the one-pass `applyLinear`, by `@[csimp]` equations), `ReturnsFrom` (`EntersValidCallee`'s return postcondition,
+    named), `CallRule.cells` (`Own := fun _ => False` gives the rule as
+    17.5 stated it); the example moved to a frame with a frame pointer, and proves `BodyInv` at
+    the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`).
   - **19.17 to 19.22, the encoder's inverse** (#126, #129, #130, #131, #128, #135). New
     `AArch64Asm/Decode/Inverse/`: `Bits` and `Resolve` (19.17), `DataImm` (19.18), `DataReg`
     (19.19), `LoadStore` (19.20, with the decoder's pair table split out as `Decode.pairOp`),
@@ -1508,13 +1523,13 @@
       `Branch`, dispatched in `Decode/Decode`), one function per class, so that milestone 19's
       inverse proof (now done, `AArch64Asm.Decode.Inverse`) can follow x86-64's `Decode/Inverse/*`. Each file elaborates in under half
       a second.
-    - `AArch64Asm.Decode.normalise L G pc i : Instr` (`Decode/Normalise`; `G`, the GOT slots,
-      since milestone 16, step 16.3): resolves `i`'s fixup as `Fragment.resolveWith
-      (withGot L G) pc` does (`RelocKind.value`), and makes canonical what the encoding loses:
+    - `AArch64Asm.Decode.normalise S pc i : Instr` (`Decode/Normalise`; `G`, the GOT slots,
+      since milestone 16, step 16.3, and a symbol map per kind, `S`, since milestone 20, step
+      20.7): resolves `i`'s fixup as `Fragment.resolveWith S pc` does (`RelocKind.value`), and makes canonical what the encoding loses:
       constant expressions folded, `nop` at 64 bits, `tbz`/`tbnz` of an X register below bit 32
       as the W form, logical immediates as their `w`-bit value. The statement,
-      proved in milestone 19 (`encode_resolveWith_decode`): `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-      decodeBytes bs = some (normalise L G pc i)`.
+      proved in milestone 19 (`encode_resolveWith_decode`): `encode i = .ok f → f.resolveWith S pc = .ok bs →
+      decodeBytes bs = some (normalise S pc i)`.
     - `tests/A64DecodeTests.lean` (built by `lake build`, rerun with larger sweeps by `lake
       test`): every known word of `A64EncodeTests` decodes to its normal form; decode ∘ encode
       = normalise on 34533 generated instances of every class (15894 encode, under four
@@ -2636,10 +2651,7 @@ milestones 15, 16, 17 and 19, the rows marked done above.
 
 ## Waiting on
 
-Nothing blocks this repository's current work. A decision on strengthening `CallRule` is open:
-it would give a generic route into `FunctionContract`'s body premise for bodies that make calls;
-meanwhile such a body's prover can meet the premise
-from its particular callees ("Milestone 19", "Known limits"). Open with the compiler core,
+Nothing blocks this repository's current work. Open with the compiler core,
 `lean-verified-c-compiler`, which has completed its milestones 1–3 (its `STATUS.md`) and pins
 this library at `076f3f98` (the milestone-13 split):
 
@@ -2705,13 +2717,37 @@ this library at `076f3f98` (the milestone-13 split):
   under the premises in their statements, give the target at a `br` reached through the
   dispatch's prefix; the body's proof must rule out other ways of reaching the `br`, or give
   the target there separately. `EnterContract`, `LeaveContract`, `LeavePreservesMem`, `StartContract`,
-  `FrameStartContract`, `CallCorrectAligned` and `CallRule` are proved exactly as milestone 17
-  stated them, and `FunctionContract` as revised in 19.7. Now that they are proved, any change
-  to them goes to the human. `CallRule`'s summary alone does not give `FunctionContract`'s body
-  premise for a body that makes calls; its prover must use the particular callees, as
-  `CallExample.ex_correct` does
-  ("Milestone 19", "Known limits"; `docs/ASM-aarch64.md`, "What `FunctionContract` cannot yet
-  compose").
+  `FrameStartContract` and `CallCorrectAligned` are proved exactly as milestone 17 stated
+  them, and `FunctionContract` as revised in 19.7 and decision 29. Now that they are proved,
+  any change to them goes to the human.
+- **`CallRule` changed after it was proved (decision 29).** `CallRule` and `CalleeContract`
+  take a new argument, the caller's own states `Own : MachineState → Prop` (after `Stop`, before
+  `Pre`). A callee's contract now also says that before its first return it is in no `Own`
+  state with `sp` at the caller's `B` (`StaysOut`); the direct path's veneer avoids those
+  states too. In return, `CallRule`'s conclusion says every own state of the call with
+  `sp = B` is the return or one of the call sequence's own states (`CallStaysOut`,
+  `CallSeqState`: the call site's state but for `x16`, which is the GOT slot's page at the
+  `ldr` and `a` at the `cbz` and `blr`), and every state of the callee's phase stays out
+  (`StaysOut`). `EntersValidCallee` (in `BodyInv`) takes `Own` too, with the same clause.
+  `FunctionContract`'s code is classified by the unwind row the function's emitted CFI gives
+  each instruction (`fnFrag`, `rowAt`). `BodyInv` now applies at the instructions with the body's
+  row (`bodyCode`, replacing the body's addresses `inBody`), its first conjunct `UnwindOk` (the
+  unwind cells and the live `x29`/`x30` clauses, grouped: what the body row reads); it takes a
+  second set, `Own : MachineData → Int64 → MachineState → Prop`, for its calls. A function's is
+  `OwnState (fnCode …) (cieCode …) s ret`: a state at its code, but at an instruction with the
+  CIE's row (`cieCode`; with a record, exactly the entry and the `ret`s) one unwinding there to
+  the call site (`NestedAt`: `x30 = ret`, `x19`–`x29` as at `s`). A recursive activation,
+  entered at the caller's `B`, is at that `sp` only at its entry and at a `ret` once its
+  epilogue has reloaded `x30`, `x29` and the saved registers, and is `NestedAt` there; a callee
+  at those addresses with `x30` or `x29` clobbered is not. `EntersValidCallee`'s `Own` is
+  indexed by the continuation. `bodyInv_of_staysOut` turns `CallRule`'s
+  conclusion into `BodyInv` at every state of a call, for any body, from `BodyInv` at the call
+  sequence's own states; `BodyInv` at the call's return, and from there on, stays the body
+  prover's obligation (the example's `bodyInv_exit`, at the final epilogue's `ldp`). With
+  `Own := fun _ => False` the rule is the one milestone 17 stated (`CallRule.cells`).
+  `callSeq_always`, `AlwaysRun` and `AlignedVeneerAvoiding.always` now take state invariants
+  (`MachineState → Prop`) with premises at the call sequence's states, not memory invariants.
+  x86-64 is unchanged.
 - **AArch64 API changes in milestone 19** (breaking, with no compatibility path; downstream code
   must change):
   - `Frame.FnPart` has a third constructor, `dispatch f targets`, the only part that may hold
@@ -2850,6 +2886,32 @@ this library at `076f3f98` (the milestone-13 split):
     - `b`/`bl` to an undefined weak symbol;
     - a relocated reference whose target leaves its label's section;
     - a reference to an external name with an addend beyond `2^22`.
+
+- **AArch64 TLS relocation kinds (milestone 20, step 20.7).** Breaking, with no compatibility
+  path:
+  - `RelocInfo.viaGot` is replaced by `RelocInfo.targetClass : K → TargetClass` (`plain`,
+    `got`, `tprel`, `gottprel`, `tlsdesc`; default `plain`), and `RelocKind.viaGot` by
+    `RelocKind.targetClass`. `Fragment.hasGot` is `Fragment.hasTable`.
+  - `withLink L G T I D` gives each class its table; `withGot L G` is `withLink` with empty TLS
+    tables (`withGot_eq_withLink`). `Fixup.value L` and `Fragment.resolve L` refuse every class
+    but `plain`, pointing to `valueWith`/`resolveWith (withLink L G T I D)`;
+    `Fixup.value_eq_valueWith` and `Fragment.resolve_eq_resolveWith` take `targetClass = .plain`
+    and `hasTable = false`.
+  - `AArch64Asm.Decode.normalise S pc i` takes a symbol map per kind, `S : SymMap` (was
+    `normalise L G pc i`: pass `withGot L G`), and `encode_resolveWith_decode` holds for every
+    `S`.
+  - The encoder and `checkInstr` accept the eight TLS forms (`TLSLE_ADD_TPREL_HI12` and
+    `_LO12_NC`, `TLSIE_ADR_GOTTPREL_PAGE21` and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21`,
+    `_LD64_LO12`, `_ADD_LO12` and `BLR_tlsdesc`'s `TLSDESC_CALL`). The program checker still
+    refuses them (`instrIssues`, and `CodeModel.kindOk`, false for every TLS kind until step
+    20.8; `LinkModel.relocSym` is `none` for them).
+  - Renamed and restated in `Link/Range` and `Link/Relocs`: `Fixup.value_ok`'s addend premise
+    is `addendZero → addend = 0` and its alignment premise is for `plain` fixups;
+    `Program.relocs_ok`'s and `instr_relocs_ok`'s alignment premise likewise;
+    `CodeModel.kindOk_true` is `!direct && !targetClass.tls`, and `kindOk_of_not_direct` takes
+    `targetClass.tls = false`; `encode_got_addend`, `itemFixups_got_addend` and
+    `GotAddendZero` are `encode_addendZero`, `itemFixups_addendZero` and `AddendZero` (every
+    kind with `addendZero`). `CheckedProgram.relocs_ok` is unchanged. x86-64 is unchanged.
 
 - **AArch64 GOT relocation kinds (milestone 16, step 16.3).** Breaking, with no compatibility
   path (nothing has shipped): `AArch64Asm.Decode.normalise` takes the GOT slots too,

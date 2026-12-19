@@ -319,8 +319,7 @@ byte displacement `off` of `linkedCall` (the instruction's `imm26` is a quarter 
 theorem relocSym_call26 (M : LinkModel) (null : Kraken.Label → Bool)
     (T : Kraken.Label → Int → Int → Option Int) (P : Int) (l : Kraken.Label) :
     M.relocSym null T 0 P .call26 l = T l 0 P := by
-  have hg : (Encode.RelocKind.call26).viaGot = false := rfl
-  simp [LinkModel.relocSym, Encode.RelocKind.veneered, hg]
+  simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
 
 /-- A label takes no space: the directive after it is at its address. -/
 theorem addrOf_label_succ {p : Code} [l : Kraken.Layout p] {k : Nat} {lbl : Kraken.Label}

@@ -33,10 +33,10 @@ open LinkModel
 open Std.ExtHashMap
 
 /-- **`Link.Runs` code, then a linked fragment**, in one unit `code ++ (a.prog ++ rest)` linked
-against `R`: from `P`, the run reaches a state where `a`'s postcondition holds of some state `s'`
+against `R`, which meets `a`'s requirement: from `P`, the run reaches a state where `a`'s postcondition holds of some state `s'`
 `code` ended in (`Q s s'`), at the layout the unit induces on `a`. -/
 theorem Runs.thenLinked {G : Type} (R : SymbolResolver) (code rest : Code) (a : Linked G)
-    [WellFormedLayout (code ++ (a.prog ++ rest))]
+    (hreq : a.req R) [WellFormedLayout (code ++ (a.prog ++ rest))]
     {P : MachineData → Prop} {Q : MachineData → MachineData → Prop}
     (hc : Runs R code (a.prog ++ rest) P Q) (A : Kraken.Label → Int64) (g : G)
     (hres : Resolves (code ++ (a.prog ++ rest)) a.externs A)
@@ -51,7 +51,7 @@ theorem Runs.thenLinked {G : Type} (R : SymbolResolver) (code rest : Code) (a : 
   dsimp only at hpc hq
   subst hpc
   exact eventually_weaken _ _ _ _ (fun st ⟨hp, ha⟩ => ⟨s', hq, hp, ha⟩)
-    (a.spec_mid R code rest A g hres s' (h s s' hs hq))
+    (a.spec_mid R hreq code rest A g hres s' (h s s' hs hq))
 
 section Example
 
@@ -126,7 +126,7 @@ theorem gotLoad_then_loadFloat (r : Reg64) (l : Kraken.Label) (c : Const.FloatCo
       (midLayout (Seq.gotLoad sym r) (Const.loadFloatAt l c dst).prog rest) 1 = _ :=
     @Sub.addr _ _ _ (midLayout (Seq.gotLoad sym r) (Const.loadFloatAt l c dst).prog rest).toLayout
       _ _ _ hsub 1 (Nat.le_refl _)
-  have h := Runs.thenLinked R (Seq.gotLoad sym r) rest (Const.loadFloatAt l c dst)
+  have h := Runs.thenLinked R (Seq.gotLoad sym r) rest (Const.loadFloatAt l c dst) trivial
     (gotLoad_runs_mem R sym _ r slot a hslot v (DataImage A [c.dir] (A l) ⋆ Rest)) A
     (GotFilled slot a ⋆ Eq (v.At a.toBitVec) ⋆ Rest)
     (fun x hx => by simp only [Const.loadFloatAt, List.mem_singleton] at hx; subst hx; exact hl)

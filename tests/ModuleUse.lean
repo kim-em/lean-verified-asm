@@ -248,6 +248,12 @@ example (a b : AArch64Asm.Verified Unit) (h : a.Chains b) :
     (VerifiedAsm.Verified.seq a b h).prog = a.prog ++ b.prog := rfl
 example (a b : AArch64Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b) :
     (VerifiedAsm.Linked.seq a b hft h).prog = a.prog ++ b.prog := rfl
+-- The resolver requirement: sequencing conjoins the parts', a closed fragment has none.
+example (a b : AArch64Asm.Linked Unit) (hft : a.FallsThrough) (h : a.Chains b)
+    (R : Kraken.AArch64.SymbolResolver) :
+    (VerifiedAsm.Linked.seq a b hft h).req R = (a.req R ∧ b.req R) := rfl
+example (v : AArch64Asm.Verified Unit) (hrf) (R : Kraken.AArch64.SymbolResolver) :
+    (v.toLinked hrf).req R = True := rfl
 example : VerifiedAsm.ResolverMachine.Resolver AArch64Asm.machine = Kraken.AArch64.SymbolResolver :=
   rfl
 example (A : Kraken.AArch64.MachineData → Prop) (e : Kraken.AArch64.Executable) (a b : Int64)
@@ -271,13 +277,14 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRule cfg)
     (M : AArch64Asm.Link.LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
     (T : Kraken.Label → Int → Int → Option Int) (e : Nat) (args : List UInt8)
     (L L' R₀ R₀' : Mem 64 → Prop) (ra : Int64) (t : Kraken.AArch64.MachineData)
-    (Stop : Kraken.AArch64.MachineState → Prop) (Pre : Kraken.AArch64.MachineData → Prop)
+    (Stop : Kraken.AArch64.MachineState → Prop) (Own : Kraken.AArch64.MachineState → Prop)
+    (Pre : Kraken.AArch64.MachineData → Prop)
     (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop) : True := by
   -- Twelve premises, then the run from every call-site state.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
       ∀ s, Pre s → AArch64Asm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
         AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
-    h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Pre Mres
+    h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own Pre Mres
   trivial
 example (s : AArch64Asm.Varargs.Start) (o : AArch64Asm.Varargs.StartOps)
     (h : AArch64Asm.Frame.StartContract s o)

@@ -336,9 +336,10 @@ and `str w`. No proof found a new gap. The known ones were worked around as befo
 Of the milestone-17 list above, F3 is done here, in this repository (`AArch64Asm.Link.Aligned`,
 `callRule_correct`), and F2 and F4 stand as stated. F1 remains: arguments beyond `x0` are still
 the caller's predicates (`CallRule`'s `Pre` and the callee's `Mres`). F5 waits for milestone 18.
-The one gap the proofs found in composing the contracts, that `CallRule`'s summary does not
-keep a callee out of the caller's body, so that a body's prover must use its particular callees ([`ASM-aarch64.md`](ASM-aarch64.md), "What `FunctionContract`
-cannot yet compose"), is in this repository's statements, not in Kraken.
+The one gap the proofs found in composing the contracts, that `CallRule`'s summary did not
+keep a callee out of the caller's body, was in this repository's statements, not in Kraken; decision 29
+closed it there ([`ASM-aarch64.md`](ASM-aarch64.md), "Composing calls into
+`FunctionContract`").
 
 ## Kraken gaps found by the encoder (milestone 3)
 

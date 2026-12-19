@@ -13,8 +13,8 @@ The encoder inverse (milestone 19, step 19.18) for the data-processing (immediat
 for each `encodeOp` arm of "PC-rel. addressing", "Add/subtract (immediate)", "Logical
 (immediate)", "Move wide (immediate)", "Bitfield" and "Extract", the full statement
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs →
-     decodeBytes bs = some (normalise L G pc i)`
+  `encode i = .ok f → f.resolveWith S pc = .ok bs →
+     decodeBytes bs = some (normalise S pc i)`
 
 (`AArch64Asm.Decode.Normalise`), one theorem per arm, and `inverse (hc : Covers i) h hr` over
 the class, which step 19.22 calls from its dispatch over `encodeOp`'s arms. Each follows the recipe of
@@ -30,12 +30,15 @@ not by `simp` on `encodeOp`.
   (which cannot rewrite under the dependency). The immediate comes back through
   `decodeBitMask_encodeBitMask`, and the decoder's check that the fields are `encodeBitMask`'s
   is the encoder's choice itself; the fields fit by `encodeBitMask_bounds`.
-* **`:lo12:`.** Only `add` without `lsl #12` takes it (`ADD_ABS_LO12_NC`, `apply_addLo12`); the
-  other arms' encoders refuse it. Its value does not depend on the place
-  (`value_of_not_pcrel`).
+* **`:lo12:` and `:tprel_hi12:`.** Only `add` takes them: a `:lo12:` operand without
+  `lsl #12` (`addLo12`: `ADD_ABS_LO12_NC`, `TLSLE_ADD_TPREL_LO12_NC`, `TLSDESC_ADD_LO12`,
+  `apply_addLo12`), and `:tprel_hi12:` with it (`TLSLE_ADD_TPREL_HI12`, `apply_hi12`, whose
+  range check gives the field's value back); the other arms' encoders refuse them. Their value
+  does not depend on the place (`value_of_not_pcrel`).
 * **`adrp`.** Four target forms: a literal page displacement (`page_lit`), `sym + k` and
-  `:pg_hi21:(sym + k)` (`ADR_PREL_PG_HI21`, through `adrp_sym`), and `:got:s`
-  (`ADR_GOT_PAGE`); a literal under `:pg_hi21:` is refused by the encoder.
+  `:pg_hi21:(sym + k)` (`ADR_PREL_PG_HI21`, through `adrp_page`), and a modifier's page
+  (`:got:s`, `:gottprel:s`, `:tlsdesc:s`: `RelocKind.modPage`, through `adrp_page` too); a
+  literal under `:pg_hi21:` is refused by the encoder.
 -/
 
 @[expose] public section
@@ -46,15 +49,15 @@ open Kraken.AArch64
 open AArch64Asm.Encode
 open AArch64Asm.Decode
 open VerifiedAsm
-open VerifiedAsm.Encode (Fragment withGot)
+open VerifiedAsm.Encode (Fragment)
 
 /-! ## Extract -/
 
 /-- `extr`: the encoder's bound on `lsb` against `widthBits w`. -/
 theorem extr {w : RegWidth} {d s1 s2 : RegOrZr w} {lsb : Nat}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .EXTR d s1 s2 lsb⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .EXTR d s1 s2 lsb⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .EXTR d s1 s2 lsb⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .EXTR d s1 s2 lsb⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.extract w (zrNum d) (zrNum s1) (zrNum s2) lsb = .ok f := h
   simp only [AArch64Asm.Encode.extract, ↓inRange_bind_ok, pure_eq_ok] at h
@@ -92,25 +95,25 @@ theorem bitfield_word {mn : String} {w : RegWidth} {opc : Nat} (ho : opc < 3)
 
 /-- `sbfm`: `opc` 0. -/
 theorem sbfm {w : RegWidth} {d s : RegOrZr w} {r m : Nat}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .SBFM d s r m⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SBFM d s r m⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .SBFM d s r m⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SBFM d s r m⟩) := by
   rw [normalise_of_ok h hr]
   exact bitfield_word (opc := 0) (by decide) h hr
 
 /-- `bfm`: `opc` 1. -/
 theorem bfm {w : RegWidth} {d s : RegOrZr w} {r m : Nat}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .BFM d s r m⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .BFM d s r m⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .BFM d s r m⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .BFM d s r m⟩) := by
   rw [normalise_of_ok h hr]
   exact bitfield_word (opc := 1) (by decide) h hr
 
 /-- `ubfm`: `opc` 2. -/
 theorem ubfm {w : RegWidth} {d s : RegOrZr w} {r m : Nat}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .UBFM d s r m⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .UBFM d s r m⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .UBFM d s r m⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .UBFM d s r m⟩) := by
   rw [normalise_of_ok h hr]
   exact bitfield_word (opc := 2) (by decide) h hr
 
@@ -139,9 +142,9 @@ theorem moveWide_word {mn : String} {w : RegWidth} {opc : Nat} (ho : opc = 0 ∨
 
 /-- `movz`: `opc` 2, the immediate folded. -/
 theorem movz {w : RegWidth} {d : RegOrZr w} {e : ConstExpr} {sh : MovShift w}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .MOVZ d e sh⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .MOVZ d e sh⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .MOVZ d e sh⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .MOVZ d e sh⟩) := by
   rw [normalise_of_ok h hr]
   have := moveWide_word (opc := 2) (by decide) h hr
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
@@ -149,9 +152,9 @@ theorem movz {w : RegWidth} {d : RegOrZr w} {e : ConstExpr} {sh : MovShift w}
 
 /-- `movk`: `opc` 3, the immediate folded. -/
 theorem movk {w : RegWidth} {d : RegOrZr w} {e : ConstExpr} {sh : MovShift w}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .MOVK d e sh⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .MOVK d e sh⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .MOVK d e sh⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .MOVK d e sh⟩) := by
   rw [normalise_of_ok h hr]
   have := moveWide_word (opc := 3) (by decide) h hr
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
@@ -159,9 +162,9 @@ theorem movk {w : RegWidth} {d : RegOrZr w} {e : ConstExpr} {sh : MovShift w}
 
 /-- `movn`: `opc` 0, the immediate folded. -/
 theorem movn {w : RegWidth} {d : RegOrZr w} {e : ConstExpr} {sh : MovShift w}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .MOVN d e sh⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .MOVN d e sh⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .MOVN d e sh⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .MOVN d e sh⟩) := by
   rw [normalise_of_ok h hr]
   have := moveWide_word (opc := 0) (by decide) h hr
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
@@ -210,9 +213,9 @@ theorem logicalImm_word {mn : String} {w : RegWidth} {opc rd rn : Nat} (ho : opc
 
 /-- `and` (immediate): `opc` 0. -/
 theorem and_i {w : RegWidth} {d : RegOrSp w} {s : RegOrZr w} {e : ConstExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .AND_i d s e⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .AND_i d s e⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .AND_i d s e⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .AND_i d s e⟩) := by
   rw [normalise_of_ok h hr]
   have := logicalImm_word (opc := 0) (by decide) (spNum_lt d) (zrNum_lt s) h hr
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
@@ -220,9 +223,9 @@ theorem and_i {w : RegWidth} {d : RegOrSp w} {s : RegOrZr w} {e : ConstExpr}
 
 /-- `orr` (immediate): `opc` 1. -/
 theorem orr_i {w : RegWidth} {d : RegOrSp w} {s : RegOrZr w} {e : ConstExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .ORR_i d s e⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ORR_i d s e⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .ORR_i d s e⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ORR_i d s e⟩) := by
   rw [normalise_of_ok h hr]
   have := logicalImm_word (opc := 1) (by decide) (spNum_lt d) (zrNum_lt s) h hr
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
@@ -230,9 +233,9 @@ theorem orr_i {w : RegWidth} {d : RegOrSp w} {s : RegOrZr w} {e : ConstExpr}
 
 /-- `eor` (immediate): `opc` 2. -/
 theorem eor_i {w : RegWidth} {d : RegOrSp w} {s : RegOrZr w} {e : ConstExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .EOR_i d s e⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .EOR_i d s e⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .EOR_i d s e⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .EOR_i d s e⟩) := by
   rw [normalise_of_ok h hr]
   have := logicalImm_word (opc := 2) (by decide) (spNum_lt d) (zrNum_lt s) h hr
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
@@ -240,9 +243,9 @@ theorem eor_i {w : RegWidth} {d : RegOrSp w} {s : RegOrZr w} {e : ConstExpr}
 
 /-- `ands` (immediate): `opc` 3. -/
 theorem ands_i {w : RegWidth} {d : RegOrZr w} {s : RegOrZr w} {e : ConstExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .ANDS_i d s e⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ANDS_i d s e⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .ANDS_i d s e⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ANDS_i d s e⟩) := by
   rw [normalise_of_ok h hr]
   have := logicalImm_word (opc := 3) (by decide) (zrNum_lt d) (zrNum_lt s) h hr
   simp only [normaliseCore, normaliseBranch, normaliseMem, normaliseData]
@@ -252,16 +255,16 @@ theorem ands_i {w : RegWidth} {d : RegOrZr w} {s : RegOrZr w} {e : ConstExpr}
 
 /-- The fields of an add/subtract-immediate word the encoder accepts and the fixup resolves: the
 decoder's selecting fields, the registers, the shift, and the immediate, which is the normal
-form's (`lo12Field`: a constant folded, or `:lo12:(sym + k)` resolved). -/
+form's (`addImm`: a constant folded, or a `:lo12:` or `:tprel_hi12:` operand resolved). -/
 theorem addSubImm_word {mn : String} {w : RegWidth} {op s rd rn : Nat} (hop : op < 2)
     (hs : s < 2) (hd : rd < 32) (hn : rn < 32) {e : ConstExpr} {sh : ImmShift} {lo12 : Bool}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
     (h : AArch64Asm.Encode.addSubImm mn w op s rd rn ⟨e, sh⟩ lo12 = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
+    (hr : f.resolveWith S pc = .ok bs) :
     ∃ x, decodeBytes bs = Decode.addSubImm x ∧ field x 31 1 = sf w ∧ field x 30 1 = op ∧
       field x 29 1 = s ∧ field x 5 5 = rn ∧ field x 0 5 = rd ∧
       field x 22 1 = (match sh with | .S0 => 0 | .S12 => 1) ∧
-      imm (field x 10 12) = lo12Field L G .addAbsLo12Nc e := by
+      imm (field x 10 12) = addImm S e := by
   have := sf_lt w
   have hsh : (match sh with | .S0 => 0 | .S12 => 1) < 2 := by cases sh <;> decide
   by_cases hl : ∃ e', e = .lo12 e'
@@ -277,27 +280,49 @@ theorem addSubImm_word {mn : String} {w : RegWidth} {op s rd rn : Nat} (hop : op
         MonadExceptOf.throw] at h
     · simp only [AArch64Asm.Encode.addSubImm, Bool.true_and, decide_true, ↓reduceIte, bind_eq_ok,
         pure_eq_ok] at h
-      obtain ⟨⟨l, a⟩, hsym, rfl⟩ := h
+      obtain ⟨⟨k, l, a⟩, hsym, rfl⟩ := h
       obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-      simp only [withGot_eq, RelocKind.viaGot, Bool.false_eq_true, ↓reduceIte] at hx
-      have hap := apply_addLo12 (by word_lt) (by word_fields) hap
+      have hap := apply_addLo12 (addLo12_kind hsym) (by word_lt) (by word_fields) hap
       subst hap
       refine ⟨_, (decodeBytes_le (by word_lt)).trans (decodeNat_addSubImm (by word_fields)), ?_⟩
-      have hv0 : 0 ≤ RelocKind.addAbsLo12Nc.value (x + a) pc % 4096 := Int.emod_nonneg _ (by decide)
-      have hv1 : RelocKind.addAbsLo12Nc.value (x + a) pc % 4096 < 4096 :=
-        Int.emod_lt_of_pos _ (by decide)
-      have hb := bitsOf_lt (RelocKind.addAbsLo12Nc.value (x + a) pc % 4096) 12
+      have hv0 : 0 ≤ k.value (x + a) pc % 4096 := Int.emod_nonneg _ (by decide)
+      have hv1 : k.value (x + a) pc % 4096 < 4096 := Int.emod_lt_of_pos _ (by decide)
+      have hb := bitsOf_lt (k.value (x + a) pc % 4096) 12
       refine ⟨by word_fields, by word_fields, by word_fields, by word_fields, by word_fields,
         by word_fields, ?_⟩
-      rw [lo12Field_sym hsym hx, value_of_not_pcrel rfl _ 0 pc]
+      rw [addImm_lo12 hsym hx, value_of_not_pcrel (addLo12_pcrel hsym) _ 0 pc]
       word_fields
       rw [bitsOf_of_lt hv0 (by simpa using hv1)]
+  by_cases hh : ∃ e', e = .hi12 e'
+  · obtain ⟨e', rfl⟩ := hh
+    -- `:tprel_hi12:` only in `add` (`lo12`) with `lsl #12`.
+    cases sh
+    case S0 =>
+      simp [AArch64Asm.Encode.addSubImm, bind, Except.bind, throw, throwThe,
+        MonadExceptOf.throw] at h
+    cases lo12
+    case false =>
+      simp [AArch64Asm.Encode.addSubImm, bind, Except.bind, throw, throwThe,
+        MonadExceptOf.throw] at h
+    · simp only [AArch64Asm.Encode.addSubImm, Bool.true_and, decide_true, ↓reduceIte, bind_eq_ok,
+        pure_eq_ok] at h
+      obtain ⟨⟨l, a⟩, htp, rfl⟩ := h
+      obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
+      obtain ⟨rfl, h0, h1⟩ := apply_hi12 (by word_lt) (by word_fields) hap
+      refine ⟨_, (decodeBytes_le (by word_lt)).trans (decodeNat_addSubImm (by word_fields)), ?_⟩
+      have hb := bitsOf_lt (RelocKind.tlsleAddTprelHi12.value (x + a) pc / 4096) 12
+      refine ⟨by word_fields, by word_fields, by word_fields, by word_fields, by word_fields,
+        by word_fields, ?_⟩
+      rw [addImm_hi12 htp hx, value_of_not_pcrel rfl _ 0 pc]
+      word_fields
+      rw [bitsOf_of_lt h0 (by simpa using h1)]
   · have hl : ∀ e', e ≠ .lo12 e' := fun e' he => hl ⟨e', he⟩
+    have hh : ∀ e', e ≠ .hi12 e' := fun e' he => hh ⟨e', he⟩
     simp only [AArch64Asm.Encode.addSubImm, ↓inRange_bind_ok, bind_eq_ok, pure_eq_ok] at h
     obtain ⟨v, hv, ⟨h0, h1⟩, rfl⟩ := h
     rw [resolveWith_word] at hr; cases hr
     have hv' : v.toNat < 4096 := by omega
-    rw [lo12Field_of_constOf hv]
+    rw [addImm_of_constOf hv]
     cases sh <;>
     · refine ⟨_, (decodeBytes_le (by word_lt)).trans (decodeNat_addSubImm (by word_fields)),
         by word_fields, by word_fields, by word_fields, by word_fields, by word_fields,
@@ -305,11 +330,12 @@ theorem addSubImm_word {mn : String} {w : RegWidth} {op s rd rn : Nat} (hop : op
       word_fields
       rw [Int.toNat_of_nonneg h0]
 
-/-- `add` (immediate). A constant or `:lo12:(sym + k)`. -/
+/-- `add` (immediate). A constant, a `:lo12:` operand (`:lo12:(sym + k)`,
+`:tprel_lo12_nc:(s + k)`, `:tlsdesc_lo12:s`), or `:tprel_hi12:(s + k)` with `lsl #12`. -/
 theorem add_imm {w : RegWidth} {d : RegOrSp w} {s : RegOrSp w} {i : ImmExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .ADD_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADD_e d s (.imm i)⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .ADD_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADD_e d s (.imm i)⟩) := by
   rw [normalise_of_ok h hr]
   obtain ⟨e, sh⟩ := i
   obtain ⟨x, hx, h31, h30, h29, h5, h0, h22, h10⟩ :=
@@ -321,9 +347,9 @@ theorem add_imm {w : RegWidth} {d : RegOrSp w} {s : RegOrSp w} {i : ImmExpr}
 
 /-- `adds` (immediate). -/
 theorem adds_imm {w : RegWidth} {d : RegOrZr w} {s : RegOrSp w} {i : ImmExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .ADDS_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .ADDS_e d s (.imm i)⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .ADDS_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .ADDS_e d s (.imm i)⟩) := by
   rw [normalise_of_ok h hr]
   obtain ⟨e, sh⟩ := i
   obtain ⟨x, hx, h31, h30, h29, h5, h0, h22, h10⟩ :=
@@ -335,9 +361,9 @@ theorem adds_imm {w : RegWidth} {d : RegOrZr w} {s : RegOrSp w} {i : ImmExpr}
 
 /-- `sub` (immediate). -/
 theorem sub_imm {w : RegWidth} {d : RegOrSp w} {s : RegOrSp w} {i : ImmExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .SUB_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SUB_e d s (.imm i)⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .SUB_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SUB_e d s (.imm i)⟩) := by
   rw [normalise_of_ok h hr]
   obtain ⟨e, sh⟩ := i
   obtain ⟨x, hx, h31, h30, h29, h5, h0, h22, h10⟩ :=
@@ -349,9 +375,9 @@ theorem sub_imm {w : RegWidth} {d : RegOrSp w} {s : RegOrSp w} {i : ImmExpr}
 
 /-- `subs` (immediate). -/
 theorem subs_imm {w : RegWidth} {d : RegOrZr w} {s : RegOrSp w} {i : ImmExpr}
-    {f : Fragment RelocKind} {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨w, .SUBS_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨w, .SUBS_e d s (.imm i)⟩) := by
+    {f : Fragment RelocKind} {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨w, .SUBS_e d s (.imm i)⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨w, .SUBS_e d s (.imm i)⟩) := by
   rw [normalise_of_ok h hr]
   obtain ⟨e, sh⟩ := i
   obtain ⟨x, hx, h31, h30, h29, h5, h0, h22, h10⟩ :=
@@ -366,9 +392,9 @@ theorem subs_imm {w : RegWidth} {d : RegOrZr w} {s : RegOrSp w} {i : ImmExpr}
 /-- `adr`: a literal displacement (split by the encoder into `x / 4` and `x % 4`), and a symbol
 (`ADR_PREL_LO21`). -/
 theorem adr {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨.W64, .ADR d t⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .ADR d t⟩) := by
+    {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .ADR d t⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .ADR d t⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.adr (zrNum d) t = .ok f := h
   have hd := zrNum_lt d
@@ -385,59 +411,56 @@ theorem adr {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
   · simp only [pure_eq_ok] at h
     subst h
     obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    simp only [withGot_eq, RelocKind.viaGot, Bool.false_eq_true, ↓reduceIte] at hx
     obtain ⟨rfl, h1, h2⟩ := apply_adr (by word_lt) (by word_fields) (by word_fields) hap
     rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
     simp only [pcRel, normaliseCore, normaliseBranch, target_of_sym hrt hx]
     word_fields
     rw [adr_hilo h1 h2, zr_zrNum]
 
-/-- `adrp` against `sym + k` (`ADR_PREL_PG_HI21`), whose target normalises to the fixup's value
-(`hT`): the word holds the page displacement. -/
-theorem adrp_sym {d : RegOrZr .W64} {t : ConstExpr} {l : Kraken.Label} {a : Int}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (hT : ∀ x, L l = some x → adrpTarget L G pc t = imm (RelocKind.adrPrelPgHi21.value (x + a) pc))
-    (hr : (wordFix (0x90000000 ||| zrNum d) .adrPrelPgHi21 l a).resolveWith (withGot L G) pc =
-      .ok bs) :
-    decodeBytes bs = some ⟨.W64, .ADRP d (adrpTarget L G pc t)⟩ := by
+/-- `adrp` with a fixup of a page kind `k` against `l + a`, whose target normalises to the
+fixup's value (`hT`): the word holds the page displacement. -/
+theorem adrp_page {d : RegOrZr .W64} {t : ConstExpr} {k : RelocKind} {l : Kraken.Label} {a : Int}
+    {S : SymMap} {pc : Int} {bs : List UInt8}
+    (hk : k = .adrPrelPgHi21 ∨ k = .adrGotPage ∨ k = .tlsieAdrGottprelPage21 ∨
+      k = .tlsdescAdrPage21)
+    (hT : ∀ x, S k l = some x → adrpTarget S pc t = imm (k.value (x + a) pc))
+    (hr : (wordFix (0x90000000 ||| zrNum d) k l a).resolveWith S pc = .ok bs) :
+    decodeBytes bs = some ⟨.W64, .ADRP d (adrpTarget S pc t)⟩ := by
   have hd := zrNum_lt d
   obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-  simp only [withGot_eq, RelocKind.viaGot, Bool.false_eq_true, ↓reduceIte] at hx
   obtain ⟨rfl, hm, h1, h2⟩ :=
-    apply_page (.inl rfl) (by word_lt) (by word_fields) (by word_fields) hap
+    apply_page hk (by word_lt) (by word_fields) (by word_fields) hap
   rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
   simp only [pcRel, hT x hx]
   word_fields
   rw [page_hilo hm h1 h2, zr_zrNum]
 
 /-- `adrp`: a literal page displacement, `sym + k` and `:pg_hi21:(sym + k)`
-(`ADR_PREL_PG_HI21`), and `:got:s` (`ADR_GOT_PAGE`). -/
+(`ADR_PREL_PG_HI21`), and a modifier's page (`:got:s`, `:gottprel:s`, `:tlsdesc:s`:
+`ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21`). -/
 theorem adrp {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
-    {L G : Kraken.Label → Option Int} {pc : Int} {bs : List UInt8}
-    (h : encode ⟨.W64, .ADRP d t⟩ = .ok f) (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc ⟨.W64, .ADRP d t⟩) := by
+    {S : SymMap} {pc : Int} {bs : List UInt8}
+    (h : encode ⟨.W64, .ADRP d t⟩ = .ok f) (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc ⟨.W64, .ADRP d t⟩) := by
   rw [normalise_of_ok h hr]
   replace h : AArch64Asm.Encode.adrp (zrNum d) t = .ok f := h
   simp only [normaliseCore, normaliseBranch]
-  have hd := zrNum_lt d
-  by_cases hg : ∃ s, t = .pg_hi21 (.sym .got s)
-  · -- `:got:s`.
-    obtain ⟨s, rfl⟩ := hg
-    simp only [AArch64Asm.Encode.adrp, pure_eq_ok] at h
-    subst h
-    obtain ⟨x, hx, -, -, hap⟩ := resolveWith_wordFix hr
-    simp only [withGot_eq, RelocKind.viaGot, ↓reduceIte, Int.add_zero] at hx hap
-    obtain ⟨rfl, hm, h1, h2⟩ :=
-      apply_page (.inr rfl) (by word_lt) (by word_fields) (by word_fields) hap
-    rw [decodeBytes_le (by word_lt), decodeNat_pcRel (by word_fields)]
-    simp only [pcRel, adrpTarget_got hx]
-    word_fields
-    rw [page_hilo hm h1 h2, zr_zrNum]
-  have hg : ∀ s, t ≠ .pg_hi21 (.sym .got s) := fun s hs => hg ⟨s, hs⟩
+  by_cases hg : ∃ m s, t = .pg_hi21 (.sym m s)
+  · -- A modifier's page.
+    obtain ⟨m, s, rfl⟩ := hg
+    simp only [AArch64Asm.Encode.adrp] at h
+    cases hm : RelocKind.modPage m with
+    | none => simp [hm, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+    | some k =>
+      simp only [hm, pure_eq_ok] at h
+      subst h
+      refine adrp_page (modPage_page hm) (fun x hx => ?_) hr
+      rw [adrpTarget_mod hm hx, Int.add_zero]
+  have hg : ∀ m s, t ≠ .pg_hi21 (.sym m s) := fun m s hs => hg ⟨m, s, hs⟩
   by_cases hp : ∃ e, t = .pg_hi21 e
   · -- `:pg_hi21:(sym + k)`: a literal under `:pg_hi21:` is refused.
     obtain ⟨e, rfl⟩ := hp
-    have hg : ∀ s, e ≠ .sym .got s := fun s hs => hg s (by rw [hs])
+    have hg : ∀ m s, e ≠ .sym m s := fun m s hs => hg m s (by rw [hs])
     by_cases hi : ∃ k, e = .int64 k
     · obtain ⟨k, rfl⟩ := hi
       simp [AArch64Asm.Encode.adrp, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
@@ -451,8 +474,9 @@ theorem adrp {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
     · exact absurd (relTarget_lit hrt) (hi _)
     · simp only [pure_eq_ok] at h
       subst h
-      exact adrp_sym (fun x hx => adrpTarget_pg_of_sym hrt hx) hr
+      exact adrp_page (.inl rfl) (fun x hx => adrpTarget_pg_of_sym hrt hx) hr
   · have hp : ∀ e, t ≠ .pg_hi21 e := fun e he => hp ⟨e, he⟩
+    have hd := zrNum_lt d
     simp only [AArch64Asm.Encode.adrp] at h
     split at h
     · simp_all
@@ -469,7 +493,7 @@ theorem adrp {d : RegOrZr .W64} {t : ConstExpr} {f : Fragment RelocKind}
       rw [page_lit hm h1 h2, zr_zrNum]
     · simp only [pure_eq_ok] at h
       subst h
-      exact adrp_sym (fun x hx => adrpTarget_of_sym hrt hx) hr
+      exact adrp_page (.inl rfl) (fun x hx => adrpTarget_of_sym hrt hx) hr
 
 /-! ## The class -/
 
@@ -504,10 +528,10 @@ exactly the `Operation` constructors `ADD_e`, `ADDS_e`, `SUB_e` and `SUBS_e` wit
 operand (`ExtOrImmReg.imm`; the extended-register forms are data-processing register),
 `AND_i`, `ANDS_i`, `ORR_i`, `EOR_i`, `MOVZ`, `MOVK`, `MOVN`, `BFM`, `SBFM`, `UBFM`, `EXTR`,
 `ADR` and `ADRP`, at every width and every value of their arguments (`Covers`). -/
-theorem inverse {i : Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Option Int}
+theorem inverse {i : Instr} {f : Fragment RelocKind} {S : SymMap}
     {pc : Int} {bs : List UInt8} (hc : Covers i) (h : encode i = .ok f)
-    (hr : f.resolveWith (withGot L G) pc = .ok bs) :
-    decodeBytes bs = some (normalise L G pc i) := by
+    (hr : f.resolveWith S pc = .ok bs) :
+    decodeBytes bs = some (normalise S pc i) := by
   cases hc with
   | ADD_e => exact add_imm h hr
   | ADDS_e => exact adds_imm h hr
@@ -533,16 +557,16 @@ theorem inverse {i : Instr} {f : Fragment RelocKind} {L G : Kraken.Label → Opt
 statement whose hypotheses cannot hold shows. -/
 
 example : decodeBytes (Elf.le 4 0x913ffc20) =
-    some (normalise (fun _ => none) (fun _ => none) 0
+    some (normalise (fun _ _ => none) 0
       ⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.int64 4095, .S0⟩)⟩) :=
   inverse (.ADD_e _ _ _) (f := word 0x913ffc20) rfl rfl
 
 example : decodeBytes (Elf.le 4 0x927ff820) =
-    some (normalise (fun _ => none) (fun _ => none) 0 ⟨.W64, .AND_i .X0 .X1 (.int64 (-2))⟩) :=
+    some (normalise (fun _ _ => none) 0 ⟨.W64, .AND_i .X0 .X1 (.int64 (-2))⟩) :=
   inverse (.AND_i _ _ _) (f := word 0x927ff820) rfl rfl
 
 example : decodeBytes (Elf.le 4 0xf0ffffe3) =
-    some (normalise (fun _ => none) (fun _ => none) 0 ⟨.W64, .ADRP .X3 (.int64 (-4096))⟩) :=
+    some (normalise (fun _ _ => none) 0 ⟨.W64, .ADRP .X3 (.int64 (-4096))⟩) :=
   inverse (.ADRP _ _) (f := word 0xf0ffffe3) rfl rfl
 
 end AArch64Asm.Decode.Inverse.DataImm

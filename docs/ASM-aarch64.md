@@ -223,8 +223,9 @@ AArch64"), not proved.
 ## Instruction forms
 
 Every constructor of Kraken's `Operation` is a JSON instruction and has a Lean value. The
-checker accepts all of them, with the operand ranges below, except the literal loads and
-`BLR_tlsdesc` (see "Refusals"). Kraken prints each as the base instruction, in GNU `as` syntax.
+checker accepts all of them, with the operand ranges below, except the literal loads and, until
+the TLS checker rules (milestone 20, step 20.9), `BLR_tlsdesc` (see "Refusals"), which the
+encoder and the instruction checker `checkInstr` already take (step 20.7). Kraken prints each as the base instruction, in GNU `as` syntax.
 
 ### Registers and widths
 
@@ -405,7 +406,10 @@ them:
   mapping symbols, and is out of range beyond 1 MiB. A constant pool is explicit data reached
   through `adrp` and `ldr :lo12:`, as in the feasibility proof.
 * **The TLS relocation modifiers** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
-  `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20).
+  `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20). The
+  encoder and `checkInstr` take their forms (step 20.7, "The encoder"), and the link model
+  resolves them (step 20.8); the printer's rules refuse them until the TLS checker rules (step
+  20.9).
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -414,7 +418,8 @@ them:
   the slot or a prefetch of it, not an access to `s`. That is not supported either.
   (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
   `s`: a different thing, not a replacement.)
-* **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20).
+* **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20; encoded
+  from step 20.7, as the modifiers are).
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
 * **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
@@ -440,7 +445,7 @@ the form has no encoding, and the encoder refuses it (`unencodable: no encoding 
 64-bit index register is needed with this extend`; [`KRAKEN.md`](KRAKEN.md), P2).
 
 The encoder stops at its first error, so its message is left out only where the form issues
-give the same reason: an instruction refused as a whole (a literal load, `.tlsdesccall`), an
+give the same reason: an instruction refused as a whole (a literal load), an
 operand constant no field takes, where the form issues judged the constant's place, and the
 missing addressing mode of a pair or of `prfm`. Beside `:hi12:` and the current instruction's
 address only the outer operator's place is judged (`:lo12:` in an immediate that takes none,
@@ -1040,7 +1045,11 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
 * for a *remote* name (indirect, and not relying on a copy or canonical PLT entry the user opted
   into and the program forces: `Program.forced`, the code-model checker's own evidence), only
   the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
-* `ABS32` only under `nonPic`.
+* `ABS32` only under `nonPic`;
+* the local-exec kinds only in an executable (`nonPic`, `pie`) and for a name that is not
+  remote; the initial-exec kinds in an executable, and under `pic` with the opt-in
+  `Target.iePic` (an API field, off by default); the descriptor kinds only under `pic`. The
+  printer's rules still refuse every TLS operator (step 20.9 adds the TLS rules).
 
 Every instruction must also encode, and every data word must have a modelled shape
 (`AArch64.wordUnmodelled`: the words the structural checker refuses, `.2byte g` and `.4byte .`
@@ -1192,9 +1201,61 @@ are the linked image's is a separate, unformalised assumption (see "The range th
 
 **The link model** (`AArch64Asm.Link.Model`) is the core's `LinkCore` (bindings, preemption,
 interposition, `inUnit`, the GOT and PLT slots; `docs/ASM.md`, "Link model") over AArch64's
-definitions, an address each (`Link.Def`; milestone 20 adds the thread-local data):
-`Link.LinkModel` is `LinkCore Def Def.addr`. `LinkModel.resolver` is Kraken's AArch64
-`SymbolResolver` (`:got:` from `got`; the TLS modifiers resolve nothing until milestone 20),
+definitions (`Link.Def`: an address and the core's thread-local data, `TlsDef`), with the
+thread-local slots: `Link.LinkModel` extends `LinkCore Def Def.addr` with `gottprel`, each
+symbol's initial-exec GOT slot (`G(GTPREL(S))`), and `tlsdesc`, its descriptor
+(`G(GTLSDESC(S))`). `LinkModel.tprel l` is the selected definition's offset from the thread
+pointer, present exactly for a definition in static TLS. A thread's TLS state is the core's
+`ThreadTls` (its thread pointer, `tpidr_el0`, and each module's block), well formed
+(`ThreadTls.Wf`) when `th.block (module l) + dtpoff l = th.tp + o` for every definition with
+`tprel l = some o`; `LinkCore.tlsAddr M th l` is a symbol's address in the thread. The loader
+assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
+`TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
+the descriptor call's entry premise is `TlsDescEntry`: `tpidr_el0` is the thread pointer, the
+thread's blocks are those of the current module instances (`ThreadTls.Current`: each block
+carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
+count), and the descriptor, the reserved stack and the caller's frame lie outside the loader's
+memory `Lp`, address by address (`Outside`). `Lp` is a parameter of the call: one opaque region,
+whose internals are not modelled. The descriptor resolver's callee contract is `TlsDescRet`: it
+returns to the return address with the symbol's offset from the thread pointer in `x0`. It may
+allocate the accessed module's block in the thread and drop the blocks of unloaded modules
+(`ThreadTls.Extends` on the model's modules, `LinkCore.Loaded`: no block of the model's modules
+moves, changes instance or disappears). It preserves the descriptor, the stack beyond the
+allowance and the caller's frame, and may change the loader's memory in any way within `Lp`
+(`LoaderMem Lp`). **It promises the address, not the memory there**: a continuation that
+dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
+It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
+
+**Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
+must cover every byte that the TLS descriptor resolver and its callees may write, other than the
+stack below `sp`. The callees include `_dl_tlsdesc_dynamic`, `__tls_get_addr`'s slow path,
+`_dl_update_slotinfo`, `malloc` (with `tcache_init`) and `free`. The bytes covered are:
+- the thread's TCB;
+- its DTV (the DTV pointer in the TCB, `dtv[0].counter` and every entry) and any DTV it replaces;
+- the bytes of the TLS blocks it allocates, initialises or frees (those of modules loaded since
+  the thread last updated, and of unloaded modules);
+- runtime-private TLS variables that it or its callees write, even in a block that is already
+  current, such as libc's allocator state (glibc 2.39's `tcache`, which `tcache_init` sets on the
+  thread's first `malloc`);
+- the allocator's metadata and free memory;
+- the loader's own data (the slot-info list, its lock and generation counter).
+
+The bytes of current blocks that the caller owns, its own TLS variables, are not written. So they
+may lie outside `Lp`, in the caller's frame, as `TlsDescEntry` requires of them.
+
+**Platform assumption: the resolver's stack.** The resolver's writes below the entry `sp` (its
+register spills and frames) are not in `Lp`. `Kraken.Stack.Reserve n` covers them separately: the
+`n` bytes below `sp`, which the contract owns with their contents unconstrained, and which
+`TlsDescEntry` keeps outside `Lp`. `n` is a parameter of the contract. The allowance documented
+for glibc is **4096 bytes**. It is an assumption, not a proved bound. It rests on 20.0's
+measurement, a maximum of 1200 bytes changed below `sp` under glibc 2.39 on the hosted N2 (1192
+under 2.43, 1184 under 2.42), for a module in dynamic TLS. Bytes changed are a lower bound on bytes
+touched, so the allowance is about 3.4 times a lower bound. 20.12 measures it on every
+configuration.
+
+`LinkModel.resolver` is Kraken's AArch64
+`SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
+`:tprel_hi12:`/`:tprel_lo12_nc:` from `tprel`),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the
 loader assumption that a slot holds its binding (or `ld` filled it statically: GNU `ld` does not
 relax GOT loads). The lowering theorems (`AArch64Asm.Link.Lowering`) use them.
@@ -1228,7 +1289,7 @@ than deriving them all from one span. So the model's part about the whole link,
 |---|---|---|
 | `gotAlign` | every GOT slot `M.got l` is a multiple of 8 | ELF64's GOT is an array of 8-byte words; `LD64_GOT_LO12_NC` scales its offset by 8 |
 
-The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has none), so with
+The GOT kinds' addend is 0 (`Encode.encode_addendZero`; AAELF64's `GDAT(S)` has none), so with
 `gotAlign`, `LD64_GOT_LO12_NC`'s scaled offset fits. The bounds per fixup:
 
 * **Per relocation** (`RelocKind.InRange` of the target `S + A`, addend included, and the place
@@ -1257,14 +1318,15 @@ The GOT kinds' addend is 0 (`Encode.encode_got_addend`; AAELF64's `GDAT(S)` has 
 
 | Kinds | `Fits` of the value |
 |---|---|
-| `ADR_PREL_PG_HI21`, `ADR_GOT_PAGE` | `Page(S + A) - Page(P)` in `[-2^32, 2^32)` |
+| `ADR_PREL_PG_HI21`, `ADR_GOT_PAGE`, `TLSIE_ADR_GOTTPREL_PAGE21`, `TLSDESC_ADR_PAGE21` | `Page(S + A) - Page(P)` in `[-2^32, 2^32)` |
 | `CALL26`, `JUMP26` | `T - P` in `[-2^27, 2^27)` and a multiple of 4, for the site's target `T` (see "Branches through a veneer" below) |
 | `CONDBR19` | `S + A - P` in `[-2^20, 2^20)` and a multiple of 4 |
 | `TSTBR14` | `S + A - P` in `[-2^15, 2^15)` and a multiple of 4 |
 | `ADR_PREL_LO21` | `S + A - P` in `[-2^20, 2^20)` |
 | `PREL32` | `S + A - P` in `[-2^31, 2^31)` |
 | `ABS32` | `S + A` in `[-2^31, 2^32)` |
-| `ABS64`, `PREL64`, the `:lo12:` kinds, `LD64_GOT_LO12_NC` | none (`RelocKind.checked` is false: the low bits are written, whatever the value) |
+| `TLSLE_ADD_TPREL_HI12` | `TPREL(S) + A` in `[0, 2^24)` |
+| `ABS64`, `PREL64`, the `:lo12:` kinds, `LD64_GOT_LO12_NC`, the TLS `:lo12:` kinds, `TLSDESC_CALL` | none (`RelocKind.checked` is false: the low bits are written, whatever the value; the call marker writes nothing) |
 
 `Fits` is the range only. `RelocKind.apply` also needs the alignment the field's scale implies (a
 scaled `:lo12:` target a multiple of the access size), which the range theorem takes separately.
@@ -1288,7 +1350,15 @@ value (`RelocKind.InRange` is `RelocKind.Fits` of `RelocKind.value`), so an addr
 or signed is the same address. The kinds with no overflow check (`RelocKind.checked`: `ABS64`,
 `PREL64` and the `:lo12:` kinds) write its low bits, whatever it is. It is pure arithmetic, under
 every code model, with `S` from `LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds,
-and for `CALL26`/`JUMP26` the branch's target less the addend. Its hypotheses are stated per
+for `CALL26`/`JUMP26` the branch's target less the addend, and for the TLS kinds the selected
+definition's `TPREL`, its initial-exec slot or its descriptor, whose alignment
+(`SmallModel.gottprelAlign`, `tlsdescAlign`) gives the scaled `ldr` forms theirs; the TLS
+arithmetic is also proved against supplied tables:
+`RelocKind.apply_ok`, `Fixup.valueWith_ok`, `Fixup.withLink_tprel_value_ok` (the local-exec
+kinds: the value of `TPREL(S) + A`, `T l + A`, for every `T`) and
+`Fixup.withLink_indirect_value_ok` (the initial-exec and descriptor kinds: the value of the
+unadjusted entry `I l` or `D l`, for a fixup with addend 0, which these kinds require), each
+for every table whose entry satisfies the kind's check. Its hypotheses are stated per
 relocation where they can be (PLAN.md, *Code models*):
 
 * **Arithmetic relative to the model, plus an unformalised image assumption.** The theorems
@@ -1700,7 +1770,8 @@ not share that reading (it rejects Kraken's spelling `adrp x0, #4096`, and reads
 `adrp x0, 4096` as an absolute relocation target), so the encoder accepts the displacement only
 as the normal form the decoder produces, and the printer's rules refuse it.
 
-**Relocation kinds.** `AArch64Asm.Encode.RelocKind` has the 17 kinds of milestones 15 and 16,
+**Relocation kinds.** `AArch64Asm.Encode.RelocKind` has the 17 kinds of milestones 15 and 16
+and the 8 TLS kinds of milestone 20,
 named and numbered as in AAELF64 (`RelocKind.elfName`, `elfType`). `RelocInfo.apply` checks range,
 scaling and alignment. As the linker does, the value (`S + A`, `S + A - P`, the page delta) is
 computed in 64-bit arithmetic, read as a signed 64-bit number (`RelocKind.value`), before the
@@ -1729,6 +1800,14 @@ kinds.
 | `PREL32` | 261 | `.4byte l+a-.` | `S + A - P` | `[-2^31, 2^31)` |
 | `ADR_GOT_PAGE` | 311 | `adrp Xd, :got:s` | `Page(G(GDAT(S))) - Page(P)` | `[-2^32, 2^32)` (±4 GiB) |
 | `LD64_GOT_LO12_NC` | 312 | `ldr Xt, [Xn, :got_lo12:s]`, 64-bit, unsigned offset | `G(GDAT(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero (the slot 8-aligned) |
+| `TLSLE_ADD_TPREL_HI12` | 549 | `add Rd, Rn, :tprel_hi12:s+a, lsl #12` | `TPREL(S) + A`; the field gets bits 23 to 12 | `[0, 2^24)` |
+| `TLSLE_ADD_TPREL_LO12_NC` | 551 | `add Rd, Rn, :tprel_lo12_nc:s+a` | `TPREL(S) + A`; the field gets bits 11 to 0 | none |
+| `TLSIE_ADR_GOTTPREL_PAGE21` | 541 | `adrp Xd, :gottprel:s` | `Page(G(GTPREL(S))) - Page(P)` | `[-2^32, 2^32)` |
+| `TLSIE_LD64_GOTTPREL_LO12_NC` | 542 | `ldr Xt, [Xn, :gottprel_lo12:s]`, 64-bit, unsigned offset | `G(GTPREL(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero |
+| `TLSDESC_ADR_PAGE21` | 562 | `adrp Xd, :tlsdesc:s` | `Page(G(GTLSDESC(S))) - Page(P)` | `[-2^32, 2^32)` |
+| `TLSDESC_LD64_LO12` | 563 | `ldr Xt, [Xn, :tlsdesc_lo12:s]`, 64-bit, unsigned offset | `G(GTLSDESC(S))`; the field gets bits 11 to 3 | bits 2 to 0 zero |
+| `TLSDESC_ADD_LO12` | 564 | `add Rd, Rn, :tlsdesc_lo12:s` | `G(GTLSDESC(S))`; the field gets bits 11 to 0 | none |
+| `TLSDESC_CALL` | 569 | `.tlsdesccall s` before `blr Xn` (`BLR_tlsdesc`) | none: a marker | the descriptor present; the word unchanged |
 
 Notes on the table:
 
@@ -1736,12 +1815,25 @@ Notes on the table:
 * `PREL32`'s range is signed, `[-2^31, 2^31)`, the link model's bound in PLAN.md: a positive
   displacement from `2^31` up would read back negative.
 * The GOT kinds were added in milestone 16. Their `S` is the slot's address `G(GDAT(S))`
-  (`RelocInfo.viaGot`), and their addend is 0 (`RelocInfo.addendZero`). `Fragment.check`, and so
-  `resolve` and `relocs`, refuse a fixup of either with another addend, as only a hand-made
-  `Fixup` can have.
-* A fragment with a GOT kind is resolved with `Fragment.resolveWith (withGot L G) pc`, the
-  symbols at `L` and their slots at `G` (see [`ASM.md`](ASM.md), "Machine-code fragments").
-  `Fragment.resolve L`, with one address per symbol, refuses them.
+  (`RelocInfo.targetClass` is `got`), and their addend is 0 (`RelocInfo.addendZero`).
+  `Fragment.check`, and so `resolve` and `relocs`, refuse a fixup of either with another addend,
+  as only a hand-made `Fixup` can have.
+* The TLS kinds were added in milestone 20 (step 20.7). Their `S` is the symbol's offset from
+  the thread pointer (`tprel`, the local-exec kinds), the GOT slot holding it (`gottprel`, the
+  initial-exec kinds) or its TLS descriptor (`tlsdesc`). The GOT-indirect and descriptor kinds
+  take no addend (`GTPREL` and `GTLSDESC` have none, so the encoder takes a bare symbol and
+  `Fragment.check` refuses another addend); the local-exec ones take `TPREL(S + A)`, which is
+  `TPREL(S) + A`. A 32-bit `add` takes the TLS `:lo12:` and `:tprel_hi12:` forms with the same
+  relocation, as GNU `as` does. The forms GNU `as` also assembles but the encoder refuses: a
+  TLS `:lo12:` with `lsl #12` (it keeps the shift), `:tprel_hi12:` without it (it adds it), a
+  GOT-indirect or descriptor `:lo12:` in another load or store than a 64-bit `ldr` (with the
+  64-bit relocation), those modifiers with an addend, and a TP-relative `:lo12:` in a load
+  (`TLSLE_LDST*_TPREL_LO12_NC`, not among the kinds).
+* A fragment with a GOT or TLS kind is resolved with `Fragment.resolveWith (withLink L G T I D)
+  pc`: the symbols at `L`, their GOT slots at `G`, their thread-pointer offsets at `T`, those
+  offsets' GOT slots at `I` and their descriptors at `D` (`withGot L G` is the map with no TLS
+  tables; see [`ASM.md`](ASM.md), "Machine-code fragments"). `Fragment.resolve L`, with one
+  address per symbol, refuses them.
 * What the code model allows of each kind is `CodeModel.kindOk` (see "The link check"). At the
   final link each needs its range, `RelocKind.InRange`, and, for the scaled `:lo12:` kinds, a
   target that is a multiple of the access size, which `InRange` does not say and
@@ -1768,7 +1860,9 @@ supplies, and no copy relocation; it does not match relocations to reference sit
 * `LDST128_ABS_LO12_NC`: it needs `q` loads and stores (milestone 18).
 * `GOTREL64`, `GOTREL32`, `LD64_GOTOFF_LO15` and `LD64_GOTPAGE_LO15` (GCC's `-fpic`), and
   `PLT32` and `GOTPCREL32`: Kraken's AArch64 printer has no operator for them.
-* The TLS kinds: milestone 20.
+* The other TLS kinds: the general- and local-dynamic ones (`TLSGD_*`, `TLSLD_*`), the
+  `MOVW` ones and the TP-relative loads and stores (`TLSLE_LDST*_TPREL_LO12*`): milestone 20's
+  sequences use the local-exec `add`s, the initial-exec `adrp` and `ldr`, and descriptors.
 
 ## The decoder
 
@@ -1806,20 +1900,23 @@ So a decoded instruction runs directly in Kraken's semantics.
 There is one function per encoding class, each the inverse of its encoder, so that the inverse
 theorem goes class by class, as x86-64's `X86Asm.Decode.Inverse` does.
 
-**The normal form.** `normalise (L G : Label → Option Int) (pc : Int) (i : Instr) : Instr` is
-the instruction the decoder gives back for `i` encoded and resolved at `pc` with symbols at `L`
-and their GOT slots at `G`:
+**The normal form.** `normalise (S : SymMap) (pc : Int) (i : Instr) : Instr` is the instruction
+the decoder gives back for `i` encoded and resolved at `pc` with the symbol map `S`
+(`SymMap := RelocKind → Label → Option Int`, the address or value each kind uses for each
+symbol: `withLink L G T I D`, or any other):
 
-  `encode i = .ok f → f.resolveWith (withGot L G) pc = .ok bs → decodeBytes bs = some (normalise L G pc i)`
+  `encode i = .ok f → f.resolveWith S pc = .ok bs → decodeBytes bs = some (normalise S pc i)`
 
 This is the inverse theorem, `AArch64Asm.Decode.Inverse.encode_resolveWith_decode`
 (milestone 19), proved below ("The inverse theorem"). `normalise`
 resolves each symbolic field as its fixup does: a branch, `cbz`/`tbz` or `adr` target `sym + k`
 becomes `S + A - P`, an `adrp` target (`sym + k` or `:pg_hi21:(sym + k)`)
 `Page(S + A) - Page(P)`, both in 64-bit arithmetic (`RelocKind.value`), and `:lo12:(sym + k)`
-the low 12 bits of `S + A`; the GOT forms the same with the slot `G s` for `S + A`
-(`:got:s` the page displacement `Page(G s) - Page(P)`, `:got_lo12:s` the low 12 bits of `G s`).
-The decoder needs nothing new for them: the words are an ordinary `adrp` and `ldr`. It applies only to an instruction the encoder accepts and whose fixup
+the low 12 bits of `S + A`; the GOT and TLS forms the same with their kind's entry for `S`
+(`:got:s` the page displacement `Page(G s) - Page(P)`, `:got_lo12:s` the low 12 bits of `G s`,
+`:tprel_hi12:(s + a)` bits 23 to 12 of `T s + a`, and so on), and `BLR_tlsdesc s r` is `BLR r`.
+The decoder needs nothing new for them: the words are an ordinary `adrp`, `ldr`, `add` and
+`blr`. It applies only to an instruction the encoder accepts and whose fixup
 resolves at `pc` under `L`: any other instruction is returned unchanged, so normalising never
 turns a refused form into a different, valid one. It makes canonical every choice the encoding
 loses:
@@ -1838,12 +1935,13 @@ Nothing else is lost: registers, shift and extend types and amounts, widths, con
 register are all distinct bit patterns.
 
 **The inverse theorem.** `AArch64Asm.Decode.Inverse.encode_resolveWith_decode` proves the
-statement above for every instruction `encode` accepts, at every `L`, `G` and `pc` under which
-its fragment resolves, and `checkInstr_resolveWith_decode` for every instruction the checker
+statement above for every instruction `encode` accepts, at every symbol map `S` and `pc` under
+which its fragment resolves, and `checkInstr_resolveWith_decode` for every instruction the checker
 accepts. Kraken's `Operation` has no floating-point constructor yet, so this is every form the
 encoder has, with no integer-only premise; milestone 18 extends it to its floating-point forms
-and milestone 20 to the atomic and TLS ones. `BLR_tlsdesc` and the literal loads (`ldr` and
-`ldrsw` of a label or `=constant`) are covered only vacuously: the encoder refuses them.
+and milestone 20 to the atomic and TLS ones (the TLS forms from step 20.7). The literal loads
+(`ldr` and `ldrsw` of a label or `=constant`) are covered only vacuously: the encoder refuses
+them.
 
 `encodeOp_inverse` splits on the operation (one case per `Operation` constructor, and `add`,
 `adds`, `sub` and `subs` on their operand) and calls one of four class proofs, each an
@@ -2178,6 +2276,19 @@ on):
     of the script: `as` must accept them with an addend of 8 in both relocations, and `ld`
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
     checker refuses an addend);
+  - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
+    `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs, in
+    GNU's own syntax since Kraken's printer renders a TLS addend only after step 20.3b) are
+    accepted samples like the others: `as`'s words and relocations must be ours, and fully
+    resolved with supplied tables (the thread-pointer offsets, their GOT slots and the
+    descriptors, apart from the symbols, at the ends of each page kind's reach and of
+    `TPREL_HI12`'s `[0, 2^24)`, and misaligned for the 64-bit loads) both must give the same word,
+    decoding to `normalise`. They are not linked: `ld` links them against TLS definitions, with
+    the link model of step 20.8 (step 20.12's stage). The printer's rules refuse them until step
+    20.9, which the oracle counts apart. The misplaced TLS modifiers are refused samples, and the
+    ones `as` assembles (a `:lo12:` with `lsl #12`, `:tprel_hi12:` without it, a GOT-indirect or
+    descriptor `:lo12:` in another load or store, those with an addend, a TP-relative `ldr`) are
+    documented refusals, which `as` must assemble with the relocation named;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -2191,7 +2302,8 @@ on):
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
   `.arch_extension pauth`, and the checker without `pauth`.
-* **The printer's rules**: `instrIssues` must accept every accepted sample.
+* **The printer's rules**: `instrIssues` must accept every accepted sample but the TLS forms,
+  which it refuses until step 20.9 of milestone 20 (counted apart).
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
 
@@ -2936,22 +3048,24 @@ body area is just owned (`frameInv_eq`).
   on), and requires every guarded aligned run to reach an epilogue (the final one or an
   `earlyReturn`'s) in `FrameInv … R'`, the rest of memory now `R'`, with `Q`, at this
   activation's `sp`, with `BodyInv` at every state of the run.
-  `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
-  whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
-  and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
-  pointer, `x29` is the CFA's base; a `br` lands on a label that the `dispatch` part holding it
+  `BodyInv` constrains only the states of this activation: those whose `pc` is the function's
+  body-row code (`bodyCode`: the instructions whose unwind row, read from the CFI the function
+  emits, is the body's; a frameless function's entry included) and whose `sp` is this
+  activation's `B`. There the frame's unwind state is intact, as the body row reads it (`UnwindOk`: the unwind cells,
+  `UnwindCells`, the record and the save slots; without a record, `x30 = ra` and `x29` is the
+  caller's; with a frame pointer, `x29` is the CFA's base); a `br` lands on a label that the `dispatch` part holding it
   declares (`dispatchBrs`: each `br` matched by its own address); and a call enters a valid callee (`EntersValidCallee`): its
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
-  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
-  unwind cells kept throughout.
+  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry (`ReturnsFrom`), the caller's
+  unwind cells kept throughout, and none of the function's own states entered at `sp = B`
+  before the return (`StaysOut`, with `Own` the function's `OwnState` for that call: a state at
+  its code, but at a CIE-row address one that unwinds there to the call site, `NestedAt`).
   Proved (milestone 19): `function_correct`, for every frame and parts, in
   `AArch64Asm.Frame.Proof.Function`; `AArch64Asm.Frame.Proof.CallExample` applies it to a
-  function whose body is a `bl`, with the body premise discharged from `callRule_correct`'s
-  conclusion and a proof about its particular helper (`bodyInv_of_cells`). `CallRule`'s
-  summary alone does not meet the body premise for a body that makes calls; its prover must
-  use the particular callees ("Frame and call proofs", "What
-  `FunctionContract` cannot yet compose");
+  function with a frame pointer whose body is a `bl`, with the body premise discharged from
+  `callRule_correct`'s conclusion by the generic `bodyInv_of_staysOut` ("Composing calls into
+  `FunctionContract`");
 * `CallRule cfg`: a call that `CodeModel.call` emits, as linked in its unit, from call-site
   states `Pre` in `FrameInvS` with the outgoing arguments at the bottom of the body area, in a
   frame with a record. A return
@@ -2973,9 +3087,17 @@ body area is just owned (`frameInv_eq`).
   `M.got sym = some slot` as well as the filled slot. The
   direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
   `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
-  stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
-  slot filled in the frame's rest. The caller's unwind cells hold throughout the call. These
-  summarise the premises; the full list is the statement's.
+  stepping from a return, a `Stop` state, one where the caller's unwind cells fail, or one of
+  the caller's own states `Own` at `sp = B`), and the GOT path needs the
+  slot filled in the frame's rest. The caller's unwind cells hold throughout the call. The
+  caller names its own states, `Own`, a set of machine states (for a function's call from `s`
+  to `ret`, `OwnState … s ret`: at its code `fnCode`, but at a CIE-row address one unwinding
+  there to the call site), and the callee's contract says it is in none of
+  them at `sp = B` until it returns (`StaysOut`). In return, every own state of the call's first
+  phase with `sp = B` is the return or one of the call sequence's own states (`CallStaysOut`;
+  `CallSeqState`: the call site's state but for `x16`, at the call's own addresses), and every
+  state of the callee's phase stays out (`StaysOut`). With `Own := fun _ => False` this is the rule as milestone 17 stated it
+  (`CallRule.cells`). These summarise the premises; the full list is the statement's.
   Proved (milestone 19): `callRule_correct`, for every frame with a record, in
   `AArch64Asm.Frame.Proof.Call`. That is every frame that may call: a frame without a record is
   a leaf, where `Frame.function` refuses calls;
@@ -3205,10 +3327,10 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.Mem` | the frame's memory: the save areas as one block (`gpArea_eq`, `saveArea_eq`), the reservation split exactly into the frame, the body area and the callees' reservation (`reserve_split`) and merged back (`reserve_merge`), the body area at a call (`Geometry.bodyArea_split`), and the stores and reloads by induction (`storesProg_run`, `reloadsProg_run`) |
 | `AArch64Asm.Frame.Proof.Enter` | `enter_correct`, `leave_correct` and `leave_preservesMem`, for every `CheckedFrameConfig`; `Frame.enterVerified` and `Frame.leaveVerified`, the prologue and the epilogue as `Verified alignedMachine FrameGhost` fragments |
 | `AArch64Asm.Frame.Proof.Varargs` | `start_correct` (every named-parameter state and operand set) and `frameStart_correct` (every configuration and `VaStart` of it) |
-| `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (an invariant of memory kept at every state of the call, a boundary `Halt` never stepped from) and `call_correct_aligned` |
-| `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return) |
+| `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (a state invariant kept at every state of the call, given at the call sequence's own states and its ends, a boundary `Halt` never stepped from) and `call_correct_aligned` |
+| `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return); `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body), `ownState_of_bodyCode` and `CallRule.cells` (`Own := fun _ => False`) |
 | `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
-| `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and a proof about the helper (`bodyInv_of_cells`) |
+| `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 
 **How.** The frame code is stepped by `AArch64Asm.Step`'s lemmas, lifted to `alignedStep`
 (`alignedStep_at`): every lemma is in continuation style at an index, so one lemma serves a
@@ -3235,34 +3357,80 @@ of the activation to land on one of them. It is the semantic counterpart of the 
 part's syntactic rule, and vacuous for a body without `br`. For a jump table,
 `Jump.toBr_runs` and `Jump.br_lands`, under the premises in their statements, give the target
 at a `br` reached through the dispatch's prefix; the body's proof must rule out other ways of
-reaching the `br`, or give the target there separately. The other contracts are proved as stated. Since their proofs
+reaching the `br`, or give the target there separately. `CallRule` changed after it was
+proved, by decision 29: the callee stays out of the caller's code `Own` at the caller's `sp`
+("Composing calls into `FunctionContract`"); `EntersValidCallee`, in `BodyInv`, gained the
+same clause. The other contracts are proved as stated. Since their proofs
 merged, changing any of them needs the human (PLAN.md, *Ground rules*).
 
-### What `FunctionContract` cannot yet compose
+### Composing calls into `FunctionContract`
 
-`function_correct` proves `FunctionContract` for every body, but the body premise is the
-body's prover's to meet, and `callRule_correct` does not by itself meet it for a body that
-makes calls. The body premise asks `BodyInv` at every state of the flat run whose `pc` is a body
-address and whose `sp` is the activation's `B`, callee and veneer states included. `CallRule`'s
-conclusion, like the callee's contract it takes (`CalleeContract`), keeps only `UnwindCells` at
-the states of the call. `ValidEntry` keeps only a callee's *entry* out of the body: nothing in
-`CalleeContract` stops a callee or a veneer from later running at a caller's body address with
-`sp = B`. At such a state the rest of `BodyInv` does not follow: `x29 = E − f` with a frame
-pointer, a valid callee at a call, and a declared target at a dispatch `br`, the last two even
-without a frame pointer. A callee that branches back into the caller's own `bl` with `x29`
-changed meets `CalleeContract` and makes the body premise false, so no proof from `CallRule`'s
-summary alone can meet the premise.
+The body premise asks `BodyInv` at every state of the flat run whose `pc` is a body address and
+whose `sp` is the activation's `B`, callee and veneer states included. A callee or veneer that
+ran the caller's body at `sp = B` would be taken for the caller's own activation: say it
+branched back into the caller's `bl` with `x29` changed; an unwinder there applies the
+caller's `x29`-based CFI and gets the CFA wrong, and `BodyInv`'s frame-pointer, call and
+dispatch clauses fail. Milestone 17's `CallRule` allowed such a callee (it kept only the unwind
+cells), so its summary could not give the body premise in general.
 
-So a body that makes calls meets the premise only with a proof about its particular callees:
-that the overlapping states are unreachable, or that the rest of `BodyInv` holds at them
-(`AArch64Asm/Frame/Proof/CallExample.lean`'s module doc describes both routes).
-`CallExample.ex_correct` shows one way. Its frame has no frame pointer, and its body is a
-single `bl` to a helper that returns from any state; `bodyInv_of_cells` proves the rest of
-`BodyInv` from the unwind cells at every state by stepping the concrete `bl`, showing the
-helper is a valid entry, and using `helper_run` for the helper's return. A body with a frame
-pointer, a second call, a jump table or a callee with a precondition needs such a proof of its
-own. What is missing is a generic route. A stronger `CallRule` would give one; a decision on
-strengthening `CallRule` is open.
+Decision 29 closes this in `CallRule` itself. The caller names its own states, `Own`, and the
+callee's contract (`CalleeContract`) says that before its first return it is in none of them at
+`sp = B` (`StaysOut`); the direct path's veneer avoids those states too. For a function, what
+counts as its own is read from the unwind rows its emitted CFI gives each instruction (`fnFrag`,
+the function as `Frame.function` emits it; `rowAt`, the row before each directive, computed for
+the whole function in one pass by `fnRows`, which `rowsScan_getElem` proves equal):
+
+* **body-row code** (`bodyCode`): the instructions whose row is the body's (`bodyRow`). `BodyInv`
+  applies there, asking what that row reads (`UnwindOk`: the unwind cells, `x29 = E − fpToCfa`
+  with a frame pointer, `x30 = ra` and the caller's `x29` without a record). A frameless
+  function's entry is its body's first instruction, so a dispatch `br` there keeps its target
+  obligation. A callee is never exempt there: a state of the call at body-row code with `sp = B`
+  is the call sequence's own or the return.
+* **CIE-row code** (`cieCode`): the instructions whose row is the CIE's (CFA = `sp`, the return
+  address the live `x30`, every register its own value) and not the body's. In a frame with a
+  record these are exactly the entry and each epilogue's `ret`, the instructions where `sp` is at
+  the entry value (`tests/A64FrameTests.lean`, `rowClasses` and `spAtE`, for every shape). A
+  state of the call from `s` to `ret` there is exempt only if unwinding it with that row gives
+  the call site's frame (`NestedAt`: `x30 = ret` and `x19`–`x29` as at `s`). A recursive
+  activation is such a state at its entry and, after its epilogue reloaded `x30`, `x29` and the
+  saved registers, at its `ret`. One with `x30` or `x29` clobbered is not.
+* **every other instruction** (after the record's push, between an epilogue's reloads): never
+  exempt.
+
+`OwnState (fnCode …) (cieCode …) s ret` is that set, for each call. `ValidEntry` already keeps a
+call's entry out of the function's code past its entry. `CallRule` concludes that every own
+state of the call with `sp = B` is the return or one of the call sequence's own states
+(`CallStaysOut`, `CallSeqState`: on the GOT path with `x16` exactly the slot's page at the `ldr`
+and `a` at the `cbz` and `blr`). `bodyInv_of_staysOut` (`AArch64Asm.Frame.Proof.Call`) then
+gives `BodyInv` at every state of each phase of a call, for any body: every state at body-row
+code is own (`ownState_of_bodyCode`), so it is the return or a call-sequence state, and the
+prover supplies `BodyInv` at the call sequence's own states and for the rest of the body's run
+from the return. At the own states, `CallSeqState.keeps` gives the registers, flags and memory
+of the call site (so `UnwindOk`), not the clauses that depend on the instruction there: on the
+direct path the `bl`'s `EntersValidCallee`; on the GOT path, where `CallAt` is vacuous at the
+`adrp`, `ldr` and `cbz`, the `blr`'s (`P + 12`, with `x16 = a`). There the prover owes two
+separate facts. The first is `ValidEntry a`, `FunctionContract`'s own premise, of which the
+callee's contract says nothing: the slot may hold a veneer's or a PLT entry's address rather
+than the procedure's, and `ValidEntry` must admit it. The second is `EntersValidCallee`'s run
+from `a`, which the callee's contract gives, since `CalleeContract` covers the run from `a`,
+whatever code is there, a veneer's included. `EntersValidCallee` asks the same of a body's
+calls, so the body's own obligation at a call has the shape `CallRule` produces.
+
+The rows' meaning is tested, not proved: `runChecked` (`tests/A64FrameTests.lean`) checks, at
+every directive of the prologue and the epilogues of every shape, that the row the CFI gives
+computes the CFA and finds every saved register where the symbolic run has it, and `rowClasses`
+that `rowAt` agrees with the test interpreter and `fnFrag` with `Frame.function`'s output. The
+contract reads the rows from the same CFI the function emits, so the two cannot drift apart.
+
+`CallExample.ex_correct` uses it in a frame with a frame pointer. It proves `BodyInv` at two
+states of the body itself: at the `bl`'s state (`bodyInv_site`, its `x29 = E − 16` from
+`FrameInv`), and at the call's return, the final epilogue's `ldp` (`bodyInv_exit`, from the
+returned `FrameInv`). The return is the end of `bodyInv_of_staysOut`'s run and the start of the
+rest of the body's, which is the prover's (`hk`): the call-site proof alone does not give it.
+`tests/A64CallAlignedTests.lean` runs a recursive function from `x0 = 2` in Kraken's executable
+semantics, so that recursive activations take both its epilogues, and decides `StaysOut` with
+`OwnState` itself along the trace, with `x30` clobbered at the entry or the early `ret`, and
+`x29` at the early `ret`, as negatives.
 
 ## Building blocks on AArch64
 
@@ -3623,12 +3791,6 @@ it. In outline:
 * the floating-point building blocks (milestone 18): the FP builtins, `Const.loadFloat` and the
   constant pool (the feasibility theorem's `ldr dN` waits on the SIMD and FP registers), FP
   select, and copies through `q` registers;
-* **a generic composition of calls into `FunctionContract`'s body premise** (not assigned):
-  the proved `CallRule` keeps only the unwind cells at the states of a call, and does not
-  constrain where a callee or veneer runs, so its summary alone does not give `BodyInv` for a
-  body with a frame pointer, a second call, a jump table or a callee with a precondition. Such
-  a body's prover can still meet the premise from its particular callees ("What
-  `FunctionContract` cannot yet compose"). A decision on strengthening `CallRule` is open;
 * **`Block.copy` and `Block.set` return a plain `Fragment`**, where x86-64's return the
   `Verified` fragment: `copy_eq_ok` and `set_eq_ok` tie the result to `copyVerified` and
   `setVerified`, but the types differ, a parity gap the table records (`tests/parity.txt`'s

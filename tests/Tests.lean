@@ -380,7 +380,8 @@ def main : IO UInt32 := do
     (A64DecodeTests.failures.map ({ name := "a64 decode: " ++ ·, msg := "" })).toArray ++
     ((← A64JsonTests.failures).map ({ name := "json (aarch64): " ++ ·, msg := "" })).toArray ++
     ((← A64LinkTests.wordFixupFailures).map
-      ({ name := "a64 word relocations: " ++ ·, msg := "" })).toArray
+      ({ name := "a64 word relocations: " ++ ·, msg := "" })).toArray ++
+    (A64FrameTests.deepBodyFailures.map ({ name := "a64 frame: " ++ ·, msg := "" })).toArray
   for f in failures do
     IO.eprintln s!"FAIL {f.name} {f.msg}"
   if failures.isEmpty then

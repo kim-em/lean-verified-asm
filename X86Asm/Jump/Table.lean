@@ -431,7 +431,7 @@ def table (form : Form) (cet : Cet) (jt : Kraken.Label) (cases : List Kraken.Lab
   landingPads := cet.landingPads cases
   pre lv A R s := Pre form jt cases r A R s ∧ CodeFits form jt A (addrIn _ lv)
   post _ A _ s st := Post cases r A s st
-  spec Rs W _ i _ hsub A R hres s hs :=
+  spec Rs _ W _ i _ hsub A R hres s hs :=
     code_runs Rs form jt cases r cet W i hsub.get A hres R s hs.1
 
 /-- **`Jump.table` jumps to the indexed label**, in both the absolute and the relative form, for
@@ -470,7 +470,7 @@ theorem table_jumps (Rs : SymbolResolver) (form : Form) (cet : Cet) (jt : Kraken
         (by simp [table, code, relCode])]
       exact hcode
   refine eventually_weaken _ _ _ _ ?_
-    ((table form cet jt cases r).spec_mid Rs pfx rest A R hres s ⟨⟨hidx ▸ hi, hfit, hmem⟩, hcode'⟩)
+    ((table form cet jt cases r).spec_mid Rs trivial pfx rest A R hres s ⟨⟨hidx ▸ hi, hfit, hmem⟩, hcode'⟩)
   rintro st ⟨⟨hpc, hm⟩, ha⟩
   refine ⟨?_, hm, ha⟩
   rw [hpc, hidx]
@@ -607,7 +607,7 @@ def tableChecked (form : Form) (cet : Cet) (jt dflt : Kraken.Label) (cases : Lis
     CodeFits form jt A (fun k => addrIn _ lv (2 + k)) ∧ EntriesFit form A jt cases ∧
     s.dmem =⋆ DataImage A (entries form cases) (A jt) ⋆ R
   post _ A _ s st := CheckedPost cases dflt r A s st
-  spec Rs W _ i _ hsub A R hres s hs :=
+  spec Rs _ W _ i _ hsub A R hres s hs :=
     checked_runs Rs form jt dflt cases r cet (by have := hs.1; omega) W i hsub.get A hres R s
       hs.2.2.2
 

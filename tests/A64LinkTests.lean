@@ -517,13 +517,42 @@ def printed (t : Target) (p : AArch64Asm.Program) : Option String :=
     some (.prel32, 4) &&
   (wordFixup 4 (.sub (L "g") (L "h"))).isNone
 
--- `kindOk`: a remote name only through the GOT, a branch or `ABS64`; `ABS32` only `nonPic`.
-#guard [Encode.RelocKind.adrGotPage, .ld64GotLo12Nc, .abs64, .call26, .jump26].all
-  (CodeModel.kindOk .pic true)
+-- `kindOk`: a remote name only through the GOT, a branch or `ABS64`; `ABS32` only `nonPic`; the
+-- opt-in `iePic` changes none of them.
+#guard [Encode.RelocKind.adrGotPage, .ld64GotLo12Nc, .abs64, .call26, .jump26].all fun k =>
+  [false, true].all fun ie => CodeModel.kindOk .pic ie true k
 #guard [Encode.RelocKind.adrPrelPgHi21, .addAbsLo12Nc, .ldst64AbsLo12Nc, .abs32, .prel32, .prel64,
-    .condbr19, .tstbr14, .adrPrelLo21].all (!CodeModel.kindOk .nonPic true ·)
-#guard CodeModel.kindOk .nonPic false .abs32 && !CodeModel.kindOk .pie false .abs32 &&
-  CodeModel.kindOk .pie false .prel32
+    .condbr19, .tstbr14, .adrPrelLo21].all fun k =>
+  [false, true].all fun ie => !CodeModel.kindOk .nonPic ie true k
+#guard [false, true].all fun ie => CodeModel.kindOk .nonPic ie false .abs32 &&
+  !CodeModel.kindOk .pie ie false .abs32 && CodeModel.kindOk .pie ie false .prel32
+
+-- The TLS kinds (milestone 20, step 20.8), by code model, opt-in and remoteness. The expected
+-- rows are written out, one per kind, over the twelve inputs in the order of `tlsInputs`: the
+-- local-exec kinds only in an executable and for a name that is not remote; the initial-exec
+-- kinds in an executable, and under `pic` with `iePic`; the descriptor kinds (the marker
+-- included) only under `pic`.
+def tlsInputs : List (CodeModel × Bool × Bool) :=
+  [(.nonPic, false, false), (.nonPic, false, true), (.nonPic, true, false), (.nonPic, true, true),
+   (.pie, false, false), (.pie, false, true), (.pie, true, false), (.pie, true, true),
+   (.pic, false, false), (.pic, false, true), (.pic, true, false), (.pic, true, true)]
+
+def tlsKindRows : List (Encode.RelocKind × List Bool) :=
+  let le := [true, false, true, false, true, false, true, false, false, false, false, false]
+  let ie := [true, true, true, true, true, true, true, true, false, false, true, true]
+  let desc := [false, false, false, false, false, false, false, false, true, true, true, true]
+  [(.tlsleAddTprelHi12, le), (.tlsleAddTprelLo12Nc, le),
+   (.tlsieAdrGottprelPage21, ie), (.tlsieLd64GottprelLo12Nc, ie),
+   (.tlsdescAdrPage21, desc), (.tlsdescLd64Lo12, desc), (.tlsdescAddLo12, desc),
+   (.tlsdescCall, desc)]
+
+-- Twelve distinct inputs, and one row per TLS kind, each kind once, each row of twelve.
+#guard tlsInputs.length == 12 && tlsInputs.eraseDups.length == 12
+#guard tlsKindRows.length == 8 && (tlsKindRows.map (·.1)).eraseDups.length == 8 &&
+  tlsKindRows.all (·.2.length == 12) &&
+  (tlsKindRows.map (·.1)).all (·.targetClass.tls)
+#guard tlsKindRows.all fun (k, row) =>
+  (tlsInputs.map fun (c, ie, r) => CodeModel.kindOk c ie r k) == row
 
 -- The link checker reports an emitted relocation the code model does not allow; `check` leaves
 -- it out where an earlier check reports the item (a `cbz` to a name defined elsewhere: its
@@ -543,14 +572,14 @@ def litLd : AArch64Asm.Program :=
   prog [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Ld" })))]
 #guard (Encode.encode ⟨.W64, .LDR .X0 (.lit (.addr { label := ".Ld" }))⟩
   matches .error _)
-#guard (litLd.relocErrors .nonPic false false).map (·.2) == [.unencoded ".Ld"]
+#guard (litLd.relocErrors .nonPic false false false).map (·.2) == [.unencoded ".Ld"]
 #guard !(checkErrors {} litLd).isEmpty
 
 -- A data word naming a symbol outside the modelled shapes (`.2byte g`, for which GNU `as` emits
 -- `R_AARCH64_ABS16`) is reported by the standalone link checker too; `check` refuses it
 -- structurally.
 def word2 : AArch64Asm.Program := prog [] [{ name := .data, items := [wordAt 2 (L "g")] }]
-#guard (word2.relocErrors .pic false false).map (·.2) == [.unencoded "g"]
+#guard (word2.relocErrors .pic false false false).map (·.2) == [.unencoded "g"]
 #guard (Interface.checkLink (tgt .pic) word2 (Interface.names word2)
   (Layout.finalLayout word2)).any (·.isUnencoded)
 #guard !(checkErrors (tgt .pic) word2).isEmpty && !(checkErrors (tgt .pic) word2).any (·.isUnencoded)
@@ -558,11 +587,11 @@ def word2 : AArch64Asm.Program := prog [] [{ name := .data, items := [wordAt 2 (
 -- `as` emits `R_AARCH64_ABS32` against the section symbol).
 def wordDot : AArch64Asm.Program :=
   prog [] [{ name := .data, items := [wordAt 4 .before_current_instruction] }]
-#guard (wordDot.relocErrors .pic false false).map (·.2) == [.unencoded ""]
+#guard (wordDot.relocErrors .pic false false false).map (·.2) == [.unencoded ""]
 #guard !(checkErrors (tgt .pic) wordDot).isEmpty
 -- A difference of labels, which `as` folds, is not.
 #guard ((prog [] [{ name := .data, items := [wordAt 2 (.sub (L "h") (L "g"))] }]).relocErrors
-  .pic false false).isEmpty
+  .pic false false false).isEmpty
 
 -- `checkLink` is stage 7 and assumes stages 1 to 6 passed: what only the structural checker
 -- refuses, `check` refuses. A label difference across sections (`as` emits `R_AARCH64_PREL16`):
@@ -584,16 +613,16 @@ def weakSum : AArch64Asm.Program :=
 -- The emitted-relocation check uses the code-model checker's forcing evidence: a reference
 -- from a non-allocated section forces no canonical PLT entry, so a `PREL32` there to an extern
 -- function relies on none, opted in or not; with a forcing reference elsewhere, it does.
-#guard ((prog [] [word nl 4 true "ef"]).relocErrors .nonPic false true).map (·.2) ==
+#guard ((prog [] [word nl 4 true "ef"]).relocErrors .nonPic false false true).map (·.2) ==
   [.kind "ef" "R_AARCH64_PREL32"]
-#guard ((prog [] [word nl 4 true "ef", word .data 8 false "ef"]).relocErrors .nonPic false true).isEmpty
+#guard ((prog [] [word nl 4 true "ef", word .data 8 false "ef"]).relocErrors .nonPic false false true).isEmpty
 #guard verdicts (prog [] [word nl 4 true "ef"]) (plt := true) == [false, false, false]
 
 -- A checked program passes the link checker (`CheckedProgram.checkLink`), so its relocations
 -- are allowed.
 #guard match check (tgt .nonPic (copy := true) (plt := true))
     (prog (adrpAdd "eo" ++ adrpAdd "ef" ++ got "wk" ++ call "ef")) with
-  | .ok c => (c.program.relocErrors .nonPic true true).isEmpty
+  | .ok c => (c.program.relocErrors .nonPic false true true).isEmpty
   | .error _ => false
 
 /-! ## The modelled relocations of data words, against GNU `as` -/
@@ -1035,8 +1064,8 @@ def okVal : Except String Int → Option Int
 /-- A link model with `g` bound at `0x1000`, `e` remote at `0x7fff00000000` and slots for both. -/
 def linkM : Link.LinkModel where
   pre l := l == "e"
-  localDef l := if l == "g" then some ⟨0x1000⟩ else none
-  sel l := if l == "g" then some ⟨0x1000⟩ else if l == "e" then some ⟨0x7fff00000000⟩ else none
+  localDef l := if l == "g" then some { addr := 0x1000 } else none
+  sel l := if l == "g" then some { addr := 0x1000 } else if l == "e" then some { addr := 0x7fff00000000 } else none
   got l := if l == "g" then some 0x2000 else if l == "e" then some 0x2008 else none
   plt _ := none
 
@@ -1052,6 +1081,10 @@ def far : Kraken.Label → Int → Int → Option Int := fun _ _ _ => some 0x300
   linkM.relocSym noNull far 0 0x400 .call26 "e" == some 0x3000 &&
   linkM.relocSym noNull far 4 0x400 .call26 "e" == some 0x2ffc &&
   linkM.relocSym noNull far 0 0x400 .abs64 "e" == some 0x7fff00000000
+-- and nothing for a TLS kind of a name without TLS data or slots in the model (`linkM` has
+-- none).
+#guard [Encode.RelocKind.tlsleAddTprelLo12Nc, .tlsieAdrGottprelPage21, .tlsdescCall].all
+  fun k => linkM.relocSym noNull far 0 0x400 k "e" == none
 -- `Fixup.valueWith` with `relocSym` computes `RelocKind.exact`: a GOT page and a GOT `lo12` for
 -- the remote `e`, from a place at `0x400`.
 #guard okVal (VerifiedAsm.Encode.Fixup.valueWith (linkM.relocSym noNull noT 0 0x400) 0x400
@@ -1081,6 +1114,269 @@ def sites : Kraken.Label → Int → Int → Option Int := fun l a p =>
     { offset := 0, kind := RelocKind.call26, symbol := "g", addend := 4 }) == some 0x400
 #guard decide (RelocKind.call26.InRange 0x1004 0x400) && decide (RelocKind.call26.InRange 0x10000400 0x10000000) &&
   !decide (RelocKind.call26.InRange 0x1004 0x10000000)
+
+/-- A descriptor `add` and a local-exec `add` with addend 16, against `s`. -/
+def descAddFix : VerifiedAsm.Encode.Fixup Encode.RelocKind :=
+  { offset := 0, kind := .tlsdescAddLo12, symbol := "s", addend := 0 }
+def tprelLoFix : VerifiedAsm.Encode.Fixup Encode.RelocKind :=
+  { offset := 0, kind := .tlsleAddTprelLo12Nc, symbol := "s", addend := 16 }
+
+/-- The TLS arithmetic, instantiated (so that a vacuous statement shows): the descriptor `add`
+with its descriptor at 0x3010 gets the value of the unadjusted entry, 0x3010 (its field the low
+12 bits, 0x10); the local-exec `add` with `TPREL(S) = 0x123456` and addend 16 gets
+`0x123466`. -/
+private theorem tls_value_ok_instances :
+    descAddFix.valueWith (VerifiedAsm.Encode.withLink (fun _ => none) (fun _ => none)
+        (fun _ => none) (fun _ => none) (fun _ => some 0x3010)) 0 = .ok 0x3010 ∧
+    tprelLoFix.valueWith (VerifiedAsm.Encode.withLink (fun _ => none) (fun _ => none)
+        (fun _ => some 0x123456) (fun _ => none) (fun _ => none)) 0 = .ok 0x123466 :=
+  ⟨(Fixup.withLink_indirect_value_ok _ _ _ _ (fun _ => some 0x3010) descAddFix 0 (.inr rfl)
+      (fun _ => rfl) rfl (by decide) (by decide)).1,
+   (Fixup.withLink_tprel_value_ok _ _ (fun _ => some 0x123456) _ _ tprelLoFix 0 rfl rfl
+      (by decide)).1⟩
+
+/-! ### The TLS link model (milestone 20, step 20.8)
+
+`Link.LinkModel.sampleModel`: `t` with `TPREL` 16, its initial-exec slot at `0x30000` and its
+descriptor at `0x30010`; `sampleThread`: thread pointer `0x7000`, every block at `0x7010`. -/
+
+open Link.LinkModel (sampleModel sampleThread) in
+-- The resolver's TLS lookups, each from its own table, and none for a name without one.
+#guard sampleModel.resolver.symbol? .tprel "t" == some 16 &&
+  sampleModel.resolver.symbol? .gottprel "t" == some 0x30000 &&
+  sampleModel.resolver.symbol? .tlsdesc "t" == some 0x30010 &&
+  sampleModel.resolver.symbol? .got "t" == none &&
+  [SymModifier.tprel, .gottprel, .tlsdesc].all (sampleModel.resolver.symbol? · "u" == none)
+
+open Link.LinkModel (sampleModel sampleThread) in
+-- The thread's address of `t`: its block plus its offset, which is the thread pointer plus
+-- `TPREL` (`ThreadTls.Wf`).
+#guard sampleModel.tlsAddr sampleThread "t" == some 0x7010 && sampleThread.tp + 16 == 0x7010 &&
+  sampleModel.tlsAddr sampleThread "u" == none
+
+/-- A dynamic-only thread-local definition: module 2, offset 8 in its block, no static offset (no
+`TPREL`), of the module instance of generation 1 (module id 2 was used before, by an instance of
+generation 0 since unloaded). -/
+def dynDef : Link.Def := { addr := 0x20100, module := some 2, dtpoff := some 8, gen := 1 }
+
+/-- A link model with one dynamic-only thread-local definition `d` (`dynDef`) and its descriptor
+at `0x30020`. -/
+def dynModel : Link.LinkModel where
+  pre _ := false
+  localDef l := if l == "d" then some dynDef else none
+  sel l := if l == "d" then some dynDef else none
+  got _ := none
+  plt _ := none
+  tlsdesc l := if l == "d" then some 0x30020 else none
+
+/-- A thread that has no TLS block yet. -/
+def bareThread : VerifiedAsm.Link.ThreadTls := { tp := 0x7000, block := fun _ => none }
+
+/-- A thread with a block only for module 3, which `dynModel` does not use (an unloaded
+module's). -/
+def staleThread : VerifiedAsm.Link.ThreadTls :=
+  { tp := 0x7000, block := fun m => if m = 3 then some 0xB000 else none }
+
+/-- A thread whose DTV still has module id 2's block for the unloaded instance of generation 0,
+which `d`'s instance (generation 1) reuses the id of. -/
+def reusedThread : VerifiedAsm.Link.ThreadTls :=
+  { tp := 0x7000, block := fun m => if m = 2 then some 0xB000 else none,
+    inst := fun m => if m = 2 then some 0 else none }
+
+-- `d` has no static offset, and no address in the bare thread; allocating its module's block
+-- (module 2) at `0x9000` for instance 1 gives `0x9008` (offset 8), keeps the thread pointer,
+-- records the instance and allocates no other module; an existing block is kept.
+#guard dynModel.tprel "d" == none && dynModel.tlsAddr bareThread "d" == none &&
+  dynModel.toLinkCore.gen "d" == some 1 &&
+  dynModel.tlsAddr (bareThread.withBlock 2 0x9000 1) "d" == some 0x9008 &&
+  (bareThread.withBlock 2 0x9000 1).inst 2 == some 1 &&
+  (bareThread.withBlock 2 0x9000 1).tp == 0x7000 &&
+  (bareThread.withBlock 2 0x9000 1).block 1 == none &&
+  ((bareThread.withBlock 2 0x9000 1).withBlock 2 0xA000 1).block 2 == some 0x9000
+
+theorem dynModel_tpoff (l : Kraken.Label) : dynModel.toLinkCore.tpoff l = none := by
+  by_cases e : l = "d"
+  · subst e
+    simp [VerifiedAsm.Link.LinkCore.tpoff, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls]
+  · simp [VerifiedAsm.Link.LinkCore.tpoff, dynModel, e]
+
+/-- `dynModel` has no static TLS, so every thread's TLS state is well formed for it. -/
+theorem dynModel_wf (th : VerifiedAsm.Link.ThreadTls) : th.Wf dynModel.toLinkCore where
+  static l o h := by simp [dynModel_tpoff] at h
+
+/-- `d` is `dynModel`'s only thread-local definition: module 2, instance 1. -/
+theorem dynModel_module (l : Kraken.Label) (m : Int64) (h : dynModel.module l = some m) :
+    l = "d" ∧ m = 2 ∧ dynModel.toLinkCore.gen l = some 1 := by
+  by_cases e : l = "d"
+  · subst e
+    simp [VerifiedAsm.Link.LinkCore.module, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls] at h
+    exact ⟨rfl, h.symm, by
+      simp [VerifiedAsm.Link.LinkCore.gen, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls]⟩
+  · simp [VerifiedAsm.Link.LinkCore.module, dynModel, e] at h
+
+/-- `dynModel`'s only module is `d`'s, module 2. -/
+theorem dynModel_loaded (m : Int64) : dynModel.toLinkCore.Loaded m ↔ m = 2 := by
+  constructor
+  · rintro ⟨l, hl⟩
+    exact (dynModel_module l m hl).2.1
+  · rintro rfl
+    exact ⟨"d", by
+      simp [VerifiedAsm.Link.LinkCore.module, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls]⟩
+
+/-- Unloading (`ThreadTls.Extends` on the model's modules): the block of module 3, which the model
+does not use, may go, but a block of the model's module 2 may not. -/
+example : staleThread.Extends dynModel.toLinkCore.Loaded bareThread :=
+  ⟨rfl, fun m b hm hb => by
+    rw [dynModel_loaded] at hm
+    subst hm
+    simp [staleThread] at hb⟩
+
+example : ¬ (bareThread.withBlock 2 0x9000 1).Extends dynModel.toLinkCore.Loaded bareThread :=
+  fun h => by
+    have := (h.block 2 0x9000 ((dynModel_loaded 2).2 rfl) (by decide)).1
+    simp [bareThread] at this
+
+/-- **A reused module id** (`ThreadTls.Current`): `reusedThread`'s block for id 2 is the unloaded
+instance 0's, so although it gives `d` an address, the thread's blocks are not current, and the
+descriptor call's entry premise does not hold of it: the contract cannot be used to rely on the
+stale block. The bare thread, which records no stale block, is current. -/
+theorem reused_not_current :
+    dynModel.tlsAddr reusedThread "d" = some 0xB008 ∧
+      ¬ reusedThread.Current dynModel.toLinkCore ∧
+      (∀ fn arg n R' Lp t, ¬ dynModel.TlsDescEntry reusedThread "d" fn arg n R' Lp t) ∧
+      bareThread.Current dynModel.toLinkCore := by
+  have hnc : ¬ reusedThread.Current dynModel.toLinkCore := fun h => by
+    have := h "d" 2 0xB000
+      (by simp [VerifiedAsm.Link.LinkCore.module, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls])
+      (by decide)
+    simp [reusedThread, VerifiedAsm.Link.LinkCore.gen, dynModel, dynDef,
+      VerifiedAsm.Link.HasTls.tls] at this
+  refine ⟨by decide, hnc, fun _ _ _ _ _ _ he => hnc he.2.1, fun _ _ _ _ hb => ?_⟩
+  simp [bareThread] at hb
+
+/-- **The descriptor contract is not vacuous for a dynamic-only definition at its first
+access**: `d` has no static offset and no address in `bareThread`, whose TLS state is well
+formed and current. From every entry state (`TlsDescEntry`) and a fresh loader address `y`,
+there is a return state at the return address, in the thread `bareThread` with module 2's block
+allocated at `0x9000` for instance 1, still well formed, where `d`'s address is `0x9008` and the
+loader's memory has changed at `y`. The contract gives the address only: nothing here says what
+the bytes at `0x9008` hold. -/
+theorem tlsDescRet_dyn (fn arg ret : Int64) (n : Nat) (R' : DataMem → Prop)
+    (Lp : BitVec 64 → Prop) (t : Kraken.AArch64.MachineState)
+    (he : dynModel.TlsDescEntry bareThread "d" fn arg n R' Lp t)
+    (y : BitVec 64) (hy : Lp y) (hyf : y ∉ t.data.dmem) (v : UInt8) :
+    dynModel.tprel "d" = none ∧ dynModel.tlsAddr bareThread "d" = none ∧
+      bareThread.Wf dynModel.toLinkCore ∧
+      ∃ th' t', dynModel.TlsDescRet bareThread th' "d" fn arg ret n R' Lp t t' ∧
+        th'.Wf dynModel.toLinkCore ∧ t'.pc = ret ∧ dynModel.tlsAddr th' "d" = some 0x9008 ∧
+        t'.data.dmem[y]? = some v := by
+  obtain ⟨th', t', h, rfl, hv⟩ := dynModel.tlsDescRet_exists (m := 2) (off := 8) (g := 1)
+    (by decide) (by decide) (fun l' hl' => (dynModel_module l' 2 hl').2.2) 0x9000
+    (ret := ret) he y hy hyf v
+  exact ⟨by decide, by decide, dynModel_wf _, _, t', h, dynModel_wf _, h.1, by decide, hv⟩
+
+/-- The eight TLS forms against `t`, each with its fixup's expected value at a place at
+`0x10000` (offset 0): computed by hand from `sampleModel`, not by `RelocKind.value`. The
+local-exec values are `TPREL(t) + A` (16, and with the addends 16 and 4096); the page kinds
+`Page(slot) - Page(0x10000)`, `0x20000` for both the slot at `0x30000` and the descriptor at
+`0x30010`; the `lo12` and marker kinds the slot or descriptor itself. -/
+def tlsForms : List (Instr × RelocKind × Int) :=
+  [(⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "t"), .S12⟩)⟩, .tlsleAddTprelHi12, 16),
+   (⟨.W64, .ADD_e .X0 .X1 (.imm ⟨.lo12 (.sym .tprel "t"), .S0⟩)⟩, .tlsleAddTprelLo12Nc, 16),
+   (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.lo12 (.add (.sym .tprel "t") (.int64 16)), .S0⟩)⟩,
+     .tlsleAddTprelLo12Nc, 32),
+   (⟨.W64, .ADD_e .X2 .X3 (.imm ⟨.hi12 (.add (.sym .tprel "t") (.int64 4096)), .S12⟩)⟩,
+     .tlsleAddTprelHi12, 4112),
+   (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))⟩, .tlsieAdrGottprelPage21, 0x20000),
+   (⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "t"), none⟩⟩)⟩,
+     .tlsieLd64GottprelLo12Nc, 0x30000),
+   (⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))⟩, .tlsdescAdrPage21, 0x20000),
+   (⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "t"), none⟩⟩)⟩,
+     .tlsdescLd64Lo12, 0x30010),
+   (⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "t"), .S0⟩)⟩, .tlsdescAddLo12, 0x30010),
+   (⟨.W64, .BLR_tlsdesc "t" .X1⟩, .tlsdescCall, 0x30010)]
+
+-- Ten rows, every TLS kind among them, each form's one fixup of the expected kind against `t`;
+-- its value through `relocSym` is the expected one, in range, and the word takes it.
+#guard tlsForms.length == 10 &&
+  [Encode.RelocKind.tlsleAddTprelHi12, .tlsleAddTprelLo12Nc, .tlsieAdrGottprelPage21,
+    .tlsieLd64GottprelLo12Nc, .tlsdescAdrPage21, .tlsdescLd64Lo12, .tlsdescAddLo12,
+    .tlsdescCall].all fun k => tlsForms.any (·.2.1 == k)
+#guard tlsForms.all fun (i, k, v) =>
+  match Encode.encode i with
+  | .ok frag => match frag.fixups with
+    | [f] => f.kind == k && f.symbol == "t" && f.offset == 0 &&
+      okVal (f.valueWith (Link.LinkModel.sampleModel.relocSym noNull noT f.addend 0x10000) 0x10000)
+        == some v &&
+      (match Link.LinkModel.sampleModel.relocSym noNull noT f.addend 0x10000 f.kind f.symbol with
+        | some S => decide (f.kind.InRange (S + f.addend) 0x10000) &&
+          (match f.kind.apply v (List.replicate f.kind.bytes 0) with
+            | .ok _ => true
+            | .error _ => false)
+        | none => false)
+    | _ => false
+  | .error _ => false
+
+-- The local-exec bound includes the addend: `TPREL(t) + A` reaches `2 ^ 24` with `A = 2 ^ 24 - 16`,
+-- which `TLSLE_ADD_TPREL_HI12` refuses, and one less fits.
+#guard !decide (RelocKind.tlsleAddTprelHi12.InRange (16 + (2 ^ 24 - 16)) 0) &&
+  decide (RelocKind.tlsleAddTprelHi12.InRange (16 + (2 ^ 24 - 17)) 0)
+
+/-- **The range theorem's TLS cases, instantiated** at `sampleModel`: the initial-exec `ldr`'s
+scaled offset takes its alignment from the slot (`SmallModel.gottprelAlign`), with no alignment
+premise (`hAl` asks only of `plain` kinds), and the local-exec `add` with addend 16 from
+`TPREL(t) + 16`. -/
+private theorem tls_range_instances :
+    ({ offset := 0, kind := .tlsieLd64GottprelLo12Nc, symbol := "t", addend := 0 } :
+        VerifiedAsm.Encode.Fixup Encode.RelocKind).valueWith
+        (Link.LinkModel.sampleModel.relocSym noNull noT 0 0x10000) 0x10000 = .ok 0x30000 ∧
+    ({ offset := 0, kind := .tlsleAddTprelLo12Nc, symbol := "t", addend := 16 } :
+        VerifiedAsm.Encode.Fixup Encode.RelocKind).valueWith
+        (Link.LinkModel.sampleModel.relocSym noNull noT 16 0x10000) 0x10000 = .ok 32 :=
+  ⟨(Fixup.value_ok Link.LinkModel.sampleModel_hyps.2.1 noNull noT _ 0x10000 (S := 0x30000) rfl
+      (fun _ => rfl) (by decide) (fun h => by cases h)).1,
+   (Fixup.value_ok Link.LinkModel.sampleModel_hyps.2.1 noNull noT _ 0x10000 (S := 16) rfl
+      (fun h => by cases h) (by decide) (fun h => by cases h)).1⟩
+
+/-- An initial-exec access to the TLS object `t` and a local-exec one, for `relocErrors`. -/
+def tlsT : Symbol :=
+  { name := "t", type := .tlsObject, definition := some (.atLabel (.bytes 8)) }
+def ieItems : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))),
+   ins (.LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "t"), none⟩⟩))]
+def leItems : List AArch64Asm.Item :=
+  [ins (.ADD_e .X0 .X1 (.imm ⟨.hi12 (.sym .tprel "t"), .S12⟩)),
+   ins (.ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tprel "t"), .S0⟩))]
+def descItems : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))),
+   ins (.LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "t"), none⟩⟩)),
+   ins (.ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "t"), .S0⟩)), ins (.BLR_tlsdesc "t" .X1)]
+/-- `t` defined in `.tdata` (not preemptible in an executable, preemptible under `pic`). -/
+def tdataT : AArch64Asm.Section := { name := .tdata, items := [Item.label "t", Item.int 8 0] }
+
+/-- The kinds `relocErrors` reports, under `cm` and `iePic`. -/
+def tlsRelocKinds (items : List AArch64Asm.Item) (cm : CodeModel) (iePic : Bool) : List String :=
+  ((prog items [tdataT] [tlsT]).relocErrors cm iePic false false).filterMap fun
+    | (_, .kind _ k) => some k
+    | _ => none
+
+-- `iePic` reaches `relocErrors`: initial-exec under `pic` only with it, and in every executable;
+-- local-exec in an executable only (`t` is preemptible under `pic`); the descriptors only under
+-- `pic`, with or without it.
+#guard tlsRelocKinds ieItems .pic false ==
+  ["R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21", "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC"]
+#guard tlsRelocKinds ieItems .pic true == [] && tlsRelocKinds ieItems .pie false == [] &&
+  tlsRelocKinds ieItems .nonPic false == []
+#guard tlsRelocKinds leItems .pie false == [] && tlsRelocKinds leItems .nonPic true == [] &&
+  tlsRelocKinds leItems .pic true ==
+    ["R_AARCH64_TLSLE_ADD_TPREL_HI12", "R_AARCH64_TLSLE_ADD_TPREL_LO12_NC"]
+#guard tlsRelocKinds descItems .pic false == [] && tlsRelocKinds descItems .pic true == [] &&
+  tlsRelocKinds descItems .pie false ==
+    ["R_AARCH64_TLSDESC_ADR_PAGE21", "R_AARCH64_TLSDESC_LD64_LO12", "R_AARCH64_TLSDESC_ADD_LO12",
+     "R_AARCH64_TLSDESC_CALL"]
+-- TLS acceptance stays disabled: the checker refuses the operators whatever `iePic` says.
+#guard !ok { tgt .pic with iePic := true } (prog ieItems [tdataT] [tlsT]) &&
+  !ok (tgt .pie) (prog leItems [tdataT] [tlsT])
 
 -- The per-relocation ranges (`RelocKind.InRange`), at both ends. The page kinds: AAELF64's
 -- `[-2 ^ 32, 2 ^ 32)` page displacement, whose endpoints are `-2 ^ 32` (no one window holds that
@@ -1161,10 +1457,10 @@ def rangeTgt : Target := tgt .nonPic
 executable (`inUnit`), `ef` in another module, `wk` absent with its GOT slot at `0x28000`. -/
 def rangeM (lcmAt : Int64) : Link.LinkModel where
   pre l := l == "ef" || l == "wk"
-  localDef l := if l == "buf" then some ⟨0x20008⟩ else if l == "lcm" then some ⟨lcmAt⟩ else none
+  localDef l := if l == "buf" then some { addr := 0x20008 } else if l == "lcm" then some { addr := lcmAt } else none
   sel l := if (l == "ef" || l == "wk") = true then
-      (if l == "ef" then some ⟨0x7f0000001000⟩ else none)
-    else if l == "buf" then some ⟨0x20008⟩ else if l == "lcm" then some ⟨lcmAt⟩ else none
+      (if l == "ef" then some { addr := 0x7f0000001000 } else none)
+    else if l == "buf" then some { addr := 0x20008 } else if l == "lcm" then some { addr := lcmAt } else none
   got l := if l == "wk" then some 0x28000 else none
   plt l := if l == "ef" then some 0x11000 else none
   inUnit l := l == "buf" || l == "lcm"
@@ -1184,6 +1480,8 @@ theorem rangeM_small (lcmAt : Int64) : LinkModel.SmallModel (rangeM lcmAt) where
     split at h
     · simp only [Option.some.injEq] at h; subst h; decide
     · simp at h
+  gottprelAlign _ _ h := by simp [rangeM] at h
+  tlsdescAlign _ _ h := by simp [rangeM] at h
 
 /-- The branch target: `ef`'s PLT entry plus the addend, for a call anywhere. -/
 def rangeT : Kraken.Label → Int → Int → Option Int := fun l a _ =>
@@ -1247,7 +1545,7 @@ def rangeOk (c : CheckedProgram) (M : Link.LinkModel) (F : Link.ImageFacts := no
             -- The conclusion: allowed, the linker's value (here, with no wraparound, the exact
             -- one), and the field takes it and holds it (`RelocKind.Writes`, of a word of
             -- `0xa5` bytes).
-            CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind &&
+            CodeModel.kindOk c.target.codeModel c.target.iePic (M.remote f.symbol) f.kind &&
             okVal (f.valueWith (M.relocSym null rangeT f.addend P) pc) ==
               some (f.kind.value (S + f.addend) P) &&
             (!f.kind.checked || f.kind.value (S + f.addend) P == f.kind.exact (S + f.addend) P) &&
@@ -1307,8 +1605,8 @@ def optTgt : Target := tgt .nonPic (plt := true)
 shared library's body. -/
 def optM (inU : Bool) : Link.LinkModel where
   pre l := l == "ef"
-  localDef l := if l == "ef" then some ⟨0x11000⟩ else none
-  sel l := if l == "ef" then some ⟨if inU then 0x11000 else 0x7f0000001000⟩ else none
+  localDef l := if l == "ef" then some { addr := 0x11000 } else none
+  sel l := if l == "ef" then some { addr := if inU then 0x11000 else 0x7f0000001000 } else none
   got _ := none
   plt l := if l == "ef" then some 0x11000 else none
   inUnit l := inU && l == "ef"
@@ -1371,7 +1669,8 @@ theorem weakM_wf : weakM.Wf where
 #guard weakM.relocSym (nullableName [wo]) noT 8 0 .abs64 "wo" == some 0 &&
   weakM.relocSym (nullableName [wo]) noT 0 0 .abs64 "zz" == none &&
   weakM.relocSym noNull noT 0 0 .abs64 "wo" == none
-example : weakM.Wf ∧ LinkModel.SmallModel weakM := ⟨weakM_wf, ⟨fun _ _ h => by simp [weakM] at h⟩⟩
+example : weakM.Wf ∧ LinkModel.SmallModel weakM := ⟨weakM_wf, ⟨fun _ _ h => by simp [weakM] at h, fun _ _ h => by simp [weakM] at h,
+    fun _ _ h => by simp [weakM] at h⟩⟩
 
 /-! A direct fixup that relies on an opt-in: `adrp`/`add` to the copyable extern `eo` under
 `--assume-copy-relocs`, which forces `eo`'s copy into the executable; `Faithful.copy` asks that
@@ -1388,8 +1687,8 @@ def copyTgt : Target := tgt .nonPic (copy := true)
 library's definition. -/
 def copyM (inU : Bool) : Link.LinkModel where
   pre l := l == "eo"
-  localDef l := if l == "eo" then some ⟨0x30000⟩ else none
-  sel l := if l == "eo" then some ⟨if inU then 0x30000 else 0x7f0000002000⟩ else none
+  localDef l := if l == "eo" then some { addr := 0x30000 } else none
+  sel l := if l == "eo" then some { addr := if inU then 0x30000 else 0x7f0000002000 } else none
   got _ := none
   plt _ := none
   inUnit l := inU && l == "eo"
@@ -1400,7 +1699,8 @@ theorem copyM_wf (inU : Bool) : (copyM inU).Wf where
     simp only [copyM, Bool.and_eq_true, beq_iff_eq] at h ⊢; obtain ⟨rfl, rfl⟩ := h; rfl
   lookup _ _ _ := rfl
 example : (copyM true).Wf ∧ (copyM false).Wf ∧ LinkModel.SmallModel (copyM true) :=
-  ⟨copyM_wf _, copyM_wf _, ⟨fun _ _ h => by simp [copyM] at h⟩⟩
+  ⟨copyM_wf _, copyM_wf _, ⟨fun _ _ h => by simp [copyM] at h, fun _ _ h => by simp [copyM] at h,
+    fun _ _ h => by simp [copyM] at h⟩⟩
 
 /-- For each fixup that `as` does not resolve: the copy contract (`copyForced → inUnit`) and
 `CodeModel.kindOk` of the name's remoteness. -/
@@ -1411,7 +1711,7 @@ def copyCase (c : CheckedProgram) (M : Link.LinkModel) : List (Bool × Bool) :=
         c.target.assumeCanonicalPlt s.name.name f.symbol
       if fixupResolvedByAs f (AArch64Asm.Item.isInstr it) si then none else
         some (!si.copyForced || M.inUnit f.symbol,
-          CodeModel.kindOk c.target.codeModel (M.remote f.symbol) f.kind)
+          CodeModel.kindOk c.target.codeModel c.target.iePic (M.remote f.symbol) f.kind)
 
 #guard match check copyTgt copyProg with
   | .ok c => copyCase c (copyM true) == [(true, true), (true, true)] &&
@@ -1447,8 +1747,8 @@ def extProg : AArch64Asm.Program :=
 /-- `hx` direct, defined in another object of the link at `at_`. -/
 def extM (at_ : Int64) : Link.LinkModel where
   pre _ := false
-  localDef l := if l == "hx" then some ⟨at_⟩ else none
-  sel l := if l == "hx" then some ⟨at_⟩ else none
+  localDef l := if l == "hx" then some { addr := at_ } else none
+  sel l := if l == "hx" then some { addr := at_ } else none
   got _ := none
   plt _ := none
 
@@ -1457,7 +1757,8 @@ theorem extM_wf (at_ : Int64) : (extM at_).Wf where
   sel_inUnit l h := by simp [extM] at h
   lookup l h := by simp [extM] at h
 example : (extM ⟨0x30008⟩).Wf ∧ LinkModel.SmallModel (extM ⟨0x30008⟩) :=
-  ⟨extM_wf _, ⟨fun _ _ h => by simp [extM] at h⟩⟩
+  ⟨extM_wf _, ⟨fun _ _ h => by simp [extM] at h, fun _ _ h => by simp [extM] at h,
+    fun _ _ h => by simp [extM] at h⟩⟩
 
 #guard match check (tgt .pie) extProg with
   | .ok c => rangeOk c (extM ⟨0x30008⟩) ==
@@ -1633,6 +1934,44 @@ example : ResolverFree machine (Feasibility.Frame.prologue 16) :=
   resolverFree_of_resolverFreeB (by decide)
 
 example : ResolverFree machine (Link.Seq.blRel 8) := resolverFree_of_resolverFreeB (by decide)
+
+-- The lookup interface (`ResolverMachine.Key`, `refs`): a directive's keys are the modifier and
+-- symbol of each `ConstExpr.sym` in it, so a page and a low-12 reference of one symbol share a
+-- key; a `BLR_tlsdesc` marker gives its descriptor's key; labels, plain constants and a plain
+-- `blr` give none.
+#guard (directiveRefs (.instr ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))⟩)) ==
+    [(.gottprel, "t")] &&
+  (directiveRefs (.instr ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "t"), none⟩⟩)⟩))
+    == [(.gottprel, "t")] &&
+  (directiveRefs (.instr ⟨.W64, .ADD_e .X2 .X3
+    (.imm ⟨.lo12 (.add (.sym .tprel "t") (.int64 16)), .S0⟩)⟩)) == [(.tprel, "t")] &&
+  directiveRefs (.word 8 (.sym .got "f")) == [(.got, "f")] &&
+  directiveRefs (.instr ⟨.W64, .BL (.label "f")⟩) == [] && directiveRefs (.label "f") == [] &&
+  directiveRefs (.instr ⟨.W64, .BLR_tlsdesc "t" .X1⟩) == [(.tlsdesc, "t")] &&
+  directiveRefs (.instr ⟨.W64, .BLR .X1⟩) == []
+-- A descriptor sequence's four references, the marker's included, are all one key.
+#guard (([.instr ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))⟩,
+    .instr ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "t"), none⟩⟩)⟩,
+    .instr ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "t"), .S0⟩)⟩,
+    .instr ⟨.W64, .BLR_tlsdesc "t" .X1⟩] : List Kraken.AArch64.Directive).flatMap directiveRefs) ==
+  [(.tlsdesc, "t"), (.tlsdesc, "t"), (.tlsdesc, "t"), (.tlsdesc, "t")]
+example : progRefs (M := machine) (Link.Seq.gotCall "f" ".Lskip") =
+    (Link.Seq.gotCall "f" ".Lskip").flatMap directiveRefs := rfl
+#guard (Link.Seq.gotCall "f" ".Lskip").flatMap directiveRefs == [(.got, "f"), (.got, "f")]
+
+-- Agreement (`AgreesOn`) needs present lookups: `sampleModel`'s resolver agrees with itself on
+-- `t`'s three TLS keys, which it has, and on nothing that it lacks.
+example : AgreesOn (M := machine) Link.LinkModel.sampleModel.resolver
+    Link.LinkModel.sampleModel.resolver [(.tprel, "t"), (.gottprel, "t"), (.tlsdesc, "t")] :=
+  AgreesOn.of_eq rfl fun k hk => by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+    rcases hk with rfl | rfl | rfl <;> rfl
+example (R : Kraken.AArch64.SymbolResolver) :
+    ¬ AgreesOn (M := machine) R Link.LinkModel.sampleModel.resolver [(.tprel, "u")] :=
+  fun h => by
+    have := (h _ List.mem_cons_self).1
+    change (Link.LinkModel.sampleModel.tprel "u").isSome = true at this
+    simp [Link.LinkModel.tprel, VerifiedAsm.Link.LinkCore.tpoff, Link.LinkModel.sampleModel] at this
 
 -- Calls are `BL`, `BLR` and `BLR_tlsdesc`; not `B`, `BR` or `RET`.
 #guard isCall (.instr ⟨.W64, .BL (.label "f")⟩)
