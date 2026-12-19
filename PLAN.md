@@ -1022,34 +1022,54 @@ On AArch64 the mapping follows the Arm ARM's memory model:
   obligation, per object.
 
 Kraken's semantics is sequential on AArch64 too. Its exclusive monitor is
-a sequential abstraction of the Arm ARM's, without FEAT_LSE2, and part of
-the observed state that clobber sets name.
-- An exclusive load sets a reservation of an address and access size.
-- An exclusive store with an `sp` base first checks `sp`'s 16-byte
-  alignment, and faults if it is misaligned. That check is independent of
-  the access's own alignment.
-- An exclusive store misaligned for its access never stores. If its
-  reservation matches exactly, it faults. Otherwise the order of its
-  alignment check and its monitor check is IMPLEMENTATION DEFINED, and
-  QEMU and the hosted Neoverse N2 took different orders, so the model
-  admits both, as an unlabelled choice: the alignment fault, or status 1
-  with no store. Arm requires the fault whenever the monitor passes, so a
-  misaligned store never takes a passing branch. Other misaligned accesses
-  follow the alignment rules that `docs/ASM-aarch64.md` states.
-- An aligned exclusive store with no reservation, or with one in another
-  reservation granule, fails with status 1.
-- An aligned exclusive store whose reservation is of a different address
-  or size in the same granule may, once its validity checks pass, store
-  with status 0 or fail with status 1, as an unlabelled choice, because
-  the Arm ARM makes it CONSTRAINED UNPREDICTABLE. The model's granule is
-  the architectural maximum, 2048 bytes. Generated code never produces
-  such a pair.
-- An exclusive store whose reservation matches exactly has an outcome the
-  environment chooses, once every fault and validity check of the store
-  has passed. This is a labelled demonic choice: it stores with status 0,
-  or fails with status 1. Only such an attempt has the label.
-- Every exclusive store that does not fault clears the reservation,
-  whether it matched or not. A path that never attempts the
+a sequential abstraction of the Arm ARM's (DDI 0487 M.d), for arm64 Linux
+at EL0 without FEAT_LSE2, and part of the observed state that clobber sets
+name. The model admits every outcome the Arm ARM permits there. Where it
+admits more, the extra outcomes are documented as a deliberate sound
+over-approximation; where it does not model a case, the run stops with a
+"not modelled" error, which every contract excludes.
+- An exclusive load sets a reservation of its address, its access size,
+  whether it is a pair, and its TagChecked property (whether its base is
+  not `sp`). `ldxp` and `ldaxp` of two X registers are two 64-bit reads
+  under one 16-byte reservation and one alignment check; `stxp` and
+  `stlxp` are one access.
+- An exclusive access with an `sp` base first checks `sp`'s 16-byte
+  alignment, and faults if it is misaligned, because Linux sets
+  `SCTLR_EL1.SA0`. Kraken's ordinary `sp`-based accesses do the same.
+- An exclusive access through a pointer with a nonzero top byte, or whose
+  span is not wholly in memory, is not modelled. Kraken models
+  top-byte-ignore nowhere, and exclusives on device memory are
+  IMPLEMENTATION DEFINED (B2.12.2).
+- A store-exclusive whose reservation matches exactly (same address,
+  size, pair and TagChecked) and whose access is aligned has an outcome
+  the environment chooses. This is a labelled demonic choice, taken
+  before its validity checks: it passes, checks the store's write
+  permission and stores with status 0, or fails with status 1, with or
+  without checking that permission. Only such an attempt has the label.
+- A matching misaligned store-exclusive faults. An aligned store-exclusive
+  with no reservation fails with status 1. A misaligned one without an
+  exact match never stores; the order of its alignment and monitor checks
+  is IMPLEMENTATION DEFINED, and QEMU and the hosted Neoverse N2 took
+  different orders, so the model admits both, as an unlabelled choice:
+  the alignment fault, or status 1.
+- A store-exclusive whose reservation is of another address, size,
+  register count or TagChecked property is CONSTRAINED UNPREDICTABLE
+  (B2.12.5). Its status is UNKNOWN, and so are the bytes the Arm ARM
+  names for each case, whether or not it stores. After another address the
+  reservation is UNKNOWN too. A misaligned one never stores. A mismatch of
+  register count may also abort. The model admits each of these outcomes
+  as an unlabelled choice, with no granule limit. Generated code never
+  produces such a pair.
+- UNKNOWN memory holds a fresh value on each read until it is written.
+  Bytes a device callback writes back with the value it saw stay UNKNOWN,
+  a documented over-approximation.
+- The register overlaps the Arm ARM makes CONSTRAINED UNPREDICTABLE, such
+  as `ldxp` with equal destinations or a status register that is also a
+  transfer or base register, have each permitted outcome as an unlabelled
+  choice: UNDEFINED, a no-op, or an UNKNOWN value or address. Generated
+  code never produces them.
+- Every store-exclusive that does not fault clears the reservation, unless
+  its outcome leaves it UNKNOWN. A path that never attempts the
   store-exclusive, such as a compare-exchange's mismatch exit, may leave
   the reservation set.
 - `clrex` clears the reservation. A call may clear it too, so every call's
@@ -1147,6 +1167,22 @@ models are:
   `x1` after the call, so its clobber set is exactly those plus the
   destination register and the exclusive monitor, which the resolver, like
   any callee, may clear. Local-dynamic is emitted as general-dynamic.
+
+  The resolver's contract is stated over an opaque, byte-level loader
+  region `Lp`: the bytes the resolver and its callees may change, other
+  than the stack below `sp`. At the call (`TlsDescEntry`), memory is the
+  filled descriptor, `n` bytes of stack below `sp`, the caller's frame and
+  the loader's memory, and the first three lie outside `Lp`. At the return
+  (`TlsDescRet`), the thread's TLS state extends the old one on the
+  model's modules and is current, `x0` is the symbol's offset from the
+  thread pointer, the other registers are as `tlsDescClobbers` allows, and
+  memory is the same descriptor, stack and frame, with the loader's memory
+  changed in any way within `Lp`. The contract promises the address, not
+  the memory there: a continuation that dereferences it needs its own
+  premise owning the variable's bytes, as for static TLS. It can be met
+  (`tlsDescRet_exists`). The stack allowance, 4096 bytes below a
+  16-byte-aligned `sp`, is a stated platform assumption about glibc's
+  resolver, in `docs/ASM-aarch64.md`.
 
 **JSON macro requests.** For non-Lean backends, the JSON program format may
 contain named requests such as `{"block": "copy", ...}`. The decoder
@@ -1309,9 +1345,9 @@ data words. Extend this, in the Kraken fork or as a wrapper here, into a
     includes the resolver's agreement with the model on the access's
     references (present lookups), `ThreadTls.Wf` and the thread pointer, a
     static offset for local-exec and initial-exec, `GotTprelFilled` for
-    initial-exec, and for the descriptor call `TlsDescFilled`, the
-    resolver's contract, a 16-byte-aligned `sp` and the stack allowance
-    below it.
+    initial-exec, and for the descriptor call `TlsDescEntry` and the
+    resolver's contract `TlsDescRet`, with their 16-byte-aligned `sp`
+    and stack allowance.
 
   A linker-relaxed sequence is tested, not proved.
 
