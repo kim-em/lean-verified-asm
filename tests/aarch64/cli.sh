@@ -20,7 +20,9 @@
 # against it, which is run instead. A run with `disasm` (regular expressions, `grep -E`) must have
 # each match some line of `objdump -d --no-show-raw-insn --disassemble=main` of the linked
 # executable (its `main`), one with
-# `disasmAbsent` none; one with `dynRelocs` must have each of those dynamic relocation types
+# `disasmAbsent` none; one with `disasmSeq` must have consecutive instructions of `main` matching
+# its expressions in order, and one with `disasmSeqAbsent` no such run (so an order is checked,
+# not only presence: Codex's round 19); one with `dynRelocs` must have each of those dynamic relocation types
 # (`readelf -r`), so that a run also checks what `ld` made of the code (for example, an
 # initial-exec sequence kept as a GOT load or relaxed to `movz`/`movk`); one with `main` and
 # `libDynRelocs` (each `TYPE SYMBOL`) must have each of those dynamic relocations, by type and
@@ -49,6 +51,24 @@ if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
 fi
 lake build lean-verified-asm >/dev/null || { echo "cli: build failed"; exit 2; }
 exe=$PWD/.lake/build/bin/lean-verified-asm
+
+# Whether the `objdump -d` listing $1 has consecutive instructions matching the regular
+# expressions of the file $2, one per line, in order (`disasmSeq`, `disasmSeqAbsent`). Each
+# instruction is its text after the address, tabs made spaces (`movz x2, #0x0, lsl #16`).
+disasm_seq() {
+  local -a ins pats
+  local i j ok
+  mapfile -t ins < <(sed -nE 's/^ +[0-9a-f]+:\t//p' "$1" | tr '\t' ' ')
+  mapfile -t pats < "$2"
+  for ((i = 0; i + ${#pats[@]} <= ${#ins[@]}; i++)); do
+    ok=1
+    for ((j = 0; j < ${#pats[@]}; j++)); do
+      [[ ${ins[i + j]} =~ ${pats[j]} ]] || { ok=0; break; }
+    done
+    [ "$ok" = 1 ] && return 0
+  done
+  return 1
+}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # The cases, one per line: NAME, the input file and the flags, tab-separated; each case's
 # expectations in NAME.source, NAME.relocs, NAME.link and NAME.stdout when it has them.
@@ -78,7 +98,7 @@ def emit(name, path, flags, c):
             open(os.path.join(tmp, name + ".main"), "w").write(c["a64run"]["main"])
         if "libDynRelocs" in c["a64run"] and "main" not in c["a64run"]:
             sys.exit(f"{name}: a64run.libDynRelocs needs a64run.main (it checks the linked library)")
-        for k in ("disasm", "disasmAbsent", "dynRelocs", "libDynRelocs"):
+        for k in ("disasm", "disasmAbsent", "disasmSeq", "disasmSeqAbsent", "dynRelocs", "libDynRelocs"):
             v = c["a64run"].get(k)
             if v is None:
                 continue
@@ -145,7 +165,8 @@ while IFS=$'\t' read -r -a f; do
     elif ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" ${dsolink[@]+"${dsolink[@]}"} 2> "$tmp/err"; then
       echo "FAIL: $name: gcc ${link[*]} cannot link it:"; head -5 "$tmp/err"; fail=1; continue
     fi
-    if [ -f "$tmp/$name.disasm" ] || [ -f "$tmp/$name.disasmAbsent" ]; then
+    if [ -f "$tmp/$name.disasm" ] || [ -f "$tmp/$name.disasmAbsent" ] ||
+       [ -f "$tmp/$name.disasmSeq" ] || [ -f "$tmp/$name.disasmSeqAbsent" ]; then
       objdump -d --no-show-raw-insn --disassemble=main "$tmp/$name.exe" > "$tmp/disasm"
       while IFS= read -r re; do
         grep -qE -- "$re" "$tmp/disasm" ||
@@ -155,6 +176,12 @@ while IFS=$'\t' read -r -a f; do
         ! grep -qE -- "$re" "$tmp/disasm" ||
           { echo "FAIL: $name: the linked executable has an instruction matching $re"; fail=1; }
       done < <(cat "$tmp/$name.disasmAbsent" 2>/dev/null || true)
+      if [ -f "$tmp/$name.disasmSeq" ] && ! disasm_seq "$tmp/disasm" "$tmp/$name.disasmSeq"; then
+        echo "FAIL: $name: the linked executable has no consecutive instructions matching $(tr '\n' ';' < "$tmp/$name.disasmSeq")"; fail=1
+      fi
+      if [ -f "$tmp/$name.disasmSeqAbsent" ] && disasm_seq "$tmp/disasm" "$tmp/$name.disasmSeqAbsent"; then
+        echo "FAIL: $name: the linked executable has consecutive instructions matching $(tr '\n' ';' < "$tmp/$name.disasmSeqAbsent")"; fail=1
+      fi
     fi
     if [ -f "$tmp/$name.dynRelocs" ]; then
       readelf -r -W "$tmp/$name.exe" | awk '$3 ~ /^R_AARCH64_/ { print $3 }' | sort -u > "$tmp/dynrelocs"

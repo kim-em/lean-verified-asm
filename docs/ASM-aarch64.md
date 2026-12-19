@@ -1295,7 +1295,7 @@ the executables' sequences, linked and run under `-no-pie` and `-pie` (`ld` rela
 initial-exec sequence to `movz`/`movk`, which the runs check in the linked `main`);
 `tls_initial_exec_mrs.json` is `tls_initial_exec.json` with the `mrs` between the `adrp` and the
 `ldr`, and its runs check that `ld` rewrites the two apart (`movz x2`, then the `mrs`, then `movk
-x2`) and that `tv` reads back; `tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
+x2`, consecutive in that order, `disasmSeq`) and that `tv` reads back; `tls_initial_exec_ext.json` reads a `_ZN3app7counterE` (a C++ mangled name, an ordinary TLS
 import) that the shared library `tests/aarch64/lib/tls_tv.s` defines, and its runs check that `ld` keeps the GOT load and the slot's dynamic
 `R_AARCH64_TLS_TPREL64`; `tls_descriptor.json` is a
 shared library with the descriptor sequence, run under `--pic` with `-shared` and the executable
@@ -2698,7 +2698,8 @@ addend), and its `a64run` links the object with `gcc` and the given `-pie` or `-
 with a shared library built from its `dso`, an assembly file; or, with `main`, links it
 `-shared` and runs `main`, an assembly file, linked against it) and runs it for its expected
 output, after checking the linked `main`'s instructions (`disasm`, `disasmAbsent`: regular
-expressions over `objdump -d`), the executable's dynamic relocation types (`dynRelocs`) and,
+expressions over `objdump -d`; `disasmSeq`, `disasmSeqAbsent`: consecutive instructions, in
+order), the executable's dynamic relocation types (`dynRelocs`) and,
 with `main`, the linked library's dynamic relocations by type and symbol (`libDynRelocs`) where
 the case gives them: `valid/hello.json` prints `hello` as non-PIC and as
 PIE.
