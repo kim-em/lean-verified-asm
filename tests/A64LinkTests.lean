@@ -1154,33 +1154,92 @@ open Link.LinkModel (sampleModel sampleThread) in
 #guard sampleModel.tlsAddr sampleThread "t" == some 0x7010 && sampleThread.tp + 16 == 0x7010 &&
   sampleModel.tlsAddr sampleThread "u" == none
 
-/-- A thread that has no TLS block yet (the thread pointer as `sampleThread`'s). -/
+/-- A dynamic-only thread-local definition: module 2, offset 8 in its block, and no static
+offset (no `TPREL`). -/
+def dynDef : Link.Def := { addr := 0x20100, module := some 2, dtpoff := some 8 }
+
+/-- A link model with one dynamic-only thread-local definition `d` (`dynDef`) and its descriptor
+at `0x30020`. -/
+def dynModel : Link.LinkModel where
+  pre _ := false
+  localDef l := if l == "d" then some dynDef else none
+  sel l := if l == "d" then some dynDef else none
+  got _ := none
+  plt _ := none
+  tlsdesc l := if l == "d" then some 0x30020 else none
+
+/-- A thread that has no TLS block yet. -/
 def bareThread : VerifiedAsm.Link.ThreadTls := { tp := 0x7000, block := fun _ => none }
 
-open Link.LinkModel (sampleModel) in
--- Lazy allocation (`ThreadTls.withBlock`): `t` has no address in the bare thread; allocating its
--- module's block (module 1) at `0x9000` gives `0x9000` (offset 0), keeps the thread pointer and
--- allocates no other module; an existing block is kept.
-#guard sampleModel.tlsAddr bareThread "t" == none &&
-  sampleModel.tlsAddr (bareThread.withBlock 1 0x9000) "t" == some 0x9000 &&
-  (bareThread.withBlock 1 0x9000).tp == 0x7000 && (bareThread.withBlock 1 0x9000).block 2 == none &&
-  ((bareThread.withBlock 1 0x9000).withBlock 1 0xA000).block 1 == some 0x9000
+/-- A thread with a block only for module 3, which `dynModel` does not use (an unloaded
+module's). -/
+def staleThread : VerifiedAsm.Link.ThreadTls :=
+  { tp := 0x7000, block := fun m => if m = 3 then some 0xB000 else none }
 
-open Link.LinkModel (sampleModel) in
-/-- **The descriptor contract is not vacuous where the thread has no block yet**: `t` has no
-address in `bareThread`, yet from every entry state with the descriptor and the stack there is a
-return state, at the return address, in a thread extending `bareThread`, with `x0` the offset of
-`t`'s address there from the thread pointer. -/
-theorem tlsDescRet_bare (fn arg ret : Int64) (n : Nat) (R' : DataMem → Prop)
-    (t : Kraken.AArch64.MachineState)
-    (ht : t.data.dmem =⋆ sampleModel.TlsDescFilled "t" fn arg ⋆
-      Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆ R') :
-    sampleModel.tlsAddr bareThread "t" = none ∧
-      ∃ th' t', sampleModel.TlsDescRet bareThread th' "t" fn arg ret n R' t t' ∧ t'.pc = ret :=
-  ⟨by decide, by
-    obtain ⟨th', t', h⟩ := sampleModel.tlsDescRet_exists (m := 1) (off := 0) (by decide) (by decide)
-      (ret := ret) ht
-    exact ⟨th', t', h, h.1⟩⟩
+-- `d` has no static offset, and no address in the bare thread; allocating its module's block
+-- (module 2) at `0x9000` gives `0x9008` (offset 8), keeps the thread pointer and allocates no
+-- other module; an existing block is kept.
+#guard dynModel.tprel "d" == none && dynModel.tlsAddr bareThread "d" == none &&
+  dynModel.tlsAddr (bareThread.withBlock 2 0x9000) "d" == some 0x9008 &&
+  (bareThread.withBlock 2 0x9000).tp == 0x7000 && (bareThread.withBlock 2 0x9000).block 1 == none &&
+  ((bareThread.withBlock 2 0x9000).withBlock 2 0xA000).block 2 == some 0x9000
+
+/-- `dynModel` has no static TLS, so every thread's TLS state is well formed for it, the bare
+thread's among them. -/
+theorem dynModel_wf (th : VerifiedAsm.Link.ThreadTls) : th.Wf dynModel.toLinkCore where
+  static l o h := by
+    by_cases e : l = "d"
+    · subst e
+      simp [VerifiedAsm.Link.LinkCore.tpoff, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls] at h
+    · simp [VerifiedAsm.Link.LinkCore.tpoff, dynModel, e] at h
+
+/-- `dynModel`'s only module is `d`'s, module 2. -/
+theorem dynModel_loaded (m : Int64) : dynModel.toLinkCore.Loaded m ↔ m = 2 := by
+  constructor
+  · rintro ⟨l, hl⟩
+    by_cases e : l = "d"
+    · subst e
+      simp [VerifiedAsm.Link.LinkCore.module, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls] at hl
+      exact hl.symm
+    · simp [VerifiedAsm.Link.LinkCore.module, dynModel, e] at hl
+  · rintro rfl
+    exact ⟨"d", by
+      simp [VerifiedAsm.Link.LinkCore.module, dynModel, dynDef, VerifiedAsm.Link.HasTls.tls]⟩
+
+/-- Unloading (`ThreadTls.Extends` on the model's modules): the block of module 3, which the model
+does not use, may go, but a block of the model's module 2 may not. -/
+example : staleThread.Extends dynModel.toLinkCore.Loaded bareThread :=
+  ⟨rfl, fun m b hm hb => by
+    rw [dynModel_loaded] at hm
+    subst hm
+    simp [staleThread] at hb⟩
+
+example : ¬ (bareThread.withBlock 2 0x9000).Extends dynModel.toLinkCore.Loaded bareThread :=
+  fun h => by
+    have := h.block 2 0x9000 ((dynModel_loaded 2).2 rfl) (by decide)
+    simp [bareThread] at this
+
+/-- **The descriptor contract is not vacuous for a dynamic-only definition at its first
+access**: `d` has no static offset and no address in `bareThread`, whose TLS state is well
+formed. Yet from every entry state with `d`'s descriptor, the stack, the caller's frame and the
+loader's memory, and a fresh loader address `x`, there is a return state at the return address,
+in a thread extending `bareThread` and still well formed, where `d` has an address, the caller's
+frame is preserved, and the loader's memory has changed (the new block's byte at `x`). -/
+theorem tlsDescRet_dyn (fn arg ret : Int64) (n : Nat) (R' : DataMem → Prop)
+    (Lp : BitVec 64 → Prop) (t : Kraken.AArch64.MachineState)
+    (ht : t.data.dmem =⋆ dynModel.TlsDescFilled "d" fn arg ⋆
+      Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆ R' ⋆ Link.LinkModel.LoaderMem Lp)
+    (x : BitVec 64) (hx : Lp x) (hfresh : x ∉ t.data.dmem) (v : UInt8) :
+    dynModel.tprel "d" = none ∧ dynModel.tlsAddr bareThread "d" = none ∧
+      bareThread.Wf dynModel.toLinkCore ∧
+      ∃ th' t', dynModel.TlsDescRet bareThread th' "d" fn arg ret n R' Lp t t' ∧
+        th'.Wf dynModel.toLinkCore ∧ t'.pc = ret ∧ (dynModel.tlsAddr th' "d").isSome ∧
+        t'.data.dmem[x]? = some v := by
+  refine ⟨by decide, by decide, dynModel_wf _, ?_⟩
+  obtain ⟨th', t', h, hv⟩ := dynModel.tlsDescRet_exists (m := 2) (off := 8) (by decide) (by decide)
+    (ret := ret) ht x hx hfresh v
+  obtain ⟨a, ha, _⟩ := h.2.2.1
+  exact ⟨th', t', h, Link.LinkModel.TlsDescRet.wf dynModel h (dynModel_wf _), h.1, by simp [ha], hv⟩
 
 /-- The eight TLS forms against `t`, each with its fixup's expected value at a place at
 `0x10000` (offset 0): computed by hand from `sampleModel`, not by `RelocKind.value`. The

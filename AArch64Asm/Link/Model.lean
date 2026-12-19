@@ -9,6 +9,7 @@ public import VerifiedAsm.Link.Tls
 public import Kraken.AArch64.Semantics
 public import Kraken.AArch64.Stack
 public import AArch64Asm.Clobbers
+import all Kraken.Separation
 
 /-!
 # The AArch64 link model
@@ -47,9 +48,10 @@ documentation) over AArch64's definitions (`Def`: an address and the core's thre
   descriptor `tlsdesc l` (`G(GTLSDESC(S))`, two GOT words) the resolver function and its argument
   (`TlsDescFilled`). The descriptor call's callee contract is `TlsDescRet`: the resolver returns
   to the return address with the symbol's offset from the thread pointer in `x0`, and may change
-  only `x0`, `x1`, `x30`, the flags and the stack it is allowed below `sp`; it may allocate the
-  module's block in the thread (`ThreadTls.Extends`), so the symbol has an address on return
-  even when it had none at the call. It may run anywhere, so it is a call-boundary premise, never
+  only `x0`, `x1`, `x30`, the flags, the stack it is allowed below `sp` and the loader's private
+  memory (`LoaderMem`); it may allocate the module's block in the thread and drop unloaded
+  modules' blocks (`ThreadTls.Extends` on the model's modules), so the symbol has an address on
+  return even when it had none at the call. It may run anywhere, so it is a call-boundary premise, never
   an assumption (`tlsDescRet_exists` shows it can be met).
 
 `LinkModel.resolver` gives Kraken's AArch64 `SymbolResolver` (the `:got:` modifier from `got`,
@@ -224,62 +226,104 @@ theorem tlsDescFilled_eq {l : Kraken.Label} {d : Int64} (h : M.tlsdesc l = some 
 register) and the flags. -/
 def tlsDescClobbers : Clobbers := { xregs := [.X0, .X1, .X30], nzcv := true }
 
+/-- **The loader's private memory**, within the addresses `Lp`: the threads' DTVs and TLS blocks,
+the allocator's memory and the loader's own data. It is owned by the loader, not by the code
+calling into it: its extent and contents are unconstrained, so it may grow (a block allocated in
+fresh memory), shrink (a block freed after a `dlclose`) or change (a block initialised, a DTV
+updated), but never outside `Lp`. -/
+def LoaderMem (Lp : BitVec 64 → Prop) : DataMem → Prop := fun m => ∀ a ∈ m, Lp a
+
 /-- **The descriptor resolver's contract**, from the call's entry state `t` (`pc` the resolver
 function, `x0` the descriptor, `x1` its function, `x30` the return address) to its return state
 `t'`, for the thread `th` at the call and `th'` at the return, the symbol `l` of the descriptor
-`M.tlsdesc l` holding `fn` and `arg`, the return address `ret`, and `n` bytes of stack below
-`sp` the resolver may use:
+`M.tlsdesc l` holding `fn` and `arg`, the return address `ret`, `n` bytes of stack below `sp` the
+resolver may use, the caller's frame `R'` and the loader's private addresses `Lp`:
 
 * execution resumes at `ret` (`t'.pc = ret`);
-* `th'` extends `th` (`ThreadTls.Extends`): the resolver may allocate the module's block in this
-  thread, as glibc's does on a dynamic-only module's first access, and changes no other;
+* `th'` extends `th` on the model's modules (`ThreadTls.Extends`, `LinkCore.Loaded`): the
+  resolver may allocate the accessed module's block, as glibc's does on a dynamic-only module's
+  first access, and keeps every block of the model's modules; the blocks of other modules, which
+  a `dlclose` may have unloaded, may go;
 * the symbol has an address `a` in `th'`, and `x0` is its offset from the thread pointer,
   `a − th.tp`;
 * every register but `x0`, `x1` and `x30`, `sp`, `tpidr_el0` and the pointer-authentication
   state are as at entry, and the flags are unconstrained (`tlsDescClobbers`); so is any state the
   resolver, like every callee, may change that the machine state does not record;
 * memory still has the descriptor, the `n` bytes below the entry `sp` (owned, their contents
-  unconstrained), and the rest `R'` as it was.
+  unconstrained), the caller's frame `R'` as it was, and the loader's private memory
+  (`LoaderMem Lp`), which may have changed in any way within `Lp`.
 
+`R'` is the caller's: a theorem using the contract gives the same split at the call (`R'` apart
+from the loader's memory), so a frame that claimed a DTV or a TLS block would not be preserved.
 It constrains the callee, not the caller: a theorem takes it as the premise of an inner
 implication, for every `th'` and `t'`. It is not vacuous: `tlsDescRet_exists` gives a return
-state from every entry state with the descriptor and the allowed stack, for a symbol with a module
-and an offset in its block, whether or not the block exists in `th` yet. -/
+state from every entry state with that split, for a symbol with a module and an offset in its
+block, whether or not the block exists in `th` yet, and one in which the loader's memory has
+changed. -/
 def TlsDescRet (th th' : ThreadTls) (l : Kraken.Label) (fn arg ret : Int64) (n : Nat)
-    (R' : DataMem → Prop) (t t' : Kraken.AArch64.MachineState) : Prop :=
-  t'.pc = ret ∧ th.Extends th' ∧
+    (R' : DataMem → Prop) (Lp : BitVec 64 → Prop) (t t' : Kraken.AArch64.MachineState) : Prop :=
+  t'.pc = ret ∧ th.Extends M.toLinkCore.Loaded th' ∧
     (∃ a, M.tlsAddr th' l = some a ∧ t'.data.regs.X0 = (a - th.tp).toUInt64) ∧
     tlsDescClobbers.Agree t.data t'.data ∧
-    (t'.data.dmem =⋆
-      M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆ R')
+    (t'.data.dmem =⋆ M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆
+      R' ⋆ LoaderMem Lp)
 
-/-- The contract can be met from every entry state with the descriptor and the allowed stack, for
-a symbol with a module and an offset in its block: the resolver allocates the block if the
-thread has none (`ThreadTls.withBlock`). -/
+/-- The contract can be met from every entry state with the descriptor, the allowed stack, the
+caller's frame and the loader's memory, for a symbol with a module and an offset in its block,
+and with the loader's memory changed: the resolver allocates the block, if the thread has none,
+at a fresh loader address `x` (`ThreadTls.withBlock`) and initialises its first byte to `v`. -/
 theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {m off : Int64}
     (hm : M.module l = some m) (hoff : M.dtpoff l = some off) {fn arg ret : Int64} {n : Nat}
-    {R' : DataMem → Prop} {t : Kraken.AArch64.MachineState}
-    (ht : t.data.dmem =⋆
-      M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆ R') :
-    ∃ th' t', M.TlsDescRet th th' l fn arg ret n R' t t' := by
-  obtain ⟨b, hb⟩ := th.withBlock_block m 0
-  have ha := LinkCore.tlsAddr_of (M := M.toLinkCore) hm hb hoff
-  refine ⟨th.withBlock m 0,
-    ⟨{ t.data with regs := { t.data.regs with X0 := (b + off - th.tp).toUInt64 } }, ret⟩,
-    rfl, th.extends_withBlock m 0, ⟨b + off, ha, rfl⟩,
-    ⟨fun r hr => ?_, fun _ => rfl, fun _ => rfl, rfl, rfl⟩, ht⟩
-  cases r <;> simp_all [tlsDescClobbers, Kraken.AArch64.Reg64s.getXReg]
+    {R' : DataMem → Prop} {Lp : BitVec 64 → Prop} {t : Kraken.AArch64.MachineState}
+    (ht : t.data.dmem =⋆ M.TlsDescFilled l fn arg ⋆
+      Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆ R' ⋆ LoaderMem Lp)
+    (x : BitVec 64) (hx : Lp x) (hfresh : x ∉ t.data.dmem) (v : UInt8) :
+    ∃ th' t', M.TlsDescRet th th' l fn arg ret n R' Lp t t' ∧ t'.data.dmem[x]? = some v := by
+  obtain ⟨a, b, hu, hd, ha, hb⟩ := ht
+  have hxa : x ∉ a := fun h => hfresh (by
+    rw [← hu, Std.ExtHashMap.union_eq]; exact Std.ExtHashMap.mem_union_iff.2 (.inl h))
+  obtain ⟨blk, hblk⟩ := th.withBlock_block m (Int64.ofBitVec x)
+  have haddr := LinkCore.tlsAddr_of (M := M.toLinkCore) hm hblk hoff
+  refine ⟨th.withBlock m (Int64.ofBitVec x),
+    ⟨{ t.data with regs := { t.data.regs with X0 := (blk + off - th.tp).toUInt64 },
+                   dmem := a.union (b.insert x v) }, ret⟩,
+    ⟨rfl, th.extends_withBlock _ m _, ⟨blk + off, haddr, rfl⟩,
+      ⟨fun r hr => ?_, fun _ => rfl, fun _ => rfl, rfl, rfl⟩,
+      ⟨a, b.insert x v, rfl, ?_, ha, ?_⟩⟩, ?_⟩
+  · cases r <;> simp_all [tlsDescClobbers, Kraken.AArch64.Reg64s.getXReg]
+  · rw [Std.ExtHashMap.eq_empty_iff_forall_not_mem]
+    intro k hk
+    rw [Std.ExtHashMap.inter_eq, Std.ExtHashMap.mem_inter_iff, Std.ExtHashMap.mem_insert] at hk
+    obtain ⟨hka, hkx | hkb⟩ := hk
+    · exact hxa (by simp only [beq_iff_eq] at hkx; exact hkx ▸ hka)
+    · rw [Std.ExtHashMap.eq_empty_iff_forall_not_mem] at hd
+      exact hd k (by rw [Std.ExtHashMap.inter_eq]; exact Std.ExtHashMap.mem_inter_iff.2 ⟨hka, hkb⟩)
+  · intro k hk
+    rw [Std.ExtHashMap.mem_insert] at hk
+    rcases hk with hkx | hkb
+    · simp only [beq_iff_eq] at hkx; exact hkx ▸ hx
+    · exact hb k hkb
+  · show (a.union (b.insert x v))[x]? = some v
+    rw [Std.ExtHashMap.union_eq, Std.ExtHashMap.getElem?_union_of_not_mem_left hxa,
+      Std.ExtHashMap.getElem?_insert_self]
 
 /-- A thread that already has the symbol's address keeps it across the call: the result is that
 address's offset from the thread pointer. -/
 theorem TlsDescRet.x0_of {th th' : ThreadTls} {l : Kraken.Label} {fn arg ret : Int64} {n : Nat}
-    {R' : DataMem → Prop} {t t' : Kraken.AArch64.MachineState}
-    (h : M.TlsDescRet th th' l fn arg ret n R' t t') {a : Int64}
+    {R' : DataMem → Prop} {Lp : BitVec 64 → Prop} {t t' : Kraken.AArch64.MachineState}
+    (h : M.TlsDescRet th th' l fn arg ret n R' Lp t t') {a : Int64}
     (ha : M.tlsAddr th l = some a) : t'.data.regs.X0 = (a - th.tp).toUInt64 := by
   obtain ⟨_, hext, ⟨a', ha', hx⟩, _⟩ := h
-  rw [hext.tlsAddr ha] at ha'
+  rw [hext.tlsAddr (fun _ h => h) ha] at ha'
   cases ha'
   exact hx
+
+/-- The thread's TLS state stays well formed across the call. -/
+theorem TlsDescRet.wf {th th' : ThreadTls} {l : Kraken.Label} {fn arg ret : Int64} {n : Nat}
+    {R' : DataMem → Prop} {Lp : BitVec 64 → Prop} {t t' : Kraken.AArch64.MachineState}
+    (h : M.TlsDescRet th th' l fn arg ret n R' Lp t t') (hw : th.Wf M.toLinkCore) :
+    th'.Wf M.toLinkCore :=
+  hw.extend h.2.1 fun _ h => h
 
 end LinkModel
 
