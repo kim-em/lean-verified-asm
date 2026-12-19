@@ -1232,9 +1232,10 @@ allocate the accessed module's block in the thread and drop the blocks of unload
 (`ThreadTls.Extends` on the model's modules, `LinkCore.Loaded`: no block of the model's modules
 moves, changes instance or disappears). It preserves the descriptor, the stack beyond the
 allowance and the caller's frame, and may change the loader's memory in any way within `Lp`
-(`LoaderMem Lp`): memory, known or UNKNOWN, changes only within `Lp`, and no byte is both
-(`MemApart`). Like every callee, it may change the flags and clear the exclusive monitor
-(`tlsDescClobbers`). **It promises the address, not the memory there**: a continuation that
+(`LoaderMem Lp`): outside `Lp`, every UNKNOWN byte and, outside the stack allowance too
+(`InReserve`), every known byte is as at entry, address by address, whatever `R'` fixes; and no
+byte is both (`MemApart`). Like every callee, it may change the flags and clear the exclusive
+monitor (`tlsDescClobbers`). **It promises the address, not the memory there**: a continuation that
 dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
 It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
 
@@ -1841,7 +1842,9 @@ Notes on the table:
   GOT-indirect or descriptor `:lo12:` in another load or store than a 64-bit `ldr` (with the
   64-bit relocation), those modifiers with an addend, and a TP-relative `:lo12:` in a load
   (`TLSLE_LDST*_TPREL_LO12_NC`, not among the kinds). Kraken's printer writes a TP-relative
-  operator outside `add`'s two forms as `:lo12:`/`:hi12:` of `s@tprel`, which GNU `as` rejects.
+  operator outside `add`'s two forms as `:lo12:`/`:hi12:` of `s@tprel`, which GNU `as` rejects;
+  the oracle writes those samples in GNU's spelling (`:tprel_lo12_nc:`, `:tprel_hi12:`), so that
+  `as` still decides each.
 * A fragment with a GOT or TLS kind is resolved with `Fragment.resolveWith (withLink L G T I D)
   pc`: the symbols at `L`, their GOT slots at `G`, their thread-pointer offsets at `T`, those
   offsets' GOT slots at `I` and their descriptors at `D` (`withGot L G` is the map with no TLS

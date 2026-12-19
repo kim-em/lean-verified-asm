@@ -2919,8 +2919,20 @@ this library at `076f3f98` (the milestone-13 split):
     unchanged" statement says `memory s' = memory s`: `Result`, `RegsOut`, `Moved`, `LeaveOut`,
     `LeavePreservesMem`, `LeaveContract`, `FunctionContract`'s preservation premise, the Block
     and `Jump.table` specs, and `Feasibility.Frame.SameResults`. `dmem_of_memory` gives the
-    known bytes. `TlsDescEntry` and `TlsDescRet` have `MemApart` (no byte both known and
-    UNKNOWN), and `TlsDescRet` keeps the UNKNOWN bytes outside `Lp`.
+    known bytes.
+  - Memory is framed in two halves. The known bytes are framed by separation (a contract's
+    frame `R`); the UNKNOWN bytes, which separation over `dmem` cannot see, by the clobber set:
+    `Clobbers` has a field `unknown` (default `false`), and `Agree` the conjunct
+    `c.unknown = false → s'.unknownMem = s.unknownMem` after the monitor's, so its anonymous
+    constructor takes seven components (`Sub`, `AgreeOn`, `∪` and `disjoint` follow). No fragment
+    declares `unknown`, so every fragment contract (the Block copies and sets, `EnterContract`,
+    `LeaveContract`, `StartContract`, `FrameStartContract`, `Jump.table`, the builtins) keeps every
+    UNKNOWN byte. `EnterOut` and `rest_run`'s continuation carry `unknownMem`, and
+    `Block.agree_xregs` takes the premise `s'.unknownMem = s.unknownMem`.
+  - `TlsDescEntry` and `TlsDescRet` have `MemApart` (no byte both known and UNKNOWN).
+    `tlsDescClobbers` declares `unknown`, and `TlsDescRet` bounds it: outside `Lp` the UNKNOWN
+    bytes, and outside `Lp` and the `n` bytes below the entry `sp` (`InReserve`) the known bytes,
+    are as at entry.
   - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
     `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
 
