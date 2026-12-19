@@ -334,7 +334,7 @@ theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {m off : Int64} {g
     ⟨{ t.data with regs := { t.data.regs with X0 := (b' + off - th.tp).toUInt64 },
                    dmem := a.union (c.insert y v) }, ret⟩,
     ⟨rfl, th.extends_withBlock _ m b g, hcur.withBlock hcoh, ⟨_, haddr, rfl⟩,
-      ⟨fun r hr => ?_, fun _ => rfl, fun _ => rfl, rfl, rfl⟩,
+      ⟨fun r hr => ?_, fun _ => rfl, fun _ => rfl, fun _ => rfl, rfl, rfl⟩,
       ⟨a, c.insert y v, rfl, hac, ha, ?_⟩⟩, rfl, ?_⟩
   · cases r <;> simp_all [tlsDescClobbers, Kraken.AArch64.Reg64s.getXReg]
   · intro k hk

@@ -551,21 +551,21 @@ end Run
 /-- Agreement outside `xregs := rs`, from the registers one by one. -/
 theorem agree_xregs {rs : List XReg} {s s' : MachineData}
     (hr : ∀ r, r ∉ rs → s'.regs.getXReg r = s.regs.getXReg r) (hsp : s'.regs.SP = s.regs.SP)
-    (hst : s'.status = s.status) (hp : s'.pauth = s.pauth) (ht : s'.tpidrEL0 = s.tpidrEL0) :
-    ({ xregs := rs } : Clobbers).Agree s s' :=
-  ⟨hr, fun _ => hsp, fun _ => hst, hp, ht⟩
+    (hst : s'.status = s.status) (he : s'.excl = s.excl) (hp : s'.pauth = s.pauth)
+    (ht : s'.tpidrEL0 = s.tpidrEL0) : ({ xregs := rs } : Clobbers).Agree s s' :=
+  ⟨hr, fun _ => hsp, fun _ => hst, fun _ => he, hp, ht⟩
 
 /-- Agreement over `xregs := a`, then `b`, is agreement over any `c` containing both. -/
 theorem agree_trans_xregs {a b c : List XReg} {s s' s'' : MachineData}
     (h₁ : ({ xregs := a } : Clobbers).Agree s s') (h₂ : ({ xregs := b } : Clobbers).Agree s' s'')
     (h : ∀ r, r ∈ a ∨ r ∈ b → r ∈ c) : ({ xregs := c } : Clobbers).Agree s s'' :=
   Clobbers.Agree.mono ⟨fun r hr => h r (by simpa using hr), fun h => by simp at h,
-    fun h => by simp at h⟩ (h₁.trans h₂)
+    fun h => by simp at h, fun h => by simp at h⟩ (h₁.trans h₂)
 
 theorem agree_sub_xregs {a c : List XReg} {s s' : MachineData}
     (h₁ : ({ xregs := a } : Clobbers).Agree s s') (h : ∀ r ∈ a, r ∈ c) :
     ({ xregs := c } : Clobbers).Agree s s' :=
-  Clobbers.Agree.mono ⟨h, fun h => by simp at h, fun h => by simp at h⟩ h₁
+  Clobbers.Agree.mono ⟨h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩ h₁
 
 /-- `sp` is 16-byte aligned if `a` is addressed through it. -/
 def Addr.SpOk (a : Addr) (s : MachineData) : Prop := a.base = .SP → SpAligned s
@@ -604,7 +604,7 @@ theorem copyMove_spec (sz : Size) (src dst : Addr) (o : Nat) (d1 d2 : XReg)
     (fun h => by have := hs2 h; simp only [SpAligned, hL.sp] at this ⊢; exact this)
     hL.holds hm1 fun D hD => .done _ ⟨rfl, ?_, ?_⟩
   · rw [hB'] at hD; sep_ac hD
-  · exact agree_xregs (fun r hr => hL.others r hr) hL.sp rfl rfl rfl
+  · exact agree_xregs (fun r hr => hL.others r hr) hL.sp rfl rfl rfl rfl
 
 theorem usedLabels_load (sz : Size) (a : Addr) (o : Nat) (d1 d2 : XReg) :
     Directive.usedLabels (load sz a o d1 d2) = [] := by
@@ -918,7 +918,7 @@ theorem movkPart_spec (r : XReg) (n j : Nat) (hj : (Frame.movShift j).toNat = j)
     · exact agree_xregs (fun r' hr' => by
         simp only [xz, setRegOrZr_low_reg]
         exact getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ List.mem_singleton_self _)))
-        (by simp [xz, SP_setXReg]) rfl rfl rfl
+        (by simp [xz, SP_setXReg]) rfl rfl rfl rfl
 
 theorem usedLabels_movkPart (r : XReg) (n j : Nat) :
     (movkPart r n j).flatMap Directive.usedLabels = [] := by
@@ -979,7 +979,7 @@ theorem movInto_spec (r : XReg) (n : Nat) [lm : WellFormedLayout (movInto r n)] 
     · exact agree_xregs (fun r' hr' => by
         simp only [xz, setRegOrZr_low_reg]
         exact getXReg_setXReg_ne _ _ (fun h => hr' (h ▸ List.mem_singleton_self _)))
-        (by simp [xz, SP_setXReg]) rfl rfl rfl
+        (by simp [xz, SP_setXReg]) rfl rfl rfl rfl
   refine seq' (l := l) (usedLabels_nil rfl)
     (usedLabels_nil (by simp only [List.flatMap_append, usedLabels_movkPart, List.append_nil]))
     (hz (lz := layoutLeft l)) (fun _ _ => trivial) ?_
@@ -1022,7 +1022,7 @@ theorem setup_spec (a : Addr) (t : XReg) (hb : a.base ≠ .reg t)
   have hag : ∀ (s : MachineData) (v : BitVec 64),
       ({ xregs := [t] } : Clobbers).Agree s { s with regs := s.regs.setXReg t v } :=
     fun s v => agree_xregs (fun r hr => getXReg_setXReg_ne _ _
-      (fun h => hr (h ▸ List.mem_singleton_self _))) (SP_setXReg ..) rfl rfl rfl
+      (fun h => hr (h ▸ List.mem_singleton_self _))) (SP_setXReg ..) rfl rfl rfl rfl
   by_cases h1 : 0 ≤ a.disp ∧ a.disp < 4096
   · refine FragmentSpec.of_eq machine (show setup a t = _ by unfold setup; rw [ite_eq_left_of_eq_true _ _ (eq_true h1)]) ?_
     intro l
@@ -1207,7 +1207,7 @@ theorem copyLoop_run (sz : Size) (ts td c d1 d2 : XReg) (lbl : Kraken.Label)
     have hag : ({ xregs := dataRegs sz d1 d2 ++ [ts, td, c] } : Clobbers).Agree s
         { s with regs := ((regs.setXReg td (B + BitVec.ofNat 64 sz.bytes)).setXReg c
           (BitVec.ofNat 64 j)), dmem := D } := by
-      refine agree_xregs (fun r hr => ?_) ?_ rfl rfl rfl
+      refine agree_xregs (fun r hr => ?_) ?_ rfl rfl rfl rfl
       · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
         simp only
         rw [getXReg_setXReg_ne _ _ hr.2.2.2, getXReg_setXReg_ne _ _ hr.2.2.1,
@@ -1307,7 +1307,7 @@ theorem setLoop_run (sz : Size) (td c : XReg) (f : XRegOrXzr) (lbl : Kraken.Labe
     have hag : ({ xregs := [td, c] } : Clobbers).Agree s
         { s with regs := ((s.regs.setXReg td (B + BitVec.ofNat 64 sz.bytes)).setXReg c
           (BitVec.ofNat 64 j)), dmem := D } := by
-      refine agree_xregs (fun r hr => ?_) ?_ rfl rfl rfl
+      refine agree_xregs (fun r hr => ?_) ?_ rfl rfl rfl rfl
       · simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
         simp only
         rw [getXReg_setXReg_ne _ _ hr.2, getXReg_setXReg_ne _ _ hr.1]
@@ -1790,7 +1790,7 @@ theorem fillCode_spec (f : Fill) (t : XReg) (b : UInt8) [l : WellFormedLayout (f
     have hag : ∀ (s : MachineData) (v : BitVec 64),
         ({ xregs := [t] } : Clobbers).Agree s { s with regs := s.regs.setXReg t v } :=
       fun s v => agree_xregs (fun r hr => getXReg_setXReg_ne _ _
-        (fun h => hr (h ▸ List.mem_singleton_self _))) (SP_setXReg ..) rfl rfl rfl
+        (fun h => hr (h ▸ List.mem_singleton_self _))) (SP_setXReg ..) rfl rfl rfl rfl
     by_cases ho : orrOk b' = true
     · refine FragmentSpec.of_eq machine (show fillCode (.imm b') t =
         [ins (.ORR_i (xs t) (xzr' .XZR) (.int64 (Int64.ofBitVec (rep8 b'))))] by

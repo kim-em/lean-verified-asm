@@ -23,8 +23,9 @@ the entry `sp` `E` (and 64 bytes above it) and the `va_list` destinations are fi
 bytes, so a run touching anything else fails. For every run, what `AArch64Asm.Frame.Spec`
 states:
 
-1. **the clobbers**: every register outside the fragment's clobbers, NZCV, `tpidr_el0` and the
-   pointer-authentication state are unchanged (`Clobbers.Agree`); for the epilogues, outside
+1. **the clobbers**: every register outside the fragment's clobbers, NZCV, the exclusive monitor
+   (random at entry: Open or marked), `tpidr_el0` and the pointer-authentication state are
+   unchanged (`Clobbers.Agree`); for the epilogues, outside
    both `leaveClobbers` and the fragment's own declaration;
 2. **no write outside the region**: every store's span (Kraken's `require_write_access`
    effects, collected while stepping) lies inside the fragment's region (the prologue: the
@@ -128,6 +129,14 @@ def rand : G UInt64 := modifyGet fun (x : UInt64) =>
 def below (n : Nat) : G Nat := return (← rand).toNat % n
 
 def coin : G Bool := return (← below 2) == 0
+
+/-- A random exclusive monitor: Open, or marked by a load-exclusive of a random address, size,
+number of registers and TagChecked property (half each). The fragments leave it alone, which the
+clobber check reports otherwise (a `clrex` opens a marked one: the negative tests). -/
+def randMonitor : G Monitor := do
+  if ← coin then return .openAccess
+  let bytes := [1, 2, 4, 8, 16][← below 5]!
+  return .exclusiveAccess { addr := (← rand).toBitVec, bytes, pair := ← coin, tagChecked := ← coin }
 
 def pick {α : Type} [Inhabited α] (l : List α) : G α := return l[← below l.length]!
 
@@ -236,6 +245,7 @@ def regProblems (cl : Clobbers) (s s' : MachineData) : List String :=
     else some s!"{reprStr r} changed but is not clobbered") ++
   need (cl.sp || sp s == sp s') "sp changed but is not clobbered" ++
   need (cl.nzcv || s.status == s'.status) "NZCV changed but is not clobbered" ++
+  need (cl.excl || s.excl == s'.excl) "the exclusive monitor changed but is not clobbered" ++
   need (s.tpidrEL0 == s'.tpidrEL0) "tpidr_el0 changed" ++
   need (s.pauth == s'.pauth) "the pointer-authentication state changed"
 
@@ -363,7 +373,8 @@ def entry (pauth : Option Bool := none) : G (Ctx × MachineData × List Window) 
     if pa then pure (some { keyA := ← key, keyB := ← key, fieldMask := pacField.toBitVec })
     else pure none
   let s : MachineData :=
-    { regs, status := ← randFlags, tpidrEL0 := ← rand, pauth := pauthState, dmem := d }
+    { regs, status := ← randFlags, tpidrEL0 := ← rand, pauth := pauthState, excl := ← randMonitor,
+      dmem := d }
   return ({ E, ra, entry := s }, s, [(lo, 1024 + 64)])
 
 /-- The general-purpose save area's expected registers and their slots: `x_NGRN`, …, `x7` in
@@ -819,7 +830,7 @@ def resultState : G MachineData := do
   regs := { regs with SP := ((← rand) &&& 0x0000_7fff_ffff_fff0) + 0x10000 }
   let m ← fill {} (regs.SP - 128) 256
   let m ← fill m (regs.getXReg .X0 - 64) 128
-  return { regs, status := ← randFlags, tpidrEL0 := ← rand, dmem := m }
+  return { regs, status := ← randFlags, tpidrEL0 := ← rand, excl := ← randMonitor, dmem := m }
 
 def resultRuns (n : Nat) : G (List String) := do
   let mut out : List String := []
@@ -929,7 +940,8 @@ def stateWith (regs : Reg64s) (m : DataMem) : G MachineData := do
   let pauthState : Option PAuth ←
     if pa then pure (some { keyA := ← key, keyB := ← key, fieldMask := pacField.toBitVec })
     else pure none
-  return { regs, status := ← randFlags, tpidrEL0 := ← rand, pauth := pauthState, dmem := m }
+  let excl ← randMonitor
+  return { regs, status := ← randFlags, tpidrEL0 := ← rand, pauth := pauthState, excl, dmem := m }
 
 def bytesAt (m : DataMem) (a : UInt64) (n : Nat) : List (Option UInt8) :=
   (List.range n).map fun i => m.get? (a + i.toUInt64).toBitVec
@@ -980,6 +992,8 @@ def blockRegProblems (cl : Clobbers) (s s' : MachineData) : List Problem :=
   (need (sp s == sp s') "sp changed").map ("sp", ·) ++
   (need (!cl.nzcv) "NZCV declared clobbered").map ("nzcv-decl", ·) ++
   (need (s.status == s'.status) "NZCV changed").map ("nzcv", ·) ++
+  (need (!cl.excl) "the exclusive monitor declared clobbered").map ("excl-decl", ·) ++
+  (need (s.excl == s'.excl) "the exclusive monitor changed").map ("excl", ·) ++
   (need (s.tpidrEL0 == s'.tpidrEL0) "tpidr_el0 changed" ++
     need (s.pauth == s'.pauth) "the pointer-authentication state changed").map ("state", ·)
 
@@ -1096,6 +1110,9 @@ def undeclared (cl : Clobbers) (r : XReg) : Clobbers := { cl with xregs := cl.xr
 /-- `cmp x0, #1`: NZCV changes. -/
 def cmpX0 : Directive := Emit.ins (.SUBS_e (.low .XZR .W64) (Frame.xs .X0) (Frame.imm12 1))
 
+/-- `clrex`: a marked exclusive monitor opens. -/
+def clrex : Directive := Emit.ins .CLREX
+
 /-- `add sp, sp, #16`: `sp` moves, staying aligned. -/
 def bumpSp : Directive := Frame.addImm (.low .SP .W64) (.low .SP .W64) 16
 
@@ -1134,6 +1151,11 @@ def negatives : List Negative := [
   setNeg "NZCV changed and declared clobbered" ["nzcv", "nzcv-decl"] fun a f =>
     if a.n = 0 then none
     else some { f with prog := f.prog ++ [cmpX0], clobbers := { f.clobbers with nzcv := true } },
+  setNeg "exclusive monitor opened" ["excl"] fun a f =>
+    if a.n = 0 then none else some { f with prog := f.prog ++ [clrex] },
+  copyNeg "exclusive monitor opened and declared clobbered" ["excl", "excl-decl"] fun a f =>
+    if a.n = 0 then none
+    else some { f with prog := f.prog ++ [clrex], clobbers := { f.clobbers with excl := true } },
   copyNeg "sp moved (aligned) and declared clobbered" ["sp", "sp-decl"] fun a f =>
     if a.n = 0 then none
     else some { f with prog := f.prog ++ [bumpSp], clobbers := { f.clobbers with sp := true } },

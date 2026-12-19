@@ -405,7 +405,7 @@ theorem reloadsProg_run {depth : Nat} {E : BitVec 64} {v : XReg → UInt64} :
       ARun R p post ⟨s', p.toExecutable.addrOf (k + (reloadsProg depth l).prog.length)⟩) →
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩
   | _, k, s, _, [], _, _, _, _, _, _, h => by
-    have := h s ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+    have := h s ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
     rw [reloadsProg_nil, List.length_nil, Nat.add_zero] at this
     exact this
   | c, k, s, Rest, [x], hr, hcd, hc, ha, hsp, hm, h => by
@@ -426,7 +426,7 @@ theorem reloadsProg_run {depth : Nat} {E : BitVec 64} {v : XReg → UInt64} :
     refine reloadsProg_run (c := c - 8 - 8) (Rest := Cell (v x.1) (below E x.2.1) ⋆
       Cell (v y.1) (below E y.2.1) ⋆ Rest) hr (by omega) hc.left ha hsp (by ecancel)
       fun s' hs' => ?_
-    have hsp' : s'.regs.SP.toBitVec = below E depth := hs'.2.2.2.2.1.trans hsp
+    have hsp' : s'.regs.SP.toBitVec = below E depth := hs'.2.2.2.2.2.1.trans hsp
     have ha1 := spOff_addr hsp' (show x.2.1 ≤ depth by omega)
     have ha2 : below E x.2.1 + 8 = below E y.2.1 := by
       rw [hy, hx]; exact below_add_eight E h8
@@ -437,10 +437,11 @@ theorem reloadsProg_run {depth : Nat} {E : BitVec 64} {v : XReg → UInt64} :
       (by rw [ha1, ha2]; exact hm') ?_
     have := h { s' with regs := ((immWb s'.regs .SP (Int64.ofInt ((depth - x.2.1 : Nat) : Int))
       none).setXReg x.1 (v x.1).toBitVec).setXReg y.1 (v y.1).toBitVec }
-      ⟨hs'.1, hs'.2.1, hs'.2.2.1, hs'.2.2.2.1, by simpa using hs'.2.2.2.2.1, fun r => ?_⟩
+      ⟨hs'.1, hs'.2.1, hs'.2.2.1, hs'.2.2.2.1, hs'.2.2.2.2.1, by simpa using hs'.2.2.2.2.2.1,
+        fun r => ?_⟩
     · rw [List.length_append, List.length_singleton, ← Nat.add_assoc] at this
       exact this
-    · have := hs'.2.2.2.2.2 r
+    · have := hs'.2.2.2.2.2.2 r
       simp only [immWb] at this ⊢
       simp only [getXReg_setXReg, UInt64.ofBitVec_toBitVec, this, reloaded]
       by_cases h1 : r = y.1 <;> by_cases h2 : r = x.1 <;> simp_all
