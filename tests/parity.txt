@@ -329,10 +329,10 @@ type (M : VerifiedAsm.Machine) [VerifiedAsm.GuardedMachine M] (A : M.Data → Pr
 == Clobbers
 x86_64   X86Asm.Verified
 aarch64  AArch64Asm.Clobbers
-differs: what each architecture's code may change: x86-64's registers, vector registers, flags and DF; AArch64's `x` registers, `sp` and NZCV
+differs: what each architecture's code may change: x86-64's registers, vector registers, flags and DF; AArch64's `x` registers, `sp`, NZCV and the exclusive monitor
 type : Type
 ctor@x86_64 mk (gprs : List Kraken.Reg64) (vecs : List Kraken.RegMm) (flags df : Bool) : Clobbers
-ctor@aarch64 mk (xregs : List Kraken.XReg) (sp nzcv : Bool) : Clobbers
+ctor@aarch64 mk (xregs : List Kraken.XReg) (sp nzcv excl : Bool) : Clobbers
 
 == machine
 x86_64   X86Asm.Verified

@@ -354,8 +354,10 @@ arithmetic, and takes `sym + k` wherever a fixup is possible; it never cancels a
 words have their own shapes (see "The `Arch` instance").
 
 Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
-which GNU `as` reads as written. No addend may be `Int64.minValue`. Names Kraken's printer would
-have to quote are refused in instructions (`quotedNameInInstr`; see [`ASM.md`](ASM.md), "Names").
+which GNU `as` reads as written. No addend may be `Int64.minValue`. Names that are not
+identifiers are refused in instructions (`quotedNameInInstr`; see [`ASM.md`](ASM.md), "Names").
+Since the pin of step 20.4, Kraken's printer quotes such a name (`Print.symbol`), which GNU `as`
+reads, and prints one holding a newline or NUL in a form GNU `as` rejects; the refusal stays.
 
 ### Features
 
@@ -1836,7 +1838,8 @@ Notes on the table:
   TLS `:lo12:` with `lsl #12` (it keeps the shift), `:tprel_hi12:` without it (it adds it), a
   GOT-indirect or descriptor `:lo12:` in another load or store than a 64-bit `ldr` (with the
   64-bit relocation), those modifiers with an addend, and a TP-relative `:lo12:` in a load
-  (`TLSLE_LDST*_TPREL_LO12_NC`, not among the kinds).
+  (`TLSLE_LDST*_TPREL_LO12_NC`, not among the kinds). Kraken's printer writes a TP-relative
+  operator outside `add`'s two forms as `:lo12:`/`:hi12:` of `s@tprel`, which GNU `as` rejects.
 * A fragment with a GOT or TLS kind is resolved with `Fragment.resolveWith (withLink L G T I D)
   pc`: the symbols at `L`, their GOT slots at `G`, their thread-pointer offsets at `T`, those
   offsets' GOT slots at `I` and their descriptors at `D` (`withGot L G` is the map with no TLS

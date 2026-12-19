@@ -1178,15 +1178,28 @@ def gotMisuseAssembles (i : Instr) : Bool :=
     | some (_, { off := .imm { imm := .lo12 (.sym .got _), index := none }, .. }) => true
     | _ => false
 
+/-- Whether `i`'s immediate or offset is a TP-relative operator (`hi12`/`lo12` of `sym tprel`).
+Outside `:tprel_hi12:` with `lsl #12` and an unshifted `:tprel_lo12_nc:` in `add`, Kraken prints
+one as `:hi12:`/`:lo12:` of `s@tprel` (`Print.addSrc`), which `as` rejects. -/
+def tprelOperator (i : Instr) : Bool :=
+  let tp (e : ConstExpr) : Bool := match modifierAt e with
+    | some (_, .tprel, _, _) => true
+    | _ => false
+  (match addSubImm i with | some (x, _, _) => tp x.imm | none => false) ||
+    match singleAccess i with
+    | some (_, { off := .imm { imm := e, .. }, .. }) => tp e
+    | _ => false
+
 /-- The documented refusals GNU `as` must accept (2.46): the literal loads, the misplaced GOT
 modifiers it accepts (`gotMisuseAssembles`), and the misplaced TLS modifiers `modifierWhy`
-names, so that a broken fixture or printing (`:gto:`) is not taken for an expected rejection.
-(`as` rejects the other misplaced GOT modifiers, in `add`, with writeback, in pairs, with an
-addend, and the TLS ones `modifierWhy.tlsOther` names: those may go either way.) -/
+names but the TP-relative ones (`tprelOperator`), so that a broken fixture or printing (`:gto:`)
+is not taken for an expected rejection. (`as` rejects the other misplaced GOT modifiers, in
+`add`, with writeback, in pairs, with an addend, and the TLS ones `modifierWhy.tlsOther` names:
+those may go either way.) -/
 def mustAssemble (i : Instr) (why : String) : Bool :=
   why == "a literal load (decision D6)" || (why == modifierWhy.gotWhy && gotMisuseAssembles i) ||
-    [modifierWhy.tlsShift, modifierWhy.tlsNoShift, modifierWhy.tlsAddend, modifierWhy.tlsNarrow,
-      modifierWhy.tlsLdst].contains why
+    ([modifierWhy.tlsShift, modifierWhy.tlsNoShift, modifierWhy.tlsAddend, modifierWhy.tlsNarrow,
+      modifierWhy.tlsLdst].contains why && !tprelOperator i)
 
 /-! ## Far symbols
 
