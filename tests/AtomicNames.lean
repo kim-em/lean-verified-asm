@@ -21,6 +21,8 @@ public name under its x86-64 name: `X86Asm.Atomic.Order` and its constructors, `
 * The theorems use the x86-64 names in terms, patterns and dot notation, and pin the values the
   blocks and libatomic calls rely on: the `__ATOMIC_*` constants, the orders C11 allows for each
   operation, and the compare-exchange order pairs (all 36 pairs, by their table).
+* `open_core` opens the core's namespaces, the way to use the names unqualified (the aliases
+  are names, not namespaces).
 * `plainStore` and `hasLockedForm` stay x86-64's (what an order or an operation means for the
   x86-64 code), over the core's types.
 -/
@@ -199,5 +201,16 @@ theorem plainStore_all : Order.all.filter plainStore = [.relaxed, .release] := r
 /-- x86-64's own: every operation but nand has a locked instruction. -/
 theorem hasLockedForm_all :
     RmwOp.all.filter hasLockedForm = [.add, .sub, .and, .or, .xor] := rfl
+
+section Open
+
+open VerifiedAsm.Atomic.Order
+open VerifiedAsm.Atomic.RmwOp (apply)
+
+/-- The namespaces to open are the core's: unqualified constructors and functions. -/
+theorem open_core : casOk seqCst acquire = true ∧ loadRank acqRel = 2 ∧
+    name relaxed = "relaxed" ∧ apply .xor (5#4) (3#4) = 6#4 := by decide
+
+end Open
 
 end AtomicNames

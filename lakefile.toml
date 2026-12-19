@@ -78,6 +78,11 @@ srcDir = "tests"
 name = "AtomicNames"
 srcDir = "tests"
 
+# The same through `import AArch64Asm` alone (`AArch64Asm.Atomic.Vocab`).
+[[lean_lib]]
+name = "A64AtomicNames"
+srcDir = "tests"
+
 [[lean_lib]]
 name = "Encoding"
 srcDir = "tests"

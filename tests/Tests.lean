@@ -30,6 +30,7 @@ import A64EncodeTests
 import A64DecodeTests
 import ParityShape
 import AtomicNames
+import A64AtomicNames
 
 /-!
 # Test driver (`lake test`)

@@ -67,7 +67,8 @@ open Block (Addr)
 /-! ## The vocabulary
 
 The memory orders and read-modify-write operations are the core's (`VerifiedAsm.Atomic`),
-re-exported here so that `X86Asm.Atomic.Order` and the rest name them. -/
+re-exported here so that `X86Asm.Atomic.Order` and the rest name them. The aliases cover the
+handwritten names; `open VerifiedAsm.Atomic.Order` (or `RmwOp`) opens the namespaces themselves. -/
 
 export VerifiedAsm.Atomic (Order Order.relaxed Order.consume Order.acquire Order.release
   Order.acqRel Order.seqCst Order.all Order.toNat Order.loadOk Order.storeOk Order.loadRank
