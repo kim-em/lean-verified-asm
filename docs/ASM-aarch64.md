@@ -1151,6 +1151,13 @@ unit may (an exported definition, which that unit's checker cannot see):
   the segment's tail. In probes of up to three TLS sections of every type, flags and kind of
   name, under `-shared` and `-no-pie`, every link with only these names has a well-formed
   `PT_TLS`, its sections disjoint and their contents first;
+* conversely, no section, TLS or not, is named `.tcommon` (`Interface.tcommonIssue`). Every
+  input-section pattern the scripts place in the TLS output sections must be TLS: `.tdata` and
+  `.tbss` are standard names, `.tdata.*` and `.tbss.*` get exactly their flags, and
+  `.gnu.linkonce.*` is reserved, which leaves the exact name `.tcommon`, folded into the output
+  `.tbss` (black box, 2.42 and 2.46: an ordinary object in a writable `NOBITS` `.tcommon` beside
+  a nonempty `.tbss` is outside every `PT_LOAD` under `-no-pie`, and a `PROGBITS` one turns the
+  output `.tbss` into `PROGBITS`);
 * each object lies within its section's contents (`tlsExtentIssue`): black box, 2.42 and 2.46,
   an 8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16` with no
   `PT_TLS`, so nothing is allocated. A zero-size object claims no storage, and may be at the

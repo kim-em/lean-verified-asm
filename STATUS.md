@@ -2887,8 +2887,9 @@ this library at `076f3f98` (the milestone-13 split):
     referenced or not (`Interface.tlsDefErrors`): every TLS section is named `.tdata`,
     `.tdata.*`, `.tbss` or `.tbss.*` (`Interface.tlsSectionName`, the names GNU ld's default
     scripts put in the TLS segment; with the core's family flags, it is allocated, not
-    mergeable, and `NOBITS` exactly when in `.tbss`), and every TLS object the program defines
-    is within its section's contents; a referenced or exported zero-size one needs its own
+    mergeable, and `NOBITS` exactly when in `.tbss`), no section, TLS or not, is named
+    `.tcommon` (`Interface.tcommonIssue`: the scripts fold it into `.tbss`), and every TLS
+    object the program defines is within its section's contents; a referenced or exported zero-size one needs its own
     section to have TLS bytes. A global or weak definition of a name GNU ld defines itself
     (`Interface.linkerNames`: `_TLS_MODULE_BASE_`, `_DYNAMIC`, and the symbols its default
     executable scripts assign unconditionally, such as `_end`, `_edata` and `__bss_start`) is

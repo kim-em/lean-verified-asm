@@ -1460,6 +1460,23 @@ def tlsNameIssue (n : String) : String :=
     by link order, so the link may fail, the PT_TLS be malformed or objects share storage; name \
     it .tdata.* (contents) or .tbss.* (NOBITS)"
 
+/-- Why a section named `.tcommon` is refused, whatever its flags (`tlsDefErrors`; Codex's round
+8). The converse of `tlsSectionName`: every input-section pattern the default scripts (2.42 and
+2.46, `-no-pie`, `-pie` and `-shared`, `ld --verbose`) place in the TLS output sections must be TLS.
+Those are `.tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }` and
+`.tbss : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) }`. `.tdata` and `.tbss` are standard
+names, whose flags are fixed; the core's family rule gives `.tdata.*` and `.tbss.*` exactly their
+flags, TLS among them (`familyFlagsOk`); and `.gnu.linkonce.*` is a reserved prefix
+(`Check.reservedPrefixes`). Only the exact name `.tcommon` remains: GNU `ld` folds it into the
+output `.tbss`, so an ordinary object there gets a TLS address. Black box, 2.42 and 2.46: a
+writable `NOBITS` `.tcommon` beside a nonempty `.tbss` puts its object outside every `PT_LOAD`
+under `-no-pie` (Codex's repro faults reading it under QEMU), and a `PROGBITS` one turns the
+output `.tbss` into `PROGBITS`. A TLS `.tcommon` is refused by this rule alone. -/
+def tcommonIssue : String :=
+  "a section named .tcommon: GNU ld's default scripts fold it into the TLS .tbss whatever its \
+    flags, so its objects get TLS addresses (an ordinary one may be outside every loaded \
+    segment); use another name (.bss.* for zero-initialised data, .tbss.* for TLS)"
+
 /-- The names GNU `ld` defines itself, each with how it treats a global or weak definition of the
 program (`linkerNameErrors`). `_TLS_MODULE_BASE_` and `_DYNAMIC` are `ld`'s own (black box, 2.45.1
 and 2.46: it replaces a weak definition, and a strong one is a multiple definition; `_DYNAMIC` in
@@ -1505,7 +1522,8 @@ unit may (an exported definition, which that unit's checker cannot see):
 * every TLS section (`SHF_TLS`) is named `.tdata`, `.tdata.*`, `.tbss` or `.tbss.*`
   (`tlsSectionName`, `tlsNameIssue`), at its first fragment, labels or none: with the core's
   family flags, it is then allocated, and in the segment's `NOBITS` tail exactly when it is
-  `NOBITS`;
+  `NOBITS`; conversely no section, TLS or not, is named `.tcommon` (`tcommonIssue`), the one
+  other name the scripts put in the TLS segment that the core does not already make TLS;
 * every TLS object this program defines (a `tlsObject` symbol with an `atLabel` definition), at
   its first label, is within its section's contents (`tlsExtentIssue`);
 * a zero-size TLS object that is referenced or not local needs its own section to have TLS
@@ -1520,11 +1538,13 @@ The names GNU `ld` defines itself, `_TLS_MODULE_BASE_` among them, are checked f
 (`linkerNameErrors`). -/
 def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let tlsSec := p.sections.zipIdx.filter (·.1.name.flags.tls)
-  let secErrs := (tlsSec.foldl (init := (({} : Std.HashSet String), ([] : List Error)))
+  let secErrs := (p.sections.zipIdx.foldl (init := (({} : Std.HashSet String), ([] : List Error)))
     fun (seen, es) (s, si) =>
       if seen.contains s.name.name then (seen, es) else
-      (seen.insert s.name.name, if tlsSectionName s.name.name then es else
-        es ++ [.program ⟨.section si, .arch (tlsNameIssue s.name.name)⟩])).2
+      (seen.insert s.name.name,
+        if s.name.name == ".tcommon" then es ++ [.program ⟨.section si, .arch tcommonIssue⟩]
+        else if !s.name.flags.tls || tlsSectionName s.name.name then es
+        else es ++ [.program ⟨.section si, .arch (tlsNameIssue s.name.name)⟩])).2
   let tls : Std.HashMap Kraken.Label Symbol := p.symbols.foldl (init := {}) fun S y =>
     if y.type == .tlsObject && (y.definition matches some (.atLabel _ _)) && !S.contains y.name
     then S.insert y.name y else S

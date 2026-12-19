@@ -888,6 +888,25 @@ def stubSec (n : String) : AArch64Asm.Section :=
   tlsErrs (tgt .pic) (tprog (desc "td") [tdTls n] [tobj "td"]) == [tlsNameErr 3 n] &&
   tlsErrs (tgt .nonPic) (tprog (le "td") [tdTls n] [tobj "td"]) == [tlsNameErr 3 n]
 #guard tlsVerdicts (tprog (le "td") [tdTls ".tdata.x"] [tobj "td"]) == [true, true, false]
+-- The converse (Codex's round 8): no section, TLS or not, is named `.tcommon`, which GNU ld's
+-- default scripts fold into the output `.tbss` (2.42 and 2.46, all three modes). Codex's repro:
+-- an ordinary 8-byte object in a writable `NOBITS` `.tcommon` beside a nonempty `.tbss`, which
+-- GNU ld 2.46 puts outside every `PT_LOAD` under `-no-pie` (reading it faulted under QEMU).
+-- Refused at the section, under every code model, with the exact message; a `PROGBITS` or TLS
+-- `.tcommon` (unlabeled) too, by this rule alone. As `.bss.tc`, accepted.
+def tcErr (k : Nat) : String := s!"sections[{k}]: a section named .tcommon: GNU ld's default scripts fold it into the TLS .tbss whatever its flags, so its objects get TLS addresses (an ordinary one may be outside every loaded segment); use another name (.bss.* for zero-initialised data, .tbss.* for TLS)"
+def tbss8 : AArch64Asm.Section := { name := .tbss, items := [.zero 8] }
+def tcSec (n : String) (f : SectionFlags) : AArch64Asm.Section :=
+  { name := .custom n f, items := [Item.label "tco", .zero 8] }
+def tcSym : Symbol := { name := "tco", type := .object, definition := some (.atLabel (.bytes 8)) }
+#guard tlsVerdicts (prog [] [tbss8, tcSec ".tcommon" { write := true, nobits := true }] [tcSym]) ==
+    [false, false, false] &&
+  errText (prog [] [tbss8, tcSec ".tcommon" { write := true, nobits := true }] [tcSym]) (tgt .nonPic) ==
+    [tcErr 3]
+#guard [({ write := true } : SectionFlags), { write := true, tls := true, nobits := true }].all fun f =>
+  errText (prog [] [tbss8, { name := .custom ".tcommon" f, items := [.zero 8] }]) (tgt .pie) == [tcErr 3]
+#guard verdicts (prog [] [tbss8, tcSec ".bss.tc" { write := true, nobits := true }] [tcSym]) ==
+  [true, true, true]
 -- `_TLS_MODULE_BASE_` is GNU ld's (Codex's round 3): it replaces a weak definition with its own,
 -- at the TLS segment's start, and a strong one is a multiple definition (black box, 2.45.1 and
 -- 2.46). A global or weak definition is refused at the symbol; a local one is accepted.
