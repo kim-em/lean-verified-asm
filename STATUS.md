@@ -2908,6 +2908,19 @@ this library at `076f3f98` (the milestone-13 split):
     into account. No fragment of this repository declares `excl`, so every contract keeps the
     monitor unchanged: the frame's `Moved`, `RegsOut`, `EnterOut` and `LeaveOut` carry
     `s'.excl = s.excl`, and `Block.agree_xregs` takes the premise `s'.excl = s.excl`.
+    `Frame.concat` accumulates `excl` (and every flag) with `∪`: `concat_clobbers` says
+    `(concat l).clobbers = l.foldr (fun f c => f.clobbers ∪ c) {}`. The TLS descriptor
+    resolver's `tlsDescClobbers` declares `excl`, since a callee may clear the monitor.
+  - `Link.Keeps rs s s'` is `({ xregs := rs, nzcv := true } : Clobbers).Agree s s' ∧ memory s' =
+    memory s`, so a veneer's arrival keeps the monitor too; read it with `Keeps.xreg`, `Keeps.sp`
+    and `Keeps.dmem`, not by position.
+  - Memory is two maps, the known bytes `dmem` and the UNKNOWN ones `unknownMem`. `memory s =
+    (s.dmem, s.unknownMem)` (`AArch64Asm.Clobbers`) is the memory view, and every "memory
+    unchanged" statement says `memory s' = memory s`: `Result`, `RegsOut`, `Moved`, `LeaveOut`,
+    `LeavePreservesMem`, `LeaveContract`, `FunctionContract`'s preservation premise, the Block
+    and `Jump.table` specs, and `Feasibility.Frame.SameResults`. `dmem_of_memory` gives the
+    known bytes. `TlsDescEntry` and `TlsDescRet` have `MemApart` (no byte both known and
+    UNKNOWN), and `TlsDescRet` keeps the UNKNOWN bytes outside `Lp`.
   - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
     `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
 

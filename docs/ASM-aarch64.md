@@ -1232,7 +1232,9 @@ allocate the accessed module's block in the thread and drop the blocks of unload
 (`ThreadTls.Extends` on the model's modules, `LinkCore.Loaded`: no block of the model's modules
 moves, changes instance or disappears). It preserves the descriptor, the stack beyond the
 allowance and the caller's frame, and may change the loader's memory in any way within `Lp`
-(`LoaderMem Lp`). **It promises the address, not the memory there**: a continuation that
+(`LoaderMem Lp`): memory, known or UNKNOWN, changes only within `Lp`, and no byte is both
+(`MemApart`). Like every callee, it may change the flags and clear the exclusive monitor
+(`tlsDescClobbers`). **It promises the address, not the memory there**: a continuation that
 dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
 It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
 
@@ -1518,9 +1520,9 @@ definition, its PLT entry or a veneer. `Veneer E T a P` (`AArch64Asm.Link.Loweri
 lowering side, PLAN.md's "explicit assumption" about the linker's veneer and PLT routing (*Link
 model*). It says that in the executable `E`, from every state whose memory satisfies `P`, control
 at `T` reaches `a`. In `call_correct`, `a` is the address `sym` binds to. On arrival, only
-`x16`, `x17` and the flags may differ from the start (`Keeps [.X16, .X17]`: every other
-general-purpose register, `sp`, `tpidr_el0`, the pointer-authentication state and memory are as
-they were), as AAPCS64 lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags.
+`x16`, `x17` and the flags may differ from the start (`Keeps [.X16, .X17]`, stated with
+`Clobbers.Agree`: every other general-purpose register, `sp`, the exclusive monitor, `tpidr_el0`,
+the pointer-authentication state and memory, its known and UNKNOWN bytes, are as they were), as AAPCS64 lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags.
 It is a postcondition at the first visit to `a`, not a restriction on each step: a stub may
 change other state on the way and restore it before it arrives.
 
