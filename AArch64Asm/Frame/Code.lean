@@ -254,6 +254,52 @@ def concat (l : List Fragment) : Fragment := Id.run do
   return { prog := prog.toList, cfi := cfi.toList,
            clobbers := { xregs := xregs.toList, sp, nzcv } }
 
+theorem foldl_push_toList {α : Type} (b : Array α) (xs : List α) :
+    (xs.foldl Array.push b).toList = b.toList ++ xs := by
+  induction xs generalizing b with
+  | nil => simp
+  | cons x xs ih => simp
+
+theorem concat_aux (l : List Fragment) (a : Array Directive)
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (c : Array XReg) (d e : Bool) :
+    let r := List.foldl
+      (fun b a =>
+        (List.foldl Array.push b.fst a.prog,
+          List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
+          List.foldl Array.push b.snd.snd.fst a.clobbers.xregs, b.snd.snd.snd.fst || a.clobbers.sp,
+          b.snd.snd.snd.snd || a.clobbers.nzcv))
+      (a, b, c, d, e) l
+    r.1.toList = a.toList ++ l.flatMap (·.prog) ∧
+      r.2.2.1.toList = c.toList ++ l.flatMap (·.clobbers.xregs) ∧
+      r.2.2.2.1 = (d || l.any (·.clobbers.sp)) ∧ r.2.2.2.2 = (e || l.any (·.clobbers.nzcv)) := by
+  induction l generalizing a b c d e with
+  | nil => simp
+  | cons f l ih =>
+    simp only [List.foldl_cons]
+    obtain ⟨h1, h2, h3, h4⟩ :=
+      ih (List.foldl Array.push a f.prog) _ (List.foldl Array.push c f.clobbers.xregs) _ _
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · rw [h1, foldl_push_toList]; simp
+    · rw [h2, foldl_push_toList]; simp
+    · rw [h3]; simp [Bool.or_assoc]
+    · rw [h4]; simp [Bool.or_assoc]
+
+/-- **`concat` is `++`** on the code. -/
+theorem concat_prog (l : List Fragment) : (concat l).prog = l.flatMap (·.prog) := by
+  unfold concat
+  simp only [Id.run, List.forIn_pure_yield_eq_foldl]
+  exact (concat_aux l #[] #[] #[] false false).1
+
+/-- `concat`'s clobbers are the union of its parts'. -/
+theorem concat_clobbers (l : List Fragment) :
+    (concat l).clobbers.xregs = l.flatMap (·.clobbers.xregs) ∧
+      (concat l).clobbers.sp = l.any (·.clobbers.sp) ∧
+      (concat l).clobbers.nzcv = l.any (·.clobbers.nzcv) := by
+  unfold concat
+  simp only [Id.run, List.forIn_pure_yield_eq_foldl]
+  obtain ⟨-, h2, h3, h4⟩ := concat_aux l #[] #[] #[] false false
+  exact ⟨h2, h3, h4⟩
+
 /-- The CFI for a change of the CFA rule from `a` to `b`: `.cfi_def_cfa` when the register
 changes, `.cfi_def_cfa_offset` when only the offset does, nothing otherwise. -/
 def cfaChange (a b : Cfa) : List CfiDirective :=

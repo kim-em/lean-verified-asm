@@ -3021,22 +3021,24 @@ body area is just owned (`frameInv_eq`).
   on), and requires every guarded aligned run to reach an epilogue (the final one or an
   `earlyReturn`'s) in `FrameInv … R'`, the rest of memory now `R'`, with `Q`, at this
   activation's `sp`, with `BodyInv` at every state of the run.
-  `BodyInv` constrains only the states of this activation: those whose `pc` is in the body and
-  whose `sp` is this activation's `B`. There the unwind cells hold (`UnwindCells`: the record
-  and the save slots); without a record, `x30 = ra` and `x29` is the caller's; with a frame
-  pointer, `x29` is the CFA's base; a `br` lands on a label that the `dispatch` part holding it
+  `BodyInv` constrains only the states of this activation: those whose `pc` is the function's
+  body-row code (`bodyCode`: the instructions whose unwind row, read from the CFI the function
+  emits, is the body's; a frameless function's entry included) and whose `sp` is this
+  activation's `B`. There the frame's unwind state is intact, as the body row reads it (`UnwindOk`: the unwind cells,
+  `UnwindCells`, the record and the save slots; without a record, `x30 = ra` and `x29` is the
+  caller's; with a frame pointer, `x29` is the CFA's base); a `br` lands on a label that the `dispatch` part holding it
   declares (`dispatchBrs`: each `br` matched by its own address); and a call enters a valid callee (`EntersValidCallee`): its
   step reaches a `ValidEntry` (a procedure entry, or a veneer or PLT entry to one; the parameter
   excludes the function's own code past its entry) that is not the continuation, from which
-  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry and the caller's
-  unwind cells kept throughout.
+  every guarded aligned run returns, aligned, with `x19`–`x29` as at the entry (`ReturnsFrom`), the caller's
+  unwind cells kept throughout, and none of the function's own states entered at `sp = B`
+  before the return (`StaysOut`, with `Own` the function's `OwnState` for that call: a state at
+  its code, but at a CIE-row address one that unwinds there to the call site, `NestedAt`).
   Proved (milestone 19): `function_correct`, for every frame and parts, in
   `AArch64Asm.Frame.Proof.Function`; `AArch64Asm.Frame.Proof.CallExample` applies it to a
-  function whose body is a `bl`, with the body premise discharged from `callRule_correct`'s
-  conclusion and a proof about its particular helper (`bodyInv_of_cells`). `CallRule`'s
-  summary alone does not meet the body premise for a body that makes calls; its prover must
-  use the particular callees ("Frame and call proofs", "What
-  `FunctionContract` cannot yet compose");
+  function with a frame pointer whose body is a `bl`, with the body premise discharged from
+  `callRule_correct`'s conclusion by the generic `bodyInv_of_staysOut` ("Composing calls into
+  `FunctionContract`");
 * `CallRule cfg`: a call that `CodeModel.call` emits, as linked in its unit, from call-site
   states `Pre` in `FrameInvS` with the outgoing arguments at the bottom of the body area, in a
   frame with a record. A return
@@ -3058,9 +3060,17 @@ body area is just owned (`frameInv_eq`).
   `M.got sym = some slot` as well as the filled slot. The
   direct path goes through `AlignedVeneerAvoiding`, an aligned form of the link model's
   `Veneer` (a PLT entry or a linker veneer must keep `sp` aligned, and reach the callee without
-  stepping from a return, a `Stop` state or one where the caller's unwind cells fail), and the GOT path needs the
-  slot filled in the frame's rest. The caller's unwind cells hold throughout the call. These
-  summarise the premises; the full list is the statement's.
+  stepping from a return, a `Stop` state, one where the caller's unwind cells fail, or one of
+  the caller's own states `Own` at `sp = B`), and the GOT path needs the
+  slot filled in the frame's rest. The caller's unwind cells hold throughout the call. The
+  caller names its own states, `Own`, a set of machine states (for a function's call from `s`
+  to `ret`, `OwnState … s ret`: at its code `fnCode`, but at a CIE-row address one unwinding
+  there to the call site), and the callee's contract says it is in none of
+  them at `sp = B` until it returns (`StaysOut`). In return, every own state of the call's first
+  phase with `sp = B` is the return or one of the call sequence's own states (`CallStaysOut`;
+  `CallSeqState`: the call site's state but for `x16`, at the call's own addresses), and every
+  state of the callee's phase stays out (`StaysOut`). With `Own := fun _ => False` this is the rule as milestone 17 stated it
+  (`CallRule.cells`). These summarise the premises; the full list is the statement's.
   Proved (milestone 19): `callRule_correct`, for every frame with a record, in
   `AArch64Asm.Frame.Proof.Call`. That is every frame that may call: a frame without a record is
   a leaf, where `Frame.function` refuses calls;
@@ -3290,10 +3300,10 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.Mem` | the frame's memory: the save areas as one block (`gpArea_eq`, `saveArea_eq`), the reservation split exactly into the frame, the body area and the callees' reservation (`reserve_split`) and merged back (`reserve_merge`), the body area at a call (`Geometry.bodyArea_split`), and the stores and reloads by induction (`storesProg_run`, `reloadsProg_run`) |
 | `AArch64Asm.Frame.Proof.Enter` | `enter_correct`, `leave_correct` and `leave_preservesMem`, for every `CheckedFrameConfig`; `Frame.enterVerified` and `Frame.leaveVerified`, the prologue and the epilogue as `Verified alignedMachine FrameGhost` fragments |
 | `AArch64Asm.Frame.Proof.Varargs` | `start_correct` (every named-parameter state and operand set) and `frameStart_correct` (every configuration and `VaStart` of it) |
-| `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (an invariant of memory kept at every state of the call, a boundary `Halt` never stepped from) and `call_correct_aligned` |
-| `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return) |
+| `AArch64Asm.Link.Aligned` | the call sequences as aligned guarded runs (`blRel_runs_aligned`, `pageAddr_runs_aligned`, `gotAddr_runs_aligned`, `gotCall_runs_aligned`), `callSeq_always` (a state invariant kept at every state of the call, given at the call sequence's own states and its ends, a boundary `Halt` never stepped from) and `call_correct_aligned` |
+| `AArch64Asm.Frame.Proof.Call` | `callRule_correct : ∀ cfg, cfg.record = true → CallRule cfg`, from `callSeq_always`, `FrameInvS.callArgs` (the callee's `AAPCS64.CallArgs`, with the outgoing arguments at its entry `sp`) and `FrameInvS.of_retArgs` (back in `FrameInvS` at the return); `bodyInv_of_staysOut` (`BodyInv` at every state of a call, for any body), `ownState_of_bodyCode` and `CallRule.cells` (`Own := fun _ => False`) |
 | `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
-| `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and a proof about the helper (`bodyInv_of_cells`) |
+| `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 
 **How.** The frame code is stepped by `AArch64Asm.Step`'s lemmas, lifted to `alignedStep`
 (`alignedStep_at`): every lemma is in continuation style at an index, so one lemma serves a
@@ -3320,34 +3330,80 @@ of the activation to land on one of them. It is the semantic counterpart of the 
 part's syntactic rule, and vacuous for a body without `br`. For a jump table,
 `Jump.toBr_runs` and `Jump.br_lands`, under the premises in their statements, give the target
 at a `br` reached through the dispatch's prefix; the body's proof must rule out other ways of
-reaching the `br`, or give the target there separately. The other contracts are proved as stated. Since their proofs
+reaching the `br`, or give the target there separately. `CallRule` changed after it was
+proved, by decision 29: the callee stays out of the caller's code `Own` at the caller's `sp`
+("Composing calls into `FunctionContract`"); `EntersValidCallee`, in `BodyInv`, gained the
+same clause. The other contracts are proved as stated. Since their proofs
 merged, changing any of them needs the human (PLAN.md, *Ground rules*).
 
-### What `FunctionContract` cannot yet compose
+### Composing calls into `FunctionContract`
 
-`function_correct` proves `FunctionContract` for every body, but the body premise is the
-body's prover's to meet, and `callRule_correct` does not by itself meet it for a body that
-makes calls. The body premise asks `BodyInv` at every state of the flat run whose `pc` is a body
-address and whose `sp` is the activation's `B`, callee and veneer states included. `CallRule`'s
-conclusion, like the callee's contract it takes (`CalleeContract`), keeps only `UnwindCells` at
-the states of the call. `ValidEntry` keeps only a callee's *entry* out of the body: nothing in
-`CalleeContract` stops a callee or a veneer from later running at a caller's body address with
-`sp = B`. At such a state the rest of `BodyInv` does not follow: `x29 = E − f` with a frame
-pointer, a valid callee at a call, and a declared target at a dispatch `br`, the last two even
-without a frame pointer. A callee that branches back into the caller's own `bl` with `x29`
-changed meets `CalleeContract` and makes the body premise false, so no proof from `CallRule`'s
-summary alone can meet the premise.
+The body premise asks `BodyInv` at every state of the flat run whose `pc` is a body address and
+whose `sp` is the activation's `B`, callee and veneer states included. A callee or veneer that
+ran the caller's body at `sp = B` would be taken for the caller's own activation: say it
+branched back into the caller's `bl` with `x29` changed; an unwinder there applies the
+caller's `x29`-based CFI and gets the CFA wrong, and `BodyInv`'s frame-pointer, call and
+dispatch clauses fail. Milestone 17's `CallRule` allowed such a callee (it kept only the unwind
+cells), so its summary could not give the body premise in general.
 
-So a body that makes calls meets the premise only with a proof about its particular callees:
-that the overlapping states are unreachable, or that the rest of `BodyInv` holds at them
-(`AArch64Asm/Frame/Proof/CallExample.lean`'s module doc describes both routes).
-`CallExample.ex_correct` shows one way. Its frame has no frame pointer, and its body is a
-single `bl` to a helper that returns from any state; `bodyInv_of_cells` proves the rest of
-`BodyInv` from the unwind cells at every state by stepping the concrete `bl`, showing the
-helper is a valid entry, and using `helper_run` for the helper's return. A body with a frame
-pointer, a second call, a jump table or a callee with a precondition needs such a proof of its
-own. What is missing is a generic route. A stronger `CallRule` would give one; a decision on
-strengthening `CallRule` is open.
+Decision 29 closes this in `CallRule` itself. The caller names its own states, `Own`, and the
+callee's contract (`CalleeContract`) says that before its first return it is in none of them at
+`sp = B` (`StaysOut`); the direct path's veneer avoids those states too. For a function, what
+counts as its own is read from the unwind rows its emitted CFI gives each instruction (`fnFrag`,
+the function as `Frame.function` emits it; `rowAt`, the row before each directive, computed for
+the whole function in one pass by `fnRows`, which `rowsScan_getElem` proves equal):
+
+* **body-row code** (`bodyCode`): the instructions whose row is the body's (`bodyRow`). `BodyInv`
+  applies there, asking what that row reads (`UnwindOk`: the unwind cells, `x29 = E − fpToCfa`
+  with a frame pointer, `x30 = ra` and the caller's `x29` without a record). A frameless
+  function's entry is its body's first instruction, so a dispatch `br` there keeps its target
+  obligation. A callee is never exempt there: a state of the call at body-row code with `sp = B`
+  is the call sequence's own or the return.
+* **CIE-row code** (`cieCode`): the instructions whose row is the CIE's (CFA = `sp`, the return
+  address the live `x30`, every register its own value) and not the body's. In a frame with a
+  record these are exactly the entry and each epilogue's `ret`, the instructions where `sp` is at
+  the entry value (`tests/A64FrameTests.lean`, `rowClasses` and `spAtE`, for every shape). A
+  state of the call from `s` to `ret` there is exempt only if unwinding it with that row gives
+  the call site's frame (`NestedAt`: `x30 = ret` and `x19`–`x29` as at `s`). A recursive
+  activation is such a state at its entry and, after its epilogue reloaded `x30`, `x29` and the
+  saved registers, at its `ret`. One with `x30` or `x29` clobbered is not.
+* **every other instruction** (after the record's push, between an epilogue's reloads): never
+  exempt.
+
+`OwnState (fnCode …) (cieCode …) s ret` is that set, for each call. `ValidEntry` already keeps a
+call's entry out of the function's code past its entry. `CallRule` concludes that every own
+state of the call with `sp = B` is the return or one of the call sequence's own states
+(`CallStaysOut`, `CallSeqState`: on the GOT path with `x16` exactly the slot's page at the `ldr`
+and `a` at the `cbz` and `blr`). `bodyInv_of_staysOut` (`AArch64Asm.Frame.Proof.Call`) then
+gives `BodyInv` at every state of each phase of a call, for any body: every state at body-row
+code is own (`ownState_of_bodyCode`), so it is the return or a call-sequence state, and the
+prover supplies `BodyInv` at the call sequence's own states and for the rest of the body's run
+from the return. At the own states, `CallSeqState.keeps` gives the registers, flags and memory
+of the call site (so `UnwindOk`), not the clauses that depend on the instruction there: on the
+direct path the `bl`'s `EntersValidCallee`; on the GOT path, where `CallAt` is vacuous at the
+`adrp`, `ldr` and `cbz`, the `blr`'s (`P + 12`, with `x16 = a`). There the prover owes two
+separate facts. The first is `ValidEntry a`, `FunctionContract`'s own premise, of which the
+callee's contract says nothing: the slot may hold a veneer's or a PLT entry's address rather
+than the procedure's, and `ValidEntry` must admit it. The second is `EntersValidCallee`'s run
+from `a`, which the callee's contract gives, since `CalleeContract` covers the run from `a`,
+whatever code is there, a veneer's included. `EntersValidCallee` asks the same of a body's
+calls, so the body's own obligation at a call has the shape `CallRule` produces.
+
+The rows' meaning is tested, not proved: `runChecked` (`tests/A64FrameTests.lean`) checks, at
+every directive of the prologue and the epilogues of every shape, that the row the CFI gives
+computes the CFA and finds every saved register where the symbolic run has it, and `rowClasses`
+that `rowAt` agrees with the test interpreter and `fnFrag` with `Frame.function`'s output. The
+contract reads the rows from the same CFI the function emits, so the two cannot drift apart.
+
+`CallExample.ex_correct` uses it in a frame with a frame pointer. It proves `BodyInv` at two
+states of the body itself: at the `bl`'s state (`bodyInv_site`, its `x29 = E − 16` from
+`FrameInv`), and at the call's return, the final epilogue's `ldp` (`bodyInv_exit`, from the
+returned `FrameInv`). The return is the end of `bodyInv_of_staysOut`'s run and the start of the
+rest of the body's, which is the prover's (`hk`): the call-site proof alone does not give it.
+`tests/A64CallAlignedTests.lean` runs a recursive function from `x0 = 2` in Kraken's executable
+semantics, so that recursive activations take both its epilogues, and decides `StaysOut` with
+`OwnState` itself along the trace, with `x30` clobbered at the entry or the early `ret`, and
+`x29` at the early `ret`, as negatives.
 
 ## Building blocks on AArch64
 
@@ -3708,12 +3764,6 @@ it. In outline:
 * the floating-point building blocks (milestone 18): the FP builtins, `Const.loadFloat` and the
   constant pool (the feasibility theorem's `ldr dN` waits on the SIMD and FP registers), FP
   select, and copies through `q` registers;
-* **a generic composition of calls into `FunctionContract`'s body premise** (not assigned):
-  the proved `CallRule` keeps only the unwind cells at the states of a call, and does not
-  constrain where a callee or veneer runs, so its summary alone does not give `BodyInv` for a
-  body with a frame pointer, a second call, a jump table or a callee with a precondition. Such
-  a body's prover can still meet the premise from its particular callees ("What
-  `FunctionContract` cannot yet compose"). A decision on strengthening `CallRule` is open;
 * **`Block.copy` and `Block.set` return a plain `Fragment`**, where x86-64's return the
   `Verified` fragment: `copy_eq_ok` and `set_eq_ok` tie the result to `copyVerified` and
   `setVerified`, but the types differ, a parity gap the table records (`tests/parity.txt`'s

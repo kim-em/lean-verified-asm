@@ -165,7 +165,7 @@ type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
 
 == Frame.CallRule
 aarch64  AArch64Asm.Frame.Spec
-only aarch64: stated in milestone 17, proved in milestone 19 for every frame with a record by `Frame.callRule_correct` (see `Frame.EnterContract`)
+only aarch64: stated in milestone 17, strengthened in milestone 19 by decision 29 (the callee is in none of the caller's own states `Own` at the caller's `sp`, for a function a state at its code, but at an instruction with the CIE's unwind row one unwinding there to the call site, and the conclusion says every own state of the call there is the call sequence's own or the return), proved in milestone 19 for every frame with a record by `Frame.callRule_correct` (see `Frame.EnterContract`)
 type (cfg : Frame.FrameConfig) : Prop
 
 == Frame.StartContract
