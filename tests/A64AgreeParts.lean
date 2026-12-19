@@ -76,10 +76,13 @@ def stateParts (cl : Clobbers) (s s' : MachineData) : List Part :=
 def parts (cl : Clobbers) (s s' : MachineData) : List Part :=
   regParts cl s s' ++ stateParts cl s s'
 
+/-- The part's problem, tagged, if it changed without being declared. -/
+def Part.problem? (p : Part) : Option (String × String) :=
+  if p.declared || p.same then none else some (p.tag, p.undeclared)
+
 /-- `Clobbers.Agree cl s s'`, checked: each part that changed without being declared, tagged. -/
 def problems (cl : Clobbers) (s s' : MachineData) : List (String × String) :=
-  (parts cl s s').filterMap fun p =>
-    if p.declared || p.same then none else some (p.tag, p.undeclared)
+  (parts cl s s').filterMap Part.problem?
 
 /-- Whether `Clobbers.Agree cl s s'` holds. -/
 def agrees (cl : Clobbers) (s s' : MachineData) : Bool := (problems cl s s').isEmpty

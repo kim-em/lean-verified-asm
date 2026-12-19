@@ -1001,9 +1001,10 @@ def guardBytes : Nat := 64
 
 /-- Property 1, each part tagged: the parts of `Clobbers.Agree` (`A64AgreeParts.parts`), the
 registers as `Agree` checks them, and every other part compared unconditionally, with the
-fragment declaring none of them clobbered (the block never writes them). -/
+fragment declaring none of them clobbered (the block never writes them). Each change is reported
+once (Codex's round 4). -/
 def blockRegProblems (cl : Clobbers) (s s' : MachineData) : List Problem :=
-  A64AgreeParts.problems { xregs := cl.xregs } s s' ++
+  (A64AgreeParts.regParts cl s s').filterMap A64AgreeParts.Part.problem? ++
   (A64AgreeParts.stateParts cl s s').flatMap fun p =>
     (if p.flag then (need (!p.declared) s!"{p.name} declared clobbered").map (p.tag ++ "-decl", ·)
      else []) ++
@@ -1325,8 +1326,8 @@ theorem setupSpCopy_pre (s : MachineData) (hsp : s.regs.SP = badSp) (bs : List U
   simp only [SpAligned, hsp]
   decide
 
-/-- The UNKNOWN-byte check is live: it reports a dropped UNKNOWN byte unless the clobbers declare
-`unknown`. (No fragment here can drop one: the stores all hit known bytes.) -/
+/-- The UNKNOWN-byte checks are live: the clobber check reports a dropped UNKNOWN byte unless the
+clobbers declare `unknown`, and the copy/set check reports it once, and the declaration once. -/
 def unknownCheckProblems : List String :=
   let s := (resultState.run 0x9e3779b97f4a7c15).1
   let a : BitVec 64 := 0x1000_0000_0000
@@ -1334,7 +1335,12 @@ def unknownCheckProblems : List String :=
   let s' := { s with unknownMem := s.unknownMem.erase a }
   (need (!(regProblems {} s s').isEmpty) "the clobber check misses a dropped UNKNOWN byte" ++
     need (regProblems { unknown := true } s s').isEmpty
-      "the clobber check reports a declared change of the UNKNOWN bytes").map
+      "the clobber check reports a declared change of the UNKNOWN bytes" ++
+    -- the copy/set check: each change once, by its own tag (Codex's round 4)
+    need ((blockRegProblems {} s s').map (·.1) == ["unknown"])
+      "the copy/set check does not report a dropped UNKNOWN byte exactly once" ++
+    need ((blockRegProblems { unknown := true } s s').map (·.1) == ["unknown-decl", "unknown"])
+      "the copy/set check does not report a declared, changed UNKNOWN byte once per check").map
     ("a64 block invariants (blocks): " ++ ·)
 
 /-- The fixed cases: a misaligned entry `sp` with each form (`pre` excludes only the loads and
