@@ -1175,8 +1175,14 @@ unit may (an exported definition, which that unit's checker cannot see):
 * no global or weak definition of a name GNU `ld` defines itself (`Interface.linkerNames`,
   `linkerNameErrors`), at the symbol, for every symbol, TLS or not, under every code model (a
   `pic` object may be linked into an executable): `_TLS_MODULE_BASE_`, at the TLS segment's
-  start, and `_DYNAMIC`, at `.dynamic` in a PIE or shared object, which replace a weak
-  definition while a strong one is a multiple definition (black box, 2.45.1 and 2.46); and the
+  start, `_DYNAMIC`, at `.dynamic` in a dynamically linked output, and `__GNU_EH_FRAME_HDR`, at
+  `.eh_frame_hdr` under `--eh-frame-hdr` (GCC's driver passes it to every dynamic link), which
+  replace a weak definition while a strong one is a multiple definition (a strong `_DYNAMIC` is
+  replaced in a non-PIE executable; black box, 2.42 and 2.46, `-no-pie`, `-pie` and `-shared`,
+  with and without `--eh-frame-hdr`). The other names `ld` synthesises outside the scripts,
+  `_PROCEDURE_LINKAGE_TABLE_`, `__ehdr_start`, and `__start_X` and `__stop_X` for a section
+  `X`, keep the program's definition, weak or strong, in each of those links, so they are not
+  refused here (their imports are, below); and the
   symbols the default executable scripts (`-no-pie` and `-pie`, 2.42 and 2.46) assign
   unconditionally, `_edata`, `__bss_start`, `__bss_start__`, `_bss_end__`, `__bss_end__`,
   `__end__` and `_end`, whose assignment replaces a definition, weak or strong, silently (black

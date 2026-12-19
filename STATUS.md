@@ -2891,7 +2891,7 @@ this library at `076f3f98` (the milestone-13 split):
     `.tcommon` (`Interface.tcommonIssue`: the scripts fold it into `.tbss`), and every TLS
     object the program defines is within its section's contents; a referenced or exported zero-size one needs its own
     section to have TLS bytes. A global or weak definition of a name GNU ld defines itself
-    (`Interface.linkerNames`: `_TLS_MODULE_BASE_`, `_DYNAMIC`, and the symbols its default
+    (`Interface.linkerNames`: `_TLS_MODULE_BASE_`, `_DYNAMIC`, `__GNU_EH_FRAME_HDR`, and the symbols its default
     executable scripts assign unconditionally, such as `_end`, `_edata` and `__bss_start`) is
     refused for every symbol, and so is a TLS reference to one, imported or not, unless the unit
     defines it locally (`Interface.linkerTlsIssue`), and a TLS reference to an import, not

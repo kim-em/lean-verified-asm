@@ -615,16 +615,28 @@ def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
 def withItem (q : List AArch64Asm.Item) (k : Nat) (i : AArch64Asm.Item) : List AArch64Asm.Item := q.set k i
 def addS (d n m : XReg) : AArch64Asm.Item :=
   ins (.ADD_s (w := .W64) (.low (.reg d) .W64) (.low (.reg n) .W64) { reg := .low (.reg m) .W64, amount := 0, shift := .LSL })
+/-- The final `add` at 32 bits, `add wD, wN, wM`, with the register numbers of `addS d n m`. -/
+def addS32 (d n m : XReg) : AArch64Asm.Item :=
+  ins (.ADD_s (w := .W32) (.low (.reg d) .W32) (.low (.reg n) .W32) { reg := .low (.reg m) .W32, amount := 0, shift := .LSL })
+/-- The final `add` with `lsl #1`, `add xD, xN, xM, lsl #1`. -/
+def addSL1 (d n m : XReg) : AArch64Asm.Item :=
+  ins (.ADD_s (w := .W64) (.low (.reg d) .W64) (.low (.reg n) .W64) { reg := .low (.reg m) .W64, amount := 1, shift := .LSL })
 def leWrong : List (List AArch64Asm.Item) :=
   [withItem (le "tv") 1 (ins (.ADD_e (w := .W64) .X0 .X2 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
    withItem (le "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tprel "tv")))))]
 def ieWrong : List (List AArch64Asm.Item) :=
   [withItem (ie "tv") 3 (addS .X0 .X2 .X4), withItem (ie "tv") 3 (addS .X0 .X5 .X3),
-   withItem (ie "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X5 (.lo12 (tp .gottprel "tv"))))))]
+   withItem (ie "tv") 1 (ins (.LDR (w := .W64) .X2 (.addr (offE .X5 (.lo12 (tp .gottprel "tv")))))),
+   -- Codex's round 12: the final `add` 32-bit, or shifted by 1, relocations and registers kept.
+   withItem (ie "tv") 3 (addS32 .X0 .X2 .X3), withItem (ie "tv") 3 (addSL1 .X0 .X2 .X3)]
 def descWrong : List (List AArch64Asm.Item) :=
   [withItem (desc "tv") 1 (ins (.LDR (w := .W64) .X1 (.addr (offE .X2 (.lo12 (tp .tlsdesc "tv")))))),
    withItem (desc "tv") 2 (ins (.ADD_e (w := .W64) .X0 .X2 (immE (.lo12 (tp .tlsdesc "tv"))))),
-   withItem (desc "tv") 5 (addS .X0 .X0 .X2), withItem (desc "tv") 5 (addS .X0 .X2 .X1)]
+   withItem (desc "tv") 5 (addS .X0 .X0 .X2), withItem (desc "tv") 5 (addS .X0 .X2 .X1),
+   withItem (desc "tv") 5 (addS32 .X0 .X0 .X1), withItem (desc "tv") 5 (addSL1 .X0 .X0 .X1)]
+-- Their clean twins: `addS` with the same registers is the sequence's own `add`.
+#guard tlsVerdicts (tprog (withItem (ie "tv") 3 (addS .X0 .X2 .X3))) == [true, true, false] &&
+  ok (tgt .pic) (tprog (withItem (desc "tv") 5 (addS .X0 .X0 .X1)))
 #guard (leWrong ++ ieWrong ++ descWrong).all fun q =>
   tlsVerdicts (tprog q) == [false, false, false] && !ok (tgtIe .pic) (tprog q)
 -- For the sequence rule's reason: every error is "not in a … sequence" (under `nonPic` for
@@ -847,6 +859,12 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
     tlsVerdicts (tprog (seqLabel q)) && (tlsVerdicts (tprog (seqLabel q))).any id
 #guard tlsErrs (tgt .nonPic) (tprog (ins (.B (A64ProgramTests.plus ".Lq" 8)) :: seqLabel (le "tv"))) ==
   ["sections[0].items[3]: b (.Lq + 8): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
+-- The same for a same-section `adr` (Codex's round 12): to the sequence's start, accepted; to its
+-- second instruction, refused. `x5` is outside every sequence's registers.
+#guard ["ie", "le", "desc"].all fun m =>
+  let q := if m == "ie" then ie "tv" else if m == "le" then le "tv" else desc "tv"
+  tlsVerdicts (tprog (ins (.ADR .X5 (A64ProgramTests.plus ".Lq" 4)) :: seqLabel q)) == [false, false, false] &&
+  tlsVerdicts (tprog (ins (.ADR .X5 (L ".Lq")) :: seqLabel q)) == tlsVerdicts (tprog (seqLabel q))
 #guard tlsVerdicts (tprog (ins (.B (.int64 8)) :: le "tv")) == [false, false, false] &&
   tlsVerdicts (tprog (ins (.B (.int64 4)) :: le "tv")) == [true, true, false]
 
@@ -1038,8 +1056,8 @@ def lnSec (n : String) : AArch64Asm.Section :=
   { name := .custom ".data.ln" { write := true }, items := [Item.label n, Item.int 8 2] }
 def lnSym (n : String) (b : Binding) : Symbol :=
   { name := n, binding := b, type := .object, definition := some (.atLabel (.bytes 8)) }
-#guard Interface.linkerNames.map (·.1) == ["_TLS_MODULE_BASE_", "_DYNAMIC", "_edata",
-  "__bss_start", "__bss_start__", "_bss_end__", "__bss_end__", "__end__", "_end"]
+#guard Interface.linkerNames.map (·.1) == ["_TLS_MODULE_BASE_", "_DYNAMIC", "__GNU_EH_FRAME_HDR",
+  "_edata", "__bss_start", "__bss_start__", "_bss_end__", "__bss_end__", "__end__", "_end"]
 #guard Interface.linkerNames.all fun (n, why) => [Binding.global, .weak].all (fun b =>
     errText (prog [] [lnSec n] [lnSym n b]) (tgt .pie) ==
       [s!"symbols[{(prog [] []).symbols.length}]: a global or weak definition of {n}, which GNU ld defines itself {why}: use another name"] &&
@@ -1047,6 +1065,21 @@ def lnSym (n : String) (b : Binding) : Symbol :=
   verdicts (prog [] [lnSec n] [lnSym n .local]) == [true, true, true]
 #guard ["end", "edata", "etext", "__data_start", "__executable_start", "__tdata_start"].all fun n =>
   verdicts (prog [] [lnSec n] [lnSym n .global]) == [true, true, true]
+-- Codex's round 12: the names ld synthesises outside `PROVIDE` but not in the table keep the
+-- program's definition, weak or strong (black box, 2.42 and 2.46, every mode, with and without
+-- `--eh-frame-hdr`), and are accepted: `_PROCEDURE_LINKAGE_TABLE_`, `__ehdr_start`, and
+-- `__start_X`/`__stop_X` (with a section `foo`).
+#guard ["_PROCEDURE_LINKAGE_TABLE_", "__ehdr_start", "__start_foo", "__stop_foo"].all fun n =>
+  [Binding.global, .weak, .local].all fun b =>
+    verdicts (prog [] [lnSec n, fooSec] [lnSym n b]) == [true, true, true]
+-- A weak TLS `__GNU_EH_FRAME_HDR` with an initial-exec access: refused at the symbol and at
+-- the reference (ld's `.eh_frame_hdr` replaces it); local, accepted.
+#guard tlsVerdicts (tprog (ie "__GNU_EH_FRAME_HDR") [endSec "__GNU_EH_FRAME_HDR"]
+    [tobj "__GNU_EH_FRAME_HDR" .weak]) == [false, false, false] &&
+  (tlsErrs (tgt .nonPic) (tprog (ie "__GNU_EH_FRAME_HDR") [endSec "__GNU_EH_FRAME_HDR"]
+    [tobj "__GNU_EH_FRAME_HDR" .weak])).any (·.contains "a TLS reference to \"__GNU_EH_FRAME_HDR\", which GNU ld defines itself at .eh_frame_hdr") &&
+  tlsVerdicts (tprog (ie "__GNU_EH_FRAME_HDR") [endSec "__GNU_EH_FRAME_HDR"]
+    [tobj "__GNU_EH_FRAME_HDR" .local]) == [true, true, false]
 -- A branch with an addend to a weak definition (Codex's review): another object's strong `wle`
 -- may replace it, so `b wle+4` could skip the `mrs` of that one's sequence. Refused for the
 -- addend; `b wle` is accepted; a strong `wle` keeps the entry check (`b wle+4` enters this

@@ -1478,9 +1478,16 @@ def tcommonIssue : String :=
     segment); use another name (.bss.* for zero-initialised data, .tbss.* for TLS)"
 
 /-- The names GNU `ld` defines itself, each with how it treats a global or weak definition of the
-program (`linkerNameErrors`). `_TLS_MODULE_BASE_` and `_DYNAMIC` are `ld`'s own (black box, 2.45.1
-and 2.46: it replaces a weak definition, and a strong one is a multiple definition; `_DYNAMIC` in
-a `-pie` or `-shared` link). The others are the symbols the default executable scripts, `-no-pie`
+program (`linkerNameErrors`). `_TLS_MODULE_BASE_`, `_DYNAMIC` and `__GNU_EH_FRAME_HDR` are `ld`'s
+own (black box, 2.42 and 2.46, `-no-pie`, `-pie` and `-shared`, each with and without
+`--eh-frame-hdr`): it replaces a weak definition of each; a strong `_TLS_MODULE_BASE_` is a
+multiple definition; a strong `_DYNAMIC` is one in a `-pie` or `-shared` link and is replaced
+without a diagnostic in a dynamically linked `-no-pie` one; and `__GNU_EH_FRAME_HDR` is `ld`'s
+only under `--eh-frame-hdr`, which GCC's driver passes to every dynamic link, a strong one then a
+multiple definition. The other names `ld` synthesises outside `PROVIDE` keep the program's
+definition, weak or strong, in every one of those links: `_PROCEDURE_LINKAGE_TABLE_`,
+`__ehdr_start`, and `__start_X` and `__stop_X` for a section `X` (probed with `foo`); their
+imports are refused by `reservedNamespace`. The others are the symbols the default executable scripts, `-no-pie`
 and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PROVIDE` or
 `PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
 a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
@@ -1489,8 +1496,12 @@ The `PROVIDE` names yield to a definition (`providedNames`). The core reserves
 def linkerNames : List (String × String) :=
   [("_TLS_MODULE_BASE_", "at the TLS segment's start (it replaces a weak definition, and a strong \
       one is a multiple definition)"),
-   ("_DYNAMIC", "at .dynamic in a PIE or shared object (it replaces a weak definition, and a \
-      strong one is a multiple definition)")] ++
+   ("_DYNAMIC", "at .dynamic in a dynamically linked output (it replaces a weak definition; a \
+      strong one is a multiple definition in a PIE or shared object, and replaced in a non-PIE \
+      executable)"),
+   ("__GNU_EH_FRAME_HDR", "at .eh_frame_hdr under --eh-frame-hdr, which GCC's driver passes to \
+      every dynamic link (it replaces a weak definition, and a strong one is a multiple \
+      definition)")] ++
   ["_edata", "__bss_start", "__bss_start__", "_bss_end__", "__bss_end__", "__end__", "_end"].map
     fun n => (n, "in its default executable linker scripts, unconditionally (the assignment \
       replaces a definition, weak or strong)")
