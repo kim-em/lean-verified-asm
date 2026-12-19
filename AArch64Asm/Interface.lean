@@ -1496,6 +1496,21 @@ def linkerNames : List (String × String) :=
     fun n => (n, "in its default executable linker scripts, unconditionally (the assignment \
       replaces a definition, weak or strong)")
 
+/-- Why a TLS reference to `l` is refused when `l` is a name GNU `ld` defines itself
+(`linkerNames`) and not a local definition of this unit (Codex's round 9): the reference binds to
+`ld`'s definition, which for every name but `_TLS_MODULE_BASE_` is not a TLS object, whatever
+another input defines (black box, 2.46: a local-exec access to an imported hidden `_end`,
+linked with an input whose 16-byte `.tdata` has a global TLS `_end` at offset 8, reads
+`TP + 0x20`, past the TLS block, not `TP + 0x18`). `_TLS_MODULE_BASE_` is `ld`'s TLS symbol at the segment's start, not an
+object of another input. A global or weak definition here is refused at the symbol too
+(`linkerNameErrors`); a local one is the unit's own, and its references bind to it. Non-TLS
+references to these names stay accepted (C code reads `_end` and `__bss_start`). -/
+def linkerTlsIssue (N : Names) (l : Kraken.Label) : Option String :=
+  (linkerNames.lookup l).bind fun why =>
+    if N.syms[l]?.any (fun y => y.binding == .local && y.definition.isSome) then none else
+    some s!"a TLS reference to {repr l}, which GNU ld defines itself {why}: the reference binds \
+      to ld's definition, not to a TLS object of another input; use another name"
+
 /-- A global or weak definition of a name GNU `ld` defines itself (`linkerNames`), at the symbol,
 whatever its type, referenced or not: a reference, here or in another unit, then reaches `ld`'s
 definition. A local one is the unit's own. -/
@@ -1598,8 +1613,10 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
   -- A TLS modifier outside the operators, which the structural checker refuses.
   | none => []
   | some (m, l) =>
-    let cm := (Check.tlsError? t.codeModel iePic (N.info t.codeModel s l) m).map fun k =>
-      Error.reference pos s!"{txt}: {k.text N l}"
+    let cm := (linkerTlsIssue N l).map fun w => Error.reference pos s!"{txt}: {w}"
+    let cm := cm.orElse fun _ =>
+      (Check.tlsError? t.codeModel iePic (N.info t.codeModel s l) m).map fun k =>
+        Error.reference pos s!"{txt}: {k.text N l}"
     let cm := cm.orElse fun _ =>
       if m != .initialExec then none else
       (tprelBound N L l 0).bind fun b =>

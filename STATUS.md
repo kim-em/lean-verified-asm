@@ -2893,7 +2893,9 @@ this library at `076f3f98` (the milestone-13 split):
     section to have TLS bytes. A global or weak definition of a name GNU ld defines itself
     (`Interface.linkerNames`: `_TLS_MODULE_BASE_`, `_DYNAMIC`, and the symbols its default
     executable scripts assign unconditionally, such as `_end`, `_edata` and `__bss_start`) is
-    refused for every symbol. The sequences are found in each assembled section, its entries of
+    refused for every symbol, and so is a TLS reference to one, imported or not, unless the unit
+    defines it locally (`Interface.linkerTlsIssue`). A local-exec operand's explicit zero addend
+    (`s+0`) is the bare symbol, accepted and printed bare (`AArch64.tlsZeroBare`). The sequences are found in each assembled section, its entries of
     one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries;
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
     local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, an

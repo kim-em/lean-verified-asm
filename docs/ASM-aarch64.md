@@ -429,15 +429,18 @@ them:
   `tprel`) outside the six operators of "Symbolic operands", or out of its place there (a
   `:gottprel_lo12:` in a store, a `:tprel_hi12:` without `lsl #12`, `t@tprel` in a `movz`), and
   `:hi12:` other than `:tprel_hi12:`. An operator's operand is a bare symbol: Kraken chooses the
-  syntax by the expression's shape, so `s + 0` is an addend (below). The encoder takes some of
+  syntax by the expression's shape, so `s + 0` is an addend (below), except under the local-exec
+  operators, where `s + 0` and `s - 0` are the bare symbol, as GNU `as` reads them: accepted,
+  and printed bare (`AArch64.tlsZeroBare`, `AArch64.printInstr`). The encoder takes some of
   these (step 20.7, "The encoder"), and the link model resolves them (step 20.8), but Kraken
   prints them in shapes `as` rejects or reads otherwise.
-* **An addend under a TLS operator.** The initial-exec and descriptor operators for good:
-  AAELF64's `G(GTPREL(S))` and `G(GTLSDESC(S))` take none, though `as` accepts one. The
-  local-exec ones (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`, `TPREL(S + A)`, which the encoder
-  takes) because the pinned Kraken printer renders a local-exec operator only around a bare
-  symbol (`AArch64.tprelAddendGap`): a printer gap until the Kraken pin includes milestone 20's
-  step 20.3b.
+* **An addend under a TLS operator.** The initial-exec and descriptor operators for good, `+ 0`
+  included (the encoder takes only a bare symbol there): AAELF64's `G(GTPREL(S))` and
+  `G(GTLSDESC(S))` take none, though `as` accepts one. A nonzero one under the local-exec ones
+  (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`, `TPREL(S + A)`, which the encoder takes) because the
+  pinned Kraken printer renders a local-exec operator only around a bare symbol
+  (`AArch64.tprelAddendGap`): a printer gap until the Kraken pin includes milestone 20's step
+  20.3b.
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -542,7 +545,7 @@ core's types over it.
 
 | Field | AArch64 |
 |---|---|
-| `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr` |
+| `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr`, after dropping a local-exec operand's explicit zero addend (`AArch64.printInstr`, `tlsZeroBare`) |
 | `printWord n e` | `.byte`, `.2byte`, `.4byte`, `.8byte` and the word's shape: the value, `sym`, `sym+k`, `sym-k`, `sym+k-.`, `a-b` (names quoted when needed) |
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
@@ -1181,6 +1184,12 @@ unit may (an exported definition, which that unit's checker cannot see):
   object at `TP + 0x10`). The `-shared` scripts only `PROVIDE` them, and the `PROVIDE` and
   `PROVIDE_HIDDEN` names (`end`, `edata`, `etext`, `__data_start`, `__tdata_start`, ...) yield
   to a definition. A local definition is the unit's own.
+* no TLS reference to such a name (`Interface.linkerTlsIssue`), imported or defined, at each TLS
+  item, unless the unit defines it locally: the reference binds to `ld`'s definition, which is
+  not a TLS object of another input (black box, 2.46: a local-exec access to an imported hidden
+  `_end`, linked with an input whose 16-byte `.tdata` has a global TLS `_end` at offset 8, reads
+  `TP + 0x20`, past the TLS block). Non-TLS references to these names stay accepted (C code
+  reads `_end` and `__bss_start`).
 
 A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
 with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are

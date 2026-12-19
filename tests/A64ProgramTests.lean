@@ -256,8 +256,20 @@ def tlsPairs : List (Instr × String) :=
 
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, s) => aarch64.printInstr i == s
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, _) => aarch64.instrIssues i == []
--- The `+ 0` forms print as `as` rejects them (their clean twins are in `tlsPairs`).
-#guard aarch64.printInstr (I (.ADD_e (w := .W64) .X0 .X0
+-- An explicit zero addend (`s+0`, `s-0`) under the local-exec operators (Codex's round 9): GNU
+-- `as` reads it as `s`, so it is accepted, and `printInstr` prints the bare symbol
+-- (`tlsZeroBare`); Kraken's printer alone renders it as `as` rejects (`:hi12:(t@tprel + 0)`).
+-- A nonzero addend stays refused, and so does `+ 0` under the initial-exec, descriptor and GOT
+-- operators, whose encoder takes only a bare symbol (`refused`, below).
+def tlsZeroPairs : List (Instr × String) :=
+  [(I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 })),
+     "add x0, x0, :tprel_hi12:t, lsl #12"),
+   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 0))))),
+     "add x0, x0, :tprel_lo12_nc:t"),
+   (I (.ADD_e (w := .W32) .W0 .W0 (immE (.lo12 (.add (.sym .tprel "t") (.int64 0))))),
+     "add w0, w0, :tprel_lo12_nc:t")]
+#guard tlsZeroPairs.all fun (i, s) => aarch64.printInstr i == s && aarch64.instrIssues i == []
+#guard Kraken.AArch64.Print.instr (I (.ADD_e (w := .W64) .X0 .X0
     (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 }))) ==
   "add x0, x0, :hi12:(t@tprel + 0), lsl #12"
 
@@ -281,6 +293,9 @@ def adrpShape : FormIssue := .arch "an `adrp` target other than a label plus add
 def pairReg : FormIssue := .arch "a register offset in a load or store pair (no such addressing mode)"
 def prfmIndex : FormIssue := .arch "a pre- or post-indexed `prfm` (no such addressing mode)"
 def literal : FormIssue := .arch "a literal load (`ldr Rt, label` or `=value`), not supported"
+
+-- The GOT operators take no addend, even `+ 0`.
+#guard aarch64.instrIssues (I (.ADRP .X0 (.pg_hi21 (.add (.sym .got "g") (.int64 0))))) == [gotAddend]
 
 def refused : List (Instr × List FormIssue) := [
   -- Branch targets: Kraken reads integer expressions other than a literal as absolute, and
@@ -339,11 +354,8 @@ def refused : List (Instr × List FormIssue) := [
   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 4)), shift := .S12 })),
     [tprelGap]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 4))))), [tprelGap]),
-  -- `+ 0` is an addend to the printer, which chooses the TLS syntax by the expression's shape
-  -- (`:hi12:(t@tprel + 0)`, which `as` rejects): refused as any addend.
-  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 })),
-    [tprelGap]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 0))))), [tprelGap]),
+  -- `+ 0` is an addend under the initial-exec and descriptor operators (the encoder takes only a
+  -- bare symbol there); under the local-exec ones it is the bare symbol (`tlsZeroPairs`).
   (I (.ADRP .X0 (.pg_hi21 (.add (.sym .gottprel "t") (.int64 0)))), [tlsAddend ":gottprel:"]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (.sym .tlsdesc "t") (.int64 0))))),
     [tlsAddend ":tlsdesc_lo12:"]),

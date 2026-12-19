@@ -802,8 +802,9 @@ def genTls (m : Mode) : Gen Unit := do
         for (e, sh) in [(tlsSym .tprel r, ImmShift.S12), (tlsSym .tprel r, .S0), (tlsSym .tlsdesc r, .S0)] do
           let d ← liftG reg; let n ← liftG reg
           emit cls fun i => add w d n (if sh == .S12 then .hi12 (e i) else .lo12 (e i)) sh
-  -- The local-exec addends, of both signs, by hand.
-  for a in [16, -8, 4096, 0xfff, -0x1000] do
+  -- The local-exec addends, of both signs, by hand; and an explicit zero, which GNU `as` reads
+  -- as the bare symbol and the printer's rules accept (`AArch64.tlsZeroBare`).
+  for a in [16, -8, 4096, 0xfff, -0x1000, 0] do
     let d ← liftG reg; let n ← liftG reg
     let e := ConstExpr.sym .tprel "ext"
     let withA := if a < 0 then ConstExpr.sub e (ci (-a)) else .add e (ci a)

@@ -636,6 +636,20 @@ def leK (k k' : Int64) : List AArch64Asm.Item :=
   ["sections[0].items[4]: add x0, x1, :hi12:(tv@tprel + 4), lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend",
    "sections[0].items[5]: add x0, x0, :lo12:(tv@tprel + 8): the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend"] &&
   !(tlsErrs (tgt .nonPic) (tprog (leK 4 4))).any (·.endsWith "both relocations must carry the same symbol and addend")
+-- An explicit zero addend is the bare symbol (Codex's round 9): `tv+0` (or `tv-0`) in both
+-- local-exec relocations, or in one beside a bare `tv`, is accepted under `nonPic` and `pie`,
+-- one sequence with addend 0, and printed bare; a nonzero addend stays refused (the printer gap).
+def leZero : List AArch64Asm.Item :=
+  [ins (.MRS .X1 .TPIDR_EL0),
+   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (.sub (tp .tprel "tv") (.int64 0)), shift := .S12 })),
+   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (tp .tprel "tv"))))]
+#guard [leK 0 0, leZero].all fun q =>
+  tlsVerdicts (tprog q) == [true, true, false] &&
+  (seqsOf (tprog q)).map (fun q => (q.model, q.sym, q.addend)) == [(.localExec, "tv", 0)] &&
+  ((printed (tgt .nonPic) (tprog q)).map fun t =>
+    t.contains "add x0, x1, :tprel_hi12:tv, lsl #12\n" && t.contains "add x0, x0, :tprel_lo12_nc:tv\n" &&
+      !t.contains "@tprel") == some true
+#guard tlsVerdicts (tprog (leK 0 4)) == [false, false, false] && tlsVerdicts (tprog (leK 4 4)) == [false, false, false]
 -- A sequence split across two entries of one section (Codex's round 4): GNU `as` continues the
 -- section, so the sequence is whole in the assembled `.text` (black box, 2.46: the same object
 -- as unsplit). Accepted as the unsplit twin is, with `.tdata` between the two entries; the
@@ -907,6 +921,10 @@ def tcSym : Symbol := { name := "tco", type := .object, definition := some (.atL
   errText (prog [] [tbss8, { name := .custom ".tcommon" f, items := [.zero 8] }]) (tgt .pie) == [tcErr 3]
 #guard verdicts (prog [] [tbss8, tcSec ".bss.tc" { write := true, nobits := true }] [tcSym]) ==
   [true, true, true]
+-- The exact name only (Codex's round 9): a non-TLS `.tcommon.user` is an ordinary orphan, and
+-- the scripts' `*(.tcommon)` does not match it. Accepted under every code model.
+#guard verdicts (prog [] [tbss8, tcSec ".tcommon.user" { write := true, nobits := true }] [tcSym]) ==
+  [true, true, true]
 -- `_TLS_MODULE_BASE_` is GNU ld's (Codex's round 3): it replaces a weak definition with its own,
 -- at the TLS segment's start, and a strong one is a multiple definition (black box, 2.45.1 and
 -- 2.46). A global or weak definition is refused at the symbol; a local one is accepted.
@@ -926,11 +944,36 @@ def tmbErr (k : Nat) : String := s!"symbols[{k}]: a global or weak definition of
 def endSec (n : String) : AArch64Asm.Section :=
   { name := .custom ".tdata.e" { write := true, tls := true }, items := [Item.label n, Item.int 8 5] }
 def endErr (k : Nat) : String := s!"symbols[{k}]: a global or weak definition of _end, which GNU ld defines itself in its default executable linker scripts, unconditionally (the assignment replaces a definition, weak or strong): use another name"
+-- Its references are refused too (Codex's round 9, `linkerTlsIssue`): they bind to ld's `_end`.
+def endRefErrs : List String :=
+  ["add x0, x1, :tprel_hi12:_end, lsl #12", "add x0, x0, :tprel_lo12_nc:_end"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 4}]: {t}: a TLS reference to \"_end\", which GNU ld defines itself in its default executable linker scripts, unconditionally (the assignment replaces a definition, weak or strong): the reference binds to ld's definition, not to a TLS object of another input; use another name"
 #guard [Binding.global, .weak].all fun b =>
   tlsVerdicts (tprog (le "_end") [endSec "_end"] [tobj "_end" b]) == [false, false, false] &&
   tlsErrs (tgt .nonPic) (tprog (le "_end") [endSec "_end"] [tobj "_end" b]) ==
+    endRefErrs ++ [endErr ((tprog [] []).symbols.length)] &&
+  tlsErrs (tgt .nonPic) (tprog [] [endSec "_end"] [tobj "_end" b]) ==
     [endErr ((tprog [] []).symbols.length)]
 #guard tlsVerdicts (tprog (le "_end") [endSec "_end"] [tobj "_end" .local]) == [true, true, false]
+-- Codex's round 9 repro: an imported hidden TLS `_end` under local-exec. GNU ld 2.46 binds it to
+-- the script's `_end` even beside an input whose 16-byte `.tdata` has a global TLS `_end` at offset
+-- 8: the access reads `TP + 0x20`, past the TLS block, not `TP + 0x18`. Refused at both TLS items
+-- under `nonPic` and `pie`, with the exact messages. Every name of the table, imported, gets the
+-- same refusal under each model's access (initial-exec, and the descriptor under `pic`), so
+-- `_TLS_MODULE_BASE_` too. Its clean twins: the same accesses to an imported `te`, and a non-TLS
+-- import of `_end` (a GOT load, as C code reads it), accepted.
+def endImp (n : String := "_end") : Symbol := { name := n, visibility := .hidden, type := .tlsObject }
+#guard tlsVerdicts (tprog (le "_end") [] [endImp]) == [false, false, false] &&
+  tlsErrs (tgt .nonPic) (tprog (le "_end") [] [endImp]) == endRefErrs &&
+  tlsErrs (tgt .pie) (tprog (le "_end") [] [endImp]) == endRefErrs &&
+  tlsVerdicts (tprog (le "thx")) == [true, true, false]
+#guard Interface.linkerNames.all fun (n, _) =>
+  tlsVerdicts (tprog (ie n) [] [endImp n]) == [false, false, false] &&
+  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).length == 2 &&
+  (tlsErrs (tgt .nonPic) (tprog (ie n) [] [endImp n])).all (fun e => (e.splitOn s!"a TLS reference to {repr n}, which GNU ld defines itself").length == 2) &&
+  !ok (tgt .pic) (tprog (desc n) [] [endImp n])
+#guard tlsVerdicts (tprog (ie "te")) == [true, true, false] && ok (tgt .pic) (tprog (desc "te")) &&
+  verdicts (prog (got "_end") [] [{ name := "_end" }]) == [true, true, true]
 -- Every name of the table, as a plain data object: refused global or weak, at the symbol only;
 -- local, accepted. The scripts' `PROVIDE` names yield to a definition (black box, 2.42 and
 -- 2.46), and are accepted.
