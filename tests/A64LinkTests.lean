@@ -682,6 +682,43 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
 #guard tlsVerdicts (tprog (ins (.B (.int64 8)) :: le "tv")) == [false, false, false] &&
   tlsVerdicts (tprog (ins (.B (.int64 4)) :: le "tv")) == [true, true, false]
 
+-- A TLS object of this program within one entry of a mergeable section (Codex's review): an
+-- 8-byte `tm` over two equal 4-byte entries of a custom `SHF_MERGE` TLS section is refused (GNU
+-- ld folds them into one 4-byte `PT_TLS`, black box 2.46); with 8-byte entries, accepted.
+def tmMerge (e : Nat) : AArch64Asm.Section :=
+  { name := .custom ".tls.m" { write := true, tls := true, merge := true, entsize := e },
+    items := [Item.label "tm", Item.int 4 1, Item.int 4 1] }
+#guard tlsVerdicts (tprog (le "tm") [tmMerge 4] [tobj "tm"]) == [false, false, false] &&
+  tlsVerdicts (tprog (le "tm") [tmMerge 8] [tobj "tm"]) == [true, true, false]
+#guard tlsErrs (tgt .nonPic) (tprog (le "tm") [tmMerge 4] [tobj "tm"]) ==
+  [4, 5].map fun i => s!"sections[0].items[{i}]: {if i == 4 then "add x0, x1, :tprel_hi12:tm, lsl #12" else "add x0, x0, :tprel_lo12_nc:tm"}: the TLS object \"tm\" (8 bytes at offset 0 of .tls.m) crosses an entry boundary of the mergeable section .tls.m (4-byte entries): GNU ld merges identical entries, so the object's bytes are not kept together (keep a TLS object within one entry)"
+-- A branch with an addend to a weak definition (Codex's review): another object's strong `wle`
+-- may replace it, so `b wle+4` could skip the `mrs` of that one's sequence. Refused for the
+-- addend; `b wle` is accepted; a strong `wle` keeps the entry check (`b wle+4` enters this
+-- sequence).
+def wleSym (b : Binding) : Symbol :=
+  { name := "wle", binding := b, type := .function, definition := some (.atLabel (.untilLabel ".Lwle_end")) }
+def wleProg (b : Binding) (a : Int64) : AArch64Asm.Program :=
+  tprog ([ins (.B (if a == 0 then L "wle" else A64ProgramTests.plus "wle" a)), Item.label "wle"] ++
+    le "tv" ++ [ret, Item.label ".Lwle_end"]) [] [wleSym b]
+#guard tlsErrs (tgt .nonPic) (wleProg .weak 4) ==
+  ["sections[0].items[3]: b (wle + 4): a branch to \"wle\"+4, a weak definition, with a nonzero addend (another object's strong definition may replace it, and the branch would land at that offset into the replacement): branch to a local label instead",
+   "sections[0].items[3]: b (wle + 4): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
+-- The weak rule alone: `b wle+4` where `wle` starts no sequence.
+#guard (tlsErrs (tgt .nonPic) (tprog [ins (.B (A64ProgramTests.plus "wle" 4)), Item.label "wle", ret, ret,
+    Item.label ".Lwle_end"] [] [wleSym .weak])).map (fun e => (e.splitOn "a weak definition").length) == [2]
+#guard tlsVerdicts (wleProg .weak 0) == [true, true, false]
+#guard (tlsErrs (tgt .nonPic) (wleProg .global 4)).map (·.splitOn "goes inside a TLS access sequence" |>.length) == [2]
+-- Initial-exec and the descriptor for one name in one unit (Codex's review): under `pic` with
+-- `iePic`, GNU ld -shared relaxes the descriptor to initial-exec (black box, 2.45.1 and 2.46, even
+-- with --no-relax), so the descriptor's items are refused; for two names, or either alone, accepted.
+#guard tlsErrs (tgtIe .pic) (tprog (ie "tv" ++ desc "tv")) ==
+  ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
+    ".tlsdesccall tv; blr x1"].zipIdx.map fun (t, k) =>
+    s!"sections[0].items[{k + 7}]: {t}: a TLS descriptor sequence for \"tv\", which this unit also reaches by initial-exec: GNU ld -shared then relaxes the descriptor to initial-exec (even with --no-relax), so the linked words are not the sequence's; use one model for \"tv\""
+#guard ok (tgtIe .pic) (tprog (ie "tv" ++ desc "tl")) && ok (tgtIe .pic) (tprog (desc "tv")) &&
+  ok (tgtIe .pic) (tprog (ie "tv"))
+
 /-! ### The local-exec note -/
 
 -- One line per local-exec reference, at its `:tprel_hi12:` item, with the lower bound
@@ -1240,8 +1277,10 @@ def wfn (b : Binding) : Symbol :=
 def wfBody : List AArch64Asm.Item := [Item.label "wf", ret, ret, Item.label ".Lwf_end"]
 #guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak])).take 2 ==
   [false, false]
-#guard (errText (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak]) (tgt .nonPic)).all
-  fun e => e.endsWith "holding its address plus the addend)"
+-- (`bl wf+4` is also refused for its addend to a weak definition, `bRuleErrors`.)
+#guard let es := errText (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .weak]) (tgt .nonPic)
+  let (ws, vs) := es.partition (fun e => (e.splitOn "a weak definition, with a nonzero addend").length > 1)
+  ws.length == 1 && !vs.isEmpty && vs.all fun e => e.endsWith "holding its address plus the addend)"
 #guard (verdicts (prog ([blAt "wf" 0, blAt "wf" 4] ++ wfBody) [] [wfn .global])).take 2 ==
   [true, true]
 
@@ -2145,10 +2184,12 @@ initial-exec `adrp` under `pic` with `iePic`. As above, the checker's result is 
 guard, not reduced; the model's premises are `sampleModel_hyps`; `t` is hidden, so the model,
 which binds every name locally, agrees with the symbol table under every code model. -/
 
-/-- `q`, then `ret`, in `.text`; the hidden TLS object `t` in `.tdata`. -/
-def tlsRangeProg (q : List AArch64Asm.Item) : AArch64Asm.Program :=
+/-- `q`, then `ret`, in `.text`; the hidden TLS object `t` in `.tdata` (`td`: at its start, or
+elsewhere). -/
+def tlsRangeProg (q : List AArch64Asm.Item)
+    (td : List AArch64Asm.Item := [Item.label "t", Item.int 8 0]) : AArch64Asm.Program :=
   { sections := [{ name := .text, items := q ++ [ret] },
-      { name := .tdata, items := [Item.label "t", Item.int 8 0] }],
+      { name := .tdata, items := td }],
     symbols := [tobj "t" (v := .hidden)] }
 
 open Link.LinkModel (sampleModel) in
@@ -2254,6 +2295,108 @@ example (c : CheckedProgram) (hc : check (tgtIe .pic) (tlsRangeProg (ie "t")) = 
     (fun h => absurd h (by decide)) sampleModel_hyps.2.1 (fun _ _ _ => none) 0x10000 (S := 0x30000) rfl
     ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (by decide)
     (fun h => absurd h (by decide))
+  intro w hw
+  obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
+  exact ⟨w', e, by rw [hl, hw], hwr⟩
+
+/-! The scaled TLS loads, `ldr x2, [x2, :gottprel_lo12:t]` (initial-exec, under `pic` with
+`iePic`) and `ldr x1, [x0, :tlsdesc_lo12:t]` (the descriptor, under `pic`), through
+`CheckedProgram.relocs_ok` too (Codex's review of step 20.9). Their alignment premise is the
+slot's or the descriptor's, both 8-aligned in the model, not the TLS object's: here `t` is at
+offset 4 of `.tdata`, at `0x20004` in `tlsM` (`sampleModel` but for that address), which is not
+8-aligned. The placement premise `PlacedFor` holds (`t`'s address minus its offset is 8-aligned),
+and `hext` is vacuous, since `t` is a label. -/
+
+/-- `.tdata` with `t` at offset 4. -/
+def tdOff4 : List AArch64Asm.Item := [Item.int 4 0, Item.label "t", Item.int 8 0]
+
+/-- `sampleModel` with `t` defined at `0x20004`. -/
+def tlsM : Link.LinkModel :=
+  { Link.LinkModel.sampleModel with
+    localDef := fun l => if l == "t" then some { Link.LinkModel.sampleDef with addr := 0x20004 } else none
+    sel := fun l => if l == "t" then some { Link.LinkModel.sampleDef with addr := 0x20004 } else none }
+
+theorem tlsM_hyps : tlsM.Wf ∧ LinkModel.SmallModel tlsM := by
+  obtain ⟨_, hsm, _⟩ := Link.LinkModel.sampleModel_hyps
+  exact ⟨⟨fun _ _ => rfl, fun _ h => by simp [tlsM, Link.LinkModel.sampleModel] at h,
+      fun _ h => by simp [tlsM, Link.LinkModel.sampleModel] at h⟩,
+    ⟨hsm.gotAlign, hsm.gottprelAlign, hsm.tlsdescAlign⟩⟩
+
+-- The checker accepts both, keeps the symbols, and lays `t` out at offset 4; `t`'s address in
+-- the model is not 8-aligned.
+#guard [(tgtIe .pic, tlsRangeProg (ie "t") tdOff4), (tgt .pic, tlsRangeProg (desc "t") tdOff4)].all
+  fun (t, p) => match check t p with
+    | .ok c => c.program.symbols == p.symbols &&
+        (Layout.finalLayout c.program).labels["t"]? == some (".tdata", 4)
+    | .error _ => false
+#guard (0x20004 : Int) % 8 != 0
+
+example (c : CheckedProgram) (hc : check (tgtIe .pic) (tlsRangeProg (ie "t") tdOff4) = .ok c)
+    (hsym : c.program.symbols = (tlsRangeProg []).symbols)
+    (hlab : (Layout.finalLayout c.program).labels["t"]? = some (".tdata", 4)) :
+    ∀ w : List UInt8, w.length = 4 → ∃ w',
+      RelocKind.tlsieLd64GottprelLo12Nc.apply (RelocKind.tlsieLd64GottprelLo12Nc.value 0x30000 0x10004) w = .ok w' ∧
+      w'.length = 4 ∧ RelocKind.tlsieLd64GottprelLo12Nc.Writes (RelocKind.tlsieLd64GottprelLo12Nc.value 0x30000 0x10004) w' := by
+  obtain ⟨ht, hp⟩ := check_ok hc
+  let ld : Instr := ⟨.W64, .LDR (.low (.reg .X2) .W64) (.addr (offE (.low (.reg .X2) .W64) (.lo12 (tp .gottprel "t"))))⟩
+  have hi : Item.kraken (.instr ld) ∈ ((tlsRangeProg (ie "t") tdOff4).sections[0]'(by decide)).items :=
+    List.getElem_mem (l := ((tlsRangeProg (ie "t") tdOff4).sections[0]'(by decide)).items) (n := 1) (by decide)
+  obtain ⟨s, hs, hsn, hit⟩ :=
+    expand_keeps (tlsRangeProg (ie "t") tdOff4) (Layout.relaxedAt (Layout.relaxFlags (tlsRangeProg (ie "t") tdOff4)))
+      (List.getElem_mem (by decide)) hi rfl
+  rw [← Layout.relax] at hs; rw [← hp] at hs
+  let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .tlsieLd64GottprelLo12Nc, symbol := "t", addend := 0 }
+  have hf : f ∈ itemFixups (Item.kraken (.instr ld)) := by decide
+  have hag : tlsM.Agrees c.target.codeModel c.program.symbols := by
+    rw [ht, hsym]; exact sample_agrees _
+  have hfaith : tlsM.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program noFacts s.name.name f := by
+    rw [ht]; exact faithful_noOptIn _ _ _ _ _
+  have hnone : (Layout.finalLayout c.program).labels["t"]? ≠ none := by rw [hlab]; simp
+  have h := c.relocs_ok hs hit hf rfl tlsM_hyps.1 hag hfaith
+    (fun _ => ⟨fun ls o x hl hx => by
+        rw [hlab] at hl; cases hl
+        simp only [Link.LinkCore.defAddr, tlsM] at hx; cases hx; decide,
+      fun _ _ _ hl => absurd hl hnone⟩)
+    tlsM_hyps.2 (fun _ _ _ => none) 0x10004 (S := 0x30000) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (by decide)
+    (fun _ hl => absurd hl hnone)
+  intro w hw
+  obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
+  exact ⟨w', e, by rw [hl, hw], hwr⟩
+
+example (c : CheckedProgram) (hc : check (tgt .pic) (tlsRangeProg (desc "t") tdOff4) = .ok c)
+    (hsym : c.program.symbols = (tlsRangeProg []).symbols)
+    (hlab : (Layout.finalLayout c.program).labels["t"]? = some (".tdata", 4)) :
+    ∀ w : List UInt8, w.length = 4 → ∃ w',
+      RelocKind.tlsdescLd64Lo12.apply (RelocKind.tlsdescLd64Lo12.value 0x30010 0x10004) w = .ok w' ∧
+      w'.length = 4 ∧ RelocKind.tlsdescLd64Lo12.Writes (RelocKind.tlsdescLd64Lo12.value 0x30010 0x10004) w' := by
+  obtain ⟨ht, hp⟩ := check_ok hc
+  let ld : Instr := ⟨.W64, .LDR (.low (.reg .X1) .W64) (.addr (offE .X0 (.lo12 (tp .tlsdesc "t"))))⟩
+  have hi : Item.kraken (.instr ld) ∈ ((tlsRangeProg (desc "t") tdOff4).sections[0]'(by decide)).items :=
+    List.getElem_mem (l := ((tlsRangeProg (desc "t") tdOff4).sections[0]'(by decide)).items) (n := 1) (by decide)
+  obtain ⟨s, hs, hsn, hit⟩ :=
+    expand_keeps (tlsRangeProg (desc "t") tdOff4) (Layout.relaxedAt (Layout.relaxFlags (tlsRangeProg (desc "t") tdOff4)))
+      (List.getElem_mem (by decide)) hi rfl
+  rw [← Layout.relax] at hs; rw [← hp] at hs
+  let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .tlsdescLd64Lo12, symbol := "t", addend := 0 }
+  have hf : f ∈ itemFixups (Item.kraken (.instr ld)) := by decide
+  have hag : tlsM.Agrees c.target.codeModel c.program.symbols := by
+    rw [ht, hsym]; exact sample_agrees _
+  have hfaith : tlsM.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program noFacts s.name.name f := by
+    rw [ht]; exact faithful_noOptIn _ _ _ _ _
+  have hnone : (Layout.finalLayout c.program).labels["t"]? ≠ none := by rw [hlab]; simp
+  have h := c.relocs_ok hs hit hf rfl tlsM_hyps.1 hag hfaith
+    (fun _ => ⟨fun ls o x hl hx => by
+        rw [hlab] at hl; cases hl
+        simp only [Link.LinkCore.defAddr, tlsM] at hx; cases hx; decide,
+      fun _ _ _ hl => absurd hl hnone⟩)
+    tlsM_hyps.2 (fun _ _ _ => none) 0x10004 (S := 0x30010) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (by decide)
+    (fun _ hl => absurd hl hnone)
   intro w hw
   obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
   exact ⟨w', e, by rw [hl, hw], hwr⟩

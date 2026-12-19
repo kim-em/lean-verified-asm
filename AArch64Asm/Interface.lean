@@ -342,6 +342,8 @@ structure Names where
   alloc : Std.HashMap String Bool
   /-- Whether each section name is mergeable (`ld` may merge and move its entries). -/
   merge : Std.HashMap String Bool
+  /-- The entry size of each mergeable section name (0 for one that is not mergeable). -/
+  entsize : Std.HashMap String Nat
   /-- The alignment each section name is guaranteed: its largest `.align`, and 4 if it holds an
   instruction (the section's address is a multiple of it). -/
   align : Std.HashMap String Nat
@@ -355,6 +357,8 @@ def names (p : Program) : Names where
     if s.items.any (· matches .kraken (.instr _)) then m.insert s.name.name true else m
   alloc := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.alloc
   merge := p.sections.foldl (init := {}) fun m s => m.insert s.name.name s.name.flags.merge
+  entsize := p.sections.foldl (init := {}) fun m s =>
+    m.insert s.name.name (if s.name.flags.merge then s.name.flags.entsize else 0)
   align := p.sections.foldl (init := {}) fun m s =>
     let a := s.items.foldl (init := m.getD s.name.name 1) fun a it => match it with
       | .align k _ => max a (Layout.alignBytes k)
@@ -411,7 +415,13 @@ def maybePlt (cm : CodeModel) (N : Names) (l : Kraken.Label) : Bool :=
 
 /-- The rules on what a `b`/`bl` (in section `sec`) goes to, `l + a`: not a data symbol, not a
 label of a non-executable section, from allocated code not a label of a non-allocated section
-(it is not loaded), and with no addend where the call may go through the PLT. -/
+(it is not loaded), with no addend where the call may go through the PLT, and with no addend to
+a weak definition. GNU `as` keeps a relocation against a weak symbol, and another object's strong
+definition may replace it at static link time: `l + a` is then an offset into that definition,
+which no rule of this unit sees (past the `mrs` of a local-exec sequence it starts, or into a
+jump-table dispatch: the checks that a branch does not enter one, `tlsEntryErrors` and
+`tableErrors`, compare the destination with this unit's definition). A preemptible name with an
+addend is the PLT rule's. -/
 def bRuleErrors (cm : CodeModel) (N : Names) (sec : Section) (pos : Pos) (txt : String)
     (l : Kraken.Label) (a : Int) : List Error :=
   let dataSym : Bool := match N.syms[l]? with
@@ -435,6 +445,10 @@ def bRuleErrors (cm : CodeModel) (N : Names) (sec : Section) (pos : Pos) (txt : 
     [.reference pos s!"{txt}: a branch to {repr l}{AArch64.addendText a}, which may go through \
       the PLT (undefined, or preemptible under --pic), with a nonzero addend (the linker \
       would apply it to the PLT stub)"]
+  else if a != 0 && (N.syms[l]?.any (·.binding == .weak)) && N.secs.contains l then
+    [.reference pos s!"{txt}: a branch to {repr l}{AArch64.addendText a}, a weak definition, \
+      with a nonzero addend (another object's strong definition may replace it, and the branch \
+      would land at that offset into the replacement): branch to a local label instead"]
   else []
 
 /-- **The section window of a destination the assembler resolves**: a direct branch or `adr` to a
@@ -1287,6 +1301,26 @@ def tlsSeqItems (p : Program) : Std.HashSet (Nat × Nat) :=
     (AArch64.tlsSeqs s.items.toArray).foldl (init := S) fun S q =>
       q.items.foldl (init := S) fun S ii => S.insert (si, ii)
 
+/-- The names some instruction of the program reaches by initial-exec (`:gottprel:` or
+`:gottprel_lo12:`). -/
+def ieNames (p : Program) : Std.HashSet Kraken.Label :=
+  p.sections.foldl (init := {}) fun S s => s.items.foldl (init := S) fun S it => match it with
+    | .kraken (.instr i) => match AArch64.instrTlsRef i with
+      | some (.initialExec, l) => S.insert l
+      | _ => S
+    | _ => S
+
+/-- Why a descriptor access to `l` is refused when the unit also reaches `l` by initial-exec
+(`ieNames`): GNU `ld -shared` then relaxes the descriptor sequence to initial-exec, even with
+`--no-relax` (black box, 2.45.1 and 2.46: the descriptor's `ldr` becomes the initial-exec slot's
+load and its `add` and `blr` become `nop`s; the same sequence alone keeps its `blr`), so the linked words are not the sequence's (the plan's shared-library exception,
+milestone 20's finding 8: `ld -shared` keeps descriptors except alongside an initial-exec
+access). -/
+def descWithIeIssue (l : Kraken.Label) : String :=
+  s!"a TLS descriptor sequence for {repr l}, which this unit also reaches by initial-exec: GNU ld \
+    -shared then relaxes the descriptor to initial-exec (even with --no-relax), so the linked \
+    words are not the sequence's; use one model for {repr l}"
+
 /-- **No branch into a TLS access sequence**: no direct branch or `adr` of the program (a label
 plus an addend, or a literal displacement) has a destination at the offset of an instruction of
 a TLS sequence after its first, at the layout `L` (a label inside one already breaks it,
@@ -1316,7 +1350,12 @@ def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
     | _ => []
 
 /-- Why the TLS object `l`, a definition of this program, is not within its section's contents
-at the layout `L` (its bytes, at least one, from its label's offset), if it is not. -/
+at the layout `L` (its bytes, at least one, from its label's offset), if it is not; or, in a
+mergeable section, not within one of its entries. GNU `ld` merges identical entries of a
+`SHF_MERGE` section, so an object that spans two keeps only one entry's worth of storage: black
+box (2.45.1, 2.46), an 8-byte TLS object over two equal 4-byte entries of a custom mergeable TLS
+section links to a 4-byte `PT_TLS`, and its second half reads other storage; with 8-byte entries,
+to an 8-byte one. -/
 def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option String := do
   let (ls, o) ← L.labels[l]?
   let n ← match N.syms[l]?.bind (·.definition) with
@@ -1324,22 +1363,30 @@ def tlsExtentIssue (N : Names) (L : Layout.Layout) (l : Kraken.Label) : Option S
     | some (.atLabel (.untilLabel e) _) => L.labels[e]?.map fun (_, oe) => oe - o
     | _ => none
   let size := L.sizes.getD ls 0
-  if o + max n 1 ≤ size then none else
-  some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) is not within the {size} \
-    bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
-    contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
+  let e := N.entsize.getD ls 0
+  if o + max n 1 > size then
+    some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) is not within the {size} \
+      bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's \
+      contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
+  else if e > 0 && o % e + max n 1 > e then
+    some s!"the TLS object {repr l} ({n} bytes at offset {o} of {ls}) crosses an entry boundary \
+      of the mergeable section {ls} ({e}-byte entries): GNU ld merges identical entries, so the \
+      object's bytes are not kept together (keep a TLS object within one entry)"
+  else none
 
 /-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
 body): the code-model rule on its reference (`Check.tlsError?`), else the load rule
 (`loadIssue`: a TLS object of this program in a section that is not allocated, which GNU `ld`
 links into a `PT_TLS` of no memory size, so the access reaches storage the loader never
 allocated), else the extent rule (`tlsExtentIssue`: a TLS object of this program lies within
-its section's contents, at least one byte, at the layout `L`; black box, 2.42 and 2.46: an
-8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16` with no
-`PT_TLS`), and that it is in a TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
+its section's contents, at least one byte, and within one entry of a mergeable section, at the
+layout `L`; black box, 2.42 and 2.46: an 8-byte object at a lone label in an otherwise empty
+`.tbss` links to `TP + 16` with no `PT_TLS`), else, for a descriptor, that the unit does not
+also reach its name by initial-exec (`IE`, `ieNames`; `descWithIeIssue`), and that it is in a
+TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
 initial-exec under `pic`. -/
 def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
-    (C : Std.HashSet (Nat × Nat)) (s : Section) (items : Array Item) (si ii : Nat) (i : Instr) : List Error :=
+    (C : Std.HashSet (Nat × Nat)) (IE : Std.HashSet Kraken.Label) (s : Section) (items : Array Item) (si ii : Nat) (i : Instr) : List Error :=
   if !AArch64.isTlsInstr i then [] else
   let pos := Pos.item si ii
   let txt := instrLine i
@@ -1352,6 +1399,10 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (L : Layout.Layout)
     let cm := cm.orElse fun _ =>
       ((loadIssue N s l).orElse fun _ => tlsExtentIssue N L l).map fun w =>
         Error.reference pos s!"{txt}: {w}"
+    let cm := cm.orElse fun _ =>
+      if m == .generalDynamic && IE.contains l then
+        some (Error.reference pos s!"{txt}: {descWithIeIssue l}")
+      else none
     let sq := if C.contains (si, ii) then [] else
       [Error.reference pos s!"{txt}: {tlsSeqIssue items ii i m}"]
     cm.toList ++ sq
@@ -1368,6 +1419,7 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
   let F := p.forced cm t.assumeCopyRelocs t.assumeCanonicalPlt
   let V := sharedVeneers t p N L
   let C := tlsSeqItems p
+  let IE := ieNames p
   let iePic := t.iePic
   p.sections.zipIdx.flatMap fun (s, si) =>
     let items := s.items.toArray
@@ -1390,7 +1442,7 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
       w.map fun w => Error.reference pos s!"{txt}: {w}"
     match it with
     | .kraken (.instr i) =>
-      let tls := tlsErrors t iePic N L C s items si ii i
+      let tls := tlsErrors t iePic N L C IE s items si ii i
       if !refs.isEmpty || !tls.isEmpty then refs ++ tls
       else lo12AlignErrors N L (fun l => (info l).cpltForced) pos i
     | .kraken (.word n e) =>

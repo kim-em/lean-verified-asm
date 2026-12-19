@@ -376,7 +376,12 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   space in every process that loads the library; GNU `ld` never sets `DF_STATIC_TLS` to say so);
 * a descriptor only under `pic` (`descriptorExe`: GNU `ld` relaxes a descriptor in an executable,
   to initial-exec or local-exec, so the linked words are not the sequence's, and
-  `CodeModel.kindOk` allows the descriptor kinds only under `pic`).
+  `CodeModel.kindOk` allows the descriptor kinds only under `pic`), and not to a name the unit
+  also reaches by initial-exec (`Interface.descWithIeIssue`, program-wide: GNU `ld -shared` then
+  relaxes the descriptor to initial-exec). Across link inputs the checker cannot see this: the
+  user must not link a descriptor access and another input's initial-exec access to the same
+  name into one shared library (the plan's shared-library exception: `ld -shared` keeps
+  descriptors except alongside an initial-exec access).
 
 Whether a local-exec offset is in range (`TLSLE_ADD_TPREL_HI12`'s `[0, 2 ^ 24)`) depends on the
 whole link, so it is not checked: the checker accepts such references and reports them

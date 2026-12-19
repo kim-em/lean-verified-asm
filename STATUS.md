@@ -2881,6 +2881,12 @@ this library at `076f3f98` (the milestone-13 split):
     code models' rules (docs/ASM-aarch64.md, "Thread-local access"): local-exec and initial-exec
     in an executable, the descriptor sequence only under `pic` (`TlsIssue.descriptorExe`), and
     initial-exec under `pic` with `Target.iePic`, as `CodeModel.kindOk` allows.
+    A descriptor for a name the unit also reaches by initial-exec is refused, and so is a TLS
+    object that crosses an entry of a mergeable section.
+  - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
+    (another object's strong definition may replace it).
+  - `Interface.Names` gains `entsize`; `Interface.tlsErrors` takes the unit's initial-exec names
+    (`ieNames`).
 
 - **AArch64 TLS relocation kinds (milestone 20, step 20.7).** Breaking, with no compatibility
   path:
