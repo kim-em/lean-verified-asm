@@ -5,15 +5,18 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import VerifiedAsm.Link.Core
+public import VerifiedAsm.Link.Tls
 public import Kraken.AArch64.Semantics
+public import Kraken.AArch64.Stack
+public import AArch64Asm.Clobbers
 
 /-!
 # The AArch64 link model
 
 `LinkModel` is AArch64's link model: the core `VerifiedAsm.Link.LinkCore` (bindings, preemption,
 interposition, `inUnit` and `localBound`, the GOT and PLT slots; see that module's
-documentation) over AArch64's definitions (`Def`, an address; milestone 20 adds the
-thread-local data and the `gottprel` and `tlsdesc` slots). What is AArch64's:
+documentation) over AArch64's definitions (`Def`: an address and the core's thread-local data,
+`TlsDef`), with the thread-local slots `gottprel` and `tlsdesc`. What is AArch64's:
 
 * the GOT: `got l` is the address of `l`'s slot, `G(GDAT(S))` in AAELF64's terms, which the
   `R_AARCH64_ADR_GOT_PAGE` and `R_AARCH64_LD64_GOT_LO12_NC` relocations of
@@ -31,10 +34,24 @@ thread-local data and the `gottprel` and `tlsdesc` slots). What is AArch64's:
   theorem (`AArch64Asm.Link.Range`). For the emitter's zero-addend `bl` only, that the veneer or
   the PLT entry reaches `bind l` is the lowering theorems' assumption
   (`AArch64Asm.Link.Lowering`, `Veneer`); a `JUMP26` or a call with an addend has no lowering
-  theorem.
+  theorem;
+* thread-local storage, in SYSVABI64's variant I, over the core's TLS model
+  (`VerifiedAsm.Link.Tls`): a thread's state is a `ThreadTls`, whose thread pointer `th.tp` is
+  `tpidr_el0`, with the 16-byte TCB at it and the static TLS blocks after it. A definition in
+  static TLS has the offset `tprel l` from the thread pointer (AAELF64's `TPREL(S)`, the core's
+  static view `TlsDef.tpoff`), the selected definition's: `tprel l = some o` is **static-TLS
+  eligibility**, which local-exec and initial-exec both need, initial-exec independently of
+  its GOT slot, and `ThreadTls.Wf`'s equation `th.block (module l) + dtpoff l = th.tp + o` holds
+  for exactly those definitions. A symbol's address in the thread is `LinkCore.tlsAddr M th l`.
+  The GOT slot `gottprel l` (`G(GTPREL(S))`) holds the offset (`GotTprelFilled`), and the
+  descriptor `tlsdesc l` (`G(GTLSDESC(S))`, two GOT words) the resolver function and its argument
+  (`TlsDescFilled`). The descriptor call's callee contract is `TlsDescRet`: the resolver returns
+  the symbol's offset from the thread pointer in `x0`, and may change only `x0`, `x1`, `x30`,
+  the flags and the stack it is allowed below `sp`; it may run anywhere, so it is a call-boundary
+  premise, never an assumption (`tlsDescRet_exists` shows it can be met).
 
-`LinkModel.resolver` gives Kraken's AArch64 `SymbolResolver` (the `:got:` modifier from `got`;
-the TLS modifiers resolve nothing until milestone 20), so linked code is run with
+`LinkModel.resolver` gives Kraken's AArch64 `SymbolResolver` (the `:got:` modifier from `got`,
+and the TLS modifiers from `tprel`, `gottprel` and `tlsdesc`), so linked code is run with
 `Kraken.AArch64.Executable.withResolver`, and `LinkModel.symValue` and `gotValue` give the
 encoder's `Fixup.valueWith` the values of `S` (see `AArch64Asm.Link.Range` for
 representability). They are run-time values: for a relocation the static linker patches, the
@@ -42,9 +59,10 @@ value it writes; for one it turns into a dynamic relocation (an `ABS64` word to 
 name in a PIE or shared object), the value the word holds after loading, not the bytes `ld`
 writes in the file.
 
-The loader assumptions (the image is mapped as laid out, the GOT is filled before code runs) are
-separation-logic predicates and hypotheses of the theorems that need them, not consequences of
-the model.
+The loader assumptions (the image is mapped as laid out, the GOT and the TLS slots and descriptors
+are filled before code runs, the thread's TLS state is well formed and `tpidr_el0` is its
+thread pointer) are separation-logic predicates and hypotheses of the theorems that need them,
+not consequences of the model.
 -/
 
 @[expose] public section
@@ -52,15 +70,25 @@ the model.
 open VerifiedAsm VerifiedAsm.Link
 namespace AArch64Asm.Link
 
-/-- A definition a name can be bound to: its address. (Milestone 20 adds the thread-local
-module and offsets.) -/
-structure Def where
+/-- A definition a name can be bound to: its address and, for a thread-local symbol, the core's
+TLS data (`TlsDef`): its module, its offset in the module's block, and, in static TLS, its
+offset from the thread pointer (`TPREL`). -/
+structure Def extends TlsDef where
   addr : Int64
   deriving DecidableEq, Repr, Inhabited
 
+instance : HasTls Def := ⟨Def.toTlsDef⟩
+
 /-- What linking and loading decide about every name (see the module documentation): the core
-model over AArch64's definitions. -/
-abbrev LinkModel := LinkCore Def Def.addr
+model over AArch64's definitions, whose `sel` determines the TLS module and offsets too
+(`LinkCore.module`, `dtpoff`, `tpoff`), and the TLS slots. -/
+structure LinkModel extends LinkCore Def Def.addr where
+  /-- The address of the GOT slot holding the symbol's offset from the thread pointer,
+  `G(GTPREL(S))` (initial-exec). -/
+  gottprel : Kraken.Label → Option Int64 := fun _ => none
+  /-- The address of the symbol's TLS descriptor, two GOT words (the resolver function and its
+  argument), `G(GTLSDESC(S))`. -/
+  tlsdesc : Kraken.Label → Option Int64 := fun _ => none
 
 /-- A fact about the linked image that the link model, one address per name, does not carry, for
 `LinkModel.Faithful` (`AArch64Asm.Link.Relocs`): the caller supplies it from the image. -/
@@ -73,15 +101,30 @@ namespace LinkModel
 
 variable (M : LinkModel)
 
+/-- The selected definition's offset from the thread pointer, `TPREL(S)`, for a definition in
+static TLS (the core's static view, `LinkCore.tpoff`): `M.tprel l = some o` is static-TLS
+eligibility. -/
+def tprel (l : Kraken.Label) : Option Int64 := M.tpoff l
+
 /-- The values of relocation modifiers: Kraken's AArch64 `SymbolResolver`. `:got:` and
-`:got_lo12:` reach the GOT slot; the TLS modifiers (`gottprel`, `tlsdesc`, `tprel`) resolve
-nothing until milestone 20 (the code-model checker refuses them). -/
+`:got_lo12:` reach the GOT slot, `:gottprel:` and `:gottprel_lo12:` the slot holding the
+symbol's `TPREL`, `:tlsdesc:` and `:tlsdesc_lo12:` its descriptor, and `:tprel_hi12:` and
+`:tprel_lo12_nc:` take its `TPREL` itself. -/
 @[instance_reducible] def resolver : Kraken.AArch64.SymbolResolver where
   symbol?
     | .got, l => M.got l
-    | _, _ => none
+    | .gottprel, l => M.gottprel l
+    | .tlsdesc, l => M.tlsdesc l
+    | .tprel, l => M.tprel l
 
 theorem resolver_got (l : Kraken.Label) : M.resolver.symbol? .got l = M.got l := rfl
+
+theorem resolver_gottprel (l : Kraken.Label) : M.resolver.symbol? .gottprel l = M.gottprel l :=
+  rfl
+
+theorem resolver_tlsdesc (l : Kraken.Label) : M.resolver.symbol? .tlsdesc l = M.tlsdesc l := rfl
+
+theorem resolver_tprel (l : Kraken.Label) : M.resolver.symbol? .tprel l = M.tprel l := rfl
 
 /-- `S` for a relocation against the symbol: the bound definition at run time (for a name that
 is not remote, the unit's own one). For a word `ld` leaves to a dynamic relocation it is the
@@ -129,6 +172,65 @@ def gotValue (l : Kraken.Label) : Option Int := (M.got l).map Int64.toInt
 /-- The loader (or `ld`, statically) filled a GOT slot with a binding. -/
 def GotFilled (slot a : Int64) : DataMem → Prop :=
   Eq (a.toUInt64.At slot.toBitVec)
+
+/-- The loader (or `ld`, statically) filled `l`'s initial-exec slot, exactly the slot
+`M.gottprel l`, with the offset `o` from the thread pointer. Nothing holds without a slot. -/
+def GotTprelFilled (l : Kraken.Label) (o : Int64) : DataMem → Prop :=
+  match M.gottprel l with
+  | some slot => Eq (o.toUInt64.At slot.toBitVec)
+  | none => fun _ => False
+
+theorem gotTprelFilled_eq {l : Kraken.Label} {slot : Int64} (h : M.gottprel l = some slot)
+    (o : Int64) : M.GotTprelFilled l o = Eq (o.toUInt64.At slot.toBitVec) := by
+  simp [GotTprelFilled, h]
+
+/-- The loader filled `l`'s descriptor, exactly the descriptor `M.tlsdesc l` of the referenced
+symbol: the resolver function `fn` in its first word and its argument `arg` in its second.
+Nothing holds without a descriptor. -/
+def TlsDescFilled (l : Kraken.Label) (fn arg : Int64) : DataMem → Prop :=
+  match M.tlsdesc l with
+  | some d => Eq (fn.toUInt64.At d.toBitVec) ⋆ Eq (arg.toUInt64.At (d + 8).toBitVec)
+  | none => fun _ => False
+
+theorem tlsDescFilled_eq {l : Kraken.Label} {d : Int64} (h : M.tlsdesc l = some d)
+    (fn arg : Int64) : M.TlsDescFilled l fn arg =
+      (Eq (fn.toUInt64.At d.toBitVec) ⋆ Eq (arg.toUInt64.At (d + 8).toBitVec)) := by
+  simp [TlsDescFilled, h]
+
+/-- What the descriptor call's `blr` may change: `x0` (the result), `x1`, `x30` (the link
+register) and the flags. -/
+def tlsDescClobbers : Clobbers := { xregs := [.X0, .X1, .X30], nzcv := true }
+
+/-- **The descriptor resolver's contract**, from the call's entry state `t` (`x0` the descriptor,
+`x1` its function, `x30` the return address) to its return state `t'`, at which execution
+resumes at that return address. For the thread `th` and the symbol `l` of the descriptor
+`M.tlsdesc l` holding `fn` and `arg`, with `n` bytes of stack below `sp` the resolver may use:
+
+* `x0` is the symbol's offset from the thread pointer, `tlsAddr th l − th.tp`;
+* every register but `x0`, `x1` and `x30`, `sp`, `tpidr_el0` and the pointer-authentication
+  state are as at entry, and the flags are unconstrained (`tlsDescClobbers`); so is any state the
+  resolver, like every callee, may change that the machine state does not record;
+* memory still has the descriptor, the `n` bytes below the entry `sp` (owned, their contents
+  unconstrained), and the rest `R'` as it was.
+
+It constrains the callee, not the caller: a theorem takes it as the premise of an inner
+implication (`tlsDescRet_exists` shows every entry state has return states satisfying it). -/
+def TlsDescRet (th : ThreadTls) (l : Kraken.Label) (fn arg : Int64) (n : Nat)
+    (R' : DataMem → Prop) (t t' : Kraken.AArch64.MachineData) : Prop :=
+  (∃ a, M.tlsAddr th l = some a ∧ t'.regs.X0 = (a - th.tp).toUInt64) ∧
+    tlsDescClobbers.Agree t t' ∧
+    (t'.dmem =⋆ M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.regs.SP.toBitVec ⋆ R')
+
+/-- The contract can be met from every entry state with the descriptor and the allowed stack, for
+a symbol whose address the thread has. -/
+theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {a : Int64}
+    (ha : M.tlsAddr th l = some a) {fn arg : Int64} {n : Nat} {R' : DataMem → Prop}
+    {t : Kraken.AArch64.MachineData}
+    (ht : t.dmem =⋆ M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.regs.SP.toBitVec ⋆ R') :
+    ∃ t', M.TlsDescRet th l fn arg n R' t t' := by
+  refine ⟨{ t with regs := { t.regs with X0 := (a - th.tp).toUInt64 } }, ⟨a, ha, rfl⟩,
+    ⟨fun r hr => ?_, fun _ => rfl, fun _ => rfl, rfl, rfl⟩, ht⟩
+  cases r <;> simp_all [tlsDescClobbers, Kraken.AArch64.Reg64s.getXReg]
 
 end LinkModel
 

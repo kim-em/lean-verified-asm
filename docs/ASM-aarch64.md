@@ -407,8 +407,9 @@ them:
   through `adrp` and `ldr :lo12:`, as in the feasibility proof.
 * **The TLS relocation modifiers** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
   `tprel`: `:gottprel:`, `:tlsdesc:`, `:tprel_hi12:`, …), and `:hi12:` (milestone 20). The
-  encoder and `checkInstr` take their forms (step 20.7, "The encoder"); the printer's rules and
-  the link check refuse them until the TLS link model and checker rules (steps 20.8 and 20.9).
+  encoder and `checkInstr` take their forms (step 20.7, "The encoder"), and the link model
+  resolves them (step 20.8); the printer's rules refuse them until the TLS checker rules (step
+  20.9).
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -1045,9 +1046,10 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
   into and the program forces: `Program.forced`, the code-model checker's own evidence), only
   the GOT kinds, `ABS64`, `CALL26` and `JUMP26`;
 * `ABS32` only under `nonPic`;
-* no TLS kind, under any code model, until the TLS link model (milestone 20, step 20.8) says
-  which are allowed: the encoder makes them, and the printer's rules already refuse their
-  operators.
+* the local-exec kinds only in an executable (`nonPic`, `pie`) and for a name that is not
+  remote; the initial-exec kinds in an executable, and under `pic` with the opt-in
+  `Target.iePic` (an API field, off by default); the descriptor kinds only under `pic`. The
+  printer's rules still refuse every TLS operator (step 20.9 adds the TLS rules).
 
 Every instruction must also encode, and every data word must have a modelled shape
 (`AArch64.wordUnmodelled`: the words the structural checker refuses, `.2byte g` and `.4byte .`
@@ -1199,9 +1201,20 @@ are the linked image's is a separate, unformalised assumption (see "The range th
 
 **The link model** (`AArch64Asm.Link.Model`) is the core's `LinkCore` (bindings, preemption,
 interposition, `inUnit`, the GOT and PLT slots; `docs/ASM.md`, "Link model") over AArch64's
-definitions, an address each (`Link.Def`; milestone 20 adds the thread-local data):
-`Link.LinkModel` is `LinkCore Def Def.addr`. `LinkModel.resolver` is Kraken's AArch64
-`SymbolResolver` (`:got:` from `got`; the TLS modifiers resolve nothing until milestone 20),
+definitions (`Link.Def`: an address and the core's thread-local data, `TlsDef`), with the
+thread-local slots: `Link.LinkModel` extends `LinkCore Def Def.addr` with `gottprel`, each
+symbol's initial-exec GOT slot (`G(GTPREL(S))`), and `tlsdesc`, its descriptor
+(`G(GTLSDESC(S))`). `LinkModel.tprel l` is the selected definition's offset from the thread
+pointer, present exactly for a definition in static TLS. A thread's TLS state is the core's
+`ThreadTls` (its thread pointer, `tpidr_el0`, and each module's block), well formed
+(`ThreadTls.Wf`) when `th.block (module l) + dtpoff l = th.tp + o` for every definition with
+`tprel l = some o`; `LinkCore.tlsAddr M th l` is a symbol's address in the thread. The loader
+assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
+`TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
+the descriptor resolver's callee contract is `TlsDescRet`, met from every entry state
+(`tlsDescRet_exists`). `LinkModel.resolver` is Kraken's AArch64
+`SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
+`:tprel_hi12:`/`:tprel_lo12_nc:` from `tprel`),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the
 loader assumption that a slot holds its binding (or `ld` filled it statically: GNU `ld` does not
 relax GOT loads). The lowering theorems (`AArch64Asm.Link.Lowering`) use them.
@@ -1296,8 +1309,10 @@ value (`RelocKind.InRange` is `RelocKind.Fits` of `RelocKind.value`), so an addr
 or signed is the same address. The kinds with no overflow check (`RelocKind.checked`: `ABS64`,
 `PREL64` and the `:lo12:` kinds) write its low bits, whatever it is. It is pure arithmetic, under
 every code model, with `S` from `LinkModel.relocSym`: the binding, the GOT slot for the GOT kinds,
-and for `CALL26`/`JUMP26` the branch's target less the addend; nothing yet for the TLS kinds
-(their link-model tables are step 20.8's), whose arithmetic is proved against supplied tables:
+for `CALL26`/`JUMP26` the branch's target less the addend, and for the TLS kinds the selected
+definition's `TPREL`, its initial-exec slot or its descriptor, whose alignment
+(`SmallModel.gottprelAlign`, `tlsdescAlign`) gives the scaled `ldr` forms theirs; the TLS
+arithmetic is also proved against supplied tables:
 `RelocKind.apply_ok`, `Fixup.valueWith_ok`, `Fixup.withLink_tprel_value_ok` (the local-exec
 kinds: the value of `TPREL(S) + A`, `T l + A`, for every `T`) and
 `Fixup.withLink_indirect_value_ok` (the initial-exec and descriptor kinds: the value of the

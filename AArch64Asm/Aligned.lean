@@ -572,11 +572,11 @@ theorem Sub.spFree {p : Kraken.AArch64.Program} [Layout p] [Layout W] {i : Nat}
 end Linked
 
 /-- **A linked fragment that keeps `sp` runs aligned**: in every unit `W` that contains it, linked
-against every resolver, from an aligned state its runs are aligned runs of `W`, ending with `sp`
-unchanged. (There is no `ResolverMachine alignedMachine`, so this is the aligned form of
+against every resolver that meets its requirement, from an aligned state its runs are aligned
+runs of `W`, ending with `sp` unchanged. (There is no `ResolverMachine alignedMachine`, so this is the aligned form of
 `Linked.spec`, not a `Linked alignedMachine`.) -/
 theorem Linked.toAligned {G : Type} (f : Linked G) (h : keepsSpB f.prog = true)
-    (R : SymbolResolver) (W : Kraken.AArch64.Program) [WellFormedLayout W] (i : Nat)
+    (R : SymbolResolver) (hreq : f.req R) (W : Kraken.AArch64.Program) [WellFormedLayout W] (i : Nat)
     (lv : WellFormedLayout f.prog) (hsub : @Sub _ _ f.prog lv.toLayout W _ i)
     (A : Kraken.Label → Int64) (g : G) (hres : Resolves W f.externs A) (s : MachineData)
     (hpre : f.pre lv A g s) (ha : SpAligned s) :
@@ -588,7 +588,7 @@ theorem Linked.toAligned {G : Type} (f : Linked G) (h : keepsSpB f.prog = true)
   letI := spFreeWF W
   have hres' : Resolves (W.map spFree) f.externs A := fun l hl => by
     rw [toExecutable_spFree, labels_spFreeExec]; exact hres l hl
-  have hrun := f.spec R (W.map spFree) i lv (Sub.spFree h hsub) A g hres' s hpre
+  have hrun := f.spec R hreq (W.map spFree) i lv (Sub.spFree h hsub) A g hres' s hpre
   change Eventually (step1 (Executable.withResolver
     (@Kraken.Program.toExecutable _ _ (W.map spFree) (spFreeLayout W)) R)) _
     ⟨s, (@Kraken.Program.toExecutable _ _ (W.map spFree) (spFreeLayout W)).addrOf i⟩ at hrun

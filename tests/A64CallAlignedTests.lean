@@ -46,7 +46,7 @@ def model (slot : Int64) : LinkModel where
 def boundModel (slot a : Int64) : LinkModel where
   pre _ := true
   localDef _ := none
-  sel _ := some ⟨a⟩
+  sel _ := some { addr := a }
   got _ := some slot
   plt _ := none
 
@@ -163,8 +163,8 @@ theorem blUnit_a64 : A64Layout blUnit :=
 /-- A link model binding every name, directly, to the unit's definition at `addr`. -/
 def directModel (addr : Int64) : LinkModel where
   pre _ := false
-  localDef _ := some ⟨addr⟩
-  sel _ := some ⟨addr⟩
+  localDef _ := some { addr := addr }
+  sel _ := some { addr := addr }
   got _ := none
   plt _ := none
 

@@ -27,6 +27,7 @@ public import VerifiedAsm.Layout
 public import VerifiedAsm.Frame.Slots
 public import VerifiedAsm.Frame.Config
 public import VerifiedAsm.Link.Core
+public import VerifiedAsm.Link.Tls
 public import VerifiedAsm.Fragment
 public import VerifiedAsm.Verified
 public import VerifiedAsm.Guarded

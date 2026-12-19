@@ -304,10 +304,29 @@ theorem step1_withResolver_of_free (R : SymbolResolver) {p : Kraken.AArch64.Prog
   obtain ⟨i, rfl, -⟩ := Kraken.Program.mem_directivesAtAddress p hc
   exact h _ (List.getElem_mem _)
 
-/-- The AArch64 resolver machine: Kraken's AArch64 symbol resolvers, with Kraken's resolver
-lemmas and `step1_withResolver_of_free` as its laws. -/
+/-- The modifiers and symbols of a constant's `ConstExpr.sym`s. -/
+def ConstExpr.syms : ConstExpr → List (SymModifier × Kraken.Label)
+  | .sym m l => [(m, l)]
+  | .add a b | .sub a b => ConstExpr.syms a ++ ConstExpr.syms b
+  | .pg_hi21 e | .lo12 e | .hi12 e => ConstExpr.syms e
+  | .label _ | .int64 _ | .before_current_instruction | .after_current_instruction => []
+
+/-- The keys a directive refers to, for `VerifiedAsm.AgreesOn`: the modifier and symbol of each
+`ConstExpr.sym` in an instruction's constants (`AArch64.instrConsts`) or a data word. A page
+and a low-12 relocation of one symbol (`:gottprel:` and `:gottprel_lo12:`) give the same
+key. -/
+def directiveRefs : Kraken.AArch64.Directive → List (SymModifier × Kraken.Label)
+  | .instr i => (AArch64.instrConsts i).flatMap (ConstExpr.syms ·.2)
+  | .word _ e => ConstExpr.syms e
+  | _ => []
+
+/-- The AArch64 resolver machine: Kraken's AArch64 symbol resolvers, looked up by modifier and
+symbol, with Kraken's resolver lemmas and `step1_withResolver_of_free` as its laws. -/
 instance resolverMachine : ResolverMachine machine where
   Resolver := SymbolResolver
+  Key := SymModifier × Kraken.Label
+  lookup R k := R.symbol? k.1 k.2
+  refs := directiveRefs
   resolver e := Executable.resolver e
   withResolver e R := Executable.withResolver e R
   interp L R d := @Directive.interp L R d
