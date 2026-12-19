@@ -374,7 +374,9 @@ checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction a
   defined in a shared library has no link-time offset from the thread pointer);
 * initial-exec under `pic` only with the opt-in `iePic` (`initialExecPic`: it needs static TLS
   space in every process that loads the library; GNU `ld` never sets `DF_STATIC_TLS` to say so);
-* a descriptor under every code model.
+* a descriptor only under `pic` (`descriptorExe`: GNU `ld` relaxes a descriptor in an executable,
+  to initial-exec or local-exec, so the linked words are not the sequence's, and
+  `CodeModel.kindOk` allows the descriptor kinds only under `pic`).
 
 Whether a local-exec offset is in range (`TLSLE_ADD_TPREL_HI12`'s `[0, 2 ^ 24)`) depends on the
 whole link, so it is not checked: the checker accepts such references and reports them
@@ -535,6 +537,8 @@ inductive TlsIssue where
   | localExecPreemptible
   /-- Initial-exec under `pic` without the opt-in. -/
   | initialExecPic
+  /-- A descriptor outside `pic`. -/
+  | descriptorExe
   deriving DecidableEq, Repr, Inhabited
 
 namespace Check
@@ -548,7 +552,7 @@ def tlsError? (cm : CodeModel) (iePic : Bool) (si : SymInfo) (m : TlsModel) :
   | .localExec =>
     if cm == .pic then some .localExecPic else if si.pre then some .localExecPreemptible else none
   | .initialExec => if cm == .pic && !iePic then some .initialExecPic else none
-  | .generalDynamic | .localDynamic => none
+  | .generalDynamic | .localDynamic => if cm == .pic then none else some .descriptorExe
 
 end Check
 

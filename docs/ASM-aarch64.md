@@ -1088,9 +1088,10 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   field, which the CLI does not set): the library then needs static TLS space in every process
   that loads it. GNU `ld` never sets `DF_STATIC_TLS` for such a library, and glibc may serve a
   `dlopen` of it from the static TLS surplus, or refuse it, so the opt-in is the user's promise
-  that the library is loaded at startup (or that the surplus suffices). (Step 20.8 adds the
-  field; until then the rules take it as `false`.)
-* the descriptor sequence under every code model, to any name but an undefined weak one;
+  that the library is loaded at startup (or that the surplus suffices);
+* the descriptor sequence only under `pic`, to any name but an undefined weak one: in an
+  executable GNU `ld` relaxes it to initial-exec or local-exec, so the linked words are not the
+  sequence's (`CodeModel.kindOk` allows the descriptor kinds only under `pic` too);
 * as for any reference from code, not to a TLS object of this program in a section that is not
   allocated (`loadIssue`): GNU `ld` links it into a `PT_TLS` of no memory size, so the access
   reaches storage the loader never allocated;
@@ -1098,9 +1099,9 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   one byte (`tlsExtentIssue`): black box, 2.42 and 2.46, an 8-byte object at a lone label in an
   otherwise empty `.tbss` links to `TP + 16` with no `PT_TLS`, so nothing is allocated.
 
-A rule's error at an item replaces the code model's relocation-kind error there. Until step 20.8
-lets `CodeModel.kindOk` allow the TLS kinds, the link check still refuses the relocations of
-every TLS sequence the rules accept ("The link check").
+A rule's error at an item replaces the code model's relocation-kind error there. The rules agree
+with `CodeModel.kindOk` ("The link check"), so the relocations of every sequence they accept are
+of kinds the code model allows, and `CheckedProgram.relocs_ok` covers them.
 
 **The local-exec note.** Whether `TPREL(S + A)` is in `[0, 2^24)` (`TLSLE_ADD_TPREL_HI12`'s
 range, which `ld` checks) depends on the whole link: where the other inputs' TLS goes, which
@@ -1119,9 +1120,11 @@ note never flags an access that may be in range. The
 offset is within the symbol's own section: another TLS section of the unit may be placed before
 it, so a 16 MiB `.tbss.pad` before a separate `.tbss` does not raise its symbols' bounds.
 
-The CLI fixtures `tests/json/aarch64/valid/tls_local_exec.json`, `tls_initial_exec.json` and
-`tls_descriptor.json` hold each sequence; `tls_refused.json` holds the refusals under `nonPic`,
-and `tests/json/cases.json` the `--pic` ones. The rules' unit tests are in
+The CLI fixtures `tests/json/aarch64/valid/tls_local_exec.json` and `tls_initial_exec.json` hold
+the executables' sequences, linked and run under `-no-pie` and `-pie`; `tls_descriptor.json` is a
+shared library with the descriptor sequence, run under `--pic` with `-shared` and the executable
+`tests/aarch64/lib/tls_descriptor_main.s`, and refused under `nonPic`. `tls_refused.json` holds the
+refusals under `nonPic`, and `tests/json/cases.json` the `--pic` ones. The rules' unit tests are in
 `tests/A64LinkTests.lean` ("Thread-local access").
 
 ### The link check
@@ -1141,8 +1144,8 @@ the encoder's fixups and the data words' (`itemFixups`), and the allowed kinds a
 * `ABS32` only under `nonPic`;
 * the local-exec kinds only in an executable (`nonPic`, `pie`) and for a name that is not
   remote; the initial-exec kinds in an executable, and under `pic` with the opt-in
-  `Target.iePic` (an API field, off by default); the descriptor kinds only under `pic`. The
-  printer's rules still refuse every TLS operator (step 20.9 adds the TLS rules).
+  `Target.iePic` (an API field, off by default); the descriptor kinds only under `pic`. The TLS
+  rules of the code-model checker agree ("Thread-local access").
 
 Every instruction must also encode, and every data word must have a modelled shape
 (`AArch64.wordUnmodelled`: the words the structural checker refuses, `.2byte g` and `.4byte .`

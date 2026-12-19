@@ -2878,8 +2878,9 @@ this library at `076f3f98` (the milestone-13 split):
     `.tlsdesccall`'s symbol (as a TLS one).
   - The program checker accepts the TLS operators in their places (`AArch64.tlsIssues`) and
     `BLR_tlsdesc`, and the code-model checker refuses them outside the three sequences and the
-    code models' rules (docs/ASM-aarch64.md, "Thread-local access"). Every accepted sequence is
-    still refused by `CodeModel.kindOk` until step 20.8.
+    code models' rules (docs/ASM-aarch64.md, "Thread-local access"): local-exec and initial-exec
+    in an executable, the descriptor sequence only under `pic` (`TlsIssue.descriptorExe`), and
+    initial-exec under `pic` with `Target.iePic`, as `CodeModel.kindOk` allows.
 
 - **AArch64 TLS relocation kinds (milestone 20, step 20.7).** Breaking, with no compatibility
   path:

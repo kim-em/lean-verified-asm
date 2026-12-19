@@ -1,12 +1,12 @@
 {
   "format": "lean-verified-asm", "version": 1, "target": "aarch64",
   "symbols": [
-    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "lib_tv", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Llib_tv_end"}}}},
     {"name": "tv", "binding": "global", "type": "tls_object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}}
   ],
   "sections": [
     {"name": ".text", "items": [
-      {"label": "main"},
+      {"label": "lib_tv"},
       {"instr": {"op": "STP", "size": 64, "src1": "x29", "src2": "x30", "dst": {"base": "sp", "imm": -16, "index": "pre"}}},
       {"instr": {"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}},
       {"comment": "a TLS descriptor call: the offset of tv in x0, plus the thread pointer"},
@@ -17,11 +17,11 @@
       {"instr": {"op": "MRS", "dst": "x1", "sysreg": "tpidr_el0"}},
       {"instr": {"op": "ADD_s", "size": 64, "dst": "x0", "src1": "x0", "src2": "x1"}},
       {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x0", "imm": 0}}},
-      {"comment": "tv = 42: exit 0 when it reads back"},
+      {"comment": "tv = 42: return 0 when it reads back"},
       {"instr": {"op": "SUB_e", "size": 32, "dst": "w0", "src1": "w0", "src2": {"imm": 42}}},
       {"instr": {"op": "LDP", "size": 64, "dst1": "x29", "dst2": "x30", "src": {"base": "sp", "imm": 16, "index": "post"}}},
       {"instr": {"op": "RET", "target": "x30"}},
-      {"label": ".Lmain_end"}
+      {"label": ".Llib_tv_end"}
     ]},
     {"name": ".tdata", "items": [{"align": 2}, {"label": "tv"}, {"int": {"size": 4, "value": 42}}]}
   ]

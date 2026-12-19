@@ -500,12 +500,9 @@ def printed (t : Target) (p : AArch64Asm.Program) : Option String :=
 /-! ## Thread-local access (milestone 20, step 20.9)
 
 The TLS rules of `checkCodeModel`: the three sequences (`AArch64.tlsSeqs`) and which code model
-each is allowed under (`Check.tlsError?`), and the local-exec note (`Interface.tprelNote`).
-
-TEMPORARY until step 20.8 lets `CodeModel.kindOk` allow the TLS relocation kinds: every TLS
-item the rules accept still has an `Error.relocKind`, so "accepted" here is `tlsOk`: no error
-but those. Step 20.8's rebase turns `tlsOk` into `ok` and adds the `Target.iePic` cases (the
-block at the end of this section). -/
+each is allowed under (`Check.tlsError?`, which agrees with `CodeModel.kindOk`), the opt-in
+`Target.iePic`, and the local-exec note (`Interface.tprelNote`). `CheckedProgram.relocs_ok` on
+accepted sequences is in "The range theorem on a checked program". -/
 
 def tobj (n : String) (b : Binding := .global) (v : Visibility := .default) : Symbol :=
   { name := n, binding := b, visibility := v, type := .tlsObject,
@@ -550,12 +547,14 @@ def desc (s : String) (c : XReg := .X1) : List AArch64Asm.Item :=
    ins (.MRS .X1 .TPIDR_EL0),
    ins (.ADD_s (w := .W64) .X0 .X0 (RegOrZr.X1 : ShiftRegExpr .W64))]
 
-/-- The errors other than `Error.relocKind` (TEMPORARY until step 20.8, as above). -/
+/-- The errors' texts. -/
 def tlsErrs (t : Target) (p : AArch64Asm.Program) : List String :=
-  ((checkErrors t p).toList.filter (!·.isRelocKind)).map toString
-def tlsOk (t : Target) (p : AArch64Asm.Program) : Bool := (tlsErrs t p).isEmpty
+  (checkErrors t p).toList.map toString
+/-- Whether `check` accepts `p` under `nonPic`, `pie` and `pic`, with the opt-in `iePic` off. -/
 def tlsVerdicts (p : AArch64Asm.Program) : List Bool :=
-  [CodeModel.nonPic, .pie, .pic].map fun cm => tlsOk (tgt cm) p
+  [CodeModel.nonPic, .pie, .pic].map fun cm => ok (tgt cm) p
+/-- The target `tgt cm` with the initial-exec opt-in. -/
+def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
 
 -- Each sequence is one `TlsSeq` of the expected model, symbol and items (after the function's 3).
 #guard (seqsOf (tprog (le "tv"))).map
@@ -581,10 +580,27 @@ def tlsVerdicts (p : AArch64Asm.Program) : List Bool :=
 #guard ["tv", "tl", "th", "twd", "te", "thx"].all fun s =>
   tlsVerdicts (tprog (ie s)) == [true, true, false]
 #guard tlsVerdicts (tprog (ie "tw")) == [false, false, false]
--- The descriptor sequence: under every code model, to any name but an undefined weak one.
+-- The descriptor sequence: only under `pic` (`ld` relaxes it in an executable), to any name but an
+-- undefined weak one.
 #guard ["tv", "tl", "th", "twd", "te", "thx"].all fun s =>
-  tlsVerdicts (tprog (desc s)) == [true, true, true]
+  tlsVerdicts (tprog (desc s)) == [false, false, true]
 #guard tlsVerdicts (tprog (desc "tw")) == [false, false, false]
+#guard tlsErrs (tgt .pie) (tprog (desc "tv")) ==
+  [3, 4, 5, 6].map fun i => s!"sections[0].items[{i}]: {(["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv", ".tlsdesccall tv; blr x1"])[i - 3]!}: a TLS descriptor sequence for \"tv\" outside --pic (GNU ld relaxes a descriptor in an executable, so the linked words are not the sequence's; use the local-exec or initial-exec sequence)"
+-- The opt-in `iePic`: initial-exec under `pic`, to any name but an undefined weak one; it changes
+-- nothing else (local-exec stays refused under `pic`, the executables' verdicts are unchanged).
+#guard ["tv", "tl", "th", "twd", "te", "thx"].all fun s => ok (tgtIe .pic) (tprog (ie s))
+#guard !ok (tgtIe .pic) (tprog (ie "tw")) && !ok (tgtIe .pic) (tprog (le "tv")) &&
+  ok (tgtIe .pic) (tprog (desc "tv"))
+#guard [CodeModel.nonPic, .pie].all fun cm =>
+  [ie "tv", le "tv", desc "tv", ie "tw", le "te"].all fun q =>
+    ok (tgtIe cm) (tprog q) == ok (tgt cm) (tprog q)
+-- The accepted samples pass `check` itself, not only `checkErrors`.
+#guard [(tgt .nonPic, le "tv"), (tgt .pie, le "tl"), (tgt .nonPic, ie "te"), (tgt .pie, ie "tv"),
+    (tgt .pic, desc "te"), (tgtIe .pic, ie "te")].all fun (t, q) =>
+  match check t (tprog q) with
+  | .ok _ => true
+  | .error _ => false
 -- Registers: initial-exec loads into its `adrp`'s register and reads the thread pointer into
 -- another; the descriptor call is through `x1`.
 #guard tlsVerdicts (tprog (ie "tv" (a := .X3) (t := .X4))) == [true, true, false]
@@ -607,11 +623,11 @@ def tlsVerdicts (p : AArch64Asm.Program) : List Bool :=
   ["sections[0].items[4]: add x0, x1, :tprel_hi12:tv, lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend",
    "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tl: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend"]
 -- A lone TLS instruction: not in a sequence.
-#guard tlsErrs (tgt .nonPic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
+#guard tlsErrs (tgt .pic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
   ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]
 -- A non-TLS name under a TLS operator: the structural check (`modifierSymbolType`) at each TLS
 -- item, as it is the core's rule.
-#guard (tlsErrs (tgt .nonPic) (tprog (desc "g"))).take 4 ==
+#guard (tlsErrs (tgt .pic) (tprog (desc "g"))).take 4 ==
   [3, 4, 5, 6].map fun i => s!"sections[0].items[{i}]: a TLS reference (a TLS operator or `.tlsdesccall`) to \"g\", which is not a TLS object (symbol type tlsObject; `as` rejects TLS access to other symbols)"
 -- A negative control's clean twin: the same program with every TLS item gone is accepted.
 #guard verdicts (tprog []) == [true, true, true]
@@ -621,9 +637,10 @@ def tlsVerdicts (p : AArch64Asm.Program) : List Bool :=
 -- same sequences are accepted.
 def tlsSecNamed (n : String) (alloc : Bool) : AArch64Asm.Section :=
   { name := .custom n { alloc, write := true, tls := true }, items := [Item.label "tn", Item.int 8 5] }
-#guard [("le", le "tn"), ("ie", ie "tn"), ("desc", desc "tn")].all fun (_, q) =>
+#guard [(le "tn", [true, true, false]), (ie "tn", [true, true, false]),
+    (desc "tn", [false, false, true])].all fun (q, v) =>
   tlsVerdicts (tprog q [tlsSecNamed ".tls.na" false] [tobj "tn"]) == [false, false, false] &&
-  (tlsVerdicts (tprog q [tlsSecNamed ".tls.a" true] [tobj "tn"])).take 2 == [true, true]
+  tlsVerdicts (tprog q [tlsSecNamed ".tls.a" true] [tobj "tn"]) == v
 #guard (tlsErrs (tgt .nonPic) (tprog (le "tn") [tlsSecNamed ".tls.na" false] [tobj "tn"])) ==
   ["sections[0].items[4]: add x0, x1, :tprel_hi12:tn, lsl #12: \"tn\" is in the non-allocated section .tls.na, which is not loaded",
    "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tn: \"tn\" is in the non-allocated section .tls.na, which is not loaded"]
@@ -635,7 +652,7 @@ def tzSec (n : Nat) : AArch64Asm.Section :=
 #guard [0, 4].all fun n => tlsVerdicts (tprog (le "tz") [tzSec n] [tobj "tz"]) == [false, false, false]
 #guard tlsVerdicts (tprog (le "tz") [tzSec 8] [tobj "tz"]) == [true, true, false]
 #guard tlsVerdicts (tprog (desc "tz") [tzSec 0] [tobj "tz"]) == [false, false, false] &&
-  tlsVerdicts (tprog (desc "tz") [tzSec 8] [tobj "tz"]) == [true, true, true]
+  tlsVerdicts (tprog (desc "tz") [tzSec 8] [tobj "tz"]) == [false, false, true]
 #guard tlsErrs (tgt .nonPic) (tprog (le "tz") [tzSec 0] [tobj "tz"]) ==
   [4, 5].map fun i => s!"sections[0].items[{i}]: {if i == 4 then "add x0, x1, :tprel_hi12:tz, lsl #12" else "add x0, x0, :tprel_lo12_nc:tz"}: the TLS object \"tz\" (8 bytes at offset 0 of .tbss) is not within the 0 bytes of its section: GNU ld allocates thread-local storage only for the TLS segment's contents (an empty .tbss gives no PT_TLS, and the access is to storage never allocated)"
 -- A branch or `adr` the assembler resolves stays within its section, its end included: past the
@@ -659,7 +676,7 @@ def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".L
   let q := if m == "ie" then ie "tv" else if m == "le" then le "tv" else desc "tv"
   tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: seqLabel q)) == [false, false, false] &&
   tlsVerdicts (tprog (ins (.B (L ".Lq")) :: seqLabel q)) ==
-    tlsVerdicts (tprog (seqLabel q))
+    tlsVerdicts (tprog (seqLabel q)) && (tlsVerdicts (tprog (seqLabel q))).any id
 #guard tlsErrs (tgt .nonPic) (tprog (ins (.B (A64ProgramTests.plus ".Lq" 8)) :: seqLabel (le "tv"))) ==
   ["sections[0].items[3]: b (.Lq + 8): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
 #guard tlsVerdicts (tprog (ins (.B (.int64 8)) :: le "tv")) == [false, false, false] &&
@@ -708,21 +725,6 @@ def tmSec (merge : Bool) : AArch64Asm.Section :=
 #guard (Interface.tprelRefs (tprog (le "tm") [tmSec false] [tobj "tm0", tobj "tm"])).map (·.bound) == [some 24]
 -- The backend's notes are the note's lines (the driver prefixes the input's name).
 #guard AArch64Asm.notes (tprog (le "tv")) == Interface.tprelNote (tprog (le "tv"))
-
-/- WAITING ON STEP 20.8 (`Target.iePic`, `kindOk` allowing the TLS kinds, `check` accepting the
-sequences, `CheckedProgram.relocs_ok`). Not built: to be enabled, and `tlsOk` replaced by `ok`,
-on the rebase onto 20.8.
-
-def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
--- Initial-exec under `pic` with the opt-in; the opt-in changes nothing else.
-#guard ["tv", "tl", "te", "thx"].all fun s => ok (tgtIe .pic) (tprog (ie s))
-#guard !ok (tgtIe .pic) (tprog (ie "tw")) && !ok (tgtIe .pic) (tprog (le "tv"))
-#guard [CodeModel.nonPic, .pie].all fun cm => ok (tgtIe cm) (tprog (ie "tv")) == ok (tgt cm) (tprog (ie "tv"))
--- The accepted samples pass `check`, and their relocations are the model's (`relocs_ok`).
-#guard [tprog (le "tv"), tprog (ie "tv"), tprog (desc "tv")].all fun p =>
-  [CodeModel.nonPic, .pie].all fun cm => ok (tgt cm) p
-#guard ok (tgt .pic) (tprog (desc "te")) && ok (tgtIe .pic) (tprog (ie "te"))
--/
 
 /-! ## The emitted relocations -/
 
@@ -2131,6 +2133,127 @@ example (c : CheckedProgram) (hc : check rangeTgt rangeProg = .ok c)
     (rangeM_small _) rangeT 0x10004 (S := 0x20008) rfl
     ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ trivial
     (fun _ hl => absurd hl hnone)
+  intro w hw
+  obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
+  exact ⟨w', e, by rw [hl, hw], hwr⟩
+
+/-! `CheckedProgram.relocs_ok` applied, as a proof, to an accepted sequence of each TLS model
+(milestone 20, step 20.9) under `Link.LinkModel.sampleModel`, whose TLS lookups for `t` are
+present (`TPREL` 16, the initial-exec slot at `0x30000`, the descriptor at `0x30010`): the
+local-exec `:tprel_lo12_nc:` under `nonPic`, the descriptor's `add` under `pic`, and the
+initial-exec `adrp` under `pic` with `iePic`. As above, the checker's result is evaluated by the
+guard, not reduced; the model's premises are `sampleModel_hyps`; `t` is hidden, so the model,
+which binds every name locally, agrees with the symbol table under every code model. -/
+
+/-- `q`, then `ret`, in `.text`; the hidden TLS object `t` in `.tdata`. -/
+def tlsRangeProg (q : List AArch64Asm.Item) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := q ++ [ret] },
+      { name := .tdata, items := [Item.label "t", Item.int 8 0] }],
+    symbols := [tobj "t" (v := .hidden)] }
+
+open Link.LinkModel (sampleModel) in
+/-- `sampleModel` binds every name locally, as `tlsRangeProg`'s symbol table says. -/
+theorem sample_agrees (cm : CodeModel) : sampleModel.Agrees cm (tlsRangeProg []).symbols := by
+  intro l
+  by_cases h : l = "t"
+  · subst h; cases cm <;> decide
+  · have e1 : ("t" == l) = false := by simpa using Ne.symm h
+    cases cm <;> simp [sampleModel, tlsRangeProg, tobj, CodeModel.indirectName, CodeModel.preemptibleName,
+      nullableName, List.find?, e1]
+
+-- Relaxation keeps the symbol table (evaluated: the hypothesis `hsym` below).
+#guard [(tgt .nonPic, tlsRangeProg (le "t")), (tgt .pic, tlsRangeProg (desc "t")),
+    (tgtIe .pic, tlsRangeProg (ie "t"))].all fun (t, p) =>
+  match check t p with
+  | .ok c => c.program.symbols == p.symbols
+  | .error _ => false
+
+open Link.LinkModel (sampleModel sampleModel_hyps) in
+example (c : CheckedProgram) (hc : check (tgt .nonPic) (tlsRangeProg (le "t")) = .ok c)
+    (hsym : c.program.symbols = (tlsRangeProg []).symbols) :
+    ∀ w : List UInt8, w.length = 4 → ∃ w',
+      RelocKind.tlsleAddTprelLo12Nc.apply (RelocKind.tlsleAddTprelLo12Nc.value 16 0x10008) w = .ok w' ∧
+      w'.length = 4 ∧ RelocKind.tlsleAddTprelLo12Nc.Writes (RelocKind.tlsleAddTprelLo12Nc.value 16 0x10008) w' := by
+  obtain ⟨ht, hp⟩ := check_ok hc
+  let add : Instr := ⟨.W64, .ADD_e .X0 .X0 (immE (.lo12 (tp .tprel "t")))⟩
+  have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (le "t")).sections[0]'(by decide)).items :=
+    List.getElem_mem (l := ((tlsRangeProg (le "t")).sections[0]'(by decide)).items) (n := 2) (by decide)
+  obtain ⟨s, hs, hsn, hit⟩ :=
+    expand_keeps (tlsRangeProg (le "t")) (Layout.relaxedAt (Layout.relaxFlags (tlsRangeProg (le "t"))))
+      (List.getElem_mem (by decide)) hi rfl
+  rw [← Layout.relax] at hs; rw [← hp] at hs
+  let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .tlsleAddTprelLo12Nc, symbol := "t", addend := 0 }
+  have hf : f ∈ itemFixups (Item.kraken (.instr add)) := by decide
+  have hag : sampleModel.Agrees c.target.codeModel c.program.symbols := by
+    rw [ht, hsym]; exact sample_agrees _
+  have hfaith : sampleModel.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program noFacts s.name.name f := by
+    rw [ht]; exact faithful_noOptIn _ _ _ _ _
+  have h := c.relocs_ok hs hit hf rfl sampleModel_hyps.1 hag hfaith
+    (fun h => absurd h (by decide)) sampleModel_hyps.2.1 (fun _ _ _ => none) 0x10008 (S := 16) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (by decide)
+    (fun h => absurd h (by decide))
+  intro w hw
+  obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
+  exact ⟨w', e, by rw [hl, hw], hwr⟩
+
+open Link.LinkModel (sampleModel sampleModel_hyps) in
+example (c : CheckedProgram) (hc : check (tgt .pic) (tlsRangeProg (desc "t")) = .ok c)
+    (hsym : c.program.symbols = (tlsRangeProg []).symbols) :
+    ∀ w : List UInt8, w.length = 4 → ∃ w',
+      RelocKind.tlsdescAddLo12.apply (RelocKind.tlsdescAddLo12.value 0x30010 0x10008) w = .ok w' ∧
+      w'.length = 4 ∧ RelocKind.tlsdescAddLo12.Writes (RelocKind.tlsdescAddLo12.value 0x30010 0x10008) w' := by
+  obtain ⟨ht, hp⟩ := check_ok hc
+  let add : Instr := ⟨.W64, .ADD_e .X0 .X0 (immE (.lo12 (tp .tlsdesc "t")))⟩
+  have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (desc "t")).sections[0]'(by decide)).items :=
+    List.getElem_mem (l := ((tlsRangeProg (desc "t")).sections[0]'(by decide)).items) (n := 2) (by decide)
+  obtain ⟨s, hs, hsn, hit⟩ :=
+    expand_keeps (tlsRangeProg (desc "t")) (Layout.relaxedAt (Layout.relaxFlags (tlsRangeProg (desc "t"))))
+      (List.getElem_mem (by decide)) hi rfl
+  rw [← Layout.relax] at hs; rw [← hp] at hs
+  let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .tlsdescAddLo12, symbol := "t", addend := 0 }
+  have hf : f ∈ itemFixups (Item.kraken (.instr add)) := by decide
+  have hag : sampleModel.Agrees c.target.codeModel c.program.symbols := by
+    rw [ht, hsym]; exact sample_agrees _
+  have hfaith : sampleModel.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program noFacts s.name.name f := by
+    rw [ht]; exact faithful_noOptIn _ _ _ _ _
+  have h := c.relocs_ok hs hit hf rfl sampleModel_hyps.1 hag hfaith
+    (fun h => absurd h (by decide)) sampleModel_hyps.2.1 (fun _ _ _ => none) 0x10008 (S := 0x30010) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (by decide)
+    (fun h => absurd h (by decide))
+  intro w hw
+  obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
+  exact ⟨w', e, by rw [hl, hw], hwr⟩
+
+open Link.LinkModel (sampleModel sampleModel_hyps) in
+example (c : CheckedProgram) (hc : check (tgtIe .pic) (tlsRangeProg (ie "t")) = .ok c)
+    (hsym : c.program.symbols = (tlsRangeProg []).symbols) :
+    ∀ w : List UInt8, w.length = 4 → ∃ w',
+      RelocKind.tlsieAdrGottprelPage21.apply (RelocKind.tlsieAdrGottprelPage21.value 0x30000 0x10000) w = .ok w' ∧
+      w'.length = 4 ∧ RelocKind.tlsieAdrGottprelPage21.Writes (RelocKind.tlsieAdrGottprelPage21.value 0x30000 0x10000) w' := by
+  obtain ⟨ht, hp⟩ := check_ok hc
+  let add : Instr := ⟨.W64, .ADRP .X2 (.pg_hi21 (tp .gottprel "t"))⟩
+  have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (ie "t")).sections[0]'(by decide)).items :=
+    List.getElem_mem (l := ((tlsRangeProg (ie "t")).sections[0]'(by decide)).items) (n := 0) (by decide)
+  obtain ⟨s, hs, hsn, hit⟩ :=
+    expand_keeps (tlsRangeProg (ie "t")) (Layout.relaxedAt (Layout.relaxFlags (tlsRangeProg (ie "t"))))
+      (List.getElem_mem (by decide)) hi rfl
+  rw [← Layout.relax] at hs; rw [← hp] at hs
+  let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .tlsieAdrGottprelPage21, symbol := "t", addend := 0 }
+  have hf : f ∈ itemFixups (Item.kraken (.instr add)) := by decide
+  have hag : sampleModel.Agrees c.target.codeModel c.program.symbols := by
+    rw [ht, hsym]; exact sample_agrees _
+  have hfaith : sampleModel.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program noFacts s.name.name f := by
+    rw [ht]; exact faithful_noOptIn _ _ _ _ _
+  have h := c.relocs_ok hs hit hf rfl sampleModel_hyps.1 hag hfaith
+    (fun h => absurd h (by decide)) sampleModel_hyps.2.1 (fun _ _ _ => none) 0x10000 (S := 0x30000) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ (by decide)
+    (fun h => absurd h (by decide))
   intro w hw
   obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
   exact ⟨w', e, by rw [hl, hw], hwr⟩

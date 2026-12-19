@@ -138,8 +138,8 @@ structure Target where
   assumeCanonicalPlt : Bool := false
   /-- Under `pic`, allow initial-exec TLS (`:gottprel:`) besides the descriptors, as x86-64's
   `Target.iePic` does: a shared library using it needs static TLS, which the loader may refuse
-  under `dlopen`. An API field, off by default; no CLI flag. (The checker refuses every TLS
-  operator yet; the code model's rules are `CodeModel.kindOk`.) -/
+  under `dlopen`. An API field, off by default; no CLI flag (`Check.tlsError?`,
+  `CodeModel.kindOk`). -/
   iePic : Bool := false
   /-- Labels an indirect branch of the program reaches, besides the declared tables' cases: each
   must be followed by an instruction in an allocated code section and be a definition nothing
@@ -1229,6 +1229,9 @@ def _root_.AArch64Asm.TlsIssue.text (N : Names) (l : Kraken.Label) : TlsIssue â†
   | .initialExecPic => s!"an initial-exec TLS reference to {repr l} under --pic, without the \
       initial-exec opt-in (`Target.iePic`, an API field): it needs static TLS space in every \
       process that loads the library (use the TLS descriptor sequence)"
+  | .descriptorExe => s!"a TLS descriptor sequence for {repr l} outside --pic (GNU ld relaxes a \
+      descriptor in an executable, so the linked words are not the sequence's; use the local-exec \
+      or initial-exec sequence)"
 
 /-- The sequence a TLS reference of model `m` must be in, in words. -/
 def tlsSeqText : TlsModel â†’ String
@@ -1365,8 +1368,7 @@ def checkCodeModel (t : Target) (p : Program) (N : Names) (L : Layout.Layout) : 
   let F := p.forced cm t.assumeCopyRelocs t.assumeCanonicalPlt
   let V := sharedVeneers t p N L
   let C := tlsSeqItems p
-  -- TEMPORARY (until step 20.8 adds the opt-in to `Target`): `t.iePic`.
-  let iePic := false
+  let iePic := t.iePic
   p.sections.zipIdx.flatMap fun (s, si) =>
     let items := s.items.toArray
     s.items.zipIdx.flatMap fun (it, ii) =>
@@ -1954,8 +1956,9 @@ the selected definition's `TPREL` (local-exec), its initial-exec slot or its des
 (`LinkModel.relocSym`); the scaled `ldr` forms of `:gottprel_lo12:` and `:tlsdesc_lo12:` take
 their alignment from that slot or descriptor (`SmallModel.gottprelAlign`, `tlsdescAlign`), not
 from the thread-local object; and for local-exec `hR` is the bound on `TPREL(S) + A`, addend
-included, which depends on the link, so it is the caller's premise. (The checker refuses every
-TLS operator until its TLS rules land, so no checked program has such a fixup yet.)
+included, which depends on the link, so it is the caller's premise. (The checker accepts such
+fixups only in the access sequences of its TLS rules, `Check.tlsError?`; `tests/A64LinkTests.lean`
+applies this theorem to a checked local-exec sequence.)
 
 **Arithmetic relative to the model.** The conclusion is about the model at the caller's place
 `pc` and branch targets `T`; it is not a guarantee about the linked image's values. That `M` and
