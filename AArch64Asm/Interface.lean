@@ -1269,12 +1269,12 @@ def tlsSeqText : TlsModel → String
       #12; add xD, xD, :tprel_lo12_nc:s+a` (64-bit general-purpose registers, consecutive but for \
       comments, with the same symbol and addend in both relocations)"
   | .initialExec => "an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, \
-      :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` (64-bit general-purpose registers, \
-      consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an \
+      :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` or `add xD, xT, xA` (64-bit \
+      general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an \
       executable, register by register)"
   | _ => "a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add \
       x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` \
-      (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld \
+      or `add xD, x1, x0` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld \
       rewrites the first four instructions)"
 
 /-- An instruction's text on one line: Kraken's, with `.tlsdesccall s` and its `blr` joined by
@@ -1516,9 +1516,10 @@ multiple definition; a strong `_DYNAMIC` is one in a `-pie` or `-shared` link an
 without a diagnostic in a dynamically linked `-no-pie` one; and `__GNU_EH_FRAME_HDR` is `ld`'s
 only under `--eh-frame-hdr`, which GCC's driver passes to every dynamic link, a strong one then a
 multiple definition. The other names `ld` synthesises outside `PROVIDE` keep the program's
-definition, weak or strong, in every one of those links: `_PROCEDURE_LINKAGE_TABLE_`,
-`__ehdr_start`, and `__start_X` and `__stop_X` for a section `X` (probed with `foo`); their
-imports are refused by `reservedNamespace`. The others are the symbols the default executable scripts, `-no-pie`
+definition, weak or strong, in every one of those links: `__ehdr_start`, and `__start_X` and
+`__stop_X` for a section `X` (probed with `foo`); their imports are refused by
+`reservedNamespace`. AArch64's `ld` never defines `_PROCEDURE_LINKAGE_TABLE_`, whose string the
+binaries hold for other targets (its import is an undefined reference, even with a PLT). The others are the symbols the default executable scripts, `-no-pie`
 and `-pie`, of 2.42 and 2.46 (`ld --verbose`) assign unconditionally, not by `PROVIDE` or
 `PROVIDE_HIDDEN`; the assignment replaces a definition of the program, weak or strong, without
 a diagnostic (black box, both versions and both modes; `-shared` scripts only `PROVIDE` them).
@@ -1550,22 +1551,26 @@ def providedNames : List String :=
    "__init_array_end", "__fini_array_start", "__fini_array_end", "__rela_iplt_start",
    "__rela_iplt_end"]
 
-/-- Whether `l` is in the C implementation's reserved namespace: it starts with `__`, or with `_`
-and an uppercase letter (C11 7.1.3). Every name GNU `ld` defines itself or through its default
-scripts is in it or in the tables (`linkerNames`, `providedNames`): the script names but
-`end`, `edata`, `etext`, `_end`, `_edata`, `_etext` and `_bss_end__`, and the names `ld` synthesises (`_GLOBAL_OFFSET_TABLE_`,
-`_DYNAMIC`, `_PROCEDURE_LINKAGE_TABLE_`, `_TLS_MODULE_BASE_`, `__GNU_EH_FRAME_HDR`,
-`__ehdr_start`, and `__start_X`/`__stop_X` for a section `X` with a C identifier's name: the
-2.46 binary's strings), and so are the C library's own. Names starting with `_Z`, the Itanium
-C++ ABI's mangled names, are left out (Codex's round 13): ordinary C++ TLS objects have them, and
-`ld` synthesises none (no `_Z` string in the 2.42 or 2.46 binary, whose BFD is static, nor in
-their default scripts; black box, both versions: an initial-exec access to an imported
-`_ZN3app7counterE` binds to another input's TLS definition, and to a shared library's). -/
+/-- Whether `l` starts with `__`: the part of the C implementation's reserved namespace (C11 7.1.3)
+in which GNU `ld` defines names of its own, as an open family, so that a TLS import of one may
+bind silently to `ld`'s non-TLS address (`linkerTlsIssue`). Black box, 2.42 and 2.46: an
+initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
+beside a section `foo`, links and reads outside the TLS block; and `ld` makes `__start_X` and
+`__stop_X` for every section `X` with a C identifier's name (the binaries' `__start_%s`).
+
+Not `_` and an uppercase letter (Codex's round 14; C++'s `_Z…` and Rust v0's `_R…` mangled names
+are ordinary TLS objects). There a TLS import risks no silently wrong binary but for the names in
+the tables: every `_` and uppercase string of the 2.42 and 2.46 binaries (295, BFD linked in
+statically), taken as an initial-exec import that no input defines, beside `.tdata` and unwind
+data, linked `-no-pie`, `-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a
+shared library with a PLT call, gives an undefined-reference error in the executables, and an
+undefined dynamic import in the shared object, except for `_GLOBAL_OFFSET_TABLE_` (the core
+reserves it), and `_DYNAMIC` and `_TLS_MODULE_BASE_` (`linkerNames`). Another input's non-TLS
+definition is an error too ("TLS reference … mismatches non-TLS definition", both versions), and
+the only `ld` name format with one `_` is `_binary_%s_%s`, for `-b binary` inputs, lowercase. -/
 def reservedNamespace (l : Kraken.Label) : Bool :=
   match l.toList with
   | '_' :: '_' :: _ => true
-  | '_' :: 'Z' :: _ => false
-  | '_' :: c :: _ => c.isUpper
   | _ => false
 
 /-- Why a TLS reference to `l` is refused (Codex's rounds 9 to 11), the reference binding to a
@@ -1574,10 +1579,9 @@ definition by GNU `ld` that is not a TLS object of another input:
 * `l` is defined here, global or weak, but `ld` replaces that definition (`linkerNames`; refused
   at the symbol too, `linkerNameErrors`). A local definition is the unit's own, and its
   references bind to it.
-* `l` is an import, not defined here, in the reserved namespace (`reservedNamespace`) or one of
-  the tables (`linkerNames`, `providedNames`; the scripts' `_end`, `_edata`, `_etext` and
-  `_bss_end__` are outside the namespace, `_` and a lowercase letter, as are `end`, `edata` and
-  `etext`): when no input defines it as a TLS object, `ld` may define it
+* `l` is an import, not defined here, starting with `__` (`reservedNamespace`) or in one of the
+  tables (`linkerNames`, `providedNames`; `_DYNAMIC`, `_TLS_MODULE_BASE_`, `_end`, `_edata`,
+  `_etext`, `_bss_end__`, `end`, `edata` and `etext` do not start with `__`): when no input defines it as a TLS object, `ld` may define it
   itself, as a non-TLS address, and the reference binds to that. Black box, 2.42 and 2.46: an
   initial-exec access to an imported hidden TLS `__ehdr_start`, or `__start_foo`/`__stop_foo`
   beside a section `foo`, links and reads outside the TLS block; a local-exec access to an
@@ -1599,8 +1603,8 @@ def linkerTlsIssue (N : Names) (l : Kraken.Label) : Option String :=
     if !reservedNamespace l && !providedNames.contains l && (linkerNames.lookup l).isNone then
       none else
     some s!"a TLS reference to the import {repr l}, a name GNU ld may define itself as a non-TLS \
-      address when no input defines it (the implementation's namespace, __ or _ and an \
-      uppercase letter, or a name its default scripts assign or PROVIDE): the reference then binds to that \
+      address when no input defines it (a name starting with __, or one ld defines itself or its \
+      default scripts assign or PROVIDE): the reference then binds to that \
       address, not to a TLS object; define it in this unit or use another name"
 
 /-- A global or weak definition of a name GNU `ld` defines itself (`linkerNames`), at the symbol,

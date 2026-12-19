@@ -1093,8 +1093,8 @@ position:
 | Model | Sequence | Why these registers |
 |---|---|---|
 | local-exec | `mrs xT, tpidr_el0; add xD, xT, :tprel_hi12:s+a, lsl #12; add xD, xD, :tprel_lo12_nc:s+a` | any 64-bit general-purpose registers |
-| initial-exec | `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` | `xT` not `xA`: GNU `ld` rewrites the `adrp` and the `ldr` in an executable, register by register (to `movz`/`movk` of the offset) |
-| descriptor | `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` | the resolver's convention fixes `x0` and `x1`, and GNU `ld` rewrites the first four instructions |
+| initial-exec | `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` (or `add xD, xT, xA`, GCC 15's order) | `xT` not `xA`: GNU `ld` rewrites the `adrp` and the `ldr` in an executable, register by register (to `movz`/`movk` of the offset) |
+| descriptor | `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (or `add xD, x1, x0`, GCC 15's order) | the resolver's convention fixes `x0` and `x1`, and GNU `ld` rewrites the first four instructions |
 
 Both local-exec relocations carry the same symbol and addend (the error names both). Each item of
 a sequence the rules refuse gets the error, and every TLS item outside a sequence gets `not in
@@ -1184,9 +1184,10 @@ unit may (an exported definition, which that unit's checker cannot see):
   replace a weak definition while a strong one is a multiple definition (a strong `_DYNAMIC` is
   replaced in a non-PIE executable; black box, 2.42 and 2.46, `-no-pie`, `-pie` and `-shared`,
   with and without `--eh-frame-hdr`). The other names `ld` synthesises outside the scripts,
-  `_PROCEDURE_LINKAGE_TABLE_`, `__ehdr_start`, and `__start_X` and `__stop_X` for a section
-  `X`, keep the program's definition, weak or strong, in each of those links, so they are not
-  refused here (their imports are, below); and the
+  `__ehdr_start`, and `__start_X` and `__stop_X` for a section `X`, keep the program's
+  definition, weak or strong, in each of those links, so they are not refused here (their
+  imports are, below); AArch64's `ld` never defines `_PROCEDURE_LINKAGE_TABLE_` (a definition
+  is kept, and an import is an undefined reference, even with a PLT); and the
   symbols the default executable scripts (`-no-pie` and `-pie`, 2.42 and 2.46) assign
   unconditionally, `_edata`, `__bss_start`, `__bss_start__`, `_bss_end__`, `__bss_end__`,
   `__end__` and `_end`, whose assignment replaces a definition, weak or strong, silently (black
@@ -1199,18 +1200,30 @@ unit may (an exported definition, which that unit's checker cannot see):
   * to a name of `linkerNames` defined here, global or weak (`ld` replaces the definition); a
     local definition is the unit's own;
   * to an import, not defined here, of a name `ld` may define itself as a non-TLS address when no
-    input defines it: the C implementation's reserved namespace (`Interface.reservedNamespace`:
-    `__…`, or `_` and an uppercase letter other than `Z`: the Itanium C++ ABI's mangled names,
-    `_Z…`, are ordinary TLS objects, and `ld` synthesises none, no `_Z` string being in the 2.42
-    or 2.46 binary or their scripts), the names of `linkerNames`, and those the scripts
-    define only by `PROVIDE` or `PROVIDE_HIDDEN` (`Interface.providedNames`: `end`, `edata`,
-    `etext`, `_etext`, `__etext`, `__data_start`, `__executable_start`, `__tdata_start`, the
-    init, fini and preinit array bounds and `__rela_iplt_start`/`_end`, from the same six
-    scripts). The namespace holds every name `ld` synthesises outside the scripts
-    (`_GLOBAL_OFFSET_TABLE_`, `_DYNAMIC`, `_PROCEDURE_LINKAGE_TABLE_`, `_TLS_MODULE_BASE_`,
-    `__GNU_EH_FRAME_HDR`, `__ehdr_start`, `__start_X` and `__stop_X`: the 2.46 binary's
-    strings), and the tables the script names outside it (`end`, `edata`, `etext`, `_end`,
-    `_edata`, `_etext`, `_bss_end__`). Black box: an initial-exec access to an imported hidden
+    input defines it: a name starting with `__` (`Interface.reservedNamespace`), the names of
+    `linkerNames`, and those the scripts define only by `PROVIDE` or `PROVIDE_HIDDEN`
+    (`Interface.providedNames`: `end`, `edata`, `etext`, `_etext`, `__etext`, `__data_start`,
+    `__executable_start`, `__tdata_start`, the init, fini and preinit array bounds and
+    `__rela_iplt_start`/`_end`, from the same six scripts).
+
+    The rule asks what an import risks, by probe, not by naming convention. A TLS reference
+    whose link fails is harmless; one that links to `ld`'s own non-TLS address is a silently
+    wrong binary. `__` is refused as a family: `ld` makes `__start_X` and `__stop_X` for every
+    section `X` with a C identifier's name (the binaries' `__start_%s`), and an initial-exec
+    access to an imported hidden `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section
+    `foo`, links and reads outside the TLS block (2.42 and 2.46). `_` and an uppercase letter is
+    not (Codex's rounds 13 and 14: C++'s `_Z…` and Rust v0's `_R…` mangled names are ordinary
+    TLS objects). Every such string of the 2.42 and 2.46 `ld` binaries (295; BFD is linked in
+    statically), as an initial-exec import no input defines, beside `.tdata` and unwind data,
+    under `-no-pie`, `-pie` (both `--eh-frame-hdr`) and `-shared`, statically and against a
+    shared library with a PLT call, gives an undefined-reference error in the executables and an
+    undefined dynamic import in the shared object, except `_GLOBAL_OFFSET_TABLE_` (reserved by
+    the core), `_DYNAMIC` (it links silently in a dynamically linked `-no-pie` executable) and
+    `_TLS_MODULE_BASE_`, both in `linkerNames`. Another input's non-TLS definition is an `ld`
+    error ("TLS reference … mismatches non-TLS definition"), and `ld`'s only name format with a
+    single leading `_` is `_binary_%s_%s`, for `-b binary` inputs. So the tables hold every
+    name outside `__` that `ld` defines (`_DYNAMIC`, `_TLS_MODULE_BASE_`, `end`, `edata`,
+    `etext`, `_end`, `_edata`, `_etext`, `_bss_end__`). Black box: an initial-exec access to an imported hidden
     `__ehdr_start`, or `__start_foo`/`__stop_foo` beside a section `foo`, links and reads
     outside the TLS block (2.42 and 2.46); a local-exec access to an imported `end` beside 8
     bytes of `.tdata` reads `TP + 0x18`, past the block (2.42 and 2.46), and to an imported

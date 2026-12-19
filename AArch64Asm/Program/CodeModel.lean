@@ -352,11 +352,13 @@ item inside, so nothing enters or annotates it part-way):
   add xD, xD, :tprel_lo12_nc:s+a`, whose two relocations (`TLSLE_ADD_TPREL_HI12`, `_LO12_NC`)
   carry the same symbol and addend, so that together they add `TPREL(S + A)`;
 * **initial-exec** (`initialExecAt`): `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s];
-  mrs xT, tpidr_el0; add xD, xA, xT` with `xT` not `xA`. GNU `ld` rewrites the first two in an
+  mrs xT, tpidr_el0; add xD, xA, xT` (or `add xD, xT, xA`, GCC 15's order) with `xT` not `xA`.
+  GNU `ld` rewrites the first two in an
   executable (to `movz xA`/`movk xA` of the offset), register by register, so the `ldr` loads
   into its own base, the `adrp`'s register;
 * **TLS descriptor** (`descriptorAt`): `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s];
-  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1`: the
+  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (or
+  `add xD, x1, x0`, GCC 15's order): the
   resolver takes the descriptor in `x0` and returns the offset there (SYSVABI64), and GNU `ld`
   rewrites the first four instructions, by position, to initial-exec or local-exec ones.
 
@@ -511,7 +513,8 @@ def initialExecAt (items : Array Item) (i : Nat) : Option TlsSeq := do
   let (.gottprelLo12, l', k') ← tlsOperand lo | none
   let t ← mrsTp? x2
   let (_, n, m) ← addReg? x3
-  guard (k == 0 && k' == 0 && l' == l && r' == r && b == r && t != r && n == r && m == t)
+  guard (k == 0 && k' == 0 && l' == l && r' == r && b == r && t != r &&
+    ((n == r && m == t) || (n == t && m == r)))
   return { model := .initialExec, sym := l, addend := 0, items := [i0, i1, i2, i3] }
 
 /-- The TLS descriptor sequence starting at index `i`, if there is one. -/
@@ -525,7 +528,8 @@ def descriptorAt (items : Array Item) (i : Nat) : Option TlsSeq := do
   let (.tlsdescLo12, l2, k2) ← tlsOperand lo' | none
   let (l3, .X1) ← blrTlsdesc? x3 | none
   let .X1 ← mrsTp? x4 | none
-  let (_, .X0, .X1) ← addReg? x5 | none
+  let (_, n, m) ← addReg? x5
+  guard ((n == .X0 && m == .X1) || (n == .X1 && m == .X0))
   guard (k == 0 && k1 == 0 && k2 == 0 && l1 == l && l2 == l && l3 == l)
   return { model := .generalDynamic, sym := l, addend := 0, items := [i0, i1, i2, i3, i4, i5] }
 
