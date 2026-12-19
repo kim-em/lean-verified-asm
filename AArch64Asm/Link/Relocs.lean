@@ -30,8 +30,9 @@ emitted, so this file connects the two, as `X86Asm.Link.Relocs` does on x86-64:
   `:lo12:` kinds, `PREL32`/`PREL64`, and the local-only branch kinds) only for a name that is
   not remote; the GOT kinds, `ABS64`, `CALL26` and `JUMP26` always; the local-exec kinds in an
   executable for a name that is not remote, the initial-exec kinds in an executable and under
-  `pic` with `iePic`, the descriptor kinds under `pic` (`AArch64Asm.Link.Range`). The checker
-  still refuses every TLS operator before this stage (`AArch64.instrIssues`);
+  `pic` with `iePic`, the descriptor kinds under `pic` (`AArch64Asm.Link.Range`). The checker's
+  TLS rules (`Check.tlsError?`), which agree with these, refuse a TLS reference before this
+  stage;
 * `Program.relocErrors`: every other fixup must be `kindOk` for its symbol (`RelocIssue.kind`),
   and an instruction that the encoder cannot encode, or a data word outside the modelled shapes
   (`AArch64.wordUnmodelled`: `.2byte g`, `.4byte .`), is reported (`RelocIssue.unencoded`),

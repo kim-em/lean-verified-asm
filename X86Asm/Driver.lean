@@ -60,8 +60,7 @@ def Cli.Options.target (o : Cli.Options) : Target :=
 
 /-- Decode and check a program, and return its writer, given the compilation directory (see the
 module documentation and `VerifiedAsm.Driver.Backend.run`). -/
-def runProgram (opts : Cli.Options) (j : Lean.Json) :
-    Except Refusal ((compDir : String) → Except Refusal Output) := do
+def runProgram (opts : Cli.Options) (j : Lean.Json) : Except Refusal Accepted := do
   let p ← match Program.fromJson j with
     | .ok p => pure p
     | .error e => throw { code := .badInput, messages := [s!"{opts.input}: {e}"] }
@@ -72,12 +71,12 @@ def runProgram (opts : Cli.Options) (j : Lean.Json) :
               messages := errs.toList.map (s!"{opts.input}: {·}") ++
                 [s!"{errs.size} error(s); no output written"] }
   let c := if opts.peephole then peephole c else c
-  return fun compDir => match opts.emit with
+  return { write := fun compDir => match opts.emit with
     | .asm => .ok (.text (print c { declsAtUse := opts.declsAtUse }))
     | .obj =>
       match encodeObject c (some compDir) with
       | .ok b => .ok (.bytes b)
-      | .error e => .error { code := .rejected, messages := [s!"{opts.input}: {e}"] }
+      | .error e => .error { code := .rejected, messages := [s!"{opts.input}: {e}"] } }
 
 /-- `lean-verified-asm inline-asm --target=x86_64 …` (see the module documentation), given the
 usage text and the arguments without `--target=`. -/

@@ -2935,6 +2935,51 @@ this library at `076f3f98` (the milestone-13 split):
     are as at entry.
   - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
     `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
+- **The AArch64 TLS checker rules and the driver's notes (milestone 20, step 20.9).** Breaking,
+  with no compatibility path:
+  - `VerifiedAsm.Driver.Backend.run` returns `Except Refusal Accepted`, where `Accepted` is the
+    writer (`write : String → Except Refusal Output`, the old result) and the notes the driver
+    prints on stderr with exit 0 (`notes`, default `[]`); `AArch64Asm.notes` is the local-exec
+    note (`Interface.tprelNote`).
+  - `AArch64Asm.AArch64.Ctx` splits `add`'s immediate from the load and store offsets
+    (`addLo12`, `addHi12`), and `extOrImm`'s flag is `add`. `instrModRefs` includes
+    `.tlsdesccall`'s symbol (as a TLS one).
+  - The program checker accepts the TLS operators in their places (`AArch64.tlsIssues`) and
+    `BLR_tlsdesc`, and the code-model checker refuses them outside the three sequences and the
+    code models' rules (docs/ASM-aarch64.md, "Thread-local access"; each sequence a dataflow
+    rule, its registers free unless the dataflow, `ld`'s rewriting or the ABI ties them, so that
+    every address sequence GCC 15 and Clang 15 emit is accepted): local-exec and initial-exec
+    in an executable, the descriptor sequence only under `pic` (`TlsIssue.descriptorExe`), and
+    initial-exec under `pic` with `Target.iePic`, as `CodeModel.kindOk` allows.
+    A descriptor for a name the unit also reaches by initial-exec is refused, and so is an
+    initial-exec access whose offset the unit shows to be at least `2^32` (from `max(16, the
+    section's alignment)` plus the offset, `Interface.tprelBound`). The TLS storage is checked
+    referenced or not (`Interface.tlsDefErrors`): every TLS section is named `.tdata`,
+    `.tdata.*`, `.tbss` or `.tbss.*` (`Interface.tlsSectionName`, the names GNU ld's default
+    scripts put in the TLS segment; with the core's family flags, it is allocated, not
+    mergeable, and `NOBITS` exactly when in `.tbss`), no section, TLS or not, is named
+    `.tcommon` (`Interface.tcommonIssue`: the scripts fold it into `.tbss`), and every TLS
+    object the program defines is within its section's contents; a referenced or exported zero-size one needs its own
+    section to have TLS bytes. A global or weak definition of a name GNU ld defines itself
+    (`Interface.linkerNames`: `_TLS_MODULE_BASE_`, `_DYNAMIC`, `__GNU_EH_FRAME_HDR`, and the symbols its default
+    executable scripts assign unconditionally, such as `_end`, `_edata` and `__bss_start`; and
+    `Interface.binaryInputName`, the `_binary_<file>_start`, `_end` and `_size` of a raw binary
+    input, `-b binary`) is
+    refused for every symbol, and so is a TLS reference to one, imported or not, unless the unit
+    defines it locally (`Interface.linkerTlsIssue`), and a TLS reference to an import, not
+    defined in the unit, of a name in the C implementation's reserved namespace
+    (`Interface.reservedNamespace`: starting with `__`; the only other names ld defines, `_DYNAMIC`, `_TLS_MODULE_BASE_`, the script names and the binary-input ones, are in the tables or `binaryInputName`), in `linkerNames` or one the scripts only `PROVIDE`
+    (`Interface.providedNames`). A local-exec operand's explicit zero addend
+    (`s+0`) is the bare symbol, accepted and printed bare (`AArch64.tlsZeroBare`). The sequences are found in each assembled section, its entries of
+    one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries (and
+    no `.loc` ending an intervening entry may annotate its interior, `Interface.tlsLocErrors`);
+    `Interface.tlsErrors` takes the assembled section and the item's index there. The
+    local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, an
+    initial-exec access or a descriptor access from a non-allocated section is refused
+    (`Interface.entryIssue`: GNU ld creates those entries only for allocated sections).
+  - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
+    (another object's strong definition may replace it).
+  - `Interface.tlsErrors` takes the unit's initial-exec names (`ieNames`).
 
 - **AArch64 TLS relocation kinds (milestone 20, step 20.7).** Breaking, with no compatibility
   path:

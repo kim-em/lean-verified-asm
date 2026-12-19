@@ -728,8 +728,10 @@ def errText (p : AArch64Asm.Program) (t : Target := {}) : List String :=
 #guard errText (text [ins (.LDR (w := .W64) .X0 (.lit (.addr { label := ".Lc" }))),
     Item.label ".Lc"]) ==
   ["sections[0].items[0]: a literal load (`ldr Rt, label` or `=value`), not supported"]
-#guard (errText (text [ins (.ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t")))])).head? ==
-  some "sections[0].items[0]: the relocation modifier tlsdesc, not supported yet (TLS, milestone 20)"
+#guard (errText (text [ins (.ADRP .X0 (.sym .gottprel "t"))])).head? ==
+  some "sections[0].items[0]: a TLS relocation modifier outside the operators `:gottprel:`, \
+    `:gottprel_lo12:`, `:tlsdesc:`, `:tlsdesc_lo12:`, `:tprel_hi12:` and `:tprel_lo12_nc:` of a \
+    symbol"
 #guard errText (withRefs [ins (.ADRP .X0 (L "ext"))]) ==
   ["sections[0].items[0]: adrp x0, ext: a direct reference to \"ext\", which is not defined in \
     this program (it may be in a shared library): reach it through its GOT slot (adrp Xd, \
