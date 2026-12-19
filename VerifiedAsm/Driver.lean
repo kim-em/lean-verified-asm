@@ -256,11 +256,14 @@ def run (backends : List Backend) (reserved : List String) (args : List String) 
           match out with
           | .bytes b => writeBinOutput opts.output b
           | .text s => writeOutput opts.output s
-          for n in acc.notes do IO.eprintln s!"{progName}: {n}"
-          return .ok
         catch e =>
           IO.eprintln s!"{progName}: cannot write '{opts.output}': {e}"
           return .writeFailed
+        -- The notes are informational: a failure to print them (stderr closed or full) does
+        -- not change the exit code of a written output.
+        for n in acc.notes do
+          try IO.eprintln s!"{progName}: {n}" catch _ => pure ()
+        return .ok
 
 /-- `run`, as a process's exit code. -/
 def main (backends : List Backend) (reserved : List String) (args : List String) : IO UInt32 := do

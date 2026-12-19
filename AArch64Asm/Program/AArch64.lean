@@ -380,10 +380,18 @@ def tprelAddendGap : String :=
   "a local-exec addend (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`), not supported yet: the pinned \
     Kraken printer renders these operators only around a bare symbol (milestone 20, step 20.3b)"
 
+/-- Whether the operator's operand is a bare symbol (`sym m l`), the only shape the pinned
+Kraken printer renders as a TLS operator: it chooses the syntax by the expression's shape, so
+`sym m l + 0` prints as `:hi12:(l@tprel + 0)`, which `as` rejects, whatever its value. -/
+def tlsBare : ConstExpr → Bool
+  | .pg_hi21 (.sym _ _) | .lo12 (.sym _ _) | .hi12 (.sym _ _) => true
+  | _ => false
+
 /-- Why a TLS modifier in context `c` would not print faithfully or mean what the AST says, if
 the constant `e` has one (`hasTls`): it is not under one of the operators (`tlsOperand`), or the
-operator is out of its place (`TlsOp.allowedIn`), or it has an addend: on the initial-exec and
-descriptor operators for good, and on the local-exec ones as a printer gap (`tprelAddendGap`). -/
+operator is out of its place (`TlsOp.allowedIn`), or its operand is not a bare symbol
+(`tlsBare`), an addend, even `+ 0`: on the initial-exec and descriptor operators for good, and
+on the local-exec ones as a printer gap (`tprelAddendGap`). -/
 def tlsIssues : Ctx × ConstExpr → List FormIssue
   | (c, e) =>
     if !hasTls e then [] else
@@ -391,9 +399,9 @@ def tlsIssues : Ctx × ConstExpr → List FormIssue
     | none =>
       [.arch "a TLS relocation modifier outside the operators `:gottprel:`, `:gottprel_lo12:`, \
         `:tlsdesc:`, `:tlsdesc_lo12:`, `:tprel_hi12:` and `:tprel_lo12_nc:` of a symbol"]
-    | some (op, _, k) =>
+    | some (op, _, _) =>
       if !op.allowedIn c then [.arch s!"{op.text} outside {op.places}"]
-      else if k == 0 then []
+      else if tlsBare e then []
       else if op.localExec then [.arch tprelAddendGap]
       else [.arch s!"an addend under {op.text} (AAELF64's G(GTPREL(S)) and G(GTLSDESC(S)) take \
         none, though GNU as accepts one)"]

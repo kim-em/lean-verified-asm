@@ -1249,9 +1249,40 @@ def tlsSeqItems (p : Program) : Std.HashSet (Nat × Nat) :=
     (AArch64.tlsSeqs s.items.toArray).foldl (init := S) fun S q =>
       q.items.foldl (init := S) fun S ii => S.insert (si, ii)
 
+/-- **No branch into a TLS access sequence**: no direct branch or `adr` of the program (a label
+plus an addend, or a literal displacement) has a destination at the offset of an instruction of
+a TLS sequence after its first, at the layout `L` (a label inside one already breaks it,
+`AArch64.tlsSeqs`; but `b .Lt+4`, `.Lt` before the `mrs`, enters past it). As `tableErrors`
+does for the jump-table dispatches: GNU `ld` rewrites the initial-exec and descriptor sequences
+as wholes, and the local-exec one's registers are set by its first instruction. -/
+def tlsEntryErrors (p : Program) (L : Layout.Layout) : List Error :=
+  let interior : Std.HashSet (String × Nat) :=
+    p.sections.zipIdx.foldl (init := {}) fun m (s, si) =>
+      (AArch64.tlsSeqs s.items.toArray).foldl (init := m) fun m q =>
+        q.items.drop 1 |>.foldl (init := m) fun m ii => m.insert (s.name.name, L.offset (si, ii))
+  if interior.isEmpty then [] else
+  (placed p L).flatMap fun (sec, (si, ii), it, off) => match it with
+    | .kraken (.instr i) =>
+      let dest : Option (String × Int) := (targetClass i).bind fun c => match c.target with
+        | .int64 d => some (sec.name.name, (off : Int) + d.toInt)
+        | t => (AArch64.labelAddend t).bind fun (l, a) =>
+          L.labels[l]?.map fun (ls, o) => (ls, (o : Int) + a)
+      match dest with
+      | some (ls, o) =>
+        if o ≥ 0 && interior.contains (ls, o.toNat) then
+          [.reference (.item si ii) s!"{instrLine i}: goes inside a TLS access sequence, past \
+            its first instruction (GNU ld rewrites the sequence as a whole, and its first \
+            instruction sets the registers the rest read): branch to its start"]
+        else []
+      | none => []
+    | _ => []
+
 /-- The TLS errors at the instruction `i`, at index `ii` of section `s` (index `si`; `items`, its
-body): the code-model rule on its reference (`Check.tlsError?`), and that it is in a TLS access
-sequence (`C`, `tlsSeqItems`). `iePic` allows initial-exec under `pic`. -/
+body): the code-model rule on its reference (`Check.tlsError?`), else the load rule
+(`loadIssue`: a TLS object of this program in a section that is not allocated, which GNU `ld`
+links into a `PT_TLS` of no memory size, so the access reaches storage the loader never
+allocated), and that it is in a TLS access sequence (`C`, `tlsSeqItems`). `iePic` allows
+initial-exec under `pic`. -/
 def tlsErrors (t : Target) (iePic : Bool) (N : Names) (C : Std.HashSet (Nat × Nat))
     (s : Section) (items : Array Item) (si ii : Nat) (i : Instr) : List Error :=
   if !AArch64.isTlsInstr i then [] else
@@ -1263,6 +1294,8 @@ def tlsErrors (t : Target) (iePic : Bool) (N : Names) (C : Std.HashSet (Nat × N
   | some (m, l) =>
     let cm := (Check.tlsError? t.codeModel iePic (N.info t.codeModel s l) m).map fun k =>
       Error.reference pos s!"{txt}: {k.text N l}"
+    let cm := cm.orElse fun _ =>
+      (loadIssue N s l).map fun w => Error.reference pos s!"{txt}: {w}"
     let sq := if C.contains (si, ii) then [] else
       [Error.reference pos s!"{txt}: {tlsSeqIssue items ii i m}"]
     cm.toList ++ sq
@@ -1413,22 +1446,28 @@ structure TprelRef where
 16 bytes after the thread pointer (SYSVABI64's variant I, its TCB) and the section is placed at
 or after its start. It is exact only when the TLS segment's alignment is at most 16: GNU `ld`
 places the segment's first byte at `TPREL` `max(16, p_align)` (black box, 2.42, 2.45.1, 2.46).
-None for a weak definition (a strong one elsewhere may replace it) or a name not defined
-here. -/
+None for a weak definition (a strong one elsewhere may replace it), a definition in a mergeable
+section (`ld` may merge its entries, so that its input offset is not kept: black box, a
+`.tdata.m` with `SHF_MERGE` whose two equal entries `ld` merged, `TPREL` 16 for the second), or
+a name not defined here. -/
 def tprelBound (N : Names) (L : Layout.Layout) (l : Kraken.Label) (a : Int) : Option Int :=
   if N.syms[l]?.any (fun y : Symbol => y.binding == Binding.weak) then none else
-  L.labels[l]?.map fun (_, o) => 16 + (o : Int) + a
+  L.labels[l]?.bind fun (ls, o) =>
+    if N.merge.getD ls false then none else some (16 + (o : Int) + a)
 
 /-- Every local-exec reference of `p`, in order, with the bounds at the final layout (after
-relaxation, `Layout.relaxFlags`), and the positions of `p` as given. -/
+relaxation, `Layout.relaxFlags`), and the positions of `p` as given. The sites are collected
+first, and the program laid out only if there is one. -/
 def tprelRefs (p : Program) : List TprelRef :=
+  let sites := p.sections.zipIdx.flatMap fun (s, si) =>
+    (AArch64.tlsSeqs s.items.toArray).filterMap fun q =>
+      if q.model != .localExec then none else some (si, q)
+  if sites.isEmpty then [] else
   let N := names p
   let L := Layout.finalLayout p
-  p.sections.zipIdx.flatMap fun (s, si) =>
-    (AArch64.tlsSeqs s.items.toArray).filterMap fun q =>
-      if q.model != .localExec then none else
-      some { pos := .item si (q.items[1]?.getD 0), sym := q.sym, addend := q.addend,
-             bound := tprelBound N L q.sym q.addend }
+  sites.map fun (si, q) =>
+    { pos := .item si (q.items[1]?.getD 0), sym := q.sym, addend := q.addend,
+      bound := tprelBound N L q.sym q.addend }
 
 /-- **The local-exec note** (milestone 20, step 20.9): one informational note for the unit,
 listing every local-exec reference (`tprelRefs`), since none can be shown in range from one
@@ -1453,9 +1492,11 @@ def tprelNote (p : Program) : List String :=
         if b ≥ 2 ^ 24 then s!"at least {b}, out of range if linked as written" else s!"at least {b}"
       | none =>
         let weak := N.syms[r.sym]?.any fun y : Symbol => y.binding == Binding.weak
-        if weak && N.secs.contains r.sym then
-          "no bound (a weak definition: a strong one elsewhere may replace it)"
-        else "no bound (not defined here)"
+        match N.secs[r.sym]? with
+        | some ls =>
+          if weak then "no bound (a weak definition: a strong one elsewhere may replace it)"
+          else s!"no bound (in the mergeable section {ls}, whose entries ld may merge)"
+        | none => "no bound (not defined here)"
     Encode.escapeControl s!"note:   {r.pos.describe}: {target}: {what}"
 
 end Interface
@@ -1501,7 +1542,7 @@ def checkErrorsWith (t : Target) (p : Program) (F : Layout.Flags) : Array Error 
   let rel := relaxationErrors p N L R (validSlots p L R t.jumpTables)
   let link := linkErrors (structural ++ instr ++ nm ++ lay ++ br ++ rel) t p N L
   let size := sizeErrors p L
-  let tables := tableErrors t p N L R ++ branchTargetErrors t p N
+  let tables := tableErrors t p N L R ++ branchTargetErrors t p N ++ tlsEntryErrors p L
   (structural ++ instr ++ nm ++ lay ++ br ++ rel ++ link ++ size ++ tables).toArray
 
 /-- Every error `check` reports (see the module documentation), at the layout after relaxation. -/
@@ -1647,7 +1688,7 @@ theorem tables_ok :
   have h := c.errors_empty
   simp only [checkErrors, checkErrorsWith, List.toArray_eq_iff, List.append_eq_nil_iff,
     List.map_eq_nil_iff] at h
-  exact h.2
+  exact h.2.1
 
 /-- A checked program passes the structural checker. -/
 theorem wellFormed : c.program.check = [] := c.parts.1

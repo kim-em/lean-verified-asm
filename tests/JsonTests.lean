@@ -616,6 +616,18 @@ def driverFailures : IO (List String) := do
       text == "lean-verified-asm: note: one\nlean-verified-asm: note:   two\n" do
     fails := fails ++ [s!"driver: a backend's notes: exit {got}: {text.take 300} {written.take 100}"]
   if ← out.pathExists then IO.FS.removeFile out
+  -- A note that cannot be printed (stderr full) does not change the exit code of a written output.
+  let full : IO.FS.Stream :=
+    { flush := pure (), read := fun _ => pure .empty, write := fun _ => throw (.userError "full"),
+      getLine := pure "", putStr := fun _ => throw (.userError "full"), isTty := pure false }
+  let old ← IO.setStderr full
+  let code ← (Driver.run [X86Asm.backend, noting (.ok (.text "written"))] ["aarch64"]
+    [mismatch, "-o", out.toString, "--target=toy"]).toBaseIO
+  let _ ← IO.setStderr old
+  let written ← if ← out.pathExists then IO.FS.readFile out else pure ""
+  unless (code.toOption.map (·.toUInt32)) == some 0 && written == "written" do
+    fails := fails ++ [s!"driver: notes to a full stderr: {(code.toOption.map (·.toUInt32))}"]
+  if ← out.pathExists then IO.FS.removeFile out
   let (got, text) ← runDriver [X86Asm.backend, noting (.error { code := .rejected, messages := ["no"] })]
     [mismatch, "-o", out.toString, "--target=toy"]
   unless got == 4 && text == "lean-verified-asm: no\n" && !(← out.pathExists) do

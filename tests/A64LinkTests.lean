@@ -615,6 +615,30 @@ def tlsVerdicts (p : AArch64Asm.Program) : List Bool :=
   [3, 4, 5, 6].map fun i => s!"sections[0].items[{i}]: a TLS reference (a TLS operator or `.tlsdesccall`) to \"g\", which is not a TLS object (symbol type tlsObject; `as` rejects TLS access to other symbols)"
 -- A negative control's clean twin: the same program with every TLS item gone is accepted.
 #guard verdicts (tprog []) == [true, true, true]
+-- A TLS object in a section that is not allocated: GNU `ld` links it into a `PT_TLS` of no
+-- memory size, so the access reaches storage the loader never allocated. Refused at each item of
+-- every sequence (the load rule), under each code model; in an allocated custom TLS section, the
+-- same sequences are accepted.
+def tlsSecNamed (n : String) (alloc : Bool) : AArch64Asm.Section :=
+  { name := .custom n { alloc, write := true, tls := true }, items := [Item.label "tn", Item.int 8 5] }
+#guard [("le", le "tn"), ("ie", ie "tn"), ("desc", desc "tn")].all fun (_, q) =>
+  tlsVerdicts (tprog q [tlsSecNamed ".tls.na" false] [tobj "tn"]) == [false, false, false] &&
+  (tlsVerdicts (tprog q [tlsSecNamed ".tls.a" true] [tobj "tn"])).take 2 == [true, true]
+#guard (tlsErrs (tgt .nonPic) (tprog (le "tn") [tlsSecNamed ".tls.na" false] [tobj "tn"])) ==
+  ["sections[0].items[4]: add x0, x1, :tprel_hi12:tn, lsl #12: \"tn\" is in the non-allocated section .tls.na, which is not loaded",
+   "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tn: \"tn\" is in the non-allocated section .tls.na, which is not loaded"]
+-- A direct branch into a sequence, past its first instruction, is refused (the label before it
+-- leaves the sequence whole); to its start, or a literal displacement to its start, it is not.
+def seqLabel (q : List AArch64Asm.Item) : List AArch64Asm.Item := Item.label ".Lq" :: q
+#guard ["ie", "le", "desc"].all fun m =>
+  let q := if m == "ie" then ie "tv" else if m == "le" then le "tv" else desc "tv"
+  tlsVerdicts (tprog (ins (.B (A64ProgramTests.plus ".Lq" 4)) :: seqLabel q)) == [false, false, false] &&
+  tlsVerdicts (tprog (ins (.B (L ".Lq")) :: seqLabel q)) ==
+    tlsVerdicts (tprog (seqLabel q))
+#guard tlsErrs (tgt .nonPic) (tprog (ins (.B (A64ProgramTests.plus ".Lq" 8)) :: seqLabel (le "tv"))) ==
+  ["sections[0].items[3]: b (.Lq + 8): goes inside a TLS access sequence, past its first instruction (GNU ld rewrites the sequence as a whole, and its first instruction sets the registers the rest read): branch to its start"]
+#guard tlsVerdicts (tprog (ins (.B (.int64 8)) :: le "tv")) == [false, false, false] &&
+  tlsVerdicts (tprog (ins (.B (.int64 4)) :: le "tv")) == [true, true, false]
 
 /-! ### The local-exec note -/
 
@@ -648,6 +672,15 @@ def ownSec (n : String) : AArch64Asm.Section := { name := .tbss, items := [Item.
   ["note:   sections[0].items[4]: \"tb\": at least 16"]
 #guard (Interface.tprelNote (tprog (le "tb") [padThen "tb"] [tobj "tb" (b := .weak)])).drop 1 ==
   ["note:   sections[0].items[4]: \"tb\": no bound (a weak definition: a strong one elsewhere may replace it)"]
+-- No bound for a definition in a mergeable TLS section: `ld` may merge its entries (black box:
+-- two equal 8-byte entries of a `SHF_MERGE` `.tdata.m`, the second's `TPREL` 16, not 24). Its
+-- clean twin, the same section without `merge`, has the bound 24.
+def tmSec (merge : Bool) : AArch64Asm.Section :=
+  { name := .custom ".tdata.m" { write := true, tls := true, merge, entsize := if merge then 8 else 0 },
+    items := [Item.label "tm0", Item.int 8 1, Item.label "tm", Item.int 8 1] }
+#guard (Interface.tprelNote (tprog (le "tm") [tmSec true] [tobj "tm0", tobj "tm"])).drop 1 ==
+  ["note:   sections[0].items[4]: \"tm\": no bound (in the mergeable section .tdata.m, whose entries ld may merge)"]
+#guard (Interface.tprelRefs (tprog (le "tm") [tmSec false] [tobj "tm0", tobj "tm"])).map (·.bound) == [some 24]
 -- The backend's notes are the note's lines (the driver prefixes the input's name).
 #guard AArch64Asm.notes (tprog (le "tv")) == Interface.tprelNote (tprog (le "tv"))
 

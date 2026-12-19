@@ -256,6 +256,10 @@ def tlsPairs : List (Instr × String) :=
 
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, s) => aarch64.printInstr i == s
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, _) => aarch64.instrIssues i == []
+-- The `+ 0` forms print as `as` rejects them (their clean twins are in `tlsPairs`).
+#guard aarch64.printInstr (I (.ADD_e (w := .W64) .X0 .X0
+    (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 }))) ==
+  "add x0, x0, :hi12:(t@tprel + 0), lsl #12"
 
 /-! ## Instructions: refused forms, and the reason each gives -/
 
@@ -335,6 +339,14 @@ def refused : List (Instr × List FormIssue) := [
   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 4)), shift := .S12 })),
     [tprelGap]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 4))))), [tprelGap]),
+  -- `+ 0` is an addend to the printer, which chooses the TLS syntax by the expression's shape
+  -- (`:hi12:(t@tprel + 0)`, which `as` rejects): refused as any addend.
+  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 })),
+    [tprelGap]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 0))))), [tprelGap]),
+  (I (.ADRP .X0 (.pg_hi21 (.add (.sym .gottprel "t") (.int64 0)))), [tlsAddend ":gottprel:"]),
+  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (.sym .tlsdesc "t") (.int64 0))))),
+    [tlsAddend ":tlsdesc_lo12:"]),
   -- `:lo12:` only in `add #imm` (no `lsl #12`) and single unsigned-offset loads and stores.
   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .lo12 (L "d"), shift := .S12 })), [lo12Out]),
   (I (.SUB_e (w := .W64) .X0 .X0 (immE (.lo12 (L "d")))), [lo12Out]),

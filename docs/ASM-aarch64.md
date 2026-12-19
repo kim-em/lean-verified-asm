@@ -423,8 +423,10 @@ them:
 * **A TLS relocation modifier** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
   `tprel`) outside the six operators of "Symbolic operands", or out of its place there (a
   `:gottprel_lo12:` in a store, a `:tprel_hi12:` without `lsl #12`, `t@tprel` in a `movz`), and
-  `:hi12:` other than `:tprel_hi12:`. The encoder takes some of these (step 20.7, "The
-  encoder"), but Kraken prints them in shapes `as` rejects or reads otherwise.
+  `:hi12:` other than `:tprel_hi12:`. An operator's operand is a bare symbol: Kraken chooses the
+  syntax by the expression's shape, so `s + 0` is an addend (below). The encoder takes some of
+  these (step 20.7, "The encoder"), but Kraken prints them in shapes `as` rejects or reads
+  otherwise.
 * **An addend under a TLS operator.** The initial-exec and descriptor operators for good:
   AAELF64's `G(GTPREL(S))` and `G(GTLSDESC(S))` take none, though `as` accepts one. The
   local-exec ones (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`, `TPREL(S + A)`, which the encoder
@@ -1056,7 +1058,8 @@ The TLS checker rules (milestone 20, step 20.9) are part of `checkCodeModel`
 (`AArch64Asm.Interface.tlsErrors`, over `AArch64Asm.Program.CodeModel`'s "Thread-local access").
 A TLS operator or `.tlsdesccall` (the forms of "Symbolic operands") may appear only in one of
 three sequences (`AArch64.tlsSeqs`), consecutive in a section but for comments (a label or
-anything else breaks one):
+anything else breaks one), and no direct branch or `adr` may go inside one past its first
+instruction (`Interface.tlsEntryErrors`, as for the jump-table dispatches):
 
 | Model | Sequence | Why these registers |
 |---|---|---|
@@ -1082,7 +1085,10 @@ a sequence the rules refuse gets the error, and every TLS item outside a sequenc
   `dlopen` of it from the static TLS surplus, or refuse it, so the opt-in is the user's promise
   that the library is loaded at startup (or that the surplus suffices). (Step 20.8 adds the
   field; until then the rules take it as `false`.)
-* the descriptor sequence under every code model, to any name but an undefined weak one.
+* the descriptor sequence under every code model, to any name but an undefined weak one;
+* as for any reference from code, not to a TLS object of this program in a section that is not
+  allocated (`loadIssue`): GNU `ld` links it into a `PT_TLS` of no memory size, so the access
+  reaches storage the loader never allocated.
 
 A rule's error at an item replaces the code model's relocation-kind error there. Until step 20.8
 lets `CodeModel.kindOk` allow the TLS kinds, the link check still refuses the relocations of
@@ -1098,7 +1104,10 @@ AArch64's TLS block starts 16 bytes after the thread pointer (the TCB of variant
 section is at or after its start. The bound is exact only when the TLS segment's alignment is at
 most 16 (GNU `ld` places the segment's first byte at `TPREL` `max(16, p_align)`), and the note
 flags a bound of `2^24` or more as out of range if linked as written. A weak definition (a strong
-one elsewhere may replace it, at any offset) and a name not defined here have no bound. The
+one elsewhere may replace it, at any offset), a definition in a mergeable section (`ld` may merge
+its entries, so the input offset is not kept: black box, the second of two equal entries of a
+`SHF_MERGE` `.tdata.m` linked at `TPREL` 16) and a name not defined here have no bound, so the
+note never flags an access that may be in range. The
 offset is within the symbol's own section: another TLS section of the unit may be placed before
 it, so a 16 MiB `.tbss.pad` before a separate `.tbss` does not raise its symbols' bounds.
 
