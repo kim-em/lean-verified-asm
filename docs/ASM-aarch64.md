@@ -1214,19 +1214,27 @@ assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset
 the descriptor call's entry premise is `TlsDescEntry`: `tpidr_el0` is the thread pointer, the
 thread's blocks are those of the current module instances (`ThreadTls.Current`: each block
 carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
-count), and the caller's frame, the descriptor and the reserved stack lie outside the addresses
-`Lp` the loader may change, address by address (`Outside`); `Lp` includes the TCB's DTV pointer.
-The descriptor resolver's callee contract is `TlsDescRet`: it returns to the return address
-with the symbol's offset from the thread pointer in `x0`. It may allocate the accessed module's
-block in the thread and drop the blocks of unloaded modules (`ThreadTls.Extends` on the model's
-modules, `LinkCore.Loaded`: no block of the model's modules moves, changes instance or
-disappears). It preserves the caller's frame, gives the caller a newly allocated block
-initialised from the module's TLS image (`tlsImage`, `NewBlock`), so a continuation may
-dereference the address with no further premise, and may change the loader's private memory
-(`LoaderMem Lp`: the DTVs, the allocator's and the loader's own data, any extent and contents
-within `Lp`). It can be met on a first access, with the block allocated and initialised and the
-loader's memory changed (`tlsDescRet_exists_alloc`), and on a later one
-(`tlsDescRet_exists_present`). `LinkModel.resolver` is Kraken's AArch64
+count), and the descriptor, the reserved stack and the caller's frame lie outside the loader's
+memory `Lp`, address by address (`Outside`). `Lp` is a parameter of the call: one opaque region,
+whose internals are not modelled. The descriptor resolver's callee contract is `TlsDescRet`: it
+returns to the return address with the symbol's offset from the thread pointer in `x0`. It may
+allocate the accessed module's block in the thread and drop the blocks of unloaded modules
+(`ThreadTls.Extends` on the model's modules, `LinkCore.Loaded`: no block of the model's modules
+moves, changes instance or disappears). It preserves the descriptor, the stack beyond the
+allowance and the caller's frame, and may change the loader's memory in any way within `Lp`
+(`LoaderMem Lp`). **It promises the address, not the memory there**: a continuation that
+dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
+It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
+
+**Platform assumption: the loader's memory on glibc.** `Lp` must cover every byte the TLS
+descriptor resolver (`_dl_tlsdesc_dynamic` and what it calls: `__tls_get_addr`'s slow path,
+`_dl_update_slotinfo`, `malloc` and `free`) may write: the thread's TCB, its DTV (the DTV pointer
+in the TCB, `dtv[0].counter`, every entry) and any DTV it replaces, the TLS blocks it allocates,
+initialises or frees (those of modules loaded since the thread last updated, and of unloaded
+modules), the allocator's metadata and free memory, and the loader's own data (the slot-info
+list, its lock and generation counter). A block that is current when the call is made is not
+written by the resolver, so the bytes of TLS variables in it may lie outside `Lp`, in the
+caller's frame, as `TlsDescEntry` requires of them. `LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
 `:tprel_hi12:`/`:tprel_lo12_nc:` from `tprel`),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the

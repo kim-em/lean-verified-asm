@@ -1159,11 +1159,8 @@ open Link.LinkModel (sampleModel sampleThread) in
 generation 0 since unloaded). -/
 def dynDef : Link.Def := { addr := 0x20100, module := some 2, dtpoff := some 8, gen := 1 }
 
-/-- Module 2's TLS image: 8 bytes of other `.tdata`, then `d`'s 8 bytes, the value 42. -/
-def dynImage : List UInt8 := [1, 2, 3, 4, 5, 6, 7, 8, 42, 0, 0, 0, 0, 0, 0, 0]
-
-/-- A link model with one dynamic-only thread-local definition `d` (`dynDef`), its descriptor at
-`0x30020`, and module 2's image. -/
+/-- A link model with one dynamic-only thread-local definition `d` (`dynDef`) and its descriptor
+at `0x30020`. -/
 def dynModel : Link.LinkModel where
   pre _ := false
   localDef l := if l == "d" then some dynDef else none
@@ -1171,7 +1168,6 @@ def dynModel : Link.LinkModel where
   got _ := none
   plt _ := none
   tlsdesc l := if l == "d" then some 0x30020 else none
-  tlsImage m := if m = 2 then dynImage else []
 
 /-- A thread that has no TLS block yet. -/
 def bareThread : VerifiedAsm.Link.ThreadTls := { tp := 0x7000, block := fun _ => none }
@@ -1260,37 +1256,24 @@ theorem reused_not_current :
 
 /-- **The descriptor contract is not vacuous for a dynamic-only definition at its first
 access**: `d` has no static offset and no address in `bareThread`, whose TLS state is well
-formed and current. From every entry state (`TlsDescEntry`), with fresh memory at `x` for the
-block and a fresh loader address `y`, there is a return state at the return address, in a thread
-extending `bareThread`, still well formed, where `d`'s address is in the new block at `x`, the
-block's bytes are module 2's image, so `d`'s 8 bytes, at that address, are mapped and hold 42, and
-the loader's memory has changed at `y`. -/
+formed and current. From every entry state (`TlsDescEntry`) and a fresh loader address `y`,
+there is a return state at the return address, in the thread `bareThread` with module 2's block
+allocated at `0x9000` for instance 1, still well formed, where `d`'s address is `0x9008` and the
+loader's memory has changed at `y`. The contract gives the address only: nothing here says what
+the bytes at `0x9008` hold. -/
 theorem tlsDescRet_dyn (fn arg ret : Int64) (n : Nat) (R' : DataMem → Prop)
     (Lp : BitVec 64 → Prop) (t : Kraken.AArch64.MachineState)
     (he : dynModel.TlsDescEntry bareThread "d" fn arg n R' Lp t)
-    (x : BitVec 64) (hx : ∀ k ∈ dynImage.At x, k ∉ t.data.dmem)
-    (y : BitVec 64) (hy : Lp y) (hyf : y ∉ t.data.dmem) (hyx : y ∉ dynImage.At x) (v : UInt8) :
+    (y : BitVec 64) (hy : Lp y) (hyf : y ∉ t.data.dmem) (v : UInt8) :
     dynModel.tprel "d" = none ∧ dynModel.tlsAddr bareThread "d" = none ∧
       bareThread.Wf dynModel.toLinkCore ∧
       ∃ th' t', dynModel.TlsDescRet bareThread th' "d" fn arg ret n R' Lp t t' ∧
-        th'.Wf dynModel.toLinkCore ∧ t'.pc = ret ∧
-        dynModel.tlsAddr th' "d" = some (Int64.ofBitVec x + 8) ∧
-        (∀ i < 8, t'.data.dmem[x + BitVec.ofNat 64 (8 + i)]? = dynImage[8 + i]?) ∧
+        th'.Wf dynModel.toLinkCore ∧ t'.pc = ret ∧ dynModel.tlsAddr th' "d" = some 0x9008 ∧
         t'.data.dmem[y]? = some v := by
-  have himg : dynModel.tlsImage 2 = dynImage := rfl
-  obtain ⟨th', t', h, hblk, hv, hmem⟩ := dynModel.tlsDescRet_exists_alloc (m := 2) (off := 8)
-    (g := 1) (by decide) (by decide) (fun l' hl' => (dynModel_module l' 2 hl').2.2) rfl
-    (ret := ret) he x (himg ▸ hx) y hy hyf (himg ▸ hyx) v
-  rw [himg] at hmem
-  refine ⟨by decide, by decide, dynModel_wf _, th', t', h, dynModel_wf _, h.1, ?_, ?_, hv⟩
-  · exact VerifiedAsm.Link.LinkCore.tlsAddr_of (M := dynModel.toLinkCore) (by decide) hblk
-      (by decide)
-  · intro i hi
-    have hk : x + BitVec.ofNat 64 (8 + i) ∈ dynImage.At x :=
-      (mem_At_iff _ _ _).2 ⟨8 + i, by simp [dynImage]; omega, rfl⟩
-    rw [hmem _ hk]
-    simpa [Std.ExtHashMap.get?_eq_getElem?] using
-      get?_At_idx dynImage x (8 + i) (by omega) (by simp [dynImage])
+  obtain ⟨th', t', h, rfl, hv⟩ := dynModel.tlsDescRet_exists (m := 2) (off := 8) (g := 1)
+    (by decide) (by decide) (fun l' hl' => (dynModel_module l' 2 hl').2.2) 0x9000
+    (ret := ret) he y hy hyf v
+  exact ⟨by decide, by decide, dynModel_wf _, _, t', h, dynModel_wf _, h.1, by decide, hv⟩
 
 /-- The eight TLS forms against `t`, each with its fixup's expected value at a place at
 `0x10000` (offset 0): computed by hand from `sampleModel`, not by `RelocKind.value`. The
