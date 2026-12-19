@@ -369,7 +369,7 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
   have hin : ∀ pc, inFn pc → ∃ k, k ≤ 4 ∧ pc = addr (off := off) k := by
     rintro pc ⟨j, hj, hpc⟩
     rw [toExecutable_cast hU l] at hpc
-    have hlen : (fnProg exCfg exParts).length = 5 := rfl
+    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by rw [fnFrag_prog]; rfl
     rw [hlen, List.mem_range] at hj
     rw [hpc, List.length_nil, Nat.zero_add]
     exact ⟨j, by omega, rfl⟩

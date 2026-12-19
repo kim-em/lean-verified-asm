@@ -365,24 +365,10 @@ abbrev recCie : Int64 → Prop := Frame.cieCode recCfg recParts recUnit 1
 abbrev recOwn (s : MachineData) (ret : Int64) : MachineState → Prop :=
   Frame.OwnState recFn recCie s ret
 
--- The production predicates are decidable, so `decide` on them is their Boolean reflection,
--- correct by construction: the checks below evaluate `Frame.StaysOut` with `recOwn` itself.
-instance (W : Code) [Kraken.Layout W] (start : Nat) (js : List Nat) (pc : Int64) :
-    Decidable (Frame.atIdx W start js pc) :=
-  inferInstanceAs (Decidable (∃ j ∈ js, _))
-instance (pc : Int64) : Decidable (recFn pc) := inferInstanceAs (Decidable (Frame.atIdx _ _ _ _))
-instance (pc : Int64) : Decidable (recCie pc) :=
-  inferInstanceAs (Decidable (Frame.atIdx _ _ _ _ ∧ ¬Frame.atIdx _ _ _ _))
-instance (s : MachineData) (ret : Int64) (st : MachineState) :
-    Decidable (Frame.NestedAt s ret st) :=
-  inferInstanceAs (Decidable (_ ∧ _))
-instance (s : MachineData) (ret : Int64) (st : MachineState) : Decidable (recOwn s ret st) :=
-  inferInstanceAs (Decidable (_ ∧ ¬(_ ∧ _)))
-instance (ret : Int64) (B : BitVec 64) (st : MachineState) : Decidable (Frame.Returned ret B st) :=
-  inferInstanceAs (Decidable (_ ∧ _))
-instance (Own : MachineState → Prop) [DecidablePred Own] (ret : Int64) (B : BitVec 64)
-    (st : MachineState) : Decidable (Frame.StaysOut Own ret B st) :=
-  inferInstanceAs (Decidable (_ → _ → _))
+-- The production predicates are decidable (`AArch64Asm.Frame`'s instances only unfold the
+-- definitions, deciding `atIdx` by `mem_idxAddrs`), so `decide` on them is their Boolean
+-- reflection, correct by construction: the checks below evaluate `Frame.StaysOut` with `recOwn`
+-- itself.
 instance (st : MachineState) : Decidable (Frame.CallAt recX st) :=
   inferInstanceAs (Decidable (∃ c ∈ _, _))
 

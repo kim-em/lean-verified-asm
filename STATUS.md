@@ -586,7 +586,9 @@
     `bodyRow`, `cieRow`, `bodyIdx`, `cieIdx`, `fnFrag`, `fnRows` (all rows in one pass over the
     CFI buckets, equal to `rowAt`'s: `rowsScan_getElem`; the fragments assembled by `concat`, the early
     epilogue built once, and every pass tail-recursive, so the classification is linear and
-    stack-safe), `ReturnsFrom` (`EntersValidCallee`'s return postcondition,
+    stack-safe), the address predicates decidable in linear time (`idxAddrs`, from one table of the
+    link's addresses, `VerifiedAsm.Layout.addrTable`; `Kraken.Layout.apply` and
+    `toExecutable` compile to the one-pass `applyLinear`, by `@[csimp]` equations), `ReturnsFrom` (`EntersValidCallee`'s return postcondition,
     named), `CallRule.cells` (`Own := fun _ => False` gives the rule as
     17.5 stated it); the example moved to a frame with a frame pointer, and proves `BodyInv` at
     the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`).

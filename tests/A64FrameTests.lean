@@ -933,19 +933,51 @@ def manySlots : FrameConfig :=
     (Frame.cieIdx c parts).length == 2002
   | .error _ => false
 
-/-- **A deep body is classified without exhausting the stack**: a body of 300,000
-one-instruction parts, which `Frame.function` emits, has its rows and indices computed in
-tail-recursive passes (`bodyFrags` is a `List.map`, `concat` and `rowsScan` loops, and the
-indices are read from the assembled fragment, not from a `bodyProg` traversal). Run compiled by
-`lake exe tests`, on the main thread's stack, where a recursion per part overflows. -/
+/-- A layout of `W` at `0x10000`, four bytes per instruction. -/
+@[instance_reducible]
+def deepLayout (W : Code) : Kraken.Layout W where
+  start := 0x10000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+
+/-- **A deep body is classified, and its addresses decided, without exhausting the stack or
+quadratic work**: a body of 300,000 one-instruction parts, which `Frame.function` emits.
+- Its rows and indices are computed in tail-recursive passes (`bodyFrags` is a `List.map`,
+  `concat` and `rowsScan` loops, the indices read from the assembled fragment).
+- Linked alone, `fnCode` membership is decided at the entry, at the final `ret` and past the end,
+  and `OwnState` at the entry, at the `ret` and at a body instruction, for a nested state (`x30`
+  the continuation, `x19`–`x29` the call site's) and for one whose `x30` differs. `fnCode` counts
+  the assembled function, `atIdx` reads one table of the link's addresses (`idxAddrs`), and the
+  link itself is one pass (`Kraken.Layout.apply` compiles to `VerifiedAsm.Layout.applyLinear`).
+
+Run compiled by `lake exe tests`, on the main thread's stack, where a recursion per part
+overflows. -/
 def deepBodyFailures : List String :=
   let parts := List.replicate 300000 (Frame.FnPart.code { prog := [nop] })
   match (FrameConfig.checked { framePointer := true, saved := [.x19] }) with
   | .ok c =>
-    let ok := (Frame.function c.cfg "deep" parts) matches .ok _
-    (if ok then [] else ["Frame.function refuses the deep body"]) ++
-      (if (Frame.cieIdx c parts).length == 2 then [] else ["cieIdx of the deep body"]) ++
-      (if (Frame.bodyIdx c parts).length == 300001 then [] else ["bodyIdx of the deep body"])
+    let W := (Frame.fnFrag c parts).prog
+    letI := deepLayout W
+    let n := W.length
+    let at_ (k : Nat) : Int64 := W.toExecutable.addrOf k
+    let inFn := Frame.fnCode c parts W 0
+    let inCie := Frame.cieCode c parts W 0
+    let ret' : Int64 := 0x9000
+    let s : MachineData := { regs := { X19 := 0x1919, X29 := 0x7f00 } }
+    let nested : MachineData := { s with regs := { s.regs with X30 := ret'.toUInt64 } }
+    let other : MachineData := { s with regs := { s.regs with X30 := 0x9004 } }
+    let own (d : MachineData) (k : Nat) : Bool := decide (Frame.OwnState inFn inCie s ret' ⟨d, at_ k⟩)
+    let checks : List (Bool × String) :=
+      [((Frame.function c.cfg "deep" parts) matches .ok _, "Frame.function refuses the deep body"),
+       ((Frame.cieIdx c parts).length == 2, "cieIdx of the deep body"),
+       ((Frame.bodyIdx c parts).length == 300001, "bodyIdx of the deep body"),
+       (decide (inFn (at_ 0)), "fnCode at the entry"),
+       (decide (inFn (at_ (n - 1))), "fnCode at the ret"),
+       (!decide (inFn (at_ n)), "fnCode past the end"),
+       (!own nested 0 && own other 0, "OwnState at the entry"),
+       (!own nested (n - 1) && own other (n - 1), "OwnState at the ret"),
+       (own nested 1000 && own other 1000, "OwnState in the body")]
+    checks.filterMap fun (ok, msg) => if ok then none else some msg
   | .error e => [e]
 
 #guard shapeCfgs.all frameOk

@@ -801,11 +801,40 @@ def cieIdx (c : CheckedFrameConfig) (parts : List FnPart) : List Nat :=
 def atIdx (W : Code) [Kraken.Layout W] (start : Nat) (js : List Nat) (pc : Int64) : Prop :=
   ∃ j ∈ js, pc = W.toExecutable.addrOf (start + j)
 
-/-- **The function's code**, linked in `W` from index `start`: every address of `fnProg c parts`.
--/
+/-- **The addresses `atIdx` names**, from one link of `W` and one table of its addresses
+(`VerifiedAsm.Layout.addrTable`), read at each index (an index past the end has the end's
+address, `addrOf_min`). Linear in `W` and `js`: compute it once to share it across membership
+checks (`mem_idxAddrs`). -/
+def idxAddrs (W : Code) [Kraken.Layout W] (start : Nat) (js : List Nat) : List Int64 :=
+  let e := W.toExecutable
+  let t := VerifiedAsm.Layout.addrTable e
+  let n := e.program.length
+  js.map fun j => t[min (start + j) n]?.getD 0
+
+theorem mem_idxAddrs {W : Code} [Kraken.Layout W] {start : Nat} {js : List Nat} {pc : Int64} :
+    pc ∈ idxAddrs W start js ↔ atIdx W start js pc := by
+  have h (j : Nat) : (VerifiedAsm.Layout.addrTable W.toExecutable)[min (start + j)
+      W.toExecutable.program.length]?.getD 0 = W.toExecutable.addrOf (start + j) := by
+    rw [VerifiedAsm.Layout.addrTable_getElem? _ (Nat.min_le_right _ _),
+      ← VerifiedAsm.Layout.addrOf_min]
+    rfl
+  simp only [idxAddrs, List.mem_map, h, atIdx]
+  exact ⟨fun ⟨j, hj, he⟩ => ⟨j, hj, he.symm⟩, fun ⟨j, hj, he⟩ => ⟨j, hj, he.symm⟩⟩
+
+instance (W : Code) [Kraken.Layout W] (start : Nat) (js : List Nat) (pc : Int64) :
+    Decidable (atIdx W start js pc) :=
+  decidable_of_iff _ mem_idxAddrs
+
+/-- **The function's code**, linked in `W` from index `start`: every address of `fnProg c parts`,
+counted from the assembled function (`fnFrag`, whose code it is: `fnFrag_prog`), not by a
+traversal of `bodyProg`. -/
 def fnCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W]
     (start : Nat) : Int64 → Prop :=
-  atIdx W start (List.range (fnProg c parts).length)
+  atIdx W start (List.range (fnFrag c parts).prog.length)
+
+instance (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W] (start : Nat)
+    (pc : Int64) : Decidable (fnCode c parts W start pc) :=
+  inferInstanceAs (Decidable (atIdx _ _ _ _))
 
 /-- **The function's body-row code**: the addresses of its instructions whose unwind row is the
 body's (`bodyIdx`). There a state at the body's `sp` is the activation's own, and `BodyInv`
@@ -821,6 +850,14 @@ def bodyCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.L
 def cieCode (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W]
     (start : Nat) (pc : Int64) : Prop :=
   atIdx W start (cieIdx c parts) pc ∧ ¬bodyCode c parts W start pc
+
+instance (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W] (start : Nat)
+    (pc : Int64) : Decidable (bodyCode c parts W start pc) :=
+  inferInstanceAs (Decidable (atIdx _ _ _ _))
+
+instance (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Kraken.Layout W] (start : Nat)
+    (pc : Int64) : Decidable (cieCode c parts W start pc) :=
+  inferInstanceAs (Decidable (atIdx _ _ _ _ ∧ ¬atIdx _ _ _ _))
 
 /-- **`q` is `p` as linked**: the same directives, except that each call to a label, `bl sym`
 (`Seq.bl`), may be its linked form, a `bl` by a resolved displacement (`Seq.blRel`, the
@@ -865,6 +902,9 @@ matching both. -/
 def Returned (ra' : Int64) (B : BitVec 64) (st : MachineState) : Prop :=
   st.pc = ra' ∧ st.data.regs.SP.toBitVec = B
 
+instance (ra' : Int64) (B : BitVec 64) (st : MachineState) : Decidable (Returned ra' B st) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
 /-- **Out of the caller's code**: a state at the caller's `sp` `B` that is one of the caller's
 own (`Own`, a set of states) is the return to `ra'`. A callee's run, and a veneer's, satisfy it at
 every state (`CalleeContract`, `EntersValidCallee`): before it returns, a callee is never in a
@@ -879,6 +919,10 @@ satisfy it. -/
 def StaysOut (Own : MachineState → Prop) (ra' : Int64) (B : BitVec 64) (st : MachineState) :
     Prop :=
   st.data.regs.SP.toBitVec = B → Own st → Returned ra' B st
+
+instance (Own : MachineState → Prop) [DecidablePred Own] (ra' : Int64) (B : BitVec 64)
+    (st : MachineState) : Decidable (StaysOut Own ra' B st) :=
+  inferInstanceAs (Decidable (_ → _ → _))
 
 /-- With no own states, every state stays out. -/
 theorem StaysOut.of_false (ra' : Int64) (B : BitVec 64) (st : MachineState) :
@@ -946,6 +990,9 @@ epilogue's `ret` once the epilogue has reloaded `x30`, `x29` and the saved regis
 def NestedAt (s : MachineData) (ret : Int64) (st : MachineState) : Prop :=
   st.data.regs.X30.toInt64 = ret ∧ AAPCS64.SavedRegs s st.data
 
+instance (s : MachineData) (ret : Int64) (st : MachineState) : Decidable (NestedAt s ret st) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
 /-- **The function's own states for the call from `s` to the continuation `ret`**: at its code
 (`InFn`: `fnCode`), unless at a CIE-row address (`InCie`: `cieCode`) and unwinding there as the
 nested activation's boundary (`NestedAt`). A callee of that call must be in none of them at the
@@ -955,6 +1002,10 @@ row would recover the call site. -/
 def OwnState (InFn InCie : Int64 → Prop) (s : MachineData) (ret : Int64) (st : MachineState) :
     Prop :=
   InFn st.pc ∧ ¬(InCie st.pc ∧ NestedAt s ret st)
+
+instance (InFn InCie : Int64 → Prop) [DecidablePred InFn] [DecidablePred InCie] (s : MachineData)
+    (ret : Int64) (st : MachineState) : Decidable (OwnState InFn InCie s ret st) :=
+  inferInstanceAs (Decidable (_ ∧ ¬(_ ∧ _)))
 
 /-- **A callee entered at `t'` has returned properly at `u`**: at the continuation `x30` of its
 entry with `sp` back at the caller's `B` (`Returned`), aligned, and with `x19`–`x29` as at the
