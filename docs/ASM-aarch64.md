@@ -431,19 +431,14 @@ them:
 * **A TLS relocation modifier** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
   `tprel`) outside the six operators of "Symbolic operands", or out of its place there (a
   `:gottprel_lo12:` in a store, a `:tprel_hi12:` without `lsl #12`, `t@tprel` in a `movz`), and
-  `:hi12:` other than `:tprel_hi12:`. An operator's operand is a bare symbol: Kraken chooses the
-  syntax by the expression's shape, so `s + 0` is an addend (below), except under the local-exec
-  operators, where `s + 0` and `s - 0` are the bare symbol, as GNU `as` reads them: accepted,
-  and printed bare (`AArch64.tlsZeroBare`, `AArch64.printInstr`). The encoder takes some of
+  `:hi12:` other than `:tprel_hi12:`. The encoder takes some of
   these (step 20.7, "The encoder"), and the link model resolves them (step 20.8), but Kraken
   prints them in shapes `as` rejects or reads otherwise.
-* **An addend under a TLS operator.** The initial-exec and descriptor operators for good, `+ 0`
-  included (the encoder takes only a bare symbol there): AAELF64's `G(GTPREL(S))` and
-  `G(GTLSDESC(S))` take none, though `as` accepts one. A nonzero one under the local-exec ones
-  (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`, `TPREL(S + A)`, which the encoder takes) because the
-  pinned Kraken printer renders a local-exec operator only around a bare symbol
-  (`AArch64.tprelAddendGap`): a printer gap until the Kraken pin includes milestone 20's step
-  20.3b.
+* **An addend under an initial-exec or descriptor operator**, `+ 0` included (the encoder takes
+  only a bare symbol there): AAELF64's `G(GTPREL(S))` and `G(GTLSDESC(S))` take none, though
+  `as` accepts one. The local-exec operators take any addend but `Int64.minValue`
+  (`TPREL(S + A)`), which Kraken's printer writes as `:tprel_hi12:s+a`, `:tprel_lo12_nc:s-a` or
+  `s+-a`, all as GNU `as` reads them (step 20.3b, in the pin since step 20.4).
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -555,7 +550,7 @@ core's types over it.
 
 | Field | AArch64 |
 |---|---|
-| `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr`, after dropping a local-exec operand's explicit zero addend (`AArch64.printInstr`, `tlsZeroBare`) |
+| `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr` |
 | `printWord n e` | `.byte`, `.2byte`, `.4byte`, `.8byte` and the word's shape: the value, `sym`, `sym+k`, `sym-k`, `sym+k-.`, `a-b` (names quoted when needed) |
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
@@ -1816,7 +1811,8 @@ model*). It says that in the executable `E`, from every state whose memory satis
 at `T` reaches `a`. In `call_correct`, `a` is the address `sym` binds to. On arrival, only
 `x16`, `x17` and the flags may differ from the start (`Keeps [.X16, .X17]`, stated with
 `Clobbers.Agree`: every other general-purpose register, `sp`, the exclusive monitor, `tpidr_el0`,
-the pointer-authentication state and memory, its known and UNKNOWN bytes, are as they were), as AAPCS64 lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags.
+the pointer-authentication state and memory, its known and UNKNOWN bytes, are as they were), as
+AAPCS64 lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags.
 It is a postcondition at the first visit to `a`, not a restriction on each step: a stub may
 change other state on the way and restore it before it arrives.
 
@@ -2600,15 +2596,15 @@ on):
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
     checker refuses an addend);
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
-    `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs, in
-    GNU's own syntax since Kraken's printer renders a TLS addend only after step 20.3b) are
+    `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
+    both shapes, `s+a` and `s-a`, as Kraken prints them) are
     accepted samples like the others: `as`'s words and relocations must be ours, and fully
     resolved with supplied tables (the thread-pointer offsets, their GOT slots and the
     descriptors, apart from the symbols, at the ends of each page kind's reach and of
     `TPREL_HI12`'s `[0, 2^24)`, and misaligned for the 64-bit loads) both must give the same word,
     decoding to `normalise`. They are not linked: `ld` links them against TLS definitions, with
     the link model of step 20.8 (step 20.12's stage). The printer's rules accept them (step
-    20.9) but for the local-exec addends, a printer gap the oracle counts apart. The misplaced TLS modifiers are refused samples, and the
+    20.9, and the local-exec addends since step 20.4). The misplaced TLS modifiers are refused samples, and the
     ones `as` assembles (a `:lo12:` with `lsl #12`, `:tprel_hi12:` without it, a GOT-indirect or
     descriptor `:lo12:` in another load or store, those with an addend, a TP-relative `ldr`) are
     documented refusals, which `as` must assemble with the relocation named;
@@ -2625,9 +2621,7 @@ on):
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
   `.arch_extension pauth`, and the checker without `pauth`.
-* **The printer's rules**: `instrIssues` must accept every accepted sample but the local-exec
-  ones with an addend, which it refuses until the Kraken pin prints them (milestone 20, step
-  20.3b; `AArch64.tprelAddendGap`, counted apart).
+* **The printer's rules**: `instrIssues` must accept every accepted sample.
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
 

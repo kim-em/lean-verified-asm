@@ -2969,8 +2969,8 @@ this library at `076f3f98` (the milestone-13 split):
     defines it locally (`Interface.linkerTlsIssue`), and a TLS reference to an import, not
     defined in the unit, of a name in the C implementation's reserved namespace
     (`Interface.reservedNamespace`: starting with `__`; the only other names ld defines, `_DYNAMIC`, `_TLS_MODULE_BASE_`, the script names and the binary-input ones, are in the tables or `binaryInputName`), in `linkerNames` or one the scripts only `PROVIDE`
-    (`Interface.providedNames`). A local-exec operand's explicit zero addend
-    (`s+0`) is the bare symbol, accepted and printed bare (`AArch64.tlsZeroBare`). The sequences are found in each assembled section, its entries of
+    (`Interface.providedNames`). A local-exec operand takes an addend (`s+a`, `s+0`
+    included), printed as Kraken prints it (step 20.4's pin has step 20.3b's printer). The sequences are found in each assembled section, its entries of
     one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries (and
     no `.loc` ending an intervening entry may annotate its interior, `Interface.tlsLocErrors`);
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
