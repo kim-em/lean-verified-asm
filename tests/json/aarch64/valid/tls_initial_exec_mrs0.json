@@ -1,0 +1,23 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}},
+    {"name": "tv", "binding": "global", "type": "tls_object", "definition": {"atLabel": {"size": {"bytes": 4}, "log2Align": 2}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"comment": "initial-exec with the mrs first, GCC 15's -O0 form"},
+      {"instr": {"op": "MRS", "dst": "x3", "sysreg": "tpidr_el0"}},
+      {"instr": {"op": "ADRP", "dst": "x2", "target": ["pg_hi21", {"sym": "tv", "modifier": "gottprel"}]}},
+      {"instr": {"op": "LDR", "size": 64, "dst": "x2", "src": {"base": "x2", "imm": ["lo12", {"sym": "tv", "modifier": "gottprel"}]}}},
+      {"instr": {"op": "ADD_s", "size": 64, "dst": "x0", "src1": "x2", "src2": "x3"}},
+      {"instr": {"op": "LDR", "size": 32, "dst": "w0", "src": {"base": "x0", "imm": 0}}},
+      {"comment": "tv = 42: exit 0 when it reads back"},
+      {"instr": {"op": "SUB_e", "size": 32, "dst": "w0", "src1": "w0", "src2": {"imm": 42}}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".tdata", "items": [{"align": 2}, {"label": "tv"}, {"int": {"size": 4, "value": 42}}]}
+  ]
+}

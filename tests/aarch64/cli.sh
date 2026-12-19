@@ -18,7 +18,7 @@
 # time by its run path); with `main`, the object is linked by its `link` flags (`-shared`, with
 # `-Wl,-z,text`) into a shared library, and `main`, an assembly file, into a non-PIE executable
 # against it, which is run instead. A run with `disasm` (regular expressions, `grep -E`) must have
-# each match some line of `objdump -d --no-show-raw-insn --disassemble=main` of the linked
+# each match some line of `objdump -d -z --no-show-raw-insn --disassemble=main` of the linked
 # executable (its `main`), one with
 # `disasmAbsent` none; one with `disasmSeq` must have consecutive instructions of `main` matching
 # its expressions in order, and one with `disasmSeqAbsent` no such run (so an order is checked,
@@ -54,16 +54,23 @@ exe=$PWD/.lake/build/bin/lean-verified-asm
 
 # Whether the `objdump -d` listing $1 has consecutive instructions matching the regular
 # expressions of the file $2, one per line, in order (`disasmSeq`, `disasmSeqAbsent`). Each
-# instruction is its text after the address, tabs made spaces (`movz x2, #0x0, lsl #16`).
+# instruction is its text after the address, tabs made spaces (`movz x2, #0x0, lsl #16`), and
+# consecutive means at successive addresses, 4 bytes apart: the listing is made with `-z`, so no
+# zero words are elided as `...`, and a gap of any kind breaks a run (Codex's round 20).
 disasm_seq() {
-  local -a ins pats
-  local i j ok
-  mapfile -t ins < <(sed -nE 's/^ +[0-9a-f]+:\t//p' "$1" | tr '\t' ' ')
+  local -a ins addrs pats
+  local i j ok line
+  while IFS= read -r line; do
+    [[ $line =~ ^\ +([0-9a-f]+):$'\t'(.*)$ ]] || continue
+    addrs+=($((16#${BASH_REMATCH[1]})))
+    ins+=("${BASH_REMATCH[2]//$'\t'/ }")
+  done < "$1"
   mapfile -t pats < "$2"
   for ((i = 0; i + ${#pats[@]} <= ${#ins[@]}; i++)); do
     ok=1
     for ((j = 0; j < ${#pats[@]}; j++)); do
-      [[ ${ins[i + j]} =~ ${pats[j]} ]] || { ok=0; break; }
+      [ "${addrs[i + j]}" -eq $((addrs[i] + 4 * j)) ] && [[ ${ins[i + j]} =~ ${pats[j]} ]] ||
+        { ok=0; break; }
     done
     [ "$ok" = 1 ] && return 0
   done
@@ -167,7 +174,7 @@ while IFS=$'\t' read -r -a f; do
     fi
     if [ -f "$tmp/$name.disasm" ] || [ -f "$tmp/$name.disasmAbsent" ] ||
        [ -f "$tmp/$name.disasmSeq" ] || [ -f "$tmp/$name.disasmSeqAbsent" ]; then
-      objdump -d --no-show-raw-insn --disassemble=main "$tmp/$name.exe" > "$tmp/disasm"
+      objdump -d -z --no-show-raw-insn --disassemble=main "$tmp/$name.exe" > "$tmp/disasm"
       while IFS= read -r re; do
         grep -qE -- "$re" "$tmp/disasm" ||
           { echo "FAIL: $name: the linked executable has no instruction matching $re"; fail=1; }
