@@ -171,6 +171,11 @@ srcDir = "tests"
 name = "CfiRows"
 srcDir = "tests"
 
+# `Clobbers.Agree`, part by part, for the AArch64 harnesses that check clobbers.
+[[lean_lib]]
+name = "A64AgreeParts"
+srcDir = "tests"
+
 # The AArch64 code-model samples (milestone 16, step 16.9).
 [[lean_lib]]
 name = "A64LinkSample"

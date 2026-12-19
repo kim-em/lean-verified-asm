@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import A64JumpSample
+import A64AgreeParts
 
 /-!
 # Unit tests of the AArch64 `Jump.table`
@@ -510,8 +511,7 @@ def runOk (pre : Code) (cases : List Kraken.Label) (dflt : Kraken.Label) (idx : 
   match run e s ((cases ++ [dflt]).map (addrOf e)) with
   | .error _ => false
   | .ok (st, w) => st.pc == want && w == 0 &&
-      xregs.all (fun x => cl.xregs.contains x || st.data.regs.getXReg x == s.regs.getXReg x) &&
-      st.data.regs.SP == s.regs.SP && (cl.nzcv || st.data.status == s.status)
+      !cl.sp && A64AgreeParts.agrees cl s st.data
 
 def caseList (n : Nat) : List Kraken.Label := (List.range n).map fun k => s!".Lk{k % 5}"
 

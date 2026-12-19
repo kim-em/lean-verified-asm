@@ -7,6 +7,7 @@ import AArch64Asm.Select.Spec
 import AArch64Asm.Const.MovImm
 import AArch64Asm.Block.Spec
 import CfiRows
+import A64AgreeParts
 
 /-!
 # Block invariants of the AArch64 frame code (property test of step 17.5's contracts)
@@ -73,14 +74,17 @@ without misaligned accesses, the loop and the unrolled form, bases in registers 
 displacements of every addressing class, shared bases, destinations crossing `2 ^ 64`, every
 fill), the refused ones skipped, from random registers, flags, `tpidr_el0` and
 pointer-authentication state, with only the source and destination (and 64 guard bytes around
-each) in memory: the clobbers (every register outside the declared ones kept; `sp` and NZCV
-compared unconditionally, and never declared clobbered, each a separate check; `tpidr_el0` and the authentication state
-kept), every store's span inside the destination's `n` bytes (split where they wrap) and no
+each) in memory, with UNKNOWN bytes elsewhere: the clobbers (every register outside the declared
+ones kept; `sp`, NZCV, the exclusive monitor and the UNKNOWN bytes compared unconditionally, and
+never declared clobbered, each a separate check; `tpidr_el0` and the authentication state kept;
+all the parts of `Clobbers.Agree`, from `A64AgreeParts.parts`), every store's span inside the destination's `n` bytes (split where they wrap) and no
 other byte changed, `sp` aligned throughout, and the destination holding the source's bytes (or
 `n` copies of the fill byte). A quarter of each kind must be accepted, and among the nonempty
 runs the loop, the unrolled form, a direct `sp`-based access, a set-up operand and each fill
 (zero, a nonzero immediate, a register) must occur. Broken variants (an undeclared data
-register; NZCV changed, also when declared clobbered; `sp` moved and declared clobbered; the
+register; NZCV changed, also when declared clobbered; the exclusive monitor opened, also when
+declared clobbered; `sp` moved and declared clobbered; an UNKNOWN byte stored to; the UNKNOWN
+bytes declared clobbered; the
 guard byte past the destination stored with its own value; a wrong fill byte from a register
 that is not the destination base) run on the same input as a clean baseline, which must pass,
 and must each be reported by the check it targets. Fixed cases evaluate the decidable part of the
@@ -173,11 +177,15 @@ def fill (m : DataMem) (lo : UInt64) (n : Nat) : G DataMem := do
     m := m.insert (lo + i.toUInt64).toBitVec (w >>> (8 * (i % 8)).toUInt64).toUInt8
   return m
 
-/-- A few UNKNOWN bytes, as a mismatched store-exclusive leaves them: random addresses that are
-not known bytes of `m` (no byte is both), outside every window. The fragments leave them alone,
-which the clobber check reports otherwise. -/
+/-- An address of the UNKNOWN bytes (`randUnknown`), for the negative tests to store to. -/
+def unknownProbe : UInt64 := 0x1000_0000_0000
+
+/-- A few UNKNOWN bytes, as a mismatched store-exclusive leaves them: `unknownProbe` and random
+addresses that are not known bytes of `m` (no byte is both), outside every window. The fragments
+leave them alone, which the clobber check reports otherwise. -/
 def randUnknown (m : DataMem) : G DataMem := do
   let mut u : DataMem := {}
+  if !m.contains unknownProbe.toBitVec then u := u.insert unknownProbe.toBitVec (← rand).toUInt8
   for _ in [0:(← below 4)] do
     let a := ((← rand) &&& 0x0000_0fff_ffff_ffff) ||| 0x1000_0000_0000
     if !m.contains a.toBitVec then u := u.insert a.toBitVec (← rand).toUInt8
@@ -248,18 +256,10 @@ def atIndex (n : Nat) : Executable → Int64 → Bool := fun e pc => pc == e.add
 
 def need (b : Bool) (msg : String) : List String := if b then [] else [msg]
 
-/-- Property 1: everything outside the clobbers is unchanged (`Clobbers.Agree`). -/
+/-- Property 1: everything outside the clobbers is unchanged (`Clobbers.Agree`, part by part:
+`A64AgreeParts.problems`). -/
 def regProblems (cl : Clobbers) (s s' : MachineData) : List String :=
-  xregs.filterMap (fun r =>
-    if cl.xregs.contains r || gpr s r == gpr s' r then none
-    else some s!"{reprStr r} changed but is not clobbered") ++
-  need (cl.sp || sp s == sp s') "sp changed but is not clobbered" ++
-  need (cl.nzcv || s.status == s'.status) "NZCV changed but is not clobbered" ++
-  need (cl.excl || s.excl == s'.excl) "the exclusive monitor changed but is not clobbered" ++
-  need (cl.unknown || s.unknownMem == s'.unknownMem)
-    "the UNKNOWN bytes changed but are not clobbered" ++
-  need (s.tpidrEL0 == s'.tpidrEL0) "tpidr_el0 changed" ++
-  need (s.pauth == s'.pauth) "the pointer-authentication state changed"
+  (A64AgreeParts.problems cl s s').map (·.2)
 
 /-- Property 2: no byte of the windows outside `allowed` changes, and no byte appears. -/
 def memProblems (wins allowed : List Window) (s s' : MachineData) : List String := Id.run do
@@ -978,9 +978,10 @@ def linear (w : Window) : List Window :=
   if w.1.toNat + w.2 ≤ 2 ^ 64 then [w]
   else [(w.1, 2 ^ 64 - w.1.toNat), (0, w.1.toNat + w.2 - 2 ^ 64)]
 
-/-- A problem found, tagged with the check that found it (`regs`; `sp` and `nzcv` for a changed
-value, `sp-decl` and `nzcv-decl` for a declared clobber; `state`, `mem`, `write`, `align`,
-`bytes`, `run`), so that a negative test can require its own checks. -/
+/-- A problem found, tagged with the check that found it (`regs`; `sp`, `nzcv`, `excl` and
+`unknown` for a changed part, `sp-decl`, `nzcv-decl`, `excl-decl` and `unknown-decl` for a
+declared clobber; `state`, `mem`, `write`, `align`, `bytes`, `run`), so that a negative test can
+require its own checks. -/
 abbrev Problem := String × String
 
 /-- What one run gives: its problems, and what it exercised. -/
@@ -998,20 +999,15 @@ structure Outcome where
 
 def guardBytes : Nat := 64
 
-/-- Property 1, each part tagged; `sp` and NZCV compared unconditionally, and the fragment must
-not declare either clobbered (the block never writes them). -/
+/-- Property 1, each part tagged: the parts of `Clobbers.Agree` (`A64AgreeParts.parts`), the
+registers as `Agree` checks them, and every other part compared unconditionally, with the
+fragment declaring none of them clobbered (the block never writes them). -/
 def blockRegProblems (cl : Clobbers) (s s' : MachineData) : List Problem :=
-  (xregs.filterMap fun r =>
-    if cl.xregs.contains r || gpr s r == gpr s' r then none
-    else some ("regs", s!"{reprStr r} changed but is not clobbered")) ++
-  (need (!cl.sp) "sp declared clobbered").map ("sp-decl", ·) ++
-  (need (sp s == sp s') "sp changed").map ("sp", ·) ++
-  (need (!cl.nzcv) "NZCV declared clobbered").map ("nzcv-decl", ·) ++
-  (need (s.status == s'.status) "NZCV changed").map ("nzcv", ·) ++
-  (need (!cl.excl) "the exclusive monitor declared clobbered").map ("excl-decl", ·) ++
-  (need (s.excl == s'.excl) "the exclusive monitor changed").map ("excl", ·) ++
-  (need (s.tpidrEL0 == s'.tpidrEL0) "tpidr_el0 changed" ++
-    need (s.pauth == s'.pauth) "the pointer-authentication state changed").map ("state", ·)
+  A64AgreeParts.problems { xregs := cl.xregs } s s' ++
+  (A64AgreeParts.stateParts cl s s').flatMap fun p =>
+    (if p.flag then (need (!p.declared) s!"{p.name} declared clobbered").map (p.tag ++ "-decl", ·)
+     else []) ++
+    (need p.same s!"{p.name} changed").map (p.tag, ·)
 
 /-- Run `prog` (declaring `cl`) from `s`, with `wins` filled and only `dst` writable (split
 where it wraps); with `alignSp` false (an entry `sp` deliberately misaligned), `sp` is not
@@ -1129,6 +1125,11 @@ def cmpX0 : Directive := Emit.ins (.SUBS_e (.low .XZR .W64) (Frame.xs .X0) (Fram
 /-- `clrex`: a marked exclusive monitor opens. -/
 def clrex : Directive := Emit.ins .CLREX
 
+/-- `x_d := unknownProbe; strb w_d, [x_d]`, through the clobbered `x_d`: the UNKNOWN byte there
+becomes known (Kraken's `MachineData.write`). -/
+def storeUnknown (d : XReg) : Code :=
+  Frame.movInto d unknownProbe.toNat ++ [store .b1 ⟨.reg d, 0⟩ 0 (.reg d) (.reg d)]
+
 /-- `add sp, sp, #16`: `sp` moves, staying aligned. -/
 def bumpSp : Directive := Frame.addImm (.low .SP .W64) (.low .SP .W64) 16
 
@@ -1172,6 +1173,10 @@ def negatives : List Negative := [
   copyNeg "exclusive monitor opened and declared clobbered" ["excl", "excl-decl"] fun a f =>
     if a.n = 0 then none
     else some { f with prog := f.prog ++ [clrex], clobbers := { f.clobbers with excl := true } },
+  copyNeg "UNKNOWN byte stored to" ["unknown"] fun a f =>
+    if a.n = 0 then none else some { f with prog := f.prog ++ storeUnknown a.data.1 },
+  setNeg "UNKNOWN bytes declared clobbered" ["unknown-decl"] fun a f =>
+    if a.n = 0 then none else some { f with clobbers := { f.clobbers with unknown := true } },
   copyNeg "sp moved (aligned) and declared clobbered" ["sp", "sp-decl"] fun a f =>
     if a.n = 0 then none
     else some { f with prog := f.prog ++ [bumpSp], clobbers := { f.clobbers with sp := true } },

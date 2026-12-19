@@ -2511,6 +2511,9 @@ and the oracle does not.
   `tests/A64BlockInvariantsTests.lean` runs copy, set, the builtins, `Select` and
   `Const.movImm` from random states and requests, with broken variants each reported by the
   check it targets (see "Building blocks on AArch64");
+* `tests/A64AgreeParts.lean`: `Clobbers.Agree` part by part (each register, `sp`, NZCV, the
+  exclusive monitor, the UNKNOWN bytes, the pointer-authentication state, `tpidr_el0`), the one
+  clobber check of the block-invariants, block, builtin and jump-table tests;
 * `tests/A64CallAlignedTests.lean`: the aligned call lemmas of `AArch64Asm.Link.Aligned` applied
   to concrete units, with the layout and binding premises about the unit proved; the taken GOT
   example (`gotCall_taken`) still takes the caller's boundary premise `hStop` (`Stop` holds at
