@@ -1138,6 +1138,16 @@ unit may (an exported definition, which that unit's checker cannot see):
   labels: GNU `ld` links a non-allocated one into the `PT_TLS` with no memory size (black box,
   2.42 and 2.46: 16 zero bytes of an unlabeled one beside a valid `.tdata` give `p_filesz >
   p_memsz`), so the segment is malformed for every TLS object;
+* every `NOBITS` TLS section is named `.tbss` or `.tbss.*` (`Interface.tlsNobitsIssue`). GNU
+  `ld`'s default scripts lay the segment out as the output `.tdata`, the TLS sections they do not
+  name (orphans, after `.tdata`, in link order), then the output `.tbss`, its `NOBITS` tail. A
+  `NOBITS` orphan may come before TLS contents: black box, 2.45.1 and 2.46, a custom `NOBITS` TLS
+  section before a custom `PROGBITS` one gets the same addresses, so their objects share storage
+  when it is writable, and the `PT_TLS` gets `p_filesz > p_memsz` when it is read-only (also
+  2.42). The structural checker gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s
+  flags (`familyFlagsOk`), so every `NOBITS` TLS section goes in the tail. In probes of up to
+  three TLS sections of every type, flags and kind of name, under `-shared` and `-no-pie`, every
+  link this allows has a well-formed `PT_TLS`, its sections disjoint and their contents first;
 * each object lies within its section's contents (`tlsExtentIssue`): black box, 2.42 and 2.46,
   an 8-byte object at a lone label in an otherwise empty `.tbss` links to `TP + 16` with no
   `PT_TLS`, so nothing is allocated. A zero-size object claims no storage, and may be at the

@@ -2893,7 +2893,8 @@ this library at `076f3f98` (the milestone-13 split):
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
     local-exec note's bound for a definition in a mergeable section is `16 + A`. A GOT form, an
     initial-exec access or a descriptor access from a non-allocated section is refused
-    (`Interface.entryIssue`: GNU ld creates those entries only for allocated sections).
+    (`Interface.entryIssue`: GNU ld creates those entries only for allocated sections). A
+    `NOBITS` TLS section must be named `.tbss` or `.tbss.*` (`Interface.tlsNobitsIssue`).
   - `b`/`bl` to a weak definition with a nonzero addend is now refused, under every code model
     (another object's strong definition may replace it).
   - `Interface.Names` gains `entsize`; `Interface.tlsErrors` takes the unit's initial-exec names

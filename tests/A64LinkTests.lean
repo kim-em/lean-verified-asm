@@ -672,6 +672,15 @@ def descCall (s s' : String) : List AArch64Asm.Item :=
   tlsErrs (tgt cm) (tprog (ieLdr "tv" "tl")) ==
     [s!"sections[0].items[3]: adrp x2, :gottprel:tv: not in {Interface.tlsSeqText .initialExec}",
      s!"sections[0].items[4]: ldr x2, [x2, :gottprel_lo12:tl]: not in {Interface.tlsSeqText .initialExec}"]
+-- And the descriptor's `ldr` or `add` alone naming `tl` (Codex's round 6): the resolver would be
+-- loaded from one descriptor and passed another. Refused under `pic` at every TLS item.
+def descAt (k : Nat) (s s' : String) : List AArch64Asm.Item :=
+  (desc s).take k ++ ((desc s').drop k).take 1 ++ (desc s).drop (k + 1)
+#guard [1, 2].all fun k =>
+  ok (tgt .pic) (tprog (descAt k "tv" "tv")) &&
+  (tlsErrs (tgt .pic) (tprog (descAt k "tv" "tl"))).length == 4 &&
+  (tlsErrs (tgt .pic) (tprog (descAt k "tv" "tl"))).all
+    (·.endsWith s!"not in {Interface.tlsSeqText .generalDynamic}")
 #guard ok (tgt .pic) (tprog (descCall "tv" "tv")) &&
   tlsErrs (tgt .pic) (tprog (descCall "tv" "tl")) ==
     ["adrp x0, :tlsdesc:tv", "ldr x1, [x0, :tlsdesc_lo12:tv]", "add x0, x0, :tlsdesc_lo12:tv",
@@ -864,6 +873,31 @@ def alTbss (k : Nat) : AArch64Asm.Section :=
     s!"sections[0].items[{k + 3}]: {t}: an initial-exec TLS reference to \"tb\", whose offset from the thread pointer is at least 4294967328, not below 2^32: GNU ld rewrites the sequence in an executable to movz/movk of the low 32 bits (even with --no-relax), silently truncating it"
 #guard tlsVerdicts (tprog (ie "tb") [alTbss 6] [tobj "tb"]) == [false, false, false] &&
   tlsVerdicts (tprog (ie "tb") [alTbss 4] [tobj "tb"]) == [true, true, false]
+-- A TLS section is NOBITS exactly when it is named `.tbss` or `.tbss.*` (Codex's round 6). GNU
+-- ld's default scripts place the TLS sections they do not name after `.tdata`, in link order, and
+-- only `.tbss`/`.tbss.*` in the segment's NOBITS tail. Codex's repro: the descriptor's `td` in a
+-- writable custom TLS section after an allocated, read-only custom NOBITS one gives the PT_TLS
+-- `p_filesz > p_memsz` (black box, 2.42, 2.45.1, 2.46); writable, the two get the same addresses,
+-- so their objects share storage. Refused at the section, read-only or writable, under every code
+-- model; named `.tbss.z` (with `.tbss`'s flags, which the core's family rule requires: read-only,
+-- it refuses it), accepted, as is the program without it. The family rule also refuses a
+-- PROGBITS `.tbss.*`, and this rule adds nothing to it.
+def zTls (name : String) (write : Bool) : AArch64Asm.Section :=
+  { name := .custom name { write, tls := true, nobits := true }, items := [.zero 8] }
+def tdTls : AArch64Asm.Section :=
+  { name := .custom ".tls.d" { write := true, tls := true }, items := [Item.label "td", Item.int 8 7] }
+def zErr : String := "sections[3]: the TLS section .tls.z is NOBITS (no contents) but not named .tbss or .tbss.*: GNU ld's default scripts place it among the TLS sections with contents (after .tdata, in link order), so a later one gets the same addresses (its objects share storage) or the PT_TLS gets p_filesz > p_memsz; name it .tbss or .tbss.*"
+#guard [false, true].all fun w =>
+  tlsVerdicts (tprog (desc "td") [zTls ".tls.z" w, tdTls] [tobj "td"]) == [false, false, false] &&
+  tlsErrs (tgt .pic) (tprog (desc "td") [zTls ".tls.z" w, tdTls] [tobj "td"]) == [zErr]
+#guard tlsVerdicts (tprog (desc "td") [zTls ".tbss.z" true, tdTls] [tobj "td"]) == [false, false, true] &&
+  tlsErrs (tgt .pic) (tprog (desc "td") [zTls ".tbss.z" false, tdTls] [tobj "td"]) ==
+    ["sections[3]: sectionFamilyFlags \".tbss.z\""]
+#guard tlsVerdicts (tprog (desc "td") [tdTls] [tobj "td"]) == [false, false, true] &&
+  verdicts (tprog [] [{ name := .custom ".tbss.d" { write := true, tls := true }, items := [Item.int 8 1] }]) ==
+    [false, false, false] &&
+  tlsErrs (tgt .pic) (tprog [] [{ name := .custom ".tbss.d" { write := true, tls := true }, items := [Item.int 8 1] }]) ==
+    ["sections[3]: sectionFamilyFlags \".tbss.d\""]
 -- `_TLS_MODULE_BASE_` is GNU ld's (Codex's round 3): it replaces a weak definition with its own,
 -- at the TLS segment's start, and a strong one is a multiple definition (black box, 2.45.1 and
 -- 2.46). A global or weak definition is refused at the symbol; a local one is accepted.
@@ -2428,6 +2462,44 @@ example (c : CheckedProgram) (hc : check (tgt .nonPic) (tlsRangeProg (le "t")) =
   intro w hw
   obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
   exact ⟨w', e, by rw [hl, hw], hwr⟩
+
+-- The checked local-exec high part, `TLSLE_ADD_TPREL_HI12` (Codex's round 6), whose range
+-- premise `hR` is a real one (`[0, 2^24)`): at `TPREL` 16, `hR` holds, and the theorem gives the
+-- field's write.
+open Link.LinkModel (sampleModel sampleModel_hyps) in
+example (c : CheckedProgram) (hc : check (tgt .nonPic) (tlsRangeProg (le "t")) = .ok c)
+    (hsym : c.program.symbols = (tlsRangeProg []).symbols) :
+    RelocKind.tlsleAddTprelHi12.InRange 16 0x10004 ∧
+    ∀ w : List UInt8, w.length = 4 → ∃ w',
+      RelocKind.tlsleAddTprelHi12.apply (RelocKind.tlsleAddTprelHi12.value 16 0x10004) w = .ok w' ∧
+      w'.length = 4 ∧ RelocKind.tlsleAddTprelHi12.Writes (RelocKind.tlsleAddTprelHi12.value 16 0x10004) w' := by
+  obtain ⟨ht, hp⟩ := check_ok hc
+  let add : Instr := ⟨.W64, .ADD_e .X0 .X1 (.imm { imm := .hi12 (tp .tprel "t"), shift := .S12 })⟩
+  have hi : Item.kraken (.instr add) ∈ ((tlsRangeProg (le "t")).sections[0]'(by decide)).items :=
+    List.getElem_mem (l := ((tlsRangeProg (le "t")).sections[0]'(by decide)).items) (n := 1) (by decide)
+  obtain ⟨s, hs, hsn, hit⟩ :=
+    expand_keeps (tlsRangeProg (le "t")) (Layout.relaxedAt (Layout.relaxFlags (tlsRangeProg (le "t"))))
+      (List.getElem_mem (by decide)) hi rfl
+  rw [← Layout.relax] at hs; rw [← hp] at hs
+  let f : VerifiedAsm.Encode.Fixup RelocKind :=
+    { offset := 0, kind := .tlsleAddTprelHi12, symbol := "t", addend := 0 }
+  have hf : f ∈ itemFixups (Item.kraken (.instr add)) := by decide
+  have hag : sampleModel.Agrees c.target.codeModel c.program.symbols := by
+    rw [ht, hsym]; exact sample_agrees _
+  have hfaith : sampleModel.Faithful c.target.codeModel c.target.assumeCopyRelocs
+      c.target.assumeCanonicalPlt c.program noFacts s.name.name f := by
+    rw [ht]; exact faithful_noOptIn _ _ _ _ _
+  have hR : RelocKind.tlsleAddTprelHi12.InRange 16 0x10004 := by decide
+  have h := c.relocs_ok hs hit hf rfl sampleModel_hyps.1 hag hfaith
+    (fun h => absurd h (by decide)) sampleModel_hyps.2.1 (fun _ _ _ => none) 0x10004 (S := 16) rfl
+    ⟨by rw [hsn]; rfl, by simp [Fixup.mayRelocate, f]⟩ hR
+    (fun h => absurd h (by decide))
+  refine ⟨hR, fun w hw => ?_⟩
+  obtain ⟨w', e, hl, hwr⟩ := h.2.2 w hw
+  exact ⟨w', e, by rw [hl, hw], hwr⟩
+-- The premise is not vacuous: at `TPREL 2^24` the same field is out of range.
+#guard !decide (RelocKind.tlsleAddTprelHi12.InRange (2 ^ 24) 0x10004) &&
+  decide (RelocKind.tlsleAddTprelHi12.InRange (2 ^ 24 - 1) 0x10004)
 
 open Link.LinkModel (sampleModel sampleModel_hyps) in
 example (c : CheckedProgram) (hc : check (tgt .pic) (tlsRangeProg (desc "t")) = .ok c)

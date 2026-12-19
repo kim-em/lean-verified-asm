@@ -1492,6 +1492,30 @@ def tlsExtentIssue (p : Program) (N : Names) (L : Layout.Layout) (l : Kraken.Lab
       object's bytes are not kept together (keep a TLS object within one entry)"
   else none
 
+/-- Whether GNU `ld`'s default linker scripts put a section of this name in the output `.tbss`:
+`.tbss` and `.tbss.*`. -/
+def tbssName (n : String) : Bool := n == ".tbss" || n.startsWith ".tbss."
+
+/-- Why a `NOBITS` TLS section outside the `.tbss` family is refused (`tlsDefErrors`). GNU
+`ld`'s default scripts lay the TLS segment out as the output `.tdata`, the TLS sections they do
+not name (orphans, placed after `.tdata` in link order), then the output `.tbss`, the segment's
+`NOBITS` tail. A `NOBITS` TLS orphan may then come before TLS contents: black box, 2.45.1 and
+2.46, a custom `NOBITS` TLS section before a custom `PROGBITS` one gets the same addresses as
+it, so their objects share storage when it is writable (both at `TPREL` offset 8), and the
+`PT_TLS` gets `p_filesz > p_memsz` when it is read-only (Codex's repro, also 2.42). The core's
+family rule (`familyFlagsOk`) gives `.tdata.*` and `.tbss.*` exactly `.tdata`'s and `.tbss`'s
+flags, so with this rule every `NOBITS` TLS section goes in the tail. In 4536 links of up to two
+TLS sections of any type, flags (`aw`, `a`, `awx`) and kind of name (orphan, `.tdata.*`,
+`.tbss.*`) beside `.tdata` and `.tbss`, and 10206 of three sections the rule allows, under
+`-shared` and `-no-pie` (2.46), every link whose `NOBITS` TLS sections are all in the `.tbss`
+family has a `PT_TLS` with its sections disjoint, the contents first and
+`p_filesz ≤ p_memsz`. -/
+def tlsNobitsIssue (n : String) : String :=
+  s!"the TLS section {n} is NOBITS (no contents) but not named .tbss or .tbss.*: GNU ld's \
+    default scripts place it among the TLS sections with contents (after .tdata, in link order), \
+    so a later one gets the same addresses (its objects share storage) or the PT_TLS gets \
+    p_filesz > p_memsz; name it .tbss or .tbss.*"
+
 /-- The TLS names some instruction of the program references (any TLS operator or
 `.tlsdesccall`). -/
 def tlsRefNames (p : Program) : Std.HashSet Kraken.Label :=
@@ -1508,6 +1532,9 @@ unit may (an exported definition, which that unit's checker cannot see):
 * every TLS section (`SHF_TLS`) is allocated, at its first fragment, labels or none: GNU `ld`
   links a non-allocated one into the `PT_TLS` with no memory size (black box, 2.42 and 2.46: 16
   zero bytes of one beside a valid `.tdata` give a `PT_TLS` with `p_filesz > p_memsz`);
+* every allocated `NOBITS` TLS section is named `.tbss` or `.tbss.*` (`tbssName`,
+  `tlsNobitsIssue`), so GNU `ld`'s default scripts put it in the segment's tail, after all TLS
+  contents;
 * every TLS object this program defines (a `tlsObject` symbol with an `atLabel` definition), at
   its first label, is within its section's contents and one merge entry (`tlsExtentIssue`);
 * a zero-size TLS object that is referenced or not local needs its own section to have TLS
@@ -1527,7 +1554,10 @@ def tlsDefErrors (p : Program) (N : Names) (L : Layout.Layout) : List Error :=
   let secErrs := (tlsSec.foldl (init := (({} : Std.HashSet String), ([] : List Error)))
     fun (seen, es) (s, si) =>
       if seen.contains s.name.name then (seen, es) else
-      (seen.insert s.name.name, if s.name.flags.alloc then es else
+      (seen.insert s.name.name, if s.name.flags.alloc then
+        if !s.name.flags.nobits || tbssName s.name.name then es else
+        es ++ [.program ⟨.section si, .arch (tlsNobitsIssue s.name.name)⟩]
+      else
         es ++ [.program ⟨.section si, .arch s!"the TLS section {s.name.name} is not allocated: \
           GNU ld links it into the PT_TLS with no memory size, which corrupts the segment for the \
           other TLS objects (p_filesz > p_memsz)"⟩])).2
