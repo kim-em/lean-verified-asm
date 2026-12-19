@@ -150,6 +150,31 @@ theorem frame {c d : Clobbers} {F : MachineData → Prop} (hd : d.disjoint c = t
 
 end Clobbers
 
+/-! ## Memory -/
+
+/-- **The memory of a state**: its known bytes (`dmem`) and the bytes whose values are UNKNOWN
+(`unknownMem`, after a mismatched store-exclusive). A contract that memory is unchanged says
+`memory s' = memory s`, so that it covers every part of Kraken's memory at once. -/
+def memory (s : MachineData) : DataMem × DataMem := (s.dmem, s.unknownMem)
+
+theorem memory_eq_iff {s s' : MachineData} :
+    memory s' = memory s ↔ s'.dmem = s.dmem ∧ s'.unknownMem = s.unknownMem := by
+  simp [memory]
+
+/-- Unchanged memory has unchanged known bytes. -/
+theorem dmem_of_memory {s s' : MachineData} (h : memory s' = memory s) : s'.dmem = s.dmem :=
+  congrArg Prod.fst h
+
+/-- Unchanged memory has unchanged UNKNOWN bytes. -/
+theorem unknownMem_of_memory {s s' : MachineData} (h : memory s' = memory s) :
+    s'.unknownMem = s.unknownMem :=
+  congrArg Prod.snd h
+
+/-- **Kraken's invariant on the two maps**: no byte is both known and UNKNOWN. Every step keeps
+it (a store makes its bytes known and erases them from `unknownMem`; a mismatched store-exclusive
+moves its bytes from `dmem` to `unknownMem`). -/
+def MemApart (s : MachineData) : Prop := ∀ a, a ∈ s.unknownMem → a ∉ s.dmem
+
 /-- The AArch64 machine: Kraken's AArch64 semantics, with `Clobbers`. -/
 abbrev machine : Machine where
   A := aarch64

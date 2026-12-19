@@ -513,7 +513,7 @@ registers and the exclusive monitor of `s`, `sp = sp'`, and every general-purpos
 value `x r`. This determines `s'`: the steps of the prologue and the epilogue other than the
 record's are stated with it, so the contracts read each register off directly. -/
 def RegsOut (s : MachineData) (sp' : BitVec 64) (x : XReg → UInt64) (s' : MachineData) : Prop :=
-  s'.dmem = s.dmem ∧ s'.status = s.status ∧ s'.pauth = s.pauth ∧ s'.tpidrEL0 = s.tpidrEL0 ∧
+  memory s' = memory s ∧ s'.status = s.status ∧ s'.pauth = s.pauth ∧ s'.tpidrEL0 = s.tpidrEL0 ∧
     s'.excl = s.excl ∧ s'.regs.SP.toBitVec = sp' ∧ ∀ r, s'.regs.getXReg r = x r
 
 theorem RegsOut.of_regs {s : MachineData} {rs : Reg64s} {sp' : BitVec 64} {x : XReg → UInt64}

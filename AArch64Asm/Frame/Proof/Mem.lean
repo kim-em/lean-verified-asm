@@ -432,7 +432,7 @@ theorem reloadsProg_run {depth : Nat} {E : BitVec 64} {v : XReg → UInt64} :
       rw [hy, hx]; exact below_add_eight E h8
     have hm' : s'.dmem =⋆ Cell (v x.1) (below E x.2.1) ⋆ Cell (v y.1) (below E y.2.1) ⋆
         (sepAll (rest.map fun x => Cell (v x.1) (below E x.2.1)) ⋆ Rest) := by
-      rw [hs'.1]; ecancel
+      rw [dmem_of_memory hs'.1]; ecancel
     refine ldp_sp_run (a := x.1) (b := y.1) (i := none) hc.right.head (hs'.aligned ha)
       (by rw [ha1, ha2]; exact hm') ?_
     have := h { s' with regs := ((immWb s'.regs .SP (Int64.ofInt ((depth - x.2.1 : Nat) : Int))

@@ -246,7 +246,7 @@ theorem prologue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
 and memory (where a result returned through `x8` is) are unchanged, so a body postcondition can
 say that the buffer at its exit `x8` holds the result. -/
 def SameResults (s s' : MachineData) : Prop :=
-  s'.regs.X0 = s.regs.X0 ∧ s'.regs.X1 = s.regs.X1 ∧ s'.regs.X8 = s.regs.X8 ∧ s'.dmem = s.dmem
+  s'.regs.X0 = s.regs.X0 ∧ s'.regs.X1 = s.regs.X1 ∧ s'.regs.X8 = s.regs.X8 ∧ memory s' = memory s
 
 theorem epilogue_spec (N e : Nat) (hN : N % 16 = 0) (_hN12 : N < 2 ^ 12)
     (hsz : N + 32 + e < 2 ^ 64)

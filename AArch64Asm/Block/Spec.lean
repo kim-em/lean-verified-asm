@@ -888,7 +888,7 @@ theorem movkPart_spec (r : XReg) (n j : Nat) (hj : (Frame.movShift j).toNat = j)
     Kraken.FragmentSpec step1 (movkPart r n j)
       (fun s => (s.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ j))
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ (j + 16)) ∧
-        s'.dmem = s.dmem ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
+        memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
   have hsplit := mod_pow_add16 n j
   by_cases h0 : n / 2 ^ j % 2 ^ 16 = 0
   · have e : movkPart r n j = [] := by simp [movkPart, Frame.Adjust.movPart, h0]
@@ -936,12 +936,12 @@ theorem movks_spec (r : XReg) (n : Nat)
     Kraken.FragmentSpec step1 (movkPart r n 16 ++ movkPart r n 32 ++ movkPart r n 48)
       (fun s => (s.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 16))
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 64) ∧
-        s'.dmem = s.dmem ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
+        memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
   have hc := fun j => usedLabels_nil (usedLabels_movkPart r n j)
   have h12 : @Kraken.FragmentSpec _ _ _ step1 (movkPart r n 16 ++ movkPart r n 32) (layoutLeft l)
       (fun s => (s.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 16))
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 48) ∧
-        s'.dmem = s.dmem ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
+        memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
     refine seq' (l := layoutLeft l) (hc 16) (hc 32)
       (movkPart_spec r n 16 rfl (by decide) (l := layoutLeft (layoutLeft l))) (fun _ h => h) ?_
     rintro s -
@@ -960,7 +960,7 @@ theorem movks_spec (r : XReg) (n : Nat)
 /-- **`movz`/`movk r` of `n`**: `r` holds `n` modulo `2 ^ 64`, and nothing else changes. -/
 theorem movInto_spec (r : XReg) (n : Nat) [lm : WellFormedLayout (movInto r n)] :
     Kraken.FragmentSpec step1 (movInto r n) (fun _ => True)
-      (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 n ∧ s'.dmem = s.dmem ∧
+      (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 n ∧ memory s' = memory s ∧
         ({ xregs := [r] } : Clobbers).Agree s s') := by
   refine FragmentSpec.of_eq machine (movInto_eq r n) ?_
   intro l
@@ -968,7 +968,7 @@ theorem movInto_spec (r : XReg) (n : Nat) [lm : WellFormedLayout (movInto r n)] 
       (Frame.movShift 0))]], Kraken.FragmentSpec step1
       [ins (.MOVZ (xz r) (.int64 (.ofNat (n % 2 ^ 16))) (Frame.movShift 0))] (fun _ => True)
       (fun s s' => (s'.regs.getXReg r).toBitVec = BitVec.ofNat 64 (n % 2 ^ 16) ∧
-        s'.dmem = s.dmem ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
+        memory s' = memory s ∧ ({ xregs := [r] } : Clobbers).Agree s s') := by
     intro _
     apply spec_of_run
     intro s _
@@ -1017,7 +1017,7 @@ theorem usedLabels_setup (a : Addr) (t : XReg) :
 theorem setup_spec (a : Addr) (t : XReg) (hb : a.base ≠ .reg t)
     [l : WellFormedLayout (setup a t)] :
     Kraken.FragmentSpec step1 (setup a t) (fun _ => True)
-      (fun s s' => (s'.regs.getXReg t).toBitVec = a.val s ∧ s'.dmem = s.dmem ∧
+      (fun s s' => (s'.regs.getXReg t).toBitVec = a.val s ∧ memory s' = memory s ∧
         ({ xregs := [t] } : Clobbers).Agree s s') := by
   have hag : ∀ (s : MachineData) (v : BitVec 64),
       ({ xregs := [t] } : Clobbers).Agree s { s with regs := s.regs.setXReg t v } :=
@@ -1416,7 +1416,7 @@ theorem setup2_spec (src dst : Addr) (t1 t2 : XReg) (h1 : src.base ≠ .reg t1)
     [l : WellFormedLayout (setup src t1 ++ setup dst t2)] :
     Kraken.FragmentSpec step1 (setup src t1 ++ setup dst t2) (fun _ => True)
       (fun s s' => (s'.regs.getXReg t1).toBitVec = src.val s ∧
-        (s'.regs.getXReg t2).toBitVec = dst.val s ∧ s'.dmem = s.dmem ∧
+        (s'.regs.getXReg t2).toBitVec = dst.val s ∧ memory s' = memory s ∧
         ({ xregs := [t1, t2] } : Clobbers).Agree s s') := by
   refine seq' (closed_setup _ _) (closed_setup _ _)
     (setup_spec src t1 h1 (l := layoutLeft l)) (fun _ h => h) fun s _ => ?_
@@ -1434,7 +1434,7 @@ theorem prepCopy_spec (src dst : Addr) (t1 t2 c : XReg) (j : Nat) (h1 : src.base
     Kraken.FragmentSpec step1 (setup src t1 ++ setup dst t2 ++ movInto c j) (fun _ => True)
       (fun s s' => (s'.regs.getXReg t1).toBitVec = src.val s ∧
         (s'.regs.getXReg t2).toBitVec = dst.val s ∧
-        (s'.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧ s'.dmem = s.dmem ∧
+        (s'.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧ memory s' = memory s ∧
         ({ xregs := [t1, t2, c] } : Clobbers).Agree s s') := by
   refine seq' (Machine.closed_append (closed_setup _ _) (closed_setup _ _)) (closed_movInto _ _)
     (setup2_spec src dst t1 t2 h1 h2 h3 h12 (l := layoutLeft l)) (fun _ h => h) fun s _ => ?_
@@ -1522,7 +1522,7 @@ theorem loopCopy_spec (src dst : Addr) (sz : Size) (t1 t2 c d1 d2 : XReg) (lbl :
       (by rw [List.length_take]; omega) (l := layoutRight (layoutLeft l))) ?_ ?_
     · rintro s1 ⟨ht1, ht2, hc, hm1, -⟩
       refine ⟨ht1, ht2, hc, ?_⟩
-      rw [hm1]; rw [hsA, hsB] at hm; sep_ac hm
+      rw [dmem_of_memory hm1]; rw [hsA, hsB] at hm; sep_ac hm
     · rintro s1 s2 ⟨ht1, ht2, hc, hm1, ag1⟩ ⟨hm2, ht1', ht2', ag2⟩
       refine ⟨ht1', ht2', by sep_ac hm2, agree_trans_xregs ag1 ag2
         (fun r h => by simp at h ⊢; grind)⟩
@@ -1580,7 +1580,7 @@ theorem closed_optSetup (v : Bool) (a : Addr) (t : XReg) :
 theorem optSetup_spec (a : Addr) (t : XReg) (v : Bool) (hb : v = true → a.base ≠ .reg t)
     [l : WellFormedLayout (if v then setup a t else [])] :
     Kraken.FragmentSpec step1 (if v then setup a t else []) (fun _ => True)
-      (fun s s' => (viaAddr a t v).val s' = a.val s ∧ s'.dmem = s.dmem ∧
+      (fun s s' => (viaAddr a t v).val s' = a.val s ∧ memory s' = memory s ∧
         ({ xregs := optReg v t } : Clobbers).Agree s s') := by
   cases v
   · refine FragmentSpec.weaken machine (FragmentSpec.nil machine (l := l) _) (fun _ h => h) ?_
@@ -1691,7 +1691,7 @@ theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
   refine seq' (Machine.closed_append (closed_optSetup _ _ _) (closed_optSetup _ _ _))
     (closed_copyMoves ..)
     (Q := fun s s' => (viaAddr src t1 sv).val s' = src.val s ∧
-      (viaAddr dst t2 dv).val s' = dst.val s ∧ s'.dmem = s.dmem ∧
+      (viaAddr dst t2 dv).val s' = dst.val s ∧ memory s' = memory s ∧
       ({ xregs := optReg sv t1 ++ optReg dv t2 } : Clobbers).Agree s s') ?_
     (P₁ := fun _ => True) (fun _ _ => trivial) ?_
   · refine seq' (l := layoutLeft l) (closed_optSetup _ _ _) (closed_optSetup _ _ _)
@@ -1726,7 +1726,7 @@ theorem unrolledCopy_spec (src dst : Addr) (t1 t2 d1 d2 : XReg) (sv dv : Bool)
       d1 d2 ds hvs hvd ms 0 n ht hn hne hds (src.val s) (dst.val s) bs (by rw [hbs]; rfl) R) ?_ ?_
     · rintro s1 ⟨hv1, hv2, hm1, ag1⟩
       refine ⟨hv1, hv2, fun h => viaAddr_spOk (hs1 h) ag1, fun h => viaAddr_spOk (hs2 h) ag1, ?_⟩
-      rw [hm1]; simpa using hm
+      rw [dmem_of_memory hm1]; simpa using hm
     · rintro s1 s2 ⟨-, -, -, ag1⟩ ⟨hm2, ag2⟩
       refine ⟨by simpa using hm2, agree_trans_xregs ag1 ag2 fun r h => ?_⟩
       simp only [List.mem_append] at h ⊢
@@ -1764,7 +1764,7 @@ theorem closed_fillCode (f : Fill) (t : XReg) : machine.Closed (fillCode f t) :=
 source `f.src t` holds `rep8 b` afterwards. -/
 theorem fillCode_spec (f : Fill) (t : XReg) (b : UInt8) [l : WellFormedLayout (fillCode f t)] :
     Kraken.FragmentSpec step1 (fillCode f t) (fun _ => True)
-      (fun s s' => (f.Holds b s → rz s' (f.src t) = rep8 b) ∧ s'.dmem = s.dmem ∧
+      (fun s s' => (f.Holds b s → rz s' (f.src t) = rep8 b) ∧ memory s' = memory s ∧
         ({ xregs := fillRegs f t } : Clobbers).Agree s s') := by
   have hnil : ∀ [l : WellFormedLayout ([] : Kraken.AArch64.Program)] (P : MachineData → Prop)
       (Q : MachineData → MachineData → Prop), (∀ s, P s → Q s s) →
@@ -1827,7 +1827,7 @@ theorem fillSetup_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool) (b : UI
     [l : WellFormedLayout (fillCode f t ++ (if dv then setup dst ta else []))] :
     Kraken.FragmentSpec step1 (fillCode f t ++ (if dv then setup dst ta else [])) (fun _ => True)
       (fun s s' => (f.Holds b s → rz s' (f.src t) = rep8 b) ∧
-        (viaAddr dst ta dv).val s' = dst.val s ∧ s'.dmem = s.dmem ∧
+        (viaAddr dst ta dv).val s' = dst.val s ∧ memory s' = memory s ∧
         ({ xregs := fillRegs f t ++ optReg dv ta } : Clobbers).Agree s s') := by
   refine seq' (closed_fillCode _ _) (closed_optSetup _ _ _)
     (fillCode_spec f t b (l := layoutLeft l)) (fun _ h => h) fun s _ => ?_
@@ -1861,7 +1861,7 @@ theorem unrolledSet_spec (dst : Addr) (f : Fill) (t ta : XReg) (dv : Bool)
     (dst.val s) b R) ?_ ?_
   · rintro s1 ⟨hr1, hv1, hm1, ag1⟩
     refine ⟨hv1, fun h => viaAddr_spOk (hsp h) ag1, fun h => hr1 (hfs h), ?_⟩
-    rw [hm1]; simpa using hm
+    rw [dmem_of_memory hm1]; simpa using hm
   · rintro s1 s2 ⟨-, -, -, ag1⟩ ⟨hm2, ag2⟩
     exact ⟨by simpa using hm2, agree_trans_xregs ag1 ag2 fun r h => by simpa using h⟩
 
@@ -1872,7 +1872,7 @@ theorem prepSet_spec (dst : Addr) (f : Fill) (t ta c : XReg) (j : Nat) (b : UInt
     [l : WellFormedLayout (fillCode f t ++ setup dst ta ++ movInto c j)] :
     Kraken.FragmentSpec step1 (fillCode f t ++ setup dst ta ++ movInto c j) (f.Holds b)
       (fun s s' => rz s' (f.src t) = rep8 b ∧ (s'.regs.getXReg ta).toBitVec = dst.val s ∧
-        (s'.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧ s'.dmem = s.dmem ∧
+        (s'.regs.getXReg c).toBitVec = BitVec.ofNat 64 j ∧ memory s' = memory s ∧
         ({ xregs := fillRegs f t ++ [ta, c] } : Clobbers).Agree s s') := by
   refine seq' (Machine.closed_append (closed_fillCode _ _) (closed_setup _ _)) (closed_movInto _ _)
     (fillSetup_spec dst f t ta true b (fun r hr => hb r (by simp [optReg] at hr ⊢; grind))
@@ -1943,7 +1943,7 @@ theorem loopSet_spec (dst : Addr) (f : Fill) (sz : Size) (t ta c : XReg) (lbl : 
       (l := layoutRight (layoutLeft l))) ?_ ?_
     · rintro s1 ⟨hr1, ht1, hc1, hm1, -⟩
       refine ⟨ht1, hc1, hr1, ?_⟩
-      rw [hm1]; rw [hsB] at hm; sep_ac hm
+      rw [dmem_of_memory hm1]; rw [hsB] at hm; sep_ac hm
     · rintro s1 s2 ⟨hr1, -, -, -, ag1⟩ ⟨hm2, ht2, ag2⟩
       refine ⟨?_, ht2, by sep_ac hm2, agree_trans_xregs ag1 ag2 fun r h => by
         simp at h ⊢; grind⟩
