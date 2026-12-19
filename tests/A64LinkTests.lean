@@ -1154,6 +1154,34 @@ open Link.LinkModel (sampleModel sampleThread) in
 #guard sampleModel.tlsAddr sampleThread "t" == some 0x7010 && sampleThread.tp + 16 == 0x7010 &&
   sampleModel.tlsAddr sampleThread "u" == none
 
+/-- A thread that has no TLS block yet (the thread pointer as `sampleThread`'s). -/
+def bareThread : VerifiedAsm.Link.ThreadTls := { tp := 0x7000, block := fun _ => none }
+
+open Link.LinkModel (sampleModel) in
+-- Lazy allocation (`ThreadTls.withBlock`): `t` has no address in the bare thread; allocating its
+-- module's block (module 1) at `0x9000` gives `0x9000` (offset 0), keeps the thread pointer and
+-- allocates no other module; an existing block is kept.
+#guard sampleModel.tlsAddr bareThread "t" == none &&
+  sampleModel.tlsAddr (bareThread.withBlock 1 0x9000) "t" == some 0x9000 &&
+  (bareThread.withBlock 1 0x9000).tp == 0x7000 && (bareThread.withBlock 1 0x9000).block 2 == none &&
+  ((bareThread.withBlock 1 0x9000).withBlock 1 0xA000).block 1 == some 0x9000
+
+open Link.LinkModel (sampleModel) in
+/-- **The descriptor contract is not vacuous where the thread has no block yet**: `t` has no
+address in `bareThread`, yet from every entry state with the descriptor and the stack there is a
+return state, at the return address, in a thread extending `bareThread`, with `x0` the offset of
+`t`'s address there from the thread pointer. -/
+theorem tlsDescRet_bare (fn arg ret : Int64) (n : Nat) (R' : DataMem → Prop)
+    (t : Kraken.AArch64.MachineState)
+    (ht : t.data.dmem =⋆ sampleModel.TlsDescFilled "t" fn arg ⋆
+      Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆ R') :
+    sampleModel.tlsAddr bareThread "t" = none ∧
+      ∃ th' t', sampleModel.TlsDescRet bareThread th' "t" fn arg ret n R' t t' ∧ t'.pc = ret :=
+  ⟨by decide, by
+    obtain ⟨th', t', h⟩ := sampleModel.tlsDescRet_exists (m := 1) (off := 0) (by decide) (by decide)
+      (ret := ret) ht
+    exact ⟨th', t', h, h.1⟩⟩
+
 /-- The eight TLS forms against `t`, each with its fixup's expected value at a place at
 `0x10000` (offset 0): computed by hand from `sampleModel`, not by `RelocKind.value`. The
 local-exec values are `TPREL(t) + A` (16, and with the addends 16 and 4096); the page kinds
@@ -1816,7 +1844,8 @@ example : ResolverFree machine (Link.Seq.blRel 8) := resolverFree_of_resolverFre
 
 -- The lookup interface (`ResolverMachine.Key`, `refs`): a directive's keys are the modifier and
 -- symbol of each `ConstExpr.sym` in it, so a page and a low-12 reference of one symbol share a
--- key; labels and plain constants give none.
+-- key; a `BLR_tlsdesc` marker gives its descriptor's key; labels, plain constants and a plain
+-- `blr` give none.
 #guard (directiveRefs (.instr ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .gottprel "t"))⟩)) ==
     [(.gottprel, "t")] &&
   (directiveRefs (.instr ⟨.W64, .LDR .X0 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .gottprel "t"), none⟩⟩)⟩))
@@ -1824,7 +1853,15 @@ example : ResolverFree machine (Link.Seq.blRel 8) := resolverFree_of_resolverFre
   (directiveRefs (.instr ⟨.W64, .ADD_e .X2 .X3
     (.imm ⟨.lo12 (.add (.sym .tprel "t") (.int64 16)), .S0⟩)⟩)) == [(.tprel, "t")] &&
   directiveRefs (.word 8 (.sym .got "f")) == [(.got, "f")] &&
-  directiveRefs (.instr ⟨.W64, .BL (.label "f")⟩) == [] && directiveRefs (.label "f") == []
+  directiveRefs (.instr ⟨.W64, .BL (.label "f")⟩) == [] && directiveRefs (.label "f") == [] &&
+  directiveRefs (.instr ⟨.W64, .BLR_tlsdesc "t" .X1⟩) == [(.tlsdesc, "t")] &&
+  directiveRefs (.instr ⟨.W64, .BLR .X1⟩) == []
+-- A descriptor sequence's four references, the marker's included, are all one key.
+#guard (([.instr ⟨.W64, .ADRP .X0 (.pg_hi21 (.sym .tlsdesc "t"))⟩,
+    .instr ⟨.W64, .LDR .X1 (.addr ⟨.X0, .imm ⟨.lo12 (.sym .tlsdesc "t"), none⟩⟩)⟩,
+    .instr ⟨.W64, .ADD_e .X0 .X0 (.imm ⟨.lo12 (.sym .tlsdesc "t"), .S0⟩)⟩,
+    .instr ⟨.W64, .BLR_tlsdesc "t" .X1⟩] : List Kraken.AArch64.Directive).flatMap directiveRefs) ==
+  [(.tlsdesc, "t"), (.tlsdesc, "t"), (.tlsdesc, "t"), (.tlsdesc, "t")]
 example : progRefs (M := machine) (Link.Seq.gotCall "f" ".Lskip") =
     (Link.Seq.gotCall "f" ".Lskip").flatMap directiveRefs := rfl
 #guard (Link.Seq.gotCall "f" ".Lskip").flatMap directiveRefs == [(.got, "f"), (.got, "f")]

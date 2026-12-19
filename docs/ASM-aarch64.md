@@ -1211,8 +1211,10 @@ pointer, present exactly for a definition in static TLS. A thread's TLS state is
 `tprel l = some o`; `LinkCore.tlsAddr M th l` is a symbol's address in the thread. The loader
 assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
 `TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
-the descriptor resolver's callee contract is `TlsDescRet`, met from every entry state
-(`tlsDescRet_exists`). `LinkModel.resolver` is Kraken's AArch64
+the descriptor resolver's callee contract is `TlsDescRet`: it returns to the return address
+with the symbol's offset from the thread pointer in `x0`, and may allocate the module's block in
+the thread (lazy allocation, `ThreadTls.Extends`: no block moves or disappears). It is met from
+every entry state, whether or not the block exists yet (`tlsDescRet_exists`). `LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
 `:tprel_hi12:`/`:tprel_lo12_nc:` from `tprel`),
 `symValue` and `gotValue` are the values a static linker uses for `S`, and `GotFilled` is the

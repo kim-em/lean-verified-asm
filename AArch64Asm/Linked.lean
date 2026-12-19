@@ -311,12 +311,19 @@ def ConstExpr.syms : ConstExpr → List (SymModifier × Kraken.Label)
   | .pg_hi21 e | .lo12 e | .hi12 e => ConstExpr.syms e
   | .label _ | .int64 _ | .before_current_instruction | .after_current_instruction => []
 
+/-- The descriptor a `BLR_tlsdesc` marker names (`R_AARCH64_TLSDESC_CALL`): its symbol is not a
+constant expression, but the call is through that symbol's descriptor. -/
+def markerRefs : Kraken.AArch64.Instr → List (SymModifier × Kraken.Label)
+  | ⟨_, .BLR_tlsdesc l _⟩ => [(.tlsdesc, l)]
+  | _ => []
+
 /-- The keys a directive refers to, for `VerifiedAsm.AgreesOn`: the modifier and symbol of each
-`ConstExpr.sym` in an instruction's constants (`AArch64.instrConsts`) or a data word. A page
-and a low-12 relocation of one symbol (`:gottprel:` and `:gottprel_lo12:`) give the same
-key. -/
+`ConstExpr.sym` in an instruction's constants (`AArch64.instrConsts`) or a data word, and the
+descriptor of a `BLR_tlsdesc` marker (`markerRefs`). A page and a low-12 relocation of one
+symbol (`:gottprel:` and `:gottprel_lo12:`) give the same key, and so do a descriptor sequence's
+`:tlsdesc:` operands and its marker. -/
 def directiveRefs : Kraken.AArch64.Directive → List (SymModifier × Kraken.Label)
-  | .instr i => (AArch64.instrConsts i).flatMap (ConstExpr.syms ·.2)
+  | .instr i => (AArch64.instrConsts i).flatMap (ConstExpr.syms ·.2) ++ markerRefs i
   | .word _ e => ConstExpr.syms e
   | _ => []
 

@@ -34,6 +34,12 @@ link model `LinkCore` (`VerifiedAsm.Link.Core`).
   offset: `th.block (M.module l) + M.dtpoff l = th.tp + M.tpoff l` whenever `M.tpoff l = some o`,
   for the selected definition. It is stated for exactly those definitions; a dynamic-only
   definition's block is the loader's choice, and only the module view describes it.
+* **Lazy allocation** (`ThreadTls.Extends`): a dynamic-only module's block need not exist in a
+  thread until the thread first reaches it, through the TLS descriptor resolver or
+  `__tls_get_addr`, which allocates it. A thread's later state extends its earlier one: the same
+  thread pointer, and every block it had at the same address (`withBlock` adds one). Extending
+  keeps every address the thread had (`Extends.tlsAddr`) and keeps `ThreadTls.Wf`
+  (`Wf.extend`).
 
 Like the other loader assumptions, `ThreadTls.Wf` and the thread pointer's value in the machine
 state (`%fs` base, `tpidr_el0`) are hypotheses of the theorems that need them.
@@ -170,6 +176,52 @@ theorem Wf.interpose {th : ThreadTls} {M : LinkCore D addr} (h : th.Wf M) (l : K
       have := h.static l' o ho
       simpa [LinkCore.tlsAddr, LinkCore.module, LinkCore.dtpoff, LinkCore.interpose_sel, e]
         using this
+
+/-- `th'` extends `th`: the same thread pointer, and every block of `th` at the same address in
+`th'`. A dynamic-only module's block may appear (lazy allocation); none moves or disappears. -/
+structure Extends (th th' : ThreadTls) : Prop where
+  /-- The thread pointer is unchanged. -/
+  tp : th'.tp = th.tp
+  /-- Every block of `th` is kept. -/
+  block : ∀ m b, th.block m = some b → th'.block m = some b
+
+theorem Extends.refl (th : ThreadTls) : th.Extends th := ⟨rfl, fun _ _ h => h⟩
+
+theorem Extends.trans {th th' th'' : ThreadTls} (h₁ : th.Extends th') (h₂ : th'.Extends th'') :
+    th.Extends th'' :=
+  ⟨h₂.tp.trans h₁.tp, fun m b h => h₂.block m b (h₁.block m b h)⟩
+
+/-- Extending keeps every address the thread had. -/
+theorem Extends.tlsAddr {th th' : ThreadTls} (h : th.Extends th') {M : LinkCore D addr}
+    {l : Kraken.Label} {a : Int64} (ha : M.tlsAddr th l = some a) : M.tlsAddr th' l = some a := by
+  revert ha
+  simp only [LinkCore.tlsAddr]
+  cases M.module l with
+  | none => simp
+  | some m =>
+    cases hb : th.block m with
+    | none => simp [hb]
+    | some b => simp [hb, h.block m b hb]
+
+/-- Extending keeps the thread's TLS state well formed. -/
+theorem Wf.extend {th th' : ThreadTls} {M : LinkCore D addr} (hw : th.Wf M)
+    (h : th.Extends th') : th'.Wf M where
+  static l o ho := by rw [h.tp]; exact h.tlsAddr (hw.static l o ho)
+
+/-- `th` with module `m`'s block allocated at `b`, if it has none. -/
+def withBlock (th : ThreadTls) (m b : Int64) : ThreadTls where
+  tp := th.tp
+  block m' := match th.block m' with
+    | some x => some x
+    | none => if m' = m then some b else none
+
+theorem extends_withBlock (th : ThreadTls) (m b : Int64) : th.Extends (th.withBlock m b) :=
+  ⟨rfl, fun _ _ h => by simp [withBlock, h]⟩
+
+theorem withBlock_block (th : ThreadTls) (m b : Int64) :
+    ∃ b', (th.withBlock m b).block m = some b' := by
+  simp only [withBlock]
+  cases th.block m <;> simp
 
 end ThreadTls
 
