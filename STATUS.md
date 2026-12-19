@@ -2666,8 +2666,13 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `prep/hwfloat-value-types` branch (`ced3a53db`: `integration` `35c1bf141`
-  plus the port to lean-hardware-float's value-type API; `integration` has `ConstExpr.sym` symbol modifiers, the
+- Kraken is pinned to the `m20-integration` branch (`ac6419f05`: `prep/hwfloat-value-types`
+  `ced3a53db` with milestone 20's `a64-ordered`, `a64-fuzz-readback`, `a64-exclusive`, `a64-lse`
+  and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
+  `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,
+  alignment faults, the fuzzer's memory readback, and addends on the local-exec TLS operators;
+  the encoder refuses the new instructions until step 20.5; `prep/hwfloat-value-types` is
+  `integration` `35c1bf141` plus the port to lean-hardware-float's value-type API; `integration` has `ConstExpr.sym` symbol modifiers, the
   AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
   operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
   semantics, the FMA3 scalar fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64`
@@ -2886,6 +2891,25 @@ this library at `076f3f98` (the milestone-13 split):
     - `b`/`bl` to an undefined weak symbol;
     - a relocated reference whose target leaves its label's section;
     - a reference to an external name with an addend beyond `2^22`.
+
+- **The Kraken pin with milestone 20's AArch64 instructions (milestone 20, step 20.4).**
+  Breaking, with no compatibility path:
+  - Kraken's `Operation` has 34 more constructors (136): `DMB`, `CLREX`, `LDAR`/`LDAPR`/`STLR`,
+    the exclusives `LDXR` … `STLXP`, `ATOMIC`, `CAS`, `CASP`, and their byte and halfword
+    forms, so an exhaustive match on it needs their arms. The JSON codec and schema take them
+    (`docs/ASM-aarch64.md`, "JSON on AArch64"); the encoder refuses them ("not supported yet
+    (milestone 20)"), so the checker does, until step 20.5.
+  - `MachineData` has the fields `excl` (the exclusive monitor) and `unknownMem`: its anonymous
+    constructor takes seven fields.
+  - `Clobbers` has a field `excl` (default `false`): whether a fragment may change the
+    exclusive monitor. `Clobbers.Agree c s s'` has the conjunct `c.excl = false → s'.excl =
+    s.excl`, after the NZCV one, so its anonymous constructor takes six components;
+    `Clobbers.Sub` and `AgreeOn` have the matching conjunct, and `∪` and `disjoint` take `excl`
+    into account. No fragment of this repository declares `excl`, so every contract keeps the
+    monitor unchanged: the frame's `Moved`, `RegsOut`, `EnterOut` and `LeaveOut` carry
+    `s'.excl = s.excl`, and `Block.agree_xregs` takes the premise `s'.excl = s.excl`.
+  - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
+    `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
 
 - **AArch64 TLS relocation kinds (milestone 20, step 20.7).** Breaking, with no compatibility
   path:

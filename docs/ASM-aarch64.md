@@ -223,9 +223,10 @@ AArch64"), not proved.
 ## Instruction forms
 
 Every constructor of Kraken's `Operation` is a JSON instruction and has a Lean value. The
-checker accepts all of them, with the operand ranges below, except the literal loads and, until
-the TLS checker rules (milestone 20, step 20.9), `BLR_tlsdesc` (see "Refusals"), which the
-encoder and the instruction checker `checkInstr` already take (step 20.7). Kraken prints each as the base instruction, in GNU `as` syntax.
+checker accepts all of them, with the operand ranges below, except the literal loads, the
+ordered, exclusive and atomic accesses and the barriers until step 20.5, and, until the TLS
+checker rules (milestone 20, step 20.9), `BLR_tlsdesc` (see "Refusals"), which the encoder and
+the instruction checker `checkInstr` already take (step 20.7). Kraken prints each as the base instruction, in GNU `as` syntax.
 
 ### Registers and widths
 
@@ -420,6 +421,13 @@ them:
   `s`: a different thing, not a replacement.)
 * **`blr` marked by `.tlsdesccall`** (`BLR_tlsdesc`, TLS descriptors, milestone 20; encoded
   from step 20.7, as the modifiers are).
+* **The ordered, exclusive and atomic accesses, and the barriers** (milestone 20, step 20.5):
+  `dmb`, `clrex`, the load-acquires `ldar`/`ldapr`, the store-releases `stlr`, the
+  load-exclusives `ldxr`/`ldaxr`/`ldxp`/`ldaxp`, the store-exclusives `stxr`/`stlxr`/`stxp`/
+  `stlxp`, the atomic memory operations `ldadd`/`ldclr`/`ldeor`/`ldset`/`swp` (`ATOMIC`), and the
+  compare and swaps `cas`/`casp`, with their byte and halfword forms. Kraken's semantics has them
+  (`docs/KRAKEN.md`); the encoder refuses each with "not supported yet (milestone 20)", so the
+  decoder never produces one and the checker refuses them.
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
 * **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
@@ -1966,7 +1974,8 @@ oracle stay as regressions.
 The format is [`ASM.md`](ASM.md), "JSON", with `"target": "aarch64"`. This section is AArch64's
 instruction codec: the payloads of `{"instr": …}` items and of data words. It covers the whole
 of Kraken's AArch64 AST (`Kraken.AArch64.Instr` and `ConstExpr`), including the forms the
-checker refuses (literal loads, `BLR_tlsdesc`, the GOT and TLS operators): those are valid JSON,
+checker refuses (literal loads, `BLR_tlsdesc`, the GOT and TLS operators, the ordered,
+exclusive and atomic accesses): those are valid JSON,
 refused by the checker until the milestones that support them.
 
 | Module | Contents |
@@ -2023,19 +2032,23 @@ types.
   "amount": 0 … 3}` (`extend` defaults to `uxtx`, which is `lsl` for an X index, and `amount`
   to 0). An object with `reg` has a register offset. An unscaled address (`UnscaledAddrExpr`,
   for `LDUR`, `STUR`, …) is `{"base": …, "imm": const}`.
+* **Base addresses** (`BaseAddrExpr`, for the ordered, exclusive and atomic accesses):
+  `{"base": "x1" | "sp"}`, the base register alone.
 * **Literals** (`AddrOrLit`, for `LDR` and `LDRSW`): an address, `{"literal": "l"}` (a
   PC-relative load from the label) or `{"pool": const}` (a literal-pool value, `ldr x0, =v`).
 * **Enumerations**: conditions `eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv`; prefetch
   operations `pldl1keep` … `pstl3strm` (Kraken's names); BTI targets `c j jc`; PAC keys `a b`;
   the system register `tpidr_el0`; move-wide shifts 0, 16, 32 and 48 (32 and 48 at size 64
-  only).
+  only); barrier options `oshld oshst osh nshld nshst nsh ishld ishst ish ld st sy`; atomic
+  operations `add clr eor set swp`; orderings `plain acquire release acquire_release`.
 
 ### Instructions
 
 An instruction is an object whose `op` is the name of the Kraken `Operation` constructor. A
 constructor that takes the width (`{w}`) has `size`, 32 or 64, required; the others have a fixed
 width and no `size` (it is an unknown field there). The operands are named fields, under
-Kraken's parameter names:
+Kraken's parameter names, except the atomic operation (Kraken's `op` of `ATOMIC`, `ATOMICB` and
+`ATOMICH`), which is `operation`, since `op` names the constructor:
 
 | `op` | `size` | fields |
 |---|---|---|
@@ -2070,6 +2083,15 @@ Kraken's parameter names:
 | `PRFM` | no (64) | `prfop`, `addr` (address) |
 | `MRS` | no (64) | `dst`, `sysreg` |
 | `BRK UDF` | no (64) | `imm` (natural) |
+| `DMB` / `CLREX` | no (64) | `opt` (barrier option) / none |
+| `LDAR LDAPR LDXR LDAXR` / `STLR` | yes | `dst`, `src` / `src`, `dst` (base address) |
+| `LDARB LDARH LDAPRB LDAPRH LDXRB LDXRH LDAXRB LDAXRH` / `STLRB STLRH` | no (32) | `dst`, `src` / `src`, `dst` (base address) |
+| `LDXP LDAXP` | yes | `dst1`, `dst2`, `src` (base address) |
+| `STXR STLXR` / `STXRB STXRH STLXRB STLXRH` | yes / no (32) | `status` (32-bit), `src`, `dst` (base address) |
+| `STXP STLXP` | yes | `status` (32-bit), `src1`, `src2`, `dst` (base address) |
+| `ATOMIC` / `ATOMICB ATOMICH` | yes / no (32) | `operation` (atomic operation), `order`, `src`, `dst`, `addr` (base address) |
+| `CAS` / `CASB CASH` | yes / no (32) | `order`, `cmp`, `new`, `addr` (base address) |
+| `CASP` | yes | `order`, `cmp1`, `cmp2`, `new1`, `new2`, `addr` (base address) |
 
 The aliases are their base forms (see "Aliases"): `mov x29, sp` is
 `{"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}`, `cmp x0, #3` is
