@@ -497,6 +497,175 @@ def printed (t : Target) (p : AArch64Asm.Program) : Option String :=
 #guard verdicts (prog [ins (.ADRP .X0 (A64ProgramTests.plus "eo" 4194305))]) (copy := true) ==
   [false, false, false]
 
+/-! ## Thread-local access (milestone 20, step 20.9)
+
+The TLS rules of `checkCodeModel`: the three sequences (`AArch64.tlsSeqs`) and which code model
+each is allowed under (`Check.tlsError?`), and the local-exec note (`Interface.tprelNote`).
+
+TEMPORARY until step 20.8 lets `CodeModel.kindOk` allow the TLS relocation kinds: every TLS
+item the rules accept still has an `Error.relocKind`, so "accepted" here is `tlsOk`: no error
+but those. Step 20.8's rebase turns `tlsOk` into `ok` and adds the `Target.iePic` cases (the
+block at the end of this section). -/
+
+def tobj (n : String) (b : Binding := .global) (v : Visibility := .default) : Symbol :=
+  { name := n, binding := b, visibility := v, type := .tlsObject,
+    definition := some (.atLabel (.bytes 8)) }
+/-- Defined here, in `.tdata`: global (`tv`), local (`tl`), hidden (`th`) and weak (`twd`). Not
+defined here: default visibility (`te`), hidden (`thx`) and weak (`tw`). -/
+def tlsSyms : List Symbol :=
+  [tobj "tv", tobj "tl" (b := .local), tobj "th" (v := .hidden), tobj "twd" (b := .weak),
+   { name := "te", type := .tlsObject }, { name := "thx", type := .tlsObject, visibility := .hidden },
+   { name := "tw", type := .tlsObject, binding := .weak }]
+def tdataSec : AArch64Asm.Section :=
+  { name := .tdata, items := [.align 3 .explicit, Item.label "tv", Item.int 8 1, Item.label "tl",
+      Item.int 8 2, Item.label "th", Item.int 8 3, Item.label "twd", Item.int 8 4] }
+def tprog (items : List AArch64Asm.Item) (extra : List AArch64Asm.Section := [])
+    (more : List Symbol := []) : AArch64Asm.Program :=
+  prog items ([tdataSec] ++ extra) (tlsSyms ++ more)
+
+/-- The TLS access sequences of the first section. -/
+def seqsOf (p : AArch64Asm.Program) : List AArch64.TlsSeq :=
+  match p.sections with
+  | s :: _ => AArch64.tlsSeqs s.items.toArray
+  | [] => []
+
+def tp (op : SymModifier) (s : String) : ConstExpr := .sym op s
+/-- The local-exec sequence to `s` into `x0`, through `x1`. -/
+def le (s : String) (s' : String := s) : List AArch64Asm.Item :=
+  [ins (.MRS .X1 .TPIDR_EL0),
+   ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (tp .tprel s), shift := .S12 })),
+   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (tp .tprel s'))))]
+/-- The initial-exec sequence to `s`: `xA` = `a`, `xT` = `t`, `xD` = `x0`. -/
+def ie (s : String) (a : XReg := .X2) (t : XReg := .X3) (ld : XReg := a) : List AArch64Asm.Item :=
+  [ins (.ADRP (.low (.reg a) .W64) (.pg_hi21 (tp .gottprel s))),
+   ins (.LDR (w := .W64) (.low (.reg ld) .W64) (.addr (offE (.low (.reg a) .W64) (.lo12 (tp .gottprel s))))),
+   ins (.MRS (.low (.reg t) .W64) .TPIDR_EL0),
+   ins (.ADD_s (w := .W64) .X0 (.low (.reg ld) .W64) { reg := .low (.reg t) .W64, amount := 0, shift := .LSL })]
+/-- The TLS descriptor sequence to `s`, calling through `x1` (or `c`). -/
+def desc (s : String) (c : XReg := .X1) : List AArch64Asm.Item :=
+  [ins (.ADRP .X0 (.pg_hi21 (tp .tlsdesc s))),
+   ins (.LDR (w := .W64) (.low (.reg c) .W64) (.addr (offE .X0 (.lo12 (tp .tlsdesc s))))),
+   ins (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (tp .tlsdesc s)))),
+   ins (.BLR_tlsdesc s (.low (.reg c) .W64)),
+   ins (.MRS .X1 .TPIDR_EL0),
+   ins (.ADD_s (w := .W64) .X0 .X0 (RegOrZr.X1 : ShiftRegExpr .W64))]
+
+/-- The errors other than `Error.relocKind` (TEMPORARY until step 20.8, as above). -/
+def tlsErrs (t : Target) (p : AArch64Asm.Program) : List String :=
+  ((checkErrors t p).toList.filter (!·.isRelocKind)).map toString
+def tlsOk (t : Target) (p : AArch64Asm.Program) : Bool := (tlsErrs t p).isEmpty
+def tlsVerdicts (p : AArch64Asm.Program) : List Bool :=
+  [CodeModel.nonPic, .pie, .pic].map fun cm => tlsOk (tgt cm) p
+
+-- Each sequence is one `TlsSeq` of the expected model, symbol and items (after the function's 3).
+#guard (seqsOf (tprog (le "tv"))).map
+    (fun q => (q.model, q.sym, q.addend, q.items)) == [(.localExec, "tv", 0, [3, 4, 5])]
+#guard (seqsOf (tprog (ie "tv"))).map
+    (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4, 5, 6])]
+#guard (seqsOf (tprog (desc "tv"))).map
+    (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8])]
+-- Comments between the instructions do not break a sequence; a label does.
+#guard (seqsOf (tprog ((le "tv").intersperse (.comment "c")))).map
+    (·.items) == [[3, 5, 7]]
+#guard tlsVerdicts (tprog ((ie "tv").intersperse (.comment "c"))) == [true, true, false]
+#guard tlsVerdicts (tprog ((le "tv").take 2 ++ [Item.label ".Lm"] ++ (le "tv").drop 2)) ==
+  [false, false, false]
+
+-- Local-exec: an executable's own definitions (default visibility too: not preemptible in an
+-- executable), and a hidden one in another object of the link; never under `pic`, nor to a name
+-- that may be in a shared library, nor to an undefined weak one.
+#guard ["tv", "tl", "th", "twd", "thx"].all fun s => tlsVerdicts (tprog (le s)) == [true, true, false]
+#guard ["te", "tw"].all fun s => tlsVerdicts (tprog (le s)) == [false, false, false]
+-- Initial-exec: any name but an undefined weak one; not under `pic` without the opt-in. (`ie`
+-- is `adrp x2; ldr x2; mrs x3; add x0, x2, x3`.)
+#guard ["tv", "tl", "th", "twd", "te", "thx"].all fun s =>
+  tlsVerdicts (tprog (ie s)) == [true, true, false]
+#guard tlsVerdicts (tprog (ie "tw")) == [false, false, false]
+-- The descriptor sequence: under every code model, to any name but an undefined weak one.
+#guard ["tv", "tl", "th", "twd", "te", "thx"].all fun s =>
+  tlsVerdicts (tprog (desc s)) == [true, true, true]
+#guard tlsVerdicts (tprog (desc "tw")) == [false, false, false]
+-- Registers: initial-exec loads into its `adrp`'s register and reads the thread pointer into
+-- another; the descriptor call is through `x1`.
+#guard tlsVerdicts (tprog (ie "tv" (a := .X3) (t := .X4))) == [true, true, false]
+#guard tlsVerdicts (tprog (ie "tv" (a := .X0) (t := .X1))) == [true, true, false]
+#guard tlsVerdicts (tprog (ie "tv" (ld := .X4))) == [false, false, false]
+#guard tlsVerdicts (tprog (ie "tv" (t := .X2) (a := .X2))) == [false, false, false]
+#guard tlsVerdicts (tprog (desc "tv" (c := .X2))) == [false, false, false]
+-- A sequence's every item is refused, each with the rule's reason; the structural refusals
+-- come first.
+#guard tlsErrs (tgt .pic) (tprog (le "tv")) ==
+  [3, 4].map fun i => s!"sections[0].items[{i + 1}]: {(if i == 3 then "add x0, x1, :tprel_hi12:tv, lsl #12" else "add x0, x0, :tprel_lo12_nc:tv")}: a local-exec TLS reference to \"tv\" under --pic (a shared library's thread-local storage is not at a link-time offset from the thread pointer, and GNU ld -shared accepts the relocations silently; use the TLS descriptor sequence)"
+#guard (tlsErrs (tgt .pie) (tprog (desc "tw"))).length == 4 &&
+  (tlsErrs (tgt .pie) (tprog (desc "tw"))).all (·.endsWith "GNU ld keeps an unrelaxed TLS descriptor for it even in an executable; define it, or declare it strong)")
+#guard (tlsErrs (tgt .pic) (tprog (ie "tv"))) ==
+  ["sections[0].items[3]: adrp x2, :gottprel:tv: an initial-exec TLS reference to \"tv\" under --pic, without the initial-exec opt-in (`Target.iePic`, an API field): it needs static TLS space in every process that loads the library (use the TLS descriptor sequence)",
+   "sections[0].items[4]: ldr x2, [x2, :gottprel_lo12:tv]: an initial-exec TLS reference to \"tv\" under --pic, without the initial-exec opt-in (`Target.iePic`, an API field): it needs static TLS space in every process that loads the library (use the TLS descriptor sequence)"]
+-- Both local-exec relocations carry the same symbol (and addend, which the printer refuses for
+-- now): the error names both.
+#guard tlsErrs (tgt .nonPic) (tprog (le "tv" "tl")) ==
+  ["sections[0].items[4]: add x0, x1, :tprel_hi12:tv, lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend",
+   "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tl: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend"]
+-- A lone TLS instruction: not in a sequence.
+#guard tlsErrs (tgt .nonPic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
+  ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]
+-- A non-TLS name under a TLS operator: the structural check (`modifierSymbolType`) at each TLS
+-- item, as it is the core's rule.
+#guard (tlsErrs (tgt .nonPic) (tprog (desc "g"))).take 4 ==
+  [3, 4, 5, 6].map fun i => s!"sections[0].items[{i}]: a TLS reference (a TLS operator or `.tlsdesccall`) to \"g\", which is not a TLS object (symbol type tlsObject; `as` rejects TLS access to other symbols)"
+-- A negative control's clean twin: the same program with every TLS item gone is accepted.
+#guard verdicts (tprog []) == [true, true, true]
+
+/-! ### The local-exec note -/
+
+-- One line per local-exec reference, at its `:tprel_hi12:` item, with the lower bound
+-- `16 + offset + A`: `tv` at 0 and `tl` at 8 of `.tdata`; nothing for the other sequences.
+#guard (Interface.tprelRefs (tprog (le "tv" ++ ie "tv" ++ desc "tv" ++ le "tl"))).map
+    (fun r => (r.pos.describe, r.sym, r.bound)) ==
+  [("sections[0].items[4]", "tv", some 16), ("sections[0].items[17]", "tl", some 24)]
+#guard Interface.tprelNote (tprog (ie "tv" ++ desc "tv")) == []
+#guard Interface.tprelNote (tprog (le "tv")) ==
+  ["note: 1 local-exec TLS reference(s), not checked for range: TPREL(S + A) must be in [0, 2^24), which depends on the whole link (GNU ld refuses an offset out of range); the lower bounds the unit shows, 16 + the symbol's offset in its section + A, are exact only when the TLS segment's alignment is at most 16:",
+   "note:   sections[0].items[4]: \"tv\": at least 16"]
+-- No bound for a weak definition, even at offset 0 (a strong one elsewhere may replace it, at any
+-- offset), nor for a name not defined here.
+#guard (Interface.tprelNote (tprog (le "twd" ++ le "thx"))).drop 1 ==
+  ["note:   sections[0].items[4]: \"twd\": no bound (a weak definition: a strong one elsewhere may replace it)",
+   "note:   sections[0].items[7]: \"thx\": no bound (not defined here)"]
+def weakFirst : AArch64Asm.Section :=
+  { name := .tbss, items := [Item.label "tz", .zero 8] }
+#guard (Interface.tprelRefs (tprog (le "tz") [weakFirst] [tobj "tz" (b := .weak)])).map (·.bound) == [none]
+-- Flagged at `2 ^ 24` and above: a symbol 16 MiB into its own section reaches it; one after a
+-- 16 MiB TLS section of its own is not flagged, as the unit does not order the sections (its
+-- bound is only 16 + its offset in its section).
+def padThen (n : String) : AArch64Asm.Section :=
+  { name := .tbss, items := [.zero (2 ^ 24), Item.label n, .zero 8] }
+def padSec : AArch64Asm.Section := { name := .custom ".tbss.pad" SectionName.tbss.flags, items := [.zero (2 ^ 24)] }
+def ownSec (n : String) : AArch64Asm.Section := { name := .tbss, items := [Item.label n, .zero 8] }
+#guard (Interface.tprelNote (tprog (le "tb") [padThen "tb"] [tobj "tb"])).drop 1 ==
+  ["note:   sections[0].items[4]: \"tb\": at least 16777232, out of range if linked as written"]
+#guard (Interface.tprelNote (tprog (le "tb") [padSec, ownSec "tb"] [tobj "tb"])).drop 1 ==
+  ["note:   sections[0].items[4]: \"tb\": at least 16"]
+#guard (Interface.tprelNote (tprog (le "tb") [padThen "tb"] [tobj "tb" (b := .weak)])).drop 1 ==
+  ["note:   sections[0].items[4]: \"tb\": no bound (a weak definition: a strong one elsewhere may replace it)"]
+-- The backend's notes are the note's lines (the driver prefixes the input's name).
+#guard AArch64Asm.notes (tprog (le "tv")) == Interface.tprelNote (tprog (le "tv"))
+
+/- WAITING ON STEP 20.8 (`Target.iePic`, `kindOk` allowing the TLS kinds, `check` accepting the
+sequences, `CheckedProgram.relocs_ok`). Not built: to be enabled, and `tlsOk` replaced by `ok`,
+on the rebase onto 20.8.
+
+def tgtIe (cm : CodeModel) : Target := { tgt cm with iePic := true }
+-- Initial-exec under `pic` with the opt-in; the opt-in changes nothing else.
+#guard ["tv", "tl", "te", "thx"].all fun s => ok (tgtIe .pic) (tprog (ie s))
+#guard !ok (tgtIe .pic) (tprog (ie "tw")) && !ok (tgtIe .pic) (tprog (le "tv"))
+#guard [CodeModel.nonPic, .pie].all fun cm => ok (tgtIe cm) (tprog (ie "tv")) == ok (tgt cm) (tprog (ie "tv"))
+-- The accepted samples pass `check`, and their relocations are the model's (`relocs_ok`).
+#guard [tprog (le "tv"), tprog (ie "tv"), tprog (desc "tv")].all fun p =>
+  [CodeModel.nonPic, .pie].all fun cm => ok (tgt cm) p
+#guard ok (tgt .pic) (tprog (desc "te")) && ok (tgtIe .pic) (tprog (ie "te"))
+-/
+
 /-! ## The emitted relocations -/
 
 -- `Ref.kind?` is the encoder's fixup, for every accepted form and the GOT forms.

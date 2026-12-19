@@ -1921,11 +1921,11 @@ def issueText : VerifiedAsm.FormIssue → String
   | .arch w => w
   | e => reprStr e
 
-/-- Whether an issue is the printer's rules' refusal of the TLS forms, which stands until the
-TLS checker rules (milestone 20, step 20.9). -/
+/-- Whether an issue is the printer's rules' refusal of a local-exec addend, a printer gap until
+the Kraken pin prints one (milestone 20, step 20.3b; `AArch64.tprelAddendGap`). Every other TLS
+form the encoder takes prints faithfully (step 20.9). -/
 def tlsIssue (x : VerifiedAsm.FormIssue) : Bool :=
-  let t := issueText x
-  (t.splitOn "milestone 20").length > 1 && ((t.splitOn "TLS").length > 1 || (t.splitOn ":hi12:").length > 1)
+  x == .arch AArch64Asm.AArch64.tprelAddendGap
 
 def issues (m : Mode) (seed : Nat) : IO UInt32 := do
   let mut byIssue : Std.HashMap String (Nat × String) := {}
@@ -1937,7 +1937,8 @@ def issues (m : Mode) (seed : Nat) : IO UInt32 := do
     let iss := AArch64Asm.AArch64.instrIssues i.instr
     if !i.accepted then continue
     if iss.isEmpty then clean := clean + 1; continue
-    -- The TLS forms encode as GNU `as` does, and the printer's rules refuse them until step 20.9.
+    -- A local-exec addend encodes as GNU `as` does, and the printer's rules refuse it until the
+    -- Kraken pin prints it (step 20.3b).
     if tlsForm i.instr && iss.all tlsIssue then tls := tls + 1; continue
     failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): encodes as GNU as does, but instrIssues gives {iss.map issueText}"
     for x in iss do
@@ -1945,7 +1946,7 @@ def issues (m : Mode) (seed : Nat) : IO UInt32 := do
       let (n, ex) := byIssue.getD t (0, i.text)
       byIssue := byIssue.insert t (n + 1, ex)
   let acc := (all.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully, {tls} TLS forms refused until step 20.9; refused by the printer's rules:"
+  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully, {tls} local-exec addends refused until the Kraken pin prints them (step 20.3b); refused by the printer's rules:"
   for (t, n, ex) in byIssue.toList.mergeSort (fun a b => a.1 ≤ b.1) do
     IO.println s!"  {n}: {t} (e.g. {ex})"
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
