@@ -1265,17 +1265,18 @@ def _root_.AArch64Asm.TlsIssue.text (N : Names) (l : Kraken.Label) : TlsIssue â†
 
 /-- The sequence a TLS reference of model `m` must be in, in words. -/
 def tlsSeqText : TlsModel â†’ String
-  | .localExec => "a local-exec sequence, `mrs xT, tpidr_el0; add xD, xT, :tprel_hi12:s+a, lsl \
-      #12; add xD, xD, :tprel_lo12_nc:s+a` (64-bit general-purpose registers, consecutive but for \
+  | .localExec => "a local-exec sequence, `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl \
+      #12; add xD, xH, :tprel_lo12_nc:s+a` (64-bit general-purpose registers, consecutive but for \
       comments, with the same symbol and addend in both relocations)"
   | .initialExec => "an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, \
-      :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` or `add xD, xT, xA` (64-bit \
-      general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an \
-      executable, register by register)"
+      :gottprel_lo12:s]` with `mrs xT, tpidr_el0` before, between or after them, then `add xD, \
+      xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for \
+      comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by \
+      register)"
   | _ => "a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add \
-      x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` \
-      or `add xD, x1, x0` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld \
-      rewrites the first four instructions)"
+      x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or \
+      `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes \
+      x0 and x1, and GNU ld rewrites the first four instructions)"
 
 /-- An instruction's text on one line: Kraken's, with `.tlsdesccall s` and its `blr` joined by
 `; `. -/

@@ -1092,11 +1092,23 @@ box, 2.46: the initial-exec sequence split after its `adrp`, with a `.tdata` ent
 assembles to the same object as the unsplit one); errors and the note keep each item's own
 position:
 
-| Model | Sequence | Why these registers |
+Each sequence is a dataflow rule (Codex's rounds 14 and 16): every instruction reads the result
+the computation needs, the operand forms are fixed (64-bit, `lsl #0` on the final `add`, the
+relocations' symbol and addend), and a register is free unless the dataflow, GNU `ld`'s rewriting
+or the ABI ties it. The sequences GCC 15 and Clang 15 emit to take a thread-local's address, under
+every TLS model, `-O0` and `-O2`, with and without `-fPIC`/`-fPIE`, are all accepted (below).
+
+| Model | Sequence | The register equalities, and why |
 |---|---|---|
-| local-exec | `mrs xT, tpidr_el0; add xD, xT, :tprel_hi12:s+a, lsl #12; add xD, xD, :tprel_lo12_nc:s+a` | any 64-bit general-purpose registers |
-| initial-exec | `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` (or `add xD, xT, xA`, GCC 15's order) | `xT` not `xA`: GNU `ld` rewrites the `adrp` and the `ldr` in an executable, register by register (to `movz`/`movk` of the offset) |
-| descriptor | `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (or `add xD, x1, x0`, GCC 15's order) | the resolver's convention fixes `x0` and `x1`, and GNU `ld` rewrites the first four instructions |
+| local-exec | `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl #12; add xD, xH, :tprel_lo12_nc:s+a` | the first `add` reads `xT`, the second `xH` (dataflow); `xH` and `xD` free (Clang: `x8`, then `x0`); `ld` rewrites nothing |
+| initial-exec | `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`, with `mrs xT, tpidr_el0` before, between or after them (GCC 15 at `-O0`: first), then `add xD, xA, xT` or `add xD, xT, xA` | the `ldr`'s base is `xA` (dataflow) and so is its destination (GNU `ld` rewrites the two in an executable, register by register, to `movz`/`movk xA`); the `add` reads `xA` and `xT`; `xT` not `xA`; `xD` free |
+| descriptor | `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` | `x0` and `x1` fixed (the resolver's convention, and `ld` rewrites the first four by position and register); the `add` reads `x0` and `xT`; `xT` not `x0` (GCC: `x1`, Clang: `x8`); `xD` free |
+
+**Compiler forms outside the sequences.** At `-O2`, and Clang at `-O0`, both compilers fold a
+thread-local read or write's final `add` into the access, `ldr w0, [xT, xA]` or `str w0, [xT,
+x0]` (GCC 15 at `-O2` with the descriptor also puts `ldp x29, x30, [sp], 16` between the `mrs`
+and the load). Those are not address sequences, and are refused (`not in an initial-exec
+sequence`, or a descriptor one); the backends emit the address sequence and then the access.
 
 Both local-exec relocations carry the same symbol and addend (the error names both). Each item of
 a sequence the rules refuse gets the error, and every TLS item outside a sequence gets `not in

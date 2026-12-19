@@ -346,21 +346,31 @@ end Check
 
 A TLS access is one of three sequences (`TlsSeq`), each of 64-bit general-purpose registers (not
 `sp` or `xzr`), consecutive in a section body but for comments (no label, CFI directive or other
-item inside, so nothing enters or annotates it part-way):
+item inside, so nothing enters or annotates it part-way). Each is a dataflow rule (Codex's
+rounds 14 and 16): every instruction reads the result the computation needs, any register is
+free unless the dataflow, GNU `ld`'s rewriting or the ABI ties it, and the operand forms (64-bit,
+`lsl #0` on the final `add`, the relocations' symbol and addend) are fixed. The register
+equalities that remain, and why:
 
-* **local-exec** (`localExecAt`): `mrs xT, tpidr_el0; add xD, xT, :tprel_hi12:s+a, lsl #12;
-  add xD, xD, :tprel_lo12_nc:s+a`, whose two relocations (`TLSLE_ADD_TPREL_HI12`, `_LO12_NC`)
-  carry the same symbol and addend, so that together they add `TPREL(S + A)`;
-* **initial-exec** (`initialExecAt`): `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s];
-  mrs xT, tpidr_el0; add xD, xA, xT` (or `add xD, xT, xA`, GCC 15's order) with `xT` not `xA`.
-  GNU `ld` rewrites the first two in an
-  executable (to `movz xA`/`movk xA` of the offset), register by register, so the `ldr` loads
-  into its own base, the `adrp`'s register;
+* **local-exec** (`localExecAt`): `mrs xT, tpidr_el0; add xH, xT, :tprel_hi12:s+a, lsl #12;
+  add xD, xH, :tprel_lo12_nc:s+a`. The first `add` reads `xT` and the second `xH` (dataflow:
+  `TP + TPREL(S + A)`, its high bits then its low ones); `xH` and `xD` are free (Clang writes
+  `x8` then `x0`). The two relocations (`TLSLE_ADD_TPREL_HI12`, `_LO12_NC`) carry the same
+  symbol and addend, so that together they add `TPREL(S + A)`. `ld` rewrites nothing.
+* **initial-exec** (`initialExecAt`): `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]`,
+  with `mrs xT, tpidr_el0` before either, between them or after them (GCC 15 at `-O0` puts it
+  first), then `add xD, xA, xT` or `add xD, xT, xA` (GCC 15 and Clang). The `ldr`'s base is the
+  `adrp`'s register (dataflow: the slot's address); it loads into that register (GNU `ld`
+  rewrites the two in an executable, register by register, to `movz xA`/`movk xA` of the offset,
+  so the result must be where the `movk` writes); the `add` reads `xA` and `xT`; `xT` is not `xA`
+  (the `adrp` or `ldr` would overwrite it, or it them); `xD` is free.
 * **TLS descriptor** (`descriptorAt`): `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s];
-  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` (or
-  `add xD, x1, x0`, GCC 15's order): the
-  resolver takes the descriptor in `x0` and returns the offset there (SYSVABI64), and GNU `ld`
-  rewrites the first four instructions, by position, to initial-exec or local-exec ones.
+  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or
+  `add xD, xT, x0`. `x0` and `x1` are fixed: the resolver takes the descriptor in `x0` and
+  returns the offset there (SYSVABI64), and GNU `ld` rewrites the first four instructions, by
+  position and register, to initial-exec or local-exec ones that write `x0`. The `add` reads
+  `x0` and `xT`; `xT` is not `x0` (the result), and free otherwise (GCC writes `x1`, Clang
+  `x8`); `xD` is free.
 
 Every instruction with a TLS operator or `.tlsdesccall` must be in one of these (the program-wide
 checker, `AArch64Asm.Interface.checkCodeModel`); the forms of each instruction are the printer's
@@ -497,21 +507,29 @@ structure TlsSeq where
 def localExecAt (items : Array Item) (i : Nat) : Option TlsSeq := do
   let [(i0, x0), (i1, x1), (i2, x2)] ← instrRun items i 3 | none
   let t ← mrsTp? x0
-  let (d, n, hi) ← addImm? .S12 x1
+  let (h, n, hi) ← addImm? .S12 x1
   let (.tprelHi12, l, k) ← tlsOperand hi | none
-  let (d', n', lo) ← addImm? .S0 x2
+  let (_, n', lo) ← addImm? .S0 x2
   let (.tprelLo12, l', k') ← tlsOperand lo | none
-  guard (n == t && d' == d && n' == d && l' == l && k' == k)
+  -- The `:tprel_hi12:` `add` reads the thread pointer, the `:tprel_lo12_nc:` one its result;
+  -- either destination is free (Clang: `add x8, x8, :tprel_hi12:s; add x0, x8, …`).
+  guard (n == t && n' == h && l' == l && k' == k)
   return { model := .localExec, sym := l, addend := k, items := [i0, i1, i2] }
 
 /-- The initial-exec sequence starting at index `i`, if there is one. -/
 def initialExecAt (items : Array Item) (i : Nat) : Option TlsSeq := do
   let [(i0, x0), (i1, x1), (i2, x2), (i3, x3)] ← instrRun items i 4 | none
-  let (r, pg) ← adrp? x0
+  -- The `mrs` is first, second or third (GCC 15 at `-O0` puts it first), the `adrp` and `ldr` in
+  -- order among the rest, and the `add` last.
+  let (t, a, ld) ← match mrsTp? x0, mrsTp? x1, mrsTp? x2 with
+    | some t, _, _ => some (t, x1, x2)
+    | none, some t, _ => some (t, x0, x2)
+    | none, none, some t => some (t, x0, x1)
+    | _, _, _ => none
+  let (r, pg) ← adrp? a
   let (.gottprelPage, l, k) ← tlsOperand pg | none
-  let (r', b, lo) ← ldr64? x1
+  let (r', b, lo) ← ldr64? ld
   let (.gottprelLo12, l', k') ← tlsOperand lo | none
-  let t ← mrsTp? x2
   let (_, n, m) ← addReg? x3
   guard (k == 0 && k' == 0 && l' == l && r' == r && b == r && t != r &&
     ((n == r && m == t) || (n == t && m == r)))
@@ -527,15 +545,18 @@ def descriptorAt (items : Array Item) (i : Nat) : Option TlsSeq := do
   let (.X0, .X0, lo') ← addImm? .S0 x2 | none
   let (.tlsdescLo12, l2, k2) ← tlsOperand lo' | none
   let (l3, .X1) ← blrTlsdesc? x3 | none
-  let .X1 ← mrsTp? x4 | none
+  let t ← mrsTp? x4
   let (_, n, m) ← addReg? x5
-  guard ((n == .X0 && m == .X1) || (n == .X1 && m == .X0))
+  -- The thread pointer in any register but `x0`, which holds the resolver's result (Clang:
+  -- `mrs x8, tpidr_el0; add x0, x8, x0`).
+  guard (t != .X0 && ((n == .X0 && m == t) || (n == t && m == .X0)))
   guard (k == 0 && k1 == 0 && k2 == 0 && l1 == l && l2 == l && l3 == l)
   return { model := .generalDynamic, sym := l, addend := 0, items := [i0, i1, i2, i3, i4, i5] }
 
-/-- The TLS access sequence starting at index `i` of a section body, if there is one. The three
-start differently (`mrs`, `adrp :gottprel:`, `adrp :tlsdesc:`), and none contains another's
-start followed by its second instruction, so the sequences of a body never overlap. -/
+/-- The TLS access sequence starting at index `i` of a section body, if there is one. Local-exec
+starts `mrs; add`, initial-exec `mrs; adrp :gottprel:` or `adrp :gottprel:`, and the descriptor
+`adrp :tlsdesc:`; none contains another's start followed by its second instruction, so the
+sequences of a body never overlap. -/
 def tlsSeqAt (items : Array Item) (i : Nat) : Option TlsSeq :=
   (localExecAt items i).orElse fun _ =>
     (initialExecAt items i).orElse fun _ => descriptorAt items i

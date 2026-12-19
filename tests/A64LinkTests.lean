@@ -656,6 +656,63 @@ def descWrong : List (List AArch64Asm.Item) :=
   ok (tgtIe .pic) (tprog ieGcc) &&
   (seqsOf (tprog ieGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.initialExec, "tv", [3, 4, 5, 6])] &&
   (seqsOf (tprog descGcc)).map (fun q => (q.model, q.sym, q.items)) == [(.generalDynamic, "tv", [3, 4, 5, 6, 7, 8])]
+-- Codex's round 16: every sequence GCC 15 and Clang 15 emit to take a thread-local's address
+-- (`-O0` and `-O2`, with and without `-fPIC`/`-fPIE`, every `-ftls-model`), with the compilers'
+-- registers, accepted where the model is (local-exec and initial-exec under `nonPic` and `pie`,
+-- the descriptor under `pic`), each one sequence of its model over its items.
+def mrsR (t : XReg) : AArch64Asm.Item := ins (.MRS (.low (.reg t) .W64) .TPIDR_EL0)
+/-- Local-exec with `xT`, `xH`, `xD`. -/
+def leR (t h d : XReg) (s : String := "tv") : List AArch64Asm.Item :=
+  [mrsR t, ins (.ADD_e (w := .W64) (.low (.reg h) .W64) (.low (.reg t) .W64) (.imm { imm := .hi12 (tp .tprel s), shift := .S12 })),
+   ins (.ADD_e (w := .W64) (.low (.reg d) .W64) (.low (.reg h) .W64) (immE (.lo12 (tp .tprel s))))]
+def adrpIe (a : XReg) (s : String := "tv") : AArch64Asm.Item :=
+  ins (.ADRP (.low (.reg a) .W64) (.pg_hi21 (tp .gottprel s)))
+def ldrIe (a : XReg) (s : String := "tv") : AArch64Asm.Item :=
+  ins (.LDR (w := .W64) (.low (.reg a) .W64) (.addr (offE (.low (.reg a) .W64) (.lo12 (tp .gottprel s)))))
+/-- The descriptor with `mrs xT` and `add xD, n, m`. -/
+def descR (t d n m : XReg) : List AArch64Asm.Item :=
+  (desc "tv").take 4 ++ [mrsR t, addS d n m]
+def compilerSeqs : List (String × TlsModel × List AArch64Asm.Item) :=
+  [("GCC local-exec", .localExec, leR .X0 .X0 .X0), ("GCC local-exec write", .localExec, leR .X1 .X1 .X1),
+   ("Clang local-exec", .localExec, leR .X8 .X8 .X0), ("Clang -O0 local-exec write", .localExec, leR .X9 .X9 .X9),
+   ("GCC -O0 initial-exec", .initialExec, [mrsR .X1, adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X0]),
+   ("GCC -O2 initial-exec", .initialExec, [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0]),
+   ("Clang -O0 initial-exec", .initialExec, [adrpIe .X9, ldrIe .X9, mrsR .X8, addS .X0 .X8 .X9]),
+   ("Clang -O2 initial-exec", .initialExec, [adrpIe .X8, ldrIe .X8, mrsR .X9, addS .X0 .X9 .X8]),
+   ("the mrs between (dataflow)", .initialExec, [adrpIe .X2, mrsR .X3, ldrIe .X2, addS .X0 .X2 .X3]),
+   ("GCC descriptor", .generalDynamic, descR .X1 .X0 .X1 .X0),
+   ("Clang descriptor", .generalDynamic, descR .X8 .X0 .X8 .X0),
+   ("the descriptor into x5 through x30", .generalDynamic, descR .X30 .X5 .X0 .X30)]
+#guard compilerSeqs.all fun (_, m, q) =>
+  (seqsOf (tprog q)).map (fun x => (x.model, x.sym, x.items)) ==
+    [(m, "tv", (List.range q.length).map (· + 3))] &&
+  tlsVerdicts (tprog q) == (if m == .generalDynamic then [false, false, true] else [true, true, false]) &&
+  (m != .initialExec || ok (tgtIe .pic) (tprog q))
+-- The equalities that remain, each broken once with the rest kept: refused under every code
+-- model (also with `iePic`), with only the sequence rule's errors.
+def dataflowWrong : List (List AArch64Asm.Item) :=
+  [leR .X8 .X8 .X0 |>.set 2 (ins (.ADD_e (w := .W64) .X0 .X9 (immE (.lo12 (tp .tprel "tv"))))),
+   leR .X8 .X8 .X0 |>.set 1 (ins (.ADD_e (w := .W64) .X8 .X9 (.imm { imm := .hi12 (tp .tprel "tv"), shift := .S12 }))),
+   -- initial-exec, the `mrs` first: `xT` = `xA` (the `adrp` overwrites it); the `add` reads `x2`.
+   [mrsR .X0, adrpIe .X0, ldrIe .X0, addS .X0 .X0 .X0], [mrsR .X1, adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X2],
+   -- the `mrs` after the `add`; the `mrs` between, but into the `adrp`'s register.
+   [adrpIe .X0, ldrIe .X0, addS .X0 .X1 .X0, mrsR .X1], [adrpIe .X0, mrsR .X0, ldrIe .X0, addS .X0 .X0 .X0],
+   -- the descriptor: `mrs x0` (the result overwritten); the `add` reads `x8` but `mrs` wrote `x9`.
+   descR .X0 .X0 .X0 .X0, descR .X9 .X0 .X8 .X0]
+#guard dataflowWrong.zipIdx.all fun (q, k) =>
+  let t := if k ≥ 6 then tgt .pic else tgt .nonPic
+  tlsVerdicts (tprog q) == [false, false, false] && !ok (tgtIe .pic) (tprog q) &&
+  let es := tlsErrs t (tprog q); !es.isEmpty && es.all (·.contains ": not in a")
+-- The compilers' fused forms are not address sequences (docs, "Compiler forms outside the
+-- sequences"): GCC 15 `-O2`'s initial-exec read, `adrp x0; ldr x0; mrs x1; ldr w0, [x1, x0]`,
+-- and the descriptor read with `ldr w0, [x1, x0]` after `mrs x1`, are refused; their address
+-- twins (the `add`, then `ldr w0, [x0]`) are accepted.
+def ldrFused : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (A64ProgramTests.roff .X1 RegOrZr.X0 .UXTX .E0)))
+def ldrAt0 : AArch64Asm.Item := ins (.LDR (w := .W32) .W0 (.addr (offE .X0 (.int64 0))))
+#guard tlsVerdicts (tprog [adrpIe .X0, ldrIe .X0, mrsR .X1, ldrFused]) == [false, false, false] &&
+  !ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, ldrFused])) &&
+  tlsVerdicts (tprog [adrpIe .X0, ldrIe .X0, mrsR .X1, addS .X0 .X1 .X0, ldrAt0]) == [true, true, false] &&
+  ok (tgt .pic) (tprog ((desc "tv").take 4 ++ [mrsR .X1, addS .X0 .X1 .X0, ldrAt0]))
 -- Their clean twins: `addS` with the same registers is the sequence's own `add`.
 #guard tlsVerdicts (tprog (withItem (ie "tv") 3 (addS .X0 .X2 .X3))) == [true, true, false] &&
   ok (tgt .pic) (tprog (withItem (desc "tv") 5 (addS .X0 .X0 .X1)))
@@ -726,8 +783,8 @@ def splitSeq (q : List AArch64Asm.Item) (n : Nat) (lead : List AArch64Asm.Item :
 #guard (Interface.tprelRefs (splitSeq (le "tv") 1)).map (fun r => (r.pos, r.bound)) ==
   [(.item 3 0, some 16)]
 #guard tlsErrs (tgt .nonPic) (splitSeq (ie "tv") 1 [Item.label ".Lsplit"]) ==
-  ["sections[0].items[3]: adrp x2, :gottprel:tv: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)",
-   "sections[3].items[1]: ldr x2, [x2, :gottprel_lo12:tv]: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]; mrs xT, tpidr_el0; add xD, xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)"]
+  ["sections[0].items[3]: adrp x2, :gottprel:tv: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]` with `mrs xT, tpidr_el0` before, between or after them, then `add xD, xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)",
+   "sections[3].items[1]: ldr x2, [x2, :gottprel_lo12:tv]: not in an initial-exec sequence, `adrp xA, :gottprel:s; ldr xA, [xA, :gottprel_lo12:s]` with `mrs xT, tpidr_el0` before, between or after them, then `add xD, xA, xT` or `add xD, xT, xA` (64-bit general-purpose registers, consecutive but for comments, xT not xA: GNU ld rewrites the `adrp` and the `ldr` in an executable, register by register)"]
 -- A `.loc` ending an intervening code entry (Codex's round 13): GNU `as` attaches it to the next
 -- instruction in program order, the second `.text` entry's first, inside the sequence (black
 -- box, 2.46: a row at the `ldr`, `.text+4`). Refused at the `.loc`, for initial-exec split after
@@ -802,7 +859,7 @@ def nxs (items : List AArch64Asm.Item) (alloc : Bool := false) : AArch64Asm.Sect
      "sections[2].items[1]: ldr x0, [x0, :got_lo12:g]: a GOT reference to \"g\" from the non-allocated section .nx: GNU ld creates GOT slots and TLS descriptors only for allocated sections' relocations, so it links only if an allocated reference creates the same entry (code there is never loaded, so it never runs; keep the access in an allocated section)"]
 -- A lone TLS instruction: not in a sequence.
 #guard tlsErrs (tgt .pic) (tprog ((desc "tv").drop 2 |>.take 1)) ==
-  ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add xD, x0, x1` or `add xD, x1, x0` (consecutive but for comments: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]
+  ["sections[0].items[3]: add x0, x0, :tlsdesc_lo12:tv: not in a TLS descriptor sequence, `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s]; add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs xT, tpidr_el0; add xD, x0, xT` or `add xD, xT, x0` (consecutive but for comments, xT not x0: the resolver's convention fixes x0 and x1, and GNU ld rewrites the first four instructions)"]
 -- A non-TLS name under a TLS operator: the structural check (`modifierSymbolType`) at each TLS
 -- item, as it is the core's rule.
 #guard (tlsErrs (tgt .pic) (tprog (desc "g"))).take 4 ==
