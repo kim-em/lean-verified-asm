@@ -11,7 +11,8 @@
 # injections have none of its timing-sensitive steps (swapped controls, coverage quotas).
 # Checked here, independently of the driver (`check_report`, `check_pairs`, `check_first`,
 # `check_no_fail` and `check_mut_verdicts`, first run on 36 fabricated reports they must reject,
-# and the deadline on a command that overruns it and on two killed before it):
+# and the deadline on a command that overruns it, on two killed before it, and on fixed watchdog
+# outputs):
 #   - the clean run must exit 0 with a complete report and no FAIL line: the classifier
 #     self-test's 63 cases; one `mode=clean` line per pair, the pairs exactly the 27 written out below (each named by
 #     its functions), no duplicates; on each line every field exactly once, a nonnegative
@@ -63,30 +64,47 @@ gcc -O2 -Wall -Werror -fno-strict-aliasing -pthread -I"$tmp" tests/atomics/mp.c 
 # run_native LABEL LIMIT LOG COMMAND...: run COMMAND with output to LOG, its status in `st`. A run
 # that overruns LIMIT seconds is killed and fails here with a TIMEOUT diagnostic. The watchdog
 # decides: `timeout --verbose` says "sending signal" (on its own stderr, kept apart from
-# COMMAND's) exactly when the deadline fires. A run killed by a signal otherwise (the OOM killer,
+# COMMAND's) exactly when the deadline fires; it runs under LC_ALL=C, so that message is not
+# translated (COMMAND inherits that locale). A run killed by a signal otherwise (the OOM killer,
 # say: `timeout` then also returns 137) fails with a KILLED diagnostic instead.
 run_native() {
   local label=$1 limit=$2 log=$3
   shift 3
   st=0
-  timeout --verbose -k 10 "$limit" sh -c 'exec "$@" 2>&1' run_native "$@" > "$log" 2> "$tmp/watchdog" || st=$?
-  if grep -q 'sending signal' "$tmp/watchdog"; then
+  LC_ALL=C timeout --verbose -k 10 "$limit" sh -c 'exec "$@" 2>&1' run_native "$@" > "$log" 2> "$tmp/watchdog" || st=$?
+  native_verdict "$label" "$limit" "$log" "$tmp/watchdog" "$st"
+}
+# native_verdict LABEL LIMIT LOG WATCHDOG ST: given the watchdog's stderr WATCHDOG and the exit
+# status ST, fail with TIMEOUT, KILLED or the watchdog's own failure, or return.
+native_verdict() {
+  local label=$1 limit=$2 log=$3 wd=$4 st=$5
+  if grep -q 'sending signal' "$wd"; then
     cat "$log"; echo "mp: TIMEOUT: $label did not finish in $limit s"; exit 1
   fi
-  [ ! -s "$tmp/watchdog" ] || { cat "$log" "$tmp/watchdog"; echo "mp: FAILED: $label: timeout itself failed"; exit 1; }
+  [ ! -s "$wd" ] || { cat "$log" "$wd"; echo "mp: FAILED: $label: timeout itself failed"; exit 1; }
   if [ "$st" -gt 128 ]; then
     cat "$log"; echo "mp: KILLED: $label was killed by signal $((st - 128)) before its deadline"; exit 1
   fi
 }
-# Its negative controls: a command that overruns its deadline, one killed at once, and one killed
-# 0.3 s into a 1 s deadline (whole-second clocks can see that deadline as passed).
-out=$( (run_native "the deadline self-test" 1 "$tmp/to.log" sleep 30) ) && { echo "mp: FAILED: the deadline did not stop an overrun"; exit 1; }
+# Its negative controls, live: a command that overruns its deadline (under any locale), and ones
+# that kill themselves at once and after 0.3 s, both well inside a 60 s deadline.
+out=$( (LC_ALL=de_DE.UTF-8 run_native "the deadline self-test" 1 "$tmp/to.log" sleep 30) 2>/dev/null ) && { echo "mp: FAILED: the deadline did not stop an overrun"; exit 1; }
 [ "$out" = "mp: TIMEOUT: the deadline self-test did not finish in 1 s" ] || { echo "mp: FAILED: the deadline's diagnostic: $out"; exit 1; }
-out=$( (run_native "the kill self-test" 60 "$tmp/to.log" bash -c 'kill -KILL $$') 2>/dev/null ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
-[ "$out" = "mp: KILLED: the kill self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the kill's diagnostic: $out"; exit 1; }
-out=$( (run_native "the late kill self-test" 1 "$tmp/to.log" bash -c 'sleep 0.3; kill -KILL $$') 2>/dev/null ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
-[ "$out" = "mp: KILLED: the late kill self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the late kill's diagnostic: $out"; exit 1; }
-echo "mp: deadline: an overrun is reported as a TIMEOUT, an early kill (at once or after 0.3 s of 1 s) as KILLED; native runs get $deadline s"
+for cmd in 'kill -KILL $$' 'sleep 0.3; kill -KILL $$'; do
+  out=$( (run_native "the kill self-test" 60 "$tmp/to.log" bash -c "$cmd") 2>/dev/null ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
+  [ "$out" = "mp: KILLED: the kill self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the kill's diagnostic ($cmd): $out"; exit 1; }
+done
+# And the verdict itself, with no race: the watchdog's message and status 137 (its SIGKILL after
+# an ignored TERM, the same status as an early kill) is a TIMEOUT; 137 with no message is KILLED.
+: > "$tmp/to.log"
+echo "timeout: sending signal TERM to command 'sh'" > "$tmp/wd.fired"
+: > "$tmp/wd.quiet"
+out=$( (native_verdict "the verdict self-test" 1 "$tmp/to.log" "$tmp/wd.fired" 137) ) && { echo "mp: FAILED: a fired watchdog passed"; exit 1; }
+[ "$out" = "mp: TIMEOUT: the verdict self-test did not finish in 1 s" ] || { echo "mp: FAILED: the fired watchdog's diagnostic: $out"; exit 1; }
+out=$( (native_verdict "the verdict self-test" 1 "$tmp/to.log" "$tmp/wd.quiet" 137) ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
+[ "$out" = "mp: KILLED: the verdict self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the quiet watchdog's diagnostic: $out"; exit 1; }
+(native_verdict "the verdict self-test" 1 "$tmp/to.log" "$tmp/wd.quiet" 0) || { echo "mp: FAILED: a clean exit failed"; exit 1; }
+echo "mp: deadline: an overrun is reported as a TIMEOUT (also under de_DE.UTF-8), an early kill as KILLED, and status 137 by the watchdog's message; native runs get $deadline s"
 
 # The pairs, written out: data store + [fence +] publication / acquisition [+ fence] + data load.
 expected() {
