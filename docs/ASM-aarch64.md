@@ -491,7 +491,9 @@ One accepted form is printed as its word instead of its text: a single store-exc
 `sp`), but GNU `as` 2.42 to 2.46 compare the register numbers, both 31, and warn
 "unpredictable: identical base and status registers", an error under `--fatal-warnings`.
 `AArch64Asm.AArch64.printInstr` writes it as `.inst 0xc81f7fe1` with Kraken's text in a comment
-(`// stxr wzr, x1, [sp]`); the pairs and the other milestone-20 forms with a zero register
+(`// stxr wzr, x1, [sp]`), unless the stored register is a zero register too (`stxr wzr, xzr,
+[sp]`): that is a status register equal to the stored one, CONSTRAINED UNPREDICTABLE, which
+the encoder refuses, and it is printed as text, which `as` refuses as well; the pairs and the other milestone-20 forms with a zero register
 beside `sp` assemble silently and are printed as text. `tests/aarch64/cli.sh` checks that each
 such comment's text is refused by every `as` it runs, so no word is printed needlessly.
 

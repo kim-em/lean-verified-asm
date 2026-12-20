@@ -1400,6 +1400,18 @@ def statusZrSp : List (Instr × Nat) := [
     ⟨.W32, .ATOMIC .ADD .plain .WZR .W1 ⟨.SP⟩⟩, ⟨.W32, .CAS .plain .WZR .W1 ⟨.SP⟩⟩,
     ⟨.W64, .LDAPR .XZR ⟨.SP⟩⟩] : List Instr).all fun i =>
   expect i matches .word _ && AArch64.printInstr i == Print.instr i
+-- A stored zero register too is a status register equal to the stored one, CONSTRAINED
+-- UNPREDICTABLE (Codex's round 2): the encoder refuses each, and the printer writes the text, which
+-- GNU `as` refuses under `--fatal-warnings`, not a word it would take silently. The pairs, which
+-- are never printed as words, likewise.
+#guard ([⟨.W64, .STXR .WZR .XZR ⟨.SP⟩⟩, ⟨.W32, .STXR .WZR .WZR ⟨.SP⟩⟩, ⟨.W32, .STXRB .WZR .WZR ⟨.SP⟩⟩,
+    ⟨.W32, .STXRH .WZR .WZR ⟨.SP⟩⟩, ⟨.W64, .STLXR .WZR .XZR ⟨.SP⟩⟩, ⟨.W32, .STLXR .WZR .WZR ⟨.SP⟩⟩,
+    ⟨.W32, .STLXRB .WZR .WZR ⟨.SP⟩⟩, ⟨.W32, .STLXRH .WZR .WZR ⟨.SP⟩⟩,
+    ⟨.W64, .STXP .WZR .XZR .X1 ⟨.SP⟩⟩, ⟨.W64, .STXP .WZR .X1 .XZR ⟨.SP⟩⟩,
+    ⟨.W32, .STLXP .WZR .WZR .W1 ⟨.SP⟩⟩, ⟨.W32, .STLXP .WZR .W1 .WZR ⟨.SP⟩⟩] : List Instr).all fun i =>
+  expect i == .unencodable && AArch64.printInstr i == Print.instr i &&
+    AArch64.statusZrSpWord? i == none
+#guard AArch64.printInstr ⟨.W64, .STXR .WZR .XZR ⟨.SP⟩⟩ == "stxr wzr, xzr, [sp]"
 #guard classOf Feature.all ⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩ == "unencodable"
 #guard classOf [] ⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩ == "unencodable"
 

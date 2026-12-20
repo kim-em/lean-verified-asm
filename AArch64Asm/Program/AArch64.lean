@@ -561,8 +561,12 @@ def nameErrors {A : Arch} (p : VerifiedAsm.Program A) : List CheckError :=
 other instruction. The Arm ARM's overlap condition for the status register and the base is
 `s == n && n != 31`, so the form is well defined and the encoder accepts it, but GNU `as` (2.42
 to 2.46) compares the register numbers and warns "unpredictable: identical base and status
-registers", an error under `--fatal-warnings`. The pairs (`stxp`, `stlxp`) and the other forms
-of milestone 20 with `wzr`/`xzr` beside `sp` assemble without a warning. -/
+registers", an error under `--fatal-warnings`. A stored zero register as well (`stxr wzr, xzr,
+[sp]`) is excluded: the status register is then the stored register, which is CONSTRAINED
+UNPREDICTABLE, so the encoder refuses it and its text, which `as` refuses too, is printed rather
+than a word `as` would take silently (Codex's round 2). The pairs (`stxp`, `stlxp`) and the other
+forms of milestone 20 with `wzr`/`xzr` beside `sp` assemble without a warning, and are never
+printed as words. -/
 def statusZrSpWord? : Instr → Option Nat
   | ⟨w, .STXR st s a⟩ => word (if w = .W64 then 3 else 2) 0 st s a
   | ⟨_, .STXRB st s a⟩ => word 0 0 st s a
@@ -572,9 +576,10 @@ def statusZrSpWord? : Instr → Option Nat
   | ⟨_, .STLXRH st s a⟩ => word 1 1 st s a
   | _ => none
 where
-  /-- `Encode.storeExcl`'s word, when the status register and the base are both 31. -/
+  /-- `Encode.storeExcl`'s word, when the status register and the base are both 31 and the
+  stored register is not. -/
   word {w} (size o0 : Nat) (st : RegOrZr .W32) (s : RegOrZr w) (a : BaseAddrExpr) : Option Nat :=
-    if Encode.zrNum st = 31 ∧ Encode.spNum a.base = 31 then
+    if Encode.zrNum st = 31 ∧ Encode.spNum a.base = 31 ∧ Encode.zrNum s ≠ 31 then
       some (Encode.exclWord size 0 0 0 31 o0 31 31 (Encode.zrNum s))
     else none
 
