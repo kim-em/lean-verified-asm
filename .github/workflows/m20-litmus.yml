@@ -1,0 +1,75 @@
+name: m20 litmus
+
+# Milestone 20, step 20.20a: the first hosted run of the litmus7-style engine (no PR to main).
+# It runs tests/aarch64/atomics/litmus.sh natively on the hosted arm runner, records the CPU
+# (/proc/cpuinfo, lscpu, MIDR from sysfs, the auxiliary vector), and uploads the results as the
+# artifact `m20-litmus-results`.
+#   sweep (pushes, and the default): the MP and SB controls in 24 configurations, 5 repetitions
+#     each at the per-push budget; the configuration in which both mp_plain and mp_wfence observed
+#     relaxed message passing most often is chosen, then run on every CPU pair and width.
+#   long (dispatch only): the configuration in the `cfg` input at the long budget, 5 times.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "sweep or long"
+        required: true
+        default: sweep
+        type: choice
+        options: [sweep, long]
+      cfg:
+        description: "long mode: the litmus knobs (e.g. -K 256 -order shuf -stride 1 -warm rd)"
+        required: false
+        default: ""
+  push:
+    branches: [m20-litmus-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  litmus:
+    name: m20 litmus (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tool versions
+        run: |
+          uname -a
+          gcc --version | head -1
+          python3 --version
+
+      - name: CPU features
+        run: |
+          mkdir -p m20-litmus-results/cpu
+          cat /proc/cpuinfo | tee m20-litmus-results/cpu/proc-cpuinfo.txt | head -40
+          for f in /sys/devices/system/cpu/cpu*/regs/identification/midr_el1; do
+            if [ -r "$f" ]; then echo "$f $(cat "$f")"; fi
+          done | tee m20-litmus-results/cpu/sysfs-id-regs.txt
+          LD_SHOW_AUXV=1 /bin/true | tee m20-litmus-results/cpu/auxv.txt
+          lscpu | tee m20-litmus-results/cpu/lscpu.txt
+
+      - name: Litmus
+        env:
+          MODE: ${{ github.event.inputs.mode || 'sweep' }}
+          LITMUS_CFG: ${{ github.event.inputs.cfg }}
+        run: |
+          set -o pipefail
+          if [ -z "$LITMUS_CFG" ]; then unset LITMUS_CFG; fi
+          tests/aarch64/atomics/litmus.sh "$MODE" m20-litmus-results 2>&1 | tee m20-litmus-results/run.log
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f m20-litmus-results/summary.md ]; then cat m20-litmus-results/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m20-litmus-results
+          path: m20-litmus-results/
+          if-no-files-found: error
+          retention-days: 30
