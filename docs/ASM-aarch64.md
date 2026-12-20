@@ -2938,12 +2938,19 @@ writes its source; the script assembles, links and runs, every program bounded b
   control, on the matcher: the same errors without the `:tprel_lo12_nc:` add's diagnostic,
   against both positions, must fail that check). A case that
   runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`), both as
-  the program declares it and as assembled: every definition of the name in the link's objects,
-  weak ones too, must lie inside its section (`st_value` to `st_value + st_size`), and the one the
-  link takes must have `K < st_size` for the byte at `name+K` the C main reads and writes (the
-  controls, copies of `le-edge-addend` with `.size lx_v, 1` and with `lx_v`'s storage one byte
-  short, and of `weak-over` with its weak `lx_w` declared nine bytes of its eight, which the strong
-  definition would mask, must each fail it). That library must define
+  the program declares it and as assembled. Every case, linked or refused, is checked before its
+  link: the name's definitions in its objects must have the case's bindings (the script's own
+  table: a global definition, or for the weak cases a weak one and the other input's strong one),
+  each lying inside its section (`st_value` to `st_value + st_size`); for a case that runs, the
+  one the link takes must have `K < st_size` for the byte at `name+K` the C main reads and writes;
+  and the object's two local-exec relocations must be exactly those to `name+K`, by symbol and
+  signed addend (one check for both outcomes, the refused one in its pair). The controls are
+  copies of `le-edge-addend` with `.size lx_v, 1`, with `lx_v`'s storage one byte short, and with
+  its low relocation to `lx_v+4097` (`LO12_NC` masks the extra `0x1000`); of `weak-over` with its
+  weak `lx_w` declared nine bytes of its eight; of the refused `le-over` with `.size lx_v, 2`, one
+  byte reserved; of `weak-over-far` without its weak definition; and of `le-over-addend` with its
+  low relocation to `lx_v-1`. The strong definitions or the refusal would mask each; each must
+  fail its check. That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
@@ -2954,17 +2961,19 @@ writes its source; the script assembles, links and runs, every program bounded b
   pair replaced by initial-exec (to `lx_d` for the undefined-name negative), each operand with or
   without the optional `#` GCC writes before it. Both objects' TLS relocations, as assembled, must
   be exactly their two: local-exec's to the case's `name+K` in the refused object, and
-  initial-exec's to the same (or to `lx_d`) in the twin, by symbol and addend. The twin must link,
-  to an output of the intended kind in the loader's view (a dynamic executable, or a PIE for the
-  `-pie` negative), and the two links' `ld` argument vectors must be equal. They are captured as
+  initial-exec's to the same (or to `lx_d`) in the twin, by symbol and signed addend. The twin must
+  link, to an output of the intended kind in the loader's view (a dynamic executable, or a PIE for
+  the `-pie` negative) that passes the hygiene check of every other output (an `RW` `GNU_STACK`,
+  and no `TEXTREL`), and the two links' `ld` argument vectors must be equal. They are captured as
   `ld` receives them, NUL-separated, by a wrapper first on `gcc`'s `-B` path (as `ld.bfd`, with `-fuse-ld=bfd`) that then runs the
   real `ld`, so nothing is parsed: the real `ld`, on the twin's real output, shows the mode.
   The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which `ld` takes as `--shared`),
   and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before
-  both operands must pass; and only the low relocation retargeted (`lx_d+8`, `ld`'s diagnostic
-  unchanged) must fail at the refused object's relocations. The cases and negatives
+  both operands must pass; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
+  diagnostic unchanged) must fail at the refused object's relocations; and a word naming libc's
+  `stderr` in the `-pie` negative's `.text` must fail at the twin's hygiene, for its `TEXTREL`. The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
