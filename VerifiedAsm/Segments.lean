@@ -338,6 +338,17 @@ theorem Reach.of_or {tr : List (Kraken.MachineState M.Data × List Bool)}
   | refl => exact .refl
   | step _ hns hres ih => exact ih.step (fun h => hns (.inl h)) hres
 
+/-- **Changing a prefix's stop**: a prefix none of whose sources is in `S'` is one up to `S'`. -/
+theorem Reach.restop {S S' : Kraken.MachineState M.Data → Prop}
+    {tr : List (Kraken.MachineState M.Data × List Bool)} {st : Kraken.MachineState M.Data}
+    (h : Reach M e S x tr st) (hn : ∀ p ∈ tr, ¬ S' p.1) : Reach M e S' x tr st := by
+  revert hn
+  induction h with
+  | refl => exact fun _ => .refl
+  | @step tr st st' ls _ _ hres ih =>
+    intro hn
+    exact (ih fun p hp => hn p (List.mem_append_left _ hp)).step (hn (st, ls) (by simp)) hres
+
 /-- A prefix up to `S` whose states before its end are not in `S'` is one up to `S ∨ S'`. -/
 theorem Reach.to_or {tr : List (Kraken.MachineState M.Data × List Bool)}
     {st : Kraken.MachineState M.Data} (h : Reach M e S x tr st)

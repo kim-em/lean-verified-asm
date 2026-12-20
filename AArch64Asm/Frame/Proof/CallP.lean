@@ -261,7 +261,7 @@ traces: `Reach.chain`, `Reach.split_always_src`, `Reach.split`. -/
 theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRuleP cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own K
     Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back Seq n
-    seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hStop hbr hgot hcallee hcont
+    seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
     s hs
   have hF := hPre s hs
   have hsa := hF.sp_aligned
@@ -285,18 +285,25 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
     intro hsk m hro
     have hcall := (hcalled_of hsk m hro).1
     exact hcallee hsk s hs m hro (FrameInvS.callArgs hlen hF hcall.2.2.2 hcall.2.2.1)
-  -- The callee's routed entry is in the routing's invariant.
-  have hentry : ¬skipped → ∀ m : MachineState, Routed s m → Ir m := by
+  -- The callee's routed entry is in the routing's invariant, and not a `Halt` state: not the
+  -- return (`a ≠ ret`), so not a stop of the callee's guarantee either.
+  have hentry : ¬skipped → ∀ m : MachineState, Routed s m → Ir m ∧ ¬Halt m := by
     intro hsk m hro
     have h0 := (hG hsk m hro).safe.inv [] m .refl
-    exact ⟨h0.1.1, h0.1.2, fun hsp hown => .inl (h0.2.1 hsp hown)⟩
+    refine ⟨⟨h0.1.1, h0.1.2, fun hsp hown => .inl (h0.2.1 hsp hown)⟩, fun hh => ?_⟩
+    have hr : Returned ret B m := by
+      rcases hh with hh | hh
+      · exact hh
+      · exact ((hG hsk m hro).safe.post [] m .refl (.inr hh)).1
+    exact Called.not_returned (hne hsk) (hcalled_of hsk m hro).1 hr
   -- The skipped call's continuation is in the routing's invariant.
   have hIrSkip : skipped → Ir (skipState s ret) := fun hsk =>
     ⟨hcells _ rfl, hKskip hsk s hs, fun _ _ => .inl ⟨rfl, by
       show (s.regs.setXReg .X16 0).SP.toBitVec = B
       rw [SP_setXReg]
       exact hF.2.2.1⟩⟩
-  -- A return of the callee entered at `m` is a state the call returns to from `m`.
+  -- A return of the callee entered at `m` is a state the call returns to from `m` (a fact about
+  -- `Back`, used only at routed entries).
   have hback : ¬skipped → ∀ m : MachineState, Called a ret s m → Reach s m.data →
       ∀ st, Keep st → Returned ret B st → SpAligned st.data →
         AAPCS64.RetArgs e args (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') ret m.data st.data →
@@ -532,9 +539,9 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
       by_cases hsk : skipped
       · rw [hce.1 hsk]
         exact hIrSkip hsk
-      · exact hentry hsk m hro
+      · exact (hentry hsk m hro).1
     refine .inr (.inr ⟨trS, trV, m, tr₂, (List.append_assoc _ _ _).symm, hroute, fun p hp => ?_,
-      ⟨hIm.1.1, hIrm⟩, ?_⟩)
+      ⟨hIm.1.1, hIrm⟩, fun hsk => (hentry hsk m hro).2, ?_⟩)
     · rcases List.mem_append.mp hp with hp | hp
       · exact (hsrcS' p hp).2
       · exact ⟨hseg _ (hsrc p hp).1 (hsrc p hp).2.2, (hsrc p hp).2.1⟩
@@ -641,21 +648,45 @@ theorem CalleeContractP.atCall {X : Executable} {a ret : Int64} {B : BitVec 64} 
   fun t' hc hr => (h s hs t' hc hr (hargs t' hc hr)).weaken (fun _ h => h)
     (fun _ _ h => ⟨h.1, h.2.2.1.2.1⟩)
 
+/-- **A routed entry is the routing's first entry after the call sequence** (`EntryFrom`). -/
+theorem CallRouted.entryFrom {X : Executable} {Stop Seq Entry : MachineState → Prop} {n : Nat}
+    {seqEnd x en : MachineState} (h : CallRouted X Stop Seq n seqEnd Entry x en) :
+    EntryFrom X Stop Entry seqEnd en :=
+  let ⟨_, trV, _, _, _, hV, hs, he⟩ := h
+  ⟨trV, hV, hs, he⟩
+
+/-- **A one-step call sequence's first entry after it is a routed entry**: from a `Seq` state
+`x`, not a stop, whose step is exactly to `seqEnd` (a direct call's `bl`: `callSeq_chain`). -/
+theorem CallRouted.of_step {X : Executable} {Stop Seq Entry : MachineState → Prop}
+    {seqEnd x en : MachineState} (hx : ¬Stop x) (hseq : Seq x)
+    (hstep : machine.step X x (· = seqEnd)) (h : EntryFrom X Stop Entry seqEnd en) :
+    CallRouted X Stop Seq 1 seqEnd Entry x en := by
+  obtain ⟨tr, hr, hsrc, he⟩ := h
+  obtain ⟨ls, st, hres, hst⟩ := ResolvesTo.exists_of_all ((EffectMachine.step_eq _ _ _).mp hstep)
+  rw [hst] at hres
+  exact ⟨[(x, ls)], tr, rfl, VerifiedAsm.Reach.refl.step hx hres, by simp [hseq], hr, hsrc, he⟩
+
+/-- `EntryFrom` depends only on the entry predicate's extension. -/
+theorem EntryFrom.congr {X : Executable} {Stop E E' : MachineState → Prop} {x en : MachineState}
+    (hE : ∀ st, E st ↔ E' st) (h : EntryFrom X Stop E x en) : EntryFrom X Stop E' x en :=
+  let ⟨tr, hr, hs, he⟩ := h
+  ⟨tr, hr, fun p hp h' => hs p hp ((hE _).2 h'), (hE _).1 he⟩
+
 /-- **A veneer, then the callee, to the first return**: from the state `d₀` a call leaves (its
-`x30` the continuation `ret`), the veneer from `T` to `a`, avoiding the callee's boundary `Halt`
-and the states outside `Keep` or at `B` in `Own`, then from its arrival (a callee entry,
-`hcalled`) the callee's guarantee (`hG`) narrowed to the return (`Guarantee.narrowStop`): every
-raw run keeps `Cells`, stays out of `Own'` and is aligned, and stops first at the return with the
-saved registers of `d₀` (the veneer changes only `x16` and `x17`). -/
+`x30` the continuation `ret`, otherwise `s`'s but for `x16` and `x17`), the veneer from `T` to
+`a`, avoiding the callee's boundary `Halt` and the states outside `Keep` or at `B` in `Own`, then
+from its first arrival at a callee entry (`EntryFrom`, the arrivals the veneer actually
+produces; every arrival at `a` is one, `hcalled`) the callee's guarantee (`hG`) narrowed to the
+return (`Guarantee.narrowStop`): every raw run keeps `Cells`, stays out of `Own'` and is aligned,
+and stops first at the return with the saved registers of `d₀`. -/
 theorem guarantee_of_veneer {X : Executable} {T a ret : Int64} {B : BitVec 64}
     {s d₀ : MachineData} {Stop Keep Own Own' : MachineState → Prop} {Cells : MachineData → Prop}
-    {Pv Rch : MachineData → Prop}
+    {Pv : MachineData → Prop}
     (hV : AlignedVeneerAvoiding X T a (fun st => (Returned ret B st ∨ Stop st) ∨ ¬Keep st ∨
       (st.data.regs.SP.toBitVec = B ∧ Own st)) Pv)
-    (hP : Pv d₀) (ha : SpAligned d₀)
-    (hcalled : ∀ st : MachineState, st.pc = a → Keeps [.X16, .X17] d₀ st.data →
-      Called a ret s st ∧ Rch st.data)
-    (hG : ∀ t', Called a ret s ⟨t', a⟩ → Rch t' →
+    (hP : Pv d₀) (ha : SpAligned d₀) (hd₀ : Keeps [.X16, .X17, .X30] s d₀)
+    (hcalled : ∀ st : MachineState, st.pc = a → Keeps [.X16, .X17] d₀ st.data → Called a ret s st)
+    (hG : ∀ t', EntryFrom X Stop (Called a ret s) ⟨d₀, T⟩ ⟨t', a⟩ →
       Guarantee machine X (fun st => Returned ret B st ∨ Stop st)
         (fun u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
         (fun u => Returned ret B u ∧ AAPCS64.SavedRegs t' u.data) ⟨t', a⟩)
@@ -663,44 +694,50 @@ theorem guarantee_of_veneer {X : Executable} {T a ret : Int64} {B : BitVec 64}
     Guarantee machine X (Returned ret B)
       (fun u => Cells u.data ∧ StaysOut Own' ret B u ∧ SpAligned u.data)
       (fun u => Returned ret B u ∧ SpAligned u.data ∧ AAPCS64.SavedRegs d₀ u.data) ⟨d₀, T⟩ := by
-  have hG' : ∀ m : MachineState, m.pc = a → Keeps [.X16, .X17] d₀ m.data →
-      Guarantee machine X (fun st => Returned ret B st ∨ Stop st)
-        (fun u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
-        (fun u => Returned ret B u ∧ AAPCS64.SavedRegs m.data u.data) m := by
-    rintro ⟨md, pc⟩ hpc hk
-    obtain ⟨hc, hr⟩ := hcalled _ hpc hk
-    simp only at hpc
-    subst hpc
-    exact hG md hc hr
-  have hA := Always.withAligned (AlignedVeneerAvoiding.always
-    (I := fun st => Keep st ∧ StaysOut Own ret B st)
+  let Halt : MachineState → Prop := fun st => Returned ret B st ∨ Stop st
+  let Fin : MachineState → Prop := fun st => Called a ret s st ∧ SpAligned st.data
+  -- The veneer's derivation, cut at its first arrival at a callee entry; the arrival's invariant
+  -- is the callee's, from the arrival the trace recovers.
+  have hA0 := AlignedVeneerAvoiding.always
+    (I := fun st => (Keep st ∧ StaysOut Own ret B st) ∨ Fin st) (Halt := Halt)
     (hV.mono fun st h => h.elim (fun h => .inl h) fun h => .inr (by
       by_cases hk : Keep st
-      · refine .inr (Classical.byContradiction fun hn => h ⟨hk, fun hsp hown => ?_⟩)
+      · refine .inr (Classical.byContradiction fun hn => h (.inl ⟨hk, fun hsp hown => ?_⟩))
         exact absurd ⟨hsp, hown⟩ hn
       · exact .inl hk)) hP ha
-    fun st hpc hk _ => by
-      have h0 := (hG' st hpc hk).safe.inv [] st .refl
-      exact ⟨h0.1, h0.2.1⟩) fun _ _ h => h.2.2
-  have hmain := Guarantee.always_then (M := machine) (e := X) (stop := Returned ret B)
-    (fun _ _ h => ⟨fun hr => h.1 (.inl hr), h.2.2.2⟩) hA
+    fun st hpc hk hsa => .inr ⟨hcalled st hpc hk, hsa⟩
+  have hA := Always.cutFin (Always.withAligned (Always.mono (fun _ h => h) (fun _ _ _ h => h)
+    (post' := Fin) (fun st _ hF => ⟨hcalled st hF.1 hF.2.1, hF.2.2⟩) hA0) fun _ _ h => h.2)
+  have hmain := Guarantee.always_then_reach (M := machine) (e := X) (stop := Returned ret B)
+    (G := fun st => ¬Halt st ∧ ¬Fin st)
+    (fun _ _ h => ⟨fun hr => h.2.1 (.inl hr), h.2.2.2.2⟩) (fun _ _ h => ⟨h.2.1, h.1⟩) hA
     (J := fun _ u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
     (Q := fun m u => Returned ret B u ∧ AAPCS64.SavedRegs m.data u.data)
-    fun m _ hF => ((hG' m hF.1 hF.2.1).narrowStop fun _ _ h => h.1).weaken
-      (fun _ h => h.1) fun _ _ h => h
+    fun tr m hr hsrc _ hFm => by
+      obtain ⟨md, pc⟩ := m
+      have hpc : pc = a := hFm.1.1
+      subst pc
+      have he : EntryFrom X Stop (Called a ret s) ⟨d₀, T⟩ ⟨md, a⟩ :=
+        ⟨tr, hr.restop fun p hp hs => (hsrc p hp).2.1 (.inr hs),
+          fun p hp hc => (hsrc p hp).2.2 ⟨hc, (hsrc p hp).1.1⟩, hFm.1⟩
+      exact ((hG md he).narrowStop fun _ _ h => h.1).weaken (fun _ h => h.1) fun _ _ h => h
   refine hmain.weaken (fun u h => ?_) fun u hu h => ?_
-  · rcases h with ⟨hsa, hk, hso⟩ | ⟨_, -, -, hk, hso, hsa⟩
+  · rcases h with ⟨⟨hsa, hI⟩, hnF⟩ | ⟨_, -, -, hk, hso, hsa⟩
+    · rcases hI with ⟨hk, hso⟩ | hF
+      · exact ⟨hKeep u hk, fun hsp ho => hso hsp (hOwn u ho), hsa⟩
+      · exact absurd hF hnF
     · exact ⟨hKeep u hk, fun hsp ho => hso hsp (hOwn u ho), hsa⟩
-    · exact ⟨hKeep u hk, fun hsp ho => hso hsp (hOwn u ho), hsa⟩
-  · obtain ⟨m, -, ⟨-, hkm, -⟩, hr, hsr⟩ := h
+  · obtain ⟨m, -, ⟨hcm, -⟩, hr, hsr⟩ := h
     have hsa : SpAligned u.data := by
-      rcases hu with ⟨hsa, -⟩ | ⟨_, -, -, -, -, hsa⟩ <;> exact hsa
-    exact ⟨hr, hsa, savedRegs_trans (savedRegs_of_keeps (hkm.mono (by simp))) hsr⟩
+      rcases hu with ⟨⟨hsa, -⟩, -⟩ | ⟨_, -, -, -, -, hsa⟩ <;> exact hsa
+    exact ⟨hr, hsa, savedRegs_trans (savedRegs_trans (savedRegs_symm (savedRegs_of_keeps hd₀))
+      (savedRegs_of_keeps hcm.2.2.2)) hsr⟩
 
 /-- **`EntersValidCalleeP` at a direct call's `bl`**, at index `k` of `W`, by `off`, from a
 call-site state `s` at the caller's `sp` `B`: the `bl` goes to the veneer at `P + off`, a valid
 entry (`hVE`), with `x30` the continuation `ret`, the next address; from there
-`guarantee_of_veneer`. The veneer's start is not `ret`: a veneer that started there would be at
+`guarantee_of_veneer`, with the callee's guarantee (`hG`) asked only at the veneer's first
+arrival at a callee entry (`EntryFrom`; a routed premise meets it: `CallRouted.of_step`). The veneer's start is not `ret`: a veneer that started there would be at
 the return before reaching `a`, which it avoids. `hOwn` relates the body's own states for the
 call to the rule's (for a function, both are `OwnState` from `s`). -/
 theorem EntersValidCalleeP.of_bl (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
@@ -716,7 +753,10 @@ theorem EntersValidCalleeP.of_bl (R : SymbolResolver) {W : Code} [WellFormedLayo
       (fun st => (Returned (W.toExecutable.addrOf (k + 1)) B st ∨ Stop st) ∨ ¬Keep st ∨
         (st.data.regs.SP.toBitVec = B ∧ Own st)) Pv)
     (hP : Pv { s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toUInt64 })
-    (hG : ∀ t', Called a (W.toExecutable.addrOf (k + 1)) s ⟨t', a⟩ →
+    (hG : ∀ t', EntryFrom (Executable.withResolver W.toExecutable R) Stop
+        (Called a (W.toExecutable.addrOf (k + 1)) s)
+        ⟨{ s with regs := s.regs.setXReg .X30 (W.toExecutable.addrOf (k + 1)).toUInt64 },
+          W.toExecutable.addrOf k + off⟩ ⟨t', a⟩ →
       Guarantee machine (Executable.withResolver W.toExecutable R)
         (fun st => Returned (W.toExecutable.addrOf (k + 1)) B st ∨ Stop st)
         (fun u => Keep u ∧ StaysOut Own (W.toExecutable.addrOf (k + 1)) B u ∧ SpAligned u.data)
@@ -748,9 +788,9 @@ theorem EntersValidCalleeP.of_bl (R : SymbolResolver) {W : Code} [WellFormedLayo
       show (s.regs.setXReg .X30 _).SP.toBitVec = B
       rw [SP_setXReg]
       exact hsp
-  · refine guarantee_of_veneer (Rch := fun _ => True) hV hP ha' (fun st hpc hk' => ⟨⟨hpc, halign,
-      ?_, (Keeps.setXReg [.X16, .X17, .X30] s (r := .X30) (by simp) _).trans
-        (hk'.mono (by simp))⟩, trivial⟩) (fun t' hc _ => hG t' hc) hKeep hOwn
+  · refine guarantee_of_veneer hV hP ha' (Keeps.setXReg [.X16, .X17, .X30] s (r := .X30) (by simp) _)
+      (fun st hpc hk' => ⟨hpc, halign, ?_, (Keeps.setXReg [.X16, .X17, .X30] s (r := .X30)
+        (by simp) _).trans (hk'.mono (by simp))⟩) hG hKeep hOwn
     rw [hk'.xreg (r := .X30) (by simp)]
     simp only [getXReg_setXReg_self]
     rfl
@@ -758,8 +798,8 @@ theorem EntersValidCalleeP.of_bl (R : SymbolResolver) {W : Code} [WellFormedLayo
 /-- **`EntersValidCalleeP` at a GOT call's `blr x16`**, at index `k` of `W`, from the call
 sequence's state there (`x16 = a`, the slot's contents, nothing else changed from the call-site
 state `s`): the `blr` goes to `a`, a valid entry (`hVE`), with `x30` the continuation `ret`,
-the next address; from there the callee's guarantee (`hG`, for the entries a GOT call reaches:
-`x16 = a`, `x17` and the flags as at `s`) narrowed to the return (`Guarantee.narrowStop`). The
+the next address; from there the callee's guarantee (`hG`, at the one entry the `blr` reaches:
+`x16 = a`, `x30 = ret`, the rest as at `s`) narrowed to the return (`Guarantee.narrowStop`). The
 body's own states for the call are taken from the `blr`'s state, not `s`: `hOwn` relates them to
 the rule's, and `OwnState.of_keeps` discharges it for `OwnState`, which does not read `x16`. -/
 theorem EntersValidCalleeP.of_blr (R : SymbolResolver) {W : Code} [WellFormedLayout W] {k : Nat}
@@ -767,15 +807,15 @@ theorem EntersValidCalleeP.of_blr (R : SymbolResolver) {W : Code} [WellFormedLay
     {B : BitVec 64} {a : Int64} (ha : SpAligned s)
     {ValidEntry : Int64 → Prop} {Cells : MachineData → Prop}
     {OwnF : Int64 → MachineState → Prop} {Stop Keep Own : MachineState → Prop}
-    (hVE : ValidEntry a) (halign : a.toBitVec.toNat % 4 = 0)
-    (hne : a ≠ W.toExecutable.addrOf (k + 1))
-    (hG : ∀ t', Called a (W.toExecutable.addrOf (k + 1)) s ⟨t', a⟩ →
-      t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status →
-      Guarantee machine (Executable.withResolver W.toExecutable R)
+    (hVE : ValidEntry a) (hne : a ≠ W.toExecutable.addrOf (k + 1))
+    (hG : Guarantee machine (Executable.withResolver W.toExecutable R)
         (fun st => Returned (W.toExecutable.addrOf (k + 1)) B st ∨ Stop st)
         (fun u => Keep u ∧ StaysOut Own (W.toExecutable.addrOf (k + 1)) B u ∧ SpAligned u.data)
-        (fun u => Returned (W.toExecutable.addrOf (k + 1)) B u ∧ AAPCS64.SavedRegs t' u.data)
-        ⟨t', a⟩)
+        (fun u => Returned (W.toExecutable.addrOf (k + 1)) B u ∧ AAPCS64.SavedRegs
+          { s with regs := ((s.regs.setXReg .X16 a.toBitVec).setXReg .X30
+            (W.toExecutable.addrOf (k + 1)).toBitVec) } u.data)
+        ⟨{ s with regs := ((s.regs.setXReg .X16 a.toBitVec).setXReg .X30
+          (W.toExecutable.addrOf (k + 1)).toBitVec) }, a⟩)
     (hKeep : ∀ u, Keep u → Cells u.data)
     (hOwn : ∀ u, OwnF (W.toExecutable.addrOf (k + 1)) u → Own u) :
     EntersValidCalleeP (Executable.withResolver W.toExecutable R) B ValidEntry Cells OwnF
@@ -788,15 +828,9 @@ theorem EntersValidCalleeP.of_blr (R : SymbolResolver) {W : Code} [WellFormedLay
     MachineData.setRegOrZr, RegOrZr.X30, setRegOrZr_low_reg, getRegOrZr_low_reg,
     getXReg_setXReg_self, Step.range, RegWidth.bits, BitVec.setWidth_eq, ofInt_signed,
     ofInt_int64_toInt]
-  let ret := W.toExecutable.addrOf (k + 1)
-  have hcall : Called a ret s
-      ⟨{ s with regs := (s.regs.setXReg .X16 a.toBitVec).setXReg .X30 ret.toBitVec }, a⟩ :=
-    ⟨rfl, halign, by simp only [getXReg_setXReg_self]; rfl,
-      (Keeps.setXReg [.X16, .X17, .X30] s (r := .X16) (by simp) _).trans
-        (Keeps.setXReg [.X16, .X17, .X30] _ (r := .X30) (by simp) _)⟩
   simp only [Int64.ofBitVec_toBitVec]
   refine ⟨hVE, fun h => hne (h.trans rfl), ?_⟩
-  refine ((hG _ hcall ⟨rfl, rfl, rfl⟩).narrowStop fun _ _ h => h.1).weaken
+  refine (hG.narrowStop fun _ _ h => h.1).weaken
     (fun u h => ⟨hKeep u h.1.1, fun hsp ho => h.1.2.1 hsp (hOwn u ho), h.1.2.2⟩)
     fun _ h hp => ⟨hp.1, h.1.2.2, hp.2⟩
 

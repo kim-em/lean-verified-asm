@@ -29,6 +29,9 @@ and a premise no function can meet does not build:
     sequence's;
   * `direct_x16_to_x0`: the continuation premise is indexed by the entry the routing reached, so
     the continuation of a callee returning its entry's `x16` in `x0` sees the call site's `x16`;
+  * `bl_to_continuation`: a direct `bl` to its own continuation (`off = 4`) lands on the return,
+    so `CallRuleP`'s `a ≠ ret` rejects it, and a taken call's callee part is never empty;
+  * `routed_of_bl_arrival`: the routed callee premise meets `EntersValidCalleeP.of_bl`'s;
   * `ex_rule_x16`: the callee premise is asked only at routed entries, so an enclosing stop at the
     callee's address for an `x16` the routing cannot produce does not block the rule;
   * `bodyInv_at_bodyStart`: for every function meeting `FnSegments`, whatever its body (one that
@@ -223,7 +226,7 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     R R ra t Stop own (fun _ => True) (· = s) (fun _ _ => True)
     (fun _ _ m u => u = m) (fun _ _ m u => u = m)
     rfl (Nat.zero_le _) ?_ (fun _ _ _ _ => trivial) (fun _ _ _ => trivial) h4 hnull hval ?_
-    ?_ ?_ ?_ ?_ ?_ s rfl
+    ?_ ?_ ?_ ?_ ?_ ?_ s rfl
   rotate_left
   · -- The call site's state is in the frame, with no arguments.
     rintro _ rfl
@@ -237,6 +240,10 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     rw [hS]
     exact hinv
   · exact fun _ => hal5
+  · intro _
+    show addr 5 ≠ addr 2 + 4
+    rw [← h3]
+    exact addr_ne h4 (by omega) (by omega) (by omega)
   · -- The routing (the `bl`'s state) is not at the body's stop.
     rintro s' hs' u hu
     have hu' : u = ⟨s, addr (off := off) 2⟩ := by rw [← show s' = s from hs']; exact hu
@@ -495,7 +502,7 @@ theorem ex_callSplit (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     fun p hc => ⟨fun h => absurd h hnsk, fun _ => ⟨hc, fun h => by
       simp [CodeModel.callAccess] at h⟩⟩
   rcases hct with ⟨-, -, -, -, hnh⟩ | ⟨-, -, -, -, -, -, -, -, -, -, hnh, -⟩ |
-      ⟨trS, trV, m, tr₂, rfl, ⟨hlen, -, -, -, hV, hm⟩, -, -, h⟩
+      ⟨trS, trV, m, tr₂, rfl, ⟨hlen, -, -, -, hV, hm⟩, -, -, -, h⟩
   · exact absurd (.inr hu) hnh
   · exact absurd (.inr hu) hnh
   · rcases h with ⟨hsk, -⟩ | ⟨-, -, -, -, hnh⟩ | ⟨-, tr₂', m', tr₃, rfl, h₂, -, -, hh, hb, h₃, -⟩
@@ -596,6 +603,43 @@ theorem ex_rule_x16 (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkM
     · exact h rfl
   · rintro st - ⟨_, m, -, ⟨-, -, hb⟩, rfl⟩
     exact (hb hnsk).1
+
+/-- **A direct `bl` to its own continuation is not a taken call.** With `off = 4` the `bl`'s target
+is the continuation `ret = P + 4`, and the state after it, `sp` unchanged, is already the return
+(`Returned ret B`): a callee contract could hold there with no instruction run. `CallRuleP` asks
+`a ≠ ret` of a taken call, which this call cannot meet, and `CallTrace` records that a taken
+call's entry is not a `Halt` state, so its callee runs at least one step before its first
+`Halt` (`callee_part_nonempty`). -/
+theorem bl_to_continuation {cm : CodeModel} {P a : Int64} {B : BitVec 64} {s : MachineData}
+    (ha : a = P + 4) (hsp : s.regs.SP.toBitVec = B) :
+    Returned (P + callBytes cm false) B
+        ⟨{ s with regs := s.regs.setXReg .X30 (P + callBytes cm false).toBitVec }, P + 4⟩ ∧
+      ¬(¬(false = true ∧ a = 0) → a ≠ P + callBytes cm false) := by
+  have h4 : callBytes cm false = 4 := by simp [callBytes, CodeModel.callAccess]
+  refine ⟨⟨by rw [h4], by rw [SP_setXReg]; exact hsp⟩, fun h => ?_⟩
+  exact h (fun h => absurd h.1 (by decide)) (by rw [ha, h4])
+
+/-- A callee part from an entry that is not a `Halt` state, to a `Halt` state, is not empty. -/
+theorem callee_part_nonempty {X : Executable} {Halt : MachineState → Prop} {en m : MachineState}
+    {tr : List (MachineState × List Bool)} (hen : ¬Halt en) (h : Reach machine X Halt en tr m)
+    (hm : Halt m) : tr ≠ [] := by
+  rintro rfl
+  exact hen (by rw [← h.nil_eq]; exact hm)
+
+/-- **The call rule's routed premise suffices for `EntersValidCalleeP.of_bl`**: for a direct call,
+an arrival the veneer produces after the `bl` (`EntryFrom`, from the state the `bl` leaves) is an
+entry the routing reaches (`CallRouted`), so a callee guarantee asked only at routed entries
+meets `of_bl`'s premise. -/
+theorem routed_of_bl_arrival {X : Executable} {cm : CodeModel} {Stop : MachineState → Prop}
+    {P a slot ret : Int64} {skipped : Prop} {Rch : MachineData → MachineData → Prop}
+    {s : MachineData} {seqEnd en : MachineState} (hsk : ¬skipped) (hR : ∀ d, Rch s d)
+    (hx : ¬Stop ⟨s, P⟩) (hstep : machine.step X ⟨s, P⟩ (· = seqEnd))
+    (h : EntryFrom X Stop (Called a ret s) seqEnd en) :
+    CallRouted X Stop (CallSeqState cm false P a slot s) (callSeqLen false a) seqEnd
+      (CallEntry skipped a ret Rch s) ⟨s, P⟩ en := by
+  refine CallRouted.of_step hx (by simp [CallSeqState, CodeModel.callAccess]) hstep
+    (h.congr fun st => ⟨fun hc => ⟨fun h => absurd h hsk, fun _ => ⟨hc, hR _⟩⟩,
+      fun he => (he.2 hsk).1⟩)
 
 /-- **A body state at the body's first address keeps the body's invariant**, for every function
 meeting its trace-level contract (`FnSegments`), whatever its body: a body whose loop returns to

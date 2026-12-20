@@ -92,7 +92,12 @@ raw prefix up to the first return or enclosing stop (`Returned ret B ∨ Stop`) 
 and keeps `Keep`, stays out of the caller's own states `Own` at `B` (`StaysOut`) and has `sp`
 aligned **at every state**; its first stop is a return, aligned, with `AAPCS64.RetArgs` and the
 result facts `Mres t'`; and every run from `t'` whose segment passes finitely many `false`
-labels reaches it. `Keep` is a predicate of the whole state. -/
+labels reaches it. `Keep` is a predicate of the whole state.
+
+It is total over `Called` entries on purpose: it is the callee's own contract, which does not
+know the caller's routing (a function's contract holds at every entry). The call rules ask the
+callee only at the entries the routing actually reaches (`CallRuleP`'s `CallRouted`,
+`EntersValidCalleeP.of_bl`'s `EntryFrom`), and `CalleeContractP.routed` narrows it to them. -/
 def CalleeContractP (X : Executable) (a ret : Int64) (B : BitVec 64) (e : Nat) (args : List UInt8)
     (Rc Rc' : Mem 64 → Prop) (Stop Keep Own : MachineState → Prop)
     (Reach : MachineData → MachineData → Prop) (Pre : MachineData → Prop)
@@ -186,6 +191,11 @@ def CallRoute (X : Executable) (Stop Seq : MachineState → Prop) (n : Nat) (seq
   trS.length = n ∧ VerifiedAsm.Reach machine X Stop x trS seqEnd ∧ (∀ p ∈ trS, Seq p.1) ∧
     VerifiedAsm.Reach machine X Stop seqEnd trV en ∧ (∀ p ∈ trV, ¬Entry p.1) ∧ Entry en
 
+/-- **The first `Entry` state from `x`**, on some prefix up to `Stop`: the arrival a run from `x`
+actually produces, every state before it not an `Entry` state. -/
+def EntryFrom (X : Executable) (Stop Entry : MachineState → Prop) (x en : MachineState) : Prop :=
+  ∃ tr, VerifiedAsm.Reach machine X Stop x tr en ∧ (∀ p ∈ tr, ¬Entry p.1) ∧ Entry en
+
 /-- **An entry the routing actually reaches** (`CallRoute`, on some traces). -/
 def CallRouted (X : Executable) (Stop Seq : MachineState → Prop) (n : Nat) (seqEnd : MachineState)
     (Entry : MachineState → Prop) (x en : MachineState) : Prop :=
@@ -211,7 +221,8 @@ by the actual boundary states. Every raw prefix is
 * the call sequence's `n` steps to `seqEnd`, then a **routing** prefix strictly before its end:
   every state in `Seg`, none a `Halt` state, and none after the sequence an `Entry` state; or
 * the routing (`CallRoute`) to the entry `en` it reaches, every state in `Seg` and none a `Halt`
-  state, then
+  state, nor `en` for a taken call (so a taken call's callee runs at least one step before its
+  first `Halt`), then
   * a skipped call's continuation from `en` (`Back en en`), every state in `Cont en en`; or
   * an **unfinished call**: a prefix of the callee's run from `en`, every state in `Callee` and
     none a `Halt` state; or
@@ -229,7 +240,7 @@ def CallTrace (X : Executable) (Stop : MachineState → Prop) (skipped : Prop)
       VerifiedAsm.Reach machine X Stop seqEnd trV u ∧ (∀ p ∈ tr, Seg p.1 ∧ ¬Halt p.1) ∧
       (∀ p ∈ trV, ¬Entry p.1) ∧ Seg u ∧ ¬Halt u ∧ ¬Entry u) ∨
     ∃ trS trV en tr₂, tr = trS ++ trV ++ tr₂ ∧ CallRoute X Stop Seq n seqEnd Entry x trS trV en ∧
-      (∀ p ∈ trS ++ trV, Seg p.1 ∧ ¬Halt p.1) ∧ Seg en ∧
+      (∀ p ∈ trS ++ trV, Seg p.1 ∧ ¬Halt p.1) ∧ Seg en ∧ (¬skipped → ¬Halt en) ∧
       ((skipped ∧ Back en en ∧ VerifiedAsm.Reach machine X Stop en tr₂ u ∧
           (∀ p ∈ tr₂, Cont en en p.1) ∧ Cont en en u) ∨
        (¬skipped ∧ VerifiedAsm.Reach machine X Halt en tr₂ u ∧
@@ -247,6 +258,9 @@ The premises are `CallRule`'s, with:
   callee keeps with the caller's unwind cells (its `Keep`) and the veneer avoids breaking;
 * **the boundary on the states routing reaches**: `Stop` holds at none of the call sequence's
   own states (`CallSeqState`), and the veneer and the callee avoid the whole `Halt`;
+* **a callee that is not the continuation** (`a ≠ ret`), so a taken call's entry is not its
+  return and its callee runs at least one step (a direct `bl` to its own continuation is not a
+  call);
 * **a total veneer** on the direct path (`AlignedVeneerAvoiding`, `CallRule`'s): a linker stub
   that reaches the callee on every run. Only the callee and the continuation are raw-run
   guarantees that may rely on the invocation's `FinFail`; a veneer that retries is not covered;
@@ -303,6 +317,7 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
     (skipped → ∀ s, Pre s → K (skipState s ret)) →
     A64Layout U → null sym = nullable → M.addrValue null sym = some a →
     (¬skipped → a.toBitVec.toNat % 4 = 0) →
+    (¬skipped → a ≠ ret) →
     (∀ s, Pre s → ∀ u, CallSeqState cm nullable P a slot s u → ¬Stop u) →
     (acc = .branch → M.Call26At null T P sym off ∧
       AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬Keep st ∨

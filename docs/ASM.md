@@ -850,7 +850,7 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
     `Always` derivation from its start ends (at its first final state, after `Always.cutFin`),
     `Reach.splitFirst` at a first stop, `Reach.chain` and `Guarantee.chain_then` a chain of
     determined steps by count, `Guarantee.always_then_reach` continues from the final state an
-    `Always` derivation actually reaches, `Guarantee.narrowStop`, `stopOr` and `strengthen`
+    `Always` derivation actually reaches, `Reach.restop` changes a prefix's stop, `Guarantee.narrowStop`, `stopOr` and `strengthen`
     change a guarantee's stop or invariant, `Run.failsOn` counts a run's failures in a set of
     steps before its first stop, and `Live.of_cover` and `Guarantee.total` give liveness from
     segments' bounds or with no failure at all. The AArch64 trace-level frame contracts are built

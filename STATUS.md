@@ -2956,11 +2956,12 @@ this library at `076f3f98` (the milestone-13 split):
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
     veneer phase stays total) (`AArch64Asm.Frame.Trace`): `CalleeContractP`, `EntersValidCalleeP`, `BodyInvP`, `CallRuleP`
     (with `CallSegInv`, `CalleeSegInv`, `CalleeAt`, `CallEntry`, `callSeqLen`, `callChain`, `CallRoute`,
-    `CallRouted`, `CallBack`, `CallTrace`), `ReturnsOnce`,
+    `CallRouted`, `EntryFrom`, `CallBack`, `CallTrace`), `ReturnsOnce`,
     `ProState`, `EpiState`, `FnSegInv`, `FnSegments` and `FunctionContractP`. They are proved by
     `callRuleP_correct` and `functionP_correct` (`AArch64Asm.Frame.Proof.CallP`,
     `Proof.FunctionP`, `Proof.Falls`), with `ReturnsOnce.of_frame`,
-    `EntersValidCalleeP.of_bl`/`of_blr`, `callSeq_chain`, `CalleeContractP.routed`, `Reach.falls_count`, and the adapters `CalleeContract.toP`,
+    `EntersValidCalleeP.of_bl`/`of_blr`, `callSeq_chain`, `CalleeContractP.routed`, `CallRouted.of_step`,
+    `Reach.falls_count`, and the adapters `CalleeContract.toP`,
     `EntersValidCallee.toP` and `BodyInv.toP`.
   - New in the core: `VerifiedAsm.Segments` (splitting raw prefixes at first stops and chains
     of determined steps by count, continuing from the final state reached, changing a

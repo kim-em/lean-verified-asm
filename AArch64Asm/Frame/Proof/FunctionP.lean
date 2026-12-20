@@ -322,7 +322,8 @@ theorem ReturnsOnce.of_frame (c : CheckedFrameConfig) (parts : List FnPart)
 /-- **A callee's contract from a guarantee to its return**: a raw-run guarantee from each entry
 to the first `Returned ret B` state, under which no state before it is an enclosing `Stop` state
 (`hStop`), is the callee's `CalleeContractP` for that `Stop` (`Guarantee.stopOr`). A function's
-`FunctionContractP` is such a guarantee, with `ra := ret`, `E := B`. -/
+`FunctionContractP` is such a guarantee, with `ra := ret`, `E := B`. Like `CalleeContractP`, it is
+total over `Called` entries: a function's guarantee holds from every entry in `AAPCS64.Call`. -/
 theorem CalleeContractP.of_guarantee {X : Executable} {a ret : Int64} {B : BitVec 64} {e : Nat}
     {args : List UInt8} {Rc Rc' : Mem 64 → Prop} {Stop Keep Own : MachineState → Prop}
     {Reach : MachineData → MachineData → Prop} {Pre : MachineData → Prop}
