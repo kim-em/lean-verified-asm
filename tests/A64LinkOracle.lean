@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import A64LinkSample
+import A64TlsLinkSample
 
 /-!
 # The AArch64 link oracle (`lake exe a64-link-oracle DIR`)
@@ -23,9 +24,15 @@ links and runs them:
   `copyCases` (`cc-NAME.s`, `copy-cases.txt`), whose verdicts are the listed ones;
 * `pltSample` (`plt.s`, printed with typed imports), accepted under `nonPic` with
   `assumeCanonicalPlt` only, and `pltCases` (`pc-NAME.s`, `plt-cases.txt`);
-* `veneerSample` (`veneer.s`) and `farCases` (`far-NAME.s`, `far-cases.txt`), accepted.
+* `veneerSample` (`veneer.s`) and `farCases` (`far-NAME.s`, `far-cases.txt`), accepted;
+* the TLS samples of `A64TlsLinkSample` (step 20.12): `cases` (`tls-NAME.s`, with
+  `tls-NAME-b.s`, the other input, and `tls-NAME.c`, the C main of a `run` case;
+  `tls-cases.txt`: name, link, object, outcome, `TPREL`, the accessed `name+K` and the
+  diagnostic), accepted under `nonPic` with the listed local-exec note at the access, and
+  `negatives` (`tlsneg-NAME.s`, `tls-negatives.txt`), refused at exactly their TLS items with the
+  listed error; with the argument `addends`, also `addendCases`.
 
-Exits 1 when a verdict is not the expected one (the files are still written), 2 on bad usage.
+Usage: `a64-link-oracle DIR [addends]`. Exits 1 when a verdict is not the expected one (the files are still written), 2 on bad usage.
 -/
 
 open VerifiedAsm AArch64Asm A64LinkSample
@@ -56,6 +63,14 @@ def refusedAt (es : List String) (err : String) (pos : List String) : Bool :=
   !pos.isEmpty && es.length == pos.length &&
     (es.zip pos).all fun (e, a) => e.startsWith s!"{a}: " && has e err
 
+/-- The indices in `p`'s first section (`.text`) of the items that are the directive `d`. -/
+def itemsOf (p : AArch64Asm.Program) (d : Option Kraken.AArch64.Directive) : List Nat :=
+  let text : List AArch64Asm.Item := (p.sections.head?.map (·.items)).getD []
+  let is : AArch64Asm.Item → Bool := fun it => match it, d with
+    | .kraken x, some e => x == e
+    | _, _ => false
+  (List.range text.length).filter fun j => (text[j]?.map is).getD false
+
 /-- `p` as `as` source: through `check` and `print` when `t` accepts it (so with the imports
 typed under `Target.typedImports`), and otherwise `Program.print` with `typed`. -/
 def source (t : Target) (p : AArch64Asm.Program) (typed : Bool := false) : String :=
@@ -74,7 +89,10 @@ end A64LinkOracle
 open A64LinkOracle
 
 def main (args : List String) : IO UInt32 := do
-  let [dir] := args | IO.eprintln "usage: a64-link-oracle DIR"; return 2
+  let (dir, addends) ← match args with
+    | [d] => pure (d, false)
+    | [d, "addends"] => pure (d, true)
+    | _ => IO.eprintln "usage: a64-link-oracle DIR [addends]"; return 2
   IO.FS.createDirAll dir
   let out (name text : String) : IO Unit := IO.FS.writeFile (System.FilePath.mk dir / name) text
   let mut bad := false
@@ -202,4 +220,86 @@ def main (args : List String) : IO UInt32 := do
     out s!"far-{name}.s" (source (tgt .nonPic) q)
     far := far ++ s!"{name}\t{sec}\t{hex addr}\t{want}\n"
   out "far-cases.txt" far
+  -- The TLS samples (step 20.12): accepted, with the note the case lists at the access.
+  let mut tc := ""
+  for c in A64TlsLinkSample.cases ++ (if addends then A64TlsLinkSample.addendCases else []) do
+    -- The note's one line, exactly: at the access's `:tprel_hi12:` add (the second item of
+    -- `Emit.localExecSeq` for the case's symbol and addend, which must occur once in `.text`),
+    -- naming the case's target, with its exact bound, flagged or not, or its weak status.
+    let note := (notes c.prog).drop 1
+    let (base, k) : String × Nat := match c.sym.splitOn "+" with
+      | [b, k] => (b, k.toNat?.getD 0)
+      | _ => (c.sym, 0)
+    let at_ := itemsOf c.prog (Emit.localExecSeq base .X0 (Int64.ofNat k))[1]?
+    let what : String := match c.note.splitOn ":" with
+      | ["bound", n] => s!"at least {n}"
+      | ["flag", n] => s!"at least {n}, out of range if linked as written"
+      | ["weak"] => "no bound (a weak definition: a strong one elsewhere may replace it)"
+      | _ => s!"(a note kind the oracle does not know: {c.note})"
+    let target := if k == 0 then s!"{repr base}" else s!"{repr base}+{k}"
+    match at_ with
+    | [j] =>
+      let want := s!"note:   sections[0].items[{j}]: {target}: {what}"
+      unless note == [want] do
+        IO.eprintln s!"FAIL tls-{c.name}: the note at the access is not {repr want}: {note}"
+        bad := true
+    | js =>
+      IO.eprintln s!"FAIL tls-{c.name}: the access's :tprel_hi12: add is at .text items {js}, not at one"
+      bad := true
+    unless accepted (tgt .nonPic) c.prog do
+      IO.eprintln s!"FAIL tls-{c.name}: check refuses it: {(errs (tgt .nonPic) c.prog).take 3}"
+      bad := true
+    -- A case that runs reads and writes `name+K`, which must be inside `name`'s object.
+    if c.outcome == "run" then
+      let size := c.prog.symbols.findSome? fun y => if y.name == base then
+        match y.definition with
+        | some (.atLabel (.bytes n) _) => some n
+        | _ => none
+        else none
+      unless size.any (k < ·) do
+        IO.eprintln s!"FAIL tls-{c.name}: its C harness uses {c.sym}, outside {base}'s {size.getD 0} bytes"
+        bad := true
+    -- A case linking another's object: the same program, whose source is written once.
+    let obj := if c.obj.isEmpty then c.name else c.obj
+    if c.obj.isEmpty then out s!"tls-{c.name}.s" (source (tgt .nonPic) c.prog)
+    else match (A64TlsLinkSample.cases ++ A64TlsLinkSample.addendCases).find? (·.name == c.obj) with
+      | some o =>
+        unless o.obj.isEmpty && source (tgt .nonPic) o.prog == source (tgt .nonPic) c.prog do
+          IO.eprintln s!"FAIL tls-{c.name}: links {c.obj}'s object, but its program is not {c.obj}'s"
+          bad := true
+      | none => IO.eprintln s!"FAIL tls-{c.name}: links the object of {c.obj}, which is no case"; bad := true
+    unless c.other.isEmpty do out s!"tls-{c.name}-b.s" c.other
+    if c.outcome == "run" then out s!"tls-{c.name}.c" (A64TlsLinkSample.harness c)
+    tc := tc ++ s!"{c.name}\t{c.link}\t{obj}\t{c.outcome}\t{hex c.tprel}\t{c.sym}\t{c.diag}\n"
+  out "tls-cases.txt" tc
+  -- The TLS negatives: refused exactly once at each of the access's two relocated items (its
+  -- `:tprel_hi12:` and `:tprel_lo12_nc:` adds, each found once in `.text`), with the
+  -- not-defined-here diagnostic. The control, on the matcher: the same errors without the
+  -- `:tprel_lo12_nc:` add's diagnostic, against both positions, must not pass.
+  let mut tn := ""
+  for ng in A64TlsLinkSample.negatives do
+    let t := tgt (modeModel ng.mode)
+    let seq := Emit.localExecSeq ng.sym .X0
+    let es := errs t ng.prog
+    match itemsOf ng.prog seq[1]?, itemsOf ng.prog seq[2]? with
+    | [h], [l] =>
+      let ph := s!"sections[0].items[{h}]"
+      let pl := s!"sections[0].items[{l}]"
+      unless refusedAt es ng.err [ph, pl] do
+        IO.eprintln s!"FAIL tlsneg-{ng.name}: check does not refuse it once at each of its two TLS items with {repr ng.err}: {es.take 3}"
+        bad := true
+      let cut := es.filter fun e => !e.startsWith s!"{pl}: "
+      if cut.length == es.length then
+        IO.eprintln s!"FAIL tlsneg-{ng.name}: no diagnostic at its :tprel_lo12_nc: add ({pl}) to remove"
+        bad := true
+      if refusedAt cut ng.err [ph, pl] then
+        IO.eprintln s!"FAIL tlsneg-{ng.name}: without the diagnostic at its :tprel_lo12_nc: add, the refusal check still passes"
+        bad := true
+    | hs, ls =>
+      IO.eprintln s!"FAIL tlsneg-{ng.name}: its :tprel_hi12: and :tprel_lo12_nc: adds are at .text items {hs} and {ls}, not once each"
+      bad := true
+    out s!"tlsneg-{ng.name}.s" ng.prog.print
+    tn := tn ++ s!"{ng.name}\t{ng.mode}\t{ng.diag}\n"
+  out "tls-negatives.txt" tn
+  out "libtlsneg.c" A64TlsLinkSample.negLib
   return if bad then 1 else 0

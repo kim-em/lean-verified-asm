@@ -52,6 +52,8 @@ for asm in as "${extra[@]}"; do
     if ! "$asm" --fatal-warnings -L -o "$o" "$tmp/$name.s" 2> "$tmp/err"; then
       echo "FAIL: $asm rejects $name.s:"; head -5 "$tmp/err"; fail=1; continue
     fi
+    # The printer's stack note: one empty .note.GNU-stack with no flags.
+    python3 -I tests/aarch64/elf_view.py stacknote "$o" || fail=1
     # Each section's index, name and size (`[ N] NAME TYPE ADDRESS OFFSET SIZE ...`, hex).
     readelf -S -W "$o" | sed -n 's/^ *\[ *\([0-9]*\)\] */\1 /p' | awk '{ print $1, $2, $6 }' > "$tmp/secs"
     bad=0

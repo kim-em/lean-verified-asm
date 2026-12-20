@@ -425,7 +425,8 @@ def symbols(obj):
     for line in run(["readelf", "-sW", obj]).splitlines():
         f = line.split()
         if len(f) >= 8 and f[0].endswith(":") and re.fullmatch(r"[0-9a-f]+", f[1]):
-            syms.append((f[7], int(f[1], 16), int(f[2]), f[3],
+            # readelf prints a size of 100000 or more in hex (`0x100000`).
+            syms.append((f[7], int(f[1], 16), int(f[2], 0), f[3],
                          int(f[6]) if f[6].isdigit() else None))
     return syms
 
@@ -1357,6 +1358,39 @@ def raw_rows(text):
                 st["cfa"] = "?"
         if cur["kind"] == "fde":
             cur["rows"].append((cur["loc"], snap(st)))
+    return fdes
+
+
+def raw_ops(text):
+    """The raw CFA operations of each FDE of `.eh_frame` in `readelf --debug-dump=frames`:
+    {FDE offset: [(loc, op)]}, op the operation as readelf prints it without its `DW_CFA_`
+    prefix (`def_cfa_offset: 16`, `offset: r29 (x29) at cfa-16`), loc its address (the
+    advances themselves are not listed, nor the nops), every operation of the FDE in order,
+    so that one no row shows (a state readelf's rows do not model, or one a later operation
+    overrides) is still listed."""
+    fdes, cur, loc, section = {}, None, 0, None
+    for line in text.splitlines():
+        m = re.match(r"^Contents of the (\S+) section:", line)
+        if m:
+            section, cur = m.group(1), None
+            continue
+        if section != ".eh_frame":
+            continue
+        m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ (CIE|FDE cie=[0-9a-f]+ pc=([0-9a-f]+)\.\.)", line)
+        if m:
+            cur = None
+            if m.group(3) is not None:
+                cur = fdes.setdefault(int(m.group(1), 16), [])
+                loc = int(m.group(3), 16)
+            continue
+        m = re.match(r"^\s+DW_CFA_(\w+)(?::\s*(.*))?$", line)
+        if not m or cur is None:
+            continue
+        op, arg = m.group(1), (m.group(2) or "").strip()
+        if op.startswith("advance_loc"):
+            loc = int(re.search(r"to ([0-9a-f]+)", arg).group(1), 16)
+        elif op != "nop":
+            cur.append((loc, f"{op}: {arg}" if arg else op))
     return fdes
 
 

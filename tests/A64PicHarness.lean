@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Frame.Code
+import AArch64Asm.Tls
 import AArch64Asm.Interface
 import A64LinkSample
 
@@ -10,27 +11,31 @@ import A64LinkSample
 # The AArch64 PIC and interposition harness (`lake exe a64-pic-harness`)
 
 The AArch64 port of `tests/PicHarness.lean` (milestone 19, step 19.9; PLAN.md, *Testing*,
-"PIC"), without thread-local data, which is milestone 20's. Generates, per variant, the GNU
+"PIC"), with thread-local data since milestone 20 (step 20.12). Generates, per variant, the GNU
 `as` source of a shared library `libgen.so` from the program layer under the `pic` code model,
 and the C files that load it. `tests/aarch64/pic-harness.sh` assembles, links and runs them.
 
 **The library.** Every reference is emitted by `CodeModel.dataAddr`, `dataLoad` (aligned and
 not), `funcAddr` and `call` (the nullable GOT call sequence for an undefined weak function),
+or for a thread-local symbol by `Tls.address` (the descriptor sequence, the `pic` default),
 and every function is a `Frame.function`: a leaf one for the accessors that take an address
-or load, a framed one (a frame record) for those that call. The program must pass
+or load, a framed one (a frame record) for those that call, the descriptor's included. The program must pass
 `AArch64Asm.check` under `pic`, which includes the code-model and link checkers.
 
-The library defines *own* symbols (data and functions) of every binding (global, weak),
+The library defines *own* symbols (data, functions and thread-local data in `.tdata`) of every binding (global, weak),
 visibility (default, protected, hidden) and *interposer* (none, the executable, an
 earlier-loaded C library `libint.so`, or both), and for each one accessors that take its
-address, load it or call it. It also refers to symbols defined elsewhere: data and functions
-of the executable and of a second C library `liboth.so` (a `DT_NEEDED` of `libgen.so`),
+address, load it or call it. It also refers to symbols defined elsewhere: data, functions and
+thread-local data of the executable and of a second C library `liboth.so` (a `DT_NEEDED` of `libgen.so`),
 `strlen` and `environ` of libc, and undefined weak symbols of random visibility that are absent
 (null) or defined by the executable or by `liboth.so`. The calls to the undefined weak
 functions go through the GOT and are skipped when the slot holds 0, so an absent one's call
 accessor returns the value it put in `x0` first (`skipped`). A writable table `lx_ptrs` holds
 an absolute 64-bit word (`.8byte`, an `R_AARCH64_ABS64` in `gen.o`) for every data and
-function symbol. What survives the shared-library link differs by symbol: a symbolic
+function symbol (none for a thread-local one, whose address is per thread). A thread-local
+symbol's accessor returns its address in the calling thread: through a descriptor that the
+loader binds to the interposer for a default-visibility one, and to the library's own
+definition (a descriptor with no symbol, its offset as the addend) for a protected or hidden one. What survives the shared-library link differs by symbol: a symbolic
 `R_AARCH64_ABS64` for a preemptible or protected one (which the loader binds locally), an
 `R_AARCH64_RELATIVE` for a defined hidden one, and nothing for an undefined hidden weak one,
 which `ld` resolves to 0.
@@ -47,7 +52,7 @@ wrong-sign or wrong-offset access fails.
 (`LX_DLOPEN`) as a PIE that links `libint.so` and `liboth.so` and `dlopen`s `libgen.so`.
 
 The generator also writes `own.txt`, a line `NAME KIND VISIBILITY BINDING INTERPOSER IBINDING`
-per own symbol (`data` or `func`; `default`, `protected` or `hidden`; `global` or `weak`;
+per own symbol (`data`, `func` or `tls`; `default`, `protected` or `hidden`; `global` or `weak`;
 `none`, `exe`, `lib` or `both`; the interposers' binding, `global` or `weak`, or `-` when there
 is no interposer: the script checks the C fixtures' and the executables' definitions against
 it, and variant 0's against the symbol's own binding), and `weak.txt`, a
@@ -89,7 +94,7 @@ def pickL {α} [Inhabited α] (xs : List α) : GenM α := do
 /-! ## Variants -/
 
 inductive Kind where
-  | data | func
+  | data | func | tls
   deriving BEq, Repr, Inhabited
 
 /-- Who else defines an own symbol of the library. -/
@@ -170,7 +175,7 @@ weak reference. -/
 def exhaustive : Variant :=
   let combos := Id.run do
     let mut out : Array Own := #[]
-    for k in [Kind.data, .func] do
+    for k in [Kind.data, .func, .tls] do
       for b in [Binding.global, .weak] do
         for v in [Visibility.default, .«protected», .hidden] do
           for i in [Interp.none, .exe, .lib, .both] do
@@ -190,7 +195,7 @@ def genVariant : GenM Variant := do
   let mut own : Array Own := #[]
   for j in [0:n] do
     own := own.push
-      { name := s!"lx_s{j}", kind := ← pickL [.data, .func],
+      { name := s!"lx_s{j}", kind := ← pickL [.data, .func, .tls],
         binding := ← pickL [.global, .weak], vis := ← pickL [.default, .«protected», .hidden],
         interp := ← pickL [.none, .exe, .lib, .both], weakInterp := (← rand 2) == 0 }
   let mut weak : Array WeakRef := #[]
@@ -207,18 +212,20 @@ def genVariant : GenM Variant := do
 def externals : List (String × Kind × Nat) :=
   [("lx_exe_data", .data, val 0x66 1), ("lx_exe_fn", .func, val 0x66 2),
    ("lx_oth_data", .data, val 0x77 1), ("lx_oth_fn", .func, val 0x77 2),
-   ("environ", .data, 0)]
+   ("environ", .data, 0), ("lx_exe_tls", .tls, val 0x66 3), ("lx_oth_tls", .tls, val 0x77 3)]
 
 def symType : Kind → SymType
-  | .data => .object | .func => .function
+  | .data => .object | .func => .function | .tls => .tlsObject
 
 /-- The accessors of a symbol of kind `k`: name suffix, and whether it returns a pointer. A
 data symbol's are loaded only when it is present (`present`); a function's call accessor is
-there in every case, since the call to an absent undefined weak function is skipped. -/
+there in every case, since the call to an absent undefined weak function is skipped. A
+thread-local symbol has one, which returns its address in the calling thread. -/
 def accessors (k : Kind) (present : Bool := true) : List (String × Bool) :=
   match k with
   | .data => [("addr", true)] ++ (if present then [("load", false)] else [])
   | .func => [("addr", true), ("call", false)]
+  | .tls => [("tls", true)]
 
 /-- Every symbol the library refers to, with its kind and whether it is present (not for
 absent weak symbols). -/
@@ -227,9 +234,9 @@ def targets (v : Variant) : List (String × Kind × Bool) :=
   externals.map (fun (n, k, _) => (n, k, true)) ++
   v.weak.map fun w => (w.name, w.kind, w.at_ != .absent)
 
-/-- The names in `lx_ptrs`, in order: every target, and `strlen`. -/
+/-- The names in `lx_ptrs`, in order: every target but the thread-local ones, and `strlen`. -/
 def ptrNames (v : Variant) : List String :=
-  (targets v).map (·.1) ++ ["strlen"]
+  ((targets v).filter (·.2.1 != .tls)).map (·.1) ++ ["strlen"]
 
 def accessorNames (v : Variant) : List String :=
   ((targets v).flatMap fun (n, k, d) => (accessors k d).map fun (a, _) => s!"{n}_{a}") ++
@@ -304,6 +311,12 @@ def text (v : Variant) : Except String (List AArch64Asm.Item) := do
         | .func, "addr" => frameFn leafCfg name (into0 r (CodeModel.funcAddr cm (pre n) n r))
         | .func, _ =>
           frameFn callCfg name (mov0 skipped ++ CodeModel.call cm (nul n) n s!".Lskip_{n}")
+        -- The descriptor sequence (`pic`'s default), through the public constructor; it calls
+        -- the resolver, so in a frame with a record.
+        | .tls, _ => do
+          let acc ← Tls.address cm syms n r (if r == .X1 then .X2 else .X1)
+          unless acc.model == .generalDynamic do throw s!"{name}: not the descriptor sequence"
+          frameFn callCfg name (into0 r acc.code)
       out := out ++ f
   out := out ++ (← frameFn callCfg "lx_strlen_call"
     (CodeModel.dataAddr cm (pre strLabel) strLabel .X0 ++
@@ -312,9 +325,10 @@ def text (v : Variant) : Except String (List AArch64Asm.Item) := do
     (into0 .X9 (CodeModel.funcAddr cm (pre "strlen") "strlen" .X9)))
   return out.toList
 
-def defs (v : Variant) : List AArch64Asm.Item :=
+/-- The own symbols of kind `k` (data in `.data`, thread-local in `.tdata`), each 8-aligned. -/
+def defs (v : Variant) (k : Kind := .data) : List AArch64Asm.Item :=
   v.own.zipIdx.flatMap fun (o, j) =>
-    if o.kind == .data then
+    if o.kind == k then
       [Item.align 3 .explicit, Item.label o.name] ++ (Item.int? 8 (libVal j)).toList
     else []
 
@@ -324,7 +338,9 @@ def program (v : Variant) : Except String AArch64Asm.Program :=
         [{ name := .text, items := code },
          { name := .data, items := defs v ++ [Item.align 3 .explicit, Item.label "lx_ptrs"] ++
             (ptrNames v).map (fun n => word 8 (L n)) },
-         { name := .rodata, items := [Item.label strLabel, Item.cstring v.str] }],
+         { name := .rodata, items := [Item.label strLabel, Item.cstring v.str] }] ++
+        -- `.tdata` only when the library defines thread-local data.
+        (if v.own.any (·.kind == .tls) then [{ name := .tdata, items := defs v .tls }] else []),
       symbols := symbols v }
 
 /-! ## The C side -/
@@ -332,12 +348,14 @@ def program (v : Variant) : Except String AArch64Asm.Program :=
 def cDecl (n : String) : Kind → String
   | .data => s!"extern long {n};\n"
   | .func => s!"extern long {n}(void);\n"
+  | .tls => s!"extern __thread long {n};\n"
 
 def cDef (n : String) (k : Kind) (val : Nat) (weak : Bool) : String :=
   let w := if weak then "__attribute__((weak)) " else ""
   match k with
   | .data => s!"{w}long {n} = {cv val};\n"
   | .func => s!"{w}long {n}(void) \{ return {cv val}; }\n"
+  | .tls => s!"{w}__thread long {n} = {cv val};\n"
 
 /-- The C file defining the interposers of `libint.so` (`inLib`), or those of the executable. -/
 def interposers (v : Variant) (inLib : Bool) : String :=
@@ -396,11 +414,12 @@ def ownChecks (v : Variant) (ptrIdx : String → Nat) : String :=
     let n := o.name
     let w := o.libSees j
     let ca := cAddr o
-    let addr := s!"p_{n}_addr()"
+    let addr := s!"p_{n}_{if o.kind == .tls then "tls" else "addr"}()"
     s!"  /* {n}: {repr o.kind} {repr o.binding} {repr o.vis}, interposer {repr o.interp} */\n" ++
     (match o.kind with
      | .data => check s!"p_{n}_load() == {cv w}" ++ check s!"*(long *){addr} == {cv w}"
-     | .func => check s!"p_{n}_call() == {cv w}" ++ check s!"((long (*)(void)){addr})() == {cv w}") ++
+     | .func => check s!"p_{n}_call() == {cv w}" ++ check s!"((long (*)(void)){addr})() == {cv w}"
+     | .tls => check s!"*(long *){addr} == {cv w}") ++
     (if o.vis == .default then check s!"{addr} == {ca}"
      else if o.interp != .none then check s!"{addr} != {ca}"
      else if o.vis == .«protected» then check s!"{addr} == {ca}"
@@ -418,10 +437,10 @@ def ownChecks (v : Variant) (ptrIdx : String → Nat) : String :=
     -- definition, so it is read or called through `dlsym` on the library's handle.
     (if o.vis == .default && o.interp != .none then
        (match o.kind with
-        | .data => check s!"*(long *)need(\"{n}\") == {cv (libVal j)}"
+        | .data | .tls => check s!"*(long *)need(\"{n}\") == {cv (libVal j)}"
         | .func => check s!"((long (*)(void))need(\"{n}\"))() == {cv (libVal j)}")
      else "") ++
-    check s!"ptrs[{ptrIdx n}] == {addr}"
+    (if o.kind != .tls then check s!"ptrs[{ptrIdx n}] == {addr}" else "")
 
 def main_c (v : Variant) : String :=
   let ptrs := ptrNames v
@@ -460,6 +479,7 @@ def main_c (v : Variant) : String :=
       check s!"p_{n}_addr() == (void *)&{n}" ++ check s!"p_{n}_call() == {cv x}" ++
       check s!"((long (*)(void))p_{n}_addr())() == {cv x}" ++
       check s!"ptrs[{ptrIdx n}] == p_{n}_addr()"
+    | .tls => check s!"p_{n}_tls() == (void *)&{n}" ++ check s!"*(long *)p_{n}_tls() == {cv x}"
   let weakChecks := String.join <| v.weak.zipIdx.map fun (w, j) =>
     let n := w.name
     s!"  /* {n}: weak undefined {repr w.kind} {repr w.vis}, {repr w.at_} */\n" ++
@@ -543,13 +563,15 @@ def protC (v : Variant) (k : Kind) : Option String :=
     | .data => s!"extern long {n};\nextern long *{n}_addr(void);\nextern long {n}_load(void);\n" ++
         "#include <stdio.h>\n" ++
         s!"int main(void) \{ {n} = {cv protVal}; if ({n}_addr() != &{n} || {n}_load() != {cv protVal}) return 1; puts(\"lx-prot ok {n}\"); return 0; }\n"
+    -- Not asked for: a thread-local symbol is never copied or given a PLT entry.
+    | .tls => ""
 
 def visName : Visibility → String
   | .default => "default" | .«protected» => "protected" | .hidden => "hidden"
   | .internal => "internal"
 
 def kindName : Kind → String
-  | .data => "data" | .func => "func"
+  | .data => "data" | .func => "func" | .tls => "tls"
 
 def bindName : Binding → String
   | .global => "global" | .weak => "weak" | .«local» => "local"

@@ -14,8 +14,13 @@
 #      and f+4. Asserted, so that a change in `ld` shows up here; the docs record it as a hazard
 #      the theorem does not cover.
 #   3. Through a PLT entry the addend is kept: `bl ext+4` goes to ext@plt + 4.
+# Every image is only disassembled, never run, but each must still be its kind in the loader's
+# view (tests/aarch64/elf_view.py check: a static executable, the shared library, and a
+# dynamically linked executable for the PLT case), with no TEXTREL and a stack that is exactly RW.
 # The AArch64 `as`, `ld` and `objdump` must be first on PATH (tests/aarch64/toolchain.sh).
 set -euo pipefail
+view=$(cd "$(dirname "$0")" && pwd)/elf_view.py
+note='\t.section .note.GNU-stack,"",%%progbits\n'
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 
@@ -26,9 +31,11 @@ link() {
     printf '\t%s\n' "${@:2}"
     printf '\tret\n\t.section .far,"ax"\n\t.globl f\n\t.type f,%%function\n'
     printf 'f:\n\tnop\n\tnop\n\tnop\n\tret\n'
+    printf "$note"
   } > "$tmp/$1.s"
   as --fatal-warnings -o "$tmp/$1.o" "$tmp/$1.s"
   ld -o "$tmp/$1" "$tmp/$1.o" -Ttext=0x400000 --section-start=.far=0x20000000
+  python3 -I "$view" check "$tmp/$1" static || fail=1
   objdump -d --no-show-raw-insn "$tmp/$1" > "$tmp/$1.dis"
 }
 
@@ -141,12 +148,14 @@ fi
 
 # Through a PLT entry the addend is kept: `bl ext+4`, `ext` a shared library's function, goes to
 # ext@plt + 4 (and `bl ext` to the entry), unlike a veneer.
-printf '\t.text\n\t.globl ext\n\t.type ext,%%function\next:\n\tnop\n\tret\n' > "$tmp/lib.s"
-printf '\t.text\n\t.globl _start\n_start:\n\tbl ext+4\n\tbl ext\n\tret\n' > "$tmp/plt.s"
+printf '\t.text\n\t.globl ext\n\t.type ext,%%function\next:\n\tnop\n\tret\n'"$note" > "$tmp/lib.s"
+printf '\t.text\n\t.globl _start\n_start:\n\tbl ext+4\n\tbl ext\n\tret\n'"$note" > "$tmp/plt.s"
 as --fatal-warnings -o "$tmp/lib.o" "$tmp/lib.s"
 ld -shared -o "$tmp/lib.so" "$tmp/lib.o"
+python3 -I "$view" check "$tmp/lib.so" shared || fail=1
 as --fatal-warnings -o "$tmp/plt.o" "$tmp/plt.s"
-ld -o "$tmp/plt" "$tmp/plt.o" "$tmp/lib.so"
+ld --dynamic-linker /lib/ld-linux-aarch64.so.1 -o "$tmp/plt" "$tmp/plt.o" "$tmp/lib.so"
+python3 -I "$view" check "$tmp/plt" exec || fail=1
 objdump -d --no-show-raw-insn "$tmp/plt" > "$tmp/plt.dis"
 p=$(sed -nE 's/^0*([0-9a-f]+) <ext@plt>:$/\1/p' "$tmp/plt.dis")
 b1=$(target plt 1 bl); b2=$(target plt 2 bl)
