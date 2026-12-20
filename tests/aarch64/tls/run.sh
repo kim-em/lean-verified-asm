@@ -11,8 +11,9 @@
 # `timeout ${LXA_TLS_TIMEOUT:-300}` (seconds). Further AArch64 binutils can be given in
 # LXA_A64_EXTRA_BIN (directories of tools under their native names, separated by spaces): the
 # harness then runs once more with each, first on PATH and given to `gcc -B`; gcc must resolve
-# `as` and `ld` to that directory (`-print-prog-name`), and every command that builds the
-# harness runs traced (`gcc -v -Wa,-v`, `-Wl,-v`): the as and ld it ran must be the directory's.
+# `as` and `ld` to that directory (`-print-prog-name`). Every command that builds the harness runs
+# traced (`gcc -v -Wa,-v`, `-Wl,-v`): the as and ld it ran must have the version of the ones on
+# PATH (the ones the run reports), and with extra binutils be the directory's, by path.
 #
 # a64-tls-gen writes four programs of accessors, every access by `Tls.address` and checked by
 # `check` (nonPic, pie, pic with iePic, pic), and their inventory (acc.txt), which must be
@@ -51,15 +52,17 @@
 # TPIDR_EL0, q0-q31, the stack written below sp (none for the static models; for the descriptor
 # at most its 16-byte frame record plus the documented allowance, 4096 bytes), the value in each
 # thread, distinct instances; and must report exactly the number of checks this script
-# computes from its own inventory. The deepest descriptor stack write of each executable is
-# reported, and in the dlopen'ed (dynamic TLS) runs must exceed the frame record (the resolver's
-# slow path ran, so the stack check measured something).
+# computes from its own inventory. Every executable listed below must be built and pass all its
+# runs (2 per repeat). The deepest descriptor stack write of each executable is reported, and in
+# every dlopen'ed (dynamic TLS) run, each repeat and binding, must exceed the frame record (the
+# resolver's slow path ran, so the stack check measured something).
 #
-# Negative controls, each after its pristine twin has run and passed on the same inputs: the
+# Negative controls, each after its pristine twin has run and passed on the same inputs, each
+# exiting 1 with its own diagnostics, at the accessor named: the
 # allowance at 0 (dyn-dlopen) must fail only `stack`; an accessor's declared clobbers without a
 # register it writes (x1 of a descriptor, dyn-dlopen; tmp of an initial-exec one, ie-lib) only
 # `regs`, at that accessor; an accessor claimed for another symbol only `addr` and `value`,
-# `addr` at that accessor; a driver without its last accessor must exit 0 reporting the shortened
+# both at that accessor; a driver without its last accessor must exit 0 reporting the shortened
 # inventory's count in full, which the full one's count check refuses; check_tls.py with the
 # thread-pointer offsets moved by 16 must fail every TPREL word of nonpic, and only those, and
 # the obj check against another program's inventory every accessor; the note's exactness must
@@ -124,31 +127,28 @@ fail=0
 bad() { echo "a64-tls: FAIL: $*"; fail=1; }
 echo "a64-tls: $(ld --version | head -1) ($(command -v ld)), gcc $(gcc -dumpversion)${B[0]:+ ${B[0]}}, addend cases $([ "$addends" = 1 ] && echo on || echo off)"
 
-# With extra binutils, every command that builds the harness runs traced (as in
-# tests/aarch64/builtins/run.sh): its trace must show the directory's own as or ld, by path, and
-# only that tool's version. traced TOOLS LOG CMD...
-Ta=(); Tl=()
-if [ -n "${LXA_A64_TLS_DIR:-}" ]; then
-  D=$LXA_A64_TLS_DIR
-  Ta=(-v -Wa,-v); Tl=(-v -Wl,-v)
-  declare -A tref tver
-  tref=([as]="$("$D/as" -v -o "$tmp/null.o" /dev/null 2>&1 | head -1)" [ld]="$("$D/ld" -v | head -1)")
-  tver=([as]='^GNU assembler version' [ld]='^GNU ld')
-fi
+# Every command that builds the harness runs traced (as in tests/aarch64/builtins/run.sh): its
+# trace must show exactly one as or ld, of the version of the one on PATH (the one this run
+# reports; gcc may run its own copy of it), and with extra binutils the directory's own, by path.
+# traced TOOLS LOG CMD...
+D=${LXA_A64_TLS_DIR:-}
+Ta=(-v -Wa,-v); Tl=(-v -Wl,-v); Av=(-v)
+declare -A tref tver
+tref=([as]="$(as -v -o "$tmp/null.o" /dev/null 2>&1 | head -1)" [ld]="$(ld -v | head -1)")
+tver=([as]='^GNU assembler version' [ld]='^GNU ld')
 traced() {
   local tools=$1 log=$2 t ran ver; shift 2
   "$@" > "$log" 2>&1 || return 1
-  [ -n "${LXA_A64_TLS_DIR:-}" ] || return 0
   for t in $tools; do
     # The tool itself run directly (`as ...`): the one on PATH; otherwise the one in gcc's trace.
     if [ "$1" = "$t" ]; then ran=$(command -v "$t") && ran=$(cd "$(dirname "$ran")" && pwd -P)/$t
     else ran=$(awk -v t="$t" '$1 ~ ("(^|/)" t "$") { print $1 }' "$log" | sort -u); fi
     ver=$(grep -E "${tver[$t]}" "$log" | sort -u)
-    [ "$ran" = "$D/$t" ] && [ "$ver" = "${tref[$t]}" ] ||
-      { echo "a64-tls: '$*' runs $t '$ran' ($ver), not $D/$t (${tref[$t]})"; exit 2; }
+    [ -n "$ran" ] && [ "$(wc -l <<< "$ran")" -eq 1 ] && [ "$ver" = "${tref[$t]}" ] &&
+      { [ -z "$D" ] || [ "$(cd "$(dirname "$ran")" && pwd -P)/$t" = "$D/$t" ]; } ||
+      { echo "a64-tls: '$*' runs $t '${ran:-none}' ($ver), not ${D:+$D/$t, }${tref[$t]}"; exit 2; }
   done
 }
-Av=(); [ -n "${LXA_A64_TLS_DIR:-}" ] && Av=(-v)
 
 gen_args=("$tmp"); [ "$addends" = 1 ] && gen_args+=(addends)
 .lake/build/bin/a64-tls-gen "${gen_args[@]}" || bad "a64-tls-gen (above)"
@@ -269,7 +269,12 @@ build() {
     { bad "building $o failed"; grep -iE 'error|undefined|warning' "$o/build.log" | head -5; }
 }
 for e in "${!eprog[@]}"; do build "$e"; done
+# The executables that run, written out: the table above must define exactly these and the
+# note's twin, and each must be built (a missing one fails, and so does the run count below).
 execs=(nonpic pie ie-lib ie-exe dyn-lib dyn-dlopen dyn-now-lib dyn-now-dlopen dyn-exe dyn-nopie)
+[ "$(printf '%s\n' "${!eprog[@]}" | sort | tr '\n' ' ')" = "$(printf '%s\n' "${execs[@]}" nonpic-late | sort | tr '\n' ' ')" ] ||
+  bad "the executables built are '${!eprog[*]}', not ${execs[*]} nonpic-late"
+for e in "${execs[@]}" nonpic-late; do [ -x "$e/main" ] || bad "no executable $e"; done
 
 # ELF kind and TEXTREL of every output, and the lazy-binding tags.
 kind() {
@@ -320,29 +325,34 @@ run() {
   return $s
 }
 prog_of() { case $1 in nonpic*) echo nonpic ;; pie) echo pie ;; ie-*) echo ie ;; *) echo dyn ;; esac; }
+# Every run of a dlopen'ed library (each repeat, each binding) must show the resolver's slow
+# path: its deepest descriptor write beyond the 16-byte frame record.
 nrun=0; nchecks=0; stackrep=""
 for e in "${execs[@]}"; do
   [ -x "$e/main" ] || continue
   want=$(expect "$(prog_of "$e")" expected-acc.txt)
   deep=0
-  for _ in $(seq "$repeat"); do
+  for r in $(seq "$repeat"); do
     for now in "" 1; do
       s=0; LD_BIND_NOW=$now run "$e" "$e/run.out" || s=$?
       line=$(tail -n 1 "$e/run.out")
-      if [ $s -ne 0 ]; then bad "$e (LD_BIND_NOW=$now) exits $s:"; head -10 "$e/run.out"; continue; fi
+      if [ $s -ne 0 ]; then bad "$e (LD_BIND_NOW=$now, repeat $r) exits $s:"; head -10 "$e/run.out"; continue; fi
       if [[ $line =~ ^ok\ ([0-9]+)\ checks\;\ stack\ ([0-9]+)\ ([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -eq "$want" ]; then
+        d=${BASH_REMATCH[2]}
+        case $e in *dlopen) [ "$d" -gt 16 ] || {
+          bad "$e (LD_BIND_NOW=$now, repeat $r): the descriptor calls wrote $d bytes below sp, no more than their frame record: the dynamic-TLS path did not run"; continue; } ;; esac
         nrun=$((nrun + 1)); nchecks=$((nchecks + BASH_REMATCH[1]))
-        [ "${BASH_REMATCH[2]}" -gt "$deep" ] && deep=${BASH_REMATCH[2]}
-      else bad "$e (LD_BIND_NOW=$now) reports '$line', expected ok $want checks"; fi
+        [ "$d" -gt "$deep" ] && deep=$d
+      else bad "$e (LD_BIND_NOW=$now, repeat $r) reports '$line', expected ok $want checks"; fi
     done
   done
-  case $e in *dlopen) [ "$deep" -gt 16 ] || bad "$e: the descriptor calls wrote $deep bytes below sp, no more than their frame record: the dynamic-TLS path did not run" ;; esac
   case $e in dyn-*) stackrep="$stackrep $e:$deep" ;; esac
 done
+[ "$nrun" -eq $((2 * repeat * ${#execs[@]})) ] || bad "$nrun of the $((2 * repeat * ${#execs[@]})) runs passed"
 
 # The negative controls. ctl NAME EXE INV CLASSES FN ARGS...: the driver of EXE built from the
-# inventory INV (as NAME), run with ARGS, must fail, every failure of one of CLASSES (`|`
-# separated), at least one at accessor FN of the first class; the twin (EXE as built from the
+# inventory INV (as NAME), run with ARGS, must exit 1, every failure of one of CLASSES (`|`
+# separated), and each of CLASSES failing at accessor FN; the twin (EXE as built from the
 # generator's inventory) ran and passed above.
 nctl=0
 ctl() {
@@ -350,10 +360,13 @@ ctl() {
   [ -x "$e/main" ] && grep -q '^ok ' "$e/run.out" || { bad "control $n: its twin $e did not run and pass"; return; }
   if [ "$inv" != - ]; then o=ctl-$n; build "$e" "$inv" "$o"; else o=$e; fi
   run "$o" "ctl-$n.out" "$@" || s=$?
-  if [ $s -eq 0 ]; then bad "control $n passes"; return; fi
+  if [ $s -ne 1 ]; then bad "control $n exits $s, not 1"; head -3 "ctl-$n.out"; return; fi
   if grep '^FAIL' "ctl-$n.out" | grep -qvE "^FAIL ($cls): "; then
     bad "control $n fails other checks than $cls:"; grep '^FAIL' "ctl-$n.out" | grep -vE "^FAIL ($cls): " | head -3; return; fi
-  grep -qE "^FAIL ${cls%%|*}: [^:]*: $fn " "ctl-$n.out" || { bad "control $n: no ${cls%%|*} failure at $fn"; head -3 "ctl-$n.out"; return; }
+  local c
+  for c in ${cls//|/ }; do
+    grep -qE "^FAIL $c: [^:]*: $fn[ ']" "ctl-$n.out" || { bad "control $n: no $c failure at $fn"; head -3 "ctl-$n.out"; return; }
+  done
   nctl=$((nctl + 1))
 }
 ctl stack dyn-dlopen - stack lx_own_a 0
@@ -374,19 +387,19 @@ elif [ "$k" -eq "$(expect dyn expected-acc.txt)" ]; then bad "the full inventory
 else nctl=$((nctl + 1)); fi
 # check_tls.py's own controls.
 nle=$(awk '$1 == "nonpic" && ($4 == "LE" || $3 == "lx_counter")' expected-acc.txt | wc -l)
-python3 -I "$dir/check_tls.py" link exe nonpic/main gen_nonpic.o expected-acc.txt nonpic 16 > tp16.out
-if [ "$(grep -c '^FAIL link: ' tp16.out)" -eq "$nle" ] && [ "$(grep -c . tp16.out)" -eq "$nle" ]; then nctl=$((nctl + 1))
-else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of nonpic:"; head -3 tp16.out; fi
-python3 -I "$dir/check_tls.py" obj dyn gen_ie.o expected-acc.txt > objx.out
-if [ "$(grep -c '^FAIL obj: ' objx.out)" -eq 12 ] && [ "$(grep -c . objx.out)" -eq 12 ]; then nctl=$((nctl + 1))
-else bad "the obj check of gen_ie.o against dyn's inventory does not fail each of its 12 accessors once:"; head -3 objx.out; fi
+s=0; python3 -I "$dir/check_tls.py" link exe nonpic/main gen_nonpic.o expected-acc.txt nonpic 16 > tp16.out || s=$?
+if [ $s -eq 1 ] && [ "$(grep -c '^FAIL link: ' tp16.out)" -eq "$nle" ] && [ "$(grep -c . tp16.out)" -eq "$nle" ]; then nctl=$((nctl + 1))
+else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of nonpic with status 1 (status $s):"; head -3 tp16.out; fi
+s=0; python3 -I "$dir/check_tls.py" obj dyn gen_ie.o expected-acc.txt > objx.out || s=$?
+if [ $s -eq 1 ] && [ "$(grep -c '^FAIL obj: ' objx.out)" -eq 12 ] && [ "$(grep -c . objx.out)" -eq 12 ]; then nctl=$((nctl + 1))
+else bad "the obj check of gen_ie.o against dyn's inventory does not fail each of its 12 accessors once with status 1 (status $s):"; head -3 objx.out; fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
-python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out
-if [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
-else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors:"; head -3 late.out; fi
+s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out || s=$?
+if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
+else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors with status 1 (status $s):"; head -3 late.out; fi
 [ "$nctl" -eq 8 ] || bad "$nctl of the 8 negative controls passed"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-tls: ok ($(ld --version | head -1); $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"
+  echo "a64-tls: ok (${tref[ld]}${D:+ ($D/ld)}; $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"
 fi
 exit $fail

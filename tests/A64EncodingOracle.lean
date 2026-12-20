@@ -1859,7 +1859,7 @@ local-exec `movz Xd, #TPREL >> 16, lsl #16` (the `adrp`'s register) and `movk Xt
 registers), `nop`, `nop`, and to initial-exec the `adrp` of the slot with the sample's register,
 `ldr x0, [Xn, #lo12]` with the sample's base register, then `nop`, `nop` (observed in binutils
 2.42, 2.45.1 and 2.46). Every image's TLS dynamic relocations must be exactly the slots and
-descriptors its instances use. -/
+descriptors its instances use, and the image has no other dynamic relocation, of any kind. -/
 
 /-- AArch64's `movz Xd, #imm, lsl #16`, `movk Xd, #imm`, `adrp`, `ldr Xt, [Xn, #off]` and `nop`,
 from the Arm ARM's encodings (not the encoder's). -/
@@ -1890,7 +1890,9 @@ def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let T : Kraken.Label → Option Int := fun s =>
       if defs == "ext" || align == 0 then none else
       (L s).map fun v => ((16 + align - 1) / align * align : Nat) + v
-    -- The slot or descriptor carrying the symbol's dynamic relocation of type `ty`.
+    -- The slot or descriptor carrying the symbol's dynamic relocation of type `ty`, among the
+    -- image's two expected kinds; every dynamic relocation, of any kind, must be one an instance
+    -- uses (below).
     let tlsRel := relocs.filter fun r => r.type == "R_AARCH64_TLS_TPREL64" || r.type == "R_AARCH64_TLSDESC"
     let slot (ty : String) (s : Kraken.Label) : Option Int :=
       let hits := tlsRel.filter fun r => r.type == ty &&
@@ -1954,10 +1956,11 @@ def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             failures := failures.push (fail s!"{treat}: linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
           else if !decodesTo S pc i.instr ldBytes then
             failures := failures.push (fail s!"{treat}: ld's word {hexWord ldBytes} does not decode to normalise")
-    -- Every TLS dynamic relocation is a slot or descriptor an instance uses.
-    for r in tlsRel do
+    -- Every dynamic relocation (`R_AARCH64_TLS_DTPMOD64`, `_DTPREL64` and the non-TLS kinds
+    -- included) is a slot or descriptor an instance uses, of the kind it uses.
+    for r in relocs do
       unless used.contains (r.type, r.offset) do
-        failures := failures.push s!"tls-{name}: a TLS dynamic relocation no instance uses: {r.type} at {hexDigits r.offset} ({r.sym} + {r.addend})"
+        failures := failures.push s!"tls-{name}: a dynamic relocation no instance uses: {r.type} at {hexDigits r.offset} ({r.sym} + {r.addend})"
     let ts := tally.toList.mergeSort (fun a b => a.1 ≤ b.1)
     -- Every model the image links has instances.
     if cls.any (fun c => !(is.any fun i => i.tlsLinked && i.tlsClass == some c)) || n == 0 then

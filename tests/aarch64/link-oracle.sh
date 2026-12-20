@@ -502,11 +502,40 @@ while IFS=$'\t' read -r name sec addr want; do
 done < far-cases.txt
 [ "$nfar" -eq 15 ] || note "expected 15 far cases, found $nfar"
 
-# The TLS samples (tls-cases.txt: NAME, LINK, OUTCOME, TPREL, DIAG). Every one is linked -no-pie
+# The TLS samples (tls-cases.txt: NAME, LINK, OUTCOME, TPREL, DIAG), which must be exactly the
+# cases written out here, by name, link, verdict, TPREL and diagnostic. Every one is linked -no-pie
 # with its other input (tls-NAME-b.s) and its C main (a trivial one for a failure); a run case's
 # lx_f must be `mrs x0, tpidr_el0; add x0, x0, #HI, lsl #12; add x0, x0, #LO` with HI:LO its
-# TPREL, and run (C's address and value); a fail case must be refused with its diagnostic.
-ntls=0; ntrun=0
+# TPREL, and run (C's address and value); a fail case must be refused with its diagnostic. Every
+# case must reach its verdict (counted per verdict against this table). Each link runs traced
+# (`gcc -v -Wl,-v`): the ld collect2 ran must be LXA_A64_LINK_DIR's, by path and version, and
+# otherwise the version of the ld on PATH, so that every verdict is that ld's.
+T=$'\t'
+{ printf '%s\n' "le-edge${T}nopie${T}run${T}ffffff$T" \
+    "le-over${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in" \
+    "le-align64${T}nopie${T}run${T}40$T" "weak-over${T}nopie${T}run${T}118$T" \
+    "weak-over-far${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_w' defined in .tbss section in" \
+    "gc-pad${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss.v section in" \
+    "gc-pad-gc${T}nopie-gc${T}run${T}10$T"
+  [ "$addends" = 1 ] && printf '%s\n' "le-edge-addend${T}nopie${T}run${T}ffffff$T" \
+    "le-over-addend${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in"
+} > tls-cases-want.txt
+printf '%s\n' "le-dso${T}nopie${T}TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" \
+  "le-dso-pie${T}pie${T}TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" \
+  "le-undef${T}nopie${T}undefined reference to \`lx_u'" > tls-negatives-want.txt
+cmp -s tls-cases.txt tls-cases-want.txt || { note "tls-cases.txt is not the expected cases:"; diff tls-cases-want.txt tls-cases.txt | head -6; }
+cmp -s tls-negatives.txt tls-negatives-want.txt || { note "tls-negatives.txt is not the expected negatives:"; diff tls-negatives-want.txt tls-negatives.txt | head -6; }
+ldref=$(ld -v | head -1)
+# ldran LOG: the trace shows exactly one linker, the expected one.
+ldran() {
+  local ran ver
+  ran=$(awk '$1 ~ /(^|\/)ld$/ { print $1 }' "$1" | sort -u)
+  ver=$(grep -E '^GNU ld' "$1" | sort -u)
+  [ -n "$ran" ] && [ "$(wc -l <<< "$ran")" -eq 1 ] && [ "$ver" = "$ldref" ] &&
+    { [ -z "${LXA_A64_LINK_DIR:-}" ] || [ "$(cd "$(dirname "$ran")" && pwd -P)/ld" = "$LXA_A64_LINK_DIR/ld" ]; } && return 0
+  note "$1: the link ran ld '${ran:-none}' ($ver), not ${LXA_A64_LINK_DIR:+$LXA_A64_LINK_DIR/ld, }$ldref"; return 1
+}
+ntls=0; ntrun=0; ntfail=0
 printf 'int main(void) { return 0; }\n' > tls-main.c
 while IFS=$'\t' read -r name link outcome tp diag; do
   ntls=$((ntls + 1)); b=tls-$name
@@ -515,7 +544,9 @@ while IFS=$'\t' read -r name link outcome tp diag; do
   if [ -f "$b-b.s" ]; then asm "$b-b" || continue; objs+=("$b-b.o"); fi
   gc=(); [ "$link" = nopie-gc ] && gc=(-Wl,--gc-sections)
   m=$b.c; [ -f "$m" ] || m=tls-main.c
-  if cc -no-pie -fno-pie ${gc[@]+"${gc[@]}"} -o "$b" "$m" "${objs[@]}" 2> "$b.ld"; then
+  ls=0; cc -v -Wl,-v -no-pie -fno-pie ${gc[@]+"${gc[@]}"} -o "$b" "$m" "${objs[@]}" > "$b.ld" 2>&1 || ls=$?
+  ldran "$b.ld" || continue
+  if [ $ls -eq 0 ]; then
     if [ "$outcome" != run ]; then note "tls $name: ld links it, expected \"$diag\""; continue; fi
     hygiene exec "$b"
     got=$(disasm "$b" lx_f | awk 'NR == 1 && $0 != "mrs x0, tpidr_el0" { bad = 1 }
@@ -528,13 +559,16 @@ while IFS=$'\t' read -r name link outcome tp diag; do
     else note "tls $name: the linked lx_f is not local-exec at TPREL 0x$tp: $(disasm "$b" lx_f | tr '\n' ';')"; fi
     run "./$b" && { grep -qx "lx-tls ok" run.out && ntrun=$((ntrun + 1)) || note "tls $name: the run did not print lx-tls ok"; }
   else
-    [ "$outcome" = fail ] || { note "tls $name: ld refuses it: $(grep -v collect2 "$b.ld" | head -2 | tr '\n' ' ')"; continue; }
-    grep -qF -- "$diag" "$b.ld" || note "tls $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"
+    [ "$outcome" = fail ] || { note "tls $name: ld refuses it: $(grep -E 'error|truncated|undefined' "$b.ld" | head -2 | tr '\n' ' ')"; continue; }
+    if grep -qF -- "$diag" "$b.ld"; then ntfail=$((ntfail + 1))
+    else note "tls $name: ld did not report \"$diag\": $(grep -E 'error|truncated|undefined' "$b.ld" | head -1)"; fi
   fi
-done < tls-cases.txt
-[ "$ntls" -eq $((addends == 1 ? 9 : 7)) ] || note "expected $((addends == 1 ? 9 : 7)) TLS cases, found $ntls"
+done < tls-cases-want.txt
+wr=$(awk -F'\t' '$3 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$3 == "fail"' tls-cases-want.txt | wc -l)
+[ "$ntrun" -eq "$wr" ] && [ "$ntfail" -eq "$wf" ] ||
+  note "TLS cases: $ntrun of $wr linked and ran, $ntfail of $wf refused with their diagnostics"
 # The TLS negatives (tls-negatives.txt: NAME, MODE, DIAG), against libtlsneg.so.
-ntneg=0
+ntneg=0; ntnegok=0
 if cc -shared -fPIC -o libtlsneg.so libtlsneg.c 2> tlsneg.ld; then hygiene shared libtlsneg.so
 else note "building libtlsneg.so failed"; head -3 tlsneg.ld; fi
 while IFS=$'\t' read -r name mode diag; do
@@ -545,13 +579,17 @@ while IFS=$'\t' read -r name mode diag; do
     pie) fl=(-pie -fPIE) ;;
     *) note "tls negative $name: unknown mode $mode"; continue ;;
   esac
-  if cc "${fl[@]}" -o "$b" tls-main.c "$b.o" -L. -ltlsneg -Wl,-rpath,"$tmp" 2> "$b.ld"; then
+  ls=0; cc -v -Wl,-v "${fl[@]}" -o "$b" tls-main.c "$b.o" -L. -ltlsneg -Wl,-rpath,"$tmp" > "$b.ld" 2>&1 || ls=$?
+  ldran "$b.ld" || continue
+  if [ $ls -eq 0 ]; then
     note "tls negative $name links, but the checker refuses it"
-  else grep -qF -- "$diag" "$b.ld" || note "tls negative $name: ld did not report \"$diag\": $(grep -v collect2 "$b.ld" | head -1)"; fi
-done < tls-negatives.txt
-[ "$ntneg" -eq 3 ] || note "expected 3 TLS negatives, found $ntneg"
+  elif grep -qF -- "$diag" "$b.ld"; then ntnegok=$((ntnegok + 1))
+  else note "tls negative $name: ld did not report \"$diag\": $(grep -E 'error|undefined' "$b.ld" | head -1)"; fi
+done < tls-negatives-want.txt
+[ "$ntnegok" -eq "$(wc -l < tls-negatives-want.txt)" ] ||
+  note "$ntnegok of the $(wc -l < tls-negatives-want.txt) TLS negatives refused by ld with their diagnostics"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail

@@ -111,30 +111,58 @@ fi
 # The TLS instances (step 20.12), linked into a static executable (`ld -e l_start`), shared
 # libraries (`ld -shared`: the descriptor kept, against global and local definitions, initial-exec
 # kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
-# defines ext and ext2): dynamic relocations are allowed here. Our words, resolved with the
-# tables read from each image, or the relaxed words, must be ld's (A64EncodingOracle tlslink).
+# defines ext and ext2): dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
+# links are `-z text`, and every image's dynamic section must have no TEXTREL tag (`notextrel`;
+# its control: a shared library with a preemptible data word in .text has one). Our words,
+# resolved with the tables read from each image, or the relaxed words, must be ld's, and every
+# dynamic relocation one an instance uses (A64EncodingOracle tlslink; its control: an extra
+# R_AARCH64_TLS_DTPMOD64 row must be the one failure).
+notextrel() {
+  local d
+  d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf -dW $1 fails: $(head -1 <<< "$d")"; return 1; }
+  if grep -q TEXTREL <<< "$d"; then echo "FAIL: $1 has TEXTREL"; return 1; fi
+}
+tr0=$tmp/textrel
+printf '%s\n' '	.text' '	.globl	lx_tr' '	.p2align 3' '	.xword	lx_pd' '	.data' '	.globl	lx_pd' 'lx_pd:' '	.xword	0' > "$tr0.s"
+if as --fatal-warnings "$tr0.s" -o "$tr0.o" 2> "$tr0.err" && ld -shared -o "$tr0.so" "$tr0.o" 2>> "$tr0.err"; then
+  if notextrel "$tr0.so" > /dev/null; then echo "FAIL: the TEXTREL control (a preemptible word in .text) has no TEXTREL"; fail=1; fi
+  if ld -shared -z text -o "$tr0-z.so" "$tr0.o" 2> /dev/null; then echo "FAIL: ld -z text links the TEXTREL control"; fail=1; fi
+else echo "FAIL: as or ld fails on the TEXTREL control:"; head -3 "$tr0.err"; fail=1; fi
 tf=$fail
 if ! as --fatal-warnings "$tmp/tls-lib.s" -o "$tmp/tls-lib.o" 2> "$tmp/tls-lib.err" ||
-   ! ld -shared -soname libtlsext.so -o "$tmp/libtlsext.so" "$tmp/tls-lib.o" 2>> "$tmp/tls-lib.err"; then
+   ! ld -shared -z text -soname libtlsext.so -o "$tmp/libtlsext.so" "$tmp/tls-lib.o" 2>> "$tmp/tls-lib.err"; then
   echo "FAIL: as or ld fails on tls-lib.s:"; head -5 "$tmp/tls-lib.err"; fail=1
 fi
 for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared both:shared dyn:pie; do
   IFS=: read -r n k <<< "$spec"; b=$tmp/tls-$n
   case $k in
     exec) lcmd=(ld -e l_start -o "$b.elf" "$b.o") ;;
-    shared) lcmd=(ld -shared -o "$b.elf" "$b.o") ;;
-    pie) lcmd=(ld -pie -e l_start -o "$b.elf" "$b.o" "$tmp/libtlsext.so") ;;
+    shared) lcmd=(ld -shared -z text -o "$b.elf" "$b.o") ;;
+    pie) lcmd=(ld -pie -z text -e l_start -o "$b.elf" "$b.o" "$tmp/libtlsext.so") ;;
   esac
   if ! as --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err" || ! "${lcmd[@]}" 2>> "$b.err"; then
     echo "FAIL: as or ld fails on the TLS image $n:"; head -10 "$b.err"; fail=1; continue
   fi
+  notextrel "$b.elf" || fail=1
   x objcopy -O binary --only-section=.text "$b.elf" "$b.bin"
   x nm "$b.elf" > "$b-syms.txt"
   x readelf -rW "$b.elf" > "$b-relocs.txt"
   x readelf -lW "$b.elf" > "$b-segs.txt"
   awk '$1 == "TLS" { print $NF; f = 1 } END { if (!f) print "0" }' "$b-segs.txt" > "$b-tls.txt"
 done
-[ $fail -eq $tf ] && { "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1; }
+if [ $fail -eq $tf ]; then
+  "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1
+  # The control, after its twin above: one R_AARCH64_TLS_DTPMOD64 row more in the desc image's
+  # dump, a copy of its first TLSDESC row at another offset, must exit 1 with exactly that failure.
+  c=$tmp/tlsctl; mkdir -p "$c"; cp "$tmp"/tls-* "$c"/
+  row=$(grep -m1 R_AARCH64_TLSDESC "$c/tls-desc-relocs.txt" | sed 's/^[0-9a-f]*/00000000000ffff8/; s/R_AARCH64_TLSDESC /R_AARCH64_TLS_DTPMOD64/')
+  printf '%s\n' "$row" >> "$c/tls-desc-relocs.txt"
+  s=0; "$exe" tlslink "$mode" "$seed" "$c" > "$c/out" 2>&1 || s=$?
+  if [ $s -ne 1 ] || [ "$(grep -c '^FAIL' "$c/out")" -ne 1 ] ||
+     ! grep -q '^FAIL tls-desc: a dynamic relocation no instance uses: R_AARCH64_TLS_DTPMOD64 at ffff8' "$c/out"; then
+    echo "FAIL: the TLS link stage's control (an extra DTPMOD64 row) is not its one failure (status $s):"; grep FAIL "$c/out" | head -3; fail=1
+  fi
+fi
 
 # A GOT reference with an addend, in GNU's own syntax (`:got:ext+8`; Kraken cannot print it,
 # and the checker refuses the AST forms): as accepts it and writes the +8 in both

@@ -2642,8 +2642,11 @@ on):
     `movk Xt` of the `adrp`'s and the `ldr`'s registers for initial-exec to local-exec; `movz x0`,
     `movk x0`, `nop`, `nop` for the descriptor to local-exec; the `adrp`'s register,
     `ldr x0, [Xn]` with the sample's base register, `nop`, `nop` to initial-exec: 2.42, 2.45.1
-    and 2.46 alike); and each image's TLS dynamic relocations must be exactly the slots and
-    descriptors its instances use;
+    and 2.46 alike); and each image's dynamic relocations, of every kind, must be exactly the
+    slots and descriptors its instances use. The shared and PIE links are `-z text`, and no image
+    may have a `TEXTREL` tag. Two controls run with it: a shared library with a preemptible word
+    in `.text` must have `TEXTREL` (and `-z text` must refuse it), and an extra
+    `R_AARCH64_TLS_DTPMOD64` row in an image's dump must be the stage's one failure, with exit 1;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -2861,7 +2864,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   is read from the disassembly and compared with the expected one, and a run prints its marker
   only when the address, the value and a write agree with C. The negatives are references
   `check` refuses that `ld` refuses too, each with its diagnostic: local-exec to a name a shared
-  library defines (`-no-pie` and `-pie`), and to an undefined name. The two addend cases
+  library defines (`-no-pie` and `-pie`), and to an undefined name. The cases and negatives
+  must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
+  each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
+  must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
   (local-exec at the edge and past it with addend 1) wait for step 20.4, as in the TLS harness.
 
 With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PATH and given to
@@ -3101,19 +3107,21 @@ the one the script writes out itself. The script checks:
   declared clobbers, NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
   bytes written below `sp` (none for local-exec and initial-exec, at most the 16-byte frame
   record plus the documented 4096-byte allowance for the descriptor), each thread's own value,
-  and exactly the number of checks the script computes. The deepest descriptor write is
-  reported, and for the `dlopen`ed library must exceed the frame record, so the resolver's
-  slow path ran.
+  and exactly the number of checks the script computes. Every listed executable must be built
+  and pass every run (each repeat, lazy and eager: exactly 20 runs by default). In each run of
+  a `dlopen`ed library the deepest descriptor write must exceed the frame record, so the
+  resolver's slow path ran there; the deepest write is reported.
 
 Its negative controls each run after their pristine twin has passed on the same inputs, and
-must fail only their own check: the allowance at 0; an accessor's clobbers without a register
+must exit 1 and fail only their own check (each of its checks, at the accessor named): the allowance at 0; an accessor's clobbers without a register
 it writes (a descriptor's `x1`, an initial-exec `tmp`); an accessor claimed for another name; a
 driver without its last accessor, which must exit 0 with the shortened count, refused by the
 full count; the linked-word check with the thread-pointer offsets moved by 16 (every local-exec
 word, and only those); the object check against another program's inventory; and the note's
 exactness with the driver first in the link (every `.tdata` accessor, and only those).
-`LXA_A64_EXTRA_BIN` reruns it with other binutils, checking that `gcc` runs that directory's
-`as` and `ld` (`-print-prog-name`, and every build traced with `-v`). The addend cases
+Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
+version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
+binutils, and then they must be that directory's, by path. The addend cases
 (`lx_big` plus 8, 4096, `0xfff8` and `0xffff8`, by `Emit.localExecSeq`) wait for the pin that
 prints local-exec addends (step 20.4), and are switched on by `LXA_TLS_ADDENDS=1`.
 
