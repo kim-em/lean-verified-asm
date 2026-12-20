@@ -70,10 +70,31 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
         - nodynamic: PT_DYNAMIC's program header made PT_NULL, its sections intact.
         These are the harnesses' negative controls. Exits 1 if there is no single such entry,
         no spare slot, or no such header.
+    elf_view.py tls OBJ
+        Prints the TLS records of the relocatable object OBJ (ET_REL), the assembler's output
+        rather than the loader's view, read through its section headers, sorted, one per line:
+          sec NAME TYPE FLAGS SIZE ALIGN        each SHF_TLS section;
+          sym NAME BIND VIS TYPE WHERE VALUE SIZE
+                                                each STT_TLS symbol (but the `$x`/`$d` mapping
+                                                symbols) and each symbol a `rel` record names
+                                                (WHERE its section, UND, ABS or COM; a section
+                                                symbol's NAME `[SECTION]`);
+          rel SECTION AT TYPE TARGET            each relocation of a TLS type, or against an
+                                                STT_TLS symbol (AT `FUNC+0xOFF` inside the FUNC
+                                                symbol that covers it, else `+0xOFF`; TARGET the
+                                                symbol and its signed addend, `lx_v+0x1`);
+        and then `err WHY` for what no expectation may hold: an SHT_REL section, a TLS symbol
+        outside a TLS section, or outside its section's bytes.
+    elf_view.py tlscheck OBJ EXPECTED
+        OBJ's `tls` records are exactly EXPECTED's lines (but blank and `#` lines), as a
+        multiset, with no field unchecked: prints `FAIL: OBJ: missing R` and `FAIL: OBJ: extra R`
+        per difference and exits 1, or exits 0 silently. Exits 2 when OBJ is not ET_REL.
 
 Exits 2 when IMAGE is not an ELF64 little-endian AArch64 file, and 3 when it cannot be read
 (truncated, or offsets outside it): neither is ever a check's verdict, which is 1.
 """
+import collections
+import re
 import struct
 import sys
 
@@ -413,6 +434,137 @@ def rows(path):
     return 0
 
 
+# The TLS records of a relocatable object (`tls`, `tlscheck`): every section, symbol and
+# relocation that has to do with thread-local storage, each with every field, so that a
+# harness compares an object's whole TLS set against one declarative expectation, exactly.
+# The AArch64 TLS relocation types (include/elf/aarch64.h, binutils 2.46): 512 to 573 static,
+# 1028 to 1031 dynamic.
+TLS_RELOCS = dict(enumerate("""TLSGD_ADR_PREL21 TLSGD_ADR_PAGE21 TLSGD_ADD_LO12_NC TLSGD_MOVW_G1
+TLSGD_MOVW_G0_NC TLSLD_ADR_PREL21 TLSLD_ADR_PAGE21 TLSLD_ADD_LO12_NC TLSLD_MOVW_G1
+TLSLD_MOVW_G0_NC TLSLD_LD_PREL19 TLSLD_MOVW_DTPREL_G2 TLSLD_MOVW_DTPREL_G1
+TLSLD_MOVW_DTPREL_G1_NC TLSLD_MOVW_DTPREL_G0 TLSLD_MOVW_DTPREL_G0_NC TLSLD_ADD_DTPREL_HI12
+TLSLD_ADD_DTPREL_LO12 TLSLD_ADD_DTPREL_LO12_NC TLSLD_LDST8_DTPREL_LO12 TLSLD_LDST8_DTPREL_LO12_NC
+TLSLD_LDST16_DTPREL_LO12 TLSLD_LDST16_DTPREL_LO12_NC TLSLD_LDST32_DTPREL_LO12
+TLSLD_LDST32_DTPREL_LO12_NC TLSLD_LDST64_DTPREL_LO12 TLSLD_LDST64_DTPREL_LO12_NC
+TLSIE_MOVW_GOTTPREL_G1 TLSIE_MOVW_GOTTPREL_G0_NC TLSIE_ADR_GOTTPREL_PAGE21
+TLSIE_LD64_GOTTPREL_LO12_NC TLSIE_LD_GOTTPREL_PREL19 TLSLE_MOVW_TPREL_G2 TLSLE_MOVW_TPREL_G1
+TLSLE_MOVW_TPREL_G1_NC TLSLE_MOVW_TPREL_G0 TLSLE_MOVW_TPREL_G0_NC TLSLE_ADD_TPREL_HI12
+TLSLE_ADD_TPREL_LO12 TLSLE_ADD_TPREL_LO12_NC TLSLE_LDST8_TPREL_LO12 TLSLE_LDST8_TPREL_LO12_NC
+TLSLE_LDST16_TPREL_LO12 TLSLE_LDST16_TPREL_LO12_NC TLSLE_LDST32_TPREL_LO12
+TLSLE_LDST32_TPREL_LO12_NC TLSLE_LDST64_TPREL_LO12 TLSLE_LDST64_TPREL_LO12_NC TLSDESC_LD_PREL19
+TLSDESC_ADR_PREL21 TLSDESC_ADR_PAGE21 TLSDESC_LD64_LO12 TLSDESC_ADD_LO12 TLSDESC_OFF_G1
+TLSDESC_OFF_G0_NC TLSDESC_LDR TLSDESC_ADD TLSDESC_CALL TLSLE_LDST128_TPREL_LO12
+TLSLE_LDST128_TPREL_LO12_NC TLSLD_LDST128_DTPREL_LO12 TLSLD_LDST128_DTPREL_LO12_NC""".split(), 512))
+TLS_RELOCS.update({1028: "TLS_DTPMOD64", 1029: "TLS_DTPREL64", 1030: "TLS_TPREL64", 1031: "TLSDESC"})
+SHF_TLS, STT_FUNC, STT_SECTION, STT_TLS = 0x400, 2, 3, 6
+SHN_UNDEF, SHN_ABS, SHN_COMMON = 0, 0xFFF1, 0xFFF2
+BINDS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK"}
+VISES = {0: "DEFAULT", 1: "INTERNAL", 2: "HIDDEN", 3: "PROTECTED"}
+STTS = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON", 6: "TLS"}
+SHTS = {1: "PROGBITS", 8: "NOBITS"}
+SHFS = [(0x1, "W"), (0x2, "A"), (0x4, "X"), (0x10, "M"), (0x20, "S"), (0x200, "G"), (0x400, "T")]
+
+
+def tls_records(path):
+    """The object's TLS records, sorted, one line each:
+    - `sec NAME TYPE FLAGS SIZE ALIGN`, for each SHF_TLS section;
+    - `sym NAME BIND VIS TYPE WHERE VALUE SIZE`, for each STT_TLS symbol but the mapping
+      symbols, and each symbol a TLS record below refers to (WHERE: its section's name, UND,
+      ABS or COM; a section symbol's NAME is `[SECTION]`);
+    - `rel SECTION AT TYPE TARGET`, for each relocation of a TLS type or against an STT_TLS
+      symbol (AT: `FUNC+0xOFF` inside the FUNC symbol of SECTION that covers it, otherwise
+      `+0xOFF`; TARGET the symbol and the signed addend, `lx_v+0x1` or `lx_v-0x1`);
+    - `err WHY`, for what no expectation may hold: an SHT_REL section (no addends), a TLS
+      symbol outside a TLS section, or outside its section's bytes."""
+    d = open(path, "rb").read()
+    if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 1 or struct.unpack_from("<H", d, 18)[0] != 183:
+        print(f"elf_view: {path} is not an ELF64 little-endian AArch64 file")
+        raise SystemExit(2)
+    if struct.unpack_from("<H", d, 16)[0] != 1:
+        print(f"elf_view: {path} is not a relocatable object (ET_REL)")
+        raise SystemExit(2)
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 0x3A)
+    sh = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+
+    def cstr(off):
+        return d[off:d.index(b"\0", off)].decode("latin-1")
+
+    names = [cstr(sh[shstrndx][4] + h[0]) for h in sh]
+    out, err = [], []
+
+    def flags(f):
+        return "".join(c for b, c in SHFS if f & b) or "-"
+
+    for i, h in enumerate(sh):
+        if h[2] & SHF_TLS:
+            out.append(f"sec {names[i]} {SHTS.get(h[1], h[1])} {flags(h[2])} {h[5]} {h[8]}")
+    syms, symtab = [], next((i for i, h in enumerate(sh) if h[1] == 2), None)
+    if symtab is not None:
+        h = sh[symtab]
+        strs = sh[h[6]][4]
+        for k in range(h[5] // 24):
+            nm, info, other, shndx, val, size = struct.unpack_from("<IBBHQQ", d, h[4] + 24 * k)
+            syms.append((cstr(strs + nm), info >> 4, info & 15, other & 3, shndx, val, size))
+
+    def where(shndx):
+        return {SHN_UNDEF: "UND", SHN_ABS: "ABS", SHN_COMMON: "COM"}.get(shndx, names[shndx] if shndx < shnum else str(shndx))
+
+    def sname(k):
+        nm, _, typ, _, shndx, _, _ = syms[k]
+        return f"[{where(shndx)}]" if typ == STT_SECTION else nm
+
+    # Mapping symbols ($x, $d: AAELF64's markers of code and data, which `as` types STT_TLS in a
+    # TLS section) carry no TLS meaning, so only a relocation's reference brings one in.
+    wanted = {k for k, y in enumerate(syms) if y[2] == STT_TLS and not re.match(r"\$[xd](\.|$)", y[0])}
+    for i, h in enumerate(sh):
+        if h[1] == 9:
+            err.append(f"err the SHT_REL section {names[i]}: its relocations have no addends")
+        if h[1] != 4:
+            continue
+        tgt = h[7]
+        funcs = [(y[5], y[6], y[0]) for y in syms if y[2] == STT_FUNC and y[4] == tgt]
+        for r in range(h[5] // 24):
+            off, info, add = struct.unpack_from("<QQq", d, h[4] + 24 * r)
+            typ, k = info & 0xFFFFFFFF, info >> 32
+            if typ not in TLS_RELOCS and not (k < len(syms) and syms[k][2] == STT_TLS):
+                continue
+            wanted.add(k)
+            at = next((f"{n}+{off - v:#x}" for v, z, n in funcs if v <= off < v + z), f"+{off:#x}")
+            tn = f"R_AARCH64_{TLS_RELOCS[typ]}" if typ in TLS_RELOCS else f"R_AARCH64_#{typ}"
+            out.append(f"rel {names[tgt]} {at} {tn} {sname(k) if k < len(syms) else k}"
+                       f"{'-' if add < 0 else '+'}{abs(add):#x}")
+    for k in sorted(wanted):
+        nm, bind, typ, vis, shndx, val, size = syms[k]
+        out.append(f"sym {sname(k)} {BINDS.get(bind, bind)} {VISES[vis]} {STTS.get(typ, typ)} "
+                   f"{where(shndx)} {val:#x} {size}")
+        if typ == STT_TLS and shndx not in (SHN_UNDEF, SHN_ABS, SHN_COMMON):
+            if not sh[shndx][2] & SHF_TLS:
+                err.append(f"err the TLS symbol {nm} is in {names[shndx]}, not a TLS section")
+            elif val + size > sh[shndx][5]:
+                err.append(f"err the TLS symbol {nm} (value {val:#x}, size {size}) is outside its "
+                           f"section's {sh[shndx][5]} bytes")
+    def key(line):  # by kind, then field by field, offsets by number
+        return [(int(m.group(2), 16), m.group(1)) if (m := re.fullmatch(r"(.*)\+0x([0-9a-f]+)", f)) else (0, f)
+                for f in line.split()]
+    return sorted(out, key=lambda ln: (ln[:3], key(ln))) + err
+
+
+def tlscheck(path, expected):
+    """OBJ's TLS records (`tls`) are exactly the lines of EXPECTED (`#` comments and blank lines
+    aside), as a multiset (a record twice is two records): prints each missing and each extra
+    record, and exits 1 if there is one."""
+    got = collections.Counter(tls_records(path))
+    want = collections.Counter(ln.strip() for ln in open(expected) if ln.strip() and not ln.lstrip().startswith("#"))
+    miss = sorted((want - got).elements())
+    extra = sorted((got - want).elements())
+    for m in miss:
+        print(f"FAIL: {path}: missing {m}")
+    for x in extra:
+        print(f"FAIL: {path}: extra {x}")
+    return 1 if miss or extra else 0
+
+
 def main(argv):
     if len(argv) == 3 and argv[0] == "tag":
         vs = View(argv[1]).all(argv[2]) if argv[2] in BYNAME else []
@@ -429,6 +581,11 @@ def main(argv):
         return show(argv[1])
     if len(argv) == 4 and argv[0] == "patch":
         return patch(*argv[1:])
+    if len(argv) == 2 and argv[0] == "tls":
+        print(*tls_records(argv[1]), sep="\n")
+        return 0
+    if len(argv) == 3 and argv[0] == "tlscheck":
+        return tlscheck(*argv[1:])
     print(__doc__)
     return 2
 

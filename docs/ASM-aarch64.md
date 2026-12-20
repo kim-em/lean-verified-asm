@@ -2939,18 +2939,29 @@ writes its source; the script assembles, links and runs, every program bounded b
   against both positions, must fail that check). A case that
   runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`), both as
   the program declares it and as assembled. Every case, linked or refused, is checked before its
-  link: the name's definitions in its objects must have the case's bindings (the script's own
-  table: a global definition, or for the weak cases a weak one and the other input's strong one),
-  each lying inside its section (`st_value` to `st_value + st_size`); for a case that runs, the
-  one the link takes must have `K < st_size` for the byte at `name+K` the C main reads and writes;
-  and the object's two local-exec relocations must be exactly those to `name+K`, by symbol and
-  signed addend (one check for both outcomes, the refused one in its pair). The controls are
-  copies of `le-edge-addend` with `.size lx_v, 1`, with `lx_v`'s storage one byte short, and with
-  its low relocation to `lx_v+4097` (`LO12_NC` masks the extra `0x1000`); of `weak-over` with its
-  weak `lx_w` declared nine bytes of its eight; of the refused `le-over` with `.size lx_v, 2`, one
-  byte reserved; of `weak-over-far` without its weak definition; and of `le-over-addend` with its
-  low relocation to `lx_v-1`. The strong definitions or the refusal would mask each; each must
-  fail its check. That library must define
+  link against one declarative expectation per object, the script's own table: every TLS
+  section (type, flags, size and alignment), every TLS symbol and every symbol a TLS relocation
+  names (binding, visibility, type, section or `UND`, value and size), and every TLS relocation
+  (type, symbol and signed addend, and the function and offset it applies at), as the
+  assembler wrote them. `elf_view.py tlscheck` compares the object's whole set of such records
+  with it exactly, so no field of a record goes unchecked, and a symbol lying outside its
+  section's bytes is a record of its own that no expectation holds. The table fixes, for
+  instance, the access object's local-exec pair at `lx_f+0x4` and `lx_f+0x8` to `name+K`, each
+  definition's binding (a global one, or for the weak cases a weak one and the other input's
+  strong one) and declared size, losing weak definitions included, and `le-edge`'s `lx_v` at
+  `0xffffef` in a `.tbss` of `0xfffff0` bytes, so its thread-pointer offset is `0xffffff`;
+  `le-over-addend`'s layout must be exactly `le-edge`'s, and its pair the same but for the
+  addend `+1`, so that addend is what overflows. For a case that runs, the definition the link
+  takes must have `K < st_size` for the byte at `name+K` the C main reads and writes. The
+  controls are copies of `le-edge-addend` with `.size lx_v, 1`, with `lx_v`'s storage one byte
+  short, and with its low relocation to `lx_v+4097` (`LO12_NC` masks the extra `0x1000`); of
+  `weak-over` with its weak `lx_w` declared nine bytes of its eight, and without its `.size`; of
+  the refused `le-over` with `.size lx_v, 2`, one byte reserved, and without its `.size`; of
+  `weak-over-far` without its weak definition; of `le-over-addend` with its low relocation to
+  `lx_v-1`, and with its padding one byte longer (so `lx_v` alone would overflow); and of the
+  `le-undef` negative with its pair moved after the `ret`. The strong definitions or the
+  refusal would mask each; each must fail its check, with exactly its own missing and extra
+  records. That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
@@ -2959,9 +2970,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   diagnostic does not depend on the mode, so every refused TLS link, case or negative, is paired
   with a twin: the same flags and inputs, byte for byte, with the access object's local-exec
   pair replaced by initial-exec (to `lx_d` for the undefined-name negative), each operand with or
-  without the optional `#` GCC writes before it. Both objects' TLS relocations, as assembled, must
-  be exactly their two: local-exec's to the case's `name+K` in the refused object, and
-  initial-exec's to the same (or to `lx_d`) in the twin, by symbol and signed addend. The twin must
+  without the optional `#` GCC writes before it. Both objects' TLS records, as assembled, must
+  be exactly the case's expectation: with the local-exec pair in the refused object, and in the
+  twin the initial-exec pair at the same offsets to the same `name+K` (or to `lx_d`), the name
+  undefined there, global, default and TLS. The twin must
   link, to an output of the intended kind in the loader's view (a dynamic executable, or a PIE for
   the `-pie` negative) that passes the hygiene check of every other output (an `RW` `GNU_STACK`,
   and no `TEXTREL`), and the two links' `ld` argument vectors must be equal. They are captured as
@@ -3199,12 +3211,15 @@ the descriptor of thread-local names defined in the program (global, local, hidd
 accessor's name, the name it reaches, model, registers and declared clobbers) must be exactly
 the one the script writes out itself. The script checks:
 
-* each object's words and relocations against its own encoder of each model's sequence, and
-  the binding, visibility and size of each name it defines (`lx_big`'s 1 MiB, which its addend
-  accesses stay inside, and 8 bytes for each of the others), each in a TLS section of its kind
-  (`SHT_PROGBITS` for the initialised names, `SHT_NOBITS` for `lx_big`'s zeros, which must take no
-  file space) and backed by it (every byte of `st_value` to `st_value + st_size` inside the
-  section, as assembled);
+* each object's words against its own encoder of each model's sequence, and its whole set of
+  TLS records (`elf_view.py tls`) exactly against one expectation: the TLS sections (`.tdata`
+  `SHT_PROGBITS` for the initialised names, `.tbss` `SHT_NOBITS` for `lx_big`'s zeros, which take
+  no file space, with their flags, sizes and alignments), every TLS symbol (binding, visibility,
+  type, section, value and size: `lx_big`'s 1 MiB, which its addend accesses stay inside, and 8
+  bytes for each of the others; the imports `lx_counter` and `lx_libtls` undefined, global and
+  default), each backed by its section (every byte of `st_value` to `st_value + st_size` inside
+  it), and every TLS relocation (each accessor's model relocations at their words, by type,
+  symbol and signed addend), with no field unchecked;
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3260,11 +3275,11 @@ accessor, which must exit 0 and pass the run check with the shortened count, and
 the full count; the
 linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
 those); the object check of the descriptor program with one same-size change in its last
-accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
-relocations' only), and with `lx_own_hid` local, `.size lx_big, 8` (however the size is
-spelled), `lx_big`'s storage one byte short, or its `.tbss` made a file-backed
-`.tdata.lx_big` (once each, at the binding, the size, the section's backing and the section's
-type); the note's exactness with the driver first in the link (every `.tdata`
+accessor, a register of one word (the words' diagnostic only) or its relocations' target (its
+four relocation records only, missing and extra), and with `lx_own_hid` local, `.size lx_big, 8`
+(however the size is spelled), `lx_big`'s storage one byte short, its `.tbss` made a
+file-backed `.tdata.lx_big`, or the import `lx_libtls` made weak (each exactly its own missing
+and extra records); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and
 with the addend cases `lx_big+4096`'s set to 16, and flagged out of range (once each); the

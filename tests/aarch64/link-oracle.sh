@@ -521,10 +521,11 @@ done < far-cases.txt
 # (tls-NAME-b.s) and its C main (a trivial one for a failure); a run case's
 # lx_f must be `mrs x0, tpidr_el0; add x0, x0, #HI, lsl #12; add x0, x0, #LO` with HI:LO its
 # TPREL, and run (C's address and value); a fail case must be refused with its diagnostic. Before
-# every case links, run or refused, its objects are checked as assembled, whatever the program
-# declares (tlsdefs, lerel): its name's definitions must have the case's bindings and lie inside
-# their sections, the one a run takes must hold the byte at name+K its C main reads and writes,
-# and its object's local-exec pair must be exactly the two relocations to name+K. Every
+# every case links, run or refused, each of its input objects' TLS records (every TLS section,
+# symbol and relocation, each with every field) must be exactly its expected ones (tlsrecs,
+# tlsexp: its access's local-exec pair at lx_f's words to name+K), whatever the program declares;
+# a refused case's in its pair, with its twin's. A run's expected definition must hold the byte
+# at name+K its C main reads and writes (tlsreach). Every
 # case must reach its verdict (counted per verdict against this table). Each link runs traced
 # (`gcc -v -Wl,-v`): the ld collect2 ran must be LXA_A64_LINK_DIR's, by path and version, and
 # otherwise the version of the ld on PATH, so that every verdict is that ld's.
@@ -594,30 +595,77 @@ twin() {
   sed -E ${r[@]+"${r[@]}"} -e 's/^\tadd x0, x0, #?:tprel_hi12:([^,]+), lsl #12$/\tadrp x1, :gottprel:\1/' \
     -e 's/^\tadd x0, x0, #?:tprel_lo12_nc:(.+)$/\tldr x1, [x1, :gottprel_lo12:\1]\n\tadd x0, x0, x1/' "$1"
 }
-# tlsrels OBJ: OBJ's TLS relocations, one `TYPE NAME+K` or `TYPE NAME-K` line each (K in hex, as
-# readelf prints the addend: its sign, then its magnitude), in order.
-tlsrels() { readelf -rW "$1" | awk '$3 ~ /^R_AARCH64_TLS/ { sg = $6; a = $7; if (sg == "") { sg = "+"; a = "0" } print $3, $5 sg a }'; }
-# want2 HI LO NAME+K: the two relocation lines HI and LO, both to NAME+K (K in hex).
-want2() { local b=${3%%+*} k=0; [ "$b" != "$3" ] && k=${3#*+}; printf '%s %s+%x\n%s %s+%x\n' "$1" "$b" "$((k))" "$2" "$b" "$((k))"; }
-# relcheck WHO OBJ HI LO NAME+K: OBJ's TLS relocations, as assembled, must be exactly HI and LO,
-# both to NAME+K, by symbol and addend. Prints the failure (naming WHO) and fails.
-relcheck() {
-  local want got
-  want=$(want2 "$3" "$4" "$5"); got=$(tlsrels "$2")
-  [ "$got" = "$want" ] || { echo "$1's TLS relocations are $(tr '\n' ';' <<< "$got") not $(tr '\n' ';' <<< "$want")"; return 1; }
+# The TLS records (elf_view.py tls: every TLS section, symbol and relocation, each with every
+# field) of each fixture object, but its access's relocations: KEY RECORD, KEY the case (its
+# object tls-KEY.o), the case's other input (KEY-b: tls-CASE-b.o) or the negative (tlsneg-KEY.o).
+# Each object's access (lx_f: mrs, then the local-exec pair at +0x4 and +0x8, then ret) adds its
+# two relocations to the case's NAME+K (tlsexp). The layouts are the cases' own: le-edge's lx_v
+# at 0xffffef in a .tbss that is the whole TLS segment, so at TPREL 16 + 0xffffef = 0xffffff
+# (which its run shows), and le-over's one byte on.
+tlsrecs=$(cat <<'REC'
+le-edge sec .tbss NOBITS WAT 16777200 1
+le-edge sym lx_pad LOCAL DEFAULT TLS .tbss 0x0 16777199
+le-edge sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffef 1
+le-over sec .tbss NOBITS WAT 16777201 1
+le-over sym lx_pad LOCAL DEFAULT TLS .tbss 0x0 16777200
+le-over sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1
+le-align64 sec .tdata PROGBITS WAT 8 64
+le-align64 sym lx_v GLOBAL DEFAULT TLS .tdata 0x0 8
+weak-over sec .tdata PROGBITS WAT 8 8
+weak-over sym lx_w WEAK DEFAULT TLS .tdata 0x0 8
+weak-over-b sec .tdata PROGBITS WAT 264 8
+weak-over-b sym lx_w GLOBAL DEFAULT TLS .tdata 0x100 8
+weak-over-far sec .tdata PROGBITS WAT 8 8
+weak-over-far sym lx_w WEAK DEFAULT TLS .tdata 0x0 8
+weak-over-far-b sec .tbss NOBITS WAT 16777224 8
+weak-over-far-b sym lx_w GLOBAL DEFAULT TLS .tbss 0x1000000 8
+gc-pad sec .tbss.pad NOBITS WAT 16777216 1
+gc-pad sec .tbss.v NOBITS WAT 1 1
+gc-pad sym lx_v GLOBAL DEFAULT TLS .tbss.v 0x0 1
+le-edge-addend sec .tbss NOBITS WAT 16777200 1
+le-edge-addend sym lx_pad LOCAL DEFAULT TLS .tbss 0x0 16777198
+le-edge-addend sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffee 2
+le-over-addend sec .tbss NOBITS WAT 16777200 1
+le-over-addend sym lx_pad LOCAL DEFAULT TLS .tbss 0x0 16777199
+le-over-addend sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffef 1
+le-dso sym lx_d GLOBAL DEFAULT TLS UND 0x0 0
+le-dso-pie sym lx_d GLOBAL DEFAULT TLS UND 0x0 0
+le-undef sym lx_u GLOBAL DEFAULT TLS UND 0x0 0
+REC
+)
+# tlsexp KEY [NAME+K]: KEY's expected TLS records, with its access's local-exec pair to NAME+K.
+tlsexp() {
+  local acc=${2:-} b k=0
+  awk -v key="$1" '$1 == key { sub(/^[^ ]+ /, ""); print }' <<< "$tlsrecs"
+  [ -n "$acc" ] || return 0
+  b=${acc%%+*}; [ "$b" != "$acc" ] && k=${acc#*+}
+  printf 'rel .text lx_f+0x4 R_AARCH64_TLSLE_ADD_TPREL_HI12 %s+%#x\nrel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC %s+%#x\n' "$b" "$((k))" "$b" "$((k))" |
+    sed 's/+0$/+0x0/'
 }
-# lerel WHO OBJ NAME+K: relcheck of a local-exec pair, the one check of every TLS case's object,
-# linked or refused.
-lerel() { relcheck "$1" "$2" R_AARCH64_TLSLE_ADD_TPREL_HI12 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC "$3"; }
-# pair NAME MODE SRC DIAG ACC [SYM]: the refused link of SRC (its object x.o) and its twin's
-# (above), with the flags pfl and the inputs after x.o pin (both arrays; pneg: flags for the
-# refused link alone, a control's). Prints each failure and fails: the refused object's TLS
-# relocations must be exactly its two local-exec ones to ACC (NAME+K, the case's access), and the
-# twin's its two initial-exec ones to ACC (or SYM, if given), each by symbol and addend, as
-# assembled; the refused link must exit nonzero with DIAG, the twin link must succeed with an
-# output of MODE's kind, the two argv must be equal.
+# twinexp [SYM]: the twin's records from its refused object's (stdin): the local-exec pair made
+# initial-exec's (adrp and ldr at the same words), to SYM+0x0 if given, which is then an undefined
+# global TLS name too.
+twinexp() {
+  sed -e 's/ R_AARCH64_TLSLE_ADD_TPREL_HI12 / R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 /' \
+    -e 's/ R_AARCH64_TLSLE_ADD_TPREL_LO12_NC / R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC /' \
+    ${1:+-e "/^rel /s/ [^ ]*\$/ $1+0x0/"}
+  [ -z "${1:-}" ] || echo "sym $1 GLOBAL DEFAULT TLS UND 0x0 0"
+}
+# tlsobj WHO OBJ EXPECTED: OBJ's TLS records must be exactly EXPECTED's (a file). Prints the
+# failure (naming WHO) and fails.
+tlsobj() {
+  local out
+  out=$(python3 -I "$view" tlscheck "$2" "$3") || { echo "$1's TLS records: $(sed "s|^FAIL: $2: ||" <<< "$out" | tr '\n' ';')"; return 1; }
+}
+# pair NAME MODE SRC DIAG KEY ACC [SYM]: the refused link of SRC (its object x.o) and its
+# twin's (above), with the flags pfl and the inputs after x.o pin (both arrays; pneg: flags for
+# the refused link alone, a control's). Prints each failure and fails: the refused object's TLS
+# records must be exactly KEY's with its access to ACC (NAME+K), and the twin's the same made
+# initial-exec (to SYM, if given; twinexp); the refused link must exit nonzero with DIAG, the
+# twin link must succeed with an output of MODE's kind that passes hygchk, the two argv must be
+# equal.
 pair() {
-  local n=$1 mode=$2 src=$3 diag=$4 acc=$5 sym=${6:-} d k want s1=0 s2=0 bad=0
+  local n=$1 mode=$2 src=$3 diag=$4 key=$5 acc=$6 sym=${7:-} d k want s1=0 s2=0 bad=0
   local dn=$tmp/pair/$n/neg dt=$tmp/pair/$n/twin
   rm -rf "$tmp/pair/$n"; mkdir -p "$dn" "$dt"
   cp "$src" "$dn/x.s"; twin "$src" "$sym" > "$dt/x.s"
@@ -626,8 +674,9 @@ pair() {
     as --fatal-warnings "$d/x.s" -o "$d/x.o" 2> "$d/as.err" || { echo "as rejects $d/x.s: $(head -1 "$d/as.err")"; return 1; }
     ln -sf "$tmp/libtlsneg.so" "$d/libtlsneg.so"
   done
-  lerel "the refused object" "$dn/x.o" "$acc" || bad=1
-  relcheck "the twin" "$dt/x.o" R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC "${sym:-$acc}" || bad=1
+  tlsexp "$key" "$acc" > "$dn/tls.exp"; twinexp "$sym" < "$dn/tls.exp" > "$dt/tls.exp"
+  tlsobj "the refused object" "$dn/x.o" "$dn/tls.exp" || bad=1
+  tlsobj "the twin" "$dt/x.o" "$dt/tls.exp" || bad=1
   (cd "$dn" && LXA_LD_ARGV=$dn/argv LXA_LD_REAL=$ldreal gcc -B"$tmp/ldw/" ${B[@]+"${B[@]}"} -fuse-ld=bfd -v -Wl,-v \
     -fno-use-linker-plugin ${pfl[@]+"${pfl[@]}"} ${pneg[@]+"${pneg[@]}"} -o x "$tmp/tls-main.o" x.o ${pin[@]+"${pin[@]}"}) > "$dn/ld.log" 2>&1 || s1=$?
   (cd "$dt" && LXA_LD_ARGV=$dt/argv LXA_LD_REAL=$ldreal gcc -B"$tmp/ldw/" ${B[@]+"${B[@]}"} -fuse-ld=bfd -v -Wl,-v \
@@ -645,36 +694,15 @@ pair() {
   cmp -s "$dn/argv" "$dt/argv" || { echo "the refused link's ld argv is not the twin's: $(cmp "$dn/argv" "$dt/argv" 2>&1 | head -1)"; bad=1; }
   return $bad
 }
-# The bindings of each TLS case's name, as its objects define it, in link order (the case's
-# object, then its other input): `-` for none. The weak cases' strong definition is the other
-# input's.
-declare -A tlsbind=([le-edge]=GLOBAL [le-over]=GLOBAL [le-align64]=GLOBAL [weak-over]="WEAK GLOBAL"
-  [weak-over-far]="WEAK GLOBAL" [gc-pad]=GLOBAL [gc-pad-gc]=GLOBAL [le-edge-addend]=GLOBAL
-  [le-over-addend]=GLOBAL)
-# tlsdefs CASE NAME+K OUTCOME OBJ...: NAME's TLS definitions in OBJ... must have CASE's bindings
-# (tlsbind), each must lie inside its section (st_value + st_size <= sh_size), linked or refused,
-# and for a case that runs, the one the link takes (the GLOBAL one, or else the WEAK one) must
-# hold the byte at NAME+K (K < st_size), which its C main reads and writes. Prints the failure,
-# or nothing.
-tlsdefs() {
-  local c=$1 sym=$2 outc=$3 base=${2%%+*} k=0 o bs got=() win= wz bind v z i sz
-  [ "$base" != "$sym" ] && k=${sym#*+}; shift 3
-  for o in "$@"; do
-    bs=
-    while read -r bind v z i; do
-      sz=$(readelf -SW "$o" | sed -n "s/^ *\[ *$i\] *//p" | awk '{ print $5 }')
-      [[ $sz =~ ^[0-9a-f]+$ ]] || { echo "$o: no section $i for $base"; return 1; }
-      if [ $((16#$v + z)) -gt $((16#$sz)) ]; then
-        echo "$o: $base (st_value $(printf '0x%x' $((16#$v))), st_size $((z))) is not inside its section's $((16#$sz)) bytes"; return 1; fi
-      bs=${bs:+$bs,}$bind
-      if [ "$bind" = GLOBAL ] || { [ "$bind" = WEAK ] && [ -z "$win" ]; }; then win="$o $z"; fi
-    done < <(readelf -sW "$o" | awk -v n="$base" '$8 == n && $4 == "TLS" && $7 != "UND" { print $5, $2, $3, $7 }')
-    got+=("${bs:--}")
-  done
-  [ "${got[*]}" = "${tlsbind[$c]:-?}" ] || { echo "$base's definitions in $* are bound '${got[*]}', not '${tlsbind[$c]:-?}'"; return 1; }
-  [ "$outc" = run ] || return 0
-  read -r o wz <<< "$win"
-  if [ $((k)) -ge $((wz)) ]; then echo "$o: $sym is outside $base's $((wz)) bytes (st_size)"; return 1; fi
+# tlsreach CASE OBJ NAME+K: in CASE's expected records (its object's, keyed OBJ, and its other
+# input's), the definition of NAME the link takes (the global one, or else the weak one) holds
+# the byte at NAME+K its C main reads and writes. Prints the failure and fails.
+tlsreach() {
+  local b=${3%%+*} k=0 z
+  [ "$b" != "$3" ] && k=${3#*+}
+  z=$({ tlsexp "$2"; tlsexp "$1-b"; } | awk -v n="$b" '$1 == "sym" && $2 == n && $6 != "UND" { if ($3 == "GLOBAL") g = $8; else if ($3 == "WEAK" && w == "") w = $8 }
+    END { print (g != "" ? g : w) }')
+  [ -n "$z" ] && [ $((k)) -lt $((z)) ] || { echo "$3 is outside $b's ${z:-no} bytes, in the expected records"; return 1; }
 }
 printf 'int main(void) { return 0; }\n' > tls-main.c
 cc -c -fPIE -o tls-main.o tls-main.c || note "compiling tls-main.c failed"
@@ -685,17 +713,22 @@ while IFS=$'\t' read -r name link obj outcome tp sym diag; do
   objs=("tls-$obj.o")
   if [ -f "$b-b.s" ]; then asm "$b-b" || continue; objs+=("$b-b.o"); fi
   gc=(); [ "$link" = nopie-gc ] && gc=(-Wl,--gc-sections)
-  # Linked or refused: the name's definitions, and the access's relocations (in the refused
-  # pair's copy of the object, by pair).
-  ext=$(tlsdefs "$name" "$sym" "$outcome" "${objs[@]}") || { note "tls $name: $ext"; continue; }
+  # Linked or refused, every input object's TLS records, exactly: the other input's here, the
+  # case's own here for a run and in its pair's copy for a refusal.
+  if [ -f "$b-b.o" ]; then
+    tlsexp "$name-b" > "$b-b.tls.exp"
+    ext=$(tlsobj "$b-b.o" "$b-b.o" "$b-b.tls.exp") || { note "tls $name: $ext"; continue; }
+  fi
   if [ "$outcome" = fail ]; then
     # A refusal: through its twin.
     pfl=(-no-pie -fno-pie ${gc[@]+"${gc[@]}"}); pin=("${objs[@]:1}"); pin=(${pin[@]+"${pin[@]/#/$tmp/}"}); pneg=()
-    if pair "$b" nopie "tls-$obj.s" "$diag" "$sym" > "$b.pair"; then ntfail=$((ntfail + 1))
+    if pair "$b" nopie "tls-$obj.s" "$diag" "$obj" "$sym" > "$b.pair"; then ntfail=$((ntfail + 1))
     else note "tls $name: $(tr '\n' ';' < "$b.pair")"; fi
     continue
   fi
-  ext=$(lerel "tls-$obj.o" "tls-$obj.o" "$sym") || { note "tls $name: $ext"; continue; }
+  tlsexp "$obj" "$sym" > "$b.tls.exp"
+  ext=$(tlsobj "tls-$obj.o" "tls-$obj.o" "$b.tls.exp") || { note "tls $name: $ext"; continue; }
+  ext=$(tlsreach "$name" "$obj" "$sym") || { note "tls $name: $ext"; continue; }
   m=$b.c; [ -f "$m" ] || m=tls-main.c
   ls=0; cc -v -Wl,-v -no-pie -fno-pie ${gc[@]+"${gc[@]}"} -o "$b" "$m" "${objs[@]}" > "$b.ld" 2>&1 || ls=$?
   ldran "$b.ld" || continue
@@ -712,38 +745,43 @@ while IFS=$'\t' read -r name link obj outcome tp sym diag; do
     run "./$b" && { grep -qx "lx-tls ok" run.out && ntrun=$((ntrun + 1)) || note "tls $name: the run did not print lx-tls ok"; }
   else note "tls $name: ld refuses it: $(grep -E 'error|truncated|undefined' "$b.ld" | head -2 | tr '\n' ' ')"; fi
 done < tls-cases-want.txt
-# The definition and relocation checks' controls, each a copy of a case's source with one line
-# changed, checked with the case's other input, each failing with its own diagnostic (@: the
-# copy's object):
-# - le-edge-addend (lx_v+1 of a two-byte lx_v) with `.size lx_v, 1`, and with lx_v's storage one
-#   byte short (`.zero 1`, its .size still 2);
-# - weak-over's weak lx_w (eight bytes of .tdata) declared nine bytes, which the strong lx_w the
-#   link takes would mask;
-# - the refused le-over with `.size lx_v, 2`, one byte reserved, and weak-over-far without its
-#   weak definition (its label renamed: lx_w is then an undefined weak name), which the strong one
-#   would mask;
-# - le-edge-addend's low relocation to lx_v+4097 (LO12_NC masks the 0x1000: the linked words are
-#   the same), and the refused le-over-addend's to lx_v-1.
-while IFS='|' read -r c case acc outc kind prog want; do
-  [ "$addends" = 1 ] || [ "${case%-addend}" = "$case" ] || continue
-  awk "$prog"' END { exit n != 1 }' "tls-$case.s" > "tlsext-$c.s" || { note "the control $c changes no one line"; continue; }
-  asm "tlsext-$c" || continue
-  xo=(); [ -f "tls-$case-b.o" ] && xo=("tls-$case-b.o")
-  case $kind in
-    defs) got=$(tlsdefs "$case" "$acc" "$outc" "tlsext-$c.o" ${xo[@]+"${xo[@]}"}) ;;
-    rel) got=$(lerel "tlsext-$c.o" "tlsext-$c.o" "$acc") ;;
-  esac && { note "the control $c passes the $kind check"; continue; }
-  want=${want//@/tlsext-$c.o}
-  [ "$got" = "$want" ] || note "the control $c fails with \"$got\", not \"$want\""
+# The TLS records' controls, each a copy of a fixture's source with N lines changed, whose records
+# must then differ from its key's exactly by the missing and extra records listed:
+# - le-edge-addend (lx_v+1 of a two-byte lx_v) with `.size lx_v, 1`; with lx_v's storage one
+#   byte short (`.zero 1`, its .size still 2); and with its low relocation to lx_v+4097 (LO12_NC
+#   masks the 0x1000: the linked words would be the same);
+# - weak-over's weak lx_w (eight bytes of .tdata, which the strong lx_w the link takes would
+#   mask) declared nine bytes, and without its .size (st_size 0);
+# - the refused le-over with `.size lx_v, 2`, one byte reserved, and without its .size;
+#   weak-over-far without its weak definition (its label renamed: lx_w is then an undefined weak
+#   name); le-over-addend with its low relocation to lx_v-1, and with its padding one byte longer
+#   (lx_v at 0xfffff0: the overflow would then not be the addend's);
+# - le-undef's access, both adds, moved after the ret (in lx_f still, at other words).
+while IFS='|' read -r c src key acc nl prog want; do
+  [ "$addends" = 1 ] || [ "${key%-addend}" = "$key" ] || continue
+  awk "$prog"' END { exit n != '"$nl"' }' "$src" > "tlsctl-$c.s" || { note "the TLS records control $c changes no $nl lines"; continue; }
+  asm "tlsctl-$c" || continue
+  tlsexp "$key" "$acc" > "tlsctl-$c.exp"
+  s=0; python3 -I "$view" tlscheck "tlsctl-$c.o" "tlsctl-$c.exp" > "tlsctl-$c.out" || s=$?
+  if [ $s -ne 1 ] || [ "$(sed "s|^FAIL: tlsctl-$c.o: ||" "tlsctl-$c.out" | sort)" != "$(tr ';' '\n' <<< "$want" | sort)" ]; then
+    note "the TLS records control $c does not fail with exactly its records (status $s): $(tr '\n' ';' < "tlsctl-$c.out")"; fi
 done <<'CTL'
-size|le-edge-addend|lx_v+1|run|defs|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { $0 = "\t.size lx_v, 1"; n++ } print }|@: lx_v+1 is outside lx_v's 1 bytes (st_size)
-back|le-edge-addend|lx_v+1|run|defs|{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1"; n++; lab = 0 } if ($0 ~ /^lx_v:[ \t]*$/) lab = 1; print }|@: lx_v (st_value 0xffffee, st_size 2) is not inside its section's 16777199 bytes
-weak|weak-over|lx_w|run|defs|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_w[ \t]*,/) { $0 = "\t.size lx_w, 9"; n++ } print }|@: lx_w (st_value 0x0, st_size 9) is not inside its section's 8 bytes
-over|le-over|lx_v|fail|defs|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { $0 = "\t.size lx_v, 2"; n++ } print }|@: lx_v (st_value 0xfffff0, st_size 2) is not inside its section's 16777201 bytes
-wgone|weak-over-far|lx_w|fail|defs|{ if ($0 ~ /^lx_w:[ \t]*$/) { $0 = ".Lgone:"; n++ } print }|lx_w's definitions in @ tls-weak-over-far-b.o are bound '- GLOBAL', not 'WEAK GLOBAL'
-lo4097|le-edge-addend|lx_v+1|run|rel|{ if ($0 ~ /:tprel_lo12_nc:lx_v\+1$/) { sub(/lx_v\+1$/, "lx_v+4097"); n++ } print }|@'s TLS relocations are R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_v+1;R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+1001; not R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_v+1;R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+1;
-lom1|le-over-addend|lx_v+1|fail|rel|{ if ($0 ~ /:tprel_lo12_nc:lx_v\+1$/) { sub(/lx_v\+1$/, "lx_v-1"); n++ } print }|@'s TLS relocations are R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_v+1;R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v-1; not R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_v+1;R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+1;
+size|tls-le-edge-addend.s|le-edge-addend|lx_v+1|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { $0 = "\t.size lx_v, 1"; n++ } print }|missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffee 2;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffee 1
+back|tls-le-edge-addend.s|le-edge-addend|lx_v+1|1|{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1"; n++; lab = 0 } if ($0 ~ /^lx_v:[ \t]*$/) lab = 1; print }|missing sec .tbss NOBITS WAT 16777200 1;extra sec .tbss NOBITS WAT 16777199 1;extra err the TLS symbol lx_v (value 0xffffee, size 2) is outside its section's 16777199 bytes
+lo4097|tls-le-edge-addend.s|le-edge-addend|lx_v+1|1|{ if ($0 ~ /:tprel_lo12_nc:lx_v\+1$/) { sub(/lx_v\+1$/, "lx_v+4097"); n++ } print }|missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1001
+weak|tls-weak-over.s|weak-over|lx_w|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_w[ \t]*,/) { $0 = "\t.size lx_w, 9"; n++ } print }|missing sym lx_w WEAK DEFAULT TLS .tdata 0x0 8;extra sym lx_w WEAK DEFAULT TLS .tdata 0x0 9;extra err the TLS symbol lx_w (value 0x0, size 9) is outside its section's 8 bytes
+wnosize|tls-weak-over.s|weak-over|lx_w|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_w[ \t]*,/) { n++; next } print }|missing sym lx_w WEAK DEFAULT TLS .tdata 0x0 8;extra sym lx_w WEAK DEFAULT TLS .tdata 0x0 0
+over|tls-le-over.s|le-over|lx_v|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { $0 = "\t.size lx_v, 2"; n++ } print }|missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 2;extra err the TLS symbol lx_v (value 0xfffff0, size 2) is outside its section's 16777201 bytes
+nosize|tls-le-over.s|le-over|lx_v|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { n++; next } print }|missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 0
+wgone|tls-weak-over-far.s|weak-over-far|lx_w|1|{ if ($0 ~ /^lx_w:[ \t]*$/) { $0 = ".Lgone:"; n++ } print }|missing sym lx_w WEAK DEFAULT TLS .tdata 0x0 8;extra sym lx_w WEAK DEFAULT TLS UND 0x0 8
+lom1|tls-le-over-addend.s|le-over-addend|lx_v+1|1|{ if ($0 ~ /:tprel_lo12_nc:lx_v\+1$/) { sub(/lx_v\+1$/, "lx_v-1"); n++ } print }|missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v-0x1
+shift|tls-le-over-addend.s|le-over-addend|lx_v+1|1|{ if (lab && $0 ~ /^[ \t]*\.zero /) { $0 = "\t.zero 16777200"; n++; lab = 0 } if ($0 ~ /^lx_pad:[ \t]*$/) lab = 1; print }|missing sec .tbss NOBITS WAT 16777200 1;extra sec .tbss NOBITS WAT 16777201 1;missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffef 1;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1
+moved|tlsneg-le-undef.s|le-undef|lx_u|2|/^\tadd x0, x0, #?:tprel_/ { held = held $0 "\n"; n++; next } { print } $0 == "\tret" { printf "%s", held }|missing rel .text lx_f+0x4 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;extra rel .text lx_f+0xc R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0
 CTL
+# le-over-addend's refusal is its addend's: its records are le-edge's, which links and runs at
+# TPREL 0xffffff, but for the access's addend (+1 for +0).
+if [ "$addends" = 1 ] && [ "$(tlsexp le-over-addend lx_v+1 | sed 's/+0x1$/+0x0/')" != "$(tlsexp le-edge lx_v)" ]; then
+  note "le-over-addend's expected records are not le-edge's with the addend 1 for 0"; fi
 wr=$(awk -F'\t' '$4 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$4 == "fail"' tls-cases-want.txt | wc -l)
 [ "$ntrun" -eq "$wr" ] && [ "$ntfail" -eq "$wf" ] ||
   note "TLS cases: $ntrun of $wr linked and ran, $ntfail of $wf refused with their diagnostics and twins"
@@ -783,7 +821,7 @@ while IFS=$'\t' read -r name mode diag; do
   sym=$(sed -n "s/.*\`\([^']*\)'.*/\1/p" <<< "$diag")
   tsym=""; [ "$name" = le-undef ] && tsym=lx_d
   pfl=(-Wl,-y,"$sym" "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
-  if ! pair "$b" "$mode" "$b.s" "$diag" "$sym" "$tsym" > "$b.pair"; then
+  if ! pair "$b" "$mode" "$b.s" "$diag" "$name" "$sym" "$tsym" > "$b.pair"; then
     note "tls negative $name: $(tr '\n' ';' < "$b.pair")"; continue; fi
   want=$(libdefs "$sym"); got=$(defs "$tmp/pair/$b/neg/ld.log" "$sym")
   if [ "$got" = "$want" ]; then ntnegok=$((ntnegok + 1))
@@ -813,7 +851,7 @@ while IFS='|' read -r n extra negx want; do
   read -r -a xe <<< "$extra"
   pfl=(-Wl,-y,lx_d "${fl[@]}" ${xe[@]+"${xe[@]}"}); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
   [ -z "$negx" ] || pneg=("$negx")
-  s=0; pair "pctl-$n" pie tlsneg-le-dso-pie.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" lx_d > "pctl-$n.out" || s=$?
+  s=0; pair "pctl-$n" pie tlsneg-le-dso-pie.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso-pie lx_d > "pctl-$n.out" || s=$?
   if [ $s -ne 0 ] && grep -qF -- "$want" "pctl-$n.out"; then npctl=$((npctl + 1))
   else note "the pair control $n (pie, then '$extra${negx:+, and $negx for the refused link}') is not caught by \"$want\": $(tr '\n' ';' < "pctl-$n.out")"; fi
 done <<'CTL'
@@ -825,21 +863,21 @@ CTL
 [ "$(grep -c . "pctl-argv.out")" -eq 1 ] || note "the argv pair control fails more than its argv comparison: $(tr '\n' ';' < pctl-argv.out)"
 modefl nopie
 pfl=(-Wl,-y,lx_d "${fl[@]}" "-Wl,-rpath,$tmp/one -pie two"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
-if pair pctl-rpath nopie tlsneg-le-dso.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" lx_d > pctl-rpath.out; then npctl=$((npctl + 1))
+if pair pctl-rpath nopie tlsneg-le-dso.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-rpath.out; then npctl=$((npctl + 1))
 else note "the pair control with an rpath holding ' -pie ' fails: $(tr '\n' ';' < pctl-rpath.out)"; fi
 # The same pair with both operands spelled with GCC's optional `#` must pass (twin rewrites
 # either spelling).
 sed -E 's/^(\tadd x0, x0, ):tprel_/\1#:tprel_/' tlsneg-le-dso.s > tlsneg-le-dso-hash.s
 pfl=(-Wl,-y,lx_d "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
 if [ "$(grep -c '#:tprel_' tlsneg-le-dso-hash.s)" -ne 2 ]; then note "the '#' pair control spells no two operands with '#'"
-elif pair pctl-hash nopie tlsneg-le-dso-hash.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" lx_d > pctl-hash.out; then npctl=$((npctl + 1))
+elif pair pctl-hash nopie tlsneg-le-dso-hash.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-hash.out; then npctl=$((npctl + 1))
 else note "the pair control with '#:tprel_' operands fails: $(tr '\n' ';' < pctl-hash.out)"; fi
 # And with only its low relocation to lx_d+8 (ld's diagnostic, from the high one, unchanged), it
 # must fail at the refused object's relocations.
 sed -E 's/^(\tadd x0, x0, #?:tprel_lo12_nc:)lx_d$/\1lx_d+8/' tlsneg-le-dso.s > tlsneg-le-dso-lo8.s
-s=0; pair pctl-lo8 nopie tlsneg-le-dso-lo8.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" lx_d > pctl-lo8.out || s=$?
+s=0; pair pctl-lo8 nopie tlsneg-le-dso-lo8.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-lo8.out || s=$?
 if cmp -s tlsneg-le-dso.s tlsneg-le-dso-lo8.s; then note "the low-relocation pair control changes nothing"
-elif [ $s -ne 0 ] && grep -qF "the refused object's TLS relocations are R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_d+0;R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+8;" pctl-lo8.out; then npctl=$((npctl + 1))
+elif [ $s -ne 0 ] && grep -qF "the refused object's TLS records: missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+0x8;" pctl-lo8.out; then npctl=$((npctl + 1))
 else note "the pair control with the low relocation to lx_d+8 is not caught at the refused object's relocations: $(tr '\n' ';' < pctl-lo8.out)"; fi
 # And le-dso-pie's with a word naming libc's stderr in its .text, after its function (ld's
 # diagnostic unchanged; the twin links, with a text relocation), it must fail at the twin's
@@ -847,16 +885,16 @@ else note "the pair control with the low relocation to lx_d+8 is not caught at t
 awk '{ print } $0 == "\tret" { print "\t.xword stderr"; n++ } END { exit n != 1 }' tlsneg-le-dso-pie.s > tlsneg-le-dso-pie-tr.s ||
   note "the TEXTREL pair control adds no one word"
 modefl pie; pfl=(-Wl,-y,lx_d "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
-s=0; pair pctl-textrel pie tlsneg-le-dso-pie-tr.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" lx_d > pctl-textrel.out || s=$?
+s=0; pair pctl-textrel pie tlsneg-le-dso-pie-tr.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso-pie lx_d > pctl-textrel.out || s=$?
 if [ $s -ne 0 ] && grep -qE "^the twin's output: .*: has TEXTREL" pctl-textrel.out; then npctl=$((npctl + 1))
 else note "the pair control with a text relocation is not caught at the twin's hygiene: $(tr '\n' ';' < pctl-textrel.out)"; fi
 # And le-dso's low relocation to lx_d-8 (readelf: `lx_d - 8`) must fail at the refused object's
 # relocations, by its sign.
 modefl nopie; pfl=(-Wl,-y,lx_d "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
 sed -E 's/^(\tadd x0, x0, #?:tprel_lo12_nc:)lx_d$/\1lx_d-8/' tlsneg-le-dso.s > tlsneg-le-dso-lom8.s
-s=0; pair pctl-lom8 nopie tlsneg-le-dso-lom8.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" lx_d > pctl-lom8.out || s=$?
+s=0; pair pctl-lom8 nopie tlsneg-le-dso-lom8.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-lom8.out || s=$?
 if cmp -s tlsneg-le-dso.s tlsneg-le-dso-lom8.s; then note "the negative-addend pair control changes nothing"
-elif [ $s -ne 0 ] && grep -qF "the refused object's TLS relocations are R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_d+0;R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d-8;" pctl-lom8.out; then npctl=$((npctl + 1))
+elif [ $s -ne 0 ] && grep -qF "the refused object's TLS records: missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d-0x8;" pctl-lom8.out; then npctl=$((npctl + 1))
 else note "the pair control with the low relocation to lx_d-8 is not caught at the refused object's relocations: $(tr '\n' ';' < pctl-lom8.out)"; fi
 [ "$npctl" -eq 9 ] || note "$npctl of the 9 pair controls passed"
 

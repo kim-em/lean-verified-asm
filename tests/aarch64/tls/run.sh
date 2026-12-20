@@ -20,9 +20,10 @@
 # exactly the one written out below: every accessor's symbol, model, destination and scratch
 # registers, and the clobbers derived here from the model (local-exec dst; initial-exec dst and
 # tmp; the descriptor x0, x1, x30, dst and NZCV). The objects (`as --fatal-warnings`) must hold
-# exactly each model's words with those registers and its relocations against the accessor's
-# own symbol, and define each thread-local name with its binding, visibility and size
-# (lx_big's 1 MiB, which its addend accesses stay inside) (check_tls.py obj). They are linked, with the driver (driver.c, trampoline.S) and
+# exactly each model's words with those registers, and their TLS records (elf_view.py tls: every
+# TLS section, symbol and relocation, each with every field) must be exactly check_tls.py's
+# OBJ_TLS and each accessor's relocations at its words against its own symbol (check_tls.py obj).
+# They are linked, with the driver (driver.c, trampoline.S) and
 # libtls.so (which defines lx_libtls; the driver defines lx_counter), into:
 #   nonpic   gen_nonpic.o in a -no-pie executable;        pie     gen_pie.o in a PIE;
 #   ie-lib   libie.so (gen_ie.o) linked by a PIE;         ie-exe  gen_ie.o in a PIE;
@@ -84,13 +85,11 @@
 # another symbol only `addr` and `value`, all at that accessor; a driver without its last
 # accessor must exit 0 and pass the run check (runok) with the shortened inventory's count, and
 # fail it with the full one's; check_tls.py with the thread-pointer offsets moved by 16 must fail every
-# TPREL word of nonpic, and only those; the obj check of gen_dyn.s with one same-size change at
-# its last accessor must fail once, with the words' diagnostic for a changed register and the
-# relocations' for a changed relocation target, and gen_dyn.s with lx_own_hid local (no .globl
-# or .hidden) once, at its binding (the objects must define lx_own_loc LOCAL DEFAULT and
-# lx_own_hid GLOBAL HIDDEN), with `.size lx_big, 8` once, at its size, and with lx_big's storage
-# one byte short once, at its section's backing, and in a file-backed .tdata.lx_big once, at its
-# section's type; the note's exactness must fail for every .tdata
+# TPREL word of nonpic, and only those; the obj check of gen_dyn.s with a changed register in its
+# last accessor must fail once, at its words, and with each of six changes to its TLS records
+# (the last accessor's relocations to another name, lx_own_hid local, lx_big's .size 8, its
+# storage one byte short, its .tbss made file-backed, lx_libtls imported weak) with exactly
+# those records missing and extra; the note's exactness must fail for every .tdata
 # accessor, and only for those, when the driver comes first in the link; nonpic's lx_big bounds
 # all 16 lower in a copy of the note's bounds must fail exactly those rows, and (with the addend
 # cases) its lx_big+4096 bound set to 16 once, or flagged out of range once; libdyn.so with
@@ -483,55 +482,63 @@ nle=$(awk '$1 == "nonpic" && ($4 == "LE" || $3 == "lx_counter")' expected-acc.tx
 s=0; python3 -I "$dir/check_tls.py" link exe nonpic/main gen_nonpic.o expected-acc.txt nonpic 16 > tp16.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL link: ' tp16.out)" -eq "$nle" ] && [ "$(grep -c . tp16.out)" -eq "$nle" ]; then nctl=$((nctl + 1))
 else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of nonpic with status 1 (status $s):"; head -3 tp16.out; fi
-# The obj check's controls, each gen_dyn.s with one same-size change in the last accessor (the
-# sizes agree, so both comparisons run): its final add reads another register (one word
-# changes, its relocations do not), or its four relocations name lx_counter (its operands, not
-# its labels; the words do not change: their immediates are zero). Each must fail exactly once, with its own diagnostic.
+# The obj check's controls, each a copy of gen_dyn.s with a change, each of which must fail the
+# obj check with exactly its own failures and exit 1. First the words: the last accessor's final
+# add reads another register (one word changes, no TLS record).
 read -r lastd lasty <<< "$(awk -v f="$last" '$1 == "dyn" && $2 == f { print $5, $3 }' acc.txt)"
-objctl() { # NAME AWK-ACTION PATTERN: the action rewrites each line ($0) of the last accessor
-  awk -v f="$last" -v d="$lastd" -v y="$lasty" '$0 == f ":" { in_f = 1 } $0 == ".Lend_" f ":" { in_f = 0 }
-    in_f { '"$2"' } { print }' gen_dyn.s > "gen_$1.s"
-  cmp -s gen_dyn.s "gen_$1.s" && { bad "the obj control $1 changes nothing"; return; }
-  traced as "gen_$1.as" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "gen_$1.o" "gen_$1.s" || { bad "as rejects gen_$1.s"; return; }
-  local s=0; python3 -I "$dir/check_tls.py" obj dyn "gen_$1.o" expected-acc.txt > "$1.out" || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -c . "$1.out")" -eq 1 ] && grep -qE "^FAIL obj: gen_$1\.o: $last$3" "$1.out"; then nctl=$((nctl + 1))
-  else bad "the obj control $1 does not fail $last once with its diagnostic (status $s):"; head -3 "$1.out"; fi
-}
-objctl objword 'if ($0 == "\tadd x" d ", x0, x1") $0 = "\tadd x" d ", x0, x2"' " \(GD, x[0-9]+, x[0-9]+\): words "
-objctl objrel 'if ($0 !~ /:$/) gsub(y, "lx_counter")' ": relocations "
-# And the symbols' attributes: gen_dyn.s without lx_own_hid's .globl and .hidden (a second local
-# name, every word and relocation the same) must fail exactly once, at lx_own_hid's binding.
-awk '$0 != "\t.globl lx_own_hid" && $0 != "\t.hidden lx_own_hid"' gen_dyn.s > gen_objvis.s
+awk -v f="$last" -v d="$lastd" '$0 == f ":" { in_f = 1 } $0 == ".Lend_" f ":" { in_f = 0 }
+  in_f && $0 == "\tadd x" d ", x0, x1" { $0 = "\tadd x" d ", x0, x2" } { print }' gen_dyn.s > gen_objword.s
 s=0
-if [ "$(wc -l < gen_objvis.s)" -ne $(($(wc -l < gen_dyn.s) - 2)) ]; then bad "the attribute control removes no .globl and .hidden of lx_own_hid"
-elif ! traced as gen_objvis.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_objvis.o gen_objvis.s; then bad "as rejects gen_objvis.s"
+if cmp -s gen_dyn.s gen_objword.s; then bad "the obj control objword changes nothing"
+elif ! traced as gen_objword.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_objword.o gen_objword.s; then bad "as rejects gen_objword.s"
 else
-  python3 -I "$dir/check_tls.py" obj dyn gen_objvis.o expected-acc.txt > objvis.out || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -c . objvis.out)" -eq 1 ] && grep -qF "FAIL obj: gen_objvis.o: the TLS symbol lx_own_hid is [('LOCAL', 'DEFAULT', 8)]" objvis.out; then nctl=$((nctl + 1))
-  else bad "the attribute control (lx_own_hid local) does not fail once at its binding (status $s):"; head -3 objvis.out; fi
+  python3 -I "$dir/check_tls.py" obj dyn gen_objword.o expected-acc.txt > objword.out || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . objword.out)" -eq 1 ] && grep -qE "^FAIL obj: gen_objword\.o: $last \(GD, x[0-9]+, x[0-9]+\): words " objword.out; then nctl=$((nctl + 1))
+  else bad "the obj control objword does not fail $last once with its diagnostic (status $s):"; head -3 objword.out; fi
 fi
-# And its extent: gen_dyn.s with lx_big's .size 8 (whatever the size expression's spelling; its
-# 1 MiB of .tbss still reserved, every word and relocation the same) must fail exactly once, at
-# lx_big's size; with the storage after its label one byte short (.zero 1048575, its .size
-# unchanged) exactly once, at its section's backing; and with its .tbss (which holds lx_big
-# alone) made a file-backed .tdata.lx_big, every address and value the same, exactly once, at its
-# section's type.
-# extctl NAME AWK MSG WHAT: gen_NAME.s from gen_dyn.s by AWK, which must change exactly one line
-# (exit 0); the obj check must fail exactly once, with MSG.
-extctl() {
+# Then the TLS records (elf_view.py tls), each change N lines of gen_dyn.s by AWK (n counts
+# them), and the check's failures exactly the missing and extra records listed:
+# - the last accessor's four relocations naming lx_counter (its operands, not its labels; the
+#   words do not change: their immediates are zero);
+# - lx_own_hid without its .globl and .hidden (a second local name, every word the same);
+# - lx_big's .size 8, whatever the size expression's spelling (its 1 MiB still reserved);
+# - the storage after lx_big's label one byte short (.zero 1048575, its .size unchanged): the
+#   section's size, and the symbol outside it;
+# - lx_big's .tbss (which holds it alone) made a file-backed .tdata.lx_big;
+# - lx_libtls imported weak (.weak lx_libtls added).
+# recctl NAME N AWK RECORDS: RECORDS one `missing R` or `extra R` per line.
+recctl() {
   local s=0
-  awk "$2"' END { exit n != 1 }' gen_dyn.s > "gen_$1.s" || { bad "the $4 control changes no one line of gen_dyn.s"; return; }
+  awk -v f="$last" -v y="$lasty" "$3"' END { exit n != '"$2"' }' gen_dyn.s > "gen_$1.s" || { bad "the obj control $1 changes no $2 lines of gen_dyn.s"; return; }
   traced as "gen_$1.as" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "gen_$1.o" "gen_$1.s" || { bad "as rejects gen_$1.s"; return; }
   python3 -I "$dir/check_tls.py" obj dyn "gen_$1.o" expected-acc.txt > "$1.out" || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -c . "$1.out")" -eq 1 ] && grep -qF "FAIL obj: gen_$1.o: $3" "$1.out"; then nctl=$((nctl + 1))
-  else bad "the $4 control does not fail once with its diagnostic (status $s):"; head -3 "$1.out"; fi
+  if [ $s -eq 1 ] && [ "$(sort "$1.out")" = "$(sed "s|^|FAIL obj: gen_$1.o: |" <<< "$4" | sort)" ]; then nctl=$((nctl + 1))
+  else bad "the obj control $1 does not fail with exactly its TLS records (status $s):"; head -10 "$1.out"; fi
 }
-extctl objsize '{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_big[ \t]*,/) { $0 = "\t.size lx_big, 8"; n++ } print }' \
-  "the TLS symbol lx_big is [('GLOBAL', 'DEFAULT', 8)]" "size (.size lx_big, 8)"
-extctl objback '{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1048575"; n++; lab = 0 } if ($0 ~ /^lx_big:[ \t]*$/) lab = 1; print }' \
-  "the TLS symbol lx_big (st_value 0x0, st_size 1048576) is not inside its section's 1048575 bytes" "backing (.zero 1048575)"
-extctl objprog '{ if ($0 ~ /^[ \t]*\.section[ \t]+\.tbss[ \t]*,/) { $0 = "\t.section .tdata.lx_big,\"awT\",@progbits"; n++ } print }' \
-  "the TLS symbol lx_big is in a PROGBITS section with flags WAT, not a TLS NOBITS one" "storage (.tdata.lx_big)"
+rels=""
+for w in "0x4 TLSDESC_ADR_PAGE21" "0x8 TLSDESC_LD64_LO12" "0xc TLSDESC_ADD_LO12" "0x10 TLSDESC_CALL"; do
+  read -r o t <<< "$w"
+  rels+="missing rel .text $last+$o R_AARCH64_$t $lasty+0x0"$'\n'"extra rel .text $last+$o R_AARCH64_$t lx_counter+0x0"$'\n'
+done
+recctl objrel 4 '$0 == f ":" { in_f = 1 } $0 == ".Lend_" f ":" { in_f = 0 } in_f && $0 !~ /:$/ && gsub(y, "lx_counter") { n++ } { print }' "${rels%$'\n'}"
+recctl objvis 2 '$0 == "\t.globl lx_own_hid" || $0 == "\t.hidden lx_own_hid" { n++; next } { print }' \
+  "missing sym lx_own_hid GLOBAL HIDDEN TLS .tdata 0x10 8
+extra sym lx_own_hid LOCAL DEFAULT TLS .tdata 0x10 8"
+recctl objsize 1 '{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_big[ \t]*,/) { $0 = "\t.size lx_big, 8"; n++ } print }' \
+  "missing sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 1048576
+extra sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 8"
+recctl objback 1 '{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1048575"; n++; lab = 0 } if ($0 ~ /^lx_big:[ \t]*$/) lab = 1; print }' \
+  "missing sec .tbss NOBITS WAT 1048576 16
+extra sec .tbss NOBITS WAT 1048575 16
+extra err the TLS symbol lx_big (value 0x0, size 1048576) is outside its section's 1048575 bytes"
+recctl objprog 1 '{ if ($0 ~ /^[ \t]*\.section[ \t]+\.tbss[ \t]*,/) { $0 = "\t.section .tdata.lx_big,\"awT\",@progbits"; n++ } print }' \
+  "missing sec .tbss NOBITS WAT 1048576 16
+extra sec .tdata.lx_big PROGBITS WAT 1048576 16
+missing sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 1048576
+extra sym lx_big GLOBAL DEFAULT TLS .tdata.lx_big 0x0 1048576"
+recctl objweak 1 '{ print } $0 ~ /^\t\.type lx_libtls, / { print "\t.weak lx_libtls"; n++ }' \
+  "missing sym lx_libtls GLOBAL DEFAULT TLS UND 0x0 0
+extra sym lx_libtls WEAK DEFAULT TLS UND 0x0 0"
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -608,7 +615,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=21; [ "$addends" = 1 ] && wctl=23
+wctl=22; [ "$addends" = 1 ] && wctl=24
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

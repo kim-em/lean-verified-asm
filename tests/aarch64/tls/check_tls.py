@@ -10,11 +10,11 @@ TPREL `align_up(16, p_align)`, SYSVABI64 "Thread Local Storage"; a TLS symbol's 
 its offset in the segment).
 
     check_tls.py obj PROG OBJ ACC
-        OBJ (gen_PROG.o, assembled from the generator's source) defines lx_own GLOBAL DEFAULT,
-        lx_own_loc LOCAL DEFAULT and lx_own_hid GLOBAL HIDDEN, each once, and holds, for each
-        accessor of PROG in ACC (acc.txt), exactly the words of its model's sequence with its
-        registers, in its function (immediates zero), and exactly its model's relocations, each
-        against the accessor's own symbol, at the sequence's words.
+        OBJ (gen_PROG.o) holds, for each accessor of PROG in ACC (acc.txt), exactly the words of
+        its model's sequence with its registers, in its function (immediates zero); and its TLS
+        records (elf_view.py tls: every TLS section, every TLS symbol and every TLS relocation,
+        each with every field) are exactly OBJ_TLS below and, for each accessor, its model's
+        relocations at the sequence's words, against the accessor's own symbol and addend.
     check_tls.py link KIND IMAGE OBJ ACC PROG [TPSHIFT]
         Each accessor of PROG in the linked IMAGE (KIND `exe`: OBJ linked into an executable, with
         lx_counter defined by the driver and lx_libtls by libtls.so; `shared`: OBJ as the shared
@@ -42,11 +42,15 @@ its offset in the segment).
 Prints `FAIL <check>: ...` lines and exits 1 on a failure; on success prints one summary line of
 what ran.
 """
+import collections
 import os
 import re
 import struct
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import elf_view  # noqa: E402  (tests/aarch64/elf_view.py, the harnesses' one ELF reader)
 
 VIEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "elf_view.py")
 TLS_TYPES = {1028: "R_AARCH64_TLS_DTPMOD64", 1029: "R_AARCH64_TLS_DTPREL64",
@@ -119,15 +123,13 @@ class Elf:
         self.path = path
         self.data = open(path, "rb").read()
         self.secs = []  # (name, type, addr, off, size)
-        self.secinfo = {}  # section index -> (type, flags, size)
         for line in tool("readelf", "-SW", path).splitlines():
-            m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)"
-                         r"\s+[0-9a-f]+\s+([A-Za-z]*)\s+\d+\s+\d+\s+\d+\s*$", line)
+            m = re.match(r"\s*\[\s*\d+\]\s+(\S+)\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)"
+                         r"\s+[0-9a-f]+\s+[A-Za-z]*\s+\d+\s+\d+\s+\d+\s*$", line)
             if m:
-                self.secs.append((m.group(2), m.group(3), int(m.group(4), 16), int(m.group(5), 16),
-                                  int(m.group(6), 16)))
-                self.secinfo[int(m.group(1))] = (m.group(3), m.group(7), int(m.group(6), 16))
-        self.funcs, self.tls, self.tlsattr, self.tlsext = {}, {}, {}, {}  # tlsext: (value, size, shndx)
+                self.secs.append((m.group(1), m.group(2), int(m.group(3), 16), int(m.group(4), 16),
+                                  int(m.group(5), 16)))
+        self.funcs, self.tls = {}, {}
         for line in tool("readelf", "-sW", path).splitlines():
             f = line.split()
             if len(f) >= 8 and f[0].endswith(":"):
@@ -135,8 +137,6 @@ class Elf:
                     self.funcs[f[7]] = (int(f[1], 16), int(f[2], 0))
                 elif f[3] == "TLS" and f[6] != "UND":
                     self.tls[f[7]] = int(f[1], 16)
-                    self.tlsattr.setdefault(f[7], []).append((f[4], f[5], int(f[2], 0)))
-                    self.tlsext.setdefault(f[7], []).append((int(f[1], 16), int(f[2], 0), int(f[6]) if f[6].isdigit() else -1))
         self.pt_tls = None
         for line in tool("readelf", "-lW", path).splitlines():
             f = line.split()
@@ -157,65 +157,47 @@ class Elf:
         return (16 + align - 1) // align * align + self.tls[name] + int(k or 0) + shift
 
 
-def obj_relocs(path):
-    """Per function: [(offset in the function, type, symbol)]."""
-    out = tool("objdump", "-dr", "-w", path)
-    rel, fn, start = {}, None, 0
-    for line in out.splitlines():
-        h = re.match(r"^([0-9a-f]+) <([^>]+)>:$", line)
-        if h:
-            fn, start = h.group(2), int(h.group(1), 16)
-            rel[fn] = []
-            continue
-        for off, typ, sym in re.findall(r"\t([0-9a-f]+): (R_AARCH64_\w+)\t(\S+)", line):
-            rel[fn].append((int(off, 16) - start, typ, sym))
-    return rel
-
-
-# The binding, visibility and size (st_size) of each TLS name the generated objects define (the
-# local and hidden cases are the point of lx_own_loc and lx_own_hid; lx_big's 1 MiB is what its
-# addend accesses, up to lx_big+0xffff8, stay inside), and the type of its section, which must be
-# a TLS one (SHF_TLS): PROGBITS for the initialised names, NOBITS for lx_big's zeros, which must
-# take no file space. The section must also back it, every byte of the symbol, as assembled.
-OBJ_ATTRS = {"lx_own": ("GLOBAL", "DEFAULT", 8), "lx_own_loc": ("LOCAL", "DEFAULT", 8),
-             "lx_own_hid": ("GLOBAL", "HIDDEN", 8), "lx_big": ("GLOBAL", "DEFAULT", 1 << 20)}
-OBJ_SECTYPE = {"lx_own": "PROGBITS", "lx_own_loc": "PROGBITS", "lx_own_hid": "PROGBITS",
-               "lx_big": "NOBITS"}
+# The TLS records every generated object must have besides its accessors' relocations: the
+# names it defines, each with its binding and visibility (the local and hidden cases are the
+# point of lx_own_loc and lx_own_hid), its section, its offset there and its size (lx_big's
+# 1 MiB is what its addend accesses, up to lx_big+0xffff8, stay inside), in a TLS PROGBITS
+# section for the initialised names and a TLS NOBITS one for lx_big's zeros, which must take no
+# file space; and its imports, undefined global TLS names.
+OBJ_TLS = """
+sec .tbss NOBITS WAT 1048576 16
+sec .tdata PROGBITS WAT 24 8
+sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 1048576
+sym lx_counter GLOBAL DEFAULT TLS UND 0x0 0
+sym lx_libtls GLOBAL DEFAULT TLS UND 0x0 0
+sym lx_own GLOBAL DEFAULT TLS .tdata 0x0 8
+sym lx_own_hid GLOBAL HIDDEN TLS .tdata 0x10 8
+sym lx_own_loc LOCAL DEFAULT TLS .tdata 0x8 8
+""".split("\n")
 
 
 def check_obj(prog, objp, accp):
     o = Elf(objp)
-    rel = obj_relocs(objp)
     rows = read_acc(accp, prog)
-    for name, want in OBJ_ATTRS.items():
-        if o.tlsattr.get(name) != [want]:
-            fail("obj", f"{objp}: the TLS symbol {name} is {o.tlsattr.get(name, 'undefined')}, expected one {want[0]} {want[1]} of {want[2]} bytes")
-        # Its section must be a TLS one of its type, and back it: every byte of [st_value,
-        # st_value + st_size) in the section.
-        for v, z, i in o.tlsext.get(name, []):
-            typ, flags, size = o.secinfo.get(i, ("none", "", 0))
-            if typ != OBJ_SECTYPE[name] or "T" not in flags:
-                fail("obj", f"{objp}: the TLS symbol {name} is in a {typ} section with flags {flags or 'none'}, "
-                     f"not a TLS {OBJ_SECTYPE[name]} one")
-            elif v + z > size:
-                fail("obj", f"{objp}: the TLS symbol {name} (st_value {v:#x}, st_size {z}) is not inside "
-                     f"its section's {size} bytes")
+    want = collections.Counter(ln for ln in OBJ_TLS if ln)
     for r in rows:
-        want, wrel = sequence(r)
+        seq, wrel = sequence(r)
+        name, _, k = r["sym"].partition("+")
+        for i, t in wrel.items():
+            want[f"rel .text {r['fn']}+{4 * i:#x} {t} {name}+{int(k or 0):#x}"] += 1
         if r["fn"] not in o.funcs:
             fail("obj", f"{objp}: no function {r['fn']}"); continue
         addr, size = o.funcs[r["fn"]]
-        if size != 4 * len(want):
-            fail("obj", f"{objp}: {r['fn']} is {size} bytes, its {r['model']} sequence {4 * len(want)}"); continue
-        got = o.words(addr, len(want))
-        if got != want:
+        if size != 4 * len(seq):
+            fail("obj", f"{objp}: {r['fn']} is {size} bytes, its {r['model']} sequence {4 * len(seq)}"); continue
+        got = o.words(addr, len(seq))
+        if got != seq:
             fail("obj", f"{objp}: {r['fn']} ({r['model']}, x{r['dst']}, x{r['tmp']}): words "
-                 f"{' '.join(f'{w:08x}' for w in got)}, expected {' '.join(f'{w:08x}' for w in want)}")
-        name, _, k = r["sym"].partition("+")
-        target = f"{name}+{int(k):#x}" if k else name
-        exp = sorted((4 * i, t, target) for i, t in wrel.items())
-        if sorted(rel.get(r["fn"], [])) != exp:
-            fail("obj", f"{objp}: {r['fn']}: relocations {sorted(rel.get(r['fn'], []))}, expected {exp}")
+                 f"{' '.join(f'{w:08x}' for w in got)}, expected {' '.join(f'{w:08x}' for w in seq)}")
+    got = collections.Counter(elf_view.tls_records(objp))
+    for m in sorted((want - got).elements()):
+        fail("obj", f"{objp}: missing {m}")
+    for x in sorted((got - want).elements()):
+        fail("obj", f"{objp}: extra {x}")
     return len(rows)
 
 
