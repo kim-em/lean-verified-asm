@@ -12,7 +12,7 @@
 # Checked here, independently of the driver (`check_report`, `check_pairs` and `check_first`,
 # first run on 33 fabricated reports they must reject, and the deadline on a command that
 # overruns it):
-#   - the clean run must exit 0 with a complete report: the classifier self-test's 62 cases;
+#   - the clean run must exit 0 with a complete report: the classifier self-test's 63 cases;
 #     one `mode=clean` line per pair, the pairs exactly the 27 written out below (each named by
 #     its functions), no duplicates; on each line every field exactly once, a nonnegative
 #     integer: the round counts exactly the driver's schedule (from ROUNDS, quadrupled per
@@ -27,11 +27,12 @@
 #     rendezvous instance forbidden in every round and no other instance in any, and no other
 #     FAIL;
 #   - under --inject-retry (`mode=retry`; a forbidden outcome injected into the first of exactly
-#     two checked attempts, ROUNDS then 4 x ROUNDS rounds): exit 1 with that one forbidden
-#     outcome, in exactly one report row, the first pair's;
+#     two attempts of the clean run's checked loop, ROUNDS then 4 x ROUNDS rounds): exit 1 with
+#     that one forbidden outcome, in exactly one report row, the first pair's;
 #   - under --inject-torn (`mode=torn`; an unwritten, poisoned, flag read injected into the first
-#     of exactly two attempts of the control's accumulation): exit 1 with that one torn value
-#     and its FAIL line only, in exactly one report row, the first pair's;
+#     of exactly two attempts of the control's accumulation): exit 1 with that one torn value,
+#     no forbidden outcome in either attempt, and its FAIL line only, in exactly one report row,
+#     the first pair's;
 #   - with no process to spare (`ulimit -u 1`): exit 2 promptly, a worker thread unable to
 #     start (not checked as root, which the limit does not bind; the summary then says so).
 #
@@ -42,7 +43,15 @@ cd "$(dirname "$0")/../.."
 rounds=${1:-1000}
 [ "$(uname -m)" = x86_64 ] || { echo "mp: needs x86-64 (found $(uname -m))"; exit 2; }
 grep -qw cx16 /proc/cpuinfo || { echo "mp: the CPU lacks cmpxchg16b"; exit 2; }
-[[ "$rounds" =~ ^[0-9]+$ ]] || { echo "mp: ROUNDS must be a number"; exit 2; }
+# parse_rounds STR: STR as a decimal number (leading zeros allowed: `01008` is 1008, not octal).
+parse_rounds() {
+  [[ "$1" =~ ^[0-9]{1,9}$ ]] || { echo "mp: ROUNDS must be a decimal number of at most 9 digits: $1" >&2; return 2; }
+  echo $((10#$1))
+}
+# Its self-test: a zero-padded count is read in decimal, and the deadline computed from it.
+[ "$(parse_rounds 01008)" = 1008 ] && [ $((600 + $(parse_rounds 01008) * 60 / 1000)) -eq 660 ] ||
+  { echo "mp: FAILED: parse_rounds 01008"; exit 1; }
+rounds=$(parse_rounds "$rounds") || exit 2
 deadline=$((600 + rounds * 60 / 1000))
 lake build atomics-gen >/dev/null
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -85,9 +94,10 @@ expected() {
 expected | sort > "$tmp/want"
 nwant=$(wc -l < "$tmp/want")
 [ "$nwant" -eq 27 ] && [ -z "$(uniq -d "$tmp/want")" ] || { echo "mp: the expected list is not 27 distinct pairs"; exit 1; }
-# The classifier's directed cases: 8 at each of the 6 widths (4 whole values, 2 changed bytes, 2
-# unwritten poisoned buffers), 2 more at each width but 1 byte, and 2 more at 16 and 24 bytes.
-ncases=$((6 * 8 + 5 * 2 + 2 * 2))
+# The classifier's directed cases: the poison byte in no written value; 8 at each of the 6 widths
+# (4 whole values, 2 changed bytes, 2 unwritten poisoned buffers), 2 more at each width but 1
+# byte, and 2 more at 16 and 24 bytes.
+ncases=$((1 + 6 * 8 + 5 * 2 + 2 * 2))
 
 # check_report FILE MIN KIND: the pair lines of FILE, numeric comparisons. A line's first field is
 # `mode=KIND`; then exactly that mode's fields, each once, a nonnegative integer.
