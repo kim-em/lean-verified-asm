@@ -18,15 +18,16 @@ adapters from #148's total contracts to their trace-level forms.
   `step1`'s, whose `Effects.All` covers every labelled choice, so the lift holds whatever choices
   the code makes. `CalleeContract.toP`, `EntersValidCallee.toP` and `BodyInv.toP` are this lift,
   pointwise.
-* **The routing** (`callSeq_always_of_states`): `callSeq_always` with its boundary premise asked
-  only of the states the routing reaches (the call sequence's own states, and the callee's entry)
-  instead of every `Halt` state, so a recursive continuation, whose `Stop` may hold at the call's
-  own addresses in other activations, can use it.
-* **The rule** (`callRuleP_correct`): the routing, as a guarded `Always` prefix, then
-  (`Guarantee.always_then`) from its end the continuation (skipped) or the callee's guarantee
-  sequenced at its first `Halt` with the continuation (`Guarantee.seq`); and the call's trace
-  decomposition (`CallTrace`), by the same splits on traces (`Reach.split_always_src`,
-  `Reach.split`).
+* **The call sequence** (`callSeq_chain`): its `callSeqLen` steps, each determined, through
+  `callChain`'s states, each a `CallSeqState`.
+* **The rule** (`callRuleP_correct`): the call sequence's chain (`Guarantee.chain_then`), then
+  from its end the routing's guarded derivation (the veneer's, on the direct path), cut at its
+  first end (`Always.cutFin`), then (`Guarantee.always_then_reach`) from the entry it actually
+  reached the continuation (skipped) or the callee's guarantee sequenced at its first `Halt` with
+  the continuation (`Guarantee.seq`); and the call's trace decomposition (`CallTrace`), by the
+  same cuts on traces (`Reach.chain`, `Reach.split_always_src`, `Reach.split`). Only the states
+  the routing reaches meet its boundary premises, so a recursive continuation, whose `Stop` may
+  hold at the call's own addresses in other activations, can use the rule.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -102,68 +103,166 @@ theorem BodyInv.toP {cfg : FrameConfig} {ra : Int64} {t : MachineData} {X : Exec
     BodyInvP cfg ra t X InBody Own ValidEntry Targets st := fun hin hsp =>
   ⟨(h hin hsp).1, fun hc => ((h hin hsp).2.1 hc).toP, (h hin hsp).2.2⟩
 
-/-! ## The routing -/
+/-! ## The call sequence, step by step -/
 
-/-- **`callSeq_always`, with its boundary asked only where the routing goes**: `Halt` holds at
-none of the call sequence's own states (`CallSeqState`) and not at the callee's entry, rather
-than at none of the call's addresses in any state. The veneer avoids `Halt` and the states
-outside `I`, as in `callSeq_always`. -/
-theorem callSeq_always_of_states (M : LinkModel) (cm : CodeModel) (nullable : Bool)
+/-- **The call sequence is a chain of determined steps** (`callChain`), from the call-site state
+`s` at `P`, each of its states a call-sequence state (`CallSeqState`): the `bl`; or `adrp`,
+`ldr`, `cbz` and, unless the slot holds 0, `blr`. Each step goes to exactly the next state, so a
+trace's first `callSeqLen` transitions are the call sequence's, whatever predicate its states
+meet. -/
+theorem callSeq_chain (M : LinkModel) (cm : CodeModel) (nullable : Bool)
     (sym skip : Kraken.Label) (off : Int64) (before rest : Code)
     [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
-    (a slot : Int64) (Rest : DataMem → Prop) (I : MachineState → Prop) (Halt : MachineState → Prop)
-    (Pv : MachineData → Prop) (s : MachineData) :
+    (a slot : Int64) (Rest : DataMem → Prop) (s : MachineData) :
     let U := callUnit before cm nullable sym skip off rest
     let X := Executable.withResolver U.toExecutable M.resolver
     let P := U.toExecutable.addrOf before.length
     let ret := P + callBytes cm nullable
     let acc := CodeModel.callAccess cm nullable
-    let Reach : MachineData → Prop := fun t' =>
-      acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
-    A64Layout U →
-    (¬(nullable = true ∧ a = 0) → a.toBitVec.toNat % 4 = 0) →
-    (acc = .gotCall → M.got sym = some slot) →
-    (∀ u, Frame.CallSeqState cm nullable P a slot s u → ¬Halt u) →
-    (acc = .branch → AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬I st) Pv) →
-    (acc = .branch → Pv { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) →
+    A64Layout U → (acc = .gotCall → M.got sym = some slot) →
     (s.dmem =⋆ LinkModel.CallReady acc slot a Rest) →
-    (∀ u, Frame.CallSeqState cm nullable P a slot s u → I u) →
-    (nullable = true ∧ a = 0 → I ⟨{ s with regs := s.regs.setXReg .X16 0 }, ret⟩) →
-    (¬(nullable = true ∧ a = 0) → ∀ st, Called a ret s st → Reach st.data → I st ∧ ¬Halt st) →
-    SpAligned s →
-    Always I (gstepUntil alignedMachine SpAligned X Halt)
-      (fun st => SpAligned st.data ∧ if nullable = true ∧ a = 0 then
-          st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
-        else Called a ret s st ∧ Reach st.data)
-      ⟨s, P⟩ := by
-  intro U X P ret acc Reach h4 halign hslot hH hV hPv h_mem hI hIskip hIcall ha
-  have h := callSeq_always M cm nullable sym skip off before rest a slot Rest
-    (fun st => I st ∧ (st.pc ∈ Frame.callAddrs cm nullable P → ¬Halt st))
-    (fun st => Halt st ∧ st.pc ∉ Frame.callAddrs cm nullable P) Pv s h4 halign hslot
-    (fun _ h => h.2)
-    (fun hb => (hV hb).mono fun st h => h.elim (fun h => .inl h.1) fun h => by
-      by_cases hi : I st
-      · exact .inl (Classical.byContradiction fun hn => h ⟨hi, fun _ hh => hn hh⟩)
-      · exact .inr hi)
-    hPv h_mem (fun u hu => ⟨hI u hu, fun _ => hH u hu⟩)
-    (fun hsk => ⟨hIskip hsk, fun hm => absurd hm (Frame.ret_not_mem_callAddrs cm nullable P)⟩)
-    (fun hsk st hc hr => ⟨(hIcall hsk st hc hr).1, fun _ => (hIcall hsk st hc hr).2⟩) ha
-  refine Always.mono (fun _ h => h.1) (fun st _ hI hT => ⟨fun hh => ?_, hT.2⟩)
-    (fun _ _ h => h) h
-  by_cases hp : st.pc ∈ Frame.callAddrs cm nullable P
-  · exact hI.2 hp hh
-  · exact hT.1 ⟨hh, hp⟩
+    ∀ i < callSeqLen nullable a,
+      machine.step X (callChain nullable P a slot ret off s i)
+          (· = callChain nullable P a slot ret off s (i + 1)) ∧
+        CallSeqState cm nullable P a slot s (callChain nullable P a slot ret off s i) := by
+  intro U X P ret acc h4 hslot h_mem i hi
+  have hinstrs : ∀ j, (∀ i < j, ∃ ins, U[before.length + i]? = some (.instr ins)) →
+      U.toExecutable.addrOf (before.length + j) = P + Int64.ofNat (4 * j) :=
+    fun j hj => addrOf_instrs h4.1 before.length hj
+  cases nullable
+  · -- The `bl`.
+    have hk : U[before.length]? = some (.instr ⟨.W64, .BL (.int64 off)⟩) := by
+      have := getElem?_mid before (linkedCall cm false sym skip off ++ rest) 0
+      rw [Nat.add_zero] at this
+      rw [this]; rfl
+    have hret : U.toExecutable.addrOf (before.length + 1) = ret :=
+      (hinstrs 1 fun | 0, _ => ⟨_, hk⟩).trans rfl
+    obtain rfl : i = 0 := by simp [callSeqLen] at hi; omega
+    refine ⟨?_, rfl⟩
+    show step1 X ⟨s, U.toExecutable.addrOf before.length⟩ _
+    rw [Step.step1_at M.resolver hk]
+    simp only [Directive.interp, Instr.interp, Operation.interp, MachineData.setRegOrZr,
+      RegOrZr.X30, setRegOrZr_low_reg, Kraken.Effects.All, ConstExpr.evalBranchTarget,
+      Step.range, ofInt_int64_toInt]
+    rw [hret]
+    rfl
+  · -- The GOT call.
+    have hmid (j : Nat) : U[before.length + j]? = (Seq.gotCall sym skip ++ rest)[j]? :=
+      getElem?_mid before (linkedCall cm true sym skip off ++ rest) j
+    have hk := hmid 0
+    rw [Nat.add_zero] at hk
+    have hk1 := hmid 1
+    have hk2 := hmid 2
+    have hk3 := hmid 3
+    simp only [Seq.gotCall, List.cons_append, List.getElem?_cons_zero,
+      List.getElem?_cons_succ] at hk hk1 hk2 hk3
+    have hall : ∀ i < 4, ∃ ins, U[before.length + i]? = some (.instr ins) := fun
+      | 0, _ => ⟨_, hk⟩ | 1, _ => ⟨_, hk1⟩ | 2, _ => ⟨_, hk2⟩ | 3, _ => ⟨_, hk3⟩
+    have hret : U.toExecutable.addrOf (before.length + 4) = ret :=
+      (hinstrs 4 hall).trans rfl
+    have hA1 : U.toExecutable.addrOf (before.length + 1) = P + 4 :=
+      (hinstrs 1 fun i hi => hall i (by omega)).trans rfl
+    have hA2 : U.toExecutable.addrOf (before.length + 2) = P + 8 :=
+      (hinstrs 2 fun i hi => hall i (by omega)).trans rfl
+    have hA3 : U.toExecutable.addrOf (before.length + 3) = P + 12 :=
+      (hinstrs 3 fun i hi => hall i (by omega)).trans rfl
+    have hskip : U.toExecutable.labels.label? skip =
+        some (U.toExecutable.addrOf (before.length + 4)) := by
+      letI l₂ : WellFormedLayout (linkedCall cm true sym skip off ++ rest) :=
+        WellFormedLayout.drop before
+      have h1 : (linkedCall cm true sym skip off ++ rest).toExecutable.labels.label? skip =
+          some ((linkedCall cm true sym skip off ++ rest).toExecutable.addrOf 4) :=
+        Kraken.label?_eq_some_addrOf (by
+          change (Seq.gotCall sym skip ++ rest).findIdx? _ = some 4
+          simp [Seq.gotCall, List.findIdx?_cons])
+      have h2 := Kraken.labels_append_right_subset before
+        (linkedCall cm true sym skip off ++ rest) skip _ h1
+      exact h2.trans (congrArg some
+        (VerifiedAsm.Layout.addrOf_drop before (linkedCall cm true sym skip off ++ rest) 4))
+    have hsl : M.resolver.symbol? .got sym = some slot := hslot rfl
+    have hi4 : i < 4 := by by_cases h : a = 0 <;> simp [callSeqLen, h] at hi <;> omega
+    rcases (by omega : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3) with rfl | rfl | rfl | rfl
+    · -- `adrp :got:`.
+      refine ⟨?_, Or.inl rfl⟩
+      show step1 X ⟨s, U.toExecutable.addrOf before.length⟩ _
+      rw [Step.step1_at M.resolver hk]
+      simp only [Directive.interp, Instr.interp, Operation.interp, MachineData.setRegOrZr,
+        setRegOrZr_low_reg, Kraken.Effects.All, Step.range, ConstExpr.interp!,
+        SymbolResolver.symbol!_of_symbol? hsl]
+      rw [adrp_got_page, hA1]
+      rfl
+    · -- `ldr :got_lo12:`.
+      refine ⟨?_, Or.inr (Or.inl rfl)⟩
+      have h_mem' : s.dmem =⋆ LinkModel.GotFilled slot a ⋆ Rest := h_mem
+      show step1 X ⟨{ s with regs := s.regs.setXReg .X16 (gotPage slot) }, P + 4⟩ _
+      rw [← hA1, ← adrp_got_page, Step.step1_at M.resolver hk1]
+      simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
+        AddrOrLit.interpLoad, AddrExpr.interpLoad, AddrExpr.checkSPAlignment, AddrExpr.eval,
+        getRegOrSp_low_reg, getXReg_setXReg_self, ConstExpr.interp!,
+        SymbolResolver.symbol!_of_symbol? hsl, RegWidth.bits, BitVec.setWidth_eq]
+      rw [ofInt_signed_add, show (~~~4095#64 : BitVec 64) = 18446744073709547520#64 from by decide,
+        page_add_lo12']
+      simp only [LinkModel.GotFilled] at h_mem'
+      rw [load_sep { s with regs := s.regs.setXReg .X16 (BitVec.ofInt 64 (Int64.ofNat
+        (BitVec.ofInt 64 slot.toInt &&& 18446744073709547520#64).toNat).toInt &&&
+          18446744073709547520#64) } _ .W64 _ a.toUInt64.toBytes Rest h_mem'
+        (UInt64.toBytes_length _)]
+      simp only [Kraken.Effects.All_require_read_access, MachineData.setRegOrZr,
+        setRegOrZr_low_reg, setXReg_overwrite, load_bytes_u, BitVec.setWidth_eq,
+        Kraken.Effects.All]
+      rw [show before.length + 1 + 1 = before.length + 2 from rfl, hA2]
+      rfl
+    · -- `cbz`.
+      refine ⟨?_, Or.inr (Or.inr (Or.inl rfl))⟩
+      show step1 X ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 8⟩ _
+      rw [← hA2, Step.step1_at M.resolver hk2, Interp.cbz]
+      simp only [getRegOrZr_low_reg, getXReg_setXReg_self, RegWidth.bits, BitVec.setWidth_eq,
+        ConstExpr.evalBranchTarget, ConstExpr.interp!, Kraken.Labels.label!_of_label? hskip]
+      by_cases ha0 : a = 0
+      · rw [ite_eq_left (by rw [ha0]; rfl), hret]
+        show _ = if a = 0 then _ else _
+        rw [ite_eq_left ha0]
+      · rw [ite_eq_right (by simpa [← Int64.toBitVec_inj] using ha0),
+          show before.length + 2 + 1 = before.length + 3 from rfl, hA3]
+        show _ = if a = 0 then _ else _
+        rw [ite_eq_right ha0]
+    · -- `blr`, unless the slot holds 0.
+      have ha0 : a ≠ 0 := fun h => by simp [callSeqLen, h] at hi
+      have hc3 : callChain true P a slot ret off s 3 =
+          ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 12⟩ := by
+        show (if a = 0 then _ else _) = _
+        rw [ite_eq_right ha0]
+      refine ⟨?_, Or.inr (Or.inr (Or.inr ⟨ha0, hc3⟩))⟩
+      show machine.step X (callChain true P a slot ret off s 3) _
+      rw [hc3]
+      show step1 X ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 12⟩ _
+      rw [← hA3, Step.step1_at M.resolver hk3]
+      simp only [Directive.interp, Instr.interp, Operation.interp, Kraken.Effects.All,
+        MachineData.setRegOrZr, RegOrZr.X30, setRegOrZr_low_reg, getRegOrZr_low_reg,
+        getXReg_setXReg_self, Step.range, RegWidth.bits, BitVec.setWidth_eq, ofInt_signed,
+        ofInt_int64_toInt]
+      rw [show before.length + 3 + 1 = before.length + 4 from rfl, hret]
+      rfl
 
 /-! ## The call rule -/
 
 /-- **The call rule, at trace level** (`CallRuleP`, stated in `AArch64Asm.Frame.Trace`), for every
 frame with a record. As in `callRule_correct`, `null sym = nullable`, `M.addrValue null sym` and
 the `M.Call26At` half of the direct-path premise are requirements of the contract that running
-the linked sequence does not need. -/
+the linked sequence does not need.
+
+The run is the call sequence's chain of determined steps (`callSeq_chain`, `Guarantee.chain_then`),
+then from its end the routing's guarded derivation (the veneer's on the direct path; none on the
+GOT path, whose `blr` or `cbz` ends at the routing's end), cut at its first final state
+(`Always.cutFin`), then (`Guarantee.always_then_reach`) from the entry it actually reaches the
+continuation (skipped) or the callee's guarantee sequenced at its first `Halt` with the
+continuation (`Guarantee.seq`). The call's trace decomposition (`CallTrace`) is the same cuts on
+traces: `Reach.chain`, `Reach.split_always_src`, `Reach.split`. -/
 theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRuleP cfg := by
   intro cm nullable sym skip off before rest _ M null a slot T e args L L' R₀ R₀' ra t Stop Own K
-    Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back
-    _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont s hs
+    Pre Mres Jk Qk U X P ret acc g E B base outRest R R' Fr S skipped Halt Reach Keep Back Seq n
+    seqEnd Routed _ hlen hPre hK hKskip h4 _hnull _hval halign hne hStop hbr hgot hcallee hcont
+    s hs
   have hF := hPre s hs
   have hsa := hF.sp_aligned
   have hmem : s.dmem =⋆ LinkModel.CallReady acc slot a
@@ -194,53 +293,41 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
       · exact hh
       · exact ((hG hsk m hcall hreach).safe.post [] m .refl (.inr hh)).1
     exact Called.not_returned (hne hsk) hcall hr
-  -- A return of the callee entered at `m` is a state the call returns to.
+  -- A return of the callee entered at `m` is a state the call returns to from `m`.
   have hback : ¬skipped → ∀ m : MachineState, Called a ret s m → Reach s m.data →
       ∀ st, Keep st → Returned ret B st → SpAligned st.data →
         AAPCS64.RetArgs e args (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') ret m.data st.data →
-        Mres m.data st.data → Back s st := by
-    intro hsk m hcall hreach st hk hr hsa' hra hmres
+        Mres m.data st.data → Back m st := by
+    intro hsk m hcall _ st hk hr hsa' hra hmres
     exact ⟨hk.2, fun h => absurd h hsk, fun _ => ⟨hr, hsa',
-      FrameInvS.of_retArgs hrec hlen hF hcall.2.2.2 hra, m, hcall, hreach, hmres⟩⟩
-  -- The routing, as a guarded aligned `Always` prefix, to `Fin`.
+      FrameInvS.of_retArgs hrec hlen hF hcall.2.2.2 hra, hmres⟩⟩
+  -- The call sequence's own states are the routing's, not `Halt` states.
+  have hseq : ∀ u, Seq s u → (SpAligned u.data ∧ Ir u) ∧ ¬Halt u := by
+    intro u hu
+    have hk := hu.keeps
+    refine ⟨⟨?_, hcells _ hk.1.dmem, hK s hs u hu, fun _ _ => .inr hu⟩, fun hh => ?_⟩
+    · show u.data.regs.SP.toBitVec.toNat % 16 = 0
+      rw [hk.1.sp]
+      exact hsa
+    · rcases hh with hh | hh
+      · have hm := hk.2.2
+        rw [hh.1] at hm
+        exact Frame.ret_not_mem_callAddrs cm nullable P hm
+      · exact hStop s hs u hu hh
+  -- The call sequence, a chain of determined steps.
+  let c := callChain nullable P a slot ret off s
+  have hch := callSeq_chain M cm nullable sym skip off before rest a slot
+    (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) s h4 hgot hmem
+  have hc : ∀ i < n, ¬Stop (c i) ∧ machine.step X (c i) (· = c (i + 1)) :=
+    fun i hi => ⟨hStop s hs _ (hch i hi).2, (hch i hi).1⟩
+  have hcseq : ∀ p : MachineState × List Bool, (∃ i < n, p.1 = c i) → Seq s p.1 :=
+    fun _ ⟨i, hi, he⟩ => he ▸ (hch i hi).2
+  -- The routing's end.
   let Fin : MachineState → Prop := fun st => SpAligned st.data ∧ if nullable = true ∧ a = 0 then
       st.pc = ret ∧ st.data = { s with regs := s.regs.setXReg .X16 0 }
     else Called a ret s st ∧ Reach s st.data
-  have hroute := callSeq_always_of_states M cm nullable sym skip off before rest a slot
-    (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) Ir Halt
-    (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) s h4
-    halign hgot
-    (fun u hu hh => by
-      rcases hh with hh | hh
-      · have hm := hu.keeps.2.2
-        rw [hh.1] at hm
-        exact Frame.ret_not_mem_callAddrs cm nullable P hm
-      · exact hStop s hs u hu hh)
-    (fun hb => (hbr hb).2.mono fun st h => by
-      rcases h with h | h
-      · exact .inl h
-      · by_cases hc : UnwindCells cfg ra t st.data
-        · by_cases hk : K st
-          · refine .inr (.inr (Classical.byContradiction fun hn => h ⟨hc, hk, fun hsp hown => ?_⟩))
-            exact absurd ⟨hsp, hown⟩ hn
-          · exact .inr (.inl fun h => hk h.2)
-        · exact .inr (.inl fun h => hc h.1))
-    (fun _ => ⟨s, hs, rfl⟩) hmem
-    (fun u hu => ⟨hcells _ hu.keeps.1.dmem, hK s hs u hu, fun _ _ => .inr hu⟩)
-    (fun hsk => ⟨hcells _ rfl, hKskip hsk s hs, fun _ _ => .inl ⟨rfl, by
-      show (s.regs.setXReg .X16 0).SP.toBitVec = B
-      rw [SP_setXReg]
-      exact hF.2.2.1⟩⟩)
-    (fun hsk st hc hr => hentry hsk st hc hr) hsa
-  have hroute' : Always (fun u => (SpAligned u.data ∧ Ir u) ∧ (Halt u → Fin u))
-      (gstepUntil alignedMachine SpAligned X Halt) Fin ⟨s, P⟩ :=
-    Always.guardStop (H := Halt) (fun _ _ h => h.1)
-    (Always.withAligned hroute fun _ _ h => h.1)
-  -- The routing's end: the skipped call's continuation, or the callee's entry.
-  have hend : ∀ m, ((SpAligned m.data ∧ Ir m) ∧ (Halt m → Fin m)) →
-      Fin m →
-      CallEntry skipped a ret Reach s m := by
-    intro m _ ⟨_, hm⟩
+  have hend : ∀ m, Fin m → CallEntry skipped a ret Reach s m := by
+    intro m ⟨_, hm⟩
     by_cases hsk : nullable = true ∧ a = 0
     · rw [ite_eq_left hsk] at hm
       refine ⟨fun _ => ?_, fun h => absurd hsk h⟩
@@ -251,120 +338,219 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
       rfl
     · rw [ite_eq_right hsk] at hm
       exact ⟨fun h => absurd h hsk, fun _ => hm⟩
-  -- A routing state at `Halt` is the skipped call's continuation, where the call returns.
-  have hhalt : ∀ m, ((SpAligned m.data ∧ Ir m) ∧ (Halt m → Fin m)) → Halt m →
-      CallEntry skipped a ret Reach s m → Back s m := by
-    intro m hm hh hce
-    by_cases hsk : skipped
-    · exact ⟨hm.1.2.2.1, hce.1, fun h => absurd hsk h⟩
-    · exact absurd hh (hentry hsk m (hce.2 hsk).1 (hce.2 hsk).2).2
-  have hT : ∀ st P, gstepUntil alignedMachine SpAligned X Halt st P →
-      ¬Stop st ∧ machine.step X st P := fun _ _ h => ⟨fun hs => h.1 (.inr hs), h.2.2.2⟩
+  have hfin : ∀ m : MachineState, SpAligned m.data → CallEntry skipped a ret Reach s m →
+      Fin m := by
+    intro m hsa hce
+    refine ⟨hsa, ?_⟩
+    by_cases hsk : nullable = true ∧ a = 0
+    · rw [ite_eq_left hsk, hce.1 hsk]
+      exact ⟨rfl, rfl⟩
+    · rw [ite_eq_right hsk]
+      exact hce.2 hsk
+  -- The routing after the call sequence: a guarded derivation from its end to `Fin`.
+  let Iv : MachineState → Prop := fun u => (SpAligned u.data ∧ Ir u) ∧ (Halt u → Fin u)
+  have hD0 : Always Ir (gstepUntil alignedMachine SpAligned X Halt) Fin (c n) := by
+    cases nullable
+    · -- The veneer, from the state the `bl` leaves, to `a`.
+      show Always Ir (gstepUntil alignedMachine SpAligned X Halt) Fin
+        ⟨{ s with regs := s.regs.setXReg .X30 ret.toBitVec }, P + off⟩
+      have hs1 : SpAligned { s with regs := s.regs.setXReg .X30 ret.toBitVec } := by
+        simpa [SpAligned, SP_setXReg] using hsa
+      have hsk : ¬skipped := fun h => absurd h.1 (by decide)
+      have hcalled : ∀ st : MachineState, st.pc = a →
+          Keeps [.X16, .X17] { s with regs := s.regs.setXReg .X30 ret.toBitVec } st.data →
+          Called a ret s st := fun st hpc hk' => by
+        refine ⟨hpc, halign hsk, ?_, (Keeps.setXReg [.X16, .X17, .X30] s (r := .X30)
+          (by simp) _).trans (hk'.mono (by simp))⟩
+        rw [hk'.xreg (r := .X30) (by simp)]
+        simp only [getXReg_setXReg_self]; rfl
+      have hreach : ∀ st : MachineState, Reach s st.data := fun _ h => by
+        simp [acc, CodeModel.callAccess] at h
+      have hV := ((hbr rfl).2.mono fun st h => by
+        rcases h with h | h
+        · exact .inl h
+        · by_cases hc : UnwindCells cfg ra t st.data
+          · by_cases hk : K st
+            · refine .inr (.inr (Classical.byContradiction fun hn => h ⟨hc, hk, fun hsp hown => ?_⟩))
+              exact absurd ⟨hsp, hown⟩ hn
+            · exact .inr (.inl fun h => hk h.2)
+          · exact .inr (.inl fun h => hc h.1)).always (I := Ir) (Halt := Halt) ⟨s, hs, rfl⟩ hs1
+        fun st hpc hk' _ => (hentry hsk st (hcalled st hpc hk') (hreach st)).1
+      refine Always.mono (fun _ h => h) (fun _ _ _ h => h) ?_ hV
+      rintro st - ⟨hpc, hk', hsa'⟩
+      refine ⟨hsa', ?_⟩
+      rw [ite_eq_right hsk]
+      exact ⟨hcalled st hpc hk', hreach st⟩
+    · by_cases ha0 : a = 0
+      · -- The `cbz` skipped the call: the continuation.
+        have hsk : skipped := ⟨rfl, ha0⟩
+        have hc3 : c n = ⟨{ s with regs := s.regs.setXReg .X16 0 }, ret⟩ := by
+          show c (if a = 0 then 3 else 4) = _
+          rw [ite_eq_left ha0]
+          show (if a = 0 then (⟨_, ret⟩ : MachineState) else _) = _
+          rw [ite_eq_left ha0, ha0]
+          rfl
+        rw [hc3]
+        have hsa' : SpAligned { s with regs := s.regs.setXReg .X16 0 } := by
+          simpa [SpAligned, SP_setXReg] using hsa
+        refine .done _ ⟨⟨hcells _ rfl, hKskip hsk s hs, fun _ _ => .inl ⟨rfl, ?_⟩⟩, hsa', ?_⟩
+        · show (s.regs.setXReg .X16 0).SP.toBitVec = B
+          rw [SP_setXReg]
+          exact hF.2.2.1
+        · rw [ite_eq_left hsk]
+          exact ⟨rfl, rfl⟩
+      · -- The `blr`: the callee's entry.
+        have hsk : ¬skipped := fun h => ha0 h.2
+        have hc4 : c n = ⟨{ s with regs :=
+            (s.regs.setXReg .X16 a.toBitVec).setXReg .X30 ret.toBitVec }, a⟩ := by
+          show c (if a = 0 then 3 else 4) = _
+          rw [ite_eq_right ha0]
+          rfl
+        rw [hc4]
+        have hcalled : Called a ret s
+            ⟨{ s with regs := (s.regs.setXReg .X16 a.toBitVec).setXReg .X30 ret.toBitVec }, a⟩ :=
+          ⟨rfl, halign hsk, by simp only [getXReg_setXReg_self]; rfl,
+            (Keeps.setXReg [.X16, .X17, .X30] s (r := .X16) (by simp) _).trans
+              (Keeps.setXReg [.X16, .X17, .X30] _ (r := .X30) (by simp) _)⟩
+        have hreach : Reach s
+            { s with regs := (s.regs.setXReg .X16 a.toBitVec).setXReg .X30 ret.toBitVec } :=
+          fun _ => ⟨rfl, rfl, rfl⟩
+        refine .done _ ⟨(hentry hsk _ hcalled hreach).1, ?_, ?_⟩
+        · simpa [SpAligned, SP_setXReg] using hsa
+        · rw [ite_eq_right hsk]
+          exact ⟨hcalled, hreach⟩
+  have hD : Always Iv (fun st P => ¬Fin st ∧ gstepUntil alignedMachine SpAligned X Halt st P)
+      Fin (c n) :=
+    Always.cutFin (Always.guardStop (H := Halt) (fun _ _ h => h.1)
+      (Always.withAligned hD0 fun _ _ h => h.1))
+  have hT' : ∀ st P, (¬Fin st ∧ gstepUntil alignedMachine SpAligned X Halt st P) →
+      ¬Stop st ∧ machine.step X st P := fun _ _ h => ⟨fun hs => h.2.1 (.inr hs), h.2.2.2.2⟩
+  have hG' : ∀ st P, (¬Fin st ∧ gstepUntil alignedMachine SpAligned X Halt st P) →
+      ¬Halt st ∧ ¬Fin st := fun _ _ h => ⟨h.2.1, h.1⟩
+  -- An entry the routing reaches, after the call sequence, is a routed one.
+  have hnent : ∀ p : MachineState, SpAligned p.data → ¬Fin p →
+      ¬CallEntry skipped a ret Reach s p := fun p ha hn he => hn (hfin p ha he)
+  have hrouted : ∀ trV m, VerifiedAsm.Reach machine X Stop (c n) trV m →
+      (∀ p ∈ trV, Iv p.1 ∧ ¬Halt p.1 ∧ ¬Fin p.1) → Fin m → Routed s m := by
+    intro trV m h hsrc hFm
+    obtain ⟨trS, hlen', hS, hsrcS⟩ := VerifiedAsm.Reach.chain_exists (M := machine) (e := X) (stop := Stop) (c := c) (n := n) hc
+    exact ⟨trS, trV, hlen', hS, fun p hp => hcseq p (hsrcS p hp), h,
+      fun p hp => hnent p.1 (hsrc p hp).1.1.1 (hsrc p hp).2.2, hend m hFm⟩
   -- The continuation from the routing's end.
-  have hk : ∀ m, ((SpAligned m.data ∧ Ir m) ∧ (Halt m → Fin m)) →
-      Fin m →
+  have hk : ∀ tr m, VerifiedAsm.Reach machine X Stop (c n) tr m →
+      (∀ p ∈ tr, Iv p.1 ∧ ¬Halt p.1 ∧ ¬Fin p.1) → Iv m → Fin m →
       Guarantee machine X Stop
-        (fun u => (¬skipped ∧ CalleeSegInv cfg ra t K Own ret B u ∧ ¬Halt u) ∨
-          ∃ m, Back s m ∧ Jk s m u)
-        (fun u => ∃ m, Back s m ∧ Qk s m u) m := by
-    intro m hIm hFm
-    have hce := hend m hIm hFm
+        (fun u => Routed s m ∧ ((¬skipped ∧ CalleeSegInv cfg ra t K Own ret B u ∧ ¬Halt u) ∨
+          ∃ m', Back m m' ∧ Jk s m m' u))
+        (fun u => Routed s m ∧ ∃ m', Back m m' ∧ Qk s m m' u) m := by
+    intro tr m hr hsrc hIm hFm
+    have hro := hrouted tr m hr hsrc hFm
+    have hce := hend m hFm
     by_cases hsk : skipped
-    · have hb : Back s m := ⟨hIm.1.2.2.1, hce.1, fun h => absurd hsk h⟩
-      exact (hcont s hs m hb).weaken (fun _ h => .inr ⟨m, hb, h⟩) (fun _ _ h => ⟨m, hb, h⟩)
+    · have hb : Back m m := ⟨hIm.1.2.2.1, fun _ => rfl, fun h => absurd hsk h⟩
+      exact (hcont s hs m hro m hb).weaken (fun _ h => ⟨hro, .inr ⟨m, hb, h⟩⟩)
+        (fun _ _ h => ⟨hro, m, hb, h⟩)
     · obtain ⟨hcall, hreach⟩ := hce.2 hsk
       have h2 := Guarantee.seq (S₂ := Stop) (hG hsk m hcall hreach).withPost
-        (J := fun m' u => Back s m' ∧ Jk s m' u) (Q₂ := fun m' u => Back s m' ∧ Qk s m' u)
+        (J := fun m' u => Back m m' ∧ Jk s m m' u) (Q₂ := fun m' u => Back m m' ∧ Qk s m m' u)
         (fun m' _ hI hQ => by
           have hb := hback hsk m hcall hreach m' hI.1.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
-          exact (hcont s hs m' hb).weaken (fun _ h => ⟨hb, h⟩) (fun _ _ h => ⟨hb, h⟩))
+          exact (hcont s hs m hro m' hb).weaken (fun _ h => ⟨hb, h⟩) (fun _ _ h => ⟨hb, h⟩))
         (fun _ _ hh hs => hh (.inr hs))
-      refine h2.weaken (fun u h => ?_) (fun _ _ ⟨m', _, _, h⟩ => ⟨m', h⟩)
+      refine h2.weaken (fun u h => ⟨hro, ?_⟩) (fun _ _ ⟨m', _, _, h⟩ => ⟨hro, m', h⟩)
       rcases h with ⟨hI, hQ⟩ | ⟨m', _, _, h⟩
       · by_cases hh : Halt u
         · have hQ := hQ hh
           have hb := hback hsk m hcall hreach u hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
-          exact .inr ⟨u, hb, (hcont s hs u hb).safe.inv [] u .refl⟩
+          exact .inr ⟨u, hb, (hcont s hs m hro u hb).safe.inv [] u .refl⟩
         · exact .inl ⟨hsk, ⟨hI.2.2, hI.1.1, hI.1.2, hI.2.1⟩, hh⟩
       · exact .inr ⟨m', h⟩
-  have hmain := Guarantee.always_then (M := machine) (e := X) (stop := Stop) hT hroute' hk
-    (J := fun _ u => (¬skipped ∧ CalleeSegInv cfg ra t K Own ret B u ∧ ¬Halt u) ∨
-      ∃ m, Back s m ∧ Jk s m u) (Q := fun _ u => ∃ m, Back s m ∧ Qk s m u)
+  have hmain := Guarantee.chain_then hc
+    (Guarantee.always_then_reach (M := machine) (e := X) (stop := Stop) hT' hG' hD hk)
   refine ⟨?_, ?_⟩
-  · refine hmain.weaken ?_ fun _ _ h => by obtain ⟨_, _, _, h⟩ := h; exact h
+  · refine hmain.weaken ?_ fun _ _ h => by
+      obtain ⟨m, -, -, hro, m', h⟩ := h
+      exact ⟨m, m', hro, h⟩
     intro u h
-    rcases h with hI | ⟨m, _, _, h⟩
-    · by_cases hh : Halt u
-      · have hce := hend u hI (hI.2 hh)
-        have hb := hhalt u hI hh hce
-        exact .inr (.inr ⟨u, hb, (hcont s hs u hb).safe.inv [] u .refl⟩)
-      · exact .inl ⟨hI.1, hh⟩
-    · rcases h with h | h
+    rcases h with ⟨i, hi, rfl⟩ | ⟨hI, hnF⟩ | ⟨m, -, -, hro, h⟩
+    · have := hseq _ (hch i hi).2
+      exact .inl ⟨this.1, this.2⟩
+    · exact .inl ⟨hI.1, fun hh => hnF (hI.2 hh)⟩
+    · rcases h with h | ⟨m', hb, h⟩
       · exact .inr (.inl h)
-      · exact .inr (.inr h)
-  · -- The call's trace, cut at the routing's first end (`Always.cutFin`).
-    have hfin : ∀ m : MachineState, SpAligned m.data → CallEntry skipped a ret Reach s m →
-        Fin m := by
-      intro m hsa hce
-      refine ⟨hsa, ?_⟩
-      by_cases hsk : nullable = true ∧ a = 0
-      · rw [ite_eq_left hsk, hce.1 hsk]
-        exact ⟨rfl, rfl⟩
-      · rw [ite_eq_right hsk]
-        exact hce.2 hsk
-    have hT' : ∀ st P, (¬Fin st ∧ gstepUntil alignedMachine SpAligned X Halt st P) →
-        ¬Stop st ∧ machine.step X st P := fun st P h => hT st P h.2
+      · exact .inr (.inr ⟨m, m', hro, hb, h⟩)
+  · -- The call's trace.
     intro tr u hr
-    let Seg := CallSegInv cfg ra t K Own cm nullable P a slot ret B s
-    let Ent := CallEntry skipped a ret Reach s
-    have hsplit : ((∀ p ∈ tr, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Ent p.1) ∧ Seg u ∧ ¬Halt u ∧ ¬Ent u) ∨
-        ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ VerifiedAsm.Reach machine X Stop ⟨s, P⟩ tr₁ m ∧
-          (∀ p ∈ tr₁, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Ent p.1) ∧
-          ((SpAligned m.data ∧ Ir m) ∧ (Halt m → Fin m)) ∧ Fin m ∧
+    rcases (show VerifiedAsm.Reach machine X Stop (c 0) tr u from hr).chain hc with ⟨hlt, rfl, hsrc⟩ | ⟨trS, trR, rfl, hlen', hS, hsrcS, hR⟩
+    · -- Inside the call sequence.
+      have hu := hseq _ (hch _ hlt).2
+      exact .inl ⟨hlt, fun p hp => ⟨hcseq p (hsrc p hp), hseq _ (hcseq p (hsrc p hp))⟩,
+        (hch _ hlt).2, hu.1, hu.2⟩
+    have hsrcS' : ∀ p ∈ trS, Seq s p.1 ∧ CallSegInv cfg ra t K Own cm nullable P a slot ret B s p.1 ∧
+        ¬Halt p.1 := fun p hp => ⟨hcseq p (hsrcS p hp), hseq _ (hcseq p (hsrcS p hp))⟩
+    -- After the call sequence: the routing strictly before its end, or to its first end.
+    have hsplit : ((∀ p ∈ trR, Iv p.1 ∧ ¬Halt p.1 ∧ ¬Fin p.1) ∧ Iv u ∧ ¬Fin u) ∨
+        ∃ trV m tr₂, trR = trV ++ tr₂ ∧ VerifiedAsm.Reach machine X Stop (c n) trV m ∧
+          (∀ p ∈ trV, Iv p.1 ∧ ¬Halt p.1 ∧ ¬Fin p.1) ∧ Iv m ∧ Fin m ∧
           VerifiedAsm.Reach machine X Stop m tr₂ u := by
-      have hs' : ∀ p : MachineState × List Bool,
-          (((SpAligned p.1.data ∧ Ir p.1) ∧ (Halt p.1 → Fin p.1)) ∧ ¬Halt p.1 ∧ ¬Fin p.1) →
-            Seg p.1 ∧ ¬Halt p.1 ∧ ¬Ent p.1 :=
-        fun p h => ⟨h.1.1, h.2.1, fun he => h.2.2 (hfin _ h.1.1.1 he)⟩
-      rcases hr.split_always_src hT' (G := fun st => ¬Halt st ∧ ¬Fin st)
-          (fun _ _ h => ⟨h.2.1, h.1⟩) (Always.cutFin hroute') with
-        ⟨hA, hsrc⟩ | ⟨tr₁, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
+      rcases hR.split_always_src hT' hG' hD with ⟨hA, hsrc⟩ |
+          ⟨trV, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
       · have hu := Always.init hA
         by_cases hfu : Fin u
-        · exact .inr ⟨tr, u, [], (List.append_nil _).symm, hr, fun p hp => hs' p (hsrc p hp),
-            hu, hfu, .refl⟩
-        · exact .inl ⟨fun p hp => hs' p (hsrc p hp), hu.1, fun hh => hfu (hu.2 hh),
-            fun he => hfu (hfin u hu.1.1 he)⟩
-      · exact .inr ⟨tr₁, m, tr₂, rfl, h₁, fun p hp => hs' p (hsrc p hp), hIm, hFm, h₂⟩
-    rcases hsplit with h | ⟨tr₁, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
-    · exact .inl h
-    · have hce := hend m hIm hFm
-      refine .inr ⟨tr₁, m, tr₂, rfl, h₁, hsrc, hIm.1, hce, ?_⟩
-      by_cases hsk : skipped
-      · exact .inl ⟨hsk, h₂⟩
-      · obtain ⟨hcall, hreach⟩ := hce.2 hsk
-        have hGm := hG hsk m hcall hreach
-        have hcal : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
-            CalleeSegInv cfg ra t K Own ret B u' := fun tr' u' h => by
-          have hI := hGm.safe.inv tr' u' h
-          exact ⟨hI.2.2, hI.1.1, hI.1.2, hI.2.1⟩
-        have hcsrc : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
-            ∀ p ∈ tr', CalleeSegInv cfg ra t K Own ret B p.1 ∧ ¬Halt p.1 := fun tr' u' h p hp => by
-          obtain ⟨tr'', hr'', hn⟩ := h.mem_src p hp
-          exact ⟨hcal _ _ hr'', hn⟩
-        rcases h₂.split (S₁ := Halt) with h | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
-        · by_cases hhu : Halt u
-          · -- The prefix ends at the callee's first `Halt`.
-            have hI := hGm.safe.inv _ _ h
-            have hQ := hGm.safe.post _ _ h hhu
-            exact .inr (.inr ⟨hsk, tr₂, u, [], (List.append_nil _).symm, h, hcsrc _ _ h,
-              hcal _ _ h, hhu, hback hsk m hcall hreach u hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2,
-              .refl⟩)
-          · exact .inr (.inl ⟨hsk, h, hcsrc _ _ h, hcal _ _ h, hhu⟩)
-        · have hI := hGm.safe.inv _ _ h₂'
-          have hQ := hGm.safe.post _ _ h₂' hm'
-          exact .inr (.inr ⟨hsk, tr₂', m', tr₃, rfl, h₂', hcsrc _ _ h₂', hcal _ _ h₂', hm',
-            hback hsk m hcall hreach m' hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2, h₃⟩)
+        · exact .inr ⟨trR, u, [], (List.append_nil _).symm, hR, hsrc, hu, hfu, .refl⟩
+        · exact .inl ⟨hsrc, hu, hfu⟩
+      · exact .inr ⟨trV, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
+    rcases hsplit with ⟨hsrc, hu, hfu⟩ | ⟨trV, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
+    · refine .inr (.inl ⟨trS, trR, rfl, hlen', hS, fun p hp => (hsrcS' p hp).1, hR,
+        fun p hp => ?_, fun p hp => hnent p.1 (hsrc p hp).1.1.1 (hsrc p hp).2.2, hu.1,
+        fun hh => hfu (hu.2 hh), hnent u hu.1.1 hfu⟩)
+      rcases List.mem_append.mp hp with hp | hp
+      · exact (hsrcS' p hp).2
+      · exact ⟨(hsrc p hp).1.1, (hsrc p hp).2.1⟩
+    -- The routing to the entry `m` it reaches.
+    have hroute : CallRoute X Stop (Seq s) n (seqEnd s) (CallEntry skipped a ret Reach s) ⟨s, P⟩
+        trS trV m :=
+      ⟨hlen', hS, fun p hp => (hsrcS' p hp).1, h₁,
+        fun p hp => hnent p.1 (hsrc p hp).1.1.1 (hsrc p hp).2.2, hend m hFm⟩
+    have hro : Routed s m := ⟨trS, trV, hroute⟩
+    refine .inr (.inr ⟨trS, trV, m, tr₂, (List.append_assoc _ _ _).symm, hroute, fun p hp => ?_, hIm.1, ?_⟩)
+    · rcases List.mem_append.mp hp with hp | hp
+      · exact (hsrcS' p hp).2
+      · exact ⟨(hsrc p hp).1.1, (hsrc p hp).2.1⟩
+    -- The continuation's states, from a state the call returns to.
+    have hcont' : ∀ m', Back m m' → ∀ tr' u', VerifiedAsm.Reach machine X Stop m' tr' u' →
+        (∀ p ∈ tr', Jk s m m' p.1) ∧ Jk s m m' u' := fun m' hb tr' u' h => by
+      refine ⟨fun p hp => ?_, (hcont s hs m hro m' hb).safe.inv _ _ h⟩
+      obtain ⟨_, hr', -⟩ := h.mem_src p hp
+      exact (hcont s hs m hro m' hb).safe.inv _ _ hr'
+    have hce := hend m hFm
+    by_cases hsk : skipped
+    · have hb : Back m m := ⟨hIm.1.2.2.1, fun _ => rfl, fun h => absurd hsk h⟩
+      exact .inl ⟨hsk, hb, h₂, hcont' m hb _ _ h₂⟩
+    · obtain ⟨hcall, hreach⟩ := hce.2 hsk
+      have hGm := hG hsk m hcall hreach
+      have hcal : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
+          CalleeSegInv cfg ra t K Own ret B u' := fun tr' u' h => by
+        have hI := hGm.safe.inv tr' u' h
+        exact ⟨hI.2.2, hI.1.1, hI.1.2, hI.2.1⟩
+      have hcsrc : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
+          ∀ p ∈ tr', CalleeSegInv cfg ra t K Own ret B p.1 ∧ ¬Halt p.1 := fun tr' u' h p hp => by
+        obtain ⟨tr'', hr'', hn⟩ := h.mem_src p hp
+        exact ⟨hcal _ _ hr'', hn⟩
+      rcases h₂.split (S₁ := Halt) with h | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
+      · by_cases hhu : Halt u
+        · -- The prefix ends at the callee's first `Halt`.
+          have hI := hGm.safe.inv _ _ h
+          have hQ := hGm.safe.post _ _ h hhu
+          have hb := hback hsk m hcall hreach u hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
+          exact .inr (.inr ⟨hsk, tr₂, u, [], (List.append_nil _).symm, h, hcsrc _ _ h,
+            hcal _ _ h, hhu, hb, .refl, hcont' u hb [] u .refl⟩)
+        · exact .inr (.inl ⟨hsk, h, hcsrc _ _ h, hcal _ _ h, hhu⟩)
+      · have hI := hGm.safe.inv _ _ h₂'
+        have hQ := hGm.safe.post _ _ h₂' hm'
+        have hb := hback hsk m hcall hreach m' hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2
+        exact .inr (.inr ⟨hsk, tr₂', m', tr₃, rfl, h₂', hcsrc _ _ h₂', hcal _ _ h₂', hm', hb, h₃,
+          hcont' m' hb _ _ h₃⟩)
 
 /-! ## The callee's registers and the caller's own states -/
 

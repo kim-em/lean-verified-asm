@@ -145,7 +145,168 @@ theorem Reach.split_always_src {tr : List (Kraken.MachineState M.Data × List Bo
           exact ⟨hst.1, hG _ _ hst.2⟩
     · exact .inr ⟨tr₁, m, tr₂ ++ [(st, ls)], by simp, h₁, hI₁, hIm, hFm, h₂.step hns hres⟩
 
+/-- **`Run.exit_always`, with the derivation's source states in `G`**: a run that never stops
+leaves the derivation at a state in `I` and `F`, every earlier state in `I` and `G`. -/
+theorem Run.exit_always_src (r : Run M e stop x) (hns : ∀ n, ¬ stop (r.st n))
+    (hpre : Always I T F x) :
+    ∃ n, I (r.st n) ∧ F (r.st n) ∧ ∀ m < n, I (r.st m) ∧ G (r.st m) := by
+  suffices h : ∀ y, Always I T F y → ∀ j, y = r.st j → (∀ m < j, I (r.st m) ∧ G (r.st m)) →
+      ∃ n, I (r.st n) ∧ F (r.st n) ∧ ∀ m < n, I (r.st m) ∧ G (r.st m) from
+    h x hpre 0 r.zero.symm (by simp)
+  intro y hy
+  induction hy with
+  | done _ hd => intro j hj hI; subst hj; exact ⟨j, hd.1, hd.2, hI⟩
+  | step _ mid hst _ ih =>
+    intro j hj hI
+    subst hj
+    refine ih (r.st (j + 1)) ?_ (j + 1) rfl fun m hm => ?_
+    · exact step_next (hT _ mid hst.2).2 (r.step j fun m _ => hns m)
+    · rcases Nat.lt_succ_iff_lt_or_eq.mp hm with hm | rfl
+      · exact hI m hm
+      · exact ⟨hst.1, hG _ _ hst.2⟩
+
+/-- **A guarded `Always` prefix, then a continuation chosen from its actual exit**: 20.14a's
+`Guarantee.always_then`, with the continuation asked only from the states a prefix of the trace
+exits the derivation at (`Reach`, its source states in `I` and `G`), not from every state in `I`
+and `F`. A state of the prefix in `F` is the continuation's. -/
+theorem Guarantee.always_then_reach {J Q : Kraken.MachineState M.Data → Kraken.MachineState M.Data → Prop}
+    (hpre : Always I T F x)
+    (hk : ∀ tr m, Reach M e stop x tr m → (∀ p ∈ tr, I p.1 ∧ G p.1) → I m → F m →
+      Guarantee M e stop (J m) (Q m) m) :
+    Guarantee M e stop (fun st => (I st ∧ ¬ F st) ∨ ∃ m, I m ∧ F m ∧ J m st)
+      (fun st => ∃ m, I m ∧ F m ∧ Q m st) x := by
+  refine ⟨⟨fun tr st ls hr hns hrej => ?_, fun tr st hr => ?_, fun tr st hr hs => ?_⟩,
+    fun r hf => ?_⟩
+  · rcases hr.split_always_src hT hG hpre with ⟨hA, hsrc⟩ | ⟨tr₁, m, tr₂, -, h₁, hs₁, hIm, hFm, h₂⟩
+    · cases hA with
+      | done _ hd => exact (hk tr st hr hsrc hd.1 hd.2).safe.no_reject [] st ls .refl hns hrej
+      | step _ mid hst _ => exact step_not_reject (hT st mid hst.2).2 hrej
+    · exact (hk tr₁ m h₁ hs₁ hIm hFm).safe.no_reject _ _ ls h₂ hns hrej
+  · rcases hr.split_always_src hT hG hpre with ⟨hA, hsrc⟩ | ⟨tr₁, m, tr₂, -, h₁, hs₁, hIm, hFm, h₂⟩
+    · by_cases hF : F st
+      · exact .inr ⟨st, Always.init hA, hF,
+          (hk tr st hr hsrc (Always.init hA) hF).safe.inv [] st .refl⟩
+      · exact .inl ⟨Always.init hA, hF⟩
+    · exact .inr ⟨m, hIm, hFm, (hk tr₁ m h₁ hs₁ hIm hFm).safe.inv _ _ h₂⟩
+  · rcases hr.split_always_src hT hG hpre with ⟨hA, hsrc⟩ | ⟨tr₁, m, tr₂, -, h₁, hs₁, hIm, hFm, h₂⟩
+    · cases hA with
+      | done _ hd => exact ⟨st, hd.1, hd.2, (hk tr st hr hsrc hd.1 hd.2).safe.post [] st .refl hs⟩
+      | step _ mid hst _ => exact absurd hs (hT st mid hst.2).1
+    · exact ⟨m, hIm, hFm, (hk tr₁ m h₁ hs₁ hIm hFm).safe.post _ _ h₂ hs⟩
+  · by_cases hs : ∃ n, stop (r.st n)
+    · exact hs
+    · have hs' : ∀ n, ¬ stop (r.st n) := fun n h => hs ⟨n, h⟩
+      obtain ⟨n, hIn, hFn, hlt⟩ := r.exit_always_src hT hG hs' hpre
+      have hsrc : ∀ p ∈ r.trace n, I p.1 ∧ G p.1 := by
+        intro p hp
+        simp only [Run.trace, List.mem_map, List.mem_range] at hp
+        obtain ⟨m, hm, rfl⟩ := hp
+        exact hlt m hm
+      obtain ⟨n', hn'⟩ := (hk _ _ (r.reach n fun m _ => hs' m) hsrc hIn hFn).live
+        (r.drop n fun m _ => hs' m) (hf.drop n fun m _ => hs' m)
+      exact absurd hn' (hs' _)
+
 end Always
+
+/-! ## Chains of determined steps -/
+
+section Chain
+
+variable {c : Nat → Kraken.MachineState M.Data} {n : Nat}
+
+/-- **A raw prefix from the start of a chain of `n` determined steps**: each `c i`, for `i < n`,
+is not a stop and steps exactly to `c (i + 1)`. A prefix from `c 0` is strictly inside the chain
+(at `c` of its length, every source a chain state), or runs the whole chain, its first `n`
+transitions, to `c n`, then a prefix from `c n`. The cut is by count: a chain state may satisfy
+any predicate the end does. -/
+theorem Reach.chain (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1)))
+    {tr : List (Kraken.MachineState M.Data × List Bool)} {u : Kraken.MachineState M.Data}
+    (h : Reach M e stop (c 0) tr u) :
+    (tr.length < n ∧ u = c tr.length ∧ ∀ p ∈ tr, ∃ i < n, p.1 = c i) ∨
+      ∃ trS trV, tr = trS ++ trV ∧ trS.length = n ∧ Reach M e stop (c 0) trS (c n) ∧
+        (∀ p ∈ trS, ∃ i < n, p.1 = c i) ∧ Reach M e stop (c n) trV u := by
+  induction h with
+  | refl =>
+    by_cases hn : n = 0
+    · subst hn
+      exact .inr ⟨[], [], rfl, rfl, .refl, by simp, .refl⟩
+    · exact .inl ⟨by simp only [List.length_nil]; omega, rfl, by simp⟩
+  | @step tr st st' ls hr hns hres ih =>
+    rcases ih with ⟨hlt, rfl, hsrc⟩ | ⟨trS, trV, rfl, hlen, hS, hsrc, hV⟩
+    · have hst' : st' = c (tr.length + 1) :=
+        step_next (P := (· = c (tr.length + 1))) (hc _ hlt).2 hres
+      subst hst'
+      have hsrc' : ∀ p ∈ tr ++ [(c tr.length, ls)], ∃ i < n, p.1 = c i := by
+        intro p hp
+        rcases List.mem_append.mp hp with hp | hp
+        · exact hsrc p hp
+        · simp only [List.mem_singleton] at hp
+          subst hp
+          exact ⟨_, hlt, rfl⟩
+      by_cases hl : tr.length + 1 < n
+      · exact .inl ⟨by simpa using hl, by simp, hsrc'⟩
+      · have hl' : tr.length + 1 = n := by omega
+        refine .inr ⟨tr ++ [(c tr.length, ls)], [], by simp, by simp [hl'], ?_, hsrc', ?_⟩
+        · rw [← hl']
+          exact hr.step hns hres
+        · rw [← hl']
+          exact .refl
+    · exact .inr ⟨trS, trV ++ [(st, ls)], by simp, hlen, hS, hsrc, hV.step hns hres⟩
+
+/-- **A chain's own prefix**: a raw prefix from `c 0` runs the whole chain to `c n`. -/
+theorem Reach.chain_exists (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1))) :
+    ∃ trS, trS.length = n ∧ Reach M e stop (c 0) trS (c n) ∧ ∀ p ∈ trS, ∃ i < n, p.1 = c i := by
+  suffices h : ∀ k ≤ n, ∃ tr, tr.length = k ∧ Reach M e stop (c 0) tr (c k) ∧
+      ∀ p ∈ tr, ∃ i < n, p.1 = c i from h n (Nat.le_refl _)
+  intro k hk
+  induction k with
+  | zero => exact ⟨[], rfl, .refl, by simp⟩
+  | succ k ih =>
+    obtain ⟨tr, hlen, hr, hsrc⟩ := ih (by omega)
+    obtain ⟨ls, st, hres, rfl⟩ :=
+      ResolvesTo.exists_of_all ((EffectMachine.step_eq _ _ _).mp (hc k (by omega)).2)
+    refine ⟨tr ++ [(c k, ls)], by simp [hlen], hr.step (hc k (by omega)).1 hres, fun p hp => ?_⟩
+    rcases List.mem_append.mp hp with hp | hp
+    · exact hsrc p hp
+    · simp only [List.mem_singleton] at hp
+      subst hp
+      exact ⟨k, by omega, rfl⟩
+
+/-- **A run from the start of a chain** is at `c i` for every `i ≤ n`, when it never stops. -/
+theorem Run.chain_st (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1)))
+    (r : Run M e stop (c 0)) (hs : ∀ m, ¬ stop (r.st m)) : ∀ i ≤ n, r.st i = c i
+  | 0, _ => r.zero
+  | i + 1, hi => by
+    have h := r.step i fun m _ => hs m
+    rw [Run.chain_st hc r hs i (by omega)] at h
+    exact step_next (P := (· = c (i + 1))) (hc i (by omega)).2 h
+
+/-- **A chain of determined steps, then a guarantee from its end**: a guarantee from its start,
+with the chain's states in the invariant. -/
+theorem Guarantee.chain_then {I Q : Kraken.MachineState M.Data → Prop}
+    (hc : ∀ i < n, ¬ stop (c i) ∧ M.step e (c i) (· = c (i + 1)))
+    (h : Guarantee M e stop I Q (c n)) :
+    Guarantee M e stop (fun st => (∃ i < n, st = c i) ∨ I st) Q (c 0) := by
+  refine ⟨⟨fun tr st ls hr hns hrej => ?_, fun tr st hr => ?_, fun tr st hr hs => ?_⟩,
+    fun r hf => ?_⟩
+  · rcases hr.chain hc with ⟨hlt, rfl, -⟩ | ⟨trS, trV, -, -, -, -, hV⟩
+    · exact step_not_reject (hc _ hlt).2 hrej
+    · exact h.safe.no_reject _ _ ls hV hns hrej
+  · rcases hr.chain hc with ⟨hlt, rfl, -⟩ | ⟨trS, trV, -, -, -, -, hV⟩
+    · exact .inl ⟨_, hlt, rfl⟩
+    · exact .inr (h.safe.inv _ _ hV)
+  · rcases hr.chain hc with ⟨hlt, rfl, -⟩ | ⟨trS, trV, -, -, -, -, hV⟩
+    · exact absurd hs (hc _ hlt).1
+    · exact h.safe.post _ _ hV hs
+  · by_cases hs : ∃ m, stop (r.st m)
+    · exact hs
+    · have hs' : ∀ m, ¬ stop (r.st m) := fun m h => hs ⟨m, h⟩
+      have hn : r.st n = c n := Run.chain_st hc r hs' n (Nat.le_refl _)
+      have h' : Guarantee M e stop I Q (r.st n) := hn ▸ h
+      obtain ⟨m, hm⟩ := h'.live (r.drop n fun m _ => hs' m) (hf.drop n fun m _ => hs' m)
+      exact absurd hm (hs' _)
+
+end Chain
 
 /-! ## The invariant -/
 

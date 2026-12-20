@@ -25,7 +25,8 @@ The run, from the entry, in three phases sequenced at their first stops (`Guaran
   at its addresses and, by `ReturnsOnce`, not the return, then the `ret`, to `Returned ra E`.
 
 The trace decomposition (`FnSegments`) is the same two splits on traces, at first stops
-(`Reach.splitFirst`), with each phase's guarantee giving the invariant on its part. A state at the
+(`Reach.splitFirst`), with each phase's guarantee giving the invariant on its part, and the
+prologue's step count from its falling through (`Reach.falls_count`). A state at the
 prologue's end is a prologue stop, so its invariant is the body's first (`withPost` and the body's
 guarantee at its empty prefix).
 -/
@@ -124,6 +125,26 @@ theorem FnSegInv.spAligned {c : CheckedFrameConfig} {parts : List FnPart} {W : C
   · exact h.1
   · exact h
   · exact h.1
+
+/-- **A raw run of fall-through code at its end has run all of it**: with code `p` at index `i`
+of `W`, whose every instruction falls through, a prefix from `i`'s address that ends at the
+address past `p` took `p.length` steps (each instruction's address differs from the end's). -/
+theorem Reach.falls_count {W : Code} [WellFormedLayout W] (R : SymbolResolver) {p : Code}
+    (hp : p.all fallsB = true) {i : Nat} (hW : ∀ k < p.length, W[i + k]? = p[k]?)
+    {stop : MachineState → Prop}
+    (hstop : ∀ st : MachineState, st.pc = W.toExecutable.addrOf (i + p.length) → stop st)
+    {x : MachineState} (hx : x.pc = W.toExecutable.addrOf i) {tr u}
+    (h : Reach machine (Executable.withResolver W.toExecutable R) stop x tr u)
+    (hu : u.pc = W.toExecutable.addrOf (i + p.length)) : tr.length = p.length := by
+  obtain ⟨hle, hpc⟩ := Reach.falls R hp hW hstop hx h
+  refine Classical.byContradiction fun hne => ?_
+  have hlt : tr.length < p.length := Nat.lt_of_le_of_ne hle hne
+  have hd : p[tr.length]? = some p[tr.length] := List.getElem?_eq_getElem hlt
+  have hWd : W[i + tr.length]? = some p[tr.length] := (hW _ hlt).trans hd
+  have hf : fallsB p[tr.length] = true := List.all_eq_true.mp hp _ (List.getElem_mem hlt)
+  refine addrOf_ne_of_pos hWd (size_pos_of_fallsB hWd hf) (n := p.length - tr.length)
+    (by omega) ?_
+  rw [show i + tr.length + (p.length - tr.length) = i + p.length by omega, ← hu, hpc]
 
 /-- **The function meets its trace-level contract** (`FunctionContractP`, stated in
 `AArch64Asm.Frame.Trace`), for every checked configuration and every body. As in
@@ -231,7 +252,9 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
           tr' u' → ∀ p ∈ tr', SpAligned p.1.data ∧ I p.1 ∧ Jb md p.1 := fun tr' u' h p hp => by
         obtain ⟨_, hr', -⟩ := h.mem_src p hp
         exact hB.safe.inv _ _ hr'
-      refine .inr ⟨tr₁, _, tr₂, rfl, h₁, hprosrc _ _ h₁, rfl, hs, ha, ?_⟩
+      refine .inr ⟨tr₁, _, tr₂, rfl, h₁,
+        Reach.falls_count Rs (enter_falls c) hle.get (fun _ h => h) rfl h₁ rfl,
+        hprosrc _ _ h₁, rfl, hs, ha, ?_⟩
       rcases h₂.splitFirst (S₁ := bodyStop) with ⟨h, hne⟩ | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
       · exact .inl ⟨h, hbsrc _ _ h, hB.safe.inv _ _ h, hne⟩
       · obtain ⟨⟨⟨j, hj, hpc⟩, hsp⟩, hs', hq⟩ := hB.safe.post _ _ h₂' hm'

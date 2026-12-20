@@ -34,21 +34,25 @@ at every step's source).
   the routing (the call sequence and its veneer: `CallSegInv`), the callee (`CalleeSegInv`) and a
   **continuation premise** from every state the call returns to, taken or skipped (`CallBack`).
   Its conclusion is a guarantee whose invariant says which phase a state is in, and the call's
-  trace decomposition (`CallTrace`): every prefix is a routing prefix, or splits at the routing's
-  **first** end (the callee's entry or the skipped call's continuation), and a taken call's part
-  splits again at the callee's **first** `Halt`, if any; unfinished calls are prefixes of the
-  callee with no `Halt` state.
+  trace decomposition (`CallTrace`): every prefix is inside the call sequence (fewer than its
+  `callSeqLen` steps), or splits after them (at `callChain`'s end) and at the routing's **first**
+  end after that (the callee's entry or the skipped call's continuation, `CallRoute`), and a taken
+  call's part splits again at the callee's **first** `Halt`, if any; unfinished calls are prefixes
+  of the callee with no `Halt` state. The continuation premise is indexed by the entry the
+  routing actually reached (`CallRouted`) and the state the call returns to from it.
 * **Functions.** `ReturnsOnce`: no prologue state before its end, and no epilogue state up to and
   including its `ret`, is the activation's return; with the body's stop that is "no state before
   the activation's own `ret` is at `ra` with the entry `sp`". `FunctionContractP`: the function
   from its entry to the first `Returned ra E`, with the activation's segment invariant
   (`FnSegInv`) and its trace decomposition (`FnSegments`: every prefix splits at the prologue's
-  first end and at the body's first exit, with each phase's invariant on its part), so a
+  end, after its instructions' steps, and at the body's first exit, with each phase's invariant on its part), so a
   stronger invariant proved of one phase later applies to that phase's part of every trace
   without a change of statement.
 
-Every part of a trace is fixed by the indices of first boundary events, never by a state predicate
-that a neighbouring part's states also meet.
+Every part of a trace is fixed by the indices of boundary events (an instruction executed, a
+phase completed: a step count, or a first boundary state after the steps that must precede it),
+never by a state predicate that may already hold before the event; and every fact carried across
+a boundary is indexed by the actual boundary state.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -136,42 +140,89 @@ def CallEntry (skipped : Prop) (a ret : Int64) (Reach : MachineData → MachineD
     (s : MachineData) (m : MachineState) : Prop :=
   (skipped → m = skipState s ret) ∧ (¬skipped → Called a ret s m ∧ Reach s m.data)
 
-/-- **A state the call returns to**: with the inherited obligation `K`, the skipped call's
-continuation, or a taken call's first return to `ret` at `B`, aligned, back in `FrameInvS`
-with the body area's contents `Owned out base ⋆ L'` and the rest `R'`, with the result facts
-`Mres` of the entry the call reached. -/
-def CallBack (skipped : Prop) (K : MachineState → Prop) (a ret : Int64) (B : BitVec 64)
-    (Reach : MachineData → MachineData → Prop) (Mres : MachineData → MachineData → Prop)
-    (F : MachineData → Prop) (s : MachineData) (m : MachineState) : Prop :=
-  K m ∧ (skipped → m = skipState s ret) ∧
-    (¬skipped → Returned ret B m ∧ SpAligned m.data ∧ F m.data ∧
-      ∃ t', Called a ret s t' ∧ Reach s t'.data ∧ Mres t'.data m.data)
+/-- **The number of the call sequence's steps**: the `bl`; or the GOT path's `adrp`, `ldr` and
+`cbz`, then its `blr` unless the slot holds 0. -/
+def callSeqLen (nullable : Bool) (a : Int64) : Nat :=
+  if nullable then (if a = 0 then 3 else 4) else 1
 
-/-- **A call's trace**, from the call-site state `s` at `P`, under the enclosing run's stop
-`Stop`, with `Halt = Returned ret B ∨ Stop` the callee's boundary. Each part is fixed by the trace,
-at the **first** state of its boundary, not by a state predicate a neighbouring part's states also
-meet (a callee's states are `CallSegInv` too). Every raw prefix is
-* a **routing** prefix strictly before the routing's end: every state in `CallSegInv`, none an
-  `Entry` (the callee's entry or the skipped call's continuation) or a `Halt` state; or
-* a routing prefix to its **first** `Entry` state `m`, then
-  * a skipped call's continuation from `m`, or
-  * an **unfinished call**: a prefix of the callee's run from its entry `m`, every state in
-    `CalleeSegInv` and none a `Halt` state; or
-  * the callee's run to its **first** `Halt` state `m'`, a return (`CallBack`), then the
-    continuation from `m'`. -/
+/-- **The call sequence's states, in order**, from the call-site state `s` at `P`, each the
+previous one's step (`callSeq_chain`), with the state after its last step at `callSeqLen`: after
+the `bl`, the veneer's start at `P + off` with `x30 = ret`; after the GOT path's `cbz` (slot 0),
+the continuation; after its `blr`, the callee's entry, with `x16 = a` and `x30 = ret`. -/
+def callChain (nullable : Bool) (P a slot ret off : Int64) (s : MachineData) : Nat → MachineState
+  | 0 => ⟨s, P⟩
+  | i + 1 =>
+    if nullable then
+      match i with
+      | 0 => ⟨{ s with regs := s.regs.setXReg .X16 (gotPage slot) }, P + 4⟩
+      | 1 => ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 8⟩
+      | 2 => if a = 0 then ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, ret⟩
+          else ⟨{ s with regs := s.regs.setXReg .X16 a.toBitVec }, P + 12⟩
+      | _ => ⟨{ s with regs := (s.regs.setXReg .X16 a.toBitVec).setXReg .X30 ret.toBitVec }, a⟩
+    else ⟨{ s with regs := s.regs.setXReg .X30 ret.toBitVec }, P + off⟩
+
+/-- **A routing to the entry `en` it reaches**, from the call-site state at `x`, on the traces
+`trS` and `trV`: the call sequence's `n` steps (every source a `Seq` state), to the state after
+them `seqEnd`, then a prefix none of whose states is an `Entry` state, to the first, `en`. The
+boundary is an event, the sequence's last instruction executed and the first entry after it: a
+call-sequence state may meet `Entry` (a callee at the call's own address), and is not cut at. -/
+def CallRoute (X : Executable) (Stop Seq : MachineState → Prop) (n : Nat) (seqEnd : MachineState)
+    (Entry : MachineState → Prop) (x : MachineState) (trS trV : List (MachineState × List Bool))
+    (en : MachineState) : Prop :=
+  trS.length = n ∧ VerifiedAsm.Reach machine X Stop x trS seqEnd ∧ (∀ p ∈ trS, Seq p.1) ∧
+    VerifiedAsm.Reach machine X Stop seqEnd trV en ∧ (∀ p ∈ trV, ¬Entry p.1) ∧ Entry en
+
+/-- **An entry the routing actually reaches** (`CallRoute`, on some traces). -/
+def CallRouted (X : Executable) (Stop Seq : MachineState → Prop) (n : Nat) (seqEnd : MachineState)
+    (Entry : MachineState → Prop) (x en : MachineState) : Prop :=
+  ∃ trS trV, CallRoute X Stop Seq n seqEnd Entry x trS trV en
+
+/-- **A state the call returns to, from the entry `en` the routing reached**: with the inherited
+obligation `K`, the skipped call's continuation (`en` itself), or a taken call's first return to
+`ret` at `B`, aligned, back in `FrameInvS` with the body area's contents `Owned out base ⋆ L'`
+and the rest `R'`, with the result facts `Mres` of `en`. -/
+def CallBack (skipped : Prop) (K : MachineState → Prop) (ret : Int64) (B : BitVec 64)
+    (Mres : MachineData → MachineData → Prop) (F : MachineData → Prop) (en m : MachineState) :
+    Prop :=
+  K m ∧ (skipped → m = en) ∧
+    (¬skipped → Returned ret B m ∧ SpAligned m.data ∧ F m.data ∧ Mres en.data m.data)
+
+/-- **A call's trace**, from the call-site state at `x`, under the enclosing run's stop `Stop`,
+with `Halt = Returned ret B ∨ Stop` the callee's boundary. Each part is fixed by the trace, at an
+event: the call sequence's `n` steps by count, the routing's end at the first `Entry` state after
+them, the callee's at its first `Halt` state; the facts carried across each boundary are indexed
+by the actual boundary states. Every raw prefix is
+* strictly inside the **call sequence**: fewer than `n` steps, every state a `Seq` state, in
+  `Seg` and not a `Halt` state; or
+* the call sequence's `n` steps to `seqEnd`, then a **routing** prefix strictly before its end:
+  every state in `Seg`, none a `Halt` state, and none after the sequence an `Entry` state; or
+* the routing (`CallRoute`) to the entry `en` it reaches, every state in `Seg` and none a `Halt`
+  state, then
+  * a skipped call's continuation from `en` (`Back en en`), every state in `Cont en en`; or
+  * an **unfinished call**: a prefix of the callee's run from `en`, every state in `Callee` and
+    none a `Halt` state; or
+  * the callee's run to its **first** `Halt` state `m`, a return (`Back en m`), then the
+    continuation from `m`, every state in `Cont en m`. -/
 def CallTrace (X : Executable) (Stop : MachineState → Prop) (skipped : Prop)
-    (Seg Callee Entry Back : MachineState → Prop) (Halt : MachineState → Prop)
+    (Seq : MachineState → Prop) (n : Nat) (seqEnd : MachineState)
+    (Seg Callee Entry : MachineState → Prop) (Back : MachineState → MachineState → Prop)
+    (Cont : MachineState → MachineState → MachineState → Prop) (Halt : MachineState → Prop)
     (x : MachineState) : Prop :=
   ∀ tr u, VerifiedAsm.Reach machine X Stop x tr u →
-    ((∀ p ∈ tr, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Entry p.1) ∧ Seg u ∧ ¬Halt u ∧ ¬Entry u) ∨
-    ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ VerifiedAsm.Reach machine X Stop x tr₁ m ∧
-      (∀ p ∈ tr₁, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Entry p.1) ∧ Seg m ∧ Entry m ∧
-      ((skipped ∧ VerifiedAsm.Reach machine X Stop m tr₂ u) ∨
-       (¬skipped ∧ VerifiedAsm.Reach machine X Halt m tr₂ u ∧
+    (tr.length < n ∧ (∀ p ∈ tr, Seq p.1 ∧ Seg p.1 ∧ ¬Halt p.1) ∧ Seq u ∧ Seg u ∧ ¬Halt u) ∨
+    (∃ trS trV, tr = trS ++ trV ∧ trS.length = n ∧
+      VerifiedAsm.Reach machine X Stop x trS seqEnd ∧ (∀ p ∈ trS, Seq p.1) ∧
+      VerifiedAsm.Reach machine X Stop seqEnd trV u ∧ (∀ p ∈ tr, Seg p.1 ∧ ¬Halt p.1) ∧
+      (∀ p ∈ trV, ¬Entry p.1) ∧ Seg u ∧ ¬Halt u ∧ ¬Entry u) ∨
+    ∃ trS trV en tr₂, tr = trS ++ trV ++ tr₂ ∧ CallRoute X Stop Seq n seqEnd Entry x trS trV en ∧
+      (∀ p ∈ trS ++ trV, Seg p.1 ∧ ¬Halt p.1) ∧ Seg en ∧
+      ((skipped ∧ Back en en ∧ VerifiedAsm.Reach machine X Stop en tr₂ u ∧
+          (∀ p ∈ tr₂, Cont en en p.1) ∧ Cont en en u) ∨
+       (¬skipped ∧ VerifiedAsm.Reach machine X Halt en tr₂ u ∧
           (∀ p ∈ tr₂, Callee p.1 ∧ ¬Halt p.1) ∧ Callee u ∧ ¬Halt u) ∨
-       (¬skipped ∧ ∃ tr₂' m' tr₃, tr₂ = tr₂' ++ tr₃ ∧ VerifiedAsm.Reach machine X Halt m tr₂' m' ∧
-          (∀ p ∈ tr₂', Callee p.1 ∧ ¬Halt p.1) ∧ Callee m' ∧ Halt m' ∧ Back m' ∧
-          VerifiedAsm.Reach machine X Stop m' tr₃ u))
+       (¬skipped ∧ ∃ tr₂' m tr₃, tr₂ = tr₂' ++ tr₃ ∧ VerifiedAsm.Reach machine X Halt en tr₂' m ∧
+          (∀ p ∈ tr₂', Callee p.1 ∧ ¬Halt p.1) ∧ Callee m ∧ Halt m ∧ Back en m ∧
+          VerifiedAsm.Reach machine X Stop m tr₃ u ∧ (∀ p ∈ tr₃, Cont en m p.1) ∧ Cont en m u))
 
 /-- **The call rule, at trace level** (proved for every frame with a record: `callRuleP_correct`,
 in `AArch64Asm.Frame.Proof.CallP`): `CallRule`'s call, from a frame of configuration `cfg`
@@ -183,15 +234,16 @@ The premises are `CallRule`'s, with:
 * **the boundary on the states routing reaches**: `Stop` holds at none of the call sequence's
   own states (`CallSeqState`), and the veneer and the callee avoid the whole `Halt`;
 * **the callee's trace-level contract** (`CalleeContractP`), unless the call is skipped;
-* **the continuation**: from every state the call returns to (`CallBack`: the skipped call's
-  continuation, or a taken call's first return, with `K`, `FrameInvS` back and the entry's
-  result facts), a raw-run guarantee to `Stop`, with invariant `Jk s m` and postcondition
-  `Qk s m`.
+* **the continuation**: from every entry `en` the routing actually reaches (`CallRouted`) and
+  every state `m` the call returns to from it (`CallBack`: the skipped call's continuation, or a
+  taken call's first return, with `K`, `FrameInvS` back and `en`'s result facts), a raw-run
+  guarantee to `Stop`, with invariant `Jk s en m` and postcondition `Qk s en m`.
 
 The conclusion, from every call-site state `s` in `Pre`: a raw-run guarantee to `Stop` whose
 states are the routing's (`CallSegInv`, not `Halt`), the callee's (`CalleeSegInv`, not `Halt`)
-or the continuation's (`Jk` from a return `m`), whose first stop satisfies `Qk` from a return;
-and the call's trace decomposition (`CallTrace`). -/
+or the continuation's (`Jk` from a routed entry and its return), whose first stop satisfies `Qk`
+from them; and the call's trace decomposition (`CallTrace`), at the call sequence's `n` steps
+(`callSeqLen`, `callChain`), the routing's first entry after them and the callee's first `Halt`. -/
 def CallRuleP (cfg : FrameConfig) : Prop :=
   ∀ (cm : CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
     (before rest : Code) [WellFormedLayout (callUnit before cm nullable sym skip off rest)]
@@ -200,7 +252,7 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
     (e : Nat) (args : List UInt8) (L L' R₀ R₀' : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (Stop Own K : MachineState → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop)
-    (Jk Qk : MachineData → MachineState → MachineState → Prop),
+    (Jk Qk : MachineData → MachineState → MachineState → MachineState → Prop),
     let U := callUnit before cm nullable sym skip off rest
     let X := Executable.withResolver U.toExecutable M.resolver
     let P := U.toExecutable.addrOf before.length
@@ -220,8 +272,12 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
     let Reach : MachineData → MachineData → Prop := fun s t' =>
       acc = .gotCall → t'.regs.X16 = a.toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
     let Keep : MachineState → Prop := fun u => UnwindCells cfg ra t u.data ∧ K u
-    let Back := CallBack skipped K a ret B Reach Mres
-      (FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t)
+    let Back := CallBack skipped K ret B Mres (FrameInvS cfg e (Owned g.out base ⋆ L') R' ra t)
+    let Seq := CallSeqState cm nullable P a slot
+    let n := callSeqLen nullable a
+    let seqEnd := fun s => callChain nullable P a slot ret off s n
+    let Routed := fun s => CallRouted X Stop (Seq s) n (seqEnd s) (CallEntry skipped a ret Reach s)
+      ⟨s, P⟩
     cfg.record = true → args.length ≤ g.out →
     (∀ s, Pre s → FrameInvS cfg e S R ra t s) →
     (∀ s, Pre s → ∀ u, CallSeqState cm nullable P a slot s u → K u) →
@@ -238,16 +294,18 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
     (¬skipped →
       CalleeContractP X a ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
         (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Stop Keep Own Reach Pre Mres) →
-    (∀ s, Pre s → ∀ m, Back s m → Guarantee machine X Stop (Jk s m) (Qk s m) m) →
+    (∀ s, Pre s → ∀ en, Routed s en → ∀ m, Back en m →
+      Guarantee machine X Stop (Jk s en m) (Qk s en m) m) →
     ∀ s, Pre s →
       Guarantee machine X Stop
         (fun u => (CallSegInv cfg ra t K Own cm nullable P a slot ret B s u ∧ ¬Halt u) ∨
           (¬skipped ∧ CalleeSegInv cfg ra t K Own ret B u ∧ ¬Halt u) ∨
-          ∃ m, Back s m ∧ Jk s m u)
-        (fun st => ∃ m, Back s m ∧ Qk s m st)
+          ∃ en m, Routed s en ∧ Back en m ∧ Jk s en m u)
+        (fun st => ∃ en m, Routed s en ∧ Back en m ∧ Qk s en m st)
         ⟨s, P⟩ ∧
-      CallTrace X Stop skipped (CallSegInv cfg ra t K Own cm nullable P a slot ret B s)
-        (CalleeSegInv cfg ra t K Own ret B) (CallEntry skipped a ret Reach s) (Back s) Halt
+      CallTrace X Stop skipped (Seq s) n (seqEnd s)
+        (CallSegInv cfg ra t K Own cm nullable P a slot ret B s)
+        (CalleeSegInv cfg ra t K Own ret B) (CallEntry skipped a ret Reach s) Back (Jk s) Halt
         ⟨s, P⟩
 
 /-! ## Functions -/
@@ -309,7 +367,9 @@ def FnSegInv (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W
 `t`, with each phase's invariant on its own part of the trace. Every raw prefix from the entry up
 to the return `Returned ra E` is
 * a **prologue** prefix strictly before the prologue's end, every state a `ProState`; or
-* a prologue prefix to its **first** end `m` (in `FrameInv` with the arguments), then
+* a prologue prefix to its **first** end `m`, after its instructions' steps (the prologue falls
+  through, so the end is an event: every prologue instruction executed), in `FrameInv` with the
+  arguments, then
   * an **unfinished body** prefix from `m`, before the body's first stop, every state aligned,
     in `I` and in `Jb m`; or
   * the body's prefix to its **first** stop `m'`, an exit `j` (`atExit`, in `FrameInv … R'` with
@@ -335,7 +395,7 @@ def FnSegments (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout
       (∀ p ∈ tr, ProState c W start p.1) ∧ ProState c W start u ∧ ¬proEnd u) ∨
     ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧
       VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
-      (∀ p ∈ tr₁, ProState c W start p.1) ∧ proEnd m ∧
+      tr₁.length = (enter c).prog.length ∧ (∀ p ∈ tr₁, ProState c W start p.1) ∧ proEnd m ∧
       FrameInv c.cfg e R ra t m.data ∧ SameArgs t m.data ∧
       ((VerifiedAsm.Reach machine X bodyStop m tr₂ u ∧ (∀ p ∈ tr₂, Body m.data p.1) ∧
           Body m.data u ∧ ¬bodyStop u) ∨
