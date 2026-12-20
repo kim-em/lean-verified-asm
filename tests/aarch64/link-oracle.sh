@@ -9,8 +9,9 @@
 #     shared library (`-shared -Wl,-z,text`) with a PIE harness that interposes its globals; the
 #     executables again against a provider library of their imports: no R_AARCH64_COPY, and the
 #     imports stay dynamic (GLOB_DAT, ABS64 or JUMP_SLOT); every run's results equal C's;
-#   - ELF hygiene: every output of a successful link has its link's ELF type (EXEC, PIE or shared
-#     DYN), no TEXTREL and a GNU_STACK segment RW without E; every object the script assembles
+#   - ELF hygiene: every output of a successful link is its link's kind of image, in the
+#     loader's view (tests/aarch64/elf_view.py: a dynamic or static executable, a PIE or a
+#     shared library), with no TEXTREL and a GNU_STACK segment RW without E; every object the script assembles
 #     or compiles on its own a .note.GNU-stack section with no flags;
 #   - each negative sample (refused by `check`) fails to link with the expected diagnostic;
 #   - the ld facts of step 16.0 (docs/ASM-aarch64.md), so that a binutils change fails loudly;
@@ -31,10 +32,11 @@
 #     refused by the checker (A64LinkOracle) and by ld with their diagnostics, the link's trace
 #     (`-y`) showing libtlsneg.so's definition of the symbol for the le-dso ones (ld's diagnostic
 #     is the same without the library; the control, le-dso without -ltlsneg, must fail that
-#     check) and no definition for le-undef, and the ld command line it shows being, its mode
-#     options applied in order, a PIE link exactly for le-dso-pie (the two le-dso links give the
-#     same diagnostic; the initial-exec probe, linked with each mode's flags, must be that mode
-#     by its trace and by its output's ELF type). The addend cases (addend-inclusive TPREL at
+#     check) and no definition for le-undef, and the ld command line it shows being, parsed as
+#     ld parses it (tests/aarch64/ld_mode.py), a PIE link exactly for le-dso-pie (the two le-dso
+#     links give the same diagnostic; the initial-exec probe, linked with each mode's flags, must
+#     be that mode by its trace and by its output's kind, and linked with each mode spelling
+#     after them, its trace and output must agree). The addend cases (addend-inclusive TPREL at
 #     the edge) run by default; LXA_TLS_ADDENDS=0 leaves them out.
 # Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
@@ -70,6 +72,7 @@ if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_LINK_INNER:-}" ]; then
   exit $st
 fi
 cd "$(dirname "$0")/../.."
+view=$PWD/tests/aarch64/elf_view.py lmode=$PWD/tests/aarch64/ld_mode.py
 read -r -a ex <<< "${LXA_EXEC:-}"
 if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
   echo "a64-link-oracle: on $(uname -m), set LXA_EXEC to an AArch64 emulator (e.g. qemu-aarch64 -L SYSROOT)"
@@ -107,8 +110,8 @@ cd "$tmp" || { echo "a64-link-oracle: cannot enter $tmp"; exit 2; }
 # ELF hygiene. Every object the script assembles or compiles on its own: a .note.GNU-stack
 # section with no flags (so ld makes the stack not executable); the C harnesses gcc compiles
 # within a link are covered by their outputs' GNU_STACK only. Every output of a successful link:
-# the ELF type of its link (exec: EXEC; pie: DYN with DF_1_PIE; shared: DYN without it),
-# GNU_STACK with flags RW, and no TEXTREL.
+# its link's kind (exec, static, pie or shared, as elf_view.py defines them; TEXTREL fails every
+# kind), and GNU_STACK with flags RW.
 nobj=0; nout=0
 stacknote() {
   local s
@@ -121,22 +124,15 @@ asm() {
   as --fatal-warnings "$1.s" -o "$1.o" 2> "$1.err" || { note "as rejects $1.s"; head -5 "$1.err"; return 1; }
   stacknote "$1.o"
 }
-# hygiene KIND FILE...: KIND is exec, pie or shared.
+# hygiene KIND FILE...: KIND is exec, static, pie or shared.
 hygiene() {
-  local f l d h t k=$1; shift
+  local f l v k=$1; shift
   for f in "$@"; do
     nout=$((nout + 1))
-    h=$(readelf -hW "$f" 2>&1) || { note "$f: readelf -hW fails: $(head -2 <<< "$h")"; continue; }
     l=$(readelf -lW "$f" 2>&1) || { note "$f: readelf -lW fails: $(head -2 <<< "$l")"; continue; }
-    d=$(readelf -dW "$f" 2>&1) || { note "$f: readelf -dW fails: $(head -2 <<< "$d")"; continue; }
     [ "$(awk '$1 == "GNU_STACK" { print $7 }' <<< "$l")" = RW ] ||
       note "$f: GNU_STACK is not RW: $(grep GNU_STACK <<< "$l")"
-    if matches TEXTREL <<< "$d"; then note "$f has TEXTREL"; fi
-    t=$(awk '$1 == "Type:" { print $2 }' <<< "$h")
-    if [ "$t" = DYN ]; then
-      if matches -E 'FLAGS_1.*[ :]PIE( |$)' <<< "$d"; then t=pie; else t=shared; fi
-    elif [ "$t" = EXEC ]; then t=exec; fi
-    [ "$t" = "$k" ] || note "$f: a $t output, expected $k"
+    v=$(python3 -I "$view" check "$f" "$k" 2>&1) || note "$(tr '\n' ' ' <<< "$v")"
   done
 }
 # run_to OUT PROG ARGS: runs the AArch64 program PROG, bounded, its output in OUT; notes a
@@ -233,7 +229,7 @@ while IFS=$'\t' read -r name mode what; do
   case $mode in
     nopie) cmd=(cc -no-pie -fPIC -Wl,-z,text -o "$b" "$b.c" "$b.o"); k=exec ;;
     pie) cmd=(cc -pie -fPIC -Wl,-z,text -o "$b" "$b.c" "$b.o"); k=pie ;;
-    static) cmd=(cc -static -o "$b" "$b.c" "$b.o"); k=exec ;;
+    static) cmd=(cc -static -o "$b" "$b.c" "$b.o"); k=static ;;
     shared) cmd=(cc -shared -Wl,-z,text -o "lib$b.so" "$b.o"); out=lib$b.so; k=shared ;;
     *) note "fact $name: unknown link mode $mode"; continue ;;
   esac
@@ -465,7 +461,7 @@ while IFS=$'\t' read -r name sec addr want; do
   nfar=$((nfar + 1)); b=far-$name
   asm "$b" || continue
   if ld -static -e lx_start -Ttext=0x200000000 --section-start="$sec=0x$addr" -o "$b" "$b.o" 2> "$b.ld"; then
-    hygiene exec "$b"
+    hygiene static "$b"
     case $want in
       ok-page:*)
         pg=$(disasm "$b" lx_start | awk '$1 == "adrp" { print $3; exit }')
@@ -589,27 +585,20 @@ printf '%s\n' '	.text' '	.globl	lx_ie_d' '	.type	lx_ie_d, %function' 'lx_ie_d:' 
   '	ldr	x0, [x1, x0]' '	ret' '	.section	.note.GNU-stack,"",@progbits' > tlsneg-ie.s
 printf 'long lx_ie_d(void);\nint main(void) { return lx_ie_d() == 3 ? 0 : 1; }\n' > tlsneg-ie.c
 # modefl MODE: the negatives' link flags for MODE, into fl. ldmode LOG: the link mode of the ld
-# command line the trace shows (collect2's), its mode options applied in order, the last one
-# winning (-pie and --pic-executable: pie; -no-pie and --no-pic-executable: nopie; -shared and
-# -Bshareable: shared; none: nopie). elfmode FILE: the mode of an output (ET_EXEC: nopie; ET_DYN
-# with DF_1_PIE: pie; ET_DYN without: shared). The negatives give ld's same diagnostic in either
-# mode, so the trace is what shows the mode a refused link ran in; the initial-exec probe, linked
-# with each mode's flags, shows that they give that mode's output.
+# command line the trace shows (collect2's), parsed as ld parses it, against the option table of
+# the ld on PATH (tests/aarch64/ld_mode.py: every mode option, with one dash or two, applied in
+# order, the last one winning; none: nopie; an abbreviation of one, or an option ld does not
+# have: unknown). elfmode FILE: the mode of an output (a dynamic executable: nopie; a PIE: pie; a
+# shared library: shared; in elf_view.py's loader view). The negatives give ld's same diagnostic
+# in either mode, so the trace is what shows the mode a refused link ran in; the initial-exec
+# probe, linked with each mode's flags, shows that they give that mode's output, and linked with
+# each mode spelling after them, that ldmode reads the mode ld gives (a trailing --no-pie after
+# -pie, say, nopie).
 modefl() { case $1 in nopie) fl=(-no-pie -fno-pie) ;; pie) fl=(-pie -fPIE) ;; *) return 1 ;; esac; }
-ldmode() {
-  awk '$1 ~ /(^|\/)ld$/' "$1" | tr ' ' '\n' | awk '
-    $0 == "-pie" || $0 == "--pic-executable" { m = "pie" }
-    $0 == "-no-pie" || $0 == "--no-pic-executable" { m = "nopie" }
-    $0 == "-shared" || $0 == "-Bshareable" { m = "shared" }
-    END { print (m == "" ? "nopie" : m) }'
-}
+ldmode() { python3 -I "$lmode" "$1"; }
 elfmode() {
-  local t; t=$(readelf -hW "$1" 2>/dev/null | awk '$1 == "Type:" { print $2 }')
-  case $t in
-    EXEC) echo nopie ;;
-    DYN) if readelf -dW "$1" | grep -qE 'FLAGS_1.*[ :]PIE( |$)'; then echo pie; else echo shared; fi ;;
-    *) echo "unknown ($t)" ;;
-  esac
+  local k; k=$(python3 -I "$view" kind "$1")
+  case $k in exec) echo nopie ;; pie|shared) echo "$k" ;; *) echo "unknown ($k)" ;; esac
 }
 for m in nopie pie; do
   modefl "$m"; o=tlsneg-ie-$m
@@ -621,6 +610,33 @@ for m in nopie pie; do
   case $m in nopie) hygiene exec "$o" ;; pie) hygiene pie "$o" ;; esac
   run "./$o" || note "initial-exec to libtlsneg.so's lx_d does not read 3 ($m)"
 done
+# The spellings: the probe linked with MODE's flags and then -Wl,SPELLING must be the mode WANT
+# by its trace and by its output (unknown: an abbreviation, which ld takes but ldmode does not
+# resolve, so its trace must read unknown).
+nspell=0
+while read -r m sp want; do
+  modefl "$m"; o=tlsneg-ie-sp$nspell; nspell=$((nspell + 1))
+  ls=0; cc -v -Wl,-v "${fl[@]}" "-Wl,$sp" -o "$o" tlsneg-ie.c tlsneg-ie.s -L. -Wl,--no-as-needed -ltlsneg -Wl,-rpath,"$tmp" > "$o.ld" 2>&1 || ls=$?
+  ldran "$o.ld" || continue
+  if [ $ls -ne 0 ]; then note "the probe linked $m then $sp does not link: $(grep -E 'error|undefined|unrecognized' "$o.ld" | head -1)"; continue; fi
+  got=$(ldmode "$o.ld"); out=$(elfmode "$o")
+  case $want in
+    unknown) [[ $got == unknown* ]] || note "the probe linked $m then $sp: its trace reads $got, not unknown (output $out)" ;;
+    *) [ "$got" = "$want" ] && [ "$out" = "$want" ] || note "the probe linked $m then $sp: its trace reads $got, its output $out, not $want" ;;
+  esac
+done <<'SP'
+pie --no-pie nopie
+pie -no-pie nopie
+nopie --pie pie
+nopie -pie pie
+nopie -pic-executable pie
+nopie --pic-executable pie
+pie -shared shared
+pie --shared shared
+pie -Bshareable shared
+pie --Bshareable shared
+nopie --pic-exec unknown
+SP
 # Each negative links with `-y SYM` (SYM the symbol its diagnostic names), and the trace must
 # show the definitions the case means: libtlsneg.so's, by its path, when the library defines SYM
 # (le-dso: ld's diagnostic is the same without the library, so only the trace shows that the
@@ -657,6 +673,6 @@ done < tls-negatives-want.txt
   note "$ntnegok of the $(wc -l < tls-negatives-want.txt) TLS negatives refused by ld with their diagnostics"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, $nspell mode spellings; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail

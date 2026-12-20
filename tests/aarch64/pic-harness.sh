@@ -18,14 +18,15 @@
 # Per variant: libgen.so (generated, `pic`, checked by `check`, assembled with
 # `as --fatal-warnings`), liboth.so and libint.so (C, -fPIC), all linked with -z text; main.c
 # linked against them as a -no-pie and a -pie executable (load order: libint.so, then libgen.so,
-# then liboth.so), and as a PIE that dlopens libgen.so, all three -z lazy (and none BIND_NOW).
+# then liboth.so), and as a PIE that dlopens libgen.so, all three -z lazy (and none bound at
+# load time).
 # Every requested variant must be there, with all three executables, and pass all six runs, each
 # reporting exactly the number of checks this script computes from the generator's inventories
 # (own.txt, weak.txt). The inventories must list every own symbol, undefined weak reference and
 # weak name of gen.o, and variant 0's must be exactly every combination. Every linked output
-# (liblate.so and the protected-symbol executables included) must have no TEXTREL (readelf must
-# succeed) and its ELF kind (ET_EXEC for -no-pie, ET_DYN with DF_1_PIE for -pie, ET_DYN without it
-# for -shared). gen.o must define each own symbol with its binding, visibility and ELF type, and
+# (liblate.so and the protected-symbol executables included) must be its kind in the loader's
+# view (tests/aarch64/elf_view.py: a dynamic executable for -no-pie, a PIE for -pie, a shared
+# library for -shared), with no TEXTREL. gen.o must define each own symbol with its binding, visibility and ELF type, and
 # have each undefined weak reference undefined, weak and with its visibility. Every fixture
 # symbol's provider is pinned: main.c, libint.so, liboth.so and liblate.so must define exactly the
 # interposers, weak references and fixed externals (lx_exe_*, lx_int_present, lx_oth_*, lx_late)
@@ -103,6 +104,7 @@ if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_PIC_INNER:-}" ]; then
   exit $st
 fi
 cd "$(dirname "$0")/../.."
+view=$PWD/tests/aarch64/elf_view.py
 mode=${1:-quick}
 seed=${2:-20261218}
 case $mode in
@@ -140,11 +142,6 @@ echo "a64-pic-harness: $(ld --version | head -1) ($(command -v ld)), gcc $(gcc -
 timeout_s=${LXA_PIC_TIMEOUT:-120}
 fail=0
 note() { echo "FAIL ($v): $*"; fail=1; }
-notextrel() {
-  local dyn
-  dyn=$(readelf -dW "$1" 2>&1) || { note "readelf -dW $1 fails: $(head -2 <<< "$dyn")"; return; }
-  if grep -q TEXTREL <<< "$dyn"; then note "$1 has TEXTREL"; fi
-}
 # ldran LOG: the link traced in LOG (`gcc -v -Wl,-v`: collect2's ld command line and ld's
 # version) ran exactly one ld, of the version of the ld on PATH (the one this run reports), and
 # with LXA_A64_PIC_DIR that directory's, by path; so every verdict on libgen.so and the
@@ -178,25 +175,12 @@ run() {
     else note "$1 fails (LD_BIND_NOW=$now, status $s):"; head -20 "$1.out"; fi
   done
 }
-# elftype FILE: exec (ET_EXEC), pie (ET_DYN with DF_1_PIE), shared (ET_DYN without it), or
-# what readelf says otherwise; fails when readelf does.
-elftype() {
-  local h d t
-  h=$(readelf -hW "$1" 2>&1) || return 1
-  d=$(readelf -dW "$1" 2>&1) || return 1
-  t=$(awk '$1 == "Type:" { print $2 }' <<< "$h")
-  if [ "$t" = DYN ]; then
-    if grep -qE 'FLAGS_1.*[ :]PIE( |$)' <<< "$d"; then t=pie; else t=shared; fi
-  elif [ "$t" = EXEC ]; then t=exec; fi
-  echo "$t"
-}
-# isa KIND FILE...: each FILE is a KIND output.
+# isa KIND FILE [RULE...]: FILE is a KIND image in the loader's view (tests/aarch64/elf_view.py
+# check: exec a dynamic -no-pie executable, pie a PIE, shared a shared library; no TEXTREL in
+# any), with the RULEs (lazy: not bound at load time; needs=LIB: a DT_NEEDED LIB).
 isa() {
-  local k=$1 f t; shift
-  for f in "$@"; do
-    t=$(elftype "$f") || { note "readelf -hW/-dW $f fails"; continue; }
-    [ "$t" = "$k" ] || note "$f: ELF output kind $t, expected $k"
-  done
+  local v
+  v=$(python3 -I "$view" check "$2" "$1" "${@:3}" 2>&1) || note "$(tr '\n' ' ' <<< "$v")"
 }
 # expected DLOPEN: the number of checks main.c must run, computed here from own.txt and
 # weak.txt by this script's own formula (not from main.c, so that a generator that drops
@@ -263,20 +247,17 @@ for ((i = 0; i < count; i++)); do
     -L. -Wl,--no-as-needed -lint -loth -ldl -Wl,-rpath,"$d" > piedl.err 2>&1 ||
     { note "linking piedl failed"; grep -E 'error|undefined' piedl.err | head -5; }
   for e in nopie pie piedl; do [ -e "$e" ] && { ldran "$e.err" || rm -f "$e"; }; done
-  for f in libgen.so libint.so liboth.so liblate.so nopie pie piedl; do [ -e "$f" ] && notextrel "$f"; done
-  isa shared libgen.so libint.so liboth.so liblate.so
+  # libgen.so is -z lazy (the lazy-binding probe calls lx_late through its PLT slot), and itself
+  # needs liboth.so (the executables need it too, so a run would not show it).
+  isa shared libgen.so lazy needs=liboth.so
+  for f in libint.so liboth.so liblate.so; do isa shared "$f"; done
   for f in nopie pie piedl; do
     [ -e "$f" ] || continue
-    if [ $f = nopie ]; then isa exec $f; else isa pie $f; fi
-    readelf -dW "$f" | grep -qE 'BIND_NOW|FLAGS.*NOW' && note "$f is BIND_NOW"
+    if [ $f = nopie ]; then isa exec $f lazy; else isa pie $f lazy; fi
   done
   # libint.so comes before libgen.so in the load order.
-  needed=$(readelf -dW nopie | sed -n 's/.*Shared library: \[\(lib[a-z]*\)\.so\].*/\1/p' | tr '\n' ' ')
+  needed=$(python3 -I "$view" show nopie | sed -n 's/^needed //p' | tr ' ' '\n' | sed -n 's/^\(lib[a-z]*\)\.so$/\1/p' | tr '\n' ' ')
   case $needed in *"libint libgen liboth"*) ;; *) note "nopie needs: $needed" ;; esac
-  # libgen.so itself needs liboth.so (the executables need it too, so a run would not show it).
-  if dyn=$(readelf -dW libgen.so 2>&1); then
-    grep -qF 'Shared library: [liboth.so]' <<< "$dyn" || note "libgen.so does not need liboth.so"
-  else note "readelf -dW libgen.so fails"; fi
   [ -s own.txt ] || note "no own.txt"
   # libgen.so's dynamic symbols (defined, without the version) and their visibility: exactly
   # the own symbols that are not hidden, each with its visibility.
@@ -827,7 +808,6 @@ for ((i = 0; i < count; i++)); do
   m=$(awk 'FILENAME == "gotplt.txt" { have[$1] = 1; next } (index($2, "0") == 0 || index($3, "0") == 0) && !have[$1] { print $1 }' \
       gotplt.txt gotplt-want.txt | tr '\n' ' ')
   [ -z "$m" ] || note "libgen.so: no GOT/PLT relocation for $m"
-  grep -qE 'BIND_NOW|FLAGS.*NOW' <<< "${dyn:-}" && note "libgen.so is BIND_NOW"
   # libgen.so's TLS dynamic relocations, exactly: one R_AARCH64_TLSDESC per thread-local own
   # symbol, against it when it is default or protected, else with no symbol and the symbol's
   # offset in the TLS segment (its value in libgen.so's symbol table) as the addend; one against
@@ -881,7 +861,6 @@ for ((i = 0; i < count; i++)); do
         if [ "$pie" = -no-pie ]; then
           note "$b links: ld no longer refuses a copy relocation or canonical PLT entry of a protected symbol (step 19.0)"
         else isa pie "$b"; fi
-        notextrel "$b"
         # The program prints its marker only after its comparisons succeed.
         s=0; timeout "$timeout_s" ${ex[@]+"${ex[@]}"} ./"$b" > "$b.out" 2>&1 || s=$?
         if [ $s -eq 0 ] && grep -qx "lx-prot ok $n" "$b.out"; then nprotok=$((nprotok + 1))

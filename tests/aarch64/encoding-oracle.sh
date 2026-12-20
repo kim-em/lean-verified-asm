@@ -111,90 +111,44 @@ fi
 # The TLS instances (step 20.12), linked into a static executable (`ld -e l_start`), shared
 # libraries (`ld -shared`: the descriptor kept, against global and local definitions, initial-exec
 # kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
-# defines ext and ext2): dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
-# links are `-z text`, every image's loader relocation tables (DT_RELA, DT_JMPREL and their
-# sizes) must be exactly the relocation sections whose dump the stage reads (`loaderrels`; its
-# control: the desc image with DT_PLTRELSZ 0 fails), the exec image must be a static executable (`execof`: ET_EXEC, no
-# PT_INTERP, no PT_DYNAMIC; its controls: the same object linked -pie, and linked against
-# libtlsext.so with --no-dynamic-linker, fail), the dyn image a PIE needing
-# libtlsext.so (`pieof`; its control: the same object linked -shared without it fails), and every image's dynamic section must have
-# no TEXTREL tag (`notextrel`;
-# its control: a shared library with a preemptible data word in .text, linked `-z notext`, whose
-# dynamic section readelf reads, has the tag, and `ld -z text` refuses it with "read-only
-# segment has dynamic relocations"), and no DT_RELR (packed relative relocations, which the
-# stage does not read). Our words, resolved with the tables read from each image, or the relaxed
-# words, must be ld's, every relocation the dump declares a row read, no two rows' storage
-# overlapping (16 bytes a descriptor, 8 any other), and every dynamic relocation row the very one
-# an instance uses (A64EncodingOracle tlslink; its controls, each on the desc image's dump: an
-# extra R_AARCH64_TLS_DTPMOD64 row, and an extra TLSDESC row for another symbol at a fresh
-# offset, must each be the one failure; ext2's TLSDESC row moved to ext's must fail the storage
-# check once, every other failure at an access to ext2; and a `.relr.dyn` section of one packed
-# relative relocation, as readelf prints it, must fail only the declared count).
-notextrel() {
-  local d
-  d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf -dW $1 fails: $(head -1 <<< "$d")"; return 1; }
-  if grep -q TEXTREL <<< "$d"; then echo "FAIL: $1 has TEXTREL"; return 1; fi
-  if grep -q '(RELR)' <<< "$d"; then echo "FAIL: $1 has DT_RELR"; return 1; fi
-}
-# loaderrels IMAGE: the relocations the loader sees are exactly the section dump's (readelf -r,
-# which the stage reads): the tables DT_RELA/DT_RELASZ and DT_JMPREL/DT_PLTRELSZ point to, as
-# (address, size), are exactly the allocated SHT_RELA sections, and there is no DT_REL table. A
-# section the dynamic section does not cover, or covers only in part, fails. (Read from the ELF
-# itself: readelf 2.46's -rD prints no rows for a DT_JMPREL table without DT_RELAENT.)
-loaderrels() {
-  python3 -I - "$1" <<'PY' || { echo "FAIL: $1: the relocations the loader sees are not the relocation sections'"; return 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-shoff, = struct.unpack_from("<Q", d, 0x28); shentsize, shnum = struct.unpack_from("<HH", d, 0x3a)
-secs, tags = set(), {}
-for i in range(shnum):
-    _, typ, flags, addr, off, size = struct.unpack_from("<IIQQQQ", d, shoff + i * shentsize)
-    if typ == 4 and flags & 2 and size:  # SHT_RELA, SHF_ALLOC
-        secs.add((addr, size))
-    if typ == 9 and flags & 2:  # SHT_REL
-        sys.exit(1)
-    if typ == 6:  # SHT_DYNAMIC
-        for e in range(off, off + size, 16):
-            t, v = struct.unpack_from("<qQ", d, e)
-            if t == 0: break
-            tags.setdefault(t, []).append(v)
-one = lambda t: tags[t][0] if len(tags.get(t, [])) == 1 else None
-if 17 in tags or 18 in tags:  # DT_REL, DT_RELSZ
-    sys.exit(1)
-tables = set()
-for a, z in ((7, 8), (23, 2)):  # DT_RELA/DT_RELASZ, DT_JMPREL/DT_PLTRELSZ
-    if a in tags or z in tags:
-        if one(a) is None or one(z) is None: sys.exit(1)
-        if one(z): tables.add((one(a), one(z)))
-sys.exit(0 if tables == secs else 1)
-PY
-}
-# execof IMAGE: IMAGE is a static executable (ET_EXEC, no PT_INTERP, no PT_DYNAMIC: so no
-# DT_NEEDED), the exec image's kind (a PIE, or an executable linked against a library without
-# an interpreter, relaxes alike, but is not the case the stage claims).
-execof() {
-  local h l
-  h=$(readelf -hW "$1" 2>&1) && l=$(readelf -lW "$1" 2>&1) || { echo "FAIL: readelf fails on $1"; return 1; }
-  [ "$(awk '$1 == "Type:" { print $2 }' <<< "$h")" = EXEC ] || { echo "FAIL: $1 is not ET_EXEC"; return 1; }
-  if grep -qE '^ +INTERP ' <<< "$l"; then echo "FAIL: $1 has a program interpreter"; return 1; fi
-  if grep -qE '^ +DYNAMIC ' <<< "$l"; then echo "FAIL: $1 has a dynamic section"; return 1; fi
-}
-# pieof IMAGE: IMAGE is a PIE (ET_DYN with DF_1_PIE) that needs libtlsext.so, the TLS provider of
-# the dyn image (a shared object, or a link without the provider, relaxes the descriptor alike).
-pieof() {
-  local h d
-  h=$(readelf -hW "$1" 2>&1) && d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf fails on $1"; return 1; }
-  [ "$(awk '$1 == "Type:" { print $2 }' <<< "$h")" = DYN ] && grep -qE 'FLAGS_1.*[ :]PIE( |$)' <<< "$d" ||
-    { echo "FAIL: $1 is not a PIE (ET_DYN with DF_1_PIE)"; return 1; }
-  grep -qE '\(NEEDED\) +Shared library: \[libtlsext\.so\]' <<< "$d" ||
-    { echo "FAIL: $1 does not need libtlsext.so"; return 1; }
-}
+# defines ext and ext2). Dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
+# links are `-z text`. Each image must be its kind in the loader's view (tests/aarch64/elf_view.py
+# check, which reads the ELF header, the program headers and the dynamic tags through
+# PT_DYNAMIC):
+#   - the exec image a static executable (ET_EXEC, no PT_INTERP, no PT_DYNAMIC); its controls,
+#     the same object linked -pie, and linked against libtlsext.so with --no-dynamic-linker,
+#     must fail;
+#   - the shared images shared libraries (ET_DYN with PT_DYNAMIC, not DF_1_PIE);
+#   - the dyn image a PIE (ET_DYN with DF_1_PIE, PT_INTERP and PT_DYNAMIC) that needs
+#     libtlsext.so; its controls, the same object linked -shared without the library, and linked
+#     -pie against it with --no-dynamic-linker (no loader would load libtlsext.so), must fail.
+# Every image must have no TEXTREL; the control is a shared library with a preemptible data word
+# in .text, linked `-z notext`, which must fail exactly for its TEXTREL, and which `ld -z text`
+# refuses with "read-only segment has dynamic relocations". Every image's loader relocation
+# tables (DT_RELA, DT_JMPREL and their sizes, read through PT_DYNAMIC) must be exactly the
+# relocation sections whose dump the stage reads, with no DT_REL or DT_RELR (packed relative
+# relocations, which the stage does not read) (the `rels` rule). Its controls are copies of the
+# desc image with DT_PLTRELSZ set to 0, and with its PT_DYNAMIC header removed, its sections
+# intact; each must fail the rule. Our words, resolved with the tables read from each image, or
+# the relaxed words, must be ld's. Every relocation the dump declares must be a row read, no two
+# rows' storage may overlap (16 bytes a descriptor, 8 any other), and every dynamic relocation
+# row must be the very one an instance uses (A64EncodingOracle tlslink). Its controls, each on
+# the desc image's dump:
+#   - an extra R_AARCH64_TLS_DTPMOD64 row, and an extra TLSDESC row for another symbol at a
+#     fresh offset, must each be the one failure;
+#   - ext2's TLSDESC row moved to ext's must fail the storage check once, every other failure
+#     at an access to ext2;
+#   - a `.relr.dyn` section of one packed relative relocation, as readelf prints it, must fail
+#     only the declared count.
+view=tests/aarch64/elf_view.py
+# viewfails IMAGE KIND RULE...: elf_view.py's failures of IMAGE as KIND (none: it passes).
+viewfails() { python3 -I "$view" check "$@" 2>&1; }
 tr0=$tmp/textrel
 printf '%s\n' '	.text' '	.globl	lx_tr' '	.p2align 3' '	.xword	lx_pd' '	.data' '	.globl	lx_pd' 'lx_pd:' '	.xword	0' > "$tr0.s"
 if as --fatal-warnings "$tr0.s" -o "$tr0.o" 2> "$tr0.err" && ld -shared -z notext -o "$tr0.so" "$tr0.o" 2>> "$tr0.err"; then
-  if ! d=$(readelf -dW "$tr0.so" 2>&1); then echo "FAIL: readelf -dW fails on the TEXTREL control: $(head -1 <<< "$d")"; fail=1
-  elif ! grep -q '(TEXTREL)' <<< "$d" || notextrel "$tr0.so" > /dev/null; then
-    echo "FAIL: the TEXTREL control (a preemptible word in .text) has no TEXTREL, or notextrel accepts it"; fail=1; fi
+  v=$(viewfails "$tr0.so" shared rels)
+  [ "$v" = "FAIL: $tr0.so: has TEXTREL" ] ||
+    { echo "FAIL: the TEXTREL control (a preemptible word in .text) does not fail exactly for its TEXTREL: ${v:-it passes}"; fail=1; }
   if ld -shared -z text -o "$tr0-z.so" "$tr0.o" 2> "$tr0-z.err"; then echo "FAIL: ld -z text links the TEXTREL control"; fail=1
   elif ! grep -q 'read-only segment has dynamic relocations' "$tr0-z.err"; then
     echo "FAIL: ld -z text refuses the TEXTREL control, but not for its text relocation:"; head -2 "$tr0-z.err"; fail=1; fi
@@ -204,37 +158,37 @@ if ! as --fatal-warnings "$tmp/tls-lib.s" -o "$tmp/tls-lib.o" 2> "$tmp/tls-lib.e
    ! ld -shared -z text -soname libtlsext.so -o "$tmp/libtlsext.so" "$tmp/tls-lib.o" 2>> "$tmp/tls-lib.err"; then
   echo "FAIL: as or ld fails on tls-lib.s:"; head -5 "$tmp/tls-lib.err"; fail=1
 fi
-for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared both:shared dyn:pie; do
+# ctl IMAGE WHAT KIND RULE...: the control IMAGE (WHAT) must fail elf_view.py's check as KIND.
+ctl() {
+  local img=$1 what=$2; shift 2
+  if viewfails "$img" "$@" > /dev/null; then echo "FAIL: the $1 check accepts $what"; fail=1; fi
+}
+for spec in exec:static desc:shared desc-local:shared ie:shared ie-local:shared both:shared dyn:pie; do
   IFS=: read -r n k <<< "$spec"; b=$tmp/tls-$n
   case $k in
-    exec) lcmd=(ld -e l_start -o "$b.elf" "$b.o") ;;
+    static) lcmd=(ld -e l_start -o "$b.elf" "$b.o") ;;
     shared) lcmd=(ld -shared -z text -o "$b.elf" "$b.o") ;;
     pie) lcmd=(ld -pie -z text -e l_start -o "$b.elf" "$b.o" "$tmp/libtlsext.so") ;;
   esac
   if ! as --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err" || ! "${lcmd[@]}" 2>> "$b.err"; then
     echo "FAIL: as or ld fails on the TLS image $n:"; head -10 "$b.err"; fail=1; continue
   fi
-  notextrel "$b.elf" || fail=1
-  loaderrels "$b.elf" || fail=1
-  if [ "$k" = exec ]; then
-    execof "$b.elf" || fail=1
-    # Its controls: the same object linked -pie, and linked against libtlsext.so without an
-    # interpreter, must each not pass.
-    if ld -pie -e l_start -o "$b-pie.elf" "$b.o" 2> "$b-pie.err"; then
-      if execof "$b-pie.elf" > /dev/null; then echo "FAIL: the static-executable check accepts $n linked -pie"; fail=1; fi
+  rules=(rels); [ "$k" = pie ] && rules+=(needs=libtlsext.so)
+  viewfails "$b.elf" "$k" "${rules[@]}" || fail=1
+  # The kinds' controls, each linked from the same object.
+  if [ "$k" = static ]; then
+    if ld -pie -e l_start -o "$b-pie.elf" "$b.o" 2> "$b-pie.err"; then ctl "$b-pie.elf" "$n linked -pie" static
     else echo "FAIL: ld -pie fails on the TLS image $n (the static-executable check's control):"; head -3 "$b-pie.err"; fail=1; fi
     if ld -e l_start --no-dynamic-linker -o "$b-dyn.elf" "$b.o" --no-as-needed "$tmp/libtlsext.so" 2> "$b-dyn.err"; then
-      if ! readelf -dW "$b-dyn.elf" | grep -qE '\(NEEDED\) +Shared library: \[libtlsext\.so\]'; then
-        echo "FAIL: the static-executable check's control $n against libtlsext.so does not need it"; fail=1
-      elif execof "$b-dyn.elf" > /dev/null; then echo "FAIL: the static-executable check accepts $n linked against libtlsext.so"; fail=1; fi
+      ctl "$b-dyn.elf" "$n linked against libtlsext.so without an interpreter" static
     else echo "FAIL: ld fails on the TLS image $n against libtlsext.so (the static-executable check's control):"; head -3 "$b-dyn.err"; fail=1; fi
   fi
   if [ "$k" = pie ]; then
-    pieof "$b.elf" || fail=1
-    # Its control: the same object linked -shared, without the provider, must not pass.
-    if ld -shared -z text -o "$b-so.elf" "$b.o" 2> "$b-so.err"; then
-      if pieof "$b-so.elf" > /dev/null; then echo "FAIL: the PIE check accepts $n linked -shared without libtlsext.so"; fail=1; fi
+    if ld -shared -z text -o "$b-so.elf" "$b.o" 2> "$b-so.err"; then ctl "$b-so.elf" "$n linked -shared without libtlsext.so" pie needs=libtlsext.so
     else echo "FAIL: ld -shared fails on the TLS image $n (the PIE check's control):"; head -3 "$b-so.err"; fail=1; fi
+    if ld -pie -z text --no-dynamic-linker -e l_start -o "$b-noi.elf" "$b.o" "$tmp/libtlsext.so" 2> "$b-noi.err"; then
+      ctl "$b-noi.elf" "$n linked -pie --no-dynamic-linker" pie needs=libtlsext.so
+    else echo "FAIL: ld --no-dynamic-linker fails on the TLS image $n (the PIE check's control):"; head -3 "$b-noi.err"; fail=1; fi
   fi
   x objcopy -O binary --only-section=.text "$b.elf" "$b.bin"
   x nm "$b.elf" > "$b-syms.txt"
@@ -242,26 +196,18 @@ for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared bo
   x readelf -lW "$b.elf" > "$b-segs.txt"
   awk '$1 == "TLS" { print $NF; f = 1 } END { if (!f) print "0" }' "$b-segs.txt" > "$b-tls.txt"
 done
-# loaderrels's control: a copy of the desc image with DT_PLTRELSZ (its descriptors' table) set to
-# 0 must fail it.
+# The rels rule's controls: copies of the desc image with DT_PLTRELSZ (its descriptors' table)
+# set to 0, and with its PT_DYNAMIC header made PT_NULL (its sections, .dynamic among them,
+# intact), must each fail it.
 if [ -f "$tmp/tls-desc.elf" ]; then
-  if python3 -I - "$tmp/tls-desc.elf" "$tmp/tls-desc-norel.elf" <<'PY'
-import struct, sys
-d = bytearray(open(sys.argv[1], "rb").read())
-shoff, = struct.unpack_from("<Q", d, 0x28); shentsize, shnum = struct.unpack_from("<HH", d, 0x3a)
-hit = 0
-for i in range(shnum):
-    typ, = struct.unpack_from("<I", d, shoff + i * shentsize + 4)
-    if typ == 6:  # SHT_DYNAMIC
-        off, size = struct.unpack_from("<QQ", d, shoff + i * shentsize + 0x18)
-        for e in range(off, off + size, 16):
-            if struct.unpack_from("<q", d, e)[0] == 2:  # DT_PLTRELSZ
-                struct.pack_into("<Q", d, e + 8, 0); hit += 1
-open(sys.argv[2], "wb").write(d)
-sys.exit(0 if hit == 1 else 1)
-PY
-  then if loaderrels "$tmp/tls-desc-norel.elf" > /dev/null; then echo "FAIL: loaderrels accepts the desc image with DT_PLTRELSZ 0"; fail=1; fi
-  else echo "FAIL: the desc image has no one DT_PLTRELSZ to patch (loaderrels's control)"; fail=1; fi
+  for c in PLTRELSZ=0 nodynamic; do
+    o=$tmp/tls-desc-$c.elf
+    if python3 -I "$view" patch "$tmp/tls-desc.elf" "$o" "$c"; then
+      v=$(viewfails "$o" shared rels)
+      grep -qF "the loader's relocation tables" <<< "$v" ||
+        { echo "FAIL: the rels rule accepts the desc image with $c"; fail=1; }
+    else echo "FAIL: the desc image has no one entry to patch for $c (the rels rule's control)"; fail=1; fi
+  done
 fi
 if [ $fail -eq $tf ]; then
   "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1

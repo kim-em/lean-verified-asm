@@ -32,7 +32,9 @@ its offset in the segment).
     check_tls.py notes IMAGE ACC NOTES PROG
         For each local-exec accessor of PROG, the note's lower bound (NOTES, notes.txt) is at most
         the linked TPREL, and equal to it for the symbols in .tdata, whose section starts the TLS
-        segment (gen_PROG.o is the first input) at an alignment of at most 16.
+        segment (gen_PROG.o is the first input) at an alignment of at most 16. An addend row's
+        bound (`name+K`) is the bound of PROG's zero-addend rows of `name`, which must all be
+        one, plus K, exactly.
 
 Prints `FAIL <check>: ...` lines and exits 1 on a failure; on success prints one summary line of
 what ran.
@@ -292,7 +294,7 @@ def check_link(kind, image, objp, accp, prog, shift=0):
 def check_notes(image, accp, notesp, prog):
     e = Elf(image)
     rows = {r["fn"]: r for r in read_acc(accp, prog) if r["model"] == "LE"}
-    seen = set()
+    seen, bounds = set(), {}
     for line in open(notesp):
         p, fn, sym, bound = line.split()
         if p != prog:
@@ -304,12 +306,27 @@ def check_notes(image, accp, notesp, prog):
         if bound == "-":
             fail("note", f"{fn}: no bound for {sym}, a strong or local definition here"); continue
         b = int(bound)
+        bounds.setdefault(sym, []).append((fn, b))
         if b > tp or (sym.partition("+")[0] in OWN_TDATA and b != tp):
             fail("note", f"{image}: {fn}: the note's bound {b} for {sym}, the linked TPREL {tp}"
                  f"{' (exact expected: .tdata starts the segment)' if sym in OWN_TDATA else ''}")
     for fn in rows:
         if fn not in seen:
             fail("note", f"the note does not list {fn}")
+    # An addend row's bound is the zero-addend row's plus its addend, exactly (the note's bound
+    # is the symbol's, plus the addend: docs/ASM-aarch64.md, the local-exec note).
+    for sym, fbs in bounds.items():
+        name, plus, k = sym.partition("+")
+        if not plus:
+            continue
+        base = {b for _, b in bounds.get(name, [])}
+        for fn, b in fbs:
+            if len(base) != 1:
+                fail("note", f"{fn}: {sym}'s bound {b}, but the zero-addend {name} rows have the bounds "
+                     f"{sorted(base) or 'none'}, not one")
+            elif b != min(base) + int(k):
+                fail("note", f"{image}: {fn}: the note's bound {b} for {sym}, not the zero-addend {name}'s "
+                     f"{min(base)} plus {int(k)}")
     return len(rows)
 
 

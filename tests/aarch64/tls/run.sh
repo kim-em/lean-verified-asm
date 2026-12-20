@@ -38,11 +38,15 @@
 # descriptor kept, each against the one GOT slot or descriptor whose dynamic relocation
 # identifies its symbol (by dynamic symbol, or by symbol index 0 and its TLS offset for the
 # local and hidden ones), and no other TLS dynamic relocation. The note's lower bound
-# (`AArch64Asm.notes`, notes.txt) must not exceed any linked local-exec TPREL, and must equal it
-# for the .tdata symbols (check_tls.py notes).
+# (`AArch64Asm.notes`, notes.txt) must not exceed any linked local-exec TPREL, must equal it
+# for the .tdata symbols, and for an addend row must be the zero-addend lx_big row's bound plus
+# its addend, exactly (check_tls.py notes). Every output must be its kind in the loader's view
+# (tests/aarch64/elf_view.py check: the libraries shared, the -no-pie drivers dynamic
+# executables, the others PIEs; none with TEXTREL).
 #
 # Lazy and eager binding: libdyn.so must have DT_TLSDESC_PLT and DT_TLSDESC_GOT (the lazy
-# descriptor tags) and no BIND_NOW, libdynnow.so neither tag and BIND_NOW. Every executable runs
+# descriptor tags) and not be bound at load time, libdynnow.so neither tag and be bound at load
+# time (DT_BIND_NOW, DF_BIND_NOW or DF_1_NOW, read through PT_DYNAMIC). Every executable runs
 # with LD_BIND_NOW unset and set: glibc (2.39 to 2.43, step 20.0) resolves TLS descriptors at load
 # time either way, so no lazy descriptor resolution is reachable and none is claimed tested.
 # DF_STATIC_TLS is not expected (GNU ld on AArch64 never sets it, step 20.0) and only reported.
@@ -81,11 +85,13 @@
 # relocations' for a changed relocation target, and gen_dyn.s with lx_own_hid local (no .globl
 # or .hidden) once, at its binding (the objects must define lx_own_loc LOCAL DEFAULT and
 # lx_own_hid GLOBAL HIDDEN); the note's exactness must fail for every .tdata
-# accessor, and only for those, when the driver comes first in the link; and a passing run's
+# accessor, and only for those, when the driver comes first in the link; nonpic's lx_big+4096
+# bound set to 16 in a copy of the note's bounds must fail once, at its addend (with the addend
+# cases); and a passing run's
 # log with a failure line inserted before its summary must be refused (a run passes only with no
 # failure line anywhere in its log); and a store just past the allowance, and one 80 KiB below
 # sp, must each be the guard's one stack failure, after a store at the deepest allowed bytes
-# runs. The drivers, like libdyn.so, must not be BIND_NOW or DF_1_NOW.
+# runs. The drivers, like libdyn.so, must not be bound at load time.
 #
 # The addend cases (A64TlsGen.addendRows: local-exec to lx_big plus an addend, by
 # `Emit.localExecSeq`) run by default; LXA_TLS_ADDENDS=0 leaves them out, in the generator and
@@ -115,6 +121,7 @@ fi
 cd "$(dirname "$0")/../../.."
 root=$PWD
 dir=$root/tests/aarch64/tls
+view=$root/tests/aarch64/elf_view.py
 # REPEAT, decimal (a leading zero too: 010 is ten), at least 1; used as normalized here for the
 # runs and their count alike.
 repeat=${1:-1}
@@ -309,40 +316,30 @@ for e in "${execs[@]}" nonpic-late; do [ -x "$e/main" ] || bad "no executable $e
 # The startup libraries are DT_NEEDED, each by its own executable; no dlopen'ed one is.
 for e in "${execs[@]}"; do
   [ -x "$e/main" ] || continue
-  need=$(readelf -dW "$e/main" | sed -n 's/.*(NEEDED).*Shared library: \[\(lib[a-z]*\.so\)\].*/\1/p' | grep -E '^lib(ie|dyn|dynnow)\.so$' | tr '\n' ' ')
+  need=$(python3 -I "$view" show "$e/main" | sed -n 's/^needed //p' | tr ' ' '\n' | grep -E '^lib(ie|dyn|dynnow)\.so$' | tr '\n' ' ')
   case $e in *-lib) want="${eprov[$e]} " ;; *) want="" ;; esac
   [ "$need" = "$want" ] || bad "$e needs the harness libraries '$need', expected '$want'"
 done
 
-# ELF kind and TEXTREL of every output, and the lazy-binding tags.
-kind() {
-  local h d t
-  h=$(readelf -hW "$1" 2>&1) && d=$(readelf -dW "$1" 2>&1) || { echo unreadable; return; }
-  t=$(awk '$1 == "Type:" { print $2 }' <<< "$h")
-  if [ "$t" = DYN ]; then if grep -qE 'FLAGS_1.*[ :]PIE( |$)' <<< "$d"; then t=pie; else t=shared; fi
-  elif [ "$t" = EXEC ]; then t=exec; fi
-  echo "$t"
-}
+# Every output's kind in the loader's view (tests/aarch64/elf_view.py: a shared library, a
+# dynamic executable or a PIE; no TEXTREL in any), and its binding. libie.so and libdyn.so are
+# -z lazy, and libdyn.so has the lazy descriptor tags DT_TLSDESC_PLT and DT_TLSDESC_GOT;
+# libdynnow.so is bound at load time and has neither. The drivers are linked -z lazy (after the
+# compiler's defaults: Ubuntu's GCC links -z now), so that a run without LD_BIND_NOW binds
+# lazily: none may be bound at load time (DT_BIND_NOW, DF_BIND_NOW or DF_1_NOW).
 for f in libtls.so libie.so libdyn.so libdynnow.so "${execs[@]/%//main}" nonpic-late/main; do
   [ -f "$f" ] || continue
-  readelf -dW "$f" > "$f.dyn" 2>&1 || { bad "readelf -dW $f fails"; continue; }
-  if grep -q TEXTREL "$f.dyn"; then bad "$f has TEXTREL"; fi
-  case $f in *.so) want=shared ;; nonpic/*|nonpic-late/*|dyn-nopie/*) want=exec ;; *) want=pie ;; esac
-  [ "$(kind "$f")" = "$want" ] || bad "$f is a $(kind "$f") output, expected $want"
+  case $f in
+    libtls.so) k=(shared) ;;
+    libie.so) k=(shared lazy) ;;
+    libdyn.so) k=(shared lazy has=TLSDESC_PLT has=TLSDESC_GOT) ;;
+    libdynnow.so) k=(shared now lacks=TLSDESC_PLT lacks=TLSDESC_GOT) ;;
+    nonpic/*|nonpic-late/*|dyn-nopie/*) k=(exec lazy) ;;
+    *) k=(pie lazy) ;;
+  esac
+  python3 -I "$view" check "$f" "${k[@]}" > "$f.view" 2>&1 || { bad "$f, as ${k[*]}:"; cat "$f.view"; }
 done
-for t in TLSDESC_PLT TLSDESC_GOT; do
-  grep -q "($t)" libdyn.so.dyn || bad "libdyn.so (-z lazy) has no DT_$t"
-  if grep -q "($t)" libdynnow.so.dyn; then bad "libdynnow.so (-z now) has DT_$t"; fi
-done
-if grep -qE 'BIND_NOW|FLAGS_1.* NOW' libdyn.so.dyn; then bad "libdyn.so (-z lazy) is BIND_NOW"; fi
-# The drivers are linked -z lazy (after the compiler's defaults: Ubuntu's GCC links -z now), so
-# that a run without LD_BIND_NOW binds lazily: none may be BIND_NOW or DF_1_NOW.
-for e in "${execs[@]}" nonpic-late; do
-  [ -f "$e/main.dyn" ] || continue
-  if grep -qE 'BIND_NOW|FLAGS_1.*[ :]NOW( |$)' "$e/main.dyn"; then bad "$e/main (-z lazy) is BIND_NOW or DF_1_NOW"; fi
-done
-grep -qE 'BIND_NOW' libdynnow.so.dyn || bad "libdynnow.so (-z now) is not BIND_NOW"
-statictls=$(grep -l STATIC_TLS libie.so.dyn libdyn.so.dyn 2>/dev/null | tr '\n' ' ')
+statictls=$(for f in libie.so libdyn.so; do [ -f "$f" ] && python3 -I "$view" show "$f" | grep -qE '^flags .*STATIC_TLS' && echo "$f"; done | tr '\n' ' ')
 
 # The linked words.
 link() { python3 -I "$dir/check_tls.py" link "$@" > "link-$1-$(basename "$2" | tr / -).log" || {
@@ -504,6 +501,15 @@ ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
 else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors with status 1 (status $s):"; head -3 late.out; fi
+# The addend control (with the addend cases): nonpic's lx_big+4096 bound set to 16 in a copy of
+# notes.txt must fail exactly once, at that row's addend check.
+if [ "$addends" = 1 ]; then
+  awk '$1 == "nonpic" && $3 == "lx_big+4096" { $4 = 16; n++ } { print } END { exit n != 1 }' notes.txt > notes-addend.txt ||
+    bad "the addend control: notes.txt has not exactly one nonpic lx_big+4096 row"
+  s=0; python3 -I "$dir/check_tls.py" notes nonpic/main expected-acc.txt notes-addend.txt nonpic > addend.out || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . addend.out)" -eq 1 ] && grep -q "^FAIL note: .*bound 16 for lx_big+4096, not the zero-addend lx_big's" addend.out; then nctl=$((nctl + 1))
+  else bad "with lx_big+4096's bound 16, the note check does not fail once, at its addend (status $s):"; head -3 addend.out; fi
+fi
 # The run check's control: dyn-exe's passing log with a worker's failure line inserted before
 # its summary must be refused.
 wd=$(expect dyn expected-acc.txt)
@@ -527,7 +533,8 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-[ "$nctl" -eq 14 ] || bad "$nctl of the 14 negative controls passed"
+wctl=14; [ "$addends" = 1 ] && wctl=15
+[ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then
   echo "a64-tls: ok (${tref[ld]}${D:+ ($D/ld)}; $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"
