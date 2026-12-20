@@ -2739,9 +2739,13 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     flipped at each of their 32 bits, with every value of every field of each form's word, and with every value of every
     pair of its fixed fields jointly (each form's fields listed from the Arm ARM's encoding
     diagrams, checked to cover the 32 bits). A probe forbidden by its fields must be refused,
-    checked in Lean with no tool: a should-be-one field (`Rs`, `Rt2`) not all ones, which
-    `objdump` sometimes ignores; a CONSTRAINED UNPREDICTABLE exclusive overlap; a `dmb` option
-    with no name (`CRm` 0, 4, 8, 12); a `clrex` with `CRm` other than `1111`. `objdump -M
+    checked in Lean with no tool. The field rule is derived from the forms' fields: a word in
+    one of the forms' encoding classes whose fixed fields are no form's (a should-be-one `Rs` or
+    `Rt2` not all ones, which `objdump` sometimes ignores, an opcode no form has, a `dmb`
+    option with no name, a `clrex` with `CRm` other than `1111`), checked to catch every other
+    value of every fixed field of every form that selects no other form. Written out beside it
+    are only the semantic refusals: a CONSTRAINED UNPREDICTABLE exclusive overlap and a `casp`
+    with an odd first register. `objdump -M
     no-aliases` decodes the probes in batches; a batch it aborts on (Ubuntu's 2.42 does, on
     some words) is bisected to the words it aborts on alone, which are left out of the
     comparison, counted, and must be refused by the decoder, at most 64 of them (the script
@@ -2752,8 +2756,8 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     with the same mnemonic, and `as` must assemble the decoder's reading back to the probe. A
     probe in one of the forms' encoding classes (by the classes' fixed opcode bits: the
     exclusive, ordered and compare-and-swap class, the atomic memory operations, and the
-    barriers, `dsb` and `isb` among them) that
-    `objdump` reads as another instruction (`ldsmax`, `ldlar`, ...) the decoder must refuse;
+    barriers, `dsb` and `isb` among them) with a form's fixed fields `objdump` must read as
+    one of these forms (the others, `ldsmax`, `ldlar`, ..., are forbidden by their fields);
     probes outside the classes that neither tool reads as one of these forms are skipped.
     Two classes are small enough to check whole, in Lean, with no tool, and are: the barrier
     class, all 4096 words of `11010101000000110011 CRm op2 Rt`, which the decoder must accept exactly as `dmb` with a
@@ -2817,7 +2821,11 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
   every accepted sample of step 20.5's forms, with `featureDisabled f` exactly when the subset
   lacks the feature `f` the form needs (read from its constructor: none for the barriers,
   ordered accesses and exclusives), and otherwise accept it as one word with no fixup, the word
-  it gives with every feature.
+  it gives with every feature. The same round trip holds for every word the decoder accepts,
+  wherever the oracle meets it (the accepted samples' words, every probe, the whole barrier
+  and `casp` classes): under exactly the subsets with the feature its reading needs, the
+  checker gives that word back, one word with no fixup, and under the others refuses it as
+  `featureDisabled`.
 * **The printer's rules**: `instrIssues` must accept every accepted sample.
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.

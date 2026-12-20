@@ -45,6 +45,10 @@ hexadecimal and negative spellings of logical immediates), and the checker
   armv8-a`). Under every subset of the features, the checker must refuse each gated form, and
   every accepted sample of step 20.5's forms, exactly when the subset lacks the feature it needs
   (`neededFeature`, `gatingFailure`), and otherwise give the word it gives with every feature.
+  And every word the decoder accepts, anywhere here (the accepted samples' words, the probes,
+  the whole classes), must come back from the checker, one word and no fixup, under exactly
+  the subsets with the feature its reading needs, and be refused as `featureDisabled` under
+  the others (`roundTripFailure`).
 * **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`, with
   Kraken's text in a comment. `as` must warn of that text and, without `--fatal-warnings`,
   assemble it to that word.
@@ -64,9 +68,9 @@ hexadecimal and negative spellings of logical immediates), and the checker
   step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
   of its fixed fields jointly. The decoder must refuse each forbidden by its fields
   (`byDesignRefusal`, checked in `gen`, with no tool); of the others, each that `objdump -M
-  no-aliases` calls undefined or aborts on (`maxCrashes`), and each unsupported sibling in the
-  forms' encoding classes (`atomicClass`), and decode each it reads as one of the forms
-  (`formMnemonics`) to one with its mnemonic, which `as` assembles back to the probe.
+  no-aliases` calls undefined or aborts on (`maxCrashes`), and decode each it reads as one of
+  the forms (`formMnemonics`) to one with its mnemonic, which `as` assembles back to the probe;
+  inside the forms' encoding classes (`atomicClass`) `objdump` must read every other as a form.
 * **whole classes**: every word of the barrier class (4096) and of the `casp` class (2 ^ 18),
   which the decoder must read as the Arm ARM says, checked in Lean (`exhaustiveFailures`).
 
@@ -1822,42 +1826,76 @@ def Form.feature : Form → Option Feature
   | .ldaxp _ | .stxp _ | .stlxp _ => none
 
 /-- A form's encoding fields, from the Arm ARM's encoding diagrams (no wildcard: a new form is a
-missing arm): each field's name, lowest bit, width, and whether it is an operand (a register the
-syntax names, or `dmb`'s option) rather than fixed by the form (opcode bits, the size, the
-ordering bits, should-be-one fields). -/
-def Form.fields : Form → List (String × Nat × Nat × Bool)
-  -- `dmb`'s option is `CRm`; `clrex`'s `CRm` is fixed, 1111.
-  | .dmb _ => barrierFields true
-  | .clrex => barrierFields false
-  | .ldapr _ => lseFields false
-  | .atomic .. => lseFields true
-  | .ldar _ | .stlr _ | .ldxr _ | .ldaxr _ => exclFields false false
-  | .stxr _ | .stlxr _ | .cas .. | .casp .. => exclFields true false
-  | .ldxp _ | .ldaxp _ => exclFields false true
-  | .stxp _ | .stlxp _ => exclFields true true
+missing arm): each field's name, lowest bit, width, and `none` for an operand (a register the
+syntax names) or `some v` for a field the form fixes at `v` (opcode bits, the size, the
+ordering bits, `dmb`'s option, should-be-one fields). -/
+def Form.fields : Form → List (String × Nat × Nat × Option Nat)
+  -- `dmb`'s option is `CRm` (the Arm ARM's table), `op2` 101; `clrex`'s `CRm` is 1111, `op2`
+  -- 010.
+  | .dmb o =>
+    let crm := match o with
+      | .OSHLD => 1 | .OSHST => 2 | .OSH => 3 | .NSHLD => 5 | .NSHST => 6 | .NSH => 7
+      | .ISHLD => 9 | .ISHST => 10 | .ISH => 11 | .LD => 13 | .ST => 14 | .SY => 15
+    barrierFields (some crm) 5
+  | .clrex => barrierFields (some 15) 2
+  | .ldapr s => lseFields s.idx 1 0 (some 31) 1 4
+  | .atomic op o s =>
+    let (o3, opc) := match op with
+      | .ADD => (0, 0) | .CLR => (0, 1) | .EOR => (0, 2) | .SET => (0, 3) | .SWP => (1, 0)
+    lseFields s.idx (acq o) (rel o) none o3 opc
+  -- `size 00 1 0 00 o2 L o1 Rs o0 Rt2`, from the "Load/store exclusive" and "ordered" tables.
+  | .ldar s => exclFields s.idx 1 1 0 (some 31) 1 (some 31)
+  | .stlr s => exclFields s.idx 1 0 0 (some 31) 1 (some 31)
+  | .ldxr s => exclFields s.idx 0 1 0 (some 31) 0 (some 31)
+  | .ldaxr s => exclFields s.idx 0 1 0 (some 31) 1 (some 31)
+  | .stxr s => exclFields s.idx 0 0 0 none 0 (some 31)
+  | .stlxr s => exclFields s.idx 0 0 0 none 1 (some 31)
+  | .ldxp w => exclFields (2 + (A64Oracle.RegWidth.idx w)) 0 1 1 (some 31) 0 none
+  | .ldaxp w => exclFields (2 + (A64Oracle.RegWidth.idx w)) 0 1 1 (some 31) 1 none
+  | .stxp w => exclFields (2 + (A64Oracle.RegWidth.idx w)) 0 0 1 none 0 none
+  | .stlxp w => exclFields (2 + (A64Oracle.RegWidth.idx w)) 0 0 1 none 1 none
+  | .cas o s => exclFields s.idx 1 (acq o) 1 none (rel o) (some 31)
+  | .casp o w => exclFields (A64Oracle.RegWidth.idx w) 0 (acq o) 1 none (rel o) (some 31)
 where
+  /-- An ordering's acquire bit (`A`, `L`) and release bit (`R`, `o0`). -/
+  acq : AtomicOrder → Nat | .acquire | .acquireRelease => 1 | .plain | .release => 0
+  rel : AtomicOrder → Nat | .release | .acquireRelease => 1 | .plain | .acquire => 0
   /-- `110 1010 100 L op0 op1 CRn CRm op2 Rt` (the top-level `op0` 110 and 1010, the system
-  class 100), `CRm` an operand or fixed. -/
-  barrierFields (crm : Bool) : List (String × Nat × Nat × Bool) :=
-    [("110", 29, 3, false), ("1010", 25, 4, false), ("100", 22, 3, false), ("L", 21, 1, false),
-     ("op0", 19, 2, false), ("op1", 16, 3, false), ("CRn", 12, 4, false), ("CRm", 8, 4, crm),
-     ("op2", 5, 3, false), ("Rt", 0, 5, false)]
-  /-- `size 11 1 V 00 A R 1 Rs o3 opc 00 Rn Rt` (the load/store class's `op0` bits apart);
-  `ldapr`'s `Rs` is 11111. -/
-  lseFields (rs : Bool) : List (String × Nat × Nat × Bool) :=
-    [("size", 30, 2, false), ("11", 28, 2, false), ("1", 27, 1, false), ("V", 26, 1, false),
-     ("00", 24, 2, false),
-     ("A", 23, 1, false), ("R", 22, 1, false), ("1", 21, 1, false), ("Rs", 16, 5, rs),
-     ("o3", 15, 1, false), ("opc", 12, 3, false), ("00", 10, 2, false), ("Rn", 5, 5, true),
-     ("Rt", 0, 5, true)]
+  class 100): `11010101000000110011 CRm op2 11111`. -/
+  barrierFields (crm : Option Nat) (op2 : Nat) : List (String × Nat × Nat × Option Nat) :=
+    [("110", 29, 3, some 6), ("1010", 25, 4, some 10), ("100", 22, 3, some 4),
+     ("L", 21, 1, some 0), ("op0", 19, 2, some 0), ("op1", 16, 3, some 3), ("CRn", 12, 4, some 3),
+     ("CRm", 8, 4, crm), ("op2", 5, 3, some op2), ("Rt", 0, 5, some 31)]
+  /-- `size 11 1 V 00 A R 1 Rs o3 opc 00 Rn Rt` (the load/store class's `op0` bits apart). -/
+  lseFields (size a r : Nat) (rs : Option Nat) (o3 opc : Nat) :
+      List (String × Nat × Nat × Option Nat) :=
+    [("size", 30, 2, some size), ("11", 28, 2, some 3), ("1", 27, 1, some 1), ("V", 26, 1, some 0),
+     ("00", 24, 2, some 0), ("A", 23, 1, some a), ("R", 22, 1, some r), ("1", 21, 1, some 1),
+     ("Rs", 16, 5, rs), ("o3", 15, 1, some o3), ("opc", 12, 3, some opc), ("00", 10, 2, some 0),
+     ("Rn", 5, 5, none), ("Rt", 0, 5, none)]
   /-- `size 00 1 0 00 o2 L o1 Rs o0 Rt2 Rn Rt` (`001000`, the load/store class's `op0` bits
   apart): `Rs` is a register (the status, or `cas`'s compare) or 11111, `Rt2` a register (the
   pairs) or 11111. -/
-  exclFields (rs rt2 : Bool) : List (String × Nat × Nat × Bool) :=
-    [("size", 30, 2, false), ("00", 28, 2, false), ("1", 27, 1, false), ("V", 26, 1, false),
-     ("00", 24, 2, false), ("o2", 23, 1, false), ("L", 22, 1, false),
-     ("o1", 21, 1, false), ("Rs", 16, 5, rs), ("o0", 15, 1, false), ("Rt2", 10, 5, rt2),
-     ("Rn", 5, 5, true), ("Rt", 0, 5, true)]
+  exclFields (size o2 l o1 : Nat) (rs : Option Nat) (o0 : Nat) (rt2 : Option Nat) :
+      List (String × Nat × Nat × Option Nat) :=
+    [("size", 30, 2, some size), ("00", 28, 2, some 0), ("1", 27, 1, some 1), ("V", 26, 1, some 0),
+     ("00", 24, 2, some 0), ("o2", 23, 1, some o2), ("L", 22, 1, some l), ("o1", 21, 1, some o1),
+     ("Rs", 16, 5, rs), ("o0", 15, 1, some o0), ("Rt2", 10, 5, rt2), ("Rn", 5, 5, none),
+     ("Rt", 0, 5, none)]
+
+/-- A form's fixed fields as a mask and their value under it (`Form.fields`). -/
+def Form.pattern (f : Form) : Nat × Nat :=
+  f.fields.foldl (fun (m, v) (_, lo, w, x) => match x with
+    | some x => (m ||| ((2 ^ w - 1) <<< lo), v ||| (x <<< lo))
+    | none => (m, v)) (0, 0)
+
+/-- The forms whose fixed fields a word has (`Form.pattern`). -/
+def formsOf (w : Nat) : List Form :=
+  Form.all.filter fun f => let (m, v) := f.pattern; w &&& m == v
+
+-- No two forms share their fixed fields, and each fits its widths.
+#guard Form.all.all fun f => (formsOf f.pattern.2) == [f] &&
+  f.fields.all fun (_, _, w, x) => x.all (· < 2 ^ w)
 
 -- Each form's fields are disjoint and cover the word's 32 bits.
 #guard Form.all.all fun f =>
@@ -1952,37 +1990,6 @@ def formMnemonics : List String :=
 
 #guard formMnemonics.length == 103 && formMnemonics.eraseDups.length == 103
 
-/-- Why the decoder refuses a word that `objdump` decodes as one of step 20.5's mnemonics, if
-it is by design, from the word's fields (the Arm ARM's encodings, not the decoder's): a `dmb`
-whose option (`CRm`) has no name (0, 4, 8, 12: Kraken's `BarrierOp` has none); a `clrex` with
-`CRm` other than `1111` (the only one GNU `as` writes); and the CONSTRAINED UNPREDICTABLE
-exclusives (on the fields `size 001000 o2 L o1 Rs o0 Rt2 Rn Rt`): a should-be-one field
-(`(1)(1)(1)(1)(1)`, which `objdump` sometimes ignores) not all ones, `Rs` of an ordered access
-or a load-exclusive, `Rt2` of all but the pairs; and, by `exclOverlap`'s rules, a
-store-exclusive whose `Rs` is its `Rt`, its `Rt2` (a pair) or its `Rn` (not 31), a
-load-exclusive pair with `Rt = Rt2`. -/
-def byDesignRefusal (w : Nat) : Option String :=
-  let f (lo n : Nat) := (w >>> lo) % 2 ^ n
-  if w &&& 0xfffff0ff == 0xd50330bf && [0, 4, 8, 12].contains (f 8 4) then
-    some "a dmb option with no name (CRm 0, 4, 8, 12)"
-  else if w &&& 0xfffff0ff == 0xd503305f && f 8 4 != 15 then some "a clrex with CRm not 1111"
-  else if w &&& 0x3f000000 == 0x08000000 then
-    let (pair, o2, l, o1) := (f 31 1 == 1 && f 21 1 == 1, f 23 1, f 22 1, f 21 1)
-    let (rs, rt2, rn, rt) := (f 16 5, f 10 5, f 5 5, f 0 5)
-    -- The fields that are `(1)(1)(1)(1)(1)`: `Rs` of the ordered accesses and loads, `Rt2` of
-    -- all but the pairs.
-    let rsOnes := o2 == 1 && o1 == 0 || o2 == 0 && l == 1 && (o1 == 0 || pair)
-    let rt2Ones := !pair
-    if (rsOnes && rs != 31) || (rt2Ones && rt2 != 31) then
-      some "a should-be-one field (Rs or Rt2) not 11111, CONSTRAINED UNPREDICTABLE"
-    else if o2 == 0 && l == 0 && (o1 == 0 || pair) &&
-        (rs == rt || (pair && rs == rt2) || (rs == rn && rn != 31)) then
-      some "a CONSTRAINED UNPREDICTABLE store-exclusive (Rs = Rt, Rt2 or Rn)"
-    else if o2 == 0 && l == 1 && pair && rt == rt2 then
-      some "a CONSTRAINED UNPREDICTABLE load-exclusive pair (Rt = Rt2)"
-    else none
-  else none
-
 /-- The encoding class of step 20.5's forms a word is in, by the class's fixed opcode bits in
 the Arm ARM: "Load/store exclusive", "Load/store ordered" and "Compare and swap" (`size 001000
 ...`), "Atomic memory operations" (`size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt`), and the
@@ -1994,20 +2001,66 @@ def atomicClass (w : Nat) : Option String :=
   else if w &&& 0xfffff000 == 0xd5033000 then some "barrier"
   else none
 
+/-- Why the decoder must refuse a word, whatever any tool says, if it must: by its fields, a
+word in one of the forms' encoding classes (`atomicClass`) with no form's fixed fields
+(`formsOf`, derived from `Form.fields`: a fixed field off every form's value, such as a
+should-be-one field not all ones, an opcode no form has or a `dmb` option with no name; `gen`
+checks every value of every fixed field of every form is caught or selects another form);
+and, written out, the Arm ARM's
+semantic refusals of a form's operand fields (`size 001000 o2 L o1 Rs o0 Rt2 Rn Rt`): a
+store-exclusive whose `Rs` is its `Rt`, its `Rt2` (a pair) or its `Rn` (not 31), a
+load-exclusive pair with `Rt = Rt2` (CONSTRAINED UNPREDICTABLE), a `casp` with an odd `Rs` or
+`Rt`. -/
+def byDesignRefusal (w : Nat) : Option String :=
+  let f (lo n : Nat) := (w >>> lo) % 2 ^ n
+  let (rs, rt2, rn, rt) := (f 16 5, f 10 5, f 5 5, f 0 5)
+  match atomicClass w, formsOf w with
+  | some c, [] => some s!"in the {c} class, the fixed fields of no form"
+  | _, fs =>
+    if fs.any (· matches .stxr _ | .stlxr _) && (rs == rt || (rs == rn && rn != 31)) then
+      some "a CONSTRAINED UNPREDICTABLE store-exclusive (Rs = Rt, Rt2 or Rn)"
+    else if fs.any (· matches .stxp _ | .stlxp _) && (rs == rt || rs == rt2 || (rs == rn && rn != 31)) then
+      some "a CONSTRAINED UNPREDICTABLE store-exclusive (Rs = Rt, Rt2 or Rn)"
+    else if fs.any (· matches .ldxp _ | .ldaxp _) && rt == rt2 then
+      some "a CONSTRAINED UNPREDICTABLE load-exclusive pair (Rt = Rt2)"
+    else if fs.any (· matches .casp ..) && (rs % 2 == 1 || rt % 2 == 1) then
+      some "a casp with an odd first register"
+    else none
+
+-- `cas` with `Rt2 = 0`, `ldapr` with `Rs = 0` and `clrex` with `CRm = 0` are forbidden; a `cas` is not.
+#guard (byDesignRefusal 0x88a00081).isSome && (byDesignRefusal 0xf8a0c080).isSome &&
+  (byDesignRefusal 0xd503305f).isSome && (byDesignRefusal 0x88a07c81).isNone
+
 /-- `dmb`'s option of a `CRm` value, by the Arm ARM's table (`none`: no name, 0, 4, 8, 12). -/
 def crmOption : Nat → Option BarrierOp
   | 1 => some .OSHLD | 2 => some .OSHST | 3 => some .OSH | 5 => some .NSHLD | 6 => some .NSHST
   | 7 => some .NSH | 9 => some .ISHLD | 10 => some .ISHST | 11 => some .ISH | 13 => some .LD
   | 14 => some .ST | 15 => some .SY | _ => none
 
+/-- Why the decoder's reading `d` of word `w` does not round-trip, if it does not: under every
+subset of the features, the checker must give `w` back for it (one word, no fixup) exactly when
+the subset has the feature its form needs (`neededFeature`, from the constructor), and refuse
+it with `featureDisabled` of that feature otherwise. -/
+def roundTripFailure (w : Nat) (d : Instr) : Option String := Id.run do
+  for fs in featureSubsets do
+    match neededFeature d, checkInstr fs d with
+    | some f, .error (.featureDisabled f') =>
+      unless f' == f && !fs.contains f do
+        return some s!"decodes to {Print.instr d}, which the checker refuses for {f'} with {fs}"
+    | some f, .ok _ =>
+      if !fs.contains f then return some s!"decodes to {Print.instr d}, which the checker accepts with {fs}, without {f}"
+    | _, .error e => return some s!"decodes to {Print.instr d}, which the checker refuses with {fs} ({e})"
+    | _, _ => pure ()
+    if let .ok a := checkInstr fs d then
+      unless a.fixups.isEmpty && a.bytes == le4 w do
+        return some s!"decodes to {Print.instr d}, which encodes to {hexDigits (readLe a.bytes)} with {fs}"
+  return none
+
 /-- Why the decoder's reading `d` of word `w` is wrong, if it is: it must be form `f`, and the
 checker must give `w` back for it (one word, no fixup). -/
 def readingFailure (w : Nat) (f : Form) (d : Instr) : Option String :=
   if Form.ofInstr d != some f then some s!"decodes to {Print.instr d}, not {reprStr f}"
-  else match checkInstr allFeatures d with
-    | .ok a => if a.fixups.isEmpty && readLe a.bytes == w then none
-      else some s!"decodes to {Print.instr d}, which encodes to {hexDigits (readLe a.bytes)}"
-    | .error e => some s!"decodes to {Print.instr d}, which the checker refuses ({e})"
+  else roundTripFailure w d
 
 /-- Every word of the classes of step 20.5's forms small enough to check whole (their variable
 space at most about 2 ^ 20), against the decoder, in Lean, with no tool: the "Barriers" class
@@ -2090,7 +2143,7 @@ def probeWords (is : Array Inst) : Array Nat := Id.run do
         let m := cleared ||| (v <<< lo)
         unless seen.contains m do seen := seen.insert m; out := out.push m
     -- Every pair of fixed fields jointly (`Rs × Rt2` of `ldar`, ...), all values of both.
-    let fixed := (f.fields.filter fun (_, _, _, op) => !op).toArray
+    let fixed := (f.fields.filter fun (_, _, _, x) => x.isSome).toArray
     for a in [0:fixed.size] do
       for b in [a + 1:fixed.size] do
         let (_, lo, wd, _) := fixed[a]!
@@ -2220,14 +2273,45 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let ms := probeWords is
   -- Every probe forbidden by its fields (`byDesignRefusal`) the decoder refuses, with no tool.
   let mut nDesign : Std.HashMap String Nat := {}
+  let mut nDesignDecoded := 0
   for w in ms do
     if let some why := byDesignRefusal w then
       nDesign := nDesign.insert why (nDesign.getD why 0 + 1)
       if let some d := AArch64Asm.Decode.decodeBytes (le4 w) then
         IO.eprintln s!"FAIL: probe {hexDigits w}: forbidden by its fields ({why}), but the decoder decodes {Print.instr d}"
-        fail := 1
-  IO.println s!"a64-encoding-oracle: the decoder refuses all {nDesign.fold (fun a _ n => a + n) 0} of the {ms.size} probe words forbidden by their fields"
+        fail := 1; nDesignDecoded := nDesignDecoded + 1
+  IO.println s!"a64-encoding-oracle: {nDesign.fold (fun a _ n => a + n) 0} of the {ms.size} probe words are forbidden by their fields, and the decoder decodes {nDesignDecoded} of them"
   for (why, n) in nDesign.toList.mergeSort (fun a b => a.1 ≤ b.1) do IO.println s!"  {n}: {why}"
+  -- Every probe the decoder accepts round-trips through the checker under every feature
+  -- subset (`roundTripFailure`).
+  let mut nTrip := 0
+  let mut tripFails : Array String := #[]
+  for w in ms do
+    if let some d := AArch64Asm.Decode.decodeBytes (le4 w) then
+      nTrip := nTrip + 1
+      if let some why := roundTripFailure w d then tripFails := tripFails.push s!"probe {hexDigits w}: {why}"
+  for f in tripFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
+  unless tripFails.isEmpty do fail := 1
+  IO.println s!"a64-encoding-oracle: all {nTrip} probe words the decoder accepts re-encode to themselves under exactly the feature subsets their forms need ({tripFails.size} failures)"
+  -- The derived field rule covers every fixed field of every form: each other value of it, the
+  -- rest of the form's fixed fields kept (operands 0), leaves the form's class, or selects
+  -- another form, or is refused by `byDesignRefusal`. And the checker's word of each form has
+  -- the form's fixed fields (`Form.pattern`).
+  let mut nCover := 0
+  for f in Form.all do
+    let (m, v) := f.pattern
+    if let .ok a := checkInstr allFeatures (f.toInstr 4) then
+      unless readLe a.bytes &&& m == v do
+        IO.eprintln s!"FAIL: {reprStr f}: the checker's word {hexDigits (readLe a.bytes)} lacks the form's fixed fields"; fail := 1
+    for (name, lo, wd, x) in f.fields do
+      let some x := x | continue
+      for y in [0:2 ^ wd] do
+        if y == x then continue
+        let w := (v &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))) ||| (y <<< lo)
+        nCover := nCover + 1
+        unless (atomicClass w).isNone || !(formsOf w).isEmpty || (byDesignRefusal w).isSome do
+          IO.eprintln s!"FAIL: {reprStr f}: {name} = {y} ({hexDigits w}) is neither refused nor another form"; fail := 1
+  IO.println s!"a64-encoding-oracle: every fixed field of every form is covered by the field rule ({nCover} values)"
   -- The classes small enough to check whole (`exhaustiveFailures`).
   let (exFails, exN) := exhaustiveFailures
   for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
@@ -2274,6 +2358,12 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       gatings := gatings + 1
       if let some why := gatingFailure i.instr then
         IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): the checker gates it wrongly: {why}"; fail := 1
+      -- Its word, decoded, round-trips (`roundTripFailure`) like every word the decoder accepts.
+      if let .ok a := checkInstr allFeatures i.instr then
+        match AArch64Asm.Decode.decodeBytes a.bytes with
+        | some d => if let some why := roundTripFailure (readLe a.bytes) d then
+            IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): its word {why}"; fail := 1
+        | none => IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): the decoder refuses its word"; fail := 1
     -- A refused one has invalid operands (an overlap, a `casp` pair): `unencodable` under
     -- every subset of the features, never `featureDisabled`.
     else
@@ -2969,7 +3059,6 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     failures := failures.push s!"mutants-dec.bin has {back.length} bytes, not 4 for each of the {ms.size} mutants"
   let mut nUndef := 0
   let mut nForm := 0
-  let mut nSibling := 0
   let mut nSkip := 0
   let mut nDesign := 0
   let mut nCrash := 0
@@ -3001,11 +3090,9 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       | none, _ => failures := failures.push s!"probe {hex8 w}: objdump decodes {t}, the decoder refuses it"
       | some d, none => failures := failures.push s!"probe {hex8 w}: objdump decodes {t}, the decoder {Print.instr d}, not a form of step 20.5"
     else if let some c := atomicClass w then
-      -- An unsupported sibling inside one of the forms' encoding classes (`ldsmax`, `ldlar`,
-      -- ...): the decoder must refuse it, whatever `objdump` prints.
-      nSibling := nSibling + 1
-      if let some x := shown then
-        failures := failures.push s!"probe {hex8 w}: in the {c} class, objdump decodes {t}, not a form of step 20.5, the decoder {x}"
+      -- Inside a class and not forbidden by its fields, it has a form's fixed fields
+      -- (`formsOf`; the unsupported siblings, `ldsmax`, `ldlar`, ..., are forbidden by theirs).
+      failures := failures.push s!"probe {hex8 w}: in the {c} class with the fixed fields of {(formsOf w).map reprStr}, objdump decodes {t}"
     else
       if let some x := shown then
         if form.isSome then failures := failures.push s!"probe {hex8 w}: objdump decodes {t}, not a form of step 20.5, the decoder {x}"
@@ -3016,7 +3103,7 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     failures := failures.push s!"mutants-crash.txt has {crashed.size} words, {crashed.size - nCrash} of them not probe words"
   if nCrash > maxCrashes then
     failures := failures.push s!"objdump aborts on {nCrash} probe words, more than {maxCrashes}"
-  IO.println s!"a64-encoding-oracle: {ms.size} probe words: {nDesign} forbidden by their fields (gen checks them); objdump aborts on {nCrash} (left out; the decoder refuses each); {nUndef} undefined (the decoder refuses each); {nForm} of the forms (the decoder agrees with objdump, and as assembles its reading back); {nSibling} unsupported siblings in the forms' encoding classes (the decoder refuses each); {nSkip} outside the classes (skipped)"
+  IO.println s!"a64-encoding-oracle: {ms.size} probe words: {nDesign} forbidden by their fields (gen checks them); objdump aborts on {nCrash} (left out; the decoder refuses each); {nUndef} undefined (the decoder refuses each); {nForm} of the forms (the decoder agrees with objdump, and as assembles its reading back); {nSkip} outside the classes (skipped)"
   let total := (refusedInsts m seed).size
   for l in bad.toList do
     unless refusedLine 0 ≤ l ∧ l < refusedLine total do
