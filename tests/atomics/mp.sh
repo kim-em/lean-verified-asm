@@ -9,11 +9,11 @@
 # deadline (600 s plus 60 s per 1000 rounds); a run that misses it fails with its own TIMEOUT
 # diagnostic, not a verdict. Only the clean run depends on scheduling; the mutant and the
 # injections have none of its timing-sensitive steps (swapped controls, coverage quotas).
-# Checked here, independently of the driver (`check_report`, `check_pairs` and `check_first`,
-# `check_no_fail`, first run on 34 fabricated reports they must reject, and the deadline on a
-# command that overruns it and one killed at once):
-#   - the clean run must exit 0 with a complete report and no FAIL line: the classifier self-test's 63 cases;
-#     one `mode=clean` line per pair, the pairs exactly the 27 written out below (each named by
+# Checked here, independently of the driver (`check_report`, `check_pairs`, `check_first`,
+# `check_no_fail` and `check_mut_verdicts`, first run on 36 fabricated reports they must reject,
+# and the deadline on a command that overruns it and on two killed before it):
+#   - the clean run must exit 0 with a complete report and no FAIL line: the classifier
+#     self-test's 63 cases; one `mode=clean` line per pair, the pairs exactly the 27 written out below (each named by
 #     its functions), no duplicates; on each line every field exactly once, a nonnegative
 #     integer: the round counts exactly the driver's schedule (from ROUNDS, quadrupled per
 #     retry, stopping at the cap), the outcomes summing to all the rounds run x 256, no
@@ -24,8 +24,8 @@
 #   - under --mutate (per pair, ROUNDS rounds whose first instance is writer-swapped, with a
 #     rendezvous between the flag store and the data store; `mode=mutate`): exit 1 with a
 #     forbidden-outcome FAIL line and a report line for each of the 27 pairs, exactly once, the
-#     rendezvous instance forbidden in every round and no other instance in any, and no other
-#     FAIL;
+#     rendezvous instance forbidden in every round and no other instance in any, each FAIL line
+#     saying exactly that (ROUNDS times in ROUNDS rounds), and no other FAIL;
 #   - under --inject-retry (`mode=retry`; a forbidden outcome injected into the first of exactly
 #     two attempts of the clean run's checked loop, ROUNDS then 4 x ROUNDS rounds): exit 1 with
 #     that one forbidden outcome, in exactly one report row, the first pair's;
@@ -61,26 +61,32 @@ gcc -O2 -Wall -Werror -fno-strict-aliasing -pthread -I"$tmp" tests/atomics/mp.c 
   -o "$tmp/mp_test"
 
 # run_native LABEL LIMIT LOG COMMAND...: run COMMAND with output to LOG, its status in `st`. A run
-# that overruns LIMIT seconds is killed and fails here with a TIMEOUT diagnostic; one killed by a
-# signal before its deadline (the OOM killer, say: `timeout` then also returns 137) fails with a
-# KILLED diagnostic instead.
+# that overruns LIMIT seconds is killed and fails here with a TIMEOUT diagnostic. The watchdog
+# decides: `timeout --verbose` says "sending signal" (on its own stderr, kept apart from
+# COMMAND's) exactly when the deadline fires. A run killed by a signal otherwise (the OOM killer,
+# say: `timeout` then also returns 137) fails with a KILLED diagnostic instead.
 run_native() {
-  local label=$1 limit=$2 log=$3 t0=$SECONDS
+  local label=$1 limit=$2 log=$3
   shift 3
-  st=0; timeout -k 10 "$limit" "$@" > "$log" 2>&1 || st=$?
-  if [ "$st" -eq 124 ] || { [ "$st" -eq 137 ] && [ $((SECONDS - t0)) -ge "$limit" ]; }; then
+  st=0
+  timeout --verbose -k 10 "$limit" sh -c 'exec "$@" 2>&1' run_native "$@" > "$log" 2> "$tmp/watchdog" || st=$?
+  if grep -q 'sending signal' "$tmp/watchdog"; then
     cat "$log"; echo "mp: TIMEOUT: $label did not finish in $limit s"; exit 1
   fi
+  [ ! -s "$tmp/watchdog" ] || { cat "$log" "$tmp/watchdog"; echo "mp: FAILED: $label: timeout itself failed"; exit 1; }
   if [ "$st" -gt 128 ]; then
     cat "$log"; echo "mp: KILLED: $label was killed by signal $((st - 128)) before its deadline"; exit 1
   fi
 }
-# Its negative controls: a command that overruns its deadline, and one killed at once.
+# Its negative controls: a command that overruns its deadline, one killed at once, and one killed
+# 0.3 s into a 1 s deadline (whole-second clocks can see that deadline as passed).
 out=$( (run_native "the deadline self-test" 1 "$tmp/to.log" sleep 30) ) && { echo "mp: FAILED: the deadline did not stop an overrun"; exit 1; }
 [ "$out" = "mp: TIMEOUT: the deadline self-test did not finish in 1 s" ] || { echo "mp: FAILED: the deadline's diagnostic: $out"; exit 1; }
-out=$( (run_native "the kill self-test" 60 "$tmp/to.log" bash -c 'kill -KILL $$') ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
+out=$( (run_native "the kill self-test" 60 "$tmp/to.log" bash -c 'kill -KILL $$') 2>/dev/null ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
 [ "$out" = "mp: KILLED: the kill self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the kill's diagnostic: $out"; exit 1; }
-echo "mp: deadline: an overrun is reported as a TIMEOUT, an early kill as KILLED; native runs get $deadline s"
+out=$( (run_native "the late kill self-test" 1 "$tmp/to.log" bash -c 'sleep 0.3; kill -KILL $$') 2>/dev/null ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
+[ "$out" = "mp: KILLED: the late kill self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the late kill's diagnostic: $out"; exit 1; }
+echo "mp: deadline: an overrun is reported as a TIMEOUT, an early kill (at once or after 0.3 s of 1 s) as KILLED; native runs get $deadline s"
 
 # The pairs, written out: data store + [fence +] publication / acquisition [+ fence] + data load.
 expected() {
@@ -295,7 +301,44 @@ check_no_fail "$tmp/fake" >/dev/null || { echo "mp: FAILED: check_no_fail reject
 { cat "$tmp/fake"; echo "FAIL: message passing $first: 1 torn values"; } > "$tmp/fake1"
 if check_no_fail "$tmp/fake1" >/dev/null; then echo "mp: FAILED: check_no_fail accepts a FAIL line"; exit 1; fi
 nfake=$((nfake + 1))
-[ "$nfake" -eq 34 ] || { echo "mp: FAILED: ran $nfake of the checkers' 34 negative controls"; exit 1; }
+
+# check_mut_verdicts LOG ROUNDS: LOG (a mutant report) has, for each of its `mode=mutate` rows,
+# exactly one verdict, and nothing else: the forbidden outcome ROUNDS times in ROUNDS rounds,
+# which is also what that row reports.
+check_mut_verdicts() {
+  awk -v R="$2" '
+    /^mp [^ ]*: mode=mutate / {
+      p = $2; sub(/:$/, "", p); f[p] = ""; r[p] = ""
+      for (i = 3; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "forbidden") f[p] = kv[2]; if (kv[1] == "rounds") r[p] = kv[2] }
+    }
+    /^FAIL: / {
+      p = $4; sub(/:$/, "", p)
+      if (p in v) { print "a second verdict for " p; bad = 1 }
+      v[p] = $0
+    }
+    END {
+      for (p in f) {
+        want = "FAIL: message passing " p ": forbidden outcome (flag published, data 0) " R " times in " R " rounds x 256 instances"
+        if (!(p in v)) { print "no verdict for " p; bad = 1 }
+        else if (v[p] != want || f[p] != R || r[p] != R) { print "the verdict for " p " is not " R " times in " R " rounds, as its row: " v[p]; bad = 1 }
+      }
+      for (p in v) if (!(p in f)) { print "a verdict without a row: " v[p]; bad = 1 }
+      exit bad
+    }' "$1" || { echo "mp: FAILED: $1: the mutant's verdicts do not match its report"; return 1; }
+}
+# Its negative controls: a complete mutant report passes; the same with every verdict saying
+# `0 times in 0 rounds`, or with one verdict missing, does not.
+sed "s|.*|mp &: $mgood|" "$tmp/want" > "$tmp/fake"
+sed "s|.*|FAIL: message passing &: forbidden outcome (flag published, data 0) 1000 times in 1000 rounds x 256 instances|" "$tmp/want" >> "$tmp/fake"
+check_mut_verdicts "$tmp/fake" 1000 >/dev/null || { echo "mp: FAILED: check_mut_verdicts rejects a mutant report"; exit 1; }
+sed 's| 1000 times in 1000 rounds | 0 times in 0 rounds |' "$tmp/fake" > "$tmp/fake1"
+grep -vF "FAIL: message passing $first:" "$tmp/fake" > "$tmp/fake2"
+for f in "$tmp/fake1" "$tmp/fake2"; do
+  ! cmp -s "$tmp/fake" "$f" || { echo "mp: FAILED: a fabricated mutant report is unchanged"; exit 1; }
+  if check_mut_verdicts "$f" 1000 >/dev/null; then echo "mp: FAILED: check_mut_verdicts accepts $f"; exit 1; fi
+  nfake=$((nfake + 1))
+done
+[ "$nfake" -eq 36 ] || { echo "mp: FAILED: ran $nfake of the checkers' 36 negative controls"; exit 1; }
 echo "mp: report checker: rejects all $nfake broken reports"
 
 echo "mp: clean run"
@@ -323,6 +366,7 @@ sed -n 's/^FAIL: message passing \([^ ]*\): forbidden outcome .*/\1/p' "$tmp/mut
 cmp -s "$tmp/want" "$tmp/mgot" || { echo "mp: FAILED: the mutant's forbidden outcomes are not exactly the expected pairs:"; diff "$tmp/want" "$tmp/mgot" || true; exit 1; }
 check_pairs "$tmp/mut.log" || exit 1
 check_report "$tmp/mut.log" "$rounds" mutate || exit 1
+check_mut_verdicts "$tmp/mut.log" "$rounds" || exit 1
 grep -q "^$nwant failures in $nwant pairs\$" "$tmp/mut.log" || { echo "mp: FAILED: the mutant's summary is not $nwant failures in $nwant pairs"; exit 1; }
 
 echo "mp: --inject-retry (a forbidden outcome in the first of two checked attempts)"
