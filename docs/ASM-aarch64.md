@@ -2928,7 +2928,7 @@ writes its source; the script assembles, links and runs, every program bounded b
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
-  (local-exec at the edge and past it with addend 1) wait for step 20.4, as in the TLS harness.
+  (local-exec at the edge and past it with addend 1) run too, as in the TLS harness.
 
 With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PATH and given to
 `gcc -B`, so that its `as` and `ld` do the assembling and linking. The local gate runs 2.45.1 and
@@ -3212,8 +3212,8 @@ Every run pins glibc's optional static TLS surplus (`GLIBC_TUNABLES`'s
 Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
 version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
 binutils, and then they must be that directory's, by path. The addend cases
-(`lx_big` plus 8, 4096, `0xfff8` and `0xffff8`, by `Emit.localExecSeq`) wait for the pin that
-prints local-exec addends (step 20.4), and are switched on by `LXA_TLS_ADDENDS=1`.
+(`lx_big` plus 8, 4096, `0xfff8` and `0xffff8`, by `Emit.localExecSeq`) run by default
+(`LXA_TLS_ADDENDS=0` leaves them out).
 
 **The jump-table harness** (`tests/aarch64/jump-harness.sh`, step "AArch64: jump-table
 harness"; milestone 19, step 19.8) links the switches of `Jump.table` and `Jump.tableChecked`

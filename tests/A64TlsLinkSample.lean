@@ -31,8 +31,8 @@ cases `Emit.localExecSeq`), with its TLS storage.
   step 20.9; initial-exec to an object that is not thread-local is refused by `as` already,
   "Accessing `lx_o' as thread-local object".)
 * **The addend cases** (`addendCases`): `TPREL(S + A)` with `S` at `2^24 - 2` and `A = 1` links,
-  with `S` at `2^24 - 1` it is refused (`ld` checks the addend-inclusive value). The pinned
-  checker refuses local-exec addends until step 20.4, so the oracle writes them only when asked.
+  with `S` at `2^24 - 1` it is refused (`ld` checks the addend-inclusive value). The oracle
+  writes them with its argument `addends`, which `link-oracle.sh` passes by default.
 -/
 
 open VerifiedAsm AArch64Asm Kraken.AArch64

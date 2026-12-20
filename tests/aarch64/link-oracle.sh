@@ -34,8 +34,8 @@
 #     check) and no definition for le-undef, and the ld command line it shows being, its mode
 #     options applied in order, a PIE link exactly for le-dso-pie (the two le-dso links give the
 #     same diagnostic; the initial-exec probe, linked with each mode's flags, must be that mode
-#     by its trace and by its output's ELF type). The addend cases
-#     (addend-inclusive TPREL at the edge) wait for step 20.4: LXA_TLS_ADDENDS=1 runs them.
+#     by its trace and by its output's ELF type). The addend cases (addend-inclusive TPREL at
+#     the edge) run by default; LXA_TLS_ADDENDS=0 leaves them out.
 # Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
 #   PATH=$CROSS/wrap:$CROSS/bin:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT" tests/aarch64/link-oracle.sh
@@ -99,7 +99,7 @@ fail=0
 note() { echo "FAIL: $*"; fail=1; }
 timeout_s=${LXA_LINK_TIMEOUT:-120}
 echo "a64-link-oracle: $(ld --version | head -1) ($(command -v ld)), gcc $(gcc -dumpversion)${B[0]:+ ${B[0]}}"
-addends=${LXA_TLS_ADDENDS:-0}
+addends=${LXA_TLS_ADDENDS:-1}
 oargs=("$tmp"); [ "$addends" = 1 ] && oargs+=(addends)
 .lake/build/bin/a64-link-oracle "${oargs[@]}" || note "the checker's verdicts (above)"
 cd "$tmp" || { echo "a64-link-oracle: cannot enter $tmp"; exit 2; }

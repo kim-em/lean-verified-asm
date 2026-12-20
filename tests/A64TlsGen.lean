@@ -43,9 +43,8 @@ linked value.
 
 **The addend cases** (`addendRows`, written only with the argument `addends`): local-exec accesses
 to `lx_big` plus an addend, through `Emit.localExecSeq` (the public emitter; `Tls.address` emits
-none), in `gen_nonpic.s` and `gen_pie.s`. The pinned checker refuses a nonzero local-exec addend
-until the Kraken pin includes `a64-tls-addend` (step 20.4), so `run.sh` leaves them off; turning
-them on is its `addends` setting.
+none), in `gen_nonpic.s` and `gen_pie.s`. `run.sh` passes `addends` by default
+(`LXA_TLS_ADDENDS=0` leaves them out).
 
 Usage: `a64-tls-gen OUTDIR [addends]`. Exits 1 when a program is refused or `Tls.address`
 misbehaves (the files are still written).

@@ -88,11 +88,11 @@
 # runs. The drivers, like libdyn.so, must not be BIND_NOW or DF_1_NOW.
 #
 # The addend cases (A64TlsGen.addendRows: local-exec to lx_big plus an addend, by
-# `Emit.localExecSeq`) wait for the pin that accepts local-exec addends (step 20.4): `addends`
-# below turns them on, in the generator and in the inventory.
+# `Emit.localExecSeq`) run by default; LXA_TLS_ADDENDS=0 leaves them out, in the generator and
+# in the inventory.
 set -uo pipefail
 export LC_ALL=C
-addends=${LXA_TLS_ADDENDS:-0}
+addends=${LXA_TLS_ADDENDS:-1}
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 tools="as ld"
 if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_TLS_INNER:-}" ]; then

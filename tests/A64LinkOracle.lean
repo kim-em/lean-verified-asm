@@ -29,8 +29,7 @@ links and runs them:
   `tls-NAME-b.s`, the other input, and `tls-NAME.c`, the C main of a `run` case;
   `tls-cases.txt`), accepted under `nonPic` with the listed local-exec note at the access, and
   `negatives` (`tlsneg-NAME.s`, `tls-negatives.txt`), refused at exactly their TLS items with the
-  listed error; with the argument `addends`, also `addendCases` (refused by the pinned checker
-  until step 20.4).
+  listed error; with the argument `addends`, also `addendCases`.
 
 Usage: `a64-link-oracle DIR [addends]`. Exits 1 when a verdict is not the expected one (the files are still written), 2 on bad usage.
 -/
