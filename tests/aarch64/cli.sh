@@ -91,8 +91,14 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # Every program run (the probe and each case) is bounded, natively and under LXA_EXEC, so a
 # regression that makes a fixture spin (an exclusive loop that never gets a reservation, say)
 # fails instead of stalling the job (Codex's round 5 on step 20.5): LXA_A64_RUN_TIMEOUT seconds,
-# 60 by default, then SIGTERM, and SIGKILL 5 seconds later.
+# 60 by default (a positive integer: 0 would disable the limit), then SIGTERM, and SIGKILL 5
+# seconds later. `timeout --foreground` leaves the program in the script's process group, so
+# Ctrl-C reaches it too (QEMU user mode runs the guest in its own process, which the signal ends);
+# a run is reported as timed out only if it exited with 124 or 137 after the limit had passed
+# (Codex's round 6).
 run_limit=${LXA_A64_RUN_TIMEOUT:-60}
+[[ $run_limit =~ ^[1-9][0-9]*$ ]] ||
+  { echo "cli: LXA_A64_RUN_TIMEOUT must be a positive number of seconds, not '$run_limit'"; exit 2; }
 # The CPU features the runs may require, as the kernel (or QEMU) reports them in AT_HWCAP:
 # HWCAP_ATOMICS (bit 8) and HWCAP_LRCPC (bit 15) of the arm64 ABI.
 known_features=(atomics lrcpc)
@@ -107,7 +113,7 @@ int main(void) {
 }
 C
 gcc -O1 -o "$tmp/hwcap" "$tmp/hwcap.c" || { echo "cli: cannot build the HWCAP probe"; exit 2; }
-timeout -k 5 "$run_limit" "${exec_prefix[@]}" "$tmp/hwcap" > "$tmp/cpufeatures" || { echo "cli: the HWCAP probe failed"; exit 2; }
+timeout --foreground -k 5 "$run_limit" "${exec_prefix[@]}" "$tmp/hwcap" > "$tmp/cpufeatures" || { echo "cli: the HWCAP probe failed"; exit 2; }
 IFS=, read -r -a required_features <<< "${LXA_A64_REQUIRE_CPU_FEATURES:-}"
 for f in "${required_features[@]}"; do
   printf '%s\n' "${known_features[@]}" | grep -qxF -- "$f" ||
@@ -284,9 +290,10 @@ while IFS=$'\t' read -r -a f; do
       note=", skipped execution: the CPU lacks ${missing[*]}"
       nskipped=$((nskipped + 1))
     else
-      st=0; timeout -k 5 "$run_limit" "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
-      if [ $st -eq 124 ] || [ $st -eq 137 ]; then
-        echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: did not finish within ${run_limit} s (killed; LXA_A64_RUN_TIMEOUT)"; fail=1
+      st=0; t0=$SECONDS
+      timeout --foreground -k 5 "$run_limit" "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
+      if { [ $st -eq 124 ] || [ $st -eq 137 ]; } && [ $((SECONDS - t0)) -ge "$run_limit" ]; then
+        echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: did not finish within ${run_limit} s (killed; LXA_A64_RUN_TIMEOUT), stdout $(head -c 200 "$tmp/out")"; fail=1
       elif [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then
         echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: exit $st, stdout $(head -c 200 "$tmp/out")"; fail=1
       else
