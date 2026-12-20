@@ -5,7 +5,7 @@
 # The AArch64 data oracle: generates programs the AArch64 checker accepts, assembles each with
 # GNU `as`, and compares the sections, symbols, mapping symbols and relocations of the object
 # with the Lean side's model (tests/A64DataOracle.lean); also checks the checker's refusals.
-#   [LXA_KEEP=DIR] tests/aarch64/data-oracle.sh [quick|large] [SEED]   (LXA_KEEP: keep the programs in DIR)
+#   [LXA_KEEP=DIR] tests/aarch64/data-oracle.sh [quick|large] [SEED]   (LXA_KEEP: keep the programs in a new DIR/run.XXXXXX)
 # Needs AArch64 binutils under their native names first on PATH: `as`, `readelf` and `objdump`
 # (natively on arm64; elsewhere a cross binutils' directory, as in docs/AARCH64-TOOLCHAIN.md).
 # Nothing is linked or run, so LXA_EXEC is not used. The Lean program is the host build.
@@ -65,5 +65,18 @@ for t in readelf objdump; do
   command -v "$t" >/dev/null || { echo "a64-data-oracle: no $t on PATH"; exit 2; }
 done
 echo "a64-data-oracle: $(as --version | head -1) ($(command -v as)), $mode, seed $seed"
-if [ -n "${LXA_KEEP:-}" ]; then tmp=$LXA_KEEP; mkdir -p "$tmp"; else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
-.lake/build/bin/a64-data-oracle "$mode" "$seed" "$tmp"
+# Each run writes into a fresh directory (with LXA_KEEP a new one inside it), so the checks below
+# read this run's objects only, never those an earlier run left.
+if [ -n "${LXA_KEEP:-}" ]; then
+  mkdir -p "$LXA_KEEP" && tmp=$(mktemp -d "$LXA_KEEP/run.XXXXXX") || exit 2
+  echo "a64-data-oracle: keeping the programs in $tmp"
+else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
+st=0; .lake/build/bin/a64-data-oracle "$mode" "$seed" "$tmp" || st=$?
+# Every object the oracle assembled from the printer's output must carry its stack note
+# (tests/aarch64/elf_view.py stacknote: one empty .note.GNU-stack with no flags).
+objs=(); for o in "$tmp"/*.o; do [ -e "$o" ] && objs+=("$o"); done
+if [ ${#objs[@]} -eq 0 ]; then echo "FAIL: the data oracle assembled no object"; [ $st -gt 1 ] || st=1
+# In batches (xargs), so that a large run's paths never exceed the argument limit.
+elif ! printf '%s\0' "${objs[@]}" | xargs -0 python3 -I tests/aarch64/elf_view.py stacknote; then [ $st -gt 1 ] || st=1
+else echo "a64-data-oracle: ${#objs[@]} objects carry the printer's stack note"; fi
+exit $st

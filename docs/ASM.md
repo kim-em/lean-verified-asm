@@ -912,7 +912,12 @@ namespace:
   `copyVerified`/`setVerified` and the contracts `CopyArgs.spec`/`SetArgs.spec`; `Jump.table`,
   `Jump.tableChecked` and `Jump.table_jumps`; the builtins `Builtin.bswap`, `clz`, `ctz` and
   `trap`, with `Result`, `Terminal`, `trapTerminal`, `Verified.seqTerminal` and
-  `Terminal.run_in`; and `Select.gpr`.
+  `Terminal.run_in`; and `Select.gpr`;
+* thread-local access (milestone 20): the static models as resolver-indexed linked fragments,
+  `Link.localExec`, `Link.initialExec` and `Link.staticAccess`, with their postcondition
+  `Link.StaticPost` and the lemmas `localExec_fallsThrough`, `initialExec_fallsThrough`,
+  `localExec_req` and `initialExec_req` (each a `differs:` row: the registers, AArch64's
+  local-exec addend and initial-exec scratch).
 
 The checked-in **parity table** `tests/parity.txt` lists them. Each row names an entry point
 relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.function` and

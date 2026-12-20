@@ -30,6 +30,9 @@ fi
 lake build a64-frames-gen >/dev/null || { echo "frames: build failed"; exit 2; }
 gen=$PWD/.lake/build/bin/a64-frames-gen
 dir=tests/aarch64/frames
+# Every image linked here must be a PIE in the loader's view (tests/aarch64/elf_view.py check:
+# no TEXTREL, a stack that is exactly RW).
+pieview() { python3 -I tests/aarch64/elf_view.py check "$1" pie; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 timeout_s=${LXA_FRAMES_TIMEOUT:-600}
 fail=0
@@ -41,6 +44,7 @@ gcc -fPIE -O1 -Wall -Wextra -Werror -c -o "$tmp/trampoline.o" "$dir/trampoline.S
 if [ -z "${LXA_EXEC:-}" ]; then
   printf '#define FRAMES_NCASES 0\nstatic const struct frames_case frames_cases[1];\n' > "$tmp/frames_cases.h"
   gcc -fPIE -O1 -I"$tmp" -o "$tmp/sigbus" "$dir/driver.c" "$tmp/trampoline.o" -pie
+  pieview "$tmp/sigbus" || fail=1
   "$tmp/sigbus" --sigbus-selftest || fail=1
 else
   echo "frames: skipped under QEMU (LXA_EXEC set): the native SIGBUS self-test of a misaligned"\
@@ -52,8 +56,11 @@ for seed in "${seeds[@]}"; do
   "$gen" "$seed" "$count" "$out"
   as --fatal-warnings -o "$out/frames.o" "$out/frames.s" 2> "$out/as.err" ||
     { echo "seed $seed: as rejects frames.s:"; head -5 "$out/as.err"; fail=1; continue; }
+  # frames.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  python3 -I tests/aarch64/elf_view.py stacknote "$out/frames.o" || fail=1
   gcc -fPIE -O1 -Wall -Wextra -Werror -I"$out" -c -o "$out/driver.o" "$dir/driver.c"
   gcc -pie -o "$out/frames_test" "$out/driver.o" "$tmp/trampoline.o" "$out/frames.o"
+  pieview "$out/frames_test" || fail=1
   echo -n "seed $seed: "
   st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$out/frames_test" > "$out/run.log" 2>&1 || st=$?
   if [ $st -ne 0 ] || ! tail -n 1 "$out/run.log" | grep -Eq '^frames: [0-9]+ cases .*, 0 failures$'; then

@@ -28,8 +28,11 @@ hexadecimal and negative spellings of logical immediates), and the checker
   Both are then resolved in full, with the external symbols placed far and near and the GOT and
   TLS tables of `withLink L G T I D` supplied (`Placement`), and must give the same word,
   resolving exactly where the fields' ranges say (`expectResolves`); the instances with an
-  external fixup and no TLS one (`Inst.linked`; the TLS link stage is step 20.12's), and far
-  samples (`farSamples`), linked by GNU `ld`, must give our resolved words. With the
+  external fixup and no TLS one (`Inst.linked`), and far samples (`farSamples`), linked by GNU
+  `ld`, must give our resolved words. The instances with a TLS fixup (`Inst.tlsLinked`) are
+  linked by `ld` into the executable, shared and position-independent images of `tlsImages`,
+  and must give the word resolved with the `withLink` values read from each image, or the
+  relaxed word `ld` is documented to write. With the
   decoder (step 15.4), every resolved word must decode to `normalise` of the sample.
 * **refused** samples go to `refused.s`, one per line. Either `as` rejects the line too, or `as`
   accepts it, and then the sample must match `expectedRefusal`, which says why the checker
@@ -50,6 +53,9 @@ Every instance is one 4-byte word, so `as`'s layout and ours are the same. The s
   fixups as `.reloc` directives.
 * `link MODE SEED DIR` compares `ld`'s link of `link.s` (`link.bin`, `link-syms.txt`) with our
   fragments resolved at the linked addresses, the far samples included.
+* `tlslink MODE SEED DIR` compares `ld`'s link of each `tls-NAME.s` (`tls-NAME.bin`,
+  `tls-NAME-syms.txt`, `tls-NAME-relocs.txt`, `tls-NAME-tls.txt`, the TLS segment's alignment)
+  with the TLS instances resolved or relaxed (`tlsLink`).
 * `text MODE SEED DIR` compares `objdump -drz --no-show-raw-insn -w` of `as`'s object
   (`dis_as.txt`) and of `ours.s` assembled (`dis_ours.txt`), line by line: `objdump` prints the
   preferred aliases (`mov`, `cmp`, `lsl`, …), so the comparison is objdump against objdump.
@@ -914,6 +920,49 @@ def Inst.linked (i : Inst) : Bool :=
     f.fixups.all (!·.kind.targetClass.tls)
   | .error _ => false
 
+/-- Whether an accepted instance goes to the TLS link stage (step 20.12): it has a TLS fixup, and
+every fixup is against `ext` or `ext2`, which the TLS images define as thread-local. -/
+def Inst.tlsLinked (i : Inst) : Bool :=
+  match i.check with
+  | .ok f => f.fixups.any (·.kind.targetClass.tls) &&
+    f.fixups.all (fun x => x.symbol = "ext" || x.symbol = "ext2")
+  | .error _ => false
+
+/-- The TLS model an instance's fixups belong to: local-exec (`tprel`), initial-exec
+(`gottprel`) or the descriptor (`tlsdesc`), by its first TLS fixup's target class. -/
+def Inst.tlsClass (i : Inst) : Option TargetClass :=
+  match i.check with
+  | .ok f => (f.fixups.find? (·.kind.targetClass.tls)).map (·.kind.targetClass)
+  | .error _ => none
+
+/-- The TLS images of the link stage: name, the models of the instances linked into it, where
+`ext` and `ext2` are defined (`global` or `local` here, in `.tdata`, or `ext`, in the shared
+library `libtlsext.so`), and the link (`exec`: `ld` static; `shared`: `ld -shared`; `pie`:
+`ld -pie` against `libtlsext.so`). Each shared image keeps the descriptor only without an
+initial-exec access to the same symbol (`desc`, `desc-local`); `both` has the two, and `ld`
+relaxes its descriptors to initial-exec. -/
+def tlsImages : List (String × List TargetClass × String × String) :=
+  [("exec", [.tprel, .gottprel, .tlsdesc], "global", "exec"),
+   ("desc", [.tprel, .tlsdesc], "global", "shared"),
+   ("desc-local", [.tprel, .tlsdesc], "local", "shared"),
+   ("ie", [.tprel, .gottprel], "global", "shared"),
+   ("ie-local", [.tprel, .gottprel], "local", "shared"),
+   ("both", [.tprel, .gottprel, .tlsdesc], "global", "shared"),
+   ("dyn", [.gottprel, .tlsdesc], "ext", "pie")]
+
+/-- The definitions of `ext` and `ext2` in `.tdata`, global or local: `ext` 0x2000 bytes in, so
+that every local-exec sample's `TPREL(S + A)`, negative addends included, is in range. -/
+def tlsDefs (global : Bool) : String :=
+  let g (n : String) := if global then s!".globl {n}\n" else ""
+  ".section .tdata,\"awT\",%progbits\n.p2align 4\n" ++ g "ext" ++ g "ext2" ++
+  ".type ext, %tls_object\n.type ext2, %tls_object\n.zero 0x2000\next:\n.quad 1\n" ++
+  ".zero 0x1230\next2:\n.quad 2\n"
+
+/-- A flagless `.note.GNU-stack`, as `Print` ends every program with: `ld` then gives each
+linked image (`link.s`'s and the TLS ones) a `PT_GNU_STACK` of `RW`, which `elf_view.py check`
+requires of every linked output. -/
+def stackNote : String := ".section .note.GNU-stack,\"\",%progbits\n"
+
 /-! ## Documented refusals -/
 
 /-- The unscaled (or, for `prfm`, `prfum`) mnemonic of a load or store. -/
@@ -1337,9 +1386,18 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let (name, _) := farGotPlace j
     l := l ++ s!".section {name},\"ax\",@progbits\ng_{j}:\n\t{Print.instr i}\n"
     args := args ++ s!"--defsym=fg_{j}=0x{hexDigits (farGotValue j).toNat}\n"
+  -- The TLS images' sources (step 20.12), and the shared library defining `ext` and `ext2`.
+  for (name, cls, defs, _) in tlsImages do
+    let mut t := header ++ "l_start:\n"
+    for i in is do
+      if i.tlsLinked && (i.tlsClass.map cls.contains).getD false then
+        t := t ++ s!"i_{i.k}:\n\t{i.text} // i_{i.k}\n"
+    if defs != "ext" then t := t ++ tlsDefs (defs == "global")
+    IO.FS.writeFile (dir / s!"tls-{name}.s") (t ++ stackNote)
+  IO.FS.writeFile (dir / "tls-lib.s") (tlsDefs true ++ stackNote)
   IO.FS.writeFile (dir / "link-args.txt") args
   IO.FS.writeFile (dir / "link-extra.txt") (" ".intercalate (farGotSections.map (·.1)) ++ "\n")
-  IO.FS.writeFile (dir / "link.s") l
+  IO.FS.writeFile (dir / "link.s") (l ++ stackNote)
   IO.FS.writeFile (dir / "gated.s") (".text\n" ++ String.join (gated.map (s!"\t{Print.instr ·}\n")))
   let nAcc := (is.filter (·.accepted)).size
   IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted, {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
@@ -1798,6 +1856,154 @@ def link (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.println s!"a64-encoding-oracle: {n} instances linked by ld ({farSamples.length} far, {farGotSamples.length} far GOT): {n - failures.size} resolve to ld's words and decode to normalise, {failures.size} failures; {gotSlots} GOT fixups at the .got slot holding their symbol's address ({slots.length} slots); kinds {kinds.toList.mergeSort (· ≤ ·)}"
   return if failures.isEmpty then 0 else 1
 
+/-! ## The TLS link (step 20.12)
+
+The TLS instances (`Inst.tlsLinked`), linked by GNU `ld` into the images of `tlsImages`, a static
+executable, shared libraries and a PIE against a shared library: for each image, `tls-NAME.bin`
+(the linked `.text`), `tls-NAME-syms.txt` (`nm`), `tls-NAME-relocs.txt` (`readelf -rW`, the
+dynamic relocations, allowed here) and `tls-NAME-tls.txt` (the `PT_TLS` alignment). The tables of
+`withLink L G T I D` are read from each image: `T` from the TLS segment (variant I: the first
+byte at `TPREL` `align_up(16, p_align)`, SYSVABI64; a TLS symbol's `nm` value is its offset in
+the segment), `I` and `D` from the dynamic relocations, the one `R_AARCH64_TLS_TPREL64` or
+`R_AARCH64_TLSDESC` that identifies the symbol, by its dynamic symbol, or for a local definition
+by symbol index 0 and its offset as the addend. A word `ld` keeps must equal our fragment
+resolved with them, and decode to `normalise`; a word `ld` relaxes (initial-exec and the
+descriptor in the executable, the descriptor beside initial-exec or in the PIE) must equal the
+relaxed instruction, encoded here from the sample's resolved values: initial-exec to
+local-exec `movz Xd, #TPREL >> 16, lsl #16` (the `adrp`'s register) and `movk Xt, #TPREL & 0xffff`
+(the `ldr`'s); the descriptor to local-exec `movz x0`, `movk x0` (`x0` whatever the sample's
+registers), `nop`, `nop`, and to initial-exec the `adrp` of the slot with the sample's register,
+`ldr x0, [Xn, #lo12]` with the sample's base register, then `nop`, `nop` (observed in binutils
+2.42, 2.45.1 and 2.46). Every image's TLS dynamic relocations must be exactly the slots and
+descriptors its instances use, and the image has no other dynamic relocation, of any kind:
+every relocation the dump's section headers declare is a row read here (a packed relative
+relocation's `.relr.dyn` row is not, and fails), and no two rows' storage overlaps (a
+descriptor 16 bytes, any other slot 8). -/
+
+/-- AArch64's `movz Xd, #imm, lsl #16`, `movk Xd, #imm`, `adrp`, `ldr Xt, [Xn, #off]` and `nop`,
+from the Arm ARM's encodings (not the encoder's). -/
+def movz16 (d imm : Nat) : Nat := 0xd2a00000 ||| (imm % 0x10000) <<< 5 ||| d
+def movk0 (d imm : Nat) : Nat := 0xf2800000 ||| (imm % 0x10000) <<< 5 ||| d
+def adrpWord (d : Nat) (target pc : Int) : Nat :=
+  let delta := ((target / 4096 - pc / 4096) % 0x200000).toNat
+  0x90000000 ||| (delta % 4) <<< 29 ||| (delta / 4) <<< 5 ||| d
+def ldr64Word (t n off : Nat) : Nat := 0xf9400000 ||| ((off / 8) % 0x200) <<< 10 ||| n <<< 5 ||| t
+def nopWord : Nat := 0xd503201f
+
+def leWord (n : Nat) : List UInt8 := (List.range 4).map fun j => UInt8.ofNat (n >>> (8 * j))
+
+def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
+  let is := insts m seed
+  let mut failures : Array String := #[]
+  let mut summary : Array String := #[]
+  let mut total := 0
+  for (name, cls, defs, link) in tlsImages do
+    let text ← IO.FS.readBinFile (dir / s!"tls-{name}.bin")
+    let syms := parseSyms (← IO.FS.readFile (dir / s!"tls-{name}-syms.txt"))
+    let (relocs, declared, badRows) := parseRelocs (← IO.FS.readFile (dir / s!"tls-{name}-relocs.txt"))
+    for b in badRows do failures := failures.push s!"tls-{name}: a relocation row that does not parse: {b}"
+    -- Every relocation the dump's section headers declare is a row read here: a packed relative
+    -- relocation (`.relr.dyn`, whose rows are not `R_AARCH64_` rows) or any other row skipped
+    -- would otherwise go unchecked.
+    if declared != relocs.size + badRows.size then
+      failures := failures.push s!"tls-{name}: the dump declares {declared} dynamic relocations, but has {relocs.size + badRows.size} relocation rows"
+    let align := (parseHex ((← IO.FS.readFile (dir / s!"tls-{name}-tls.txt")).trimAscii.toString)).getD 0
+    let some base := syms.get? "l_start" | failures := failures.push s!"tls-{name}: no l_start"; continue
+    let L : Kraken.Label → Option Int := fun s => (syms.get? s).map Int.ofNat
+    -- TPREL of a symbol defined in the image.
+    let T : Kraken.Label → Option Int := fun s =>
+      if defs == "ext" || align == 0 then none else
+      (L s).map fun v => ((16 + align - 1) / align * align : Nat) + v
+    -- The one dynamic relocation row of type `ty` that identifies the symbol, by its index in the
+    -- dump: its whole row (type, symbol and addend; the offset is the slot) is what an instance
+    -- uses, and every row, of any kind, must be one an instance uses (below), so a duplicate
+    -- fails, and another row at the same slot fails the storage check above.
+    let rows := relocs.zipIdx
+    -- The rows' storage is distinct: no two overlap (a descriptor is 16 bytes, every other slot
+    -- 8), so no two symbols, or kinds, share a slot or descriptor.
+    let size (r : Reloc) : Nat := if r.type == "R_AARCH64_TLSDESC" then 16 else 8
+    let byOff := relocs.toList.mergeSort (fun a b => a.offset ≤ b.offset)
+    for (r, r') in byOff.zip byOff.tail do
+      if r'.offset < r.offset + size r then
+        failures := failures.push s!"tls-{name}: two dynamic relocations share storage: {r.type} at {hexDigits r.offset} ({r.sym} + {r.addend}) and {r'.type} at {hexDigits r'.offset} ({r'.sym} + {r'.addend})"
+    let slotRow (ty : String) (s : Kraken.Label) : Option (Reloc × Nat) :=
+      let hits := rows.filter fun (r, _) => r.type == ty &&
+        (if defs == "local" then r.sym == "" && some r.addend == (L s) else r.sym == s && r.addend == 0)
+      match hits.toList with
+      | [h] => some h
+      | _ => none
+    let I (s : Kraken.Label) : Option Int := (slotRow "R_AARCH64_TLS_TPREL64" s).map (·.1.offset)
+    let D (s : Kraken.Label) : Option Int := (slotRow "R_AARCH64_TLSDESC" s).map (·.1.offset)
+    let S := withLink L (fun _ => none) T I D
+    let mut used : Std.HashSet Nat := {}
+    let mut tally : Std.HashMap String Nat := {}
+    let mut n := 0
+    for i in is do
+      unless i.tlsLinked && (i.tlsClass.map cls.contains).getD false do continue
+      let .ok f := i.check | continue
+      n := n + 1
+      let fail (msg : String) := s!"tls-{name}: [i_{i.k}] {i.text} ({i.cls}): {msg}"
+      let some pc := syms.get? s!"i_{i.k}" | failures := failures.push (fail "no label"); continue
+      let ldBytes := (text.extract (pc - base) (pc - base + 4)).data.toList
+      let some x := f.fixups.find? (·.kind.targetClass.tls) | continue
+      let w0 := readLe f.bytes
+      let reg := w0 % 32
+      let tp := (T x.symbol).getD 0
+      -- What `ld` does with the instance in this image.
+      let treat := match x.kind.targetClass, link, name with
+        | .tprel, _, _ => "LE"
+        | .gottprel, "exec", _ => "IE>LE"
+        | .gottprel, _, _ => "IE"
+        | _, "exec", _ => "GD>LE"
+        | _, _, "desc" | _, _, "desc-local" => "GD"
+        | _, _, _ => "GD>IE"
+      tally := tally.insert treat ((tally.getD treat 0) + 1)
+      let rowOf := slotRow (if treat == "GD" then "R_AARCH64_TLSDESC" else "R_AARCH64_TLS_TPREL64") x.symbol
+      let slotOf := rowOf.map (·.1.offset : Reloc × Nat → Int)
+      if treat ∈ ["IE", "GD", "GD>IE"] then
+        match rowOf with
+        | none => failures := failures.push (fail s!"no single dynamic relocation identifies the {if treat == "GD" then "descriptor" else "slot"} of {x.symbol}"); continue
+        | some (_, j) => used := used.insert j
+      if treat ∈ ["LE", "IE>LE", "GD>LE"] && (T x.symbol).isNone then
+        failures := failures.push (fail s!"no TPREL for {x.symbol}"); continue
+      let a := slotOf.getD 0
+      let relaxed : Option Nat := match treat, x.kind with
+        | "IE>LE", .tlsieAdrGottprelPage21 => some (movz16 reg (tp.toNat >>> 16))
+        | "IE>LE", _ => some (movk0 reg tp.toNat)
+        | "GD>LE", .tlsdescAdrPage21 => some (movz16 0 (tp.toNat >>> 16))
+        | "GD>LE", .tlsdescLd64Lo12 => some (movk0 0 tp.toNat)
+        | "GD>LE", _ => some nopWord
+        | "GD>IE", .tlsdescAdrPage21 => some (adrpWord reg a pc)
+        | "GD>IE", .tlsdescLd64Lo12 => some (ldr64Word 0 (w0 / 32 % 32) (a.toNat % 4096))
+        | "GD>IE", _ => some nopWord
+        | _, _ => none
+      match relaxed with
+      | some w =>
+        if leWord w != ldBytes then
+          failures := failures.push (fail s!"{treat}: ld's word {hexWord ldBytes}, the relaxed {hexWord (leWord w)}")
+      | none =>
+        match f.resolveWith S pc with
+        | .error e => failures := failures.push (fail s!"{treat}: resolve failed where ld's link succeeded: {e}")
+        | .ok o =>
+          if o != ldBytes then
+            failures := failures.push (fail s!"{treat}: linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
+          else if !decodesTo S pc i.instr ldBytes then
+            failures := failures.push (fail s!"{treat}: ld's word {hexWord ldBytes} does not decode to normalise")
+    -- Every dynamic relocation row (`R_AARCH64_TLS_DTPMOD64`, `_DTPREL64` and the non-TLS kinds
+    -- included) is the very row an instance's slot or descriptor uses.
+    for (r, j) in rows do
+      unless used.contains j do
+        failures := failures.push s!"tls-{name}: a dynamic relocation no instance uses: {r.type} at {hexDigits r.offset} ({r.sym} + {r.addend})"
+    let ts := tally.toList.mergeSort (fun a b => a.1 ≤ b.1)
+    -- Every model the image links has instances.
+    if cls.any (fun c => !(is.any fun i => i.tlsLinked && i.tlsClass == some c)) || n == 0 then
+      failures := failures.push s!"tls-{name}: no instance of a model it links"
+    summary := summary.push s!"{name} {n} ({", ".intercalate (ts.map fun (k, v) => s!"{k} {v}")})"
+    total := total + n
+  for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"
+  IO.println s!"a64-encoding-oracle: TLS link: {total} instances in {tlsImages.length} images: {"; ".intercalate summary.toList}; {failures.size} failures"
+  return if failures.isEmpty then 0 else 1
+
 /-! ## Text -/
 
 /-- `objdump -drz --no-show-raw-insn -w` output: address ↦ the instruction lines there (text,
@@ -1981,10 +2187,11 @@ def main (args : List String) : IO UInt32 := do
   | ["compare", m, seed, dir] => run compare m seed dir
   | ["text", m, seed, dir] => run textCheck m seed dir
   | ["link", m, seed, dir] => run link m seed dir
+  | ["tlslink", m, seed, dir] => run tlsLink m seed dir
   | ["split", m, seed, dir] => run split m seed dir
   | ["refusals", m, seed, dir] => run refusals m seed dir
   | ["issues", m, seed] => run (fun m s _ => issues m s) m seed "."
   | ["stats", m, seed] => run (fun m s _ => stats m s) m seed "."
   | _ =>
-    IO.eprintln "usage: a64-encoding-oracle (gen|compare|link|text|split|refusals) (quick|large) SEED DIR\n       a64-encoding-oracle stats (quick|large) SEED"
+    IO.eprintln "usage: a64-encoding-oracle (gen|compare|link|tlslink|text|split|refusals) (quick|large) SEED DIR\n       a64-encoding-oracle stats (quick|large) SEED"
     return 2

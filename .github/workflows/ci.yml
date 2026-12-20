@@ -435,7 +435,9 @@ jobs:
         # The encoder against the AArch64 `as`, `ld` and `objdump` (tests/A64EncodingOracle.lean),
         # quick mode (large in the nightly run): every accepted sample's word, relocations and
         # disassembly; the linked words of the samples with an external-symbol fixup and of
-        # the far samples (`ld`); every refused sample rejected by `as` or a documented refusal.
+        # the far samples (`ld`); the TLS samples linked by `ld` into executable, shared and
+        # position-independent images, resolved with the image's TLS offsets and slots or
+        # relaxed as `ld` does; every refused sample rejected by `as` or a documented refusal.
         run: tests/aarch64/encoding-oracle.sh quick
 
       - name: "AArch64: data oracle"
@@ -467,7 +469,9 @@ jobs:
         # -shared (with a PIE harness that interposes) and run, every access equal to C's; no
         # TEXTREL, GNU_STACK RW and .note.GNU-stack everywhere; the negatives refused by ld; the
         # ld facts of step 16.0; the copy-relocation and canonical-PLT samples and cases; the
-        # veneers; and the edges of the adrp and PREL32 ranges.
+        # veneers; the edges of the adrp and PREL32 ranges; and the TLS samples (step 20.12): the
+        # local-exec TPREL edges at 2^24, the segment's alignment, Codex's weak-override and
+        # --gc-sections counterexamples, and the TLS negatives refused by ld.
         run: tests/aarch64/link-oracle.sh
 
       - name: "AArch64: frames harness"
@@ -519,13 +523,24 @@ jobs:
       - name: "AArch64: PIC and interposition harness"
         # tests/aarch64/pic-harness.sh (milestone 19, step 19.9), quick mode (long in the nightly
         # run): generated `pic` shared libraries (every binding, visibility and interposer, the
-        # nullable weak calls) loaded from -no-pie and -pie executables and by dlopen, with lazy
+        # nullable weak calls, thread-local data through descriptors) loaded from -no-pie and -pie executables and by dlopen, with lazy
         # and eager binding; every access equal to C's, default-visibility names interposed
         # (the executable before an earlier library), protected and hidden ones not; no TEXTREL;
         # GOT/PLT relocations exactly for the preemptible names, hidden names not exported;
         # the protected copy-relocation and canonical-PLT links refused by ld (-no-pie) or
         # agreeing (-pie).
         run: tests/aarch64/pic-harness.sh quick
+      - name: "AArch64: TLS harness"
+        # tests/aarch64/tls/run.sh (milestone 20, step 20.12): accessors by Tls.address under
+        # nonPic, pie and pic (with and without iePic), checked by `check`, their inventory,
+        # words and relocations pinned; linked into -no-pie and -pie executables, shared
+        # libraries loaded at startup and dlopen'ed (dynamic TLS), -z lazy and -z now, run in
+        # three threads with lazy and eager binding: every address against C's, every register
+        # outside the declared clobbers, NZCV, sp, TPIDR_EL0 and q0-q31 kept, the descriptor
+        # resolver's stack within the documented allowance; every linked word against the
+        # relaxation and TPREL model, the lazy descriptor tags, no TEXTREL, the note's TPREL
+        # bounds; the negative controls that show each check fails.
+        run: tests/aarch64/tls/run.sh
       - name: "AArch64: blocks harness"
         # tests/aarch64/blocks/run.sh (milestone 19, step 19.6), quick mode (long in the nightly
         # run): Block.copy and Block.set at every size 0-512 and alignment 1-16 with random
