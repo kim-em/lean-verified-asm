@@ -23,8 +23,9 @@ where it ends. The atomic block tests of 20.16–20.18 build on them.
   `needsOutcome`: it needed one more `exclusive_pass` outcome (`Effects.noOutcomeLeft`).
 
 The self-tests run the instructions of `AArch64Asm.Step`'s atomic section: a retry loop with one
-and with three outcomes, and with none; `clrex; stxr`, which fails without consuming an outcome;
-`cas` matching and not, under both constant choices; and `ldxp; stxp` on a 16-byte slot.
+and with three outcomes, and with none; `clrex; stxr` from a matching reservation, which fails
+without consuming an outcome, against the `stxr` alone, which consumes one; `cas` matching and
+not, under both constant choices, and at exactly its fuel; and `ldxp; stxp` on a 16-byte slot.
 -/
 
 namespace A64Directed
@@ -57,14 +58,17 @@ def canariesIntact (slots : List (BitVec 64 × List UInt8)) (s : MachineData) : 
 def readCell (s : MachineData) (A : BitVec 64) (n : Nat) : Option (List UInt8) :=
   Mem.loadBytes s.dmem A n
 
-/-- `run`'s loop: step until the pc is `stop`, with at most `fuel` steps. -/
+/-- `run`'s loop: step until the pc is `stop`, with at most `fuel` steps. A run that reaches
+`stop` in exactly `fuel` steps succeeds. -/
 def runFrom (e : Executable) (stop : Int64) (choose : MachineState → UInt64) :
     Nat → MachineState → List Bool → Except String (MachineData × List Bool)
-  | 0, _, _ => .error "out of fuel"
-  | fuel + 1, st, outs =>
-    if st.pc == stop then .ok (st.data, outs) else do
-      let (st', outs') ← (Executable.step e st .done).runWith (choose st) outs
-      runFrom e stop choose fuel st' outs'
+  | fuel, st, outs =>
+    if st.pc == stop then .ok (st.data, outs) else
+      match fuel with
+      | 0 => .error "out of fuel"
+      | fuel + 1 => do
+        let (st', outs') ← (Executable.step e st .done).runWith (choose st) outs
+        runFrom e stop choose fuel st' outs'
 
 /-- Run `p` at `Program.fakeLayout` from its start until its end: the final state and the
 outcomes left, or Kraken's error. -/
@@ -118,16 +122,30 @@ def loopExit (s : MachineData) : Bool :=
 -- Two failures and no more outcomes.
 #guard needsOutcome (run retryLoop loopSeed [false, false])
 
-/-- `clrex; stxr w3, w1, [x0]`: the monitor is open, so the store-exclusive fails with no
-label, whatever the choice: status 1, memory unchanged, and the outcome list untouched. -/
+/-- `clrex; stxr w3, w1, [x0]`, from a state holding the reservation the `stxr` matches:
+`clrex` opens the monitor, so the store-exclusive fails with no label, whatever the choice:
+status 1, memory unchanged, and the outcome list untouched. -/
 def clrexStxr : Program :=
   [.instr ⟨.W64, .CLREX⟩, .instr ⟨.W32, .STXR (w .X3) (w .X1) (at_ .X0)⟩]
 
-def clrexSeed : MachineData := seed [(.X0, 0x1000), (.X1, 99), (.X3, 7)] (withCanaries cell4)
+/-- The `stxr` alone, the control. -/
+def stxrAlone : Program := [.instr ⟨.W32, .STXR (w .X3) (w .X1) (at_ .X0)⟩]
+
+def clrexSeed : MachineData :=
+  { seed [(.X0, 0x1000), (.X1, 99), (.X3, 7)] (withCanaries cell4) with
+    excl := .exclusiveAccess ⟨0x1000#64, 4, false, (at_ .X0).tagChecked⟩ }
 
 #guard [0, (-1 : UInt64)].all fun h =>
   match run clrexStxr clrexSeed [true, false] (choose := fun _ => h) with
   | .ok (s, outs) => outs == [true, false] && s.regs.X3 == 1 && s.dmem == clrexSeed.dmem
+  | .error _ => false
+
+-- The control: without the `clrex`, the reservation matches, so the `stxr` consumes an
+-- outcome, and with `true` it stores `w1` with status 0.
+#guard [0, (-1 : UInt64)].all fun h =>
+  match run stxrAlone clrexSeed [true, false] (choose := fun _ => h) with
+  | .ok (s, outs) => outs == [false] && s.regs.X3 == 0 &&
+      readCell s 0x1000#64 4 == some (Int.toBytes 4 99) && canariesIntact cell4 s
   | .error _ => false
 
 /-- `cas w1, w2, [x0]`. -/
@@ -138,6 +156,14 @@ def casProg : Program := [.instr ⟨.W32, .CAS .plain (w .X1) (w .X2) (at_ .X0)�
   exitsWith (run casProg (seed [(.X0, 0x1000), (.X1, 7), (.X2, 9)] (withCanaries cell4)) []
       (choose := fun _ => h)) fun s =>
     readCell s 0x1000#64 4 == some (Int.toBytes 4 9) && s.regs.X1 == 7 && canariesIntact cell4 s
+
+-- A run that stops in exactly its fuel succeeds.
+#guard exitsWith (run casProg (seed [(.X0, 0x1000), (.X1, 7), (.X2, 9)] (withCanaries cell4)) []
+    (fuel := 1)) fun s => readCell s 0x1000#64 4 == some (Int.toBytes 4 9)
+-- With no fuel it does not start.
+#guard match run casProg (seed [(.X0, 0x1000)] (withCanaries cell4)) [] (fuel := 0) with
+  | .error e => e == "out of fuel"
+  | .ok _ => false
 
 -- It does not: the cell is unchanged whether or not the old value is written back, and `w1`
 -- holds it.

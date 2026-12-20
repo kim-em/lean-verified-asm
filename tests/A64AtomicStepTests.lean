@@ -21,7 +21,9 @@ premise no block can meet, or a conclusion that says nothing, does not build:
   the loop with `retry_eventually` and `ProgressingAt.ofBudget`;
 * **the contract is inhabited** (`loop_pre_seed`, `loop_seed`): a concrete state meets the
   precondition, so the theorem is not vacuous;
-* **statement shapes**: the `Interp` lemmas at the directives 20.15's builders emit.
+* **statement shapes**: the `Interp` lemmas at the directives 20.15's builders emit, each with
+  its right-hand side stated in full (both outcomes of a compare-and-swap, both successors of a
+  reserved store-exclusive).
 -/
 
 namespace A64AtomicStepTests
@@ -180,8 +182,10 @@ theorem loop_seed (R : SymbolResolver) :
 
 Each `Interp` lemma applies at the directives 20.15's builders emit (`AArch64Asm.Atomic.Code`
 on its branch: `reg w r` is `.low (.reg r) w`, `zr w` is `.low .XZR w`, `baseOf a` is
-`⟨.low (.reg a) .W64⟩`, `sh r` is `⟨reg w r, 0, .LSL⟩`), retyped here as literals, so that a
-wrong width index or operand wrapper fails to build. -/
+`⟨.low (.reg a) .W64⟩`, `sh r` is `⟨reg w r, 0, .LSL⟩`), retyped here as literals, and gives the
+successor states the blocks' proofs use, stated here in full: both outcomes of a
+compare-and-swap, both successors of a reserved store-exclusive. A wrong width index or operand
+wrapper, or a lemma that loses a successor, fails to build. -/
 
 section Shapes
 
@@ -198,130 +202,283 @@ variable {L : Kraken.Labels} {R : SymbolResolver} {s : MachineData} {q : Std.Rco
   {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects}
   {P : MachineState → Prop} {A : BitVec 64} {bs : List UInt8} {Rest : DataMem → Prop}
 
-/-- The directive's `Effects.All` has an equation. -/
-abbrev HasEq (L : Kraken.Labels) (R : SymbolResolver) (d : Directive) (s : MachineData)
-    (q : Std.Rco Int64) (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects)
-    (P : MachineState → Prop) : Prop :=
-  ∃ E : Prop, (@Directive.interp L R d s q next jmp).All P = E
-
 /-- `ldxW .b1 false`: `ldxrb w1, [x0]`. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    HasEq L R (.instr ⟨.W32, .LDXRB (r .W32 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.ldxrb _ hA nofun htag hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .LDXRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+      (next { s with
+        excl := .exclusiveAccess ⟨A, 1, false, true⟩
+        regs := s.regs.setRegOrZr (r .W32 .X1)
+          ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32) }).All P :=
+  Interp.ldxrb _ hA nofun htag hal hm hl
 
 /-- `ldxW .b2 true`: `ldaxrh w1, [x0]`. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    HasEq L R (.instr ⟨.W32, .LDAXRH (r .W32 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.ldaxrh _ hA nofun htag hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .LDAXRH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+      (next { s with
+        excl := .exclusiveAccess ⟨A, 2, false, true⟩
+        regs := s.regs.setRegOrZr (r .W32 .X1)
+          ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32) }).All P :=
+  Interp.ldaxrh _ hA nofun htag hal hm hl
 
 /-- `ldxW .b8 false`: `ldxr x1, [x0]`. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) :
-    HasEq L R (.instr ⟨.W64, .LDXR (r .W64 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.ldxr _ hA nofun htag hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .LDXR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
+      (next { s with
+        excl := .exclusiveAccess ⟨A, 8, false, true⟩
+        regs := s.regs.setRegOrZr (r .W64 .X1) (BitVec.ofInt 64 (Int.ofBytes bs)) }).All P :=
+  Interp.ldxr _ hA nofun htag hal hm hl
 
-/-- `stxW .b1 true`: `stlxrb w3, w1, [x0]`, reserved. -/
+/-- `stxW .b1 true`: `stlxrb w3, w1, [x0]`, reserved: the pass and the failure. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) (hkn : Known s A 1)
     (hres : Reserved (b .X0) 1 false s) :
-    HasEq L R (.instr ⟨.W32, .STLXRB (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.stlxrb _ _ hA nofun htag hal hm hl hkn hres rfl rfl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .STLXRB (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
+        jmp).All P =
+      ((next { s with
+          excl := .openAccess
+          dmem := Mem.storeInt s.dmem A 1 ((s.regs.getRegOrZr (r .W32 .X1)).take 8).toInt
+          regs := s.regs.setRegOrZr (r .W32 .X3) 0#32 }).All P ∧
+        (next { s with
+          excl := .openAccess
+          regs := s.regs.setRegOrZr (r .W32 .X3) 1#32 }).All P) :=
+  Interp.stlxrb _ _ hA nofun htag hal hm hl hkn hres rfl rfl
 
 /-- `stxW .b8 false`: `stxr w3, x1, [x0]`, reserved: a W status with an X source. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) (hkn : Known s A 8)
     (hres : Reserved (b .X0) 8 false s) :
-    HasEq L R (.instr ⟨.W64, .STXR (r .W32 .X3) (r .W64 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.stxr _ _ hA nofun htag hal hm hl hkn hres rfl rfl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .STXR (r .W32 .X3) (r .W64 .X1) (b .X0)⟩) s q next
+        jmp).All P =
+      ((next { s with
+          excl := .openAccess
+          dmem := Mem.storeInt s.dmem A 8 (s.regs.getRegOrZr (r .W64 .X1)).toInt
+          regs := s.regs.setRegOrZr (r .W32 .X3) 0#32 }).All P ∧
+        (next { s with
+          excl := .openAccess
+          regs := s.regs.setRegOrZr (r .W32 .X3) 1#32 }).All P) :=
+  Interp.stxr _ _ hA nofun htag hal hm hl hkn hres rfl rfl
 
-/-- `stxW .b4 true`: `stlxr w3, w1, [x0]`, with the monitor open. -/
+/-- `stxW .b4 true`: `stlxr w3, w1, [x0]`, with the monitor open: the failure alone. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 4)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 4) (hexcl : s.excl = .openAccess) :
-    HasEq L R (.instr ⟨.W32, .STLXR (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.stlxr_open _ _ hA nofun htag hal hm hl hexcl rfl rfl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .STLXR (r .W32 .X3) (r .W32 .X1) (b .X0)⟩) s q next
+        jmp).All P =
+      (next { s with
+        excl := .openAccess
+        regs := s.regs.setRegOrZr (r .W32 .X3) 1#32 }).All P :=
+  Interp.stlxr_open _ _ hA nofun htag hal hm hl hexcl rfl rfl
 
-/-- `casW .b2`: `cash w1, w2, [x0]`. -/
+/-- `casW .b2`: `cash w1, w2, [x0]`: the match stores, the mismatch does not. -/
 example (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 2)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 2) :
-    HasEq L R (.instr ⟨.W32, .CASH o (r .W32 .X1) (r .W32 .X2) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.cash _ _ _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .CASH o (r .W32 .X1) (r .W32 .X2) (b .X0)⟩) s q next
+        jmp).All P =
+      if BitVec.ofInt 16 (Int.ofBytes bs) = (s.regs.getRegOrZr (r .W32 .X1)).take 16 then
+        (next { s with
+          dmem := Mem.storeInt s.dmem A 2 ((s.regs.getRegOrZr (r .W32 .X2)).take 16).toInt
+          regs := s.regs.setRegOrZr (r .W32 .X1)
+            ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32) }).All P
+      else (next { s with
+          regs := s.regs.setRegOrZr (r .W32 .X1)
+            ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32) }).All P :=
+  Interp.cash _ _ _ hA nofun hal hm hl
 
 /-- `casW .b8`: `cas x1, x2, [x0]`. -/
 example (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) :
-    HasEq L R (.instr ⟨.W64, .CAS o (r .W64 .X1) (r .W64 .X2) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.cas _ _ _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .CAS o (r .W64 .X1) (r .W64 .X2) (b .X0)⟩) s q next
+        jmp).All P =
+      if BitVec.ofInt 64 (Int.ofBytes bs) = s.regs.getRegOrZr (r .W64 .X1) then
+        (next { s with
+          dmem := Mem.storeInt s.dmem A 8 (s.regs.getRegOrZr (r .W64 .X2)).toInt
+          regs := s.regs.setRegOrZr (r .W64 .X1) (BitVec.ofInt 64 (Int.ofBytes bs)) }).All P
+      else (next { s with
+          regs := s.regs.setRegOrZr (r .W64 .X1) (BitVec.ofInt 64 (Int.ofBytes bs)) }).All P :=
+  Interp.cas _ _ _ hA nofun hal hm hl
 
-/-- `lseW .b1`: `ldaddb w2, w1, [x0]`. -/
+/-- `lseW .b1`: `ldaddb w2, w1, [x0]` (any operation). -/
 example (op : AtomicOp) (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 1)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 1) :
-    HasEq L R (.instr ⟨.W32, .ATOMICB op o (r .W32 .X2) (r .W32 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.atomicb _ _ _ _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .ATOMICB op o (r .W32 .X2) (r .W32 .X1) (b .X0)⟩) s q
+        next jmp).All P =
+      (next { s with
+        dmem := Mem.storeInt s.dmem A 1 (op.apply (BitVec.ofInt 8 (Int.ofBytes bs))
+          ((s.regs.getRegOrZr (r .W32 .X2)).take 8)).toInt
+        regs := s.regs.setRegOrZr (r .W32 .X1)
+          ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32) }).All P :=
+  Interp.atomicb _ _ _ _ hA nofun hal hm hl
 
 /-- `lseW .b8`: `ldadd x2, x1, [x0]`. -/
 example (op : AtomicOp) (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 8)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 8) :
-    HasEq L R (.instr ⟨.W64, .ATOMIC op o (r .W64 .X2) (r .W64 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.atomic _ _ _ _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .ATOMIC op o (r .W64 .X2) (r .W64 .X1) (b .X0)⟩) s q
+        next jmp).All P =
+      (next { s with
+        dmem := Mem.storeInt s.dmem A 8 (op.apply (BitVec.ofInt 64 (Int.ofBytes bs))
+          (s.regs.getRegOrZr (r .W64 .X2))).toInt
+        regs := s.regs.setRegOrZr (r .W64 .X1) (BitVec.ofInt 64 (Int.ofBytes bs)) }).All P :=
+  Interp.atomic _ _ _ _ hA nofun hal hm hl
 
-/-- `ldarW .b2`, `ldaprW .b1`, `stlrW .b8`. -/
+/-- `ldarW .b2`: `ldarh w1, [x0]`. -/
 example (hA : (b .X0).eval s = A) (hal : Aligned A 2) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = 2) :
-    HasEq L R (.instr ⟨.W32, .LDARH (r .W32 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.ldarh _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .LDARH (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+      (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
+        ((BitVec.ofInt 16 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
+  Interp.ldarh _ hA nofun hal hm hl
+
+/-- `ldaprW .b1`: `ldaprb w1, [x0]`. -/
 example (hA : (b .X0).eval s = A) (hal : Aligned A 1) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = 1) :
-    HasEq L R (.instr ⟨.W32, .LDAPRB (r .W32 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.ldaprb _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W32, .LDAPRB (r .W32 .X1) (b .X0)⟩) s q next jmp).All P =
+      (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
+        ((BitVec.ofInt 8 (Int.ofBytes bs)).zeroExtend 32)) }).All P :=
+  Interp.ldaprb _ hA nofun hal hm hl
+
+/-- `stlrW .b8`: `stlr x1, [x0]`. -/
 example (hA : (b .X0).eval s = A) (hal : Aligned A 8) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = 8) :
-    HasEq L R (.instr ⟨.W64, .STLR (r .W64 .X1) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.stlr _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .STLR (r .W64 .X1) (b .X0)⟩) s q next jmp).All P =
+      (next { s with
+        dmem := Mem.storeInt s.dmem A 8 (s.regs.getRegOrZr (r .W64 .X1)).toInt }).All P :=
+  Interp.stlr _ hA nofun hal hm hl
 
-/-- The pair forms: `ldaxp xzr, x2, [x0]` (`store16Loop`'s), `stxp w3, x4, x5, [x0]` and
-`casp x2, x3, x4, x5, [x0]`. -/
+/-- `store16Loop`'s `ldaxp xzr, x2, [x0]`: the halves, the low one discarded. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) :
-    HasEq L R (.instr ⟨.W64, .LDAXP (zr .W64) (r .W64 .X2) (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.ldaxp _ _ hA nofun htag rfl hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .LDAXP (zr .W64) (r .W64 .X2) (b .X0)⟩) s q next
+        jmp).All P =
+      (next { s with
+        excl := .exclusiveAccess ⟨A, 16, true, true⟩
+        regs := (s.regs.setRegOrZr (zr .W64)
+            ((BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 0 64)).setRegOrZr (r .W64 .X2)
+          ((BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 64 64) }).All P :=
+  Interp.ldaxp _ _ hA nofun htag rfl hal hm hl
+
+/-- `stxp w3, x4, x5, [x0]`, reserved: the pass stores `x5 ++ x4` (`x4` at the lower
+address), and the failure. -/
 example (hA : (b .X0).eval s = A) (htag : tagged A = false) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) (hkn : Known s A 16)
     (hres : Reserved (b .X0) 16 true s) :
-    HasEq L R (.instr ⟨.W64, .STXP (r .W32 .X3) (r .W64 .X4) (r .W64 .X5) (b .X0)⟩) s q next
-      jmp P :=
-  ⟨_, Interp.stxp _ _ _ hA nofun htag hal hm hl hkn hres rfl rfl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .STXP (r .W32 .X3) (r .W64 .X4) (r .W64 .X5) (b .X0)⟩)
+        s q next jmp).All P =
+      ((next { s with
+          excl := .openAccess
+          dmem := Mem.storeInt s.dmem A 16
+            (s.regs.getRegOrZr (r .W64 .X5) ++ s.regs.getRegOrZr (r .W64 .X4)).toInt
+          regs := s.regs.setRegOrZr (r .W32 .X3) 0#32 }).All P ∧
+        (next { s with
+          excl := .openAccess
+          regs := s.regs.setRegOrZr (r .W32 .X3) 1#32 }).All P) :=
+  Interp.stxp _ _ _ hA nofun htag hal hm hl hkn hres rfl rfl
+
+/-- `casp x2, x3, x4, x5, [x0]`: the match stores `x5 ++ x4`, the mismatch does not; both
+load the halves into `x2`, `x3`. -/
 example (o : AtomicOrder) (hA : (b .X0).eval s = A) (hal : Aligned A 16)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = 16) :
-    HasEq L R (.instr ⟨.W64, .CASP o (r .W64 .X2) (r .W64 .X3) (r .W64 .X4) (r .W64 .X5)
-      (b .X0)⟩) s q next jmp P :=
-  ⟨_, Interp.casp _ _ _ _ _ hA nofun hal hm hl⟩
+    (@Directive.interp L R (.instr ⟨.W64, .CASP o (r .W64 .X2) (r .W64 .X3) (r .W64 .X4)
+        (r .W64 .X5) (b .X0)⟩) s q next jmp).All P =
+      if (BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 0 64 = s.regs.getRegOrZr (r .W64 .X2) ∧
+          (BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 64 64 =
+            s.regs.getRegOrZr (r .W64 .X3) then
+        (next { s with
+          dmem := Mem.storeInt s.dmem A 16 ((s.regs.getRegOrZr (r .W64 .X5) ++
+            s.regs.getRegOrZr (r .W64 .X4)).setWidth 128).toInt
+          regs := (s.regs.setRegOrZr (r .W64 .X2)
+              ((BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 0 64)).setRegOrZr (r .W64 .X3)
+            ((BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 64 64) }).All P
+      else (next { s with
+          regs := (s.regs.setRegOrZr (r .W64 .X2)
+              ((BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 0 64)).setRegOrZr (r .W64 .X3)
+            ((BitVec.ofInt 128 (Int.ofBytes bs)).extractLsb' 64 64) }).All P :=
+  Interp.casp _ _ _ _ _ hA nofun hal hm hl
 
-/-- `cmpW .b1` (`cmp w1, w2, uxtb`), `cmpW .b8` (`cmp x1, x2`), `cmpP`'s `ccmp`, `op16`'s
-`adds`/`adc`/`sbc`, `mvnR` (`orn`), `.xor` (`eor`), `csetEq` (`csinc`), and the fences. -/
-example : HasEq L R (.instr ⟨.W32, .SUBS_e (zr .W32) (.low (.reg .X1) .W32)
+/-! The data processing and the fences. These lemmas hold by `rfl`, so the stated right-hand
+side is itself the equation the blocks' proofs use. -/
+
+/-- `cmpW .b1`: `cmp w1, w2, uxtb`. -/
+example : (@Directive.interp L R (.instr ⟨.W32, .SUBS_e (zr .W32) (.low (.reg .X1) .W32)
     (.ext { reg := ⟨.W32, r .W32 .X2⟩, ext := { type := .UXTB, amount := .E0 } })⟩) s q next
-      jmp P :=
-  ⟨_, Interp.cmp_ext _ _⟩
-example : HasEq L R (.instr ⟨.W64, .SUBS_s (zr .W64) (r .W64 .X1) (sh .X2)⟩) s q next jmp P :=
-  ⟨_, Interp.cmp_reg _ _⟩
-example : HasEq L R (.instr ⟨.W64, .CCMP_reg (r .W64 .X1) (r .W64 .X2) 0 .EQ⟩) s q next jmp P :=
-  ⟨_, Interp.ccmp_reg _ _ _ _⟩
-example : HasEq L R (.instr ⟨.W64, .ADDS_s (r .W64 .X1) (r .W64 .X2) (sh .X3)⟩) s q next jmp P :=
-  ⟨_, Interp.adds_reg _ _ _⟩
-example : HasEq L R (.instr ⟨.W64, .ADC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q next jmp P :=
-  ⟨_, Interp.adc _ _ _⟩
-example : HasEq L R (.instr ⟨.W64, .SBC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q next jmp P :=
-  ⟨_, Interp.sbc _ _ _⟩
-example : HasEq L R (.instr ⟨.W32, .ORN_s (r .W32 .X1) (zr .W32) (sh .X2)⟩) s q next jmp P :=
-  ⟨_, Interp.orn_reg _ _ _⟩
-example : HasEq L R (.instr ⟨.W32, .EOR_s (r .W32 .X1) (r .W32 .X2) (sh .X3)⟩) s q next jmp P :=
-  ⟨_, Interp.eor_reg _ _ _⟩
-example : HasEq L R (.instr ⟨.W32, .CSINC (r .W32 .X1) (zr .W32) (zr .W32) .NE⟩) s q next jmp P :=
-  ⟨_, Interp.csinc _ _ _ _⟩
-example : HasEq L R (.instr ⟨.W64, .DMB .ISHLD⟩) s q next jmp P := ⟨_, Interp.dmb _⟩
-example : HasEq L R (.instr ⟨.W64, .CLREX⟩) s q next jmp P := ⟨_, Interp.clrex⟩
+      jmp).All P =
+    (next { s with
+      status := StatusFlags.subs (s.regs.getRegOrSp (.low (.reg .X1) .W32) -
+          BitVec.ofInt 32 ((s.regs.getRegOrZr64 (r .W32 .X2).base).apply_extend
+            { type := .UXTB, amount := .E0 }))
+        (s.regs.getRegOrSp (.low (.reg .X1) .W32))
+        (BitVec.ofInt 32 ((s.regs.getRegOrZr64 (r .W32 .X2).base).apply_extend
+          { type := .UXTB, amount := .E0 })) }).All P :=
+  Interp.cmp_ext _ _
+
+/-- `cmpW .b8`: `cmp x1, x2`. -/
+example : (@Directive.interp L R (.instr ⟨.W64, .SUBS_s (zr .W64) (r .W64 .X1) (sh .X2)⟩) s q
+    next jmp).All P =
+    (next { s with
+      status := StatusFlags.subs (s.regs.getRegOrZr (r .W64 .X1) - (sh .X2).interp s.regs q)
+        (s.regs.getRegOrZr (r .W64 .X1)) ((sh .X2).interp s.regs q) }).All P :=
+  Interp.cmp_reg _ _
+
+/-- `cmpP`'s `ccmp x1, x2, #0, eq`. -/
+example : (@Directive.interp L R (.instr ⟨.W64, .CCMP_reg (r .W64 .X1) (r .W64 .X2) 0 .EQ⟩) s q
+    next jmp).All P =
+    (next { s with status := (if CondCode.EQ.interp s.status then
+      StatusFlags.subs (s.regs.getRegOrZr (r .W64 .X1) - s.regs.getRegOrZr (r .W64 .X2))
+        (s.regs.getRegOrZr (r .W64 .X1)) (s.regs.getRegOrZr (r .W64 .X2))
+      else StatusFlags.ofNat 0) }).All P :=
+  Interp.ccmp_reg _ _ _ _
+
+/-- `op16 .add`: `adds x1, x2, x3; adc x1, x2, x3`. -/
+example : (@Directive.interp L R (.instr ⟨.W64, .ADDS_s (r .W64 .X1) (r .W64 .X2) (sh .X3)⟩) s q
+    next jmp).All P =
+    (next { s with
+      regs := s.regs.setRegOrZr (r .W64 .X1)
+        (s.regs.getRegOrZr (r .W64 .X2) + (sh .X3).interp s.regs q)
+      status := StatusFlags.adds (s.regs.getRegOrZr (r .W64 .X2) + (sh .X3).interp s.regs q)
+        (s.regs.getRegOrZr (r .W64 .X2)) ((sh .X3).interp s.regs q) }).All P :=
+  Interp.adds_reg _ _ _
+example : (@Directive.interp L R (.instr ⟨.W64, .ADC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q
+    next jmp).All P =
+    (next { s with regs := s.regs.setRegOrZr (r .W64 .X1) (s.regs.getRegOrZr (r .W64 .X2) +
+      s.regs.getRegOrZr (r .W64 .X3) + BitVec.ofNat 64 s.status.c.toNat) }).All P :=
+  Interp.adc _ _ _
+
+/-- `op16 .sub`'s `sbc x1, x2, x3`. -/
+example : (@Directive.interp L R (.instr ⟨.W64, .SBC (r .W64 .X1) (r .W64 .X2) (r .W64 .X3)⟩) s q
+    next jmp).All P =
+    (next { s with regs := s.regs.setRegOrZr (r .W64 .X1) (s.regs.getRegOrZr (r .W64 .X2) -
+      s.regs.getRegOrZr (r .W64 .X3) - BitVec.ofNat 64 (!s.status.c).toNat) }).All P :=
+  Interp.sbc _ _ _
+
+/-- `mvnR .W32`: `orn w1, wzr, w2`. -/
+example : (@Directive.interp L R (.instr ⟨.W32, .ORN_s (r .W32 .X1) (zr .W32) (sh .X2)⟩) s q
+    next jmp).All P =
+    (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
+      (s.regs.getRegOrZr (zr .W32) ||| ~~~((sh .X2).interp s.regs q))) }).All P :=
+  Interp.orn_reg _ _ _
+
+/-- `.xor`: `eor w1, w2, w3`. -/
+example : (@Directive.interp L R (.instr ⟨.W32, .EOR_s (r .W32 .X1) (r .W32 .X2) (sh .X3)⟩) s q
+    next jmp).All P =
+    (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1)
+      (s.regs.getRegOrZr (r .W32 .X2) ^^^ (sh .X3).interp s.regs q)) }).All P :=
+  Interp.eor_reg _ _ _
+
+/-- `csetEq`: `csinc w1, wzr, wzr, ne`. -/
+example : (@Directive.interp L R (.instr ⟨.W32, .CSINC (r .W32 .X1) (zr .W32) (zr .W32) .NE⟩) s
+    q next jmp).All P =
+    (next { s with regs := (s.regs.setRegOrZr (r .W32 .X1) (if CondCode.NE.interp s.status then
+      s.regs.getRegOrZr (zr .W32) else s.regs.getRegOrZr (zr .W32) + 1#32)) }).All P :=
+  Interp.csinc _ _ _ _
+
+/-- The fences: `dmb ishld`, `clrex`. -/
+example : (@Directive.interp L R (.instr ⟨.W64, .DMB .ISHLD⟩) s q next jmp).All P =
+    (next s).All P :=
+  Interp.dmb _
+example : (@Directive.interp L R (.instr ⟨.W64, .CLREX⟩) s q next jmp).All P =
+    (next { s with excl := .openAccess }).All P :=
+  Interp.clrex
 
 end Shapes
 
