@@ -16,7 +16,8 @@ statement of SRC, a label, directive or instruction, in order and with its body'
 same; the pair's two the three of the initial-exec sequence, read as `as` reads them; nothing
 else. Otherwise prints the first difference to stderr and exits 1.
 
-SRC is read as statements: each line, after a `//` comment is cut, split at `;`, and each
+SRC is read as statements: each line, after a `//` comment is cut, split at `;` (both only
+outside a string literal, `"..."` with backslash escapes), and each
 segment's `label:` prefixes split off as statements of their own (so an edit never moves,
 drops or duplicates a label). A statement's body is read as a mnemonic (or directive) and
 comma-separated operands, each without its blanks or optional `#` (`#:tprel_hi12:S` and
@@ -67,9 +68,24 @@ def noemit(p):
     return p is not None and (p[0] in NOEMIT or p[0].startswith(".cfi_"))
 
 
+STRING = re.compile(r'"(?:[^"\\]|\\.)*"?')
+
+
 def unquoted(text):
     """TEXT with each string literal's contents (`"..."`, backslash escapes included) blanked."""
-    return re.sub(r'"(?:[^"\\]|\\.)*"?', '""', text)
+    return STRING.sub('""', text)
+
+
+def split_line(line):
+    """LINE's code, cut at its `//` comment and split at `;`, each only outside a string literal
+    (STRING, as unquoted reads them), and its comment (from `//`, or "")."""
+    flat = STRING.sub(lambda m: "_" * len(m.group(0)), line)
+    c = flat.find("//")
+    code, cmt = (line, "") if c < 0 else (line[:c], line[c:])
+    cuts = [k for k, ch in enumerate(flat[:len(code)]) if ch == ";"]
+    return [code[a + 1:b] for a, b in zip([-1] + cuts, cuts + [len(code)])], cmt
+
+
 LAB = re.compile(r"\s*([A-Za-z_.$][\w.$]*|\d+):")
 
 
@@ -93,8 +109,7 @@ class Src:
         # its body]. A label-only segment is its labels' statements and an empty body.
         self.st = []
         for i, ln in enumerate(self.lines):
-            code = ln.split("//", 1)[0]
-            for j, seg in enumerate(code.split(";")):
+            for j, seg in enumerate(split_line(ln)[0]):
                 labs, rest = [], seg
                 while (m := LAB.match(rest)) and not rest[m.end():].startswith(":"):
                     labs.append(m.group(1)); rest = rest[m.end():]
@@ -131,8 +146,7 @@ class Src:
         for (i, j), ns in segs.items():
             if not any(n in self.new or n in self.before or n in self.after for n in ns):
                 continue
-            code, sep, cmt = lines[i].partition("//")
-            parts = code.split(";")
+            parts, cmt = split_line(lines[i])
             seg = parts[j]
             lead = re.match(r"\s*", seg).group(0)
             pre = "".join(self.before.get(n, "") for n in ns)
@@ -144,7 +158,7 @@ class Src:
                     lead = lead or "\t"
                 seg = lead + " ".join(labs + bodies) if labs or bodies else ""
             parts[j] = pre + seg + post
-            lines[i] = ";".join(parts) + (" " + sep + cmt if sep else "")
+            lines[i] = ";".join(parts) + (" " + cmt if cmt else "")
         if self.tail:  # before the final newline, which stays the file's last byte
             end = [] if lines[-1] else [""]
             lines = (lines[:-1] if not lines[-1] else lines) + self.tail + end

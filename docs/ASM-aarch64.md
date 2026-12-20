@@ -2996,7 +2996,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   `tests/aarch64/asm_edit.py`, and it makes every control's copy of a fixture that changes a
   statement (the access, an initialiser, a label, an instruction found by its operands), in
   both harnesses; a respelling control picks a spelling that is not the source's. Its
-  `--twin-of` check holds each twin to its source statement for statement: every other
+  `--twin-of` check holds each twin to its source statement for statement (a `//` comment and
+  a `;` between statements are recognised only outside string literals, as `as` reads them): every other
   statement (label, directive or instruction) in order and with the same text, and the pair's
   two replaced by the initial-exec three, nothing else. Both objects' TLS
   records, as assembled, must be exactly the case's expectation: with the local-exec pair in the
@@ -3015,8 +3016,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   both operands and the shift, respelled (a tab, blanks around a comma or none, `lsl 12`, the
   mnemonic and operator in capitals), with the high add's shift left to `as`, with `lx_d`'s
   declarations between the adds, and with `.loc` and `.cfi_startproc` between them and a
-  `.rodata` string spelling `:tprel_hi12:lx_d`, must each pass; that last pair, its twin with
-  the `.loc` or the string dropped, must fail at the twin's statements alone; the pair without its `.note.GNU-stack` must fail at both objects'
+  `.rodata` string spelling `:tprel_hi12:lx_d`, a `;` and a `//`, must each pass; that last
+  pair, its twin with the `.loc` or the string dropped, or the string's text after its `//`
+  changed, must fail at the twin's statements alone; the pair without its `.note.GNU-stack` must fail at both objects'
   stack notes; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
   diagnostic unchanged) must fail at the refused object's relocations; and a word naming libc's
   `stderr` in the `-pie` negative's `.text`, after its function, must fail at the twin's hygiene
