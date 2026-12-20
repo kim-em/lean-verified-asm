@@ -10,10 +10,10 @@ TPREL `align_up(16, p_align)`, SYSVABI64 "Thread Local Storage"; a TLS symbol's 
 its offset in the segment).
 
     check_tls.py obj PROG OBJ ACC
-        OBJ (gen_PROG.o) holds, for each accessor of PROG in ACC (acc.txt), exactly the words of
-        its model's sequence with its registers, in its function (immediates zero); and its TLS
-        records (elf_view.py tls: every TLS section, every TLS symbol and every TLS relocation,
-        each with every field) are exactly OBJ_TLS below and, for each accessor, its model's
+        OBJ's (gen_PROG.o's) TLS records (elf_view.py tls: every TLS section, every TLS symbol,
+        every TLS relocation and the words of each function one lies in, each with every field)
+        are exactly OBJ_TLS below and, for each accessor of PROG in ACC (acc.txt), its function's
+        words, exactly its model's sequence with its registers (immediates zero), and its model's
         relocations at the sequence's words, against the accessor's own symbol and addend.
     check_tls.py link KIND IMAGE OBJ ACC PROG [TPSHIFT]
         Each accessor of PROG in the linked IMAGE (KIND `exe`: OBJ linked into an executable, with
@@ -157,15 +157,16 @@ class Elf:
         return (16 + align - 1) // align * align + self.tls[name] + int(k or 0) + shift
 
 
-# The TLS records every generated object must have besides its accessors' relocations: the
+# The TLS records every generated object must have besides its accessors' words and relocations: the
 # names it defines, each with its binding and visibility (the local and hidden cases are the
 # point of lx_own_loc and lx_own_hid), its section, its offset there and its size (lx_big's
 # 1 MiB is what its addend accesses, up to lx_big+0xffff8, stay inside), in a TLS PROGBITS
 # section for the initialised names and a TLS NOBITS one for lx_big's zeros, which must take no
-# file space; and its imports, undefined global TLS names.
+# file space (each with flags 0x403: SHF_WRITE, SHF_ALLOC and SHF_TLS, and no other bit); and
+# its imports, undefined global TLS names.
 OBJ_TLS = """
-sec .tbss NOBITS WAT 1048576 16
-sec .tdata PROGBITS WAT 24 8
+sec .tbss NOBITS 0x403 1048576 16
+sec .tdata PROGBITS 0x403 24 8
 sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 1048576
 sym lx_counter GLOBAL DEFAULT TLS UND 0x0 0
 sym lx_libtls GLOBAL DEFAULT TLS UND 0x0 0
@@ -176,23 +177,14 @@ sym lx_own_loc LOCAL DEFAULT TLS .tdata 0x8 8
 
 
 def check_obj(prog, objp, accp):
-    o = Elf(objp)
     rows = read_acc(accp, prog)
     want = collections.Counter(ln for ln in OBJ_TLS if ln)
     for r in rows:
         seq, wrel = sequence(r)
         name, _, k = r["sym"].partition("+")
+        want[f"text .text {r['fn']} {' '.join(f'{w:08x}' for w in seq)}"] += 1
         for i, t in wrel.items():
             want[f"rel .text {r['fn']}+{4 * i:#x} {t} {name}+{int(k or 0):#x}"] += 1
-        if r["fn"] not in o.funcs:
-            fail("obj", f"{objp}: no function {r['fn']}"); continue
-        addr, size = o.funcs[r["fn"]]
-        if size != 4 * len(seq):
-            fail("obj", f"{objp}: {r['fn']} is {size} bytes, its {r['model']} sequence {4 * len(seq)}"); continue
-        got = o.words(addr, len(seq))
-        if got != seq:
-            fail("obj", f"{objp}: {r['fn']} ({r['model']}, x{r['dst']}, x{r['tmp']}): words "
-                 f"{' '.join(f'{w:08x}' for w in got)}, expected {' '.join(f'{w:08x}' for w in seq)}")
     got = collections.Counter(elf_view.tls_records(objp))
     for m in sorted((want - got).elements()):
         fail("obj", f"{objp}: missing {m}")

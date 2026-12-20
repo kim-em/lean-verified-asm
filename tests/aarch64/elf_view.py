@@ -73,18 +73,23 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
     elf_view.py tls OBJ
         Prints the TLS records of the relocatable object OBJ (ET_REL), the assembler's output
         rather than the loader's view, read through its section headers, sorted, one per line:
-          sec NAME TYPE FLAGS SIZE ALIGN        each SHF_TLS section;
+          sec NAME TYPE FLAGS SIZE ALIGN        each SHF_TLS section (FLAGS the whole sh_flags
+                                                mask, in hex);
           sym NAME BIND VIS TYPE WHERE VALUE SIZE
                                                 each STT_TLS symbol (but the `$x`/`$d` mapping
                                                 symbols) and each symbol a `rel` record names
                                                 (WHERE its section, UND, ABS or COM; a section
                                                 symbol's NAME `[SECTION]`);
-          rel SECTION AT TYPE TARGET            each relocation of a TLS type, or against an
-                                                STT_TLS symbol (AT `FUNC+0xOFF` inside the FUNC
-                                                symbol that covers it, else `+0xOFF`; TARGET the
-                                                symbol and its signed addend, `lx_v+0x1`);
+          rel SECTION AT TYPE TARGET            each relocation of a TLS type, against an
+                                                STT_TLS symbol, or into an SHF_TLS section (AT
+                                                `FUNC+0xOFF` inside the FUNC symbol that covers
+                                                it, else `+0xOFF`; TARGET the symbol and its
+                                                signed addend, `lx_v+0x1`);
+          text SECTION FUNC WORDS               each FUNC symbol a `rel` record lies in: its
+                                                bytes before relocation, as 32-bit words in hex;
         and then `err WHY` for what no expectation may hold: an SHT_REL section, a TLS symbol
-        outside a TLS section, or outside its section's bytes.
+        outside a TLS section, or outside its section's bytes, or a function outside its
+        section's file bytes.
     elf_view.py tlscheck OBJ EXPECTED
         OBJ's `tls` records are exactly EXPECTED's lines (but blank and `#` lines), as a
         multiset, with no field unchecked: prints `FAIL: OBJ: missing R` and `FAIL: OBJ: extra R`
@@ -456,26 +461,34 @@ TLSDESC_ADR_PREL21 TLSDESC_ADR_PAGE21 TLSDESC_LD64_LO12 TLSDESC_ADD_LO12 TLSDESC
 TLSDESC_OFF_G0_NC TLSDESC_LDR TLSDESC_ADD TLSDESC_CALL TLSLE_LDST128_TPREL_LO12
 TLSLE_LDST128_TPREL_LO12_NC TLSLD_LDST128_DTPREL_LO12 TLSLD_LDST128_DTPREL_LO12_NC""".split(), 512))
 TLS_RELOCS.update({1028: "TLS_DTPMOD64", 1029: "TLS_DTPREL64", 1030: "TLS_TPREL64", 1031: "TLSDESC"})
+# The data relocations a TLS section's initialiser may carry, by name; any other type prints as
+# its number (R_AARCH64_#N).
+DATA_RELOCS = {257: "ABS64", 258: "ABS32", 259: "ABS16", 260: "PREL64", 261: "PREL32", 262: "PREL16"}
 SHF_TLS, STT_FUNC, STT_SECTION, STT_TLS = 0x400, 2, 3, 6
 SHN_UNDEF, SHN_ABS, SHN_COMMON = 0, 0xFFF1, 0xFFF2
 BINDS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK"}
 VISES = {0: "DEFAULT", 1: "INTERNAL", 2: "HIDDEN", 3: "PROTECTED"}
 STTS = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON", 6: "TLS"}
 SHTS = {1: "PROGBITS", 8: "NOBITS"}
-SHFS = [(0x1, "W"), (0x2, "A"), (0x4, "X"), (0x10, "M"), (0x20, "S"), (0x200, "G"), (0x400, "T")]
 
 
 def tls_records(path):
     """The object's TLS records, sorted, one line each:
-    - `sec NAME TYPE FLAGS SIZE ALIGN`, for each SHF_TLS section;
+    - `sec NAME TYPE FLAGS SIZE ALIGN`, for each SHF_TLS section (FLAGS the whole sh_flags
+      mask, in hex, so that no bit goes unread);
     - `sym NAME BIND VIS TYPE WHERE VALUE SIZE`, for each STT_TLS symbol but the mapping
       symbols, and each symbol a TLS record below refers to (WHERE: its section's name, UND,
       ABS or COM; a section symbol's NAME is `[SECTION]`);
-    - `rel SECTION AT TYPE TARGET`, for each relocation of a TLS type or against an STT_TLS
-      symbol (AT: `FUNC+0xOFF` inside the FUNC symbol of SECTION that covers it, otherwise
-      `+0xOFF`; TARGET the symbol and the signed addend, `lx_v+0x1` or `lx_v-0x1`);
+    - `rel SECTION AT TYPE TARGET`, for each relocation of a TLS type, against an STT_TLS
+      symbol, or applying to an SHF_TLS section (AT: `FUNC+0xOFF` inside the FUNC symbol of
+      SECTION that covers it, otherwise `+0xOFF`; TARGET the symbol and the signed addend,
+      `lx_v+0x1` or `lx_v-0x1`);
+    - `text SECTION FUNC WORDS`, for each FUNC symbol a `rel` record lies inside: its bytes as
+      assembled, before relocation, as little-endian 32-bit words in hex (`bytes HEX` if its
+      size is not a whole number of words);
     - `err WHY`, for what no expectation may hold: an SHT_REL section (no addends), a TLS
-      symbol outside a TLS section, or outside its section's bytes."""
+      symbol outside a TLS section, or outside its section's bytes, or a function outside its
+      section's file bytes."""
     d = open(path, "rb").read()
     if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 1 or struct.unpack_from("<H", d, 18)[0] != 183:
         print(f"elf_view: {path} is not an ELF64 little-endian AArch64 file")
@@ -491,14 +504,11 @@ def tls_records(path):
         return d[off:d.index(b"\0", off)].decode("latin-1")
 
     names = [cstr(sh[shstrndx][4] + h[0]) for h in sh]
-    out, err = [], []
-
-    def flags(f):
-        return "".join(c for b, c in SHFS if f & b) or "-"
+    out, err, texts = [], [], {}
 
     for i, h in enumerate(sh):
         if h[2] & SHF_TLS:
-            out.append(f"sec {names[i]} {SHTS.get(h[1], h[1])} {flags(h[2])} {h[5]} {h[8]}")
+            out.append(f"sec {names[i]} {SHTS.get(h[1], h[1])} {h[2]:#x} {h[5]} {h[8]}")
     syms, symtab = [], next((i for i, h in enumerate(sh) if h[1] == 2), None)
     if symtab is not None:
         h = sh[symtab]
@@ -527,13 +537,25 @@ def tls_records(path):
         for r in range(h[5] // 24):
             off, info, add = struct.unpack_from("<QQq", d, h[4] + 24 * r)
             typ, k = info & 0xFFFFFFFF, info >> 32
-            if typ not in TLS_RELOCS and not (k < len(syms) and syms[k][2] == STT_TLS):
+            if typ not in TLS_RELOCS and not (k < len(syms) and syms[k][2] == STT_TLS) \
+                    and not (tgt < shnum and sh[tgt][2] & SHF_TLS):
                 continue
             wanted.add(k)
-            at = next((f"{n}+{off - v:#x}" for v, z, n in funcs if v <= off < v + z), f"+{off:#x}")
-            tn = f"R_AARCH64_{TLS_RELOCS[typ]}" if typ in TLS_RELOCS else f"R_AARCH64_#{typ}"
+            fn = next(((v, z, n) for v, z, n in funcs if v <= off < v + z), None)
+            at = f"{fn[2]}+{off - fn[0]:#x}" if fn else f"+{off:#x}"
+            if fn and (tgt, fn) not in texts:
+                texts[(tgt, fn)] = None
+            tn = f"R_AARCH64_{TLS_RELOCS.get(typ) or DATA_RELOCS.get(typ) or f'#{typ}'}"
             out.append(f"rel {names[tgt]} {at} {tn} {sname(k) if k < len(syms) else k}"
                        f"{'-' if add < 0 else '+'}{abs(add):#x}")
+    for tgt, (v, z, n) in texts:
+        t = sh[tgt]
+        if t[1] == 8 or v + z > t[5]:
+            err.append(f"err the function {n} (value {v:#x}, size {z}) is outside {names[tgt]}'s file bytes")
+            continue
+        b = d[t[4] + v:t[4] + v + z]
+        ws = " ".join(f"{w:08x}" for w in struct.unpack(f"<{z // 4}I", b)) if z % 4 == 0 else f"bytes {b.hex()}"
+        out.append(f"text {names[tgt]} {n} {ws}")
     for k in sorted(wanted):
         nm, bind, typ, vis, shndx, val, size = syms[k]
         out.append(f"sym {sname(k)} {BINDS.get(bind, bind)} {VISES[vis]} {STTS.get(typ, typ)} "

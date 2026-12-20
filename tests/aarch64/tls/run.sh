@@ -19,10 +19,11 @@
 # `check` (nonPic, pie, pic with iePic, pic), and their inventory (acc.txt), which must be
 # exactly the one written out below: every accessor's symbol, model, destination and scratch
 # registers, and the clobbers derived here from the model (local-exec dst; initial-exec dst and
-# tmp; the descriptor x0, x1, x30, dst and NZCV). The objects (`as --fatal-warnings`) must hold
-# exactly each model's words with those registers, and their TLS records (elf_view.py tls: every
-# TLS section, symbol and relocation, each with every field) must be exactly check_tls.py's
-# OBJ_TLS and each accessor's relocations at its words against its own symbol (check_tls.py obj).
+# tmp; the descriptor x0, x1, x30, dst and NZCV). The objects' (`as --fatal-warnings`) TLS
+# records (elf_view.py tls: every TLS section, symbol and relocation, and the words of each
+# function one lies in, each with every field) must be exactly check_tls.py's OBJ_TLS, each
+# accessor's words (its model's, with those registers) and its relocations at its words against
+# its own symbol (check_tls.py obj).
 # They are linked, with the driver (driver.c, trampoline.S) and
 # libtls.so (which defines lx_libtls; the driver defines lx_counter), into:
 #   nonpic   gen_nonpic.o in a -no-pie executable;        pie     gen_pie.o in a PIE;
@@ -86,7 +87,7 @@
 # accessor must exit 0 and pass the run check (runok) with the shortened inventory's count, and
 # fail it with the full one's; check_tls.py with the thread-pointer offsets moved by 16 must fail every
 # TPREL word of nonpic, and only those; the obj check of gen_dyn.s with a changed register in its
-# last accessor must fail once, at its words, and with each of six changes to its TLS records
+# last accessor must fail at its words' record, and with each of six changes to its TLS records
 # (the last accessor's relocations to another name, lx_own_hid local, lx_big's .size 8, its
 # storage one byte short, its .tbss made file-backed, lx_libtls imported weak) with exactly
 # those records missing and extra; the note's exactness must fail for every .tdata
@@ -482,22 +483,10 @@ nle=$(awk '$1 == "nonpic" && ($4 == "LE" || $3 == "lx_counter")' expected-acc.tx
 s=0; python3 -I "$dir/check_tls.py" link exe nonpic/main gen_nonpic.o expected-acc.txt nonpic 16 > tp16.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL link: ' tp16.out)" -eq "$nle" ] && [ "$(grep -c . tp16.out)" -eq "$nle" ]; then nctl=$((nctl + 1))
 else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of nonpic with status 1 (status $s):"; head -3 tp16.out; fi
-# The obj check's controls, each a copy of gen_dyn.s with a change, each of which must fail the
-# obj check with exactly its own failures and exit 1. First the words: the last accessor's final
-# add reads another register (one word changes, no TLS record).
-read -r lastd lasty <<< "$(awk -v f="$last" '$1 == "dyn" && $2 == f { print $5, $3 }' acc.txt)"
-awk -v f="$last" -v d="$lastd" '$0 == f ":" { in_f = 1 } $0 == ".Lend_" f ":" { in_f = 0 }
-  in_f && $0 == "\tadd x" d ", x0, x1" { $0 = "\tadd x" d ", x0, x2" } { print }' gen_dyn.s > gen_objword.s
-s=0
-if cmp -s gen_dyn.s gen_objword.s; then bad "the obj control objword changes nothing"
-elif ! traced as gen_objword.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_objword.o gen_objword.s; then bad "as rejects gen_objword.s"
-else
-  python3 -I "$dir/check_tls.py" obj dyn gen_objword.o expected-acc.txt > objword.out || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -c . objword.out)" -eq 1 ] && grep -qE "^FAIL obj: gen_objword\.o: $last \(GD, x[0-9]+, x[0-9]+\): words " objword.out; then nctl=$((nctl + 1))
-  else bad "the obj control objword does not fail $last once with its diagnostic (status $s):"; head -3 objword.out; fi
-fi
-# Then the TLS records (elf_view.py tls), each change N lines of gen_dyn.s by AWK (n counts
-# them), and the check's failures exactly the missing and extra records listed:
+# The obj check's controls, each a copy of gen_dyn.s with a change of N lines by AWK (n counts
+# them), each of which must fail the obj check (its TLS records, elf_view.py tls) with exactly
+# the missing and extra records listed, and exit 1:
+# - the last accessor's final add reading x2 for x1 (one word of its text record, no other);
 # - the last accessor's four relocations naming lx_counter (its operands, not its labels; the
 #   words do not change: their immediates are zero);
 # - lx_own_hid without its .globl and .hidden (a second local name, every word the same);
@@ -509,12 +498,20 @@ fi
 # recctl NAME N AWK RECORDS: RECORDS one `missing R` or `extra R` per line.
 recctl() {
   local s=0
-  awk -v f="$last" -v y="$lasty" "$3"' END { exit n != '"$2"' }' gen_dyn.s > "gen_$1.s" || { bad "the obj control $1 changes no $2 lines of gen_dyn.s"; return; }
+  awk -v f="$last" -v y="$lasty" -v d="$lastd" "$3"' END { exit n != '"$2"' }' gen_dyn.s > "gen_$1.s" || { bad "the obj control $1 changes no $2 lines of gen_dyn.s"; return; }
   traced as "gen_$1.as" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "gen_$1.o" "gen_$1.s" || { bad "as rejects gen_$1.s"; return; }
   python3 -I "$dir/check_tls.py" obj dyn "gen_$1.o" expected-acc.txt > "$1.out" || s=$?
   if [ $s -eq 1 ] && [ "$(sort "$1.out")" = "$(sed "s|^|FAIL obj: gen_$1.o: |" <<< "$4" | sort)" ]; then nctl=$((nctl + 1))
   else bad "the obj control $1 does not fail with exactly its TLS records (status $s):"; head -10 "$1.out"; fi
 }
+read -r lastd lasty <<< "$(awk -v f="$last" '$1 == "dyn" && $2 == f { print $5, $3 }' acc.txt)"
+lastt=$(python3 -I "$view" tls gen_dyn.o | grep "^text \.text $last ")
+aw=$(printf '%08x' $((0x8b010000 + lastd))); bw=$(printf '%08x' $((0x8b020000 + lastd)))
+[ "$(grep -o " $aw" <<< "$lastt" | wc -l)" -eq 1 ] || bad "$last's text record $lastt has no one word $aw (add x$lastd, x0, x1)"
+recctl objword 1 '$0 == f ":" { in_f = 1 } $0 == ".Lend_" f ":" { in_f = 0 }
+  in_f && $0 == "\tadd x" d ", x0, x1" { $0 = "\tadd x" d ", x0, x2"; n++ } { print }' \
+  "missing $lastt
+extra ${lastt/ $aw/ $bw}"
 rels=""
 for w in "0x4 TLSDESC_ADR_PAGE21" "0x8 TLSDESC_LD64_LO12" "0xc TLSDESC_ADD_LO12" "0x10 TLSDESC_CALL"; do
   read -r o t <<< "$w"
@@ -528,12 +525,12 @@ recctl objsize 1 '{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_big[ \t]*,/) { $0 = "\t.size
   "missing sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 1048576
 extra sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 8"
 recctl objback 1 '{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1048575"; n++; lab = 0 } if ($0 ~ /^lx_big:[ \t]*$/) lab = 1; print }' \
-  "missing sec .tbss NOBITS WAT 1048576 16
-extra sec .tbss NOBITS WAT 1048575 16
+  "missing sec .tbss NOBITS 0x403 1048576 16
+extra sec .tbss NOBITS 0x403 1048575 16
 extra err the TLS symbol lx_big (value 0x0, size 1048576) is outside its section's 1048575 bytes"
 recctl objprog 1 '{ if ($0 ~ /^[ \t]*\.section[ \t]+\.tbss[ \t]*,/) { $0 = "\t.section .tdata.lx_big,\"awT\",@progbits"; n++ } print }' \
-  "missing sec .tbss NOBITS WAT 1048576 16
-extra sec .tdata.lx_big PROGBITS WAT 1048576 16
+  "missing sec .tbss NOBITS 0x403 1048576 16
+extra sec .tdata.lx_big PROGBITS 0x403 1048576 16
 missing sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 1048576
 extra sym lx_big GLOBAL DEFAULT TLS .tdata.lx_big 0x0 1048576"
 recctl objweak 1 '{ print } $0 ~ /^\t\.type lx_libtls, / { print "\t.weak lx_libtls"; n++ }' \

@@ -2940,13 +2940,15 @@ writes its source; the script assembles, links and runs, every program bounded b
   runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`), both as
   the program declares it and as assembled. Every case, linked or refused, is checked before its
   link against one declarative expectation per object, the script's own table: every TLS
-  section (type, flags, size and alignment), every TLS symbol and every symbol a TLS relocation
-  names (binding, visibility, type, section or `UND`, value and size), and every TLS relocation
-  (type, symbol and signed addend, and the function and offset it applies at), as the
-  assembler wrote them. `elf_view.py tlscheck` compares the object's whole set of such records
+  section (type, its whole flags mask, size and alignment), every TLS symbol and every symbol a
+  TLS relocation names (binding, visibility, type, section or `UND`, value and size), every
+  relocation of a TLS type, against a TLS symbol or into a TLS section (type, symbol and signed
+  addend, and the function and offset it applies at), and the words of each function such a
+  relocation lies in, before relocation, as the assembler wrote them. `elf_view.py tlscheck` compares the object's whole set of such records
   with it exactly, so no field of a record goes unchecked, and a symbol lying outside its
   section's bytes is a record of its own that no expectation holds. The table fixes, for
-  instance, the access object's local-exec pair at `lx_f+0x4` and `lx_f+0x8` to `name+K`, each
+  instance, the access object's `lx_f` as `mrs x0, tpidr_el0`, the local-exec pair at
+  `lx_f+0x4` and `lx_f+0x8` to `name+K`, and `ret`, each
   definition's binding (a global one, or for the weak cases a weak one and the other input's
   strong one) and declared size, losing weak definitions included, and `le-edge`'s `lx_v` at
   `0xffffef` in a `.tbss` of `0xfffff0` bytes, so its thread-pointer offset is `0xffffff`;
@@ -2958,8 +2960,11 @@ writes its source; the script assembles, links and runs, every program bounded b
   `weak-over` with its weak `lx_w` declared nine bytes of its eight, and without its `.size`; of
   the refused `le-over` with `.size lx_v, 2`, one byte reserved, and without its `.size`; of
   `weak-over-far` without its weak definition; of `le-over-addend` with its low relocation to
-  `lx_v-1`, and with its padding one byte longer (so `lx_v` alone would overflow); and of the
-  `le-undef` negative with its pair moved after the `ret`. The strong definitions or the
+  `lx_v-1`, with its padding one byte longer (so `lx_v` alone would overflow), and with its
+  `mrs` writing `x1`; of `gc-pad` with its `.tbss.v` flagged `SHF_GNU_RETAIN` (`"awTR"`); of
+  `weak-over` with its `lx_w` initialised with a local `.bss` address (an `R_AARCH64_ABS64` in
+  `.rela.tdata`); and of the `le-undef` negative with its pair moved after the `ret`. The
+  strong definitions or the
   refusal would mask each; each must fail its check, with exactly its own missing and extra
   records. That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
@@ -2969,11 +2974,14 @@ writes its source; the script assembles, links and runs, every program bounded b
   first without the library, must fail that check). A refused link has no output, and `ld`'s
   diagnostic does not depend on the mode, so every refused TLS link, case or negative, is paired
   with a twin: the same flags and inputs, byte for byte, with the access object's local-exec
-  pair replaced by initial-exec (to `lx_d` for the undefined-name negative), each operand with or
-  without the optional `#` GCC writes before it. Both objects' TLS records, as assembled, must
-  be exactly the case's expectation: with the local-exec pair in the refused object, and in the
-  twin the initial-exec pair at the same offsets to the same `name+K` (or to `lx_d`), the name
-  undefined there, global, default and TLS. The twin must
+  pair replaced by initial-exec (to `lx_d` for the undefined-name negative). The twin is read as
+  `as` reads the source, not by its spelling: statements as mnemonics and comma-separated
+  operands, each without its blanks or optional `#` (`lsl #12` or `lsl 12`), so it rewrites
+  exactly the one pair, and the source must have no other `tprel` operand. Both objects' TLS
+  records, as assembled, must be exactly the case's expectation: with the local-exec pair in the
+  refused object, and in the twin the initial-exec pair at the same offsets to the same `name+K`
+  (or to `lx_d`), `lx_f`'s words those of the initial-exec sequence, and the name undefined
+  there, global, default and TLS; and both must have a `.note.GNU-stack` without flags. The twin must
   link, to an output of the intended kind in the loader's view (a dynamic executable, or a PIE for
   the `-pie` negative) that passes the hygiene check of every other output (an `RW` `GNU_STACK`,
   and no `TEXTREL`), and the two links' `ld` argument vectors must be equal. They are captured as
@@ -2983,7 +2991,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before
-  both operands must pass; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
+  both operands, and respelled (a tab, no blanks between operands, `lsl 12`, the operator in
+  capitals), must pass; the pair without its `.note.GNU-stack` must fail at both objects'
+  stack notes; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
   diagnostic unchanged) must fail at the refused object's relocations; and a word naming libc's
   `stderr` in the `-pie` negative's `.text` must fail at the twin's hygiene, for its `TEXTREL`. The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
@@ -3211,10 +3221,11 @@ the descriptor of thread-local names defined in the program (global, local, hidd
 accessor's name, the name it reaches, model, registers and declared clobbers) must be exactly
 the one the script writes out itself. The script checks:
 
-* each object's words against its own encoder of each model's sequence, and its whole set of
-  TLS records (`elf_view.py tls`) exactly against one expectation: the TLS sections (`.tdata`
-  `SHT_PROGBITS` for the initialised names, `.tbss` `SHT_NOBITS` for `lx_big`'s zeros, which take
-  no file space, with their flags, sizes and alignments), every TLS symbol (binding, visibility,
+* each object's whole set of TLS records (`elf_view.py tls`) exactly against one expectation:
+  each accessor's words, as its own encoder writes each model's sequence; the TLS sections
+  (`.tdata` `SHT_PROGBITS` for the initialised names, `.tbss` `SHT_NOBITS` for `lx_big`'s zeros,
+  which take no file space, each with flags exactly `SHF_WRITE | SHF_ALLOC | SHF_TLS`, and their
+  sizes and alignments), every TLS symbol (binding, visibility,
   type, section, value and size: `lx_big`'s 1 MiB, which its addend accesses stay inside, and 8
   bytes for each of the others; the imports `lx_counter` and `lx_libtls` undefined, global and
   default), each backed by its section (every byte of `st_value` to `st_value + st_size` inside
@@ -3275,7 +3286,7 @@ accessor, which must exit 0 and pass the run check with the shortened count, and
 the full count; the
 linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
 those); the object check of the descriptor program with one same-size change in its last
-accessor, a register of one word (the words' diagnostic only) or its relocations' target (its
+accessor, a register of one word (its words' record only) or its relocations' target (its
 four relocation records only, missing and extra), and with `lx_own_hid` local, `.size lx_big, 8`
 (however the size is spelled), `lx_big`'s storage one byte short, its `.tbss` made a
 file-backed `.tdata.lx_big`, or the import `lx_libtls` made weak (each exactly its own missing
