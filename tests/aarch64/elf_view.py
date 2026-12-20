@@ -24,6 +24,7 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
         Every image with PT_DYNAMIC must have no TEXTREL (DT_TEXTREL, or DF_TEXTREL in DT_FLAGS).
         A RULE is one of:
           needs=LIB  a DT_NEEDED entry LIB;
+          needed=LIB,LIB...  exactly these DT_NEEDED entries, in this order;
           lazy       not bound at load time: no DT_BIND_NOW, DF_BIND_NOW or DF_1_NOW;
           now        bound at load time: one of those;
           has=TAG, lacks=TAG  the dynamic tag DT_TAG present, or absent (TAG as in `show`);
@@ -371,7 +372,10 @@ def check(path, kind, rules):
         out.append("has TEXTREL")
     for r in rules:
         key, _, arg = r.partition("=")
-        if key == "needs":
+        if key == "needed":
+            if v.needed != (arg.split(",") if arg else []):
+                out.append(f"needs {' '.join(v.needed) or 'nothing'}, not exactly {arg.replace(',', ' ') or 'nothing'} (DT_NEEDED, in order)")
+        elif key == "needs":
             if arg not in v.needed:
                 out.append(f"does not need {arg} (DT_NEEDED: {' '.join(v.needed) or 'none'})")
         elif r == "lazy":
@@ -494,6 +498,15 @@ SHF_TLS, STT_FUNC, STT_SECTION, STT_TLS = 0x400, 2, 3, 6
 SHN_UNDEF, SHN_ABS, SHN_COMMON = 0, 0xFFF1, 0xFFF2
 BINDS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK"}
 VISES = {0: "DEFAULT", 1: "INTERNAL", 2: "HIDDEN", 3: "PROTECTED"}
+STO_AARCH64_VARIANT_PCS = 0x80
+
+
+def other_name(other):
+    """The whole st_other: its visibility, then each other bit (AAELF64's STO_AARCH64_VARIANT_PCS
+    by name, any other in hex), `+`-joined: `DEFAULT`, `DEFAULT+VARIANT_PCS`."""
+    rest = other & ~3
+    return "+".join([VISES[other & 3]] + (["VARIANT_PCS"] if rest & STO_AARCH64_VARIANT_PCS else []) +
+                    ([f"{rest & ~STO_AARCH64_VARIANT_PCS:#x}"] if rest & ~STO_AARCH64_VARIANT_PCS else []))
 STTS = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON", 6: "TLS"}
 SHTS = {1: "PROGBITS", 8: "NOBITS"}
 
@@ -503,7 +516,8 @@ def tls_records(path):
     - `sec NAME TYPE FLAGS SIZE ALIGN`, for each SHF_TLS section (FLAGS the whole sh_flags
       mask, in hex, so that no bit goes unread), and `data NAME +0xOFF HEX` for each 8-byte
       chunk of its file bytes that is not all zero;
-    - `sym NAME BIND VIS TYPE WHERE VALUE SIZE`, for each STT_TLS symbol but the mapping
+    - `sym NAME BIND VIS TYPE WHERE VALUE SIZE` (VIS the whole st_other: its visibility, and
+      any other bit, other_name), for each STT_TLS symbol but the mapping
       symbols, each symbol that is not local (every global, weak or undefined name the object
       defines or references, of any type), and each symbol a TLS record below refers to
       (WHERE: its section's name, UND, ABS or COM; a section symbol's NAME is `[SECTION]`);
@@ -549,7 +563,7 @@ def tls_records(path):
         strs = sh[h[6]][4]
         for k in range(h[5] // 24):
             nm, info, other, shndx, val, size = struct.unpack_from("<IBBHQQ", d, h[4] + 24 * k)
-            syms.append((cstr(strs + nm), info >> 4, info & 15, other & 3, shndx, val, size))
+            syms.append((cstr(strs + nm), info >> 4, info & 15, other, shndx, val, size))
 
     def where(shndx):
         return {SHN_UNDEF: "UND", SHN_ABS: "ABS", SHN_COMMON: "COM"}.get(shndx, names[shndx] if shndx < shnum else str(shndx))
@@ -617,7 +631,7 @@ def tls_records(path):
         out.append(f"text {names[tgt]} {n} {ws}")
     for k in sorted(wanted):
         nm, bind, typ, vis, shndx, val, size = syms[k]
-        out.append(f"sym {sname(k)} {BINDS.get(bind, bind)} {VISES[vis]} {STTS.get(typ, typ)} "
+        out.append(f"sym {sname(k)} {BINDS.get(bind, bind)} {other_name(vis)} {STTS.get(typ, typ)} "
                    f"{where(shndx)} {val:#x} {size}")
         if typ == STT_TLS and shndx not in (SHN_UNDEF, SHN_ABS, SHN_COMMON):
             if not sh[shndx][2] & SHF_TLS:

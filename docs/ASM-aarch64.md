@@ -3272,8 +3272,15 @@ checks:
   it), and every TLS relocation and every relocation inside an accessor (each accessor's model
   relocations at their words, by type, symbol and signed addend, and no other), with no field
   unchecked; and every symbol that is not local (`elf_view.py tls` records each global, weak
-  or undefined one): the TLS ones above, and the accessors, each a global, default function in
-  `.text` at the sum of the sizes before it and the size of its words;
+  or undefined one, its `st_other` whole: the visibility and any other bit, such as
+  `STO_AARCH64_VARIANT_PCS`): the TLS ones above, and the accessors, each a global, default
+  function in `.text` at the sum of the sizes before it and the size of its words; and the
+  unwind rows `.eh_frame` gives (`readelf --debug-dump=frames-interp`): one CIE (`"zR"`, code
+  alignment 4, data alignment -8, return address `x30`, CFA `sp+0`), and per accessor an FDE
+  over exactly its words, with no rows of its own for a local-exec or initial-exec leaf, and
+  for a descriptor's frame record `sp+0` at entry, `sp+16` with `x29` at CFA-16 and `x30` at
+  CFA-8 from the instruction after its `stp` (across the resolver's call), and `sp+0` with both
+  restored from its `ret`;
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3289,7 +3296,9 @@ checks:
   the others PIEs), and its relocation tables the loader's (the rule above, checked before the
   linked words, whose TLS rows are compared with the loader tables' too). The lazy libraries have `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT` and are not
   bound at load time; the eager one has neither tag and is (`DT_BIND_NOW`, `DF_BIND_NOW` or
-  `DF_1_NOW`, read through `PT_DYNAMIC`). glibc resolves descriptors at load
+  `DF_1_NOW`, read through `PT_DYNAMIC`). Each library needs exactly `libtls.so`, which
+  defines its import `lx_libtls`, then `libc.so.6` (`DT_NEEDED`, in order: every driver loads
+  `libtls.so` itself, so no run would show it missing). glibc resolves descriptors at load
   time either way, so no lazy resolution path is reached and none is claimed tested.
   `DF_STATIC_TLS` is only reported (GNU `ld` on AArch64 never sets it);
 * the checker's note (`AArch64Asm.notes`): each line must name exactly a local-exec accessor's
@@ -3335,8 +3344,9 @@ accessor, a register of one word (its words' record only) or its relocations' ta
 four relocation records only, missing and extra), and with `lx_own_hid` local, `.size lx_big, 8`
 (however the size is spelled), `lx_big`'s storage one byte short, its `.tbss` made a
 file-backed `.tdata.lx_big`, the import `lx_libtls` made weak, or the accessor `lx_own_a`
-exported weak (each exactly its own missing
-and extra records); the note's exactness with the driver first in the link (every `.tdata`
+exported weak, marked `.variant_pcs`, or with `x30` saved at CFA-16 in its unwind info (each
+exactly its own missing and extra records); `libie.so` linked without `libtls.so` (its
+`DT_NEEDED` list alone); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and
 with the addend cases `lx_big+4096`'s set to 16, and flagged out of range (once each); the

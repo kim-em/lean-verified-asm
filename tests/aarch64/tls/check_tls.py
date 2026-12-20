@@ -10,11 +10,15 @@ TPREL `align_up(16, p_align)`, SYSVABI64 "Thread Local Storage"; a TLS symbol's 
 its offset in the segment).
 
     check_tls.py obj PROG OBJ ACC
-        OBJ's (gen_PROG.o's) TLS records (elf_view.py tls: every TLS section, every TLS symbol,
-        every TLS relocation and the words of each function one lies in, each with every field)
-        are exactly OBJ_TLS below and, for each accessor of PROG in ACC (acc.txt), its function's
-        words, exactly its model's sequence with its registers (immediates zero), and its model's
-        relocations at the sequence's words, against the accessor's own symbol and addend.
+        OBJ's (gen_PROG.o's) TLS records (elf_view.py tls: every TLS section, every TLS symbol
+        and every symbol that is not local, every TLS relocation and the words of each function
+        one lies in, each with every field) and its unwind rows (unwind_records) are exactly
+        OBJ_TLS and CIE below and, for each accessor of PROG in ACC (acc.txt), its function's
+        words, exactly its model's sequence with its registers (immediates zero), its model's
+        relocations at the sequence's words, against the accessor's own symbol and addend, its
+        symbol, and its model's FDE (fde).
+    check_tls.py unwind OBJ
+        Prints OBJ's unwind rows (unwind_records), one record per line.
     check_tls.py link KIND IMAGE OBJ ACC PROG [TPSHIFT]
         Each accessor of PROG in the linked IMAGE (KIND `exe`: OBJ linked into an executable, with
         lx_counter defined by the driver and lx_libtls by libtls.so; `shared`: OBJ as the shared
@@ -180,6 +184,49 @@ sym lx_own_loc LOCAL DEFAULT TLS .tdata 0x8 8
 """.split("\n")
 
 
+def unwind_records(path):
+    """The object's unwind rows, as `readelf --debug-dump=frames-interp` interprets .eh_frame:
+    `cie OFF AUGMENTATION...; ROW...` for each CIE and `fde OFF..END cie OFF; ROW...` for each
+    FDE (its code range), each ROW `+LOC COLUMN=RULE...` (LOC from the range's start, a CIE's as
+    printed), every column readelf shows (CFA, and each register with a rule: x29, ra)."""
+    out, cur, base, cols = [], None, 0, []
+    for line in tool("readelf", "--debug-dump=frames-interp", path).splitlines() + [""]:
+        f = line.split()
+        if m := re.match(r"[0-9a-f]+ [0-9a-f]+ ([0-9a-f]+) CIE (.*\S)\s*$", line):
+            cur, base, cols = [f"cie {int(m.group(1), 16):#x} {m.group(2)}"], 0, []
+        elif m := re.match(r"[0-9a-f]+ [0-9a-f]+ [0-9a-f]+ FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)\s*$", line):
+            base = int(m.group(2), 16)
+            cur, cols = [f"fde {base:#x}..{int(m.group(3), 16):#x} cie {int(m.group(1), 16):#x}"], []
+        elif f and f[0] == "LOC" and cur is not None:
+            cols = f[1:]
+        elif cur is not None and f and re.fullmatch(r"[0-9a-f]{8,16}", f[0]) and cols:
+            loc = int(f[0], 16) - base
+            cur.append(f"+{loc:#x} " + " ".join(f"{c}={v}" for c, v in zip(cols, f[1:])) +
+                       ("" if len(f) - 1 == len(cols) else f" (of {len(f) - 1} values)"))
+        elif not f and cur is not None:
+            out.append("; ".join(cur))
+            cur = None
+    return out
+
+
+# The accessors' unwind rows. The CIE: augmentation "zR", code alignment 4, data alignment -8,
+# return address x30, the CFA sp+0 initially. A local-exec or initial-exec accessor is a leaf
+# that leaves sp alone: its FDE has no row of its own (the CIE's sp+0 throughout). A
+# descriptor's frame record (`stp x29, x30, [sp, #-16]!` first, `ldp x29, x30, [sp], #16`
+# before its `ret`): sp+0 at entry, x29 and x30 unsaved; from the instruction after the stp,
+# sp+16 with x29 at CFA-16 and x30 (ra) at CFA-8, through the resolver's call; from the ret,
+# sp+0 and both restored.
+CIE = 'cie 0x0 "zR" cf=4 df=-8 ra=30; +0x0 CFA=sp+0'
+
+
+def fde(r, at, size):
+    head = f"fde {at:#x}..{at + size:#x} cie 0x0"
+    if r["model"] in ("LE", "IE"):
+        return head
+    return "; ".join([head, "+0x0 CFA=sp+0 x29=u ra=u", "+0x4 CFA=sp+16 x29=c-16 ra=c-8",
+                      f"+{size - 4:#x} CFA=sp+0 x29=u ra=u"])
+
+
 def check_obj(prog, objp, accp):
     """OBJ's TLS records (elf_view.py tls, which records every symbol that is not local) must be
     exactly OBJ_TLS's, each accessor's words and relocations, and each accessor's symbol:
@@ -187,16 +234,18 @@ def check_obj(prog, objp, accp):
     the accessors out in the inventory's order, back to back) and the size of its words."""
     rows = read_acc(accp, prog)
     want = collections.Counter(ln for ln in OBJ_TLS if ln)
+    want[CIE] += 1
     at = 0
     for r in rows:
         seq, wrel = sequence(r)
         want[f"sym {r['fn']} GLOBAL DEFAULT FUNC .text {at:#x} {4 * len(seq)}"] += 1
+        want[fde(r, at, 4 * len(seq))] += 1
         at += 4 * len(seq)
         name, _, k = r["sym"].partition("+")
         want[f"text .text {r['fn']} {' '.join(f'{w:08x}' for w in seq)}"] += 1
         for i, t in wrel.items():
             want[f"rel .text {r['fn']}+{4 * i:#x} {t} {name}+{int(k or 0):#x}"] += 1
-    got = collections.Counter(elf_view.tls_records(objp))
+    got = collections.Counter(elf_view.tls_records(objp) + unwind_records(objp))
     for m in sorted((want - got).elements()):
         fail("obj", f"{objp}: missing {m}")
     for x in sorted((got - want).elements()):
@@ -391,6 +440,9 @@ def main(argv):
     if argv[:1] == ["obj"] and len(argv) == 4:
         n = check_obj(*argv[1:])
         what = f"{n} accessors' words and relocations in {argv[2]}"
+    elif argv[:1] == ["unwind"] and len(argv) == 2:
+        print("\n".join(unwind_records(argv[1])))
+        return 0
     elif argv[:1] == ["link"] and len(argv) in (6, 7):
         n, tally = check_link(*argv[1:6], shift=int(argv[6]) if len(argv) == 7 else 0)
         what = f"{n} accessors in {argv[2]} ({', '.join(f'{k} {v}' for k, v in sorted(tally.items()))})"

@@ -338,7 +338,9 @@ done
 # dynamic executable or a PIE; no TEXTREL in any), its relocation tables (rels: the loader's
 # tables exactly the relocation sections whose dump check_tls.py reads, DT_RELAENT and
 # DT_RELACOUNT's prefix as the loader applies them), checked before the linked words below, and its
-# binding. libie.so and libdyn.so are
+# binding. libie.so, libdyn.so and libdynnow.so need exactly libtls.so, which defines their
+# import lx_libtls, then libc.so.6 (DT_NEEDED, in order: every driver loads libtls.so itself,
+# so no run would show it missing). libie.so and libdyn.so are
 # -z lazy, and libdyn.so has the lazy descriptor tags DT_TLSDESC_PLT and DT_TLSDESC_GOT;
 # libdynnow.so is bound at load time and has neither. The drivers are linked -z lazy (after the
 # compiler's defaults: Ubuntu's GCC links -z now), so that a run without LD_BIND_NOW binds
@@ -347,9 +349,9 @@ for f in libtls.so libie.so libdyn.so libdynnow.so "${execs[@]/%//main}" nonpic-
   [ -f "$f" ] || continue
   case $f in
     libtls.so) k=(shared rels) ;;
-    libie.so) k=(shared rels lazy) ;;
-    libdyn.so) k=(shared rels lazy has=TLSDESC_PLT has=TLSDESC_GOT) ;;
-    libdynnow.so) k=(shared rels now lacks=TLSDESC_PLT lacks=TLSDESC_GOT) ;;
+    libie.so) k=(shared rels lazy needed=libtls.so,libc.so.6) ;;
+    libdyn.so) k=(shared rels lazy has=TLSDESC_PLT has=TLSDESC_GOT needed=libtls.so,libc.so.6) ;;
+    libdynnow.so) k=(shared rels now lacks=TLSDESC_PLT lacks=TLSDESC_GOT needed=libtls.so,libc.so.6) ;;
     nonpic/*|nonpic-late/*|dyn-nopie/*) k=(exec rels lazy) ;;
     *) k=(pie rels lazy) ;;
   esac
@@ -510,7 +512,9 @@ else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of n
 #   section's size, and the symbol outside it;
 # - lx_big's .tbss (which holds it alone) made a file-backed .tdata.lx_big;
 # - lx_libtls imported weak (.weak lx_libtls added);
-# - the accessor lx_own_a exported weak (its .globl made .weak): its function symbol.
+# - the accessor lx_own_a exported weak (its .globl made .weak): its function symbol;
+# - lx_own_a marked .variant_pcs (STO_AARCH64_VARIANT_PCS in its st_other): its symbol;
+# - lx_own_a's unwind info with x30 saved at CFA-16 (where its stp put x29): its FDE.
 # recctl NAME N AWK|@EDITS RECORDS: RECORDS one `missing R` or `extra R` per line.
 recctl() {
   local s=0 ed
@@ -564,6 +568,22 @@ if [[ ${fv:-} =~ ^[0-9a-f]+$ && ${fz:-} =~ ^[0-9]+$ ]]; then
     "missing sym lx_own_a GLOBAL DEFAULT FUNC .text $fv $fz
 extra sym lx_own_a WEAK DEFAULT FUNC .text $fv $fz"
 else bad "the obj control objfnweak: gen_dyn.o has no one function lx_own_a"; fi
+recctl objvpcs - '@append=.variant_pcs lx_own_a' \
+  "missing sym lx_own_a GLOBAL DEFAULT FUNC .text $fv $fz
+extra sym lx_own_a GLOBAL DEFAULT+VARIANT_PCS FUNC .text $fv $fz"
+fd=$(python3 -I "$dir/check_tls.py" unwind gen_dyn.o | grep "^fde $fv\.\.")
+[ "$(grep -c "; +0x4 CFA=sp+16 x29=c-16 ra=c-8;" <<< "$fd")" -eq 1 ] || bad "gen_dyn.o's unwind rows for lx_own_a are not one FDE with its frame record: $fd"
+recctl objcfa - '@sub=lx_own_a=.cfi_offset 30, -8=.cfi_offset 30, -16' \
+  "missing $fd
+extra ${fd/ ra=c-8;/ ra=c-16;}"
+# libie.so linked without libtls.so (after --no-as-needed, as lib() links; its import
+# lx_libtls then unresolved at its link, as a shared library may leave it): its DT_NEEDED must
+# fail exactly once, at the list.
+if cc ${Tl[@]+"${Tl[@]}"} -shared -Wl,-z,text -Wl,-z,lazy -Wl,-soname,libie.so -o libie-ctl.so gen_ie.o -Wl,--no-as-needed > libie-ctl.log 2>&1; then
+  s=0; python3 -I "$view" check libie-ctl.so shared rels lazy needed=libtls.so,libc.so.6 > libie-ctl.view 2>&1 || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . libie-ctl.view)" -eq 1 ] && grep -q "^FAIL: libie-ctl.so: needs libc.so.6, not exactly libtls.so libc.so.6" libie-ctl.view; then nctl=$((nctl + 1))
+  else bad "libie.so without libtls.so does not fail its DT_NEEDED alone (status $s): $(tr '\n' ';' < libie-ctl.view)"; fi
+else bad "the DT_NEEDED control: libie-ctl.so does not link"; head -3 libie-ctl.log; fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -640,7 +660,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=24; [ "$addends" = 1 ] && wctl=26
+wctl=27; [ "$addends" = 1 ] && wctl=29
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then
