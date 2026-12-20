@@ -5,9 +5,16 @@
 the AArch64 harnesses' one way to make a fixture's twin or a negative control's copy.
 
     asm_edit.py SRC EDIT...
+    asm_edit.py --twin-of SRC TWIN [SYM]
 
 Prints SRC with each EDIT made, in order. Every byte no EDIT names is kept. Prints why to stderr
 and exits 1 when an EDIT does not apply exactly as it says (no such statement, or more than one).
+
+With --twin-of, prints nothing and exits 0 when TWIN is SRC with its access alone made
+initial-exec (the edit `ie`, or `ie=SYM`), checked statement for statement: every other
+statement of SRC, a label, directive or instruction, in order and with its body's text the
+same; the pair's two the three of the initial-exec sequence, read as `as` reads them; nothing
+else. Otherwise prints the first difference to stderr and exits 1.
 
 SRC is read as statements: each line, after a `//` comment is cut, split at `;`, and each
 segment's `label:` prefixes split off as statements of their own (so an edit never moves,
@@ -192,8 +199,34 @@ def one_after(s, k, n0, pred):
     return n[0]
 
 
+def stmts(s):
+    """Each statement of S as its label, or else its body's text."""
+    return [("label", t["label"]) if t["label"] is not None else ("body", t["body"]) for t in s.st]
+
+
+def twin_of(src, twin, sym):
+    global SRC
+    a = Src(open(src).read())
+    h, l, S, T = access(a)
+    ie = [norm(f"adrp x1, :gottprel:{sym or S}"), norm(f"ldr x1, [x1, :gottprel_lo12:{sym or T}]"), norm("add x0, x0, x1")]
+    want = []
+    for n, x in enumerate(stmts(a)):
+        want += [("ie", ie[0])] if n == h else [("ie", ie[1]), ("ie", ie[2])] if n == l else [x]
+    SRC = twin
+    got = stmts(Src(open(twin).read()))
+    for n in range(max(len(want), len(got))):
+        w, g = want[n] if n < len(want) else None, got[n] if n < len(got) else None
+        if w is None or g is None or not (g[0] == "body" and norm(g[1]) == w[1] if w[0] == "ie" else w == g):
+            show = lambda x: "nothing" if x is None else " ".join([x[1][0], ", ".join(x[1][1])]) if x[0] == "ie" else x[1]
+            die(f"statement {n + 1} is `{show(g)}`, not `{show(w)}`")
+    return 0
+
+
 def main(argv):
     global SRC
+    if argv[:1] == ["--twin-of"] and len(argv) in (3, 4):
+        SRC = argv[1]
+        return twin_of(argv[1], argv[2], argv[3] if len(argv) == 4 else "")
     SRC = argv[0]
     s = Src(open(SRC).read())
     for e in argv[1:]:

@@ -672,17 +672,25 @@ tlsobj() {
 }
 # pair NAME MODE SRC DIAG KEY ACC [SYM]: the refused link of SRC (its object x.o) and its
 # twin's (above), with the flags pfl and the inputs after x.o pin (both arrays; pneg: flags for
-# the refused link alone, a control's). Prints each failure and fails: the refused object's TLS
+# the refused link alone, a control's; ptwin: pairedit's edits to the twin's source, a
+# control's). Prints each failure and fails: the twin's source must be SRC's statement for
+# statement, with its access alone made initial-exec (asm_edit.py --twin-of); the refused object's TLS
 # records must be exactly KEY's with its access to ACC (NAME+K), and the twin's the same made
 # initial-exec (to SYM, if given; twinexp); both objects must have a flagless .note.GNU-stack
 # (stackchk, as asm checks every other object's); the refused link must exit nonzero with DIAG, the
 # twin link must succeed with an output of MODE's kind that passes hygchk, the two argv must be
 # equal.
+ptwin=()
 pair() {
   local n=$1 mode=$2 src=$3 diag=$4 key=$5 acc=$6 sym=${7:-} d k want s1=0 s2=0 bad=0
   local dn=$tmp/pair/$n/neg dt=$tmp/pair/$n/twin
   rm -rf "$tmp/pair/$n"; mkdir -p "$dn" "$dt"
   cp "$src" "$dn/x.s"; twin "$src" "$sym" > "$dt/x.s" 2> "$dt/twin.err" || { echo "no twin: $(head -1 "$dt/twin.err")"; return 1; }
+  if [ ${#ptwin[@]} -gt 0 ]; then
+    mv "$dt/x.s" "$dt/twin.s"; pairedit "$dt/twin.s" "${ptwin[@]}" > "$dt/x.s" 2> "$dt/twin.err" || { echo "no twin: $(head -1 "$dt/twin.err")"; return 1; }
+  fi
+  pairedit --twin-of "$src" "$dt/x.s" ${sym:+"$sym"} 2> "$dt/twin.err" ||
+    { echo "the twin is not the source with its access alone made initial-exec: $(head -1 "$dt/twin.err")"; bad=1; }
   for d in "$dn" "$dt"; do
     as --fatal-warnings "$d/x.s" -o "$d/x.o" 2> "$d/as.err" || { echo "as rejects $d/x.s: $(head -1 "$d/as.err")"; return 1; }
     ln -sf "$tmp/libtlsneg.so" "$d/libtlsneg.so"
@@ -758,6 +766,14 @@ while IFS=$'\t' read -r name link obj outcome tp sym diag; do
     if [[ ${h:-} =~ ^[0-9a-f]+$ && ${l:-} =~ ^[0-9a-f]+$ ]] && [ $((0x$h * 4096 + 0x$l)) -eq $((0x$tp)) ]; then :
     else note "tls $name: the linked lx_f is not local-exec at TPREL 0x$tp: $(disasm "$b" lx_f | tr '\n' ';')"; fi
     run "./$b" && { grep -qx "lx-tls ok" run.out && ntrun=$((ntrun + 1)) || note "tls $name: the run did not print lx-tls ok"; }
+    # gc-pad-gc's TLS segment must be .tbss.v's one byte alone: .tbss.pad collected, not kept
+    # after it (where the access's TPREL and the run would be the same).
+    if [ "$name" = gc-pad-gc ]; then
+      seg=$(readelf -lW "$b" | awk '$1 == "TLS" { n++; print $5, $6 } END { if (n != 1) print "segments", n }')
+      read -r fs ms <<< "$seg"
+      [[ $fs =~ ^0x[0-9a-f]+$ && $ms =~ ^0x[0-9a-f]+$ ]] && [ $((fs)) -eq 0 ] && [ $((ms)) -eq 1 ] ||
+        note "tls $name: its PT_TLS p_filesz and p_memsz are not 0 and 1 (.tbss.v alone): $(tr '\n' ' ' <<< "$seg")"
+    fi
   else note "tls $name: ld refuses it: $(grep -E 'error|truncated|undefined' "$b.ld" | head -2 | tr '\n' ' ')"; fi
 done < tls-cases-want.txt
 # The TLS records' controls, each a copy of a fixture's source with N lines changed, whose records
@@ -940,6 +956,15 @@ if pctlsrc tlsneg-le-dso-notes tlsneg-le-dso.s 'before=lx_f=.file 1 "lx.c"' "aft
   if pair pctl-notes nopie tlsneg-le-dso-notes.s "$DIAG" le-dso lx_d > pctl-notes.out; then npctl=$((npctl + 1))
   else note "the pair control with notes between the adds and a tprel string fails: $(tr '\n' ';' < pctl-notes.out)"; fi
 fi
+# And its twin, with the `.loc` or the string dropped (neither in any TLS record, nor checked
+# in the linked output), must fail at the twin's statements, and only there.
+for d in ".loc 1 2 0" '.ascii ":tprel_hi12:lx_d"'; do
+  [ -f tlsneg-le-dso-notes.s ] || break
+  ptwin=("drop=$d"); s=0; pair pctl-lost nopie tlsneg-le-dso-notes.s "$DIAG" le-dso lx_d > pctl-lost.out || s=$?; ptwin=()
+  if [ $s -ne 0 ] && [ "$(grep -c . pctl-lost.out)" -eq 1 ] && grep -qF "the twin is not the source with its access alone made initial-exec: " pctl-lost.out
+  then npctl=$((npctl + 1))
+  else note "the pair control whose twin drops \`$d\` is not caught at the twin's statements alone: $(tr '\n' ';' < pctl-lost.out)"; fi
+done
 # Without its .note.GNU-stack, both objects of the pair must fail their stack note.
 grep -v '^[[:space:]]*\.section[[:space:]]*\.note\.GNU-stack,' tlsneg-le-dso.s > tlsneg-le-dso-nonote.s
 s=0; pair pctl-nonote nopie tlsneg-le-dso-nonote.s "$DIAG" le-dso lx_d > pctl-nonote.out || s=$?
@@ -965,9 +990,9 @@ if pctlsrc tlsneg-le-dso-pie-tr tlsneg-le-dso-pie.s "end=.xword stderr"; then
   else note "the pair control with a text relocation is not caught at the twin's hygiene alone: $(tr '\n' ';' < pctl-textrel.out)"; fi
 fi
 modefl nopie
-[ "$npctl" -eq 14 ] || note "$npctl of the 14 pair controls passed"
+[ "$npctl" -eq 16 ] || note "$npctl of the 16 pair controls passed"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 14 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 16 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail
