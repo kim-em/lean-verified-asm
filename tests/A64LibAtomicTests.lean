@@ -17,9 +17,12 @@ import A64LinkTests
 * every refusal, each by its exact message, after a clean twin on the same operands is shown to
   be accepted: `fetch_op` and the read-modify-writes, `n = 0`, `n = 2 ^ 64`, every inline size
   for every operation, every pair of buffers that must be separate overlapping (from above, from
-  below, exactly, and across the `2 ^ 64` wrap), a displacement out of range, every disallowed
-  order (and pair), and every argument register as every buffer's base;
-* the sizes accepted, at the boundaries (3, 15, 17, `2 ^ 64 - 1`);
+  below, exactly, and across the `2 ^ 64` wrap), every `sp`-based buffer below `sp`, a
+  displacement out of range, every disallowed order (and pair), and every register as every
+  buffer's base (refused exactly for the registers already written);
+* the sizes accepted, at the boundaries (3, 15, 17), and the largest whose buffers fit the
+  address space together, with one more refused; the largest `size_t` as an immediate, apart
+  from any call;
 * that every accepted call's setup writes exactly the registers it declares (`setupV`'s clobbers,
   the first `k` argument registers), never `sp`, and that the whole call passes `check` under
   every code model.
@@ -69,10 +72,19 @@ def xa (r : XReg) (d : Int := 0) : Addr := ⟨.reg r, d⟩
    "movz x2, #22136, lsl #0", "movk x2, #4660, lsl #16", "add x2, x10, x2, uxtx #0",
    "movz x3, #0, lsl #0", "movk x3, #32768, lsl #48", "add x3, x11, x3, uxtx #0",
    "movz x4, #5, lsl #0", "movz x5, #2, lsl #0", "bl __atomic_compare_exchange"]
--- The largest size, `2 ^ 64 - 1`: four halfwords.
-#guard code (.call (.load (2^64 - 1) (xa .X9) (xa .X10) .relaxed)) ==
+-- The largest `size_t`, `2 ^ 64 - 1`, as an immediate: four halfwords. (No call accepts it as
+-- its size, since two buffers of that size cannot be disjoint; see "Sizes".)
+#guard text (setupProg [(.X0, .imm (2 ^ 64 - 1))]) ==
   ["movz x0, #65535, lsl #0", "movk x0, #65535, lsl #16", "movk x0, #65535, lsl #32",
-   "movk x0, #65535, lsl #48", "add x1, x9, #0", "add x2, x10, #0", "movz x3, #0, lsl #0",
+   "movk x0, #65535, lsl #48"]
+-- The largest load: `2 ^ 63` bytes, one halfword at bit 48.
+#guard code (.call (.load (2 ^ 63) (xa .X9) (xa .X10) .relaxed)) ==
+  ["movz x0, #0, lsl #0", "movk x0, #32768, lsl #48", "add x1, x9, #0", "add x2, x10, #0",
+   "movz x3, #0, lsl #0", "bl __atomic_load"]
+-- A base register written later in the setup may be read: the object's address goes into `x1`
+-- before the order goes into `x3`.
+#guard code (.call (.load 3 (xa .X3) (xa .X9) .seqCst)) ==
+  ["movz x0, #3, lsl #0", "add x1, x3, #0", "add x2, x9, #0", "movz x3, #5, lsl #0",
    "bl __atomic_load"]
 
 /-! ## The operations
@@ -131,8 +143,8 @@ def sepBufs (op : LibOp) (n : Nat) : List Addr :=
 
 /-! ## Sizes -/
 
--- Accepted: the sizes around the inline ones, and the largest `size_t`.
-def okSizes : List Nat := [3, 5, 6, 7, 9, 15, 17, 24, 32, 4096, 2 ^ 63, 2 ^ 64 - 1]
+-- Accepted: the sizes around the inline ones, and large ones every operation's buffers fit.
+def okSizes : List Nat := [3, 5, 6, 7, 9, 15, 17, 24, 32, 4096, 2 ^ 40, 2 ^ 62]
 -- The refused sizes, with their messages' reasons.
 def inlineSizes : List Nat := [1, 2, 4, 8, 16]
 #guard okSizes.Nodup && inlineSizes.Nodup && inlineSizes.all (!okSizes.contains ·)
@@ -145,6 +157,22 @@ def farBufs (op : LibOp) : List Addr :=
 #guard ops.all fun op => inlineSizes.all fun n =>
   msg (.call (mk op n (farBufs op))) ==
     s!"{op.symbol}: {n} bytes is an inline size (1, 2, 4, 8 or 16): use the inline block"
+-- The largest size whose buffers can all be disjoint, written out by hand: `2 ^ 63` for the two
+-- buffers of a load or store, `⌊2 ^ 64 / 3⌋` for the three of an exchange or compare-exchange.
+-- Accepted; one more is refused, whatever the bases.
+def maxSize : LibOp → Nat
+  | .load | .store => 9223372036854775808
+  | .exchange | .compareExchange => 6148914691236517205
+#guard maxSize .load == 2 ^ 63 && 3 * maxSize .exchange == 2 ^ 64 - 1
+#guard ops.all fun op =>
+  accepted (.call (mk op (maxSize op) (farBufs op))) &&
+  msg (.call (mk op (maxSize op + 1) (farBufs op))) ==
+    s!"{op.symbol}: {nbufs op} disjoint buffers of {maxSize op + 1} bytes do not fit in the 2^64-byte address space" &&
+  msg (.call (mk op (2 ^ 64 - 1) (farBufs op))) ==
+    s!"{op.symbol}: {nbufs op} disjoint buffers of 18446744073709551615 bytes do not fit in the 2^64-byte address space"
+-- The example of the review: a `2 ^ 63`-byte compare-exchange on three bases.
+#guard msg (.call (.compareExchange (2 ^ 63) (xa .X9) (xa .X10) (xa .X11) .seqCst .seqCst)) ==
+  "__atomic_compare_exchange: 3 disjoint buffers of 9223372036854775808 bytes do not fit in the 2^64-byte address space"
 #guard ops.all fun op =>
   msg (.call (mk op 0 (farBufs op))) == s!"{op.symbol}: size 0 (no object)" &&
   msg (.call (mk op (2 ^ 64) (farBufs op))) ==
@@ -234,19 +262,48 @@ def storeOrders : List Order := [.relaxed, .release, .seqCst]
 
 /-! ## Base registers -/
 
--- Every buffer of every operation, based on every register: refused exactly when the base is
--- one of the call's argument registers (`x0` up to `nargs op - 1`), which the setup writes.
+-- Every buffer of every operation, based on every register. Buffer `k` is argument `k + 1`, set
+-- up into `x(k+1)` after `x0`, …, `xk`: it is refused exactly when its base is one of those or
+-- its own destination, `x0` up to `x(k+1)`, and accepted for a register written later.
+def baseMsg (op : LibOp) : String :=
+  s!"{op.symbol}: an operand's base register is an argument register the setup has already written"
 #guard ops.all fun op => (List.range (nbufs op)).all fun k => xregs.all fun r =>
   let bs := (farBufs op).set k (xa r 0)
   let clash := (List.range (nbufs op)).any fun k' => k' != k && bs[k']? == bs[k]?
-  let isArg := (argRegs.take (nargs op)).contains r
-  clash || (msg (.call (mk op 3 bs)) ==
-    if isArg then s!"{op.symbol}: an operand's base register is an argument register" else "ok")
--- The first argument register not written is accepted: `x4` for a load, `x5` for an exchange.
-#guard accepted (.call (.load 3 (xa .X4) (xa .X9) .seqCst))
-#guard accepted (.call (.exchange 3 (xa .X5) (xa .X9) (xa .X10) .seqCst))
-#guard msg (.call (.exchange 3 (xa .X4) (xa .X9) (xa .X10) .seqCst)) ==
-  "__atomic_exchange: an operand's base register is an argument register"
+  let written := (argRegs.take (k + 2)).contains r
+  clash || (msg (.call (mk op 3 bs)) == if written then baseMsg op else "ok")
+-- Directed: a load's object on `x2` or `x3` (written later), its result on `x3`, accepted; its
+-- result on `x1` (written earlier) or `x2` (its own destination), refused. The last
+-- argument's base may be any later argument register: an exchange's result on `x4`.
+#guard accepted (.call (.load 3 (xa .X2) (xa .X9) .seqCst))
+#guard accepted (.call (.load 3 (xa .X3) (xa .X9) .seqCst))
+#guard accepted (.call (.load 3 (xa .X9) (xa .X3) .seqCst))
+#guard msg (.call (.load 3 (xa .X9) (xa .X1) .seqCst)) == baseMsg .load
+#guard msg (.call (.load 3 (xa .X9) (xa .X2) .seqCst)) == baseMsg .load
+#guard msg (.call (.load 3 (xa .X1) (xa .X9) .seqCst)) == baseMsg .load
+#guard accepted (.call (.exchange 3 (xa .X9) (xa .X10) (xa .X4) .seqCst))
+#guard msg (.call (.exchange 3 (xa .X9) (xa .X10) (xa .X3) .seqCst)) == baseMsg .exchange
+-- A large displacement is set up through the destination itself (`movz`/`movk`, then `add`),
+-- so its own destination is refused there too, and a later register accepted.
+#guard msg (.call (.load 3 (xa .X1 0x12345) (xa .X9) .seqCst)) == baseMsg .load
+#guard accepted (.call (.load 3 (xa .X2 0x12345) (xa .X9) .seqCst))
+
+/-! ## Buffers below `sp`
+
+AAPCS64 has no red zone: an `sp`-based buffer with a negative displacement is in the callee's
+stack space. Every buffer of every operation, at `[sp, #-8]` for 24 bytes (and `[sp, #-1]` for
+3), is refused; the clean twin at `[sp, #0]` is accepted. -/
+
+def belowMsg (op : LibOp) : String :=
+  s!"{op.symbol}: an sp-based buffer starts below sp, in the callee's stack space (AAPCS64 has no red zone)"
+#guard ops.all fun op => (List.range (nbufs op)).all fun k =>
+  accepted (.call (mk op 24 ((farBufs op).set k ⟨.SP, 0⟩))) &&
+  msg (.call (mk op 24 ((farBufs op).set k ⟨.SP, -8⟩))) == belowMsg op &&
+  msg (.call (mk op 3 ((farBufs op).set k ⟨.SP, -1⟩))) == belowMsg op
+-- The review's case: a 24-byte load into `[sp, #-8]`.
+#guard msg (.call (.load 24 (xa .X9) ⟨.SP, -8⟩ .seqCst)) == belowMsg .load
+-- A register base below `sp` cannot be seen statically: `LibSpec.StackApart` is the premise.
+#guard accepted (.call (.load 24 (xa .X9) (xa .X10 (-8)) .seqCst))
 
 /-! ## The first reason wins -/
 
@@ -264,7 +321,7 @@ def storeOrders : List Order := [.relaxed, .release, .seqCst]
 /-- Accepted calls of every operation, size class, base form and order. -/
 def cases : List LibSpec :=
   ops.flatMap fun op =>
-    [mk op 3 (sepBufs op 3), mk op 24 (sepBufs op 24), mk op (2 ^ 64 - 1) (farBufs op),
+    [mk op 3 (sepBufs op 3), mk op 24 (sepBufs op 24), mk op (maxSize op) (farBufs op),
      mk op 17 ((farBufs op).set 0 ⟨.SP, 8⟩), mk op 5 ((farBufs op).map fun a => { a with
        disp := 0x123456789 }), mk op 3 ((farBufs op).map fun a => { a with disp := -5000 }),
      mk op 9 (farBufs op) .relaxed .relaxed]
@@ -305,7 +362,12 @@ example : ∀ c, libCall (.fetchOp .add 3 (xa .X9) (xa .X9 3) (xa .X9 6) .seqCst
   libCall_fetchOp _ _ _ _ _ _
 example : ∀ c, libCall (.call (.load 8 (xa .X9) (xa .X10) .seqCst)) ≠ .ok c :=
   libCall_inline rfl
+example : ∀ c, libCall (.call (.load 24 (xa .X9) ⟨.SP, -8⟩ .seqCst)) ≠ .ok c :=
+  libCall_belowSp rfl
+example : ∀ c, libCall (.call (.compareExchange (2 ^ 63) (xa .X9) (xa .X10) (xa .X11) .seqCst
+    .seqCst)) ≠ .ok c :=
+  libCall_too_big (by decide)
 example : ∃ c, libCall (.call (.load 3 (xa .X9) (xa .X9 3) .seqCst)) = .ok c :=
-  (libCall_isOk_iff _).mpr ⟨_, rfl, by decide, by decide, rfl, rfl, rfl, rfl, by decide⟩
+  (libCall_isOk_iff _).mpr ⟨_, rfl, by unfold LibSpec.Valid; decide⟩
 
 end A64LibAtomicTests

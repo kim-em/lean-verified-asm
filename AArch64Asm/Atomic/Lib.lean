@@ -22,7 +22,11 @@ arguments in `x0`–`x5`, `n` as a `size_t` in `x0`, the orders as the `__ATOMIC
 | load             | `void __atomic_load(size_t n, void *obj, void *ret, int order)`        |
 | store            | `void __atomic_store(size_t n, void *obj, void *val, int order)`       |
 | exchange         | `void __atomic_exchange(size_t n, void *obj, void *val, void *ret, int order)` |
-| compare_exchange | `bool __atomic_compare_exchange(size_t n, void *obj, void *exp, void *des, int success, int failure)` (the flag in `w0`) |
+| compare_exchange | `bool __atomic_compare_exchange(size_t n, void *obj, void *exp, void *des, int success, int failure)` (the flag in the low byte of `w0`) |
+
+**The compare-exchange's flag** is a C `bool`, which AAPCS64 returns in the low byte of `w0`
+only: bits 8 and up of `x0` are unspecified, so a caller must test the low byte (`tst w0, #0xff`
+or `uxtb`), not all of `w0`. The return theorem of step 20.19b says the same.
 
 Unlike x86-64 (`X86Asm.Atomic.LibOp`), there are no 16-byte entry points: AArch64's 16-byte
 operations are always inline. The sizes 1, 2, 4, 8 and 16 are the inline blocks', and an object
@@ -34,15 +38,24 @@ and every access to it must agree on going through libatomic, which may use a lo
   interface has no such entry point, and C defines them only on integer types, whose sizes are
   inline;
 * `n = 0`, `n ≥ 2 ^ 64` (it does not fit `size_t`), and the inline sizes (`LibSpec.sizeOk`);
+* buffers that cannot all be disjoint: `k` buffers of `n` bytes with `k · n > 2 ^ 64`
+  (`LibSpec.fitsB`), whatever their bases;
 * a displacement outside the signed 64-bit range (`Block.Addr.dispOk`);
+* an `sp`-based buffer with a negative displacement (`LibSpec.belowSp`): AAPCS64 has no red
+  zone, so it lies in stack space the callee may use;
 * two operand buffers that visibly overlap (`LibSpec.overlap`). The `n`-byte buffers the
   postcondition distinguishes must be pairwise separate, and separate from the object: `obj, ret`
   (load), `obj, val` (store), `obj, val, ret` (exchange), and `obj, exp, des`
   (compare-exchange). An exchange with `val = ret` could not both keep the input and return the
   old value there. Overlap through different base registers cannot be seen here; the
-  call-boundary contracts require the buffers separate (`⋆`);
+  call-boundary contracts require the buffers separate (`⋆`), as flat, untagged addresses, and
+  clear of the callee's stack space (`LibSpec.BuffersOk`, "The buffers' run-time premises"
+  below);
 * memory orders C11 does not allow for the operation (`LibSpec.ordersOk`);
-* an operand whose base register is an argument register the setup writes (`SetupOk`).
+* an operand whose base register is an argument register the setup has already written when
+  the operand's address is computed: an earlier argument's, or its own (`SetupOk`). A register
+  written later may be a base: a load's object may be based on `x3`, which the order is
+  written to after the object's address is in `x1`.
 
 **The block** is the argument setup (`setupV`, a `Verified` fragment: afterwards `x0`, `x1`, …
 hold the arguments in AAPCS64's order, `setup_spec`) followed by `bl sym` (`LibCall.call`, the
@@ -157,10 +170,44 @@ def setupProg (args : List (XReg × Arg)) : Code :=
 theorem setupProg_cons (r : XReg) (x : Arg) (rest : List (XReg × Arg)) :
     setupProg ((r, x) :: rest) = x.ins r ++ setupProg rest := rfl
 
+/-- No argument reads a register the setup has already written when its code runs: neither a
+register of `w` (written before it) nor its own destination, which `Block.setup` and
+`movInto` may write before reading the base. A register written later is read before it
+changes, so it may be read. -/
+def readsOk : List XReg → List (XReg × Arg) → Bool
+  | _, [] => true
+  | w, (r, x) :: rest =>
+    x.reads.all (fun b => decide (b ≠ r) && w.all fun d => decide (b ≠ d)) && readsOk (r :: w) rest
+
+theorem readsOk_cons {w : List XReg} {r : XReg} {x : Arg} {rest : List (XReg × Arg)} :
+    readsOk w ((r, x) :: rest) = true ↔
+      (∀ b ∈ x.reads, b ≠ r ∧ ∀ d ∈ w, b ≠ d) ∧ readsOk (r :: w) rest = true := by
+  simp [readsOk, List.all_eq_true]
+
+theorem readsOk_mono : ∀ {args : List (XReg × Arg)} {w w' : List XReg},
+    readsOk w args = true → (∀ d ∈ w', d ∈ w) → readsOk w' args = true
+  | [], _, _, _, _ => rfl
+  | (r, x) :: rest, w, w', h, hw => by
+    obtain ⟨h₁, h₂⟩ := readsOk_cons.mp h
+    refine readsOk_cons.mpr ⟨fun b hb => ⟨(h₁ b hb).1, fun d hd => (h₁ b hb).2 d (hw d hd)⟩,
+      readsOk_mono h₂ fun d hd => ?_⟩
+    rcases List.mem_cons.mp hd with rfl | hd
+    · exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (hw d hd)
+
+theorem readsOk_avoid : ∀ {args : List (XReg × Arg)} {w : List XReg},
+    readsOk w args = true → ∀ p ∈ args, ∀ b ∈ p.2.reads, ∀ d ∈ w, b ≠ d
+  | [], _, _, p, hp => nomatch hp
+  | (r, x) :: rest, w, h, p, hp => by
+    obtain ⟨h₁, h₂⟩ := readsOk_cons.mp h
+    rcases List.mem_cons.mp hp with rfl | hp
+    · exact fun b hb => (h₁ b hb).2
+    · exact fun b hb d hd => readsOk_avoid h₂ p hp b hb d (List.mem_cons_of_mem _ hd)
+
 /-- The arguments can be set up in order: distinct destination registers, and no argument reads
-a destination register. -/
+a register written before its own code, or its own destination (`readsOk`). -/
 def SetupOk (args : List (XReg × Arg)) : Prop :=
-  (args.map Prod.fst).Nodup ∧ ∀ p ∈ args, ∀ b ∈ p.2.reads, ∀ d ∈ args.map Prod.fst, b ≠ d
+  (args.map Prod.fst).Nodup ∧ readsOk [] args = true
 
 instance (args : List (XReg × Arg)) : Decidable (SetupOk args) := by
   unfold SetupOk; infer_instance
@@ -210,9 +257,9 @@ theorem setup_spec : ∀ (args : List (XReg × Arg)) (_ : SetupOk args)
     obtain ⟨hnd, hrd⟩ := h
     have hnd' : (rest.map Prod.fst).Nodup := (List.nodup_cons.mp hnd).2
     have hr : r ∉ rest.map Prod.fst := (List.nodup_cons.mp hnd).1
-    have hok : SetupOk rest := ⟨hnd', fun p hp b hb d hd =>
-      hrd p (List.mem_cons_of_mem _ hp) b hb d (List.mem_cons_of_mem _ hd)⟩
-    have hx : r ∉ x.reads := fun hb => hrd (r, x) List.mem_cons_self r hb r List.mem_cons_self rfl
+    obtain ⟨hx₁, hrd'⟩ := readsOk_cons.mp hrd
+    have hok : SetupOk rest := ⟨hnd', readsOk_mono hrd' fun _ h => nomatch h⟩
+    have hx : r ∉ x.reads := fun hb => (hx₁ r hb).1 rfl
     refine FragmentSpec.of_eq machine (setupProg_cons r x rest) ?_
     intro l
     refine Block.seq' (l := l) (Block.usedLabels_nil (Arg.usedLabels_ins r x))
@@ -225,7 +272,7 @@ theorem setup_spec : ∀ (args : List (XReg × Arg)) (_ : SetupOk args)
       · rw [ha₃.1 _ hr]; exact h₁
       · rw [h₃ p hp]
         exact Arg.val_congr p.2
-          (fun b hb => ha₁.1 b fun hm => hrd p (List.mem_cons_of_mem _ hp) b hb r List.mem_cons_self
+          (fun b hb => ha₁.1 b fun hm => readsOk_avoid hrd' p hp b hb r List.mem_cons_self
             (List.mem_singleton.mp hm))
           (ha₁.2.1 rfl)
     · rcases hb with hb | hb
@@ -273,7 +320,7 @@ def inlineSize (n : Nat) : Bool := n == 1 || n == 2 || n == 4 || n == 8 || n == 
 point (`LibSpec.op`), the arguments (`LibSpec.args`) and the call-boundary theorems all come
 from it, so a call and the contract it is proved against cannot disagree:
 `load n obj ret`, `store n obj val`, `exchange n obj val ret`, and `compareExchange n obj exp
-des` (the flag in `w0`). -/
+des` (the flag in the low byte of `w0`). -/
 inductive LibSpec where
   | load (n : Nat) (obj ret : Addr) (o : Order)
   | store (n : Nat) (obj val : Addr) (o : Order)
@@ -338,10 +385,22 @@ def anyPair (f : Addr → Addr → Bool) : List Addr → Bool
 val`, or a compare-exchange whose expected buffer overlaps the object. -/
 def overlap (sp : LibSpec) : Bool := anyPair (visiblyOverlap sp.size) sp.addrs
 
-/-- The operands are well-formed: the size (`sizeOk`), every displacement a signed 64-bit
-number (`Addr.dispOk`), and no two operand buffers visibly overlapping (`overlap`). -/
+/-- The buffers can be pairwise disjoint at all: `k` buffers of `n` bytes need `k · n` bytes,
+at most the `2 ^ 64` of the address space. A compare-exchange of `2 ^ 63` bytes, say, cannot
+have three disjoint buffers whatever their bases. -/
+def fitsB (sp : LibSpec) : Bool := decide (sp.addrs.length * sp.size ≤ 2 ^ 64)
+
+/-- An `sp`-based buffer starts below `sp` (a negative displacement): it reaches into the
+stack space the callee may use, since AAPCS64 has no red zone. The run-time premise is
+`LibSpec.StackApart`; this is the part a static check can see. -/
+def belowSp (sp : LibSpec) : Bool :=
+  sp.addrs.any fun a => decide (a.base = .SP) && decide (a.disp < 0)
+
+/-- The operands are well-formed: the size (`sizeOk`), the buffers able to fit (`fitsB`), every
+displacement a signed 64-bit number (`Addr.dispOk`), no `sp`-based buffer below `sp`
+(`belowSp`), and no two operand buffers visibly overlapping (`overlap`). -/
 def shapeOk (sp : LibSpec) : Bool :=
-  sp.sizeOk && sp.addrs.all (·.dispOk) && !sp.overlap
+  sp.sizeOk && sp.fitsB && sp.addrs.all (·.dispOk) && !sp.belowSp && !sp.overlap
 
 /-- Why `libCall` refuses `sp` (the first reason), or `none`. -/
 def reason? (sp : LibSpec) : Option String :=
@@ -351,12 +410,16 @@ def reason? (sp : LibSpec) : Option String :=
   else if 2 ^ 64 ≤ n then some s!"{sym}: the size {n} does not fit size_t"
   else if inlineSize n then
     some s!"{sym}: {n} bytes is an inline size (1, 2, 4, 8 or 16): use the inline block"
+  else if !sp.fitsB then
+    some s!"{sym}: {sp.addrs.length} disjoint buffers of {n} bytes do not fit in the 2^64-byte address space"
   else if !sp.addrs.all (·.dispOk) then
     some s!"{sym}: a displacement does not fit 64 bits"
+  else if sp.belowSp then
+    some s!"{sym}: an sp-based buffer starts below sp, in the callee's stack space (AAPCS64 has no red zone)"
   else if sp.overlap then some s!"{sym}: two operand buffers overlap (they must be disjoint)"
   else if !sp.ordersOk then some s!"{sym}: memory orders C11 does not allow for this operation"
   else if ¬SetupOk sp.args then
-    some s!"{sym}: an operand's base register is an argument register"
+    some s!"{sym}: an operand's base register is an argument register the setup has already written"
   else none
 
 @[simp] theorem size_load (n : Nat) (obj ret : Addr) (o : Order) :
@@ -414,13 +477,20 @@ theorem reason?_eq_none_iff (sp : LibSpec) :
   have h0' : 0 < sp.size := by omega
   by_cases h2 : inlineSize sp.size = true
   · simp [h0, h1, h2, shapeOk, sizeOk]
+  by_cases h7 : sp.fitsB = true
+  rotate_left
+  · simp [h0, h1, h2, h7, shapeOk, sizeOk]
   by_cases h3 : sp.addrs.all (·.dispOk) = true
-  · by_cases h4 : sp.overlap = true
-    · simp [h0, h1, h2, h3, h4, shapeOk, sizeOk]
-    by_cases h5 : sp.ordersOk = true
-    · by_cases h6 : SetupOk sp.args <;> simp [h0, h1, h0', h1', h2, h3, h4, h5, h6, shapeOk, sizeOk]
-    · simp [h0, h1, h2, h3, h4, h5, shapeOk, sizeOk]
-  · simp [h0, h1, h2, h3, shapeOk, sizeOk]
+  rotate_left
+  · simp [h0, h1, h2, h3, h7, shapeOk, sizeOk]
+  by_cases h8 : sp.belowSp = true
+  · simp [h0, h1, h2, h3, h7, h8, shapeOk, sizeOk]
+  by_cases h4 : sp.overlap = true
+  · simp [h0, h1, h2, h3, h4, h7, h8, shapeOk, sizeOk]
+  by_cases h5 : sp.ordersOk = true
+  · by_cases h6 : SetupOk sp.args <;>
+      simp [h0, h1, h0', h1', h2, h3, h4, h5, h6, h7, h8, shapeOk, sizeOk]
+  · simp [h0, h1, h2, h3, h4, h5, h7, h8, shapeOk, sizeOk]
 
 end LibSpec
 
@@ -510,25 +580,38 @@ theorem libCall_eq_ok_iff {r : LibReq} {c : LibCall} : libCall r = .ok c ↔ r =
   · rintro rfl
     simp [libCall, c.orders, c.shape, c.ok]
 
+/-- The conditions `libCall` checks, spelled out (`LibSpec.shapeOk` and the rest). -/
+def LibSpec.Valid (sp : LibSpec) : Prop :=
+  0 < sp.size ∧ sp.size < 2 ^ 64 ∧ inlineSize sp.size = false ∧
+    sp.addrs.length * sp.size ≤ 2 ^ 64 ∧ sp.addrs.all (·.dispOk) = true ∧
+    sp.belowSp = false ∧ sp.overlap = false ∧ sp.ordersOk = true ∧ SetupOk sp.args
+
+theorem LibSpec.valid_iff (sp : LibSpec) :
+    sp.Valid ↔ sp.ordersOk = true ∧ sp.shapeOk = true ∧ SetupOk sp.args := by
+  simp only [Valid, shapeOk, sizeOk, fitsB, Bool.and_eq_true, Bool.not_eq_true',
+    decide_eq_true_eq]
+  constructor
+  · rintro ⟨h0, h1, h2, h7, h3, h8, h4, h5, h6⟩
+    exact ⟨h5, ⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h7⟩, h3⟩, h8⟩, h4⟩, h6⟩
+  · rintro ⟨h5, ⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h7⟩, h3⟩, h8⟩, h4⟩, h6⟩
+    exact ⟨h0, h1, h2, h7, h3, h8, h4, h5, h6⟩
+
+theorem LibCall.valid (c : LibCall) : c.spec.Valid :=
+  (LibSpec.valid_iff _).mpr ⟨c.orders, c.shape, c.ok⟩
+
 /-- **The characterisation**: `libCall` accepts exactly the generic calls whose size is
-`0 < n < 2 ^ 64` and not inline, whose displacements are signed 64-bit numbers, whose operand
+`0 < n < 2 ^ 64` and not inline, whose buffers fit the address space together, whose
+displacements are signed 64-bit numbers, with no `sp`-based buffer below `sp`, whose operand
 buffers do not visibly overlap, whose orders C11 allows, and whose arguments can be set up in
-order. -/
+order (`LibSpec.Valid`). -/
 theorem libCall_isOk_iff (r : LibReq) :
-    (∃ c, libCall r = .ok c) ↔ ∃ sp, r = .call sp ∧
-      0 < sp.size ∧ sp.size < 2 ^ 64 ∧ inlineSize sp.size = false ∧
-      sp.addrs.all (·.dispOk) = true ∧ sp.overlap = false ∧ sp.ordersOk = true ∧
-      SetupOk sp.args := by
+    (∃ c, libCall r = .ok c) ↔ ∃ sp, r = .call sp ∧ sp.Valid := by
   constructor
   · rintro ⟨c, h⟩
-    have hc := c.shape
-    simp only [LibSpec.shapeOk, LibSpec.sizeOk, Bool.and_eq_true, Bool.not_eq_true',
-      decide_eq_true_eq] at hc
-    exact ⟨c.spec, libCall_eq_ok_iff.mp h, hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2, hc.1.2, hc.2,
-      c.orders, c.ok⟩
-  · rintro ⟨sp, rfl, h0, h1, h2, h3, h4, h5, h6⟩
-    refine ⟨{ spec := sp, ok := h6, orders := h5, shape := ?_ }, libCall_eq_ok_iff.mpr rfl⟩
-    simp [LibSpec.shapeOk, LibSpec.sizeOk, h0, h1, h2, h3, h4]
+    exact ⟨c.spec, libCall_eq_ok_iff.mp h, c.valid⟩
+  · rintro ⟨sp, rfl, hv⟩
+    obtain ⟨h5, hs, h6⟩ := (LibSpec.valid_iff sp).mp hv
+    exact ⟨{ spec := sp, ok := h6, orders := h5, shape := hs }, libCall_eq_ok_iff.mpr rfl⟩
 
 /-- A refused call's message is the first reason `LibSpec.reason?` gives. -/
 theorem libCall_call_error {sp : LibSpec} {e : String} (h : sp.reason? = some e) :
@@ -537,10 +620,8 @@ theorem libCall_call_error {sp : LibSpec} {e : String} (h : sp.reason? = some e)
     rw [(LibSpec.reason?_eq_none_iff sp).mpr hv] at h; cases h
   simp [libCall, hn, h]
 
-theorem libCall_refused {r : LibReq}
-    (h : ∀ sp, r = .call sp → ¬(0 < sp.size ∧ sp.size < 2 ^ 64 ∧ inlineSize sp.size = false ∧
-      sp.addrs.all (·.dispOk) = true ∧ sp.overlap = false ∧ sp.ordersOk = true ∧
-      SetupOk sp.args)) (c : LibCall) : libCall r ≠ .ok c := fun hc => by
+theorem libCall_refused {r : LibReq} (h : ∀ sp, r = .call sp → ¬sp.Valid) (c : LibCall) :
+    libCall r ≠ .ok c := fun hc => by
   obtain ⟨sp, hr, hv⟩ := (libCall_isOk_iff r).mp ⟨c, hc⟩
   exact h sp hr hv
 
@@ -557,42 +638,92 @@ theorem libCall_rmw (op : RmwOp) (n : Nat) (obj val : Addr) (o : Order) (c : Lib
 /-- A size of 0 is refused. -/
 theorem libCall_size_zero {sp : LibSpec} (h : sp.size = 0) (c : LibCall) :
     libCall (.call sp) ≠ .ok c :=
-  libCall_refused (fun _ e hv => by cases e; omega) c
+  libCall_refused (fun _ e hv => by cases e; unfold LibSpec.Valid at hv; have := hv.1; omega) c
 
 /-- A size that does not fit `size_t` is refused. -/
 theorem libCall_size_large {sp : LibSpec} (h : 2 ^ 64 ≤ sp.size) (c : LibCall) :
     libCall (.call sp) ≠ .ok c :=
-  libCall_refused (fun _ e hv => by cases e; omega) c
+  libCall_refused (fun _ e hv => by cases e; unfold LibSpec.Valid at hv; have := hv.2.1; omega) c
 
 /-- An inline size (1, 2, 4, 8 or 16) is refused: the inline blocks serve it. -/
 theorem libCall_inline {sp : LibSpec} (h : inlineSize sp.size = true) (c : LibCall) :
     libCall (.call sp) ≠ .ok c :=
-  libCall_refused (fun _ e hv => by cases e; rw [h] at hv; exact Bool.noConfusion hv.2.2.1) c
+  libCall_refused (fun _ e hv => by cases e; unfold LibSpec.Valid at hv; rw [h] at hv; exact Bool.noConfusion hv.2.2.1) c
+
+/-- Buffers that cannot all be disjoint (`k · n > 2 ^ 64`) are refused. -/
+theorem libCall_too_big {sp : LibSpec} (h : 2 ^ 64 < sp.addrs.length * sp.size) (c : LibCall) :
+    libCall (.call sp) ≠ .ok c :=
+  libCall_refused (fun _ e hv => by cases e; unfold LibSpec.Valid at hv; have := hv.2.2.2.1; omega) c
+
+/-- An `sp`-based buffer below `sp` is refused. -/
+theorem libCall_belowSp {sp : LibSpec} (h : sp.belowSp = true) (c : LibCall) :
+    libCall (.call sp) ≠ .ok c :=
+  libCall_refused (fun _ e hv => by
+    cases e; unfold LibSpec.Valid at hv; rw [h] at hv; exact Bool.noConfusion hv.2.2.2.2.2.1) c
 
 /-- Visibly overlapping operand buffers are refused. -/
 theorem libCall_overlap {sp : LibSpec} (h : sp.overlap = true) (c : LibCall) :
     libCall (.call sp) ≠ .ok c :=
   libCall_refused (fun _ e hv => by
-    cases e; rw [h] at hv; exact Bool.noConfusion hv.2.2.2.2.1) c
+    cases e; unfold LibSpec.Valid at hv; rw [h] at hv; exact Bool.noConfusion hv.2.2.2.2.2.2.1) c
 
 /-- Memory orders C11 does not allow are refused. -/
 theorem libCall_orders {sp : LibSpec} (h : sp.ordersOk = false) (c : LibCall) :
     libCall (.call sp) ≠ .ok c :=
   libCall_refused (fun _ e hv => by
-    cases e; rw [h] at hv; exact Bool.noConfusion hv.2.2.2.2.2.1) c
+    cases e; unfold LibSpec.Valid at hv; rw [h] at hv; exact Bool.noConfusion hv.2.2.2.2.2.2.2.1) c
 
-/-- An accepted call's size is one libatomic's generic entry points serve here. -/
+/-- An accepted call's size is one libatomic's generic entry points serve here, and its buffers
+fit the address space together. -/
 theorem LibCall.size_ok (c : LibCall) :
-    0 < c.spec.size ∧ c.spec.size < 2 ^ 64 ∧ inlineSize c.spec.size = false := by
-  have hc := c.shape
-  simp only [LibSpec.shapeOk, LibSpec.sizeOk, Bool.and_eq_true, Bool.not_eq_true',
-    decide_eq_true_eq] at hc
-  exact ⟨hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2⟩
+    0 < c.spec.size ∧ c.spec.size < 2 ^ 64 ∧ inlineSize c.spec.size = false ∧
+      c.spec.addrs.length * c.spec.size ≤ 2 ^ 64 :=
+  ⟨c.valid.1, c.valid.2.1, c.valid.2.2.1, c.valid.2.2.2.1⟩
 
-/-- An accepted call's operand buffers do not visibly overlap. -/
-theorem LibCall.no_overlap (c : LibCall) : c.spec.overlap = false := by
-  have hc := c.shape
-  simp only [LibSpec.shapeOk, Bool.and_eq_true, Bool.not_eq_true'] at hc
-  exact hc.2
+/-- An accepted call has no `sp`-based buffer below `sp`, and its operand buffers do not visibly
+overlap. -/
+theorem LibCall.no_overlap (c : LibCall) : c.spec.belowSp = false ∧ c.spec.overlap = false :=
+  ⟨c.valid.2.2.2.2.2.1, c.valid.2.2.2.2.2.2.1⟩
+
+/-! ## The buffers' run-time premises
+
+What the static checks cannot see, the call-boundary contracts (step 20.19b) take as premises,
+about the state `s` the block starts in (the setup changes neither `sp` nor the bases):
+
+* **Flat, untagged addresses** (`LibSpec.Untagged`). Every buffer's bytes have a zero top byte.
+  With Top Byte Ignore, as in Linux user space, a tagged pointer reaches the address with its
+  top byte cleared, so `[x9]` and `[x9, #(2^56 + 1)]` would overlap after translation although
+  they are far apart as 64-bit values. The model does not translate addresses: it compares them
+  flat, as 64-bit values modulo `2 ^ 64`, and requiring untagged buffers makes that comparison
+  the translated one. The pairwise separation of the buffers (`⋆` in the contracts) is stated on
+  these flat addresses.
+* **Clear of the callee's stack** (`LibSpec.StackApart s A`). AAPCS64 has no red zone, so the
+  callee may use the `A` bytes below `sp` for its own frame. No buffer may overlap them, or
+  libatomic's result copy could overwrite the callee's data (or its frame the operands). The
+  allowance `A` is a parameter, like the TLS resolver's. `libCall` refuses the case it can see,
+  an `sp`-based buffer with a negative displacement (`LibSpec.belowSp`). -/
+
+/-- The `m` bytes at `x` and the `k` bytes at `y` are disjoint, as flat 64-bit addresses
+(modulo `2 ^ 64`). -/
+def Apart (x : BitVec 64) (m : Nat) (y : BitVec 64) (k : Nat) : Prop :=
+  ∀ i < m, ∀ j < k, x + BitVec.ofNat 64 i ≠ y + BitVec.ofNat 64 j
+
+namespace LibSpec
+
+/-- Every buffer is untagged in `s`: its `n` bytes lie below `2 ^ 56`, so their top byte is
+zero and the flat addresses are the translated ones. -/
+def Untagged (sp : LibSpec) (s : MachineData) : Prop :=
+  ∀ a ∈ sp.addrs, (a.val s).toNat + sp.size ≤ 2 ^ 56
+
+/-- No buffer overlaps the `A` bytes below `sp` in `s`, the callee's stack space. -/
+def StackApart (sp : LibSpec) (s : MachineData) (A : Nat) : Prop :=
+  ∀ a ∈ sp.addrs, Apart (a.val s) sp.size (s.regs.SP.toBitVec - BitVec.ofNat 64 A) A
+
+/-- **The call's buffer premise**: the buffers untagged and clear of the callee's stack
+space. Their pairwise separation is the contracts' `⋆`. -/
+def BuffersOk (sp : LibSpec) (s : MachineData) (A : Nat) : Prop :=
+  sp.Untagged s ∧ sp.StackApart s A
+
+end LibSpec
 
 end AArch64Asm.Atomic

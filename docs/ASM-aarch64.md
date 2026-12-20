@@ -4120,6 +4120,29 @@ A1–A5 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps found by the AArch64 feasibility
 (milestone 14)"). The floating-point form of the pool load (`ldr dN`) waits on the SIMD and FP
 registers of milestone 18.
 
+## libatomic calls
+
+`AArch64Asm.Atomic.Lib` (milestone 20, step 20.19a) emits calls to libatomic's generic entry
+points for atomic objects of a size `n` the inline blocks do not cover (`0 < n < 2^64`, not 1, 2,
+4, 8 or 16): `__atomic_load`, `__atomic_store`, `__atomic_exchange` and
+`__atomic_compare_exchange`, with the AAPCS64 arguments in `x0`–`x5` and the orders as the
+`__ATOMIC_*` constants. The argument setup is a `Verified` fragment (`setupV`, `setup_spec`),
+followed by `bl sym`. The checked constructor `libCall` refuses what the module documentation
+lists, characterised by `libCall_isOk_iff`.
+
+* **The compare-exchange's flag is in the low byte of `w0`.** The entry point returns a C
+  `bool`, and AAPCS64 guarantees only its low byte: bits 8 and up of `x0` are unspecified. A
+  caller must test the low byte (`tst w0, #0xff`, or `uxtb` first), not all of `w0`.
+* **The buffers** (the object and the operand buffers, `n` bytes each) must be pairwise
+  disjoint, untagged and clear of the callee's stack space. Disjointness is checked on flat
+  64-bit addresses, so the call contract requires untagged operands (`LibSpec.Untagged`: every
+  byte below `2^56`). Under Top Byte Ignore, two tagged pointers far apart as 64-bit values may
+  name overlapping memory, and the model does not translate addresses. There is no red zone, so
+  no buffer may overlap the stack space below `sp` that the callee may use
+  (`LibSpec.StackApart`). `libCall` refuses the overlaps it can see: buffers on the same base
+  less than `n` apart, an `sp`-based buffer with a negative displacement, and `k` buffers of `n`
+  bytes with `k · n > 2^64`, which cannot all be disjoint.
+
 ## What is not there yet
 
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
