@@ -9,6 +9,7 @@ import AArch64Asm.Guarded
 import AArch64Asm.Linked
 import AArch64Asm.Feasibility.Frame
 import AArch64Asm.Link.Lowering
+import AArch64Asm.Link.Tls
 
 /-!
 # Unit tests of the AArch64 code-model checker and link checker
@@ -2161,6 +2162,148 @@ theorem tlsDescRet_dyn (fn arg ret : Int64) (n : Nat) (R' : DataMem → Prop)
     (by decide) (by decide) (fun l' hl' => (dynModel_module l' 2 hl').2.2) 0x9000
     (ret := ret) he y hy hyf v
   exact ⟨by decide, by decide, dynModel_wf _, _, t', h, dynModel_wf _, h.1, by decide, hv⟩
+
+/-! ### The descriptor call, end to end
+
+A concrete round trip through `generalDynamic_runs` and its linked-image form: a ready state
+with the descriptor filled and `sp` aligned exists, the sequence's prefix reaches the resolver's
+entry, and a return the contract allows, from the blockless thread, gives `d`'s address. -/
+
+section DescRoundTrip
+
+/-- The resolver function and argument the descriptor of `d` holds. -/
+def fnD : Int64 := 0x40000
+def argD : Int64 := 0x1234
+/-- The loader's memory: one byte, at `0x50000`, outside the descriptor. -/
+def LpD : BitVec 64 → Prop := fun a => a = 0x50000
+
+/-- The descriptor's bytes: `fnD` then `argD`, at `0x30020`. -/
+def descBytes : List UInt8 := fnD.toUInt64.toBytes ++ argD.toUInt64.toBytes
+
+/-- A state ready for the call: the thread pointer `0x7000`, `sp` 16-aligned, memory exactly the
+filled descriptor. -/
+def sD : MachineData :=
+  { regs := { SP := 0x80000 }, tpidrEL0 := 0x7000, dmem := descBytes.At (0x30020 : Int64).toBitVec }
+
+theorem filled : dynModel.TlsDescFilled "d" fnD argD = Eq (descBytes.At (0x30020 : Int64).toBitVec) := by
+  rw [dynModel.tlsDescFilled_eq (d := 0x30020) (by rfl), descBytes, Mem.At_append_sep _ _ _ (by decide)]
+  rfl
+
+theorem reserve_zero (r : BitVec 64) : Kraken.Stack.Reserve 0 r = Std.ExtHashMap.emp :=
+  Kraken.Stack.Owned.zero _
+
+theorem ready : dynModel.TlsDescReady bareThread "d" fnD argD 0 Std.ExtHashMap.emp LpD sD := by
+  refine ⟨rfl, dynModel_wf _, fun _ _ _ _ hb => by simp [bareThread] at hb, by decide, ?_, ?_, ?_⟩
+  · intro m hm a ha
+    rw [reserve_zero, Std.ExtHashMap.sep_emp, Std.ExtHashMap.sep_emp, filled] at hm
+    subst hm
+    obtain ⟨i, hi, rfl⟩ := (mem_At_iff _ _ _).1 ha
+    simp only [descBytes, List.length_append, UInt64.toBytes_length] at hi
+    intro h
+    have := congrArg BitVec.toNat h
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at this
+    have e : ((0x30020 : Int64).toBitVec.toNat) = 0x30020 := by decide
+    have e2 : (0x50000 : BitVec 64).toNat = 0x50000 := by decide
+    rw [e, e2] at this
+    omega
+  · have h : ((dynModel.TlsDescFilled "d" fnD argD ⋆ Kraken.Stack.Reserve 0 sD.regs.SP.toBitVec ⋆
+        Std.ExtHashMap.emp) ⋆ Std.ExtHashMap.emp) sD.dmem := by
+      rw [reserve_zero, Std.ExtHashMap.sep_emp, Std.ExtHashMap.sep_emp, Std.ExtHashMap.sep_emp, filled]
+      rfl
+    exact Std.ExtHashMap.sep_mono (fun _ h => h) (fun m hm a ha => by
+      simp only [Std.ExtHashMap.emp] at hm; subst hm; simp at ha) h
+  · intro a ha
+    simp [sD] at ha
+
+theorem req : AgreesOn (M := machine) dynModel.resolver dynModel.resolver
+    (progRefs (M := machine) (Emit.descriptorSeq "d" .X2)) :=
+  AgreesOn.of_eq rfl fun k hk => by
+    rw [Link.refs_descriptorSeq] at hk
+    simp only [List.mem_cons, List.not_mem_nil, or_false, or_self] at hk
+    subst hk
+    exact (rfl : (dynModel.tlsdesc "d").isSome = true)
+
+theorem fresh {st : MachineData} (hmem : memory st = memory sD) :
+    (0x50000 : BitVec 64) ∉ st.dmem := by
+  rw [dmem_of_memory hmem]
+  intro ha
+  obtain ⟨j, hj, hj'⟩ := (mem_At_iff _ _ _).1 ha
+  simp only [descBytes, List.length_append, UInt64.toBytes_length] at hj
+  have := congrArg BitVec.toNat hj'
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at this
+  have e : ((0x30020 : Int64).toBitVec.toNat) = 0x30020 := by decide
+  have e2 : (0x50000 : BitVec 64).toNat = 0x50000 := by decide
+  rw [e, e2] at this
+  omega
+
+theorem addr_new : dynModel.tlsAddr (bareThread.withBlock 2 0x9000 1) "d" = some 0x9008 := by
+  decide
+
+/-- **The descriptor call, end to end, from a blockless thread.** In every unit holding the
+descriptor sequence for `d` at `i` (into `x2`), from the ready state `sD` (which exists:
+`ready`), the run reaches the resolver with the call's entry premise holding, and the resolver
+can return (it allocates `d`'s module's block at `0x9000`); from that return the sequence ends with
+`d`'s address in the new thread, `0x9008`, in `x2`. -/
+theorem roundTrip (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
+    (hk : Frame.CodeAt W i (Emit.descriptorSeq "d" .X2)) :
+    Step.Run dynModel.resolver W (fun st =>
+        dynModel.TlsDescEntry bareThread "d" fnD argD (W.toExecutable.addrOf (i + 4)) 0
+          Std.ExtHashMap.emp LpD st ∧
+        ∃ th' t', dynModel.TlsDescRet bareThread th' "d" fnD argD (W.toExecutable.addrOf (i + 4))
+            0 Std.ExtHashMap.emp LpD st t' ∧ th' = bareThread.withBlock 2 0x9000 1 ∧
+          Step.Run dynModel.resolver W (fun st' => st'.pc = W.toExecutable.addrOf (i + 6) ∧
+            st'.data.regs.getXReg .X2 = (0x9008 : Int64).toUInt64) t')
+      ⟨sD, W.toExecutable.addrOf i⟩ := by
+  refine eventually_weaken _ _ _ _ ?_
+    (Link.generalDynamic_runs dynModel "d" .X2 dynModel.resolver req W i hk bareThread fnD argD 0
+      Std.ExtHashMap.emp LpD sD ready)
+  rintro st ⟨he, -, -, hmem, hback⟩
+  have hyf := fresh hmem
+  obtain ⟨th', t', hret, hth, -⟩ := dynModel.tlsDescRet_exists (m := 2) (off := 8) (g := 1)
+    (by decide) (by decide) (fun l' hl' => (dynModel_module l' 2 hl').2.2) 0x9000 he
+    0x50000 rfl hyf 0
+  refine ⟨he, th', t', hret, hth, ?_⟩
+  refine eventually_weaken _ _ _ _ ?_ (hback th' t' hret)
+  rintro st' ⟨hpc, ⟨a, ha, hx⟩, -, -⟩
+  subst hth
+  have : a = 0x9008 := by rw [addr_new] at ha; exact (Option.some.inj ha).symm
+  exact ⟨hpc, this ▸ hx⟩
+
+/-- **The same on the linked image** (`generalDynamic_linked_runs`): wherever the image, in the
+AArch64 layout, holds the descriptor sequence resolved under `dynModel`'s symbol map, under any
+resolver, with the return address the sequence's start plus 16 and its end the start plus 24.
+(The descriptor call, end to end, from a blockless thread.) In every unit holding the
+descriptor sequence for `d` at `i` (into `x2`), from the ready state `sD` (which exists:
+`ready`), the run reaches the resolver with the call's entry premise holding, and the resolver
+can return (it allocates `d`'s module's block at `0x9000`); from that return the sequence ends with
+`d`'s address in the new thread, `0x9008`, in `x2`. -/
+theorem roundTrip_linked (L G : Kraken.Label → Option Int) (W : Code) [Kraken.WellFormedLayout W]
+    (h4 : Link.A64Sized W) (i : Nat)
+    (hW : Link.Resolved (dynModel.symMap L G) W i (Emit.descriptorSeq "d" .X2)) (R : SymbolResolver) :
+    Step.Run R W (fun st =>
+        dynModel.TlsDescEntry bareThread "d" fnD argD (W.toExecutable.addrOf i + 16) 0
+          Std.ExtHashMap.emp LpD st ∧
+        ∃ th' t', dynModel.TlsDescRet bareThread th' "d" fnD argD (W.toExecutable.addrOf i + 16)
+            0 Std.ExtHashMap.emp LpD st t' ∧ th' = bareThread.withBlock 2 0x9000 1 ∧
+          Step.Run R W (fun st' => st'.pc = W.toExecutable.addrOf i + 24 ∧
+            st'.data.regs.getXReg .X2 = (0x9008 : Int64).toUInt64) t')
+      ⟨sD, W.toExecutable.addrOf i⟩ := by
+  refine eventually_weaken _ _ _ _ ?_
+    (Link.generalDynamic_linked_runs dynModel L G "d" .X2 W h4 i hW R bareThread fnD argD 0
+      Std.ExtHashMap.emp LpD sD rfl ready)
+  rintro st ⟨he, -, -, hmem, hback⟩
+  have hyf := fresh hmem
+  obtain ⟨th', t', hret, hth, -⟩ := dynModel.tlsDescRet_exists (m := 2) (off := 8) (g := 1)
+    (by decide) (by decide) (fun l' hl' => (dynModel_module l' 2 hl').2.2) 0x9000 he
+    0x50000 rfl hyf 0
+  refine ⟨he, th', t', hret, hth, ?_⟩
+  refine eventually_weaken _ _ _ _ ?_ (hback th' t' hret)
+  rintro st' ⟨hpc, ⟨a, ha, hx⟩, -, -⟩
+  subst hth
+  have : a = 0x9008 := by rw [addr_new] at ha; exact (Option.some.inj ha).symm
+  exact ⟨hpc, this ▸ hx⟩
+
+end DescRoundTrip
 
 /-- The eight TLS forms against `t`, each with its fixup's expected value at a place at
 `0x10000` (offset 0): computed by hand from `sampleModel`, not by `RelocKind.value`. The

@@ -55,7 +55,15 @@ theorem (`Decode.Inverse.encode_resolveWith_decode`) makes that the normal form
 under the model's resolver, so `localExec_linked`, `initialExec_linked` and
 `generalDynamic_linked_runs` restate the runs on `W`, under any resolver (the decoded words
 name no symbol), and `address_linked_correct` is `address_static_correct`'s run on the image.
-Addresses are `W`'s own (`addrOf`), so no instruction layout is assumed. Sequences the linker
+They take the AArch64 layout (`A64Sized`: every instruction 4 bytes; Kraken's layout allows other
+sizes), so the descriptor call's return address, which the `blr` writes to `x30`, is the
+sequence's start plus 16, and each sequence ends 4 bytes per instruction from its start.
+`resolved_of_relocs` derives `Resolved` from the premises the range theorem
+(`CheckedProgram.relocs_ok`) takes at each fixup's place (the model's target, the kind's range,
+its `:lo12:` alignment) and the premise that the image's words there are the model-resolved
+words; the encoder's word for each instruction of the sequences is computed (`TlsWordAt`), and
+`address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` are the corollaries.
+Sequences the linker
 relaxes (GNU `ld` rewrites initial-exec and the descriptor call in an executable) are not
 these words, and are out of scope.
 -/
