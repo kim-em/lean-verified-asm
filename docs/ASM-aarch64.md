@@ -3364,7 +3364,11 @@ checks:
   with the CFA `sp+0` throughout and no register rule for a local-exec or initial-exec leaf,
   and for a descriptor's frame record `sp+0` at entry, `sp+16` with `x29` at CFA-16 and `x30` at
   CFA-8 from the instruction after its `stp` (across the resolver's call), and `sp+0` with both
-  restored to the CIE's default from its `ret`; no `DW_CFA_undefined` anywhere;
+  restored to the CIE's default from its `ret`; no `DW_CFA_undefined` anywhere; and each FDE's
+  complete list of raw CFA operations (`check_cfi.py`'s `raw_ops`), so that an operation no row
+  shows, such as `DW_CFA_AARCH64_negate_ra_state`, fails: none for a leaf, and for a descriptor
+  exactly `def_cfa_offset 16` and the two `offset`s after its `stp`, then at its `ret` the two
+  `restore`s (`x30` first) and `def_cfa_offset 0`;
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3431,8 +3435,9 @@ four relocation records only, missing and extra), and with `lx_own_hid` local, `
 (however the size is spelled), `lx_big`'s storage one byte short, its `.tbss` made a
 file-backed `.tdata.lx_big`, the import `lx_libtls` made weak, or the accessor `lx_own_a`
 exported weak, marked `.variant_pcs`, or with `x30` saved at CFA-16, marked undefined rather
-than restored at its `ret`, or its unwind rows moved to another code section at the same offset
-(each exactly its own missing and extra records), and `lx_own_b` marked a signal frame (its FDE and
+than restored at its `ret`, its unwind rows moved to another code section at the same offset,
+or its prologue with `.cfi_negate_ra_state` before a `.cfi_def_cfa` to the same row (its CFA
+operations alone) (each exactly its own missing and extra records), and `lx_own_b` marked a signal frame (its FDE and
 the `"zRS"` CIE `as` gives it); `gen_dyn.s` without its `.note.GNU-stack` (the object's stack
 note, exactly once); `libie.so` linked without `libtls.so` (its
 `DT_NEEDED` list alone); the note's exactness with the driver first in the link (every `.tdata`

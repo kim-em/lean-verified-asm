@@ -76,6 +76,7 @@ st=0; .lake/build/bin/a64-data-oracle "$mode" "$seed" "$tmp" || st=$?
 # (tests/aarch64/elf_view.py stacknote: one empty .note.GNU-stack with no flags).
 objs=(); for o in "$tmp"/*.o; do [ -e "$o" ] && objs+=("$o"); done
 if [ ${#objs[@]} -eq 0 ]; then echo "FAIL: the data oracle assembled no object"; [ $st -gt 1 ] || st=1
-elif ! python3 -I tests/aarch64/elf_view.py stacknote "${objs[@]}"; then [ $st -gt 1 ] || st=1
+# In batches (xargs), so that a large run's paths never exceed the argument limit.
+elif ! printf '%s\0' "${objs[@]}" | xargs -0 python3 -I tests/aarch64/elf_view.py stacknote; then [ $st -gt 1 ] || st=1
 else echo "a64-data-oracle: ${#objs[@]} objects carry the printer's stack note"; fi
 exit $st

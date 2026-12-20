@@ -218,12 +218,16 @@ def unwind_records(path):
     `+LOC CFA=REG+N`
     then each register with a rule other than the CIE's default, by column (`x29=c-16`: saved at
     CFA-16; `x30=undef`, `=same`, `=?`), the last row at each address; and `undefined xN at
-    +LOC` for every explicit DW_CFA_undefined, whether or not a row still shows it."""
+    +LOC` for every explicit DW_CFA_undefined, whether or not a row still shows it; and for
+    each FDE its complete list of raw CFA operations (check_cfi.py's raw_ops), `ops
+    SECTION+LO..HI; +LOC OP...`, so that an operation no row shows (`DW_CFA_GNU_negate_ra_state`,
+    or one a later operation overrides) is still a record."""
     secs = check_cfi.fde_sections(path)
     frames = check_cfi.run(["readelf", "--debug-dump=frames", path])
     out = cie_records(frames)
     cie_of = {int(m.group(1), 16): int(m.group(2), 16) for m in
               re.finditer(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ FDE cie=([0-9a-f]+)", frames, re.M)}
+    ops = check_cfi.raw_ops(frames)
     for lo, hi, racol, rows, undefs, off in check_cfi.raw_rows(frames):
         last = {}
         for loc, row in rows:
@@ -239,6 +243,8 @@ def unwind_records(path):
             parts.append(f"+{loc - lo:#x} " + " ".join(rules))
         parts += [f"undefined {check_cfi.reg_name(c)} at {a if a == 'CIE' else f'+{a - lo:#x}'}" for a, c in undefs]
         out.append("; ".join(parts))
+        out.append("; ".join([f"ops {secs.get(off) or '?'}+{lo:#x}..{hi:#x}"] +
+                             [f"+{a - lo:#x} {o}" for a, o in ops.get(off, [])]))
     return out
 
 
@@ -263,6 +269,19 @@ def fde(r, at, size):
     return "; ".join([head, "+0x4 CFA=sp+16 x29=c-16 x30=c-8", f"+{size - 4:#x} CFA=sp+0"])
 
 
+# Each FDE's raw CFA operations, all of them, in order: none for a leaf; for a descriptor's frame
+# record, after the stp the CFA offset 16 and x29 and x30 saved at CFA-16 and CFA-8, and at the
+# ret both restored (x30 first, as the printer's directives order them) and the offset 0.
+def ops(r, at, size):
+    head = f"ops .text+{at:#x}..{at + size:#x}"
+    if r["model"] in ("LE", "IE"):
+        return head
+    e = size - 4
+    return "; ".join([head, "+0x4 def_cfa_offset: 16", "+0x4 offset: r29 (x29) at cfa-16",
+                      "+0x4 offset: r30 (x30) at cfa-8", f"+{e:#x} restore: r30 (x30)",
+                      f"+{e:#x} restore: r29 (x29)", f"+{e:#x} def_cfa_offset: 0"])
+
+
 def check_obj(prog, objp, accp):
     """OBJ's TLS records (elf_view.py tls, which records every symbol that is not local) must be
     exactly OBJ_TLS's, each accessor's words and relocations, and each accessor's symbol:
@@ -276,6 +295,7 @@ def check_obj(prog, objp, accp):
         seq, wrel = sequence(r)
         want[f"sym {r['fn']} GLOBAL DEFAULT FUNC .text {at:#x} {4 * len(seq)}"] += 1
         want[fde(r, at, 4 * len(seq))] += 1
+        want[ops(r, at, 4 * len(seq))] += 1
         at += 4 * len(seq)
         name, _, k = r["sym"].partition("+")
         want[f"text .text {r['fn']} {' '.join(f'{w:08x}' for w in seq)}"] += 1

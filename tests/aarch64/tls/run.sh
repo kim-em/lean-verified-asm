@@ -528,7 +528,9 @@ else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of n
 # - lx_own_a marked .variant_pcs (STO_AARCH64_VARIANT_PCS in its st_other): its symbol;
 # - lx_own_a's unwind info with x30 saved at CFA-16 (where its stp put x29), with x30 marked
 #   undefined rather than restored at its ret, and moved to another code section at the same
-#   offset: its FDE; lx_own_b marked a signal frame: its FDE and the CIE as gives it.
+#   offset: its FDE and its CFA operations; lx_own_a's prologue with .cfi_negate_ra_state
+#   before a .cfi_def_cfa to the same row: its CFA operations alone; lx_own_b marked a signal
+#   frame: its FDE and the CIE as gives it.
 # recctl NAME N AWK|@EDITS RECORDS: RECORDS one `missing R` or `extra R` per line.
 recctl() {
   local s=0 ed
@@ -586,14 +588,26 @@ recctl objvpcs - '@append=.variant_pcs lx_own_a' \
   "missing sym lx_own_a GLOBAL DEFAULT FUNC .text $fv $fz
 extra sym lx_own_a GLOBAL DEFAULT+VARIANT_PCS FUNC .text $fv $fz"
 fd=$(python3 -I "$dir/check_tls.py" unwind gen_dyn.o | grep "^fde \.text+$fv\.\.")
+fo=$(python3 -I "$dir/check_tls.py" unwind gen_dyn.o | grep "^ops \.text+$fv\.\.")
+[ "$(grep -c "; +0x4 offset: r30 (x30) at cfa-8; +0x20 restore: r30 (x30);" <<< "$fo")" -eq 1 ] || bad "gen_dyn.o's CFA operations for lx_own_a are not one FDE's with its frame record: $fo"
 [ "$(grep -c "; +0x4 CFA=sp+16 x29=c-16 x30=c-8; +0x20 CFA=sp+0\$" <<< "$fd")" -eq 1 ] || bad "gen_dyn.o's unwind rows for lx_own_a are not one FDE with its frame record: $fd"
 recctl objcfa - '@sub=lx_own_a=.cfi_offset 30, -8=.cfi_offset 30, -16' \
   "missing $fd
-extra ${fd/ x30=c-8;/ x30=c-16;}"
+extra ${fd/ x30=c-8;/ x30=c-16;}
+missing $fo
+extra ${fo/ at cfa-8;/ at cfa-16;}"
 # Its epilogue marking x30 undefined rather than restored (frames-interp prints `u` for both).
 recctl objundef - '@sub=lx_own_a=.cfi_restore 30=.cfi_undefined 30' \
   "missing $fd
-extra ${fd% CFA=sp+0} CFA=sp+0 x30=undef; undefined x30 at +0x20"
+extra ${fd% CFA=sp+0} CFA=sp+0 x30=undef; undefined x30 at +0x20
+missing $fo
+extra ${fo/ restore: r30 (x30);/ undefined: r30 (x30);}"
+# Its prologue with an operation no row shows: `.cfi_negate_ra_state` (the return address
+# marked signed, which it is not), then a `.cfi_def_cfa 31, 16` to the same row. Its FDE's
+# complete list of CFA operations (check_tls.py's ops record) must catch it, and only that.
+recctl objnegra 1 '$0 == "lx_own_a:" { f = 1 } { if (f && $0 ~ /^[ \t]*\.cfi_def_cfa_offset 16$/) { print "\t.cfi_negate_ra_state"; $0 = "\t.cfi_def_cfa 31, 16"; n++; f = 0 } print }' \
+  "missing $fo
+extra ${fo/; +0x4 def_cfa_offset: 16;/; +0x4 AARCH64_negate_ra_state; +0x4 def_cfa: r31 (sp) ofs 16;}"
 # lx_own_b marked a signal frame (`.cfi_signal_frame`): as gives it a CIE of its own, "zRS",
 # after the first CIE (0x14 bytes) and lx_own_a's FDE (0x20), so its FDE names that CIE.
 read -r bv <<< "$(readelf -sW gen_dyn.o | awk '$4 == "FUNC" && $8 == "lx_own_b" { print $2 }')"
@@ -614,7 +628,9 @@ for c in .cfi_startproc ".cfi_def_cfa_offset 16" ".cfi_offset 29, -16" ".cfi_off
 done
 recctl objsec - "@$ed" \
   "missing $fd
-extra ${fd/#fde .text+/fde .text.lx+}"
+extra ${fd/#fde .text+/fde .text.lx+}
+missing $fo
+extra ${fo/#ops .text+/ops .text.lx+}"
 # libie.so linked without libtls.so (after --no-as-needed, as lib() links; its import
 # lx_libtls then unresolved at its link, as a shared library may leave it): its DT_NEEDED must
 # fail exactly once, at the list.
@@ -717,7 +733,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=32; [ "$addends" = 1 ] && wctl=34
+wctl=33; [ "$addends" = 1 ] && wctl=35
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

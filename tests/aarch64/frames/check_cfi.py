@@ -1361,6 +1361,39 @@ def raw_rows(text):
     return fdes
 
 
+def raw_ops(text):
+    """The raw CFA operations of each FDE of `.eh_frame` in `readelf --debug-dump=frames`:
+    {FDE offset: [(loc, op)]}, op the operation as readelf prints it without its `DW_CFA_`
+    prefix (`def_cfa_offset: 16`, `offset: r29 (x29) at cfa-16`), loc its address (the
+    advances themselves are not listed, nor the nops), every operation of the FDE in order,
+    so that one no row shows (a state readelf's rows do not model, or one a later operation
+    overrides) is still listed."""
+    fdes, cur, loc, section = {}, None, 0, None
+    for line in text.splitlines():
+        m = re.match(r"^Contents of the (\S+) section:", line)
+        if m:
+            section, cur = m.group(1), None
+            continue
+        if section != ".eh_frame":
+            continue
+        m = re.match(r"^([0-9a-f]+) [0-9a-f]+ [0-9a-f]+ (CIE|FDE cie=[0-9a-f]+ pc=([0-9a-f]+)\.\.)", line)
+        if m:
+            cur = None
+            if m.group(3) is not None:
+                cur = fdes.setdefault(int(m.group(1), 16), [])
+                loc = int(m.group(3), 16)
+            continue
+        m = re.match(r"^\s+DW_CFA_(\w+)(?::\s*(.*))?$", line)
+        if not m or cur is None:
+            continue
+        op, arg = m.group(1), (m.group(2) or "").strip()
+        if op.startswith("advance_loc"):
+            loc = int(re.search(r"to ([0-9a-f]+)", arg).group(1), 16)
+        elif op != "nop":
+            cur.append((loc, f"{op}: {arg}" if arg else op))
+    return fdes
+
+
 def interp_rows(text):
     """The rows of `readelf --debug-dump=frames-interp`, of `.eh_frame` only: {FDE offset:
     [(loc, {column: text})]},
