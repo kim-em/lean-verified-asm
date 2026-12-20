@@ -21,7 +21,8 @@
 # registers, and the clobbers derived here from the model (local-exec dst; initial-exec dst and
 # tmp; the descriptor x0, x1, x30, dst and NZCV). The objects (`as --fatal-warnings`) must hold
 # exactly each model's words with those registers and its relocations against the accessor's
-# own symbol (check_tls.py obj). They are linked, with the driver (driver.c, trampoline.S) and
+# own symbol, and define each thread-local name with its binding, visibility and size
+# (lx_big's 1 MiB, which its addend accesses stay inside) (check_tls.py obj). They are linked, with the driver (driver.c, trampoline.S) and
 # libtls.so (which defines lx_libtls; the driver defines lx_counter), into:
 #   nonpic   gen_nonpic.o in a -no-pie executable;        pie     gen_pie.o in a PIE;
 #   ie-lib   libie.so (gen_ie.o) linked by a PIE;         ie-exe  gen_ie.o in a PIE;
@@ -87,7 +88,7 @@
 # its last accessor must fail once, with the words' diagnostic for a changed register and the
 # relocations' for a changed relocation target, and gen_dyn.s with lx_own_hid local (no .globl
 # or .hidden) once, at its binding (the objects must define lx_own_loc LOCAL DEFAULT and
-# lx_own_hid GLOBAL HIDDEN); the note's exactness must fail for every .tdata
+# lx_own_hid GLOBAL HIDDEN), and with `.size lx_big, 8` once, at its size; the note's exactness must fail for every .tdata
 # accessor, and only for those, when the driver comes first in the link; nonpic's lx_big bounds
 # all 16 lower in a copy of the note's bounds must fail exactly those rows, and (with the addend
 # cases) its lx_big+4096 bound set to 16 once, or flagged out of range once; libdyn.so with
@@ -504,8 +505,20 @@ if [ "$(wc -l < gen_objvis.s)" -ne $(($(wc -l < gen_dyn.s) - 2)) ]; then bad "th
 elif ! traced as gen_objvis.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_objvis.o gen_objvis.s; then bad "as rejects gen_objvis.s"
 else
   python3 -I "$dir/check_tls.py" obj dyn gen_objvis.o expected-acc.txt > objvis.out || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -c . objvis.out)" -eq 1 ] && grep -qF "FAIL obj: gen_objvis.o: the TLS symbol lx_own_hid is [('LOCAL', 'DEFAULT')]" objvis.out; then nctl=$((nctl + 1))
+  if [ $s -eq 1 ] && [ "$(grep -c . objvis.out)" -eq 1 ] && grep -qF "FAIL obj: gen_objvis.o: the TLS symbol lx_own_hid is [('LOCAL', 'DEFAULT', 8)]" objvis.out; then nctl=$((nctl + 1))
   else bad "the attribute control (lx_own_hid local) does not fail once at its binding (status $s):"; head -3 objvis.out; fi
+fi
+# And its size: gen_dyn.s with lx_big's .size 8 (its 1 MiB of .tbss still reserved, every word
+# and relocation the same) must fail exactly once, at lx_big's size.
+awk '{ if ($0 == "\t.size lx_big, 1048576") { $0 = "\t.size lx_big, 8"; n++ } print } END { exit n != 1 }' \
+  gen_dyn.s > gen_objsize.s
+s=$?
+if [ $s -ne 0 ]; then bad "the size control finds no one .size lx_big, 1048576 in gen_dyn.s"
+elif ! traced as gen_objsize.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_objsize.o gen_objsize.s; then bad "as rejects gen_objsize.s"
+else
+  python3 -I "$dir/check_tls.py" obj dyn gen_objsize.o expected-acc.txt > objsize.out || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . objsize.out)" -eq 1 ] && grep -qF "FAIL obj: gen_objsize.o: the TLS symbol lx_big is [('GLOBAL', 'DEFAULT', 8)]" objsize.out; then nctl=$((nctl + 1))
+  else bad "the size control (.size lx_big, 8) does not fail once at its size (status $s):"; head -3 objsize.out; fi
 fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
@@ -583,7 +596,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=18; [ "$addends" = 1 ] && wctl=20
+wctl=19; [ "$addends" = 1 ] && wctl=21
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

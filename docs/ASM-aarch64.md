@@ -3179,7 +3179,9 @@ the descriptor of thread-local names defined in the program (global, local, hidd
 accessor's name, the name it reaches, model, registers and declared clobbers) must be exactly
 the one the script writes out itself. The script checks:
 
-* each object's words and relocations against its own encoder of each model's sequence;
+* each object's words and relocations against its own encoder of each model's sequence, and
+  the binding, visibility and size of each name it defines (`lx_big`'s 1 MiB, which its addend
+  accesses stay inside, and 8 bytes for each of the others);
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3236,7 +3238,8 @@ the full count; the
 linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
 those); the object check of the descriptor program with one same-size change in its last
 accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
-relocations' only); the note's exactness with the driver first in the link (every `.tdata`
+relocations' only), and with `lx_own_hid` local, or `.size lx_big, 8` (once each, at the
+binding and at the size); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and
 with the addend cases `lx_big+4096`'s set to 16, and flagged out of range (once each); the

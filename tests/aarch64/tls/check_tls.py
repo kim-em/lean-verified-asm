@@ -132,7 +132,7 @@ class Elf:
                     self.funcs[f[7]] = (int(f[1], 16), int(f[2], 0))
                 elif f[3] == "TLS" and f[6] != "UND":
                     self.tls[f[7]] = int(f[1], 16)
-                    self.tlsattr.setdefault(f[7], []).append((f[4], f[5]))
+                    self.tlsattr.setdefault(f[7], []).append((f[4], f[5], int(f[2], 0)))
         self.pt_tls = None
         for line in tool("readelf", "-lW", path).splitlines():
             f = line.split()
@@ -168,10 +168,11 @@ def obj_relocs(path):
     return rel
 
 
-# The binding and visibility of each TLS name the generated objects define (the local and hidden
-# cases are the point of lx_own_loc and lx_own_hid).
-OBJ_ATTRS = {"lx_own": ("GLOBAL", "DEFAULT"), "lx_own_loc": ("LOCAL", "DEFAULT"),
-             "lx_own_hid": ("GLOBAL", "HIDDEN")}
+# The binding, visibility and size (st_size) of each TLS name the generated objects define (the
+# local and hidden cases are the point of lx_own_loc and lx_own_hid; lx_big's 1 MiB is what its
+# addend accesses, up to lx_big+0xffff8, stay inside).
+OBJ_ATTRS = {"lx_own": ("GLOBAL", "DEFAULT", 8), "lx_own_loc": ("LOCAL", "DEFAULT", 8),
+             "lx_own_hid": ("GLOBAL", "HIDDEN", 8), "lx_big": ("GLOBAL", "DEFAULT", 1 << 20)}
 
 
 def check_obj(prog, objp, accp):
@@ -180,7 +181,7 @@ def check_obj(prog, objp, accp):
     rows = read_acc(accp, prog)
     for name, want in OBJ_ATTRS.items():
         if o.tlsattr.get(name) != [want]:
-            fail("obj", f"{objp}: the TLS symbol {name} is {o.tlsattr.get(name, 'undefined')}, expected one {' '.join(want)}")
+            fail("obj", f"{objp}: the TLS symbol {name} is {o.tlsattr.get(name, 'undefined')}, expected one {want[0]} {want[1]} of {want[2]} bytes")
     for r in rows:
         want, wrel = sequence(r)
         if r["fn"] not in o.funcs:
