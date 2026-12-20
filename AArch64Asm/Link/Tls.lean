@@ -65,8 +65,9 @@ its `:lo12:` alignment) and the premise that the image's words there are the mod
 words; the encoder's word for each instruction of the sequences is computed (`TlsWordAt`), and
 `address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` are the corollaries.
 The image premise is stated on the image's bytes by `ImageMatch`: at each instruction's place
-the model-resolved word is the word the image holds, and `W` holds its decode; the public forms,
-`address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`, take it.
+the fragment resolves, under the link's symbol map, to the word the image holds, and `W` holds
+its decode. It gives `Resolved`, so the public forms, `address_linked_correct_of_image` and
+`generalDynamic_linked_runs_of_image`, take it and nothing else about the image.
 The descriptor call's return address is 4-aligned (`TlsDescEntry`): the symbolic theorems take
 the unit's instructions 4-aligned, and the linked ones get it from `A64Layout`.
 Sequences the linker
@@ -1449,55 +1450,57 @@ theorem generalDynamic_linked_runs_of_relocs (M : LinkModel) (L G : Kraken.Label
 
 The plan's image premise: the linked image's words at the sequence are the model-resolved words.
 `ImageMatch` states it on the image's bytes, `img`, read at each instruction's place: the
-encoder's fragment, resolved there under the link's symbol map, is the 4 bytes the image holds,
-and `W` holds their decode. The linked theorems from the relocation facts take it
-(`address_linked_correct_of_image`, `generalDynamic_linked_runs_of_image`): a `W` built from
-the model's words alone does not meet it unless the image's bytes are those words, which a
-relaxed sequence's are not. -/
+encoder's fragment resolves there under the link's symbol map, to exactly the 4 bytes the image
+holds, and `W` holds their decode. It is the model-resolved byte match on its own: it fails
+wherever a lookup the fragment needs fails, whatever the image holds there. It gives `Resolved`
+(`ImageMatch.resolved`), so the linked theorems on the image's bytes
+(`address_linked_correct_of_image`, `generalDynamic_linked_runs_of_image`) need no other premise
+about the image or the relocations: a `W` built from the model's words alone does not meet it
+unless the image's bytes are those words, which a relaxed sequence's are not. -/
 
 /-- The 4 bytes of the image `img` (a byte at each address) at `a`. -/
 def imageWord (img : Int → UInt8) (a : Int) : List UInt8 :=
   [img a, img (a + 1), img (a + 2), img (a + 3)]
 
 /-- **The image-byte match** for the code `c` at index `i` of `W`, against the image's bytes `img`
-and the symbol map `S`: at each instruction's place `pcOf W (i + j)`, every resolution of its
-fragment under `S` is the image's word there, and `W` holds that word's decode. -/
+and the symbol map `S`: each entry of `c` is an instruction whose fragment resolves under `S`, at
+its place `pcOf W (i + j)`, to the image's word there, and `W` holds that word's decode. -/
 def ImageMatch (S : SymMap) (img : Int → UInt8) (W : Kraken.AArch64.Program) [Layout W] (i : Nat)
     (c : Code) : Prop :=
-  ∀ j (hj : j < c.length),
-    (∀ d frag bs, c[j] = .instr d → Encode.encode d = .ok frag →
-      frag.resolveWith S (pcOf W (i + j)) = .ok bs → bs = imageWord img (pcOf W (i + j))) ∧
+  ∀ j (hj : j < c.length), ∃ d frag, c[j] = .instr d ∧ Encode.encode d = .ok frag ∧
+    frag.resolveWith S (pcOf W (i + j)) = .ok (imageWord img (pcOf W (i + j))) ∧
     ∃ d', Decode.decodeBytes (imageWord img (pcOf W (i + j))) = some d' ∧
       W[i + j]? = some (.instr d')
 
-/-- The image-byte match gives `resolved_of_relocs`'s image premise: the model-resolved word is
-the image's, so its decode is what `W` holds. -/
+/-- The image-byte match is `Resolved`, with the image's words as the resolved bytes. -/
+theorem ImageMatch.resolved {S : SymMap} {img : Int → UInt8} {W : Kraken.AArch64.Program}
+    [Layout W] {i : Nat} {c : Code} (h : ImageMatch S img W i c) : Resolved S W i c := by
+  intro j hj
+  obtain ⟨d, frag, hc, he, hr, hd⟩ := h j hj
+  exact ⟨d, frag, _, hc, he, hr, hd⟩
+
+/-- The image-byte match also gives `resolved_of_relocs`'s image premise: the only resolution
+of each fragment is the image's word, so its decode is what `W` holds. -/
 theorem ImageMatch.decoded {S : SymMap} {img : Int → UInt8} {W : Kraken.AArch64.Program}
     [Layout W] {i : Nat} {c : Code} (h : ImageMatch S img W i c) :
     ∀ j (hj : j < c.length) d frag bs, c[j] = .instr d → Encode.encode d = .ok frag →
       frag.resolveWith S (pcOf W (i + j)) = .ok bs →
       ∃ d', Decode.decodeBytes bs = some d' ∧ W[i + j]? = some (.instr d') := by
   intro j hj d frag bs hc he hr
-  obtain ⟨hm, d', hd, hw⟩ := h j hj
-  rw [hm d frag bs hc he hr]
-  exact ⟨d', hd, hw⟩
+  obtain ⟨d₁, frag₁, hc₁, he₁, hr₁, hd⟩ := h j hj
+  rw [hc] at hc₁; cases hc₁
+  rw [he] at he₁; cases he₁
+  rw [hr] at hr₁; cases hr₁
+  exact hd
 
-/-- **`Tls.address`, static models, on the image's bytes**: `address_linked_correct_of_relocs`
-with its image premise the image-byte match (`ImageMatch`) against the image's bytes `img`. -/
+/-- **`Tls.address`, static models, on the image's bytes**: `address_linked_correct` with its
+image premise the image-byte match (`ImageMatch`) against the image's bytes `img`. -/
 theorem address_linked_correct_of_image (M : LinkModel) (cm : CodeModel) (syms : List Symbol)
     (sym : Kraken.Label) (dst tmp : XReg) (iePic : Bool)
     (hm : (Tls.access cm syms sym dst tmp iePic).model = .localExec ∨
       (Tls.access cm syms sym dst tmp iePic).model = .initialExec)
-    (L G : Kraken.Label → Option Int) (null : Kraken.Label → Bool)
-    (T : Kraken.Label → Int → Int → Option Int) (W : Code) [WellFormedLayout W]
-    (h4 : A64Layout W) (i : Nat)
-    (hsite : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).code.length) d frag,
-      (Tls.access cm syms sym dst tmp iePic).code[j] = .instr d → Encode.encode d = .ok frag →
-      ∀ f ∈ frag.fixups, ∃ x,
-        M.relocSym null T f.addend (pcOf W (i + j) + f.offset) f.kind f.symbol = some x ∧
-        f.kind.InRange (x + f.addend) (pcOf W (i + j) + f.offset) ∧
-        (x + f.addend) % f.kind.lo12Scale = 0)
-    (img : Int → UInt8)
+    (L G : Kraken.Label → Option Int) (W : Code) [WellFormedLayout W] (h4 : A64Layout W)
+    (i : Nat) (img : Int → UInt8)
     (himg : ImageMatch (M.symMap L G) img W i (Tls.access cm syms sym dst tmp iePic).code)
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
     (A : Kraken.Label → Int64) (th : ThreadTls) (s : MachineData)
@@ -1509,20 +1512,12 @@ theorem address_linked_correct_of_image (M : LinkModel) (cm : CodeModel) (syms :
           (W.toExecutable.addrOf i + Int64.ofNat (4 * a.code.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ :=
-  address_linked_correct_of_relocs M cm syms sym dst tmp iePic hm L G null T W h4 i hsite
-    himg.decoded R lv A th s hs hg
+  address_linked_correct M cm syms sym dst tmp iePic hm L G W h4 i himg.resolved R lv A th s hs hg
 
-/-- **The descriptor call, on the image's bytes**: `generalDynamic_linked_runs_of_relocs` with
-its image premise the image-byte match (`ImageMatch`) against the image's bytes `img`. -/
+/-- **The descriptor call, on the image's bytes**: `generalDynamic_linked_runs` with its image
+premise the image-byte match (`ImageMatch`) against the image's bytes `img`. -/
 theorem generalDynamic_linked_runs_of_image (M : LinkModel) (L G : Kraken.Label → Option Int)
-    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
     (sym : Kraken.Label) (dst : XReg) (W : Code) [WellFormedLayout W] (h4 : A64Layout W) (i : Nat)
-    (hsite : ∀ j (hj : j < (Emit.descriptorSeq sym dst).length) d frag,
-      (Emit.descriptorSeq sym dst)[j] = .instr d → Encode.encode d = .ok frag →
-      ∀ f ∈ frag.fixups, ∃ x,
-        M.relocSym null T f.addend (pcOf W (i + j) + f.offset) f.kind f.symbol = some x ∧
-        f.kind.InRange (x + f.addend) (pcOf W (i + j) + f.offset) ∧
-        (x + f.addend) % f.kind.lo12Scale = 0)
     (img : Int → UInt8) (himg : ImageMatch (M.symMap L G) img W i (Emit.descriptorSeq sym dst))
     (R : SymbolResolver) (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop)
     (Lp : BitVec 64 → Prop) (s : MachineData) (hd : (M.tlsdesc sym).isSome)
@@ -1536,7 +1531,6 @@ theorem generalDynamic_linked_runs_of_image (M : LinkModel) (L G : Kraken.Label 
               (∃ a, M.tlsAddr th' sym = some a ∧ st'.data.regs.getXReg dst = a.toUInt64) ∧
               (descClobbers dst).Agree s st'.data ∧ memory st'.data = memory t'.data) t')
       ⟨s, W.toExecutable.addrOf i⟩ :=
-  generalDynamic_linked_runs_of_relocs M L G null T sym dst W h4 i hsite himg.decoded R th fn arg
-    n R' Lp s hd hs
+  generalDynamic_linked_runs M L G sym dst W h4 i himg.resolved R th fn arg n R' Lp s hd hs
 
 end AArch64Asm.Link

@@ -2952,9 +2952,10 @@ this library at `076f3f98` (the milestone-13 split):
     `generalDynamic_runs_ret` takes the return address's alignment itself), and the linked
     theorems get it from `A64Layout`.
   - The linked image premise on the image's bytes: `ImageMatch S img W i c` (each instruction's
-    model-resolved word is the image's word `imageWord img` at its place, and `W` holds its
-    decode), with `ImageMatch.decoded` giving `resolved_of_relocs`'s premise; the public forms are
-    `address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`.
+    fragment resolves at its place, to the image's word `imageWord img` there, and `W` holds its
+    decode). It gives `Resolved` (`ImageMatch.resolved`) and `resolved_of_relocs`'s premise
+    (`ImageMatch.decoded`). The public forms, `address_linked_correct_of_image` and
+    `generalDynamic_linked_runs_of_image`, take it and no relocation facts.
   - New `AArch64Asm.Link.Tls`: `localExec`, `initialExec` (linked fragments),
     `generalDynamic_runs`, `address_static_correct`, `address_generalDynamic`, and on the linked
     image `Resolved`, `LinkModel.symMap`, `address_linked_correct`,

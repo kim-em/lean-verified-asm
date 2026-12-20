@@ -1586,10 +1586,11 @@ descriptor call's return address is the sequence's start plus 16).
 `address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` derive `Resolved`
 (`resolved_of_relocs`) from the range theorem's premises at each fixup (the model's target, the
 kind's range and its `:lo12:` alignment) and the premise that the image's words there are the
-model-resolved words. That premise is stated on the image's bytes (`ImageMatch`, taken by the
-public forms `address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`): at each
-instruction's place, the fragment resolved under the link's symbol map is the word the image
-holds there, and `W` holds that word's decode. The sequences GNU `ld` relaxes in an executable are
+model-resolved words. That premise is stated on the image's bytes (`ImageMatch`): at each
+instruction's place, the fragment resolves under the link's symbol map, to exactly the word the
+image holds there, and `W` holds that word's decode. A lookup that fails fails the match, whatever
+the image holds. The match gives `Resolved`, so the public forms, `address_linked_correct_of_image`
+and `generalDynamic_linked_runs_of_image`, take it and nothing else about the image. The sequences GNU `ld` relaxes in an executable are
 other words, so their images do not meet it, and they are not covered.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It

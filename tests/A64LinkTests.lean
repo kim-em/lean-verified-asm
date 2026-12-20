@@ -2426,7 +2426,7 @@ theorem descSites : ∀ j (hj : j < (Emit.descriptorSeq "d" .X2).length) d frag,
     exact ⟨x, rfl, hf'.1, hf'.2⟩
 
 /-- **The image-byte match on `descImage`** (`Link.ImageMatch`): at each instruction's place, the
-model-resolved word is the image's word (`matchOk`), and `descImage` holds its decode, by the
+fragment resolves to the image's word (`matchOk`), and `descImage` holds its decode, by the
 decoder's inverse theorem and the checks `imageOk`. -/
 theorem descMatch : Link.ImageMatch symD descImg descImage 0 (Emit.descriptorSeq "d" .X2) := by
   intro j hj
@@ -2443,21 +2443,23 @@ theorem descMatch : Link.ImageMatch symD descImg descImage 0 (Emit.descriptorSeq
       split at hm
       next bs hr =>
         have hb := of_decide_eq_true hm
-        refine ⟨fun d₁ fr₁ bs₁ hc₁ he₁ hr₁ => ?_, ?_⟩
-        · rw [hc₁] at hc; cases hc
-          rw [he₁] at he; cases he
-          rw [hr₁] at hr; cases hr
-          exact hb
-        · exact ⟨_, hb ▸ Decode.Inverse.encode_resolveWith_decode he hr, of_decide_eq_true hi⟩
+        subst hb
+        exact ⟨d, fr, hc, he, hr, _, Decode.Inverse.encode_resolveWith_decode he hr,
+          of_decide_eq_true hi⟩
       next => simp at hm
     next => simp at hm
   next => simp at hm
 
+/-- The relocation-facts path on the same words: `resolved_of_relocs` from the range theorem's
+facts at each fixup (`descSites`) and the image premise the byte match gives. -/
+theorem descResolved : Link.Resolved symD descImage 0 (Emit.descriptorSeq "d" .X2) :=
+  Link.resolved_of_relocs dynModel _ _ noNull noT descImage 0 _
+    (Link.descriptorSeq_tlsWord "d" .X2) descSites descMatch.decoded
+
 /-- **The descriptor call on `descImage`, from the image's bytes**: the public linked theorem
-`generalDynamic_linked_runs_of_image`, with the relocation facts `descSites` and the image-byte
-match `descMatch` against the image's bytes `descImg`. The resolver is called with the return
-address `0x10010`, and the sequence ends at `0x10018` with `d`'s address in the new thread,
-`0x9008`, in `x2`. -/
+`generalDynamic_linked_runs_of_image`, with the image-byte match `descMatch` against the image's
+bytes `descImg`. The resolver is called with the return address `0x10010`, and the sequence ends
+at `0x10018` with `d`'s address in the new thread, `0x9008`, in `x2`. -/
 theorem roundTrip_image (R : SymbolResolver) :
     Step.Run R descImage (fun st =>
         dynModel.TlsDescEntry bareThread "d" fnD argD 0x10010 0 Std.ExtHashMap.emp LpD st ∧
@@ -2467,7 +2469,7 @@ theorem roundTrip_image (R : SymbolResolver) :
             st'.data.regs.getXReg .X2 = (0x9008 : Int64).toUInt64) t')
       ⟨sD, 0x10000⟩ := by
   have h := Link.generalDynamic_linked_runs_of_image dynModel (fun _ => none) (fun _ => none)
-    noNull noT "d" .X2 descImage descImage_a64 0 descSites descImg descMatch R bareThread fnD argD
+    "d" .X2 descImage descImage_a64 0 descImg descMatch R bareThread fnD argD
     0 Std.ExtHashMap.emp LpD sD rfl ready
   dsimp only at h
   rw [show descImage.toExecutable.addrOf 0 = 0x10000 from rfl,
@@ -2485,6 +2487,78 @@ theorem roundTrip_image (R : SymbolResolver) :
   subst hth
   have : a = 0x9008 := by rw [addr_new] at ha; exact (Option.some.inj ha).symm
   exact ⟨hpc, this ▸ hx⟩
+
+/-! ### A missing entry
+
+`dynModel` without `d`'s descriptor: the descriptor's three relocations and the `blr`'s marker
+find no target. An image with `nop`s in their place, and `W` holding those `nop`s, is not an
+image-byte match, although no successful resolution disagrees with it: the match asks that each
+fragment resolve. -/
+
+/-- `dynModel` with no descriptor. -/
+def noDescModel : Link.LinkModel := { dynModel with tlsdesc := fun _ => none }
+
+abbrev symNoDesc : AArch64Asm.Decode.SymMap :=
+  Link.LinkModel.symMap noDescModel (fun _ => none) (fun _ => none)
+
+/-- `nop`s for the four instructions with a descriptor fixup, then `mrs` and `add` as resolved. -/
+def nopImage : Code :=
+  [.instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩, .instr ⟨.W64, .NOP⟩,
+   .instr ⟨.W64, .MRS .X1 .TPIDR_EL0⟩,
+   .instr ⟨.W64, .ADD_s .X2 .X0 { reg := .X1, amount := 0, shift := .LSL }⟩]
+
+/-- `nopImage` at `0x10000`, 4 bytes per instruction. -/
+@[instance_reducible]
+def nopLayout : Kraken.WellFormedLayout nopImage where
+  start := 0x10000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] nopLayout
+
+/-- The image's bytes: four `nop`s (`0xd503201f`), then the `mrs` and the `add`. -/
+def nopBytesL : List UInt8 :=
+  [0x1f, 0x20, 0x03, 0xd5, 0x1f, 0x20, 0x03, 0xd5, 0x1f, 0x20, 0x03, 0xd5,
+   0x1f, 0x20, 0x03, 0xd5, 0x41, 0xd0, 0x3b, 0xd5, 0x02, 0x00, 0x01, 0x8b]
+def nopImg (a : Int) : UInt8 := if 0x10000 ≤ a then nopBytesL.getD (a - 0x10000).toNat 0 else 0
+
+-- The image's words decode to `nopImage`, and under `symNoDesc` the four descriptor fragments
+-- do not resolve, while the last two resolve to the image's words: the old, conditional match
+-- (every successful resolution is the image's word) holds.
+#guard ((List.range 6).map fun (j : Nat) =>
+    (Decode.decodeBytes (Link.imageWord nopImg (0x10000 + 4 * (j : Int)))).map
+      Kraken.Directive.instr) == nopImage.map some
+#guard ((Emit.descriptorSeq "d" .X2).zipIdx.map fun (x, j) => match x with
+    | .instr d => match Encode.encode d with
+      | .ok f => match f.resolveWith symNoDesc (0x10000 + 4 * j) with
+        | .ok bs => some (bs == Link.imageWord nopImg (0x10000 + 4 * j))
+        | .error _ => none
+      | .error _ => none
+    | _ => none) == [none, none, none, none, some true, some true]
+
+/-- The `adrp`'s fragment does not resolve under `symNoDesc`, as a check. -/
+def adrpFails : Bool :=
+  match ((Emit.descriptorSeq "d" .X2)[0]? : Option Kraken.AArch64.Directive) with
+  | some (.instr d) => match Encode.encode d with
+    | .ok fr => match fr.resolveWith symNoDesc (Link.pcOf nopImage 0) with
+      | .ok _ => false
+      | .error _ => true
+    | .error _ => false
+  | _ => false
+
+/-- **The `nop` image is not an image-byte match** without the descriptor: the `adrp`'s fragment
+must resolve to the image's word, and it does not resolve. -/
+theorem nop_not_match :
+    ¬ Link.ImageMatch symNoDesc nopImg nopImage 0 (Emit.descriptorSeq "d" .X2) := by
+  intro h
+  obtain ⟨d, frag, hc, he, hr, -⟩ := h 0 (by decide)
+  have hf : adrpFails = true := by decide
+  simp only [Nat.zero_add] at hr
+  simp only [adrpFails, List.getElem?_eq_getElem (show 0 < (Emit.descriptorSeq "d" .X2).length by
+    decide), hc, he, hr] at hf
+  exact Bool.false_ne_true hf
 
 end DescRoundTrip
 
