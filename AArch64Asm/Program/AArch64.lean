@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 module
 
 public import Kraken.AArch64.Print
+public import AArch64Asm.Encode.Atomic
 public import VerifiedAsm.Program.Print
 public import VerifiedAsm.Program.Check
 
@@ -12,8 +13,9 @@ public import VerifiedAsm.Program.Check
 # The AArch64 architecture
 
 `aarch64 : Arch` over Kraken's AArch64 AST (`Kraken.AArch64.Instr` and `ConstExpr`, unchanged).
-Instructions are printed by Kraken's printer (`Kraken.AArch64.Print.instr`); data words, with
-their own shapes, and code alignment are printed here.
+Instructions are printed by Kraken's printer (`Kraken.AArch64.Print.instr`), but for one form
+GNU `as` refuses under `--fatal-warnings`, which is printed as its word (`printInstr`); data
+words, with their own shapes, and code alignment are printed here.
 
 **What the instruction printer renders faithfully.** Kraken's printer writes labels without
 quotes and compound constants in parentheses (`(l + 4)`), which GNU `as` reads as written, but
@@ -552,6 +554,43 @@ def nameErrors {A : Arch} (p : VerifiedAsm.Program A) : List CheckError :=
   p.symbols.zipIdx.filterMap fun (sym, i) =>
     if isMappingSymbolName sym.name then some ⟨.symbol i, mappingNameError sym.name⟩ else none
 
+/-! ## Printing -/
+
+/-- The word of a single store-exclusive whose status register is `wzr` and whose base is
+`sp`, both register 31 (`stxr`, `stlxr` and their byte and halfword forms); `none` for every
+other instruction. The Arm ARM's overlap condition for the status register and the base is
+`s == n && n != 31`, so the form is well defined and the encoder accepts it, but GNU `as` (2.42
+to 2.46) compares the register numbers and warns "unpredictable: identical base and status
+registers", an error under `--fatal-warnings`. The pairs (`stxp`, `stlxp`) and the other forms
+of milestone 20 with `wzr`/`xzr` beside `sp` assemble without a warning. -/
+def statusZrSpWord? : Instr → Option Nat
+  | ⟨w, .STXR st s a⟩ => word (if w = .W64 then 3 else 2) 0 st s a
+  | ⟨_, .STXRB st s a⟩ => word 0 0 st s a
+  | ⟨_, .STXRH st s a⟩ => word 1 0 st s a
+  | ⟨w, .STLXR st s a⟩ => word (if w = .W64 then 3 else 2) 1 st s a
+  | ⟨_, .STLXRB st s a⟩ => word 0 1 st s a
+  | ⟨_, .STLXRH st s a⟩ => word 1 1 st s a
+  | _ => none
+where
+  /-- `Encode.storeExcl`'s word, when the status register and the base are both 31. -/
+  word {w} (size o0 : Nat) (st : RegOrZr .W32) (s : RegOrZr w) (a : BaseAddrExpr) : Option Nat :=
+    if Encode.zrNum st = 31 ∧ Encode.spNum a.base = 31 then
+      some (Encode.exclWord size 0 0 0 31 o0 31 31 (Encode.zrNum s))
+    else none
+
+/-- A 32-bit word in hexadecimal, `0x` and eight digits. -/
+def hexWord (n : Nat) : String :=
+  let d (k : Nat) := Char.ofNat (if k < 10 then 48 + k else 87 + k)
+  "0x" ++ String.ofList ((List.range 8).reverse.map fun j => d (n / 16 ^ j % 16))
+
+/-- An instruction as GNU `as` source: Kraken's text, except a form `as` refuses under
+`--fatal-warnings` (`statusZrSpWord?`), which is its word, `.inst 0x…`, with Kraken's text in a
+comment. -/
+def printInstr (i : Instr) : String :=
+  match statusZrSpWord? i with
+  | some n => s!".inst {hexWord n}\t// {Kraken.AArch64.Print.instr i}"
+  | none => Kraken.AArch64.Print.instr i
+
 end AArch64
 
 open AArch64 in
@@ -572,7 +611,7 @@ search and `simp`. -/
   maxInstrSize := 4
   instrIssues := AArch64.instrIssues
   wordShape := AArch64.wordShape
-  printInstr := Kraken.AArch64.Print.instr
+  printInstr := AArch64.printInstr
   printWord := AArch64.printWord
   printCodeAlign := AArch64.codeAlign
   -- The CIE's data alignment factor is `-8`, and the CFA is `sp + 0` on entry.

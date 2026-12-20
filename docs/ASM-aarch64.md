@@ -485,6 +485,16 @@ prints as `[x1, w2, uxtx #3]` and `as` rejects. A register offset has no constan
 the form has no encoding, and the encoder refuses it (`unencodable: no encoding for ldr: a
 64-bit index register is needed with this extend`; [`KRAKEN.md`](KRAKEN.md), P2).
 
+One accepted form is printed as its word instead of its text: a single store-exclusive (`stxr`,
+`stlxr` and their byte and halfword forms) whose status register is `wzr` and whose base is
+`sp`. The Arm ARM permits it (the status register may not be the base unless the base is
+`sp`), but GNU `as` 2.42 to 2.46 compare the register numbers, both 31, and warn
+"unpredictable: identical base and status registers", an error under `--fatal-warnings`.
+`AArch64Asm.AArch64.printInstr` writes it as `.inst 0xc81f7fe1` with Kraken's text in a comment
+(`// stxr wzr, x1, [sp]`); the pairs and the other milestone-20 forms with a zero register
+beside `sp` assemble silently and are printed as text. `tests/aarch64/cli.sh` checks that each
+such comment's text is refused by every `as` it runs, so no word is printed needlessly.
+
 The encoder stops at its first error, so its message is left out only where the form issues
 give the same reason: an instruction refused as a whole (a literal load), an
 operand constant no field takes, where the form issues judged the constant's place, and the

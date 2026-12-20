@@ -1372,6 +1372,34 @@ def classOf (fs : FeatureSet) (i : Instr) : String :=
 #guard (atomicKnown.filter fun (i, _) => classOf [] i == "needs rcpc").length == 12
 -- The unpredictable forms are unencodable with every feature enabled.
 #guard classOf Feature.all ⟨.W64, .STXR .W1 .X0 ⟨.X1⟩⟩ == "unencodable"
+
+/-! ### Store-exclusives with status `wzr` and base `sp`
+
+GNU `as` 2.42 to 2.46 warn "unpredictable: identical base and status registers" for a single
+store-exclusive with status `wzr` and base `sp` (both register 31), though the Arm ARM permits
+it, so `AArch64.printInstr` prints its word with `.inst` (Codex's round 1 on step 20.5). The
+words are GNU `as` 2.46's for the mnemonic (assembled without `--fatal-warnings`). -/
+
+/-- The eight forms, with `as`'s words. -/
+def statusZrSp : List (Instr × Nat) := [
+  (⟨.W64, .STXR .WZR .X1 ⟨.SP⟩⟩, 0xc81f7fe1), (⟨.W32, .STXR .WZR .W1 ⟨.SP⟩⟩, 0x881f7fe1),
+  (⟨.W32, .STXRB .WZR .W1 ⟨.SP⟩⟩, 0x081f7fe1), (⟨.W32, .STXRH .WZR .W1 ⟨.SP⟩⟩, 0x481f7fe1),
+  (⟨.W64, .STLXR .WZR .X1 ⟨.SP⟩⟩, 0xc81fffe1), (⟨.W32, .STLXR .WZR .W1 ⟨.SP⟩⟩, 0x881fffe1),
+  (⟨.W32, .STLXRB .WZR .W1 ⟨.SP⟩⟩, 0x081fffe1), (⟨.W32, .STLXRH .WZR .W1 ⟨.SP⟩⟩, 0x481fffe1)]
+
+#guard statusZrSp.length == 8 && (statusZrSp.map (·.2)).eraseDups.length == 8
+-- The encoder accepts each, with `as`'s word, and the printer writes that word.
+#guard statusZrSp.all fun (i, n) => expect i == .word n &&
+  AArch64.printInstr i == s!".inst {AArch64.hexWord n}\t// {Print.instr i}"
+#guard AArch64.printInstr ⟨.W64, .STXR .WZR .X1 ⟨.SP⟩⟩ == ".inst 0xc81f7fe1\t// stxr wzr, x1, [sp]"
+-- The clean twins print as Kraken prints them: another status register, another base, the
+-- pairs, and the other forms with a zero register beside `sp` (which `as` accepts silently).
+#guard ([⟨.W64, .STXR .W2 .X1 ⟨.SP⟩⟩, ⟨.W64, .STXR .WZR .X1 ⟨.X0⟩⟩, ⟨.W32, .STLXRB .W2 .W1 ⟨.SP⟩⟩,
+    ⟨.W64, .STXP .WZR .X1 .X2 ⟨.SP⟩⟩, ⟨.W32, .STLXP .WZR .W1 .W2 ⟨.SP⟩⟩,
+    ⟨.W64, .STXR .W1 .XZR ⟨.SP⟩⟩, ⟨.W64, .LDXP .XZR .X1 ⟨.SP⟩⟩, ⟨.W64, .STLR .XZR ⟨.SP⟩⟩,
+    ⟨.W32, .ATOMIC .ADD .plain .WZR .W1 ⟨.SP⟩⟩, ⟨.W32, .CAS .plain .WZR .W1 ⟨.SP⟩⟩,
+    ⟨.W64, .LDAPR .XZR ⟨.SP⟩⟩] : List Instr).all fun i =>
+  expect i matches .word _ && AArch64.printInstr i == Print.instr i
 #guard classOf Feature.all ⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩ == "unencodable"
 #guard classOf [] ⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩ == "unencodable"
 

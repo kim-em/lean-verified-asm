@@ -6,7 +6,8 @@
 # `--target=aarch64` that succeeds, and every fixture of tests/json/aarch64/cases.json that
 # `check` accepts (with `--target=aarch64` alone), is written by `lean-verified-asm` (the host
 # build, run natively) and assembled by the AArch64 `as` on PATH with --fatal-warnings to an
-# AArch64 object. A case with `a64source` must start with that text; one with `a64relocs` must
+# AArch64 object, and the mnemonic in the comment of each `.inst` word the output has must fail
+# to assemble with the same flags (so the word is needed). A case with `a64source` must start with that text; one with `a64relocs` must
 # have exactly those relocation types (`readelf -r`, as a set); one with `a64fixups` exactly those
 # relocations, as `SECTION OFFSET TYPE SYMBOL+ADDEND` lines in hexadecimal (the modelled ones,
 # which `lake test` checks: tests/A64LinkTests.lean, `wordFixupFailures`), or those of
@@ -150,6 +151,15 @@ while IFS=$'\t' read -r -a f; do
       echo "FAIL: $asm rejects the output of $input ${flags[*]}:"; head -5 "$tmp/err"; fail=1; continue
     fi
     readelf -h "$o" | grep -qE 'Machine: +AArch64$' || { echo "FAIL: $name: $asm made no AArch64 object"; fail=1; }
+    # A `.inst` word is printed only for a form `as` refuses as its mnemonic (a single
+    # store-exclusive with status wzr at [sp]: Codex's round 1 on step 20.5), so the mnemonic in
+    # its comment, after the output's `.arch_extension` lines, must fail under --fatal-warnings.
+    while IFS= read -r txt; do
+      { grep $'^\t\\.arch_extension ' "$s" || true; printf '\t%s\n' "$txt"; } > "$tmp/inst.s"
+      if "$asm" --fatal-warnings -o "$tmp/inst.o" "$tmp/inst.s" 2> /dev/null; then
+        echo "FAIL: $name: $asm accepts $txt, which the output has as a .inst word"; fail=1
+      fi
+    done < <(sed -n $'s/^\t\\.inst 0x[0-9a-f]\\{8\\}\t\\/\\/ //p' "$s")
     if [ -f "$tmp/$name.relocs" ]; then
       readelf -r -W "$o" | awk '$3 ~ /^R_AARCH64_/ { print $3 }' | sort -u > "$tmp/relocs"
       cmp -s "$tmp/relocs" "$tmp/$name.relocs" ||
