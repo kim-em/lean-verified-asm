@@ -26,7 +26,7 @@ import A64LinkTests
   non-`.L` labels; odd and non-consecutive `casp` pairs on the `lse` path (and the same pairs
   accepted on the baseline);
 * **the conformance of every exclusive loop** (`conformance`), on every path, the 16-byte rows
-  included, by the stricter implementation rule of `m20-plan.md` ("Conformance"), and a mutation
+  included, by the stricter implementation rule of `docs/ASM-aarch64.md` ("Conformance"), and a mutation
   self-test showing that the check refuses each kind of violation.
 -/
 
@@ -491,7 +491,7 @@ def shapes : List InlineSpec :=
 
 /-! ## The conformance of the exclusive loops
 
-The stricter implementation rule (`m20-plan.md`, "Conformance"), checked on the emitted code as
+The stricter implementation rule (`docs/ASM-aarch64.md`, "Conformance"), checked on the emitted code as
 a control-flow graph over its labels. For each load-exclusive `L`, the region is every
 instruction reachable from it without passing a store-exclusive. Then:
 
