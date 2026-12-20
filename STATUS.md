@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.38.0-rc1`
+`leanprover/lean4:v4.38.0-rc2`
 
 ## Binutils
 
@@ -2566,7 +2566,8 @@ Specified in `docs/ASM-x86_64.md`, "Atomics" and "Tls.address"; Kraken gaps in `
   Kraken does not execute: the emitted padded code is not proved (bytes checked against gcc by
   `tests/tls/bytes.sh`; Kraken gap 1, a candidate fork change).
 - Harnesses: `tests/atomics/run.sh` (pthreads races and the store-buffering test; per-thread
-  generators and counters), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
+  generators and counters), `tests/atomics/mp.sh` (native message passing, 27 pairs, with
+  swapped-order negative controls and a mutant of the gate; step 20.21), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
   libatomic calls and their order and size arguments, the full set of wrappers, with
   mutation self-tests; checks the
   seq_cst fence is `mfence` and that no wrapper is missing), `tests/tls/run.sh` (three code
@@ -2666,7 +2667,7 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `m20-integration` branch (`ac6419f05`: `prep/hwfloat-value-types`
+- Kraken is pinned to the `prep/v4.38.0-rc2` branch (`385120a3e`: `m20-integration` `ac6419f05` plus one commit, toolchain `v4.38.0-rc2` and lean-hardware-float at `780e83b78`, its toolchain-only rc2 bump; `m20-integration` is `ac6419f05`: `prep/hwfloat-value-types`
   `ced3a53db` with milestone 20's `a64-ordered`, `a64-fuzz-readback`, `a64-exclusive`, `a64-lse`
   and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
   `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,
@@ -2935,6 +2936,34 @@ this library at `076f3f98` (the milestone-13 split):
     are as at entry.
   - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
     `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
+- **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
+  path:
+  - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
+    the resolver function's entry: `pc` the function, `x0` the descriptor, `x30` `ret`, and
+    `TlsDescReady`, the state before the call (the former `TlsDescEntry`'s conjuncts, with `sp`
+    16-byte aligned and the thread's TLS state well formed, `ThreadTls.Wf`, beside `Current`).
+    `tlsDescRet_exists` takes the new `TlsDescEntry`.
+  - `TlsDescReady` also requires the symbol's TLS binding, `LinkModel.TlsDescBinding` (a module,
+    an offset in its block, and one instance for every definition in that module), and the
+    resolver function `fn` 4-aligned. New `tlsDescRet_of_entry`: every entry state has a return
+    `TlsDescRet` allows.
+  - `TlsDescEntry` also requires the return address `ret` 4-aligned (after `x30 = ret`), so every
+    return `TlsDescRet` allows is aligned (`TlsDescRet.pc_aligned`). `generalDynamic_runs` and
+    `generalDynamic_runs_aligned` take the unit's instructions 4-aligned (`hal`, after `hk`;
+    `generalDynamic_runs_ret` takes the return address's alignment itself), and the linked
+    theorems get it from `A64Layout`.
+  - The linked image premise on the image's bytes: `ImageMatch S img W i c` (each instruction's
+    fragment resolves at its place, to the image's word `imageWord img` there, and `W` holds its
+    decode). It gives `Resolved` (`ImageMatch.resolved`) and `resolved_of_relocs`'s premise
+    (`ImageMatch.decoded`). The public forms, `address_linked_correct_of_image` and
+    `generalDynamic_linked_runs_of_image`, take it and no relocation facts.
+  - New `AArch64Asm.Link.Tls`: `localExec`, `initialExec` (linked fragments),
+    `generalDynamic_runs`, `address_static_correct`, `address_generalDynamic`, and on the linked
+    image `Resolved`, `LinkModel.symMap`, `address_linked_correct`,
+    `generalDynamic_linked_runs` (both in the AArch64 layout, `A64Layout`), and from the range
+    theorem's per-fixup premises `resolved_of_relocs`, `address_linked_correct_of_relocs` and
+    `generalDynamic_linked_runs_of_relocs`.
+
 - **The AArch64 TLS checker rules and the driver's notes (milestone 20, step 20.9).** Breaking,
   with no compatibility path:
   - `VerifiedAsm.Driver.Backend.run` returns `Except Refusal Accepted`, where `Accepted` is the
