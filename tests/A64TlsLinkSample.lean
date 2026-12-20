@@ -66,10 +66,10 @@ def tdata (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := .tdat
 def custom (n : String) (nobits : Bool) (items : List AArch64Asm.Item) : AArch64Asm.Section :=
   { name := .custom n { write := true, tls := true, nobits }, items }
 
-/-- `lx_v`, one byte at `off` in `.tbss` (after a local pad). -/
-def at_ (off : Nat) : List AArch64Asm.Section × List Symbol :=
-  ([tbss ([Item.label "lx_pad", Item.zero off, Item.label "lx_v", Item.zero 1])],
-   [tlsSym "lx_pad" .«local» off, tlsSym "lx_v"])
+/-- `lx_v`, `size` bytes (default one) at `off` in `.tbss` (after a local pad). -/
+def at_ (off : Nat) (size : Nat := 1) : List AArch64Asm.Section × List Symbol :=
+  ([tbss ([Item.label "lx_pad", Item.zero off, Item.label "lx_v", Item.zero size])],
+   [tlsSym "lx_pad" .«local» off, tlsSym "lx_v" (size := size)])
 
 /-- A case: name, program, link (`nopie`, `nopie-gc`), the other input's source (`as`, or
 empty), outcome, the linked `TPREL` (`run`), the `ld` diagnostic (`fail`), the note at the
@@ -126,12 +126,14 @@ def cases : List Case :=
    { name := "gc-pad-gc", prog := prog gcSecs gcSyms (access gcSyms "lx_v"), link := "nopie-gc",
      outcome := "run", tprel := 16, note := "bound:16" }]
 
-/-- The addend cases: `lx_v` at `off`, the access to `lx_v + 1`. -/
+/-- The addend cases: `lx_v` at `off`, the access to `lx_v + 1`. The one that runs gives `lx_v`
+two bytes, so that `lx_v + 1`, which its C harness reads and writes, is inside the object (at the
+same offset: its `TPREL` is unchanged). -/
 def addendCases : List Case :=
-  let mk (off : Nat) : AArch64Asm.Program :=
-    let (s, y) := at_ off
+  let mk (off : Nat) (size : Nat := 1) : AArch64Asm.Program :=
+    let (s, y) := at_ off size
     prog s y (Emit.localExecSeq "lx_v" .X0 1)
-  [{ name := "le-edge-addend", prog := mk (2 ^ 24 - 2 - 16), outcome := "run",
+  [{ name := "le-edge-addend", prog := mk (2 ^ 24 - 2 - 16) 2, outcome := "run",
      tprel := 2 ^ 24 - 1, note := s!"bound:{2 ^ 24 - 1}", sym := "lx_v+1" },
    { name := "le-over-addend", prog := mk (2 ^ 24 - 1 - 16), outcome := "fail",
      diag := truncated "symbol `lx_v' defined in .tbss section in", note := s!"flag:{2 ^ 24}", sym := "lx_v+1" }]
@@ -149,26 +151,31 @@ def harness (c : Case) : String :=
   s!"  *p = 0x77;\n  if ({base}[{k}] != 0x77) \{ printf(\"FAIL: C does not see the write\\n\"); return 1; }\n" ++
   "  printf(\"lx-tls ok\\n\");\n  return 0;\n}\n"
 
-/-- A negative: name, link mode, program, the checker's error at its TLS items, `ld`'s
-diagnostic. -/
+/-- A negative: name, link mode, program, the symbol its local-exec access names, the checker's
+error at each of the access's two relocated items, `ld`'s diagnostic. -/
 structure Neg where
   name : String
   mode : String
   prog : AArch64Asm.Program
+  sym : String
   err : String
   diag : String
+
+/-- The checker's refusal of a local-exec reference to `s`, which the program does not define. -/
+def notLocal (s : String) : String :=
+  s!"a local-exec TLS reference to {repr s}, which is not defined in this program"
 
 def leSeq (s : String) : Code := Emit.localExecSeq s .X0
 
 def negatives : List Neg :=
   let dso := { name := "lx_d", type := .tlsObject : Symbol }
   let undef := { name := "lx_u", type := .tlsObject : Symbol }
-  [{ name := "le-dso", mode := "nopie", prog := prog [] [dso] (leSeq "lx_d"),
-     err := "local-exec", diag := "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol `lx_d'" },
-   { name := "le-dso-pie", mode := "pie", prog := prog [] [dso] (leSeq "lx_d"),
-     err := "local-exec", diag := "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol `lx_d'" },
-   { name := "le-undef", mode := "nopie", prog := prog [] [undef] (leSeq "lx_u"),
-     err := "local-exec", diag := "undefined reference to `lx_u'" }]
+  [{ name := "le-dso", mode := "nopie", prog := prog [] [dso] (leSeq "lx_d"), sym := "lx_d",
+     err := notLocal "lx_d", diag := "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol `lx_d'" },
+   { name := "le-dso-pie", mode := "pie", prog := prog [] [dso] (leSeq "lx_d"), sym := "lx_d",
+     err := notLocal "lx_d", diag := "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol `lx_d'" },
+   { name := "le-undef", mode := "nopie", prog := prog [] [undef] (leSeq "lx_u"), sym := "lx_u",
+     err := notLocal "lx_u", diag := "undefined reference to `lx_u'" }]
 
 /-- The shared library the `le-dso` negatives link against. -/
 def negLib : String := "__thread long lx_d = 3;\n"

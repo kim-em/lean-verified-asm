@@ -63,6 +63,14 @@ def refusedAt (es : List String) (err : String) (pos : List String) : Bool :=
   !pos.isEmpty && es.length == pos.length &&
     (es.zip pos).all fun (e, a) => e.startsWith s!"{a}: " && has e err
 
+/-- The indices in `p`'s first section (`.text`) of the items that are the directive `d`. -/
+def itemsOf (p : AArch64Asm.Program) (d : Option Kraken.AArch64.Directive) : List Nat :=
+  let text : List AArch64Asm.Item := (p.sections.head?.map (·.items)).getD []
+  let is : AArch64Asm.Item → Bool := fun it => match it, d with
+    | .kraken x, some e => x == e
+    | _, _ => false
+  (List.range text.length).filter fun j => (text[j]?.map is).getD false
+
 /-- `p` as `as` source: through `check` and `print` when `t` accepts it (so with the imports
 typed under `Target.typedImports`), and otherwise `Program.print` with `typed`. -/
 def source (t : Target) (p : AArch64Asm.Program) (typed : Bool := false) : String :=
@@ -222,12 +230,7 @@ def main (args : List String) : IO UInt32 := do
     let (base, k) : String × Nat := match c.sym.splitOn "+" with
       | [b, k] => (b, k.toNat?.getD 0)
       | _ => (c.sym, 0)
-    let hi := (Emit.localExecSeq base .X0 (Int64.ofNat k))[1]?
-    let text : List AArch64Asm.Item := (c.prog.sections.head?.map (·.items)).getD []
-    let isHi : AArch64Asm.Item → Bool := fun it => match it, hi with
-      | .kraken d, some e => d == e
-      | _, _ => false
-    let at_ := (List.range text.length).filter fun j => (text[j]?.map isHi).getD false
+    let at_ := itemsOf c.prog (Emit.localExecSeq base .X0 (Int64.ofNat k))[1]?
     let what : String := match c.note.splitOn ":" with
       | ["bound", n] => s!"at least {n}"
       | ["flag", n] => s!"at least {n}, out of range if linked as written"
@@ -246,17 +249,40 @@ def main (args : List String) : IO UInt32 := do
     unless accepted (tgt .nonPic) c.prog do
       IO.eprintln s!"FAIL tls-{c.name}: check refuses it: {(errs (tgt .nonPic) c.prog).take 3}"
       bad := true
+    -- A case that runs reads and writes `name+K`, which must be inside `name`'s object.
+    if c.outcome == "run" then
+      let size := c.prog.symbols.findSome? fun y => if y.name == base then
+        match y.definition with
+        | some (.atLabel (.bytes n) _) => some n
+        | _ => none
+        else none
+      unless size.any (k < ·) do
+        IO.eprintln s!"FAIL tls-{c.name}: its C harness uses {c.sym}, outside {base}'s {size.getD 0} bytes"
+        bad := true
     out s!"tls-{c.name}.s" (source (tgt .nonPic) c.prog)
     unless c.other.isEmpty do out s!"tls-{c.name}-b.s" c.other
     if c.outcome == "run" then out s!"tls-{c.name}.c" (A64TlsLinkSample.harness c)
     tc := tc ++ s!"{c.name}\t{c.link}\t{c.outcome}\t{hex c.tprel}\t{c.diag}\n"
   out "tls-cases.txt" tc
-  -- The TLS negatives: refused at exactly the access's TLS items.
+  -- The TLS negatives: refused exactly once at each of the access's two relocated items (its
+  -- `:tprel_hi12:` and `:tprel_lo12_nc:` adds, each found once in `.text`), with the
+  -- not-defined-here diagnostic. The control: each negative without its `:tprel_lo12_nc:` add
+  -- must not pass.
   let mut tn := ""
   for ng in A64TlsLinkSample.negatives do
-    let es := errs (tgt (modeModel ng.mode)) ng.prog
-    unless !es.isEmpty && es.all (has · ng.err) && es.all (·.startsWith "sections[0].items[") do
-      IO.eprintln s!"FAIL tlsneg-{ng.name}: check does not refuse it at its TLS items with {repr ng.err}: {es.take 3}"
+    let t := tgt (modeModel ng.mode)
+    let seq := Emit.localExecSeq ng.sym .X0
+    let refused (p : AArch64Asm.Program) : Bool :=
+      match itemsOf p seq[1]?, itemsOf p seq[2]? with
+      | [h], [l] => refusedAt (errs t p) ng.err [s!"sections[0].items[{h}]", s!"sections[0].items[{l}]"]
+      | _, _ => false
+    unless refused ng.prog do
+      IO.eprintln s!"FAIL tlsneg-{ng.name}: check does not refuse it once at each of its two TLS items with {repr ng.err}: {(errs t ng.prog).take 3}"
+      bad := true
+    let lo := match itemsOf ng.prog seq[2]? with | [l] => l | _ => 0
+    let cut := { ng.prog with sections := ng.prog.sections.modifyHead fun sec => { sec with items := sec.items.eraseIdx lo } }
+    if refused cut then
+      IO.eprintln s!"FAIL tlsneg-{ng.name}: without its :tprel_lo12_nc: add, the refusal check still passes"
       bad := true
     out s!"tlsneg-{ng.name}.s" ng.prog.print
     tn := tn ++ s!"{ng.name}\t{ng.mode}\t{ng.diag}\n"

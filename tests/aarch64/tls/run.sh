@@ -74,7 +74,9 @@
 # TPREL word of nonpic, and only those; the obj check of gen_dyn.s with one same-size change at
 # its last accessor must fail once, with the words' diagnostic for a changed register and the
 # relocations' for a changed relocation target; the note's exactness must fail for every .tdata
-# accessor, and only for those, when the driver comes first in the link.
+# accessor, and only for those, when the driver comes first in the link; and a passing run's
+# log with a failure line inserted before its summary must be refused (a run passes only with no
+# failure line anywhere in its log).
 #
 # The addend cases (A64TlsGen.addendRows: local-exec to lx_big plus an addend, by
 # `Emit.localExecSeq`) wait for the pin that accepts local-exec addends (step 20.4): `addends`
@@ -270,13 +272,14 @@ exe dyn-nopie dyn main gen_dyn.o -fno-pie -no-pie
 # The note's twin: nonpic with the driver's objects first (lx_counter's .tdata then starts the
 # segment).
 exe nonpic-late nonpic main "" -fno-pie -no-pie gen_nonpic.o
-# build NAME [INV [OUT [FLAGS]]]: the driver of NAME with acc.h of its program from the inventory
-# INV (default the generator's acc.txt), into OUT (default NAME), its objects first, linked with
-# FLAGS (default NAME's). The driver's provider is a path, which it checks by file identity: the
-# executable OUT/main itself, or NAME's library as built here.
+# build NAME [INV [OUT [FLAG...]]]: the driver of NAME with acc.h of its program from the
+# inventory INV (default the generator's acc.txt), into OUT (default NAME), its objects first,
+# linked with the FLAGs, each one argument (a path in one may hold spaces; default NAME's, split
+# at spaces: the table's flags hold no paths). The driver's provider is a path, which it checks
+# by file identity: the executable OUT/main itself, or NAME's library as built here.
 build() {
   local n=$1 inv=${2:-acc.txt} o=${3:-$1} fl prov
-  read -r -a fl <<< "${4:-${eflags[$n]}}"
+  if [ $# -gt 3 ]; then fl=("${@:4}"); else read -r -a fl <<< "${eflags[$n]}"; fi
   if [ "${eprov[$n]}" = main ]; then prov=$tmp/$o/main; else prov=$tmp/${eprov[$n]}; fi
   mkdir -p "$o"; acch "${eprog[$n]}" "$inv" > "$o/acc.h"
   traced "as ld" "$o/build.log" cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} "${cflags[@]}" -I"$o" -o "$o/main" \
@@ -346,6 +349,16 @@ run() {
   timeout "$timeout_s" ${ex[@]+"${ex[@]}"} "./$n/main" "$@" > "$log" 2>&1 || s=$?
   return $s
 }
+# runok LOG WANT: the log of a run that exited 0 is a pass: no failure line anywhere (one the
+# driver dropped from its count is still a failure), and its last line `ok WANT checks; stack D
+# S`; sets rd to D. Otherwise prints why, and fails.
+runok() {
+  local line; line=$(tail -n 1 "$1")
+  if grep -q 'FAIL' "$1"; then echo "reports failures: $(grep -m1 FAIL "$1")"; return 1; fi
+  if [[ $line =~ ^ok\ ([0-9]+)\ checks\;\ stack\ ([0-9]+)\ ([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -eq "$2" ]; then
+    rd=${BASH_REMATCH[2]}; return 0; fi
+  echo "reports '$line', expected ok $2 checks"; return 1
+}
 prog_of() { case $1 in nonpic*) echo nonpic ;; pie) echo pie ;; ie-*) echo ie ;; *) echo dyn ;; esac; }
 # Every run of a dlopen'ed library (each repeat, each binding) must show the resolver's slow
 # path: its deepest descriptor write beyond the 16-byte frame record.
@@ -357,15 +370,14 @@ for e in "${execs[@]}"; do
   for r in $(seq "$repeat"); do
     for now in "" 1; do
       s=0; LD_BIND_NOW=$now run "$e" "$e/run.out" || s=$?
-      line=$(tail -n 1 "$e/run.out")
       if [ $s -ne 0 ]; then bad "$e (LD_BIND_NOW=$now, repeat $r) exits $s:"; head -10 "$e/run.out"; continue; fi
-      if [[ $line =~ ^ok\ ([0-9]+)\ checks\;\ stack\ ([0-9]+)\ ([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -eq "$want" ]; then
-        d=${BASH_REMATCH[2]}
+      if runok "$e/run.out" "$want" > "$e/why.txt"; then
+        d=$rd
         case $e in *dlopen) [ "$d" -gt 16 ] || {
           bad "$e (LD_BIND_NOW=$now, repeat $r): the descriptor calls wrote $d bytes below sp, no more than their frame record: the dynamic-TLS path did not run"; continue; } ;; esac
-        nrun=$((nrun + 1)); nchecks=$((nchecks + BASH_REMATCH[1]))
+        nrun=$((nrun + 1)); nchecks=$((nchecks + want))
         [ "$d" -gt "$deep" ] && deep=$d
-      else bad "$e (LD_BIND_NOW=$now, repeat $r) reports '$line', expected ok $want checks"; fi
+      else bad "$e (LD_BIND_NOW=$now, repeat $r) $(cat "$e/why.txt")"; fi
     done
   done
   case $e in dyn-*) stackrep="$stackrep $e:$deep" ;; esac
@@ -401,17 +413,18 @@ ctl_anywhere=1 ctl stack dyn-dlopen - stack lx_own_a 0
 # libdynnow.so but with a lazy copy of libdyn.so, named libdynnow.so, earlier on its run path
 # (the same name, another file).
 np=$(awk '$1 == "dyn"' acc.txt | wc -l)
-provctl() { # OUT FLAGS PATTERN
-  [ -x dyn-now-lib/main ] && grep -q '^ok ' dyn-now-lib/run.out || { bad "provider control $1: its twin dyn-now-lib did not run and pass"; return; }
-  build dyn-now-lib acc.txt "$1" "$2"
-  local s=0; run "$1" "$1.out" || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -cE "^FAIL provider: main: [^ ]* is defined by '$3', not $tmp/libdynnow\.so\$" "$1.out")" -eq "$np" ] &&
-     [ "$(grep -c '^FAIL' "$1.out")" -eq "$np" ]; then nctl=$((nctl + 1))
-  else bad "the provider control $1 does not fail exactly its $np provider checks at '$3' (status $s):"; grep FAIL "$1.out" | head -3; fi
+provctl() { # OUT PATTERN FLAG...
+  local o=$1 pat=$2; shift 2
+  [ -x dyn-now-lib/main ] && grep -q '^ok ' dyn-now-lib/run.out || { bad "provider control $o: its twin dyn-now-lib did not run and pass"; return; }
+  build dyn-now-lib acc.txt "$o" "$@"
+  local s=0 want="FAIL provider: main: "; run "$o" "$o.out" || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c '^FAIL' "$o.out")" -eq "$np" ] &&
+     [ "$(grep -F "$want" "$o.out" | grep -E " is defined by '$pat', not " | grep -cF "', not $tmp/libdynnow.so")" -eq "$np" ]; then nctl=$((nctl + 1))
+  else bad "the provider control $o does not fail exactly its $np provider checks at '$pat' (status $s):"; grep FAIL "$o.out" | head -3; fi
 }
-provctl swap "-fPIE -pie -Wl,--no-as-needed -ldyn" ".*/libdyn\.so"
+provctl swap ".*/libdyn\.so" -fPIE -pie -Wl,--no-as-needed -ldyn
 mkdir -p lazycopy && cp libdyn.so lazycopy/libdynnow.so
-provctl samename "-fPIE -pie -Wl,-rpath,$tmp/lazycopy -Wl,--no-as-needed -ldynnow" ".*/lazycopy/libdynnow\.so"
+provctl samename ".*/lazycopy/libdynnow\.so" -fPIE -pie -Wl,-rpath,"$tmp/lazycopy" -Wl,--no-as-needed -ldynnow
 awk '$1 == "dyn" && $2 == "lx_own_a" { $7 = ($5 > 1) ? "0," $5 ",30" : "0,30" } { print }' acc.txt > inv-regs.txt
 ctl regs-desc dyn-dlopen inv-regs.txt regs lx_own_a
 awk '$1 == "ie" && $2 == "lx_counter_a" { $7 = $5 } { print }' acc.txt > inv-regs-ie.txt
@@ -455,7 +468,15 @@ ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
 else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors with status 1 (status $s):"; head -3 late.out; fi
-[ "$nctl" -eq 11 ] || bad "$nctl of the 11 negative controls passed"
+# The run check's control: dyn-exe's passing log with a worker's failure line inserted before
+# its summary must be refused.
+wd=$(expect dyn expected-acc.txt)
+if [ -f dyn-exe/run.out ] && runok dyn-exe/run.out "$wd" > /dev/null; then
+  sed '$i FAIL simd: thread 1: lx_own_a changes a SIMD register' dyn-exe/run.out > failed-ctl.out
+  if runok failed-ctl.out "$wd" > /dev/null; then bad "a run log with a failure line before its ok summary is accepted"
+  else nctl=$((nctl + 1)); fi
+else bad "the failure-line control: dyn-exe's log is missing or not a pass"; fi
+[ "$nctl" -eq 12 ] || bad "$nctl of the 12 negative controls passed"
 
 if [ $fail -eq 0 ]; then
   echo "a64-tls: ok (${tref[ld]}${D:+ ($D/ld)}; $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"

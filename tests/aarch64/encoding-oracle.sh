@@ -112,7 +112,9 @@ fi
 # libraries (`ld -shared`: the descriptor kept, against global and local definitions, initial-exec
 # kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
 # defines ext and ext2): dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
-# links are `-z text`, and every image's dynamic section must have no TEXTREL tag (`notextrel`;
+# links are `-z text`, the dyn image must be a PIE needing libtlsext.so (`pieof`; its control:
+# the same object linked -shared without it fails), and every image's dynamic section must have
+# no TEXTREL tag (`notextrel`;
 # its control: a shared library with a preemptible data word in .text, linked `-z notext`, whose
 # dynamic section readelf reads, has the tag, and `ld -z text` refuses it with "read-only
 # segment has dynamic relocations"), and no DT_RELR (packed relative relocations, which the
@@ -129,6 +131,16 @@ notextrel() {
   d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf -dW $1 fails: $(head -1 <<< "$d")"; return 1; }
   if grep -q TEXTREL <<< "$d"; then echo "FAIL: $1 has TEXTREL"; return 1; fi
   if grep -q '(RELR)' <<< "$d"; then echo "FAIL: $1 has DT_RELR"; return 1; fi
+}
+# pieof IMAGE: IMAGE is a PIE (ET_DYN with DF_1_PIE) that needs libtlsext.so, the TLS provider of
+# the dyn image (a shared object, or a link without the provider, relaxes the descriptor alike).
+pieof() {
+  local h d
+  h=$(readelf -hW "$1" 2>&1) && d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf fails on $1"; return 1; }
+  [ "$(awk '$1 == "Type:" { print $2 }' <<< "$h")" = DYN ] && grep -qE 'FLAGS_1.*[ :]PIE( |$)' <<< "$d" ||
+    { echo "FAIL: $1 is not a PIE (ET_DYN with DF_1_PIE)"; return 1; }
+  grep -qE '\(NEEDED\) +Shared library: \[libtlsext\.so\]' <<< "$d" ||
+    { echo "FAIL: $1 does not need libtlsext.so"; return 1; }
 }
 tr0=$tmp/textrel
 printf '%s\n' '	.text' '	.globl	lx_tr' '	.p2align 3' '	.xword	lx_pd' '	.data' '	.globl	lx_pd' 'lx_pd:' '	.xword	0' > "$tr0.s"
@@ -156,6 +168,13 @@ for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared bo
     echo "FAIL: as or ld fails on the TLS image $n:"; head -10 "$b.err"; fail=1; continue
   fi
   notextrel "$b.elf" || fail=1
+  if [ "$k" = pie ]; then
+    pieof "$b.elf" || fail=1
+    # Its control: the same object linked -shared, without the provider, must not pass.
+    if ld -shared -z text -o "$b-so.elf" "$b.o" 2> "$b-so.err"; then
+      if pieof "$b-so.elf" > /dev/null; then echo "FAIL: the PIE check accepts $n linked -shared without libtlsext.so"; fail=1; fi
+    else echo "FAIL: ld -shared fails on the TLS image $n (the PIE check's control):"; head -3 "$b-so.err"; fail=1; fi
+  fi
   x objcopy -O binary --only-section=.text "$b.elf" "$b.bin"
   x nm "$b.elf" > "$b-syms.txt"
   x readelf -rW "$b.elf" > "$b-relocs.txt"

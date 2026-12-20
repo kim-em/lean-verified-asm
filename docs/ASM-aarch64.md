@@ -2647,7 +2647,10 @@ on):
     addend), every relocation the dump's section headers declare must be such a row (none
     skipped, a packed relative one included), and no two rows' storage may overlap (16 bytes
     for a descriptor, 8 for any other slot). The shared and PIE links are `-z text`, and no
-    image may have a `TEXTREL` or `DT_RELR` tag. Five controls run with it: a shared library
+    image may have a `TEXTREL` or `DT_RELR` tag. The PIE must be one (`ET_DYN` with
+    `DF_1_PIE`) and need the library defining `ext` and `ext2`: `ld` relaxes the descriptor
+    alike in a shared object linked without it, so the same object linked `-shared` without the
+    library must fail that check. Five more controls run with it: a shared library
     with a preemptible word in `.text`, linked `-z notext`, must have `TEXTREL`, read by a
     `readelf` that succeeds, and `-z text` must refuse it with "read-only segment has dynamic
     relocations"; an extra `R_AARCH64_TLS_DTPMOD64` row, or an extra `TLSDESC` row for another
@@ -2873,7 +2876,11 @@ writes its source; the script assembles, links and runs, every program bounded b
   is read from the disassembly and compared with the expected one, and a run prints its marker
   only when the address, the value and a write agree with C. The negatives are references
   `check` refuses that `ld` refuses too, each with its diagnostic: local-exec to a name a shared
-  library defines (`-no-pie` and `-pie`), and to an undefined name. That library must define
+  library defines (`-no-pie` and `-pie`), and to an undefined name. `check` must refuse each
+  exactly once at each of the access's two relocated items, its `:tprel_hi12:` and
+  `:tprel_lo12_nc:` adds, with the diagnostic for a name not defined in the program (the
+  control: the negative without its `:tprel_lo12_nc:` add must fail that check). A case that
+  runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`). That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
@@ -3146,8 +3153,11 @@ accessor, which must exit 0 with the shortened count, refused by the full count;
 linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
 those); the object check of the descriptor program with one same-size change in its last
 accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
-relocations' only); and the note's exactness with the driver first in the link (every `.tdata`
-accessor, and only those).
+relocations' only); the note's exactness with the driver first in the link (every `.tdata`
+accessor, and only those); and a passing run's log with a worker's failure line inserted
+before its summary, which the run check must refuse (a run passes only with no failure line
+anywhere in its log). The build's flags are passed as separate arguments, so a `TMPDIR` with
+a space works.
 Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
 version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
 binutils, and then they must be that directory's, by path. The addend cases
