@@ -2566,7 +2566,8 @@ Specified in `docs/ASM-x86_64.md`, "Atomics" and "Tls.address"; Kraken gaps in `
   Kraken does not execute: the emitted padded code is not proved (bytes checked against gcc by
   `tests/tls/bytes.sh`; Kraken gap 1, a candidate fork change).
 - Harnesses: `tests/atomics/run.sh` (pthreads races and the store-buffering test; per-thread
-  generators and counters), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
+  generators and counters), `tests/atomics/mp.sh` (native message passing, 27 pairs, with
+  swapped-order negative controls and a mutant of the gate; step 20.21), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
   libatomic calls and their order and size arguments, the full set of wrappers, with
   mutation self-tests; checks the
   seq_cst fence is `mfence` and that no wrapper is missing), `tests/tls/run.sh` (three code

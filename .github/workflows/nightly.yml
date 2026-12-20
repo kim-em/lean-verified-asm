@@ -153,6 +153,9 @@ jobs:
       - name: Atomics harness (long)
         run: tests/atomics/run.sh 200000 && tests/atomics/compare.sh
 
+      - name: Message-passing test (long)
+        run: tests/atomics/mp.sh 16000
+
       - name: TLS harness (repeated)
         run: tests/tls/run.sh 50
 
