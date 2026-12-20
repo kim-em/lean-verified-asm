@@ -16,7 +16,10 @@
  * (`blr x30`: x30 is the only register the accessor cannot see a test value in, since `ret`
  * needs it).
  *
- * After the call, x30 (back at the return address, so free) gets c from [sp, #8]; x0-x29 go
+ * After the call, x30 goes to [sp, #16] (the third slot above the entry sp, writable for this) before
+ * it gets c from [sp, #8], and then to TT_LROUT, with the return address of the call (the
+ * instruction after the blr) at TT_LRRET: for a model that does not clobber x30, its `ret`
+ * must have returned through x30, which must still hold that address. x0-x29 go
  * to TT_OUT, NZCV to TT_NZCVOUT, sp to TT_SPOUT, TPIDR_EL0 to TT_TPOUT, q0-q31 to TT_QOUT; then
  * the filled bytes are scanned upward from the deepest, and the distance from the entry sp of
  * the deepest byte that is no longer 0xa5 goes to TT_DEPTH (0 when none changed): the stack the
@@ -43,6 +46,8 @@
 #define TT_IN 320
 #define TT_QIN 560
 #define TT_QOUT 1072
+#define TT_LROUT 1584
+#define TT_LRRET 1592
 	.text
 	.globl tt_call
 	.type tt_call, %function
@@ -137,6 +142,7 @@ tt_call:
 	ldp x28, x29, [x30, #224]
 	ldur x30, [x30, #TT_FN - TT_IN]
 	blr x30
+5:	str x30, [sp, #16]
 	ldr x30, [sp, #8]
 	stp x0, x1, [x30, #TT_OUT]
 	stp x2, x3, [x30, #16]
@@ -159,6 +165,10 @@ tt_call:
 	str x0, [x30, #TT_SPOUT]
 	mrs x0, tpidr_el0
 	str x0, [x30, #TT_TPOUT]
+	ldr x0, [sp, #16]
+	str x0, [x30, #TT_LROUT]
+	adr x0, 5b
+	str x0, [x30, #TT_LRRET]
 	add x0, x30, #TT_QOUT
 	stp q0, q1, [x0]
 	stp q2, q3, [x0, #32]

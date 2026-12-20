@@ -924,6 +924,13 @@ for f in hash odd noshift; do
   if pair "pctl-$f" nopie "tlsneg-le-dso-$f.s" "$DIAG" le-dso lx_d > "pctl-$f.out"; then npctl=$((npctl + 1))
   else note "the pair control spelled $f fails: $(tr '\n' ';' < "pctl-$f.out")"; fi
 done
+# With lx_d's declarations (again) after its first use, between the two adds (where the
+# printer's declsAtUse writes them: they emit nothing), it must pass too.
+if pctlsrc tlsneg-le-dso-decls tlsneg-le-dso.s \
+    "after=add x0, x0, :tprel_hi12:lx_d, lsl #12=.globl lx_d" "after=add x0, x0, :tprel_hi12:lx_d, lsl #12=.type lx_d, @tls_object"; then
+  if pair pctl-decls nopie tlsneg-le-dso-decls.s "$DIAG" le-dso lx_d > pctl-decls.out; then npctl=$((npctl + 1))
+  else note "the pair control with lx_d's declarations between the adds fails: $(tr '\n' ';' < pctl-decls.out)"; fi
+fi
 # Without its .note.GNU-stack, both objects of the pair must fail their stack note.
 grep -v '^[[:space:]]*\.section[[:space:]]*\.note\.GNU-stack,' tlsneg-le-dso.s > tlsneg-le-dso-nonote.s
 s=0; pair pctl-nonote nopie tlsneg-le-dso-nonote.s "$DIAG" le-dso lx_d > pctl-nonote.out || s=$?
@@ -949,9 +956,9 @@ if pctlsrc tlsneg-le-dso-pie-tr tlsneg-le-dso-pie.s "end=.xword stderr"; then
   else note "the pair control with a text relocation is not caught at the twin's hygiene alone: $(tr '\n' ';' < pctl-textrel.out)"; fi
 fi
 modefl nopie
-[ "$npctl" -eq 12 ] || note "$npctl of the 12 pair controls passed"
+[ "$npctl" -eq 13 ] || note "$npctl of the 13 pair controls passed"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 12 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 13 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail

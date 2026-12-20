@@ -82,7 +82,8 @@
 # path, must each fail exactly every accessor's `provider` (the driver checks the provider by
 # file identity, not by name); the allowance at 0 (dyn-dlopen) must fail only `stack`; an
 # accessor's declared clobbers without a register it writes (x1 of a descriptor, dyn-dlopen; tmp
-# of an initial-exec one, ie-lib) only `regs`, at that accessor; dyn's last accessor claimed for
+# of an initial-exec one, ie-lib) only `regs`, at that accessor; ie-exe with an initial-exec
+# accessor returning through its tmp, x30 cleared, only `lr`, there; dyn's last accessor claimed for
 # another symbol only `addr` and `value`, all at that accessor; a driver without its last
 # accessor must exit 0 and pass the run check (runok) with the shortened inventory's count, and
 # fail it with the full one's; check_tls.py with the thread-pointer offsets moved by 16 must fail every
@@ -252,12 +253,12 @@ acch() {
     printf "ACC(\"%s\", \"%s\", %d, %.0fUL, %d, %d, %d, %d, %d)\n", $2, $3, $5, m, $8, $4 == "GD", init, w, ($2 ~ /_b$/) }' "$2"
 }
 # The checks driver.c must report for program $1 by inventory $2: per accessor and thread, regs,
-# sp, tpidr, simd, stack and value, nzcv unless declared, addr where C finds the address, same for
+# sp, tpidr, simd, stack and value, nzcv unless declared, lr unless x30 is declared, addr where C finds the address, same for
 # a second accessor; in the main thread, provider; then distinct and kept.
 expect() {
   awk -v p="$1" '$1 == p {
     base = $3; sub(/\+.*/, "", base)
-    c = 6 + ($8 == 0) + (base != "lx_own_loc" && base != "lx_own_hid") + ($2 ~ /_b$/)
+    c = 6 + ($8 == 0) + (base != "lx_own_loc" && base != "lx_own_hid") + ($2 ~ /_b$/) + (("," $7 ",") !~ /,30,/)
     n += 3 * c + 3 }
     END { print n + 0 }' "$2"
 }
@@ -428,7 +429,9 @@ nctl=0
 ctl() {
   local n=$1 e=$2 inv=$3 cls=$4 fn=$5 o s=0; shift 5
   [ -x "$e/main" ] && grep -q '^ok ' "$e/run.out" || { bad "control $n: its twin $e did not run and pass"; return; }
-  if [ "$inv" != - ]; then o=ctl-$n; build "$e" "$inv" "$o"; else o=$e; fi
+  if [ "${inv#obj=}" != "$inv" ]; then  # obj=OBJ: E built with OBJ for its objects
+    local keep=${eobjs[$e]}; o=ctl-$n; eobjs[$e]=${inv#obj=}; build "$e" acc.txt "$o"; eobjs[$e]=$keep
+  elif [ "$inv" != - ]; then o=ctl-$n; build "$e" "$inv" "$o"; else o=$e; fi
   run "$o" "ctl-$n.out" "$@" || s=$?
   if [ $s -ne 1 ]; then bad "control $n exits $s, not 1"; head -3 "ctl-$n.out"; return; fi
   if grep '^FAIL' "ctl-$n.out" | grep -qvE "^FAIL ($cls): "; then
@@ -464,6 +467,14 @@ awk '$1 == "dyn" && $2 == "lx_own_a" { $7 = ($5 > 1) ? "0," $5 ",30" : "0,30" } 
 ctl regs-desc dyn-dlopen inv-regs.txt regs lx_own_a
 awk '$1 == "ie" && $2 == "lx_counter_a" { $7 = $5 } { print }' acc.txt > inv-regs-ie.txt
 ctl regs-ie ie-lib inv-regs-ie.txt regs lx_counter_a
+# The return control: ie-exe with gen_ie.s's lx_counter_a returning through its declared scratch
+# register, x30 cleared (`mov xT, x30; mov x30, xzr; br xT` for its ret; asm_edit.py, by
+# statement): every other check passes, and the lr check must fail there.
+lrt=$(awk '$1 == "ie" && $2 == "lx_counter_a" { print $6 }' acc.txt)
+if python3 -I "$root/tests/aarch64/asm_edit.py" gen_ie.s "sub=lx_counter_a=ret=mov x$lrt, x30; mov x30, xzr; br x$lrt" > gen_lr.s 2> gen_lr.err &&
+   traced as gen_lr.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_lr.o gen_lr.s; then
+  ctl lr ie-exe obj=gen_lr.o lr lx_counter_a
+else bad "the return control's gen_lr.s: $(head -1 gen_lr.err gen_lr.as 2>/dev/null | tr '\n' ' ')"; fi
 # The address control claims dyn's last accessor for lx_big: no later accessor counts its
 # increments, so its failures (addr, and value: lx_big's count) are all its own.
 last=$(awk '$1 == "dyn" { f = $2 } END { print f }' acc.txt)
@@ -619,7 +630,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=22; [ "$addends" = 1 ] && wctl=24
+wctl=23; [ "$addends" = 1 ] && wctl=25
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

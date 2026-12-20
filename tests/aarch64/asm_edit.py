@@ -18,7 +18,9 @@ operators in any case. Two statements are the same when they read the same.
 
 The local-exec access (the edits ie, lo, form, moved, ret, end) is the one pair
 `add x0, x0, :tprel_hi12:S` (with `lsl 12`, or without it, `as` inferring the shift) and, as
-the next statement that is not a label, `add x0, x0, :tprel_lo12_nc:T`; SRC must have no other
+the next statement that emits bytes (labels and the symbol declarations NOEMIT name, which the
+printer's declsAtUse puts after a name's first use, may come between), `add x0, x0,
+:tprel_lo12_nc:T`; SRC must have no other
 statement naming a tprel operator. Its function is `lx_f`, which ends at the label `.Lend_lx_f`.
 The EDITs:
     ie | ie=SYM       the pair made initial-exec: `adrp x1, :gottprel:S`,
@@ -46,6 +48,8 @@ The EDITs:
 import re
 import sys
 
+# The directives that only declare a symbol: no bytes, no change of section or location.
+NOEMIT = {".globl", ".global", ".weak", ".local", ".hidden", ".protected", ".internal", ".type", ".size"}
 LAB = re.compile(r"\s*([A-Za-z_.$][\w.$]*|\d+):")
 
 
@@ -136,6 +140,8 @@ def access(s):
     """The pair's statements and targets (h, l, S, T), with the high add's shift (or None)."""
     ks = []
     for n in s.insns():
+        if (p := norm(s.st[n]["body"])) and p[0] in NOEMIT:
+            continue
         p, b = norm(s.st[n]["body"]), s.st[n]["body"]
         if p and p[0] == "add" and p[1][:2] == ["x0", "x0"] and len(p[1]) in (3, 4) \
                 and p[1][2].startswith(":tprel_hi12:") and p[1][3:] in ([], ["lsl12"]):

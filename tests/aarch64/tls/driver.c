@@ -21,6 +21,8 @@
  *   - same: for the second accessor of a symbol (b), the address is the first one's;
  *   - regs: every register of x0-x29 outside the declared clobbers holds its value from before
  *     the call;
+ *   - lr: unless x30 is declared clobbered, x30 at the return is the call's return address (the
+ *     accessor returned through it, not through another register);
  *   - nzcv: NZCV is unchanged, unless declared clobbered (no check then);
  *   - sp: sp is the entry sp; tpidr: TPIDR_EL0 is unchanged; simd: q0-q31 are unchanged (the
  *     model's clobbers name no SIMD register: the descriptor resolver keeps them all);
@@ -79,12 +81,14 @@ struct tt_ctx {
   uint64_t in[30];             /* 320 */
   uint64_t qin[64];            /* 560 */
   uint64_t qout[64];           /* 1072 */
+  uint64_t lr_out, lr_ret;     /* 1584: x30 at the return, and the call's return address */
 };
 _Static_assert(__builtin_offsetof(struct tt_ctx, nzcv_out) == 240, "layout");
 _Static_assert(__builtin_offsetof(struct tt_ctx, stack) == 312, "layout");
 _Static_assert(__builtin_offsetof(struct tt_ctx, in) == 320, "layout");
 _Static_assert(__builtin_offsetof(struct tt_ctx, qin) == 560, "layout");
 _Static_assert(__builtin_offsetof(struct tt_ctx, qout) == 1072, "layout");
+_Static_assert(__builtin_offsetof(struct tt_ctx, lr_out) == 1584, "layout");
 extern void tt_call(struct tt_ctx *c, void *fn);
 extern void tt_probe(long depth);
 
@@ -107,7 +111,8 @@ static _Thread_local struct tstack tstack;
 static _Thread_local const char *cur_who, *cur_fn;
 
 static void stack_new(struct tstack *t, size_t usable) {
-  size_t pg = (size_t)sysconf(_SC_PAGESIZE), body = (usable + 16 + pg - 1) / pg * pg;
+  /* Above the top: the caller's sp, the context and x30 at the return (trampoline.S). */
+  size_t pg = (size_t)sysconf(_SC_PAGESIZE), body = (usable + 24 + pg - 1) / pg * pg;
   t->len = GUARD + body;
   t->map = mmap(NULL, t->len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (t->map == MAP_FAILED || mprotect(t->map + GUARD, body, PROT_READ | PROT_WRITE)) {
@@ -207,6 +212,9 @@ static void run(struct seen *out, const char *who) {
     for (int r = 0; r < 30; r++)
       if (!(a->xmask >> r & 1) && c.out[r] != c.in[r]) { bad = r; break; }
     CHECK("regs", bad < 0, "%s: %s changes x%d, which it does not declare", who, a->fn, bad);
+    if (!(a->xmask >> 30 & 1))
+      CHECK("lr", c.lr_out == c.lr_ret, "%s: %s returns with x30 %#lx, not its return address %#lx", who,
+            a->fn, (unsigned long)c.lr_out, (unsigned long)c.lr_ret);
     if (!a->nzcv)
       CHECK("nzcv", c.nzcv_out == c.nzcv_in, "%s: %s changes NZCV (%#lx to %#lx)", who, a->fn,
             (unsigned long)c.nzcv_in, (unsigned long)c.nzcv_out);

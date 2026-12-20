@@ -2986,8 +2986,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   `as` reads the source, not by its spelling: statements as mnemonics and comma-separated
   operands, each without its blanks or optional `#` (`lsl #12`, `lsl 12`, or no shift, which `as`
   infers and `lx_f`'s words check), each `label:` prefix a statement of its own, so it rewrites
-  exactly the one pair (labels alone may come between its adds, and are never moved or
-  duplicated), and the source must have no other `tprel` operand. That reader is
+  exactly the one pair (labels and symbol declarations, which emit nothing and which the
+  printer's `declsAtUse` puts after a name's first use, may come between its adds; labels are
+  never moved or duplicated), and the source must have no other `tprel` operand. That reader is
   `tests/aarch64/asm_edit.py`, and it makes every control's copy of a fixture that changes a
   statement (the access, an initialiser, a label, an instruction found by its operands), in
   both harnesses; a respelling control picks a spelling that is not the source's. Both objects' TLS
@@ -3005,8 +3006,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before
   both operands and the shift, respelled (a tab, blanks around a comma or none, `lsl 12`, the
-  mnemonic and operator in capitals), and with the high add's shift left to `as`, must each
-  pass; the pair without its `.note.GNU-stack` must fail at both objects'
+  mnemonic and operator in capitals), with the high add's shift left to `as`, and with `lx_d`'s
+  declarations between the adds, must each pass; the pair without its `.note.GNU-stack` must fail at both objects'
   stack notes; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
   diagnostic unchanged) must fail at the refused object's relocations; and a word naming libc's
   `stderr` in the `-pie` negative's `.text`, after its function, must fail at the twin's hygiene
@@ -3276,7 +3277,8 @@ the one the script writes out itself. The script checks:
   that bound is `2^24` or more;
 * the runs, with lazy and eager binding, every accessor called through an assembly trampoline
   in the main thread and two more at once: the address against C's, every register outside the
-  declared clobbers, NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
+  declared clobbers, `x30` at the return the call's return address unless declared clobbered
+  (the accessor returned through it, not through another register), NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
   bytes written below `sp` (none for local-exec and initial-exec, at most the 16-byte frame
   record plus the documented 4096-byte allowance for the descriptor: each call runs on a test
   stack of its thread's whose writable part below the entry `sp` is exactly that, above a
@@ -3297,7 +3299,8 @@ must exit 1 and fail only their own check (each of its checks, at the accessor n
 allowance at 0; the eager library's case linked against the lazy one, and the eager library's
 case with a lazy copy of the other library under the eager one's name first on its run path
 (each failing every accessor's provider, naming the file loaded); an accessor's clobbers
-without a register it writes (a descriptor's `x1`, an initial-exec `tmp`); the last descriptor
+without a register it writes (a descriptor's `x1`, an initial-exec `tmp`); an initial-exec
+accessor returning through its `tmp` with `x30` cleared (the return check); the last descriptor
 accessor claimed for another name (every failure at that accessor); a driver without its last
 accessor, which must exit 0 and pass the run check with the shortened count, and fail it with
 the full count; the
