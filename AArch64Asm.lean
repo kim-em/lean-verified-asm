@@ -52,3 +52,4 @@ public import AArch64Asm.Call.Classify
 public import AArch64Asm.Call.Properties
 public import AArch64Asm.Call.Varargs
 public import AArch64Asm.Atomic.Vocab
+public import AArch64Asm.Atomic.Lib
