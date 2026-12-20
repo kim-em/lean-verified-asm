@@ -29,17 +29,22 @@
  *   --mutate: no timing-sensitive step (no controls, no coverage quotas, no retry): per pair,
  *     ROUNDS rounds whose first instance is in the writer-swapped order with a rendezvous
  *     between the flag store and the data store (the reader reads both cells in between),
- *     through the shared verdict and report (`mode=mutate`): exactly one forbidden outcome per
- *     round, so every pair must fail with its diagnostic;
- *   --inject-retry (the first pair only): a forbidden outcome injected into the first checked
- *     attempt's results, which always retries (even at MP_MAX): the run must still fail;
- *   --inject-torn (the first pair only): a torn flag injected into the first writer-swapped
- *     control attempt's results, which then always retries: the control must fail.
+ *     through the shared verdict and report (`mode=mutate`): the rendezvous instance forbidden
+ *     in every round and no other instance ever, so every pair must fail with its diagnostic;
+ *   --inject-retry (the first pair only; no controls, no quotas): a forbidden outcome injected
+ *     into the first of exactly two checked attempts, through the shared accumulation and
+ *     verdict (`mode=retry`): the run must fail with exactly that one;
+ *   --inject-torn (the first pair only; no quotas): an unwritten (poisoned) flag read injected
+ *     into the first of exactly two attempts of the control's accumulation, in the clean order
+ *     (`mode=torn`): it must fail with exactly that one torn value.
+ * The coordinator sleeps (futex) while the workers run a round, and poisons the read buffers
+ * before each round.
  *
  * Usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn]   (MP_MIN <= ROUNDS <= MP_MAX)
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <linux/futex.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdbool.h>
@@ -47,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 struct lxa_fn {
@@ -135,6 +141,10 @@ static void get(const struct lxa_fn *f, void *p, uint8_t *out) {
   if (f->size <= 8) memcpy(out, &x, f->size); else memcpy(out, &y, 16);
 }
 
+/* The read buffers before each round: a byte the written values do not contain, so a read
+   that writes nothing (or only part of its buffer) is torn. */
+enum { POISON = 0xA5 };
+
 /* The classifier: a cell read is 0, the written value, or torn. */
 enum { ZERO, WRITTEN, TORN };
 static int cls(const uint8_t *got, const uint8_t *want, int n) {
@@ -170,6 +180,9 @@ static int selftest(void) {
     memcpy(t, DV, dn); t[0] ^= 1; EXPECT(z, n, t, dn, O_TORN, "data's first byte changed");
     if (n > 1) { memcpy(t, FV, n); t[0] = 0; EXPECT(t, n, z, dn, O_TORN, "flag's first byte 0"); }
     if (dn > 1) { memcpy(t, DV, dn); t[dn - 1] = 0; EXPECT(FV, n, t, dn, O_TORN, "data's last byte 0"); }
+    /* a read that wrote nothing: the poisoned buffer */
+    memset(t, POISON, sizeof t); EXPECT(t, n, DV, dn, O_TORN, "flag unwritten (poisoned)");
+    memset(t, POISON, sizeof t); EXPECT(z, n, t, dn, O_TORN, "data unwritten (poisoned)");
     if (n >= 16) {
       /* the low or high 8 bytes of a wide flag only */
       memset(t, 0, sizeof t); memcpy(t, FV, 8); EXPECT(t, n, DV, dn, O_TORN, "flag's low 8 bytes only");
@@ -197,7 +210,7 @@ static struct inst ins[NI];
 static int perm[NI];
 static uint8_t rf[NI][MAXN], rd[NI][8];
 static _Alignas(64) long start;
-static _Alignas(64) long done[2][8];
+static _Alignas(64) int fin; /* workers finished with the round; the coordinator sleeps on it */
 static _Alignas(64) long sync_pub, sync_read; /* the mutant's rendezvous, per round */
 static const struct pair *cur;
 static int mode;
@@ -214,7 +227,7 @@ static void *thread_main(void *arg) {
   int t = (int)(long)arg;
   uint64_t rng = 0x9E3779B97F4A7C15ull * (uint64_t)(t + 7);
   for (long r = 1; r <= rounds; r++) {
-    while (__atomic_load_n(&start, __ATOMIC_ACQUIRE) != r) ;
+    while (__atomic_load_n(&start, __ATOMIC_ACQUIRE) != r) __builtin_ia32_pause();
     for (int k = xs(&rng) % 16; k > 0; k--) __builtin_ia32_pause();
     for (long j = 0; j < NI; j++) {
       int i = perm[j];
@@ -238,23 +251,28 @@ static void *thread_main(void *arg) {
         if (sync) __atomic_store_n(&sync_read, r, __ATOMIC_SEQ_CST);
       }
     }
-    __atomic_store_n(&done[t][0], r, __ATOMIC_RELEASE);
+    if (__atomic_add_fetch(&fin, 1, __ATOMIC_ACQ_REL) == 2)
+      syscall(SYS_futex, &fin, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
   }
   return NULL;
 }
 
-struct result { long out[NOUT]; };
+/* The outcomes; `sync` and `syncf`: rounds in which the mutant's rendezvous instance (the first
+   in the round's order) was forbidden, and forbidden outcomes at the other instances. */
+struct result { long out[NOUT], sync, syncf; };
+
 
 /* Run `p` in order `m` for `nr` rounds, with injection `inj` into the first round's results.
    The permutation generator is seeded per run, so every run of a pair has the same inputs (the
    schedule is not reproducible). A worker that cannot start ends the program (exit 2). */
 static struct result run(const struct pair *p, int m, long nr, int inj) {
-  struct result res = {{0}};
+  struct result res = {{0}, 0, 0};
   pthread_t th[2];
   uint64_t g = 0xD1B54A32D192ED03ull;
   int n = p->pub->size, dn = p->dst->size;
   cur = p; mode = m; rounds = nr;
-  start = done[0][0] = done[1][0] = sync_pub = sync_read = 0;
+  start = sync_pub = sync_read = 0;
+  fin = 0;
   for (int i = 0; i < NI; i++) perm[i] = i;
   for (long t = 0; t < 2; t++) {
     int e = pthread_create(&th[t], NULL, thread_main, (void *)t);
@@ -266,34 +284,44 @@ static struct result run(const struct pair *p, int m, long nr, int inj) {
   }
   for (long r = 1; r <= nr; r++) {
     memset(ins, 0, sizeof ins);
+    memset(rf, POISON, sizeof rf);
+    memset(rd, POISON, sizeof rd);
+    fin = 0;
     for (int i = NI - 1; i > 0; i--) {
       int k = xs(&g) % (i + 1), s = perm[i];
       perm[i] = perm[k]; perm[k] = s;
     }
     __atomic_store_n(&start, r, __ATOMIC_RELEASE);
-    while (__atomic_load_n(&done[0][0], __ATOMIC_ACQUIRE) != r ||
-           __atomic_load_n(&done[1][0], __ATOMIC_ACQUIRE) != r) ;
+    /* Sleep (not spin) while the workers run the round, so as not to take a CPU from them. */
+    for (int v; (v = __atomic_load_n(&fin, __ATOMIC_ACQUIRE)) != 2;)
+      syscall(SYS_futex, &fin, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0);
     if (r == 1 && inj != INJ_NONE) {
       int i = perm[NI - 1];
-      memcpy(rf[i], FV, n);
-      if (inj == INJ_TORN) rf[i][n - 1] ^= 1; else memset(rd[i], 0, dn);
+      if (inj == INJ_TORN) memset(rf[i], POISON, sizeof rf[i]); /* a read that wrote nothing */
+      else { memcpy(rf[i], FV, n); memset(rd[i], 0, dn); }
     }
-    for (int i = 0; i < NI; i++) res.out[outcome(rf[i], n, rd[i], dn)]++;
+    for (int i = 0; i < NI; i++) {
+      int o = outcome(rf[i], n, rd[i], dn);
+      res.out[o]++;
+      if (o == O_FORBIDDEN && mut_sync) { if (i == perm[0]) res.sync++; else res.syncf++; }
+    }
   }
   for (int t = 0; t < 2; t++) pthread_join(th[t], NULL);
   return res;
 }
 
-static const char *mode_name(int m) { return m == WSWAP ? "writer-swapped" : "reader-swapped"; }
+static const char *mode_name(int m) { return m == WSWAP ? "writer-swapped" : m == RSWAP ? "reader-swapped" : "clean-order"; }
 
 static long next_rounds(long r) { return r > MP_MAX / 4 ? MP_MAX : r * 4; }
 
 /* A negative control in order `m`: its rounds quadrupled from `r0` until it shows the forbidden
    outcome MP_WANT times (or MP_MAX). Every attempt's torn values count. An injection goes into the
-   first attempt, which then always retries (so the count must survive the retry). Returns the
-   rounds of its last attempt; its forbidden count there in `*c`, its torn values over all
-   attempts in `*torn`, its attempts in `*tries`. */
-static long control(const struct pair *p, int m, long r0, int inj, long *c, long *torn, long *tries) {
+   first attempt, which then always retries (so the count must survive the retry); without
+   `quota` (--inject-torn, in the clean order) that retry is the last attempt and the forbidden
+   count is not judged. Returns the rounds of its last attempt; its forbidden count there in
+   `*c`, its torn values over all attempts in `*torn`, its attempts in `*tries`. */
+static long control(const struct pair *p, int m, long r0, int inj, bool quota, long *c, long *torn,
+                    long *tries) {
   long r = r0;
   *torn = 0;
   for (int a = 0;; a++) {
@@ -302,11 +330,11 @@ static long control(const struct pair *p, int m, long r0, int inj, long *c, long
     *torn += res.out[O_TORN];
     *tries = a + 1;
     if (a == 0 && inj != INJ_NONE) { r = next_rounds(r); continue; }
-    if (*c >= MP_WANT || r >= MP_MAX) break;
+    if (!quota || *c >= MP_WANT || r >= MP_MAX) break;
     r = next_rounds(r);
   }
-  if (*torn) FAIL("%s: %ld torn values in the %s control", p->name, *torn, mode_name(m));
-  if (*c < MP_WANT)
+  if (*torn) FAIL("%s: %ld torn values in the %s attempts", p->name, *torn, mode_name(m));
+  if (quota && *c < MP_WANT)
     FAIL("%s: inconclusive: the %s control showed the forbidden outcome only %ld times in %ld rounds",
          p->name, mode_name(m), *c, r);
   return r;
@@ -401,27 +429,55 @@ int main(int argc, char **argv) {
       struct result res = run(p, CLEAN, r0, INJ_NONE);
       mut_sync = false;
       verdict(p, &res, r0, false);
-      printf("mp %s: mode=mutate rounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld\n", p->name, r0,
-             res.out[O_FORBIDDEN], res.out[O_TORN], res.out[O_00], res.out[O_0D], res.out[O_FD]);
+      /* The rendezvous instance must be forbidden in every round, and no other instance ever. */
+      if (res.sync != r0)
+        FAIL("%s: the mutant's rendezvous instance was forbidden in %ld of %ld rounds", p->name, res.sync, r0);
+      if (res.syncf)
+        FAIL("%s: %ld forbidden outcomes outside the mutant's rendezvous instance", p->name, res.syncf);
+      printf("mp %s: mode=mutate rounds=%ld forbidden=%ld sync=%ld other=%ld torn=%ld 00=%ld 0d=%ld fd=%ld\n",
+             p->name, r0, res.out[O_FORBIDDEN], res.sync, res.syncf, res.out[O_TORN], res.out[O_00],
+             res.out[O_0D], res.out[O_FD]);
+      continue;
+    }
+    if (inj_retry) {
+      /* Deterministic: no controls, no quotas. The checked run's accumulation over a forced
+         retry: ROUNDS rounds with a forbidden outcome injected, then (always) one more attempt. */
+      long r = r0, total = 0, tries = 0;
+      struct result acc = {{0}, 0, 0};
+      for (int a = 0; a < 2; a++) {
+        if (a) r = next_rounds(r);
+        struct result res = run(p, CLEAN, r, a == 0 ? INJ_FORBIDDEN : INJ_NONE);
+        for (int o = 0; o < NOUT; o++) acc.out[o] += res.out[o];
+        total += r;
+        tries = a + 1;
+      }
+      verdict(p, &acc, total, false);
+      printf("mp %s: mode=retry rounds=%ld tries=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld\n",
+             p->name, r, tries, total, acc.out[O_FORBIDDEN], acc.out[O_TORN], acc.out[O_00], acc.out[O_0D],
+             acc.out[O_FD]);
+      continue;
+    }
+    if (inj_torn) {
+      /* Deterministic: the control's accumulation, in the clean order without its quota: ROUNDS
+         rounds with an unwritten (poisoned) flag read injected, then (always) one more attempt. */
+      long c, t, a, r = control(p, CLEAN, r0, INJ_TORN, false, &c, &t, &a);
+      printf("mp %s: mode=torn rounds=%ld tries=%ld torn=%ld forbidden=%ld\n", p->name, r, a, t, c);
       continue;
     }
     long cw, cr, tw, tr, aw, ar;
-    long rw = control(p, WSWAP, r0, inj_torn ? INJ_TORN : INJ_NONE, &cw, &tw, &aw);
-    long rr = control(p, RSWAP, r0, INJ_NONE, &cr, &tr, &ar);
+    long rw = control(p, WSWAP, r0, INJ_NONE, true, &cw, &tw, &aw);
+    long rr = control(p, RSWAP, r0, INJ_NONE, true, &cr, &tr, &ar);
     /* The checked run, with as many rounds as the controls needed: its counts accumulate over
        its attempts, which are quadrupled until the reader was inside the publication window
        (flag 0, data written) and saw the flag published (flag and data written) MP_WANT times
-       each, stopping at MP_MAX. --inject-retry injects a forbidden outcome into the first
-       attempt, which then always retries, whatever its rounds (at MP_MAX, with as many
-       again). */
+       each, stopping at MP_MAX. */
     long r = rw > rr ? rw : rr, total = 0, tries = 0;
-    struct result acc = {{0}};
+    struct result acc = {{0}, 0, 0};
     for (int a = 0;; a++) {
-      struct result res = run(p, CLEAN, r, inj_retry && a == 0 ? INJ_FORBIDDEN : INJ_NONE);
+      struct result res = run(p, CLEAN, r, INJ_NONE);
       for (int o = 0; o < NOUT; o++) acc.out[o] += res.out[o];
       total += r;
       tries = a + 1;
-      if (inj_retry && a == 0) { r = next_rounds(r); continue; }
       if (r >= MP_MAX || (acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
       r = next_rounds(r);
     }
