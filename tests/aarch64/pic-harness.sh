@@ -211,7 +211,7 @@ expected() {
 v0own=$(for k in data func tls; do for vis in default protected hidden; do for b in global weak; do
   for i in none exe lib both; do echo "$k $vis $b $i"; done; done; done; done | sort)
 v0weak=$(for k in data func; do printf '%s\n' "$k default absent" "$k default exe" "$k default oth" "$k hidden absent"; done | sort)
-nprot=0; nprotok=0; nrel=0; nweak=0; ntlsrel=0
+nprot=0; nprotok=0; nrel=0; nweak=0; ntlsrel=0; npctl=0
 cflags=(-O1 -w -Wl,-z,text)
 # Every requested variant, by index: a missing one is a failure, not a skipped one.
 for ((i = 0; i < count; i++)); do
@@ -357,7 +357,8 @@ for ((i = 0; i < count; i++)); do
   # defined there (exe), lx_exe_data, lx_exe_fn and main. libint.so: the own symbols it
   # interposes on (lib, both) and lx_int_present. liboth.so: the weak references defined there
   # (oth), lx_oth_data and lx_oth_fn. liblate.so: lx_late. (libgen.so's are its exact exports,
-  # below.) Each with its binding: an interposer's is own.txt's last column (weak or global;
+  # below.) Each with its binding, its visibility (default) and its ELF type (the inventory's
+  # kind: data OBJECT, func FUNC, tls TLS): an interposer's binding is own.txt's last column (weak or global;
   # variant 0's is its symbol's own binding, so both kinds of interposer are there), every
   # other definition global. A shared fixture's definitions are its dynamic symbols, so this
   # also checks that it exports them; each linked executable must export the executable's
@@ -366,14 +367,20 @@ for ((i = 0; i < count; i++)); do
     grep . > badbind.txt && note "own.txt: bad interposer binding: $(head -2 badbind.txt | tr '\n' ' ')"
   [ "$v" != v0 ] || ! awk '$5 != "none" && $6 != $4' own.txt | grep -q . ||
     note "variant 0's interposers do not have their symbols' bindings"
+  # Each definition with its binding, visibility (default: C's interposers and externals all
+  # are) and ELF type, the inventories' kind (data OBJECT, func FUNC, tls TLS).
   # interp WHERE...: the own symbols interposed in WHERE, with their interposers' binding.
-  interp() { awk -v w=" $* " 'index(w, " " $5 " ") { print $1, toupper($6) }' own.txt; }
-  exeprov=$(interp exe both; awk '$4 == "exe" { print $1, "GLOBAL" }' weak.txt
-    printf '%s GLOBAL\n' lx_exe_data lx_exe_fn lx_exe_tls)
-  # gdefs FILE [--dyn-syms]: FILE's defined global and weak symbols, with their binding, sorted.
+  ty='function ty(k) { return k == "data" ? "OBJECT" : k == "func" ? "FUNC" : k == "tls" ? "TLS" : "kind " k }'
+  interp() { awk -v w=" $* " "$ty"' index(w, " " $5 " ") { print $1, toupper($6), "DEFAULT", ty($2) }' own.txt; }
+  # weakdef WHERE: the weak references defined in WHERE (exe or oth), global.
+  weakdef() { awk -v w="$1" "$ty"' $4 == w { print $1, "GLOBAL DEFAULT", ty($2) }' weak.txt; }
+  exeprov=$(interp exe both; weakdef exe
+    printf '%s GLOBAL DEFAULT %s\n' lx_exe_data OBJECT lx_exe_fn FUNC lx_exe_tls TLS)
+  # gdefs FILE [--dyn-syms]: FILE's defined global and weak symbols, with their binding,
+  # visibility and type, sorted.
   gdefs() {
     readelf ${2:--s} -W "$1" | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" && $5 != "LOCAL" {
-      sub(/@.*/, "", $8); print $8, $5 }' | sort
+      sub(/@.*/, "", $8); print $8, $5, $6, $4 }' | sort
   }
   provides() {
     local what=$1 got=$2 want; want=$(sort <<< "$3")
@@ -383,7 +390,7 @@ for ((i = 0; i < count; i++)); do
     [ -e "$e" ] || continue
     # Name and binding (an interposer's as own.txt says).
     got=$(readelf --dyn-syms -W $e | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" && $6 == "DEFAULT" { sub(/@.*/, "", $8); print $8 "@" $5 }')
-    m=$(unlisted <(echo "$got") <<< "$(tr ' ' '@' <<< "$exeprov")")
+    m=$(unlisted <(echo "$got") <<< "$(awk '{ print $1 "@" $2 }' <<< "$exeprov")")
     [ -z "$m" ] || note "$e does not export the executable's definitions with their bindings: $m"
   done
   # In nopie, the first function the executable defines for a weak reference is at 4 GiB (a zero low half).
@@ -394,16 +401,34 @@ for ((i = 0; i < count; i++)); do
   fi
   for dl in "" -DLX_DLOPEN; do
     if cc "${cflags[@]}" -fPIE $dl -c -o main$dl.o main.c 2> main$dl.err; then
-      provides "main.c${dl:+ ($dl)}" "$(gdefs main$dl.o)" "$(echo "$exeprov"; echo main GLOBAL)"
+      provides "main.c${dl:+ ($dl)}" "$(gdefs main$dl.o)" "$(echo "$exeprov"; echo main GLOBAL DEFAULT FUNC)"
     else note "main.c${dl:+ ($dl)} does not compile"; head -3 main$dl.err; fi
   done
-  provides libint.so "$(gdefs libint.so --dyn-syms)" "$(interp lib both; echo lx_int_present GLOBAL)"
-  provides liboth.so "$(gdefs liboth.so --dyn-syms)" "$(awk '$4 == "oth" { print $1, "GLOBAL" }' weak.txt; printf '%s GLOBAL\n' lx_oth_data lx_oth_fn lx_oth_tls)"
-  provides liblate.so "$(gdefs liblate.so --dyn-syms)" "lx_late GLOBAL"
-  # libgen.so's own imports (its undefined lx_ names) are exactly the fixed externals and the
-  # default weak references.
-  provides "libgen.so (undefined)" "$(awk '$4 == "UND" && $1 ~ /^lx_/ { print $1 }' alldyn.txt | sort)" \
-    "$(printf '%s\n' lx_exe_data lx_exe_fn lx_oth_data lx_oth_fn lx_exe_tls lx_oth_tls; awk '$3 == "default" { print $1 }' weak.txt)"
+  provides libint.so "$(gdefs libint.so --dyn-syms)" "$(interp lib both; echo lx_int_present GLOBAL DEFAULT OBJECT)"
+  provides liboth.so "$(gdefs liboth.so --dyn-syms)" "$(weakdef oth; printf '%s GLOBAL DEFAULT %s\n' lx_oth_data OBJECT lx_oth_fn FUNC lx_oth_tls TLS)"
+  provides liblate.so "$(gdefs liblate.so --dyn-syms)" "lx_late GLOBAL DEFAULT FUNC"
+  # The providers' control (variant 0): libint.so built from int.c with its first thread-local
+  # interposer of a symbol the executable interposes on too (`both`) not thread-local (its
+  # `__thread` dropped; the executable's definition wins, so no run would see it) must differ
+  # from its expected definitions at exactly that symbol's type, TLS for OBJECT.
+  if [ "$v" = v0 ]; then
+    n=$(awk '$2 == "tls" && $5 == "both" { print $1; exit }' own.txt)
+    if [ -n "$n" ] && awk -v n="$n" '$0 ~ "^(__attribute__\\(\\(weak\\)\\) )?__thread long " n " = " { sub(/__thread /, ""); c++ } { print }
+        END { exit c != 1 }' int.c > int-ctl.c && cc "${cflags[@]}" -fPIC -shared -o libint-ctl.so int-ctl.c; then
+      d1=$(diff <({ interp lib both; echo lx_int_present GLOBAL DEFAULT OBJECT; } | sort) <(gdefs libint-ctl.so --dyn-syms) | grep '^[<>]' | sort)
+      b=$(awk -v n="$n" '$1 == n { print toupper($6) }' own.txt)
+      if [ "$d1" = "$(printf '< %s %s DEFAULT TLS\n> %s %s DEFAULT OBJECT' "$n" "$b" "$n" "$b")" ]; then npctl=$((npctl + 1))
+      else note "libint.so with $n not thread-local does not differ from its definitions at exactly $n's type: $(tr '\n' ';' <<< "$d1")"; fi
+    else note "the providers' control: no one thread-local interposer of a 'both' symbol in int.c to change, or libint-ctl.so does not build"; fi
+  fi
+  # libgen.so's own imports (its undefined lx_ names) are exactly the fixed externals, global,
+  # and the default weak references, weak, each default. Each has the type ld gives it: the
+  # definition's in liboth.so, which libgen.so is linked against (its data OBJECT, its
+  # functions FUNC), and otherwise none (NOTYPE) but for the thread-local externals, which
+  # their TLS relocations make TLS.
+  provides "libgen.so (undefined)" "$(awk '$4 == "UND" && $1 ~ /^lx_/ { print $1, $3, $2, $5 }' alldyn.txt | sort)" \
+    "$(printf '%s GLOBAL DEFAULT %s\n' lx_exe_data NOTYPE lx_exe_fn NOTYPE lx_oth_data OBJECT lx_oth_fn FUNC lx_exe_tls TLS lx_oth_tls TLS
+      awk "$ty"' $3 == "default" { print $1, "WEAK DEFAULT", ($4 == "oth") ? ty($2) : "NOTYPE" }' weak.txt)"
   # lx_ptrs, entry by entry, in the generator's order (own symbols, the externals, the weak
   # references, strlen; derived here from the inventories): a symbolic R_AARCH64_ABS64 against
   # the entry's own name for a preemptible own symbol, an external and a default weak reference;
@@ -885,7 +910,8 @@ for ((i = 0; i < count; i++)); do
     done
   done
 done
+[ "$npctl" -eq 1 ] || note "$npctl of the 1 providers' control passed"
 if [ $fail -eq 0 ]; then
-  echo "a64-pic-harness: ok ($mode, seed $seed: $count variants, $nrun runs of the executables, $nchecks checks; no TEXTREL; $nrel own symbols' and $nweak weak references' symbols and dynamic relocations checked, $ntlsrel TLS descriptors; $nprot protected-symbol -no-pie links refused by ld, $nprotok -pie links agree)"
+  echo "a64-pic-harness: ok ($mode, seed $seed: $count variants, $nrun runs of the executables, $nchecks checks; no TEXTREL; $nrel own symbols' and $nweak weak references' symbols and dynamic relocations checked, $ntlsrel TLS descriptors; $nprot protected-symbol -no-pie links refused by ld, $nprotok -pie links agree; $npctl providers' control)"
 fi
 exit $fail

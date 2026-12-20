@@ -504,8 +504,9 @@ def tls_records(path):
       mask, in hex, so that no bit goes unread), and `data NAME +0xOFF HEX` for each 8-byte
       chunk of its file bytes that is not all zero;
     - `sym NAME BIND VIS TYPE WHERE VALUE SIZE`, for each STT_TLS symbol but the mapping
-      symbols, and each symbol a TLS record below refers to (WHERE: its section's name, UND,
-      ABS or COM; a section symbol's NAME is `[SECTION]`);
+      symbols, each symbol that is not local (every global, weak or undefined name the object
+      defines or references, of any type), and each symbol a TLS record below refers to
+      (WHERE: its section's name, UND, ABS or COM; a section symbol's NAME is `[SECTION]`);
     - `rel SECTION AT TYPE TARGET`, for each relocation of a TLS type, against an STT_TLS
       symbol, or applying to an SHF_TLS section, and each of any type whose written bytes meet a
       `text` function (AT: `FUNC+0xOFF` inside the FUNC symbol of
@@ -559,7 +560,7 @@ def tls_records(path):
 
     # Mapping symbols ($x, $d: AAELF64's markers of code and data, which `as` types STT_TLS in a
     # TLS section) carry no TLS meaning, so only a relocation's reference brings one in.
-    wanted = {k for k, y in enumerate(syms) if y[2] == STT_TLS and not re.match(r"\$[xd](\.|$)", y[0])}
+    wanted = {k for k, y in enumerate(syms) if k and (y[1] != 0 or y[2] == STT_TLS and not re.match(r"\$[xd](\.|$)", y[0]))}
     # Every relocation, with the function of its section that covers its offset (if any). A
     # relocation is TLS's when its type is a TLS one, its symbol a TLS symbol or its section an
     # SHF_TLS one; a function one of those lies in is recorded (`text`), and then so is every

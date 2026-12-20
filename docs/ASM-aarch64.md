@@ -2943,8 +2943,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   the program declares it and as assembled. Every case, linked or refused, is checked before its
   link against one declarative expectation per object, the script's own table: every TLS
   section (type, its whole flags mask, size and alignment, and its bytes, by each 8-byte chunk
-  that is not zero), every TLS symbol and every symbol a recorded relocation names (binding,
-  visibility, type, section or `UND`, value and size), every relocation of a TLS type, against a
+  that is not zero), every TLS symbol, every symbol that is not local (each global, weak or
+  undefined name the object defines or references: `lx_f`, global, default, a function of its
+  words at `.text`'s start, and any import) and every symbol a recorded relocation names
+  (binding, visibility, type, section or `UND`, value and size), every relocation of a TLS type, against a
   TLS symbol or into a TLS section, the words of each function such a relocation lies in, before
   relocation, and every relocation of any type whose written bytes (`r_offset` to `r_offset`
   plus its type's width) meet such a function (type, symbol and signed addend, and the function
@@ -2971,9 +2973,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   `weak-over` with its `lx_w` initialised with a local `.bss` address (an `R_AARCH64_ABS64` in
   `.rela.tdata`), and with it initialised 1 for 0; of `le-align64` with its last byte changed,
   outside the one byte C reads; of `le-edge` with an `R_AARCH64_ABS32` at `lx_f`'s `ret`, which
-  the link would overwrite; of `le-over` with an `R_AARCH64_ABS64` starting four bytes before
-  `lx_f`, whose eight bytes overwrite its `mrs`; and of the `le-undef` negative with its pair
-  moved after the `ret`.
+  the link would overwrite, and with its `lx_f` exported weak; of `le-over` with an
+  `R_AARCH64_ABS64` starting four bytes before `lx_f`, whose eight bytes overwrite its `mrs`; and
+  of the `le-undef` negative with its pair moved after the `ret`.
   The strong definitions or the
   refusal would mask each; each must fail its check, with exactly its own missing and extra
   records. That library must define
@@ -3139,9 +3141,15 @@ The checks:
   `main`. `libint.so` has the own names it interposes on and `lx_int_present`. `liboth.so` has
   the weak names defined there, `lx_oth_data` and `lx_oth_fn`. `liblate.so` has `lx_late`.
   `libgen.so`'s undefined `lx_` names are exactly the fixed externals and the default weak
-  references. Each definition has its binding: an interposer's is the list's (variant 0's is
-  its symbol's own, so there are weak and strong interposers), every other one global, in the
-  objects and in each linked executable's `.dynsym`. Each linked executable exports the executable's definitions (the `-no-pie` and
+  references. Each definition has its binding (an interposer's is the list's; variant 0's is
+  its symbol's own, so there are weak and strong interposers; every other one global), default
+  visibility and its ELF type (the list's kind: `OBJECT`, `FUNC` or `TLS`), in the objects;
+  each import its binding, visibility and the type `ld` gives it (the definition's in
+  `liboth.so`, which `libgen.so` is linked against, `TLS` for a thread-local external, and
+  otherwise none); and each linked executable's `.dynsym` has the executable's definitions with
+  their bindings. A control (variant 0): `libint.so` built with its first thread-local
+  interposer of a `both` name not thread-local (the executable's definition wins, so no run sees
+  it) must differ from its expected definitions at exactly that name's type. Each linked executable exports the executable's definitions (the `-no-pie` and
   `-pie` drivers with `--export-dynamic-symbol`), so the loader sees an interposer even of a
   protected or hidden name, which the library must not reach;
 * `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and among its own definitions exactly
@@ -3263,7 +3271,8 @@ checks:
   default), each backed by its section (every byte of `st_value` to `st_value + st_size` inside
   it), and every TLS relocation and every relocation inside an accessor (each accessor's model
   relocations at their words, by type, symbol and signed addend, and no other), with no field
-  unchecked; and every function symbol, exactly the accessors, each global, default, in
+  unchecked; and every symbol that is not local (`elf_view.py tls` records each global, weak
+  or undefined one): the TLS ones above, and the accessors, each a global, default function in
   `.text` at the sum of the sizes before it and the size of its words;
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library

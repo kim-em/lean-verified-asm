@@ -561,8 +561,8 @@ read -r fv fz <<< "$(readelf -sW gen_dyn.o | awk '$4 == "FUNC" && $8 == "lx_own_
 if [[ ${fv:-} =~ ^[0-9a-f]+$ && ${fz:-} =~ ^[0-9]+$ ]]; then
   fv=0x$(printf %x $((16#$fv)))
   recctl objfnweak - '@drop=.globl lx_own_a;append=.weak lx_own_a' \
-    "missing func lx_own_a GLOBAL DEFAULT FUNC .text $fv $fz
-extra func lx_own_a WEAK DEFAULT FUNC .text $fv $fz"
+    "missing sym lx_own_a GLOBAL DEFAULT FUNC .text $fv $fz
+extra sym lx_own_a WEAK DEFAULT FUNC .text $fv $fz"
 else bad "the obj control objfnweak: gen_dyn.o has no one function lx_own_a"; fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?

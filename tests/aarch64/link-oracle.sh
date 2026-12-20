@@ -598,11 +598,13 @@ wran() {
 pairedit() { python3 -I "$edit" "$@"; }
 # twin SRC [SYM]: the twin's source (pairedit's ie edit).
 twin() { pairedit "$1" "ie${2:+=$2}"; }
-# The TLS records (elf_view.py tls: every TLS section, symbol and relocation, each with every
-# field) of each fixture object, but its access's relocations: KEY RECORD, KEY the case (its
+# The TLS records (elf_view.py tls: every TLS section, symbol and relocation, and every symbol
+# that is not local, each with every field) of each fixture object, but its access's
+# relocations and lx_f's symbol: KEY RECORD, KEY the case (its
 # object tls-KEY.o), the case's other input (KEY-b: tls-CASE-b.o) or the negative (tlsneg-KEY.o).
 # Each object's access (lx_f: mrs, then the local-exec pair at +0x4 and +0x8, then ret) adds its
-# two relocations to the case's NAME+K (tlsexp). The layouts are the cases' own: le-edge's lx_v
+# two relocations to the case's NAME+K, its words, and lx_f's symbol, global, default, a
+# function at .text's start, of its four words (tlsexp). The layouts are the cases' own: le-edge's lx_v
 # at 0xffffef in a .tbss that is the whole TLS segment, so at TPREL 16 + 0xffffef = 0xffffff
 # (which its run shows), and le-over's one byte on.
 tlsrecs=$(cat <<'REC'
@@ -635,6 +637,8 @@ le-over-addend sym lx_pad LOCAL DEFAULT TLS .tbss 0x0 16777199
 le-over-addend sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffef 1
 le-dso sym lx_d GLOBAL DEFAULT TLS UND 0x0 0
 le-dso-pie sym lx_d GLOBAL DEFAULT TLS UND 0x0 0
+le-dso-pie-tr sym lx_d GLOBAL DEFAULT TLS UND 0x0 0
+le-dso-pie-tr sym stderr GLOBAL DEFAULT NOTYPE UND 0x0 0
 le-undef sym lx_u GLOBAL DEFAULT TLS UND 0x0 0
 REC
 )
@@ -647,6 +651,7 @@ tlsexp() {
   printf 'rel .text lx_f+0x4 R_AARCH64_TLSLE_ADD_TPREL_HI12 %s+%#x\nrel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC %s+%#x\n' "$b" "$((k))" "$b" "$((k))" |
     sed 's/+0$/+0x0/'
   echo "text .text lx_f $lxle"
+  echo "sym lx_f GLOBAL DEFAULT FUNC .text 0x0 16"
 }
 # lx_f's words as assembled, before relocation: `mrs x0, tpidr_el0; add x0, x0, #0, lsl #12;
 # add x0, x0, #0; ret` (Arm ARM: MRS TPIDR_EL0 d53bd040, ADD (immediate) with sh 1 91400000 and
@@ -660,7 +665,7 @@ lxle="d53bd040 91400000 91000000 d65f03c0" lxie="d53bd040 90000001 f9400021 8b01
 twinexp() {
   sed -e 's/ R_AARCH64_TLSLE_ADD_TPREL_HI12 / R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 /' \
     -e 's/ R_AARCH64_TLSLE_ADD_TPREL_LO12_NC / R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC /' \
-    -e "s/^text \.text lx_f $lxle\$/text .text lx_f $lxie/" \
+    -e "s/^text \.text lx_f $lxle\$/text .text lx_f $lxie/" -e "s/^sym lx_f GLOBAL DEFAULT FUNC \.text 0x0 16\$/sym lx_f GLOBAL DEFAULT FUNC .text 0x0 20/" \
     ${1:+-e "/^rel /s/ [^ ]*\$/ $1+0x0/"}
   [ -z "${1:-}" ] || echo "sym $1 GLOBAL DEFAULT TLS UND 0x0 0"
 }
@@ -800,6 +805,7 @@ done < tls-cases-want.txt
 # The rows whose AWK is @EDIT;EDIT... are pairedit's edits, by statement (N unused).
 # - gc-pad's .tbss.v made SHF_GNU_RETAIN ("awTR"), which --gc-sections then keeps whether
 #   referenced or not: the section's flags;
+# - le-edge's lx_f exported weak (its .globl made .weak): lx_f's symbol;
 # - weak-over's lx_w initialised with the address of a local .bss object (an R_AARCH64_ABS64 in
 #   .rela.tdata, which the strong lx_w would mask): the relocation, and its section symbol.
 while IFS='|' read -r c src key acc nl prog want; do
@@ -830,10 +836,11 @@ shift|tls-le-over-addend.s|le-over-addend|lx_v+1|-|@init=lx_pad=.zero 16777200|m
 moved|tlsneg-le-undef.s|le-undef|lx_u|-|@moved|missing rel .text lx_f+0x4 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;extra rel .text lx_f+0xc R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0;missing text .text lx_f d53bd040 91400000 91000000 d65f03c0;extra text .text lx_f d53bd040 d65f03c0 91400000 91000000
 mrs|tls-le-over-addend.s|le-over-addend|lx_v+1|-|@mrs=x1|missing text .text lx_f d53bd040 91400000 91000000 d65f03c0;extra text .text lx_f d53bd041 91400000 91000000 d65f03c0
 abs32|tls-le-edge.s|le-edge|lx_v|-|@ret=.reloc ., R_AARCH64_ABS32, lx_x|extra rel .text lx_f+0xc R_AARCH64_ABS32 lx_x+0x0;extra sym lx_x GLOBAL DEFAULT NOTYPE UND 0x0 0
-cross|tls-le-over.s|le-over|lx_v|-|@before=lx_f=.reloc ., R_AARCH64_ABS64, lx_x;before=lx_f=.word 0|extra rel .text +0x0 R_AARCH64_ABS64 lx_x+0x0;extra sym lx_x GLOBAL DEFAULT NOTYPE UND 0x0 0;extra err the relocation ABS64 at .text+0x0 (8 bytes) crosses the function lx_f's bounds [0x4, 0x14)
+cross|tls-le-over.s|le-over|lx_v|-|@before=lx_f=.reloc ., R_AARCH64_ABS64, lx_x;before=lx_f=.word 0|extra rel .text +0x0 R_AARCH64_ABS64 lx_x+0x0;extra sym lx_x GLOBAL DEFAULT NOTYPE UND 0x0 0;missing sym lx_f GLOBAL DEFAULT FUNC .text 0x0 16;extra sym lx_f GLOBAL DEFAULT FUNC .text 0x4 16;extra err the relocation ABS64 at .text+0x0 (8 bytes) crosses the function lx_f's bounds [0x4, 0x14)
 init|tls-le-align64.s|le-align64|lx_v|-|@init=lx_v=.xword 0x5a0000000000005a|missing data .tdata +0x0 5a00000000000000;extra data .tdata +0x0 5a0000000000005a
 winit|tls-weak-over.s|weak-over|lx_w|-|@init=lx_w=.xword 1|extra data .tdata +0x0 0100000000000000
 flag|tls-gc-pad.s|gc-pad|lx_v|1|{ if ($0 ~ /^[ \t]*\.section[ \t]+\.tbss\.v[ \t]*,/) { $0 = "\t.section .tbss.v,\"awTR\",@nobits"; n++ } print }|missing sec .tbss.v NOBITS 0x403 1 1;extra sec .tbss.v NOBITS 0x200403 1 1
+weakf|tls-le-edge.s|le-edge|lx_v|1|{ if ($0 ~ /^[ \t]*\.globl[ \t]+lx_f[ \t]*$/) { $0 = "\t.weak lx_f"; n++ } print }|missing sym lx_f GLOBAL DEFAULT FUNC .text 0x0 16;extra sym lx_f WEAK DEFAULT FUNC .text 0x0 16
 tdrel|tls-weak-over.s|weak-over|lx_w|-|@init=lx_w=.xword .Llx_b;append=.bss;append=.Llx_b: .zero 8|extra rel .tdata +0x0 R_AARCH64_ABS64 [.bss]+0x0;extra sym [.bss] LOCAL DEFAULT SECTION .bss 0x0 0
 CTL
 # le-over-addend's refusal is its addend's: its records are le-edge's, which links and runs at
@@ -989,11 +996,12 @@ for t in +8 -8; do
   else note "the pair control with the low relocation to lx_d$t is not caught at the refused object's relocations: $(tr '\n' ';' < "pctl-lo$t.out")"; fi
 done
 # And le-dso-pie's with a word naming libc's stderr in its .text, after its function (ld's
-# diagnostic unchanged, its TLS records too; the twin links, with a text relocation), it must
-# fail at the twin's hygiene, for its TEXTREL.
+# diagnostic unchanged, its TLS records too but for the undefined stderr, which le-dso-pie-tr's
+# expect; the twin links, with a text relocation), it must fail at the twin's hygiene, for its
+# TEXTREL.
 modefl pie; pfl=(-Wl,-y,lx_d "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
 if pctlsrc tlsneg-le-dso-pie-tr tlsneg-le-dso-pie.s "end=.xword stderr"; then
-  s=0; pair pctl-textrel pie tlsneg-le-dso-pie-tr.s "$DIAG" le-dso-pie lx_d > pctl-textrel.out || s=$?
+  s=0; pair pctl-textrel pie tlsneg-le-dso-pie-tr.s "$DIAG" le-dso-pie-tr lx_d > pctl-textrel.out || s=$?
   if [ $s -ne 0 ] && [ "$(grep -c . pctl-textrel.out)" -eq 1 ] && grep -qE "^the twin's output: .*: has TEXTREL" pctl-textrel.out; then npctl=$((npctl + 1))
   else note "the pair control with a text relocation is not caught at the twin's hygiene alone: $(tr '\n' ';' < pctl-textrel.out)"; fi
 fi
