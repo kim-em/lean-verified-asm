@@ -46,8 +46,7 @@ Each is the checker's sequence of its model wherever it is placed
 resolver's stack"). The resolver may change NZCV, and returns with every other register but
 `x0` as it was (SYSVABI64), so the sequence's clobbers are `x0`, `x1`, `x30`, `dst` and NZCV.
 
-The proofs that each sequence computes the address are milestone 20's step 20.11
-(`AArch64Asm.Link.Tls`).
+`AArch64Asm.Link.Tls` proves that each sequence computes the address (milestone 20, step 20.11).
 -/
 
 @[expose] public section

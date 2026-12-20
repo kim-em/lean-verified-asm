@@ -2935,6 +2935,17 @@ this library at `076f3f98` (the milestone-13 split):
     are as at entry.
   - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
     `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
+- **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
+  path:
+  - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
+    the resolver function's entry: `pc` the function, `x0` the descriptor, `x30` `ret`, and
+    `TlsDescReady`, the state before the call (the former `TlsDescEntry`'s conjuncts, with `sp`
+    16-byte aligned). `tlsDescRet_exists` takes the new `TlsDescEntry`.
+  - New `AArch64Asm.Link.Tls`: `localExec`, `initialExec` (linked fragments),
+    `generalDynamic_runs`, `address_static_correct`, `address_generalDynamic`, and on the linked
+    image `Resolved`, `LinkModel.symMap`, `address_linked_correct`,
+    `generalDynamic_linked_runs`.
+
 - **The AArch64 TLS checker rules and the driver's notes (milestone 20, step 20.9).** Breaking,
   with no compatibility path:
   - `VerifiedAsm.Driver.Backend.run` returns `Except Refusal Accepted`, where `Accepted` is the

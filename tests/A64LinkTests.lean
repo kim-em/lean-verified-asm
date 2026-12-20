@@ -2130,7 +2130,7 @@ stale block. The bare thread, which records no stale block, is current. -/
 theorem reused_not_current :
     dynModel.tlsAddr reusedThread "d" = some 0xB008 ∧
       ¬ reusedThread.Current dynModel.toLinkCore ∧
-      (∀ fn arg n R' Lp t, ¬ dynModel.TlsDescEntry reusedThread "d" fn arg n R' Lp t) ∧
+      (∀ fn arg ret n R' Lp t, ¬ dynModel.TlsDescEntry reusedThread "d" fn arg ret n R' Lp t) ∧
       bareThread.Current dynModel.toLinkCore := by
   have hnc : ¬ reusedThread.Current dynModel.toLinkCore := fun h => by
     have := h "d" 2 0xB000
@@ -2138,7 +2138,7 @@ theorem reused_not_current :
       (by decide)
     simp [reusedThread, VerifiedAsm.Link.LinkCore.gen, dynModel, dynDef,
       VerifiedAsm.Link.HasTls.tls] at this
-  refine ⟨by decide, hnc, fun _ _ _ _ _ _ he => hnc he.2.1, fun _ _ _ _ hb => ?_⟩
+  refine ⟨by decide, hnc, fun _ _ _ _ _ _ _ he => hnc he.2.2.2.2.1, fun _ _ _ _ hb => ?_⟩
   simp [bareThread] at hb
 
 /-- **The descriptor contract is not vacuous for a dynamic-only definition at its first
@@ -2150,7 +2150,7 @@ loader's memory has changed at `y`. The contract gives the address only: nothing
 the bytes at `0x9008` hold. -/
 theorem tlsDescRet_dyn (fn arg ret : Int64) (n : Nat) (R' : DataMem → Prop)
     (Lp : BitVec 64 → Prop) (t : Kraken.AArch64.MachineState)
-    (he : dynModel.TlsDescEntry bareThread "d" fn arg n R' Lp t)
+    (he : dynModel.TlsDescEntry bareThread "d" fn arg ret n R' Lp t)
     (y : BitVec 64) (hy : Lp y) (hyf : y ∉ t.data.dmem) (v : UInt8) :
     dynModel.tprel "d" = none ∧ dynModel.tlsAddr bareThread "d" = none ∧
       bareThread.Wf dynModel.toLinkCore ∧

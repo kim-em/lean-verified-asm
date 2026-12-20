@@ -12,6 +12,53 @@ public import AArch64Asm.Link.Lowering
 public import AArch64Asm.Frame.Proof.Step
 public import AArch64Asm.Decode.Inverse.Main
 
+/-!
+# The TLS lowering proofs
+
+Each sequence `Tls.address` emits (`AArch64Asm.Tls`) computes the address of the thread-local
+symbol under the link model (`AArch64Asm.Link.Model`): local-exec and initial-exec as linked
+fragments, the descriptor call at its call boundary, and all three again on the linked image's
+decoded words. The AArch64 counterpart of `X86Asm.Link.Tls` (milestone 20, step 20.11).
+
+**The static blocks** (`localExec`, `initialExec`) are `Linked ThreadTls` values. The ghost
+state is the thread (`ThreadTls`): the precondition is that it is well formed
+(`ThreadTls.Wf`), that `tpidr_el0` is its thread pointer and that the symbol has a static offset
+(`M.tprel sym = some o`), with, for local-exec, `TPREL(S) + A` in `[0, 2^24)` (the range of
+`TLSLE_ADD_TPREL_HI12`), and for initial-exec, the GOT slot filled (`GotTprelFilled`) and
+`tmp ≠ dst`. The postcondition (`StaticPost`) is the end of the block, the symbol's address in
+that thread (`M.tlsAddr th sym`) plus the addend in `dst`, and memory unchanged; the clobbers
+are the registers written. The requirement is agreement with the model's resolver on the
+block's references (`AgreesOn R M.resolver (progRefs prog)`), discharged at the model's own
+resolver when the model has the entry (`localExec_req`, `initialExec_req`); there are no
+externs. `address_static_correct` identifies `Tls.address`'s code, clobbers and result under
+the static models with these fragments (`staticAccess`). The aligned forms are
+`Linked.toAligned`'s.
+
+**The descriptor call** (`generalDynamic_runs`) is a call to the resolver, not a fragment that
+falls through. From a state ready for the call (`TlsDescReady`), the run reaches the resolver
+function in a state where the call's entry premise holds (`TlsDescEntry`), having written only
+`x0`, `x1` and `x30`; and from **every** return state the resolver's contract allows
+(`TlsDescRet`, in whatever thread `th'` it returns in, its blocks extended) the rest of the
+sequence reaches its end with the symbol's address in `th'` in `dst`, having changed only the
+access's clobbers (`descClobbers`: `tlsDescClobbers` and `dst`), with memory as the resolver
+left it. `generalDynamic_runs_aligned` states the same of aligned runs.
+
+**The linked image.** The theorems above run the symbolic sequences, linked against a resolver
+(Kraken's `withResolver`). `Resolved S W i c` says that the image `W` holds `c` at `i` as the
+linker leaves it: each instruction encodes, its fragment resolves under the symbol map `S` at
+its own address, and `W` has there the instruction the words decode to. The decoder's inverse
+theorem (`Decode.Inverse.encode_resolveWith_decode`) makes that the normal form
+(`normaliseCore`): page displacements, low 12 bits and `TPREL` halves as literals, and the
+`.tlsdesccall` marker dropped from `blr`. Under the link's symbol map `LinkModel.symMap`
+(`withLink` with `M`'s TLS tables), each normalised instruction steps as its symbolic form does
+under the model's resolver, so `localExec_linked`, `initialExec_linked` and
+`generalDynamic_linked_runs` restate the runs on `W`, under any resolver (the decoded words
+name no symbol), and `address_linked_correct` is `address_static_correct`'s run on the image.
+Addresses are `W`'s own (`addrOf`), so no instruction layout is assumed. Sequences the linker
+relaxes (GNU `ld` rewrites initial-exec and the descriptor call in an executable) are not
+these words, and are out of scope.
+-/
+
 @[expose] public section
 
 open Kraken (WellFormedLayout Layout Labels)
@@ -19,6 +66,8 @@ open Kraken.AArch64
 open VerifiedAsm VerifiedAsm.Link
 
 namespace AArch64Asm.Link
+
+/-! ## Arithmetic and single steps -/
 
 theorem toNat_and_4095 (y : BitVec 64) : (y &&& 4095#64).toNat = y.toNat % 4096 := by
   rw [BitVec.toNat_and]
