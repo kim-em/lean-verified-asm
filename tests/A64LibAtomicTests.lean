@@ -37,7 +37,12 @@ alone, and on the call-boundary theorems of `AArch64Asm.Link.LibAtomic` (step 20
   object's value), and from `nvState` itself;
 * two 12-byte calls in a row (`cas_twice`) whose object libatomic widens, with the padding next
   to it, and an aligned desired buffer with no bytes around it: the second call's premises,
-  padding and thread pointer included, met from the first call's return alone.
+  padding and thread pointer included, met from the first call's return alone;
+* a 3-byte load through libatomic end to end (`load_end_to_end`, `Link.load_through` then
+  `Link.loadRet_exists`): libatomic widens it to its aligned 4-byte word, so the padding is the
+  one byte up to `obj + 4`, with UNKNOWN memory right after it, and every part of the contract's
+  memory (the reservation, the buffers, the padding, the runtime's footprint and the caller's
+  frame) is non-empty and disjoint from the others (`ld_parts`, through `Link.frame_parts`).
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.Atomic Kraken.AArch64 A64LinkTests
@@ -467,7 +472,7 @@ end NonVacuity
 
 * **24 bytes, no padding** (`nvCall`, `nvSpec`, with `nv_buffersOk`'s layout): the buffers at
   `[sp]`, `[sp, #24]` and `[sp, #48]`. A call of 17 bytes or more takes libatomic's lock and
-  copies exactly (`Link.Widens`), so the padding `pd` is empty (`PadOk.of_size`), and so are
+  copies exactly (`Link.widenWidth`), so the padding `pd` is empty (`PadOk.of_size`), and so are
   the runtime's footprint and `F` here: memory is exactly `nv_buffersOk`'s, the reservation
   and the 72 bytes of buffers. The unit is the call alone (`LibCall.unit [] 0xFE8 []`), laid out
   from `0x1000` at 4 bytes an instruction: six setup instructions, then the `bl` at `0x1018`, to
@@ -476,7 +481,8 @@ end NonVacuity
   `cas_nvState` starts from `nvState` itself.
 * **12 bytes, with padding, two calls in a row** (`twCall`, `twSpec`): the object at `[sp]`, the
   expected value at `[sp, #16]` and the desired value at `[sp, #32]`. libatomic widens the
-  object to its aligned 16-byte block (`Link.Widens`), so `[sp + 12, sp + 16)` is the padding
+  object to its aligned 16-byte word (`Link.widenWidth`: 12 bytes fit in no aligned 4- or 8-byte
+  word), so `[sp + 12, sp + 16)` is the padding
   `twPd`, next to the object. Only the object is widened: the desired buffer is aligned too, and
   memory ends with it, at `sp + 44`, with no bytes around it. The runtime's footprint is the 4
   bytes at `sp + 28`, and its thread pointer `nvState`'s `TPIDR_EL0`.
@@ -750,7 +756,7 @@ def twSpec : LibSpec := .compareExchange 12 ⟨.SP, 0⟩ ⟨.SP, 16⟩ ⟨.SP, 3
 
 -- libatomic widens the object, at `sp`. The desired buffer, at `sp + 32`, is as aligned, but
 -- only the object is ever widened, so it needs no bytes around it.
-#guard decide (Widens nvSp 12) && decide (Widens (nvSp + 32) 12)
+#guard widenWidth nvSp 12 == some 16 && widenWidth (nvSp + 32) 12 == some 16
 
 theorem tw_buffersOk : twSpec.BuffersOk nvState 0x8000 4096 (Owned 72 nvSp) where
   untagged := by decide
@@ -845,7 +851,7 @@ def twState (cur ex de : List UInt8) : MachineData := { nvState with dmem := twM
 theorem tw_ready : LibReady twRt 4096 nvSp [nvSp + 16, nvSp + 32] 12 twPd nvState := by
   refine ⟨by decide, fun k hk => ?_, rfl⟩
   have hk' : 0x10000 ≤ k.toNat ∧ k.toNat < 0x10010 := by
-    simp [WideSpan, Widens, nvSp] at hk; omega
+    simp [WideSpan, widenWidth, nvSp] at hk; omega
   by_cases ha : k.toNat < 0x1000c
   · refine .inl ?_
     rw [BitVec.toNat_sub]; simp [nvSp]; omega
@@ -933,6 +939,215 @@ theorem cas_twice {cur ex de : List UInt8} (h1 : cur.length = 12) (h2 : ex.lengt
   subst hpc
   exact cf_cas twCall rfl rfl rfl rfl hl1 hl2 h3 twRt twPd emp tw_buffersOk tw_ready twPre2 []
     0xFCC (l := twLayout2) twUnit2_a64 _ tw_site2 (by decide) d hsp htp hm hap
+
+/-! ### A 3-byte load: every part of the frame non-empty, UNKNOWN memory after the padding
+
+`ldCall` loads the 3 bytes at `[sp]` into `[sp, #8]`. GCC's `LARGER(4)` serves it with the
+aligned 4-byte word at `sp` (`widenWidth nvSp 3 = some 4`), so the padding `ldPd` is exactly the
+one byte at `sp + 3`, up to `obj + 4`. The 4 bytes right after it, at `sp + 4`, are UNKNOWN: in
+`unknownMem` and not in the known memory, so `MemApart` holds. Every part of the contract's
+memory is non-empty: the 4096-byte reservation, the object and the result buffer, the padding,
+the runtime's footprint (the byte at `sp + 11`) and the caller's frame `ldF` (the 4 bytes at
+`sp + 12`), and `Link.frame_parts` makes them pairwise disjoint. `load_end_to_end` takes the call
+to its entry, a return meeting `LoadRet` exists, and every such return is back after the `bl`
+with the result buffer holding the object's bytes, the padding, the runtime's byte and `ldF` as
+they were, and the UNKNOWN bytes unchanged. -/
+
+def ldSpec : LibSpec := .load 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .acquire
+#guard accepted (.call ldSpec)
+
+-- `LARGER(4)` at a multiple of 4; `LARGER(8)` when the 3 bytes cross a 4-byte boundary but not
+-- an 8-byte one; `LARGER(16)` when they cross that too.
+#guard widenWidth nvSp 3 == some 4 && widenWidth (nvSp + 2) 3 == some 8 &&
+  widenWidth (nvSp + 6) 3 == some 16 && widenWidth (nvSp + 15) 3 == none
+
+/-- The widened word ends at `obj + 4`: the 16-byte rule of the aligned block would have reached
+the UNKNOWN bytes at `sp + 4`. -/
+example : ¬ WideSpan nvSp 3 (nvSp + 4) := by simp [WideSpan, widenWidth, nvSp]
+
+theorem ld_buffersOk : ldSpec.BuffersOk nvState 0x8000 4096 (Owned 72 nvSp) where
+  untagged := by decide
+  stackUntagged := by decide
+  fits := by decide
+  separate := by unfold SpanApart; decide
+  stackApart := by unfold SpanApart; decide
+  aligned := by decide
+  reserved := nv_buffersOk.reserved
+
+def ldCall : LibCall := { spec := ldSpec, ok := by decide, orders := rfl, shape := rfl }
+
+abbrev ldUnit : Code := ldCall.unit [] 0xFF0 []
+
+@[instance_reducible]
+def ldLayout : Kraken.WellFormedLayout ldUnit where
+  start := 0x1000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+attribute [local instance] ldLayout
+
+-- The setup is four instructions; the `bl` is the fifth, and last, at `0x1010`.
+#guard (setupProg ldCall.args).length == 4 && ldUnit.length == 5
+
+theorem ldUnit_a64 : A64Layout ldUnit :=
+  ⟨fun _ _ _ => rfl, fun j _ hj => by
+    have hlt : j < 5 := (List.getElem?_eq_some_iff.mp hj).1
+    rcases j with _ | _ | _ | _ | _ | j <;> first | decide +kernel | omega⟩
+
+theorem ld_site : cfModel.Call26At (fun _ => false) (fun _ _ _ => some 0x2000)
+    (ldUnit.toExecutable.addrOf ([] ++ setupProg ldCall.args).length) ldCall.op.symbol 0xFF0 := by
+  refine ⟨0x2000, ?_, by decide, by decide⟩
+  simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
+
+/-- The runtime: its footprint the byte at `sp + 11`. -/
+def ldRt : LibRuntime := { stack := 4096, state := Owned 1 (nvSp + 11), tp := 0 }
+
+/-- The padding: the one byte at `sp + 3`, between the object's end and the end of its aligned
+4-byte word. -/
+def ldPd : Mem 64 := [0].At (nvSp + 3)
+
+/-- The caller's frame: the 4 bytes at `sp + 12`. -/
+abbrev ldF : Mem 64 → Prop := Eq ((List.replicate 4 0).At (nvSp + 12))
+
+/-- The UNKNOWN bytes: the 4 at `sp + 4`, right after the padding. -/
+def ldUnk : Mem 64 := (List.replicate 4 0).At (nvSp + 4)
+
+/-- Two disjoint spans, side by side in that order, are separate. -/
+theorem At_union_sep {x y : List UInt8} {a b : BitVec 64} (hx : a.toNat + x.length ≤ b.toNat)
+    (hy : b.toNat + y.length ≤ 2 ^ 64) :
+    (x.At a).union (y.At b) =⋆ Eq (x.At a) ⋆ Eq (y.At b) := by
+  refine ⟨_, _, rfl, ?_, rfl, rfl⟩
+  rw [Std.ExtHashMap.eq_empty_iff_forall_not_mem]
+  intro k hk
+  rw [Std.ExtHashMap.inter_eq, Std.ExtHashMap.mem_inter_iff, mem_At_iff, mem_At_iff] at hk
+  obtain ⟨⟨i, hi, rfl⟩, ⟨j, hj, hij⟩⟩ := hk
+  have e := congrArg BitVec.toNat hij
+  have hb := b.isLt
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at e
+  omega
+
+/-- Known memory: the reservation, the object `bs` and the padding byte, then, past the UNKNOWN
+bytes, the result buffer, the runtime's byte and the caller's 4 bytes. -/
+def ldMem (bs : List UInt8) : Mem 64 :=
+  ((List.replicate 4096 0 ++ bs ++ List.replicate 1 0).At (nvSp - BitVec.ofNat 64 4096)).union
+    ((List.replicate 3 (0 : UInt8) ++ List.replicate 1 0 ++ List.replicate 4 0).At (nvSp + 8))
+
+def ldState (bs : List UInt8) : MachineData :=
+  { nvState with dmem := ldMem bs, unknownMem := ldUnk }
+
+/-- The object's widened word is the object and the padding byte, and no more. -/
+theorem ld_ready : LibReady ldRt 4096 nvSp [nvSp + 8] 3 ldPd nvState := by
+  refine ⟨by decide, fun k hk => ?_, rfl⟩
+  have hk' : 0x10000 ≤ k.toNat ∧ k.toNat < 0x10004 := by
+    simp [WideSpan, widenWidth, nvSp] at hk; omega
+  by_cases ha : k.toNat < 0x10003
+  · refine .inl ?_
+    rw [BitVec.toNat_sub]; simp [nvSp]; omega
+  refine .inr (.inr ?_)
+  rw [ldPd, mem_At_iff]
+  refine ⟨0, by simp, ?_⟩
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (nvSp + 3).toNat = 0x10003 by decide]
+  omega
+
+/-- No UNKNOWN byte is known. -/
+theorem ld_apart {bs : List UInt8} (h1 : bs.length = 3) : MemApart (ldState bs) := by
+  intro k hk hm
+  simp only [ldState, ldUnk, mem_At_iff] at hk
+  simp only [ldState, ldMem, Std.ExtHashMap.union_eq, Std.ExtHashMap.mem_union_iff,
+    mem_At_iff] at hm
+  obtain ⟨i, hi, rfl⟩ := hk
+  simp only [List.length_append, List.length_replicate, h1] at hi hm
+  rcases hm with ⟨j, hj, e⟩ | ⟨j, hj, e⟩ <;>
+    · have := congrArg BitVec.toNat e
+      simp [nvSp, BitVec.toNat_add] at this
+      omega
+
+theorem ldMem_sep {bs : List UInt8} (h1 : bs.length = 3) : ldMem bs =⋆ Reserve 4096 nvSp ⋆
+    (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆ (Eq ldPd ⋆ (ldRt.state ⋆ ldF))) := by
+  have h := At_union_sep (x := List.replicate 4096 (0 : UInt8) ++ bs ++ List.replicate 1 0)
+    (y := List.replicate 3 (0 : UInt8) ++ List.replicate 1 0 ++ List.replicate 4 0)
+    (a := nvSp - BitVec.ofNat 64 4096) (b := nvSp + 8)
+    (by simp only [List.length_append, List.length_replicate, h1]; decide)
+    (by simp only [List.length_append, List.length_replicate]; decide)
+  rw [Mem.At_append_sep _ _ _
+      (by simp only [List.length_append, List.length_replicate, h1]; omega),
+    Mem.At_append_sep _ _ _ (by simp only [List.length_replicate, h1]; omega),
+    Mem.At_append_sep (List.replicate 3 0 ++ List.replicate 1 0) _ _
+      (by simp only [List.length_append, List.length_replicate]; omega),
+    Mem.At_append_sep (List.replicate 3 0) _ _
+      (by simp only [List.length_replicate]; omega)] at h
+  simp only [List.length_append, List.length_replicate, h1] at h
+  rw [show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 4096 = nvSp by decide,
+    show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 3) = nvSp + 3 by decide,
+    show nvSp + 8 + BitVec.ofNat 64 3 = nvSp + 11 by decide,
+    show nvSp + 8 + BitVec.ofNat 64 (3 + 1) = nvSp + 12 by decide] at h
+  show _ =⋆ Reserve 4096 nvSp ⋆ (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆
+    (Eq ldPd ⋆ (Owned 1 (nvSp + 11) ⋆ Eq ((List.replicate 4 0).At (nvSp + 12)))))
+  have e : Reserve 4096 nvSp ⋆ (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆
+      (Eq ldPd ⋆ (Owned 1 (nvSp + 11) ⋆ Eq ((List.replicate 4 0).At (nvSp + 12))))) =
+      Reserve 4096 nvSp ⋆ Eq (bs.At nvSp) ⋆ Eq ldPd ⋆ (Owned 3 (nvSp + 8) ⋆
+        Owned 1 (nvSp + 11) ⋆ Eq ((List.replicate 4 0).At (nvSp + 12))) := by ac_rfl
+  rw [e]
+  refine Std.ExtHashMap.sep_mono ?_ ?_ h <;> intro _ hx
+  · exact Std.ExtHashMap.sep_mono (fun _ hx => Std.ExtHashMap.sep_mono
+      (fun _ hx => own_zeros _ hx) (fun _ hx => hx) hx) (fun _ hx => hx) hx
+  · exact Std.ExtHashMap.sep_mono (fun _ hx => Std.ExtHashMap.sep_mono
+      (fun _ hx => own_zeros _ hx) (fun _ hx => own_zeros _ hx) hx) (fun _ hx => hx) hx
+
+/-- **Every part of the frame holds a byte**: the load's entry memory splits into the five
+pairwise disjoint parts of `frame_parts`, the reservation, the buffers, the padding, the
+runtime's footprint and the caller's frame, and none is empty. -/
+theorem ld_parts {bs : List UInt8} (h1 : bs.length = 3) :
+    ∃ r b s f, List.Pairwise Disj [r, b, ldPd, s, f] ∧
+      nvSp - 1 ∈ r ∧ nvSp ∈ b ∧ nvSp + 3 ∈ ldPd ∧ nvSp + 11 ∈ s ∧ nvSp + 12 ∈ f := by
+  obtain ⟨r, b, s, f, hr, hb, hs, hf, hd, -⟩ := frame_parts (ldMem_sep h1)
+  rw [Reserve] at hr
+  obtain ⟨xr, hxr, rfl⟩ := hr
+  obtain ⟨xs, hxs, rfl⟩ : Owned 1 (nvSp + 11) s := hs
+  subst hf
+  refine ⟨_, b, _, _, hd, ?_, mem_of_sep hb (fun _ e => e.symm) ?_, ?_, ?_, ?_⟩ <;>
+    simp only [ldPd, mem_At_iff]
+  · exact ⟨4095, by omega, by decide⟩
+  · exact ⟨0, by omega, by decide⟩
+  · exact ⟨0, by simp, by decide⟩
+  · exact ⟨0, by omega, by decide⟩
+  · exact ⟨0, by simp, by decide⟩
+
+/-- **The 3-byte load, end to end**, from the state before the setup, at `0x1000`: the call
+reaches an entry at `0x2000` from which some return meets `LoadRet`, and every such return is back
+at `0x1014` with the result buffer holding the object's bytes, the padding, the runtime's byte and
+the caller's frame as they were, and the UNKNOWN bytes unchanged. -/
+theorem load_end_to_end {bs : List UInt8} (h1 : bs.length = 3) :
+    Eventually (step1 (Executable.withResolver ldUnit.toExecutable cfModel.resolver))
+      (fun st => (∃ t', LoadRet ldRt ldPd 4096 bs ldF 0x1014 st t') ∧
+        ∀ t', LoadRet ldRt ldPd 4096 bs ldF 0x1014 st t' →
+          LibBack 4096 (Eq (bs.At nvSp) ⋆ Eq (bs.At (nvSp + 8)) ⋆ (Eq ldPd ⋆ (ldRt.state ⋆ ldF)))
+            0x1014 (ldState bs) t' ∧ t'.data.unknownMem = ldUnk)
+      ⟨ldState bs, 0x1000⟩ := by
+  have hv : ∀ d : Int, (⟨.SP, d⟩ : Addr).val (ldState bs) = (⟨.SP, d⟩ : Addr).val nvState :=
+    fun d => by simp only [Addr.val, getRegOrSp64_sp, ldState]
+  have hO : (⟨.SP, 0⟩ : Addr).val nvState = nvSp := rfl
+  have hR : (⟨.SP, 8⟩ : Addr).val nvState = nvSp + 8 := rfl
+  have hb : ldSpec.BuffersOk (ldState bs) 0x8000 4096
+      (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆ (Eq ldPd ⋆ (ldRt.state ⋆ ldF))) :=
+    ld_buffersOk.of_sp (by simp [ldSpec, LibSpec.addrs]) rfl (ldMem_sep h1)
+  have h := load_through ldCall [] [] 0xFF0 ldUnit_a64 (fun _ => false) rfl (M := cfModel)
+    (a := 0x2000) rfl (by decide) _ ld_site ldRt ldPd (lim := 0x8000) 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩
+    .acquire rfl bs h1 ldF (ldState bs)
+    (by rw [hv, hv, hO, hR]; exact hb)
+    (by rw [hv, hv, hO, hR]; exact ld_ready.of_tpidr rfl) (ld_apart h1)
+    (by rw [show (0x2000 : Int64) = (ldCall.unit [] 0xFF0 []).toExecutable.addrOf
+      ([] ++ setupProg ldCall.args).length + 0xFF0 by decide]; exact Veneer.refl _ _ _)
+  dsimp only at h
+  refine eventually_weaken _ _ _ _ (fun st hst => ?_) h
+  obtain ⟨he, _, hrd', hback⟩ := hst
+  rw [hv, hv, hO, hR] at hback
+  refine ⟨loadRet_exists (c := ldCall) (s := ldState bs) rfl h1 he hrd', fun t' hr => ?_⟩
+  have hb' := hback t' hr
+  exact ⟨hb', hb'.2.1.2.2.2.2.1 rfl⟩
 
 end CasEndToEnd
 

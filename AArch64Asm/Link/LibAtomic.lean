@@ -59,16 +59,17 @@ says. That GCC's libatomic does meet them is tested (20.20b), not proved.
   * Kraken removes an UNKNOWN byte only by a store to it (`MachineData.write`). libatomic writes
     only to:
     * its stack reservation (owned);
-    * the runtime's footprint outside the stack and the buffers (`LibRuntime.state`, owned),
-      which is also all it reads there: the lock table, the C library's state, the thread's
-      descriptor found through `TPIDR_EL0` (`LibRuntime.tp`);
+    * the runtime's footprint outside the stack, the buffers and the object's padding
+      (`LibRuntime.state`, owned), which is also all it reads there: the lock table, the C
+      library's state, the thread's descriptor found through `TPIDR_EL0` (`LibRuntime.tp`);
     * the buffers, with the bytes around the object that a widened access covers. For an object
       of fewer than 16 bytes that fits in an aligned 4-, 8- or 16-byte word, the lock-free paths
-      access the whole word (a 9-byte load inside an aligned 16-byte word is an `ldxp`/`stxp` of
-      the word), which lies in the aligned 16-byte block holding the object. Every other call
+      access the smallest such word, tried in that order (a 9-byte load inside an aligned
+      16-byte word is an `ldxp`/`stxp` of the word; a 3-byte load at a multiple of 4 reads 4
+      bytes). Every other call
       takes the lock and copies exactly the object's bytes. The other operands (expected,
       desired, value, result) are always read or written exactly. So the object's footprint
-      (`WideSpan`) is that block where libatomic may widen (`Widens`, from GCC's
+      (`WideSpan`) is that word where libatomic widens (`widenWidth`, from GCC's
       `libatomic/gload.c`, `gstore.c`, `gexch.c` and `gcas.c`; step 20.20b must confirm it), and
       the object alone otherwise, and every other operand's is the operand alone. `LibReady`
       requires each byte of the object's footprint to be in a buffer or in the padding `pd`
@@ -90,7 +91,11 @@ says. That GCC's libatomic does meet them is tested (20.20b), not proved.
   then `Eq pd ⋆ (rt.state ⋆ F)`: the padding `pd` exactly, separate from the buffers, the stack
   reservation, the runtime's state and the caller's frame `F`. libatomic writes the padding back
   as it read it, so every return gives `Eq pd` back, and a caller can meet `LibReady` for the next
-  call from the last one's result (`A64LibAtomicTests`, "Two calls in a row").
+  call from the last one's result (`A64LibAtomicTests`, "Two calls in a row"). The five parts,
+  the reservation, the buffers, `pd`, `rt.state` and `F`, are pairwise disjoint by definition,
+  and together they are the whole memory (`frame_parts`, `LibRet.frame`), so `rt.state` never
+  holds the padding. A test meets a contract with all five non-empty (`A64LibAtomicTests`, "A
+  3-byte load").
 
 **The linked image.** `libCall_through`'s run is in the model (`Link.call_correct`), and applying
 it to an image needs what `call_correct` documents:
@@ -341,47 +346,54 @@ theorem libCall_through (c : LibCall) (pre rest : Code) (off : Int64)
 
 /-! ## The libatomic runtime's readiness -/
 
-/-- **libatomic may widen its access to the `n`-byte atomic object at `p`** (`mptr`): `n < 16`,
-and the object lies in one aligned 16-byte block. Only the object is widened; every other
-operand is copied exactly.
+/-- **The width of libatomic's widened access to the `n`-byte atomic object at `p`** (`mptr`), if
+it widens: the smallest `N` of 4, 8 and 16, tried in that order, whose aligned `N`-byte word holds
+the whole object; `none` if it does not widen, and the access is to the object's `n` bytes
+exactly. Only the object is ever widened: every other operand is copied exactly.
 
-This is GCC's libatomic, `libatomic/gload.c` (`libat_load`), `gstore.c` (`libat_store`),
-`gexch.c` (`libat_exchange`) and `gcas.c` (`libat_compare_exchange`). For a size of 3, 5–7 or
-9–15, the `LARGER(N)` cases try `N` = 4, 8 and 16 in turn (`case 3: L4: LARGER (4)`, `case 5 ...
-7: L8: LARGER (8)`, `case 9 ... 15: L16: LARGER (16)`), and take the first whose aligned `N`-byte
-word holds the whole object (`r + n <= N`, `r = mptr & (N - 1)`). They then access that whole
-word: an atomic load, then a compare-exchange loop on it, which on AArch64
+This is GCC's libatomic, read from the GCC 15.2.0 sources: `libatomic/gload.c`, the `LARGER(N)`
+macro (lines 58–65) and the size switch of `libat_load` (lines 74–90); `gstore.c`
+(`libat_store`), `gexch.c` (`libat_exchange`) and `gcas.c` (`libat_compare_exchange`) have the same
+switch. For a size of 3, 5–7 or 9–15, the switch enters at `L4`, `L8` or `L16` (`case 3: L4:
+LARGER (4)`, `case 5 ... 7: L8: LARGER (8)`, `case 9 ... 15: L16: LARGER (16)`), and falls
+through to the larger `N`s. `LARGER(N)` takes the aligned `N`-byte word when it holds the whole
+object (`r + n <= N`, `r = mptr & (N - 1)`), and accesses that whole word: an atomic load, then,
+for a store, an exchange or a compare-exchange, a compare-exchange loop on it, which on AArch64
 (`config/linux/aarch64/host-config.h`) is `ldxr`/`stxr`, `ldxp`/`stxp`, `casp` or an LSE2/LSE128
-form. Each such word that holds the object lies in the aligned 16-byte block holding it. If no
-word holds the object, and for every size of 17 or more, the call takes the lock
-(`libat_lock_n`, `config/posix/lock.c`) and copies exactly the `n` bytes (`memcpy`; an exchange
-goes through a stack buffer, in the reservation). The sizes 1, 2, 4, 8 and 16 are inline and
-never reach a generic entry point (`Atomic.Lib`).
+form. A size of 1, 2, 4 or 8 is accessed exactly when the object is aligned (`EXACT(N)`), and
+otherwise enters `LARGER` at the next width up (`goto L4`, `L8`, `L16`), where its own width
+cannot hold it. If no word holds the object, and for every size of 16 or more, the call takes
+the lock (`libat_lock_n`, `config/posix/lock.c`) and copies exactly the `n` bytes (`memcpy`; an
+exchange goes through a stack buffer, in the reservation). The generic calls of `Atomic.Lib`
+never have a size of 1, 2, 4, 8 or 16, but the definition covers them.
 
 **Platform assumption, to be confirmed by step 20.20b:** this case split, read from the source,
-is the footprint of the real library. -/
-def Widens (p : BitVec 64) (n : Nat) : Prop :=
-  n < 16 ∧ p.toNat % 16 + n ≤ 16
-
-instance (p : BitVec 64) (n : Nat) : Decidable (Widens p n) :=
-  inferInstanceAs (Decidable (_ ∧ _))
+is the footprint of the real library. A build without 16-byte atomics (no `HAVE_ATOMIC_LDST_16`)
+would take the lock where this says 16, so the footprint here is then larger than the real one,
+not smaller. -/
+def widenWidth (p : BitVec 64) (n : Nat) : Option Nat :=
+  if n = 0 ∨ 16 ≤ n ∨ ((n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8) ∧ p.toNat % n = 0) then none
+  else [4, 8, 16].find? fun N => p.toNat % N + n ≤ N
 
 /-- **The bytes libatomic's access to the `n`-byte atomic object at `p` may touch** (`k` among
-them): the aligned 16-byte block holding the object where libatomic may widen the access
-(`Widens`), and exactly the object's `n` bytes otherwise. -/
+them): the aligned word of `widenWidth p n` bytes holding the object where libatomic widens the
+access, and exactly the object's `n` bytes otherwise. -/
 def WideSpan (p : BitVec 64) (n : Nat) (k : BitVec 64) : Prop :=
-  if Widens p n then p.toNat / 16 * 16 ≤ k.toNat ∧ k.toNat < p.toNat / 16 * 16 + 16
-  else p.toNat ≤ k.toNat ∧ k.toNat < p.toNat + n
+  match widenWidth p n with
+  | some N => p.toNat / N * N ≤ k.toNat ∧ k.toNat < p.toNat / N * N + N
+  | none => p.toNat ≤ k.toNat ∧ k.toNat < p.toNat + n
 
 /-- **The libatomic runtime** a call is proved against, a platform parameter (`docs/ASM-aarch64.md`,
 "libatomic calls"): GCC's libatomic, on glibc, on AArch64 Linux.
 
 * `stack`: the most stack, in bytes below `sp`, that a generic entry point uses, with what it
   calls.
-* `state`: **the callee's whole footprint outside the stack and the buffers**, everything it
-  reads or writes there, all of it known (so mapped) and held by `state` at the entry, in the
-  caller's frame. That is libatomic's lock table, each lock initialised and none held by the
-  thread (the model is sequential: a lock held across the call would deadlock it); the C library
+* `state`: **the callee's whole footprint outside the stack, the buffers and the object's
+  padding** (`pd`, `PadOk`), everything it reads or writes there, all of it known (so mapped)
+  and held by `state` at the entry, in the caller's frame. The padding is not in `state`: the
+  contracts frame it on its own, as `Eq pd`, apart from `state`. `state` is libatomic's lock
+  table, each lock initialised and none held by the thread (the model is sequential: a lock held
+  across the call would deadlock it); the C library
   state its locking reads and writes, including the calling thread's descriptor, which
   `pthread_mutex_lock` reads (the thread's `tid`) even for an uncontended normal mutex; and the
   data libatomic and the C library read, their relocated GOTs among them. **Internal linkage** is
@@ -398,13 +410,14 @@ A call leaves `state` as it found it. Sequentially, a normal `pthread_mutex` is 
 its owner and user count back.
 
 The fields are parameters here, not values: step 20.20b must measure, for GCC's libatomic, the
-stack an entry point uses (`stack`) and the memory it reads or writes outside the stack and the
-buffers (`state`'s footprint, reads as well as writes), so that a caller can choose `A` and the
-frame to meet `LibReady`. -/
+stack an entry point uses (`stack`) and the memory it reads or writes outside the stack, the
+buffers and the padding (`state`'s footprint, reads as well as writes), so that a caller can
+choose `A` and the frame to meet `LibReady`. -/
 structure LibRuntime where
   /-- The most stack below `sp` an entry point uses. -/
   stack : Nat
-  /-- The callee's whole footprint outside the stack and the buffers, read or written. -/
+  /-- The callee's whole footprint outside the stack, the buffers and the padding, read or
+  written. -/
   state : Mem 64 → Prop
   /-- The thread pointer (`TPIDR_EL0`) that `state`'s thread descriptor is for. -/
   tp : UInt64
@@ -412,7 +425,7 @@ structure LibRuntime where
 /-- **The padding is framed**: every byte libatomic's access to the `n`-byte object at `obj` may
 touch (`WideSpan`) is in the object, in one of the other buffers at `ps`, or in the padding `pd`.
 Only the object is ever widened: the other operands (the expected, desired, value and result
-buffers) are read or written exactly, `n` bytes each (`Widens`). The padding is a separate part
+buffers) are read or written exactly, `n` bytes each (`widenWidth`). The padding is a separate part
 of every contract's memory (`Eq pd`, beside the buffers, the reservation and the runtime's
 state), returned unchanged, so a caller that met this for one call meets it for the next. -/
 def PadOk (obj : BitVec 64) (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Prop :=
@@ -421,10 +434,10 @@ def PadOk (obj : BitVec 64) (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Pr
 /-- Where libatomic does not widen the object's access, the footprint is the buffers themselves,
 and the padding may be empty (or anything). -/
 theorem PadOk.of_not_widens {obj : BitVec 64} {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64)
-    (h : ¬Widens obj n) : PadOk obj ps n pd := by
+    (h : widenWidth obj n = none) : PadOk obj ps n pd := by
   intro k hk
   unfold WideSpan at hk
-  rw [ite_eq_right h] at hk
+  rw [h] at hk
   refine .inl ?_
   rw [BitVec.toNat_sub]
   have := k.isLt
@@ -434,7 +447,7 @@ theorem PadOk.of_not_widens {obj : BitVec 64} {ps : List (BitVec 64)} {n : Nat} 
 copies exactly. -/
 theorem PadOk.of_size {obj : BitVec 64} {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64)
     (h : 16 ≤ n) : PadOk obj ps n pd :=
-  PadOk.of_not_widens pd fun hw => by unfold Widens at hw; omega
+  PadOk.of_not_widens pd (by simp [widenWidth, h])
 
 /-- **The libatomic runtime is ready for a call** in the state `t`, with the stack allowance `A`,
 the `n`-byte object at `obj`, the other buffers at `ps`, and the padding `pd`: the allowance
@@ -443,8 +456,8 @@ runtime's (`TPIDR_EL0 = rt.tp`). The contracts' memory holds the buffers, `Eq pd
 footprint `rt.state` and the caller's frame, so every byte a faithful libatomic reads or writes
 outside its stack is known at the entry. Together with `MemApart`, this makes the contract's
 "UNKNOWN bytes unchanged" true of it (module documentation). The bytes around the object in its
-aligned 16-byte block are on the object's page, so on hardware they are mapped whenever the object
-is.
+aligned word (`widenWidth`) are on the object's page, so on hardware they are mapped whenever
+the object is.
 
 Only the thread pointer is about the state, and every call preserves it (`LibReady.of_tpidr`):
 the memory readiness relies on is in the contracts' frames, which every return gives back. -/
@@ -578,6 +591,56 @@ theorem mem_of_sep {m : Mem 64} {P K : Mem 64 → Prop} (h : m =⋆ P ⋆ K) {x 
   obtain ⟨y, z, hu, -, hy, -⟩ := h
   rw [← hu, hP y hy, Std.ExtHashMap.union_eq, Std.ExtHashMap.mem_union_iff]
   exact .inl hk
+
+/-! ### The frame is pairwise disjoint
+
+Every contract's memory is `Reserve A sp ⋆ (B ⋆ (Eq pd ⋆ (rt.state ⋆ F)))`, with `B` the
+buffers. Separation makes the five parts pairwise disjoint by definition (`frame_parts`): the
+reservation, the buffers, the padding, the runtime's footprint and the caller's frame never share
+a byte, and together they are the whole memory. So `rt.state` cannot hold the padding (it is
+`pd`), nor any byte of the stack or the buffers. -/
+
+/-- Two memories share no key. -/
+def Disj (a b : Mem 64) : Prop := ∀ k, k ∈ a → k ∉ b
+
+/-- The two parts of a separated memory are disjoint, and their keys are its keys. -/
+theorem sep_parts {m : Mem 64} {P Q : Mem 64 → Prop} (h : m =⋆ P ⋆ Q) :
+    ∃ a b, P a ∧ Q b ∧ Disj a b ∧ ∀ k, k ∈ m ↔ k ∈ a ∨ k ∈ b := by
+  obtain ⟨a, b, hu, hi, ha, hb⟩ := h
+  refine ⟨a, b, ha, hb, fun k hka hkb => ?_, fun k => ?_⟩
+  · have : k ∈ a.inter b := by
+      rw [Std.ExtHashMap.inter_eq, Std.ExtHashMap.mem_inter_iff]; exact ⟨hka, hkb⟩
+    rw [hi] at this
+    exact Std.ExtHashMap.not_mem_empty this
+  · rw [← hu, Std.ExtHashMap.union_eq, Std.ExtHashMap.mem_union_iff]
+
+/-- **The contracts' frames are pairwise disjoint**: a memory of the contracts' shape splits into
+the reservation `r`, the buffers `b`, the padding `pd`, the runtime's footprint `s` and the
+caller's frame `f`, no two sharing a byte, with the memory's keys exactly theirs. -/
+theorem frame_parts {m : Mem 64} {Rs B S F : Mem 64 → Prop} {pd : Mem 64}
+    (h : m =⋆ Rs ⋆ (B ⋆ (Eq pd ⋆ (S ⋆ F)))) :
+    ∃ r b s f, Rs r ∧ B b ∧ S s ∧ F f ∧ List.Pairwise Disj [r, b, pd, s, f] ∧
+      ∀ k, k ∈ m ↔ k ∈ r ∨ k ∈ b ∨ k ∈ pd ∨ k ∈ s ∨ k ∈ f := by
+  obtain ⟨r, x, hr, hx, drx, hm⟩ := sep_parts h
+  obtain ⟨b, y, hb, hy, dby, hxk⟩ := sep_parts hx
+  obtain ⟨p, z, rfl, hz, dpz, hyk⟩ := sep_parts hy
+  obtain ⟨s, f, hs, hf, dsf, hzk⟩ := sep_parts hz
+  refine ⟨r, b, s, f, hr, hb, hs, hf, ?_, fun k => by rw [hm, hxk, hyk, hzk]⟩
+  simp only [List.pairwise_cons, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+    forall_eq, List.Pairwise.nil, and_true]
+  refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_⟩, ⟨?_, ?_⟩, dsf, fun _ h => h.elim⟩ <;> intro k hk hk' <;>
+    first
+    | exact drx k hk (by rw [hxk, hyk, hzk]; simp [hk'])
+    | exact dby k hk (by rw [hyk, hzk]; simp [hk'])
+    | exact dpz k hk (by rw [hzk]; simp [hk'])
+
+/-- A contract's return memory splits into the five disjoint parts (`frame_parts`). -/
+theorem LibRet.frame {A : Nat} {B S F : Mem 64 → Prop} {pd : Mem 64} {ra : Int64}
+    {t t' : MachineState} (h : LibRet A (B ⋆ (Eq pd ⋆ (S ⋆ F))) ra t t') :
+    ∃ r b s f, Reserve A t.data.regs.SP.toBitVec r ∧ B b ∧ S s ∧ F f ∧
+      List.Pairwise Disj [r, b, pd, s, f] ∧
+      ∀ k, k ∈ t'.data.dmem ↔ k ∈ r ∨ k ∈ b ∨ k ∈ pd ∨ k ∈ s ∨ k ∈ f :=
+  frame_parts h.2.2.1
 
 /-- Storing over owned bytes adds no key. -/
 theorem mem_storeBytes {m : Mem 64} {r : BitVec 64} {b0 bs : List UInt8} {K : Mem 64 → Prop}

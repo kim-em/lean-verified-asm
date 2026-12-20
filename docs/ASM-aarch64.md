@@ -4275,8 +4275,9 @@ call, it is proved at the call boundary:
   of `s`. The contracts are premises of the inner implication only: the theorems hold whatever
   libatomic does. That GCC's libatomic meets them is tested (20.20b), not proved. The
   `*_exists` theorems show each contract can be met from every entry the call reaches, so no
-  implication is vacuous, and a test instantiates `cas_through` end to end, with both flag
-  outcomes.
+  implication is vacuous. Tests instantiate `cas_through` end to end, with both flag
+  outcomes and two calls in a row, and `load_through` for a 3-byte load in which every part of
+  the frame is non-empty and UNKNOWN memory lies right after the padding.
 * **The clobbers** (`libClobbers`) are `x0`–`x18` (`x18` is caller-saved on Linux), `x30`,
   NZCV and the exclusive monitor, which is unconstrained at the return. The flag is
   `RetFlag`, the low byte of `w0`.
@@ -4287,15 +4288,20 @@ call, it is proved at the call boundary:
   it erases an UNKNOWN byte only by storing to it. So the contract is required only of a callee
   whose write footprint is known memory at the entry. Only the atomic object's access is ever
   widened; the expected, desired, value and result buffers are copied exactly. The object's
-  footprint (`WideSpan`) follows GCC's libatomic (`libatomic/gload.c`, `gstore.c`, `gexch.c`, `gcas.c`): an object of
-  fewer than 16 bytes that fits in an aligned 4-, 8- or 16-byte word is accessed as that whole
-  word (a 9-byte load inside an aligned 16-byte word is an `ldxp`/`stxp` of the word), so its
-  footprint is the aligned 16-byte block holding it, padding included (`Widens`). Every other
-  call, including every call of 17 bytes or more, takes libatomic's lock and copies exactly,
-  so its footprint is the object alone and the padding may be empty (`PadOk.of_size`). Step
-  20.20b must confirm this case split against the real library.
+  footprint (`WideSpan`) follows GCC's libatomic (GCC 15.2.0 `libatomic/gload.c`, the macro
+  `LARGER(N)` at lines 58–65 and the size switch of `libat_load` at lines 74–90, and the same
+  switch in `gstore.c`, `gexch.c` and `gcas.c`). An aligned access of 1, 2, 4, 8 or 16 bytes is
+  exact. Otherwise an object of fewer than 16 bytes is accessed as the smallest aligned word of
+  4, 8 or 16 bytes, tried in that order, that holds all of it (`widenWidth`): a 3-byte object
+  at a multiple of 4 is read and written as its 4-byte word, so the padding is the one byte up
+  to `obj + 4`, and a 9-byte object inside an aligned 16-byte word is an `ldxp`/`stxp` of that
+  word. Every other call, including every call of 17 bytes or more, takes libatomic's lock and
+  copies exactly, so its footprint is the object alone and the padding may be empty
+  (`PadOk.of_not_widens`, `PadOk.of_size`). Step 20.20b must confirm this case split against
+  the real library.
 * **The runtime** is a parameter, `LibRuntime`: its stack use; its whole footprint outside the
-  stack and the buffers, everything it reads or writes there, held at the entry (the lock table,
+  stack, the buffers and the object's padding, everything it reads or writes there, held at the
+  entry (the lock table,
   initialised and with no lock held, the C library state its locking reads and writes, including
   the thread's descriptor, which `pthread_mutex_lock` reads for the thread's `tid`, and the
   relocated GOTs, with libatomic's own PLT slots already bound); and the thread pointer `tp`
@@ -4307,9 +4313,12 @@ call, it is proved at the call boundary:
   the runtime's private memory and the caller's frame `F`, and returned unchanged, so the
   caller meets `LibReady` for its next call from the last one's result (a test makes two calls
   in a row). Where it widens, the caller owns the padding because libatomic really does touch
-  it. `LibRuntime`'s fields are parameters; step 20.20b must measure them for GCC's libatomic
-  (the stack an entry point uses, and the memory it reads or writes outside the stack and the
-  buffers, reads as well as writes).
+  it. The padding is not part of `rt.state`. Separation makes every contract's five parts, the
+  reservation, the buffers, `pd`, `rt.state` and `F`, pairwise disjoint by definition, with the
+  memory exactly their union (`frame_parts`, `LibRet.frame`), and the 3-byte load test meets a
+  contract with each of them non-empty. `LibRuntime`'s fields are parameters; step 20.20b must
+  measure them for GCC's libatomic (the stack an entry point uses, and the memory it reads or
+  writes outside the stack, the buffers and the padding, reads as well as writes).
 * **Applying it to a linked image** needs what `Link.call_correct` documents. The site target
   `T` is the one decoded from the linked `bl`. `Veneer` must model the routing taken: a direct
   `bl`, a linker veneer, or a PLT entry whose slot is already resolved (`-z now`, or after the
