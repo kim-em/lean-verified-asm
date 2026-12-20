@@ -29,8 +29,8 @@
  *     driver increments it through the address after every check of it), so every thread
  *     starts at the initial value.
  * In the main thread only, per accessor: provider: the object that defines the accessor (dladdr's
- * dli_fname, its last component) is LX_PROVIDER, the library the case means to exercise, or
- * `main` for the executable itself.
+ * dli_fname) is the file LX_PROVIDER, by device and inode: the library the case means to
+ * exercise, or the executable itself.
  * After the join, per accessor: the three threads' addresses, recorded as integers while each
  * thread was alive, are pairwise distinct (distinct), and the main thread's value is untouched
  * by the others (kept). The failures name their check
@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 __thread long lx_counter = 5;
 extern __thread long lx_libtls;
@@ -114,8 +115,15 @@ static long *c_addr(const char *sym) {
 }
 
 #ifndef LX_PROVIDER
-#error "LX_PROVIDER: the object expected to define the accessors"
+#error "LX_PROVIDER: the path of the file expected to define the accessors"
 #endif
+
+/* Whether the file dladdr names is LX_PROVIDER, by identity (device and inode), not by name: a
+   file of the same name elsewhere on the search path is another file. */
+static int is_provider(const char *f) {
+  struct stat a, b;
+  return *f && stat(f, &a) == 0 && stat(LX_PROVIDER, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
 
 /* The addresses as integers: a worker's instance ends with it, and so does a pointer to it. */
 struct seen { uintptr_t addr[NACC]; long val[NACC]; };
@@ -128,8 +136,7 @@ static void run(struct seen *out, const char *who) {
     if (!strcmp(who, "main")) {
       Dl_info info;
       const char *f = dladdr(fn, &info) && info.dli_fname ? info.dli_fname : "";
-      const char *base = strrchr(f, '/') ? strrchr(f, '/') + 1 : f;
-      CHECK("provider", !strcmp(base, LX_PROVIDER), "%s: %s is defined by '%s', not %s", who, a->fn, f, LX_PROVIDER);
+      CHECK("provider", is_provider(f), "%s: %s is defined by '%s', not %s", who, a->fn, f, LX_PROVIDER);
     }
     memset(&c, 0, sizeof c);
     for (int r = 0; r < 30; r++) c.in[r] = next();

@@ -63,14 +63,18 @@
 #
 # Negative controls, each after its pristine twin has run and passed on the same inputs, each
 # exiting 1 with its own diagnostics, at the accessor named: dyn-now-lib linked against
-# libdyn.so must fail exactly every accessor's `provider`; the allowance at 0 (dyn-dlopen) must fail only `stack`; an accessor's declared clobbers without a
-# register it writes (x1 of a descriptor, dyn-dlopen; tmp of an initial-exec one, ie-lib) only
-# `regs`, at that accessor; an accessor claimed for another symbol only `addr` and `value`,
-# both at that accessor; a driver without its last accessor must exit 0 reporting the shortened
-# inventory's count in full, which the full one's count check refuses; check_tls.py with the
-# thread-pointer offsets moved by 16 must fail every TPREL word of nonpic, and only those, and
-# the obj check against another program's inventory every accessor; the note's exactness must
-# fail for every .tdata accessor, and only for those, when the driver comes first in the link.
+# libdyn.so, and dyn-now-lib with a lazy copy of libdyn.so named libdynnow.so first on its run
+# path, must each fail exactly every accessor's `provider` (the driver checks the provider by
+# file identity, not by name); the allowance at 0 (dyn-dlopen) must fail only `stack`; an
+# accessor's declared clobbers without a register it writes (x1 of a descriptor, dyn-dlopen; tmp
+# of an initial-exec one, ie-lib) only `regs`, at that accessor; dyn's last accessor claimed for
+# another symbol only `addr` and `value`, all at that accessor; a driver without its last
+# accessor must exit 0 reporting the shortened inventory's count in full, which the full one's
+# count check refuses; check_tls.py with the thread-pointer offsets moved by 16 must fail every
+# TPREL word of nonpic, and only those; the obj check of gen_dyn.s with one same-size change at
+# its last accessor must fail once, with the words' diagnostic for a changed register and the
+# relocations' for a changed relocation target; the note's exactness must fail for every .tdata
+# accessor, and only for those, when the driver comes first in the link.
 #
 # The addend cases (A64TlsGen.addendRows: local-exec to lx_big plus an addend, by
 # `Emit.localExecSeq`) wait for the pin that accepts local-exec addends (step 20.4): `addends`
@@ -268,13 +272,15 @@ exe dyn-nopie dyn main gen_dyn.o -fno-pie -no-pie
 exe nonpic-late nonpic main "" -fno-pie -no-pie gen_nonpic.o
 # build NAME [INV [OUT [FLAGS]]]: the driver of NAME with acc.h of its program from the inventory
 # INV (default the generator's acc.txt), into OUT (default NAME), its objects first, linked with
-# FLAGS (default NAME's).
+# FLAGS (default NAME's). The driver's provider is a path, which it checks by file identity: the
+# executable OUT/main itself, or NAME's library as built here.
 build() {
-  local n=$1 inv=${2:-acc.txt} o=${3:-$1} fl
+  local n=$1 inv=${2:-acc.txt} o=${3:-$1} fl prov
   read -r -a fl <<< "${4:-${eflags[$n]}}"
+  if [ "${eprov[$n]}" = main ]; then prov=$tmp/$o/main; else prov=$tmp/${eprov[$n]}; fi
   mkdir -p "$o"; acch "${eprog[$n]}" "$inv" > "$o/acc.h"
   traced "as ld" "$o/build.log" cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} "${cflags[@]}" -I"$o" -o "$o/main" \
-    -DLX_PROVIDER=\""${eprov[$n]}"\" ${eobjs[$n]} "$dir/driver.c" trampoline.o -Wl,-z,lazy "${fl[@]}" "${libs[@]}" ||
+    -DLX_PROVIDER=\""$prov"\" ${eobjs[$n]} "$dir/driver.c" trampoline.o -Wl,-z,lazy "${fl[@]}" "${libs[@]}" ||
     { bad "building $o failed"; grep -iE 'error|undefined|warning' "$o/build.log" | head -5; }
 }
 for e in "${!eprog[@]}"; do build "$e"; done
@@ -368,7 +374,8 @@ done
 
 # The negative controls. ctl NAME EXE INV CLASSES FN ARGS...: the driver of EXE built from the
 # inventory INV (as NAME), run with ARGS, must exit 1, every failure of one of CLASSES (`|`
-# separated), and each of CLASSES failing at accessor FN; the twin (EXE as built from the
+# separated) and at accessor FN (unless ctl_anywhere is set: the stack control fails every
+# descriptor accessor), and each of CLASSES failing at FN; the twin (EXE as built from the
 # generator's inventory) ran and passed above.
 nctl=0
 ctl() {
@@ -379,27 +386,41 @@ ctl() {
   if [ $s -ne 1 ]; then bad "control $n exits $s, not 1"; head -3 "ctl-$n.out"; return; fi
   if grep '^FAIL' "ctl-$n.out" | grep -qvE "^FAIL ($cls): "; then
     bad "control $n fails other checks than $cls:"; grep '^FAIL' "ctl-$n.out" | grep -vE "^FAIL ($cls): " | head -3; return; fi
+  if [ -z "${ctl_anywhere:-}" ] && grep '^FAIL' "ctl-$n.out" | grep -qvE "^FAIL ($cls): [^:]*: $fn[ ']"; then
+    bad "control $n fails at another accessor than $fn:"; grep '^FAIL' "ctl-$n.out" | grep -vE "^FAIL ($cls): [^:]*: $fn[ ']" | head -3; return; fi
   local c
   for c in ${cls//|/ }; do
     grep -qE "^FAIL $c: [^:]*: $fn[ ']" "ctl-$n.out" || { bad "control $n: no $c failure at $fn"; head -3 "ctl-$n.out"; return; }
   done
   nctl=$((nctl + 1))
 }
-ctl stack dyn-dlopen - stack lx_own_a 0
-# The provider control: dyn-now-lib linked against libdyn.so instead of libdynnow.so (its twin
-# passed above) must exit 1 with exactly a provider failure at each of its accessors.
-build dyn-now-lib acc.txt swap "-fPIE -pie -Wl,--no-as-needed -ldyn"
-s=0; run swap swap.out || s=$?
+ctl_anywhere=1 ctl stack dyn-dlopen - stack lx_own_a 0
+# The provider controls, each dyn-now-lib (its twin passed above) built as OUT with FLAGS, which
+# must exit 1 with exactly a provider failure at each of its accessors, naming the file loaded
+# instead (PATTERN, an ERE): linked against libdyn.so instead of libdynnow.so; and linked against
+# libdynnow.so but with a lazy copy of libdyn.so, named libdynnow.so, earlier on its run path
+# (the same name, another file).
 np=$(awk '$1 == "dyn"' acc.txt | wc -l)
-if [ $s -eq 1 ] && [ "$(grep -c '^FAIL provider: main: .* is defined by .*/libdyn\.so., not libdynnow\.so$' swap.out)" -eq "$np" ] &&
-   [ "$(grep -c '^FAIL' swap.out)" -eq "$np" ]; then nctl=$((nctl + 1))
-else bad "the provider control (dyn-now-lib against libdyn.so) does not fail exactly its $np provider checks (status $s):"; grep FAIL swap.out | head -3; fi
+provctl() { # OUT FLAGS PATTERN
+  [ -x dyn-now-lib/main ] && grep -q '^ok ' dyn-now-lib/run.out || { bad "provider control $1: its twin dyn-now-lib did not run and pass"; return; }
+  build dyn-now-lib acc.txt "$1" "$2"
+  local s=0; run "$1" "$1.out" || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -cE "^FAIL provider: main: [^ ]* is defined by '$3', not $tmp/libdynnow\.so\$" "$1.out")" -eq "$np" ] &&
+     [ "$(grep -c '^FAIL' "$1.out")" -eq "$np" ]; then nctl=$((nctl + 1))
+  else bad "the provider control $1 does not fail exactly its $np provider checks at '$3' (status $s):"; grep FAIL "$1.out" | head -3; fi
+}
+provctl swap "-fPIE -pie -Wl,--no-as-needed -ldyn" ".*/libdyn\.so"
+mkdir -p lazycopy && cp libdyn.so lazycopy/libdynnow.so
+provctl samename "-fPIE -pie -Wl,-rpath,$tmp/lazycopy -Wl,--no-as-needed -ldynnow" ".*/lazycopy/libdynnow\.so"
 awk '$1 == "dyn" && $2 == "lx_own_a" { $7 = ($5 > 1) ? "0," $5 ",30" : "0,30" } { print }' acc.txt > inv-regs.txt
 ctl regs-desc dyn-dlopen inv-regs.txt regs lx_own_a
 awk '$1 == "ie" && $2 == "lx_counter_a" { $7 = $5 } { print }' acc.txt > inv-regs-ie.txt
 ctl regs-ie ie-lib inv-regs-ie.txt regs lx_counter_a
-awk '$1 == "dyn" && $2 == "lx_own_a" { $3 = "lx_big" } { print }' acc.txt > inv-addr.txt
-ctl addr dyn-dlopen inv-addr.txt "addr|value" lx_own_a
+# The address control claims dyn's last accessor for lx_big: no later accessor counts its
+# increments, so its failures (addr, and value: lx_big's count) are all its own.
+last=$(awk '$1 == "dyn" { f = $2 } END { print f }' acc.txt)
+awk -v f="$last" '$1 == "dyn" && $2 == f { $3 = "lx_big" } { print }' acc.txt > inv-addr.txt
+ctl addr dyn-dlopen inv-addr.txt "addr|value" "$last"
 # The shortened run: complete, and refused by the full inventory's count.
 awk '!($1 == "dyn" && $2 == "lx_libtls_b")' acc.txt > inv-short.txt
 build dyn-dlopen inv-short.txt short
@@ -414,14 +435,27 @@ nle=$(awk '$1 == "nonpic" && ($4 == "LE" || $3 == "lx_counter")' expected-acc.tx
 s=0; python3 -I "$dir/check_tls.py" link exe nonpic/main gen_nonpic.o expected-acc.txt nonpic 16 > tp16.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL link: ' tp16.out)" -eq "$nle" ] && [ "$(grep -c . tp16.out)" -eq "$nle" ]; then nctl=$((nctl + 1))
 else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of nonpic with status 1 (status $s):"; head -3 tp16.out; fi
-s=0; python3 -I "$dir/check_tls.py" obj dyn gen_ie.o expected-acc.txt > objx.out || s=$?
-if [ $s -eq 1 ] && [ "$(grep -c '^FAIL obj: ' objx.out)" -eq 12 ] && [ "$(grep -c . objx.out)" -eq 12 ]; then nctl=$((nctl + 1))
-else bad "the obj check of gen_ie.o against dyn's inventory does not fail each of its 12 accessors once with status 1 (status $s):"; head -3 objx.out; fi
+# The obj check's controls, each gen_dyn.s with one same-size change in the last accessor (the
+# sizes agree, so both comparisons run): its final add reads another register (one word
+# changes, its relocations do not), or its four relocations name lx_counter (its operands, not
+# its labels; the words do not change: their immediates are zero). Each must fail exactly once, with its own diagnostic.
+read -r lastd lasty <<< "$(awk -v f="$last" '$1 == "dyn" && $2 == f { print $5, $3 }' acc.txt)"
+objctl() { # NAME AWK-ACTION PATTERN: the action rewrites each line ($0) of the last accessor
+  awk -v f="$last" -v d="$lastd" -v y="$lasty" '$0 == f ":" { in_f = 1 } $0 == ".Lend_" f ":" { in_f = 0 }
+    in_f { '"$2"' } { print }' gen_dyn.s > "gen_$1.s"
+  cmp -s gen_dyn.s "gen_$1.s" && { bad "the obj control $1 changes nothing"; return; }
+  traced as "gen_$1.as" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "gen_$1.o" "gen_$1.s" || { bad "as rejects gen_$1.s"; return; }
+  local s=0; python3 -I "$dir/check_tls.py" obj dyn "gen_$1.o" expected-acc.txt > "$1.out" || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . "$1.out")" -eq 1 ] && grep -qE "^FAIL obj: gen_$1\.o: $last$3" "$1.out"; then nctl=$((nctl + 1))
+  else bad "the obj control $1 does not fail $last once with its diagnostic (status $s):"; head -3 "$1.out"; fi
+}
+objctl objword 'if ($0 == "\tadd x" d ", x0, x1") $0 = "\tadd x" d ", x0, x2"' " \(GD, x[0-9]+, x[0-9]+\): words "
+objctl objrel 'if ($0 !~ /:$/) gsub(y, "lx_counter")' ": relocations "
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
 else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors with status 1 (status $s):"; head -3 late.out; fi
-[ "$nctl" -eq 9 ] || bad "$nctl of the 9 negative controls passed"
+[ "$nctl" -eq 11 ] || bad "$nctl of the 11 negative controls passed"
 
 if [ $fail -eq 0 ]; then
   echo "a64-tls: ok (${tref[ld]}${D:+ ($D/ld)}; $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"

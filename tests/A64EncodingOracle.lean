@@ -1859,7 +1859,10 @@ local-exec `movz Xd, #TPREL >> 16, lsl #16` (the `adrp`'s register) and `movk Xt
 registers), `nop`, `nop`, and to initial-exec the `adrp` of the slot with the sample's register,
 `ldr x0, [Xn, #lo12]` with the sample's base register, then `nop`, `nop` (observed in binutils
 2.42, 2.45.1 and 2.46). Every image's TLS dynamic relocations must be exactly the slots and
-descriptors its instances use, and the image has no other dynamic relocation, of any kind. -/
+descriptors its instances use, and the image has no other dynamic relocation, of any kind:
+every relocation the dump's section headers declare is a row read here (a packed relative
+relocation's `.relr.dyn` row is not, and fails), and no two rows' storage overlaps (a
+descriptor 16 bytes, any other slot 8). -/
 
 /-- AArch64's `movz Xd, #imm, lsl #16`, `movk Xd, #imm`, `adrp`, `ldr Xt, [Xn, #off]` and `nop`,
 from the Arm ARM's encodings (not the encoder's). -/
@@ -1881,8 +1884,13 @@ def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   for (name, cls, defs, link) in tlsImages do
     let text ← IO.FS.readBinFile (dir / s!"tls-{name}.bin")
     let syms := parseSyms (← IO.FS.readFile (dir / s!"tls-{name}-syms.txt"))
-    let (relocs, _, badRows) := parseRelocs (← IO.FS.readFile (dir / s!"tls-{name}-relocs.txt"))
+    let (relocs, declared, badRows) := parseRelocs (← IO.FS.readFile (dir / s!"tls-{name}-relocs.txt"))
     for b in badRows do failures := failures.push s!"tls-{name}: a relocation row that does not parse: {b}"
+    -- Every relocation the dump's section headers declare is a row read here: a packed relative
+    -- relocation (`.relr.dyn`, whose rows are not `R_AARCH64_` rows) or any other row skipped
+    -- would otherwise go unchecked.
+    if declared != relocs.size + badRows.size then
+      failures := failures.push s!"tls-{name}: the dump declares {declared} dynamic relocations, but has {relocs.size + badRows.size} relocation rows"
     let align := (parseHex ((← IO.FS.readFile (dir / s!"tls-{name}-tls.txt")).trimAscii.toString)).getD 0
     let some base := syms.get? "l_start" | failures := failures.push s!"tls-{name}: no l_start"; continue
     let L : Kraken.Label → Option Int := fun s => (syms.get? s).map Int.ofNat
@@ -1892,9 +1900,16 @@ def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       (L s).map fun v => ((16 + align - 1) / align * align : Nat) + v
     -- The one dynamic relocation row of type `ty` that identifies the symbol, by its index in the
     -- dump: its whole row (type, symbol and addend; the offset is the slot) is what an instance
-    -- uses, and every row, of any kind, must be one an instance uses (below), so another row at
-    -- the same slot, or a duplicate, fails.
+    -- uses, and every row, of any kind, must be one an instance uses (below), so a duplicate
+    -- fails, and another row at the same slot fails the storage check above.
     let rows := relocs.zipIdx
+    -- The rows' storage is distinct: no two overlap (a descriptor is 16 bytes, every other slot
+    -- 8), so no two symbols, or kinds, share a slot or descriptor.
+    let size (r : Reloc) : Nat := if r.type == "R_AARCH64_TLSDESC" then 16 else 8
+    let byOff := relocs.toList.mergeSort (fun a b => a.offset ≤ b.offset)
+    for (r, r') in byOff.zip byOff.tail do
+      if r'.offset < r.offset + size r then
+        failures := failures.push s!"tls-{name}: two dynamic relocations share storage: {r.type} at {hexDigits r.offset} ({r.sym} + {r.addend}) and {r'.type} at {hexDigits r'.offset} ({r'.sym} + {r'.addend})"
     let slotRow (ty : String) (s : Kraken.Label) : Option (Reloc × Nat) :=
       let hits := rows.filter fun (r, _) => r.type == ty &&
         (if defs == "local" then r.sym == "" && some r.addend == (L s) else r.sym == s && r.addend == 0)

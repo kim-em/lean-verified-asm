@@ -2644,12 +2644,17 @@ on):
     `ldr x0, [Xn]` with the sample's base register, `nop`, `nop` to initial-exec: 2.42, 2.45.1
     and 2.46 alike); and each image's dynamic relocation rows, of every kind, must be exactly the
     rows its instances' slots and descriptors use, each matched whole (type, offset, symbol,
-    addend). The shared and PIE links are `-z text`, and no image may have a `TEXTREL` tag.
-    Three controls run with it: a shared library with a preemptible word in `.text` must have
-    `TEXTREL`, read by a `readelf` that succeeds, and `-z text` must refuse it with "read-only
-    segment has dynamic relocations"; and an extra `R_AARCH64_TLS_DTPMOD64` row, or an extra
-    `TLSDESC` row for another symbol at a used descriptor's offset, in an image's dump must each
-    be the stage's one failure, with exit 1;
+    addend), every relocation the dump's section headers declare must be such a row (none
+    skipped, a packed relative one included), and no two rows' storage may overlap (16 bytes
+    for a descriptor, 8 for any other slot). The shared and PIE links are `-z text`, and no
+    image may have a `TEXTREL` or `DT_RELR` tag. Five controls run with it: a shared library
+    with a preemptible word in `.text`, linked `-z notext`, must have `TEXTREL`, read by a
+    `readelf` that succeeds, and `-z text` must refuse it with "read-only segment has dynamic
+    relocations"; an extra `R_AARCH64_TLS_DTPMOD64` row, or an extra `TLSDESC` row for another
+    symbol at a fresh offset, in an image's dump must each be the stage's one failure, with
+    exit 1; `ext2`'s descriptor row moved to `ext`'s must fail the storage check once, every
+    other failure at an access to `ext2`; and a `.relr.dyn` section of one packed relative
+    relocation, as `readelf` prints it, must fail only the declared count;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -2858,8 +2863,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   hypothesis), and `PREL32` at its exact endpoints, `S + A - P` from `-2^31` to `2^31 - 1`
   (where it links, the word must hold `S + A - P`).
 * The TLS samples (`tests/A64TlsLinkSample.lean`, step 20.12), each accepted by `check` under
-  `nonPic` with the note the checker gives (a lower bound on `TPREL`, or none for a weak
-  definition), linked `-no-pie`: local-exec at the last offset in range (`TPREL` `0xffffff`, run),
+  `nonPic` with exactly the note line the case lists, at the access's `:tprel_hi12:` item, for
+  its symbol, with its exact lower bound on `TPREL` (flagged when out of range), or none for a
+  weak definition, linked `-no-pie`: local-exec at the last offset in range (`TPREL` `0xffffff`, run),
   one past it (`ld` refuses it with "relocation truncated to fit" naming the symbol and its
   section), a 64-aligned `.tdata` (`TPREL` `0x40`), a weak definition overridden by another
   object's strong one (in range, run; and placed out of range, refused), and 16 MiB of padding
@@ -2869,7 +2875,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   `check` refuses that `ld` refuses too, each with its diagnostic: local-exec to a name a shared
   library defines (`-no-pie` and `-pie`), and to an undefined name. That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
-  and read its value, so the first two are not the third. The cases and negatives
+  and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
+  is the same without the library, each negative links with `-y` of its name, whose trace must
+  show the library's definition for the first two and none for the third (the control, the
+  first without the library, must fail that check). The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
@@ -3117,7 +3126,8 @@ the one the script writes out itself. The script checks:
   bytes written below `sp` (none for local-exec and initial-exec, at most the 16-byte frame
   record plus the documented 4096-byte allowance for the descriptor), each thread's own value,
   the threads' instances distinct (their addresses kept as integers while each thread is
-  alive), the object that defines the accessors (`dladdr`) the one the case means, and exactly
+  alive), the object that defines the accessors (`dladdr`) the very file the case means (by
+  device and inode, not by name), and exactly
   the number of checks the script computes. A startup library must be a `DT_NEEDED` of its own
   executable (linked after `--no-as-needed`, against Ubuntu GCC's `--as-needed` default), and a
   `dlopen`ed one not. Every listed executable must be built
@@ -3126,12 +3136,18 @@ the one the script writes out itself. The script checks:
   resolver's slow path ran there; the deepest write is reported.
 
 Its negative controls each run after their pristine twin has passed on the same inputs, and
-must exit 1 and fail only their own check (each of its checks, at the accessor named): the allowance at 0; the eager library's case linked against the lazy one (every accessor's provider); an accessor's clobbers without a register
-it writes (a descriptor's `x1`, an initial-exec `tmp`); an accessor claimed for another name; a
-driver without its last accessor, which must exit 0 with the shortened count, refused by the
-full count; the linked-word check with the thread-pointer offsets moved by 16 (every local-exec
-word, and only those); the object check against another program's inventory; and the note's
-exactness with the driver first in the link (every `.tdata` accessor, and only those).
+must exit 1 and fail only their own check (each of its checks, at the accessor named): the
+allowance at 0; the eager library's case linked against the lazy one, and the eager library's
+case with a lazy copy of the other library under the eager one's name first on its run path
+(each failing every accessor's provider, naming the file loaded); an accessor's clobbers
+without a register it writes (a descriptor's `x1`, an initial-exec `tmp`); the last descriptor
+accessor claimed for another name (every failure at that accessor); a driver without its last
+accessor, which must exit 0 with the shortened count, refused by the full count; the
+linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
+those); the object check of the descriptor program with one same-size change in its last
+accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
+relocations' only); and the note's exactness with the driver first in the link (every `.tdata`
+accessor, and only those).
 Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
 version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
 binutils, and then they must be that directory's, by path. The addend cases

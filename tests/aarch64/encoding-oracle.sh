@@ -113,20 +113,26 @@ fi
 # kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
 # defines ext and ext2): dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
 # links are `-z text`, and every image's dynamic section must have no TEXTREL tag (`notextrel`;
-# its control: a shared library with a preemptible data word in .text, whose dynamic section
-# readelf reads, has the tag, and `ld -z text` refuses it with "read-only segment has dynamic
-# relocations"). Our words, resolved with the tables read from each image, or the relaxed words,
-# must be ld's, and every dynamic relocation row the very one an instance uses (A64EncodingOracle
-# tlslink; its controls: an extra R_AARCH64_TLS_DTPMOD64 row, and an extra TLSDESC row for
-# another symbol at a used descriptor's offset, must each be the one failure).
+# its control: a shared library with a preemptible data word in .text, linked `-z notext`, whose
+# dynamic section readelf reads, has the tag, and `ld -z text` refuses it with "read-only
+# segment has dynamic relocations"), and no DT_RELR (packed relative relocations, which the
+# stage does not read). Our words, resolved with the tables read from each image, or the relaxed
+# words, must be ld's, every relocation the dump declares a row read, no two rows' storage
+# overlapping (16 bytes a descriptor, 8 any other), and every dynamic relocation row the very one
+# an instance uses (A64EncodingOracle tlslink; its controls, each on the desc image's dump: an
+# extra R_AARCH64_TLS_DTPMOD64 row, and an extra TLSDESC row for another symbol at a fresh
+# offset, must each be the one failure; ext2's TLSDESC row moved to ext's must fail the storage
+# check once, every other failure at an access to ext2; and a `.relr.dyn` section of one packed
+# relative relocation, as readelf prints it, must fail only the declared count).
 notextrel() {
   local d
   d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf -dW $1 fails: $(head -1 <<< "$d")"; return 1; }
   if grep -q TEXTREL <<< "$d"; then echo "FAIL: $1 has TEXTREL"; return 1; fi
+  if grep -q '(RELR)' <<< "$d"; then echo "FAIL: $1 has DT_RELR"; return 1; fi
 }
 tr0=$tmp/textrel
 printf '%s\n' '	.text' '	.globl	lx_tr' '	.p2align 3' '	.xword	lx_pd' '	.data' '	.globl	lx_pd' 'lx_pd:' '	.xword	0' > "$tr0.s"
-if as --fatal-warnings "$tr0.s" -o "$tr0.o" 2> "$tr0.err" && ld -shared -o "$tr0.so" "$tr0.o" 2>> "$tr0.err"; then
+if as --fatal-warnings "$tr0.s" -o "$tr0.o" 2> "$tr0.err" && ld -shared -z notext -o "$tr0.so" "$tr0.o" 2>> "$tr0.err"; then
   if ! d=$(readelf -dW "$tr0.so" 2>&1); then echo "FAIL: readelf -dW fails on the TEXTREL control: $(head -1 <<< "$d")"; fail=1
   elif ! grep -q '(TEXTREL)' <<< "$d" || notextrel "$tr0.so" > /dev/null; then
     echo "FAIL: the TEXTREL control (a preemptible word in .text) has no TEXTREL, or notextrel accepts it"; fail=1; fi
@@ -158,24 +164,44 @@ for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared bo
 done
 if [ $fail -eq $tf ]; then
   "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1
-  # The controls, after their twin above, each on a copy of the dumps with one row more in the
-  # desc image's: a copy of its first TLSDESC row as an R_AARCH64_TLS_DTPMOD64 at another offset,
-  # and as a TLSDESC for another symbol at the same offset. Each must exit 1 with exactly that
-  # failure.
+  # The controls, after their twin above, each on a copy of the dumps with the desc image's
+  # relocations changed: a copy of its first TLSDESC row as an R_AARCH64_TLS_DTPMOD64 at another
+  # offset, and as a TLSDESC for another symbol at a fresh offset, appended (each must exit 1
+  # with exactly that failure); ext2's TLSDESC row moved to ext's offset (exit 1, the storage
+  # failure once, and every other failure at an access to ext2, whose words now name ext's
+  # descriptor); and a `.relr.dyn` section of one entry appended (exit 1, exactly the count's
+  # failure).
   first=$(grep -m1 R_AARCH64_TLSDESC "$tmp/tls-desc-relocs.txt")
-  off=$(awk '{ sub(/^0+/, "", $1); print $1 }' <<< "$first")
-  for k in dtpmod other; do
+  ext=$(awk '$3 == "R_AARCH64_TLSDESC" && $5 == "ext" { print $1 }' "$tmp/tls-desc-relocs.txt")
+  for k in dtpmod other share relr; do
     c=$tmp/tlsctl-$k; mkdir -p "$c"; cp "$tmp"/tls-* "$c"/
+    one=1
     case $k in
       dtpmod) row=$(sed 's/^[0-9a-f]*/00000000000ffff8/; s/R_AARCH64_TLSDESC /R_AARCH64_TLS_DTPMOD64/' <<< "$first")
-        want="R_AARCH64_TLS_DTPMOD64 at ffff8" ;;
-      other) row=$(sed 's/ ext2* + / lx_unused + /' <<< "$first"); want="R_AARCH64_TLSDESC at $off (lx_unused + 0)" ;;
+        want="a dynamic relocation no instance uses: R_AARCH64_TLS_DTPMOD64 at ffff8" ;;
+      other) row=$(sed 's/^[0-9a-f]*/00000000000fffe0/; s/ ext2* + / lx_unused + /' <<< "$first")
+        want="a dynamic relocation no instance uses: R_AARCH64_TLSDESC at fffe0 (lx_unused + 0)" ;;
+      share) row="ext2's TLSDESC row at $ext"; one=""
+        awk -v o="$ext" '$3 == "R_AARCH64_TLSDESC" && $5 == "ext2" { $1 = o } { print }' "$tmp/tls-desc-relocs.txt" > "$c/tls-desc-relocs.txt"
+        want="two dynamic relocations share storage: R_AARCH64_TLSDESC at $(sed 's/^0*//' <<< "$ext") (" ;;
+      relr) row="Relocation section '.relr.dyn' at offset 0x1d0 contains 1 entry which relocates 1 location:"
+        printf '%s\n' "" "$row" "Index: Entry            Address           Symbolic Address" \
+          "0000:  0000000000020008 0000000000020008  l_relr" >> "$c/tls-desc-relocs.txt"
+        n=$(awk '$3 ~ /^R_AARCH64_/' "$tmp/tls-desc-relocs.txt" | wc -l)
+        want="the dump declares $((n + 1)) dynamic relocations, but has $n relocation rows" ;;
     esac
-    printf '%s\n' "$row" >> "$c/tls-desc-relocs.txt"
+    # An appended row, with its section's (the last one's) declared count one more.
+    case $k in dtpmod|other) printf '%s\n' "$row" |
+      awk 'FNR == NR { r = $0; next } { l[++n] = $0 } /^Relocation section / { h = n }
+        END { split(l[h], w, " "); for (i in w) if (w[i] == "contains") c = w[i + 1]
+              sub(/contains [0-9]+ entr[a-z]*/, "contains " (c + 1) " entries", l[h])
+              for (i = 1; i <= n; i++) print l[i]; print r }' - "$tmp/tls-desc-relocs.txt" > "$c/tls-desc-relocs.txt" ;; esac
     s=0; "$exe" tlslink "$mode" "$seed" "$c" > "$c/out" 2>&1 || s=$?
-    if [ $s -ne 1 ] || [ "$(grep -c '^FAIL' "$c/out")" -ne 1 ] ||
-       ! grep -qF "FAIL tls-desc: a dynamic relocation no instance uses: $want" "$c/out"; then
-      echo "FAIL: the TLS link stage's control ($k: $row) is not its one failure (status $s):"; grep FAIL "$c/out" | head -3; fail=1
+    nf=$(grep -c '^FAIL' "$c/out")
+    if [ $s -ne 1 ] || [ "$(grep -cF "FAIL tls-desc: $want" "$c/out")" -ne 1 ] ||
+       { [ -n "$one" ] && [ "$nf" -ne 1 ]; } ||
+       { [ -z "$one" ] && grep '^FAIL' "$c/out" | grep -vF "FAIL tls-desc: $want" | grep -qv 'tlsdesc[_a-z0-9]*:ext2'; }; then
+      echo "FAIL: the TLS link stage's control ($k: $row) does not fail as it should (status $s, $nf failures):"; grep FAIL "$c/out" | head -3; fail=1
     fi
   done
 fi

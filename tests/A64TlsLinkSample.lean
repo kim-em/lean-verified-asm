@@ -73,7 +73,9 @@ def at_ (off : Nat) : List AArch64Asm.Section × List Symbol :=
 
 /-- A case: name, program, link (`nopie`, `nopie-gc`), the other input's source (`as`, or
 empty), outcome, the linked `TPREL` (`run`), the `ld` diagnostic (`fail`), the note at the
-access, and the symbol the C harness checks with its value. -/
+access (`bound:N`, the lower bound N; `flag:N`, the bound N, flagged out of range; `weak`, no
+bound for a weak definition), and the symbol the access and the C harness use (`name+K`: K
+bytes past it) with its value. -/
 structure Case where
   name : String
   prog : AArch64Asm.Program
@@ -111,7 +113,7 @@ def cases : List Case :=
   [{ name := "le-edge", prog := prog s1 y1 (access y1 "lx_v"), outcome := "run",
      tprel := 2 ^ 24 - 1, note := s!"bound:{2 ^ 24 - 1}" },
    { name := "le-over", prog := prog s2 y2 (access y2 "lx_v"), outcome := "fail",
-     diag := truncated "symbol `lx_v' defined in .tbss section in", note := "flag" },
+     diag := truncated "symbol `lx_v' defined in .tbss section in", note := s!"flag:{2 ^ 24}" },
    { name := "le-align64", outcome := "run", tprel := 64, note := "bound:64", value := 0x5a,
      prog := prog [tdata [Item.align 6 .explicit, Item.label "lx_v", Item.int 8 0x5a]] aSyms
        (access aSyms "lx_v") },
@@ -132,7 +134,7 @@ def addendCases : List Case :=
   [{ name := "le-edge-addend", prog := mk (2 ^ 24 - 2 - 16), outcome := "run",
      tprel := 2 ^ 24 - 1, note := s!"bound:{2 ^ 24 - 1}", sym := "lx_v+1" },
    { name := "le-over-addend", prog := mk (2 ^ 24 - 1 - 16), outcome := "fail",
-     diag := truncated "symbol `lx_v' defined in .tbss section in", note := "flag", sym := "lx_v+1" }]
+     diag := truncated "symbol `lx_v' defined in .tbss section in", note := s!"flag:{2 ^ 24}", sym := "lx_v+1" }]
 
 /-- The C main of a `run` case: `lx_f()` is C's address of `sym` (`name+K`: K bytes past it),
 which holds `value`; a write through it is seen by C. -/

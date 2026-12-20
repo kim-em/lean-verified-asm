@@ -28,7 +28,10 @@
 #     linked at its offset or refused 16 MiB further; a 16 MiB .tbss.pad before the symbol's own
 #     section, refused without --gc-sections and at TPREL 16 with it): each linked lx_f's TPREL
 #     (its two adds' immediates) as listed, its address and value C's; and the TLS negatives,
-#     refused by the checker (A64LinkOracle) and by ld with their diagnostics. The addend cases
+#     refused by the checker (A64LinkOracle) and by ld with their diagnostics, the link's trace
+#     (`-y`) showing libtlsneg.so's definition of the symbol for the le-dso ones (ld's diagnostic
+#     is the same without the library; the control, le-dso without -ltlsneg, must fail that
+#     check) and no definition for le-undef. The addend cases
 #     (addend-inclusive TPREL at the edge) wait for step 20.4: LXA_TLS_ADDENDS=1 runs them.
 # Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
@@ -568,7 +571,7 @@ wr=$(awk -F'\t' '$3 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$3 =
 [ "$ntrun" -eq "$wr" ] && [ "$ntfail" -eq "$wf" ] ||
   note "TLS cases: $ntrun of $wr linked and ran, $ntfail of $wf refused with their diagnostics"
 # The TLS negatives (tls-negatives.txt: NAME, MODE, DIAG), against libtlsneg.so.
-ntneg=0; ntnegok=0
+ntneg=0; ntnegok=0; ntnegctl=0
 if cc -shared -fPIC -o libtlsneg.so libtlsneg.c 2> tlsneg.ld; then hygiene shared libtlsneg.so
 else note "building libtlsneg.so failed"; head -3 tlsneg.ld; fi
 # The provider of the le-dso cases defines lx_d, as TLS, so that their refusal is local-exec's to
@@ -585,6 +588,13 @@ if ldran tlsneg-ie.ld; then
   if [ $ls -ne 0 ]; then note "initial-exec to libtlsneg.so's lx_d does not link: $(grep -E 'error|undefined' tlsneg-ie.ld | head -1)"
   else hygiene exec tlsneg-ie; run ./tlsneg-ie || note "initial-exec to libtlsneg.so's lx_d does not read 3"; fi
 fi
+# Each negative links with `-y SYM` (SYM the symbol its diagnostic names), and the trace must
+# show the definitions the case means: libtlsneg.so's, by its path, when the library defines SYM
+# (le-dso: ld's diagnostic is the same without the library, so only the trace shows that the
+# library was in the link), and none otherwise (le-undef). defs LOG SYM: the files the trace
+# shows defining SYM (after any prefix: a wrapped ld names its loader there, not `ld`).
+defs() { sed -n "s/^.*: \([^ :]*\): definition of $2\$/\1/p" "$1" | sort -u | tr '\n' ' '; }
+libdefs() { readelf --dyn-syms -W libtlsneg.so | awk -v s="$1" '$1 ~ /^[0-9]+:$/ && $7 != "UND" { n = $8; sub(/@.*/, "", n); if (n == s) { print "./libtlsneg.so "; exit } }'; }
 while IFS=$'\t' read -r name mode diag; do
   ntneg=$((ntneg + 1)); b=tlsneg-$name
   asm "$b" || continue
@@ -593,13 +603,25 @@ while IFS=$'\t' read -r name mode diag; do
     pie) fl=(-pie -fPIE) ;;
     *) note "tls negative $name: unknown mode $mode"; continue ;;
   esac
-  ls=0; cc -v -Wl,-v "${fl[@]}" -o "$b" tls-main.c "$b.o" -L. -ltlsneg -Wl,-rpath,"$tmp" > "$b.ld" 2>&1 || ls=$?
+  sym=$(sed -n "s/.*\`\([^']*\)'.*/\1/p" <<< "$diag")
+  ls=0; cc -v -Wl,-v -Wl,-y,"$sym" "${fl[@]}" -o "$b" tls-main.c "$b.o" -L. -ltlsneg -Wl,-rpath,"$tmp" > "$b.ld" 2>&1 || ls=$?
   ldran "$b.ld" || continue
+  want=$(libdefs "$sym")
   if [ $ls -eq 0 ]; then
     note "tls negative $name links, but the checker refuses it"
+  elif [ "$(defs "$b.ld" "$sym")" != "$want" ]; then
+    note "tls negative $name: the link's definitions of $sym are '$(defs "$b.ld" "$sym")', expected '$want'"
   elif grep -qF -- "$diag" "$b.ld"; then ntnegok=$((ntnegok + 1))
   else note "tls negative $name: ld did not report \"$diag\": $(grep -E 'error|undefined' "$b.ld" | head -1)"; fi
+  # The control, on le-dso after its twin above: the same link without -ltlsneg gives ld's same
+  # diagnostic, and must fail the definitions' check.
+  if [ "$name" = le-dso ]; then
+    ls=0; cc -v -Wl,-v -Wl,-y,"$sym" "${fl[@]}" -o "$b-nolib" tls-main.c "$b.o" -Wl,-rpath,"$tmp" > "$b-nolib.ld" 2>&1 || ls=$?
+    if ldran "$b-nolib.ld" && [ $ls -ne 0 ] && grep -qF -- "$diag" "$b-nolib.ld" && [ "$(defs "$b-nolib.ld" "$sym")" != "$want" ]; then ntnegctl=1
+    else note "tls negative le-dso without -ltlsneg: not refused with \"$diag\" and no definition of $sym (status $ls, definitions '$(defs "$b-nolib.ld" "$sym")')"; fi
+  fi
 done < tls-negatives-want.txt
+[ "$ntnegctl" -eq 1 ] || note "the le-dso control (without -ltlsneg) did not run"
 [ "$ntnegok" -eq "$(wc -l < tls-negatives-want.txt)" ] ||
   note "$ntnegok of the $(wc -l < tls-negatives-want.txt) TLS negatives refused by ld with their diagnostics"
 

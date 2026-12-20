@@ -215,16 +215,36 @@ def main (args : List String) : IO UInt32 := do
   -- The TLS samples (step 20.12): accepted, with the note the case lists at the access.
   let mut tc := ""
   for c in A64TlsLinkSample.cases ++ (if addends then A64TlsLinkSample.addendCases else []) do
+    -- The note's one line, exactly: at the access's `:tprel_hi12:` add (the second item of
+    -- `Emit.localExecSeq` for the case's symbol and addend, which must occur once in `.text`),
+    -- naming the case's target, with its exact bound, flagged or not, or its weak status.
     let note := (notes c.prog).drop 1
-    let want : String := match c.note.splitOn ":" with
-      | ["bound", n] => s!": at least {n}"
-      | _ => if c.note == "flag" then ", out of range if linked as written" else
-          ": no bound (a weak definition: a strong one elsewhere may replace it)"
+    let (base, k) : String × Nat := match c.sym.splitOn "+" with
+      | [b, k] => (b, k.toNat?.getD 0)
+      | _ => (c.sym, 0)
+    let hi := (Emit.localExecSeq base .X0 (Int64.ofNat k))[1]?
+    let text : List AArch64Asm.Item := (c.prog.sections.head?.map (·.items)).getD []
+    let isHi : AArch64Asm.Item → Bool := fun it => match it, hi with
+      | .kraken d, some e => d == e
+      | _, _ => false
+    let at_ := (List.range text.length).filter fun j => (text[j]?.map isHi).getD false
+    let what : String := match c.note.splitOn ":" with
+      | ["bound", n] => s!"at least {n}"
+      | ["flag", n] => s!"at least {n}, out of range if linked as written"
+      | ["weak"] => "no bound (a weak definition: a strong one elsewhere may replace it)"
+      | _ => s!"(a note kind the oracle does not know: {c.note})"
+    let target := if k == 0 then s!"{repr base}" else s!"{repr base}+{k}"
+    match at_ with
+    | [j] =>
+      let want := s!"note:   sections[0].items[{j}]: {target}: {what}"
+      unless note == [want] do
+        IO.eprintln s!"FAIL tls-{c.name}: the note at the access is not {repr want}: {note}"
+        bad := true
+    | js =>
+      IO.eprintln s!"FAIL tls-{c.name}: the access's :tprel_hi12: add is at .text items {js}, not at one"
+      bad := true
     unless accepted (tgt .nonPic) c.prog do
       IO.eprintln s!"FAIL tls-{c.name}: check refuses it: {(errs (tgt .nonPic) c.prog).take 3}"
-      bad := true
-    unless note.length == 1 && note.all (·.endsWith want) do
-      IO.eprintln s!"FAIL tls-{c.name}: the note at the access is not {repr want}: {note}"
       bad := true
     out s!"tls-{c.name}.s" (source (tgt .nonPic) c.prog)
     unless c.other.isEmpty do out s!"tls-{c.name}-b.s" c.other
