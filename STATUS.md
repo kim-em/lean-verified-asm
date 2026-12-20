@@ -2946,6 +2946,15 @@ this library at `076f3f98` (the milestone-13 split):
     an offset in its block, and one instance for every definition in that module), and the
     resolver function `fn` 4-aligned. New `tlsDescRet_of_entry`: every entry state has a return
     `TlsDescRet` allows.
+  - `TlsDescEntry` also requires the return address `ret` 4-aligned (after `x30 = ret`), so every
+    return `TlsDescRet` allows is aligned (`TlsDescRet.pc_aligned`). `generalDynamic_runs` and
+    `generalDynamic_runs_aligned` take the unit's instructions 4-aligned (`hal`, after `hk`;
+    `generalDynamic_runs_ret` takes the return address's alignment itself), and the linked
+    theorems get it from `A64Layout`.
+  - The linked image premise on the image's bytes: `ImageMatch S img W i c` (each instruction's
+    model-resolved word is the image's word `imageWord img` at its place, and `W` holds its
+    decode), with `ImageMatch.decoded` giving `resolved_of_relocs`'s premise; the public forms are
+    `address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`.
   - New `AArch64Asm.Link.Tls`: `localExec`, `initialExec` (linked fragments),
     `generalDynamic_runs`, `address_static_correct`, `address_generalDynamic`, and on the linked
     image `Resolved`, `LinkModel.symMap`, `address_linked_correct`,

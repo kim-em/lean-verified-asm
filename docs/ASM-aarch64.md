@@ -1536,7 +1536,8 @@ pointer, present exactly for a definition in static TLS. A thread's TLS state is
 assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
 `TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
 the descriptor call's entry premise is `TlsDescEntry`: at the resolver function's entry, `x0`
-holds the descriptor's address, `x30` the return address, and the state is ready for the call
+holds the descriptor's address, `x30` the return address, which is 4-aligned so that A64 can
+resume there, and the state is ready for the call
 (`TlsDescReady`, the state the sequence starts from): `sp` is 16-byte aligned, `tpidr_el0` is the
 thread pointer, the thread's TLS state is well formed (`ThreadTls.Wf`: a current block at the
 wrong base would make a static resolver's correct return contradict `TlsDescRet`), the thread's
@@ -1573,7 +1574,8 @@ theorem, not something checker acceptance guarantees: whether it holds depends o
 and `check` accepts every local-exec reference, at most noting it (`Interface.tprelNote`, which
 leaves the final offset unchecked). Initial-exec needs the symbol's GOT
 slot filled with its offset (`GotTprelFilled`). The descriptor call is stated at its call boundary
-(`generalDynamic_runs`): from a state ready for the call, the run reaches the resolver with
+(`generalDynamic_runs`, for a unit whose instructions are 4-aligned, so the return address is):
+from a state ready for the call, the run reaches the resolver with
 `TlsDescEntry` holding, and from every return the resolver's contract allows, the rest reaches the
 end with the symbol's address, in the thread the resolver returns in, in `dst`. The same runs hold
 on the linked image (`localExec_linked`, `initialExec_linked`, `generalDynamic_linked_runs`,
@@ -1584,8 +1586,11 @@ descriptor call's return address is the sequence's start plus 16).
 `address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` derive `Resolved`
 (`resolved_of_relocs`) from the range theorem's premises at each fixup (the model's target, the
 kind's range and its `:lo12:` alignment) and the premise that the image's words there are the
-model-resolved words. The sequences GNU `ld` relaxes in an executable are other
-words, and are not covered.
+model-resolved words. That premise is stated on the image's bytes (`ImageMatch`, taken by the
+public forms `address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`): at each
+instruction's place, the fragment resolved under the link's symbol map is the word the image
+holds there, and `W` holds that word's decode. The sequences GNU `ld` relaxes in an executable are
+other words, so their images do not meet it, and they are not covered.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
 must cover every byte that the TLS descriptor resolver and its callees may write, other than the

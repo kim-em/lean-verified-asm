@@ -47,11 +47,12 @@ documentation) over AArch64's definitions (`Def`: an address and the core's thre
   The GOT slot `gottprel l` (`G(GTPREL(S))`) holds the offset (`GotTprelFilled`), and the
   descriptor `tlsdesc l` (`G(GTLSDESC(S))`, two GOT words) the resolver function and its argument
   (`TlsDescFilled`). The descriptor call's entry premise is `TlsDescEntry`: control at the
-  resolver, `x0` the descriptor, `x30` the return address, and the caller's state ready
-  (`TlsDescReady`): the thread's TLS state is well formed and its blocks are current
+  resolver, `x0` the descriptor, `x30` the return address (4-aligned), and the caller's state
+  ready (`TlsDescReady`): the thread's TLS state is well formed and its blocks are current
   (`ThreadTls.Wf`, `ThreadTls.Current`), the symbol has a module and an offset in its block
-  (`TlsDescBinding`), the resolver function is 4-aligned, `sp` is 16-byte aligned, and the caller's frame lies outside the loader's memory `Lp`, one opaque region
-  (`Outside`). Its callee contract is `TlsDescRet`: the resolver
+  (`TlsDescBinding`), the resolver function is 4-aligned, `sp` is 16-byte aligned, and the
+  caller's frame lies outside the loader's memory `Lp`, one opaque region (`Outside`). Its callee
+  contract is `TlsDescRet`: the resolver
   returns to the return address with the symbol's offset from the thread pointer in `x0`, and
   may change only `x0`, `x1`, `x30`, the flags, the stack it is allowed below `sp` and the
   loader's memory (`LoaderMem`); it may allocate the module's block in the thread and drop
@@ -232,7 +233,8 @@ theorem tlsDescFilled_eq {l : Kraken.Label} {d : Int64} (h : M.tlsdesc l = some 
 
 /-- What the descriptor call's `blr` may change: `x0` (the result), `x1`, `x30` (the link
 register), the flags, the exclusive monitor (unconstrained: a resolver, like every callee, may
-clear it) and the UNKNOWN bytes. `TlsDescRet` bounds the UNKNOWN bytes it may change by the loader's memory. -/
+clear it) and the UNKNOWN bytes. `TlsDescRet` bounds the UNKNOWN bytes it may change by the
+loader's memory. -/
 def tlsDescClobbers : Clobbers :=
   { xregs := [.X0, .X1, .X30], nzcv := true, excl := true, unknown := true }
 
@@ -295,11 +297,13 @@ def TlsDescReady (th : ThreadTls) (l : Kraken.Label) (fn arg : Int64) (n : Nat)
 /-- **The descriptor call's entry premise**, at the call's entry state `t`, for the return address
 `ret` and the rest as `TlsDescReady`'s: control is at the resolver function `fn`, `x0` holds the
 descriptor's address (SYSVABI64: the resolver finds its argument through it), `x30` the return
-address, and the state is ready for the call (`TlsDescReady`). -/
+address, 4-aligned, so that A64 can resume there, and the state is ready for the call
+(`TlsDescReady`). -/
 def TlsDescEntry (th : ThreadTls) (l : Kraken.Label) (fn arg ret : Int64) (n : Nat)
     (R' : DataMem → Prop) (Lp : BitVec 64 → Prop) (t : Kraken.AArch64.MachineState) : Prop :=
   t.pc = fn ∧ (∃ d, M.tlsdesc l = some d ∧ t.data.regs.X0 = d.toUInt64) ∧
-    t.data.regs.X30 = ret.toUInt64 ∧ M.TlsDescReady th l fn arg n R' Lp t.data
+    t.data.regs.X30 = ret.toUInt64 ∧ ret.toBitVec.toNat % 4 = 0 ∧
+    M.TlsDescReady th l fn arg n R' Lp t.data
 
 /-- **The descriptor resolver's contract**, from the call's entry state `t` (`pc` the resolver
 function, `x0` the descriptor, `x1` its function, `x30` the return address), at which
@@ -372,7 +376,7 @@ theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {m off : Int64} {g
     (y : BitVec 64) (hy : Lp y) (hyf : y ∉ t.data.dmem) (v : UInt8) :
     ∃ th' t', M.TlsDescRet th th' l fn arg ret n R' Lp t t' ∧ th' = th.withBlock m b g ∧
       t'.data.dmem[y]? = some v := by
-  obtain ⟨-, -, -, _, -, hcur, -, -, -, _, ⟨a, c, hu, hd, ha, hc⟩, hap⟩ := he
+  obtain ⟨-, -, -, -, _, -, hcur, -, -, -, _, ⟨a, c, hu, hd, ha, hc⟩, hap⟩ := he
   have hdm : ∀ k, k ∈ a ∨ k ∈ c → k ∈ t.data.dmem := fun k h => by rw [← hu]; exact mem_union.2 h
   obtain ⟨b', hb'⟩ : ∃ b', (th.withBlock m b g).block m = some b' := by
     simp only [ThreadTls.withBlock]; cases th.block m <;> simp
@@ -431,7 +435,7 @@ theorem tlsDescRet_of_entry {th : ThreadTls} {l : Kraken.Label} {fn arg ret : In
     {R' : DataMem → Prop} {Lp : BitVec 64 → Prop} {t : Kraken.AArch64.MachineState}
     (he : M.TlsDescEntry th l fn arg ret n R' Lp t) :
     ∃ th' t', M.TlsDescRet th th' l fn arg ret n R' Lp t t' := by
-  obtain ⟨-, -, -, _, -, hcur, ⟨m, off, g, hm, hoff, hcoh⟩, -, -, _, hmem, hap⟩ := he
+  obtain ⟨-, -, -, -, _, -, hcur, ⟨m, off, g, hm, hoff, hcoh⟩, -, -, _, hmem, hap⟩ := he
   obtain ⟨b', hb'⟩ : ∃ b', (th.withBlock m 0 g).block m = some b' := by
     simp only [ThreadTls.withBlock]; cases th.block m <;> simp
   have haddr := LinkCore.tlsAddr_of (M := M.toLinkCore) hm hb' hoff
@@ -441,6 +445,16 @@ theorem tlsDescRet_of_entry {th : ThreadTls} {l : Kraken.Label} {fn arg ret : In
     ⟨fun r hr => ?_, fun _ => rfl, fun _ => rfl, fun h => by simp [tlsDescClobbers] at h,
       fun h => by simp [tlsDescClobbers] at h, rfl, rfl⟩, hmem, hap, fun _ _ => ⟨fun _ => rfl, rfl⟩⟩
   cases r <;> simp_all [tlsDescClobbers, Kraken.AArch64.Reg64s.getXReg]
+
+/-- **Every return the contract allows is aligned**: it resumes at the return address, which the
+entry premise has 4-aligned (`TlsDescEntry`). So the returns `tlsDescRet_of_entry` and
+`tlsDescRet_exists` give are too. -/
+theorem TlsDescRet.pc_aligned {th th' : ThreadTls} {l : Kraken.Label} {fn arg ret : Int64}
+    {n : Nat} {R' : DataMem → Prop} {Lp : BitVec 64 → Prop} {t t' : Kraken.AArch64.MachineState}
+    (he : M.TlsDescEntry th l fn arg ret n R' Lp t)
+    (h : M.TlsDescRet th th' l fn arg ret n R' Lp t t') :
+    t'.pc.toBitVec.toNat % 4 = 0 := by
+  rw [h.1]; exact he.2.2.2.1
 
 /-- A thread that already has the symbol's address keeps it across the call: the result is that
 address's offset from the thread pointer. With `TlsDescEntry`, that address is in the current

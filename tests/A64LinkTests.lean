@@ -2139,7 +2139,7 @@ theorem reused_not_current :
       (by decide)
     simp [reusedThread, VerifiedAsm.Link.LinkCore.gen, dynModel, dynDef,
       VerifiedAsm.Link.HasTls.tls] at this
-  refine ⟨by decide, hnc, fun _ _ _ _ _ _ _ he => hnc he.2.2.2.2.2.1, fun _ _ _ _ hb => ?_⟩
+  refine ⟨by decide, hnc, fun _ _ _ _ _ _ _ he => hnc he.2.2.2.2.2.2.1, fun _ _ _ _ hb => ?_⟩
   simp [bareThread] at hb
 
 /-- **The descriptor contract is not vacuous for a dynamic-only definition at its first
@@ -2247,7 +2247,8 @@ descriptor sequence for `d` at `i` (into `x2`), from the ready state `sD` (which
 can return (it allocates `d`'s module's block at `0x9000`); from that return the sequence ends with
 `d`'s address in the new thread, `0x9008`, in `x2`. -/
 theorem roundTrip (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
-    (hk : Frame.CodeAt W i (Emit.descriptorSeq "d" .X2)) :
+    (hk : Frame.CodeAt W i (Emit.descriptorSeq "d" .X2))
+    (hal : ∀ j ins, W[j]? = some (.instr ins) → (W.toExecutable.addrOf j).toBitVec.toNat % 4 = 0) :
     Step.Run dynModel.resolver W (fun st =>
         dynModel.TlsDescEntry bareThread "d" fnD argD (W.toExecutable.addrOf (i + 4)) 0
           Std.ExtHashMap.emp LpD st ∧
@@ -2257,7 +2258,8 @@ theorem roundTrip (W : Code) [Kraken.WellFormedLayout W] (i : Nat)
             st'.data.regs.getXReg .X2 = (0x9008 : Int64).toUInt64) t')
       ⟨sD, W.toExecutable.addrOf i⟩ := by
   refine eventually_weaken _ _ _ _ ?_
-    (Link.generalDynamic_runs dynModel "d" .X2 dynModel.resolver req W i hk bareThread fnD argD 0
+    (Link.generalDynamic_runs dynModel "d" .X2 dynModel.resolver req W i hk hal bareThread fnD argD
+      0
       Std.ExtHashMap.emp LpD sD ready)
   rintro st ⟨he, -, -, hmem, hback⟩
   have hyf := fresh hmem
@@ -2332,20 +2334,36 @@ theorem descImage_a64 : Link.A64Layout descImage :=
 abbrev symD : AArch64Asm.Decode.SymMap :=
   Link.LinkModel.symMap dynModel (fun _ => none) (fun _ => none)
 
--- The encoder's fragments, resolved at their places under `symD`, are the six words, and they
--- decode to `descImage`.
+/-- The image's bytes: the six words at `0x10000`, little-endian, and 0 elsewhere. -/
+def descBytesL : List UInt8 :=
+  [0x00, 0x01, 0x00, 0x90, 0x01, 0x10, 0x40, 0xf9, 0x00, 0x80, 0x00, 0x91,
+   0x20, 0x00, 0x3f, 0xd6, 0x41, 0xd0, 0x3b, 0xd5, 0x02, 0x00, 0x01, 0x8b]
+def descImg (a : Int) : UInt8 := if 0x10000 ≤ a then descBytesL.getD (a - 0x10000).toNat 0 else 0
+
+-- The encoder's fragments, resolved at their places under `symD`, are the image's words there,
+-- and those words decode to `descImage`.
 #guard ((Emit.descriptorSeq "d" .X2).zipIdx.map fun (x, j) => match x with
     | .instr d => match Encode.encode d with
       | .ok f => match f.resolveWith symD (0x10000 + 4 * j) with
-        | .ok bs => some bs
-        | .error _ => none
-      | .error _ => none
-    | _ => none) ==
-  [some [0x00, 0x01, 0x00, 0x90], some [0x01, 0x10, 0x40, 0xf9], some [0x00, 0x80, 0x00, 0x91],
-   some [0x20, 0x00, 0x3f, 0xd6], some [0x41, 0xd0, 0x3b, 0xd5], some [0x02, 0x00, 0x01, 0x8b]]
-#guard ([[0x00, 0x01, 0x00, 0x90], [0x01, 0x10, 0x40, 0xf9], [0x00, 0x80, 0x00, 0x91],
-    [0x20, 0x00, 0x3f, 0xd6], [0x41, 0xd0, 0x3b, 0xd5], [0x02, 0x00, 0x01, 0x8b]] : List (List UInt8)).map
-    (fun bs => (Decode.decodeBytes bs).map Kraken.Directive.instr) == descImage.map some
+        | .ok bs => bs == Link.imageWord descImg (0x10000 + 4 * j)
+        | .error _ => false
+      | .error _ => false
+    | _ => false) == List.replicate 6 true
+#guard ((List.range 6).map fun (j : Nat) =>
+    (Decode.decodeBytes (Link.imageWord descImg (0x10000 + 4 * (j : Int)))).map
+      Kraken.Directive.instr) ==
+  descImage.map some
+
+/-- The image-byte match at instruction `j`, as a check: the fragment resolves at its place to
+the image's word there. -/
+def matchOk (j : Nat) : Bool :=
+  match (Emit.descriptorSeq "d" .X2)[j]? with
+  | some (.instr d) => match Encode.encode d with
+    | .ok fr => match fr.resolveWith symD (Link.pcOf descImage j) with
+      | .ok bs => decide (bs = Link.imageWord descImg (Link.pcOf descImage j))
+      | .error _ => false
+    | .error _ => false
+  | _ => false
 
 /-- The range theorem's facts at fixup `j`'s place in `descImage`, as a check. -/
 def siteOk (j : Nat) : Bool :=
@@ -2378,6 +2396,12 @@ theorem imageOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).length) :
   rcases j with _ | _ | _ | _ | _ | _ | j
   all_goals first | omega | decide
 
+theorem matchOk_all (j : Nat) (hj : j < (Emit.descriptorSeq "d" .X2).length) :
+    matchOk j = true := by
+  have : j < 6 := hj
+  rcases j with _ | _ | _ | _ | _ | _ | j
+  all_goals first | omega | decide
+
 /-- **The relocation facts at `descImage`'s fixups**: the premise `hsite` of
 `resolved_of_relocs`, from the checks `siteOk`. -/
 theorem descSites : ∀ j (hj : j < (Emit.descriptorSeq "d" .X2).length) d frag,
@@ -2401,23 +2425,39 @@ theorem descSites : ∀ j (hj : j < (Emit.descriptorSeq "d" .X2).length) d frag,
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hf'
     exact ⟨x, rfl, hf'.1, hf'.2⟩
 
-/-- **`descImage` holds the decoded words**: the premise `himage` of `resolved_of_relocs`, by the
+/-- **The image-byte match on `descImage`** (`Link.ImageMatch`): at each instruction's place, the
+model-resolved word is the image's word (`matchOk`), and `descImage` holds its decode, by the
 decoder's inverse theorem and the checks `imageOk`. -/
-theorem descWords : ∀ j (hj : j < (Emit.descriptorSeq "d" .X2).length) d frag bs,
-    (Emit.descriptorSeq "d" .X2)[j] = .instr d → Encode.encode d = .ok frag →
-    frag.resolveWith symD (Link.pcOf descImage (0 + j)) = .ok bs →
-    ∃ d', Decode.decodeBytes bs = some d' ∧ descImage[0 + j]? = some (.instr d') := by
-  intro j hj d frag bs hc he hr
-  refine ⟨_, Decode.Inverse.encode_resolveWith_decode he hr, ?_⟩
-  have h := imageOk_all j hj
-  simp only [imageOk, List.getElem?_eq_getElem hj, hc, decide_eq_true_eq] at h
+theorem descMatch : Link.ImageMatch symD descImg descImage 0 (Emit.descriptorSeq "d" .X2) := by
+  intro j hj
+  have hm := matchOk_all j hj
+  have hi := imageOk_all j hj
   rw [Nat.zero_add]
-  exact h
+  simp only [matchOk, imageOk, List.getElem?_eq_getElem hj] at hm hi
+  split at hm
+  next d hc =>
+    simp only [Option.some.injEq] at hc
+    rw [hc] at hi
+    split at hm
+    next fr he =>
+      split at hm
+      next bs hr =>
+        have hb := of_decide_eq_true hm
+        refine ⟨fun d₁ fr₁ bs₁ hc₁ he₁ hr₁ => ?_, ?_⟩
+        · rw [hc₁] at hc; cases hc
+          rw [he₁] at he; cases he
+          rw [hr₁] at hr; cases hr
+          exact hb
+        · exact ⟨_, hb ▸ Decode.Inverse.encode_resolveWith_decode he hr, of_decide_eq_true hi⟩
+      next => simp at hm
+    next => simp at hm
+  next => simp at hm
 
-/-- **The descriptor call on `descImage`, from the relocation facts**: `roundTrip_linked` with its
-image premise discharged through `resolved_of_relocs` (`descSites`, `descWords`). The resolver
-is called with the return address `0x10010`, and the sequence ends at `0x10018` with `d`'s
-address in the new thread, `0x9008`, in `x2`. -/
+/-- **The descriptor call on `descImage`, from the image's bytes**: the public linked theorem
+`generalDynamic_linked_runs_of_image`, with the relocation facts `descSites` and the image-byte
+match `descMatch` against the image's bytes `descImg`. The resolver is called with the return
+address `0x10010`, and the sequence ends at `0x10018` with `d`'s address in the new thread,
+`0x9008`, in `x2`. -/
 theorem roundTrip_image (R : SymbolResolver) :
     Step.Run R descImage (fun st =>
         dynModel.TlsDescEntry bareThread "d" fnD argD 0x10010 0 Std.ExtHashMap.emp LpD st ∧
@@ -2426,12 +2466,25 @@ theorem roundTrip_image (R : SymbolResolver) :
           Step.Run R descImage (fun st' => st'.pc = 0x10018 ∧
             st'.data.regs.getXReg .X2 = (0x9008 : Int64).toUInt64) t')
       ⟨sD, 0x10000⟩ := by
-  have h := roundTrip_linked (fun _ => none) (fun _ => none) descImage descImage_a64 0
-    (Link.resolved_of_relocs dynModel _ _ noNull noT descImage 0 _
-      (Link.descriptorSeq_tlsWord "d" .X2) descSites descWords) R
-  rwa [show descImage.toExecutable.addrOf 0 = 0x10000 from rfl,
-    show (0x10000 : Int64) + 16 = 0x10010 from rfl, show (0x10000 : Int64) + 24 = 0x10018 from rfl]
-    at h
+  have h := Link.generalDynamic_linked_runs_of_image dynModel (fun _ => none) (fun _ => none)
+    noNull noT "d" .X2 descImage descImage_a64 0 descSites descImg descMatch R bareThread fnD argD
+    0 Std.ExtHashMap.emp LpD sD rfl ready
+  dsimp only at h
+  rw [show descImage.toExecutable.addrOf 0 = 0x10000 from rfl,
+    show (0x10000 : Int64) + 16 = 0x10010 from rfl,
+    show (0x10000 : Int64) + 24 = 0x10018 from rfl] at h
+  refine eventually_weaken _ _ _ _ ?_ h
+  rintro st ⟨he, -, -, hmem, hback⟩
+  have hyf := fresh hmem
+  obtain ⟨th', t', hret, hth, -⟩ := dynModel.tlsDescRet_exists (m := 2) (off := 8) (g := 1)
+    (by decide) (by decide) (fun l' hl' => (dynModel_module l' 2 hl').2.2) 0x9000 he
+    0x50000 rfl hyf 0
+  refine ⟨he, th', t', hret, hth, ?_⟩
+  refine eventually_weaken _ _ _ _ ?_ (hback th' t' hret)
+  rintro st' ⟨hpc, ⟨a, ha, hx⟩, -, -⟩
+  subst hth
+  have : a = 0x9008 := by rw [addr_new] at ha; exact (Option.some.inj ha).symm
+  exact ⟨hpc, this ▸ hx⟩
 
 end DescRoundTrip
 
