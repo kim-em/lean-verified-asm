@@ -974,23 +974,34 @@ def genAtomic (m : Mode) : Gen Unit := do
       emit' cls (mk t b)
   for mk in storeExclOps do
     -- `s = t` and `s = b` (refused, `as` warns); `s = b = 31` (status `wzr`, base `sp`:
-    -- permitted, printed as its word), and with `t = 31` too (refused, `as` warns).
+    -- permitted, printed as its word), and with `t = 31` too (refused, `as` warns). Each
+    -- refusal has an accepted twin that differs only in the aliasing register: `(1, 1, 2)` and
+    -- `(2, 1, 2)` in `s`, `(3, 1, 2)`; `(31, 31, 2)` in `s`, `(30, 31, 2)`; `(31, 31, 31)` in
+    -- `s`, `(30, 31, 31)`, and in `t`, `(31, 1, 31)`.
     for (s, t, b) in [(0, 1, 2), (30, 31, 31), (31, 1, 30), (2, 1, 31), (1, 1, 2), (2, 1, 2),
-        (31, 31, 2), (31, 1, 31), (31, 31, 31)] do
+        (3, 1, 2), (31, 31, 2), (30, 31, 2), (31, 1, 31), (31, 31, 31)] do
       emit' cls (mk s t b)
     for _ in [0:count m 3] do
       let (s, t, b) := (← liftG reg, ← liftG reg, ← liftG reg)
       emit' cls (mk s t b)
   for mk in loadPairOps do
     -- `t = t2` (refused, `as` warns), the zero register first (atomicsabi64's 128-bit store).
-    for (t, t2, b) in [(0, 1, 2), (30, 31, 31), (31, 1, 4), (1, 0, 1), (1, 1, 2), (31, 31, 0)] do
+    -- The refusals' twins differ only in `t2`: `(1, 1, 2)`, `(1, 3, 2)`; `(31, 31, 0)`,
+    -- `(31, 30, 0)`.
+    for (t, t2, b) in [(0, 1, 2), (30, 31, 31), (31, 1, 4), (1, 0, 1), (1, 1, 2), (1, 3, 2),
+        (31, 31, 0), (31, 30, 0)] do
       emit' cls (mk t t2 b)
     for _ in [0:count m 3] do
       let (t, t2, b) := (← liftG reg, ← liftG reg, ← liftG reg)
       emit' cls (mk t t2 b)
   for mk in storePairOps do
+    -- `s = t`, `s = t2` and `s = b` (refused, `as` warns), each with its accepted twin that
+    -- differs only in `s`: `(4, 1, 2, 3)`; status `wzr` with a stored zero register at `sp`,
+    -- first or second, `(31, 31, 1, 31)` and `(31, 1, 31, 31)`, twins `(30, 31, 1, 31)` and
+    -- `(0, 1, 31, 31)` (a zero second source at `sp`).
     for (s, t, t2, b) in [(0, 1, 2, 3), (31, 30, 29, 31), (30, 31, 1, 31), (1, 1, 2, 3),
-        (2, 1, 2, 3), (3, 1, 2, 3), (31, 1, 2, 31), (31, 31, 1, 31), (31, 1, 31, 31), (5, 0, 0, 2)] do
+        (2, 1, 2, 3), (3, 1, 2, 3), (4, 1, 2, 3), (31, 1, 2, 31), (31, 31, 1, 31),
+        (31, 1, 31, 31), (0, 1, 31, 31), (5, 0, 0, 2)] do
       emit' cls (mk s t t2 b)
     for _ in [0:count m 3] do
       let (s, t, t2, b) := (← liftG reg, ← liftG reg, ← liftG reg, ← liftG reg)
@@ -1005,10 +1016,11 @@ def genAtomic (m : Mode) : Gen Unit := do
       emit' cls (mk s t b)
   for mk in caspOps do
     -- `x30`, `xzr`; a base inside a pair; identical pairs (the 128-bit load); odd pairs and a
-    -- second register not the next (refused).
+    -- second register not the next (refused), each with an accepted twin that mends only the
+    -- bad pair: `(0, 1, 4, 5, 6)`, `(2, 3, 4, 5, 0)`, `(2, 3, 6, 7, 1)`, `(0, 1, 2, 3, 3)`.
     for (s, s2, t, t2, b) in [(0, 1, 2, 3, 4), (30, 31, 28, 29, 31), (2, 3, 30, 31, 2),
-        (4, 5, 6, 7, 7), (1, 2, 4, 5, 6), (2, 3, 5, 6, 0), (2, 4, 6, 7, 1), (0, 1, 2, 2, 3),
-        (0, 1, 0, 1, 2)] do
+        (4, 5, 6, 7, 7), (1, 2, 4, 5, 6), (0, 1, 4, 5, 6), (2, 3, 5, 6, 0), (2, 3, 4, 5, 0),
+        (2, 4, 6, 7, 1), (2, 3, 6, 7, 1), (0, 1, 2, 2, 3), (0, 1, 2, 3, 3), (0, 1, 0, 1, 2)] do
       emit' cls (mk s s2 t t2 b)
     for _ in [0:count m 2] do
       let (s, t, b) := (← liftG pairStart, ← liftG pairStart, ← liftG reg)
