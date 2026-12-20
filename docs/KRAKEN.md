@@ -14,11 +14,12 @@ Agents never act on `AeneasVerif/kraken`.
   float library required at its `v4.37.0` tag (`775e797c4`), then the toolchain bumped to
   `v4.38.0-rc1` (`70202c2b7` moves the `ToExpr` deriving import; `6819b3fa6` bumps
   `lean-toolchain`) and the float library required at its `v4.38.0-rc1` tag (`35c1bf141`).
-- **Pinned branch:** `m20-integration` (`ac6419f05`): `prep/hwfloat-value-types` `ced3a53db`
+- **Pinned branch:** `prep/v4.38.0-rc2` (`385120a3e`): `m20-integration` `ac6419f05` plus one commit, the toolchain bumped to `v4.38.0-rc2` and the float library required at `780e83b78` (lean-hardware-float main, its toolchain-only rc2 bump, #100). This repository pins it, by its GitHub URL; `m20-integration` and `integration` are unchanged.
+- **Previously pinned:** `m20-integration` (`ac6419f05`): `prep/hwfloat-value-types` `ced3a53db`
   with milestone 20's AArch64 topic branches merged, in this order, each by a merge commit:
   `a64-ordered` (`cd651414a`), `a64-fuzz-readback` (`1301366e0`), `a64-exclusive`
   (`ced8efe74`), `a64-lse` (`23f49ea29`) and `a64-tls-addend` (`da3c7fd31`); then two commits of
-  its own (see the second table). This repository pins it, by its GitHub URL. The conflicts were
+  its own (see the second table). The conflicts were
   between the topic branches' additions to the same lists, match arms and README sections, which
   the merges keep side by side; `a64-exclusive` and `a64-lse` share one `MemWidth.W128` and one
   `RegWidth.pair` (both branches carry the same `Syntax.lean` change), whose docstring names
@@ -32,8 +33,8 @@ Agents never act on `AeneasVerif/kraken`.
   module-system revision, which Kraken, built with the module system, can import); this
   repository gets it through Kraken's manifest. Since `hwfloat-rename` Kraken requires it as
   Lake package `hardwarefloat` from
-  [`kim-em/lean-hardware-float`](https://github.com/kim-em/lean-hardware-float), at its tag
-  `cc7213acf` (the value-type API, to be tagged `v4.38.0-rc1-patch1`) since `ced3a53db`, at its tag
+  [`kim-em/lean-hardware-float`](https://github.com/kim-em/lean-hardware-float), at
+  `780e83b78` (the value-type API on `v4.38.0-rc2`) since `385120a3e`, at `cc7213acf` (the value-type API, tagged `v4.38.0-rc1-patch1`) since `ced3a53db`, at its tag
   `v4.38.0-rc1` (`030807f8b`) from `35c1bf141`, at its tag `v4.37.0` (`1863eea3c`) from `775e797c4` and at `c4fd9b38c` before that; until then it was `x86float` from `kim-em/lean-x86-float` (the repository's former name) at
   `6e4f0bc52`.
 

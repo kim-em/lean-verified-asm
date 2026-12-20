@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.38.0-rc1`
+`leanprover/lean4:v4.38.0-rc2`
 
 ## Binutils
 
@@ -2566,7 +2566,8 @@ Specified in `docs/ASM-x86_64.md`, "Atomics" and "Tls.address"; Kraken gaps in `
   Kraken does not execute: the emitted padded code is not proved (bytes checked against gcc by
   `tests/tls/bytes.sh`; Kraken gap 1, a candidate fork change).
 - Harnesses: `tests/atomics/run.sh` (pthreads races and the store-buffering test; per-thread
-  generators and counters), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
+  generators and counters), `tests/atomics/mp.sh` (native message passing, 27 pairs, with
+  swapped-order negative controls and a mutant of the gate; step 20.21), `tests/atomics/compare.sh` (against `gcc -O2 -S`, including the
   libatomic calls and their order and size arguments, the full set of wrappers, with
   mutation self-tests; checks the
   seq_cst fence is `mfence` and that no wrapper is missing), `tests/tls/run.sh` (three code
@@ -2666,7 +2667,7 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `m20-integration` branch (`ac6419f05`: `prep/hwfloat-value-types`
+- Kraken is pinned to the `prep/v4.38.0-rc2` branch (`385120a3e`: `m20-integration` `ac6419f05` plus one commit, toolchain `v4.38.0-rc2` and lean-hardware-float at `780e83b78`, its toolchain-only rc2 bump; `m20-integration` is `ac6419f05`: `prep/hwfloat-value-types`
   `ced3a53db` with milestone 20's `a64-ordered`, `a64-fuzz-readback`, `a64-exclusive`, `a64-lse`
   and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
   `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,
