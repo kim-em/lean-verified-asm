@@ -52,7 +52,9 @@ hexadecimal and negative spellings of logical immediates), and the checker
   give the word of the sample's own fields (`exclusiveWord`), which the decoder must refuse.
 * **operand patterns**: every form of step 20.5 with register slots is sampled at every
   equality pattern of them (`slotPatterns`), and `casp` at every pair of pair classes
-  (`caspPair`). `gen` reads each pattern back from the samples and requires them all, and
+  (`caspPair`) and, for the valid pairs, every base alias (`caspPatterns`). `gen` reads each
+  sample's form (`Form.ofInstr`) and pattern back from its operands and requires every form
+  of the inventory (`Form.all`, independent of the generator) and all its patterns, and
   requires the checker to accept exactly the samples whose operands `operandsValid` allows,
   and to refuse the others as `unencodable` under every subset of the features.
 
@@ -980,6 +982,11 @@ def caspPair (o : Nat) : Nat → Nat × Nat
   | 4 => (30, 31) | _ => (31, 31)
 def caspClasses : List Nat := [0, 1, 2, 3, 4, 5]
 
+/-- The valid `casp` operand pairs of the base-alias patterns: compare and new pair each
+`x0, x1` (or `x4, x5` when distinct) or `x30, xzr`, distinct and identical. -/
+def caspValidPairs : List ((Nat × Nat) × (Nat × Nat)) :=
+  [((0, 1), (4, 5)), ((0, 1), (0, 1)), ((0, 1), (30, 31)), ((30, 31), (0, 1)), ((30, 31), (30, 31))]
+
 /-- The class of a `casp` pair (`caspPair`), from its register numbers. -/
 def caspClassOf (a b : Nat) : Nat :=
   if a == 31 then 5 else if a == 30 && b == 31 then 4 else if a % 2 == 1 then 3
@@ -1071,6 +1078,11 @@ def genAtomic (m : Mode) : Gen Unit := do
       for c' in caspClasses do
         let ((s, s2), (t, t2)) := (caspPair 0 c, caspPair 4 c')
         emit' cls (mk s s2 t t2 8)
+    -- The valid pairs (`x0, x1` or `x30, xzr`, distinct or identical), the base at each of
+    -- their registers but `xzr` (31 as the base is `sp`), outside them (`x8`), and `sp`.
+    for ((s, s2), (t, t2)) in caspValidPairs do
+      for b in ([s, s2, t, t2, 8, 31].filter (· != 31)) ++ [31] do
+        emit' cls (mk s s2 t t2 b)
   for mk in lseOps do
     -- The overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, `Rs = Rn`).
     for (s, t, b) in [(0, 1, 2), (31, 30, 31), (30, 31, 30), (3, 3, 4), (5, 6, 6), (7, 8, 7)] do
@@ -1631,6 +1643,131 @@ def caspClassesOf : Instr → Option (Nat × Nat)
   | ⟨_, .CASP _ s s2 t t2 _⟩ => some (caspClassOf (zrNo s) (zrNo s2), caspClassOf (zrNo t) (zrNo t2))
   | _ => none
 
+/-! ### The inventory of step 20.5's forms
+
+Independent of the builders (`orderedOps`, ..., `caspOps`): `Form` names each form, by
+constructor, size or width, operation and ordering, and `Form.all` lists them from the option
+types' own enumerations, each checked complete by an exhaustive `match` (`BarrierOp.idx`, ...,
+no wildcard): a new option is a missing arm, then a `#guard` failure until listed. Kraken's
+`Operation` is checked to have the 136 constructors this inventory was written against, so a
+new constructor fails the build until it is classified here. -/
+
+/-- A size: byte, halfword, word, doubleword. -/
+inductive Sz | b | h | w | x
+  deriving DecidableEq, Hashable, Repr
+
+/-- A form of step 20.5. -/
+inductive Form
+  | dmb (o : BarrierOp) | clrex
+  | ldar (s : Sz) | ldapr (s : Sz) | stlr (s : Sz) | ldxr (s : Sz) | ldaxr (s : Sz)
+  | stxr (s : Sz) | stlxr (s : Sz)
+  | ldxp (w : RegWidth) | ldaxp (w : RegWidth) | stxp (w : RegWidth) | stlxp (w : RegWidth)
+  | atomic (op : AtomicOp) (o : AtomicOrder) (s : Sz) | cas (o : AtomicOrder) (s : Sz)
+  | casp (o : AtomicOrder) (w : RegWidth)
+  deriving DecidableEq, Hashable, Repr
+
+def BarrierOp.idx : BarrierOp → Nat
+  | .OSHLD => 0 | .OSHST => 1 | .OSH => 2 | .NSHLD => 3 | .NSHST => 4 | .NSH => 5
+  | .ISHLD => 6 | .ISHST => 7 | .ISH => 8 | .LD => 9 | .ST => 10 | .SY => 11
+def AtomicOp.idx : AtomicOp → Nat | .ADD => 0 | .CLR => 1 | .EOR => 2 | .SET => 3 | .SWP => 4
+def AtomicOrder.idx : AtomicOrder → Nat
+  | .plain => 0 | .acquire => 1 | .release => 2 | .acquireRelease => 3
+def Sz.idx : Sz → Nat | .b => 0 | .h => 1 | .w => 2 | .x => 3
+def RegWidth.idx : RegWidth → Nat | .W32 => 0 | .W64 => 1
+
+def invBarriers : List BarrierOp :=
+  [.OSHLD, .OSHST, .OSH, .NSHLD, .NSHST, .NSH, .ISHLD, .ISHST, .ISH, .LD, .ST, .SY]
+def invOps : List AtomicOp := [.ADD, .CLR, .EOR, .SET, .SWP]
+def invOrders : List AtomicOrder := [.plain, .acquire, .release, .acquireRelease]
+def invSizes : List Sz := [.b, .h, .w, .x]
+def invWidths : List RegWidth := [.W32, .W64]
+
+#guard invBarriers.map BarrierOp.idx == List.range 12
+#guard invOps.map AtomicOp.idx == List.range 5
+#guard invOrders.map AtomicOrder.idx == List.range 4
+#guard invSizes.map Sz.idx == List.range 4
+#guard invWidths.map RegWidth.idx == List.range 2
+
+-- Kraken's `Operation` has the 136 constructors `Form.ofInstr` was written against.
+open Lean in
+#guard_msgs in
+#eval show CoreM Unit from do
+  let .inductInfo v ← getConstInfo ``Kraken.AArch64.Operation | throwError "not an inductive"
+  unless v.ctors.length == 136 do
+    throwError s!"Operation has {v.ctors.length} constructors, not 136: classify the new ones in Form.ofInstr"
+
+/-- Every form of step 20.5: 153. -/
+def Form.all : List Form :=
+  invBarriers.map .dmb ++ [.clrex] ++
+  ([Form.ldar, .ldapr, .stlr, .ldxr, .ldaxr, .stxr, .stlxr].flatMap invSizes.map) ++
+  ([Form.ldxp, .ldaxp, .stxp, .stlxp].flatMap invWidths.map) ++
+  (invOps.flatMap fun op => invOrders.flatMap fun o => invSizes.map (.atomic op o)) ++
+  (invOrders.flatMap fun o => invSizes.map (.cas o)) ++
+  (invOrders.flatMap fun o => invWidths.map (.casp o))
+
+#guard Form.all.length == 153 && Form.all.eraseDups.length == 153
+
+/-- The size of a 32-bit (`w`) or 64-bit (`x`) register form. -/
+def szOf : RegWidth → Sz | .W32 => .w | .W64 => .x
+
+/-- The form of a step 20.5 instruction, from its constructor and width. -/
+def Form.ofInstr : Instr → Option Form
+  | ⟨_, .DMB o⟩ => some (.dmb o) | ⟨_, .CLREX⟩ => some .clrex
+  | ⟨_, .LDARB ..⟩ => some (.ldar .b) | ⟨_, .LDARH ..⟩ => some (.ldar .h)
+  | ⟨w, .LDAR ..⟩ => some (.ldar (szOf w))
+  | ⟨_, .LDAPRB ..⟩ => some (.ldapr .b) | ⟨_, .LDAPRH ..⟩ => some (.ldapr .h)
+  | ⟨w, .LDAPR ..⟩ => some (.ldapr (szOf w))
+  | ⟨_, .STLRB ..⟩ => some (.stlr .b) | ⟨_, .STLRH ..⟩ => some (.stlr .h)
+  | ⟨w, .STLR ..⟩ => some (.stlr (szOf w))
+  | ⟨_, .LDXRB ..⟩ => some (.ldxr .b) | ⟨_, .LDXRH ..⟩ => some (.ldxr .h)
+  | ⟨w, .LDXR ..⟩ => some (.ldxr (szOf w))
+  | ⟨_, .LDAXRB ..⟩ => some (.ldaxr .b) | ⟨_, .LDAXRH ..⟩ => some (.ldaxr .h)
+  | ⟨w, .LDAXR ..⟩ => some (.ldaxr (szOf w))
+  | ⟨_, .STXRB ..⟩ => some (.stxr .b) | ⟨_, .STXRH ..⟩ => some (.stxr .h)
+  | ⟨w, .STXR ..⟩ => some (.stxr (szOf w))
+  | ⟨_, .STLXRB ..⟩ => some (.stlxr .b) | ⟨_, .STLXRH ..⟩ => some (.stlxr .h)
+  | ⟨w, .STLXR ..⟩ => some (.stlxr (szOf w))
+  | ⟨w, .LDXP ..⟩ => some (.ldxp w) | ⟨w, .LDAXP ..⟩ => some (.ldaxp w)
+  | ⟨w, .STXP ..⟩ => some (.stxp w) | ⟨w, .STLXP ..⟩ => some (.stlxp w)
+  | ⟨_, .ATOMICB op o ..⟩ => some (.atomic op o .b) | ⟨_, .ATOMICH op o ..⟩ => some (.atomic op o .h)
+  | ⟨w, .ATOMIC op o ..⟩ => some (.atomic op o (szOf w))
+  | ⟨_, .CASB o ..⟩ => some (.cas o .b) | ⟨_, .CASH o ..⟩ => some (.cas o .h)
+  | ⟨w, .CAS o ..⟩ => some (.cas o (szOf w))
+  | ⟨w, .CASP o ..⟩ => some (.casp o w)
+  | _ => none
+
+/-- How many register slots a form has (`slotRegs`), from the Arm ARM's syntax: `casp`'s are
+counted apart (`caspPatterns`), the barriers have none. -/
+def Form.slots : Form → Nat
+  | .dmb _ | .clrex | .casp .. => 0
+  | .ldar _ | .ldapr _ | .stlr _ | .ldxr _ | .ldaxr _ => 2
+  | .stxr _ | .stlxr _ | .ldxp _ | .ldaxp _ | .atomic .. | .cas .. => 3
+  | .stxp _ | .stlxp _ => 4
+
+/-- A `casp` sample's pattern: its pairs' classes, whether the pairs are identical, and where
+its base is: at `s`, `s2`, `t`, `t2` (0 to 3, the first that matches), outside them (4), or
+`sp` (5). -/
+def caspPatternOf : Instr → Option (Nat × Nat × Bool × Nat)
+  | ⟨_, .CASP _ s s2 t t2 a⟩ =>
+    let (s, s2, t, t2, n) := (zrNo s, zrNo s2, zrNo t, zrNo t2, spNo a.base)
+    let pos := if n == 31 then 5 else ([s, s2, t, t2].idxOf? n).getD 4
+    some (caspClassOf s s2, caspClassOf t t2, s == t && s2 == t2, pos)
+  | _ => none
+
+/-- The `casp` patterns every `casp` form must have, from the pair classes alone: every pair
+of classes (identical only for `x30, xzr` and `xzr` twice), with the base outside; and each valid pair of pairs (even and next, or
+`x30, xzr`; distinct, and identical), the base at each of their registers but `xzr`, outside
+them, and `sp`. -/
+def caspPatterns : List (Nat × Nat × Bool × Nat) :=
+  (caspClasses.flatMap fun c => caspClasses.map fun c' =>
+    (c, c', caspPair 0 c == caspPair 4 c', 4)) ++
+  ([(0, 0, false), (0, 0, true), (0, 4, false), (4, 0, false), (4, 4, true)].flatMap
+    fun (c, c', same) =>
+      -- The positions whose register is not `xzr` (class 4's second), first match first.
+      let regPos := [0, 1, 2, 3].filter fun p =>
+        !(p == 1 && c == 4) && !(p == 3 && c' == 4) && !(same && p ≥ 2)
+      (regPos ++ [4, 5]).map fun p => (c, c', same, p)).eraseDups
+
 /-- Whether a form of step 20.5's operands are valid, by the Arm ARM (not the checker): an
 exclusive unless `exclOverlap`; `casp` when each pair is an even register and the next; every
 other form with register slots always (the LSE overlaps are permitted). -/
@@ -1792,34 +1929,40 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if statusZrSp i.instr then "not" else ""} printed as its word, as status wzr with base sp is"
       fail := 1
   IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureSubsets.length} feature subsets"
-  -- Every form has every equality pattern of its register slots, and `casp` every pair of pair
-  -- classes, each read back from the samples' operands (by form: mnemonic and width).
-  let mut pats : Std.HashMap String (Nat × Std.HashSet (List Nat × Option Nat)) := {}
-  let mut cpats : Std.HashMap String (Std.HashSet (Nat × Nat)) := {}
+  -- Every form of the inventory (`Form.all`, independent of the builders) is sampled, with
+  -- every equality pattern of its register slots, and `casp` every pattern of `caspPatterns`,
+  -- each read back from the samples' operands.
+  let mut pats : Std.HashMap Form (Std.HashSet (List Nat × Option Nat)) := {}
+  let mut cpats : Std.HashMap Form (Std.HashSet (Nat × Nat × Bool × Nat)) := {}
+  let mut seen : Std.HashSet Form := {}
   for i in is do
     unless atomicClasses.contains i.cls do continue
-    let key := s!"{mnemonicOf i.instr} {if i.instr matches ⟨.W64, _⟩ then 64 else 32}"
+    let some f := Form.ofInstr i.instr
+      | IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): not a form of the inventory"; fail := 1; continue
+    seen := seen.insert f
     if let some rs := slotRegs i.instr then
-      let (n, set) := pats.getD key (rs.length, {})
-      pats := pats.insert key (n, set.insert (patternOf rs))
-    if let some cc := caspClassesOf i.instr then
-      cpats := cpats.insert key ((cpats.getD key {}).insert cc)
+      if rs.length != f.slots then
+        IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: {rs.length} register slots, not {f.slots}"; fail := 1
+      pats := pats.insert f ((pats.getD f {}).insert (patternOf rs))
+    if let some cp := caspPatternOf i.instr then
+      cpats := cpats.insert f ((cpats.getD f {}).insert cp)
   let mut npat := 0
-  for (key, n, set) in pats.toList do
-    npat := npat + set.size
-    unless set.size == (slotPatterns n).length do
-      IO.eprintln s!"FAIL: {key}: {set.size} of the {(slotPatterns n).length} equality patterns of its {n} register slots"
+  for f in Form.all do
+    unless seen.contains f do
+      IO.eprintln s!"FAIL: {reprStr f}: a form of step 20.5 with no sample"; fail := 1; continue
+    let want := if f matches .casp .. then caspPatterns.length else (slotPatterns f.slots).length
+    let got := if f matches .casp .. then (cpats.getD f {}).size else (pats.getD f {}).size
+    let got := if f.slots == 0 && !(f matches .casp ..) then 1 else got
+    let want := if f.slots == 0 && !(f matches .casp ..) then 1 else want
+    npat := npat + want
+    if f matches .casp .. then
+      for p in caspPatterns do
+        unless (cpats.getD f {}).contains p do
+          IO.eprintln s!"FAIL: {reprStr f}: no sample of the casp pattern {p}"; fail := 1
+    else unless got == want do
+      IO.eprintln s!"FAIL: {reprStr f}: {got} of the {want} equality patterns of its {f.slots} register slots"
       fail := 1
-  for (key, set) in cpats.toList do
-    npat := npat + set.size
-    unless set.size == caspClasses.length * caspClasses.length do
-      IO.eprintln s!"FAIL: {key}: {set.size} of the {caspClasses.length * caspClasses.length} pairs of pair classes"
-      fail := 1
-  if pats.size != orderedOps.length + loadExclOps.length + storeExclOps.length +
-      loadPairOps.length + storePairOps.length + lseOps.length || cpats.size != caspOps.length then
-    IO.eprintln s!"FAIL: {pats.size} forms with register slots and {cpats.size} casp forms sampled, not every builder's"
-    fail := 1
-  IO.println s!"a64-encoding-oracle: {pats.size + cpats.size} forms of step 20.5 with every equality pattern of their register slots ({npat} patterns), and the checker agrees with the operand rules on each sample"
+  IO.println s!"a64-encoding-oracle: all {Form.all.length} forms of step 20.5 sampled ({seen.size} seen), with every equality pattern of their register slots ({npat} patterns), and the checker agrees with the operand rules on each sample"
   return fail
 
 /-! ## Reading the tools' output -/

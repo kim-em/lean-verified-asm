@@ -2717,8 +2717,14 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     (the zero register, or `sp` as the base). Each `casp` gets every pair of pair classes, for
     the compare and the new pair: an even register and the next, an even register and an odd
     one not the next, two even registers, an odd first register, `x30` and `xzr`, and `xzr`
-    twice. The oracle reads each sample's pattern back from its operands and fails if a form
-    lacks one. The checker must accept a sample exactly when the operand rules written out in
+    twice; and for each valid pair of pairs (even and next, or `x30`, `xzr`; distinct and
+    identical, `casp x0, x1, x0, x1, [x0]` among them), the base at each of their registers but
+    `xzr`, outside them, and `sp`. The forms are listed apart from the generator, in an
+    inventory of step 20.5's 153 forms, by constructor, size, width, operation, ordering and
+    `dmb` option, whose option lists are checked complete by exhaustive matches; the build
+    checks that Kraken's `Operation` still has the 136 constructors it was written against. The
+    oracle reads each sample's form and pattern back from its operands and fails if a form of
+    the inventory, or one of its patterns, has no sample. The checker must accept a sample exactly when the operand rules written out in
     the oracle say its operands are valid. The operand overlaps are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
