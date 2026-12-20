@@ -73,7 +73,8 @@ unit). Each argument is one of:
   the base.
 
 The setup is straight-line, label-free and resolver-free (`resolverFreeB_setupProg`), writes
-only its destination registers, and leaves memory, `sp` and NZCV unchanged. The call-boundary
+only its destination registers, and leaves memory (the known and the UNKNOWN bytes, `memory`),
+`sp`, NZCV and the exclusive monitor unchanged. The call-boundary
 theorems, through the linked call (`Link.linkedCall`, `Call26At` and `Veneer`) and libatomic's
 contracts, are step 20.19b's (`AArch64Asm.Link.LibAtomic`).
 -/
@@ -172,7 +173,7 @@ displacement is within 12 bits, and the single `add` or `sub` reads the base bef
 theorem setup_spec_self (a : Addr) (t : XReg)
     (hb : a.base = .reg t → -4096 < a.disp ∧ a.disp < 4096) [l : WellFormedLayout (Block.setup a t)] :
     Kraken.FragmentSpec step1 (Block.setup a t) (fun _ => True)
-      (fun s s' => (s'.regs.getXReg t).toBitVec = a.val s ∧ s'.dmem = s.dmem ∧
+      (fun s s' => (s'.regs.getXReg t).toBitVec = a.val s ∧ memory s' = memory s ∧
         ({ xregs := [t] } : Clobbers).Agree s s') := by
   by_cases hbt : a.base = .reg t
   rotate_left
@@ -181,7 +182,7 @@ theorem setup_spec_self (a : Addr) (t : XReg)
   have hag : ∀ (s : MachineData) (v : BitVec 64),
       ({ xregs := [t] } : Clobbers).Agree s { s with regs := s.regs.setXReg t v } :=
     fun s v => Block.agree_xregs (fun r hr => getXReg_setXReg_ne _ _
-      (fun h => hr (h ▸ List.mem_singleton_self _))) (SP_setXReg ..) rfl rfl rfl
+      (fun h => hr (h ▸ List.mem_singleton_self _))) (SP_setXReg ..) rfl rfl rfl rfl rfl
   by_cases h1 : 0 ≤ a.disp ∧ a.disp < 4096
   · refine FragmentSpec.of_eq machine
       (show Block.setup a t = _ by unfold Block.setup; rw [ite_eq_left_of_eq_true _ _ (eq_true h1)]) ?_
@@ -223,7 +224,7 @@ the base of an address only for a short argument (`short`: one `add` or `sub`). 
 theorem ins_spec (r : XReg) (x : Arg) (hx : r ∈ x.reads → x.short = true)
     [l : WellFormedLayout (x.ins r)] :
     Kraken.FragmentSpec step1 (x.ins r) (fun _ => True)
-      (fun s s' => (s'.regs.getXReg r).toBitVec = x.val s ∧ s'.dmem = s.dmem ∧
+      (fun s s' => (s'.regs.getXReg r).toBitVec = x.val s ∧ memory s' = memory s ∧
         ({ xregs := [r] } : Clobbers).Agree s s') := by
   cases x with
   | imm v => exact @Block.movInto_spec r v l
@@ -306,13 +307,14 @@ theorem resolverFreeB_setupProg (args : List (XReg × Arg)) :
     exact ⟨Arg.resolverFreeB_ins r x, ih⟩
 
 /-- **The argument setup**: afterwards every destination register holds its argument's value
-(in the initial state), memory is unchanged, and only the destination registers changed (so
-`sp`, NZCV, the pointer-authentication state and `TPIDR_EL0` are as they were). -/
+(in the initial state), memory is unchanged (`memory`: the known and the UNKNOWN bytes), and
+only the destination registers changed (so `sp`, NZCV, the exclusive monitor, the
+pointer-authentication state and `TPIDR_EL0` are as they were). -/
 theorem setup_spec : ∀ (args : List (XReg × Arg)) (_ : SetupOk args)
     [WellFormedLayout (setupProg args)],
     Kraken.FragmentSpec step1 (setupProg args) (fun _ => True)
       (fun s s' => (∀ p ∈ args, (s'.regs.getXReg p.1).toBitVec = p.2.val s) ∧
-        s'.dmem = s.dmem ∧ ({ xregs := args.map Prod.fst } : Clobbers).Agree s s') := by
+        memory s' = memory s ∧ ({ xregs := args.map Prod.fst } : Clobbers).Agree s s') := by
   intro args
   induction args with
   | nil =>
@@ -354,10 +356,10 @@ def setupV (args : List (XReg × Arg)) (h : SetupOk args) : Verified Unit where
   prog := setupProg args
   clobbers := { xregs := args.map Prod.fst }
   pre _ _ _ := True
-  post _ _ s s' := (∀ p ∈ args, (s'.regs.getXReg p.1).toBitVec = p.2.val s) ∧ s'.dmem = s.dmem
+  post _ _ s s' := (∀ p ∈ args, (s'.regs.getXReg p.1).toBitVec = p.2.val s) ∧ memory s' = memory s
   closed := closed_setupProg args
   spec _ _ s hs := FragmentSpec.weaken machine (Q' := fun s s' =>
-      ((∀ p ∈ args, (s'.regs.getXReg p.1).toBitVec = p.2.val s) ∧ s'.dmem = s.dmem) ∧
+      ((∀ p ∈ args, (s'.regs.getXReg p.1).toBitVec = p.2.val s) ∧ memory s' = memory s) ∧
         ({ xregs := args.map Prod.fst } : Clobbers).Agree s s')
     (setup_spec args h) (fun _ h => h) (fun _ _ _ ⟨h₁, h₂, h₃⟩ => ⟨⟨h₁, h₂⟩, h₃⟩) s hs
 
