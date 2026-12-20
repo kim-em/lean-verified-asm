@@ -63,6 +63,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Program.CodeModel` | the references, the code-model rules, the forcing rules of copy relocations and canonical PLT entries, the access sequences and the emitters (see "Code models on AArch64") |
 | `AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`, `AArch64Asm.Link.Relocs` | the link model over the core's `LinkCore`; `CodeModel.kindOk`, `LinkModel.SmallModel` and the range theorem; the emitted relocations, the link check's relocation rules and the range theorem for a program (see "The AArch64 link model") |
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
+| `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
@@ -1351,7 +1352,8 @@ targets its model claims (local-exec in executables, initial-exec in executables
 `pic` with `iePic`, the descriptor under `pic`) and is refused under the others; and that its
 clobbers name exactly the registers its instructions write. The initial-exec and descriptor
 accesses need an allocated section (`Interface.entryIssue`, above). That each sequence computes
-the address is step 20.11's (`AArch64Asm.Link.Tls`).
+the address is `AArch64Asm.Link.Tls`'s (see "The TLS lowering theorems", under "The AArch64 link
+model").
 
 ### The link check
 
@@ -1533,10 +1535,18 @@ pointer, present exactly for a definition in static TLS. A thread's TLS state is
 `tprel l = some o`; `LinkCore.tlsAddr M th l` is a symbol's address in the thread. The loader
 assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
 `TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
-the descriptor call's entry premise is `TlsDescEntry`: `tpidr_el0` is the thread pointer, the
-thread's blocks are those of the current module instances (`ThreadTls.Current`: each block
+the descriptor call's entry premise is `TlsDescEntry`: at the resolver function's entry, `x0`
+holds the descriptor's address, `x30` the return address, which is 4-aligned so that A64 can
+resume there, and the state is ready for the call
+(`TlsDescReady`, the state the sequence starts from): `sp` is 16-byte aligned, `tpidr_el0` is the
+thread pointer, the thread's TLS state is well formed (`ThreadTls.Wf`: a current block at the
+wrong base would make a static resolver's correct return contradict `TlsDescRet`), the thread's
+blocks are those of the current module instances (`ThreadTls.Current`: each block
 carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
-count), and the descriptor, the reserved stack and the caller's frame lie outside the loader's
+count), the symbol has a TLS binding (`TlsDescBinding`: a module and an offset in its block, and
+one instance for every definition in that module, so that the resolver can always return its
+address), the resolver function is 4-aligned, as every A64 fetch address must be, and the
+descriptor, the reserved stack and the caller's frame lie outside the loader's
 memory `Lp`, address by address (`Outside`). `Lp` is a parameter of the call: one opaque region,
 whose internals are not modelled. The descriptor resolver's callee contract is `TlsDescRet`: it
 returns to the return address with the symbol's offset from the thread pointer in `x0`. It may
@@ -1549,7 +1559,39 @@ allowance and the caller's frame, and may change the loader's memory in any way 
 byte is both (`MemApart`). Like every callee, it may change the flags and clear the exclusive
 monitor (`tlsDescClobbers`). **It promises the address, not the memory there**: a continuation that
 dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
-It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
+It can always be met: every entry state has a return it allows (`tlsDescRet_of_entry`), and
+`tlsDescRet_exists` gives one with the block allocated and the loader's memory changed.
+
+**The TLS lowering theorems** (`AArch64Asm.Link.Tls`). Local-exec and initial-exec are linked
+fragments (`localExec`, `initialExec`: `Linked` over the thread, `ThreadTls`): from a well-formed
+thread whose pointer is `tpidr_el0` and a symbol in static TLS, the block ends with the symbol's
+address in that thread plus the addend in `dst` (the addend is 0 for initial-exec and for
+`Tls.address`), memory unchanged and only the registers written changed, linked against any
+resolver that agrees with the model on the block's references. Static eligibility is not enough
+on its own: local-exec also needs the offset plus the addend, `TPREL(S) + A`, in `[0, 2^24)`, the
+range of `TLSLE_ADD_TPREL_HI12`. That bound is a link-time requirement and a premise of the
+theorem, not something checker acceptance guarantees: whether it holds depends on the whole link,
+and `check` accepts every local-exec reference, at most noting it (`Interface.tprelNote`, which
+leaves the final offset unchecked). Initial-exec needs the symbol's GOT
+slot filled with its offset (`GotTprelFilled`). The descriptor call is stated at its call boundary
+(`generalDynamic_runs`, for a unit whose instructions are 4-aligned, so the return address is):
+from a state ready for the call, the run reaches the resolver with
+`TlsDescEntry` holding, and from every return the resolver's contract allows, the rest reaches the
+end with the symbol's address, in the thread the resolver returns in, in `dst`. The same runs hold
+on the linked image (`localExec_linked`, `initialExec_linked`, `generalDynamic_linked_runs`,
+`address_linked_correct`): where the image holds the sequence's words resolved under the link's
+symbol map (`LinkModel.symMap`, the model's TLS tables) and decoded back (`Resolved`), the decoded
+instructions run as the symbolic ones, in the AArch64 layout (`A64Layout`: 4 bytes per instruction, each at a multiple of 4, so the
+descriptor call's return address is the sequence's start plus 16).
+`address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` derive `Resolved`
+(`resolved_of_relocs`) from the range theorem's premises at each fixup (the model's target, the
+kind's range and its `:lo12:` alignment) and the premise that the image's words there are the
+model-resolved words. That premise is stated on the image's bytes (`ImageMatch`): at each
+instruction's place, the fragment resolves under the link's symbol map, to exactly the word the
+image holds there, and `W` holds that word's decode. A lookup that fails fails the match, whatever
+the image holds. The match gives `Resolved`, so the public forms, `address_linked_correct_of_image`
+and `generalDynamic_linked_runs_of_image`, take it and nothing else about the image. The sequences GNU `ld` relaxes in an executable are
+other words, so their images do not meet it, and they are not covered.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
 must cover every byte that the TLS descriptor resolver and its callees may write, other than the
