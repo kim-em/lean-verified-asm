@@ -48,9 +48,13 @@ hexadecimal and negative spellings of logical immediates), and the checker
   Kraken's text in a comment. `as` must warn of that text and, without `--fatal-warnings`,
   assemble it to that word.
 * **CONSTRAINED UNPREDICTABLE** exclusives (`unpredictable`, by the Arm ARM's rules on the
-  sample's registers, `exclOverlap`: the checker must refuse exactly these exclusives, as
-  `unencodable` under every subset of the features): `as` must warn of each and, without `--fatal-warnings`, give the word of the
-  sample's own fields (`exclusiveWord`), which the decoder must refuse.
+  sample's registers, `exclOverlap`): `as` must warn of each and, without `--fatal-warnings`,
+  give the word of the sample's own fields (`exclusiveWord`), which the decoder must refuse.
+* **operand patterns**: every form of step 20.5 with register slots is sampled at every
+  equality pattern of them (`slotPatterns`), and `casp` at every pair of pair classes
+  (`caspPair`). `gen` reads each pattern back from the samples and requires them all, and
+  requires the checker to accept exactly the samples whose operands `operandsValid` allows,
+  and to refuse the others as `unencodable` under every subset of the features.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
@@ -943,6 +947,44 @@ def lseOps : List (Nat → Nat → Nat → Instr) :=
 def caspOps : List (Nat → Nat → Nat → Nat → Nat → Instr) := orders.flatMap fun o =>
   widths.map fun w => fun s s2 t t2 b => ⟨w, .CASP o (rz w s) (rz w s2) (rz w t) (rz w t2) (base b)⟩
 
+/-- Every set partition of `n` slots, as each slot's block (restricted growth strings: a slot's
+block is an earlier one or the next new one). -/
+def partitions : Nat → List (List Nat)
+  | 0 => [[]]
+  | n + 1 => (partitions n).flatMap fun p =>
+    (List.range (if p.isEmpty then 1 else p.foldl max 0 + 2)).map (p ++ [·])
+
+/-- Every equality pattern of `n` register slots: each partition of the slots, each block a
+distinct register (block `b` is register `b + 1`), or one block register 31 (the zero register,
+or `sp` in a base slot). -/
+def slotPatterns (n : Nat) : List (List Nat) :=
+  (partitions n).flatMap fun p =>
+    let k := p.foldl max 0 + 1
+    (none :: (List.range k).map some).map fun z =>
+      p.map fun b => if z == some b then 31 else b + 1
+
+/-- A slot vector's equality pattern: its restricted growth string, and the block that is
+register 31, if any. -/
+def patternOf (rs : List Nat) : List Nat × Option Nat :=
+  let (rgs, seen) := rs.foldl (fun (acc, seen) r =>
+    match seen.idxOf? r with
+    | some j => (acc ++ [j], seen)
+    | none => (acc ++ [seen.length], seen ++ [r])) (([] : List Nat), ([] : List Nat))
+  (rgs, seen.idxOf? 31)
+
+/-- `casp`'s pair classes, each a pair at register `o` and up: an even register and the next
+(`0`), an even register and an odd one not the next (`1`), two even registers (`2`), an odd
+first register (`3`), `x30` and `xzr` (`4`), `xzr` twice (`5`). -/
+def caspPair (o : Nat) : Nat → Nat × Nat
+  | 0 => (o, o + 1) | 1 => (o, o + 3) | 2 => (o, o + 2) | 3 => (o + 1, o + 2)
+  | 4 => (30, 31) | _ => (31, 31)
+def caspClasses : List Nat := [0, 1, 2, 3, 4, 5]
+
+/-- The class of a `casp` pair (`caspPair`), from its register numbers. -/
+def caspClassOf (a b : Nat) : Nat :=
+  if a == 31 then 5 else if a == 30 && b == 31 then 4 else if a % 2 == 1 then 3
+  else if b == a + 1 then 0 else if b % 2 == 0 then 2 else 1
+
 /-- An even register (`casp`'s pairs start at one), and now and then an odd one. -/
 def pairStart : G Nat := do
   let r ← reg
@@ -1006,7 +1048,29 @@ def genAtomic (m : Mode) : Gen Unit := do
     for _ in [0:count m 3] do
       let (s, t, t2, b) := (← liftG reg, ← liftG reg, ← liftG reg, ← liftG reg)
       emit' cls (mk s t t2 b)
+  -- Every equality pattern of each form's register slots (`slotPatterns`; `gen` checks that
+  -- each form has them all).
+  for mk in orderedOps ++ loadExclOps do
+    for p in slotPatterns 2 do
+      if let [t, b] := p then emit' cls (mk t b)
+  for mk in storeExclOps do
+    for p in slotPatterns 3 do
+      if let [s, t, b] := p then emit' cls (mk s t b)
+  for mk in loadPairOps do
+    for p in slotPatterns 3 do
+      if let [t, t2, b] := p then emit' cls (mk t t2 b)
+  for mk in storePairOps do
+    for p in slotPatterns 4 do
+      if let [s, t, t2, b] := p then emit' cls (mk s t t2 b)
   let cls := "atomic memory operations, cas, casp"
+  for mk in lseOps do
+    for p in slotPatterns 3 do
+      if let [s, t, b] := p then emit' cls (mk s t b)
+  for mk in caspOps do
+    for c in caspClasses do
+      for c' in caspClasses do
+        let ((s, s2), (t, t2)) := (caspPair 0 c, caspPair 4 c')
+        emit' cls (mk s s2 t t2 8)
   for mk in lseOps do
     -- The overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, `Rs = Rn`).
     for (s, t, b) in [(0, 1, 2), (31, 30, 31), (30, 31, 30), (3, 3, 4), (5, 6, 6), (7, 8, 7)] do
@@ -1546,6 +1610,37 @@ def exclOverlap : Instr → Option Bool
   | ⟨_, .LDXP t t2 _⟩ | ⟨_, .LDAXP t t2 _⟩ => some (zrNo t == zrNo t2)
   | _ => none
 
+/-- The register slots of a form of step 20.5 other than `casp`, in the order of its builder
+(`orderedOps`, ..., `lseOps`): the numbers of `s`, `t`, `t2` and the base `n`, where it has
+them. -/
+def slotRegs : Instr → Option (List Nat)
+  | ⟨_, .LDAR t a⟩ | ⟨_, .LDARB t a⟩ | ⟨_, .LDARH t a⟩ | ⟨_, .LDAPR t a⟩ | ⟨_, .LDAPRB t a⟩
+  | ⟨_, .LDAPRH t a⟩ | ⟨_, .STLR t a⟩ | ⟨_, .STLRB t a⟩ | ⟨_, .STLRH t a⟩ | ⟨_, .LDXR t a⟩
+  | ⟨_, .LDXRB t a⟩ | ⟨_, .LDXRH t a⟩ | ⟨_, .LDAXR t a⟩ | ⟨_, .LDAXRB t a⟩
+  | ⟨_, .LDAXRH t a⟩ => some [zrNo t, spNo a.base]
+  | ⟨_, .STXR s t a⟩ | ⟨_, .STXRB s t a⟩ | ⟨_, .STXRH s t a⟩ | ⟨_, .STLXR s t a⟩
+  | ⟨_, .STLXRB s t a⟩ | ⟨_, .STLXRH s t a⟩ => some [zrNo s, zrNo t, spNo a.base]
+  | ⟨_, .LDXP t t2 a⟩ | ⟨_, .LDAXP t t2 a⟩ => some [zrNo t, zrNo t2, spNo a.base]
+  | ⟨_, .STXP s t t2 a⟩ | ⟨_, .STLXP s t t2 a⟩ => some [zrNo s, zrNo t, zrNo t2, spNo a.base]
+  | ⟨_, .ATOMIC _ _ s t a⟩ | ⟨_, .ATOMICB _ _ s t a⟩ | ⟨_, .ATOMICH _ _ s t a⟩
+  | ⟨_, .CAS _ s t a⟩ | ⟨_, .CASB _ s t a⟩ | ⟨_, .CASH _ s t a⟩ => some [zrNo s, zrNo t, spNo a.base]
+  | _ => none
+
+/-- `casp`'s two pairs' classes (`caspClassOf`). -/
+def caspClassesOf : Instr → Option (Nat × Nat)
+  | ⟨_, .CASP _ s s2 t t2 _⟩ => some (caspClassOf (zrNo s) (zrNo s2), caspClassOf (zrNo t) (zrNo t2))
+  | _ => none
+
+/-- Whether a form of step 20.5's operands are valid, by the Arm ARM (not the checker): an
+exclusive unless `exclOverlap`; `casp` when each pair is an even register and the next; every
+other form with register slots always (the LSE overlaps are permitted). -/
+def operandsValid (i : Instr) : Option Bool :=
+  match exclOverlap i, caspClassesOf i, slotRegs i with
+  | some bad, _, _ => some !bad
+  | _, some (c, c'), _ => some (c ∈ [0, 4] && c' ∈ [0, 4])
+  | _, _, some _ => some true
+  | _, _, _ => none
+
 /-- Whether a store-exclusive is the permitted one GNU `as` warns of: status `wzr`, base `sp`,
 stored register not the zero register (so not an overlap), which the printer must print as its
 word. -/
@@ -1682,16 +1777,49 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         unless checkInstr fs i.instr matches .error (.unencodable _) do
           IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): refused with every feature, but not as unencodable with {fs}"
           fail := 1
-    -- An exclusive: accepted exactly when its operands are not an overlap (`exclOverlap`); the
-    -- permitted status `wzr`, base `sp` (`statusZrSp`) printed as its word, and no other.
-    if let some bad := exclOverlap i.instr then
-      if i.accepted == bad then
-        IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if bad then "accepted, an overlap" else "refused, not an overlap"}"
+    -- Accepted exactly when its operands are valid (`operandsValid`: not an exclusive overlap,
+    -- `casp`'s pairs even and next); the permitted status `wzr`, base `sp` (`statusZrSp`)
+    -- printed as its word, and no other.
+    match operandsValid i.instr with
+    | some ok =>
+      if i.accepted != ok then
+        IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if ok then "refused, valid operands" else "accepted, invalid operands (an overlap or a casp pair)"}"
         fail := 1
+    | none =>
+      if !(i.instr matches ⟨_, .DMB _⟩ || i.instr matches ⟨_, .CLREX⟩) then
+        IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): no operand rule"; fail := 1
     if statusZrSp i.instr != (AArch64.printInstr i.instr != Print.instr i.instr) then
       IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if statusZrSp i.instr then "not" else ""} printed as its word, as status wzr with base sp is"
       fail := 1
   IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureSubsets.length} feature subsets"
+  -- Every form has every equality pattern of its register slots, and `casp` every pair of pair
+  -- classes, each read back from the samples' operands (by form: mnemonic and width).
+  let mut pats : Std.HashMap String (Nat × Std.HashSet (List Nat × Option Nat)) := {}
+  let mut cpats : Std.HashMap String (Std.HashSet (Nat × Nat)) := {}
+  for i in is do
+    unless atomicClasses.contains i.cls do continue
+    let key := s!"{mnemonicOf i.instr} {if i.instr matches ⟨.W64, _⟩ then 64 else 32}"
+    if let some rs := slotRegs i.instr then
+      let (n, set) := pats.getD key (rs.length, {})
+      pats := pats.insert key (n, set.insert (patternOf rs))
+    if let some cc := caspClassesOf i.instr then
+      cpats := cpats.insert key ((cpats.getD key {}).insert cc)
+  let mut npat := 0
+  for (key, n, set) in pats.toList do
+    npat := npat + set.size
+    unless set.size == (slotPatterns n).length do
+      IO.eprintln s!"FAIL: {key}: {set.size} of the {(slotPatterns n).length} equality patterns of its {n} register slots"
+      fail := 1
+  for (key, set) in cpats.toList do
+    npat := npat + set.size
+    unless set.size == caspClasses.length * caspClasses.length do
+      IO.eprintln s!"FAIL: {key}: {set.size} of the {caspClasses.length * caspClasses.length} pairs of pair classes"
+      fail := 1
+  if pats.size != orderedOps.length + loadExclOps.length + storeExclOps.length +
+      loadPairOps.length + storePairOps.length + lseOps.length || cpats.size != caspOps.length then
+    IO.eprintln s!"FAIL: {pats.size} forms with register slots and {cpats.size} casp forms sampled, not every builder's"
+    fail := 1
+  IO.println s!"a64-encoding-oracle: {pats.size + cpats.size} forms of step 20.5 with every equality pattern of their register slots ({npat} patterns), and the checker agrees with the operand rules on each sample"
   return fail
 
 /-! ## Reading the tools' output -/

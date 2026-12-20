@@ -2711,8 +2711,15 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     every load-acquire, load-acquire RCpc (`ldapr`), store-release, load- and store-exclusive
     and exclusive pair, atomic memory operation (`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`),
     `cas` and `casp`, at every size, ordering and width, at the register boundaries (0, 30 and
-    31: the zero register transferred, `sp` as the base) and at random. The operand overlaps
-    are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
+    31: the zero register transferred, `sp` as the base) and at random. Each form with register
+    slots also gets every equality pattern of them: every partition of its slots (`s`, `t`,
+    `t2`, the base, whichever it has) into registers, with no block or one block register 31
+    (the zero register, or `sp` as the base). Each `casp` gets every pair of pair classes, for
+    the compare and the new pair: an even register and the next, an even register and an odd
+    one not the next, two even registers, an odd first register, `x30` and `xzr`, and `xzr`
+    twice. The oracle reads each sample's pattern back from its operands and fails if a form
+    lacks one. The checker must accept a sample exactly when the operand rules written out in
+    the oracle say its operands are valid. The operand overlaps are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
     rejection under `--fatal-warnings`. Which exclusives are overlaps is decided from the
