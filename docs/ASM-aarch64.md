@@ -2715,15 +2715,19 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
-    rejection under `--fatal-warnings`, and the checker must refuse as `unencodable`, as it
-    must every refused sample of these forms; assembled again without it, `as` must warn at
+    rejection under `--fatal-warnings`. Which exclusives are overlaps is decided from the
+    sample's register numbers by the Arm ARM's rules, written out in the oracle, not by the
+    checker: the checker must accept every exclusive that is not one and refuse every one that
+    is, as `unencodable` under every subset of the features, as it must every refused sample of
+    these forms; assembled again without it, `as` must warn at
     every one and give the word of the sample's own operands (computed from the Arm ARM's
     fields, not the printer's text), and the decoder must refuse every such word. The LSE overlaps the Arm ARM permits
     are accepted, and `as` takes them silently. A `casp` pair of an even register and the next
     (`x30`, `xzr` among them) is accepted, identical compare and new pairs included (the
     128-bit load); other pairs are refused samples that `as` rejects. A store-exclusive with
-    status `wzr` and base `sp` (permitted, but `as` warns) is printed as its word, `.inst`,
-    with Kraken's text in a comment: that comment must be there, and the script assembles it
+    status `wzr` and base `sp` (permitted, but `as` warns), and no other sample, is printed as
+    its word, `.inst`, the word of its own fields, with Kraken's text in a comment: that comment
+    must be there, and the script assembles it
     too, without `--fatal-warnings`; `as` must warn at every such line and give exactly the
     printed words;
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and

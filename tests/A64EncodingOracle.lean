@@ -47,9 +47,10 @@ hexadecimal and negative spellings of logical immediates), and the checker
 * **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`, with
   Kraken's text in a comment. `as` must warn of that text and, without `--fatal-warnings`,
   assemble it to that word.
-* **CONSTRAINED UNPREDICTABLE** exclusives (`unpredictable`, refused samples, `unencodable` to
-  the checker): `as` must warn of each and, without `--fatal-warnings`, give the word of the
-  sample's own fields (`unpredictableWord`), which the decoder must refuse.
+* **CONSTRAINED UNPREDICTABLE** exclusives (`unpredictable`, by the Arm ARM's rules on the
+  sample's registers, `exclOverlap`: the checker must refuse exactly these exclusives, as
+  `unencodable` under every subset of the features): `as` must warn of each and, without `--fatal-warnings`, give the word of the
+  sample's own fields (`exclusiveWord`), which the decoder must refuse.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
@@ -989,7 +990,7 @@ def genAtomic (m : Mode) : Gen Unit := do
       emit' cls (mk t t2 b)
   for mk in storePairOps do
     for (s, t, t2, b) in [(0, 1, 2, 3), (31, 30, 29, 31), (30, 31, 1, 31), (1, 1, 2, 3),
-        (2, 1, 2, 3), (3, 1, 2, 3), (31, 1, 2, 31), (31, 31, 1, 31), (5, 0, 0, 2)] do
+        (2, 1, 2, 3), (3, 1, 2, 3), (31, 1, 2, 31), (31, 31, 1, 31), (31, 1, 31, 31), (5, 0, 0, 2)] do
       emit' cls (mk s t t2 b)
     for _ in [0:count m 3] do
       let (s, t, t2, b) := (← liftG reg, ← liftG reg, ← liftG reg, ← liftG reg)
@@ -1451,12 +1452,6 @@ def farGotPlace (j : Nat) : String × Int :=
     (name, a + 4 * ((farGotSamples.take j).filter (·.1 == sec)).length)
   | _, _ => ("", 0)
 
-/-- The refused samples of the exclusive class: each a CONSTRAINED UNPREDICTABLE overlap (a
-store-exclusive's status register a transferred register or the base, a load-exclusive pair
-into one register twice), which GNU `as` warns of and assembles, and the decoder must refuse. -/
-def unpredictable (is : Array Inst) : Array Inst :=
-  is.filter fun i => !i.accepted && i.cls == "ordered and exclusive loads and stores"
-
 /-- The classes of step 20.5's forms (`genAtomic`). -/
 def atomicClasses : List String :=
   ["barriers (dmb, clrex)", "ordered and exclusive loads and stores",
@@ -1510,9 +1505,9 @@ def spNo {w} : RegOrSp w → Nat
   | .low .SP _ => 31
   | .low (.reg x) _ => xregs.idxOf x
 
-/-- The word of a CONSTRAINED UNPREDICTABLE exclusive, from the sample's own operands: what
-`as` must emit for it, whatever the printer wrote. -/
-def unpredictableWord : Instr → Option Nat
+/-- The word of a store-exclusive or exclusive pair, from the sample's own operands: what `as`
+must emit for it, whatever the printer wrote. -/
+def exclusiveWord : Instr → Option Nat
   | ⟨w, .STXR s t a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 0 (zrNo s) 0 31 (spNo a.base) (zrNo t))
   | ⟨_, .STXRB s t a⟩ => some (exclFieldsWord 0 0 0 0 (zrNo s) 0 31 (spNo a.base) (zrNo t))
   | ⟨_, .STXRH s t a⟩ => some (exclFieldsWord 1 0 0 0 (zrNo s) 0 31 (spNo a.base) (zrNo t))
@@ -1524,6 +1519,33 @@ def unpredictableWord : Instr → Option Nat
   | ⟨w, .STXP s t t2 a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 1 (zrNo s) 0 (zrNo t2) (spNo a.base) (zrNo t))
   | ⟨w, .STLXP s t t2 a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 1 (zrNo s) 1 (zrNo t2) (spNo a.base) (zrNo t))
   | _ => none
+
+/-- Whether an exclusive's operands are CONSTRAINED UNPREDICTABLE, by the Arm ARM's rules on
+its register numbers (written out here, not the checker's verdict): a store-exclusive whose
+status register `s` is a transferred register (`s = t`, or `s = t2` in a pair; 31, `wzr`, is a
+number like the others) or the base (`s = n`, `n` not 31: with `n = 31` the base is `sp`, not
+`wzr`); a load-exclusive pair with `t = t2`. `none` for the other forms. -/
+def exclOverlap : Instr → Option Bool
+  | ⟨_, .STXR s t a⟩ | ⟨_, .STXRB s t a⟩ | ⟨_, .STXRH s t a⟩ | ⟨_, .STLXR s t a⟩
+  | ⟨_, .STLXRB s t a⟩ | ⟨_, .STLXRH s t a⟩ =>
+    some (zrNo s == zrNo t || (zrNo s == spNo a.base && spNo a.base != 31))
+  | ⟨_, .STXP s t t2 a⟩ | ⟨_, .STLXP s t t2 a⟩ =>
+    some (zrNo s == zrNo t || zrNo s == zrNo t2 || (zrNo s == spNo a.base && spNo a.base != 31))
+  | ⟨_, .LDXP t t2 _⟩ | ⟨_, .LDAXP t t2 _⟩ => some (zrNo t == zrNo t2)
+  | _ => none
+
+/-- Whether a store-exclusive is the permitted one GNU `as` warns of: status `wzr`, base `sp`,
+stored register not the zero register (so not an overlap), which the printer must print as its
+word. -/
+def statusZrSp : Instr → Bool
+  | ⟨_, .STXR s t a⟩ | ⟨_, .STXRB s t a⟩ | ⟨_, .STXRH s t a⟩ | ⟨_, .STLXR s t a⟩
+  | ⟨_, .STLXRB s t a⟩ | ⟨_, .STLXRH s t a⟩ => zrNo s == 31 && spNo a.base == 31 && zrNo t != 31
+  | _ => false
+
+/-- The CONSTRAINED UNPREDICTABLE exclusives (`exclOverlap`), which GNU `as` warns of and
+assembles, the checker must refuse, and the decoder must refuse. -/
+def unpredictable (is : Array Inst) : Array Inst :=
+  is.filter fun i => exclOverlap i.instr == some true
 
 /-! ## Files -/
 
@@ -1608,8 +1630,10 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   for i in words do
     match i.text.splitOn "\t// " with
     | [w, m] =>
-      unless w.startsWith ".inst 0x" && w.length == 16 && m == Print.instr i.instr do
-        IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: not `.inst` and its word with Kraken's text ({Print.instr i.instr}) in a comment"
+      unless w.startsWith ".inst 0x" && w.length == 16 && m == Print.instr i.instr &&
+          (exclusiveWord i.instr).map (fun n => ".inst 0x" ++
+            String.ofList (List.replicate (8 - (hexDigits n).length) '0') ++ hexDigits n) == some w do
+        IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: not `.inst` and the word of its fields with Kraken's text ({Print.instr i.instr}) in a comment"
         fail := 1
       inst := inst ++ s!"i_{i.k}:\n\t{m} // i_{i.k}\n"
     | _ =>
@@ -1639,9 +1663,22 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       gatings := gatings + 1
       if let some why := gatingFailure i.instr then
         IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): the checker gates it wrongly: {why}"; fail := 1
-    -- A refused one has invalid operands (an overlap, a `casp` pair): `unencodable`.
-    else unless i.check matches .error (.unencodable _) do
-      IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): refused, but not as unencodable"; fail := 1
+    -- A refused one has invalid operands (an overlap, a `casp` pair): `unencodable` under
+    -- every subset of the features, never `featureDisabled`.
+    else
+      for fs in featureSubsets do
+        unless checkInstr fs i.instr matches .error (.unencodable _) do
+          IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): refused with every feature, but not as unencodable with {fs}"
+          fail := 1
+    -- An exclusive: accepted exactly when its operands are not an overlap (`exclOverlap`); the
+    -- permitted status `wzr`, base `sp` (`statusZrSp`) printed as its word, and no other.
+    if let some bad := exclOverlap i.instr then
+      if i.accepted == bad then
+        IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if bad then "accepted, an overlap" else "refused, not an overlap"}"
+        fail := 1
+    if statusZrSp i.instr != (AArch64.printInstr i.instr != Print.instr i.instr) then
+      IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if statusZrSp i.instr then "not" else ""} printed as its word, as status wzr with base sp is"
+      fail := 1
   IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureSubsets.length} feature subsets"
   return fail
 
@@ -2212,8 +2249,8 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if let some d := AArch64Asm.Decode.decodeBytes w then
         failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w} decodes to {Print.instr d}"
       -- The word holds the sample's own operands, whatever the printer wrote.
-      if unpredictableWord i.instr != some (readLe w) then
-        failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w}, not the sample's fields {(unpredictableWord i.instr).map hex8}"
+      if exclusiveWord i.instr != some (readLe w) then
+        failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w}, not the sample's fields {(exclusiveWord i.instr).map hex8}"
   IO.println s!"a64-encoding-oracle: as gives the CONSTRAINED UNPREDICTABLE exclusives' {us.size} words from their own fields, and the decoder refuses each"
   let total := (refusedInsts m seed).size
   for l in bad.toList do
