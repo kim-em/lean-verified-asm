@@ -507,25 +507,30 @@ while IFS=$'\t' read -r name sec addr want; do
 done < far-cases.txt
 [ "$nfar" -eq 15 ] || note "expected 15 far cases, found $nfar"
 
-# The TLS samples (tls-cases.txt: NAME, LINK, OBJ, OUTCOME, TPREL, DIAG), which must be exactly
-# the cases written out here, by name, link, object, verdict, TPREL and diagnostic. Every one is
+# The TLS samples (tls-cases.txt: NAME, LINK, OBJ, OUTCOME, TPREL, SYM, DIAG), which must be
+# exactly the cases written out here, by name, link, object, verdict, TPREL, the accessed name+K
+# and diagnostic. Every one is
 # linked -no-pie from the object of case OBJ (tls-OBJ.s: its own, but gc-pad-gc links gc-pad's,
 # so that only --gc-sections turns gc-pad's refusal into a run), with its other input
 # (tls-NAME-b.s) and its C main (a trivial one for a failure); a run case's
 # lx_f must be `mrs x0, tpidr_el0; add x0, x0, #HI, lsl #12; add x0, x0, #LO` with HI:LO its
-# TPREL, and run (C's address and value); a fail case must be refused with its diagnostic. Every
+# TPREL, and run (C's address and value); a fail case must be refused with its diagnostic. Before
+# a run case links, the definition of its name the link takes (the strong one of its objects', or
+# its one weak one) must cover what its C main reads and writes, the byte at name+K (K < st_size),
+# and its section must back the whole symbol (st_value + st_size within the section's size), as
+# assembled, whatever the program declares. Every
 # case must reach its verdict (counted per verdict against this table). Each link runs traced
 # (`gcc -v -Wl,-v`): the ld collect2 ran must be LXA_A64_LINK_DIR's, by path and version, and
 # otherwise the version of the ld on PATH, so that every verdict is that ld's.
 T=$'\t'
-{ printf '%s\n' "le-edge${T}nopie${T}le-edge${T}run${T}ffffff$T" \
-    "le-over${T}nopie${T}le-over${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in" \
-    "le-align64${T}nopie${T}le-align64${T}run${T}40$T" "weak-over${T}nopie${T}weak-over${T}run${T}118$T" \
-    "weak-over-far${T}nopie${T}weak-over-far${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_w' defined in .tbss section in" \
-    "gc-pad${T}nopie${T}gc-pad${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss.v section in" \
-    "gc-pad-gc${T}nopie-gc${T}gc-pad${T}run${T}10$T"
-  [ "$addends" = 1 ] && printf '%s\n' "le-edge-addend${T}nopie${T}le-edge-addend${T}run${T}ffffff$T" \
-    "le-over-addend${T}nopie${T}le-over-addend${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in"
+{ printf '%s\n' "le-edge${T}nopie${T}le-edge${T}run${T}ffffff${T}lx_v$T" \
+    "le-over${T}nopie${T}le-over${T}fail${T}0${T}lx_v${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in" \
+    "le-align64${T}nopie${T}le-align64${T}run${T}40${T}lx_v$T" "weak-over${T}nopie${T}weak-over${T}run${T}118${T}lx_w$T" \
+    "weak-over-far${T}nopie${T}weak-over-far${T}fail${T}0${T}lx_w${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_w' defined in .tbss section in" \
+    "gc-pad${T}nopie${T}gc-pad${T}fail${T}0${T}lx_v${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss.v section in" \
+    "gc-pad-gc${T}nopie-gc${T}gc-pad${T}run${T}10${T}lx_v$T"
+  [ "$addends" = 1 ] && printf '%s\n' "le-edge-addend${T}nopie${T}le-edge-addend${T}run${T}ffffff${T}lx_v+1$T" \
+    "le-over-addend${T}nopie${T}le-over-addend${T}fail${T}0${T}lx_v+1${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in"
 } > tls-cases-want.txt
 printf '%s\n' "le-dso${T}nopie${T}TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" \
   "le-dso-pie${T}pie${T}TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" \
@@ -612,10 +617,29 @@ pair() {
   cmp -s "$dn/argv" "$dt/argv" || { echo "the refused link's ld argv is not the twin's: $(cmp "$dn/argv" "$dt/argv" 2>&1 | head -1)"; bad=1; }
   return $bad
 }
+# tlsextent NAME+K OBJ...: the definition of NAME the link of OBJ... takes (the one GLOBAL one,
+# or else the one WEAK one) must hold the byte at NAME+K (K < st_size), and its section must hold
+# the whole symbol (st_value + st_size <= sh_size). Prints the failure, or nothing.
+tlsextent() {
+  local sym=$1 base=${1%%+*} k=0 o d strong=() weak=() v z i sz
+  [ "$base" != "$sym" ] && k=${sym#*+}; shift
+  for o in "$@"; do
+    d=$(readelf -sW "$o" | awk -v n="$base" '$8 == n && $4 == "TLS" && $7 != "UND" { print $5, $2, $3, $7 }')
+    case $d in GLOBAL\ *) strong+=("$o ${d#* }") ;; WEAK\ *) weak+=("$o ${d#* }") ;; esac
+  done
+  if [ ${#strong[@]} -eq 1 ]; then d=${strong[0]}; elif [ ${#strong[@]} -eq 0 ] && [ ${#weak[@]} -eq 1 ]; then d=${weak[0]}
+  else echo "no one definition of $base in $* (${#strong[@]} global, ${#weak[@]} weak)"; return 1; fi
+  read -r o v z i <<< "$d"
+  sz=$(readelf -SW "$o" | sed -n "s/^ *\[ *$i\] *//p" | awk '{ print $5 }')
+  [[ $sz =~ ^[0-9a-f]+$ ]] || { echo "$o: no section $i for $base"; return 1; }
+  if [ $((k)) -ge $((z)) ]; then echo "$o: $sym is outside $base's $((z)) bytes (st_size)"; return 1; fi
+  if [ $((16#$v + z)) -gt $((16#$sz)) ]; then
+    echo "$o: $base (st_value $(printf '%#x' $((16#$v))), st_size $((z))) is not inside its section's $((16#$sz)) bytes"; return 1; fi
+}
 printf 'int main(void) { return 0; }\n' > tls-main.c
 cc -c -fPIE -o tls-main.o tls-main.c || note "compiling tls-main.c failed"
 ntls=0; ntrun=0; ntfail=0
-while IFS=$'\t' read -r name link obj outcome tp diag; do
+while IFS=$'\t' read -r name link obj outcome tp sym diag; do
   ntls=$((ntls + 1)); b=tls-$name
   [ -f "tls-$obj.o" ] || asm "tls-$obj" || continue
   objs=("tls-$obj.o")
@@ -628,6 +652,7 @@ while IFS=$'\t' read -r name link obj outcome tp diag; do
     else note "tls $name: $(tr '\n' ';' < "$b.pair")"; fi
     continue
   fi
+  ext=$(tlsextent "$sym" "${objs[@]}") || { note "tls $name: $ext"; continue; }
   m=$b.c; [ -f "$m" ] || m=tls-main.c
   ls=0; cc -v -Wl,-v -no-pie -fno-pie ${gc[@]+"${gc[@]}"} -o "$b" "$m" "${objs[@]}" > "$b.ld" 2>&1 || ls=$?
   ldran "$b.ld" || continue
@@ -644,6 +669,20 @@ while IFS=$'\t' read -r name link obj outcome tp diag; do
     run "./$b" && { grep -qx "lx-tls ok" run.out && ntrun=$((ntrun + 1)) || note "tls $name: the run did not print lx-tls ok"; }
   else note "tls $name: ld refuses it: $(grep -E 'error|truncated|undefined' "$b.ld" | head -2 | tr '\n' ' ')"; fi
 done < tls-cases-want.txt
+# The extent check's controls, on copies of le-edge-addend's source (lx_v+1 of a two-byte lx_v):
+# with `.size lx_v, 1`, and with lx_v's storage one byte short (`.zero 1`, its .size still 2),
+# each must fail it with its own diagnostic.
+if [ "$addends" = 1 ]; then
+  while IFS='|' read -r c prog want; do
+    awk "$prog"' END { exit n != 1 }' tls-le-edge-addend.s > "tlsext-$c.s" || { note "the extent control $c changes no one line"; continue; }
+    asm "tlsext-$c" || continue
+    got=$(tlsextent lx_v+1 "tlsext-$c.o") && { note "the extent control $c passes the extent check"; continue; }
+    [ "$got" = "tlsext-$c.o: $want" ] || note "the extent control $c fails with \"$got\", not \"$want\""
+  done <<'CTL'
+size|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { $0 = "\t.size lx_v, 1"; n++ } print }|lx_v+1 is outside lx_v's 1 bytes (st_size)
+back|{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1"; n++; lab = 0 } if ($0 ~ /^lx_v:[ \t]*$/) lab = 1; print }|lx_v (st_value 0xffffee, st_size 2) is not inside its section's 16777199 bytes
+CTL
+fi
 wr=$(awk -F'\t' '$4 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$4 == "fail"' tls-cases-want.txt | wc -l)
 [ "$ntrun" -eq "$wr" ] && [ "$ntfail" -eq "$wf" ] ||
   note "TLS cases: $ntrun of $wr linked and ran, $ntfail of $wf refused with their diagnostics and twins"

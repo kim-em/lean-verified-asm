@@ -27,7 +27,8 @@ links and runs them:
 * `veneerSample` (`veneer.s`) and `farCases` (`far-NAME.s`, `far-cases.txt`), accepted;
 * the TLS samples of `A64TlsLinkSample` (step 20.12): `cases` (`tls-NAME.s`, with
   `tls-NAME-b.s`, the other input, and `tls-NAME.c`, the C main of a `run` case;
-  `tls-cases.txt`), accepted under `nonPic` with the listed local-exec note at the access, and
+  `tls-cases.txt`: name, link, object, outcome, `TPREL`, the accessed `name+K` and the
+  diagnostic), accepted under `nonPic` with the listed local-exec note at the access, and
   `negatives` (`tlsneg-NAME.s`, `tls-negatives.txt`), refused at exactly their TLS items with the
   listed error; with the argument `addends`, also `addendCases`.
 
@@ -269,7 +270,7 @@ def main (args : List String) : IO UInt32 := do
       | none => IO.eprintln s!"FAIL tls-{c.name}: links the object of {c.obj}, which is no case"; bad := true
     unless c.other.isEmpty do out s!"tls-{c.name}-b.s" c.other
     if c.outcome == "run" then out s!"tls-{c.name}.c" (A64TlsLinkSample.harness c)
-    tc := tc ++ s!"{c.name}\t{c.link}\t{obj}\t{c.outcome}\t{hex c.tprel}\t{c.diag}\n"
+    tc := tc ++ s!"{c.name}\t{c.link}\t{obj}\t{c.outcome}\t{hex c.tprel}\t{c.sym}\t{c.diag}\n"
   out "tls-cases.txt" tc
   -- The TLS negatives: refused exactly once at each of the access's two relocated items (its
   -- `:tprel_hi12:` and `:tprel_lo12_nc:` adds, each found once in `.text`), with the

@@ -88,7 +88,8 @@
 # its last accessor must fail once, with the words' diagnostic for a changed register and the
 # relocations' for a changed relocation target, and gen_dyn.s with lx_own_hid local (no .globl
 # or .hidden) once, at its binding (the objects must define lx_own_loc LOCAL DEFAULT and
-# lx_own_hid GLOBAL HIDDEN), and with `.size lx_big, 8` once, at its size; the note's exactness must fail for every .tdata
+# lx_own_hid GLOBAL HIDDEN), with `.size lx_big, 8` once, at its size, and with lx_big's storage
+# one byte short once, at its section's backing; the note's exactness must fail for every .tdata
 # accessor, and only for those, when the driver comes first in the link; nonpic's lx_big bounds
 # all 16 lower in a copy of the note's bounds must fail exactly those rows, and (with the addend
 # cases) its lx_big+4096 bound set to 16 once, or flagged out of range once; libdyn.so with
@@ -508,18 +509,24 @@ else
   if [ $s -eq 1 ] && [ "$(grep -c . objvis.out)" -eq 1 ] && grep -qF "FAIL obj: gen_objvis.o: the TLS symbol lx_own_hid is [('LOCAL', 'DEFAULT', 8)]" objvis.out; then nctl=$((nctl + 1))
   else bad "the attribute control (lx_own_hid local) does not fail once at its binding (status $s):"; head -3 objvis.out; fi
 fi
-# And its size: gen_dyn.s with lx_big's .size 8 (its 1 MiB of .tbss still reserved, every word
-# and relocation the same) must fail exactly once, at lx_big's size.
-awk '{ if ($0 == "\t.size lx_big, 1048576") { $0 = "\t.size lx_big, 8"; n++ } print } END { exit n != 1 }' \
-  gen_dyn.s > gen_objsize.s
-s=$?
-if [ $s -ne 0 ]; then bad "the size control finds no one .size lx_big, 1048576 in gen_dyn.s"
-elif ! traced as gen_objsize.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_objsize.o gen_objsize.s; then bad "as rejects gen_objsize.s"
-else
-  python3 -I "$dir/check_tls.py" obj dyn gen_objsize.o expected-acc.txt > objsize.out || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -c . objsize.out)" -eq 1 ] && grep -qF "FAIL obj: gen_objsize.o: the TLS symbol lx_big is [('GLOBAL', 'DEFAULT', 8)]" objsize.out; then nctl=$((nctl + 1))
-  else bad "the size control (.size lx_big, 8) does not fail once at its size (status $s):"; head -3 objsize.out; fi
-fi
+# And its extent: gen_dyn.s with lx_big's .size 8 (whatever the size expression's spelling; its
+# 1 MiB of .tbss still reserved, every word and relocation the same) must fail exactly once, at
+# lx_big's size, and with the storage after its label one byte short (.zero 1048575, its .size
+# unchanged) exactly once, at its section's backing.
+# extctl NAME AWK MSG WHAT: gen_NAME.s from gen_dyn.s by AWK, which must change exactly one line
+# (exit 0); the obj check must fail exactly once, with MSG.
+extctl() {
+  local s=0
+  awk "$2"' END { exit n != 1 }' gen_dyn.s > "gen_$1.s" || { bad "the $4 control changes no one line of gen_dyn.s"; return; }
+  traced as "gen_$1.as" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "gen_$1.o" "gen_$1.s" || { bad "as rejects gen_$1.s"; return; }
+  python3 -I "$dir/check_tls.py" obj dyn "gen_$1.o" expected-acc.txt > "$1.out" || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . "$1.out")" -eq 1 ] && grep -qF "FAIL obj: gen_$1.o: $3" "$1.out"; then nctl=$((nctl + 1))
+  else bad "the $4 control does not fail once with its diagnostic (status $s):"; head -3 "$1.out"; fi
+}
+extctl objsize '{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_big[ \t]*,/) { $0 = "\t.size lx_big, 8"; n++ } print }' \
+  "the TLS symbol lx_big is [('GLOBAL', 'DEFAULT', 8)]" "size (.size lx_big, 8)"
+extctl objback '{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1048575"; n++; lab = 0 } if ($0 ~ /^lx_big:[ \t]*$/) lab = 1; print }' \
+  "the TLS symbol lx_big (st_value 0x0, st_size 1048576) is not inside its section's 1048575 bytes" "backing (.zero 1048575)"
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -596,7 +603,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=19; [ "$addends" = 1 ] && wctl=21
+wctl=20; [ "$addends" = 1 ] && wctl=22
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

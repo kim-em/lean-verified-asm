@@ -2937,7 +2937,11 @@ writes its source; the script assembles, links and runs, every program bounded b
   `:tprel_lo12_nc:` adds, with the diagnostic for a name not defined in the program (the
   control, on the matcher: the same errors without the `:tprel_lo12_nc:` add's diagnostic,
   against both positions, must fail that check). A case that
-  runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`). That library must define
+  runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`), both as
+  the program declares it and as assembled: the definition the link takes must have `K <
+  st_size` for the byte at `name+K` the C main reads and writes, and its section must hold all of
+  `st_value` to `st_value + st_size` (the controls, copies of `le-edge-addend` with `.size lx_v, 1`
+  and with `lx_v`'s storage one byte short, must each fail it). That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
@@ -3181,7 +3185,8 @@ the one the script writes out itself. The script checks:
 
 * each object's words and relocations against its own encoder of each model's sequence, and
   the binding, visibility and size of each name it defines (`lx_big`'s 1 MiB, which its addend
-  accesses stay inside, and 8 bytes for each of the others);
+  accesses stay inside, and 8 bytes for each of the others), each backed by its section (every
+  byte of `st_value` to `st_value + st_size` inside the section, as assembled);
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3238,8 +3243,9 @@ the full count; the
 linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
 those); the object check of the descriptor program with one same-size change in its last
 accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
-relocations' only), and with `lx_own_hid` local, or `.size lx_big, 8` (once each, at the
-binding and at the size); the note's exactness with the driver first in the link (every `.tdata`
+relocations' only), and with `lx_own_hid` local, `.size lx_big, 8` (however the size is
+spelled), or `lx_big`'s storage one byte short (once each, at the binding, the size and the
+section's backing); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and
 with the addend cases `lx_big+4096`'s set to 16, and flagged out of range (once each); the

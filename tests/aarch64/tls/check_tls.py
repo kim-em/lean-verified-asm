@@ -119,12 +119,14 @@ class Elf:
         self.path = path
         self.data = open(path, "rb").read()
         self.secs = []  # (name, type, addr, off, size)
+        self.secsize = {}  # section index -> size
         for line in tool("readelf", "-SW", path).splitlines():
-            m = re.match(r"\s*\[\s*\d+\]\s+(\S+)\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", line)
+            m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", line)
             if m:
-                self.secs.append((m.group(1), m.group(2), int(m.group(3), 16), int(m.group(4), 16),
-                                  int(m.group(5), 16)))
-        self.funcs, self.tls, self.tlsattr = {}, {}, {}
+                self.secs.append((m.group(2), m.group(3), int(m.group(4), 16), int(m.group(5), 16),
+                                  int(m.group(6), 16)))
+                self.secsize[int(m.group(1))] = int(m.group(6), 16)
+        self.funcs, self.tls, self.tlsattr, self.tlsext = {}, {}, {}, {}  # tlsext: (value, size, shndx)
         for line in tool("readelf", "-sW", path).splitlines():
             f = line.split()
             if len(f) >= 8 and f[0].endswith(":"):
@@ -133,6 +135,7 @@ class Elf:
                 elif f[3] == "TLS" and f[6] != "UND":
                     self.tls[f[7]] = int(f[1], 16)
                     self.tlsattr.setdefault(f[7], []).append((f[4], f[5], int(f[2], 0)))
+                    self.tlsext.setdefault(f[7], []).append((int(f[1], 16), int(f[2], 0), int(f[6]) if f[6].isdigit() else -1))
         self.pt_tls = None
         for line in tool("readelf", "-lW", path).splitlines():
             f = line.split()
@@ -170,7 +173,8 @@ def obj_relocs(path):
 
 # The binding, visibility and size (st_size) of each TLS name the generated objects define (the
 # local and hidden cases are the point of lx_own_loc and lx_own_hid; lx_big's 1 MiB is what its
-# addend accesses, up to lx_big+0xffff8, stay inside).
+# addend accesses, up to lx_big+0xffff8, stay inside). Its section must also back it, every byte
+# of the symbol, as assembled.
 OBJ_ATTRS = {"lx_own": ("GLOBAL", "DEFAULT", 8), "lx_own_loc": ("LOCAL", "DEFAULT", 8),
              "lx_own_hid": ("GLOBAL", "HIDDEN", 8), "lx_big": ("GLOBAL", "DEFAULT", 1 << 20)}
 
@@ -182,6 +186,11 @@ def check_obj(prog, objp, accp):
     for name, want in OBJ_ATTRS.items():
         if o.tlsattr.get(name) != [want]:
             fail("obj", f"{objp}: the TLS symbol {name} is {o.tlsattr.get(name, 'undefined')}, expected one {want[0]} {want[1]} of {want[2]} bytes")
+        # Its section must back it: every byte of [st_value, st_value + st_size) in the section.
+        for v, z, i in o.tlsext.get(name, []):
+            if v + z > o.secsize.get(i, 0):
+                fail("obj", f"{objp}: the TLS symbol {name} (st_value {v:#x}, st_size {z}) is not inside "
+                     f"its section's {o.secsize.get(i, 0)} bytes")
     for r in rows:
         want, wrel = sequence(r)
         if r["fn"] not in o.funcs:
