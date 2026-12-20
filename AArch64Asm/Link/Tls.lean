@@ -588,4 +588,31 @@ theorem generalDynamic_runs_aligned (M : LinkModel) (sym : Kraken.Label) (dst : 
   exact eventually_aligned (fun st _ => step1_spFree st) (hback th' t' hret)
     (by simp only [SpAligned, hsp']; exact hs.2.2.1)
 
+/-! ## The hypotheses can hold
+
+In `sampleModel` (`AArch64Asm.Link.Range`), whose `t` has a static offset (16), an initial-exec
+slot and a descriptor, the static blocks' requirements hold at the model's resolver, and their
+preconditions hold in its thread `sampleThread`, for every layout and place: local-exec's for
+every state whose thread pointer is the thread's, initial-exec's also with the slot filled. For
+the descriptor, `tlsDescRet_exists` gives return states. -/
+
+theorem sample_static_hyps (dst tmp : XReg) (htd : tmp ≠ dst) (A : Kraken.Label → Int64) :
+    (localExec LinkModel.sampleModel "t" dst 0).req LinkModel.sampleModel.resolver ∧
+    (initialExec LinkModel.sampleModel "t" dst tmp).req LinkModel.sampleModel.resolver ∧
+    (∀ lv (s : MachineData), s.tpidrEL0 = LinkModel.sampleThread.tp.toUInt64 →
+      (localExec LinkModel.sampleModel "t" dst 0).pre lv A LinkModel.sampleThread s) ∧
+    (∀ lv (s : MachineData), s.tpidrEL0 = LinkModel.sampleThread.tp.toUInt64 →
+      s.dmem = (16 : Int64).toUInt64.At (0x30000 : Int64).toBitVec →
+      (initialExec LinkModel.sampleModel "t" dst tmp).pre lv A LinkModel.sampleThread s) := by
+  obtain ⟨-, -, hth, htp, hgot, -, -⟩ := LinkModel.sampleModel_hyps
+  refine ⟨localExec_req (by rw [htp]; rfl) dst 0, initialExec_req (by rw [hgot]; rfl) dst tmp,
+    fun lv s hs => ⟨hth, hs, 16, htp, by
+      simp only [Encode.RelocKind.InRange, Encode.RelocKind.Fits, Encode.RelocKind.value_eq_bmod,
+        Encode.RelocKind.exact, show Encode.RelocKind.tlsleAddTprelHi12.pcrel = false from rfl,
+        Bool.false_eq_true, ite_false]
+      decide⟩, fun lv s hs hm => ⟨htd, hth, hs, 16, htp,
+      Std.ExtHashMap.emp, ?_⟩⟩
+  rw [Std.ExtHashMap.sep_emp, LinkModel.gotTprelFilled_eq _ hgot]
+  exact hm.symm
+
 end AArch64Asm.Link
