@@ -1,0 +1,222 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Tls
+import AArch64Asm.Frame.Code
+import AArch64Asm.Interface
+
+/-!
+# The AArch64 TLS harness generator (`lake exe a64-tls-gen`)
+
+The AArch64 counterpart of `tests/TlsGen.lean` (milestone 20, step 20.12). Writes, for
+`tests/aarch64/tls/run.sh`, the GNU `as` source of four programs, each made of one accessor
+function per row of `rows`, every one through the public constructor `Tls.address` and checked
+by `AArch64Asm.check` under its target:
+
+* `gen_nonpic.s` (`nonPic`) and `gen_pie.s` (`pie`), linked into executables;
+* `gen_ie.s` (`pic` with `iePic`), every access initial-exec, linked as a shared library loaded at
+  startup and directly into a PIE;
+* `gen_dyn.s` (`pic`), every access a TLS descriptor, linked as a shared library loaded at
+  startup, `dlopen`ed (its 1 MiB `.tbss` puts it in dynamic TLS) and directly into executables.
+
+The thread-local symbols: `lx_own` (global, default visibility, `.tdata`, initial value 0x1111),
+`lx_own_loc` (local, 0x2222), `lx_own_hid` (hidden, 0x3333) and `lx_big` (global, 1 MiB of
+`.tbss`, zero), defined here; `lx_counter`, defined by the C driver (5), and `lx_libtls`, by the
+C library `libtls.so` (7), imported. Each symbol has two accessors, `<sym>_a` and `<sym>_b`, with
+the destination and scratch registers of `regPairs` (the row's index into it), so that both
+`x0` and other registers, callee-saved ones included, receive the address.
+
+Each accessor's body is exactly the access's code (`Tls.Access.items`), in a `Frame.function`:
+a leaf one for the static models, whose code writes no `x30`, and one with a frame record for
+the descriptor, which is a call. The address is left in the access's own `dst`: the driver
+calls the accessors through a trampoline that loads every register first and reads them all
+after, so that the declared clobbers (`Tls.Access.clobbers`, written to the inventory) are
+checked against what the code writes.
+
+`acc.txt` is the inventory, one line per accessor: `PROG FN SYM MODEL DST TMP XREGS NZCV`, the
+model, destination and declared clobbers read from the `Tls.Access` that was emitted (`XREGS`
+the declared general registers' numbers, comma separated; `NZCV` 1 or 0). `notes.txt` has, per
+local-exec accessor, `PROG FN SYM BOUND`, the lower bound of `TPREL` that `AArch64Asm.notes`
+(the CLI's note) gives at its `:tprel_hi12:` (`-` for none), for the script to compare with the
+linked value.
+
+**The addend cases** (`addendRows`, written only with the argument `addends`): local-exec accesses
+to `lx_big` plus an addend, through `Emit.localExecSeq` (the public emitter; `Tls.address` emits
+none), in `gen_nonpic.s` and `gen_pie.s`. The pinned checker refuses a nonzero local-exec addend
+until the Kraken pin includes `a64-tls-addend` (step 20.4), so `run.sh` leaves them off; turning
+them on is its `addends` setting.
+
+Usage: `a64-tls-gen OUTDIR [addends]`. Exits 1 when a program is refused or `Tls.address`
+misbehaves (the files are still written).
+-/
+
+open VerifiedAsm AArch64Asm AArch64Asm.Frame Kraken.AArch64
+
+namespace A64TlsGen
+
+/-- A thread-local symbol of the harness: name, binding, visibility, section (`.tdata` with an
+initial value, or `.tbss` with a size), defined here. -/
+structure Own where
+  name : String
+  binding : Binding
+  vis : Visibility
+  tdata : Bool
+  /-- The initial value (`.tdata`), or the size in bytes (`.tbss`). -/
+  val : Nat
+
+def owns : List Own :=
+  [⟨"lx_own", .global, .default, true, 0x1111⟩, ⟨"lx_own_loc", .«local», .default, true, 0x2222⟩,
+   ⟨"lx_own_hid", .global, .hidden, true, 0x3333⟩, ⟨"lx_big", .global, .default, false, 1 <<< 20⟩]
+
+def externs : List String := ["lx_counter", "lx_libtls"]
+
+def tlsSymbols : List Symbol :=
+  owns.map (fun o =>
+    { name := o.name, binding := o.binding, visibility := o.vis, type := .tlsObject,
+      definition := some (.atLabel (.bytes (if o.tdata then 8 else o.val))) }) ++
+  externs.map fun n => { name := n, type := .tlsObject }
+
+/-- An undefined weak thread-local symbol, which `Tls.address` must refuse. -/
+def weakSym : Symbol := { name := "lx_weak", binding := .weak, type := .tlsObject }
+
+/-- The destination and scratch registers, by row: `x0` and the descriptor's fixed registers,
+the intra-procedure-call registers, and both orders of a pair. Only the caller-saved `x0`-`x17`:
+a `Frame.function` body must keep the callee-saved ones (and `x18`, the platform register,
+`x29` and `x30`, the frame record and the link register a leaf's `ret` uses). -/
+def regPairs : List (XReg × XReg) :=
+  [(.X0, .X1), (.X9, .X10), (.X17, .X16), (.X1, .X0), (.X14, .X15), (.X5, .X11),
+   (.X13, .X3), (.X12, .X0), (.X2, .X7), (.X16, .X17), (.X6, .X2), (.X8, .X4)]
+
+/-- The accessors of a program: `(function, symbol)`, `<sym>_a` and `<sym>_b` for every symbol. -/
+def rows : List (String × String) :=
+  ((owns.map (·.name)) ++ externs).flatMap fun s => [(s!"{s}_a", s), (s!"{s}_b", s)]
+
+/-- The addend cases: `(function, addend)`, local-exec to `lx_big + addend`. -/
+def addendRows : List (String × Int64) :=
+  [("lx_big_p8", 8), ("lx_big_p4096", 4096), ("lx_big_pfff8", 0xfff8), ("lx_big_pfffff8", 0xffff8)]
+
+/-- The programs: name, code model, `iePic`. -/
+def progs : List (String × CodeModel × Bool) :=
+  [("nonpic", .nonPic, false), ("pie", .pie, false), ("ie", .pic, true), ("dyn", .pic, false)]
+
+def allXRegs : List XReg :=
+  [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10, .X11, .X12, .X13, .X14, .X15, .X16,
+   .X17, .X18, .X19, .X20, .X21, .X22, .X23, .X24, .X25, .X26, .X27, .X28, .X29, .X30]
+
+def regNum (r : XReg) : Nat := allXRegs.idxOf r
+
+def fnSym (n : String) : Symbol :=
+  { name := n, type := .function, definition := some (.atLabel (.untilLabel s!".Lend_{n}")) }
+
+def modelName : TlsModel → String
+  | .localExec => "LE" | .initialExec => "IE" | .generalDynamic => "GD" | .localDynamic => "LD"
+
+/-- The function `name` around `code`: a leaf, or with a frame record when the code is a call. -/
+def fnItems (name : String) (call : Bool) (code : Code) : Except String (List Item) := do
+  let cfg : FrameConfig := if call then {} else { leaf := true }
+  let items ← Frame.function cfg name [.code { prog := code }]
+  return items ++ [Item.label s!".Lend_{name}"]
+
+/-- An accessor: function name, symbol, the access emitted (`model`, `result`, `clobbers`; the
+code is in `items`), its scratch register, and its items. -/
+structure Fn where
+  name : String
+  sym : String
+  model : TlsModel
+  dst : XReg
+  tmp : XReg
+  clobbers : Clobbers
+  items : List Item
+
+/-- The accessors of a program, through `Tls.address` (and `Emit.localExecSeq` for the addend
+cases). -/
+def functions (cm : CodeModel) (ie addends : Bool) : Except String (List Fn) := do
+  let mut out : Array Fn := #[]
+  for ((fname, s), i) in rows.zipIdx do
+    let (dst, tmp) := regPairs.getD (i % regPairs.length) (.X0, .X1)
+    let a ← Tls.address cm tlsSymbols s dst tmp ie
+    if a.result != dst then throw s!"{fname}: the address is in another register than dst"
+    out := out.push { name := fname, sym := s, model := a.model, dst := a.result, tmp,
+                      clobbers := a.clobbers, items := ← fnItems fname a.isCall a.code }
+  if addends && cm != .pic then
+    for ((fname, k), i) in addendRows.zipIdx do
+      let (dst, tmp) := regPairs.getD (i % regPairs.length) (.X0, .X1)
+      let code := Emit.localExecSeq "lx_big" dst k
+      out := out.push { name := fname, sym := s!"lx_big+{k.toInt}", model := .localExec, dst,
+                        tmp, clobbers := Tls.clobbersOf .localExec dst tmp,
+                        items := ← fnItems fname false code }
+  return out.toList
+
+def tdataItems : List Item :=
+  owns.filter (·.tdata) |>.flatMap fun o =>
+    [Item.align 3 .explicit, Item.label o.name] ++ (Item.int? 8 o.val).toList
+
+def tbssItems : List Item :=
+  owns.filter (!·.tdata) |>.flatMap fun o => [Item.align 4 .explicit, Item.label o.name, Item.zero o.val]
+
+def program (fs : List Fn) : AArch64Asm.Program :=
+  { sections := [{ name := .text, items := fs.flatMap (·.items) },
+                 { name := .tdata, items := tdataItems }, { name := .tbss, items := tbssItems }],
+    symbols := tlsSymbols ++ fs.map (fnSym ·.name) }
+
+def clobberText (c : Clobbers) : String :=
+  let xs := (c.xregs.map regNum).eraseDups.mergeSort (· ≤ ·)
+  s!"{",".intercalate (xs.map toString)} {if c.nzcv then 1 else 0}{if c.sp then " sp" else ""}"
+
+/-- The note's bound at each local-exec accessor: the note lines name the item of the
+`:tprel_hi12:` (`sections[0].items[K]`), which is in exactly one function. -/
+def noteBounds (fs : List Fn) (note : List String) : List (String × String × String) := Id.run do
+  -- Each function's item range in `.text`.
+  let mut ranges : Array (Nat × Nat × Fn) := #[]
+  let mut k := 0
+  for f in fs do
+    ranges := ranges.push (k, k + f.items.length, f)
+    k := k + f.items.length
+  let mut out := #[]
+  for line in note do
+    let some rest := (line.splitOn "sections[0].items[").tail.head? | continue
+    let some idx := ((rest.splitOn "]").headD "").toNat? | continue
+    let bound := match (rest.splitOn "at least ").tail.head? with
+      | some b => ((b.splitOn ",").headD b).trimAscii.toString
+      | none => "-"
+    for (lo, hi, f) in ranges do
+      if lo ≤ idx && idx < hi then out := out.push (f.name, f.sym, bound)
+  return out.toList
+
+def main (args : List String) : IO UInt32 := do
+  let (out, addends) ← match args with
+    | [o] => pure (o, false)
+    | [o, "addends"] => pure (o, true)
+    | _ => IO.eprintln "usage: a64-tls-gen OUTDIR [addends]"; return 2
+  IO.FS.createDirAll out
+  let mut bad := false
+  let mut inv := ""
+  let mut notes := ""
+  for (pname, cm, ie) in progs do
+    let fs ← match functions cm ie addends with
+      | .ok fs => pure fs
+      | .error e => IO.eprintln s!"a64-tls-gen ({pname}): {e}"; return 1
+    let p := program fs
+    match AArch64Asm.check { codeModel := cm, iePic := ie } p with
+    | .ok c => IO.FS.writeFile s!"{out}/gen_{pname}.s" (AArch64Asm.print c)
+    | .error es =>
+      IO.eprintln s!"a64-tls-gen ({pname}): the checker refuses the program: {es.toList.take 5 |>.map toString}"
+      bad := true
+      IO.FS.writeFile s!"{out}/gen_{pname}.s" p.print
+    for f in fs do
+      inv := inv ++ s!"{pname} {f.name} {f.sym} {modelName f.model} {regNum f.dst} {regNum f.tmp} {clobberText f.clobbers}\n"
+    for (fn, sym, b) in noteBounds fs (AArch64Asm.notes p) do
+      notes := notes ++ s!"{pname} {fn} {sym} {b}\n"
+    -- An undefined weak symbol is refused, with and without `iePic`.
+    for ie' in [false, true] do
+      if let .ok _ := Tls.address cm (tlsSymbols ++ [weakSym]) "lx_weak" .X0 .X1 ie' then
+        IO.eprintln s!"a64-tls-gen ({pname}, iePic {ie'}): Tls.address accepted the undefined weak lx_weak"
+        bad := true
+  IO.FS.writeFile s!"{out}/acc.txt" inv
+  IO.FS.writeFile s!"{out}/notes.txt" notes
+  return if bad then 1 else 0
+
+end A64TlsGen
+
+def main (args : List String) : IO UInt32 := A64TlsGen.main args

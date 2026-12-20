@@ -519,6 +519,17 @@ jobs:
         # the protected copy-relocation and canonical-PLT links refused by ld (-no-pie) or
         # agreeing (-pie).
         run: tests/aarch64/pic-harness.sh quick
+      - name: "AArch64: TLS harness"
+        # tests/aarch64/tls/run.sh (milestone 20, step 20.12): accessors by Tls.address under
+        # nonPic, pie and pic (with and without iePic), checked by `check`, their inventory,
+        # words and relocations pinned; linked into -no-pie and -pie executables, shared
+        # libraries loaded at startup and dlopen'ed (dynamic TLS), -z lazy and -z now, run in
+        # three threads with lazy and eager binding: every address against C's, every register
+        # outside the declared clobbers, NZCV, sp, TPIDR_EL0 and q0-q31 kept, the descriptor
+        # resolver's stack within the documented allowance; every linked word against the
+        # relaxation and TPREL model, the lazy descriptor tags, no TEXTREL, the note's TPREL
+        # bounds; the negative controls that show each check fails.
+        run: tests/aarch64/tls/run.sh
       - name: "AArch64: blocks harness"
         # tests/aarch64/blocks/run.sh (milestone 19, step 19.6), quick mode (long in the nightly
         # run): Block.copy and Block.set at every size 0-512 and alignment 1-16 with random

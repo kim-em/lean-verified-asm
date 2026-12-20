@@ -325,6 +325,12 @@ name = "a64-pic-harness"
 root = "A64PicHarness"
 srcDir = "tests"
 
+# The AArch64 TLS harness generator (milestone 20, step 20.12; tests/aarch64/tls/run.sh).
+[[lean_exe]]
+name = "a64-tls-gen"
+root = "A64TlsGen"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "pic-harness"
 root = "PicHarness"

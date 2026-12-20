@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0; see LICENSE.
+#
+# The AArch64 TLS harness (milestone 20, step 20.12; PLAN.md, *Testing*, "TLS"; generator
+# tests/A64TlsGen.lean), the AArch64 counterpart of tests/tls/run.sh:
+#   tests/aarch64/tls/run.sh [REPEAT]                                             (arm64)
+#   PATH=$CROSS/wrap:$CROSS/bin:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT" tests/aarch64/tls/run.sh
+# Follows docs/AARCH64-TOOLCHAIN.md: the AArch64 `gcc`, `as`, `ld`, `objdump` and `readelf`
+# under their native names, every AArch64 program run under `${LXA_EXEC:-}`, bounded by
+# `timeout ${LXA_TLS_TIMEOUT:-300}` (seconds). Further AArch64 binutils can be given in
+# LXA_A64_EXTRA_BIN (directories of tools under their native names, separated by spaces): the
+# harness then runs once more with each, first on PATH and given to `gcc -B`; gcc must resolve
+# `as` and `ld` to that directory (`-print-prog-name`), and every command that builds the
+# harness runs traced (`gcc -v -Wa,-v`, `-Wl,-v`): the as and ld it ran must be the directory's.
+#
+# a64-tls-gen writes four programs of accessors, every access by `Tls.address` and checked by
+# `check` (nonPic, pie, pic with iePic, pic), and their inventory (acc.txt), which must be
+# exactly the one written out below: every accessor's symbol, model, destination and scratch
+# registers, and the clobbers derived here from the model (local-exec dst; initial-exec dst and
+# tmp; the descriptor x0, x1, x30, dst and NZCV). The objects (`as --fatal-warnings`) must hold
+# exactly each model's words with those registers and its relocations against the accessor's
+# own symbol (check_tls.py obj). They are linked, with the driver (driver.c, trampoline.S) and
+# libtls.so (which defines lx_libtls; the driver defines lx_counter), into:
+#   nonpic   gen_nonpic.o in a -no-pie executable;        pie     gen_pie.o in a PIE;
+#   ie-lib   libie.so (gen_ie.o) linked by a PIE;         ie-exe  gen_ie.o in a PIE;
+#   dyn-lib  libdyn.so (gen_dyn.o) linked by a PIE (static TLS);
+#   dyn-dlopen libdyn.so dlopen'ed by a PIE (dynamic TLS: its 1 MiB .tbss);
+#   dyn-now-lib, dyn-now-dlopen  the same with libdynnow.so, linked -z now;
+#   dyn-exe, dyn-nopie  gen_dyn.o in a PIE and in a -no-pie executable;
+# gen_*.o first, so that its .tdata starts the TLS segment. Every library and executable is
+# linked -z text (no TEXTREL may appear), the libraries and executables -z lazy but for
+# libdynnow.so. Each linked accessor must hold the words GNU ld must leave (check_tls.py link):
+# local-exec with the symbol's TPREL, computed here from PT_TLS and the symbol table; the
+# relaxations to local-exec and initial-exec in executables (initial-exec kept for lx_libtls,
+# the descriptor relaxed to initial-exec for it); in the libraries initial-exec and the
+# descriptor kept, each against the one GOT slot or descriptor whose dynamic relocation
+# identifies its symbol (by dynamic symbol, or by symbol index 0 and its TLS offset for the
+# local and hidden ones), and no other TLS dynamic relocation. The note's lower bound
+# (`AArch64Asm.notes`, notes.txt) must not exceed any linked local-exec TPREL, and must equal it
+# for the .tdata symbols (check_tls.py notes).
+#
+# Lazy and eager binding: libdyn.so must have DT_TLSDESC_PLT and DT_TLSDESC_GOT (the lazy
+# descriptor tags) and no BIND_NOW, libdynnow.so neither tag and BIND_NOW. Every executable runs
+# with LD_BIND_NOW unset and set: glibc (2.39 to 2.43, step 20.0) resolves TLS descriptors at load
+# time either way, so no lazy descriptor resolution is reachable and none is claimed tested.
+# DF_STATIC_TLS is not expected (GNU ld on AArch64 never sets it, step 20.0) and only reported.
+#
+# The driver checks, for every accessor, in the main thread and two more at once: the address
+# against C's, every register outside the declared clobbers, NZCV unless declared, sp,
+# TPIDR_EL0, q0-q31, the stack written below sp (none for the static models; for the descriptor
+# at most its 16-byte frame record plus the documented allowance, 4096 bytes), the value in each
+# thread, distinct instances; and must report exactly the number of checks this script
+# computes from its own inventory. The deepest descriptor stack write of each executable is
+# reported, and in the dlopen'ed (dynamic TLS) runs must exceed the frame record (the resolver's
+# slow path ran, so the stack check measured something).
+#
+# Negative controls, each after its pristine twin has run and passed on the same inputs: the
+# allowance at 0 (dyn-dlopen) must fail only `stack`; an accessor's declared clobbers without a
+# register it writes (x1 of a descriptor, dyn-dlopen; tmp of an initial-exec one, ie-lib) only
+# `regs`, at that accessor; an accessor claimed for another symbol only `addr` and `value`,
+# `addr` at that accessor; a driver without its last accessor must exit 0 reporting the shortened
+# inventory's count in full, which the full one's count check refuses; check_tls.py with the
+# thread-pointer offsets moved by 16 must fail every TPREL word of nonpic, and only those, and
+# the obj check against another program's inventory every accessor; the note's exactness must
+# fail for every .tdata accessor, and only for those, when the driver comes first in the link.
+#
+# The addend cases (A64TlsGen.addendRows: local-exec to lx_big plus an addend, by
+# `Emit.localExecSeq`) wait for the pin that accepts local-exec addends (step 20.4): `addends`
+# below turns them on, in the generator and in the inventory.
+set -uo pipefail
+export LC_ALL=C
+addends=${LXA_TLS_ADDENDS:-0}
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+tools="as ld"
+if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_TLS_INNER:-}" ]; then
+  abs=""
+  for d in $LXA_A64_EXTRA_BIN; do
+    a=$(cd "$d" 2>/dev/null && pwd -P) || { echo "a64-tls: LXA_A64_EXTRA_BIN: no directory $d"; exit 2; }
+    for t in $tools readelf objdump; do
+      [ -x "$a/$t" ] || { echo "a64-tls: LXA_A64_EXTRA_BIN: no executable $a/$t"; exit 2; }
+    done
+    abs="$abs $a"
+  done
+  st=0
+  LXA_A64_TLS_INNER=1 "$self" "$@" || st=$?
+  for d in $abs; do
+    s=0; LXA_A64_TLS_INNER=1 LXA_A64_TLS_DIR="$d" PATH="$d:$PATH" "$self" "$@" || s=$?
+    [ $s -gt $st ] && st=$s
+  done
+  exit $st
+fi
+cd "$(dirname "$0")/../../.."
+root=$PWD
+dir=$root/tests/aarch64/tls
+repeat=${1:-1}
+read -r -a ex <<< "${LXA_EXEC:-}"
+if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
+  echo "a64-tls: on $(uname -m), set LXA_EXEC to an AArch64 emulator (e.g. qemu-aarch64 -L SYSROOT)"
+  exit 2
+fi
+B=()
+if [ -n "${LXA_A64_TLS_DIR:-}" ]; then
+  B=("-B$LXA_A64_TLS_DIR/")
+  for t in $tools readelf objdump; do
+    got=$(command -v "$t") && got=$(cd "$(dirname "$got")" && pwd -P)
+    [ "$got" = "$LXA_A64_TLS_DIR" ] || { echo "a64-tls: $t is $(command -v "$t"), not from $LXA_A64_TLS_DIR"; exit 2; }
+  done
+fi
+cc() { gcc ${B[@]+"${B[@]}"} "$@"; }
+for t in $tools; do
+  p=$(cc -print-prog-name=$t)
+  [ -n "$("$p" --version 2>/dev/null)" ] || { echo "a64-tls: gcc's $t ($p) does not run"; exit 2; }
+  [ -z "${LXA_A64_TLS_DIR:-}" ] || [ "$p" = "$LXA_A64_TLS_DIR/$t" ] ||
+    { echo "a64-tls: gcc -B$LXA_A64_TLS_DIR/ uses $p for $t"; exit 2; }
+done
+as --version 2>/dev/null | grep -q aarch64 ||
+  { echo "a64-tls: 'as' ($(command -v as)) is not an AArch64 assembler"; exit 2; }
+lake build a64-tls-gen >/dev/null || { echo "a64-tls: build failed"; exit 2; }
+tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "a64-tls: mktemp -d failed"; exit 2; }
+trap 'rm -rf "$tmp"' EXIT
+timeout_s=${LXA_TLS_TIMEOUT:-300}
+fail=0
+bad() { echo "a64-tls: FAIL: $*"; fail=1; }
+echo "a64-tls: $(ld --version | head -1) ($(command -v ld)), gcc $(gcc -dumpversion)${B[0]:+ ${B[0]}}, addend cases $([ "$addends" = 1 ] && echo on || echo off)"
+
+# With extra binutils, every command that builds the harness runs traced (as in
+# tests/aarch64/builtins/run.sh): its trace must show the directory's own as or ld, by path, and
+# only that tool's version. traced TOOLS LOG CMD...
+Ta=(); Tl=()
+if [ -n "${LXA_A64_TLS_DIR:-}" ]; then
+  D=$LXA_A64_TLS_DIR
+  Ta=(-v -Wa,-v); Tl=(-v -Wl,-v)
+  declare -A tref tver
+  tref=([as]="$("$D/as" -v -o "$tmp/null.o" /dev/null 2>&1 | head -1)" [ld]="$("$D/ld" -v | head -1)")
+  tver=([as]='^GNU assembler version' [ld]='^GNU ld')
+fi
+traced() {
+  local tools=$1 log=$2 t ran ver; shift 2
+  "$@" > "$log" 2>&1 || return 1
+  [ -n "${LXA_A64_TLS_DIR:-}" ] || return 0
+  for t in $tools; do
+    # The tool itself run directly (`as ...`): the one on PATH; otherwise the one in gcc's trace.
+    if [ "$1" = "$t" ]; then ran=$(command -v "$t") && ran=$(cd "$(dirname "$ran")" && pwd -P)/$t
+    else ran=$(awk -v t="$t" '$1 ~ ("(^|/)" t "$") { print $1 }' "$log" | sort -u); fi
+    ver=$(grep -E "${tver[$t]}" "$log" | sort -u)
+    [ "$ran" = "$D/$t" ] && [ "$ver" = "${tref[$t]}" ] ||
+      { echo "a64-tls: '$*' runs $t '$ran' ($ver), not $D/$t (${tref[$t]})"; exit 2; }
+  done
+}
+Av=(); [ -n "${LXA_A64_TLS_DIR:-}" ] && Av=(-v)
+
+gen_args=("$tmp"); [ "$addends" = 1 ] && gen_args+=(addends)
+.lake/build/bin/a64-tls-gen "${gen_args[@]}" || bad "a64-tls-gen (above)"
+cd "$tmp" || exit 2
+
+# The inventory, written out: per row, the accessor, its symbol and its registers (dst, tmp);
+# the model of each symbol in each program; the clobbers from the model.
+cat > rows.txt <<'ROWS'
+lx_own_a lx_own 0 1
+lx_own_b lx_own 9 10
+lx_own_loc_a lx_own_loc 17 16
+lx_own_loc_b lx_own_loc 1 0
+lx_own_hid_a lx_own_hid 14 15
+lx_own_hid_b lx_own_hid 5 11
+lx_big_a lx_big 13 3
+lx_big_b lx_big 12 0
+lx_counter_a lx_counter 2 7
+lx_counter_b lx_counter 16 17
+lx_libtls_a lx_libtls 6 2
+lx_libtls_b lx_libtls 8 4
+ROWS
+# The addend cases: local-exec in nonpic and pie only.
+cat > addend-rows.txt <<'ROWS'
+lx_big_p8 lx_big+8 0 1
+lx_big_p4096 lx_big+4096 9 10
+lx_big_pfff8 lx_big+65528 17 16
+lx_big_pfffff8 lx_big+1048568 1 0
+ROWS
+awk -v addends="$addends" '
+  function model(p, s) {
+    if (p == "ie") return "IE"
+    if (p == "dyn") return "GD"
+    return (s == "lx_counter" || s == "lx_libtls") ? "IE" : "LE" }
+  function line(p, f, s, m, d, t,   c) {
+    if (m == "LE") c = d " 0"
+    else if (m == "IE") c = (d < t ? d "," t : t "," d) " 0"
+    else { c = "0,1"; if (d > 1) c = c "," d; c = c ",30 1" }
+    print p, f, s, m, d, t, c }
+  FILENAME == "rows.txt" { f[++n] = $1; s[n] = $2; d[n] = $3; t[n] = $4; next }
+  { af[++na] = $1; as[na] = $2; ad[na] = $3; at[na] = $4 }
+  END {
+    split("nonpic pie ie dyn", P, " ")
+    for (k = 1; k <= 4; k++) {
+      for (i = 1; i <= n; i++) line(P[k], f[i], s[i], model(P[k], s[i]), d[i], t[i])
+      if (addends == 1 && k <= 2) for (i = 1; i <= na; i++) line(P[k], af[i], as[i], "LE", ad[i], at[i])
+    } }' rows.txt addend-rows.txt > expected-acc.txt
+if ! diff expected-acc.txt acc.txt > acc.diff; then
+  bad "the inventory is not the expected one:"; head -20 acc.diff
+fi
+
+# acc.h for program $1 from inventory $2 (the driver's table): the clobbers as a mask, the
+# symbol's initial value and whether C can find its address, and whether it is the second
+# accessor of its symbol.
+acch() {
+  awk -v p="$1" '$1 == p {
+    n = split($7, x, ","); m = 0; for (i = 1; i <= n; i++) m += 2 ^ x[i]
+    base = $3; sub(/\+.*/, "", base)
+    init = (base == "lx_own") ? 4369 : (base == "lx_own_loc") ? 8738 : (base == "lx_own_hid") ? 13107 : \
+      (base == "lx_counter") ? 5 : (base == "lx_libtls") ? 7 : 0
+    w = (base != "lx_own_loc" && base != "lx_own_hid")
+    printf "ACC(\"%s\", \"%s\", %d, %.0fUL, %d, %d, %d, %d, %d)\n", $2, $3, $5, m, $8, $4 == "GD", init, w, ($2 ~ /_b$/) }' "$2"
+}
+# The checks driver.c must report for program $1 by inventory $2: per accessor and thread, regs,
+# sp, tpidr, simd, stack and value, nzcv unless declared, addr where C finds the address, same for
+# a second accessor; then distinct and kept.
+expect() {
+  awk -v p="$1" '$1 == p {
+    base = $3; sub(/\+.*/, "", base)
+    c = 6 + ($8 == 0) + (base != "lx_own_loc" && base != "lx_own_hid") + ($2 ~ /_b$/)
+    n += 3 * c + 2 }
+    END { print n + 0 }' "$2"
+}
+
+# The objects, and their words and relocations.
+for p in nonpic pie ie dyn; do
+  traced as "gen_$p.as" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "gen_$p.o" "gen_$p.s" ||
+    { bad "as rejects gen_$p.s"; head -5 "gen_$p.as"; continue; }
+  python3 -I "$dir/check_tls.py" obj "$p" "gen_$p.o" expected-acc.txt || fail=1
+done
+printf '__thread long lx_libtls = 7;\n' > libtls.c
+traced "as ld" libtls.log cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} -O1 -fPIC -shared -Wl,-z,text -o libtls.so libtls.c ||
+  { bad "building libtls.so failed"; head -5 libtls.log; }
+traced as tramp.log cc ${Ta[@]+"${Ta[@]}"} -c -o trampoline.o "$dir/trampoline.S" ||
+  { bad "trampoline.S does not assemble"; head -5 tramp.log; }
+lib() { # name obj z
+  traced ld "$1.log" cc ${Tl[@]+"${Tl[@]}"} -shared -Wl,-z,text -Wl,-z,"$3" -Wl,-soname,"$1" -o "$1" "$2" -L. -ltls ||
+    { bad "linking $1 failed"; head -5 "$1.log"; }
+}
+lib libie.so gen_ie.o lazy
+lib libdyn.so gen_dyn.o lazy
+lib libdynnow.so gen_dyn.o now
+cflags=(-O1 -Wall -Werror -pthread -Wl,-z,text -Wl,--export-dynamic)
+libs=(-L. -Wl,--no-as-needed -ltls -ldl -Wl,-rpath,"$tmp")
+# The executables: NAME, its program, the objects linked first, and its link flags.
+declare -A eprog eobjs eflags
+exe() { local n=$1; eprog[$n]=$2; eobjs[$n]=$3; shift 3; eflags[$n]="$*"; }
+exe nonpic nonpic gen_nonpic.o -fno-pie -no-pie
+exe pie pie gen_pie.o -fPIE -pie
+exe ie-lib ie "" -fPIE -pie -lie
+exe ie-exe ie gen_ie.o -fPIE -pie
+exe dyn-lib dyn "" -fPIE -pie -ldyn
+exe dyn-dlopen dyn "" -fPIE -pie -DLX_DLOPEN=\"libdyn.so\"
+exe dyn-now-lib dyn "" -fPIE -pie -ldynnow
+exe dyn-now-dlopen dyn "" -fPIE -pie -DLX_DLOPEN=\"libdynnow.so\"
+exe dyn-exe dyn gen_dyn.o -fPIE -pie
+exe dyn-nopie dyn gen_dyn.o -fno-pie -no-pie
+# The note's twin: nonpic with the driver's objects first (lx_counter's .tdata then starts the
+# segment).
+exe nonpic-late nonpic "" -fno-pie -no-pie gen_nonpic.o
+# build NAME [INV [OUT]]: the driver of NAME with acc.h of its program from the inventory INV
+# (default the generator's acc.txt), into OUT (default NAME), its objects first.
+build() {
+  local n=$1 inv=${2:-acc.txt} o=${3:-$1} fl
+  read -r -a fl <<< "${eflags[$n]}"
+  mkdir -p "$o"; acch "${eprog[$n]}" "$inv" > "$o/acc.h"
+  traced "as ld" "$o/build.log" cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} "${cflags[@]}" -I"$o" -o "$o/main" \
+    ${eobjs[$n]} "$dir/driver.c" trampoline.o -Wl,-z,lazy "${fl[@]}" "${libs[@]}" ||
+    { bad "building $o failed"; grep -iE 'error|undefined|warning' "$o/build.log" | head -5; }
+}
+for e in "${!eprog[@]}"; do build "$e"; done
+execs=(nonpic pie ie-lib ie-exe dyn-lib dyn-dlopen dyn-now-lib dyn-now-dlopen dyn-exe dyn-nopie)
+
+# ELF kind and TEXTREL of every output, and the lazy-binding tags.
+kind() {
+  local h d t
+  h=$(readelf -hW "$1" 2>&1) && d=$(readelf -dW "$1" 2>&1) || { echo unreadable; return; }
+  t=$(awk '$1 == "Type:" { print $2 }' <<< "$h")
+  if [ "$t" = DYN ]; then if grep -qE 'FLAGS_1.*[ :]PIE( |$)' <<< "$d"; then t=pie; else t=shared; fi
+  elif [ "$t" = EXEC ]; then t=exec; fi
+  echo "$t"
+}
+for f in libtls.so libie.so libdyn.so libdynnow.so "${execs[@]/%//main}" nonpic-late/main; do
+  [ -f "$f" ] || continue
+  readelf -dW "$f" > "$f.dyn" 2>&1 || { bad "readelf -dW $f fails"; continue; }
+  if grep -q TEXTREL "$f.dyn"; then bad "$f has TEXTREL"; fi
+  case $f in *.so) want=shared ;; nonpic/*|nonpic-late/*|dyn-nopie/*) want=exec ;; *) want=pie ;; esac
+  [ "$(kind "$f")" = "$want" ] || bad "$f is a $(kind "$f") output, expected $want"
+done
+for t in TLSDESC_PLT TLSDESC_GOT; do
+  grep -q "($t)" libdyn.so.dyn || bad "libdyn.so (-z lazy) has no DT_$t"
+  if grep -q "($t)" libdynnow.so.dyn; then bad "libdynnow.so (-z now) has DT_$t"; fi
+done
+if grep -qE 'BIND_NOW|FLAGS_1.* NOW' libdyn.so.dyn; then bad "libdyn.so (-z lazy) is BIND_NOW"; fi
+grep -qE 'BIND_NOW' libdynnow.so.dyn || bad "libdynnow.so (-z now) is not BIND_NOW"
+statictls=$(grep -l STATIC_TLS libie.so.dyn libdyn.so.dyn 2>/dev/null | tr '\n' ' ')
+
+# The linked words.
+link() { python3 -I "$dir/check_tls.py" link "$@" > "link-$1-$(basename "$2" | tr / -).log" || {
+  fail=1; cat "link-$1-$(basename "$2" | tr / -).log"; }; }
+link shared libie.so gen_ie.o expected-acc.txt ie
+link shared libdyn.so gen_dyn.o expected-acc.txt dyn
+link shared libdynnow.so gen_dyn.o expected-acc.txt dyn
+for e in nonpic:nonpic:gen_nonpic.o pie:pie:gen_pie.o ie-exe:ie:gen_ie.o dyn-exe:dyn:gen_dyn.o \
+    dyn-nopie:dyn:gen_dyn.o nonpic-late:nonpic:gen_nonpic.o; do
+  IFS=: read -r n p o <<< "$e"
+  python3 -I "$dir/check_tls.py" link exe "$n/main" "$o" expected-acc.txt "$p" > "$n/link.log" ||
+    { fail=1; cat "$n/link.log"; }
+done
+nlinked=$(cat link-*.log */link.log 2>/dev/null | sed -n 's/^check_tls: ok: \([0-9]*\) accessors.*/\1/p' | awk '{ n += $1 } END { print n + 0 }')
+for e in nonpic:nonpic pie:pie; do
+  IFS=: read -r n p <<< "$e"
+  python3 -I "$dir/check_tls.py" notes "$n/main" expected-acc.txt notes.txt "$p" || fail=1
+done
+
+# The runs. run NAME LOG ARGS...: the driver's output in LOG, its status returned.
+run() {
+  local n=$1 log=$2 s=0; shift 2
+  timeout "$timeout_s" ${ex[@]+"${ex[@]}"} "./$n/main" "$@" > "$log" 2>&1 || s=$?
+  return $s
+}
+prog_of() { case $1 in nonpic*) echo nonpic ;; pie) echo pie ;; ie-*) echo ie ;; *) echo dyn ;; esac; }
+nrun=0; nchecks=0; stackrep=""
+for e in "${execs[@]}"; do
+  [ -x "$e/main" ] || continue
+  want=$(expect "$(prog_of "$e")" expected-acc.txt)
+  deep=0
+  for _ in $(seq "$repeat"); do
+    for now in "" 1; do
+      s=0; LD_BIND_NOW=$now run "$e" "$e/run.out" || s=$?
+      line=$(tail -n 1 "$e/run.out")
+      if [ $s -ne 0 ]; then bad "$e (LD_BIND_NOW=$now) exits $s:"; head -10 "$e/run.out"; continue; fi
+      if [[ $line =~ ^ok\ ([0-9]+)\ checks\;\ stack\ ([0-9]+)\ ([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -eq "$want" ]; then
+        nrun=$((nrun + 1)); nchecks=$((nchecks + BASH_REMATCH[1]))
+        [ "${BASH_REMATCH[2]}" -gt "$deep" ] && deep=${BASH_REMATCH[2]}
+      else bad "$e (LD_BIND_NOW=$now) reports '$line', expected ok $want checks"; fi
+    done
+  done
+  case $e in *dlopen) [ "$deep" -gt 16 ] || bad "$e: the descriptor calls wrote $deep bytes below sp, no more than their frame record: the dynamic-TLS path did not run" ;; esac
+  case $e in dyn-*) stackrep="$stackrep $e:$deep" ;; esac
+done
+
+# The negative controls. ctl NAME EXE INV CLASSES FN ARGS...: the driver of EXE built from the
+# inventory INV (as NAME), run with ARGS, must fail, every failure of one of CLASSES (`|`
+# separated), at least one at accessor FN of the first class; the twin (EXE as built from the
+# generator's inventory) ran and passed above.
+nctl=0
+ctl() {
+  local n=$1 e=$2 inv=$3 cls=$4 fn=$5 o s=0; shift 5
+  [ -x "$e/main" ] && grep -q '^ok ' "$e/run.out" || { bad "control $n: its twin $e did not run and pass"; return; }
+  if [ "$inv" != - ]; then o=ctl-$n; build "$e" "$inv" "$o"; else o=$e; fi
+  run "$o" "ctl-$n.out" "$@" || s=$?
+  if [ $s -eq 0 ]; then bad "control $n passes"; return; fi
+  if grep '^FAIL' "ctl-$n.out" | grep -qvE "^FAIL ($cls): "; then
+    bad "control $n fails other checks than $cls:"; grep '^FAIL' "ctl-$n.out" | grep -vE "^FAIL ($cls): " | head -3; return; fi
+  grep -qE "^FAIL ${cls%%|*}: [^:]*: $fn " "ctl-$n.out" || { bad "control $n: no ${cls%%|*} failure at $fn"; head -3 "ctl-$n.out"; return; }
+  nctl=$((nctl + 1))
+}
+ctl stack dyn-dlopen - stack lx_own_a 0
+awk '$1 == "dyn" && $2 == "lx_own_a" { $7 = ($5 > 1) ? "0," $5 ",30" : "0,30" } { print }' acc.txt > inv-regs.txt
+ctl regs-desc dyn-dlopen inv-regs.txt regs lx_own_a
+awk '$1 == "ie" && $2 == "lx_counter_a" { $7 = $5 } { print }' acc.txt > inv-regs-ie.txt
+ctl regs-ie ie-lib inv-regs-ie.txt regs lx_counter_a
+awk '$1 == "dyn" && $2 == "lx_own_a" { $3 = "lx_big" } { print }' acc.txt > inv-addr.txt
+ctl addr dyn-dlopen inv-addr.txt "addr|value" lx_own_a
+# The shortened run: complete, and refused by the full inventory's count.
+awk '!($1 == "dyn" && $2 == "lx_libtls_b")' acc.txt > inv-short.txt
+build dyn-dlopen inv-short.txt short
+s=0; run short short.out || s=$?
+k=$(sed -n 's/^ok \([0-9]*\) checks; stack [0-9]* [0-9]*$/\1/p' short.out)
+if [ $s -ne 0 ] || [ "${k:-x}" != "$(expect dyn inv-short.txt)" ]; then
+  bad "the shortened run does not complete with the shortened count ($(expect dyn inv-short.txt)): $(tail -1 short.out)"
+elif [ "$k" -eq "$(expect dyn expected-acc.txt)" ]; then bad "the full inventory's count accepts the shortened run"
+else nctl=$((nctl + 1)); fi
+# check_tls.py's own controls.
+nle=$(awk '$1 == "nonpic" && ($4 == "LE" || $3 == "lx_counter")' expected-acc.txt | wc -l)
+python3 -I "$dir/check_tls.py" link exe nonpic/main gen_nonpic.o expected-acc.txt nonpic 16 > tp16.out
+if [ "$(grep -c '^FAIL link: ' tp16.out)" -eq "$nle" ] && [ "$(grep -c . tp16.out)" -eq "$nle" ]; then nctl=$((nctl + 1))
+else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of nonpic:"; head -3 tp16.out; fi
+python3 -I "$dir/check_tls.py" obj dyn gen_ie.o expected-acc.txt > objx.out
+if [ "$(grep -c '^FAIL obj: ' objx.out)" -eq 12 ] && [ "$(grep -c . objx.out)" -eq 12 ]; then nctl=$((nctl + 1))
+else bad "the obj check of gen_ie.o against dyn's inventory does not fail each of its 12 accessors once:"; head -3 objx.out; fi
+ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
+python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out
+if [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
+else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors:"; head -3 late.out; fi
+[ "$nctl" -eq 8 ] || bad "$nctl of the 8 negative controls passed"
+
+if [ $fail -eq 0 ]; then
+  echo "a64-tls: ok ($(ld --version | head -1); $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"
+fi
+exit $fail
