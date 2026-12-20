@@ -66,8 +66,11 @@ hexadecimal and negative spellings of logical immediates), and the checker
   subset of the features.
 * **probe words** (`probeWords`): the single-bit mutants of every distinct accepted word of
   step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
-  of its fixed fields jointly. The decoder must refuse each forbidden by its fields
-  (`byDesignRefusal`, checked in `gen`, with no tool); of the others, each that `objdump -M
+  of its fixed fields jointly, and each form's fixed fields with each field at every value,
+  operands 0 (`fixedFieldWords`). The decoder must refuse each forbidden by its fields
+  (`byDesignRefusal`, checked in `gen`, with no tool), and read each legal by its fields (some
+  form's fixed fields, `formsOf`, and no semantic refusal) as that form, also with no tool; of
+  the others, each that `objdump -M
   no-aliases` calls undefined or aborts on (`maxCrashes`), and decode each it reads as one of
   the forms (`formMnemonics`) to one with its mnemonic, which `as` assembles back to the probe;
   inside the forms' encoding classes (`atomicClass`) `objdump` must read every other as a form.
@@ -1136,12 +1139,14 @@ def genAtomic (m : Mode) : Gen Unit := do
   for mk in caspOps do
     -- Every value of each pair, the other a valid pair (`gen` checks the checker against the
     -- even-and-next rule on each): the compare pair, all 32 × 32, with `x4, x5`; the new pair
-    -- with `x0, x1` (identical pairs among them); base `x8`. And every base, 0 to 31 (`sp`),
-    -- with distinct pairs, identical ones, and `x28, x29` with `x30, xzr`.
+    -- with `x0, x1` (identical pairs among them); base `x8`. And again with the other pair the
+    -- zero-register pair `x30, xzr` (`w30, wzr`), whose second register is no encoded field.
     for a in [0:32] do
       for b in [0:32] do
         emit' cls (mk a b 4 5 8)
         emit' cls (mk 0 1 a b 8)
+        emit' cls (mk a b 30 31 8)
+        emit' cls (mk 30 31 a b 8)
     -- The whole valid space: every valid compare pair, every valid new pair (`x30, xzr` among
     -- them, identical pairs included), every base (`sp` as 31).
     for s in [0:16] do
@@ -2005,7 +2010,7 @@ def atomicClass (w : Nat) : Option String :=
 word in one of the forms' encoding classes (`atomicClass`) with no form's fixed fields
 (`formsOf`, derived from `Form.fields`: a fixed field off every form's value, such as a
 should-be-one field not all ones, an opcode no form has or a `dmb` option with no name; `gen`
-checks every value of every fixed field of every form is caught or selects another form);
+probes each form's fixed fields with each field at every value, `fixedFieldWords`);
 and, written out, the Arm ARM's
 semantic refusals of a form's operand fields (`size 001000 o2 L o1 Rs o0 Rt2 Rn Rt`): a
 store-exclusive whose `Rs` is its `Rt`, its `Rt2` (a pair) or its `Rn` (not 31), a
@@ -2112,10 +2117,21 @@ def maxCrashes : Nat := 64
 word of every form but `casp`, whose valid space alone is 8192 words). -/
 def mutantCap : Nat := 1024
 
+/-- Each form's fixed-field words: its fixed fields (`Form.pattern`), operands 0, with each
+field at each of its values in turn (`0xf8a0c000`, `ldapr`'s pattern with `Rs = 0`, among
+them). Probes (`probeWords`), so the decoder must refuse each that is no form's, and read each
+that is a form's as that form. -/
+def fixedFieldWords (f : Form) : List Nat :=
+  let v := f.pattern.2
+  f.fields.flatMap fun (_, lo, wd, _) =>
+    let cleared := v &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))
+    (List.range (2 ^ wd)).map fun x => cleared ||| (x <<< lo)
+
 /-- The probe words of the decoder: the single-bit mutants of the distinct accepted words of
 step 20.5's forms (at most `mutantCap` of each form) (each word with each of its 32 bits flipped), and every value of every field
 (`Form.fields`, all `2 ^ width`) of each form's word at base `x4` (`Form.toInstr`), the other
-fields kept, and every value of every pair of its fixed (non-operand) fields jointly. Distinct, in a fixed order. -/
+fields kept, and every value of every pair of its fixed (non-operand) fields jointly; and each
+form's fixed-field words (`fixedFieldWords`). Distinct, in a fixed order. -/
 def probeWords (is : Array Inst) : Array Nat := Id.run do
   let mut words : Std.HashSet Nat := {}
   let mut seen : Std.HashSet Nat := {}
@@ -2135,6 +2151,9 @@ def probeWords (is : Array Inst) : Array Nat := Id.run do
       let m := w ^^^ (1 <<< j)
       unless seen.contains m do seen := seen.insert m; out := out.push m
   for f in Form.all do
+    for m in fixedFieldWords f do
+      unless seen.contains m do seen := seen.insert m; out := out.push m
+    -- (`gen` fails if the checker refuses `f.toInstr 4`.)
     let .ok a := checkInstr allFeatures (f.toInstr 4) | continue
     let w := readLe a.bytes
     for (_, lo, wd, _) in f.fields do
@@ -2293,25 +2312,35 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   for f in tripFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
   unless tripFails.isEmpty do fail := 1
   IO.println s!"a64-encoding-oracle: all {nTrip} probe words the decoder accepts re-encode to themselves under exactly the feature subsets their forms need ({tripFails.size} failures)"
-  -- The derived field rule covers every fixed field of every form: each other value of it, the
-  -- rest of the form's fixed fields kept (operands 0), leaves the form's class, or selects
-  -- another form, or is refused by `byDesignRefusal`. And the checker's word of each form has
-  -- the form's fixed fields (`Form.pattern`).
-  let mut nCover := 0
+  -- Every legal probe (some form's fixed fields, `formsOf`, and not refused by
+  -- `byDesignRefusal`) the decoder reads as one of those forms, with no tool: `objdump`
+  -- calling it undefined, or aborting on it, is no evidence it may be refused.
+  let mut nLegal := 0
+  let mut legalFails : Array String := #[]
+  for w in ms do
+    let fs := formsOf w
+    if fs.isEmpty || (byDesignRefusal w).isSome then continue
+    nLegal := nLegal + 1
+    match AArch64Asm.Decode.decodeBytes (le4 w) with
+    | none => legalFails := legalFails.push s!"probe {hexDigits w}: has the fixed fields of {fs.map reprStr} and no refused operands, but the decoder refuses it"
+    | some d =>
+      unless (Form.ofInstr d).any fs.contains do
+        legalFails := legalFails.push s!"probe {hexDigits w}: has the fixed fields of {fs.map reprStr}, but decodes to {Print.instr d}"
+  for f in legalFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
+  unless legalFails.isEmpty do fail := 1
+  IO.println s!"a64-encoding-oracle: the decoder reads all {nLegal} legal probe words (a form's fixed fields, operands allowed) as their forms ({legalFails.size} failures)"
+  -- Each form's fixed-field words are among the probes (above), and the checker's word of each
+  -- form has the form's fixed fields (`Form.pattern`).
+  let mut nFixed := 0
   for f in Form.all do
+    nFixed := nFixed + (fixedFieldWords f).length
     let (m, v) := f.pattern
-    if let .ok a := checkInstr allFeatures (f.toInstr 4) then
+    match checkInstr allFeatures (f.toInstr 4) with
+    | .ok a =>
       unless readLe a.bytes &&& m == v do
         IO.eprintln s!"FAIL: {reprStr f}: the checker's word {hexDigits (readLe a.bytes)} lacks the form's fixed fields"; fail := 1
-    for (name, lo, wd, x) in f.fields do
-      let some x := x | continue
-      for y in [0:2 ^ wd] do
-        if y == x then continue
-        let w := (v &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))) ||| (y <<< lo)
-        nCover := nCover + 1
-        unless (atomicClass w).isNone || !(formsOf w).isEmpty || (byDesignRefusal w).isSome do
-          IO.eprintln s!"FAIL: {reprStr f}: {name} = {y} ({hexDigits w}) is neither refused nor another form"; fail := 1
-  IO.println s!"a64-encoding-oracle: every fixed field of every form is covered by the field rule ({nCover} values)"
+    | .error e => IO.eprintln s!"FAIL: {reprStr f}: the checker refuses {Print.instr (f.toInstr 4)} ({e})"; fail := 1
+  IO.println s!"a64-encoding-oracle: the probes hold every form's fixed-field words ({nFixed}, each field at every value, operands 0)"
   -- The classes small enough to check whole (`exhaustiveFailures`).
   let (exFails, exN) := exhaustiveFailures
   for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
@@ -2393,6 +2422,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let mut pats : Std.HashMap Form (Std.HashSet (List Nat × Option Nat)) := {}
   let mut vals : Std.HashMap (Form × Nat) (Std.HashSet Nat) := {}
   let mut sweeps : Std.HashMap (Form × Bool) (Std.HashSet (Nat × Nat)) := {}
+  let mut zrSweeps : Std.HashMap (Form × Bool) (Std.HashSet (Nat × Nat)) := {}
   let mut diag : Std.HashMap Form (Std.HashSet (Nat × Nat)) := {}
   let mut kinds : Std.HashMap Form (Std.HashSet (String × String)) := {}
   let mut validSpace : Std.HashMap Form (Std.HashSet (Nat × Nat × Nat)) := {}
@@ -2412,6 +2442,8 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     if let some ((c, c2), (t, t2)) := caspPairsOf i.instr then
       if validPair t t2 then sweeps := sweeps.insert (f, false) ((sweeps.getD (f, false) {}).insert (c, c2))
       if validPair c c2 then sweeps := sweeps.insert (f, true) ((sweeps.getD (f, true) {}).insert (t, t2))
+      if (t, t2) == (30, 31) then zrSweeps := zrSweeps.insert (f, false) ((zrSweeps.getD (f, false) {}).insert (c, c2))
+      if (c, c2) == (30, 31) then zrSweeps := zrSweeps.insert (f, true) ((zrSweeps.getD (f, true) {}).insert (t, t2))
       if c == t && c2 == t2 then diag := diag.insert f ((diag.getD f {}).insert (c, c2))
       kinds := kinds.insert f ((kinds.getD f {}).insert (pairKind c c2, pairKind t t2))
       if validPair c c2 && validPair t t2 then
@@ -2435,6 +2467,10 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         npat := npat + n
         unless n == 32 * 32 do
           IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair valid"; fail := 1
+        let n := (zrSweeps.getD (f, newPair) {}).size
+        npat := npat + n
+        unless n == 32 * 32 do
+          IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair x30, xzr"; fail := 1
       let n := (diag.getD f {}).size
       npat := npat + n
       unless n == 32 * 32 do

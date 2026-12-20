@@ -2717,7 +2717,8 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     (the zero register, or `sp` as the base). Every register slot of every form also takes
     every value, 0 to 31, in an accepted sample (the other slots distinct registers below 31),
     `casp`'s pairs every valid pair. Each `casp` gets all 32 × 32 values of its compare pair
-    with a valid new pair, of its new pair with a valid compare pair, and of the two pairs
+    with a valid new pair, of its new pair with a valid compare pair, each again with the
+    other pair the zero-register pair (`x30`, `xzr`), and of the two pairs
     together (identical), with one representative of each invalid kind of pair (an odd first
     register, a repeated one, one not followed by the next, an even register below 30 followed
     by `xzr`, `x30` followed by another) in each pair, all 25 combinations; and the whole valid
@@ -2742,8 +2743,10 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     checked in Lean with no tool. The field rule is derived from the forms' fields: a word in
     one of the forms' encoding classes whose fixed fields are no form's (a should-be-one `Rs` or
     `Rt2` not all ones, which `objdump` sometimes ignores, an opcode no form has, a `dmb`
-    option with no name, a `clrex` with `CRm` other than `1111`), checked to catch every other
-    value of every fixed field of every form that selects no other form. Written out beside it
+    option with no name, a `clrex` with `CRm` other than `1111`), each form's fixed fields at
+    every value, operands 0, among the probes. A probe that is legal by the same rules (some
+    form's fixed fields, no semantic refusal) the decoder must read as that form, also in Lean,
+    so `objdump` calling it undefined or aborting on it proves nothing. Written out beside it
     are only the semantic refusals: a CONSTRAINED UNPREDICTABLE exclusive overlap and a `casp`
     with an odd first register. `objdump -M
     no-aliases` decodes the probes in batches; a batch it aborts on (Ubuntu's 2.42 does, on
