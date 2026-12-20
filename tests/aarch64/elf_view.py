@@ -84,7 +84,8 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
                                                 symbol's NAME `[SECTION]`);
           rel SECTION AT TYPE TARGET            each relocation of a TLS type, against an
                                                 STT_TLS symbol, into an SHF_TLS section, or of
-                                                any type inside a `text` function (AT
+                                                any type whose written bytes (r_offset, plus its
+                                                type's width) meet a `text` function (AT
                                                 `FUNC+0xOFF` inside the FUNC symbol that covers
                                                 it, else `+0xOFF`; TARGET the symbol and its
                                                 signed addend, `lx_v+0x1`);
@@ -92,8 +93,9 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
                                                 bytes before relocation, as 32-bit words in hex;
         so the records cover every byte and every relocation of each TLS section and function;
         and then `err WHY` for what no expectation may hold: an SHT_REL section, a TLS symbol
-        outside a TLS section, or outside its section's bytes, or a function outside its
-        section's file bytes.
+        outside a TLS section, or outside its section's bytes, a function outside its section's
+        file bytes, or a recorded relocation that crosses a `text` function's or a TLS
+        section's bounds, or whose width is not known.
     elf_view.py tlscheck OBJ EXPECTED
         OBJ's `tls` records are exactly EXPECTED's lines (but blank and `#` lines), as a
         multiset, with no field unchecked: prints `FAIL: OBJ: missing R` and `FAIL: OBJ: extra R`
@@ -468,6 +470,26 @@ TLS_RELOCS.update({1028: "TLS_DTPMOD64", 1029: "TLS_DTPREL64", 1030: "TLS_TPREL6
 # The data relocations a TLS section's initialiser may carry, by name; any other type prints as
 # its number (R_AARCH64_#N).
 DATA_RELOCS = {257: "ABS64", 258: "ABS32", 259: "ABS16", 260: "PREL64", 261: "PREL32", 262: "PREL16"}
+
+
+def reloc_width(typ):
+    """The bytes a relocation of TYPE writes at its offset (include/elf/aarch64.h, binutils 2.46):
+    none for R_AARCH64_NONE; the data relocations' 8, 4 or 2; one instruction's 4 for the static
+    instruction relocations (263 to 313, and the TLS ones, 512 to 573); 8 (16 for TLSDESC) for
+    the dynamic ones. None for any other type, whose extent this view does not know."""
+    if typ in (0, 256):
+        return 0
+    if typ in (257, 260, 307):
+        return 8
+    if typ in (258, 261, 308):
+        return 4
+    if typ in (259, 262):
+        return 2
+    if 263 <= typ <= 313 or 512 <= typ <= 573:
+        return 4
+    if 1024 <= typ <= 1032:
+        return 16 if typ == 1031 else 8
+    return None
 SHF_TLS, STT_FUNC, STT_SECTION, STT_TLS = 0x400, 2, 3, 6
 SHN_UNDEF, SHN_ABS, SHN_COMMON = 0, 0xFFF1, 0xFFF2
 BINDS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK"}
@@ -485,7 +507,8 @@ def tls_records(path):
       symbols, and each symbol a TLS record below refers to (WHERE: its section's name, UND,
       ABS or COM; a section symbol's NAME is `[SECTION]`);
     - `rel SECTION AT TYPE TARGET`, for each relocation of a TLS type, against an STT_TLS
-      symbol, or applying to an SHF_TLS section, and each of any type inside a `text` function (AT: `FUNC+0xOFF` inside the FUNC symbol of
+      symbol, or applying to an SHF_TLS section, and each of any type whose written bytes meet a
+      `text` function (AT: `FUNC+0xOFF` inside the FUNC symbol of
       SECTION that covers it, otherwise `+0xOFF`; TARGET the symbol and the signed addend,
       `lx_v+0x1` or `lx_v-0x1`);
     - `text SECTION FUNC WORDS`, for each FUNC symbol a TLS relocation lies inside: its bytes as
@@ -558,9 +581,26 @@ def tls_records(path):
             rels.append((tgt, off, typ, k, add, fn, tls))
             if tls and fn:
                 texts[(tgt, fn)] = None
+    # A relocation writes [off, off + width): it is recorded when that range meets a recorded
+    # function (not only when it starts in one), and one that crosses a recorded function's or a
+    # TLS section's boundary, or whose width is not known, is an `err` no expectation holds.
+    regions = {}
+    for tgt, (v, z, n) in texts:
+        regions.setdefault(tgt, []).append((v, v + z, f"the function {n}"))
+    for i, h in enumerate(sh):
+        if h[2] & SHF_TLS:
+            regions.setdefault(i, []).append((0, h[5], f"the TLS section {names[i]}"))
     for tgt, off, typ, k, add, fn, tls in rels:
-        if not tls and (tgt, fn) not in texts:
+        w = reloc_width(typ)
+        meets = [(a, b, what) for a, b, what in regions.get(tgt, []) if off < b and a < off + max(w or 1, 1)]
+        if not tls and not meets:
             continue
+        if w is None:
+            err.append(f"err the relocation of type {typ} at {names[tgt]}+{off:#x} has no known width")
+        for a, b, what in meets:
+            if w and not (a <= off and off + w <= b):
+                err.append(f"err the relocation {DATA_RELOCS.get(typ) or TLS_RELOCS.get(typ) or typ} at "
+                           f"{names[tgt]}+{off:#x} ({w} bytes) crosses {what}'s bounds [{a:#x}, {b:#x})")
         wanted.add(k)
         at = f"{fn[2]}+{off - fn[0]:#x}" if fn else f"+{off:#x}"
         tn = f"R_AARCH64_{TLS_RELOCS.get(typ) or DATA_RELOCS.get(typ) or f'#{typ}'}"

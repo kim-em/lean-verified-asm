@@ -2944,9 +2944,11 @@ writes its source; the script assembles, links and runs, every program bounded b
   that is not zero), every TLS symbol and every symbol a recorded relocation names (binding,
   visibility, type, section or `UND`, value and size), every relocation of a TLS type, against a
   TLS symbol or into a TLS section, the words of each function such a relocation lies in, before
-  relocation, and every relocation of any type inside such a function (type, symbol and signed
-  addend, and the function and offset it applies at), as the assembler wrote them: the records
-  cover every byte and every relocation of each TLS section and of each such function. `elf_view.py tlscheck` compares the object's whole set of such records
+  relocation, and every relocation of any type whose written bytes (`r_offset` to `r_offset`
+  plus its type's width) meet such a function (type, symbol and signed addend, and the function
+  and offset it applies at), as the assembler wrote them: the records cover every byte and every
+  relocation of each TLS section and of each such function. A relocation that crosses one's
+  bounds, or whose width is not known, is a record of its own that no expectation holds. `elf_view.py tlscheck` compares the object's whole set of such records
   with it exactly, so no field of a record goes unchecked, and a symbol lying outside its
   section's bytes is a record of its own that no expectation holds. The table fixes, for
   instance, the access object's `lx_f` as `mrs x0, tpidr_el0`, the local-exec pair at
@@ -2967,7 +2969,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   `weak-over` with its `lx_w` initialised with a local `.bss` address (an `R_AARCH64_ABS64` in
   `.rela.tdata`), and with it initialised 1 for 0; of `le-align64` with its last byte changed,
   outside the one byte C reads; of `le-edge` with an `R_AARCH64_ABS32` at `lx_f`'s `ret`, which
-  the link would overwrite; and of the `le-undef` negative with its pair moved after the `ret`.
+  the link would overwrite; of `le-over` with an `R_AARCH64_ABS64` starting four bytes before
+  `lx_f`, whose eight bytes overwrite its `mrs`; and of the `le-undef` negative with its pair
+  moved after the `ret`.
   The strong definitions or the
   refusal would mask each; each must fail its check, with exactly its own missing and extra
   records. That library must define
@@ -2981,9 +2985,12 @@ writes its source; the script assembles, links and runs, every program bounded b
   pair replaced by initial-exec (to `lx_d` for the undefined-name negative). The twin is read as
   `as` reads the source, not by its spelling: statements as mnemonics and comma-separated
   operands, each without its blanks or optional `#` (`lsl #12`, `lsl 12`, or no shift, which `as`
-  infers and `lx_f`'s words check), so it rewrites exactly the one pair, and the source must have
-  no other `tprel` operand. The controls' copies of the fixtures that change the access are
-  made by the same reader (`pairedit`), by statement. Both objects' TLS
+  infers and `lx_f`'s words check), each `label:` prefix a statement of its own, so it rewrites
+  exactly the one pair (labels alone may come between its adds, and are never moved or
+  duplicated), and the source must have no other `tprel` operand. That reader is
+  `tests/aarch64/asm_edit.py`, and it makes every control's copy of a fixture that changes a
+  statement (the access, an initialiser, a label, an instruction found by its operands), in
+  both harnesses; a respelling control picks a spelling that is not the source's. Both objects' TLS
   records, as assembled, must be exactly the case's expectation: with the local-exec pair in the
   refused object, and in the twin the initial-exec pair at the same offsets to the same `name+K`
   (or to `lx_d`), `lx_f`'s words those of the initial-exec sequence, and the name undefined
