@@ -51,15 +51,19 @@
 # against C's, every register outside the declared clobbers, NZCV unless declared, sp,
 # TPIDR_EL0, q0-q31, the stack written below sp (none for the static models; for the descriptor
 # at most its 16-byte frame record plus the documented allowance, 4096 bytes), the value in each
-# thread, distinct instances; and must report exactly the number of checks this script
-# computes from its own inventory. Every executable listed below must be built and pass all its
+# thread, distinct instances (their addresses kept as integers while each thread is alive), and
+# in the main thread that the object defining each accessor (dladdr) is the case's own (`main`,
+# or its library); and must report exactly the number of checks this script computes from its
+# own inventory. A startup library must be a DT_NEEDED of its executable (linked after
+# --no-as-needed: the driver reaches it only by dlsym, and Ubuntu's GCC defaults to --as-needed),
+# and a dlopen'ed one not. Every executable listed below must be built and pass all its
 # runs (2 per repeat). The deepest descriptor stack write of each executable is reported, and in
 # every dlopen'ed (dynamic TLS) run, each repeat and binding, must exceed the frame record (the
 # resolver's slow path ran, so the stack check measured something).
 #
 # Negative controls, each after its pristine twin has run and passed on the same inputs, each
-# exiting 1 with its own diagnostics, at the accessor named: the
-# allowance at 0 (dyn-dlopen) must fail only `stack`; an accessor's declared clobbers without a
+# exiting 1 with its own diagnostics, at the accessor named: dyn-now-lib linked against
+# libdyn.so must fail exactly every accessor's `provider`; the allowance at 0 (dyn-dlopen) must fail only `stack`; an accessor's declared clobbers without a
 # register it writes (x1 of a descriptor, dyn-dlopen; tmp of an initial-exec one, ie-lib) only
 # `regs`, at that accessor; an accessor claimed for another symbol only `addr` and `value`,
 # both at that accessor; a driver without its last accessor must exit 0 reporting the shortened
@@ -213,12 +217,12 @@ acch() {
 }
 # The checks driver.c must report for program $1 by inventory $2: per accessor and thread, regs,
 # sp, tpidr, simd, stack and value, nzcv unless declared, addr where C finds the address, same for
-# a second accessor; then distinct and kept.
+# a second accessor; in the main thread, provider; then distinct and kept.
 expect() {
   awk -v p="$1" '$1 == p {
     base = $3; sub(/\+.*/, "", base)
     c = 6 + ($8 == 0) + (base != "lx_own_loc" && base != "lx_own_hid") + ($2 ~ /_b$/)
-    n += 3 * c + 2 }
+    n += 3 * c + 3 }
     END { print n + 0 }' "$2"
 }
 
@@ -234,7 +238,7 @@ traced "as ld" libtls.log cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} -O1 -fPIC -
 traced as tramp.log cc ${Ta[@]+"${Ta[@]}"} -c -o trampoline.o "$dir/trampoline.S" ||
   { bad "trampoline.S does not assemble"; head -5 tramp.log; }
 lib() { # name obj z
-  traced ld "$1.log" cc ${Tl[@]+"${Tl[@]}"} -shared -Wl,-z,text -Wl,-z,"$3" -Wl,-soname,"$1" -o "$1" "$2" -L. -ltls ||
+  traced ld "$1.log" cc ${Tl[@]+"${Tl[@]}"} -shared -Wl,-z,text -Wl,-z,"$3" -Wl,-soname,"$1" -o "$1" "$2" -L. -Wl,--no-as-needed -ltls ||
     { bad "linking $1 failed"; head -5 "$1.log"; }
 }
 lib libie.so gen_ie.o lazy
@@ -242,30 +246,35 @@ lib libdyn.so gen_dyn.o lazy
 lib libdynnow.so gen_dyn.o now
 cflags=(-O1 -Wall -Werror -pthread -Wl,-z,text -Wl,--export-dynamic)
 libs=(-L. -Wl,--no-as-needed -ltls -ldl -Wl,-rpath,"$tmp")
-# The executables: NAME, its program, the objects linked first, and its link flags.
-declare -A eprog eobjs eflags
-exe() { local n=$1; eprog[$n]=$2; eobjs[$n]=$3; shift 3; eflags[$n]="$*"; }
-exe nonpic nonpic gen_nonpic.o -fno-pie -no-pie
-exe pie pie gen_pie.o -fPIE -pie
-exe ie-lib ie "" -fPIE -pie -lie
-exe ie-exe ie gen_ie.o -fPIE -pie
-exe dyn-lib dyn "" -fPIE -pie -ldyn
-exe dyn-dlopen dyn "" -fPIE -pie -DLX_DLOPEN=\"libdyn.so\"
-exe dyn-now-lib dyn "" -fPIE -pie -ldynnow
-exe dyn-now-dlopen dyn "" -fPIE -pie -DLX_DLOPEN=\"libdynnow.so\"
-exe dyn-exe dyn gen_dyn.o -fPIE -pie
-exe dyn-nopie dyn gen_dyn.o -fno-pie -no-pie
+# The executables: NAME, its program, the object that must define its accessors at run time
+# (`main`, or the library: the driver checks it, by dladdr, and a startup library must be a
+# DT_NEEDED of the executable, a dlopen'ed one not), the objects linked first, and its link
+# flags. The libraries come after `--no-as-needed`, since the driver reaches them only by dlsym
+# (Ubuntu's GCC links `--as-needed` by default, which would drop them).
+declare -A eprog eprov eobjs eflags
+exe() { local n=$1; eprog[$n]=$2; eprov[$n]=$3; eobjs[$n]=$4; shift 4; eflags[$n]="$*"; }
+exe nonpic nonpic main gen_nonpic.o -fno-pie -no-pie
+exe pie pie main gen_pie.o -fPIE -pie
+exe ie-lib ie libie.so "" -fPIE -pie -Wl,--no-as-needed -lie
+exe ie-exe ie main gen_ie.o -fPIE -pie
+exe dyn-lib dyn libdyn.so "" -fPIE -pie -Wl,--no-as-needed -ldyn
+exe dyn-dlopen dyn libdyn.so "" -fPIE -pie -DLX_DLOPEN=\"libdyn.so\"
+exe dyn-now-lib dyn libdynnow.so "" -fPIE -pie -Wl,--no-as-needed -ldynnow
+exe dyn-now-dlopen dyn libdynnow.so "" -fPIE -pie -DLX_DLOPEN=\"libdynnow.so\"
+exe dyn-exe dyn main gen_dyn.o -fPIE -pie
+exe dyn-nopie dyn main gen_dyn.o -fno-pie -no-pie
 # The note's twin: nonpic with the driver's objects first (lx_counter's .tdata then starts the
 # segment).
-exe nonpic-late nonpic "" -fno-pie -no-pie gen_nonpic.o
-# build NAME [INV [OUT]]: the driver of NAME with acc.h of its program from the inventory INV
-# (default the generator's acc.txt), into OUT (default NAME), its objects first.
+exe nonpic-late nonpic main "" -fno-pie -no-pie gen_nonpic.o
+# build NAME [INV [OUT [FLAGS]]]: the driver of NAME with acc.h of its program from the inventory
+# INV (default the generator's acc.txt), into OUT (default NAME), its objects first, linked with
+# FLAGS (default NAME's).
 build() {
   local n=$1 inv=${2:-acc.txt} o=${3:-$1} fl
-  read -r -a fl <<< "${eflags[$n]}"
+  read -r -a fl <<< "${4:-${eflags[$n]}}"
   mkdir -p "$o"; acch "${eprog[$n]}" "$inv" > "$o/acc.h"
   traced "as ld" "$o/build.log" cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} "${cflags[@]}" -I"$o" -o "$o/main" \
-    ${eobjs[$n]} "$dir/driver.c" trampoline.o -Wl,-z,lazy "${fl[@]}" "${libs[@]}" ||
+    -DLX_PROVIDER=\""${eprov[$n]}"\" ${eobjs[$n]} "$dir/driver.c" trampoline.o -Wl,-z,lazy "${fl[@]}" "${libs[@]}" ||
     { bad "building $o failed"; grep -iE 'error|undefined|warning' "$o/build.log" | head -5; }
 }
 for e in "${!eprog[@]}"; do build "$e"; done
@@ -275,6 +284,13 @@ execs=(nonpic pie ie-lib ie-exe dyn-lib dyn-dlopen dyn-now-lib dyn-now-dlopen dy
 [ "$(printf '%s\n' "${!eprog[@]}" | sort | tr '\n' ' ')" = "$(printf '%s\n' "${execs[@]}" nonpic-late | sort | tr '\n' ' ')" ] ||
   bad "the executables built are '${!eprog[*]}', not ${execs[*]} nonpic-late"
 for e in "${execs[@]}" nonpic-late; do [ -x "$e/main" ] || bad "no executable $e"; done
+# The startup libraries are DT_NEEDED, each by its own executable; no dlopen'ed one is.
+for e in "${execs[@]}"; do
+  [ -x "$e/main" ] || continue
+  need=$(readelf -dW "$e/main" | sed -n 's/.*(NEEDED).*Shared library: \[\(lib[a-z]*\.so\)\].*/\1/p' | grep -E '^lib(ie|dyn|dynnow)\.so$' | tr '\n' ' ')
+  case $e in *-lib) want="${eprov[$e]} " ;; *) want="" ;; esac
+  [ "$need" = "$want" ] || bad "$e needs the harness libraries '$need', expected '$want'"
+done
 
 # ELF kind and TEXTREL of every output, and the lazy-binding tags.
 kind() {
@@ -370,6 +386,14 @@ ctl() {
   nctl=$((nctl + 1))
 }
 ctl stack dyn-dlopen - stack lx_own_a 0
+# The provider control: dyn-now-lib linked against libdyn.so instead of libdynnow.so (its twin
+# passed above) must exit 1 with exactly a provider failure at each of its accessors.
+build dyn-now-lib acc.txt swap "-fPIE -pie -Wl,--no-as-needed -ldyn"
+s=0; run swap swap.out || s=$?
+np=$(awk '$1 == "dyn"' acc.txt | wc -l)
+if [ $s -eq 1 ] && [ "$(grep -c '^FAIL provider: main: .* is defined by .*/libdyn\.so., not libdynnow\.so$' swap.out)" -eq "$np" ] &&
+   [ "$(grep -c '^FAIL' swap.out)" -eq "$np" ]; then nctl=$((nctl + 1))
+else bad "the provider control (dyn-now-lib against libdyn.so) does not fail exactly its $np provider checks (status $s):"; grep FAIL swap.out | head -3; fi
 awk '$1 == "dyn" && $2 == "lx_own_a" { $7 = ($5 > 1) ? "0," $5 ",30" : "0,30" } { print }' acc.txt > inv-regs.txt
 ctl regs-desc dyn-dlopen inv-regs.txt regs lx_own_a
 awk '$1 == "ie" && $2 == "lx_counter_a" { $7 = $5 } { print }' acc.txt > inv-regs-ie.txt
@@ -397,7 +421,7 @@ ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
 else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors with status 1 (status $s):"; head -3 late.out; fi
-[ "$nctl" -eq 8 ] || bad "$nctl of the 8 negative controls passed"
+[ "$nctl" -eq 9 ] || bad "$nctl of the 9 negative controls passed"
 
 if [ $fail -eq 0 ]; then
   echo "a64-tls: ok (${tref[ld]}${D:+ ($D/ld)}; $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"

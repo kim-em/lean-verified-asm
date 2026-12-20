@@ -28,8 +28,12 @@
  *   - value: the variable holds its initial value, plus this thread's increments so far (the
  *     driver increments it through the address after every check of it), so every thread
  *     starts at the initial value.
- * After the join, per accessor: the three threads' addresses are pairwise distinct (distinct),
- * and the main thread's value is untouched by the others (kept). The failures name their check
+ * In the main thread only, per accessor: provider: the object that defines the accessor (dladdr's
+ * dli_fname, its last component) is LX_PROVIDER, the library the case means to exercise, or
+ * `main` for the executable itself.
+ * After the join, per accessor: the three threads' addresses, recorded as integers while each
+ * thread was alive, are pairwise distinct (distinct), and the main thread's value is untouched
+ * by the others (kept). The failures name their check
  * (`FAIL <check>: ...`) for run.sh's negative controls. Prints `ok N checks; stack D S` (D the
  * deepest descriptor-call stack write, S the static models'), or the failures and exits 1.
  */
@@ -109,13 +113,24 @@ static long *c_addr(const char *sym) {
   return dlsym(lib, sym);
 }
 
-struct seen { long *addr[NACC]; long val[NACC]; };
+#ifndef LX_PROVIDER
+#error "LX_PROVIDER: the object expected to define the accessors"
+#endif
+
+/* The addresses as integers: a worker's instance ends with it, and so does a pointer to it. */
+struct seen { uintptr_t addr[NACC]; long val[NACC]; };
 
 static void run(struct seen *out, const char *who) {
   struct tt_ctx c;
   for (size_t i = 0; i < NACC; i++) {
     const struct acc *a = &accs[i];
     void *fn = find(a->fn);
+    if (!strcmp(who, "main")) {
+      Dl_info info;
+      const char *f = dladdr(fn, &info) && info.dli_fname ? info.dli_fname : "";
+      const char *base = strrchr(f, '/') ? strrchr(f, '/') + 1 : f;
+      CHECK("provider", !strcmp(base, LX_PROVIDER), "%s: %s is defined by '%s', not %s", who, a->fn, f, LX_PROVIDER);
+    }
     memset(&c, 0, sizeof c);
     for (int r = 0; r < 30; r++) c.in[r] = next();
     for (int r = 0; r < 64; r++) c.qin[r] = next();
@@ -127,7 +142,7 @@ static void run(struct seen *out, const char *who) {
       long *w = c_addr(a->sym);
       CHECK("addr", w == p, "%s: %s gives %p, C %p", who, a->fn, (void *)p, (void *)w);
     }
-    if (a->b) CHECK("same", i > 0 && out->addr[i - 1] == p, "%s: %s and %s disagree", who,
+    if (a->b) CHECK("same", i > 0 && out->addr[i - 1] == (uintptr_t)p, "%s: %s and %s disagree", who,
                     accs[i - 1].fn, a->fn);
     int bad = -1;
     for (int r = 0; r < 30; r++)
@@ -154,9 +169,9 @@ static void run(struct seen *out, const char *who) {
       if (!strcmp(accs[j].sym, a->sym)) want++;
     CHECK("value", *p == want, "%s: %s's variable holds %ld, expected %ld", who, a->fn, *p, want);
     (*p)++;
-    out->addr[i] = p;
+    out->addr[i] = (uintptr_t)p;
   }
-  for (size_t i = 0; i < NACC; i++) out->val[i] = *out->addr[i];
+  for (size_t i = 0; i < NACC; i++) out->val[i] = *(long *)out->addr[i];
 }
 
 static struct seen seen[3];
@@ -197,7 +212,7 @@ int main(int argc, char **argv) {
   for (size_t i = 0; i < NACC; i++) {
     CHECK("distinct", seen[1].addr[i] != seen[0].addr[i] && seen[2].addr[i] != seen[0].addr[i] &&
           seen[1].addr[i] != seen[2].addr[i], "%s: threads share an instance", accs[i].fn);
-    CHECK("kept", *seen[0].addr[i] == seen[0].val[i], "%s: another thread changed the main thread's instance", accs[i].fn);
+    CHECK("kept", *(long *)seen[0].addr[i] == seen[0].val[i], "%s: another thread changed the main thread's instance", accs[i].fn);
   }
   if (failures) { printf("%d failures\n", failures); return 1; }
   printf("ok %ld checks; stack %lu %lu\n", checks, (unsigned long)deep_desc, (unsigned long)deep_static);

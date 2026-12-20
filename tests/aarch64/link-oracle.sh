@@ -571,6 +571,20 @@ wr=$(awk -F'\t' '$3 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$3 =
 ntneg=0; ntnegok=0
 if cc -shared -fPIC -o libtlsneg.so libtlsneg.c 2> tlsneg.ld; then hygiene shared libtlsneg.so
 else note "building libtlsneg.so failed"; head -3 tlsneg.ld; fi
+# The provider of the le-dso cases defines lx_d, as TLS, so that their refusal is local-exec's to
+# a library's symbol, not le-undef's: its dynamic symbol table has exactly one defined global TLS
+# lx_d, and an initial-exec access to it links (-no-pie, against it) and runs, reading 3.
+nd=$(readelf --dyn-syms -W libtlsneg.so | awk '$1 ~ /^[0-9]+:$/ && $4 == "TLS" && $5 == "GLOBAL" && $7 != "UND" { n = $8; sub(/@.*/, "", n); if (n == "lx_d") c++ } END { print c + 0 }')
+[ "$nd" -eq 1 ] || note "libtlsneg.so's dynamic symbols have $nd defined global TLS lx_d, not 1"
+printf '%s\n' '	.text' '	.globl	lx_ie_d' '	.type	lx_ie_d, %function' 'lx_ie_d:' \
+  '	adrp	x0, :gottprel:lx_d' '	ldr	x0, [x0, :gottprel_lo12:lx_d]' '	mrs	x1, tpidr_el0' \
+  '	ldr	x0, [x1, x0]' '	ret' '	.section	.note.GNU-stack,"",@progbits' > tlsneg-ie.s
+printf 'long lx_ie_d(void);\nint main(void) { return lx_ie_d() == 3 ? 0 : 1; }\n' > tlsneg-ie.c
+ls=0; cc -v -Wl,-v -no-pie -fno-pie -o tlsneg-ie tlsneg-ie.c tlsneg-ie.s -L. -Wl,--no-as-needed -ltlsneg -Wl,-rpath,"$tmp" > tlsneg-ie.ld 2>&1 || ls=$?
+if ldran tlsneg-ie.ld; then
+  if [ $ls -ne 0 ]; then note "initial-exec to libtlsneg.so's lx_d does not link: $(grep -E 'error|undefined' tlsneg-ie.ld | head -1)"
+  else hygiene exec tlsneg-ie; run ./tlsneg-ie || note "initial-exec to libtlsneg.so's lx_d does not read 3"; fi
+fi
 while IFS=$'\t' read -r name mode diag; do
   ntneg=$((ntneg + 1)); b=tlsneg-$name
   asm "$b" || continue

@@ -1587,8 +1587,8 @@ measurement, a maximum of 1200 bytes changed below `sp` under glibc 2.39 on the 
 under 2.43, 1184 under 2.42), for a module in dynamic TLS. Bytes changed are a lower bound on bytes
 touched, so the allowance is about 3.4 times a lower bound. The TLS harness (step 20.12, "Testing
 on AArch64") measures it on every configuration it runs, and fails above the allowance: 1200
-bytes under glibc 2.42 (QEMU) for a `dlopen`ed module, the accessor's 16-byte frame included,
-and only that frame for a module in static TLS.
+bytes under glibc 2.42 and 1208 under 2.43 (QEMU) for a `dlopen`ed module, the accessor's
+16-byte frame included, and only that frame for a module in static TLS.
 
 `LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
@@ -2642,11 +2642,14 @@ on):
     `movk Xt` of the `adrp`'s and the `ldr`'s registers for initial-exec to local-exec; `movz x0`,
     `movk x0`, `nop`, `nop` for the descriptor to local-exec; the `adrp`'s register,
     `ldr x0, [Xn]` with the sample's base register, `nop`, `nop` to initial-exec: 2.42, 2.45.1
-    and 2.46 alike); and each image's dynamic relocations, of every kind, must be exactly the
-    slots and descriptors its instances use. The shared and PIE links are `-z text`, and no image
-    may have a `TEXTREL` tag. Two controls run with it: a shared library with a preemptible word
-    in `.text` must have `TEXTREL` (and `-z text` must refuse it), and an extra
-    `R_AARCH64_TLS_DTPMOD64` row in an image's dump must be the stage's one failure, with exit 1;
+    and 2.46 alike); and each image's dynamic relocation rows, of every kind, must be exactly the
+    rows its instances' slots and descriptors use, each matched whole (type, offset, symbol,
+    addend). The shared and PIE links are `-z text`, and no image may have a `TEXTREL` tag.
+    Three controls run with it: a shared library with a preemptible word in `.text` must have
+    `TEXTREL`, read by a `readelf` that succeeds, and `-z text` must refuse it with "read-only
+    segment has dynamic relocations"; and an extra `R_AARCH64_TLS_DTPMOD64` row, or an extra
+    `TLSDESC` row for another symbol at a used descriptor's offset, in an image's dump must each
+    be the stage's one failure, with exit 1;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -2864,7 +2867,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   is read from the disassembly and compared with the expected one, and a run prints its marker
   only when the address, the value and a write agree with C. The negatives are references
   `check` refuses that `ld` refuses too, each with its diagnostic: local-exec to a name a shared
-  library defines (`-no-pie` and `-pie`), and to an undefined name. The cases and negatives
+  library defines (`-no-pie` and `-pie`), and to an undefined name. That library must define
+  the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
+  and read its value, so the first two are not the third. The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
@@ -3051,7 +3056,9 @@ The checks:
   a symbolic `ABS64` against that entry's name for a preemptible own name, an import and a
   default weak reference, a `RELATIVE` to the symbol's address for a hidden own one, either for
   a protected one, nothing for a hidden weak reference, and no other relocation in the table.
-  The TLS dynamic relocations are exactly one `R_AARCH64_TLSDESC` per thread-local own name,
+  The TLS dynamic relocations (of the `libgen.so` link, which runs traced, like the
+  executables': its `ld` must have the version of the one on PATH, and with extra binutils be
+  that directory's, by path) are exactly one `R_AARCH64_TLSDESC` per thread-local own name,
   against it when it is default or protected (the loader binds a protected one locally, which
   the runs check), and for a hidden one with no symbol and the name's offset in the TLS segment
   as the addend; one against each thread-local import; and no `TLS_TPREL64`, `DTPMOD64` or
@@ -3100,20 +3107,26 @@ the one the script writes out itself. The script checks:
   no `BIND_NOW`, the eager ones neither tag and `BIND_NOW`. glibc resolves descriptors at load
   time either way, so no lazy resolution path is reached and none is claimed tested.
   `DF_STATIC_TLS` is only reported (GNU `ld` on AArch64 never sets it);
-* the checker's note (`AArch64Asm.notes`): its lower bound on each local-exec `TPREL` must not
-  exceed the linked one, and must equal it for the `.tdata` names;
+* the checker's note (`AArch64Asm.notes`): each line must name exactly a local-exec accessor's
+  `:tprel_hi12:` item, with that accessor's own symbol, and each such accessor have one line
+  (the generator checks it); its lower bound on each local-exec `TPREL` must not exceed the
+  linked one, and must equal it for the `.tdata` names;
 * the runs, with lazy and eager binding, every accessor called through an assembly trampoline
   in the main thread and two more at once: the address against C's, every register outside the
   declared clobbers, NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
   bytes written below `sp` (none for local-exec and initial-exec, at most the 16-byte frame
   record plus the documented 4096-byte allowance for the descriptor), each thread's own value,
-  and exactly the number of checks the script computes. Every listed executable must be built
+  the threads' instances distinct (their addresses kept as integers while each thread is
+  alive), the object that defines the accessors (`dladdr`) the one the case means, and exactly
+  the number of checks the script computes. A startup library must be a `DT_NEEDED` of its own
+  executable (linked after `--no-as-needed`, against Ubuntu GCC's `--as-needed` default), and a
+  `dlopen`ed one not. Every listed executable must be built
   and pass every run (each repeat, lazy and eager: exactly 20 runs by default). In each run of
   a `dlopen`ed library the deepest descriptor write must exceed the frame record, so the
   resolver's slow path ran there; the deepest write is reported.
 
 Its negative controls each run after their pristine twin has passed on the same inputs, and
-must exit 1 and fail only their own check (each of its checks, at the accessor named): the allowance at 0; an accessor's clobbers without a register
+must exit 1 and fail only their own check (each of its checks, at the accessor named): the allowance at 0; the eager library's case linked against the lazy one (every accessor's provider); an accessor's clobbers without a register
 it writes (a descriptor's `x1`, an initial-exec `tmp`); an accessor claimed for another name; a
 driver without its last accessor, which must exit 0 with the shortened count, refused by the
 full count; the linked-word check with the thread-pointer offsets moved by 16 (every local-exec

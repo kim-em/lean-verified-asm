@@ -128,6 +128,9 @@ structure Fn where
   tmp : XReg
   clobbers : Clobbers
   items : List Item
+  /-- A local-exec accessor's `add Xd, Xd, :tprel_hi12:sym, lsl #12`, the item its note must
+  name. -/
+  hi : Option Item := none
 
 /-- The accessors of a program, through `Tls.address` (and `Emit.localExecSeq` for the addend
 cases). -/
@@ -138,14 +141,15 @@ def functions (cm : CodeModel) (ie addends : Bool) : Except String (List Fn) := 
     let a ← Tls.address cm tlsSymbols s dst tmp ie
     if a.result != dst then throw s!"{fname}: the address is in another register than dst"
     out := out.push { name := fname, sym := s, model := a.model, dst := a.result, tmp,
-                      clobbers := a.clobbers, items := ← fnItems fname a.isCall a.code }
+                      clobbers := a.clobbers, items := ← fnItems fname a.isCall a.code,
+                      hi := if a.model == .localExec then (a.code[1]?).map .kraken else none }
   if addends && cm != .pic then
     for ((fname, k), i) in addendRows.zipIdx do
       let (dst, tmp) := regPairs.getD (i % regPairs.length) (.X0, .X1)
       let code := Emit.localExecSeq "lx_big" dst k
       out := out.push { name := fname, sym := s!"lx_big+{k.toInt}", model := .localExec, dst,
                         tmp, clobbers := Tls.clobbersOf .localExec dst tmp,
-                        items := ← fnItems fname false code }
+                        items := ← fnItems fname false code, hi := (code[1]?).map .kraken }
   return out.toList
 
 def tdataItems : List Item :=
@@ -164,25 +168,55 @@ def clobberText (c : Clobbers) : String :=
   let xs := (c.xregs.map regNum).eraseDups.mergeSort (· ≤ ·)
   s!"{",".intercalate (xs.map toString)} {if c.nzcv then 1 else 0}{if c.sp then " sp" else ""}"
 
-/-- The note's bound at each local-exec accessor: the note lines name the item of the
-`:tprel_hi12:` (`sections[0].items[K]`), which is in exactly one function. -/
-def noteBounds (fs : List Fn) (note : List String) : List (String × String × String) := Id.run do
-  -- Each function's item range in `.text`.
-  let mut ranges : Array (Nat × Nat × Fn) := #[]
+/-- The note's target for the accessor's symbol: the name quoted, then the addend (`"lx_big"+8`). -/
+def noteTarget (sym : String) : String :=
+  match sym.splitOn "+" with
+  | [b, k] => s!"{repr b}+{k}"
+  | _ => s!"{repr sym}"
+
+/-- The note's bound at each local-exec accessor. Each note line names one item
+(`sections[0].items[K]: TARGET: …`), which must be exactly a local-exec accessor's
+`:tprel_hi12:` `add` (`Fn.hi`, found here in `.text`'s items) with the accessor's own target;
+every local-exec accessor must have exactly one line. Returns the bounds, or the mismatches. -/
+def noteBounds (fs : List Fn) (note : List String) :
+    Except (List String) (List (String × String × String)) := Id.run do
+  -- The global index of each local-exec accessor's `:tprel_hi12:` item.
+  let mut his : Array (Nat × Fn) := #[]
   let mut k := 0
+  let mut errs : Array String := #[]
   for f in fs do
-    ranges := ranges.push (k, k + f.items.length, f)
+    if let some h := f.hi then
+      let same : Item → Bool := fun it => match it, h with
+        | .kraken d, .kraken e => d == e
+        | _, _ => false
+      match f.items.findIdx? same with
+      | some i => his := his.push (k + i, f)
+      | none => errs := errs.push s!"{f.name}: its :tprel_hi12: add is not among its items"
     k := k + f.items.length
   let mut out := #[]
-  for line in note do
-    let some rest := (line.splitOn "sections[0].items[").tail.head? | continue
-    let some idx := ((rest.splitOn "]").headD "").toNat? | continue
+  let mut seen : Array String := #[]
+  for line in note.drop 1 do
+    let some rest := (line.splitOn "sections[0].items[").tail.head? |
+      errs := errs.push s!"a note line without an item: {line}"; continue
+    let some idx := ((rest.splitOn "]").headD "").toNat? |
+      errs := errs.push s!"a note line without an item index: {line}"; continue
+    let tail := String.intercalate "]" ((rest.splitOn "]").drop 1)
+    let target := ((tail.drop 2).toString.splitOn ": ").headD ""
     let bound := match (rest.splitOn "at least ").tail.head? with
       | some b => ((b.splitOn ",").headD b).trimAscii.toString
       | none => "-"
-    for (lo, hi, f) in ranges do
-      if lo ≤ idx && idx < hi then out := out.push (f.name, f.sym, bound)
-  return out.toList
+    match his.find? (·.1 == idx) with
+    | none => errs := errs.push s!"a note names item {idx}, which is no local-exec accessor's :tprel_hi12: add: {line}"
+    | some (_, f) =>
+      if target != noteTarget f.sym then
+        errs := errs.push s!"{f.name}: the note names {target}, not {noteTarget f.sym}: {line}"
+      else if seen.contains f.name then errs := errs.push s!"{f.name}: a second note line: {line}"
+      else
+        seen := seen.push f.name
+        out := out.push (f.name, f.sym, bound)
+  for (_, f) in his do
+    unless seen.contains f.name do errs := errs.push s!"{f.name}: no note line"
+  return if errs.isEmpty then .ok out.toList else .error errs.toList
 
 def main (args : List String) : IO UInt32 := do
   let (out, addends) ← match args with
@@ -206,8 +240,11 @@ def main (args : List String) : IO UInt32 := do
       IO.FS.writeFile s!"{out}/gen_{pname}.s" p.print
     for f in fs do
       inv := inv ++ s!"{pname} {f.name} {f.sym} {modelName f.model} {regNum f.dst} {regNum f.tmp} {clobberText f.clobbers}\n"
-    for (fn, sym, b) in noteBounds fs (AArch64Asm.notes p) do
-      notes := notes ++ s!"{pname} {fn} {sym} {b}\n"
+    match noteBounds fs (AArch64Asm.notes p) with
+    | .ok bs => for (fn, sym, b) in bs do notes := notes ++ s!"{pname} {fn} {sym} {b}\n"
+    | .error es =>
+      for e in es do IO.eprintln s!"a64-tls-gen ({pname}): the note: {e}"
+      bad := true
     -- An undefined weak symbol is refused, with and without `iePic`.
     for ie' in [false, true] do
       if let .ok _ := Tls.address cm (tlsSymbols ++ [weakSym]) "lx_weak" .X0 .X1 ie' then

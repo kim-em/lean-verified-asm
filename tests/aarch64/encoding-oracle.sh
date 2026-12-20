@@ -113,10 +113,12 @@ fi
 # kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
 # defines ext and ext2): dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
 # links are `-z text`, and every image's dynamic section must have no TEXTREL tag (`notextrel`;
-# its control: a shared library with a preemptible data word in .text has one). Our words,
-# resolved with the tables read from each image, or the relaxed words, must be ld's, and every
-# dynamic relocation one an instance uses (A64EncodingOracle tlslink; its control: an extra
-# R_AARCH64_TLS_DTPMOD64 row must be the one failure).
+# its control: a shared library with a preemptible data word in .text, whose dynamic section
+# readelf reads, has the tag, and `ld -z text` refuses it with "read-only segment has dynamic
+# relocations"). Our words, resolved with the tables read from each image, or the relaxed words,
+# must be ld's, and every dynamic relocation row the very one an instance uses (A64EncodingOracle
+# tlslink; its controls: an extra R_AARCH64_TLS_DTPMOD64 row, and an extra TLSDESC row for
+# another symbol at a used descriptor's offset, must each be the one failure).
 notextrel() {
   local d
   d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf -dW $1 fails: $(head -1 <<< "$d")"; return 1; }
@@ -125,8 +127,12 @@ notextrel() {
 tr0=$tmp/textrel
 printf '%s\n' '	.text' '	.globl	lx_tr' '	.p2align 3' '	.xword	lx_pd' '	.data' '	.globl	lx_pd' 'lx_pd:' '	.xword	0' > "$tr0.s"
 if as --fatal-warnings "$tr0.s" -o "$tr0.o" 2> "$tr0.err" && ld -shared -o "$tr0.so" "$tr0.o" 2>> "$tr0.err"; then
-  if notextrel "$tr0.so" > /dev/null; then echo "FAIL: the TEXTREL control (a preemptible word in .text) has no TEXTREL"; fail=1; fi
-  if ld -shared -z text -o "$tr0-z.so" "$tr0.o" 2> /dev/null; then echo "FAIL: ld -z text links the TEXTREL control"; fail=1; fi
+  if ! d=$(readelf -dW "$tr0.so" 2>&1); then echo "FAIL: readelf -dW fails on the TEXTREL control: $(head -1 <<< "$d")"; fail=1
+  elif ! grep -q '(TEXTREL)' <<< "$d" || notextrel "$tr0.so" > /dev/null; then
+    echo "FAIL: the TEXTREL control (a preemptible word in .text) has no TEXTREL, or notextrel accepts it"; fail=1; fi
+  if ld -shared -z text -o "$tr0-z.so" "$tr0.o" 2> "$tr0-z.err"; then echo "FAIL: ld -z text links the TEXTREL control"; fail=1
+  elif ! grep -q 'read-only segment has dynamic relocations' "$tr0-z.err"; then
+    echo "FAIL: ld -z text refuses the TEXTREL control, but not for its text relocation:"; head -2 "$tr0-z.err"; fail=1; fi
 else echo "FAIL: as or ld fails on the TEXTREL control:"; head -3 "$tr0.err"; fail=1; fi
 tf=$fail
 if ! as --fatal-warnings "$tmp/tls-lib.s" -o "$tmp/tls-lib.o" 2> "$tmp/tls-lib.err" ||
@@ -152,16 +158,26 @@ for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared bo
 done
 if [ $fail -eq $tf ]; then
   "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1
-  # The control, after its twin above: one R_AARCH64_TLS_DTPMOD64 row more in the desc image's
-  # dump, a copy of its first TLSDESC row at another offset, must exit 1 with exactly that failure.
-  c=$tmp/tlsctl; mkdir -p "$c"; cp "$tmp"/tls-* "$c"/
-  row=$(grep -m1 R_AARCH64_TLSDESC "$c/tls-desc-relocs.txt" | sed 's/^[0-9a-f]*/00000000000ffff8/; s/R_AARCH64_TLSDESC /R_AARCH64_TLS_DTPMOD64/')
-  printf '%s\n' "$row" >> "$c/tls-desc-relocs.txt"
-  s=0; "$exe" tlslink "$mode" "$seed" "$c" > "$c/out" 2>&1 || s=$?
-  if [ $s -ne 1 ] || [ "$(grep -c '^FAIL' "$c/out")" -ne 1 ] ||
-     ! grep -q '^FAIL tls-desc: a dynamic relocation no instance uses: R_AARCH64_TLS_DTPMOD64 at ffff8' "$c/out"; then
-    echo "FAIL: the TLS link stage's control (an extra DTPMOD64 row) is not its one failure (status $s):"; grep FAIL "$c/out" | head -3; fail=1
-  fi
+  # The controls, after their twin above, each on a copy of the dumps with one row more in the
+  # desc image's: a copy of its first TLSDESC row as an R_AARCH64_TLS_DTPMOD64 at another offset,
+  # and as a TLSDESC for another symbol at the same offset. Each must exit 1 with exactly that
+  # failure.
+  first=$(grep -m1 R_AARCH64_TLSDESC "$tmp/tls-desc-relocs.txt")
+  off=$(awk '{ sub(/^0+/, "", $1); print $1 }' <<< "$first")
+  for k in dtpmod other; do
+    c=$tmp/tlsctl-$k; mkdir -p "$c"; cp "$tmp"/tls-* "$c"/
+    case $k in
+      dtpmod) row=$(sed 's/^[0-9a-f]*/00000000000ffff8/; s/R_AARCH64_TLSDESC /R_AARCH64_TLS_DTPMOD64/' <<< "$first")
+        want="R_AARCH64_TLS_DTPMOD64 at ffff8" ;;
+      other) row=$(sed 's/ ext2* + / lx_unused + /' <<< "$first"); want="R_AARCH64_TLSDESC at $off (lx_unused + 0)" ;;
+    esac
+    printf '%s\n' "$row" >> "$c/tls-desc-relocs.txt"
+    s=0; "$exe" tlslink "$mode" "$seed" "$c" > "$c/out" 2>&1 || s=$?
+    if [ $s -ne 1 ] || [ "$(grep -c '^FAIL' "$c/out")" -ne 1 ] ||
+       ! grep -qF "FAIL tls-desc: a dynamic relocation no instance uses: $want" "$c/out"; then
+      echo "FAIL: the TLS link stage's control ($k: $row) is not its one failure (status $s):"; grep FAIL "$c/out" | head -3; fail=1
+    fi
+  done
 fi
 
 # A GOT reference with an addend, in GNU's own syntax (`:got:ext+8`; Kraken cannot print it,

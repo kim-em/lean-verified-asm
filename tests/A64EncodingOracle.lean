@@ -1890,20 +1890,21 @@ def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let T : Kraken.Label → Option Int := fun s =>
       if defs == "ext" || align == 0 then none else
       (L s).map fun v => ((16 + align - 1) / align * align : Nat) + v
-    -- The slot or descriptor carrying the symbol's dynamic relocation of type `ty`, among the
-    -- image's two expected kinds; every dynamic relocation, of any kind, must be one an instance
-    -- uses (below).
-    let tlsRel := relocs.filter fun r => r.type == "R_AARCH64_TLS_TPREL64" || r.type == "R_AARCH64_TLSDESC"
-    let slot (ty : String) (s : Kraken.Label) : Option Int :=
-      let hits := tlsRel.filter fun r => r.type == ty &&
+    -- The one dynamic relocation row of type `ty` that identifies the symbol, by its index in the
+    -- dump: its whole row (type, symbol and addend; the offset is the slot) is what an instance
+    -- uses, and every row, of any kind, must be one an instance uses (below), so another row at
+    -- the same slot, or a duplicate, fails.
+    let rows := relocs.zipIdx
+    let slotRow (ty : String) (s : Kraken.Label) : Option (Reloc × Nat) :=
+      let hits := rows.filter fun (r, _) => r.type == ty &&
         (if defs == "local" then r.sym == "" && some r.addend == (L s) else r.sym == s && r.addend == 0)
       match hits.toList with
-      | [r] => some r.offset
+      | [h] => some h
       | _ => none
-    let I := slot "R_AARCH64_TLS_TPREL64"
-    let D := slot "R_AARCH64_TLSDESC"
+    let I (s : Kraken.Label) : Option Int := (slotRow "R_AARCH64_TLS_TPREL64" s).map (·.1.offset)
+    let D (s : Kraken.Label) : Option Int := (slotRow "R_AARCH64_TLSDESC" s).map (·.1.offset)
     let S := withLink L (fun _ => none) T I D
-    let mut used : Std.HashSet (String × Nat) := {}
+    let mut used : Std.HashSet Nat := {}
     let mut tally : Std.HashMap String Nat := {}
     let mut n := 0
     for i in is do
@@ -1926,11 +1927,12 @@ def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         | _, _, "desc" | _, _, "desc-local" => "GD"
         | _, _, _ => "GD>IE"
       tally := tally.insert treat ((tally.getD treat 0) + 1)
-      let slotOf := if treat == "GD" then D x.symbol else I x.symbol
+      let rowOf := slotRow (if treat == "GD" then "R_AARCH64_TLSDESC" else "R_AARCH64_TLS_TPREL64") x.symbol
+      let slotOf := rowOf.map (·.1.offset : Reloc × Nat → Int)
       if treat ∈ ["IE", "GD", "GD>IE"] then
-        match slotOf with
+        match rowOf with
         | none => failures := failures.push (fail s!"no single dynamic relocation identifies the {if treat == "GD" then "descriptor" else "slot"} of {x.symbol}"); continue
-        | some a => used := used.insert (if treat == "GD" then "R_AARCH64_TLSDESC" else "R_AARCH64_TLS_TPREL64", a.toNat)
+        | some (_, j) => used := used.insert j
       if treat ∈ ["LE", "IE>LE", "GD>LE"] && (T x.symbol).isNone then
         failures := failures.push (fail s!"no TPREL for {x.symbol}"); continue
       let a := slotOf.getD 0
@@ -1956,10 +1958,10 @@ def tlsLink (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             failures := failures.push (fail s!"{treat}: linked words differ: ours {hexWord o}, ld {hexWord ldBytes}")
           else if !decodesTo S pc i.instr ldBytes then
             failures := failures.push (fail s!"{treat}: ld's word {hexWord ldBytes} does not decode to normalise")
-    -- Every dynamic relocation (`R_AARCH64_TLS_DTPMOD64`, `_DTPREL64` and the non-TLS kinds
-    -- included) is a slot or descriptor an instance uses, of the kind it uses.
-    for r in relocs do
-      unless used.contains (r.type, r.offset) do
+    -- Every dynamic relocation row (`R_AARCH64_TLS_DTPMOD64`, `_DTPREL64` and the non-TLS kinds
+    -- included) is the very row an instance's slot or descriptor uses.
+    for (r, j) in rows do
+      unless used.contains j do
         failures := failures.push s!"tls-{name}: a dynamic relocation no instance uses: {r.type} at {hexDigits r.offset} ({r.sym} + {r.addend})"
     let ts := tally.toList.mergeSort (fun a b => a.1 ≤ b.1)
     -- Every model the image links has instances.

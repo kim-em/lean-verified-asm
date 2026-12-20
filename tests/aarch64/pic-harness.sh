@@ -145,6 +145,19 @@ notextrel() {
   dyn=$(readelf -dW "$1" 2>&1) || { note "readelf -dW $1 fails: $(head -2 <<< "$dyn")"; return; }
   if grep -q TEXTREL <<< "$dyn"; then note "$1 has TEXTREL"; fi
 }
+# ldran LOG: the link traced in LOG (`gcc -v -Wl,-v`: collect2's ld command line and ld's
+# version) ran exactly one ld, of the version of the ld on PATH (the one this run reports), and
+# with LXA_A64_PIC_DIR that directory's, by path; so every verdict on libgen.so and the
+# executables is that ld's.
+ldref=$(ld -v | head -1)
+ldran() {
+  local ran ver
+  ran=$(awk '$1 ~ /(^|\/)ld$/ { print $1 }' "$1" | sort -u)
+  ver=$(grep -E '^GNU ld' "$1" | sort -u)
+  [ -n "$ran" ] && [ "$(wc -l <<< "$ran")" -eq 1 ] && [ "$ver" = "$ldref" ] &&
+    { [ -z "${LXA_A64_PIC_DIR:-}" ] || [ "$(cd "$(dirname "$ran")" && pwd -P)/ld" = "$LXA_A64_PIC_DIR/ld" ]; } && return 0
+  note "$1: the link ran ld '${ran:-none}' ($ver), not ${LXA_A64_PIC_DIR:+$LXA_A64_PIC_DIR/ld, }$ldref"; return 1
+}
 nrun=0; nchecks=0
 # Run with lazy and with eager (LD_BIND_NOW) PLT binding; the program is told which, for its
 # lazy-binding probe (lazy.c, late.c). Under QEMU, LD_BIND_NOW reaches the guest's loader
@@ -225,9 +238,10 @@ for ((i = 0; i < count; i++)); do
       cc "${cflags[@]}" -fPIC -shared -o libint.so int.c &&
       cc "${cflags[@]}" -fPIC -shared -o liblate.so late.c &&
       cc "${cflags[@]}" -fPIC -c -o lazy.o lazy.c &&
-      cc "${cflags[@]}" -Wl,-z,lazy -shared -o libgen.so gen.o lazy.o -L. -Wl,--no-as-needed -loth; } 2> ld.err; then
-    note "linking the libraries failed"; head -5 ld.err; continue
+      cc -v -Wl,-v "${cflags[@]}" -Wl,-z,lazy -shared -o libgen.so gen.o lazy.o -L. -Wl,--no-as-needed -loth > gen-ld.log 2>&1; } 2> ld.err; then
+    note "linking the libraries failed"; head -5 ld.err; grep -E 'error|undefined' gen-ld.log | head -3; continue
   fi
+  ldran gen-ld.log || continue
   libs=(-L. -Wl,--no-as-needed -lint -lgen -loth -ldl -Wl,-rpath,"$d")
   # The drivers are linked -z lazy too (Ubuntu's gcc makes a PIE BIND_NOW by default), so that
   # the lazy run really binds their own PLT slots lazily. The executable's interposers are
@@ -241,13 +255,14 @@ for ((i = 0; i < count; i++)); do
   # unwind).
   cc "${cflags[@]}" -Wl,-z,lazy -fno-pie -no-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -Wl,--section-start=.lxhi=0x100000000 ${xexp[@]+"${xexp[@]}"} \
-    -o nopie main.c "${libs[@]}" 2> nopie.err ||
-    { note "linking nopie failed"; head -5 nopie.err; }
-  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie ${xexp[@]+"${xexp[@]}"} -o pie main.c "${libs[@]}" 2> pie.err ||
-    { note "linking pie failed"; head -5 pie.err; }
-  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie -DLX_DLOPEN -Wl,--export-dynamic -o piedl main.c \
-    -L. -Wl,--no-as-needed -lint -loth -ldl -Wl,-rpath,"$d" 2> piedl.err ||
-    { note "linking piedl failed"; head -5 piedl.err; }
+    -v -Wl,-v -o nopie main.c "${libs[@]}" > nopie.err 2>&1 ||
+    { note "linking nopie failed"; grep -E 'error|undefined' nopie.err | head -5; }
+  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie ${xexp[@]+"${xexp[@]}"} -v -Wl,-v -o pie main.c "${libs[@]}" > pie.err 2>&1 ||
+    { note "linking pie failed"; grep -E 'error|undefined' pie.err | head -5; }
+  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie -DLX_DLOPEN -Wl,--export-dynamic -v -Wl,-v -o piedl main.c \
+    -L. -Wl,--no-as-needed -lint -loth -ldl -Wl,-rpath,"$d" > piedl.err 2>&1 ||
+    { note "linking piedl failed"; grep -E 'error|undefined' piedl.err | head -5; }
+  for e in nopie pie piedl; do [ -e "$e" ] && { ldran "$e.err" || rm -f "$e"; }; done
   for f in libgen.so libint.so liboth.so liblate.so nopie pie piedl; do [ -e "$f" ] && notextrel "$f"; done
   isa shared libgen.so libint.so liboth.so liblate.so
   for f in nopie pie piedl; do
