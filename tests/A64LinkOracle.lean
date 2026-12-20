@@ -274,23 +274,29 @@ def main (args : List String) : IO UInt32 := do
   out "tls-cases.txt" tc
   -- The TLS negatives: refused exactly once at each of the access's two relocated items (its
   -- `:tprel_hi12:` and `:tprel_lo12_nc:` adds, each found once in `.text`), with the
-  -- not-defined-here diagnostic. The control: each negative without its `:tprel_lo12_nc:` add
-  -- must not pass.
+  -- not-defined-here diagnostic. The control, on the matcher: the same errors without the
+  -- `:tprel_lo12_nc:` add's diagnostic, against both positions, must not pass.
   let mut tn := ""
   for ng in A64TlsLinkSample.negatives do
     let t := tgt (modeModel ng.mode)
     let seq := Emit.localExecSeq ng.sym .X0
-    let refused (p : AArch64Asm.Program) : Bool :=
-      match itemsOf p seq[1]?, itemsOf p seq[2]? with
-      | [h], [l] => refusedAt (errs t p) ng.err [s!"sections[0].items[{h}]", s!"sections[0].items[{l}]"]
-      | _, _ => false
-    unless refused ng.prog do
-      IO.eprintln s!"FAIL tlsneg-{ng.name}: check does not refuse it once at each of its two TLS items with {repr ng.err}: {(errs t ng.prog).take 3}"
-      bad := true
-    let lo := match itemsOf ng.prog seq[2]? with | [l] => l | _ => 0
-    let cut := { ng.prog with sections := ng.prog.sections.modifyHead fun sec => { sec with items := sec.items.eraseIdx lo } }
-    if refused cut then
-      IO.eprintln s!"FAIL tlsneg-{ng.name}: without its :tprel_lo12_nc: add, the refusal check still passes"
+    let es := errs t ng.prog
+    match itemsOf ng.prog seq[1]?, itemsOf ng.prog seq[2]? with
+    | [h], [l] =>
+      let ph := s!"sections[0].items[{h}]"
+      let pl := s!"sections[0].items[{l}]"
+      unless refusedAt es ng.err [ph, pl] do
+        IO.eprintln s!"FAIL tlsneg-{ng.name}: check does not refuse it once at each of its two TLS items with {repr ng.err}: {es.take 3}"
+        bad := true
+      let cut := es.filter fun e => !e.startsWith s!"{pl}: "
+      if cut.length == es.length then
+        IO.eprintln s!"FAIL tlsneg-{ng.name}: no diagnostic at its :tprel_lo12_nc: add ({pl}) to remove"
+        bad := true
+      if refusedAt cut ng.err [ph, pl] then
+        IO.eprintln s!"FAIL tlsneg-{ng.name}: without the diagnostic at its :tprel_lo12_nc: add, the refusal check still passes"
+        bad := true
+    | hs, ls =>
+      IO.eprintln s!"FAIL tlsneg-{ng.name}: its :tprel_hi12: and :tprel_lo12_nc: adds are at .text items {hs} and {ls}, not once each"
       bad := true
     out s!"tlsneg-{ng.name}.s" ng.prog.print
     tn := tn ++ s!"{ng.name}\t{ng.mode}\t{ng.diag}\n"

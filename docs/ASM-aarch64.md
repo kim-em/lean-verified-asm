@@ -2647,7 +2647,11 @@ on):
     addend), every relocation the dump's section headers declare must be such a row (none
     skipped, a packed relative one included), and no two rows' storage may overlap (16 bytes
     for a descriptor, 8 for any other slot). The shared and PIE links are `-z text`, and no
-    image may have a `TEXTREL` or `DT_RELR` tag. The static executable must be one (`ET_EXEC`,
+    image may have a `TEXTREL` or `DT_RELR` tag. The relocations the loader sees (the tables
+    `DT_RELA`/`DT_RELASZ` and `DT_JMPREL`/`DT_PLTRELSZ` point to, read from the ELF: 2.46's
+    `readelf -rD` prints no rows for a `DT_JMPREL` table without `DT_RELAENT`) must be exactly
+    the relocation sections whose dump the stage reads (the control: the desc image with `DT_PLTRELSZ` 0 must fail). The
+    static executable must be one (`ET_EXEC`,
     no `PT_INTERP`, no `PT_DYNAMIC`; the same object linked `-pie`, and linked against the
     library with `--no-dynamic-linker`, must each fail that check), and the PIE must be
     one (`ET_DYN` with `DF_1_PIE`) needing the library defining `ext` and `ext2`: `ld` relaxes
@@ -2883,14 +2887,17 @@ writes its source; the script assembles, links and runs, every program bounded b
   library defines (`-no-pie` and `-pie`), and to an undefined name. `check` must refuse each
   exactly once at each of the access's two relocated items, its `:tprel_hi12:` and
   `:tprel_lo12_nc:` adds, with the diagnostic for a name not defined in the program (the
-  control: the negative without its `:tprel_lo12_nc:` add must fail that check). A case that
+  control, on the matcher: the same errors without the `:tprel_lo12_nc:` add's diagnostic,
+  against both positions, must fail that check). A case that
   runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`). That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
   show the library's definition for the first two and none for the third (the control, the
-  first without the library, must fail that check), and the `ld` command line it shows must have
-  `-pie` exactly for the `-pie` one. The cases and negatives
+  first without the library, must fail that check), and the `ld` command line it shows, its
+  mode options applied in order (the last one wins), must be a PIE link exactly for the `-pie`
+  one; the initial-exec access, linked with each mode's flags, must be that mode by its trace and
+  by its output (`ET_EXEC`, or `ET_DYN` with `DF_1_PIE`). The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases

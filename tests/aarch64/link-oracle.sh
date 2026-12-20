@@ -31,8 +31,10 @@
 #     refused by the checker (A64LinkOracle) and by ld with their diagnostics, the link's trace
 #     (`-y`) showing libtlsneg.so's definition of the symbol for the le-dso ones (ld's diagnostic
 #     is the same without the library; the control, le-dso without -ltlsneg, must fail that
-#     check) and no definition for le-undef, and the ld command line it shows having -pie
-#     exactly for le-dso-pie (the two le-dso links give the same diagnostic). The addend cases
+#     check) and no definition for le-undef, and the ld command line it shows being, its mode
+#     options applied in order, a PIE link exactly for le-dso-pie (the two le-dso links give the
+#     same diagnostic; the initial-exec probe, linked with each mode's flags, must be that mode
+#     by its trace and by its output's ELF type). The addend cases
 #     (addend-inclusive TPREL at the edge) wait for step 20.4: LXA_TLS_ADDENDS=1 runs them.
 # Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
@@ -586,29 +588,50 @@ printf '%s\n' '	.text' '	.globl	lx_ie_d' '	.type	lx_ie_d, %function' 'lx_ie_d:' 
   '	adrp	x0, :gottprel:lx_d' '	ldr	x0, [x0, :gottprel_lo12:lx_d]' '	mrs	x1, tpidr_el0' \
   '	ldr	x0, [x1, x0]' '	ret' '	.section	.note.GNU-stack,"",@progbits' > tlsneg-ie.s
 printf 'long lx_ie_d(void);\nint main(void) { return lx_ie_d() == 3 ? 0 : 1; }\n' > tlsneg-ie.c
-ls=0; cc -v -Wl,-v -no-pie -fno-pie -o tlsneg-ie tlsneg-ie.c tlsneg-ie.s -L. -Wl,--no-as-needed -ltlsneg -Wl,-rpath,"$tmp" > tlsneg-ie.ld 2>&1 || ls=$?
-if ldran tlsneg-ie.ld; then
-  if [ $ls -ne 0 ]; then note "initial-exec to libtlsneg.so's lx_d does not link: $(grep -E 'error|undefined' tlsneg-ie.ld | head -1)"
-  else hygiene exec tlsneg-ie; run ./tlsneg-ie || note "initial-exec to libtlsneg.so's lx_d does not read 3"; fi
-fi
+# modefl MODE: the negatives' link flags for MODE, into fl. ldmode LOG: the link mode of the ld
+# command line the trace shows (collect2's), its mode options applied in order, the last one
+# winning (-pie and --pic-executable: pie; -no-pie and --no-pic-executable: nopie; -shared and
+# -Bshareable: shared; none: nopie). elfmode FILE: the mode of an output (ET_EXEC: nopie; ET_DYN
+# with DF_1_PIE: pie; ET_DYN without: shared). The negatives give ld's same diagnostic in either
+# mode, so the trace is what shows the mode a refused link ran in; the initial-exec probe, linked
+# with each mode's flags, shows that they give that mode's output.
+modefl() { case $1 in nopie) fl=(-no-pie -fno-pie) ;; pie) fl=(-pie -fPIE) ;; *) return 1 ;; esac; }
+ldmode() {
+  awk '$1 ~ /(^|\/)ld$/' "$1" | tr ' ' '\n' | awk '
+    $0 == "-pie" || $0 == "--pic-executable" { m = "pie" }
+    $0 == "-no-pie" || $0 == "--no-pic-executable" { m = "nopie" }
+    $0 == "-shared" || $0 == "-Bshareable" { m = "shared" }
+    END { print (m == "" ? "nopie" : m) }'
+}
+elfmode() {
+  local t; t=$(readelf -hW "$1" 2>/dev/null | awk '$1 == "Type:" { print $2 }')
+  case $t in
+    EXEC) echo nopie ;;
+    DYN) if readelf -dW "$1" | grep -qE 'FLAGS_1.*[ :]PIE( |$)'; then echo pie; else echo shared; fi ;;
+    *) echo "unknown ($t)" ;;
+  esac
+}
+for m in nopie pie; do
+  modefl "$m"; o=tlsneg-ie-$m
+  ls=0; cc -v -Wl,-v "${fl[@]}" -o "$o" tlsneg-ie.c tlsneg-ie.s -L. -Wl,--no-as-needed -ltlsneg -Wl,-rpath,"$tmp" > "$o.ld" 2>&1 || ls=$?
+  ldran "$o.ld" || continue
+  if [ $ls -ne 0 ]; then note "initial-exec to libtlsneg.so's lx_d does not link ($m): $(grep -E 'error|undefined' "$o.ld" | head -1)"; continue; fi
+  [ "$(ldmode "$o.ld")" = "$m" ] && [ "$(elfmode "$o")" = "$m" ] ||
+    { note "the $m flags link a $(ldmode "$o.ld") link (traced), output $(elfmode "$o")"; continue; }
+  case $m in nopie) hygiene exec "$o" ;; pie) hygiene pie "$o" ;; esac
+  run "./$o" || note "initial-exec to libtlsneg.so's lx_d does not read 3 ($m)"
+done
 # Each negative links with `-y SYM` (SYM the symbol its diagnostic names), and the trace must
 # show the definitions the case means: libtlsneg.so's, by its path, when the library defines SYM
 # (le-dso: ld's diagnostic is the same without the library, so only the trace shows that the
 # library was in the link), and none otherwise (le-undef). defs LOG SYM: the files the trace
 # shows defining SYM (after any prefix: a wrapped ld names its loader there, not `ld`).
-# ldmode LOG: `pie` when the ld command line the trace shows (collect2's) has -pie, else `nopie`:
-# the link mode the negative actually got, since le-dso and le-dso-pie give ld's same diagnostic.
-ldmode() { awk '$1 ~ /(^|\/)ld$/' "$1" | tr ' ' '\n' | grep -qx -- -pie && echo pie || echo nopie; }
 defs() { sed -n "s/^.*: \([^ :]*\): definition of $2\$/\1/p" "$1" | sort -u | tr '\n' ' '; }
 libdefs() { readelf --dyn-syms -W libtlsneg.so | awk -v s="$1" '$1 ~ /^[0-9]+:$/ && $7 != "UND" { n = $8; sub(/@.*/, "", n); if (n == s) { print "./libtlsneg.so "; exit } }'; }
 while IFS=$'\t' read -r name mode diag; do
   ntneg=$((ntneg + 1)); b=tlsneg-$name
   asm "$b" || continue
-  case $mode in
-    nopie) fl=(-no-pie -fno-pie) ;;
-    pie) fl=(-pie -fPIE) ;;
-    *) note "tls negative $name: unknown mode $mode"; continue ;;
-  esac
+  modefl "$mode" || { note "tls negative $name: unknown mode $mode"; continue; }
   sym=$(sed -n "s/.*\`\([^']*\)'.*/\1/p" <<< "$diag")
   ls=0; cc -v -Wl,-v -Wl,-y,"$sym" "${fl[@]}" -o "$b" tls-main.c "$b.o" -L. -ltlsneg -Wl,-rpath,"$tmp" > "$b.ld" 2>&1 || ls=$?
   ldran "$b.ld" || continue

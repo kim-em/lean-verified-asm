@@ -112,7 +112,9 @@ fi
 # libraries (`ld -shared`: the descriptor kept, against global and local definitions, initial-exec
 # kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
 # defines ext and ext2): dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
-# links are `-z text`, the exec image must be a static executable (`execof`: ET_EXEC, no
+# links are `-z text`, every image's loader relocation tables (DT_RELA, DT_JMPREL and their
+# sizes) must be exactly the relocation sections whose dump the stage reads (`loaderrels`; its
+# control: the desc image with DT_PLTRELSZ 0 fails), the exec image must be a static executable (`execof`: ET_EXEC, no
 # PT_INTERP, no PT_DYNAMIC; its controls: the same object linked -pie, and linked against
 # libtlsext.so with --no-dynamic-linker, fail), the dyn image a PIE needing
 # libtlsext.so (`pieof`; its control: the same object linked -shared without it fails), and every image's dynamic section must have
@@ -133,6 +135,39 @@ notextrel() {
   d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf -dW $1 fails: $(head -1 <<< "$d")"; return 1; }
   if grep -q TEXTREL <<< "$d"; then echo "FAIL: $1 has TEXTREL"; return 1; fi
   if grep -q '(RELR)' <<< "$d"; then echo "FAIL: $1 has DT_RELR"; return 1; fi
+}
+# loaderrels IMAGE: the relocations the loader sees are exactly the section dump's (readelf -r,
+# which the stage reads): the tables DT_RELA/DT_RELASZ and DT_JMPREL/DT_PLTRELSZ point to, as
+# (address, size), are exactly the allocated SHT_RELA sections, and there is no DT_REL table. A
+# section the dynamic section does not cover, or covers only in part, fails. (Read from the ELF
+# itself: readelf 2.46's -rD prints no rows for a DT_JMPREL table without DT_RELAENT.)
+loaderrels() {
+  python3 -I - "$1" <<'PY' || { echo "FAIL: $1: the relocations the loader sees are not the relocation sections'"; return 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+shoff, = struct.unpack_from("<Q", d, 0x28); shentsize, shnum = struct.unpack_from("<HH", d, 0x3a)
+secs, tags = set(), {}
+for i in range(shnum):
+    _, typ, flags, addr, off, size = struct.unpack_from("<IIQQQQ", d, shoff + i * shentsize)
+    if typ == 4 and flags & 2 and size:  # SHT_RELA, SHF_ALLOC
+        secs.add((addr, size))
+    if typ == 9 and flags & 2:  # SHT_REL
+        sys.exit(1)
+    if typ == 6:  # SHT_DYNAMIC
+        for e in range(off, off + size, 16):
+            t, v = struct.unpack_from("<qQ", d, e)
+            if t == 0: break
+            tags.setdefault(t, []).append(v)
+one = lambda t: tags[t][0] if len(tags.get(t, [])) == 1 else None
+if 17 in tags or 18 in tags:  # DT_REL, DT_RELSZ
+    sys.exit(1)
+tables = set()
+for a, z in ((7, 8), (23, 2)):  # DT_RELA/DT_RELASZ, DT_JMPREL/DT_PLTRELSZ
+    if a in tags or z in tags:
+        if one(a) is None or one(z) is None: sys.exit(1)
+        if one(z): tables.add((one(a), one(z)))
+sys.exit(0 if tables == secs else 1)
+PY
 }
 # execof IMAGE: IMAGE is a static executable (ET_EXEC, no PT_INTERP, no PT_DYNAMIC: so no
 # DT_NEEDED), the exec image's kind (a PIE, or an executable linked against a library without
@@ -180,6 +215,7 @@ for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared bo
     echo "FAIL: as or ld fails on the TLS image $n:"; head -10 "$b.err"; fail=1; continue
   fi
   notextrel "$b.elf" || fail=1
+  loaderrels "$b.elf" || fail=1
   if [ "$k" = exec ]; then
     execof "$b.elf" || fail=1
     # Its controls: the same object linked -pie, and linked against libtlsext.so without an
@@ -206,6 +242,27 @@ for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared bo
   x readelf -lW "$b.elf" > "$b-segs.txt"
   awk '$1 == "TLS" { print $NF; f = 1 } END { if (!f) print "0" }' "$b-segs.txt" > "$b-tls.txt"
 done
+# loaderrels's control: a copy of the desc image with DT_PLTRELSZ (its descriptors' table) set to
+# 0 must fail it.
+if [ -f "$tmp/tls-desc.elf" ]; then
+  if python3 -I - "$tmp/tls-desc.elf" "$tmp/tls-desc-norel.elf" <<'PY'
+import struct, sys
+d = bytearray(open(sys.argv[1], "rb").read())
+shoff, = struct.unpack_from("<Q", d, 0x28); shentsize, shnum = struct.unpack_from("<HH", d, 0x3a)
+hit = 0
+for i in range(shnum):
+    typ, = struct.unpack_from("<I", d, shoff + i * shentsize + 4)
+    if typ == 6:  # SHT_DYNAMIC
+        off, size = struct.unpack_from("<QQ", d, shoff + i * shentsize + 0x18)
+        for e in range(off, off + size, 16):
+            if struct.unpack_from("<q", d, e)[0] == 2:  # DT_PLTRELSZ
+                struct.pack_into("<Q", d, e + 8, 0); hit += 1
+open(sys.argv[2], "wb").write(d)
+sys.exit(0 if hit == 1 else 1)
+PY
+  then if loaderrels "$tmp/tls-desc-norel.elf" > /dev/null; then echo "FAIL: loaderrels accepts the desc image with DT_PLTRELSZ 0"; fail=1; fi
+  else echo "FAIL: the desc image has no one DT_PLTRELSZ to patch (loaderrels's control)"; fail=1; fi
+fi
 if [ $fail -eq $tf ]; then
   "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1
   # The controls, after their twin above, each on a copy of the dumps with the desc image's
