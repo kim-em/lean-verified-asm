@@ -2940,11 +2940,13 @@ writes its source; the script assembles, links and runs, every program bounded b
   runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`), both as
   the program declares it and as assembled. Every case, linked or refused, is checked before its
   link against one declarative expectation per object, the script's own table: every TLS
-  section (type, its whole flags mask, size and alignment), every TLS symbol and every symbol a
-  TLS relocation names (binding, visibility, type, section or `UND`, value and size), every
-  relocation of a TLS type, against a TLS symbol or into a TLS section (type, symbol and signed
-  addend, and the function and offset it applies at), and the words of each function such a
-  relocation lies in, before relocation, as the assembler wrote them. `elf_view.py tlscheck` compares the object's whole set of such records
+  section (type, its whole flags mask, size and alignment, and its bytes, by each 8-byte chunk
+  that is not zero), every TLS symbol and every symbol a recorded relocation names (binding,
+  visibility, type, section or `UND`, value and size), every relocation of a TLS type, against a
+  TLS symbol or into a TLS section, the words of each function such a relocation lies in, before
+  relocation, and every relocation of any type inside such a function (type, symbol and signed
+  addend, and the function and offset it applies at), as the assembler wrote them: the records
+  cover every byte and every relocation of each TLS section and of each such function. `elf_view.py tlscheck` compares the object's whole set of such records
   with it exactly, so no field of a record goes unchecked, and a symbol lying outside its
   section's bytes is a record of its own that no expectation holds. The table fixes, for
   instance, the access object's `lx_f` as `mrs x0, tpidr_el0`, the local-exec pair at
@@ -2963,8 +2965,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   `lx_v-1`, with its padding one byte longer (so `lx_v` alone would overflow), and with its
   `mrs` writing `x1`; of `gc-pad` with its `.tbss.v` flagged `SHF_GNU_RETAIN` (`"awTR"`); of
   `weak-over` with its `lx_w` initialised with a local `.bss` address (an `R_AARCH64_ABS64` in
-  `.rela.tdata`); and of the `le-undef` negative with its pair moved after the `ret`. The
-  strong definitions or the
+  `.rela.tdata`), and with it initialised 1 for 0; of `le-align64` with its last byte changed,
+  outside the one byte C reads; of `le-edge` with an `R_AARCH64_ABS32` at `lx_f`'s `ret`, which
+  the link would overwrite; and of the `le-undef` negative with its pair moved after the `ret`.
+  The strong definitions or the
   refusal would mask each; each must fail its check, with exactly its own missing and extra
   records. That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
@@ -2976,8 +2980,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   with a twin: the same flags and inputs, byte for byte, with the access object's local-exec
   pair replaced by initial-exec (to `lx_d` for the undefined-name negative). The twin is read as
   `as` reads the source, not by its spelling: statements as mnemonics and comma-separated
-  operands, each without its blanks or optional `#` (`lsl #12` or `lsl 12`), so it rewrites
-  exactly the one pair, and the source must have no other `tprel` operand. Both objects' TLS
+  operands, each without its blanks or optional `#` (`lsl #12`, `lsl 12`, or no shift, which `as`
+  infers and `lx_f`'s words check), so it rewrites exactly the one pair, and the source must have
+  no other `tprel` operand. The controls' copies of the fixtures that change the access are
+  made by the same reader (`pairedit`), by statement. Both objects' TLS
   records, as assembled, must be exactly the case's expectation: with the local-exec pair in the
   refused object, and in the twin the initial-exec pair at the same offsets to the same `name+K`
   (or to `lx_d`), `lx_f`'s words those of the initial-exec sequence, and the name undefined
@@ -2991,11 +2997,13 @@ writes its source; the script assembles, links and runs, every program bounded b
   and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before
-  both operands, and respelled (a tab, no blanks between operands, `lsl 12`, the operator in
-  capitals), must pass; the pair without its `.note.GNU-stack` must fail at both objects'
+  both operands and the shift, respelled (a tab, blanks around a comma or none, `lsl 12`, the
+  mnemonic and operator in capitals), and with the high add's shift left to `as`, must each
+  pass; the pair without its `.note.GNU-stack` must fail at both objects'
   stack notes; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
   diagnostic unchanged) must fail at the refused object's relocations; and a word naming libc's
-  `stderr` in the `-pie` negative's `.text` must fail at the twin's hygiene, for its `TEXTREL`. The cases and negatives
+  `stderr` in the `-pie` negative's `.text`, after its function, must fail at the twin's hygiene
+  alone, for its `TEXTREL`. The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
@@ -3225,12 +3233,14 @@ the one the script writes out itself. The script checks:
   each accessor's words, as its own encoder writes each model's sequence; the TLS sections
   (`.tdata` `SHT_PROGBITS` for the initialised names, `.tbss` `SHT_NOBITS` for `lx_big`'s zeros,
   which take no file space, each with flags exactly `SHF_WRITE | SHF_ALLOC | SHF_TLS`, and their
-  sizes and alignments), every TLS symbol (binding, visibility,
+  sizes and alignments, and `.tdata`'s bytes, each name's initial value and every other byte
+  zero), every TLS symbol (binding, visibility,
   type, section, value and size: `lx_big`'s 1 MiB, which its addend accesses stay inside, and 8
   bytes for each of the others; the imports `lx_counter` and `lx_libtls` undefined, global and
   default), each backed by its section (every byte of `st_value` to `st_value + st_size` inside
-  it), and every TLS relocation (each accessor's model relocations at their words, by type,
-  symbol and signed addend), with no field unchecked;
+  it), and every TLS relocation and every relocation inside an accessor (each accessor's model
+  relocations at their words, by type, symbol and signed addend, and no other), with no field
+  unchecked;
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library

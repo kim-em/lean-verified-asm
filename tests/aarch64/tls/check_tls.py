@@ -163,10 +163,14 @@ class Elf:
 # 1 MiB is what its addend accesses, up to lx_big+0xffff8, stay inside), in a TLS PROGBITS
 # section for the initialised names and a TLS NOBITS one for lx_big's zeros, which must take no
 # file space (each with flags 0x403: SHF_WRITE, SHF_ALLOC and SHF_TLS, and no other bit); and
-# its imports, undefined global TLS names.
+# its imports, undefined global TLS names; and .tdata's bytes, lx_own's 0x1111, lx_own_loc's
+# 0x2222 and lx_own_hid's 0x3333 (as tests/A64TlsGen.lean writes them), every other byte zero.
 OBJ_TLS = """
 sec .tbss NOBITS 0x403 1048576 16
 sec .tdata PROGBITS 0x403 24 8
+data .tdata +0x0 1111000000000000
+data .tdata +0x8 2222000000000000
+data .tdata +0x10 3333000000000000
 sym lx_big GLOBAL DEFAULT TLS .tbss 0x0 1048576
 sym lx_counter GLOBAL DEFAULT TLS UND 0x0 0
 sym lx_libtls GLOBAL DEFAULT TLS UND 0x0 0

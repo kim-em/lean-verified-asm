@@ -591,22 +591,34 @@ wran() {
   ver=$(grep -E '^GNU ld' "$1" | sort -u)
   [ "$n" -eq 1 ] && [ "$ver" = "$ldref" ]
 }
-# twin SRC [SYM]: SRC with its local-exec pair replaced by initial-exec (to SYM, if given), read
-# as `as` reads it, not by its spelling: each line's statements (split at `;`, after a `//`
-# comment is cut, labels kept) as a mnemonic and comma-separated operands, each operand without
-# its blanks and its optional `#` (`#:tprel_hi12:S` and `:tprel_hi12:S`, `lsl #12` and `lsl 12`,
-# a tab or spaces), mnemonics, registers and relocation operators in any case. SRC must have
-# exactly one `add x0, x0, :tprel_hi12:S, lsl 12` with the next statement
-# `add x0, x0, :tprel_lo12_nc:T`, and no other statement naming a tprel operator; only those two
-# statements are rewritten, as `adrp x1, :gottprel:S` and `ldr x1, [x1, :gottprel_lo12:T]` then
-# `add x0, x0, x1` (on a line of its own), every other byte kept. Prints why to stderr and fails otherwise.
-twin() {
+# pairedit SRC EDIT...: SRC with EDITs made to its access, read as `as` reads it, not by its
+# spelling: each line's statements (split at `;`, after a `//` comment is cut, labels kept) as a
+# mnemonic and comma-separated operands, each operand without its blanks and its optional `#`
+# (`#:tprel_hi12:S` and `:tprel_hi12:S`, `lsl #12` and `lsl 12`, a tab or spaces), mnemonics,
+# registers and relocation operators in any case. SRC must have exactly one local-exec pair:
+# `add x0, x0, :tprel_hi12:S` (with `lsl 12` or without it, `as` inferring the shift; lx_f's
+# text record checks the word) with the next statement `add x0, x0, :tprel_lo12_nc:T`, and no
+# other statement naming a tprel operator. Only the statements an EDIT names are rewritten;
+# every other byte is kept. The EDITs, in order:
+#   ie | ie=SYM   the pair made initial-exec, `adrp x1, :gottprel:S`, `ldr x1, [x1,
+#                 :gottprel_lo12:T]` and `add x0, x0, x1` (to SYM for S and T, if given): the twin;
+#   lo=T          the low add's target T;
+#   form=F        the pair respelled: F hash (`#` before both operands and the shift), odd (a
+#                 tab, no blanks between operands, `lsl 12`, the operator and mnemonic in
+#                 capitals) or noshift (the high add without its `lsl`);
+#   mrs=XN        the access's one `mrs xD, tpidr_el0` writing XN;
+#   moved         the pair moved after the next `ret`;
+#   ret=STMT      STMT inserted before that `ret`;
+#   end=STMT      STMT inserted after the label `.Lend_lx_f` (outside lx_f).
+# Prints why to stderr and fails otherwise.
+pairedit() {
   python3 -I - "$@" <<'PY'
 import re, sys
-src, sym = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ""
+src, edits = sys.argv[1], sys.argv[2:]
 lines = open(src).read().split("\n")
-def ops(text):  # (mnemonic, operands) of one statement, or None for a label or directive alone
-    m = re.fullmatch(r"\s*((?:[A-Za-z_.$][\w.$]*:\s*)*)(\S+)\s*(.*?)\s*", text)
+LAB = r"\s*((?:[A-Za-z_.$][\w.$]*:\s*)*)"
+def ops(text):  # (mnemonic, operands) of one statement, or None for labels or a directive alone
+    m = re.fullmatch(LAB + r"(\S+)\s*(.*?)\s*", text)
     if not m or m.group(2).startswith("."):
         return None
     out = []
@@ -615,40 +627,89 @@ def ops(text):  # (mnemonic, operands) of one statement, or None for a label or 
         r = re.fullmatch(r":([A-Za-z0-9_]+):(.*)", o)
         out.append(f":{r.group(1).lower()}:{r.group(2)}" if r else o.lower())
     return m.group(2).lower(), out
-stmts = []  # (line, statement index, its text) of every statement
+stmts = []  # [line, statement index, its text] of every statement
 for i, ln in enumerate(lines):
-    code = ln.split("//", 1)[0]
-    for j, st in enumerate(code.split(";")):
+    for j, st in enumerate(ln.split("//", 1)[0].split(";")):
         if st.strip():
-            stmts.append((i, j, st))
+            stmts.append([i, j, st])
 def kind(st):
     p = ops(st)
-    if p and p[0] == "add" and len(p[1]) == 4 and p[1][:2] == ["x0", "x0"] and p[1][2].startswith(":tprel_hi12:") and p[1][3] == "lsl12":
+    if p and p[0] == "add" and p[1][:2] == ["x0", "x0"] and len(p[1]) in (3, 4) and p[1][2].startswith(":tprel_hi12:") \
+            and p[1][3:] in ([], ["lsl12"]):
         return "hi", p[1][2][len(":tprel_hi12:"):]
     if p and p[0] == "add" and len(p[1]) == 3 and p[1][:2] == ["x0", "x0"] and p[1][2].startswith(":tprel_lo12_nc:"):
         return "lo", p[1][2][len(":tprel_lo12_nc:"):]
     if re.search(r":tprel", st, re.I):
         return "other", st.strip()
+    if p and p[0] == "mrs" and len(p[1]) == 2 and p[1][1] == "tpidr_el0":
+        return "mrs", p[1][0]
+    if p and p[0] == "ret" and p[1] in ([], ["x30"]):
+        return "ret", ""
+    if re.fullmatch(r"\s*\.Lend_lx_f:\s*", st):
+        return "end", ""
     return None, None
 ks = [kind(st) for _, _, st in stmts]
+def die(why):
+    print(f"{src}: {why}", file=sys.stderr)
+    sys.exit(1)
 his = [n for n, (k, _) in enumerate(ks) if k == "hi"]
 bad = [t for k, t in ks if k == "other"]
 if bad or len(his) != 1 or sum(k == "lo" for k, _ in ks) != 1 or his[0] + 1 >= len(ks) or ks[his[0] + 1][0] != "lo":
-    print(f"{src} has no one local-exec pair (hi then lo) and no other tprel operand: {bad[:2]}", file=sys.stderr)
-    sys.exit(1)
-h = his[0]
-new = {h: f"adrp x1, :gottprel:{sym or ks[h][1]}",
-       h + 1: f"ldr x1, [x1, :gottprel_lo12:{sym or ks[h + 1][1]}]\n\tadd x0, x0, x1"}
-for n in (h, h + 1):
+    die(f"no one local-exec pair (hi then lo), or another tprel operand: {bad[:2]}")
+h = his[0]; l = h + 1
+S, T = ks[h][1], ks[l][1]
+new = {}  # statement number -> its new text (lines joined by "\n\t")
+def one(k, after=None):
+    n = [m for m, (kk, _) in enumerate(ks) if kk == k and (after is None or m > after)]
+    if not n:
+        die(f"no {k} statement")
+    return n[0]
+def pair(form):
+    sh = {"hash": ", lsl #12", "odd": ",lsl 12", "noshift": "", "": ", lsl #12"}[form]
+    if form == "hash":
+        return f"add x0, x0, #:tprel_hi12:{S}{sh}", f"add x0, x0, #:tprel_lo12_nc:{T}"
+    if form == "odd":
+        return f"ADD\tx0 , x0,:TPREL_HI12:{S}{sh}", f"ADD\tx0 , x0,:TPREL_LO12_NC:{T}"
+    return f"add x0, x0, :tprel_hi12:{S}{sh}", f"add x0, x0, :tprel_lo12_nc:{T}"
+for e in edits:
+    name, _, arg = e.partition("=")
+    if name == "ie":
+        new[h] = f"adrp x1, :gottprel:{arg or S}"
+        new[l] = f"ldr x1, [x1, :gottprel_lo12:{arg or T}]\n\tadd x0, x0, x1"
+    elif name == "lo":
+        T = arg; new[l] = pair("")[1]
+    elif name == "form" and arg in ("hash", "odd", "noshift"):
+        new[h], new[l] = pair(arg)
+    elif name == "mrs":
+        new[one("mrs")] = f"mrs {arg}, tpidr_el0"
+    elif name == "moved":
+        r = one("ret", l)
+        hi_, lo_ = new.get(h, stmts[h][2].strip()), new.get(l, stmts[l][2].strip())
+        new[h] = new[l] = ""
+        new[r] = new.get(r, "ret") + f"\n\t{hi_}\n\t{lo_}"
+    elif name == "ret":
+        r = one("ret", l)
+        new[r] = f"{arg}\n\t" + new.get(r, "ret")
+    elif name == "end":
+        n = one("end")
+        new[n] = arg
+    else:
+        die(f"unknown edit {e}")
+for n, text in sorted(new.items(), reverse=True):
     i, j, st = stmts[n]
     code, sep, cmt = lines[i].partition("//")
     parts = code.split(";")
-    lab = re.match(r"\s*((?:[A-Za-z_.$][\w.$]*:\s*)*)", parts[j]).group(0)
-    parts[j] = (lab if lab.strip() else "\t") + new[n]
+    lab = re.match(LAB, parts[j]).group(0)
+    if ks[n][0] == "end":
+        parts[j] += f"\n\t{text}"
+    else:
+        parts[j] = ((lab if lab.strip() else "\t") + text) if text else lab.rstrip()
     lines[i] = ";".join(parts) + (" " + sep + cmt if sep else "")
 sys.stdout.write("\n".join(lines))
 PY
 }
+# twin SRC [SYM]: the twin's source (pairedit's ie edit).
+twin() { pairedit "$1" "ie${2:+=$2}"; }
 # The TLS records (elf_view.py tls: every TLS section, symbol and relocation, each with every
 # field) of each fixture object, but its access's relocations: KEY RECORD, KEY the case (its
 # object tls-KEY.o), the case's other input (KEY-b: tls-CASE-b.o) or the negative (tlsneg-KEY.o).
@@ -665,10 +726,12 @@ le-over sym lx_pad LOCAL DEFAULT TLS .tbss 0x0 16777200
 le-over sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1
 le-align64 sec .tdata PROGBITS 0x403 8 64
 le-align64 sym lx_v GLOBAL DEFAULT TLS .tdata 0x0 8
+le-align64 data .tdata +0x0 5a00000000000000
 weak-over sec .tdata PROGBITS 0x403 8 8
 weak-over sym lx_w WEAK DEFAULT TLS .tdata 0x0 8
 weak-over-b sec .tdata PROGBITS 0x403 264 8
 weak-over-b sym lx_w GLOBAL DEFAULT TLS .tdata 0x100 8
+weak-over-b data .tdata +0x100 2a00000000000000
 weak-over-far sec .tdata PROGBITS 0x403 8 8
 weak-over-far sym lx_w WEAK DEFAULT TLS .tdata 0x0 8
 weak-over-far-b sec .tbss NOBITS 0x403 16777224 8
@@ -823,13 +886,24 @@ done < tls-cases-want.txt
 # - le-undef's access, both adds, moved after the ret (in lx_f still, at other words);
 # - le-over-addend's mrs writing x1 (the access would then add to its caller's x0, ld's
 #   diagnostic the same): lx_f's first word;
+# - le-edge with an R_AARCH64_ABS32 at lx_f's ret (which the link would overwrite, the words
+#   before relocation the same): the relocation, inside a recorded function, and its symbol;
+# - le-align64's lx_v initialised 0x5a0000000000005a (C reads only its first byte), and the
+#   weak-over weak lx_w's initialiser 1 for 0 (the strong lx_w masks it): .tdata's bytes.
+# The rows whose AWK is @EDIT;EDIT... are pairedit's edits, by statement (N unused).
 # - gc-pad's .tbss.v made SHF_GNU_RETAIN ("awTR"), which --gc-sections then keeps whether
 #   referenced or not: the section's flags;
 # - weak-over's lx_w initialised with the address of a local .bss object (an R_AARCH64_ABS64 in
 #   .rela.tdata, which the strong lx_w would mask): the relocation, and its section symbol.
 while IFS='|' read -r c src key acc nl prog want; do
   [ "$addends" = 1 ] || [ "${key%-addend}" = "$key" ] || continue
-  awk "$prog"' END { exit n != '"$nl"' }' "$src" > "tlsctl-$c.s" || { note "the TLS records control $c changes no $nl lines"; continue; }
+  if [ "${prog#@}" != "$prog" ]; then  # @EDIT;EDIT...: pairedit's edits, by statement
+    IFS=';' read -r -a ed <<< "${prog#@}"
+    pairedit "$src" "${ed[@]}" > "tlsctl-$c.s" 2> "tlsctl-$c.err" || { note "the TLS records control $c: $(head -1 "tlsctl-$c.err")"; continue; }
+    ! cmp -s "$src" "tlsctl-$c.s" || { note "the TLS records control $c changes nothing"; continue; }
+  else
+    awk "$prog"' END { exit n != '"$nl"' }' "$src" > "tlsctl-$c.s" || { note "the TLS records control $c changes no $nl lines"; continue; }
+  fi
   asm "tlsctl-$c" || continue
   tlsexp "$key" "$acc" > "tlsctl-$c.exp"
   s=0; python3 -I "$view" tlscheck "tlsctl-$c.o" "tlsctl-$c.exp" > "tlsctl-$c.out" || s=$?
@@ -838,16 +912,19 @@ while IFS='|' read -r c src key acc nl prog want; do
 done <<'CTL'
 size|tls-le-edge-addend.s|le-edge-addend|lx_v+1|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { $0 = "\t.size lx_v, 1"; n++ } print }|missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffee 2;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffee 1
 back|tls-le-edge-addend.s|le-edge-addend|lx_v+1|1|{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1"; n++; lab = 0 } if ($0 ~ /^lx_v:[ \t]*$/) lab = 1; print }|missing sec .tbss NOBITS 0x403 16777200 1;extra sec .tbss NOBITS 0x403 16777199 1;extra err the TLS symbol lx_v (value 0xffffee, size 2) is outside its section's 16777199 bytes
-lo4097|tls-le-edge-addend.s|le-edge-addend|lx_v+1|1|{ if ($0 ~ /:tprel_lo12_nc:lx_v\+1$/) { sub(/lx_v\+1$/, "lx_v+4097"); n++ } print }|missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1001
+lo4097|tls-le-edge-addend.s|le-edge-addend|lx_v+1|-|@lo=lx_v+4097|missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1001
 weak|tls-weak-over.s|weak-over|lx_w|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_w[ \t]*,/) { $0 = "\t.size lx_w, 9"; n++ } print }|missing sym lx_w WEAK DEFAULT TLS .tdata 0x0 8;extra sym lx_w WEAK DEFAULT TLS .tdata 0x0 9;extra err the TLS symbol lx_w (value 0x0, size 9) is outside its section's 8 bytes
 wnosize|tls-weak-over.s|weak-over|lx_w|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_w[ \t]*,/) { n++; next } print }|missing sym lx_w WEAK DEFAULT TLS .tdata 0x0 8;extra sym lx_w WEAK DEFAULT TLS .tdata 0x0 0
 over|tls-le-over.s|le-over|lx_v|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { $0 = "\t.size lx_v, 2"; n++ } print }|missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 2;extra err the TLS symbol lx_v (value 0xfffff0, size 2) is outside its section's 16777201 bytes
 nosize|tls-le-over.s|le-over|lx_v|1|{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_v[ \t]*,/) { n++; next } print }|missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 0
 wgone|tls-weak-over-far.s|weak-over-far|lx_w|1|{ if ($0 ~ /^lx_w:[ \t]*$/) { $0 = ".Lgone:"; n++ } print }|missing sym lx_w WEAK DEFAULT TLS .tdata 0x0 8;extra sym lx_w WEAK DEFAULT TLS UND 0x0 8
-lom1|tls-le-over-addend.s|le-over-addend|lx_v+1|1|{ if ($0 ~ /:tprel_lo12_nc:lx_v\+1$/) { sub(/lx_v\+1$/, "lx_v-1"); n++ } print }|missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v-0x1
+lom1|tls-le-over-addend.s|le-over-addend|lx_v+1|-|@lo=lx_v-1|missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v+0x1;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_v-0x1
 shift|tls-le-over-addend.s|le-over-addend|lx_v+1|1|{ if (lab && $0 ~ /^[ \t]*\.zero /) { $0 = "\t.zero 16777200"; n++; lab = 0 } if ($0 ~ /^lx_pad:[ \t]*$/) lab = 1; print }|missing sec .tbss NOBITS 0x403 16777200 1;extra sec .tbss NOBITS 0x403 16777201 1;missing sym lx_v GLOBAL DEFAULT TLS .tbss 0xffffef 1;extra sym lx_v GLOBAL DEFAULT TLS .tbss 0xfffff0 1
-moved|tlsneg-le-undef.s|le-undef|lx_u|2|/^\tadd x0, x0, #?:tprel_/ { held = held $0 "\n"; n++; next } { print } $0 == "\tret" { printf "%s", held }|missing rel .text lx_f+0x4 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;extra rel .text lx_f+0xc R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0;missing text .text lx_f d53bd040 91400000 91000000 d65f03c0;extra text .text lx_f d53bd040 d65f03c0 91400000 91000000
-mrs|tls-le-over-addend.s|le-over-addend|lx_v+1|1|{ if ($0 == "\tmrs x0, tpidr_el0") { $0 = "\tmrs x1, tpidr_el0"; n++ } print }|missing text .text lx_f d53bd040 91400000 91000000 d65f03c0;extra text .text lx_f d53bd041 91400000 91000000 d65f03c0
+moved|tlsneg-le-undef.s|le-undef|lx_u|-|@moved|missing rel .text lx_f+0x4 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_HI12 lx_u+0x0;extra rel .text lx_f+0xc R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_u+0x0;missing text .text lx_f d53bd040 91400000 91000000 d65f03c0;extra text .text lx_f d53bd040 d65f03c0 91400000 91000000
+mrs|tls-le-over-addend.s|le-over-addend|lx_v+1|-|@mrs=x1|missing text .text lx_f d53bd040 91400000 91000000 d65f03c0;extra text .text lx_f d53bd041 91400000 91000000 d65f03c0
+abs32|tls-le-edge.s|le-edge|lx_v|-|@ret=.reloc ., R_AARCH64_ABS32, lx_x|extra rel .text lx_f+0xc R_AARCH64_ABS32 lx_x+0x0;extra sym lx_x GLOBAL DEFAULT NOTYPE UND 0x0 0
+init|tls-le-align64.s|le-align64|lx_v|1|{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.xword 0x5a0000000000005a"; n++; lab = 0 } if ($0 ~ /^lx_v:[ \t]*$/) lab = 1; print }|missing data .tdata +0x0 5a00000000000000;extra data .tdata +0x0 5a0000000000005a
+winit|tls-weak-over.s|weak-over|lx_w|1|{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.xword 1"; n++; lab = 0 } if ($0 ~ /^lx_w:[ \t]*$/) lab = 1; print }|extra data .tdata +0x0 0100000000000000
 flag|tls-gc-pad.s|gc-pad|lx_v|1|{ if ($0 ~ /^[ \t]*\.section[ \t]+\.tbss\.v[ \t]*,/) { $0 = "\t.section .tbss.v,\"awTR\",@nobits"; n++ } print }|missing sec .tbss.v NOBITS 0x403 1 1;extra sec .tbss.v NOBITS 0x200403 1 1
 tdrel|tls-weak-over.s|weak-over|lx_w|2|{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.xword .Llx_b"; n++; lab = 0 } if ($0 ~ /^lx_w:[ \t]*$/) lab = 1; print } END { print "\t.bss"; print ".Llx_b:"; print "\t.zero 8"; n++ }|extra rel .tdata +0x0 R_AARCH64_ABS64 [.bss]+0x0;extra sym [.bss] LOCAL DEFAULT SECTION .bss 0x0 0
 CTL
@@ -939,55 +1016,51 @@ modefl nopie
 pfl=(-Wl,-y,lx_d "${fl[@]}" "-Wl,-rpath,$tmp/one -pie two"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
 if pair pctl-rpath nopie tlsneg-le-dso.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-rpath.out; then npctl=$((npctl + 1))
 else note "the pair control with an rpath holding ' -pie ' fails: $(tr '\n' ';' < pctl-rpath.out)"; fi
-# The same pair with both operands spelled with GCC's optional `#` must pass (twin rewrites
-# either spelling).
-sed -E 's/^(\tadd x0, x0, ):tprel_/\1#:tprel_/' tlsneg-le-dso.s > tlsneg-le-dso-hash.s
+# Each of these copies of le-dso's (or le-dso-pie's) source is made by pairedit, by statement,
+# not by spelling. pctlsrc NAME SRC EDIT...: the copy NAME.s, which must differ from SRC.
+pctlsrc() {
+  local n=$1 src=$2; shift 2
+  pairedit "$src" "$@" > "$n.s" 2> "$n.err" || { note "the pair control $n: $(head -1 "$n.err")"; return 1; }
+  ! cmp -s "$src" "$n.s" || { note "the pair control $n changes nothing"; return 1; }
+}
+DIAG="TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'"
+# The same pair spelled with GCC's optional `#` before both operands and the shift, respelled
+# as `as` reads alike (a tab, blanks around a comma or none, `lsl 12`, mnemonic and operator in
+# capitals), and with the high add's shift left to `as` (no `lsl`) must each pass.
 pfl=(-Wl,-y,lx_d "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
-if [ "$(grep -c '#:tprel_' tlsneg-le-dso-hash.s)" -ne 2 ]; then note "the '#' pair control spells no two operands with '#'"
-elif pair pctl-hash nopie tlsneg-le-dso-hash.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-hash.out; then npctl=$((npctl + 1))
-else note "the pair control with '#:tprel_' operands fails: $(tr '\n' ';' < pctl-hash.out)"; fi
-# Spelled otherwise as `as` reads alike (a tab and no blanks between the operands, `lsl 12`, the
-# operator in capitals, blanks around the addend and the commas) it must pass too: the twin
-# reads the statements, not their spelling.
-sed -E -e 's/^\tadd x0, x0, (:tprel_hi12:lx_d), lsl #12$/\tadd\tx0,x0,\1,lsl 12/' \
-  -e 's/^\tadd x0, x0, :tprel_lo12_nc:lx_d$/  ADD x0 , x0 , :TPREL_LO12_NC:lx_d + 0/' tlsneg-le-dso.s > tlsneg-le-dso-spell.s
-if [ "$(diff tlsneg-le-dso.s tlsneg-le-dso-spell.s | grep -c '^[<>]')" -ne 4 ]; then note "the spelling pair control does not respell the two adds"
-elif pair pctl-spell nopie tlsneg-le-dso-spell.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-spell.out; then npctl=$((npctl + 1))
-else note "the pair control with the adds respelled fails: $(tr '\n' ';' < pctl-spell.out)"; fi
+for f in hash odd noshift; do
+  pctlsrc "tlsneg-le-dso-$f" tlsneg-le-dso.s "form=$f" || continue
+  if pair "pctl-$f" nopie "tlsneg-le-dso-$f.s" "$DIAG" le-dso lx_d > "pctl-$f.out"; then npctl=$((npctl + 1))
+  else note "the pair control spelled $f fails: $(tr '\n' ';' < "pctl-$f.out")"; fi
+done
 # Without its .note.GNU-stack, both objects of the pair must fail their stack note.
 grep -v '^[[:space:]]*\.section[[:space:]]*\.note\.GNU-stack,' tlsneg-le-dso.s > tlsneg-le-dso-nonote.s
-s=0; pair pctl-nonote nopie tlsneg-le-dso-nonote.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-nonote.out || s=$?
+s=0; pair pctl-nonote nopie tlsneg-le-dso-nonote.s "$DIAG" le-dso lx_d > pctl-nonote.out || s=$?
 if cmp -s tlsneg-le-dso.s tlsneg-le-dso-nonote.s; then note "the stack-note pair control changes nothing"
 elif [ $s -ne 0 ] && grep -qE "^the refused object: .*/neg/x\.o: no \.note\.GNU-stack" pctl-nonote.out &&
   grep -qE "^the twin: .*/twin/x\.o: no \.note\.GNU-stack" pctl-nonote.out; then npctl=$((npctl + 1))
 else note "the pair control without .note.GNU-stack is not caught at both objects' stack notes: $(tr '\n' ';' < pctl-nonote.out)"; fi
-# And with only its low relocation to lx_d+8 (ld's diagnostic, from the high one, unchanged), it
-# must fail at the refused object's relocations.
-sed -E 's/^(\tadd x0, x0, #?:tprel_lo12_nc:)lx_d$/\1lx_d+8/' tlsneg-le-dso.s > tlsneg-le-dso-lo8.s
-s=0; pair pctl-lo8 nopie tlsneg-le-dso-lo8.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-lo8.out || s=$?
-if cmp -s tlsneg-le-dso.s tlsneg-le-dso-lo8.s; then note "the low-relocation pair control changes nothing"
-elif [ $s -ne 0 ] && grep -qF "the refused object's TLS records: missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+0x8;" pctl-lo8.out; then npctl=$((npctl + 1))
-else note "the pair control with the low relocation to lx_d+8 is not caught at the refused object's relocations: $(tr '\n' ';' < pctl-lo8.out)"; fi
+# With only its low relocation to lx_d+8 (ld's diagnostic, from the high one, unchanged), and
+# to lx_d-8 (readelf: `lx_d - 8`, by its sign), it must fail at the refused object's relocations.
+for t in +8 -8; do
+  pctlsrc "tlsneg-le-dso-lo$t" tlsneg-le-dso.s "lo=lx_d$t" || continue
+  s=0; pair "pctl-lo$t" nopie "tlsneg-le-dso-lo$t.s" "$DIAG" le-dso lx_d > "pctl-lo$t.out" || s=$?
+  if [ $s -ne 0 ] && grep -qF "the refused object's TLS records: missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d${t:0:1}0x8;" "pctl-lo$t.out"; then npctl=$((npctl + 1))
+  else note "the pair control with the low relocation to lx_d$t is not caught at the refused object's relocations: $(tr '\n' ';' < "pctl-lo$t.out")"; fi
+done
 # And le-dso-pie's with a word naming libc's stderr in its .text, after its function (ld's
-# diagnostic unchanged; the twin links, with a text relocation), it must fail at the twin's
-# hygiene, for its TEXTREL.
-awk '{ print } $0 == "\tret" { print "\t.xword stderr"; n++ } END { exit n != 1 }' tlsneg-le-dso-pie.s > tlsneg-le-dso-pie-tr.s ||
-  note "the TEXTREL pair control adds no one word"
+# diagnostic unchanged, its TLS records too; the twin links, with a text relocation), it must
+# fail at the twin's hygiene, for its TEXTREL.
 modefl pie; pfl=(-Wl,-y,lx_d "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
-s=0; pair pctl-textrel pie tlsneg-le-dso-pie-tr.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso-pie lx_d > pctl-textrel.out || s=$?
-if [ $s -ne 0 ] && grep -qE "^the twin's output: .*: has TEXTREL" pctl-textrel.out; then npctl=$((npctl + 1))
-else note "the pair control with a text relocation is not caught at the twin's hygiene: $(tr '\n' ';' < pctl-textrel.out)"; fi
-# And le-dso's low relocation to lx_d-8 (readelf: `lx_d - 8`) must fail at the refused object's
-# relocations, by its sign.
-modefl nopie; pfl=(-Wl,-y,lx_d "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
-sed -E 's/^(\tadd x0, x0, #?:tprel_lo12_nc:)lx_d$/\1lx_d-8/' tlsneg-le-dso.s > tlsneg-le-dso-lom8.s
-s=0; pair pctl-lom8 nopie tlsneg-le-dso-lom8.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" le-dso lx_d > pctl-lom8.out || s=$?
-if cmp -s tlsneg-le-dso.s tlsneg-le-dso-lom8.s; then note "the negative-addend pair control changes nothing"
-elif [ $s -ne 0 ] && grep -qF "the refused object's TLS records: missing rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d+0x0;extra rel .text lx_f+0x8 R_AARCH64_TLSLE_ADD_TPREL_LO12_NC lx_d-0x8;" pctl-lom8.out; then npctl=$((npctl + 1))
-else note "the pair control with the low relocation to lx_d-8 is not caught at the refused object's relocations: $(tr '\n' ';' < pctl-lom8.out)"; fi
-[ "$npctl" -eq 11 ] || note "$npctl of the 11 pair controls passed"
+if pctlsrc tlsneg-le-dso-pie-tr tlsneg-le-dso-pie.s "end=.xword stderr"; then
+  s=0; pair pctl-textrel pie tlsneg-le-dso-pie-tr.s "$DIAG" le-dso-pie lx_d > pctl-textrel.out || s=$?
+  if [ $s -ne 0 ] && [ "$(grep -c . pctl-textrel.out)" -eq 1 ] && grep -qE "^the twin's output: .*: has TEXTREL" pctl-textrel.out; then npctl=$((npctl + 1))
+  else note "the pair control with a text relocation is not caught at the twin's hygiene alone: $(tr '\n' ';' < pctl-textrel.out)"; fi
+fi
+modefl nopie
+[ "$npctl" -eq 12 ] || note "$npctl of the 12 pair controls passed"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 11 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 12 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail
