@@ -967,6 +967,16 @@ def slotPatterns (n : Nat) : List (List Nat) :=
     (none :: (List.range k).map some).map fun z =>
       p.map fun b => if z == some b then 31 else b + 1
 
+/-- The Bell numbers B(0) to B(5), written out: how many partitions a set of that many slots
+has. -/
+def bell : Nat → Nat
+  | 0 => 1 | 1 => 1 | 2 => 2 | 3 => 5 | 4 => 15 | 5 => 52 | _ => 0
+
+/-- Whether `r` is a restricted growth string of length `k`: it starts at block 0 and each
+entry is at most one more than every entry before it. -/
+def isRgs (k : Nat) (r : List Nat) : Bool :=
+  r.length == k && (r.foldl (fun (ok, m) x => (ok && x ≤ m, max m (x + 1))) (true, 0)).1
+
 /-- A slot vector's equality pattern: its restricted growth string, and the block that is
 register 31, if any. -/
 def patternOf (rs : List Nat) : List Nat × Option Nat :=
@@ -976,21 +986,31 @@ def patternOf (rs : List Nat) : List Nat × Option Nat :=
     | none => (acc ++ [seen.length], seen ++ [r])) (([] : List Nat), ([] : List Nat))
   (rgs, seen.idxOf? 31)
 
-/-- A `casp` pair's class, from its two register numbers: whether the first is even, is 30,
-is 31, whether the second is the next, and whether it is 31. -/
-abbrev PairClass := Bool × Bool × Bool × Bool × Bool
+/-- A `casp` pair's class, from its two register numbers `a`, `b`: whether `a` is even, is 30,
+is 31, and whether `b` is the next, is 31, is `a` itself. -/
+structure PairClass where
+  even : Bool
+  is30 : Bool
+  is31 : Bool
+  next : Bool
+  b31 : Bool
+  same : Bool
+  deriving DecidableEq, Hashable, Repr
 
-def pairClass (a b : Nat) : PairClass := (a % 2 == 0, a == 30, a == 31, b == a + 1, b == 31)
+def pairClass (a b : Nat) : PairClass :=
+  ⟨a % 2 == 0, a == 30, a == 31, b == a + 1, b == 31, b == a⟩
 
 /-- Whether a pair class is a valid `casp` pair, by the Arm ARM: an even register and the next
 (`x30, xzr` among them). -/
-def PairClass.valid (c : PairClass) : Bool := c.1 && c.2.2.2.1
+def PairClass.valid (c : PairClass) : Bool := c.even && c.next
 
-/-- Every class some pair of registers has (`pairClass` over all 32 × 32 pairs): ten. -/
+/-- Every class some pair of registers has (`pairClass` over all 32 × 32 pairs): thirteen,
+an even register repeated (`x2, x2`), `x30` with another register and an even register below 30
+with `xzr` among them. -/
 def pairClasses : List PairClass :=
   ((List.range 32).flatMap fun a => (List.range 32).map (pairClass a)).eraseDups
 
-#guard pairClasses.length == 10
+#guard pairClasses.length == 13
 
 /-- A class's representative pair from register `o` up: the first register `a ≥ o` with a
 second register of the class, the first from `a + 1 + o` on (wrapping past 31), so that the
@@ -1039,7 +1059,7 @@ def caspPatterns : List (PairClass × PairClass × Bool × Nat) :=
     let sames := if c != c' then [false] else if c.members == 1 then [true] else [false, true]
     sames.flatMap fun same =>
       let pos := [0, 1, 2, 3].filter fun p =>
-        !(p == 1 && c.2.2.2.2) && !(same && p ≥ 2) && !(p == 3 && c'.2.2.2.2)
+        !(p == 1 && c.b31) && !(same && p ≥ 2) && !(p == 3 && c'.b31)
       (pos ++ [4, 5]).map fun p => (c, c', same, p)
   (grid ++ aliases).eraseDups
 
@@ -1638,6 +1658,22 @@ def exclusiveWord : Instr → Option Nat
   | ⟨w, .STLXP s t t2 a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 1 (zrNo s) 1 (zrNo t2) (spNo a.base) (zrNo t))
   | _ => none
 
+/-- `casp`'s word from the sample's own fields (`size 001000 0 L 1 Rs o0 11111 Rn Rt`, `size` 0
+for W and 1 for X pairs, `L` acquire and `o0` release; written here, not taken from the
+encoder): only the first register of each pair has a field. -/
+def caspFieldsWord : Instr → Option Nat
+  | ⟨w, .CASP o s _ t _ a⟩ =>
+    let (l, o0) := match o with
+      | .plain => (0, 0) | .acquire => (1, 0) | .release => (0, 1) | .acquireRelease => (1, 1)
+    some (exclFieldsWord (if w == .W64 then 1 else 0) 0 l 1 (zrNo s) o0 31 (spNo a.base) (zrNo t))
+  | _ => none
+
+-- GNU `objdump` calls `0x08607c83` (`caspa w0, w1, w3, w4, [x4]`, an odd new pair) undefined.
+#guard caspFieldsWord ⟨.W32, .CASP .acquire .W0 .W1 .W3 .W4 ⟨.X4⟩⟩ == some 0x08607c83
+
+/-- A word's four bytes, little-endian. -/
+def le4 (n : Nat) : List UInt8 := (List.range 4).map fun j => UInt8.ofNat (n >>> (8 * j))
+
 /-- Whether an exclusive's operands are CONSTRAINED UNPREDICTABLE, by the Arm ARM's rules on
 its register numbers (written out here, not the checker's verdict): a store-exclusive whose
 status register `s` is a transferred register (`s = t`, or `s = t2` in a pair; 31, `wzr`, is a
@@ -1846,6 +1882,17 @@ def statusZrSp : Instr → Bool
   | ⟨_, .STLXRB s t a⟩ | ⟨_, .STLXRH s t a⟩ => zrNo s == 31 && spNo a.base == 31 && zrNo t != 31
   | _ => false
 
+/-- The word of a refused sample of step 20.5's forms, built from its own fields, where its
+fields fit the encoding: a CONSTRAINED UNPREDICTABLE exclusive (`exclusiveWord`), and a `casp`
+with an odd first register in either pair (its odd `Rs` or `Rt`). The decoder must refuse
+each. (A `casp` pair with an even first register and another second has no field for the
+second, so its fields are a valid `casp`'s, and no word of its own.) -/
+def refusedWord (i : Instr) : Option Nat :=
+  if exclOverlap i == some true then exclusiveWord i else
+  match caspPairsOf i with
+  | some ((s, _), (t, _)) => if s % 2 == 1 || t % 2 == 1 then caspFieldsWord i else none
+  | none => none
+
 /-- The CONSTRAINED UNPREDICTABLE exclusives (`exclOverlap`), which GNU `as` warns of and
 assembles, the checker must refuse, and the decoder must refuse. -/
 def unpredictable (is : Array Inst) : Array Inst :=
@@ -1946,6 +1993,22 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "inst.s") inst
   IO.FS.writeFile (dir / "inst-words.s") (header ++ String.join (words.toList.map fun i =>
     s!"i_{i.k}:\n\t{i.text} // i_{i.k}\n"))
+  -- Every refused sample of step 20.5's forms whose fields fit the encoding (`refusedWord`):
+  -- the decoder must refuse the word of its fields. The malformed `casp` words (the ones `as`
+  -- never emits) go to `malformed.s`, as `.inst`, for `objdump` to call undefined.
+  let mut malformed : Array Nat := #[]
+  let mut nref := 0
+  for i in is do
+    unless atomicClasses.contains i.cls && !i.accepted do continue
+    let some w := refusedWord i.instr | continue
+    nref := nref + 1
+    if let some d := AArch64Asm.Decode.decodeBytes (le4 w) then
+      IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): the word of its fields {hexDigits w} decodes to {Print.instr d}"
+      fail := 1
+    if (caspPairsOf i.instr).isSome && !malformed.contains w then malformed := malformed.push w
+  IO.FS.writeFile (dir / "malformed.s") (".text\n" ++ String.join (malformed.toList.map fun w =>
+    s!"\t.inst 0x{hexDigits w}\n"))
+  IO.println s!"a64-encoding-oracle: the decoder refuses the words of the fields of all {nref} refused samples whose fields fit the encoding ({malformed.size} distinct malformed casp words)"
   -- The refused exclusives (`unpredictable`): `as` must warn of each, and, without
   -- `--fatal-warnings`, give words the decoder refuses (`refusals`).
   IO.FS.writeFile (dir / "unpredictable.s") (header ++ String.join ((unpredictable is).toList.map
@@ -2024,18 +2087,24 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   for f in Form.all do
     unless seen.contains f do
       IO.eprintln s!"FAIL: {reprStr f}: a form of step 20.5 with no sample"; fail := 1; continue
-    let want := if f matches .casp .. then caspPatterns.length else (slotPatterns f.slots).length
-    let got := if f matches .casp .. then (cpats.getD f {}).size else (pats.getD f {}).size
-    let got := if f.slots == 0 && !(f matches .casp ..) then 1 else got
-    let want := if f.slots == 0 && !(f matches .casp ..) then 1 else want
-    npat := npat + want
     if f matches .casp .. then
+      npat := npat + caspPatterns.length
       for p in caspPatterns do
         unless (cpats.getD f {}).contains p do
-          IO.eprintln s!"FAIL: {reprStr f}: no sample of the casp pattern {p}"; fail := 1
-    else unless got == want do
-      IO.eprintln s!"FAIL: {reprStr f}: {got} of the {want} equality patterns of its {f.slots} register slots"
-      fail := 1
+          IO.eprintln s!"FAIL: {reprStr f}: no sample of the casp pattern {reprStr p}"; fail := 1
+    else if f.slots > 0 then
+      -- Independently of `slotPatterns`: the samples' partitions of the `k` slots must be all
+      -- `bell k` of them, and their partitions with no block or one block register 31 all
+      -- `bell (k + 1)` (a partition into `j` blocks has `j + 1` choices, and
+      -- `Σ_j S(k, j) (j + 1) = B(k + 1)`).
+      let set := (pats.getD f {}).toList
+      let rgss := (set.map (·.1)).eraseDups
+      let k := f.slots
+      npat := npat + set.length
+      unless rgss.all (isRgs k) && set.all (fun (r, z) => (z.all (· < r.foldl max 0 + 1))) &&
+          rgss.length == bell k && set.length == bell (k + 1) do
+        IO.eprintln s!"FAIL: {reprStr f}: {rgss.length} of the B({k}) = {bell k} partitions of its {k} register slots, {set.length} of the B({k + 1}) = {bell (k + 1)} patterns with register 31"
+        fail := 1
   IO.println s!"a64-encoding-oracle: all {Form.all.length} forms of step 20.5 sampled ({seen.size} seen), with every equality pattern of their register slots ({npat} patterns), and the checker agrees with the operand rules on each sample"
   return fail
 

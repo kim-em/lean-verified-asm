@@ -178,6 +178,19 @@ for i in $(grep -n "^	" "$u.s" | cut -d: -f1); do
     { echo "FAIL: as assembles $(sed -n "${i}p" "$u.s" | sed 's/^\t//') without a warning"; fail=1; }
 done
 x objcopy -O binary --only-section=.text "$u.o" "$u.bin"
+# The malformed casp words (an odd first register in a pair: fields `as` never emits), which
+# the decoder refuses (gen): objdump must call every one undefined.
+mf="$tmp/malformed"
+nm_=$(grep -c "\.inst" "$mf.s")
+x as "$mf.s" -o "$mf.o"
+objdump -d "$mf.o" > "$mf.dis" || { echo "FAIL: objdump failed on malformed.o"; exit 1; }
+nu_=$(grep -cE '^ +[0-9a-f]+:.*; undefined$' "$mf.dis")
+ni_=$(grep -cE '^ +[0-9a-f]+:' "$mf.dis")
+if [ "$nm_" -eq 0 ] || [ "$nu_" -ne "$nm_" ] || [ "$ni_" -ne "$nm_" ]; then
+  echo "FAIL: objdump calls $nu_ of the $nm_ malformed casp words undefined ($ni_ lines)"; grep -vE '; undefined$' "$mf.dis" | grep -E '^ +[0-9a-f]+:' | head -5; fail=1
+else
+  echo "a64-encoding-oracle: objdump calls all $nm_ malformed casp words undefined"
+fi
 "$exe" refusals "$mode" "$seed" "$tmp" || fail=1
 
 # The printer's rules (instrIssues, step 15.2) on the accepted samples.

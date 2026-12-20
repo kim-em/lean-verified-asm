@@ -2716,16 +2716,23 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     `t2`, the base, whichever it has) into registers, with no block or one block register 31
     (the zero register, or `sp` as the base). Each `casp` gets every pair of pair classes, for
     the compare and the new pair. A pair's class is whether its first register is even, is 30,
-    is 31, and whether its second is the next and is 31: the ten classes some pair of registers
-    has (an even register below 30 with `xzr`, and `x30` with another register, among them),
-    derived by classifying every pair, not listed by hand. And for each valid pair of pairs (even and next, or `x30`, `xzr`; distinct and
+    is 31, and whether its second is the next, is 31, and is the first itself: the thirteen
+    classes some pair of registers has (an even register repeated, an even register below 30
+    with `xzr`, and `x30` with another register, among them), derived by classifying every
+    pair, not listed by hand. And for each valid pair of pairs (even and next, or `x30`, `xzr`; distinct and
     identical, `casp x0, x1, x0, x1, [x0]` among them), the base at each of their registers but
     `xzr`, outside them, and `sp`. The forms are listed apart from the generator, in an
     inventory of step 20.5's 153 forms, by constructor, size, width, operation, ordering and
     `dmb` option, whose option lists are checked complete by exhaustive matches; the build
     checks that Kraken's `Operation` still has the 136 constructors it was written against. The
     oracle reads each sample's form and pattern back from its operands and fails if a form of
-    the inventory, or one of its patterns, has no sample. The checker must accept a sample exactly when the operand rules written out in
+    the inventory, or one of its patterns, has no sample. The expected patterns are counted
+    apart from the generator: a form with `k` register slots must show all `B(k)` partitions of
+    them, distinct restricted growth strings (the Bell numbers, written out), and all `B(k + 1)`
+    patterns with no block or one block register 31. Every refused sample whose fields fit the
+    encoding (a CONSTRAINED UNPREDICTABLE exclusive, a `casp` with an odd first register in a
+    pair) is also packed into its word from its own fields, which the decoder must refuse; the
+    malformed `casp` words, which `as` never emits, must be undefined to `objdump` too. The checker must accept a sample exactly when the operand rules written out in
     the oracle say its operands are valid. The operand overlaps are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
