@@ -31,7 +31,8 @@
 #     refused by the checker (A64LinkOracle) and by ld with their diagnostics, the link's trace
 #     (`-y`) showing libtlsneg.so's definition of the symbol for the le-dso ones (ld's diagnostic
 #     is the same without the library; the control, le-dso without -ltlsneg, must fail that
-#     check) and no definition for le-undef. The addend cases
+#     check) and no definition for le-undef, and the ld command line it shows having -pie
+#     exactly for le-dso-pie (the two le-dso links give the same diagnostic). The addend cases
 #     (addend-inclusive TPREL at the edge) wait for step 20.4: LXA_TLS_ADDENDS=1 runs them.
 # Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
@@ -595,6 +596,9 @@ fi
 # (le-dso: ld's diagnostic is the same without the library, so only the trace shows that the
 # library was in the link), and none otherwise (le-undef). defs LOG SYM: the files the trace
 # shows defining SYM (after any prefix: a wrapped ld names its loader there, not `ld`).
+# ldmode LOG: `pie` when the ld command line the trace shows (collect2's) has -pie, else `nopie`:
+# the link mode the negative actually got, since le-dso and le-dso-pie give ld's same diagnostic.
+ldmode() { awk '$1 ~ /(^|\/)ld$/' "$1" | tr ' ' '\n' | grep -qx -- -pie && echo pie || echo nopie; }
 defs() { sed -n "s/^.*: \([^ :]*\): definition of $2\$/\1/p" "$1" | sort -u | tr '\n' ' '; }
 libdefs() { readelf --dyn-syms -W libtlsneg.so | awk -v s="$1" '$1 ~ /^[0-9]+:$/ && $7 != "UND" { n = $8; sub(/@.*/, "", n); if (n == s) { print "./libtlsneg.so "; exit } }'; }
 while IFS=$'\t' read -r name mode diag; do
@@ -609,7 +613,9 @@ while IFS=$'\t' read -r name mode diag; do
   ls=0; cc -v -Wl,-v -Wl,-y,"$sym" "${fl[@]}" -o "$b" tls-main.c "$b.o" -L. -ltlsneg -Wl,-rpath,"$tmp" > "$b.ld" 2>&1 || ls=$?
   ldran "$b.ld" || continue
   want=$(libdefs "$sym")
-  if [ $ls -eq 0 ]; then
+  if [ "$(ldmode "$b.ld")" != "$mode" ]; then
+    note "tls negative $name: the traced ld ran a $(ldmode "$b.ld") link, not $mode"
+  elif [ $ls -eq 0 ]; then
     note "tls negative $name links, but the checker refuses it"
   elif [ "$(defs "$b.ld" "$sym")" != "$want" ]; then
     note "tls negative $name: the link's definitions of $sym are '$(defs "$b.ld" "$sym")', expected '$want'"

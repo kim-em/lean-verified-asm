@@ -2889,7 +2889,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
   show the library's definition for the first two and none for the third (the control, the
-  first without the library, must fail that check). The cases and negatives
+  first without the library, must fail that check), and the `ld` command line it shows must have
+  `-pie` exactly for the `-pie` one. The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
@@ -3171,6 +3172,9 @@ a space works. The objects must define the local name `LOCAL DEFAULT` and the hi
 80 KiB below `sp`, must each be the guard's one stack failure, after a store at the deepest
 allowed bytes runs. The drivers are linked `-z lazy` (after Ubuntu GCC's `-z now` default),
 and none may be `BIND_NOW` or `DF_1_NOW`. The repeat count is read as decimal (`010` is ten).
+Every run pins glibc's optional static TLS surplus (`GLIBC_TUNABLES`'s
+`glibc.rtld.optional_static_tls=512`, glibc's default, overriding an inherited value), so the
+`dlopen`ed library's 1 MiB block is always dynamic TLS.
 Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
 version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
 binutils, and then they must be that directory's, by path. The addend cases

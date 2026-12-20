@@ -46,6 +46,9 @@
 # with LD_BIND_NOW unset and set: glibc (2.39 to 2.43, step 20.0) resolves TLS descriptors at load
 # time either way, so no lazy descriptor resolution is reachable and none is claimed tested.
 # DF_STATIC_TLS is not expected (GNU ld on AArch64 never sets it, step 20.0) and only reported.
+# Every run has GLIBC_TUNABLES's glibc.rtld.optional_static_tls pinned to 512 (glibc's default),
+# overriding an inherited value: with a surplus above the 1 MiB block, the dlopen'ed library
+# would get static TLS, and the slow path these runs require would not run.
 #
 # The driver checks, for every accessor, in the main thread and two more at once: the address
 # against C's, every register outside the declared clobbers, NZCV unless declared, sp,
@@ -360,9 +363,15 @@ for e in nonpic:nonpic pie:pie; do
 done
 
 # The runs. run NAME LOG ARGS...: the driver's output in LOG, its status returned.
+# Every run's glibc has its optional static TLS surplus pinned to 512 bytes (glibc's default,
+# far below the dlopen'ed library's 1 MiB .tbss), whatever GLIBC_TUNABLES the harness inherits
+# (its other tunables kept): a dlopen'ed library's TLS is then dynamic, so the descriptor's slow
+# path runs, which the runs below require.
+tun=$(tr ':' '\n' <<< "${GLIBC_TUNABLES:-}" | grep -v '^glibc\.rtld\.optional_static_tls=' | grep . | tr '\n' ':')
+tun=${tun}glibc.rtld.optional_static_tls=512
 run() {
   local n=$1 log=$2 s=0; shift 2
-  timeout "$timeout_s" ${ex[@]+"${ex[@]}"} "./$n/main" "$@" > "$log" 2>&1 || s=$?
+  GLIBC_TUNABLES=$tun timeout "$timeout_s" ${ex[@]+"${ex[@]}"} "./$n/main" "$@" > "$log" 2>&1 || s=$?
   return $s
 }
 # runok LOG WANT: the log of a run that exited 0 is a pass: no failure line anywhere (one the
