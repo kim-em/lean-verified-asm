@@ -17,6 +17,7 @@ import A64StepTests
 import A64CallAlignedTests
 import ProgressingTests
 import A64ProgressingTests
+import A64FrameTraceTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests

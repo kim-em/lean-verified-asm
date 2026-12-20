@@ -295,6 +295,12 @@ srcDir = "tests"
 name = "A64ProgressingTests"
 srcDir = "tests"
 
+# The trace-level frame contracts (milestone 20, step 20.14b): `CallExample`'s function over raw
+# runs, through `functionP_correct` and `callRuleP_correct`.
+[[lean_lib]]
+name = "A64FrameTraceTests"
+srcDir = "tests"
+
 # `Tls.address` and the TLS emitters (milestone 20, step 20.10).
 [[lean_lib]]
 name = "A64TlsTests"
