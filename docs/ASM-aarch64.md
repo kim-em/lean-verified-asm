@@ -2715,9 +2715,10 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     slots also gets every equality pattern of them: every partition of its slots (`s`, `t`,
     `t2`, the base, whichever it has) into registers, with no block or one block register 31
     (the zero register, or `sp` as the base). Each `casp` gets every pair of pair classes, for
-    the compare and the new pair: an even register and the next, an even register and an odd
-    one not the next, two even registers, an odd first register, `x30` and `xzr`, and `xzr`
-    twice; and for each valid pair of pairs (even and next, or `x30`, `xzr`; distinct and
+    the compare and the new pair. A pair's class is whether its first register is even, is 30,
+    is 31, and whether its second is the next and is 31: the ten classes some pair of registers
+    has (an even register below 30 with `xzr`, and `x30` with another register, among them),
+    derived by classifying every pair, not listed by hand. And for each valid pair of pairs (even and next, or `x30`, `xzr`; distinct and
     identical, `casp x0, x1, x0, x1, [x0]` among them), the base at each of their registers but
     `xzr`, outside them, and `sp`. The forms are listed apart from the generator, in an
     inventory of step 20.5's 153 forms, by constructor, size, width, operation, ordering and
@@ -2767,9 +2768,10 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
   call, a literal load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend. A
   rejection is `as` exiting 1 with an `Error:` (or, being fatal, a `Warning:`) at the sample's
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
-* **Feature-gated** forms (`retaa` and `retab` for `pauth`; every atomic memory operation and
-  `cas` at every size and ordering, and `casp` at every ordering and width, for `lse`; `ldapr`
-  at each size for `rcpc`): `as` must reject each, after `.arch armv8-a` and every other
+* **Feature-gated** forms (`retaa` and `retab` for `pauth`; for `lse` and `rcpc`, every form of
+  the inventory that needs the feature, generated from it at bases `sp` and `x4`: every atomic
+  memory operation and `cas` at every size and ordering, `casp` at every ordering and width,
+  `ldapr` at each size; each such form must have them, by its form, not its mnemonic): `as` must reject each, after `.arch armv8-a` and every other
   feature's `.arch_extension` but not its own, and assemble the same lines after `.arch
   armv8-a` and its own alone to the words the checker gives with that feature alone. Under
   every subset of the features, `[]` included, the checker must refuse each gated form, and

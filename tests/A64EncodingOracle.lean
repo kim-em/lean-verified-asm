@@ -38,7 +38,8 @@ hexadecimal and negative spellings of logical immediates), and the checker
   refuses a form `as` accepts (it assembles another instruction: `ldr` with an unscaled offset
   is `ldur`, `add #-1` is `sub #1`; or the form is outside milestone 15), and which mnemonics
   `objdump` must show for `as`'s word. Anything else is a gap, and fails.
-* **feature-gated** samples (`gated`: `retaa` and `retab`, FEAT_LSE's and FEAT_LRCPC's forms):
+* **feature-gated** samples (`gated`: `retaa` and `retab`, and every form of the inventory that
+  needs a feature, `Form.feature`, generated from `Form.all`):
   `as` must reject each without its feature's `.arch_extension`, the others given, and assemble
   it after that one alone to the checker's word with that feature alone (both after `.arch
   armv8-a`). Under every subset of the features, the checker must refuse each gated form, and
@@ -52,7 +53,8 @@ hexadecimal and negative spellings of logical immediates), and the checker
   give the word of the sample's own fields (`exclusiveWord`), which the decoder must refuse.
 * **operand patterns**: every form of step 20.5 with register slots is sampled at every
   equality pattern of them (`slotPatterns`), and `casp` at every pair of pair classes
-  (`caspPair`) and, for the valid pairs, every base alias (`caspPatterns`). `gen` reads each
+  (`pairClass`, derived over every pair of registers) and, for the valid pairs, every base
+  alias (`caspPatterns`, from the classes alone). `gen` reads each
   sample's form (`Form.ofInstr`) and pattern back from its operands and requires every form
   of the inventory (`Form.all`, independent of the generator) and all its patterns, and
   requires the checker to accept exactly the samples whose operands `operandsValid` allows,
@@ -974,23 +976,75 @@ def patternOf (rs : List Nat) : List Nat × Option Nat :=
     | none => (acc ++ [seen.length], seen ++ [r])) (([] : List Nat), ([] : List Nat))
   (rgs, seen.idxOf? 31)
 
-/-- `casp`'s pair classes, each a pair at register `o` and up: an even register and the next
-(`0`), an even register and an odd one not the next (`1`), two even registers (`2`), an odd
-first register (`3`), `x30` and `xzr` (`4`), `xzr` twice (`5`). -/
-def caspPair (o : Nat) : Nat → Nat × Nat
-  | 0 => (o, o + 1) | 1 => (o, o + 3) | 2 => (o, o + 2) | 3 => (o + 1, o + 2)
-  | 4 => (30, 31) | _ => (31, 31)
-def caspClasses : List Nat := [0, 1, 2, 3, 4, 5]
+/-- A `casp` pair's class, from its two register numbers: whether the first is even, is 30,
+is 31, whether the second is the next, and whether it is 31. -/
+abbrev PairClass := Bool × Bool × Bool × Bool × Bool
 
-/-- The valid `casp` operand pairs of the base-alias patterns: compare and new pair each
-`x0, x1` (or `x4, x5` when distinct) or `x30, xzr`, distinct and identical. -/
-def caspValidPairs : List ((Nat × Nat) × (Nat × Nat)) :=
-  [((0, 1), (4, 5)), ((0, 1), (0, 1)), ((0, 1), (30, 31)), ((30, 31), (0, 1)), ((30, 31), (30, 31))]
+def pairClass (a b : Nat) : PairClass := (a % 2 == 0, a == 30, a == 31, b == a + 1, b == 31)
 
-/-- The class of a `casp` pair (`caspPair`), from its register numbers. -/
-def caspClassOf (a b : Nat) : Nat :=
-  if a == 31 then 5 else if a == 30 && b == 31 then 4 else if a % 2 == 1 then 3
-  else if b == a + 1 then 0 else if b % 2 == 0 then 2 else 1
+/-- Whether a pair class is a valid `casp` pair, by the Arm ARM: an even register and the next
+(`x30, xzr` among them). -/
+def PairClass.valid (c : PairClass) : Bool := c.1 && c.2.2.2.1
+
+/-- Every class some pair of registers has (`pairClass` over all 32 × 32 pairs): ten. -/
+def pairClasses : List PairClass :=
+  ((List.range 32).flatMap fun a => (List.range 32).map (pairClass a)).eraseDups
+
+#guard pairClasses.length == 10
+
+/-- A class's representative pair from register `o` up: the first register `a ≥ o` with a
+second register of the class, the first from `a + 1 + o` on (wrapping past 31), so that the
+representatives from `x0` and `x4` up differ unless the class has one member. -/
+def pairRep (o : Nat) (c : PairClass) : Nat × Nat :=
+  let cands := ((List.range 32).filter (· ≥ o)).flatMap fun a =>
+    (List.range 32).map fun j => (a, (a + 1 + o + j) % 32)
+  (cands.find? fun (a, b) => pairClass a b == c).getD (31, 31)
+
+/-- A `casp` sample's pattern from its register numbers: its pairs' classes, whether the pairs
+are identical, and where its base is: at `s`, `s2`, `t`, `t2` (0 to 3, the first that
+matches), outside them (4), or `sp` (5). -/
+def caspPatternNums (s s2 t t2 n : Nat) : PairClass × PairClass × Bool × Nat :=
+  let pos := if n == 31 then 5 else ([s, s2, t, t2].idxOf? n).getD 4
+  (pairClass s s2, pairClass t t2, s == t && s2 == t2, pos)
+
+/-- The `casp` operands every `casp` form is sampled at (`s`, `s2`, `t`, `t2`, base): every
+pair of reachable classes (`pairClasses`; the compare pair from `x0` up, the new pair from
+`x4` up), the base `x8`; and each pair of valid pairs, distinct and identical, the base at each
+of their registers but `xzr` (31 as the base is `sp`), at `x8`, and at `sp`. -/
+def caspSpec : List (Nat × Nat × Nat × Nat × Nat) :=
+  let grid := pairClasses.flatMap fun c => pairClasses.map fun c' =>
+    let ((s, s2), (t, t2)) := (pairRep 0 c, pairRep 4 c')
+    (s, s2, t, t2, 8)
+  let valid := pairClasses.filter (·.valid)
+  let pairs := (valid.flatMap fun c => valid.map fun c' => (pairRep 0 c, pairRep 4 c')) ++
+    valid.map fun c => (pairRep 0 c, pairRep 0 c)
+  grid ++ pairs.flatMap fun ((s, s2), (t, t2)) =>
+    (([s, s2, t, t2, 8].filter (· != 31)).eraseDups ++ [31]).map fun b => (s, s2, t, t2, b)
+
+/-- How many register pairs a class has: one for `x30, xzr`, the only pair whose first register
+is 30 and second the next, and for `xzr, xzr`. -/
+def PairClass.members (c : PairClass) : Nat :=
+  ((List.range 32).flatMap fun a => (List.range 32).filter fun b => pairClass a b == c).length
+
+/-- The `casp` patterns every `casp` form must have, from the classes alone (not `caspSpec`):
+every pair of reachable classes with the base outside (identical pairs exactly when both are
+the same one-member class); and each pair of valid classes, distinct pairs and (for the same
+class) identical ones, the base at `s`, at `s2` unless it is `xzr`, at `t` and `t2` (unless
+`xzr`) when the pairs are distinct, outside, and at `sp`. -/
+def caspPatterns : List (PairClass × PairClass × Bool × Nat) :=
+  let grid := pairClasses.flatMap fun c => pairClasses.map fun c' =>
+    (c, c', c == c' && c.members == 1, 4)
+  let valid := pairClasses.filter (·.valid)
+  let aliases := valid.flatMap fun c => valid.flatMap fun c' =>
+    let sames := if c != c' then [false] else if c.members == 1 then [true] else [false, true]
+    sames.flatMap fun same =>
+      let pos := [0, 1, 2, 3].filter fun p =>
+        !(p == 1 && c.2.2.2.2) && !(same && p ≥ 2) && !(p == 3 && c'.2.2.2.2)
+      (pos ++ [4, 5]).map fun p => (c, c', same, p)
+  (grid ++ aliases).eraseDups
+
+#guard (caspSpec.map fun (s, s2, t, t2, b) => caspPatternNums s s2 t t2 b).eraseDups.length ==
+  caspPatterns.length
 
 /-- An even register (`casp`'s pairs start at one), and now and then an odd one. -/
 def pairStart : G Nat := do
@@ -1074,15 +1128,7 @@ def genAtomic (m : Mode) : Gen Unit := do
     for p in slotPatterns 3 do
       if let [s, t, b] := p then emit' cls (mk s t b)
   for mk in caspOps do
-    for c in caspClasses do
-      for c' in caspClasses do
-        let ((s, s2), (t, t2)) := (caspPair 0 c, caspPair 4 c')
-        emit' cls (mk s s2 t t2 8)
-    -- The valid pairs (`x0, x1` or `x30, xzr`, distinct or identical), the base at each of
-    -- their registers but `xzr` (31 as the base is `sp`), outside them (`x8`), and `sp`.
-    for ((s, s2), (t, t2)) in caspValidPairs do
-      for b in ([s, s2, t, t2, 8, 31].filter (· != 31)) ++ [31] do
-        emit' cls (mk s s2 t t2 b)
+    for (s, s2, t, t2, b) in caspSpec do emit' cls (mk s s2 t t2 b)
   for mk in lseOps do
     -- The overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, `Rs = Rn`).
     for (s, t, b) in [(0, 1, 2), (31, 30, 31), (30, 31, 30), (3, 3, 4), (5, 6, 6), (7, 8, 7)] do
@@ -1120,22 +1166,6 @@ def samples (m : Mode) (seed : Nat) : Array Sample :=
     genLogicalShift m; genMoveWide m; genBitfield m; genExtract m; genDataProc m; genCond m
     genLoadStore m; genBranches m; genGot m; genTls m; genAtomic m; genUnsupported
   ((gen.run #[]).run (UInt64.ofNat seed)).1.2
-
-/-- The feature-gated samples, with their feature: `as` needs its `.arch_extension` for each,
-and the checker the feature. FEAT_PAuth's authenticated returns; FEAT_LSE's whole matrix (every
-atomic memory operation and `cas` at every ordering and size, `casp` at every ordering and
-width, from `lseOps` and `caspOps`, at the base `sp` and at `x4`); FEAT_LRCPC's `ldapr` at
-each size, at `sp` and `x1`. -/
-def gated : List (Feature × Instr) :=
-  [(.pauth, ⟨.W64, .RETA .A⟩), (.pauth, ⟨.W64, .RETA .B⟩)] ++
-  ((lseOps.zipIdx.map fun ((mk : Nat → Nat → Nat → Instr), j) =>
-      mk 0 1 (if j % 2 = 0 then 31 else 4)) ++
-    caspOps.zipIdx.map fun ((mk : Nat → Nat → Nat → Nat → Nat → Instr), j) =>
-      mk 0 1 2 3 (if j % 2 = 0 then 31 else 4)).map (Feature.lse, ·) ++
-  ([fun t b => (⟨.W32, .LDAPRB (rz .W32 t) (base b)⟩ : Instr),
-    fun t b => ⟨.W32, .LDAPRH (rz .W32 t) (base b)⟩, fun t b => ⟨.W32, .LDAPR (rz .W32 t) (base b)⟩,
-    fun t b => ⟨.W64, .LDAPR (rz .W64 t) (base b)⟩].flatMap fun mk =>
-      [(.rcpc, mk 0 1), (.rcpc, mk 30 31)])
 
 /-- Every feature. -/
 def allFeatures : FeatureSet := Feature.all
@@ -1638,9 +1668,9 @@ def slotRegs : Instr → Option (List Nat)
   | ⟨_, .CAS _ s t a⟩ | ⟨_, .CASB _ s t a⟩ | ⟨_, .CASH _ s t a⟩ => some [zrNo s, zrNo t, spNo a.base]
   | _ => none
 
-/-- `casp`'s two pairs' classes (`caspClassOf`). -/
-def caspClassesOf : Instr → Option (Nat × Nat)
-  | ⟨_, .CASP _ s s2 t t2 _⟩ => some (caspClassOf (zrNo s) (zrNo s2), caspClassOf (zrNo t) (zrNo t2))
+/-- `casp`'s two pairs' register numbers. -/
+def caspPairsOf : Instr → Option ((Nat × Nat) × (Nat × Nat))
+  | ⟨_, .CASP _ s s2 t t2 _⟩ => some ((zrNo s, zrNo s2), (zrNo t, zrNo t2))
   | _ => none
 
 /-! ### The inventory of step 20.5's forms
@@ -1744,37 +1774,67 @@ def Form.slots : Form → Nat
   | .stxr _ | .stlxr _ | .ldxp _ | .ldaxp _ | .atomic .. | .cas .. => 3
   | .stxp _ | .stlxp _ => 4
 
-/-- A `casp` sample's pattern: its pairs' classes, whether the pairs are identical, and where
-its base is: at `s`, `s2`, `t`, `t2` (0 to 3, the first that matches), outside them (4), or
-`sp` (5). -/
-def caspPatternOf : Instr → Option (Nat × Nat × Bool × Nat)
-  | ⟨_, .CASP _ s s2 t t2 a⟩ =>
-    let (s, s2, t, t2, n) := (zrNo s, zrNo s2, zrNo t, zrNo t2, spNo a.base)
-    let pos := if n == 31 then 5 else ([s, s2, t, t2].idxOf? n).getD 4
-    some (caspClassOf s s2, caspClassOf t t2, s == t && s2 == t2, pos)
+/-- A `casp` sample's pattern (`caspPatternNums`), read from its operands. -/
+def caspPatternOf : Instr → Option (PairClass × PairClass × Bool × Nat)
+  | ⟨_, .CASP _ s s2 t t2 a⟩ => some (caspPatternNums (zrNo s) (zrNo s2) (zrNo t) (zrNo t2) (spNo a.base))
   | _ => none
 
-/-- The `casp` patterns every `casp` form must have, from the pair classes alone: every pair
-of classes (identical only for `x30, xzr` and `xzr` twice), with the base outside; and each valid pair of pairs (even and next, or
-`x30, xzr`; distinct, and identical), the base at each of their registers but `xzr`, outside
-them, and `sp`. -/
-def caspPatterns : List (Nat × Nat × Bool × Nat) :=
-  (caspClasses.flatMap fun c => caspClasses.map fun c' =>
-    (c, c', caspPair 0 c == caspPair 4 c', 4)) ++
-  ([(0, 0, false), (0, 0, true), (0, 4, false), (4, 0, false), (4, 4, true)].flatMap
-    fun (c, c', same) =>
-      -- The positions whose register is not `xzr` (class 4's second), first match first.
-      let regPos := [0, 1, 2, 3].filter fun p =>
-        !(p == 1 && c == 4) && !(p == 3 && c' == 4) && !(same && p ≥ 2)
-      (regPos ++ [4, 5]).map fun p => (c, c', same, p)).eraseDups
+/-- The feature a form needs (no wildcard: a new form is a missing arm): FEAT_LRCPC for `ldapr`,
+FEAT_LSE for the atomic memory operations, `cas` and `casp`, none for the others. -/
+def Form.feature : Form → Option Feature
+  | .ldapr _ => some .rcpc
+  | .atomic .. | .cas .. | .casp .. => some .lse
+  | .dmb _ | .clrex | .ldar _ | .stlr _ | .ldxr _ | .ldaxr _ | .stxr _ | .stlxr _ | .ldxp _
+  | .ldaxp _ | .stxp _ | .stlxp _ => none
+
+/-- A form's instruction (no wildcard), at base `b`: `w0`/`x0` and the next registers. -/
+def Form.toInstr (b : Nat) : Form → Instr
+  | .dmb o => ⟨.W64, .DMB o⟩
+  | .clrex => ⟨.W64, .CLREX⟩
+  | .ldar .b => ⟨.W32, .LDARB .W0 (base b)⟩ | .ldar .h => ⟨.W32, .LDARH .W0 (base b)⟩
+  | .ldar .w => ⟨.W32, .LDAR .W0 (base b)⟩ | .ldar .x => ⟨.W64, .LDAR .X0 (base b)⟩
+  | .ldapr .b => ⟨.W32, .LDAPRB .W0 (base b)⟩ | .ldapr .h => ⟨.W32, .LDAPRH .W0 (base b)⟩
+  | .ldapr .w => ⟨.W32, .LDAPR .W0 (base b)⟩ | .ldapr .x => ⟨.W64, .LDAPR .X0 (base b)⟩
+  | .stlr .b => ⟨.W32, .STLRB .W0 (base b)⟩ | .stlr .h => ⟨.W32, .STLRH .W0 (base b)⟩
+  | .stlr .w => ⟨.W32, .STLR .W0 (base b)⟩ | .stlr .x => ⟨.W64, .STLR .X0 (base b)⟩
+  | .ldxr .b => ⟨.W32, .LDXRB .W0 (base b)⟩ | .ldxr .h => ⟨.W32, .LDXRH .W0 (base b)⟩
+  | .ldxr .w => ⟨.W32, .LDXR .W0 (base b)⟩ | .ldxr .x => ⟨.W64, .LDXR .X0 (base b)⟩
+  | .ldaxr .b => ⟨.W32, .LDAXRB .W0 (base b)⟩ | .ldaxr .h => ⟨.W32, .LDAXRH .W0 (base b)⟩
+  | .ldaxr .w => ⟨.W32, .LDAXR .W0 (base b)⟩ | .ldaxr .x => ⟨.W64, .LDAXR .X0 (base b)⟩
+  | .stxr .b => ⟨.W32, .STXRB .W0 .W1 (base b)⟩ | .stxr .h => ⟨.W32, .STXRH .W0 .W1 (base b)⟩
+  | .stxr .w => ⟨.W32, .STXR .W0 .W1 (base b)⟩ | .stxr .x => ⟨.W64, .STXR .W0 .X1 (base b)⟩
+  | .stlxr .b => ⟨.W32, .STLXRB .W0 .W1 (base b)⟩ | .stlxr .h => ⟨.W32, .STLXRH .W0 .W1 (base b)⟩
+  | .stlxr .w => ⟨.W32, .STLXR .W0 .W1 (base b)⟩ | .stlxr .x => ⟨.W64, .STLXR .W0 .X1 (base b)⟩
+  | .ldxp w => ⟨w, .LDXP (rz w 0) (rz w 1) (base b)⟩
+  | .ldaxp w => ⟨w, .LDAXP (rz w 0) (rz w 1) (base b)⟩
+  | .stxp w => ⟨w, .STXP .W0 (rz w 1) (rz w 2) (base b)⟩
+  | .stlxp w => ⟨w, .STLXP .W0 (rz w 1) (rz w 2) (base b)⟩
+  | .atomic op o .b => ⟨.W32, .ATOMICB op o .W0 .W1 (base b)⟩
+  | .atomic op o .h => ⟨.W32, .ATOMICH op o .W0 .W1 (base b)⟩
+  | .atomic op o .w => ⟨.W32, .ATOMIC op o .W0 .W1 (base b)⟩
+  | .atomic op o .x => ⟨.W64, .ATOMIC op o .X0 .X1 (base b)⟩
+  | .cas o .b => ⟨.W32, .CASB o .W0 .W1 (base b)⟩ | .cas o .h => ⟨.W32, .CASH o .W0 .W1 (base b)⟩
+  | .cas o .w => ⟨.W32, .CAS o .W0 .W1 (base b)⟩ | .cas o .x => ⟨.W64, .CAS o .X0 .X1 (base b)⟩
+  | .casp o w => ⟨w, .CASP o (rz w 0) (rz w 1) (rz w 2) (rz w 3) (base b)⟩
+
+#guard Form.all.all fun f => Form.ofInstr (f.toInstr 31) == some f && Form.ofInstr (f.toInstr 4) == some f
+
+/-- The feature-gated samples, with their feature: `as` needs its `.arch_extension` for each,
+and the checker the feature. FEAT_PAuth's authenticated returns, and every form of the
+inventory that needs a feature (`Form.feature`), at the bases `sp` and `x4`. -/
+def gated : List (Feature × Instr) :=
+  [(.pauth, ⟨.W64, .RETA .A⟩), (.pauth, ⟨.W64, .RETA .B⟩)] ++
+  Form.all.flatMap fun f => match f.feature with
+    | some ft => [(ft, f.toInstr 31), (ft, f.toInstr 4)]
+    | none => []
 
 /-- Whether a form of step 20.5's operands are valid, by the Arm ARM (not the checker): an
 exclusive unless `exclOverlap`; `casp` when each pair is an even register and the next; every
 other form with register slots always (the LSE overlaps are permitted). -/
 def operandsValid (i : Instr) : Option Bool :=
-  match exclOverlap i, caspClassesOf i, slotRegs i with
+  match exclOverlap i, caspPairsOf i, slotRegs i with
   | some bad, _, _ => some !bad
-  | _, some (c, c'), _ => some (c ∈ [0, 4] && c' ∈ [0, 4])
+  | _, some ((s, s2), (t, t2)), _ => some (s % 2 == 0 && s2 == s + 1 && t % 2 == 0 && t2 == t + 1)
   | _, _, some _ => some true
   | _, _, _ => none
 
@@ -1895,6 +1955,20 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- The gating, under every subset of the features: of each gated form, which must need its
   -- feature, and of every accepted sample of step 20.5's forms (the Armv8.0 ones need none).
   let mut gatings := 0
+  -- Every form of the inventory that needs a feature has its gated samples (by `Form.ofInstr`,
+  -- not the mnemonic), under that feature, and no other form has any.
+  let gatedForms := gated.filterMap fun (ft, g) => (Form.ofInstr g).map (·, ft)
+  for f in Form.all do
+    let here := gatedForms.filter (·.1 == f)
+    match f.feature with
+    | some ft =>
+      if here.isEmpty || here.any (·.2 != ft) then
+        IO.eprintln s!"FAIL: {reprStr f}: needs {ft}, but has no gated sample under it"; fail := 1
+    | none =>
+      unless here.isEmpty do
+        IO.eprintln s!"FAIL: {reprStr f}: needs no feature, but is gated"; fail := 1
+    if neededFeature (f.toInstr 31) != f.feature then
+      IO.eprintln s!"FAIL: {reprStr f}: neededFeature and Form.feature differ"; fail := 1
   for (f, g) in gated do
     gatings := gatings + 1
     if neededFeature g != some f then
@@ -1933,7 +2007,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- every equality pattern of its register slots, and `casp` every pattern of `caspPatterns`,
   -- each read back from the samples' operands.
   let mut pats : Std.HashMap Form (Std.HashSet (List Nat × Option Nat)) := {}
-  let mut cpats : Std.HashMap Form (Std.HashSet (Nat × Nat × Bool × Nat)) := {}
+  let mut cpats : Std.HashMap Form (Std.HashSet (PairClass × PairClass × Bool × Nat)) := {}
   let mut seen : Std.HashSet Form := {}
   for i in is do
     unless atomicClasses.contains i.cls do continue
