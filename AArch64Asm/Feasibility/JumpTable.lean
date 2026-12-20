@@ -86,10 +86,10 @@ theorem TableImage.entry [Labels] {jt : Int64} :
     rw [← ha]; simpa using h'
 
 /-- Every general-purpose register other than the clobbered `x0` and `x1` keeps its value, and so
-does `sp`. (A definition, so that `kstep` leaves the binder alone.) -/
+do `sp` and the exclusive monitor. (A definition, so that `kstep` leaves the binder alone.) -/
 def Preserves (s s' : MachineData) : Prop :=
   (∀ r : XReg, r ≠ .X0 → r ≠ .X1 → s'.regs.getXReg r = s.regs.getXReg r) ∧
-  s'.regs.SP = s.regs.SP
+  s'.regs.SP = s.regs.SP ∧ s'.excl = s.excl
 
 /-- A label defined in `body` resolves, in `prog body cases`, to the address of its first
 definition in `body`. -/
@@ -221,7 +221,8 @@ theorem dispatch_correct (body : Program) (cases : List Label)
       ((prog body cases).toExecutable.addrOf (dispatch.length + k')).toBitVec.toNat % 4 = 0 ∧
       Eventually (step1 (prog body cases).toExecutable)
         (fun st => st.pc = (prog body cases).toExecutable.addrOf (dispatch.length + k') ∧
-          st.data.dmem = s.dmem ∧ st.data.status = s.status ∧ Preserves s st.data)
+          st.data.dmem = s.dmem ∧ st.data.unknownMem = s.unknownMem ∧ st.data.status = s.status ∧
+          Preserves s st.data)
         ⟨s, (prog body cases).toExecutable.startAddr⟩ := by
   intro hrax _ _ hmem hlo hhi
   -- The unbounded offset fits in 64 bits, so it is the model's wrapped one.
@@ -264,8 +265,8 @@ theorem dispatch_correct (body : Program) (cases : List Label)
   case h_len => exact Int.toBytes_length 4 _
   kstep
   tactic =>
-  refine .done _ ⟨?_, rfl, rfl, fun r h1 h2 => by
-    cases r <;> first | exact absurd rfl h1 | exact absurd rfl h2 | rfl, rfl⟩
+  refine .done _ ⟨?_, rfl, rfl, rfl, fun r h1 h2 => by
+    cases r <;> first | exact absurd rfl h1 | exact absurd rfl h2 | rfl, rfl, rfl⟩
   simp (config := { zetaDelta := true }) only [BitVec.extractLsb'_eq_self, sext_word _ hlo hhi,
     show (Int64.toInt 0).toNat = 0 from rfl, BitVec.shiftLeft_zero, Int64.toBitVec_sub]
   rw [show BitVec.ofInt 64 (label! ".LJT").toInt = (label! ".LJT").toBitVec from BitVec.ofInt_toInt,
@@ -333,7 +334,8 @@ theorem switch3_dispatch [l : WellFormedLayout switch3] (i : Nat) (hi : i < 3)
       (switch3.toExecutable.addrOf (dispatch.length + k')).toBitVec.toNat % 4 = 0 ∧
       Eventually (step1 switch3.toExecutable)
         (fun st => st.pc = switch3.toExecutable.addrOf (dispatch.length + k') ∧
-          st.data.dmem = s.dmem ∧ st.data.status = s.status ∧ Preserves s st.data)
+          st.data.dmem = s.dmem ∧ st.data.unknownMem = s.unknownMem ∧ st.data.status = s.status ∧
+          Preserves s st.data)
         ⟨s, switch3.toExecutable.startAddr⟩ :=
   @dispatch_correct switchCases switchLabels l i hi (by decide) (by decide) halign R s
 

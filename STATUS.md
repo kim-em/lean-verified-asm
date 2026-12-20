@@ -2666,14 +2666,20 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `integration` branch (`35c1bf141`: `ConstExpr.sym` symbol modifiers, the
+- Kraken is pinned to the `m20-integration` branch (`ac6419f05`: `prep/hwfloat-value-types`
+  `ced3a53db` with milestone 20's `a64-ordered`, `a64-fuzz-readback`, `a64-exclusive`, `a64-lse`
+  and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
+  `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,
+  alignment faults, the fuzzer's memory readback, and addends on the local-exec TLS operators;
+  the encoder refuses the new instructions until step 20.5; `prep/hwfloat-value-types` is
+  `integration` `35c1bf141` plus the port to lean-hardware-float's value-type API; `integration` has `ConstExpr.sym` symbol modifiers, the
   AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
   operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
   semantics, the FMA3 scalar fused multiply-adds, the AArch64 model in namespace `Kraken.AArch64`
   with `brk`/`udf`, `mrs` of `TPIDR_EL0`, the BTI/PAC hints, `retaa`/`retab`, AAPCS64 stack
   arguments, the GOT and TLS relocation operators and linked AArch64 executables, the MXCSR/x87 control-word assumption stated
   on `SysV.Call`, and the float library as `hardwarefloat` from `kim-em/lean-hardware-float`
-  at its `v4.38.0-rc1` tag `030807f8b`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
+  at `cc7213acf`, the commit to be tagged `v4.38.0-rc1-patch1`) of `kim-em/kraken`; see `docs/KRAKEN.md`. Program-layer printer gaps still open
   there: quoting (1; worked around on x86-64 by `X86.printInstr`, issue #56), operand grouping (2), symbolic unanchored targets (3), modifier placement
   (5), `nopalign` (8); the checker rejects those forms.
 - Milestone 2's three feasibility theorems are proved (`X86Asm/Feasibility/`); its integration
@@ -2688,6 +2694,25 @@ this library at `076f3f98` (the milestone-13 split):
   `v4.38.0-rc1` tag, and its `v4.37.0` tag does not build on rc1.
 
 ## Notes for consumers
+
+- **The float library's value-type API** (breaking for code that names the library's
+  functions; `docs/KRAKEN.md`): Kraken is pinned to `prep/hwfloat-value-types` `ced3a53db`,
+  which requires lean-hardware-float at `cc7213acf`. The library's x86 API now takes and returns
+  `IEEEFloat.F32`/`F64` (core `Int32`/`Int64`/`UInt32`/`UInt64` for integers) instead of
+  `BitVec`, and `X86Float.Spec` is gone (`IEEEFloat.Spec.* x86Policy` and `X86Float.SSE`).
+  Kraken's semantics still holds registers as `BitVec` and converts at that boundary, so the
+  statements that name a library function read each lane with `F32`/`F64.ofBits` and write the
+  result back with `toBits` (`toBitVec` for an integer register): the `Feasibility.Float`
+  theorems, the `X86Asm.Step` SSE stepping lemmas (`addsd`, `addsd_interp`, `addsdMem_linked`, …)
+  and `fmaLane_eq_f32`/`f64`. For example `addsdReg_correct` now says the low lane is
+  `(X86Float.F64.add (.ofBits a) (.ofBits b)).toBits`. Every changed statement differs from the
+  old one only by these conversions (`ofBits`/`toBits` are inverse, by `rfl`) and by the
+  library's renames (`X86Float.Spec.Cmp.rflags` to `X86Float.SSE.rflags`, `Spec.min`/`max` to
+  `SSE.min`/`max`, `Spec.add f` to `IEEEFloat.Spec.add x86Policy f`, `Spec.cvtt f 64` to
+  `IEEEFloat.Spec.toInt x86Policy f .towardZero true 64`); the values are the library's, as
+  before. The builtins' `FloatWidth` lane functions are on `BitVec` as before, so
+  `u32ToFloat_spec`, `u64ToFloat_spec`, `floatToU32_spec`, `floatToU64_spec`, `minmax_spec` and
+  `fma_spec` keep their statements.
 
 - **AArch64's frame and call contracts are proved (milestone 19).** One milestone-17 contract
   changed while it was unproved: in step 19.7, `FunctionContract`'s `BodyInv` gained a
@@ -2867,6 +2892,49 @@ this library at `076f3f98` (the milestone-13 split):
     - a relocated reference whose target leaves its label's section;
     - a reference to an external name with an addend beyond `2^22`.
 
+- **The Kraken pin with milestone 20's AArch64 instructions (milestone 20, step 20.4).**
+  Breaking, with no compatibility path:
+  - Kraken's `Operation` has 34 more constructors (136): `DMB`, `CLREX`, `LDAR`/`LDAPR`/`STLR`,
+    the exclusives `LDXR` … `STLXP`, `ATOMIC`, `CAS`, `CASP`, and their byte and halfword
+    forms, so an exhaustive match on it needs their arms. The JSON codec and schema take them
+    (`docs/ASM-aarch64.md`, "JSON on AArch64"); the encoder refuses them ("not supported yet
+    (milestone 20)"), so the checker does, until step 20.5.
+  - `MachineData` has the fields `excl` (the exclusive monitor) and `unknownMem`: its anonymous
+    constructor takes seven fields.
+  - `Clobbers` has a field `excl` (default `false`): whether a fragment may change the
+    exclusive monitor. `Clobbers.Agree c s s'` has the conjunct `c.excl = false → s'.excl =
+    s.excl`, after the NZCV one, so its anonymous constructor takes six components;
+    `Clobbers.Sub` and `AgreeOn` have the matching conjunct, and `∪` and `disjoint` take `excl`
+    into account. No fragment of this repository declares `excl`, so every contract keeps the
+    monitor unchanged: the frame's `Moved`, `RegsOut`, `EnterOut` and `LeaveOut` carry
+    `s'.excl = s.excl`, and `Block.agree_xregs` takes the premise `s'.excl = s.excl`.
+    `Frame.concat` accumulates `excl` (and every flag) with `∪`: `concat_clobbers` says
+    `(concat l).clobbers = l.foldr (fun f c => f.clobbers ∪ c) {}`. The TLS descriptor
+    resolver's `tlsDescClobbers` declares `excl`, since a callee may clear the monitor.
+  - `Link.Keeps rs s s'` is `({ xregs := rs, nzcv := true } : Clobbers).Agree s s' ∧ memory s' =
+    memory s`, so a veneer's arrival keeps the monitor too; read it with `Keeps.xreg`, `Keeps.sp`
+    and `Keeps.dmem`, not by position.
+  - Memory is two maps, the known bytes `dmem` and the UNKNOWN ones `unknownMem`. `memory s =
+    (s.dmem, s.unknownMem)` (`AArch64Asm.Clobbers`) is the memory view, and every "memory
+    unchanged" statement says `memory s' = memory s`: `Result`, `RegsOut`, `Moved`, `LeaveOut`,
+    `LeavePreservesMem`, `LeaveContract`, `FunctionContract`'s preservation premise, the Block
+    and `Jump.table` specs, and `Feasibility.Frame.SameResults`. `dmem_of_memory` gives the
+    known bytes.
+  - Memory is framed in two halves. The known bytes are framed by separation (a contract's
+    frame `R`); the UNKNOWN bytes, which separation over `dmem` cannot see, by the clobber set:
+    `Clobbers` has a field `unknown` (default `false`), and `Agree` the conjunct
+    `c.unknown = false → s'.unknownMem = s.unknownMem` after the monitor's, so its anonymous
+    constructor takes seven components (`Sub`, `AgreeOn`, `∪` and `disjoint` follow). No fragment
+    declares `unknown`, so every fragment contract (the Block copies and sets, `EnterContract`,
+    `LeaveContract`, `StartContract`, `FrameStartContract`, `Jump.table`, the builtins) keeps every
+    UNKNOWN byte. `EnterOut` and `rest_run`'s continuation carry `unknownMem`, and
+    `Block.agree_xregs` takes the premise `s'.unknownMem = s.unknownMem`.
+  - `TlsDescEntry` and `TlsDescRet` have `MemApart` (no byte both known and UNKNOWN).
+    `tlsDescClobbers` declares `unknown`, and `TlsDescRet` bounds it: outside `Lp` the UNKNOWN
+    bytes, and outside `Lp` and the `n` bytes below the entry `sp` (`InReserve`) the known bytes,
+    are as at entry.
+  - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
+    `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
 - **The AArch64 TLS checker rules and the driver's notes (milestone 20, step 20.9).** Breaking,
   with no compatibility path:
   - `VerifiedAsm.Driver.Backend.run` returns `Except Refusal Accepted`, where `Accepted` is the
@@ -2901,8 +2969,8 @@ this library at `076f3f98` (the milestone-13 split):
     defines it locally (`Interface.linkerTlsIssue`), and a TLS reference to an import, not
     defined in the unit, of a name in the C implementation's reserved namespace
     (`Interface.reservedNamespace`: starting with `__`; the only other names ld defines, `_DYNAMIC`, `_TLS_MODULE_BASE_`, the script names and the binary-input ones, are in the tables or `binaryInputName`), in `linkerNames` or one the scripts only `PROVIDE`
-    (`Interface.providedNames`). A local-exec operand's explicit zero addend
-    (`s+0`) is the bare symbol, accepted and printed bare (`AArch64.tlsZeroBare`). The sequences are found in each assembled section, its entries of
+    (`Interface.providedNames`). A local-exec operand takes an addend (`s+a`, `s+0`
+    included), printed as Kraken prints it (step 20.4's pin has step 20.3b's printer). The sequences are found in each assembled section, its entries of
     one name concatenated (`Interface.streams`, `tlsSeqPos`), so one may span two entries (and
     no `.loc` ending an intervening entry may annotate its interior, `Interface.tlsLocErrors`);
     `Interface.tlsErrors` takes the assembled section and the item's index there. The
@@ -3001,8 +3069,9 @@ this library at `076f3f98` (the milestone-13 split):
   silent wildcard problem. JSON is unaffected: `{"align": k}` is the explicit form,
   `{"alignAssemblerFill": k}` the new one.
 - **Float library renamed.** This repository gets the float library through Kraken, now as Lake
-  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float`, now at its
-  `v4.38.0-rc1` tag `030807f8b` (`1863eea3c`, its `v4.37.0` tag, before the rc1 bump;
+  package `hardwarefloat` from `https://github.com/kim-em/lean-hardware-float`, now at
+  `cc7213acf` (the value-type API; `030807f8b`, its `v4.38.0-rc1` tag, before that;
+  `1863eea3c`, its `v4.37.0` tag, before the rc1 bump;
   `c4fd9b38c` before the `v4.37.0` bump; was `x86float` from
   `kim-em/lean-x86-float`). A consumer that also requires it directly
   must use the same name and a compatible rev, and switch from `x86float` in the same bump:

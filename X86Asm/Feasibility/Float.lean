@@ -103,7 +103,8 @@ theorem addsdRegAt_correct (d x : RegMm) [WellFormedLayout (addsdRegAt d x)] :
     FragmentSpec (addsdRegAt d x) (fun _ => True)
       (fun s s' =>
         (s'.zmms.get512 d).extractLsb' 0 64 =
-          X86Float.F64.add ((s.zmms.get512 d).extractLsb' 0 64) ((s.zmms.get512 x).extractLsb' 0 64) ∧
+          (X86Float.F64.add (.ofBits ((s.zmms.get512 d).extractLsb' 0 64))
+            (.ofBits ((s.zmms.get512 x).extractLsb' 0 64))).toBits ∧
         (s'.zmms.get512 d).extractLsb' 64 448 = (s.zmms.get512 d).extractLsb' 64 448 ∧
         (∀ r', r' ≠ d → s'.zmms.get512 r' = s.zmms.get512 r') ∧
         s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
@@ -112,7 +113,8 @@ theorem addsdRegAt_correct (d x : RegMm) [WellFormedLayout (addsdRegAt d x)] :
   refine eventually_weaken _
     (fun st => st.pc = (addsdRegAt d x).toExecutable.addrOf (addsdRegAt d x).length ∧
       st.data = s.setAvxLegacyReg (.xmm d) ((s.zmms.get (.xmm d)).replaceLow
-        (X86Float.F64.add ((s.zmms.get (.xmm d)).take 64) ((s.zmms.get (.xmm x)).take 64)))) _ _ ?_ ?_
+        (X86Float.F64.add (.ofBits ((s.zmms.get (.xmm d)).take 64))
+          (.ofBits ((s.zmms.get (.xmm x)).take 64))).toBits)) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
     simp only [MachineData.setAvxLegacyReg, setLegacyLow, get512_set512_self]
     refine ⟨hpc, ?_, legacyLow_hi _ _ (by decide), fun r' h => get512_set512_ne _ _ h, ?_⟩
@@ -138,7 +140,8 @@ theorem addssRegAt_correct (d x : RegMm) [WellFormedLayout (addssRegAt d x)] :
     FragmentSpec (addssRegAt d x) (fun _ => True)
       (fun s s' =>
         (s'.zmms.get512 d).extractLsb' 0 32 =
-          X86Float.F32.add ((s.zmms.get512 d).extractLsb' 0 32) ((s.zmms.get512 x).extractLsb' 0 32) ∧
+          (X86Float.F32.add (.ofBits ((s.zmms.get512 d).extractLsb' 0 32))
+            (.ofBits ((s.zmms.get512 x).extractLsb' 0 32))).toBits ∧
         (s'.zmms.get512 d).extractLsb' 32 480 = (s.zmms.get512 d).extractLsb' 32 480 ∧
         (∀ r', r' ≠ d → s'.zmms.get512 r' = s.zmms.get512 r') ∧
         s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
@@ -147,7 +150,8 @@ theorem addssRegAt_correct (d x : RegMm) [WellFormedLayout (addssRegAt d x)] :
   refine eventually_weaken _
     (fun st => st.pc = (addssRegAt d x).toExecutable.addrOf (addssRegAt d x).length ∧
       st.data = s.setAvxLegacyReg (.xmm d) ((s.zmms.get (.xmm d)).replaceLow
-        (X86Float.F32.add ((s.zmms.get (.xmm d)).take 32) ((s.zmms.get (.xmm x)).take 32)))) _ _ ?_ ?_
+        (X86Float.F32.add (.ofBits ((s.zmms.get (.xmm d)).take 32))
+          (.ofBits ((s.zmms.get (.xmm x)).take 32))).toBits)) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
     simp only [MachineData.setAvxLegacyReg, setLegacyLow, get512_set512_self]
     refine ⟨hpc, ?_, legacyLow_hi _ _ (by decide), fun r' h => get512_set512_ne _ _ h, ?_⟩
@@ -183,7 +187,7 @@ theorem addsdPoolAt_correct (d : RegMm) (c : Int64)
         s.dmem =⋆ Eq ((Int.toBytes 8 c.toInt).At (label! ".LC0").toBitVec) ⋆ R)
       (fun s s' =>
         (s'.zmms.get512 d).extractLsb' 0 64 =
-          X86Float.F64.add ((s.zmms.get512 d).extractLsb' 0 64) c.toBitVec ∧
+          (X86Float.F64.add (.ofBits ((s.zmms.get512 d).extractLsb' 0 64)) (.ofBits c.toBitVec)).toBits ∧
         (s'.zmms.get512 d).extractLsb' 64 448 = (s.zmms.get512 d).extractLsb' 64 448 ∧
         (∀ r', r' ≠ d → s'.zmms.get512 r' = s.zmms.get512 r') ∧
         s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
@@ -192,7 +196,7 @@ theorem addsdPoolAt_correct (d : RegMm) (c : Int64)
   refine eventually_weaken _
     (fun st => st.pc = (addsdPoolAt d c).toExecutable.addrOf (addsdPoolAt d c).length ∧
       st.data = s.setAvxLegacyReg (.xmm d) ((s.zmms.get (.xmm d)).replaceLow
-        (X86Float.F64.add ((s.zmms.get (.xmm d)).take 64) c.toBitVec))) _ _ ?_ ?_
+        (X86Float.F64.add (.ofBits ((s.zmms.get (.xmm d)).take 64)) (.ofBits c.toBitVec)).toBits)) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
     simp only [MachineData.setAvxLegacyReg, setLegacyLow, get512_set512_self]
     refine ⟨hpc, ?_, legacyLow_hi _ _ (by decide), fun r' h => get512_set512_ne _ _ h, ?_⟩
@@ -231,7 +235,7 @@ def cvttsd2siXmm0Eax : Program := ⸨prog|
 general-purpose registers, the vector registers, the flags and memory are unchanged. -/
 theorem cvttsd2siXmm0Eax_correct (n : Int32) [WellFormedLayout cvttsd2siXmm0Eax] :
     FragmentSpec cvttsd2siXmm0Eax
-      (fun s => X86Float.C.Double.toInt32? ((s.zmms.get512 .mm0).extractLsb' 0 64) = some n)
+      (fun s => X86Float.C.Double.toInt32? (.ofBits ((s.zmms.get512 .mm0).extractLsb' 0 64)) = some n)
       (fun s s' =>
         (s'.regs.get64 .rax).extractLsb' 0 32 = n.toBitVec ∧
         (s'.regs.get64 .rax).extractLsb' 32 32 = 0 ∧
@@ -260,7 +264,7 @@ theorem cvttsd2siXmm0Eax_correct (n : Int32) [WellFormedLayout cvttsd2siXmm0Eax]
   kstep
   tactic =>
   refine .done _ ⟨rfl, ?_⟩
-  have hc' : X86Float.F64.cvtt32 (BitVec.ofNat 64 (s.zmms.get (AvxReg.xmm .mm0)).toNat) =
+  have hc' : (X86Float.F64.cvtt32 (.ofBits (BitVec.ofNat 64 (s.zmms.get (AvxReg.xmm .mm0)).toNat))).toBitVec =
       n.toBitVec := by
     rw [← hc, BitVec.ofNat_toNat]
     congr 1
@@ -278,8 +282,8 @@ theorem addsdReg_correct (d x : LegacyXmm) [l : WellFormedLayout (addsdReg d x)]
     FragmentSpec (addsdReg d x) (fun _ => True)
       (fun s s' =>
         (s'.zmms.get512 d.1).extractLsb' 0 64 =
-          X86Float.F64.add ((s.zmms.get512 d.1).extractLsb' 0 64)
-            ((s.zmms.get512 x.1).extractLsb' 0 64) ∧
+          (X86Float.F64.add (.ofBits ((s.zmms.get512 d.1).extractLsb' 0 64))
+            (.ofBits ((s.zmms.get512 x.1).extractLsb' 0 64))).toBits ∧
         (s'.zmms.get512 d.1).extractLsb' 64 448 = (s.zmms.get512 d.1).extractLsb' 64 448 ∧
         (∀ r', r' ≠ d.1 → s'.zmms.get512 r' = s.zmms.get512 r') ∧
         s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
@@ -295,8 +299,8 @@ theorem addssReg_correct (d x : LegacyXmm) [l : WellFormedLayout (addssReg d x)]
     FragmentSpec (addssReg d x) (fun _ => True)
       (fun s s' =>
         (s'.zmms.get512 d.1).extractLsb' 0 32 =
-          X86Float.F32.add ((s.zmms.get512 d.1).extractLsb' 0 32)
-            ((s.zmms.get512 x.1).extractLsb' 0 32) ∧
+          (X86Float.F32.add (.ofBits ((s.zmms.get512 d.1).extractLsb' 0 32))
+            (.ofBits ((s.zmms.get512 x.1).extractLsb' 0 32))).toBits ∧
         (s'.zmms.get512 d.1).extractLsb' 32 480 = (s.zmms.get512 d.1).extractLsb' 32 480 ∧
         (∀ r', r' ≠ d.1 → s'.zmms.get512 r' = s.zmms.get512 r') ∧
         s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧
@@ -317,7 +321,7 @@ theorem addsdPool_correct (d : LegacyXmm) (c : Int64)
         s.dmem =⋆ Eq ((Int.toBytes 8 c.toInt).At (label! ".LC0").toBitVec) ⋆ R)
       (fun s s' =>
         (s'.zmms.get512 d.1).extractLsb' 0 64 =
-          X86Float.F64.add ((s.zmms.get512 d.1).extractLsb' 0 64) c.toBitVec ∧
+          (X86Float.F64.add (.ofBits ((s.zmms.get512 d.1).extractLsb' 0 64)) (.ofBits c.toBitVec)).toBits ∧
         (s'.zmms.get512 d.1).extractLsb' 64 448 = (s.zmms.get512 d.1).extractLsb' 64 448 ∧
         (∀ r', r' ≠ d.1 → s'.zmms.get512 r' = s.zmms.get512 r') ∧
         s'.regs = s.regs ∧ s'.status = s.status ∧ s'.df = s.df ∧

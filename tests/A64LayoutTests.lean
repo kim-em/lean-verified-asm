@@ -800,12 +800,14 @@ def textExt (l : String) (items : List AArch64Asm.Item) : AArch64Asm.Program :=
 #guard (errText (textExt "a\nb" [ins (.ADRP .X0 (.label "a\nb"))])).all (!·.contains '\n')
 -- The Unicode line separators too.
 #guard (errText (textExt "a\u2028b\u0085c" [ins (.ADRP .X0 (.label "a\u2028b\u0085c"))])).getLast?.map
-  (·.startsWith "sections[0].items[0]: adrp x0, a\\u2028b\\x85c: ") == some true
+  (·.startsWith "sections[0].items[0]: adrp x0, \"a\\u2028b\\x85c\": ") == some true
+-- Kraken prints a name that is not an identifier quoted, and one holding a newline as `\n` after a
+-- backslash, which GNU `as` rejects (`Kraken.AArch64.Print.symbol`).
 #guard (errText (textExt "a\nb" [ins (.ADRP .X0 (.label "a\nb"))])).getLast?.map (·.startsWith
-  "sections[0].items[0]: adrp x0, a\\x0ab: ") == some true
+  "sections[0].items[0]: adrp x0, \\\"a\\nb\": ") == some true
 -- The encoder's messages escape control characters, so each stays on one line.
 #guard (match checkInstr [] ⟨.W64, .MOVZ x0 (.label "a\nb") .LSL0⟩ with
-  | .error e => toString e == "unsupported: a\\x0ab in this field"
+  | .error e => toString e == "unsupported: \\\"a\\nb\" in this field"
   | .ok _ => false)
 
 end A64LayoutTests

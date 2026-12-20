@@ -51,7 +51,7 @@ open VerifiedAsm
 width is at most 64 (`n ≤ 64` is part of the contract), so the register holds all of `v`: a wider
 value would be truncated by the `setWidth 64`. -/
 def Result {n : Nat} (dst : XReg) (v : BitVec n) (s s' : MachineData) : Prop :=
-  n ≤ 64 ∧ s'.regs.getXReg dst = UInt64.ofBitVec (v.setWidth 64) ∧ s'.dmem = s.dmem ∧
+  n ≤ 64 ∧ s'.regs.getXReg dst = UInt64.ofBitVec (v.setWidth 64) ∧ memory s' = memory s ∧
     s'.regs.SP = s.regs.SP
 
 /-- The state a block's last write to `dst` leaves is a result. -/

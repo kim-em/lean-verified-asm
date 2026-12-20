@@ -1,0 +1,19 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "f", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lf_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "f"},
+      {"instr": {"op": "LDAXR", "size": 64, "dst": "x1", "src": {"base": "x0"}}},
+      {"instr": {"op": "STLXR", "size": 64, "status": "w2", "src": "x1", "dst": {"base": "x0"}}},
+      {"instr": {"op": "CLREX"}},
+      {"instr": {"op": "ATOMIC", "operation": "add", "order": "acquire_release", "size": 64, "src": "x1", "dst": "x2", "addr": {"base": "sp"}}},
+      {"instr": {"op": "CAS", "order": "release", "size": 32, "cmp": "w1", "new": "w2", "addr": {"base": "x0"}}},
+      {"instr": {"op": "DMB", "opt": "ish"}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lf_end"}
+    ]}
+  ]
+}

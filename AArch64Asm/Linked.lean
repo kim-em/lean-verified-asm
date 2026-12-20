@@ -138,7 +138,13 @@ def Operation.symFree {w} : Operation w → Bool
   | .CSEL _ _ _ _ | .CSINC _ _ _ _ | .CSINV _ _ _ _ | .CSNEG _ _ _ _
   | .CCMP_reg _ _ _ _ | .CCMP_imm _ _ _ _ | .CCMN_reg _ _ _ _ | .CCMN_imm _ _ _ _
   | .BLR _ | .BLR_tlsdesc _ _ | .BR _ | .RET _ | .RETA _ | .NOP | .BTI _ | .PACISP _ | .AUTISP _
-  | .MRS _ _ | .BRK _ | .UDF _ => true
+  | .MRS _ _ | .BRK _ | .UDF _
+  -- Milestone 20's atomic forms: no constant operand (the address is a base register alone).
+  | .DMB _ | .CLREX | .LDAR .. | .LDARB .. | .LDARH .. | .LDAPR .. | .LDAPRB .. | .LDAPRH ..
+  | .STLR .. | .STLRB .. | .STLRH .. | .LDXR .. | .LDXRB .. | .LDXRH .. | .LDAXR .. | .LDAXRB ..
+  | .LDAXRH .. | .LDXP .. | .LDAXP .. | .STXR .. | .STXRB .. | .STXRH .. | .STLXR .. | .STLXRB ..
+  | .STLXRH .. | .STXP .. | .STLXP .. | .ATOMIC .. | .ATOMICB .. | .ATOMICH .. | .CAS .. | .CASB ..
+  | .CASH .. | .CASP .. => true
 
 /-- No operand of the directive has a relocation modifier (a data word's expression
 included). -/

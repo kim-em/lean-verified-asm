@@ -59,7 +59,7 @@ globs = ["AuditFixture.Good"]
 [[require]]
 name = "Kraken"
 git = "https://github.com/kim-em/kraken.git"
-rev = "35c1bf141c01885dcd01135abf90a5be1a7cf003"
+rev = "ac6419f059030db13e0260d8ec24c00d901b6dc0"
 
 [[lean_lib]]
 name = "ModuleUse"
@@ -179,6 +179,11 @@ srcDir = "tests"
 # The CFI row interpreter of the block-invariants and AArch64 frame tests (step 17.4).
 [[lean_lib]]
 name = "CfiRows"
+srcDir = "tests"
+
+# `Clobbers.Agree`, part by part, for the AArch64 harnesses that check clobbers.
+[[lean_lib]]
+name = "A64AgreeParts"
 srcDir = "tests"
 
 # The AArch64 code-model samples (milestone 16, step 16.9).

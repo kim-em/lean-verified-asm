@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Block.Code
 import AArch64Asm.Interface
+import A64AgreeParts
 
 /-!
 # Unit tests of the AArch64 block copy and block set code
@@ -423,10 +424,10 @@ def init (at_ : List UInt64) (n : Nat) : MachineData :=
   let m := at_.foldl (init := ∅) fun m a => fillMem m (a - guard.toUInt64) (n + 2 * guard)
   { regs, status := ⟨true, false, true, false⟩, dmem := m }
 
-/-- The registers outside `cl`, `sp` and NZCV are unchanged. -/
+/-- Everything outside the registers `cl` is unchanged (`Clobbers.Agree { xregs := cl }`,
+`A64AgreeParts.agrees`). -/
 def keeps (cl : List XReg) (s s' : MachineData) : Bool :=
-  xregs.all (fun r => cl.contains r || s.regs.getXReg r == s'.regs.getXReg r) &&
-    s.regs.SP == s'.regs.SP && s.status == s'.status
+  A64AgreeParts.agrees { xregs := cl } s s'
 
 /-- Every byte of the filled windows (`init at_ n`) outside `[D, D + n)` is unchanged. -/
 def outsideSame (at_ : List UInt64) (n : Nat) (D : UInt64) (s s' : MachineData) : Bool :=
