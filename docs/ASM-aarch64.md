@@ -2720,9 +2720,9 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     with a valid new pair, of its new pair with a valid compare pair, and of the two pairs
     together (identical), with one representative of each invalid kind of pair (an odd first
     register, a repeated one, one not followed by the next, an even register below 30 followed
-    by `xzr`, `x30` followed by another) in each pair, all 25 combinations; and every base with
-    distinct pairs and with each valid pair as both pairs (`casp x30, xzr, x30, xzr, [sp]`
-    among them), checked per form. The forms are listed apart from the generator, in an
+    by `xzr`, `x30` followed by another) in each pair, all 25 combinations; and the whole valid
+    space, every valid compare pair with every valid new pair at every base (16 × 16 × 32),
+    checked per form. The forms are listed apart from the generator, in an
     inventory of step 20.5's 153 forms, by constructor, size, width, operation, ordering and
     `dmb` option, whose option lists are checked complete by exhaustive matches; the build
     checks that Kraken's `Operation` still has the 136 constructors it was written against. The
@@ -2735,20 +2735,24 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     encoding (a CONSTRAINED UNPREDICTABLE exclusive, a `casp` with an odd first register in a
     pair) is also packed into its word from its own fields, which the decoder must refuse; the
     malformed `casp` words, which `as` never emits, must be undefined to `objdump` too. The
-    decoder is probed with every distinct accepted word of these forms flipped at each of its
-    32 bits, with every value of every field of each form's word, and with every value of every
+    decoder is probed with the distinct accepted words of these forms (up to 1024 of each)
+    flipped at each of their 32 bits, with every value of every field of each form's word, and with every value of every
     pair of its fixed fields jointly (each form's fields listed from the Arm ARM's encoding
     diagrams, checked to cover the 32 bits). A probe forbidden by its fields must be refused,
     checked in Lean with no tool: a should-be-one field (`Rs`, `Rt2`) not all ones, which
     `objdump` sometimes ignores; a CONSTRAINED UNPREDICTABLE exclusive overlap; a `dmb` option
     with no name (`CRm` 0, 4, 8, 12); a `clrex` with `CRm` other than `1111`. `objdump -M
-    no-aliases` decodes the other probes in batches; a batch it aborts on (Ubuntu's 2.42 does,
-    on some words) is bisected to the words it aborts on alone, which are left out of the
-    comparison, counted, and must be refused by the decoder, at most 64 of them. Where `objdump`
+    no-aliases` decodes the probes in batches; a batch it aborts on (Ubuntu's 2.42 does, on
+    some words) is bisected to the words it aborts on alone, which are left out of the
+    comparison, counted, and must be refused by the decoder, at most 64 of them (the script
+    stops the bisection past that budget, and fails at once on any objdump failure other than
+    an abort). Where `objdump`
     calls a probe undefined, the decoder must refuse it; where it decodes one as one of these
     forms (its mnemonic among the 103, written out), the decoder must decode it to one of them
     with the same mnemonic, and `as` must assemble the decoder's reading back to the probe. A
-    probe in one of the forms' encoding classes (by the classes' fixed opcode bits) that
+    probe in one of the forms' encoding classes (by the classes' fixed opcode bits: the
+    exclusive, ordered and compare-and-swap class, the atomic memory operations, and the
+    barriers, `dsb` and `isb` among them) that
     `objdump` reads as another instruction (`ldsmax`, `ldlar`, ...) the decoder must refuse;
     probes outside the classes that neither tool reads as one of these forms are skipped. The checker must accept a sample exactly when the operand rules written out in
     the oracle say its operands are valid. The operand overlaps are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a

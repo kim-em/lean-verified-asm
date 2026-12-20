@@ -203,15 +203,23 @@ mu="$tmp/mutants"
 tail -n +2 "$mu.s" > "$mu.lines"
 : > "$mu.dis"; : > "$mu-crash.txt"
 # Disassemble lines $1 to $2 of mutants.lines, appending objdump's instruction lines to
-# mutants.dis, or bisect if objdump aborts.
+# mutants.dis, or bisect if objdump aborts (SIGABRT, status 134). Any other failure fails at
+# once, and so does a word objdump aborts on past the budget of 64 (as `refusals`' maxCrashes),
+# so the bisection stays bounded.
 probe_dis() {
-  local lo=$1 hi=$2
+  local lo=$1 hi=$2 st=0
   { echo ".text"; sed -n "${lo},${hi}p" "$mu.lines"; } > "$mu.part.s"
   x as --fatal-warnings "$mu.part.s" -o "$mu.part.o"
-  if (ulimit -c 0; objdump -d -M no-aliases "$mu.part.o" > "$mu.part.dis" 2> /dev/null); then
+  (ulimit -c 0; objdump -d -M no-aliases "$mu.part.o" > "$mu.part.dis" 2> "$mu.part.err") || st=$?
+  if [ $st -eq 0 ]; then
     grep -E '^ +[0-9a-f]+:' "$mu.part.dis" >> "$mu.dis"
+  elif [ $st -ne 134 ]; then
+    echo "FAIL: objdump exits $st (not an abort) on probe lines $lo to $hi:"; head -3 "$mu.part.err"; exit 1
   elif [ "$lo" -eq "$hi" ]; then
     sed -n "${lo}p" "$mu.lines" >> "$mu-crash.txt"
+    if [ "$(wc -l < "$mu-crash.txt")" -gt 64 ]; then
+      echo "FAIL: objdump aborts on more than 64 probe words alone:"; head -5 "$mu-crash.txt"; exit 1
+    fi
   else
     local mid=$(( (lo + hi) / 2 ))
     probe_dis "$lo" "$mid"; probe_dis $((mid + 1)) "$hi"

@@ -1136,10 +1136,11 @@ def genAtomic (m : Mode) : Gen Unit := do
       for b in [0:32] do
         emit' cls (mk a b 4 5 8)
         emit' cls (mk 0 1 a b 8)
-    -- Every base with distinct pairs, `x28, x29` with `x30, xzr`, and each valid pair as both
-    -- (`x30, xzr` among them).
-    for (s, t) in [(0, 4), (28, 30)] ++ (List.range 16).map (fun r => (2 * r, 2 * r)) do
-      for b in [0:32] do emit' cls (mk s (s + 1) t (t + 1) b)
+    -- The whole valid space: every valid compare pair, every valid new pair (`x30, xzr` among
+    -- them, identical pairs included), every base (`sp` as 31).
+    for s in [0:16] do
+      for t in [0:16] do
+        for b in [0:32] do emit' cls (mk (2 * s) (2 * s + 1) (2 * t) (2 * t + 1) b)
     -- Both pairs at once: the diagonal, every value of the two pairs together (identical), and
     -- the product of one representative of each invalid kind (`pairKind`) per pair.
     for a in [0:32] do
@@ -1823,12 +1824,9 @@ missing arm): each field's name, lowest bit, width, and whether it is an operand
 syntax names, or `dmb`'s option) rather than fixed by the form (opcode bits, the size, the
 ordering bits, should-be-one fields). -/
 def Form.fields : Form → List (String × Nat × Nat × Bool)
-  | .dmb _ | .clrex =>
-    -- `110 1010 100 L op0 op1 CRn CRm op2 Rt` (the top-level `op0` 110 and 1010, the system
-    -- class 100): `dmb`'s option is `CRm`; `clrex`'s `CRm` is 1111.
-    [("110", 29, 3, false), ("1010", 25, 4, false), ("100", 22, 3, false), ("L", 21, 1, false), ("op0", 19, 2, false),
-     ("op1", 16, 3, false), ("CRn", 12, 4, false), ("CRm", 8, 4, true), ("op2", 5, 3, false),
-     ("Rt", 0, 5, false)]
+  -- `dmb`'s option is `CRm`; `clrex`'s `CRm` is fixed, 1111.
+  | .dmb _ => barrierFields true
+  | .clrex => barrierFields false
   | .ldapr _ => lseFields false
   | .atomic .. => lseFields true
   | .ldar _ | .stlr _ | .ldxr _ | .ldaxr _ => exclFields false false
@@ -1836,6 +1834,12 @@ def Form.fields : Form → List (String × Nat × Nat × Bool)
   | .ldxp _ | .ldaxp _ => exclFields false true
   | .stxp _ | .stlxp _ => exclFields true true
 where
+  /-- `110 1010 100 L op0 op1 CRn CRm op2 Rt` (the top-level `op0` 110 and 1010, the system
+  class 100), `CRm` an operand or fixed. -/
+  barrierFields (crm : Bool) : List (String × Nat × Nat × Bool) :=
+    [("110", 29, 3, false), ("1010", 25, 4, false), ("100", 22, 3, false), ("L", 21, 1, false),
+     ("op0", 19, 2, false), ("op1", 16, 3, false), ("CRn", 12, 4, false), ("CRm", 8, 4, crm),
+     ("op2", 5, 3, false), ("Rt", 0, 5, false)]
   /-- `size 11 1 V 00 A R 1 Rs o3 opc 00 Rn Rt` (the load/store class's `op0` bits apart);
   `ldapr`'s `Rs` is 11111. -/
   lseFields (rs : Bool) : List (String × Nat × Nat × Bool) :=
@@ -1979,32 +1983,41 @@ def byDesignRefusal (w : Nat) : Option String :=
 
 /-- The encoding class of step 20.5's forms a word is in, by the class's fixed opcode bits in
 the Arm ARM: "Load/store exclusive", "Load/store ordered" and "Compare and swap" (`size 001000
-...`), "Atomic memory operations" (`size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt`), and the `DMB` and
-`CLREX` encodings (`11010101000000110011 CRm 101 11111`, `... CRm 010 11111`). -/
+...`), "Atomic memory operations" (`size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt`), and the
+"Barriers" class enclosing `DMB` and `CLREX` (`11010101000000110011 CRm op2 Rt`, `dsb`,
+`isb`, `sb` and the others among its siblings). -/
 def atomicClass (w : Nat) : Option String :=
   if w &&& 0x3f000000 == 0x08000000 then some "exclusive, ordered and compare and swap"
   else if w &&& 0x3f200c00 == 0x38200000 then some "atomic memory operation"
-  else if w &&& 0xfffff0ff == 0xd50330bf then some "dmb"
-  else if w &&& 0xfffff0ff == 0xd503305f then some "clrex"
+  else if w &&& 0xfffff000 == 0xd5033000 then some "barrier"
   else none
 
 /-- How many probe words `objdump` may abort on (Ubuntu's 2.42 aborts on some), which are left
 out of the comparison with it. -/
 def maxCrashes : Nat := 64
 
-/-- The probe words of the decoder: the single-bit mutants of every distinct accepted word of
-step 20.5's forms (each word with each of its 32 bits flipped), and every value of every field
+/-- How many distinct accepted words of each form are mutated: the first in sample order (every
+word of every form but `casp`, whose valid space alone is 8192 words). -/
+def mutantCap : Nat := 1024
+
+/-- The probe words of the decoder: the single-bit mutants of the distinct accepted words of
+step 20.5's forms (at most `mutantCap` of each form) (each word with each of its 32 bits flipped), and every value of every field
 (`Form.fields`, all `2 ^ width`) of each form's word at base `x4` (`Form.toInstr`), the other
 fields kept, and every value of every pair of its fixed (non-operand) fields jointly. Distinct, in a fixed order. -/
 def probeWords (is : Array Inst) : Array Nat := Id.run do
   let mut words : Std.HashSet Nat := {}
   let mut seen : Std.HashSet Nat := {}
   let mut out : Array Nat := #[]
+  let mut perForm : Std.HashMap Form Nat := {}
   for i in is do
     unless atomicClasses.contains i.cls do continue
     let .ok a := i.check | continue
     let w := readLe a.bytes
     if words.contains w then continue
+    -- At most `mutantCap` words of each form, the first in sample order.
+    let some f := Form.ofInstr i.instr | continue
+    if perForm.getD f 0 ≥ mutantCap then continue
+    perForm := perForm.insert f (perForm.getD f 0 + 1)
     words := words.insert w
     for j in [0:32] do
       let m := w ^^^ (1 <<< j)
@@ -2228,7 +2241,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let mut sweeps : Std.HashMap (Form × Bool) (Std.HashSet (Nat × Nat)) := {}
   let mut diag : Std.HashMap Form (Std.HashSet (Nat × Nat)) := {}
   let mut kinds : Std.HashMap Form (Std.HashSet (String × String)) := {}
-  let mut sameBase : Std.HashMap Form (Std.HashSet (Nat × Nat)) := {}
+  let mut validSpace : Std.HashMap Form (Std.HashSet (Nat × Nat × Nat)) := {}
   let mut seen : Std.HashSet Form := {}
   let validPair (a b : Nat) : Bool := a % 2 == 0 && b == a + 1
   for i in is do
@@ -2247,9 +2260,9 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if validPair c c2 then sweeps := sweeps.insert (f, true) ((sweeps.getD (f, true) {}).insert (t, t2))
       if c == t && c2 == t2 then diag := diag.insert f ((diag.getD f {}).insert (c, c2))
       kinds := kinds.insert f ((kinds.getD f {}).insert (pairKind c c2, pairKind t t2))
-      if c == t && c2 == t2 && validPair c c2 then
+      if validPair c c2 && validPair t t2 then
         if let some [_, _, _, _, b] := slotRegs i.instr then
-          sameBase := sameBase.insert f ((sameBase.getD f {}).insert (c, b))
+          validSpace := validSpace.insert f ((validSpace.getD f {}).insert (c, t, b))
   let mut npat := 0
   let mut nval := 0
   for f in Form.all do
@@ -2272,11 +2285,11 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       npat := npat + n
       unless n == 32 * 32 do
         IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its two pairs together"; fail := 1
-      -- Each valid pair as both pairs, at every base (`sp` as 31).
-      let n := (sameBase.getD f {}).size
+      -- The whole valid space: each valid compare pair, each valid new pair, each base.
+      let n := (validSpace.getD f {}).size
       npat := npat + n
-      unless n == 16 * 32 do
-        IO.eprintln s!"FAIL: {reprStr f}: {n} of the 16 × 32 valid pairs, as both pairs, at each base"; fail := 1
+      unless n == 16 * 16 * 32 do
+        IO.eprintln s!"FAIL: {reprStr f}: {n} of the 16 × 16 × 32 valid compare pairs, new pairs and bases"; fail := 1
       for k in invalidKinds do
         for k' in invalidKinds do
           npat := npat + 1
@@ -2900,12 +2913,13 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let d := AArch64Asm.Decode.decodeBytes (le4 w)
     let form := d.bind Form.ofInstr
     let shown := d.map Print.instr
-    -- Forbidden by its fields: `gen` checks the decoder refuses it, with no tool.
-    if (byDesignRefusal w).isSome then nDesign := nDesign + 1; continue
+    -- A word `objdump` aborts on, forbidden by its fields or not, counts against the budget.
     if crashed.contains w then
       nCrash := nCrash + 1
       if let some x := shown then failures := failures.push s!"probe {hex8 w}: objdump aborts on it, and the decoder decodes {x}"
       continue
+    -- Forbidden by its fields: `gen` checks the decoder refuses it, with no tool.
+    if (byDesignRefusal w).isSome then nDesign := nDesign + 1; continue
     let some t := dis.get? w
       | failures := failures.push s!"probe {hex8 w}: no objdump line"; continue
     let mn := mnemonic t
@@ -2934,6 +2948,8 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       nSkip := nSkip + 1
   unless crashed.isEmpty do
     IO.println s!"a64-encoding-oracle: objdump aborts on the probe words {(crashed.toList.mergeSort (· ≤ ·)).take maxCrashes |>.map hex8}"
+  if nCrash != crashed.size then
+    failures := failures.push s!"mutants-crash.txt has {crashed.size} words, {crashed.size - nCrash} of them not probe words"
   if nCrash > maxCrashes then
     failures := failures.push s!"objdump aborts on {nCrash} probe words, more than {maxCrashes}"
   IO.println s!"a64-encoding-oracle: {ms.size} probe words: {nDesign} forbidden by their fields (gen checks them); objdump aborts on {nCrash} (left out; the decoder refuses each); {nUndef} undefined (the decoder refuses each); {nForm} of the forms (the decoder agrees with objdump, and as assembles its reading back); {nSibling} unsupported siblings in the forms' encoding classes (the decoder refuses each); {nSkip} outside the classes (skipped)"
