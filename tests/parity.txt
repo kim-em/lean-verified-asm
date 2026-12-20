@@ -602,3 +602,28 @@ type@aarch64 (cc : Kraken.CondCode) (w : Kraken.RegWidth) (dst src : Kraken.XReg
 aarch64  AArch64Asm.Select.Spec
 only aarch64: the three-operand `csel dst, a, b, cc`; x86-64's `cmov` has two operands, which `Select.gpr` is
 type (cc : Kraken.CondCode) (w : Kraken.RegWidth) (dst a b : Kraken.XReg) : Verified Unit
+
+# ## Atomics (milestone 20)
+#
+# The C11 vocabulary is the core's (step 20.13); each instance re-exports it into its `Atomic`
+# namespace. The blocks' rows come with them (step 20.24).
+
+== VerifiedAsm.Atomic.Order
+core     VerifiedAsm.Atomic
+type : Type
+ctor relaxed : VerifiedAsm.Atomic.Order
+ctor consume : VerifiedAsm.Atomic.Order
+ctor acquire : VerifiedAsm.Atomic.Order
+ctor release : VerifiedAsm.Atomic.Order
+ctor acqRel : VerifiedAsm.Atomic.Order
+ctor seqCst : VerifiedAsm.Atomic.Order
+
+== VerifiedAsm.Atomic.RmwOp
+core     VerifiedAsm.Atomic
+type : Type
+ctor add : VerifiedAsm.Atomic.RmwOp
+ctor sub : VerifiedAsm.Atomic.RmwOp
+ctor and : VerifiedAsm.Atomic.RmwOp
+ctor or : VerifiedAsm.Atomic.RmwOp
+ctor xor : VerifiedAsm.Atomic.RmwOp
+ctor nand : VerifiedAsm.Atomic.RmwOp

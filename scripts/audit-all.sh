@@ -8,9 +8,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Everything audited below, built here, so the script needs no earlier build step: the CLI
 # (for Main), the tools, the test libraries and every harness executable.
-lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ParityShape ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
+lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ParityShape AtomicNames A64AtomicNames ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
-  BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests PeepholeTests InlineAsmTests \
+  BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests A64TlsTests PeepholeTests InlineAsmTests \
   DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen a64-jump-harness a64-blocks-gen a64-builtins-gen a64-calls-harness a64-pic-harness pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle a64-encoding-oracle a64-data-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
@@ -37,6 +37,7 @@ mapfile -d '' enc < <(cd tests && find Encoding -name '*.lean' -print0 | sort -z
 lake exe audit --theorems-only "${enc[@]}"
 lake exe audit ModuleUse SseStepUse
 lake exe audit ParityShape
+lake exe audit AtomicNames A64AtomicNames
 lake exe audit ProgramTests
 lake exe audit A64ProgramTests A64Printed
 lake exe audit ToyArch ToyElf
@@ -44,6 +45,7 @@ lake exe audit A64EncodeTests
 lake exe audit A64DecodeTests
 lake exe audit A64LayoutTests A64Layout
 lake exe audit A64LinkTests
+lake exe audit A64TlsTests
 lake exe audit A64FrameTests CfiRows A64AgreeParts A64BlockInvariantsTests A64StepTests
 lake exe audit A64CallAlignedTests
 lake exe audit A64BlockTests
