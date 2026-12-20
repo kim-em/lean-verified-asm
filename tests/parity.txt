@@ -367,6 +367,11 @@ x86_64   X86Asm.Linked
 aarch64  AArch64Asm.Linked
 type : VerifiedAsm.ResolverMachine machine
 
+== effectMachine
+x86_64   X86Asm.Effect
+aarch64  AArch64Asm.Effect
+type : @VerifiedAsm.EffectMachine machine resolverMachine
+
 # ## Blocks (milestone 19)
 
 == Block.Addr

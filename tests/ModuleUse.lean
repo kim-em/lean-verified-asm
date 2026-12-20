@@ -282,7 +282,7 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRule cfg)
     (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop) : True := by
   -- Twelve premises, then the run from every call-site state.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
-      ∀ s, Pre s → AArch64Asm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
+      ∀ s, Pre s → VerifiedAsm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
         AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
     h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own Pre Mres
   trivial

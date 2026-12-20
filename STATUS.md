@@ -2951,6 +2951,20 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **Raw traces and `Progressing` fragments (milestone 20, step 20.14a).** Breaking, with no
+  compatibility path:
+  - `Always`, `Always.mono`, `Always.trans` and `Always.init` move from `AArch64Asm`
+    (`Frame/Spec.lean`) to the core, `VerifiedAsm` (`Guarded.lean`), unchanged. Every statement
+    that named `AArch64Asm.Always` now names `VerifiedAsm.Always`: `aligned_run_all`,
+    `Always.alignedStep`, `Frame.CalleeContract`, `Frame.CalleeContract.of_eq`,
+    `Frame.EntersValidCallee`, `Frame.CallRule`, `Frame.CallRule.cells`,
+    `Frame.FunctionContract`, `Frame.bodyInv_of_staysOut`, `Frame.Always.toAligned`,
+    `AlignedVeneerAvoiding.always`, `AlwaysRun` and `callSeq_always`.
+  - New: the core's `EffectMachine`, raw runs, `Safe`/`Live`, failure budgets and `Progressing`
+    (`VerifiedAsm.Effect`, `Budget`, `Progressing`; `docs/ASM.md`, "Verified fragments"). Both
+    machines have an `effectMachine` instance. On AArch64 the frame code is available over the
+    raw machine, with `SpAligned` as the invariant (`Frame.ofAligned`, `enterProgressing`,
+    `leaveProgressing`, `leaveRet`; `AArch64Asm.Frame.Proof.Progressing`).
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at

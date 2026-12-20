@@ -8,6 +8,7 @@ public import AArch64Asm.Clobbers
 public import AArch64Asm.Tls
 public import AArch64Asm.Guarded
 public import AArch64Asm.Linked
+public import AArch64Asm.Effect
 public import AArch64Asm.Step
 public import AArch64Asm.Result
 public import AArch64Asm.Aligned
@@ -23,6 +24,7 @@ public import AArch64Asm.Frame.Proof.Varargs
 public import AArch64Asm.Frame.Proof.Enter
 public import AArch64Asm.Frame.Proof.Call
 public import AArch64Asm.Frame.Proof.Function
+public import AArch64Asm.Frame.Proof.Progressing
 public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin

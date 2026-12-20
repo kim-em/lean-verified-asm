@@ -32,6 +32,9 @@ public import VerifiedAsm.Fragment
 public import VerifiedAsm.Verified
 public import VerifiedAsm.Guarded
 public import VerifiedAsm.Linked
+public import VerifiedAsm.Effect
+public import VerifiedAsm.Budget
+public import VerifiedAsm.Progressing
 public import VerifiedAsm.Atomic
 
 /-!

@@ -15,6 +15,8 @@ import BlockInvariantsTests
 import A64BlockInvariantsTests
 import A64StepTests
 import A64CallAlignedTests
+import ProgressingTests
+import A64ProgressingTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests
