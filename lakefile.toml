@@ -296,6 +296,12 @@ srcDir = "tests"
 name = "A64LibAtomicTests"
 srcDir = "tests"
 
+# The inline atomic blocks: their code, the checked constructor's refusals, and the conformance
+# of every exclusive loop (milestone 20, step 20.15).
+[[lean_lib]]
+name = "A64AtomicTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"

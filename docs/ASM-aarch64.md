@@ -4608,6 +4608,45 @@ lists, characterised by `libCall_isOk_iff`.
   displacements are compared as integers, so a layout that fits only because the 64-bit
   address addition wraps is refused.
 
+## Inline atomic blocks
+
+`AArch64Asm.Atomic.Code` (milestone 20, step 20.15) emits the C11 atomic operations inline, at
+1, 2, 4 and 8 bytes and at 16 bytes, on an object whose address is in a general-purpose
+register: loads, stores, exchange, `fetch_op` (add, sub, and, or, xor, nand), strong and weak
+compare-exchange, and fences. Its module documentation gives every sequence. The sequential
+contracts are steps 20.16–20.18; until they land, the blocks are code with checked operands,
+not yet `Verified` or `Progressing` fragments.
+
+* **The path.** `Path` is the set of optional features the code may use, `lse` and `rcpc`, and
+  each operation reads only the one it can use: `rcpc` turns consume and acquire loads into
+  `ldapr`, and `lse` turns exchange, `fetch_op` (all but nand), compare-exchange and every
+  16-byte operation into LSE instructions or `casp` sequences. A block on a path passes `check`
+  with that path's features (`--features=`, `Path.features`).
+* **Orders.** The acquire half of an order (consume, acquire, acq_rel, seq_cst) and its release
+  half (release, acq_rel, seq_cst) choose `ld{a}xr`/`st{l}xr` and the LSE suffixes `a`, `l` and
+  `al`; a compare-exchange takes both from its success order. Loads, including 16-byte ones,
+  have no release half.
+* **16 bytes** follow atomicsabi64's 128-bit table, with the derived rows the module
+  documentation lists. Every 16-byte row may write the object, the loads included, so a
+  16-byte object must be 16-byte aligned and writable, and every access to it, in every unit
+  and shared object, must be compatible with exclusive pairs and `casp`.
+* **The role registers** of a block (`InlineSpec.roles`: the bases, the operands, the scratch
+  registers and the result, both halves of every pair) must be pairwise distinct. The `casp`
+  load's compare and replacement pair is the one alias. Registers a path's code does not use
+  are neither checked nor touched. On the `lse` path every `casp` pair is an even register and
+  the next one.
+* **What `inlineBlock` refuses**: orders C11 does not allow for the operation, role registers
+  that are not pairwise distinct, labels that are not distinct plain `.L` local labels, and odd
+  or non-consecutive `casp` pairs on `lse` (characterised by `inlineBlock_isOk_iff`). The
+  labels must also be fresh in the enclosing program, as every block's.
+* **Conformance.** Every exclusive loop follows the stricter implementation rule of B2.12.5's
+  forward-progress conditions: the same base register, unwritten in between, the same size and
+  register count at both accesses; only register instructions and direct branches between them;
+  and a failed store-exclusive branching straight back to its load-exclusive (or, in the narrow
+  weak compare-exchange, out of the block). `tests/A64AtomicTests.lean` checks every emitted
+  loop against it. Conformance is the evidence for assuming that a loop's store-exclusive does
+  not fail forever; it does not prove it.
+
 ## What is not there yet
 
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers

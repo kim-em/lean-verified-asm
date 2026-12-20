@@ -8,9 +8,10 @@ public import X86Asm.Link.Lowering
 public import X86Asm.Link.CallOut
 public import X86Asm.Tls
 public import X86Asm.Step
+public import X86Asm.Linked
 
 /-!
-# Thread-local access: the dynamic models, and `Tls.address`
+# Thread-local access: the dynamic models, the static linked fragments, and `Tls.address`
 
 The general- and local-dynamic sequences call `__tls_get_addr`, whose code is not in the unit
 (it is in the dynamic linker): Kraken cannot run it, since `step1` makes no progress at an
@@ -55,6 +56,14 @@ checked against gcc and `objdump` by `tests/tls/bytes.sh`, and that the CPU runs
 `address_static_correct`, `address_localDynamic` and `address_generalDynamic` relate
 `Tls.access` (what `Tls.address` returns when it accepts the symbol, `Tls.address_ok`) to these
 and to `tlsAddr_static_correct` (local- and initial-exec).
+
+**The static models as linked fragments** (milestone 20, step 20.11b). `localExec` and
+`initialExec` are the static sequences as `Linked ThreadTls` values, the counterparts of
+AArch64's (`AArch64Asm.Link.Tls`), beside the `Runs M.resolver` theorems, which stay: they hold
+at every position of every link unit, linked against every resolver that agrees with the model on
+the block's references (`AgreesOn`), and leave the symbol's address in the thread in `dst`
+(`StaticPost`). `address_static_linked` ties them to `Tls.access` (`staticAccess`), and
+`sample_static_hyps` shows their requirements and preconditions can hold.
 -/
 
 @[expose] public section
@@ -419,5 +428,336 @@ theorem address_generalDynamic (cm : CodeModel) (syms : List Symbol) (sym : Krak
       [.byteArray Emit.gdPrefix, Emit.tlsArg .tlsgd sym, .byteArray Emit.gdInfix, Emit.tlsCall] ∧
     (Tls.access cm syms sym dst iePic).result = .rax := by
   simp only [Tls.access] at h ⊢; rw [h]; exact ⟨rfl, rfl⟩
+
+/-! ## The static models as linked fragments
+
+The static sequences as `Linked ThreadTls` values (milestone 20, step 20.11b), the x86-64
+counterparts of `AArch64Asm.Link.localExec` and `initialExec`, beside the `Runs M.resolver`
+theorems, which stay: `localExec_runs`, `initialExec_runs` and `tlsAddr_static_correct`
+(`X86Asm.Link.Lowering`), and `address_static_correct` above. The ghost state is the thread
+(`ThreadTls`). The precondition is that it is well formed (`ThreadTls.Wf`), that `fsBase` is its
+thread pointer and that the symbol has a static offset (`M.tpoff sym = some o`), with the TCB's
+first word pointing to itself (`TcbSelf`) and, for initial-exec, the symbol's own `gottpoff` slot
+(`M.gottpoff sym`) filled with that offset (`GotTpoffFilled`). As in every x86-64 linked block
+(`X86Asm.Linked`), the precondition also states the encodability of the references at the fragment's
+actual addresses, unused by the proofs: local-exec's `TPOFF32` displacement is a signed 32-bit value
+(`Fits32`, `R_X86_64_TPOFF32`), and initial-exec's `%rip`-relative displacement to the slot fits
+(`RipFits`, `R_X86_64_GOTTPOFF`). The postcondition (`StaticPost`) is the end of the block, the
+symbol's address in that thread (`M.tlsAddr th sym`) in `dst`, and memory unchanged; the clobbers
+are `Tls.clobbersOf`'s: `dst`, and the flags for initial-exec's `addq`. The requirement is agreement
+with the model's resolver on the block's references (`AgreesOn R M.resolver (progRefs prog)`),
+discharged at the model's own resolver when the model has the entry (`localExec_req`,
+`initialExec_req`); there are no externs. `address_static_linked` identifies `Tls.access`'s code,
+clobbers and result under the static models with these fragments (`staticAccess`). Unlike the `Runs`
+theorems, which run at the start of a unit under `M.resolver` (`kstep` steps only literal indices),
+these are proved at every position of every unit, under every agreeing resolver, by stepping each
+instruction (`step_at_withResolver` at index `i + k`).
+-/
+
+/-- `regs.get` of a 64-bit register's low 64 bits is `get64`. -/
+theorem get_low64_eq (regs : Reg64s) (r : Reg64) : regs.get (.low r .W64) = regs.get64 r := by
+  simp [Reg64s.get, Reg.base, Reg.offset, BitVec.take, BitVec.drop]
+
+theorem set64_set64_same (regs : Reg64s) (r : Reg64) (v v' : BitVec 64) :
+    (regs.set64 r v).set64 r v' = regs.set64 r v' := by
+  cases r <;> rfl
+
+section StaticSteps
+
+variable {_L : Labels} {_R : SymbolResolver} {s : MachineData} {p : Std.Rco Int64}
+  {next : MachineData → Effects} {jmp : Int64 → MachineData → Effects} {post : MachineState → Prop}
+
+/-- `movq %fs:0, %r`: `r` gets the thread pointer, from the TCB's first word. -/
+theorem movFs_all (r : Reg64) (tp : Int64) (F : DataMem → Prop) (hfs : s.fsBase = tp.toUInt64)
+    (hm : s.dmem =⋆ TcbSelf tp ⋆ F) :
+    (Directive.interp (Emit.movq r (.regOrMem (.mem Emit.fsZero))) s p next jmp).All post =
+      (next { s with regs := s.regs.set64 r tp.toBitVec }).All post := by
+  simp only [Emit.movq, Emit.fsZero, Emit.ins, Directive.interp, Instr.interp, Operation.interp,
+    Kraken.Effects.All, Operand.interp, RegOrMem.interp, AddrExpr.interp, MachineData.set,
+    MachineData.setReg, ConstExpr.interp!, MachineData.linear]
+  have ha : s.fsBase.toBitVec + BitVec.zeroExtend 64
+      (BitVec.ofInt Width.W64.bits (0 + 0 + Int64.toInt 0)) = tp.toBitVec := by
+    rw [hfs]; simp
+  rw [ha, load_sep _ _ .W64 _ tp.toUInt64.toBytes F hm (UInt64.toBytes_length _),
+    Kraken.Effects.All_require_read_access, load_bytes]
+  rfl
+
+/-- `leaq sym@tpoff(%r), %r`: `r` gets the resolver's offset added. -/
+theorem leaTpoff_all (sym : Kraken.Label) (r : Reg64) (o : Int64)
+    (ho : _R.symbol? .tpoff sym = some o) :
+    (Directive.interp (Emit.leaq r (Emit.regAt r (.sym .tpoff sym))) s p next jmp).All post =
+      (next { s with regs := s.regs.set64 r (s.regs.get64 r + o.toBitVec) }).All post := by
+  have hsym : @symbol! _R .tpoff sym = o := SymbolResolver.symbol!_of_symbol? ho
+  simp only [Emit.leaq, Emit.regAt, Emit.ins, Directive.interp, Instr.interp, Operation.interp,
+    Kraken.Effects.All, AddrExpr.interp, ConstExpr.interp!, MachineData.setReg, hsym]
+  have hv : BitVec.zeroExtend Width.W64.bits (BitVec.ofInt Width.W64.bits
+      ((@BitVec.toAddressSize ⟨.W64⟩ (s.regs.get64 r)).signed + 0 + o.toInt)) =
+      s.regs.get64 r + o.toBitVec := by
+    simp [BitVec.toAddressSize, BitVec.signed, BitVec.take, BitVec.ofInt_add]
+  rw [hv]
+  rfl
+
+/-- `movq sym@gottpoff(%rip), %r`: `r` gets the offset in the slot the resolver gives. -/
+theorem movGotTpoff_all (sym : Kraken.Label) (r : Reg64) (slot o : Int64)
+    (hs : _R.symbol? .gottpoff sym = some slot) (F : DataMem → Prop)
+    (hm : s.dmem =⋆ GotTpoffFilled slot o ⋆ F) :
+    (Directive.interp (Emit.movq r (.regOrMem (.mem (Emit.ripRel (.sym .gottpoff sym))))) s p next
+        jmp).All post =
+      (next { s with regs := s.regs.set64 r o.toBitVec }).All post := by
+  have hsym : @symbol! _R .gottpoff sym = slot := SymbolResolver.symbol!_of_symbol? hs
+  simp only [Emit.movq, Emit.ripRel, Emit.ins, Directive.interp, Instr.interp, Operation.interp,
+    Kraken.Effects.All, Operand.interp, RegOrMem.interp, AddrExpr.interp, ConstExpr.interp!,
+    MachineData.set, MachineData.setReg, hsym, MachineData.linear]
+  erw [rip_value]
+  rw [load_sep _ _ .W64 _ o.toUInt64.toBytes F hm (UInt64.toBytes_length _),
+    Kraken.Effects.All_require_read_access, load_bytes]
+  rfl
+
+/-- `addq %fs:0, %r`: `r` gets the thread pointer added, and the flags some value. -/
+theorem addFs_all (r : Reg64) (tp : Int64) (F : DataMem → Prop) (hfs : s.fsBase = tp.toUInt64)
+    (hm : s.dmem =⋆ TcbSelf tp ⋆ F) : ∃ f : StatusFlags,
+    (Directive.interp (Emit.addq r (.regOrMem (.mem Emit.fsZero))) s p next jmp).All post =
+      (next { s with regs := s.regs.set64 r (tp.toBitVec + s.regs.get64 r), status := f }).All
+        post := by
+  simp only [Emit.addq, Emit.fsZero, Emit.ins, Directive.interp, Instr.interp, Operation.interp,
+    Kraken.Effects.All, Operand.interp, RegOrMem.interp, AddrExpr.interp, ConstExpr.interp!,
+    MachineData.set, MachineData.setReg, MachineData.linear]
+  erw [fs_addr]
+  rw [show s.fsBase.toBitVec = tp.toBitVec by rw [hfs]; rfl,
+    load_sep _ _ .W64 _ tp.toUInt64.toBytes F hm (UInt64.toBytes_length _),
+    Kraken.Effects.All_require_read_access, load_bytes, get_low64_eq]
+  exact ⟨_, rfl⟩
+
+end StaticSteps
+
+/-- What a static block leaves, from `s`, at its end `fin`: `dst` holds the symbol's address in
+the thread `th`, and memory is unchanged. -/
+def StaticPost (M : LinkModel) (th : ThreadTls) (sym : Kraken.Label) (dst : Reg64) (fin : Int64)
+    (s : MachineData) (st : MachineState) : Prop :=
+  st.pc = fin ∧ (∃ t, M.tlsAddr th sym = some t ∧ regVal st.data.regs dst = t.toUInt64) ∧
+    st.data.dmem = s.dmem
+
+/-- A resolver that agrees with the model on a key gives the model's value. -/
+theorem symbol?_of_agrees {R : SymbolResolver} {M : LinkModel}
+    {ks : List (SymModifier × Kraken.Label)} (h : AgreesOn (M := machine) R M.resolver ks)
+    {md : SymModifier} {l : Kraken.Label} (hk : (md, l) ∈ ks) :
+    ∃ v, M.resolver.symbol? md l = some v ∧ R.symbol? md l = some v := by
+  obtain ⟨hp, he⟩ := h _ hk
+  obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp hp
+  exact ⟨v, hv, he.trans hv⟩
+
+theorem refs_localExec (sym : Kraken.Label) (dst : Reg64) :
+    progRefs (M := machine) (Emit.tlsAddrSeq .localExec sym dst) = [(.tpoff, sym)] := rfl
+
+theorem refs_initialExec (sym : Kraken.Label) (dst : Reg64) :
+    progRefs (M := machine) (Emit.tlsAddrSeq .initialExec sym dst) = [(.gottpoff, sym)] := rfl
+
+/-- **Local-exec**, as a linked fragment: `movq %fs:0, %dst; leaq sym@tpoff(%dst), %dst`. -/
+def localExec (M : LinkModel) (sym : Kraken.Label) (dst : Reg64) : Linked ThreadTls where
+  prog := Emit.tlsAddrSeq .localExec sym dst
+  clobbers := { gprs := [dst] }
+  externs := []
+  pre _ _ th s := th.Wf M.toLinkCore ∧ s.fsBase = th.tp.toUInt64 ∧
+    ∃ o, M.tpoff sym = some o ∧ Fits32 o ∧ ∃ Rest, s.dmem =⋆ TcbSelf th.tp ⋆ Rest
+  post lv _ th s st :=
+    StaticPost M th sym dst (addrIn (Emit.tlsAddrSeq .localExec sym dst) lv 2) s st
+  req R := AgreesOn (M := machine) R M.resolver
+    (progRefs (M := machine) (Emit.tlsAddrSeq .localExec sym dst))
+  spec R hreq W _ i lv hsub A th _ s hs := by
+    obtain ⟨hwf, hfs, o, ho, -, Rest, hm⟩ := hs
+    obtain ⟨v, hv, hRv⟩ := symbol?_of_agrees hreq (md := .tpoff) (l := sym)
+      (by rw [refs_localExec]; simp)
+    have hvo : v = o := by
+      change M.tpoff sym = some v at hv
+      rw [ho] at hv; exact (Option.some.inj hv).symm
+    subst hvo
+    have hend := hsub.addr 2 (by simp [Emit.tlsAddrSeq])
+    refine step_at_withResolver R (k := i) (d := Emit.movq dst (.regOrMem (.mem Emit.fsZero)))
+      ((hsub.get 0 (by simp [Emit.tlsAddrSeq])).trans rfl) ?_
+    rw [movFs_all dst th.tp Rest hfs hm]
+    simp only [Kraken.Effects.All]
+    refine step_at_withResolver R (k := i + 1)
+      (d := Emit.leaq dst (Emit.regAt dst (.sym .tpoff sym)))
+      ((hsub.get 1 (by simp [Emit.tlsAddrSeq])).trans rfl) ?_
+    rw [leaTpoff_all sym dst v hRv]
+    simp only [Kraken.Effects.All]
+    refine .done _ ⟨⟨hend.symm, ⟨th.tp + v, hwf.static sym v ho, ?_⟩, rfl⟩, ?_⟩
+    · simp only [regVal, Regs.get64_set64_self, set64_set64_same]
+      apply UInt64.toBitVec_inj.mp
+      simp
+    · refine ⟨fun r hr => ?_, fun _ _ => rfl, fun _ => rfl, fun _ => rfl, rfl, rfl⟩
+      simp only [set64_set64_same]
+      exact Regs.get64_set64_ne _ _ (by simpa using hr)
+
+/-- **Initial-exec**, as a linked fragment: `movq sym@gottpoff(%rip), %dst; addq %fs:0, %dst`. -/
+def initialExec (M : LinkModel) (sym : Kraken.Label) (dst : Reg64) : Linked ThreadTls where
+  prog := Emit.tlsAddrSeq .initialExec sym dst
+  clobbers := { gprs := [dst], flags := true }
+  externs := []
+  pre lv _ th s := th.Wf M.toLinkCore ∧ s.fsBase = th.tp.toUInt64 ∧
+    ∃ o, M.tpoff sym = some o ∧ ∃ slot, M.gottpoff sym = some slot ∧
+      RipFits slot (addrIn (Emit.tlsAddrSeq .initialExec sym dst) lv 1) ∧
+      ∃ Rest, s.dmem =⋆ TcbSelf th.tp ⋆ GotTpoffFilled slot o ⋆ Rest
+  post lv _ th s st :=
+    StaticPost M th sym dst (addrIn (Emit.tlsAddrSeq .initialExec sym dst) lv 2) s st
+  req R := AgreesOn (M := machine) R M.resolver
+    (progRefs (M := machine) (Emit.tlsAddrSeq .initialExec sym dst))
+  spec R hreq W _ i lv hsub A th _ s hs := by
+    obtain ⟨hwf, hfs, o, ho, slot, hslot, -, Rest, hm⟩ := hs
+    obtain ⟨v, hv, hRv⟩ := symbol?_of_agrees hreq (md := .gottpoff) (l := sym)
+      (by rw [refs_initialExec]; simp)
+    have hvs : v = slot := by
+      change M.gottpoff sym = some v at hv
+      rw [hslot] at hv; exact (Option.some.inj hv).symm
+    subst hvs
+    have hend := hsub.addr 2 (by simp [Emit.tlsAddrSeq])
+    refine step_at_withResolver R (k := i)
+      (d := Emit.movq dst (.regOrMem (.mem (Emit.ripRel (.sym .gottpoff sym)))))
+      ((hsub.get 0 (by simp [Emit.tlsAddrSeq])).trans rfl) ?_
+    have hm' : s.dmem =⋆ GotTpoffFilled v o ⋆ (TcbSelf th.tp ⋆ Rest) := by
+      rw [← Std.ExtHashMap.sep_assoc, Std.ExtHashMap.sep_comm (GotTpoffFilled v o)]; exact hm
+    rw [movGotTpoff_all sym dst v o hRv _ hm']
+    simp only [Kraken.Effects.All]
+    obtain ⟨f, hf⟩ := addFs_all (s := { s with regs := s.regs.set64 dst o.toBitVec })
+      (p := ⟨W.toExecutable.addrOf (i + 1), W.toExecutable.addrOf (i + 1 + 1)⟩)
+      (next := fun s' => .done ⟨s', W.toExecutable.addrOf (i + 1 + 1)⟩)
+      (jmp := fun a s' => .done ⟨s', a⟩)
+      (post := Eventually (step1 (W.toExecutable.withResolver R)) _) (_L := W.toExecutable.labels)
+      (_R := R) dst th.tp _ hfs (by rw [← Std.ExtHashMap.sep_assoc]; exact hm)
+    refine step_at_withResolver R (k := i + 1) (d := Emit.addq dst (.regOrMem (.mem Emit.fsZero)))
+      ((hsub.get 1 (by simp [Emit.tlsAddrSeq])).trans rfl) ?_
+    rw [hf]
+    simp only [Kraken.Effects.All]
+    refine .done _ ⟨⟨hend.symm, ⟨th.tp + o, hwf.static sym o ho, ?_⟩, rfl⟩, ?_⟩
+    · simp only [regVal, Regs.get64_set64_self, set64_set64_same]
+      apply UInt64.toBitVec_inj.mp
+      simp
+    · refine ⟨fun r hr => ?_, fun _ _ => rfl, fun h => absurd h (by simp), fun _ => rfl, rfl, rfl⟩
+      simp only [set64_set64_same]
+      exact Regs.get64_set64_ne _ _ (by simpa using hr)
+
+theorem localExec_fallsThrough (M : LinkModel) (sym : Kraken.Label) (dst : Reg64) :
+    (localExec M sym dst).FallsThrough :=
+  fun _ _ _ _ _ h => h.1
+
+theorem initialExec_fallsThrough (M : LinkModel) (sym : Kraken.Label) (dst : Reg64) :
+    (initialExec M sym dst).FallsThrough :=
+  fun _ _ _ _ _ h => h.1
+
+/-- **Discharging local-exec's requirement** at the model's own resolver: its one key,
+`(@tpoff, sym)`, has a value in the model. -/
+theorem localExec_req {M : LinkModel} {sym : Kraken.Label} (h : (M.tpoff sym).isSome)
+    (dst : Reg64) : (localExec M sym dst).req M.resolver :=
+  AgreesOn.of_eq rfl fun k hk => by
+    change k ∈ progRefs (M := machine) (Emit.tlsAddrSeq .localExec sym dst) at hk
+    rw [refs_localExec] at hk
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+    subst hk
+    exact h
+
+/-- **Discharging initial-exec's requirement** at the model's own resolver: its one key,
+`(@gottpoff, sym)`, has a value in the model. -/
+theorem initialExec_req {M : LinkModel} {sym : Kraken.Label} (h : (M.gottpoff sym).isSome)
+    (dst : Reg64) : (initialExec M sym dst).req M.resolver :=
+  AgreesOn.of_eq rfl fun k hk => by
+    change k ∈ progRefs (M := machine) (Emit.tlsAddrSeq .initialExec sym dst) at hk
+    rw [refs_initialExec] at hk
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+    subst hk
+    exact h
+
+/-- The linked fragment of `Tls.access` for a static model (local-exec, initial-exec): see
+`address_static_linked`. Under the dynamic models the access is a call to `__tls_get_addr`
+(`address_localDynamic`, `address_generalDynamic`), which is not a linked fragment, and this is
+not its code. -/
+def staticAccess (M : LinkModel) (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
+    (dst : Reg64) (iePic : Bool := false) : Linked ThreadTls :=
+  match Tls.model cm syms sym iePic with
+  | .initialExec => initialExec M sym dst
+  | _ => localExec M sym dst
+
+/-- **`Tls.address`, static models, as a linked fragment**: when `Tls.access` picks local-exec or
+initial-exec (always in an executable, for a name that is not undefined weak: `Tls.model_exec`),
+its code and clobbers are those of the linked fragment `staticAccess`, whose requirement is
+agreement with the model on the code's references, and whose postcondition leaves the symbol's
+address in this thread in the access's result register, with memory unchanged, at the end of
+the code. The `Runs M.resolver` form, at the start of a unit, is `address_static_correct`. -/
+theorem address_static_linked (M : LinkModel) (cm : CodeModel) (syms : List Symbol)
+    (sym : Kraken.Label) (dst : Reg64) (iePic : Bool)
+    (hm : (Tls.access cm syms sym dst iePic).model = .localExec ∨
+      (Tls.access cm syms sym dst iePic).model = .initialExec) :
+    let a := Tls.access cm syms sym dst iePic
+    let L := staticAccess M cm syms sym dst iePic
+    L.prog = a.code ∧ L.clobbers = a.clobbers ∧ L.externs = [] ∧
+      (∀ R, L.req R = AgreesOn (M := machine) R M.resolver (progRefs (M := machine) a.code)) ∧
+      L.FallsThrough ∧
+      ∀ lv A th s st, L.post lv A th s st →
+        StaticPost M th sym a.result (addrIn L.prog lv L.prog.length) s st := by
+  intro a L
+  simp only [a, L, Tls.access, staticAccess] at hm ⊢
+  rcases hm with h | h <;> rw [h] <;>
+    exact ⟨rfl, rfl, rfl, fun _ => rfl, fun _ _ _ _ _ h => h.1, fun _ _ _ _ _ h => h⟩
+
+/-! ### The hypotheses can hold
+
+A well-formed link model with one definition, `t`, in static TLS, and a thread of it, in which
+the static blocks' requirements hold at the model's resolver and their preconditions hold for
+every layout and place: local-exec's for every state whose thread pointer is the thread's and
+whose TCB points to itself, initial-exec's also with the slot filled and its displacement
+encodable. -/
+
+/-- The definition of `t` in `sampleStaticModel`: module 1, offset 16 in its block, `-16` from
+the thread pointer (variant II). -/
+def sampleStaticDef : Def :=
+  { addr := 0x9000, module := some 1, dtpoff := some 16, tpoff := some (-16) }
+
+/-- A link model with one name, `t`, defined in the unit (direct, so it selects that
+definition) in static TLS, its `gottpoff` slot at `0x3000`. -/
+def sampleStaticModel : LinkModel where
+  pre _ := false
+  localDef l := if l == "t" then some sampleStaticDef else none
+  sel l := if l == "t" then some sampleStaticDef else none
+  got _ := none
+  plt _ := none
+  gottpoff l := if l == "t" then some 0x3000 else none
+  tlsgd _ := none
+  tlsld _ := none
+
+/-- A thread of `sampleStaticModel`: every module's block at `0x7000`, the thread pointer at
+`0x7020`, just past the static block (variant II). -/
+def sampleStaticThread : ThreadTls where
+  tp := 0x7020
+  block _ := some 0x7000
+
+/-- `sampleStaticModel` is well formed (`LinkModel.Wf`), so the core's lemmas apply to it. -/
+theorem sampleStaticModel_wf : sampleStaticModel.Wf where
+  sel_local _ _ := rfl
+  sel_inUnit _ h := nomatch h
+  lookup _ h := nomatch h
+
+theorem sample_static_hyps (dst : Reg64) (A : Kraken.Label → Int64) :
+    sampleStaticModel.Wf ∧ sampleStaticThread.Wf sampleStaticModel.toLinkCore ∧
+    (localExec sampleStaticModel "t" dst).req sampleStaticModel.resolver ∧
+    (initialExec sampleStaticModel "t" dst).req sampleStaticModel.resolver ∧
+    (∀ lv (s : MachineData), s.fsBase = sampleStaticThread.tp.toUInt64 →
+      TcbSelf sampleStaticThread.tp s.dmem →
+      (localExec sampleStaticModel "t" dst).pre lv A sampleStaticThread s) ∧
+    (∀ lv (s : MachineData), s.fsBase = sampleStaticThread.tp.toUInt64 →
+      RipFits 0x3000 (addrIn (Emit.tlsAddrSeq .initialExec "t" dst) lv 1) →
+      (TcbSelf sampleStaticThread.tp ⋆ GotTpoffFilled 0x3000 (-16)) s.dmem →
+      (initialExec sampleStaticModel "t" dst).pre lv A sampleStaticThread s) := by
+  have hwf : sampleStaticThread.Wf sampleStaticModel.toLinkCore := ⟨fun l o h => by
+    by_cases e : l = "t"
+    · subst e
+      simp [LinkCore.tpoff, sampleStaticModel, sampleStaticDef, HasTls.tls] at h
+      subst h
+      simp [LinkCore.tlsAddr, LinkCore.module, LinkCore.dtpoff, sampleStaticModel,
+        sampleStaticDef, sampleStaticThread, HasTls.tls]
+    · simp [LinkCore.tpoff, sampleStaticModel, e] at h⟩
+  refine ⟨sampleStaticModel_wf, hwf, localExec_req rfl dst, initialExec_req rfl dst,
+    fun lv s hs hm => ⟨hwf, hs, -16, rfl, by unfold Fits32; decide, Std.ExtHashMap.emp, ?_⟩,
+    fun lv s hs hr hm => ⟨hwf, hs, -16, rfl, 0x3000, rfl, hr, Std.ExtHashMap.emp, ?_⟩⟩
+  · rw [Std.ExtHashMap.sep_emp]; exact hm
+  · rw [Std.ExtHashMap.sep_emp]; exact hm
 
 end X86Asm.Link
