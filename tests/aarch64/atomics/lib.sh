@@ -16,6 +16,12 @@
 #   driver's or the engine's, 0 or 1) must agree with FEATURES, /proc/cpuinfo's Features line, on
 #   `atomics` and `lrcpc`, and each feature WANT (LXA_A64_REQUIRE_CPU_FEATURES: atomics, lrcpc)
 #   must be present; prints a tagged diagnostic per problem and returns 1 if there is one.
+# tool DIR WANT VERDICT CMD...: every tool the scripts judge (the driver, the engine, the
+#   comparator, matrix.py's verdicts) runs through this: CMD runs with DIR fresh (removed and
+#   made), its stdout in DIR/out and stderr in DIR/err, and its exit status (left in DIR/status)
+#   must be one of WANT (comma-separated) and, unless VERDICT is empty, a line of DIR/out must
+#   match the ERE VERDICT, its verdict line; otherwise it prints the tagged diagnostic and
+#   returns 1. The caller then validates DIR/out whole through matrix.py's record layer.
 
 atomics_mutate() {
   python3 -I - "$@" <<'PY'
@@ -58,4 +64,15 @@ atomics_features() {
     [ "$v" = 1 ] || { echo "[claim run.require-features] the CPU lacks $f, which LXA_A64_REQUIRE_CPU_FEATURES requires"; st=1; }
   done
   return $st
+}
+
+tool() {
+  local d=$1 want=$2 verdict=$3 st=0
+  shift 3
+  rm -rf "$d"; mkdir -p "$d"
+  "$@" > "$d/out" 2> "$d/err" || st=$?
+  echo "$st" > "$d/status"
+  case ",$want," in *",$st,"*) ;; *) echo "[claim tool.exit] $* exited $st, not $want: $(tail -1 "$d/err" | cut -c1-160)"; return 1 ;; esac
+  [ -z "$verdict" ] || grep -qE -- "$verdict" "$d/out" ||
+    { echo "[claim tool.verdict] $* (exit $st) printed no verdict line /$verdict/: $(tail -1 "$d/out" | cut -c1-120)"; return 1; }
 }

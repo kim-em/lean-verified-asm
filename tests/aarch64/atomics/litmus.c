@@ -53,8 +53,13 @@
    -selftest breaks one check, which must then fail the batch (exit 3): drop and range break one
    result record per round after the run (the sentinel left, or the value 0x100), perm makes the
    visiting order visit one instance twice, cpu makes each worker expect the CPU after its own,
-   reset leaves one location 1 after the reset, and bins swaps the arguments of count()'s tally
-   (with -check, the probe's bins pass sees it).
+   reset leaves one location 1 after the reset, bins swaps the arguments of count()'s tally and
+   pair pairs each instance's r0 with the next instance's r1 (with -check, the probe's bins pass
+   sees both).
+   Every kernel records, at its step j, K - j in its thread's order array at the instance it
+   visits (`seq`); after every round (and in the probe) each thread's must hold K - j at visit[j]
+   for every j, so that a kernel walking the instances in another order than the visiting
+   order's shows (engine.order).
    -check runs, instead of the batches, the kernel probe (`probe` below): each thread's kernel
    alone, single-threaded, on values that tell every access apart, its results and stores
    checked exactly, then on 0s and 1s whose four outcomes have distinct counts, the histogram
@@ -96,7 +101,8 @@ struct cfg {
   const char *label;
   int selftest;        /* the negative controls: 1 drops a result record, 2 writes 0x100, 3 breaks the
                           visiting order, 4 expects each worker on another CPU, 5 leaves a location
-                          1 after the reset, 6 bins outcomes with r0 and r1 swapped */
+                          1 after the reset, 6 bins outcomes with r0 and r1 swapped, 7 pairs an
+                          instance's r0 with the next instance's r1 */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -106,13 +112,15 @@ typedef void (*kern_fn)(struct batch *b, int t);
 
 /* A generated kernel's arguments (a64-atomics-gen's litmus.s; the offsets are its): the
    locations the thread stores (MP: the writer's data, the reader's flag) and the other ones, the
-   visiting order, K, the result arrays (MP reader: flag, data; SB: the thread's) and the delay. */
+   visiting order, K, the result arrays (MP reader: flag, data; SB: the thread's), the delay and
+   the thread's order array. */
 struct kargs {
   unsigned char **mine, **other;
   const size_t *visit;
   size_t K;
   uint64_t *r0, *r1;
   uint64_t delay;
+  size_t *seq;
 };
 typedef void (*gkern_fn)(const struct kargs *);
 
@@ -141,6 +149,7 @@ struct batch {
   unsigned char **loc0, **loc1;   /* MP: data, flag; SB: x, y */
   uint64_t *res0, *res1;          /* MP: reader's flag, data; SB: t0's load, t1's load (whole) */
   size_t *perm, *visit;
+  size_t *seq[2];                 /* each thread's order record: K - j at visit[j] */
   struct bar bar;
   int stop;
   int error;
@@ -201,7 +210,7 @@ static inline void pace(unsigned d) {
   static void name(struct batch *b) {                                                         \
     const size_t K = b->c->K; uint64_t one = 1;                                              \
     for (size_t j = 0; j < K; j++) {                                                          \
-      size_t i = b->visit[j]; pace(b->c->delay[0]);                                          \
+      size_t i = b->visit[j]; b->seq[0][i] = K - j; pace(b->c->delay[0]);                   \
       ASMV("str %x[v], [%[d]]\n" MID FST                                                      \
            :: [v] "r"(one), [d] "r"(b->loc0[i]), [f] "r"(b->loc1[i]) : "memory");             \
     }                                                                                         \
@@ -211,7 +220,7 @@ static inline void pace(unsigned d) {
   static void name(struct batch *b) {                                                         \
     const size_t K = b->c->K;                                                                 \
     for (size_t j = 0; j < K; j++) {                                                          \
-      size_t i = b->visit[j]; uint64_t r0, r1; pace(b->c->delay[1]);                         \
+      size_t i = b->visit[j]; uint64_t r0, r1; b->seq[1][i] = K - j; pace(b->c->delay[1]);  \
       ASMV(FLD MID "ldr %x[s], [%[d]]\n"                                                      \
            : [r] "=&r"(r0), [s] "=&r"(r1) : [g] "r"(b->loc1[i]), [d] "r"(b->loc0[i]) : "memory"); \
       b->res0[i] = r0; b->res1[i] = r1;                                                       \
@@ -224,7 +233,7 @@ static inline void pace(unsigned d) {
     unsigned char **mine = t ? b->loc1 : b->loc0, **other = t ? b->loc0 : b->loc1;            \
     uint64_t *res = t ? b->res1 : b->res0;                                                    \
     for (size_t j = 0; j < K; j++) {                                                          \
-      size_t i = b->visit[j]; uint64_t r; pace(b->c->delay[t]);                              \
+      size_t i = b->visit[j]; uint64_t r; b->seq[t][i] = K - j; pace(b->c->delay[t]);       \
       ASMV(ST MID LD : [r] "=&r"(r) : [v] "r"(one), [f] "r"(mine[i]), [g] "r"(other[i])       \
            : "memory");                                                                       \
       res[i] = r;                                                                             \
@@ -271,7 +280,7 @@ static void gkern(struct batch *b, int t) {
   /* MP: the writer stores data (loc0), the reader's flag (loc1) is "mine" for its accesses;
      SB: each thread stores its own location. */
   struct kargs a = {.mine = t ? b->loc1 : b->loc0, .other = t ? b->loc0 : b->loc1,
-                    .visit = b->visit, .K = b->c->K, .delay = b->c->delay[t]};
+                    .visit = b->visit, .K = b->c->K, .delay = b->c->delay[t], .seq = b->seq[t]};
   if (b->t->mp) { if (t) { a.r0 = b->res0; a.r1 = b->res1; } }
   else a.r0 = t ? b->res1 : b->res0;
   b->t->gk[widx(b->c->width)][t](&a);
@@ -299,6 +308,8 @@ static void reset(struct batch *b, int t) {
     unsigned char **mine = t ? b->loc1 : b->loc0;
     for (size_t i = 0; i < K; i++) *(volatile uint64_t *)mine[i] = 0;
   }
+  /* Each thread zeroes its order record (a kernel's steps record K - j >= 1). */
+  memset(b->seq[t], 0, K * sizeof *b->seq[t]);
   /* Each result-producing thread fills its own result array with the sentinel. */
   if (b->t->mp) {
     if (t == 1) { memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8); }
@@ -346,10 +357,17 @@ static double elapsed(const struct timespec *s) {
   return (double)(n.tv_sec - s->tv_sec) + (double)(n.tv_nsec - s->tv_nsec) / 1e9;
 }
 
+/* Each thread's kernel visited visit[j] at its step j: its order record holds K - j there. */
+static int order_ok(const struct batch *b, int t) {
+  const size_t K = b->c->K;
+  for (size_t j = 0; j < K; j++) if (b->seq[t][b->visit[j]] != K - j) return 0;
+  return 1;
+}
+
 static void count(struct batch *b) {
   const size_t K = b->c->K;
   for (size_t i = 0; i < K; i++) {
-    uint64_t r0 = b->res0[i], r1 = b->res1[i];
+    uint64_t r0 = b->res0[i], r1 = b->res1[b->c->selftest == 7 ? (i + 1) % K : i];
     if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "[claim engine.records] an instance has no result record", i); return; }
     /* The whole register, before it is read as an outcome: a load returning 0x100 is no 0. */
     if (r0 > 1 || r1 > 1) { fail(b, "[claim engine.range] a result outside {0, 1}", i); return; }
@@ -400,7 +418,11 @@ static void *work(void *arg) {
     if (b->k) b->k(b, t); else gkern(b, t);
     if ((b->c->selftest == 1 || b->c->selftest == 2) && t == 1) b->res1[b->visit[0]] = b->c->selftest == 1 ? SENTINEL : 0x100;
     barrier(&b->bar, &sense);            /* completion */
-    if (t == 0) count(b);
+    if (t == 0) {
+      if (!order_ok(b, 0) || !order_ok(b, 1))
+        fail(b, "[claim engine.order] a kernel did not visit the instances in the visiting order (its order record)", 0);
+      else count(b);
+    }
   }
   return 0;
 }
@@ -446,7 +468,8 @@ static struct batch *new_batch(const struct cfg *c, const struct test *t) {
   b->loc0 = malloc(c->K * sizeof *b->loc0); b->loc1 = malloc(c->K * sizeof *b->loc1);
   b->res0 = alloc_lines(8 * c->K + 4096); b->res1 = alloc_lines(8 * c->K + 4096);
   b->perm = malloc(c->K * sizeof *b->perm); b->visit = malloc(c->K * sizeof *b->visit);
-  if (!b->loc0 || !b->loc1 || !b->res0 || !b->res1 || !b->perm || !b->visit || place(b)) {
+  b->seq[0] = calloc(c->K, sizeof *b->seq[0]); b->seq[1] = calloc(c->K, sizeof *b->seq[1]);
+  if (!b->loc0 || !b->loc1 || !b->res0 || !b->res1 || !b->perm || !b->visit || !b->seq[0] || !b->seq[1] || place(b)) {
     fprintf(stderr, "litmus: [harness] out of memory\n");
     return 0;
   }
@@ -478,8 +501,8 @@ static int run_batch(const struct cfg *c, const struct test *t) {
 
 /* ---- the kernel probe (-check) ---- */
 
-/* Each thread's kernel run alone, twice: over an ordered subset of the instances, then over all
-   K in order.
+/* Each thread's kernel run alone, twice: in a visiting order that is not the identity (every
+   instance, from K - 1 down to 0), its order record checked, then in order.
    The values pass: the locations hold values that tell every access apart: the bytes above the
    width JUNK (a store or load of the wrong width shows), and every loaded value nonzero in each
    byte of its width, its bytes distinct, and different for every instance and location (a
@@ -487,10 +510,12 @@ static int run_batch(const struct cfg *c, const struct test *t) {
    shows). The results must be exactly the values loaded (zero-extended at the width; MP data 8
    bytes), the loaded locations unchanged, and the stores exactly 1 at the width.
    The bins pass: each instance loads 0 or 1 (MP flag and data; SB each thread's load) by an
-   assignment that gives the four outcomes 00, 01, 10, 11 distinct counts; the round's records
+   assignment that gives the four outcomes 00, 01, 10, 11 distinct counts, which also change if
+   either result array is shifted by one instance; the round's records
    are then tallied by count(), the tally of the real rounds (every location set to 1, as a
    round publishes it), and its histogram must hold exactly those counts in those bins, and the
-   relaxed bin its outcome's: bins swapped or mislabelled show. */
+   relaxed bin its outcome's: bins swapped or mislabelled, or results paired across instances,
+   show. */
 #define JUNK 0xA5C3A5C3A5C3A5C3ull
 static uint64_t pval(uint64_t *s, unsigned w) {
   const uint64_t x = rnd(s);
@@ -499,8 +524,10 @@ static uint64_t pval(uint64_t *s, unsigned w) {
   return v;
 }
 /* The bins pass's assignment: instance i's outcome (r0 r1, as 2 r0 + r1, written out, not by
-   outcome()): i mod 10 is 0 (00), 1-2 (01), 3-5 (10) or 6-9 (11). */
-static int passign(size_t i) { const size_t j = i % 10; return j == 0 ? 0 : j < 3 ? 1 : j < 6 ? 2 : 3; }
+   outcome()): i mod 10 is 0 (00), 1-2 (01), 3-5 (11) or 6-9 (10). Pairing r0 with the next or
+   the previous instance's r1 gives 0, 3, 5, 2 or 2, 1, 3, 4 per ten (00, 01, 10, 11), not 1,
+   2, 4, 3. */
+static int passign(size_t i) { const size_t j = i % 10; return j == 0 ? 0 : j < 3 ? 1 : j < 6 ? 3 : 2; }
 static const uint64_t BIT_R0[4] = {0, 0, 1, 1}, BIT_R1[4] = {0, 1, 0, 1};
 static int probe(const struct cfg *c, const struct test *t) {
   struct batch *b = new_batch(c, t);
@@ -511,24 +538,18 @@ static int probe(const struct cfg *c, const struct test *t) {
   uint64_t s = c->seed * 0x2545F4914F6CDD1Dull + 7;
   uint64_t *v0 = malloc(K * sizeof *v0), *v1 = malloc(K * sizeof *v1);
   if (!v0 || !v1) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
-  for (size_t i = 0; i < K; i++) b->visit[i] = i;
 #define LD(p) (*(volatile uint64_t *)(p))
-#define PFAIL(...) do { if (!why[0]) snprintf(why, sizeof why, __VA_ARGS__); } while (0)
+#define PFAIL(...) do { if (!why[0]) snprintf(why, sizeof why, __VA_ARGS__); } while (0)  /* [relay] each caller names its claim */
   /* The values pass. MP: v1 the flag's (at the width), v0 the data's (8 bytes); SB: v0 thread
      1's load (of x, loc0), v1 thread 0's (of y, loc1). */
   for (size_t i = 0; i < K; i++) {
     v0[i] = pval(&s, t->mp ? 8 : c->width);
     do v1[i] = pval(&s, c->width); while ((v1[i] & m) == (v0[i] & m));
   }
-  /* The values pass visits an ordered subset, not the identity: K / 2 instances, K - 1, K - 3,
-     ... (the kernel's K is K / 2): an instance it visits must be done exactly as above, and one
-     it does not visit untouched (its results the sentinel, its locations as set), so that a
-     kernel walking the instances in its own order, not the visiting order's, shows. */
-  struct cfg half = *c;
-  half.K = K / 2;
-  char *in = calloc(K, 1);
-  if (!in) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
-  for (size_t j = 0; j < half.K; j++) { b->visit[j] = K - 1 - 2 * j; in[K - 1 - 2 * j] = 1; }
+  /* The values pass's visiting order: 0, then K - 1 down to 1 ((K - j) mod K at step j), neither
+     the identity nor its reverse nor a rotation of either, so that a kernel walking the instances
+     in its own order (either way), or the visiting order backward, shows in its record. */
+  for (size_t j = 0; j < K; j++) b->visit[j] = (K - j) % K;
   for (int th = 0; th < 2 && !why[0]; th++) {
     for (size_t i = 0; i < K; i++) {
       if (t->mp) {
@@ -540,20 +561,10 @@ static int probe(const struct cfg *c, const struct test *t) {
       }
     }
     memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
-    b->c = &half;
+    memset(b->seq[th], 0, K * sizeof *b->seq[th]);
     if (b->k) b->k(b, th); else gkern(b, th);
-    b->c = c;
+    if (!order_ok(b, th)) PFAIL("[claim engine.order] thread %d did not visit the instances in the visiting order", th);
     for (size_t i = 0; i < K && !why[0]; i++) {
-      if (!in[i]) {
-        /* Not visited: untouched. */
-        const uint64_t l0 = t->mp ? (th ? v0[i] : JUNK) : (th ? hi | v0[i] : JUNK);
-        const uint64_t l1 = t->mp ? (th ? hi | v1[i] : JUNK) : (th ? JUNK : hi | v1[i]);
-        const uint64_t r0 = b->res0[i], r1 = b->res1[i];
-        if (LD(b->loc0[i]) != l0 || LD(b->loc1[i]) != l1 || r0 != SENTINEL || r1 != SENTINEL)
-          PFAIL("[claim engine.kernels] thread %d touched instance %zu, which the visiting order does not name (results %#llx, %#llx)",
-                th, i, (unsigned long long)r0, (unsigned long long)r1);
-        continue;
-      }
       if (t->mp && th == 0) {
         if (LD(b->loc0[i]) != 1 || LD(b->loc1[i]) != (hi | 1))
           PFAIL("[claim engine.kernels] the writer left data %#llx and flag %#llx (want 1 and %#llx), instance %zu",
@@ -571,7 +582,6 @@ static int probe(const struct cfg *c, const struct test *t) {
       }
     }
   }
-  free(in);
   /* The bins pass: MP the reader alone; SB thread 0 and then thread 1, each with its own
      location JUNK and the other's holding its assigned load; every instance, in order. */
   for (size_t i = 0; i < K; i++) b->visit[i] = i;
@@ -606,6 +616,12 @@ static int probe(const struct cfg *c, const struct test *t) {
   for (int k = 0; k < 4 && !why[0]; k++)
     for (int j = 0; j < k; j++)
       if (want[j] == want[k]) PFAIL("[harness] the bins pass's counts are not distinct (K %zu)", K);
+  /* The assignment's own check: r1 shifted by one instance either way changes the counts. */
+  for (int d = 1; d <= 2 && !why[0]; d++) {
+    uint64_t sh[4] = {0};
+    for (size_t i = 0; i < K; i++) sh[2 * BIT_R0[passign(i)] + BIT_R1[passign((i + (d == 1 ? 1 : K - 1)) % K)]]++;
+    if (!memcmp(sh, want, sizeof sh)) PFAIL("[harness] the bins pass's counts do not change under a shift (K %zu)", K);
+  }
   for (int k = 0; k < 4 && !why[0]; k++)
     if (bins[k] != want[k])
       PFAIL("[claim engine.bins] bin %d%d holds %llu instances, want %llu", k >> 1, k & 1, (unsigned long long)bins[k],
@@ -625,7 +641,7 @@ static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b =
 static int usage(void) {
   fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair] TEST...\n");
   return 2;
 }
 
@@ -663,6 +679,7 @@ int main(int argc, char **argv) {
       if (!strcmp(v, "drop")) c.selftest = 1; else if (!strcmp(v, "range")) c.selftest = 2;
       else if (!strcmp(v, "perm")) c.selftest = 3; else if (!strcmp(v, "cpu")) c.selftest = 4;
       else if (!strcmp(v, "reset")) c.selftest = 5; else if (!strcmp(v, "bins")) c.selftest = 6;
+      else if (!strcmp(v, "pair")) c.selftest = 7;
       else return usage();
     }
     else if (!strcmp(o, "-delay")) {

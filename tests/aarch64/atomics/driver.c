@@ -24,8 +24,10 @@
    forced and retry (a strong compare-exchange's retry `calls=RETRYOK,RETRY`, each kind's
    apart), and `calls=a,b,c,d` (each thread's) for race, a load or store race adding
    `sync=a,b,c,d` (each thread's synchronized calls after it: thread 0's publications, the
-   readers' checked loads). The driver itself exits 0 unless the harness is broken (2: a usage
-   error or M below 64).
+   readers' checked loads). Its output starts with the line `# cpu CPU: hwcap atomics A lrcpc R`
+   and, if every case ran, ends with `END MODE`, its verdict line (matrix.py driver requires both
+   and validates every record between them). The driver itself exits 0 unless the harness is
+   broken (2: a usage error or M below 64).
 
    single: per row, at every naturally aligned offset of its object in the first 16 bytes of a
    64-byte region of directed canary bytes (0xC0 ^ i; the expected slot's region 0xE0 ^ i), on
@@ -91,9 +93,9 @@
    sigill: every row's function is called once with valid operands; a SIGILL is caught
    (sigsetjmp) and reported with its offset in the function: `SIGILL ID yes OFFSET fault=F` or
    `SIGILL ID no fault=F` (F: the generator's offset of the row's first LSE or ldapr instruction,
-   -1 if none), then `SIGILL-END 942`, which matrix.py sigill judges against the expected mapping
-   (refusing a report without exactly one line per row and the end line). LXA_ATOMICS_SIGILL_STOP
-   (run.sh's control) stops it after that many rows. */
+   -1 if none), which matrix.py driver judges against the expected mapping (refusing a report
+   without exactly one line per row). LXA_ATOMICS_SIGILL_STOP (run.sh's control) stops it after
+   that many rows. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
@@ -194,7 +196,9 @@ _Alignas(64) static unsigned char objr[64], slotr[64];
 static unsigned char canary(int region, int i) { return (unsigned char)(0xC0 ^ i ^ (region ? 0x20 : 0)); }
 
 /* The directed values, then (k >= NDIRECTED) random ones. Two of them have distinct bytes
-   (the byte order of a load or store shows), and every call also gets a random draw. */
+   (the byte order of a load or store shows). A case's operands (its old value and operand) are
+   drawn once (operands()), so that every attempt of the case, a weak compare-exchange's bounded
+   retries included, runs on the same ones; every call also gets random registers. */
 #define NDIRECTED 8
 static uint64_t directed(int k, int n) {
   uint64_t m = maskof(n);
@@ -218,18 +222,26 @@ static uint64_t directed(int k, int n) {
 enum { EX_OP, EX_OK, EX_MISMATCH, EX_WEAKFAIL, EX_RETRY, EX_RETRYOK };
 static const char *xname[] = {"op", "ok", "mismatch", "weakfail", "retry", "retryok"};
 static const char spurious[] = "a spurious weak failure";
+struct ops { uint64_t old, v; };
+static struct ops operands(int k, int n) {
+  struct ops o;
+  o.old = directed(k, n);
+  o.v = directed(k < NDIRECTED ? (k + 3) % NDIRECTED : k, n);
+  return o;
+}
 
 /* The call: atomics_call, or for the sp check's control (`driver sptest`) trampoline.S's
    atomics_call_sp, which restores the caller's sp after a block that moved it. */
 static void (*caller)(void (*)(void), const uint64_t *, uint64_t *) = atomics_call;
 
-/* One call of row r's function `fn` in kind `x` with the object at `off`; returns NULL if every
+/* One call of row r's function `fn` in kind `x` with the object at `off`, on the case's
+   operands `o` (k: the case, for the mismatch and interference bits); returns NULL if every
    check passes, else what failed (in `why`). A weak compare-exchange's `ok` call that returned 0
    is checked as a failure that observed the object (every other invariant included), and
    returns `spurious` if it passes those checks: only then may the caller retry it. */
 static char why[512];
 static long ncalls[6];   /* the calls of each kind (exit) made: the ledger's counts, per kind */
-static const char *one(const struct arow *r, int off, int x, int k) {
+static const char *one(const struct arow *r, int off, int x, int k, struct ops o) {
   ncalls[x]++;
   const int n = r->size ? r->size : 8;
   const uint64_t m = maskof(n);
@@ -238,7 +250,7 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   in[30] = (rnd(&rng) & 0xF) << 28;
   for (int i = 0; i < 64; i++) { objr[i] = canary(0, i); slotr[i] = canary(1, i); }
   unsigned char *obj = objr + off, *slot = slotr + off;
-  uint64_t old = directed(k, n), v = directed(k < NDIRECTED ? (k + 3) % NDIRECTED : k, n), e = 0, poison = 0, inter = 0;
+  uint64_t old = o.old, v = o.v, e = 0, poison = 0, inter = 0;
   if (r->op == CAS) {
     e = old;
     /* The k-th mismatch differs from the object in bit k (mod the width) alone: the caller runs
@@ -292,7 +304,7 @@ static const char *one(const struct arow *r, int off, int x, int k) {
     break;
   case FENCE: break;
   }
-#define FAILF(...) do { snprintf(why, sizeof why, __VA_ARGS__); return why; } while (0)
+#define FAILF(...) do { snprintf(why, sizeof why, __VA_ARGS__); return why; } while (0)  /* [relay] each caller names its claim */
   if (hasres && out[r->rr] != eres)
     FAILF("[claim single.result] result x%d = %#llx, want %#llx", r->rr, (unsigned long long)out[r->rr], (unsigned long long)eres);
   if (r->op != FENCE && rd(obj, n) != eobj)
@@ -357,7 +369,7 @@ static int single(int reps, const char *only) {
     if (r->op == FENCE) {
       const long before = ncalls[EX_OP];
       for (int k = 0; k < nk && !sfail; k++)
-        if (one(r, 0, EX_OP, k)) { snprintf(sbuf, sizeof sbuf, "%s", why); sfail = sbuf; }
+        if (one(r, 0, EX_OP, k, operands(k, n))) { snprintf(sbuf, sizeof sbuf, "%s", why); sfail = sbuf; }
       scalls = ncalls[EX_OP] - before;
     } else {
       for (int off = 0; off < 16; off += n)
@@ -366,11 +378,12 @@ static int single(int reps, const char *only) {
           const long before = ncalls[exits[j]];
           const int kn = exits[j] == EX_MISMATCH && 8 * n > nk ? 8 * n : nk;   /* every bit */
           for (int k = 0; k < kn && !f; k++) {
-            f = one(r, off, exits[j], k);
+            const struct ops o = operands(k, n);
+            f = one(r, off, exits[j], k, o);
             /* A weak compare-exchange may fail spuriously (architecturally allowed): a success
                case that failed, with every invariant of a failure checked, is retried up to 8
                times. Any other diagnostic counts at once. */
-            for (int t = 0; f == spurious && t < 8; t++) f = one(r, off, exits[j], k);
+            for (int t = 0; f == spurious && t < 8; t++) f = one(r, off, exits[j], k, o);
             if (f == spurious) f = "[claim single.weak-bounded] the weak compare-exchange failed spuriously 9 times running";
           }
           const long calls = ncalls[exits[j]] - before;   /* this exit's, counted by one() */
@@ -399,8 +412,8 @@ static int single(int reps, const char *only) {
       const int kr = 8 * n > nk ? 8 * n : nk;
       /* (The `retrykind` self-test runs the first kind as the second.) */
       const int first = strcmp(selftest, "retrykind") ? EX_RETRYOK : EX_RETRY;
-      if (r->op == CAS) for (int k = 0; k < nk && !f; k++) f = one(r, 0, first, k);
-      for (int k = 0; k < kr && !f; k++) f = one(r, 0, EX_RETRY, k);
+      if (r->op == CAS) for (int k = 0; k < nk && !f; k++) f = one(r, 0, first, k, operands(k, n));
+      for (int k = 0; k < kr && !f; k++) f = one(r, 0, EX_RETRY, k, operands(k, n));
       /* The counts per kind, as one() counted them: a strong compare-exchange's retryok and
          retry calls apart, so that each kind's count is checked on its own. */
       if (f) printf("RUN retry %s %s fail %s\n", r->id, cpu, f);
@@ -422,7 +435,7 @@ static int sptest(void) {
   static const struct arow t = {"sp-test", lxa_test_sp_drop, 0, 0, FENCE, 0, 0, 0, 0, BASELINE, 0,
                                 -1, -1, -1, -1, 0, 0, 0, 0u, 0, -1};
   caller = atomics_call_sp;
-  const char *f = one(&t, 0, EX_OP, 0);
+  const char *f = one(&t, 0, EX_OP, 0, operands(0, 8));
   if (f) printf("RUN single sp-test %s fail %s\n", cpu, f);
   else printf("RUN single sp-test %s done calls=1\n", cpu);
   return 0;
@@ -447,7 +460,7 @@ struct rctx {
                                     load and store: the object after the race (thread 0) */
 };
 /* A thread's failure: the first one is kept. */
-#define TFAIL(...) do { if (!c->err[0]) snprintf(c->err, sizeof c->err, __VA_ARGS__); } while (0)
+#define TFAIL(...) do { if (!c->err[0]) snprintf(c->err, sizeof c->err, __VA_ARGS__); } while (0)  /* [relay] each caller names its claim */
 
 /* The load and store races' patterns: p0 the initial value, p1 and p2 the writers'. They differ
    pairwise in every byte, and none is 0. */
@@ -651,7 +664,7 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   for (int t = 0; t < 4; t++) pthread_join(th[t], NULL);
   pthread_barrier_destroy(&bar);
   const char *res = NULL;
-#define RFAIL(...) do { snprintf(buf, bl, __VA_ARGS__); res = buf; } while (0)
+#define RFAIL(...) do { snprintf(buf, bl, __VA_ARGS__); res = buf; } while (0)  /* [relay] each caller names its claim */
   /* The store race's object after the race first (the synchronized reads that follow it would
      also see a dropped store), then each thread's failure. */
   if ((r->op == LOAD || r->op == STORE) && fins[0] != pat(1, m) && fins[0] != pat(2, m))
@@ -805,7 +818,6 @@ static int sigill(void) {
     if (ri == stop) return 0;
     sigill1(&atomics_rows[ri]);
   }
-  printf("SIGILL-END %d\n", ATOMICS_NROWS);   /* every row reported */
   return 0;
 }
 
@@ -825,5 +837,6 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1], "sigill")) st = sigill();
   else if (!strcmp(argv[1], "sptest")) st = sptest();
   else { fprintf(stderr, "driver: [harness] unknown mode %s\n", argv[1]); return 2; }
+  if (!st) printf("END %s\n", argv[1]);   /* the verdict line: every case ran */
   return st ? st : !strcmp(selftest, "exit");
 }

@@ -369,8 +369,9 @@ def doRow (o : Out) (n : Nat) (row : Row) (g : Regs) (selftest : String := "") :
 
 Each gated test (`docs/ASM-aarch64.md`, "The atomics harness") at each width and path is a
 pair of kernels, `void k(const struct kargs *)` (`litmus.c`), each one loop over the round's K
-instances in the visiting order, pacing like the hand-written kernels, then the instance's
-accesses: the matrix rows' blocks, requested with `inlineBlock` on fixed role registers, each
+instances in the visiting order, recording its step in the instance's slot of the thread's order
+array (K - j at step j, which the engine checks every round), pacing like the hand-written
+kernels, then the instance's accesses: the matrix rows' blocks, requested with `inlineBlock` on fixed role registers, each
 checked as a function of its own and printed as it is, between plain 8-byte data accesses. A
 mutant is the same kernel with one instruction of the blocks weakened, or one barrier dropped,
 on one side (MP) or on both threads (SB); the generator fails unless the mutation applies to
@@ -427,8 +428,8 @@ def ltests : List LTest := [
 ]
 
 /-- The role registers of the kernels' blocks: on the location the thread stores (and the MP
-flag), and, for an SB thread's load, on the other location. The loop keeps to `x9`–`x11` and
-`x19`–`x28`. -/
+flag), and, for an SB thread's load, on the other location. The loop keeps to `x0` (the order
+array), `x9`–`x11` and `x19`–`x28`. -/
 def writeRegs : Regs :=
   Regs.ofList [.X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X16, .X17, .X18]
 def readRegs : Regs :=
@@ -476,8 +477,8 @@ def kernel (name : String) (body : List String) : String :=
     "\tstp x19, x20, [sp, #16]", "\tstp x21, x22, [sp, #32]", "\tstp x23, x24, [sp, #48]",
     "\tstp x25, x26, [sp, #64]", "\tstp x27, x28, [sp, #80]",
     "\tldp x19, x20, [x0]", "\tldp x21, x22, [x0, #16]", "\tldp x23, x24, [x0, #32]",
-    "\tldr x25, [x0, #48]", "\tmovz x27, #1", s!"\tcbz x22, {l}_end",
-    s!"{l}_loop:", "\tldr x26, [x21], #8", "\tmov x28, x25",
+    "\tldr x25, [x0, #48]", "\tldr x0, [x0, #56]", "\tmovz x27, #1", s!"\tcbz x22, {l}_end",
+    s!"{l}_loop:", "\tldr x26, [x21], #8", "\tstr x22, [x0, x26, lsl #3]", "\tmov x28, x25",
     s!"{l}_pace:", s!"\tcbz x28, {l}_go", "\tnop", "\tsub x28, x28, #1", s!"\tb {l}_pace",
     s!"{l}_go:"] ++ body ++ [
     "\tsubs x22, x22, #1", s!"\tb.ne {l}_loop",
