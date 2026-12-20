@@ -24,10 +24,10 @@ A `Target` says what the output is for: the code model (`--pie`, `--pic`) and th
 features. `check` runs every AArch64 checker, relaxes the conditional branches that do not
 reach their targets (`AArch64Asm.Layout`), and returns the *relaxed* program as a
 `CheckedProgram`, which carries the proof that the checkers find nothing in it and that it
-needs no further relaxation. `print` writes it as GNU `as` source (after
-`.arch_extension pauth` when the `pauth` feature is enabled, which `as` needs for
-`retaa`/`retab`), so what is printed, and what a later object writer encodes, is exactly the
-checked program.
+needs no further relaxation. `print` writes it as GNU `as` source (after an `.arch_extension`
+directive for each enabled feature, `pauth`, `lse` and `rcpc`, which `as` needs for
+`retaa`/`retab`, the FEAT_LSE atomics and `ldapr`), so what is printed, and what a later object
+writer encodes, is exactly the checked program.
 
 `checkErrors` reports every error it finds, in this order, the layout ones at the layout after
 relaxation (`Layout.finalLayout`):
@@ -2040,12 +2040,18 @@ function's bytes into the executable's data instead (`R_AARCH64_COPY`; black box
 (`X86Asm.Target.typedImports`). -/
 def Target.typedImports (t : Target) : Bool := t.codeModel == .nonPic && t.assumeCanonicalPlt
 
-/-- The checked program as GNU `as` source: `.arch_extension pauth` first when the `pauth`
-feature is enabled (`as` needs it for `retaa`/`retab`), then `Program.print`, with undefined
-functions typed under `Target.typedImports` (whatever `opts.typedImports` says: the target
-decides it). -/
+/-- The `.arch_extension` directives of the enabled features, one line each, in `Feature.all`'s
+order: `as` needs `pauth` for `retaa`/`retab`, `lse` for the atomic memory operations, `cas` and
+`casp`, and `rcpc` for `ldapr`. -/
+def archExtensions (fs : FeatureSet) : String :=
+  String.join (Feature.all.filterMap fun f =>
+    if fs.contains f then some s!"\t.arch_extension {f.name}\n" else none)
+
+/-- The checked program as GNU `as` source: an `.arch_extension` directive for each enabled
+feature first (`archExtensions`), then `Program.print`, with undefined functions typed under
+`Target.typedImports` (whatever `opts.typedImports` says: the target decides it). -/
 def print (c : CheckedProgram) (opts : PrintOptions := {}) : String :=
-  (if c.target.features.contains .pauth then "\t.arch_extension pauth\n" else "") ++
+  archExtensions c.target.features ++
     c.program.print { opts with typedImports := c.target.typedImports }
 
 /-- `check`, then `print`. -/

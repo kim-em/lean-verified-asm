@@ -59,7 +59,7 @@ globs = ["AuditFixture.Good"]
 [[require]]
 name = "Kraken"
 git = "https://github.com/kim-em/kraken.git"
-rev = "ac6419f059030db13e0260d8ec24c00d901b6dc0"
+rev = "385120a3edfb6a3a93f0dcfa34c9ee9112af969b"
 
 [[lean_lib]]
 name = "ModuleUse"
@@ -288,6 +288,12 @@ srcDir = "tests"
 # `Tls.address` and the TLS emitters (milestone 20, step 20.10).
 [[lean_lib]]
 name = "A64TlsTests"
+srcDir = "tests"
+
+# The libatomic calls: their code and the checked constructor's refusals (milestone 20,
+# step 20.19a).
+[[lean_lib]]
+name = "A64LibAtomicTests"
 srcDir = "tests"
 
 [[lean_exe]]

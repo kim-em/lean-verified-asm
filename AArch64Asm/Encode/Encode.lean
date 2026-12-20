@@ -7,6 +7,7 @@ module
 public import AArch64Asm.Encode.DataProc
 public import AArch64Asm.Encode.LoadStore
 public import AArch64Asm.Encode.Branch
+public import AArch64Asm.Encode.Atomic
 
 /-!
 # The AArch64 encoder
@@ -17,11 +18,13 @@ has none. Every integer form of Kraken's `Operation` encodes, by the Arm ARM's A
 index, except the literal loads (`LDR`/`LDRSW` of a label or a literal pool entry, decision D6),
 which are `unsupported`. `BLR_tlsdesc` (a `blr` marked `.tlsdesccall s`, milestone 20) is the
 `blr` word with a `TLSDESC_CALL` marker against `s`, which leaves it unchanged. Milestone 20's
-atomic forms (`dmb`, `clrex`, the load-acquires, store-releases and exclusives, and FEAT_LSE's
-atomic memory operations and compare and swaps) are `unsupported` until step 20.5 (`atomicForm`).
+forms (`dmb`, `clrex`, the load-acquires, store-releases and exclusives, and FEAT_LSE's atomic
+memory operations and compare and swaps) are in `Atomic`, with the unpredictable operand
+combinations they refuse. Which of them need a feature (`lse`, `rcpc`) is the checker's
+(`AArch64Asm.features`), not the encoder's.
 
 The dispatch here only selects the class and its fixed fields; `DataProc`, `LoadStore` and
-`Branch` build the words and check the ranges.
+`Branch` and `Atomic` build the words and check the ranges.
 -/
 
 @[expose] public section
@@ -48,10 +51,6 @@ def signedOpc : RegWidth → Nat
 /-- Literal loads are refused (decision D6). -/
 def literal (mn : String) : Except EncodeError (Fragment RelocKind) :=
   .error (.unsupported s!"{mn} of a literal (label or =constant)")
-
-/-- Milestone 20's atomic forms are refused until step 20.5 encodes them. -/
-def atomicForm (mn : String) : Except EncodeError (Fragment RelocKind) :=
-  .error (.unsupported s!"{mn}, not supported yet (milestone 20)")
 
 /-- Encode one operation of width `w` (see the module docstring). -/
 def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment RelocKind) :=
@@ -187,18 +186,45 @@ def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment Re
   | _, .MRS d .TPIDR_EL0 => .ok (word (0xD53BD040 ||| zrNum d))
   | _, .BRK imm => do return word (0xD4200000 ||| (← imm16 "brk" imm) <<< 5)
   | _, .UDF imm => do return word (← imm16 "udf" imm)
-  -- Milestone 20's atomic forms (`atomicForm`).
-  | _, .DMB _ => atomicForm "dmb"
-  | _, .CLREX => atomicForm "clrex"
-  | _, .LDAR .. | _, .LDARB .. | _, .LDARH .. => atomicForm "a load-acquire"
-  | _, .LDAPR .. | _, .LDAPRB .. | _, .LDAPRH .. => atomicForm "a load-acquire RCpc"
-  | _, .STLR .. | _, .STLRB .. | _, .STLRH .. => atomicForm "a store-release"
-  | _, .LDXR .. | _, .LDXRB .. | _, .LDXRH .. | _, .LDAXR .. | _, .LDAXRB .. | _, .LDAXRH ..
-  | _, .LDXP .. | _, .LDAXP .. => atomicForm "a load-exclusive"
-  | _, .STXR .. | _, .STXRB .. | _, .STXRH .. | _, .STLXR .. | _, .STLXRB .. | _, .STLXRH ..
-  | _, .STXP .. | _, .STLXP .. => atomicForm "a store-exclusive"
-  | _, .ATOMIC .. | _, .ATOMICB .. | _, .ATOMICH .. => atomicForm "an atomic memory operation"
-  | _, .CAS .. | _, .CASB .. | _, .CASH .. | _, .CASP .. => atomicForm "a compare and swap"
+  -- Barriers and the exclusive monitor (milestone 20; `Atomic`).
+  | _, .DMB o => .ok (word (0xD50330BF ||| barrierNum o <<< 8))
+  | _, .CLREX => .ok (word 0xD5033F5F)
+  -- Load-acquire, load-acquire RCpc and store-release.
+  | w, .LDAR d a => .ok (ordered (regSize w) 1 (zrNum d) a)
+  | _, .LDARB d a => .ok (ordered 0 1 (zrNum d) a)
+  | _, .LDARH d a => .ok (ordered 1 1 (zrNum d) a)
+  | w, .LDAPR d a => .ok (ldapr (regSize w) (zrNum d) a)
+  | _, .LDAPRB d a => .ok (ldapr 0 (zrNum d) a)
+  | _, .LDAPRH d a => .ok (ldapr 1 (zrNum d) a)
+  | w, .STLR s a => .ok (ordered (regSize w) 0 (zrNum s) a)
+  | _, .STLRB s a => .ok (ordered 0 0 (zrNum s) a)
+  | _, .STLRH s a => .ok (ordered 1 0 (zrNum s) a)
+  -- Load-exclusive and store-exclusive, single and pair.
+  | w, .LDXR d a => .ok (loadExcl (regSize w) 0 (zrNum d) a)
+  | _, .LDXRB d a => .ok (loadExcl 0 0 (zrNum d) a)
+  | _, .LDXRH d a => .ok (loadExcl 1 0 (zrNum d) a)
+  | w, .LDAXR d a => .ok (loadExcl (regSize w) 1 (zrNum d) a)
+  | _, .LDAXRB d a => .ok (loadExcl 0 1 (zrNum d) a)
+  | _, .LDAXRH d a => .ok (loadExcl 1 1 (zrNum d) a)
+  | w, .LDXP d1 d2 a => loadExclPair "ldxp" (regSize w) 0 (zrNum d1) (zrNum d2) a
+  | w, .LDAXP d1 d2 a => loadExclPair "ldaxp" (regSize w) 1 (zrNum d1) (zrNum d2) a
+  | w, .STXR st s a => storeExcl "stxr" (regSize w) 0 (zrNum st) (zrNum s) a
+  | _, .STXRB st s a => storeExcl "stxrb" 0 0 (zrNum st) (zrNum s) a
+  | _, .STXRH st s a => storeExcl "stxrh" 1 0 (zrNum st) (zrNum s) a
+  | w, .STLXR st s a => storeExcl "stlxr" (regSize w) 1 (zrNum st) (zrNum s) a
+  | _, .STLXRB st s a => storeExcl "stlxrb" 0 1 (zrNum st) (zrNum s) a
+  | _, .STLXRH st s a => storeExcl "stlxrh" 1 1 (zrNum st) (zrNum s) a
+  | w, .STXP st s1 s2 a => storeExclPair "stxp" (regSize w) 0 (zrNum st) (zrNum s1) (zrNum s2) a
+  | w, .STLXP st s1 s2 a => storeExclPair "stlxp" (regSize w) 1 (zrNum st) (zrNum s1) (zrNum s2) a
+  -- FEAT_LSE: atomic memory operations, compare and swap, compare and swap pair.
+  | w, .ATOMIC op o s d a => .ok (lse (regSize w) op o (zrNum s) (zrNum d) a)
+  | _, .ATOMICB op o s d a => .ok (lse 0 op o (zrNum s) (zrNum d) a)
+  | _, .ATOMICH op o s d a => .ok (lse 1 op o (zrNum s) (zrNum d) a)
+  | w, .CAS o c n a => .ok (cas (regSize w) o (zrNum c) (zrNum n) a)
+  | _, .CASB o c n a => .ok (cas 0 o (zrNum c) (zrNum n) a)
+  | _, .CASH o c n a => .ok (cas 1 o (zrNum c) (zrNum n) a)
+  | w, .CASP o c1 c2 n1 n2 a =>
+    casp "casp" (if w = .W64 then 1 else 0) o (zrNum c1) (zrNum c2) (zrNum n1) (zrNum n2) a
 
 /-- Encode one instruction (see the module docstring). -/
 def encode (i : Instr) : Except EncodeError (Fragment RelocKind) := encodeOp i.operation

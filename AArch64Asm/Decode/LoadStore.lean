@@ -4,7 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import AArch64Asm.Decode.Basic
+public import AArch64Asm.Decode.Atomic
 
 /-!
 # Decoding the load/store classes
@@ -104,8 +104,8 @@ def memExtendAmount (size s : Nat) : Option MemExtendAmount :=
 
 /-- The other single load/store classes, `size 111 0 00 opc …`: with bit 21 clear,
 "unscaled immediate" (bits 11:10 = 00), "immediate post-indexed" (01) and "pre-indexed" (11)
-`imm9`; with bit 21 set and bits 11:10 = 10, "register offset"
-(`Rm option S`). -/
+`imm9`; with bit 21 set and bits 11:10 = 10, "register offset" (`Rm option S`), and with
+bits 11:10 = 00 "Atomic memory operations" (`atomicMem`). -/
 def singleOther (x : Nat) : Option Instr := do
   let size := field x 30 2
   let opc := field x 22 2
@@ -121,7 +121,8 @@ def singleOther (x : Nat) : Option Instr := do
       guard (!(size = 3 ∧ opc = 2) ∧ writebackOk rn [rt])
       singleOp size opc rt
         ⟨sp .W64 rn, .imm ⟨off, some (if kind = 1 then .Post else .Pre)⟩⟩
-  else
+  else if kind = 0 then atomicMem x
+  else do
     guard (kind = 2)
     let option := field x 13 3
     let type ← memExtendType option

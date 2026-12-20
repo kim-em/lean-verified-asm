@@ -23,7 +23,7 @@ applied any fixup; every other word, unallocated or merely outside the encoder's
 
 The dispatch selects the encoding class by the bits the Arm ARM's A64 encoding index uses
 (each test a mask and a value, the classes disjoint); one function per class, in
-`DataImm`, `DataReg`, `LoadStore` and `Branch`, decodes the rest. `normalise`
+`DataImm`, `DataReg`, `LoadStore`, `Branch` and `Atomic`, decodes the rest. `normalise`
 (`AArch64Asm.Decode.Normalise`) gives, for an encoder input, the instruction the decoder gives
 back.
 -/
@@ -63,6 +63,8 @@ def decodeNat (x : Nat) : Option Instr :=
   else if x &&& 0x3F000000 = 0x39000000 then singleUnsigned x
   else if x &&& 0x3F000000 = 0x38000000 then singleOther x
   else if x &&& 0x3E000000 = 0x28000000 then pair x
+  -- The exclusive, ordered and compare-and-swap class: bits 29:24 = 001000.
+  else if x &&& 0x3F000000 = 0x08000000 then exclusive x
   -- Reserved: `udf`.
   else if x < 0x10000 then udf x
   else none

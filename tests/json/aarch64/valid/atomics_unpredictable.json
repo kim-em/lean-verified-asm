@@ -1,0 +1,19 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": ".Lf"},
+      {"instr": {"op": "STXR", "size": 64, "status": "w1", "src": "x1", "dst": {"base": "x0"}}},
+      {"instr": {"op": "STLXRB", "status": "w0", "src": "w1", "dst": {"base": "x0"}}},
+      {"instr": {"op": "STXR", "size": 32, "status": "w0", "src": "w1", "dst": {"base": "sp"}}},
+      {"instr": {"op": "LDAXP", "size": 64, "dst1": "x1", "dst2": "x1", "src": {"base": "x0"}}},
+      {"instr": {"op": "LDXP", "size": 64, "dst1": "xzr", "dst2": "x1", "src": {"base": "x0"}}},
+      {"instr": {"op": "STXP", "size": 32, "status": "w3", "src1": "w2", "src2": "w3", "dst": {"base": "x0"}}},
+      {"instr": {"op": "CASP", "size": 64, "order": "plain", "cmp1": "x1", "cmp2": "x2", "new1": "x4", "new2": "x5", "addr": {"base": "x0"}}},
+      {"instr": {"op": "CASP", "size": 32, "order": "plain", "cmp1": "w0", "cmp2": "w1", "new1": "w4", "new2": "w6", "addr": {"base": "x0"}}},
+      {"instr": {"op": "CAS", "size": 64, "order": "plain", "cmp": "x0", "new": "x0", "addr": {"base": "x0"}}},
+      {"instr": {"op": "ATOMIC", "size": 64, "operation": "swp", "order": "plain", "src": "x0", "dst": "x0", "addr": {"base": "x0"}}},
+      {"instr": {"op": "RET", "target": "x30"}}
+    ]}
+  ]
+}

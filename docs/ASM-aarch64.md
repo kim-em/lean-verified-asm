@@ -63,6 +63,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Program.CodeModel` | the references, the code-model rules, the forcing rules of copy relocations and canonical PLT entries, the access sequences and the emitters (see "Code models on AArch64") |
 | `AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`, `AArch64Asm.Link.Relocs` | the link model over the core's `LinkCore`; `CodeModel.kindOk`, `LinkModel.SmallModel` and the range theorem; the emitted relocations, the link check's relocation rules and the range theorem for a program (see "The AArch64 link model") |
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
+| `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
@@ -141,7 +142,7 @@ base form (`add x29, sp, #0` rather than `mov x29, sp`; see "Aliases").
 ## The AArch64 backend of the CLI
 
 ```
-lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth]
+lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth,lse,rcpc]
             [--decls-at-use] [--assume-copy-relocs] [--assume-canonical-plt]
 ```
 
@@ -162,8 +163,9 @@ with each symbol's declarations at its first use under `--decls-at-use`.
   function, relying on the copy relocation or the canonical PLT entry the program forces `ld`
   to make, under the whole-link contracts of "Code models on AArch64". Under `--pie` and
   `--pic` they change nothing.
-* **Features.** `pauth` (any case): `retaa`/`retab` are accepted, and the source starts with
-  `.arch_extension pauth`, which `as` needs for them (see "Features"). Any other feature name
+* **Features.** `pauth`, `lse` and `rcpc` (any case, separated by commas): each admits its
+  instructions, and the source starts with an `.arch_extension` for each, which `as` needs for
+  them (see "Features"). Any other feature name
   is a usage error (exit 1). `--cet` is x86-64's and is refused (exit 1). AArch64 has no
   options of its own yet: `--bti` and `--pac-ret` come in milestone 21 (decision D11 of the
   milestone-15 plan).
@@ -197,11 +199,11 @@ AArch64Asm.emit  : Target → Program → (opts : PrintOptions := {}) → Except
 
 `AArch64Asm.Interface` is the counterpart of x86-64's `X86Asm.Interface`. A `Target` has the
 code model (`codeModel`: `nonPic`, `pie`, `pic`) and the enabled features (`features`:
-`pauth`). `check` runs every checker (see "The checks, in order"), relaxes the conditional
+`pauth`, `lse`, `rcpc`). `check` runs every checker (see "The checks, in order"), relaxes the conditional
 branches that do not reach (see "Branch relaxation"), and returns the *relaxed* program as a
 `CheckedProgram`, which carries the proof that the checkers find nothing in it and that it needs
 no further relaxation. `print` takes only a `CheckedProgram`, so what is printed is exactly what
-was checked; it writes `.arch_extension pauth` first when the feature is on. `emit` is `check`
+was checked; it writes an `.arch_extension` for each enabled feature first. `emit` is `check`
 then `print`.
 
 Every error names where it is: an item (`sections[0].items[4]: …`), a symbol (`symbols[1]`) or a
@@ -226,8 +228,8 @@ AArch64"), not proved.
 ## Instruction forms
 
 Every constructor of Kraken's `Operation` is a JSON instruction and has a Lean value. The
-checker accepts all of them, with the operand ranges below, except the literal loads and, until
-step 20.5, the ordered, exclusive and atomic accesses and the barriers (see "Refusals").
+checker accepts all of them, with the operand ranges below, except the literal loads (see
+"Refusals").
 `BLR_tlsdesc` (`.tlsdesccall s` before `blr`) only in the TLS descriptor sequence (milestone 20,
 step 20.9; "Thread-local access"). Kraken prints each as the base instruction, in GNU `as`
 syntax.
@@ -277,10 +279,20 @@ is a plain integer unless the operand says otherwise (see "Symbolic operands").
 | Hints | `nop`; `bti c\|j\|jc`; `paciasp`, `pacibsp`, `autiasp`, `autibsp` | no feature needed (hint space) |
 | Authenticated return | `retaa`, `retab` | the feature `pauth` |
 | System | `mrs Xt, tpidr_el0`; `brk #imm`, `udf #imm` | `imm` in `[0, 65535]` |
+| Barriers | `dmb opt`; `clrex` | `opt` one of the twelve `oshld` … `sy`; `clrex` prints without its `#15` |
+| Load-acquire, store-release | `ldar`, `stlr` (W or X), `ldarb`, `ldarh`, `stlrb`, `stlrh` `Rt, [Xn\|sp]` | no offset |
+| Load-acquire RCpc | `ldapr` (W or X), `ldaprb`, `ldaprh` `Rt, [Xn\|sp]` | the feature `rcpc` |
+| Exclusives | `ldxr`, `ldaxr`, `stxr`, `stlxr` (W or X, and `b`/`h` forms); `ldxp`, `ldaxp`, `stxp`, `stlxp` (W or X) | a store's status register `Ws` not a stored register and not the base (unless the base is `sp`); a pair load into two distinct registers (`xzr` may be the first) |
+| Atomic memory operations | `ldadd`, `ldclr`, `ldeor`, `ldset`, `swp` with `a`, `l`, `al` and `b`/`h` forms, `Rs, Rt, [Xn\|sp]` (`ATOMIC`) | the feature `lse` |
+| Compare and swap | `cas` with `a`, `l`, `al` and `b`/`h` forms `Rs, Rt, [Xn\|sp]`; `casp` `Rs, Rs+1, Rt, Rt+1, [Xn\|sp]` (W or X) | the feature `lse`; `casp`'s registers two even-numbered pairs |
 
 A writeback to the base register of a transferred register and a pair load into one register
 twice are CONSTRAINED UNPREDICTABLE; GNU `as` only warns about them, and the encoder refuses
-them.
+them. So are a store-exclusive whose status register is a stored register or its base (other
+than `sp`) and an exclusive pair load into one register (`as` accepts both silently), and the
+encoder refuses them too. A `casp` with odd or non-consecutive registers is UNDEFINED, and
+refused. The Arm ARM sets no such condition on the atomic memory operations and compare and
+swaps (`Rs = Rt`, `Rt = Rn`, a `casp` base inside a pair): they are well defined, and accepted.
 
 A register offset always has its amount, `k`: Kraken prints it, `lsl #0` included
 (`ldrb w0, [x1, x2, lsl #0]`), and in JSON it defaults to 0. For a byte access the encoder gives
@@ -381,10 +393,13 @@ reads, and prints one holding a newline or NUL in a form GNU `as` rejects; the r
 
 ### Features
 
-`AArch64Asm.Feature` has one feature, `pauth` (`--features=pauth`, `Target.features :=
-[.pauth]`). It enables `retaa`/`retab` (FEAT_PAuth), and makes `AArch64Asm.print` write
-`.arch_extension pauth` first, without which `as` rejects them; without the feature the checker
-refuses them (`needs feature pauth`). The hint-space instructions (`bti`, `paciasp`, `pacibsp`,
+`AArch64Asm.Feature` has three features (`Feature.all`), each with its `--features=` name and
+its `Target.features` value: `pauth` (`.pauth`) enables `retaa`/`retab` (FEAT_PAuth), `lse`
+(`.lse`) the atomic memory operations and the compare and swaps (FEAT_LSE), and `rcpc` (`.rcpc`)
+`ldapr`, `ldaprb` and `ldaprh` (FEAT_LRCPC). `AArch64Asm.print` writes `.arch_extension NAME`
+first for each enabled feature, in that order, without which `as` rejects the instructions;
+without the feature the checker refuses them (`needs feature lse`). The exclusives, the
+load-acquires and store-releases, `dmb` and `clrex` are Armv8.0 and need none. The hint-space instructions (`bti`, `paciasp`, `pacibsp`,
 `autiasp`, `autibsp`) need no feature and no directive: they are `nop`s on a CPU without the
 extension.
 
@@ -447,13 +462,6 @@ them:
   the slot or a prefetch of it, not an access to `s`. That is not supported either.
   (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
   `s`: a different thing, not a replacement.)
-* **The ordered, exclusive and atomic accesses, and the barriers** (milestone 20, step 20.5):
-  `dmb`, `clrex`, the load-acquires `ldar`/`ldapr`, the store-releases `stlr`, the
-  load-exclusives `ldxr`/`ldaxr`/`ldxp`/`ldaxp`, the store-exclusives `stxr`/`stlxr`/`stxp`/
-  `stlxp`, the atomic memory operations `ldadd`/`ldclr`/`ldeor`/`ldset`/`swp` (`ATOMIC`), and the
-  compare and swaps `cas`/`casp`, with their byte and halfword forms. Kraken's semantics has them
-  (`docs/KRAKEN.md`); the encoder refuses each with "not supported yet (milestone 20)", so the
-  decoder never produces one and the checker refuses them.
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
 * **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
@@ -477,6 +485,18 @@ render faithfully passes `instrIssues`: a W index register with `uxtx` or `sxtx`
 prints as `[x1, w2, uxtx #3]` and `as` rejects. A register offset has no constant to inspect;
 the form has no encoding, and the encoder refuses it (`unencodable: no encoding for ldr: a
 64-bit index register is needed with this extend`; [`KRAKEN.md`](KRAKEN.md), P2).
+
+One accepted form is printed as its word instead of its text: a single store-exclusive (`stxr`,
+`stlxr` and their byte and halfword forms) whose status register is `wzr` and whose base is
+`sp`. The Arm ARM permits it (the status register may not be the base unless the base is
+`sp`), but GNU `as` 2.42 to 2.46 compare the register numbers, both 31, and warn
+"unpredictable: identical base and status registers", an error under `--fatal-warnings`.
+`AArch64Asm.AArch64.printInstr` writes it as `.inst 0xc81f7fe1` with Kraken's text in a comment
+(`// stxr wzr, x1, [sp]`), unless the stored register is a zero register too (`stxr wzr, xzr,
+[sp]`): that is a status register equal to the stored one, CONSTRAINED UNPREDICTABLE, which
+the encoder refuses, and it is printed as text, which `as` refuses as well; the pairs and the other milestone-20 forms with a zero register
+beside `sp` assemble silently and are printed as text. `tests/aarch64/cli.sh` checks that each
+such comment's text is refused by every `as` it runs, so no word is printed needlessly.
 
 The encoder stops at its first error, so its message is left out only where the form issues
 give the same reason: an instruction refused as a whole (a literal load), an
@@ -1351,7 +1371,8 @@ targets its model claims (local-exec in executables, initial-exec in executables
 `pic` with `iePic`, the descriptor under `pic`) and is refused under the others; and that its
 clobbers name exactly the registers its instructions write. The initial-exec and descriptor
 accesses need an allocated section (`Interface.entryIssue`, above). That each sequence computes
-the address is step 20.11's (`AArch64Asm.Link.Tls`).
+the address is `AArch64Asm.Link.Tls`'s (see "The TLS lowering theorems", under "The AArch64 link
+model").
 
 ### The link check
 
@@ -1533,10 +1554,18 @@ pointer, present exactly for a definition in static TLS. A thread's TLS state is
 `tprel l = some o`; `LinkCore.tlsAddr M th l` is a symbol's address in the thread. The loader
 assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset) and
 `TlsDescFilled` (the descriptor `tlsdesc l` holds the resolver function and its argument), and
-the descriptor call's entry premise is `TlsDescEntry`: `tpidr_el0` is the thread pointer, the
-thread's blocks are those of the current module instances (`ThreadTls.Current`: each block
+the descriptor call's entry premise is `TlsDescEntry`: at the resolver function's entry, `x0`
+holds the descriptor's address, `x30` the return address, which is 4-aligned so that A64 can
+resume there, and the state is ready for the call
+(`TlsDescReady`, the state the sequence starts from): `sp` is 16-byte aligned, `tpidr_el0` is the
+thread pointer, the thread's TLS state is well formed (`ThreadTls.Wf`: a current block at the
+wrong base would make a static resolver's correct return contradict `TlsDescRet`), the thread's
+blocks are those of the current module instances (`ThreadTls.Current`: each block
 carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
-count), and the descriptor, the reserved stack and the caller's frame lie outside the loader's
+count), the symbol has a TLS binding (`TlsDescBinding`: a module and an offset in its block, and
+one instance for every definition in that module, so that the resolver can always return its
+address), the resolver function is 4-aligned, as every A64 fetch address must be, and the
+descriptor, the reserved stack and the caller's frame lie outside the loader's
 memory `Lp`, address by address (`Outside`). `Lp` is a parameter of the call: one opaque region,
 whose internals are not modelled. The descriptor resolver's callee contract is `TlsDescRet`: it
 returns to the return address with the symbol's offset from the thread pointer in `x0`. It may
@@ -1549,7 +1578,39 @@ allowance and the caller's frame, and may change the loader's memory in any way 
 byte is both (`MemApart`). Like every callee, it may change the flags and clear the exclusive
 monitor (`tlsDescClobbers`). **It promises the address, not the memory there**: a continuation that
 dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
-It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
+It can always be met: every entry state has a return it allows (`tlsDescRet_of_entry`), and
+`tlsDescRet_exists` gives one with the block allocated and the loader's memory changed.
+
+**The TLS lowering theorems** (`AArch64Asm.Link.Tls`). Local-exec and initial-exec are linked
+fragments (`localExec`, `initialExec`: `Linked` over the thread, `ThreadTls`): from a well-formed
+thread whose pointer is `tpidr_el0` and a symbol in static TLS, the block ends with the symbol's
+address in that thread plus the addend in `dst` (the addend is 0 for initial-exec and for
+`Tls.address`), memory unchanged and only the registers written changed, linked against any
+resolver that agrees with the model on the block's references. Static eligibility is not enough
+on its own: local-exec also needs the offset plus the addend, `TPREL(S) + A`, in `[0, 2^24)`, the
+range of `TLSLE_ADD_TPREL_HI12`. That bound is a link-time requirement and a premise of the
+theorem, not something checker acceptance guarantees: whether it holds depends on the whole link,
+and `check` accepts every local-exec reference, at most noting it (`Interface.tprelNote`, which
+leaves the final offset unchecked). Initial-exec needs the symbol's GOT
+slot filled with its offset (`GotTprelFilled`). The descriptor call is stated at its call boundary
+(`generalDynamic_runs`, for a unit whose instructions are 4-aligned, so the return address is):
+from a state ready for the call, the run reaches the resolver with
+`TlsDescEntry` holding, and from every return the resolver's contract allows, the rest reaches the
+end with the symbol's address, in the thread the resolver returns in, in `dst`. The same runs hold
+on the linked image (`localExec_linked`, `initialExec_linked`, `generalDynamic_linked_runs`,
+`address_linked_correct`): where the image holds the sequence's words resolved under the link's
+symbol map (`LinkModel.symMap`, the model's TLS tables) and decoded back (`Resolved`), the decoded
+instructions run as the symbolic ones, in the AArch64 layout (`A64Layout`: 4 bytes per instruction, each at a multiple of 4, so the
+descriptor call's return address is the sequence's start plus 16).
+`address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` derive `Resolved`
+(`resolved_of_relocs`) from the range theorem's premises at each fixup (the model's target, the
+kind's range and its `:lo12:` alignment) and the premise that the image's words there are the
+model-resolved words. That premise is stated on the image's bytes (`ImageMatch`): at each
+instruction's place, the fragment resolves under the link's symbol map, to exactly the word the
+image holds there, and `W` holds that word's decode. A lookup that fails fails the match, whatever
+the image holds. The match gives `Resolved`, so the public forms, `address_linked_correct_of_image`
+and `generalDynamic_linked_runs_of_image`, take it and nothing else about the image. The sequences GNU `ld` relaxes in an executable are
+other words, so their images do not meet it, and they are not covered.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
 must cover every byte that the TLS descriptor resolver and its callees may write, other than the
@@ -2104,6 +2165,7 @@ form of each instruction.
 | `AArch64Asm.Encode.Basic` | register numbers; `Value.ofConstExpr` (a constant or `sym + k`); `RelocKind` and its `RelocInfo`; `EncodeError` and `isUnsupported` |
 | `AArch64Asm.Encode.BitMask` | logical immediates: `decodeBitMask` (the Arm ARM's `DecodeBitMasks`), `encodeBitMask`, and the theorem `decodeBitMask_encodeBitMask` |
 | `AArch64Asm.Encode.DataProc`, `LoadStore`, `Branch` | one function per encoding class, with the range checks |
+| `AArch64Asm.Encode.Atomic` | the ordered, exclusive and atomic accesses (the exclusive class and FEAT_LSE's), `dmb` and `clrex`, with the operand-overlap refusals |
 | `AArch64Asm.Encode.Encode` | `encode`: the dispatch over Kraken's `Operation` |
 | `AArch64Asm.Feature` | `Feature.pauth` |
 | `AArch64Asm.Check` | `checkInstr fs i`, with `InstrCheckError` `unsupported`, `unencodable`, `featureDisabled`, and the theorems characterising each |
@@ -2242,7 +2304,8 @@ So a decoded instruction runs directly in Kraken's semantics.
 | `AArch64Asm.Decode.DataImm` | PC-relative addressing, add/subtract, logical and move-wide immediates, bitfield, extract |
 | `AArch64Asm.Decode.DataReg` | shifted and extended registers, with carry, conditional compare and select, 1, 2 and 3 source |
 | `AArch64Asm.Decode.LoadStore` | single loads and stores (unsigned, unscaled, pre- and post-indexed, register offset), pairs |
-| `AArch64Asm.Decode.Branch` | branches, `cbz`/`tbz`, branch register, hints, `mrs`, `brk`, `udf` |
+| `AArch64Asm.Decode.Branch` | branches, `cbz`/`tbz`, branch register, hints, `mrs`, `brk`, `udf`, `dmb`, `clrex` |
+| `AArch64Asm.Decode.Atomic` | the exclusive class (exclusives, load-acquires, store-releases, compare and swaps) and FEAT_LSE's atomics and `ldapr` |
 | `AArch64Asm.Decode.Decode` | `decode`: the dispatch on each class's selecting bits |
 | `AArch64Asm.Decode.Normalise` | `normalise` |
 
@@ -2304,6 +2367,7 @@ them.
 | `AArch64Asm.Decode.Inverse.DataReg` | logical and add/subtract (shifted and extended register), with carry, conditional compare and select, 1, 2 and 3 source |
 | `AArch64Asm.Decode.Inverse.LoadStore` | single loads and stores in every addressing form (unsigned offset, with `:lo12:` at every access size and `:got_lo12:` in a 64-bit `ldr`; pre- and post-index; register offset), unscaled, pairs, `ldpsw`, `prfm` |
 | `AArch64Asm.Decode.Inverse.Branch` | branches, `cbz`/`tbz`, branch register, hints, BTI, PAC, `mrs`, `brk`, `udf` |
+| `AArch64Asm.Decode.Inverse.Atomic` | `dmb`, `clrex`, the ordered, exclusive and atomic accesses and the compare and swaps |
 | `AArch64Asm.Decode.Inverse.Main` | `encodeOp_inverse`, `encode_resolveWith_decode`, `checkInstr_resolveWith_decode` |
 
 The proofs use `simp` and `omega`, with no `bv_decide` or `native_decide`, and depend only on
@@ -4489,6 +4553,55 @@ The stepping workarounds and layout gaps the proofs found are Kraken's AArch64 f
 A1–A5 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps found by the AArch64 feasibility proofs
 (milestone 14)"). The floating-point form of the pool load (`ldr dN`) waits on the SIMD and FP
 registers of milestone 18.
+
+## libatomic calls
+
+`AArch64Asm.Atomic.Lib` (milestone 20, step 20.19a) emits calls to libatomic's generic entry
+points for atomic objects of a size `n` the inline blocks do not cover (`0 < n < 2^64`, not 1, 2,
+4, 8 or 16): `__atomic_load`, `__atomic_store`, `__atomic_exchange` and
+`__atomic_compare_exchange`, with the AAPCS64 arguments in `x0`–`x5` and the orders as the
+`__ATOMIC_*` constants. The argument setup is a `Verified` fragment (`setupV`, `setup_spec`),
+followed by `bl sym`. The checked constructor `libCall` refuses what the module documentation
+lists, characterised by `libCall_isOk_iff`.
+
+* **The compare-exchange's flag is in the low byte of `w0`.** The entry point returns a C
+  `bool`, and AAPCS64 guarantees only its low byte: bits 8 and up of `x0` are unspecified. A
+  caller must test the low byte (`tst w0, #0xff`, or `uxtb` first), not all of `w0`.
+* **The buffers' premise** (`LibSpec.BuffersOk sp s lim A R`, for a stack whose limit is `lim`), one premise of the call contracts
+  about the flat, untagged region the call uses, evaluated in the state `s` **before** the
+  argument setup. The setup may overwrite a base register (a load's object based on `x3`), so
+  the premise reaches the callee through `setup_spec`'s argument-value equalities, not through
+  the bases. It requires:
+  * every buffer (the object and the operand buffers, `n` bytes each) and the inactive stack
+    `[lim, sp)` below `2^56`, without wrapping. Disjointness is checked on flat
+    addresses, and the model does not translate them; under Top Byte Ignore two tagged pointers
+    far apart as 64-bit values may name overlapping memory, so the whole region must be
+    untagged;
+  * the buffers pairwise disjoint, and disjoint from the whole inactive stack `[lim, sp)`.
+    There is no red zone, and AAPCS64 lets any code (the callee, or a signal handler on the
+    thread's stack) overwrite the memory between the stack limit and `sp`, not only the `A`
+    bytes the callee uses;
+  * `sp` 16-byte aligned, the callee's `A` bytes inside the inactive stack (`A ≤ sp − lim`),
+    and their reservation owned by the caller (writable stack memory), as `AAPCS64.Call` needs.
+* **`sp`-based buffers are at or above `sp`.** This is an API rule: `libCall` refuses an
+  `sp`-based buffer with a negative displacement, because below `sp` is the callee's stack
+  space. A buffer below the stack (an allocation under a fixed-size stack's limit, say) goes
+  through a general-purpose register base, and the premise above keeps it clear of the
+  inactive stack.
+* **Platform assumption: a generic load's object is writable.** GCC's libatomic may serve a
+  9- to 15-byte `__atomic_load` whose object fits an aligned 16-byte word through its 16-byte
+  path, which on baseline Armv8-A writes the word back with `stxp`. So the object of every
+  generic load must be in writable memory; Kraken has no page permissions, and the load
+  contract carries this as an assumption.
+* **What `libCall` refuses statically**, beyond sizes and orders: buffers on the same base less
+  than `n` apart, an `sp`-based buffer below `sp`, `k` buffers of `n` bytes with
+  `k · n > 2^56`, which cannot all be disjoint in the untagged address space, and buffers on
+  one base spanning more than `2^56` bytes (`LibSpec.spanOk`), which can never all be untagged.
+  The per-base checks are sound (`LibCall.base_realisable`: some value of each base puts its
+  buffers untagged and disjoint). Two limits: placing buffers on different bases together is
+  left to the premise above, so an accepted call may have no state satisfying it; and
+  displacements are compared as integers, so a layout that fits only because the 64-bit
+  address addition wraps is refused.
 
 ## What is not there yet
 

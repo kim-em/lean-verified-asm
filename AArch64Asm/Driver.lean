@@ -23,8 +23,9 @@ with `Cli.target`: the code model, the features and the opt-ins `--assume-copy-r
 `--assume-canonical-plt`, which let direct references under the non-PIC code model rely on copy
 relocations and canonical PLT entries), and writes GNU `as` source
 (`AArch64Asm.print`, with each symbol's declarations where it is first mentioned under
-`--decls-at-use`). The one feature is `pauth` (`Feature.parse?`); AArch64 has no options of its
-own yet (`--bti` and `--pac-ret` come in milestone 21).
+`--decls-at-use`). The features are `pauth`, `lse` and `rcpc` (`Feature.parse?`,
+`--features=lse,rcpc`); AArch64 has no options of its own yet (`--bti` and `--pac-ret` come
+in milestone 21).
 
 Not yet supported, each refused with exit code 2 and the message
 `not yet supported: OPTION for --target=aarch64` (every one given is reported, `--emit=obj`
@@ -58,7 +59,7 @@ namespace AArch64Asm
 def Cli.targetSpec : VerifiedAsm.Cli.TargetSpec where
   name := JsonFmt.target
   feature s := (Feature.parse? s).map Feature.name
-  featureHelp := "pauth"
+  featureHelp := "pauth, lse, rcpc"
 
 /-- The target the options describe: the code model, the features and the opt-ins. -/
 def Cli.target (o : VerifiedAsm.Cli.Options) : Target :=

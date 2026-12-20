@@ -34,9 +34,9 @@ with `field x lo n` and mask tests `x &&& M = V`. No `bv_decide`: everything her
   refutes a mask test from another whose fixed bits disagree with it (checked by `decide` on
   the four literals). With them, the decoder's dispatch is one lemma per class: the
   hypotheses are the class's selecting fields, and the conclusion `decodeNat x` is the class's
-  decoder (`decodeNat_pcRel`, …, `decodeNat_udf`; every earlier test fails, by
-  `decode_dispatch`). `system`'s own dispatch is the same (`system_br`, …, `system_brk`); its
-  fixed words (`nop`, `bti`, …) decode by `decide`.
+  decoder (`decodeNat_pcRel`, …, `decodeNat_exclusive`, `decodeNat_udf`; every earlier test
+  fails, by `decode_dispatch`). `system`'s own dispatch is the same (`system_br`, …,
+  `system_brk`, `system_dmb`); its fixed words (`nop`, `bti`, `clrex`, …) decode by `decide`.
 * **Immediates.** `sext_bitsOf` (sign extension inverts the two's-complement field the encoder
   writes), `sext_bitsOf_mul` (the same for a field holding a value divided by its scale: the
   branches, the pairs, `adrp`), `bitsOf_hilo` (`immhi:immlo`), `bitsOf_of_lt` and
@@ -322,6 +322,11 @@ theorem decodeNat_pair (h : field x 25 5 = 0x14) : decodeNat x = pair x := by
     rw [show (0x3E000000 : Nat) = (2 ^ 5 - 1) <<< 25 by decide, and_run, h]; rfl
   decode_dispatch hm
 
+theorem decodeNat_exclusive (h : field x 24 6 = 0x08) : decodeNat x = exclusive x := by
+  have hm : x &&& 0x3F000000 = 0x08000000 := by
+    rw [show (0x3F000000 : Nat) = (2 ^ 6 - 1) <<< 24 by decide, and_run, h]; rfl
+  decode_dispatch hm
+
 theorem decodeNat_udf (h : x < 0x10000) : decodeNat x = udf x := by
   have hm := and_high h
   simp (disch := (apply and_conflict hm; decide)) only [decodeNat, ite_eq_right, ite_eq_left h]
@@ -359,6 +364,13 @@ theorem system_brk (h₁ : field x 21 11 = 0x6A1) (h₂ : field x 0 5 = 0) :
     system x = some ⟨.W64, .BRK (field x 5 16)⟩ := by
   have hm : x &&& 0xFFE0001F = 0xD4200000 := by
     rw [show (0xFFE0001F : Nat) = (2 ^ 11 - 1) <<< 21 ||| (2 ^ 5 - 1) <<< 0 by decide,
+      and_runs₂, h₁, h₂]; rfl
+  decode_dispatch hm
+
+theorem system_dmb (h₁ : field x 12 20 = 0xD5033) (h₂ : field x 0 8 = 0xBF) :
+    system x = (barrierOp (field x 8 4)).map fun o => ⟨.W64, .DMB o⟩ := by
+  have hm : x &&& 0xFFFFF0FF = 0xD50330BF := by
+    rw [show (0xFFFFF0FF : Nat) = (2 ^ 20 - 1) <<< 12 ||| (2 ^ 8 - 1) <<< 0 by decide,
       and_runs₂, h₁, h₂]; rfl
   decode_dispatch hm
 
