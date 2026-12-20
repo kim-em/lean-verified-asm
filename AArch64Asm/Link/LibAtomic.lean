@@ -60,20 +60,23 @@ says. That GCC's libatomic does meet them is tested (20.20b), not proved.
     only to:
     * its stack reservation (owned);
     * the runtime's private state (`LibRuntime.state`, owned);
-    * the buffers, with the bytes around each that a widened access covers. The lock-free paths
-      widen: a 9-byte load of an object inside an aligned 16-byte word is an `ldxp`/`stxp` of the
-      whole word, and stores, exchanges and compare-exchanges may use an aligned 4-, 8- or
-      16-byte word around the object. Each such access is naturally aligned, at most 16 bytes,
-      and meets the buffer, so it lies in the aligned 16-byte blocks the buffer meets
-      (`WideSpan`). `LibReady` requires each of those bytes to be in a buffer or in the
-      padding `pd` (`PadOk`), which every contract's memory holds as `Eq pd`, so they are known.
+    * the buffers, with the bytes around each that a widened access covers. For an object of
+      fewer than 16 bytes that fits in an aligned 4-, 8- or 16-byte word, the lock-free paths
+      access the whole word (a 9-byte load inside an aligned 16-byte word is an `ldxp`/`stxp` of
+      the word), which lies in the aligned 16-byte block holding the object. Every other call
+      takes the lock and copies exactly the object's bytes. So the footprint of a buffer
+      (`WideSpan`) is that block where libatomic may widen (`Widens`, from GCC's
+      `libatomic/gload.c`, `gstore.c`, `gexch.c` and `gcas.c`; step 20.20b must confirm it), and
+      the buffer alone otherwise. `LibReady` requires each of those bytes to be in a buffer or in
+      the padding `pd` (`PadOk`), which every contract's memory holds as `Eq pd`, so they are
+      known. Where no access widens, `pd` may be empty (`PadOk.of_not_widens`, `PadOk.of_size`).
 
     Under `MemApart` no known byte is UNKNOWN, so each such write erases nothing. A widened write
     stores back the bytes it read around the buffer, which the sequential model sees unchanged.
 
-  **The caller owns the padding.** libatomic really does read and write the bytes around a buffer
-  in its aligned blocks, so a contract that asked only for the buffer's `n` bytes would be
-  false of it. The honest contract makes the caller own, and the model know, the whole
+  **The caller owns the padding.** Where it widens, libatomic really does read and write the
+  bytes around a buffer in its aligned block, so a contract that asked only for the buffer's `n`
+  bytes would be false of it. The honest contract makes the caller own, and the model know, the whole
   `WideSpan`, padding included. The alternative, letting bytes inside the span become UNKNOWN
   (`unknown` a clobber), would weaken every caller's result for a behaviour libatomic never has:
   its store-exclusives always match exactly. On hardware the padding is on the buffer's page, so
@@ -334,14 +337,36 @@ theorem libCall_through (c : LibCall) (pre rest : Code) (off : Int64)
 
 /-! ## The libatomic runtime's readiness -/
 
-/-- **The bytes an access by libatomic to the `n`-byte buffer at `p` may touch**: those of the
-aligned 16-byte blocks the buffer meets, from `p` rounded down to a multiple of 16 to `p + n`
-rounded up. libatomic's accesses to a buffer are byte copies within it, or naturally aligned
-accesses of at most 16 bytes that meet it (a widened `ldxp`/`stxp`, or a 4- or 8-byte
-compare-exchange loop around a smaller object), so they lie in these blocks. A naturally aligned
-access of at most 16 bytes lies in one aligned 16-byte block, and that block meets the buffer. -/
+/-- **libatomic may widen an access to the `n`-byte buffer at `p`**: `n < 16`, and the buffer
+lies in one aligned 16-byte block.
+
+This is GCC's libatomic, `libatomic/gload.c` (`libat_load`), `gstore.c` (`libat_store`),
+`gexch.c` (`libat_exchange`) and `gcas.c` (`libat_compare_exchange`). For a size of 3, 5–7 or
+9–15, the `LARGER(N)` cases try `N` = 4, 8 and 16 in turn (`case 3: L4: LARGER (4)`, `case 5 ...
+7: L8: LARGER (8)`, `case 9 ... 15: L16: LARGER (16)`), and take the first whose aligned `N`-byte
+word holds the whole object (`r + n <= N`, `r = mptr & (N - 1)`). They then access that whole
+word: an atomic load, then a compare-exchange loop on it, which on AArch64
+(`config/linux/aarch64/host-config.h`) is `ldxr`/`stxr`, `ldxp`/`stxp`, `casp` or an LSE2/LSE128
+form. Each such word that holds the object lies in the aligned 16-byte block holding it. If no
+word holds the object, and for every size of 17 or more, the call takes the lock
+(`libat_lock_n`, `config/posix/lock.c`) and copies exactly the `n` bytes (`memcpy`; an exchange
+goes through a stack buffer, in the reservation). The sizes 1, 2, 4, 8 and 16 are inline and
+never reach a generic entry point (`Atomic.Lib`).
+
+**Platform assumption, to be confirmed by step 20.20b:** this case split, read from the source,
+is the footprint of the real library. -/
+def Widens (p : BitVec 64) (n : Nat) : Prop :=
+  n < 16 ∧ p.toNat % 16 + n ≤ 16
+
+instance (p : BitVec 64) (n : Nat) : Decidable (Widens p n) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+/-- **The bytes an access by libatomic to the `n`-byte buffer at `p` may touch** (`k` among them):
+the aligned 16-byte block holding the buffer where libatomic may widen the access (`Widens`), and
+exactly the buffer's `n` bytes otherwise. -/
 def WideSpan (p : BitVec 64) (n : Nat) (k : BitVec 64) : Prop :=
-  p.toNat / 16 * 16 ≤ k.toNat ∧ k.toNat < (p.toNat + n + 15) / 16 * 16
+  if Widens p n then p.toNat / 16 * 16 ≤ k.toNat ∧ k.toNat < p.toNat / 16 * 16 + 16
+  else p.toNat ≤ k.toNat ∧ k.toNat < p.toNat + n
 
 /-- **The libatomic runtime** a call is proved against, a platform parameter (`docs/ASM-aarch64.md`,
 "libatomic calls"): GCC's libatomic, on glibc, on AArch64 Linux.
@@ -374,6 +399,24 @@ part of every contract's memory (`Eq pd`, beside the buffers, the reservation an
 state), returned unchanged, so a caller that met this for one call meets it for the next. -/
 def PadOk (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Prop :=
   ∀ p ∈ ps, ∀ k, WideSpan p n k → (∃ q ∈ ps, (k - q).toNat < n) ∨ k ∈ pd
+
+/-- Where libatomic widens no access, the footprint is the buffers themselves, and the padding
+may be empty (or anything). -/
+theorem PadOk.of_not_widens {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64)
+    (h : ∀ p ∈ ps, ¬Widens p n) : PadOk ps n pd := by
+  intro p hp k hk
+  unfold WideSpan at hk
+  rw [ite_eq_right (h p hp)] at hk
+  refine .inl ⟨p, hp, ?_⟩
+  rw [BitVec.toNat_sub]
+  have := k.isLt
+  omega
+
+/-- A size of 16 or more is never widened: every call of 17 bytes or more takes the lock and
+copies exactly. -/
+theorem PadOk.of_size {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64) (h : 16 ≤ n) :
+    PadOk ps n pd :=
+  PadOk.of_not_widens pd fun _ _ hw => by unfold Widens at hw; omega
 
 /-- **The libatomic runtime is ready for a call** with the stack allowance `A`, the `n`-byte
 buffers at `ps` and the padding `pd`: the allowance covers the runtime's stack use, and the
