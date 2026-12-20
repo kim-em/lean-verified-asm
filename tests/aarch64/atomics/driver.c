@@ -15,13 +15,14 @@
 
    Every failure names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The claims and their
    controls"). LXA_ATOMICS_SELFTEST breaks one of the driver's own checks for run.sh's controls
-   (`cmodel`, `reorder`, `exit`: see `selftest` below), and LXA_ATOMICS_SIGILL_STOP stops sigill
+   (`cmodel`, `reorder`, `exit`, `retrykind`: see `selftest` below), and LXA_ATOMICS_SIGILL_STOP stops sigill
    early.
 
    Every check's result is a ledger line, `RUN <check> <case> <cpu> done EVIDENCE|fail <why>|skip
    <why>` (tests/aarch64/atomics/matrix.py join reads them, and refuses a done without its
-   evidence): `calls=N` (the checked calls) for single, canary, forced and retry, and
-   `calls=a,b,c,d` (each thread's) for race. The driver itself exits 0 unless the harness is
+   evidence): `calls=N` (the checked calls, counted per kind of call) for single, canary,
+   forced and retry (a strong compare-exchange's retry `calls=RETRYOK,RETRY`, each kind's
+   apart), and `calls=a,b,c,d` (each thread's) for race. The driver itself exits 0 unless the harness is
    broken (2: a usage error or M below 64).
 
    single: per row, at every naturally aligned offset of its object in the first 16 bytes of a
@@ -122,8 +123,9 @@ static const char *cpu = "native";
 static int hw_lse, hw_rcpc;
 /* LXA_ATOMICS_SELFTEST, run.sh's controls of the driver's own checks: `cmodel` (the C model of
    fetch_nand computes fetch_and), `reorder` (an exchange race's first round replaced by a whole
-   chain that visits thread 0's second exchange before its first) and `exit` (exit 1 after a
-   complete report: run.sh checks every driver's exit status). */
+   chain that visits thread 0's second exchange before its first), `exit` (exit 1 after a
+   complete report: run.sh checks every driver's exit status) and `retrykind` (a strong
+   compare-exchange's retryok calls made as retry calls). */
 static const char *selftest = "";
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -223,7 +225,9 @@ static void (*caller)(void (*)(void), const uint64_t *, uint64_t *) = atomics_ca
    is checked as a failure that observed the object (every other invariant included), and
    returns `spurious` if it passes those checks: only then may the caller retry it. */
 static char why[512];
+static long ncalls[6];   /* the calls of each kind (exit) made: the ledger's counts, per kind */
 static const char *one(const struct arow *r, int off, int x, int k) {
+  ncalls[x]++;
   const int n = r->size ? r->size : 8;
   const uint64_t m = maskof(n);
   uint64_t in[31], out[33];
@@ -348,22 +352,25 @@ static int single(int reps, const char *only) {
     const int nk = NDIRECTED + reps;
     long scalls = 0, fcalls = 0;
     if (r->op == FENCE) {
-      for (int k = 0; k < nk && !sfail; k++, scalls++)
+      const long before = ncalls[EX_OP];
+      for (int k = 0; k < nk && !sfail; k++)
         if (one(r, 0, EX_OP, k)) { snprintf(sbuf, sizeof sbuf, "%s", why); sfail = sbuf; }
+      scalls = ncalls[EX_OP] - before;
     } else {
       for (int off = 0; off < 16; off += n)
         for (int j = 0; j < nx; j++) {
           const char *f = NULL;
-          long calls = 0;
+          const long before = ncalls[exits[j]];
           const int kn = exits[j] == EX_MISMATCH && 8 * n > nk ? 8 * n : nk;   /* every bit */
           for (int k = 0; k < kn && !f; k++) {
-            f = one(r, off, exits[j], k); calls++;
+            f = one(r, off, exits[j], k);
             /* A weak compare-exchange may fail spuriously (architecturally allowed): a success
                case that failed, with every invariant of a failure checked, is retried up to 8
                times. Any other diagnostic counts at once. */
-            for (int t = 0; f == spurious && t < 8; t++) { f = one(r, off, exits[j], k); calls++; }
+            for (int t = 0; f == spurious && t < 8; t++) f = one(r, off, exits[j], k);
             if (f == spurious) f = "[claim single.weak-bounded] the weak compare-exchange failed spuriously 9 times running";
           }
+          const long calls = ncalls[exits[j]] - before;   /* this exit's, counted by one() */
           scalls += calls;
           if (exits[j] == EX_WEAKFAIL) fcalls += calls;
           if (f) {
@@ -385,12 +392,17 @@ static int single(int reps, const char *only) {
       /* A strong compare-exchange the retryok kind first, then every retry row the interference
          kind, with an interference value differing in each bit in turn. */
       const char *f = NULL;
-      long calls = 0;
+      const long ok0 = ncalls[EX_RETRYOK], re0 = ncalls[EX_RETRY];
       const int kr = 8 * n > nk ? 8 * n : nk;
-      if (r->op == CAS) for (int k = 0; k < nk && !f; k++, calls++) f = one(r, 0, EX_RETRYOK, k);
-      for (int k = 0; k < kr && !f; k++, calls++) f = one(r, 0, EX_RETRY, k);
+      /* (The `retrykind` self-test runs the first kind as the second.) */
+      const int first = strcmp(selftest, "retrykind") ? EX_RETRYOK : EX_RETRY;
+      if (r->op == CAS) for (int k = 0; k < nk && !f; k++) f = one(r, 0, first, k);
+      for (int k = 0; k < kr && !f; k++) f = one(r, 0, EX_RETRY, k);
+      /* The counts per kind, as one() counted them: a strong compare-exchange's retryok and
+         retry calls apart, so that each kind's count is checked on its own. */
       if (f) printf("RUN retry %s %s fail %s\n", r->id, cpu, f);
-      else printf("RUN retry %s %s done calls=%ld\n", r->id, cpu, calls);
+      else if (r->op == CAS) printf("RUN retry %s %s done calls=%ld,%ld\n", r->id, cpu, ncalls[EX_RETRYOK] - ok0, ncalls[EX_RETRY] - re0);
+      else printf("RUN retry %s %s done calls=%ld\n", r->id, cpu, ncalls[EX_RETRY] - re0);
     }
   }
   return 0;

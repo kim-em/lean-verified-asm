@@ -211,8 +211,9 @@ for seed in "${seeds[@]}"; do
     # failed LEDGER CHECK CASE: the reason of CASE's first failure in LEDGER, if any.
     failed() { grep -m1 -E "^RUN $2 $3 [^ ]+ fail " "$1" | cut -d' ' -f6-; }
     # expect NAME MODE CPU ROW (CHECK CASE)...: link the mutant, run the driver (MODE single,
-    # race or sigill), which must exit 0 with the row's report complete (its single or race
-    # record; sigill: a whole report), and require every listed failure. The diagnostic is each
+    # race or sigill), which must exit 0 with the row's report whole (matrix.py report: every
+    # case of the row once, done with the budget's evidence or failed; sigill: a whole report),
+    # and require every listed failure. The diagnostic is each
     # case's own reason, separated by `<|>`: the claims check requires the claim in each.
     expect() {
       local name=$1 md=$2 c=$3 id=$4 m=$tmp/mut/$1 ok=1 why="" r st=0 rec; shift 4
@@ -225,8 +226,9 @@ for seed in "${seeds[@]}"; do
         *) on "$c" "$m/driver" single "$c" "$reps" "$id" > "$m/ledger" 2>&1 || st=$?; rec=single ;;
       esac
       [ $st -eq 0 ] || { control "$name" missed "the run exited $st: $(tail -1 "$m/ledger" | cut -c1-100)"; return; }
-      [ $rec = sigill ] || grep -qE "^RUN $rec $id [^ ]+ (done|fail) " "$m/ledger" ||
-        { control "$name" missed "the report has no $rec record of $id"; return; }
+      if [ $rec != sigill ] && ! r=$(python3 -I "$dir/matrix.py" report "$m/ledger" "$id" $rec --reps "$reps" --race-m "$race_m"); then
+        control "$name" missed "the row's report is not whole: $(head -1 <<< "$r")"; return
+      fi
       while [ $# -gt 0 ]; do
         r=$(failed "$m/ledger" "$1" "$2")
         if [ -n "$r" ]; then why="${why:+$why <|> }$1 $2: $r"
@@ -519,6 +521,23 @@ for seed in "${seeds[@]}"; do
         else why="${why:+$why <|> }$k: $(diags "$d")"; fi
       done
       if [ $ok = 1 ]; then control "join-$v" caught "$why"; else control "join-$v" missed "$why"; fi
+    done
+    # A strong compare-exchange's retry record from a driver whose retryok calls ran as retry
+    # calls (the same total), in place of the clean one.
+    mkdir -p "$tmp/mut/retry-kinds"
+    LXA_ATOMICS_SELFTEST=retrykind on $ref "$t/driver" single $ref "$reps" $c4 > "$tmp/mut/retry-kinds/ledger" 2>&1
+    rk=$(grep -m1 "^RUN retry $c4 " "$tmp/mut/retry-kinds/ledger" | cut -d' ' -f6)
+    awk -v c="$c4" -v u="$ref" -v e="$rk" '$2 == "retry" && $3 == c && $4 == u { $6 = e } { print }' "$t/ledger" > "$tmp/l-retry-kinds"
+    if d=$(join retry "$tmp/l-retry-kinds"); then control retry-kinds missed "${rk:-no record} accepted"
+    else control retry-kinds caught "$(diags "$d" 1)"; fi
+    # A mutant's report with one placement missing, and with a targeted case also done: neither
+    # is a whole report.
+    mw=$tmp/mut/cas-writeback-wide/ledger
+    grep -v -F "RUN canary $w1@1@mismatch " "$mw" > "$tmp/r-placement"
+    { cat "$mw"; echo "RUN canary $w1@0@mismatch $ref done calls=$((8 + reps))"; } > "$tmp/r-contradict"
+    for v in placement contradict; do
+      if d=$(python3 -I "$dir/matrix.py" report "$tmp/r-$v" $w1 single --reps "$reps" --race-m "$race_m"); then control "mutant-$v" missed "accepted"
+      else control "mutant-$v" caught "$(diags "$d" 1)"; fi
     done
     # A canary record of a compare-exchange's mismatch exit with the directed values only (not
     # every bit), and an exchange race record whose threads made M calls (not whole rounds).

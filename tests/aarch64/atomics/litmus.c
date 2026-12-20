@@ -53,8 +53,8 @@
    -selftest breaks one check, which must then fail the batch (exit 3): drop and range break one
    result record per round after the run (the sentinel left, or the value 0x100), perm makes the
    visiting order visit one instance twice, cpu makes each worker expect the CPU after its own,
-   reset leaves one location 1 after the reset, and bins (with -check) bins each outcome with r0
-   and r1 swapped.
+   reset leaves one location 1 after the reset, and bins swaps the arguments of count()'s tally
+   (with -check, the probe's bins pass sees it).
    -check runs, instead of the batches, the kernel probe (`probe` below): each thread's kernel
    alone, single-threaded, on values that tell every access apart, its results and stores
    checked exactly, then on 0s and 1s whose four outcomes have distinct counts, the histogram
@@ -279,8 +279,7 @@ static void gkern(struct batch *b, int t) {
 
 /* The outcome bin of an instance's results (00, 01, 10, 11: r0 r1), and the test's relaxed one
    (MP 1,0; SB 0,0): the count's and the kernel probe's. */
-static int swap_bins;   /* the bins control (-selftest bins) */
-static int outcome(uint64_t r0, uint64_t r1) { return swap_bins ? (int)(r1 * 2 + r0) : (int)(r0 * 2 + r1); }
+static int outcome(uint64_t r0, uint64_t r1) { return (int)(r0 * 2 + r1); }
 static int relaxed_bin(const struct test *t) { return t->mp ? 2 : 0; }
 
 static void fail(struct batch *b, const char *what, size_t i) {  /* [relay] the definition: every caller's WHAT is tagged */
@@ -359,7 +358,8 @@ static void count(struct batch *b) {
     if (*(volatile uint64_t *)b->loc0[i] != 1 || *(volatile uint64_t *)b->loc1[i] != 1) {
       fail(b, "[claim engine.publication] a location was not published (it does not hold 1 after the round)", i); return;
     }
-    b->counts[outcome(r0, r1)]++;
+    /* The tally (the bins control, -selftest bins, swaps its arguments). */
+    b->counts[b->c->selftest == 6 ? outcome(r1, r0) : outcome(r0, r1)]++;
   }
   b->rounds++;
   b->instances += K;
@@ -486,9 +486,10 @@ static int run_batch(const struct cfg *c, const struct test *t) {
    shows). The results must be exactly the values loaded (zero-extended at the width; MP data 8
    bytes), the loaded locations unchanged, and the stores exactly 1 at the width.
    The bins pass: each instance loads 0 or 1 (MP flag and data; SB each thread's load) by an
-   assignment that gives the four outcomes 00, 01, 10, 11 distinct counts, and the histogram
-   (outcome()) must hold exactly those counts in those bins, and the relaxed bin its outcome's:
-   bins swapped or mislabelled show. */
+   assignment that gives the four outcomes 00, 01, 10, 11 distinct counts; the round's records
+   are then tallied by count(), the tally of the real rounds (every location set to 1, as a
+   round publishes it), and its histogram must hold exactly those counts in those bins, and the
+   relaxed bin its outcome's: bins swapped or mislabelled show. */
 #define JUNK 0xA5C3A5C3A5C3A5C3ull
 static uint64_t pval(uint64_t *s, unsigned w) {
   const uint64_t x = rnd(s);
@@ -567,7 +568,16 @@ static int probe(const struct cfg *c, const struct test *t) {
     if (b->res0[i] != BIT_R0[o] || b->res1[i] != BIT_R1[o])
       PFAIL("[claim engine.kernels] the bins pass recorded %#llx,%#llx (want %llu,%llu), instance %zu", (unsigned long long)b->res0[i],
             (unsigned long long)b->res1[i], (unsigned long long)BIT_R0[o], (unsigned long long)BIT_R1[o], i);
-    else bins[outcome(b->res0[i], b->res1[i])]++;
+  }
+  /* The production tally: count() over the round's records, every location published. */
+  if (!why[0]) {
+    for (size_t i = 0; i < K; i++) { LD(b->loc0[i]) = 1; LD(b->loc1[i]) = 1; }
+    memset(b->counts, 0, sizeof b->counts);
+    b->instances = b->rounds = 0;
+    clock_gettime(CLOCK_MONOTONIC, &b->t0);
+    count(b);
+    if (b->error) PFAIL("[relay] count() refused the bins pass's records (above)");
+    for (int k = 0; k < 4; k++) bins[k] = b->counts[k];
   }
   for (int k = 0; k < 4 && !why[0]; k++)
     for (int j = 0; j < k; j++)
@@ -628,7 +638,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(o, "-selftest")) {
       if (!strcmp(v, "drop")) c.selftest = 1; else if (!strcmp(v, "range")) c.selftest = 2;
       else if (!strcmp(v, "perm")) c.selftest = 3; else if (!strcmp(v, "cpu")) c.selftest = 4;
-      else if (!strcmp(v, "reset")) c.selftest = 5; else if (!strcmp(v, "bins")) { c.selftest = 6; swap_bins = 1; }
+      else if (!strcmp(v, "reset")) c.selftest = 5; else if (!strcmp(v, "bins")) c.selftest = 6;
       else return usage();
     }
     else if (!strcmp(o, "-delay")) {

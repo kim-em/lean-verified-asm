@@ -27,7 +27,9 @@
 #   - the paths (its control flow from the entry: each instruction to the next, a branch to its
 #     target too, or only, for b; ret, br and a branch out of the function end a path): every
 #     access and barrier must lie on a path from the entry, and every barrier on every path from
-#     the entry to an end (so that a fence's dmb cannot be branched over).
+#     the entry to an end (so that a fence's dmb cannot be branched over); no instruction the
+#     entry reaches may fall through the end of the extent (a missing ret); and the loop shape
+#     counts only back-edges the entry reaches.
 # The retry expectation comes from the instruction family, not the other side: a function with a
 # load-exclusive has exactly one back-edge to one, unless its row is a weak compare-exchange,
 # which has none; a function without one has none. Both sides must meet it, have no call, and
@@ -47,7 +49,9 @@
 # --mutant): ordering dropped from a load and a store,
 # ldapr strengthened to ldar, swpal weakened to swpa (sequence), a release fence's dmb ish as dmb
 # ishld (barrier operand), an acq_rel fence branching over its dmb ish and a load over its ldr
-# (reachable), a seq_cst fence whose dmb ish a cbnz can skip (barrier path), an 8-byte load's
+# (reachable), a seq_cst fence whose dmb ish a cbnz can skip (barrier path), an exchange
+# branching over its retry cbnz (retry expectation) and one without its ret (fall-through),
+# an 8-byte load's
 # register as w (width), a byte ldxrb as ldxrh (size
 # suffix), an ldadda's destination the zero register (zero destination), a strong
 # compare-exchange exiting on a store failure and an LSE-path fetch_nand without its back-edge
@@ -137,7 +141,7 @@ def keys(od):
     for fn, (sec, lo, size) in syms.items():
         mine = [x for x in ins.get(sec, []) if lo <= x[0] < lo + size]
         at = {a: mn for a, mn, _ in mine if mn != 'RELOC'}
-        dead, skipped = paths(mine, at, lo)
+        live, dead, skipped, fall = paths(mine, at, lo)
         seq, back, calls = [], 0, set()
         for a, mn, ops in mine:
             if mn == 'RELOC' or mn in ('bl', 'blr', 'br'): calls.add(a); continue
@@ -146,7 +150,8 @@ def keys(od):
                 # A branch resolved to a target outside the function's extent (a tail call to
                 # a helper, with no relocation) counts as a call.
                 if not t or int(t.group(1), 16) not in at: calls.add(a); continue
-                if int(t.group(1), 16) < a and LDX.match(at[int(t.group(1), 16)]): back += 1
+                # A back-edge to a load-exclusive counts only if the entry reaches it.
+                if a in live and int(t.group(1), 16) < a and LDX.match(at[int(t.group(1), 16)]): back += 1
                 continue
             regs = re.findall(r'\b([wx])(?:\d+|zr)\b', ops.split('[')[0])
             zero = re.findall(r'\b[wx](\d+|zr)\b', ops.split('[')[0])
@@ -161,24 +166,28 @@ def keys(od):
                 tok = f'{mn}:{"".join(regs)}'
                 if re.fullmatch(LSE_OP, mn): tok += ':zd' if zero[1] == 'zr' else ':rd'
                 seq.append(tok)
-        out[fn] = (tuple(seq), back, len(calls), len(at), dead, skipped)
+        out[fn] = (tuple(seq), back, len(calls), len(at), dead, skipped, fall)
     return out
 
 ACCESS = re.compile(r'^(ld|st|cas|swp|clrex|dmb|dsb|isb)')
 
+FALL, OUT = 'fall', 'out'   # a successor past the function's extent: falling through it, a branch
+
 def paths(mine, at, lo):
     """The function's control flow (each instruction to the next, a branch to its target as
-    well, or only, for b; ret, br and a branch out of the function end a path): the accesses and
-    barriers no path from the entry reaches, and the barriers some path from the entry to an end
-    avoids (both as 'mnemonic+offset')."""
+    well, or only, for b; ret, br and a branch out of the function end a path, and so does
+    falling through the end of its extent, which is a failure): the instructions the entry
+    reaches (LIVE), the accesses and barriers it does not reach, the barriers some path from the
+    entry to an end avoids, and the reached instructions that fall through the extent's end (the
+    last three as 'mnemonic+offset')."""
     insns = [(a, mn, ops) for a, mn, ops in mine if mn != 'RELOC']
     nxt = {insns[i][0]: insns[i + 1][0] for i in range(len(insns) - 1)}
     def succ(a, mn, ops):
         t = re.search(r'\b([0-9a-f]+) <', ops)
         tgt = int(t.group(1), 16) if t and BR.match(mn) else None
         if mn in ('ret', 'br'): return []
-        out = [] if mn == 'b' else [nxt.get(a)]   # None: the end of the function
-        if BR.match(mn): out.append(tgt if tgt in at else None)
+        out = [] if mn == 'b' else [nxt.get(a, FALL)]
+        if BR.match(mn): out.append(tgt if tgt in at else OUT)
         return out
     edges = {a: succ(a, mn, ops) for a, mn, ops in insns}
     def reach(avoid):
@@ -188,7 +197,7 @@ def paths(mine, at, lo):
             if a in seen: continue
             seen.add(a)
             for b in edges[a]:
-                if b is None: end = True
+                if b in (FALL, OUT): end = True
                 elif b != avoid and b not in seen: todo.append(b)
             if not edges[a]: end = True
         return seen, end
@@ -196,7 +205,8 @@ def paths(mine, at, lo):
     acc = [(a, mn) for a, mn, _ in insns if ACCESS.match(mn)]
     dead = [f'{mn}+{a - lo}' for a, mn in acc if a not in live]
     skipped = [f'{mn}+{a - lo}' for a, mn in acc if a in live and mn in ('dmb', 'dsb', 'isb') and reach(a)[1]]
-    return dead, skipped
+    fall = [f'{mn}+{a - lo}' for a, mn, _ in insns if a in live and FALL in edges[a]]
+    return live, dead, skipped, fall
 
 def why(a, b):
     """The key two different sequences differ in, with its claim."""
@@ -226,13 +236,14 @@ def compare(matrix, ours_od, gcc_ods, comp):
         if where != [path]: print(f'{case} fail [claim gcc.peer-path] the GCC peer {n} is in the {where[0]} object, not the {path} one'); continue
         peer = gcc[path][n]
         errs = []
-        for side, (seq, back, calls, _, dead, skipped) in (('ours', ours[n]), ('gcc', peer)):
+        for side, (seq, back, calls, _, dead, skipped, fall) in (('ours', ours[n]), ('gcc', peer)):
             ldx = any(LDX.match(t.split(':')[0]) for t in seq)
             want = 1 if ldx and r[0] != 'cas_weak' else 0
             if back != want: errs.append(f'[claim gcc.retry] retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
             if calls: errs.append(f'[claim gcc.calls] calls: {side} has {calls}')
             if dead: errs.append(f'[claim gcc.reachable] {side}: no path from the entry reaches {" ".join(dead)}')
             if skipped: errs.append(f'[claim gcc.barrier-path] {side}: a path from the entry to the end avoids {" ".join(skipped)}')
+            if fall: errs.append(f'[claim gcc.fallthrough] {side}: {" ".join(fall)} falls through the end of the function\'s extent')
         if not errs and ours[n][:3] != peer[:3]:
             errs.append(f'{why(ours[n][0], peer[0])}: ours {" ".join(ours[n][0])} | gcc {" ".join(peer[0])}')  # [relay] why() names the claim
         print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][3]},{peer[3]}'))  # [relay] errs are tagged
@@ -241,7 +252,7 @@ a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
 elif a[0] == 'compare': compare(a[1], a[2], a[4:], a[3])
 elif a[0] == 'keys':
-    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k[0]), k[1], k[2], k[3], k[4], k[5])
+    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k[0]), *k[1:])
 PY
 py() { python3 -I "$tmp/cmp.py" "$@"; }
 
@@ -324,6 +335,10 @@ mut fence-ishld fence.-.release.-.baseline 's/^\tdmb ish$/\tdmb ishld/1'
 # conditional branch can skip, and a load branching over its load.
 mut fence-skip fence.-.acq_rel.-.baseline 's/^\tdmb ish$/\tb 1f\n\tdmb ish\n1:/1'
 mut fence-cond-skip fence.-.seq_cst.-.baseline 's/^\tdmb ish$/\tcbnz x0, 1f\n\tdmb ish\n1:/1'
+# An exchange branching over its retry edge (cbnz), so that a failed store-exclusive returns,
+# and one whose ret is removed, falling through its extent into a trap.
+mut retry-dead exchange.4.relaxed.-.baseline 's/^\t(cbnz w\d+, \.La\d+_retry)$/\tb 1f\n\t\1\n1:/1'
+mut no-ret exchange.4.relaxed.-.baseline 'd/^\tret$/1' 's/^(\.Lend_lxa_a_exchange_4_relaxed_baseline:)$/\1\n\tudf #0/1'
 mut load-dead load.8.relaxed.-.baseline 's/^\tldr (x\d+), (\[x\d+\])$/\tb 1f\n\tldr \1, \2\n1:\n\tmovz \1, #0, lsl #0/1'
 mut load-w load.8.acquire.-.baseline 's/^\tldar x(\d+), /\tldar w\1, /1'
 mut ldxrh fetch_add.1.relaxed.-.baseline 's/^\tldxrb /\tldxrh /1'
