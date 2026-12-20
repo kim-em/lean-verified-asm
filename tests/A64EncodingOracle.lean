@@ -52,20 +52,26 @@ hexadecimal and negative spellings of logical immediates), and the checker
   sample's registers, `exclOverlap`): `as` must warn of each and, without `--fatal-warnings`,
   give the word of the sample's own fields (`exclusiveWord`), which the decoder must refuse.
 * **operand patterns**: every form of step 20.5 with register slots is sampled at every
-  equality pattern of them (`slotPatterns`), and `casp` at every pair of pair classes
-  (`pairClass`, derived over every pair of registers) and, for the valid pairs, every base
-  alias (`caspPatterns`, from the classes alone). `gen` reads each
-  sample's form (`Form.ofInstr`) and pattern back from its operands and requires every form
-  of the inventory (`Form.all`, independent of the generator) and all its patterns, and
-  requires the checker to accept exactly the samples whose operands `operandsValid` allows,
-  and to refuse the others as `unencodable` under every subset of the features.
+  equality pattern of them (`slotPatterns`) but `casp`, at every value of each slot
+  (`slotSample`), and `casp` at all 32 × 32 values of each pair with the other pair valid, and
+  at every base. `gen` reads each sample's form (`Form.ofInstr`), pattern and slot values back
+  from its operands and requires every form of the inventory (`Form.all`, independent of the
+  generator), all its patterns, every value of each slot in an accepted sample (`slotValues`)
+  and `casp`'s full sweeps, and requires the checker to accept exactly the samples whose
+  operands `operandsValid` allows, and to refuse the others as `unencodable` under every
+  subset of the features.
+* **single-bit mutants** of every distinct accepted word of step 20.5's forms
+  (`mutantWords`): the decoder must refuse each that `objdump -M no-aliases` calls undefined,
+  and decode each it reads as one of the forms (`formMnemonics`) to one with its mnemonic, which
+  `as` assembles back to the mutant, unless it refuses it by design (`byDesignRefusal`).
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
 * `gen MODE SEED DIR` writes `cases.s`, `refused.s`, `gated-F.s` and `gated-F-on.s` for each
   feature `F` (with every other feature, and with `F` alone) with the words expected of the
   latter (`gated-F-on.bin`), `inst.s` and `inst-words.s` (the samples printed as their word:
-  their comments' mnemonics and their words), `unpredictable.s`, `link.s` and `link-args.txt` (`ld`'s arguments for the far samples), and fails (1) if
+  their comments' mnemonics and their words), `unpredictable.s`, `malformed.s`, `mutants.s`
+  and `mutants-dec.s` (the mutants, and the decoder's readings of them), `link.s` and `link-args.txt` (`ld`'s arguments for the far samples), and fails (1) if
   the checker accepts a feature-gated sample without its feature or refuses a far sample.
 * `compare MODE SEED DIR` reads `as`'s output for `cases.s` (`text.bin`, the `.text` bytes;
   `syms.txt`, `nm`; `relocs.txt`, `readelf -rW`), checks every accepted sample, and writes
@@ -80,8 +86,9 @@ Every instance is one 4-byte word, so `as`'s layout and ours are the same. The s
 * `split MODE SEED DIR` reads `as`'s messages for `refused.s` (`refused.err`) and writes
   `refused-ok.s`, the lines `as` accepted, each after a label `r_<j>`.
 * `refusals MODE SEED DIR` classifies the refused samples, with `objdump` of `refused-ok.s`
-  assembled (`dis_refused.txt`), and decodes `as`'s words for `unpredictable.s`
-  (`unpredictable.bin`).
+  assembled (`dis_refused.txt`), decodes `as`'s words for `unpredictable.s`
+  (`unpredictable.bin`), and checks the decoder on the mutants against `objdump`
+  (`mutants.dis`) and `as` (`mutants-dec.bin`).
 -/
 
 open Kraken.AArch64 AArch64Asm AArch64Asm.Encode VerifiedAsm.Encode
@@ -986,85 +993,17 @@ def patternOf (rs : List Nat) : List Nat × Option Nat :=
     | none => (acc ++ [seen.length], seen ++ [r])) (([] : List Nat), ([] : List Nat))
   (rgs, seen.idxOf? 31)
 
-/-- A `casp` pair's class, from its two register numbers `a`, `b`: whether `a` is even, is 30,
-is 31, and whether `b` is the next, is 31, is `a` itself. -/
-structure PairClass where
-  even : Bool
-  is30 : Bool
-  is31 : Bool
-  next : Bool
-  b31 : Bool
-  same : Bool
-  deriving DecidableEq, Hashable, Repr
+/-- The values every register slot must take in an accepted sample (`gen` checks each form's
+slots): every register, 0 to 31 (31 the zero register, or `sp` in a base slot), but in a `casp`
+pair, whose first register is even and second the next: the even ones first, the odd second. -/
+def slotValues (casp : Bool) (j : Nat) : List Nat :=
+  if casp && j < 4 then (List.range 16).map fun r => 2 * r + j % 2 else List.range 32
 
-def pairClass (a b : Nat) : PairClass :=
-  ⟨a % 2 == 0, a == 30, a == 31, b == a + 1, b == 31, b == a⟩
-
-/-- Whether a pair class is a valid `casp` pair, by the Arm ARM: an even register and the next
-(`x30, xzr` among them). -/
-def PairClass.valid (c : PairClass) : Bool := c.even && c.next
-
-/-- Every class some pair of registers has (`pairClass` over all 32 × 32 pairs): thirteen,
-an even register repeated (`x2, x2`), `x30` with another register and an even register below 30
-with `xzr` among them. -/
-def pairClasses : List PairClass :=
-  ((List.range 32).flatMap fun a => (List.range 32).map (pairClass a)).eraseDups
-
-#guard pairClasses.length == 13
-
-/-- A class's representative pair from register `o` up: the first register `a ≥ o` with a
-second register of the class, the first from `a + 1 + o` on (wrapping past 31), so that the
-representatives from `x0` and `x4` up differ unless the class has one member. -/
-def pairRep (o : Nat) (c : PairClass) : Nat × Nat :=
-  let cands := ((List.range 32).filter (· ≥ o)).flatMap fun a =>
-    (List.range 32).map fun j => (a, (a + 1 + o + j) % 32)
-  (cands.find? fun (a, b) => pairClass a b == c).getD (31, 31)
-
-/-- A `casp` sample's pattern from its register numbers: its pairs' classes, whether the pairs
-are identical, and where its base is: at `s`, `s2`, `t`, `t2` (0 to 3, the first that
-matches), outside them (4), or `sp` (5). -/
-def caspPatternNums (s s2 t t2 n : Nat) : PairClass × PairClass × Bool × Nat :=
-  let pos := if n == 31 then 5 else ([s, s2, t, t2].idxOf? n).getD 4
-  (pairClass s s2, pairClass t t2, s == t && s2 == t2, pos)
-
-/-- The `casp` operands every `casp` form is sampled at (`s`, `s2`, `t`, `t2`, base): every
-pair of reachable classes (`pairClasses`; the compare pair from `x0` up, the new pair from
-`x4` up), the base `x8`; and each pair of valid pairs, distinct and identical, the base at each
-of their registers but `xzr` (31 as the base is `sp`), at `x8`, and at `sp`. -/
-def caspSpec : List (Nat × Nat × Nat × Nat × Nat) :=
-  let grid := pairClasses.flatMap fun c => pairClasses.map fun c' =>
-    let ((s, s2), (t, t2)) := (pairRep 0 c, pairRep 4 c')
-    (s, s2, t, t2, 8)
-  let valid := pairClasses.filter (·.valid)
-  let pairs := (valid.flatMap fun c => valid.map fun c' => (pairRep 0 c, pairRep 4 c')) ++
-    valid.map fun c => (pairRep 0 c, pairRep 0 c)
-  grid ++ pairs.flatMap fun ((s, s2), (t, t2)) =>
-    (([s, s2, t, t2, 8].filter (· != 31)).eraseDups ++ [31]).map fun b => (s, s2, t, t2, b)
-
-/-- How many register pairs a class has: one for `x30, xzr`, the only pair whose first register
-is 30 and second the next, and for `xzr, xzr`. -/
-def PairClass.members (c : PairClass) : Nat :=
-  ((List.range 32).flatMap fun a => (List.range 32).filter fun b => pairClass a b == c).length
-
-/-- The `casp` patterns every `casp` form must have, from the classes alone (not `caspSpec`):
-every pair of reachable classes with the base outside (identical pairs exactly when both are
-the same one-member class); and each pair of valid classes, distinct pairs and (for the same
-class) identical ones, the base at `s`, at `s2` unless it is `xzr`, at `t` and `t2` (unless
-`xzr`) when the pairs are distinct, outside, and at `sp`. -/
-def caspPatterns : List (PairClass × PairClass × Bool × Nat) :=
-  let grid := pairClasses.flatMap fun c => pairClasses.map fun c' =>
-    (c, c', c == c' && c.members == 1, 4)
-  let valid := pairClasses.filter (·.valid)
-  let aliases := valid.flatMap fun c => valid.flatMap fun c' =>
-    let sames := if c != c' then [false] else if c.members == 1 then [true] else [false, true]
-    sames.flatMap fun same =>
-      let pos := [0, 1, 2, 3].filter fun p =>
-        !(p == 1 && c.b31) && !(same && p ≥ 2) && !(p == 3 && c'.b31)
-      (pos ++ [4, 5]).map fun p => (c, c', same, p)
-  (grid ++ aliases).eraseDups
-
-#guard (caspSpec.map fun (s, s2, t, t2, b) => caspPatternNums s s2 t t2 b).eraseDups.length ==
-  caspPatterns.length
+/-- The other slots of a per-slot sample: slot `j` of `k` is `v`, the others distinct registers
+below 31 and not `v` (so no two slots alias, and every form's sample is valid). -/
+def slotSample (k j v : Nat) : List Nat :=
+  let others := ((List.range 31).filter (· != v)).take (k - 1)
+  others.take j ++ [v] ++ others.drop j
 
 /-- An even register (`casp`'s pairs start at one), and now and then an odd one. -/
 def pairStart : G Nat := do
@@ -1143,12 +1082,43 @@ def genAtomic (m : Mode) : Gen Unit := do
   for mk in storePairOps do
     for p in slotPatterns 4 do
       if let [s, t, t2, b] := p then emit' cls (mk s t t2 b)
+  -- Every value, 0 to 31, in each register slot (`slotValues`), the other slots distinct
+  -- registers below 31 (`slotSample`; `gen` checks each form's slots).
+  for mk in orderedOps ++ loadExclOps do
+    for j in [0:2] do
+      for v in [0:32] do
+        if let [t, b] := slotSample 2 j v then emit' cls (mk t b)
+  for mk in storeExclOps do
+    for j in [0:3] do
+      for v in [0:32] do
+        if let [s, t, b] := slotSample 3 j v then emit' cls (mk s t b)
+  for mk in loadPairOps do
+    for j in [0:3] do
+      for v in [0:32] do
+        if let [t, t2, b] := slotSample 3 j v then emit' cls (mk t t2 b)
+  for mk in storePairOps do
+    for j in [0:4] do
+      for v in [0:32] do
+        if let [s, t, t2, b] := slotSample 4 j v then emit' cls (mk s t t2 b)
   let cls := "atomic memory operations, cas, casp"
   for mk in lseOps do
     for p in slotPatterns 3 do
       if let [s, t, b] := p then emit' cls (mk s t b)
+  for mk in lseOps do
+    for j in [0:3] do
+      for v in [0:32] do
+        if let [s, t, b] := slotSample 3 j v then emit' cls (mk s t b)
   for mk in caspOps do
-    for (s, s2, t, t2, b) in caspSpec do emit' cls (mk s s2 t t2 b)
+    -- Every value of each pair, the other a valid pair (`gen` checks the checker against the
+    -- even-and-next rule on each): the compare pair, all 32 × 32, with `x4, x5`; the new pair
+    -- with `x0, x1` (identical pairs among them); base `x8`. And every base, 0 to 31 (`sp`),
+    -- with distinct pairs, identical ones, and `x28, x29` with `x30, xzr`.
+    for a in [0:32] do
+      for b in [0:32] do
+        emit' cls (mk a b 4 5 8)
+        emit' cls (mk 0 1 a b 8)
+    for (s, t) in [(0, 4), (0, 0), (28, 30)] do
+      for b in [0:32] do emit' cls (mk s (s + 1) t (t + 1) b)
   for mk in lseOps do
     -- The overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, `Rs = Rn`).
     for (s, t, b) in [(0, 1, 2), (31, 30, 31), (30, 31, 30), (3, 3, 4), (5, 6, 6), (7, 8, 7)] do
@@ -1184,7 +1154,8 @@ def samples (m : Mode) (seed : Nat) : Array Sample :=
   let gen : Gen Unit := do
     genAddSubImm m; genAddSubExt m; genAddSubShift m; genCarry m; genLogicalImm m
     genLogicalShift m; genMoveWide m; genBitfield m; genExtract m; genDataProc m; genCond m
-    genLoadStore m; genBranches m; genGot m; genTls m; genAtomic m; genUnsupported
+    -- Step 20.5's forms before the branches, whose `tbz` to `i_end` must stay in reach.
+    genAtomic m; genLoadStore m; genBranches m; genGot m; genTls m; genUnsupported
   ((gen.run #[]).run (UInt64.ofNat seed)).1.2
 
 /-- Every feature. -/
@@ -1688,8 +1659,8 @@ def exclOverlap : Instr → Option Bool
   | ⟨_, .LDXP t t2 _⟩ | ⟨_, .LDAXP t t2 _⟩ => some (zrNo t == zrNo t2)
   | _ => none
 
-/-- The register slots of a form of step 20.5 other than `casp`, in the order of its builder
-(`orderedOps`, ..., `lseOps`): the numbers of `s`, `t`, `t2` and the base `n`, where it has
+/-- The register slots of a form of step 20.5, in the order of its builder (`orderedOps`, ...,
+`caspOps`): the numbers of `s` (and `casp`'s `s2`), `t`, `t2` and the base `n`, where it has
 them. -/
 def slotRegs : Instr → Option (List Nat)
   | ⟨_, .LDAR t a⟩ | ⟨_, .LDARB t a⟩ | ⟨_, .LDARH t a⟩ | ⟨_, .LDAPR t a⟩ | ⟨_, .LDAPRB t a⟩
@@ -1702,6 +1673,7 @@ def slotRegs : Instr → Option (List Nat)
   | ⟨_, .STXP s t t2 a⟩ | ⟨_, .STLXP s t t2 a⟩ => some [zrNo s, zrNo t, zrNo t2, spNo a.base]
   | ⟨_, .ATOMIC _ _ s t a⟩ | ⟨_, .ATOMICB _ _ s t a⟩ | ⟨_, .ATOMICH _ _ s t a⟩
   | ⟨_, .CAS _ s t a⟩ | ⟨_, .CASB _ s t a⟩ | ⟨_, .CASH _ s t a⟩ => some [zrNo s, zrNo t, spNo a.base]
+  | ⟨_, .CASP _ s s2 t t2 a⟩ => some [zrNo s, zrNo s2, zrNo t, zrNo t2, spNo a.base]
   | _ => none
 
 /-- `casp`'s two pairs' register numbers. -/
@@ -1802,18 +1774,14 @@ def Form.ofInstr : Instr → Option Form
   | ⟨w, .CASP o ..⟩ => some (.casp o w)
   | _ => none
 
-/-- How many register slots a form has (`slotRegs`), from the Arm ARM's syntax: `casp`'s are
-counted apart (`caspPatterns`), the barriers have none. -/
+/-- How many register slots a form has (`slotRegs`), from the Arm ARM's syntax: the barriers
+have none. -/
 def Form.slots : Form → Nat
-  | .dmb _ | .clrex | .casp .. => 0
+  | .dmb _ | .clrex => 0
   | .ldar _ | .ldapr _ | .stlr _ | .ldxr _ | .ldaxr _ => 2
   | .stxr _ | .stlxr _ | .ldxp _ | .ldaxp _ | .atomic .. | .cas .. => 3
   | .stxp _ | .stlxp _ => 4
-
-/-- A `casp` sample's pattern (`caspPatternNums`), read from its operands. -/
-def caspPatternOf : Instr → Option (PairClass × PairClass × Bool × Nat)
-  | ⟨_, .CASP _ s s2 t t2 a⟩ => some (caspPatternNums (zrNo s) (zrNo s2) (zrNo t) (zrNo t2) (spNo a.base))
-  | _ => none
+  | .casp .. => 5
 
 /-- The feature a form needs (no wildcard: a new form is a missing arm): FEAT_LRCPC for `ldapr`,
 FEAT_LSE for the atomic memory operations, `cas` and `casp`, none for the others. -/
@@ -1897,6 +1865,67 @@ def refusedWord (i : Instr) : Option Nat :=
 assembles, the checker must refuse, and the decoder must refuse. -/
 def unpredictable (is : Array Inst) : Array Inst :=
   is.filter fun i => exclOverlap i.instr == some true
+
+/-- The mnemonics of step 20.5's forms as `objdump -M no-aliases` prints them, from the Arm
+ARM's names (not Kraken's printer): 103. -/
+def formMnemonics : List String :=
+  let ord := ["", "a", "l", "al"]
+  let sz := ["b", "h", ""]
+  ["dmb", "clrex", "ldxp", "ldaxp", "stxp", "stlxp"] ++
+  (["ldar", "ldapr", "stlr", "ldxr", "ldaxr", "stxr", "stlxr"].flatMap fun m => sz.map (m ++ ·)) ++
+  (["ldadd", "ldclr", "ldeor", "ldset", "swp", "cas"].flatMap fun m =>
+    ord.flatMap fun o => sz.map (m ++ o ++ ·)) ++
+  ord.map ("casp" ++ ·)
+
+#guard formMnemonics.length == 103 && formMnemonics.eraseDups.length == 103
+
+/-- Why the decoder refuses a word that `objdump` decodes as one of step 20.5's mnemonics, if
+it is by design, from the word's fields (the Arm ARM's encodings, not the decoder's): a `dmb`
+whose option (`CRm`) has no name (0, 4, 8, 12: Kraken's `BarrierOp` has none); a `clrex` with
+`CRm` other than `1111` (the only one GNU `as` writes); and the CONSTRAINED UNPREDICTABLE
+exclusives (on the fields `size 001000 o2 L o1 Rs o0 Rt2 Rn Rt`): a should-be-one field
+(`(1)(1)(1)(1)(1)`, which `objdump` sometimes ignores) not all ones, `Rs` of an ordered access
+or a load-exclusive, `Rt2` of all but the pairs; and, by `exclOverlap`'s rules, a
+store-exclusive whose `Rs` is its `Rt`, its `Rt2` (a pair) or its `Rn` (not 31), a
+load-exclusive pair with `Rt = Rt2`. -/
+def byDesignRefusal (w : Nat) : Option String :=
+  let f (lo n : Nat) := (w >>> lo) % 2 ^ n
+  if w &&& 0xfffff0ff == 0xd50330bf && [0, 4, 8, 12].contains (f 8 4) then
+    some "a dmb option with no name (CRm 0, 4, 8, 12)"
+  else if w &&& 0xfffff0ff == 0xd503305f && f 8 4 != 15 then some "a clrex with CRm not 1111"
+  else if w &&& 0x3f000000 == 0x08000000 then
+    let (pair, o2, l, o1) := (f 31 1 == 1 && f 21 1 == 1, f 23 1, f 22 1, f 21 1)
+    let (rs, rt2, rn, rt) := (f 16 5, f 10 5, f 5 5, f 0 5)
+    -- The fields that are `(1)(1)(1)(1)(1)`: `Rs` of the ordered accesses and loads, `Rt2` of
+    -- all but the pairs.
+    let rsOnes := o2 == 1 && o1 == 0 || o2 == 0 && l == 1 && (o1 == 0 || pair)
+    let rt2Ones := !pair
+    if (rsOnes && rs != 31) || (rt2Ones && rt2 != 31) then
+      some "a should-be-one field (Rs or Rt2) not 11111, CONSTRAINED UNPREDICTABLE"
+    else if o2 == 0 && l == 0 && (o1 == 0 || pair) &&
+        (rs == rt || (pair && rs == rt2) || (rs == rn && rn != 31)) then
+      some "a CONSTRAINED UNPREDICTABLE store-exclusive (Rs = Rt, Rt2 or Rn)"
+    else if o2 == 0 && l == 1 && pair && rt == rt2 then
+      some "a CONSTRAINED UNPREDICTABLE load-exclusive pair (Rt = Rt2)"
+    else none
+  else none
+
+/-- The single-bit mutants of every distinct accepted word of step 20.5's forms: each word with
+each of its 32 bits flipped, distinct, in a fixed order. -/
+def mutantWords (is : Array Inst) : Array Nat := Id.run do
+  let mut words : Std.HashSet Nat := {}
+  let mut seen : Std.HashSet Nat := {}
+  let mut out : Array Nat := #[]
+  for i in is do
+    unless atomicClasses.contains i.cls do continue
+    let .ok a := i.check | continue
+    let w := readLe a.bytes
+    if words.contains w then continue
+    words := words.insert w
+    for j in [0:32] do
+      let m := w ^^^ (1 <<< j)
+      unless seen.contains m do seen := seen.insert m; out := out.push m
+  return out
 
 /-! ## Files -/
 
@@ -2009,6 +2038,17 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "malformed.s") (".text\n" ++ String.join (malformed.toList.map fun w =>
     s!"\t.inst 0x{hexDigits w}\n"))
   IO.println s!"a64-encoding-oracle: the decoder refuses the words of the fields of all {nref} refused samples whose fields fit the encoding ({malformed.size} distinct malformed casp words)"
+  -- The single-bit mutants of the accepted words (`mutantWords`), as `.inst` (`mutants.s`), for
+  -- `objdump` to decode (`refusals` checks the decoder against it); and the decoder's reading of
+  -- each, where it is one of step 20.5's forms, else the word (`mutants-dec.s`), for `as` to
+  -- assemble back to the mutants.
+  let ms := mutantWords is
+  IO.FS.writeFile (dir / "mutants.s") (".text\n" ++ String.join (ms.toList.map fun w =>
+    s!"\t.inst 0x{hexDigits w}\n"))
+  IO.FS.writeFile (dir / "mutants-dec.s") (header ++ String.join (ms.toList.map fun w =>
+    match AArch64Asm.Decode.decodeBytes (le4 w) with
+    | some d => if (Form.ofInstr d).isSome then s!"\t{Print.instr d}\n" else s!"\t.inst 0x{hexDigits w}\n"
+    | none => s!"\t.inst 0x{hexDigits w}\n"))
   -- The refused exclusives (`unpredictable`): `as` must warn of each, and, without
   -- `--fatal-warnings`, give words the decoder refuses (`refusals`).
   IO.FS.writeFile (dir / "unpredictable.s") (header ++ String.join ((unpredictable is).toList.map
@@ -2066,12 +2106,15 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if statusZrSp i.instr then "not" else ""} printed as its word, as status wzr with base sp is"
       fail := 1
   IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureSubsets.length} feature subsets"
-  -- Every form of the inventory (`Form.all`, independent of the builders) is sampled, with
-  -- every equality pattern of its register slots, and `casp` every pattern of `caspPatterns`,
-  -- each read back from the samples' operands.
+  -- Every form of the inventory (`Form.all`, independent of the builders) is sampled: with
+  -- every equality pattern of its register slots but `casp`'s; every value in each slot
+  -- (`slotValues`) in an accepted sample; and `casp` with all 32 × 32 values of each pair, the
+  -- other a valid one. Each is read back from the samples' operands.
   let mut pats : Std.HashMap Form (Std.HashSet (List Nat × Option Nat)) := {}
-  let mut cpats : Std.HashMap Form (Std.HashSet (PairClass × PairClass × Bool × Nat)) := {}
+  let mut vals : Std.HashMap (Form × Nat) (Std.HashSet Nat) := {}
+  let mut sweeps : Std.HashMap (Form × Bool) (Std.HashSet (Nat × Nat)) := {}
   let mut seen : Std.HashSet Form := {}
+  let validPair (a b : Nat) : Bool := a % 2 == 0 && b == a + 1
   for i in is do
     unless atomicClasses.contains i.cls do continue
     let some f := Form.ofInstr i.instr
@@ -2081,17 +2124,29 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if rs.length != f.slots then
         IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: {rs.length} register slots, not {f.slots}"; fail := 1
       pats := pats.insert f ((pats.getD f {}).insert (patternOf rs))
-    if let some cp := caspPatternOf i.instr then
-      cpats := cpats.insert f ((cpats.getD f {}).insert cp)
+      if i.accepted then
+        for (v, j) in rs.zipIdx do vals := vals.insert (f, j) ((vals.getD (f, j) {}).insert v)
+    if let some ((c, c2), (t, t2)) := caspPairsOf i.instr then
+      if validPair t t2 then sweeps := sweeps.insert (f, false) ((sweeps.getD (f, false) {}).insert (c, c2))
+      if validPair c c2 then sweeps := sweeps.insert (f, true) ((sweeps.getD (f, true) {}).insert (t, t2))
   let mut npat := 0
+  let mut nval := 0
   for f in Form.all do
     unless seen.contains f do
       IO.eprintln s!"FAIL: {reprStr f}: a form of step 20.5 with no sample"; fail := 1; continue
+    for j in [0:f.slots] do
+      let want := slotValues (f matches .casp ..) j
+      let got := vals.getD (f, j) {}
+      nval := nval + want.length
+      let missing := want.filter (!got.contains ·)
+      unless missing.isEmpty do
+        IO.eprintln s!"FAIL: {reprStr f}: register slot {j} has no accepted sample of {missing}"; fail := 1
     if f matches .casp .. then
-      npat := npat + caspPatterns.length
-      for p in caspPatterns do
-        unless (cpats.getD f {}).contains p do
-          IO.eprintln s!"FAIL: {reprStr f}: no sample of the casp pattern {reprStr p}"; fail := 1
+      for (newPair, name) in [(false, "compare"), (true, "new")] do
+        let n := (sweeps.getD (f, newPair) {}).size
+        npat := npat + n
+        unless n == 32 * 32 do
+          IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair valid"; fail := 1
     else if f.slots > 0 then
       -- Independently of `slotPatterns`: the samples' partitions of the `k` slots must be all
       -- `bell k` of them, and their partitions with no block or one block register 31 all
@@ -2105,7 +2160,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           rgss.length == bell k && set.length == bell (k + 1) do
         IO.eprintln s!"FAIL: {reprStr f}: {rgss.length} of the B({k}) = {bell k} partitions of its {k} register slots, {set.length} of the B({k + 1}) = {bell (k + 1)} patterns with register 31"
         fail := 1
-  IO.println s!"a64-encoding-oracle: all {Form.all.length} forms of step 20.5 sampled ({seen.size} seen), with every equality pattern of their register slots ({npat} patterns), and the checker agrees with the operand rules on each sample"
+  IO.println s!"a64-encoding-oracle: all {Form.all.length} forms of step 20.5 sampled ({seen.size} seen), with every equality pattern of their register slots and casp's pairs swept ({npat} patterns and pairs), every value of each slot accepted ({nval} values), and the checker agrees with the operand rules on each sample"
   return fail
 
 /-! ## Reading the tools' output -/
@@ -2678,6 +2733,57 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if exclusiveWord i.instr != some (readLe w) then
         failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w}, not the sample's fields {(exclusiveWord i.instr).map hex8}"
   IO.println s!"a64-encoding-oracle: as gives the CONSTRAINED UNPREDICTABLE exclusives' {us.size} words from their own fields, and the decoder refuses each"
+  -- The single-bit mutants (`mutantWords`) against `objdump -M no-aliases` (`mutants.dis`): an
+  -- undefined word the decoder refuses; one `objdump` decodes as a form of step 20.5
+  -- (`formMnemonics`) the decoder decodes to such a form (with `objdump`'s mnemonic) that
+  -- `as` assembles back to the word (`mutants-dec.bin`), or refuses by design
+  -- (`byDesignRefusal`); the others (neither tool a form of step 20.5) are skipped.
+  let ms := mutantWords (insts m seed)
+  let mut dis : Std.HashMap Nat (String × String) := {}
+  for line in (← IO.FS.readFile (dir / "mutants.dis")).splitOn "\n" do
+    match line.splitOn "\t" with
+    | a :: w :: rest =>
+      if let (some addr, some _) := (parseHex (a.trimAscii.toString.dropEnd 1).toString, parseHex w.trimAscii.toString) then
+        dis := dis.insert addr (w.trimAscii.toString, "\t".intercalate rest)
+    | _ => pure ()
+  let back := (← IO.FS.readBinFile (dir / "mutants-dec.bin")).data.toList
+  if back.length != 4 * ms.size then
+    failures := failures.push s!"mutants-dec.bin has {back.length} bytes, not 4 for each of the {ms.size} mutants"
+  let mut nUndef := 0
+  let mut nForm := 0
+  let mut nSkip := 0
+  let mut byDesign : Std.HashMap String Nat := {}
+  for (w, j) in ms.zipIdx do
+    let some (hw, t) := dis.get? (4 * j)
+      | failures := failures.push s!"mutant {hex8 w}: no objdump line"; continue
+    if parseHex hw != some w then
+      failures := failures.push s!"mutant {hex8 w}: objdump's word at {4 * j} is {hw}"; continue
+    let d := AArch64Asm.Decode.decodeBytes (le4 w)
+    let form := d.bind Form.ofInstr
+    let mn := mnemonic t
+    let shown := d.map Print.instr
+    if (t.splitOn "; undefined").length > 1 then
+      nUndef := nUndef + 1
+      if let some x := shown then failures := failures.push s!"mutant {hex8 w}: objdump calls it undefined, the decoder decodes {x}"
+    else if formMnemonics.contains mn then
+      match d, form with
+      | some d, some _ =>
+        nForm := nForm + 1
+        if mnemonicOf d != mn then
+          failures := failures.push s!"mutant {hex8 w}: objdump decodes {t}, the decoder {Print.instr d}"
+        if readLe ((back.drop (4 * j)).take 4) != w then
+          failures := failures.push s!"mutant {hex8 w}: the decoder decodes {Print.instr d}, which as assembles to {hexWord ((back.drop (4 * j)).take 4)}"
+      | none, _ =>
+        match byDesignRefusal w with
+        | some why => byDesign := byDesign.insert why (byDesign.getD why 0 + 1)
+        | none => failures := failures.push s!"mutant {hex8 w}: objdump decodes {t}, the decoder refuses it"
+      | some d, none => failures := failures.push s!"mutant {hex8 w}: objdump decodes {t}, the decoder {Print.instr d}, not a form of step 20.5"
+    else
+      if let some x := shown then
+        if form.isSome then failures := failures.push s!"mutant {hex8 w}: objdump decodes {t}, not a form of step 20.5, the decoder {x}"
+      nSkip := nSkip + 1
+  IO.println s!"a64-encoding-oracle: {ms.size} single-bit mutants of the accepted words of step 20.5's forms: {nUndef} undefined (the decoder refuses each), {nForm} of the forms (the decoder agrees with objdump, and as assembles its reading back), {byDesign.fold (fun a _ n => a + n) 0} refused by design, {nSkip} outside the forms (skipped)"
+  for (why, n) in byDesign.toList.mergeSort (fun a b => a.1 ≤ b.1) do IO.println s!"  {n}: {why}"
   let total := (refusedInsts m seed).size
   for l in bad.toList do
     unless refusedLine 0 ≤ l ∧ l < refusedLine total do

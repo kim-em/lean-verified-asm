@@ -191,6 +191,17 @@ if [ "$nm_" -eq 0 ] || [ "$nu_" -ne "$nm_" ] || [ "$ni_" -ne "$nm_" ]; then
 else
   echo "a64-encoding-oracle: objdump calls all $nm_ malformed casp words undefined"
 fi
+# The single-bit mutants of the accepted words of step 20.5's forms (gen's mutants.s), which
+# objdump decodes in one batch, and the decoder's readings of them (mutants-dec.s), which as
+# assembles back (without --fatal-warnings: a status wzr store-exclusive at sp warns); `refusals`
+# compares the two.
+mu="$tmp/mutants"
+x as --fatal-warnings "$mu.s" -o "$mu.o"
+objdump -d -M no-aliases "$mu.o" > "$mu.dis" || { echo "FAIL: objdump failed on mutants.o"; exit 1; }
+if ! as "$mu-dec.s" -o "$mu-dec.o" 2> "$mu-dec.err"; then
+  echo "FAIL: as rejects the decoder's readings of the mutants:"; grep -E 'Error' "$mu-dec.err" | head -10; exit 1
+fi
+x objcopy -O binary --only-section=.text "$mu-dec.o" "$mu-dec.bin"
 "$exe" refusals "$mode" "$seed" "$tmp" || fail=1
 
 # The printer's rules (instrIssues, step 15.2) on the accepted samples.
