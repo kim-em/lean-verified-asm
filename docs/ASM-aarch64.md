@@ -1542,7 +1542,10 @@ thread pointer, the thread's TLS state is well formed (`ThreadTls.Wf`: a current
 wrong base would make a static resolver's correct return contradict `TlsDescRet`), the thread's
 blocks are those of the current module instances (`ThreadTls.Current`: each block
 carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
-count), and the descriptor, the reserved stack and the caller's frame lie outside the loader's
+count), the symbol has a TLS binding (`TlsDescBinding`: a module and an offset in its block, and
+one instance for every definition in that module, so that the resolver can always return its
+address), the resolver function is 4-aligned, as every A64 fetch address must be, and the
+descriptor, the reserved stack and the caller's frame lie outside the loader's
 memory `Lp`, address by address (`Outside`). `Lp` is a parameter of the call: one opaque region,
 whose internals are not modelled. The descriptor resolver's callee contract is `TlsDescRet`: it
 returns to the return address with the symbol's offset from the thread pointer in `x0`. It may
@@ -1555,7 +1558,8 @@ allowance and the caller's frame, and may change the loader's memory in any way 
 byte is both (`MemApart`). Like every callee, it may change the flags and clear the exclusive
 monitor (`tlsDescClobbers`). **It promises the address, not the memory there**: a continuation that
 dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
-It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
+It can always be met: every entry state has a return it allows (`tlsDescRet_of_entry`), and
+`tlsDescRet_exists` gives one with the block allocated and the loader's memory changed.
 
 **The TLS lowering theorems** (`AArch64Asm.Link.Tls`). Local-exec and initial-exec are linked
 fragments (`localExec`, `initialExec`: `Linked` over the thread, `ThreadTls`): from a well-formed
@@ -1564,7 +1568,10 @@ address in that thread plus the addend in `dst` (the addend is 0 for initial-exe
 `Tls.address`), memory unchanged and only the registers written changed, linked against any
 resolver that agrees with the model on the block's references. Static eligibility is not enough
 on its own: local-exec also needs the offset plus the addend, `TPREL(S) + A`, in `[0, 2^24)`, the
-range of `TLSLE_ADD_TPREL_HI12` that the checker checks, and initial-exec needs the symbol's GOT
+range of `TLSLE_ADD_TPREL_HI12`. That bound is a link-time requirement and a premise of the
+theorem, not something checker acceptance guarantees: whether it holds depends on the whole link,
+and `check` accepts every local-exec reference, at most noting it (`Interface.tprelNote`, which
+leaves the final offset unchecked). Initial-exec needs the symbol's GOT
 slot filled with its offset (`GotTprelFilled`). The descriptor call is stated at its call boundary
 (`generalDynamic_runs`): from a state ready for the call, the run reaches the resolver with
 `TlsDescEntry` holding, and from every return the resolver's contract allows, the rest reaches the
@@ -1572,8 +1579,8 @@ end with the symbol's address, in the thread the resolver returns in, in `dst`. 
 on the linked image (`localExec_linked`, `initialExec_linked`, `generalDynamic_linked_runs`,
 `address_linked_correct`): where the image holds the sequence's words resolved under the link's
 symbol map (`LinkModel.symMap`, the model's TLS tables) and decoded back (`Resolved`), the decoded
-instructions run as the symbolic ones, in the AArch64 layout (`A64Sized`: 4 bytes per instruction,
-so the descriptor call's return address is the sequence's start plus 16).
+instructions run as the symbolic ones, in the AArch64 layout (`A64Layout`: 4 bytes per instruction, each at a multiple of 4, so the
+descriptor call's return address is the sequence's start plus 16).
 `address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` derive `Resolved`
 (`resolved_of_relocs`) from the range theorem's premises at each fixup (the model's target, the
 kind's range and its `:lo12:` alignment) and the premise that the image's words there are the

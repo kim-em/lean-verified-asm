@@ -2942,10 +2942,14 @@ this library at `076f3f98` (the milestone-13 split):
     `TlsDescReady`, the state before the call (the former `TlsDescEntry`'s conjuncts, with `sp`
     16-byte aligned and the thread's TLS state well formed, `ThreadTls.Wf`, beside `Current`).
     `tlsDescRet_exists` takes the new `TlsDescEntry`.
+  - `TlsDescReady` also requires the symbol's TLS binding, `LinkModel.TlsDescBinding` (a module,
+    an offset in its block, and one instance for every definition in that module), and the
+    resolver function `fn` 4-aligned. New `tlsDescRet_of_entry`: every entry state has a return
+    `TlsDescRet` allows.
   - New `AArch64Asm.Link.Tls`: `localExec`, `initialExec` (linked fragments),
     `generalDynamic_runs`, `address_static_correct`, `address_generalDynamic`, and on the linked
     image `Resolved`, `LinkModel.symMap`, `address_linked_correct`,
-    `generalDynamic_linked_runs` (both in the AArch64 layout, `A64Sized`), and from the range
+    `generalDynamic_linked_runs` (both in the AArch64 layout, `A64Layout`), and from the range
     theorem's per-fixup premises `resolved_of_relocs`, `address_linked_correct_of_relocs` and
     `generalDynamic_linked_runs_of_relocs`.
 
