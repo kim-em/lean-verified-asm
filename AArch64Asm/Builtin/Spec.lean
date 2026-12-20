@@ -57,7 +57,7 @@ def dstClobbers (dst : XReg) : Clobbers := { xregs := [dst] }
 theorem dstClobbers_agree (dst : XReg) (s : MachineData) (v : BitVec 64) :
     (dstClobbers dst).Agree s { s with regs := s.regs.setXReg dst v } :=
   ⟨fun _ h => getXReg_setXReg_ne _ _ (by simpa [dstClobbers] using h), fun _ => SP_setXReg ..,
-    fun _ => rfl, rfl, rfl⟩
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, rfl, rfl⟩
 
 /-- The end of a register-result block: the state its last write to `dst` leaves, at the end of
 the program, satisfies the block's contract. -/

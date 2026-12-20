@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import A64JumpSample
+import A64AgreeParts
 
 /-!
 # Unit tests of the AArch64 `Jump.table`
@@ -465,8 +466,12 @@ def xregs : List XReg := [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10
 
 def addrOf (e : Executable) (l : Kraken.Label) : Int64 := (e.labels.label? l).getD 0
 
-/-- The initial state: junk in every register, `idx` holding `i`, NZCV `1010`, and the table's
-image at `jt` (entry `k` the 4 bytes of `case_k - jt`). -/
+/-- A marked exclusive monitor, which a dispatch must keep (it declares no `excl`). -/
+def marked : Monitor :=
+  .exclusiveAccess { addr := 0x9000, bytes := 8, pair := false, tagChecked := false }
+
+/-- The initial state: junk in every register, `idx` holding `i`, NZCV `1010`, the monitor
+`marked`, and the table's image at `jt` (entry `k` the 4 bytes of `case_k - jt`). -/
 def init (e : Executable) (cases : List Kraken.Label) (idx : XReg) (i : UInt64) : MachineData :=
   let regs : Reg64s := xregs.zipIdx.foldl (init := { SP := 0x7ff0 })
     fun rs (x, k) => rs.setXReg x (BitVec.ofNat 64 (0xdead0000 + k))
@@ -475,7 +480,7 @@ def init (e : Executable) (cases : List Kraken.Label) (idx : XReg) (i : UInt64) 
     (Int.toBytes 4 (addrOf e c - t).toInt).zipIdx.foldl (init := m) fun m (b, j) =>
       m.insert (t + Int64.ofNat (4 * k + j)).toBitVec b
   { regs := regs.setXReg idx i.toBitVec,
-    status := { n := true, z := false, c := true, v := false }, dmem := m }
+    status := { n := true, z := false, c := true, v := false }, excl := marked, dmem := m }
 
 /-- `Effects.run`, counting the `require_write_access` effects on the way. -/
 def runEffects (h : UInt64) : Effects → Except String (MachineState × Nat)
@@ -510,8 +515,7 @@ def runOk (pre : Code) (cases : List Kraken.Label) (dflt : Kraken.Label) (idx : 
   match run e s ((cases ++ [dflt]).map (addrOf e)) with
   | .error _ => false
   | .ok (st, w) => st.pc == want && w == 0 &&
-      xregs.all (fun x => cl.xregs.contains x || st.data.regs.getXReg x == s.regs.getXReg x) &&
-      st.data.regs.SP == s.regs.SP && (cl.nzcv || st.data.status == s.status)
+      !cl.sp && A64AgreeParts.agrees cl s st.data
 
 def caseList (n : Nat) : List Kraken.Label := (List.range n).map fun k => s!".Lk{k % 5}"
 
@@ -521,6 +525,14 @@ def regPairs : List Regs := [r, ⟨.X0, .X1, by decide⟩, ⟨.X16, .X17, by dec
 #guard regPairs.all fun r => [1, 2, 7].all fun n =>
   (List.range n).all fun i => runOk (table .off jt (caseList n) r).prog (caseList n) ".Ld" r.idx
     (table .off jt (caseList n) r).clobbers i.toUInt64
+-- A dispatch that opens the monitor (a `clrex` first) without declaring `excl` is reported
+-- (Codex's round 4), next to its clean twin; declaring `excl` admits it.
+#guard regPairs.all fun r =>
+  let a := table .off jt (caseList 3) r
+  let opened := Emit.ins (w := .W64) .CLREX :: a.prog
+  runOk a.prog (caseList 3) ".Ld" r.idx a.clobbers 1 &&
+    !runOk opened (caseList 3) ".Ld" r.idx a.clobbers 1 &&
+    runOk opened (caseList 3) ".Ld" r.idx { a.clobbers with excl := true } 1
 -- The checked dispatch, in and out of bounds, high bits set; both bound forms.
 #guard regPairs.all fun r => [1, 3].all fun n =>
   let a := tableChecked .off jt ".Ld" (caseList n) r

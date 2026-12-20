@@ -97,6 +97,16 @@ def unscaled : List UnscaledAddrExpr := [u0, u1]
 def addrOrLits : List AddrOrLit :=
   addrs.map .addr ++ [.lit (.addr { label := "lit" }), .lit (.pool { expr := .label "g" })]
 
+def bSp : BaseAddrExpr := { base := sp .W64 }
+def bX1 : BaseAddrExpr := { base := rs .W64 .X1 }
+
+def barriers : List BarrierOp :=
+  [.OSHLD, .OSHST, .OSH, .NSHLD, .NSHST, .NSH, .ISHLD, .ISHST, .ISH, .LD, .ST, .SY]
+
+def atomicOps : List AtomicOp := [.ADD, .CLR, .EOR, .SET, .SWP]
+
+def orders : List AtomicOrder := [.plain, .acquire, .release, .acquireRelease]
+
 def shifts (w : RegWidth) : List (ShiftRegExpr w) :=
   [{ reg := r w .X2, amount := 0, shift := .LSL }, { reg := zr w, amount := 31, shift := .LSR },
    { reg := r w .X30, amount := 3, shift := .ASR }, { reg := r w .X7, amount := 1, shift := .ROR }]
@@ -165,10 +175,22 @@ def sizedCond (cc : CondCode) : List (Operation w) :=
   [.CSEL a b c cc, .CSINC a b c cc, .CSINV a b c cc, .CSNEG a b c cc,
    .CCMP_reg a b 15 cc, .CCMP_imm a 31 0 cc, .CCMN_reg a b 4 cc, .CCMN_imm a 0 8 cc]
 
+/-- The ordered, exclusive and atomic accesses that take the width. -/
+def sizedAtomic : List (Operation w) :=
+  let a := r w .X0
+  let b := r w .X1
+  List.flatten
+    [[.LDAR a bSp, .LDAPR (zr w) bX1, .STLR b bSp, .LDXR a bX1, .LDAXR a bSp,
+      .LDXP a b bSp, .LDAXP (zr w) a bX1, .STXR (r .W32 .X2) a bSp, .STLXR (zr .W32) b bX1,
+      .STXP (r .W32 .X2) a b bX1, .STLXP (r .W32 .X3) (zr w) a bSp],
+     atomicOps.flatMap fun op => orders.map fun o => .ATOMIC op o a (zr w) bX1,
+     orders.map fun o => .CAS o a b bSp,
+     orders.map fun o => .CASP o (r w .X2) (r w .X3) (r w .X4) (r w .X5) bX1]
+
 /-- The constructors that take the width, at that width. -/
 def sized : List (Operation w) :=
   List.flatten [sizedMem w, sizedArith w, (shifts w).flatMap (sizedShifted w), sizedRegs w,
-    conds.flatMap (sizedCond w)]
+    conds.flatMap (sizedCond w), sizedAtomic w]
 
 end
 
@@ -176,7 +198,17 @@ end
 def fixed32 : List (Operation .W32) :=
   List.flatten
     [addrs.flatMap (fun a => [.LDRB .W0 a, .STRB .WZR a, .LDRH .W30 a, .STRH .W1 a]),
-     unscaled.flatMap (fun u => [.LDURB .W0 u, .STURB .W1 u, .LDURH .WZR u, .STURH .W2 u])]
+     unscaled.flatMap (fun u => [.LDURB .W0 u, .STURB .W1 u, .LDURH .WZR u, .STURH .W2 u]),
+     [.LDARB (r .W32 .X0) bSp, .LDARH (r .W32 .X1) bX1, .LDAPRB (zr .W32) bSp,
+      .LDAPRH (r .W32 .X2) bX1, .STLRB (r .W32 .X3) bSp, .STLRH (zr .W32) bX1,
+      .LDXRB (r .W32 .X4) bSp, .LDXRH (r .W32 .X5) bX1, .LDAXRB (r .W32 .X6) bX1,
+      .LDAXRH (zr .W32) bSp, .STXRB (r .W32 .X7) (r .W32 .X8) bSp,
+      .STXRH (zr .W32) (r .W32 .X9) bX1, .STLXRB (r .W32 .X10) (zr .W32) bX1,
+      .STLXRH (r .W32 .X11) (r .W32 .X12) bSp],
+     atomicOps.flatMap fun op => orders.flatMap fun o =>
+       [.ATOMICB op o (r .W32 .X0) (r .W32 .X1) bSp, .ATOMICH op o (zr .W32) (r .W32 .X2) bX1],
+     orders.flatMap fun o =>
+       [.CASB o (r .W32 .X0) (r .W32 .X1) bX1, .CASH o (zr .W32) (r .W32 .X3) bSp]]
 
 def fixed64 : List (Operation .W64) :=
   List.flatten
@@ -189,7 +221,8 @@ def fixed64 : List (Operation .W64) :=
       .B (.label "l"), .BL (.label "f"), .BLR .X16, .BLR_tlsdesc "t" .X1, .BR .X17, .RET .X30,
       .RET .XZR, .RETA .A, .RETA .B, .BTI .C, .BTI .J, .BTI .JC, .PACISP .A, .PACISP .B,
       .AUTISP .A, .AUTISP .B, .MRS .X0 .TPIDR_EL0, .BRK 0, .BRK 65535, .UDF 1,
-      .PRFM .pldl1keep aReg],
+      .PRFM .pldl1keep aReg, .CLREX],
+     barriers.map .DMB,
      conds.map (.B_cond · (.label "l")), consts.map .B, prefetchOps.map (.PRFM · aImm)]
 
 def allInstrs : List Instr :=
@@ -208,7 +241,7 @@ open Elab Command in
   let names := info.ctors.map fun n => n.componentsRev.head!.toString
   let missing := names.filter (!covered.contains ·)
   let extra := covered.filter (!names.contains ·)
-  unless missing.isEmpty && extra.isEmpty && names.length == 102 do
+  unless missing.isEmpty && extra.isEmpty && names.length == 136 do
     throwError "allInstrs: missing {missing}, unknown {extra}, {names.length} constructors"
 
 /-- A program with every instruction in `.text`, and every constant in a data word. -/

@@ -760,8 +760,9 @@ def refusals : List Refusal := [
   { tag := "non-alloc", draft := refProg #[pIns (adrp (L ".Ln"))]
       #[(.custom ".nl" { alloc := false }, #[pLabel ".Ln", pZero 8])],
     reason := "non-allocated", asAccepts := true },
+  -- Kraken prints a name that is not an identifier quoted (`Print.symbol`), which `as` reads.
   { tag := "quoted-instr", draft := refProg #[pIns (ins (.BL (L "a b")))] #[] [{ name := "a b" }],
-    reason := "quot", asAccepts := false },
+    reason := "quot", asAccepts := true },
   { tag := "got-addend", draft := refProg #[pIns (ins (.ADRP .X0 (.pg_hi21 (.add (.sym .got "d") (.int64 8)))))],
     reason := "bare symbol", asAccepts := false },
   { tag := "lo12-misaligned", draft := refProg #[pIns (adrp (L "d")), pIns (ldrX (.lo12 (plus "d" 4)))],

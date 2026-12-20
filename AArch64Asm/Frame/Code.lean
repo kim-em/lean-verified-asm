@@ -237,22 +237,21 @@ def piece (c : Code) (w : Clobbers) (d : List CfiDirective := []) : Fragment :=
 
 /-- Fragments one after another, in one pass: each fragment's directives and CFI are copied
 once, its CFI shifted by the running length, and the clobbers are the union (as `++` does,
-without rebuilding the prefix). -/
+without rebuilding the prefix): the registers are pushed onto one array, and the rest of each
+fragment's clobbers (`sp`, NZCV, the monitor, and any field added later) is joined with `∪`. -/
 def concat (l : List Fragment) : Fragment := Id.run do
   let mut prog : Array Directive := #[]
   let mut cfi : Array (Nat × CfiDirective) := #[]
   let mut xregs : Array XReg := #[]
-  let mut sp := false
-  let mut nzcv := false
+  let mut rest : Clobbers := {}
   for f in l do
     let n := prog.size
     cfi := f.cfi.foldl (fun a (k, d) => a.push (k + n, d)) cfi
     prog := f.prog.foldl Array.push prog
     xregs := f.clobbers.xregs.foldl Array.push xregs
-    sp := sp || f.clobbers.sp
-    nzcv := nzcv || f.clobbers.nzcv
+    rest := rest ∪ { f.clobbers with xregs := [] }
   return { prog := prog.toList, cfi := cfi.toList,
-           clobbers := { xregs := xregs.toList, sp, nzcv } }
+           clobbers := { rest with xregs := xregs.toList } }
 
 theorem foldl_push_toList {α : Type} (b : Array α) (xs : List α) :
     (xs.foldl Array.push b).toList = b.toList ++ xs := by
@@ -261,44 +260,53 @@ theorem foldl_push_toList {α : Type} (b : Array α) (xs : List α) :
   | cons x xs ih => simp
 
 theorem concat_aux (l : List Fragment) (a : Array Directive)
-    (b : Array (Nat × VerifiedAsm.CfiDirective)) (c : Array XReg) (d e : Bool) :
+    (b : Array (Nat × VerifiedAsm.CfiDirective)) (c : Array XReg) (d : Clobbers) :
     let r := List.foldl
       (fun b a =>
         (List.foldl Array.push b.fst a.prog,
           List.foldl (fun a x => a.push (x.fst + b.fst.size, x.snd)) b.snd.fst a.cfi,
-          List.foldl Array.push b.snd.snd.fst a.clobbers.xregs, b.snd.snd.snd.fst || a.clobbers.sp,
-          b.snd.snd.snd.snd || a.clobbers.nzcv))
-      (a, b, c, d, e) l
+          List.foldl Array.push b.snd.snd.fst a.clobbers.xregs,
+          b.snd.snd.snd ∪ { a.clobbers with xregs := [] }))
+      (a, b, c, d) l
     r.1.toList = a.toList ++ l.flatMap (·.prog) ∧
       r.2.2.1.toList = c.toList ++ l.flatMap (·.clobbers.xregs) ∧
-      r.2.2.2.1 = (d || l.any (·.clobbers.sp)) ∧ r.2.2.2.2 = (e || l.any (·.clobbers.nzcv)) := by
-  induction l generalizing a b c d e with
-  | nil => simp
+      ∀ xs, { r.2.2.2 with xregs := xs } =
+        { d ∪ l.foldr (fun f c => f.clobbers ∪ c) {} with xregs := xs } := by
+  induction l generalizing a b c d with
+  | nil =>
+    refine ⟨by simp, by simp, fun xs => ?_⟩
+    simp [Union.union]
   | cons f l ih =>
     simp only [List.foldl_cons]
-    obtain ⟨h1, h2, h3, h4⟩ :=
-      ih (List.foldl Array.push a f.prog) _ (List.foldl Array.push c f.clobbers.xregs) _ _
-    refine ⟨?_, ?_, ?_, ?_⟩
+    obtain ⟨h1, h2, h3⟩ :=
+      ih (List.foldl Array.push a f.prog) _ (List.foldl Array.push c f.clobbers.xregs) _
+    refine ⟨?_, ?_, fun xs => ?_⟩
     · rw [h1, foldl_push_toList]; simp
     · rw [h2, foldl_push_toList]; simp
-    · rw [h3]; simp [Bool.or_assoc]
-    · rw [h4]; simp [Bool.or_assoc]
+    · rw [h3]
+      simp [Union.union, Bool.or_assoc]
 
 /-- **`concat` is `++`** on the code. -/
 theorem concat_prog (l : List Fragment) : (concat l).prog = l.flatMap (·.prog) := by
   unfold concat
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  exact (concat_aux l #[] #[] #[] false false).1
+  exact (concat_aux l #[] #[] #[] {}).1
 
-/-- `concat`'s clobbers are the union of its parts'. -/
+theorem foldr_union_xregs (l : List Fragment) :
+    (l.foldr (fun f c => f.clobbers ∪ c) ({} : Clobbers)).xregs = l.flatMap (·.clobbers.xregs) := by
+  induction l with
+  | nil => rfl
+  | cons f l ih => simp [ih]
+
+/-- **`concat`'s clobbers are the union of its parts'**, as `++`'s are. -/
 theorem concat_clobbers (l : List Fragment) :
-    (concat l).clobbers.xregs = l.flatMap (·.clobbers.xregs) ∧
-      (concat l).clobbers.sp = l.any (·.clobbers.sp) ∧
-      (concat l).clobbers.nzcv = l.any (·.clobbers.nzcv) := by
+    (concat l).clobbers = l.foldr (fun f c => f.clobbers ∪ c) {} := by
   unfold concat
   simp only [Id.run, List.forIn_pure_yield_eq_foldl]
-  obtain ⟨-, h2, h3, h4⟩ := concat_aux l #[] #[] #[] false false
-  exact ⟨h2, h3, h4⟩
+  obtain ⟨-, h2, h3⟩ := concat_aux l #[] #[] #[] {}
+  simp only [pure, bind] at h2 h3 ⊢
+  rw [h3, h2, ← foldr_union_xregs l]
+  simp [Union.union]
 
 /-- The CFI for a change of the CFA rule from `a` to `b`: `.cfi_def_cfa` when the register
 changes, `.cfi_def_cfa_offset` when only the offset does, nothing otherwise. -/
@@ -481,8 +489,10 @@ def ofAddrOrLit : AddrOrLit → Writes
 
 /-- What an operation writes: its destination registers, the base register of a pre- or
 post-indexed access (unscaled `ldur`/`stur` forms have no writeback), `x30` for `bl`, `blr`,
-`pacisp` and `autisp`, and `x0` and `x30` for a TLS descriptor call. Flags, memory and the
-`pc` are not counted. -/
+`pacisp` and `autisp`, and `x0` and `x30` for a TLS descriptor call. Milestone 20's atomic forms
+write their destinations: a load's, a store-exclusive's status, the old value of an atomic memory
+operation, and a compare and swap's comparison registers. Flags, memory, the exclusive monitor
+and the `pc` are not counted. -/
 def ofOp {w : RegWidth} : Operation w → Writes
   | .LDR d a => ofZr d ++ ofAddrOrLit a
   | .STR _ a => ofAddr a
@@ -544,6 +554,16 @@ def ofOp {w : RegWidth} : Operation w → Writes
   | .PACISP _ | .AUTISP _ => { xregs := [.X30] }
   | .MRS d _ => ofZr d
   | .BRK _ | .UDF _ => {}
+  | .DMB _ | .CLREX => {}
+  | .LDAR d _ | .LDARB d _ | .LDARH d _ | .LDAPR d _ | .LDAPRB d _ | .LDAPRH d _ => ofZr d
+  | .STLR _ _ | .STLRB _ _ | .STLRH _ _ => {}
+  | .LDXR d _ | .LDXRB d _ | .LDXRH d _ | .LDAXR d _ | .LDAXRB d _ | .LDAXRH d _ => ofZr d
+  | .LDXP d₁ d₂ _ | .LDAXP d₁ d₂ _ => ofZr d₁ ++ ofZr d₂
+  | .STXR st _ _ | .STXRB st _ _ | .STXRH st _ _ | .STLXR st _ _ | .STLXRB st _ _
+  | .STLXRH st _ _ | .STXP st _ _ _ | .STLXP st _ _ _ => ofZr st
+  | .ATOMIC _ _ _ d _ | .ATOMICB _ _ _ d _ | .ATOMICH _ _ _ d _ => ofZr d
+  | .CAS _ c _ _ | .CASB _ c _ _ | .CASH _ c _ _ => ofZr c
+  | .CASP _ c₁ c₂ _ _ _ => ofZr c₁ ++ ofZr c₂
 
 /-- What an instruction writes (`ofOp`). -/
 def ofInstr : Instr → Writes

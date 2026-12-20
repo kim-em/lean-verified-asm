@@ -22,8 +22,11 @@ describes the format and the `aarch64` branch of `schema/program.schema.json` is
 `AArch64Asm.Json.RoundTripAArch64`.
 
 The codec covers the whole AST, including the forms milestone 15's checker refuses (literal
-loads, `BLR_tlsdesc`, the GOT and TLS operators): those are valid JSON that the checker refuses
-until the milestones that support them.
+loads, `BLR_tlsdesc`, the GOT and TLS operators, and milestone 20's atomic forms): those are
+valid JSON that the checker refuses until the milestones that support them. A base-register
+address (`[Xn|SP]`) is `{"base": …}`. The one field not under Kraken's parameter name is the
+operation of `ATOMIC`/`ATOMICB`/`ATOMICH`, `"operation"` (Kraken's `op`, which the mnemonic's
+key `"op"` takes).
 
 Decoding checks only what the types need: register names of the width `"size"` gives (or that the
 position fixes), the stack pointer only where the position allows it and the zero register only
@@ -299,6 +302,32 @@ def sysRegTable : List (String × SysReg) := [("tpidr_el0", .TPIDR_EL0)]
 def sysRegName : SysReg → String
   | .TPIDR_EL0 => "tpidr_el0"
 
+def barrierTable : List (String × BarrierOp) :=
+  [("oshld", .OSHLD), ("oshst", .OSHST), ("osh", .OSH), ("nshld", .NSHLD), ("nshst", .NSHST),
+    ("nsh", .NSH), ("ishld", .ISHLD), ("ishst", .ISHST), ("ish", .ISH), ("ld", .LD), ("st", .ST),
+    ("sy", .SY)]
+
+def barrierName : BarrierOp → String
+  | .OSHLD => "oshld" | .OSHST => "oshst" | .OSH => "osh" | .NSHLD => "nshld" | .NSHST => "nshst"
+  | .NSH => "nsh" | .ISHLD => "ishld" | .ISHST => "ishst" | .ISH => "ish" | .LD => "ld"
+  | .ST => "st" | .SY => "sy"
+
+/-- An atomic memory operation (`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`). -/
+def atomicOpTable : List (String × AtomicOp) :=
+  [("add", .ADD), ("clr", .CLR), ("eor", .EOR), ("set", .SET), ("swp", .SWP)]
+
+def atomicOpName : AtomicOp → String
+  | .ADD => "add" | .CLR => "clr" | .EOR => "eor" | .SET => "set" | .SWP => "swp"
+
+/-- The ordering of an atomic memory operation or compare and swap (no suffix, `a`, `l`, `al`). -/
+def atomicOrderTable : List (String × AtomicOrder) :=
+  [("plain", .plain), ("acquire", .acquire), ("release", .release),
+    ("acquire_release", .acquireRelease)]
+
+def atomicOrderName : AtomicOrder → String
+  | .plain => "plain" | .acquire => "acquire" | .release => "release"
+  | .acquireRelease => "acquire_release"
+
 /-- The amount of an arithmetic extend, `#0` … `#4`. -/
 def extendAmountTable : List (Nat × ExtendAmount) :=
   [(0, .E0), (1, .E1), (2, .E2), (3, .E3), (4, .E4)]
@@ -376,6 +405,9 @@ def encAddr (a : AddrExpr) : Json :=
 /-- An unscaled address (`ldur`, `stur`, …): `{"base": "x1" | "sp", "imm": const}`. -/
 def encUnscaled (a : UnscaledAddrExpr) : Json :=
   obj [("base", encSp a.base), ("imm", encConst a.imm)]
+
+/-- A base-register address (`[Xn|SP]`, of the atomic forms): `{"base": "x1" | "sp"}`. -/
+def encBase (a : BaseAddrExpr) : Json := obj [("base", encSp a.base)]
 
 /-- An address or a literal: an address (`encAddr`), a PC-relative literal at a label,
 `{"literal": "l"}`, or a literal-pool value, `{"pool": const}`. -/
@@ -531,6 +563,54 @@ def encOperation {w : RegWidth} : Operation w → String × List (String × Json
   | .MRS d s => ("MRS", [("dst", encZr d), ("sysreg", .str (sysRegName s))])
   | .BRK i => ("BRK", [("imm", nat i)])
   | .UDF i => ("UDF", [("imm", nat i)])
+  | .DMB o => ("DMB", [("opt", .str (barrierName o))])
+  | .CLREX => ("CLREX", [])
+  | .LDAR d s => ("LDAR", [("size", encWidth w), ("dst", encZr d), ("src", encBase s)])
+  | .LDARB d s => ("LDARB", [("dst", encZr d), ("src", encBase s)])
+  | .LDARH d s => ("LDARH", [("dst", encZr d), ("src", encBase s)])
+  | .LDAPR d s => ("LDAPR", [("size", encWidth w), ("dst", encZr d), ("src", encBase s)])
+  | .LDAPRB d s => ("LDAPRB", [("dst", encZr d), ("src", encBase s)])
+  | .LDAPRH d s => ("LDAPRH", [("dst", encZr d), ("src", encBase s)])
+  | .STLR s d => ("STLR", [("size", encWidth w), ("src", encZr s), ("dst", encBase d)])
+  | .STLRB s d => ("STLRB", [("src", encZr s), ("dst", encBase d)])
+  | .STLRH s d => ("STLRH", [("src", encZr s), ("dst", encBase d)])
+  | .LDXR d s => ("LDXR", [("size", encWidth w), ("dst", encZr d), ("src", encBase s)])
+  | .LDXRB d s => ("LDXRB", [("dst", encZr d), ("src", encBase s)])
+  | .LDXRH d s => ("LDXRH", [("dst", encZr d), ("src", encBase s)])
+  | .LDAXR d s => ("LDAXR", [("size", encWidth w), ("dst", encZr d), ("src", encBase s)])
+  | .LDAXRB d s => ("LDAXRB", [("dst", encZr d), ("src", encBase s)])
+  | .LDAXRH d s => ("LDAXRH", [("dst", encZr d), ("src", encBase s)])
+  | .LDXP d1 d2 s =>
+    ("LDXP", [("size", encWidth w), ("dst1", encZr d1), ("dst2", encZr d2), ("src", encBase s)])
+  | .LDAXP d1 d2 s =>
+    ("LDAXP", [("size", encWidth w), ("dst1", encZr d1), ("dst2", encZr d2), ("src", encBase s)])
+  | .STXR st s d =>
+    ("STXR", [("size", encWidth w), ("status", encZr st), ("src", encZr s), ("dst", encBase d)])
+  | .STXRB st s d => ("STXRB", [("status", encZr st), ("src", encZr s), ("dst", encBase d)])
+  | .STXRH st s d => ("STXRH", [("status", encZr st), ("src", encZr s), ("dst", encBase d)])
+  | .STLXR st s d =>
+    ("STLXR", [("size", encWidth w), ("status", encZr st), ("src", encZr s), ("dst", encBase d)])
+  | .STLXRB st s d => ("STLXRB", [("status", encZr st), ("src", encZr s), ("dst", encBase d)])
+  | .STLXRH st s d => ("STLXRH", [("status", encZr st), ("src", encZr s), ("dst", encBase d)])
+  | .STXP st s1 s2 d => ("STXP", [("size", encWidth w), ("status", encZr st), ("src1", encZr s1),
+      ("src2", encZr s2), ("dst", encBase d)])
+  | .STLXP st s1 s2 d => ("STLXP", [("size", encWidth w), ("status", encZr st), ("src1", encZr s1),
+      ("src2", encZr s2), ("dst", encBase d)])
+  | .ATOMIC o r s d a => ("ATOMIC", [("size", encWidth w), ("operation", .str (atomicOpName o)),
+      ("order", .str (atomicOrderName r)), ("src", encZr s), ("dst", encZr d), ("addr", encBase a)])
+  | .ATOMICB o r s d a => ("ATOMICB", [("operation", .str (atomicOpName o)),
+      ("order", .str (atomicOrderName r)), ("src", encZr s), ("dst", encZr d), ("addr", encBase a)])
+  | .ATOMICH o r s d a => ("ATOMICH", [("operation", .str (atomicOpName o)),
+      ("order", .str (atomicOrderName r)), ("src", encZr s), ("dst", encZr d), ("addr", encBase a)])
+  | .CAS r c n a => ("CAS", [("size", encWidth w), ("order", .str (atomicOrderName r)),
+      ("cmp", encZr c), ("new", encZr n), ("addr", encBase a)])
+  | .CASB r c n a => ("CASB", [("order", .str (atomicOrderName r)), ("cmp", encZr c),
+      ("new", encZr n), ("addr", encBase a)])
+  | .CASH r c n a => ("CASH", [("order", .str (atomicOrderName r)), ("cmp", encZr c),
+      ("new", encZr n), ("addr", encBase a)])
+  | .CASP r c1 c2 n1 n2 a => ("CASP", [("size", encWidth w), ("order", .str (atomicOrderName r)),
+      ("cmp1", encZr c1), ("cmp2", encZr c2), ("new1", encZr n1), ("new2", encZr n2),
+      ("addr", encBase a)])
 
 /-- An instruction: `{"op": mnemonic, "size": 32 | 64, ...fields}`, with `"size"` only for the
 constructors that take the width (`encOperation`). -/
@@ -659,6 +739,11 @@ def decAddr (j : Json) : Except String AddrExpr :=
     let index ← fieldOpt j "index" (getEnum indexTable "index mode")
     return { base, off := .imm { imm, index } }
 
+/-- A base-register address (`encBase`). -/
+def decBase (j : Json) : Except String BaseAddrExpr := do
+  checkKeys j ["base"]
+  return { base := ← fieldAs j "base" (decSp .W64) }
+
 def decUnscaled (j : Json) : Except String UnscaledAddrExpr := do
   checkKeys j ["base", "imm"]
   let base ← fieldAs j "base" (decSp .W64)
@@ -783,6 +868,37 @@ def decOperation (m : String) : Except String Instr :=
       return f w (← zr "reg" w) (← num "bit") (← cst "target")
   let keyed (f : PACKey → Operation .W64) := fixed .W64 ["key"] do return f (← key)
   let imm16 (f : Nat → Operation .W64) := fixed .W64 ["imm"] do return f (← num "imm")
+  let base (k : String) := fieldAs j k decBase
+  let order := fieldAs j "order" (getEnum atomicOrderTable "ordering")
+  let atomicOp := fieldAs j "operation" (getEnum atomicOpTable "atomic operation")
+  let loadB (f : (w : RegWidth) → RegOrZr w → BaseAddrExpr → Operation w) :=
+    sized ["dst", "src"] fun w => do return f w (← zr "dst" w) (← base "src")
+  let loadB32 (f : RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
+    fixed .W32 ["dst", "src"] do return f (← zr "dst" .W32) (← base "src")
+  let storeB (f : (w : RegWidth) → RegOrZr w → BaseAddrExpr → Operation w) :=
+    sized ["src", "dst"] fun w => do return f w (← zr "src" w) (← base "dst")
+  let storeB32 (f : RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
+    fixed .W32 ["src", "dst"] do return f (← zr "src" .W32) (← base "dst")
+  let loadPair (f : (w : RegWidth) → RegOrZr w → RegOrZr w → BaseAddrExpr → Operation w) :=
+    sized ["dst1", "dst2", "src"] fun w => do
+      return f w (← zr "dst1" w) (← zr "dst2" w) (← base "src")
+  let storeEx (f : (w : RegWidth) → RegOrZr .W32 → RegOrZr w → BaseAddrExpr → Operation w) :=
+    sized ["status", "src", "dst"] fun w => do
+      return f w (← zr "status" .W32) (← zr "src" w) (← base "dst")
+  let storeEx32 (f : RegOrZr .W32 → RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
+    fixed .W32 ["status", "src", "dst"] do
+      return f (← zr "status" .W32) (← zr "src" .W32) (← base "dst")
+  let storeExPair
+      (f : (w : RegWidth) → RegOrZr .W32 → RegOrZr w → RegOrZr w → BaseAddrExpr → Operation w) :=
+    sized ["status", "src1", "src2", "dst"] fun w => do
+      return f w (← zr "status" .W32) (← zr "src1" w) (← zr "src2" w) (← base "dst")
+  let atomic32 (f : AtomicOp → AtomicOrder → RegOrZr .W32 → RegOrZr .W32 → BaseAddrExpr →
+      Operation .W32) :=
+    fixed .W32 ["operation", "order", "src", "dst", "addr"] do
+      return f (← atomicOp) (← order) (← zr "src" .W32) (← zr "dst" .W32) (← base "addr")
+  let cas32 (f : AtomicOrder → RegOrZr .W32 → RegOrZr .W32 → BaseAddrExpr → Operation .W32) :=
+    fixed .W32 ["order", "cmp", "new", "addr"] do
+      return f (← order) (← zr "cmp" .W32) (← zr "new" .W32) (← base "addr")
   match m with
   | "LDR" => sized ["dst", "src"] fun w => do
       return .LDR (← zr "dst" w) (← fieldAs j "src" decAddrOrLit)
@@ -897,6 +1013,45 @@ def decOperation (m : String) : Except String Instr :=
       return .MRS (← zr "dst" .W64) (← fieldAs j "sysreg" (getEnum sysRegTable "system register"))
   | "BRK" => imm16 .BRK
   | "UDF" => imm16 .UDF
+  | "DMB" => fixed .W64 ["opt"] do
+      return .DMB (← fieldAs j "opt" (getEnum barrierTable "barrier option"))
+  | "CLREX" => fixed .W64 [] (return .CLREX)
+  | "LDAR" => loadB @Operation.LDAR
+  | "LDARB" => loadB32 .LDARB
+  | "LDARH" => loadB32 .LDARH
+  | "LDAPR" => loadB @Operation.LDAPR
+  | "LDAPRB" => loadB32 .LDAPRB
+  | "LDAPRH" => loadB32 .LDAPRH
+  | "STLR" => storeB @Operation.STLR
+  | "STLRB" => storeB32 .STLRB
+  | "STLRH" => storeB32 .STLRH
+  | "LDXR" => loadB @Operation.LDXR
+  | "LDXRB" => loadB32 .LDXRB
+  | "LDXRH" => loadB32 .LDXRH
+  | "LDAXR" => loadB @Operation.LDAXR
+  | "LDAXRB" => loadB32 .LDAXRB
+  | "LDAXRH" => loadB32 .LDAXRH
+  | "LDXP" => loadPair @Operation.LDXP
+  | "LDAXP" => loadPair @Operation.LDAXP
+  | "STXR" => storeEx @Operation.STXR
+  | "STXRB" => storeEx32 .STXRB
+  | "STXRH" => storeEx32 .STXRH
+  | "STLXR" => storeEx @Operation.STLXR
+  | "STLXRB" => storeEx32 .STLXRB
+  | "STLXRH" => storeEx32 .STLXRH
+  | "STXP" => storeExPair @Operation.STXP
+  | "STLXP" => storeExPair @Operation.STLXP
+  | "ATOMIC" => sized ["operation", "order", "src", "dst", "addr"] fun w => do
+      return .ATOMIC (← atomicOp) (← order) (← zr "src" w) (← zr "dst" w) (← base "addr")
+  | "ATOMICB" => atomic32 .ATOMICB
+  | "ATOMICH" => atomic32 .ATOMICH
+  | "CAS" => sized ["order", "cmp", "new", "addr"] fun w => do
+      return .CAS (← order) (← zr "cmp" w) (← zr "new" w) (← base "addr")
+  | "CASB" => cas32 .CASB
+  | "CASH" => cas32 .CASH
+  | "CASP" => sized ["order", "cmp1", "cmp2", "new1", "new2", "addr"] fun w => do
+      return .CASP (← order) (← zr "cmp1" w) (← zr "cmp2" w) (← zr "new1" w) (← zr "new2" w)
+        (← base "addr")
   | _ => .error s!"unknown instruction {quoteUser m}"
 
 end

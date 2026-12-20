@@ -498,6 +498,7 @@ theorem encode_addendZero {i : Instr} {frag : Fragment RelocKind} (h : encode i 
     | (injection h with hh; subst hh
        simp [AddendZero, word, wordFix, addSubCarry, dp1, dp2, dp3, condSelect]; done)
     | (simp [literal] at h; done)
+    | (simp [atomicForm] at h; done)
     | addend_tac h
 
 end Encode

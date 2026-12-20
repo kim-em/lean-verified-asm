@@ -153,7 +153,8 @@ theorem FrameInvS.callArgs {cfg : FrameConfig} {e : Nat} {args : List UInt8}
     omega
   have hout : (geometry cfg).out ≤ (geometry cfg).A_b := by
     simp only [geometry_out, geometry_A_b]; exact cfg.out_le_A_b
-  obtain ⟨-, hspk, -, -, hdm⟩ := hk
+  have hspk := hk.sp
+  have hdm := hk.dmem
   refine ⟨?_, ?_, ?_⟩
   · show t'.regs.SP.toBitVec.toNat % 16 = 0
     rw [hspk]; exact hsa
@@ -194,7 +195,9 @@ theorem FrameInvS.of_retArgs {cfg : FrameConfig} {e : Nat} {args : List UInt8}
       (Owned (geometry cfg).out ((geometry cfg).bodyAddr t.regs.SP.toBitVec) ⋆ L') R' ra t u := by
   obtain ⟨hal, hroom, hsp, hfp, -, hcs, -⟩ := hF
   obtain ⟨husp, hsaved, hm⟩ := hret
-  obtain ⟨hkr, hspk, -, -, -⟩ := hk
+  have hkr : ∀ r, r ∉ [XReg.X16, .X17, .X30] → t'.regs.getXReg r = s.regs.getXReg r :=
+    fun _ hr => hk.xreg hr
+  have hspk := hk.sp
   have hA : (geometry cfg).A_b ≤ 2 ^ 64 := by
     have := t.regs.SP.toBitVec.isLt
     simp only [geometry_N, geometry_A_b, FrameConfig.N] at hroom ⊢
@@ -275,7 +278,7 @@ theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRu
     have hk := hcall.2.2.2
     have hargs := FrameInvS.callArgs hlen hF hk hcall.2.2.1
     have h0 := (hcallee hsk s hs std hcall hreach hargs).init
-    exact ⟨hcells _ hk.2.2.2.2, fun hsp hown => .inl (h0.2 hsp hown)⟩
+    exact ⟨hcells _ hk.dmem, fun hsp hown => .inl (h0.2 hsp hown)⟩
   have hseq := callSeq_always M cm nullable sym skip off before rest a slot
     (Fr ⋆ g.BodyArea E S ⋆ Reserve e B ⋆ R₀) I Halt
     (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 }) s h4
@@ -288,7 +291,7 @@ theorem callRule_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallRu
           exact absurd ⟨hsp, hown⟩ hn
         · exact .inr (.inl hc))
     (fun _ => ⟨s, hs, rfl⟩) hmem
-    (fun u hu => ⟨hcells _ hu.keeps.1.2.2.2.2, fun _ _ => .inr hu⟩)
+    (fun u hu => ⟨hcells _ hu.keeps.1.dmem, fun _ _ => .inr hu⟩)
     (fun _ => ⟨hcells _ rfl, fun _ _ => .inl ⟨rfl, by
       show (s.regs.setXReg .X16 0).SP.toBitVec = B
       rw [SP_setXReg]

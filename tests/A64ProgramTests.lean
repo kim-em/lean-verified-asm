@@ -256,22 +256,22 @@ def tlsPairs : List (Instr × String) :=
 
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, s) => aarch64.printInstr i == s
 #guard (formPairs ++ pauthPairs ++ gotPairs ++ tlsPairs).all fun (i, _) => aarch64.instrIssues i == []
--- An explicit zero addend (`s+0`, `s-0`) under the local-exec operators (Codex's round 9): GNU
--- `as` reads it as `s`, so it is accepted, and `printInstr` prints the bare symbol
--- (`tlsZeroBare`); Kraken's printer alone renders it as `as` rejects (`:hi12:(t@tprel + 0)`).
--- A nonzero addend stays refused, and so does `+ 0` under the initial-exec, descriptor and GOT
--- operators, whose encoder takes only a bare symbol (`refused`, below).
-def tlsZeroPairs : List (Instr × String) :=
-  [(I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 })),
-     "add x0, x0, :tprel_hi12:t, lsl #12"),
-   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 0))))),
-     "add x0, x0, :tprel_lo12_nc:t"),
-   (I (.ADD_e (w := .W32) .W0 .W0 (immE (.lo12 (.add (.sym .tprel "t") (.int64 0))))),
-     "add w0, w0, :tprel_lo12_nc:t")]
-#guard tlsZeroPairs.all fun (i, s) => aarch64.printInstr i == s && aarch64.instrIssues i == []
-#guard Kraken.AArch64.Print.instr (I (.ADD_e (w := .W64) .X0 .X0
-    (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 }))) ==
-  "add x0, x0, :hi12:(t@tprel + 0), lsl #12"
+-- The local-exec operators take an addend (`TPREL(S + A)`; step 20.3b's printer), `+ 0` and a
+-- negative one included, which Kraken prints as GNU `as` reads it (`as` 2.46: `s+-8` and `s--8`
+-- are `s-8` and `s+8`). The initial-exec, descriptor and GOT operators take none, `+ 0` included,
+-- since their encoder takes only a bare symbol (`refused`, below).
+def tlsAddendPairs : List (Instr × String) :=
+  [(I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 4)), shift := .S12 })),
+     "add x0, x0, :tprel_hi12:t+4, lsl #12"),
+   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 4))))),
+     "add x0, x0, :tprel_lo12_nc:t-4"),
+   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (.sym .tprel "t") (.int64 (-8)))))),
+     "add x0, x0, :tprel_lo12_nc:t+-8"),
+   (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 0)), shift := .S12 })),
+     "add x0, x0, :tprel_hi12:t+0, lsl #12"),
+   (I (.ADD_e (w := .W32) .W0 .W0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 0))))),
+     "add w0, w0, :tprel_lo12_nc:t-0")]
+#guard tlsAddendPairs.all fun (i, s) => aarch64.printInstr i == s && aarch64.instrIssues i == []
 
 /-! ## Instructions: refused forms, and the reason each gives -/
 
@@ -280,7 +280,6 @@ def tlsOut (op places : String) : FormIssue := .arch s!"{op} outside {places}"
 def ldrPlace (op : String) : String := s!"the unsigned offset of a 64-bit `ldr Xt, [Xn, {op}s]`"
 def tlsdescLo12Place : String := ldrPlace ":tlsdesc_lo12:" ++ " and `add Rd, Rn, :tlsdesc_lo12:s`"
 def tlsAddend (op : String) : FormIssue := .arch s!"an addend under {op} (AAELF64's G(GTPREL(S)) and G(GTLSDESC(S)) take none, though GNU as accepts one)"
-def tprelGap : FormIssue := .arch "a local-exec addend (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`), not supported yet: the pinned Kraken printer renders these operators only around a bare symbol (milestone 20, step 20.3b)"
 def hi12Arch : FormIssue := .arch ":hi12: other than `:tprel_hi12:`, not supported"
 def gotOut : FormIssue := .arch "the GOT modifier outside `adrp Xd, :got:s` and the unsigned offset of a 64-bit `ldr Xt, [Xn, :got_lo12:s]`"
 def gotAddend : FormIssue := .arch "a GOT reference to something other than a bare symbol (`:got:s` and `:got_lo12:s` take no addend: AAELF64's GDAT(S + A) is the slot of S + A)"
@@ -351,11 +350,8 @@ def refused : List (Instr × List FormIssue) := [
   (I (.LDR (w := .W64) .X0 (.addr (offE .X0 (.lo12 (.add (.sym .tlsdesc "t") (.int64 8)))))),
     [tlsAddend ":tlsdesc_lo12:"]),
   (I (.ADRP .X0 (.pg_hi21 (.add (.sym .gottprel "t") (.int64 8)))), [tlsAddend ":gottprel:"]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (.imm { imm := .hi12 (.add (.sym .tprel "t") (.int64 4)), shift := .S12 })),
-    [tprelGap]),
-  (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.sub (.sym .tprel "t") (.int64 4))))), [tprelGap]),
   -- `+ 0` is an addend under the initial-exec and descriptor operators (the encoder takes only a
-  -- bare symbol there); under the local-exec ones it is the bare symbol (`tlsZeroPairs`).
+  -- bare symbol there); the local-exec ones take it (`tlsAddendPairs`).
   (I (.ADRP .X0 (.pg_hi21 (.add (.sym .gottprel "t") (.int64 0)))), [tlsAddend ":gottprel:"]),
   (I (.ADD_e (w := .W64) .X0 .X0 (immE (.lo12 (.add (.sym .tlsdesc "t") (.int64 0))))),
     [tlsAddend ":tlsdesc_lo12:"]),

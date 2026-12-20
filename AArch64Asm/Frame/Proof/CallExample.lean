@@ -420,9 +420,9 @@ theorem ex_correct (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkMo
   · -- The callee: the helper returns, keeping the cells, and its code is not the body.
     rintro - s' hs' t' ⟨hpc, -, h30, hk⟩ - hargs
     rw [hs'] at hk
-    have hsp' : t'.regs.SP = s.regs.SP := hk.2.1
+    have hsp' : t'.regs.SP = s.regs.SP := hk.sp
     have hcells : UnwindCells exCfg.cfg ra t t' :=
-      unwindCells_of_dmem hinv.unwindCells hk.2.2.2.2
+      unwindCells_of_dmem hinv.unwindCells hk.dmem
     have ha' : SpAligned t' := by
       show t'.regs.SP.toBitVec.toNat % 16 = 0
       rw [hsp', hsB]; exact hB

@@ -16,7 +16,9 @@ word of a Kraken AArch64 instruction, with at most one fixup (a symbol's field),
 has none. Every integer form of Kraken's `Operation` encodes, by the Arm ARM's A64 encoding
 index, except the literal loads (`LDR`/`LDRSW` of a label or a literal pool entry, decision D6),
 which are `unsupported`. `BLR_tlsdesc` (a `blr` marked `.tlsdesccall s`, milestone 20) is the
-`blr` word with a `TLSDESC_CALL` marker against `s`, which leaves it unchanged.
+`blr` word with a `TLSDESC_CALL` marker against `s`, which leaves it unchanged. Milestone 20's
+atomic forms (`dmb`, `clrex`, the load-acquires, store-releases and exclusives, and FEAT_LSE's
+atomic memory operations and compare and swaps) are `unsupported` until step 20.5 (`atomicForm`).
 
 The dispatch here only selects the class and its fixed fields; `DataProc`, `LoadStore` and
 `Branch` build the words and check the ranges.
@@ -46,6 +48,10 @@ def signedOpc : RegWidth → Nat
 /-- Literal loads are refused (decision D6). -/
 def literal (mn : String) : Except EncodeError (Fragment RelocKind) :=
   .error (.unsupported s!"{mn} of a literal (label or =constant)")
+
+/-- Milestone 20's atomic forms are refused until step 20.5 encodes them. -/
+def atomicForm (mn : String) : Except EncodeError (Fragment RelocKind) :=
+  .error (.unsupported s!"{mn}, not supported yet (milestone 20)")
 
 /-- Encode one operation of width `w` (see the module docstring). -/
 def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment RelocKind) :=
@@ -181,6 +187,18 @@ def encodeOp {w : RegWidth} (op : Operation w) : Except EncodeError (Fragment Re
   | _, .MRS d .TPIDR_EL0 => .ok (word (0xD53BD040 ||| zrNum d))
   | _, .BRK imm => do return word (0xD4200000 ||| (← imm16 "brk" imm) <<< 5)
   | _, .UDF imm => do return word (← imm16 "udf" imm)
+  -- Milestone 20's atomic forms (`atomicForm`).
+  | _, .DMB _ => atomicForm "dmb"
+  | _, .CLREX => atomicForm "clrex"
+  | _, .LDAR .. | _, .LDARB .. | _, .LDARH .. => atomicForm "a load-acquire"
+  | _, .LDAPR .. | _, .LDAPRB .. | _, .LDAPRH .. => atomicForm "a load-acquire RCpc"
+  | _, .STLR .. | _, .STLRB .. | _, .STLRH .. => atomicForm "a store-release"
+  | _, .LDXR .. | _, .LDXRB .. | _, .LDXRH .. | _, .LDAXR .. | _, .LDAXRB .. | _, .LDAXRH ..
+  | _, .LDXP .. | _, .LDAXP .. => atomicForm "a load-exclusive"
+  | _, .STXR .. | _, .STXRB .. | _, .STXRH .. | _, .STLXR .. | _, .STLXRB .. | _, .STLXRH ..
+  | _, .STXP .. | _, .STLXP .. => atomicForm "a store-exclusive"
+  | _, .ATOMIC .. | _, .ATOMICB .. | _, .ATOMICH .. => atomicForm "an atomic memory operation"
+  | _, .CAS .. | _, .CASB .. | _, .CASH .. | _, .CASP .. => atomicForm "a compare and swap"
 
 /-- Encode one instruction (see the module docstring). -/
 def encode (i : Instr) : Except EncodeError (Fragment RelocKind) := encodeOp i.operation

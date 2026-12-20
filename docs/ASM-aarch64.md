@@ -226,10 +226,11 @@ AArch64"), not proved.
 ## Instruction forms
 
 Every constructor of Kraken's `Operation` is a JSON instruction and has a Lean value. The
-checker accepts all of them, with the operand ranges below, except the literal loads (see
-"Refusals"). `BLR_tlsdesc` (`.tlsdesccall s` before `blr`) only in the TLS descriptor sequence
-(milestone 20, step 20.9; "Thread-local access"). Kraken prints each as the base instruction, in
-GNU `as` syntax.
+checker accepts all of them, with the operand ranges below, except the literal loads and, until
+step 20.5, the ordered, exclusive and atomic accesses and the barriers (see "Refusals").
+`BLR_tlsdesc` (`.tlsdesccall s` before `blr`) only in the TLS descriptor sequence (milestone 20,
+step 20.9; "Thread-local access"). Kraken prints each as the base instruction, in GNU `as`
+syntax.
 
 ### Registers and widths
 
@@ -373,8 +374,10 @@ arithmetic, and takes `sym + k` wherever a fixup is possible; it never cancels a
 words have their own shapes (see "The `Arch` instance").
 
 Kraken writes compound constants in parentheses (`b (l + 4)`, `adrp x0, :pg_hi21:(d - 4)`),
-which GNU `as` reads as written. No addend may be `Int64.minValue`. Names Kraken's printer would
-have to quote are refused in instructions (`quotedNameInInstr`; see [`ASM.md`](ASM.md), "Names").
+which GNU `as` reads as written. No addend may be `Int64.minValue`. Names that are not
+identifiers are refused in instructions (`quotedNameInInstr`; see [`ASM.md`](ASM.md), "Names").
+Since the pin of step 20.4, Kraken's printer quotes such a name (`Print.symbol`), which GNU `as`
+reads, and prints one holding a newline or NUL in a form GNU `as` rejects; the refusal stays.
 
 ### Features
 
@@ -428,19 +431,14 @@ them:
 * **A TLS relocation modifier** (Kraken's `ConstExpr.sym` with `gottprel`, `tlsdesc` or
   `tprel`) outside the six operators of "Symbolic operands", or out of its place there (a
   `:gottprel_lo12:` in a store, a `:tprel_hi12:` without `lsl #12`, `t@tprel` in a `movz`), and
-  `:hi12:` other than `:tprel_hi12:`. An operator's operand is a bare symbol: Kraken chooses the
-  syntax by the expression's shape, so `s + 0` is an addend (below), except under the local-exec
-  operators, where `s + 0` and `s - 0` are the bare symbol, as GNU `as` reads them: accepted,
-  and printed bare (`AArch64.tlsZeroBare`, `AArch64.printInstr`). The encoder takes some of
+  `:hi12:` other than `:tprel_hi12:`. The encoder takes some of
   these (step 20.7, "The encoder"), and the link model resolves them (step 20.8), but Kraken
   prints them in shapes `as` rejects or reads otherwise.
-* **An addend under a TLS operator.** The initial-exec and descriptor operators for good, `+ 0`
-  included (the encoder takes only a bare symbol there): AAELF64's `G(GTPREL(S))` and
-  `G(GTLSDESC(S))` take none, though `as` accepts one. A nonzero one under the local-exec ones
-  (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`, `TPREL(S + A)`, which the encoder takes) because the
-  pinned Kraken printer renders a local-exec operator only around a bare symbol
-  (`AArch64.tprelAddendGap`): a printer gap until the Kraken pin includes milestone 20's step
-  20.3b.
+* **An addend under an initial-exec or descriptor operator**, `+ 0` included (the encoder takes
+  only a bare symbol there): AAELF64's `G(GTPREL(S))` and `G(GTLSDESC(S))` take none, though
+  `as` accepts one. The local-exec operators take any addend but `Int64.minValue`
+  (`TPREL(S + A)`), which Kraken's printer writes as `:tprel_hi12:s+a`, `:tprel_lo12_nc:s-a` or
+  `s+-a`, all as GNU `as` reads them (step 20.3b, in the pin since step 20.4).
 * **The GOT modifier outside its two forms** (see "Symbolic operands"): in `add`, a store, a
   narrower or signed load, `prfm`, a pair, with writeback, the operators swapped, or with an
   addend. `as` rejects some of these and silently mis-scales others (above). A 64-bit `str` or
@@ -449,6 +447,13 @@ them:
   the slot or a prefetch of it, not an access to `s`. That is not supported either.
   (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
   `s`: a different thing, not a replacement.)
+* **The ordered, exclusive and atomic accesses, and the barriers** (milestone 20, step 20.5):
+  `dmb`, `clrex`, the load-acquires `ldar`/`ldapr`, the store-releases `stlr`, the
+  load-exclusives `ldxr`/`ldaxr`/`ldxp`/`ldaxp`, the store-exclusives `stxr`/`stlxr`/`stxp`/
+  `stlxp`, the atomic memory operations `ldadd`/`ldclr`/`ldeor`/`ldset`/`swp` (`ATOMIC`), and the
+  compare and swaps `cas`/`casp`, with their byte and halfword forms. Kraken's semantics has them
+  (`docs/KRAKEN.md`); the encoder refuses each with "not supported yet (milestone 20)", so the
+  decoder never produces one and the checker refuses them.
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
 * **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
@@ -545,7 +550,7 @@ core's types over it.
 
 | Field | AArch64 |
 |---|---|
-| `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr`, after dropping a local-exec operand's explicit zero addend (`AArch64.printInstr`, `tlsZeroBare`) |
+| `printInstr` | Kraken's printer, `Kraken.AArch64.Print.instr` |
 | `printWord n e` | `.byte`, `.2byte`, `.4byte`, `.8byte` and the word's shape: the value, `sym`, `sym+k`, `sym-k`, `sym+k-.`, `a-b` (names quoted when needed) |
 | `wordShape` | `constant` (a label-free `+`/`-` expression of integers), any width; `diff` (`a - b`), any width; `abs` (`sym ± k`) and `pcRel` (`sym ± k - .`) in 4 or 8 bytes. No relocation modifiers |
 | `printCodeAlign k` | nothing for `k = 0`; `.p2align k` for `k ≤ 2`; else `.p2align 2` then `.p2alignl k, 0xd503201f` (below) |
@@ -1539,7 +1544,10 @@ allocate the accessed module's block in the thread and drop the blocks of unload
 (`ThreadTls.Extends` on the model's modules, `LinkCore.Loaded`: no block of the model's modules
 moves, changes instance or disappears). It preserves the descriptor, the stack beyond the
 allowance and the caller's frame, and may change the loader's memory in any way within `Lp`
-(`LoaderMem Lp`). **It promises the address, not the memory there**: a continuation that
+(`LoaderMem Lp`): outside `Lp`, every UNKNOWN byte and, outside the stack allowance too
+(`InReserve`), every known byte is as at entry, address by address, whatever `R'` fixes; and no
+byte is both (`MemApart`). Like every callee, it may change the flags and clear the exclusive
+monitor (`tlsDescClobbers`). **It promises the address, not the memory there**: a continuation that
 dereferences the address needs its own premise owning the variable's bytes, as for static TLS.
 It can be met, with the block allocated and the loader's memory changed (`tlsDescRet_exists`).
 
@@ -1843,9 +1851,10 @@ definition, its PLT entry or a veneer. `Veneer E T a P` (`AArch64Asm.Link.Loweri
 lowering side, PLAN.md's "explicit assumption" about the linker's veneer and PLT routing (*Link
 model*). It says that in the executable `E`, from every state whose memory satisfies `P`, control
 at `T` reaches `a`. In `call_correct`, `a` is the address `sym` binds to. On arrival, only
-`x16`, `x17` and the flags may differ from the start (`Keeps [.X16, .X17]`: every other
-general-purpose register, `sp`, `tpidr_el0`, the pointer-authentication state and memory are as
-they were), as AAPCS64 lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags.
+`x16`, `x17` and the flags may differ from the start (`Keeps [.X16, .X17]`, stated with
+`Clobbers.Agree`: every other general-purpose register, `sp`, the exclusive monitor, `tpidr_el0`,
+the pointer-authentication state and memory, its known and UNKNOWN bytes, are as they were), as
+AAPCS64 lets a veneer or a PLT entry clobber `IP0`, `IP1` and the condition flags.
 It is a postcondition at the first visit to `a`, not a restriction on each step: a stub may
 change other state on the way and restore it before it arrives.
 
@@ -2163,7 +2172,10 @@ Notes on the table:
   TLS `:lo12:` with `lsl #12` (it keeps the shift), `:tprel_hi12:` without it (it adds it), a
   GOT-indirect or descriptor `:lo12:` in another load or store than a 64-bit `ldr` (with the
   64-bit relocation), those modifiers with an addend, and a TP-relative `:lo12:` in a load
-  (`TLSLE_LDST*_TPREL_LO12_NC`, not among the kinds).
+  (`TLSLE_LDST*_TPREL_LO12_NC`, not among the kinds). Kraken's printer writes a TP-relative
+  operator outside `add`'s two forms as `:lo12:`/`:hi12:` of `s@tprel`, which GNU `as` rejects;
+  the oracle writes those samples in GNU's spelling (`:tprel_lo12_nc:`, `:tprel_hi12:`), so that
+  `as` still decides each.
 * A fragment with a GOT or TLS kind is resolved with `Fragment.resolveWith (withLink L G T I D)
   pc`: the symbols at `L`, their GOT slots at `G`, their thread-pointer offsets at `T`, those
   offsets' GOT slots at `I` and their descriptors at `D` (`withGot L G` is the map with no TLS
@@ -2301,7 +2313,8 @@ oracle stay as regressions.
 The format is [`ASM.md`](ASM.md), "JSON", with `"target": "aarch64"`. This section is AArch64's
 instruction codec: the payloads of `{"instr": …}` items and of data words. It covers the whole
 of Kraken's AArch64 AST (`Kraken.AArch64.Instr` and `ConstExpr`), including the forms the
-checker refuses (literal loads, `BLR_tlsdesc`, the GOT and TLS operators): those are valid JSON,
+checker refuses (literal loads, `BLR_tlsdesc`, the GOT and TLS operators, the ordered,
+exclusive and atomic accesses): those are valid JSON,
 refused by the checker until the milestones that support them.
 
 | Module | Contents |
@@ -2358,19 +2371,23 @@ types.
   "amount": 0 … 3}` (`extend` defaults to `uxtx`, which is `lsl` for an X index, and `amount`
   to 0). An object with `reg` has a register offset. An unscaled address (`UnscaledAddrExpr`,
   for `LDUR`, `STUR`, …) is `{"base": …, "imm": const}`.
+* **Base addresses** (`BaseAddrExpr`, for the ordered, exclusive and atomic accesses):
+  `{"base": "x1" | "sp"}`, the base register alone.
 * **Literals** (`AddrOrLit`, for `LDR` and `LDRSW`): an address, `{"literal": "l"}` (a
   PC-relative load from the label) or `{"pool": const}` (a literal-pool value, `ldr x0, =v`).
 * **Enumerations**: conditions `eq ne cs cc mi pl vs vc hi ls ge lt gt le al nv`; prefetch
   operations `pldl1keep` … `pstl3strm` (Kraken's names); BTI targets `c j jc`; PAC keys `a b`;
   the system register `tpidr_el0`; move-wide shifts 0, 16, 32 and 48 (32 and 48 at size 64
-  only).
+  only); barrier options `oshld oshst osh nshld nshst nsh ishld ishst ish ld st sy`; atomic
+  operations `add clr eor set swp`; orderings `plain acquire release acquire_release`.
 
 ### Instructions
 
 An instruction is an object whose `op` is the name of the Kraken `Operation` constructor. A
 constructor that takes the width (`{w}`) has `size`, 32 or 64, required; the others have a fixed
 width and no `size` (it is an unknown field there). The operands are named fields, under
-Kraken's parameter names:
+Kraken's parameter names, except the atomic operation (Kraken's `op` of `ATOMIC`, `ATOMICB` and
+`ATOMICH`), which is `operation`, since `op` names the constructor:
 
 | `op` | `size` | fields |
 |---|---|---|
@@ -2405,6 +2422,15 @@ Kraken's parameter names:
 | `PRFM` | no (64) | `prfop`, `addr` (address) |
 | `MRS` | no (64) | `dst`, `sysreg` |
 | `BRK UDF` | no (64) | `imm` (natural) |
+| `DMB` / `CLREX` | no (64) | `opt` (barrier option) / none |
+| `LDAR LDAPR LDXR LDAXR` / `STLR` | yes | `dst`, `src` / `src`, `dst` (base address) |
+| `LDARB LDARH LDAPRB LDAPRH LDXRB LDXRH LDAXRB LDAXRH` / `STLRB STLRH` | no (32) | `dst`, `src` / `src`, `dst` (base address) |
+| `LDXP LDAXP` | yes | `dst1`, `dst2`, `src` (base address) |
+| `STXR STLXR` / `STXRB STXRH STLXRB STLXRH` | yes / no (32) | `status` (32-bit), `src`, `dst` (base address) |
+| `STXP STLXP` | yes | `status` (32-bit), `src1`, `src2`, `dst` (base address) |
+| `ATOMIC` / `ATOMICB ATOMICH` | yes / no (32) | `operation` (atomic operation), `order`, `src`, `dst`, `addr` (base address) |
+| `CAS` / `CASB CASH` | yes / no (32) | `order`, `cmp`, `new`, `addr` (base address) |
+| `CASP` | yes | `order`, `cmp1`, `cmp2`, `new1`, `new2`, `addr` (base address) |
 
 The aliases are their base forms (see "Aliases"): `mov x29, sp` is
 `{"op": "ADD_e", "size": 64, "dst": "x29", "src1": "sp", "src2": {"imm": 0}}`, `cmp x0, #3` is
@@ -2527,6 +2553,9 @@ and the oracle does not.
   `tests/A64BlockInvariantsTests.lean` runs copy, set, the builtins, `Select` and
   `Const.movImm` from random states and requests, with broken variants each reported by the
   check it targets (see "Building blocks on AArch64");
+* `tests/A64AgreeParts.lean`: `Clobbers.Agree` part by part (each register, `sp`, NZCV, the
+  exclusive monitor, the UNKNOWN bytes, the pointer-authentication state, `tpidr_el0`), the one
+  clobber check of the block-invariants, block, builtin and jump-table tests;
 * `tests/A64CallAlignedTests.lean`: the aligned call lemmas of `AArch64Asm.Link.Aligned` applied
   to concrete units, with the layout and binding premises about the unit proved; the taken GOT
   example (`gotCall_taken`) still takes the caller's boundary premise `hStop` (`Stop` holds at
@@ -2612,15 +2641,15 @@ on):
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
     checker refuses an addend);
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
-    `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs, in
-    GNU's own syntax since Kraken's printer renders a TLS addend only after step 20.3b) are
+    `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
+    both shapes, `s+a` and `s-a`, as Kraken prints them) are
     accepted samples like the others: `as`'s words and relocations must be ours, and fully
     resolved with supplied tables (the thread-pointer offsets, their GOT slots and the
     descriptors, apart from the symbols, at the ends of each page kind's reach and of
     `TPREL_HI12`'s `[0, 2^24)`, and misaligned for the 64-bit loads) both must give the same word,
     decoding to `normalise`. They are not linked: `ld` links them against TLS definitions, with
     the link model of step 20.8 (step 20.12's stage). The printer's rules accept them (step
-    20.9) but for the local-exec addends, a printer gap the oracle counts apart. The misplaced TLS modifiers are refused samples, and the
+    20.9, and the local-exec addends since step 20.4). The misplaced TLS modifiers are refused samples, and the
     ones `as` assembles (a `:lo12:` with `lsl #12`, `:tprel_hi12:` without it, a GOT-indirect or
     descriptor `:lo12:` in another load or store, those with an addend, a TP-relative `ldr`) are
     documented refusals, which `as` must assemble with the relocation named;
@@ -2637,9 +2666,7 @@ on):
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
   `.arch_extension pauth`, and the checker without `pauth`.
-* **The printer's rules**: `instrIssues` must accept every accepted sample but the local-exec
-  ones with an addend, which it refuses until the Kraken pin prints them (milestone 20, step
-  20.3b; `AArch64.tprelAddendGap`, counted apart).
+* **The printer's rules**: `instrIssues` must accept every accepted sample.
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
 

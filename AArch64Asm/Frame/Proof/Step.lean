@@ -508,23 +508,23 @@ end
 
 /-! ## The frame's steps -/
 
-/-- **The state after code that writes only registers**: `s'` has the memory, the flags and the
-system registers of `s`, `sp = sp'`, and every general-purpose register `r` the value `x r`.
-This determines `s'`: the steps of the prologue and the epilogue other than the record's are
-stated with it, so the contracts read each register off directly. -/
+/-- **The state after code that writes only registers**: `s'` has the memory, the flags, the system
+registers and the exclusive monitor of `s`, `sp = sp'`, and every general-purpose register `r` the
+value `x r`. This determines `s'`: the steps of the prologue and the epilogue other than the
+record's are stated with it, so the contracts read each register off directly. -/
 def RegsOut (s : MachineData) (sp' : BitVec 64) (x : XReg → UInt64) (s' : MachineData) : Prop :=
-  s'.dmem = s.dmem ∧ s'.status = s.status ∧ s'.pauth = s.pauth ∧ s'.tpidrEL0 = s.tpidrEL0 ∧
-    s'.regs.SP.toBitVec = sp' ∧ ∀ r, s'.regs.getXReg r = x r
+  memory s' = memory s ∧ s'.status = s.status ∧ s'.pauth = s.pauth ∧ s'.tpidrEL0 = s.tpidrEL0 ∧
+    s'.excl = s.excl ∧ s'.regs.SP.toBitVec = sp' ∧ ∀ r, s'.regs.getXReg r = x r
 
 theorem RegsOut.of_regs {s : MachineData} {rs : Reg64s} {sp' : BitVec 64} {x : XReg → UInt64}
     (hsp : rs.SP.toBitVec = sp') (hx : ∀ r, rs.getXReg r = x r) :
     RegsOut s sp' x { s with regs := rs } :=
-  ⟨rfl, rfl, rfl, rfl, hsp, hx⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, hsp, hx⟩
 
 theorem RegsOut.aligned {s s' : MachineData} {sp' : BitVec 64} {x : XReg → UInt64}
     (h : RegsOut s sp' x s') (ha : sp'.toNat % 16 = 0) : SpAligned s' := by
   show s'.regs.SP.toBitVec.toNat % 16 = 0
-  rw [h.2.2.2.2.1]; exact ha
+  rw [h.2.2.2.2.2.1]; exact ha
 
 /-- The general-purpose registers after an adjustment's code from `rs`: `x16` holds the amount in
 the register class, every other register is unchanged. -/
@@ -553,7 +553,7 @@ theorem subSp_run {a : Adjust} (henc : a.Encodable)
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
   cases a with
   | none =>
-    have := h s ⟨rfl, rfl, rfl, rfl, by simp [Adjust.pieces], fun _ => rfl⟩
+    have := h s ⟨rfl, rfl, rfl, rfl, rfl, by simp [Adjust.pieces], fun _ => rfl⟩
     simpa [subSp] using this
   | imm n =>
     refine subImm_run (d := spReg) (src := spReg) (hi := false) henc (CodeAt.head hc) ha ?_
@@ -598,7 +598,7 @@ theorem addSp_run {a : Adjust} (henc : a.Encodable)
     ARun R p post ⟨s, p.toExecutable.addrOf k⟩ := by
   cases a with
   | none =>
-    have := h s ⟨rfl, rfl, rfl, rfl, by simp [Adjust.pieces], fun _ => rfl⟩
+    have := h s ⟨rfl, rfl, rfl, rfl, rfl, by simp [Adjust.pieces], fun _ => rfl⟩
     simpa [addSp] using this
   | imm n =>
     refine addImm_run (d := spReg) (src := spReg) (hi := false) henc (CodeAt.head hc) ha ?_
@@ -699,7 +699,8 @@ theorem RegsOut.of_with {s s' : MachineData} {rs : Reg64s} {sp' : BitVec 64}
 
 theorem RegsOut.congr {s s' : MachineData} {sp₁ sp₂ : BitVec 64} {x₁ x₂ : XReg → UInt64}
     (h : RegsOut s sp₁ x₁ s') (hsp : sp₁ = sp₂) (hx : ∀ r, x₁ r = x₂ r) : RegsOut s sp₂ x₂ s' :=
-  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, hsp ▸ h.2.2.2.2.1, fun r => (h.2.2.2.2.2 r).trans (hx r)⟩
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, hsp ▸ h.2.2.2.2.2.1,
+    fun r => (h.2.2.2.2.2.2 r).trans (hx r)⟩
 
 /-- **`Step.realign a kk`** (`realignProg a kk`, `a` encodable with amount `n`): `x16 :=
 sp − n`, then `sp := x16 &&& -2^kk`, which is `x16` rounded down to a multiple of `2^kk`

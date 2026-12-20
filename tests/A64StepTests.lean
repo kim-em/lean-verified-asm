@@ -542,7 +542,7 @@ theorem progA_run (R : SymbolResolver) [Kraken.WellFormedLayout progA] (s : Mach
       st.data.regs.getXReg .X1 = UInt64.ofBitVec (BitVec.ofInt 64 (Int.ofBytes bs)) ∧
       st.data.regs.getXReg .X3 = 0x70000 ∧
       st.data.status.c = decide (5 ≤ (BitVec.ofInt 64 (Int.ofBytes bs)).toNat) ∧
-      st.data.dmem = s.dmem)
+      memory st.data = memory s)
       ⟨s, progA.toExecutable.addrOf 0⟩ := by
   refine Step.movz (k := 0) rfl ?_
   refine Step.ldr (k := 1) (bs := bs) (Rest := emp) rfl (fun h => nomatch h) ?_ hl ?_

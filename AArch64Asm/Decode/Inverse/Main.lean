@@ -26,15 +26,17 @@ resolves, the decoder reads the resolved bytes back as `normalise S pc i` (miles
 
 The per-class halves are the four `inverse` theorems of `Branch`, `DataImm`, `DataReg` and
 `LoadStore`, each under its `Covers`. `encodeOp_inverse` splits on the operation, one case per
-`Operation` constructor (102; `ADD_e`, `ADDS_e`, `SUB_e` and `SUBS_e` also on the operand,
+`Operation` constructor (136; `ADD_e`, `ADDS_e`, `SUB_e` and `SUBS_e` also on the operand,
 immediate or extended register), and calls the class whose `Covers` has it. So it is
-`encodeOp`'s arms, case by case: every one of them is covered, and none twice.
+`encodeOp`'s arms, case by case: every one of them is covered, and none twice. The 34
+constructors of milestone 20's atomic forms are covered by refusal: the encoder refuses them
+(`atomicForm`) until step 20.5.
 
 Kraken's `Operation` has no floating-point constructor (milestone 18 adds them), so the theorem
 needs no integer-only premise: it covers every form `encode` accepts, the TLS forms included
 (`adrp` of `:gottprel:` and `:tlsdesc:`, `ldr` of `:gottprel_lo12:` and `:tlsdesc_lo12:`,
 `add` of `:tlsdesc_lo12:`, `:tprel_lo12_nc:` and `:tprel_hi12:`, and `blr` marked
-`.tlsdesccall`). Milestone 20 extends it to the atomic forms.
+`.tlsdesccall`). Step 20.5 extends it to the atomic forms.
 -/
 
 @[expose] public section
@@ -51,8 +53,9 @@ open VerifiedAsm.Encode (Fragment)
 resolved word decodes to `normalise` of the instruction: the four class proofs, one case per
 `Operation` constructor.
 
-It holds for every arm of `encodeOp`, but for two only vacuously, because the encoder refuses them
-whatever their operands: the literal loads, `LDR` and `LDRSW` of a `.lit` (decision D6). Every other
+It holds for every arm of `encodeOp`, but for some only vacuously, because the encoder refuses them
+whatever their operands: the literal loads, `LDR` and `LDRSW` of a `.lit` (decision D6), and
+milestone 20's atomic forms until step 20.5 (`atomicForm`). Every other
 arm accepts some instructions, and the instances at the end of this file, of the `Branch`, `DataImm`
 and `LoadStore` class files, and (for `DataReg`) in `tests/A64DecodeTests.lean` instantiate it on
 known words. -/ theorem encodeOp_inverse {w : RegWidth} {op : Operation w} {f : Fragment RelocKind}
@@ -185,6 +188,11 @@ known words. -/ theorem encodeOp_inverse {w : RegWidth} {op : Operation w} {f : 
   | MRS => exact Branch.inverse (.MRS _ _) h hr
   | BRK => exact Branch.inverse (.BRK _) h hr
   | UDF => exact Branch.inverse (.UDF _) h hr
+  -- Milestone 20's atomic forms, which the encoder refuses until step 20.5 (`atomicForm`).
+  | DMB | CLREX | LDAR | LDARB | LDARH | LDAPR | LDAPRB | LDAPRH | STLR | STLRB | STLRH | LDXR
+  | LDXRB | LDXRH | LDAXR | LDAXRB | LDAXRH | LDXP | LDAXP | STXR | STXRB | STXRH | STLXR | STLXRB
+  | STLXRH | STXP | STLXP | ATOMIC | ATOMICB | ATOMICH | CAS | CASB | CASH | CASP =>
+    simp [encodeOp, atomicForm] at h
 
 /-- **The encode–resolve–decode inverse.** For every instruction `i` that `encode` accepts, and
 every symbol map `S` (for a link, `withLink L G T I D`) and address `pc` under which its
