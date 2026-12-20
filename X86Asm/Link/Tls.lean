@@ -700,20 +700,26 @@ theorem address_static_linked (M : LinkModel) (cm : CodeModel) (syms : List Symb
 
 /-! ### The hypotheses can hold
 
-A link model with one definition in static TLS, and a thread of it, in which the static blocks'
-requirements hold at the model's resolver and their preconditions hold for every layout and
-place: local-exec's for every state whose thread pointer is the thread's and whose TCB points to
-itself, initial-exec's also with the slot filled and its displacement encodable. -/
+A well-formed link model with one definition, `t`, in static TLS, and a thread of it, in which
+the static blocks' requirements hold at the model's resolver and their preconditions hold for
+every layout and place: local-exec's for every state whose thread pointer is the thread's and
+whose TCB points to itself, initial-exec's also with the slot filled and its displacement
+encodable. -/
 
-/-- A link model with one TLS definition in static TLS: module 1, offset 16 in its block, `-16`
-from the thread pointer (variant II), its `gottpoff` slot at `0x3000`. -/
+/-- The definition of `t` in `sampleStaticModel`: module 1, offset 16 in its block, `-16` from
+the thread pointer (variant II). -/
+def sampleStaticDef : Def :=
+  { addr := 0x9000, module := some 1, dtpoff := some 16, tpoff := some (-16) }
+
+/-- A link model with one name, `t`, defined in the unit (direct, so it selects that
+definition) in static TLS, its `gottpoff` slot at `0x3000`. -/
 def sampleStaticModel : LinkModel where
   pre _ := false
-  localDef _ := none
-  sel _ := some { addr := 0x9000, module := some 1, dtpoff := some 16, tpoff := some (-16) }
+  localDef l := if l == "t" then some sampleStaticDef else none
+  sel l := if l == "t" then some sampleStaticDef else none
   got _ := none
   plt _ := none
-  gottpoff _ := some 0x3000
+  gottpoff l := if l == "t" then some 0x3000 else none
   tlsgd _ := none
   tlsld _ := none
 
@@ -723,24 +729,32 @@ def sampleStaticThread : ThreadTls where
   tp := 0x7020
   block _ := some 0x7000
 
-theorem sample_static_hyps (sym : Kraken.Label) (dst : Reg64) (A : Kraken.Label → Int64) :
-    sampleStaticThread.Wf sampleStaticModel.toLinkCore ∧
-    (localExec sampleStaticModel sym dst).req sampleStaticModel.resolver ∧
-    (initialExec sampleStaticModel sym dst).req sampleStaticModel.resolver ∧
+/-- `sampleStaticModel` is well formed (`LinkModel.Wf`), so the core's lemmas apply to it. -/
+theorem sampleStaticModel_wf : sampleStaticModel.Wf where
+  sel_local _ _ := rfl
+  sel_inUnit _ h := nomatch h
+  lookup _ h := nomatch h
+
+theorem sample_static_hyps (dst : Reg64) (A : Kraken.Label → Int64) :
+    sampleStaticModel.Wf ∧ sampleStaticThread.Wf sampleStaticModel.toLinkCore ∧
+    (localExec sampleStaticModel "t" dst).req sampleStaticModel.resolver ∧
+    (initialExec sampleStaticModel "t" dst).req sampleStaticModel.resolver ∧
     (∀ lv (s : MachineData), s.fsBase = sampleStaticThread.tp.toUInt64 →
       TcbSelf sampleStaticThread.tp s.dmem →
-      (localExec sampleStaticModel sym dst).pre lv A sampleStaticThread s) ∧
+      (localExec sampleStaticModel "t" dst).pre lv A sampleStaticThread s) ∧
     (∀ lv (s : MachineData), s.fsBase = sampleStaticThread.tp.toUInt64 →
-      RipFits 0x3000 (addrIn (Emit.tlsAddrSeq .initialExec sym dst) lv 1) →
+      RipFits 0x3000 (addrIn (Emit.tlsAddrSeq .initialExec "t" dst) lv 1) →
       (TcbSelf sampleStaticThread.tp ⋆ GotTpoffFilled 0x3000 (-16)) s.dmem →
-      (initialExec sampleStaticModel sym dst).pre lv A sampleStaticThread s) := by
+      (initialExec sampleStaticModel "t" dst).pre lv A sampleStaticThread s) := by
   have hwf : sampleStaticThread.Wf sampleStaticModel.toLinkCore := ⟨fun l o h => by
-    simp only [LinkCore.tpoff, sampleStaticModel, HasTls.tls, Option.bind_some,
-      Option.some.injEq] at h
-    subst h
-    simp [LinkCore.tlsAddr, LinkCore.module, LinkCore.dtpoff, sampleStaticModel,
-      sampleStaticThread, HasTls.tls]⟩
-  refine ⟨hwf, localExec_req rfl dst, initialExec_req rfl dst,
+    by_cases e : l = "t"
+    · subst e
+      simp [LinkCore.tpoff, sampleStaticModel, sampleStaticDef, HasTls.tls] at h
+      subst h
+      simp [LinkCore.tlsAddr, LinkCore.module, LinkCore.dtpoff, sampleStaticModel,
+        sampleStaticDef, sampleStaticThread, HasTls.tls]
+    · simp [LinkCore.tpoff, sampleStaticModel, e] at h⟩
+  refine ⟨sampleStaticModel_wf, hwf, localExec_req rfl dst, initialExec_req rfl dst,
     fun lv s hs hm => ⟨hwf, hs, -16, rfl, by unfold Fits32; decide, Std.ExtHashMap.emp, ?_⟩,
     fun lv s hs hr hm => ⟨hwf, hs, -16, rfl, 0x3000, rfl, hr, Std.ExtHashMap.emp, ?_⟩⟩
   · rw [Std.ExtHashMap.sep_emp]; exact hm

@@ -2983,7 +2983,8 @@ this library at `076f3f98` (the milestone-13 split):
   change downstream): `X86Asm.Link.Tls` has `localExec` and `initialExec`, the static sequences
   as `Linked ThreadTls` values whose requirement is agreement with the model's resolver on their
   references (`AgreesOn`; `localExec_req`, `initialExec_req`), with `StaticPost`,
-  `staticAccess`, `address_static_linked` and `sample_static_hyps`, as on AArch64. The
+  `staticAccess`, `address_static_linked`, the well-formed sample `sampleStaticModel`
+  (`sampleStaticModel_wf`) and `sample_static_hyps`, as on AArch64. The
   `Runs M.resolver` theorems (`localExec_runs`, `initialExec_runs`, `tlsAddr_static_correct`,
   `address_static_correct`) are unchanged. `X86Asm.Link.Tls` now imports `X86Asm.Linked`
   publicly.
