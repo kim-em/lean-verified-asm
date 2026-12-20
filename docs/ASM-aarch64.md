@@ -4285,26 +4285,31 @@ call, it is proved at the call boundary:
   at a store-exclusive whose reservation is not its exact access (address, size, pair and
   TagChecked), and every store-exclusive libatomic executes follows its own load-exclusive; and
   it erases an UNKNOWN byte only by storing to it. So the contract is required only of a callee
-  whose write footprint is known memory at the entry. The footprint of a buffer (`WideSpan`)
-  follows GCC's libatomic (`libatomic/gload.c`, `gstore.c`, `gexch.c`, `gcas.c`): an object of
+  whose write footprint is known memory at the entry. Only the atomic object's access is ever
+  widened; the expected, desired, value and result buffers are copied exactly. The object's
+  footprint (`WideSpan`) follows GCC's libatomic (`libatomic/gload.c`, `gstore.c`, `gexch.c`, `gcas.c`): an object of
   fewer than 16 bytes that fits in an aligned 4-, 8- or 16-byte word is accessed as that whole
   word (a 9-byte load inside an aligned 16-byte word is an `ldxp`/`stxp` of the word), so its
   footprint is the aligned 16-byte block holding it, padding included (`Widens`). Every other
   call, including every call of 17 bytes or more, takes libatomic's lock and copies exactly,
-  so its footprint is the buffer alone and the padding may be empty (`PadOk.of_size`). Step
+  so its footprint is the object alone and the padding may be empty (`PadOk.of_size`). Step
   20.20b must confirm this case split against the real library.
-* **The runtime** is a parameter, `LibRuntime`: its stack use and its private memory (the lock
-  table, initialised and with no lock held, the C library state its locking writes, and its
-  relocated GOT, with its own PLT slots already bound). `LibReady` is required where a contract
-  is applied: the stack allowance `A` covers the runtime's, and every `WideSpan` byte is in a
-  buffer or in the padding `pd` (`PadOk`). Every contract's memory is the buffers, then
+* **The runtime** is a parameter, `LibRuntime`: its stack use; its whole footprint outside the
+  stack and the buffers, everything it reads or writes there, held at the entry (the lock table,
+  initialised and with no lock held, the C library state its locking reads and writes, including
+  the thread's descriptor, which `pthread_mutex_lock` reads for the thread's `tid`, and the
+  relocated GOTs, with libatomic's own PLT slots already bound); and the thread pointer `tp`
+  through which the C library finds that descriptor. `LibReady` is required where a contract is
+  applied: the stack allowance `A` covers the runtime's, every byte of the object's `WideSpan`
+  is in a buffer or in the padding `pd` (`PadOk`), and `TPIDR_EL0 = tp`, which every call
+  preserves. Every contract's memory is the buffers, then
   `Eq pd ⋆ (rt.state ⋆ F)`: the padding exactly, framed apart from the buffers, the reservation,
   the runtime's private memory and the caller's frame `F`, and returned unchanged, so the
   caller meets `LibReady` for its next call from the last one's result (a test makes two calls
   in a row). Where it widens, the caller owns the padding because libatomic really does touch
-  it. Both of `LibRuntime`'s fields are parameters; step 20.20b must measure them (the stack an
-  entry point uses, and the memory it writes outside the stack and the buffers) for GCC's
-  libatomic.
+  it. `LibRuntime`'s fields are parameters; step 20.20b must measure them for GCC's libatomic
+  (the stack an entry point uses, and the memory it reads or writes outside the stack and the
+  buffers, reads as well as writes).
 * **Applying it to a linked image** needs what `Link.call_correct` documents. The site target
   `T` is the one decoded from the linked `bl`. `Veneer` must model the routing taken: a direct
   `bl`, a linker veneer, or a PLT entry whose slot is already resolved (`-z now`, or after the

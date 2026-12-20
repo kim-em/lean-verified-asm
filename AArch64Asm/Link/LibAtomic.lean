@@ -59,28 +59,32 @@ says. That GCC's libatomic does meet them is tested (20.20b), not proved.
   * Kraken removes an UNKNOWN byte only by a store to it (`MachineData.write`). libatomic writes
     only to:
     * its stack reservation (owned);
-    * the runtime's private state (`LibRuntime.state`, owned);
-    * the buffers, with the bytes around each that a widened access covers. For an object of
-      fewer than 16 bytes that fits in an aligned 4-, 8- or 16-byte word, the lock-free paths
+    * the runtime's footprint outside the stack and the buffers (`LibRuntime.state`, owned),
+      which is also all it reads there: the lock table, the C library's state, the thread's
+      descriptor found through `TPIDR_EL0` (`LibRuntime.tp`);
+    * the buffers, with the bytes around the object that a widened access covers. For an object
+      of fewer than 16 bytes that fits in an aligned 4-, 8- or 16-byte word, the lock-free paths
       access the whole word (a 9-byte load inside an aligned 16-byte word is an `ldxp`/`stxp` of
       the word), which lies in the aligned 16-byte block holding the object. Every other call
-      takes the lock and copies exactly the object's bytes. So the footprint of a buffer
+      takes the lock and copies exactly the object's bytes. The other operands (expected,
+      desired, value, result) are always read or written exactly. So the object's footprint
       (`WideSpan`) is that block where libatomic may widen (`Widens`, from GCC's
       `libatomic/gload.c`, `gstore.c`, `gexch.c` and `gcas.c`; step 20.20b must confirm it), and
-      the buffer alone otherwise. `LibReady` requires each of those bytes to be in a buffer or in
-      the padding `pd` (`PadOk`), which every contract's memory holds as `Eq pd`, so they are
-      known. Where no access widens, `pd` may be empty (`PadOk.of_not_widens`, `PadOk.of_size`).
+      the object alone otherwise, and every other operand's is the operand alone. `LibReady`
+      requires each byte of the object's footprint to be in a buffer or in the padding `pd`
+      (`PadOk`), which every contract's memory holds as `Eq pd`, so they are known. Where the
+      object is not widened, `pd` may be empty (`PadOk.of_not_widens`, `PadOk.of_size`).
 
     Under `MemApart` no known byte is UNKNOWN, so each such write erases nothing. A widened write
-    stores back the bytes it read around the buffer, which the sequential model sees unchanged.
+    stores back the bytes it read around the object, which the sequential model sees unchanged.
 
   **The caller owns the padding.** Where it widens, libatomic really does read and write the
-  bytes around a buffer in its aligned block, so a contract that asked only for the buffer's `n`
-  bytes would be false of it. The honest contract makes the caller own, and the model know, the whole
-  `WideSpan`, padding included. The alternative, letting bytes inside the span become UNKNOWN
-  (`unknown` a clobber), would weaken every caller's result for a behaviour libatomic never has:
-  its store-exclusives always match exactly. On hardware the padding is on the buffer's page, so
-  it is mapped whenever the buffer is.
+  bytes around the object in its aligned block, so a contract that asked only for the object's
+  `n` bytes would be false of it. The honest contract makes the caller own, and the model know,
+  the whole `WideSpan`, padding included. The alternative, letting bytes inside the span become
+  UNKNOWN (`unknown` a clobber), would weaken every caller's result for a behaviour libatomic
+  never has: its store-exclusives always match exactly. On hardware the padding is on the
+  object's page, so it is mapped whenever the object is.
 
   **The padding is its own frame, returned unchanged.** Every contract's memory is the buffers,
   then `Eq pd ⋆ (rt.state ⋆ F)`: the padding `pd` exactly, separate from the buffers, the stack
@@ -337,8 +341,9 @@ theorem libCall_through (c : LibCall) (pre rest : Code) (off : Int64)
 
 /-! ## The libatomic runtime's readiness -/
 
-/-- **libatomic may widen an access to the `n`-byte buffer at `p`**: `n < 16`, and the buffer
-lies in one aligned 16-byte block.
+/-- **libatomic may widen its access to the `n`-byte atomic object at `p`** (`mptr`): `n < 16`,
+and the object lies in one aligned 16-byte block. Only the object is widened; every other
+operand is copied exactly.
 
 This is GCC's libatomic, `libatomic/gload.c` (`libat_load`), `gstore.c` (`libat_store`),
 `gexch.c` (`libat_exchange`) and `gcas.c` (`libat_compare_exchange`). For a size of 3, 5–7 or
@@ -361,9 +366,9 @@ def Widens (p : BitVec 64) (n : Nat) : Prop :=
 instance (p : BitVec 64) (n : Nat) : Decidable (Widens p n) :=
   inferInstanceAs (Decidable (_ ∧ _))
 
-/-- **The bytes an access by libatomic to the `n`-byte buffer at `p` may touch** (`k` among them):
-the aligned 16-byte block holding the buffer where libatomic may widen the access (`Widens`), and
-exactly the buffer's `n` bytes otherwise. -/
+/-- **The bytes libatomic's access to the `n`-byte atomic object at `p` may touch** (`k` among
+them): the aligned 16-byte block holding the object where libatomic may widen the access
+(`Widens`), and exactly the object's `n` bytes otherwise. -/
 def WideSpan (p : BitVec 64) (n : Nat) (k : BitVec 64) : Prop :=
   if Widens p n then p.toNat / 16 * 16 ≤ k.toNat ∧ k.toNat < p.toNat / 16 * 16 + 16
   else p.toNat ≤ k.toNat ∧ k.toNat < p.toNat + n
@@ -373,63 +378,84 @@ def WideSpan (p : BitVec 64) (n : Nat) (k : BitVec 64) : Prop :=
 
 * `stack`: the most stack, in bytes below `sp`, that a generic entry point uses, with what it
   calls.
-* `state`: the runtime's private memory between calls, all of it known and owned by the caller's
-  frame. That is libatomic's lock table, each lock initialised and none held by the thread (the
-  model is sequential: a lock held across the call would deadlock it), and the C library state its
-  locking writes. It also includes libatomic's relocated GOT. **Internal linkage** is resolved: each
-  call libatomic makes through its own PLT (to `pthread_mutex_lock`, say) has its slot bound already
-  (`-z now`, or an earlier call), so no first call runs the dynamic linker's resolver, which writes
-  memory outside `state`.
+* `state`: **the callee's whole footprint outside the stack and the buffers**, everything it
+  reads or writes there, all of it known (so mapped) and held by `state` at the entry, in the
+  caller's frame. That is libatomic's lock table, each lock initialised and none held by the
+  thread (the model is sequential: a lock held across the call would deadlock it); the C library
+  state its locking reads and writes, including the calling thread's descriptor, which
+  `pthread_mutex_lock` reads (the thread's `tid`) even for an uncontended normal mutex; and the
+  data libatomic and the C library read, their relocated GOTs among them. **Internal linkage** is
+  resolved: each call libatomic makes through its own PLT (to `pthread_mutex_lock`, say) has its
+  slot bound already (`-z now`, or an earlier call), so no first call runs the dynamic linker's
+  resolver, which reads and writes memory outside `state`.
+* `tp`: the thread pointer, `TPIDR_EL0`, through which the C library finds the thread's
+  descriptor in `state`. Readiness requires `TPIDR_EL0 = tp` at the entry (`LibReady`), and every
+  call preserves it (`libClobbers` leaves `tpidr_el0`). It is the only system register the model
+  has that the runtime reads, besides the PAuth keys, which a call also preserves and which need
+  no particular value.
 
 A call leaves `state` as it found it. Sequentially, a normal `pthread_mutex` is unlocked again, with
 its owner and user count back.
 
-Both fields are parameters here, not values: step 20.20b must measure, for GCC's libatomic, the
-stack an entry point uses (`stack`) and the memory it writes outside the stack and the buffers
-(`state`'s footprint), so that a caller can choose `A` and the frame to meet `LibReady`. -/
+The fields are parameters here, not values: step 20.20b must measure, for GCC's libatomic, the
+stack an entry point uses (`stack`) and the memory it reads or writes outside the stack and the
+buffers (`state`'s footprint, reads as well as writes), so that a caller can choose `A` and the
+frame to meet `LibReady`. -/
 structure LibRuntime where
   /-- The most stack below `sp` an entry point uses. -/
   stack : Nat
-  /-- The runtime's private memory between calls. -/
+  /-- The callee's whole footprint outside the stack and the buffers, read or written. -/
   state : Mem 64 → Prop
+  /-- The thread pointer (`TPIDR_EL0`) that `state`'s thread descriptor is for. -/
+  tp : UInt64
 
-/-- **The padding is framed**: every byte a widened access to one of the `n`-byte buffers at `ps`
-may touch (`WideSpan`) is in one of the buffers or in the padding `pd`. The padding is a separate
-part of every contract's memory (`Eq pd`, beside the buffers, the reservation and the runtime's
+/-- **The padding is framed**: every byte libatomic's access to the `n`-byte object at `obj` may
+touch (`WideSpan`) is in the object, in one of the other buffers at `ps`, or in the padding `pd`.
+Only the object is ever widened: the other operands (the expected, desired, value and result
+buffers) are read or written exactly, `n` bytes each (`Widens`). The padding is a separate part
+of every contract's memory (`Eq pd`, beside the buffers, the reservation and the runtime's
 state), returned unchanged, so a caller that met this for one call meets it for the next. -/
-def PadOk (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Prop :=
-  ∀ p ∈ ps, ∀ k, WideSpan p n k → (∃ q ∈ ps, (k - q).toNat < n) ∨ k ∈ pd
+def PadOk (obj : BitVec 64) (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Prop :=
+  ∀ k, WideSpan obj n k → (k - obj).toNat < n ∨ (∃ q ∈ ps, (k - q).toNat < n) ∨ k ∈ pd
 
-/-- Where libatomic widens no access, the footprint is the buffers themselves, and the padding
-may be empty (or anything). -/
-theorem PadOk.of_not_widens {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64)
-    (h : ∀ p ∈ ps, ¬Widens p n) : PadOk ps n pd := by
-  intro p hp k hk
+/-- Where libatomic does not widen the object's access, the footprint is the buffers themselves,
+and the padding may be empty (or anything). -/
+theorem PadOk.of_not_widens {obj : BitVec 64} {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64)
+    (h : ¬Widens obj n) : PadOk obj ps n pd := by
+  intro k hk
   unfold WideSpan at hk
-  rw [ite_eq_right (h p hp)] at hk
-  refine .inl ⟨p, hp, ?_⟩
+  rw [ite_eq_right h] at hk
+  refine .inl ?_
   rw [BitVec.toNat_sub]
   have := k.isLt
   omega
 
 /-- A size of 16 or more is never widened: every call of 17 bytes or more takes the lock and
 copies exactly. -/
-theorem PadOk.of_size {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64) (h : 16 ≤ n) :
-    PadOk ps n pd :=
-  PadOk.of_not_widens pd fun _ _ hw => by unfold Widens at hw; omega
+theorem PadOk.of_size {obj : BitVec 64} {ps : List (BitVec 64)} {n : Nat} (pd : Mem 64)
+    (h : 16 ≤ n) : PadOk obj ps n pd :=
+  PadOk.of_not_widens pd fun hw => by unfold Widens at hw; omega
 
-/-- **The libatomic runtime is ready for a call** with the stack allowance `A`, the `n`-byte
-buffers at `ps` and the padding `pd`: the allowance covers the runtime's stack use, and the
-padding is framed (`PadOk`). The contracts' memory holds the buffers, `Eq pd`, the runtime's
-private memory `rt.state` and the caller's frame, so every byte a faithful libatomic writes is
-known at the entry. Together with `MemApart`, this makes the contract's "UNKNOWN bytes unchanged"
-true of it (module documentation). The bytes around a buffer in its aligned 16-byte blocks are on
-the buffer's page, so on hardware they are mapped whenever the buffer is.
+/-- **The libatomic runtime is ready for a call** in the state `t`, with the stack allowance `A`,
+the `n`-byte object at `obj`, the other buffers at `ps`, and the padding `pd`: the allowance
+covers the runtime's stack use, the padding is framed (`PadOk`), and the thread pointer is the
+runtime's (`TPIDR_EL0 = rt.tp`). The contracts' memory holds the buffers, `Eq pd`, the runtime's
+footprint `rt.state` and the caller's frame, so every byte a faithful libatomic reads or writes
+outside its stack is known at the entry. Together with `MemApart`, this makes the contract's
+"UNKNOWN bytes unchanged" true of it (module documentation). The bytes around the object in its
+aligned 16-byte block are on the object's page, so on hardware they are mapped whenever the object
+is.
 
-Readiness is about addresses only, not about a state: the memory it relies on is in the
-contracts' frames, which every return gives back. -/
-def LibReady (rt : LibRuntime) (A : Nat) (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Prop :=
-  rt.stack ≤ A ∧ PadOk ps n pd
+Only the thread pointer is about the state, and every call preserves it (`LibReady.of_tpidr`):
+the memory readiness relies on is in the contracts' frames, which every return gives back. -/
+def LibReady (rt : LibRuntime) (A : Nat) (obj : BitVec 64) (ps : List (BitVec 64)) (n : Nat)
+    (pd : Mem 64) (t : MachineData) : Prop :=
+  rt.stack ≤ A ∧ PadOk obj ps n pd ∧ t.tpidrEL0 = rt.tp
+
+theorem LibReady.of_tpidr {rt : LibRuntime} {A : Nat} {obj : BitVec 64} {ps : List (BitVec 64)}
+    {n : Nat} {pd : Mem 64} {t t' : MachineData} (h : LibReady rt A obj ps n pd t)
+    (ht : t'.tpidrEL0 = t.tpidrEL0) : LibReady rt A obj ps n pd t' :=
+  ⟨h.1, h.2.1, ht ▸ h.2.2⟩
 
 /-! ## The generic entry points' contracts
 
@@ -457,7 +483,7 @@ the model's only notion of writability. -/
 def LoadRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (bs : List UInt8)
     (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=
-  GenericPre t.data [bs] ∧ LibReady rt A [argAt t .X1, argAt t .X2] bs.length pd ∧
+  GenericPre t.data [bs] ∧ LibReady rt A (argAt t .X1) [argAt t .X2] bs.length pd t.data ∧
     LibRet A (Eq (bs.At (argAt t .X1)) ⋆ Eq (bs.At (argAt t .X2)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
       ra t t'
 
@@ -466,7 +492,7 @@ gets `bs`. -/
 def StoreRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (bs : List UInt8)
     (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=
-  GenericPre t.data [bs] ∧ LibReady rt A [argAt t .X1, argAt t .X2] bs.length pd ∧
+  GenericPre t.data [bs] ∧ LibReady rt A (argAt t .X1) [argAt t .X2] bs.length pd t.data ∧
     LibRet A (Eq (bs.At (argAt t .X1)) ⋆ Eq (bs.At (argAt t .X2)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
       ra t t'
 
@@ -475,7 +501,7 @@ from `val` (`x2`), and `ret` (`x3`) gets `old`. -/
 def ExchangeRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (old new : List UInt8) (F : Mem 64 → Prop)
     (ra : Int64) (t t' : MachineState) : Prop :=
   GenericPre t.data [old, new] ∧
-    LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] old.length pd ∧
+    LibReady rt A (argAt t .X1) [argAt t .X2, argAt t .X3] old.length pd t.data ∧
     LibRet A (Eq (new.At (argAt t .X1)) ⋆ Eq (new.At (argAt t .X2)) ⋆ Eq (old.At (argAt t .X3)) ⋆
       (Eq pd ⋆ (rt.state ⋆ F))) ra t t'
 
@@ -494,7 +520,7 @@ def CasRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (cur exp des : List UInt8)
     (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=
   GenericPre t.data [cur, exp, des] ∧
-    LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] cur.length pd ∧
+    LibReady rt A (argAt t .X1) [argAt t .X2, argAt t .X3] cur.length pd t.data ∧
     ∃ ok, LibRet A (CasBytes (argAt t .X1) (argAt t .X2) (argAt t .X3) cur exp des
       (Eq pd ⋆ (rt.state ⋆ F)) ok) ra t t' ∧ RetFlag t'.data ok
 
@@ -508,6 +534,12 @@ theorem LibEntry.arg {c : LibCall} {A : Nat} {R : Mem 64 → Prop} {a ra : Int64
     {s : MachineData} {t : MachineState} (he : LibEntry c A R a ra s t) {r : XReg} {x : Arg}
     (h : (r, x) ∈ c.args) : argAt t r = x.val s :=
   he.2.2.2.2.1 _ h
+
+/-- The setup and the call leave the thread pointer. -/
+theorem LibEntry.tpidr {c : LibCall} {A : Nat} {R : Mem 64 → Prop} {a ra : Int64}
+    {s : MachineData} {t : MachineState} (he : LibEntry c A R a ra s t) :
+    t.data.tpidrEL0 = s.tpidrEL0 :=
+  he.2.2.2.2.2.1.2.2.2.2.2.2
 
 theorem LibEntry.memory_eq {c : LibCall} {A : Nat} {R : Mem 64 → Prop} {a ra : Int64}
     {s : MachineData} {t : MachineState} (he : LibEntry c A R a ra s t) :
@@ -601,7 +633,7 @@ theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load
     (bs : List UInt8) (hbs : bs.length = n) (F : Mem 64 → Prop) (s : MachineData)
     (hb : c.spec.BuffersOk s lim A
       (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))
-    (hrd : LibReady rt A [obj.val s, ret.val s] n pd) (hap : MemApart s)
+    (hrd : LibReady rt A (obj.val s) [ret.val s] n pd s) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆
@@ -612,7 +644,7 @@ theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load
       (fun st => LibEntry c A
           (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
           a ra s st ∧
-        GenericPre st.data [bs] ∧ LibReady rt A [argAt st .X1, argAt st .X2] n pd ∧
+        GenericPre st.data [bs] ∧ LibReady rt A (argAt st .X1) [argAt st .X2] n pd st.data ∧
         ∀ t', LoadRet rt pd A bs F ra st t' →
           LibBack A (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (ret.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
             (U.toExecutable.addrOf ((pre ++ setupProg c.args).length + 1)) s t')
@@ -626,7 +658,7 @@ theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load
   have h2 := he.arg (r := .X2) (x := .addr ret) (by rw [ha, LibSpec.args_load]; simp)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_load]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simpa using hbs), ?_, fun t' ⟨_, _, hr⟩ => ?_⟩
-  · rw [h1, h2]; exact hrd
+  · rw [h1, h2]; exact hrd.of_tpidr he.tpidr
   · rw [h1, h2] at hr; exact hback _ t' hr
 
 /-- **Generic store through libatomic** (`c.spec = .store n obj val o`, `val` holding the `n`
@@ -635,7 +667,7 @@ theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .sto
     (bs : List UInt8) (hbs : bs.length = n) (F : Mem 64 → Prop) (s : MachineData)
     (hb : c.spec.BuffersOk s lim A
       (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))
-    (hrd : LibReady rt A [obj.val s, val.val s] n pd) (hap : MemApart s)
+    (hrd : LibReady rt A (obj.val s) [val.val s] n pd s) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆
@@ -646,7 +678,7 @@ theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .sto
       (fun st => LibEntry c A
           (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
           a ra s st ∧
-        GenericPre st.data [bs] ∧ LibReady rt A [argAt st .X1, argAt st .X2] n pd ∧
+        GenericPre st.data [bs] ∧ LibReady rt A (argAt st .X1) [argAt st .X2] n pd st.data ∧
         ∀ t', StoreRet rt pd A bs F ra st t' →
           LibBack A (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
             (U.toExecutable.addrOf ((pre ++ setupProg c.args).length + 1)) s t')
@@ -660,7 +692,7 @@ theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .sto
   have h2 := he.arg (r := .X2) (x := .addr val) (by rw [ha, LibSpec.args_store]; simp)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_store]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simpa using hbs), ?_, fun t' ⟨_, _, hr⟩ => ?_⟩
-  · rw [h1, h2]; exact hrd
+  · rw [h1, h2]; exact hrd.of_tpidr he.tpidr
   · rw [h1, h2] at hr; exact hback _ t' hr
 
 /-- **Generic exchange through libatomic** (`c.spec = .exchange n obj val ret o`; the object
@@ -672,7 +704,7 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
     (hb : c.spec.BuffersOk s lim A
       (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆
         (Eq pd ⋆ (rt.state ⋆ F))))
-    (hrd : LibReady rt A [obj.val s, val.val s, ret.val s] n pd) (hap : MemApart s)
+    (hrd : LibReady rt A (obj.val s) [val.val s, ret.val s] n pd s) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
@@ -683,7 +715,7 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
       (fun st => LibEntry c A (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
           Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))) a ra s st ∧
         GenericPre st.data [old, new] ∧
-        LibReady rt A [argAt st .X1, argAt st .X2, argAt st .X3] n pd ∧
+        LibReady rt A (argAt st .X1) [argAt st .X2, argAt st .X3] n pd st.data ∧
         ∀ t', ExchangeRet rt pd A old new F ra st t' →
           LibBack A (Eq (new.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
             Eq (old.At (ret.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
@@ -699,7 +731,7 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
   have h3 := he.arg (r := .X3) (x := .addr ret) (by rw [ha, LibSpec.args_exchange]; simp)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_exchange]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simp [hold, hnew]), ?_, fun t' ⟨_, _, hr⟩ => ?_⟩
-  · rw [h1, h2, h3]; exact hrd
+  · rw [h1, h2, h3]; exact hrd.of_tpidr he.tpidr
   · rw [h1, h2, h3] at hr; exact hback _ t' hr
 
 /-- **Generic compare-exchange through libatomic** (`c.spec = .compareExchange n obj exp des o
@@ -712,7 +744,7 @@ theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
     (hb : c.spec.BuffersOk s lim A
       (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆
         (Eq pd ⋆ (rt.state ⋆ F))))
-    (hrd : LibReady rt A [obj.val s, exp.val s, des.val s] n pd) (hap : MemApart s)
+    (hrd : LibReady rt A (obj.val s) [exp.val s, des.val s] n pd s) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆
@@ -723,7 +755,7 @@ theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
       (fun st => LibEntry c A (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆
           Eq (de.At (des.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))) a ra s st ∧
         GenericPre st.data [cur, ex, de] ∧
-        LibReady rt A [argAt st .X1, argAt st .X2, argAt st .X3] n pd ∧
+        LibReady rt A (argAt st .X1) [argAt st .X2, argAt st .X3] n pd st.data ∧
         ∀ t', CasRet rt pd A cur ex de F ra st t' →
           ∃ ok, RetFlag t'.data ok ∧
             LibBack A
@@ -741,7 +773,7 @@ theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_compareExchange]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simp [hcur, hex, hde]), ?_,
     fun t' ⟨_, _, ok, hr, hok⟩ => ⟨ok, hok, ?_⟩⟩
-  · rw [h1, h2, h3]; exact hrd
+  · rw [h1, h2, h3]; exact hrd.of_tpidr he.tpidr
   · rw [h1, h2, h3] at hr; exact hback _ t' hr
 
 end Through
@@ -767,7 +799,7 @@ theorem loadRet_exists {c : LibCall} {n : Nat} {obj ret : Addr} {o : Order}
     {pd : Mem 64} {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
     (he : LibEntry c A (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆
       (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2] n pd) :
+    (hrd : LibReady rt A (argAt t .X1) [argAt t .X2] n pd t.data) :
     ∃ t', LoadRet rt pd A bs F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_load]; simp)
@@ -796,7 +828,7 @@ theorem storeRet_exists {c : LibCall} {n : Nat} {obj val : Addr} {o : Order}
     {pd : Mem 64} {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
     (he : LibEntry c A (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆
       (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2] n pd) :
+    (hrd : LibReady rt A (argAt t .X1) [argAt t .X2] n pd t.data) :
     ∃ t', StoreRet rt pd A bs F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_store]; simp)
@@ -827,7 +859,7 @@ theorem exchangeRet_exists {c : LibCall} {n : Nat} {obj val ret : Addr} {o : Ord
     {s : MachineData} {t : MachineState}
     (he : LibEntry c A (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆
       (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] n pd) :
+    (hrd : LibReady rt A (argAt t .X1) [argAt t .X2, argAt t .X3] n pd t.data) :
     ∃ t', ExchangeRet rt pd A old new F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_exchange]; simp)
@@ -871,7 +903,7 @@ theorem casRet_exists {c : LibCall} {n : Nat} {obj exp des : Addr} {o fo : Order
     {pd : Mem 64} {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
     (he : LibEntry c A (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆
       (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] n pd) :
+    (hrd : LibReady rt A (argAt t .X1) [argAt t .X2, argAt t .X3] n pd t.data) :
     ∃ t', CasRet rt pd A cur ex de F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_compareExchange]; simp)
