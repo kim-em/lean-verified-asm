@@ -191,6 +191,11 @@ srcDir = "tests"
 name = "A64LinkSample"
 srcDir = "tests"
 
+# The AArch64 link oracle's TLS samples (milestone 20, step 20.12).
+[[lean_lib]]
+name = "A64TlsLinkSample"
+srcDir = "tests"
+
 # The AArch64 link oracle's programs, for `tests/aarch64/link-oracle.sh`.
 [[lean_exe]]
 name = "a64-link-oracle"
@@ -280,6 +285,16 @@ srcDir = "tests"
 name = "A64CallAlignedTests"
 srcDir = "tests"
 
+# `Progressing` fragments (milestone 20, step 20.14a): on x86-64, sequencing and the lift; on
+# AArch64, the frame code, a static TLS block, the budgeted store-exclusive and the clobbers.
+[[lean_lib]]
+name = "ProgressingTests"
+srcDir = "tests"
+
+[[lean_lib]]
+name = "A64ProgressingTests"
+srcDir = "tests"
+
 # `Tls.address` and the TLS emitters (milestone 20, step 20.10).
 [[lean_lib]]
 name = "A64TlsTests"
@@ -289,6 +304,12 @@ srcDir = "tests"
 # step 20.19a).
 [[lean_lib]]
 name = "A64LibAtomicTests"
+srcDir = "tests"
+
+# The inline atomic blocks: their code, the checked constructor's refusals, and the conformance
+# of every exclusive loop (milestone 20, step 20.15).
+[[lean_lib]]
+name = "A64AtomicTests"
 srcDir = "tests"
 
 [[lean_exe]]
@@ -334,6 +355,12 @@ srcDir = "tests"
 [[lean_exe]]
 name = "a64-pic-harness"
 root = "A64PicHarness"
+srcDir = "tests"
+
+# The AArch64 TLS harness generator (milestone 20, step 20.12; tests/aarch64/tls/run.sh).
+[[lean_exe]]
+name = "a64-tls-gen"
+root = "A64TlsGen"
 srcDir = "tests"
 
 [[lean_exe]]

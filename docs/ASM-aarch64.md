@@ -1654,8 +1654,10 @@ register spills and frames) are not in `Lp`. `Kraken.Stack.Reserve n` covers the
 for glibc is **4096 bytes**. It is an assumption, not a proved bound. It rests on 20.0's
 measurement, a maximum of 1200 bytes changed below `sp` under glibc 2.39 on the hosted N2 (1192
 under 2.43, 1184 under 2.42), for a module in dynamic TLS. Bytes changed are a lower bound on bytes
-touched, so the allowance is about 3.4 times a lower bound. 20.12 measures it on every
-configuration.
+touched, so the allowance is about 3.4 times a lower bound. The TLS harness (step 20.12, "Testing
+on AArch64") measures it on every configuration it runs, and fails above the allowance: 1200
+bytes under glibc 2.42 and 1208 under 2.43 (QEMU) for a `dlopen`ed module, the accessor's
+16-byte frame included, and only that frame for a module in static TLS.
 
 `LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
@@ -2703,7 +2705,8 @@ on):
     AST forms with an addend print as `ext@got` and are refused samples) are a raw fixture
     of the script: `as` must accept them with an addend of 8 in both relocations, and `ld`
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
-    checker refuses an addend);
+    checker refuses an addend; the fixture ends with a flagless `.note.GNU-stack`, and its image
+    must be a static executable in the loader's view);
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are
@@ -2711,12 +2714,71 @@ on):
     resolved with supplied tables (the thread-pointer offsets, their GOT slots and the
     descriptors, apart from the symbols, at the ends of each page kind's reach and of
     `TPREL_HI12`'s `[0, 2^24)`, and misaligned for the 64-bit loads) both must give the same word,
-    decoding to `normalise`. They are not linked: `ld` links them against TLS definitions, with
-    the link model of step 20.8 (step 20.12's stage). The printer's rules accept them (step
-    20.9, and the local-exec addends since step 20.4). The misplaced TLS modifiers are refused samples, and the
+    decoding to `normalise`. The printer's rules accept them (step 20.9, and the local-exec
+    addends since step 20.4). The misplaced TLS modifiers are refused samples, and the
     ones `as` assembles (a `:lo12:` with `lsl #12`, `:tprel_hi12:` without it, a GOT-indirect or
     descriptor `:lo12:` in another load or store, those with an addend, a TP-relative `ldr`) are
     documented refusals, which `as` must assemble with the relocation named;
+  - the accepted TLS instances (step 20.12, stage `tlslink`; 544 in quick mode) are linked by
+    `ld`, by model, into seven images: a static executable, where every descriptor and
+    initial-exec reference relaxes to local-exec; shared libraries, with the local-exec ones,
+    keeping the descriptor or initial-exec references, against global and against local
+    definitions of `ext` and `ext2`, and both together, where `ld` relaxes the descriptor to
+    initial-exec; and a PIE against a shared library defining `ext` and `ext2`, where the
+    descriptor relaxes to initial-exec of the library's symbols. Dynamic relocations
+    are allowed there. The tables of `withLink` are read from each image: the thread-pointer
+    offsets from the TLS segment's alignment and the symbols' offsets (AArch64's variant I, the
+    first byte at `align_up(16, p_align)`), the GOT slots and descriptors from the one
+    `R_AARCH64_TLS_TPREL64` or `R_AARCH64_TLSDESC` that names each symbol, or for a local
+    definition has no symbol and the symbol's offset as its addend. A word `ld` keeps must be
+    our fragment resolved with them, decoding to `normalise`; a relaxed word must be the
+    relaxed instruction, encoded from the sample's resolved values and registers (`movz Xd`,
+    `movk Xt` of the `adrp`'s and the `ldr`'s registers for initial-exec to local-exec; `movz x0`,
+    `movk x0`, `nop`, `nop` for the descriptor to local-exec; the `adrp`'s register,
+    `ldr x0, [Xn]` with the sample's base register, `nop`, `nop` to initial-exec: 2.42, 2.45.1
+    and 2.46 alike); and each image's dynamic relocation rows, of every kind, must be exactly the
+    rows its instances' slots and descriptors use, each matched whole (type, offset, symbol,
+    addend), every relocation the dump's section headers declare must be such a row (none
+    skipped, a packed relative one included), and no two rows' storage may overlap (16 bytes
+    for a descriptor, 8 for any other slot). The shared and PIE links are `-z text`. Each image
+    must be its kind in the loader's view (`tests/aarch64/elf_view.py`, which reads the ELF
+    header, the program headers and the dynamic tags through `PT_DYNAMIC`, as the loader does),
+    with no `TEXTREL` and one `PT_GNU_STACK` of exactly `RW` (each image's source ends with a
+    flagless `.note.GNU-stack`, as the printer's programs do):
+    - the static executable `ET_EXEC` with no `PT_INTERP` and no `PT_DYNAMIC`; the same object
+      linked `-pie`, and linked against the library with `--no-dynamic-linker`, must each fail
+      that check;
+    - the shared libraries `ET_DYN` with `PT_DYNAMIC`, not `DF_1_PIE`;
+    - the PIE `ET_DYN` with `DF_1_PIE`, `PT_INTERP` and `PT_DYNAMIC`, needing the library that
+      defines `ext` and `ext2`. `ld` relaxes the descriptor alike in a shared object linked
+      without the library, and in a PIE with no interpreter, which no loader would start to load
+      the library, so the same object linked `-shared` without the library, and linked `-pie`
+      against it with `--no-dynamic-linker`, must each fail that check.
+
+    The relocations the loader sees (the tables `DT_RELA`/`DT_RELASZ` and `DT_JMPREL`/`DT_PLTRELSZ`
+    point to, through `PT_DYNAMIC`) must be exactly the relocation sections whose dump the stage
+    reads, with no `DT_REL` or `DT_RELR`. They are read from the ELF, since 2.46's `readelf -rD`
+    prints no rows for a `DT_JMPREL` table without `DT_RELAENT`. The controls are the desc image
+    with `DT_PLTRELSZ` set to 0, with its `PT_DYNAMIC` header removed but its sections intact,
+    with `DT_SYMTAB` one symbol on, and with a second `DT_PLTREL`, and the IE image with
+    `DT_RELAENT` 8, and with a second `DT_RELAENT` of the same 24; each must fail. Each second
+    entry is appended in a spare dynamic slot of the image relinked with
+    `--spare-dynamic-tags 1`, so no control depends on a tag ld may leave out, such as `DT_HASH`
+    under Ubuntu's default `--hash-style=gnu`. The rule also
+    requires `DT_RELAENT` 24 with `DT_RELA`; the table's first `DT_RELACOUNT` rows relative ones
+    with no symbol (the loader applies that many rows as `R_AARCH64_RELATIVE` without reading
+    their type; later rows, relative ones included, it applies by their type); each relocation
+    section's linked symbol table, through which the dump names the rows' symbols, the one at
+    `DT_SYMTAB`, and its strings those at `DT_STRTAB`; every tag but `DT_NEEDED`, `DT_AUXILIARY`
+    and `DT_FILTER` at most once, whichever check reads it; and no tag the view does not model. Each control of the loader view must fail with exit 1 and exactly its own
+    failures, the PIE without an interpreter for its missing `PT_INTERP` alone. Five more controls run with it: a shared library
+    with a preemptible word in `.text`, linked `-z notext`, must fail the kind check with exit 1,
+    exactly for its `TEXTREL`, and `-z text` must refuse it with "read-only segment has dynamic
+    relocations"; an extra `R_AARCH64_TLS_DTPMOD64` row, or an extra `TLSDESC` row for another
+    symbol at a fresh offset, in an image's dump must each be the stage's one failure, with
+    exit 1; `ext2`'s descriptor row moved to `ext`'s must fail the storage check once, every
+    other failure at an access to `ext2`; and a `.relr.dyn` section of one packed relative
+    relocation, as `readelf` prints it, must fail only the declared count;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -2842,7 +2904,7 @@ PIE.
 `tests/aarch64/e2e/` are written by the CLI, non-PIC and with `--pie`, assembled with `as
 --fatal-warnings`, linked with the C driver `e2e.c` by `gcc` with `-fno-PIE -no-pie` and `-fPIE
 -pie` (always explicit: Ubuntu's GCC builds PIE by default, the cross GCC does not; the
-executable's ELF type is checked) and run under `${LXA_EXEC:-}`, every assembler's objects in
+executable must be a dynamic executable or a PIE in the loader's view, `elf_view.py check`) and run under `${LXA_EXEC:-}`, every assembler's objects in
 both modes; the driver checks every result against C's and the run must exit 0. Each object must
 have exactly its expected relocation types:
 
@@ -2885,11 +2947,25 @@ writes its source; the script assembles, links and runs, every program bounded b
   the weak ones; the executables also against a provider library of their imports, where there
   must be no `R_AARCH64_COPY` and the imports must stay dynamic (`GLOB_DAT`, `ABS64` or
   `JUMP_SLOT`). Every access must agree with C, a skipped weak call included.
-* ELF hygiene, on the output of every successful link: the ELF type of the link (`EXEC`;
-  `DYN` with `DF_1_PIE` for `-pie`; `DYN` without it for `-shared`), no `TEXTREL`
-  (`readelf -d`) and a `GNU_STACK` segment with flags `RW` and no `E` (`readelf -l`); and on
-  every object the script assembles or compiles on its own a `.note.GNU-stack` section with no
-  flags (the C harnesses compiled within a link are covered by their output's `GNU_STACK`).
+* ELF hygiene, on the output of every successful link: the link's kind of image in the
+  loader's view (`tests/aarch64/elf_view.py`: a dynamic executable, `ET_EXEC` with `PT_INTERP`
+  and `PT_DYNAMIC`, for `-no-pie`; a static one, with neither, for `-static`; a PIE, `ET_DYN`
+  with `DF_1_PIE`, `PT_INTERP` and `PT_DYNAMIC`, for `-pie`; `ET_DYN` with `PT_DYNAMIC` and
+  without `DF_1_PIE` for `-shared`), no `TEXTREL` (through `PT_DYNAMIC`) and one
+  `PT_GNU_STACK` with flags exactly `RW` (both rules of `elf_view.py check`). Every AArch64
+  harness checks every image it links this way, as its kind: the toolchain check, the CLI and
+  end-to-end runs, the veneer probe, the frames, calls, builtins, blocks, jump-table, PIC and TLS
+  harnesses, the link oracle and the encoding oracle (whose provider `libtlsext.so` is checked as
+  soon as it is linked, with a control built with its stack note flagged executable, and whose
+  `link.s` and GOT-addend images, from sources ending with a flagless note, are static
+  executables). And on every object the script assembles or compiles on its own one
+  `.note.GNU-stack` section, empty and with no flags (`elf_view.py stacknote`; the C harnesses
+  compiled within a link are covered by their output's `PT_GNU_STACK`). That object rule is the
+  printer's own promise (`VerifiedAsm/Program/Print.lean`: every program ends with the note), so
+  every harness that assembles the printer's output applies it to each such object, whatever a
+  link's other inputs would make up for: the CLI, end-to-end, printed, layout and data-oracle
+  checks, and the frames, calls, builtins, blocks, jump-table, PIC and TLS harnesses (whose
+  control is `gen_dyn.s` without its note, which must fail it exactly once).
 * The negatives: references `check` refuses under `--pie` or `--pic` that `ld` refuses too, each
   with its diagnostic (`which may bind externally`, `R_AARCH64_ABS32 against a local symbol`,
   `read-only segment has dynamic relocations` under `-z text`).
@@ -2922,6 +2998,115 @@ writes its source; the script assembles, links and runs, every program bounded b
   wraps to -4 GiB: the `adrp` reaches exactly the page 8 GiB below `.got`'s, so the window is a
   hypothesis), and `PREL32` at its exact endpoints, `S + A - P` from `-2^31` to `2^31 - 1`
   (where it links, the word must hold `S + A - P`).
+* The TLS samples (`tests/A64TlsLinkSample.lean`, step 20.12), each accepted by `check` under
+  `nonPic` with exactly the note line the case lists, at the access's `:tprel_hi12:` item, for
+  its symbol, with its exact lower bound on `TPREL` (flagged when out of range), or none for a
+  weak definition, linked `-no-pie`: local-exec at the last offset in range (`TPREL` `0xffffff`, run),
+  one past it (`ld` refuses it with "relocation truncated to fit" naming the symbol and its
+  section), a 64-aligned `.tdata` (`TPREL` `0x40`), a weak definition overridden by another
+  object's strong one (in range, run; and placed out of range, refused), and 16 MiB of padding
+  in a section of its own, refused, and the same object linked in range with `--gc-sections`
+  (one object, two links: only the collection changes the verdict; that link's `PT_TLS` must
+  be `.tbss.v`'s one byte alone, `p_filesz` 0 and `p_memsz` 1, so padding kept after it fails).
+  Each linked `TPREL`
+  is read from the disassembly and compared with the expected one, and a run prints its marker
+  only when the address, the value and a write agree with C. The negatives are references
+  `check` refuses that `ld` refuses too, each with its diagnostic: local-exec to a name a shared
+  library defines (`-no-pie` and `-pie`), and to an undefined name. `check` must refuse each
+  exactly once at each of the access's two relocated items, its `:tprel_hi12:` and
+  `:tprel_lo12_nc:` adds, with the diagnostic for a name not defined in the program (the
+  control, on the matcher: the same errors without the `:tprel_lo12_nc:` add's diagnostic,
+  against both positions, must fail that check). A case that
+  runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`), both as
+  the program declares it and as assembled. Every case, linked or refused, is checked before its
+  link against one declarative expectation per object, the script's own table: every TLS
+  section (type, its whole flags mask, size and alignment, and its bytes, by each 8-byte chunk
+  that is not zero), every TLS symbol, every symbol that is not local (each global, weak or
+  undefined name the object defines or references: `lx_f`, global, default, a function of its
+  words at `.text`'s start, and any import) and every symbol a recorded relocation names
+  (binding, visibility, type, section or `UND`, value and size), every relocation of a TLS type, against a
+  TLS symbol or into a TLS section, the words of each function such a relocation lies in, before
+  relocation, and every relocation of any type whose written bytes (`r_offset` to `r_offset`
+  plus its type's width) meet such a function (type, symbol and signed addend, and the function
+  and offset it applies at), as the assembler wrote them: the records cover every byte and every
+  relocation of each TLS section and of each such function. A relocation that crosses one's
+  bounds, or whose width is not known, is a record of its own that no expectation holds. `elf_view.py tlscheck` compares the object's whole set of such records
+  with it exactly, so no field of a record goes unchecked, and a symbol lying outside its
+  section's bytes is a record of its own that no expectation holds. The table fixes, for
+  instance, the access object's `lx_f` as `mrs x0, tpidr_el0`, the local-exec pair at
+  `lx_f+0x4` and `lx_f+0x8` to `name+K`, and `ret`, each
+  definition's binding (a global one, or for the weak cases a weak one and the other input's
+  strong one) and declared size, losing weak definitions included, and `le-edge`'s `lx_v` at
+  `0xffffef` in a `.tbss` of `0xfffff0` bytes, so its thread-pointer offset is `0xffffff`;
+  `le-over-addend`'s layout must be exactly `le-edge`'s, and its pair the same but for the
+  addend `+1`, so that addend is what overflows. For a case that runs, the definition the link
+  takes must have `K < st_size` for the byte at `name+K` the C main reads and writes. The
+  controls are copies of `le-edge-addend` with `.size lx_v, 1`, with `lx_v`'s storage one byte
+  short, and with its low relocation to `lx_v+4097` (`LO12_NC` masks the extra `0x1000`); of
+  `weak-over` with its weak `lx_w` declared nine bytes of its eight, and without its `.size`; of
+  the refused `le-over` with `.size lx_v, 2`, one byte reserved, and without its `.size`; of
+  `weak-over-far` without its weak definition; of `le-over-addend` with its low relocation to
+  `lx_v-1`, with its padding one byte longer (so `lx_v` alone would overflow), and with its
+  `mrs` writing `x1`; of `gc-pad` with its `.tbss.v` flagged `SHF_GNU_RETAIN` (`"awTR"`); of
+  `weak-over` with its `lx_w` initialised with a local `.bss` address (an `R_AARCH64_ABS64` in
+  `.rela.tdata`), and with it initialised 1 for 0; of `le-align64` with its last byte changed,
+  outside the one byte C reads; of `le-edge` with an `R_AARCH64_ABS32` at `lx_f`'s `ret`, which
+  the link would overwrite, and with its `lx_f` exported weak; of `le-over` with an
+  `R_AARCH64_ABS64` starting four bytes before `lx_f`, whose eight bytes overwrite its `mrs`; and
+  of the `le-undef` negative with its pair moved after the `ret`.
+  The strong definitions or the
+  refusal would mask each; each must fail its check, with exactly its own missing and extra
+  records. That library must define
+  the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
+  and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
+  is the same without the library, each negative links with `-y` of its name, whose trace must
+  show the library's definition for the first two and none for the third (the control, the
+  first without the library, must fail that check). A refused link has no output, and `ld`'s
+  diagnostic does not depend on the mode, so every refused TLS link, case or negative, is paired
+  with a twin: the same flags and inputs, byte for byte, with the access object's local-exec
+  pair replaced by initial-exec (to `lx_d` for the undefined-name negative). The twin is read as
+  `as` reads the source, not by its spelling: statements as mnemonics and comma-separated
+  operands, each without its blanks or optional `#` (`lsl #12`, `lsl 12`, or no shift, which `as`
+  infers and `lx_f`'s words check), each `label:` prefix a statement of its own, so it rewrites
+  exactly the one pair (labels and symbol declarations, which emit nothing and which the
+  printer's `declsAtUse` puts after a name's first use, and `.file`, `.loc` and `.cfi_*`
+  directives, which write only their own sections, may come between its adds; any other
+  statement there, `.p2align` included, is refused; labels are never moved or duplicated), and
+  the source must have no other `tprel` operand outside a string literal. That reader is
+  `tests/aarch64/asm_edit.py`, and it makes every control's copy of a fixture that changes a
+  statement (the access, an initialiser, a label, an instruction found by its operands), in
+  both harnesses; a respelling control picks a spelling that is not the source's. Its
+  `--twin-of` check holds each twin to its source statement for statement (a `//` comment and
+  a `;` between statements are recognised only outside string literals, as `as` reads them): every other
+  statement (label, directive or instruction) in order and with the same text, and the pair's
+  two replaced by the initial-exec three, nothing else. Both objects' TLS
+  records, as assembled, must be exactly the case's expectation: with the local-exec pair in the
+  refused object, and in the twin the initial-exec pair at the same offsets to the same `name+K`
+  (or to `lx_d`), `lx_f`'s words those of the initial-exec sequence, and the name undefined
+  there, global, default and TLS; and both must have a `.note.GNU-stack` without flags. The twin must
+  link, to an output of the intended kind in the loader's view (a dynamic executable, or a PIE for
+  the `-pie` negative) that passes the hygiene check of every other output (an `RW` `GNU_STACK`,
+  and no `TEXTREL`), and the two links' `ld` argument vectors must be equal. They are captured as
+  `ld` receives them, NUL-separated, by a wrapper first on `gcc`'s `-B` path (as `ld.bfd`, with `-fuse-ld=bfd`) that then runs the
+  real `ld`, so nothing is parsed: the real `ld`, on the twin's real output, shows the mode.
+  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which `ld` takes as `--shared`),
+  and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
+  kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
+  alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before
+  both operands and the shift, respelled (a tab, blanks around a comma or none, `lsl 12`, the
+  mnemonic and operator in capitals), with the high add's shift left to `as`, with `lx_d`'s
+  declarations between the adds, and with `.loc` and `.cfi_startproc` between them and a
+  `.rodata` string spelling `:tprel_hi12:lx_d`, a `;` and a `//`, must each pass; that last
+  pair, its twin with the `.loc` or the string dropped, or the string's text after its `//`
+  changed, must fail at the twin's statements alone; the pair without its `.note.GNU-stack` must fail at both objects'
+  stack notes; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
+  diagnostic unchanged) must fail at the refused object's relocations; and a word naming libc's
+  `stderr` in the `-pie` negative's `.text`, after its function, must fail at the twin's hygiene
+  alone, for its `TEXTREL`. The cases and negatives
+  must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
+  each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
+  must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
+  (local-exec at the edge and past it with addend 1) run too, as in the TLS harness.
 
 With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PATH and given to
 `gcc -B`, so that its `as` and `ld` do the assembling and linking. The local gate runs 2.45.1 and
@@ -2979,19 +3164,22 @@ as above.
 **The PIC and interposition harness** (`tests/A64PicHarness.lean`, `lake exe a64-pic-harness`,
 driven by `tests/aarch64/pic-harness.sh [quick|long] [SEED]`, step "AArch64: PIC and
 interposition harness"; milestone 19, step 19.9; PLAN.md, *Testing*, "PIC"). The AArch64 port of
-x86-64's `tests/pic-harness.sh`, without TLS (milestone 20). Per variant the generator writes a
-`pic` shared library `libgen.so`, accepted by the full `check`, whose own data and functions
-have every binding (global, weak), visibility (default, protected, hidden) and interposer (none,
+x86-64's `tests/pic-harness.sh`, with thread-local data since step 20.12. Per variant the
+generator writes a `pic` shared library `libgen.so`, accepted by the full `check`, whose own
+data, functions and thread-local data (`.tdata`) have every binding (global, weak), visibility (default, protected, hidden) and interposer (none,
 the executable, an earlier-loaded `libint.so`, or both). Every accessor is a `Frame.function`
 (a leaf frame for an address or a load, a frame record for a call) whose body is
-`CodeModel.dataAddr`, `dataLoad` (aligned and not), `funcAddr` or `call`. It also refers to the
-executable's data and functions, to those of `liboth.so` (a `DT_NEEDED` of `libgen.so`), to
+`CodeModel.dataAddr`, `dataLoad` (aligned and not), `funcAddr` or `call`, or for a thread-local
+name `Tls.address`, the descriptor sequence (in a frame record, since it calls the resolver),
+which returns the name's address in the calling thread. It also refers to the
+executable's data, functions and thread-local data, to those of `liboth.so` (a `DT_NEEDED` of `libgen.so`), to
 libc's `strlen` and `environ`, and to undefined weak names of default and hidden visibility,
 absent or defined by the executable or `liboth.so`. Their calls use the nullable sequence, so an
-absent one's call is skipped. Every name also has an absolute 8-byte word in `.data`. A C
+absent one's call is skipped. Every name but a thread-local one also has an absolute 8-byte word
+in `.data`. A C
 `main.c` is linked against the libraries `-no-pie` and `-pie` (load order `libint.so`,
 `libgen.so`, `liboth.so`), and as a PIE that `dlopen`s `libgen.so`, all three `-z lazy` (none is
-`BIND_NOW`); each runs with lazy and with eager (`LD_BIND_NOW`) binding. The generator lists its
+bound at load time: no `DT_BIND_NOW`, `DF_BIND_NOW` or `DF_1_NOW`); each runs with lazy and with eager (`LD_BIND_NOW`) binding. The generator lists its
 own symbols (`own.txt`: kind, visibility, binding, interposer, and the interposers' binding,
 `global` or `weak`, or `-` without one) and weak references (`weak.txt`); the script checks the
 lists against `gen.o` (every own symbol, undefined weak reference and weak name it has is
@@ -3015,12 +3203,16 @@ The checks:
   definition of every default-visibility name with an interposer is also called (a function) or
   read (data) through `dlsym` on `libgen.so`'s handle, so code and data that no access reaches
   still run and are checked;
-* no `TEXTREL` on any output;
+* no `TEXTREL` and one `PT_GNU_STACK` of exactly `RW` on any output; `libgen.so`'s loader
+  relocation tables exactly the sections whose
+  dump the checks read (`elf_view.py`'s relocation rule), and its TLS rows, counted, the loader
+  tables' own;
 * every requested variant is there, with all three executables passing both runs; every
-  linked output has its ELF kind (`ET_EXEC` for `-no-pie`, `ET_DYN` with `DF_1_PIE` for `-pie`,
-  `ET_DYN` without it for `-shared`);
+  linked output is its kind in the loader's view (`tests/aarch64/elf_view.py`: a dynamic
+  executable for `-no-pie`, a PIE with `PT_INTERP` for `-pie`, `ET_DYN` without `DF_1_PIE` for
+  `-shared`);
 * `gen.o` defines each own name with its binding, visibility and ELF type (`OBJECT` for data,
-  `FUNC` for a function), and has each undefined weak reference undefined, weak and with its
+  `FUNC` for a function, `TLS` for thread-local data), and has each undefined weak reference undefined, weak and with its
   visibility;
 * every fixture symbol's provider is pinned: the global definitions of each C fixture are
   exactly those the lists and the fixed externals put there. `main.c` has the own names the
@@ -3028,9 +3220,15 @@ The checks:
   `main`. `libint.so` has the own names it interposes on and `lx_int_present`. `liboth.so` has
   the weak names defined there, `lx_oth_data` and `lx_oth_fn`. `liblate.so` has `lx_late`.
   `libgen.so`'s undefined `lx_` names are exactly the fixed externals and the default weak
-  references. Each definition has its binding: an interposer's is the list's (variant 0's is
-  its symbol's own, so there are weak and strong interposers), every other one global, in the
-  objects and in each linked executable's `.dynsym`. Each linked executable exports the executable's definitions (the `-no-pie` and
+  references. Each definition has its binding (an interposer's is the list's; variant 0's is
+  its symbol's own, so there are weak and strong interposers; every other one global), default
+  visibility and its ELF type (the list's kind: `OBJECT`, `FUNC` or `TLS`), in the objects;
+  each import its binding, visibility and the type `ld` gives it (the definition's in
+  `liboth.so`, which `libgen.so` is linked against, `TLS` for a thread-local external, and
+  otherwise none); and each linked executable's `.dynsym` has the executable's definitions with
+  their bindings. A control (variant 0): `libint.so` built with its first thread-local
+  interposer of a `both` name not thread-local (the executable's definition wins, so no run sees
+  it) must differ from its expected definitions at exactly that name's type. Each linked executable exports the executable's definitions (the `-no-pie` and
   `-pie` drivers with `--export-dynamic-symbol`), so the loader sees an interposer even of a
   protected or hidden name, which the library must not reach;
 * `libgen.so` itself needs `liboth.so` (`DT_NEEDED`), and among its own definitions exactly
@@ -3046,7 +3244,9 @@ The checks:
   `ADD_ABS_LO12_NC` for an address, and for a load `LDST64_ABS_LO12_NC` where the generator
   asks for the aligned form (exactly at an even index in `own.txt`), else `ADD_ABS_LO12_NC`.
   A call is a `bl` (`CALL26`), except to a weak reference, which uses the nullable sequence
-  through its GOT slot. Every addend is 0. A `JUMP_SLOT` or a
+  through its GOT slot. A thread-local name, whatever its visibility, is reached by the
+  descriptor sequence's four relocations (`TLSDESC_ADR_PAGE21`, `TLSDESC_LD64_LO12`,
+  `TLSDESC_ADD_LO12`, `TLSDESC_CALL`), against the name. Every addend is 0. A `JUMP_SLOT` or a
   `RELATIVE` alone does not show the lowering, since `ld` makes one for a GOT-loaded function
   and fills a GOT slot of a hidden name too. `gen.o`'s `.data` relocations are exactly
   `lx_ptrs`' `ABS64` words, in order, with addend 0;
@@ -3063,7 +3263,8 @@ The checks:
     tiling the section, with the move-wide immediates of every own function's value and the
     registers of every `adrp`, `add` and `ldr`, the relocated fields being 0 in the object);
     the bytes of `.data` (each own data symbol's initial value, then `lx_ptrs`' zero words) and
-    of `.rodata` (the `strlen` test string);
+    of `.rodata` (the `strlen` test string), and of `.tdata` (each thread-local own name's
+    initial value; the section is there exactly when the library has one);
   * every symbol's whole symbol-table entry (section, value, size, type, binding and
     visibility), the local mapping and section symbols included;
   * every relocation section, entry by entry: `.rela.text` at exactly the model's relocated
@@ -3097,7 +3298,14 @@ The checks:
   their place in `lx_ptrs` (in the generator's order, which the script derives from the lists):
   a symbolic `ABS64` against that entry's name for a preemptible own name, an import and a
   default weak reference, a `RELATIVE` to the symbol's address for a hidden own one, either for
-  a protected one, nothing for a hidden weak reference, and no other relocation in the table;
+  a protected one, nothing for a hidden weak reference, and no other relocation in the table.
+  The TLS dynamic relocations (of the `libgen.so` link, which runs traced, like the
+  executables': its `ld` must have the version of the one on PATH, and with extra binutils be
+  that directory's, by path) are exactly one `R_AARCH64_TLSDESC` per thread-local own name,
+  against it when it is default or protected (the loader binds a protected one locally, which
+  the runs check), and for a hidden one with no symbol and the name's offset in the TLS segment
+  as the addend; one against each thread-local import; and no `TLS_TPREL64`, `DTPMOD64` or
+  `DTPREL64`;
 * lazy binding: in the `dlopen` build a probe sees a library `dlopen`ed `RTLD_GLOBAL` before
   its PLT slot's first call (2), and the eager run does not (1); `libgen.so` is not `BIND_NOW`;
 * an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
@@ -3116,6 +3324,146 @@ theorems cover the emitted sequences for names bound to ordinary definitions, bu
 `strlen`, which glibc defines as an `STT_GNU_IFUNC`: `call_correct` excludes IFUNC
 definitions (an IFUNC's symbol value is its resolver, not its callable address), so the
 harness's `strlen` call and address are tested only.
+
+**The TLS harness** (`tests/A64TlsGen.lean`, `lake exe a64-tls-gen`, driven by
+`tests/aarch64/tls/run.sh [REPEAT]`, step "AArch64: TLS harness"; milestone 20, step 20.12; the
+counterpart of x86-64's `tests/tls/run.sh`). The generator writes four programs of accessors,
+one `Frame.function` per access, every access by `Tls.address` and accepted by `check`: under
+`nonPic`, `pie`, `pic` with the initial-exec opt-in and `pic`, so local-exec, initial-exec and
+the descriptor of thread-local names defined in the program (global, local, hidden, and a 1 MiB
+`.tbss` one), in the driver and in a C library, into a dozen register pairs. Its inventory (each
+accessor's name, the name it reaches, model, registers and declared clobbers, every field of
+`Clobbers`: the registers, `sp`, NZCV, the exclusive monitor and the UNKNOWN bytes) must be
+exactly the one the script writes out itself. The generator's rendering names every field of
+`Clobbers` in one pattern, so a new field cannot go unrendered, and its `#guard`s check that
+each field changes the rendering and that the descriptor's is `tlsDescClobbers`'s. The script
+checks:
+
+* each object's whole set of TLS records (`elf_view.py tls`) exactly against one expectation:
+  each accessor's words, as its own encoder writes each model's sequence; the TLS sections
+  (`.tdata` `SHT_PROGBITS` for the initialised names, `.tbss` `SHT_NOBITS` for `lx_big`'s zeros,
+  which take no file space, each with flags exactly `SHF_WRITE | SHF_ALLOC | SHF_TLS`, and their
+  sizes and alignments, and `.tdata`'s bytes, each name's initial value and every other byte
+  zero), every TLS symbol (binding, visibility,
+  type, section, value and size: `lx_big`'s 1 MiB, which its addend accesses stay inside, and 8
+  bytes for each of the others; the imports `lx_counter` and `lx_libtls` undefined, global and
+  default), each backed by its section (every byte of `st_value` to `st_value + st_size` inside
+  it), and every TLS relocation and every relocation inside an accessor (each accessor's model
+  relocations at their words, by type, symbol and signed addend, and no other), with no field
+  unchecked; and every symbol that is not local (`elf_view.py tls` records each global, weak
+  or undefined one, its `st_other` whole: the visibility and any other bit, such as
+  `STO_AARCH64_VARIANT_PCS`): the TLS ones above, and the accessors, each a global, default
+  function in `.text` at the sum of the sizes before it and the size of its words; and the
+  unwind rows of `.eh_frame`: its one CIE in full (version 1, augmentation `"zR"`, so no `S`
+  signal frame, code alignment 4, data alignment -8, return address `x30`, augmentation data
+  `1b`, the initial `DW_CFA_def_cfa: r31 ofs 0`), the CIE each FDE names, and the rows
+  from its raw CFA operations (`readelf --debug-dump=frames`, read
+  by `tests/aarch64/frames/check_cfi.py`'s reader, which tells a restored rule from an explicit
+  `DW_CFA_undefined`, as `frames-interp` does not) and each FDE's section (its `pc_begin`
+  relocation): per accessor one FDE of `.text` over exactly its words, return address `x30`,
+  with the CFA `sp+0` throughout and no register rule for a local-exec or initial-exec leaf,
+  and for a descriptor's frame record `sp+0` at entry, `sp+16` with `x29` at CFA-16 and `x30` at
+  CFA-8 from the instruction after its `stp` (across the resolver's call), and `sp+0` with both
+  restored to the CIE's default from its `ret`; no `DW_CFA_undefined` anywhere; and each FDE's
+  complete list of raw CFA operations (`check_cfi.py`'s `raw_ops`), so that an operation no row
+  shows, such as `DW_CFA_AARCH64_negate_ra_state`, fails: none for a leaf, and for a descriptor
+  exactly `def_cfa_offset 16` and the two `offset`s after its `stp`, then at its `ret` the two
+  `restore`s (`x30` first) and `def_cfa_offset 0`;
+* the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
+  in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
+  linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
+  linked `-z lazy` and `-z now`. Every library and executable is linked `-z text` and must have
+  no `TEXTREL` and one `PT_GNU_STACK` of exactly `RW` (a control: the `-no-pie` driver built
+  from its program with the `.note.GNU-stack` flagged executable fails at exactly its stack).
+  Each linked accessor must hold the words `ld` is documented to leave: local-exec
+  with the name's `TPREL`, computed in the script from `PT_TLS` and the symbol table;
+  initial-exec and the descriptor relaxed to local-exec in an executable, but kept (the
+  descriptor relaxed to initial-exec) for the library's name; in a library both kept, against
+  the one GOT slot or descriptor whose dynamic relocation identifies the name (by dynamic
+  symbol, or for a local or hidden name by symbol index 0 and its offset as the addend), and no
+  other TLS dynamic relocation. Every output must be its kind in the loader's view
+  (`tests/aarch64/elf_view.py`: the libraries shared, the `-no-pie` drivers dynamic executables,
+  the others PIEs), and its relocation tables the loader's (the rule above, checked before the
+  linked words, whose TLS rows are compared with the loader tables' too). The lazy libraries have `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT` and are not
+  bound at load time; the eager one has neither tag and is (`DT_BIND_NOW`, `DF_BIND_NOW` or
+  `DF_1_NOW`, read through `PT_DYNAMIC`). Each library needs exactly `libtls.so`, which
+  defines its import `lx_libtls`, then `libc.so.6` (`DT_NEEDED`, in order: every driver loads
+  `libtls.so` itself, so no run would show it missing). glibc resolves descriptors at load
+  time either way, so no lazy resolution path is reached and none is claimed tested.
+  `DF_STATIC_TLS` is only reported (GNU `ld` on AArch64 never sets it);
+* the checker's note (`AArch64Asm.notes`): each line must name exactly a local-exec accessor's
+  `:tprel_hi12:` item, with that accessor's own symbol, and each such accessor have one line
+  (the generator checks it); its lower bound on each local-exec `TPREL` must not exceed the
+  linked one, and must equal it for the `.tdata` names; every bound must be the note's
+  specification's, computed from the program's object itself: `max(16, a)` plus the symbol's
+  offset in its section plus the addend, `a` the section's alignment (16 for `lx_big` and its
+  addend rows here), and the note must flag it "out of range if linked as written" exactly when
+  that bound is `2^24` or more;
+* the runs, with lazy and eager binding, every accessor called through an assembly trampoline
+  in the main thread and two more at once: the address against C's, every register outside the
+  declared clobbers, `x30` at the return the call's return address unless declared clobbered
+  (the accessor returned through it, not through another register), NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
+  bytes written below `sp` (none for local-exec and initial-exec, at most the 16-byte frame
+  record plus the documented 4096-byte allowance for the descriptor: each call runs on a test
+  stack of its thread's whose writable part below the entry `sp` is exactly that, above a
+  16 MiB `PROT_NONE` guard, so a deeper write faults whatever its stride, and a scan of the
+  writable part measures the depth reached), each thread's own value,
+  the threads' instances distinct (their addresses kept as integers while each thread is
+  alive), the object that defines the accessors (`dladdr`) the very file the case means (by
+  device and inode, not by name), and exactly
+  the number of checks the script computes. A startup library must be a `DT_NEEDED` of its own
+  executable (linked after `--no-as-needed`, against Ubuntu GCC's `--as-needed` default), and a
+  `dlopen`ed one not. Every listed executable must be built
+  and pass every run (each repeat, lazy and eager: exactly 20 runs by default). In each run of
+  a `dlopen`ed library the deepest descriptor write must exceed the frame record, so the
+  resolver's slow path ran there; the deepest write is reported.
+
+Its negative controls each run after their pristine twin has passed on the same inputs, and
+must exit 1 and fail only their own check (each of its checks, at the accessor named): the
+allowance at 0; the eager library's case linked against the lazy one, and the eager library's
+case with a lazy copy of the other library under the eager one's name first on its run path
+(each failing every accessor's provider, naming the file loaded); an accessor's clobbers
+without a register it writes (a descriptor's `x1`, an initial-exec `tmp`); an initial-exec
+accessor returning through its `tmp` with `x30` cleared (the return check); the last descriptor
+accessor claimed for another name (every failure at that accessor); a driver without its last
+accessor, which must exit 0 and pass the run check with the shortened count, and fail it with
+the full count; the
+linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
+those); the object check of the descriptor program with one same-size change in its last
+accessor, a register of one word (its words' record only) or its relocations' target (its
+four relocation records only, missing and extra), and with `lx_own_hid` local, `.size lx_big, 8`
+(however the size is spelled), `lx_big`'s storage one byte short, its `.tbss` made a
+file-backed `.tdata.lx_big`, the import `lx_libtls` made weak, or the accessor `lx_own_a`
+exported weak, marked `.variant_pcs`, or with `x30` saved at CFA-16, marked undefined rather
+than restored at its `ret`, its unwind rows moved to another code section at the same offset,
+or its prologue with `.cfi_negate_ra_state` before a `.cfi_def_cfa` to the same row (its CFA
+operations alone) (each exactly its own missing and extra records), and `lx_own_b` marked a signal frame (its FDE and
+the `"zRS"` CIE `as` gives it); `gen_dyn.s` without its `.note.GNU-stack` (the object's stack
+note, exactly once); `libie.so` linked without `libtls.so` (its
+`DT_NEEDED` list alone); the note's exactness with the driver first in the link (every `.tdata`
+accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
+(still consistent with one another: each of those rows fails the specification's bound), and
+with the addend cases `lx_big+4096`'s set to 16, and flagged out of range (once each); the
+`-z lazy` descriptor library with `DT_RELACOUNT` one more than its leading relative rows (the
+relocation rule, once; one less, a shorter valid prefix, must pass);
+the same library with `DT_PLTRELSZ` one row shorter (the linked-word check's comparison of its
+TLS rows with the loader's, once); and a passing run's log with a worker's failure line inserted
+before its summary, which the run check must refuse (a run passes only with no failure line
+anywhere in its log). The build's flags are passed as separate arguments, so a `TMPDIR` with
+a space works. The objects must define the local name `LOCAL DEFAULT` and the hidden one
+`GLOBAL HIDDEN`; the control, the descriptor program with the hidden name's `.globl` and
+`.hidden` removed, must fail exactly that check. A store just past the allowance, and one
+80 KiB below `sp`, must each be the guard's one stack failure, after a store at the deepest
+allowed bytes runs. The drivers are linked `-z lazy` (after Ubuntu GCC's `-z now` default),
+and none may be bound at load time. The repeat count is read as decimal (`010` is ten).
+Every run pins glibc's optional static TLS surplus (`GLIBC_TUNABLES`'s
+`glibc.rtld.optional_static_tls=512`, glibc's default, overriding an inherited value), so the
+`dlopen`ed library's 1 MiB block is always dynamic TLS.
+Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
+version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
+binutils, and then they must be that directory's, by path. The addend cases
+(`lx_big` plus 8, 4096, `0xfff8` and `0xffff8`, by `Emit.localExecSeq`) run by default
+(`LXA_TLS_ADDENDS=0` leaves them out).
 
 **The jump-table harness** (`tests/aarch64/jump-harness.sh`, step "AArch64: jump-table
 harness"; milestone 19, step 19.8) links the switches of `Jump.table` and `Jump.tableChecked`
@@ -4338,6 +4686,45 @@ call, it is proved at the call boundary:
   first call), not a lazy first call, which runs the dynamic linker's resolver, and not a PAC
   PLT. With a canonical PLT binding in a non-PIC executable, `a` is the stub (`Veneer.refl`),
   and the stub followed by the function is the callee that must meet the contract from `a`.
+
+## Inline atomic blocks
+
+`AArch64Asm.Atomic.Code` (milestone 20, step 20.15) emits the C11 atomic operations inline, at
+1, 2, 4 and 8 bytes and at 16 bytes, on an object whose address is in a general-purpose
+register: loads, stores, exchange, `fetch_op` (add, sub, and, or, xor, nand), strong and weak
+compare-exchange, and fences. Its module documentation gives every sequence. The sequential
+contracts are steps 20.16–20.18; until they land, the blocks are code with checked operands,
+not yet `Verified` or `Progressing` fragments.
+
+* **The path.** `Path` is the set of optional features the code may use, `lse` and `rcpc`, and
+  each operation reads only the one it can use: `rcpc` turns consume and acquire loads into
+  `ldapr`, and `lse` turns exchange, `fetch_op` (all but nand), compare-exchange and every
+  16-byte operation into LSE instructions or `casp` sequences. A block on a path passes `check`
+  with that path's features (`--features=`, `Path.features`).
+* **Orders.** The acquire half of an order (consume, acquire, acq_rel, seq_cst) and its release
+  half (release, acq_rel, seq_cst) choose `ld{a}xr`/`st{l}xr` and the LSE suffixes `a`, `l` and
+  `al`; a compare-exchange takes both from its success order. Loads, including 16-byte ones,
+  have no release half.
+* **16 bytes** follow atomicsabi64's 128-bit table, with the derived rows the module
+  documentation lists. Every 16-byte row may write the object, the loads included, so a
+  16-byte object must be 16-byte aligned and writable, and every access to it, in every unit
+  and shared object, must be compatible with exclusive pairs and `casp`.
+* **The role registers** of a block (`InlineSpec.roles`: the bases, the operands, the scratch
+  registers and the result, both halves of every pair) must be pairwise distinct. The `casp`
+  load's compare and replacement pair is the one alias. Registers a path's code does not use
+  are neither checked nor touched. On the `lse` path every `casp` pair is an even register and
+  the next one.
+* **What `inlineBlock` refuses**: orders C11 does not allow for the operation, role registers
+  that are not pairwise distinct, labels that are not distinct plain `.L` local labels, and odd
+  or non-consecutive `casp` pairs on `lse` (characterised by `inlineBlock_isOk_iff`). The
+  labels must also be fresh in the enclosing program, as every block's.
+* **Conformance.** Every exclusive loop follows the stricter implementation rule of B2.12.5's
+  forward-progress conditions: the same base register, unwritten in between, the same size and
+  register count at both accesses; only register instructions and direct branches between them;
+  and a failed store-exclusive branching straight back to its load-exclusive (or, in the narrow
+  weak compare-exchange, out of the block). `tests/A64AtomicTests.lean` checks every emitted
+  loop against it. Conformance is the evidence for assuming that a loop's store-exclusive does
+  not fail forever; it does not prove it.
 
 ## What is not there yet
 

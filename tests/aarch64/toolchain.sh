@@ -77,12 +77,21 @@ else
 fi
 
 # Linked as the toolchain's default (Ubuntu's: PIE; the Arm GNU Toolchain's: not), as a PIE
-# and statically, and run.
+# and statically, and run. Each must be its kind in the loader's view (tests/aarch64/elf_view.py
+# check: a PIE or a dynamically linked executable for the default, a PIE for -pie, a static
+# executable for -static), with no TEXTREL and a stack that is exactly RW.
+view=tests/aarch64/elf_view.py
 for mode in default pie static; do
   case $mode in default) flags=() ;; pie) flags=(-pie) ;; static) flags=(-static) ;; esac
   if ! gcc "${flags[@]}" -o "$tmp/t-$mode" "$tmp/t.o" 2> "$tmp/ld.err"; then
     echo "FAIL: linking ($mode):"; cat "$tmp/ld.err"; fail=1; continue
   fi
+  case $mode in
+    default) kind=$(python3 -I "$view" kind "$tmp/t-default"); case $kind in pie|exec) ;; *) kind=exec ;; esac ;;
+    pie) kind=pie ;;
+    static) kind=static ;;
+  esac
+  python3 -I "$view" check "$tmp/t-$mode" "$kind" || fail=1
   st=0; out=$(xrun "$tmp/t-$mode") || st=$?
   if [ "$st" != 0 ] || [ "$out" != "toolchain: ok" ]; then
     echo "FAIL: the $mode executable exits $st, prints '$out' (want 0, 'toolchain: ok')"; fail=1
@@ -90,7 +99,5 @@ for mode in default pie static; do
 done
 [ -e "$tmp/t-default" ] && { readelf -h "$tmp/t-default" | grep -qE 'Machine: +AArch64$' ||
   { echo "FAIL: not an AArch64 executable"; fail=1; }; }
-[ -e "$tmp/t-pie" ] && { readelf -h "$tmp/t-pie" | grep -qE 'Type: +DYN ' ||
-  { echo "FAIL: -pie gives no position-independent executable"; fail=1; }; }
 [ $fail -eq 0 ] && echo "toolchain: ok"
 exit $fail

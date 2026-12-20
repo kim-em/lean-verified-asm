@@ -45,6 +45,8 @@ and `BLR_tlsdesc`).
   whole program.
 * `gstepUntil`: runs that stop at the first state satisfying a predicate (a callee's return).
 * `Eventually.of_gstep`: a guarded run is a run.
+* `Always I T post init`: every state of every run satisfies `I`, the last included
+  (`Always.mono`, `Always.trans`, `Always.init`).
 -/
 
 open Kraken (Layout WellFormedLayout label?_isSome_of_mem labels_append_left_subset
@@ -529,5 +531,33 @@ theorem GEventually.until_of_sub {p W : M.Prog} {_ : Layout p} {_ : Layout W} {i
         GuardedMachine.step_mono hsub.labels hcl s mid_p (hsub.dirs s.pc hpc) hstep⟩ ih
     · exact ih s (GuardedMachine.step_inert s mid_p
         (zeroSizePrefix_nil_of_not_containsAddr hpc) hstep)
+
+/-! ## Invariants of runs -/
+
+/-- Every state of every run (of `T`, ending in `post`) satisfies `I`, the last included. -/
+def Always {State : Type} (I : State → Prop) (T : State → @Post State → Prop)
+    (post : State → Prop) (init : State) : Prop :=
+  Eventually (fun st P => I st ∧ T st P) (fun st => I st ∧ post st) init
+
+/-- `Always`, monotone in the invariant, the step and the postcondition. -/
+theorem Always.mono {State : Type} {I I' : State → Prop} {T T' : State → @Post State → Prop}
+    {post post' : State → Prop} {init : State} (hI : ∀ s, I s → I' s)
+    (hT : ∀ s P, I s → T s P → T' s P) (hpost : ∀ s, I s → post s → post' s)
+    (h : Always I T post init) : Always I' T' post' init :=
+  eventually_weaken _ _ _ _ (fun s ⟨hi, hp⟩ => ⟨hI s hi, hpost s hi hp⟩)
+    (Eventually.mono_trans (fun s P ⟨hi, ht⟩ => ⟨hI s hi, hT s P hi ht⟩) h)
+
+/-- `Always` runs compose. -/
+theorem Always.trans {State : Type} {I : State → Prop} {T : State → @Post State → Prop}
+    {mid post : State → Prop} {init : State} (h : Always I T mid init)
+    (h' : ∀ s, I s → mid s → Always I T post s) : Always I T post init :=
+  eventually_trans _ _ _ _ h fun s ⟨hi, hm⟩ => h' s hi hm
+
+/-- The invariant holds at the run's first state. -/
+theorem Always.init {State : Type} {I : State → Prop} {T : State → @Post State → Prop}
+    {post : State → Prop} {init : State} (h : Always I T post init) : I init := by
+  cases h with
+  | done _ h => exact h.1
+  | step _ _ h _ => exact h.1
 
 end VerifiedAsm

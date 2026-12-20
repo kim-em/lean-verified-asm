@@ -22,8 +22,10 @@
 # the C driver (driver.c, trampoline.S, and ref.c: GCC's compilation of the same switches as C
 # switch statements, the reference), `-Wl,--fatal-warnings -Wl,--discard-none`, three ways: a
 # -no-pie executable, a -pie -z text one, and a -shared -z text library called from a -pie -z
-# text executable. Each output must have its ELF kind (ET_EXEC; ET_DYN with DF_1_PIE; ET_DYN
-# without it), no TEXTREL (readelf -dW must succeed), and each run must exit 0 reporting exactly
+# text executable. Every linked output, these and every other this script links, must be its
+# kind in the loader's view (tests/aarch64/elf_view.py check: a dynamically linked executable, a
+# PIE, a shared library, or for the edge program a static executable), with no TEXTREL and a
+# stack that is exactly RW, and each run must exit 0 reporting exactly
 # the switches, calls and checks this script computes from the inventory (sw.txt), with no
 # failure: every index of a bounds-checked switch in range, 18 fixed ones out of range (n,
 # negative, and 64-bit indices whose low 32 bits are in range) and 16 random ones, and every
@@ -122,6 +124,7 @@ lake build a64-jump-harness >/dev/null || { echo "a64-jump: build failed"; exit 
 gen=$PWD/.lake/build/bin/a64-jump-harness
 dir=$PWD/tests/aarch64/jump
 check=$PWD/tests/aarch64/jump_check.py
+view=$PWD/tests/aarch64/elf_view.py
 tmp=$(mktemp -d) && [ -d "$tmp" ] || { echo "a64-jump: mktemp -d failed"; exit 2; }
 trap 'rm -rf "$tmp"' EXIT
 timeout_s=${LXA_JUMP_TIMEOUT:-600}
@@ -212,9 +215,11 @@ cdriver() {
     traced as "$1/fns.err" cc ${Ta[@]+"${Ta[@]}"} "${cflags[@]}" -fPIE -c -o "$1/fns.o" "$1/fns.c" ||
     { echo "the driver does not compile:"; diag "$1/driver.err" "$1/ref.err" "$1/fns.err" 2>/dev/null | head -10; return 1; }
 }
+# asm DIR/NAME: assemble the printer's DIR/NAME.s, which must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
 asm() {
   traced as "$1.err" as ${Av[@]+"${Av[@]}"} --fatal-warnings -L -o "$1.o" "$1.s" ||
     { echo "as rejects $1.s:"; head -5 "$1.err"; return 1; }
+  python3 -I "$view" stacknote "$1.o"
 }
 ldflags=(-Wl,--fatal-warnings -Wl,--discard-none)
 # link DIR NAME CM: link DIR/NAME.o with DIR's driver under the code model CM, as an executable
@@ -232,24 +237,11 @@ link() {
         -L"$d" -l"$n" -Wl,-rpath,"$d" && echo "$d/lib$n.so $d/$n-$cm" ;;
   esac
 }
-# The ELF kind of FILE: exec (ET_EXEC), pie (ET_DYN with DF_1_PIE), shared (ET_DYN without it).
-elftype() {
-  local h d t
-  h=$(readelf -hW "$1" 2>&1) || return 1
-  d=$(readelf -dW "$1" 2>&1) || return 1
-  t=$(awk '$1 == "Type:" { print $2 }' <<< "$h")
-  if [ "$t" = DYN ]; then
-    if grep -qE 'FLAGS_1.*[ :]PIE( |$)' <<< "$d"; then t=pie; else t=shared; fi
-  elif [ "$t" = EXEC ]; then t=exec; fi
-  echo "$t"
-}
-# hygiene KIND FILE: FILE is a KIND output without TEXTREL.
+# hygiene KIND FILE: FILE is a KIND image in the loader's view (elf_view.py check: no TEXTREL,
+# a stack that is exactly RW).
 hygiene() {
-  local t dyn
-  t=$(elftype "$2") || { bad "readelf -hW/-dW $2 fails"; return; }
-  [ "$t" = "$1" ] || bad "$2: ELF output kind $t, expected $1"
-  dyn=$(readelf -dW "$2" 2>&1) || { bad "readelf -dW $2 fails"; return; }
-  if grep -q TEXTREL <<< "$dyn"; then bad "$2 has TEXTREL"; fi
+  local v
+  v=$(python3 -I "$view" check "$2" "$1" 2>&1) || bad "$2 is not a clean $1 image: $(tr '\n' ';' <<< "$v")"
 }
 # Run EXE ARGS... in its directory, output to LOG: xrun LOG EXE ARGS...
 xrun() {
@@ -402,6 +394,7 @@ jrun() {
     bad "jump_check.py $* (exit $st): expected $want${ent:+ at $ent}, got: $(grep -m 3 '^FAIL' "$log")"
 }
 if asm "$out/sw-nopads" && outs=$(link "$out" sw-nopads pie); then
+  hygiene pie "$outs"
   jrun "$tmp/nopads.log" "no-pad:$nent" "" "" -- tables "$outs" "$inv" "$cases" on objdump
 else bad "the program without pads does not build"; fi
 jrun "$tmp/asoff.log" "pad:$nent" "" "" -- tables "$pie" "$inv" "$cases" off objdump
@@ -436,11 +429,13 @@ lx_sw0:
 	.4byte .Lc0_0 - .LJT0
 	.4byte .Lc0_1 - .LJT0
 .LJTE0:
+	.section .note.GNU-stack,"",%progbits
 EOF
 echo "sw=0 kind=checked n=2 idx=1 tmp=2 holes=0 first=case last=case tag=data" > "$tmp/data/sw.txt"
 echo "sw=0 cases=0,1" > "$tmp/data/cases.txt"
 if traced as "$tmp/data/d.err" as ${Av[@]+"${Av[@]}"} --fatal-warnings -L -o "$tmp/data/d.o" "$tmp/data/d.s" &&
     traced ld "$tmp/data/so.err" cc ${Tl[@]+"${Tl[@]}"} -shared -nostdlib "${ldflags[@]}" -o "$tmp/data/d.so" "$tmp/data/d.o"; then
+  hygiene shared "$tmp/data/d.so"
   for b in on off; do
     jrun "$tmp/data/$b.log" "decode:2" decode ".LJT0[" -- tables "$tmp/data/d.so" "$tmp/data/sw.txt" "$tmp/data/cases.txt" $b objdump
   done
@@ -463,6 +458,7 @@ relr=$out/sw-on-relr
 nrelr=0
 if traced ld "$relr.err" cc ${Tl[@]+"${Tl[@]}"} -pie -Wl,-z,text -Wl,-z,pack-relative-relocs "${ldflags[@]}" -o "$relr" \
     "$out/driver.o" "$out/fns.o" "$out/ref.o" "$tmp/trampoline.o" "$out/sw-on.o"; then
+  hygiene pie "$relr"
   if grep -q 'warning: -z pack-relative-relocs ignored' "$relr.err"; then
     readelf -dW "$relr" | grep -q '(RELR)' && bad "ld ignores -z pack-relative-relocs but $relr has DT_RELR"
     echo "ld ignores -z pack-relative-relocs (no AArch64 DT_RELR): the DT_RELR control is not run with it"
@@ -554,6 +550,7 @@ for v in dup short; do
   traced as "$tmp/badfn/fns.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -c -o "$tmp/badfn/fns.o" "$tmp/badfn/fns.c" &&
     traced ld "$tmp/badfn/t.err" cc ${Tl[@]+"${Tl[@]}"} -pie -o "$tmp/badfn/t" "$out/driver.o" "$tmp/badfn/fns.o" "$out/ref.o" "$tmp/trampoline.o" "$out/sw-on.o" ||
     { bad "the $v function table does not build"; continue; }
+  hygiene pie "$tmp/badfn/t"
   st=0; xrun "$tmp/badfn/run.log" "$tmp/badfn/t" "$seed" || st=$?
   { [ $st -eq 2 ] && grep -q '^jump: a bad table' "$tmp/badfn/run.log"; } ||
     bad "a function table ($v): exit $st, $(head -1 "$tmp/badfn/run.log")"
@@ -578,6 +575,7 @@ mlist=([entry-swap]=0x0,0x1 [bound-low]=0x4 [bhs-case0]=oob [case-value]=0x3
 m=$out/mut
 nm=0
 if cdriver "$m" && asm "$m/sw" && outs=$(link "$m" sw pie); then
+  hygiene pie "$outs"
   table_ok "$outs" "$m/sw.txt" || bad "mut: the driver's table is not the inventory"
   names=$(sed -n -E 's/.* mutant=([a-z0-9-]+)$/\1/p' "$m/sw.txt" | sort | tr '\n' ' ')
   [ "$names" = "$(printf '%s\n' "${!mclass[@]}" | sort | tr '\n' ' ')" ] || bad "the mutants are $names"
@@ -664,6 +662,7 @@ if asm "$e/edge" &&
       else T=$((0x10000000)); R=$((T + amin + (1 << 31))); j=$jmin; v=$((-(1 << 31))); T2=$T; R2=$((R + 4)); fi
       [ $((T % 4)) -eq 0 ] && [ $((R % 4)) -eq 0 ] || { bad "edge ($side): T $T or R $R not 4-aligned"; continue; }
       if edgelink "$side" $T $R; then
+        hygiene static "$e/$side"
         python3 -I "$check" entry "$e/$side" 0 "$j" "$v" > "$e/$side.entry" || { bad "edge ($side):"; cat "$e/$side.entry"; }
         python3 -I "$check" tables "$e/$side" "$e/sw.txt" "$e/cases.txt" on objdump > "$e/$side.check" 2>&1 || { bad "edge ($side): jump_check.py:"; head -5 "$e/$side.check"; }
         st=0; xrun "$e/$side.log" "$e/$side" || st=$?

@@ -93,8 +93,8 @@ realignment gap), the body area `[B + bodyBase, B + bodyBase + A_b)` (exactly th
 * `FrameStartContract cfg v`: `Frame.vaStart v` in a frame's body, with the `va_list` in the
   body area or the rest, so disjoint from all the frame's own data, back in `FrameInvS`.
 
-Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`,
-`Always.mono`, `Always.trans` and `Always.init`, `StaysOut.of_false`,
+Proved here: `alignedMachine`'s lift laws, `alignedGuardedMachine`, `aligned_run_all`
+(over the core's `VerifiedAsm.Always`), `StaysOut.of_false`,
 `bodyFrags_prog` and `fnFrag_prog` (the function's fragment, whose CFI the unwind rows are read
 from, has the function's code), `rowsScan_eq` and `rowsScan_getElem` (the one-pass rows
 `fnRows` are `rowAt`'s), `CallSeqState.keeps` (a
@@ -205,32 +205,6 @@ instance alignedGuardedMachine : GuardedMachine alignedMachine where
   step_mono hlabels hbound st P hz h :=
     ⟨h.1, GuardedMachine.step_mono (M := machine) hlabels hbound st P hz h.2⟩
   step_inert st P hz h := GuardedMachine.step_inert (M := machine) st P hz h.2
-
-/-- Every state of every run (of `T`, ending in `post`) satisfies `I`, the last included. -/
-def Always {State : Type} (I : State → Prop) (T : State → @Post State → Prop)
-    (post : State → Prop) (init : State) : Prop :=
-  Eventually (fun st P => I st ∧ T st P) (fun st => I st ∧ post st) init
-
-/-- `Always`, monotone in the invariant, the step and the postcondition. -/
-theorem Always.mono {State : Type} {I I' : State → Prop} {T T' : State → @Post State → Prop}
-    {post post' : State → Prop} {init : State} (hI : ∀ s, I s → I' s)
-    (hT : ∀ s P, I s → T s P → T' s P) (hpost : ∀ s, I s → post s → post' s)
-    (h : Always I T post init) : Always I' T' post' init :=
-  eventually_weaken _ _ _ _ (fun s ⟨hi, hp⟩ => ⟨hI s hi, hpost s hi hp⟩)
-    (Eventually.mono_trans (fun s P ⟨hi, ht⟩ => ⟨hI s hi, hT s P hi ht⟩) h)
-
-/-- `Always` runs compose. -/
-theorem Always.trans {State : Type} {I : State → Prop} {T : State → @Post State → Prop}
-    {mid post : State → Prop} {init : State} (h : Always I T mid init)
-    (h' : ∀ s, I s → mid s → Always I T post s) : Always I T post init :=
-  eventually_trans _ _ _ _ h fun s ⟨hi, hm⟩ => h' s hi hm
-
-/-- The invariant holds at the run's first state. -/
-theorem Always.init {State : Type} {I : State → Prop} {T : State → @Post State → Prop}
-    {post : State → Prop} {init : State} (h : Always I T post init) : I init := by
-  cases h with
-  | done _ h => exact h.1
-  | step _ _ h _ => exact h.1
 
 /-- **`sp` is aligned at every instruction boundary** of an aligned run whose final states are
 aligned: every state of every run of `step1 e`, the last included, has `sp % 16 = 0`. -/

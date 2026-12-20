@@ -114,6 +114,9 @@ echo "a64-builtins: $mode ($count random cases), seeds ${seeds[*]}"
 echo "as: $(command -v as): $(as --version | head -1)"
 echo "gcc: $(command -v gcc)${B[*]:+ ${B[*]}}: $(gcc --version | head -1); as and ld for gcc: $(cc -print-prog-name=as), $(cc -print-prog-name=ld)"
 bad() { echo "a64-builtins: FAIL: $*"; fail=1; }
+# Every image linked here must be a PIE in the loader's view (tests/aarch64/elf_view.py check:
+# no TEXTREL, a stack that is exactly RW).
+pieview() { python3 -I "$PWD/tests/aarch64/elf_view.py" check "$1" pie; }
 
 # With extra binutils, every command that builds the harness runs traced: gcc with -v (its
 # command trace) and -Wa,-v or -Wl,-v (the tool prints its version and goes on assembling or
@@ -166,10 +169,13 @@ build() {
   fns "$1" "$n"
   traced as "$1/as.err" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "$1/builtins.o" "$1/builtins.s" ||
     { echo "as rejects $1/builtins.s:"; head -5 "$1/as.err"; return 1; }
+  # builtins.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  python3 -I "$PWD/tests/aarch64/elf_view.py" stacknote "$1/builtins.o" || return 1
   traced as "$1/driver.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -Wall -Wextra -Werror -I"$1" -c -o "$1/driver.o" "$dir/driver.c" &&
     traced as "$1/fns.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -Wall -Wextra -Werror -c -o "$1/fns.o" "$1/fns.c" &&
     traced ld "$1/link.err" cc ${Tl[@]+"${Tl[@]}"} -pie -o "$1/builtins_test" "$1/driver.o" "$1/fns.o" "$tmp/trampoline.o" "$1/builtins.o" ||
     { echo "the driver does not build:"; grep -v '^ \|^GNU \|^collect2 \|^/' "$1"/*.err | head -10; return 1; }
+  pieview "$1/builtins_test"
 }
 
 # Run DIR/builtins_test ARGS... in DIR (where any core file would go), stdout to LOG: xrun DIR LOG ARGS...
@@ -373,6 +379,7 @@ if [ -z "${LXA_EXEC:-}" ]; then
   printf '#define BT_NCASES 0\nstatic const struct bt_case bt_cases[1];\n' > "$tmp/sigbus/builtins_cases.h"
   fns "$tmp/sigbus" 0
   if traced "as ld" "$tmp/sigbus/build.err" cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} -fPIE -O2 -I"$tmp/sigbus" -o "$tmp/sigbus/builtins_test" "$dir/driver.c" "$tmp/sigbus/fns.c" "$tmp/trampoline.o" -pie; then
+    pieview "$tmp/sigbus/builtins_test" || bad "the SIGBUS self-test's driver is not a clean PIE"
     xrun "$tmp/sigbus" "$tmp/sigbus/run.log" --sigbus-selftest || { bad "the SIGBUS self-test"; cat "$tmp/sigbus/run.log"; }
   else
     bad "the SIGBUS self-test does not build"
@@ -505,8 +512,9 @@ for seed in "${seeds[@]}"; do
   mkdir -p "$out/badfn"
   fns "$out/badfn" "$ncases" 0 1
   cc -fPIE -O2 -c -o "$out/badfn/fns.o" "$out/badfn/fns.c" &&
-    cc -pie -o "$out/badfn/builtins_test" "$out/driver.o" "$out/badfn/fns.o" "$tmp/trampoline.o" "$out/builtins.o" ||
-    bad "seed $seed: the swapped function table does not build"
+    cc -pie -o "$out/badfn/builtins_test" "$out/driver.o" "$out/badfn/fns.o" "$tmp/trampoline.o" "$out/builtins.o" &&
+    pieview "$out/badfn/builtins_test" ||
+    bad "seed $seed: the swapped function table does not build as a clean PIE"
   st=0; xrun "$out/badfn" "$out/badfn/run.log" --table || st=$?
   { [ $st -eq 2 ] && grep -qx 'builtins: case 0 calls .*, not its function bt_f0 at .*' "$out/badfn/run.log"; } ||
     bad "seed $seed: a function table with bt_f0 and bt_f1 swapped: exit $st, $(head -1 "$out/badfn/run.log")"
