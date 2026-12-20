@@ -46,9 +46,11 @@ documentation) over AArch64's definitions (`Def`: an address and the core's thre
   for exactly those definitions. A symbol's address in the thread is `LinkCore.tlsAddr M th l`.
   The GOT slot `gottprel l` (`G(GTPREL(S))`) holds the offset (`GotTprelFilled`), and the
   descriptor `tlsdesc l` (`G(GTLSDESC(S))`, two GOT words) the resolver function and its argument
-  (`TlsDescFilled`). The descriptor call's entry premise is `TlsDescEntry`: the thread's
-  blocks are current (`ThreadTls.Current`), and the caller's frame lies outside the loader's
-  memory `Lp`, one opaque region (`Outside`). Its callee contract is `TlsDescRet`: the resolver
+  (`TlsDescFilled`). The descriptor call's entry premise is `TlsDescEntry`: control at the
+  resolver, `x0` the descriptor, `x30` the return address, and the caller's state ready
+  (`TlsDescReady`): the thread's blocks are current (`ThreadTls.Current`), `sp` is 16-byte
+  aligned, and the caller's frame lies outside the loader's memory `Lp`, one opaque region
+  (`Outside`). Its callee contract is `TlsDescRet`: the resolver
   returns to the return address with the symbol's offset from the thread pointer in `x0`, and
   may change only `x0`, `x1`, `x30`, the flags, the stack it is allowed below `sp` and the
   loader's memory (`LoaderMem`); it may allocate the module's block in the thread and drop
@@ -248,24 +250,36 @@ def InReserve (n : Nat) (r a : BitVec 64) : Prop := (a - (r - .ofNat 64 n)).toNa
 address in `Lp`, whichever bytes the split gives it. -/
 def Outside (Lp : BitVec 64 → Prop) (P : DataMem → Prop) : Prop := ∀ m, P m → ∀ a ∈ m, ¬ Lp a
 
-/-- **The descriptor call's entry premise**, at the call's entry state `t` (`pc` the resolver
-function) for the thread `th`, the symbol `l` of the descriptor `M.tlsdesc l` holding `fn` and
-`arg`, `n` bytes of stack below `sp`, the caller's frame `R'` and the loader's memory `Lp` (a
-parameter of the call):
+/-- **The caller's state for the descriptor call**, for the thread `th`, the symbol `l` of the
+descriptor `M.tlsdesc l` holding `fn` and `arg`, `n` bytes of stack below `sp`, the caller's frame
+`R'` and the loader's memory `Lp` (a parameter of the call): what the call's entry state
+(`TlsDescEntry`) inherits from the state before the sequence, whose instructions up to the call
+change only `x0`, `x1` and `x30`.
 
 * `tpidr_el0` is the thread pointer, and the thread's blocks are current (`ThreadTls.Current`);
+* `sp` is 16-byte aligned, as AAPCS64 requires at a call, and the resolver, an AAPCS64 function
+  that may use the stack below it, needs;
 * memory is the descriptor, the stack, the frame and the loader's memory, and the descriptor,
   the stack and the frame lie outside `Lp`, address by address (`Outside`): no part of the
   caller's frame is memory the resolver may change;
 * no byte is both known and UNKNOWN (`MemApart`), so the parts above, all known, hold no UNKNOWN
   byte. -/
-def TlsDescEntry (th : ThreadTls) (l : Kraken.Label) (fn arg : Int64) (n : Nat)
-    (R' : DataMem → Prop) (Lp : BitVec 64 → Prop) (t : Kraken.AArch64.MachineState) : Prop :=
-  t.data.tpidrEL0 = th.tp.toUInt64 ∧ th.Current M.toLinkCore ∧
-    Outside Lp (M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆ R') ∧
-    (t.data.dmem =⋆ M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n t.data.regs.SP.toBitVec ⋆
+def TlsDescReady (th : ThreadTls) (l : Kraken.Label) (fn arg : Int64) (n : Nat)
+    (R' : DataMem → Prop) (Lp : BitVec 64 → Prop) (s : Kraken.AArch64.MachineData) : Prop :=
+  s.tpidrEL0 = th.tp.toUInt64 ∧ th.Current M.toLinkCore ∧ s.regs.SP.toBitVec.toNat % 16 = 0 ∧
+    Outside Lp (M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n s.regs.SP.toBitVec ⋆ R') ∧
+    (s.dmem =⋆ M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n s.regs.SP.toBitVec ⋆
       R' ⋆ LoaderMem Lp) ∧
-    MemApart t.data
+    MemApart s
+
+/-- **The descriptor call's entry premise**, at the call's entry state `t`, for the return address
+`ret` and the rest as `TlsDescReady`'s: control is at the resolver function `fn`, `x0` holds the
+descriptor's address (SYSVABI64: the resolver finds its argument through it), `x30` the return
+address, and the state is ready for the call (`TlsDescReady`). -/
+def TlsDescEntry (th : ThreadTls) (l : Kraken.Label) (fn arg ret : Int64) (n : Nat)
+    (R' : DataMem → Prop) (Lp : BitVec 64 → Prop) (t : Kraken.AArch64.MachineState) : Prop :=
+  t.pc = fn ∧ (∃ d, M.tlsdesc l = some d ∧ t.data.regs.X0 = d.toUInt64) ∧
+    t.data.regs.X30 = ret.toUInt64 ∧ M.TlsDescReady th l fn arg n R' Lp t.data
 
 /-- **The descriptor resolver's contract**, from the call's entry state `t` (`pc` the resolver
 function, `x0` the descriptor, `x1` its function, `x30` the return address), at which
@@ -334,11 +348,11 @@ theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {m off : Int64} {g
     (hm : M.module l = some m) (hoff : M.dtpoff l = some off)
     (hcoh : ∀ l', M.module l' = some m → M.gen l' = some g) (b : Int64)
     {fn arg ret : Int64} {n : Nat} {R' : DataMem → Prop} {Lp : BitVec 64 → Prop}
-    {t : Kraken.AArch64.MachineState} (he : M.TlsDescEntry th l fn arg n R' Lp t)
+    {t : Kraken.AArch64.MachineState} (he : M.TlsDescEntry th l fn arg ret n R' Lp t)
     (y : BitVec 64) (hy : Lp y) (hyf : y ∉ t.data.dmem) (v : UInt8) :
     ∃ th' t', M.TlsDescRet th th' l fn arg ret n R' Lp t t' ∧ th' = th.withBlock m b g ∧
       t'.data.dmem[y]? = some v := by
-  obtain ⟨_, hcur, _, ⟨a, c, hu, hd, ha, hc⟩, hap⟩ := he
+  obtain ⟨-, -, -, _, hcur, -, _, ⟨a, c, hu, hd, ha, hc⟩, hap⟩ := he
   have hdm : ∀ k, k ∈ a ∨ k ∈ c → k ∈ t.data.dmem := fun k h => by rw [← hu]; exact mem_union.2 h
   obtain ⟨b', hb'⟩ : ∃ b', (th.withBlock m b g).block m = some b' := by
     simp only [ThreadTls.withBlock]; cases th.block m <;> simp
