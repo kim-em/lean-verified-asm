@@ -34,14 +34,18 @@
  *   --inject-retry (the first pair only; no controls, no quotas): a forbidden outcome injected
  *     into the first of exactly two attempts of the clean run's own checked loop (`checked`),
  *     through the shared verdict (`mode=retry`): the run must fail with exactly that one;
- *   --inject-torn (the first pair only; no quotas): one flag read skipped by the reader (its
- *     buffer left as the round's poisoning made it) in the first of exactly two attempts of the control's accumulation, in the clean order
- *     (`mode=torn`): it must fail with exactly that one torn value, and no forbidden outcome in
- *     either attempt.
+ *   --inject-torn (the first pair only; no quotas): one flag read (in round 2) and one data read
+ *     (in round 3) skipped by the reader, each buffer left as the round's poisoning made it, in
+ *     the first of exactly two attempts of the control's accumulation, in the clean order
+ *     (`mode=torn`, with the instances classified in each attempt): it must fail with exactly
+ *     those two torn values, and no forbidden outcome in either attempt;
+ *   --fail-worker-start (the first pair only): the second worker thread's creation fails (the
+ *     first worker already started): the driver must exit 2 at once with its diagnostic.
  * The coordinator sleeps (futex) while the workers run a round, and poisons the read buffers
  * before each round.
  *
- * Usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn]   (MP_MIN <= ROUNDS <= MP_MAX)
+ * Usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn | --fail-worker-start]
+ *   (MP_MIN <= ROUNDS <= MP_MAX)
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -222,7 +226,9 @@ static const struct pair *cur;
 static int mode;
 static bool mut_sync;
 static long rounds;
-static long skip_round; /* --inject-torn: in this round the reader skips its last flag read */
+/* --inject-torn: in these rounds the reader skips its last flag read, and its last data read. */
+static long skip_round, skip_dround;
+static bool fail_second; /* --fail-worker-start: the second worker's creation fails */
 
 static uint64_t xs(uint64_t *s) { uint64_t r = *s; r ^= r << 13; r ^= r >> 7; r ^= r << 17; return *s = r; }
 static void fence(const struct lxa_fn *f) { if (f) ((void (*)(void))f->fn)(); }
@@ -253,9 +259,17 @@ static void *thread_main(void *arg) {
         }
       } else {
         if (sync) while (__atomic_load_n(&sync_pub, __ATOMIC_SEQ_CST) != r) ;
-        bool skip = r == skip_round && j == NI - 1; /* leaves rf[i] as the round began */
-        if (mode == RSWAP) { get(cur->dld, x->data, rd[i]); fence(cur->rfence); if (!skip) get(cur->acq, x->flag, rf[i]); }
-        else { if (!skip) get(cur->acq, x->flag, rf[i]); fence(cur->rfence); get(cur->dld, x->data, rd[i]); }
+        /* A skipped read leaves its buffer as the round began. */
+        bool skip = r == skip_round && j == NI - 1, dskip = r == skip_dround && j == NI - 1;
+        if (mode == RSWAP) {
+          if (!dskip) get(cur->dld, x->data, rd[i]);
+          fence(cur->rfence);
+          if (!skip) get(cur->acq, x->flag, rf[i]);
+        } else {
+          if (!skip) get(cur->acq, x->flag, rf[i]);
+          fence(cur->rfence);
+          if (!dskip) get(cur->dld, x->data, rd[i]);
+        }
         if (sync) __atomic_store_n(&sync_read, r, __ATOMIC_SEQ_CST);
       }
     }
@@ -271,8 +285,9 @@ struct result { long out[NOUT], sync, syncf; };
 
 
 /* Run `p` in order `m` for `nr` rounds, with injection `inj`: INJ_FORBIDDEN into the first
-   round's results; INJ_TORN by the reader skipping its last flag read in the second round, so
-   only the per-round poisoning of `rf` makes that read torn (not round 1's value).
+   round's results; INJ_TORN by the reader skipping its last flag read in round 2 and its last
+   data read in round 3, so only the per-round poisoning of `rf` and `rd` makes those reads torn
+   (not the previous round's values).
    The permutation generator is seeded per run, so every run of a pair has the same inputs (the
    schedule is not reproducible). A worker that cannot start ends the program (exit 2). */
 static struct result run(const struct pair *p, int m, long nr, int inj) {
@@ -282,11 +297,12 @@ static struct result run(const struct pair *p, int m, long nr, int inj) {
   int n = p->pub->size, dn = p->dst->size;
   cur = p; mode = m; rounds = nr;
   skip_round = inj == INJ_TORN ? 2 : 0;
+  skip_dround = inj == INJ_TORN ? 3 : 0;
   start = sync_pub = sync_read = 0;
   fin = 0;
   for (int i = 0; i < NI; i++) perm[i] = i;
   for (long t = 0; t < 2; t++) {
-    int e = pthread_create(&th[t], NULL, thread_main, (void *)t);
+    int e = fail_second && t == 1 ? EAGAIN : pthread_create(&th[t], NULL, thread_main, (void *)t);
     if (e) {
       printf("mp: cannot start worker thread %ld: %s\n", t, strerror(e));
       fflush(stdout);
@@ -330,9 +346,11 @@ static long next_rounds(long r) { return r > MP_MAX / 4 ? MP_MAX : r * 4; }
    `quota` (--inject-torn, in the clean order) that retry is the last attempt and the forbidden
    count is not judged. Returns the rounds of its last attempt; its forbidden count there in
    `*c` (the quota's) and over all attempts in `*ctotal`, its torn values over all attempts in
-   `*torn`, its attempts in `*tries`. */
+   `*torn`, its attempts in `*tries`; the instances classified in attempt a in `inst[a]` (the
+   first MAXTRIES attempts), if `inst` is not NULL. */
+enum { MAXTRIES = 8 };
 static long control(const struct pair *p, int m, long r0, int inj, bool quota, long *c, long *ctotal,
-                    long *torn, long *tries) {
+                    long *torn, long *tries, long *inst) {
   long r = r0;
   *torn = *ctotal = 0;
   for (int a = 0;; a++) {
@@ -341,6 +359,10 @@ static long control(const struct pair *p, int m, long r0, int inj, bool quota, l
     *ctotal += res.out[O_FORBIDDEN];
     *torn += res.out[O_TORN];
     *tries = a + 1;
+    if (inst && a < MAXTRIES) {
+      inst[a] = 0;
+      for (int o = 0; o < NOUT; o++) inst[a] += res.out[o];
+    }
     if (a == 0 && inj != INJ_NONE) { r = next_rounds(r); continue; }
     if (!quota || *c >= MP_WANT || r >= MP_MAX) break;
     r = next_rounds(r);
@@ -404,10 +426,11 @@ int main(int argc, char **argv) {
   long r0 = argc >= 2 ? strtol(argv[1], &end, 10) : 0;
   const char *opt = argc == 3 ? argv[2] : "";
   bool mutate = !strcmp(opt, "--mutate"), inj_retry = !strcmp(opt, "--inject-retry"),
-       inj_torn = !strcmp(opt, "--inject-torn");
+       inj_torn = !strcmp(opt, "--inject-torn"), fail_start = !strcmp(opt, "--fail-worker-start");
   if (argc < 2 || argc > 3 || *end || r0 < MP_MIN || r0 > MP_MAX ||
-      (argc == 3 && !mutate && !inj_retry && !inj_torn)) {
-    fprintf(stderr, "usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn]   (%ld <= ROUNDS <= %ld)\n",
+      (argc == 3 && !mutate && !inj_retry && !inj_torn && !fail_start)) {
+    fprintf(stderr, "usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn | --fail-worker-start]"
+            "   (%ld <= ROUNDS <= %ld)\n",
             MP_MIN, MP_MAX);
     return 2;
   }
@@ -449,8 +472,9 @@ int main(int argc, char **argv) {
   ps[np++] = mk(st8, NULL, find(K_STORE, 16, O_RELEASE, 2), find(K_LOAD, 16, O_ACQUIRE, 2), NULL, ld8);
   ps[np++] = mk(st8, NULL, find(K_STORE, 24, O_RELEASE, 1), find(K_LOAD, 24, O_ACQUIRE, 1), NULL, ld8);
   /* The verdict path's injections run the first pair only. */
-  if (inj_retry || inj_torn) np = 1;
+  if (inj_retry || inj_torn || fail_start) np = 1;
   mut_sync = false;
+  fail_second = fail_start;
 
   for (int k = 0; k < np; k++) {
     const struct pair *p = &ps[k];
@@ -486,15 +510,17 @@ int main(int argc, char **argv) {
     }
     if (inj_torn) {
       /* Deterministic: the control's accumulation, in the clean order without its quota: ROUNDS
-         rounds with one flag read skipped (left poisoned), then (always) one more attempt. */
-      long c, ct, t, a, r = control(p, CLEAN, r0, INJ_TORN, false, &c, &ct, &t, &a);
+         rounds with one flag read and one data read skipped (left poisoned), then (always) one
+         more attempt. */
+      long c, ct, t, a, inst[MAXTRIES] = {0}, r = control(p, CLEAN, r0, INJ_TORN, false, &c, &ct, &t, &a, inst);
       if (ct) FAIL("%s: forbidden outcome (flag published, data 0) %ld times in the clean-order attempts", p->name, ct);
-      printf("mp %s: mode=torn rounds=%ld tries=%ld torn=%ld forbidden=%ld\n", p->name, r, a, t, ct);
+      printf("mp %s: mode=torn rounds=%ld tries=%ld torn=%ld forbidden=%ld inst1=%ld inst2=%ld\n", p->name, r, a, t,
+             ct, inst[0], inst[1]);
       continue;
     }
     long cw, cr, xw, xr, tw, tr, aw, ar;
-    long rw = control(p, WSWAP, r0, INJ_NONE, true, &cw, &xw, &tw, &aw);
-    long rr = control(p, RSWAP, r0, INJ_NONE, true, &cr, &xr, &tr, &ar);
+    long rw = control(p, WSWAP, r0, INJ_NONE, true, &cw, &xw, &tw, &aw, NULL);
+    long rr = control(p, RSWAP, r0, INJ_NONE, true, &cr, &xr, &tr, &ar, NULL);
     /* The checked run, with as many rounds as the controls needed. */
     long total, tries;
     struct result acc = {{0}, 0, 0};

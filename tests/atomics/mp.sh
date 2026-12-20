@@ -10,7 +10,7 @@
 # diagnostic, not a verdict. Only the clean run depends on scheduling; the mutant and the
 # injections have none of its timing-sensitive steps (swapped controls, coverage quotas).
 # Checked here, independently of the driver (`check_report`, `check_pairs`, `check_first`,
-# `check_no_fail` and `check_mut_verdicts`, first run on 36 fabricated reports they must reject,
+# `check_no_fail` and `check_mut_verdicts`, first run on 38 fabricated reports they must reject,
 # and the deadline on a command that overruns it, on two killed before it, and on fixed watchdog
 # outputs):
 #   - the clean run must exit 0 with a complete report and no FAIL line: the classifier
@@ -30,12 +30,13 @@
 #   - under --inject-retry (`mode=retry`; a forbidden outcome injected into the first of exactly
 #     two attempts of the clean run's checked loop, ROUNDS then 4 x ROUNDS rounds): exit 1 with
 #     that one forbidden outcome, in exactly one report row, the first pair's;
-#   - under --inject-torn (`mode=torn`; one flag read skipped by the reader, so only the round's
-#     poisoning of the buffer makes it torn, in the first of exactly two attempts of the control's accumulation): exit 1 with that one torn value,
-#     no forbidden outcome in either attempt, and its FAIL line only, in exactly one report row,
-#     the first pair's;
-#   - with no process to spare (`ulimit -u 1`): exit 2 promptly, a worker thread unable to
-#     start (not checked as root, which the limit does not bind; the summary then says so).
+#   - under --inject-torn (`mode=torn`; one flag read and one data read skipped by the reader, in
+#     rounds 2 and 3, so only the rounds' poisoning of the buffers makes them torn, in the first
+#     of exactly two attempts of the control's accumulation): exit 1 with those two torn values,
+#     each attempt classifying exactly its rounds x 256 instances, no forbidden outcome in either
+#     attempt, and its FAIL line only, in exactly one report row, the first pair's;
+#   - under --fail-worker-start (the second worker thread's creation fails, the first already
+#     running): exit 2 with its diagnostic, well inside a 30 s deadline.
 #
 # Usage: tests/atomics/mp.sh [ROUNDS]   (default 1000)
 set -euo pipefail
@@ -155,8 +156,9 @@ ncases=$((1 + 6 * 8 + 5 * 2 + 2 * 2))
 #     outcome elsewhere (other), no torn value.
 #   retry: exactly two attempts, MIN then 4 x MIN rounds; exactly one forbidden outcome, no torn
 #     value.
-#   torn: exactly two attempts, the last of 4 x MIN rounds; exactly one torn value, no forbidden
-#     outcome.
+#   torn: exactly two attempts, the last of 4 x MIN rounds, and the instances classified in them
+#     (inst1, inst2) exactly MIN x 256 and 4 x MIN x 256; exactly the two injected torn values,
+#     no forbidden outcome.
 check_report() {
   awk -v min="$2" -v kind="$3" -v ni=256 -v want=10 -v max=256000 '
     function bad(why) { print "mp: FAILED: " why ": " $0; err = 1 }
@@ -174,7 +176,7 @@ check_report() {
       if (kind == "clean") f = "rounds tries trounds forbidden torn 00 0d fd wswap wtorn wrounds wtries rswap rtorn rrounds rtries"
       else if (kind == "mutate") f = "rounds forbidden sync other torn 00 0d fd"
       else if (kind == "retry") f = "rounds tries trounds forbidden torn 00 0d fd"
-      else f = "rounds tries torn forbidden"
+      else f = "rounds tries torn forbidden inst1 inst2"
       nk = split(f, ks, " ")
       delete v; delete known
       for (k = 1; k <= nk; k++) known[ks[k]] = 1
@@ -207,7 +209,9 @@ check_report() {
       }
       if (kind == "torn") {
         if (v["tries"] != 2 || v["rounds"] != nxt(min)) bad("not exactly two attempts, the last of 4 x ROUNDS rounds")
-        if (v["torn"] != 1) bad("not exactly the one injected torn value")
+        if (v["inst1"] != min * ni || v["inst2"] != nxt(min) * ni)
+          bad("the attempts did not classify ROUNDS x " ni " and 4 x ROUNDS x " ni " instances")
+        if (v["torn"] != 2) bad("not exactly the two injected torn values")
         if (v["forbidden"] != 0) bad("forbidden outcomes")
         next
       }
@@ -286,12 +290,14 @@ fakes retry "$rgood" <<FAKES
 no retry|${rgood/rounds=4000 tries=2 trounds=5000 forbidden=1 torn=0 00=1000 0d=100 fd=1278899/rounds=1000 tries=1 trounds=1000 forbidden=1 torn=0 00=1000 0d=100 fd=254899}
 two forbidden outcomes|${rgood/forbidden=1 torn=0 00=1000/forbidden=2 torn=0 00=999}
 FAKES
-tgood="mode=torn rounds=4000 tries=2 torn=1 forbidden=0"
+tgood="mode=torn rounds=4000 tries=2 torn=2 forbidden=0 inst1=256000 inst2=1024000"
 fakes torn "$tgood" <<FAKES
 no retry|${tgood/rounds=4000 tries=2/rounds=1000 tries=1}
-no torn value|${tgood/torn=1/torn=0}
+one torn value|${tgood/torn=2/torn=1}
+a retry that classified only ROUNDS rounds|${tgood/inst2=1024000/inst2=256000}
+a first attempt that classified 4 x ROUNDS rounds|${tgood/inst1=256000/inst1=1024000}
 FAKES
-[ "$nfake" -eq 28 ] || { echo "mp: FAILED: ran $nfake of check_report's 28 negative controls"; exit 1; }
+[ "$nfake" -eq 30 ] || { echo "mp: FAILED: ran $nfake of check_report's 30 negative controls"; exit 1; }
 # check_pairs LOG: LOG's numeric report covers exactly the expected pairs, each once.
 check_pairs() {
   sed -n 's/^mp \([^ ]*\): .*/\1/p' "$1" | sort > "$tmp/got"
@@ -371,7 +377,7 @@ for f in "$tmp/fake1" "$tmp/fake2"; do
   if check_mut_verdicts "$f" 1000 >/dev/null; then echo "mp: FAILED: check_mut_verdicts accepts $f"; exit 1; fi
   nfake=$((nfake + 1))
 done
-[ "$nfake" -eq 36 ] || { echo "mp: FAILED: ran $nfake of the checkers' 36 negative controls"; exit 1; }
+[ "$nfake" -eq 38 ] || { echo "mp: FAILED: ran $nfake of the checkers' 38 negative controls"; exit 1; }
 echo "mp: report checker: rejects all $nfake broken reports"
 
 echo "mp: clean run"
@@ -413,28 +419,24 @@ check_first "$tmp/retry.log" || exit 1
 check_report "$tmp/retry.log" "$rounds" retry || exit 1
 grep -qx "1 failures in 1 pairs" "$tmp/retry.log" || { echo "mp: FAILED: --inject-retry's summary"; exit 1; }
 
-echo "mp: --inject-torn (a skipped flag read in the first of two attempts)"
+echo "mp: --inject-torn (a skipped flag read and a skipped data read in the first of two attempts)"
 run_native "--inject-torn" "$deadline" "$tmp/torn.log" "$tmp/mp_test" "$rounds" --inject-torn
 grep '^FAIL' "$tmp/torn.log" || true
 [ "$st" -eq 1 ] || { echo "mp: FAILED: --inject-torn exited $st, not 1"; exit 1; }
 [ "$(grep -c '^FAIL: ' "$tmp/torn.log")" -eq 1 ] &&
-  grep -qx "FAIL: message passing $first: 1 torn values in the clean-order attempts" "$tmp/torn.log" ||
+  grep -qx "FAIL: message passing $first: 2 torn values in the clean-order attempts" "$tmp/torn.log" ||
   { echo "mp: FAILED: --inject-torn did not fail with exactly its torn-value line"; exit 1; }
 check_first "$tmp/torn.log" || exit 1
 check_report "$tmp/torn.log" "$rounds" torn || exit 1
 grep -qx "1 failures in 1 pairs" "$tmp/torn.log" || { echo "mp: FAILED: --inject-torn's summary"; exit 1; }
 
-if [ "$(id -u)" -eq 0 ]; then
-  echo "mp: worker start failure: not checked as root (RLIMIT_NPROC does not bind it)"
-  nproc_note="the worker start check was skipped (root)"
-else
-  echo "mp: worker start failure (ulimit -u 1)"
-  run_native "the worker start check" 60 "$tmp/nproc.log" bash -c 'ulimit -u 1; exec "$1" "$2"' _ "$tmp/mp_test" "$rounds"
-  cat "$tmp/nproc.log"
-  [ "$st" -eq 2 ] && grep -q '^mp: cannot start worker thread ' "$tmp/nproc.log" ||
-    { echo "mp: FAILED: with no thread to spare the driver exited $st, not 2 with its diagnostic"; exit 1; }
-  nproc_note="the worker start failure was caught"
-fi
+# The second worker's creation fails, with the first already running: exit 2 at once (a driver
+# that waited for the started worker would hang, and miss this deadline).
+echo "mp: worker start failure (--fail-worker-start: the second of two)"
+run_native "the worker start check" 30 "$tmp/start.log" "$tmp/mp_test" "$rounds" --fail-worker-start
+cat "$tmp/start.log"
+[ "$st" -eq 2 ] && grep -qx 'mp: cannot start worker thread 1: Resource temporarily unavailable' "$tmp/start.log" ||
+  { echo "mp: FAILED: with its second worker unable to start the driver exited $st, not 2 with its diagnostic"; exit 1; }
 
 lxa_compare "$tmp"
-echo "mp: ok: $nwant pairs clean; the mutant showed the forbidden outcome in all $nwant; the injections and the checkers' $nfake broken reports were caught; $nproc_note"
+echo "mp: ok: $nwant pairs clean; the mutant showed the forbidden outcome in all $nwant; the injections and the checkers' $nfake broken reports were caught; the worker start failure was caught"
