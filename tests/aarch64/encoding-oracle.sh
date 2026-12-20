@@ -112,8 +112,9 @@ fi
 # libraries (`ld -shared`: the descriptor kept, against global and local definitions, initial-exec
 # kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
 # defines ext and ext2): dynamic relocations are allowed here, but no TEXTREL: the shared and PIE
-# links are `-z text`, the dyn image must be a PIE needing libtlsext.so (`pieof`; its control:
-# the same object linked -shared without it fails), and every image's dynamic section must have
+# links are `-z text`, the exec image must be a static executable (`execof`: ET_EXEC, no
+# PT_INTERP; its control: the same object linked -pie fails), the dyn image a PIE needing
+# libtlsext.so (`pieof`; its control: the same object linked -shared without it fails), and every image's dynamic section must have
 # no TEXTREL tag (`notextrel`;
 # its control: a shared library with a preemptible data word in .text, linked `-z notext`, whose
 # dynamic section readelf reads, has the tag, and `ld -z text` refuses it with "read-only
@@ -131,6 +132,14 @@ notextrel() {
   d=$(readelf -dW "$1" 2>&1) || { echo "FAIL: readelf -dW $1 fails: $(head -1 <<< "$d")"; return 1; }
   if grep -q TEXTREL <<< "$d"; then echo "FAIL: $1 has TEXTREL"; return 1; fi
   if grep -q '(RELR)' <<< "$d"; then echo "FAIL: $1 has DT_RELR"; return 1; fi
+}
+# execof IMAGE: IMAGE is a static executable (ET_EXEC, no PT_INTERP), the exec image's kind (a
+# PIE relaxes alike, but is not the case the stage claims).
+execof() {
+  local h l
+  h=$(readelf -hW "$1" 2>&1) && l=$(readelf -lW "$1" 2>&1) || { echo "FAIL: readelf fails on $1"; return 1; }
+  [ "$(awk '$1 == "Type:" { print $2 }' <<< "$h")" = EXEC ] || { echo "FAIL: $1 is not ET_EXEC"; return 1; }
+  if grep -qE '^ +INTERP ' <<< "$l"; then echo "FAIL: $1 has a program interpreter"; return 1; fi
 }
 # pieof IMAGE: IMAGE is a PIE (ET_DYN with DF_1_PIE) that needs libtlsext.so, the TLS provider of
 # the dyn image (a shared object, or a link without the provider, relaxes the descriptor alike).
@@ -168,6 +177,13 @@ for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared bo
     echo "FAIL: as or ld fails on the TLS image $n:"; head -10 "$b.err"; fail=1; continue
   fi
   notextrel "$b.elf" || fail=1
+  if [ "$k" = exec ]; then
+    execof "$b.elf" || fail=1
+    # Its control: the same object linked -pie must not pass.
+    if ld -pie -e l_start -o "$b-pie.elf" "$b.o" 2> "$b-pie.err"; then
+      if execof "$b-pie.elf" > /dev/null; then echo "FAIL: the static-executable check accepts $n linked -pie"; fail=1; fi
+    else echo "FAIL: ld -pie fails on the TLS image $n (the static-executable check's control):"; head -3 "$b-pie.err"; fail=1; fi
+  fi
   if [ "$k" = pie ]; then
     pieof "$b.elf" || fail=1
     # Its control: the same object linked -shared, without the provider, must not pass.

@@ -2647,8 +2647,10 @@ on):
     addend), every relocation the dump's section headers declare must be such a row (none
     skipped, a packed relative one included), and no two rows' storage may overlap (16 bytes
     for a descriptor, 8 for any other slot). The shared and PIE links are `-z text`, and no
-    image may have a `TEXTREL` or `DT_RELR` tag. The PIE must be one (`ET_DYN` with
-    `DF_1_PIE`) and need the library defining `ext` and `ext2`: `ld` relaxes the descriptor
+    image may have a `TEXTREL` or `DT_RELR` tag. The static executable must be one (`ET_EXEC`,
+    no `PT_INTERP`; the same object linked `-pie` must fail that check), and the PIE must be
+    one (`ET_DYN` with `DF_1_PIE`) needing the library defining `ext` and `ext2`: `ld` relaxes
+    the descriptor
     alike in a shared object linked without it, so the same object linked `-shared` without the
     library must fail that check. Five more controls run with it: a shared library
     with a preemptible word in `.text`, linked `-z notext`, must have `TEXTREL`, read by a
@@ -3149,7 +3151,8 @@ case with a lazy copy of the other library under the eager one's name first on i
 (each failing every accessor's provider, naming the file loaded); an accessor's clobbers
 without a register it writes (a descriptor's `x1`, an initial-exec `tmp`); the last descriptor
 accessor claimed for another name (every failure at that accessor); a driver without its last
-accessor, which must exit 0 with the shortened count, refused by the full count; the
+accessor, which must exit 0 and pass the run check with the shortened count, and fail it with
+the full count; the
 linked-word check with the thread-pointer offsets moved by 16 (every local-exec word, and only
 those); the object check of the descriptor program with one same-size change in its last
 accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
@@ -3157,7 +3160,9 @@ relocations' only); the note's exactness with the driver first in the link (ever
 accessor, and only those); and a passing run's log with a worker's failure line inserted
 before its summary, which the run check must refuse (a run passes only with no failure line
 anywhere in its log). The build's flags are passed as separate arguments, so a `TMPDIR` with
-a space works.
+a space works. The objects must define the local name `LOCAL DEFAULT` and the hidden one
+`GLOBAL HIDDEN`; the control, the descriptor program with the hidden name's `.globl` and
+`.hidden` removed, must fail exactly that check.
 Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
 version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
 binutils, and then they must be that directory's, by path. The addend cases

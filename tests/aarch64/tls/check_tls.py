@@ -10,10 +10,11 @@ TPREL `align_up(16, p_align)`, SYSVABI64 "Thread Local Storage"; a TLS symbol's 
 its offset in the segment).
 
     check_tls.py obj PROG OBJ ACC
-        OBJ (gen_PROG.o, assembled from the generator's source) holds, for each accessor of PROG
-        in ACC (acc.txt), exactly the words of its model's sequence with its registers, in its
-        function (immediates zero), and exactly its model's relocations, each against the
-        accessor's own symbol, at the sequence's words.
+        OBJ (gen_PROG.o, assembled from the generator's source) defines lx_own GLOBAL DEFAULT,
+        lx_own_loc LOCAL DEFAULT and lx_own_hid GLOBAL HIDDEN, each once, and holds, for each
+        accessor of PROG in ACC (acc.txt), exactly the words of its model's sequence with its
+        registers, in its function (immediates zero), and exactly its model's relocations, each
+        against the accessor's own symbol, at the sequence's words.
     check_tls.py link KIND IMAGE OBJ ACC PROG [TPSHIFT]
         Each accessor of PROG in the linked IMAGE (KIND `exe`: OBJ linked into an executable, with
         lx_counter defined by the driver and lx_libtls by libtls.so; `shared`: OBJ as the shared
@@ -112,7 +113,7 @@ class Elf:
             if m:
                 self.secs.append((m.group(1), m.group(2), int(m.group(3), 16), int(m.group(4), 16),
                                   int(m.group(5), 16)))
-        self.funcs, self.tls = {}, {}
+        self.funcs, self.tls, self.tlsattr = {}, {}, {}
         for line in tool("readelf", "-sW", path).splitlines():
             f = line.split()
             if len(f) >= 8 and f[0].endswith(":"):
@@ -120,6 +121,7 @@ class Elf:
                     self.funcs[f[7]] = (int(f[1], 16), int(f[2], 0))
                 elif f[3] == "TLS" and f[6] != "UND":
                     self.tls[f[7]] = int(f[1], 16)
+                    self.tlsattr.setdefault(f[7], []).append((f[4], f[5]))
         self.pt_tls = None
         for line in tool("readelf", "-lW", path).splitlines():
             f = line.split()
@@ -155,10 +157,19 @@ def obj_relocs(path):
     return rel
 
 
+# The binding and visibility of each TLS name the generated objects define (the local and hidden
+# cases are the point of lx_own_loc and lx_own_hid).
+OBJ_ATTRS = {"lx_own": ("GLOBAL", "DEFAULT"), "lx_own_loc": ("LOCAL", "DEFAULT"),
+             "lx_own_hid": ("GLOBAL", "HIDDEN")}
+
+
 def check_obj(prog, objp, accp):
     o = Elf(objp)
     rel = obj_relocs(objp)
     rows = read_acc(accp, prog)
+    for name, want in OBJ_ATTRS.items():
+        if o.tlsattr.get(name) != [want]:
+            fail("obj", f"{objp}: the TLS symbol {name} is {o.tlsattr.get(name, 'undefined')}, expected one {' '.join(want)}")
     for r in rows:
         want, wrel = sequence(r)
         if r["fn"] not in o.funcs:

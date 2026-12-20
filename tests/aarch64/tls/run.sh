@@ -69,11 +69,13 @@
 # accessor's declared clobbers without a register it writes (x1 of a descriptor, dyn-dlopen; tmp
 # of an initial-exec one, ie-lib) only `regs`, at that accessor; dyn's last accessor claimed for
 # another symbol only `addr` and `value`, all at that accessor; a driver without its last
-# accessor must exit 0 reporting the shortened inventory's count in full, which the full one's
-# count check refuses; check_tls.py with the thread-pointer offsets moved by 16 must fail every
+# accessor must exit 0 and pass the run check (runok) with the shortened inventory's count, and
+# fail it with the full one's; check_tls.py with the thread-pointer offsets moved by 16 must fail every
 # TPREL word of nonpic, and only those; the obj check of gen_dyn.s with one same-size change at
 # its last accessor must fail once, with the words' diagnostic for a changed register and the
-# relocations' for a changed relocation target; the note's exactness must fail for every .tdata
+# relocations' for a changed relocation target, and gen_dyn.s with lx_own_hid local (no .globl
+# or .hidden) once, at its binding (the objects must define lx_own_loc LOCAL DEFAULT and
+# lx_own_hid GLOBAL HIDDEN); the note's exactness must fail for every .tdata
 # accessor, and only for those, when the driver comes first in the link; and a passing run's
 # log with a failure line inserted before its summary must be refused (a run passes only with no
 # failure line anywhere in its log).
@@ -434,14 +436,14 @@ ctl regs-ie ie-lib inv-regs-ie.txt regs lx_counter_a
 last=$(awk '$1 == "dyn" { f = $2 } END { print f }' acc.txt)
 awk -v f="$last" '$1 == "dyn" && $2 == f { $3 = "lx_big" } { print }' acc.txt > inv-addr.txt
 ctl addr dyn-dlopen inv-addr.txt "addr|value" "$last"
-# The shortened run: complete, and refused by the full inventory's count.
+# The shortened run: complete, which the run check (runok, as for every run) accepts with the
+# shortened inventory's count and refuses with the full one's.
 awk '!($1 == "dyn" && $2 == "lx_libtls_b")' acc.txt > inv-short.txt
 build dyn-dlopen inv-short.txt short
 s=0; run short short.out || s=$?
-k=$(sed -n 's/^ok \([0-9]*\) checks; stack [0-9]* [0-9]*$/\1/p' short.out)
-if [ $s -ne 0 ] || [ "${k:-x}" != "$(expect dyn inv-short.txt)" ]; then
-  bad "the shortened run does not complete with the shortened count ($(expect dyn inv-short.txt)): $(tail -1 short.out)"
-elif [ "$k" -eq "$(expect dyn expected-acc.txt)" ]; then bad "the full inventory's count accepts the shortened run"
+if [ $s -ne 0 ] || ! runok short.out "$(expect dyn inv-short.txt)" > short.why; then
+  bad "the shortened run does not pass with the shortened count ($(expect dyn inv-short.txt)), status $s: $(cat short.why 2>/dev/null)"
+elif runok short.out "$(expect dyn expected-acc.txt)" > /dev/null; then bad "the run check accepts the shortened run with the full inventory's count"
 else nctl=$((nctl + 1)); fi
 # check_tls.py's own controls.
 nle=$(awk '$1 == "nonpic" && ($4 == "LE" || $3 == "lx_counter")' expected-acc.txt | wc -l)
@@ -464,6 +466,17 @@ objctl() { # NAME AWK-ACTION PATTERN: the action rewrites each line ($0) of the 
 }
 objctl objword 'if ($0 == "\tadd x" d ", x0, x1") $0 = "\tadd x" d ", x0, x2"' " \(GD, x[0-9]+, x[0-9]+\): words "
 objctl objrel 'if ($0 !~ /:$/) gsub(y, "lx_counter")' ": relocations "
+# And the symbols' attributes: gen_dyn.s without lx_own_hid's .globl and .hidden (a second local
+# name, every word and relocation the same) must fail exactly once, at lx_own_hid's binding.
+awk '$0 != "\t.globl lx_own_hid" && $0 != "\t.hidden lx_own_hid"' gen_dyn.s > gen_objvis.s
+s=0
+if [ "$(wc -l < gen_objvis.s)" -ne $(($(wc -l < gen_dyn.s) - 2)) ]; then bad "the attribute control removes no .globl and .hidden of lx_own_hid"
+elif ! traced as gen_objvis.as as ${Av[@]+"${Av[@]}"} --fatal-warnings -o gen_objvis.o gen_objvis.s; then bad "as rejects gen_objvis.s"
+else
+  python3 -I "$dir/check_tls.py" obj dyn gen_objvis.o expected-acc.txt > objvis.out || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . objvis.out)" -eq 1 ] && grep -qF "FAIL obj: gen_objvis.o: the TLS symbol lx_own_hid is [('LOCAL', 'DEFAULT')]" objvis.out; then nctl=$((nctl + 1))
+  else bad "the attribute control (lx_own_hid local) does not fail once at its binding (status $s):"; head -3 objvis.out; fi
+fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -476,7 +489,7 @@ if [ -f dyn-exe/run.out ] && runok dyn-exe/run.out "$wd" > /dev/null; then
   if runok failed-ctl.out "$wd" > /dev/null; then bad "a run log with a failure line before its ok summary is accepted"
   else nctl=$((nctl + 1)); fi
 else bad "the failure-line control: dyn-exe's log is missing or not a pass"; fi
-[ "$nctl" -eq 12 ] || bad "$nctl of the 12 negative controls passed"
+[ "$nctl" -eq 13 ] || bad "$nctl of the 13 negative controls passed"
 
 if [ $fail -eq 0 ]; then
   echo "a64-tls: ok (${tref[ld]}${D:+ ($D/ld)}; $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"
