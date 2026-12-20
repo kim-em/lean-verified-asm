@@ -2839,7 +2839,7 @@ PIE.
 `tests/aarch64/e2e/` are written by the CLI, non-PIC and with `--pie`, assembled with `as
 --fatal-warnings`, linked with the C driver `e2e.c` by `gcc` with `-fno-PIE -no-pie` and `-fPIE
 -pie` (always explicit: Ubuntu's GCC builds PIE by default, the cross GCC does not; the
-executable's ELF type is checked) and run under `${LXA_EXEC:-}`, every assembler's objects in
+executable must be a dynamic executable or a PIE in the loader's view, `elf_view.py check`) and run under `${LXA_EXEC:-}`, every assembler's objects in
 both modes; the driver checks every result against C's and the run must exit 0. Each object must
 have exactly its expected relocation types:
 
@@ -2887,8 +2887,11 @@ writes its source; the script assembles, links and runs, every program bounded b
   and `PT_DYNAMIC`, for `-no-pie`; a static one, with neither, for `-static`; a PIE, `ET_DYN`
   with `DF_1_PIE`, `PT_INTERP` and `PT_DYNAMIC`, for `-pie`; `ET_DYN` with `PT_DYNAMIC` and
   without `DF_1_PIE` for `-shared`), no `TEXTREL` (through `PT_DYNAMIC`) and one
-  `PT_GNU_STACK` with flags exactly `RW` (both rules of `elf_view.py check`, so every
-  harness that uses it applies them to every image it checks); and on
+  `PT_GNU_STACK` with flags exactly `RW` (both rules of `elf_view.py check`). Every AArch64
+  harness checks every image it links this way, as its kind: the toolchain check, the CLI and
+  end-to-end runs, the veneer probe, the frames, calls, builtins, blocks, jump-table, PIC and TLS
+  harnesses, the link oracle and the encoding oracle (whose provider `libtlsext.so` is checked as
+  soon as it is linked, with a control built with its stack note flagged executable). And on
   every object the script assembles or compiles on its own a `.note.GNU-stack` section with no
   flags (the C harnesses compiled within a link are covered by their output's `GNU_STACK`).
 * The negatives: references `check` refuses under `--pie` or `--pic` that `ld` refuses too, each

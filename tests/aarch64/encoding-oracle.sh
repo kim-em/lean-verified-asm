@@ -118,11 +118,13 @@ fi
 #   - the exec image a static executable (ET_EXEC, no PT_INTERP, no PT_DYNAMIC); its controls,
 #     the same object linked -pie, and linked against libtlsext.so with --no-dynamic-linker,
 #     must fail;
-#   - the shared images shared libraries (ET_DYN with PT_DYNAMIC, not DF_1_PIE);
+#   - the shared images shared libraries (ET_DYN with PT_DYNAMIC, not DF_1_PIE), and so is
+#     libtlsext.so, checked as soon as it is linked; its control, the library linked from its
+#     source with the .note.GNU-stack flagged executable, must fail exactly at its stack;
 #   - the dyn image a PIE (ET_DYN with DF_1_PIE, PT_INTERP and PT_DYNAMIC) that needs
 #     libtlsext.so; its controls, the same object linked -shared without the library, and linked
 #     -pie against it with --no-dynamic-linker (no loader would load libtlsext.so), must fail.
-# Every image must have no TEXTREL; the control is a shared library with a preemptible data word
+# Every image must have no TEXTREL and exactly one PT_GNU_STACK, of flags exactly RW; the TEXTREL control is a shared library with a preemptible data word
 # in .text, linked `-z notext`, which must fail exactly for its TEXTREL, and which `ld -z text`
 # refuses with "read-only segment has dynamic relocations". Every image's loader relocation
 # tables (DT_RELA, DT_JMPREL and their sizes, read through PT_DYNAMIC) must be exactly the
@@ -174,6 +176,14 @@ tf=$fail
 if ! as --fatal-warnings "$tmp/tls-lib.s" -o "$tmp/tls-lib.o" 2> "$tmp/tls-lib.err" ||
    ! ld -shared -z text -soname libtlsext.so -o "$tmp/libtlsext.so" "$tmp/tls-lib.o" 2>> "$tmp/tls-lib.err"; then
   echo "FAIL: as or ld fails on tls-lib.s:"; head -5 "$tmp/tls-lib.err"; fail=1
+else
+  viewfails "$tmp/libtlsext.so" shared rels || fail=1
+  # Its control: the same source with the stack note flagged executable.
+  sed 's/^\(\.section \.note\.GNU-stack,\)""/\1"x"/' "$tmp/tls-lib.s" > "$tmp/tls-libx.s"
+  if ! cmp -s "$tmp/tls-lib.s" "$tmp/tls-libx.s" && as --fatal-warnings "$tmp/tls-libx.s" -o "$tmp/tls-libx.o" 2> "$tmp/tls-libx.err" &&
+     ld -shared -z text -soname libtlsext.so -o "$tmp/libtlsextx.so" "$tmp/tls-libx.o" 2>> "$tmp/tls-libx.err"; then
+    ctl "$tmp/libtlsextx.so" "libtlsext.so with an executable stack" "its stack is not exactly RW: PT_GNU_STACK RWE" shared rels
+  else echo "FAIL: the executable-stack control of libtlsext.so does not build:"; head -3 "$tmp/tls-libx.err" 2>/dev/null; fail=1; fi
 fi
 for spec in exec:static desc:shared desc-local:shared ie:shared ie-local:shared both:shared dyn:pie; do
   IFS=: read -r n k <<< "$spec"; b=$tmp/tls-$n

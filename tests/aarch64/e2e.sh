@@ -21,7 +21,9 @@
 # Each run is bounded by `timeout` (LXA_E2E_TIMEOUT seconds, default 120), so a bad branch fails
 # rather than hangs.
 # Each object must have exactly the expected relocation types (`readelf -r`, as a set), and each
-# executable must be of the expected ELF type (EXEC for -no-pie, DYN for -pie). Further
+# executable must be of the expected kind in the loader's view (tests/aarch64/elf_view.py check:
+# a dynamically linked executable for -no-pie, a PIE for -pie), with no TEXTREL and a stack that
+# is exactly RW. Further
 # AArch64 assemblers, such as other binutils versions, can be given in LXA_A64_EXTRA_AS,
 # separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN (separated by spaces, as
 # for tests/aarch64/cli.sh: relative paths are taken from the caller's working directory, and a
@@ -87,8 +89,8 @@ timeout_s=${LXA_E2E_TIMEOUT:-120}
 fail=0; nruns=0; ran=()
 for model in nopic pie; do
   case $model in
-    nopic) flags=(); cflags=(-fno-PIE); link=(-no-pie); type=EXEC ;;
-    pie) flags=(--pie); cflags=(-fPIE); link=(-pie); type=DYN ;;
+    nopic) flags=(); cflags=(-fno-PIE); link=(-no-pie); kind=exec ;;
+    pie) flags=(--pie); cflags=(-fPIE); link=(-pie); kind=pie ;;
   esac
   for p in "${programs[@]}"; do
     s=$tmp/$model.$p.s
@@ -127,8 +129,7 @@ for model in nopic pie; do
     if ! gcc "${link[@]}" -o "$x" "$tmp/$model.e2e.o" "${objs[@]}" 2> "$tmp/err"; then
       echo "FAIL: gcc ${link[*]} cannot link the objects of ${asms[$n]}:"; head -5 "$tmp/err"; fail=1; continue
     fi
-    readelf -h "$x" | grep -qE "Type: +$type " ||
-      { echo "FAIL: gcc ${link[*]} made no $type executable: $(readelf -h "$x" | grep 'Type:')"; fail=1; }
+    python3 -I tests/aarch64/elf_view.py check "$x" "$kind" || fail=1
     st=0; timeout "$timeout_s" "${exec_prefix[@]}" "$x" > "$tmp/out" || st=$?
     if [ $st -ne 0 ] || [ "$(cat "$tmp/out")" != "e2e: ok" ]; then
       [ $st -eq 124 ] && echo "FAIL: $model, ${asms[$n]}, gcc ${link[*]}: timed out after $timeout_s s"

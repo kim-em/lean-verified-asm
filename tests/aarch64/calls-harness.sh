@@ -56,7 +56,9 @@ echo "as: $(command -v as): $(as --version | head -1)"
 gcc -c -o "$tmp/stubs.o" "$dir/stubs.S"
 gcc "${cflags[@]}" -fPIE -c -o "$tmp/harness.o" "$dir/harness.c"
 
-# build OUT SEED COUNT [--mutate M]: generate, compile, assemble and link OUT/calls_test.
+# build OUT SEED COUNT [--mutate M]: generate, compile, assemble and link OUT/calls_test, which
+# must be a PIE in the loader's view (tests/aarch64/elf_view.py check: no TEXTREL, a stack that
+# is exactly RW).
 build() {
   local out=$1 seed=$2 n=$3; shift 3
   mkdir -p "$out"
@@ -75,7 +77,8 @@ build() {
   done
   as --fatal-warnings -o "$out/gen.o" "$out/gen.s" 2> "$out/as.err" ||
     { echo "calls: as rejects gen.s:"; head -5 "$out/as.err"; return 1; }
-  gcc -pie -o "$out/calls_test" "${objs[@]}" "$out/gen.o" "$tmp/harness.o" "$tmp/stubs.o"
+  gcc -pie -o "$out/calls_test" "${objs[@]}" "$out/gen.o" "$tmp/harness.o" "$tmp/stubs.o" &&
+    python3 -I tests/aarch64/elf_view.py check "$out/calls_test" pie
 }
 
 # run OUT: run OUT/calls_test into OUT/run.log; its status.

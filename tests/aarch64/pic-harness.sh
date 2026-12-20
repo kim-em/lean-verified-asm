@@ -415,6 +415,7 @@ for ((i = 0; i < count; i++)); do
     n=$(awk '$2 == "tls" && $5 == "both" { print $1; exit }' own.txt)
     if [ -n "$n" ] && awk -v n="$n" '$0 ~ "^(__attribute__\\(\\(weak\\)\\) )?__thread long " n " = " { sub(/__thread /, ""); c++ } { print }
         END { exit c != 1 }' int.c > int-ctl.c && cc "${cflags[@]}" -fPIC -shared -o libint-ctl.so int-ctl.c; then
+      isa shared libint-ctl.so
       d1=$(diff <({ interp lib both; echo lx_int_present GLOBAL DEFAULT OBJECT; } | sort) <(gdefs libint-ctl.so --dyn-syms) | grep '^[<>]' | sort)
       b=$(awk -v n="$n" '$1 == n { print toupper($6) }' own.txt)
       if [ "$d1" = "$(printf '< %s %s DEFAULT TLS\n> %s %s DEFAULT OBJECT' "$n" "$b" "$n" "$b")" ]; then npctl=$((npctl + 1))

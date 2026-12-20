@@ -17,7 +17,10 @@
 # by `gcc -shared -nostdlib` into a shared library the program is linked against (found at run
 # time by its run path); with `main`, the object is linked by its `link` flags (`-shared`, with
 # `-Wl,-z,text`) into a shared library, and `main`, an assembly file, into a non-PIE executable
-# against it, which is run instead. A run with `disasm` (regular expressions, `grep -E`) must have
+# against it, which is run instead. Every image a run links (executable or shared library) must
+# be its kind in the loader's view (tests/aarch64/elf_view.py check: a PIE for `-pie`, a
+# dynamically linked executable for `-no-pie` and for `main`, a shared library for `dso` and
+# `-shared`), with no TEXTREL and a stack that is exactly RW. A run with `disasm` (regular expressions, `grep -E`) must have
 # each match some line of `objdump -d -z --no-show-raw-insn --disassemble=main` of the linked
 # executable (its `main`), one with
 # `disasmAbsent` none; one with `disasmSeq` must have consecutive instructions of `main` matching
@@ -174,6 +177,7 @@ while IFS=$'\t' read -r -a f; do
         echo "FAIL: $name: gcc cannot build the shared library $dso:"; head -5 "$tmp/err"; fail=1; continue
       fi
       dsolink=("$tmp/lib$name.so" "-Wl,-rpath,$tmp")
+      python3 -I tests/aarch64/elf_view.py check "$tmp/lib$name.so" shared || fail=1
     fi
     if [ -f "$tmp/$name.main" ]; then
       main=$(cat "$tmp/$name.main")
@@ -183,9 +187,19 @@ while IFS=$'\t' read -r -a f; do
       if ! gcc -no-pie -o "$tmp/$name.exe" "$main" "$tmp/lib$name.so" "-Wl,-rpath,$tmp" 2> "$tmp/err"; then
         echo "FAIL: $name: gcc -no-pie cannot link $main against it:"; head -5 "$tmp/err"; fail=1; continue
       fi
+      kinds=("$tmp/lib$name.so" shared "$tmp/$name.exe" exec)
     elif ! gcc "${link[@]}" -o "$tmp/$name.exe" "$tmp/$name.0.o" ${dsolink[@]+"${dsolink[@]}"} 2> "$tmp/err"; then
       echo "FAIL: $name: gcc ${link[*]} cannot link it:"; head -5 "$tmp/err"; fail=1; continue
+    else
+      case " ${link[*]} " in
+        *" -pie "*) kinds=("$tmp/$name.exe" pie) ;;
+        *" -no-pie "*) kinds=("$tmp/$name.exe" exec) ;;
+        *) echo "FAIL: $name: link flags ${link[*]} name no kind of executable"; fail=1; kinds=() ;;
+      esac
     fi
+    for ((k = 0; k < ${#kinds[@]}; k += 2)); do
+      python3 -I tests/aarch64/elf_view.py check "${kinds[k]}" "${kinds[k + 1]}" || fail=1
+    done
     if [ -f "$tmp/$name.disasm" ] || [ -f "$tmp/$name.disasmAbsent" ] ||
        [ -f "$tmp/$name.disasmSeq" ] || [ -f "$tmp/$name.disasmSeqAbsent" ]; then
       objdump -d -z --no-show-raw-insn --disassemble=main "$tmp/$name.exe" > "$tmp/disasm"

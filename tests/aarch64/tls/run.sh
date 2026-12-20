@@ -309,7 +309,11 @@ exe nonpic-late nonpic main "" -fno-pie -no-pie gen_nonpic.o
 # inventory INV (default the generator's acc.txt), into OUT (default NAME), its objects first,
 # linked with the FLAGs, each one argument (a path in one may hold spaces; default NAME's, split
 # at spaces: the table's flags hold no paths). The driver's provider is a path, which it checks
-# by file identity: the executable OUT/main itself, or NAME's library as built here.
+# by file identity: the executable OUT/main itself, or NAME's library as built here. Every
+# OUT/main, the controls' included, must be its kind in the loader's view (a dynamic executable
+# with -no-pie, a PIE otherwise: no TEXTREL, a stack exactly RW), unless bview is 0 (the stack
+# control's, which checks its own); the executables that run get their full rules below.
+bview=1
 build() {
   local n=$1 inv=${2:-acc.txt} o=${3:-$1} fl prov
   if [ $# -gt 3 ]; then fl=("${@:4}"); else read -r -a fl <<< "${eflags[$n]}"; fi
@@ -317,7 +321,10 @@ build() {
   mkdir -p "$o"; acch "${eprog[$n]}" "$inv" > "$o/acc.h"
   traced "as ld" "$o/build.log" cc ${Ta[@]+"${Ta[@]}"} ${Tl[@]+"${Tl[@]}"} "${cflags[@]}" -I"$o" -o "$o/main" \
     -DLX_PROVIDER=\""$prov"\" ${eobjs[$n]} "$dir/driver.c" trampoline.o -Wl,-z,lazy "${fl[@]}" "${libs[@]}" ||
-    { bad "building $o failed"; grep -iE 'error|undefined|warning' "$o/build.log" | head -5; }
+    { bad "building $o failed"; grep -iE 'error|undefined|warning' "$o/build.log" | head -5; return; }
+  local k=pie; case " ${fl[*]} " in *" -no-pie "*) k=exec ;; esac
+  [ "$bview" = 0 ] || python3 -I "$view" check "$o/main" $k > "$o/main.kind" 2>&1 ||
+    { bad "$o/main, as $k:"; cat "$o/main.kind"; }
 }
 for e in "${!eprog[@]}"; do build "$e"; done
 # The executables that run, written out: the table above must define exactly these and the
@@ -616,7 +623,7 @@ else bad "the DT_NEEDED control: libie-ctl.so does not link"; head -3 libie-ctl.
 # must fail it exactly once, at the stack.
 if awk '{ if ($0 ~ /^[ \t]*\.section[ \t]+\.note\.GNU-stack,"",@progbits$/) { sub(/,"",/, ",\"x\","); n++ } print }
     END { exit n != 1 }' gen_nonpic.s > gen_xstack.s && as --fatal-warnings -o gen_xstack.o gen_xstack.s; then
-  keep=${eobjs[nonpic]}; eobjs[nonpic]=gen_xstack.o; build nonpic acc.txt ctl-xstack; eobjs[nonpic]=$keep
+  keep=${eobjs[nonpic]}; eobjs[nonpic]=gen_xstack.o; bview=0; build nonpic acc.txt ctl-xstack; bview=1; eobjs[nonpic]=$keep
   s=0; python3 -I "$view" check ctl-xstack/main exec rels lazy > xstack.view 2>&1 || s=$?
   if [ $s -eq 1 ] && [ "$(grep -c . xstack.view)" -eq 1 ] && grep -q "^FAIL: ctl-xstack/main: its stack is not exactly RW: PT_GNU_STACK RWE$" xstack.view; then nctl=$((nctl + 1))
   else bad "the nonpic driver with an executable stack does not fail the loader's view once, at its stack (status $s): $(tr '\n' ';' < xstack.view)"; fi

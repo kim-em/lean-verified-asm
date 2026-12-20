@@ -129,6 +129,9 @@ echo "ld: $(command -v ld): $(ld --version | head -1)"
 echo "objdump: $(command -v objdump): $(objdump --version | head -1)"
 echo "gcc: $(command -v gcc)${B[*]:+ ${B[*]}}: $(gcc --version | head -1); as for gcc: $(cc -print-prog-name=as); ld for gcc: $(cc -print-prog-name=ld)"
 bad() { echo "a64-blocks: FAIL: $*"; fail=1; }
+# Every image linked here must be a PIE in the loader's view (tests/aarch64/elf_view.py check:
+# no TEXTREL, a stack that is exactly RW).
+pieview() { python3 -I tests/aarch64/elf_view.py check "$1" pie; }
 
 cc -fPIE -O2 -Wall -Wextra -Werror -c -o "$tmp/trampoline.o" "$dir/trampoline.S" ||
   { echo "a64-blocks: trampoline.S does not assemble"; exit 1; }
@@ -138,7 +141,7 @@ build() {
   as --fatal-warnings -o "$1/blocks.o" "$1/blocks.s" 2> "$1/as.err" ||
     { echo "as rejects $1/blocks.s:"; head -5 "$1/as.err"; return 1; }
   cc -fPIE -O2 -Wall -Wextra -Werror -I"$1" -c -o "$1/driver.o" "$dir/driver.c" &&
-    cc -pie -o "$1/blocks_test" "$1/driver.o" "$tmp/trampoline.o" "$1/blocks.o" || return 1
+    cc -pie -o "$1/blocks_test" "$1/driver.o" "$tmp/trampoline.o" "$1/blocks.o" && pieview "$1/blocks_test" || return 1
   objdump -d -M no-aliases --no-show-raw-insn "$1/blocks.o" > "$1/od.txt" || return 1
 }
 
@@ -316,6 +319,7 @@ mkdir -p "$tmp/sigbus"
 probe_ok=0
 cc -fPIE -O2 -Wall -Wextra -Werror -DBLOCKS_PROBE -c -o "$tmp/sigbus/driver.o" "$dir/driver.c" &&
   cc -pie -o "$tmp/sigbus/t" "$tmp/sigbus/driver.o" "$tmp/trampoline.o" && probe_ok=1
+[ $probe_ok -eq 0 ] || pieview "$tmp/sigbus/t" || bad "the SIGBUS self-test's driver is not a clean PIE"
 if [ -z "${LXA_EXEC:-}" ]; then
   if [ $probe_ok -eq 1 ]; then
     st=0; timeout "$timeout_s" "$tmp/sigbus/t" --sigbus-selftest > "$tmp/sigbus/log" 2>&1 || st=$?
