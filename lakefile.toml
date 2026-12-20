@@ -328,6 +328,13 @@ name = "a64-blocks-gen"
 root = "A64BlockGen"
 srcDir = "tests"
 
+# The AArch64 atomics harness's generator (tests/aarch64/atomics/run.sh, compare.sh and litmus.sh;
+# milestone 20, step 20.20a).
+[[lean_exe]]
+name = "a64-atomics-gen"
+root = "A64AtomicsGen"
+srcDir = "tests"
+
 # The AArch64 calls and varargs harness's generator (tests/aarch64/calls-harness.sh; milestone 17,
 # step 17.9).
 [[lean_exe]]
