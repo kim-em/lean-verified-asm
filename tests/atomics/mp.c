@@ -26,11 +26,11 @@
  * theirs. The classifier is first checked on directed torn and whole values. Needs two CPUs;
  * with fewer it fails; a worker thread that cannot start ends it (exit 2).
  * The verdict path's own negative controls (tests/atomics/mp.sh runs each):
- *   --mutate: the same runs, the first instance of every checked round in the writer-swapped
- *     order with a rendezvous between the flag store and the data store (the reader reads both
- *     cells in between), so the checked run shows the forbidden outcome once per round and every
- *     pair must fail with its diagnostic; the checked run is one attempt, without the coverage
- *     quotas, which depend on the schedule the rendezvous changes;
+ *   --mutate: no timing-sensitive step (no controls, no coverage quotas, no retry): per pair,
+ *     ROUNDS rounds whose first instance is in the writer-swapped order with a rendezvous
+ *     between the flag store and the data store (the reader reads both cells in between),
+ *     through the shared verdict and report (`mode=mutate`): exactly one forbidden outcome per
+ *     round, so every pair must fail with its diagnostic;
  *   --inject-retry (the first pair only): a forbidden outcome injected into the first checked
  *     attempt's results, which always retries (even at MP_MAX): the run must still fail;
  *   --inject-torn (the first pair only): a torn flag injected into the first writer-swapped
@@ -322,6 +322,22 @@ static struct pair mk(const struct lxa_fn *dst, const struct lxa_fn *wfence, con
   return p;
 }
 
+/* The verdict on a checked run's counts `acc` over `total` rounds: no forbidden outcome, no torn
+   value, and, with `quotas`, the reader inside the publication window and seeing the flag
+   published MP_WANT times each. */
+static void verdict(const struct pair *p, const struct result *acc, long total, bool quotas) {
+  if (acc->out[O_FORBIDDEN])
+    FAIL("%s: forbidden outcome (flag published, data 0) %ld times in %ld rounds x %d instances",
+         p->name, acc->out[O_FORBIDDEN], total, NI);
+  if (acc->out[O_TORN]) FAIL("%s: %ld torn values", p->name, acc->out[O_TORN]);
+  if (quotas && acc->out[O_0D] < MP_WANT)
+    FAIL("%s: inconclusive: the reader was inside the publication window (flag 0, data written) "
+         "in only %ld instances in %ld rounds", p->name, acc->out[O_0D], total);
+  if (quotas && acc->out[O_FD] < MP_WANT)
+    FAIL("%s: inconclusive: the reader saw the flag published (flag and data written) "
+         "in only %ld instances in %ld rounds", p->name, acc->out[O_FD], total);
+}
+
 int main(int argc, char **argv) {
   char *end = "";
   long r0 = argc >= 2 ? strtol(argv[1], &end, 10) : 0;
@@ -377,40 +393,40 @@ int main(int argc, char **argv) {
 
   for (int k = 0; k < np; k++) {
     const struct pair *p = &ps[k];
+    if (mutate) {
+      /* The mutant: no timing-sensitive step (no swapped controls, no coverage quotas, no
+         retry; the clean run has them). One attempt of ROUNDS rendezvous rounds through the
+         shared verdict and report: exactly one forbidden outcome per round. */
+      mut_sync = true;
+      struct result res = run(p, CLEAN, r0, INJ_NONE);
+      mut_sync = false;
+      verdict(p, &res, r0, false);
+      printf("mp %s: mode=mutate rounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld\n", p->name, r0,
+             res.out[O_FORBIDDEN], res.out[O_TORN], res.out[O_00], res.out[O_0D], res.out[O_FD]);
+      continue;
+    }
     long cw, cr, tw, tr, aw, ar;
     long rw = control(p, WSWAP, r0, inj_torn ? INJ_TORN : INJ_NONE, &cw, &tw, &aw);
     long rr = control(p, RSWAP, r0, INJ_NONE, &cr, &tr, &ar);
     /* The checked run, with as many rounds as the controls needed: its counts accumulate over
        its attempts, which are quadrupled until the reader was inside the publication window
        (flag 0, data written) and saw the flag published (flag and data written) MP_WANT times
-       each, or MP_MAX. --inject-retry injects a forbidden outcome into the first attempt, which
-       then always retries, whatever its rounds (at MP_MAX, with as many again). Under --mutate
-       the coverage quotas do not apply (the rendezvous changes the schedule; the clean run has
-       them): one attempt, and the verdict is its forbidden and torn outcomes. */
+       each, stopping at MP_MAX. --inject-retry injects a forbidden outcome into the first
+       attempt, which then always retries, whatever its rounds (at MP_MAX, with as many
+       again). */
     long r = rw > rr ? rw : rr, total = 0, tries = 0;
     struct result acc = {{0}};
-    mut_sync = mutate;
     for (int a = 0;; a++) {
       struct result res = run(p, CLEAN, r, inj_retry && a == 0 ? INJ_FORBIDDEN : INJ_NONE);
       for (int o = 0; o < NOUT; o++) acc.out[o] += res.out[o];
       total += r;
       tries = a + 1;
       if (inj_retry && a == 0) { r = next_rounds(r); continue; }
-      if (mutate || r >= MP_MAX || (acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
+      if (r >= MP_MAX || (acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
       r = next_rounds(r);
     }
-    mut_sync = false;
-    if (acc.out[O_FORBIDDEN])
-      FAIL("%s: forbidden outcome (flag published, data 0) %ld times in %ld rounds x %d instances",
-           p->name, acc.out[O_FORBIDDEN], total, NI);
-    if (acc.out[O_TORN]) FAIL("%s: %ld torn values", p->name, acc.out[O_TORN]);
-    if (!mutate && acc.out[O_0D] < MP_WANT)
-      FAIL("%s: inconclusive: the reader was inside the publication window (flag 0, data written) "
-           "in only %ld instances in %ld rounds", p->name, acc.out[O_0D], total);
-    if (!mutate && acc.out[O_FD] < MP_WANT)
-      FAIL("%s: inconclusive: the reader saw the flag published (flag and data written) "
-           "in only %ld instances in %ld rounds", p->name, acc.out[O_FD], total);
-    printf("mp %s: rounds=%ld tries=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
+    verdict(p, &acc, total, true);
+    printf("mp %s: mode=clean rounds=%ld tries=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
            "wswap=%ld wtorn=%ld wrounds=%ld wtries=%ld rswap=%ld rtorn=%ld rrounds=%ld rtries=%ld\n",
            p->name, r, tries, total, acc.out[O_FORBIDDEN], acc.out[O_TORN], acc.out[O_00], acc.out[O_0D],
            acc.out[O_FD], cw, tw, rw, aw, cr, tr, rr, ar);
