@@ -285,6 +285,12 @@ srcDir = "tests"
 name = "A64TlsTests"
 srcDir = "tests"
 
+# The libatomic calls: their code and the checked constructor's refusals (milestone 20,
+# step 20.19a).
+[[lean_lib]]
+name = "A64LibAtomicTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"

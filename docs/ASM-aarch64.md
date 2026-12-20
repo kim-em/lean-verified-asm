@@ -4189,6 +4189,55 @@ A1–A5 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps found by the AArch64 feasibility
 (milestone 14)"). The floating-point form of the pool load (`ldr dN`) waits on the SIMD and FP
 registers of milestone 18.
 
+## libatomic calls
+
+`AArch64Asm.Atomic.Lib` (milestone 20, step 20.19a) emits calls to libatomic's generic entry
+points for atomic objects of a size `n` the inline blocks do not cover (`0 < n < 2^64`, not 1, 2,
+4, 8 or 16): `__atomic_load`, `__atomic_store`, `__atomic_exchange` and
+`__atomic_compare_exchange`, with the AAPCS64 arguments in `x0`–`x5` and the orders as the
+`__ATOMIC_*` constants. The argument setup is a `Verified` fragment (`setupV`, `setup_spec`),
+followed by `bl sym`. The checked constructor `libCall` refuses what the module documentation
+lists, characterised by `libCall_isOk_iff`.
+
+* **The compare-exchange's flag is in the low byte of `w0`.** The entry point returns a C
+  `bool`, and AAPCS64 guarantees only its low byte: bits 8 and up of `x0` are unspecified. A
+  caller must test the low byte (`tst w0, #0xff`, or `uxtb` first), not all of `w0`.
+* **The buffers' premise** (`LibSpec.BuffersOk sp s lim A R`, for a stack whose limit is `lim`), one premise of the call contracts
+  about the flat, untagged region the call uses, evaluated in the state `s` **before** the
+  argument setup. The setup may overwrite a base register (a load's object based on `x3`), so
+  the premise reaches the callee through `setup_spec`'s argument-value equalities, not through
+  the bases. It requires:
+  * every buffer (the object and the operand buffers, `n` bytes each) and the inactive stack
+    `[lim, sp)` below `2^56`, without wrapping. Disjointness is checked on flat
+    addresses, and the model does not translate them; under Top Byte Ignore two tagged pointers
+    far apart as 64-bit values may name overlapping memory, so the whole region must be
+    untagged;
+  * the buffers pairwise disjoint, and disjoint from the whole inactive stack `[lim, sp)`.
+    There is no red zone, and AAPCS64 lets any code (the callee, or a signal handler on the
+    thread's stack) overwrite the memory between the stack limit and `sp`, not only the `A`
+    bytes the callee uses;
+  * `sp` 16-byte aligned, the callee's `A` bytes inside the inactive stack (`A ≤ sp − lim`),
+    and their reservation owned by the caller (writable stack memory), as `AAPCS64.Call` needs.
+* **`sp`-based buffers are at or above `sp`.** This is an API rule: `libCall` refuses an
+  `sp`-based buffer with a negative displacement, because below `sp` is the callee's stack
+  space. A buffer below the stack (an allocation under a fixed-size stack's limit, say) goes
+  through a general-purpose register base, and the premise above keeps it clear of the
+  inactive stack.
+* **Platform assumption: a generic load's object is writable.** GCC's libatomic may serve a
+  9- to 15-byte `__atomic_load` whose object fits an aligned 16-byte word through its 16-byte
+  path, which on baseline Armv8-A writes the word back with `stxp`. So the object of every
+  generic load must be in writable memory; Kraken has no page permissions, and the load
+  contract carries this as an assumption.
+* **What `libCall` refuses statically**, beyond sizes and orders: buffers on the same base less
+  than `n` apart, an `sp`-based buffer below `sp`, `k` buffers of `n` bytes with
+  `k · n > 2^56`, which cannot all be disjoint in the untagged address space, and buffers on
+  one base spanning more than `2^56` bytes (`LibSpec.spanOk`), which can never all be untagged.
+  The per-base checks are sound (`LibCall.base_realisable`: some value of each base puts its
+  buffers untagged and disjoint). Two limits: placing buffers on different bases together is
+  left to the premise above, so an accepted call may have no state satisfying it; and
+  displacements are compared as integers, so a layout that fits only because the 64-bit
+  address addition wraps is refused.
+
 ## What is not there yet
 
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers
