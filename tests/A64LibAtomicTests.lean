@@ -35,11 +35,15 @@ alone, and on the call-boundary theorems of `AArch64Asm.Link.LibAtomic` (step 20
   never widened, so with no padding, once with equal and once with unequal inputs (the flag is
   `true` and the object gets the desired value, or `false` and the expected buffer gets the
   object's value), and from `nvState` itself;
-* two 12-byte calls in a row (`cas_twice`) whose object libatomic widens, with the padding next
-  to it, and an aligned desired buffer with no bytes around it: the second call's premises,
-  padding and thread pointer included, met from the first call's return alone;
+* two 12-byte calls in a row (`cas_twice`), for every build whose compare-exchange widths are
+  among 4, 8 and 16 (`CasWidths`, which `gcc15Widths` meets): the object widened where the
+  build has the 16-byte helper, with the padding next to it, and an aligned desired buffer with
+  no bytes around it; the second call's premises, padding and thread pointer included, met from
+  the first call's return alone;
+* the widths, per entry point and build (`Link.widenWidth`, `Link.gcc15Widths`), on examples;
 * a 3-byte load through libatomic end to end (`load_end_to_end`, `Link.load_through` then
-  `Link.loadRet_exists`): libatomic widens it to its aligned 4-byte word, so the padding is the
+  `Link.loadRet_exists`), for every build whose load tries 4 bytes first (`LoadWidths`, which
+  `gcc15Widths` meets): libatomic widens it to its aligned 4-byte word, so the padding is the
   one byte up to `obj + 4`, with UNKNOWN memory right after it, and every part of the contract's
   memory (the reservation, the buffers, the padding, the runtime's footprint and the caller's
   frame) is non-empty and disjoint from the others (`ld_parts`, through `Link.frame_parts`).
@@ -472,7 +476,8 @@ end NonVacuity
 
 * **24 bytes, no padding** (`nvCall`, `nvSpec`, with `nv_buffersOk`'s layout): the buffers at
   `[sp]`, `[sp, #24]` and `[sp, #48]`. A call of 17 bytes or more takes libatomic's lock and
-  copies exactly (`Link.widenWidth`), so the padding `pd` is empty (`PadOk.of_size`), and so are
+  copies exactly (`Link.widenWidth`), in every build, so the padding `pd` is empty
+  (`PadOk.of_size`), and so are
   the runtime's footprint and `F` here: memory is exactly `nv_buffersOk`'s, the reservation
   and the 72 bytes of buffers. The unit is the call alone (`LibCall.unit [] 0xFE8 []`), laid out
   from `0x1000` at 4 bytes an instruction: six setup instructions, then the `bl` at `0x1018`, to
@@ -480,12 +485,15 @@ end NonVacuity
   object (`cas_end_to_end_equal`), `false` when it does not (`cas_end_to_end_unequal`), and
   `cas_nvState` starts from `nvState` itself.
 * **12 bytes, with padding, two calls in a row** (`twCall`, `twSpec`): the object at `[sp]`, the
-  expected value at `[sp, #16]` and the desired value at `[sp, #32]`. libatomic widens the
-  object to its aligned 16-byte word (`Link.widenWidth`: 12 bytes fit in no aligned 4- or 8-byte
-  word), so `[sp + 12, sp + 16)` is the padding
-  `twPd`, next to the object. Only the object is widened: the desired buffer is aligned too, and
-  memory ends with it, at `sp + 44`, with no bytes around it. The runtime's footprint is the 4
-  bytes at `sp + 28`, and its thread pointer `nvState`'s `TPIDR_EL0`.
+  expected value at `[sp, #16]` and the desired value at `[sp, #32]`, for every build
+  `CasWidths` allows. Where the build's compare-exchange has the 16-byte helper, libatomic widens
+  the object to its aligned 16-byte word (`Link.widenWidth`: 12 bytes fit in no aligned 4- or
+  8-byte word), and `[sp + 12, sp + 16)` is the padding `twPd`, next to the object. Where it
+  does not (`gcc15Widths`), the call copies exactly, and `twPd` is the caller's bytes beside the
+  object, framed exactly all the same. Only the object is widened: the desired buffer is aligned
+  too, and memory ends with it, at `sp + 44`, with no bytes around it. The runtime's footprint
+  is the 4 bytes at `sp + 28`, owned with any contents, and its thread pointer `nvState`'s
+  `TPIDR_EL0`.
   The unit is two calls: the first sees it as `LibCall.unit [] 0xFE8 rest`, the second as
   `LibCall.unit pre 0xFCC []`, the same code (`twUnit2_eq`). In `cas_twice`, from every return
   of the first call, the second call's premises (`BuffersOk`, `LibReady`, `MemApart`) are met
@@ -519,6 +527,10 @@ open Std.ExtHashMap (emp)
 
 local instance : Std.Associative (α := Mem 64 → Prop) (· ⋆ ·) := ⟨Std.ExtHashMap.sep_assoc⟩
 
+-- The library build's widths (`LibRuntime.widths`): every fixture below holds for every build
+-- it can, under a hypothesis on `ws` where it needs one.
+variable {ws : LibOp → List Nat}
+
 /-- Every name bound directly to the callee at `0x2000`. -/
 def cfModel : LinkModel where
   pre _ := false
@@ -543,7 +555,7 @@ theorem cf_cas (c : LibCall) {n : Nat} {d0 d1 d2 : Int}
     {cur ex de : List UInt8} (h1 : cur.length = n) (h2 : ex.length = n) (h3 : de.length = n)
     (rt : LibRuntime) (pd : Mem 64) (F : Mem 64 → Prop) {R0 : Mem 64 → Prop}
     (tmpl : c.spec.BuffersOk nvState 0x8000 4096 R0)
-    (hrd : LibReady rt 4096 O [E, D] n pd nvState)
+    (hrd : LibReady rt .compareExchange 4096 O [E, D] n pd nvState)
     (pre rest : Code) (off : Int64) [l : Kraken.WellFormedLayout (c.unit pre off rest)]
     (h4 : A64Layout (c.unit pre off rest)) (T : Kraken.Label → Int → Int → Option Int)
     (hsite : cfModel.Call26At (fun _ => false) T
@@ -612,8 +624,10 @@ theorem nv_site : cfModel.Call26At (fun _ => false) (fun _ _ _ => some 0x2000)
   refine ⟨0x2000, ?_, by decide, by decide⟩
   simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
 
-/-- The runtime, with its private memory elsewhere (none of it in this state). -/
-def nvRt : LibRuntime := { stack := 4096, state := emp, tp := 0 }
+/-- The runtime, with its private memory elsewhere (none of it in this state), for any build's
+widths `ws`. -/
+def nvRt (ws : LibOp → List Nat) : LibRuntime :=
+  { stack := 4096, state := emp, tp := 0, widths := ws }
 
 /-- Memory: `nv_buffersOk`'s, the reservation, then the object `cur`, the expected value `ex`
 and the desired value `de`. -/
@@ -627,9 +641,10 @@ theorem nvSt_zero : nvSt (List.replicate 24 0) (List.replicate 24 0) (List.repli
     nvState := by
   simp only [nvSt, nvMem, nvState, List.replicate_append_replicate]
 
-/-- No padding: a 24-byte call is never widened. -/
-theorem nv_ready : LibReady nvRt 4096 nvSp [nvSp + 24, nvSp + 48] 24 ∅ nvState :=
-  ⟨by decide, PadOk.of_size ∅ (by decide), rfl⟩
+/-- No padding: a 24-byte call is never widened, in any build. -/
+theorem nv_ready :
+    LibReady (nvRt ws) .compareExchange 4096 nvSp [nvSp + 24, nvSp + 48] 24 ∅ nvState :=
+  ⟨Nat.le_refl _, PadOk.of_size ∅ (by decide), rfl⟩
 
 section
 variable {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length = 24)
@@ -638,7 +653,7 @@ include h1 h2 h3
 
 theorem nvMem_sep : nvMem cur ex de =⋆ Reserve 4096 nvSp ⋆
     (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆ Eq (de.At (nvSp + 48)) ⋆
-      (Eq ∅ ⋆ (nvRt.state ⋆ emp))) := by
+      (Eq ∅ ⋆ ((nvRt ws).state ⋆ emp))) := by
   have h : Eq ((List.replicate 4096 0 ++ cur ++ ex ++ de).At (nvSp - BitVec.ofNat 64 4096))
       (nvMem cur ex de) := rfl
   rw [Mem.At_append_sep _ _ _
@@ -651,7 +666,7 @@ theorem nvMem_sep : nvMem cur ex de =⋆ Reserve 4096 nvSp ⋆
     show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 24) = nvSp + 24 by decide,
     show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 24 + 24) = nvSp + 48 by
       decide] at h
-  have he : (Eq (∅ : Mem 64) ⋆ (nvRt.state ⋆ emp)) = emp := by
+  have he : (Eq (∅ : Mem 64) ⋆ ((nvRt ws).state ⋆ emp)) = emp := by
     rw [show Eq (∅ : Mem 64) = emp from funext fun _ => propext eq_comm]
     simp only [nvRt, Std.ExtHashMap.sep_emp]
   rw [he, Std.ExtHashMap.sep_emp]
@@ -670,14 +685,14 @@ and every such return is back at `0x101c` with the flag `ex = cur` and the outco
 `CasBytes`. -/
 theorem cas_end_to_end :
     Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', CasRet nvRt ∅ 4096 cur ex de emp 0x101c st t') ∧
-        ∀ t', CasRet nvRt ∅ 4096 cur ex de emp 0x101c st t' →
+      (fun st => (∃ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t') ∧
+        ∀ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t' →
           RetFlag t'.data (decide (ex = cur)) ∧
           LibBack 4096 (CasBytes nvSp (nvSp + 24) (nvSp + 48) cur ex de
-            (Eq ∅ ⋆ (nvRt.state ⋆ emp)) (decide (ex = cur))) 0x101c (nvSt cur ex de) t')
+            (Eq ∅ ⋆ ((nvRt ws).state ⋆ emp)) (decide (ex = cur))) 0x101c (nvSt cur ex de) t')
       ⟨nvSt cur ex de, 0x1000⟩ := by
   refine eventually_weaken _ _ _ _ ?_
-    (cf_cas nvCall rfl rfl rfl rfl h1 h2 h3 nvRt ∅ emp nv_buffersOk nv_ready [] [] 0xFE8
+    (cf_cas nvCall rfl rfl rfl rfl h1 h2 h3 (nvRt ws) ∅ emp nv_buffersOk nv_ready [] [] 0xFE8
       nvUnit_a64 _ nv_site (by decide) (nvSt cur ex de) rfl rfl (nvMem_sep h1 h2 h3)
       (memApart_of_isEmpty rfl))
   rintro st ⟨hx, hall⟩
@@ -697,10 +712,10 @@ end
 /-- From `nvState` itself, the state `nv_buffersOk` is about (all buffers zero, so equal). -/
 theorem cas_nvState :
     Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
-      (fun st => ∃ t', CasRet nvRt ∅ 4096 (List.replicate 24 0) (List.replicate 24 0)
+      (fun st => ∃ t', CasRet (nvRt ws) ∅ 4096 (List.replicate 24 0) (List.replicate 24 0)
         (List.replicate 24 0) emp 0x101c st t')
       ⟨nvState, 0x1000⟩ := by
-  have h := cas_end_to_end (cur := List.replicate 24 0) (ex := List.replicate 24 0)
+  have h := cas_end_to_end (ws := ws) (cur := List.replicate 24 0) (ex := List.replicate 24 0)
     (de := List.replicate 24 0) List.length_replicate List.length_replicate List.length_replicate
   rw [nvSt_zero] at h
   exact eventually_weaken _ _ _ _ (fun _ hst => hst.1) h
@@ -710,10 +725,10 @@ theorem cas_end_to_end_equal :
     let cur := List.replicate 24 (7 : UInt8)
     let de := List.replicate 24 9
     Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', CasRet nvRt ∅ 4096 cur cur de emp 0x101c st t') ∧
-        ∀ t', CasRet nvRt ∅ 4096 cur cur de emp 0x101c st t' → RetFlag t'.data true ∧
+      (fun st => (∃ t', CasRet (nvRt ws) ∅ 4096 cur cur de emp 0x101c st t') ∧
+        ∀ t', CasRet (nvRt ws) ∅ 4096 cur cur de emp 0x101c st t' → RetFlag t'.data true ∧
           (t'.data.dmem =⋆ Reserve 4096 nvSp ⋆ (Eq (de.At nvSp) ⋆ Eq (cur.At (nvSp + 24)) ⋆
-            Eq (de.At (nvSp + 48)) ⋆ (Eq ∅ ⋆ (nvRt.state ⋆ emp)))))
+            Eq (de.At (nvSp + 48)) ⋆ (Eq ∅ ⋆ ((nvRt ws).state ⋆ emp)))))
       ⟨nvSt cur cur de, 0x1000⟩ := by
   intro cur de
   refine eventually_weaken _ _ _ _ (fun st ⟨hx, hall⟩ => ⟨hx, fun t' hr => ?_⟩)
@@ -732,10 +747,10 @@ theorem cas_end_to_end_unequal :
     let ex := List.replicate 24 8
     let de := List.replicate 24 9
     Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', CasRet nvRt ∅ 4096 cur ex de emp 0x101c st t') ∧
-        ∀ t', CasRet nvRt ∅ 4096 cur ex de emp 0x101c st t' → RetFlag t'.data false ∧
+      (fun st => (∃ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t') ∧
+        ∀ t', CasRet (nvRt ws) ∅ 4096 cur ex de emp 0x101c st t' → RetFlag t'.data false ∧
           (t'.data.dmem =⋆ Reserve 4096 nvSp ⋆ (Eq (cur.At nvSp) ⋆ Eq (cur.At (nvSp + 24)) ⋆
-            Eq (de.At (nvSp + 48)) ⋆ (Eq ∅ ⋆ (nvRt.state ⋆ emp)))))
+            Eq (de.At (nvSp + 48)) ⋆ (Eq ∅ ⋆ ((nvRt ws).state ⋆ emp)))))
       ⟨nvSt cur ex de, 0x1000⟩ := by
   intro cur ex de
   have hne : ex ≠ cur := by decide
@@ -754,9 +769,18 @@ theorem cas_end_to_end_unequal :
 def twSpec : LibSpec := .compareExchange 12 ⟨.SP, 0⟩ ⟨.SP, 16⟩ ⟨.SP, 32⟩ .seqCst .acquire
 #guard accepted (.call twSpec)
 
--- libatomic widens the object, at `sp`. The desired buffer, at `sp + 32`, is as aligned, but
--- only the object is ever widened, so it needs no bytes around it.
-#guard widenWidth nvSp 12 == some 16 && widenWidth (nvSp + 32) 12 == some 16
+-- A build whose compare-exchange has the 16-byte helper widens the object, at `sp`. The desired
+-- buffer, at `sp + 32`, is as aligned, but only the object is ever widened, so it needs no bytes
+-- around it. `gcc15Widths` has no 16-byte compare-exchange, and copies the object exactly.
+#guard widenWidth [4, 8, 16] nvSp 12 == some 16 && widenWidth [4, 8, 16] (nvSp + 32) 12 == some 16
+#guard widenWidth (gcc15Widths .compareExchange) nvSp 12 == none
+
+/-- The builds the 12-byte fixture holds for: the compare-exchange's widths are among 4, 8 and 16,
+as GCC's `LARGER` has them. -/
+def CasWidths (ws : LibOp → List Nat) : Prop := ∀ N ∈ ws .compareExchange, N = 4 ∨ N = 8 ∨ N = 16
+
+example : CasWidths gcc15Widths := by unfold CasWidths gcc15Widths; decide
+example : CasWidths fun _ => [4, 8, 16] := by unfold CasWidths; decide
 
 theorem tw_buffersOk : twSpec.BuffersOk nvState 0x8000 4096 (Owned 72 nvSp) where
   untagged := by decide
@@ -828,16 +852,23 @@ theorem tw_site2 : cfModel.Call26At (fun _ => false) (fun _ _ _ => some 0x2000)
   refine ⟨0x2000, ?_, by decide, by decide⟩
   simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
 
-/-- The runtime: 4096 bytes of stack, its footprint the 4 bytes at `sp + 28` (a lock word, say),
-and the thread pointer `nvState`'s. -/
-def twRt : LibRuntime := { stack := 4096, state := Owned 4 (nvSp + 28), tp := 0 }
+/-- The runtime's footprint: the 4 bytes at `sp + 28` (a lock word, say), owned, with any
+contents. -/
+abbrev twSt : Mem 64 → Prop := Owned 4 (nvSp + 28)
+
+/-- The runtime: 4096 bytes of stack, its footprint `twSt`, the thread pointer `nvState`'s, and
+the build's widths `ws`. -/
+def twRt (ws : LibOp → List Nat) : LibRuntime :=
+  { stack := 4096, state := twSt, tp := 0, widths := ws }
 
 /-- The padding: the 4 bytes at `sp + 12`, between the object's end and the end of its aligned
-16-byte block, which libatomic's widened access reads and writes back. -/
+16-byte word, which libatomic's widened access reads and writes back where the build widens it.
+Where the build does not (`gcc15Widths`), they are the caller's bytes beside the object, framed
+and returned exactly all the same. -/
 def twPd : Mem 64 := (List.replicate 4 0).At (nvSp + 12)
 
 /-- The frame after the buffers; the caller's other memory `F` is empty. -/
-abbrev twG : Mem 64 → Prop := Eq twPd ⋆ (twRt.state ⋆ emp)
+abbrev twG : Mem 64 → Prop := Eq twPd ⋆ (twSt ⋆ emp)
 
 /-- Memory: the reservation, the object `cur`, the padding, the expected value `ex`, the
 runtime's 4 bytes, and the desired value `de` at `sp + 32`, aligned, with nothing after it. -/
@@ -847,11 +878,23 @@ def twMem (cur ex de : List UInt8) : Mem 64 :=
 
 def twState (cur ex de : List UInt8) : MachineData := { nvState with dmem := twMem cur ex de }
 
-/-- The object's widened block is the object and the padding. -/
-theorem tw_ready : LibReady twRt 4096 nvSp [nvSp + 16, nvSp + 32] 12 twPd nvState := by
-  refine ⟨by decide, fun k hk => ?_, rfl⟩
+/-- The object's footprint is within the object and the padding, in every build `CasWidths`
+allows: the aligned 16-byte word if the build widens it, the object alone if not. -/
+theorem tw_ready (hw : CasWidths ws) :
+    LibReady (twRt ws) .compareExchange 4096 nvSp [nvSp + 16, nvSp + 32] 12 twPd nvState := by
+  refine ⟨Nat.le_refl _, fun k hk => ?_, rfl⟩
+  change WideSpan (ws .compareExchange) nvSp 12 k at hk
   have hk' : 0x10000 ≤ k.toNat ∧ k.toNat < 0x10010 := by
-    simp [WideSpan, widenWidth, nvSp] at hk; omega
+    unfold WideSpan at hk
+    split at hk
+    · rename_i N hN
+      unfold widenWidth at hN
+      split at hN
+      · cases hN
+      have hp := List.find?_some hN
+      rcases hw N (List.mem_of_find?_eq_some hN) with rfl | rfl | rfl <;>
+        simp [nvSp] at hp hk ⊢ <;> omega
+    · simp [nvSp] at hk; omega
   by_cases ha : k.toNat < 0x1000c
   · refine .inl ?_
     rw [BitVec.toNat_sub]; simp [nvSp]; omega
@@ -885,11 +928,11 @@ theorem twMem_sep {cur ex de : List UInt8} (h1 : cur.length = 12) (h2 : ex.lengt
     show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 12 + 4 + 12 + 4) = nvSp + 32 by
       decide] at h
   show _ =⋆ Reserve 4096 nvSp ⋆ (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 16)) ⋆
-      Eq (de.At (nvSp + 32)) ⋆ (Eq twPd ⋆ (twRt.state ⋆ emp)))
+      Eq (de.At (nvSp + 32)) ⋆ (Eq twPd ⋆ (twSt ⋆ emp)))
   rw [Std.ExtHashMap.sep_emp]
   have e : Reserve 4096 nvSp ⋆ (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 16)) ⋆
-      Eq (de.At (nvSp + 32)) ⋆ (Eq twPd ⋆ twRt.state)) =
-      Reserve 4096 nvSp ⋆ Eq (cur.At nvSp) ⋆ Eq twPd ⋆ Eq (ex.At (nvSp + 16)) ⋆ twRt.state ⋆
+      Eq (de.At (nvSp + 32)) ⋆ (Eq twPd ⋆ twSt)) =
+      Reserve 4096 nvSp ⋆ Eq (cur.At nvSp) ⋆ Eq twPd ⋆ Eq (ex.At (nvSp + 16)) ⋆ twSt ⋆
         Eq (de.At (nvSp + 32)) := by ac_rfl
   rw [e]
   open Std.ExtHashMap in
@@ -900,25 +943,27 @@ theorem twMem_sep {cur ex de : List UInt8} (h1 : cur.length = 12) (h2 : ex.lengt
 /-- **Two compare-exchanges in a row.** Every return of the first call meeting its contract is
 back at `0x101c` (`LibBack`), and from there, with only what that return gives (the
 reservation, the buffers as `CasBytes` leaves them, the padding `twPd` next to the object
-unchanged, the runtime's footprint; `sp` and `TPIDR_EL0` unchanged; `MemApart`), the second call
+unchanged, the runtime's footprint holding again, with whatever bytes the runtime left there;
+`sp` and `TPIDR_EL0` unchanged; `MemApart`), the second call
 reaches its entry, a return meeting its contract exists, and every such return is back at
 `0x1038`, after the second `bl`. -/
-theorem cas_twice {cur ex de : List UInt8} (h1 : cur.length = 12) (h2 : ex.length = 12)
+theorem cas_twice (hw : CasWidths ws) {cur ex de : List UInt8} (h1 : cur.length = 12)
+    (h2 : ex.length = 12)
     (h3 : de.length = 12) :
     Eventually (step1 (Executable.withResolver twUnit.toExecutable cfModel.resolver))
-      (fun st => ∀ t', CasRet twRt twPd 4096 cur ex de emp 0x101c st t' →
+      (fun st => ∀ t', CasRet (twRt ws) twPd 4096 cur ex de emp 0x101c st t' →
         ∃ cur2 ex2 : List UInt8,
           Eventually (step1 (Executable.withResolver twUnit.toExecutable cfModel.resolver))
-            (fun st2 => (∃ t'', CasRet twRt twPd 4096 cur2 ex2 de emp 0x1038 st2 t'') ∧
-              ∀ t'', CasRet twRt twPd 4096 cur2 ex2 de emp 0x1038 st2 t'' →
+            (fun st2 => (∃ t'', CasRet (twRt ws) twPd 4096 cur2 ex2 de emp 0x1038 st2 t'') ∧
+              ∀ t'', CasRet (twRt ws) twPd 4096 cur2 ex2 de emp 0x1038 st2 t'' →
                 ∃ ok, RetFlag t''.data ok ∧
                   LibBack 4096 (CasBytes nvSp (nvSp + 16) (nvSp + 32) cur2 ex2 de twG ok)
                     0x1038 t'.data t'')
             t')
       ⟨twState cur ex de, 0x1000⟩ := by
   refine eventually_weaken _ _ _ _ (fun st ⟨_, hall⟩ t' hr => ?_)
-    (cf_cas twCall rfl rfl rfl rfl h1 h2 h3 twRt twPd emp tw_buffersOk tw_ready [] twRest 0xFE8
-      twUnit_a64 _ tw_site1 (by decide) (twState cur ex de) rfl rfl (twMem_sep h1 h2 h3)
+    (cf_cas twCall rfl rfl rfl rfl h1 h2 h3 (twRt ws) twPd emp tw_buffersOk (tw_ready hw) []
+      twRest 0xFE8 twUnit_a64 _ tw_site1 (by decide) (twState cur ex de) rfl rfl (twMem_sep h1 h2 h3)
       (memApart_of_isEmpty rfl))
   obtain ⟨_, _, hb⟩ := hall t' hr
   obtain ⟨hpc, hag, hmem, hap⟩ := hb
@@ -937,33 +982,43 @@ theorem cas_twice {cur ex de : List UInt8} (h1 : cur.length = 12) (h2 : ex.lengt
   obtain ⟨d, pc⟩ := t'
   simp only at hpc hsp htp hm hap ⊢
   subst hpc
-  exact cf_cas twCall rfl rfl rfl rfl hl1 hl2 h3 twRt twPd emp tw_buffersOk tw_ready twPre2 []
-    0xFCC (l := twLayout2) twUnit2_a64 _ tw_site2 (by decide) d hsp htp hm hap
+  exact cf_cas twCall rfl rfl rfl rfl hl1 hl2 h3 (twRt ws) twPd emp tw_buffersOk (tw_ready hw)
+    twPre2 [] 0xFCC (l := twLayout2) twUnit2_a64 _ tw_site2 (by decide) d hsp htp hm hap
 
 /-! ### A 3-byte load: every part of the frame non-empty, UNKNOWN memory after the padding
 
-`ldCall` loads the 3 bytes at `[sp]` into `[sp, #8]`. GCC's `LARGER(4)` serves it with the
-aligned 4-byte word at `sp` (`widenWidth nvSp 3 = some 4`), so the padding `ldPd` is exactly the
+`ldCall` loads the 3 bytes at `[sp]` into `[sp, #8]`, in every build whose load tries 4 bytes
+first (`LoadWidths`; `gcc15Widths` does). GCC's `LARGER(4)` serves it with the aligned 4-byte
+word at `sp` (`widenWidth [4, 8, 16] nvSp 3 = some 4`), so the padding `ldPd` is exactly the
 one byte at `sp + 3`, up to `obj + 4`. The 4 bytes right after it, at `sp + 4`, are UNKNOWN: in
 `unknownMem` and not in the known memory, so `MemApart` holds. Every part of the contract's
 memory is non-empty: the 4096-byte reservation, the object and the result buffer, the padding,
 the runtime's footprint (the byte at `sp + 11`) and the caller's frame `ldF` (the 4 bytes at
 `sp + 12`), and `Link.frame_parts` makes them pairwise disjoint. `load_end_to_end` takes the call
 to its entry, a return meeting `LoadRet` exists, and every such return is back after the `bl`
-with the result buffer holding the object's bytes, the padding, the runtime's byte and `ldF` as
-they were, and the UNKNOWN bytes unchanged. -/
+with the result buffer holding the object's bytes, the padding and `ldF` as they were, the
+runtime's byte owned again (its value is the runtime's to change), and the UNKNOWN bytes
+unchanged. -/
 
 def ldSpec : LibSpec := .load 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .acquire
 #guard accepted (.call ldSpec)
 
 -- `LARGER(4)` at a multiple of 4; `LARGER(8)` when the 3 bytes cross a 4-byte boundary but not
 -- an 8-byte one; `LARGER(16)` when they cross that too.
-#guard widenWidth nvSp 3 == some 4 && widenWidth (nvSp + 2) 3 == some 8 &&
-  widenWidth (nvSp + 6) 3 == some 16 && widenWidth (nvSp + 15) 3 == none
+#guard widenWidth [4, 8, 16] nvSp 3 == some 4 && widenWidth [4, 8, 16] (nvSp + 2) 3 == some 8 &&
+  widenWidth [4, 8, 16] (nvSp + 6) 3 == some 16 && widenWidth [4, 8, 16] (nvSp + 15) 3 == none
+-- A build without the 4-byte helper widens the same load to 8 bytes, over the UNKNOWN bytes.
+#guard widenWidth [8, 16] nvSp 3 == some 8
+
+/-- The builds the 3-byte load fixture holds for: the load tries 4 bytes first, as `gcc15Widths`
+does. -/
+def LoadWidths (ws : LibOp → List Nat) : Prop := ∃ r, ws .load = 4 :: r
+
+example : LoadWidths gcc15Widths := ⟨_, rfl⟩
 
 /-- The widened word ends at `obj + 4`: the 16-byte rule of the aligned block would have reached
 the UNKNOWN bytes at `sp + 4`. -/
-example : ¬ WideSpan nvSp 3 (nvSp + 4) := by simp [WideSpan, widenWidth, nvSp]
+example : ¬ WideSpan [4, 8, 16] nvSp 3 (nvSp + 4) := by simp [WideSpan, widenWidth, nvSp]
 
 theorem ld_buffersOk : ldSpec.BuffersOk nvState 0x8000 4096 (Owned 72 nvSp) where
   untagged := by decide
@@ -1001,8 +1056,12 @@ theorem ld_site : cfModel.Call26At (fun _ => false) (fun _ _ _ => some 0x2000)
   refine ⟨0x2000, ?_, by decide, by decide⟩
   simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
 
-/-- The runtime: its footprint the byte at `sp + 11`. -/
-def ldRt : LibRuntime := { stack := 4096, state := Owned 1 (nvSp + 11), tp := 0 }
+/-- The runtime's footprint: the byte at `sp + 11`, owned, with any contents. -/
+abbrev ldSt : Mem 64 → Prop := Owned 1 (nvSp + 11)
+
+/-- The runtime, for the build's widths `ws`. -/
+def ldRt (ws : LibOp → List Nat) : LibRuntime :=
+  { stack := 4096, state := ldSt, tp := 0, widths := ws }
 
 /-- The padding: the one byte at `sp + 3`, between the object's end and the end of its aligned
 4-byte word. -/
@@ -1038,8 +1097,12 @@ def ldState (bs : List UInt8) : MachineData :=
   { nvState with dmem := ldMem bs, unknownMem := ldUnk }
 
 /-- The object's widened word is the object and the padding byte, and no more. -/
-theorem ld_ready : LibReady ldRt 4096 nvSp [nvSp + 8] 3 ldPd nvState := by
-  refine ⟨by decide, fun k hk => ?_, rfl⟩
+theorem ld_ready (hw : LoadWidths ws) :
+    LibReady (ldRt ws) .load 4096 nvSp [nvSp + 8] 3 ldPd nvState := by
+  refine ⟨Nat.le_refl _, fun k hk => ?_, rfl⟩
+  obtain ⟨r, hr⟩ := hw
+  change WideSpan (ws .load) nvSp 3 k at hk
+  rw [hr] at hk
   have hk' : 0x10000 ≤ k.toNat ∧ k.toNat < 0x10004 := by
     simp [WideSpan, widenWidth, nvSp] at hk; omega
   by_cases ha : k.toNat < 0x10003
@@ -1066,7 +1129,7 @@ theorem ld_apart {bs : List UInt8} (h1 : bs.length = 3) : MemApart (ldState bs) 
       omega
 
 theorem ldMem_sep {bs : List UInt8} (h1 : bs.length = 3) : ldMem bs =⋆ Reserve 4096 nvSp ⋆
-    (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆ (Eq ldPd ⋆ (ldRt.state ⋆ ldF))) := by
+    (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆ (Eq ldPd ⋆ (ldSt ⋆ ldF))) := by
   have h := At_union_sep (x := List.replicate 4096 (0 : UInt8) ++ bs ++ List.replicate 1 0)
     (y := List.replicate 3 (0 : UInt8) ++ List.replicate 1 0 ++ List.replicate 4 0)
     (a := nvSp - BitVec.ofNat 64 4096) (b := nvSp + 8)
@@ -1118,13 +1181,14 @@ theorem ld_parts {bs : List UInt8} (h1 : bs.length = 3) :
 
 /-- **The 3-byte load, end to end**, from the state before the setup, at `0x1000`: the call
 reaches an entry at `0x2000` from which some return meets `LoadRet`, and every such return is back
-at `0x1014` with the result buffer holding the object's bytes, the padding, the runtime's byte and
-the caller's frame as they were, and the UNKNOWN bytes unchanged. -/
-theorem load_end_to_end {bs : List UInt8} (h1 : bs.length = 3) :
+at `0x1014` with the result buffer holding the object's bytes, the padding and the caller's frame
+as they were, the runtime's byte owned again with whatever value the runtime left, and the
+UNKNOWN bytes unchanged. -/
+theorem load_end_to_end (hw : LoadWidths ws) {bs : List UInt8} (h1 : bs.length = 3) :
     Eventually (step1 (Executable.withResolver ldUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', LoadRet ldRt ldPd 4096 bs ldF 0x1014 st t') ∧
-        ∀ t', LoadRet ldRt ldPd 4096 bs ldF 0x1014 st t' →
-          LibBack 4096 (Eq (bs.At nvSp) ⋆ Eq (bs.At (nvSp + 8)) ⋆ (Eq ldPd ⋆ (ldRt.state ⋆ ldF)))
+      (fun st => (∃ t', LoadRet (ldRt ws) ldPd 4096 bs ldF 0x1014 st t') ∧
+        ∀ t', LoadRet (ldRt ws) ldPd 4096 bs ldF 0x1014 st t' →
+          LibBack 4096 (Eq (bs.At nvSp) ⋆ Eq (bs.At (nvSp + 8)) ⋆ (Eq ldPd ⋆ (ldSt ⋆ ldF)))
             0x1014 (ldState bs) t' ∧ t'.data.unknownMem = ldUnk)
       ⟨ldState bs, 0x1000⟩ := by
   have hv : ∀ d : Int, (⟨.SP, d⟩ : Addr).val (ldState bs) = (⟨.SP, d⟩ : Addr).val nvState :=
@@ -1132,13 +1196,13 @@ theorem load_end_to_end {bs : List UInt8} (h1 : bs.length = 3) :
   have hO : (⟨.SP, 0⟩ : Addr).val nvState = nvSp := rfl
   have hR : (⟨.SP, 8⟩ : Addr).val nvState = nvSp + 8 := rfl
   have hb : ldSpec.BuffersOk (ldState bs) 0x8000 4096
-      (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆ (Eq ldPd ⋆ (ldRt.state ⋆ ldF))) :=
+      (Eq (bs.At nvSp) ⋆ Owned 3 (nvSp + 8) ⋆ (Eq ldPd ⋆ (ldSt ⋆ ldF))) :=
     ld_buffersOk.of_sp (by simp [ldSpec, LibSpec.addrs]) rfl (ldMem_sep h1)
   have h := load_through ldCall [] [] 0xFF0 ldUnit_a64 (fun _ => false) rfl (M := cfModel)
-    (a := 0x2000) rfl (by decide) _ ld_site ldRt ldPd (lim := 0x8000) 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩
+    (a := 0x2000) rfl (by decide) _ ld_site (ldRt ws) ldPd (lim := 0x8000) 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩
     .acquire rfl bs h1 ldF (ldState bs)
     (by rw [hv, hv, hO, hR]; exact hb)
-    (by rw [hv, hv, hO, hR]; exact ld_ready.of_tpidr rfl) (ld_apart h1)
+    (by rw [hv, hv, hO, hR]; exact (ld_ready hw).of_tpidr rfl) (ld_apart h1)
     (by rw [show (0x2000 : Int64) = (ldCall.unit [] 0xFF0 []).toExecutable.addrOf
       ([] ++ setupProg ldCall.args).length + 0xFF0 by decide]; exact Veneer.refl _ _ _)
   dsimp only at h
