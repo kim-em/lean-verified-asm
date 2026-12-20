@@ -65,7 +65,8 @@ says. That GCC's libatomic does meet them is tested (20.20b), not proved.
       whole word, and stores, exchanges and compare-exchanges may use an aligned 4-, 8- or
       16-byte word around the object. Each such access is naturally aligned, at most 16 bytes,
       and meets the buffer, so it lies in the aligned 16-byte blocks the buffer meets
-      (`WideSpan`). `LibReady` requires those bytes known.
+      (`WideSpan`). `LibReady` requires each of those bytes to be in a buffer or in the
+      padding `pd` (`PadOk`), which every contract's memory holds as `Eq pd`, so they are known.
 
     Under `MemApart` no known byte is UNKNOWN, so each such write erases nothing. A widened write
     stores back the bytes it read around the buffer, which the sequential model sees unchanged.
@@ -77,6 +78,12 @@ says. That GCC's libatomic does meet them is tested (20.20b), not proved.
   (`unknown` a clobber), would weaken every caller's result for a behaviour libatomic never has:
   its store-exclusives always match exactly. On hardware the padding is on the buffer's page, so
   it is mapped whenever the buffer is.
+
+  **The padding is its own frame, returned unchanged.** Every contract's memory is the buffers,
+  then `Eq pd ⋆ (rt.state ⋆ F)`: the padding `pd` exactly, separate from the buffers, the stack
+  reservation, the runtime's state and the caller's frame `F`. libatomic writes the padding back
+  as it read it, so every return gives `Eq pd` back, and a caller can meet `LibReady` for the next
+  call from the last one's result (`A64LibAtomicTests`, "Two calls in a row").
 
 **The linked image.** `libCall_through`'s run is in the model (`Link.call_correct`), and applying
 it to an image needs what `call_correct` documents:
@@ -354,35 +361,41 @@ its owner and user count back.
 
 Both fields are parameters here, not values: step 20.20b must measure, for GCC's libatomic, the
 stack an entry point uses (`stack`) and the memory it writes outside the stack and the buffers
-(`state`'s footprint), so that a caller can choose `A` and `F` to meet `LibReady`. -/
+(`state`'s footprint), so that a caller can choose `A` and the frame to meet `LibReady`. -/
 structure LibRuntime where
   /-- The most stack below `sp` an entry point uses. -/
   stack : Nat
   /-- The runtime's private memory between calls. -/
   state : Mem 64 → Prop
 
-/-- **The libatomic runtime is ready for a call** in the state `t`, with the stack allowance `A`
-and the `n`-byte buffers at `ps`. The allowance covers the runtime's stack use, and every byte a
-widened access to a buffer may touch (`WideSpan`) is known memory. The runtime's private memory is
-`rt.state`, in the caller's frame. Together with `MemApart`, this makes the contract's
-"UNKNOWN bytes unchanged" true of a faithful libatomic (module documentation). The bytes around a
-buffer in its aligned 16-byte blocks are on the buffer's page, so on hardware they are mapped
-whenever the buffer is. -/
-def LibReady (rt : LibRuntime) (A : Nat) (ps : List (BitVec 64)) (n : Nat) (t : MachineData) :
-    Prop :=
-  rt.stack ≤ A ∧ ∀ p ∈ ps, ∀ k, WideSpan p n k → k ∈ t.dmem
+/-- **The padding is framed**: every byte a widened access to one of the `n`-byte buffers at `ps`
+may touch (`WideSpan`) is in one of the buffers or in the padding `pd`. The padding is a separate
+part of every contract's memory (`Eq pd`, beside the buffers, the reservation and the runtime's
+state), returned unchanged, so a caller that met this for one call meets it for the next. -/
+def PadOk (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Prop :=
+  ∀ p ∈ ps, ∀ k, WideSpan p n k → (∃ q ∈ ps, (k - q).toNat < n) ∨ k ∈ pd
 
-theorem LibReady.of_dmem {rt : LibRuntime} {A : Nat} {ps : List (BitVec 64)} {n : Nat}
-    {t t' : MachineData} (h : LibReady rt A ps n t) (hd : t'.dmem = t.dmem) :
-    LibReady rt A ps n t' :=
-  ⟨h.1, fun p hp k hk => hd ▸ h.2 p hp k hk⟩
+/-- **The libatomic runtime is ready for a call** with the stack allowance `A`, the `n`-byte
+buffers at `ps` and the padding `pd`: the allowance covers the runtime's stack use, and the
+padding is framed (`PadOk`). The contracts' memory holds the buffers, `Eq pd`, the runtime's
+private memory `rt.state` and the caller's frame, so every byte a faithful libatomic writes is
+known at the entry. Together with `MemApart`, this makes the contract's "UNKNOWN bytes unchanged"
+true of it (module documentation). The bytes around a buffer in its aligned 16-byte blocks are on
+the buffer's page, so on hardware they are mapped whenever the buffer is.
+
+Readiness is about addresses only, not about a state: the memory it relies on is in the
+contracts' frames, which every return gives back. -/
+def LibReady (rt : LibRuntime) (A : Nat) (ps : List (BitVec 64)) (n : Nat) (pd : Mem 64) : Prop :=
+  rt.stack ≤ A ∧ PadOk ps n pd
 
 /-! ## The generic entry points' contracts
 
 The objects are byte strings: `Eq (bs.At a)` is the `n` bytes at `a` holding `bs`. Each contract
 starts with what the entry point requires: every operand `n` bytes long, `n` the size the call
-passes in `x0` (`GenericPre`), and the runtime ready (`LibReady`). The theorems show that the call
-establishes both. The orders are not constrained, since the model is sequential. -/
+passes in `x0` (`GenericPre`), and the runtime ready (`LibReady`, with the padding `pd`). The
+theorems show that the call establishes both. Each contract's memory ends with
+`Eq pd ⋆ (rt.state ⋆ F)`: the padding unchanged, the runtime's state as it found it, and the
+caller's frame. The orders are not constrained, since the model is sequential. -/
 
 /-- The size argument `x0` is the length of each byte string in `bss`. -/
 def GenericPre (t : MachineData) (bss : List (List UInt8)) : Prop :=
@@ -398,26 +411,30 @@ abbrev RetFlag (t' : MachineData) (ok : Bool) : Prop :=
 must be in writable memory, since libatomic may serve the load with an `ldxp`/`stxp` of the
 aligned 16-byte word around it (`Atomic.Lib`, "a generic load's object is writable"). Ownership is
 the model's only notion of writability. -/
-def LoadRet (rt : LibRuntime) (A : Nat) (bs : List UInt8) (F : Mem 64 → Prop) (ra : Int64)
+def LoadRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (bs : List UInt8)
+    (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=
-  GenericPre t.data [bs] ∧ LibReady rt A [argAt t .X1, argAt t .X2] bs.length t.data ∧
-    LibRet A (Eq (bs.At (argAt t .X1)) ⋆ Eq (bs.At (argAt t .X2)) ⋆ (rt.state ⋆ F)) ra t t'
+  GenericPre t.data [bs] ∧ LibReady rt A [argAt t .X1, argAt t .X2] bs.length pd ∧
+    LibRet A (Eq (bs.At (argAt t .X1)) ⋆ Eq (bs.At (argAt t .X2)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
+      ra t t'
 
 /-- **`__atomic_store(n, obj, val, order)`**: with `val` (`x2`) holding `bs`, the object at `x1`
 gets `bs`. -/
-def StoreRet (rt : LibRuntime) (A : Nat) (bs : List UInt8) (F : Mem 64 → Prop) (ra : Int64)
+def StoreRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (bs : List UInt8)
+    (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=
-  GenericPre t.data [bs] ∧ LibReady rt A [argAt t .X1, argAt t .X2] bs.length t.data ∧
-    LibRet A (Eq (bs.At (argAt t .X1)) ⋆ Eq (bs.At (argAt t .X2)) ⋆ (rt.state ⋆ F)) ra t t'
+  GenericPre t.data [bs] ∧ LibReady rt A [argAt t .X1, argAt t .X2] bs.length pd ∧
+    LibRet A (Eq (bs.At (argAt t .X1)) ⋆ Eq (bs.At (argAt t .X2)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
+      ra t t'
 
 /-- **`__atomic_exchange(n, obj, val, ret, order)`**: the object at `x1`, holding `old`, gets `new`
 from `val` (`x2`), and `ret` (`x3`) gets `old`. -/
-def ExchangeRet (rt : LibRuntime) (A : Nat) (old new : List UInt8) (F : Mem 64 → Prop)
+def ExchangeRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (old new : List UInt8) (F : Mem 64 → Prop)
     (ra : Int64) (t t' : MachineState) : Prop :=
   GenericPre t.data [old, new] ∧
-    LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] old.length t.data ∧
+    LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] old.length pd ∧
     LibRet A (Eq (new.At (argAt t .X1)) ⋆ Eq (new.At (argAt t .X2)) ⋆ Eq (old.At (argAt t .X3)) ⋆
-      (rt.state ⋆ F)) ra t t'
+      (Eq pd ⋆ (rt.state ⋆ F))) ra t t'
 
 /-- The outcome of a generic compare-exchange on the object at `O` (holding `cur`), with the
 expected value at `E` (`exp`) and the desired one at `D` (`des`), as x86-64's `CasBytes`. On a
@@ -430,12 +447,13 @@ def CasBytes (O E D : BitVec 64) (cur exp des : List UInt8) (F : Mem 64 → Prop
 /-- **`__atomic_compare_exchange(n, obj, exp, des, success, failure)`**: `CasBytes` for the object
 at `x1`, the expected value at `x2` and the desired one at `x3`, all `n` bytes, with the flag in
 the low byte of `w0` (`RetFlag`). -/
-def CasRet (rt : LibRuntime) (A : Nat) (cur exp des : List UInt8) (F : Mem 64 → Prop) (ra : Int64)
+def CasRet (rt : LibRuntime) (pd : Mem 64) (A : Nat) (cur exp des : List UInt8)
+    (F : Mem 64 → Prop) (ra : Int64)
     (t t' : MachineState) : Prop :=
   GenericPre t.data [cur, exp, des] ∧
-    LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] cur.length t.data ∧
+    LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] cur.length pd ∧
     ∃ ok, LibRet A (CasBytes (argAt t .X1) (argAt t .X2) (argAt t .X3) cur exp des
-      (rt.state ⋆ F) ok) ra t t' ∧ RetFlag t'.data ok
+      (Eq pd ⋆ (rt.state ⋆ F)) ok) ra t t' ∧ RetFlag t'.data ok
 
 /-! ### Facts about the entry -/
 
@@ -530,7 +548,7 @@ variable (c : LibCall) (pre rest : Code) (off : Int64) [l : WellFormedLayout (c.
   (halign : a.toBitVec.toNat % 4 = 0) (T : Kraken.Label → Int → Int → Option Int)
   (hsite : M.Call26At null T
     ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length) c.op.symbol off)
-  (rt : LibRuntime) {lim A : Nat}
+  (rt : LibRuntime) (pd : Mem 64) {lim A : Nat}
 include h4 hnull hf halign hsite
 
 /-- **Generic load through libatomic** (`c.spec = .load n obj ret o`, the object holding the `n`
@@ -539,20 +557,21 @@ bytes `bs`): the entry has the size in `x0` and the runtime ready, and every ret
 theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load n obj ret o)
     (bs : List UInt8) (hbs : bs.length = n) (F : Mem 64 → Prop) (s : MachineData)
     (hb : c.spec.BuffersOk s lim A
-      (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (rt.state ⋆ F)))
-    (hrd : LibReady rt A [obj.val s, ret.val s] n s) (hap : MemApart s)
+      (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))
+    (hrd : LibReady rt A [obj.val s, ret.val s] n pd) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆
-        (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (rt.state ⋆ F)))) :
+        (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
     Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
-      (fun st => LibEntry c A (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (rt.state ⋆ F))
+      (fun st => LibEntry c A
+          (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
           a ra s st ∧
-        GenericPre st.data [bs] ∧ LibReady rt A [argAt st .X1, argAt st .X2] n st.data ∧
-        ∀ t', LoadRet rt A bs F ra st t' →
-          LibBack A (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (ret.val s)) ⋆ (rt.state ⋆ F))
+        GenericPre st.data [bs] ∧ LibReady rt A [argAt st .X1, argAt st .X2] n pd ∧
+        ∀ t', LoadRet rt pd A bs F ra st t' →
+          LibBack A (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (ret.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
             (U.toExecutable.addrOf ((pre ++ setupProg c.args).length + 1)) s t')
       ⟨s, U.toExecutable.addrOf pre.length⟩ := by
   intro U ra
@@ -564,7 +583,7 @@ theorem load_through (n : Nat) (obj ret : Addr) (o : Order) (hc : c.spec = .load
   have h2 := he.arg (r := .X2) (x := .addr ret) (by rw [ha, LibSpec.args_load]; simp)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_load]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simpa using hbs), ?_, fun t' ⟨_, _, hr⟩ => ?_⟩
-  · rw [h1, h2]; exact hrd.of_dmem (dmem_of_memory he.memory_eq)
+  · rw [h1, h2]; exact hrd
   · rw [h1, h2] at hr; exact hback _ t' hr
 
 /-- **Generic store through libatomic** (`c.spec = .store n obj val o`, `val` holding the `n`
@@ -572,20 +591,21 @@ bytes `bs`): the object gets them. -/
 theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .store n obj val o)
     (bs : List UInt8) (hbs : bs.length = n) (F : Mem 64 → Prop) (s : MachineData)
     (hb : c.spec.BuffersOk s lim A
-      (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (rt.state ⋆ F)))
-    (hrd : LibReady rt A [obj.val s, val.val s] n s) (hap : MemApart s)
+      (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))
+    (hrd : LibReady rt A [obj.val s, val.val s] n pd) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆
-        (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (rt.state ⋆ F)))) :
+        (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
     Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
-      (fun st => LibEntry c A (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (rt.state ⋆ F))
+      (fun st => LibEntry c A
+          (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
           a ra s st ∧
-        GenericPre st.data [bs] ∧ LibReady rt A [argAt st .X1, argAt st .X2] n st.data ∧
-        ∀ t', StoreRet rt A bs F ra st t' →
-          LibBack A (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (val.val s)) ⋆ (rt.state ⋆ F))
+        GenericPre st.data [bs] ∧ LibReady rt A [argAt st .X1, argAt st .X2] n pd ∧
+        ∀ t', StoreRet rt pd A bs F ra st t' →
+          LibBack A (Eq (bs.At (obj.val s)) ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
             (U.toExecutable.addrOf ((pre ++ setupProg c.args).length + 1)) s t')
       ⟨s, U.toExecutable.addrOf pre.length⟩ := by
   intro U ra
@@ -597,7 +617,7 @@ theorem store_through (n : Nat) (obj val : Addr) (o : Order) (hc : c.spec = .sto
   have h2 := he.arg (r := .X2) (x := .addr val) (by rw [ha, LibSpec.args_store]; simp)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_store]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simpa using hbs), ?_, fun t' ⟨_, _, hr⟩ => ?_⟩
-  · rw [h1, h2]; exact hrd.of_dmem (dmem_of_memory he.memory_eq)
+  · rw [h1, h2]; exact hrd
   · rw [h1, h2] at hr; exact hback _ t' hr
 
 /-- **Generic exchange through libatomic** (`c.spec = .exchange n obj val ret o`; the object
@@ -607,22 +627,23 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
     (hc : c.spec = .exchange n obj val ret o) (old new : List UInt8)
     (hold : old.length = n) (hnew : new.length = n) (F : Mem 64 → Prop) (s : MachineData)
     (hb : c.spec.BuffersOk s lim A
-      (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆ (rt.state ⋆ F)))
-    (hrd : LibReady rt A [obj.val s, val.val s, ret.val s] n s) (hap : MemApart s)
+      (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆
+        (Eq pd ⋆ (rt.state ⋆ F))))
+    (hrd : LibReady rt A [obj.val s, val.val s, ret.val s] n pd) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
-        Owned n (ret.val s) ⋆ (rt.state ⋆ F)))) :
+        Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
     Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
       (fun st => LibEntry c A (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
-          Owned n (ret.val s) ⋆ (rt.state ⋆ F)) a ra s st ∧
+          Owned n (ret.val s) ⋆ (Eq pd ⋆ (rt.state ⋆ F))) a ra s st ∧
         GenericPre st.data [old, new] ∧
-        LibReady rt A [argAt st .X1, argAt st .X2, argAt st .X3] n st.data ∧
-        ∀ t', ExchangeRet rt A old new F ra st t' →
+        LibReady rt A [argAt st .X1, argAt st .X2, argAt st .X3] n pd ∧
+        ∀ t', ExchangeRet rt pd A old new F ra st t' →
           LibBack A (Eq (new.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆
-            Eq (old.At (ret.val s)) ⋆ (rt.state ⋆ F))
+            Eq (old.At (ret.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))
             (U.toExecutable.addrOf ((pre ++ setupProg c.args).length + 1)) s t')
       ⟨s, U.toExecutable.addrOf pre.length⟩ := by
   intro U ra
@@ -635,7 +656,7 @@ theorem exchange_through (n : Nat) (obj val ret : Addr) (o : Order)
   have h3 := he.arg (r := .X3) (x := .addr ret) (by rw [ha, LibSpec.args_exchange]; simp)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_exchange]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simp [hold, hnew]), ?_, fun t' ⟨_, _, hr⟩ => ?_⟩
-  · rw [h1, h2, h3]; exact hrd.of_dmem (dmem_of_memory he.memory_eq)
+  · rw [h1, h2, h3]; exact hrd
   · rw [h1, h2, h3] at hr; exact hback _ t' hr
 
 /-- **Generic compare-exchange through libatomic** (`c.spec = .compareExchange n obj exp des o
@@ -646,22 +667,24 @@ theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
     (hcur : cur.length = n) (hex : ex.length = n) (hde : de.length = n)
     (F : Mem 64 → Prop) (s : MachineData)
     (hb : c.spec.BuffersOk s lim A
-      (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆ (rt.state ⋆ F)))
-    (hrd : LibReady rt A [obj.val s, exp.val s, des.val s] n s) (hap : MemApart s)
+      (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆
+        (Eq pd ⋆ (rt.state ⋆ F))))
+    (hrd : LibReady rt A [obj.val s, exp.val s, des.val s] n pd) (hap : MemApart s)
     (hV : Veneer (Executable.withResolver (c.unit pre off rest).toExecutable M.resolver)
       ((c.unit pre off rest).toExecutable.addrOf (pre ++ setupProg c.args).length + off) a
       (Reserve A s.regs.SP.toBitVec ⋆ (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆
-        Eq (de.At (des.val s)) ⋆ (rt.state ⋆ F)))) :
+        Eq (de.At (des.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))))) :
     let U := c.unit pre off rest
     let ra := U.toExecutable.addrOf (pre ++ setupProg c.args).length + 4
     Eventually (step1 (Executable.withResolver U.toExecutable M.resolver))
       (fun st => LibEntry c A (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆
-          Eq (de.At (des.val s)) ⋆ (rt.state ⋆ F)) a ra s st ∧
+          Eq (de.At (des.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))) a ra s st ∧
         GenericPre st.data [cur, ex, de] ∧
-        LibReady rt A [argAt st .X1, argAt st .X2, argAt st .X3] n st.data ∧
-        ∀ t', CasRet rt A cur ex de F ra st t' →
+        LibReady rt A [argAt st .X1, argAt st .X2, argAt st .X3] n pd ∧
+        ∀ t', CasRet rt pd A cur ex de F ra st t' →
           ∃ ok, RetFlag t'.data ok ∧
-            LibBack A (CasBytes (obj.val s) (exp.val s) (des.val s) cur ex de (rt.state ⋆ F) ok)
+            LibBack A
+              (CasBytes (obj.val s) (exp.val s) (des.val s) cur ex de (Eq pd ⋆ (rt.state ⋆ F)) ok)
               (U.toExecutable.addrOf ((pre ++ setupProg c.args).length + 1)) s t')
       ⟨s, U.toExecutable.addrOf pre.length⟩ := by
   intro U ra
@@ -675,7 +698,7 @@ theorem cas_through (n : Nat) (obj exp des : Addr) (o fo : Order)
   refine ⟨he, he.generic (n := n) (by rw [ha, LibSpec.args_compareExchange]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) _ (by simp [hcur, hex, hde]), ?_,
     fun t' ⟨_, _, ok, hr, hok⟩ => ⟨ok, hok, ?_⟩⟩
-  · rw [h1, h2, h3]; exact hrd.of_dmem (dmem_of_memory he.memory_eq)
+  · rw [h1, h2, h3]; exact hrd
   · rw [h1, h2, h3] at hr; exact hback _ t' hr
 
 end Through
@@ -698,17 +721,19 @@ theorem libRet_exists {c : LibCall} {A : Nat} {R : Mem 64 → Prop} {a ra : Int6
 
 theorem loadRet_exists {c : LibCall} {n : Nat} {obj ret : Addr} {o : Order}
     (hc : c.spec = .load n obj ret o) {bs : List UInt8} (hbs : bs.length = n) {rt : LibRuntime}
-    {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
-    (he : LibEntry c A (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆ (rt.state ⋆ F)) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2] n t.data) :
-    ∃ t', LoadRet rt A bs F ra t t' := by
+    {pd : Mem 64} {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
+    (he : LibEntry c A (Eq (bs.At (obj.val s)) ⋆ Owned n (ret.val s) ⋆
+      (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
+    (hrd : LibReady rt A [argAt t .X1, argAt t .X2] n pd) :
+    ∃ t', LoadRet rt pd A bs F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_load]; simp)
   have h2 := he.arg (r := .X2) (x := .addr ret) (by rw [ha, LibSpec.args_load]; simp)
   have hm := he.2.2.2.1.2.2
   have e : ∀ Z : Mem 64 → Prop,
-      Reserve A t.data.regs.SP.toBitVec ⋆ (Eq (bs.At (obj.val s)) ⋆ Z ⋆ (rt.state ⋆ F)) =
-        Z ⋆ (Reserve A t.data.regs.SP.toBitVec ⋆ (Eq (bs.At (obj.val s)) ⋆ (rt.state ⋆ F))) :=
+      Reserve A t.data.regs.SP.toBitVec ⋆ (Eq (bs.At (obj.val s)) ⋆ Z ⋆ (Eq pd ⋆ (rt.state ⋆ F))) =
+        Z ⋆ (Reserve A t.data.regs.SP.toBitVec ⋆
+          (Eq (bs.At (obj.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))) :=
     fun _ => by ac_rfl
   rw [e] at hm
   obtain ⟨b0, hb0, hm0⟩ := Kraken.Stack.Owned.elim hm
@@ -725,17 +750,19 @@ theorem loadRet_exists {c : LibCall} {n : Nat} {obj ret : Addr} {o : Order}
 
 theorem storeRet_exists {c : LibCall} {n : Nat} {obj val : Addr} {o : Order}
     (hc : c.spec = .store n obj val o) {bs : List UInt8} (hbs : bs.length = n) {rt : LibRuntime}
-    {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
-    (he : LibEntry c A (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆ (rt.state ⋆ F)) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2] n t.data) :
-    ∃ t', StoreRet rt A bs F ra t t' := by
+    {pd : Mem 64} {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
+    (he : LibEntry c A (Owned n (obj.val s) ⋆ Eq (bs.At (val.val s)) ⋆
+      (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
+    (hrd : LibReady rt A [argAt t .X1, argAt t .X2] n pd) :
+    ∃ t', StoreRet rt pd A bs F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_store]; simp)
   have h2 := he.arg (r := .X2) (x := .addr val) (by rw [ha, LibSpec.args_store]; simp)
   have hm := he.2.2.2.1.2.2
   have e : ∀ Z : Mem 64 → Prop,
-      Reserve A t.data.regs.SP.toBitVec ⋆ (Z ⋆ Eq (bs.At (val.val s)) ⋆ (rt.state ⋆ F)) =
-        Z ⋆ (Reserve A t.data.regs.SP.toBitVec ⋆ (Eq (bs.At (val.val s)) ⋆ (rt.state ⋆ F))) :=
+      Reserve A t.data.regs.SP.toBitVec ⋆ (Z ⋆ Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F))) =
+        Z ⋆ (Reserve A t.data.regs.SP.toBitVec ⋆
+          (Eq (bs.At (val.val s)) ⋆ (Eq pd ⋆ (rt.state ⋆ F)))) :=
     fun _ => by ac_rfl
   rw [e] at hm
   obtain ⟨b0, hb0, hm0⟩ := Kraken.Stack.Owned.elim hm
@@ -752,19 +779,20 @@ theorem storeRet_exists {c : LibCall} {n : Nat} {obj val : Addr} {o : Order}
 
 theorem exchangeRet_exists {c : LibCall} {n : Nat} {obj val ret : Addr} {o : Order}
     (hc : c.spec = .exchange n obj val ret o) {old new : List UInt8} (hold : old.length = n)
-    (hnew : new.length = n) {rt : LibRuntime} {A : Nat} {F : Mem 64 → Prop} {a ra : Int64}
+    (hnew : new.length = n) {rt : LibRuntime} {pd : Mem 64} {A : Nat} {F : Mem 64 → Prop}
+    {a ra : Int64}
     {s : MachineData} {t : MachineState}
     (he : LibEntry c A (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Owned n (ret.val s) ⋆
-      (rt.state ⋆ F)) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] n t.data) :
-    ∃ t', ExchangeRet rt A old new F ra t t' := by
+      (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
+    (hrd : LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] n pd) :
+    ∃ t', ExchangeRet rt pd A old new F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_exchange]; simp)
   have h2 := he.arg (r := .X2) (x := .addr val) (by rw [ha, LibSpec.args_exchange]; simp)
   have h3 := he.arg (r := .X3) (x := .addr ret) (by rw [ha, LibSpec.args_exchange]; simp)
   have hm := he.2.2.2.1.2.2
   let Rs := Reserve A t.data.regs.SP.toBitVec
-  let G := rt.state ⋆ F
+  let G := Eq pd ⋆ (rt.state ⋆ F)
   -- First `ret` gets `old`, then the object gets `new`.
   have e1 : ∀ Z : Mem 64 → Prop,
       Rs ⋆ (Eq (old.At (obj.val s)) ⋆ Eq (new.At (val.val s)) ⋆ Z ⋆ G) =
@@ -797,18 +825,18 @@ theorem exchangeRet_exists {c : LibCall} {n : Nat} {obj val ret : Addr} {o : Ord
 theorem casRet_exists {c : LibCall} {n : Nat} {obj exp des : Addr} {o fo : Order}
     (hc : c.spec = .compareExchange n obj exp des o fo) {cur ex de : List UInt8}
     (hcur : cur.length = n) (hex : ex.length = n) (hde : de.length = n) {rt : LibRuntime}
-    {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
+    {pd : Mem 64} {A : Nat} {F : Mem 64 → Prop} {a ra : Int64} {s : MachineData} {t : MachineState}
     (he : LibEntry c A (Eq (cur.At (obj.val s)) ⋆ Eq (ex.At (exp.val s)) ⋆ Eq (de.At (des.val s)) ⋆
-      (rt.state ⋆ F)) a ra s t)
-    (hrd : LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] n t.data) :
-    ∃ t', CasRet rt A cur ex de F ra t t' := by
+      (Eq pd ⋆ (rt.state ⋆ F))) a ra s t)
+    (hrd : LibReady rt A [argAt t .X1, argAt t .X2, argAt t .X3] n pd) :
+    ∃ t', CasRet rt pd A cur ex de F ra t t' := by
   have ha := args_of_spec hc
   have h1 := he.arg (r := .X1) (x := .addr obj) (by rw [ha, LibSpec.args_compareExchange]; simp)
   have h2 := he.arg (r := .X2) (x := .addr exp) (by rw [ha, LibSpec.args_compareExchange]; simp)
   have h3 := he.arg (r := .X3) (x := .addr des) (by rw [ha, LibSpec.args_compareExchange]; simp)
   have hm := he.2.2.2.1.2.2
   let Rs := Reserve A t.data.regs.SP.toBitVec
-  let G := rt.state ⋆ F
+  let G := Eq pd ⋆ (rt.state ⋆ F)
   have hpre := he.generic (n := n) (by rw [ha, LibSpec.args_compareExchange]; simp)
     (size_lt_of_spec (c := c) (by simp [hc])) [cur, ex, de] (by simp [hcur, hex, hde])
   have hflag : ∀ ok : Bool,

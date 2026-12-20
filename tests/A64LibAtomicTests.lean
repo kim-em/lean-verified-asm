@@ -33,7 +33,9 @@ alone, and on the call-boundary theorems of `AArch64Asm.Link.LibAtomic` (step 20
   libatomic end to end (`Link.cas_through`, then `Link.casRet_exists` at the entry it reaches),
   in a concrete layout with a direct binding and no veneer, once with equal and once with
   unequal inputs: the flag is `true` and the object gets the desired value, or `false` and the
-  expected buffer gets the object's value.
+  expected buffer gets the object's value;
+* two calls in a row (`cas_twice`): the second call's premises, padding included, met from the
+  first call's return alone.
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.Atomic Kraken.AArch64 A64LinkTests
@@ -455,40 +457,50 @@ theorem nv_buffersOk : nvSpec.BuffersOk nvState 0x8000 4096 (Owned 72 nvSp) wher
 
 end NonVacuity
 
-/-! ## A compare-exchange through libatomic, end to end
+/-! ## Compare-exchanges through libatomic, end to end
 
 `Link.cas_through` and `Link.casRet_exists` instantiated together, for `nvSpec` (the
 compare-exchange of three 24-byte buffers at `[sp]`, `[sp, #24]` and `[sp, #48]`):
 
-* the unit is the call alone (`LibCall.unit [] 8 []`), laid out from `0x1000` at 4 bytes an
-  instruction: the six setup instructions, then the `bl` at `0x1018`, by 8, to `0x1020`;
-* the link model binds every name directly to `0x1020` (`cfModel`), the site resolves there
+* the unit is two such calls in a row, laid out from `0x1000` at 4 bytes an instruction: six
+  setup instructions, the first `bl` at `0x1018`, six more, the second `bl` at `0x1034`, and the
+  end at `0x1038`. It is the first call's unit (`LibCall.unit [] 0xFE8 rest`, with the second
+  call in `rest`) and, as the same code, the second call's (`LibCall.unit pre 0xFCC []`, with
+  the first in `pre`);
+* the link model binds every name directly to `0x2000` (`cfModel`), both sites resolve there
   (`Call26At`), and there is no veneer (`Veneer.refl`);
-* the runtime's stack allowance is the whole reservation, 4096 bytes, and its private memory
-  (`rt.state`) the 8 bytes above the buffers, with the caller's other 8 bytes (`F`) after them,
-  so every byte a widened access may touch, up to `sp + 0x50` (`WideSpan`), is known
-  (`LibReady`);
-* memory is the reservation, the three buffers and those 16 bytes, from `sp − 4096`, with no
+* the runtime's stack allowance is the whole reservation, 4096 bytes. The buffers end at
+  `sp + 72`, and their aligned 16-byte blocks at `sp + 80`: the 8 bytes between are the padding
+  `pd` (`cfPd`), framed on their own. The runtime's private memory (`rt.state`) is the next 8
+  bytes, and the caller's other memory `F` the 8 after them;
+* memory is the reservation, the three buffers and those 24 bytes, from `sp − 4096`, with no
   UNKNOWN byte.
 
-From the state before the setup, the call reaches an entry from which a return meeting
+From the state before the setup, the first call reaches an entry from which a return meeting
 `CasRet` exists, and every such return is back in the caller after the `bl` with the flag the
 inputs determine: `true` when the expected value equals the object (`cas_end_to_end_equal`),
-`false` when it does not (`cas_end_to_end_unequal`). -/
+`false` when it does not (`cas_end_to_end_unequal`).
 
-/-- `BuffersOk` but for `reserved` depends on the registers alone, so it carries over to a state
-with the same registers and other memory. -/
-theorem _root_.AArch64Asm.Atomic.LibSpec.BuffersOk.of_regs {sp : LibSpec} {s s' : MachineData}
-    {lim A : Nat} {R R' : Mem 64 → Prop} (h : sp.BuffersOk s lim A R) (hr : s'.regs = s.regs)
+**Two calls in a row** (`cas_twice`): from every return of the first call, the second call's
+premises (`BuffersOk`, `LibReady`, `MemApart`) are met from the first call's result alone, the
+memory `LibBack` gives back, padding included. So its entry is reached, a return meeting its
+contract exists, and every such return is back after the second `bl`. -/
+
+/-- `BuffersOk` but for `reserved` depends on `sp` alone when every buffer is `sp`-based, so it
+carries over to a state with the same `sp` and other memory. -/
+theorem _root_.AArch64Asm.Atomic.LibSpec.BuffersOk.of_sp {sp : LibSpec} {s s' : MachineData}
+    {lim A : Nat} {R R' : Mem 64 → Prop} (h : sp.BuffersOk s lim A R)
+    (hb : ∀ a ∈ sp.addrs, a.base = .SP) (hsp : s'.regs.SP = s.regs.SP)
     (hm : s'.dmem =⋆ Kraken.Stack.Reserve A s'.regs.SP.toBitVec ⋆ R') :
     sp.BuffersOk s' lim A R' := by
-  have hv : ∀ a : Addr, a.val s' = a.val s := fun a => by simp only [Addr.val, hr]
-  exact { untagged := by simpa only [hv] using h.untagged
-          stackUntagged := by rw [hr]; exact h.stackUntagged
-          fits := by rw [hr]; exact h.fits
-          separate := by simpa only [hv] using h.separate
-          stackApart := by simpa only [hv, hr] using h.stackApart
-          aligned := by rw [hr]; exact h.aligned
+  have hv : ∀ a ∈ sp.addrs, a.val s' = a.val s := fun a ha => by
+    simp only [Addr.val, hb a ha, getRegOrSp64_sp, hsp]
+  exact { untagged := fun a ha => hv a ha ▸ h.untagged a ha
+          stackUntagged := by rw [hsp]; exact h.stackUntagged
+          fits := by rw [hsp]; exact h.fits
+          separate := h.separate.imp_of_mem fun ha hb' hab => by rw [hv _ ha, hv _ hb']; exact hab
+          stackApart := fun a ha => by rw [hv a ha, hsp]; exact h.stackApart a ha
+          aligned := by rw [hsp]; exact h.aligned
           reserved := hm }
 
 section CasEndToEnd
@@ -498,13 +510,25 @@ local instance : Std.Associative (α := Mem 64 → Prop) (· ⋆ ·) := ⟨Std.E
 
 def cfCall : LibCall := { spec := nvSpec, ok := by decide, orders := rfl, shape := rfl }
 
-abbrev cfUnit : Code := cfCall.unit [] 8 []
+/-- The second call, after the first. -/
+abbrev cfRest : Code := setupProg cfCall.args ++ (Seq.blRel 0xFCC ++ [])
 
-/-- Every name bound directly to the callee at `0x1020`. -/
+/-- The two calls, as the first call's unit. -/
+abbrev cfUnit : Code := cfCall.unit [] 0xFE8 cfRest
+
+/-- The first call, before the second. -/
+abbrev cfPre2 : Code := ([] ++ setupProg cfCall.args) ++ Seq.blRel 0xFE8
+
+/-- The two calls, as the second call's unit. -/
+abbrev cfUnit2 : Code := cfCall.unit cfPre2 0xFCC []
+
+theorem cfUnit2_eq : cfUnit2 = cfUnit := by simp only [List.append_assoc]
+
+/-- Every name bound directly to the callee at `0x2000`. -/
 def cfModel : LinkModel where
   pre _ := false
-  localDef _ := some { addr := 0x1020 }
-  sel _ := some { addr := 0x1020 }
+  localDef _ := some { addr := 0x2000 }
+  sel _ := some { addr := 0x2000 }
   got _ := none
   plt _ := none
 
@@ -518,36 +542,85 @@ def cfLayout : Kraken.WellFormedLayout cfUnit where
 
 attribute [local instance] cfLayout
 
--- The setup is six instructions; the `bl` is the seventh, and last.
-#guard (setupProg cfCall.args).length == 6 && cfUnit.length == 7
+/-- The same layout, for the second call's view of the same code. -/
+@[instance_reducible]
+def cfLayout2 : Kraken.WellFormedLayout cfUnit2 where
+  start := 0x1000
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+-- Each setup is six instructions; the `bl`s are the seventh and the fourteenth, and last.
+#guard (setupProg cfCall.args).length == 6 && cfUnit.length == 14
 
 theorem cfUnit_a64 : A64Layout cfUnit :=
   ⟨fun _ _ _ => rfl, fun j _ hj => by
-    have hlt : j < 7 := (List.getElem?_eq_some_iff.mp hj).1
-    rcases j with _ | _ | _ | _ | _ | _ | _ | j <;> first | rfl | omega⟩
+    have hlt : j < 14 := (List.getElem?_eq_some_iff.mp hj).1
+    rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j <;>
+      first | decide +kernel | omega⟩
 
-/-- The `bl`'s address. -/
-theorem cf_P : cfUnit.toExecutable.addrOf ([] ++ setupProg cfCall.args).length = 0x1018 := rfl
+theorem cfUnit2_a64 : @A64Layout cfUnit2 cfLayout2.toLayout :=
+  ⟨fun _ _ _ => rfl, fun j _ hj => by
+    have hlt : j < 14 := (List.getElem?_eq_some_iff.mp hj).1
+    rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | j <;>
+      first | decide +kernel | omega⟩
 
-theorem cf_site : cfModel.Call26At (fun _ => false) (fun _ _ _ => some 0x1020)
-    (cfUnit.toExecutable.addrOf ([] ++ setupProg cfCall.args).length) cfCall.op.symbol 8 := by
-  rw [cf_P]
-  refine ⟨0x1020, ?_, by decide, by decide⟩
+theorem cf_site1 : cfModel.Call26At (fun _ => false) (fun _ _ _ => some 0x2000)
+    (cfUnit.toExecutable.addrOf ([] ++ setupProg cfCall.args).length) cfCall.op.symbol 0xFE8 := by
+  refine ⟨0x2000, ?_, by decide, by decide⟩
   simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
 
-/-- The runtime: 4096 bytes of stack, and private memory the 8 bytes at `sp + 72`. -/
-def cfRt : LibRuntime := { stack := 4096, state := Owned 8 (nvSp + 72) }
+theorem cf_site2 : cfModel.Call26At (fun _ => false) (fun _ _ _ => some 0x2000)
+    ((List.toExecutable (l := cfLayout2.toLayout) cfUnit2).addrOf
+      (cfPre2 ++ setupProg cfCall.args).length) cfCall.op.symbol 0xFCC := by
+  refine ⟨0x2000, ?_, by decide, by decide⟩
+  simp [LinkModel.relocSym, Encode.RelocKind.veneered, Encode.RelocKind.targetClass]
 
-/-- The caller's other memory: the 8 bytes at `sp + 80`. -/
-abbrev cfF : Mem 64 → Prop := Owned 8 (nvSp + 80)
+/-- The runtime: 4096 bytes of stack, and private memory the 8 bytes at `sp + 80`. -/
+def cfRt : LibRuntime := { stack := 4096, state := Owned 8 (nvSp + 80) }
+
+/-- The padding: the 8 bytes at `sp + 72`, between the last buffer and the end of its aligned
+16-byte block. -/
+def cfPd : Mem 64 := (List.replicate 8 0).At (nvSp + 72)
+
+/-- The caller's other memory: the 8 bytes at `sp + 88`. -/
+abbrev cfF : Mem 64 → Prop := Owned 8 (nvSp + 88)
+
+/-- The frame after the buffers. -/
+abbrev cfG : Mem 64 → Prop := Eq cfPd ⋆ (cfRt.state ⋆ cfF)
 
 /-- Memory: the reservation, the object `cur`, the expected value `ex`, the desired value `de`,
-then 16 more bytes. -/
+the padding, then 16 more bytes. -/
 def cfMem (cur ex de : List UInt8) : Mem 64 :=
-  (List.replicate 4096 0 ++ cur ++ ex ++ de ++ List.replicate 8 0 ++ List.replicate 8 0).At
-    (nvSp - BitVec.ofNat 64 4096)
+  (List.replicate 4096 0 ++ cur ++ ex ++ de ++ List.replicate 8 0 ++ List.replicate 8 0 ++
+    List.replicate 8 0).At (nvSp - BitVec.ofNat 64 4096)
 
 def cfState (cur ex de : List UInt8) : MachineData := { nvState with dmem := cfMem cur ex de }
+
+/-- The padding is framed: every byte the buffers' aligned blocks cover is in a buffer or in
+`cfPd`. -/
+theorem cf_ready : LibReady cfRt 4096 [nvSp, nvSp + 24, nvSp + 48] 24 cfPd := by
+  refine ⟨by decide, fun p hp k hk => ?_⟩
+  have hk' : 0x10000 ≤ k.toNat ∧ k.toNat < 0x10050 := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl <;> simp [WideSpan, nvSp] at hk <;> omega
+  have hsub : ∀ q : BitVec 64, q.toNat ≤ k.toNat → (k - q).toNat = k.toNat - q.toNat :=
+    fun q hq => by rw [BitVec.toNat_sub]; omega
+  by_cases ha : k.toNat < 0x10018
+  · exact .inl ⟨nvSp, by simp, by rw [hsub _ (by simp [nvSp]; omega)]; simp [nvSp]; omega⟩
+  by_cases hb : k.toNat < 0x10030
+  · exact .inl ⟨nvSp + 24, by simp,
+      by rw [hsub _ (by simp [nvSp]; omega)]; simp [nvSp]; omega⟩
+  by_cases hc : k.toNat < 0x10048
+  · exact .inl ⟨nvSp + 48, by simp,
+      by rw [hsub _ (by simp [nvSp]; omega)]; simp [nvSp]; omega⟩
+  refine .inr ?_
+  rw [cfPd, mem_At_iff]
+  refine ⟨k.toNat - 0x10048, by simp; omega, ?_⟩
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (nvSp + 72).toNat = 0x10048 by decide]
+  omega
 
 section
 variable {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length = 24)
@@ -555,10 +628,13 @@ variable {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length = 24)
 include h1 h2 h3
 
 theorem cfMem_sep : cfMem cur ex de =⋆ Reserve 4096 nvSp ⋆
-    (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆ Eq (de.At (nvSp + 48)) ⋆ (cfRt.state ⋆ cfF)) := by
+    (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆ Eq (de.At (nvSp + 48)) ⋆ cfG) := by
   have h : Eq ((List.replicate 4096 0 ++ cur ++ ex ++ de ++ List.replicate 8 0 ++
-      List.replicate 8 0).At (nvSp - BitVec.ofNat 64 4096)) (cfMem cur ex de) := rfl
+      List.replicate 8 0 ++ List.replicate 8 0).At (nvSp - BitVec.ofNat 64 4096))
+      (cfMem cur ex de) := rfl
   rw [Mem.At_append_sep _ _ _
+      (by simp only [List.length_append, List.length_replicate, h1, h2, h3]; omega),
+    Mem.At_append_sep _ _ _
       (by simp only [List.length_append, List.length_replicate, h1, h2, h3]; omega),
     Mem.At_append_sep _ _ _
       (by simp only [List.length_append, List.length_replicate, h1, h2, h3]; omega),
@@ -574,59 +650,84 @@ theorem cfMem_sep : cfMem cur ex de =⋆ Reserve 4096 nvSp ⋆
     show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 24 + 24) = nvSp + 48 by decide,
     show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 24 + 24 + 24) = nvSp + 72 by decide,
     show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 24 + 24 + 24 + 8) = nvSp + 80 by
+      decide,
+    show nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 (4096 + 24 + 24 + 24 + 8 + 8) = nvSp + 88 by
       decide] at h
+  show _ =⋆ Reserve 4096 nvSp ⋆ (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆
+      Eq (de.At (nvSp + 48)) ⋆ (Eq cfPd ⋆ (cfRt.state ⋆ cfF)))
   have e : Reserve 4096 nvSp ⋆ (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆
-      Eq (de.At (nvSp + 48)) ⋆ (cfRt.state ⋆ cfF)) =
+      Eq (de.At (nvSp + 48)) ⋆ (Eq cfPd ⋆ (cfRt.state ⋆ cfF))) =
       Reserve 4096 nvSp ⋆ Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆ Eq (de.At (nvSp + 48)) ⋆
-        cfRt.state ⋆ cfF := by ac_rfl
+        Eq cfPd ⋆ cfRt.state ⋆ cfF := by ac_rfl
   rw [e]
   have own : ∀ {n : Nat} {a : BitVec 64} m, Eq ((List.replicate n (0 : UInt8)).At a) m →
       Owned n a m := fun _ hx => ⟨_, List.length_replicate, hx⟩
   exact Std.ExtHashMap.sep_mono (fun _ hx => Std.ExtHashMap.sep_mono (fun _ hx =>
     Std.ExtHashMap.sep_mono (fun _ hx => Std.ExtHashMap.sep_mono (fun _ hx =>
-      Std.ExtHashMap.sep_mono (fun _ hx => own _ hx) (fun _ hx => hx) hx) (fun _ hx => hx) hx)
-      (fun _ hx => hx) hx) (fun _ hx => own _ hx) hx) (fun _ hx => own _ hx) h
+      Std.ExtHashMap.sep_mono (fun _ hx => Std.ExtHashMap.sep_mono (fun _ hx => own _ hx)
+        (fun _ hx => hx) hx) (fun _ hx => hx) hx) (fun _ hx => hx) hx) (fun _ hx => hx) hx)
+      (fun _ hx => own _ hx) hx) (fun _ hx => own _ hx) h
 
-/-- Every byte from `sp − 4096` to `sp + 0x50` is known. -/
-theorem cfMem_mem (k : BitVec 64) (hk1 : 0xF000 ≤ k.toNat) (hk2 : k.toNat < 0x10050) :
-    k ∈ cfMem cur ex de := by
-  rw [cfMem, mem_At_iff]
-  refine ⟨k.toNat - 0xF000,
-    by simp only [List.length_append, List.length_replicate, h1, h2, h3]; omega, ?_⟩
-  apply BitVec.eq_of_toNat_eq
-  rw [BitVec.toNat_add, BitVec.toNat_ofNat, show (nvSp - BitVec.ofNat 64 4096).toNat = 0xF000 by
-    decide]
-  omega
+/-- **One compare-exchange**, from any state with `sp` as in `nvState`, memory the reservation,
+the three buffers and `cfG`, and no byte both known and UNKNOWN; for either call of the unit
+(`pre`, `off`, `rest`), whose `bl` resolves to `0x2000`. -/
+theorem cf_cas (pre rest : Code) (off : Int64)
+    [l : Kraken.WellFormedLayout (cfCall.unit pre off rest)]
+    (h4 : A64Layout (cfCall.unit pre off rest)) (T : Kraken.Label → Int → Int → Option Int)
+    (hsite : cfModel.Call26At (fun _ => false) T
+      ((cfCall.unit pre off rest).toExecutable.addrOf (pre ++ setupProg cfCall.args).length)
+      cfCall.op.symbol off)
+    (hP : (cfCall.unit pre off rest).toExecutable.addrOf (pre ++ setupProg cfCall.args).length +
+      off = 0x2000)
+    (s : MachineData) (hsp : s.regs.SP = nvState.regs.SP)
+    (hm : s.dmem =⋆ Reserve 4096 nvSp ⋆
+      (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆ Eq (de.At (nvSp + 48)) ⋆ cfG))
+    (hap : MemApart s) :
+    let U := cfCall.unit pre off rest
+    let ra := U.toExecutable.addrOf (pre ++ setupProg cfCall.args).length + 4
+    Eventually (step1 (Executable.withResolver U.toExecutable cfModel.resolver))
+      (fun st => (∃ t', CasRet cfRt cfPd 4096 cur ex de cfF ra st t') ∧
+        ∀ t', CasRet cfRt cfPd 4096 cur ex de cfF ra st t' →
+          ∃ ok, RetFlag t'.data ok ∧
+            LibBack 4096 (CasBytes nvSp (nvSp + 24) (nvSp + 48) cur ex de cfG ok)
+              (U.toExecutable.addrOf ((pre ++ setupProg cfCall.args).length + 1)) s t')
+      ⟨s, U.toExecutable.addrOf pre.length⟩ := by
+  intro U ra
+  have hv : ∀ d : Int, (⟨.SP, d⟩ : Addr).val s = nvSp + BitVec.ofInt 64 d := fun d => by
+    simp only [Addr.val, getRegOrSp64_sp, hsp]; rfl
+  have hv0 : (⟨.SP, 0⟩ : Addr).val s = nvSp := by rw [hv]; decide
+  have hv24 : (⟨.SP, 24⟩ : Addr).val s = nvSp + 24 := by rw [hv]; decide
+  have hv48 : (⟨.SP, 48⟩ : Addr).val s = nvSp + 48 := by rw [hv]; decide
+  have hb : nvSpec.BuffersOk s 0x8000 4096 (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆
+      Eq (de.At (nvSp + 48)) ⋆ cfG) :=
+    nv_buffersOk.of_sp (by decide) hsp (by rw [hsp]; exact hm)
+  have h := cas_through cfCall pre rest off h4 (fun _ => false) rfl (M := cfModel) (a := 0x2000)
+    rfl (by decide) T hsite cfRt cfPd (lim := 0x8000) 24 ⟨.SP, 0⟩ ⟨.SP, 24⟩ ⟨.SP, 48⟩ .seqCst
+    .acquire rfl cur ex de h1 h2 h3 cfF s (by rw [hv0, hv24, hv48]; exact hb)
+    (by rw [hv0, hv24, hv48]; exact cf_ready) hap (by rw [hP]; exact Veneer.refl _ _ _)
+  dsimp only at h
+  refine eventually_weaken _ _ _ _ (fun st hst => ?_) h
+  obtain ⟨he, _, hrd, hback⟩ := hst
+  rw [hv0, hv24, hv48] at hback
+  exact ⟨casRet_exists (c := cfCall) (s := s) rfl h1 h2 h3 he hrd, hback⟩
 
-theorem cf_buffersOk : nvSpec.BuffersOk (cfState cur ex de) 0x8000 4096
-    (Eq (cur.At nvSp) ⋆ Eq (ex.At (nvSp + 24)) ⋆ Eq (de.At (nvSp + 48)) ⋆ (cfRt.state ⋆ cfF)) :=
-  nv_buffersOk.of_regs rfl (cfMem_sep h1 h2 h3)
-
-theorem cf_ready : LibReady cfRt 4096 [nvSp, nvSp + 24, nvSp + 48] 24 (cfState cur ex de) := by
-  refine ⟨by decide, fun p hp k hk => cfMem_mem h1 h2 h3 k ?_ ?_⟩ <;>
-    · simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl <;> simp [WideSpan, nvSp] at hk <;> omega
-
-/-- **The compare-exchange, end to end**: from the state before the setup, at `0x1000`, the call
-reaches an entry at `0x1020` from which some return meets `CasRet`, and every such return is
-back at `0x101c` with the flag `ex = cur` and the outcome `CasBytes`. -/
+/-- **The first compare-exchange, end to end**: from the state before the setup, at `0x1000`,
+the call reaches an entry at `0x2000` from which some return meets `CasRet`, and every such
+return is back at `0x101c` with the flag `ex = cur` and the outcome `CasBytes`. -/
 theorem cas_end_to_end :
     Eventually (step1 (Executable.withResolver cfUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', CasRet cfRt 4096 cur ex de cfF 0x101c st t') ∧
-        ∀ t', CasRet cfRt 4096 cur ex de cfF 0x101c st t' →
+      (fun st => (∃ t', CasRet cfRt cfPd 4096 cur ex de cfF 0x101c st t') ∧
+        ∀ t', CasRet cfRt cfPd 4096 cur ex de cfF 0x101c st t' →
           RetFlag t'.data (decide (ex = cur)) ∧
-          LibBack 4096 (CasBytes nvSp (nvSp + 24) (nvSp + 48) cur ex de (cfRt.state ⋆ cfF)
+          LibBack 4096 (CasBytes nvSp (nvSp + 24) (nvSp + 48) cur ex de cfG
             (decide (ex = cur))) 0x101c (cfState cur ex de) t')
       ⟨cfState cur ex de, 0x1000⟩ := by
-  have h := cas_through cfCall [] [] 8 cfUnit_a64 (fun _ => false) rfl
-    (M := cfModel) (a := 0x1020) rfl (by decide) _ cf_site cfRt (lim := 0x8000)
-    24 ⟨.SP, 0⟩ ⟨.SP, 24⟩ ⟨.SP, 48⟩ .seqCst .acquire rfl cur ex de h1 h2 h3 cfF
-    (cfState cur ex de) (cf_buffersOk h1 h2 h3) (cf_ready h1 h2 h3)
-    (memApart_of_isEmpty rfl) (Veneer.refl _ _ _)
-  refine eventually_weaken _ _ _ _ ?_ h
-  rintro st ⟨he, _, hrd, hback⟩
-  refine ⟨casRet_exists (c := cfCall) rfl h1 h2 h3 he hrd, fun t' hr => ?_⟩
-  obtain ⟨ok, hok, hb⟩ := hback t' hr
+  refine eventually_weaken _ _ _ _ ?_
+    (cf_cas h1 h2 h3 [] cfRest 0xFE8 cfUnit_a64 _ cf_site1 (by decide) (cfState cur ex de) rfl
+      (cfMem_sep h1 h2 h3) (memApart_of_isEmpty rfl))
+  rintro st ⟨hx, hall⟩
+  refine ⟨hx, fun t' hr => ?_⟩
+  obtain ⟨ok, hok, hb⟩ := hall t' hr
   have : ok = decide (ex = cur) := by
     obtain ⟨_, _, _, _, _, hy⟩ := hb.2.2.1
     unfold CasBytes at hy
@@ -643,10 +744,10 @@ theorem cas_end_to_end_equal :
     let cur := List.replicate 24 (7 : UInt8)
     let de := List.replicate 24 9
     Eventually (step1 (Executable.withResolver cfUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', CasRet cfRt 4096 cur cur de cfF 0x101c st t') ∧
-        ∀ t', CasRet cfRt 4096 cur cur de cfF 0x101c st t' → RetFlag t'.data true ∧
+      (fun st => (∃ t', CasRet cfRt cfPd 4096 cur cur de cfF 0x101c st t') ∧
+        ∀ t', CasRet cfRt cfPd 4096 cur cur de cfF 0x101c st t' → RetFlag t'.data true ∧
           (t'.data.dmem =⋆ Reserve 4096 nvSp ⋆ (Eq (de.At nvSp) ⋆ Eq (cur.At (nvSp + 24)) ⋆
-            Eq (de.At (nvSp + 48)) ⋆ (cfRt.state ⋆ cfF))))
+            Eq (de.At (nvSp + 48)) ⋆ cfG)))
       ⟨cfState cur cur de, 0x1000⟩ := by
   intro cur de
   refine eventually_weaken _ _ _ _ (fun st ⟨hx, hall⟩ => ⟨hx, fun t' hr => ?_⟩)
@@ -665,10 +766,10 @@ theorem cas_end_to_end_unequal :
     let ex := List.replicate 24 8
     let de := List.replicate 24 9
     Eventually (step1 (Executable.withResolver cfUnit.toExecutable cfModel.resolver))
-      (fun st => (∃ t', CasRet cfRt 4096 cur ex de cfF 0x101c st t') ∧
-        ∀ t', CasRet cfRt 4096 cur ex de cfF 0x101c st t' → RetFlag t'.data false ∧
+      (fun st => (∃ t', CasRet cfRt cfPd 4096 cur ex de cfF 0x101c st t') ∧
+        ∀ t', CasRet cfRt cfPd 4096 cur ex de cfF 0x101c st t' → RetFlag t'.data false ∧
           (t'.data.dmem =⋆ Reserve 4096 nvSp ⋆ (Eq (cur.At nvSp) ⋆ Eq (cur.At (nvSp + 24)) ⋆
-            Eq (de.At (nvSp + 48)) ⋆ (cfRt.state ⋆ cfF))))
+            Eq (de.At (nvSp + 48)) ⋆ cfG)))
       ⟨cfState cur ex de, 0x1000⟩ := by
   intro cur ex de
   have hne : ex ≠ cur := by decide
@@ -681,6 +782,46 @@ theorem cas_end_to_end_unequal :
   unfold CasBytes at hy
   rw [ite_eq_right hne] at hy
   exact ⟨x, y, hu, hd, hx', hy.2⟩
+
+/-! ### Two calls in a row -/
+
+/-- **Two compare-exchanges in a row.** Every return of the first call meeting its contract is
+back at `0x101c` (`LibBack`), and from there, with only what that return gives (the
+reservation, the buffers as `CasBytes` leaves them, the padding `cfPd` unchanged, the runtime's
+state and `F`; `sp` unchanged; `MemApart`), the second call reaches its entry, a return meeting
+its contract exists, and every such return is back at `0x1038`, after the second `bl`. -/
+theorem cas_twice {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length = 24)
+    (h3 : de.length = 24) :
+    Eventually (step1 (Executable.withResolver cfUnit.toExecutable cfModel.resolver))
+      (fun st => ∀ t', CasRet cfRt cfPd 4096 cur ex de cfF 0x101c st t' →
+        ∃ cur2 ex2 : List UInt8,
+          Eventually (step1 (Executable.withResolver cfUnit.toExecutable cfModel.resolver))
+            (fun st2 => (∃ t'', CasRet cfRt cfPd 4096 cur2 ex2 de cfF 0x1038 st2 t'') ∧
+              ∀ t'', CasRet cfRt cfPd 4096 cur2 ex2 de cfF 0x1038 st2 t'' →
+                ∃ ok, RetFlag t''.data ok ∧
+                  LibBack 4096 (CasBytes nvSp (nvSp + 24) (nvSp + 48) cur2 ex2 de cfG ok)
+                    0x1038 t'.data t'')
+            t')
+      ⟨cfState cur ex de, 0x1000⟩ := by
+  refine eventually_weaken _ _ _ _ (fun st ⟨_, hall⟩ t' hr => ?_) (cas_end_to_end h1 h2 h3)
+  obtain ⟨_, hb⟩ := hall t' hr
+  obtain ⟨hpc, hag, hmem, hap⟩ := hb
+  -- What the first return gives the second call.
+  obtain ⟨cur2, ex2, hl1, hl2, hm⟩ : ∃ cur2 ex2 : List UInt8, cur2.length = 24 ∧
+      ex2.length = 24 ∧ (t'.data.dmem =⋆ Reserve 4096 nvSp ⋆
+        (Eq (cur2.At nvSp) ⋆ Eq (ex2.At (nvSp + 24)) ⋆ Eq (de.At (nvSp + 48)) ⋆ cfG)) := by
+    obtain ⟨x, y, hu, hd, hx, hy⟩ := hmem
+    unfold CasBytes at hy
+    by_cases hq : ex = cur
+    · rw [ite_eq_left hq] at hy; exact ⟨de, ex, h3, h2, x, y, hu, hd, hx, hy.2⟩
+    · rw [ite_eq_right hq] at hy; exact ⟨cur, cur, h1, h1, x, y, hu, hd, hx, hy.2⟩
+  have hsp : t'.data.regs.SP = nvState.regs.SP := hag.2.1 rfl
+  refine ⟨cur2, ex2, ?_⟩
+  obtain ⟨d, pc⟩ := t'
+  simp only at hpc hsp hm hap ⊢
+  subst hpc
+  exact cf_cas hl1 hl2 h3 cfPre2 [] 0xFCC (l := cfLayout2) cfUnit2_a64 _ cf_site2
+    (by decide) d hsp hm hap
 
 end CasEndToEnd
 

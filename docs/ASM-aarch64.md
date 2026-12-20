@@ -4292,8 +4292,12 @@ call, it is proved at the call boundary:
 * **The runtime** is a parameter, `LibRuntime`: its stack use and its private memory (the lock
   table, initialised and with no lock held, the C library state its locking writes, and its
   relocated GOT, with its own PLT slots already bound). `LibReady` is required where a contract
-  is applied: the stack allowance `A` covers the runtime's, every `WideSpan` byte is known, and
-  the private memory is in the caller's frame (`rt.state ⋆ F`).
+  is applied: the stack allowance `A` covers the runtime's, and every `WideSpan` byte is in a
+  buffer or in the padding `pd` (`PadOk`). Every contract's memory is the buffers, then
+  `Eq pd ⋆ (rt.state ⋆ F)`: the padding exactly, framed apart from the buffers, the reservation,
+  the runtime's private memory and the caller's frame `F`, and returned unchanged, so the
+  caller meets `LibReady` for its next call from the last one's result (a test makes two calls
+  in a row).
   The caller owns the padding because libatomic really does touch it. Both of `LibRuntime`'s fields
   are parameters; step 20.20b must measure them (the stack an entry point uses, and the memory it
   writes outside the stack and the buffers) for GCC's libatomic.
