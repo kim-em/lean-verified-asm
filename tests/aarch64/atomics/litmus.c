@@ -20,8 +20,10 @@
      5. run: each thread runs its kernel once over the visiting order, writing exactly one result
         record per instance into its own result array;
      6. B (completion): no thread writes an instance or a result after this in the round;
-     7. count: thread 0 reads every result array; a SENTINEL left or a value outside {0, 1} is a
-        harness failure (exit 3), not an outcome; then each instance's outcome is tallied;
+     7. count: thread 0 reads every result array, whose records are whole 8-byte registers; a
+        SENTINEL left or a value outside {0, 1} is a harness failure (exit 3), not an outcome, as
+        is a location not holding 1 (publication: every store of the round took effect); then
+        each instance's outcome is tallied;
      8. B (counting complete): only now may the next round's reset begin.
    Each worker checks sched_getcpu() against its CPU once per round (exit 3 if moved).
 
@@ -46,7 +48,7 @@
                  [-delay d0:d1] TEST...
    -delay paces each thread: thread t runs d_t nops before each instance (default 0:0).
    -selftest drop|range breaks one result record per round after the run (the sentinel left, or
-   the value 2), which the count must refuse (exit 3): the count check's negative controls.
+   the value 0x100), which the count must refuse (exit 3): the count check's negative controls.
    Each batch stops after at least n instances or t seconds, whichever comes first, and prints
      LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
        rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden|mutant label=<text>
@@ -65,7 +67,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SENTINEL 0xEEu
+#define SENTINEL 0xEEEEEEEEEEEEEEEEull   /* a result record not written (memset 0xEE) */
 #define ASMV __asm__ volatile
 
 /* ---- configuration ---- */
@@ -79,7 +81,7 @@ struct cfg {
   double secs;
   uint64_t seed;
   const char *label;
-  int selftest;        /* the count check's negative controls: 1 drops a result record, 2 writes 2 */
+  int selftest;        /* the count check's negative controls: 1 drops a result record, 2 writes 0x100 */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -94,7 +96,7 @@ struct kargs {
   unsigned char **mine, **other;
   const size_t *visit;
   size_t K;
-  uint8_t *r0, *r1;
+  uint64_t *r0, *r1;
   uint64_t delay;
 };
 typedef void (*gkern_fn)(const struct kargs *);
@@ -122,7 +124,7 @@ struct batch {
   const struct test *t;
   kern_fn k;
   unsigned char **loc0, **loc1;   /* MP: data, flag; SB: x, y */
-  uint8_t *res0, *res1;           /* MP: reader's flag, data; SB: t0's load, t1's load */
+  uint64_t *res0, *res1;          /* MP: reader's flag, data; SB: t0's load, t1's load (whole) */
   size_t *perm, *visit;
   struct bar bar;
   int stop;
@@ -195,7 +197,7 @@ static inline void pace(unsigned d) {
       size_t i = b->visit[j]; uint64_t r0, r1; pace(b->c->delay[1]);                         \
       ASMV(FLD MID "ldr %x[s], [%[d]]\n"                                                      \
            : [r] "=&r"(r0), [s] "=&r"(r1) : [g] "r"(b->loc1[i]), [d] "r"(b->loc0[i]) : "memory"); \
-      b->res0[i] = (uint8_t)r0; b->res1[i] = (uint8_t)r1;                                     \
+      b->res0[i] = r0; b->res1[i] = r1;                                                       \
     }                                                                                         \
   }
 /* SB thread: ST to its own location, MID, LD of the other's, into its result array. */
@@ -203,12 +205,12 @@ static inline void pace(unsigned d) {
   static void name(struct batch *b, int t) {                                                  \
     const size_t K = b->c->K; uint64_t one = 1;                                              \
     unsigned char **mine = t ? b->loc1 : b->loc0, **other = t ? b->loc0 : b->loc1;            \
-    uint8_t *res = t ? b->res1 : b->res0;                                                     \
+    uint64_t *res = t ? b->res1 : b->res0;                                                    \
     for (size_t j = 0; j < K; j++) {                                                          \
       size_t i = b->visit[j]; uint64_t r; pace(b->c->delay[t]);                              \
       ASMV(ST MID LD : [r] "=&r"(r) : [v] "r"(one), [f] "r"(mine[i]), [g] "r"(other[i])       \
            : "memory");                                                                       \
-      res[i] = (uint8_t)r;                                                                    \
+      res[i] = r;                                                                             \
     }                                                                                         \
   }
 
@@ -277,9 +279,9 @@ static void reset(struct batch *b, int t) {
   }
   /* Each result-producing thread fills its own result array with the sentinel. */
   if (b->t->mp) {
-    if (t == 1) { memset(b->res0, SENTINEL, K); memset(b->res1, SENTINEL, K); }
+    if (t == 1) { memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8); }
   } else {
-    memset(t ? b->res1 : b->res0, SENTINEL, K);
+    memset(t ? b->res1 : b->res0, 0xEE, K * 8);
   }
   /* Thread 0 draws the visiting order: a permutation (shuf) or the identity (seq), checked to
      be a bijection, then the stride applied (gcd(stride, K) = 1, checked by main). */
@@ -323,9 +325,15 @@ static double elapsed(const struct timespec *s) {
 static void count(struct batch *b) {
   const size_t K = b->c->K;
   for (size_t i = 0; i < K; i++) {
-    uint8_t r0 = b->res0[i], r1 = b->res1[i];
+    uint64_t r0 = b->res0[i], r1 = b->res1[i];
     if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "an instance has no result record", i); return; }
+    /* The whole register, before it is read as an outcome: a load returning 0x100 is no 0. */
     if (r0 > 1 || r1 > 1) { fail(b, "a result outside {0, 1}", i); return; }
+    /* Publication: every location ends the round holding 1, the value its thread stored (MP:
+       the data and the flag; SB: both locations), whether or not the reader saw it. */
+    if (*(volatile uint64_t *)b->loc0[i] != 1 || *(volatile uint64_t *)b->loc1[i] != 1) {
+      fail(b, "a location was not published (it does not hold 1 after the round)", i); return;
+    }
     b->counts[r0 * 2 + r1]++;
   }
   b->rounds++;
@@ -357,7 +365,7 @@ static void *work(void *arg) {
     if (b->c->warm) warm(b, t);
     barrier(&b->bar, &sense);            /* start */
     if (b->k) b->k(b, t); else gkern(b, t);
-    if (b->c->selftest && t == 1) b->res1[b->visit[0]] = b->c->selftest == 1 ? SENTINEL : 2;
+    if (b->c->selftest && t == 1) b->res1[b->visit[0]] = b->c->selftest == 1 ? SENTINEL : 0x100;
     barrier(&b->bar, &sense);            /* completion */
     if (t == 0) count(b);
   }
@@ -401,7 +409,7 @@ static int run_batch(const struct cfg *c, const struct test *t) {
   if (!b->k && !t->gk[widx(c->width)][0]) { fprintf(stderr, "litmus: %s has no kernel\n", t->name); return 3; }
   b->rng = c->seed * 0x9E3779B97F4A7C15ull + 1;
   b->loc0 = malloc(c->K * sizeof *b->loc0); b->loc1 = malloc(c->K * sizeof *b->loc1);
-  b->res0 = alloc_lines(c->K + 4096); b->res1 = alloc_lines(c->K + 4096);
+  b->res0 = alloc_lines(8 * c->K + 4096); b->res1 = alloc_lines(8 * c->K + 4096);
   b->perm = malloc(c->K * sizeof *b->perm); b->visit = malloc(c->K * sizeof *b->visit);
   if (!b->loc0 || !b->loc1 || !b->res0 || !b->res1 || !b->perm || !b->visit || place(b)) {
     fprintf(stderr, "litmus: out of memory\n");

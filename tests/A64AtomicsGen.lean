@@ -27,9 +27,10 @@ import AArch64Asm.Interface
   slot holds the observation afterwards only if the writeback ran.
 * `atomics_retry.s`: per row whose block is an exclusive retry loop (every exclusive block but the
   weak compare-exchange, whose failed store exits), `lxa_r_<id>`: the block with
-  `cbz xK, inj; mov wK, #0; str{b,h} xI, [a]; clrex; inj:` just before its one store-exclusive,
-  so that with `xK` nonzero the first attempt writes the interference value `xI` to the object
-  and fails, and the retry sees it.
+  `sub xK, xK, #1; cbnz xK, inj; str{b,h} xI, [a]; clrex; inj:` just before its one
+  store-exclusive, so that with `xK` 1 the first attempt writes the interference value `xI` to
+  the object and fails, and the retry sees it. `xK` ends 1 minus the number of times the loop
+  reached its store-exclusive, which the driver checks: 2 when the injected failure was retried.
 * `atomics_table.h`: the driver's table (`struct arow`, defined in `driver.c`): per row its id,
   the three functions, the operation, size, orders, path, the role registers (address, expected
   slot, value, result; -1 where absent), the poison, counter and interference registers, the
@@ -272,8 +273,8 @@ def forcedCopy (w : Width) (g : Regs) (l : Labels) (c : Code) : Except String Co
 /-- The injected retry's copy (see the module documentation). -/
 def retryCopy (w : Width) (g : Regs) (l : Labels) (c : Code) : Except String Code :=
   insertBefore "retry: the store-exclusive" isStoreExcl
-    [ins (.CBZ (Atomic.reg .W64 g.k) (.label l.inj)), movImm g.k 0, strW w g.i g.a, ins .CLREX,
-     .label l.inj] c
+    [Frame.subImm (Frame.xs g.k) (Frame.xs g.k) 1, ins (.CBNZ (Frame.xz g.k) (.label l.inj)),
+     strW w g.i g.a, ins .CLREX, .label l.inj] c
 
 /-! ## The generator -/
 
@@ -473,13 +474,15 @@ def mpWriter (blocks : List String) : List String :=
   ["\tldr x9, [x19, x26, lsl #3]", "\tldr x1, [x20, x26, lsl #3]", "\tmovz x3, #1",
    "\tstr x27, [x9]"] ++ blocks
 
+/-- The results are stored whole (8 bytes each), so that the engine checks the full register
+before an outcome is counted: a load returning `0x100` is not read as 0. -/
 def mpReader (blocks : List String) : List String :=
   ["\tldr x1, [x19, x26, lsl #3]", "\tldr x9, [x20, x26, lsl #3]", "\tmovz x3, #0"] ++ blocks ++
-  ["\tldr x11, [x9]", "\tstrb w4, [x23, x26]", "\tstrb w11, [x24, x26]"]
+  ["\tldr x11, [x9]", "\tstr x4, [x23, x26, lsl #3]", "\tstr x11, [x24, x26, lsl #3]"]
 
 def sbThread (blocks : List String) : List String :=
   ["\tldr x1, [x19, x26, lsl #3]", "\tldr x10, [x20, x26, lsl #3]", "\tmovz x3, #1"] ++ blocks ++
-  ["\tstrb w12, [x23, x26]"]
+  ["\tstr x12, [x23, x26, lsl #3]"]
 
 structure LOut where
   asm : String := ""

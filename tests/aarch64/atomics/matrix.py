@@ -10,6 +10,8 @@ Usage:
   matrix.py required CHECK [--compilers A,B] [--cpus CPU:LR,...]   the cases CHECK must cover
   matrix.py join CHECK LEDGER [--compilers A,B] [--cpus CPU:LR,...] [--allow-skip R,R]   the verdict
   matrix.py sigill LOG CPU HAS_LSE HAS_RCPC   the driver's SIGILL report as ledger lines
+  matrix.py claims DOC SCRIPT CONTROLS [qemu]   every claim of SCRIPT has its controls caught
+  matrix.py litmus-gated              the gated litmus tests and their paths (a Python literal)
 
 The matrix is written here from the C11 rules (the table of 20.0's gcc/gen.py), not from the
 Lean code: a row is `op size success failure path`. Loads take relaxed, consume, acquire and
@@ -18,7 +20,7 @@ compare-exchange every (success, failure) pair whose failure is a load order of 
 the success order's (relaxed and release 0, consume 1, acquire and acq_rel 2, seq_cst 3). The
 paths are baseline, rcpc and lse. 942 rows.
 
-The expected mapping (the plan's narrow mapping, `m20-plan.md`, *Atomics on AArch64*):
+The expected mapping (the milestone 20 plan's narrow mapping, from its table of atomics):
   - `lse`: the row must use an LSE instruction when its path is lse and its operation is exchange,
     fetch_add, fetch_sub, fetch_and, fetch_or, fetch_xor or a compare-exchange;
   - `rcpc`: the row must use `ldapr` when its path is rcpc and it is a consume or acquire load;
@@ -29,17 +31,24 @@ The expected mapping (the plan's narrow mapping, `m20-plan.md`, *Atomics on AArc
 `sigill` judges the driver's report on a CPU without some feature: a row the mapping says uses
 LSE (or `ldapr`) must fault, at the generator's offset of its first such instruction, on a CPU
 without LSE (FEAT_LRCPC); a baseline row must not fault anywhere; other rows are not judged on
-this CPU. The report must have exactly one line per row. Its cases are `ROW@CPU`, required for
+this CPU. The report must be whole, or `sigill` exits 1: exactly one well-formed line per row,
+and the end line `SIGILL-END 942`. Its cases are `ROW@CPU`, required for
 each CPU given to `required` and `join` as `--cpus CPU:LR` (L and R: the CPU has LSE, LRCPC):
 the rows that must fault on it and every baseline row. Natively the driver is not run in this
 mode, and nothing is joined.
 
 The ledger: lines `RUN <check> <case> <cpu> <status>`, status `done EVIDENCE`, `fail <why>` or
 `skip <reason>`. `join` fails on a required case with no `done` line (a skip never satisfies a
-requirement), on a `done` without its evidence (EVIDENCE below: positive counts, or the report),
-on any `fail` line, on a skip whose reason is not allowed, on two lines for the same (check,
-case, cpu), on a `ROW@CPU` case recorded on another CPU, and on a case that is not required.
-Other lines are ignored."""
+requirement), on a `done` without exactly its check's evidence fields and arity (EVIDENCE
+below), on any `fail` line, on a skip whose reason is not allowed, on two lines for the same
+(check, case, cpu), on a `ROW@CPU` case recorded on another CPU, and on a case that is not
+required. For single, canary, forced, retry and race, `--cpus` is the roster: every CPU listed
+must have one record of every required case, `done` where the row's path runs on it and the
+matching skip (`no-lse`, `no-rcpc`) where not, and no other CPU may appear. Other lines are
+ignored.
+
+`claims` reads docs/ASM-aarch64.md's table of the harness's claims and their negative controls
+(see its documentation below) against the controls a script ran."""
 import sys
 
 ORDERS = ['relaxed', 'consume', 'acquire', 'release', 'acq_rel', 'seq_cst']
@@ -87,20 +96,32 @@ def expect(r):
     return {'lse': lse, 'rcpc': rcpc, 'loop': loop, 'forced': forced}
 
 
-# The evidence a `done` must carry: KEY=V, V positive integers separated by commas, or (sigill)
-# the report `no` or `yes@OFFSET`.
-EVIDENCE = {'single': 'calls', 'canary': 'calls', 'forced': 'calls', 'retry': 'calls',
-            'race': 'calls', 'sigill': 'report', 'gcc': 'insns', 'litmus': 'n'}
+# The evidence a `done` must carry, exactly these fields in this order: `calls=N` (the checked
+# calls), `calls=A,B,C,D` (each race thread's), `report=no|yes@OFFSET` (sigill), `insns=OURS,GCC`
+# (gcc), `n=N control=NAME:C` (litmus: the instances, and the batch's first control's relaxed
+# count). Counts are positive, but a control's count, which may be 0.
+EVIDENCE = {'single': 'calls=N', 'canary': 'calls=N', 'forced': 'calls=N', 'retry': 'calls=N',
+            'race': 'calls=N,N,N,N', 'sigill': 'report=no|yes@N', 'gcc': 'insns=N,N',
+            'litmus': 'n=N control=mp_plain|sb_plain:N'}
+LITMUS_CONTROLS = ['mp_plain', 'sb_plain']
+
+
+def pos(x): return x.isdigit() and int(x) > 0
 
 
 def evidence_ok(check, words):
-    key = EVIDENCE[check]
-    vals = [w[len(key) + 1:] for w in words if w.startswith(key + '=')]
-    if len(vals) != 1: return False
-    v = vals[0]
+    if check == 'litmus':
+        if len(words) != 2 or not words[0].startswith('n=') or not words[1].startswith('control='):
+            return False
+        name, _, c = words[1][len('control='):].partition(':')
+        return pos(words[0][2:]) and name in LITMUS_CONTROLS and c.isdigit()
+    if len(words) != 1: return False
+    key, _, v = words[0].partition('=')
+    if key != EVIDENCE[check].split('=')[0]: return False
     if check == 'sigill': return v == 'no' or (v.startswith('yes@') and v[4:].isdigit())
     parts = v.split(',')
-    return all(x.isdigit() and int(x) > 0 for x in parts)
+    arity = {'race': 4, 'gcc': 2}.get(check, 1)
+    return len(parts) == arity and all(pos(x) for x in parts)
 
 
 def must_fault(r, lse, rcpc):
@@ -148,23 +169,34 @@ def required(check, compilers, cpus=()):
 
 
 def sigill(log, cpu, has_lse, has_rcpc):
-    by, dup = {}, set()
+    """The driver's report on CPU as ledger lines; exit 1 unless the report is whole: exactly
+    one well-formed line per row of the matrix, and the end line `SIGILL-END 942`."""
+    by, errs, end = {}, [], None
+    ids = {rid(r) for r in rows()}
     for line in open(log):
         w = line.split()
-        if len(w) >= 3 and w[0] == 'SIGILL':
-            if w[1] in by: dup.add(w[1])
-            by[w[1]] = w[2:]
+        if w[:1] == ['SIGILL-END']:
+            if end is not None: errs.append('two end lines')
+            end = w[1:]
+            continue
+        if not w or w[0] != 'SIGILL': continue
+        if end is not None: errs.append(f'a report after the end line: {line.strip()}')
+        if len(w) < 3 or w[1] not in ids: errs.append(f'a report of no row: {line.strip()}'); continue
+        ok = (len(w) == 5 and w[2] == 'yes' and w[3].isdigit()) or (len(w) == 4 and w[2] == 'no')
+        if not ok or not w[-1].startswith('fault=') or not w[-1][6:].lstrip('-').isdigit():
+            errs.append(f'a malformed report: {line.strip()}'); continue
+        if w[1] in by: errs.append(f'{w[1]}: more than one report')
+        by[w[1]] = w[2:]
+    if end != [str(NROWS)]: errs.append(f'no end line `SIGILL-END {NROWS}` (the driver stopped early?)')
+    miss = sorted(ids - set(by))
+    if miss: errs.append(f'{len(miss)} rows unreported, e.g. {miss[0]}')
     for r in rows():
         i, e = rid(r), expect(r)
         case = f'RUN sigill {i}@{cpu} {cpu}'
         must = must_fault(r, has_lse, has_rcpc)
         if not must and r[4] != 'baseline': continue
-        if i in dup: print(f'{case} fail more than one report'); continue
         if i not in by: print(f'{case} fail no report'); continue
         got = by[i]
-        ok = (len(got) == 3 and got[0] == 'yes' and got[1].isdigit()) or (len(got) == 2 and got[0] == 'no')
-        if not ok or not got[-1].startswith('fault='):
-            print(f'{case} fail a malformed report: {" ".join(got)}'); continue
         fault = int(got[-1].split('=')[1])
         if must:
             if got[0] != 'yes': print(f'{case} fail no SIGILL, though the mapping requires '
@@ -174,6 +206,8 @@ def sigill(log, cpu, has_lse, has_rcpc):
             else: print(f'{case} done report=yes@{got[1]}')
         else:
             print(f'{case} ' + ('done report=no' if got[0] == 'no' else f'fail an unexpected SIGILL at +{got[1]}'))
+    for x in errs: print(f'FAIL: sigill {cpu}: {x}', file=sys.stderr)
+    return 1 if errs else 0
 
 
 def opt(args, name):
@@ -183,9 +217,24 @@ def opt(args, name):
     return []
 
 
+ROSTER = ('single', 'canary', 'forced', 'retry', 'race')
+
+
+def runnable(case, lse, rcpc):
+    """None if the case's row runs on a CPU with these features, else the skip reason."""
+    path = case.split('@')[0].split('.')[4]
+    if path == 'lse' and not lse: return 'no-lse'
+    if path == 'rcpc' and not rcpc: return 'no-rcpc'
+    return None
+
+
 def join(check, ledger, compilers, allow, cpus=()):
     req = set(required(check, compilers, cpus))
     seen, done, errs = set(), set(), []
+    # The roster (single ... race, given --cpus): each CPU the check ran on has exactly one
+    # record of every required case, `done` if its row runs there and the matching skip if not.
+    roster = {c: (lse, rcpc) for c, lse, rcpc in cpuset(cpus)} if check in ROSTER else {}
+    status_of = {}
     for n, line in enumerate(open(ledger), 1):
         w = line.split()
         if len(w) < 5 or w[0] != 'RUN' or w[1] != check: continue
@@ -193,22 +242,84 @@ def join(check, ledger, compilers, allow, cpus=()):
         key = (case, cpu)
         if key in seen: errs.append(f'line {n}: a second record of {case} on {cpu}')
         seen.add(key)
+        status_of[key] = (status, w[5] if len(w) > 5 else '?')
+        if roster and cpu not in roster: errs.append(f'line {n}: {case} recorded on {cpu}, not on the roster')
         if case not in req: errs.append(f'line {n}: {case} is not a required {check} case')
         elif check == 'sigill' and case.split('@')[-1] != cpu:
             errs.append(f'line {n}: {case} recorded on {cpu}')
         elif status == 'done':
             if evidence_ok(check, w[5:]): done.add(case)
-            else: errs.append(f'line {n}: {case} on {cpu}: done without its evidence ({EVIDENCE[check]}=)')
+            else: errs.append(f'line {n}: {case} on {cpu}: done without its evidence ({EVIDENCE[check]})')
         elif status == 'fail': errs.append(f'{case} on {cpu}: failed: {" ".join(w[5:])}')
         elif status == 'skip':
             why = w[5] if len(w) > 5 else '?'
             if why not in allow: errs.append(f'{case} on {cpu}: skipped ({why}), which this run does not allow')
         else: errs.append(f'line {n}: unknown status {status}')
+    for c, (lse, rcpc) in roster.items():
+        nbad = 0
+        for case in sorted(req):
+            st, why = status_of.get((case, c), (None, None))
+            want = runnable(case, lse, rcpc)
+            if st is None: bad = 'no record'
+            elif want is None and st == 'skip': bad = f'skipped ({why}), though its path runs on {c}'
+            elif want is not None and st == 'done': bad = f'done, though {c} lacks its path'
+            elif want is not None and st == 'skip' and why != want: bad = f'skipped ({why}), not {want}'
+            else: continue
+            nbad += 1
+            if nbad <= 5: errs.append(f'{case} on {c}: {bad}')
+        if nbad > 5: errs.append(f'... and {nbad - 5} more roster problems on {c}')
     missing = sorted(req - done)
     for m in missing[:20]: errs.append(f'{m}: no completed {check} run')
     if len(missing) > 20: errs.append(f'... and {len(missing) - 20} more {check} cases with no completed run')
     for e in errs: print(f'FAIL: {check}: {e}')
     print(f'{check}: {len(done)} of {len(req)} required cases done, {len(errs)} problems')
+    return 1 if errs else 0
+
+
+def claims(doc, script, controls, tags):
+    """The claims table of DOC (docs/ASM-aarch64.md, between `<!-- claims: begin -->` and
+    `<!-- claims: end -->`; rows `| `ID` | SCRIPT[, FLAG...] | claim | `CONTROL`, ... |`) against
+    CONTROLS, the controls SCRIPT ran (lines `NAME caught|reported|missed`): every claim of
+    SCRIPT (with a flag QEMU: only with the tag qemu) has at least one control, each of which ran
+    and was caught (a claim flagged `reported`: ran); every control that ran is some claim's."""
+    lines = open(doc).read().split('\n')
+    try:
+        a, b = lines.index('<!-- claims: begin -->'), lines.index('<!-- claims: end -->')
+    except ValueError:
+        sys.exit(f'matrix.py claims: {doc} has no claims table')
+    got, errs = {}, []
+    for l in open(controls):
+        w = l.split()
+        if len(w) != 2 or w[1] not in ('caught', 'reported', 'missed'): errs.append(f'bad line: {l.strip()}'); continue
+        if w[0] in got: errs.append(f'control {w[0]} ran twice')
+        got[w[0]] = w[1]
+    ids, listed, nclaims, nctl = set(), set(), 0, 0
+    for l in lines[a + 1:b]:
+        if not l.startswith('| `'): continue
+        cols = [c.strip() for c in l.strip().strip('|').split('|')]
+        if len(cols) != 4: errs.append(f'malformed claims row: {l}'); continue
+        cid, scr, _, ctl = cols
+        cid = cid.strip('`')
+        if cid in ids: errs.append(f'claim {cid} twice')
+        ids.add(cid)
+        parts = [x.strip() for x in scr.split(',')]
+        if parts[0] != script: continue
+        flags = set(parts[1:])
+        names = [x.strip().strip('`') for x in ctl.split(',') if x.strip()]
+        for c in names:
+            if c in listed: errs.append(f'control {c} is listed under two claims')
+        listed.update(names)
+        if 'QEMU' in flags and 'qemu' not in tags: continue
+        nclaims += 1
+        if not names: errs.append(f'claim {cid} has no control')
+        for c in names:
+            nctl += 1
+            st = got.get(c)
+            if st is None: errs.append(f'claim {cid}: control {c} did not run')
+            elif st != 'caught' and 'reported' not in flags: errs.append(f'claim {cid}: control {c} was not caught')
+    for c in sorted(set(got) - listed): errs.append(f'control {c} belongs to no claim')
+    for e in errs: print(f'FAIL: claims: {e}')
+    print(f'claims ({script}): {nclaims} claims, {nctl} controls, {len(errs)} problems')
     return 1 if errs else 0
 
 
@@ -235,9 +346,13 @@ def main(a):
         e = expect(r)
         print(' '.join(k for k, v in e.items() if v) or '-')
     elif a[0] == 'sigill':
-        sigill(a[1], a[2], a[3] == '1', a[4] == '1')
+        sys.exit(sigill(a[1], a[2], a[3] == '1', a[4] == '1'))
     elif a[0] == 'required':
         print('\n'.join(required(a[1], opt(a, '--compilers'), opt(a, '--cpus'))))
+    elif a[0] == 'claims':
+        sys.exit(claims(a[1], a[2], a[3], a[4:]))
+    elif a[0] == 'litmus-gated':
+        print(repr(LITMUS))
     elif a[0] == 'join':
         sys.exit(join(a[1], a[2], opt(a, '--compilers'), opt(a, '--allow-skip'), opt(a, '--cpus')))
     else:

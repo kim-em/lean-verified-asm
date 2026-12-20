@@ -22,18 +22,21 @@
    every exit (compare-exchange: success `ok`, compare mismatch `mismatch`, and, through the
    forced copy, the weak store failure `weakfail`), with 8 directed values (0, 1, all ones, the
    sign bit, 0x55.., 0xaa.. and two with distinct bytes, so that a byte lost or moved shows) and
-   then REPS random ones:
+   then REPS random ones; the mismatch exit at least 8n times, the k-th expected value differing
+   from the object in bit k (mod 8n) alone, so that a comparison ignoring any bit is seen:
    the result register (the old value zero-extended, or the flag 0/1), the object and the
    expected slot as plain C computes them (cross-checked with GCC's __atomic builtins), every
    byte of both regions outside the object and the slot intact, every register outside the
    declared clobbers kept, NZCV kept unless the flags are declared, and sp kept. The value
    register carries random bits above the width. The forced copy's poison register differs from
    the object in every byte, and the slot must end with the observation, not the poison. The
-   retry copy (counter 1, an interference value) must show one injected retry: the old value is
-   the interference value, the object the operation applied to it, a strong compare-exchange
-   whose first comparison passed fails on the retry's, with the interference value in the slot,
-   and the counter is 0 afterwards; a strong compare-exchange must also succeed after a retry
-   whose interference value equals the expected one (exit `retryok`). A weak compare-exchange
+   retry copy (counter 1, an interference value differing from the object in one bit, each bit in
+   turn) must show one injected retry: the old value is the interference value, the object the
+   operation applied to it, a strong compare-exchange whose first comparison passed fails on the
+   retry's, with the interference value in the slot; a strong compare-exchange must also succeed
+   after a retry whose interference value equals the expected one (exit `retryok`, run first).
+   The counter ends 1 minus the times the loop reached its store-exclusive, which must be 2 (the
+   failure edge taken), or 1 for a strong compare-exchange whose reload then mismatches. A weak compare-exchange
    that fails on the `ok` exit is checked as a failure (the object unchanged, the result 0, the
    observation in the slot) and retried only if every check of it passes, at most 8 times.
    Ledger cases: `single ID`, `canary ID@OFFSET@EXIT`, `forced ID`, `retry ID`.
@@ -51,22 +54,27 @@
                             object ends the round all ones (zeros);
      fetch_nand             operand all ones (a NOT): init returned ceil(N/2) times and ~init
                             floor(N/2) times, and the object ends ~init;
-     exchange               the returned values and the final value are the written values and
-                            the initial one, as multisets;
+     exchange               in rounds from 0, each thread writing its own values t + 4i + 1
+                            (distinct within the round): from 0, the exchange that returned each
+                            value leads, through its written value, to the next, through every
+                            exchange of the round, to the round's final value (one chain);
      cas_*                  a C increment loop: the old values of the successes are exactly init + k,
                             each once, the object ends init + N, and a strong failure reports an
                             observation different from its expected value;
-     load, store            two writers alternate two patterns (through the store row, or the
-                            seq_cst store of the load row's size and path), two readers load (through
-                            the load row, or the relaxed load of the store row's): every value read
-                            is a pattern or the initial value (the patterns 0x1122334455667788
-                            and its complement, cut to the width, differ in every byte and half).
+     load, store            the object starts p0; two writers alternate p1 and p2 (through the
+                            store row, or the seq_cst store of the load row's size and path), two
+                            readers load (through the load row, or the relaxed load of the store
+                            row's): every value read is p0, p1 or p2, and the object ends p1 or p2
+                            (p1 0x1122334455667788, p2 its complement, p0 p1 ^ 0x3c.., cut to the
+                            width: pairwise different in every byte, and none 0).
    Ledger case: `race ID`.
 
    sigill: every row's function is called once with valid operands; a SIGILL is caught
    (sigsetjmp) and reported with its offset in the function: `SIGILL ID yes OFFSET fault=F` or
    `SIGILL ID no fault=F` (F: the generator's offset of the row's first LSE or ldapr instruction,
-   -1 if none), which matrix.py sigill judges against the expected mapping. */
+   -1 if none), then `SIGILL-END 942`, which matrix.py sigill judges against the expected mapping
+   (refusing a report without exactly one line per row and the end line). LXA_ATOMICS_SIGILL_STOP
+   (run.sh's control) stops it after that many rows. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
@@ -202,7 +210,9 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   uint64_t old = directed(k, n), v = directed(k < NDIRECTED ? (k + 3) % NDIRECTED : k, n), e = 0, poison = 0, inter = 0;
   if (r->op == CAS) {
     e = old;
-    if (x == EX_MISMATCH) e = old ^ ((k & 1) ? 1 : (1ull << (8 * n - 1)));
+    /* The k-th mismatch differs from the object in bit k (mod the width) alone: the caller runs
+       at least 8n of them, so a comparison that ignores any one bit is seen. */
+    if (x == EX_MISMATCH) e = old ^ (1ull << (k % (8 * n)));
     wr(slot, n, e);
   }
   if (r->op != FENCE) wr(obj, n, old);
@@ -221,7 +231,8 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   }
   if (x == EX_RETRY || x == EX_RETRYOK) {
     fn = r->retry;
-    inter = x == EX_RETRYOK ? old : (old ^ 0x2d2d2d2d2d2d2d2dull) & m;
+    /* retry: the interference value differs from the object in bit k (mod the width) alone. */
+    inter = x == EX_RETRYOK ? old : (old ^ (1ull << (k % (8 * n)))) & m;
     in[r->rk] = 1;
     in[r->ri] = inter;
   }
@@ -264,12 +275,20 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   }
   for (int i = 0; i < 30; i++) {
     if ((r->clob >> i) & 1) continue;
-    if ((x == EX_RETRY || x == EX_RETRYOK) && i == r->rk) continue;
+    if ((x == EX_RETRY || x == EX_RETRYOK) && i == r->rk) continue;   /* checked below */
     if (out[i] != in[i])
       FAILF("x%d changed (%#llx to %#llx), not declared clobbered", i, (unsigned long long)in[i],
             (unsigned long long)out[i]);
   }
-  if ((x == EX_RETRY || x == EX_RETRYOK) && out[r->rk] != 0) FAILF("the injected retry did not run (counter x%d = %llu)", r->rk, (unsigned long long)out[r->rk]);
+  /* The retry copy's counter ends 1 minus the times the loop reached its store-exclusive: 2
+     when the injected failure was retried (the failure edge taken), 1 for a strong
+     compare-exchange whose reload then fails the comparison. */
+  if (x == EX_RETRY || x == EX_RETRYOK) {
+    const long want = (x == EX_RETRY && r->op == CAS) ? 1 : 2, got = (long)(1 - out[r->rk]);
+    if (got != want)
+      FAILF("the loop reached its store-exclusive %ld times, want %ld (the injected failure %s)", got, want,
+            got < want ? "not retried" : "retried too often");
+  }
   if (!r->flags && (out[30] & 0xF0000000ull) != (in[30] & 0xF0000000ull))
     FAILF("NZCV changed (%#llx to %#llx), not declared clobbered", (unsigned long long)in[30], (unsigned long long)out[30]);
   if (out[31] != out[32] + (uint64_t)skew)
@@ -307,7 +326,8 @@ static int single(int reps, const char *only) {
         for (int j = 0; j < nx; j++) {
           const char *f = NULL;
           long calls = 0;
-          for (int k = 0; k < nk && !f; k++) {
+          const int kn = exits[j] == EX_MISMATCH && 8 * n > nk ? 8 * n : nk;   /* every bit */
+          for (int k = 0; k < kn && !f; k++) {
             f = one(r, off, exits[j], k); calls++;
             /* A weak compare-exchange may fail spuriously (architecturally allowed): a success
                case that failed, with every invariant of a failure checked, is retried up to 8
@@ -333,11 +353,13 @@ static int single(int reps, const char *only) {
       else printf("RUN forced %s %s done calls=%ld\n", r->id, cpu, fcalls);
     }
     if (r->retry) {
-      /* Every retry row the interference kind; a strong compare-exchange also the retryok kind. */
+      /* A strong compare-exchange the retryok kind first, then every retry row the interference
+         kind, with an interference value differing in each bit in turn. */
       const char *f = NULL;
       long calls = 0;
-      for (int k = 0; k < nk && !f; k++, calls++) f = one(r, 0, EX_RETRY, k);
+      const int kr = 8 * n > nk ? 8 * n : nk;
       if (r->op == CAS) for (int k = 0; k < nk && !f; k++, calls++) f = one(r, 0, EX_RETRYOK, k);
+      for (int k = 0; k < kr && !f; k++, calls++) f = one(r, 0, EX_RETRY, k);
       if (f) printf("RUN retry %s %s fail %s\n", r->id, cpu, f);
       else printf("RUN retry %s %s done calls=%ld\n", r->id, cpu, calls);
     }
@@ -357,8 +379,16 @@ struct rctx {
   long calls;                    /* the block calls this thread made */
   char err[256];
   pthread_barrier_t *bar;
-  uint64_t *shared;              /* or/and: thread 0's per-round verdict slot */
+  int xr, xrounds;               /* exchange: the operations a thread makes per round, the rounds */
+  uint64_t *fins;                /* exchange: the object at the end of each round (thread 0) */
 };
+
+/* The load and store races' patterns: p0 the initial value, p1 and p2 the writers'. They differ
+   pairwise in every byte, and none is 0. */
+static uint64_t pat(int k, uint64_t m) {
+  const uint64_t p1 = 0x1122334455667788ull;
+  return (k == 0 ? p1 ^ 0x3c3c3c3c3c3c3c3cull : k == 1 ? p1 : ~p1) & m;
+}
 
 static int cpus[4], ncpus;
 
@@ -413,6 +443,23 @@ static void *racer(void *arg) {
     }
     return 0;
   }
+  if (r->op == EXCHANGE) {
+    /* Rounds from 0, each thread writing its own values t + 4i + 1 (distinct in a round), so
+       that every returned value names the exchange it came from: the round's exchanges must
+       form one chain from 0 to the round's final value. */
+    for (int rd_ = 0; rd_ < c->xrounds; rd_++) {
+      if (c->t == 0) wr(c->obj, n, 0);
+      pthread_barrier_wait(c->bar);
+      for (int i = 0; i < c->xr; i++) {
+        call1(r, c->obj, slot, (uint64_t)(c->t + 4 * i + 1) & m, &res); c->calls++;
+        c->got[rd_ * c->xr + i] = res;
+      }
+      pthread_barrier_wait(c->bar);
+      if (c->t == 0) c->fins[rd_] = rd(c->obj, n);
+      pthread_barrier_wait(c->bar);
+    }
+    return 0;
+  }
   for (int i = 0; i < c->ops; i++) {
     switch (r->op) {
     case FETCH: {
@@ -427,10 +474,6 @@ static void *racer(void *arg) {
       c->got[c->ngot++] = res;
       break;
     }
-    case EXCHANGE:
-      call1(r, c->obj, slot, (uint64_t)(c->t + 4 * i + 1) & m, &res); c->calls++;
-      c->got[c->ngot++] = res;
-      break;
     case CAS: {
       uint64_t e = rd(c->obj, n);
       for (;;) {
@@ -446,14 +489,15 @@ static void *racer(void *arg) {
     }
     case LOAD: case STORE: {
       const struct arow *ld = r->op == LOAD ? r : c->peer, *st = r->op == STORE ? r : c->peer;
-      /* Two patterns with distinct bytes, complementary: a torn or byte-permuted value is neither. */
-      uint64_t p1 = 0x1122334455667788ull & m, p2 = ~p1 & m;
+      /* The object starts p0; two writers alternate p1 and p2: a value read that is none of
+         the three is torn, byte-permuted or invented. */
+      uint64_t p0 = pat(0, m), p1 = pat(1, m), p2 = pat(2, m);
       if (c->t < 2) { call1(st, c->obj, slot, (i + c->t) & 1 ? p2 : p1, NULL); c->calls++; }
       else {
         call1(ld, c->obj, slot, 0, &res); c->calls++;
-        if (res != 0 && res != p1 && res != p2 && !c->err[0])
-          snprintf(c->err, sizeof c->err, "torn value %#llx (patterns %#llx, %#llx)", (unsigned long long)res,
-                   (unsigned long long)p1, (unsigned long long)p2);
+        if (res != p0 && res != p1 && res != p2 && !c->err[0])
+          snprintf(c->err, sizeof c->err, "torn value %#llx (patterns %#llx, %#llx, %#llx)", (unsigned long long)res,
+                   (unsigned long long)p0, (unsigned long long)p1, (unsigned long long)p2);
       }
       break;
     }
@@ -488,7 +532,7 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   _Alignas(64) static unsigned char objbuf[64];
   unsigned char *obj = objbuf + 8;
   uint64_t init = r->op == FETCH && r->rmw == NAND ? (0x3c3c3c3c3c3c3c3cull & m) : (rnd(&rng) & m);
-  if (r->op == LOAD || r->op == STORE) init = 0;
+  if (r->op == LOAD || r->op == STORE) init = pat(0, m);
   if (r->op == FETCH && r->rmw == XOR) init = rnd(&rng) & 0xF;
   memset(objbuf, 0, sizeof objbuf);
   wr(obj, n, init);
@@ -497,10 +541,14 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   struct rctx c[4];
   pthread_t th[4];
   int total = 0;
+  /* exchange: rounds of xr operations a thread, its values below the width's range. */
+  const int xr = (uint64_t)M < (m - 1) / 4 ? M : (int)((m - 1) / 4), xrounds = M / xr;
+  uint64_t *fins = calloc((size_t)xrounds + 1, sizeof(uint64_t));
   for (int t = 0; t < 4; t++) {
     memset(&c[t], 0, sizeof c[t]);
     c[t].r = r; c[t].peer = peer; c[t].t = t; c[t].ops = M + (t == 0); c[t].obj = obj; c[t].init = init;
     c[t].got = calloc((size_t)c[t].ops + 1, sizeof(uint64_t)); c[t].bar = &bar;
+    c[t].xr = xr; c[t].xrounds = xrounds; c[t].fins = fins;
     total += c[t].ops;
   }
   for (int t = 0; t < 4; t++) pthread_create(&th[t], NULL, racer, &c[t]);
@@ -513,7 +561,43 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
     if (!res && c[t].calls == 0) { snprintf(buf, bl, "thread %d made no call", t); res = buf; }
   }
   uint64_t fin = rd(obj, n);
-  if (!res && r->op != LOAD && r->op != STORE && !(r->op == FETCH && (r->rmw == OR || r->rmw == AND))) {
+  if (!res && (r->op == LOAD || r->op == STORE) && fin != pat(1, m) && fin != pat(2, m)) {
+    snprintf(buf, bl, "final %#llx is no writer's pattern (%#llx, %#llx)", (unsigned long long)fin,
+             (unsigned long long)pat(1, m), (unsigned long long)pat(2, m));
+    res = buf;
+  }
+  if (!res && r->op == EXCHANGE) {
+    /* Per round: who[v] is the exchange (t * xr + i) that returned v; from 0, each exchange's
+       written value must lead to the next, through all 4 xr of them, to the final value. */
+    int *who = malloc(((size_t)4 * xr + 2) * sizeof(int));
+    for (int rd_ = 0; rd_ < xrounds && !res; rd_++) {
+      for (int v = 0; v <= 4 * xr; v++) who[v] = -1;
+      for (int t = 0; t < 4 && !res; t++)
+        for (int i = 0; i < xr && !res; i++) {
+          uint64_t v = c[t].got[rd_ * xr + i];
+          if (v > (uint64_t)(4 * xr)) {
+            snprintf(buf, bl, "round %d: thread %d got %#llx, never written", rd_, t, (unsigned long long)v); res = buf;
+          } else if (who[v] >= 0) {
+            snprintf(buf, bl, "round %d: %#llx returned twice", rd_, (unsigned long long)v); res = buf;
+          } else who[v] = t * xr + i;
+        }
+      uint64_t x = 0;
+      int steps = 0;
+      while (!res && who[x] >= 0 && steps <= 4 * xr) {
+        int op = who[x];
+        x = (uint64_t)(op / xr + 4 * (op % xr) + 1) & m;
+        steps++;
+      }
+      if (!res && (steps != 4 * xr || x != fins[rd_])) {
+        snprintf(buf, bl, "round %d: the chain from 0 has %d of %d exchanges and ends %#llx, the object %#llx",
+                 rd_, steps, 4 * xr, (unsigned long long)x, (unsigned long long)fins[rd_]);
+        res = buf;
+      }
+    }
+    free(who);
+  }
+  free(fins);
+  if (!res && r->op != LOAD && r->op != STORE && r->op != EXCHANGE && !(r->op == FETCH && (r->rmw == OR || r->rmw == AND))) {
     uint64_t *all = calloc((size_t)total + 1, sizeof(uint64_t)), *want = calloc((size_t)total + 1, sizeof(uint64_t));
     int na = 0, nw = 0;
     for (int t = 0; t < 4; t++) for (int i = 0; i < c[t].ngot; i++) all[na++] = c[t].got[i];
@@ -530,16 +614,10 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
         res = buf;
       }
     } else {
-      if (r->op == EXCHANGE) {
-        all[na++] = fin;
-        want[nw++] = init;
-        for (int t = 0; t < 4; t++) for (int i = 0; i < c[t].ops; i++) want[nw++] = (uint64_t)(t + 4 * i + 1) & m;
-      } else {
-        int down = r->op == FETCH && r->rmw == SUB;
-        for (int k = 0; k < total; k++) want[nw++] = (down ? init - (uint64_t)k : init + (uint64_t)k) & m;
-        uint64_t want_fin = (down ? init - (uint64_t)total : init + (uint64_t)total) & m;
-        if (fin != want_fin) { snprintf(buf, bl, "final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin); res = buf; }
-      }
+      int down = r->op == FETCH && r->rmw == SUB;
+      for (int k = 0; k < total; k++) want[nw++] = (down ? init - (uint64_t)k : init + (uint64_t)k) & m;
+      uint64_t want_fin = (down ? init - (uint64_t)total : init + (uint64_t)total) & m;
+      if (fin != want_fin) { snprintf(buf, bl, "final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin); res = buf; }
       if (!res) {
         qsort(all, (size_t)na, sizeof *all, cmpu64);
         qsort(want, (size_t)nw, sizeof *want, cmpu64);
@@ -587,23 +665,31 @@ static void on_ill(int sig, siginfo_t *si, void *uc) {
   siglongjmp(ill_jmp, 1);
 }
 
+/* One row's report: its function called once, a SIGILL caught (sigsetjmp) with its offset. */
+static __attribute__((noinline)) void sigill1(const struct arow *r) {
+  _Alignas(16) unsigned char o[16] = {0}, sl[16] = {0};
+  if (sigsetjmp(ill_jmp, 1) == 0) {
+    call1(r, o, sl, 1, NULL);
+    printf("SIGILL %s no fault=%d\n", r->id, r->fault);
+  } else {
+    printf("SIGILL %s yes %ld fault=%d\n", r->id, (long)(ill_addr - (uintptr_t)r->fn), r->fault);
+  }
+  fflush(stdout);
+}
+
 static int sigill(void) {
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_sigaction = on_ill;
   sa.sa_flags = SA_SIGINFO | SA_NODEFER;
   sigaction(SIGILL, &sa, NULL);
+  /* The early-exit self-test (run.sh): stop after this many rows, as a crash would. */
+  const int stop = getenv("LXA_ATOMICS_SIGILL_STOP") ? atoi(getenv("LXA_ATOMICS_SIGILL_STOP")) : ATOMICS_NROWS;
   for (int ri = 0; ri < ATOMICS_NROWS; ri++) {
-    const struct arow *r = &atomics_rows[ri];
-    _Alignas(16) unsigned char o[16] = {0}, sl[16] = {0};
-    if (sigsetjmp(ill_jmp, 1) == 0) {
-      call1(r, o, sl, 1, NULL);
-      printf("SIGILL %s no fault=%d\n", r->id, r->fault);
-    } else {
-      printf("SIGILL %s yes %ld fault=%d\n", r->id, (long)(ill_addr - (uintptr_t)r->fn), r->fault);
-    }
-    fflush(stdout);
+    if (ri == stop) return 0;
+    sigill1(&atomics_rows[ri]);
   }
+  printf("SIGILL-END %d\n", ATOMICS_NROWS);   /* every row reported */
   return 0;
 }
 
