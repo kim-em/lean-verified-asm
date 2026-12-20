@@ -14,10 +14,20 @@ Agents never act on `AeneasVerif/kraken`.
   float library required at its `v4.37.0` tag (`775e797c4`), then the toolchain bumped to
   `v4.38.0-rc1` (`70202c2b7` moves the `ToExpr` deriving import; `6819b3fa6` bumps
   `lean-toolchain`) and the float library required at its `v4.38.0-rc1` tag (`35c1bf141`).
-- **Pinned branch:** `prep/hwfloat-value-types` (`ced3a53db`): `integration` `35c1bf141` plus
-  one commit, the port to lean-hardware-float's value-type API (see the table). This repository
-  pins it, by its GitHub URL. It is not merged into `integration`; the branch is kept (never
-  deleted or force-pushed) because this repository's history pins its commits.
+- **Pinned branch:** `m20-integration` (`ac6419f05`): `prep/hwfloat-value-types` `ced3a53db`
+  with milestone 20's AArch64 topic branches merged, in this order, each by a merge commit:
+  `a64-ordered` (`cd651414a`), `a64-fuzz-readback` (`1301366e0`), `a64-exclusive`
+  (`ced8efe74`), `a64-lse` (`23f49ea29`) and `a64-tls-addend` (`da3c7fd31`); then two commits of
+  its own (see the second table). This repository pins it, by its GitHub URL. The conflicts were
+  between the topic branches' additions to the same lists, match arms and README sections, which
+  the merges keep side by side; `a64-exclusive` and `a64-lse` share one `MemWidth.W128` and one
+  `RegWidth.pair` (both branches carry the same `Syntax.lean` change), whose docstring names
+  both uses, the store-exclusive pair and the compare and swap pair. `integration` does not move
+  until the maintainer fast-forwards it.
+- **Previously pinned:** `prep/hwfloat-value-types` (`ced3a53db`): `integration` `35c1bf141`
+  plus one commit, the port to lean-hardware-float's value-type API (see the table). It is not
+  merged into `integration`; the branch is kept (never deleted or force-pushed) because this
+  repository's history pins its commits.
 - **lean-hardware-float:** `x64-sse-scalar` makes Kraken require the float library (a
   module-system revision, which Kraken, built with the module system, can import); this
   repository gets it through Kraken's manifest. Since `hwfloat-rename` Kraken requires it as
@@ -54,6 +64,11 @@ Statuses: *in progress*, *on the fork*, *offered*, *opened upstream* (by the hum
 | `SysV.Call` docstring states the floating-point environment assumption (see "Floating-point environment" below), replacing the MXCSR/x87 part of the `SysV.lean` TODO | `x64-packed-hwfloat` | on the fork | `9d064c654`, on top of `f122d7893`, the `integration` tip (fast-forwarded); documentation only |
 | the float library's rename: Kraken requires `hardwarefloat` from `kim-em/lean-hardware-float` at `c4fd9b38c` (was `x86float` from `kim-em/lean-x86-float` at `6e4f0bc52`) | `hwfloat-rename` | on the fork | `e250fa0bb`, based on `integration` `9d064c654` and fast-forwarded into it; `lakefile.toml` and `lake-manifest.json` only: the `X86Float.F32`/`F64` functions Kraken uses keep their names and values (asm tests 172/172 native and SDE, fuzzer 1000 sequences clean) |
 | AArch64 linked executables: `Kraken.AArch64.Executable.withResolver` (a separate constant from x64's `Kraken.Executable.withResolver`) and its simp lemmas, `LinkedFragmentSpec`, `step_at_withResolver`, `Eventually.append_left_withResolver`/`append_right_withResolver`; `kprologue` and `kstep` recognise the AArch64 form | `a64-linked` | on the fork | `f88280b3f`, based on `integration` `e250fa0bb` and fast-forwarded into it; AArch64-only apart from two lines in `Kraken/Tactics.lean` (the x64 code is unchanged); `resolver_toExecutable` is replaced by `step1_withResolver_resolver`; test `gotProgram` in `Kraken/AArch64/LabelSetTests.lean`. Needed by the milestone-16 lowering proofs; see gap L1 below |
+| AArch64 `dmb` (twelve barrier options), `ldar`/`ldapr` (FEAT_LRCPC) and `stlr` with byte and halfword forms, at a base register (`BaseAddrExpr`); a shared `checkAlignment` and `Effects.alignment_fault`: a misaligned ordered access faults (no FEAT_LSE2) | `a64-ordered` | on the fork | `cfc68692a`, four commits on `a64-groundwork` `604047588`, merged into `m20-integration` at `cd651414a`; sequential model: barriers are `next s`, orderings plain accesses. This repository decodes and checks nothing new: the encoder refuses the forms until milestone 20, step 20.5 |
+| AArch64 fuzzer and asm tests compare memory: `StateSummary.mem`, the 800 bytes of the stack mapping, read back on hardware (QEMU) and in Kraken | `a64-fuzz-readback` | on the fork | `36236c2d9`, seven commits on `a64-groundwork`, merged into `m20-integration` at `1301366e0`; test harness only |
+| the local exclusive monitor `MachineData.excl : Monitor` (`openAccess`, `exclusiveAccess r`, `unknown r`) and `MachineData.unknownMem`; `ldxr`/`ldaxr`/`ldxp`/`ldaxp`, `stxr`/`stlxr`/`stxp`/`stlxp` and `clrex`; the labelled choice `Effects.exclusive_pass` (the store-exclusive's outcome, both branches under `Effects.All`), `Effects.data_abort`, `NondetSupportingType.enumerated`, `Effects.runWith` | `a64-exclusive` | on the fork | `ae0aed6bb`, sixty-six commits on `a613b7182` (the merge of `a64-ordered` and `a64-fuzz-readback`), merged into `m20-integration` at `ced8efe74`; a plain store never clears the monitor (IMPLEMENTATION DEFINED, B2.12.1), so a store-exclusive after one may still fail, which every case allows. `MachineData` gains two fields, so this repository's `MachineData` literals and the `Agree` of its contracts name `excl` (`Clobbers.excl`) |
+| FEAT_LSE: `ldadd`/`ldclr`/`ldeor`/`ldset`/`swp` (`ATOMIC`, `AtomicOp`, `AtomicOrder`), `cas`, `casp` (`RegWidth.pair`, `MemWidth.W128`), with byte and halfword forms | `a64-lse` | on the fork | `cbf1b0e50`, ten commits on `a613b7182`, merged into `m20-integration` at `23f49ea29`; orderings have no effect in the sequential model; the atomics leave the exclusive monitor unchanged (a restriction to Arm's IMPLEMENTATION DEFINED choice, as for plain stores) |
+| AArch64 addends on the local-exec TLS operators, `:tprel_hi12:sym+A` and `:tprel_lo12_nc:sym-A` (`ConstExpr.add`/`sub` inside the operator); the printer quotes symbol names that are not identifiers (`3b236d7ca`) | `a64-tls-addend` | on the fork | `dee2e0c71`, ten commits on `a64-relocmods` `efc0a13e7`, merged into `m20-integration` at `da3c7fd31`; no semantics change (`TPREL(S+A)`) |
 | the float library's value-type API: Kraken requires `hardwarefloat` at `cc7213acf`, whose x86 API takes and returns `IEEEFloat.F32`/`F64` (and core `Int32`/`Int64`/`UInt64` for integers) instead of `BitVec` | `prep/hwfloat-value-types` | on the fork | `ced3a53db`, based on `integration` `35c1bf141` (not merged into it); `Kraken/X64/Semantics.lean` converts at the register boundary: lanes go in with `F32`/`F64.ofBits` and come out with `toBits`, integers with `Int32`/`Int64.ofBitVec` and `toBitVec`; the values are unchanged. x64 only; the AArch64 model is unchanged |
 
 Commits made directly on `integration` (interactions between topic branches, carried by the
@@ -63,6 +78,8 @@ second of the two branches when that one is offered upstream):
 |---|---|---|---|
 | `cmpxchg16b` uses `MachineData.linear` (segment base) for its alignment check, load and store | `5b766f986` | whichever of `x64-xadd-cmpxchg` / `x64-fs-segment` is offered second (its `lock` tests also need `x64-lock-prefix`) | on the fork |
 | the scalar SSE source/destination helpers take the `SymbolResolver`; parser tests spell `AddrExpr` with its segment field | `3c7208bc7` | `x64-sse-scalar` (offered after `x64-resolver-step` and `x64-fs-segment`) | on the fork |
+| (on `m20-integration`) the all-ones register state's hash under `v4.38.0-rc1`'s derived `Hashable`, which starts a structure's hash from its first field's: the `#guard` in `Kraken/AArch64/SemanticsTests.lean` | `4ac046759` | `a64-exclusive` (it adds the test; on `v4.37` the old value held) | on the fork |
+| (on `m20-integration`) the asm tests admit another section's data (`.pushsection` … `.popsection` with no instruction), which `a64-tls-addend`'s local-exec tests need under `a64-exclusive`'s directive refusal | `ac6419f05` | whichever of `a64-exclusive` / `a64-tls-addend` is offered second | on the fork |
 
 All branches are based on `bump/v4.37.0-rc2`, except `x64-fma` and `a64-groundwork` (based on
 `integration` `00992c82d`), `x64-packed-hwfloat` (based on `integration` `46dc5a28c`),

@@ -56,8 +56,8 @@ start:
 done:
 ⸩
 
-/-- `xN` holds the pool's 64 bits; every other general-purpose register, `sp`, the flags and
-memory are unchanged. -/
+/-- `xN` holds the pool's 64 bits; every other general-purpose register, `sp`, the flags, the
+exclusive monitor and memory (the known and the UNKNOWN bytes) are unchanged. -/
 theorem constLoad_correct (r : XReg) (c : Int64)
     [WellFormedLayout (constLoad r c)] (R : DataMem → Prop) :
     FragmentSpec (constLoad r c)
@@ -66,7 +66,8 @@ theorem constLoad_correct (r : XReg) (c : Int64)
       (fun s s' =>
         s'.regs.getXReg r = c.toUInt64 ∧
         (∀ r', r' ≠ r → s'.regs.getXReg r' = s.regs.getXReg r') ∧
-        s'.regs.SP = s.regs.SP ∧ s'.status = s.status ∧ s'.dmem = s.dmem) := by
+        s'.regs.SP = s.regs.SP ∧ s'.status = s.status ∧ s'.excl = s.excl ∧ s'.dmem = s.dmem ∧
+        s'.unknownMem = s.unknownMem) := by
   intro s h_mem
   -- Run to the exact final state first (`kstep` would unfold `getXReg` in the postcondition).
   refine eventually_weaken _
@@ -74,7 +75,7 @@ theorem constLoad_correct (r : XReg) (c : Int64)
       st.data = { s with regs := s.regs.setXReg r c.toBitVec }) _ _ ?_ ?_
   · rintro ⟨_, _⟩ ⟨hpc, rfl⟩
     exact ⟨hpc, getXReg_setXReg_self .., fun r' h => getXReg_setXReg_ne _ _ h, SP_setXReg .., rfl,
-      rfl⟩
+      rfl, rfl, rfl⟩
   change Eventually (step1 (constLoad r c).toExecutable) _
     ⟨s, (constLoad r c).toExecutable.startAddr⟩
   rw [← Kraken.Executable.addrOf_zero]

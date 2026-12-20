@@ -561,12 +561,13 @@ def EnterContract (c : CheckedFrameConfig) : Prop :=
 /-- **The epilogue leaves memory as it was** (proved: `leave_preservesMem`): its final memory equals its initial
 memory, so the rest of memory, and a result predicate over it (an `x8` buffer), survive. This
 does not exclude a store later undone; the block-invariants test rejects every epilogue store.
-`Clobbers` covers registers and flags only, hence this separate statement. -/
+`Clobbers` covers the UNKNOWN bytes but not the known ones, hence this separate statement
+(`memory`: the known and the UNKNOWN bytes). -/
 def LeavePreservesMem (c : CheckedFrameConfig) : Prop :=
   ∀ [WellFormedLayout (leave c).prog] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
     (t : MachineData),
     Kraken.FragmentSpec alignedStep (leave c).prog (FrameInv c.cfg e R ra t)
-      (fun s s' => s'.dmem = s.dmem)
+      (fun s s' => memory s' = memory s)
 
 /-- **The epilogue's contract** (without `ret`; proved: `leave_correct`): from `FrameInv`, an aligned run to its
 end in `AfterLeave`, `sp` aligned, only `leaveClobbers` changed, and memory unchanged. -/
@@ -575,7 +576,7 @@ def LeaveContract (c : CheckedFrameConfig) : Prop :=
     (t : MachineData),
     Kraken.FragmentSpec alignedStep (leave c).prog (FrameInv c.cfg e R ra t)
       (fun s s' => AfterLeave c.cfg e R ra t s' ∧ SpAligned s' ∧
-        (leave c).clobbers.Agree s s' ∧ s'.dmem = s.dmem)
+        (leave c).clobbers.Agree s s' ∧ memory s' = memory s)
 
 /-- The memory half of `LeaveContract`. -/
 theorem LeaveContract.preservesMem {c : CheckedFrameConfig} (h : LeaveContract c) :
@@ -1137,7 +1138,7 @@ def FunctionContract (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
     (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
       pc ≠ W.toExecutable.addrOf (before.length + j)) →
     d.disjoint (geometry c.cfg).leaveClobbers = true →
-    (∀ s s', d.AgreeOn s s' → s'.dmem = s.dmem → Q t s → Q t s') →
+    (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
     (geometry c.cfg).N + c.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat →
     (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s →
       Always I (gstepUntil alignedMachine SpAligned X atExit)
@@ -1399,7 +1400,8 @@ what `Frame.vaOps` gives in a frame's body, `FrameInvS.vaStart_operands`), and `
 `Varargs.start s o` runs aligned to its end and leaves the `va_list` of the plan's section 2:
 `__stack = E + stackOffset`, `__gr_top = E`, `__vr_top = E − alignUp G 16`, `__gr_offs = −G` and
 `__vr_offs = 0`, with the save area unchanged; it changes only `StartOps.clobbers o` (`S`, and
-`T` when used), not the flags, and no other memory. A `va_list` over the save area (say
+`T` when used), not the flags, and no other memory: no other known byte (the frame `F`) and no
+UNKNOWN byte (`Clobbers.Agree`, with no `unknown`). A `va_list` over the save area (say
 `va = save`) is excluded (`StartContract.va_ne_save`): it would overwrite saved arguments while
 still storing every field right. -/
 def StartContract (s : Start) (o : StartOps) : Prop :=

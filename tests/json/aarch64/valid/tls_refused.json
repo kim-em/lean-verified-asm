@@ -41,7 +41,7 @@
       {"comment": "a lone :tlsdesc_lo12:, and a descriptor call to a symbol that is not thread-local"},
       {"instr": {"op": "ADD_e", "size": 64, "dst": "x5", "src1": "x5", "src2": {"imm": ["lo12", {"sym": "tv", "modifier": "tlsdesc"}]}}},
       {"instr": {"op": "BLR_tlsdesc", "sym": "g", "target": "x1"}},
-      {"comment": "addends: local-exec (a printer gap) and initial-exec (none in AAELF64)"},
+      {"comment": "addends: local-exec (accepted, TPREL(S + A)) and initial-exec (none in AAELF64)"},
       {"instr": {"op": "MRS", "dst": "x0", "sysreg": "tpidr_el0"}},
       {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["hi12", ["add", {"sym": "tv", "modifier": "tprel"}, 4]], "shift": 12}}},
       {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", ["add", {"sym": "tv", "modifier": "tprel"}, 4]], "shift": 0}}},

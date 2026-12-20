@@ -41,17 +41,16 @@ generic constructor fits):
   and store offsets) is a plain integer: `as` reads Kraken's `#l` as an immediate, and other
   expressions are outside the shapes above;
 * the TLS forms (milestone 20, step 20.9; `tlsIssues`) are exactly the operators Kraken prints
-  for GNU `as` (`Kraken.AArch64.Print.symOperator`), each around a bare symbol (`sym m s`):
+  for GNU `as` (`Kraken.AArch64.Print.symOperator`), each around a symbol (`sym m s`):
   `adrp Xd, :gottprel:s` and `adrp Xd, :tlsdesc:s` (`pg_hi21`); the unsigned offset, without
   writeback, of a 64-bit `ldr Xt, [Xn, :gottprel_lo12:s]` or `ldr Xt, [Xn, :tlsdesc_lo12:s]`
   (`lo12`); the immediate of `add` without `lsl #12` as `:tlsdesc_lo12:s` or `:tprel_lo12_nc:s`
   (`lo12`), and with it as `:tprel_hi12:s` (`hi12`); and `.tlsdesccall s` before a `blr`
-  (`BLR_tlsdesc`). A TLS modifier anywhere else, or under another operator, is refused. An
-  addend is refused too: on the initial-exec and descriptor operators for good (AAELF64's
-  `G(GTPREL(S))` and `G(GTLSDESC(S))` take none, though `as` accepts one), and on the local-exec
-  ones (`TPREL(S + A)`, which the encoder takes) because the pinned Kraken printer renders only
-  a bare symbol under them (`tprelAddendGap`; Kraken's `a64-tls-addend`, step 20.3b, prints
-  addends). Which TLS accesses a program may make, in which sequences, is the code-model
+  (`BLR_tlsdesc`). A TLS modifier anywhere else, or under another operator, is refused. The
+  local-exec operators take an addend (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s-a`; `TPREL(S + A)`,
+  which the encoder takes and Kraken's printer prints since step 20.3b); the initial-exec and
+  descriptor ones take none (AAELF64's `G(GTPREL(S))` and `G(GTLSDESC(S))`, though `as` accepts
+  one). Which TLS accesses a program may make, in which sequences, is the code-model
   checker's (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Interface.checkCodeModel`);
 * nowhere `hi12` other than `:tprel_hi12:`, nor the current instruction's address
   (`before_current_instruction`, `after_current_instruction`, which Kraken prints as `.`);
@@ -227,7 +226,13 @@ def operation {w} : Operation w → List (Ctx × ConstExpr)
   | .REV16 .. | .REV32 .. | .EXTR .. | .LSLV .. | .LSRV .. | .ASRV .. | .RORV .. | .CSEL ..
   | .CSINC .. | .CSINV .. | .CSNEG .. | .CCMP_reg .. | .CCMP_imm .. | .CCMN_reg .. | .CCMN_imm ..
   | .BLR _ | .BLR_tlsdesc .. | .BR _ | .RET _ | .RETA _ | .NOP | .BTI _ | .PACISP _ | .AUTISP _
-  | .MRS .. | .BRK _ | .UDF _ => []
+  | .MRS .. | .BRK _ | .UDF _
+  -- Milestone 20's atomic forms: their address is a base register alone.
+  | .DMB _ | .CLREX | .LDAR .. | .LDARB .. | .LDARH .. | .LDAPR .. | .LDAPRB .. | .LDAPRH ..
+  | .STLR .. | .STLRB .. | .STLRH .. | .LDXR .. | .LDXRB .. | .LDXRH .. | .LDAXR .. | .LDAXRB ..
+  | .LDAXRH .. | .LDXP .. | .LDAXP .. | .STXR .. | .STXRB .. | .STXRH .. | .STLXR .. | .STLXRB ..
+  | .STLXRH .. | .STXP .. | .STLXP .. | .ATOMIC .. | .ATOMICB .. | .ATOMICH .. | .CAS .. | .CASB ..
+  | .CASH .. | .CASP .. => []
 
 /-- Every constant of an instruction, with where it appears. -/
 def instrConsts (i : Instr) : List (Ctx × ConstExpr) := operation i.operation
@@ -371,49 +376,11 @@ def tlsOperand : ConstExpr → Option (TlsOp × Kraken.Label × Int)
     | _ => none
   | _ => none
 
-/-- The refusal of a local-exec addend (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`): a printer gap.
-The encoder takes it (`TPREL(S + A)`), but the pinned Kraken printer renders a local-exec
-operator only around a bare symbol, and anything else as `:hi12:(s@tprel + a)`, which `as`
-rejects. Kraken's `a64-tls-addend` (milestone 20, step 20.3b) prints the addend; this refusal
-stands until the pin includes it. -/
-def tprelAddendGap : String :=
-  "a local-exec addend (`:tprel_hi12:s+a`, `:tprel_lo12_nc:s+a`), not supported yet: the pinned \
-    Kraken printer renders these operators only around a bare symbol (milestone 20, step 20.3b)"
-
-/-- A local-exec operand with an explicit zero addend, `sym tprel l + 0` or `sym tprel l - 0`
-(under `:hi12:` or `:lo12:`), as the bare `sym tprel l`; any other constant unchanged. GNU `as`
-reads `s+0` as `s`, and the encoder takes `TPREL(S + A)` with any `A`, but the pinned Kraken
-printer chooses the syntax by the expression's shape, so `sym tprel l + 0` prints as
-`:hi12:(l@tprel + 0)`, which `as` rejects: `printInstr` prints this form instead (Codex's round
-9). The initial-exec and descriptor operators take no addend, `+ 0` included: the encoder takes
-only a bare symbol there (`Encode.adrp`, `RelocKind.modLd64`), so this does not apply to them. -/
-def tlsZeroBare : ConstExpr → ConstExpr
-  | .lo12 x => .lo12 (bare x)
-  | .hi12 x => .hi12 (bare x)
-  | e => e
-where
-  bare : ConstExpr → ConstExpr
-    | e@(.add (.sym .tprel l) (.int64 k)) | e@(.sub (.sym .tprel l) (.int64 k)) =>
-      if k == 0 then .sym .tprel l else e
-    | e => e
-
-/-- The instruction with each local-exec operand's explicit zero addend dropped (`tlsZeroBare`):
-`add`'s immediate, the only place of the local-exec operators; every other instruction
-unchanged. -/
-def tlsZeroBareInstr : Instr → Instr
-  | ⟨w, .ADD_e d n (.imm { imm, shift })⟩ => ⟨w, .ADD_e d n (.imm { imm := tlsZeroBare imm, shift })⟩
-  | i => i
-
-/-- Kraken's printer after `tlsZeroBareInstr`: `aarch64`'s `printInstr`. -/
-def printInstr (i : Instr) : String := Kraken.AArch64.Print.instr (tlsZeroBareInstr i)
-
 /-- Why a TLS modifier in context `c` would not print faithfully or mean what the AST says, if
 the constant `e` has one (`hasTls`): it is not under one of the operators (`tlsOperand`), or the
-operator is out of its place (`TlsOp.allowedIn`), or its operand is not a bare symbol: an addend,
-even `+ 0`, on the initial-exec and descriptor operators for good (the encoder takes none); a
-nonzero one on the local-exec ones as a printer gap (`tprelAddendGap`). A local-exec explicit
-zero (`s+0`, `s-0`) is the bare symbol, as GNU `as` reads it, and `printInstr` prints it bare
-(`tlsZeroBare`). -/
+operator is out of its place (`TlsOp.allowedIn`), or it is an initial-exec or descriptor operator
+around an addend, even `+ 0` (the encoder takes none). The local-exec operators take any addend
+but `Int64.minValue` (`symAddend`), which Kraken's printer writes as `s+a` or `s-a`. -/
 def tlsIssues : Ctx × ConstExpr → List FormIssue
   | (c, e) =>
     if !hasTls e then [] else
@@ -423,8 +390,7 @@ def tlsIssues : Ctx × ConstExpr → List FormIssue
         `:tlsdesc:`, `:tlsdesc_lo12:`, `:tprel_hi12:` and `:tprel_lo12_nc:` of a symbol"]
     | some (op, _, _) =>
       if !op.allowedIn c then [.arch s!"{op.text} outside {op.places}"]
-      else if tlsZeroBare e matches .pg_hi21 (.sym _ _) | .lo12 (.sym _ _) | .hi12 (.sym _ _) then []
-      else if op.localExec then [.arch tprelAddendGap]
+      else if op.localExec || e matches .pg_hi21 (.sym _ _) | .lo12 (.sym _ _) then []
       else [.arch s!"an addend under {op.text} (AAELF64's G(GTPREL(S)) and G(GTLSDESC(S)) take \
         none, though GNU as accepts one)"]
 
@@ -606,7 +572,7 @@ search and `simp`. -/
   maxInstrSize := 4
   instrIssues := AArch64.instrIssues
   wordShape := AArch64.wordShape
-  printInstr := AArch64.printInstr
+  printInstr := Kraken.AArch64.Print.instr
   printWord := AArch64.printWord
   printCodeAlign := AArch64.codeAlign
   -- The CIE's data alignment factor is `-8`, and the CFA is `sp + 0` on entry.

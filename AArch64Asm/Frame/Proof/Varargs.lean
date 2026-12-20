@@ -559,7 +559,7 @@ theorem start_run {st : Start} {o : StartOps} {va sv cv : Int} {Rest : Mem 64 �
     rw [hg] at hm'
     have := h { s with dmem := m, regs := (s.regs.setXReg o.scratch.val
         ((BitVec.ofInt 32 (-((StartOps.vaList st o).grOffs.natAbs : Int))).setWidth 64)) }
-      hm' ⟨fun r hr => ?_, fun _ => by simp, fun _ => rfl, rfl, rfl⟩
+      hm' ⟨fun r hr => ?_, fun _ => by simp, fun _ => rfl, fun _ => rfl, fun _ => rfl, rfl, rfl⟩
       (hS _ (by simp))
     · exact idx_congr (by simp; omega) this
     · have : r ≠ o.scratch.val := by
@@ -585,7 +585,7 @@ theorem start_run {st : Start} {o : StartOps} {va sv cv : Int} {Rest : Mem 64 �
     have := h { s with dmem := m, regs := ((s.regs.setXReg o.scratch.addr
         (BitVec.ofInt 64 va)).setXReg o.scratch.val
         ((BitVec.ofInt 32 (-((StartOps.vaList st o).grOffs.natAbs : Int))).setWidth 64)) }
-      hm' ⟨fun r hr => ?_, fun _ => by simp, fun _ => rfl, rfl, rfl⟩
+      hm' ⟨fun r hr => ?_, fun _ => by simp, fun _ => rfl, fun _ => rfl, fun _ => rfl, rfl, rfl⟩
       (hS _ (by simp))
     · exact idx_congr (by simp; omega) this
     · have h1 : r ≠ o.scratch.val := by

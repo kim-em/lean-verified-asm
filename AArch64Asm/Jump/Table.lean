@@ -227,7 +227,7 @@ def Pre (jt : Kraken.Label) (cases : List Kraken.Label) (r : Regs) (A : Kraken.L
 (registers: `Clobbers.Agree` with `clobbers r`). -/
 def Post (cases : List Kraken.Label) (r : Regs) (A : Kraken.Label → Int64) (s : MachineData)
     (st : MachineState) : Prop :=
-  st.pc = A (cases.getD (s.regs.getXReg r.idx).toNat "") ∧ st.data.dmem = s.dmem
+  st.pc = A (cases.getD (s.regs.getXReg r.idx).toNat "") ∧ memory st.data = memory s
 
 theorem getD_eq {cs : List Kraken.Label} {i : Nat} (hi : i < cs.length) :
     cs.getD i "" = cs[i] := by
@@ -244,7 +244,7 @@ theorem toBr_runs (R : SymbolResolver) (jt : Kraken.Label) (cases : List Kraken.
     (hs : Pre jt cases r A Rm s) :
     Step.Run R W (fun st => st.pc = W.toExecutable.addrOf (k + 4) ∧
       st.data.regs.getXReg r.tmp = UInt64.ofBitVec (A (cases.getD (s.regs.getXReg r.idx).toNat "")).toBitVec ∧
-      st.data.dmem = s.dmem ∧ (clobbers r).Agree s st.data)
+      memory st.data = memory s ∧ (clobbers r).Agree s st.data)
       ⟨s, W.toExecutable.addrOf k⟩ := by
   obtain ⟨hi, hfit, hm⟩ := hs
   generalize hi' : (s.regs.getXReg r.idx).toNat = i at hi hfit ⊢
@@ -337,7 +337,7 @@ theorem table_jumps (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
     (hmem : s.dmem =⋆ DataImage A (entries cases) (A jt) ⋆ Rm) :
     Eventually (step1 (Executable.withResolver
         (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable Rs))
-      (fun st => st.pc = A cases[i] ∧ st.data.dmem = s.dmem ∧ (clobbers r).Agree s st.data)
+      (fun st => st.pc = A cases[i] ∧ memory st.data = memory s ∧ (clobbers r).Agree s st.data)
       ⟨s, (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
   have hsub := Sub.middle pfx (table bti jt cases r).prog rest
   have hadrp' : AdrpFits (A jt) (addrIn _ (midLayout pfx (table bti jt cases r).prog rest) 0) := by
@@ -367,7 +367,7 @@ theorem table_jumps_aligned (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label
     (hmem : s.dmem =⋆ DataImage A (entries cases) (A jt) ⋆ Rm) (ha : SpAligned s) :
     Eventually (alignedStep (Executable.withResolver
         (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable Rs))
-      (fun st => st.pc = A cases[i] ∧ st.data.dmem = s.dmem ∧ (clobbers r).Agree s st.data ∧
+      (fun st => st.pc = A cases[i] ∧ memory st.data = memory s ∧ (clobbers r).Agree s st.data ∧
         st.data.regs.SP = s.regs.SP)
       ⟨s, (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
   have hsub := Sub.middle pfx (table bti jt cases r).prog rest
@@ -432,7 +432,7 @@ theorem table_jumps_placed (Rs : SymbolResolver) (bti : Bti) (jt : Kraken.Label)
     Eventually (step1 (Executable.withResolver
         (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable Rs))
       (fun st => st.pc = (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf kc ∧
-        st.pc.toBitVec.toNat % 4 = 0 ∧ st.data.dmem = s.dmem ∧ (clobbers r).Agree s st.data)
+        st.pc.toBitVec.toNat % 4 = 0 ∧ memory st.data = memory s ∧ (clobbers r).Agree s st.data)
       ⟨s, (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf pfx.length⟩ := by
   have hA : A cases[i] = (pfx ++ ((table bti jt cases r).prog ++ rest)).toExecutable.addrOf kc := by
     have h1 := hres cases[i] (List.mem_cons_of_mem _ (List.getElem_mem hi))
@@ -532,7 +532,7 @@ and NZCV. -/
 theorem bound_runs (r : Regs) {n : Nat} (hn : n < 2 ^ 32)
     (hk : ∀ j < (bound r n).length, W[k + j]? = (bound r n)[j]?)
     (h : ∀ s', CondCode.CS.interp s'.status = decide (n ≤ (s.regs.getXReg r.idx).toNat) →
-      s'.regs.getXReg r.idx = s.regs.getXReg r.idx → s'.dmem = s.dmem →
+      s'.regs.getXReg r.idx = s.regs.getXReg r.idx → memory s' = memory s →
       (boundClobbers r).Agree s s' →
       Step.Run R W post ⟨s', W.toExecutable.addrOf (k + (bound r n).length)⟩) :
     Step.Run R W post ⟨s, W.toExecutable.addrOf k⟩ := by
@@ -590,7 +590,7 @@ index is below the table's length, and at `dflt` otherwise; memory is unchanged.
 def CheckedPost (cases : List Kraken.Label) (dflt : Kraken.Label) (r : Regs)
     (A : Kraken.Label → Int64) (s : MachineData) (st : MachineState) : Prop :=
   st.pc = (if (s.regs.getXReg r.idx).toNat < cases.length
-    then A (cases.getD (s.regs.getXReg r.idx).toNat "") else A dflt) ∧ st.data.dmem = s.dmem
+    then A (cases.getD (s.regs.getXReg r.idx).toNat "") else A dflt) ∧ memory st.data = memory s
 
 /-- The bounds-checked dispatch's clobbers: the dispatch's, and NZCV. -/
 def checkedClobbers (r : Regs) : Clobbers := { xregs := [r.idx, r.tmp], nzcv := true }
@@ -620,7 +620,8 @@ theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List
       List.getElem?_append_left hj]) ?_
   intro s' hcs hidx hm hag
   have hagree : (boundClobbers r).Sub (checkedClobbers r) :=
-    ⟨by simp [checkedClobbers], fun h => by simp at h, fun _ => rfl⟩
+    ⟨by simp [checkedClobbers], fun h => by simp at h, fun _ => rfl, fun h => by simp at h,
+      fun h => by simp at h⟩
   have hkb : W[k + (bound r cases.length).length]? = some (bhs dflt) := by
     rw [hget _ (by simp [checkCode]), checkCode, List.append_assoc,
       List.getElem?_append_right (by omega)]
@@ -641,13 +642,14 @@ theorem checked_runs (R : SymbolResolver) (jt dflt : Kraken.Label) (cases : List
           List.getElem?_append_right (by simp [checkCode])]
         congr 1; simp [checkCode]; omega)
       A (fun x hx => hres x (List.mem_cons_of_mem _ hx)) Rm s'
-      ⟨by rw [hidx]; exact hin, by rw [hidx]; exact hfit hin, hm ▸ hmem⟩
+      ⟨by rw [hidx]; exact hin, by rw [hidx]; exact hfit hin, dmem_of_memory hm ▸ hmem⟩
     refine eventually_weaken _ _ _ _ ?_ hd
     rintro st ⟨⟨hpc, hm'⟩, ha⟩
     refine ⟨⟨?_, hm'.trans hm⟩, ?_⟩
     · rw [hpc, hidx]; simp [hin]
     · exact (hag.trans ha).mono ⟨by simp [checkedClobbers, clobbers],
-        fun h => by simp [clobbers] at h, fun _ => rfl⟩
+        fun h => by simp [clobbers] at h, fun _ => rfl, fun h => by simp [clobbers] at h,
+        fun h => by simp [clobbers] at h⟩
 
 /-- **`Jump.tableChecked`**: `Jump.table` behind a bounds check (`checkCode`): any index is
 allowed, and an index `≥ n` (unsigned) goes to `dflt`. NZCV is clobbered as well. The length
@@ -683,7 +685,7 @@ theorem checked_traps {G : Type} (R : SymbolResolver) (jt dflt : Kraken.Label)
     (t : Terminal G) (hrf : ResolverFree machine t.prog) {lt : WellFormedLayout t.prog} {j : Nat}
     (hsub : Sub t.prog W j) (hd : A dflt = W.toExecutable.addrOf j) (g : G) (s : MachineData)
     (hs : CheckedPre jt cases r A Rm s) (hout : cases.length ≤ (s.regs.getXReg r.idx).toNat)
-    (ht : ∀ s', (checkedClobbers r).Agree s s' → s'.dmem = s.dmem → t.pre lt g s') :
+    (ht : ∀ s', (checkedClobbers r).Agree s s' → memory s' = memory s → t.pre lt g s') :
     Step.Run R W (fun st => @AtBrk t.prog lt.toLayout st ∧ AtBrk W st ∧
       ∃ s', (checkedClobbers r).Agree s s' ∧ t.post lt g s' st.data ∧ t.clobbers.Agree s' st.data)
       ⟨s, W.toExecutable.addrOf k⟩ := by

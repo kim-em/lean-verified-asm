@@ -766,18 +766,27 @@ def genGot (m : Mode) : Gen Unit := do
 def tlsSym (m : SymModifier) (r : Ref) : Tgt := fun k => .sym m (r.label k)
 
 /-- `i` printed with its operand `op` (Kraken's printing of a bare TLS operand) given the addend
-`a`, in GNU's syntax (`:tprel_lo12_nc:ext+16`): Kraken's printer renders a TLS operand with an
-addend only from milestone 20's printer change (step 20.3b), so these samples are written by
-hand. -/
+`a`, in GNU's syntax (`:gottprel_lo12:ext+8`): Kraken's printer renders an addend only under the
+local-exec operators (step 20.3b), so the initial-exec and descriptor samples with one, which
+the checker refuses, are written by hand. -/
 def withAddend (i : Instr) (op : String) (a : Int) : String :=
   let t := if a < 0 then s!"{op}-{-a}" else s!"{op}+{a}"
   (Print.instr i).replace op t
 
+/-- `i`, of the TP-relative operators of `ext`, in GNU's syntax (`:tprel_hi12:ext`,
+`:tprel_lo12_nc:ext`): Kraken's printer renders those only in `add`'s two forms
+(`:tprel_hi12:` with `lsl #12`, an unshifted `:tprel_lo12_nc:`, `Print.addSrc`), and elsewhere
+prints `:hi12:`/`:lo12:` of `ext@tprel`, which `as` rejects; so the misplaced ones are written by
+hand, and `as` still decides what it makes of each. -/
+def gnuTprel (i : Instr) : String :=
+  ((Print.instr i).replace ":lo12:ext@tprel" ":tprel_lo12_nc:ext").replace ":hi12:ext@tprel"
+    ":tprel_hi12:ext"
+
 /-- AAELF64's TLS forms (`TLSLE_ADD_TPREL_HI12` and `_LO12_NC`, `TLSIE_ADR_GOTTPREL_PAGE21`
 and `_LD64_GOTTPREL_LO12_NC`, `TLSDESC_ADR_PAGE21`, `_LD64_LO12`, `_ADD_LO12` and `_CALL`) of
 the global symbols `ext` and `ext2` (not of local labels, as the GOT forms), with random
-registers, at both widths where the `add` has them; the local-exec ones with addends (by hand,
-`withAddend`). Then each modifier where its relocation does not go: GNU `as` assembles many of
+registers, at both widths where the `add` has them; the local-exec ones with addends of both
+signs, as Kraken prints them (`s+a`, `s-a`, `s+-a`). Then each modifier where its relocation does not go: GNU `as` assembles many of
 these (a `:lo12:` with `lsl #12`, keeping the shift; a `:tprel_hi12:` without, adding it; the
 GOT-indirect and descriptor `:lo12:` in any load or store, with the 64-bit relocation; their
 addends, which the relocations don't take; a TP-relative load, `TLSLE_LDST64_TPREL_LO12_NC`),
@@ -802,39 +811,40 @@ def genTls (m : Mode) : Gen Unit := do
         for (e, sh) in [(tlsSym .tprel r, ImmShift.S12), (tlsSym .tprel r, .S0), (tlsSym .tlsdesc r, .S0)] do
           let d ← liftG reg; let n ← liftG reg
           emit cls fun i => add w d n (if sh == .S12 then .hi12 (e i) else .lo12 (e i)) sh
-  -- The local-exec addends, of both signs, by hand; and an explicit zero, which GNU `as` reads
-  -- as the bare symbol and the printer's rules accept (`AArch64.tlsZeroBare`).
+  -- The local-exec addends, of both signs and both shapes (`ext+a` and `ext-a`, so a negative
+  -- one prints as `ext+-8` or `ext--8`), and an explicit zero, as Kraken prints them.
   for a in [16, -8, 4096, 0xfff, -0x1000, 0] do
     let d ← liftG reg; let n ← liftG reg
     let e := ConstExpr.sym .tprel "ext"
-    let withA := if a < 0 then ConstExpr.sub e (ci (-a)) else .add e (ci a)
-    emit cls (fun _ => add .W64 d n (.lo12 withA) .S0)
-      (some (withAddend (add .W64 d n (.lo12 e) .S0) ":tprel_lo12_nc:ext" a))
-    emit cls (fun _ => add .W64 d n (.hi12 withA) .S12)
-      (some (withAddend (add .W64 d n (.hi12 e) .S12) ":tprel_hi12:ext" a))
+    for withA in [ConstExpr.add e (ci a), .sub e (ci (-a))] do
+      emit' cls (add .W64 d n (.lo12 withA) .S0)
+      emit' cls (add .W64 d n (.hi12 withA) .S12)
+  -- A misplaced TP-relative operator of `ext`, in GNU's spelling (`gnuTprel`).
+  let tp := ConstExpr.sym .tprel "ext"
+  let emitTp (i : Instr) : Gen Unit := emit cls (fun _ => i) (some (gnuTprel i))
   -- Misplaced: the shifts.
-  emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .tprel .ext i)) .S12
+  emitTp (add .W64 1 2 (.lo12 tp) .S12)
   emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) .S12
-  emit cls fun i => add .W64 1 2 (.hi12 (tlsSym .tprel .ext i)) .S0
+  emitTp (add .W64 1 2 (.hi12 tp) .S0)
   -- In the other instructions: every single load and store but the 64-bit `ldr`, `adds`, `sub`,
   -- `subs`, writeback, a pair, an unscaled access, the other operator, the other modifier.
   for (_, _, mk) in singles.drop 1 do
     emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩
     emit cls fun i => mk 1 ⟨rs .W64 2, .imm ⟨.lo12 (tlsSym .tlsdesc .ext i), none⟩⟩
   for k in [1, 2, 3] do
-    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.lo12 (tlsSym .tprel .ext i), .S0⟩)
-    emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.hi12 (tlsSym .tprel .ext i), .S12⟩)
+    emitTp (addSubE k .W64 1 2 (.imm ⟨.lo12 tp, .S0⟩))
+    emitTp (addSubE k .W64 1 2 (.imm ⟨.hi12 tp, .S12⟩))
     emit cls fun i => addSubE k .W64 1 2 (.imm ⟨.lo12 (tlsSym .tlsdesc .ext i), .S0⟩)
   emit cls fun i => ldr 1 2 (.lo12 (tlsSym .gottprel .ext i)) (some .Pre)
   emit cls fun i => ldr 1 2 (.lo12 (tlsSym .tlsdesc .ext i)) (some .Post)
   emit cls fun i => ⟨.W64, .LDP .X0 .X1 ⟨.X2, .imm ⟨.lo12 (tlsSym .gottprel .ext i), none⟩⟩⟩
   emit cls fun i => ⟨.W64, .LDUR .X0 ⟨.X1, .lo12 (tlsSym .tlsdesc .ext i)⟩⟩
-  emit cls fun i => ldr 0 1 (.lo12 (tlsSym .tprel .ext i))
-  emit cls fun i => ldr 0 1 (.hi12 (tlsSym .tprel .ext i))
+  emitTp (ldr 0 1 (.lo12 tp))
+  emitTp (ldr 0 1 (.hi12 tp))
   emit cls fun i => ldr 0 1 (.pg_hi21 (tlsSym .gottprel .ext i))
   emit cls fun i => ⟨.W64, .ADRP .X0 (.pg_hi21 (tlsSym .tprel .ext i))⟩
   emit cls fun i => ⟨.W64, .ADRP .X0 (.lo12 (tlsSym .gottprel .ext i))⟩
-  emit cls fun i => ⟨.W64, .ADRP .X0 (.hi12 (tlsSym .tprel .ext i))⟩
+  emitTp ⟨.W64, .ADRP .X0 (.hi12 tp)⟩
   emit cls fun i => add .W64 1 2 (.lo12 (tlsSym .gottprel .ext i)) .S0
   emit cls fun i => add .W64 1 2 (.hi12 (tlsSym .tlsdesc .ext i)) .S12
   emit cls fun i => add .W64 1 2 (.hi12 (lbl .ext i)) .S12
@@ -1181,9 +1191,10 @@ def gotMisuseAssembles (i : Instr) : Bool :=
 
 /-- The documented refusals GNU `as` must accept (2.46): the literal loads, the misplaced GOT
 modifiers it accepts (`gotMisuseAssembles`), and the misplaced TLS modifiers `modifierWhy`
-names, so that a broken fixture or printing (`:gto:`) is not taken for an expected rejection.
-(`as` rejects the other misplaced GOT modifiers, in `add`, with writeback, in pairs, with an
-addend, and the TLS ones `modifierWhy.tlsOther` names: those may go either way.) -/
+names (the TP-relative ones in GNU's spelling, `gnuTprel`), so that a broken fixture or printing
+(`:gto:`) is not taken for an expected rejection. (`as` rejects the other misplaced GOT
+modifiers, in `add`, with writeback, in pairs, with an addend, and the TLS ones
+`modifierWhy.tlsOther` names: those may go either way.) -/
 def mustAssemble (i : Instr) (why : String) : Bool :=
   why == "a literal load (decision D6)" || (why == modifierWhy.gotWhy && gotMisuseAssembles i) ||
     [modifierWhy.tlsShift, modifierWhy.tlsNoShift, modifierWhy.tlsAddend, modifierWhy.tlsNarrow,
@@ -1922,32 +1933,22 @@ def issueText : VerifiedAsm.FormIssue → String
   | .arch w => w
   | e => reprStr e
 
-/-- Whether an issue is the printer's rules' refusal of a local-exec addend, a printer gap until
-the Kraken pin prints one (milestone 20, step 20.3b; `AArch64.tprelAddendGap`). Every other TLS
-form the encoder takes prints faithfully (step 20.9). -/
-def tlsIssue (x : VerifiedAsm.FormIssue) : Bool :=
-  x == .arch AArch64Asm.AArch64.tprelAddendGap
-
 def issues (m : Mode) (seed : Nat) : IO UInt32 := do
   let mut byIssue : Std.HashMap String (Nat × String) := {}
   let mut clean := 0
-  let mut tls := 0
   let mut failures : Array String := #[]
   let all := insts m seed
   for i in all do
     let iss := AArch64Asm.AArch64.instrIssues i.instr
     if !i.accepted then continue
     if iss.isEmpty then clean := clean + 1; continue
-    -- A local-exec addend encodes as GNU `as` does, and the printer's rules refuse it until the
-    -- Kraken pin prints it (step 20.3b).
-    if tlsForm i.instr && iss.all tlsIssue then tls := tls + 1; continue
     failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): encodes as GNU as does, but instrIssues gives {iss.map issueText}"
     for x in iss do
       let t := issueText x
       let (n, ex) := byIssue.getD t (0, i.text)
       byIssue := byIssue.insert t (n + 1, ex)
   let acc := (all.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully, {tls} local-exec addends refused until the Kraken pin prints them (step 20.3b); refused by the printer's rules:"
+  IO.println s!"a64-encoding-oracle: instrIssues: {clean} of the {acc} accepted samples print faithfully; refused by the printer's rules:"
   for (t, n, ex) in byIssue.toList.mergeSort (fun a b => a.1 ≤ b.1) do
     IO.println s!"  {n}: {t} (e.g. {ex})"
   for f in failures.toList.take 50 do IO.eprintln s!"FAIL {f}"

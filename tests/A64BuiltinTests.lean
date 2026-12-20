@@ -6,6 +6,7 @@ import AArch64Asm.Builtin.Spec
 import AArch64Asm.Select.Spec
 import AArch64Asm.Const.MovImm
 import AArch64Asm.Interface
+import A64AgreeParts
 
 /-!
 # Unit tests of the AArch64 builtins, `Select` and `Const.movImm`
@@ -168,9 +169,7 @@ def runs (p : Code) (s : MachineData) (dst : XReg) (expect : Nat) : Bool :=
   | .error _ => false
   | .ok s' =>
     (s'.regs.getXReg dst).toNat == expect &&
-      xregs.all (fun r => r == dst || s'.regs.getXReg r == s.regs.getXReg r) &&
-      s'.regs.SP == s.regs.SP && s'.status == s.status && s'.dmem == s.dmem &&
-      s'.tpidrEL0 == s.tpidrEL0 && s'.pauth == s.pauth
+      A64AgreeParts.agrees { xregs := [dst] } s s' && s'.dmem == s.dmem
 
 /-! ### `Nat` models -/
 

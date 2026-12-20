@@ -114,27 +114,253 @@ theorem undefined {α : Type} [Kraken.NondetSupportingType α] {k k' : α → Ef
     (h : ∀ x, KeepsSp v (k x) (k' x)) : KeepsSp v (.undefined k) (.undefined k') :=
   fun P hP x => h x P (hP x)
 
+/-- An effect that reaches an `exclusive_pass` keeps `sp` if both of its outcomes do. -/
+theorem exclusivePass {k k' : Bool → Effects} (h : ∀ b, KeepsSp v (k b) (k' b)) :
+    KeepsSp v (.exclusive_pass k) (.exclusive_pass k') := by
+  intro P hP
+  rw [Kraken.Effects.All_exclusive_pass] at hP ⊢
+  exact ⟨h false P hP.1, h true P hP.2⟩
+
+theorem requireRead {a : BitVec 64} {n : UInt64} {ok ok' : Unit → Effects}
+    (h : KeepsSp v (ok ()) (ok' ())) :
+    KeepsSp v (Kraken.require_access .require_read_access a n ok)
+      (Kraken.require_access .require_read_access a n ok') := by
+  intro P hP
+  rw [Kraken.Effects.All_require_read_access] at hP ⊢
+  exact h P hP
+
+theorem requireWrite {a : BitVec 64} {n : UInt64} {ok ok' : Unit → Effects}
+    (h : KeepsSp v (ok ()) (ok' ())) :
+    KeepsSp v (Kraken.require_access .require_write_access a n ok)
+      (Kraken.require_access .require_write_access a n ok') := by
+  intro P hP
+  rw [Kraken.Effects.All_require_write_access] at hP ⊢
+  exact h P hP
+
+/-- A read of `n` bytes of memory, some of them UNKNOWN, keeps `sp` if its continuation does. -/
+theorem readBytes {s : MachineData} {a : BitVec 64} {n : Nat} {k k' : List UInt8 → Effects}
+    (h : ∀ bs, KeepsSp v (k bs) (k' bs)) :
+    KeepsSp v (s.readBytes a n k) (s.readBytes a n k') := by
+  induction n generalizing a k k' with
+  | zero => exact h []
+  | succ n ih =>
+    simp only [MachineData.readBytes]
+    split
+    · exact ih fun bs => h _
+    · exact undefined fun _ => ih fun bs => h _
+
+/-- A device callback never completes (`nonmem_load` and `nonmem_store` admit no final state), so
+neither does the view of memory it is given. -/
+theorem deviceView {s : MachineData} {k k' : _ → Effects}
+    (h : ∀ d P, ¬ (k d).All P) : KeepsSp v (s.deviceView k) (s.deviceView k') := by
+  intro P hP
+  simp only [MachineData.deviceView] at hP
+  split at hP
+  · exact (h _ _ hP).elim
+  · exact (h _ _ (hP fun _ => 0)).elim
+
 /-- A load keeps `sp` if its continuation does: a load changes only memory. -/
 theorem load {s : MachineData} {a : BitVec 64} {w : MemWidth}
     {ret ret' : w.type → MachineData → Effects}
     (h : ∀ x s', s'.regs.SP = s.regs.SP → KeepsSp v (ret x s') (ret' x s')) :
     KeepsSp v (s.load a w ret) (s.load a w ret') := by
-  intro P hP
-  simp only [MachineData.load, Kraken.Effects.All_require_read_access] at hP ⊢
+  unfold MachineData.load
+  refine requireRead ?_
   split
-  · rename_i heq; simp only [heq] at hP; exact h _ _ rfl P hP
-  · rename_i heq; simp only [heq, Kraken.Effects.All] at hP
+  · exact h _ _ rfl
+  · split
+    · exact readBytes fun _ => h _ _ rfl
+    · exact deviceView fun _ _ hk => by simpa only [Kraken.Effects.All] using hk
 
 /-- A store keeps `sp` if its continuation does. -/
 theorem store {s : MachineData} {a : BitVec 64} {w : MemWidth} {x : w.type}
     {ret ret' : MachineData → Effects}
     (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (ret s') (ret' s')) :
     KeepsSp v (s.store a x ret) (s.store a x ret') := by
-  intro P hP
-  simp only [MachineData.store, Kraken.Effects.All_require_write_access] at hP ⊢
+  unfold MachineData.store
+  refine requireWrite ?_
   split
-  · rename_i heq; simp only [heq] at hP; exact h _ (by rfl) P hP
-  · rename_i heq; simp only [heq, Kraken.Effects.All] at hP
+  · exact h _ rfl
+  · split
+    · exact h _ rfl
+    · exact deviceView fun _ _ hk => by simpa only [Kraken.Effects.All] using hk
+
+theorem setRegOrZr {s : MachineData} {w : RegWidth} {r : RegOrZr w} {x : w.type}
+    {ret ret' : MachineData → Effects}
+    (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (ret s') (ret' s')) :
+    KeepsSp v (s.setRegOrZr r x ret) (s.setRegOrZr r x ret') :=
+  h _ (SP_setRegOrZr _ _ _)
+
+/-- Making bytes UNKNOWN keeps `sp`. -/
+theorem unknownAt {s : MachineData} {a : BitVec 64} {n : Nat} {k k' : MachineData → Effects}
+    (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (k s') (k' s')) :
+    KeepsSp v (s.unknownAt a n k) (s.unknownAt a n k') := by
+  induction n generalizing s a with
+  | zero => exact h _ rfl
+  | succ n ih =>
+    simp only [MachineData.unknownAt]
+    split
+    · exact undefined fun _ => ih fun s' hs => h s' hs
+    · exact ih h
+
+theorem baseCheckSPAlignment {m : BaseAddrExpr} {s : MachineData} {ok ok' : Unit → Effects}
+    (h : KeepsSp v (ok ()) (ok' ())) :
+    KeepsSp v (m.checkSPAlignment s ok) (m.checkSPAlignment s ok') := by
+  intro P hP
+  rcases m with ⟨⟨_ | _, _⟩⟩ <;> simp only [BaseAddrExpr.checkSPAlignment] at hP ⊢
+  · exact h P hP
+  · split at hP
+    · exact hP.elim
+    · rename_i hc; simp only [hc]; exact h P hP
+
+theorem checkAlignment {a : BitVec 64} {n : Nat} {ok ok' : Unit → Effects}
+    (h : KeepsSp v (ok ()) (ok' ())) :
+    KeepsSp v (Kraken.AArch64.checkAlignment a n ok) (Kraken.AArch64.checkAlignment a n ok') := by
+  unfold Kraken.AArch64.checkAlignment
+  split
+  · exact fail fun _ h => h
+  · exact h
+
+theorem baseLoad {m : BaseAddrExpr} {s : MachineData} {w : MemWidth}
+    {ret ret' : w.type → MachineData → Effects}
+    (h : ∀ x s', s'.regs.SP = s.regs.SP → KeepsSp v (ret x s') (ret' x s')) :
+    KeepsSp v (m.interpLoad s ret) (m.interpLoad s ret') :=
+  baseCheckSPAlignment (checkAlignment (load h))
+
+theorem baseStore {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {x : w.type}
+    {ret ret' : MachineData → Effects}
+    (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (ret s') (ret' s')) :
+    KeepsSp v (m.interpStore s x ret) (m.interpStore s x ret') :=
+  baseCheckSPAlignment (checkAlignment (store h))
+
+theorem atomic {m : BaseAddrExpr} {s : MachineData} {n : Nat} {body body' : BitVec 64 → Effects}
+    (h : ∀ a, KeepsSp v (body a) (body' a)) :
+    KeepsSp v (m.interpAtomic s n body) (m.interpAtomic s n body') :=
+  baseCheckSPAlignment (checkAlignment (requireRead (requireWrite (h _))))
+
+theorem atomicOp {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {op : AtomicOp} {x : w.type}
+    {ret ret' : w.type → MachineData → Effects}
+    (h : ∀ x s', s'.regs.SP = s.regs.SP → KeepsSp v (ret x s') (ret' x s')) :
+    KeepsSp v (m.interpAtomicOp s op x ret) (m.interpAtomicOp s op x ret') :=
+  atomic fun _ => load fun _ _ h₁ => store fun _ h₂ => h _ _ (h₂.trans h₁)
+
+theorem writeFailedCAS {s : MachineData} {wr wr' : (MachineData → Effects) → Effects}
+    {ret ret' : MachineData → Effects} (hw : KeepsSp v (wr ret) (wr' ret'))
+    (h : KeepsSp v (ret s) (ret' s)) :
+    KeepsSp v (Kraken.AArch64.writeFailedCAS s wr ret) (Kraken.AArch64.writeFailedCAS s wr' ret') :=
+  undefined fun b => by cases b <;> simpa using ‹_›
+
+theorem cas {m : BaseAddrExpr} {s : MachineData} {w : MemWidth} {c x : w.type}
+    {ret ret' : w.type → MachineData → Effects}
+    (h : ∀ x s', s'.regs.SP = s.regs.SP → KeepsSp v (ret x s') (ret' x s')) :
+    KeepsSp v (m.interpCAS s c x ret) (m.interpCAS s c x ret') := by
+  refine atomic fun _ => load fun o s₁ h₁ => ?_
+  split
+  · exact store fun _ h₂ => h _ _ (h₂.trans h₁)
+  · exact writeFailedCAS (store fun _ h₂ => h _ _ (h₂.trans h₁)) (h _ _ h₁)
+
+theorem casp {m : BaseAddrExpr} {s : MachineData} {w : RegWidth} {c₁ c₂ x₁ x₂ : w.type}
+    {ret ret' : w.type → w.type → MachineData → Effects}
+    (h : ∀ x y s', s'.regs.SP = s.regs.SP → KeepsSp v (ret x y s') (ret' x y s')) :
+    KeepsSp v (m.interpCASP s c₁ c₂ x₁ x₂ ret) (m.interpCASP s c₁ c₂ x₁ x₂ ret') := by
+  refine atomic fun _ => load fun o s₁ h₁ => ?_
+  dsimp only
+  split
+  · exact store fun _ h₂ => h _ _ _ (h₂.trans h₁)
+  · exact writeFailedCAS (store fun _ h₂ => h _ _ _ (h₂.trans h₁)) (h _ _ _ h₁)
+
+theorem loadExclusive {m : BaseAddrExpr} {s : MachineData} {n : Nat} {pair : Bool}
+    {ld ld' : BitVec 64 → MachineData → Effects}
+    (h : ∀ a s', s'.regs.SP = s.regs.SP → KeepsSp v (ld a s') (ld' a s')) :
+    KeepsSp v (m.interpLoadExclusive s n pair ld) (m.interpLoadExclusive s n pair ld') := by
+  refine baseCheckSPAlignment ?_
+  dsimp only
+  split
+  · exact fail fun _ h => h
+  · split
+    · exact checkAlignment (h _ _ rfl)
+    · exact fail fun _ h => h
+
+/-- A store-exclusive keeps `sp`: whatever the monitor, it changes only memory, the monitor and its
+status register. -/
+theorem storeExclusiveAt {s : MachineData} {a : BitVec 64} {st : RegOrZr .W32} {n : Nat}
+    {pair tc : Bool} {m : Nat} {x : Option (BitVec m)} {ret ret' : MachineData → Effects}
+    (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (ret s') (ret' s')) :
+    KeepsSp v (s.storeExclusiveAt a st n pair tc x ret)
+      (s.storeExclusiveAt a st n pair tc x ret') := by
+  have fail' : ∀ {s' : MachineData}, s'.regs.SP = s.regs.SP → ∀ c : BitVec 32,
+      KeepsSp v (s'.setRegOrZr st c ret) (s'.setRegOrZr st c ret') :=
+    fun hs _ => setRegOrZr fun _ h' => h _ (h'.trans hs)
+  have unk : ∀ {s' : MachineData}, s'.regs.SP = s.regs.SP → ∀ (b : BitVec 64) (k : Nat)
+      (k₁ k₁' : MachineData → Effects),
+      (∀ s'', s''.regs.SP = s.regs.SP → KeepsSp v (k₁ s'') (k₁' s'')) →
+      KeepsSp v (s'.unknownAt b k k₁) (s'.unknownAt b k k₁') :=
+    fun hs _ _ _ _ hk => unknownAt fun _ h' => hk _ (h'.trans hs)
+  unfold MachineData.storeExclusiveAt
+  dsimp only
+  repeat' first
+    | exact fail fun _ h => h
+    | exact fail' (by rfl) _
+    | (refine undefined fun _ => ?_)
+    | (refine exclusivePass fun _ => ?_)
+    | (refine requireWrite ?_)
+    | (refine unk (by rfl) _ _ _ _ fun _ hs => ?_)
+    | exact fail' (by exact hs) _
+    | exact setRegOrZr fun _ h' => h _ (h'.trans (by simp [MachineData.write]))
+    | (refine unk (by exact hs) _ _ _ _ fun _ hs => ?_)
+    | split
+
+theorem storeExclusive {m : BaseAddrExpr} {s : MachineData} {st : RegOrZr .W32} {n : Nat}
+    {pair : Bool} {k : Nat} {x : BitVec k} {ret ret' : MachineData → Effects}
+    (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (ret s') (ret' s')) :
+    KeepsSp v (m.interpStoreExclusive s st n pair x ret)
+      (m.interpStoreExclusive s st n pair x ret') :=
+  baseCheckSPAlignment (storeExclusiveAt h)
+
+/-- A register overlap keeps `sp` if its outcomes do. -/
+theorem overlap {s : MachineData} {ret ret' : MachineData → Effects} {o o' : Effects}
+    (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (ret s') (ret' s')) (ho : KeepsSp v o o') :
+    KeepsSp v (s.overlap ret o) (s.overlap ret' o') := by
+  unfold MachineData.overlap
+  refine undefined fun u => ?_
+  split
+  · exact fail fun _ h => h
+  · refine undefined fun b => ?_
+    split
+    · exact h _ rfl
+    · exact ho
+
+theorem storeExclusiveOverlaps {m : BaseAddrExpr} {s : MachineData} {st : RegOrZr .W32}
+    {d : Bool} {n : Nat} {pair : Bool} {k : Nat} {x : BitVec k} {ret ret' : MachineData → Effects}
+    (h : ∀ s', s'.regs.SP = s.regs.SP → KeepsSp v (ret s') (ret' s')) :
+    KeepsSp v (m.interpStoreExclusiveOverlaps s st d n pair x ret)
+      (m.interpStoreExclusiveOverlaps s st d n pair x ret') := by
+  have hst : ∀ y : Option (BitVec k),
+      KeepsSp v ((if st.isBase m.base then
+          s.overlap ret (.undefined fun a : BitVec 64 =>
+            s.storeExclusiveAt a st n pair m.tagChecked y ret)
+        else match y with
+          | some y => m.interpStoreExclusive s st n pair y ret
+          | none => m.checkSPAlignment s (fun _unit =>
+              s.storeExclusiveAt (m.eval s) st n pair m.tagChecked (n := k) none ret)))
+        (if st.isBase m.base then
+          s.overlap ret' (.undefined fun a : BitVec 64 =>
+            s.storeExclusiveAt a st n pair m.tagChecked y ret')
+        else match y with
+          | some y => m.interpStoreExclusive s st n pair y ret'
+          | none => m.checkSPAlignment s (fun _unit =>
+              s.storeExclusiveAt (m.eval s) st n pair m.tagChecked (n := k) none ret')) := by
+    intro y
+    split
+    · exact overlap h (undefined fun _ => storeExclusiveAt h)
+    · rcases y with _ | y
+      · exact baseCheckSPAlignment (storeExclusiveAt h)
+      · exact storeExclusive h
+  unfold BaseAddrExpr.interpStoreExclusiveOverlaps
+  dsimp only
+  split
+  · exact overlap h (hst none)
+  · exact hst (some x)
 
 theorem eval_SP [Kraken.Labels] [SymbolResolver] {m : AddrExpr}
     (hm : AddrExpr.writesSp m = false) (s : MachineData) (p : Std.Rco Int64) :
@@ -219,8 +445,53 @@ theorem Operation.interp_keepsSp [Kraken.Labels] [SymbolResolver] {w : RegWidth}
     rcases r with ⟨_ | _, _⟩
     · exact hn _ (by simp [SP_setXReg])
     · simp [RegOrSp.isSp] at hr
-  cases op <;> simp only [Operation.interp, MachineData.setRegOrZr, MachineData.setRegOrSp] <;>
-    simp only [Operation.writesSp] at hop
+  have hr : ∀ {w} (r : RegOrZr w) (x : w.type) {t : MachineData}, t.regs.SP = s.regs.SP →
+      KeepsSp v (t.setRegOrZr r x next) (t.setRegOrZr r x next') :=
+    by intro _ _ _ _ ht; exact KeepsSp.setRegOrZr fun _ h => hn _ (h.trans ht)
+  cases op
+  -- Milestone 20's atomic forms (none writes `sp`).
+  case DMB | CLREX => simp only [Operation.interp]; exact hn _ rfl
+  case LDAR | LDAPR | LDARB | LDAPRB | LDARH | LDAPRH =>
+    simp only [Operation.interp]; exact KeepsSp.baseLoad fun _ _ h => hr _ _ h
+  case STLR | STLRB | STLRH => simp only [Operation.interp]; exact KeepsSp.baseStore hn
+  case LDXR | LDAXR | LDXRB | LDAXRB | LDXRH | LDAXRH =>
+    simp only [Operation.interp]
+    exact KeepsSp.loadExclusive fun _ _ h₁ => KeepsSp.load fun _ _ h₂ => hr _ _ (h₂.trans h₁)
+  case LDXP | LDAXP =>
+    rename_i src d₁ d₂
+    simp only [Operation.interp]
+    have hl : ∀ {k k' : w.type → w.type → MachineData → Effects},
+        (∀ x y t, t.regs.SP = s.regs.SP → KeepsSp v (k x y t) (k' x y t)) →
+        KeepsSp v (src.interpLoadExclusive s w.pair.bytes true fun addr s' =>
+            if w = .W64 then
+              s'.load addr w fun v1 s'' => s''.load (addr + w.bytesv) w fun v2 => k v1 v2
+            else
+              s'.load addr w.pair fun x => k (x.extractLsb' 0 w.bits) (x.extractLsb' w.bits w.bits))
+          (src.interpLoadExclusive s w.pair.bytes true fun addr s' =>
+            if w = .W64 then
+              s'.load addr w fun v1 s'' => s''.load (addr + w.bytesv) w fun v2 => k' v1 v2
+            else
+              s'.load addr w.pair fun x => k' (x.extractLsb' 0 w.bits) (x.extractLsb' w.bits w.bits)) :=
+      fun hk => KeepsSp.loadExclusive fun _ _ h₁ => by
+        split
+        · exact KeepsSp.load fun _ _ h₂ => KeepsSp.load fun _ _ h₃ =>
+            hk _ _ _ (h₃.trans (h₂.trans h₁))
+        · exact KeepsSp.load fun _ _ h₂ => hk _ _ _ (h₂.trans h₁)
+    split
+    · refine KeepsSp.overlap hn (hl fun _ _ t ht => ?_)
+      rcases d₁ with ⟨r, _⟩
+      exact KeepsSp.undefined fun _ => hr _ _ ht
+    · exact hl fun _ _ t ht => KeepsSp.setRegOrZr fun _ h => hr _ _ (h.trans ht)
+  case STXR | STLXR | STXRB | STLXRB | STXRH | STLXRH | STXP | STLXP =>
+    simp only [Operation.interp]; exact KeepsSp.storeExclusiveOverlaps hn
+  case ATOMIC | ATOMICB | ATOMICH =>
+    simp only [Operation.interp]; exact KeepsSp.atomicOp fun _ _ h => hr _ _ h
+  case CAS | CASB | CASH => simp only [Operation.interp]; exact KeepsSp.cas fun _ _ h => hr _ _ h
+  case CASP =>
+    simp only [Operation.interp]
+    exact KeepsSp.casp fun _ _ _ h => KeepsSp.setRegOrZr fun _ h' => hr _ _ (h'.trans h)
+  all_goals simp only [Operation.interp, MachineData.setRegOrZr, MachineData.setRegOrSp] at ⊢
+  all_goals simp only [Operation.writesSp] at hop
   all_goals first
     | exact hz _ _ rfl
     | exact hn _ rfl

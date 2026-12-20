@@ -9421,6 +9421,19 @@
       ],
       "additionalProperties": false
     },
+    "a64Base": {
+      "description": "A base-register address, [Xn|SP] (Kraken's BaseAddrExpr), of the atomic forms.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/a64Reg64Sp"
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "additionalProperties": false
+    },
     "a64AddrOrLit": {
       "description": "An address, a PC-relative literal at a label, or a literal-pool value (Kraken's AddrOrLit).",
       "oneOf": [
@@ -9563,7 +9576,41 @@
             "AUTISP",
             "MRS",
             "BRK",
-            "UDF"
+            "UDF",
+            "DMB",
+            "CLREX",
+            "LDAR",
+            "LDARB",
+            "LDARH",
+            "LDAPR",
+            "LDAPRB",
+            "LDAPRH",
+            "LDXR",
+            "LDXRB",
+            "LDXRH",
+            "LDAXR",
+            "LDAXRB",
+            "LDAXRH",
+            "STLR",
+            "STLRB",
+            "STLRH",
+            "LDXP",
+            "LDAXP",
+            "STXR",
+            "STXRB",
+            "STXRH",
+            "STLXR",
+            "STLXRB",
+            "STLXRH",
+            "STXP",
+            "STLXP",
+            "ATOMIC",
+            "ATOMICB",
+            "ATOMICH",
+            "CAS",
+            "CASB",
+            "CASH",
+            "CASP"
           ]
         }
       },
@@ -13352,6 +13399,1294 @@
             "required": [
               "op",
               "imm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "DMB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "DMB"
+              },
+              "opt": {
+                "enum": [
+                  "oshld",
+                  "oshst",
+                  "osh",
+                  "nshld",
+                  "nshst",
+                  "nsh",
+                  "ishld",
+                  "ishst",
+                  "ish",
+                  "ld",
+                  "st",
+                  "sy"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "opt"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "CLREX"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "CLREX"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAR"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAR"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDARB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDARB"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDARH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDARH"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAPR"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAPR"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAPRB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAPRB"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAPRH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAPRH"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDXR"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDXR"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDXRB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDXRB"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDXRH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDXRH"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAXR"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAXR"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAXRB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAXRB"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAXRH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAXRH"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "dst",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STLR"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STLR"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "src": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STLRB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STLRB"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STLRH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STLRH"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDXP"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDXP"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "dst1": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst2": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst1",
+              "dst2",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "LDAXP"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "LDAXP"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "dst1": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst2": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "dst1",
+              "dst2",
+              "src"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STXR"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STXR"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "status",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STXRB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STXRB"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "status",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STXRH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STXRH"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "status",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STLXR"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STLXR"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "status",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STLXRB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STLXRB"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "status",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STLXRH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STLXRH"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "status",
+              "src",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STXP"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STXP"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src1": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src2": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "status",
+              "src1",
+              "src2",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "STLXP"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "STLXP"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "status": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "src1": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "src2": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "status",
+              "src1",
+              "src2",
+              "dst"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ATOMIC"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ATOMIC"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "operation": {
+                "enum": [
+                  "add",
+                  "clr",
+                  "eor",
+                  "set",
+                  "swp"
+                ]
+              },
+              "order": {
+                "enum": [
+                  "plain",
+                  "acquire",
+                  "release",
+                  "acquire_release"
+                ]
+              },
+              "src": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "addr": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "operation",
+              "order",
+              "src",
+              "dst",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ATOMICB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ATOMICB"
+              },
+              "operation": {
+                "enum": [
+                  "add",
+                  "clr",
+                  "eor",
+                  "set",
+                  "swp"
+                ]
+              },
+              "order": {
+                "enum": [
+                  "plain",
+                  "acquire",
+                  "release",
+                  "acquire_release"
+                ]
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "addr": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "operation",
+              "order",
+              "src",
+              "dst",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "ATOMICH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "ATOMICH"
+              },
+              "operation": {
+                "enum": [
+                  "add",
+                  "clr",
+                  "eor",
+                  "set",
+                  "swp"
+                ]
+              },
+              "order": {
+                "enum": [
+                  "plain",
+                  "acquire",
+                  "release",
+                  "acquire_release"
+                ]
+              },
+              "src": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "dst": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "addr": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "operation",
+              "order",
+              "src",
+              "dst",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "CAS"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "CAS"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "order": {
+                "enum": [
+                  "plain",
+                  "acquire",
+                  "release",
+                  "acquire_release"
+                ]
+              },
+              "cmp": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "new": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "addr": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "order",
+              "cmp",
+              "new",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "CASB"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "CASB"
+              },
+              "order": {
+                "enum": [
+                  "plain",
+                  "acquire",
+                  "release",
+                  "acquire_release"
+                ]
+              },
+              "cmp": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "new": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "addr": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "order",
+              "cmp",
+              "new",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "CASH"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "CASH"
+              },
+              "order": {
+                "enum": [
+                  "plain",
+                  "acquire",
+                  "release",
+                  "acquire_release"
+                ]
+              },
+              "cmp": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "new": {
+                "$ref": "#/$defs/a64Reg32Zr"
+              },
+              "addr": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "order",
+              "cmp",
+              "new",
+              "addr"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "CASP"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "properties": {
+              "op": {
+                "const": "CASP"
+              },
+              "size": {
+                "$ref": "#/$defs/a64Width"
+              },
+              "order": {
+                "enum": [
+                  "plain",
+                  "acquire",
+                  "release",
+                  "acquire_release"
+                ]
+              },
+              "cmp1": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "cmp2": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "new1": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "new2": {
+                "$ref": "#/$defs/a64RegZr"
+              },
+              "addr": {
+                "$ref": "#/$defs/a64Base"
+              }
+            },
+            "required": [
+              "op",
+              "size",
+              "order",
+              "cmp1",
+              "cmp2",
+              "new1",
+              "new2",
+              "addr"
             ],
             "additionalProperties": false
           }

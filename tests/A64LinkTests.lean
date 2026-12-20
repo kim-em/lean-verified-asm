@@ -802,8 +802,8 @@ def leSp : List (List AArch64Asm.Item × List String) :=
   ["sections[0].items[4]: add x0, x1, :tprel_hi12:tv, lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend",
    "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tl: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\" and \"tl\": both relocations must carry the same symbol and addend"]
 -- The same symbol with unequal addends (Codex's round 4): no sequence, and the error names both
--- addends; with equal addends, one local-exec sequence with that addend (the printer gap then
--- refuses the addends themselves, at every code model).
+-- addends; with equal addends, one local-exec sequence with that addend, accepted as the bare
+-- one is (step 20.3b's printer writes `tv+4`).
 def leK (k k' : Int64) : List AArch64Asm.Item :=
   [ins (.MRS .X1 .TPIDR_EL0),
    ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (.add (tp .tprel "tv") (.int64 k)), shift := .S12 })),
@@ -812,12 +812,12 @@ def leK (k k' : Int64) : List AArch64Asm.Item :=
   (seqsOf (tprog (leK 4 4))).map (fun q => (q.model, q.sym, q.addend, q.items)) ==
     [(.localExec, "tv", 4, [3, 4, 5])]
 #guard (tlsErrs (tgt .nonPic) (tprog (leK 4 8))).filter (·.endsWith "both relocations must carry the same symbol and addend") ==
-  ["sections[0].items[4]: add x0, x1, :hi12:(tv@tprel + 4), lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend",
-   "sections[0].items[5]: add x0, x0, :lo12:(tv@tprel + 8): the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend"] &&
+  ["sections[0].items[4]: add x0, x1, :tprel_hi12:tv+4, lsl #12: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend",
+   "sections[0].items[5]: add x0, x0, :tprel_lo12_nc:tv+8: the :tprel_hi12: and :tprel_lo12_nc: of a local-exec access name \"tv\"+4 and \"tv\"+8: both relocations must carry the same symbol and addend"] &&
   !(tlsErrs (tgt .nonPic) (tprog (leK 4 4))).any (·.endsWith "both relocations must carry the same symbol and addend")
--- An explicit zero addend is the bare symbol (Codex's round 9): `tv+0` (or `tv-0`) in both
+-- An explicit zero addend is the bare symbol's (Codex's round 9): `tv+0` (or `tv-0`) in both
 -- local-exec relocations, or in one beside a bare `tv`, is accepted under `nonPic` and `pie`,
--- one sequence with addend 0, and printed bare; a nonzero addend stays refused (the printer gap).
+-- one sequence with addend 0, printed as written, which GNU `as` reads as `tv`.
 def leZero : List AArch64Asm.Item :=
   [ins (.MRS .X1 .TPIDR_EL0),
    ins (.ADD_e (w := .W64) .X0 .X1 (.imm { imm := .hi12 (.sub (tp .tprel "tv") (.int64 0)), shift := .S12 })),
@@ -826,9 +826,13 @@ def leZero : List AArch64Asm.Item :=
   tlsVerdicts (tprog q) == [true, true, false] &&
   (seqsOf (tprog q)).map (fun q => (q.model, q.sym, q.addend)) == [(.localExec, "tv", 0)] &&
   ((printed (tgt .nonPic) (tprog q)).map fun t =>
-    t.contains "add x0, x1, :tprel_hi12:tv, lsl #12\n" && t.contains "add x0, x0, :tprel_lo12_nc:tv\n" &&
+    t.contains "add x0, x1, :tprel_hi12:tv" && t.contains "add x0, x0, :tprel_lo12_nc:tv" &&
       !t.contains "@tprel") == some true
-#guard tlsVerdicts (tprog (leK 0 4)) == [false, false, false] && tlsVerdicts (tprog (leK 4 4)) == [false, false, false]
+-- A nonzero addend: accepted when both relocations carry it, printed `tv+4` and `tv-4`.
+#guard tlsVerdicts (tprog (leK 0 4)) == [false, false, false] && tlsVerdicts (tprog (leK 4 4)) == [true, true, false] &&
+  tlsVerdicts (tprog (leK (-4) (-4))) == [true, true, false] &&
+  ((printed (tgt .nonPic) (tprog (leK 4 4))).map fun t =>
+    t.contains "add x0, x1, :tprel_hi12:tv+4, lsl #12\n" && t.contains "add x0, x0, :tprel_lo12_nc:tv+4\n") == some true
 -- A sequence split across two entries of one section (Codex's round 4): GNU `as` continues the
 -- section, so the sequence is whole in the assembled `.text` (black box, 2.46: the same object
 -- as unsplit). Accepted as the unsplit twin is, with `.tdata` between the two entries; the
