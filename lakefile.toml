@@ -73,6 +73,16 @@ globs = ["ModuleUse", "SseStepUse"]
 name = "ParityShape"
 srcDir = "tests"
 
+# The atomic vocabulary through `import X86Asm` alone (milestone 20, step 20.13).
+[[lean_lib]]
+name = "AtomicNames"
+srcDir = "tests"
+
+# The same through `import AArch64Asm` alone (`AArch64Asm.Atomic.Vocab`).
+[[lean_lib]]
+name = "A64AtomicNames"
+srcDir = "tests"
+
 [[lean_lib]]
 name = "Encoding"
 srcDir = "tests"

@@ -32,6 +32,7 @@ public import VerifiedAsm.Fragment
 public import VerifiedAsm.Verified
 public import VerifiedAsm.Guarded
 public import VerifiedAsm.Linked
+public import VerifiedAsm.Atomic
 
 /-!
 # The architecture-neutral core
@@ -44,7 +45,8 @@ program; stack slots and their placement, and the shared frame description (`Fra
 fragments and verified fragments over a `Machine` (an architecture's semantics
 and clobber sets: `Fragment`, `Verified`, `FragmentSpec.seq`), guarded runs over a machine's
 calls (`GuardedMachine`, `GSpec`, `GRun`), and linked fragments over its symbol resolvers
-(`ResolverMachine`, `ResolverFree`, `Linked`); the object writer's
+(`ResolverMachine`, `ResolverFree`, `Linked`); the C11 memory orders and read-modify-write
+operations the atomic blocks take (`Atomic.Order`, `Atomic.RmwOp`); the object writer's
 machine-independent half (bytes and LEB128, the ELF64 format, the line information and
 `.eh_frame` under a machine's CFI convention, and the symbol, string and section tables around
 an architecture's assembled sections); machine-code fragments over an architecture's
