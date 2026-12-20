@@ -32,11 +32,14 @@
 #     refused by the checker (A64LinkOracle) and by ld with their diagnostics, the link's trace
 #     (`-y`) showing libtlsneg.so's definition of the symbol for the le-dso ones (ld's diagnostic
 #     is the same without the library; the control, le-dso without -ltlsneg, must fail that
-#     check) and no definition for le-undef, and the ld command line it shows being, parsed as
-#     ld parses it (tests/aarch64/ld_mode.py), a PIE link exactly for le-dso-pie (the two le-dso
-#     links give the same diagnostic; the initial-exec probe, linked with each mode's flags, must
-#     be that mode by its trace and by its output's kind, and linked with each mode spelling
-#     after them, its trace and output must agree). The addend cases (addend-inclusive TPREL at
+#     check) and no definition for le-undef. Every refused TLS link, case or negative, is paired
+#     with its twin: the same flags and inputs, the access local-exec replaced by initial-exec,
+#     which must link to an output of the intended kind (a dynamic executable, or a PIE for
+#     le-dso-pie), with exactly the refused link's ld argv, captured NUL-separated by an ld
+#     wrapper on gcc's -B path, so the real ld on a real output shows the mode a refused link
+#     ran in. The pairs' controls: -pie then --no-pie, -pie then -G, and -pie then --unique
+#     --no-pie, must each be caught by the twin's kind; an rpath holding ` -pie ` must change
+#     nothing; a flag for the refused link alone must fail the argv comparison. The addend cases (addend-inclusive TPREL at
 #     the edge) run by default; LXA_TLS_ADDENDS=0 leaves them out.
 # Every AArch64 program runs under `timeout ${LXA_LINK_TIMEOUT:-120}` (seconds).
 #   tests/aarch64/link-oracle.sh                                     (arm64)
@@ -72,7 +75,7 @@ if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_LINK_INNER:-}" ]; then
   exit $st
 fi
 cd "$(dirname "$0")/../.."
-view=$PWD/tests/aarch64/elf_view.py lmode=$PWD/tests/aarch64/ld_mode.py
+view=$PWD/tests/aarch64/elf_view.py
 read -r -a ex <<< "${LXA_EXEC:-}"
 if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
   echo "a64-link-oracle: on $(uname -m), set LXA_EXEC to an AArch64 emulator (e.g. qemu-aarch64 -L SYSROOT)"
@@ -539,19 +542,96 @@ ldran() {
     { [ -z "${LXA_A64_LINK_DIR:-}" ] || [ "$(cd "$(dirname "$ran")" && pwd -P)/ld" = "$LXA_A64_LINK_DIR/ld" ]; } && return 0
   note "$1: the link ran ld '${ran:-none}' ($ver), not ${LXA_A64_LINK_DIR:+$LXA_A64_LINK_DIR/ld, }$ldref"; return 1
 }
-ntls=0; ntrun=0; ntfail=0
+# The refused TLS links, each paired with its twin (`pair`). ld's diagnostic for a refused link
+# does not depend on the link's mode, and a refused link has no output, so the mode it ran in is
+# shown by a twin: the same link, its flags and inputs byte-identical, the access object differing
+# only in its access sequence, local-exec's two adds replaced by initial-exec's
+# `adrp x1, :gottprel:S; ldr x1, [x1, :gottprel_lo12:S]; add x0, x0, x1` (to lx_d for le-undef,
+# whose symbol no access can reach). The twin must link, and its output must be the intended
+# kind in the loader's view (elf_view.py: a dynamic executable for nopie, a PIE for pie). The two
+# links' ld argument vectors must be equal, compared as captured, so nothing is parsed:
+# ldw/ld.bfd, first on gcc's -B path, writes its argv NUL-separated to $LXA_LD_ARGV (once; a
+# second run for the same file fails) and runs the ld gcc would run without it ($LXA_LD_REAL).
+# The pair links with -fuse-ld=bfd, so that collect2 looks for `ld.bfd` along the -B path and
+# finds the wrapper even where the toolchain's driver puts a -B directory of its own, with an
+# `ld`, ahead of ours. The mode is then
+# the real ld's, on the twin's real output. Each pair links in its own two directories, through
+# the same relative names (x.o, -o x, -L. to a link of libtlsneg.so), so that the argv can be
+# equal; tls-main.o and every other input by one absolute path.
+ldreal=$(cc -print-prog-name=ld)
+[ -z "${LXA_A64_LINK_DIR:-}" ] || [ "$(cd "$(dirname "$ldreal")" && pwd -P)/ld" = "$LXA_A64_LINK_DIR/ld" ] ||
+  note "gcc's ld is $ldreal, not $LXA_A64_LINK_DIR/ld"
+mkdir -p ldw
+printf '%s\n' '#!/bin/sh' \
+  '[ ! -e "$LXA_LD_ARGV" ] || { echo "ldw: $LXA_LD_ARGV exists: ld ran twice" >&2; exit 99; }' \
+  'printf '"'"'%s\0'"'"' "$@" > "$LXA_LD_ARGV" || exit 98' 'exec "$LXA_LD_REAL" "$@"' > ldw/ld.bfd
+chmod +x ldw/ld.bfd
+# wran LOG: the trace shows exactly one linker run, ldw/ld.bfd's, and ld's version line the
+# expected one.
+wran() {
+  local n ver
+  n=$(awk -v w="$tmp/ldw/ld.bfd " 'index($0, w) == 1' "$1" | wc -l)
+  ver=$(grep -E '^GNU ld' "$1" | sort -u)
+  [ "$n" -eq 1 ] && [ "$ver" = "$ldref" ]
+}
+# twin SRC [SYM]: SRC with its local-exec pair replaced by initial-exec (to SYM, if given);
+# pair checks that exactly the two adds change.
+twin() {
+  local r=()
+  [ -z "${2:-}" ] || r=(-e "/^\tadd x0, x0, :tprel_/s/:(tprel_hi12|tprel_lo12_nc):[^, ]+/:\\1:$2/")
+  sed -E ${r[@]+"${r[@]}"} -e 's/^\tadd x0, x0, :tprel_hi12:([^,]+), lsl #12$/\tadrp x1, :gottprel:\1/' \
+    -e 's/^\tadd x0, x0, :tprel_lo12_nc:(.+)$/\tldr x1, [x1, :gottprel_lo12:\1]\n\tadd x0, x0, x1/' "$1"
+}
+# pair NAME MODE SRC DIAG [SYM]: the refused link of SRC (its object x.o) and its twin's (above),
+# with the flags pfl and the inputs after x.o pin (both arrays; pneg: flags for the refused link
+# alone, a control's). Prints each failure and fails: the refused link must exit nonzero with
+# DIAG, the twin link must succeed with an output of MODE's kind, the two argv must be equal.
+pair() {
+  local n=$1 mode=$2 src=$3 diag=$4 sym=${5:-} d k want s1=0 s2=0 bad=0
+  local dn=$tmp/pair/$n/neg dt=$tmp/pair/$n/twin
+  rm -rf "$tmp/pair/$n"; mkdir -p "$dn" "$dt"
+  cp "$src" "$dn/x.s"; twin "$src" "$sym" > "$dt/x.s"
+  [ "$(diff "$dn/x.s" "$dt/x.s" | grep -c '^[<>]')" -eq 5 ] || { echo "the twin of $src does not replace exactly its two adds"; return 1; }
+  for d in "$dn" "$dt"; do
+    as --fatal-warnings "$d/x.s" -o "$d/x.o" 2> "$d/as.err" || { echo "as rejects $d/x.s: $(head -1 "$d/as.err")"; return 1; }
+    ln -sf "$tmp/libtlsneg.so" "$d/libtlsneg.so"
+  done
+  (cd "$dn" && LXA_LD_ARGV=$dn/argv LXA_LD_REAL=$ldreal gcc -B"$tmp/ldw/" ${B[@]+"${B[@]}"} -fuse-ld=bfd -v -Wl,-v \
+    -fno-use-linker-plugin ${pfl[@]+"${pfl[@]}"} ${pneg[@]+"${pneg[@]}"} -o x "$tmp/tls-main.o" x.o ${pin[@]+"${pin[@]}"}) > "$dn/ld.log" 2>&1 || s1=$?
+  (cd "$dt" && LXA_LD_ARGV=$dt/argv LXA_LD_REAL=$ldreal gcc -B"$tmp/ldw/" ${B[@]+"${B[@]}"} -fuse-ld=bfd -v -Wl,-v \
+    -fno-use-linker-plugin ${pfl[@]+"${pfl[@]}"} -o x "$tmp/tls-main.o" x.o ${pin[@]+"${pin[@]}"}) > "$dt/ld.log" 2>&1 || s2=$?
+  for d in "$dn" "$dt"; do wran "$d/ld.log" || { echo "$d/ld.log: the link did not run ldw/ld.bfd once, of $ldref"; bad=1; }; done
+  if [ $s1 -eq 0 ] || ! grep -qF -- "$diag" "$dn/ld.log"; then
+    echo "the link is not refused with \"$diag\" (status $s1): $(grep -E 'error|truncated|undefined' "$dn/ld.log" | head -1)"; bad=1; fi
+  if [ $s2 -ne 0 ]; then echo "the twin does not link: $(grep -E 'error|undefined|unrecognized' "$dt/ld.log" | head -1)"; bad=1
+  else
+    case $mode in nopie) want=exec ;; pie) want=pie ;; esac
+    k=$(python3 -I "$view" kind "$dt/x")
+    [ "$k" = "$want" ] || { echo "the twin's output is $k, not $want"; bad=1; }
+  fi
+  cmp -s "$dn/argv" "$dt/argv" || { echo "the refused link's ld argv is not the twin's: $(cmp "$dn/argv" "$dt/argv" 2>&1 | head -1)"; bad=1; }
+  return $bad
+}
 printf 'int main(void) { return 0; }\n' > tls-main.c
+cc -c -fPIE -o tls-main.o tls-main.c || note "compiling tls-main.c failed"
+ntls=0; ntrun=0; ntfail=0
 while IFS=$'\t' read -r name link obj outcome tp diag; do
   ntls=$((ntls + 1)); b=tls-$name
   [ -f "tls-$obj.o" ] || asm "tls-$obj" || continue
   objs=("tls-$obj.o")
   if [ -f "$b-b.s" ]; then asm "$b-b" || continue; objs+=("$b-b.o"); fi
   gc=(); [ "$link" = nopie-gc ] && gc=(-Wl,--gc-sections)
+  if [ "$outcome" = fail ]; then
+    # A refusal: through its twin.
+    pfl=(-no-pie -fno-pie ${gc[@]+"${gc[@]}"}); pin=("${objs[@]:1}"); pin=(${pin[@]+"${pin[@]/#/$tmp/}"}); pneg=()
+    if pair "$b" nopie "tls-$obj.s" "$diag" > "$b.pair"; then ntfail=$((ntfail + 1))
+    else note "tls $name: $(tr '\n' ';' < "$b.pair")"; fi
+    continue
+  fi
   m=$b.c; [ -f "$m" ] || m=tls-main.c
   ls=0; cc -v -Wl,-v -no-pie -fno-pie ${gc[@]+"${gc[@]}"} -o "$b" "$m" "${objs[@]}" > "$b.ld" 2>&1 || ls=$?
   ldran "$b.ld" || continue
   if [ $ls -eq 0 ]; then
-    if [ "$outcome" != run ]; then note "tls $name: ld links it, expected \"$diag\""; continue; fi
     hygiene exec "$b"
     got=$(disasm "$b" lx_f | awk 'NR == 1 && $0 != "mrs x0, tpidr_el0" { bad = 1 }
       NR == 2 { if ($0 !~ /^add x0, x0, #0x[0-9a-f]+, lsl #12$/) bad = 1; h = $4; sub(/^#0x/, "", h); sub(/,$/, "", h) }
@@ -562,117 +642,93 @@ while IFS=$'\t' read -r name link obj outcome tp diag; do
     if [[ ${h:-} =~ ^[0-9a-f]+$ && ${l:-} =~ ^[0-9a-f]+$ ]] && [ $((0x$h * 4096 + 0x$l)) -eq $((0x$tp)) ]; then :
     else note "tls $name: the linked lx_f is not local-exec at TPREL 0x$tp: $(disasm "$b" lx_f | tr '\n' ';')"; fi
     run "./$b" && { grep -qx "lx-tls ok" run.out && ntrun=$((ntrun + 1)) || note "tls $name: the run did not print lx-tls ok"; }
-  else
-    [ "$outcome" = fail ] || { note "tls $name: ld refuses it: $(grep -E 'error|truncated|undefined' "$b.ld" | head -2 | tr '\n' ' ')"; continue; }
-    if grep -qF -- "$diag" "$b.ld"; then ntfail=$((ntfail + 1))
-    else note "tls $name: ld did not report \"$diag\": $(grep -E 'error|truncated|undefined' "$b.ld" | head -1)"; fi
-  fi
+  else note "tls $name: ld refuses it: $(grep -E 'error|truncated|undefined' "$b.ld" | head -2 | tr '\n' ' ')"; fi
 done < tls-cases-want.txt
 wr=$(awk -F'\t' '$4 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$4 == "fail"' tls-cases-want.txt | wc -l)
 [ "$ntrun" -eq "$wr" ] && [ "$ntfail" -eq "$wf" ] ||
-  note "TLS cases: $ntrun of $wr linked and ran, $ntfail of $wf refused with their diagnostics"
+  note "TLS cases: $ntrun of $wr linked and ran, $ntfail of $wf refused with their diagnostics and twins"
 # The TLS negatives (tls-negatives.txt: NAME, MODE, DIAG), against libtlsneg.so.
 ntneg=0; ntnegok=0; ntnegctl=0
 if cc -shared -fPIC -o libtlsneg.so libtlsneg.c 2> tlsneg.ld; then hygiene shared libtlsneg.so
 else note "building libtlsneg.so failed"; head -3 tlsneg.ld; fi
 # The provider of the le-dso cases defines lx_d, as TLS, so that their refusal is local-exec's to
 # a library's symbol, not le-undef's: its dynamic symbol table has exactly one defined global TLS
-# lx_d, and an initial-exec access to it links (-no-pie, against it) and runs, reading 3.
+# lx_d, and an initial-exec access to it links against it, -no-pie and -pie, and runs, reading 3.
 nd=$(readelf --dyn-syms -W libtlsneg.so | awk '$1 ~ /^[0-9]+:$/ && $4 == "TLS" && $5 == "GLOBAL" && $7 != "UND" { n = $8; sub(/@.*/, "", n); if (n == "lx_d") c++ } END { print c + 0 }')
 [ "$nd" -eq 1 ] || note "libtlsneg.so's dynamic symbols have $nd defined global TLS lx_d, not 1"
 printf '%s\n' '	.text' '	.globl	lx_ie_d' '	.type	lx_ie_d, %function' 'lx_ie_d:' \
   '	adrp	x0, :gottprel:lx_d' '	ldr	x0, [x0, :gottprel_lo12:lx_d]' '	mrs	x1, tpidr_el0' \
   '	ldr	x0, [x1, x0]' '	ret' '	.section	.note.GNU-stack,"",@progbits' > tlsneg-ie.s
 printf 'long lx_ie_d(void);\nint main(void) { return lx_ie_d() == 3 ? 0 : 1; }\n' > tlsneg-ie.c
-# modefl MODE: the negatives' link flags for MODE, into fl. ldmode LOG: the link mode of the ld
-# command line the trace shows (collect2's), parsed as ld parses it, against the option table of
-# the ld on PATH (tests/aarch64/ld_mode.py: every mode option, with one dash or two, applied in
-# order, the last one winning; none: nopie; an abbreviation of one, or an option ld does not
-# have: unknown). elfmode FILE: the mode of an output (a dynamic executable: nopie; a PIE: pie; a
-# shared library: shared; in elf_view.py's loader view). The negatives give ld's same diagnostic
-# in either mode, so the trace is what shows the mode a refused link ran in; the initial-exec
-# probe, linked with each mode's flags, shows that they give that mode's output, and linked with
-# each mode spelling after them, that ldmode reads the mode ld gives (a trailing --no-pie after
-# -pie, say, nopie).
+# modefl MODE: the negatives' link flags for MODE, into fl.
 modefl() { case $1 in nopie) fl=(-no-pie -fno-pie) ;; pie) fl=(-pie -fPIE) ;; *) return 1 ;; esac; }
-ldmode() { python3 -I "$lmode" "$1"; }
-elfmode() {
-  local k; k=$(python3 -I "$view" kind "$1")
-  case $k in exec) echo nopie ;; pie|shared) echo "$k" ;; *) echo "unknown ($k)" ;; esac
-}
 for m in nopie pie; do
   modefl "$m"; o=tlsneg-ie-$m
-  ls=0; cc -v -Wl,-v "${fl[@]}" -o "$o" tlsneg-ie.c tlsneg-ie.s -L. -Wl,--no-as-needed -ltlsneg -Wl,-rpath,"$tmp" > "$o.ld" 2>&1 || ls=$?
-  ldran "$o.ld" || continue
-  if [ $ls -ne 0 ]; then note "initial-exec to libtlsneg.so's lx_d does not link ($m): $(grep -E 'error|undefined' "$o.ld" | head -1)"; continue; fi
-  [ "$(ldmode "$o.ld")" = "$m" ] && [ "$(elfmode "$o")" = "$m" ] ||
-    { note "the $m flags link a $(ldmode "$o.ld") link (traced), output $(elfmode "$o")"; continue; }
-  case $m in nopie) hygiene exec "$o" ;; pie) hygiene pie "$o" ;; esac
-  run "./$o" || note "initial-exec to libtlsneg.so's lx_d does not read 3 ($m)"
+  if cc "${fl[@]}" -o "$o" tlsneg-ie.c tlsneg-ie.s -L. -Wl,--no-as-needed -ltlsneg -Wl,-rpath,"$tmp" 2> "$o.ld"; then
+    case $m in nopie) hygiene exec "$o" ;; pie) hygiene pie "$o" ;; esac
+    run "./$o" || note "initial-exec to libtlsneg.so's lx_d does not read 3 ($m)"
+  else note "initial-exec to libtlsneg.so's lx_d does not link ($m): $(grep -E 'error|undefined' "$o.ld" | head -1)"; fi
 done
-# The spellings: the probe linked with MODE's flags and then -Wl,SPELLING must be the mode WANT
-# by its trace and by its output (unknown: an abbreviation, which ld takes but ldmode does not
-# resolve, so its trace must read unknown).
-nspell=0
-while read -r m sp want; do
-  modefl "$m"; o=tlsneg-ie-sp$nspell; nspell=$((nspell + 1))
-  ls=0; cc -v -Wl,-v "${fl[@]}" "-Wl,$sp" -o "$o" tlsneg-ie.c tlsneg-ie.s -L. -Wl,--no-as-needed -ltlsneg -Wl,-rpath,"$tmp" > "$o.ld" 2>&1 || ls=$?
-  ldran "$o.ld" || continue
-  if [ $ls -ne 0 ]; then note "the probe linked $m then $sp does not link: $(grep -E 'error|undefined|unrecognized' "$o.ld" | head -1)"; continue; fi
-  got=$(ldmode "$o.ld"); out=$(elfmode "$o")
-  case $want in
-    unknown) [[ $got == unknown* ]] || note "the probe linked $m then $sp: its trace reads $got, not unknown (output $out)" ;;
-    *) [ "$got" = "$want" ] && [ "$out" = "$want" ] || note "the probe linked $m then $sp: its trace reads $got, its output $out, not $want" ;;
-  esac
-done <<'SP'
-pie --no-pie nopie
-pie -no-pie nopie
-nopie --pie pie
-nopie -pie pie
-nopie -pic-executable pie
-nopie --pic-executable pie
-pie -shared shared
-pie --shared shared
-pie -Bshareable shared
-pie --Bshareable shared
-nopie --pic-exec unknown
-SP
 # Each negative links with `-y SYM` (SYM the symbol its diagnostic names), and the trace must
 # show the definitions the case means: libtlsneg.so's, by its path, when the library defines SYM
 # (le-dso: ld's diagnostic is the same without the library, so only the trace shows that the
 # library was in the link), and none otherwise (le-undef). defs LOG SYM: the files the trace
-# shows defining SYM (after any prefix: a wrapped ld names its loader there, not `ld`).
+# shows defining SYM (after any prefix: a wrapped ld names its loader there, not `ld`). Each is
+# a pair with its twin (above), which shows the mode it was linked in.
 defs() { sed -n "s/^.*: \([^ :]*\): definition of $2\$/\1/p" "$1" | sort -u | tr '\n' ' '; }
 libdefs() { readelf --dyn-syms -W libtlsneg.so | awk -v s="$1" '$1 ~ /^[0-9]+:$/ && $7 != "UND" { n = $8; sub(/@.*/, "", n); if (n == s) { print "./libtlsneg.so "; exit } }'; }
 while IFS=$'\t' read -r name mode diag; do
   ntneg=$((ntneg + 1)); b=tlsneg-$name
-  asm "$b" || continue
   modefl "$mode" || { note "tls negative $name: unknown mode $mode"; continue; }
   sym=$(sed -n "s/.*\`\([^']*\)'.*/\1/p" <<< "$diag")
-  ls=0; cc -v -Wl,-v -Wl,-y,"$sym" "${fl[@]}" -o "$b" tls-main.c "$b.o" -L. -ltlsneg -Wl,-rpath,"$tmp" > "$b.ld" 2>&1 || ls=$?
-  ldran "$b.ld" || continue
-  want=$(libdefs "$sym")
-  if [ "$(ldmode "$b.ld")" != "$mode" ]; then
-    note "tls negative $name: the traced ld ran a $(ldmode "$b.ld") link, not $mode"
-  elif [ $ls -eq 0 ]; then
-    note "tls negative $name links, but the checker refuses it"
-  elif [ "$(defs "$b.ld" "$sym")" != "$want" ]; then
-    note "tls negative $name: the link's definitions of $sym are '$(defs "$b.ld" "$sym")', expected '$want'"
-  elif grep -qF -- "$diag" "$b.ld"; then ntnegok=$((ntnegok + 1))
-  else note "tls negative $name: ld did not report \"$diag\": $(grep -E 'error|undefined' "$b.ld" | head -1)"; fi
+  tsym=""; [ "$name" = le-undef ] && tsym=lx_d
+  pfl=(-Wl,-y,"$sym" "${fl[@]}"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
+  if ! pair "$b" "$mode" "$b.s" "$diag" "$tsym" > "$b.pair"; then
+    note "tls negative $name: $(tr '\n' ';' < "$b.pair")"; continue; fi
+  want=$(libdefs "$sym"); got=$(defs "$tmp/pair/$b/neg/ld.log" "$sym")
+  if [ "$got" = "$want" ]; then ntnegok=$((ntnegok + 1))
+  else note "tls negative $name: the link's definitions of $sym are '$got', expected '$want'"; fi
   # The control, on le-dso after its twin above: the same link without -ltlsneg gives ld's same
   # diagnostic, and must fail the definitions' check.
   if [ "$name" = le-dso ]; then
-    ls=0; cc -v -Wl,-v -Wl,-y,"$sym" "${fl[@]}" -o "$b-nolib" tls-main.c "$b.o" -Wl,-rpath,"$tmp" > "$b-nolib.ld" 2>&1 || ls=$?
+    ls=0; cc -v -Wl,-v -Wl,-y,"$sym" "${fl[@]}" -o "$b-nolib" tls-main.o "$tmp/pair/$b/neg/x.o" -Wl,-rpath,"$tmp" > "$b-nolib.ld" 2>&1 || ls=$?
     if ldran "$b-nolib.ld" && [ $ls -ne 0 ] && grep -qF -- "$diag" "$b-nolib.ld" && [ "$(defs "$b-nolib.ld" "$sym")" != "$want" ]; then ntnegctl=1
     else note "tls negative le-dso without -ltlsneg: not refused with \"$diag\" and no definition of $sym (status $ls, definitions '$(defs "$b-nolib.ld" "$sym")')"; fi
   fi
 done < tls-negatives-want.txt
 [ "$ntnegctl" -eq 1 ] || note "the le-dso control (without -ltlsneg) did not run"
 [ "$ntnegok" -eq "$(wc -l < tls-negatives-want.txt)" ] ||
-  note "$ntnegok of the $(wc -l < tls-negatives-want.txt) TLS negatives refused by ld with their diagnostics"
+  note "$ntnegok of the $(wc -l < tls-negatives-want.txt) TLS negatives refused by ld with their diagnostics, twins and definitions"
+# The pairs' controls, on le-dso-pie (pie) and le-dso (nopie), each after its pristine pair has
+# passed above. Flags after the mode's that make ld link another kind must each be caught by
+# the twin's kind (-pie then --no-pie: an executable; -pie then -G, which ld takes as --shared:
+# a shared library; -pie then --unique, whose argument is optional, then --no-pie: an
+# executable). An rpath with ` -pie ` inside it must not change the verdict, the nopie pair
+# passing. A flag given to the refused link alone (--no-pie) must fail the argv comparison, and
+# only it.
+npctl=0
+modefl pie
+while IFS='|' read -r n extra negx want; do
+  read -r -a xe <<< "$extra"
+  pfl=(-Wl,-y,lx_d "${fl[@]}" ${xe[@]+"${xe[@]}"}); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
+  [ -z "$negx" ] || pneg=("$negx")
+  s=0; pair "pctl-$n" pie tlsneg-le-dso-pie.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" > "pctl-$n.out" || s=$?
+  if [ $s -ne 0 ] && grep -qF -- "$want" "pctl-$n.out"; then npctl=$((npctl + 1))
+  else note "the pair control $n (pie, then '$extra${negx:+, and $negx for the refused link}') is not caught by \"$want\": $(tr '\n' ';' < "pctl-$n.out")"; fi
+done <<'CTL'
+no-pie|-Wl,--no-pie||the twin's output is exec, not pie
+G|-Wl,-G||the twin's output is shared, not pie
+unique|-Wl,--unique -Wl,--no-pie||the twin's output is exec, not pie
+argv||-Wl,--no-pie|the refused link's ld argv is not the twin's
+CTL
+[ "$(grep -c . "pctl-argv.out")" -eq 1 ] || note "the argv pair control fails more than its argv comparison: $(tr '\n' ';' < pctl-argv.out)"
+modefl nopie
+pfl=(-Wl,-y,lx_d "${fl[@]}" "-Wl,-rpath,$tmp/one -pie two"); pin=(-L. -ltlsneg -Wl,-rpath,"$tmp"); pneg=()
+if pair pctl-rpath nopie tlsneg-le-dso.s "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" > pctl-rpath.out; then npctl=$((npctl + 1))
+else note "the pair control with an rpath holding ' -pie ' fails: $(tr '\n' ';' < pctl-rpath.out)"; fi
+[ "$npctl" -eq 5 ] || note "$npctl of the 5 pair controls passed"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, $nspell mode spellings; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 5 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail

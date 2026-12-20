@@ -26,7 +26,8 @@
 # weak name of gen.o, and variant 0's must be exactly every combination. Every linked output
 # (liblate.so and the protected-symbol executables included) must be its kind in the loader's
 # view (tests/aarch64/elf_view.py: a dynamic executable for -no-pie, a PIE for -pie, a shared
-# library for -shared), with no TEXTREL. gen.o must define each own symbol with its binding, visibility and ELF type, and
+# library for -shared), with no TEXTREL; libgen.so's loader relocation tables must be exactly the
+# sections whose dump the checks read (rels), and its TLS rows, counted, the loader tables'. gen.o must define each own symbol with its binding, visibility and ELF type, and
 # have each undefined weak reference undefined, weak and with its visibility. Every fixture
 # symbol's provider is pinned: main.c, libint.so, liboth.so and liblate.so must define exactly the
 # interposers, weak references and fixed externals (lx_exe_*, lx_int_present, lx_oth_*, lx_late)
@@ -247,9 +248,10 @@ for ((i = 0; i < count; i++)); do
     -L. -Wl,--no-as-needed -lint -loth -ldl -Wl,-rpath,"$d" > piedl.err 2>&1 ||
     { note "linking piedl failed"; grep -E 'error|undefined' piedl.err | head -5; }
   for e in nopie pie piedl; do [ -e "$e" ] && { ldran "$e.err" || rm -f "$e"; }; done
-  # libgen.so is -z lazy (the lazy-binding probe calls lx_late through its PLT slot), and itself
-  # needs liboth.so (the executables need it too, so a run would not show it).
-  isa shared libgen.so lazy needs=liboth.so
+  # libgen.so is -z lazy (the lazy-binding probe calls lx_late through its PLT slot), itself
+  # needs liboth.so (the executables need it too, so a run would not show it), and its loader
+  # relocation tables are exactly the sections whose dump the checks below read (rels).
+  isa shared libgen.so rels lazy needs=liboth.so
   for f in libint.so liboth.so liblate.so; do isa shared "$f"; done
   for f in nopie pie piedl; do
     [ -e "$f" ] || continue
@@ -823,7 +825,15 @@ for ((i = 0; i < count; i++)); do
   if ! cmp -s tlsrels.txt tlsrels-want.txt; then
     note "libgen.so's TLS dynamic relocations differ from the descriptors expected:"; diff tlsrels-want.txt tlsrels.txt | head -6
   fi
-  ntlsrel=$((ntlsrel + $(wc -l < tlsrels-want.txt)))
+  # The count is the loader's: libgen.so's loader tables (elf_view.py rows, DT_RELA's and
+  # DT_JMPREL's through PT_DYNAMIC, which the rels rule above pinned to the sections) hold
+  # exactly the TLS rows of the dump, at the same offsets.
+  readelf -rW libgen.so | awk '$1 ~ /^[0-9a-f]+$/ && $3 ~ /^R_AARCH64_TLS/ { o = $1; sub(/^0+/, "", o); print o, $3 }' | sort > tlsrows-dump.txt
+  python3 -I "$view" rows libgen.so | awk 'BEGIN { t[1028] = "DTPMOD64"; t[1029] = "DTPREL64"; t[1030] = "TPREL64"; t[1031] = "TLSDESC" }
+    $2 in t { print $1, ($2 == 1031 ? "R_AARCH64_" : "R_AARCH64_TLS_") t[$2] }' | sort > tlsrows-loader.txt
+  cmp -s tlsrows-dump.txt tlsrows-loader.txt ||
+    { note "libgen.so: the loader's TLS rows are not the dump's:"; diff tlsrows-dump.txt tlsrows-loader.txt | head -4; }
+  ntlsrel=$((ntlsrel + $(wc -l < tlsrows-loader.txt)))
   # All three executables, each run twice (lazy and eager): six runs per variant.
   r0=$nrun
   for e in nopie pie piedl; do

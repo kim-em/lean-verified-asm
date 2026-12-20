@@ -38,11 +38,13 @@
 # descriptor kept, each against the one GOT slot or descriptor whose dynamic relocation
 # identifies its symbol (by dynamic symbol, or by symbol index 0 and its TLS offset for the
 # local and hidden ones), and no other TLS dynamic relocation. The note's lower bound
-# (`AArch64Asm.notes`, notes.txt) must not exceed any linked local-exec TPREL, must equal it
-# for the .tdata symbols, and for an addend row must be the zero-addend lx_big row's bound plus
-# its addend, exactly (check_tls.py notes). Every output must be its kind in the loader's view
-# (tests/aarch64/elf_view.py check: the libraries shared, the -no-pie drivers dynamic
-# executables, the others PIEs; none with TEXTREL).
+# (`AArch64Asm.notes`, notes.txt) must be the specification's, computed from gen_PROG.o itself
+# (max(16, the section's alignment) + the symbol's offset in it + the addend), must not exceed
+# any linked local-exec TPREL, and must equal it for the .tdata symbols (check_tls.py notes).
+# Every output must be its kind in the loader's view (tests/aarch64/elf_view.py check: the
+# libraries shared, the -no-pie drivers dynamic executables, the others PIEs; none with
+# TEXTREL), and its loader relocation tables the sections whose dump check_tls.py reads (rels,
+# before the linked words; check_tls.py also compares its TLS rows with the loader's).
 #
 # Lazy and eager binding: libdyn.so must have DT_TLSDESC_PLT and DT_TLSDESC_GOT (the lazy
 # descriptor tags) and not be bound at load time, libdynnow.so neither tag and be bound at load
@@ -85,9 +87,12 @@
 # relocations' for a changed relocation target, and gen_dyn.s with lx_own_hid local (no .globl
 # or .hidden) once, at its binding (the objects must define lx_own_loc LOCAL DEFAULT and
 # lx_own_hid GLOBAL HIDDEN); the note's exactness must fail for every .tdata
-# accessor, and only for those, when the driver comes first in the link; nonpic's lx_big+4096
-# bound set to 16 in a copy of the note's bounds must fail once, at its addend (with the addend
-# cases); and a passing run's
+# accessor, and only for those, when the driver comes first in the link; nonpic's lx_big bounds
+# all 16 lower in a copy of the note's bounds must fail exactly those rows, and (with the addend
+# cases) its lx_big+4096 bound set to 16 once; libdyn.so with DT_RELACOUNT one more, and one
+# less, than its relative rows must each fail rels once, at DT_RELACOUNT; libdyn.so with
+# DT_PLTRELSZ one row shorter must fail the linked words once, at the loader's rows; and a
+# passing run's
 # log with a failure line inserted before its summary must be refused (a run passes only with no
 # failure line anywhere in its log); and a store just past the allowance, and one 80 KiB below
 # sp, must each be the guard's one stack failure, after a store at the deepest allowed bytes
@@ -322,7 +327,10 @@ for e in "${execs[@]}"; do
 done
 
 # Every output's kind in the loader's view (tests/aarch64/elf_view.py: a shared library, a
-# dynamic executable or a PIE; no TEXTREL in any), and its binding. libie.so and libdyn.so are
+# dynamic executable or a PIE; no TEXTREL in any), its relocation tables (rels: the loader's
+# tables exactly the relocation sections whose dump check_tls.py reads, DT_RELAENT and
+# DT_RELACOUNT as the loader applies them), checked before the linked words below, and its
+# binding. libie.so and libdyn.so are
 # -z lazy, and libdyn.so has the lazy descriptor tags DT_TLSDESC_PLT and DT_TLSDESC_GOT;
 # libdynnow.so is bound at load time and has neither. The drivers are linked -z lazy (after the
 # compiler's defaults: Ubuntu's GCC links -z now), so that a run without LD_BIND_NOW binds
@@ -330,12 +338,12 @@ done
 for f in libtls.so libie.so libdyn.so libdynnow.so "${execs[@]/%//main}" nonpic-late/main; do
   [ -f "$f" ] || continue
   case $f in
-    libtls.so) k=(shared) ;;
-    libie.so) k=(shared lazy) ;;
-    libdyn.so) k=(shared lazy has=TLSDESC_PLT has=TLSDESC_GOT) ;;
-    libdynnow.so) k=(shared now lacks=TLSDESC_PLT lacks=TLSDESC_GOT) ;;
-    nonpic/*|nonpic-late/*|dyn-nopie/*) k=(exec lazy) ;;
-    *) k=(pie lazy) ;;
+    libtls.so) k=(shared rels) ;;
+    libie.so) k=(shared rels lazy) ;;
+    libdyn.so) k=(shared rels lazy has=TLSDESC_PLT has=TLSDESC_GOT) ;;
+    libdynnow.so) k=(shared rels now lacks=TLSDESC_PLT lacks=TLSDESC_GOT) ;;
+    nonpic/*|nonpic-late/*|dyn-nopie/*) k=(exec rels lazy) ;;
+    *) k=(pie rels lazy) ;;
   esac
   python3 -I "$view" check "$f" "${k[@]}" > "$f.view" 2>&1 || { bad "$f, as ${k[*]}:"; cat "$f.view"; }
 done
@@ -356,7 +364,7 @@ done
 nlinked=$(cat link-*.log */link.log 2>/dev/null | sed -n 's/^check_tls: ok: \([0-9]*\) accessors.*/\1/p' | awk '{ n += $1 } END { print n + 0 }')
 for e in nonpic:nonpic pie:pie; do
   IFS=: read -r n p <<< "$e"
-  python3 -I "$dir/check_tls.py" notes "$n/main" expected-acc.txt notes.txt "$p" || fail=1
+  python3 -I "$dir/check_tls.py" notes "$n/main" "gen_$p.o" expected-acc.txt notes.txt "$p" || fail=1
 done
 
 # The runs. run NAME LOG ARGS...: the driver's output in LOG, its status returned.
@@ -498,17 +506,46 @@ else
   else bad "the attribute control (lx_own_hid local) does not fail once at its binding (status $s):"; head -3 objvis.out; fi
 fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
-s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main expected-acc.txt notes.txt nonpic > late.out || s=$?
+s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
 else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors with status 1 (status $s):"; head -3 late.out; fi
-# The addend control (with the addend cases): nonpic's lx_big+4096 bound set to 16 in a copy of
-# notes.txt must fail exactly once, at that row's addend check.
+# The rels rule's controls, on copies of libdyn.so: DT_RELACOUNT one more, and one less, than
+# its R_AARCH64_RELATIVE rows must each fail it exactly once, at DT_RELACOUNT.
+nrel=$(python3 -I "$view" rows libdyn.so | awk '$2 == 1027' | wc -l)
+[ "$nrel" -ge 1 ] || bad "the DT_RELACOUNT controls: libdyn.so has no relative relocation"
+for c in $((nrel + 1)) $((nrel - 1)); do
+  if python3 -I "$view" patch libdyn.so "relacount-$c.so" "RELACOUNT=$c"; then
+    s=0; v=$(python3 -I "$view" check "relacount-$c.so" shared rels 2>&1) || s=$?
+    if [ $s -eq 1 ] && [ "$(grep -c . <<< "$v")" -eq 1 ] && grep -q "^FAIL: relacount-$c.so: DT_RELACOUNT $c, but" <<< "$v"; then nctl=$((nctl + 1))
+    else bad "libdyn.so with DT_RELACOUNT $c ($nrel relative rows) does not fail rels once, at DT_RELACOUNT (status $s): $v"; fi
+  else bad "libdyn.so has no one DT_RELACOUNT to patch"; fi
+done
+# The count's control: check_tls.py's TLS relocations must be the loader's. A copy of
+# libdyn.so with DT_PLTRELSZ one row (24 bytes) shorter, so that its last descriptor is in the
+# section dump but not in the loader's table, must fail the linked-word check exactly at that
+# comparison.
+psz=$(python3 -I "$view" tag libdyn.so PLTRELSZ)
+if [[ $psz =~ ^[0-9]+$ ]] && [ "$psz" -ge 24 ] && python3 -I "$view" patch libdyn.so pltrelsz-ctl.so "PLTRELSZ=$((psz - 24))"; then
+  s=0; python3 -I "$dir/check_tls.py" link shared pltrelsz-ctl.so gen_dyn.o expected-acc.txt dyn > pltrelsz.out || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . pltrelsz.out)" -eq 1 ] && grep -q "^FAIL loader: pltrelsz-ctl.so: the section dump's TLS relocations" pltrelsz.out; then nctl=$((nctl + 1))
+  else bad "libdyn.so with DT_PLTRELSZ one row shorter does not fail the linked words once, at the loader's rows (status $s):"; head -3 pltrelsz.out; fi
+else bad "the count's control: libdyn.so has no DT_PLTRELSZ of a row or more to shorten ('$psz')"; fi
+# The bounds' controls, each on a copy of notes.txt: nonpic's lx_big rows all 16 lower (the
+# zero-addend ones 0, each addend row its addend alone: still consistent with one another) must
+# fail exactly those rows, at the specification's bound; and (with the addend cases) its
+# lx_big+4096 bound set to 16 must fail exactly once.
+nbig=$(awk '$1 == "nonpic" && $3 ~ /^lx_big(\+|$)/' notes.txt | wc -l)
+awk '$1 == "nonpic" && $3 ~ /^lx_big(\+|$)/ { $4 -= 16 } { print }' notes.txt > notes-shift.txt
+s=0; python3 -I "$dir/check_tls.py" notes nonpic/main gen_nonpic.o expected-acc.txt notes-shift.txt nonpic > shift.out || s=$?
+if [ $s -eq 1 ] && [ "$nbig" -ge 2 ] && [ "$(grep -c . shift.out)" -eq "$nbig" ] &&
+   [ "$(grep -c "^FAIL note: .*for lx_big.*, not the specification's" shift.out)" -eq "$nbig" ]; then nctl=$((nctl + 1))
+else bad "with nonpic's $nbig lx_big bounds 16 lower, the note check does not fail exactly those rows (status $s):"; head -3 shift.out; fi
 if [ "$addends" = 1 ]; then
   awk '$1 == "nonpic" && $3 == "lx_big+4096" { $4 = 16; n++ } { print } END { exit n != 1 }' notes.txt > notes-addend.txt ||
     bad "the addend control: notes.txt has not exactly one nonpic lx_big+4096 row"
-  s=0; python3 -I "$dir/check_tls.py" notes nonpic/main expected-acc.txt notes-addend.txt nonpic > addend.out || s=$?
-  if [ $s -eq 1 ] && [ "$(grep -c . addend.out)" -eq 1 ] && grep -q "^FAIL note: .*bound 16 for lx_big+4096, not the zero-addend lx_big's" addend.out; then nctl=$((nctl + 1))
-  else bad "with lx_big+4096's bound 16, the note check does not fail once, at its addend (status $s):"; head -3 addend.out; fi
+  s=0; python3 -I "$dir/check_tls.py" notes nonpic/main gen_nonpic.o expected-acc.txt notes-addend.txt nonpic > addend.out || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . addend.out)" -eq 1 ] && grep -q "^FAIL note: .*bound 16 for lx_big+4096, not the specification's 4112 " addend.out; then nctl=$((nctl + 1))
+  else bad "with lx_big+4096's bound 16, the note check does not fail once, at its bound (status $s):"; head -3 addend.out; fi
 fi
 # The run check's control: dyn-exe's passing log with a worker's failure line inserted before
 # its summary must be refused.
@@ -533,7 +570,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=14; [ "$addends" = 1 ] && wctl=15
+wctl=18; [ "$addends" = 1 ] && wctl=19
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

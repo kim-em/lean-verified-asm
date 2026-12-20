@@ -126,10 +126,13 @@ fi
 # in .text, linked `-z notext`, which must fail exactly for its TEXTREL, and which `ld -z text`
 # refuses with "read-only segment has dynamic relocations". Every image's loader relocation
 # tables (DT_RELA, DT_JMPREL and their sizes, read through PT_DYNAMIC) must be exactly the
-# relocation sections whose dump the stage reads, with no DT_REL or DT_RELR (packed relative
-# relocations, which the stage does not read) (the `rels` rule). Its controls are copies of the
-# desc image with DT_PLTRELSZ set to 0, and with its PT_DYNAMIC header removed, its sections
-# intact; each must fail the rule. Our words, resolved with the tables read from each image, or
+# relocation sections whose dump the stage reads, DT_RELAENT 24 and DT_RELACOUNT the table's
+# relative rows, first, with no DT_REL, DT_RELR (packed relative relocations, which the stage
+# does not read) or other tag the view does not model (the `rels` rule). Its controls are
+# copies of the desc image with DT_PLTRELSZ set to 0, and with its PT_DYNAMIC header removed,
+# its sections intact, and of the ie image with DT_RELAENT 8; each must fail the rule. Every
+# control must fail elf_view.py's check with exit 1 and exactly its own failures (a reader's
+# error exits 3), the no-interpreter PIE for its missing PT_INTERP alone. Our words, resolved with the tables read from each image, or
 # the relaxed words, must be ld's. Every relocation the dump declares must be a row read, no two
 # rows' storage may overlap (16 bytes a descriptor, 8 any other), and every dynamic relocation
 # row must be the very one an instance uses (A64EncodingOracle tlslink). Its controls, each on
@@ -158,10 +161,17 @@ if ! as --fatal-warnings "$tmp/tls-lib.s" -o "$tmp/tls-lib.o" 2> "$tmp/tls-lib.e
    ! ld -shared -z text -soname libtlsext.so -o "$tmp/libtlsext.so" "$tmp/tls-lib.o" 2>> "$tmp/tls-lib.err"; then
   echo "FAIL: as or ld fails on tls-lib.s:"; head -5 "$tmp/tls-lib.err"; fail=1
 fi
-# ctl IMAGE WHAT KIND RULE...: the control IMAGE (WHAT) must fail elf_view.py's check as KIND.
+# ctl IMAGE WHAT WANT KIND RULE...: the control IMAGE (WHAT) must fail elf_view.py's check as
+# KIND with exit 1 (a reader's error exits 3) and exactly the failures WANT names, one line
+# each: WANT is the failures' messages, separated by `;`, each the start of its line after
+# `FAIL: IMAGE: `.
 ctl() {
-  local img=$1 what=$2; shift 2
-  if viewfails "$img" "$@" > /dev/null; then echo "FAIL: the $1 check accepts $what"; fail=1; fi
+  local img=$1 what=$2 want=$3 v w s=0 ok=1 ws; shift 3
+  v=$(viewfails "$img" "$@") || s=$?
+  IFS=';' read -r -a ws <<< "$want"
+  [ $s -eq 1 ] && [ "$(grep -c . <<< "$v")" -eq ${#ws[@]} ] || ok=0
+  for w in "${ws[@]}"; do grep -qF -- "FAIL: $img: $w" <<< "$v" || ok=0; done
+  [ $ok = 1 ] || { echo "FAIL: the $1 check of $what (status $s) does not fail exactly with: $want; it prints: ${v:-nothing}"; fail=1; }
 }
 for spec in exec:static desc:shared desc-local:shared ie:shared ie-local:shared both:shared dyn:pie; do
   IFS=: read -r n k <<< "$spec"; b=$tmp/tls-$n
@@ -177,17 +187,20 @@ for spec in exec:static desc:shared desc-local:shared ie:shared ie-local:shared 
   viewfails "$b.elf" "$k" "${rules[@]}" || fail=1
   # The kinds' controls, each linked from the same object.
   if [ "$k" = static ]; then
-    if ld -pie -e l_start -o "$b-pie.elf" "$b.o" 2> "$b-pie.err"; then ctl "$b-pie.elf" "$n linked -pie" static
+    if ld -pie -e l_start -o "$b-pie.elf" "$b.o" 2> "$b-pie.err"; then ctl "$b-pie.elf" "$n linked -pie" "a pie image, not static" static
     else echo "FAIL: ld -pie fails on the TLS image $n (the static-executable check's control):"; head -3 "$b-pie.err"; fail=1; fi
     if ld -e l_start --no-dynamic-linker -o "$b-dyn.elf" "$b.o" --no-as-needed "$tmp/libtlsext.so" 2> "$b-dyn.err"; then
-      ctl "$b-dyn.elf" "$n linked against libtlsext.so without an interpreter" static
+      ctl "$b-dyn.elf" "$n linked against libtlsext.so without an interpreter" \
+        "a other (ET_EXEC, no PT_INTERP, a PT_DYNAMIC) image, not static" static
     else echo "FAIL: ld fails on the TLS image $n against libtlsext.so (the static-executable check's control):"; head -3 "$b-dyn.err"; fail=1; fi
   fi
   if [ "$k" = pie ]; then
-    if ld -shared -z text -o "$b-so.elf" "$b.o" 2> "$b-so.err"; then ctl "$b-so.elf" "$n linked -shared without libtlsext.so" pie needs=libtlsext.so
+    if ld -shared -z text -o "$b-so.elf" "$b.o" 2> "$b-so.err"; then
+      ctl "$b-so.elf" "$n linked -shared without libtlsext.so" "a shared image, not pie;does not need libtlsext.so" pie needs=libtlsext.so
     else echo "FAIL: ld -shared fails on the TLS image $n (the PIE check's control):"; head -3 "$b-so.err"; fail=1; fi
     if ld -pie -z text --no-dynamic-linker -e l_start -o "$b-noi.elf" "$b.o" "$tmp/libtlsext.so" 2> "$b-noi.err"; then
-      ctl "$b-noi.elf" "$n linked -pie --no-dynamic-linker" pie needs=libtlsext.so
+      ctl "$b-noi.elf" "$n linked -pie --no-dynamic-linker" \
+        "a other (ET_DYN, DF_1_PIE, no PT_INTERP, a PT_DYNAMIC) image, not pie" pie needs=libtlsext.so
     else echo "FAIL: ld --no-dynamic-linker fails on the TLS image $n (the PIE check's control):"; head -3 "$b-noi.err"; fail=1; fi
   fi
   x objcopy -O binary --only-section=.text "$b.elf" "$b.bin"
@@ -196,19 +209,20 @@ for spec in exec:static desc:shared desc-local:shared ie:shared ie-local:shared 
   x readelf -lW "$b.elf" > "$b-segs.txt"
   awk '$1 == "TLS" { print $NF; f = 1 } END { if (!f) print "0" }' "$b-segs.txt" > "$b-tls.txt"
 done
-# The rels rule's controls: copies of the desc image with DT_PLTRELSZ (its descriptors' table)
-# set to 0, and with its PT_DYNAMIC header made PT_NULL (its sections, .dynamic among them,
-# intact), must each fail it.
-if [ -f "$tmp/tls-desc.elf" ]; then
-  for c in PLTRELSZ=0 nodynamic; do
-    o=$tmp/tls-desc-$c.elf
-    if python3 -I "$view" patch "$tmp/tls-desc.elf" "$o" "$c"; then
-      v=$(viewfails "$o" shared rels)
-      grep -qF "the loader's relocation tables" <<< "$v" ||
-        { echo "FAIL: the rels rule accepts the desc image with $c"; fail=1; }
-    else echo "FAIL: the desc image has no one entry to patch for $c (the rels rule's control)"; fail=1; fi
-  done
-fi
+# The rels rule's controls, each a copy of an image with one change, each failing exactly as
+# named: the desc image with DT_PLTRELSZ (its descriptors' table) set to 0, and with its
+# PT_DYNAMIC header made PT_NULL (its sections, .dynamic among them, intact); the ie image with
+# DT_RELAENT 8.
+while IFS='|' read -r img c want; do
+  i=$tmp/tls-$img.elf o=$tmp/tls-$img-$c.elf
+  [ -f "$i" ] || continue
+  if python3 -I "$view" patch "$i" "$o" "$c"; then ctl "$o" "the $img image with $c" "$want" shared rels
+  else echo "FAIL: the $img image has no one entry to patch for $c (the rels rule's control)"; fail=1; fi
+done <<'CTL'
+desc|PLTRELSZ=0|the loader's relocation tables [none] are not the relocation sections
+desc|nodynamic|a other (ET_DYN, no PT_INTERP, no PT_DYNAMIC) image, not shared;the loader's relocation tables [none] are not the relocation sections
+ie|RELAENT=8|DT_RELAENT is [8], not one 24 with DT_RELA
+CTL
 if [ $fail -eq $tf ]; then
   "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1
   # The controls, after their twin above, each on a copy of the dumps with the desc image's

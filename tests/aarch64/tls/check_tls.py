@@ -29,19 +29,26 @@ its offset in the segment).
         for a symbol it defines or not. The image's TLS dynamic relocations must be exactly
         the slots and descriptors the accessors use, one each. TPSHIFT (a negative control)
         moves the expected thread-pointer offsets.
-    check_tls.py notes IMAGE ACC NOTES PROG
-        For each local-exec accessor of PROG, the note's lower bound (NOTES, notes.txt) is at most
-        the linked TPREL, and equal to it for the symbols in .tdata, whose section starts the TLS
-        segment (gen_PROG.o is the first input) at an alignment of at most 16. An addend row's
-        bound (`name+K`) is the bound of PROG's zero-addend rows of `name`, which must all be
-        one, plus K, exactly.
+    check_tls.py notes IMAGE OBJ ACC NOTES PROG
+        For each local-exec accessor of PROG, the note's lower bound (NOTES, notes.txt) is the
+        one the note's specification gives from OBJ (gen_PROG.o) itself: max(16, a) + the
+        symbol's offset in its section + the addend, a the section's alignment (docs/ASM-aarch64.md,
+        "The local-exec note"), the addend rows (`lx_big+K`) included. It is at most the linked
+        TPREL, and equal to it for the symbols in .tdata, whose section starts the TLS segment
+        (gen_PROG.o is the first input) at an alignment of at most 16.
 
 Prints `FAIL <check>: ...` lines and exits 1 on a failure; on success prints one summary line of
 what ran.
 """
+import os
 import re
+import struct
 import subprocess
 import sys
+
+VIEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "elf_view.py")
+TLS_TYPES = {1028: "R_AARCH64_TLS_DTPMOD64", 1029: "R_AARCH64_TLS_DTPREL64",
+             1030: "R_AARCH64_TLS_TPREL64", 1031: "R_AARCH64_TLSDESC"}
 
 OWN_TDATA = {"lx_own", "lx_own_loc", "lx_own_hid"}
 # Defined by the generated program (local or hidden: not preemptible in a shared library), and
@@ -192,18 +199,29 @@ def check_obj(prog, objp, accp):
 
 
 def dyn_tls_relocs(path):
-    """The TLS dynamic relocations: [(offset, type, symbol or '', addend)]."""
-    out = []
+    """The TLS dynamic relocations: [(offset, type, symbol or '', addend)], from the section
+    dump (`readelf -rW`, for the symbol names), which must be exactly the TLS rows of the
+    loader's tables (`elf_view.py rows`: DT_RELA's and DT_JMPREL's, through PT_DYNAMIC), row for
+    row (offset, type, symbol index, addend)."""
+    out, seen = [], []
     for line in tool("readelf", "-rW", path).splitlines():
         f = line.split()
-        if len(f) >= 3 and f[2] in ("R_AARCH64_TLS_TPREL64", "R_AARCH64_TLSDESC", "R_AARCH64_TLS_DTPMOD64",
-                                    "R_AARCH64_TLS_DTPREL64"):
+        if len(f) >= 3 and f[2] in TLS_TYPES.values():
             idx = int(f[1], 16) >> 32
             if idx == 0:
                 out.append((int(f[0], 16), f[2], "", int(f[3], 16) if len(f) > 3 else 0))
             else:
                 add = int(f[-1], 16) if f[-2] == "+" else -int(f[-1], 16)
                 out.append((int(f[0], 16), f[2], f[4].split("@")[0], add))
+            seen.append((int(f[0], 16), f[2], idx, out[-1][3]))
+    loader = []
+    for line in tool("python3", "-I", VIEW, "rows", path).splitlines():
+        off, typ, idx, add = line.split()
+        if int(typ) in TLS_TYPES:
+            loader.append((int(off, 16), TLS_TYPES[int(typ)], int(idx), int(add)))
+    if sorted(seen) != sorted(loader):
+        fail("loader", f"{path}: the section dump's TLS relocations {sorted(seen)[:6]} are not the "
+             f"loader tables' {sorted(loader)[:6]} ({len(seen)} and {len(loader)} rows)")
     return out
 
 
@@ -291,10 +309,45 @@ def check_link(kind, image, objp, accp, prog, shift=0):
     return len(rows), tally
 
 
-def check_notes(image, accp, notesp, prog):
+def obj_tls_defs(path):
+    """The object's TLS definitions: name -> (binding, offset in its section, the section's
+    alignment, whether it is SHF_MERGE), read from its section headers and symbol table."""
+    d = open(path, "rb").read()
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", d, 0x3A)
+    secs = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+    out = {}
+    for _, typ, _, _, off, size, link, _, _, ent in secs:
+        if typ != 2:  # SHT_SYMTAB
+            continue
+        strs = secs[link][4]
+        for e in range(off, off + size, ent):
+            nm, info, _, shndx, value, _ = struct.unpack_from("<IBBHQQ", d, e)
+            if info & 0xF != 6 or shndx == 0 or shndx >= 0xFF00:  # STT_TLS, defined
+                continue
+            name = d[strs + nm:d.index(b"\0", strs + nm)].decode()
+            flags, align = secs[shndx][2], secs[shndx][8]
+            out[name] = (info >> 4, value, align, bool(flags & 0x10))
+    return out
+
+
+def note_bound(defs, sym):
+    """The bound the local-exec note specification gives (docs/ASM-aarch64.md, "The local-exec
+    note"): max(16, a) + the symbol's offset in its section + A for a strong or local definition
+    in the unit, a its section's alignment; 16 + A in a mergeable section; none (`-`) for a weak
+    definition or a name the unit does not define."""
+    name, _, k = sym.partition("+")
+    if name not in defs or defs[name][0] == 2:  # undefined here, or STB_WEAK
+        return None
+    bind, off, align, merge = defs[name]
+    return (16 if merge else max(16, align) + off) + int(k or 0)
+
+
+def check_notes(image, objp, accp, notesp, prog):
     e = Elf(image)
+    defs = obj_tls_defs(objp)
     rows = {r["fn"]: r for r in read_acc(accp, prog) if r["model"] == "LE"}
-    seen, bounds = set(), {}
+    seen = set()
     for line in open(notesp):
         p, fn, sym, bound = line.split()
         if p != prog:
@@ -303,30 +356,22 @@ def check_notes(image, accp, notesp, prog):
         if fn not in rows or rows[fn]["sym"] != sym:
             fail("note", f"the note names {fn} ({sym}), which is no local-exec accessor of {sym}"); continue
         tp = e.tprel(sym)
-        if bound == "-":
-            fail("note", f"{fn}: no bound for {sym}, a strong or local definition here"); continue
+        want = note_bound(defs, sym)
+        if bound == "-" or want is None:
+            if (bound == "-") != (want is None):
+                fail("note", f"{image}: {fn}: the note's bound {bound} for {sym}, the specification's "
+                     f"{'-' if want is None else want}")
+            continue
         b = int(bound)
-        bounds.setdefault(sym, []).append((fn, b))
+        if b != want:
+            fail("note", f"{image}: {fn}: the note's bound {b} for {sym}, not the specification's {want} "
+                 f"(max(16, the section's alignment) + the offset in it + the addend, from {objp})")
         if b > tp or (sym.partition("+")[0] in OWN_TDATA and b != tp):
             fail("note", f"{image}: {fn}: the note's bound {b} for {sym}, the linked TPREL {tp}"
                  f"{' (exact expected: .tdata starts the segment)' if sym in OWN_TDATA else ''}")
     for fn in rows:
         if fn not in seen:
             fail("note", f"the note does not list {fn}")
-    # An addend row's bound is the zero-addend row's plus its addend, exactly (the note's bound
-    # is the symbol's, plus the addend: docs/ASM-aarch64.md, the local-exec note).
-    for sym, fbs in bounds.items():
-        name, plus, k = sym.partition("+")
-        if not plus:
-            continue
-        base = {b for _, b in bounds.get(name, [])}
-        for fn, b in fbs:
-            if len(base) != 1:
-                fail("note", f"{fn}: {sym}'s bound {b}, but the zero-addend {name} rows have the bounds "
-                     f"{sorted(base) or 'none'}, not one")
-            elif b != min(base) + int(k):
-                fail("note", f"{image}: {fn}: the note's bound {b} for {sym}, not the zero-addend {name}'s "
-                     f"{min(base)} plus {int(k)}")
     return len(rows)
 
 
@@ -337,7 +382,7 @@ def main(argv):
     elif argv[:1] == ["link"] and len(argv) in (6, 7):
         n, tally = check_link(*argv[1:6], shift=int(argv[6]) if len(argv) == 7 else 0)
         what = f"{n} accessors in {argv[2]} ({', '.join(f'{k} {v}' for k, v in sorted(tally.items()))})"
-    elif argv[:1] == ["notes"] and len(argv) == 5:
+    elif argv[:1] == ["notes"] and len(argv) == 6:
         n = check_notes(*argv[1:])
         what = f"the note's bounds of {n} local-exec accessors against {argv[1]}"
     else:

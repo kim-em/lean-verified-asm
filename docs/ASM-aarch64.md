@@ -2693,8 +2693,12 @@ on):
     point to, through `PT_DYNAMIC`) must be exactly the relocation sections whose dump the stage
     reads, with no `DT_REL` or `DT_RELR`. They are read from the ELF, since 2.46's `readelf -rD`
     prints no rows for a `DT_JMPREL` table without `DT_RELAENT`. The controls are the desc image
-    with `DT_PLTRELSZ` set to 0, and with its `PT_DYNAMIC` header removed but its sections intact;
-    each must fail. Five more controls run with it: a shared library
+    with `DT_PLTRELSZ` set to 0, and with its `PT_DYNAMIC` header removed but its sections intact,
+    and the IE image with `DT_RELAENT` 8; each must fail. The rule also requires `DT_RELAENT` 24
+    with `DT_RELA`, `DT_RELACOUNT` exactly the table's relative rows, first (the loader applies
+    that many rows as `R_AARCH64_RELATIVE` without reading their type), and no tag the view does
+    not model. Each control of the loader view must fail with exit 1 and exactly its own
+    failures, the PIE without an interpreter for its missing `PT_INTERP` alone. Five more controls run with it: a shared library
     with a preemptible word in `.text`, linked `-z notext`, must fail the kind check exactly for
     its `TEXTREL`, and `-z text` must refuse it with "read-only segment has dynamic
     relocations"; an extra `R_AARCH64_TLS_DTPMOD64` row, or an extra `TLSDESC` row for another
@@ -2931,15 +2935,18 @@ writes its source; the script assembles, links and runs, every program bounded b
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
   show the library's definition for the first two and none for the third (the control, the
-  first without the library, must fail that check), and the `ld` command line it shows must be a
-  PIE link exactly for the `-pie` one. That line is parsed as `ld` parses it
-  (`tests/aarch64/ld_mode.py`, against the options `ld --help` lists): long options with one
-  dash or two, arguments, short options and `@FILE`, the mode options applied in order and the
-  last one winning. An abbreviation of a mode option, or an option `ld` does not have, gives
-  `unknown`, never a guess. The initial-exec access, linked with each mode's flags, must be that
-  mode by its trace and by its output (a dynamic executable or a PIE). Linked with each mode
-  spelling after them (`-pie` then `--no-pie`, say), its trace and its output must agree, and
-  an abbreviation must read `unknown`. The cases and negatives
+  first without the library, must fail that check). A refused link has no output, and `ld`'s
+  diagnostic does not depend on the mode, so every refused TLS link, case or negative, is paired
+  with a twin: the same flags and inputs, byte for byte, with the access object's local-exec
+  pair replaced by initial-exec (to `lx_d` for the undefined-name negative). The twin must link,
+  to an output of the intended kind in the loader's view (a dynamic executable, or a PIE for the
+  `-pie` negative), and the two links' `ld` argument vectors must be equal. They are captured as
+  `ld` receives them, NUL-separated, by a wrapper first on `gcc`'s `-B` path (as `ld.bfd`, with `-fuse-ld=bfd`) that then runs the
+  real `ld`, so nothing is parsed: the real `ld`, on the twin's real output, shows the mode.
+  The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which `ld` takes as `--shared`),
+  and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
+  kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
+  alone must fail the argument vectors' comparison, and only it. The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
@@ -3040,7 +3047,9 @@ The checks:
   definition of every default-visibility name with an interposer is also called (a function) or
   read (data) through `dlsym` on `libgen.so`'s handle, so code and data that no access reaches
   still run and are checked;
-* no `TEXTREL` on any output;
+* no `TEXTREL` on any output; `libgen.so`'s loader relocation tables exactly the sections whose
+  dump the checks read (`elf_view.py`'s relocation rule), and its TLS rows, counted, the loader
+  tables' own;
 * every requested variant is there, with all three executables passing both runs; every
   linked output is its kind in the loader's view (`tests/aarch64/elf_view.py`: a dynamic
   executable for `-no-pie`, a PIE with `PT_INTERP` for `-pie`, `ET_DYN` without `DF_1_PIE` for
@@ -3176,7 +3185,8 @@ the one the script writes out itself. The script checks:
   symbol, or for a local or hidden name by symbol index 0 and its offset as the addend), and no
   other TLS dynamic relocation. Every output must be its kind in the loader's view
   (`tests/aarch64/elf_view.py`: the libraries shared, the `-no-pie` drivers dynamic executables,
-  the others PIEs). The lazy libraries have `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT` and are not
+  the others PIEs), and its relocation tables the loader's (the rule above, checked before the
+  linked words, whose TLS rows are compared with the loader tables' too). The lazy libraries have `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT` and are not
   bound at load time; the eager one has neither tag and is (`DT_BIND_NOW`, `DF_BIND_NOW` or
   `DF_1_NOW`, read through `PT_DYNAMIC`). glibc resolves descriptors at load
   time either way, so no lazy resolution path is reached and none is claimed tested.
@@ -3184,8 +3194,10 @@ the one the script writes out itself. The script checks:
 * the checker's note (`AArch64Asm.notes`): each line must name exactly a local-exec accessor's
   `:tprel_hi12:` item, with that accessor's own symbol, and each such accessor have one line
   (the generator checks it); its lower bound on each local-exec `TPREL` must not exceed the
-  linked one, and must equal it for the `.tdata` names; an addend row's bound must be the
-  zero-addend `lx_big` rows' bound plus its addend, exactly;
+  linked one, and must equal it for the `.tdata` names; every bound must be the note's
+  specification's, computed from the program's object itself: `max(16, a)` plus the symbol's
+  offset in its section plus the addend, `a` the section's alignment (16 for `lx_big` and its
+  addend rows here);
 * the runs, with lazy and eager binding, every accessor called through an assembly trampoline
   in the main thread and two more at once: the address against C's, every register outside the
   declared clobbers, NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
@@ -3217,8 +3229,12 @@ linked-word check with the thread-pointer offsets moved by 16 (every local-exec 
 those); the object check of the descriptor program with one same-size change in its last
 accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
 relocations' only); the note's exactness with the driver first in the link (every `.tdata`
-accessor, and only those); with the addend cases, `lx_big+4096`'s bound set to 16 in a copy of
-the note's bounds (that row's addend check, once); and a passing run's log with a worker's failure line inserted
+accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
+(still consistent with one another: each of those rows fails the specification's bound), and
+with the addend cases `lx_big+4096`'s set to 16 (once); the `-z lazy` descriptor library with
+`DT_RELACOUNT` one more and one less than its relative rows (the relocation rule, once each);
+the same library with `DT_PLTRELSZ` one row shorter (the linked-word check's comparison of its
+TLS rows with the loader's, once); and a passing run's log with a worker's failure line inserted
 before its summary, which the run check must refuse (a run passes only with no failure line
 anywhere in its log). The build's flags are passed as separate arguments, so a `TMPDIR` with
 a space works. The objects must define the local name `LOCAL DEFAULT` and the hidden one

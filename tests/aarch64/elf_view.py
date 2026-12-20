@@ -27,13 +27,28 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
           lazy       not bound at load time: no DT_BIND_NOW, DF_BIND_NOW or DF_1_NOW;
           now        bound at load time: one of those;
           has=TAG, lacks=TAG  the dynamic tag DT_TAG present, or absent (TAG as in `show`);
-          rels       the loader's relocation tables (DT_RELA/DT_RELASZ, DT_JMPREL/DT_PLTRELSZ,
-                     each tag at most once, DT_PLTREL DT_RELA) are, as (address, size), exactly
-                     the allocated non-empty SHT_RELA sections. Each of those sections lies at the
-                     file offset its address maps to, so its rows are the loader's bytes. There
-                     must be no DT_REL, DT_RELR, SHT_REL or SHT_RELR, which the dumps the
-                     harnesses compare do not cover.
+          rels       the loader reads the relocations the dumps show, and nothing else:
+                     - the tables DT_RELA/DT_RELASZ and DT_JMPREL/DT_PLTRELSZ (each tag exactly
+                       once if either of its pair is there, DT_PLTREL DT_RELA, sizes whole
+                       24-byte rows) are, as (address, size), exactly the allocated non-empty
+                       SHT_RELA sections, each at the file offset its address maps to, so the
+                       sections' rows (`readelf -r`) are the loader's bytes;
+                     - DT_RELAENT is one 24 exactly when there is DT_RELA;
+                     - DT_RELACOUNT (0 if absent): the loader takes DT_RELA's first that many
+                       rows as R_AARCH64_RELATIVE without reading their type (glibc's
+                       elf_dynamic_do_Rela), so they must be exactly DT_RELA's RELATIVE rows,
+                       with symbol index 0, and DT_JMPREL must have none;
+                     - no tag this view does not model the processing of: DT_REL, DT_RELR and
+                       their companions, DT_RELCOUNT, Android's packed tables,
+                       DT_AARCH64_VARIANT_PCS, or any tag not named in `TAGS`; and no SHT_REL
+                       or SHT_RELR section.
         Prints `FAIL: IMAGE: ...` per failure and exits 1; exits 0 silently otherwise.
+    elf_view.py tag IMAGE TAG
+        Prints the value of IMAGE's one DT_TAG (read through PT_DYNAMIC); exits 1 unless there
+        is exactly one.
+    elf_view.py rows IMAGE
+        Prints the rows the loader processes, DT_RELA's and then DT_JMPREL's, one per line:
+        `OFFSET TYPE SYMINDEX ADDEND` (the offset in hex, the others in decimal).
     elf_view.py kind IMAGE
         Prints IMAGE's kind (as above), or `other (WHY)`.
     elf_view.py show IMAGE
@@ -45,7 +60,8 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
         intact. These are the harnesses' negative controls. Exits 1 if there is no single such
         entry or header.
 
-Exits 2 when IMAGE is not an ELF64 little-endian AArch64 file.
+Exits 2 when IMAGE is not an ELF64 little-endian AArch64 file, and 3 when it cannot be read
+(truncated, or offsets outside it): neither is ever a check's verdict, which is 1.
 """
 import struct
 import sys
@@ -64,7 +80,15 @@ TAGS = {
     0x6FFFFFF0: "VERSYM", 0x6FFFFFF9: "RELACOUNT", 0x6FFFFFFA: "RELCOUNT", 0x6FFFFFFB: "FLAGS_1",
     0x6FFFFFFC: "VERDEF", 0x6FFFFFFD: "VERDEFNUM", 0x6FFFFFFE: "VERNEED", 0x6FFFFFFF: "VERNEEDNUM",
 }
+TAGS.update({0x6000000F: "ANDROID_REL", 0x60000010: "ANDROID_RELSZ", 0x60000011: "ANDROID_RELA",
+             0x60000012: "ANDROID_RELASZ", 0x6FFFFDF4: "GNU_FLAGS_1", 0x70000001: "AARCH64_BTI_PLT",
+             0x70000003: "AARCH64_PAC_PLT", 0x70000005: "AARCH64_VARIANT_PCS"})
 BYNAME = {v: k for k, v in TAGS.items()}
+# The tags that change how the loader reads or applies relocations, beyond DT_RELA and
+# DT_JMPREL as modelled here: the rels rule refuses them (and any tag not in TAGS).
+UNMODELLED = {"REL", "RELSZ", "RELENT", "RELCOUNT", "RELR", "RELRSZ", "RELRENT", "ANDROID_REL",
+              "ANDROID_RELSZ", "ANDROID_RELA", "ANDROID_RELASZ", "AARCH64_VARIANT_PCS"}
+R_AARCH64_RELATIVE = 1027
 DF = {0x1: "ORIGIN", 0x2: "SYMBOLIC", 0x4: "TEXTREL", 0x8: "BIND_NOW", 0x10: "STATIC_TLS"}
 DF_1 = {0x1: "NOW", 0x2: "GLOBAL", 0x4: "GROUP", 0x8: "NODELETE", 0x80: "INITFIRST",
         0x800: "NODEFLIB", 0x08000000: "PIE"}
@@ -178,25 +202,71 @@ class View:
         return (f"other ({t}{', DF_1_PIE' if pie else ''}, "
                 f"{'a' if i else 'no'} PT_INTERP, {'a' if dy else 'no'} PT_DYNAMIC)")
 
+    def table(self, a, z):
+        """The loader's table DT_a/DT_z: (address, size, its rows [(offset, type, symbol index,
+        addend)]), None if it has neither tag; failures go to `errs`-like lists by the caller."""
+        if not (self.has(a) or self.has(z)):
+            return None
+        if len(self.all(a)) != 1 or len(self.all(z)) != 1:
+            return f"not exactly one DT_{a} and one DT_{z}"
+        va, sz = self.all(a)[0], self.all(z)[0]
+        o = self.offset(va, sz)
+        if sz % 24:
+            return f"DT_{z} {sz:#x} is not a whole number of 24-byte Elf64_Rela rows"
+        if sz and o is None:
+            return f"the DT_{a} table ({va:#x}, {sz:#x} bytes) is not in a PT_LOAD segment's file bytes"
+        rows = []
+        for e in range(o or 0, (o or 0) + sz, 24):
+            off, info, add = struct.unpack_from("<QQq", self.data, e)
+            rows.append((off, info & 0xFFFFFFFF, info >> 32, add))
+        return va, sz, rows
+
+    def rows(self):
+        """Every row the loader processes: DT_RELA's, then DT_JMPREL's (each a failure string if unreadable)."""
+        out = []
+        for a, z in (("RELA", "RELASZ"), ("JMPREL", "PLTRELSZ")):
+            t = self.table(a, z)
+            if isinstance(t, tuple):
+                out += t[2]
+        return out
+
     def rels(self):
         """The failures of the `rels` rule."""
         out, d = [], self.data
-        for name in ("REL", "RELSZ", "RELR", "RELRSZ"):
-            if self.has(name):
-                out.append(f"has DT_{name}")
+        for t, _ in self.tags:
+            n = TAGS.get(t)
+            if n is None or n in UNMODELLED:
+                out.append(f"has DT_{n or hex(t)}, which this view does not model")
         if self.has("JMPREL") and self.one("PLTREL") != 7:
             out.append("DT_PLTREL is not DT_RELA")
-        tables = set()
+        tables, relative = set(), {}
         for a, z in (("RELA", "RELASZ"), ("JMPREL", "PLTRELSZ")):
-            if self.has(a) or self.has(z):
-                if len(self.all(a)) != 1 or len(self.all(z)) != 1:
-                    out.append(f"not exactly one DT_{a} and one DT_{z}")
-                    continue
-                va, sz = self.all(a)[0], self.all(z)[0]
-                if sz and self.offset(va, sz) is None:
-                    out.append(f"the DT_{a} table ({va:#x}, {sz:#x} bytes) is not in a PT_LOAD segment's file bytes")
-                if sz:
-                    tables.add((va, sz))
+            t = self.table(a, z)
+            if t is None:
+                continue
+            if isinstance(t, str):
+                out.append(t)
+                continue
+            va, sz, rows = t
+            if sz:
+                tables.add((va, sz))
+            relative[a] = [i for i, r in enumerate(rows) if r[1] == R_AARCH64_RELATIVE]
+            if a == "RELA":
+                # The loader takes the first DT_RELACOUNT rows as R_AARCH64_RELATIVE without
+                # reading their type (glibc's elf_dynamic_do_Rela): they must be exactly the
+                # table's relative rows, first, each with symbol index 0.
+                n = self.one("RELACOUNT") or 0
+                if n > len(rows):
+                    out.append(f"DT_RELACOUNT {n} exceeds DT_RELA's {len(rows)} rows")
+                elif relative[a] != list(range(n)) or any(rows[i][2] for i in range(n)):
+                    out.append(f"DT_RELACOUNT {n}, but DT_RELA's R_AARCH64_RELATIVE rows are "
+                               f"{relative[a][:8]} (they must be exactly the first {n}, symbol index 0)")
+        if self.has("RELA") != self.has("RELAENT") or (self.has("RELAENT") and self.one("RELAENT") != 24):
+            out.append(f"DT_RELAENT is {self.all('RELAENT') or 'absent'}, not one 24 with DT_RELA")
+        if self.has("RELACOUNT") and not self.has("RELA"):
+            out.append("DT_RELACOUNT without DT_RELA")
+        if relative.get("JMPREL"):
+            out.append("DT_JMPREL has R_AARCH64_RELATIVE rows")
         shoff, = struct.unpack_from("<Q", d, 0x28)
         shentsize, shnum = struct.unpack_from("<HH", d, 0x3A)
         secs = set()
@@ -278,7 +348,19 @@ def patch(path, out, what):
     return 0
 
 
+def rows(path):
+    for off, typ, sym, add in View(path).rows():
+        print(f"{off:x} {typ} {sym} {add}")
+    return 0
+
+
 def main(argv):
+    if len(argv) == 3 and argv[0] == "tag":
+        vs = View(argv[1]).all(argv[2]) if argv[2] in BYNAME else []
+        print(*vs)
+        return 0 if len(vs) == 1 else 1
+    if len(argv) == 2 and argv[0] == "rows":
+        return rows(argv[1])
     if len(argv) >= 3 and argv[0] == "check":
         return check(argv[1], argv[2], argv[3:])
     if len(argv) == 2 and argv[0] == "kind":
@@ -293,4 +375,9 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, struct.error, ValueError, IndexError) as e:
+        # A reader error is not a check's verdict: exit 3, never the failures' 1.
+        print(f"elf_view: cannot read {sys.argv[2:3]}: {e!r}")
+        sys.exit(3)
