@@ -2695,7 +2695,10 @@ on):
     prints no rows for a `DT_JMPREL` table without `DT_RELAENT`. The controls are the desc image
     with `DT_PLTRELSZ` set to 0, with its `PT_DYNAMIC` header removed but its sections intact,
     with `DT_SYMTAB` one symbol on, and with a second `DT_PLTREL`, and the IE image with
-    `DT_RELAENT` 8, and with a second `DT_RELAENT` of the same 24; each must fail. The rule also
+    `DT_RELAENT` 8, and with a second `DT_RELAENT` of the same 24; each must fail. Each second
+    entry is appended in a spare dynamic slot of the image relinked with
+    `--spare-dynamic-tags 1`, so no control depends on a tag ld may leave out, such as `DT_HASH`
+    under Ubuntu's default `--hash-style=gnu`. The rule also
     requires `DT_RELAENT` 24 with `DT_RELA`; the table's first `DT_RELACOUNT` rows relative ones
     with no symbol (the loader applies that many rows as `R_AARCH64_RELATIVE` without reading
     their type; later rows, relative ones included, it applies by their type); each relocation

@@ -213,9 +213,17 @@ done
 # The rels rule's controls, each a copy of an image with one change, each failing exactly as
 # named: the desc image with DT_PLTRELSZ (its descriptors' table) set to 0, with its PT_DYNAMIC
 # header made PT_NULL (its sections, .dynamic among them, intact), with DT_SYMTAB one symbol
-# (24 bytes) on, and with its DT_HASH made a second DT_PLTREL 7; the ie image with DT_RELAENT 8,
-# and with its DT_HASH made a second DT_RELAENT 24 (a duplicate of the same value).
+# (24 bytes) on; the ie image with DT_RELAENT 8. The duplicate-tag controls append a second
+# DT_PLTREL 7 to the desc image, and a second DT_RELAENT 24 (the same value) to the ie image,
+# each relinked from its object with one spare dynamic slot (`--spare-dynamic-tags 1`) to hold
+# it, so that they need no tag ld may leave out (DT_HASH is absent with --hash-style=gnu, the
+# default of Ubuntu's ld) and no spare slots by default.
 symtab=$(python3 -I "$view" tag "$tmp/tls-desc.elf" SYMTAB) || symtab=0
+for img in desc ie; do
+  [ -f "$tmp/tls-$img.elf" ] || continue
+  ld -shared -z text --spare-dynamic-tags 1 -o "$tmp/tls-$img-spare.elf" "$tmp/tls-$img.o" 2> "$tmp/tls-$img-spare.err" ||
+    { echo "FAIL: ld --spare-dynamic-tags 1 fails on the TLS image $img:"; head -3 "$tmp/tls-$img-spare.err"; fail=1; }
+done
 nc=0
 while IFS='|' read -r img c want; do
   i=$tmp/tls-$img.elf o=$tmp/tls-$img-ctl$nc.elf; nc=$((nc + 1))
@@ -226,9 +234,9 @@ done <<CTL
 desc|PLTRELSZ=0|the loader's relocation tables [none] are not the relocation sections
 desc|nodynamic|a other (ET_DYN, no PT_INTERP, no PT_DYNAMIC) image, not shared;the loader's relocation tables [none] are not the relocation sections;the SHT_RELA section at 0x
 desc|SYMTAB=$((symtab + 24))|the SHT_RELA section at
-desc|HASH>PLTREL=7|a other (2 DT_PLTREL entries) image, not shared
+desc-spare|+PLTREL=7|a other (2 DT_PLTREL entries) image, not shared
 ie|RELAENT=8|DT_RELAENT is [8], not one 24 with DT_RELA
-ie|HASH>RELAENT=24|a other (2 DT_RELAENT entries) image, not shared
+ie-spare|+RELAENT=24|a other (2 DT_RELAENT entries) image, not shared
 CTL
 if [ $fail -eq $tf ]; then
   "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1

@@ -61,11 +61,15 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
     elf_view.py show IMAGE
         Prints the view: `kind K`, `interp PATH`, `needed LIB...`, `tags TAG...`,
         `flags FLAG...` and `flags_1 FLAG...`, one line each.
-    elf_view.py patch IMAGE OUT TAG=VALUE | TAG>NEW=VALUE | nodynamic
-        Writes a copy of IMAGE to OUT, either with the one DT_TAG entry (read through
-        PT_DYNAMIC) set to VALUE (and made a DT_NEW entry, with `>NEW`), or with PT_DYNAMIC's program header made PT_NULL, its sections
-        intact. These are the harnesses' negative controls. Exits 1 if there is no single such
-        entry or header.
+    elf_view.py patch IMAGE OUT TAG=VALUE | +TAG=VALUE | nodynamic
+        Writes a copy of IMAGE to OUT with one change, read through PT_DYNAMIC:
+        - TAG=VALUE: the one DT_TAG entry set to VALUE;
+        - +TAG=VALUE: a DT_TAG entry of VALUE appended, in the terminator's slot, when the
+          entry after it is a DT_NULL too (a spare slot, which `ld --spare-dynamic-tags`
+          reserves);
+        - nodynamic: PT_DYNAMIC's program header made PT_NULL, its sections intact.
+        These are the harnesses' negative controls. Exits 1 if there is no single such entry,
+        no spare slot, or no such header.
 
 Exits 2 when IMAGE is not an ELF64 little-endian AArch64 file, and 3 when it cannot be read
 (truncated, or offsets outside it): neither is ever a check's verdict, which is 1.
@@ -380,15 +384,24 @@ def patch(path, out, what):
         if v.dynamic is None:
             return 1
         struct.pack_into("<I", d, phoff + v.dynamic[0] * phentsize, 0)
+    elif what.startswith("+"):
+        # Append: the entry goes in the terminator's slot, and the DT_NULL after it (a spare
+        # slot, `ld --spare-dynamic-tags`) becomes the terminator.
+        name, _, val = what[1:].partition("=")
+        if v.dynamic is None or name not in BYNAME:
+            return 1
+        msz = v.dynamic[5]
+        base = v.offset(v.dynamic[3], msz)
+        at = base + 16 * len(v.tags)
+        if 16 * (len(v.tags) + 2) > msz or struct.unpack_from("<q", d, at + 16)[0] != 0:
+            return 1
+        struct.pack_into("<qQ", d, at, BYNAME[name], int(val, 0))
     else:
         name, _, val = what.partition("=")
-        name, _, new = name.partition(">")
-        if v.dynamic is None or name not in BYNAME or len(v.all(name)) != 1 or (new and new not in BYNAME):
+        if v.dynamic is None or name not in BYNAME or len(v.all(name)) != 1:
             return 1
         base = v.offset(v.dynamic[3], v.dynamic[5])
         i = [t for t, _ in v.tags].index(BYNAME[name])
-        if new:
-            struct.pack_into("<q", d, base + 16 * i, BYNAME[new])
         struct.pack_into("<Q", d, base + 16 * i + 8, int(val, 0))
     open(out, "wb").write(d)
     return 0
