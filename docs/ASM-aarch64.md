@@ -2715,8 +2715,10 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
-    rejection under `--fatal-warnings`; assembled again without it, `as` must warn at every
-    one, and the decoder must refuse every word it gives. The LSE overlaps the Arm ARM permits
+    rejection under `--fatal-warnings`, and the checker must refuse as `unencodable`, as it
+    must every refused sample of these forms; assembled again without it, `as` must warn at
+    every one and give the word of the sample's own operands (computed from the Arm ARM's
+    fields, not the printer's text), and the decoder must refuse every such word. The LSE overlaps the Arm ARM permits
     are accepted, and `as` takes them silently. A `casp` pair of an even register and the next
     (`x30`, `xzr` among them) is accepted, identical compare and new pairs included (the
     128-bit load); other pairs are refused samples that `as` rejects. A store-exclusive with
@@ -2750,11 +2752,14 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
 * **Feature-gated** forms (`retaa` and `retab` for `pauth`; every atomic memory operation and
   `cas` at every size and ordering, and `casp` at every ordering and width, for `lse`; `ldapr`
-  at each size for `rcpc`): `as` must reject each, after every other feature's
-  `.arch_extension` but not its own, and assemble the same lines after its own alone to the
-  words the checker gives with that feature alone. The checker must refuse each with every
-  other feature, for its own, and accept it with its own alone, with the word it gives with
-  every feature.
+  at each size for `rcpc`): `as` must reject each, after `.arch armv8-a` and every other
+  feature's `.arch_extension` but not its own, and assemble the same lines after `.arch
+  armv8-a` and its own alone to the words the checker gives with that feature alone. Under
+  every subset of the features, `[]` included, the checker must refuse each gated form, and
+  every accepted sample of step 20.5's forms, with `featureDisabled f` exactly when the subset
+  lacks the feature `f` the form needs (read from its constructor: none for the barriers,
+  ordered accesses and exclusives), and otherwise accept it as one word with no fixup, the word
+  it gives with every feature.
 * **The printer's rules**: `instrIssues` must accept every accepted sample.
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.

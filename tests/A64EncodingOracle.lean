@@ -40,13 +40,16 @@ hexadecimal and negative spellings of logical immediates), and the checker
   `objdump` must show for `as`'s word. Anything else is a gap, and fails.
 * **feature-gated** samples (`gated`: `retaa` and `retab`, FEAT_LSE's and FEAT_LRCPC's forms):
   `as` must reject each without its feature's `.arch_extension`, the others given, and assemble
-  it after that one alone to the checker's word with that feature alone; the checker must refuse
-  it without its feature.
+  it after that one alone to the checker's word with that feature alone (both after `.arch
+  armv8-a`). Under every subset of the features, the checker must refuse each gated form, and
+  every accepted sample of step 20.5's forms, exactly when the subset lacks the feature it needs
+  (`neededFeature`, `gatingFailure`), and otherwise give the word it gives with every feature.
 * **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`, with
   Kraken's text in a comment. `as` must warn of that text and, without `--fatal-warnings`,
   assemble it to that word.
-* **CONSTRAINED UNPREDICTABLE** exclusives (`unpredictable`, refused samples): `as` must warn of
-  each and, without `--fatal-warnings`, give words the decoder refuses.
+* **CONSTRAINED UNPREDICTABLE** exclusives (`unpredictable`, refused samples, `unencodable` to
+  the checker): `as` must warn of each and, without `--fatal-warnings`, give the word of the
+  sample's own fields (`unpredictableWord`), which the decoder must refuse.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
@@ -1454,6 +1457,74 @@ into one register twice), which GNU `as` warns of and assembles, and the decoder
 def unpredictable (is : Array Inst) : Array Inst :=
   is.filter fun i => !i.accepted && i.cls == "ordered and exclusive loads and stores"
 
+/-- The classes of step 20.5's forms (`genAtomic`). -/
+def atomicClasses : List String :=
+  ["barriers (dmb, clrex)", "ordered and exclusive loads and stores",
+   "atomic memory operations, cas, casp"]
+
+/-- The feature a form needs, from its constructor alone (not the checker's): FEAT_PAuth for
+`retaa`/`retab`, FEAT_LSE for the atomic memory operations, `cas` and `casp`, FEAT_LRCPC for
+`ldapr`; the barriers, ordered accesses and exclusives are Armv8.0 and need none. -/
+def neededFeature : Instr → Option Feature
+  | ⟨_, .RETA _⟩ => some .pauth
+  | ⟨_, .ATOMIC ..⟩ | ⟨_, .ATOMICB ..⟩ | ⟨_, .ATOMICH ..⟩ | ⟨_, .CAS ..⟩ | ⟨_, .CASB ..⟩
+  | ⟨_, .CASH ..⟩ | ⟨_, .CASP ..⟩ => some .lse
+  | ⟨_, .LDAPR ..⟩ | ⟨_, .LDAPRB ..⟩ | ⟨_, .LDAPRH ..⟩ => some .rcpc
+  | _ => none
+
+/-- Every subset of the features, `[]` included. -/
+def featureSubsets : List FeatureSet :=
+  Feature.all.foldr (fun f acc => acc ++ acc.map (f :: ·)) [[]]
+
+/-- Why the checker gates `g` wrongly, if it does: under every subset of the features, it must
+refuse `g` with `featureDisabled f` exactly when the subset lacks the feature `f` that `g`
+needs (`neededFeature`), and otherwise accept it as one word with no fixup, the same word as
+with every feature. -/
+def gatingFailure (g : Instr) : Option String := Id.run do
+  let .ok ref := checkInstr allFeatures g | return some "refused with every feature"
+  for fs in featureSubsets do
+    match neededFeature g, checkInstr fs g with
+    | some f, .error (.featureDisabled f') =>
+      unless f' == f && !fs.contains f do return some s!"refused for {f'} with {fs}"
+    | some f, .ok _ =>
+      if !fs.contains f then return some s!"accepted with {fs}, without {f}"
+    | none, .error e => return some s!"refused with {fs}: {e}"
+    | _, .error e => return some s!"refused with {fs}: {e}"
+    | _, _ => pure ()
+    if let .ok a := checkInstr fs g then
+      unless a.fixups.isEmpty && ref.fixups.isEmpty && a.bytes.length == 4 && a.bytes == ref.bytes do
+        return some s!"with {fs}, not the one word with no fixup it is with every feature"
+  return none
+
+/-- The Arm ARM's "Load/store exclusive" fields, `size 001000 o2 L o1 Rs o0 Rt2 Rn Rt` (written
+here, not taken from the encoder). -/
+def exclFieldsWord (size o2 l o1 rs o0 rt2 rn rt : Nat) : Nat :=
+  size <<< 30 ||| 0x08000000 ||| o2 <<< 23 ||| l <<< 22 ||| o1 <<< 21 ||| rs <<< 16 |||
+    o0 <<< 15 ||| rt2 <<< 10 ||| rn <<< 5 ||| rt
+
+/-- A register's number, 31 for the zero register or `sp`. -/
+def zrNo {w} : RegOrZr w → Nat
+  | .low .XZR _ => 31
+  | .low (.reg x) _ => xregs.idxOf x
+def spNo {w} : RegOrSp w → Nat
+  | .low .SP _ => 31
+  | .low (.reg x) _ => xregs.idxOf x
+
+/-- The word of a CONSTRAINED UNPREDICTABLE exclusive, from the sample's own operands: what
+`as` must emit for it, whatever the printer wrote. -/
+def unpredictableWord : Instr → Option Nat
+  | ⟨w, .STXR s t a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 0 (zrNo s) 0 31 (spNo a.base) (zrNo t))
+  | ⟨_, .STXRB s t a⟩ => some (exclFieldsWord 0 0 0 0 (zrNo s) 0 31 (spNo a.base) (zrNo t))
+  | ⟨_, .STXRH s t a⟩ => some (exclFieldsWord 1 0 0 0 (zrNo s) 0 31 (spNo a.base) (zrNo t))
+  | ⟨w, .STLXR s t a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 0 (zrNo s) 1 31 (spNo a.base) (zrNo t))
+  | ⟨_, .STLXRB s t a⟩ => some (exclFieldsWord 0 0 0 0 (zrNo s) 1 31 (spNo a.base) (zrNo t))
+  | ⟨_, .STLXRH s t a⟩ => some (exclFieldsWord 1 0 0 0 (zrNo s) 1 31 (spNo a.base) (zrNo t))
+  | ⟨w, .LDXP t t2 a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 1 1 31 0 (zrNo t2) (spNo a.base) (zrNo t))
+  | ⟨w, .LDAXP t t2 a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 1 1 31 1 (zrNo t2) (spNo a.base) (zrNo t))
+  | ⟨w, .STXP s t t2 a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 1 (zrNo s) 0 (zrNo t2) (spNo a.base) (zrNo t))
+  | ⟨w, .STLXP s t t2 a⟩ => some (exclFieldsWord (if w == .W64 then 3 else 2) 0 0 1 (zrNo s) 1 (zrNo t2) (spNo a.base) (zrNo t))
+  | _ => none
+
 /-! ## Files -/
 
 /-- The header of `cases.s` and `refused.s`: every feature's `.arch_extension`, then `.text`. -/
@@ -1519,20 +1590,15 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     let others := Feature.all.filter (· != f)
     let gs := (gated.filter (·.1 == f)).map (·.2)
     let body := String.join (gs.map fun g => s!"\t{Print.instr g}\n")
-    IO.FS.writeFile (dir / s!"gated-{f.name}.s") (archExtensions others ++ ".text\n" ++ body)
-    IO.FS.writeFile (dir / s!"gated-{f.name}-on.s") (archExtensions [f] ++ ".text\n" ++ body)
+    -- `.arch armv8-a` first: no feature from the assembler's default target.
+    IO.FS.writeFile (dir / s!"gated-{f.name}.s")
+      (".arch armv8-a\n" ++ archExtensions others ++ ".text\n" ++ body)
+    IO.FS.writeFile (dir / s!"gated-{f.name}-on.s")
+      (".arch armv8-a\n" ++ archExtensions [f] ++ ".text\n" ++ body)
     let mut bytes : Array UInt8 := #[]
     for g in gs do
-      match checkInstr [f] g, checkInstr allFeatures g with
-      | .ok a, .ok b =>
-        if !a.fixups.isEmpty || a.bytes.length != 4 || a.bytes != b.bytes then
-          IO.eprintln s!"FAIL: the checker encodes {Print.instr g} with only {f} otherwise than with every feature, or not as one word"
-          fail := 1
-        bytes := bytes ++ a.bytes.toArray
-      | .error e, _ =>
-        IO.eprintln s!"FAIL: the checker refuses {Print.instr g} with only {f}: {e}"; fail := 1
-      | _, .error e =>
-        IO.eprintln s!"FAIL: the checker refuses {Print.instr g} with every feature: {e}"; fail := 1
+      -- (`gatingFailure`, below, checks the fragments.)
+      if let .ok a := checkInstr [f] g then bytes := bytes ++ a.bytes.toArray
     IO.FS.writeBinFile (dir / s!"gated-{f.name}-on.bin") ⟨bytes⟩
   -- The accepted instances printed as their word (`.inst 0x…\t// m`, `AArch64.printInstr`):
   -- the mnemonics `m` of their comments (`inst.s`) and their words (`inst-words.s`), for `as`
@@ -1558,13 +1624,25 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     fun i => s!"\t{i.text} // i_{i.k}\n"))
   let nAcc := (is.filter (·.accepted)).size
   IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted ({words.size} printed as their word), {is.size - nAcc} refused ({(unpredictable is).size} CONSTRAINED UNPREDICTABLE exclusives); {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
+  -- The gating, under every subset of the features: of each gated form, which must need its
+  -- feature, and of every accepted sample of step 20.5's forms (the Armv8.0 ones need none).
+  let mut gatings := 0
   for (f, g) in gated do
-    -- Refused with every feature but its own, for that one (accepted with it alone, above).
-    match checkInstr (Feature.all.filter (· != f)) g with
-    | .error (.featureDisabled f') =>
-      if f' != f then
-        IO.eprintln s!"FAIL: the checker asks {Print.instr g} for {f'}, not {f}"; fail := 1
-    | _ => IO.eprintln s!"FAIL: the checker accepts {Print.instr g} without {f}"; fail := 1
+    gatings := gatings + 1
+    if neededFeature g != some f then
+      IO.eprintln s!"FAIL: the gated {Print.instr g} needs {neededFeature g}, not {f}"; fail := 1
+    if let some why := gatingFailure g then
+      IO.eprintln s!"FAIL: the checker gates {Print.instr g} wrongly: {why}"; fail := 1
+  for i in is do
+    unless atomicClasses.contains i.cls do continue
+    if i.accepted then
+      gatings := gatings + 1
+      if let some why := gatingFailure i.instr then
+        IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): the checker gates it wrongly: {why}"; fail := 1
+    -- A refused one has invalid operands (an overlap, a `casp` pair): `unencodable`.
+    else unless i.check matches .error (.unencodable _) do
+      IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): refused, but not as unencodable"; fail := 1
+  IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureSubsets.length} feature subsets"
   return fail
 
 /-! ## Reading the tools' output -/
@@ -2133,7 +2211,10 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       let w := (ub.drop (4 * j)).take 4
       if let some d := AArch64Asm.Decode.decodeBytes w then
         failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w} decodes to {Print.instr d}"
-  IO.println s!"a64-encoding-oracle: the decoder refuses all {us.size} words as gives the CONSTRAINED UNPREDICTABLE exclusives"
+      -- The word holds the sample's own operands, whatever the printer wrote.
+      if unpredictableWord i.instr != some (readLe w) then
+        failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w}, not the sample's fields {(unpredictableWord i.instr).map hex8}"
+  IO.println s!"a64-encoding-oracle: as gives the CONSTRAINED UNPREDICTABLE exclusives' {us.size} words from their own fields, and the decoder refuses each"
   let total := (refusedInsts m seed).size
   for l in bad.toList do
     unless refusedLine 0 ≤ l ∧ l < refusedLine total do
