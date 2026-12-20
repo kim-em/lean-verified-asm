@@ -1,0 +1,432 @@
+/*
+ * Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+ * Released under the Apache License 2.0; see LICENSE.
+ */
+/* The AArch64 atomics litmus engine (milestone 20, step 20.20a; tests/aarch64/atomics/litmus.sh).
+
+   A litmus7-style engine: each batch runs one test at one width and configuration on one pair
+   of CPUs, as rounds of K independent instances. Every instance's two locations are on cache
+   lines of their own, at random lines of an arena, so nothing but the test's own accesses
+   relates them. Two worker threads, each pinned to its CPU of the pair, run their kernels over
+   all K instances between barriers, with no synchronisation inside a round.
+
+   The round protocol (B is a sense-reversing barrier of seq_cst atomics):
+     1. reset: the thread that stores a location zeroes it (MP: thread 0 both; SB: each its own),
+        each result-producing thread fills its result array with SENTINEL, and thread 0 draws the
+        round's visiting order (a permutation, checked to be one, then the stride applied);
+     2. B (reset complete);
+     3. warm-up (warm=rd): each thread loads the locations its kernel reads with plain loads;
+     4. B (start);
+     5. run: each thread runs its kernel once over the visiting order, writing exactly one result
+        record per instance into its own result array;
+     6. B (completion): no thread writes an instance or a result after this in the round;
+     7. count: thread 0 reads every result array; a SENTINEL left or a value outside {0, 1} is a
+        harness failure (exit 3), not an outcome; then each instance's outcome is tallied;
+     8. B (counting complete): only now may the next round's reset begin.
+   Each worker checks sched_getcpu() against its CPU once per round (exit 3 if moved).
+
+   Tests (here, the hand-written ones; the generated kernels of the matrix rows are linked in
+   by litmus.sh in the full harness, and this file builds alone with -DLITMUS_STANDALONE):
+     mp_plain    writer str data; str flag           reader ldr flag; ldr data    (allowed)
+     mp_wfence   writer str data; dmb ish; str flag  reader ldr flag; ldr data    (allowed)
+     mp_rfence   writer str data; str flag           reader ldr flag; dmb ishld; ldr data (allowed)
+     mp_rel_acq  writer str data; stlr flag          reader ldar flag; ldr data   (forbidden)
+     sb_plain    t0 str x; ldr y                     t1 str y; ldr x              (allowed)
+     sb_sc       t0 stlr x; ldar y                   t1 stlr y; ldar x            (forbidden)
+   The flag (MP) and both locations (SB) are accessed at the batch's width (1, 2, 4 or 8 bytes);
+   MP data is 8 bytes. MP outcome r0 = flag, r1 = data, relaxed (or forbidden) 1,0; SB outcome
+   r0 = t0's load, r1 = t1's, relaxed (or forbidden) 0,0.
+
+   Usage: litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]
+                 [-cpus a,b] [-n instances] [-t seconds] [-w width] [-seed s] [-label text] TEST...
+   Each batch stops after at least n instances or t seconds, whichever comes first, and prints
+     LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=.. cpus=a,b n=<instances>
+       rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden label=<text>
+   Exit status: 0 on success (outcomes are reported, never judged here), 2 on a usage error,
+   3 on a harness failure. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef LITMUS_STANDALONE
+#include "litmus_table.h" /* the generated kernels (a64-atomics-gen) */
+#endif
+
+#define SENTINEL 0xEEu
+#define ASMV __asm__ volatile
+
+/* ---- configuration ---- */
+
+struct cfg {
+  size_t K, n, line;
+  unsigned stride, width;
+  int shuf, warm;
+  int cpu[2];
+  double secs;
+  uint64_t seed;
+  const char *label;
+};
+
+/* ---- the batch state, shared by the two workers ---- */
+
+struct batch;
+typedef void (*kern_fn)(struct batch *b, int t);
+
+struct test {
+  const char *name;
+  int mp;             /* 1: message passing (thread 0 writes, thread 1 reads); 0: store buffering */
+  int forbidden;      /* 1: the relaxed outcome is forbidden; 0: allowed */
+  kern_fn kern[4];    /* by width index (1, 2, 4, 8 bytes) */
+};
+
+struct bar { _Alignas(128) unsigned count; _Alignas(128) unsigned sense; };
+
+struct batch {
+  const struct cfg *c;
+  const struct test *t;
+  kern_fn k;
+  unsigned char **loc0, **loc1;   /* MP: data, flag; SB: x, y */
+  uint8_t *res0, *res1;           /* MP: reader's flag, data; SB: t0's load, t1's load */
+  size_t *perm, *visit;
+  struct bar bar;
+  int stop;
+  int error;
+  uint64_t rng;
+  uint64_t counts[4];
+  size_t rounds, instances;
+  struct timespec t0;
+};
+
+static uint64_t rnd(uint64_t *s) {
+  uint64_t x = *s;
+  x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+  return *s = x;
+}
+
+static void barrier(struct bar *b, unsigned *sense) {
+  *sense = !*sense;
+  if (__atomic_add_fetch(&b->count, 1, __ATOMIC_SEQ_CST) == 2) {
+    __atomic_store_n(&b->count, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&b->sense, *sense, __ATOMIC_SEQ_CST);
+  } else {
+    while (__atomic_load_n(&b->sense, __ATOMIC_SEQ_CST) != *sense) {}
+  }
+}
+
+/* ---- the hand-written kernels ---- */
+
+#define ST1 "strb %w[v], [%[f]]\n"
+#define ST2 "strh %w[v], [%[f]]\n"
+#define ST4 "str %w[v], [%[f]]\n"
+#define ST8 "str %x[v], [%[f]]\n"
+#define STL1 "stlrb %w[v], [%[f]]\n"
+#define STL2 "stlrh %w[v], [%[f]]\n"
+#define STL4 "stlr %w[v], [%[f]]\n"
+#define STL8 "stlr %x[v], [%[f]]\n"
+#define LD1 "ldrb %w[r], [%[g]]\n"
+#define LD2 "ldrh %w[r], [%[g]]\n"
+#define LD4 "ldr %w[r], [%[g]]\n"
+#define LD8 "ldr %x[r], [%[g]]\n"
+#define LDA1 "ldarb %w[r], [%[g]]\n"
+#define LDA2 "ldarh %w[r], [%[g]]\n"
+#define LDA4 "ldar %w[r], [%[g]]\n"
+#define LDA8 "ldar %x[r], [%[g]]\n"
+
+/* MP writer: str data (8 bytes); MID; the flag store FST at the width. */
+#define MP_W(name, MID, FST)                                                                  \
+  static void name(struct batch *b) {                                                         \
+    const size_t K = b->c->K; uint64_t one = 1;                                              \
+    for (size_t j = 0; j < K; j++) {                                                          \
+      size_t i = b->visit[j];                                                                 \
+      ASMV("str %x[v], [%[d]]\n" MID FST                                                      \
+           :: [v] "r"(one), [d] "r"(b->loc0[i]), [f] "r"(b->loc1[i]) : "memory");             \
+    }                                                                                         \
+  }
+/* MP reader: the flag load FLD at the width; MID; ldr data (8 bytes). */
+#define MP_R(name, FLD, MID)                                                                  \
+  static void name(struct batch *b) {                                                         \
+    const size_t K = b->c->K;                                                                 \
+    for (size_t j = 0; j < K; j++) {                                                          \
+      size_t i = b->visit[j]; uint64_t r0, r1;                                                \
+      ASMV(FLD MID "ldr %x[s], [%[d]]\n"                                                      \
+           : [r] "=&r"(r0), [s] "=&r"(r1) : [g] "r"(b->loc1[i]), [d] "r"(b->loc0[i]) : "memory"); \
+      b->res0[i] = (uint8_t)r0; b->res1[i] = (uint8_t)r1;                                     \
+    }                                                                                         \
+  }
+/* SB thread: ST to its own location, MID, LD of the other's, into its result array. */
+#define SB_T(name, ST, MID, LD)                                                               \
+  static void name(struct batch *b, int t) {                                                  \
+    const size_t K = b->c->K; uint64_t one = 1;                                              \
+    unsigned char **mine = t ? b->loc1 : b->loc0, **other = t ? b->loc0 : b->loc1;            \
+    uint8_t *res = t ? b->res1 : b->res0;                                                     \
+    for (size_t j = 0; j < K; j++) {                                                          \
+      size_t i = b->visit[j]; uint64_t r;                                                     \
+      ASMV(ST MID LD : [r] "=&r"(r) : [v] "r"(one), [f] "r"(mine[i]), [g] "r"(other[i])       \
+           : "memory");                                                                       \
+      res[i] = (uint8_t)r;                                                                    \
+    }                                                                                         \
+  }
+
+#define MP_TEST(tname, WMID, WST, RLD, RMID)                                                  \
+  MP_W(tname##_w1, WMID, WST##1) MP_W(tname##_w2, WMID, WST##2)                               \
+  MP_W(tname##_w4, WMID, WST##4) MP_W(tname##_w8, WMID, WST##8)                               \
+  MP_R(tname##_r1, RLD##1, RMID) MP_R(tname##_r2, RLD##2, RMID)                               \
+  MP_R(tname##_r4, RLD##4, RMID) MP_R(tname##_r8, RLD##8, RMID)                               \
+  static void tname##_k1(struct batch *b, int t) { if (t) tname##_r1(b); else tname##_w1(b); } \
+  static void tname##_k2(struct batch *b, int t) { if (t) tname##_r2(b); else tname##_w2(b); } \
+  static void tname##_k4(struct batch *b, int t) { if (t) tname##_r4(b); else tname##_w4(b); } \
+  static void tname##_k8(struct batch *b, int t) { if (t) tname##_r8(b); else tname##_w8(b); }
+
+#define SB_TEST(tname, ST, MID, LD)                                                           \
+  SB_T(tname##_k1, ST##1, MID, LD##1) SB_T(tname##_k2, ST##2, MID, LD##2)                     \
+  SB_T(tname##_k4, ST##4, MID, LD##4) SB_T(tname##_k8, ST##8, MID, LD##8)
+
+MP_TEST(mp_plain, "", ST, LD, "")
+MP_TEST(mp_wfence, "dmb ish\n", ST, LD, "")
+MP_TEST(mp_rfence, "", ST, LD, "dmb ishld\n")
+MP_TEST(mp_rel_acq, "", STL, LDA, "")
+SB_TEST(sb_plain, ST, "", LD)
+SB_TEST(sb_sc, STL, "", LDA)
+
+#define KERNS(tname) { tname##_k1, tname##_k2, tname##_k4, tname##_k8 }
+static const struct test TESTS[] = {
+  {"mp_plain", 1, 0, KERNS(mp_plain)},
+  {"mp_wfence", 1, 0, KERNS(mp_wfence)},
+  {"mp_rfence", 1, 0, KERNS(mp_rfence)},
+  {"mp_rel_acq", 1, 1, KERNS(mp_rel_acq)},
+  {"sb_plain", 0, 0, KERNS(sb_plain)},
+  {"sb_sc", 0, 1, KERNS(sb_sc)},
+};
+
+/* ---- the round ---- */
+
+static void fail(struct batch *b, const char *what, size_t i) {
+  fprintf(stderr, "litmus: %s: %s (instance %zu)\n", b->t->name, what, i);
+  __atomic_store_n(&b->error, 1, __ATOMIC_SEQ_CST);
+}
+
+static void reset(struct batch *b, int t) {
+  const size_t K = b->c->K;
+  /* The thread that stores a location zeroes it (all 8 bytes). */
+  if (b->t->mp) {
+    if (t == 0)
+      for (size_t i = 0; i < K; i++) {
+        *(volatile uint64_t *)b->loc0[i] = 0; *(volatile uint64_t *)b->loc1[i] = 0;
+      }
+  } else {
+    unsigned char **mine = t ? b->loc1 : b->loc0;
+    for (size_t i = 0; i < K; i++) *(volatile uint64_t *)mine[i] = 0;
+  }
+  /* Each result-producing thread fills its own result array with the sentinel. */
+  if (b->t->mp) {
+    if (t == 1) { memset(b->res0, SENTINEL, K); memset(b->res1, SENTINEL, K); }
+  } else {
+    memset(t ? b->res1 : b->res0, SENTINEL, K);
+  }
+  /* Thread 0 draws the visiting order: a permutation (shuf) or the identity (seq), checked to
+     be a bijection, then the stride applied (gcd(stride, K) = 1, checked by main). */
+  if (t == 0) {
+    for (size_t i = 0; i < K; i++) b->perm[i] = i;
+    if (b->c->shuf)
+      for (size_t i = K; i > 1; i--) {
+        size_t j = rnd(&b->rng) % i, x = b->perm[i - 1];
+        b->perm[i - 1] = b->perm[j]; b->perm[j] = x;
+      }
+    for (size_t j = 0; j < K; j++) b->visit[j] = b->perm[(j * (size_t)b->c->stride) % K];
+    /* The check: every instance visited exactly once (perm[] reused as the mark array). */
+    for (size_t i = 0; i < K; i++) b->perm[i] = 0;
+    for (size_t j = 0; j < K; j++) {
+      if (b->visit[j] >= K || b->perm[b->visit[j]]) { fail(b, "visiting order is not a permutation", j); break; }
+      b->perm[b->visit[j]] = 1;
+    }
+  }
+}
+
+static void warm(struct batch *b, int t) {
+  const size_t K = b->c->K;
+  uint64_t acc = 0;
+  /* Each thread loads the locations its kernel reads: the MP reader the data and the flag's
+     line is left to the writer; an SB thread the other's location. */
+  if (b->t->mp) {
+    if (t == 1) for (size_t i = 0; i < K; i++) acc += *(volatile uint64_t *)b->loc0[i];
+  } else {
+    unsigned char **other = t ? b->loc0 : b->loc1;
+    for (size_t i = 0; i < K; i++) acc += *(volatile uint64_t *)other[i];
+  }
+  ASMV("" :: "r"(acc));
+}
+
+static double elapsed(const struct timespec *s) {
+  struct timespec n;
+  clock_gettime(CLOCK_MONOTONIC, &n);
+  return (double)(n.tv_sec - s->tv_sec) + (double)(n.tv_nsec - s->tv_nsec) / 1e9;
+}
+
+static void count(struct batch *b) {
+  const size_t K = b->c->K;
+  for (size_t i = 0; i < K; i++) {
+    uint8_t r0 = b->res0[i], r1 = b->res1[i];
+    if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "an instance has no result record", i); return; }
+    if (r0 > 1 || r1 > 1) { fail(b, "a result outside {0, 1}", i); return; }
+    b->counts[r0 * 2 + r1]++;
+  }
+  b->rounds++;
+  b->instances += K;
+  if (b->instances >= b->c->n || elapsed(&b->t0) >= b->c->secs) b->stop = 1;
+}
+
+struct worker { struct batch *b; int t; };
+
+static void *work(void *arg) {
+  struct worker *w = arg;
+  struct batch *b = w->b;
+  int t = w->t, cpu = b->c->cpu[t];
+  unsigned sense = 0;
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  CPU_SET(cpu, &set);
+  if (sched_setaffinity(0, sizeof set, &set)) {
+    fprintf(stderr, "litmus: sched_setaffinity(cpu %d): %s\n", cpu, strerror(errno));
+    __atomic_store_n(&b->error, 1, __ATOMIC_SEQ_CST);
+  }
+  for (;;) {
+    barrier(&b->bar, &sense);            /* the previous round's counting is complete */
+    if (__atomic_load_n(&b->stop, __ATOMIC_SEQ_CST) || __atomic_load_n(&b->error, __ATOMIC_SEQ_CST))
+      break;
+    if (sched_getcpu() != cpu) fail(b, "a worker left its CPU", (size_t)cpu);
+    reset(b, t);
+    barrier(&b->bar, &sense);            /* reset complete */
+    if (b->c->warm) warm(b, t);
+    barrier(&b->bar, &sense);            /* start */
+    b->k(b, t);
+    barrier(&b->bar, &sense);            /* completion */
+    if (t == 0) count(b);
+  }
+  return 0;
+}
+
+/* ---- the arena ---- */
+
+/* 2K locations, each on a line of its own, at random distinct lines among 4K lines. */
+static int place(struct batch *b) {
+  const size_t K = b->c->K, line = b->c->line, nlines = 4 * K;
+  size_t bytes = nlines * line;
+  unsigned char *arena = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (arena == MAP_FAILED) return -1;
+  size_t *ix = malloc(nlines * sizeof *ix);
+  if (!ix) return -1;
+  for (size_t i = 0; i < nlines; i++) ix[i] = i;
+  for (size_t i = nlines; i > 1; i--) {
+    size_t j = rnd(&b->rng) % i, x = ix[i - 1];
+    ix[i - 1] = ix[j]; ix[j] = x;
+  }
+  for (size_t i = 0; i < K; i++) {
+    b->loc0[i] = arena + ix[2 * i] * line;
+    b->loc1[i] = arena + ix[2 * i + 1] * line;
+  }
+  free(ix);
+  return 0;
+}
+
+static void *alloc_lines(size_t bytes) {
+  void *p = 0;
+  if (posix_memalign(&p, 4096, bytes ? bytes : 1)) return 0;
+  return p;
+}
+
+static int widx(unsigned w) { return w == 1 ? 0 : w == 2 ? 1 : w == 4 ? 2 : w == 8 ? 3 : -1; }
+
+static int run_batch(const struct cfg *c, const struct test *t) {
+  struct batch *b = alloc_lines(sizeof *b);
+  if (!b) return 3;
+  memset(b, 0, sizeof *b);
+  b->c = c; b->t = t; b->k = t->kern[widx(c->width)];
+  b->rng = c->seed * 0x9E3779B97F4A7C15ull + 1;
+  b->loc0 = malloc(c->K * sizeof *b->loc0); b->loc1 = malloc(c->K * sizeof *b->loc1);
+  b->res0 = alloc_lines(c->K + 4096); b->res1 = alloc_lines(c->K + 4096);
+  b->perm = malloc(c->K * sizeof *b->perm); b->visit = malloc(c->K * sizeof *b->visit);
+  if (!b->loc0 || !b->loc1 || !b->res0 || !b->res1 || !b->perm || !b->visit || place(b)) {
+    fprintf(stderr, "litmus: out of memory\n");
+    return 3;
+  }
+  clock_gettime(CLOCK_MONOTONIC, &b->t0);
+  pthread_t th[2];
+  struct worker w[2] = {{b, 0}, {b, 1}};
+  for (int i = 0; i < 2; i++)
+    if (pthread_create(&th[i], 0, work, &w[i])) { fprintf(stderr, "litmus: pthread_create\n"); return 3; }
+  for (int i = 0; i < 2; i++) pthread_join(th[i], 0);
+  if (b->error) return 3;
+  /* MP: r0 = flag, r1 = data, relaxed 1,0. SB: relaxed 0,0. */
+  uint64_t relaxed = t->mp ? b->counts[2] : b->counts[0];
+  printf("LITMUS %s w=%u cfg=K=%zu,order=%s,stride=%u,warm=%s,line=%zu cpus=%d,%d n=%zu rounds=%zu "
+         "00:%llu 01:%llu 10:%llu 11:%llu relaxed=%llu kind=%s label=%s\n",
+         t->name, c->width, c->K, c->shuf ? "shuf" : "seq", c->stride, c->warm ? "rd" : "none",
+         c->line, c->cpu[0], c->cpu[1], b->instances, b->rounds,
+         (unsigned long long)b->counts[0], (unsigned long long)b->counts[1],
+         (unsigned long long)b->counts[2], (unsigned long long)b->counts[3],
+         (unsigned long long)relaxed, t->forbidden ? "forbidden" : "allowed", c->label);
+  fflush(stdout);
+  return 0;
+}
+
+static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b = r; } return a; }
+
+static int usage(void) {
+  fprintf(stderr, "usage: litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
+                  "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
+                  "              [-label text] TEST...\n");
+  return 2;
+}
+
+int main(int argc, char **argv) {
+  struct cfg c = {.K = 256, .n = 1000000, .line = 64, .stride = 1, .width = 8, .shuf = 1,
+                  .warm = 1, .cpu = {0, 1}, .secs = 1.0, .seed = 1, .label = "-"};
+  int i = 1;
+  for (; i < argc && argv[i][0] == '-'; i += 2) {
+    const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
+    if (!v) return usage();
+    if (!strcmp(o, "-K")) c.K = strtoul(v, 0, 10);
+    else if (!strcmp(o, "-order")) {
+      if (!strcmp(v, "seq")) c.shuf = 0; else if (!strcmp(v, "shuf")) c.shuf = 1; else return usage();
+    } else if (!strcmp(o, "-stride")) c.stride = (unsigned)strtoul(v, 0, 10);
+    else if (!strcmp(o, "-warm")) {
+      if (!strcmp(v, "none")) c.warm = 0; else if (!strcmp(v, "rd")) c.warm = 1; else return usage();
+    } else if (!strcmp(o, "-line")) c.line = strtoul(v, 0, 10);
+    else if (!strcmp(o, "-cpus")) { if (sscanf(v, "%d,%d", &c.cpu[0], &c.cpu[1]) != 2) return usage(); }
+    else if (!strcmp(o, "-n")) c.n = strtoul(v, 0, 10);
+    else if (!strcmp(o, "-t")) c.secs = atof(v);
+    else if (!strcmp(o, "-w")) c.width = (unsigned)strtoul(v, 0, 10);
+    else if (!strcmp(o, "-seed")) c.seed = strtoull(v, 0, 10);
+    else if (!strcmp(o, "-label")) c.label = v;
+    else return usage();
+  }
+  if (i >= argc || c.K == 0 || c.line < 8 || (c.line & (c.line - 1)) || widx(c.width) < 0 ||
+      c.cpu[0] == c.cpu[1] || c.stride == 0 || gcd(c.stride, c.K) != 1) {
+    if (i < argc && c.K && c.stride && gcd(c.stride, c.K) != 1)
+      fprintf(stderr, "litmus: stride %u is not coprime to K = %zu\n", c.stride, c.K);
+    return usage();
+  }
+  cpu_set_t avail;
+  if (sched_getaffinity(0, sizeof avail, &avail) ||
+      !CPU_ISSET(c.cpu[0], &avail) || !CPU_ISSET(c.cpu[1], &avail)) {
+    fprintf(stderr, "litmus: CPUs %d and %d are not both available\n", c.cpu[0], c.cpu[1]);
+    return 2;
+  }
+  for (; i < argc; i++) {
+    const struct test *t = 0;
+    for (size_t k = 0; k < sizeof TESTS / sizeof TESTS[0]; k++)
+      if (!strcmp(TESTS[k].name, argv[i])) t = &TESTS[k];
+    if (!t) { fprintf(stderr, "litmus: unknown test %s\n", argv[i]); return 2; }
+    int r = run_batch(&c, t);
+    if (r) return r;
+  }
+  return 0;
+}
