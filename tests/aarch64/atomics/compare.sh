@@ -11,9 +11,13 @@
 # __atomic builtin for the row's operation, size and orders, its result used, compiled by the
 # `gcc` on PATH with `-O2 -mno-outline-atomics` and `-march=armv8-a` (baseline rows),
 # `armv8-a+rcpc` (rcpc) or `armv8-a+lse` (lse); and the generator's function for the row
-# (atomics.s, seed 1, assembled with `as --fatal-warnings`). Both objects are read with
-# `objdump -dr --no-show-raw-insn`, each function being its ELF symbol's extent (`objdump -t`:
-# value and size; an instruction past it belongs to no function), and reduced to its key:
+# (atomics.s, seed 1, assembled with `as --fatal-warnings`). Both objects are read by
+# `a64-atomics-facts` (tests/A64AtomicsFacts.lean), which decodes every word of each function
+# symbol's extent (its ELF value and size; an instruction past it belongs to no function, and a
+# run of zero words is decoded like any other, as udf #0) with our AArch64 decoder, and prints
+# each instruction's text, control flow, branch target and tested register, written registers
+# (architectural: w and x alike) and store-exclusive status register, and whether a branch
+# relocation lies on it. Each function is reduced to its key:
 #   - the access sequence, in program order: every load, store (exclusive, ordered, LSE or
 #     plain), `clrex` and barrier, as its mnemonic (size suffix included), the architectural
 #     width of each data register (w or x), a barrier's operand (dmb ish against ishld), and for
@@ -22,13 +26,16 @@
 #     instruction left out;
 #   - the loop shape: the number of retry edges: backward branches to a load-exclusive taken
 #     when the last store-exclusive before them failed (cbnz on its status register, or tbnz on
-#     its bit 0, with no write to that register between them);
+#     its bit 0, with no write to that register between them). Every reachable, takeable
+#     back-edge to a load-exclusive must be one: any other (a cmp and b.ne, a status register
+#     overwritten) is refused, as not proven to be a retry;
 #   - calls: the number of bl, blr and br instructions, of branch relocations (CALL26, JUMP26,
 #     CONDBR19 and TSTBR14: a branch to another section or symbol), and of branches whose
 #     resolved target is outside the function's extent (one per address);
 #   - the paths (its control flow from the entry: each instruction to the next, a branch to its
 #     target too, or only, for b; ret, br and a branch out of the function end a path, and so
-#     does a trap, brk, udf or hlt, which must not be reached): every
+#     does a trap, brk or udf, which must not be reached, and a word the decoder refuses, which
+#     must not be reached either): every
 #     access and barrier must lie on a path from the entry, and every barrier on every path from
 #     the entry to an end (so that a fence's dmb cannot be branched over); no instruction the
 #     entry reaches may fall through the end of the extent (a missing ret), and a ret must be
@@ -59,8 +66,10 @@
 # branching over its retry cbnz (retry expectation) and one without its ret (fall-through), a
 # load jumped over by b.al and by cbz xzr (reachable), an exchange whose retry is cbnz wzr
 # (retry expectation), a load followed by a branch to itself (no reachable ret), a brk before a
-# load (a reachable trap), an exchange retrying with tbz on its status (on success, not failure),
-# an 8-byte load's
+# load and a run of zero words before one (a reachable trap), an hlt before a load (a word the
+# decoder refuses), an exchange retrying with tbz on its status (on success, not failure), an
+# exchange whose status register is overwritten through its x name before the cbnz, an exchange
+# and a weak compare-exchange retrying with cmp and b.ne (unproven retry edges), an 8-byte load's
 # register as w (width), a byte ldxrb as ldxrh (size
 # suffix), an ldadda's destination the zero register (zero destination), a strong
 # compare-exchange exiting on a store failure and an LSE-path fetch_nand without its back-edge
@@ -79,13 +88,13 @@ export LC_ALL=C
 cd "$(dirname "$0")/../../.."
 dir=tests/aarch64/atomics
 . "$dir/lib.sh"
-lake build a64-atomics-gen >/dev/null || { echo "a64-atomics-gcc: [harness] build failed"; exit 2; }
-gen=$PWD/.lake/build/bin/a64-atomics-gen
+lake build a64-atomics-gen a64-atomics-facts >/dev/null || { echo "a64-atomics-gcc: [harness] build failed"; exit 2; }
+gen=$PWD/.lake/build/bin/a64-atomics-gen facts=$PWD/.lake/build/bin/a64-atomics-facts
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 bad() { echo "a64-atomics-gcc: FAIL: $*"; fail=1; }  # [relay] each caller's message is tagged
 ver=gcc-$(gcc -dumpfullversion)
-echo "a64-atomics-gcc: $(command -v gcc): $(gcc --version | head -1) ($ver); as: $(as --version | head -1); objdump: $(objdump --version | head -1)"
+echo "a64-atomics-gcc: $(command -v gcc): $(gcc --version | head -1) ($ver); as: $(as --version | head -1)"
 
 cat > "$tmp/cmp.py" <<'PY'
 import re, sys
@@ -124,49 +133,43 @@ def csrc(matrix, path, drop):
 LSE_OP = r'(?:ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|swp)a?l?[bh]?'
 ST_ALIAS = re.compile(r'^st(add|clr|eor|set|smax|smin|umax|umin)(l?)([bh]?)$')
 LDX = re.compile(r'^ld(a?)x[rp][bh]?$')
-STX = re.compile(r'^stl?x[rp][bh]?$')
-TRAP = ('brk', 'udf', 'hlt')
-BR = re.compile(r'^(b|b\..*|cbz|cbnz|tbz|tbnz)$')
+COND = {'cbz', 'cbnz', 'tbz', 'tbnz'}
 
-def keys(od):
-    """objdump -dr output, and `objdump -t`'s beside it (OD with .sym for .od) -> {function:
-    (sequence tuple, back-edges, calls, instructions)}. A function is its ELF symbol's extent
-    (value, size) in its section: an instruction after it belongs to no function, and a branch
-    to one is a call."""
-    syms = {}
-    for line in open(od[:-3] + '.sym'):
-        m = re.match(r'^([0-9a-f]+)\s.*\sF\s+(\S+)\s+([0-9a-f]+)\s+(\S+)$', line.rstrip())
-        if m and m.group(2) != '*UND*':
-            if m.group(4) in syms: sys.exit(f'compare: [harness] {od}: two functions named {m.group(4)}')
-            syms[m.group(4)] = (m.group(2), int(m.group(1), 16), int(m.group(3), 16))
-    ins, sec = {}, None
-    for line in open(od):
-        m = re.match(r'^Disassembly of section (\S+):$', line)
-        if m: sec = m.group(1); continue
-        # A branch relocation: the branch's target is another section or symbol, resolved at
-        # link time, whatever its operand shows.
-        m = re.match(r'^\s*([0-9a-f]+):\s+R_AARCH64_(CALL26|JUMP26|CONDBR19|TSTBR14)\b', line)
-        if m: ins.setdefault(sec, []).append((int(m.group(1), 16), 'RELOC', '')); continue
-        m = re.match(r'^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$', line)
-        if m: ins.setdefault(sec, []).append((int(m.group(1), 16), m.group(2), m.group(3).split('//')[0].strip()))
+def keys(facts):
+    """a64-atomics-facts' output for an object -> {function: (sequence tuple, proven retry
+    edges, all retry edges, calls, words, dead, skipped, fall, noret, traps, undecoded)}. A
+    function is its ELF symbol's extent, every word of it decoded: a branch to a word outside it
+    is a call."""
+    fns, cur = {}, None
+    for line in open(facts):
+        x = line.rstrip('\n').split('\t')
+        if x[0] == 'F':
+            if x[1] in fns: sys.exit(f'compare: [harness] {facts}: two functions named {x[1]}')
+            cur = fns[x[1]] = (int(x[3]), [])
+        else:
+            a, text, cf, t, r, bit, w, st, rel = x[1:]
+            mn, _, ops = text.partition(' ')
+            cur[1].append(dict(a=int(a), mn=mn, ops=ops, cf=cf, t=None if t == '-' else int(t), r=r, bit=bit,
+                               w=set() if w == '-' else set(w.split(',')), st=st, reloc=rel == '1'))
     out = {}
-    for fn, (sec, lo, size) in syms.items():
-        mine = [x for x in ins.get(sec, []) if lo <= x[0] < lo + size]
-        at = {a: mn for a, mn, _ in mine if mn != 'RELOC'}
-        live, dead, skipped, fall, edges, noret, traps = paths(mine, at, lo)
-        seq, back, calls = [], 0, set()
-        for a, mn, ops in mine:
-            if mn == 'RELOC' or mn in ('bl', 'blr', 'br'): calls.add(a); continue
-            if BR.match(mn):
-                t = re.search(r'\b([0-9a-f]+) <', ops)
-                # A branch resolved to a target outside the function's extent (a tail call to
-                # a helper, with no relocation) counts as a call.
-                if not t or int(t.group(1), 16) not in at: calls.add(a); continue
-                # A back-edge to a load-exclusive counts only if the entry reaches the branch,
-                # the branch can take it (not a cbnz on the zero register, say), and it is
-                # taken when the store-exclusive before it failed.
-                tg = int(t.group(1), 16)
-                if a in live and tg in edges[a] and tg < a and LDX.match(at[tg]) and on_failure(mine, tg, a, mn, ops): back += 1
+    for fn, (lo, mine) in fns.items():
+        at = {x['a']: x for x in mine}
+        live, dead, skipped, fall, edges, noret, traps, undec = paths(mine, at, lo)
+        seq, back, every, calls = [], 0, 0, set()
+        for x in mine:
+            a, mn, ops = x['a'], x['mn'], x['ops']
+            if x['reloc'] or x['cf'] in ('bl', 'blr', 'br'): calls.add(a); continue
+            if x['cf'] == 'b' or x['cf'].startswith('b.') or x['cf'] in COND:
+                # A branch to a word outside the function's extent (a tail call to a helper,
+                # with no relocation) counts as a call.
+                if x['t'] not in at: calls.add(a); continue
+                # Every back-edge to a load-exclusive the entry reaches and the branch can take
+                # is a retry edge; it is proven only if it is taken when the store-exclusive
+                # before it failed, and an unproven one fails the comparison.
+                tg = x['t']
+                if a in live and tg in edges[a] and tg < a and LDX.match(at[tg]['mn']):
+                    every += 1
+                    back += on_failure(mine, tg, x)
                 continue
             regs = re.findall(r'\b([wx])(?:\d+|zr)\b', ops.split('[')[0])
             zero = re.findall(r'\b[wx](\d+|zr)\b', ops.split('[')[0])
@@ -181,46 +184,43 @@ def keys(od):
                 tok = f'{mn}:{"".join(regs)}'
                 if re.fullmatch(LSE_OP, mn): tok += ':zd' if zero[1] == 'zr' else ':rd'
                 seq.append(tok)
-        out[fn] = (tuple(seq), back, len(calls), len(at), dead, skipped, fall, noret, traps)
+        out[fn] = (tuple(seq), back, every, len(calls), len(at), dead, skipped, fall, noret, traps, undec)
     return out
 
 ACCESS = re.compile(r'^(ld|st|cas|swp|clrex|dmb|dsb|isb)')
 
-def on_failure(mine, tg, a, mn, ops):
-    """Whether the branch at A (to TG) is taken when the last store-exclusive between TG and A
-    failed: cbnz on its status register, or tbnz on that register's bit 0, nothing between them
-    writing it."""
-    insns = [x for x in mine if x[1] != 'RELOC' and tg <= x[0] < a]
-    st = [i for i, x in enumerate(insns) if STX.match(x[1])]
+def on_failure(mine, tg, br):
+    """Whether the branch BR (to TG) is taken when the last store-exclusive between TG and it
+    failed: cbnz on its status register, or tbnz on that register's bit 0, no instruction between
+    them writing the register (by its architectural name: a write to xN is one to wN)."""
+    insns = [x for x in mine if tg <= x['a'] < br['a']]
+    st = [i for i, x in enumerate(insns) if x['st'] != '-']
     if not st: return False
-    s = insns[st[-1]][2].split(',')[0].strip()
-    if any(x[2].split(',')[0].strip() == s for x in insns[st[-1] + 1:]): return False
-    o = [x.strip() for x in ops.split(',')]
-    return (mn == 'cbnz' and o[0] == s) or (mn == 'tbnz' and o[0] == s and o[1] in ('#0', '#0x0'))
+    s = insns[st[-1]]['st']
+    if s == 'zr' or any(s in x['w'] for x in insns[st[-1] + 1:]): return False
+    return br['r'] == s and (br['cf'] == 'cbnz' or (br['cf'] == 'tbnz' and br['bit'] == '0'))
 
 FALL, OUT = 'fall', 'out'   # a successor past the function's extent: falling through it, a branch
 
 def paths(mine, at, lo):
-    """The function's control flow (each instruction to the next, a branch to its target as
-    well, or only, for b; ret, br and a branch out of the function end a path, and so does
-    falling through the end of its extent, which is a failure): the instructions the entry
-    reaches (LIVE), the accesses and barriers it does not reach, the barriers some path from the
-    entry to an end avoids, the reached instructions that fall through the extent's end (the
-    last three as 'mnemonic+offset'), the edges, whether no ret is reached, and the reached traps
-    (brk, udf, hlt: each ends its path, and is a failure)."""
-    insns = [(a, mn, ops) for a, mn, ops in mine if mn != 'RELOC']
-    nxt = {insns[i][0]: insns[i + 1][0] for i in range(len(insns) - 1)}
-    def succ(a, mn, ops):
-        t = re.search(r'\b([0-9a-f]+) <', ops)
-        tgt = int(t.group(1), 16) if t and BR.match(mn) else None
-        if mn in ('ret', 'br') or mn in TRAP: return []
-        tk = tgt if tgt in at else OUT
-        k = taken(mn, ops)
+    """The function's control flow, from the decoded words (each to the next, a branch to its
+    target as well, or only, as its encoding says; ret, br, a branch out of the function, a trap
+    (brk, udf) and an undecoded word end a path, and so does falling through the end of its
+    extent, which is a failure): the words the entry reaches (LIVE), the accesses and barriers it
+    does not reach, the barriers some path from the entry to an end avoids, the reached words that
+    fall through the extent's end (the last three as 'mnemonic+offset'), the edges, whether no ret
+    is reached, the reached traps and the reached undecoded words."""
+    nxt = {mine[i]['a']: mine[i + 1]['a'] for i in range(len(mine) - 1)}
+    def succ(x):
+        a, cf = x['a'], x['cf']
+        if cf in ('ret', 'br', 'trap', 'undecoded'): return []
+        tk = x['t'] if x['t'] in at else OUT
+        k = taken(x)
         if k == 'always': return [tk]
         if k == 'never': return [nxt.get(a, FALL)]
-        return [nxt.get(a, FALL), tk] if BR.match(mn) else [nxt.get(a, FALL)]
-    edges = {a: succ(a, mn, ops) for a, mn, ops in insns}
-    trap = {a for a, mn, _ in insns if mn in TRAP}
+        return [nxt.get(a, FALL), tk] if k == 'cond' else [nxt.get(a, FALL)]
+    edges = {x['a']: succ(x) for x in mine}
+    stop = {x['a'] for x in mine if x['cf'] in ('trap', 'undecoded')}
     def reach(avoid):
         seen, todo, end = set(), [lo] if lo in at and lo != avoid else [], False
         while todo:
@@ -230,26 +230,27 @@ def paths(mine, at, lo):
             for b in edges[a]:
                 if b in (FALL, OUT): end = True
                 elif b != avoid and b not in seen: todo.append(b)
-            if not edges[a] and a not in trap: end = True
+            if not edges[a] and a not in stop: end = True
         return seen, end
     live, _ = reach(None)
-    acc = [(a, mn) for a, mn, _ in insns if ACCESS.match(mn)]
+    acc = [(x['a'], x['mn']) for x in mine if ACCESS.match(x['mn'])]
     dead = [f'{mn}+{a - lo}' for a, mn in acc if a not in live]
     skipped = [f'{mn}+{a - lo}' for a, mn in acc if a in live and mn in ('dmb', 'dsb', 'isb') and reach(a)[1]]
-    fall = [f'{mn}+{a - lo}' for a, mn, _ in insns if a in live and FALL in edges[a]]
-    noret = not any(mn == 'ret' and a in live for a, mn, _ in insns)
-    traps = [f'{mn}+{a - lo}' for a, mn, _ in insns if a in live and a in trap]
-    return live, dead, skipped, fall, edges, noret, traps
+    fall = [f'{x["mn"]}+{x["a"] - lo}' for x in mine if x['a'] in live and FALL in edges[x['a']]]
+    noret = not any(x['cf'] == 'ret' and x['a'] in live for x in mine)
+    traps = [f'{x["mn"]}+{x["a"] - lo}' for x in mine if x['a'] in live and x['cf'] == 'trap']
+    undec = [f'+{x["a"] - lo}' for x in mine if x['a'] in live and x['cf'] == 'undecoded']
+    return live, dead, skipped, fall, edges, noret, traps, undec
 
-def taken(mn, ops):
-    """Whether a branch is always taken, never taken, or either ('cond'; None if MN is no
-    branch): b, b.al and b.nv (A64 executes NV as AL) always; cbz and tbz on the zero register
-    always, cbnz and tbnz on it never."""
-    if not BR.match(mn): return None
-    if mn in ('b', 'b.al', 'b.nv'): return 'always'
-    zr = re.match(r'^[wx]zr\b', ops) is not None
-    if zr and mn in ('cbz', 'tbz'): return 'always'
-    if zr and mn in ('cbnz', 'tbnz'): return 'never'
+def taken(x):
+    """Whether a decoded branch is always taken, never taken, or either ('cond'; None if it is
+    no direct branch): b, b.al and b.nv (A64 executes NV as AL) always; cbz and tbz on the zero
+    register always, cbnz and tbnz on it never."""
+    cf = x['cf']
+    if cf in ('b', 'b.al', 'b.nv'): return 'always'
+    if cf.startswith('b.'): return 'cond'
+    if cf not in COND: return None
+    if x['r'] == 'zr': return 'always' if cf in ('cbz', 'tbz') else 'never'
     return 'cond'
 
 def why(a, b):
@@ -268,7 +269,7 @@ def why(a, b):
 PATHS = ['baseline', 'rcpc', 'lse']
 
 def compare(matrix, ours_od, gcc_ods, comp):
-    """GCC_ODS: the baseline, rcpc and lse objects' disassemblies, in that order."""
+    """GCC_ODS: the baseline, rcpc and lse objects' facts, in that order."""
     ours, gcc = keys(ours_od), {p: keys(g) for p, g in zip(PATHS, gcc_ods)}
     for r in rows(matrix):
         i, n, path = rid(r), fname(r), r[4]
@@ -280,19 +281,21 @@ def compare(matrix, ours_od, gcc_ods, comp):
         if where != [path]: print(f'{case} fail [claim gcc.peer-path] the GCC peer {n} is in the {where[0]} object, not the {path} one'); continue
         peer = gcc[path][n]
         errs = []
-        for side, (seq, back, calls, _, dead, skipped, fall, noret, traps) in (('ours', ours[n]), ('gcc', peer)):
+        for side, (seq, back, every, calls, _, dead, skipped, fall, noret, traps, undec) in (('ours', ours[n]), ('gcc', peer)):
             ldx = any(LDX.match(t.split(':')[0]) for t in seq)
             want = 1 if ldx and r[0] != 'cas_weak' else 0
-            if back != want: errs.append(f'[claim gcc.retry] retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
+            if every != back: errs.append(f'[claim gcc.retry] {side} has {every - back} retry edges to a load-exclusive not proven taken on its store-exclusive\'s failure')
+            elif back != want: errs.append(f'[claim gcc.retry] retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
+            if undec: errs.append(f'[claim gcc.decode] {side}: the decoder refuses the reached words {" ".join(undec)}')
             if calls: errs.append(f'[claim gcc.calls] calls: {side} has {calls}')
             if dead: errs.append(f'[claim gcc.reachable] {side}: no path from the entry reaches {" ".join(dead)}')
             if skipped: errs.append(f'[claim gcc.barrier-path] {side}: a path from the entry to the end avoids {" ".join(skipped)}')
             if fall: errs.append(f'[claim gcc.fallthrough] {side}: {" ".join(fall)} falls through the end of the function\'s extent')
             if noret: errs.append(f'[claim gcc.ret] {side}: no ret on a path from the entry')
             if traps: errs.append(f'[claim gcc.trap] {side}: the trap {" ".join(traps)} is on a path from the entry')
-        if not errs and ours[n][:3] != peer[:3]:
+        if not errs and (ours[n][0], ours[n][3]) != (peer[0], peer[3]):
             errs.append(f'{why(ours[n][0], peer[0])}: ours {" ".join(ours[n][0])} | gcc {" ".join(peer[0])}')  # [relay] why() names the claim
-        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][3]},{peer[3]}'))  # [relay] errs are tagged
+        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][4]},{peer[4]}'))  # [relay] errs are tagged
 
 a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
@@ -306,7 +309,7 @@ py() { python3 -I "$tmp/cmp.py" "$@"; }
 python3 -I "$dir/matrix.py" check "$dir/matrix.txt" "$tmp/matrix.txt" || exit 1  # [relay] matrix.py's diagnostic
 declare -A march=([baseline]=armv8-a [rcpc]=armv8-a+rcpc [lse]=armv8-a+lse)
 # gccobj DIR [DROP [DUP [TO]]]: compile each path's C (without row DROP; with the baseline row
-# DUP's function also in the TO object, default rcpc) and disassemble it, with its symbol table.
+# DUP's function also in the TO object, default rcpc) and decode its functions (a64-atomics-facts).
 gccobj() {
   local d=$1 p
   mkdir -p "$d"
@@ -316,26 +319,26 @@ gccobj() {
       py csrc "$dir/matrix.txt" baseline | grep -F " lxa_a_$(echo "$3" | sed 's/\.-//g; s/\./_/g')(" >> "$d/$p.c" || return 1
     fi
     gcc -O2 -mno-outline-atomics -march="${march[$p]}" -c -o "$d/$p.o" "$d/$p.c" &&
-      objdump -dr --no-show-raw-insn "$d/$p.o" > "$d/$p.od" && objdump -t "$d/$p.o" > "$d/$p.sym" || return 1
+      "$facts" "$d/$p.o" > "$d/$p.facts" || return 1
   done
 }
-# ours FILE.s: assemble and disassemble, with the symbol table.
+# ours FILE.s: assemble, and decode its functions.
 ours() {
   as --fatal-warnings -o "${1%.s}.o" "$1" 2> "${1%.s}.err" || { head -3 "${1%.s}.err"; return 1; }
-  objdump -dr --no-show-raw-insn "${1%.s}.o" > "${1%.s}.od" && objdump -t "${1%.s}.o" > "${1%.s}.sym"
+  "$facts" "${1%.s}.o" > "${1%.s}.facts"
 }
 gccobj "$tmp/gcc" || { echo "a64-atomics-gcc: [harness] GCC failed"; exit 1; }
 ours "$tmp/atomics.s" || { echo "a64-atomics-gcc: [harness] as rejects atomics.s"; exit 1; }
-# cmpw DIR OURS GCC: the comparison of OURS (a disassembly) with GCC's objects in GCC, through
+# cmpw DIR OURS GCC: the comparison of OURS (an object's facts) with GCC's objects in GCC, through
 # `tool` (exit 0), its ledger DIR/out.
-cmpw() { tool "$1" 0 '' py compare "$dir/matrix.txt" "$2" "$ver" "$3/baseline.od" "$3/rcpc.od" "$3/lse.od"; }
+cmpw() { tool "$1" 0 '' py compare "$dir/matrix.txt" "$2" "$ver" "$3/baseline.facts" "$3/rcpc.facts" "$3/lse.facts"; }
 # gjoin DIR LEDGER [CASE]: the gcc join of LEDGER (with --mutant CASE), through `tool`: its
 # status (0 a pass, 4 refused, 3 not evidence) in DIR/status, its verdict line required.
 gjoin() {
   local v='^(gcc: [0-9]+ of [0-9]+ required cases done|FAIL: not evidence: )'  # [relay] the join's verdict lines
   tool "$1" 0,3,4 "$v" python3 -I "$dir/matrix.py" join gcc "$2" --compilers "$ver" ${3:+--mutant "$3"}
 }
-d=$(cmpw "$tmp/clean" "$tmp/atomics.od" "$tmp/gcc") || { bad "$d"; exit 1; }  # [relay] tool's diagnostic
+d=$(cmpw "$tmp/clean" "$tmp/atomics.facts" "$tmp/gcc") || { bad "$d"; exit 1; }  # [relay] tool's diagnostic
 cp "$tmp/clean/out" "$tmp/ledger"
 grep ' fail ' "$tmp/ledger" | head -20 | sed 's/^/a64-atomics-gcc: FAIL: /'  # [relay] the ledger's tagged failures
 d=$(gjoin "$tmp/clean-join" "$tmp/ledger") || { bad "$d"; exit 1; }  # [relay] tool's diagnostic
@@ -387,7 +390,7 @@ mut() {
   local fn="lxa_a_$(echo "$row" | sed 's/\.-//g; s/\./_/g')"
   atomics_mutate "$tmp/atomics.s" "$m/atomics.s" "$fn" "$@" || { control "$name" missed "the edit does not apply"; return; }
   ours "$m/atomics.s" || { control "$name" missed "does not assemble"; return; }
-  judge "$name" "$row" "$m/atomics.od" "$tmp/gcc"
+  judge "$name" "$row" "$m/atomics.facts" "$tmp/gcc"
 }
 mut load-relaxed load.4.acquire.-.baseline 's/^\tldar /\tldr /1'
 mut store-relaxed store.4.release.-.baseline 's/^\tstlr /\tstr /1'
@@ -412,6 +415,16 @@ mut self-loop load.4.acquire.-.baseline 's/^\tret$/1:\n\tb 1b/1'
 # retry is tested on its status's bit 0 clear (taken after a successful store, not a failed one).
 mut trap-load load.4.acquire.-.baseline 'i/^\tldar /1/\tbrk #0'
 mut retry-on-success exchange.4.relaxed.-.baseline 's/^\tcbnz (w\d+), (\.La\d+_retry)$/\ttbz \1, #0, \2/1'
+# Two zero words (each `udf #0`) after a nop before the load: every word of the extent is
+# decoded, so the zero run is a reached trap; and a word the decoder refuses (hlt) before it.
+mut zero-run load.4.acquire.-.baseline 'i/^\tldar /1/\tnop\n\t.inst 0\n\t.inst 0'
+mut undecoded load.4.acquire.-.baseline 'i/^\tldar /1/\thlt #0'
+# An exchange whose status register is cleared through its X alias before its cbnz (the branch
+# is never taken), one retrying through cmp and b.ne (a retry edge not proven failure-taken),
+# and a weak compare-exchange retrying the same way (which must have no retry edge at all).
+mut status-x-clobber exchange.4.relaxed.-.baseline 's/^(\tstxr w(\d+), .*)$/\1\n\tmovz x\2, #0/1'
+mut cmp-retry exchange.4.relaxed.-.baseline 's/^\tcbnz (w\d+), (\.La\d+_retry)$/\tcmp \1, #0\n\tb.ne \2/1'
+mut weak-cmp-retry cas_weak.4.relaxed.relaxed.baseline 's/^\tcbnz (w\d+), (\.La\d+)_fail$/\tcmp \1, #0\n\tb.ne \2_retry/1'
 mut load-dead load.8.relaxed.-.baseline 's/^\tldr (x\d+), (\[x\d+\])$/\tb 1f\n\tldr \1, \2\n1:\n\tmovz \1, #0, lsl #0/1'
 mut load-w load.8.acquire.-.baseline 's/^\tldar x(\d+), /\tldar w\1, /1'
 mut ldxrh fetch_add.1.relaxed.-.baseline 's/^\tldxrb /\tldxrh /1'
@@ -421,11 +434,11 @@ mut nand-no-loop fetch_nand.4.relaxed.-.lse 'd/^\tcbnz /1'
 mut clrex load.4.relaxed.-.baseline 'i/^\tret$/1/\tclrex'
 mut call load.4.relaxed.-.baseline 'i/^\tret$/1/\tbl lxa_atomics_nowhere'
 mut tail-branch load.4.relaxed.-.baseline 's/^\tret$/\tb .Lend_lxa_a_load_1_relaxed_baseline/1'
-# A branch to an unlabelled helper just past the function's ELF extent (objdump prints it as
-# the function's continuation), the ldar left unreachable.
+# A branch to an unlabelled helper just past the function's ELF extent (no symbol marks where
+# it begins), the ldar left unreachable.
 mut helper-outside load.4.acquire.-.baseline 's/^\tldar (w\d+), (\[x\d+\])$/\tb .Lxhelper\n\tldar \1, \2/1' \
   's/^(\.Lend_lxa_a_load_4_acquire_baseline:)$/\1\n.Lxhelper:\n\tret/1'
-# A cbz to a helper in another section: its operand shows the branch's own address, and only
+# A cbz to a helper in another section: its encoded offset is 0 (its own address), and only
 # its CONDBR19 relocation shows where it goes.
 mut cross-section load.4.acquire.-.baseline 's/^\tldar (w\d+), (\[x\d+\])$/\tcbz \1, .Lxother\n\tldar \1, \2/1' \
   's/^(\.Lend_lxa_a_load_4_acquire_baseline:)$/\1\n\t.pushsection .text.lxa_other,"ax",@progbits\n.Lxother:\n\tret\n\t.popsection/1'
@@ -435,14 +448,14 @@ mut split-store store.8.relaxed.-.baseline 's/^\tstr x(\d+), \[(x\d+)\]$/\tstr w
 fn=lxa_a_load_2_seq_cst_baseline
 mkdir -p "$tmp/mut/deleted"
 sed "/^$fn:\$/,/^\t\.size $fn,/d" "$tmp/atomics.s" > "$tmp/mut/deleted/atomics.s"
-if ours "$tmp/mut/deleted/atomics.s"; then judge deleted load.2.seq_cst.-.baseline "$tmp/mut/deleted/atomics.od" "$tmp/gcc"
+if ours "$tmp/mut/deleted/atomics.s"; then judge deleted load.2.seq_cst.-.baseline "$tmp/mut/deleted/atomics.facts" "$tmp/gcc"
 else control deleted missed "does not assemble"; fi
 gccobj "$tmp/mut/nopeer/gcc" exchange.2.acq_rel.-.rcpc || bad "[harness] mutant nopeer: GCC failed"
-judge nopeer exchange.2.acq_rel.-.rcpc "$tmp/atomics.od" "$tmp/mut/nopeer/gcc"
+judge nopeer exchange.2.acq_rel.-.rcpc "$tmp/atomics.facts" "$tmp/mut/nopeer/gcc"
 gccobj "$tmp/mut/dup-peer/gcc" "" load.4.acquire.-.baseline || bad "[harness] mutant dup-peer: GCC failed"
-judge dup-peer load.4.acquire.-.baseline "$tmp/atomics.od" "$tmp/mut/dup-peer/gcc"
+judge dup-peer load.4.acquire.-.baseline "$tmp/atomics.facts" "$tmp/mut/dup-peer/gcc"
 gccobj "$tmp/mut/moved-peer/gcc" load.4.acquire.-.baseline load.4.acquire.-.baseline lse || bad "[harness] mutant moved-peer: GCC failed"
-judge moved-peer load.4.acquire.-.baseline "$tmp/atomics.od" "$tmp/mut/moved-peer/gcc"
+judge moved-peer load.4.acquire.-.baseline "$tmp/atomics.facts" "$tmp/mut/moved-peer/gcc"
 # A comparison that stops after the mutant's row (a truncated ledger) must not count as a caught
 # mutant: the load-relaxed mutant's ledger cut after its failing row.
 r=load.4.acquire.-.baseline

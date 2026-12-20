@@ -114,12 +114,14 @@ mx() { python3 -I "$here/matrix.py" "$@"; }
 CFG_MP=$(mx litmus-cfg ${LITMUS_CFG:--K 4096 -order shuf -stride 31 -warm rd -line 64 -delay 0:256})
 CFG_SB=$(mx litmus-cfg $(mx litmus-knobs "$CFG_MP") --set delay=0:0)
 records=$root/docs/ASM-aarch64.md
+# The verdicts, each status with its own verdict line (lib.sh's vtool).
+VDECIDE='0=^No gating failure\.$;4=^FAIL: \[claim decide\.gates\] '  # [relay] the verdict lines
 
 if [ "$mode" = decide ]; then
   [ $# -eq 3 ] || [ $# -eq 4 ] || usage
   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-  tool "$d/v" 0,3,4 '^(No gating failure\.|FAIL: )' mx litmus-decide "$2" "$records" "$3" "${4:-}" "$d/v" ||  # [relay] its verdict lines
-    { echo "litmus: [harness] decide gave no verdict"; exit 3; }
+  r=$(vtool "$d/v" "$VDECIDE;3=^FAIL: not evidence: " mx litmus-decide "$2" "$records" "$3" "${4:-}" "$d/v") ||  # [relay] its verdict lines
+    { cat "$d/v/out"; echo "litmus: [harness] decide gave no verdict: $r"; exit 3; }
   cat "$d/v/out"
   st=$(cat "$d/v/status")
   [ "$st" != 4 ] || exit 1  # [relay] a gating failure, its diagnostic printed
@@ -239,26 +241,40 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   for v in duptest dupmodel dupbudget; do
     selftest "plan-$v" refuse native "$R" "$work/plan-$v" "${sb[@]//LABELX/native}"
   done
+  # SB results run with the reader delay (the MP configuration): both the plan and the results
+  # agree on it, and the verdict must still refuse them.
+  sbd=("${sb[@]//LABELX/native}"); sbd=("${sbd[@]//delay=0:0/delay=0:256}")
+  selftest sb-delayed refuse native "$R" "" "${sbd[@]}"
   selftest kind-relabelled refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.sc@baseline allowed 1 native)"
   selftest kind-unknown refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.zz@baseline forbidden 1 native)"
   selftest extra-mutant refuse native "$R" "" "${mp3[@]}" "$(st_line 'mp.f@baseline~stlxr-stxr' mutant 0 native)"
   # The public verdict without a plan: refused (only the fixtures above may omit it).
   printf '%s\n' "${sb[@]//LABELX/native}" > "$work/noplan.txt"
   refused decide-noplan "$work/noplan" 3 "$here/litmus.sh" decide native "$work/noplan.txt"
+  # The verdict wrapper refuses a verdict line that disagrees with its status: a gating
+  # failure's line with status 0 (the line spelt through a variable, so this file names no claim).
+  fakev() { echo "$1"; return "$2"; }
+  g=decide.gates
+  if r=$(vtool "$work/vt" "$VDECIDE" fakev "FA""IL: [claim $g] synthetic" 0); then control tool-verdict-mismatch missed "accepted"
+  else control tool-verdict-mismatch caught "$r"; fi
 
   # qualify's controls, on synthetic plans and results for the three candidates (qgen.py: PLAN
   # RESULTS [plain-only] [drop TEST] [zero MODEL] [zero-width MODEL W] [forbid TEST] [drop-model
-  # MODEL] [budget N] [extra]: extra adds sb.x@lse, a path it lacks, to cortex-a53's batches).
+  # MODEL] [budget N] [extra] [delay] [misfeature]: extra adds sb.x@lse, a path it lacks, to
+  # cortex-a53's batches; delay runs every batch with the reader delay 0:256; misfeature records
+  # cortex-a78ae as measured without LSE and LRCPC).
   cat > "$work/qgen.py" <<'PY'
 import sys
 plan, res, cfg, opts = open(sys.argv[1], 'w'), open(sys.argv[2], 'w'), sys.argv[3], sys.argv[6:]
 tests = {'0': sys.argv[4].split(), '1': sys.argv[5].split()}   # SB tests without, with LSE and LRCPC
 arg = lambda k, i=1: opts[opts.index(k) + i] if k in opts else None
 C = {'cortex-a53': '0', 'cortex-a72': '0', 'cortex-a78ae': '1'}
+if 'delay' in opts: cfg = cfg.replace('delay=0:0', 'delay=0:256')
 bn = int(arg('budget') or 20000000)
 plan.write(f'budget {bn} 30\n')
 for c, f in C.items():
-    if arg('drop-model') != c: plan.write(f'model sb {c} {f} {f}\n')
+    m = '0' if 'misfeature' in opts and c == 'cortex-a78ae' else f
+    if arg('drop-model') != c: plan.write(f'model sb {c} {m} {m}\n')
 for c, f in C.items():
     if arg('drop-model') == c: continue
     ts = [] if 'plain-only' in opts else tests[f] + (['sb.x@lse'] if 'extra' in opts and c == 'cortex-a53' else [])
@@ -296,6 +312,8 @@ PY
   qtest forbidden 4 'a forbidden outcome' "$q11" forbid sb.f@baseline
   qtest budget 4 'below the long budget' "$q11" budget 1000000
   qtest excluded 4 'is excluded' "$q10"
+  qtest sb-delayed 3 'not undelayed' "$q11" delay
+  qtest features 3 'measured cortex-a78ae as LSE, LRCPC' "$q11" misfeature
   qtest 10-2-10 0 '"qemu-aarch64 version 10.2.10" is not excluded' "$q1010"
 
   # The probes' verdict (sweep, pace), on synthetic sanity batches at every width, sb_sc's width
@@ -383,8 +401,8 @@ PY
   # is not a permutation, each worker expecting another CPU, a location left 1 by the reset, and
   # (the kernel probe's bins pass) a tally with r0 and r1 swapped and one pairing each instance's
   # r0 with the next instance's r1.
-  for x in drop range perm cpu reset bins pair; do
-    ck=(); case $x in bins|pair) ck=(-check) ;; esac
+  for x in drop range perm cpu reset bins pair visitpair; do
+    ck=(); case $x in bins|pair|visitpair) ck=(-check) ;; esac
     refused "engine-$x" "$work/e-$x" 3 on "${sb_models[0]}" "$work/litmus" "${ck[@]}" -K 20 -n 80 -cpus "$cpus" -selftest $x sb_plain
   done
   # Kernel mutants of mp.sl@baseline: the reader's 2-byte flag result with bit 8 set (a 2-byte
@@ -460,23 +478,18 @@ PY
   for m in "${sb_models[@]}"; do run_family sb "$m"; done
   if [ "$mode" = qualify ]; then
     # A verdict is status 0 with its QUALIFIES line or 4 with its DOES NOT QUALIFY line; anything
-    # else (a crash, or results that are not evidence) is not one.
-    tool "$work/qualify" 0,4 '^(QUALIFIES|DOES NOT QUALIFY): ' mx litmus-qualify "$qline" "$raw" "$plan" ||
-      { cat "$work/qualify/out"; echo "litmus: FAIL: [harness] qualify gave no verdict"; exit 3; }
+    # else (a crash, results that are not evidence, a line that disagrees) is not one.
+    r=$(vtool "$work/qualify" '0=^QUALIFIES: ;4=^DOES NOT QUALIFY: ' mx litmus-qualify "$qline" "$raw" "$plan") ||
+      { cat "$work/qualify/out"; echo "litmus: [harness] qualify gave no verdict: $r"; exit 3; }
     cp "$work/qualify/out" "$out/qualify.out"; cat "$out/qualify.out"
-    st=$(cat "$work/qualify/status")
-    { [ "$st" = 0 ] && grep -q '^QUALIFIES: ' "$out/qualify.out"; } || { [ "$st" = 4 ] && grep -q '^DOES NOT QUALIFY: ' "$out/qualify.out"; } ||
-      { echo "litmus: FAIL: [harness] qualify's status $st and its verdict disagree"; exit 3; }
     exit 0
   fi
   # The verdict, in the fresh work directory: status 0 with `No gating failure.` or 4 with its
   # FAIL lines; its summary and ledger are this run's.
   vd=$work/decide
-  tool "$vd" 0,4 '^(No gating failure\.|FAIL: \[claim decide\.gates\] .*)$' mx litmus-decide "$env" "$records" "$raw" "$plan" "$vd" ||  # [relay] its verdict lines
-    { cat "$vd/out"; echo "litmus: FAIL: [relay] the results are not evidence, or decide gave no verdict (above)"; exit 3; }
+  r=$(vtool "$vd" "$VDECIDE" mx litmus-decide "$env" "$records" "$raw" "$plan" "$vd") ||
+    { cat "$vd/out"; echo "litmus: [relay] the results are not evidence, or decide gave no verdict: $r"; exit 3; }
   st=$(cat "$vd/status")
-  { [ "$st" = 0 ] && grep -qx 'No gating failure.' "$vd"/summary.md; } || { [ "$st" = 4 ] && grep -q '^FAIL: ' "$vd"/summary.md; } ||  # [relay] its verdict lines
-    { echo "litmus: FAIL: [harness] decide's status $st and its summary disagree"; exit 3; }
   cat "$vd/out"
   cp "$vd"/summary.md "$out/summary.md"
   cat "$vd/ledger" >> "$out/ledger"
@@ -515,7 +528,8 @@ PY
   awk -v c="$c1" '{ print } $3 == c && !d { print; d = 1 }' "$out/ledger" > "$work/l-dup"
   awk -v c="$c1" '$3 == c && $5 == "done" { NF = 5 } { print }' "$out/ledger" > "$work/l-noevidence"
   awk -v c="$c1" '$3 == c && $5 == "done" { NF = 6 } { print }' "$out/ledger" > "$work/l-nocontrol"
-  for v in removed dup noevidence nocontrol; do
+  awk -v c="$c1" '$3 == c && $5 == "done" { sub(/^control=(mp|sb)_plain/, "control=" (c ~ /^mp/ ? "sb" : "mp") "_plain", $7) } { print }' "$out/ledger" > "$work/l-othercontrol"
+  for v in removed dup noevidence nocontrol othercontrol; do
     refused "litmus-join-$v" "$work/j-$v" 3,4 mx join litmus "$work/l-$v" --allow-skip "$allow"
   done
   mx claims "$records" litmus "$work/controls" || fail=1  # [relay] its diagnostics
@@ -594,9 +608,8 @@ fi
 
 # The summary, and the sanity verdict: a forbidden outcome in mp_rel_acq or sb_sc fails (status 4
 # and its claim), none passes (0 and `none`); anything else is no verdict.
-tool "$out/verdict" 0,4 '^Forbidden outcomes in the sanity tests: ' mx litmus-probe "$plan" "$results" "$summary" "$mode" "$(cat "$out/chosen.txt")" ||
-  { cat "$out/verdict/out"; echo "litmus: [harness] litmus-probe gave no verdict"; exit 3; }
+r=$(vtool "$out/verdict" '0=^Forbidden outcomes in the sanity tests: none$;4=^Forbidden outcomes in the sanity tests: \[claim probe\.sanity\]' \
+      mx litmus-probe "$plan" "$results" "$summary" "$mode" "$(cat "$out/chosen.txt")") ||
+  { cat "$out/verdict/out"; echo "litmus: [harness] litmus-probe gave no verdict: $r"; exit 3; }
 cat "$out/verdict/out"
-st=$(cat "$out/verdict/status")
-[ "$st" != 4 ] || exit 1  # [relay] a forbidden sanity outcome, its diagnostic printed
-grep -qx 'Forbidden outcomes in the sanity tests: none' "$summary" || { echo "litmus: [harness] the probes' summary has no verdict"; exit 3; }
+[ "$(cat "$out/verdict/status")" != 4 ] || exit 1  # [relay] a forbidden sanity outcome, its diagnostic printed

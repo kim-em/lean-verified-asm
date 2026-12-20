@@ -335,6 +335,13 @@ name = "a64-atomics-gen"
 root = "A64AtomicsGen"
 srcDir = "tests"
 
+# The AArch64 atomics comparator's instruction facts (tests/aarch64/atomics/compare.sh; milestone
+# 20, step 20.20a).
+[[lean_exe]]
+name = "a64-atomics-facts"
+root = "A64AtomicsFacts"
+srcDir = "tests"
+
 # The AArch64 calls and varargs harness's generator (tests/aarch64/calls-harness.sh; milestone 17,
 # step 17.9).
 [[lean_exe]]

@@ -25,7 +25,9 @@
         SENTINEL left or a value outside {0, 1} is a harness failure (exit 3), not an outcome, as
         is a location not holding 1 (publication: every store of the round took effect); then
         each instance's outcome is tallied;
-     8. B (counting complete): only now may the next round's reset begin.
+     8. B (counting complete): only now may the next round's reset begin. The last thread to
+        arrive takes the batch's stop-or-error decision before it releases the other, and both
+        act on that one decision.
    Each worker checks sched_getcpu() against its CPU once per round (exit 3 if moved). Every
    diagnostic that fails a batch names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The claims
    and their controls").
@@ -54,8 +56,9 @@
    result record per round after the run (the sentinel left, or the value 0x100), perm makes the
    visiting order visit one instance twice, cpu makes each worker expect the CPU after its own,
    reset leaves one location 1 after the reset, bins swaps the arguments of count()'s tally and
-   pair pairs each instance's r0 with the next instance's r1 (with -check, the probe's bins pass
-   sees both).
+   pair pairs each instance's r0 with the next instance's r1, and visitpair with the r1 of the
+   instance visited at its index (res1[visit[i]], not res1[i]) (with -check, the probe's bins
+   pass sees each).
    Every kernel records, at its step j, K - j in its thread's order array at the instance it
    visits (`seq`); after every round (and in the probe) each thread's must hold K - j at visit[j]
    for every j, so that a kernel walking the instances in another order than the visiting
@@ -153,6 +156,7 @@ struct batch {
   struct bar bar;
   int stop;
   int error;
+  int quit;                       /* the round barrier's decision: stop or error, at its release */
   uint64_t rng;
   uint64_t counts[4];
   size_t rounds, instances;
@@ -367,7 +371,8 @@ static int order_ok(const struct batch *b, int t) {
 static void count(struct batch *b) {
   const size_t K = b->c->K;
   for (size_t i = 0; i < K; i++) {
-    uint64_t r0 = b->res0[i], r1 = b->res1[b->c->selftest == 7 ? (i + 1) % K : i];
+    const int st = b->c->selftest;
+    uint64_t r0 = b->res0[i], r1 = b->res1[st == 7 ? (i + 1) % K : st == 8 ? b->visit[i] : i];
     if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "[claim engine.records] an instance has no result record", i); return; }
     /* The whole register, before it is read as an outcome: a load returning 0x100 is no 0. */
     if (r0 > 1 || r1 > 1) { fail(b, "[claim engine.range] a result outside {0, 1}", i); return; }
@@ -385,6 +390,21 @@ static void count(struct batch *b) {
   if (b->instances >= b->c->n || e >= b->c->secs) { b->stop = 1; b->stopped_t = b->instances < b->c->n; b->elapsed = e; }
 }
 
+/* barrier() whose last arriver stores the batch's stop-or-error into quit before the release. */
+static int round_barrier(struct batch *b, unsigned *sense) {
+  struct bar *r = &b->bar;
+  *sense = !*sense;
+  if (__atomic_add_fetch(&r->count, 1, __ATOMIC_SEQ_CST) == 2) {
+    __atomic_store_n(&b->quit, __atomic_load_n(&b->stop, __ATOMIC_SEQ_CST) || __atomic_load_n(&b->error, __ATOMIC_SEQ_CST),
+                     __ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->count, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&r->sense, *sense, __ATOMIC_SEQ_CST);
+  } else {
+    while (__atomic_load_n(&r->sense, __ATOMIC_SEQ_CST) != *sense) {}
+  }
+  return __atomic_load_n(&b->quit, __ATOMIC_SEQ_CST);
+}
+
 struct worker { struct batch *b; int t; };
 
 static void *work(void *arg) {
@@ -400,9 +420,12 @@ static void *work(void *arg) {
     __atomic_store_n(&b->error, 1, __ATOMIC_SEQ_CST);
   }
   for (;;) {
-    barrier(&b->bar, &sense);            /* the previous round's counting is complete */
-    if (__atomic_load_n(&b->stop, __ATOMIC_SEQ_CST) || __atomic_load_n(&b->error, __ATOMIC_SEQ_CST))
-      break;
+    /* The previous round's counting is complete. The last worker to arrive decides, before it
+       releases the other, whether the batch is over, and both read that one decision: a worker
+       reading stop and error itself could see a failure its partner records after the barrier
+       (the placement and permutation checks below) and leave alone, and the partner would wait
+       at the next barrier forever. */
+    if (round_barrier(b, &sense)) break;
     if (sched_getcpu() != cpu + (b->c->selftest == 4)) fail(b, "[claim engine.placement] a worker is not on its CPU", (size_t)cpu);
     reset(b, t);
     barrier(&b->bar, &sense);            /* reset complete */
@@ -511,7 +534,8 @@ static int run_batch(const struct cfg *c, const struct test *t) {
    bytes), the loaded locations unchanged, and the stores exactly 1 at the width.
    The bins pass: each instance loads 0 or 1 (MP flag and data; SB each thread's load) by an
    assignment that gives the four outcomes 00, 01, 10, 11 distinct counts, which also change if
-   either result array is shifted by one instance; the round's records
+   either result array is shifted by one instance or the second result is taken at the visit
+   index (res1[visit[i]]: the pass runs in the values pass's visiting order); the round's records
    are then tallied by count(), the tally of the real rounds (every location set to 1, as a
    round publishes it), and its histogram must hold exactly those counts in those bins, and the
    relaxed bin its outcome's: bins swapped or mislabelled, or results paired across instances,
@@ -583,8 +607,8 @@ static int probe(const struct cfg *c, const struct test *t) {
     }
   }
   /* The bins pass: MP the reader alone; SB thread 0 and then thread 1, each with its own
-     location JUNK and the other's holding its assigned load; every instance, in order. */
-  for (size_t i = 0; i < K; i++) b->visit[i] = i;
+     location JUNK and the other's holding its assigned load; every instance, in the values
+     pass's visiting order (not the identity), so that a tally pairing by visit index shows. */
   uint64_t want[4] = {0}, bins[4] = {0};
   for (size_t i = 0; i < K; i++) want[passign(i)]++;
   memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
@@ -616,11 +640,15 @@ static int probe(const struct cfg *c, const struct test *t) {
   for (int k = 0; k < 4 && !why[0]; k++)
     for (int j = 0; j < k; j++)
       if (want[j] == want[k]) PFAIL("[harness] the bins pass's counts are not distinct (K %zu)", K);
-  /* The assignment's own check: r1 shifted by one instance either way changes the counts. */
-  for (int d = 1; d <= 2 && !why[0]; d++) {
+  /* The assignment's own check: r1 shifted by one instance either way, or taken at the visit
+     index (res1[visit[i]]), changes the counts. */
+  for (int d = 0; d < 3 && !why[0]; d++) {
     uint64_t sh[4] = {0};
-    for (size_t i = 0; i < K; i++) sh[2 * BIT_R0[passign(i)] + BIT_R1[passign((i + (d == 1 ? 1 : K - 1)) % K)]]++;
-    if (!memcmp(sh, want, sizeof sh)) PFAIL("[harness] the bins pass's counts do not change under a shift (K %zu)", K);
+    for (size_t i = 0; i < K; i++) {
+      const size_t i1 = d == 0 ? (i + 1) % K : d == 1 ? (i + K - 1) % K : b->visit[i];
+      sh[2 * BIT_R0[passign(i)] + BIT_R1[passign(i1)]]++;
+    }
+    if (!memcmp(sh, want, sizeof sh)) PFAIL("[harness] the bins pass's counts do not change under pairing %d (K %zu)", d, K);
   }
   for (int k = 0; k < 4 && !why[0]; k++)
     if (bins[k] != want[k])
@@ -641,7 +669,7 @@ static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b =
 static int usage(void) {
   fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair] TEST...\n");
   return 2;
 }
 
@@ -680,6 +708,7 @@ int main(int argc, char **argv) {
       else if (!strcmp(v, "perm")) c.selftest = 3; else if (!strcmp(v, "cpu")) c.selftest = 4;
       else if (!strcmp(v, "reset")) c.selftest = 5; else if (!strcmp(v, "bins")) c.selftest = 6;
       else if (!strcmp(v, "pair")) c.selftest = 7;
+      else if (!strcmp(v, "visitpair")) c.selftest = 8;
       else return usage();
     }
     else if (!strcmp(o, "-delay")) {

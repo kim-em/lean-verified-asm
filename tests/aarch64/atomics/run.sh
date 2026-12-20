@@ -563,6 +563,12 @@ for seed in "${seeds[@]}"; do
       firstc=${sigill_cpus%%:*}
       awk -v c="$firstc" -v u="$lastc" '!d && $2 == "sigill" && $4 == c { $4 = u; d = 1 } { print }' "$t/ledger" > "$tmp/l-othermodel"
       ljoin join-sigill-cpu sigill "$tmp/l-othermodel"
+      # Each record's report against the outcome its row and model require: a required fault
+      # recorded as none, and a baseline row recorded as faulting.
+      awk '!d && $2 == "sigill" && $6 ~ /^report=yes@/ { $6 = "report=no"; d = 1 } { print }' "$t/ledger" > "$tmp/l-nofault"
+      ljoin join-sigill-nofault sigill "$tmp/l-nofault"
+      awk '!d && $2 == "sigill" && $6 == "report=no" { $6 = "report=yes@4"; d = 1 } { print }' "$t/ledger" > "$tmp/l-fault"
+      ljoin join-sigill-fault sigill "$tmp/l-fault"
     fi
     tags=""; [ -n "$qemu" ] && tags=qemu
     python3 -I "$dir/matrix.py" claims docs/ASM-aarch64.md run "$tmp/controls" $tags || fail=1  # [relay] the claims check's diagnostics

@@ -196,9 +196,11 @@ _Alignas(64) static unsigned char objr[64], slotr[64];
 static unsigned char canary(int region, int i) { return (unsigned char)(0xC0 ^ i ^ (region ? 0x20 : 0)); }
 
 /* The directed values, then (k >= NDIRECTED) random ones. Two of them have distinct bytes
-   (the byte order of a load or store shows). A case's operands (its old value and operand) are
-   drawn once (operands()), so that every attempt of the case, a weak compare-exchange's bounded
-   retries included, runs on the same ones; every call also gets random registers. */
+   (the byte order of a load or store shows). A case's operands (its old value, and its operand
+   with the whole register that carries it, the bits above the width random) are drawn once
+   (operands()), so that every attempt of the case, a weak compare-exchange's bounded retries
+   included, runs on the same ones; every call also gets fresh random values in the other
+   registers. */
 #define NDIRECTED 8
 static uint64_t directed(int k, int n) {
   uint64_t m = maskof(n);
@@ -222,11 +224,12 @@ static uint64_t directed(int k, int n) {
 enum { EX_OP, EX_OK, EX_MISMATCH, EX_WEAKFAIL, EX_RETRY, EX_RETRYOK };
 static const char *xname[] = {"op", "ok", "mismatch", "weakfail", "retry", "retryok"};
 static const char spurious[] = "a spurious weak failure";
-struct ops { uint64_t old, v; };
+struct ops { uint64_t old, v, vreg; };   /* vreg: v's whole register, random above the width */
 static struct ops operands(int k, int n) {
   struct ops o;
   o.old = directed(k, n);
   o.v = directed(k < NDIRECTED ? (k + 3) % NDIRECTED : k, n);
+  o.vreg = n == 8 ? o.v : (rnd(&rng) << (8 * n)) | o.v;
   return o;
 }
 
@@ -261,7 +264,7 @@ static const char *one(const struct arow *r, int off, int x, int k, struct ops o
   if (r->op != FENCE) wr(obj, n, old);
   if (r->ra >= 0) in[r->ra] = (uint64_t)(uintptr_t)obj;
   if (r->re >= 0) in[r->re] = (uint64_t)(uintptr_t)slot;
-  if (r->rv >= 0) in[r->rv] = n == 8 ? v : (rnd(&rng) << (8 * n)) | v;
+  if (r->rv >= 0) in[r->rv] = o.vreg;
   void (*fn)(void) = r->fn;
   if (x == EX_WEAKFAIL) {
     fn = r->forced;

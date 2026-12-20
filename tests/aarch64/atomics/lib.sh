@@ -22,6 +22,9 @@
 #   must be one of WANT (comma-separated) and, unless VERDICT is empty, a line of DIR/out must
 #   match the ERE VERDICT, its verdict line; otherwise it prints the tagged diagnostic and
 #   returns 1. The caller then validates DIR/out whole through matrix.py's record layer.
+# vtool DIR SPEC CMD...: `tool` for a verdict, SPEC `S=ERE;S=ERE...`: the status must be one of
+#   the Ss, and DIR/out must have a line matching that status's own ERE (a verdict line that
+#   disagrees with the status is refused, as tool.verdict).
 
 atomics_mutate() {
   python3 -I - "$@" <<'PY'
@@ -75,4 +78,16 @@ tool() {
   case ",$want," in *",$st,"*) ;; *) echo "[claim tool.exit] $* exited $st, not $want: $(tail -1 "$d/err" | cut -c1-160)"; return 1 ;; esac
   [ -z "$verdict" ] || grep -qE -- "$verdict" "$d/out" ||
     { echo "[claim tool.verdict] $* (exit $st) printed no verdict line /$verdict/: $(tail -1 "$d/out" | cut -c1-120)"; return 1; }
+}
+
+vtool() {
+  local d=$1 spec=$2 want="" st re p ps
+  shift 2
+  IFS=';' read -r -a ps <<< "$spec"
+  for p in "${ps[@]}"; do want="${want:+$want,}${p%%=*}"; done
+  tool "$d" "$want" '' "$@" || return 1
+  st=$(cat "$d/status")
+  for p in "${ps[@]}"; do [ "${p%%=*}" = "$st" ] && re=${p#*=}; done
+  grep -qE -- "$re" "$d/out" ||
+    { echo "[claim tool.verdict] $* exited $st without its verdict line /$re/: $(tail -1 "$d/out" | cut -c1-120)"; return 1; }
 }

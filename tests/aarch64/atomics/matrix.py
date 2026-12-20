@@ -153,7 +153,7 @@ EVIDENCE = {'single': ['calls'], 'canary': ['calls'], 'forced': ['calls'], 'retr
             'race': ['calls'], 'sigill': ['report'], 'gcc': ['insns'], 'litmus': ['n', 'control']}
 ROSTER = ('single', 'canary', 'forced', 'retry', 'race')
 SKIPS = ROSTER + ('litmus',)          # the checks that skip a case whose path does not run
-LITMUS_CONTROLS = ['mp_plain', 'sb_plain']
+LITMUS_CONTROL = {'mp': 'mp_plain', 'sb': 'sb_plain'}   # each family's first control, its batch's sensitivity
 NDIRECTED = 8   # the driver's directed values (driver.c)
 RACE_MIN_M = 64 # the driver's least race M
 NPUB = 2        # the load and store races' synchronized publications (driver.c)
@@ -224,7 +224,8 @@ def evidence(check, case, words, where):
     else:
         name, _, c = v['control'].partition(':')
         ev['n'] = int(v['n']) if INT.match(v['n']) and v['n'] != '0' else None
-        ev['control'] = (name, int(c)) if name in LITMUS_CONTROLS and INT.match(c) else None
+        # The control is the case's own family's first control (its batch's sensitivity).
+        ev['control'] = (name, int(c)) if name == LITMUS_CONTROL[case[:2]] and INT.match(c) else None
     if any(x is None for x in ev.values()):
         raise Bad(f'[claim record.fields] {where}: {check} {case}: malformed evidence {" ".join(words)}')
     return ev
@@ -443,6 +444,7 @@ def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None):
     if check in ROSTER and budget is None: harness('[harness] --reps and --race-m are required for ' + check)
     if mutant is not None and mutant not in req: harness(f'[harness] the mutant case {mutant} is not a required {check} case')
     roster = {c: (lse, rcpc) for c, lse, rcpc in cpuset(cpus)} if check in ROSTER else {}
+    sig = {c: (lse, rcpc) for c, lse, rcpc in cpuset(cpus)}
     done, errs, by, mfail = set(), [], {}, False
     for r in read_ledger(ledger):
         if r.check != check: continue
@@ -452,6 +454,9 @@ def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None):
         if r.status == 'done':
             if check in ROSTER and not counts_ok(r, budget):
                 errs.append(f'[claim join.calls] {r.case} on {r.cpu}: {" ".join(r.line.split()[5:])}, but its budget gives {want_calls(r, budget)}')
+            elif check == 'sigill' and (r.ev['report'] != 'no') != must_fault(ROWS[r.case.split('@')[0]], *sig[r.cpu]):
+                errs.append(f'[claim sigill.fault] {r.case}: report={r.line.split("=")[-1]}, but {r.cpu} must fault on it' if r.ev['report'] == 'no' else
+                            f'[claim sigill.baseline] {r.case}: report={r.line.split("=")[-1]}, but no baseline row may fault')
             else: done.add(r.case)
         elif r.status == 'fail' and r.case == mutant: mfail = True
         elif r.status == 'fail': errs.append(f'[claim join.fail] {r.case} on {r.cpu}: failed: {r.ev}')
@@ -605,6 +610,8 @@ def check_batch(b, where):
     if b.fam == 'probe':
         if not b.tests or any(t not in HAND for t in b.tests): raise Bad(f'[claim record.plan] {where}: a probe batch of {b.tests}')
         return
+    if b.fam == 'sb' and not b.cfg.endswith(',delay=0:0'):
+        raise Bad(f'[claim decide.sb-delay] {where}: the SB batch w={b.w} on {b.model} runs at {b.cfg}, not undelayed (delay=0:0)')
     c = CONTROLS[b.fam]
     if list(b.tests[:len(c)]) != c:
         raise Bad(f'[claim decide.controls] {where}: the {b.fam.upper()} batch w={b.w} on {b.model} does not start with its controls {c}')
@@ -782,6 +789,8 @@ def qualify(qline, results, plan):
     p = read_plan(plan)
     if set(p.models) != {('sb', c) for c in CANDIDATES}:
         raise Bad(f'[claim qualify.roster] the plan\'s models are not the candidates {CANDIDATES} (SB only)')
+    for (_, x), f in sorted(p.models.items()):
+        if f != FEATURES[x]: raise Bad(f'[claim qualify.roster] the plan measured {x} as LSE, LRCPC {f}, not {FEATURES[x]}')
     # The required SB results, derived here: per candidate and width, sb_plain and every gated
     # SB test on each path the candidate has, with its mutants.
     got = {(b.model, b.w, t) for b in p.batches for t in b.tests}
