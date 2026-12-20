@@ -11,8 +11,10 @@ Helpers that run a program in Kraken's executable semantics from a seeded state,
 outcome of each labelled store-exclusive (`Effects.exclusive_pass`) taken from a list, and check
 where it ends. The atomic block tests of 20.16–20.18 build on them.
 
-* `seed`: a state from register values and byte runs in `dmem`; `withCanaries` puts a fixed
-  pattern either side of each slot, and `canariesIntact` checks it is still there.
+* `seed`: a state from register values and byte runs in `dmem`; `withCanaries` puts a canary
+  byte at each of the eight addresses either side of each slot that is not in any slot's
+  payload (`canaryAddrs`), so adjacent slots keep their values, and `canariesIntact` checks
+  they are still there.
 * `run`: `Executable.evalWith`'s loop with fuel, so that a wrong loop cannot hang the suite:
   the program at Kraken's synthetic layout (`Program.fakeLayout`), from its start until its end,
   each `exclusive_pass` taking the head of `outs` (`Effects.runWith`), and every other choice
@@ -40,19 +42,29 @@ def seed (regs : List (XReg × UInt64)) (mem : List (BitVec 64 × List UInt8))
   { regs := { regs.foldl (fun rs (r, v) => rs.setXReg r v.toBitVec) ({} : Reg64s) with SP := sp }
     dmem := mem.foldl (fun m (a, bs) => m.union (bs.At a)) ∅ }
 
-/-- The canary pattern. -/
-def canary : List UInt8 := List.replicate 8 0xA5
+/-- The canary byte. -/
+def canaryByte : UInt8 := 0xA5
 
-/-- Each slot with eight canary bytes before and after it. -/
+/-- The addresses of every slot's payload. -/
+def payloadAddrs (slots : List (BitVec 64 × List UInt8)) : List (BitVec 64) :=
+  slots.flatMap fun (a, bs) => (List.range bs.length).map fun i => a + BitVec.ofNat 64 i
+
+/-- The canary addresses: the eight bytes before and after each slot, except any byte of any
+slot's payload, so that adjacent slots keep their values. -/
+def canaryAddrs (slots : List (BitVec 64 × List UInt8)) : List (BitVec 64) :=
+  let payload := payloadAddrs slots
+  let around := slots.flatMap fun (a, bs) =>
+    (List.range 8).map (fun i => a - 8#64 + BitVec.ofNat 64 i) ++
+      (List.range 8).map (fun i => a + BitVec.ofNat 64 (bs.length + i))
+  (around.filter fun x => !payload.contains x).eraseDups
+
+/-- The slots, with a canary byte at each of their canary addresses (`canaryAddrs`). -/
 def withCanaries (slots : List (BitVec 64 × List UInt8)) : List (BitVec 64 × List UInt8) :=
-  slots.flatMap fun (a, bs) =>
-    [(a - 8#64, canary), (a, bs), (a + BitVec.ofNat 64 bs.length, canary)]
+  (canaryAddrs slots).map (fun x => (x, [canaryByte])) ++ slots
 
 /-- The canaries around every slot are as `withCanaries` left them. -/
 def canariesIntact (slots : List (BitVec 64 × List UInt8)) (s : MachineData) : Bool :=
-  slots.all fun (a, bs) =>
-    Mem.loadBytes s.dmem (a - 8#64) 8 == some canary &&
-      Mem.loadBytes s.dmem (a + BitVec.ofNat 64 bs.length) 8 == some canary
+  (canaryAddrs slots).all fun x => Mem.loadBytes s.dmem x 1 == some [canaryByte]
 
 /-- The `n` known bytes at `A`. -/
 def readCell (s : MachineData) (A : BitVec 64) (n : Nat) : Option (List UInt8) :=
@@ -96,6 +108,14 @@ def needsOutcome (r : Except String (MachineData × List Bool)) : Bool :=
 abbrev w (r : XReg) : RegOrZr .W32 := .low (.reg r) .W32
 abbrev x (r : XReg) : RegOrZr .W64 := .low (.reg r) .W64
 abbrev at_ (r : XReg) : BaseAddrExpr := ⟨.low (.reg r) .W64⟩
+
+-- Adjacent byte slots keep their payloads, and their canaries are intact before any run.
+#guard
+  let slots : List (BitVec 64 × List UInt8) := [(0x1000#64, [7]), (0x1001#64, [9])]
+  let s := seed [] (withCanaries slots)
+  Mem.loadBytes s.dmem 0x1000#64 2 == some [7, 9] && canariesIntact slots s &&
+    Mem.loadBytes s.dmem 0x0fff#64 1 == some [canaryByte] &&
+    Mem.loadBytes s.dmem 0x1002#64 1 == some [canaryByte]
 
 /-- `retry: ldxr w1, [x0]; add w1, w1, w2; stxr w3, w1, [x0]; cbnz w3, retry`. -/
 def retryLoop : Program :=
