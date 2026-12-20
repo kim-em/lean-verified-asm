@@ -10,7 +10,7 @@
 # diagnostic, not a verdict. Only the clean run depends on scheduling; the mutant and the
 # injections have none of its timing-sensitive steps (swapped controls, coverage quotas).
 # Checked here, independently of the driver (`check_report`, `check_pairs`, `check_first`,
-# `check_no_fail` and `check_mut_verdicts`, first run on 38 fabricated reports they must reject,
+# `check_no_fail` and `check_mut_verdicts`, first run on 40 fabricated reports they must reject,
 # and the deadline on a command that overruns it, on two killed before it, and on fixed watchdog
 # outputs):
 #   - the clean run must exit 0 with a complete report and no FAIL line: the classifier
@@ -29,10 +29,12 @@
 #     saying exactly that (ROUNDS times in ROUNDS rounds), and no other FAIL;
 #   - under --inject-retry (`mode=retry`; a forbidden outcome injected into the first of exactly
 #     two attempts of the clean run's checked loop, ROUNDS then 4 x ROUNDS rounds): exit 1 with
-#     that one forbidden outcome, in exactly one report row, the first pair's;
+#     that one forbidden outcome, in the first attempt and not the second, in exactly one report
+#     row, the first pair's;
 #   - under --inject-torn (`mode=torn`; one flag read and one data read skipped by the reader, in
 #     rounds 2 and 3, so only the rounds' poisoning of the buffers makes them torn, in the first
 #     of exactly two attempts of the control's accumulation): exit 1 with those two torn values,
+#     both in the first attempt and none in the second,
 #     each attempt classifying exactly its rounds x 256 instances, no forbidden outcome in either
 #     attempt, and its FAIL line only, in exactly one report row, the first pair's;
 #   - under --fail-worker-start (the second worker thread's creation fails, the first already
@@ -155,10 +157,12 @@ ncases=$((1 + 6 * 8 + 5 * 2 + 2 * 2))
 #   mutate: MIN rounds; the rendezvous instance forbidden in every round (sync), no forbidden
 #     outcome elsewhere (other), no torn value.
 #   retry: exactly two attempts, MIN then 4 x MIN rounds; exactly one forbidden outcome, no torn
-#     value.
+#     value; per attempt (forbidden1, forbidden2, torn1, torn2) that one in the first, none in
+#     the second, and the totals their sums.
 #   torn: exactly two attempts, the last of 4 x MIN rounds, and the instances classified in them
 #     (inst1, inst2) exactly MIN x 256 and 4 x MIN x 256; exactly the two injected torn values,
-#     no forbidden outcome.
+#     no forbidden outcome; per attempt those two in the first, none in the second, and the
+#     totals their sums.
 check_report() {
   awk -v min="$2" -v kind="$3" -v ni=256 -v want=10 -v max=256000 '
     function bad(why) { print "mp: FAILED: " why ": " $0; err = 1 }
@@ -175,8 +179,8 @@ check_report() {
       if ($3 != "mode=" kind) { bad("not mode=" kind " first"); next }
       if (kind == "clean") f = "rounds tries trounds forbidden torn 00 0d fd wswap wtorn wrounds wtries rswap rtorn rrounds rtries"
       else if (kind == "mutate") f = "rounds forbidden sync other torn 00 0d fd"
-      else if (kind == "retry") f = "rounds tries trounds forbidden torn 00 0d fd"
-      else f = "rounds tries torn forbidden inst1 inst2"
+      else if (kind == "retry") f = "rounds tries trounds forbidden torn 00 0d fd forbidden1 forbidden2 torn1 torn2"
+      else f = "rounds tries torn forbidden inst1 inst2 forbidden1 forbidden2 torn1 torn2"
       nk = split(f, ks, " ")
       delete v; delete known
       for (k = 1; k <= nk; k++) known[ks[k]] = 1
@@ -205,6 +209,10 @@ check_report() {
         if (v["torn"] != 0) bad("torn values")
         if (v["00"] + v["0d"] + v["fd"] + v["forbidden"] + v["torn"] != v["trounds"] * ni)
           bad("the outcomes do not sum to trounds x " ni)
+        if (v["forbidden1"] != 1 || v["forbidden2"] != 0) bad("the forbidden outcome not in the first attempt alone")
+        if (v["torn1"] != 0 || v["torn2"] != 0) bad("torn values in an attempt")
+        if (v["forbidden"] != v["forbidden1"] + v["forbidden2"] || v["torn"] != v["torn1"] + v["torn2"])
+          bad("the totals are not the sums over the attempts")
         next
       }
       if (kind == "torn") {
@@ -213,6 +221,10 @@ check_report() {
           bad("the attempts did not classify ROUNDS x " ni " and 4 x ROUNDS x " ni " instances")
         if (v["torn"] != 2) bad("not exactly the two injected torn values")
         if (v["forbidden"] != 0) bad("forbidden outcomes")
+        if (v["torn1"] != 2 || v["torn2"] != 0) bad("the torn values not in the first attempt alone")
+        if (v["forbidden1"] != 0 || v["forbidden2"] != 0) bad("forbidden outcomes in an attempt")
+        if (v["forbidden"] != v["forbidden1"] + v["forbidden2"] || v["torn"] != v["torn1"] + v["torn2"])
+          bad("the totals are not the sums over the attempts")
         next
       }
       if (v["tries"] < 1 || v["wtries"] < 1 || v["rtries"] < 1 || v["tries"] > 20 || v["wtries"] > 20 || v["rtries"] > 20)
@@ -285,19 +297,21 @@ a clean-run field|$mgood wswap=50
 other rounds than ROUNDS|${mgood/rounds=1000 forbidden=1000 sync=1000 other=0 torn=0 00=254999/rounds=4000 forbidden=4000 sync=4000 other=0 torn=0 00=1019999}
 the clean mode|$good
 FAKES
-rgood="mode=retry rounds=4000 tries=2 trounds=5000 forbidden=1 torn=0 00=1000 0d=100 fd=1278899"
+rgood="mode=retry rounds=4000 tries=2 trounds=5000 forbidden=1 torn=0 00=1000 0d=100 fd=1278899 forbidden1=1 forbidden2=0 torn1=0 torn2=0"
 fakes retry "$rgood" <<FAKES
 no retry|${rgood/rounds=4000 tries=2 trounds=5000 forbidden=1 torn=0 00=1000 0d=100 fd=1278899/rounds=1000 tries=1 trounds=1000 forbidden=1 torn=0 00=1000 0d=100 fd=254899}
 two forbidden outcomes|${rgood/forbidden=1 torn=0 00=1000/forbidden=2 torn=0 00=999}
+the forbidden outcome in the retry|${rgood/forbidden1=1 forbidden2=0/forbidden1=0 forbidden2=1}
 FAKES
-tgood="mode=torn rounds=4000 tries=2 torn=2 forbidden=0 inst1=256000 inst2=1024000"
+tgood="mode=torn rounds=4000 tries=2 torn=2 forbidden=0 inst1=256000 inst2=1024000 forbidden1=0 forbidden2=0 torn1=2 torn2=0"
 fakes torn "$tgood" <<FAKES
 no retry|${tgood/rounds=4000 tries=2/rounds=1000 tries=1}
 one torn value|${tgood/torn=2/torn=1}
 a retry that classified only ROUNDS rounds|${tgood/inst2=1024000/inst2=256000}
 a first attempt that classified 4 x ROUNDS rounds|${tgood/inst1=256000/inst1=1024000}
+the torn values in the retry|${tgood/torn1=2 torn2=0/torn1=0 torn2=2}
 FAKES
-[ "$nfake" -eq 30 ] || { echo "mp: FAILED: ran $nfake of check_report's 30 negative controls"; exit 1; }
+[ "$nfake" -eq 32 ] || { echo "mp: FAILED: ran $nfake of check_report's 32 negative controls"; exit 1; }
 # check_pairs LOG: LOG's numeric report covers exactly the expected pairs, each once.
 check_pairs() {
   sed -n 's/^mp \([^ ]*\): .*/\1/p' "$1" | sort > "$tmp/got"
@@ -377,7 +391,7 @@ for f in "$tmp/fake1" "$tmp/fake2"; do
   if check_mut_verdicts "$f" 1000 >/dev/null; then echo "mp: FAILED: check_mut_verdicts accepts $f"; exit 1; fi
   nfake=$((nfake + 1))
 done
-[ "$nfake" -eq 38 ] || { echo "mp: FAILED: ran $nfake of the checkers' 38 negative controls"; exit 1; }
+[ "$nfake" -eq 40 ] || { echo "mp: FAILED: ran $nfake of the checkers' 40 negative controls"; exit 1; }
 echo "mp: report checker: rejects all $nfake broken reports"
 
 echo "mp: clean run"

@@ -33,11 +33,12 @@
  *     in every round and no other instance ever, so every pair must fail with its diagnostic;
  *   --inject-retry (the first pair only; no controls, no quotas): a forbidden outcome injected
  *     into the first of exactly two attempts of the clean run's own checked loop (`checked`),
- *     through the shared verdict (`mode=retry`): the run must fail with exactly that one;
+ *     through the shared verdict (`mode=retry`, with each attempt's forbidden and torn counts):
+ *     the run must fail with exactly that one;
  *   --inject-torn (the first pair only; no quotas): one flag read (in round 2) and one data read
  *     (in round 3) skipped by the reader, each buffer left as the round's poisoning made it, in
  *     the first of exactly two attempts of the control's accumulation, in the clean order
- *     (`mode=torn`, with the instances classified in each attempt): it must fail with exactly
+ *     (`mode=torn`, with each attempt's instances and forbidden and torn counts): it must fail with exactly
  *     those two torn values, and no forbidden outcome in either attempt;
  *   --fail-worker-start (the first pair only): the second worker thread's creation fails (the
  *     first worker already started): the driver must exit 2 at once with its diagnostic.
@@ -346,11 +347,11 @@ static long next_rounds(long r) { return r > MP_MAX / 4 ? MP_MAX : r * 4; }
    `quota` (--inject-torn, in the clean order) that retry is the last attempt and the forbidden
    count is not judged. Returns the rounds of its last attempt; its forbidden count there in
    `*c` (the quota's) and over all attempts in `*ctotal`, its torn values over all attempts in
-   `*torn`, its attempts in `*tries`; the instances classified in attempt a in `inst[a]` (the
-   first MAXTRIES attempts), if `inst` is not NULL. */
+   `*torn`, its attempts in `*tries`; attempt a's outcomes in `att[a]` (the first MAXTRIES
+   attempts), if `att` is not NULL. */
 enum { MAXTRIES = 8 };
 static long control(const struct pair *p, int m, long r0, int inj, bool quota, long *c, long *ctotal,
-                    long *torn, long *tries, long *inst) {
+                    long *torn, long *tries, struct result *att) {
   long r = r0;
   *torn = *ctotal = 0;
   for (int a = 0;; a++) {
@@ -359,12 +360,10 @@ static long control(const struct pair *p, int m, long r0, int inj, bool quota, l
     *ctotal += res.out[O_FORBIDDEN];
     *torn += res.out[O_TORN];
     *tries = a + 1;
-    if (inst && a < MAXTRIES) {
-      inst[a] = 0;
-      for (int o = 0; o < NOUT; o++) inst[a] += res.out[o];
-    }
-    if (a == 0 && inj != INJ_NONE) { r = next_rounds(r); continue; }
-    if (!quota || *c >= MP_WANT || r >= MP_MAX) break;
+    if (att && a < MAXTRIES) att[a] = res;
+    /* An injection forces only the decision to retry; every retry advances the same way. */
+    bool forced = a == 0 && inj != INJ_NONE;
+    if (!forced && (!quota || *c >= MP_WANT || r >= MP_MAX)) break;
     r = next_rounds(r);
   }
   if (*torn) FAIL("%s: %ld torn values in the %s attempts", p->name, *torn, mode_name(m));
@@ -379,17 +378,20 @@ static long control(const struct pair *p, int m, long r0, int inj, bool quota, l
    and saw the flag published (flag and data written) MP_WANT times each, stopping at MP_MAX. An
    injection goes into the first attempt, which then always retries; without `quota`
    (--inject-retry) that retry is the last attempt. Returns the rounds of its last attempt; all
-   its rounds in `*total`, its attempts in `*tries`. */
+   its rounds in `*total`, its attempts in `*tries`; attempt a's outcomes in `att[a]` (the first
+   MAXTRIES attempts), if `att` is not NULL. */
 static long checked(const struct pair *p, long r, int inj, bool quota, struct result *acc, long *total,
-                    long *tries) {
+                    long *tries, struct result *att) {
   *total = 0;
   for (int a = 0;; a++) {
     struct result res = run(p, CLEAN, r, a == 0 ? inj : INJ_NONE);
     for (int o = 0; o < NOUT; o++) acc->out[o] += res.out[o];
     *total += r;
     *tries = a + 1;
-    if (a == 0 && inj != INJ_NONE) { r = next_rounds(r); continue; }
-    if (!quota || r >= MP_MAX || (acc->out[O_0D] >= MP_WANT && acc->out[O_FD] >= MP_WANT)) break;
+    if (att && a < MAXTRIES) att[a] = res;
+    /* An injection forces only the decision to retry; every retry advances the same way. */
+    bool forced = a == 0 && inj != INJ_NONE;
+    if (!forced && (!quota || r >= MP_MAX || (acc->out[O_0D] >= MP_WANT && acc->out[O_FD] >= MP_WANT))) break;
     r = next_rounds(r);
   }
   return r;
@@ -500,22 +502,27 @@ int main(int argc, char **argv) {
       /* Deterministic: no controls, no quotas. The clean run's own checked loop, over a forced
          retry: ROUNDS rounds with a forbidden outcome injected, then (always) one more attempt. */
       long total, tries;
-      struct result acc = {{0}, 0, 0};
-      long r = checked(p, r0, INJ_FORBIDDEN, false, &acc, &total, &tries);
+      struct result acc = {{0}, 0, 0}, att[MAXTRIES] = {{{0}, 0, 0}};
+      long r = checked(p, r0, INJ_FORBIDDEN, false, &acc, &total, &tries, att);
       verdict(p, &acc, total, false);
-      printf("mp %s: mode=retry rounds=%ld tries=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld\n",
+      printf("mp %s: mode=retry rounds=%ld tries=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
+             "forbidden1=%ld forbidden2=%ld torn1=%ld torn2=%ld\n",
              p->name, r, tries, total, acc.out[O_FORBIDDEN], acc.out[O_TORN], acc.out[O_00], acc.out[O_0D],
-             acc.out[O_FD]);
+             acc.out[O_FD], att[0].out[O_FORBIDDEN], att[1].out[O_FORBIDDEN], att[0].out[O_TORN], att[1].out[O_TORN]);
       continue;
     }
     if (inj_torn) {
       /* Deterministic: the control's accumulation, in the clean order without its quota: ROUNDS
          rounds with one flag read and one data read skipped (left poisoned), then (always) one
          more attempt. */
-      long c, ct, t, a, inst[MAXTRIES] = {0}, r = control(p, CLEAN, r0, INJ_TORN, false, &c, &ct, &t, &a, inst);
+      struct result att[MAXTRIES] = {{{0}, 0, 0}};
+      long c, ct, t, a, r = control(p, CLEAN, r0, INJ_TORN, false, &c, &ct, &t, &a, att), inst[2] = {0, 0};
+      for (int k = 0; k < 2; k++)
+        for (int o = 0; o < NOUT; o++) inst[k] += att[k].out[o];
       if (ct) FAIL("%s: forbidden outcome (flag published, data 0) %ld times in the clean-order attempts", p->name, ct);
-      printf("mp %s: mode=torn rounds=%ld tries=%ld torn=%ld forbidden=%ld inst1=%ld inst2=%ld\n", p->name, r, a, t,
-             ct, inst[0], inst[1]);
+      printf("mp %s: mode=torn rounds=%ld tries=%ld torn=%ld forbidden=%ld inst1=%ld inst2=%ld "
+             "forbidden1=%ld forbidden2=%ld torn1=%ld torn2=%ld\n", p->name, r, a, t, ct, inst[0], inst[1],
+             att[0].out[O_FORBIDDEN], att[1].out[O_FORBIDDEN], att[0].out[O_TORN], att[1].out[O_TORN]);
       continue;
     }
     long cw, cr, xw, xr, tw, tr, aw, ar;
@@ -524,7 +531,7 @@ int main(int argc, char **argv) {
     /* The checked run, with as many rounds as the controls needed. */
     long total, tries;
     struct result acc = {{0}, 0, 0};
-    long r = checked(p, rw > rr ? rw : rr, INJ_NONE, true, &acc, &total, &tries);
+    long r = checked(p, rw > rr ? rw : rr, INJ_NONE, true, &acc, &total, &tries, NULL);
     verdict(p, &acc, total, true);
     printf("mp %s: mode=clean rounds=%ld tries=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
            "wswap=%ld wtorn=%ld wrounds=%ld wtries=%ld rswap=%ld rtorn=%ld rrounds=%ld rtries=%ld\n",
