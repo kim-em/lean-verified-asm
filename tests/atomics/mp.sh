@@ -10,9 +10,9 @@
 # diagnostic, not a verdict. Only the clean run depends on scheduling; the mutant and the
 # injections have none of its timing-sensitive steps (swapped controls, coverage quotas).
 # Checked here, independently of the driver (`check_report`, `check_pairs` and `check_first`,
-# first run on 33 fabricated reports they must reject, and the deadline on a command that
-# overruns it):
-#   - the clean run must exit 0 with a complete report: the classifier self-test's 63 cases;
+# `check_no_fail`, first run on 34 fabricated reports they must reject, and the deadline on a
+# command that overruns it and one killed at once):
+#   - the clean run must exit 0 with a complete report and no FAIL line: the classifier self-test's 63 cases;
 #     one `mode=clean` line per pair, the pairs exactly the 27 written out below (each named by
 #     its functions), no duplicates; on each line every field exactly once, a nonnegative
 #     integer: the round counts exactly the driver's schedule (from ROUNDS, quadrupled per
@@ -60,20 +60,27 @@ lxa_as "$tmp/atomics.s" "$tmp/atomics.o"
 gcc -O2 -Wall -Werror -fno-strict-aliasing -pthread -I"$tmp" tests/atomics/mp.c "$tmp/atomics.o" -latomic \
   -o "$tmp/mp_test"
 
-# run_native LABEL LIMIT LOG COMMAND...: run COMMAND with output to LOG, its status in `st`; a run
-# that overruns LIMIT seconds is killed and fails here with a TIMEOUT diagnostic.
+# run_native LABEL LIMIT LOG COMMAND...: run COMMAND with output to LOG, its status in `st`. A run
+# that overruns LIMIT seconds is killed and fails here with a TIMEOUT diagnostic; one killed by a
+# signal before its deadline (the OOM killer, say: `timeout` then also returns 137) fails with a
+# KILLED diagnostic instead.
 run_native() {
-  local label=$1 limit=$2 log=$3
+  local label=$1 limit=$2 log=$3 t0=$SECONDS
   shift 3
   st=0; timeout -k 10 "$limit" "$@" > "$log" 2>&1 || st=$?
-  if [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; then
+  if [ "$st" -eq 124 ] || { [ "$st" -eq 137 ] && [ $((SECONDS - t0)) -ge "$limit" ]; }; then
     cat "$log"; echo "mp: TIMEOUT: $label did not finish in $limit s"; exit 1
   fi
+  if [ "$st" -gt 128 ]; then
+    cat "$log"; echo "mp: KILLED: $label was killed by signal $((st - 128)) before its deadline"; exit 1
+  fi
 }
-# Its negative control: a command that overruns its deadline.
+# Its negative controls: a command that overruns its deadline, and one killed at once.
 out=$( (run_native "the deadline self-test" 1 "$tmp/to.log" sleep 30) ) && { echo "mp: FAILED: the deadline did not stop an overrun"; exit 1; }
 [ "$out" = "mp: TIMEOUT: the deadline self-test did not finish in 1 s" ] || { echo "mp: FAILED: the deadline's diagnostic: $out"; exit 1; }
-echo "mp: deadline: an overrun is reported as a TIMEOUT; native runs get $deadline s"
+out=$( (run_native "the kill self-test" 60 "$tmp/to.log" bash -c 'kill -KILL $$') ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
+[ "$out" = "mp: KILLED: the kill self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the kill's diagnostic: $out"; exit 1; }
+echo "mp: deadline: an overrun is reported as a TIMEOUT, an early kill as KILLED; native runs get $deadline s"
 
 # The pairs, written out: data store + [fence +] publication / acquisition [+ fence] + data load.
 expected() {
@@ -278,13 +285,24 @@ for f in fake1 fake2; do
   if check_first "$tmp/$f" >/dev/null; then echo "mp: FAILED: check_first accepts $f"; exit 1; fi
   nfake=$((nfake + 1))
 done
-[ "$nfake" -eq 33 ] || { echo "mp: FAILED: ran $nfake of the checkers' 33 negative controls"; exit 1; }
+# check_no_fail LOG: LOG (a clean report) has no FAIL line.
+check_no_fail() {
+  ! grep -n '^FAIL' "$1" || { echo "mp: FAILED: $1: the clean report has a FAIL line"; return 1; }
+}
+# Its negative control: a complete clean report passes, the same with a FAIL line does not.
+sed "s|.*|mp &: $good|" "$tmp/want" > "$tmp/fake"
+check_no_fail "$tmp/fake" >/dev/null || { echo "mp: FAILED: check_no_fail rejects a clean report"; exit 1; }
+{ cat "$tmp/fake"; echo "FAIL: message passing $first: 1 torn values"; } > "$tmp/fake1"
+if check_no_fail "$tmp/fake1" >/dev/null; then echo "mp: FAILED: check_no_fail accepts a FAIL line"; exit 1; fi
+nfake=$((nfake + 1))
+[ "$nfake" -eq 34 ] || { echo "mp: FAILED: ran $nfake of the checkers' 34 negative controls"; exit 1; }
 echo "mp: report checker: rejects all $nfake broken reports"
 
 echo "mp: clean run"
 run_native "the clean run" "$deadline" "$tmp/clean.log" "$tmp/mp_test" "$rounds"
 cat "$tmp/clean.log"
 [ "$st" -eq 0 ] || { echo "mp: FAILED: the clean run exited $st"; exit 1; }
+check_no_fail "$tmp/clean.log" || exit 1
 check_pairs "$tmp/clean.log" || exit 1
 grep -qx "mp: classifier self-test: $ncases cases" "$tmp/clean.log" || { echo "mp: FAILED: the classifier self-test did not run $ncases cases"; exit 1; }
 check_report "$tmp/clean.log" "$rounds" clean || exit 1
