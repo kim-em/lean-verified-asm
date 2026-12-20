@@ -4,18 +4,25 @@
  */
 /* The AArch64 atomics harness's driver (milestone 20, step 20.20a; tests/aarch64/atomics/run.sh).
 
-   Linked with the generator's atomics.s, atomics_forced.s and atomics_retry.s (atomics_table.h)
-   and call.S (atomics_call: x0-x29 and NZCV in, x0-x29, NZCV and sp out, reentrant).
+   Linked with the generator's atomics.s, atomics_forced.s and atomics_retry.s (atomics_table.h),
+   call.S (atomics_call: x0-x29 and NZCV in, x0-x29, NZCV and sp out, reentrant) and trampoline.S
+   (the sp check's control).
 
      driver single CPU REPS [ID]    the single-threaded checks of every row (or row ID)
      driver race CPU M [ID]         the four-thread races
      driver sigill CPU              each row's function once, reporting SIGILL and where
+     driver sptest CPU              the sp check's control: trampoline.S's block, which moves sp
+
+   Every failure names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The claims and their
+   controls"). LXA_ATOMICS_SELFTEST breaks one of the driver's own checks for run.sh's controls
+   (`cmodel`, `reorder`, `exit`: see `selftest` below), and LXA_ATOMICS_SIGILL_STOP stops sigill
+   early.
 
    Every check's result is a ledger line, `RUN <check> <case> <cpu> done EVIDENCE|fail <why>|skip
    <why>` (tests/aarch64/atomics/matrix.py join reads them, and refuses a done without its
    evidence): `calls=N` (the checked calls) for single, canary, forced and retry, and
    `calls=a,b,c,d` (each thread's) for race. The driver itself exits 0 unless the harness is
-   broken (exit 3).
+   broken (2: a usage error or M below 64).
 
    single: per row, at every naturally aligned offset of its object in the first 16 bytes of a
    64-byte region of directed canary bytes (0xC0 ^ i; the expected slot's region 0xE0 ^ i), on
@@ -29,7 +36,9 @@
    byte of both regions outside the object and the slot intact, every register outside the
    declared clobbers kept, NZCV kept unless the flags are declared, and sp kept. The value
    register carries random bits above the width. The forced copy's poison register differs from
-   the object in every byte, and the slot must end with the observation, not the poison. The
+   the object in every byte, and the slot must end with the observation, not the poison; its
+   counter register, which it sets to its store-exclusive's status, must end 1 (the store ran and
+   failed). The
    retry copy (counter 1, an interference value differing from the object in one bit, each bit in
    turn) must show one injected retry: the old value is the interference value, the object the
    operation applied to it, a strong compare-exchange whose first comparison passed fails on the
@@ -42,9 +51,10 @@
    Ledger cases: `single ID`, `canary ID@OFFSET@EXIT`, `forced ID`, `retry ID`.
 
    race: four threads, each pinned to its own CPU where there are four, call the row's function
-   through atomics_call, M + 1 times (thread 0) or M times (the others), so that the total N is odd,
-   each recording what it gets back; M below 64 is a usage error, and a thread that made no call
-   fails the case:
+   through atomics_call, M + 1 times (thread 0) or M times (the others), so that the total N is odd
+   (fetch_or, fetch_and and exchange in whole rounds, rounded up: at least M), each recording what
+   it gets back; M below 64 is a usage error (matrix.py join refuses a record with a thread below
+   64 calls):
      fetch_add, fetch_sub   operand 1: the returned values are exactly init +- k (0 <= k < N), each
                             once, and the object ends init +- N;
      fetch_xor              each thread its own lane bit: its returned values show its bit
@@ -57,16 +67,22 @@
      exchange               in rounds from 0, each thread writing its own values t + 4i + 1
                             (distinct within the round): from 0, the exchange that returned each
                             value leads, through its written value, to the next, through every
-                            exchange of the round, to the round's final value (one chain);
-     cas_*                  a C increment loop: the old values of the successes are exactly init + k,
-                            each once, the object ends init + N, and a strong failure reports an
-                            observation different from its expected value;
+                            exchange of the round, to the round's final value (one chain), and
+                            each thread's exchanges come along it in its program order;
+     cas_*                  a C increment loop: every result is 0 or 1, the old values of the
+                            successes are exactly init + k, each once, the object ends init + N,
+                            a strong failure reports an observation different from its expected
+                            value, and after the race a compare-exchange whose expected value
+                            differs from the object in bit 0 returns 0, writes the object to the
+                            slot and keeps it;
      load, store            the object starts p0; two writers alternate p1 and p2 (through the
                             store row, or the seq_cst store of the load row's size and path), two
                             readers load (through the load row, or the relaxed load of the store
                             row's): every value read is p0, p1 or p2, and the object ends p1 or p2
                             (p1 0x1122334455667788, p2 its complement, p0 p1 ^ 0x3c.., cut to the
-                            width: pairwise different in every byte, and none 0).
+                            width: pairwise different in every byte, and none 0); then thread 0
+                            publishes p1 and p2 in turn through the store row, between barriers,
+                            and each reader must load exactly it through the load row.
    Ledger case: `race ID`.
 
    sigill: every row's function is called once with valid operands; a SIGILL is caught
@@ -103,8 +119,12 @@ enum { BASELINE, RCPC, LSE };
 void atomics_call(void (*fn)(void), const uint64_t in[31], uint64_t out[33]);
 
 static const char *cpu = "native";
-static int skew;   /* the sp check's self-test: expect sp off by this */
 static int hw_lse, hw_rcpc;
+/* LXA_ATOMICS_SELFTEST, run.sh's controls of the driver's own checks: `cmodel` (the C model of
+   fetch_nand computes fetch_and), `reorder` (an exchange race's first round replaced by a whole
+   chain that visits thread 0's second exchange before its first) and `exit` (exit 1 after a
+   complete report: run.sh checks every driver's exit status). */
+static const char *selftest = "";
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint64_t rnd(uint64_t *s) {
@@ -123,7 +143,7 @@ static uint64_t rmw_c(int op, uint64_t old, uint64_t v, int n) {
   case AND: r = old & v; break;
   case OR: r = old | v; break;
   case XOR: r = old ^ v; break;
-  case NAND: r = ~(old & v); break;
+  case NAND: r = strcmp(selftest, "cmodel") ? ~(old & v) : old & v; break;
   }
   return r & maskof(n);
 }
@@ -194,6 +214,10 @@ enum { EX_OP, EX_OK, EX_MISMATCH, EX_WEAKFAIL, EX_RETRY, EX_RETRYOK };
 static const char *xname[] = {"op", "ok", "mismatch", "weakfail", "retry", "retryok"};
 static const char spurious[] = "a spurious weak failure";
 
+/* The call: atomics_call, or for the sp check's control (`driver sptest`) trampoline.S's
+   atomics_call_sp, which restores the caller's sp after a block that moved it. */
+static void (*caller)(void (*)(void), const uint64_t *, uint64_t *) = atomics_call;
+
 /* One call of row r's function `fn` in kind `x` with the object at `off`; returns NULL if every
    check passes, else what failed (in `why`). A weak compare-exchange's `ok` call that returned 0
    is checked as a failure that observed the object (every other invariant included), and
@@ -228,6 +252,8 @@ static const char *one(const struct arow *r, int off, int x, int k) {
       poison |= (uint64_t)p << (8 * i);
     }
     in[r->rp] = poison;
+    /* The forced copy copies its store-exclusive's status into xK: it must end 1 (failed). */
+    in[r->rk] = 0x5a5a5a5a5a5a5a5aull;
   }
   if (x == EX_RETRY || x == EX_RETRYOK) {
     fn = r->retry;
@@ -236,7 +262,7 @@ static const char *one(const struct arow *r, int off, int x, int k) {
     in[r->rk] = 1;
     in[r->ri] = inter;
   }
-  atomics_call(fn, in, out);
+  caller(fn, in, out);
   /* The expected effect. */
   uint64_t eobj = old, eres = 0, eslot = e;
   int hasres = r->rr >= 0;
@@ -248,7 +274,7 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   case EXCHANGE: eres = base; eobj = v; break;
   case FETCH:
     eres = base; eobj = rmw_c(r->rmw, base, v, n);
-    if (eobj != rmw_gcc(r->rmw, base, v, n)) { snprintf(why, sizeof why, "the C model and GCC disagree"); return why; }
+    if (eobj != rmw_gcc(r->rmw, base, v, n)) { snprintf(why, sizeof why, "[claim single.model] the C model and GCC disagree"); return why; }
     break;
   case CAS:
     if (x == EX_RETRY) { eobj = inter; eres = 0; eslot = inter; }
@@ -261,23 +287,23 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   }
 #define FAILF(...) do { snprintf(why, sizeof why, __VA_ARGS__); return why; } while (0)
   if (hasres && out[r->rr] != eres)
-    FAILF("result x%d = %#llx, want %#llx", r->rr, (unsigned long long)out[r->rr], (unsigned long long)eres);
+    FAILF("[claim single.result] result x%d = %#llx, want %#llx", r->rr, (unsigned long long)out[r->rr], (unsigned long long)eres);
   if (r->op != FENCE && rd(obj, n) != eobj)
-    FAILF("object %#llx, want %#llx", (unsigned long long)rd(obj, n), (unsigned long long)eobj);
+    FAILF("[claim single.object] object %#llx, want %#llx", (unsigned long long)rd(obj, n), (unsigned long long)eobj);
   if (r->op == CAS && rd(slot, n) != eslot)
-    FAILF("expected slot %#llx, want %#llx%s", (unsigned long long)rd(slot, n), (unsigned long long)eslot,
+    FAILF("[claim single.slot] expected slot %#llx, want %#llx%s", (unsigned long long)rd(slot, n), (unsigned long long)eslot,
           x == EX_WEAKFAIL && rd(slot, n) == poison ? " (the poison: no writeback)" : "");
   for (int i = 0; i < 64; i++) {
     if ((r->op == FENCE || i < off || i >= off + n) && objr[i] != canary(0, i))
-      FAILF("object region byte %d = %#x, canary %#x", i, objr[i], canary(0, i));
+      FAILF("[claim single.canary] object region byte %d = %#x, canary %#x", i, objr[i], canary(0, i));
     if ((r->op != CAS || i < off || i >= off + n) && slotr[i] != canary(1, i))
-      FAILF("slot region byte %d = %#x, canary %#x", i, slotr[i], canary(1, i));
+      FAILF("[claim single.canary] slot region byte %d = %#x, canary %#x", i, slotr[i], canary(1, i));
   }
   for (int i = 0; i < 30; i++) {
     if ((r->clob >> i) & 1) continue;
-    if ((x == EX_RETRY || x == EX_RETRYOK) && i == r->rk) continue;   /* checked below */
+    if ((x == EX_RETRY || x == EX_RETRYOK || x == EX_WEAKFAIL) && i == r->rk) continue;   /* checked below */
     if (out[i] != in[i])
-      FAILF("x%d changed (%#llx to %#llx), not declared clobbered", i, (unsigned long long)in[i],
+      FAILF("[claim single.registers] x%d changed (%#llx to %#llx), not declared clobbered", i, (unsigned long long)in[i],
             (unsigned long long)out[i]);
   }
   /* The retry copy's counter ends 1 minus the times the loop reached its store-exclusive: 2
@@ -286,13 +312,16 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   if (x == EX_RETRY || x == EX_RETRYOK) {
     const long want = (x == EX_RETRY && r->op == CAS) ? 1 : 2, got = (long)(1 - out[r->rk]);
     if (got != want)
-      FAILF("the loop reached its store-exclusive %ld times, want %ld (the injected failure %s)", got, want,
+      FAILF("[claim retry.edge] the loop reached its store-exclusive %ld times, want %ld (the injected failure %s)", got, want,
             got < want ? "not retried" : "retried too often");
   }
+  if (x == EX_WEAKFAIL && out[r->rk] != 1)
+    FAILF("[claim forced.edge] the forced store-exclusive's status %#llx, want 1 (it did not run and fail)",
+          (unsigned long long)out[r->rk]);
   if (!r->flags && (out[30] & 0xF0000000ull) != (in[30] & 0xF0000000ull))
-    FAILF("NZCV changed (%#llx to %#llx), not declared clobbered", (unsigned long long)in[30], (unsigned long long)out[30]);
-  if (out[31] != out[32] + (uint64_t)skew)
-    FAILF("sp %#llx after the block, want %#llx", (unsigned long long)out[31], (unsigned long long)(out[32] + (uint64_t)skew));
+    FAILF("[claim single.nzcv] NZCV changed (%#llx to %#llx), not declared clobbered", (unsigned long long)in[30], (unsigned long long)out[30]);
+  if (out[31] != out[32])
+    FAILF("[claim single.sp] sp %#llx after the block, want %#llx", (unsigned long long)out[31], (unsigned long long)out[32]);
   return weakspur ? spurious : NULL;
 }
 
@@ -333,7 +362,7 @@ static int single(int reps, const char *only) {
                case that failed, with every invariant of a failure checked, is retried up to 8
                times. Any other diagnostic counts at once. */
             for (int t = 0; f == spurious && t < 8; t++) { f = one(r, off, exits[j], k); calls++; }
-            if (f == spurious) f = "the weak compare-exchange failed spuriously 9 times running";
+            if (f == spurious) f = "[claim single.weak-bounded] the weak compare-exchange failed spuriously 9 times running";
           }
           scalls += calls;
           if (exits[j] == EX_WEAKFAIL) fcalls += calls;
@@ -367,6 +396,23 @@ static int single(int reps, const char *only) {
   return 0;
 }
 
+/* ---- sptest: the sp check's control ---- */
+
+void lxa_test_sp_drop(void);
+void atomics_call_sp(void (*fn)(void), const uint64_t in[31], uint64_t out[33]);
+
+/* trampoline.S's block, which moves sp by 16 and keeps every register and NZCV, run by `one` as
+   a fence-like row through atomics_call_sp: the sp check must fail it. */
+static int sptest(void) {
+  static const struct arow t = {"sp-test", lxa_test_sp_drop, 0, 0, FENCE, 0, 0, 0, 0, BASELINE, 0,
+                                -1, -1, -1, -1, 0, 0, 0, 0u, 0, -1};
+  caller = atomics_call_sp;
+  const char *f = one(&t, 0, EX_OP, 0);
+  if (f) printf("RUN single sp-test %s fail %s\n", cpu, f);
+  else printf("RUN single sp-test %s done calls=1\n", cpu);
+  return 0;
+}
+
 /* ---- race ---- */
 
 struct rctx {
@@ -380,8 +426,11 @@ struct rctx {
   char err[256];
   pthread_barrier_t *bar;
   int xr, xrounds;               /* exchange: the operations a thread makes per round, the rounds */
-  uint64_t *fins;                /* exchange: the object at the end of each round (thread 0) */
+  uint64_t *fins;                /* exchange: the object at the end of each round (thread 0);
+                                    load and store: the object after the race (thread 0) */
 };
+/* A thread's failure: the first one is kept. */
+#define TFAIL(...) do { if (!c->err[0]) snprintf(c->err, sizeof c->err, __VA_ARGS__); } while (0)
 
 /* The load and store races' patterns: p0 the initial value, p1 and p2 the writers'. They differ
    pairwise in every byte, and none is 0. */
@@ -424,7 +473,8 @@ static void *racer(void *arg) {
     for (int b = c->t; b < 8 * n; b += 4) lane[nl++] = b;
     uint64_t lanemask = 0;
     for (int i = 0; i < nl; i++) lanemask |= 1ull << lane[i];
-    int rounds = (c->ops - (c->t == 0)) / (nl ? nl : 1);   /* the same for every thread */
+    /* Whole rounds, rounded up, so that every thread makes at least M calls. */
+    const int M = c->ops - (c->t == 0), rounds = (M + nl - 1) / nl;   /* the same for every thread */
     for (int rd_ = 0; rd_ < rounds; rd_++) {
       if (c->t == 0) wr(c->obj, n, r->rmw == OR ? 0 : m);
       pthread_barrier_wait(c->bar);
@@ -432,13 +482,13 @@ static void *racer(void *arg) {
       for (int i = 0; i < nl; i++) {
         uint64_t bitv = 1ull << lane[i];
         call1(r, c->obj, slot, r->rmw == OR ? bitv : (m & ~bitv), &res); c->calls++;
-        if ((res & lanemask) != mine && !c->err[0])
-          snprintf(c->err, sizeof c->err, "thread %d got %#llx, its lane %#llx", c->t, (unsigned long long)res, (unsigned long long)mine);
+        if ((res & lanemask) != mine)
+          TFAIL("[claim race.or-and] thread %d got %#llx, its lane %#llx", c->t, (unsigned long long)res, (unsigned long long)mine);
         mine = r->rmw == OR ? (mine | bitv) : (mine & ~bitv);
       }
       pthread_barrier_wait(c->bar);
-      if (c->t == 0 && rd(c->obj, n) != (r->rmw == OR ? m : 0) && !c->err[0])
-        snprintf(c->err, sizeof c->err, "round %d ended %#llx", rd_, (unsigned long long)rd(c->obj, n));
+      if (c->t == 0 && rd(c->obj, n) != (r->rmw == OR ? m : 0))
+        TFAIL("[claim race.or-and] round %d ended %#llx", rd_, (unsigned long long)rd(c->obj, n));
       pthread_barrier_wait(c->bar);
     }
     return 0;
@@ -467,9 +517,9 @@ static void *racer(void *arg) {
       call1(r, c->obj, slot, v, &res); c->calls++;
       if (r->rmw == XOR) {
         uint64_t want = ((c->init >> c->t) ^ (uint64_t)i) & 1;
-        if (((res >> c->t) & 1) != want && !c->err[0])
-          snprintf(c->err, sizeof c->err, "thread %d op %d saw its bit %llu, want %llu", c->t, i,
-                   (unsigned long long)((res >> c->t) & 1), (unsigned long long)want);
+        if (((res >> c->t) & 1) != want)
+          TFAIL("[claim race.xor] thread %d op %d saw its bit %llu, want %llu", c->t, i,
+                (unsigned long long)((res >> c->t) & 1), (unsigned long long)want);
       }
       c->got[c->ngot++] = res;
       break;
@@ -480,9 +530,13 @@ static void *racer(void *arg) {
         wr(slot, n, e);
         call1(r, c->obj, slot, (e + 1) & m, &res); c->calls++;
         if (res == 1) { c->got[c->ngot++] = e; break; }
+        /* A compare-exchange's result is exactly 0 or 1; after a failure the thread stops. */
+        if (res != 0) { TFAIL("[claim race.cas-result] thread %d: a compare-exchange returned %#llx, not 0 or 1", c->t, (unsigned long long)res); return 0; }
         uint64_t obs = rd(slot, n);
-        if (!r->weak && obs == e && !c->err[0])
-          snprintf(c->err, sizeof c->err, "a strong compare-exchange failed with the expected value %#llx observed", (unsigned long long)e);
+        if (!r->weak && obs == e) {
+          TFAIL("[claim race.cas-strong] a strong compare-exchange failed with the expected value %#llx observed", (unsigned long long)e);
+          return 0;
+        }
         e = obs;
       }
       break;
@@ -495,12 +549,31 @@ static void *racer(void *arg) {
       if (c->t < 2) { call1(st, c->obj, slot, (i + c->t) & 1 ? p2 : p1, NULL); c->calls++; }
       else {
         call1(ld, c->obj, slot, 0, &res); c->calls++;
-        if (res != p0 && res != p1 && res != p2 && !c->err[0])
-          snprintf(c->err, sizeof c->err, "torn value %#llx (patterns %#llx, %#llx, %#llx)", (unsigned long long)res,
-                   (unsigned long long)p0, (unsigned long long)p1, (unsigned long long)p2);
+        if (res != p0 && res != p1 && res != p2)
+          TFAIL("[claim race.load] torn value %#llx (patterns %#llx, %#llx, %#llx)", (unsigned long long)res,
+                (unsigned long long)p0, (unsigned long long)p1, (unsigned long long)p2);
       }
       break;
     }
+    }
+  }
+  if (r->op == LOAD || r->op == STORE) {
+    /* The object after the race (thread 0, for the final-pattern check), then the synchronized
+       reads: thread 0 publishes p1 and then p2 through the store row, each between barriers,
+       and each reader must then load exactly it through the load row. */
+    const struct arow *ld = r->op == LOAD ? r : c->peer, *st = r->op == STORE ? r : c->peer;
+    pthread_barrier_wait(c->bar);
+    if (c->t == 0) c->fins[0] = rd(c->obj, n);
+    for (int k = 1; k <= 2; k++) {
+      pthread_barrier_wait(c->bar);
+      if (c->t == 0) call1(st, c->obj, slot, pat(k, m), NULL);
+      pthread_barrier_wait(c->bar);
+      if (c->t >= 2) {
+        call1(ld, c->obj, slot, 0, &res);
+        if (res != pat(k, m))
+          TFAIL("[claim race.load-sync] thread %d loaded %#llx after the publication of %#llx", c->t,
+                (unsigned long long)res, (unsigned long long)pat(k, m));
+      }
     }
   }
   return 0;
@@ -527,7 +600,7 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
     char id[64];
     snprintf(id, sizeof id, r->op == LOAD ? "store.%d.seq_cst.-.%s" : "load.%d.relaxed.-.%s", n, pathname(r->path));
     peer = find(id);
-    if (!peer) { snprintf(buf, bl, "no peer row %s", id); return buf; }
+    if (!peer) { snprintf(buf, bl, "[harness] no peer row %s", id); return buf; }
   }
   _Alignas(64) static unsigned char objbuf[64];
   unsigned char *obj = objbuf + 8;
@@ -541,13 +614,15 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   struct rctx c[4];
   pthread_t th[4];
   int total = 0;
-  /* exchange: rounds of xr operations a thread, its values below the width's range. */
-  const int xr = (uint64_t)M < (m - 1) / 4 ? M : (int)((m - 1) / 4), xrounds = M / xr;
+  /* exchange: rounds of xr operations a thread, its values below the width's range, rounded up
+     so that every thread makes at least M. */
+  const int xr = (uint64_t)M < (m - 1) / 4 ? M : (int)((m - 1) / 4), xrounds = (M + xr - 1) / xr;
   uint64_t *fins = calloc((size_t)xrounds + 1, sizeof(uint64_t));
   for (int t = 0; t < 4; t++) {
     memset(&c[t], 0, sizeof c[t]);
     c[t].r = r; c[t].peer = peer; c[t].t = t; c[t].ops = M + (t == 0); c[t].obj = obj; c[t].init = init;
-    c[t].got = calloc((size_t)c[t].ops + 1, sizeof(uint64_t)); c[t].bar = &bar;
+    c[t].got = calloc((size_t)(c[t].ops > xr * xrounds ? c[t].ops : xr * xrounds) + 1, sizeof(uint64_t));
+    c[t].bar = &bar;
     c[t].xr = xr; c[t].xrounds = xrounds; c[t].fins = fins;
     total += c[t].ops;
   }
@@ -555,44 +630,53 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   for (int t = 0; t < 4; t++) pthread_join(th[t], NULL);
   pthread_barrier_destroy(&bar);
   const char *res = NULL;
-  for (int t = 0; t < 4 && !res; t++) if (c[t].err[0]) { snprintf(buf, bl, "%s", c[t].err); res = buf; }
-  for (int t = 0; t < 4; t++) {
-    race_calls[t] = c[t].calls;
-    if (!res && c[t].calls == 0) { snprintf(buf, bl, "thread %d made no call", t); res = buf; }
-  }
+#define RFAIL(...) do { snprintf(buf, bl, __VA_ARGS__); res = buf; } while (0)
+  /* The store race's object after the race first (the synchronized reads that follow it would
+     also see a dropped store), then each thread's failure. */
+  if ((r->op == LOAD || r->op == STORE) && fins[0] != pat(1, m) && fins[0] != pat(2, m))
+    RFAIL("[claim race.store] final %#llx is no writer's pattern (%#llx, %#llx)", (unsigned long long)fins[0],
+          (unsigned long long)pat(1, m), (unsigned long long)pat(2, m));
+  for (int t = 0; t < 4 && !res; t++) if (c[t].err[0]) RFAIL("%s", c[t].err);   /* [relay] tagged by TFAIL */
+  for (int t = 0; t < 4; t++) race_calls[t] = c[t].calls;
   uint64_t fin = rd(obj, n);
-  if (!res && (r->op == LOAD || r->op == STORE) && fin != pat(1, m) && fin != pat(2, m)) {
-    snprintf(buf, bl, "final %#llx is no writer's pattern (%#llx, %#llx)", (unsigned long long)fin,
-             (unsigned long long)pat(1, m), (unsigned long long)pat(2, m));
-    res = buf;
+  if (!res && r->op == EXCHANGE && !strcmp(selftest, "reorder")) {
+    /* The control: round 0 replaced by one whole chain from 0 through every exchange, thread 0's
+       second exchange first, then its first, then every other in program order. */
+    uint64_t prev = 0;
+    for (int k = 0; k < 4 * xr; k++) {
+      const int t = k / xr, i = k < 2 ? 1 - k : k % xr;
+      c[t].got[i] = prev;
+      prev = (uint64_t)(t + 4 * i + 1) & m;
+    }
+    fins[0] = prev;
   }
   if (!res && r->op == EXCHANGE) {
     /* Per round: who[v] is the exchange (t * xr + i) that returned v; from 0, each exchange's
-       written value must lead to the next, through all 4 xr of them, to the final value. */
+       written value must lead to the next, through all 4 xr of them, to the final value, and
+       each thread's exchanges must come in its program order (i increasing). */
     int *who = malloc(((size_t)4 * xr + 2) * sizeof(int));
     for (int rd_ = 0; rd_ < xrounds && !res; rd_++) {
       for (int v = 0; v <= 4 * xr; v++) who[v] = -1;
       for (int t = 0; t < 4 && !res; t++)
         for (int i = 0; i < xr && !res; i++) {
           uint64_t v = c[t].got[rd_ * xr + i];
-          if (v > (uint64_t)(4 * xr)) {
-            snprintf(buf, bl, "round %d: thread %d got %#llx, never written", rd_, t, (unsigned long long)v); res = buf;
-          } else if (who[v] >= 0) {
-            snprintf(buf, bl, "round %d: %#llx returned twice", rd_, (unsigned long long)v); res = buf;
-          } else who[v] = t * xr + i;
+          if (v > (uint64_t)(4 * xr)) RFAIL("[claim race.exchange] round %d: thread %d got %#llx, never written", rd_, t, (unsigned long long)v);
+          else if (who[v] >= 0) RFAIL("[claim race.exchange] round %d: %#llx returned twice", rd_, (unsigned long long)v);
+          else who[v] = t * xr + i;
         }
       uint64_t x = 0;
-      int steps = 0;
+      int steps = 0, last[4] = {-1, -1, -1, -1};
       while (!res && who[x] >= 0 && steps <= 4 * xr) {
-        int op = who[x];
-        x = (uint64_t)(op / xr + 4 * (op % xr) + 1) & m;
+        const int op = who[x], t = op / xr, i = op % xr;
+        if (i <= last[t])
+          RFAIL("[claim race.exchange-order] round %d: thread %d's exchange %d comes after its exchange %d in the chain", rd_, t, i, last[t]);
+        last[t] = i;
+        x = (uint64_t)(t + 4 * i + 1) & m;
         steps++;
       }
-      if (!res && (steps != 4 * xr || x != fins[rd_])) {
-        snprintf(buf, bl, "round %d: the chain from 0 has %d of %d exchanges and ends %#llx, the object %#llx",
-                 rd_, steps, 4 * xr, (unsigned long long)x, (unsigned long long)fins[rd_]);
-        res = buf;
-      }
+      if (!res && (steps != 4 * xr || x != fins[rd_]))
+        RFAIL("[claim race.exchange] round %d: the chain from 0 has %d of %d exchanges and ends %#llx, the object %#llx",
+              rd_, steps, 4 * xr, (unsigned long long)x, (unsigned long long)fins[rd_]);
     }
     free(who);
   }
@@ -604,30 +688,38 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
     if (r->op == FETCH && r->rmw == XOR) {
       uint64_t want_fin = init;
       for (int t = 0; t < 4; t++) if (c[t].ops & 1) want_fin ^= 1ull << t;
-      if (fin != want_fin) { snprintf(buf, bl, "final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin); res = buf; }
+      if (fin != want_fin) RFAIL("[claim race.xor] final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin);
     } else if (r->op == FETCH && r->rmw == NAND) {
       int a = 0, b = 0;
       for (int i = 0; i < na; i++) { if (all[i] == init) a++; else if (all[i] == (~init & m)) b++; }
-      if (fin != (~init & m) || a != (total + 1) / 2 || b != total / 2) {
-        snprintf(buf, bl, "final %#llx (want %#llx), init returned %d times (want %d), ~init %d (want %d), of %d",
-                 (unsigned long long)fin, (unsigned long long)(~init & m), a, (total + 1) / 2, b, total / 2, na);
-        res = buf;
-      }
+      if (fin != (~init & m) || a != (total + 1) / 2 || b != total / 2)
+        RFAIL("[claim race.nand] final %#llx (want %#llx), init returned %d times (want %d), ~init %d (want %d), of %d",
+              (unsigned long long)fin, (unsigned long long)(~init & m), a, (total + 1) / 2, b, total / 2, na);
     } else {
       int down = r->op == FETCH && r->rmw == SUB;
       for (int k = 0; k < total; k++) want[nw++] = (down ? init - (uint64_t)k : init + (uint64_t)k) & m;
       uint64_t want_fin = (down ? init - (uint64_t)total : init + (uint64_t)total) & m;
-      if (fin != want_fin) { snprintf(buf, bl, "final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin); res = buf; }
+      if (fin != want_fin) RFAIL("[claim race.counter] final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin);
       if (!res) {
         qsort(all, (size_t)na, sizeof *all, cmpu64);
         qsort(want, (size_t)nw, sizeof *want, cmpu64);
-        if (na != nw || memcmp(all, want, (size_t)na * sizeof *all)) {
-          snprintf(buf, bl, "the values returned are not the expected multiset (%d values, want %d)", na, nw);
-          res = buf;
-        }
+        if (na != nw || memcmp(all, want, (size_t)na * sizeof *all))
+          RFAIL("[claim race.counter] the values returned are not the expected multiset (%d values, want %d)", na, nw);
       }
     }
     free(all); free(want);
+  }
+  if (!res && r->op == CAS) {
+    /* A compare-exchange that must fail, alone after the race: the expected value differs from
+       the object in bit 0. It must return exactly 0, write the object to the slot and keep it. */
+    _Alignas(16) unsigned char slot[16] = {0};
+    uint64_t got;
+    wr(slot, n, fin ^ 1);
+    call1(r, obj, slot, (fin + 1) & m, &got);
+    if (got != 0 || rd(slot, n) != fin || rd(obj, n) != fin)
+      RFAIL("[claim race.cas-result] a failing compare-exchange returned %#llx, the slot %#llx and the object %#llx (want 0, %#llx, %#llx)",
+            (unsigned long long)got, (unsigned long long)rd(slot, n), (unsigned long long)rd(obj, n),
+            (unsigned long long)fin, (unsigned long long)fin);
   }
   for (int t = 0; t < 4; t++) free(c[t].got);
   return res;
@@ -637,7 +729,7 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
    16 lanes a thread), and each tearing reader loads. */
 #define RACE_MIN_M 64
 static int race(int M, const char *only) {
-  if (M < RACE_MIN_M) { fprintf(stderr, "driver: race M %d is below %d\n", M, RACE_MIN_M); return 2; }
+  if (M < RACE_MIN_M) { fprintf(stderr, "driver: [claim race.budget] race M %d is below %d\n", M, RACE_MIN_M); return 2; }
   cpu_set_t s;
   if (!sched_getaffinity(0, sizeof s, &s))
     for (int i = 0; i < CPU_SETSIZE && ncpus < 4; i++) if (CPU_ISSET(i, &s)) cpus[ncpus++] = i;
@@ -694,18 +786,20 @@ static int sigill(void) {
 }
 
 int main(int argc, char **argv) {
-  if (argc < 3) { fprintf(stderr, "usage: driver single|race|sigill CPU [REPS|M] [ID]\n"); return 2; }
+  if (argc < 3) { fprintf(stderr, "[harness] usage: driver single|race|sigill|sptest CPU [REPS|M] [ID]\n"); return 2; }
   cpu = argv[2];
   unsigned long h = getauxval(AT_HWCAP);
   hw_lse = (h >> 8) & 1;
   hw_rcpc = (h >> 15) & 1;
-  if (getenv("LXA_ATOMICS_SP_SKEW")) skew = atoi(getenv("LXA_ATOMICS_SP_SKEW"));
+  if (getenv("LXA_ATOMICS_SELFTEST")) selftest = getenv("LXA_ATOMICS_SELFTEST");
   if (getenv("LXA_ATOMICS_SEED")) rng = strtoull(getenv("LXA_ATOMICS_SEED"), 0, 10) * 0x9E3779B97F4A7C15ull + 1;
   printf("# cpu %s: hwcap atomics %d lrcpc %d\n", cpu, hw_lse, hw_rcpc);
   const char *only = argc > 4 ? argv[4] : NULL;
-  if (!strcmp(argv[1], "single")) return single(argc > 3 ? atoi(argv[3]) : 2, only);
-  if (!strcmp(argv[1], "race")) return race(argc > 3 ? atoi(argv[3]) : 2000, only);
-  if (!strcmp(argv[1], "sigill")) return sigill();
-  fprintf(stderr, "driver: unknown mode %s\n", argv[1]);
-  return 2;
+  int st;
+  if (!strcmp(argv[1], "single")) st = single(argc > 3 ? atoi(argv[3]) : 2, only);
+  else if (!strcmp(argv[1], "race")) st = race(argc > 3 ? atoi(argv[3]) : 2000, only);
+  else if (!strcmp(argv[1], "sigill")) st = sigill();
+  else if (!strcmp(argv[1], "sptest")) st = sptest();
+  else { fprintf(stderr, "driver: [harness] unknown mode %s\n", argv[1]); return 2; }
+  return st ? st : !strcmp(selftest, "exit");
 }

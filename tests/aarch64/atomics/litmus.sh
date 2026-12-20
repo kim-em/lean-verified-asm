@@ -27,8 +27,10 @@
 # the models this QEMU version is qualified on (docs/ASM-aarch64.md's `Qualified QEMU (store
 # buffering)` records, matched exactly on `--version`'s first line), or on neoverse-n1 if none; if
 # the qualified models do not cover both LSE and LRCPC between them, SB runs on neoverse-n1 too,
-# reporting only. The generated matrix must first pass the three-way matrix check. Every batch run
-# is written to OUTDIR/plan.txt; then `decide` judges the results against it, writing
+# reporting only. The generated matrix must first pass the three-way matrix check. Before each
+# width's batch, the engine's kernel probe (`litmus -check`) runs every test of the batch. Every
+# batch run, the budget and each (family, model) are written to OUTDIR/plan.txt; then `decide`
+# judges the results against it, writing
 # OUTDIR/summary.md (appended to $GITHUB_STEP_SUMMARY by the CI step) and OUTDIR/ledger (each done
 # carrying `n=<instances> control=<control>:<its relaxed count>`), which `matrix.py join litmus`
 # must accept.
@@ -37,11 +39,18 @@
 # lines, each labelled with its CPU model or `native`): every count is taken from the histogram (the
 # relaxed outcome is MP's 1,0 bin and SB's 0,0 bin), and each test's kind from the inventory (the
 # hand-written tests' own; a generated test is forbidden, or a mutant, by matrix.py's list of the
-# gated tests and paths), and the results are refused (exit 3) if a histogram does not sum to n or
-# disagrees with its relaxed count, a result's kind label differs from the inventory's or names no
-# test, a (model, width, test) appears twice, a batch lacks one of its family's controls, or the
-# results are not exactly the plan. QEMU 10.2.1 is excluded before any record or model is looked up:
-# it never gates. A batch's family is sensitive if its first control (mp_plain, sb_plain) observed
+# gated tests and paths), and the results are refused (exit 3) if a line does not parse, a
+# histogram does not sum to n or disagrees with its relaxed count, n is not whole rounds of K, the
+# batch stopped before its budget (stop=n below n instances, stop=t before t seconds) or had
+# another budget than the plan's, a result's kind label differs from the inventory's or names no
+# test, a (model, width, test) appears twice, a batch lacks one of its family's controls, the
+# results are not exactly the plan, or (with a plan) the plan and the results do not have exactly
+# the (family, model) pairs decide derives from ENV and the records, as this script schedules
+# them: natively `native` for both; under QEMU MP on neoverse-n1 and SB on the qualified models
+# (or neoverse-n1), with neoverse-n1 added unless they cover LSE and LRCPC, each with its known
+# features. QEMU 10.2.1 is excluded before any record or model is looked up (matched on a version
+# boundary, so that 10.2.10 is not): it never gates. A batch's family is sensitive if its first
+# control (mp_plain, sb_plain) observed
 # its relaxed outcome. A forbidden outcome in a gated test fails where that test gates: natively, MP
 # if its batch is sensitive and SB always; under a qualified QEMU on a qualified model, SB only.
 # Elsewhere it is reported. A mutant's observation counts only if its batch is sensitive and, for
@@ -50,26 +59,37 @@
 #
 # qualify (under QEMU): sb_plain and every SB test on each candidate model (cortex-a53, cortex-a72,
 # cortex-a78ae) at the long budget; prints `QUALIFIES` with the record line to add (the candidates
-# whose sb_plain observed in every one of its 4 batches) if the plan's models are the candidates,
-# the results include every SB result qualify derives itself (sb_plain and each gated SB test on
-# every path the candidate has, at every width), the kept candidates include an LSE and an LRCPC
-# model, and no SB test showed a forbidden outcome, and `DOES NOT QUALIFY` otherwise; 10.2.1 never
-# qualifies.
+# whose sb_plain observed in every one of its 4 batches, one per width) if the plan's models are
+# the candidates (SB only), the results are evidence as for decide and include every SB result
+# qualify derives itself (sb_plain and each gated SB test on every path the candidate has, at
+# every width), every result ran at least the long budget (20000000 instances, 30 seconds), the
+# kept candidates include an LSE and an LRCPC model, and no SB test showed a forbidden outcome,
+# and `DOES NOT QUALIFY` otherwise; 10.2.1 never qualifies (the same predicate as decide's).
 #
-# Every quick, long and qualify run first runs the negative controls (docs/ASM-aarch64.md, "The
-# claims and their controls"), each printed `control NAME: caught`: supplied results with a
-# forbidden outcome must fail natively (SB, and sensitive MP) and under the recorded 11.1.4 on a
-# qualified model, and must pass, reported, under 10.2.1 (also with a conflicting 10.2.1 record for
-# cortex-a72), under 11.1.4 on an unqualified model, and natively in an insensitive MP batch;
-# results with an inconsistent or short histogram, a missing MP control, a duplicate, a test outside
-# the plan, a relabelled kind or an unknown test must be refused, each for its reason; qualify must
-# refuse synthetic evidence whose plan has only sb_plain or whose results lack one SB test, and
-# reject a set without an LSE model, one with a forbidden outcome, and 10.2.1 (while accepting the
-# complete, clean set); the engine must refuse a round with a result record dropped or set to 0x100,
-# and the kernels of mp.sl@baseline with the reader's 2-byte flag result 0x100 or the writer
-# publishing 0. After a quick or long run, the litmus join must refuse its ledger with a record
-# removed, repeated, without its evidence or without its control field, and `matrix.py claims`
-# must find every claim of litmus.sh with all its controls caught.
+# Every diagnostic that can fail a run names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The
+# claims and their controls"). Every quick, long and qualify run first runs the negative
+# controls, each recorded with its diagnostic and printed `control NAME: caught`: supplied
+# results with a forbidden outcome must fail natively (SB, and sensitive MP), under the recorded
+# 11.1.4 on a qualified model, and under 10.2.10 recorded on a model, and must pass, reported,
+# under 10.2.1 (also with a conflicting 10.2.1 record for cortex-a72), under 11.1.4 on an
+# unqualified model, and natively in an insensitive MP batch; results with an unparsed line, an
+# inconsistent or short histogram, rounds that do not make n, a stop before the budget, a budget
+# not the plan's, a missing MP control, a duplicate, a test outside the plan, a relabelled kind or
+# an unknown test must be refused, each for its reason; qualify must refuse synthetic evidence
+# whose plan has only sb_plain, lacks a candidate, or whose results lack one SB test, drop a
+# candidate whose sb_plain did not observe at one width, and reject a set without an LSE model,
+# one with a forbidden outcome, one below the long budget, and 10.2.1 (while accepting the
+# complete, clean set, and 10.2.10); the probes' checks must refuse an unparsed line, an
+# inconsistent histogram, a kind label not the inventory's and a batch reporting other tests, and
+# fail a forbidden outcome in sb_sc labelled allowed; the engine must refuse a round with a result
+# record dropped or set to 0x100, a visiting order that is not a permutation and a worker
+# expecting another CPU, and the kernels of mp.sl@baseline with the reader's 2-byte flag result
+# 0x100 or the writer publishing 0, and (the kernel probe) the reader recording its flag in the
+# data's slot. After a quick or long run, decide must refuse the run's plan and results without
+# the first SB model's batches, the litmus join must refuse its ledger with a record removed,
+# repeated, without its evidence or without its control field, and `matrix.py claims` must find
+# the claims table equal to the sources' ids and every control of litmus.sh caught by its own
+# claim.
 #
 # sweep: the controls (mp_plain, mp_wfence, mp_rfence, sb_plain, at width 8) on CPUs 0 and 1,
 # 5 times at the per-push budget, in each of 24 configurations (K 16, 256, 4096; order seq, shuf;
@@ -87,9 +107,11 @@
 # configuration of LITMUS_CFG (default the first run's choice); chooses the d in which both
 # mp_plain and mp_wfence observed in the most repetitions (ties: the larger smaller total); then
 # runs it 5 times on every CPU pair, and 5 times at each width with sb_plain and the sanity tests.
-# The probes write OUTDIR/results.tsv, summary.md and chosen.txt, and fail if a sanity test
-# observed its forbidden outcome, or (exit 3) if a batch's histogram does not sum to n or
-# disagrees with its relaxed count, or the batch did not report exactly the tests it ran.
+# The probes write OUTDIR/results.tsv, summary.md and chosen.txt (decide.py's probe-batch and
+# probe-verdict), and fail if a sanity test (forbidden by the inventory, whatever its label)
+# observed its forbidden outcome, or (exit 3) if a line does not parse, a batch's histogram does
+# not sum to n or disagrees with its relaxed count, a kind label is not the inventory's, or the
+# batch did not report exactly the tests it ran.
 #
 # Exit status: 0 on success, 1 on a gating failure (a forbidden outcome where it gates, a ledger
 # that does not cover the 40 tests, a self-test that does not fail), 2 or 3 on a usage or
@@ -98,7 +120,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 mode=${1:-}
-usage() { echo "usage: $0 quick|long|qualify|sweep|pace OUTDIR, or $0 decide ENV RESULTS [PLAN]" >&2; exit 2; }
+usage() { echo "[harness] usage: $0 quick|long|qualify|sweep|pace OUTDIR, or $0 decide ENV RESULTS [PLAN]" >&2; exit 2; }
 case "$mode" in quick|long|qualify|sweep|pace|decide) ;; *) usage ;; esac
 # The defaults: the first hosted run's configuration (run 50666811256) with the pacing run's
 # reader delay (run 50667283143); docs/ASM-aarch64.md records both.
@@ -114,13 +136,21 @@ decide_py() {
 import re, sys, collections
 # decide.py decide ENV RECORDS RESULTS SUMMARY LEDGER [PLAN]
 # decide.py qualify QLINE RESULTS PLAN
+# decide.py probe-batch PHASE REP TEST... < LINES     (the probes: one batch's lines, as TSV rows)
+# decide.py probe-verdict RESULTS SUMMARY MODE CHOSEN (the probes' summary and sanity verdict)
 # Exit 0 (pass), 1 (a gating failure, or no qualification), 3 (results that are not evidence:
-# malformed, inconsistent, duplicated, missing a matched control, or not the plan).
+# malformed, inconsistent, duplicated, missing a matched control, or not the plan). Every
+# diagnostic names its claim (docs/ASM-aarch64.md, "The claims and their controls").
 RX = re.compile(r'^LITMUS (\S+) w=(\d+) cfg=(\S+) cpus=(\S+) n=(\d+) rounds=(\d+) 00:(\d+) 01:(\d+) '
-                r'10:(\d+) 11:(\d+) relaxed=(\d+) kind=(\S+) label=(\S+)$')
+                r'10:(\d+) 11:(\d+) relaxed=(\d+) kind=(\S+) budget=n:(\d+),t:([0-9.]+) stop=([nt]) '
+                r'elapsed=([0-9.]+) label=(\S+)$')
 # QEMU versions never allowed to gate store buffering, whatever a record says: 10.2.1 shows
-# forbidden sb.sc outcomes (litmus.sh qualify).
-EXCLUDED = ['qemu-aarch64 version 10.2.1']
+# forbidden sb.sc outcomes (litmus.sh qualify). A version line matches one if the version is
+# followed by the end of the line or a character that does not continue it (not a digit, nor a
+# dot and a digit): `10.2.1 (Debian ...)` and `10.2.1-1` match, `10.2.10` and `10.2.1.1` do not.
+EXCLUDED = ['10.2.1']
+def excluded(qline):
+    return any(re.match(r'^qemu-aarch64 version ' + re.escape(v) + r'(?![0-9]|\.[0-9])', qline) for v in EXCLUDED)
 # Each MP mutant's side: w (the writer's release or fence dropped) or r (the reader's acquire).
 MP_SIDE = {'stlr-str': 'w', 'stlxr-stxr': 'w', 'swpl-swp': 'w', 'wdmb-drop': 'w',
            'ldar-ldr': 'r', 'ldapr-ldr': 'r', 'ldaxr-ldxr': 'r', 'ldadda-ldadd': 'r', 'rdmb-drop': 'r'}
@@ -130,8 +160,13 @@ SB_MUTS = {'ldar-ldr', 'ldar-ldapr', 'swpal-swpa', 'dmb-drop'}
 # list of the gated tests and their paths): forbidden, or mutant for a known mutation.
 HAND = {'mp_plain': 'allowed', 'mp_wfence': 'allowed', 'mp_rfence': 'allowed', 'sb_plain': 'allowed',
         'mp_rel_acq': 'forbidden', 'sb_sc': 'forbidden'}
-# qualify's candidates and their features (LSE, LRCPC).
-CANDIDATES = {'cortex-a53': (False, False), 'cortex-a72': (False, False), 'cortex-a78ae': (True, True)}
+# The models the runs may schedule under QEMU, and their features (LSE, LRCPC): the plan's
+# measured features must agree.
+FEATURES = {'cortex-a53': (False, False), 'cortex-a72': (False, False), 'cortex-a78ae': (True, True),
+            'neoverse-n1': (True, True)}
+# qualify's candidates, and the least budget its evidence may have (the long one).
+CANDIDATES = ['cortex-a53', 'cortex-a72', 'cortex-a78ae']
+QUALIFY_N, QUALIFY_T = 20000000, 30.0
 
 def kind_of(t):
     """The kind the inventory gives test t, or None if it names no test."""
@@ -144,84 +179,120 @@ def kind_of(t):
     return None
 
 def harness(msg):
-    print(f'litmus decide: not evidence: {msg}')
+    print(f'litmus decide: not evidence: {msg}')  # [relay] every caller's message is tagged
     sys.exit(3)
 
+def read_plan(plan):
+    """The plan's models {(fam, model): (lse, rcpc)}, tests {(model, w, test)} and budget (n, t)."""
+    models, tests, budget = {}, set(), None
+    for l in open(plan):
+        x = l.split()
+        if len(x) == 5 and x[0] == 'model': models[(x[1], x[2])] = (x[3] == '1', x[4] == '1')
+        elif len(x) == 4 and x[0] == 'test': tests.add((x[1], x[2], x[3]))
+        elif len(x) == 3 and x[0] == 'budget': budget = (int(x[1]), float(x[2]))
+    if budget is None: harness(f'[claim decide.budget] the plan {plan} has no budget')
+    return models, tests, budget
+
 def parse(results, plan):
-    """The batches {(fam, w, cfg, cpus, label): {test: (n, relaxed, kind)}}, every count from the
-    histogram (relaxed: MP 1,0; SB 0,0), checked against the engine's totals."""
+    """The batches {(fam, w, cfg, cpus, label): {test: (n, relaxed, kind, budget)}}, every count
+    from the histogram (relaxed: MP 1,0; SB 0,0), checked against the engine's totals, and
+    whole rounds and a stop at a budget accounted for."""
     batches = collections.OrderedDict()
     seen = set()
+    pbudget = read_plan(plan)[2] if plan else None
     for l in open(results):
         l = l.strip()
         if not l.startswith('LITMUS '): continue
         m = RX.match(l)
-        if not m: harness(f'unparsed line: {l}')
-        t, w, cfg, cpus, label = m.group(1), m.group(2), m.group(3), m.group(4), m.group(13)
-        n = int(m.group(5)); bins = [int(m.group(i)) for i in range(7, 11)]
+        if not m: harness(f'[claim decide.parse] unparsed line: {l}')
+        t, w, cfg, cpus, label = m.group(1), m.group(2), m.group(3), m.group(4), m.group(17)
+        n, rounds = int(m.group(5)), int(m.group(6)); bins = [int(m.group(i)) for i in range(7, 11)]
         kind = m.group(12)
+        bn, bt, stop, el = int(m.group(13)), float(m.group(14)), m.group(15), float(m.group(16))
         want = kind_of(t)
-        if want is None: harness(f'{t}: no such test in the inventory')
-        if kind != want: harness(f'{t} w={w} on {m.group(13)}: labelled kind={kind}, but the inventory says {want}')
+        if want is None: harness(f'[claim decide.kind] {t}: no such test in the inventory')
+        if kind != want: harness(f'[claim decide.kind] {t} w={w} on {label}: labelled kind={kind}, but the inventory says {want}')
         fam = 'mp' if t.startswith('mp') else 'sb'
         relaxed = bins[2] if fam == 'mp' else bins[0]
-        if n <= 0 or sum(bins) != n: harness(f'{t} w={w} on {label}: the histogram sums to {sum(bins)}, not n={n}')
-        if int(m.group(11)) != relaxed: harness(f'{t} w={w} on {label}: relaxed={m.group(11)}, but the histogram has {relaxed}')
+        if n <= 0 or sum(bins) != n: harness(f'[claim decide.histogram] {t} w={w} on {label}: the histogram sums to {sum(bins)}, not n={n}')
+        if int(m.group(11)) != relaxed: harness(f'[claim decide.histogram] {t} w={w} on {label}: relaxed={m.group(11)}, but the histogram has {relaxed}')
+        k = re.search(r'(?:^|,)K=(\d+)(?:,|$)', cfg)
+        if not k or rounds < 1 or n != rounds * int(k.group(1)):
+            harness(f'[claim decide.budget] {t} w={w} on {label}: n={n} is not {rounds} whole rounds of {cfg}')
+        if stop == 'n' and n < bn or stop == 't' and el < bt:
+            harness(f'[claim decide.budget] {t} w={w} on {label}: stop={stop} at n={n}, {el}s, before its budget n:{bn},t:{bt:g}')
+        if pbudget and (bn, bt) != pbudget:
+            harness(f'[claim decide.budget] {t} w={w} on {label}: budget n:{bn},t:{bt:g}, not the plan\'s n:{pbudget[0]},t:{pbudget[1]:g}')
         key = (label, w, t)
-        if key in seen: harness(f'{t} w={w} on {label}: two records')
+        if key in seen: harness(f'[claim decide.unique] {t} w={w} on {label}: two records')
         seen.add(key)
-        batches.setdefault((fam, w, cfg, cpus, label), {})[t] = (n, relaxed, kind)
+        batches.setdefault((fam, w, cfg, cpus, label), {})[t] = (n, relaxed, kind, (bn, bt))
     for (fam, w, cfg, cpus, label), rs in batches.items():
         for c in CONTROLS[fam]:
-            if c not in rs: harness(f'the {fam.upper()} batch w={w} on {label} has no {c} pre-pass')
+            if c not in rs: harness(f'[claim decide.controls] the {fam.upper()} batch w={w} on {label} has no {c} pre-pass')
     if plan:
-        want = set()
-        for l in open(plan):
-            x = l.split()
-            if len(x) == 4 and x[0] == 'test': want.add((x[1], x[2], x[3]))
+        want = read_plan(plan)[1]
         if want != seen:
             miss, extra = sorted(want - seen), sorted(seen - want)
-            harness(f'the results are not the plan: missing {miss[:3]}, unplanned {extra[:3]}')
+            harness(f'[claim decide.plan] the results are not the plan: missing {miss[:3]}, unplanned {extra[:3]}')
     return batches
 
-def models(plan):
-    out = {}
-    for l in open(plan):
-        x = l.split()
-        if len(x) == 4 and x[0] == 'model': out[x[1]] = (x[2] == '1', x[3] == '1')
-    return out
+def roster(env, qual, plan, batches):
+    """The (family, model) pairs a run must have, derived from ENV and the records (as litmus.sh
+    schedules them), against the plan's and the results'."""
+    if env == 'native': want = {('mp', 'native'), ('sb', 'native')}
+    else:
+        qline = env[len('qemu:'):]
+        sb = qual.get(qline) or ['neoverse-n1']
+        for x in sb:
+            if x not in FEATURES: harness(f'[claim decide.roster] no known features for the model {x}')
+        if not (any(FEATURES[x][0] for x in sb) and any(FEATURES[x][1] for x in sb)) and 'neoverse-n1' not in sb:
+            sb = sb + ['neoverse-n1']
+        want = {('mp', 'neoverse-n1')} | {('sb', x) for x in sb}
+    models = read_plan(plan)[0]
+    got = {(fam, label) for (fam, w, cfg, cpus, label) in batches}
+    for (fam, x), f in models.items():
+        if x in FEATURES and f != FEATURES[x]: harness(f'[claim decide.roster] the plan measured {x} as LSE, LRCPC {f}, not {FEATURES[x]}')
+    if set(models) != want or got != want:
+        harness(f'[claim decide.roster] the run must have {sorted(want)}; the plan has {sorted(models)}, the results {sorted(got)}')
 
 def qualify(qline, results, plan):
     b = parse(results, plan)
-    if models(plan) != CANDIDATES: harness(f'the plan\'s models are not the candidates {sorted(CANDIDATES)}')
-    feats = CANDIDATES
+    models = read_plan(plan)[0]
+    if set(models) != {('sb', c) for c in CANDIDATES}:
+        harness(f'[claim qualify.roster] the plan\'s models are not the candidates {CANDIDATES} (SB only)')
     # The required SB results, derived here: per candidate and width, sb_plain and every gated
     # SB test on each path the candidate has.
     seen = {(label, w, t) for (fam, w, cfg, cpus, label), rs in b.items() for t in rs}
-    for c, (lse, rcpc) in CANDIDATES.items():
+    for c in CANDIDATES:
+        lse, rcpc = FEATURES[c]
         for w in ('1', '2', '4', '8'):
             for t in ['sb_plain'] + [f'{x}@{p}' for x, ps in GATED.items() if x.startswith('sb') for p in ps
                                      if (p != 'lse' or lse) and (p != 'rcpc' or rcpc)]:
-                if (c, w, t) not in seen: harness(f'qualify: no result for {t} w={w} on {c}')
-    obs, runs, bad = collections.Counter(), collections.Counter(), []
+                if (c, w, t) not in seen: harness(f'[claim qualify.required] no result for {t} w={w} on {c}')
+    obs, runs, bad, short = collections.Counter(), collections.Counter(), [], []
     for (fam, w, cfg, cpus, label), rs in b.items():
-        n, r, k = rs['sb_plain']
+        n, r, k, (bn, bt) = rs['sb_plain']
         runs[label] += 1; obs[label] += r > 0
-        for t, (n, r, k) in rs.items():
+        for t, (n, r, k, (bn, bt)) in rs.items():
             if k == 'forbidden' and r: bad.append(f'{t} w={w} on {label}: forbidden outcome {r} times in {n}')
-    cands = list(feats)
-    keep = [c for c in cands if runs[c] == 4 and obs[c] == runs[c]]
-    for c in cands:
-        print(f'{c}: sb_plain observed in {obs[c]} of {runs[c]} batches' + ('' if c in keep else ': dropped'))
-    for x in bad: print('forbidden: ' + x)
+            if bn < QUALIFY_N or bt < QUALIFY_T: short.append(f'{t} w={w} on {label}: budget n:{bn},t:{bt:g}')
+    keep = [c for c in CANDIDATES if runs[c] == 4 and obs[c] == runs[c]]
+    for c in CANDIDATES:
+        print(f'{c}: sb_plain observed in {obs[c]} of {runs[c]} batches' +
+              ('' if c in keep else f': [claim qualify.sb-plain] dropped (it must observe at every width)'))
+    for x in bad: print('[claim qualify.forbidden] forbidden: ' + x)
+    for x in short[:3]: print(f'[claim qualify.budget] below the long budget n:{QUALIFY_N},t:{QUALIFY_T:g}: ' + x)
     why = []
-    if any(qline.startswith(e) for e in EXCLUDED): why.append(f'"{qline}" is excluded')
-    if bad: why.append('a forbidden outcome')
-    if not keep: why.append('no candidate observed relaxed store buffering in every batch')
-    if keep and not any(feats[c][0] for c in keep): why.append('no kept model has LSE (sb.x@lse)')
-    if keep and not any(feats[c][1] for c in keep): why.append('no kept model has LRCPC (sb.sc@rcpc)')
+    if excluded(qline): why.append(f'[claim qualify.excluded] "{qline}" is excluded')
+    else: print(f'[claim qualify.excluded] "{qline}" is not excluded (EXCLUDED: {", ".join(EXCLUDED)})')
+    if bad: why.append('[claim qualify.forbidden] a forbidden outcome')
+    if short: why.append(f'[claim qualify.budget] {len(short)} results below the long budget')
+    if not keep: why.append('[claim qualify.sb-plain] no candidate observed relaxed store buffering in every batch')
+    if keep and not any(FEATURES[c][0] for c in keep): why.append('[claim qualify.coverage] no kept model has LSE (sb.x@lse)')
+    if keep and not any(FEATURES[c][1] for c in keep): why.append('[claim qualify.coverage] no kept model has LRCPC (sb.sc@rcpc)')
     if why:
-        print('DOES NOT QUALIFY: ' + '; '.join(why)); sys.exit(1)
+        print('DOES NOT QUALIFY: ' + '; '.join(why)); sys.exit(1)  # [relay] each reason is tagged
     print(f'QUALIFIES: Qualified QEMU (store buffering): "{qline}": {" ".join(keep)}')
 
 def decide(env, records, results, summary, ledger, plan):
@@ -231,26 +302,29 @@ def decide(env, records, results, summary, ledger, plan):
         if m: qual[m.group(1)] = m.group(2).split()
     native = env == 'native'
     qline = env[len('qemu:'):] if env.startswith('qemu:') else None
-    if not native and qline is None: sys.exit(f'litmus decide: bad ENV {env}')
-    excluded = qline is not None and any(qline.startswith(e) for e in EXCLUDED)
+    if not native and qline is None: sys.exit(f'litmus decide: [harness] bad ENV {env}')
+    # The exclusion comes before any record or model is looked up.
+    ex = qline is not None and excluded(qline)
+    if qline is not None:
+        print(f'[claim decide.excluded] QEMU "{qline}" is {"" if ex else "not "}excluded (EXCLUDED: {", ".join(EXCLUDED)})')
     batches = parse(results, plan)
+    if plan: roster(env, qual, plan, batches)
     S, L, fails = [], [], []
     fam_stats = {f: {'batches': 0, 'sensitive': 0, 'tests': 0, 'forbidden': 0, 'gated': 0, 'ctl': collections.Counter(),
                      'n': collections.Counter(), 'reasons': set(), 'mut': [0, 0, 0]} for f in ('mp', 'sb')}
     for (fam, w, cfg, cpus, label), rs in batches.items():
-        ctl = {t: (n, r) for t, (n, r, k) in rs.items() if t in CONTROLS[fam]}
+        ctl = {t: (n, r) for t, (n, r, k, _) in rs.items() if t in CONTROLS[fam]}
         first = CONTROLS[fam][0]
         sens = ctl[first][1] > 0
         fs = fam_stats[fam]
         fs['batches'] += 1; fs['sensitive'] += sens
         for c, (n, r) in ctl.items(): fs['ctl'][c] += r; fs['n'][c] += n
-        # The exclusion comes before any record or model is looked up.
         if fam == 'mp':
             gates, why = (sens, 'insensitive on this runner') if native else (False, 'functional under QEMU')
         elif native:
             gates, why = True, ''
-        elif excluded:
-            gates, why = False, f'not gated: QEMU "{qline}" is excluded'
+        elif ex:
+            gates, why = False, f'not gated: [claim decide.excluded] QEMU "{qline}" is excluded'
         elif qline not in qual:
             gates, why = False, f'not gated: QEMU "{qline}" is not qualified'
         elif label not in qual[qline]:
@@ -258,7 +332,7 @@ def decide(env, records, results, summary, ledger, plan):
         else:
             gates, why = True, ''
         if why: fs['reasons'].add(why)
-        for t, (n, r, k) in rs.items():
+        for t, (n, r, k, _) in rs.items():
             if k not in ('forbidden', 'mutant'): continue
             name, _, mut = t.partition('~')
             test, _, path = name.partition('@')
@@ -266,14 +340,14 @@ def decide(env, records, results, summary, ledger, plan):
                 fs['tests'] += 1; fs['gated'] += gates; fs['forbidden'] += r
                 case = f'RUN litmus {test}@{w}@{path} {label}'
                 if r and gates:
-                    fails.append(f'{t} w={w} on {label}: the forbidden outcome {r} times in {n}')
-                    L.append(f'{case} fail forbidden outcome {r} times in {n}')
+                    fails.append(f'[claim decide.gates] {t} w={w} on {label}: the forbidden outcome {r} times in {n}')
+                    L.append(f'{case} fail [claim decide.gates] forbidden outcome {r} times in {n}')
                 else:
-                    if r: S.append(f'- {t} w={w} on {label}: the forbidden outcome {r} times in {n}, reported ({why})')
+                    if r: S.append(f'- [claim decide.reports] {t} w={w} on {label}: the forbidden outcome {r} times in {n}, reported ({why})')
                     L.append(f'{case} done n={n} control={first}:{ctl[first][1]}')
             else:
                 side = MP_SIDE.get(mut) if fam == 'mp' else 'b'
-                if side is None: harness(f'{t}: no side for the MP mutant {mut}')
+                if side is None: harness(f'[harness] {t}: no side for the MP mutant {mut}')
                 need = {'w': 'mp_rfence', 'r': 'mp_wfence'}.get(side)
                 if not sens: st = 'not counted (family insensitive)'
                 elif need and ctl[need][1] == 0: st = f'not counted ({need} not observed)'
@@ -300,16 +374,67 @@ def decide(env, records, results, summary, ledger, plan):
             out.append(f'{head}: {word} ({obs}; {c}); {runs}')
         m = fs['mut']
         out.append(f'{head} mutants: {m[0]} run, {m[1]} counted, {m[2]} detected (reported, never gated)')
-    out += [''] + ([f'FAIL: {x}' for x in fails] or ['No gating failure.']) + [''] + S
+    out += [''] + ([f'FAIL: {x}' for x in fails] or ['No gating failure.']) + [''] + S  # [relay] fails are tagged
     open(summary, 'w').write('\n'.join(out) + '\n')
     open(ledger, 'w').write(''.join(x + '\n' for x in L))
     print('\n'.join(out))
     sys.exit(1 if fails else 0)
 
+PRX = re.compile(r'^LITMUS (\S+) w=(\d+) cfg=(\S+) cpus=(\S+) n=(\d+) rounds=(\d+) 00:(\d+) 01:(\d+) 10:(\d+) '
+                 r'11:(\d+) relaxed=(\d+) kind=(\S+) ')
+
+def probe_batch(phase, rep, want):
+    """One probe batch's LITMUS lines (stdin) as TSV rows: each parsed, its histogram consistent
+    and its kind the inventory's, and exactly the tests WANT, in order."""
+    seen = []
+    for l in sys.stdin:
+        m = PRX.match(l)
+        if not m: sys.exit('litmus: [claim probe.parse] unparsed line: ' + l.strip())
+        g = m.groups(); test, n, bins = g[0], int(g[4]), [int(x) for x in g[6:10]]
+        if sum(bins) != n or n == 0 or int(g[10]) != (bins[2] if test.startswith('mp') else bins[0]):
+            sys.exit('litmus: [claim probe.histogram] inconsistent histogram: ' + l.strip())
+        if HAND.get(test) != g[11]: sys.exit(f'litmus: [claim probe.kind] {test}: kind={g[11]}, but the inventory says {HAND.get(test)}')
+        seen.append(test)
+        print('\t'.join([phase, rep] + list(g)))
+    if seen != want: sys.exit(f'litmus: [claim probe.batch] the batch reported {seen}, not {want}')
+
+def probe_verdict(results, summary, mode, chosen):
+    """The probes' summary, and the sanity verdict: a forbidden outcome in a sanity test (the
+    inventory's forbidden tests: mp_rel_acq, sb_sc) fails."""
+    rows = [l.rstrip('\n').split('\t') for l in open(results)][1:]
+    out = open(summary, 'w')
+    w = lambda s='': out.write(s + '\n')
+    w(f'## AArch64 atomics litmus: {mode}')
+    w(); w(f'Chosen configuration: `{chosen}`'); w()
+    agg = collections.OrderedDict()
+    for r in rows:
+        key = (r[0], r[4], r[5], r[3])
+        d = agg.setdefault(key, collections.OrderedDict())
+        t = d.setdefault(r[2], [0, 0, 0, collections.Counter()])  # reps observed, reps, relaxed, histogram
+        t[0] += int(r[12]) > 0; t[1] += 1; t[2] += int(r[12])
+        for o, v in zip(('00', '01', '10', '11'), r[8:12]): t[3][o] += int(v)
+    tests = ['mp_plain', 'mp_wfence', 'mp_rfence', 'sb_plain', 'mp_rel_acq', 'sb_sc']
+    w('| phase | configuration | CPUs | width | ' + ' | '.join(tests) + ' |')
+    w('|---|---|---|---|' + '---|' * len(tests))
+    for (ph, cfg, cpus, wd), d in agg.items():
+        def cell(x):
+            n = sum(x[3].values()) or 1
+            return f'{x[0]}/{x[1]} ({x[2]}; 00 {100 * x[3]["00"] / n:.1f}%, 11 {100 * x[3]["11"] / n:.1f}%)'
+        cells = [cell(d[t]) if t in d else '' for t in tests]
+        w(f'| {ph} | {cfg} | {cpus} | {wd} | ' + ' | '.join(cells) + ' |')
+    w(); w('Each cell: repetitions that observed the relaxed (for mp_rel_acq and sb_sc, the forbidden) outcome, of those run, and (the total count; the shares of outcomes 0,0 and 1,1).')
+    bad = [r for r in rows if HAND.get(r[2]) == 'forbidden' and int(r[12]) > 0]
+    w(); w('Forbidden outcomes in the sanity tests: ' + (', '.join(f'[claim probe.sanity] {r[2]} {r[4]} cpus {r[5]} w {r[3]}: {r[12]}' for r in bad) if bad else 'none'))
+    out.close()
+    print(open(summary).read())
+    sys.exit(1 if bad else 0)
+
 def main(a):
     if a[0] == 'decide': decide(a[1], a[2], a[3], a[4], a[5], a[6] if len(a) > 6 else None)
     elif a[0] == 'qualify': qualify(a[1], a[2], a[3])
-    else: sys.exit('decide.py: decide|qualify ...')
+    elif a[0] == 'probe-batch': probe_batch(a[1], a[2], a[3:])
+    elif a[0] == 'probe-verdict': probe_verdict(a[1], a[2], a[3], a[4])
+    else: sys.exit('decide.py: [harness] decide|qualify|probe-batch|probe-verdict ...')
 PY
   # The gated tests and their paths, from matrix.py (not from the results or the plan).
   echo "GATED = dict($(python3 -I "$here/matrix.py" litmus-gated))"
@@ -330,52 +455,61 @@ mkdir -p "$out"; out=$(cd "$out" && pwd)
 summary=$out/summary.md
 read -r -a exec_prefix <<< "${LXA_EXEC:-}"
 if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
-  echo "litmus: on $(uname -m), set LXA_EXEC to an AArch64 emulator (e.g. qemu-aarch64 -L SYSROOT)" >&2
-  exit 2
+  echo "litmus: [harness] on $(uname -m), set LXA_EXEC to an AArch64 emulator (e.g. qemu-aarch64 -L SYSROOT)" >&2
+  exit 2  # [harness]
 fi
 qemu=""
 if [ ${#exec_prefix[@]} -gt 0 ] && [ "$(basename "${exec_prefix[0]}")" = qemu-aarch64 ]; then qemu=${exec_prefix[0]}; fi
 N=${LITMUS_N:-1000000}; T=${LITMUS_T:-1}
 [ -n "$qemu" ] && [ "$mode" = quick ] && N=${LITMUS_N:-100000}
 LN=${LITMUS_LONG_N:-20000000}; LT=${LITMUS_LONG_T:-30}
+. "$here/lib.sh"
+# tagged FILE: FILE's first tagged lines (a diagnostic names its claim), on one line.
+tagged() { grep -F '[claim' "$1" | head -4 | tr '\n' ' '; }
+# st_line TEST KIND RELAXED LABEL [ROUNDS [STOP]]: one synthetic LITMUS line (MP relaxed 1,0; SB
+# 0,0): K 8, ROUNDS rounds (default 125: n = 1000), budget n:1000,t:1, stopped on STOP (n).
+st_line() {
+  local t=$1 k=$2 r=$3 lab=$4 rounds=${5:-125} stop=${6:-n} o
+  if [[ $t == mp* ]]; then o="00:0 01:0 10:$r 11:$((1000 - r))"; else o="00:$r 01:$((1000 - r)) 10:0 11:0"; fi
+  echo "LITMUS $t w=8 cfg=K=8 cpus=0,1 n=1000 rounds=$rounds $o relaxed=$r kind=$k budget=n:1000,t:1 stop=$stop elapsed=0.010 label=$lab"
+}
 
 if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   work=$out/work; mkdir -p "$work"
   decide_py > "$work/decide.py"
-  # The negative controls (docs/ASM-aarch64.md, "The claims and their controls"), recorded for
-  # the claims check at the end.
+  # The negative controls (docs/ASM-aarch64.md, "The claims and their controls"), each recorded
+  # with its diagnostic for the claims check at the end, which requires the claim's id in it.
   : > "$work/controls"
-  control() { # NAME caught|missed [DETAIL]
-    echo "$1 $2" >> "$work/controls"
-    if [ "$2" = caught ]; then echo "litmus: control $1: caught${3:+ ($3)}"
-    else echo "litmus: FAIL: control $1: not caught${3:+ ($3)}"; ctl_fail=1; fi
+  control() { # NAME caught|missed DIAGNOSTIC
+    printf '%s %s %s\n' "$1" "$2" "$(tr '\n' ' ' <<< "${3:-}")" >> "$work/controls"
+    if [ "$2" = caught ]; then echo "litmus: control $1: caught (${3:-})" | cut -c1-220
+    else echo "litmus: control $1: NOT CAUGHT (${3:-})" | cut -c1-260; ctl_fail=1; fi
   }
   ctl_fail=0
   # decide's controls: supplied results, each with a forbidden outcome, must fail where they
-  # gate and pass, reported, where they do not; results that are not evidence (an inconsistent
-  # histogram, a missing control, a duplicate, not the plan, a kind the inventory does not
-  # give) must be refused.
-  st_line() { # TEST KIND RELAXED LABEL: one LITMUS line (MP relaxed 1,0; SB 0,0)
-    local t=$1 k=$2 r=$3 lab=$4 o
-    if [[ $t == mp* ]]; then o="00:0 01:0 10:$r 11:$((1000 - r))"; else o="00:$r 01:$((1000 - r)) 10:0 11:0"; fi
-    echo "LITMUS $t w=8 cfg=K=16 cpus=0,1 n=1000 rounds=1 $o relaxed=$r kind=$k label=$lab"
-  }
-  selftest() { # NAME WANT(fail|pass|refuse:REASON) ENV RECORDS PLAN LINES...
-    local name=$1 want=$2 env=$3 rec=$4 plan=$5 f=$work/selftest-$1.txt st=0; shift 5
+  # gate and pass, reported, where they do not; results that are not evidence (unparsed, an
+  # inconsistent histogram, rounds or a stop that do not account for n, a budget not the plan's,
+  # a missing control, a duplicate, not the plan, a kind the inventory does not give) must be
+  # refused.
+  selftest() { # NAME WANT(fail|pass|refuse) ENV RECORDS PLAN LINES...
+    local name=$1 want=$2 env=$3 rec=$4 plan=$5 f=$work/selftest-$1.txt st=0 d; shift 5
     printf '%s\n' "$@" > "$f"
     python3 -I "$work/decide.py" decide "$env" "$rec" "$f" /dev/null /dev/null ${plan:+"$plan"} > "$f.out" || st=$?
-    if { [ "$want" = fail ] && [ $st -eq 1 ]; } ||
-       { [ "${want%%:*}" = refuse ] && [ $st -eq 3 ] && grep -qF -- "${want#refuse:}" "$f.out"; } ||
+    d="exit $st: $(tagged "$f.out")"
+    if { [ "$want" = fail ] && [ $st -eq 1 ]; } || { [ "$want" = refuse ] && [ $st -eq 3 ]; } ||
        { [ "$want" = pass ] && [ $st -eq 0 ] && grep -q 'forbidden outcome 1 times' "$f.out"; }; then
-      control "decide-$name" caught "$want"
-    else control "decide-$name" missed "exit $st, want $want: $(tail -1 "$f.out")"; fi
+      control "decide-$name" caught "$d"
+    else control "decide-$name" missed "want $want; $d"; fi
   }
   q11="qemu-aarch64 version 11.1.4"
   q10="qemu-aarch64 version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)"
+  q1010="qemu-aarch64 version 10.2.10"
   grep -qx "Qualified QEMU (store buffering): \"$q11\": .*cortex-a53.*" "$records" ||
-    { echo "litmus: FAIL: $records records no qualified \"$q11\" with cortex-a53"; exit 1; }
-  # A record that (wrongly) qualifies 10.2.1 on cortex-a72: the exclusion must still hold.
+    { echo "litmus: [harness] $records records no qualified \"$q11\" with cortex-a53"; exit 1; }
+  # A record that (wrongly) qualifies 10.2.1 on cortex-a72: the exclusion must still hold. And
+  # one that qualifies 10.2.10 on cortex-a53: 10.2.10 is not 10.2.1, so it gates.
   { cat "$records"; echo "Qualified QEMU (store buffering): \"$q10\": cortex-a72"; } > "$work/records-conflict.txt"
+  { cat "$records"; echo "Qualified QEMU (store buffering): \"$q1010\": cortex-a53"; } > "$work/records-1010.txt"
   R=$records
   sb=("$(st_line sb_plain allowed 5 LABELX)" "$(st_line sb.sc@baseline forbidden 1 LABELX)")
   mpc() { echo "$(st_line mp_plain allowed "$1" native)"; echo "$(st_line mp_wfence allowed 0 native)"; echo "$(st_line mp_rfence allowed 0 native)"; }
@@ -383,43 +517,54 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   selftest sb-qemu-qualified fail "qemu:$q11" "$R" "" "${sb[@]//LABELX/cortex-a53}"
   selftest sb-qemu-10 pass "qemu:$q10" "$R" "" "${sb[@]//LABELX/cortex-a53}"
   selftest sb-qemu-10-conflicting-record pass "qemu:$q10" "$work/records-conflict.txt" "" "${sb[@]//LABELX/cortex-a72}"
+  selftest sb-qemu-10-2-10 fail "qemu:$q1010" "$work/records-1010.txt" "" "${sb[@]//LABELX/cortex-a53}"
   selftest sb-qemu-unqualified-model pass "qemu:$q11" "$R" "" "${sb[@]//LABELX/neoverse-n1}"
   mapfile -t mp0 < <(mpc 0); mapfile -t mp3 < <(mpc 3)
   selftest mp-insensitive pass native "$R" "" "${mp0[@]}" "$(st_line mp.sl@baseline forbidden 1 native)"
   selftest mp-sensitive fail native "$R" "" "${mp3[@]}" "$(st_line mp.sl@baseline forbidden 1 native)"
-  selftest histogram-inconsistent 'refuse:but the histogram has' native "$R" "" "$(st_line sb_plain allowed 5 native)" \
-    "LITMUS sb.sc@baseline w=8 cfg=K=16 cpus=0,1 n=1000 rounds=1 00:1 01:999 10:0 11:0 relaxed=0 kind=forbidden label=native"
-  selftest histogram-short 'refuse:the histogram sums to' native "$R" "" "$(st_line sb_plain allowed 5 native)" \
-    "LITMUS sb.sc@baseline w=8 cfg=K=16 cpus=0,1 n=1000 rounds=1 00:0 01:900 10:0 11:0 relaxed=0 kind=forbidden label=native"
-  selftest mp-control-missing 'refuse:pre-pass' native "$R" "" "${mp3[0]}" "${mp3[2]}" "$(st_line mp.sl@baseline forbidden 0 native)"
-  selftest duplicate 'refuse:two records' native "$R" "" "${sb[@]//LABELX/native}" "${sb[1]//LABELX/native}"
-  printf 'test native 8 sb_plain\ntest native 8 sb.sc@baseline\ntest native 8 sb.x@baseline\n' > "$work/plan-selftest"
-  selftest not-the-plan 'refuse:not the plan' native "$R" "$work/plan-selftest" "${sb[@]//LABELX/native}"
+  selftest unparsed refuse native "$R" "" "$(st_line sb_plain allowed 5 native) extra"
+  selftest histogram-inconsistent refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" \
+    "$(st_line sb.sc@baseline forbidden 1 native | sed 's/relaxed=1/relaxed=0/')"
+  selftest histogram-short refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" \
+    "$(st_line sb.sc@baseline forbidden 0 native | sed 's/01:1000/01:900/')"
+  selftest rounds refuse native "$R" "" "$(st_line sb_plain allowed 5 native 124)"
+  selftest stop-early refuse native "$R" "" "$(st_line sb_plain allowed 5 native 125 t)"
+  selftest mp-control-missing refuse native "$R" "" "${mp3[0]}" "${mp3[2]}" "$(st_line mp.sl@baseline forbidden 0 native)"
+  selftest duplicate refuse native "$R" "" "${sb[@]//LABELX/native}" "${sb[1]//LABELX/native}"
+  printf 'budget 1000 1\ntest native 8 sb_plain\ntest native 8 sb.sc@baseline\ntest native 8 sb.x@baseline\n' > "$work/plan-selftest"
+  selftest not-the-plan refuse native "$R" "$work/plan-selftest" "${sb[@]//LABELX/native}"
+  printf 'budget 2000 1\ntest native 8 sb_plain\ntest native 8 sb.sc@baseline\n' > "$work/plan-budget"
+  selftest budget-plan refuse native "$R" "$work/plan-budget" "${sb[@]//LABELX/native}"
   # A forbidden sb.sc outcome relabelled allowed, and a test the inventory does not have.
-  selftest kind-relabelled 'refuse:labelled kind=' native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.sc@baseline allowed 1 native)"
-  selftest kind-unknown 'refuse:no such test' native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.zz@baseline forbidden 1 native)"
+  selftest kind-relabelled refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.sc@baseline allowed 1 native)"
+  selftest kind-unknown refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.zz@baseline forbidden 1 native)"
 
   # qualify's controls, on synthetic results for the three candidates (qgen.py: PLAN RESULTS
-  # [plain-only] [drop TEST] [zero MODEL] [forbid TEST]).
+  # GATED [plain-only] [drop TEST] [zero MODEL] [zero-width MODEL W] [forbid TEST]
+  # [drop-model MODEL] [budget N]).
   cat > "$work/qgen.py" <<'PY'
 import sys
 GATED = dict(eval(sys.argv[3]))
 plan, res, opts = open(sys.argv[1], 'w'), open(sys.argv[2], 'w'), sys.argv[4:]
+arg = lambda k, i=1: opts[opts.index(k) + i] if k in opts else None
 C = {'cortex-a53': (0, 0), 'cortex-a72': (0, 0), 'cortex-a78ae': (1, 1)}
+bn = int(arg('budget') or 20000000)
+plan.write(f'budget {bn} 30\n')
 for c, (l, r) in C.items():
-    plan.write(f'model {c} {l} {r}\n')
+    if arg('drop-model') == c: continue
+    plan.write(f'model sb {c} {l} {r}\n')
     ts = [f'{x}@{p}' for x, ps in GATED.items() if x.startswith('sb') for p in ps
           if (p != 'lse' or l) and (p != 'rcpc' or r)]
     if 'plain-only' in opts: ts = []
     for w in (1, 2, 4, 8):
         for t in ['sb_plain'] + ts:
             plan.write(f'test {c} {w} {t}\n')
-            if 'drop' in opts and opts[opts.index('drop') + 1] == t and c == 'cortex-a78ae' and w == 8: continue
-            r0 = 5 if t == 'sb_plain' and not ('zero' in opts and opts[opts.index('zero') + 1] == c) else 0
-            if 'forbid' in opts and opts[opts.index('forbid') + 1] == t: r0 = 1
+            if arg('drop') == t and c == 'cortex-a78ae' and w == 8: continue
+            r0 = 5 if t == 'sb_plain' and arg('zero') != c and not (arg('zero-width') == c and arg('zero-width', 2) == str(w)) else 0
+            if arg('forbid') == t: r0 = 1
             k = 'allowed' if t == 'sb_plain' else 'forbidden'
-            res.write(f'LITMUS {t} w={w} cfg=K=16 cpus=0,1 n=1000 rounds=1 00:{r0} 01:{1000 - r0} 10:0 11:0 '
-                      f'relaxed={r0} kind={k} label={c}\n')
+            res.write(f'LITMUS {t} w={w} cfg=K=8 cpus=0,1 n=1000 rounds=125 00:{r0} 01:{1000 - r0} 10:0 11:0 '
+                      f'relaxed={r0} kind={k} budget=n:{bn},t:30 stop=t elapsed=30.500 label={c}\n')
 PY
   gated=$(python3 -I "$here/matrix.py" litmus-gated)
   qtest() { # NAME WANT-EXIT GREP QLINE QGEN-OPTS...
@@ -429,21 +574,45 @@ PY
     python3 -I "$work/decide.py" qualify "$ql" "$d/results" "$d/plan" > "$d/out" || st=$?
     if [ $st -eq "$want" ] && grep -q -- "$pat" "$d/out"; then
       if [ "$name" = clean ]; then echo "litmus: qualify accepts complete, clean evidence"
-      else control "qualify-$name" caught "exit $st"; fi
-    elif [ "$name" = clean ]; then echo "litmus: FAIL: qualify rejects complete, clean evidence: $(tail -1 "$d/out")"; ctl_fail=1
+      else control "qualify-$name" caught "exit $st: $(tagged "$d/out")"; fi
+    elif [ "$name" = clean ]; then echo "litmus: FAIL: [harness] qualify rejects complete, clean evidence: $(tail -1 "$d/out")"; ctl_fail=1
     else control "qualify-$name" missed "exit $st, want $want: $(tail -1 "$d/out")"; fi
   }
   qtest clean 0 QUALIFIES "$q11"
   qtest plan-short 3 'no result for sb.sc' "$q11" plain-only
   qtest results-short 3 'not the plan' "$q11" drop sb.x@lse
+  qtest roster 3 'not the candidates' "$q11" drop-model cortex-a72
   qtest no-lse-model 1 'no kept model has LSE' "$q11" zero cortex-a78ae
+  qtest sb-plain-width 0 'cortex-a53: sb_plain observed in 3 of 4 batches: .claim qualify.sb-plain. dropped' "$q11" zero-width cortex-a53 4
   qtest forbidden 1 'a forbidden outcome' "$q11" forbid sb.f@baseline
+  qtest budget 1 'below the long budget' "$q11" budget 1000000
   qtest excluded 1 'is excluded' "$q10"
+  qtest 10-2-10 0 '"qemu-aarch64 version 10.2.10" is not excluded' "$q1010"
+
+  # The probes' checks (sweep, pace), on synthetic batches: a line that does not parse, an
+  # inconsistent histogram, a kind the inventory does not give, a batch reporting other tests
+  # than it ran, and a forbidden outcome in a sanity test (labelled allowed: the inventory's
+  # kind counts).
+  ptest() { # NAME WANT-TESTS LINES...
+    local name=$1 want=$2 st=0; shift 2
+    # shellcheck disable=SC2086
+    printf '%s\n' "$@" | python3 -I "$work/decide.py" probe-batch p 1 $want > /dev/null 2> "$work/p-$name.err" || st=$?
+    if [ $st -ne 0 ] && [ -n "$(tagged "$work/p-$name.err")" ]; then control "probe-$name" caught "$(tagged "$work/p-$name.err")"
+    else control "probe-$name" missed "exit $st"; fi
+  }
+  ptest unparsed mp_plain "LITMUS mp_plain w=8"
+  ptest histogram mp_plain "$(st_line mp_plain allowed 3 p | sed 's/relaxed=3/relaxed=4/')"
+  ptest kind mp_rel_acq "$(st_line mp_rel_acq allowed 0 p)"
+  ptest batch "mp_plain mp_wfence" "$(st_line mp_plain allowed 3 p)"
+  printf 'phase\trep\ttest\twidth\tcfg\tcpus\tn\trounds\t00\t01\t10\t11\trelaxed\tkind\n' > "$work/p-sanity.tsv"
+  st_line sb_sc forbidden 3 p | python3 -I "$work/decide.py" probe-batch p3 1 sb_sc | sed 's/\tforbidden$/\tallowed/' >> "$work/p-sanity.tsv"
+  st=0; python3 -I "$work/decide.py" probe-verdict "$work/p-sanity.tsv" "$work/p-sanity.out.md" sweep - > "$work/p-sanity.out" || st=$?
+  if [ $st -eq 1 ]; then control probe-sanity caught "$(tagged "$work/p-sanity.out")"; else control probe-sanity missed "exit $st"; fi
 
   # The generator, the engine and its kernels.
-  (cd "$root" && lake build a64-atomics-gen > /dev/null) || { echo "litmus: build failed" >&2; exit 2; }
-  "$root/.lake/build/bin/a64-atomics-gen" 1 "$work" > "$work/gen.log" 2>&1 || { cat "$work/gen.log"; exit 2; }
-  python3 -I "$here/matrix.py" check "$here/matrix.txt" "$work/matrix.txt" || { echo "litmus: FAIL: the matrices differ"; exit 1; }
+  (cd "$root" && lake build a64-atomics-gen > /dev/null) || { echo "litmus: [harness] build failed" >&2; exit 2; }
+  "$root/.lake/build/bin/a64-atomics-gen" 1 "$work" > "$work/gen.log" 2>&1 || { cat "$work/gen.log"; exit 2; }  # [relay] its diagnostic
+  python3 -I "$here/matrix.py" check "$here/matrix.txt" "$work/matrix.txt" || { echo "litmus: FAIL: the matrices differ"; exit 1; }  # [relay]
   as --fatal-warnings -o "$work/litmus.o" "$work/litmus.s"
   gcc -O2 -Wall -Wextra -Werror -pthread -I"$work" -o "$work/litmus" "$here/litmus.c" "$work/litmus.o"
   {
@@ -460,7 +629,7 @@ PY
   }
   limit=600
   cpus=${LITMUS_CPUS:-$(python3 -I -c 'import os; a = sorted(os.sched_getaffinity(0)); print(f"{a[0]},{a[1]}" if len(a) > 1 else "")')}
-  [ -n "$cpus" ] || { echo "litmus: needs two CPUs" >&2; exit 2; }
+  [ -n "$cpus" ] || { echo "litmus: [harness] needs two CPUs" >&2; exit 2; }
   if [ "$mode" = quick ]; then n=$N; t=$T; else n=$LN; t=$LT; fi
   [ "$mode" = qualify ] && { n=$LN; t=$LT; }
   limit=$(awk -v t="$t" 'BEGIN { printf "%d", 30 * t + 300 }')
@@ -486,59 +655,54 @@ PY
       fi
     fi
     for m in ${mp_models[@]+"${mp_models[@]}"} "${sb_models[@]}"; do
-      grep -qx -- "$m" <<< "$listed" || { echo "litmus: $qemu lists no model $m" >&2; exit 2; }
+      grep -qx -- "$m" <<< "$listed" || { echo "litmus: [harness] $qemu lists no model $m" >&2; exit 2; }
     done
   else
-    [ "$mode" = qualify ] && { echo "litmus: qualify runs under QEMU only" >&2; exit 2; }
+    [ "$mode" = qualify ] && { echo "litmus: [harness] qualify runs under QEMU only" >&2; exit 2; }
     env=native; mp_models=(native); sb_models=(native)
   fi
-  # The engine's controls: a result record dropped, and one out of range (0x100), injected
-  # after the kernels; then two kernel mutants of mp.sl@baseline: the reader's flag result with
-  # bit 8 set (a 2-byte load returning 0x100), and the writer publishing 0.
-  . "$here/lib.sh"
-  for x in drop range; do
-    case $x in drop) pat='no result record' ;; range) pat='outside {0, 1}' ;; esac
+  # The engine's controls: a result record dropped, one out of range (0x100), injected after the
+  # kernels, a visiting order that is not a permutation, and each worker expecting another CPU;
+  # then kernel mutants of mp.sl@baseline: the reader's 2-byte flag result with bit 8 set (a
+  # 2-byte load returning 0x100), the writer publishing 0, and the reader recording its flag in
+  # the data's slot too (the kernel probe).
+  for x in drop range perm cpu; do
     st=0; on "${sb_models[0]}" "$work/litmus" -K 16 -n 64 -cpus "$cpus" -selftest $x sb_plain > /dev/null 2> "$work/selftest-$x.err" || st=$?
-    if [ $st -eq 3 ] && grep -qF -- "$pat" "$work/selftest-$x.err"; then control "engine-$x" caught "$pat"
+    if [ $st -eq 3 ] && [ -n "$(tagged "$work/selftest-$x.err")" ]; then control "engine-$x" caught "$(tagged "$work/selftest-$x.err")"
     else control "engine-$x" missed "exit $st: $(head -1 "$work/selftest-$x.err")"; fi
   done
   kn=$(awk '$1 == "mp.sl@baseline" { print NR - 1; exit }' "$work/litmus.txt")
-  kmut() { # NAME FUNC TEST WIDTH PATTERN EDIT...: the engine must refuse the mutated kernel
-    local name=$1 fn=$2 tst=$3 w=$4 pat=$5 d=$work/k-$1 st=0; shift 5
+  kmut() { # NAME FUNC TEST WIDTH batch|check EDIT...: the engine must refuse the mutated kernel
+    local name=$1 fn=$2 tst=$3 w=$4 how=$5 d=$work/k-$1 st=0 ck=(); shift 5
     mkdir -p "$d"
+    [ "$how" = check ] && ck=(-check)
     atomics_mutate "$work/litmus.s" "$d/litmus.s" "$fn" "$@" || { control "$name" missed "the edit does not apply"; return; }
     { as --fatal-warnings -o "$d/litmus.o" "$d/litmus.s" &&
       gcc -O2 -Wall -Wextra -Werror -pthread -I"$work" -o "$d/litmus" "$here/litmus.c" "$d/litmus.o"; } ||
       { control "$name" missed "does not build"; return; }
-    on "${sb_models[0]}" "$d/litmus" -K 64 -n 640 -cpus "$cpus" -w "$w" "$tst" > /dev/null 2> "$d/err" || st=$?
-    if [ $st -eq 3 ] && grep -qF -- "$pat" "$d/err"; then control "$name" caught "$pat"
+    on "${sb_models[0]}" "$d/litmus" "${ck[@]}" -K 64 -n 640 -cpus "$cpus" -w "$w" "$tst" > /dev/null 2> "$d/err" || st=$?
+    if [ $st -eq 3 ] && [ -n "$(tagged "$d/err")" ]; then control "$name" caught "$(tagged "$d/err")"
     else control "$name" missed "exit $st: $(head -1 "$d/err")"; fi
   }
-  kmut kernel-result-0x100 "lxa_l${kn}_2_1" mp.sl@baseline 2 'outside {0, 1}' 'i/^\tstr x4, /1/\torr x4, x4, #0x100'
-  kmut kernel-publish-0 "lxa_l${kn}_8_0" mp.sl@baseline 8 'not published' 's/^\tmovz x3, #1$/\tmovz x3, #0/1'
-  [ $ctl_fail -eq 0 ] || { echo "litmus: FAIL: a negative control was not caught"; exit 1; }
+  kmut kernel-result-0x100 "lxa_l${kn}_2_1" mp.sl@baseline 2 batch 'i/^\tstr x4, /1/\torr x4, x4, #0x100'
+  kmut kernel-publish-0 "lxa_l${kn}_8_0" mp.sl@baseline 8 batch 's/^\tmovz x3, #1$/\tmovz x3, #0/1'
+  kmut kernel-misroute "lxa_l${kn}_8_1" mp.sl@baseline 8 check 's/^\tstr x11, \[x24/\tstr x4, [x24/1'
+  [ $ctl_fail -eq 0 ] || { echo "litmus: FAIL: [relay] a negative control was not caught (above)"; exit 1; }
   echo "litmus: $mode, $env, CPUs $cpus, MP $DEFAULT_CFG, SB $SB_CFG, budget $n / ${t}s; MP on ${mp_models[*]:-none}, SB on ${sb_models[*]}"
   IFS=, read -r -a want_features <<< "${LXA_A64_REQUIRE_CPU_FEATURES:-}"
-  raw=$out/results.txt; plan=$out/plan.txt; : > "$raw"; : > "$plan"; : > "$out/ledger"
+  raw=$out/results.txt; plan=$out/plan.txt; : > "$raw"; : > "$out/ledger"
+  echo "budget $n $t" > "$plan"
   fail=0
-  # run_family FAMILY MODEL: every width's batch, with the tests whose path the model has.
+  # run_family FAMILY MODEL: every width's kernel probe and batch, with the tests whose path the
+  # model has.
   run_family() {
-    local fam=$1 m=$2 hw lse rcpc w tests ctl knobs name path
+    local fam=$1 m=$2 hw lse rcpc w tests ctl knobs name path d
     hw=$(on "$m" "$work/litmus" -hwcap)
     lse=$(awk '{ print $4 }' <<< "$hw"); rcpc=$(awk '{ print $6 }' <<< "$hw")
-    echo "model $m $lse $rcpc" >> "$plan"
+    echo "model $fam $m $lse $rcpc" >> "$plan"
     if [ "$m" = native ]; then
-      local feat has v f
-      feat=$(grep -m1 '^Features' /proc/cpuinfo || true)
-      for f in "atomics $lse" "lrcpc $rcpc"; do
-        read -r name v <<< "$f"
-        has=0; grep -qw "$name" <<< "$feat" && has=1
-        [ "$has" = "$v" ] || { echo "litmus: FAIL: AT_HWCAP says $name $v, /proc/cpuinfo says $has"; fail=1; }
-      done
-      for f in ${want_features[@]+"${want_features[@]}"}; do
-        case $f in atomics) v=$lse ;; lrcpc) v=$rcpc ;; *) echo "litmus: unknown feature $f" >&2; exit 2 ;; esac
-        [ "$v" = 1 ] || { echo "litmus: FAIL: the CPU lacks $f, which LXA_A64_REQUIRE_CPU_FEATURES requires"; fail=1; }
-      done
+      d=$(atomics_features "$lse" "$rcpc" "$(grep -m1 '^Features' /proc/cpuinfo || true)" ${want_features[@]+"${want_features[@]}"}) ||
+        { echo "litmus: FAIL: $d"; fail=1; }  # [relay] lib.sh's diagnostic
     fi
     if [ "$fam" = mp ]; then ctl="mp_plain mp_wfence mp_rfence"; knobs=$DEFAULT_CFG; else ctl=sb_plain; knobs=$SB_CFG; fi
     tests=""
@@ -551,10 +715,13 @@ PY
       tests="$tests $name"
     done < "$work/litmus.txt"
     for w in 1 2 4 8; do
+      # shellcheck disable=SC2086
+      on "$m" "$work/litmus" -check -K 64 -cpus "$cpus" -w "$w" $ctl $tests > /dev/null 2> "$work/check.err" ||
+        { echo "litmus: FAIL: the kernel probe ($fam, $m, width $w): $(head -1 "$work/check.err")"; exit 3; }  # [relay] the engine's diagnostic
       for name in $ctl $tests; do echo "test $m $w $name" >> "$plan"; done
       # shellcheck disable=SC2086
       on "$m" "$work/litmus" $knobs -cpus "$cpus" -w "$w" -n "$n" -t "$t" -seed $(( (RANDOM << 15) | RANDOM )) \
-        -label "$m" $ctl $tests >> "$raw" || { echo "litmus: FAIL: the engine failed ($fam, $m, width $w)"; exit 3; }
+        -label "$m" $ctl $tests >> "$raw" || { echo "litmus: FAIL: the engine failed ($fam, $m, width $w)"; exit 3; }  # [relay] the engine's diagnostic
     done
   }
   for m in ${mp_models[@]+"${mp_models[@]}"}; do run_family mp "$m"; done
@@ -565,12 +732,18 @@ PY
     exit 0
   fi
   st=0; python3 -I "$work/decide.py" decide "$env" "$records" "$raw" "$summary" "$out/ledger.decide" "$plan" || st=$?
-  [ $st -le 1 ] || { echo "litmus: FAIL: the results are not evidence"; exit $st; }
+  [ $st -le 1 ] || { echo "litmus: FAIL: the results are not evidence"; exit $st; }  # [relay] decide's diagnostic
   cat "$out/ledger.decide" >> "$out/ledger"
   [ $st -eq 0 ] || fail=1
   allow=no-lse,no-rcpc
   [ -z "$qemu" ] && [ ${#want_features[@]} -gt 0 ] && allow=""
-  python3 -I "$here/matrix.py" join litmus "$out/ledger" --allow-skip "$allow" || fail=1
+  python3 -I "$here/matrix.py" join litmus "$out/ledger" --allow-skip "$allow" || fail=1  # [relay] the join's diagnostics
+  # The roster: the run's plan and results without the first SB model's batches must be refused.
+  m1=$(awk '$1 == "model" && $2 == "sb" { print $3; exit }' "$plan")
+  awk -v m="$m1" '!($1 == "model" && $2 == "sb" && $3 == m) && !($1 == "test" && $2 == m && $4 ~ /^sb/)' "$plan" > "$work/plan-nomodel"
+  awk -v l="label=$m1" '!($2 ~ /^sb/ && $NF == l)' "$raw" > "$work/results-nomodel"
+  st=0; python3 -I "$work/decide.py" decide "$env" "$records" "$work/results-nomodel" /dev/null /dev/null "$work/plan-nomodel" > "$work/nomodel.out" || st=$?
+  if [ $st -eq 3 ]; then control decide-roster caught "$(tagged "$work/nomodel.out")"; else control decide-roster missed "exit $st without $m1"; fi
   # The litmus join refuses its ledger with a test's records removed, one repeated, one
   # without its evidence, and one without its control field.
   c1=$(awk '$2 == "litmus" && $5 == "done" { print $3; exit }' "$out/ledger")
@@ -579,19 +752,21 @@ PY
   awk -v c="$c1" '$3 == c && $5 == "done" { NF = 5 } { print }' "$out/ledger" > "$work/l-noevidence"
   awk -v c="$c1" '$3 == c && $5 == "done" { NF = 6 } { print }' "$out/ledger" > "$work/l-nocontrol"
   for v in removed dup noevidence nocontrol; do
-    if python3 -I "$here/matrix.py" join litmus "$work/l-$v" --allow-skip "$allow" > /dev/null; then
+    if python3 -I "$here/matrix.py" join litmus "$work/l-$v" --allow-skip "$allow" > "$work/l-$v.out"; then
       control "litmus-join-$v" missed "$c1"
-    else control "litmus-join-$v" caught "$c1"; fi
+    else control "litmus-join-$v" caught "$(tagged "$work/l-$v.out")"; fi
   done
-  python3 -I "$here/matrix.py" claims "$records" litmus "$work/controls" || fail=1
+  python3 -I "$here/matrix.py" claims "$records" litmus "$work/controls" || fail=1  # [relay] its diagnostics
   [ $ctl_fail -eq 0 ] || fail=1
   [ $fail -eq 0 ] && echo "litmus: OK" || echo "litmus: FAILED"
   exit $fail
 fi
 
-# The probes (sweep, pace): the standalone engine, the hand-written controls only.
+# The probes (sweep, pace): the standalone engine, the hand-written controls only, judged by
+# decide.py's probe-batch and probe-verdict.
 limit=$(awk -v t="$LT" 'BEGIN { printf "%d", 10 * t + 120 }')
 gcc -O2 -pthread -DLITMUS_STANDALONE -o "$out/litmus" "$here/litmus.c"
+decide_py > "$out/decide.py"
 {
   echo "uname: $(uname -a)"
   echo "gcc: $(gcc --version | head -1)"
@@ -603,11 +778,11 @@ gcc -O2 -pthread -DLITMUS_STANDALONE -o "$out/litmus" "$here/litmus.c"
 # is what sched_setaffinity pins.
 # Phase 2 uses the pairs among the first LITMUS_MAX_CPUS (default 4: the hosted runner's count).
 ncpu=$(nproc); maxcpu=${LITMUS_MAX_CPUS:-4}; [ "$ncpu" -le "$maxcpu" ] || ncpu=$maxcpu
-[ "$ncpu" -ge 2 ] || { echo "litmus: needs at least 2 CPUs (have $ncpu)" >&2; exit 2; }
+[ "$ncpu" -ge 2 ] || { echo "litmus: [harness] needs at least 2 CPUs (have $ncpu)" >&2; exit 2; }
 
 results=$out/results.tsv
 printf 'phase\trep\ttest\twidth\tcfg\tcpus\tn\trounds\t00\t01\t10\t11\trelaxed\tkind\n' > "$results"
-# batch PHASE REP CPUS WIDTH "KNOBS" N T TEST...: runs one litmus invocation, appends its lines.
+# batch PHASE REP CPUS WIDTH "KNOBS" N T TEST...: runs one litmus invocation, appends its rows.
 batch() {
   local phase=$1 rep=$2 cpus=$3 w=$4 knobs=$5 n=$6 t=$7; shift 7
   local seed=$(( (RANDOM << 15) | RANDOM ))
@@ -615,25 +790,10 @@ batch() {
   # shellcheck disable=SC2086
   if ! lines=$(timeout --foreground -k 5 "$limit" ${exec_prefix[@]+"${exec_prefix[@]}"} "$out/litmus" $knobs \
                  -cpus "$cpus" -w "$w" -n "$n" -t "$t" -seed "$seed" -label "$phase/$rep" "$@"); then
-    echo "litmus: FAILED: $phase rep $rep cpus $cpus w $w $knobs: $*" >&2; exit 3
+    echo "litmus: FAILED: $phase rep $rep cpus $cpus w $w $knobs: $*" >&2; exit 3  # [relay] the engine's diagnostic
   fi
-  printf '%s\n' "$lines" | python3 -I -c '
-import sys, re
-phase, rep, want = sys.argv[1], sys.argv[2], sys.argv[3:]
-seen = []
-for l in sys.stdin:
-    m = re.match(r"LITMUS (\S+) w=(\d+) cfg=(\S+) cpus=(\S+) n=(\d+) rounds=(\d+) 00:(\d+) 01:(\d+) 10:(\d+) 11:(\d+) relaxed=(\d+) kind=(\S+)", l)
-    if not m: sys.exit("litmus: unparsed line: " + l)
-    g = m.groups(); test, n, bins = g[0], int(g[4]), [int(x) for x in g[6:10]]
-    # The relaxed count is the MP 10 bin or the SB 00 bin, and the bins hold every instance.
-    if sum(bins) != n or n == 0 or int(g[10]) != (bins[2] if test.startswith("mp") else bins[0]):
-        sys.exit("litmus: inconsistent histogram: " + l)
-    seen.append(test)
-    print("\t".join([phase, rep] + list(g)))
-if seen != want: sys.exit(f"litmus: the batch reported {seen}, not {want}")
-' "$phase" "$rep" "$@" >> "$results" || exit 3
+  printf '%s\n' "$lines" | python3 -I "$out/decide.py" probe-batch "$phase" "$rep" "$@" >> "$results" || exit 3  # [relay] probe-batch's diagnostic
 }
-
 CONTROLS="mp_plain mp_wfence mp_rfence sb_plain"
 if [ "$mode" = sweep ]; then
   echo "=== phase 1: 24 configurations x 5 repetitions, the controls at width 8, CPUs 0,1, budget $N / ${T}s"
@@ -704,33 +864,4 @@ PY
 fi
 
 # The summary, and the sanity verdict: a forbidden outcome in mp_rel_acq or sb_sc fails.
-python3 -I - "$results" "$summary" "$mode" "$(cat "$out/chosen.txt")" <<'PY'
-import sys, collections
-rows = [l.rstrip('\n').split('\t') for l in open(sys.argv[1])][1:]
-out, mode, chosen = open(sys.argv[2], 'w'), sys.argv[3], sys.argv[4]
-w = lambda s='': out.write(s + '\n')
-w(f'## AArch64 atomics litmus: {mode}')
-w(); w(f'Chosen configuration: `{chosen}`'); w()
-agg = collections.OrderedDict()
-for r in rows:
-    key = (r[0], r[4], r[5], r[3])
-    d = agg.setdefault(key, collections.OrderedDict())
-    t = d.setdefault(r[2], [0, 0, 0, collections.Counter()])  # reps observed, reps, relaxed, histogram
-    t[0] += int(r[12]) > 0; t[1] += 1; t[2] += int(r[12])
-    for o, v in zip(('00', '01', '10', '11'), r[8:12]): t[3][o] += int(v)
-tests = ['mp_plain', 'mp_wfence', 'mp_rfence', 'sb_plain', 'mp_rel_acq', 'sb_sc']
-w('| phase | configuration | CPUs | width | ' + ' | '.join(tests) + ' |')
-w('|---|---|---|---|' + '---|' * len(tests))
-for (ph, cfg, cpus, wd), d in agg.items():
-    def cell(x):
-        n = sum(x[3].values()) or 1
-        return f'{x[0]}/{x[1]} ({x[2]}; 00 {100 * x[3]["00"] / n:.1f}%, 11 {100 * x[3]["11"] / n:.1f}%)'
-    cells = [cell(d[t]) if t in d else '' for t in tests]
-    w(f'| {ph} | {cfg} | {cpus} | {wd} | ' + ' | '.join(cells) + ' |')
-w(); w('Each cell: repetitions that observed the relaxed (for mp_rel_acq and sb_sc, the forbidden) outcome, of those run, and (the total count; the shares of outcomes 0,0 and 1,1).')
-bad = [r for r in rows if r[13] == 'forbidden' and int(r[12]) > 0]
-w(); w('Forbidden outcomes in the sanity tests: ' + (', '.join(f'{r[2]} {r[4]} cpus {r[5]} w {r[3]}: {r[12]}' for r in bad) if bad else 'none'))
-out.close()
-print(open(sys.argv[2]).read())
-sys.exit(1 if bad else 0)
-PY
+python3 -I "$out/decide.py" probe-verdict "$results" "$summary" "$mode" "$(cat "$out/chosen.txt")"

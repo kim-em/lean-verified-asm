@@ -4335,36 +4335,46 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   turn. A weak compare-exchange that fails spuriously on the success exit is checked as a failure
   and only then retried, at most eight times. The forced copy clears the monitor before the weak
   compare-exchange's store-exclusive and stores a poison to the slot before the writeback, so a
-  missing writeback leaves the poison. The retry copy writes an interference value (differing from
+  missing writeback leaves the poison; it also copies the store-exclusive's status to a register,
+  which must be 1, so a copy that skips the store-exclusive is seen. The retry copy writes an interference value (differing from
   the object in one bit, each in turn) to the object once, before the store-exclusive, so a loop
   that does not retry (or exits on a failed store) returns the wrong old value; a strong
   compare-exchange must also succeed after a retry whose interference value is the expected one.
   The retry copy's counter records how many times the loop reached its store-exclusive, which must
-  be twice: the failure edge was taken. Four-thread races check every returned value, with at
-  least 64 calls a thread and every thread's count in the ledger: multisets for add, sub and
-  compare-exchange increments; for exchange, rounds of distinct values whose returned values must
-  chain from 0 through every exchange to the final value; lane histories for xor, or and and; the
-  NOT counts for nand with an odd total; and for loads and stores, an initial pattern and two
-  writers' patterns, pairwise different in every byte, every value read one of them and the final
-  value a writer's. Under QEMU, `sigill` runs every row once on each model lacking a feature: a
-  row the mapping says uses LSE or `ldapr` must fault at its first such instruction, and no
-  baseline row may fault; the report must have one line per row and an end line, and the driver's
-  exit status is checked; natively it is not run. The negative controls are listed under "The
-  claims and their controls" below.
+  be twice: the failure edge was taken. The `sp` check's control runs a test block that really
+  moves `sp` (`trampoline.S`) through `call.S`. Four-thread races check every returned value, with
+  at least 64 completed calls a thread (whole rounds, rounded up) and every thread's count in the
+  ledger: multisets for add, sub and compare-exchange increments, every compare-exchange result 0
+  or 1, and a compare-exchange that must fail after the race; for exchange, rounds of distinct
+  values whose returned values must chain from 0 through every exchange to the final value, each
+  thread's exchanges in its program order; lane histories for xor, or and and; the NOT counts for
+  nand with an odd total; and for loads and stores, an initial pattern and two writers' patterns,
+  pairwise different in every byte, every value read one of them and the final value a writer's,
+  then two publications through the store row, each of which every reader must load exactly.
+  Under QEMU, `sigill` runs every row once on each model lacking a feature: a row the mapping says
+  uses LSE or `ldapr` must fault at its first such instruction, and no baseline row may fault; the
+  report must have one line per row and an end line; natively it is not run. Every driver run's
+  exit status is checked. The negative controls are listed under "The claims and their controls"
+  below.
 * **`compare.sh`: GCC.** Every row's function against GCC's `__atomic` builtin (`-O2
   -mno-outline-atomics`, the path's `-march`): the access sequence (mnemonics with their size
   suffixes, register widths, barrier operands, LSE zero destinations), the loop shape (the retry
   loop the instruction family requires, on both sides) and calls must be equal. A function is its
-  ELF symbol's extent (value and size), and a branch out of it counts as a call. A GCC peer
-  defined in more than one of the three path objects fails its row. Eighteen mutants must each
-  fail on exactly their row, with their key named. GCC 15.2 (Arm's and Ubuntu's) agrees on every
+  ELF symbol's extent (value and size), and a branch out of it counts as a call, as does a branch
+  relocation (a branch to another section or symbol, whatever its operand shows). A row's GCC peer
+  must be defined in its own path's object and no other. Twenty mutants must each fail on exactly
+  their row, with their claim named. GCC 15.2 (Arm's and Ubuntu's) agrees on every
   row; the arm job runs GCC 13.3.
 * **`litmus.sh`: ordering.** A litmus7-style engine (`litmus.c`) runs rounds of K instances, each
   on cache lines of its own at random lines of an arena, two pinned threads running their kernels
-  between barriers over a shared shuffled visiting order. A sentinel check makes sure every
-  instance has exactly one result record. The records are whole 8-byte registers, each checked to
-  be 0 or 1 before it counts, and after each round every location must hold the 1 its thread
-  stored. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
+  between barriers over a shared shuffled visiting order, checked to be a permutation, each
+  thread checked to be on its CPU every round. A sentinel check makes sure every instance has
+  exactly one result record. The records are whole 8-byte registers, each checked to be 0 or 1
+  before it counts, and after each round every location must hold the 1 its thread stored. Before
+  each batch, a kernel probe runs each thread's kernel alone on values that tell every access
+  apart (the bytes above the width set, each instance's loaded values different) and requires
+  exactly the values loaded in the right slots, stores of exactly 1 at the width, and the exact
+  bins. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
   `mp.xf`: release exchange and acquire `fetch_add`; `mp.f`: release and acquire fences around
   relaxed accesses) and store buffering (`sb.sc`: seq_cst store and load; `sb.x`: seq_cst exchange
   and load; `sb.f`: a seq_cst fence between relaxed accesses), at the flag widths 1, 2, 4 and 8 on
@@ -4377,8 +4387,11 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   control of the mutated side observed (`mp_wfence` for a reader's acquire, `mp_rfence` for a
   writer's release). The decision reads every count from the histograms and each test's kind from
   the inventory (not from the result's label). It refuses results whose histograms are
-  inconsistent, whose kind labels disagree, that lack a batch's control, repeat a test, or differ
-  from the plan of batches the script ran.
+  inconsistent, whose instances are not whole rounds or stopped before their budget (each result
+  says which budget, instances or time, stopped it), whose kind labels disagree, that lack a
+  batch's control, repeat a test, or differ from the plan of batches the script ran, and a plan
+  and results without exactly the (family, model) pairs it derives itself from the environment and
+  the records.
 * **The knobs** came from two hosted runs of the probe workflow (not merged). Run 50666811256
   swept 24 configurations of the controls on the `ubuntu-24.04-arm` runner (a Neoverse N2, 4
   CPUs) and chose K 4096, a shuffled order, stride 31 and a reader warm-up: `mp_plain` observed
@@ -4391,11 +4404,12 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
 * **QEMU.** Under QEMU the scripts read the models from `-cpu help`. A QEMU version may gate
   store buffering only on the models of a record, matched exactly against `--version`'s first
   line; `litmus.sh qualify` prints the record when every SB test is free of forbidden outcomes
-  and `sb_plain` observes on a candidate model in every batch at the long budget, and the kept
-  models include one with LSE and one with LRCPC. It derives the SB results it requires itself
-  (`sb_plain` and every gated SB test each candidate's paths allow, at every width) and refuses
-  evidence that lacks one. QEMU 10.2.1 never gates or qualifies (its
-  `sb.sc` shows forbidden outcomes), whatever the records say. If a qualified model set does not
+  and `sb_plain` observes on a candidate model in every batch (one per width), every result ran at
+  least the long budget, and the kept models include one with LSE and one with LRCPC. It derives
+  the SB results it requires itself (`sb_plain` and every gated SB test each candidate's paths
+  allow, at every width) and refuses evidence that lacks one. QEMU 10.2.1 never gates or qualifies
+  (its `sb.sc` shows forbidden outcomes), whatever the records say; the version is matched on a
+  boundary, so that 10.2.10 is not excluded. If a qualified model set does not
   cover LSE and LRCPC, `neoverse-n1` runs SB too, reporting only:
 
 ```
@@ -4404,90 +4418,128 @@ Qualified QEMU (store buffering): "qemu-aarch64 version 11.1.4": cortex-a53 cort
 
 #### The claims and their controls
 
-Each oracle of the harness makes the claims below. Each claim has negative controls, and each
-control breaks exactly that claim and must be caught by that claim's check (its failure reason
-matches the claim's, not just any failure). There are two kinds of control:
+Every check of the harness that can fail a run names the claim it checks: its diagnostic says
+`[claim ID]`. A failure that is the harness's own (a usage error, a missing tool, a build that
+fails) says `[harness]` instead, and a line that passes on a diagnostic its callee printed and
+tagged says `[relay]`, in its text or in a comment. The table below lists every claim, the files
+whose checks name it, and its negative controls. Each control breaks its claim and must be caught
+with that claim's id in its diagnostic. There are three kinds of control:
 
-* implementation mutants, an edited block (or kernel) run through the oracle;
-* evidence mutants, a broken ledger, report, result set or plan given to the check.
+* implementation mutants: an edited block, kernel or test block run through the oracle;
+* self-tests: the driver's, the generator's and the engine's own checks given one broken input
+  (`LXA_ATOMICS_SELFTEST`, `LXA_ATOMICS_GEN_SELFTEST`, `litmus -selftest`);
+* evidence mutants: a broken ledger, report, result set, plan, matrix or claims table given to
+  the check.
 
-Each script's self-test runner records the controls it ran (`run.sh` on its first seed,
-`compare.sh` and `litmus.sh quick` and `long` every run). `matrix.py claims` then reads this table
-and fails the run in any of these cases:
+Each script's self-test runner records every control it ran with its diagnostic (`run.sh` on its
+first seed, `compare.sh`, and `litmus.sh quick` and `long` every run). `matrix.py claims` derives
+the inventory from the code and fails the run in any of these cases:
 
-* a claim of that script has no control;
-* a control did not run or was not caught;
-* a control that ran is listed under no claim.
+* the table's ids are not exactly the ids the sources name (`matrix.py`'s `SOURCES`, pure comment
+  lines aside), or a row's files are not exactly the files naming its id;
+* a line that can fail a run (a shell `bad`, `FAIL` or `exit N`; a diagnostic call such as
+  `FAILF`, `fail`, `errs.append`, `harness` or `sys.exit`; a Lean `throw` or error) names no
+  claim and says neither `[harness]` nor `[relay]`;
+* a claim has no control, or a control is listed twice;
+* a control of the script did not run, was not caught, or was caught by another claim;
+* a control the script ran is listed under no claim.
 
-Claims flagged `QEMU` hold where SIGILL is checked, under QEMU only. The one claim flagged
-`reported` concerns atomicity under contention, which only scheduling can expose. Its controls run
-through the race and are reported, never gated. Every other race claim has a control that breaks
-it without contention.
+A control is named `SCRIPT:NAME`. One flagged `(QEMU)` runs only under QEMU, where SIGILL is
+checked. One flagged `(reported)` concerns atomicity under contention, which only scheduling can
+expose: it runs through the race and is reported when no check catches it, never gated, and when
+caught it may be by any claim of the race. Every other race claim has a control that breaks it
+without contention. The join also refuses a `fail` record whose reason names no claim. The claims
+check is itself claimed (`claims.*`), with controls on a synthetic table, source and controls.
 
 <!-- claims: begin -->
-| Claim | Script | The oracle claims | Controls |
+| Claim | Files | The check claims | Controls |
 |---|---|---|---|
-| `single.result` | run | single: the result register is C's (the old value zero-extended, or the flag) | `load-sext`, `fetch-add-new` |
-| `single.object` | run | single: the object ends as C (cross-checked with GCC's builtins) computes it | `fetch-add-as-set` |
-| `single.slot` | run | single: a compare-exchange failure writes the observation to the expected slot | `cas-no-writeback` |
-| `single.canary` | run | canary: no byte of the two 64-byte regions outside the object and the slot changes, at every placement and exit | `store-wide`, `cas-writeback-wide`, `cas-writeback-wide-h` |
-| `single.registers` | run | single: every register of x0–x29 outside the declared clobbers is kept | `writes-input` |
-| `single.nzcv` | run | single: NZCV is kept unless the flags are declared clobbered | `sets-flags` |
-| `single.sp` | run | single: `sp` is kept | `sp-skew` |
-| `single.mismatch-bits` | run | canary: a compare-exchange compares every bit (the mismatches differ from the object in each bit alone, at least 8n of them) | `cas-ignore-bit1` |
-| `single.weak-bounded` | run | canary: a weak compare-exchange's success case fails if its store-exclusive fails 9 times running | `weak-always-fails` |
-| `single.weak-validated` | run | canary: a weak compare-exchange's failed attempt is checked as a failure (canaries, registers, flags, `sp`) before it is retried | `weak-fail-canary` |
-| `forced.writeback` | run | forced: after the forced store failure the slot holds the observation, not the poison | `cas-no-writeback-forced` |
-| `retry.reload` | run | retry: an exclusive loop retries a failed store-exclusive and reloads, returning the interference value's result | `plain-rmw`, `strong-weak-exit` |
-| `retryok.succeeds` | run | retry (retryok): a strong compare-exchange whose comparison passes again after an injected failure succeeds | `strong-retry-fails` |
-| `retryok.edge` | run | retry: the loop reached its store-exclusive exactly twice (the injected failure was retried), or once for a strong compare-exchange whose reload mismatches | `retry-no-interference` |
-| `race.add-sub` | run | race: fetch_add and fetch_sub return exactly init ± k, each once, and end at init ± N | `race-add-new` |
-| `race.xor` | run | race: each fetch_xor thread sees its own lane bit alternate, and the object ends with each thread's parity | `race-xor-new` |
-| `race.or-and` | run | race: each fetch_or or fetch_and thread sees exactly its own lane bits so far, and each round ends all ones or zeros | `race-or-new` |
-| `race.nand` | run | race: fetch_nand with an all-ones operand returns init ⌈N/2⌉ times and ~init ⌊N/2⌋ times, ending ~init | `race-nand-and` |
-| `race.exchange` | run | race: each round's exchanges, of distinct values, form one chain from 0 through every exchange to the final value | `race-exchange-dropped` |
-| `race.cas` | run | race: the increment loop's successful compare-exchanges return init + k each once, ending init + N | `race-cas-no-write` |
-| `race.store` | run | race: the store race's object ends with a writer's pattern | `race-store-drops` |
-| `race.load` | run | race: every value a reader loads is the initial pattern or a writer's (no zero, torn or permuted value) | `race-load-zero` |
-| `race.atomicity` | run, reported | race: no update is lost and no value is torn under contention | `race-plain-rmw`, `race-split-store` |
-| `race.budget` | run | race: a budget below 64 operations a thread is refused, not recorded | `race-budget` |
-| `sigill.fault` | run, QEMU | sigill: a row the mapping says uses LSE or `ldapr` faults, at its first such instruction, on a model without the feature | `lse-plain` |
-| `sigill.baseline` | run, QEMU | sigill: no baseline row faults | `baseline-lse` |
-| `sigill.whole` | run, QEMU | sigill: the report has exactly one line per row and the end line, and the driver's exit status is checked | `sigill-early-exit`, `sigill-dup-report` |
-| `matrix.three-way` | run | the matrix equals the checked-in file and the C11 derivation, byte for byte | `matrix-m-short`, `matrix-m-illegal` |
-| `join.complete` | run | join: every required case of every check is done on some CPU | `join-removed` |
-| `join.unique` | run | join: no case has two records on one CPU | `join-dup` |
-| `join.skips` | run | join: a skip only where the row's path does not run on that CPU, with the matching reason | `join-skip` |
-| `join.evidence` | run | join: every done carries exactly its check's evidence fields, with their arity | `join-noevidence`, `join-arity` |
-| `join.roster` | run | join: every CPU a check ran on has a record of every required case | `join-nocpu` |
-| `join.roster-path` | run, QEMU | join: no case is done on a CPU that lacks its path | `join-relabel-done` |
-| `join.sigill-models` | run, QEMU | join: every model lacking a feature has its own SIGILL records | `join-sigill-model` |
-| `gcc.sequence` | compare | the access sequences are equal: mnemonics (with order and size), in program order | `load-relaxed`, `store-relaxed`, `rcpc-stronger`, `swp-acquire`, `clrex`, `split-store` |
-| `gcc.barrier` | compare | barrier operands are equal | `fence-ishld` |
-| `gcc.width` | compare | register widths are equal | `load-w` |
-| `gcc.suffix` | compare | size suffixes are equal | `ldxrh` |
-| `gcc.zero-destination` | compare | LSE zero destinations are equal | `ldadda-zero` |
-| `gcc.retry` | compare | both sides have the retry back-edge the instruction family requires | `strong-weak-exit`, `nand-no-loop` |
-| `gcc.calls` | compare | neither side calls or branches out of its ELF symbol's extent | `call`, `tail-branch`, `helper-outside` |
-| `gcc.present` | compare | every row has our function and its GCC peer | `deleted`, `nopeer` |
-| `gcc.unique-peer` | compare | each GCC peer is defined in exactly one of the three path objects | `dup-peer` |
-| `gcc.join` | compare | the gcc join refuses a record removed, repeated, without its evidence, or of the wrong arity | `gcc-join-removed`, `gcc-join-dup`, `gcc-join-noevidence`, `gcc-join-arity` |
-| `engine.records` | litmus | engine: every instance has exactly one result record per round | `engine-drop` |
-| `engine.range` | litmus | engine: every result is checked whole (8 bytes) to be 0 or 1 before it counts | `engine-range`, `kernel-result-0x100` |
-| `engine.publication` | litmus | engine: after each round every location holds the 1 its thread stored | `kernel-publish-0` |
-| `decide.gates` | litmus | decide: a forbidden outcome fails natively (SB, sensitive MP) and under a qualified QEMU on a qualified model | `decide-sb-native`, `decide-sb-qemu-qualified`, `decide-mp-sensitive` |
-| `decide.reports` | litmus | decide: elsewhere a forbidden outcome is reported, not gated (an unqualified model, insensitive MP) | `decide-sb-qemu-unqualified-model`, `decide-mp-insensitive` |
-| `decide.excluded` | litmus | decide: QEMU 10.2.1 never gates, whatever the records say | `decide-sb-qemu-10`, `decide-sb-qemu-10-conflicting-record` |
-| `decide.histogram` | litmus | decide: every count comes from the histogram, which must sum to n and agree with the relaxed count | `decide-histogram-inconsistent`, `decide-histogram-short` |
-| `decide.controls` | litmus | decide: every batch has each of its family's controls | `decide-mp-control-missing` |
-| `decide.unique` | litmus | decide: no (model, width, test) has two results | `decide-duplicate` |
-| `decide.plan` | litmus | decide: the results are exactly the plan of batches run | `decide-not-the-plan` |
-| `decide.kind` | litmus | decide: each test's kind comes from the inventory, and a result labelled otherwise is refused | `decide-kind-relabelled`, `decide-kind-unknown` |
-| `qualify.required` | litmus | qualify: it derives the required SB results itself (sb_plain and every gated SB test each candidate can run, at every width) and requires them | `qualify-plan-short`, `qualify-results-short` |
-| `qualify.coverage` | litmus | qualify: the kept models include one with LSE and one with LRCPC | `qualify-no-lse-model` |
-| `qualify.forbidden` | litmus | qualify: a forbidden SB outcome on any candidate prevents qualification | `qualify-forbidden` |
-| `qualify.excluded` | litmus | qualify: QEMU 10.2.1 never qualifies | `qualify-excluded` |
-| `litmus.join` | litmus | join: the litmus ledger refuses a record removed, repeated, without its evidence, or without its control field | `litmus-join-removed`, `litmus-join-dup`, `litmus-join-noevidence`, `litmus-join-nocontrol` |
+| `single.result` | `driver.c` | the result register is C's on every exit: the old value zero-extended or the flag, the interference value's result after an injected retry, and success after a retry whose reload matches; a compare-exchange compares every bit (the mismatches differ from the object in each bit alone, at least 8n of them) | `run:load-sext`, `run:fetch-add-new`, `run:cas-ignore-bit1`, `run:plain-rmw`, `run:strong-weak-exit`, `run:strong-retry-fails` |
+| `single.object` | `driver.c` | the object ends as C computes it | `run:fetch-add-as-set` |
+| `single.model` | `driver.c` | the C model of each operation agrees with GCC's `__atomic` builtins | `run:cmodel` |
+| `single.slot` | `driver.c` | a compare-exchange failure writes the observation to the expected slot (after the forced store failure too: not the poison) | `run:cas-no-writeback`, `run:cas-no-writeback-forced` |
+| `single.canary` | `driver.c` | no byte of the two 64-byte regions outside the object and the slot changes, at every placement and exit, a weak compare-exchange's failed attempt included | `run:store-wide`, `run:cas-writeback-wide`, `run:cas-writeback-wide-h`, `run:weak-fail-canary` |
+| `single.registers` | `driver.c` | every register of x0–x29 outside the declared clobbers is kept | `run:writes-input` |
+| `single.nzcv` | `driver.c` | NZCV is kept unless the flags are declared clobbered | `run:sets-flags` |
+| `single.sp` | `driver.c` | `sp` after the block, as `call.S` captures it, is the `sp` it was entered with | `run:sp-trampoline` |
+| `single.weak-bounded` | `driver.c` | a weak compare-exchange's success case fails if its store-exclusive fails 9 times running | `run:weak-always-fails` |
+| `forced.edge` | `driver.c` | the forced copy's store-exclusive ran and failed (its status, copied to the counter register, is 1) | `run:forced-bypass` |
+| `retry.edge` | `driver.c` | the retry copy reached its store-exclusive exactly twice (the injected failure was retried), or once for a strong compare-exchange whose reload mismatches | `run:retry-no-interference` |
+| `race.counter` | `driver.c` | fetch_add, fetch_sub and the compare-exchange increment loop return init ± k each once and end at init ± N | `run:race-add-new`, `run:race-cas-no-write`, `run:race-plain-rmw` (reported) |
+| `race.xor` | `driver.c` | each fetch_xor thread sees its own lane bit alternate, and the object ends with each thread's parity | `run:race-xor-new` |
+| `race.or-and` | `driver.c` | each fetch_or or fetch_and thread sees exactly its own lane bits so far, and each round ends all ones or zeros | `run:race-or-new` |
+| `race.nand` | `driver.c` | fetch_nand with an all-ones operand returns init ⌈N/2⌉ times and ~init ⌊N/2⌋ times, ending ~init | `run:race-nand-and` |
+| `race.exchange` | `driver.c` | each round's exchanges, of distinct values, form one chain from 0 through every exchange to the final value | `run:race-exchange-dropped` |
+| `race.exchange-order` | `driver.c` | along the chain, each thread's exchanges come in its program order | `run:race-exchange-reorder` |
+| `race.cas-result` | `driver.c` | a compare-exchange's result is exactly 0 or 1, and one that must fail (alone, after the race) returns 0 and writes the object to the slot | `run:race-cas-two` |
+| `race.cas-strong` | `driver.c` | a strong compare-exchange never fails with its expected value observed | `run:race-cas-always-fails` |
+| `race.store` | `driver.c` | the store race's object ends with a writer's pattern | `run:race-store-drops` |
+| `race.load` | `driver.c` | every value a reader loads is the initial pattern or a writer's (no zero, torn or permuted value) | `run:race-load-zero`, `run:race-split-store` (reported) |
+| `race.load-sync` | `driver.c` | after each of two publications through the store row, between barriers, every reader loads exactly it through the load row | `run:race-load-stale` |
+| `race.budget` | `driver.c`, `matrix.py` | a race below 64 operations a thread is refused (the driver's M), and so is a record with a thread below 64 completed calls | `run:race-budget`, `run:race-calls-short` |
+| `run.exit` | `run.sh` | every driver run exits 0 | `run:run-exit` |
+| `run.models` | `run.sh` | under QEMU, each known model reports its known features, some model lacks LSE or LRCPC, and long mode runs a model of every feature set | `run:run-model-features`, `run:run-feature-sets` |
+| `run.hwcap` | `lib.sh` | natively, AT_HWCAP agrees with `/proc/cpuinfo` on `atomics` and `lrcpc` | `run:run-hwcap-cpuinfo` |
+| `run.require-features` | `lib.sh` | natively, every feature `LXA_A64_REQUIRE_CPU_FEATURES` names is present | `run:run-required-feature` |
+| `gen.legality` | `A64AtomicsGen.lean` | the generator's matrix is every request `inlineBlock` accepts; each refusal is an order refusal | `run:gen-legality` |
+| `gen.combined` | `A64AtomicsGen.lean` | every row's block on `lse+rcpc` equals the block on the one path whose feature its operation reads (code, clobbers, roles) | `run:gen-combined` |
+| `gen.own-path` | `A64AtomicsGen.lean` | every row's block on its own path equals the block on its path's share of the feature read | `run:gen-own` |
+| `gen.checked` | `A64AtomicsGen.lean` | every function, copy and kernel passes the instruction checker with exactly its path's features | `run:gen-checked` |
+| `sigill.fault` | `matrix.py` | a row the mapping says uses LSE or `ldapr` faults, at its first such instruction, on a model without the feature | `run:lse-plain` (QEMU), `run:sigill-wrong-pc` (QEMU) |
+| `sigill.baseline` | `matrix.py` | no baseline row faults | `run:baseline-lse` (QEMU) |
+| `sigill.whole` | `matrix.py` | the report has exactly one line per row and the end line | `run:sigill-early-exit` (QEMU), `run:sigill-dup-report` (QEMU) |
+| `matrix.three-way` | `matrix.py` | the matrix equals the checked-in file and the C11 derivation, byte for byte | `run:matrix-m-short`, `run:matrix-m-illegal` |
+| `join.complete` | `matrix.py` | every required case is done on some CPU | `run:join-removed`, `run:join-sigill-model`, `compare:gcc-join-removed`, `litmus:litmus-join-removed` |
+| `join.unique` | `matrix.py` | no case has two records on one CPU | `run:join-dup`, `compare:gcc-join-dup`, `litmus:litmus-join-dup` |
+| `join.skips` | `matrix.py` | a skip only where the row's path does not run on that CPU, with the matching reason, and only where the run allows skips | `run:join-skip` |
+| `join.evidence` | `matrix.py` | every done carries exactly its check's evidence fields, with their arity | `run:join-noevidence`, `run:join-arity`, `compare:gcc-join-noevidence`, `compare:gcc-join-arity`, `litmus:litmus-join-noevidence`, `litmus:litmus-join-nocontrol` |
+| `join.fail` | `matrix.py` | a record of a failure fails the join (and names a claim) | `run:join-fail` |
+| `join.unknown` | `matrix.py` | a record of no required case, or of an unknown status, fails the join | `run:join-unknown` |
+| `join.roster` | `matrix.py` | every CPU a check ran on has a record of every required case, and no other CPU appears | `run:join-nocpu` |
+| `join.roster-path` | `matrix.py` | no case is done on a CPU that lacks its path | `run:join-relabel-done` (QEMU) |
+| `join.sigill-models` | `matrix.py` | a `ROW@MODEL` SIGILL case is recorded on its own model only | `run:join-sigill-cpu` (QEMU) |
+| `gcc.sequence` | `compare.sh` | the access sequences are equal: mnemonics (with order and size), in program order | `compare:load-relaxed`, `compare:store-relaxed`, `compare:rcpc-stronger`, `compare:swp-acquire`, `compare:clrex`, `compare:split-store` |
+| `gcc.barrier` | `compare.sh` | barrier operands are equal | `compare:fence-ishld` |
+| `gcc.width` | `compare.sh` | register widths are equal | `compare:load-w` |
+| `gcc.suffix` | `compare.sh` | size suffixes are equal | `compare:ldxrh` |
+| `gcc.zero-destination` | `compare.sh` | LSE zero destinations are equal | `compare:ldadda-zero` |
+| `gcc.retry` | `compare.sh` | both sides have the retry back-edge the instruction family requires | `compare:strong-weak-exit`, `compare:nand-no-loop` |
+| `gcc.calls` | `compare.sh` | neither side calls or branches out of its ELF symbol's extent, a branch relocation (to another section or symbol) included | `compare:call`, `compare:tail-branch`, `compare:helper-outside`, `compare:cross-section` |
+| `gcc.present` | `compare.sh` | every row has our function and a GCC peer | `compare:deleted`, `compare:nopeer` |
+| `gcc.unique-peer` | `compare.sh` | each GCC peer is defined in one of the three path objects only | `compare:dup-peer` |
+| `gcc.peer-path` | `compare.sh` | each row's GCC peer is defined in its own path's object | `compare:moved-peer` |
+| `engine.records` | `litmus.c` | every instance has exactly one result record per round | `litmus:engine-drop` |
+| `engine.range` | `litmus.c` | every result is checked whole (8 bytes) to be 0 or 1 before it counts | `litmus:engine-range`, `litmus:kernel-result-0x100` |
+| `engine.publication` | `litmus.c` | after each round every location holds the 1 its thread stored | `litmus:kernel-publish-0` |
+| `engine.permutation` | `litmus.c` | each round's visiting order visits every instance exactly once | `litmus:engine-perm` |
+| `engine.placement` | `litmus.c` | each worker is pinned to its CPU and runs on it every round | `litmus:engine-cpu` |
+| `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart, records exactly the values it loads in its own slots, stores exactly 1 at the width, and bins its outcomes exactly | `litmus:kernel-misroute` |
+| `decide.parse` | `litmus.sh` | every result line parses, with all its fields | `litmus:decide-unparsed` |
+| `decide.histogram` | `litmus.sh` | every count comes from the histogram, which must sum to n and agree with the relaxed count | `litmus:decide-histogram-inconsistent`, `litmus:decide-histogram-short` |
+| `decide.budget` | `litmus.sh` | n is whole rounds of K, the batch stopped at its budget (n instances, or t seconds elapsed), and the budget is the plan's | `litmus:decide-rounds`, `litmus:decide-stop-early`, `litmus:decide-budget-plan` |
+| `decide.kind` | `litmus.sh` | each test's kind comes from the inventory, and a result labelled otherwise, or naming no test, is refused | `litmus:decide-kind-relabelled`, `litmus:decide-kind-unknown` |
+| `decide.unique` | `litmus.sh` | no (model, width, test) has two results | `litmus:decide-duplicate` |
+| `decide.controls` | `litmus.sh` | every batch has each of its family's controls | `litmus:decide-mp-control-missing` |
+| `decide.plan` | `litmus.sh` | the results are exactly the plan of batches run | `litmus:decide-not-the-plan`, `litmus:qualify-results-short` |
+| `decide.roster` | `litmus.sh` | the plan and the results have exactly the (family, model) pairs the environment and the records schedule, each model with its known features | `litmus:decide-roster` |
+| `decide.gates` | `litmus.sh` | a forbidden outcome fails natively (SB, sensitive MP) and under a qualified QEMU on a qualified model | `litmus:decide-sb-native`, `litmus:decide-sb-qemu-qualified`, `litmus:decide-mp-sensitive` |
+| `decide.reports` | `litmus.sh` | elsewhere a forbidden outcome is reported, not gated (an unqualified model, insensitive MP) | `litmus:decide-sb-qemu-unqualified-model`, `litmus:decide-mp-insensitive` |
+| `decide.excluded` | `litmus.sh` | QEMU 10.2.1 never gates, whatever the records say, matched on a version boundary (10.2.10 is not excluded) | `litmus:decide-sb-qemu-10`, `litmus:decide-sb-qemu-10-conflicting-record`, `litmus:decide-sb-qemu-10-2-10` |
+| `qualify.roster` | `litmus.sh` | the plan's models are exactly the candidates, SB only | `litmus:qualify-roster` |
+| `qualify.required` | `litmus.sh` | it derives the required SB results itself (sb_plain and every gated SB test each candidate can run, at every width) and requires them | `litmus:qualify-plan-short` |
+| `qualify.sb-plain` | `litmus.sh` | a candidate is kept only if sb_plain observed in each of its 4 batches, one per width | `litmus:qualify-sb-plain-width` |
+| `qualify.coverage` | `litmus.sh` | the kept models include one with LSE and one with LRCPC | `litmus:qualify-no-lse-model` |
+| `qualify.forbidden` | `litmus.sh` | a forbidden SB outcome on any candidate prevents qualification | `litmus:qualify-forbidden` |
+| `qualify.budget` | `litmus.sh` | every result ran at least the long budget | `litmus:qualify-budget` |
+| `qualify.excluded` | `litmus.sh` | QEMU 10.2.1 never qualifies, matched on a version boundary (10.2.10 may) | `litmus:qualify-excluded`, `litmus:qualify-10-2-10` |
+| `probe.parse` | `litmus.sh` | probes: every engine line parses | `litmus:probe-unparsed` |
+| `probe.histogram` | `litmus.sh` | probes: every histogram sums to n and agrees with the relaxed count | `litmus:probe-histogram` |
+| `probe.kind` | `litmus.sh` | probes: each test's kind label is the inventory's | `litmus:probe-kind` |
+| `probe.batch` | `litmus.sh` | probes: a batch reports exactly the tests it ran, in order | `litmus:probe-batch` |
+| `probe.sanity` | `litmus.sh` | probes: a forbidden outcome in a test the inventory gives as forbidden (mp_rel_acq, sb_sc) fails, whatever its label | `litmus:probe-sanity` |
+| `claims.inventory` | `matrix.py` | the table's ids are exactly the ids the sources name, each row's files the files naming it, every claim with a control, none listed twice | `run:claims-drift` |
+| `claims.untagged` | `matrix.py` | every failure site names a claim, or says `[harness]` or `[relay]`; and the join refuses a failure record naming no claim | `run:claims-untagged` |
+| `claims.control` | `matrix.py` | every control of the script ran and was caught by its own claim, and every control it ran is listed | `run:claims-wrong-id`, `run:claims-not-run` |
 <!-- claims: end -->
 
 ## What is not there yet

@@ -25,7 +25,9 @@
         is a location not holding 1 (publication: every store of the round took effect); then
         each instance's outcome is tallied;
      8. B (counting complete): only now may the next round's reset begin.
-   Each worker checks sched_getcpu() against its CPU once per round (exit 3 if moved).
+   Each worker checks sched_getcpu() against its CPU once per round (exit 3 if moved). Every
+   diagnostic that fails a batch names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The claims
+   and their controls").
 
    Tests: the generated ones (litmus_table.h's GTESTS, from a64-atomics-gen: the gated tests
    `mp.sl@baseline` ... and their mutants `mp.sl@baseline~stlr-str` ..., whose kernels are the
@@ -43,15 +45,22 @@
 
    Usage: litmus -hwcap   (prints `# hwcap atomics A lrcpc R`, AT_HWCAP's FEAT_LSE and FEAT_LRCPC)
           litmus -list    (the generated tests)
-          litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]
+          litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]
                  [-cpus a,b] [-n instances] [-t seconds] [-w width] [-seed s] [-label text]
                  [-delay d0:d1] TEST...
    -delay paces each thread: thread t runs d_t nops before each instance (default 0:0).
-   -selftest drop|range breaks one result record per round after the run (the sentinel left, or
-   the value 0x100), which the count must refuse (exit 3): the count check's negative controls.
-   Each batch stops after at least n instances or t seconds, whichever comes first, and prints
+   -selftest breaks one check, which must then fail the batch (exit 3): drop and range break one
+   result record per round after the run (the sentinel left, or the value 0x100), perm makes the
+   visiting order visit one instance twice, and cpu makes each worker expect the CPU after its own.
+   -check runs, instead of the batches, the kernel probe (`probe` below): each thread's kernel
+   alone, single-threaded, on values that tell every access apart, its results and stores
+   checked exactly (exit 3 if not; K a multiple of 4), printing `CHECK <test> w=<w> ok`.
+   Each batch stops after whole rounds, when it has at least n instances or has run t seconds,
+   and prints
      LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
-       rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden|mutant label=<text>
+       rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden|mutant
+       budget=n:<n>,t:<t> stop=n|t elapsed=<seconds> label=<text>
+   (n is rounds times K; stop says which budget ended it, n or t, and elapsed when).
    Exit status: 0 on success (outcomes are reported, never judged here), 2 on a usage error,
    3 on a harness failure. */
 #define _GNU_SOURCE
@@ -81,7 +90,8 @@ struct cfg {
   double secs;
   uint64_t seed;
   const char *label;
-  int selftest;        /* the count check's negative controls: 1 drops a result record, 2 writes 0x100 */
+  int selftest;        /* the negative controls: 1 drops a result record, 2 writes 0x100, 3 breaks the
+                          visiting order, 4 expects each worker on another CPU */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -132,6 +142,8 @@ struct batch {
   uint64_t rng;
   uint64_t counts[4];
   size_t rounds, instances;
+  int stopped_t;                  /* the batch stopped on its time budget, not on n */
+  double elapsed;                 /* at the stop */
   struct timespec t0;
 };
 
@@ -260,8 +272,13 @@ static void gkern(struct batch *b, int t) {
   b->t->gk[widx(b->c->width)][t](&a);
 }
 
+/* The outcome bin of an instance's results (00, 01, 10, 11: r0 r1), and the test's relaxed one
+   (MP 1,0; SB 0,0): the count's and the kernel probe's. */
+static int outcome(uint64_t r0, uint64_t r1) { return (int)(r0 * 2 + r1); }
+static int relaxed_bin(const struct test *t) { return t->mp ? 2 : 0; }
+
 static void fail(struct batch *b, const char *what, size_t i) {
-  fprintf(stderr, "litmus: %s: %s (instance %zu)\n", b->t->name, what, i);
+  fprintf(stderr, "litmus: %s: %s (instance %zu)\n", b->t->name, what, i);  /* [relay] WHAT is tagged */
   __atomic_store_n(&b->error, 1, __ATOMIC_SEQ_CST);
 }
 
@@ -293,10 +310,11 @@ static void reset(struct batch *b, int t) {
         b->perm[i - 1] = b->perm[j]; b->perm[j] = x;
       }
     for (size_t j = 0; j < K; j++) b->visit[j] = b->perm[(j * (size_t)b->c->stride) % K];
+    if (b->c->selftest == 3 && K > 1) b->visit[1] = b->visit[0];   /* the control: not a permutation */
     /* The check: every instance visited exactly once (perm[] reused as the mark array). */
     for (size_t i = 0; i < K; i++) b->perm[i] = 0;
     for (size_t j = 0; j < K; j++) {
-      if (b->visit[j] >= K || b->perm[b->visit[j]]) { fail(b, "visiting order is not a permutation", j); break; }
+      if (b->visit[j] >= K || b->perm[b->visit[j]]) { fail(b, "[claim engine.permutation] visiting order is not a permutation", j); break; }
       b->perm[b->visit[j]] = 1;
     }
   }
@@ -326,19 +344,20 @@ static void count(struct batch *b) {
   const size_t K = b->c->K;
   for (size_t i = 0; i < K; i++) {
     uint64_t r0 = b->res0[i], r1 = b->res1[i];
-    if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "an instance has no result record", i); return; }
+    if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "[claim engine.records] an instance has no result record", i); return; }
     /* The whole register, before it is read as an outcome: a load returning 0x100 is no 0. */
-    if (r0 > 1 || r1 > 1) { fail(b, "a result outside {0, 1}", i); return; }
+    if (r0 > 1 || r1 > 1) { fail(b, "[claim engine.range] a result outside {0, 1}", i); return; }
     /* Publication: every location ends the round holding 1, the value its thread stored (MP:
        the data and the flag; SB: both locations), whether or not the reader saw it. */
     if (*(volatile uint64_t *)b->loc0[i] != 1 || *(volatile uint64_t *)b->loc1[i] != 1) {
-      fail(b, "a location was not published (it does not hold 1 after the round)", i); return;
+      fail(b, "[claim engine.publication] a location was not published (it does not hold 1 after the round)", i); return;
     }
-    b->counts[r0 * 2 + r1]++;
+    b->counts[outcome(r0, r1)]++;
   }
   b->rounds++;
   b->instances += K;
-  if (b->instances >= b->c->n || elapsed(&b->t0) >= b->c->secs) b->stop = 1;
+  const double e = elapsed(&b->t0);
+  if (b->instances >= b->c->n || e >= b->c->secs) { b->stop = 1; b->stopped_t = b->instances < b->c->n; b->elapsed = e; }
 }
 
 struct worker { struct batch *b; int t; };
@@ -352,20 +371,20 @@ static void *work(void *arg) {
   CPU_ZERO(&set);
   CPU_SET(cpu, &set);
   if (sched_setaffinity(0, sizeof set, &set)) {
-    fprintf(stderr, "litmus: sched_setaffinity(cpu %d): %s\n", cpu, strerror(errno));
+    fprintf(stderr, "litmus: [claim engine.placement] sched_setaffinity(cpu %d): %s\n", cpu, strerror(errno));
     __atomic_store_n(&b->error, 1, __ATOMIC_SEQ_CST);
   }
   for (;;) {
     barrier(&b->bar, &sense);            /* the previous round's counting is complete */
     if (__atomic_load_n(&b->stop, __ATOMIC_SEQ_CST) || __atomic_load_n(&b->error, __ATOMIC_SEQ_CST))
       break;
-    if (sched_getcpu() != cpu) fail(b, "a worker left its CPU", (size_t)cpu);
+    if (sched_getcpu() != cpu + (b->c->selftest == 4)) fail(b, "[claim engine.placement] a worker is not on its CPU", (size_t)cpu);
     reset(b, t);
     barrier(&b->bar, &sense);            /* reset complete */
     if (b->c->warm) warm(b, t);
     barrier(&b->bar, &sense);            /* start */
     if (b->k) b->k(b, t); else gkern(b, t);
-    if (b->c->selftest && t == 1) b->res1[b->visit[0]] = b->c->selftest == 1 ? SENTINEL : 0x100;
+    if ((b->c->selftest == 1 || b->c->selftest == 2) && t == 1) b->res1[b->visit[0]] = b->c->selftest == 1 ? SENTINEL : 0x100;
     barrier(&b->bar, &sense);            /* completion */
     if (t == 0) count(b);
   }
@@ -401,54 +420,127 @@ static void *alloc_lines(size_t bytes) {
   return p;
 }
 
-static int run_batch(const struct cfg *c, const struct test *t) {
+static struct batch *new_batch(const struct cfg *c, const struct test *t) {
   struct batch *b = alloc_lines(sizeof *b);
-  if (!b) return 3;
+  if (!b) return 0;
   memset(b, 0, sizeof *b);
-  b->c = c; b->t = t; b->k = t->kern[widx(c->width)];
-  if (!b->k && !t->gk[widx(c->width)][0]) { fprintf(stderr, "litmus: %s has no kernel\n", t->name); return 3; }
+  const int wi = widx(c->width);
+  if (wi < 0) return 0;   /* main checks the width */
+  b->c = c; b->t = t; b->k = t->kern[wi];
+  if (!b->k && !t->gk[wi][0]) { fprintf(stderr, "litmus: [harness] %s has no kernel\n", t->name); return 0; }
   b->rng = c->seed * 0x9E3779B97F4A7C15ull + 1;
   b->loc0 = malloc(c->K * sizeof *b->loc0); b->loc1 = malloc(c->K * sizeof *b->loc1);
   b->res0 = alloc_lines(8 * c->K + 4096); b->res1 = alloc_lines(8 * c->K + 4096);
   b->perm = malloc(c->K * sizeof *b->perm); b->visit = malloc(c->K * sizeof *b->visit);
   if (!b->loc0 || !b->loc1 || !b->res0 || !b->res1 || !b->perm || !b->visit || place(b)) {
-    fprintf(stderr, "litmus: out of memory\n");
-    return 3;
+    fprintf(stderr, "litmus: [harness] out of memory\n");
+    return 0;
   }
+  return b;
+}
+
+static int run_batch(const struct cfg *c, const struct test *t) {
+  struct batch *b = new_batch(c, t);
+  if (!b) return 3;
   clock_gettime(CLOCK_MONOTONIC, &b->t0);
   pthread_t th[2];
   struct worker w[2] = {{b, 0}, {b, 1}};
   for (int i = 0; i < 2; i++)
-    if (pthread_create(&th[i], 0, work, &w[i])) { fprintf(stderr, "litmus: pthread_create\n"); return 3; }
+    if (pthread_create(&th[i], 0, work, &w[i])) { fprintf(stderr, "litmus: [harness] pthread_create\n"); return 3; }
   for (int i = 0; i < 2; i++) pthread_join(th[i], 0);
   if (b->error) return 3;
-  /* MP: r0 = flag, r1 = data, relaxed 1,0. SB: relaxed 0,0. */
-  uint64_t relaxed = t->mp ? b->counts[2] : b->counts[0];
+  const uint64_t relaxed = b->counts[relaxed_bin(t)];
   printf("LITMUS %s w=%u cfg=K=%zu,order=%s,stride=%u,warm=%s,line=%zu,delay=%u:%u cpus=%d,%d n=%zu rounds=%zu "
-         "00:%llu 01:%llu 10:%llu 11:%llu relaxed=%llu kind=%s label=%s\n",
+         "00:%llu 01:%llu 10:%llu 11:%llu relaxed=%llu kind=%s budget=n:%zu,t:%g stop=%s elapsed=%.3f label=%s\n",
          t->name, c->width, c->K, c->shuf ? "shuf" : "seq", c->stride, c->warm ? "rd" : "none",
          c->line, c->delay[0], c->delay[1], c->cpu[0], c->cpu[1], b->instances, b->rounds,
          (unsigned long long)b->counts[0], (unsigned long long)b->counts[1],
          (unsigned long long)b->counts[2], (unsigned long long)b->counts[3],
          (unsigned long long)relaxed, t->kind == FORBIDDEN ? "forbidden" : t->kind == MUTANT ? "mutant" : "allowed",
-         c->label);
+         c->n, c->secs, b->stopped_t ? "t" : "n", b->elapsed, c->label);
   fflush(stdout);
+  return 0;
+}
+
+/* ---- the kernel probe (-check) ---- */
+
+/* Each thread's kernel run alone over the K instances in order, on locations whose values tell
+   every access apart: the bytes above the width hold JUNK (a store or load of the wrong width
+   shows), and each instance's loaded values differ (MP flag and data: (i >> 1) & 1 and i & 1;
+   SB: (i >> t) & 1), so that a result in the wrong slot or of the wrong location shows. The
+   results must be exactly the values loaded, the stores exactly 1 at the width, and the bins
+   of the reader's results exactly the instances' (each of the four K / 4 times, K a multiple of
+   4). */
+#define JUNK 0xA5C3A5C3A5C3A5C3ull
+static int probe(const struct cfg *c, const struct test *t) {
+  struct batch *b = new_batch(c, t);
+  if (!b) return 3;
+  const size_t K = c->K;
+  const uint64_t m = c->width == 8 ? ~0ull : (1ull << (8 * c->width)) - 1, hi = JUNK & ~m;
+  char why[200] = "";
+  for (size_t i = 0; i < K; i++) b->visit[i] = i;
+#define LD(p) (*(volatile uint64_t *)(p))
+#define PFAIL(...) do { if (!why[0]) snprintf(why, sizeof why, __VA_ARGS__); } while (0)
+  for (int th = 0; th < 2; th++) {
+    for (size_t i = 0; i < K; i++) {
+      const uint64_t f = (i >> 1) & 1, d = i & 1, v = (i >> th) & 1;
+      if (t->mp) {
+        if (th == 0) { LD(b->loc0[i]) = JUNK; LD(b->loc1[i]) = JUNK; }   /* the writer stores both */
+        else { LD(b->loc0[i]) = d; LD(b->loc1[i]) = hi | f; }            /* the reader loads both */
+      } else {
+        LD(th ? b->loc1[i] : b->loc0[i]) = JUNK;                         /* its own: stored */
+        LD(th ? b->loc0[i] : b->loc1[i]) = hi | v;                       /* the other: loaded */
+      }
+    }
+    memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
+    if (b->k) b->k(b, th); else gkern(b, th);
+    uint64_t bins[4] = {0}, want[4] = {0};
+    for (size_t i = 0; i < K && !why[0]; i++) {
+      const uint64_t f = (i >> 1) & 1, d = i & 1, v = (i >> th) & 1;
+      if (t->mp && th == 0) {
+        if (LD(b->loc0[i]) != 1 || LD(b->loc1[i]) != (hi | 1))
+          PFAIL("[claim engine.kernels] the writer left data %#llx and flag %#llx (want 1 and %#llx), instance %zu",
+                (unsigned long long)LD(b->loc0[i]), (unsigned long long)LD(b->loc1[i]), (unsigned long long)(hi | 1), i);
+      } else if (t->mp) {
+        if (b->res0[i] != f || b->res1[i] != d)
+          PFAIL("[claim engine.kernels] the reader recorded flag %#llx and data %#llx (want %llu and %llu), instance %zu",
+                (unsigned long long)b->res0[i], (unsigned long long)b->res1[i], (unsigned long long)f, (unsigned long long)d, i);
+        bins[outcome(b->res0[i] & 1, b->res1[i] & 1)]++; want[f * 2 + d]++;
+      } else {
+        const uint64_t r = th ? b->res1[i] : b->res0[i], own = LD(th ? b->loc1[i] : b->loc0[i]);
+        if (r != v || own != (hi | 1))
+          PFAIL("[claim engine.kernels] thread %d recorded %#llx (want %llu) and left its location %#llx (want %#llx), instance %zu",
+                th, (unsigned long long)r, (unsigned long long)v, (unsigned long long)own, (unsigned long long)(hi | 1), i);
+      }
+    }
+    if (t->mp && th == 1 && !why[0]) {
+      for (int k = 0; k < 4; k++)
+        if (bins[k] != want[k] || want[k] != K / 4)
+          PFAIL("[claim engine.kernels] bin %d%d holds %llu instances, want %llu", k >> 1, k & 1,
+                (unsigned long long)bins[k], (unsigned long long)K / 4);
+      if (!why[0] && bins[relaxed_bin(t)] != K / 4)
+        PFAIL("[claim engine.kernels] the relaxed bin holds %llu, want %llu", (unsigned long long)bins[relaxed_bin(t)],
+              (unsigned long long)K / 4);
+    }
+  }
+  if (why[0]) { fprintf(stderr, "litmus: %s w=%u: %s\n", t->name, c->width, why); return 3; }  /* [relay] tagged */
+  printf("CHECK %s w=%u ok\n", t->name, c->width);
   return 0;
 }
 
 static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b = r; } return a; }
 
 static int usage(void) {
-  fprintf(stderr, "usage: litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
+  fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu] TEST...\n");
   return 2;
 }
 
 int main(int argc, char **argv) {
   struct cfg c = {.K = 256, .n = 1000000, .line = 64, .stride = 1, .width = 8, .shuf = 1,
                   .warm = 1, .cpu = {0, 1}, .secs = 1.0, .seed = 1, .label = "-"};
-  int i = 1;
+  int i = 1, check = 0;
   if (argc == 2 && !strcmp(argv[1], "-hwcap")) {
     unsigned long h = getauxval(AT_HWCAP);
     printf("# hwcap atomics %d lrcpc %d\n", !!(h & (1ul << 8)), !!(h & (1ul << 15)));
@@ -460,6 +552,7 @@ int main(int argc, char **argv) {
   }
   for (; i < argc && argv[i][0] == '-'; i += 2) {
     const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
+    if (!strcmp(o, "-check")) { check = 1; i--; continue; }
     if (!v) return usage();
     if (!strcmp(o, "-K")) c.K = strtoul(v, 0, 10);
     else if (!strcmp(o, "-order")) {
@@ -475,7 +568,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(o, "-seed")) c.seed = strtoull(v, 0, 10);
     else if (!strcmp(o, "-label")) c.label = v;
     else if (!strcmp(o, "-selftest")) {
-      if (!strcmp(v, "drop")) c.selftest = 1; else if (!strcmp(v, "range")) c.selftest = 2; else return usage();
+      if (!strcmp(v, "drop")) c.selftest = 1; else if (!strcmp(v, "range")) c.selftest = 2;
+      else if (!strcmp(v, "perm")) c.selftest = 3; else if (!strcmp(v, "cpu")) c.selftest = 4; else return usage();
     }
     else if (!strcmp(o, "-delay")) {
       if (sscanf(v, "%u:%u", &c.delay[0], &c.delay[1]) != 2) return usage();
@@ -483,15 +577,15 @@ int main(int argc, char **argv) {
     else return usage();
   }
   if (i >= argc || c.K == 0 || c.line < 8 || (c.line & (c.line - 1)) || widx(c.width) < 0 ||
-      c.cpu[0] == c.cpu[1] || c.stride == 0 || gcd(c.stride, c.K) != 1) {
+      c.cpu[0] == c.cpu[1] || c.stride == 0 || gcd(c.stride, c.K) != 1 || (check && c.K % 4)) {
     if (i < argc && c.K && c.stride && gcd(c.stride, c.K) != 1)
-      fprintf(stderr, "litmus: stride %u is not coprime to K = %zu\n", c.stride, c.K);
+      fprintf(stderr, "litmus: [harness] stride %u is not coprime to K = %zu\n", c.stride, c.K);
     return usage();
   }
   cpu_set_t avail;
   if (sched_getaffinity(0, sizeof avail, &avail) ||
       !CPU_ISSET(c.cpu[0], &avail) || !CPU_ISSET(c.cpu[1], &avail)) {
-    fprintf(stderr, "litmus: CPUs %d and %d are not both available\n", c.cpu[0], c.cpu[1]);
+    fprintf(stderr, "litmus: [harness] CPUs %d and %d are not both available\n", c.cpu[0], c.cpu[1]);
     return 2;
   }
   for (; i < argc; i++) {
@@ -500,8 +594,8 @@ int main(int argc, char **argv) {
       if (!strcmp(TESTS[k].name, argv[i])) t = &TESTS[k];
     for (size_t k = 0; k < sizeof GTESTS / sizeof GTESTS[0]; k++)
       if (GTESTS[k].name && !strcmp(GTESTS[k].name, argv[i])) t = &GTESTS[k];
-    if (!t) { fprintf(stderr, "litmus: unknown test %s\n", argv[i]); return 2; }
-    int r = run_batch(&c, t);
+    if (!t) { fprintf(stderr, "litmus: [harness] unknown test %s\n", argv[i]); return 2; }
+    int r = check ? probe(&c, t) : run_batch(&c, t);
     if (r) return r;
   }
   return 0;

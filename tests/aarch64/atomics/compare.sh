@@ -21,41 +21,45 @@
 #     aliases read as `ld<op>` with a zero destination); register numbers and every other
 #     instruction left out;
 #   - the loop shape: the number of backward branches to a load-exclusive;
-#   - calls: the number of bl, blr and br instructions, of CALL26 and JUMP26 relocations, and of
-#     branches whose resolved target is outside the function's extent (one per address).
+#   - calls: the number of bl, blr and br instructions, of branch relocations (CALL26, JUMP26,
+#     CONDBR19 and TSTBR14: a branch to another section or symbol), and of branches whose
+#     resolved target is outside the function's extent (one per address).
 # The retry expectation comes from the instruction family, not the other side: a function with a
 # load-exclusive has exactly one back-edge to one, unless its row is a weak compare-exchange,
 # which has none; a function without one has none. Both sides must meet it, have no call, and
 # have equal keys, exactly. Each row gives a ledger line `RUN gcc ROW@gcc-VERSION - done
 # insns=OURS,GCC|fail WHY`, and `matrix.py join gcc` must find every row done, with its evidence.
-# A function name defined twice in an object is an error, and a GCC peer defined in more than
-# one of the three path objects fails its row.
+# A function name defined twice in an object is an error; a row's GCC peer must be defined in its
+# own path's object, and in no other.
 #
-# The clean comparison must pass first. Then the negative controls run, each printed `control NAME:
-# caught`: the gcc join must refuse its ledger with a record removed, repeated, without its
-# evidence, or with evidence of the wrong arity; each mutant (one row of atomics.s edited by
-# lib.sh's atomics_mutate, or the GCC side's C changed) must assemble and fail on exactly its row,
-# with the key named here: ordering dropped from a load and a store, ldapr strengthened to ldar,
-# swpal weakened to swpa (sequence), a release fence's dmb ish as dmb ishld (barrier operand), an
-# 8-byte load's register as w (width), a byte ldxrb as ldxrh (size suffix), an ldadda's destination
-# the zero register (zero destination), a strong compare-exchange exiting on a store failure and an
-# LSE-path fetch_nand without its back-edge (retry expectation), a clrex inserted (sequence), a
-# function deleted (missing function), a row's C function dropped (missing GCC peer), a baseline
-# row's C function also in the rcpc object (duplicate GCC peer), a call inserted, a tail branch to a
-# local label outside the function, resolved by `as` with no relocation, and a branch to an
-# unlabelled helper just past the function's ELF extent (calls), and an 8-byte store split into two
-# 4-byte stores (sequence). Last, `matrix.py claims` must find every claim of compare.sh in
-# docs/ASM-aarch64.md's table with all its controls caught.
+# Every failure names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The claims and their
+# controls"). The clean comparison must pass first. Then the negative controls run, each
+# recorded with its diagnostic and printed `control NAME: caught`: the gcc join must refuse its
+# ledger with a record removed, repeated, without its evidence, or with evidence of the wrong
+# arity; each mutant (one row of atomics.s edited by lib.sh's atomics_mutate, or the GCC side's C
+# changed) must assemble and fail on exactly its row: ordering dropped from a load and a store,
+# ldapr strengthened to ldar, swpal weakened to swpa (sequence), a release fence's dmb ish as dmb
+# ishld (barrier operand), an 8-byte load's register as w (width), a byte ldxrb as ldxrh (size
+# suffix), an ldadda's destination the zero register (zero destination), a strong
+# compare-exchange exiting on a store failure and an LSE-path fetch_nand without its back-edge
+# (retry expectation), a clrex inserted (sequence), a function deleted (missing function), a row's
+# C function dropped (missing GCC peer), a baseline row's C function also in the rcpc object
+# (duplicate GCC peer), a baseline row's C function moved to the lse object (a peer from another
+# path), a call inserted, a tail branch to a local label outside the function, resolved by `as`
+# with no relocation, a branch to an unlabelled helper just past the function's ELF extent, and a
+# cbz to a helper in another section (calls), and an 8-byte store split into two 4-byte stores
+# (sequence). Last, `matrix.py claims` must find the claims table equal to the sources' ids and
+# every control of compare.sh caught by its own claim.
 set -uo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../../.."
 dir=tests/aarch64/atomics
 . "$dir/lib.sh"
-lake build a64-atomics-gen >/dev/null || { echo "a64-atomics-gcc: build failed"; exit 2; }
+lake build a64-atomics-gen >/dev/null || { echo "a64-atomics-gcc: [harness] build failed"; exit 2; }
 gen=$PWD/.lake/build/bin/a64-atomics-gen
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
-bad() { echo "a64-atomics-gcc: FAIL: $*"; fail=1; }
+bad() { echo "a64-atomics-gcc: FAIL: $*"; fail=1; }  # [relay] each caller's message is tagged
 ver=gcc-$(gcc -dumpfullversion)
 echo "a64-atomics-gcc: $(command -v gcc): $(gcc --version | head -1) ($ver); as: $(as --version | head -1); objdump: $(objdump --version | head -1)"
 
@@ -107,13 +111,15 @@ def keys(od):
     for line in open(od[:-3] + '.sym'):
         m = re.match(r'^([0-9a-f]+)\s.*\sF\s+(\S+)\s+([0-9a-f]+)\s+(\S+)$', line.rstrip())
         if m and m.group(2) != '*UND*':
-            if m.group(4) in syms: sys.exit(f'compare: {od}: two functions named {m.group(4)}')
+            if m.group(4) in syms: sys.exit(f'compare: [harness] {od}: two functions named {m.group(4)}')
             syms[m.group(4)] = (m.group(2), int(m.group(1), 16), int(m.group(3), 16))
     ins, sec = {}, None
     for line in open(od):
         m = re.match(r'^Disassembly of section (\S+):$', line)
         if m: sec = m.group(1); continue
-        m = re.match(r'^\s*([0-9a-f]+):\s+R_AARCH64_(CALL26|JUMP26)', line)
+        # A branch relocation: the branch's target is another section or symbol, resolved at
+        # link time, whatever its operand shows.
+        m = re.match(r'^\s*([0-9a-f]+):\s+R_AARCH64_(CALL26|JUMP26|CONDBR19|TSTBR14)\b', line)
         if m: ins.setdefault(sec, []).append((int(m.group(1), 16), 'RELOC', '')); continue
         m = re.match(r'^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$', line)
         if m: ins.setdefault(sec, []).append((int(m.group(1), 16), m.group(2), m.group(3).split('//')[0].strip()))
@@ -148,39 +154,41 @@ def keys(od):
     return out
 
 def why(a, b):
-    """The key two different sequences differ in."""
-    if len(a) != len(b): return 'sequence'
+    """The key two different sequences differ in, with its claim."""
+    if len(a) != len(b): return '[claim gcc.sequence] sequence'
     for x, y in zip(a, b):
         if x == y: continue
         xm, ym = x.split(':'), y.split(':')
-        if xm[0] in ('dmb', 'dsb') and xm[0] == ym[0]: return 'barrier operand'
-        if xm[0] == ym[0] and len(xm) > 2 and len(ym) > 2 and xm[1] == ym[1]: return 'zero destination'
-        if xm[0] == ym[0]: return 'width'
-        if re.sub(r'[bh]$', '', xm[0]) == re.sub(r'[bh]$', '', ym[0]): return 'size suffix'
-        return 'sequence'
-    return 'sequence'
+        if xm[0] in ('dmb', 'dsb') and xm[0] == ym[0]: return '[claim gcc.barrier] barrier operand'
+        if xm[0] == ym[0] and len(xm) > 2 and len(ym) > 2 and xm[1] == ym[1]: return '[claim gcc.zero-destination] zero destination'
+        if xm[0] == ym[0]: return '[claim gcc.width] width'
+        if re.sub(r'[bh]$', '', xm[0]) == re.sub(r'[bh]$', '', ym[0]): return '[claim gcc.suffix] size suffix'
+        return '[claim gcc.sequence] sequence'
+    return '[claim gcc.sequence] sequence'
+
+PATHS = ['baseline', 'rcpc', 'lse']
 
 def compare(matrix, ours_od, gcc_ods, comp):
-    ours, gcc, dups = keys(ours_od), {}, set()
-    for g in gcc_ods:
-        for fn, k in keys(g).items():
-            if fn in gcc: dups.add(fn)
-            gcc[fn] = k
+    """GCC_ODS: the baseline, rcpc and lse objects' disassemblies, in that order."""
+    ours, gcc = keys(ours_od), {p: keys(g) for p, g in zip(PATHS, gcc_ods)}
     for r in rows(matrix):
-        i, n = rid(r), fname(r)
+        i, n, path = rid(r), fname(r), r[4]
         case = f'RUN gcc {i}@{comp} -'
-        if n not in ours: print(f'{case} fail missing function: no {n} in atomics.o'); continue
-        if n not in gcc: print(f'{case} fail missing GCC peer: no {n} in GCC\'s objects'); continue
-        if n in dups: print(f'{case} fail duplicate GCC peer: {n} in more than one of GCC\'s objects'); continue
+        where = [p for p in PATHS if n in gcc[p]]
+        if n not in ours: print(f'{case} fail [claim gcc.present] missing function: no {n} in atomics.o'); continue
+        if not where: print(f'{case} fail [claim gcc.present] missing GCC peer: no {n} in GCC\'s objects'); continue
+        if len(where) > 1: print(f'{case} fail [claim gcc.unique-peer] duplicate GCC peer: {n} in the {" and ".join(where)} objects'); continue
+        if where != [path]: print(f'{case} fail [claim gcc.peer-path] the GCC peer {n} is in the {where[0]} object, not the {path} one'); continue
+        peer = gcc[path][n]
         errs = []
-        for side, (seq, back, calls, _) in (('ours', ours[n]), ('gcc', gcc[n])):
+        for side, (seq, back, calls, _) in (('ours', ours[n]), ('gcc', peer)):
             ldx = any(LDX.match(t.split(':')[0]) for t in seq)
             want = 1 if ldx and r[0] != 'cas_weak' else 0
-            if back != want: errs.append(f'retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
-            if calls: errs.append(f'calls: {side} has {calls}')
-        if not errs and ours[n][:3] != gcc[n][:3]:
-            errs.append(f'{why(ours[n][0], gcc[n][0])}: ours {" ".join(ours[n][0])} | gcc {" ".join(gcc[n][0])}')
-        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][3]},{gcc[n][3]}'))
+            if back != want: errs.append(f'[claim gcc.retry] retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
+            if calls: errs.append(f'[claim gcc.calls] calls: {side} has {calls}')
+        if not errs and ours[n][:3] != peer[:3]:
+            errs.append(f'{why(ours[n][0], peer[0])}: ours {" ".join(ours[n][0])} | gcc {" ".join(peer[0])}')  # [relay] why() names the claim
+        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][3]},{peer[3]}'))  # [relay] errs are tagged
 
 a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
@@ -190,17 +198,17 @@ elif a[0] == 'keys':
 PY
 py() { python3 -I "$tmp/cmp.py" "$@"; }
 
-"$gen" 1 "$tmp" > "$tmp/gen.log" 2>&1 || { echo "a64-atomics-gcc: the generator failed"; tail -5 "$tmp/gen.log"; exit 1; }
-python3 -I "$dir/matrix.py" check "$dir/matrix.txt" "$tmp/matrix.txt" || exit 1
+"$gen" 1 "$tmp" > "$tmp/gen.log" 2>&1 || { echo "a64-atomics-gcc: the generator failed: $(tail -3 "$tmp/gen.log")"; exit 1; }  # [relay] its diagnostic
+python3 -I "$dir/matrix.py" check "$dir/matrix.txt" "$tmp/matrix.txt" || exit 1  # [relay] matrix.py's diagnostic
 declare -A march=([baseline]=armv8-a [rcpc]=armv8-a+rcpc [lse]=armv8-a+lse)
-# gccobj DIR [DROP [DUP]]: compile each path's C (without row DROP; with the baseline row DUP's
-# function also in the rcpc object) and disassemble it, with its symbol table.
+# gccobj DIR [DROP [DUP [TO]]]: compile each path's C (without row DROP; with the baseline row
+# DUP's function also in the TO object, default rcpc) and disassemble it, with its symbol table.
 gccobj() {
   local d=$1 p
   mkdir -p "$d"
   for p in baseline rcpc lse; do
     py csrc "$dir/matrix.txt" $p "${2:-}" > "$d/$p.c" || return 1
-    if [ -n "${3:-}" ] && [ $p = rcpc ]; then
+    if [ -n "${3:-}" ] && [ $p = "${4:-rcpc}" ]; then
       py csrc "$dir/matrix.txt" baseline | grep -F " lxa_a_$(echo "$3" | sed 's/\.-//g; s/\./_/g')(" >> "$d/$p.c" || return 1
     fi
     gcc -O2 -mno-outline-atomics -march="${march[$p]}" -c -o "$d/$p.o" "$d/$p.c" &&
@@ -212,18 +220,19 @@ ours() {
   as --fatal-warnings -o "${1%.s}.o" "$1" 2> "${1%.s}.err" || { head -3 "${1%.s}.err"; return 1; }
   objdump -dr --no-show-raw-insn "${1%.s}.o" > "${1%.s}.od" && objdump -t "${1%.s}.o" > "${1%.s}.sym"
 }
-gccobj "$tmp/gcc" || { echo "a64-atomics-gcc: GCC failed"; exit 1; }
-ours "$tmp/atomics.s" || { echo "a64-atomics-gcc: as rejects atomics.s"; exit 1; }
+gccobj "$tmp/gcc" || { echo "a64-atomics-gcc: [harness] GCC failed"; exit 1; }
+ours "$tmp/atomics.s" || { echo "a64-atomics-gcc: [harness] as rejects atomics.s"; exit 1; }
 cmpw() { py compare "$dir/matrix.txt" "$1" "$ver" "$2/baseline.od" "$2/rcpc.od" "$2/lse.od"; }
 cmpw "$tmp/atomics.od" "$tmp/gcc" > "$tmp/ledger"
-grep ' fail ' "$tmp/ledger" | head -20 | sed 's/^/a64-atomics-gcc: FAIL: /'
-python3 -I "$dir/matrix.py" join gcc "$tmp/ledger" --compilers "$ver" || { bad "the clean comparison"; exit 1; }
+grep ' fail ' "$tmp/ledger" | head -20 | sed 's/^/a64-atomics-gcc: FAIL: /'  # [relay] the ledger's tagged failures
+python3 -I "$dir/matrix.py" join gcc "$tmp/ledger" --compilers "$ver" || { bad "the clean comparison"; exit 1; }  # [relay]
 # The negative controls: each must be caught, and docs/ASM-aarch64.md's claims table must give
 # every claim of compare.sh at least one, all caught (matrix.py claims).
 : > "$tmp/controls"
-control() { # NAME caught|missed DETAIL
-  echo "$1 $2" >> "$tmp/controls"
-  if [ "$2" = caught ]; then echo "control $1: caught${3:+ ($3)}"; else bad "control $1: not caught${3:+ ($3)}"; fi
+control() { # NAME caught|missed DIAGNOSTIC: recorded for the claims check
+  printf '%s %s %s\n' "$1" "$2" "$(tr '\n' ' ' <<< "${3:-}")" >> "$tmp/controls"
+  if [ "$2" = caught ]; then echo "control $1: caught (${3:-})" | cut -c1-220
+  else echo "control $1: NOT CAUGHT (${3:-})" | cut -c1-260; fi
 }
 # The gcc join refuses its ledger with a row's record removed, repeated, without its evidence,
 # or with evidence of the wrong arity.
@@ -233,62 +242,70 @@ awk -v c="$r1" '{ print } $3 == c { print }' "$tmp/ledger" > "$tmp/l-dup"
 awk -v c="$r1" '$3 == c { print $1, $2, $3, $4, $5; next } { print }' "$tmp/ledger" > "$tmp/l-noevidence"
 awk -v c="$r1" '$3 == c { $6 = "insns=5" } { print }' "$tmp/ledger" > "$tmp/l-arity"
 for v in removed dup noevidence arity; do
-  if python3 -I "$dir/matrix.py" join gcc "$tmp/l-$v" --compilers "$ver" > /dev/null; then
+  if d=$(python3 -I "$dir/matrix.py" join gcc "$tmp/l-$v" --compilers "$ver"); then
     control "gcc-join-$v" missed "$r1"
-  else control "gcc-join-$v" caught "$r1"; fi
+  else control "gcc-join-$v" caught "$(grep -m1 -F FAIL <<< "$d")"; fi  # [relay] reads the join's diagnostic
 done
 
-# The mutants: NAME ROW KEY, then the edits of ROW's function in atomics.s.
+# The mutants: NAME ROW, then the edits of ROW's function in atomics.s. Exactly ROW must fail.
 judge() {
-  local name=$1 row=$2 key=$3 l=$4 got
+  local name=$1 row=$2 l=$3 got
   got=$(grep -c ' fail ' "$l")
-  if [ "$got" = 1 ] && grep -q "^RUN gcc $row@$ver - fail $key:" "$l"; then
-    control "$name" caught "$(grep ' fail ' "$l" | cut -d' ' -f6- | cut -c1-140)"
+  if [ "$got" = 1 ] && grep -q "^RUN gcc $row@$ver - fail " "$l"; then
+    control "$name" caught "$(grep ' fail ' "$l" | cut -d' ' -f6- | cut -c1-160)"
   else
-    control "$name" missed "want exactly $row failing on $key; $got rows fail: $(grep ' fail ' "$l" | head -2 | cut -c1-200)"
+    control "$name" missed "want exactly $row failing; $got rows fail: $(grep ' fail ' "$l" | head -2 | cut -c1-200)"
   fi
 }
 mut() {
-  local name=$1 row=$2 key=$3 m=$tmp/mut/$1; shift 3
+  local name=$1 row=$2 m=$tmp/mut/$1; shift 2
   mkdir -p "$m"
   local fn="lxa_a_$(echo "$row" | sed 's/\.-//g; s/\./_/g')"
   atomics_mutate "$tmp/atomics.s" "$m/atomics.s" "$fn" "$@" || { control "$name" missed "the edit does not apply"; return; }
   ours "$m/atomics.s" || { control "$name" missed "does not assemble"; return; }
   cmpw "$m/atomics.od" "$tmp/gcc" > "$m/ledger"
-  judge "$name" "$row" "$key" "$m/ledger"
+  judge "$name" "$row" "$m/ledger"
 }
-mut load-relaxed load.4.acquire.-.baseline sequence 's/^\tldar /\tldr /1'
-mut store-relaxed store.4.release.-.baseline sequence 's/^\tstlr /\tstr /1'
-mut rcpc-stronger load.4.acquire.-.rcpc sequence 's/^\tldapr /\tldar /1'
-mut swp-acquire exchange.4.seq_cst.-.lse sequence 's/^\tswpal /\tswpa /1'
-mut fence-ishld fence.-.release.-.baseline 'barrier operand' 's/^\tdmb ish$/\tdmb ishld/1'
-mut load-w load.8.acquire.-.baseline width 's/^\tldar x(\d+), /\tldar w\1, /1'
-mut ldxrh fetch_add.1.relaxed.-.baseline 'size suffix' 's/^\tldxrb /\tldxrh /1'
-mut ldadda-zero fetch_add.4.acquire.-.lse 'zero destination' 's/^\tldadda (w\d+), w\d+, /\tldadda \1, wzr, /1'
-mut strong-weak-exit cas_strong.4.relaxed.relaxed.baseline 'retry expectation' 's/^\tcbnz (w\d+), (\.La\d+)_retry$/\tcbnz \1, \2_fail/1'
-mut nand-no-loop fetch_nand.4.relaxed.-.lse 'retry expectation' 'd/^\tcbnz /1'
-mut clrex load.4.relaxed.-.baseline sequence 'i/^\tret$/1/\tclrex'
-mut call load.4.relaxed.-.baseline calls 'i/^\tret$/1/\tbl lxa_atomics_nowhere'
-mut tail-branch load.4.relaxed.-.baseline calls 's/^\tret$/\tb .Lend_lxa_a_load_1_relaxed_baseline/1'
+mut load-relaxed load.4.acquire.-.baseline 's/^\tldar /\tldr /1'
+mut store-relaxed store.4.release.-.baseline 's/^\tstlr /\tstr /1'
+mut rcpc-stronger load.4.acquire.-.rcpc 's/^\tldapr /\tldar /1'
+mut swp-acquire exchange.4.seq_cst.-.lse 's/^\tswpal /\tswpa /1'
+mut fence-ishld fence.-.release.-.baseline 's/^\tdmb ish$/\tdmb ishld/1'
+mut load-w load.8.acquire.-.baseline 's/^\tldar x(\d+), /\tldar w\1, /1'
+mut ldxrh fetch_add.1.relaxed.-.baseline 's/^\tldxrb /\tldxrh /1'
+mut ldadda-zero fetch_add.4.acquire.-.lse 's/^\tldadda (w\d+), w\d+, /\tldadda \1, wzr, /1'
+mut strong-weak-exit cas_strong.4.relaxed.relaxed.baseline 's/^\tcbnz (w\d+), (\.La\d+)_retry$/\tcbnz \1, \2_fail/1'
+mut nand-no-loop fetch_nand.4.relaxed.-.lse 'd/^\tcbnz /1'
+mut clrex load.4.relaxed.-.baseline 'i/^\tret$/1/\tclrex'
+mut call load.4.relaxed.-.baseline 'i/^\tret$/1/\tbl lxa_atomics_nowhere'
+mut tail-branch load.4.relaxed.-.baseline 's/^\tret$/\tb .Lend_lxa_a_load_1_relaxed_baseline/1'
 # A branch to an unlabelled helper just past the function's ELF extent (objdump prints it as
 # the function's continuation), the ldar left unreachable.
-mut helper-outside load.4.acquire.-.baseline calls 's/^\tldar (w\d+), (\[x\d+\])$/\tb .Lxhelper\n\tldar \1, \2/1' \
+mut helper-outside load.4.acquire.-.baseline 's/^\tldar (w\d+), (\[x\d+\])$/\tb .Lxhelper\n\tldar \1, \2/1' \
   's/^(\.Lend_lxa_a_load_4_acquire_baseline:)$/\1\n.Lxhelper:\n\tret/1'
-mut split-store store.8.relaxed.-.baseline sequence 's/^\tstr x(\d+), \[(x\d+)\]$/\tstr w\1, [\2]\n\tstr w\1, [\2, #4]/1'
-# A function deleted, a GCC peer missing, and a GCC peer defined in two path objects.
+# A cbz to a helper in another section: its operand shows the branch's own address, and only
+# its CONDBR19 relocation shows where it goes.
+mut cross-section load.4.acquire.-.baseline 's/^\tldar (w\d+), (\[x\d+\])$/\tcbz \1, .Lxother\n\tldar \1, \2/1' \
+  's/^(\.Lend_lxa_a_load_4_acquire_baseline:)$/\1\n\t.pushsection .text.lxa_other,"ax",@progbits\n.Lxother:\n\tret\n\t.popsection/1'
+mut split-store store.8.relaxed.-.baseline 's/^\tstr x(\d+), \[(x\d+)\]$/\tstr w\1, [\2]\n\tstr w\1, [\2, #4]/1'
+# A function deleted, a GCC peer missing, a GCC peer defined in two path objects, and one
+# defined only in another path's object.
 fn=lxa_a_load_2_seq_cst_baseline
 mkdir -p "$tmp/mut/deleted"
 sed "/^$fn:\$/,/^\t\.size $fn,/d" "$tmp/atomics.s" > "$tmp/mut/deleted/atomics.s"
 if ours "$tmp/mut/deleted/atomics.s"; then
   cmpw "$tmp/mut/deleted/atomics.od" "$tmp/gcc" > "$tmp/mut/deleted/ledger"
-  judge deleted load.2.seq_cst.-.baseline 'missing function' "$tmp/mut/deleted/ledger"
+  judge deleted load.2.seq_cst.-.baseline "$tmp/mut/deleted/ledger"
 else control deleted missed "does not assemble"; fi
-gccobj "$tmp/mut/nopeer" exchange.2.acq_rel.-.rcpc || bad "mutant nopeer: GCC failed"
+gccobj "$tmp/mut/nopeer" exchange.2.acq_rel.-.rcpc || bad "[harness] mutant nopeer: GCC failed"
 cmpw "$tmp/atomics.od" "$tmp/mut/nopeer" > "$tmp/mut/nopeer.ledger"
-judge nopeer exchange.2.acq_rel.-.rcpc 'missing GCC peer' "$tmp/mut/nopeer.ledger"
-gccobj "$tmp/mut/duppeer" "" load.4.acquire.-.baseline || bad "mutant dup-peer: GCC failed"
+judge nopeer exchange.2.acq_rel.-.rcpc "$tmp/mut/nopeer.ledger"
+gccobj "$tmp/mut/duppeer" "" load.4.acquire.-.baseline || bad "[harness] mutant dup-peer: GCC failed"
 cmpw "$tmp/atomics.od" "$tmp/mut/duppeer" > "$tmp/mut/duppeer.ledger"
-judge dup-peer load.4.acquire.-.baseline 'duplicate GCC peer' "$tmp/mut/duppeer.ledger"
-python3 -I "$dir/matrix.py" claims docs/ASM-aarch64.md compare "$tmp/controls" || fail=1
+judge dup-peer load.4.acquire.-.baseline "$tmp/mut/duppeer.ledger"
+gccobj "$tmp/mut/movedpeer" load.4.acquire.-.baseline load.4.acquire.-.baseline lse || bad "[harness] mutant moved-peer: GCC failed"
+cmpw "$tmp/atomics.od" "$tmp/mut/movedpeer" > "$tmp/mut/movedpeer.ledger"
+judge moved-peer load.4.acquire.-.baseline "$tmp/mut/movedpeer.ledger"
+python3 -I "$dir/matrix.py" claims docs/ASM-aarch64.md compare "$tmp/controls" || fail=1  # [relay] its diagnostics
 [ $fail -eq 0 ] && echo "a64-atomics-gcc: OK" || echo "a64-atomics-gcc: FAILED"
 exit $fail

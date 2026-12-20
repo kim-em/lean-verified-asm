@@ -22,9 +22,11 @@ import AArch64Asm.Interface
   drawn from `SEED`, distinct, from `x0`–`x29`; the driver sets them through
   `tests/aarch64/atomics/call.S`.
 * `atomics_forced.s`: per weak compare-exchange row on an exclusive path, `lxa_f_<id>`: the block
-  with a `clrex` just before its one store-exclusive (which then always fails) and, at the fail
-  label, a store of the poison register `xP` to the expected slot before the writeback. The
-  slot holds the observation afterwards only if the writeback ran.
+  with a `clrex` just before its one store-exclusive (which then always fails), `add xK, xS, #0`
+  just after it (the counter register `xK` gets its status, which the driver requires to be 1:
+  the store-exclusive ran and failed) and, at the fail label, a store of the poison register `xP`
+  to the expected slot before the writeback. The slot holds the observation afterwards only if
+  the writeback ran.
 * `atomics_retry.s`: per row whose block is an exclusive retry loop (every exclusive block but the
   weak compare-exchange, whose failed store exits), `lxa_r_<id>`: the block with
   `sub xK, xK, #1; cbnz xK, inj; str{b,h} xI, [a]; clrex; inj:` just before its one
@@ -49,6 +51,13 @@ registers has the same code, clobbers and role registers as on the one path whos
 operation reads (`rcpc` for loads, `lse` for exchange, `fetch_op` and compare-exchange, and the
 baseline for stores and fences), and that the row's own path gives that code too when it is not
 the path read: each operation reads one feature only.
+
+Each of its failures names its claim (`docs/ASM-aarch64.md`, "The claims and their controls"),
+or `[harness]` for one of its own. `LXA_ATOMICS_GEN_SELFTEST` breaks one check's input, for
+`run.sh`'s controls: `combined` (the first exchange row's `lse+rcpc` block requested on the
+baseline instead), `own` (the first `rcpc` acquire load's own read path requested as the
+baseline), `legality` (the first accepted row treated as refused) and `checked` (the first `lse`
+row's function checked without LSE).
 -/
 
 open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Atomic
@@ -251,24 +260,28 @@ def program (code : Code) (name : String) : AArch64Asm.Program :=
 def emitFn (p : Path) (code : Code) (name : String) : Except String String :=
   match AArch64Asm.emit { codeModel := .pie, features := p.features } (program code name) with
   | .ok s => .ok s
-  | .error es => .error (s!"{name}: check: " ++ "; ".intercalate (es.toList.take 5 |>.map toString))
+  | .error es => .error (s!"[claim gen.checked] {name}: check: " ++ "; ".intercalate (es.toList.take 5 |>.map toString))
 
 /-- Insert `ins` before the one directive satisfying `at`; an error unless there is exactly one. -/
 def insertBefore (what : String) (at? : Directive → Bool) (new : Code) (c : Code) :
     Except String Code :=
   match (c.zipIdx.filter fun (d, _) => at? d) with
   | [(_, i)] => .ok (c.take i ++ new ++ c.drop i)
-  | xs => .error s!"{what}: {xs.length} insertion points, not 1"
+  | xs => .error s!"[harness] {what}: {xs.length} insertion points, not 1"
 
 /-- The forced weak failure's copy (see the module documentation). -/
 def forcedCopy (w : Width) (g : Regs) (l : Labels) (c : Code) : Except String Code := do
   let c ← insertBefore "forced: the store-exclusive" isStoreExcl [ins .CLREX] c
+  -- Its status into xK, just after it: inserted before the directive that follows it.
+  let c ← match c.zipIdx.filter (fun (d, _) => isStoreExcl d) with
+    | [(_, i)] => .ok (c.take (i + 1) ++ [Frame.addImm (Frame.xs g.k) (Frame.xs g.st) 0] ++ c.drop (i + 1))
+    | xs => .error s!"[harness] forced: the store-exclusive: {xs.length} insertion points, not 1"
   -- The poison store goes just after the fail label, before the writeback: inserted before the
   -- directive that follows the label.
   let isFail (d : Directive) : Bool := match d with | .label x => x == l.fail | _ => false
   match c.zipIdx.filter (fun (d, _) => isFail d) with
   | [(_, i)] => .ok (c.take (i + 1) ++ [strW w g.p g.e] ++ c.drop (i + 1))
-  | xs => .error s!"forced: the fail label: {xs.length} insertion points, not 1"
+  | xs => .error s!"[harness] forced: the fail label: {xs.length} insertion points, not 1"
 
 /-- The injected retry's copy (see the module documentation). -/
 def retryCopy (w : Width) (g : Regs) (l : Labels) (c : Code) : Except String Code :=
@@ -294,26 +307,30 @@ def regC (r : Option XReg) : String := match r with
 def bit (b : Bool) : Nat := if b then 1 else 0
 
 /-- The checks and outputs of one accepted row. -/
-def doRow (o : Out) (n : Nat) (row : Row) (g : Regs) : Except String Out := do
+def doRow (o : Out) (n : Nat) (row : Row) (g : Regs) (selftest : String := "") :
+    Except String Out := do
   let l := labelsFor n
   let s := row.spec g l
-  let b ← (inlineBlock row.path s).mapError (s!"{row.id}: refused: " ++ ·)
+  let b ← (inlineBlock row.path s).mapError (s!"[harness] {row.id}: refused: " ++ ·)
   -- D1: lse+rcpc and the path read give the row's code, clobbers and roles.
-  let both ← (inlineBlock { lse := true, rcpc := true } s).mapError (s!"{row.id}: lse+rcpc: " ++ ·)
-  let rd ← (inlineBlock (readPath row.op) s).mapError (s!"{row.id}: read path: " ++ ·)
+  let combined : Path := if selftest == "combined" && row.op == .exchange then {} else { lse := true, rcpc := true }
+  let both ← (inlineBlock combined s).mapError (s!"[harness] {row.id}: lse+rcpc: " ++ ·)
+  let rd ← (inlineBlock (readPath row.op) s).mapError (s!"[harness] {row.id}: read path: " ++ ·)
   let same (x y : InlineBlock) : Bool :=
     text x.prog == text y.prog && x.clobbers.xregs == y.clobbers.xregs &&
       x.clobbers.nzcv == y.clobbers.nzcv && x.clobbers.excl == y.clobbers.excl &&
       x.spec.roles x.path == y.spec.roles y.path
-  unless same both rd do throw s!"{row.id}: lse+rcpc differs from {(readPath row.op).name}"
+  unless same both rd do throw s!"[claim gen.combined] {row.id}: lse+rcpc differs from {(readPath row.op).name}"
   let ownRead : Path := { lse := row.path.lse && (readPath row.op).lse,
                           rcpc := row.path.rcpc && (readPath row.op).rcpc }
-  let own ← (inlineBlock ownRead s).mapError (s!"{row.id}: own read path: " ++ ·)
-  unless same b own do throw s!"{row.id}: {row.path.name} differs from {ownRead.name}"
+  let ownRead : Path :=
+    if selftest == "own" && row.op == .load && row.success == .acquire && row.path.rcpc then {} else ownRead
+  let own ← (inlineBlock ownRead s).mapError (s!"[harness] {row.id}: own read path: " ++ ·)
+  unless same b own do throw s!"[claim gen.own-path] {row.id}: {row.path.name} differs from {ownRead.name}"
   -- The function and the test-only copies.
   let w := row.width.getD .b8
   let fn := s!"lxa_a_{row.sym}"
-  let src ← emitFn row.path b.prog fn
+  let src ← emitFn (if selftest == "checked" && row.path.lse then {} else row.path) b.prog fn
   let forcedRow := (match row.op with | .cas true => true | _ => false) && !row.path.lse
   let excl := b.clobbers.excl && (match row.op with | .cas true => false | _ => true)
   let mut o := { o with rows := o.rows.push row, matrix := o.matrix ++ row.line ++ "\n",
@@ -425,8 +442,8 @@ def sideText (p : Path) (w : Width) (sb : Bool) (ops : List LOp) (n : Nat) :
     let row : Row := { path := p, op := o.op, width := if o.op == .fence then none else some w,
                        success := o.ord, failure := none }
     let g := if sb && o.op == .load then readRegs else writeRegs
-    let b ← (inlineBlock p (row.spec g (labelsFor (n + k)))).mapError
-      (s!"litmus {row.id}: refused: " ++ ·)
+    let b ← (inlineBlock p (row.spec g (labelsFor (n + k)))).mapError  -- [harness]
+      (s!"[harness] litmus {row.id}: refused: " ++ ·)
     discard <| emitFn p b.prog s!"lxa_lcheck_{n + k}"
     -- One instruction per line, tab-indented like the emitter's (labels at the margin).
     out := out ++ (text b.prog).map fun l =>
@@ -447,7 +464,7 @@ def mutate (m : Mut) (ls : List String) : Except String (List String) := do
       let rest := (l.toList.dropWhile Char.isWhitespace).drop (m.src ++ suf).length
       ["\t" ++ m.dst ++ suf ++ String.ofList rest]
     return ls.take i ++ new ++ ls.drop (i + 1)
-  | xs => throw s!"mutant {m.name}: {xs.length} lines match {m.src}, not 1"
+  | xs => throw s!"[harness] mutant {m.name}: {xs.length} lines match {m.src}, not 1"
 
 /-- A kernel: the loop around one instance's accesses (`body`). Per instance, `x1` is
 `mine[i]`, `x10` is `other[i]` (the MP writer's data in `x9`, the reader's in `x9` too). -/
@@ -532,25 +549,27 @@ def note : String := "\t.section .note.GNU-stack,\"\",@progbits\n"
 
 def main (args : List String) : IO UInt32 := do
   let [seedS, out] := args
-    | IO.eprintln "usage: a64-atomics-gen SEED OUTDIR"; return 2
-  let some seed := seedS.toNat? | IO.eprintln "a64-atomics-gen: bad seed"; return 2
+    | IO.eprintln "[harness] usage: a64-atomics-gen SEED OUTDIR"; return 2
+  let some seed := seedS.toNat? | IO.eprintln "a64-atomics-gen: [harness] bad seed"; return 2
+  let selftest := (← IO.getEnv "LXA_ATOMICS_GEN_SELFTEST").getD ""
   -- Legality: the accepted candidates, on fixed distinct registers; only order refusals.
-  let legal ← candidates.filterM fun row => do
+  let legal ← candidates.zipIdx.filterMapM fun (row, k) => do
     let s := row.spec {} (labelsFor 0)
-    match inlineBlock row.path s with
-    | .ok _ => return true
+    let r := if selftest == "legality" && k == 0 then .error "the self-test's refusal" else inlineBlock row.path s
+    match r with
+    | .ok _ => return some row
     | .error e =>
       if s.ordersOk then
-        IO.eprintln s!"a64-atomics-gen: {row.id}: refused for another reason than orders: {e}"
-        IO.Process.exit 1
-      return false
+        IO.eprintln s!"a64-atomics-gen: [claim gen.legality] {row.id}: refused for another reason than orders: {e}"
+        IO.Process.exit 1  -- [relay] the line above
+      return none
   -- Registers: 11 distinct registers per row (roles first, then poison, counter, interference).
   let draws := Id.run ((legal.mapM fun _ => drawRegs 11).run' (UInt64.ofNat (2 * seed + 1)))
   let mut o : Out := {}
   for ((row, g), n) in (legal.zip draws).zipIdx do
-    match doRow o n row (Regs.ofList g) with
+    match doRow o n row (Regs.ofList g) selftest with
     | .ok o' => o := o'
-    | .error e => IO.eprintln s!"a64-atomics-gen: {e}"; return 1
+    | .error e => IO.eprintln s!"a64-atomics-gen: {e}"; return 1  -- [relay] e is tagged
   IO.FS.createDirAll out
   IO.FS.writeFile (out ++ "/matrix.txt") o.matrix
   IO.FS.writeFile (out ++ "/atomics.s") (o.atomics ++ note)
@@ -558,7 +577,7 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile (out ++ "/atomics_retry.s") (o.retry ++ note)
   let lo ← match litmus with
     | .ok lo => pure lo
-    | .error e => IO.eprintln s!"a64-atomics-gen: {e}"; return 1
+    | .error e => IO.eprintln s!"a64-atomics-gen: {e}"; return 1  -- [relay] e is tagged
   IO.FS.writeFile (out ++ "/litmus.s")
     ("\t.arch_extension lse\n\t.arch_extension rcpc\n\t.text\n" ++ lo.asm ++ note)
   IO.FS.writeFile (out ++ "/litmus_table.h")

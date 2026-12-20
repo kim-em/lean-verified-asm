@@ -12,8 +12,10 @@
 #     d/REGEX/N        delete the N-th matching line
 #     i/REGEX/N/TEXT   insert TEXT (\t a tab, \n between lines) before the N-th matching line
 #   The separator is the edit's second character, so a REGEX may contain `/` with another one.
-# atomics_expect_fail NAME LEDGER CHECK CASE: the mutant NAME passes the self-test if LEDGER has
-#   `RUN CHECK CASE <cpu> fail ...`; otherwise it fails the harness (prints and returns 1).
+# atomics_features LSE RCPC FEATURES [WANT...]: natively, AT_HWCAP's FEAT_LSE and FEAT_LRCPC (the
+#   driver's or the engine's, 0 or 1) must agree with FEATURES, /proc/cpuinfo's Features line, on
+#   `atomics` and `lrcpc`, and each feature WANT (LXA_A64_REQUIRE_CPU_FEATURES: atomics, lrcpc)
+#   must be present; prints a tagged diagnostic per problem and returns 1 if there is one.
 
 atomics_mutate() {
   python3 -I - "$@" <<'PY'
@@ -23,7 +25,7 @@ lines = open(src).read().split('\n')
 try:
     a = lines.index(fn + ':')
 except ValueError:
-    sys.exit(f'atomics_mutate: no function {fn} in {src}')
+    sys.exit(f'atomics_mutate: [harness] no function {fn} in {src}')
 b = next(i for i in range(a, len(lines)) if lines[i].lstrip().startswith(f'.size {fn},'))
 body = lines[a + 1:b]
 for e in edits:
@@ -32,9 +34,9 @@ for e in edits:
     if k == 's': rx, repl, n = parts[0], parts[1], int(parts[2])
     elif k == 'd': rx, n = parts[0], int(parts[1])
     elif k == 'i': rx, n, text = parts[0], int(parts[1]), sep.join(parts[2:])
-    else: sys.exit(f'atomics_mutate: bad edit {e}')
+    else: sys.exit(f'atomics_mutate: [harness] bad edit {e}')
     hits = [i for i, l in enumerate(body) if re.search(rx, l)]
-    if len(hits) < n: sys.exit(f'atomics_mutate: {fn}: {rx!r} matches {len(hits)} lines, not {n}')
+    if len(hits) < n: sys.exit(f'atomics_mutate: [harness] {fn}: {rx!r} matches {len(hits)} lines, not {n}')
     i = hits[n - 1]
     if k == 's': body[i] = re.sub(rx, repl, body[i], count=1)
     elif k == 'd': del body[i]
@@ -43,12 +45,17 @@ open(dst, 'w').write('\n'.join(lines[:a + 1] + body + lines[b:]))
 PY
 }
 
-atomics_expect_fail() {
-  local name=$1 ledger=$2 check=$3 case=$4
-  if grep -q -E "^RUN $check $case [^ ]+ fail" "$ledger"; then
-    echo "mutant $name: detected ($check $case: $(grep -m1 -E "^RUN $check $case [^ ]+ fail" "$ledger" | cut -d' ' -f6- | cut -c1-120))"
-    return 0
-  fi
-  echo "FAIL: mutant $name: not detected by $check $case"
-  return 1
+atomics_features() {
+  local l=$1 r=$2 feat=$3 st=0 p name v has f
+  shift 3
+  for p in "atomics $l" "lrcpc $r"; do
+    read -r name v <<< "$p"
+    has=0; grep -qw "$name" <<< "$feat" && has=1
+    [ "$has" = "$v" ] || { echo "[claim run.hwcap] AT_HWCAP says $name $v, /proc/cpuinfo says $has"; st=1; }
+  done
+  for f in "$@"; do
+    case $f in atomics) v=$l ;; lrcpc) v=$r ;; *) echo "[harness] unknown feature $f"; st=1; continue ;; esac
+    [ "$v" = 1 ] || { echo "[claim run.require-features] the CPU lacks $f, which LXA_A64_REQUIRE_CPU_FEATURES requires"; st=1; }
+  done
+  return $st
 }
