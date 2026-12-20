@@ -29,7 +29,8 @@
  *   --mutate: the same runs, the first instance of every checked round in the writer-swapped
  *     order with a rendezvous between the flag store and the data store (the reader reads both
  *     cells in between), so the checked run shows the forbidden outcome once per round and every
- *     pair must fail with its diagnostic;
+ *     pair must fail with its diagnostic; the checked run is one attempt, without the coverage
+ *     quotas, which depend on the schedule the rendezvous changes;
  *   --inject-retry (the first pair only): a forbidden outcome injected into the first checked
  *     attempt's results, which always retries (even at MP_MAX): the run must still fail;
  *   --inject-torn (the first pair only): a torn flag injected into the first writer-swapped
@@ -38,6 +39,7 @@
  * Usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn]   (MP_MIN <= ROUNDS <= MP_MAX)
  */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdbool.h>
@@ -334,8 +336,21 @@ int main(int argc, char **argv) {
   }
   int cases = selftest();
   printf("mp: classifier self-test: %d cases\n", cases);
-  cpu_set_t cpus;
-  int ncpu = sched_getaffinity(0, sizeof cpus, &cpus) == 0 ? CPU_COUNT(&cpus) : 0;
+  /* The CPUs this process may run on, the mask sized for the kernel's (doubled while
+     sched_getaffinity says it is too small). */
+  int ncpu = -1;
+  for (int ncpus = 1024; ncpu < 0; ncpus *= 2) {
+    cpu_set_t *set = CPU_ALLOC(ncpus);
+    size_t sz = CPU_ALLOC_SIZE(ncpus);
+    if (!set) { FAIL("cannot allocate an affinity mask for %d CPUs", ncpus); return 1; }
+    if (sched_getaffinity(0, sz, set) == 0) ncpu = CPU_COUNT_S(sz, set);
+    else if (errno != EINVAL || ncpus >= (1 << 22)) {
+      FAIL("cannot read the affinity mask (%d CPUs): %s", ncpus, strerror(errno));
+      CPU_FREE(set);
+      return 1;
+    }
+    CPU_FREE(set);
+  }
   if (ncpu < 2) { FAIL("needs 2 CPUs, has %d", ncpu); return 1; }
 
   struct pair ps[32];
@@ -369,16 +384,19 @@ int main(int argc, char **argv) {
        its attempts, which are quadrupled until the reader was inside the publication window
        (flag 0, data written) and saw the flag published (flag and data written) MP_WANT times
        each, or MP_MAX. --inject-retry injects a forbidden outcome into the first attempt, which
-       then always retries, whatever its rounds (at MP_MAX, with as many again). */
-    long r = rw > rr ? rw : rr, total = 0;
+       then always retries, whatever its rounds (at MP_MAX, with as many again). Under --mutate
+       the coverage quotas do not apply (the rendezvous changes the schedule; the clean run has
+       them): one attempt, and the verdict is its forbidden and torn outcomes. */
+    long r = rw > rr ? rw : rr, total = 0, tries = 0;
     struct result acc = {{0}};
     mut_sync = mutate;
     for (int a = 0;; a++) {
       struct result res = run(p, CLEAN, r, inj_retry && a == 0 ? INJ_FORBIDDEN : INJ_NONE);
       for (int o = 0; o < NOUT; o++) acc.out[o] += res.out[o];
       total += r;
+      tries = a + 1;
       if (inj_retry && a == 0) { r = next_rounds(r); continue; }
-      if (r >= MP_MAX || (acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
+      if (mutate || r >= MP_MAX || (acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
       r = next_rounds(r);
     }
     mut_sync = false;
@@ -386,15 +404,15 @@ int main(int argc, char **argv) {
       FAIL("%s: forbidden outcome (flag published, data 0) %ld times in %ld rounds x %d instances",
            p->name, acc.out[O_FORBIDDEN], total, NI);
     if (acc.out[O_TORN]) FAIL("%s: %ld torn values", p->name, acc.out[O_TORN]);
-    if (acc.out[O_0D] < MP_WANT)
+    if (!mutate && acc.out[O_0D] < MP_WANT)
       FAIL("%s: inconclusive: the reader was inside the publication window (flag 0, data written) "
            "in only %ld instances in %ld rounds", p->name, acc.out[O_0D], total);
-    if (acc.out[O_FD] < MP_WANT)
+    if (!mutate && acc.out[O_FD] < MP_WANT)
       FAIL("%s: inconclusive: the reader saw the flag published (flag and data written) "
            "in only %ld instances in %ld rounds", p->name, acc.out[O_FD], total);
-    printf("mp %s: rounds=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
+    printf("mp %s: rounds=%ld tries=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
            "wswap=%ld wtorn=%ld wrounds=%ld wtries=%ld rswap=%ld rtorn=%ld rrounds=%ld rtries=%ld\n",
-           p->name, r, total, acc.out[O_FORBIDDEN], acc.out[O_TORN], acc.out[O_00], acc.out[O_0D],
+           p->name, r, tries, total, acc.out[O_FORBIDDEN], acc.out[O_TORN], acc.out[O_00], acc.out[O_0D],
            acc.out[O_FD], cw, tw, rw, aw, cr, tr, rr, ar);
   }
   if (failures) { printf("%d failures in %d pairs\n", failures, np); return 1; }

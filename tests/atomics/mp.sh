@@ -6,27 +6,30 @@
 # atomics-gen (as tests/atomics/run.sh does), assemble with `as --fatal-warnings` (or, under
 # LXA_EMIT=obj, take the direct object and compare it with `as`'s), link the pthreads driver,
 # and run it natively with ROUNDS rounds per run (1000 to 256000). Checked here, independently
-# of the driver (`check_report` and `check_pairs`, first run on 17 fabricated reports they must
-# reject):
+# of the driver (`check_report`, `check_pairs` and `check_first`, first run on 23 fabricated
+# reports they must reject):
 #   - the clean run must exit 0 with a complete report: the classifier self-test's 50 cases;
 #     one line per pair, the pairs exactly the 27 written out below (each named by its
 #     functions), no duplicates; on each line every field exactly once, a nonnegative integer:
-#     at least ROUNDS rounds and at least as many as each control's last attempt, the outcomes
-#     summing to all the rounds run x 256, no forbidden
+#     the round counts exactly the driver's schedule (from ROUNDS, quadrupled per retry), the
+#     outcomes summing to all the rounds run x 256, no forbidden
 #     outcome and no torn value, the reader inside the publication window and seeing the flag
 #     published at least 10 times each, each negative control showing the forbidden outcome at
 #     least 10 times (and at most once per instance) in at least ROUNDS rounds, with no torn
 #     value; and the `ok` line;
 #   - under --mutate (the first instance of every checked round writer-swapped, with a
 #     rendezvous between the flag store and the data store), through the same verdict and
-#     report: exit 1 with a forbidden-outcome FAIL line and a report line for each of the 27
-#     pairs, exactly once, exactly one forbidden outcome per round run, and no other FAIL;
+#     report, in one checked attempt without the coverage quotas (which depend on the schedule
+#     the rendezvous changes): exit 1 with a forbidden-outcome FAIL line and a report line for
+#     each of the 27 pairs, exactly once, exactly one forbidden outcome per round run, and no
+#     other FAIL;
 #   - under --inject-retry (a forbidden outcome injected into the first pair's first checked
 #     attempt, which always retries): exit 1 with that one forbidden outcome counted after the
-#     retry;
+#     retry, in exactly one report row, the first pair's;
 #   - under --inject-torn (a torn flag injected into the first attempt of the first pair's
 #     writer-swapped control, which always retries): exit 1 with that control's torn-value FAIL
-#     line only, its one torn value counted after the retry;
+#     line only, its one torn value counted after the retry, in exactly one report row, the
+#     first pair's;
 #   - with no process to spare (`ulimit -u 1`): exit 2 promptly, a worker thread unable to
 #     start (not checked as root, which the limit does not bind).
 #
@@ -68,15 +71,22 @@ nwant=$(wc -l < "$tmp/want")
 ncases=$((6 * 6 + 5 * 2 + 2 * 2))
 
 # check_report FILE MIN KIND: the pair lines of FILE. Every field exactly once, a nonnegative
-# integer; numeric comparisons. KIND: clean (no forbidden outcome), mutate (exactly one per round
-# run), retry (exactly one, after a retry), torn (no forbidden outcome; exactly one torn value in
-# the writer-swapped control, after a retry).
+# integer; numeric comparisons. The round counts must be the driver's schedule exactly: each
+# control's attempts quadruple from MIN (capped at 256000, repeated at the cap), its last attempt
+# `wrounds`/`rrounds` after `wtries`/`rtries` attempts; the checked run's attempts quadruple in
+# the same way from the larger of the two, its last `rounds` after `tries`, in all `trounds`.
+# KIND: clean (no forbidden outcome), mutate (exactly one per round run, in one attempt, without
+# the coverage quotas), retry (exactly one, after a retry), torn (no forbidden outcome; exactly
+# one torn value in the writer-swapped control, after a retry).
 check_report() {
-  awk -v min="$2" -v kind="$3" -v ni=256 -v want=10 '
+  awk -v min="$2" -v kind="$3" -v ni=256 -v want=10 -v max=256000 '
     function bad(why) { print "mp: FAILED: " why ": " $0; err = 1 }
+    function nxt(r) { return r > max / 4 ? max : r * 4 }
+    function last(r, k,   i) { for (i = 1; i < k; i++) r = nxt(r); return r }
+    function total(r, k,   i, t) { t = r; for (i = 1; i < k; i++) { r = nxt(r); t += r }; return t }
     /^mp [^ :]*: / {
       n++
-      nk = split("rounds trounds forbidden torn 00 0d fd wswap wtorn wrounds wtries rswap rtorn rrounds rtries", ks, " ")
+      nk = split("rounds tries trounds forbidden torn 00 0d fd wswap wtorn wrounds wtries rswap rtorn rrounds rtries", ks, " ")
       delete v; delete known
       for (k = 1; k <= nk; k++) known[ks[k]] = 1
       for (i = 3; i <= NF; i++) {
@@ -87,26 +97,29 @@ check_report() {
         v[kv[1]] = kv[2] + 0
       }
       for (k = 1; k <= nk; k++) if (!(ks[k] in v)) { bad("missing field " ks[k]); next }
-      if (v["rounds"] < min || v["trounds"] < v["rounds"]) bad("too few rounds")
-      if (v["rounds"] < v["wrounds"] || v["rounds"] < v["rrounds"]) bad("fewer checked rounds than a control needed")
-      if (v["wtries"] < 1 || v["rtries"] < 1) bad("a control did not run")
+      if (v["tries"] < 1 || v["wtries"] < 1 || v["rtries"] < 1 || v["tries"] > 20 || v["wtries"] > 20 || v["rtries"] > 20)
+        { bad("an attempt count out of range"); next }
+      if (v["wrounds"] != last(min, v["wtries"]) || v["rrounds"] != last(min, v["rtries"]))
+        bad("a control round count is not its schedule")
+      start = v["wrounds"] > v["rrounds"] ? v["wrounds"] : v["rrounds"]
+      if (v["rounds"] != last(start, v["tries"]) || v["trounds"] != total(start, v["tries"]))
+        bad("the checked round counts are not its schedule")
       if (v["00"] + v["0d"] + v["fd"] + v["forbidden"] + v["torn"] != v["trounds"] * ni)
         bad("the outcomes do not sum to trounds x " ni)
       if (v["torn"] != 0 || v["rtorn"] != 0 || v["wtorn"] != (kind == "torn")) bad("torn values")
       if (kind == "torn" && v["wtries"] < 2) bad("the torn control did not retry")
-      if (v["0d"] < want || v["fd"] < want) bad("too few in-window or published-flag reads")
-      if (v["wrounds"] < min || v["rrounds"] < min) bad("too few control rounds")
+      if (kind != "mutate" && (v["0d"] < want || v["fd"] < want)) bad("too few in-window or published-flag reads")
       if (v["wswap"] < want || v["rswap"] < want) bad("a control showed the forbidden outcome too rarely")
       if (v["wswap"] > v["wrounds"] * ni || v["rswap"] > v["rrounds"] * ni) bad("a control count exceeds its instances")
       if ((kind == "clean" || kind == "torn") && v["forbidden"] != 0) bad("forbidden outcomes")
-      if (kind == "mutate" && v["forbidden"] != v["trounds"]) bad("not one forbidden outcome per round")
-      if (kind == "retry" && (v["forbidden"] != 1 || v["trounds"] <= v["rounds"])) bad("not one forbidden outcome after a retry")
+      if (kind == "mutate" && (v["forbidden"] != v["trounds"] || v["tries"] != 1)) bad("not one forbidden outcome per round, in one attempt")
+      if (kind == "retry" && (v["forbidden"] != 1 || v["tries"] < 2)) bad("not one forbidden outcome after a retry")
     }
     END { if (n == 0) { print "mp: FAILED: no pair lines"; err = 1 }; exit err }' "$1"
 }
 
 # The checker's own negative controls: a well-formed line passes; each broken one is rejected.
-good="rounds=1000 trounds=1000 forbidden=0 torn=0 00=1000 0d=100 fd=254900 wswap=50 wtorn=0 wrounds=1000 wtries=1 rswap=50 rtorn=0 rrounds=1000 rtries=1"
+good="rounds=1000 tries=1 trounds=1000 forbidden=0 torn=0 00=1000 0d=100 fd=254900 wswap=50 wtorn=0 wrounds=1000 wtries=1 rswap=50 rtorn=0 rrounds=1000 rtries=1"
 echo "mp x/y: $good" > "$tmp/fake"
 check_report "$tmp/fake" 1000 clean >/dev/null || { echo "mp: FAILED: check_report rejects a good line"; exit 1; }
 nfake=0
@@ -129,17 +142,27 @@ a torn control value|${good/rtorn=0/rtorn=1}
 too few published-flag reads|${good/0d=100 fd=254900/0d=254991 fd=9}
 fewer checked rounds than a control|${good/wrounds=1000/wrounds=4000}
 a control that did not run|${good/rtries=1/rtries=0}
+a retried control at the first attempt's rounds|${good/wtries=1/wtries=2}
+total rounds off the schedule|${good/trounds=1000 forbidden=0 torn=0 00=1000/trounds=1001 forbidden=0 torn=0 00=1256}
+a retried check at the first attempt's rounds|${good/tries=1/tries=2}
 FAKES
 # As the --inject-torn report: accepted with one torn value after a retry, not without the retry.
 tgood="${good/wtorn=0 wrounds=1000 wtries=1/wtorn=1 wrounds=4000 wtries=2}"
-tgood="${tgood/rounds=1000 trounds=1000/rounds=4000 trounds=4000}"
+tgood="${tgood/rounds=1000 tries=1 trounds=1000/rounds=4000 tries=1 trounds=4000}"
 tgood="${tgood/00=1000 0d=100 fd=254900/00=1000 0d=100 fd=1022900}"
 echo "mp x/y: $tgood" > "$tmp/fake"
 check_report "$tmp/fake" 1000 torn >/dev/null || { echo "mp: FAILED: check_report rejects a good --inject-torn line"; exit 1; }
-echo "mp x/y: ${tgood/wtries=2/wtries=1}" > "$tmp/fake"
+echo "mp x/y: ${good/wtorn=0/wtorn=1}" > "$tmp/fake"
 if check_report "$tmp/fake" 1000 torn >/dev/null; then echo "mp: FAILED: check_report accepts a torn control that did not retry"; exit 1; fi
 nfake=$((nfake + 1))
-[ "$nfake" -eq 14 ] || { echo "mp: FAILED: ran $nfake of the checker's 14 negative controls"; exit 1; }
+# As the --mutate report: one forbidden outcome per round, no coverage quota; not two attempts.
+mgood="${good/forbidden=0 torn=0 00=1000 0d=100 fd=254900/forbidden=1000 torn=0 00=254999 0d=1 fd=0}"
+echo "mp x/y: $mgood" > "$tmp/fake"
+check_report "$tmp/fake" 1000 mutate >/dev/null || { echo "mp: FAILED: check_report rejects a good --mutate line"; exit 1; }
+echo "mp x/y: ${good/forbidden=0 torn=0 00=1000/forbidden=1 torn=0 00=999}" > "$tmp/fake"
+if check_report "$tmp/fake" 1000 mutate >/dev/null; then echo "mp: FAILED: check_report accepts a --mutate line with one forbidden outcome in 1000 rounds"; exit 1; fi
+nfake=$((nfake + 1))
+[ "$nfake" -eq 18 ] || { echo "mp: FAILED: ran $nfake of the checker's 18 negative controls"; exit 1; }
 # check_pairs LOG: LOG's numeric report covers exactly the expected pairs, each once.
 check_pairs() {
   sed -n 's/^mp \([^ ]*\): .*/\1/p' "$1" | sort > "$tmp/got"
@@ -156,11 +179,25 @@ for f in fake1 fake2 fake3; do
   if check_pairs "$tmp/$f" >/dev/null; then echo "mp: FAILED: check_pairs accepts $f"; exit 1; fi
   nfake=$((nfake + 1))
 done
-echo "mp: report checker: rejects all $nfake broken reports"
-
 first="lxa_store_1_relaxed+lxa_store_1_release/lxa_load_1_acquire+lxa_load_1_relaxed"
 grep -qx "$first" "$tmp/want" || { echo "mp: the first pair is not in the expected list"; exit 1; }
 firstre=$(printf '%s' "$first" | sed 's/[+.]/\\&/g')  # as an extended regular expression
+# check_first LOG: LOG's numeric report is exactly one row, for the first pair (the injections).
+check_first() {
+  local got; got=$(sed -n 's/^mp \([^ ]*\): .*/\1/p' "$1")
+  [ "$got" = "$first" ] || { echo "mp: FAILED: $1: the report is not exactly one row for $first: $got"; return 1; }
+}
+echo "mp $first: $good" > "$tmp/fake"
+check_first "$tmp/fake" || { echo "mp: FAILED: check_first rejects the first pair's row"; exit 1; }
+echo "mp wrong/pair: $good" > "$tmp/fake1"
+{ echo "mp $first: $good"; echo "mp $first: $good"; } > "$tmp/fake2"
+for f in fake1 fake2; do
+  if check_first "$tmp/$f" >/dev/null; then echo "mp: FAILED: check_first accepts $f"; exit 1; fi
+  nfake=$((nfake + 1))
+done
+[ "$nfake" -eq 23 ] || { echo "mp: FAILED: ran $nfake of the checkers' 23 negative controls"; exit 1; }
+echo "mp: report checker: rejects all $nfake broken reports"
+
 
 echo "mp: clean run"
 st=0; "$tmp/mp_test" "$rounds" > "$tmp/clean.log" || st=$?
@@ -195,6 +232,7 @@ grep '^FAIL' "$tmp/retry.log" || true
 [ "$(grep -c '^FAIL: ' "$tmp/retry.log")" -eq 1 ] &&
   grep -Eqx "FAIL: message passing $firstre: forbidden outcome \(flag published, data 0\) 1 times in [0-9]+ rounds x 256 instances" "$tmp/retry.log" ||
   { echo "mp: FAILED: --inject-retry did not fail with exactly its one forbidden outcome"; exit 1; }
+check_first "$tmp/retry.log" || exit 1
 check_report "$tmp/retry.log" "$rounds" retry || exit 1
 grep -qx "1 failures in 1 pairs" "$tmp/retry.log" || { echo "mp: FAILED: --inject-retry's summary"; exit 1; }
 
@@ -205,6 +243,7 @@ grep '^FAIL' "$tmp/torn.log" || true
 [ "$(grep -c '^FAIL: ' "$tmp/torn.log")" -eq 1 ] &&
   grep -qx "FAIL: message passing $first: 1 torn values in the writer-swapped control" "$tmp/torn.log" ||
   { echo "mp: FAILED: --inject-torn did not fail with exactly the control's torn-value line"; exit 1; }
+check_first "$tmp/torn.log" || exit 1
 check_report "$tmp/torn.log" "$rounds" torn || exit 1
 grep -qx "1 failures in 1 pairs" "$tmp/torn.log" || { echo "mp: FAILED: --inject-torn's summary"; exit 1; }
 
