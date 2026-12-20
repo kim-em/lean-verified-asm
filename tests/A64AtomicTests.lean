@@ -495,6 +495,9 @@ The stricter implementation rule (`m20-plan.md`, "Conformance"), checked on the 
 a control-flow graph over its labels. For each load-exclusive `L`, the region is every
 instruction reachable from it without passing a store-exclusive. Then:
 
+* `L` does not write its own base, and every instruction reachable from `L` transfers control
+  only within the block or to its end: no register branch, return, call or branch to a label
+  the block does not define, on any path (the window, the mismatch path, the exits);
 * `L` is not in its own region (no path re-executes it before a store-exclusive), and the region
   holds no other load-exclusive and no `clrex`;
 * it reaches exactly one store-exclusive `S`, of the same base register number, size and
@@ -578,6 +581,19 @@ def succs (c : Code) (is : Array Instr) (i : Nat) : List Nat :=
     | none => [i + 1]
   | none => []
 
+/-- Instruction `k` transfers control somewhere the graph cannot follow: a register branch
+(`br`, `blr`), a return, a call (`bl`), or a direct branch to a label the block does not define
+(or to a non-label target). -/
+def unresolved (c : Code) (is : Array Instr) (k : Nat) : Bool :=
+  match is[k]? with
+  | some ⟨_, .BR _⟩ | some ⟨_, .RET _⟩ | some ⟨_, .RETA _⟩ | some ⟨_, .BLR _⟩
+  | some ⟨_, .BLR_tlsdesc _ _⟩ | some ⟨_, .BL _⟩ => true
+  | some ins => match target? ins with
+    | some (.label l) => (labelIdx c l).isNone
+    | some _ => true
+    | none => false
+  | none => false
+
 /-- The nodes reachable from `start` (included), not expanding through `stop`. -/
 def reach (c : Code) (is : Array Instr) (start : List Nat) (stop : Nat → Bool) : List Nat :=
   let rec go : Nat → List Nat → List Nat → List Nat
@@ -605,6 +621,16 @@ def conformance (c : Code) : List String × Nat := Id.run do
     let some e := ex i | continue
     if !e.load then continue
     loads := loads + 1
+    -- The load-exclusive's own destination counts against the base, as the window's do.
+    if let some ins := is[i]? then
+      let wr := Frame.Writes.ofInstr ins
+      if wr.sp || wr.xregs.any (fun r => XRegOrSp.reg r == e.base) then
+        errs := s!"{i}: the load-exclusive writes its base" :: errs
+    -- Every instruction reachable from it transfers control only to the block's own
+    -- instructions or its end: a register branch, a return, a call or a branch to a label
+    -- outside the block could re-enter the load-exclusive unseen.
+    for k in reach c is [i] fun _ => false do
+      if unresolved c is k then errs := s!"{k}: an unresolved control transfer" :: errs
     let region := reach c is (succs c is i) isStoreX
     if region.contains i then errs := s!"{i}: the load-exclusive repeats before a store" :: errs
     let stores := region.filter isStoreX
@@ -724,5 +750,12 @@ def ins' (c : Code) (k : Nat) (d : Directive) : Code := c.take k ++ [d] ++ c.dro
 #guard !ok' (rmw.eraseIdx 3)
 -- A cycle in the window.
 #guard !ok' (ins' (ins' rmw 2 (.label ".La_spin")) 3 (bcond .NE ".La_spin"))
+-- The load-exclusive overwriting its own base (`ldaxr w20, [x20]`), the window unchanged.
+#guard !ok' (rmw.set 1 (ldxW .b4 true .X20 .X20))
+#guard !ok' (casC.set 2 (ldxW .b4 true .X20 .X20))
+-- An unresolved control transfer outside the window: the mismatch path, the success path or the
+-- weak failure exit ending in `br`, `ret`, `bl`, or a branch to a label the block lacks.
+#guard [brX9, blF, Emit.ins (.RET (reg .W64 .X30)), bAlways ".La_elsewhere"].all fun d =>
+  !ok' (ins' casC 10 d) && !ok' (casC ++ [d]) && !ok' (ins' casW 10 d) && !ok' (rmw ++ [d])
 
 end A64AtomicTests
