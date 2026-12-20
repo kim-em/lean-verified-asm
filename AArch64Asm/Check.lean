@@ -20,11 +20,15 @@ Rejections fall into three classes:
   outside the instruction forms that take it, constant expressions no field takes). GNU `as`
   accepts many of these.
 * `unencodable`: no A64 encoding (an immediate out of range, a register of the wrong width,
-  an unpredictable writeback), or a form GNU `as` would silently assemble as a different
-  instruction (`ldr` with an unscaled offset, `add` of a negative immediate, `movz #-1`):
-  `docs/ASM-aarch64.md` lists them.
-* `featureDisabled`: encodable, but needs a feature that is not enabled (`retaa`/`retab`
-  without `pauth`).
+  an unpredictable writeback or pair load, a store-exclusive status register that is also a
+  stored register or the base, a `casp` of registers that are not even-numbered pairs), or a
+  form GNU `as` would silently assemble as a different instruction (`ldr` with an unscaled
+  offset, `add` of a negative immediate, `movz #-1`): `docs/ASM-aarch64.md` lists them.
+* `featureDisabled`: encodable, but needs a feature that is not enabled: `retaa`/`retab`
+  without `pauth`; the atomic memory operations (`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`),
+  `cas` and `casp`, at every size and ordering, without `lse`; `ldapr`, `ldaprb` and `ldaprh`
+  without `rcpc`. The other milestone 20 forms (`dmb`, `clrex`, `ldar`/`stlr` and the
+  exclusives) are in the Armv8.0-A baseline.
 -/
 
 @[expose] public section
@@ -42,6 +46,9 @@ abbrev FeatureSet := List Feature
 def features (i : Instr) : List Feature :=
   match i with
   | ⟨_, .RETA _⟩ => [.pauth]
+  | ⟨_, .LDAPR ..⟩ | ⟨_, .LDAPRB ..⟩ | ⟨_, .LDAPRH ..⟩ => [.rcpc]
+  | ⟨_, .ATOMIC ..⟩ | ⟨_, .ATOMICB ..⟩ | ⟨_, .ATOMICH ..⟩ | ⟨_, .CAS ..⟩ | ⟨_, .CASB ..⟩
+  | ⟨_, .CASH ..⟩ | ⟨_, .CASP ..⟩ => [.lse]
   | _ => []
 
 /-- Why the checker rejects an instruction. -/

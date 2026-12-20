@@ -450,8 +450,9 @@ jobs:
         # Every successful `--target=aarch64` case of the JSON fixtures: the CLI's source
         # assembles with `as --fatal-warnings`, with the expected relocations; every case with
         # `a64run` (hello.json, the GOT, copy-relocation, canonical-PLT, interposition and
-        # weak-call fixtures) links and runs.
-        run: tests/aarch64/cli.sh
+        # weak-call fixtures) links and runs; lse.json and rcpc.json need FEAT_LSE and FEAT_LRCPC,
+        # which this runner has, so their runs are required, not skipped.
+        run: LXA_A64_REQUIRE_CPU_FEATURES=atomics,lrcpc tests/aarch64/cli.sh
 
       - name: "AArch64: end to end"
         # The programs of tests/aarch64/e2e/ (a framed function with a loop, a call and a global

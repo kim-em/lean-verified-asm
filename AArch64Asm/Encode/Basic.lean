@@ -371,6 +371,9 @@ inductive EncodeError where
   | writebackOverlap (what : String)
   /-- A pair load into the same register twice (CONSTRAINED UNPREDICTABLE; GNU `as` warns). -/
   | pairOverlap (what : String)
+  /-- A store-exclusive whose status register is also a register it stores, or its base other
+  than `sp` (CONSTRAINED UNPREDICTABLE; GNU `as` warns). -/
+  | statusOverlap (what : String)
   /-- A literal branch or `adr`/`adrp` displacement out of range. -/
   | relOutOfRange (what : String) (v lo hi : Int)
   deriving Repr, Inhabited
@@ -407,6 +410,8 @@ instance : ToString EncodeError where
     | .writebackOverlap w => s!"{w}: writeback to a register the instruction transfers is \
         unpredictable"
     | .pairOverlap w => s!"{w}: loading the same register twice is unpredictable"
+    | .statusOverlap w => s!"{w}: a status register that is also a stored register or the base \
+        is unpredictable"
     | .relOutOfRange w v lo hi => s!"{w}: displacement {v} outside [{lo}, {hi}]"
 
 /-- The field value of a constant expression (see the module docstring). Constants are folded

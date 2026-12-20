@@ -2672,7 +2672,8 @@ this library at `076f3f98` (the milestone-13 split):
   and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
   `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,
   alignment faults, the fuzzer's memory readback, and addends on the local-exec TLS operators;
-  the encoder refuses the new instructions until step 20.5; `prep/hwfloat-value-types` is
+  the encoder, decoder and checker take the new instructions since step 20.5;
+  `prep/hwfloat-value-types` is
   `integration` `35c1bf141` plus the port to lean-hardware-float's value-type API; `integration` has `ConstExpr.sym` symbol modifiers, the
   AT&T printer encodability fixes, `leavew`, `bt`/`bts`/`btr`, `notrack`, the legacy SSE bitwise
   operations, the scalar SSE operations and packed `addps`/`subps` with lean-hardware-float
@@ -2936,6 +2937,20 @@ this library at `076f3f98` (the milestone-13 split):
     are as at entry.
   - `Aligned.KeepsSp` has a lemma for each new effect (`exclusivePass`, `storeExclusive`,
     `atomic`, `cas`, `casp`, …); the new instructions never write `sp`.
+- **The atomic forms (milestone 20, step 20.5).** Breaking, with no compatibility path:
+  - `AArch64Asm.Feature` has `lse` (FEAT_LSE) and `rcpc` (FEAT_LRCPC) besides `pauth`, so an
+    exhaustive match on it needs their arms; `Feature.all` lists the three, in the order
+    `print` writes their `.arch_extension` directives (`archExtensions`). `--features=` takes
+    `pauth`, `lse` and `rcpc`.
+  - The encoder encodes `dmb`, `clrex`, the load-acquires and store-releases, the exclusives,
+    FEAT_LSE's atomics and compare and swaps and `ldapr` (`AArch64Asm.Encode.Atomic`), and the
+    decoder decodes them (`AArch64Asm.Decode.Atomic`); `encodeOp_inverse` covers them
+    (`AArch64Asm.Decode.Inverse.Atomic`). `checkInstr` refuses the FEAT_LSE forms without
+    `lse` and `ldapr` without `rcpc` (`featureDisabled`).
+  - `EncodeError` has `statusOverlap` (a store-exclusive's status register that is a stored
+    register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
+    register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
+    `invalidOperands`.
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
