@@ -164,6 +164,20 @@ if ! as "$tmp/refused-ok.s" -o "$tmp/refused-ok.o" 2> "$tmp/refused-ok.err"; the
 fi
 x nm "$tmp/refused-ok.o" > "$tmp/refused-syms.txt"
 objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" || { echo "FAIL: objdump failed on refused-ok.o"; exit 1; }
+# The CONSTRAINED UNPREDICTABLE exclusives (refused, and rejected above as warnings): without
+# --fatal-warnings, as warns at every line and assembles each, and the decoder must refuse every
+# word (`refusals`).
+u="$tmp/unpredictable"
+nu=$(grep -c "^	" "$u.s")
+ust=0; as "$u.s" -o "$u.o" 2> "$u.err" || ust=$?
+if [ $ust -ne 0 ] || [ "$nu" -eq 0 ]; then
+  echo "FAIL: as exits $ust on unpredictable.s ($nu samples)"; head -5 "$u.err"; exit 1
+fi
+for i in $(grep -n "^	" "$u.s" | cut -d: -f1); do
+  grep -q "unpredictable.s:$i: Warning:" "$u.err" ||
+    { echo "FAIL: as assembles $(sed -n "${i}p" "$u.s" | sed 's/^\t//') without a warning"; fail=1; }
+done
+x objcopy -O binary --only-section=.text "$u.o" "$u.bin"
 "$exe" refusals "$mode" "$seed" "$tmp" || fail=1
 
 # The printer's rules (instrIssues, step 15.2) on the accepted samples.
@@ -171,7 +185,10 @@ objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" 
 
 # Feature-gated forms: as rejects each without its feature's `.arch_extension` (gated-F.s has
 # every other feature's), at every sample line.
-for spec in "pauth:retaa retab" "lse:ldadd ldclrab ldeorlh ldsetal swp casab caslh casal casp caspal" \
+# gated-F-on.s, the same lines after F's own `.arch_extension` alone, is the positive control: as
+# must assemble it to the checker's words with F alone (gated-F-on.bin).
+for spec in "pauth:retaa retab" \
+    "lse:ldadd ldaddalb ldclrah ldeorl ldsetal swp swpalb casb cash cas casal casp caspal" \
     "rcpc:ldaprb ldaprh ldapr"; do
   f=${spec%%:*}; g="$tmp/gated-$f.s"
   lines=$(grep -n "^	" "$g" | cut -d: -f1)
@@ -187,7 +204,14 @@ for spec in "pauth:retaa retab" "lse:ldadd ldclrab ldeorlh ldsetal swp casab cas
       echo "FAIL: as accepts a feature-gated form without .arch_extension $f: $(sed -n "${i}p" "$g")"; fail=1
     fi
   done
-  [ $fail -eq $f0 ] && echo "a64-encoding-oracle: as rejects all $n feature-gated samples without .arch_extension $f"
+  if ! as --fatal-warnings "$tmp/gated-$f-on.s" -o "$tmp/g-on.o" 2> "$tmp/g-on.err"; then
+    echo "FAIL: as rejects gated-$f-on.s, after .arch_extension $f alone:"; head -5 "$tmp/g-on.err"; fail=1
+  else
+    x objcopy -O binary --only-section=.text "$tmp/g-on.o" "$tmp/g-on.bin"
+    cmp -s "$tmp/g-on.bin" "$tmp/gated-$f-on.bin" ||
+      { echo "FAIL: as's words for gated-$f-on.s differ from the checker's with $f alone"; fail=1; }
+  fi
+  [ $fail -eq $f0 ] && echo "a64-encoding-oracle: as rejects all $n feature-gated samples without .arch_extension $f, and assembles them after it alone to the checker's words"
 done
 
 # The accepted instances printed as their word (`.inst`, AArch64.printInstr: a store-exclusive

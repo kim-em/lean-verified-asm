@@ -39,16 +39,21 @@ hexadecimal and negative spellings of logical immediates), and the checker
   is `ldur`, `add #-1` is `sub #1`; or the form is outside milestone 15), and which mnemonics
   `objdump` must show for `as`'s word. Anything else is a gap, and fails.
 * **feature-gated** samples (`gated`: `retaa` and `retab`, FEAT_LSE's and FEAT_LRCPC's forms):
-  `as` must reject each without its feature's `.arch_extension`, the others given, and the
-  checker without its feature.
-* **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`. `as`
-  must warn of each one's mnemonic and, without `--fatal-warnings`, assemble it to that word.
+  `as` must reject each without its feature's `.arch_extension`, the others given, and assemble
+  it after that one alone to the checker's word with that feature alone; the checker must refuse
+  it without its feature.
+* **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`, with
+  Kraken's text in a comment. `as` must warn of that text and, without `--fatal-warnings`,
+  assemble it to that word.
+* **CONSTRAINED UNPREDICTABLE** exclusives (`unpredictable`, refused samples): `as` must warn of
+  each and, without `--fatal-warnings`, give words the decoder refuses.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
-* `gen MODE SEED DIR` writes `cases.s`, `refused.s`, `gated-F.s` for each feature `F`,
-  `inst.s` and `inst-words.s` (the samples printed as their word: their mnemonics and their
-  words), `link.s` and `link-args.txt` (`ld`'s arguments for the far samples), and fails (1) if
+* `gen MODE SEED DIR` writes `cases.s`, `refused.s`, `gated-F.s` and `gated-F-on.s` for each
+  feature `F` (with every other feature, and with `F` alone) with the words expected of the
+  latter (`gated-F-on.bin`), `inst.s` and `inst-words.s` (the samples printed as their word:
+  their comments' mnemonics and their words), `unpredictable.s`, `link.s` and `link-args.txt` (`ld`'s arguments for the far samples), and fails (1) if
   the checker accepts a feature-gated sample without its feature or refuses a far sample.
 * `compare MODE SEED DIR` reads `as`'s output for `cases.s` (`text.bin`, the `.text` bytes;
   `syms.txt`, `nm`; `relocs.txt`, `readelf -rW`), checks every accepted sample, and writes
@@ -63,7 +68,8 @@ Every instance is one 4-byte word, so `as`'s layout and ours are the same. The s
 * `split MODE SEED DIR` reads `as`'s messages for `refused.s` (`refused.err`) and writes
   `refused-ok.s`, the lines `as` accepted, each after a label `r_<j>`.
 * `refusals MODE SEED DIR` classifies the refused samples, with `objdump` of `refused-ok.s`
-  assembled (`dis_refused.txt`).
+  assembled (`dis_refused.txt`), and decodes `as`'s words for `unpredictable.s`
+  (`unpredictable.bin`).
 -/
 
 open Kraken.AArch64 AArch64Asm AArch64Asm.Encode VerifiedAsm.Encode
@@ -994,9 +1000,11 @@ def genAtomic (m : Mode) : Gen Unit := do
       let (s, t, b) := (← liftG reg, ← liftG reg, ← liftG reg)
       emit' cls (mk s t b)
   for mk in caspOps do
-    -- `x30`, `xzr`; a base inside a pair; odd pairs and a second register not the next (refused).
+    -- `x30`, `xzr`; a base inside a pair; identical pairs (the 128-bit load); odd pairs and a
+    -- second register not the next (refused).
     for (s, s2, t, t2, b) in [(0, 1, 2, 3, 4), (30, 31, 28, 29, 31), (2, 3, 30, 31, 2),
-        (4, 5, 6, 7, 7), (1, 2, 4, 5, 6), (2, 3, 5, 6, 0), (2, 4, 6, 7, 1), (0, 1, 2, 2, 3)] do
+        (4, 5, 6, 7, 7), (1, 2, 4, 5, 6), (2, 3, 5, 6, 0), (2, 4, 6, 7, 1), (0, 1, 2, 2, 3),
+        (0, 1, 0, 1, 2)] do
       emit' cls (mk s s2 t t2 b)
     for _ in [0:count m 2] do
       let (s, t, b) := (← liftG pairStart, ← liftG pairStart, ← liftG reg)
@@ -1022,21 +1030,20 @@ def samples (m : Mode) (seed : Nat) : Array Sample :=
   ((gen.run #[]).run (UInt64.ofNat seed)).1.2
 
 /-- The feature-gated samples, with their feature: `as` needs its `.arch_extension` for each,
-and the checker the feature. FEAT_PAuth's authenticated returns; FEAT_LSE's atomic memory
-operations, `cas` and `casp`, at each size and ordering; FEAT_LRCPC's `ldapr` at each size. -/
+and the checker the feature. FEAT_PAuth's authenticated returns; FEAT_LSE's whole matrix (every
+atomic memory operation and `cas` at every ordering and size, `casp` at every ordering and
+width, from `lseOps` and `caspOps`, at the base `sp` and at `x4`); FEAT_LRCPC's `ldapr` at
+each size, at `sp` and `x1`. -/
 def gated : List (Feature × Instr) :=
-  [(.pauth, ⟨.W64, .RETA .A⟩), (.pauth, ⟨.W64, .RETA .B⟩),
-   (.lse, ⟨.W32, .ATOMIC .ADD .plain .W0 .W1 ⟨.X2⟩⟩),
-   (.lse, ⟨.W32, .ATOMICB .CLR .acquire .W0 .W1 ⟨.X2⟩⟩),
-   (.lse, ⟨.W32, .ATOMICH .EOR .release .W0 .W1 ⟨.X2⟩⟩),
-   (.lse, ⟨.W64, .ATOMIC .SET .acquireRelease .X0 .X1 ⟨.SP⟩⟩),
-   (.lse, ⟨.W64, .ATOMIC .SWP .plain .X0 .X1 ⟨.X2⟩⟩),
-   (.lse, ⟨.W32, .CASB .acquire .W0 .W1 ⟨.X2⟩⟩), (.lse, ⟨.W32, .CASH .release .W0 .W1 ⟨.X2⟩⟩),
-   (.lse, ⟨.W64, .CAS .acquireRelease .X0 .X1 ⟨.X2⟩⟩),
-   (.lse, ⟨.W32, .CASP .plain .W0 .W1 .W2 .W3 ⟨.X4⟩⟩),
-   (.lse, ⟨.W64, .CASP .acquireRelease .X0 .X1 .X2 .X3 ⟨.SP⟩⟩),
-   (.rcpc, ⟨.W32, .LDAPRB .W0 ⟨.X1⟩⟩), (.rcpc, ⟨.W32, .LDAPRH .W0 ⟨.X1⟩⟩),
-   (.rcpc, ⟨.W32, .LDAPR .W0 ⟨.X1⟩⟩), (.rcpc, ⟨.W64, .LDAPR .X0 ⟨.SP⟩⟩)]
+  [(.pauth, ⟨.W64, .RETA .A⟩), (.pauth, ⟨.W64, .RETA .B⟩)] ++
+  ((lseOps.zipIdx.map fun ((mk : Nat → Nat → Nat → Instr), j) =>
+      mk 0 1 (if j % 2 = 0 then 31 else 4)) ++
+    caspOps.zipIdx.map fun ((mk : Nat → Nat → Nat → Nat → Nat → Instr), j) =>
+      mk 0 1 2 3 (if j % 2 = 0 then 31 else 4)).map (Feature.lse, ·) ++
+  ([fun t b => (⟨.W32, .LDAPRB (rz .W32 t) (base b)⟩ : Instr),
+    fun t b => ⟨.W32, .LDAPRH (rz .W32 t) (base b)⟩, fun t b => ⟨.W32, .LDAPR (rz .W32 t) (base b)⟩,
+    fun t b => ⟨.W64, .LDAPR (rz .W64 t) (base b)⟩].flatMap fun mk =>
+      [(.rcpc, mk 0 1), (.rcpc, mk 30 31)])
 
 /-- Every feature. -/
 def allFeatures : FeatureSet := Feature.all
@@ -1441,6 +1448,12 @@ def farGotPlace (j : Nat) : String × Int :=
     (name, a + 4 * ((farGotSamples.take j).filter (·.1 == sec)).length)
   | _, _ => ("", 0)
 
+/-- The refused samples of the exclusive class: each a CONSTRAINED UNPREDICTABLE overlap (a
+store-exclusive's status register a transferred register or the base, a load-exclusive pair
+into one register twice), which GNU `as` warns of and assembles, and the decoder must refuse. -/
+def unpredictable (is : Array Inst) : Array Inst :=
+  is.filter fun i => !i.accepted && i.cls == "ordered and exclusive loads and stores"
+
 /-! ## Files -/
 
 /-- The header of `cases.s` and `refused.s`: every feature's `.arch_extension`, then `.text`. -/
@@ -1498,29 +1511,60 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "link-args.txt") args
   IO.FS.writeFile (dir / "link-extra.txt") (" ".intercalate (farGotSections.map (·.1)) ++ "\n")
   IO.FS.writeFile (dir / "link.s") l
-  -- Each feature's gated samples, after every other feature's `.arch_extension`.
+  -- Each feature's gated samples: after every other feature's `.arch_extension` (`gated-F.s`,
+  -- which `as` must reject line by line), and after its own alone (`gated-F-on.s`, the same
+  -- lines, which `as` must assemble to `gated-F-on.bin`, the words the checker gives with that
+  -- feature alone).
   for f in Feature.all do
     let others := Feature.all.filter (· != f)
-    IO.FS.writeFile (dir / s!"gated-{f.name}.s") (archExtensions others ++ ".text\n" ++
-      String.join ((gated.filter (·.1 == f)).map fun (_, g) => s!"\t{Print.instr g}\n"))
-  -- The accepted instances printed as their word (`.inst`, `AArch64.printInstr`): their
-  -- mnemonics (`inst.s`) and their words (`inst-words.s`), for `as` to assemble both.
+    let gs := (gated.filter (·.1 == f)).map (·.2)
+    let body := String.join (gs.map fun g => s!"\t{Print.instr g}\n")
+    IO.FS.writeFile (dir / s!"gated-{f.name}.s") (archExtensions others ++ ".text\n" ++ body)
+    IO.FS.writeFile (dir / s!"gated-{f.name}-on.s") (archExtensions [f] ++ ".text\n" ++ body)
+    let mut bytes : Array UInt8 := #[]
+    for g in gs do
+      match checkInstr [f] g, checkInstr allFeatures g with
+      | .ok a, .ok b =>
+        if !a.fixups.isEmpty || a.bytes.length != 4 || a.bytes != b.bytes then
+          IO.eprintln s!"FAIL: the checker encodes {Print.instr g} with only {f} otherwise than with every feature, or not as one word"
+          fail := 1
+        bytes := bytes ++ a.bytes.toArray
+      | .error e, _ =>
+        IO.eprintln s!"FAIL: the checker refuses {Print.instr g} with only {f}: {e}"; fail := 1
+      | _, .error e =>
+        IO.eprintln s!"FAIL: the checker refuses {Print.instr g} with every feature: {e}"; fail := 1
+    IO.FS.writeBinFile (dir / s!"gated-{f.name}-on.bin") ⟨bytes⟩
+  -- The accepted instances printed as their word (`.inst 0x…\t// m`, `AArch64.printInstr`):
+  -- the mnemonics `m` of their comments (`inst.s`) and their words (`inst-words.s`), for `as`
+  -- to assemble both. The comment must be Kraken's text.
   let words := is.filter fun i => i.accepted && AArch64.printInstr i.instr != Print.instr i.instr
-  IO.FS.writeFile (dir / "inst.s") (header ++ String.join (words.toList.map fun i =>
-    s!"i_{i.k}:\n\t{Print.instr i.instr} // i_{i.k}\n"))
+  let mut inst := header
+  for i in words do
+    match i.text.splitOn "\t// " with
+    | [w, m] =>
+      unless w.startsWith ".inst 0x" && w.length == 16 && m == Print.instr i.instr do
+        IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: not `.inst` and its word with Kraken's text ({Print.instr i.instr}) in a comment"
+        fail := 1
+      inst := inst ++ s!"i_{i.k}:\n\t{m} // i_{i.k}\n"
+    | _ =>
+      IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: printed as a word without one mnemonic comment"
+      fail := 1
+  IO.FS.writeFile (dir / "inst.s") inst
   IO.FS.writeFile (dir / "inst-words.s") (header ++ String.join (words.toList.map fun i =>
     s!"i_{i.k}:\n\t{i.text} // i_{i.k}\n"))
+  -- The refused exclusives (`unpredictable`): `as` must warn of each, and, without
+  -- `--fatal-warnings`, give words the decoder refuses (`refusals`).
+  IO.FS.writeFile (dir / "unpredictable.s") (header ++ String.join ((unpredictable is).toList.map
+    fun i => s!"\t{i.text} // i_{i.k}\n"))
   let nAcc := (is.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted ({words.size} printed as their word), {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
+  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted ({words.size} printed as their word), {is.size - nAcc} refused ({(unpredictable is).size} CONSTRAINED UNPREDICTABLE exclusives); {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
   for (f, g) in gated do
-    -- Refused with every feature but its own, for that one, and accepted with every feature.
+    -- Refused with every feature but its own, for that one (accepted with it alone, above).
     match checkInstr (Feature.all.filter (· != f)) g with
     | .error (.featureDisabled f') =>
       if f' != f then
         IO.eprintln s!"FAIL: the checker asks {Print.instr g} for {f'}, not {f}"; fail := 1
     | _ => IO.eprintln s!"FAIL: the checker accepts {Print.instr g} without {f}"; fail := 1
-    unless (checkInstr allFeatures g) matches .ok _ do
-      IO.eprintln s!"FAIL: the checker refuses {Print.instr g} with every feature"; fail := 1
   return fail
 
 /-! ## Reading the tools' output -/
@@ -2078,6 +2122,18 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if !(shown.any fun t => mns.contains (mnemonic t) && need.all fun n => ((t ++ "$").splitOn n).length > 1) then
         failures := failures.push (fail s!"refused ({why}), but as assembles {shown}, not {mns} with {need}")
       else rules := rules.insert why (rules.getD why 0 + 1)
+  -- The CONSTRAINED UNPREDICTABLE exclusives, as `as` assembles them without
+  -- `--fatal-warnings` (`unpredictable.bin`): the decoder refuses every word.
+  let ub := (← IO.FS.readBinFile (dir / "unpredictable.bin")).data.toList
+  let us := unpredictable (insts m seed)
+  if ub.length != 4 * us.size then
+    failures := failures.push s!"unpredictable.bin has {ub.length} bytes, not 4 for each of the {us.size} unpredictable exclusives"
+  else
+    for (i, j) in us.zipIdx do
+      let w := (ub.drop (4 * j)).take 4
+      if let some d := AArch64Asm.Decode.decodeBytes w then
+        failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w} decodes to {Print.instr d}"
+  IO.println s!"a64-encoding-oracle: the decoder refuses all {us.size} words as gives the CONSTRAINED UNPREDICTABLE exclusives"
   let total := (refusedInsts m seed).size
   for l in bad.toList do
     unless refusedLine 0 ≤ l ∧ l < refusedLine total do

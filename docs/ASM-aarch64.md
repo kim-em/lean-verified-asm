@@ -2715,12 +2715,15 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
-    rejection under `--fatal-warnings`; the LSE overlaps it permits are accepted, and `as` takes
-    them silently. A `casp` pair of an even register and the next (`x30`, `xzr` among them) is
-    accepted; other pairs are refused samples that `as` rejects. A store-exclusive with status
-    `wzr` and base `sp` (permitted, but `as` warns) is printed as its word, `.inst`: the script
-    assembles its mnemonic too, without `--fatal-warnings`, and `as` must warn at every such
-    line and give exactly the printed words;
+    rejection under `--fatal-warnings`; assembled again without it, `as` must warn at every
+    one, and the decoder must refuse every word it gives. The LSE overlaps the Arm ARM permits
+    are accepted, and `as` takes them silently. A `casp` pair of an even register and the next
+    (`x30`, `xzr` among them) is accepted, identical compare and new pairs included (the
+    128-bit load); other pairs are refused samples that `as` rejects. A store-exclusive with
+    status `wzr` and base `sp` (permitted, but `as` warns) is printed as its word, `.inst`,
+    with Kraken's text in a comment: that comment must be there, and the script assembles it
+    too, without `--fatal-warnings`; `as` must warn at every such line and give exactly the
+    printed words;
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are
@@ -2745,10 +2748,13 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
   call, a literal load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend. A
   rejection is `as` exiting 1 with an `Error:` (or, being fatal, a `Warning:`) at the sample's
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
-* **Feature-gated** forms (`retaa` and `retab` for `pauth`; atomic memory operations, `cas` and
-  `casp` at each size and ordering for `lse`; `ldapr` at each size for `rcpc`): `as` must
-  reject each, after every other feature's `.arch_extension` but not its own, and the checker
-  must refuse it with every other feature, for its own, and accept it with every feature.
+* **Feature-gated** forms (`retaa` and `retab` for `pauth`; every atomic memory operation and
+  `cas` at every size and ordering, and `casp` at every ordering and width, for `lse`; `ldapr`
+  at each size for `rcpc`): `as` must reject each, after every other feature's
+  `.arch_extension` but not its own, and assemble the same lines after its own alone to the
+  words the checker gives with that feature alone. The checker must refuse each with every
+  other feature, for its own, and accept it with its own alone, with the word it gives with
+  every feature.
 * **The printer's rules**: `instrIssues` must accept every accepted sample.
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
