@@ -8,7 +8,8 @@ Usage:
   matrix.py check FILE...             each FILE must equal `rows` byte for byte
   matrix.py expect ID                 the expected mapping's facts for one row
   matrix.py required CHECK [--compilers A,B] [--cpus CPU:LR,...]   the cases CHECK must cover
-  matrix.py join CHECK LEDGER [--compilers A,B] [--cpus CPU:LR,...] [--allow-skip R,R]   the verdict
+  matrix.py join CHECK LEDGER [--compilers A,B] [--cpus CPU:LR,...] [--allow-skip R,R]
+                [--reps R] [--race-m M] [--mutant CASE]   the verdict
   matrix.py sigill LOG CPU HAS_LSE HAS_RCPC   the driver's SIGILL report as ledger lines
   matrix.py claims DOC SCRIPT CONTROLS [qemu] [--src FILE...]   the claims, their sites and controls
   matrix.py litmus-gated              the gated litmus tests and their paths (a Python literal)
@@ -40,7 +41,11 @@ mode, and nothing is joined.
 The ledger: lines `RUN <check> <case> <cpu> <status>`, status `done EVIDENCE`, `fail <why>` or
 `skip <reason>`. `join` fails on a required case with no `done` line (a skip never satisfies a
 requirement), on a `done` without exactly its check's evidence fields and arity (EVIDENCE
-below), on any `fail` line, on a skip whose reason is not allowed, on two lines for the same
+below), on a single, canary, forced, retry or race `done` whose call counts are not the ones the
+run's budget gives its case (`--reps R --race-m M`, required for them; calls()), on any `fail`
+line (with `--mutant CASE`, a negative control's: on anything but exactly one `fail` of CASE
+and every other case as a clean run's), on a skip whose reason is not allowed or of a check that
+never skips (sigill, gcc), on two lines for the same
 (check, case, cpu), on a `ROW@CPU` case recorded on another CPU, and on a case that is not
 required. For single, canary, forced, retry and race, `--cpus` is the roster: every CPU listed
 must have one record of every required case, `done` where the row's path runs on it and the
@@ -104,13 +109,13 @@ def expect(r):
 # The evidence a `done` must carry, exactly these fields in this order: `calls=N` (the checked
 # calls), `calls=A,B,C,D` (each race thread's), `report=no|yes@OFFSET` (sigill), `insns=OURS,GCC`
 # (gcc), `n=N control=NAME:C` (litmus: the instances, and the batch's first control's relaxed
-# count). Counts are positive, but a control's count, which may be 0. A race's counts must each be
-# at least RACE_MIN (the driver's least M), or `join` refuses them for the race budget.
+# count). Counts are positive, but a control's count, which may be 0. For single, canary, forced,
+# retry and race, the counts must be the ones the driver's budget (REPS, M) gives the case (calls()).
 EVIDENCE = {'single': 'calls=N', 'canary': 'calls=N', 'forced': 'calls=N', 'retry': 'calls=N',
             'race': 'calls=N,N,N,N', 'sigill': 'report=no|yes@N', 'gcc': 'insns=N,N',
             'litmus': 'n=N control=mp_plain|sb_plain:N'}
 LITMUS_CONTROLS = ['mp_plain', 'sb_plain']
-RACE_MIN = 64
+NDIRECTED = 8   # the driver's directed values (driver.c)
 
 
 def pos(x): return x.isdigit() and int(x) > 0
@@ -129,6 +134,48 @@ def evidence_ok(check, words):
     parts = v.split(',')
     arity = {'race': 4, 'gcc': 2}.get(check, 1)
     return len(parts) == arity and all(pos(x) for x in parts)
+
+
+def calls(check, case, reps, M):
+    """The calls the driver makes for CASE at budget REPS (single ...) or M (race), as a range
+    (lo, hi) per count (hi None: unbounded), derived from the row as driver.c runs it: every
+    directed value then REPS random ones (nk), a mismatch exit at least 8n times (each bit), the
+    retry copy's retryok kind (a strong compare-exchange) and then at least 8n interference values;
+    a weak compare-exchange's `ok` exit may retry a spurious failure up to 8 times a value. A race
+    thread makes M calls (thread 0 M + 1); fetch_or and fetch_and whole rounds of 2n (its lanes),
+    exchange whole rounds of min(M, (2^8n - 1) / 4), rounded up; a compare-exchange thread counts
+    its failed attempts too (no upper bound)."""
+    r = case.split('@')[0].split('.')
+    op, n = r[0], 8 if r[1] == '-' else int(r[1])
+    nk = NDIRECTED + reps
+    def kn(x): return max(8 * n, nk) if x == 'mismatch' else nk
+    def exits():
+        if not op.startswith('cas'): return ['op']
+        return ['ok', 'mismatch'] + (['weakfail'] if expect(tuple(r))['forced'] else [])
+    def canary(x):
+        lo = kn(x)
+        return (lo, 9 * lo if op == 'cas_weak' and x == 'ok' else lo)
+    offs = 16 // n
+    if check == 'single':
+        if op == 'fence': return [(nk, nk)]
+        return [(sum(offs * canary(x)[0] for x in exits()), sum(offs * canary(x)[1] for x in exits()))]
+    if check == 'canary': return [canary(case.split('@')[2])]
+    if check == 'forced': return [(offs * nk, offs * nk)]
+    if check == 'retry':
+        c = (nk if op == 'cas_strong' else 0) + max(8 * n, nk)
+        return [(c, c)]
+    if check == 'race':
+        m = (1 << (8 * n)) - 1
+        out = []
+        for t in range(4):
+            if op in ('fetch_or', 'fetch_and'): c = -(-M // (2 * n)) * 2 * n
+            elif op == 'exchange':
+                xr = M if M < (m - 1) // 4 else (m - 1) // 4
+                c = -(-M // xr) * xr
+            else: c = M + (t == 0)
+            out.append((c, None if op.startswith('cas') else c))
+        return out
+    return None
 
 
 def must_fault(r, lse, rcpc):
@@ -235,8 +282,14 @@ def runnable(case, lse, rcpc):
     return None
 
 
-def join(check, ledger, compilers, allow, cpus=()):
+def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None):
+    """BUDGET (REPS, M): the driver's, for the call counts (single ... race). MUTANT: a negative
+    control's case, which must have exactly one record, a tagged `fail`, while every other case is
+    as a clean run's (the mutant's run is otherwise complete)."""
     req = set(required(check, compilers, cpus))
+    if check in ROSTER and budget is None: sys.exit('matrix.py join: [harness] --reps and --race-m are required for ' + check)
+    if mutant is not None and mutant not in req: sys.exit(f'matrix.py join: [harness] the mutant case {mutant} is not a required {check} case')
+    mfail = []
     seen, done, errs = set(), set(), []
     # The roster (single ... race, given --cpus): each CPU the check ran on has exactly one
     # record of every required case, `done` if its row runs there and the matching skip if not.
@@ -257,15 +310,21 @@ def join(check, ledger, compilers, allow, cpus=()):
         elif status == 'done':
             if not evidence_ok(check, w[5:]):
                 errs.append(f'[claim join.evidence] line {n}: {case} on {cpu}: done without its evidence ({EVIDENCE[check]})')
-            elif check == 'race' and min(int(x) for x in w[5][len('calls='):].split(',')) < RACE_MIN:
-                errs.append(f'[claim race.budget] line {n}: {case} on {cpu}: {w[5]}, a thread below {RACE_MIN} calls')
+            elif check in ROSTER and not all(lo <= int(x) and (hi is None or int(x) <= hi) for x, (lo, hi) in
+                                             zip(w[5][len('calls='):].split(','), calls(check, case, *budget))):
+                want = ','.join(f'{lo}' if lo == hi else f'{lo}..{hi or ""}' for lo, hi in calls(check, case, *budget))
+                errs.append(f'[claim join.calls] line {n}: {case} on {cpu}: {w[5]}, but its budget gives calls={want}')
             else: done.add(case)
+        elif status == 'fail' and case == mutant:
+            mfail.append(line.strip())
+            if not CLAIM.search(line): errs.append(f'[claim claims.untagged] line {n}: a failure that names no claim')
         elif status == 'fail':
             errs.append(f'[claim join.fail] {case} on {cpu}: failed: {" ".join(w[5:])}')
             if not CLAIM.search(line): errs.append(f'[claim claims.untagged] line {n}: a failure that names no claim')
         elif status == 'skip':
             why = w[5] if len(w) > 5 else '?'
-            if why not in allow: errs.append(f'[claim join.skips] {case} on {cpu}: skipped ({why}), which this run does not allow')
+            # Only the roster checks and litmus skip a case (where its path does not run).
+            if why not in allow or check not in ROSTER + ('litmus',): errs.append(f'[claim join.skips] {case} on {cpu}: skipped ({why}), which this run does not allow')
         else: errs.append(f'[claim join.unknown] line {n}: unknown status {status}')
     for c, (lse, rcpc) in roster.items():
         nbad = 0
@@ -280,6 +339,9 @@ def join(check, ledger, compilers, allow, cpus=()):
             nbad += 1
             if nbad <= 5: errs.append(f'{case} on {c}: {bad}')  # [relay] bad is tagged
         if nbad > 5: errs.append(f'... and {nbad - 5} more roster problems on {c}')  # [relay] the first five are tagged
+    if mutant is not None:
+        if len(mfail) != 1: errs.append(f'[claim join.mutant] the mutant case {mutant}: {len(mfail)} failing records, want exactly one')
+        req, done = req - {mutant}, done - {mutant}
     missing = sorted(req - done)
     for m in missing[:20]: errs.append(f'[claim join.complete] {m}: no completed {check} run')
     if len(missing) > 20: errs.append(f'[claim join.complete] ... and {len(missing) - 20} more {check} cases with no completed run')
@@ -296,15 +358,37 @@ SOURCES = ['tests/aarch64/atomics/' + f for f in
            ('driver.c', 'call.S', 'trampoline.S', 'litmus.c', 'matrix.py', 'run.sh', 'compare.sh',
             'litmus.sh', 'lib.sh')] + ['tests/A64AtomicsGen.lean']
 CLAIM = re.compile(r'\[claim ([a-z][a-z0-9.-]*)\]')
+# Each kind's failure-site patterns, each with an example line it must flag (the scanner's own
+# check, run by every `claims`: each example untagged is a site, and tagged is not). In C every
+# macro or function whose name contains FAIL (or is `fail`) is a site, so a new one is too. The
+# examples are spelt in pieces, so that this file's own scan does not flag them.
 SITES = {
-    'c': re.compile(r'\b(FAILF|TFAIL|RFAIL)\(|\bfail\(b,|fprintf\(stderr|snprintf\((why|c->err|buf, bl)\b'),
-    'py': re.compile(r'errs\.append\(|\bharness\(f?[\'"]|\bwhy\.append\(|sys\.exit\(f?[\'"]|'
-                     r'print\(f?[\'"].*\b(fail|FAIL)\b'),
-    'sh': re.compile(r'\bbad "|\bFAIL\b|\bexit [1-9]\b'),
-    'lean': re.compile(r'throw s!|\.error \(?s!|mapError|IO\.eprintln|IO\.Process\.exit'),
+    'c': [(r'\b\w*FAIL\w*\(', 'P' + 'FAIL("x");'), (r'\bfail\(', 'fa' + 'il(b, "x", i);'),
+          (r'fprintf\(stderr', 'fpr' + 'intf(stderr, "x");'), (r'snprintf\((why|c->err|buf, bl)\b', 'snpr' + 'intf(why, sizeof why, "x");')],
+    'py': [(r'errs\.append\(', 'errs.' + "append('x')"), (r'\bharness\(f?[\'"]', 'harn' + "ess('x')"),
+           (r'\bwhy\.append\(', 'why.' + "append('x')"), (r'sys\.exit\(f?[\'"]', 'sys.' + "exit('x')"),
+           (r'print\(f?[\'"].*\b(fail|FAIL)\b', 'pr' + "int('FA" + "IL: x')")],
+    'sh': [(r'\bbad "', 'ba' + 'd "x"'), (r'\bFAIL\b', 'echo "FA' + 'IL: x"'), (r'\bexit [1-9]\b', 'ex' + 'it 1')],
+    'lean': [(r'throw s!', 'thr' + 'ow s!"x"'), (r'\.error \(?s!', '.err' + 'or s!"x"'), (r'mapError', '|>.map' + 'Error id'),
+             (r'IO\.eprintln', 'IO.epr' + 'intln "x"'), (r'IO\.Process\.exit', 'IO.Process.ex' + 'it 1')],
 }
+SITE_RE = {k: re.compile('|'.join(p for p, _ in v)) for k, v in SITES.items()}
 KINDS = {'.c': ['c'], '.S': [], '.py': ['py'], '.sh': ['sh', 'py'], '.lean': ['lean']}
 COMMENT = ('#', '//', '/*', '*', '--')
+
+
+def tagged(line): return bool(CLAIM.search(line)) or '[harness]' in line or '[relay]' in line
+
+
+def sites_selftest():
+    """The scanner's own check: every pattern of SITES flags its example, untagged, and the
+    example tagged is not a site."""
+    errs = []
+    for k, v in SITES.items():
+        for p, ex in v:
+            if not re.search(p, ex) or not SITE_RE[k].search(ex) or tagged(ex) or not tagged(ex + '  # [harness]'):
+                errs.append(f'[claim claims.untagged] the {k} pattern {p} does not flag its example {ex}')
+    return errs
 
 
 def scan(paths):
@@ -316,13 +400,14 @@ def scan(paths):
             t = line.strip()
             if t.startswith(COMMENT): continue
             for m in CLAIM.finditer(line): ids.setdefault(m.group(1), set()).add(os.path.basename(f))
-            if any(SITES[k].search(line) for k in kinds) and not (
-                    CLAIM.search(line) or '[harness]' in line or '[relay]' in line):
+            if any(SITE_RE[k].search(line) for k in kinds) and not tagged(line):
                 untagged.append(f'{os.path.basename(f)}:{n}: {t[:100]}')
     return ids, untagged
 
 
 CONTROL = re.compile(r'^`(\w+):([\w.-]+)`(?: \((QEMU|reported)\))?$')
+SCRIPTS = ('run', 'compare', 'litmus')   # the scripts that run controls and check their own
+SEP = '<|>'                              # between a control's per-case diagnostics
 
 
 def claims(doc, script, controls, tags, srcs=None):
@@ -335,7 +420,10 @@ def claims(doc, script, controls, tags, srcs=None):
       - every claim has a control, and no control is listed twice;
       - every control of SCRIPT listed (flag QEMU: only with the tag qemu) ran and was caught,
         its diagnostic naming the claim it is listed under (flag reported: or it ran, reported,
-        or was caught by any claim), and every control SCRIPT ran is listed."""
+        or was caught by any claim), and every control SCRIPT ran is listed;
+      - each control's owner is one of SCRIPTS, and each of a caught control's per-case
+        diagnostics (separated by SEP) names its claim;
+      - the scanner flags each of its patterns' examples (sites_selftest)."""
     root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
     paths = srcs if srcs else [os.path.join(root, f) for f in SOURCES]
     lines = open(doc).read().split('\n')
@@ -350,6 +438,7 @@ def claims(doc, script, controls, tags, srcs=None):
         if st not in ('caught', 'reported', 'missed'): errs.append(f'[claim claims.control] bad line: {l.strip()}'); continue
         if name in got: errs.append(f'[claim claims.control] control {name} ran twice')
         got[name] = (st, diag)
+    errs += sites_selftest()
     src, untagged = scan(paths)
     for u in untagged: errs.append(f'[claim claims.untagged] a failure site names no claim: {u}')
     table, listed, nctl, mine = {}, set(), 0, 0
@@ -367,6 +456,8 @@ def claims(doc, script, controls, tags, srcs=None):
             m = CONTROL.match(x)
             if not m: errs.append(f'[claim claims.inventory] claim {cid}: malformed control {x}'); continue
             scr, name, flag = m.groups()
+            if scr not in SCRIPTS:
+                errs.append(f'[claim claims.owner] claim {cid}: control {x} names no script ({", ".join(SCRIPTS)})'); continue
             if (scr, name) in listed: errs.append(f'[claim claims.inventory] control {scr}:{name} is listed twice')
             listed.add((scr, name))
             nctl += 1
@@ -377,8 +468,12 @@ def claims(doc, script, controls, tags, srcs=None):
             elif st == 'reported' and flag == 'reported': continue
             elif st == 'caught' and flag == 'reported' and CLAIM.search(diag): continue   # any claim of the race
             elif st != 'caught': errs.append(f'[claim claims.control] claim {cid}: control {name} was not caught: {diag[:160]}')
-            elif f'[claim {cid}]' not in diag:
-                errs.append(f'[claim claims.control] claim {cid}: control {name} was caught by another claim: {diag[:160]}')
+            else:
+                # Each targeted case's own diagnostic must name the claim (SEP between them).
+                for seg in diag.split(SEP):
+                    if f'[claim {cid}]' not in seg:
+                        errs.append(f'[claim claims.control] claim {cid}: control {name} was caught by another claim: {seg.strip()[:160]}')
+                        break
     for cid in sorted(set(src) - set(table)): errs.append(f'[claim claims.inventory] {cid} is named in {sorted(src[cid])} but not in the table')
     for cid in sorted(set(table) - set(src)): errs.append(f'[claim claims.inventory] {cid} is in the table but named in no source')
     for cid in sorted(set(table) & set(src)):
@@ -423,7 +518,9 @@ def main(a):
     elif a[0] == 'litmus-gated':
         print(repr(LITMUS))
     elif a[0] == 'join':
-        sys.exit(join(a[1], a[2], opt(a, '--compilers'), opt(a, '--allow-skip'), opt(a, '--cpus')))
+        b = (int(opt(a, '--reps')[0]), int(opt(a, '--race-m')[0])) if '--reps' in a and '--race-m' in a else None
+        mu = opt(a, '--mutant')
+        sys.exit(join(a[1], a[2], opt(a, '--compilers'), opt(a, '--allow-skip'), opt(a, '--cpus'), b, mu[0] if mu else None))
     else:
         sys.exit(__doc__)
 

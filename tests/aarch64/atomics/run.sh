@@ -33,7 +33,8 @@
 # row that must fault on it and every baseline row. Every driver run must exit 0. Each check's
 # ledger lines must then satisfy `matrix.py join` against the CPUs the check ran on (the roster):
 # every required case done on some CPU with exactly its check's evidence (the calls checked, per
-# thread for a race, each at least 64; the SIGILL report), and on every CPU of the roster one
+# thread for a race, each the count the run's REPS and M give the case; the SIGILL report), and
+# on every CPU of the roster one
 # record of it, `done` where its path runs and the matching skip (`no-lse`, `no-rcpc`) where not;
 # no failure, no duplicate, no unknown case, and natively under LXA_A64_REQUIRE_CPU_FEATURES
 # (atomics,lrcpc: their names in /proc/cpuinfo; each must be present) no skip at all. Natively,
@@ -41,9 +42,10 @@
 #
 # Every diagnostic that can fail the run names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The
 # claims and their controls"). Before the real run (on the first seed), the negative controls
-# run: each breaks one claim and must be caught with that claim's id in its diagnostic. They are
-# mutants of single rows' functions (made by lib.sh's atomics_mutate on the assembly text) run
-# through single, race or sigill; trampoline.S's block, which really moves sp; the driver's and
+# run: each breaks one claim and must be caught with that claim's id in its diagnostic (a control
+# of several cases or checks: in each one's own, separated by `<|>`). They are mutants of single
+# rows' functions (made by lib.sh's atomics_mutate on the assembly text) run through single, race
+# or sigill, whose driver must exit 0 with the row's record; trampoline.S's block, which really moves sp; the driver's and
 # the generator's self-tests of their own checks (LXA_ATOMICS_SELFTEST, LXA_ATOMICS_GEN_SELFTEST);
 # broken ledgers, reports, matrices and claims tables given to the checks; and the feature
 # checks given wrong features. Each is recorded with its diagnostic and printed `control NAME:
@@ -209,20 +211,26 @@ for seed in "${seeds[@]}"; do
     # failed LEDGER CHECK CASE: the reason of CASE's first failure in LEDGER, if any.
     failed() { grep -m1 -E "^RUN $2 $3 [^ ]+ fail " "$1" | cut -d' ' -f6-; }
     # expect NAME MODE CPU ROW (CHECK CASE)...: link the mutant, run the driver (MODE single,
-    # race or sigill), and require every listed failure; the diagnostic is their reasons.
+    # race or sigill), which must exit 0 with the row's report complete (its single or race
+    # record; sigill: a whole report), and require every listed failure. The diagnostic is each
+    # case's own reason, separated by `<|>`: the claims check requires the claim in each.
     expect() {
-      local name=$1 md=$2 c=$3 id=$4 m=$tmp/mut/$1 ok=1 why="" r; shift 4
+      local name=$1 md=$2 c=$3 id=$4 m=$tmp/mut/$1 ok=1 why="" r st=0 rec; shift 4
       link "$m" "$t" || { control "$name" missed "does not build"; return; }
       case $md in
-        sigill) on "$c" "$m/driver" sigill "$c" > "$m/sigill.log" 2>&1
-                python3 -I "$dir/matrix.py" sigill "$m/sigill.log" "$c" 0 0 > "$m/ledger" 2>/dev/null ;;
-        race) on "$c" "$m/driver" race "$c" "$race_m" "$id" > "$m/ledger" 2>&1 ;;
-        *) on "$c" "$m/driver" single "$c" "$reps" "$id" > "$m/ledger" 2>&1 ;;
+        sigill) on "$c" "$m/driver" sigill "$c" > "$m/sigill.log" 2>&1 || st=$?
+                [ $st -ne 0 ] || python3 -I "$dir/matrix.py" sigill "$m/sigill.log" "$c" 0 0 > "$m/ledger" 2>/dev/null || st=$?
+                rec=sigill ;;
+        race) on "$c" "$m/driver" race "$c" "$race_m" "$id" > "$m/ledger" 2>&1 || st=$?; rec=race ;;
+        *) on "$c" "$m/driver" single "$c" "$reps" "$id" > "$m/ledger" 2>&1 || st=$?; rec=single ;;
       esac
+      [ $st -eq 0 ] || { control "$name" missed "the run exited $st: $(tail -1 "$m/ledger" | cut -c1-100)"; return; }
+      [ $rec = sigill ] || grep -qE "^RUN $rec $id [^ ]+ (done|fail) " "$m/ledger" ||
+        { control "$name" missed "the report has no $rec record of $id"; return; }
       while [ $# -gt 0 ]; do
         r=$(failed "$m/ledger" "$1" "$2")
-        if [ -n "$r" ]; then why="${why:+$why; }$1 $2: $r"
-        else ok=0; why="${why:+$why; }not $1 $2: $(grep -m1 -E "^RUN $1 $2 " "$m/ledger" | cut -d' ' -f5- | cut -c1-100)"; fi
+        if [ -n "$r" ]; then why="${why:+$why <|> }$1 $2: $r"
+        else ok=0; why="${why:+$why <|> }not $1 $2: $(grep -m1 -E "^RUN $1 $2 " "$m/ledger" | cut -d' ' -f5- | cut -c1-100)"; fi
         shift 2
       done
       if [ $ok = 1 ]; then control "$name" caught "$why"; else control "$name" missed "$why"; fi
@@ -406,13 +414,20 @@ for seed in "${seeds[@]}"; do
     printf '%s "%s x.one] one"\n%s "%s x.two] two"\n' "$b" "$tag" "$b" "$tag" > "$cl/src.sh"
     printf 'c1 caught %s x.one] one\nc2 caught %s x.two] two\n' "$tag" "$tag" > "$cl/controls"
     grep -v 'x.two' "$cl/doc" > "$cl/doc-drift"
+    sed 's/`run:c2`/`runn:c2`/' "$cl/doc" > "$cl/doc-owner"
     { cat "$cl/src.sh"; echo "$b \"three\""; } > "$cl/u/src.sh"
+    # A C source whose probe failure macro (PFAIL) names no claim at one of its two sites.
+    mkdir -p "$cl/c"; pf=PFAIL
+    sed 's/\.sh`/.c`/' "$cl/doc" > "$cl/doc-c"
+    printf '%s("%s x.one] one");\n%s("%s x.two] two");\n' "$pf" "$tag" "$pf" "$tag" > "$cl/c/src.c"
+    { cat "$cl/c/src.c"; echo "$pf(\"three\");"; } > "$cl/u/src.c"
     sed 's/x.one] one$/x.two] one/' "$cl/controls" > "$cl/controls-wrong"
     head -1 "$cl/controls" > "$cl/controls-short"
     mc() { python3 -I "$dir/matrix.py" claims "$1" run "$2" --src "$3"; }
     if ! d=$(mc "$cl/doc" "$cl/controls" "$cl/src.sh"); then bad "[harness] the claims check refuses its clean synthetic input: $d"; fi
-    for v in drift:doc-drift:controls:src.sh untagged:doc:controls:u/src.sh wrong-id:doc:controls-wrong:src.sh \
-             not-run:doc:controls-short:src.sh; do
+    if ! d=$(mc "$cl/doc-c" "$cl/controls" "$cl/c/src.c"); then bad "[harness] the claims check refuses its clean synthetic C input: $d"; fi
+    for v in drift:doc-drift:controls:src.sh untagged:doc:controls:u/src.sh untagged-c:doc-c:controls:u/src.c \
+             wrong-id:doc:controls-wrong:src.sh not-run:doc:controls-short:src.sh owner:doc-owner:controls:src.sh; do
       IFS=: read -r name dc cc sc <<< "$v"
       if d=$(mc "$cl/$dc" "$cl/$cc" "$cl/$sc"); then control "claims-$name" missed "accepted"
       else control "claims-$name" caught "$(diags "$d")"; fi
@@ -469,17 +484,20 @@ for seed in "${seeds[@]}"; do
   join() {
     local r=$all_cpus
     case $1 in race) r=$race_roster ;; sigill) r=$sigill_cpus ;; esac
-    python3 -I "$dir/matrix.py" join "$1" "$2" --allow-skip "$allow" --cpus "$r"
+    python3 -I "$dir/matrix.py" join "$1" "$2" --allow-skip "$allow" --cpus "$r" --reps "$reps" --race-m "$race_m"
   }
   for k in $checks; do
     join "$k" "$t/ledger" || bad "seed $seed: $k: coverage"  # [relay] the join's diagnostics
   done
 
   if [ "$seed" = "${seeds[0]}" ]; then
-    # The ledger controls: each must fail its join, for every check.
-    for v in removed dup skip noevidence arity nocpu fail unknown; do
+    # The ledger controls: each must fail its join, for every check it applies to (nocpu and
+    # calls: the roster checks, single ... race), each check's join with the claim (`<|>`
+    # between them).
+    for v in removed dup skip noevidence arity nocpu fail unknown calls; do
       ok=1 why=""
       for k in $checks; do
+        case $v in nocpu|calls) [ "$k" != sigill ] || continue ;; esac
         case1=$(awk -v k="$k" '$1 == "RUN" && $2 == k && $5 == "done" { print $3; exit }' "$t/ledger")
         c1=$(awk -v k="$k" -v c="$case1" '$1 == "RUN" && $2 == k && $3 == c && $5 == "done" { print $4; exit }' "$t/ledger")
         case $v in
@@ -494,21 +512,30 @@ for seed in "${seeds[@]}"; do
           # a done relabelled an explicit failure (with a claim), and a case of no row
           fail) awk -v k="$k" -v c="$case1" -v g="[claim" '$2 == k && $3 == c && $5 == "done" { $5 = "fail"; $6 = g " single.result] relabelled"; NF = 6 } { print }' "$t/ledger" ;;
           unknown) { cat "$t/ledger"; echo "RUN $k no.such.case $c1 done calls=1"; } ;;
+          # one call fewer than the budget gives (a race: thread 0's)
+          calls) awk -v k="$k" -v c="$case1" '$2 == k && $3 == c && $5 == "done" { split(substr($6, 7), x, ","); x[1]--; s = "calls=" x[1]; for (i = 2; i in x; i++) s = s "," x[i]; $6 = s } { print }' "$t/ledger" ;;
         esac > "$tmp/l-$v-$k"
-        if d=$(join "$k" "$tmp/l-$v-$k"); then ok=0; why="$why the $k join accepts its ledger with $case1 $v;"
-        else why="$why $k: $(diags "$d")"; fi
+        if d=$(join "$k" "$tmp/l-$v-$k"); then ok=0; why="${why:+$why <|> }the $k join accepts its ledger with $case1 $v"
+        else why="${why:+$why <|> }$k: $(diags "$d")"; fi
       done
       if [ $ok = 1 ]; then control "join-$v" caught "$why"; else control "join-$v" missed "$why"; fi
     done
-    # A race record with a thread below 64 calls.
-    awk '!d && $2 == "race" && $5 == "done" { $6 = "calls=63,64,64,64"; d = 1 } { print }' "$t/ledger" > "$tmp/l-race-short"
+    # A canary record of a compare-exchange's mismatch exit with the directed values only (not
+    # every bit), and an exchange race record whose threads made M calls (not whole rounds).
+    cm=$(awk '$2 == "canary" && $3 ~ /^cas_strong\.8\..*@0@mismatch$/ && $5 == "done" { print $3; exit }' "$t/ledger")
+    awk -v c="$cm" -v n=$((8 + reps)) '$2 == "canary" && $3 == c { $6 = "calls=" n } { print }' "$t/ledger" > "$tmp/l-bits-short"
+    if d=$(join canary "$tmp/l-bits-short"); then control join-calls-bits missed "$cm accepted"
+    else control join-calls-bits caught "$(diags "$d" 1)"; fi
+    awk -v m="$race_m" '$2 == "race" && $3 == "exchange.1.relaxed.-.baseline" && $5 == "done" { $6 = "calls=" m+1 "," m "," m "," m } { print }' "$t/ledger" > "$tmp/l-race-short"
     if d=$(join race "$tmp/l-race-short"); then control race-calls-short missed "accepted"
     else control race-calls-short caught "$(diags "$d" 1)"; fi
     if [ -n "$qemu" ]; then
-      # A skip relabelled a done (with evidence) on a model lacking the row's path.
+      # A skip relabelled a done on a model lacking the row's path, with the evidence of the
+      # case's done record on another model.
       sk=$(awk '$1 == "RUN" && $2 == "single" && $5 == "skip" { print $3, $4; exit }' "$t/ledger")
       read -r sc su <<< "$sk"
-      awk -v c="$sc" -v u="$su" '$2 == "single" && $3 == c && $4 == u { $5 = "done"; $6 = "calls=1"; NF = 6 } { print }' "$t/ledger" > "$tmp/l-relabel"
+      sv=$(awk -v c="$sc" '$2 == "single" && $3 == c && $5 == "done" { print $6; exit }' "$t/ledger")
+      awk -v c="$sc" -v u="$su" -v e="$sv" '$2 == "single" && $3 == c && $4 == u { $5 = "done"; $6 = e; NF = 6 } { print }' "$t/ledger" > "$tmp/l-relabel"
       if d=$(join single "$tmp/l-relabel"); then control join-relabel-done missed "$sc on $su"
       else control join-relabel-done caught "$(diags "$d" 1)"; fi
       # Every model's SIGILL records are required: the last model's removed must fail, and a

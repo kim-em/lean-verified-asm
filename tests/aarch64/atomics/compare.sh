@@ -23,11 +23,16 @@
 #   - the loop shape: the number of backward branches to a load-exclusive;
 #   - calls: the number of bl, blr and br instructions, of branch relocations (CALL26, JUMP26,
 #     CONDBR19 and TSTBR14: a branch to another section or symbol), and of branches whose
-#     resolved target is outside the function's extent (one per address).
+#     resolved target is outside the function's extent (one per address);
+#   - the paths (its control flow from the entry: each instruction to the next, a branch to its
+#     target too, or only, for b; ret, br and a branch out of the function end a path): every
+#     access and barrier must lie on a path from the entry, and every barrier on every path from
+#     the entry to an end (so that a fence's dmb cannot be branched over).
 # The retry expectation comes from the instruction family, not the other side: a function with a
 # load-exclusive has exactly one back-edge to one, unless its row is a weak compare-exchange,
 # which has none; a function without one has none. Both sides must meet it, have no call, and
-# have equal keys, exactly. Each row gives a ledger line `RUN gcc ROW@gcc-VERSION - done
+# have equal keys, exactly, with every access reachable and every barrier on every path. Each
+# row gives a ledger line `RUN gcc ROW@gcc-VERSION - done
 # insns=OURS,GCC|fail WHY`, and `matrix.py join gcc` must find every row done, with its evidence.
 # A function name defined twice in an object is an error; a row's GCC peer must be defined in its
 # own path's object, and in no other.
@@ -37,9 +42,13 @@
 # recorded with its diagnostic and printed `control NAME: caught`: the gcc join must refuse its
 # ledger with a record removed, repeated, without its evidence, or with evidence of the wrong
 # arity; each mutant (one row of atomics.s edited by lib.sh's atomics_mutate, or the GCC side's C
-# changed) must assemble and fail on exactly its row: ordering dropped from a load and a store,
+# changed) must assemble, and its comparison must exit 0 with a complete ledger in which exactly
+# its row fails, once, and every other row is done with its evidence (matrix.py join gcc
+# --mutant): ordering dropped from a load and a store,
 # ldapr strengthened to ldar, swpal weakened to swpa (sequence), a release fence's dmb ish as dmb
-# ishld (barrier operand), an 8-byte load's register as w (width), a byte ldxrb as ldxrh (size
+# ishld (barrier operand), an acq_rel fence branching over its dmb ish and a load over its ldr
+# (reachable), a seq_cst fence whose dmb ish a cbnz can skip (barrier path), an 8-byte load's
+# register as w (width), a byte ldxrb as ldxrh (size
 # suffix), an ldadda's destination the zero register (zero destination), a strong
 # compare-exchange exiting on a store failure and an LSE-path fetch_nand without its back-edge
 # (retry expectation), a clrex inserted (sequence), a function deleted (missing function), a row's
@@ -48,7 +57,8 @@
 # path), a call inserted, a tail branch to a local label outside the function, resolved by `as`
 # with no relocation, a branch to an unlabelled helper just past the function's ELF extent, and a
 # cbz to a helper in another section (calls), and an 8-byte store split into two 4-byte stores
-# (sequence). Last, `matrix.py claims` must find the claims table equal to the sources' ids and
+# (sequence); and the join must refuse a mutant's ledger cut after its row, and one in which its
+# row fails twice. Last, `matrix.py claims` must find the claims table equal to the sources' ids and
 # every control of compare.sh caught by its own claim.
 set -uo pipefail
 export LC_ALL=C
@@ -127,6 +137,7 @@ def keys(od):
     for fn, (sec, lo, size) in syms.items():
         mine = [x for x in ins.get(sec, []) if lo <= x[0] < lo + size]
         at = {a: mn for a, mn, _ in mine if mn != 'RELOC'}
+        dead, skipped = paths(mine, at, lo)
         seq, back, calls = [], 0, set()
         for a, mn, ops in mine:
             if mn == 'RELOC' or mn in ('bl', 'blr', 'br'): calls.add(a); continue
@@ -150,8 +161,42 @@ def keys(od):
                 tok = f'{mn}:{"".join(regs)}'
                 if re.fullmatch(LSE_OP, mn): tok += ':zd' if zero[1] == 'zr' else ':rd'
                 seq.append(tok)
-        out[fn] = (tuple(seq), back, len(calls), len(at))
+        out[fn] = (tuple(seq), back, len(calls), len(at), dead, skipped)
     return out
+
+ACCESS = re.compile(r'^(ld|st|cas|swp|clrex|dmb|dsb|isb)')
+
+def paths(mine, at, lo):
+    """The function's control flow (each instruction to the next, a branch to its target as
+    well, or only, for b; ret, br and a branch out of the function end a path): the accesses and
+    barriers no path from the entry reaches, and the barriers some path from the entry to an end
+    avoids (both as 'mnemonic+offset')."""
+    insns = [(a, mn, ops) for a, mn, ops in mine if mn != 'RELOC']
+    nxt = {insns[i][0]: insns[i + 1][0] for i in range(len(insns) - 1)}
+    def succ(a, mn, ops):
+        t = re.search(r'\b([0-9a-f]+) <', ops)
+        tgt = int(t.group(1), 16) if t and BR.match(mn) else None
+        if mn in ('ret', 'br'): return []
+        out = [] if mn == 'b' else [nxt.get(a)]   # None: the end of the function
+        if BR.match(mn): out.append(tgt if tgt in at else None)
+        return out
+    edges = {a: succ(a, mn, ops) for a, mn, ops in insns}
+    def reach(avoid):
+        seen, todo, end = set(), [lo] if lo in at and lo != avoid else [], False
+        while todo:
+            a = todo.pop()
+            if a in seen: continue
+            seen.add(a)
+            for b in edges[a]:
+                if b is None: end = True
+                elif b != avoid and b not in seen: todo.append(b)
+            if not edges[a]: end = True
+        return seen, end
+    live, _ = reach(None)
+    acc = [(a, mn) for a, mn, _ in insns if ACCESS.match(mn)]
+    dead = [f'{mn}+{a - lo}' for a, mn in acc if a not in live]
+    skipped = [f'{mn}+{a - lo}' for a, mn in acc if a in live and mn in ('dmb', 'dsb', 'isb') and reach(a)[1]]
+    return dead, skipped
 
 def why(a, b):
     """The key two different sequences differ in, with its claim."""
@@ -181,11 +226,13 @@ def compare(matrix, ours_od, gcc_ods, comp):
         if where != [path]: print(f'{case} fail [claim gcc.peer-path] the GCC peer {n} is in the {where[0]} object, not the {path} one'); continue
         peer = gcc[path][n]
         errs = []
-        for side, (seq, back, calls, _) in (('ours', ours[n]), ('gcc', peer)):
+        for side, (seq, back, calls, _, dead, skipped) in (('ours', ours[n]), ('gcc', peer)):
             ldx = any(LDX.match(t.split(':')[0]) for t in seq)
             want = 1 if ldx and r[0] != 'cas_weak' else 0
             if back != want: errs.append(f'[claim gcc.retry] retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
             if calls: errs.append(f'[claim gcc.calls] calls: {side} has {calls}')
+            if dead: errs.append(f'[claim gcc.reachable] {side}: no path from the entry reaches {" ".join(dead)}')
+            if skipped: errs.append(f'[claim gcc.barrier-path] {side}: a path from the entry to the end avoids {" ".join(skipped)}')
         if not errs and ours[n][:3] != peer[:3]:
             errs.append(f'{why(ours[n][0], peer[0])}: ours {" ".join(ours[n][0])} | gcc {" ".join(peer[0])}')  # [relay] why() names the claim
         print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][3]},{peer[3]}'))  # [relay] errs are tagged
@@ -194,7 +241,7 @@ a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
 elif a[0] == 'compare': compare(a[1], a[2], a[4:], a[3])
 elif a[0] == 'keys':
-    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k[0]), k[1], k[2], k[3])
+    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k[0]), k[1], k[2], k[3], k[4], k[5])
 PY
 py() { python3 -I "$tmp/cmp.py" "$@"; }
 
@@ -247,14 +294,16 @@ for v in removed dup noevidence arity; do
   else control "gcc-join-$v" caught "$(grep -m1 -F FAIL <<< "$d")"; fi  # [relay] reads the join's diagnostic
 done
 
-# The mutants: NAME ROW, then the edits of ROW's function in atomics.s. Exactly ROW must fail.
-judge() {
-  local name=$1 row=$2 l=$3 got
-  got=$(grep -c ' fail ' "$l")
-  if [ "$got" = 1 ] && grep -q "^RUN gcc $row@$ver - fail " "$l"; then
+# The mutants: NAME ROW, then the edits of ROW's function in atomics.s. The comparison must
+# exit 0 with a complete ledger: ROW failing, exactly once, and every other row done with its
+# evidence (matrix.py join gcc --mutant).
+judge() { # NAME ROW LEDGER STATUS
+  local name=$1 row=$2 l=$3 st=$4 d
+  if [ "$st" != 0 ]; then control "$name" missed "the comparison exited $st"; return; fi
+  if d=$(python3 -I "$dir/matrix.py" join gcc "$l" --compilers "$ver" --mutant "$row@$ver"); then
     control "$name" caught "$(grep ' fail ' "$l" | cut -d' ' -f6- | cut -c1-160)"
   else
-    control "$name" missed "want exactly $row failing; $got rows fail: $(grep ' fail ' "$l" | head -2 | cut -c1-200)"
+    control "$name" missed "want $row failing and every other row done: $(grep -m2 FAIL <<< "$d" | tr '\n' ' ' | cut -c1-200)"  # [relay] reads the join's diagnostic
   fi
 }
 mut() {
@@ -263,14 +312,19 @@ mut() {
   local fn="lxa_a_$(echo "$row" | sed 's/\.-//g; s/\./_/g')"
   atomics_mutate "$tmp/atomics.s" "$m/atomics.s" "$fn" "$@" || { control "$name" missed "the edit does not apply"; return; }
   ours "$m/atomics.s" || { control "$name" missed "does not assemble"; return; }
-  cmpw "$m/atomics.od" "$tmp/gcc" > "$m/ledger"
-  judge "$name" "$row" "$m/ledger"
+  local st=0; cmpw "$m/atomics.od" "$tmp/gcc" > "$m/ledger" || st=$?
+  judge "$name" "$row" "$m/ledger" $st
 }
 mut load-relaxed load.4.acquire.-.baseline 's/^\tldar /\tldr /1'
 mut store-relaxed store.4.release.-.baseline 's/^\tstlr /\tstr /1'
 mut rcpc-stronger load.4.acquire.-.rcpc 's/^\tldapr /\tldar /1'
 mut swp-acquire exchange.4.seq_cst.-.lse 's/^\tswpal /\tswpa /1'
 mut fence-ishld fence.-.release.-.baseline 's/^\tdmb ish$/\tdmb ishld/1'
+# A fence branching over its barrier to its ret (the barrier never runs), one whose barrier a
+# conditional branch can skip, and a load branching over its load.
+mut fence-skip fence.-.acq_rel.-.baseline 's/^\tdmb ish$/\tb 1f\n\tdmb ish\n1:/1'
+mut fence-cond-skip fence.-.seq_cst.-.baseline 's/^\tdmb ish$/\tcbnz x0, 1f\n\tdmb ish\n1:/1'
+mut load-dead load.8.relaxed.-.baseline 's/^\tldr (x\d+), (\[x\d+\])$/\tb 1f\n\tldr \1, \2\n1:\n\tmovz \1, #0, lsl #0/1'
 mut load-w load.8.acquire.-.baseline 's/^\tldar x(\d+), /\tldar w\1, /1'
 mut ldxrh fetch_add.1.relaxed.-.baseline 's/^\tldxrb /\tldxrh /1'
 mut ldadda-zero fetch_add.4.acquire.-.lse 's/^\tldadda (w\d+), w\d+, /\tldadda \1, wzr, /1'
@@ -294,18 +348,30 @@ fn=lxa_a_load_2_seq_cst_baseline
 mkdir -p "$tmp/mut/deleted"
 sed "/^$fn:\$/,/^\t\.size $fn,/d" "$tmp/atomics.s" > "$tmp/mut/deleted/atomics.s"
 if ours "$tmp/mut/deleted/atomics.s"; then
-  cmpw "$tmp/mut/deleted/atomics.od" "$tmp/gcc" > "$tmp/mut/deleted/ledger"
-  judge deleted load.2.seq_cst.-.baseline "$tmp/mut/deleted/ledger"
+  st=0; cmpw "$tmp/mut/deleted/atomics.od" "$tmp/gcc" > "$tmp/mut/deleted/ledger" || st=$?
+  judge deleted load.2.seq_cst.-.baseline "$tmp/mut/deleted/ledger" $st
 else control deleted missed "does not assemble"; fi
 gccobj "$tmp/mut/nopeer" exchange.2.acq_rel.-.rcpc || bad "[harness] mutant nopeer: GCC failed"
-cmpw "$tmp/atomics.od" "$tmp/mut/nopeer" > "$tmp/mut/nopeer.ledger"
-judge nopeer exchange.2.acq_rel.-.rcpc "$tmp/mut/nopeer.ledger"
+st=0; cmpw "$tmp/atomics.od" "$tmp/mut/nopeer" > "$tmp/mut/nopeer.ledger" || st=$?
+judge nopeer exchange.2.acq_rel.-.rcpc "$tmp/mut/nopeer.ledger" $st
 gccobj "$tmp/mut/duppeer" "" load.4.acquire.-.baseline || bad "[harness] mutant dup-peer: GCC failed"
-cmpw "$tmp/atomics.od" "$tmp/mut/duppeer" > "$tmp/mut/duppeer.ledger"
-judge dup-peer load.4.acquire.-.baseline "$tmp/mut/duppeer.ledger"
+st=0; cmpw "$tmp/atomics.od" "$tmp/mut/duppeer" > "$tmp/mut/duppeer.ledger" || st=$?
+judge dup-peer load.4.acquire.-.baseline "$tmp/mut/duppeer.ledger" $st
 gccobj "$tmp/mut/movedpeer" load.4.acquire.-.baseline load.4.acquire.-.baseline lse || bad "[harness] mutant moved-peer: GCC failed"
-cmpw "$tmp/atomics.od" "$tmp/mut/movedpeer" > "$tmp/mut/movedpeer.ledger"
-judge moved-peer load.4.acquire.-.baseline "$tmp/mut/movedpeer.ledger"
+st=0; cmpw "$tmp/atomics.od" "$tmp/mut/movedpeer" > "$tmp/mut/movedpeer.ledger" || st=$?
+judge moved-peer load.4.acquire.-.baseline "$tmp/mut/movedpeer.ledger" $st
+# A comparison that stops after the mutant's row (a truncated ledger) must not count as a caught
+# mutant: the load-relaxed mutant's ledger cut after its failing row.
+r=load.4.acquire.-.baseline
+awk -v c="$r@$ver" '{ print } $3 == c { exit }' "$tmp/mut/load-relaxed/ledger" > "$tmp/mut/truncated.ledger"
+if python3 -I "$dir/matrix.py" join gcc "$tmp/mut/truncated.ledger" --compilers "$ver" --mutant "$r@$ver" > "$tmp/mut/truncated.out"; then
+  control truncated missed "the truncated ledger accepted"
+else control truncated caught "$(grep -m1 FAIL "$tmp/mut/truncated.out")"; fi  # [relay] reads the join's diagnostic
+# ... nor one whose row fails twice.
+awk -v c="$r@$ver" '{ print } $3 == c { print }' "$tmp/mut/load-relaxed/ledger" > "$tmp/mut/twice.ledger"
+if python3 -I "$dir/matrix.py" join gcc "$tmp/mut/twice.ledger" --compilers "$ver" --mutant "$r@$ver" > "$tmp/mut/twice.out"; then
+  control mutant-twice missed "accepted"
+else control mutant-twice caught "$(grep -F join.mutant "$tmp/mut/twice.out" | head -1)"; fi  # [relay] reads the join's diagnostic
 python3 -I "$dir/matrix.py" claims docs/ASM-aarch64.md compare "$tmp/controls" || fail=1  # [relay] its diagnostics
 [ $fail -eq 0 ] && echo "a64-atomics-gcc: OK" || echo "a64-atomics-gcc: FAILED"
 exit $fail

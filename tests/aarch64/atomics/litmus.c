@@ -14,7 +14,8 @@
      1. reset: the thread that stores a location zeroes it (MP: thread 0 both; SB: each its own),
         each result-producing thread fills its result array with SENTINEL, and thread 0 draws the
         round's visiting order (a permutation, checked to be one, then the stride applied);
-     2. B (reset complete);
+     2. B (reset complete); thread 0 checks that every location holds 0 (all 8 bytes): a harness
+        failure (exit 3) if not, so that every 1 a kernel loads is its round's own store;
      3. warm-up (warm=rd): each thread loads the locations its kernel reads with plain loads;
      4. B (start);
      5. run: each thread runs its kernel once over the visiting order, writing exactly one result
@@ -51,10 +52,13 @@
    -delay paces each thread: thread t runs d_t nops before each instance (default 0:0).
    -selftest breaks one check, which must then fail the batch (exit 3): drop and range break one
    result record per round after the run (the sentinel left, or the value 0x100), perm makes the
-   visiting order visit one instance twice, and cpu makes each worker expect the CPU after its own.
+   visiting order visit one instance twice, cpu makes each worker expect the CPU after its own,
+   reset leaves one location 1 after the reset, and bins (with -check) bins each outcome with r0
+   and r1 swapped.
    -check runs, instead of the batches, the kernel probe (`probe` below): each thread's kernel
    alone, single-threaded, on values that tell every access apart, its results and stores
-   checked exactly (exit 3 if not; K a multiple of 4), printing `CHECK <test> w=<w> ok`.
+   checked exactly, then on 0s and 1s whose four outcomes have distinct counts, the histogram
+   checked bin by bin (exit 3 if not; K a multiple of 10), printing `CHECK <test> w=<w> ok`.
    Each batch stops after whole rounds, when it has at least n instances or has run t seconds,
    and prints
      LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
@@ -91,7 +95,8 @@ struct cfg {
   uint64_t seed;
   const char *label;
   int selftest;        /* the negative controls: 1 drops a result record, 2 writes 0x100, 3 breaks the
-                          visiting order, 4 expects each worker on another CPU */
+                          visiting order, 4 expects each worker on another CPU, 5 leaves a location
+                          1 after the reset, 6 bins outcomes with r0 and r1 swapped */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -274,10 +279,11 @@ static void gkern(struct batch *b, int t) {
 
 /* The outcome bin of an instance's results (00, 01, 10, 11: r0 r1), and the test's relaxed one
    (MP 1,0; SB 0,0): the count's and the kernel probe's. */
-static int outcome(uint64_t r0, uint64_t r1) { return (int)(r0 * 2 + r1); }
+static int swap_bins;   /* the bins control (-selftest bins) */
+static int outcome(uint64_t r0, uint64_t r1) { return swap_bins ? (int)(r1 * 2 + r0) : (int)(r0 * 2 + r1); }
 static int relaxed_bin(const struct test *t) { return t->mp ? 2 : 0; }
 
-static void fail(struct batch *b, const char *what, size_t i) {
+static void fail(struct batch *b, const char *what, size_t i) {  /* [relay] the definition: every caller's WHAT is tagged */
   fprintf(stderr, "litmus: %s: %s (instance %zu)\n", b->t->name, what, i);  /* [relay] WHAT is tagged */
   __atomic_store_n(&b->error, 1, __ATOMIC_SEQ_CST);
 }
@@ -311,6 +317,7 @@ static void reset(struct batch *b, int t) {
       }
     for (size_t j = 0; j < K; j++) b->visit[j] = b->perm[(j * (size_t)b->c->stride) % K];
     if (b->c->selftest == 3 && K > 1) b->visit[1] = b->visit[0];   /* the control: not a permutation */
+    if (b->c->selftest == 5) *(volatile uint64_t *)b->loc0[b->visit[0]] = 1;   /* the control: not reset */
     /* The check: every instance visited exactly once (perm[] reused as the mark array). */
     for (size_t i = 0; i < K; i++) b->perm[i] = 0;
     for (size_t j = 0; j < K; j++) {
@@ -381,6 +388,13 @@ static void *work(void *arg) {
     if (sched_getcpu() != cpu + (b->c->selftest == 4)) fail(b, "[claim engine.placement] a worker is not on its CPU", (size_t)cpu);
     reset(b, t);
     barrier(&b->bar, &sense);            /* reset complete */
+    /* Before the workers are released: every location holds 0 (all 8 bytes), so that a 1 a
+       kernel loads is its round's store. */
+    if (t == 0)
+      for (size_t i = 0; i < b->c->K; i++)
+        if (*(volatile uint64_t *)b->loc0[i] || *(volatile uint64_t *)b->loc1[i]) {
+          fail(b, "[claim engine.reset] a location does not hold 0 before the round's kernels run", i); break;
+        }
     if (b->c->warm) warm(b, t);
     barrier(&b->bar, &sense);            /* start */
     if (b->k) b->k(b, t); else gkern(b, t);
@@ -464,65 +478,109 @@ static int run_batch(const struct cfg *c, const struct test *t) {
 
 /* ---- the kernel probe (-check) ---- */
 
-/* Each thread's kernel run alone over the K instances in order, on locations whose values tell
-   every access apart: the bytes above the width hold JUNK (a store or load of the wrong width
-   shows), and each instance's loaded values differ (MP flag and data: (i >> 1) & 1 and i & 1;
-   SB: (i >> t) & 1), so that a result in the wrong slot or of the wrong location shows. The
-   results must be exactly the values loaded, the stores exactly 1 at the width, and the bins
-   of the reader's results exactly the instances' (each of the four K / 4 times, K a multiple of
-   4). */
+/* Each thread's kernel run alone over the K instances in order, twice.
+   The values pass: the locations hold values that tell every access apart: the bytes above the
+   width JUNK (a store or load of the wrong width shows), and every loaded value nonzero in each
+   byte of its width, its bytes distinct, and different for every instance and location (a
+   narrowed or widened load, a byte moved, a result in the wrong slot or of the wrong location
+   shows). The results must be exactly the values loaded (zero-extended at the width; MP data 8
+   bytes), the loaded locations unchanged, and the stores exactly 1 at the width.
+   The bins pass: each instance loads 0 or 1 (MP flag and data; SB each thread's load) by an
+   assignment that gives the four outcomes 00, 01, 10, 11 distinct counts, and the histogram
+   (outcome()) must hold exactly those counts in those bins, and the relaxed bin its outcome's:
+   bins swapped or mislabelled show. */
 #define JUNK 0xA5C3A5C3A5C3A5C3ull
+static uint64_t pval(uint64_t *s, unsigned w) {
+  const uint64_t x = rnd(s);
+  uint64_t v = 0;
+  for (unsigned k = 0; k < w; k++) v |= (uint64_t)(1 + (x + 37 * k) % 255) << (8 * k);
+  return v;
+}
+/* The bins pass's assignment: instance i's outcome (r0 r1, as 2 r0 + r1, written out, not by
+   outcome()): i mod 10 is 0 (00), 1-2 (01), 3-5 (10) or 6-9 (11). */
+static int passign(size_t i) { const size_t j = i % 10; return j == 0 ? 0 : j < 3 ? 1 : j < 6 ? 2 : 3; }
+static const uint64_t BIT_R0[4] = {0, 0, 1, 1}, BIT_R1[4] = {0, 1, 0, 1};
 static int probe(const struct cfg *c, const struct test *t) {
   struct batch *b = new_batch(c, t);
   if (!b) return 3;
   const size_t K = c->K;
   const uint64_t m = c->width == 8 ? ~0ull : (1ull << (8 * c->width)) - 1, hi = JUNK & ~m;
-  char why[200] = "";
+  char why[240] = "";
+  uint64_t s = c->seed * 0x2545F4914F6CDD1Dull + 7;
+  uint64_t *v0 = malloc(K * sizeof *v0), *v1 = malloc(K * sizeof *v1);
+  if (!v0 || !v1) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
   for (size_t i = 0; i < K; i++) b->visit[i] = i;
 #define LD(p) (*(volatile uint64_t *)(p))
 #define PFAIL(...) do { if (!why[0]) snprintf(why, sizeof why, __VA_ARGS__); } while (0)
-  for (int th = 0; th < 2; th++) {
+  /* The values pass. MP: v1 the flag's (at the width), v0 the data's (8 bytes); SB: v0 thread
+     1's load (of x, loc0), v1 thread 0's (of y, loc1). */
+  for (size_t i = 0; i < K; i++) {
+    v0[i] = pval(&s, t->mp ? 8 : c->width);
+    do v1[i] = pval(&s, c->width); while ((v1[i] & m) == (v0[i] & m));
+  }
+  for (int th = 0; th < 2 && !why[0]; th++) {
     for (size_t i = 0; i < K; i++) {
-      const uint64_t f = (i >> 1) & 1, d = i & 1, v = (i >> th) & 1;
       if (t->mp) {
         if (th == 0) { LD(b->loc0[i]) = JUNK; LD(b->loc1[i]) = JUNK; }   /* the writer stores both */
-        else { LD(b->loc0[i]) = d; LD(b->loc1[i]) = hi | f; }            /* the reader loads both */
+        else { LD(b->loc0[i]) = v0[i]; LD(b->loc1[i]) = hi | v1[i]; }    /* the reader loads both */
       } else {
         LD(th ? b->loc1[i] : b->loc0[i]) = JUNK;                         /* its own: stored */
-        LD(th ? b->loc0[i] : b->loc1[i]) = hi | v;                       /* the other: loaded */
+        LD(th ? b->loc0[i] : b->loc1[i]) = hi | (th ? v0[i] : v1[i]);    /* the other: loaded */
       }
     }
     memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
     if (b->k) b->k(b, th); else gkern(b, th);
-    uint64_t bins[4] = {0}, want[4] = {0};
     for (size_t i = 0; i < K && !why[0]; i++) {
-      const uint64_t f = (i >> 1) & 1, d = i & 1, v = (i >> th) & 1;
       if (t->mp && th == 0) {
         if (LD(b->loc0[i]) != 1 || LD(b->loc1[i]) != (hi | 1))
           PFAIL("[claim engine.kernels] the writer left data %#llx and flag %#llx (want 1 and %#llx), instance %zu",
                 (unsigned long long)LD(b->loc0[i]), (unsigned long long)LD(b->loc1[i]), (unsigned long long)(hi | 1), i);
       } else if (t->mp) {
-        if (b->res0[i] != f || b->res1[i] != d)
-          PFAIL("[claim engine.kernels] the reader recorded flag %#llx and data %#llx (want %llu and %llu), instance %zu",
-                (unsigned long long)b->res0[i], (unsigned long long)b->res1[i], (unsigned long long)f, (unsigned long long)d, i);
-        bins[outcome(b->res0[i] & 1, b->res1[i] & 1)]++; want[f * 2 + d]++;
+        if (b->res0[i] != v1[i] || b->res1[i] != v0[i] || LD(b->loc0[i]) != v0[i] || LD(b->loc1[i]) != (hi | v1[i]))
+          PFAIL("[claim engine.kernels] the reader recorded flag %#llx and data %#llx (want %#llx and %#llx), instance %zu",
+                (unsigned long long)b->res0[i], (unsigned long long)b->res1[i], (unsigned long long)v1[i], (unsigned long long)v0[i], i);
       } else {
-        const uint64_t r = th ? b->res1[i] : b->res0[i], own = LD(th ? b->loc1[i] : b->loc0[i]);
-        if (r != v || own != (hi | 1))
-          PFAIL("[claim engine.kernels] thread %d recorded %#llx (want %llu) and left its location %#llx (want %#llx), instance %zu",
-                th, (unsigned long long)r, (unsigned long long)v, (unsigned long long)own, (unsigned long long)(hi | 1), i);
+        const uint64_t want = th ? v0[i] : v1[i];
+        const uint64_t r = th ? b->res1[i] : b->res0[i], own = LD(th ? b->loc1[i] : b->loc0[i]), other = LD(th ? b->loc0[i] : b->loc1[i]);
+        if (r != want || own != (hi | 1) || other != (hi | want))
+          PFAIL("[claim engine.kernels] thread %d recorded %#llx (want %#llx) and left its location %#llx (want %#llx), instance %zu",
+                th, (unsigned long long)r, (unsigned long long)want, (unsigned long long)own, (unsigned long long)(hi | 1), i);
       }
     }
-    if (t->mp && th == 1 && !why[0]) {
-      for (int k = 0; k < 4; k++)
-        if (bins[k] != want[k] || want[k] != K / 4)
-          PFAIL("[claim engine.kernels] bin %d%d holds %llu instances, want %llu", k >> 1, k & 1,
-                (unsigned long long)bins[k], (unsigned long long)K / 4);
-      if (!why[0] && bins[relaxed_bin(t)] != K / 4)
-        PFAIL("[claim engine.kernels] the relaxed bin holds %llu, want %llu", (unsigned long long)bins[relaxed_bin(t)],
-              (unsigned long long)K / 4);
-    }
   }
+  /* The bins pass: MP the reader alone; SB thread 0 and then thread 1, each with its own
+     location JUNK and the other's holding its assigned load. */
+  uint64_t want[4] = {0}, bins[4] = {0};
+  for (size_t i = 0; i < K; i++) want[passign(i)]++;
+  memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
+  for (int th = t->mp; th < 2 && !why[0]; th++) {
+    for (size_t i = 0; i < K; i++) {
+      const int o = passign(i);
+      if (t->mp) { LD(b->loc0[i]) = BIT_R1[o]; LD(b->loc1[i]) = hi | BIT_R0[o]; }
+      else if (th == 0) { LD(b->loc0[i]) = JUNK; LD(b->loc1[i]) = hi | BIT_R0[o]; }
+      else { LD(b->loc1[i]) = JUNK; LD(b->loc0[i]) = hi | BIT_R1[o]; }
+    }
+    if (b->k) b->k(b, th); else gkern(b, th);
+  }
+  for (size_t i = 0; i < K && !why[0]; i++) {
+    const int o = passign(i);
+    if (b->res0[i] != BIT_R0[o] || b->res1[i] != BIT_R1[o])
+      PFAIL("[claim engine.kernels] the bins pass recorded %#llx,%#llx (want %llu,%llu), instance %zu", (unsigned long long)b->res0[i],
+            (unsigned long long)b->res1[i], (unsigned long long)BIT_R0[o], (unsigned long long)BIT_R1[o], i);
+    else bins[outcome(b->res0[i], b->res1[i])]++;
+  }
+  for (int k = 0; k < 4 && !why[0]; k++)
+    for (int j = 0; j < k; j++)
+      if (want[j] == want[k]) PFAIL("[harness] the bins pass's counts are not distinct (K %zu)", K);
+  for (int k = 0; k < 4 && !why[0]; k++)
+    if (bins[k] != want[k])
+      PFAIL("[claim engine.bins] bin %d%d holds %llu instances, want %llu", k >> 1, k & 1, (unsigned long long)bins[k],
+            (unsigned long long)want[k]);
+  const int rx = t->mp ? 2 : 0;   /* the relaxed outcome, written out: MP 1,0; SB 0,0 */
+  if (!why[0] && (relaxed_bin(t) != rx || bins[relaxed_bin(t)] != want[rx]))
+    PFAIL("[claim engine.bins] the relaxed bin %d holds %llu, want bin %d with %llu", relaxed_bin(t),
+          (unsigned long long)bins[relaxed_bin(t)], rx, (unsigned long long)want[rx]);
+  free(v0); free(v1);
   if (why[0]) { fprintf(stderr, "litmus: %s w=%u: %s\n", t->name, c->width, why); return 3; }  /* [relay] tagged */
   printf("CHECK %s w=%u ok\n", t->name, c->width);
   return 0;
@@ -533,7 +591,7 @@ static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b =
 static int usage(void) {
   fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins] TEST...\n");
   return 2;
 }
 
@@ -569,7 +627,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(o, "-label")) c.label = v;
     else if (!strcmp(o, "-selftest")) {
       if (!strcmp(v, "drop")) c.selftest = 1; else if (!strcmp(v, "range")) c.selftest = 2;
-      else if (!strcmp(v, "perm")) c.selftest = 3; else if (!strcmp(v, "cpu")) c.selftest = 4; else return usage();
+      else if (!strcmp(v, "perm")) c.selftest = 3; else if (!strcmp(v, "cpu")) c.selftest = 4;
+      else if (!strcmp(v, "reset")) c.selftest = 5; else if (!strcmp(v, "bins")) { c.selftest = 6; swap_bins = 1; }
+      else return usage();
     }
     else if (!strcmp(o, "-delay")) {
       if (sscanf(v, "%u:%u", &c.delay[0], &c.delay[1]) != 2) return usage();
@@ -577,7 +637,7 @@ int main(int argc, char **argv) {
     else return usage();
   }
   if (i >= argc || c.K == 0 || c.line < 8 || (c.line & (c.line - 1)) || widx(c.width) < 0 ||
-      c.cpu[0] == c.cpu[1] || c.stride == 0 || gcd(c.stride, c.K) != 1 || (check && c.K % 4)) {
+      c.cpu[0] == c.cpu[1] || c.stride == 0 || gcd(c.stride, c.K) != 1 || (check && c.K % 10)) {
     if (i < argc && c.K && c.stride && gcd(c.stride, c.K) != 1)
       fprintf(stderr, "litmus: [harness] stride %u is not coprime to K = %zu\n", c.stride, c.K);
     return usage();

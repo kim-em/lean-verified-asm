@@ -4342,9 +4342,12 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   compare-exchange must also succeed after a retry whose interference value is the expected one.
   The retry copy's counter records how many times the loop reached its store-exclusive, which must
   be twice: the failure edge was taken. The `sp` check's control runs a test block that really
-  moves `sp` (`trampoline.S`) through `call.S`. Four-thread races check every returned value, with
+  moves `sp` (`trampoline.S`) through `call.S`. The ledger join derives every record's call
+  count from its case and the run's budget (every directed and random value, every bit of a
+  mismatch or interference value, both retry kinds of a strong compare-exchange), allowing only a
+  weak compare-exchange's bounded retries. Four-thread races check every returned value, with
   at least 64 completed calls a thread (whole rounds, rounded up) and every thread's count in the
-  ledger: multisets for add, sub and compare-exchange increments, every compare-exchange result 0
+  ledger, as its budget gives it: multisets for add, sub and compare-exchange increments, every compare-exchange result 0
   or 1, and a compare-exchange that must fail after the race; for exchange, rounds of distinct
   values whose returned values must chain from 0 through every exchange to the final value, each
   thread's exchanges in its program order; lane histories for xor, or and and; the NOT counts for
@@ -4361,20 +4364,24 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   suffixes, register widths, barrier operands, LSE zero destinations), the loop shape (the retry
   loop the instruction family requires, on both sides) and calls must be equal. A function is its
   ELF symbol's extent (value and size), and a branch out of it counts as a call, as does a branch
-  relocation (a branch to another section or symbol, whatever its operand shows). A row's GCC peer
-  must be defined in its own path's object and no other. Twenty mutants must each fail on exactly
-  their row, with their claim named. GCC 15.2 (Arm's and Ubuntu's) agrees on every
+  relocation (a branch to another section or symbol, whatever its operand shows). On both sides
+  every access and barrier must lie on a path from the entry, and every barrier on every path
+  from the entry to the end, so a fence cannot branch over its `dmb`. A row's GCC peer must be
+  defined in its own path's object and no other. Twenty-three mutants must each fail on exactly
+  their row, with their claim named, the comparison exiting 0 with every other row done. GCC 15.2 (Arm's and Ubuntu's) agrees on every
   row; the arm job runs GCC 13.3.
 * **`litmus.sh`: ordering.** A litmus7-style engine (`litmus.c`) runs rounds of K instances, each
   on cache lines of its own at random lines of an arena, two pinned threads running their kernels
   between barriers over a shared shuffled visiting order, checked to be a permutation, each
-  thread checked to be on its CPU every round. A sentinel check makes sure every instance has
+  thread checked to be on its CPU every round, and every location checked to hold 0 before the
+  kernels are released. A sentinel check makes sure every instance has
   exactly one result record. The records are whole 8-byte registers, each checked to be 0 or 1
   before it counts, and after each round every location must hold the 1 its thread stored. Before
   each batch, a kernel probe runs each thread's kernel alone on values that tell every access
-  apart (the bytes above the width set, each instance's loaded values different) and requires
-  exactly the values loaded in the right slots, stores of exactly 1 at the width, and the exact
-  bins. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
+  apart (every byte of the width nonzero and distinct, different per instance and location, the
+  bytes above the width set) and requires exactly the values loaded in the right slots, stores
+  of exactly 1 at the width, and then, on 0s and 1s whose four outcomes have distinct counts,
+  exactly those counts in their bins. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
   `mp.xf`: release exchange and acquire `fetch_add`; `mp.f`: release and acquire fences around
   relaxed accesses) and store buffering (`sb.sc`: seq_cst store and load; `sb.x`: seq_cst exchange
   and load; `sb.f`: a seq_cst fence between relaxed accesses), at the flag widths 1, 2, 4 and 8 on
@@ -4391,7 +4398,7 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   says which budget, instances or time, stopped it), whose kind labels disagree, that lack a
   batch's control, repeat a test, or differ from the plan of batches the script ran, and a plan
   and results without exactly the (family, model) pairs it derives itself from the environment and
-  the records.
+  the records, or without every (model, width, test) the inventory requires on each.
 * **The knobs** came from two hosted runs of the probe workflow (not merged). Run 50666811256
   swept 24 configurations of the controls on the `ubuntu-24.04-arm` runner (a Neoverse N2, 4
   CPUs) and chose K 4096, a shuffled order, stride 31 and a reader warm-up: `mp_plain` observed
@@ -4438,10 +4445,12 @@ the inventory from the code and fails the run in any of these cases:
 * the table's ids are not exactly the ids the sources name (`matrix.py`'s `SOURCES`, pure comment
   lines aside), or a row's files are not exactly the files naming its id;
 * a line that can fail a run (a shell `bad`, `FAIL` or `exit N`; a diagnostic call such as
-  `FAILF`, `fail`, `errs.append`, `harness` or `sys.exit`; a Lean `throw` or error) names no
-  claim and says neither `[harness]` nor `[relay]`;
-* a claim has no control, or a control is listed twice;
-* a control of the script did not run, was not caught, or was caught by another claim;
+  any C macro or function named for a failure (`FAILF`, `PFAIL`, `fail`, ...), `errs.append`,
+  `harness` or `sys.exit`; a Lean `throw` or error) names no claim and says neither `[harness]`
+  nor `[relay]`; and each of the scan's patterns must flag its own example line;
+* a claim has no control, a control is listed twice, or a control names no script;
+* a control of the script did not run, was not caught, or was caught by another claim: a control
+  of several cases (or checks) records each one's own diagnostic, and each must name the claim;
 * a control the script ran is listed under no claim.
 
 A control is named `SCRIPT:NAME`. One flagged `(QEMU)` runs only under QEMU, where SIGILL is
@@ -4476,7 +4485,7 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `race.store` | `driver.c` | the store race's object ends with a writer's pattern | `run:race-store-drops` |
 | `race.load` | `driver.c` | every value a reader loads is the initial pattern or a writer's (no zero, torn or permuted value) | `run:race-load-zero`, `run:race-split-store` (reported) |
 | `race.load-sync` | `driver.c` | after each of two publications through the store row, between barriers, every reader loads exactly it through the load row | `run:race-load-stale` |
-| `race.budget` | `driver.c`, `matrix.py` | a race below 64 operations a thread is refused (the driver's M), and so is a record with a thread below 64 completed calls | `run:race-budget`, `run:race-calls-short` |
+| `race.budget` | `driver.c` | a race below 64 operations a thread is refused (the driver's M) | `run:race-budget` |
 | `run.exit` | `run.sh` | every driver run exits 0 | `run:run-exit` |
 | `run.models` | `run.sh` | under QEMU, each known model reports its known features, some model lacks LSE or LRCPC, and long mode runs a model of every feature set | `run:run-model-features`, `run:run-feature-sets` |
 | `run.hwcap` | `lib.sh` | natively, AT_HWCAP agrees with `/proc/cpuinfo` on `atomics` and `lrcpc` | `run:run-hwcap-cpuinfo` |
@@ -4489,7 +4498,9 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `sigill.baseline` | `matrix.py` | no baseline row faults | `run:baseline-lse` (QEMU) |
 | `sigill.whole` | `matrix.py` | the report has exactly one line per row and the end line | `run:sigill-early-exit` (QEMU), `run:sigill-dup-report` (QEMU) |
 | `matrix.three-way` | `matrix.py` | the matrix equals the checked-in file and the C11 derivation, byte for byte | `run:matrix-m-short`, `run:matrix-m-illegal` |
-| `join.complete` | `matrix.py` | every required case is done on some CPU | `run:join-removed`, `run:join-sigill-model`, `compare:gcc-join-removed`, `litmus:litmus-join-removed` |
+| `join.complete` | `matrix.py` | every required case is done on some CPU | `run:join-removed`, `run:join-sigill-model`, `compare:gcc-join-removed`, `compare:truncated`, `litmus:litmus-join-removed` |
+| `join.calls` | `matrix.py` | each single, canary, forced, retry and race record has the call counts the run's budget (REPS, M) gives its case: every directed and random value, every bit of a mismatch or an interference value, a strong compare-exchange's two retry kinds, a race thread's M calls (whole rounds for fetch_or, fetch_and and exchange), with room only for a weak compare-exchange's bounded retries and a race compare-exchange's failed attempts | `run:join-calls`, `run:join-calls-bits`, `run:race-calls-short` |
+| `join.mutant` | `matrix.py` | a mutant's run is complete: its row fails exactly once, and every other case is done with its evidence | `compare:mutant-twice` |
 | `join.unique` | `matrix.py` | no case has two records on one CPU | `run:join-dup`, `compare:gcc-join-dup`, `litmus:litmus-join-dup` |
 | `join.skips` | `matrix.py` | a skip only where the row's path does not run on that CPU, with the matching reason, and only where the run allows skips | `run:join-skip` |
 | `join.evidence` | `matrix.py` | every done carries exactly its check's evidence fields, with their arity | `run:join-noevidence`, `run:join-arity`, `compare:gcc-join-noevidence`, `compare:gcc-join-arity`, `litmus:litmus-join-noevidence`, `litmus:litmus-join-nocontrol` |
@@ -4506,6 +4517,8 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `gcc.retry` | `compare.sh` | both sides have the retry back-edge the instruction family requires | `compare:strong-weak-exit`, `compare:nand-no-loop` |
 | `gcc.calls` | `compare.sh` | neither side calls or branches out of its ELF symbol's extent, a branch relocation (to another section or symbol) included | `compare:call`, `compare:tail-branch`, `compare:helper-outside`, `compare:cross-section` |
 | `gcc.present` | `compare.sh` | every row has our function and a GCC peer | `compare:deleted`, `compare:nopeer` |
+| `gcc.reachable` | `compare.sh` | on both sides, every access and barrier compared lies on a path from the function's entry | `compare:fence-skip`, `compare:load-dead` |
+| `gcc.barrier-path` | `compare.sh` | on both sides, every barrier lies on every path from the entry to the function's end | `compare:fence-cond-skip` |
 | `gcc.unique-peer` | `compare.sh` | each GCC peer is defined in one of the three path objects only | `compare:dup-peer` |
 | `gcc.peer-path` | `compare.sh` | each row's GCC peer is defined in its own path's object | `compare:moved-peer` |
 | `engine.records` | `litmus.c` | every instance has exactly one result record per round | `litmus:engine-drop` |
@@ -4513,7 +4526,9 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `engine.publication` | `litmus.c` | after each round every location holds the 1 its thread stored | `litmus:kernel-publish-0` |
 | `engine.permutation` | `litmus.c` | each round's visiting order visits every instance exactly once | `litmus:engine-perm` |
 | `engine.placement` | `litmus.c` | each worker is pinned to its CPU and runs on it every round | `litmus:engine-cpu` |
-| `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart, records exactly the values it loads in its own slots, stores exactly 1 at the width, and bins its outcomes exactly | `litmus:kernel-misroute` |
+| `engine.reset` | `litmus.c` | every location holds 0 (all 8 bytes) before the round's kernels are released | `litmus:engine-reset` |
+| `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart (every byte of the width nonzero and distinct, different per instance and location, junk above the width), records exactly the values it loads in its own slots, leaves them, and stores exactly 1 at the width | `litmus:kernel-misroute`, `litmus:kernel-narrow` |
+| `engine.bins` | `litmus.c` | on 0s and 1s whose four outcomes have distinct counts, the histogram holds exactly each outcome's count in its bin, and the relaxed bin its outcome's | `litmus:engine-bins` |
 | `decide.parse` | `litmus.sh` | every result line parses, with all its fields | `litmus:decide-unparsed` |
 | `decide.histogram` | `litmus.sh` | every count comes from the histogram, which must sum to n and agree with the relaxed count | `litmus:decide-histogram-inconsistent`, `litmus:decide-histogram-short` |
 | `decide.budget` | `litmus.sh` | n is whole rounds of K, the batch stopped at its budget (n instances, or t seconds elapsed), and the budget is the plan's | `litmus:decide-rounds`, `litmus:decide-stop-early`, `litmus:decide-budget-plan` |
@@ -4521,7 +4536,7 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `decide.unique` | `litmus.sh` | no (model, width, test) has two results | `litmus:decide-duplicate` |
 | `decide.controls` | `litmus.sh` | every batch has each of its family's controls | `litmus:decide-mp-control-missing` |
 | `decide.plan` | `litmus.sh` | the results are exactly the plan of batches run | `litmus:decide-not-the-plan`, `litmus:qualify-results-short` |
-| `decide.roster` | `litmus.sh` | the plan and the results have exactly the (family, model) pairs the environment and the records schedule, each model with its known features | `litmus:decide-roster` |
+| `decide.roster` | `litmus.sh` | the plan and the results have exactly the (family, model) pairs the environment and the records schedule, each model with its known features, and both have every (model, width, test) the inventory requires there: the family's controls and every gated test on each path the model has, at every width | `litmus:decide-roster`, `litmus:decide-roster-tuple` |
 | `decide.gates` | `litmus.sh` | a forbidden outcome fails natively (SB, sensitive MP) and under a qualified QEMU on a qualified model | `litmus:decide-sb-native`, `litmus:decide-sb-qemu-qualified`, `litmus:decide-mp-sensitive` |
 | `decide.reports` | `litmus.sh` | elsewhere a forbidden outcome is reported, not gated (an unqualified model, insensitive MP) | `litmus:decide-sb-qemu-unqualified-model`, `litmus:decide-mp-insensitive` |
 | `decide.excluded` | `litmus.sh` | QEMU 10.2.1 never gates, whatever the records say, matched on a version boundary (10.2.10 is not excluded) | `litmus:decide-sb-qemu-10`, `litmus:decide-sb-qemu-10-conflicting-record`, `litmus:decide-sb-qemu-10-2-10` |
@@ -4538,8 +4553,9 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `probe.batch` | `litmus.sh` | probes: a batch reports exactly the tests it ran, in order | `litmus:probe-batch` |
 | `probe.sanity` | `litmus.sh` | probes: a forbidden outcome in a test the inventory gives as forbidden (mp_rel_acq, sb_sc) fails, whatever its label | `litmus:probe-sanity` |
 | `claims.inventory` | `matrix.py` | the table's ids are exactly the ids the sources name, each row's files the files naming it, every claim with a control, none listed twice | `run:claims-drift` |
-| `claims.untagged` | `matrix.py` | every failure site names a claim, or says `[harness]` or `[relay]`; and the join refuses a failure record naming no claim | `run:claims-untagged` |
-| `claims.control` | `matrix.py` | every control of the script ran and was caught by its own claim, and every control it ran is listed | `run:claims-wrong-id`, `run:claims-not-run` |
+| `claims.untagged` | `matrix.py` | every failure site names a claim, or says `[harness]` or `[relay]` (in C every macro or function named for a failure, `PFAIL` included; each pattern of the scan checked on its example); and the join refuses a failure record naming no claim | `run:claims-untagged`, `run:claims-untagged-c` |
+| `claims.control` | `matrix.py` | every control of the script ran and was caught by its own claim, in each of its targeted cases' own diagnostics, and every control it ran is listed | `run:claims-wrong-id`, `run:claims-not-run` |
+| `claims.owner` | `matrix.py` | every control the table lists belongs to one of the three scripts | `run:claims-owner` |
 <!-- claims: end -->
 
 ## What is not there yet

@@ -48,7 +48,9 @@
 # the (family, model) pairs decide derives from ENV and the records, as this script schedules
 # them: natively `native` for both; under QEMU MP on neoverse-n1 and SB on the qualified models
 # (or neoverse-n1), with neoverse-n1 added unless they cover LSE and LRCPC, each with its known
-# features. QEMU 10.2.1 is excluded before any record or model is looked up (matched on a version
+# features, and per pair every (model, width, test) the inventory requires there (the family's
+# controls and every gated test on each path the model has, at widths 1, 2, 4 and 8) must be in
+# both. QEMU 10.2.1 is excluded before any record or model is looked up (matched on a version
 # boundary, so that 10.2.10 is not): it never gates. A batch's family is sensitive if its first
 # control (mp_plain, sb_plain) observed
 # its relaxed outcome. A forbidden outcome in a gated test fails where that test gates: natively, MP
@@ -82,11 +84,13 @@
 # complete, clean set, and 10.2.10); the probes' checks must refuse an unparsed line, an
 # inconsistent histogram, a kind label not the inventory's and a batch reporting other tests, and
 # fail a forbidden outcome in sb_sc labelled allowed; the engine must refuse a round with a result
-# record dropped or set to 0x100, a visiting order that is not a permutation and a worker
-# expecting another CPU, and the kernels of mp.sl@baseline with the reader's 2-byte flag result
-# 0x100 or the writer publishing 0, and (the kernel probe) the reader recording its flag in the
-# data's slot. After a quick or long run, decide must refuse the run's plan and results without
-# the first SB model's batches, the litmus join must refuse its ledger with a record removed,
+# record dropped or set to 0x100, a visiting order that is not a permutation, a worker expecting
+# another CPU and a location left 1 by the reset, the kernel probe must refuse outcomes binned
+# with r0 and r1 swapped, and the engine the kernels of mp.sl@baseline with the reader's 2-byte
+# flag result 0x100 or the writer publishing 0, and (the kernel probe) the reader recording its
+# flag in the data's slot and its 2-byte flag load narrowed to a byte. After a quick or long run,
+# decide must refuse the run's plan and results without the first SB model's batches, and
+# without its width-8 sb.sc@baseline, the litmus join must refuse its ledger with a record removed,
 # repeated, without its evidence or without its control field, and `matrix.py claims` must find
 # the claims table equal to the sources' ids and every control of litmus.sh caught by its own
 # claim.
@@ -237,9 +241,17 @@ def parse(results, plan):
             harness(f'[claim decide.plan] the results are not the plan: missing {miss[:3]}, unplanned {extra[:3]}')
     return batches
 
+def required_tests(fam, lse, rcpc):
+    """A batch's tests the inventory requires on a model with these features: its family's
+    controls and every gated test of the family on each path the model has."""
+    return CONTROLS[fam] + [f'{x}@{p}' for x, ps in GATED.items() if x.startswith(fam) for p in ps
+                            if (p != 'lse' or lse) and (p != 'rcpc' or rcpc)]
+
 def roster(env, qual, plan, batches):
     """The (family, model) pairs a run must have, derived from ENV and the records (as litmus.sh
-    schedules them), against the plan's and the results'."""
+    schedules them), against the plan's and the results'; and per pair, every (model, width,
+    test) the inventory requires there (required_tests, with the model's known features, or
+    natively the plan's measured ones), in both the plan and the results."""
     if env == 'native': want = {('mp', 'native'), ('sb', 'native')}
     else:
         qline = env[len('qemu:'):]
@@ -255,6 +267,15 @@ def roster(env, qual, plan, batches):
         if x in FEATURES and f != FEATURES[x]: harness(f'[claim decide.roster] the plan measured {x} as LSE, LRCPC {f}, not {FEATURES[x]}')
     if set(models) != want or got != want:
         harness(f'[claim decide.roster] the run must have {sorted(want)}; the plan has {sorted(models)}, the results {sorted(got)}')
+    ptests = read_plan(plan)[1]
+    seen = {(label, w, t) for (fam, w, cfg, cpus, label), rs in batches.items() for t in rs}
+    for fam, x in sorted(want):
+        lse, rcpc = FEATURES[x] if x in FEATURES else models[(fam, x)]
+        for w in ('1', '2', '4', '8'):
+            for t in required_tests(fam, lse, rcpc):
+                if (x, w, t) not in ptests or (x, w, t) not in seen:
+                    harness(f'[claim decide.roster] {t} w={w} on {x} is required (its family, width and the model\'s paths), '
+                            f'but the {"plan" if (x, w, t) not in ptests else "results"} lack it')
 
 def qualify(qline, results, plan):
     b = parse(results, plan)
@@ -267,8 +288,7 @@ def qualify(qline, results, plan):
     for c in CANDIDATES:
         lse, rcpc = FEATURES[c]
         for w in ('1', '2', '4', '8'):
-            for t in ['sb_plain'] + [f'{x}@{p}' for x, ps in GATED.items() if x.startswith('sb') for p in ps
-                                     if (p != 'lse' or lse) and (p != 'rcpc' or rcpc)]:
+            for t in required_tests('sb', lse, rcpc):
                 if (c, w, t) not in seen: harness(f'[claim qualify.required] no result for {t} w={w} on {c}')
     obs, runs, bad, short = collections.Counter(), collections.Counter(), [], []
     for (fam, w, cfg, cpus, label), rs in b.items():
@@ -666,8 +686,9 @@ PY
   # then kernel mutants of mp.sl@baseline: the reader's 2-byte flag result with bit 8 set (a
   # 2-byte load returning 0x100), the writer publishing 0, and the reader recording its flag in
   # the data's slot too (the kernel probe).
-  for x in drop range perm cpu; do
-    st=0; on "${sb_models[0]}" "$work/litmus" -K 16 -n 64 -cpus "$cpus" -selftest $x sb_plain > /dev/null 2> "$work/selftest-$x.err" || st=$?
+  for x in drop range perm cpu reset bins; do
+    ck=(); [ $x = bins ] && ck=(-check)
+    st=0; on "${sb_models[0]}" "$work/litmus" "${ck[@]}" -K 20 -n 80 -cpus "$cpus" -selftest $x sb_plain > /dev/null 2> "$work/selftest-$x.err" || st=$?
     if [ $st -eq 3 ] && [ -n "$(tagged "$work/selftest-$x.err")" ]; then control "engine-$x" caught "$(tagged "$work/selftest-$x.err")"
     else control "engine-$x" missed "exit $st: $(head -1 "$work/selftest-$x.err")"; fi
   done
@@ -680,13 +701,15 @@ PY
     { as --fatal-warnings -o "$d/litmus.o" "$d/litmus.s" &&
       gcc -O2 -Wall -Wextra -Werror -pthread -I"$work" -o "$d/litmus" "$here/litmus.c" "$d/litmus.o"; } ||
       { control "$name" missed "does not build"; return; }
-    on "${sb_models[0]}" "$d/litmus" "${ck[@]}" -K 64 -n 640 -cpus "$cpus" -w "$w" "$tst" > /dev/null 2> "$d/err" || st=$?
+    on "${sb_models[0]}" "$d/litmus" "${ck[@]}" -K 60 -n 600 -cpus "$cpus" -w "$w" "$tst" > /dev/null 2> "$d/err" || st=$?
     if [ $st -eq 3 ] && [ -n "$(tagged "$d/err")" ]; then control "$name" caught "$(tagged "$d/err")"
     else control "$name" missed "exit $st: $(head -1 "$d/err")"; fi
   }
   kmut kernel-result-0x100 "lxa_l${kn}_2_1" mp.sl@baseline 2 batch 'i/^\tstr x4, /1/\torr x4, x4, #0x100'
   kmut kernel-publish-0 "lxa_l${kn}_8_0" mp.sl@baseline 8 batch 's/^\tmovz x3, #1$/\tmovz x3, #0/1'
   kmut kernel-misroute "lxa_l${kn}_8_1" mp.sl@baseline 8 check 's/^\tstr x11, \[x24/\tstr x4, [x24/1'
+  # The reader's 2-byte flag load narrowed to a byte (the probe's values pass).
+  kmut kernel-narrow "lxa_l${kn}_2_1" mp.sl@baseline 2 check 's/^\tldarh (w\d+), /\tldarb \1, /1'
   [ $ctl_fail -eq 0 ] || { echo "litmus: FAIL: [relay] a negative control was not caught (above)"; exit 1; }
   echo "litmus: $mode, $env, CPUs $cpus, MP $DEFAULT_CFG, SB $SB_CFG, budget $n / ${t}s; MP on ${mp_models[*]:-none}, SB on ${sb_models[*]}"
   IFS=, read -r -a want_features <<< "${LXA_A64_REQUIRE_CPU_FEATURES:-}"
@@ -716,7 +739,7 @@ PY
     done < "$work/litmus.txt"
     for w in 1 2 4 8; do
       # shellcheck disable=SC2086
-      on "$m" "$work/litmus" -check -K 64 -cpus "$cpus" -w "$w" $ctl $tests > /dev/null 2> "$work/check.err" ||
+      on "$m" "$work/litmus" -check -K 60 -cpus "$cpus" -w "$w" $ctl $tests > /dev/null 2> "$work/check.err" ||
         { echo "litmus: FAIL: the kernel probe ($fam, $m, width $w): $(head -1 "$work/check.err")"; exit 3; }  # [relay] the engine's diagnostic
       for name in $ctl $tests; do echo "test $m $w $name" >> "$plan"; done
       # shellcheck disable=SC2086
@@ -744,6 +767,11 @@ PY
   awk -v l="label=$m1" '!($2 ~ /^sb/ && $NF == l)' "$raw" > "$work/results-nomodel"
   st=0; python3 -I "$work/decide.py" decide "$env" "$records" "$work/results-nomodel" /dev/null /dev/null "$work/plan-nomodel" > "$work/nomodel.out" || st=$?
   if [ $st -eq 3 ]; then control decide-roster caught "$(tagged "$work/nomodel.out")"; else control decide-roster missed "exit $st without $m1"; fi
+  # ... and without one test at one width on that model (the width-8 sb.sc@baseline).
+  awk -v m="$m1" '!($1 == "test" && $2 == m && $3 == 8 && $4 == "sb.sc@baseline")' "$plan" > "$work/plan-notuple"
+  awk -v l="label=$m1" '!($2 == "sb.sc@baseline" && $3 == "w=8" && $NF == l)' "$raw" > "$work/results-notuple"
+  st=0; python3 -I "$work/decide.py" decide "$env" "$records" "$work/results-notuple" /dev/null /dev/null "$work/plan-notuple" > "$work/notuple.out" || st=$?
+  if [ $st -eq 3 ]; then control decide-roster-tuple caught "$(tagged "$work/notuple.out")"; else control decide-roster-tuple missed "exit $st without sb.sc@baseline w=8 on $m1"; fi
   # The litmus join refuses its ledger with a test's records removed, one repeated, one
   # without its evidence, and one without its control field.
   c1=$(awk '$2 == "litmus" && $5 == "done" { print $3; exit }' "$out/ledger")
