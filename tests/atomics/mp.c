@@ -16,19 +16,26 @@
  *   1. its negative controls, the same functions in swapped program order (the flag published
  *      before the data store; the data read before the flag), must each show the forbidden
  *      outcome at least MP_WANT times, the rounds quadrupled up to MP_MAX until they do, or the
- *      pair is inconclusive (a failure);
+ *      pair is inconclusive (a failure); a torn value in any attempt fails it;
  *   2. its checked run, with the controls' rounds, must never show it or a torn value, and must
- *      show the reader inside the publication window of at least MP_WANT instances (the
+ *      show, in at least MP_WANT instances each, the reader inside the publication window (the
  *      outcome flag 0, data written: the flag read came before the flag store and the data read
- *      after the data store), the rounds quadrupled up to MP_MAX until it does, or the pair is
- *      inconclusive.
- * The classifier is first checked on directed torn and whole values. Needs two CPUs; with fewer
- * it fails. Under --mutate only the checked runs run, one round each, in the writer-swapped
- * order with a rendezvous between the flag store and the data store (the reader reads both
- * cells in between), so every instance shows the forbidden outcome and every pair must fail
- * with its diagnostic (tests/atomics/mp.sh checks this).
+ *      after the data store) and the flag published (flag and data written), the rounds
+ *      quadrupled up to MP_MAX until it does, or the pair is inconclusive.
+ * The checked run's counts accumulate over its attempts, and the controls' torn values over
+ * theirs. The classifier is first checked on directed torn and whole values. Needs two CPUs;
+ * with fewer it fails; a worker thread that cannot start ends it (exit 2).
+ * The verdict path's own negative controls (tests/atomics/mp.sh runs each):
+ *   --mutate: the same runs, the first instance of every checked round in the writer-swapped
+ *     order with a rendezvous between the flag store and the data store (the reader reads both
+ *     cells in between), so the checked run shows the forbidden outcome once per round and every
+ *     pair must fail with its diagnostic;
+ *   --inject-retry (the first pair only): a forbidden outcome injected into the first checked
+ *     attempt's results, which is made to retry: the run must still fail;
+ *   --inject-torn (the first pair only): a torn flag injected into the first writer-swapped
+ *     control attempt's results: the control must fail.
  *
- * Usage: mp_test ROUNDS [--mutate]   (ROUNDS at least MP_MIN)
+ * Usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn]   (MP_MIN <= ROUNDS <= MP_MAX)
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -38,6 +45,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct lxa_fn {
   const char *name;
@@ -174,7 +182,10 @@ struct pair {
   const struct lxa_fn *dst, *wfence, *pub, *acq, *rfence, *dld;
   char name[256];
 };
-enum { CLEAN, WSWAP, RSWAP, WSWAP_SYNC };
+enum { CLEAN, WSWAP, RSWAP };
+/* Injections into the recorded results of a run's first round (the verdict path's own negative
+   controls): none, one forbidden outcome, one torn flag. */
+enum { INJ_NONE, INJ_FORBIDDEN, INJ_TORN };
 
 struct inst {
   _Alignas(64) unsigned char data[64];
@@ -185,14 +196,18 @@ static int perm[NI];
 static uint8_t rf[NI][MAXN], rd[NI][8];
 static _Alignas(64) long start;
 static _Alignas(64) long done[2][8];
-static _Alignas(64) long sync_pub, sync_read; /* WSWAP_SYNC's rendezvous */
+static _Alignas(64) long sync_pub, sync_read; /* the mutant's rendezvous, per round */
 static const struct pair *cur;
 static int mode;
+static bool mut_sync;
 static long rounds;
 
 static uint64_t xs(uint64_t *s) { uint64_t r = *s; r ^= r << 13; r ^= r >> 7; r ^= r << 17; return *s = r; }
 static void fence(const struct lxa_fn *f) { if (f) ((void (*)(void))f->fn)(); }
 
+/* The threads: 0 the writer, 1 the reader. Under `mut_sync` (--mutate), the first instance of
+   every round is the writer-swapped order with a rendezvous after the flag store: the reader
+   reads both cells, then the writer stores the data, so that instance is forbidden every round. */
 static void *thread_main(void *arg) {
   int t = (int)(long)arg;
   uint64_t rng = 0x9E3779B97F4A7C15ull * (uint64_t)(t + 7);
@@ -202,23 +217,23 @@ static void *thread_main(void *arg) {
     for (long j = 0; j < NI; j++) {
       int i = perm[j];
       struct inst *x = &ins[i];
+      bool sync = mut_sync && j == 0;
       if (t == 0) {
-        switch (mode) {
-        case CLEAN: case RSWAP:
-          put(cur->dst, x->data, DV); fence(cur->wfence); put(cur->pub, x->flag, FV); break;
-        case WSWAP:
-          put(cur->pub, x->flag, FV); fence(cur->wfence); put(cur->dst, x->data, DV); break;
-        default:
+        if (sync) {
           put(cur->pub, x->flag, FV); fence(cur->wfence);
-          __atomic_store_n(&sync_pub, j + 1, __ATOMIC_SEQ_CST);
-          while (__atomic_load_n(&sync_read, __ATOMIC_SEQ_CST) != j + 1) ;
+          __atomic_store_n(&sync_pub, r, __ATOMIC_SEQ_CST);
+          while (__atomic_load_n(&sync_read, __ATOMIC_SEQ_CST) != r) ;
           put(cur->dst, x->data, DV);
+        } else if (mode == WSWAP) {
+          put(cur->pub, x->flag, FV); fence(cur->wfence); put(cur->dst, x->data, DV);
+        } else {
+          put(cur->dst, x->data, DV); fence(cur->wfence); put(cur->pub, x->flag, FV);
         }
       } else {
-        if (mode == WSWAP_SYNC) while (__atomic_load_n(&sync_pub, __ATOMIC_SEQ_CST) != j + 1) ;
+        if (sync) while (__atomic_load_n(&sync_pub, __ATOMIC_SEQ_CST) != r) ;
         if (mode == RSWAP) { get(cur->dld, x->data, rd[i]); fence(cur->rfence); get(cur->acq, x->flag, rf[i]); }
         else { get(cur->acq, x->flag, rf[i]); fence(cur->rfence); get(cur->dld, x->data, rd[i]); }
-        if (mode == WSWAP_SYNC) __atomic_store_n(&sync_read, j + 1, __ATOMIC_SEQ_CST);
+        if (sync) __atomic_store_n(&sync_read, r, __ATOMIC_SEQ_CST);
       }
     }
     __atomic_store_n(&done[t][0], r, __ATOMIC_RELEASE);
@@ -228,9 +243,10 @@ static void *thread_main(void *arg) {
 
 struct result { long out[NOUT]; };
 
-/* Run `p` in order `m` for `nr` rounds. The permutation generator is seeded per run, so every
-   run of a pair has the same inputs (the schedule is not reproducible). */
-static struct result run(const struct pair *p, int m, long nr) {
+/* Run `p` in order `m` for `nr` rounds, with injection `inj` into the first round's results.
+   The permutation generator is seeded per run, so every run of a pair has the same inputs (the
+   schedule is not reproducible). A worker that cannot start ends the program (exit 2). */
+static struct result run(const struct pair *p, int m, long nr, int inj) {
   struct result res = {{0}};
   pthread_t th[2];
   uint64_t g = 0xD1B54A32D192ED03ull;
@@ -238,10 +254,16 @@ static struct result run(const struct pair *p, int m, long nr) {
   cur = p; mode = m; rounds = nr;
   start = done[0][0] = done[1][0] = sync_pub = sync_read = 0;
   for (int i = 0; i < NI; i++) perm[i] = i;
-  for (long t = 0; t < 2; t++) pthread_create(&th[t], NULL, thread_main, (void *)t);
+  for (long t = 0; t < 2; t++) {
+    int e = pthread_create(&th[t], NULL, thread_main, (void *)t);
+    if (e) {
+      printf("mp: cannot start worker thread %ld: %s\n", t, strerror(e));
+      fflush(stdout);
+      _exit(2);
+    }
+  }
   for (long r = 1; r <= nr; r++) {
     memset(ins, 0, sizeof ins);
-    sync_pub = sync_read = 0;
     for (int i = NI - 1; i > 0; i--) {
       int k = xs(&g) % (i + 1), s = perm[i];
       perm[i] = perm[k]; perm[k] = s;
@@ -249,6 +271,11 @@ static struct result run(const struct pair *p, int m, long nr) {
     __atomic_store_n(&start, r, __ATOMIC_RELEASE);
     while (__atomic_load_n(&done[0][0], __ATOMIC_ACQUIRE) != r ||
            __atomic_load_n(&done[1][0], __ATOMIC_ACQUIRE) != r) ;
+    if (r == 1 && inj != INJ_NONE) {
+      int i = perm[NI - 1];
+      memcpy(rf[i], FV, n);
+      if (inj == INJ_TORN) rf[i][n - 1] ^= 1; else memset(rd[i], 0, dn);
+    }
     for (int i = 0; i < NI; i++) res.out[outcome(rf[i], n, rd[i], dn)]++;
   }
   for (int t = 0; t < 2; t++) pthread_join(th[t], NULL);
@@ -257,15 +284,22 @@ static struct result run(const struct pair *p, int m, long nr) {
 
 static const char *mode_name(int m) { return m == WSWAP ? "writer-swapped" : "reader-swapped"; }
 
-/* The negative control in order `m`: its rounds quadrupled from `r0` until it shows the forbidden
-   outcome MP_WANT times (or MP_MAX); returns the rounds of its last run, its count in `*c`. */
-static long control(const struct pair *p, int m, long r0, long *c) {
+static long next_rounds(long r) { return r > MP_MAX / 4 ? MP_MAX : r * 4; }
+
+/* A negative control in order `m`: its rounds quadrupled from `r0` until it shows the forbidden
+   outcome MP_WANT times (or MP_MAX). Every attempt's torn values count. Returns the rounds of its
+   last attempt; its forbidden count there in `*c`, its torn values over all attempts in `*torn`. */
+static long control(const struct pair *p, int m, long r0, int inj, long *c, long *torn) {
   long r = r0;
-  for (;;) {
-    *c = run(p, m, r).out[O_FORBIDDEN];
+  *torn = 0;
+  for (int a = 0;; a++) {
+    struct result res = run(p, m, r, a == 0 ? inj : INJ_NONE);
+    *c = res.out[O_FORBIDDEN];
+    *torn += res.out[O_TORN];
     if (*c >= MP_WANT || r >= MP_MAX) break;
-    r = r > MP_MAX / 4 ? MP_MAX : r * 4;
+    r = next_rounds(r);
   }
+  if (*torn) FAIL("%s: %ld torn values in the %s control", p->name, *torn, mode_name(m));
   if (*c < MP_WANT)
     FAIL("%s: inconclusive: the %s control showed the forbidden outcome only %ld times in %ld rounds",
          p->name, mode_name(m), *c, r);
@@ -283,14 +317,17 @@ static struct pair mk(const struct lxa_fn *dst, const struct lxa_fn *wfence, con
 }
 
 int main(int argc, char **argv) {
-  char *end;
+  char *end = "";
   long r0 = argc >= 2 ? strtol(argv[1], &end, 10) : 0;
+  const char *opt = argc == 3 ? argv[2] : "";
+  bool mutate = !strcmp(opt, "--mutate"), inj_retry = !strcmp(opt, "--inject-retry"),
+       inj_torn = !strcmp(opt, "--inject-torn");
   if (argc < 2 || argc > 3 || *end || r0 < MP_MIN || r0 > MP_MAX ||
-      (argc == 3 && strcmp(argv[2], "--mutate"))) {
-    fprintf(stderr, "usage: mp_test ROUNDS [--mutate]   (%ld <= ROUNDS <= %ld)\n", MP_MIN, MP_MAX);
+      (argc == 3 && !mutate && !inj_retry && !inj_torn)) {
+    fprintf(stderr, "usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn]   (%ld <= ROUNDS <= %ld)\n",
+            MP_MIN, MP_MAX);
     return 2;
   }
-  bool mutate = argc == 3;
   int cases = selftest();
   printf("mp: classifier self-test: %d cases\n", cases);
   cpu_set_t cpus;
@@ -315,37 +352,46 @@ int main(int argc, char **argv) {
   ps[np++] = mk(st8, NULL, find(K_STORE, 16, O_RELEASE, 0), find(K_LOAD, 16, O_ACQUIRE, 0), NULL, ld8);
   ps[np++] = mk(st8, NULL, find(K_STORE, 16, O_RELEASE, 2), find(K_LOAD, 16, O_ACQUIRE, 2), NULL, ld8);
   ps[np++] = mk(st8, NULL, find(K_STORE, 24, O_RELEASE, 1), find(K_LOAD, 24, O_ACQUIRE, 1), NULL, ld8);
+  /* The verdict path's injections run the first pair only. */
+  if (inj_retry || inj_torn) np = 1;
+  mut_sync = false;
 
   for (int k = 0; k < np; k++) {
     const struct pair *p = &ps[k];
-    if (mutate) {
-      struct result res = run(p, WSWAP_SYNC, 1);
-      if (res.out[O_FORBIDDEN])
-        FAIL("%s: forbidden outcome (flag published, data 0) %ld times in 1 rounds x %d instances",
-             p->name, res.out[O_FORBIDDEN], NI);
-      continue;
+    long cw, cr, tw, tr;
+    long rw = control(p, WSWAP, r0, inj_torn ? INJ_TORN : INJ_NONE, &cw, &tw);
+    long rr = control(p, RSWAP, r0, INJ_NONE, &cr, &tr);
+    /* The checked run, with as many rounds as the controls needed: its counts accumulate over
+       its attempts, which are quadrupled until the reader was inside the publication window
+       (flag 0, data written) and saw the flag published (flag and data written) MP_WANT times
+       each, or MP_MAX. --inject-retry injects a forbidden outcome into the first attempt and
+       makes it retry. */
+    long r = rw > rr ? rw : rr, total = 0;
+    struct result acc = {{0}};
+    mut_sync = mutate;
+    for (int a = 0;; a++) {
+      struct result res = run(p, CLEAN, r, inj_retry && a == 0 ? INJ_FORBIDDEN : INJ_NONE);
+      for (int o = 0; o < NOUT; o++) acc.out[o] += res.out[o];
+      total += r;
+      bool forced = inj_retry && a == 0;
+      if (r >= MP_MAX || (!forced && acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
+      r = next_rounds(r);
     }
-    long cw, cr, rw = control(p, WSWAP, r0, &cw), rr = control(p, RSWAP, r0, &cr);
-    long r = rw > rr ? rw : rr, forbidden = 0, torn = 0;
-    struct result res;
-    for (;;) {
-      res = run(p, CLEAN, r);
-      forbidden += res.out[O_FORBIDDEN];
-      torn += res.out[O_TORN];
-      if (res.out[O_0D] >= MP_WANT || r >= MP_MAX) break;
-      r = r > MP_MAX / 4 ? MP_MAX : r * 4;
-    }
-    if (forbidden)
+    mut_sync = false;
+    if (acc.out[O_FORBIDDEN])
       FAIL("%s: forbidden outcome (flag published, data 0) %ld times in %ld rounds x %d instances",
-           p->name, forbidden, r, NI);
-    if (torn) FAIL("%s: %ld torn values", p->name, torn);
-    if (res.out[O_0D] < MP_WANT)
+           p->name, acc.out[O_FORBIDDEN], total, NI);
+    if (acc.out[O_TORN]) FAIL("%s: %ld torn values", p->name, acc.out[O_TORN]);
+    if (acc.out[O_0D] < MP_WANT)
       FAIL("%s: inconclusive: the reader was inside the publication window (flag 0, data written) "
-           "of only %ld instances in %ld rounds", p->name, res.out[O_0D], r);
-    printf("mp %s: rounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
-           "wswap=%ld wrounds=%ld rswap=%ld rrounds=%ld\n",
-           p->name, r, res.out[O_FORBIDDEN], res.out[O_TORN], res.out[O_00], res.out[O_0D],
-           res.out[O_FD], cw, rw, cr, rr);
+           "in only %ld instances in %ld rounds", p->name, acc.out[O_0D], total);
+    if (acc.out[O_FD] < MP_WANT)
+      FAIL("%s: inconclusive: the reader saw the flag published (flag and data written) "
+           "in only %ld instances in %ld rounds", p->name, acc.out[O_FD], total);
+    printf("mp %s: rounds=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
+           "wswap=%ld wtorn=%ld wrounds=%ld rswap=%ld rtorn=%ld rrounds=%ld\n",
+           p->name, r, total, acc.out[O_FORBIDDEN], acc.out[O_TORN], acc.out[O_00], acc.out[O_0D],
+           acc.out[O_FD], cw, tw, rw, cr, tr, rr);
   }
   if (failures) { printf("%d failures in %d pairs\n", failures, np); return 1; }
   printf("mp: ok: %d pairs, %d instances per round, at least %ld rounds per run\n", np, NI, r0);

@@ -5,17 +5,26 @@
 # The x86-64 message-passing test (tests/atomics/mp.c): generate the atomic blocks with
 # atomics-gen (as tests/atomics/run.sh does), assemble with `as --fatal-warnings` (or, under
 # LXA_EMIT=obj, take the direct object and compare it with `as`'s), link the pthreads driver,
-# and run it natively with ROUNDS rounds per run (1000 to 256000). Then, checked here
-# independently of the driver:
+# and run it natively with ROUNDS rounds per run (1000 to 256000). Checked here, independently
+# of the driver (`check_report`, itself first run on 11 fabricated lines it must reject):
 #   - the clean run must exit 0 with a complete report: the classifier self-test's 50 cases;
 #     one line per pair, the pairs exactly the 27 written out below (each named by its
-#     functions), no duplicates; on each line at least ROUNDS rounds, no forbidden outcome and
-#     no torn value, the outcomes summing to rounds x 256, the reader inside the publication
-#     window at least 10 times, and each negative control showing the forbidden outcome at
-#     least 10 times in at least ROUNDS rounds; and the `ok` line;
-#   - the same driver under --mutate (one writer-swapped round per pair, with a rendezvous
-#     between the flag store and the data store) must exit 1, with a FAIL line for every one of
-#     the 27 pairs giving the forbidden outcome in all 256 instances, and no other FAIL.
+#     functions), no duplicates; on each line every field exactly once, a nonnegative integer:
+#     at least ROUNDS rounds, the outcomes summing to all the rounds run x 256, no forbidden
+#     outcome and no torn value, the reader inside the publication window and seeing the flag
+#     published at least 10 times each, each negative control showing the forbidden outcome at
+#     least 10 times (and at most once per instance) in at least ROUNDS rounds, with no torn
+#     value; and the `ok` line;
+#   - under --mutate (the first instance of every checked round writer-swapped, with a
+#     rendezvous between the flag store and the data store), through the same verdict and
+#     report: exit 1 with a forbidden-outcome FAIL line for every one of the 27 pairs, exactly
+#     one forbidden outcome per round run, and no other FAIL;
+#   - under --inject-retry (a forbidden outcome injected into the first pair's first checked
+#     attempt, which retries): exit 1 with that one forbidden outcome counted after the retry;
+#   - under --inject-torn (a torn flag injected into the first pair's writer-swapped control):
+#     exit 1 with that control's torn-value FAIL line only;
+#   - with no process to spare (`ulimit -u 1`): exit 2 promptly, a worker thread unable to
+#     start (not checked as root, which the limit does not bind).
 #
 # Usage: tests/atomics/mp.sh [ROUNDS]   (default 1000)
 set -euo pipefail
@@ -54,6 +63,70 @@ nwant=$(wc -l < "$tmp/want")
 # and 2 more at 16 and 24 bytes.
 ncases=$((6 * 6 + 5 * 2 + 2 * 2))
 
+# check_report FILE MIN KIND: the pair lines of FILE. Every field exactly once, a nonnegative
+# integer; numeric comparisons. KIND: clean (no forbidden outcome), mutate (exactly one per round
+# run), retry (exactly one, after a retry).
+check_report() {
+  awk -v min="$2" -v kind="$3" -v ni=256 -v want=10 '
+    function bad(why) { print "mp: FAILED: " why ": " $0; err = 1 }
+    /^mp [^ :]*: / {
+      n++
+      nk = split("rounds trounds forbidden torn 00 0d fd wswap wtorn wrounds rswap rtorn rrounds", ks, " ")
+      delete v; delete known
+      for (k = 1; k <= nk; k++) known[ks[k]] = 1
+      for (i = 3; i <= NF; i++) {
+        if ($i !~ /^[0-9a-z]+=[0-9]+$/) { bad("field " $i " is not KEY=NONNEGATIVE-INTEGER"); next }
+        split($i, kv, "=")
+        if (!(kv[1] in known)) { bad("unknown field " kv[1]); next }
+        if (kv[1] in v) { bad("duplicate field " kv[1]); next }
+        v[kv[1]] = kv[2] + 0
+      }
+      for (k = 1; k <= nk; k++) if (!(ks[k] in v)) { bad("missing field " ks[k]); next }
+      if (v["rounds"] < min || v["trounds"] < v["rounds"]) bad("too few rounds")
+      if (v["00"] + v["0d"] + v["fd"] + v["forbidden"] + v["torn"] != v["trounds"] * ni)
+        bad("the outcomes do not sum to trounds x " ni)
+      if (v["torn"] != 0 || v["wtorn"] != 0 || v["rtorn"] != 0) bad("torn values")
+      if (v["0d"] < want || v["fd"] < want) bad("too few in-window or published-flag reads")
+      if (v["wrounds"] < min || v["rrounds"] < min) bad("too few control rounds")
+      if (v["wswap"] < want || v["rswap"] < want) bad("a control showed the forbidden outcome too rarely")
+      if (v["wswap"] > v["wrounds"] * ni || v["rswap"] > v["rrounds"] * ni) bad("a control count exceeds its instances")
+      if (kind == "clean" && v["forbidden"] != 0) bad("forbidden outcomes")
+      if (kind == "mutate" && v["forbidden"] != v["trounds"]) bad("not one forbidden outcome per round")
+      if (kind == "retry" && (v["forbidden"] != 1 || v["trounds"] <= v["rounds"])) bad("not one forbidden outcome after a retry")
+    }
+    END { if (n == 0) { print "mp: FAILED: no pair lines"; err = 1 }; exit err }' "$1"
+}
+
+# The checker's own negative controls: a well-formed line passes; each broken one is rejected.
+good="rounds=1000 trounds=1000 forbidden=0 torn=0 00=1000 0d=100 fd=254900 wswap=50 wtorn=0 wrounds=1000 rswap=50 rtorn=0 rrounds=1000"
+echo "mp x/y: $good" > "$tmp/fake"
+check_report "$tmp/fake" 1000 clean >/dev/null || { echo "mp: FAILED: check_report rejects a good line"; exit 1; }
+nfake=0
+while IFS='|' read -r what line; do
+  [ "$line" != "$good" ] || { echo "mp: FAILED: the checker's control \"$what\" is the good line"; exit 1; }
+  echo "mp x/y: $line" > "$tmp/fake"
+  if check_report "$tmp/fake" 1000 clean >/dev/null; then echo "mp: FAILED: check_report accepts $what"; exit 1; fi
+  nfake=$((nfake + 1))
+done <<FAKES
+a missing field|${good/ torn=0/}
+a duplicate field|$good forbidden=0
+an unknown field|$good extra=0
+a non-numeric value|${good/torn=0/torn=x}
+a negative value|${good/torn=0/torn=-1}
+an empty value|${good/torn=0/torn=}
+a control count above its instances|${good/wswap=50/wswap=256001}
+outcomes that do not sum|${good/00=1000/00=999}
+a forbidden outcome|${good/forbidden=0 torn=0 00=1000/forbidden=1 torn=0 00=999}
+a torn control value|${good/rtorn=0/rtorn=1}
+too few published-flag reads|${good/0d=100 fd=254900/0d=254991 fd=9}
+FAKES
+[ "$nfake" -eq 11 ] || { echo "mp: FAILED: ran $nfake of the checker's 11 negative controls"; exit 1; }
+echo "mp: report checker: rejects all $nfake broken lines"
+
+first="lxa_store_1_relaxed+lxa_store_1_release/lxa_load_1_acquire+lxa_load_1_relaxed"
+grep -qx "$first" "$tmp/want" || { echo "mp: the first pair is not in the expected list"; exit 1; }
+firstre=$(printf '%s' "$first" | sed 's/[+.]/\\&/g')  # as an extended regular expression
+
 echo "mp: clean run"
 st=0; "$tmp/mp_test" "$rounds" > "$tmp/clean.log" || st=$?
 cat "$tmp/clean.log"
@@ -62,27 +135,53 @@ sed -n 's/^mp \([^ ]*\): .*/\1/p' "$tmp/clean.log" | sort > "$tmp/got"
 [ -z "$(uniq -d "$tmp/got")" ] || { echo "mp: FAILED: duplicate pairs: $(uniq -d "$tmp/got" | tr '\n' ' ')"; exit 1; }
 cmp -s "$tmp/want" "$tmp/got" || { echo "mp: FAILED: the pairs run are not the expected ones:"; diff "$tmp/want" "$tmp/got" || true; exit 1; }
 grep -qx "mp: classifier self-test: $ncases cases" "$tmp/clean.log" || { echo "mp: FAILED: the classifier self-test did not run $ncases cases"; exit 1; }
-# Each pair's counts (numeric comparisons).
-awk -v min="$rounds" -v ni=256 -v want=10 '
-  /^mp [^ :]*: / {
-    delete v; for (i = 3; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] + 0 }
-    ok = v["rounds"] >= min && v["forbidden"] == 0 && v["torn"] == 0 &&
-      v["00"] + v["0d"] + v["fd"] == v["rounds"] * ni && v["0d"] >= want &&
-      v["wswap"] >= want && v["wrounds"] >= min && v["rswap"] >= want && v["rrounds"] >= min
-    if (!ok) { print "mp: FAILED: bad counts: " $0; bad = 1 }
-    n++ }
-  END { exit bad || n == 0 }' "$tmp/clean.log" || exit 1
+check_report "$tmp/clean.log" "$rounds" clean || exit 1
 grep -q "^mp: ok: $nwant pairs," "$tmp/clean.log" || { echo "mp: FAILED: no complete ok line for $nwant pairs"; exit 1; }
 
-echo "mp: the mutant (--mutate: the checked runs publish the flag before the data, with a rendezvous)"
+# only_fails LOG PATTERN: every FAIL line of LOG matches the extended regular expression PATTERN.
+only_fails() {
+  grep '^FAIL: ' "$1" | grep -Ev "$2" > "$tmp/other" || true
+  [ ! -s "$tmp/other" ] || { echo "mp: FAILED: $1 failed for another reason:"; cat "$tmp/other"; exit 1; }
+}
+
+echo "mp: the mutant (--mutate: one writer-swapped instance per checked round, with a rendezvous)"
 st=0; "$tmp/mp_test" "$rounds" --mutate > "$tmp/mut.log" || st=$?
 grep '^FAIL' "$tmp/mut.log" || true
 [ "$st" -eq 1 ] || { echo "mp: FAILED: the mutant exited $st, not 1"; exit 1; }
-grep '^FAIL: ' "$tmp/mut.log" | grep -v ': forbidden outcome (flag published, data 0) 256 times in 1 rounds x 256 instances$' \
-  > "$tmp/other" || true
-[ ! -s "$tmp/other" ] || { echo "mp: FAILED: the mutant failed for another reason:"; cat "$tmp/other"; exit 1; }
+only_fails "$tmp/mut.log" ': forbidden outcome \(flag published, data 0\) [0-9]+ times in [0-9]+ rounds x 256 instances$'
 sed -n 's/^FAIL: message passing \([^ ]*\): forbidden outcome .*/\1/p' "$tmp/mut.log" | sort > "$tmp/mgot"
 cmp -s "$tmp/want" "$tmp/mgot" || { echo "mp: FAILED: the mutant's forbidden outcomes are not exactly the expected pairs:"; diff "$tmp/want" "$tmp/mgot" || true; exit 1; }
+check_report "$tmp/mut.log" "$rounds" mutate || exit 1
 grep -q "^$nwant failures in $nwant pairs\$" "$tmp/mut.log" || { echo "mp: FAILED: the mutant's summary is not $nwant failures in $nwant pairs"; exit 1; }
+
+echo "mp: --inject-retry (a forbidden outcome in the first checked attempt, which retries)"
+st=0; "$tmp/mp_test" "$rounds" --inject-retry > "$tmp/retry.log" || st=$?
+grep '^FAIL' "$tmp/retry.log" || true
+[ "$st" -eq 1 ] || { echo "mp: FAILED: --inject-retry exited $st, not 1"; exit 1; }
+[ "$(grep -c '^FAIL: ' "$tmp/retry.log")" -eq 1 ] &&
+  grep -Eqx "FAIL: message passing $firstre: forbidden outcome \(flag published, data 0\) 1 times in [0-9]+ rounds x 256 instances" "$tmp/retry.log" ||
+  { echo "mp: FAILED: --inject-retry did not fail with exactly its one forbidden outcome"; exit 1; }
+check_report "$tmp/retry.log" "$rounds" retry || exit 1
+grep -qx "1 failures in 1 pairs" "$tmp/retry.log" || { echo "mp: FAILED: --inject-retry's summary"; exit 1; }
+
+echo "mp: --inject-torn (a torn flag in the first writer-swapped control attempt)"
+st=0; "$tmp/mp_test" "$rounds" --inject-torn > "$tmp/torn.log" || st=$?
+grep '^FAIL' "$tmp/torn.log" || true
+[ "$st" -eq 1 ] || { echo "mp: FAILED: --inject-torn exited $st, not 1"; exit 1; }
+[ "$(grep -c '^FAIL: ' "$tmp/torn.log")" -eq 1 ] &&
+  grep -qx "FAIL: message passing $first: 1 torn values in the writer-swapped control" "$tmp/torn.log" ||
+  { echo "mp: FAILED: --inject-torn did not fail with exactly the control's torn-value line"; exit 1; }
+grep -qx "1 failures in 1 pairs" "$tmp/torn.log" || { echo "mp: FAILED: --inject-torn's summary"; exit 1; }
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "mp: worker start failure: not checked as root (RLIMIT_NPROC does not bind it)"
+else
+  echo "mp: worker start failure (ulimit -u 1)"
+  st=0; timeout 60 bash -c 'ulimit -u 1; exec "$1" "$2"' _ "$tmp/mp_test" "$rounds" > "$tmp/nproc.log" 2>&1 || st=$?
+  cat "$tmp/nproc.log"
+  [ "$st" -eq 2 ] && grep -q '^mp: cannot start worker thread ' "$tmp/nproc.log" ||
+    { echo "mp: FAILED: with no thread to spare the driver exited $st, not 2 with its diagnostic"; exit 1; }
+fi
+
 lxa_compare "$tmp"
-echo "mp: ok: $nwant pairs clean; the mutant showed the forbidden outcome in all $nwant"
+echo "mp: ok: $nwant pairs clean; the mutant showed the forbidden outcome in all $nwant; the injections, the worker start failure and the checker's $nfake broken lines were caught"
