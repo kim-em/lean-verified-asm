@@ -169,21 +169,49 @@ objdump -drz --no-show-raw-insn -w "$tmp/refused-ok.o" > "$tmp/dis_refused.txt" 
 # The printer's rules (instrIssues, step 15.2) on the accepted samples.
 "$exe" issues "$mode" "$seed" || fail=1
 
-# Feature-gated forms: as rejects each without `.arch_extension pauth`.
-n=$(($(wc -l < "$tmp/gated.s") - 1))
-for g in retaa retab; do
-  grep -qx "	$g" "$tmp/gated.s" || { echo "FAIL: gated.s has no $g"; fail=1; }
+# Feature-gated forms: as rejects each without its feature's `.arch_extension` (gated-F.s has
+# every other feature's), at every sample line.
+for spec in "pauth:retaa retab" "lse:ldadd ldclrab ldeorlh ldsetal swp casab caslh casal casp caspal" \
+    "rcpc:ldaprb ldaprh ldapr"; do
+  f=${spec%%:*}; g="$tmp/gated-$f.s"
+  lines=$(grep -n "^	" "$g" | cut -d: -f1)
+  n=$(echo "$lines" | grep -c .)
+  for mn in ${spec#*:}; do
+    grep -qE "^	$mn( |\$)" "$g" || { echo "FAIL: gated-$f.s has no $mn"; fail=1; }
+  done
+  gst=0; as --fatal-warnings "$g" -o "$tmp/g.o" 2> "$tmp/g.err" || gst=$?
+  [ $gst -eq 1 ] || { echo "FAIL: as exits $gst on gated-$f.s, not 1"; fail=1; }
+  f0=$fail
+  for i in $lines; do
+    if ! grep -q "gated-$f.s:$i: \(Error\|Warning\):" "$tmp/g.err"; then
+      echo "FAIL: as accepts a feature-gated form without .arch_extension $f: $(sed -n "${i}p" "$g")"; fail=1
+    fi
+  done
+  [ $fail -eq $f0 ] && echo "a64-encoding-oracle: as rejects all $n feature-gated samples without .arch_extension $f"
 done
-[ $n -eq 2 ] || { echo "FAIL: gated.s has $n samples, not 2"; fail=1; }
-gst=0; as --fatal-warnings "$tmp/gated.s" -o "$tmp/g.o" 2> "$tmp/g.err" || gst=$?
-[ $gst -eq 1 ] || { echo "FAIL: as exits $gst on gated.s, not 1"; fail=1; }
+
+# The accepted instances printed as their word (`.inst`, AArch64.printInstr: a store-exclusive
+# with status wzr and base sp): as warns of each one's mnemonic (inst.s), which
+# --fatal-warnings makes a rejection, and, without it, assembles each to that word
+# (inst-words.s).
+nw=$(grep -c "^	" "$tmp/inst.s")
+ist=0; as "$tmp/inst.s" -o "$tmp/inst.o" 2> "$tmp/inst.err" || ist=$?
 f0=$fail
-for i in $(seq 2 $((n + 1))); do
-  if ! grep -q "gated.s:$i: \(Error\|Warning\):" "$tmp/g.err"; then
-    echo "FAIL: as accepts a feature-gated form without its directive: $(sed -n "${i}p" "$tmp/gated.s")"; fail=1
-  fi
-done
-[ $fail -eq $f0 ] && echo "a64-encoding-oracle: as rejects all $n feature-gated samples without .arch_extension pauth"
+if [ "$nw" -eq 0 ]; then
+  echo "FAIL: no accepted instance is printed as its word"; fail=1
+elif [ $ist -ne 0 ] || ! as --fatal-warnings "$tmp/inst-words.s" -o "$tmp/inst-words.o" 2> "$tmp/inst-words.err"; then
+  echo "FAIL: as rejects inst.s (exit $ist) or inst-words.s:"; head -5 "$tmp/inst.err" "$tmp/inst-words.err"; fail=1
+else
+  for i in $(grep -n "^	" "$tmp/inst.s" | cut -d: -f1); do
+    grep -q "inst.s:$i: Warning:" "$tmp/inst.err" ||
+      { echo "FAIL: as assembles $(sed -n "${i}p" "$tmp/inst.s" | sed 's/^\t//') without a warning, so its word need not be printed"; fail=1; }
+  done
+  x objcopy -O binary --only-section=.text "$tmp/inst.o" "$tmp/inst.bin"
+  x objcopy -O binary --only-section=.text "$tmp/inst-words.o" "$tmp/inst-words.bin"
+  cmp -s "$tmp/inst.bin" "$tmp/inst-words.bin" ||
+    { echo "FAIL: as's words for the mnemonics differ from the printed words"; fail=1; }
+fi
+[ $fail -eq $f0 ] && echo "a64-encoding-oracle: as warns of all $nw instances printed as their word, and assembles each mnemonic to the word printed"
 
 [ $fail -eq 0 ] && echo "a64-encoding-oracle ($mode, $(as --version | head -1 | sed -E 's/\([^)]*\)//g' | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)): ok"
 exit $fail

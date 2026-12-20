@@ -14,10 +14,12 @@ Driven by `tests/aarch64/encoding-oracle.sh`, which runs GNU `as`, `ld`, `objcop
 `readelf` and `objdump` for AArch64 (under their native names, `docs/AARCH64-TOOLCHAIN.md`).
 
 The generator (`samples`) is independent of the encoder: for every encoding class of the Arm
-ARM's A64 index that milestone 15 covers, and the GOT and TLS forms (milestones 16 and 20), it
+ARM's A64 index that milestone 15 covers, the GOT and TLS forms (milestones 16 and 20), and the
+ordered, exclusive and atomic accesses and the barriers (step 20.5's forms, `genAtomic`), it
 produces instructions (Kraken `Instr`s) at every
 operand boundary, on both sides of it, systematically and at random (seeded). Each sample is
-printed with Kraken's printer (`Kraken.AArch64.Print.instr`), or with an explicit spelling (the
+printed with the repository's printer (`AArch64.printInstr`: Kraken's text, or the word of a
+form GNU `as` refuses under `--fatal-warnings`), or with an explicit spelling (the
 hexadecimal and negative spellings of logical immediates), and the checker
 (`AArch64Asm.checkInstr`, every feature enabled) sorts it:
 
@@ -36,14 +38,18 @@ hexadecimal and negative spellings of logical immediates), and the checker
   refuses a form `as` accepts (it assembles another instruction: `ldr` with an unscaled offset
   is `ldur`, `add #-1` is `sub #1`; or the form is outside milestone 15), and which mnemonics
   `objdump` must show for `as`'s word. Anything else is a gap, and fails.
-* **feature-gated** samples (`retaa`, `retab`): `as` must reject them without
-  `.arch_extension pauth`, and the checker without `pauth`.
+* **feature-gated** samples (`gated`: `retaa` and `retab`, FEAT_LSE's and FEAT_LRCPC's forms):
+  `as` must reject each without its feature's `.arch_extension`, the others given, and the
+  checker without its feature.
+* **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`. `as`
+  must warn of each one's mnemonic and, without `--fatal-warnings`, assemble it to that word.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
-* `gen MODE SEED DIR` writes `cases.s`, `refused.s`, `gated.s`, `link.s` and `link-args.txt`
-  (`ld`'s arguments for the far samples), and fails (1) if the checker accepts a feature-gated
-  sample without its feature or refuses a far sample.
+* `gen MODE SEED DIR` writes `cases.s`, `refused.s`, `gated-F.s` for each feature `F`,
+  `inst.s` and `inst-words.s` (the samples printed as their word: their mnemonics and their
+  words), `link.s` and `link-args.txt` (`ld`'s arguments for the far samples), and fails (1) if
+  the checker accepts a feature-gated sample without its feature or refuses a far sample.
 * `compare MODE SEED DIR` reads `as`'s output for `cases.s` (`text.bin`, the `.text` bytes;
   `syms.txt`, `nm`; `relocs.txt`, `readelf -rW`), checks every accepted sample, and writes
   `ours.s`: our words as `.inst 0x…` (so that `as` maps them as code, `$x`) with our remaining
@@ -862,6 +868,140 @@ def genTls (m : Mode) : Gen Unit := do
     let m : SymModifier := if (op.splitOn "gottprel").length > 1 then .gottprel else .tlsdesc
     emit cls (fun _ => mk (.add (.sym m "ext") (ci 8))) (some (withAddend bare op 8))
 
+/-! ### The ordered, exclusive and atomic accesses and the barriers (milestone 20, step 20.5) -/
+
+def barrierOps : List BarrierOp :=
+  [.OSHLD, .OSHST, .OSH, .NSHLD, .NSHST, .NSH, .ISHLD, .ISHST, .ISH, .LD, .ST, .SY]
+def atomicOps : List AtomicOp := [.ADD, .CLR, .EOR, .SET, .SWP]
+def orders : List AtomicOrder := [.plain, .acquire, .release, .acquireRelease]
+
+/-- The address `[Xn|SP]` of register `n` (31 is `sp`). -/
+def base (n : Nat) : BaseAddrExpr := ⟨rs .W64 n⟩
+
+/-- The one-register forms at `[Xn|SP]`, at each size: load-acquire, load-acquire RCpc,
+store-release, load-exclusive and load-acquire exclusive (`t`, then the base `b`). -/
+def orderedOps : List (Nat → Nat → Instr) := [
+  fun t b => ⟨.W32, .LDARB (rz .W32 t) (base b)⟩, fun t b => ⟨.W32, .LDARH (rz .W32 t) (base b)⟩,
+  fun t b => ⟨.W32, .LDAR (rz .W32 t) (base b)⟩, fun t b => ⟨.W64, .LDAR (rz .W64 t) (base b)⟩,
+  fun t b => ⟨.W32, .LDAPRB (rz .W32 t) (base b)⟩, fun t b => ⟨.W32, .LDAPRH (rz .W32 t) (base b)⟩,
+  fun t b => ⟨.W32, .LDAPR (rz .W32 t) (base b)⟩, fun t b => ⟨.W64, .LDAPR (rz .W64 t) (base b)⟩,
+  fun t b => ⟨.W32, .STLRB (rz .W32 t) (base b)⟩, fun t b => ⟨.W32, .STLRH (rz .W32 t) (base b)⟩,
+  fun t b => ⟨.W32, .STLR (rz .W32 t) (base b)⟩, fun t b => ⟨.W64, .STLR (rz .W64 t) (base b)⟩]
+
+def loadExclOps : List (Nat → Nat → Instr) := [
+  fun t b => ⟨.W32, .LDXRB (rz .W32 t) (base b)⟩, fun t b => ⟨.W32, .LDXRH (rz .W32 t) (base b)⟩,
+  fun t b => ⟨.W32, .LDXR (rz .W32 t) (base b)⟩, fun t b => ⟨.W64, .LDXR (rz .W64 t) (base b)⟩,
+  fun t b => ⟨.W32, .LDAXRB (rz .W32 t) (base b)⟩, fun t b => ⟨.W32, .LDAXRH (rz .W32 t) (base b)⟩,
+  fun t b => ⟨.W32, .LDAXR (rz .W32 t) (base b)⟩, fun t b => ⟨.W64, .LDAXR (rz .W64 t) (base b)⟩]
+
+/-- The store-exclusives, at each size: status `s`, stored `t`, base `b`. -/
+def storeExclOps : List (Nat → Nat → Nat → Instr) := [
+  fun s t b => ⟨.W32, .STXRB (rz .W32 s) (rz .W32 t) (base b)⟩,
+  fun s t b => ⟨.W32, .STXRH (rz .W32 s) (rz .W32 t) (base b)⟩,
+  fun s t b => ⟨.W32, .STXR (rz .W32 s) (rz .W32 t) (base b)⟩,
+  fun s t b => ⟨.W64, .STXR (rz .W32 s) (rz .W64 t) (base b)⟩,
+  fun s t b => ⟨.W32, .STLXRB (rz .W32 s) (rz .W32 t) (base b)⟩,
+  fun s t b => ⟨.W32, .STLXRH (rz .W32 s) (rz .W32 t) (base b)⟩,
+  fun s t b => ⟨.W32, .STLXR (rz .W32 s) (rz .W32 t) (base b)⟩,
+  fun s t b => ⟨.W64, .STLXR (rz .W32 s) (rz .W64 t) (base b)⟩]
+
+/-- The load-exclusive pairs (`t`, `t2`, base `b`) and store-exclusive pairs (status `s`
+first), at both widths. -/
+def loadPairOps : List (Nat → Nat → Nat → Instr) := widths.flatMap fun w =>
+  [fun t t2 b => ⟨w, .LDXP (rz w t) (rz w t2) (base b)⟩,
+   fun t t2 b => ⟨w, .LDAXP (rz w t) (rz w t2) (base b)⟩]
+def storePairOps : List (Nat → Nat → Nat → Nat → Instr) := widths.flatMap fun w =>
+  [fun s t t2 b => ⟨w, .STXP (rz .W32 s) (rz w t) (rz w t2) (base b)⟩,
+   fun s t t2 b => ⟨w, .STLXP (rz .W32 s) (rz w t) (rz w t2) (base b)⟩]
+
+/-- The atomic memory operations and compare and swaps, every operation and ordering at each
+size: operand (or compare) `s`, destination (or new value) `t`, base `b`. -/
+def lseOps : List (Nat → Nat → Nat → Instr) :=
+  (atomicOps.flatMap fun op => orders.flatMap fun o =>
+    [fun s t b => ⟨.W32, .ATOMICB op o (rz .W32 s) (rz .W32 t) (base b)⟩,
+     fun s t b => ⟨.W32, .ATOMICH op o (rz .W32 s) (rz .W32 t) (base b)⟩,
+     fun s t b => ⟨.W32, .ATOMIC op o (rz .W32 s) (rz .W32 t) (base b)⟩,
+     fun s t b => ⟨.W64, .ATOMIC op o (rz .W64 s) (rz .W64 t) (base b)⟩]) ++
+  (orders.flatMap fun o =>
+    [fun s t b => ⟨.W32, .CASB o (rz .W32 s) (rz .W32 t) (base b)⟩,
+     fun s t b => ⟨.W32, .CASH o (rz .W32 s) (rz .W32 t) (base b)⟩,
+     fun s t b => ⟨.W32, .CAS o (rz .W32 s) (rz .W32 t) (base b)⟩,
+     fun s t b => ⟨.W64, .CAS o (rz .W64 s) (rz .W64 t) (base b)⟩])
+
+/-- `casp` at every ordering and both widths: the compare pair `s`, `s2`, the new pair `t`,
+`t2`, base `b`. -/
+def caspOps : List (Nat → Nat → Nat → Nat → Nat → Instr) := orders.flatMap fun o =>
+  widths.map fun w => fun s s2 t t2 b => ⟨w, .CASP o (rz w s) (rz w s2) (rz w t) (rz w t2) (base b)⟩
+
+/-- An even register (`casp`'s pairs start at one), and now and then an odd one. -/
+def pairStart : G Nat := do
+  let r ← reg
+  return if (← below 6) = 0 then r else r - r % 2
+
+/-- Milestone 20's forms of step 20.5: every `dmb` option and `clrex`; every load-acquire,
+load-acquire RCpc, store-release, exclusive, atomic memory operation, `cas` and `casp`, at every
+size, ordering and width, at the register boundaries (0, 30, and 31: the zero register
+transferred, `sp` as the base), and at random. The operand overlaps are sampled on purpose:
+GNU `as` warns of those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a store-exclusive's
+status register equal to a transferred register or to its base, a load-exclusive pair into one
+register twice), which `--fatal-warnings` makes a rejection, and the encoder refuses; it
+accepts the LSE overlaps silently (`Rs = Rt`, `Rt = Rn`, a `casp` base inside a pair), as the
+encoder does. A store-exclusive with status `wzr` and base `sp`, which the Arm ARM permits but
+`as` warns of, is printed as its word (`AArch64.printInstr`); the script checks that word
+against `as`'s for the mnemonic, assembled without `--fatal-warnings` (`inst.s`). The `casp`
+pairs are even registers and the next (`x30`, `xzr` among them), and now and then not, which
+`as` rejects. -/
+def genAtomic (m : Mode) : Gen Unit := do
+  let cls := "barriers (dmb, clrex)"
+  for o in barrierOps do emit' cls ⟨.W64, .DMB o⟩
+  emit' cls ⟨.W64, .CLREX⟩
+  let cls := "ordered and exclusive loads and stores"
+  -- The boundaries: low registers, 30, and 31 (the zero register; `sp` as the base).
+  for mk in orderedOps ++ loadExclOps do
+    for (t, b) in [(0, 1), (30, 31), (31, 30), (1, 1)] do emit' cls (mk t b)
+    for _ in [0:count m 3] do
+      let (t, b) := (← liftG reg, ← liftG reg)
+      emit' cls (mk t b)
+  for mk in storeExclOps do
+    -- `s = t` and `s = b` (refused, `as` warns); `s = b = 31` (status `wzr`, base `sp`:
+    -- permitted, printed as its word), and with `t = 31` too (refused, `as` warns).
+    for (s, t, b) in [(0, 1, 2), (30, 31, 31), (31, 1, 30), (2, 1, 31), (1, 1, 2), (2, 1, 2),
+        (31, 31, 2), (31, 1, 31), (31, 31, 31)] do
+      emit' cls (mk s t b)
+    for _ in [0:count m 3] do
+      let (s, t, b) := (← liftG reg, ← liftG reg, ← liftG reg)
+      emit' cls (mk s t b)
+  for mk in loadPairOps do
+    -- `t = t2` (refused, `as` warns), the zero register first (atomicsabi64's 128-bit store).
+    for (t, t2, b) in [(0, 1, 2), (30, 31, 31), (31, 1, 4), (1, 0, 1), (1, 1, 2), (31, 31, 0)] do
+      emit' cls (mk t t2 b)
+    for _ in [0:count m 3] do
+      let (t, t2, b) := (← liftG reg, ← liftG reg, ← liftG reg)
+      emit' cls (mk t t2 b)
+  for mk in storePairOps do
+    for (s, t, t2, b) in [(0, 1, 2, 3), (31, 30, 29, 31), (30, 31, 1, 31), (1, 1, 2, 3),
+        (2, 1, 2, 3), (3, 1, 2, 3), (31, 1, 2, 31), (31, 31, 1, 31), (5, 0, 0, 2)] do
+      emit' cls (mk s t t2 b)
+    for _ in [0:count m 3] do
+      let (s, t, t2, b) := (← liftG reg, ← liftG reg, ← liftG reg, ← liftG reg)
+      emit' cls (mk s t t2 b)
+  let cls := "atomic memory operations, cas, casp"
+  for mk in lseOps do
+    -- The overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, `Rs = Rn`).
+    for (s, t, b) in [(0, 1, 2), (31, 30, 31), (30, 31, 30), (3, 3, 4), (5, 6, 6), (7, 8, 7)] do
+      emit' cls (mk s t b)
+    for _ in [0:count m 2] do
+      let (s, t, b) := (← liftG reg, ← liftG reg, ← liftG reg)
+      emit' cls (mk s t b)
+  for mk in caspOps do
+    -- `x30`, `xzr`; a base inside a pair; odd pairs and a second register not the next (refused).
+    for (s, s2, t, t2, b) in [(0, 1, 2, 3, 4), (30, 31, 28, 29, 31), (2, 3, 30, 31, 2),
+        (4, 5, 6, 7, 7), (1, 2, 4, 5, 6), (2, 3, 5, 6, 0), (2, 4, 6, 7, 1), (0, 1, 2, 2, 3)] do
+      emit' cls (mk s s2 t t2 b)
+    for _ in [0:count m 2] do
+      let (s, t, b) := (← liftG pairStart, ← liftG pairStart, ← liftG reg)
+      emit' cls (mk s (s + 1) t (t + 1) b)
+
 /-- Forms outside the encoder (the checker says `unsupported`), most of which GNU `as`
 accepts. -/
 def genUnsupported : Gen Unit := do
@@ -878,14 +1018,32 @@ def samples (m : Mode) (seed : Nat) : Array Sample :=
   let gen : Gen Unit := do
     genAddSubImm m; genAddSubExt m; genAddSubShift m; genCarry m; genLogicalImm m
     genLogicalShift m; genMoveWide m; genBitfield m; genExtract m; genDataProc m; genCond m
-    genLoadStore m; genBranches m; genGot m; genTls m; genUnsupported
+    genLoadStore m; genBranches m; genGot m; genTls m; genAtomic m; genUnsupported
   ((gen.run #[]).run (UInt64.ofNat seed)).1.2
 
-/-- The feature-gated samples: `as` needs `.arch_extension pauth` for them. -/
-def gated : List Instr := [⟨.W64, .RETA .A⟩, ⟨.W64, .RETA .B⟩]
+/-- The feature-gated samples, with their feature: `as` needs its `.arch_extension` for each,
+and the checker the feature. FEAT_PAuth's authenticated returns; FEAT_LSE's atomic memory
+operations, `cas` and `casp`, at each size and ordering; FEAT_LRCPC's `ldapr` at each size. -/
+def gated : List (Feature × Instr) :=
+  [(.pauth, ⟨.W64, .RETA .A⟩), (.pauth, ⟨.W64, .RETA .B⟩),
+   (.lse, ⟨.W32, .ATOMIC .ADD .plain .W0 .W1 ⟨.X2⟩⟩),
+   (.lse, ⟨.W32, .ATOMICB .CLR .acquire .W0 .W1 ⟨.X2⟩⟩),
+   (.lse, ⟨.W32, .ATOMICH .EOR .release .W0 .W1 ⟨.X2⟩⟩),
+   (.lse, ⟨.W64, .ATOMIC .SET .acquireRelease .X0 .X1 ⟨.SP⟩⟩),
+   (.lse, ⟨.W64, .ATOMIC .SWP .plain .X0 .X1 ⟨.X2⟩⟩),
+   (.lse, ⟨.W32, .CASB .acquire .W0 .W1 ⟨.X2⟩⟩), (.lse, ⟨.W32, .CASH .release .W0 .W1 ⟨.X2⟩⟩),
+   (.lse, ⟨.W64, .CAS .acquireRelease .X0 .X1 ⟨.X2⟩⟩),
+   (.lse, ⟨.W32, .CASP .plain .W0 .W1 .W2 .W3 ⟨.X4⟩⟩),
+   (.lse, ⟨.W64, .CASP .acquireRelease .X0 .X1 .X2 .X3 ⟨.SP⟩⟩),
+   (.rcpc, ⟨.W32, .LDAPRB .W0 ⟨.X1⟩⟩), (.rcpc, ⟨.W32, .LDAPRH .W0 ⟨.X1⟩⟩),
+   (.rcpc, ⟨.W32, .LDAPR .W0 ⟨.X1⟩⟩), (.rcpc, ⟨.W64, .LDAPR .X0 ⟨.SP⟩⟩)]
 
 /-- Every feature. -/
-def allFeatures : FeatureSet := [.pauth]
+def allFeatures : FeatureSet := Feature.all
+
+/-- The `.arch_extension` directives of features `fs`, one line each. -/
+def archExtensions (fs : List Feature) : String :=
+  String.join (fs.map fun f => s!".arch_extension {f.name}\n")
 
 /-- A sample at index `k`: its class, instruction, text, and the checker's verdict. -/
 structure Inst where
@@ -899,7 +1057,7 @@ def insts (m : Mode) (seed : Nat) : Array Inst :=
   (samples m seed).mapIdx fun k s =>
     let i := s.instr k
     -- One line: `.tlsdesccall sym` and its `blr` are separated by `;`.
-    let text := "; ".intercalate ((s.spelling.getD (Print.instr i)).splitOn "\n")
+    let text := "; ".intercalate ((s.spelling.getD (AArch64.printInstr i)).splitOn "\n")
     { k, cls := s.cls, instr := i, text, check := checkInstr allFeatures i }
 
 def Inst.accepted (i : Inst) : Bool := i.check matches .ok _
@@ -1285,8 +1443,8 @@ def farGotPlace (j : Nat) : String × Int :=
 
 /-! ## Files -/
 
-/-- The header of `cases.s` and `refused.s`: two lines. -/
-def header : String := ".arch_extension pauth\n.text\n"
+/-- The header of `cases.s` and `refused.s`: every feature's `.arch_extension`, then `.text`. -/
+def header : String := archExtensions Feature.all ++ ".text\n"
 
 def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.createDirAll dir
@@ -1340,13 +1498,27 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "link-args.txt") args
   IO.FS.writeFile (dir / "link-extra.txt") (" ".intercalate (farGotSections.map (·.1)) ++ "\n")
   IO.FS.writeFile (dir / "link.s") l
-  IO.FS.writeFile (dir / "gated.s") (".text\n" ++ String.join (gated.map (s!"\t{Print.instr ·}\n")))
+  -- Each feature's gated samples, after every other feature's `.arch_extension`.
+  for f in Feature.all do
+    let others := Feature.all.filter (· != f)
+    IO.FS.writeFile (dir / s!"gated-{f.name}.s") (archExtensions others ++ ".text\n" ++
+      String.join ((gated.filter (·.1 == f)).map fun (_, g) => s!"\t{Print.instr g}\n"))
+  -- The accepted instances printed as their word (`.inst`, `AArch64.printInstr`): their
+  -- mnemonics (`inst.s`) and their words (`inst-words.s`), for `as` to assemble both.
+  let words := is.filter fun i => i.accepted && AArch64.printInstr i.instr != Print.instr i.instr
+  IO.FS.writeFile (dir / "inst.s") (header ++ String.join (words.toList.map fun i =>
+    s!"i_{i.k}:\n\t{Print.instr i.instr} // i_{i.k}\n"))
+  IO.FS.writeFile (dir / "inst-words.s") (header ++ String.join (words.toList.map fun i =>
+    s!"i_{i.k}:\n\t{i.text} // i_{i.k}\n"))
   let nAcc := (is.filter (·.accepted)).size
-  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted, {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
-  for g in gated do
-    match checkInstr [] g with
-    | .error (.featureDisabled _) => pure ()
-    | _ => IO.eprintln s!"FAIL: the checker accepts {Print.instr g} without its feature"; fail := 1
+  IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted ({words.size} printed as their word), {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
+  for (f, g) in gated do
+    -- Refused with every feature but its own, for that one, and accepted with every feature.
+    match checkInstr (Feature.all.filter (· != f)) g with
+    | .error (.featureDisabled f') =>
+      if f' != f then
+        IO.eprintln s!"FAIL: the checker asks {Print.instr g} for {f'}, not {f}"; fail := 1
+    | _ => IO.eprintln s!"FAIL: the checker accepts {Print.instr g} without {f}"; fail := 1
     unless (checkInstr allFeatures g) matches .ok _ do
       IO.eprintln s!"FAIL: the checker refuses {Print.instr g} with every feature"; fail := 1
   return fail
@@ -1858,8 +2030,8 @@ def messageLines (file err : String) : Std.HashSet Nat :=
 
 def refusedInsts (m : Mode) (seed : Nat) : Array Inst := (insts m seed).filter (!·.accepted)
 
-/-- The line of `refused.s` that holds refused sample `j` (after the two-line header). -/
-def refusedLine (j : Nat) : Nat := j + 3
+/-- The line of `refused.s` that holds refused sample `j` (after the header). -/
+def refusedLine (j : Nat) : Nat := j + (header.splitOn "\n").length
 
 def split (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let bad := messageLines "refused.s" (← IO.FS.readFile (dir / "refused.err"))

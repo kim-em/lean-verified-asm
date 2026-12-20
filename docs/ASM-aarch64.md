@@ -2660,10 +2660,12 @@ That includes every bitmask pattern (5334 at 64 bits and 1302 at 32, defined fro
 run and rotation, not from the encoder, in hexadecimal and both decimal spellings), every
 `(immr, imms)` at 32 bits (and at 64 in large mode), every `tbz` bit, condition, prefetch
 operation and register-branch register, and literal displacements at both ends of each branch
-field. Each sample is printed with Kraken's printer and sorted by `checkInstr` (every feature
-on):
+field. Each sample is printed with the repository's printer (`AArch64.printInstr`: Kraken's
+text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorted by
+`checkInstr` (every feature on):
 
-* **Accepted** samples are assembled (`as --fatal-warnings`, after `.arch_extension pauth`):
+* **Accepted** samples are assembled (`as --fatal-warnings`, after the `.arch_extension` of
+  `pauth`, `lse` and `rcpc`):
   - the word and the relocations must equal the encoder's fragment exactly (there are no
     alternative encodings). Branch and `adr` targets at local labels are resolved at `as`'s
     addresses; `adrp` and `:lo12:` of a local label are a relocation against `.text`, as `as`
@@ -2704,6 +2706,21 @@ on):
     of the script: `as` must accept them with an addend of 8 in both relocations, and `ld`
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
     checker refuses an addend);
+  - the ordered, exclusive and atomic accesses and the barriers (milestone 20, step 20.6, the
+    forms of step 20.5) are accepted samples like the others: every `dmb` option and `clrex`;
+    every load-acquire, load-acquire RCpc (`ldapr`), store-release, load- and store-exclusive
+    and exclusive pair, atomic memory operation (`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`),
+    `cas` and `casp`, at every size, ordering and width, at the register boundaries (0, 30 and
+    31: the zero register transferred, `sp` as the base) and at random. The operand overlaps
+    are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
+    store-exclusive's status register equal to a transferred register or to its base, a
+    load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
+    rejection under `--fatal-warnings`; the LSE overlaps it permits are accepted, and `as` takes
+    them silently. A `casp` pair of an even register and the next (`x30`, `xzr` among them) is
+    accepted; other pairs are refused samples that `as` rejects. A store-exclusive with status
+    `wzr` and base `sp` (permitted, but `as` warns) is printed as its word, `.inst`: the script
+    assembles its mnemonic too, without `--fatal-warnings`, and `as` must warn at every such
+    line and give exactly the printed words;
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are
@@ -2728,8 +2745,10 @@ on):
   call, a literal load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend. A
   rejection is `as` exiting 1 with an `Error:` (or, being fatal, a `Warning:`) at the sample's
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
-* **Feature-gated** forms (`retaa`, `retab`): `as` must reject them without
-  `.arch_extension pauth`, and the checker without `pauth`.
+* **Feature-gated** forms (`retaa` and `retab` for `pauth`; atomic memory operations, `cas` and
+  `casp` at each size and ordering for `lse`; `ldapr` at each size for `rcpc`): `as` must
+  reject each, after every other feature's `.arch_extension` but not its own, and the checker
+  must refuse it with every other feature, for its own, and accept it with every feature.
 * **The printer's rules**: `instrIssues` must accept every accepted sample.
 * **The decoder**: every fully resolved word (ours, `as`'s at each placement, and `ld`'s) must
   decode to `normalise` of the sample.
