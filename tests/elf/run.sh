@@ -37,6 +37,7 @@ case "$mode" in
     step tests/dynstack/run.sh quick
     step tests/hardening/run.sh
     step tests/atomics/run.sh 2000
+    step tests/atomics/mp.sh
     step tests/tls/run.sh
     ;;
   long)
@@ -50,6 +51,7 @@ case "$mode" in
     step tests/dynstack/run.sh long "$seed"
     step tests/hardening/run.sh
     step tests/atomics/run.sh 20000
+    step tests/atomics/mp.sh 4000
     step tests/tls/run.sh 3
     ;;
   *) echo "usage: tests/elf/run.sh [quick|long] [SEED]"; exit 2 ;;

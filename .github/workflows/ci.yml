@@ -128,6 +128,12 @@ jobs:
         # comparison with gcc -O2 -S.
         run: tests/atomics/run.sh 2000 && tests/atomics/compare.sh
 
+      - name: Message-passing test (x86-64)
+        # Native: data stored, then a flag published with release, read with acquire, must
+        # show the data, for 27 pairs of atomic blocks; each pair's swapped-order negative
+        # controls must show the forbidden outcome, and the gate's mutant must fail it.
+        run: tests/atomics/mp.sh
+
       - name: TLS harness
         # Tls.address in all three code models, two threads, a dlopen'ed library; GD/LD bytes.
         run: tests/tls/run.sh
