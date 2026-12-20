@@ -425,7 +425,8 @@ def symbols(obj):
     for line in run(["readelf", "-sW", obj]).splitlines():
         f = line.split()
         if len(f) >= 8 and f[0].endswith(":") and re.fullmatch(r"[0-9a-f]+", f[1]):
-            syms.append((f[7], int(f[1], 16), int(f[2]), f[3],
+            # readelf prints a size of 100000 or more in hex (`0x100000`).
+            syms.append((f[7], int(f[1], 16), int(f[2], 0), f[3],
                          int(f[6]) if f[6].isdigit() else None))
     return syms
 

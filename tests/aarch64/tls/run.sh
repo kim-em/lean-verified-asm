@@ -514,7 +514,9 @@ else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of n
 # - lx_libtls imported weak (.weak lx_libtls added);
 # - the accessor lx_own_a exported weak (its .globl made .weak): its function symbol;
 # - lx_own_a marked .variant_pcs (STO_AARCH64_VARIANT_PCS in its st_other): its symbol;
-# - lx_own_a's unwind info with x30 saved at CFA-16 (where its stp put x29): its FDE.
+# - lx_own_a's unwind info with x30 saved at CFA-16 (where its stp put x29), with x30 marked
+#   undefined rather than restored at its ret, and moved to another code section at the same
+#   offset: its FDE.
 # recctl NAME N AWK|@EDITS RECORDS: RECORDS one `missing R` or `extra R` per line.
 recctl() {
   local s=0 ed
@@ -571,11 +573,27 @@ else bad "the obj control objfnweak: gen_dyn.o has no one function lx_own_a"; fi
 recctl objvpcs - '@append=.variant_pcs lx_own_a' \
   "missing sym lx_own_a GLOBAL DEFAULT FUNC .text $fv $fz
 extra sym lx_own_a GLOBAL DEFAULT+VARIANT_PCS FUNC .text $fv $fz"
-fd=$(python3 -I "$dir/check_tls.py" unwind gen_dyn.o | grep "^fde $fv\.\.")
-[ "$(grep -c "; +0x4 CFA=sp+16 x29=c-16 ra=c-8;" <<< "$fd")" -eq 1 ] || bad "gen_dyn.o's unwind rows for lx_own_a are not one FDE with its frame record: $fd"
+fd=$(python3 -I "$dir/check_tls.py" unwind gen_dyn.o | grep "^fde \.text+$fv\.\.")
+[ "$(grep -c "; +0x4 CFA=sp+16 x29=c-16 x30=c-8; +0x20 CFA=sp+0\$" <<< "$fd")" -eq 1 ] || bad "gen_dyn.o's unwind rows for lx_own_a are not one FDE with its frame record: $fd"
 recctl objcfa - '@sub=lx_own_a=.cfi_offset 30, -8=.cfi_offset 30, -16' \
   "missing $fd
-extra ${fd/ ra=c-8;/ ra=c-16;}"
+extra ${fd/ x30=c-8;/ x30=c-16;}"
+# Its epilogue marking x30 undefined rather than restored (frames-interp prints `u` for both).
+recctl objundef - '@sub=lx_own_a=.cfi_restore 30=.cfi_undefined 30' \
+  "missing $fd
+extra ${fd% CFA=sp+0} CFA=sp+0 x30=undef; undefined x30 at +0x20"
+# Its unwind rows moved, unchanged, to a second code section at the same offset (lx_own_a's own
+# directives dropped; nops for its TLS sequence there, so no other record changes): the FDE's
+# pc_begin relocation names that section, not .text.
+ed="append=.section .text.lx,\"ax\",@progbits;append=.cfi_startproc;append=stp x29, x30, [sp, #-16]!;append=.cfi_def_cfa_offset 16"
+ed+=";append=.cfi_offset 29, -16;append=.cfi_offset 30, -8$(printf ';append=nop%.0s' 1 2 3 4 5 6);append=ldp x29, x30, [sp], #16"
+ed+=";append=.cfi_restore 30;append=.cfi_restore 29;append=.cfi_def_cfa_offset 0;append=ret;append=.cfi_endproc"
+for c in .cfi_startproc ".cfi_def_cfa_offset 16" ".cfi_offset 29, -16" ".cfi_offset 30, -8" ".cfi_restore 30" ".cfi_restore 29" ".cfi_def_cfa_offset 0" .cfi_endproc; do
+  ed="sub=lx_own_a=$c=;$ed"
+done
+recctl objsec - "@$ed" \
+  "missing $fd
+extra ${fd/#fde .text+/fde .text.lx+}"
 # libie.so linked without libtls.so (after --no-as-needed, as lib() links; its import
 # lx_libtls then unresolved at its link, as a shared library may leave it): its DT_NEEDED must
 # fail exactly once, at the list.
@@ -660,7 +678,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=27; [ "$addends" = 1 ] && wctl=29
+wctl=29; [ "$addends" = 1 ] && wctl=31
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

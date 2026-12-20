@@ -3275,12 +3275,14 @@ checks:
   or undefined one, its `st_other` whole: the visibility and any other bit, such as
   `STO_AARCH64_VARIANT_PCS`): the TLS ones above, and the accessors, each a global, default
   function in `.text` at the sum of the sizes before it and the size of its words; and the
-  unwind rows `.eh_frame` gives (`readelf --debug-dump=frames-interp`): one CIE (`"zR"`, code
-  alignment 4, data alignment -8, return address `x30`, CFA `sp+0`), and per accessor an FDE
-  over exactly its words, with no rows of its own for a local-exec or initial-exec leaf, and
-  for a descriptor's frame record `sp+0` at entry, `sp+16` with `x29` at CFA-16 and `x30` at
+  unwind rows of `.eh_frame`, from its raw CFA operations (`readelf --debug-dump=frames`, read
+  by `tests/aarch64/frames/check_cfi.py`'s reader, which tells a restored rule from an explicit
+  `DW_CFA_undefined`, as `frames-interp` does not) and each FDE's section (its `pc_begin`
+  relocation): per accessor one FDE of `.text` over exactly its words, return address `x30`,
+  with the CFA `sp+0` throughout and no register rule for a local-exec or initial-exec leaf,
+  and for a descriptor's frame record `sp+0` at entry, `sp+16` with `x29` at CFA-16 and `x30` at
   CFA-8 from the instruction after its `stp` (across the resolver's call), and `sp+0` with both
-  restored from its `ret`;
+  restored to the CIE's default from its `ret`; no `DW_CFA_undefined` anywhere;
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3344,8 +3346,9 @@ accessor, a register of one word (its words' record only) or its relocations' ta
 four relocation records only, missing and extra), and with `lx_own_hid` local, `.size lx_big, 8`
 (however the size is spelled), `lx_big`'s storage one byte short, its `.tbss` made a
 file-backed `.tdata.lx_big`, the import `lx_libtls` made weak, or the accessor `lx_own_a`
-exported weak, marked `.variant_pcs`, or with `x30` saved at CFA-16 in its unwind info (each
-exactly its own missing and extra records); `libie.so` linked without `libtls.so` (its
+exported weak, marked `.variant_pcs`, or with `x30` saved at CFA-16, marked undefined rather
+than restored at its `ret`, or its unwind rows moved to another code section at the same offset
+(each exactly its own missing and extra records); `libie.so` linked without `libtls.so` (its
 `DT_NEEDED` list alone); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and

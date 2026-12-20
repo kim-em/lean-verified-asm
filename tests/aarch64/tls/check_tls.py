@@ -13,7 +13,7 @@ its offset in the segment).
         OBJ's (gen_PROG.o's) TLS records (elf_view.py tls: every TLS section, every TLS symbol
         and every symbol that is not local, every TLS relocation and the words of each function
         one lies in, each with every field) and its unwind rows (unwind_records) are exactly
-        OBJ_TLS and CIE below and, for each accessor of PROG in ACC (acc.txt), its function's
+        OBJ_TLS below and, for each accessor of PROG in ACC (acc.txt), its function's
         words, exactly its model's sequence with its registers (immediates zero), its model's
         relocations at the sequence's words, against the accessor's own symbol and addend, its
         symbol, and its model's FDE (fde).
@@ -55,6 +55,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import elf_view  # noqa: E402  (tests/aarch64/elf_view.py, the harnesses' one ELF reader)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frames"))
+import check_cfi  # noqa: E402  (tests/aarch64/frames/check_cfi.py: its raw CFA reader)
 
 VIEW = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "elf_view.py")
 TLS_TYPES = {1028: "R_AARCH64_TLS_DTPMOD64", 1029: "R_AARCH64_TLS_DTPREL64",
@@ -185,46 +187,44 @@ sym lx_own_loc LOCAL DEFAULT TLS .tdata 0x8 8
 
 
 def unwind_records(path):
-    """The object's unwind rows, as `readelf --debug-dump=frames-interp` interprets .eh_frame:
-    `cie OFF AUGMENTATION...; ROW...` for each CIE and `fde OFF..END cie OFF; ROW...` for each
-    FDE (its code range), each ROW `+LOC COLUMN=RULE...` (LOC from the range's start, a CIE's as
-    printed), every column readelf shows (CFA, and each register with a rule: x29, ra)."""
-    out, cur, base, cols = [], None, 0, []
-    for line in tool("readelf", "--debug-dump=frames-interp", path).splitlines() + [""]:
-        f = line.split()
-        if m := re.match(r"[0-9a-f]+ [0-9a-f]+ ([0-9a-f]+) CIE (.*\S)\s*$", line):
-            cur, base, cols = [f"cie {int(m.group(1), 16):#x} {m.group(2)}"], 0, []
-        elif m := re.match(r"[0-9a-f]+ [0-9a-f]+ [0-9a-f]+ FDE cie=([0-9a-f]+) pc=([0-9a-f]+)\.\.([0-9a-f]+)\s*$", line):
-            base = int(m.group(2), 16)
-            cur, cols = [f"fde {base:#x}..{int(m.group(3), 16):#x} cie {int(m.group(1), 16):#x}"], []
-        elif f and f[0] == "LOC" and cur is not None:
-            cols = f[1:]
-        elif cur is not None and f and re.fullmatch(r"[0-9a-f]{8,16}", f[0]) and cols:
-            loc = int(f[0], 16) - base
-            cur.append(f"+{loc:#x} " + " ".join(f"{c}={v}" for c, v in zip(cols, f[1:])) +
-                       ("" if len(f) - 1 == len(cols) else f" (of {len(f) - 1} values)"))
-        elif not f and cur is not None:
-            out.append("; ".join(cur))
-            cur = None
+    """The object's unwind rows, from the raw CFA operations (`readelf --debug-dump=frames` of
+    `.eh_frame`, read by check_cfi.py's raw_rows, which tells a restored rule from an explicit
+    DW_CFA_undefined) and each FDE's section (its pc_begin relocation in `.rela.eh_frame`,
+    check_cfi.py's fde_sections): `fde SECTION+LO..HI ra COL; ROW...`, each ROW `+LOC CFA=REG+N`
+    then each register with a rule other than the CIE's default, by column (`x29=c-16`: saved at
+    CFA-16; `x30=undef`, `=same`, `=?`), the last row at each address; and `undefined xN at
+    +LOC` for every explicit DW_CFA_undefined, whether or not a row still shows it."""
+    secs = check_cfi.fde_sections(path)
+    out = []
+    for lo, hi, racol, rows, undefs, off in check_cfi.raw_rows(check_cfi.run(["readelf", "--debug-dump=frames", path])):
+        last = {}
+        for loc, row in rows:
+            last[loc] = row
+        parts = [f"fde {secs.get(off) or '?'}+{lo:#x}..{hi:#x} ra {racol}"]
+        for loc, row in sorted(last.items()):
+            cfa = row["CFA"]
+            rules = [f"CFA={'?' if cfa == '?' else f'{check_cfi.reg_name(cfa[0])}+{cfa[1]}'}"]
+            for col in sorted(c for c in row if c != "CFA"):
+                r = row[col]
+                rules.append(f"{check_cfi.reg_name(col)}=" + (f"c-{r[1]}" if isinstance(r, tuple) else r))
+            parts.append(f"+{loc - lo:#x} " + " ".join(rules))
+        parts += [f"undefined {check_cfi.reg_name(c)} at {a if a == 'CIE' else f'+{a - lo:#x}'}" for a, c in undefs]
+        out.append("; ".join(parts))
     return out
 
 
-# The accessors' unwind rows. The CIE: augmentation "zR", code alignment 4, data alignment -8,
-# return address x30, the CFA sp+0 initially. A local-exec or initial-exec accessor is a leaf
-# that leaves sp alone: its FDE has no row of its own (the CIE's sp+0 throughout). A
-# descriptor's frame record (`stp x29, x30, [sp, #-16]!` first, `ldp x29, x30, [sp], #16`
-# before its `ret`): sp+0 at entry, x29 and x30 unsaved; from the instruction after the stp,
-# sp+16 with x29 at CFA-16 and x30 (ra) at CFA-8, through the resolver's call; from the ret,
-# sp+0 and both restored.
-CIE = 'cie 0x0 "zR" cf=4 df=-8 ra=30; +0x0 CFA=sp+0'
-
-
+# The accessors' unwind rows: per accessor one FDE, of .text, over exactly its words, return
+# address x30. A local-exec or initial-exec accessor is a leaf that leaves sp alone: the CFA
+# sp+0 throughout (the CIE's), no register with a rule. A descriptor's frame record (`stp x29,
+# x30, [sp, #-16]!` first, `ldp x29, x30, [sp], #16` before its `ret`): sp+0 at entry; from the
+# instruction after the stp, sp+16 with x29 at CFA-16 and x30 at CFA-8, through the resolver's
+# call; from the ret, sp+0 and both restored to the CIE's default (DW_CFA_restore, not
+# DW_CFA_undefined).
 def fde(r, at, size):
-    head = f"fde {at:#x}..{at + size:#x} cie 0x0"
+    head = f"fde .text+{at:#x}..{at + size:#x} ra 30; +0x0 CFA=sp+0"
     if r["model"] in ("LE", "IE"):
         return head
-    return "; ".join([head, "+0x0 CFA=sp+0 x29=u ra=u", "+0x4 CFA=sp+16 x29=c-16 ra=c-8",
-                      f"+{size - 4:#x} CFA=sp+0 x29=u ra=u"])
+    return "; ".join([head, "+0x4 CFA=sp+16 x29=c-16 x30=c-8", f"+{size - 4:#x} CFA=sp+0"])
 
 
 def check_obj(prog, objp, accp):
@@ -234,7 +234,6 @@ def check_obj(prog, objp, accp):
     the accessors out in the inventory's order, back to back) and the size of its words."""
     rows = read_acc(accp, prog)
     want = collections.Counter(ln for ln in OBJ_TLS if ln)
-    want[CIE] += 1
     at = 0
     for r in rows:
         seq, wrel = sequence(r)
