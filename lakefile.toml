@@ -186,6 +186,11 @@ srcDir = "tests"
 name = "A64LinkSample"
 srcDir = "tests"
 
+# The AArch64 link oracle's TLS samples (milestone 20, step 20.12).
+[[lean_lib]]
+name = "A64TlsLinkSample"
+srcDir = "tests"
+
 # The AArch64 link oracle's programs, for `tests/aarch64/link-oracle.sh`.
 [[lean_exe]]
 name = "a64-link-oracle"

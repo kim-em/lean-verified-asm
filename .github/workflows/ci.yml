@@ -460,7 +460,9 @@ jobs:
         # -shared (with a PIE harness that interposes) and run, every access equal to C's; no
         # TEXTREL, GNU_STACK RW and .note.GNU-stack everywhere; the negatives refused by ld; the
         # ld facts of step 16.0; the copy-relocation and canonical-PLT samples and cases; the
-        # veneers; and the edges of the adrp and PREL32 ranges.
+        # veneers; the edges of the adrp and PREL32 ranges; and the TLS samples (step 20.12): the
+        # local-exec TPREL edges at 2^24, the segment's alignment, Codex's weak-override and
+        # --gc-sections counterexamples, and the TLS negatives refused by ld.
         run: tests/aarch64/link-oracle.sh
 
       - name: "AArch64: frames harness"

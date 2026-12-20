@@ -1,0 +1,174 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+import AArch64Asm.Interface
+import AArch64Asm.Tls
+
+/-!
+# The TLS samples of the AArch64 link oracle (milestone 20, step 20.12)
+
+For `tests/A64LinkOracle.lean` and `tests/aarch64/link-oracle.sh`. Each sample is one function
+`lx_f`, returning in `x0` the address of a thread-local symbol (`Tls.address`, or for the addend
+cases `Emit.localExecSeq`), with its TLS storage.
+
+* **The cases** (`cases`), which `check` accepts under `nonPic`: linked `-no-pie` with a C main
+  (`harness`), with what `ld` must do (`run`: link, and the linked `lx_f` computes `TPREL` as
+  listed and returns C's address of the symbol, which holds its value; `fail`: refuse it with
+  the listed diagnostic) and what the local-exec note must say at the `:tprel_hi12:` (`flag`: out
+  of range if linked as written; `bound:N`: at least `N`; `weak`: no bound, a weak definition).
+  They are the overflow edges (`TPREL` at `2^24 - 1` links and runs, at `2^24` is refused, and
+  flagged), the segment's alignment (the first byte at `TPREL` 64 under `.p2align 6`), and
+  Codex's counterexamples from step 20.0: a weak definition here replaced by another input's
+  strong one, which `ld` links at that one's offset (0x118) or refuses (16 MiB further), with no
+  bound in the note; and a 16 MiB `.tbss.pad` before the symbol's own section, which the note's
+  bound ignores (16), refused without `--gc-sections` and linked at `TPREL` 16 with it.
+* **The negatives** (`negatives`), which `check` refuses at their TLS items and `ld` refuses
+  too, each with its diagnostic: local-exec to a symbol of a shared library (`ld` reports it
+  as undefined: no executable's TPREL can reach another module's block), under `nonPic` and
+  `pie`, and to a symbol defined nowhere. (Accesses the checker refuses and `ld` links,
+  local-exec in a shared library, a descriptor in an executable, are the checker's fixtures,
+  step 20.9; initial-exec to an object that is not thread-local is refused by `as` already,
+  "Accessing `lx_o' as thread-local object".)
+* **The addend cases** (`addendCases`): `TPREL(S + A)` with `S` at `2^24 - 2` and `A = 1` links,
+  with `S` at `2^24 - 1` it is refused (`ld` checks the addend-inclusive value). The pinned
+  checker refuses local-exec addends until step 20.4, so the oracle writes them only when asked.
+-/
+
+open VerifiedAsm AArch64Asm Kraken.AArch64
+
+namespace A64TlsLinkSample
+
+def fnSym : Symbol :=
+  { name := "lx_f", type := .function, definition := some (.atLabel (.untilLabel ".Lend_lx_f")) }
+
+def tlsSym (n : String) (b : Binding := .global) (size : Nat := 1) (log2Align : Nat := 0) : Symbol :=
+  { name := n, binding := b, type := .tlsObject, definition := some (.atLabel (.bytes size) log2Align) }
+
+def ret : AArch64Asm.Item := .kraken (.instr ⟨.W64, .RET .X30⟩)
+
+/-- `lx_f`: `code` (the address in `x0`), then `ret`. -/
+def fnItems (code : Code) : List AArch64Asm.Item :=
+  [Item.align 2 .explicit, Item.label "lx_f"] ++ Emit.items code ++ [ret, Item.label ".Lend_lx_f"]
+
+/-- The access to `sym` that `Tls.address` makes under `nonPic` with the symbols `syms`. -/
+def access (syms : List Symbol) (sym : String) : Code :=
+  match Tls.address .nonPic syms sym .X0 .X1 with
+  | .ok a => a.code
+  | .error _ => []
+
+/-- A program: `lx_f` with the access to `sym`, the sections `secs`, the symbols `syms`. -/
+def prog (secs : List AArch64Asm.Section) (syms : List Symbol) (code : Code) : AArch64Asm.Program :=
+  { sections := { name := .text, items := fnItems code } :: secs, symbols := fnSym :: syms }
+
+def tbss (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := .tbss, items }
+def tdata (items : List AArch64Asm.Item) : AArch64Asm.Section := { name := .tdata, items }
+def custom (n : String) (nobits : Bool) (items : List AArch64Asm.Item) : AArch64Asm.Section :=
+  { name := .custom n { write := true, tls := true, nobits }, items }
+
+/-- `lx_v`, one byte at `off` in `.tbss` (after a local pad). -/
+def at_ (off : Nat) : List AArch64Asm.Section × List Symbol :=
+  ([tbss ([Item.label "lx_pad", Item.zero off, Item.label "lx_v", Item.zero 1])],
+   [tlsSym "lx_pad" .«local» off, tlsSym "lx_v"])
+
+/-- A case: name, program, link (`nopie`, `nopie-gc`), the other input's source (`as`, or
+empty), outcome, the linked `TPREL` (`run`), the `ld` diagnostic (`fail`), the note at the
+access, and the symbol the C harness checks with its value. -/
+structure Case where
+  name : String
+  prog : AArch64Asm.Program
+  link : String := "nopie"
+  other : String := ""
+  outcome : String
+  tprel : Nat := 0
+  diag : String := ""
+  note : String
+  sym : String := "lx_v"
+  value : Nat := 0
+
+def truncated (s : String) : String :=
+  s!"relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against {s}"
+
+/-- Another input defining `lx_w` (strong) after a `pad`-byte pad: in `.tdata`, where `lx_w`
+holds 42, or in `.tbss`. -/
+def strongW (pad : Nat) (tdata : Bool) : String :=
+  let sec := if tdata then "\t.section .tdata,\"awT\",%progbits\n" else "\t.section .tbss,\"awT\",%nobits\n"
+  sec ++ "\t.p2align 3\n.Lpad:\t.zero " ++ toString pad ++
+  "\n\t.globl lx_w\n\t.type lx_w, %tls_object\n\t.size lx_w, 8\nlx_w:\t" ++
+  (if tdata then ".quad 42" else ".zero 8") ++ "\n\t.section .note.GNU-stack,\"\",%progbits\n"
+
+def cases : List Case :=
+  let edge := 2 ^ 24 - 1 - 16
+  let (s1, y1) := at_ edge
+  let (s2, y2) := at_ (edge + 1)
+  let wSyms := [tlsSym "lx_w" .weak 8 3]
+  let wProg := prog [tdata [Item.align 3 .explicit, Item.label "lx_w", Item.zero 8]] wSyms
+    (access wSyms "lx_w")
+  let gcSecs := [custom ".tbss.pad" true [Item.zero (2 ^ 24)],
+    custom ".tbss.v" true [Item.label "lx_v", Item.zero 1]]
+  let gcSyms := [tlsSym "lx_v"]
+  let aSyms := [tlsSym "lx_v" (size := 8) (log2Align := 6)]
+  [{ name := "le-edge", prog := prog s1 y1 (access y1 "lx_v"), outcome := "run",
+     tprel := 2 ^ 24 - 1, note := s!"bound:{2 ^ 24 - 1}" },
+   { name := "le-over", prog := prog s2 y2 (access y2 "lx_v"), outcome := "fail",
+     diag := truncated "symbol `lx_v' defined in .tbss section in", note := "flag" },
+   { name := "le-align64", outcome := "run", tprel := 64, note := "bound:64", value := 0x5a,
+     prog := prog [tdata [Item.align 6 .explicit, Item.label "lx_v", Item.int 8 0x5a]] aSyms
+       (access aSyms "lx_v") },
+   { name := "weak-over", prog := wProg, other := strongW 0x100 true, outcome := "run",
+     tprel := 0x118, note := "weak", sym := "lx_w", value := 42 },
+   { name := "weak-over-far", prog := wProg, other := strongW (2 ^ 24) false, outcome := "fail",
+     diag := truncated "symbol `lx_w' defined in .tbss section in", note := "weak", sym := "lx_w" },
+   { name := "gc-pad", prog := prog gcSecs gcSyms (access gcSyms "lx_v"), outcome := "fail",
+     diag := truncated "symbol `lx_v' defined in .tbss.v section in", note := "bound:16" },
+   { name := "gc-pad-gc", prog := prog gcSecs gcSyms (access gcSyms "lx_v"), link := "nopie-gc",
+     outcome := "run", tprel := 16, note := "bound:16" }]
+
+/-- The addend cases: `lx_v` at `off`, the access to `lx_v + 1`. -/
+def addendCases : List Case :=
+  let mk (off : Nat) : AArch64Asm.Program :=
+    let (s, y) := at_ off
+    prog s y (Emit.localExecSeq "lx_v" .X0 1)
+  [{ name := "le-edge-addend", prog := mk (2 ^ 24 - 2 - 16), outcome := "run",
+     tprel := 2 ^ 24 - 1, note := s!"bound:{2 ^ 24 - 1}", sym := "lx_v+1" },
+   { name := "le-over-addend", prog := mk (2 ^ 24 - 1 - 16), outcome := "fail",
+     diag := truncated "symbol `lx_v' defined in .tbss section in", note := "flag", sym := "lx_v+1" }]
+
+/-- The C main of a `run` case: `lx_f()` is C's address of `sym` (`name+K`: K bytes past it),
+which holds `value`; a write through it is seen by C. -/
+def harness (c : Case) : String :=
+  let (base, k) := match c.sym.splitOn "+" with
+    | [b, k] => (b, k)
+    | _ => (c.sym, "0")
+  s!"#include <stdio.h>\nextern __thread char {base}[];\nextern char *lx_f(void);\n" ++
+  s!"int main(void) \{\n  char *p = lx_f(), *c = {base} + {k};\n" ++
+  s!"  if (p != c) \{ printf(\"FAIL: lx_f gives %p, C %p\\n\", (void *)p, (void *)c); return 1; }\n" ++
+  s!"  if ((unsigned char)*p != {c.value % 256}) \{ printf(\"FAIL: holds %d\\n\", *p); return 1; }\n" ++
+  s!"  *p = 0x77;\n  if ({base}[{k}] != 0x77) \{ printf(\"FAIL: C does not see the write\\n\"); return 1; }\n" ++
+  "  printf(\"lx-tls ok\\n\");\n  return 0;\n}\n"
+
+/-- A negative: name, link mode, program, the checker's error at its TLS items, `ld`'s
+diagnostic. -/
+structure Neg where
+  name : String
+  mode : String
+  prog : AArch64Asm.Program
+  err : String
+  diag : String
+
+def leSeq (s : String) : Code := Emit.localExecSeq s .X0
+
+def negatives : List Neg :=
+  let dso := { name := "lx_d", type := .tlsObject : Symbol }
+  let undef := { name := "lx_u", type := .tlsObject : Symbol }
+  [{ name := "le-dso", mode := "nopie", prog := prog [] [dso] (leSeq "lx_d"),
+     err := "local-exec", diag := "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol `lx_d'" },
+   { name := "le-dso-pie", mode := "pie", prog := prog [] [dso] (leSeq "lx_d"),
+     err := "local-exec", diag := "TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol `lx_d'" },
+   { name := "le-undef", mode := "nopie", prog := prog [] [undef] (leSeq "lx_u"),
+     err := "local-exec", diag := "undefined reference to `lx_u'" }]
+
+/-- The shared library the `le-dso` negatives link against. -/
+def negLib : String := "__thread long lx_d = 3;\n"
+
+end A64TlsLinkSample

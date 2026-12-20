@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import A64LinkSample
+import A64TlsLinkSample
 
 /-!
 # The AArch64 link oracle (`lake exe a64-link-oracle DIR`)
@@ -23,9 +24,15 @@ links and runs them:
   `copyCases` (`cc-NAME.s`, `copy-cases.txt`), whose verdicts are the listed ones;
 * `pltSample` (`plt.s`, printed with typed imports), accepted under `nonPic` with
   `assumeCanonicalPlt` only, and `pltCases` (`pc-NAME.s`, `plt-cases.txt`);
-* `veneerSample` (`veneer.s`) and `farCases` (`far-NAME.s`, `far-cases.txt`), accepted.
+* `veneerSample` (`veneer.s`) and `farCases` (`far-NAME.s`, `far-cases.txt`), accepted;
+* the TLS samples of `A64TlsLinkSample` (step 20.12): `cases` (`tls-NAME.s`, with
+  `tls-NAME-b.s`, the other input, and `tls-NAME.c`, the C main of a `run` case;
+  `tls-cases.txt`), accepted under `nonPic` with the listed local-exec note at the access, and
+  `negatives` (`tlsneg-NAME.s`, `tls-negatives.txt`), refused at exactly their TLS items with the
+  listed error; with the argument `addends`, also `addendCases` (refused by the pinned checker
+  until step 20.4).
 
-Exits 1 when a verdict is not the expected one (the files are still written), 2 on bad usage.
+Usage: `a64-link-oracle DIR [addends]`. Exits 1 when a verdict is not the expected one (the files are still written), 2 on bad usage.
 -/
 
 open VerifiedAsm AArch64Asm A64LinkSample
@@ -74,7 +81,10 @@ end A64LinkOracle
 open A64LinkOracle
 
 def main (args : List String) : IO UInt32 := do
-  let [dir] := args | IO.eprintln "usage: a64-link-oracle DIR"; return 2
+  let (dir, addends) ← match args with
+    | [d] => pure (d, false)
+    | [d, "addends"] => pure (d, true)
+    | _ => IO.eprintln "usage: a64-link-oracle DIR [addends]"; return 2
   IO.FS.createDirAll dir
   let out (name text : String) : IO Unit := IO.FS.writeFile (System.FilePath.mk dir / name) text
   let mut bad := false
@@ -202,4 +212,34 @@ def main (args : List String) : IO UInt32 := do
     out s!"far-{name}.s" (source (tgt .nonPic) q)
     far := far ++ s!"{name}\t{sec}\t{hex addr}\t{want}\n"
   out "far-cases.txt" far
+  -- The TLS samples (step 20.12): accepted, with the note the case lists at the access.
+  let mut tc := ""
+  for c in A64TlsLinkSample.cases ++ (if addends then A64TlsLinkSample.addendCases else []) do
+    let note := (notes c.prog).drop 1
+    let want : String := match c.note.splitOn ":" with
+      | ["bound", n] => s!": at least {n}"
+      | _ => if c.note == "flag" then ", out of range if linked as written" else
+          ": no bound (a weak definition: a strong one elsewhere may replace it)"
+    unless accepted (tgt .nonPic) c.prog do
+      IO.eprintln s!"FAIL tls-{c.name}: check refuses it: {(errs (tgt .nonPic) c.prog).take 3}"
+      bad := true
+    unless note.length == 1 && note.all (·.endsWith want) do
+      IO.eprintln s!"FAIL tls-{c.name}: the note at the access is not {repr want}: {note}"
+      bad := true
+    out s!"tls-{c.name}.s" (source (tgt .nonPic) c.prog)
+    unless c.other.isEmpty do out s!"tls-{c.name}-b.s" c.other
+    if c.outcome == "run" then out s!"tls-{c.name}.c" (A64TlsLinkSample.harness c)
+    tc := tc ++ s!"{c.name}\t{c.link}\t{c.outcome}\t{hex c.tprel}\t{c.diag}\n"
+  out "tls-cases.txt" tc
+  -- The TLS negatives: refused at exactly the access's TLS items.
+  let mut tn := ""
+  for ng in A64TlsLinkSample.negatives do
+    let es := errs (tgt (modeModel ng.mode)) ng.prog
+    unless !es.isEmpty && es.all (has · ng.err) && es.all (·.startsWith "sections[0].items[") do
+      IO.eprintln s!"FAIL tlsneg-{ng.name}: check does not refuse it at its TLS items with {repr ng.err}: {es.take 3}"
+      bad := true
+    out s!"tlsneg-{ng.name}.s" ng.prog.print
+    tn := tn ++ s!"{ng.name}\t{ng.mode}\t{ng.diag}\n"
+  out "tls-negatives.txt" tn
+  out "libtlsneg.c" A64TlsLinkSample.negLib
   return if bad then 1 else 0
