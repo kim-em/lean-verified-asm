@@ -2648,7 +2648,8 @@ on):
     skipped, a packed relative one included), and no two rows' storage may overlap (16 bytes
     for a descriptor, 8 for any other slot). The shared and PIE links are `-z text`, and no
     image may have a `TEXTREL` or `DT_RELR` tag. The static executable must be one (`ET_EXEC`,
-    no `PT_INTERP`; the same object linked `-pie` must fail that check), and the PIE must be
+    no `PT_INTERP`, no `PT_DYNAMIC`; the same object linked `-pie`, and linked against the
+    library with `--no-dynamic-linker`, must each fail that check), and the PIE must be
     one (`ET_DYN` with `DF_1_PIE`) needing the library defining `ext` and `ext2`: `ld` relaxes
     the descriptor
     alike in a shared object linked without it, so the same object linked `-shared` without the
@@ -2874,7 +2875,8 @@ writes its source; the script assembles, links and runs, every program bounded b
   one past it (`ld` refuses it with "relocation truncated to fit" naming the symbol and its
   section), a 64-aligned `.tdata` (`TPREL` `0x40`), a weak definition overridden by another
   object's strong one (in range, run; and placed out of range, refused), and 16 MiB of padding
-  in a section of its own, refused, and linked in range with `--gc-sections`. Each linked `TPREL`
+  in a section of its own, refused, and the same object linked in range with `--gc-sections`
+  (one object, two links: only the collection changes the verdict). Each linked `TPREL`
   is read from the disassembly and compared with the expected one, and a run prints its marker
   only when the address, the value and a write agree with C. The negatives are references
   `check` refuses that `ld` refuses too, each with its diagnostic: local-exec to a name a shared
@@ -3133,7 +3135,10 @@ the one the script writes out itself. The script checks:
   in the main thread and two more at once: the address against C's, every register outside the
   declared clobbers, NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
   bytes written below `sp` (none for local-exec and initial-exec, at most the 16-byte frame
-  record plus the documented 4096-byte allowance for the descriptor), each thread's own value,
+  record plus the documented 4096-byte allowance for the descriptor: each call runs on a test
+  stack of its thread's whose writable part below the entry `sp` is exactly that, above a
+  16 MiB `PROT_NONE` guard, so a deeper write faults whatever its stride, and a scan of the
+  writable part measures the depth reached), each thread's own value,
   the threads' instances distinct (their addresses kept as integers while each thread is
   alive), the object that defines the accessors (`dladdr`) the very file the case means (by
   device and inode, not by name), and exactly
@@ -3162,7 +3167,10 @@ before its summary, which the run check must refuse (a run passes only with no f
 anywhere in its log). The build's flags are passed as separate arguments, so a `TMPDIR` with
 a space works. The objects must define the local name `LOCAL DEFAULT` and the hidden one
 `GLOBAL HIDDEN`; the control, the descriptor program with the hidden name's `.globl` and
-`.hidden` removed, must fail exactly that check.
+`.hidden` removed, must fail exactly that check. A store just past the allowance, and one
+80 KiB below `sp`, must each be the guard's one stack failure, after a store at the deepest
+allowed bytes runs. The drivers are linked `-z lazy` (after Ubuntu GCC's `-z now` default),
+and none may be `BIND_NOW` or `DF_1_NOW`. The repeat count is read as decimal (`010` is ten).
 Every build runs traced (`gcc -v -Wa,-v -Wl,-v`): the `as` and `ld` it runs must have the
 version of the ones on PATH, which the run reports. `LXA_A64_EXTRA_BIN` reruns it with other
 binutils, and then they must be that directory's, by path. The addend cases

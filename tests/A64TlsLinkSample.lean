@@ -75,11 +75,13 @@ def at_ (off : Nat) (size : Nat := 1) : List AArch64Asm.Section × List Symbol :
 empty), outcome, the linked `TPREL` (`run`), the `ld` diagnostic (`fail`), the note at the
 access (`bound:N`, the lower bound N; `flag:N`, the bound N, flagged out of range; `weak`, no
 bound for a weak definition), and the symbol the access and the C harness use (`name+K`: K
-bytes past it) with its value. -/
+bytes past it) with its value; `obj`, when not empty, the case whose object (the same program)
+it links, so that two links of one object differ only in their link. -/
 structure Case where
   name : String
   prog : AArch64Asm.Program
   link : String := "nopie"
+  obj : String := ""
   other : String := ""
   outcome : String
   tprel : Nat := 0
@@ -109,6 +111,7 @@ def cases : List Case :=
   let gcSecs := [custom ".tbss.pad" true [Item.zero (2 ^ 24)],
     custom ".tbss.v" true [Item.label "lx_v", Item.zero 1]]
   let gcSyms := [tlsSym "lx_v"]
+  let gcProg := prog gcSecs gcSyms (access gcSyms "lx_v")
   let aSyms := [tlsSym "lx_v" (size := 8) (log2Align := 6)]
   [{ name := "le-edge", prog := prog s1 y1 (access y1 "lx_v"), outcome := "run",
      tprel := 2 ^ 24 - 1, note := s!"bound:{2 ^ 24 - 1}" },
@@ -121,9 +124,9 @@ def cases : List Case :=
      tprel := 0x118, note := "weak", sym := "lx_w", value := 42 },
    { name := "weak-over-far", prog := wProg, other := strongW (2 ^ 24) false, outcome := "fail",
      diag := truncated "symbol `lx_w' defined in .tbss section in", note := "weak", sym := "lx_w" },
-   { name := "gc-pad", prog := prog gcSecs gcSyms (access gcSyms "lx_v"), outcome := "fail",
+   { name := "gc-pad", prog := gcProg, outcome := "fail",
      diag := truncated "symbol `lx_v' defined in .tbss.v section in", note := "bound:16" },
-   { name := "gc-pad-gc", prog := prog gcSecs gcSyms (access gcSyms "lx_v"), link := "nopie-gc",
+   { name := "gc-pad-gc", prog := gcProg, link := "nopie-gc", obj := "gc-pad",
      outcome := "run", tprel := 16, note := "bound:16" }]
 
 /-- The addend cases: `lx_v` at `off`, the access to `lx_v + 1`. The one that runs gives `lx_v`

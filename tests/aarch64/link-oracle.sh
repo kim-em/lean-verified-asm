@@ -26,7 +26,7 @@
 #     checker's note flags it); the first TLS byte at TPREL 64 under .p2align 6; Codex's
 #     counterexamples of step 20.0 (a weak definition replaced by another input's strong one,
 #     linked at its offset or refused 16 MiB further; a 16 MiB .tbss.pad before the symbol's own
-#     section, refused without --gc-sections and at TPREL 16 with it): each linked lx_f's TPREL
+#     section, one object refused without --gc-sections and at TPREL 16 with it): each linked lx_f's TPREL
 #     (its two adds' immediates) as listed, its address and value C's; and the TLS negatives,
 #     refused by the checker (A64LinkOracle) and by ld with their diagnostics, the link's trace
 #     (`-y`) showing libtlsneg.so's definition of the symbol for the le-dso ones (ld's diagnostic
@@ -505,23 +505,25 @@ while IFS=$'\t' read -r name sec addr want; do
 done < far-cases.txt
 [ "$nfar" -eq 15 ] || note "expected 15 far cases, found $nfar"
 
-# The TLS samples (tls-cases.txt: NAME, LINK, OUTCOME, TPREL, DIAG), which must be exactly the
-# cases written out here, by name, link, verdict, TPREL and diagnostic. Every one is linked -no-pie
-# with its other input (tls-NAME-b.s) and its C main (a trivial one for a failure); a run case's
+# The TLS samples (tls-cases.txt: NAME, LINK, OBJ, OUTCOME, TPREL, DIAG), which must be exactly
+# the cases written out here, by name, link, object, verdict, TPREL and diagnostic. Every one is
+# linked -no-pie from the object of case OBJ (tls-OBJ.s: its own, but gc-pad-gc links gc-pad's,
+# so that only --gc-sections turns gc-pad's refusal into a run), with its other input
+# (tls-NAME-b.s) and its C main (a trivial one for a failure); a run case's
 # lx_f must be `mrs x0, tpidr_el0; add x0, x0, #HI, lsl #12; add x0, x0, #LO` with HI:LO its
 # TPREL, and run (C's address and value); a fail case must be refused with its diagnostic. Every
 # case must reach its verdict (counted per verdict against this table). Each link runs traced
 # (`gcc -v -Wl,-v`): the ld collect2 ran must be LXA_A64_LINK_DIR's, by path and version, and
 # otherwise the version of the ld on PATH, so that every verdict is that ld's.
 T=$'\t'
-{ printf '%s\n' "le-edge${T}nopie${T}run${T}ffffff$T" \
-    "le-over${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in" \
-    "le-align64${T}nopie${T}run${T}40$T" "weak-over${T}nopie${T}run${T}118$T" \
-    "weak-over-far${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_w' defined in .tbss section in" \
-    "gc-pad${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss.v section in" \
-    "gc-pad-gc${T}nopie-gc${T}run${T}10$T"
-  [ "$addends" = 1 ] && printf '%s\n' "le-edge-addend${T}nopie${T}run${T}ffffff$T" \
-    "le-over-addend${T}nopie${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in"
+{ printf '%s\n' "le-edge${T}nopie${T}le-edge${T}run${T}ffffff$T" \
+    "le-over${T}nopie${T}le-over${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in" \
+    "le-align64${T}nopie${T}le-align64${T}run${T}40$T" "weak-over${T}nopie${T}weak-over${T}run${T}118$T" \
+    "weak-over-far${T}nopie${T}weak-over-far${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_w' defined in .tbss section in" \
+    "gc-pad${T}nopie${T}gc-pad${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss.v section in" \
+    "gc-pad-gc${T}nopie-gc${T}gc-pad${T}run${T}10$T"
+  [ "$addends" = 1 ] && printf '%s\n' "le-edge-addend${T}nopie${T}le-edge-addend${T}run${T}ffffff$T" \
+    "le-over-addend${T}nopie${T}le-over-addend${T}fail${T}0${T}relocation truncated to fit: R_AARCH64_TLSLE_ADD_TPREL_HI12 against symbol \`lx_v' defined in .tbss section in"
 } > tls-cases-want.txt
 printf '%s\n' "le-dso${T}nopie${T}TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" \
   "le-dso-pie${T}pie${T}TLS relocation R_AARCH64_TLSLE_ADD_TPREL_HI12 against undefined symbol \`lx_d'" \
@@ -540,10 +542,10 @@ ldran() {
 }
 ntls=0; ntrun=0; ntfail=0
 printf 'int main(void) { return 0; }\n' > tls-main.c
-while IFS=$'\t' read -r name link outcome tp diag; do
+while IFS=$'\t' read -r name link obj outcome tp diag; do
   ntls=$((ntls + 1)); b=tls-$name
-  asm "$b" || continue
-  objs=("$b.o")
+  [ -f "tls-$obj.o" ] || asm "tls-$obj" || continue
+  objs=("tls-$obj.o")
   if [ -f "$b-b.s" ]; then asm "$b-b" || continue; objs+=("$b-b.o"); fi
   gc=(); [ "$link" = nopie-gc ] && gc=(-Wl,--gc-sections)
   m=$b.c; [ -f "$m" ] || m=tls-main.c
@@ -567,7 +569,7 @@ while IFS=$'\t' read -r name link outcome tp diag; do
     else note "tls $name: ld did not report \"$diag\": $(grep -E 'error|truncated|undefined' "$b.ld" | head -1)"; fi
   fi
 done < tls-cases-want.txt
-wr=$(awk -F'\t' '$3 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$3 == "fail"' tls-cases-want.txt | wc -l)
+wr=$(awk -F'\t' '$4 == "run"' tls-cases-want.txt | wc -l); wf=$(awk -F'\t' '$4 == "fail"' tls-cases-want.txt | wc -l)
 [ "$ntrun" -eq "$wr" ] && [ "$ntfail" -eq "$wf" ] ||
   note "TLS cases: $ntrun of $wr linked and ran, $ntfail of $wf refused with their diagnostics"
 # The TLS negatives (tls-negatives.txt: NAME, MODE, DIAG), against libtlsneg.so.

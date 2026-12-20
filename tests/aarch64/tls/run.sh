@@ -50,7 +50,9 @@
 # The driver checks, for every accessor, in the main thread and two more at once: the address
 # against C's, every register outside the declared clobbers, NZCV unless declared, sp,
 # TPIDR_EL0, q0-q31, the stack written below sp (none for the static models; for the descriptor
-# at most its 16-byte frame record plus the documented allowance, 4096 bytes), the value in each
+# at most its 16-byte frame record plus the documented allowance, 4096 bytes: each call runs on a
+# test stack whose writable part is exactly that, above a 16 MiB guard, so any deeper write
+# faults and fails `stack`), the value in each
 # thread, distinct instances (their addresses kept as integers while each thread is alive), and
 # in the main thread that the object defining each accessor (dladdr) is the case's own (`main`,
 # or its library); and must report exactly the number of checks this script computes from its
@@ -78,7 +80,9 @@
 # lx_own_hid GLOBAL HIDDEN); the note's exactness must fail for every .tdata
 # accessor, and only for those, when the driver comes first in the link; and a passing run's
 # log with a failure line inserted before its summary must be refused (a run passes only with no
-# failure line anywhere in its log).
+# failure line anywhere in its log); and a store just past the allowance, and one 80 KiB below
+# sp, must each be the guard's one stack failure, after a store at the deepest allowed bytes
+# runs. The drivers, like libdyn.so, must not be BIND_NOW or DF_1_NOW.
 #
 # The addend cases (A64TlsGen.addendRows: local-exec to lx_big plus an addend, by
 # `Emit.localExecSeq`) wait for the pin that accepts local-exec addends (step 20.4): `addends`
@@ -108,7 +112,11 @@ fi
 cd "$(dirname "$0")/../../.."
 root=$PWD
 dir=$root/tests/aarch64/tls
+# REPEAT, decimal (a leading zero too: 010 is ten), at least 1; used as normalized here for the
+# runs and their count alike.
 repeat=${1:-1}
+[[ $repeat =~ ^[0-9]+$ ]] && repeat=$((10#$repeat)) && [ "$repeat" -ge 1 ] ||
+  { echo "a64-tls: REPEAT must be a decimal count of at least 1, not '${1:-}'"; exit 2; }
 read -r -a ex <<< "${LXA_EXEC:-}"
 if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
   echo "a64-tls: on $(uname -m), set LXA_EXEC to an AArch64 emulator (e.g. qemu-aarch64 -L SYSROOT)"
@@ -324,6 +332,12 @@ for t in TLSDESC_PLT TLSDESC_GOT; do
   if grep -q "($t)" libdynnow.so.dyn; then bad "libdynnow.so (-z now) has DT_$t"; fi
 done
 if grep -qE 'BIND_NOW|FLAGS_1.* NOW' libdyn.so.dyn; then bad "libdyn.so (-z lazy) is BIND_NOW"; fi
+# The drivers are linked -z lazy (after the compiler's defaults: Ubuntu's GCC links -z now), so
+# that a run without LD_BIND_NOW binds lazily: none may be BIND_NOW or DF_1_NOW.
+for e in "${execs[@]}" nonpic-late; do
+  [ -f "$e/main.dyn" ] || continue
+  if grep -qE 'BIND_NOW|FLAGS_1.*[ :]NOW( |$)' "$e/main.dyn"; then bad "$e/main (-z lazy) is BIND_NOW or DF_1_NOW"; fi
+done
 grep -qE 'BIND_NOW' libdynnow.so.dyn || bad "libdynnow.so (-z now) is not BIND_NOW"
 statictls=$(grep -l STATIC_TLS libie.so.dyn libdyn.so.dyn 2>/dev/null | tr '\n' ' ')
 
@@ -489,7 +503,22 @@ if [ -f dyn-exe/run.out ] && runok dyn-exe/run.out "$wd" > /dev/null; then
   if runok failed-ctl.out "$wd" > /dev/null; then bad "a run log with a failure line before its ok summary is accepted"
   else nctl=$((nctl + 1)); fi
 else bad "the failure-line control: dyn-exe's log is missing or not a pass"; fi
-[ "$nctl" -eq 13 ] || bad "$nctl of the 13 negative controls passed"
+# The guard's control, on dyn-dlopen's driver: tt_probe's store at the deepest allowed bytes
+# (the frame record plus the allowance below sp) runs; one just past them, and one 80 KiB below
+# sp, must each exit 1 with exactly the guard's stack failure.
+lim=$((16 + 4096))
+s=0; run dyn-dlopen probe-in.out 4096 probe "$lim" || s=$?
+if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
+  g=0
+  for dp in $((lim + 8)) $((80 * 1024)); do
+    s=0; run dyn-dlopen "probe-$dp.out" 4096 probe "$dp" || s=$?
+    if [ $s -eq 1 ] && [ "$(grep -c . "probe-$dp.out")" -eq 1 ] &&
+       grep -q "^FAIL stack: main: tt_probe writes $dp bytes below sp, past its frame record and the 4096-byte allowance (the guard faults)$" "probe-$dp.out"; then g=$((g + 1))
+    else bad "a store $dp bytes below sp is not the guard's one stack failure (status $s): $(head -2 "probe-$dp.out")"; fi
+  done
+  [ $g -eq 2 ] && nctl=$((nctl + 1))
+else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
+[ "$nctl" -eq 14 ] || bad "$nctl of the 14 negative controls passed"
 
 if [ $fail -eq 0 ]; then
   echo "a64-tls: ok (${tref[ld]}${D:+ ($D/ld)}; $(wc -l < acc.txt) accessors in 4 programs; $nlinked linked accessors' words; $nrun runs of ${#execs[@]} executables, $nchecks checks, 3 threads each, lazy and eager; descriptor stack (deepest, bytes below sp, frame record included):$stackrep; DF_STATIC_TLS: ${statictls:-none}; $nctl negative controls)"

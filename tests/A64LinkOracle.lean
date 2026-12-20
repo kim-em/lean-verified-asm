@@ -259,10 +259,18 @@ def main (args : List String) : IO UInt32 := do
       unless size.any (k < ·) do
         IO.eprintln s!"FAIL tls-{c.name}: its C harness uses {c.sym}, outside {base}'s {size.getD 0} bytes"
         bad := true
-    out s!"tls-{c.name}.s" (source (tgt .nonPic) c.prog)
+    -- A case linking another's object: the same program, whose source is written once.
+    let obj := if c.obj.isEmpty then c.name else c.obj
+    if c.obj.isEmpty then out s!"tls-{c.name}.s" (source (tgt .nonPic) c.prog)
+    else match (A64TlsLinkSample.cases ++ A64TlsLinkSample.addendCases).find? (·.name == c.obj) with
+      | some o =>
+        unless o.obj.isEmpty && source (tgt .nonPic) o.prog == source (tgt .nonPic) c.prog do
+          IO.eprintln s!"FAIL tls-{c.name}: links {c.obj}'s object, but its program is not {c.obj}'s"
+          bad := true
+      | none => IO.eprintln s!"FAIL tls-{c.name}: links the object of {c.obj}, which is no case"; bad := true
     unless c.other.isEmpty do out s!"tls-{c.name}-b.s" c.other
     if c.outcome == "run" then out s!"tls-{c.name}.c" (A64TlsLinkSample.harness c)
-    tc := tc ++ s!"{c.name}\t{c.link}\t{c.outcome}\t{hex c.tprel}\t{c.diag}\n"
+    tc := tc ++ s!"{c.name}\t{c.link}\t{obj}\t{c.outcome}\t{hex c.tprel}\t{c.diag}\n"
   out "tls-cases.txt" tc
   -- The TLS negatives: refused exactly once at each of the access's two relocated items (its
   -- `:tprel_hi12:` and `:tprel_lo12_nc:` adds, each found once in `.text`), with the

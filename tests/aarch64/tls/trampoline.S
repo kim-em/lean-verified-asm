@@ -5,21 +5,29 @@
  * void tt_call(struct tt_ctx *c, void *fn)
  *
  * The AArch64 TLS harness's trampoline (milestone 20, step 20.12; tests/aarch64/tls/run.sh).
- * Saves the callee-saved registers (x19-x28, d8-d15) and the frame record; records, in the
- * context *c (layout in driver.c), the sp the accessor is entered with (TT_SPCALL), TPIDR_EL0
- * (TT_TPIN) and the accessor (TT_FN); keeps c at [sp, #160] (sp being the entry sp, which every
- * accessor must preserve); fills the TT_FILL bytes below that sp with 0xa5; sets NZCV from
+ * Saves the callee-saved registers (x19-x28, d8-d15) and the frame record on the caller's stack;
+ * then switches to the test stack whose top is TT_STACK (driver.c: exactly the frame record and
+ * the allowance below it are writable, a guard below them), keeping the caller's sp at [top] and
+ * c at [top, #8] (top being the accessor's entry sp, which every accessor must preserve);
+ * records, in the context *c (layout in driver.c), the sp the accessor is entered with
+ * (TT_SPCALL), TPIDR_EL0 (TT_TPIN) and the accessor (TT_FN); fills the TT_FILL bytes below that
+ * sp (the writable part) with 0xa5; sets NZCV from
  * TT_NZCVIN (`msr nzcv`); loads q0-q31 from TT_QIN and x0-x29 from TT_IN, and calls fn
  * (`blr x30`: x30 is the only register the accessor cannot see a test value in, since `ret`
  * needs it).
  *
- * After the call, x30 (back at the return address, so free) gets c from [sp, #160]; x0-x29 go
+ * After the call, x30 (back at the return address, so free) gets c from [sp, #8]; x0-x29 go
  * to TT_OUT, NZCV to TT_NZCVOUT, sp to TT_SPOUT, TPIDR_EL0 to TT_TPOUT, q0-q31 to TT_QOUT; then
  * the filled bytes are scanned upward from the deepest, and the distance from the entry sp of
  * the deepest byte that is no longer 0xa5 goes to TT_DEPTH (0 when none changed): the stack the
  * accessor, and the TLS descriptor resolver it calls, wrote below sp (a lower bound on what they
- * touched). Nothing between the msr and the mrs writes the flags (ldp, ldr, add without `s`,
- * blr, stp, mrs of TPIDR_EL0), and nothing reads or writes TPIDR_EL0 but the mrs's.
+ * touched; a write below the writable part faults in the guard, which driver.c reports). Then
+ * it switches back to the caller's stack and returns. Nothing between the msr and the mrs writes
+ * the flags (ldp, ldr, add without `s`, blr, stp, mrs of TPIDR_EL0), and nothing reads or writes
+ * TPIDR_EL0 but the mrs's.
+ *
+ * void tt_probe(long depth): a store of 8 bytes at sp - depth (x0), for run.sh's controls of the
+ * guard.
  */
 #define TT_OUT 0
 #define TT_NZCVOUT 240
@@ -31,6 +39,7 @@
 #define TT_TPIN 288
 #define TT_FN 296
 #define TT_NZCVIN 304
+#define TT_STACK 312
 #define TT_IN 320
 #define TT_QIN 560
 #define TT_QOUT 1072
@@ -71,7 +80,10 @@ tt_call:
 	.cfi_offset 77, -40
 	.cfi_offset 78, -32
 	.cfi_offset 79, -24
-	str x0, [sp, #160]
+	ldr x2, [x0, #TT_STACK]
+	mov x3, sp
+	stp x3, x0, [x2]
+	mov sp, x2
 	str x1, [x0, #TT_FN]
 	mrs x2, tpidr_el0
 	str x2, [x0, #TT_TPIN]
@@ -125,7 +137,7 @@ tt_call:
 	ldp x28, x29, [x30, #224]
 	ldur x30, [x30, #TT_FN - TT_IN]
 	blr x30
-	ldr x30, [sp, #160]
+	ldr x30, [sp, #8]
 	stp x0, x1, [x30, #TT_OUT]
 	stp x2, x3, [x30, #16]
 	stp x4, x5, [x30, #32]
@@ -177,6 +189,8 @@ tt_call:
 	b 3b
 4:	sub x3, x2, x3
 	str x3, [x30, #TT_DEPTH]
+	ldr x2, [sp]
+	mov sp, x2
 	ldp d14, d15, [sp, #144]
 	ldp d12, d13, [sp, #128]
 	ldp d10, d11, [sp, #112]
@@ -211,4 +225,12 @@ tt_call:
 	ret
 	.cfi_endproc
 	.size tt_call, .-tt_call
+
+	.globl tt_probe
+	.type tt_probe, %function
+tt_probe:
+	sub x9, sp, x0
+	str xzr, [x9]
+	ret
+	.size tt_probe, .-tt_probe
 	.section .note.GNU-stack,"",%progbits
