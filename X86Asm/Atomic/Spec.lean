@@ -188,7 +188,7 @@ theorem xchg_spec (w : Width) (a : Addr) (src : Reg64) [WellFormedLayout [xchgIn
 /-- What a locked read-modify-write without result clobbers: the flags. -/
 def flagsClobbers : Clobbers := { flags := true }
 
-theorem rmw_spec (w : Width) (op : RmwOp) (hop : op.hasLockedForm = true) (a : Addr) (src : Reg64)
+theorem rmw_spec (w : Width) (op : RmwOp) (hop : hasLockedForm op = true) (a : Addr) (src : Reg64)
     [WellFormedLayout (rmwProg w op a src)] (A : BitVec 64) (v : BitVec w.bits)
     (F : Mem 64 → Prop) :
     FragmentSpec (rmwProg w op a src)
@@ -496,7 +496,7 @@ theorem fence_spec (ord : Order) [l : WellFormedLayout (fenceProg ord)] :
 /-- What a store clobbers: nothing for a plain `mov`, the source register for `xchg` (it gets
 the old value). -/
 def storeClobbers (ord : Order) (src : Reg64) : Clobbers :=
-  if ord.plainStore then {} else { gprs := [src] }
+  if plainStore ord then {} else { gprs := [src] }
 
 theorem store_spec (w : Width) (ord : Order) (a : Addr) (src : Reg64)
     [l : WellFormedLayout (storeProg w ord a src)] (A : BitVec 64) (v : BitVec w.bits)
@@ -506,7 +506,7 @@ theorem store_spec (w : Width) (ord : Order) (a : Addr) (src : Reg64)
       (fun s s' => (s'.dmem =⋆ Cell w A (low w (s.regs.get64 src)) ⋆ F) ∧
         (storeClobbers ord src).Agree s s') := by
   unfold storeClobbers
-  cases h : ord.plainStore
+  cases h : plainStore ord
   · have hp : storeProg w ord a src = [xchgIns w a src] := by simp [storeProg, h]
     revert l; rw [hp]; intro l
     exact FragmentSpec.weaken (M := X86Asm.machine) (xchg_spec w a src A v F) (fun _ h => h)
@@ -569,7 +569,7 @@ def exchangeV (w : Width) (a : Addr) (src : Reg64) : Verified (CellG w) where
   spec l g s hs := @xchg_spec w a src l (a.val s) g.v g.F s ⟨rfl, hs⟩
 
 /-- A read-modify-write whose result is unused: `lock op %src, (a)`. -/
-def rmwV (w : Width) (op : RmwOp) (hop : op.hasLockedForm = true) (a : Addr) (src : Reg64) :
+def rmwV (w : Width) (op : RmwOp) (hop : hasLockedForm op = true) (a : Addr) (src : Reg64) :
     Verified (CellG w) where
   prog := rmwProg w op a src
   clobbers := flagsClobbers
@@ -693,7 +693,7 @@ none) the `cmpxchg` loop, with `tmp` as its scratch register. -/
 def rmw (w : Width) (op : RmwOp) (a : Addr) (src tmp : Reg64) (retry : Kraken.Label) :
     Except String (Verified (CellG w)) := do
   checkAddr "atomic rmw" a
-  if h : op.hasLockedForm = true then return rmwV w op h a src
+  if h : hasLockedForm op = true then return rmwV w op h a src
   else if h : LoopRegs a src tmp then
     return (fetchOpV w op a src tmp retry h).weaken (fun _ g s => g.Holds a s)
       (fun _ g s s' => s'.dmem =⋆ Cell w (a.val s) (op.apply g.v (low w (s.regs.get64 src))) ⋆ g.F)

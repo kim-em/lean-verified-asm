@@ -1330,6 +1330,48 @@ refusals under `nonPic`, and `tests/json/cases.json` the `--pic` ones, among the
 (exit 4 under `--pic`, where the code model allows the descriptor). The rules' unit tests are in
 `tests/A64LinkTests.lean` ("Thread-local access").
 
+**`Tls.address` and the emitters** (milestone 20, step 20.10). `AArch64Asm.Tls`:
+`Tls.address cm syms sym dst tmp iePic : Except String Access`, the address of the
+thread-local `sym` in the current thread, in `dst` (`Tls.access`, when accepted: `address_ok`).
+It rejects an undefined weak `sym` (no sequence yields a null address, and GNU `ld` keeps an
+unrelaxed descriptor for one), and a scratch register `tmp` equal to `dst`. Otherwise the model
+(`Tls.model`) is `CodeModel.tlsModel cm (CodeModel.preemptibleName cm syms sym) iePic`, the one
+the rules above allow:
+
+| | `nonPic`, `pie` | `pic` | `pic`, `iePic` |
+|---|---|---|---|
+| preemptible | initial-exec | descriptor | initial-exec |
+| not preemptible | local-exec | descriptor | initial-exec |
+
+AArch64 has no local-dynamic sequence: under `pic` every name goes through its descriptor. The
+code is `CodeModel.tlsAddr cm pre sym dst tmp iePic`, `Emit.tlsAddrSeq` of the model:
+
+* local-exec (`Emit.localExecSeq`): `mrs Xd, tpidr_el0; add Xd, Xd, :tprel_hi12:s, lsl #12;
+  add Xd, Xd, :tprel_lo12_nc:s`, clobbering `dst`. The emitter takes an addend, which the
+  checker accepts only once the pin includes Kraken's `a64-tls-addend` (step 20.3b);
+  `Tls.address` emits none;
+* initial-exec (`Emit.initialExecSeq`): `adrp Xd, :gottprel:s; ldr Xd, [Xd, :gottprel_lo12:s];
+  mrs Xtmp, tpidr_el0; add Xd, Xd, Xtmp`, clobbering `dst` and `tmp`;
+* descriptor (`Emit.descriptorSeq`): `adrp x0, :tlsdesc:s; ldr x1, [x0, :tlsdesc_lo12:s];
+  add x0, x0, :tlsdesc_lo12:s; .tlsdesccall s; blr x1; mrs x1, tpidr_el0; add Xd, x0, x1`,
+  clobbering what the resolver's call may change (`Link.LinkModel.tlsDescClobbers`, the summary
+  `TlsDescRet` uses: `x0`, `x1`, `x30` and NZCV) and `dst`; `Tls.clobbersOf` takes that summary
+  itself, so whatever it declares the access declares (`clobbersOf_descriptor`). It is a call
+  (`Access.isCall`): the function must have saved `x30`, and the resolver needs a 16-byte
+  aligned `sp` and the stack allowance below it (**Platform assumption: the resolver's stack**,
+  above).
+
+Wherever an emitted sequence is placed in a section body, the checker reads it as the sequence
+of its model, symbol and addend, over exactly its items (`AArch64.tlsSeqAt_tlsAddrSeq`,
+`Tls.access_tlsSeqAt`). `tests/A64TlsTests.lean` checks the text; the model for every kind of
+name under the six targets (each code model, with and without `iePic`); the refusals; that every
+access, into every register and with every scratch register, passes `check` under exactly the
+targets its model claims (local-exec in executables, initial-exec in executables and under
+`pic` with `iePic`, the descriptor under `pic`) and is refused under the others; and that its
+clobbers name exactly the registers its instructions write. The initial-exec and descriptor
+accesses need an allocated section (`Interface.entryIssue`, above). That each sequence computes
+the address is step 20.11's (`AArch64Asm.Link.Tls`).
+
 ### The link check
 
 `Interface.checkLink`, stage 7 of `check`, is the code-model checker (`checkCodeModel`, above)

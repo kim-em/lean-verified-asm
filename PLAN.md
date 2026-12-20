@@ -30,11 +30,13 @@ very end of a C compiler targeting Linux on two architectures:
   Architecture (little-endian, LP64).
 
 **Both architectures are first-class.** Each gets every building block,
-every proof, every harness and every output path in this plan, through
-the same API, JSON format and CLI. Where the two differ, this plan says
-what each does. Nothing is "x86-64 with an AArch64 port": after the
-architecture-neutral core is split out (milestone 13), no change to
-shared code merges unless both architectures build and pass their tests.
+every proof, every harness and every output path in this plan, through the
+same API, JSON format and CLI, except a result this plan names for one
+architecture, such as AArch64's `Progressing` contracts and
+`FunctionContractP`. Where the two differ, this plan says what each does.
+Nothing is "x86-64 with an AArch64 port": after the architecture-neutral
+core is split out (milestone 13), no change to shared code merges unless
+both architectures build and pass their tests.
 
 The compiler backend builds an *assembly program* value in Lean, for one
 target. The library provides:
@@ -157,15 +159,17 @@ refer to them.
     Every cache key and restore prefix includes `runner.arch` as well as
     `runner.os`, so one job never restores the other's native toolchain
     or build.
-  - **Local merge gate.** While the hosted runners are saturated, a PR
-    may merge on a fresh local run of every step of the workflow on the
-    exact PR head (decision 5). The development machine is x86-64, so the
-    local run executes the AArch64 harnesses with cross binutils and GCC
+  - **Local merge gate.** While the hosted runners are saturated, a PR may
+    merge on a fresh local run of every step of the workflow on the exact
+    PR head (decision 5). The development machine is x86-64, so the local
+    run executes the AArch64 harnesses with cross binutils and GCC
     (`aarch64-linux-gnu-*`) and QEMU user mode, built from release
     tarballs under the scratch directory if the system has no packages.
-    QEMU is a black box like the others. The hosted AArch64 job, on real
-    hardware, remains authoritative: a failure there is fixed forward on
-    a topic branch like any red main.
+    QEMU is a black box like the others. Where *Testing* limits which
+    local runs count for a test, as it does for the AArch64 litmus tests,
+    the local gate follows it. The hosted AArch64 job, on real hardware,
+    remains authoritative: a failure there is fixed forward on a topic
+    branch like any red main.
   - Dependencies are fetched from their public GitHub repositories at the
     commits pinned in `lake-manifest.json`, never through local paths.
     Bumping a dependency is an ordinary commit that CI checks.
@@ -249,12 +253,26 @@ It differs from CompCert's x86 and AArch64 back ends in substance:
   pools, builtins, atomics and TLS accesses are Lean functions that return
   real instructions together with a proved contract. There are no
   pseudo-instructions and no expansion pass.
-- **Verification approach.** Every building block's contract is a
-  Hoare triple in Kraken's separation logic. The instruction encoder is
-  proved against a decoder, and code-model lowering is proved against an
-  explicit link model that includes symbol preemption, so the non-PIC,
-  PIE and `-fpic` lowerings are inside the proof. The peephole optimiser
-  is proved to preserve observable behaviour. CompCert's corresponding expansion and printing
+- **Verification approach.** Every building block's contract is proved,
+  with its state predicates written in Kraken's separation logic. It takes
+  one of three forms:
+  - a Hoare triple;
+  - for a block whose emitted code retries a store-exclusive, guarantees
+    about the raw runs of Kraken's semantics: safety on every finite
+    prefix, and termination of every maximal run under an explicit rely
+    about that invocation;
+  - for a block that calls out of the unit (libatomic, the TLS descriptor
+    resolver), a call-boundary theorem: the block reaches the callee's
+    entry, and for every return the callee's contract allows, the rest of
+    the block is proved.
+
+  The contract is carried by the block's verified value, or, where a
+  public constructor returns a plain `Fragment`, by a theorem about that
+  fragment. The instruction encoder is proved against a decoder, and
+  code-model lowering is proved against an explicit link model that
+  includes symbol preemption, so the non-PIC, PIE and `-fpic` lowerings
+  are inside the proof. The peephole optimiser is proved to preserve
+  observable behaviour. CompCert's corresponding expansion and printing
   stages are unverified OCaml outside its proofs, and it trusts the
   assembler.
 - **Checking.** Encodability is *defined* by the encoder. Its output is
@@ -329,10 +347,11 @@ the Lean code.
   the integer registers only.
 - **What Kraken lacks on AArch64** (the fork has since added `brk`/`udf`,
   `TPIDR_EL0` and `mrs`, the BTI and PAC hints, stack arguments in the
-  `AAPCS64` contract, the GOT and TLS relocation operators and linked
-  executables, and Kraken already had the pre-, post-indexed and
-  register-offset addressing modes; see `docs/KRAKEN.md` for these and
-  for the open gaps):
+  `AAPCS64` contract, the GOT and TLS relocation operators, linked
+  executables and, in milestone 20, the acquire/release, exclusive and LSE
+  instructions, `dmb` and the exclusive monitor; Kraken already had the
+  pre-, post-indexed and register-offset addressing modes; see
+  `docs/KRAKEN.md` for these and for the open gaps):
   - a machine-code encoder and decoder (as on x86-64); this repository
     has its own (milestone 15);
   - a printer that renders every form of its AST as text `as` reads as
@@ -344,8 +363,6 @@ the Lean code.
   - the SIMD and floating-point register file (`v0`–`v31`, viewed as
     `b`/`h`/`s`/`d`/`q`), and FPCR/FPSR state;
   - all scalar floating-point instructions (see *AArch64: instructions*);
-  - acquire/release and exclusive loads and stores, the LSE atomics, and
-    `dmb`;
   - preservation of `d8`–`d15` in the `AAPCS64` contract;
   - mutable data sections, as on x86-64.
 - **Unencodable forms.** Kraken intentionally accepts some forms that
@@ -606,28 +623,83 @@ alias for the word, not necessarily the one a caller had in mind
 
 ## Verified building blocks
 
-Each building block is a Lean function returning a `Verified` fragment:
+Each building block is a Lean function returning a verified fragment:
+- a `Verified` one;
+- a `Linked` one, where it refers to symbols the linker resolves;
+- a `Progressing` one, where its emitted code retries a store-exclusive
+  (see *Atomics*).
+
+A public constructor may instead return a plain `Fragment`, with a theorem
+tying it to such a value. A block that calls out of the unit, such as a
+libatomic call or the TLS descriptor call, is proved by a call-boundary
+theorem instead. From the block's entry, it reaches the callee's entry in
+the state the callee's contract expects. For every return that contract
+allows, the rest of the block reaches its end with the block's
+postcondition. Each such theorem says how the block's own code is proved:
+for example, a libatomic call's argument setup is a `Verified` fragment,
+and the descriptor sequence is proved under each resolver that agrees with
+the link model. Each fragment has:
 - Kraken directives (instructions, labels, local constant-pool entries and
   CFI);
-- the explicit set of registers and flags it clobbers;
-- its contract, a Hoare triple over Kraken's machine state for that
-  architecture, stated with Kraken's separation logic and the
-  `Kraken.X64.SysV` or `Kraken.AArch64.AAPCS64` predicates.
+- the explicit set of state it clobbers: registers, flags and, on AArch64,
+  the exclusive monitor;
+- its contract over Kraken's machine state for that architecture, carried
+  by the verified value or supplied by the theorem about the returned
+  `Fragment`. Its state predicates are written in Kraken's separation
+  logic, with the `Kraken.X64.SysV` or `Kraken.AArch64.AAPCS64`
+  predicates. For a `Verified` or `Linked` fragment the contract is a
+  Hoare triple. For a `Progressing` fragment it is the guarantee about raw
+  runs described under *Atomics*.
 
-Every block exists for both architectures, with the same Lean signature
-shape and the same contract shape; the descriptions below say where the
-two instances differ. The fragment type, the sequencing lemma and the
-clobber discipline are shared, in `VerifiedAsm`.
+Every block exists for both architectures. Its Lean signature shape and
+contract shape are the same on both, except where the descriptions below
+record a difference. The recorded differences include AArch64's path
+selection and scratch-register arguments, weak compare-exchange reporting,
+and the default 16-byte implementation. An AArch64 block that retries a
+store-exclusive is `Progressing` where its inline x86-64 counterpart is
+`Verified`. x86-64's default 16-byte path calls libatomic and has a
+call-boundary theorem instead. The fragment kinds, their sequencing lemmas
+and the clobber discipline are shared, in `VerifiedAsm`.
 
-Contracts are stated under a resolved `Layout`, with explicit conditions on
-the memory image: the constant pool and jump tables are present, and
-offsets are in range. Fragments compose by a sequencing lemma, which
-requires the clobbers of one to be disjoint from what the next relies on.
+Contracts are stated under a resolved `Layout`, with explicit conditions
+on the memory image: the constant pool and jump tables are present, and
+offsets are in range. Fragments compose by sequencing lemmas.
+- **Chaining.** The first fragment's postcondition and clobber guarantee
+  must establish the second's precondition.
+- **Framing.** A register or flag fact carries across the first fragment
+  when it reads only state the first does not clobber (`ReadsOnly`). The
+  clobber set does not name memory, so a memory fact carries across by
+  separation-logic framing of the first fragment's footprint.
+- **`Progressing` fragments** compose at their first-stop boundaries, over
+  one executable and resolver, under the premises stated in the sequencing
+  lemma: among them layout, chaining and phase premises. Sequencing
+  conjoins their resolver requirements. In that lemma, embedding each
+  fragment in the combined layout needs it to be label-closed, or evidence
+  that the combined layout resolves its labels as its own layout does; a
+  common executable and resolver do not supply that evidence. Lifting an
+  isolated `Progressing` value into a linked unit is a separate theorem,
+  which needs the value to be label-closed and the unit's resolver to
+  satisfy its `req`.
+- **Confinement**, that a fragment's run stays in its own code before its
+  first stop, is part of each `Progressing` fragment's guarantee. It is
+  separate from the postcondition, which holds at the first stop.
+
 The backend calls the blocks and concatenates the fragments. The final
 program contains only real instructions, labels, directives and data.
 A linked fragment may require agreement of the resolver on its own
 references (`Linked.req`, `AgreesOn` with present lookups); sequencing
 conjoins the requirements.
+
+A `Linked` fragment's contract holds for every resolver satisfying its
+requirement `req`, which is `True` unless the fragment says otherwise. A
+`Progressing` fragment's guarantees likewise hold under every resolver
+satisfying its own `req`. A fragment whose values come from the link
+model, such as a static thread-local access, requires the resolver to
+agree with the model on its own references, with every lookup present
+(`AgreesOn`). Sequencing conjoins the requirements. A requirement is
+discharged at a given resolver by proving it there. For the link model's
+resolver, `AgreesOn` holds once every lookup the unit's fragments use is
+shown to be present. Equality of the resolvers alone does not give it.
 
 Every block's precise specification is in the per-architecture
 `docs/ASM-x86_64.md` and `docs/ASM-aarch64.md`. It covers inputs,
@@ -880,53 +952,173 @@ building blocks implement the C11 memory orders on x86-64:
 - compare-exchange reports success and updates the expected value;
 - sequentially consistent fences use `mfence`, and the other fences emit
   nothing;
-- sizes above 8 bytes, or 16 bytes without `CX16`, become calls to the
-  `libatomic` entry points.
+- sizes above 8 bytes become calls to the `libatomic` entry points. At 16
+  bytes that is the default even with `CX16`, as GCC does. The inline
+  `cmpxchg16b` blocks need both `CX16` and an explicit opt-in
+  (`inline16`), and are correct only when every access to the object uses
+  an implementation compatible with them.
 
 On AArch64 the mapping follows the Arm ARM's memory model:
 - relaxed loads and stores are plain `ldr`/`str`;
-- acquire and sequentially consistent loads are `ldar` (or `ldapr` for
-  acquire, behind `RCPC`), and release and sequentially consistent
-  stores are `stlr`;
-- read-modify-write operations are a `ldaxr`/`stlxr` loop (with the
-  acquire/release halves chosen by the order), or a single LSE
-  instruction behind the `LSE` feature. An LSE instruction's destination
-  is always a real scratch register, even when the C result is unused:
-  with `xzr`/`wzr` as destination some forms lose their acquire
-  semantics, and ordering against a later `dmb ishld`;
-- compare-exchange is a loop around `ldaxr`/`stlxr` (or `cas`), with the
-  same reporting as on x86-64; weak compare-exchange may fail spuriously;
-- acquire fences are `dmb ishld`, and release, acquire-release and
-  sequentially consistent fences are `dmb ish`;
-- 16-byte operations follow the 128-bit table of the Arm Atomics ABI
-  (`atomicsabi64`), row by row:
+- consume, acquire and sequentially consistent loads are `ldar` (or
+  `ldapr` for consume and acquire, behind `RCPC`), and release and
+  sequentially consistent stores are `stlr`;
+- exchange and the fetch operations on 1-, 2-, 4- and 8-byte objects are a
+  `ldaxr`/`stlxr` loop (with the acquire/release halves chosen by the
+  order). Behind the `LSE` feature, they are a single LSE instruction,
+  after at most one instruction preparing its operand (`neg` for
+  `fetch_sub`, `mvn` for `fetch_and`). `fetch_nand`, which LSE lacks,
+  stays an exclusive loop. An LSE instruction's destination is always a
+  real scratch register, even when the C result is unused: with
+  `xzr`/`wzr` as destination some forms lose their acquire semantics, and
+  ordering against a later `dmb ishld`;
+- compare-exchange on 1-, 2-, 4- and 8-byte objects is a `ldaxr`/`stlxr`
+  sequence, with its acquire and release halves taken from the success
+  order, or, behind `LSE`, a sequence that uses `cas` with the success
+  order's suffix. Both load the expected value, compare, set a full-width
+  result, and write the observed value to the expected slot on failure,
+  which is x86-64's reporting convention. In the exclusive sequence, the
+  strong form retries a failed store-exclusive, and the weak form reports
+  it as a failure, so it may fail spuriously. At 16 bytes, weak requests
+  use the strong sequence (below);
+- relaxed fences emit nothing, consume and acquire fences are `dmb ishld`,
+  and release, acquire-release and sequentially consistent fences are
+  `dmb ish`;
+- 16-byte operations follow the published baseline and FEAT_LSE rows of
+  the 128-bit table of the Arm Atomics ABI (`atomicsabi64`). The rows it
+  does not publish for those paths are derived, and recorded as derived:
+  - consume;
+  - the compare-exchange order pairs it omits, and weak compare-exchange,
+    which uses the strong sequence;
+  - `fetch_sub`, `fetch_xor` and `fetch_nand`;
+  - `fetch_and` and `fetch_or`, whose only published rows are for
+    FEAT_LSE128.
+
+  A derived compare-exchange takes its acquire and release bits from its
+  success order, and a derived fetch operation from its own order:
   - loads: on the baseline architecture, `ldxp`/`stxp` (relaxed) or
-    `ldaxp`/`stxp` (acquire and sequentially consistent) loops that
-    store the loaded pair back unchanged, because a pair load alone can
-    be torn; with `LSE`, a single `casp` (or `caspa`) whose compare and
-    replacement pairs are equal. Either way a 16-byte load writes, so it
-    requires 16-byte-aligned, writable storage, as the specification
-    states;
-  - stores and read-modify-writes: exclusive-pair loops with the
-    ordering the table gives, or `casp` loops under `LSE`;
+    `ldaxp`/`stxp` (acquire and sequentially consistent) loops that store
+    the loaded pair back unchanged, because a pair load alone can be torn;
+    with `LSE`, a single `casp` (or `caspa`) whose compare and replacement
+    pairs are equal. The exclusive loop writes the observed pair back on
+    success, and a `casp` whose comparison fails may or may not write it
+    back, so a 16-byte load requires 16-byte-aligned, writable storage, as
+    the specification states;
+  - stores and read-modify-writes: exclusive-pair loops with the ordering
+    the table gives, or `casp` loops under `LSE`. The sequentially
+    consistent store is `ldaxp`/`stlxp` on the baseline and a `caspal`
+    loop under `LSE`;
   - compare-exchange: an exclusive-pair loop that, when the comparison
     fails, still stores the observed pair back before returning it, or
     one `casp` under `LSE`.
 
-  Larger sizes call `libatomic`.
+- **Other sizes.** Objects whose size `n` is not 1, 2, 4, 8 or 16, with
+  `0 < n < 2^64`, call libatomic's generic entry points (`__atomic_load`,
+  `__atomic_store`, `__atomic_exchange` and `__atomic_compare_exchange`),
+  with the object and the operand buffers pairwise separate. Other
+  operations at those sizes are refused, and so are `n = 0` and
+  `n ≥ 2^64`.
+- **16-byte compatibility.** Every access to a 16-byte object, in every
+  unit and shared object, must use an implementation atomic with respect
+  to exclusive pairs and `casp`, such as these blocks or a compatible
+  inline sequence, and never a lock-based one. This is the user's
+  obligation, per object.
 
-Kraken's semantics is sequential on AArch64 too. It models the local
-exclusive monitor as the Arm ARM pseudocode does: an exclusive load sets
-a reservation of an address and access size; an exclusive store succeeds
-only if the reservation matches both, and clears it whether or not it
-succeeds; `clrex` clears it. The contracts quantify over the store's
-success result where the code loops, so they don't depend on when a
-reservation would be lost in a concurrent run. The Arm ARM itself
-checks that the store's bytes are covered by the reservation, with
-implementation-defined latitude; exact address-and-size matching is the
-model's restriction, sufficient for the generated same-address,
-same-size loops. `docs/ASM-aarch64.md` says so, and no proof about other
-exclusive sequences relies on it as an architectural guarantee.
+Kraken's semantics is sequential on AArch64 too. Its exclusive monitor is
+a sequential abstraction of the Arm ARM's (DDI 0487 M.d), for arm64 Linux
+at EL0 without FEAT_LSE2, and part of the observed state that clobber sets
+name. The model admits every outcome the Arm ARM permits there. Where it
+admits more, the extra outcomes are documented as a deliberate sound
+over-approximation; where it does not model a case, the run stops with a
+"not modelled" error, which every contract excludes.
+- An exclusive load sets a reservation of its address, its access size,
+  whether it is a pair, and its TagChecked property (whether its base is
+  not `sp`). `ldxp` and `ldaxp` of two X registers are two 64-bit reads
+  under one 16-byte reservation and one alignment check; `stxp` and
+  `stlxp` are one access.
+- An exclusive access with an `sp` base first checks `sp`'s 16-byte
+  alignment, and faults if it is misaligned, because Linux sets
+  `SCTLR_EL1.SA0`. Kraken's ordinary `sp`-based accesses do the same.
+- An exclusive access through a pointer with a nonzero top byte, or whose
+  span is not wholly in memory, is not modelled. Kraken models
+  top-byte-ignore nowhere, and exclusives on device memory are
+  IMPLEMENTATION DEFINED (B2.12.2).
+- A store-exclusive whose reservation matches exactly (same address,
+  size, pair and TagChecked) and whose access is aligned has an outcome
+  the environment chooses. This is a labelled demonic choice, taken
+  before its validity checks: it passes, checks the store's write
+  permission and stores with status 0, or fails with status 1, with or
+  without checking that permission. Only such an attempt has the label.
+- A matching misaligned store-exclusive faults. An aligned store-exclusive
+  with no reservation fails with status 1. A misaligned one without an
+  exact match never stores; the order of its alignment and monitor checks
+  is IMPLEMENTATION DEFINED, and QEMU and the hosted Neoverse N2 took
+  different orders, so the model admits both, as an unlabelled choice:
+  the alignment fault, or status 1.
+- A store-exclusive whose reservation is of another address, size,
+  register count or TagChecked property is CONSTRAINED UNPREDICTABLE
+  (B2.12.5). Its status is UNKNOWN, and so are the bytes the Arm ARM
+  names for each case, whether or not it stores. After another address the
+  reservation is UNKNOWN too. A misaligned one never stores. A mismatch of
+  register count may also abort. The model admits each of these outcomes
+  as an unlabelled choice, with no granule limit. Generated code never
+  produces such a pair.
+- UNKNOWN memory holds a fresh value on each read until it is written.
+  Bytes a device callback writes back with the value it saw stay UNKNOWN,
+  a documented over-approximation.
+- The register overlaps the Arm ARM makes CONSTRAINED UNPREDICTABLE, such
+  as `ldxp` with equal destinations or a status register that is also a
+  transfer or base register, have each permitted outcome as an unlabelled
+  choice: UNDEFINED, a no-op, or an UNKNOWN value or address. Generated
+  code never produces them.
+- Every store-exclusive that does not fault clears the reservation, unless
+  its outcome leaves it UNKNOWN. A path that never attempts the
+  store-exclusive, such as a compare-exchange's mismatch exit, may leave
+  the reservation set.
+- `clrex` clears the reservation. A call may clear it too, so every call's
+  summary clobbers it.
+- A failed `cas` or `casp` may or may not write the observed value back,
+  as the Arm ARM allows.
+
+The model's restriction is documented in `docs/ASM-aarch64.md`, and no
+proof about other exclusive sequences relies on it as an architectural
+guarantee: ordinary stores and LSE operations leave the reservation in
+place, where the Arm ARM lets an ordinary store, a `cas` or a `casp` clear
+it.
+
+Blocks whose emitted code retries a store-exclusive are `Progressing`:
+each public constructor returns a `Progressing` fragment, or a plain
+`Fragment` with a theorem tying it to one. These blocks are:
+- the baseline exchange and fetch-op loops at 1–8 bytes;
+- `fetch_nand` at 1–8 bytes, on both the baseline and the `LSE` path (LSE
+  has no nand);
+- the strong compare-exchange at 1–8 bytes on the exclusive path;
+- every baseline 16-byte row.
+
+Their contracts are stated on the modelled runs of Kraken's effect tree,
+under every resolver satisfying the block's requirement. In those runs, a
+fault or missing memory is a rejection, and permission requirements are
+traversed as Kraken's `Effects.All` traverses them. Both guarantees are
+about the runs from a state satisfying the block's precondition:
+- **Safety, with no progress premise.** No finite prefix of a modelled run
+  up to and including the block's first stop reaches a rejection, and the
+  block's invariant holds at every state of the prefix, the stop included.
+  Before the stop, the run stays in the block's code (confinement). At the
+  first stop, the postcondition and the clobber guarantee also hold.
+- **Termination, under a rely.** Every maximal modelled run in which this
+  invocation's store-exclusives take the labelled failure outcome only
+  finitely often reaches the first stop. That condition is an explicit
+  platform and environment premise, not an architectural guarantee: the
+  Arm ARM promises progress of conforming exclusive loops only without
+  FEAT_LSE, and only for at least one contending PE. The generated loops
+  follow a stricter rule than its conformance conditions, and are checked
+  against it.
+
+In the sequential model, every other block is total from its precondition,
+which includes its alignment, register-distinctness and buffer-separation
+premises: the narrow weak exclusive compare-exchange, the LSE operations,
+the single-`casp` rows and the `ldp`–`casp` loops. The libatomic calls and
+the TLS descriptor call keep their callee contracts as premises.
 
 Each block's sequential contract is proved, on both architectures. The
 correctness of the memory-order mapping across threads is tested, not
@@ -949,24 +1141,51 @@ On AArch64 the thread pointer is `TPIDR_EL0`, read with `mrs`, and the
 models are:
 - **local-exec**: `add` of `:tprel_hi12:` and then `:tprel_lo12_nc:` to
   the thread pointer. That form reaches thread-pointer offsets in
-  [0, 2^24); the link model states the bound on each reference's
-  resolved `TPREL(S + A)`, which includes the TCB and alignment padding
-  SYSVABI64 places before the executable's TLS block, and the block
-  takes it as a precondition. The checker reports a reference it cannot
-  show to be in range, and the link oracle checks the resolved offsets;
+  [0, 2^24); the link model states the bound on each reference's resolved
+  `TPREL(S + A)`, which includes the TCB and alignment padding SYSVABI64
+  places before the executable's TLS block, and the block takes it as a
+  precondition. No local-exec reference can be shown in range from one
+  unit, so the checker accepts every otherwise valid one and reports them
+  all in one informational note per unit. The note gives each reference's
+  lower bound where the unit shows one, and flags a bound that already
+  reaches `2^24`. The checker still exits 0. It refuses local-exec under
+  `pic`, because `ld -shared` can accept it silently: GNU `ld` was
+  observed to accept references to the unit's own definitions and to an
+  undefined weak symbol, though it refuses others. The checker also
+  refuses an undefined weak TLS symbol and a name that is not a TLS
+  symbol, and requires both local-exec relocations to carry the same
+  symbol and addend. The link oracle checks the resolved offsets;
 - **initial-exec**: `adrp :gottprel:` and `ldr :gottprel_lo12:` of the
   offset, added to the thread pointer, with the same opt-in rule for
-  shared libraries;
+  shared libraries, which on AArch64 is the `Target.iePic` API field (with
+  no CLI or JSON flag, as on x86-64);
 - **general-dynamic**, in shared libraries, through TLS descriptors: the
-  contiguous sequence `adrp x0, :tlsdesc:sym`, `ldr x1, [x0,
-  :tlsdesc_lo12:sym]`, `add x0, x0, :tlsdesc_lo12:sym`, `.tlsdesccall
-  sym`, `blr x1`, exactly as SYSVABI64 prescribes so the linker can relax
-  it. The resolver returns the symbol's offset from the thread pointer,
-  not its address, so the block then adds the thread pointer. The
-  resolver may clobber `x0`, `x1`, `x30` and NZCV and preserves every
-  other register; the block's clobber set is exactly those plus the
-  thread-pointer scratch register. Local-dynamic is emitted as
-  general-dynamic.
+  contiguous sequence `adrp x0, :tlsdesc:sym`,
+  `ldr x1, [x0, :tlsdesc_lo12:sym]`, `add x0, x0, :tlsdesc_lo12:sym`,
+  `.tlsdesccall sym`, `blr x1`, exactly as SYSVABI64 prescribes so the
+  linker can relax it. The resolver returns the symbol's offset from the
+  thread pointer, not its address, so the block then adds the thread
+  pointer. The resolver may clobber `x0`, `x1`, `x30` and NZCV and
+  preserves every other register; the block reads the thread pointer into
+  `x1` after the call, so its clobber set is exactly those plus the
+  destination register and the exclusive monitor, which the resolver, like
+  any callee, may clear. Local-dynamic is emitted as general-dynamic.
+
+  The resolver's contract is stated over an opaque, byte-level loader
+  region `Lp`: the bytes the resolver and its callees may change, other
+  than the stack below `sp`. At the call (`TlsDescEntry`), memory is the
+  filled descriptor, `n` bytes of stack below `sp`, the caller's frame and
+  the loader's memory, and the first three lie outside `Lp`. At the return
+  (`TlsDescRet`), the thread's TLS state extends the old one on the
+  model's modules and is current, `x0` is the symbol's offset from the
+  thread pointer, the other registers are as `tlsDescClobbers` allows, and
+  memory is the same descriptor, stack and frame, with the loader's memory
+  changed in any way within `Lp`. The contract promises the address, not
+  the memory there: a continuation that dereferences it needs its own
+  premise owning the variable's bytes, as for static TLS. It can be met
+  (`tlsDescRet_exists`). The stack allowance, 4096 bytes below a
+  16-byte-aligned `sp`, is a stated platform assumption about glibc's
+  resolver, in `docs/ASM-aarch64.md`.
 
 **JSON macro requests.** For non-Lean backends, the JSON program format may
 contain named requests such as `{"block": "copy", ...}`. The decoder
@@ -1106,11 +1325,34 @@ data words. Extend this, in the Kraken fork or as a wrapper here, into a
 - TLS blocks, the thread pointer, and the module and offset pairs used by
   `__tls_get_addr`;
 - explicit loader assumptions: the image is mapped as laid out, and the
-  GOT is filled before code runs. On AArch64 only the second
-  (`GotFilled`) and the placement of the unit's own labels (`hplace`)
-  are hypotheses in Lean; that the model's addresses are the linked
-  image's is a documented, unformalised assumption, tested empirically
-  by the link oracle and `tests/aarch64/veneer.sh`.
+  GOT is filled before code runs. On AArch64 the hypotheses in Lean are
+  these:
+  - the second assumption, as `GotFilled`, and for thread-local storage
+    `GotTprelFilled` and `TlsDescFilled`;
+  - the thread's TLS state, `ThreadTls.Wf`, with the thread pointer in
+    `tpidr_el0`, which every TLS access requires. Its static-offset
+    equation applies to definitions with a static TLS offset
+    (`M.tprel l = some o`), which local-exec and initial-exec both
+    require, initial-exec independently of its GOT slot;
+  - the placement of the unit's own labels (`hplace`).
+
+  That the model's addresses are the linked image's is a documented,
+  unformalised assumption, tested empirically by the link oracle and
+  `tests/aarch64/veneer.sh`. The theorem about a TLS access's linked bytes
+  transfers a model run to the image, under the premises in its statement.
+  The key ones are:
+  - the checked program's site-specific relocation fit;
+  - that the image's words at the sequence are the model-resolved words,
+    placed where the model places them;
+  - the whole precondition of the model theorem it transfers, which
+    includes the resolver's agreement with the model on the access's
+    references (present lookups), `ThreadTls.Wf` and the thread pointer, a
+    static offset for local-exec and initial-exec, `GotTprelFilled` for
+    initial-exec, and for the descriptor call `TlsDescEntry` and the
+    resolver's contract `TlsDescRet`, with their 16-byte-aligned `sp`
+    and stack allowance.
+
+  A linker-relaxed sequence is tested, not proved.
 
 Prove these with it:
 - **Lowering.** For every reference kind, the code emitted for non-PIC,
@@ -1120,27 +1362,38 @@ Prove these with it:
   entry, PAC-enabled PLT entries, IFUNC bindings, BTI enforcement,
   calls that bypass a canonical PLT entry, and access permissions
   (`docs/ASM-aarch64.md`, "The lowering theorems").
-- **Range.** The checker's code-model rules imply that every relocation is
-  representable. For example, there are no `32S` absolute references in
-  PIE or PIC. Each PC-relative `S + A − P` fits in 32 bits under the
-  small-model assumption that all symbols lie within ±2 GiB. On AArch64,
-  the theorem uses the per-relocation, addend-inclusive conditions of
-  *Code models*, each measured to the relocation's actual target as
-  AAELF64 defines it: `Page(S + A) − Page(P)` for a direct `adrp`, and
-  the page of the GOT slot or TLS descriptor for `:got:`, `:gottprel:`
-  and `:tlsdesc:` (so a preemptible symbol far away in another DSO is
-  fine when its slot is in range). The GOT, initial-exec and
-  descriptor kinds (and their `:lo12:` companions) require a zero
-  addend, as AAELF64's `GDAT`, `GTPREL` and `GTLSDESC` operations do,
-  and the checker rejects a nonzero one. Each fixup's bound, addend
-  included (a delta in [−2^32, 2^32), a 32-bit PC-relative word in
-  range, a branch's range or veneer condition), is a premise of the
-  theorem (`RelocKind.InRange`). Neither `ld` nor the checker checks
-  the reach of `ADR_GOT_PAGE`, so that bound is the user's to
-  guarantee. A scaled `:lo12:` access meets its alignment condition:
+- **Range.** Every relocation is representable under the premises stated
+  in the range theorem. The checker's code-model rules establish its
+  structural premises: which relocation kinds may appear, and in which
+  code models. The fit of each value is a premise, as the conditions below
+  state, discharged by the code-model assumptions or, where stated, by the
+  user. For local-exec TLS, the premise is the bound on the resolved
+  `TPREL(S + A)`, which depends on the link. So the checker accepts every
+  otherwise valid local-exec reference with a note (*Thread-local
+  access*), and the link oracle checks the resolved offsets. For example,
+  there are no `32S` absolute references in PIE or PIC. Each PC-relative
+  `S + A − P` fits in 32 bits under the small-model assumption that all
+  symbols lie within ±2 GiB. On AArch64, the theorem uses the
+  per-relocation, addend-inclusive conditions of *Code models*, each
+  measured to the relocation's actual target as AAELF64 defines it:
+  `Page(S + A) − Page(P)` for a direct `adrp`, and the page of the GOT
+  slot or TLS descriptor for `:got:`, `:gottprel:` and `:tlsdesc:` (so a
+  preemptible symbol far away in another DSO is fine when its slot is in
+  range). The GOT, initial-exec and descriptor kinds (and their `:lo12:`
+  companions) require a zero addend, as AAELF64's `GDAT`, `GTPREL` and
+  `GTLSDESC` operations do, and the checker rejects a nonzero one. Each
+  fixup's bound, addend included (a delta in [−2^32, 2^32), a 32-bit
+  PC-relative word in range, a branch's range or veneer condition), is a
+  premise of the theorem (`RelocKind.InRange`). Neither `ld` nor the
+  checker checks the reach of `ADR_GOT_PAGE`, so that bound is the user's
+  to guarantee. A scaled `:lo12:` access meets its alignment condition:
   the theorem discharges it for the program's own labels and common
-  symbols, and for any other name it is a premise the user must
-  guarantee.
+  symbols, and for any other name it is a premise the user must guarantee.
+  The scaled `ldr` forms of `:gottprel_lo12:` and `:tlsdesc_lo12:` access
+  the selected GOT slot or descriptor, whose 8-byte alignment the link
+  model gives, whatever the placement of the thread-local object itself.
+  The `add` form of `:tlsdesc_lo12:` is unscaled, and has no alignment
+  condition.
 
 The link model's structure (symbol table, GOT, preemption, TLS blocks,
 loader assumptions) is shared; each architecture supplies its relocation
@@ -1245,7 +1498,30 @@ one.
   - the frame layout properties, and the prologue/body/epilogue
     composition through the frame invariant, refining `SysV.Call` and
     `SysV.Ret` on x86-64 and the `AAPCS64` call and return predicates on
-    AArch64;
+    AArch64. On AArch64, a trace-level function contract,
+    `FunctionContractP`, also covers bodies that contain a block retrying
+    a store-exclusive, or that call a callee proved only under such a
+    rely. It holds under the premises in its statement. The key ones are
+    the frame's, the body's proof, each callee's trace-level contract, the
+    continuation after each call, whether the call is taken or skipped,
+    and `ReturnsOnce`: no state before the activation's own epilogue `ret`
+    is at `ra` with the entry stack pointer. That premise forbids an early
+    return. That the return happens is the liveness conclusion below.
+    Under them:
+    - no finite prefix of the invocation's run, up to and including that
+      return, reaches a rejection. Each state keeps the invariant of its
+      trace segment: the frame invariant in the body, and the prologue's
+      and epilogue's partial save-slot invariants. In a call segment,
+      which covers the routing, any veneer and the callee's activation,
+      recursive ones included, the unwind cells are preserved and the
+      applicable `StaysOut` condition holds. 16-byte stack alignment holds
+      throughout;
+    - the state that return reaches, at `ra` with the entry stack pointer,
+      satisfies the `AAPCS64` return predicate;
+    - every maximal modelled run in which the invocation's
+      store-exclusives, including those in executed calls, take the
+      labelled failure outcome only finitely often reaches that state. The
+      rely covers the whole invocation;
   - the dynamic area: static slots addressed from the frame pointer are
     unaffected by allocation, and a release restores the mark;
   - `Varargs.start` produces a `va_list` that matches the classification
@@ -1315,11 +1591,11 @@ default-NaN off, traps disabled), and `docs/ASM-aarch64.md` says so.
   side, and this library's public types stay independent of the core.
 - **Shared contracts.** The core and this library share one argument
   classifier and one frame-layout contract per architecture.
-- **Both targets.** The interface is the same for both architectures:
-  the core picks a target and gets that target's building blocks, which
-  have the same shape. Whether and when the compiler core targets
-  AArch64 is its own plan's decision; this library provides it either
-  way.
+- **Both targets.** The interface is the same for both architectures: the
+  core picks a target and gets that target's building blocks, which have
+  the same shape except for the differences *Verified building blocks*
+  records. Whether and when the compiler core targets AArch64 is its own
+  plan's decision; this library provides it either way.
 - **Acceptance test.** Generate a function signature with:
   - an aggregate whose parts fall in different classes;
   - a hidden struct-return pointer;
@@ -1415,16 +1691,44 @@ for `lock`, and the AAPCS64 classifier for the System V one.
      tested:
      - in all three code models;
      - with distinct instances in two threads;
-     - from a shared library loaded with `dlopen`.
+     - from a shared library loaded with `dlopen`;
+     - on AArch64, with the descriptor resolver's stack use checked
+       against the documented allowance in each configuration. The
+       measurement is the deepest changed byte below `sp`, a lower bound
+       on the stack depth the resolver touches.
    - **Atomics.** Multi-threaded counters and compare-exchange loops for
      every operation and memory order, as smoke tests. Atomicity alone
-     doesn't show the ordering is right, so add order-sensitive tests
-     on both architectures, for every baseline and feature-gated path:
-     release/acquire message passing (a flag published with release,
-     read with acquire, must see the data) and a store-buffering litmus
-     test that sequentially consistent operations must forbid. These
-     detect dropped acquire or release bits on AArch64 hardware, which
-     reorders far more than x86-64 does.
+     doesn't show the ordering is right, so add order-sensitive tests on
+     both architectures, for every baseline and feature-gated path:
+     release/acquire message passing (a flag published with release, read
+     with acquire, must see the data) and a store-buffering litmus test
+     that sequentially consistent operations must forbid. These can detect
+     dropped acquire or release bits on AArch64 hardware, which reorders
+     far more than x86-64 does, wherever the hardware shows the reordering
+     they look for. On AArch64:
+     - **The hosted hardware job is the authoritative gate** for the
+       order-sensitive tests. It checks from `/proc/cpuinfo` that each
+       feature path ran natively. A path the CPU lacks is reported as not
+       run, never as passed. A message-passing test gates only in a run
+       that also observes the allowed relaxed message-passing reordering
+       on that machine. Otherwise its result is informational, the job
+       says so, and so do mutation results for that family, which are
+       always reported, not gated.
+     - **A local merge gate** (decision 5) counts the 1- to 8-byte
+       sequentially consistent store-buffering tests only under a
+       qualified QEMU. That is QEMU 11.1.4, or another version recorded in
+       `docs/ASM-aarch64.md` after the same store-buffering litmus shows
+       the allowed relaxed outcome and no forbidden one. QEMU 10.2.1 shows
+       the forbidden outcome, and does not qualify. Local message-passing
+       runs, and every local 16-byte litmus run, are functional coverage
+       only.
+     - **The narrow blocks** are also compared with GCC's code for every
+       operation, order and path. The 16-byte blocks are compared with
+       `atomicsabi64`'s applicable baseline and FEAT_LSE rows, and with
+       the recorded derivations for the rest, because the sampled GCC
+       versions call libatomic for every 16-byte operation. Their races
+       run only against peers known to be compatible: these blocks and
+       inline exclusive-pair or `casp` sequences.
    - **Dynamic stack.** VLAs allocated in a loop don't grow the stack.
      `alloca` memory survives until return. Unwinding works through
      dynamic frames, and large allocations probe every page.
@@ -1449,10 +1753,17 @@ for `lock`, and the AAPCS64 classifier for the System V one.
        hardware or emulation with PAC enabled (skipped with a note
        otherwise).
      - A stack-smashing test triggers `__stack_chk_fail`.
-4. **Building-block invariants.** A property test that no block touches a
-   register or flag outside its declared clobbers, checked by running it
-   under Kraken's semantics, and that the CFI matches the frame
-   description.
+4. **Building-block invariants.** A property test, checked by running each
+   block under Kraken's semantics, of three things:
+   - no block touches a register, a flag or, on AArch64, the exclusive
+     monitor outside its declared clobbers;
+   - for the atomic and TLS blocks, no memory is written outside the
+     block's allowed spans. Performed writes are told apart from
+     permission checks. Both outcomes of each choice that changes what is
+     written are explored, and for a failed `cas` or `casp`, each
+     outcome's performed span is checked exactly: the whole access when it
+     writes back, nothing when it does not;
+   - the CFI matches the frame description.
 5. **Peephole.** A differential test under Kraken's semantics, on random
    instruction sequences and their optimised versions, compared through the
    observation relation. All harnesses also run with `--peephole` and must
@@ -1464,19 +1775,30 @@ for `lock`, and the AAPCS64 classifier for the System V one.
 8. **Direct ELF output.** For every test program, compare the normalised
    object with `as` output, using `readelf` and `objdump`. Link and run
    every harness from the direct object as well, including unwinding.
-9. **Architecture parity.** A check that every building block, CLI
-   option (other than the architecture-specific hardening flags), JSON
-   request and listed theorem exists for both architectures, so that
-   neither falls behind.
+9. **Architecture parity.** A check that every building block, CLI option
+   (other than the architecture-specific hardening flags), JSON request
+   and listed theorem exists for both architectures, so that neither falls
+   behind. Two kinds of entry are listed as such, not as missing
+   counterparts: a difference of shape that *Verified building blocks*
+   records, and a result that names one architecture, as *Proofs* allows,
+   such as the `Progressing` contracts and `FunctionContractP`.
 10. **AArch64 link oracle.** Check, link and run code-model samples
     non-PIC, as a PIE, and as a shared library with a PIE harness that
     interposes its globals; every result must equal C's. Also check ELF
-    hygiene on every output, that each refused sample fails to link with
-    the expected `ld` diagnostic, the black-box `ld` facts the checker's
-    rules rest on, the copy-relocation and canonical-PLT cases, veneers,
-    and the edges of the `adrp` and `PREL32` ranges. This covers basic
-    interposition only; the two-library and hidden-visibility harness
-    (*ABI harnesses*, PIC) stays in milestone 19.
+    hygiene on every output, that each designated linker-negative sample
+    fails to link with its expected `ld` diagnostic, so that an unexpected
+    successful link fails the test (samples the checker refuses but `ld`
+    accepts, such as local-exec under `pic`, are separate checker
+    fixtures), the black-box `ld` facts the checker's rules rest on, the
+    copy-relocation and canonical-PLT cases, veneers, the edges of the
+    `adrp` and `PREL32` ranges, and the TLS accesses. For TLS, the link
+    oracle checks the resolved local-exec offsets and the local-exec range
+    at its `2^24` bound, overflow included. The encoding oracle's link
+    stage compares linked bytes: the unrelaxed initial-exec and descriptor
+    sequences against the model's slots, and the sampled initial-exec and
+    descriptor relaxations word for word. This covers basic interposition
+    only; the two-library and hidden-visibility harness (*ABI harnesses*,
+    PIC) stays in milestone 19.
 
 ## Coordination between the four repositories
 
@@ -1697,10 +2019,14 @@ its plan; they are done.
     blocks, forms and proofs are never part of this gate, however much
     of milestone 18 has landed.
 20. **AArch64 atomics and thread-local storage.** The acquire/release,
-    exclusive and LSE instructions and the exclusive monitor on the
-    Kraken fork, `dmb`, their encodings, the TLS relocation kinds and
-    their link-model meaning, the atomic and TLS blocks with their
-    proofs, and their harnesses.
+    exclusive and LSE instructions and the exclusive monitor on the Kraken
+    fork, `dmb`, their encodings, the TLS relocation kinds and their
+    link-model meaning, the shared raw-run contracts (`Progressing`), the
+    trace-level frame composition (`FunctionContractP`) with its framed
+    acceptance proof (a recursive function whose body contains a retry
+    block and a linked TLS access), x86-64's static TLS accesses as
+    resolver-indexed `Linked` values, x86-64's message-passing test, the
+    atomic and TLS blocks with their proofs, and their harnesses.
 21. **AArch64 dynamic stack, BTI, PAC and the stack protector**, with
     the property note, their proofs and the hardening harnesses.
 22. **AArch64 peephole rules and direct ELF output**, including the
@@ -1716,8 +2042,11 @@ the gap in `STATUS.md`.
 
 ## Definition of done
 
-- Every item in Testing passes in CI on main, on both architectures, and
-  every proof in Proofs is complete for both.
+- Every item in Testing passes in CI on main, on each architecture it
+  applies to, by the gates *Testing* identifies (where *Testing* limits a
+  test to particular runs, as for the AArch64 litmus tests, those runs are
+  its gate). Every proof in Proofs is complete for each architecture it
+  applies to: both, unless it names one, as *Proofs* allows.
 - Every Kraken change is on the fork and listed in `docs/KRAKEN.md` with
   its status. Every complete change has been offered to the human. If
   everything has been merged upstream, the pin is an upstream commit.
