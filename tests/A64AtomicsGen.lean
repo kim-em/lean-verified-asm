@@ -35,6 +35,8 @@ import AArch64Asm.Interface
   slot, value, result; -1 where absent), the poison, counter and interference registers, the
   declared clobber mask, whether the flags are clobbered, and the byte offset in `lxa_a_<id>` of
   the first LSE or `ldapr` instruction (-1 if none).
+* `litmus.s`, `litmus_table.h` and `litmus.txt`: the litmus kernels of the gated tests and their
+  mutants (see "The litmus kernels" below), the engine's table of them, and their list.
 
 The test-only copies are printed and checked like the blocks (the instruction checker, the
 path's features), but they are not `InlineBlock`s: the conformance rule, which they break on
@@ -45,7 +47,7 @@ The generator also checks, for every row, that the block requested on `lse+rcpc`
 registers has the same code, clobbers and role registers as on the one path whose feature the
 operation reads (`rcpc` for loads, `lse` for exchange, `fetch_op` and compare-exchange, and the
 baseline for stores and fences), and that the row's own path gives that code too when it is not
-the path read: each operation reads one feature only (D1 of `m2020a-design.md`).
+the path read: each operation reads one feature only.
 -/
 
 open Kraken.AArch64 VerifiedAsm AArch64Asm AArch64Asm.Atomic
@@ -345,6 +347,184 @@ def doRow (o : Out) (n : Nat) (row : Row) (g : Regs) : Except String Out := do
     s!"{mask b.clobbers.xregs}u, {bit b.clobbers.nzcv}, {faultOffset b.prog}},\n"
   return { o with decls := o.decls ++ decl, entries := o.entries ++ entry }
 
+/-! ## The litmus kernels
+
+Each gated test (`docs/ASM-aarch64.md`, "The atomics harness") at each width and path is a
+pair of kernels, `void k(const struct kargs *)` (`litmus.c`), each one loop over the round's K
+instances in the visiting order, pacing like the hand-written kernels, then the instance's
+accesses: the matrix rows' blocks, requested with `inlineBlock` on fixed role registers, each
+checked as a function of its own and printed as it is, between plain 8-byte data accesses. A
+mutant is the same kernel with one instruction of the blocks weakened, or one barrier dropped,
+on one side (MP) or on both threads (SB); the generator fails unless the mutation applies to
+exactly one instruction of each side it names. -/
+
+/-- One ordered access of a kernel. -/
+structure LOp where
+  op : Op
+  ord : Order
+
+/-- A mutation: its name, its side (`w` the MP writer, `r` the MP reader, `b` both SB threads),
+the mnemonic weakened (with any `b` or `h` size suffix) and its replacement (`""`: the line is
+dropped). -/
+structure Mut where
+  name : String
+  side : String
+  src : String
+  dst : String
+
+structure LTest where
+  name : String
+  mp : Bool
+  paths : List Path
+  /-- The MP writer's accesses (after the data store), or each SB thread's. -/
+  w : List LOp
+  /-- The MP reader's accesses (before the data load); unused for SB. -/
+  r : List LOp := []
+  muts : Path → List Mut
+
+def ltests : List LTest := [
+  { name := "mp.sl", mp := true, paths := [{}, { rcpc := true }],
+    w := [⟨.store, .release⟩], r := [⟨.load, .acquire⟩],
+    muts := fun p => [⟨"stlr-str", "w", "stlr", "str"⟩,
+      if p.rcpc then ⟨"ldapr-ldr", "r", "ldapr", "ldr"⟩ else ⟨"ldar-ldr", "r", "ldar", "ldr"⟩] },
+  { name := "mp.xf", mp := true, paths := [{}, { lse := true }],
+    w := [⟨.exchange, .release⟩], r := [⟨.fetch .add, .acquire⟩],
+    muts := fun p => if p.lse
+      then [⟨"swpl-swp", "w", "swpl", "swp"⟩, ⟨"ldadda-ldadd", "r", "ldadda", "ldadd"⟩]
+      else [⟨"stlxr-stxr", "w", "stlxr", "stxr"⟩, ⟨"ldaxr-ldxr", "r", "ldaxr", "ldxr"⟩] },
+  { name := "mp.f", mp := true, paths := [{}],
+    w := [⟨.fence, .release⟩, ⟨.store, .relaxed⟩], r := [⟨.load, .relaxed⟩, ⟨.fence, .acquire⟩],
+    muts := fun _ => [⟨"wdmb-drop", "w", "dmb", ""⟩, ⟨"rdmb-drop", "r", "dmb", ""⟩] },
+  { name := "sb.sc", mp := false, paths := [{}, { rcpc := true }],
+    w := [⟨.store, .seqCst⟩, ⟨.load, .seqCst⟩],
+    muts := fun p =>
+      if p.rcpc then [⟨"ldar-ldapr", "b", "ldar", "ldapr"⟩] else [⟨"ldar-ldr", "b", "ldar", "ldr"⟩] },
+  { name := "sb.x", mp := false, paths := [{}, { lse := true }],
+    w := [⟨.exchange, .seqCst⟩, ⟨.load, .seqCst⟩],
+    muts := fun p =>
+      if p.lse then [⟨"swpal-swpa", "b", "swpal", "swpa"⟩] else [⟨"ldar-ldr", "b", "ldar", "ldr"⟩] },
+  { name := "sb.f", mp := false, paths := [{}],
+    w := [⟨.store, .relaxed⟩, ⟨.fence, .seqCst⟩, ⟨.load, .relaxed⟩],
+    muts := fun _ => [⟨"dmb-drop", "b", "dmb", ""⟩] }
+]
+
+/-- The role registers of the kernels' blocks: on the location the thread stores (and the MP
+flag), and, for an SB thread's load, on the other location. The loop keeps to `x9`–`x11` and
+`x19`–`x28`. -/
+def writeRegs : Regs :=
+  Regs.ofList [.X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X16, .X17, .X18]
+def readRegs : Regs :=
+  Regs.ofList [.X10, .X2, .X13, .X12, .X14, .X15, .X7, .X8, .X16, .X17, .X18]
+
+/-- The text of one side's blocks, each checked as a function of its own on the path. -/
+def sideText (p : Path) (w : Width) (sb : Bool) (ops : List LOp) (n : Nat) :
+    Except String (List String) := do
+  let mut out := []
+  for (o, k) in ops.zipIdx do
+    let row : Row := { path := p, op := o.op, width := if o.op == .fence then none else some w,
+                       success := o.ord, failure := none }
+    let g := if sb && o.op == .load then readRegs else writeRegs
+    let b ← (inlineBlock p (row.spec g (labelsFor (n + k)))).mapError
+      (s!"litmus {row.id}: refused: " ++ ·)
+    discard <| emitFn p b.prog s!"lxa_lcheck_{n + k}"
+    -- One instruction per line, tab-indented like the emitter's (labels at the margin).
+    out := out ++ (text b.prog).map fun l =>
+      if l.startsWith "\t" || l.endsWith ":" then l else "\t" ++ l
+  return out
+
+def lineMnemonic (l : String) : String :=
+  ((String.ofList (l.toList.dropWhile Char.isWhitespace)).splitOn " ").headD ""
+
+/-- Apply a mutation to one side's lines: exactly one line must match. -/
+def mutate (m : Mut) (ls : List String) : Except String (List String) := do
+  let hit (l : String) : Option String :=
+    ["", "b", "h"].findSome? fun suf => if lineMnemonic l == m.src ++ suf then some suf else none
+  match ls.zipIdx.filter (fun (l, _) => (hit l).isSome) with
+  | [(l, i)] =>
+    let suf := (hit l).getD ""
+    let new := if m.dst == "" then [] else
+      let rest := (l.toList.dropWhile Char.isWhitespace).drop (m.src ++ suf).length
+      ["\t" ++ m.dst ++ suf ++ String.ofList rest]
+    return ls.take i ++ new ++ ls.drop (i + 1)
+  | xs => throw s!"mutant {m.name}: {xs.length} lines match {m.src}, not 1"
+
+/-- A kernel: the loop around one instance's accesses (`body`). Per instance, `x1` is
+`mine[i]`, `x10` is `other[i]` (the MP writer's data in `x9`, the reader's in `x9` too). -/
+def kernel (name : String) (body : List String) : String :=
+  let l := s!".Lk_{name}"
+  let lines := [
+    s!"\t.globl {name}", s!"\t.type {name}, @function", "\t.p2align 2", s!"{name}:",
+    "\tstp x29, x30, [sp, #-96]!", "\tmov x29, sp",
+    "\tstp x19, x20, [sp, #16]", "\tstp x21, x22, [sp, #32]", "\tstp x23, x24, [sp, #48]",
+    "\tstp x25, x26, [sp, #64]", "\tstp x27, x28, [sp, #80]",
+    "\tldp x19, x20, [x0]", "\tldp x21, x22, [x0, #16]", "\tldp x23, x24, [x0, #32]",
+    "\tldr x25, [x0, #48]", "\tmovz x27, #1", s!"\tcbz x22, {l}_end",
+    s!"{l}_loop:", "\tldr x26, [x21], #8", "\tmov x28, x25",
+    s!"{l}_pace:", s!"\tcbz x28, {l}_go", "\tnop", "\tsub x28, x28, #1", s!"\tb {l}_pace",
+    s!"{l}_go:"] ++ body ++ [
+    "\tsubs x22, x22, #1", s!"\tb.ne {l}_loop",
+    s!"{l}_end:",
+    "\tldp x19, x20, [sp, #16]", "\tldp x21, x22, [sp, #32]", "\tldp x23, x24, [sp, #48]",
+    "\tldp x25, x26, [sp, #64]", "\tldp x27, x28, [sp, #80]", "\tldp x29, x30, [sp], #96",
+    "\tret", s!"\t.size {name}, .-{name}"]
+  "\n".intercalate lines ++ "\n"
+
+def mpWriter (blocks : List String) : List String :=
+  ["\tldr x9, [x19, x26, lsl #3]", "\tldr x1, [x20, x26, lsl #3]", "\tmovz x3, #1",
+   "\tstr x27, [x9]"] ++ blocks
+
+def mpReader (blocks : List String) : List String :=
+  ["\tldr x1, [x19, x26, lsl #3]", "\tldr x9, [x20, x26, lsl #3]", "\tmovz x3, #0"] ++ blocks ++
+  ["\tldr x11, [x9]", "\tstrb w4, [x23, x26]", "\tstrb w11, [x24, x26]"]
+
+def sbThread (blocks : List String) : List String :=
+  ["\tldr x1, [x19, x26, lsl #3]", "\tldr x10, [x20, x26, lsl #3]", "\tmovz x3, #1"] ++ blocks ++
+  ["\tstrb w12, [x23, x26]"]
+
+structure LOut where
+  asm : String := ""
+  decls : String := ""
+  entries : String := ""
+  list : String := ""
+  n : Nat := 0
+
+/-- Every litmus test and mutant: `litmus.s`, `litmus_table.h` and `litmus.txt` (one line per
+test: name, family, test, path, mutant and side, `-` where none). -/
+def litmus : Except String LOut := do
+  let mut o : LOut := {}
+  let mut lab := 100000
+  for t in ltests do
+    for p in t.paths do
+      let variants : List (Option Mut) := none :: (t.muts p).map some
+      for m? in variants do
+        let name := s!"{t.name}@{p.name}" ++ (match m? with | some m => s!"~{m.name}" | none => "")
+        let mut ks : List String := []
+        for w in Width.all do
+          let mut ws ← sideText p w (!t.mp) t.w lab
+          lab := lab + 10
+          let mut rs ← if t.mp then sideText p w false t.r lab else pure []
+          lab := lab + 10
+          if let some m := m? then
+            if m.side == "w" || m.side == "b" then ws ← mutate m ws
+            if m.side == "r" then rs ← mutate m rs
+          let k0 := s!"lxa_l{o.n}_{w.bytes}_0"
+          let k1 := if t.mp then s!"lxa_l{o.n}_{w.bytes}_1" else k0
+          let src := kernel k0 (if t.mp then mpWriter ws else sbThread ws) ++
+            (if t.mp then kernel k1 (mpReader rs) else "")
+          let decl := s!"extern void {k0}(const struct kargs *);\n" ++
+            (if t.mp then s!"extern void {k1}(const struct kargs *);\n" else "")
+          o := { o with asm := o.asm ++ src, decls := o.decls ++ decl }
+          ks := ks ++ [s!"\{{k0}, {k1}}"]
+        let (mn, side) := match m? with | some m => (m.name, m.side) | none => ("-", "-")
+        let kinds := if m?.isSome then 2 else 1
+        let kl := ", ".intercalate ks
+        let fam := if t.mp then "mp" else "sb"
+        let entry := s!"  \{\"{name}\", {bit t.mp}, {kinds}, \{0}, \{{kl}}},\n"
+        o := { o with entries := o.entries ++ entry,
+                      list := o.list ++ s!"{name} {fam} {t.name} {p.name} {mn} {side}\n",
+                      n := o.n + 1 }
+  return o
+
 def note : String := "\t.section .note.GNU-stack,\"\",@progbits\n"
 
 def main (args : List String) : IO UInt32 := do
@@ -373,6 +553,15 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile (out ++ "/atomics.s") (o.atomics ++ note)
   IO.FS.writeFile (out ++ "/atomics_forced.s") (o.forced ++ note)
   IO.FS.writeFile (out ++ "/atomics_retry.s") (o.retry ++ note)
+  let lo ← match litmus with
+    | .ok lo => pure lo
+    | .error e => IO.eprintln s!"a64-atomics-gen: {e}"; return 1
+  IO.FS.writeFile (out ++ "/litmus.s")
+    ("\t.arch_extension lse\n\t.arch_extension rcpc\n\t.text\n" ++ lo.asm ++ note)
+  IO.FS.writeFile (out ++ "/litmus_table.h")
+    ("/* Generated by a64-atomics-gen. */\n" ++ lo.decls ++
+     "static const struct test GTESTS[] = {\n" ++ lo.entries ++ "};\n")
+  IO.FS.writeFile (out ++ "/litmus.txt") lo.list
   IO.FS.writeFile (out ++ "/atomics_table.h")
     ("/* Generated by a64-atomics-gen. */\n" ++ o.decls ++
      s!"#define ATOMICS_NROWS {o.rows.size}\n" ++

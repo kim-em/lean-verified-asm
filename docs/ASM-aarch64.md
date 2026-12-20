@@ -4299,6 +4299,84 @@ not yet `Verified` or `Progressing` fragments.
   loop against it. Conformance is the evidence for assuming that a loop's store-exclusive does
   not fail forever; it does not prove it.
 
+### The atomics harness
+
+Milestone 20, step 20.20a tests the 1- to 8-byte blocks on hardware and under QEMU, in three
+steps of the arm job, each a script in `tests/aarch64/atomics/` with the generator
+`tests/A64AtomicsGen.lean` (`lake exe a64-atomics-gen SEED OUTDIR`).
+
+* **The matrix.** `matrix.txt` has one row per request `inlineBlock` accepts: operation, size,
+  success and failure orders, and path (`baseline`, `rcpc`, `lse`), 942 rows. `run.sh` requires
+  it to equal both `matrix.py rows`, written from the C11 rules alone, and the generator's, which
+  enumerates the whole cross product and fails on any refusal that is not an order refusal.
+  `matrix.py` also states the expected mapping, from the plan's table and not from the Lean
+  code: which rows must use LSE or `ldapr`, which are exclusive loops, and which are the weak
+  compare-exchanges with a store-failure exit. The generator checks, per row, that the block on
+  `lse+rcpc` is the block on the one path the operation reads (same text, clobbers and roles).
+* **The ledger.** Every check writes a line `RUN <check> <case> <cpu> done|fail|skip` per
+  execution case: `single` and `race` per row, `canary` per row, placement and exit, `forced`
+  and `retry` per weak and loop row, `sigill`, `gcc` per row and compiler, `litmus` per test,
+  width and path. `matrix.py join` fails on a required case with no `done` (a skip never
+  satisfies one), on a failure, a duplicate, an unknown case, or a skip the environment does not
+  allow.
+* **`run.sh`: the functional checks.** Each row is a function, its registers drawn from the
+  seed, called through `call.S` (reentrant: `x0`–`x29` and NZCV in and out). `driver.c` checks,
+  at every naturally aligned placement in a 64-byte region of directed canary bytes and on every
+  exit (success, compare mismatch, forced store failure), the result zero-extended, the object
+  and expected slot against C (cross-checked with GCC's builtins), every canary byte, every
+  register outside the clobbers, NZCV and `sp`. The forced copy clears the monitor before the
+  weak compare-exchange's store-exclusive and stores a poison to the slot before the writeback,
+  so a missing writeback leaves the poison. The retry copy writes an interference value to the
+  object once, before the store-exclusive, so a loop that does not retry (or exits on a failed
+  store) returns the wrong old value. Four-thread races check every returned value (multisets
+  for add, sub, exchange and compare-exchange increments, lane histories for xor, or and and, the
+  NOT counts for nand with an odd total, and no torn values for loads and stores). Under QEMU,
+  `sigill` runs every row once on each model lacking a feature: a row the mapping says uses LSE
+  or `ldapr` must fault at its first such instruction, and no baseline row may fault; natively
+  it is not run. Mutants of single rows' functions (widened writebacks and stores, a
+  sign-extending load, `fetch_add` returning the new value, a stray register write or flag
+  setting, a missing writeback, a plain load and store for an exclusive loop, a strong
+  compare-exchange with the weak exit, LSE in a baseline row, a plain load for an LSE one), an
+  `sp` skew, and broken ledgers and matrices must each fail their named check first.
+* **`compare.sh`: GCC.** Every row's function against GCC's `__atomic` builtin (`-O2
+  -mno-outline-atomics`, the path's `-march`): the access sequence (mnemonics with their size
+  suffixes, register widths, barrier operands, LSE zero destinations), the loop shape (the
+  retry loop the instruction family requires, on both sides) and calls must be equal. Fifteen
+  mutants must each fail on exactly their row, with their key named. GCC 15.2 (Arm's and
+  Ubuntu's) agrees on every row; the arm job runs GCC 13.3.
+* **`litmus.sh`: ordering.** A litmus7-style engine (`litmus.c`) runs rounds of K instances,
+  each on cache lines of its own at random lines of an arena, two pinned threads running their
+  kernels between barriers over a shared shuffled visiting order, with a sentinel check that
+  every instance has exactly one result. The 40 gated tests are message passing (`mp.sl`:
+  release store and acquire load; `mp.xf`: release exchange and acquire `fetch_add`; `mp.f`:
+  release and acquire fences around relaxed accesses) and store buffering (`sb.sc`: seq_cst
+  store and load; `sb.x`: seq_cst exchange and load; `sb.f`: a seq_cst fence between relaxed
+  accesses), at the flag widths 1, 2, 4 and 8 on their paths, their kernels the rows' blocks.
+  Each batch first runs its controls at the same knobs and budget: `mp_plain`, `mp_wfence` and
+  `mp_rfence`, or `sb_plain`. A forbidden outcome fails natively in SB always and in MP if
+  `mp_plain` observed in that batch (otherwise the summary says MP is insensitive on the
+  runner); under QEMU, MP is functional only, and SB gates only on a qualified version and
+  model. The mutants (one ordering weakened or one barrier dropped) are reported, never gated,
+  and count only where the batch is sensitive and, for MP, the control of the mutated side
+  observed (`mp_wfence` for a reader's acquire, `mp_rfence` for a writer's release).
+* **The knobs** came from two hosted runs of the probe workflow (not merged). Run 50666811256
+  swept 24 configurations of the controls on the `ubuntu-24.04-arm` runner (a Neoverse N2, 4
+  CPUs) and chose K 4096, a shuffled order, stride 31 and a reader warm-up: `mp_plain` observed
+  everywhere, but `mp_wfence` only on some CPU pairs, its reader running through every instance
+  before the fenced writer reached them. Run 50667283143 paced the reader (`-delay 0:d`, d nops
+  per instance) and chose d = 256: `mp_plain`, `mp_rfence` and `sb_plain` observed in 5 of 5
+  repetitions on every pair and width, `mp_wfence` on 5 of 6 pairs and in 3 to 5 of 5 across the
+  widths, with no forbidden outcome. SB batches run without the delay, their threads being
+  symmetric.
+* **QEMU.** Under QEMU the scripts read the models from `-cpu help`. A QEMU version may gate
+  store buffering only on the models of a record, matched exactly against `--version`'s first
+  line; `litmus.sh qualify` prints the record when every SB test is free of forbidden outcomes
+  and `sb_plain` observes on a candidate model in every batch at the long budget:
+
+```
+Qualified QEMU (store buffering): "qemu-aarch64 version 11.1.4": cortex-a53 cortex-a72 cortex-a78ae
+```
+
 ## What is not there yet
 
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers

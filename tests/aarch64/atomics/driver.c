@@ -249,7 +249,7 @@ static const char *one(const struct arow *r, int off, int x, int k) {
   if (!r->flags && (out[30] & 0xF0000000ull) != (in[30] & 0xF0000000ull))
     FAILF("NZCV changed (%#llx to %#llx), not declared clobbered", (unsigned long long)in[30], (unsigned long long)out[30]);
   if (out[31] != out[32] + (uint64_t)skew)
-    FAILF("sp changed (%#llx to %#llx)", (unsigned long long)out[32], (unsigned long long)out[31]);
+    FAILF("sp %#llx after the block, want %#llx", (unsigned long long)out[31], (unsigned long long)(out[32] + (uint64_t)skew));
   return NULL;
 }
 

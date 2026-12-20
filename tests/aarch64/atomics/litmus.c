@@ -25,8 +25,10 @@
      8. B (counting complete): only now may the next round's reset begin.
    Each worker checks sched_getcpu() against its CPU once per round (exit 3 if moved).
 
-   Tests (here, the hand-written ones; the generated kernels of the matrix rows are linked in
-   by litmus.sh in the full harness, and this file builds alone with -DLITMUS_STANDALONE):
+   Tests: the generated ones (litmus_table.h's GTESTS, from a64-atomics-gen: the gated tests
+   `mp.sl@baseline` ... and their mutants `mp.sl@baseline~stlr-str` ..., whose kernels are the
+   matrix rows' blocks; `-list` names them), and the hand-written controls and sanity tests
+   (with -DLITMUS_STANDALONE the file builds alone, with these only):
      mp_plain    writer str data; str flag           reader ldr flag; ldr data    (allowed)
      mp_wfence   writer str data; dmb ish; str flag  reader ldr flag; ldr data    (allowed)
      mp_rfence   writer str data; str flag           reader ldr flag; dmb ishld; ldr data (allowed)
@@ -37,13 +39,15 @@
    MP data is 8 bytes. MP outcome r0 = flag, r1 = data, relaxed (or forbidden) 1,0; SB outcome
    r0 = t0's load, r1 = t1's, relaxed (or forbidden) 0,0.
 
-   Usage: litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]
+   Usage: litmus -hwcap   (prints `# hwcap atomics A lrcpc R`, AT_HWCAP's FEAT_LSE and FEAT_LRCPC)
+          litmus -list    (the generated tests)
+          litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]
                  [-cpus a,b] [-n instances] [-t seconds] [-w width] [-seed s] [-label text]
                  [-delay d0:d1] TEST...
    -delay paces each thread: thread t runs d_t nops before each instance (default 0:0).
    Each batch stops after at least n instances or t seconds, whichever comes first, and prints
      LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
-       rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden label=<text>
+       rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden|mutant label=<text>
    Exit status: 0 on success (outcomes are reported, never judged here), 2 on a usage error,
    3 on a harness failure. */
 #define _GNU_SOURCE
@@ -54,13 +58,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
-
-#ifndef LITMUS_STANDALONE
-#include "litmus_table.h" /* the generated kernels (a64-atomics-gen) */
-#endif
 
 #define SENTINEL 0xEEu
 #define ASMV __asm__ volatile
@@ -83,12 +84,33 @@ struct cfg {
 struct batch;
 typedef void (*kern_fn)(struct batch *b, int t);
 
+/* A generated kernel's arguments (a64-atomics-gen's litmus.s; the offsets are its): the
+   locations the thread stores (MP: the writer's data, the reader's flag) and the other ones, the
+   visiting order, K, the result arrays (MP reader: flag, data; SB: the thread's) and the delay. */
+struct kargs {
+  unsigned char **mine, **other;
+  const size_t *visit;
+  size_t K;
+  uint8_t *r0, *r1;
+  uint64_t delay;
+};
+typedef void (*gkern_fn)(const struct kargs *);
+
+enum { ALLOWED, FORBIDDEN, MUTANT };
+
 struct test {
   const char *name;
   int mp;             /* 1: message passing (thread 0 writes, thread 1 reads); 0: store buffering */
-  int forbidden;      /* 1: the relaxed outcome is forbidden; 0: allowed */
-  kern_fn kern[4];    /* by width index (1, 2, 4, 8 bytes) */
+  int kind;           /* the relaxed outcome is ALLOWED, FORBIDDEN, or (MUTANT) its test's forbidden one */
+  kern_fn kern[4];    /* the hand-written kernels, by width index (1, 2, 4, 8 bytes) */
+  gkern_fn gk[4][2];  /* the generated ones, by width index and thread */
 };
+
+#ifndef LITMUS_STANDALONE
+#include "litmus_table.h" /* the generated kernels (a64-atomics-gen): GTESTS */
+#else
+static const struct test GTESTS[] = {{0}};
+#endif
 
 struct bar { _Alignas(128) unsigned count; _Alignas(128) unsigned sense; };
 
@@ -107,6 +129,8 @@ struct batch {
   size_t rounds, instances;
   struct timespec t0;
 };
+
+static int widx(unsigned w) { return w == 1 ? 0 : w == 2 ? 1 : w == 4 ? 2 : w == 8 ? 3 : -1; }
 
 static uint64_t rnd(uint64_t *s) {
   uint64_t x = *s;
@@ -208,15 +232,28 @@ SB_TEST(sb_sc, STL, "", LDA)
 
 #define KERNS(tname) { tname##_k1, tname##_k2, tname##_k4, tname##_k8 }
 static const struct test TESTS[] = {
-  {"mp_plain", 1, 0, KERNS(mp_plain)},
-  {"mp_wfence", 1, 0, KERNS(mp_wfence)},
-  {"mp_rfence", 1, 0, KERNS(mp_rfence)},
-  {"mp_rel_acq", 1, 1, KERNS(mp_rel_acq)},
-  {"sb_plain", 0, 0, KERNS(sb_plain)},
-  {"sb_sc", 0, 1, KERNS(sb_sc)},
+  {"mp_plain", 1, ALLOWED, KERNS(mp_plain), {{0}}},
+  {"mp_wfence", 1, ALLOWED, KERNS(mp_wfence), {{0}}},
+  {"mp_rfence", 1, ALLOWED, KERNS(mp_rfence), {{0}}},
+  {"mp_rel_acq", 1, FORBIDDEN, KERNS(mp_rel_acq), {{0}}},
+  {"sb_plain", 0, ALLOWED, KERNS(sb_plain), {{0}}},
+  {"sb_sc", 0, FORBIDDEN, KERNS(sb_sc), {{0}}},
 };
 
+/* A generated kernel: its arguments for thread t, built once per batch. */
+static void gkern(struct batch *b, int t);
+
 /* ---- the round ---- */
+
+static void gkern(struct batch *b, int t) {
+  /* MP: the writer stores data (loc0), the reader's flag (loc1) is "mine" for its accesses;
+     SB: each thread stores its own location. */
+  struct kargs a = {.mine = t ? b->loc1 : b->loc0, .other = t ? b->loc0 : b->loc1,
+                    .visit = b->visit, .K = b->c->K, .delay = b->c->delay[t]};
+  if (b->t->mp) { if (t) { a.r0 = b->res0; a.r1 = b->res1; } }
+  else a.r0 = t ? b->res1 : b->res0;
+  b->t->gk[widx(b->c->width)][t](&a);
+}
 
 static void fail(struct batch *b, const char *what, size_t i) {
   fprintf(stderr, "litmus: %s: %s (instance %zu)\n", b->t->name, what, i);
@@ -316,7 +353,7 @@ static void *work(void *arg) {
     barrier(&b->bar, &sense);            /* reset complete */
     if (b->c->warm) warm(b, t);
     barrier(&b->bar, &sense);            /* start */
-    b->k(b, t);
+    if (b->k) b->k(b, t); else gkern(b, t);
     barrier(&b->bar, &sense);            /* completion */
     if (t == 0) count(b);
   }
@@ -352,13 +389,12 @@ static void *alloc_lines(size_t bytes) {
   return p;
 }
 
-static int widx(unsigned w) { return w == 1 ? 0 : w == 2 ? 1 : w == 4 ? 2 : w == 8 ? 3 : -1; }
-
 static int run_batch(const struct cfg *c, const struct test *t) {
   struct batch *b = alloc_lines(sizeof *b);
   if (!b) return 3;
   memset(b, 0, sizeof *b);
   b->c = c; b->t = t; b->k = t->kern[widx(c->width)];
+  if (!b->k && !t->gk[widx(c->width)][0]) { fprintf(stderr, "litmus: %s has no kernel\n", t->name); return 3; }
   b->rng = c->seed * 0x9E3779B97F4A7C15ull + 1;
   b->loc0 = malloc(c->K * sizeof *b->loc0); b->loc1 = malloc(c->K * sizeof *b->loc1);
   b->res0 = alloc_lines(c->K + 4096); b->res1 = alloc_lines(c->K + 4096);
@@ -382,7 +418,8 @@ static int run_batch(const struct cfg *c, const struct test *t) {
          c->line, c->delay[0], c->delay[1], c->cpu[0], c->cpu[1], b->instances, b->rounds,
          (unsigned long long)b->counts[0], (unsigned long long)b->counts[1],
          (unsigned long long)b->counts[2], (unsigned long long)b->counts[3],
-         (unsigned long long)relaxed, t->forbidden ? "forbidden" : "allowed", c->label);
+         (unsigned long long)relaxed, t->kind == FORBIDDEN ? "forbidden" : t->kind == MUTANT ? "mutant" : "allowed",
+         c->label);
   fflush(stdout);
   return 0;
 }
@@ -400,6 +437,15 @@ int main(int argc, char **argv) {
   struct cfg c = {.K = 256, .n = 1000000, .line = 64, .stride = 1, .width = 8, .shuf = 1,
                   .warm = 1, .cpu = {0, 1}, .secs = 1.0, .seed = 1, .label = "-"};
   int i = 1;
+  if (argc == 2 && !strcmp(argv[1], "-hwcap")) {
+    unsigned long h = getauxval(AT_HWCAP);
+    printf("# hwcap atomics %d lrcpc %d\n", !!(h & (1ul << 8)), !!(h & (1ul << 15)));
+    return 0;
+  }
+  if (argc == 2 && !strcmp(argv[1], "-list")) {
+    for (size_t k = 0; k < sizeof GTESTS / sizeof GTESTS[0]; k++) if (GTESTS[k].name) printf("%s\n", GTESTS[k].name);
+    return 0;
+  }
   for (; i < argc && argv[i][0] == '-'; i += 2) {
     const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
     if (!v) return usage();
@@ -437,6 +483,8 @@ int main(int argc, char **argv) {
     const struct test *t = 0;
     for (size_t k = 0; k < sizeof TESTS / sizeof TESTS[0]; k++)
       if (!strcmp(TESTS[k].name, argv[i])) t = &TESTS[k];
+    for (size_t k = 0; k < sizeof GTESTS / sizeof GTESTS[0]; k++)
+      if (GTESTS[k].name && !strcmp(GTESTS[k].name, argv[i])) t = &GTESTS[k];
     if (!t) { fprintf(stderr, "litmus: unknown test %s\n", argv[i]); return 2; }
     int r = run_batch(&c, t);
     if (r) return r;

@@ -47,7 +47,7 @@ OPS = ['load', 'store', 'exchange'] + [f'fetch_{r}' for r in RMW] + ['cas_strong
 SIZES = [1, 2, 4, 8]
 NROWS = 942
 
-# The litmus tests (m2020a-design.md, section 5.4): name, paths.
+# The litmus tests (litmus.sh; docs/ASM-aarch64.md, "The atomics harness"): name, paths.
 LITMUS = [('mp.sl', ['baseline', 'rcpc']), ('mp.xf', ['baseline', 'lse']), ('mp.f', ['baseline']),
           ('sb.sc', ['baseline', 'rcpc']), ('sb.x', ['baseline', 'lse']), ('sb.f', ['baseline'])]
 
