@@ -221,17 +221,54 @@ def moved (op : LibOp) (n i j : Nat) (δ : Int) : List Addr :=
     let bs := moved op n i j δ
     let clash := (List.range (nbufs op)).any fun k => k != j && bs[k]? == bs[j]?
     clash || accepted (.call (mk op n bs))
--- The address computation is modulo `2 ^ 64`: `2 ^ 63 - 1` and `-2 ^ 63` are one byte apart.
-#guard accepted (.call (.load 3 (xa .X9 (2 ^ 63 - 3)) (xa .X9 (-2 ^ 63)) .seqCst))
-#guard msg (.call (.load 3 (xa .X9 (2 ^ 63 - 1)) (xa .X9 (-2 ^ 63)) .seqCst)) ==
-  "__atomic_load: two operand buffers overlap (they must be disjoint)"
-#guard msg (.call (.load 3 (xa .X9 (-2 ^ 63)) (xa .X9 (2 ^ 63 - 1)) .seqCst)) ==
-  "__atomic_load: two operand buffers overlap (they must be disjoint)"
 -- `sp` bases are compared like any other; different bases are never visibly overlapping.
 #guard msg (.call (.store 3 ⟨.SP, 0⟩ ⟨.SP, 2⟩ .seqCst)) ==
   "__atomic_store: two operand buffers overlap (they must be disjoint)"
 #guard accepted (.call (.store 3 ⟨.SP, 0⟩ ⟨.SP, 3⟩ .seqCst))
 #guard accepted (.call (.store 3 ⟨.SP, 0⟩ (xa .X9 0) .seqCst))
+
+/-! ## Spans on one base
+
+The buffers on one base must fit the untagged `2 ^ 56` bytes together (`LibSpec.spanOk`): from
+the lowest displacement to the end of the highest buffer for a register base, from `sp` to the
+end of each buffer for `sp`. Each boundary is tested on both sides. -/
+
+def spanMsg (op : LibOp) : String :=
+  s!"{op.symbol}: the buffers on one base span more than the 2^56-byte untagged address space"
+-- A register base, in both orders and at negative displacements.
+#guard accepted (.call (.load 3 (xa .X9) (xa .X9 (2 ^ 56 - 3)) .seqCst))
+#guard msg (.call (.load 3 (xa .X9) (xa .X9 (2 ^ 56 - 2)) .seqCst)) == spanMsg .load
+#guard accepted (.call (.load 3 (xa .X9 (2 ^ 56 - 3)) (xa .X9) .seqCst))
+#guard msg (.call (.load 3 (xa .X9 (2 ^ 56 - 2)) (xa .X9) .seqCst)) == spanMsg .load
+#guard accepted (.call (.store 24 (xa .X9 (-2 ^ 56 + 24)) (xa .X9) .seqCst))
+#guard msg (.call (.store 24 (xa .X9 (-2 ^ 56 + 23)) (xa .X9) .seqCst)) == spanMsg .store
+#guard msg (.call (.load 3 (xa .X9) (xa .X9 (2 ^ 56)) .seqCst)) == spanMsg .load
+-- The same span on two different bases is not refused here: that is `LibSpec.BuffersOk`'s.
+#guard accepted (.call (.load 3 (xa .X9) (xa .X10 (2 ^ 56)) .seqCst))
+-- `sp`: a buffer ends at most `2 ^ 56` above `sp`.
+#guard accepted (.call (.store 3 ⟨.SP, 2 ^ 56 - 3⟩ (xa .X9) .seqCst))
+#guard msg (.call (.store 3 ⟨.SP, 2 ^ 56 - 2⟩ (xa .X9) .seqCst)) == spanMsg .store
+#guard msg (.call (.store 3 ⟨.SP, 2 ^ 56⟩ (xa .X9) .seqCst)) == spanMsg .store
+#guard accepted (.call (.load 3 ⟨.SP, 0⟩ ⟨.SP, 2 ^ 56 - 3⟩ .seqCst))
+#guard msg (.call (.load 3 ⟨.SP, 0⟩ ⟨.SP, 2 ^ 56 - 2⟩ .seqCst)) == spanMsg .load
+-- Every operation, every buffer after the first moved to the far end of the span (the others
+-- adjacent from `[x9]`), at 3 and 24 bytes.
+#guard ops.all fun op => ([3, 24] : List Nat).all fun n =>
+  (List.range (nbufs op)).all fun k => k == 0 ||
+    accepted (.call (mk op n ((sepBufs op n).set k (xa .X9 (2 ^ 56 - n))))) &&
+    msg (.call (mk op n ((sepBufs op n).set k (xa .X9 (2 ^ 56 - n + 1))))) == spanMsg op
+-- The largest sizes fit on one base too: two `2 ^ 55`-byte buffers adjacent from `[x9]`.
+#guard accepted (.call (.load (2 ^ 55) (xa .X9) (xa .X9 (2 ^ 55)) .seqCst))
+#guard msg (.call (.load (2 ^ 55) (xa .X9) (xa .X9 (2 ^ 55 + 1)) .seqCst)) == spanMsg .load
+-- Limit: a layout that fits only by wrapping is refused. `[x9, #(2^63 - 3)]` and `[x9, #-2^63]`
+-- are adjacent 3-byte buffers when `x9` is `2 ^ 63 + 3` (at 0 and 3), but `2 ^ 64` apart as
+-- integers.
+#guard msg (.call (.load 3 (xa .X9 (2 ^ 63 - 3)) (xa .X9 (-2 ^ 63)) .seqCst)) == spanMsg .load
+#guard msg (.call (.load 3 (xa .X9 (-2 ^ 63)) (xa .X9 (2 ^ 63 - 3)) .seqCst)) == spanMsg .load
+-- Limit: placement across bases is the run-time premise's. This exchange is accepted, but its
+-- third buffer fits neither between the first two (`2 ^ 54 - 1` bytes) nor outside them (as
+-- many), so no state satisfies `LibSpec.BuffersOk` for it.
+#guard accepted (.call (.exchange (2 ^ 54 + 1) (xa .X9) (xa .X9 (2 ^ 55)) (xa .X10) .seqCst))
 
 /-! ## Displacements -/
 
@@ -378,10 +415,11 @@ def written (c : Code) : List XReg :=
 
 `LibSpec.BuffersOk` is not vacuous: a concrete state in which it holds, for an accepted
 compare-exchange (the operation with three buffers). `sp` is `0x10000` (16-byte aligned), the
-callee's reservation is the 4096 bytes below it, and the three 24-byte buffers are at `[sp]`,
-`[sp, #24]` and `[sp, #48]`: memory is the reservation and the buffers, one contiguous span from
-`sp − 4096`, all of it untagged. The reservation is owned beside the buffers' 72 bytes
-(`Owned.split`), which are the rest of memory `R`. -/
+stack's limit is `0x8000`, so the inactive stack is `[0x8000, 0x10000)`; the callee's
+reservation is the 4096 bytes below `sp`, inside it; and the three 24-byte buffers are at
+`[sp]`, `[sp, #24]` and `[sp, #48]`, above it. Memory is the reservation and the buffers, one
+contiguous span from `sp − 4096`, all of it untagged. The reservation is owned beside the
+buffers' 72 bytes (`Owned.split`), which are the rest of memory `R`. -/
 
 section NonVacuity
 open Kraken.Stack
@@ -395,9 +433,10 @@ def nvState : MachineData :=
   { regs := { SP := 0x10000 },
     dmem := (List.replicate (4096 + 72) (0 : UInt8)).At (nvSp - BitVec.ofNat 64 4096) }
 
-theorem nv_buffersOk : nvSpec.BuffersOk nvState 4096 (Owned 72 nvSp) where
+theorem nv_buffersOk : nvSpec.BuffersOk nvState 0x8000 4096 (Owned 72 nvSp) where
   untagged := by decide
   stackUntagged := by decide
+  fits := by decide
   separate := by unfold SpanApart; decide
   stackApart := by unfold SpanApart; decide
   aligned := by decide
@@ -420,6 +459,8 @@ example : ∀ c, libCall (.call (.load 24 (xa .X9) ⟨.SP, -8⟩ .seqCst)) ≠ .
 example : ∀ c, libCall (.call (.compareExchange (2 ^ 63) (xa .X9) (xa .X10) (xa .X11) .seqCst
     .seqCst)) ≠ .ok c :=
   libCall_too_big (by decide)
+example : ∀ c, libCall (.call (.load 3 (xa .X9) (xa .X9 (2 ^ 56)) .seqCst)) ≠ .ok c :=
+  libCall_span (by decide)
 example : ∃ c, libCall (.call (.load 3 (xa .X9) (xa .X9 3) .seqCst)) = .ok c :=
   (libCall_isOk_iff _).mpr ⟨_, rfl, by unfold LibSpec.Valid; decide⟩
 
