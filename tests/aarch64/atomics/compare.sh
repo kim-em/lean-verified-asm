@@ -20,23 +20,26 @@
 #     aliases read as `ld<op>` with a zero destination); register numbers and every other
 #     instruction left out;
 #   - the loop shape: the number of backward branches to a load-exclusive;
-#   - calls: the number of bl, blr and br instructions and of CALL26 and JUMP26 relocations
-#     (one per address).
+#   - calls: the number of bl, blr and br instructions, of CALL26 and JUMP26 relocations, and of
+#     branches whose resolved target is outside the function (one per address).
 # The retry expectation comes from the instruction family, not the other side: a function with a
 # load-exclusive has exactly one back-edge to one, unless its row is a weak compare-exchange,
 # which has none; a function without one has none. Both sides must meet it, have no call, and
-# have equal keys, exactly. Each row gives a ledger line `RUN gcc ROW@gcc-VERSION - done|fail`,
-# and `matrix.py join gcc` must find every row done.
+# have equal keys, exactly. Each row gives a ledger line `RUN gcc ROW@gcc-VERSION - done
+# insns=OURS,GCC|fail WHY`, and `matrix.py join gcc` must find every row done, with its evidence.
+# A function name defined twice on either side is an error.
 #
-# The clean comparison must pass first. Then each mutant (one row of atomics.s edited by lib.sh's
-# atomics_mutate, or the GCC side's C missing a row) must assemble and fail on exactly its row,
-# with the key named here: ordering dropped from a load and a store, ldapr strengthened to ldar,
-# swpal weakened to swpa (sequence), a release fence's dmb ish as dmb ishld (barrier operand), an
-# 8-byte load's register as w (width), a byte ldxrb as ldxrh (size suffix), an ldadda's
+# The clean comparison must pass first, and the gcc join must refuse its ledger with a record
+# removed, repeated or without its evidence. Then each mutant (one row of atomics.s edited by
+# lib.sh's atomics_mutate, or the GCC side's C missing a row) must assemble and fail on exactly its
+# row, with the key named here: ordering dropped from a load and a store, ldapr strengthened to
+# ldar, swpal weakened to swpa (sequence), a release fence's dmb ish as dmb ishld (barrier operand),
+# an 8-byte load's register as w (width), a byte ldxrb as ldxrh (size suffix), an ldadda's
 # destination the zero register (zero destination), a strong compare-exchange exiting on a store
 # failure and an LSE-path fetch_nand without its back-edge (retry expectation), a clrex inserted
-# (sequence), a function deleted (missing function), a row's C function dropped (missing GCC
-# peer), a call inserted (calls), and an 8-byte store split into two 4-byte stores (sequence).
+# (sequence), a function deleted (missing function), a row's C function dropped (missing GCC peer),
+# a call inserted and a tail branch to a local label outside the function, resolved by `as` with no
+# relocation (calls), and an 8-byte store split into two 4-byte stores (sequence).
 set -uo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../../.."
@@ -95,7 +98,9 @@ def keys(od):
     for line in open(od):
         m = re.match(r'^[0-9a-f]+ <([^>]+)>:$', line)
         if m:
-            cur = m.group(1); funcs[cur] = []; continue
+            cur = m.group(1)
+            if cur in funcs: sys.exit(f'compare: {od}: two functions named {cur}')
+            funcs[cur] = []; continue
         if cur is None: continue
         m = re.match(r'^\s*([0-9a-f]+):\s+R_AARCH64_(CALL26|JUMP26)', line)
         if m: funcs[cur].append((int(m.group(1), 16), 'RELOC', '')); continue
@@ -109,7 +114,10 @@ def keys(od):
             if mn == 'RELOC' or mn in ('bl', 'blr', 'br'): calls.add(a); continue
             if BR.match(mn):
                 t = re.search(r'\b([0-9a-f]+) <', ops)
-                if t and int(t.group(1), 16) < a and LDX.match(at.get(int(t.group(1), 16), '')): back += 1
+                # A branch resolved to a target outside the function (a tail call to a local
+                # helper, with no relocation) counts as a call.
+                if not t or int(t.group(1), 16) not in at: calls.add(a); continue
+                if int(t.group(1), 16) < a and LDX.match(at[int(t.group(1), 16)]): back += 1
                 continue
             regs = re.findall(r'\b([wx])(?:\d+|zr)\b', ops.split('[')[0])
             zero = re.findall(r'\b[wx](\d+|zr)\b', ops.split('[')[0])
@@ -124,7 +132,7 @@ def keys(od):
                 tok = f'{mn}:{"".join(regs)}'
                 if re.fullmatch(LSE_OP, mn): tok += ':zd' if zero[1] == 'zr' else ':rd'
                 seq.append(tok)
-        out[fn] = (tuple(seq), back, len(calls))
+        out[fn] = (tuple(seq), back, len(calls), len(at))
     return out
 
 def why(a, b):
@@ -149,20 +157,20 @@ def compare(matrix, ours_od, gcc_ods, comp):
         if n not in ours: print(f'{case} fail missing function: no {n} in atomics.o'); continue
         if n not in gcc: print(f'{case} fail missing GCC peer: no {n} in GCC\'s objects'); continue
         errs = []
-        for side, (seq, back, calls) in (('ours', ours[n]), ('gcc', gcc[n])):
+        for side, (seq, back, calls, _) in (('ours', ours[n]), ('gcc', gcc[n])):
             ldx = any(LDX.match(t.split(':')[0]) for t in seq)
             want = 1 if ldx and r[0] != 'cas_weak' else 0
             if back != want: errs.append(f'retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
             if calls: errs.append(f'calls: {side} has {calls}')
-        if not errs and ours[n] != gcc[n]:
+        if not errs and ours[n][:3] != gcc[n][:3]:
             errs.append(f'{why(ours[n][0], gcc[n][0])}: ours {" ".join(ours[n][0])} | gcc {" ".join(gcc[n][0])}')
-        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else 'done'))
+        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][3]},{gcc[n][3]}'))
 
 a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
 elif a[0] == 'compare': compare(a[1], a[2], a[4:], a[3])
 elif a[0] == 'keys':
-    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k[0]), k[1], k[2])
+    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k[0]), k[1], k[2], k[3])
 PY
 py() { python3 -I "$tmp/cmp.py" "$@"; }
 
@@ -190,6 +198,16 @@ cmpw() { py compare "$dir/matrix.txt" "$1" "$ver" "$2/baseline.od" "$2/rcpc.od" 
 cmpw "$tmp/atomics.od" "$tmp/gcc" > "$tmp/ledger"
 grep ' fail ' "$tmp/ledger" | head -20 | sed 's/^/a64-atomics-gcc: FAIL: /'
 python3 -I "$dir/matrix.py" join gcc "$tmp/ledger" --compilers "$ver" || { bad "the clean comparison"; exit 1; }
+# The gcc join refuses its ledger with a row's record removed, repeated, or without evidence.
+r1=$(awk '$2 == "gcc" && $5 == "done" { print $3; exit }' "$tmp/ledger")
+awk -v c="$r1" '$3 != c' "$tmp/ledger" > "$tmp/l-removed"
+awk -v c="$r1" '{ print } $3 == c { print }' "$tmp/ledger" > "$tmp/l-dup"
+awk -v c="$r1" '$3 == c { print $1, $2, $3, $4, $5; next } { print }' "$tmp/ledger" > "$tmp/l-noevidence"
+for v in removed dup noevidence; do
+  if python3 -I "$dir/matrix.py" join gcc "$tmp/l-$v" --compilers "$ver" > /dev/null; then
+    bad "the gcc join accepts its ledger with $r1 $v"
+  fi
+done
 
 # The mutants: NAME ROW KEY, then the edits of ROW's function in atomics.s.
 nm=0
@@ -224,6 +242,7 @@ mut strong-weak-exit cas_strong.4.relaxed.relaxed.baseline 'retry expectation' '
 mut nand-no-loop fetch_nand.4.relaxed.-.lse 'retry expectation' 'd/^\tcbnz /1'
 mut clrex load.4.relaxed.-.baseline sequence 'i/^\tret$/1/\tclrex'
 mut call load.4.relaxed.-.baseline calls 'i/^\tret$/1/\tbl lxa_atomics_nowhere'
+mut tail-branch load.4.relaxed.-.baseline calls 's/^\tret$/\tb .Lend_lxa_a_load_1_relaxed_baseline/1'
 mut split-store store.8.relaxed.-.baseline sequence 's/^\tstr x(\d+), \[(x\d+)\]$/\tstr w\1, [\2]\n\tstr w\1, [\2, #4]/1'
 # A function deleted, and a GCC peer missing.
 fn=lxa_a_load_2_seq_cst_baseline

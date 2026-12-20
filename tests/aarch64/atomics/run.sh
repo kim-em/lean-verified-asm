@@ -24,29 +24,37 @@
 #     lists: quick, cortex-a53 (neither LSE nor LRCPC), a64fx (LSE) and neoverse-n1 (both), each
 #     of which must be listed and report exactly those features; long, every listed model, at
 #     least one per feature set.
-# The driver's `single` (every check of driver.c, REPS 2, or 8 in long mode) runs on every CPU,
-# its `race` (M 2000 operations a thread, or LXA_ATOMICS_RACE_M; long 20000) on the last quick
-# model or natively, or in long mode on the first model of each feature set, and its `sigill`
-# only under QEMU (D4), on each model lacking a feature, judged by `matrix.py sigill` against the
-# expected mapping. Each check's ledger lines, over all CPUs, must then satisfy
-# `matrix.py join`: every required case done on some CPU, no failure, no duplicate, no unknown
-# case, and no skip but `no-lse` and `no-rcpc`, and natively under
+# The driver's `single` (every check of driver.c, REPS 2, or 8 in long mode, after its 8 directed
+# values) runs on every CPU, its `race` (M 2000 operations a thread, or LXA_ATOMICS_RACE_M, at
+# least 64; long 20000) on the last quick model or natively, or in long mode on the first model of
+# each feature set, and its `sigill` only under QEMU (D4), on each model lacking a feature, judged
+# by `matrix.py sigill` against the expected mapping: its cases are ROW@MODEL, for each such model
+# every row that must fault on it and every baseline row. Each check's ledger lines, over all CPUs,
+# must then satisfy `matrix.py join`: every required case done on some CPU (a sigill case on its
+# own model) with its evidence (the calls checked, or the SIGILL report), no failure, no
+# duplicate, no unknown case, and no skip but `no-lse` and `no-rcpc`, and natively under
 # LXA_A64_REQUIRE_CPU_FEATURES (atomics,lrcpc: their names in /proc/cpuinfo; each must be present)
-# no skip at all. Natively, sigill's cases are recorded `skip native` and not joined.
+# no skip at all. Natively, sigill is not run and not joined.
 #
 # Before that (on the first seed), each check is shown to fail. Mutants of single
 # rows' functions, made by lib.sh's atomics_mutate on the assembly text, must fail the check and
-# case named here (atomics_expect_fail): a byte compare-exchange's writeback widened (canary on
-# both its mismatch and weak-failure exits), a halfword store widened (canary), a 4-byte load
-# sign-extending (single), fetch_add returning the new value (single), a block writing a register
-# outside its clobbers (single), a block setting NZCV (single), a compare-exchange without its
-# writeback (single, and forced: the poison stays), an exclusive loop as a plain load and store
-# (retry), a strong compare-exchange with the weak exit on a store failure (retry), and under QEMU
-# a baseline row with an LSE instruction and an lse row with its LSE instruction a plain load
-# (sigill, on cortex-a53). A driver expecting sp off by 8 must fail its sp check. Each check's
-# ledger with every record of one case removed, with one line repeated, and with every `done` of
-# one case made a skip must fail its join; and a matrix with a row removed, and with the illegal
-# row `load 4 release - baseline` added, must fail the three-way matrix check.
+# case named here (atomics_expect_fail): a byte and a halfword compare-exchange's writeback widened
+# (canary, on both its mismatch and weak-failure exits), a halfword store widened (canary), a
+# 4-byte load sign-extending (single), fetch_add returning the new value (single), a block writing
+# a register outside its clobbers (single), a block setting NZCV (single), a compare-exchange
+# without its writeback (single, and forced: the poison stays), an exclusive loop as a plain load
+# and store (retry), a strong compare-exchange with the weak exit on a store failure (retry), a
+# strong compare-exchange reporting failure after a retry whose comparison passed (retry), a weak
+# compare-exchange whose store-exclusive always fails (canary, its ok exit), and under QEMU a
+# baseline row with an LSE instruction and an lse row with its LSE instruction a plain load
+# (sigill, on cortex-a53). A driver expecting sp off by 8 must fail its sp check, and the driver
+# must refuse the race budget M=1. The race oracles' negative controls, an exclusive loop as a
+# plain load and store and an 8-byte store split in two, run through race and are reported (lost
+# updates and torn values depend on scheduling), not gated. Each check's ledger with every
+# record of one case removed, with one line repeated, with every `done` of one case made a skip,
+# and with one case's evidence stripped must fail its join, as must the sigill ledger without
+# one model's records; and a matrix with a row removed, and with the illegal row
+# `load 4 release - baseline` added, must fail the three-way matrix check.
 set -uo pipefail
 export LC_ALL=C
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
@@ -189,6 +197,10 @@ for seed in "${seeds[@]}"; do
     mutant cas-writeback-wide atomics.s $w1 's/^\tstrb (w\d+), /\tstr \1, /1' &&
       mutant cas-writeback-wide atomics_forced.s $w1 's/^\tstrb (w\d+), /\tstr \1, /2' &&
       expect cas-writeback-wide single $ref $w1 canary "$w1@0@mismatch" canary "$w1@0@weakfail"
+    w2=cas_weak.2.acq_rel.acquire.baseline
+    mutant cas-writeback-wide-h atomics.s $w2 's/^\tstrh (w\d+), /\tstr \1, /1' &&
+      mutant cas-writeback-wide-h atomics_forced.s $w2 's/^\tstrh (w\d+), /\tstr \1, /2' &&
+      expect cas-writeback-wide-h single $ref $w2 canary "$w2@0@mismatch" canary "$w2@0@weakfail"
     s2=store.2.relaxed.-.baseline
     mutant store-wide atomics.s $s2 's/^\tstrh /\tstr /1' && expect store-wide single $ref $s2 canary "$s2@0@op"
     l4=load.4.relaxed.-.baseline
@@ -210,16 +222,49 @@ for seed in "${seeds[@]}"; do
     c4=cas_strong.4.relaxed.relaxed.baseline
     mutant strong-weak-exit atomics_retry.s $c4 's/^\tcbnz (w\d+), (\.La\d+)_retry$/\tcbnz \1, \2_fail/1' &&
       expect strong-weak-exit single $ref $c4 retry $c4
+    # A strong compare-exchange whose retry, the comparison passing again, still reports failure:
+    # only the retryok kind (interference value equal to the object) sees it.
+    mutant strong-retry-fails atomics_retry.s $c4 's/^\tmovz (w\d+), #1, lsl #0$/\tmovz \1, #0, lsl #0/1' &&
+      expect strong-retry-fails single $ref $c4 retry $c4
+    # A weak compare-exchange whose store-exclusive always fails: the success case's bounded
+    # retries of validated spurious failures must run out.
+    mutant weak-always-fails atomics.s $w1 'i/^\tstlxrb /1/\tclrex' &&
+      expect weak-always-fails single $ref $w1 canary "$w1@0@ok"
     if [ -n "$qemu" ]; then
       mutant baseline-lse atomics.s $l4 's/^\tldr (w\d+), (\[x\d+\])$/\t.arch_extension lse\n\tldadd wzr, \1, \2/1' &&
-        expect baseline-lse sigill cortex-a53 $l4 sigill $l4
+        expect baseline-lse sigill cortex-a53 $l4 sigill "$l4@cortex-a53"
       mutant lse-plain atomics.s $a4 's/^\tldadd (w\d+), (w\d+), (\[x\d+\])$/\tldr \2, \3/1' &&
-        expect lse-plain sigill cortex-a53 $a4 sigill $a4
+        expect lse-plain sigill cortex-a53 $a4 sigill "$a4@cortex-a53"
     else
       echo "a64-atomics: the sigill mutants are not run natively (D4)"
     fi
     LXA_ATOMICS_SP_SKEW=8 on $ref "$t/driver" single $ref 1 $l4 > "$tmp/skew.ledger" 2>&1
     atomics_expect_fail sp-skew "$tmp/skew.ledger" single $l4 || fail=1
+    nm=$((nm + 1))
+    # The race oracles' negative controls, reported, not gated (they depend on scheduling): an
+    # exclusive loop as a plain load and store (lost updates), and an 8-byte store split into
+    # two 4-byte stores (torn values, seen by the relaxed 8-byte load).
+    report_race() {
+      local name=$1 id=$2 m=$tmp/mut/$1
+      link "$m" "$t" || { bad "mutant $name: does not build"; return; }
+      on $ref "$m/driver" race $ref "$race_m" "$id" > "$m/ledger" 2>&1
+      if grep -q "^RUN race $id [^ ]* fail" "$m/ledger"; then
+        echo "race control $name: detected ($(grep -m1 "^RUN race $id" "$m/ledger" | cut -d' ' -f6- | cut -c1-120))"
+      elif grep -q "^RUN race $id [^ ]* done" "$m/ledger"; then
+        echo "race control $name: not detected in this run (reported, not gated)"
+      else bad "race control $name: no race record"; fi
+    }
+    mutant race-plain-rmw atomics.s $b4 's/^\tldxr /\tldr /1' \
+        's/^\tstxr (w\d+), (w\d+), (\[x\d+\])$/\tstr \2, \3\n\tmovz \1, #0, lsl #0/1' &&
+      report_race race-plain-rmw $b4
+    s8=store.8.relaxed.-.baseline
+    mutant race-split-store atomics.s $s8 \
+        's/^\tstr x(\d+), \[(x\d+)\]$/\tstr w\1, [\2]\n\tror x\1, x\1, #32\n\tstr w\1, [\2, #4]\n\tror x\1, x\1, #32/1' &&
+      report_race race-split-store $s8
+    # A race budget too small to run every oracle is refused, not recorded as done.
+    if on $ref "$t/driver" race $ref 1 $b4 > "$tmp/m1.ledger" 2>&1 || grep -q '^RUN race' "$tmp/m1.ledger"; then
+      bad "the driver accepts the race budget M=1"
+    fi
     nm=$((nm + 1))
     # The matrix check refuses a matrix one row short, and one with an illegal row.
     head -n -1 "$dir/matrix.txt" > "$tmp/m-short.txt"
@@ -232,6 +277,7 @@ for seed in "${seeds[@]}"; do
 
   # The real run.
   : > "$t/ledger"
+  sigill_cpus=""
   declare -A seen_set=()
   race_cpus=()
   for c in "${cpus[@]}"; do
@@ -260,6 +306,7 @@ for seed in "${seeds[@]}"; do
       [ "$mode" = long ] && race_cpus+=("$c")
     fi
     if [ -n "$qemu" ] && [ "$hl$hr" != 11 ]; then
+      sigill_cpus="${sigill_cpus:+$sigill_cpus,}$c:$hl$hr"
       on "$c" "$t/driver" sigill "$c" > "$t/sigill-$c.log" 2>&1
       python3 -I "$dir/matrix.py" sigill "$t/sigill-$c.log" "$c" "$hl" "$hr" >> "$t/ledger"
     fi
@@ -276,13 +323,15 @@ for seed in "${seeds[@]}"; do
   allow=no-lse,no-rcpc
   [ -z "$qemu" ] && [ ${#want_features[@]} -gt 0 ] && allow=""
   checks="single canary forced retry race"
-  if [ -n "$qemu" ]; then checks="$checks sigill"
+  if [ -n "$qemu" ]; then
+    checks="$checks sigill"
+    [ -n "$sigill_cpus" ] || bad "no model lacks LSE or LRCPC, so SIGILL is not checked"
   else
-    python3 -I "$dir/matrix.py" required sigill | sed 's/^/RUN sigill /; s/$/ native skip native/' >> "$t/ledger"
-    echo "a64-atomics: sigill: recorded skip native for every case (D4: QEMU only)"
+    echo "a64-atomics: sigill: not run natively (D4: QEMU only)"
   fi
+  join() { python3 -I "$dir/matrix.py" join "$1" "$2" --allow-skip "$allow" --cpus "$sigill_cpus"; }
   for k in $checks; do
-    python3 -I "$dir/matrix.py" join "$k" "$t/ledger" --allow-skip "$allow" || bad "seed $seed: $k: coverage"
+    join "$k" "$t/ledger" || bad "seed $seed: $k: coverage"
   done
 
   if [ "$seed" = "${seeds[0]}" ]; then
@@ -292,13 +341,19 @@ for seed in "${seeds[@]}"; do
       awk -v k="$k" -v c="$case1" '!($2 == k && $3 == c)' "$t/ledger" > "$tmp/l-removed"
       awk -v k="$k" -v c="$case1" '{ print } $2 == k && $3 == c && !d { print; d = 1 }' "$t/ledger" > "$tmp/l-dup"
       awk -v k="$k" -v c="$case1" '$2 == k && $3 == c && $5 == "done" { $5 = "skip no-lse" } { print }' "$t/ledger" > "$tmp/l-skip"
-      for v in removed dup skip; do
-        if python3 -I "$dir/matrix.py" join "$k" "$tmp/l-$v" --allow-skip "$allow" > /dev/null; then
-          bad "the $k join accepts its ledger with $case1 $v"
-        fi
+      awk -v k="$k" -v c="$case1" '$2 == k && $3 == c && $5 == "done" { print $1, $2, $3, $4, $5; next } { print }' "$t/ledger" > "$tmp/l-noevidence"
+      for v in removed dup skip noevidence; do
+        if join "$k" "$tmp/l-$v" > /dev/null; then bad "the $k join accepts its ledger with $case1 $v"; fi
         nm=$((nm + 1))
       done
     done
+    if [ -n "$qemu" ]; then
+      # Every model's SIGILL records are required: the last model's removed must fail.
+      lastc=${sigill_cpus##*,}; lastc=${lastc%%:*}
+      awk -v c="$lastc" '!($2 == "sigill" && $4 == c)' "$t/ledger" > "$tmp/l-nomodel"
+      if join sigill "$tmp/l-nomodel" > /dev/null; then bad "the sigill join accepts its ledger without $lastc"; fi
+      nm=$((nm + 1))
+    fi
     echo "a64-atomics: $nm self-tests run"
   fi
 done

@@ -4315,34 +4315,48 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   `lse+rcpc` is the block on the one path the operation reads (same text, clobbers and roles).
 * **The ledger.** Every check writes a line `RUN <check> <case> <cpu> done|fail|skip` per
   execution case: `single` and `race` per row, `canary` per row, placement and exit, `forced`
-  and `retry` per weak and loop row, `sigill`, `gcc` per row and compiler, `litmus` per test,
-  width and path. `matrix.py join` fails on a required case with no `done` (a skip never
-  satisfies one), on a failure, a duplicate, an unknown case, or a skip the environment does not
-  allow.
+  and `retry` per weak and loop row, `sigill` per row and model (`ROW@MODEL`), `gcc` per row
+  and compiler, `litmus` per test, width and path. A `done` carries its evidence: the calls
+  checked (per thread, for a race), the SIGILL report, the two instruction counts, or the
+  instances and the batch's control count. `matrix.py join` fails on a required case with no
+  `done` (a skip never satisfies one), on a `done` without its evidence, on a failure, a
+  duplicate, an unknown case, a `sigill` case recorded on another model, or a skip the
+  environment does not allow; each script shows its joins refusing a ledger with a record
+  removed, repeated, made a skip or stripped of its evidence.
 * **`run.sh`: the functional checks.** Each row is a function, its registers drawn from the
   seed, called through `call.S` (reentrant: `x0`–`x29` and NZCV in and out). `driver.c` checks,
   at every naturally aligned placement in a 64-byte region of directed canary bytes and on every
   exit (success, compare mismatch, forced store failure), the result zero-extended, the object
   and expected slot against C (cross-checked with GCC's builtins), every canary byte, every
-  register outside the clobbers, NZCV and `sp`. The forced copy clears the monitor before the
+  register outside the clobbers, NZCV and `sp`, first with eight directed values (among them two
+  whose bytes are all distinct, so a lost or moved byte shows) and then with random ones. A weak
+  compare-exchange that fails spuriously on the success exit is checked as a failure and only
+  then retried, at most eight times. The forced copy clears the monitor before the
   weak compare-exchange's store-exclusive and stores a poison to the slot before the writeback,
   so a missing writeback leaves the poison. The retry copy writes an interference value to the
   object once, before the store-exclusive, so a loop that does not retry (or exits on a failed
-  store) returns the wrong old value. Four-thread races check every returned value (multisets
+  store) returns the wrong old value; a strong compare-exchange must also succeed after a retry
+  whose interference value is the expected one. Four-thread races check every returned value (multisets
   for add, sub, exchange and compare-exchange increments, lane histories for xor, or and and, the
-  NOT counts for nand with an odd total, and no torn values for loads and stores). Under QEMU,
+  NOT counts for nand with an odd total, and no torn values for loads and stores), with at least
+  64 calls a thread, every thread's count in the ledger. Under QEMU,
   `sigill` runs every row once on each model lacking a feature: a row the mapping says uses LSE
   or `ldapr` must fault at its first such instruction, and no baseline row may fault; natively
   it is not run. Mutants of single rows' functions (widened writebacks and stores, a
   sign-extending load, `fetch_add` returning the new value, a stray register write or flag
   setting, a missing writeback, a plain load and store for an exclusive loop, a strong
-  compare-exchange with the weak exit, LSE in a baseline row, a plain load for an LSE one), an
-  `sp` skew, and broken ledgers and matrices must each fail their named check first.
+  compare-exchange with the weak exit or failing after a successful retry, a weak one whose
+  store-exclusive always fails, LSE in a baseline row, a plain load for an LSE one), an `sp`
+  skew, a race budget too small, and broken ledgers and matrices must each fail their named
+  check first. The race oracles' controls (an exclusive loop as a plain load and store, an
+  8-byte store split in two) run through `race` and are reported, not gated: lost updates and
+  torn values depend on scheduling.
 * **`compare.sh`: GCC.** Every row's function against GCC's `__atomic` builtin (`-O2
   -mno-outline-atomics`, the path's `-march`): the access sequence (mnemonics with their size
   suffixes, register widths, barrier operands, LSE zero destinations), the loop shape (the
-  retry loop the instruction family requires, on both sides) and calls must be equal. Fifteen
-  mutants must each fail on exactly their row, with their key named. GCC 15.2 (Arm's and
+  retry loop the instruction family requires, on both sides) and calls (a branch whose target
+  is outside the function counts as one) must be equal. Sixteen mutants must each fail on
+  exactly their row, with their key named. GCC 15.2 (Arm's and
   Ubuntu's) agrees on every row; the arm job runs GCC 13.3.
 * **`litmus.sh`: ordering.** A litmus7-style engine (`litmus.c`) runs rounds of K instances,
   each on cache lines of its own at random lines of an arena, two pinned threads running their
@@ -4358,7 +4372,10 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   runner); under QEMU, MP is functional only, and SB gates only on a qualified version and
   model. The mutants (one ordering weakened or one barrier dropped) are reported, never gated,
   and count only where the batch is sensitive and, for MP, the control of the mutated side
-  observed (`mp_wfence` for a reader's acquire, `mp_rfence` for a writer's release).
+  observed (`mp_wfence` for a reader's acquire, `mp_rfence` for a writer's release). The
+  decision reads every count from the histograms and refuses results whose histograms are
+  inconsistent, that lack a batch's control, repeat a test, or differ from the plan of batches
+  the script ran.
 * **The knobs** came from two hosted runs of the probe workflow (not merged). Run 50666811256
   swept 24 configurations of the controls on the `ubuntu-24.04-arm` runner (a Neoverse N2, 4
   CPUs) and chose K 4096, a shuffled order, stride 31 and a reader warm-up: `mp_plain` observed
@@ -4371,7 +4388,10 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
 * **QEMU.** Under QEMU the scripts read the models from `-cpu help`. A QEMU version may gate
   store buffering only on the models of a record, matched exactly against `--version`'s first
   line; `litmus.sh qualify` prints the record when every SB test is free of forbidden outcomes
-  and `sb_plain` observes on a candidate model in every batch at the long budget:
+  and `sb_plain` observes on a candidate model in every batch at the long budget, and the kept
+  models include one with LSE and one with LRCPC. QEMU 10.2.1 never gates or qualifies (its
+  `sb.sc` shows forbidden outcomes), whatever the records say. If a qualified model set does not
+  cover LSE and LRCPC, `neoverse-n1` runs SB too, reporting only:
 
 ```
 Qualified QEMU (store buffering): "qemu-aarch64 version 11.1.4": cortex-a53 cortex-a72 cortex-a78ae

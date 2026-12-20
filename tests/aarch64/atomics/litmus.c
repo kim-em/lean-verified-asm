@@ -45,6 +45,8 @@
                  [-cpus a,b] [-n instances] [-t seconds] [-w width] [-seed s] [-label text]
                  [-delay d0:d1] TEST...
    -delay paces each thread: thread t runs d_t nops before each instance (default 0:0).
+   -selftest drop|range breaks one result record per round after the run (the sentinel left, or
+   the value 2), which the count must refuse (exit 3): the count check's negative controls.
    Each batch stops after at least n instances or t seconds, whichever comes first, and prints
      LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
        rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden|mutant label=<text>
@@ -77,6 +79,7 @@ struct cfg {
   double secs;
   uint64_t seed;
   const char *label;
+  int selftest;        /* the count check's negative controls: 1 drops a result record, 2 writes 2 */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -354,6 +357,7 @@ static void *work(void *arg) {
     if (b->c->warm) warm(b, t);
     barrier(&b->bar, &sense);            /* start */
     if (b->k) b->k(b, t); else gkern(b, t);
+    if (b->c->selftest && t == 1) b->res1[b->visit[0]] = b->c->selftest == 1 ? SENTINEL : 2;
     barrier(&b->bar, &sense);            /* completion */
     if (t == 0) count(b);
   }
@@ -429,7 +433,7 @@ static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b =
 static int usage(void) {
   fprintf(stderr, "usage: litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range] TEST...\n");
   return 2;
 }
 
@@ -462,6 +466,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(o, "-w")) c.width = (unsigned)strtoul(v, 0, 10);
     else if (!strcmp(o, "-seed")) c.seed = strtoull(v, 0, 10);
     else if (!strcmp(o, "-label")) c.label = v;
+    else if (!strcmp(o, "-selftest")) {
+      if (!strcmp(v, "drop")) c.selftest = 1; else if (!strcmp(v, "range")) c.selftest = 2; else return usage();
+    }
     else if (!strcmp(o, "-delay")) {
       if (sscanf(v, "%u:%u", &c.delay[0], &c.delay[1]) != 2) return usage();
     }
