@@ -209,7 +209,8 @@ for seed in "${seeds[@]}"; do
       atomics_mutate "$t/$file" "$m/$file" "$(fname $p "$id")" "$@" || { control "$name" missed "the edit does not apply"; return 1; }
     }
     # failed LEDGER CHECK CASE: the reason of CASE's first failure in LEDGER, if any.
-    failed() { grep -m1 -E "^RUN $2 $3 [^ ]+ fail " "$1" | cut -d' ' -f6-; }
+    # failed LEDGER CHECK CASE [CPU]: ... on CPU (default any).
+    failed() { grep -m1 -E "^RUN $2 $3 ${4:-[^ ]+} fail " "$1" | cut -d' ' -f6-; }
     # expect NAME MODE CPU ROW (CHECK CASE)...: link the mutant, run the driver (MODE single,
     # race or sigill), which must exit 0 with the row's report whole (matrix.py report: every
     # case of the row once, done with the budget's evidence or failed; sigill: a whole report),
@@ -226,11 +227,11 @@ for seed in "${seeds[@]}"; do
         *) on "$c" "$m/driver" single "$c" "$reps" "$id" > "$m/ledger" 2>&1 || st=$?; rec=single ;;
       esac
       [ $st -eq 0 ] || { control "$name" missed "the run exited $st: $(tail -1 "$m/ledger" | cut -c1-100)"; return; }
-      if [ $rec != sigill ] && ! r=$(python3 -I "$dir/matrix.py" report "$m/ledger" "$id" $rec --reps "$reps" --race-m "$race_m"); then
+      if [ $rec != sigill ] && ! r=$(python3 -I "$dir/matrix.py" report "$m/ledger" "$id" $rec "$c" --reps "$reps" --race-m "$race_m"); then
         control "$name" missed "the row's report is not whole: $(head -1 <<< "$r")"; return
       fi
       while [ $# -gt 0 ]; do
-        r=$(failed "$m/ledger" "$1" "$2")
+        r=$(failed "$m/ledger" "$1" "$2" "$c")
         if [ -n "$r" ]; then why="${why:+$why <|> }$1 $2: $r"
         else ok=0; why="${why:+$why <|> }not $1 $2: $(grep -m1 -E "^RUN $1 $2 " "$m/ledger" | cut -d' ' -f5- | cut -c1-100)"; fi
         shift 2
@@ -335,13 +336,19 @@ for seed in "${seeds[@]}"; do
       expect race-load-stale race $ref $ld8 race $ld8
     # The atomicity controls, reported, not gated (they depend on scheduling): an exclusive
     # loop as a plain load and store (lost updates), an 8-byte store split in two (torn values).
+    # report_race NAME ROW: as expect, the driver exiting 0 with the row's race report whole;
+    # then caught if it failed, reported if it is done.
     report_race() {
-      local name=$1 id=$2 m=$tmp/mut/$1 r
+      local name=$1 id=$2 m=$tmp/mut/$1 r st=0
       link "$m" "$t" || { control "$name" missed "does not build"; return; }
-      on $ref "$m/driver" race $ref "$race_m" "$id" > "$m/ledger" 2>&1
-      r=$(failed "$m/ledger" race "$id")
+      on $ref "$m/driver" race $ref "$race_m" "$id" > "$m/ledger" 2>&1 || st=$?
+      [ $st -eq 0 ] || { control "$name" missed "the run exited $st: $(tail -1 "$m/ledger" | cut -c1-100)"; return; }
+      if ! r=$(python3 -I "$dir/matrix.py" report "$m/ledger" "$id" race $ref --reps "$reps" --race-m "$race_m"); then
+        control "$name" missed "the row's report is not whole: $(head -1 <<< "$r")"; return
+      fi
+      r=$(failed "$m/ledger" race "$id" $ref)
       if [ -n "$r" ]; then control "$name" caught "$r"
-      elif grep -q "^RUN race $id [^ ]* done" "$m/ledger"; then
+      elif grep -q "^RUN race $id $ref done" "$m/ledger"; then
         echo "$name reported" >> "$tmp/controls"; echo "control $name: not detected in this run (reported, not gated)"
       else control "$name" missed "no race record"; fi
     }
@@ -530,13 +537,23 @@ for seed in "${seeds[@]}"; do
     awk -v c="$c4" -v u="$ref" -v e="$rk" '$2 == "retry" && $3 == c && $4 == u { $6 = e } { print }' "$t/ledger" > "$tmp/l-retry-kinds"
     if d=$(join retry "$tmp/l-retry-kinds"); then control retry-kinds missed "${rk:-no record} accepted"
     else control retry-kinds caught "$(diags "$d" 1)"; fi
+    # A load race's record from a driver that publishes once, not twice, after the race, in
+    # place of the clean one.
+    mkdir -p "$tmp/mut/race-onepub"
+    LXA_ATOMICS_SELFTEST=onepub on $ref "$t/driver" race $ref "$race_m" $ld8 > "$tmp/mut/race-onepub/ledger" 2>&1
+    rk=$(grep -m1 "^RUN race $ld8 $ref done " "$tmp/mut/race-onepub/ledger" | cut -d' ' -f6-)
+    awk -v c="$ld8" -v e="$rk" '$2 == "race" && $3 == c { NF = 5; $6 = e } { print }' "$t/ledger" > "$tmp/l-race-onepub"
+    if d=$(join race "$tmp/l-race-onepub"); then control race-onepub missed "${rk:-no record} accepted"
+    else control race-onepub caught "$(diags "$d" 1)"; fi
     # A mutant's report with one placement missing, and with a targeted case also done: neither
     # is a whole report.
     mw=$tmp/mut/cas-writeback-wide/ledger
     grep -v -F "RUN canary $w1@1@mismatch " "$mw" > "$tmp/r-placement"
     { cat "$mw"; echo "RUN canary $w1@0@mismatch $ref done calls=$((8 + reps))"; } > "$tmp/r-contradict"
-    for v in placement contradict; do
-      if d=$(python3 -I "$dir/matrix.py" report "$tmp/r-$v" $w1 single --reps "$reps" --race-m "$race_m"); then control "mutant-$v" missed "accepted"
+    # ... and with one record on another CPU.
+    awk -v c="$w1@2@mismatch" '$2 == "canary" && $3 == c { $4 = "cortex-a53" } { print }' "$mw" > "$tmp/r-cpu"
+    for v in placement contradict cpu; do
+      if d=$(python3 -I "$dir/matrix.py" report "$tmp/r-$v" $w1 single $ref --reps "$reps" --race-m "$race_m"); then control "mutant-$v" missed "accepted"
       else control "mutant-$v" caught "$(diags "$d" 1)"; fi
     done
     # A canary record of a compare-exchange's mismatch exit with the directed values only (not

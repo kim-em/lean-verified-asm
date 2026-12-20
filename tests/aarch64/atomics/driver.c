@@ -15,15 +15,17 @@
 
    Every failure names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The claims and their
    controls"). LXA_ATOMICS_SELFTEST breaks one of the driver's own checks for run.sh's controls
-   (`cmodel`, `reorder`, `exit`, `retrykind`: see `selftest` below), and LXA_ATOMICS_SIGILL_STOP stops sigill
-   early.
+   (`cmodel`, `reorder`, `exit`, `retrykind`, `onepub`: see `selftest` below), and
+   LXA_ATOMICS_SIGILL_STOP stops sigill early.
 
    Every check's result is a ledger line, `RUN <check> <case> <cpu> done EVIDENCE|fail <why>|skip
    <why>` (tests/aarch64/atomics/matrix.py join reads them, and refuses a done without its
    evidence): `calls=N` (the checked calls, counted per kind of call) for single, canary,
    forced and retry (a strong compare-exchange's retry `calls=RETRYOK,RETRY`, each kind's
-   apart), and `calls=a,b,c,d` (each thread's) for race. The driver itself exits 0 unless the harness is
-   broken (2: a usage error or M below 64).
+   apart), and `calls=a,b,c,d` (each thread's) for race, a load or store race adding
+   `sync=a,b,c,d` (each thread's synchronized calls after it: thread 0's publications, the
+   readers' checked loads). The driver itself exits 0 unless the harness is broken (2: a usage
+   error or M below 64).
 
    single: per row, at every naturally aligned offset of its object in the first 16 bytes of a
    64-byte region of directed canary bytes (0xC0 ^ i; the expected slot's region 0xE0 ^ i), on
@@ -125,7 +127,8 @@ static int hw_lse, hw_rcpc;
    fetch_nand computes fetch_and), `reorder` (an exchange race's first round replaced by a whole
    chain that visits thread 0's second exchange before its first), `exit` (exit 1 after a
    complete report: run.sh checks every driver's exit status) and `retrykind` (a strong
-   compare-exchange's retryok calls made as retry calls). */
+   compare-exchange's retryok calls made as retry calls) and `onepub` (a load or store race's
+   synchronized reads after one publication, not two). */
 static const char *selftest = "";
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -434,7 +437,9 @@ struct rctx {
   uint64_t init;
   uint64_t *got;                 /* the values returned */
   int ngot;
-  long calls;                    /* the block calls this thread made */
+  long calls;                    /* the block calls this thread made in the race */
+  long sync;                     /* load and store: its synchronized calls after the race (the
+                                    publications, thread 0; the checked reads, the readers) */
   char err[256];
   pthread_barrier_t *bar;
   int xr, xrounds;               /* exchange: the operations a thread makes per round, the rounds */
@@ -452,6 +457,7 @@ static uint64_t pat(int k, uint64_t m) {
 }
 
 static int cpus[4], ncpus;
+#define NPUB 2   /* the load and store races' synchronized publications (p1, then p2) */
 
 static uint64_t call1(const struct arow *r, unsigned char *obj, unsigned char *slot, uint64_t v, uint64_t *res) {
   uint64_t in[31] = {0}, out[33];
@@ -576,12 +582,14 @@ static void *racer(void *arg) {
     const struct arow *ld = r->op == LOAD ? r : c->peer, *st = r->op == STORE ? r : c->peer;
     pthread_barrier_wait(c->bar);
     if (c->t == 0) c->fins[0] = rd(c->obj, n);
-    for (int k = 1; k <= 2; k++) {
+    /* (The `onepub` self-test publishes p1 only.) */
+    const int npub = strcmp(selftest, "onepub") ? NPUB : 1;
+    for (int k = 1; k <= npub; k++) {
       pthread_barrier_wait(c->bar);
-      if (c->t == 0) call1(st, c->obj, slot, pat(k, m), NULL);
+      if (c->t == 0) { call1(st, c->obj, slot, pat(k, m), NULL); c->sync++; }
       pthread_barrier_wait(c->bar);
       if (c->t >= 2) {
-        call1(ld, c->obj, slot, 0, &res);
+        call1(ld, c->obj, slot, 0, &res); c->sync++;
         if (res != pat(k, m))
           TFAIL("[claim race.load-sync] thread %d loaded %#llx after the publication of %#llx", c->t,
                 (unsigned long long)res, (unsigned long long)pat(k, m));
@@ -603,7 +611,8 @@ static const struct arow *find(const char *id) {
 
 static const char *pathname(int p) { return p == BASELINE ? "baseline" : p == RCPC ? "rcpc" : "lse"; }
 
-static long race_calls[4];   /* the last race1's block calls per thread (the ledger's evidence) */
+static long race_calls[4], race_sync[4];   /* the last race1's block calls per thread, in the race
+                                              and synchronized after it (the ledger's evidence) */
 static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   const int n = r->size;
   const uint64_t m = maskof(n);
@@ -649,7 +658,7 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
     RFAIL("[claim race.store] final %#llx is no writer's pattern (%#llx, %#llx)", (unsigned long long)fins[0],
           (unsigned long long)pat(1, m), (unsigned long long)pat(2, m));
   for (int t = 0; t < 4 && !res; t++) if (c[t].err[0]) RFAIL("%s", c[t].err);   /* [relay] tagged by TFAIL */
-  for (int t = 0; t < 4; t++) race_calls[t] = c[t].calls;
+  for (int t = 0; t < 4; t++) { race_calls[t] = c[t].calls; race_sync[t] = c[t].sync; }
   uint64_t fin = rd(obj, n);
   if (!res && r->op == EXCHANGE && !strcmp(selftest, "reorder")) {
     /* The control: round 0 replaced by one whole chain from 0 through every exchange, thread 0's
@@ -752,6 +761,9 @@ static int race(int M, const char *only) {
     char buf[400];
     const char *f = race1(r, M, buf, sizeof buf);
     if (f) printf("RUN race %s %s fail %s\n", r->id, cpu, f);
+    else if (r->op == LOAD || r->op == STORE)
+      printf("RUN race %s %s done calls=%ld,%ld,%ld,%ld sync=%ld,%ld,%ld,%ld\n", r->id, cpu, race_calls[0], race_calls[1],
+             race_calls[2], race_calls[3], race_sync[0], race_sync[1], race_sync[2], race_sync[3]);
     else printf("RUN race %s %s done calls=%ld,%ld,%ld,%ld\n", r->id, cpu, race_calls[0], race_calls[1],
                 race_calls[2], race_calls[3]);
     fflush(stdout);

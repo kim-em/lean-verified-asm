@@ -11,8 +11,8 @@ Usage:
   matrix.py join CHECK LEDGER [--compilers A,B] [--cpus CPU:LR,...] [--allow-skip R,R]
                 [--reps R] [--race-m M] [--mutant CASE]   the verdict
   matrix.py sigill LOG CPU HAS_LSE HAS_RCPC   the driver's SIGILL report as ledger lines
-  matrix.py report LEDGER ROW single|race --reps R --race-m M   a control's driver run of ROW, whole
-  matrix.py claims DOC SCRIPT CONTROLS [qemu] [ran-only] [--src FILE...]   the claims, their sites and controls
+  matrix.py report LEDGER ROW single|race CPU --reps R --race-m M   a control's driver run of ROW, whole
+  matrix.py claims DOC SCRIPT CONTROLS [qemu] [pre-batch] [--src FILE...]   the claims, their sites and controls
   matrix.py litmus-gated              the gated litmus tests and their paths (a Python literal)
   matrix.py litmus-mutants            their mutants, by test and path (a Python literal)
 
@@ -118,7 +118,8 @@ def expect(r):
 
 # The evidence a `done` must carry, exactly these fields in this order: `calls=N` (the checked
 # calls), `calls=A,B,C,D` (each race thread's), `report=no|yes@OFFSET` (sigill), `insns=OURS,GCC`
-# (gcc), `n=N control=NAME:C` (litmus: the instances, and the batch's first control's relaxed
+# (gcc; a load or store race also `sync=A,B,C,D`, each thread's synchronized calls after it),
+# `n=N control=NAME:C` (litmus: the instances, and the batch's first control's relaxed
 # count). Counts are positive, but a control's count, which may be 0. For single, canary, forced,
 # retry and race, the counts must be the ones the driver's budget (REPS, M) gives the case (calls()).
 EVIDENCE = {'single': 'calls=N', 'canary': 'calls=N', 'forced': 'calls=N', 'retry': 'calls=N',
@@ -127,6 +128,8 @@ EVIDENCE = {'single': 'calls=N', 'canary': 'calls=N', 'forced': 'calls=N', 'retr
 LITMUS_CONTROLS = ['mp_plain', 'sb_plain']
 NDIRECTED = 8   # the driver's directed values (driver.c)
 RACE_MIN_M = 64 # the driver's least race M
+NPUB = 2        # the load and store races' synchronized publications (driver.c)
+SYNC = (NPUB, 0, NPUB, NPUB)   # each thread's synchronized calls: publisher, writer, two readers
 
 
 def pos(x): return x.isdigit() and int(x) > 0
@@ -141,6 +144,12 @@ def evidence_ok(check, words, case=''):
             return False
         name, _, c = words[1][len('control='):].partition(':')
         return pos(words[0][2:]) and name in LITMUS_CONTROLS and c.isdigit()
+    if check == 'race' and case.split('.')[0] in ('load', 'store'):
+        # calls=... sync=a,b,c,d: each thread's synchronized calls after the race (counts_ok
+        # judges them).
+        s = words[1].split('=', 1) if len(words) == 2 else ['']
+        if s[0] != 'sync' or len(s[1].split(',')) != 4 or not all(x.isdigit() for x in s[1].split(',')): return False
+        words = words[:1]
     if len(words) != 1: return False
     key, _, v = words[0].partition('=')
     if key != EVIDENCE[check].split('=')[0]: return False
@@ -191,6 +200,16 @@ def calls(check, case, reps, M):
             out.append((c, None if op.startswith('cas') else c))
         return out
     return None
+
+
+def counts_ok(check, case, words, budget):
+    """A roster record's counts (its evidence, already well formed) against the budget: each
+    count in calls()'s range, and a load or store race's synchronized calls exactly SYNC (thread
+    0 publishes NPUB times, the other writer not at all, each reader loads each publication)."""
+    got = words[0][len('calls='):].split(',')
+    if not all(lo <= int(x) and (hi is None or int(x) <= hi) for x, (lo, hi) in zip(got, calls(check, case, *budget))):
+        return False
+    return len(words) < 2 or words[1] == 'sync=' + ','.join(map(str, SYNC))
 
 
 def must_fault(r, lse, rcpc):
@@ -289,9 +308,10 @@ def opt(args, name):
 ROSTER = ('single', 'canary', 'forced', 'retry', 'race')
 
 
-def report(ledger, row, mode, budget):
-    """A negative control's driver run of ROW (MODE single: single, canary, forced and retry;
-    race: race) as a whole: every case of ROW those checks require has exactly one record, `done`
+def report(ledger, row, mode, cpu, budget):
+    """A negative control's driver run of ROW on CPU (MODE single: single, canary, forced and
+    retry; race: race) as a whole: every record on CPU, and every case of ROW those checks
+    require has exactly one record, `done`
     with its evidence and the budget's counts or a tagged `fail`; no other case, no skip, no
     second record (so no case both done and failed). Exit 1, naming what is wrong, if not."""
     checks = ['race'] if mode == 'race' else ['single', 'canary', 'forced', 'retry']
@@ -301,12 +321,12 @@ def report(ledger, row, mode, budget):
         w = line.split()
         if len(w) < 5 or w[0] != 'RUN' or w[1] not in checks: continue
         key = (w[1], w[2])
+        if w[3] != cpu: errs.append(f'[claim join.mutant] line {n}: {w[1]} {w[2]} recorded on {w[3]}, not on {cpu}'); continue
         if key not in req: errs.append(f'[claim join.mutant] line {n}: {w[1]} {w[2]} is not a case of {row}'); continue
         seen[key] = seen.get(key, 0) + 1
         if seen[key] == 2: errs.append(f'[claim join.mutant] line {n}: {w[1]} {w[2]}: a second record (done and failed, or twice)')
         if w[4] == 'done':
-            ok = evidence_ok(w[1], w[5:], w[2]) and all(lo <= int(x) and (hi is None or int(x) <= hi) for x, (lo, hi) in
-                                                        zip(w[5][len('calls='):].split(','), calls(w[1], w[2], *budget)))
+            ok = evidence_ok(w[1], w[5:], w[2]) and counts_ok(w[1], w[2], w[5:], budget)
             if not ok: errs.append(f'[claim join.mutant] line {n}: {w[1]} {w[2]}: done without the budget\'s evidence: {" ".join(w[5:])}')
         elif w[4] == 'fail':
             if not CLAIM.search(line): errs.append(f'[claim claims.untagged] line {n}: a failure that names no claim')
@@ -353,10 +373,10 @@ def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None):
         elif status == 'done':
             if not evidence_ok(check, w[5:], case):
                 errs.append(f'[claim join.evidence] line {n}: {case} on {cpu}: done without its evidence ({EVIDENCE[check]})')
-            elif check in ROSTER and not all(lo <= int(x) and (hi is None or int(x) <= hi) for x, (lo, hi) in
-                                             zip(w[5][len('calls='):].split(','), calls(check, case, *budget))):
+            elif check in ROSTER and not counts_ok(check, case, w[5:], budget):
                 want = ','.join(f'{lo}' if lo == hi else f'{lo}..{hi or ""}' for lo, hi in calls(check, case, *budget))
-                errs.append(f'[claim join.calls] line {n}: {case} on {cpu}: {w[5]}, but its budget gives calls={want}')
+                sync = ' sync=' + ','.join(map(str, SYNC)) if len(w) > 6 else ''
+                errs.append(f'[claim join.calls] line {n}: {case} on {cpu}: {" ".join(w[5:])}, but its budget gives calls={want}{sync}')
             else: done.add(case)
         elif status == 'fail' and case == mutant:
             mfail.append(line.strip())
@@ -448,7 +468,7 @@ def scan(paths):
     return ids, untagged
 
 
-CONTROL = re.compile(r'^`(\w+):([\w.-]+)`(?: \((QEMU|reported)\))?$')
+CONTROL = re.compile(r'^`(\w+):([\w.-]+)`(?: \((QEMU|reported|after)\))?$')
 SCRIPTS = ('run', 'compare', 'litmus')   # the scripts that run controls and check their own
 SEP = '<|>'                              # between a control's per-case diagnostics
 
@@ -467,8 +487,9 @@ def claims(doc, script, controls, tags, srcs=None):
       - each control's owner is one of SCRIPTS, and each of a caught control's per-case
         diagnostics (separated by SEP) names its claim;
       - the scanner flags each of its patterns' examples (sites_selftest).
-    With the tag ran-only (a verdict issued before every control has run: litmus.sh qualify, and
-    every litmus run before its batches) a listed control that did not run is not an error."""
+    With the tag pre-batch (litmus.sh before its batches, so before qualify's verdict) only the
+    controls flagged `(after)`, which run after the batches, may not have run: every other
+    control of SCRIPT must have."""
     root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
     paths = srcs if srcs else [os.path.join(root, f) for f in SOURCES]
     lines = open(doc).read().split('\n')
@@ -510,7 +531,8 @@ def claims(doc, script, controls, tags, srcs=None):
             mine += 1
             st, diag = got.get(name, (None, ''))
             if st is None:
-                if 'ran-only' not in tags: errs.append(f'[claim claims.control] claim {cid}: control {name} did not run')
+                if not ('pre-batch' in tags and flag == 'after'):
+                    errs.append(f'[claim claims.control] claim {cid}: control {name} did not run')
                 continue
             elif st == 'reported' and flag == 'reported': continue
             elif st == 'caught' and flag == 'reported' and CLAIM.search(diag): continue   # any claim of the race
@@ -563,7 +585,7 @@ def main(a):
         srcs = rest[rest.index('--src') + 1:] if '--src' in rest else None
         sys.exit(claims(a[1], a[2], a[3], rest[:rest.index('--src')] if srcs else rest, srcs))
     elif a[0] == 'report':
-        sys.exit(report(a[1], a[2], a[3], (int(opt(a, '--reps')[0]), int(opt(a, '--race-m')[0]))))
+        sys.exit(report(a[1], a[2], a[3], a[4], (int(opt(a, '--reps')[0]), int(opt(a, '--race-m')[0]))))
     elif a[0] == 'litmus-gated':
         print(repr(LITMUS))
     elif a[0] == 'litmus-mutants':

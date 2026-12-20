@@ -96,7 +96,7 @@
 # record removed, repeated, without its evidence or without its control field, and `matrix.py
 # claims` must find the claims table equal to the sources' ids and every control of litmus.sh
 # caught by its own claim; the controls that run before the batches are checked so (`matrix.py
-# claims ... ran-only`) before any batch runs, and so before qualify issues a record. Each quick,
+# claims ... pre-batch`: all of them, but those flagged `(after)`) before any batch runs, and so before qualify issues a record. Each quick,
 # long and qualify run generates into a fresh OUTDIR/work (removed first), so nothing a previous
 # run left is reused.
 #
@@ -148,9 +148,13 @@ import re, sys, collections
 # decide.py qualify QLINE RESULTS PLAN
 # decide.py probe-batch PHASE REP TEST... < LINES     (the probes: one batch's lines, as TSV rows)
 # decide.py probe-verdict RESULTS SUMMARY MODE CHOSEN (the probes' summary and sanity verdict)
-# Exit 0 (pass), 1 (a gating failure, or no qualification), 3 (results that are not evidence:
-# malformed, inconsistent, duplicated, missing a matched control, or not the plan). Every
-# diagnostic names its claim (docs/ASM-aarch64.md, "The claims and their controls").
+# Exit 0 (pass), 4 (NEGATIVE: a gating failure, no qualification, a forbidden sanity outcome),
+# 3 (results that are not evidence: malformed, inconsistent, duplicated, missing a matched
+# control, or not the plan). Any other status (Python's 1 for an exception) is a crash, never a
+# verdict; and each verdict prints its line (`No gating failure.`, `QUALIFIES:`, `DOES NOT
+# QUALIFY:`), which the callers require. Every diagnostic names its claim (docs/ASM-aarch64.md,
+# "The claims and their controls").
+NEGATIVE = 4
 RX = re.compile(r'^LITMUS (\S+) w=(\d+) cfg=(\S+) cpus=(\S+) n=(\d+) rounds=(\d+) 00:(\d+) 01:(\d+) '
                 r'10:(\d+) 11:(\d+) relaxed=(\d+) kind=(\S+) budget=n:(\d+),t:([0-9.]+) stop=([nt]) '
                 r'elapsed=([0-9.]+) label=(\S+)$')
@@ -165,7 +169,6 @@ def excluded(qline):
 MP_SIDE = {'stlr-str': 'w', 'stlxr-stxr': 'w', 'swpl-swp': 'w', 'wdmb-drop': 'w',
            'ldar-ldr': 'r', 'ldapr-ldr': 'r', 'ldaxr-ldxr': 'r', 'ldadda-ldadd': 'r', 'rdmb-drop': 'r'}
 CONTROLS = {'mp': ['mp_plain', 'mp_wfence', 'mp_rfence'], 'sb': ['sb_plain']}
-SB_MUTS = {'ldar-ldr', 'ldar-ldapr', 'swpal-swpa', 'dmb-drop'}
 # The hand-written tests' kinds (litmus.c); a generated test's comes from GATED (matrix.py's
 # list of the gated tests and their paths): forbidden, or mutant for a known mutation.
 HAND = {'mp_plain': 'allowed', 'mp_wfence': 'allowed', 'mp_rfence': 'allowed', 'sb_plain': 'allowed',
@@ -185,7 +188,7 @@ def kind_of(t):
     test, _, path = name.partition('@')
     if path not in GATED.get(test, []): return None
     if not sep: return 'forbidden'
-    if mut in (MP_SIDE if test.startswith('mp') else SB_MUTS): return 'mutant'
+    if mut in MUTANTS.get(name, []): return 'mutant'   # this test and path's own mutants only
     return None
 
 def harness(msg):
@@ -259,7 +262,7 @@ def roster(env, qual, plan, batches):
     """The (family, model) pairs a run must have, derived from ENV and the records (as litmus.sh
     schedules them), against the plan's and the results'; and per pair, every (model, width,
     test) the inventory requires there (required_tests, with the model's known features, or
-    natively the plan's measured ones), in both the plan and the results."""
+    natively the plan's measured ones): the plan's and the results' tests are exactly those."""
     if env == 'native': want = {('mp', 'native'), ('sb', 'native')}
     else:
         qline = env[len('qemu:'):]
@@ -277,13 +280,16 @@ def roster(env, qual, plan, batches):
         harness(f'[claim decide.roster] the run must have {sorted(want)}; the plan has {sorted(models)}, the results {sorted(got)}')
     ptests = read_plan(plan)[1]
     seen = {(label, w, t) for (fam, w, cfg, cpus, label), rs in batches.items() for t in rs}
+    req = set()
     for fam, x in sorted(want):
         lse, rcpc = FEATURES[x] if x in FEATURES else models[(fam, x)]
-        for w in ('1', '2', '4', '8'):
-            for t in required_tests(fam, lse, rcpc):
-                if (x, w, t) not in ptests or (x, w, t) not in seen:
-                    harness(f'[claim decide.roster] {t} w={w} on {x} is required (its family, width and the model\'s paths), '
-                            f'but the {"plan" if (x, w, t) not in ptests else "results"} lack it')
+        req |= {(x, w, t) for w in ('1', '2', '4', '8') for t in required_tests(fam, lse, rcpc)}
+    # Exactly the derived roster: nothing missing, nothing extra.
+    for what, got_ in (('plan', ptests), ('results', seen)):
+        if got_ != req:
+            miss, extra = sorted(req - got_), sorted(got_ - req)
+            harness(f'[claim decide.roster] the {what}: not the roster (the families, widths and the models\' paths): '
+                    f'missing {miss[:3]}, extra {extra[:3]}')
 
 def qualify(qline, results, plan):
     b = parse(results, plan)
@@ -293,11 +299,10 @@ def qualify(qline, results, plan):
     # The required SB results, derived here: per candidate and width, sb_plain and every gated
     # SB test on each path the candidate has.
     seen = {(label, w, t) for (fam, w, cfg, cpus, label), rs in b.items() for t in rs}
-    for c in CANDIDATES:
-        lse, rcpc = FEATURES[c]
-        for w in ('1', '2', '4', '8'):
-            for t in required_tests('sb', lse, rcpc, mutants=False):
-                if (c, w, t) not in seen: harness(f'[claim qualify.required] no result for {t} w={w} on {c}')
+    req = {(c, w, t) for c in CANDIDATES for w in ('1', '2', '4', '8') for t in required_tests('sb', *FEATURES[c])}
+    if seen != req:
+        miss, extra = sorted(req - seen), sorted(seen - req)
+        harness(f'[claim qualify.required] the results are not the candidates\' SB roster: missing {miss[:3]}, extra {extra[:3]}')
     obs, runs, bad, short = collections.Counter(), collections.Counter(), [], []
     for (fam, w, cfg, cpus, label), rs in b.items():
         n, r, k, (bn, bt) = rs['sb_plain']
@@ -320,7 +325,7 @@ def qualify(qline, results, plan):
     if keep and not any(FEATURES[c][0] for c in keep): why.append('[claim qualify.coverage] no kept model has LSE (sb.x@lse)')
     if keep and not any(FEATURES[c][1] for c in keep): why.append('[claim qualify.coverage] no kept model has LRCPC (sb.sc@rcpc)')
     if why:
-        print('DOES NOT QUALIFY: ' + '; '.join(why)); sys.exit(1)  # [relay] each reason is tagged
+        print('DOES NOT QUALIFY: ' + '; '.join(why)); sys.exit(NEGATIVE)  # [relay] each reason is tagged
     print(f'QUALIFIES: Qualified QEMU (store buffering): "{qline}": {" ".join(keep)}')
 
 def decide(env, records, results, summary, ledger, plan):
@@ -406,7 +411,7 @@ def decide(env, records, results, summary, ledger, plan):
     open(summary, 'w').write('\n'.join(out) + '\n')
     open(ledger, 'w').write(''.join(x + '\n' for x in L))
     print('\n'.join(out))
-    sys.exit(1 if fails else 0)
+    sys.exit(NEGATIVE if fails else 0)
 
 PRX = re.compile(r'^LITMUS (\S+) w=(\d+) cfg=(\S+) cpus=(\S+) n=(\d+) rounds=(\d+) 00:(\d+) 01:(\d+) 10:(\d+) '
                  r'11:(\d+) relaxed=(\d+) kind=(\S+) ')
@@ -429,13 +434,13 @@ def probe_batch(phase, rep, want):
 def probe_verdict(results, summary, mode, chosen):
     """The probes' summary, and the sanity verdict: a forbidden outcome in a sanity test (the
     inventory's forbidden tests: mp_rel_acq, sb_sc) fails. The verdict needs its evidence: every
-    sanity test at every width (refused with status 3 if one is missing)."""
+    sanity test at exactly the widths 1, 2, 4 and 8 (refused with status 3 otherwise)."""
     rows = [l.rstrip('\n').split('\t') for l in open(results)][1:]
-    have = {(r[2], r[3]) for r in rows}
-    for t in sorted(x for x, k in HAND.items() if k == 'forbidden'):
-        for w in ('1', '2', '4', '8'):
-            if (t, w) not in have:
-                print(f'litmus: [claim probe.coverage] no result for the sanity test {t} at width {w}'); sys.exit(3)
+    have = {(r[2], r[3]) for r in rows if HAND.get(r[2]) == 'forbidden'}
+    want = {(t, w) for t, k in HAND.items() if k == 'forbidden' for w in ('1', '2', '4', '8')}
+    if have != want:
+        print(f'litmus: [claim probe.coverage] the sanity results are not every sanity test at every width: '
+              f'missing {sorted(want - have)[:3]}, extra {sorted(have - want)[:3]}'); sys.exit(3)
     out = open(summary, 'w')
     w = lambda s='': out.write(s + '\n')
     w(f'## AArch64 atomics litmus: {mode}')
@@ -461,7 +466,7 @@ def probe_verdict(results, summary, mode, chosen):
     w(); w('Forbidden outcomes in the sanity tests: ' + (', '.join(f'[claim probe.sanity] {r[2]} {r[4]} cpus {r[5]} w {r[3]}: {r[12]}' for r in bad) if bad else 'none'))
     out.close()
     print(open(summary).read())
-    sys.exit(1 if bad else 0)
+    sys.exit(NEGATIVE if bad else 0)
 
 def main(a):
     # decide: the verdict, which needs the plan (its roster and coverage); decide-fixture: the
@@ -486,6 +491,7 @@ if [ "$mode" = decide ]; then
   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
   decide_py > "$d/decide.py"
   st=0; python3 -I "$d/decide.py" decide "$2" "$records" "$3" /dev/null /dev/null ${4:+"$4"} || st=$?  # [relay] no plan: decide refuses
+  [ $st -ne 4 ] || exit 1  # [relay] a gating failure, its diagnostic printed
   exit $st
 fi
 
@@ -537,7 +543,7 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
     printf '%s\n' "$@" > "$f"
     python3 -I "$work/decide.py" decide-fixture "$env" "$rec" "$f" /dev/null /dev/null ${plan:+"$plan"} > "$f.out" || st=$?
     d="exit $st: $(tagged "$f.out")"
-    if { [ "$want" = fail ] && [ $st -eq 1 ]; } || { [ "$want" = refuse ] && [ $st -eq 3 ]; } ||
+    if { [ "$want" = fail ] && [ $st -eq 4 ]; } || { [ "$want" = refuse ] && [ $st -eq 3 ]; } ||
        { [ "$want" = pass ] && [ $st -eq 0 ] && grep -q 'forbidden outcome 1 times' "$f.out"; }; then
       control "decide-$name" caught "$d"
     else control "decide-$name" missed "want $want; $d"; fi
@@ -579,6 +585,9 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   # A forbidden sb.sc outcome relabelled allowed, and a test the inventory does not have.
   selftest kind-relabelled refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.sc@baseline allowed 1 native)"
   selftest kind-unknown refuse native "$R" "" "$(st_line sb_plain allowed 5 native)" "$(st_line sb.zz@baseline forbidden 1 native)"
+  # A mutant name of the family, but not one of this test and path's (mp.f@baseline has no
+  # stlxr-stxr mutant).
+  selftest extra-mutant refuse native "$R" "" "${mp3[@]}" "$(st_line 'mp.f@baseline~stlxr-stxr' mutant 0 native)"
   # The public verdict without a plan: refused (only the fixtures above may omit it).
   printf '%s\n' "${sb[@]//LABELX/native}" > "$work/noplan.txt"
   st=0; "$here/litmus.sh" decide native "$work/noplan.txt" > "$work/noplan.out" 2>&1 || st=$?
@@ -586,11 +595,11 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
 
   # qualify's controls, on synthetic results for the three candidates (qgen.py: PLAN RESULTS
   # GATED [plain-only] [drop TEST] [zero MODEL] [zero-width MODEL W] [forbid TEST]
-  # [drop-model MODEL] [budget N]).
+  # [drop-model MODEL] [budget N] [extra]: extra adds sb_plain at width 16 on cortex-a53).
   cat > "$work/qgen.py" <<'PY'
 import sys
-GATED = dict(eval(sys.argv[3]))
-plan, res, opts = open(sys.argv[1], 'w'), open(sys.argv[2], 'w'), sys.argv[4:]
+GATED, MUTANTS = dict(eval(sys.argv[3])), eval(sys.argv[4])
+plan, res, opts = open(sys.argv[1], 'w'), open(sys.argv[2], 'w'), sys.argv[5:]
 arg = lambda k, i=1: opts[opts.index(k) + i] if k in opts else None
 C = {'cortex-a53': (0, 0), 'cortex-a72': (0, 0), 'cortex-a78ae': (1, 1)}
 bn = int(arg('budget') or 20000000)
@@ -600,22 +609,23 @@ for c, (l, r) in C.items():
     plan.write(f'model sb {c} {l} {r}\n')
     ts = [f'{x}@{p}' for x, ps in GATED.items() if x.startswith('sb') for p in ps
           if (p != 'lse' or l) and (p != 'rcpc' or r)]
+    ts += [f'{g}~{mu}' for g in ts for mu in MUTANTS.get(g, [])]
     if 'plain-only' in opts: ts = []
-    for w in (1, 2, 4, 8):
-        for t in ['sb_plain'] + ts:
+    for w in (1, 2, 4, 8) + ((16,) if 'extra' in opts and c == 'cortex-a53' else ()):
+        for t in ['sb_plain'] + (ts if w != 16 else []):
             plan.write(f'test {c} {w} {t}\n')
             if arg('drop') == t and c == 'cortex-a78ae' and w == 8: continue
             r0 = 5 if t == 'sb_plain' and arg('zero') != c and not (arg('zero-width') == c and arg('zero-width', 2) == str(w)) else 0
             if arg('forbid') == t: r0 = 1
-            k = 'allowed' if t == 'sb_plain' else 'forbidden'
+            k = 'allowed' if t == 'sb_plain' else 'mutant' if '~' in t else 'forbidden'
             res.write(f'LITMUS {t} w={w} cfg=K=8 cpus=0,1 n=1000 rounds=125 00:{r0} 01:{1000 - r0} 10:0 11:0 '
                       f'relaxed={r0} kind={k} budget=n:{bn},t:30 stop=t elapsed=30.500 label={c}\n')
 PY
-  gated=$(python3 -I "$here/matrix.py" litmus-gated)
+  gated=$(python3 -I "$here/matrix.py" litmus-gated); mutants=$(python3 -I "$here/matrix.py" litmus-mutants)
   qtest() { # NAME WANT-EXIT GREP QLINE QGEN-OPTS...
     local name=$1 want=$2 pat=$3 ql=$4 d=$work/q-$1 st=0; shift 4
     mkdir -p "$d"
-    python3 -I "$work/qgen.py" "$d/plan" "$d/results" "$gated" "$@"
+    python3 -I "$work/qgen.py" "$d/plan" "$d/results" "$gated" "$mutants" "$@"
     python3 -I "$work/decide.py" qualify "$ql" "$d/results" "$d/plan" > "$d/out" || st=$?
     if [ $st -eq "$want" ] && grep -q -- "$pat" "$d/out"; then
       if [ "$name" = clean ]; then echo "litmus: qualify accepts complete, clean evidence"
@@ -624,14 +634,15 @@ PY
     else control "qualify-$name" missed "exit $st, want $want: $(tail -1 "$d/out")"; fi
   }
   qtest clean 0 QUALIFIES "$q11"
-  qtest plan-short 3 'no result for sb.sc' "$q11" plain-only
+  qtest plan-short 3 'SB roster: missing' "$q11" plain-only
+  qtest plan-extra 3 "SB roster: missing \[\], extra \[('cortex-a53', '16', 'sb_plain')" "$q11" extra
   qtest results-short 3 'not the plan' "$q11" drop sb.x@lse
   qtest roster 3 'not the candidates' "$q11" drop-model cortex-a72
-  qtest no-lse-model 1 'no kept model has LSE' "$q11" zero cortex-a78ae
+  qtest no-lse-model 4 'no kept model has LSE' "$q11" zero cortex-a78ae
   qtest sb-plain-width 0 'cortex-a53: sb_plain observed in 3 of 4 batches: .claim qualify.sb-plain. dropped' "$q11" zero-width cortex-a53 4
-  qtest forbidden 1 'a forbidden outcome' "$q11" forbid sb.f@baseline
-  qtest budget 1 'below the long budget' "$q11" budget 1000000
-  qtest excluded 1 'is excluded' "$q10"
+  qtest forbidden 4 'a forbidden outcome' "$q11" forbid sb.f@baseline
+  qtest budget 4 'below the long budget' "$q11" budget 1000000
+  qtest excluded 4 'is excluded' "$q10"
   qtest 10-2-10 0 '"qemu-aarch64 version 10.2.10" is not excluded' "$q1010"
 
   # The probes' checks (sweep, pace), on synthetic batches: a line that does not parse, an
@@ -658,7 +669,7 @@ PY
       python3 -I "$work/decide.py" probe-batch p3 1 mp_rel_acq sb_sc | sed 's/\tforbidden$/\tallowed/' >> "$work/p-sanity.tsv"
   done
   st=0; python3 -I "$work/decide.py" probe-verdict "$work/p-sanity.tsv" "$work/p-sanity.out.md" sweep - > "$work/p-sanity.out" || st=$?
-  if [ $st -eq 1 ]; then control probe-sanity caught "$(tagged "$work/p-sanity.out")"; else control probe-sanity missed "exit $st"; fi
+  if [ $st -eq 4 ]; then control probe-sanity caught "$(tagged "$work/p-sanity.out")"; else control probe-sanity missed "exit $st"; fi
   awk -F'\t' '!($3 == "mp_rel_acq" && $4 == 1)' "$work/p-sanity.tsv" > "$work/p-short.tsv"
   st=0; python3 -I "$work/decide.py" probe-verdict "$work/p-short.tsv" "$work/p-short.out.md" sweep - > "$work/p-short.out" 2>&1 || st=$?
   if [ $st -eq 3 ]; then control probe-coverage caught "$(tagged "$work/p-short.out")"; else control probe-coverage missed "exit $st"; fi
@@ -747,10 +758,24 @@ PY
   kmut kernel-misroute "lxa_l${kn}_8_1" mp.sl@baseline 8 check 's/^\tstr x11, \[x24/\tstr x4, [x24/1'
   # The reader's 2-byte flag load narrowed to a byte (the probe's values pass).
   kmut kernel-narrow "lxa_l${kn}_2_1" mp.sl@baseline 2 check 's/^\tldarh (w\d+), /\tldarb \1, /1'
+  # The reader walking the instances in its own order (K - 1 down to 0), not the visiting order's.
+  kmut kernel-sequential "lxa_l${kn}_8_1" mp.sl@baseline 8 check 's/^\tldr x26, \[x21\], #8$/\tsub x26, x22, #1/1'
+  # check_records OUT WIDTH TEST...: the kernel probe's output OUT is exactly one `CHECK TEST
+  # w=WIDTH ok` per test, in order.
+  check_records() {
+    local out=$1 w=$2 x want; shift 2
+    want=$(for x in "$@"; do echo "CHECK $x w=$w ok"; done)
+    [ "$(cat "$out")" = "$want" ] || { echo "[claim engine.check-records] the kernel probe at width $w reported $(wc -l < "$out") records, not exactly one ok for each of the $# tests"; return 1; }
+  }
+  # A probe output with one test's record missing must be refused.
+  printf 'CHECK mp_plain w=8 ok\nCHECK mp_rfence w=8 ok\n' > "$work/check-short.out"
+  if d=$(check_records "$work/check-short.out" 8 mp_plain mp_wfence mp_rfence); then control probe-records missed "accepted"
+  else control probe-records caught "$d"; fi
   [ $ctl_fail -eq 0 ] || { echo "litmus: FAIL: [relay] a negative control was not caught (above)"; exit 1; }
-  # Before any verdict (qualify's record included): every control run so far caught by its own
-  # claim, in its own diagnostic.
-  python3 -I "$here/matrix.py" claims "$records" litmus "$work/controls" ran-only > "$work/claims-early.out" ||
+  # Before any verdict (qualify's record included): every control but those that run after the
+  # batches (flagged `(after)` in the table) ran and was caught by its own claim, in its own
+  # diagnostic.
+  python3 -I "$here/matrix.py" claims "$records" litmus "$work/controls" pre-batch > "$work/claims-early.out" ||
     { cat "$work/claims-early.out"; echo "litmus: FAIL: [relay] the controls are not caught by their claims (above)"; exit 1; }
   echo "litmus: $mode, $env, CPUs $cpus, MP $DEFAULT_CFG, SB $SB_CFG, budget $n / ${t}s; MP on ${mp_models[*]:-none}, SB on ${sb_models[*]}"
   IFS=, read -r -a want_features <<< "${LXA_A64_REQUIRE_CPU_FEATURES:-}"
@@ -780,8 +805,10 @@ PY
     done < "$work/litmus.txt"
     for w in 1 2 4 8; do
       # shellcheck disable=SC2086
-      on "$m" "$work/litmus" -check -K 60 -cpus "$cpus" -w "$w" $ctl $tests > /dev/null 2> "$work/check.err" ||
+      on "$m" "$work/litmus" -check -K 60 -cpus "$cpus" -w "$w" $ctl $tests > "$work/check.out" 2> "$work/check.err" ||
         { echo "litmus: FAIL: the kernel probe ($fam, $m, width $w): $(head -1 "$work/check.err")"; exit 3; }  # [relay] the engine's diagnostic
+      # shellcheck disable=SC2086
+      d=$(check_records "$work/check.out" "$w" $ctl $tests) || { echo "litmus: FAIL: $m: $d"; exit 3; }  # [relay] tagged
       for name in $ctl $tests; do echo "test $m $w $name" >> "$plan"; done
       # shellcheck disable=SC2086
       on "$m" "$work/litmus" $knobs -cpus "$cpus" -w "$w" -n "$n" -t "$t" -seed $(( (RANDOM << 15) | RANDOM )) \
@@ -791,12 +818,16 @@ PY
   for m in ${mp_models[@]+"${mp_models[@]}"}; do run_family mp "$m"; done
   for m in "${sb_models[@]}"; do run_family sb "$m"; done
   if [ "$mode" = qualify ]; then
-    st=0; python3 -I "$work/decide.py" qualify "$qline" "$raw" "$plan" || st=$?
-    [ $st -le 1 ] || exit $st
-    exit 0
+    # A verdict is status 0 with its QUALIFIES line or 4 with its DOES NOT QUALIFY line; anything
+    # else (a crash, or results that are not evidence) is not one.
+    st=0; python3 -I "$work/decide.py" qualify "$qline" "$raw" "$plan" > "$out/qualify.out" || st=$?
+    cat "$out/qualify.out"
+    if { [ $st -eq 0 ] && grep -q '^QUALIFIES: ' "$out/qualify.out"; } || { [ $st -eq 4 ] && grep -q '^DOES NOT QUALIFY: ' "$out/qualify.out"; }; then exit 0; fi
+    echo "litmus: FAIL: [harness] qualify gave no verdict (exit $st)"; exit 3
   fi
   st=0; python3 -I "$work/decide.py" decide "$env" "$records" "$raw" "$summary" "$out/ledger.decide" "$plan" || st=$?
-  [ $st -le 1 ] || { echo "litmus: FAIL: the results are not evidence"; exit $st; }  # [relay] decide's diagnostic
+  { [ $st -eq 0 ] && grep -qx 'No gating failure.' "$summary"; } || [ $st -eq 4 ] ||
+    { echo "litmus: FAIL: the results are not evidence, or decide gave no verdict (exit $st)"; exit 3; }  # [relay] decide's diagnostic
   cat "$out/ledger.decide" >> "$out/ledger"
   [ $st -eq 0 ] || fail=1
   allow=no-lse,no-rcpc
@@ -813,6 +844,11 @@ PY
   awk -v l="label=$m1" '!($2 == "sb.sc@baseline" && $3 == "w=8" && $NF == l)' "$raw" > "$work/results-notuple"
   st=0; python3 -I "$work/decide.py" decide "$env" "$records" "$work/results-notuple" /dev/null /dev/null "$work/plan-notuple" > "$work/notuple.out" || st=$?
   if [ $st -eq 3 ]; then control decide-roster-tuple caught "$(tagged "$work/notuple.out")"; else control decide-roster-tuple missed "exit $st without sb.sc@baseline w=8 on $m1"; fi
+  # ... and with an extra batch (sb_plain at width 16): the roster is exact.
+  { cat "$plan"; echo "test $m1 16 sb_plain"; } > "$work/plan-extra"
+  { cat "$raw"; awk -v l="label=$m1" '$2 == "sb_plain" && $3 == "w=8" && $NF == l { $3 = "w=16"; print; exit }' "$raw"; } > "$work/results-extra"
+  st=0; python3 -I "$work/decide.py" decide "$env" "$records" "$work/results-extra" /dev/null /dev/null "$work/plan-extra" > "$work/extra.out" || st=$?
+  if [ $st -eq 3 ]; then control decide-roster-extra caught "$(tagged "$work/extra.out")"; else control decide-roster-extra missed "exit $st with sb_plain w=16 on $m1"; fi
   # ... and without one of that test's mutants (every scheduled mutant must have run).
   awk -v m="$m1" '!($1 == "test" && $2 == m && $3 == 8 && $4 == "sb.sc@baseline~ldar-ldr")' "$plan" > "$work/plan-nomutant"
   awk -v l="label=$m1" '!($2 == "sb.sc@baseline~ldar-ldr" && $3 == "w=8" && $NF == l)' "$raw" > "$work/results-nomutant"
@@ -938,4 +974,7 @@ PY
 fi
 
 # The summary, and the sanity verdict: a forbidden outcome in mp_rel_acq or sb_sc fails.
-python3 -I "$out/decide.py" probe-verdict "$results" "$summary" "$mode" "$(cat "$out/chosen.txt")"
+st=0; python3 -I "$out/decide.py" probe-verdict "$results" "$summary" "$mode" "$(cat "$out/chosen.txt")" || st=$?
+[ $st -ne 4 ] || exit 1  # [relay] a forbidden sanity outcome, its diagnostic printed
+{ [ $st -eq 0 ] && grep -qx 'Forbidden outcomes in the sanity tests: none' "$summary"; } ||
+  { echo "litmus: [harness] probe-verdict gave no verdict (status $st)"; exit 3; }

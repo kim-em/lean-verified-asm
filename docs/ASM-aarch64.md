@@ -4355,7 +4355,8 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   thread's exchanges in its program order; lane histories for xor, or and and; the NOT counts for
   nand with an odd total; and for loads and stores, an initial pattern and two writers' patterns,
   pairwise different in every byte, every value read one of them and the final value a writer's,
-  then two publications through the store row, each of which every reader must load exactly.
+  then two publications through the store row, each of which every reader must load exactly,
+  each thread's count of those synchronized calls recorded (`sync=`) and checked.
   Under QEMU, `sigill` runs every row once on each model lacking a feature: a row the mapping says
   uses LSE or `ldapr` must fault at its first such instruction, and no baseline row may fault; the
   report must have one line per row and an end line; natively it is not run. Every driver run's
@@ -4369,9 +4370,11 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   relocation (a branch to another section or symbol, whatever its operand shows). On both sides
   every access and barrier must lie on a path from the entry, and every barrier on every path
   from the entry to the end, so a fence cannot branch over its `dmb`; no instruction the entry
-  reaches may fall through the end of the extent, and the retry back-edge counts only if the
-  entry reaches it. A row's GCC peer must be defined in its own path's object and no other.
-  Twenty-five mutants must each fail on exactly
+  reaches may fall through the end of the extent, a `ret` must lie on a path from the entry,
+  and the retry back-edge counts only if the entry reaches it and it can be taken. A branch's
+  successors follow its encoding: `b`, `b.al` and `b.nv` always branch, `cbz` and `tbz` on the
+  zero register always branch, and `cbnz` and `tbnz` on it never do. A row's GCC peer must be
+  defined in its own path's object and no other. Twenty-nine mutants must each fail on exactly
   their row, with their claim named, the comparison exiting 0 with every other row done. GCC 15.2 (Arm's and Ubuntu's) agrees on every
   row; the arm job runs GCC 13.3.
 * **`litmus.sh`: ordering.** A litmus7-style engine (`litmus.c`) runs rounds of K instances, each
@@ -4385,7 +4388,10 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   apart (every byte of the width nonzero and distinct, different per instance and location, the
   bytes above the width set) and requires exactly the values loaded in the right slots, stores
   of exactly 1 at the width, and then, on 0s and 1s whose four outcomes have distinct counts,
-  exactly those counts in their bins, tallied by the real rounds' own count. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
+  exactly those counts in their bins, tallied by the real rounds' own count; it also runs the
+  kernels over an ordered subset of the instances (every other one, in reverse), and every
+  instance it does not name must be left untouched. The probe must report exactly one `ok` for
+  each test of the batch at its width. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
   `mp.xf`: release exchange and acquire `fetch_add`; `mp.f`: release and acquire fences around
   relaxed accesses) and store buffering (`sb.sc`: seq_cst store and load; `sb.x`: seq_cst exchange
   and load; `sb.f`: a seq_cst fence between relaxed accesses), at the flag widths 1, 2, 4 and 8 on
@@ -4402,10 +4408,15 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   says which budget, instances or time, stopped it), whose kind labels disagree, that lack a
   batch's control, repeat a test, or differ from the plan of batches the script ran, and a plan
   and results without exactly the (family, model) pairs it derives itself from the environment and
-  the records, or without every (model, width, test) the inventory requires on each: the
-  controls, the gated tests and their mutants (which must have run, not observed). The verdict
+  the records, or without exactly the (model, width, test) tuples the inventory requires on
+  each: the controls, the gated tests and their own mutants (which must have run, not
+  observed), nothing missing and nothing extra. A mutant's kind is `mutant` only if it is one of
+  its test and path's own mutants. The verdict
   needs the plan: only the self-tests' fixtures may omit it. Every run generates into a fresh work
-  directory, and checks its controls' claims before any verdict, `qualify`'s record included.
+  directory, and checks its controls' claims before any verdict, `qualify`'s record included:
+  all of them, but those flagged `(after)`, which check the run's own plan and ledger. Each
+  verdict has its own status (0 passes, 4 is negative, 3 is not evidence, anything else a crash)
+  and prints its verdict line, which the callers require.
 * **The knobs** came from two hosted runs of the probe workflow (not merged). Run 50666811256
   swept 24 configurations of the controls on the `ubuntu-24.04-arm` runner (a Neoverse N2, 4
   CPUs) and chose K 4096, a shuffled order, stride 31 and a reader warm-up: `mp_plain` observed
@@ -4421,7 +4432,7 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   and `sb_plain` observes on a candidate model in every batch (one per width), every result ran at
   least the long budget, and the kept models include one with LSE and one with LRCPC. It derives
   the SB results it requires itself (`sb_plain` and every gated SB test each candidate's paths
-  allow, at every width) and refuses evidence that lacks one. QEMU 10.2.1 never gates or qualifies
+  allow, at every width, with their mutants) and refuses evidence that is not exactly that. QEMU 10.2.1 never gates or qualifies
   (its `sb.sc` shows forbidden outcomes), whatever the records say; the version is matched on a
   boundary, so that 10.2.10 is not excluded. If a qualified model set does not
   cover LSE and LRCPC, `neoverse-n1` runs SB too, reporting only:
@@ -4464,7 +4475,8 @@ A control is named `SCRIPT:NAME`. One flagged `(QEMU)` runs only under QEMU, whe
 checked. One flagged `(reported)` concerns atomicity under contention, which only scheduling can
 expose: it runs through the race and is reported when no check catches it, never gated, and when
 caught it may be by any claim of the race. Every other race claim has a control that breaks it
-without contention. The join also refuses a `fail` record whose reason names no claim. The claims
+without contention. One flagged `(after)` runs after `litmus.sh`'s batches, on the run's own
+plan or ledger: the check before the verdict (`pre-batch`) exempts it, and only it. The join also refuses a `fail` record whose reason names no claim. The claims
 check is itself claimed (`claims.*`), with controls on a synthetic table, source and controls.
 
 <!-- claims: begin -->
@@ -4505,12 +4517,12 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `sigill.baseline` | `matrix.py` | no baseline row faults | `run:baseline-lse` (QEMU) |
 | `sigill.whole` | `matrix.py` | the report has exactly one line per row and the end line | `run:sigill-early-exit` (QEMU), `run:sigill-dup-report` (QEMU) |
 | `matrix.three-way` | `matrix.py` | the matrix equals the checked-in file and the C11 derivation, byte for byte | `run:matrix-m-short`, `run:matrix-m-illegal` |
-| `join.complete` | `matrix.py` | every required case is done on some CPU | `run:join-removed`, `run:join-sigill-model`, `compare:gcc-join-removed`, `compare:truncated`, `litmus:litmus-join-removed` |
-| `join.calls` | `matrix.py` | each single, canary, forced, retry and race record has the call counts the run's budget (REPS, M) gives its case: every directed and random value, every bit of a mismatch or an interference value, a strong compare-exchange's two retry kinds (each kind's count on its own, as the calls ran), a race thread's M calls (whole rounds for fetch_or, fetch_and and exchange), with room only for a weak compare-exchange's bounded retries and a race compare-exchange's failed attempts | `run:join-calls`, `run:join-calls-bits`, `run:race-calls-short`, `run:retry-kinds` |
-| `join.mutant` | `matrix.py` | a mutant's run is complete: in the comparison its row fails exactly once and every other case is done with its evidence; in the driver every case of its row (every placement and exit) has exactly one record, done with the budget's evidence or failed, none both | `compare:mutant-twice`, `run:mutant-placement`, `run:mutant-contradict` |
-| `join.unique` | `matrix.py` | no case has two records on one CPU | `run:join-dup`, `compare:gcc-join-dup`, `litmus:litmus-join-dup` |
+| `join.complete` | `matrix.py` | every required case is done on some CPU | `run:join-removed`, `run:join-sigill-model`, `compare:gcc-join-removed`, `compare:truncated`, `litmus:litmus-join-removed` (after) |
+| `join.calls` | `matrix.py` | each single, canary, forced, retry and race record has the call counts the run's budget (REPS, M) gives its case: every directed and random value, every bit of a mismatch or an interference value, a strong compare-exchange's two retry kinds (each kind's count on its own, as the calls ran), a race thread's M calls (whole rounds for fetch_or, fetch_and and exchange) and, for a load or store race, each thread's synchronized calls after it (two publications, each read by both readers), with room only for a weak compare-exchange's bounded retries and a race compare-exchange's failed attempts | `run:join-calls`, `run:join-calls-bits`, `run:race-calls-short`, `run:retry-kinds`, `run:race-onepub` |
+| `join.mutant` | `matrix.py` | a mutant's run is complete: in the comparison its row fails exactly once and every other case is done with its evidence; in the driver every case of its row (every placement and exit) has exactly one record, done with the budget's evidence or failed, none both, every record on the CPU that ran it | `compare:mutant-twice`, `run:mutant-placement`, `run:mutant-contradict`, `run:mutant-cpu` |
+| `join.unique` | `matrix.py` | no case has two records on one CPU | `run:join-dup`, `compare:gcc-join-dup`, `litmus:litmus-join-dup` (after) |
 | `join.skips` | `matrix.py` | a skip only where the row's path does not run on that CPU, with the matching reason, and only where the run allows skips | `run:join-skip` |
-| `join.evidence` | `matrix.py` | every done carries exactly its check's evidence fields, with their arity | `run:join-noevidence`, `run:join-arity`, `compare:gcc-join-noevidence`, `compare:gcc-join-arity`, `litmus:litmus-join-noevidence`, `litmus:litmus-join-nocontrol` |
+| `join.evidence` | `matrix.py` | every done carries exactly its check's evidence fields, with their arity | `run:join-noevidence`, `run:join-arity`, `compare:gcc-join-noevidence`, `compare:gcc-join-arity`, `litmus:litmus-join-noevidence` (after), `litmus:litmus-join-nocontrol` (after) |
 | `join.fail` | `matrix.py` | a record of a failure fails the join (and names a claim) | `run:join-fail` |
 | `join.unknown` | `matrix.py` | a record of no required case, or of an unknown status, fails the join | `run:join-unknown` |
 | `join.roster` | `matrix.py` | every CPU a check ran on has a record of every required case, and no other CPU appears | `run:join-nocpu` |
@@ -4521,12 +4533,13 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `gcc.width` | `compare.sh` | register widths are equal | `compare:load-w` |
 | `gcc.suffix` | `compare.sh` | size suffixes are equal | `compare:ldxrh` |
 | `gcc.zero-destination` | `compare.sh` | LSE zero destinations are equal | `compare:ldadda-zero` |
-| `gcc.retry` | `compare.sh` | both sides have the retry back-edge the instruction family requires, on a path from the entry | `compare:strong-weak-exit`, `compare:nand-no-loop`, `compare:retry-dead` |
+| `gcc.retry` | `compare.sh` | both sides have the retry back-edge the instruction family requires, on a path from the entry and takeable | `compare:strong-weak-exit`, `compare:nand-no-loop`, `compare:retry-dead`, `compare:cbnz-zr-retry` |
 | `gcc.calls` | `compare.sh` | neither side calls or branches out of its ELF symbol's extent, a branch relocation (to another section or symbol) included | `compare:call`, `compare:tail-branch`, `compare:helper-outside`, `compare:cross-section` |
 | `gcc.present` | `compare.sh` | every row has our function and a GCC peer | `compare:deleted`, `compare:nopeer` |
-| `gcc.reachable` | `compare.sh` | on both sides, every access and barrier compared lies on a path from the function's entry | `compare:fence-skip`, `compare:load-dead` |
+| `gcc.reachable` | `compare.sh` | on both sides, every access and barrier compared lies on a path from the function's entry (an always-taken branch has no fall-through, a never-taken one no target) | `compare:fence-skip`, `compare:load-dead`, `compare:bal-skip`, `compare:cbz-zr-skip` |
 | `gcc.barrier-path` | `compare.sh` | on both sides, every barrier lies on every path from the entry to the function's end | `compare:fence-cond-skip` |
 | `gcc.fallthrough` | `compare.sh` | on both sides, no instruction the entry reaches falls through the end of the function's ELF extent | `compare:no-ret` |
+| `gcc.ret` | `compare.sh` | on both sides, a ret lies on a path from the entry (b, b.al and b.nv always taken, cbz and tbz on the zero register always, cbnz and tbnz on it never) | `compare:self-loop` |
 | `gcc.unique-peer` | `compare.sh` | each GCC peer is defined in one of the three path objects only | `compare:dup-peer` |
 | `gcc.peer-path` | `compare.sh` | each row's GCC peer is defined in its own path's object | `compare:moved-peer` |
 | `engine.records` | `litmus.c` | every instance has exactly one result record per round | `litmus:engine-drop` |
@@ -4535,21 +4548,22 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `engine.permutation` | `litmus.c` | each round's visiting order visits every instance exactly once | `litmus:engine-perm` |
 | `engine.placement` | `litmus.c` | each worker is pinned to its CPU and runs on it every round | `litmus:engine-cpu` |
 | `engine.reset` | `litmus.c` | every location holds 0 (all 8 bytes) before the round's kernels are released | `litmus:engine-reset` |
-| `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart (every byte of the width nonzero and distinct, different per instance and location, junk above the width), records exactly the values it loads in its own slots, leaves them, and stores exactly 1 at the width | `litmus:kernel-misroute`, `litmus:kernel-narrow` |
+| `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart (every byte of the width nonzero and distinct, different per instance and location, junk above the width), records exactly the values it loads in its own slots, leaves them, and stores exactly 1 at the width, visiting exactly the instances an ordered subset names (others untouched) | `litmus:kernel-misroute`, `litmus:kernel-narrow`, `litmus:kernel-sequential` |
+| `engine.check-records` | `litmus.sh` | before each batch, the kernel probe reported exactly one ok for each test of the batch at its width | `litmus:probe-records` |
 | `engine.bins` | `litmus.c` | on 0s and 1s whose four outcomes have distinct counts, the real rounds' tally (count()) gives a histogram holding exactly each outcome's count in its bin, and the relaxed bin its outcome's | `litmus:engine-bins` |
 | `decide.parse` | `litmus.sh` | every result line parses, with all its fields | `litmus:decide-unparsed` |
 | `decide.histogram` | `litmus.sh` | every count comes from the histogram, which must sum to n and agree with the relaxed count | `litmus:decide-histogram-inconsistent`, `litmus:decide-histogram-short` |
 | `decide.budget` | `litmus.sh` | n is whole rounds of K, the batch stopped at its budget (n instances, or t seconds elapsed), and the budget is the plan's | `litmus:decide-rounds`, `litmus:decide-stop-early`, `litmus:decide-budget-plan` |
-| `decide.kind` | `litmus.sh` | each test's kind comes from the inventory, and a result labelled otherwise, or naming no test, is refused | `litmus:decide-kind-relabelled`, `litmus:decide-kind-unknown` |
+| `decide.kind` | `litmus.sh` | each test's kind comes from the inventory (a mutant only of its own test and path), and a result labelled otherwise, or naming no test, is refused | `litmus:decide-kind-relabelled`, `litmus:decide-kind-unknown`, `litmus:decide-extra-mutant` |
 | `decide.unique` | `litmus.sh` | no (model, width, test) has two results | `litmus:decide-duplicate` |
 | `decide.controls` | `litmus.sh` | every batch has each of its family's controls | `litmus:decide-mp-control-missing` |
 | `decide.plan` | `litmus.sh` | the verdict needs the plan (only the self-tests' fixtures may omit it), and the results are exactly the plan of batches run | `litmus:decide-not-the-plan`, `litmus:qualify-results-short`, `litmus:decide-noplan` |
-| `decide.roster` | `litmus.sh` | the plan and the results have exactly the (family, model) pairs the environment and the records schedule, each model with its known features, and both have every (model, width, test) the inventory requires there: the family's controls and every gated test on each path the model has, with its mutants (matrix.py's list: they must have run, not observed), at every width | `litmus:decide-roster`, `litmus:decide-roster-tuple`, `litmus:decide-roster-mutant` |
+| `decide.roster` | `litmus.sh` | the plan and the results have exactly the (family, model) pairs the environment and the records schedule, each model with its known features, and both have every (model, width, test) the inventory requires there: exactly: the family's controls and every gated test on each path the model has, with its mutants (matrix.py's list: they must have run, not observed), at every width | `litmus:decide-roster` (after), `litmus:decide-roster-tuple` (after), `litmus:decide-roster-mutant` (after), `litmus:decide-roster-extra` (after) |
 | `decide.gates` | `litmus.sh` | a forbidden outcome fails natively (SB, sensitive MP) and under a qualified QEMU on a qualified model | `litmus:decide-sb-native`, `litmus:decide-sb-qemu-qualified`, `litmus:decide-mp-sensitive` |
 | `decide.reports` | `litmus.sh` | elsewhere a forbidden outcome is reported, not gated (an unqualified model, insensitive MP) | `litmus:decide-sb-qemu-unqualified-model`, `litmus:decide-mp-insensitive` |
 | `decide.excluded` | `litmus.sh` | QEMU 10.2.1 never gates, whatever the records say, matched on a version boundary (10.2.10 is not excluded) | `litmus:decide-sb-qemu-10`, `litmus:decide-sb-qemu-10-conflicting-record`, `litmus:decide-sb-qemu-10-2-10` |
 | `qualify.roster` | `litmus.sh` | the plan's models are exactly the candidates, SB only | `litmus:qualify-roster` |
-| `qualify.required` | `litmus.sh` | it derives the required SB results itself (sb_plain and every gated SB test each candidate can run, at every width) and requires them | `litmus:qualify-plan-short` |
+| `qualify.required` | `litmus.sh` | it derives the required SB results itself (sb_plain and every gated SB test each candidate can run, at every width, with their mutants) and requires exactly them | `litmus:qualify-plan-short`, `litmus:qualify-plan-extra` |
 | `qualify.sb-plain` | `litmus.sh` | a candidate is kept only if sb_plain observed in each of its 4 batches, one per width | `litmus:qualify-sb-plain-width` |
 | `qualify.coverage` | `litmus.sh` | the kept models include one with LSE and one with LRCPC | `litmus:qualify-no-lse-model` |
 | `qualify.forbidden` | `litmus.sh` | a forbidden SB outcome on any candidate prevents qualification | `litmus:qualify-forbidden` |
@@ -4560,7 +4574,7 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `probe.kind` | `litmus.sh` | probes: each test's kind label is the inventory's | `litmus:probe-kind` |
 | `probe.batch` | `litmus.sh` | probes: a batch reports exactly the tests it ran, in order | `litmus:probe-batch` |
 | `probe.sanity` | `litmus.sh` | probes: a forbidden outcome in a test the inventory gives as forbidden (mp_rel_acq, sb_sc) fails, whatever its label | `litmus:probe-sanity` |
-| `probe.coverage` | `litmus.sh` | probes: the sanity verdict needs every sanity test at every width | `litmus:probe-coverage` |
+| `probe.coverage` | `litmus.sh` | probes: the sanity verdict needs every sanity test at exactly the widths 1, 2, 4 and 8 | `litmus:probe-coverage` |
 | `claims.inventory` | `matrix.py` | the table's ids are exactly the ids the sources name, each row's files the files naming it, every claim with a control, none listed twice | `run:claims-drift` |
 | `claims.untagged` | `matrix.py` | every failure site names a claim, or says `[harness]` or `[relay]` (in C every macro or function named for a failure, `PFAIL` included; each pattern of the scan checked on its example); and the join refuses a failure record naming no claim | `run:claims-untagged`, `run:claims-untagged-c` |
 | `claims.control` | `matrix.py` | every control of the script ran and was caught by its own claim, in each of its targeted cases' own diagnostics, and every control it ran is listed | `run:claims-wrong-id`, `run:claims-not-run` |

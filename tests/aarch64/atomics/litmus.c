@@ -478,7 +478,8 @@ static int run_batch(const struct cfg *c, const struct test *t) {
 
 /* ---- the kernel probe (-check) ---- */
 
-/* Each thread's kernel run alone over the K instances in order, twice.
+/* Each thread's kernel run alone, twice: over an ordered subset of the instances, then over all
+   K in order.
    The values pass: the locations hold values that tell every access apart: the bytes above the
    width JUNK (a store or load of the wrong width shows), and every loaded value nonzero in each
    byte of its width, its bytes distinct, and different for every instance and location (a
@@ -519,6 +520,15 @@ static int probe(const struct cfg *c, const struct test *t) {
     v0[i] = pval(&s, t->mp ? 8 : c->width);
     do v1[i] = pval(&s, c->width); while ((v1[i] & m) == (v0[i] & m));
   }
+  /* The values pass visits an ordered subset, not the identity: K / 2 instances, K - 1, K - 3,
+     ... (the kernel's K is K / 2): an instance it visits must be done exactly as above, and one
+     it does not visit untouched (its results the sentinel, its locations as set), so that a
+     kernel walking the instances in its own order, not the visiting order's, shows. */
+  struct cfg half = *c;
+  half.K = K / 2;
+  char *in = calloc(K, 1);
+  if (!in) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
+  for (size_t j = 0; j < half.K; j++) { b->visit[j] = K - 1 - 2 * j; in[K - 1 - 2 * j] = 1; }
   for (int th = 0; th < 2 && !why[0]; th++) {
     for (size_t i = 0; i < K; i++) {
       if (t->mp) {
@@ -530,8 +540,20 @@ static int probe(const struct cfg *c, const struct test *t) {
       }
     }
     memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
+    b->c = &half;
     if (b->k) b->k(b, th); else gkern(b, th);
+    b->c = c;
     for (size_t i = 0; i < K && !why[0]; i++) {
+      if (!in[i]) {
+        /* Not visited: untouched. */
+        const uint64_t l0 = t->mp ? (th ? v0[i] : JUNK) : (th ? hi | v0[i] : JUNK);
+        const uint64_t l1 = t->mp ? (th ? hi | v1[i] : JUNK) : (th ? JUNK : hi | v1[i]);
+        const uint64_t r0 = b->res0[i], r1 = b->res1[i];
+        if (LD(b->loc0[i]) != l0 || LD(b->loc1[i]) != l1 || r0 != SENTINEL || r1 != SENTINEL)
+          PFAIL("[claim engine.kernels] thread %d touched instance %zu, which the visiting order does not name (results %#llx, %#llx)",
+                th, i, (unsigned long long)r0, (unsigned long long)r1);
+        continue;
+      }
       if (t->mp && th == 0) {
         if (LD(b->loc0[i]) != 1 || LD(b->loc1[i]) != (hi | 1))
           PFAIL("[claim engine.kernels] the writer left data %#llx and flag %#llx (want 1 and %#llx), instance %zu",
@@ -549,8 +571,10 @@ static int probe(const struct cfg *c, const struct test *t) {
       }
     }
   }
+  free(in);
   /* The bins pass: MP the reader alone; SB thread 0 and then thread 1, each with its own
-     location JUNK and the other's holding its assigned load. */
+     location JUNK and the other's holding its assigned load; every instance, in order. */
+  for (size_t i = 0; i < K; i++) b->visit[i] = i;
   uint64_t want[4] = {0}, bins[4] = {0};
   for (size_t i = 0; i < K; i++) want[passign(i)]++;
   memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
