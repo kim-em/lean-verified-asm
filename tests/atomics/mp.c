@@ -34,8 +34,8 @@
  *   --inject-retry (the first pair only; no controls, no quotas): a forbidden outcome injected
  *     into the first of exactly two attempts of the clean run's own checked loop (`checked`),
  *     through the shared verdict (`mode=retry`): the run must fail with exactly that one;
- *   --inject-torn (the first pair only; no quotas): an unwritten (poisoned) flag read injected
- *     into the first of exactly two attempts of the control's accumulation, in the clean order
+ *   --inject-torn (the first pair only; no quotas): one flag read skipped by the reader (its
+ *     buffer left as the round's poisoning made it) in the first of exactly two attempts of the control's accumulation, in the clean order
  *     (`mode=torn`): it must fail with exactly that one torn value, and no forbidden outcome in
  *     either attempt.
  * The coordinator sleeps (futex) while the workers run a round, and poisons the read buffers
@@ -222,6 +222,7 @@ static const struct pair *cur;
 static int mode;
 static bool mut_sync;
 static long rounds;
+static long skip_round; /* --inject-torn: in this round the reader skips its last flag read */
 
 static uint64_t xs(uint64_t *s) { uint64_t r = *s; r ^= r << 13; r ^= r >> 7; r ^= r << 17; return *s = r; }
 static void fence(const struct lxa_fn *f) { if (f) ((void (*)(void))f->fn)(); }
@@ -252,8 +253,9 @@ static void *thread_main(void *arg) {
         }
       } else {
         if (sync) while (__atomic_load_n(&sync_pub, __ATOMIC_SEQ_CST) != r) ;
-        if (mode == RSWAP) { get(cur->dld, x->data, rd[i]); fence(cur->rfence); get(cur->acq, x->flag, rf[i]); }
-        else { get(cur->acq, x->flag, rf[i]); fence(cur->rfence); get(cur->dld, x->data, rd[i]); }
+        bool skip = r == skip_round && j == NI - 1; /* leaves rf[i] as the round began */
+        if (mode == RSWAP) { get(cur->dld, x->data, rd[i]); fence(cur->rfence); if (!skip) get(cur->acq, x->flag, rf[i]); }
+        else { if (!skip) get(cur->acq, x->flag, rf[i]); fence(cur->rfence); get(cur->dld, x->data, rd[i]); }
         if (sync) __atomic_store_n(&sync_read, r, __ATOMIC_SEQ_CST);
       }
     }
@@ -268,7 +270,9 @@ static void *thread_main(void *arg) {
 struct result { long out[NOUT], sync, syncf; };
 
 
-/* Run `p` in order `m` for `nr` rounds, with injection `inj` into the first round's results.
+/* Run `p` in order `m` for `nr` rounds, with injection `inj`: INJ_FORBIDDEN into the first
+   round's results; INJ_TORN by the reader skipping its last flag read in the second round, so
+   only the per-round poisoning of `rf` makes that read torn (not round 1's value).
    The permutation generator is seeded per run, so every run of a pair has the same inputs (the
    schedule is not reproducible). A worker that cannot start ends the program (exit 2). */
 static struct result run(const struct pair *p, int m, long nr, int inj) {
@@ -277,6 +281,7 @@ static struct result run(const struct pair *p, int m, long nr, int inj) {
   uint64_t g = 0xD1B54A32D192ED03ull;
   int n = p->pub->size, dn = p->dst->size;
   cur = p; mode = m; rounds = nr;
+  skip_round = inj == INJ_TORN ? 2 : 0;
   start = sync_pub = sync_read = 0;
   fin = 0;
   for (int i = 0; i < NI; i++) perm[i] = i;
@@ -301,10 +306,9 @@ static struct result run(const struct pair *p, int m, long nr, int inj) {
     /* Sleep (not spin) while the workers run the round, so as not to take a CPU from them. */
     for (int v; (v = __atomic_load_n(&fin, __ATOMIC_ACQUIRE)) != 2;)
       syscall(SYS_futex, &fin, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0);
-    if (r == 1 && inj != INJ_NONE) {
+    if (r == 1 && inj == INJ_FORBIDDEN) {
       int i = perm[NI - 1];
-      if (inj == INJ_TORN) memset(rf[i], POISON, sizeof rf[i]); /* a read that wrote nothing */
-      else { memcpy(rf[i], FV, n); memset(rd[i], 0, dn); }
+      memcpy(rf[i], FV, n); memset(rd[i], 0, dn);
     }
     for (int i = 0; i < NI; i++) {
       int o = outcome(rf[i], n, rd[i], dn);
@@ -482,7 +486,7 @@ int main(int argc, char **argv) {
     }
     if (inj_torn) {
       /* Deterministic: the control's accumulation, in the clean order without its quota: ROUNDS
-         rounds with an unwritten (poisoned) flag read injected, then (always) one more attempt. */
+         rounds with one flag read skipped (left poisoned), then (always) one more attempt. */
       long c, ct, t, a, r = control(p, CLEAN, r0, INJ_TORN, false, &c, &ct, &t, &a);
       if (ct) FAIL("%s: forbidden outcome (flag published, data 0) %ld times in the clean-order attempts", p->name, ct);
       printf("mp %s: mode=torn rounds=%ld tries=%ld torn=%ld forbidden=%ld\n", p->name, r, a, t, ct);

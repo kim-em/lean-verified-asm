@@ -30,8 +30,8 @@
 #   - under --inject-retry (`mode=retry`; a forbidden outcome injected into the first of exactly
 #     two attempts of the clean run's checked loop, ROUNDS then 4 x ROUNDS rounds): exit 1 with
 #     that one forbidden outcome, in exactly one report row, the first pair's;
-#   - under --inject-torn (`mode=torn`; an unwritten, poisoned, flag read injected into the first
-#     of exactly two attempts of the control's accumulation): exit 1 with that one torn value,
+#   - under --inject-torn (`mode=torn`; one flag read skipped by the reader, so only the round's
+#     poisoning of the buffer makes it torn, in the first of exactly two attempts of the control's accumulation): exit 1 with that one torn value,
 #     no forbidden outcome in either attempt, and its FAIL line only, in exactly one report row,
 #     the first pair's;
 #   - with no process to spare (`ulimit -u 1`): exit 2 promptly, a worker thread unable to
@@ -86,9 +86,9 @@ native_verdict() {
     cat "$log"; echo "mp: KILLED: $label was killed by signal $((st - 128)) before its deadline"; exit 1
   fi
 }
-# Its negative controls, live: a command that overruns its deadline (under any locale), and ones
+# Its negative controls, live: a command that overruns its deadline, and ones
 # that kill themselves at once and after 0.3 s, both well inside a 60 s deadline.
-out=$( (LC_ALL=de_DE.UTF-8 run_native "the deadline self-test" 1 "$tmp/to.log" sleep 30) 2>/dev/null ) && { echo "mp: FAILED: the deadline did not stop an overrun"; exit 1; }
+out=$( (run_native "the deadline self-test" 1 "$tmp/to.log" sleep 30) 2>/dev/null ) && { echo "mp: FAILED: the deadline did not stop an overrun"; exit 1; }
 [ "$out" = "mp: TIMEOUT: the deadline self-test did not finish in 1 s" ] || { echo "mp: FAILED: the deadline's diagnostic: $out"; exit 1; }
 for cmd in 'kill -KILL $$' 'sleep 0.3; kill -KILL $$'; do
   out=$( (run_native "the kill self-test" 60 "$tmp/to.log" bash -c "$cmd") 2>/dev/null ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
@@ -104,7 +104,22 @@ out=$( (native_verdict "the verdict self-test" 1 "$tmp/to.log" "$tmp/wd.fired" 1
 out=$( (native_verdict "the verdict self-test" 1 "$tmp/to.log" "$tmp/wd.quiet" 137) ) && { echo "mp: FAILED: a killed command passed"; exit 1; }
 [ "$out" = "mp: KILLED: the verdict self-test was killed by signal 9 before its deadline" ] || { echo "mp: FAILED: the quiet watchdog's diagnostic: $out"; exit 1; }
 (native_verdict "the verdict self-test" 1 "$tmp/to.log" "$tmp/wd.quiet" 0) || { echo "mp: FAILED: a clean exit failed"; exit 1; }
-echo "mp: deadline: an overrun is reported as a TIMEOUT (also under de_DE.UTF-8), an early kill as KILLED, and status 137 by the watchdog's message; native runs get $deadline s"
+# The watchdog's locale, directly (whatever locales are installed): under another LC_ALL, the
+# watchdog, and so the command it runs, must see LC_ALL=C.
+(LC_ALL=de_DE.UTF-8 run_native "the locale self-test" 60 "$tmp/loc.log" sh -c 'printf "%s\n" "$LC_ALL"') 2>/dev/null ||
+  { echo "mp: FAILED: the locale self-test failed"; exit 1; }
+[ "$(cat "$tmp/loc.log")" = C ] || { echo "mp: FAILED: the watchdog runs with LC_ALL=$(cat "$tmp/loc.log"), not C"; exit 1; }
+# And end to end, where this host translates the watchdog's message: an overrun under
+# de_DE.UTF-8 is still a TIMEOUT. Elsewhere this is skipped (the direct check above stands).
+de=$(LC_ALL=de_DE.UTF-8 timeout --verbose 0.01 sleep 5 2>&1 >/dev/null || true)
+if [ -n "$de" ] && ! printf '%s' "$de" | grep -q 'sending signal'; then
+  out=$( (LC_ALL=de_DE.UTF-8 run_native "the deadline self-test" 1 "$tmp/to.log" sleep 30) 2>/dev/null ) && { echo "mp: FAILED: the deadline did not stop an overrun"; exit 1; }
+  [ "$out" = "mp: TIMEOUT: the deadline self-test did not finish in 1 s" ] || { echo "mp: FAILED: the deadline's diagnostic under de_DE.UTF-8: $out"; exit 1; }
+  locale_note="also under de_DE.UTF-8, whose watchdog message is translated"
+else
+  locale_note="the de_DE.UTF-8 run skipped: timeout's message is not translated here (${de:-none})"
+fi
+echo "mp: deadline: an overrun is reported as a TIMEOUT ($locale_note), an early kill as KILLED, and status 137 by the watchdog's message; the watchdog runs with LC_ALL=C; native runs get $deadline s"
 
 # The pairs, written out: data store + [fence +] publication / acquisition [+ fence] + data load.
 expected() {
@@ -398,7 +413,7 @@ check_first "$tmp/retry.log" || exit 1
 check_report "$tmp/retry.log" "$rounds" retry || exit 1
 grep -qx "1 failures in 1 pairs" "$tmp/retry.log" || { echo "mp: FAILED: --inject-retry's summary"; exit 1; }
 
-echo "mp: --inject-torn (an unwritten flag read in the first of two attempts)"
+echo "mp: --inject-torn (a skipped flag read in the first of two attempts)"
 run_native "--inject-torn" "$deadline" "$tmp/torn.log" "$tmp/mp_test" "$rounds" --inject-torn
 grep '^FAIL' "$tmp/torn.log" || true
 [ "$st" -eq 1 ] || { echo "mp: FAILED: --inject-torn exited $st, not 1"; exit 1; }
