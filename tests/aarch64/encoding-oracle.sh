@@ -108,6 +108,34 @@ else
   "$exe" link "$mode" "$seed" "$tmp" || fail=1
 fi
 
+# The TLS instances (step 20.12), linked into a static executable (`ld -e l_start`), shared
+# libraries (`ld -shared`: the descriptor kept, against global and local definitions, initial-exec
+# kept, and both together, where ld relaxes the descriptor) and a PIE against libtlsext.so (which
+# defines ext and ext2): dynamic relocations are allowed here. Our words, resolved with the
+# tables read from each image, or the relaxed words, must be ld's (A64EncodingOracle tlslink).
+tf=$fail
+if ! as --fatal-warnings "$tmp/tls-lib.s" -o "$tmp/tls-lib.o" 2> "$tmp/tls-lib.err" ||
+   ! ld -shared -soname libtlsext.so -o "$tmp/libtlsext.so" "$tmp/tls-lib.o" 2>> "$tmp/tls-lib.err"; then
+  echo "FAIL: as or ld fails on tls-lib.s:"; head -5 "$tmp/tls-lib.err"; fail=1
+fi
+for spec in exec:exec desc:shared desc-local:shared ie:shared ie-local:shared both:shared dyn:pie; do
+  IFS=: read -r n k <<< "$spec"; b=$tmp/tls-$n
+  case $k in
+    exec) lcmd=(ld -e l_start -o "$b.elf" "$b.o") ;;
+    shared) lcmd=(ld -shared -o "$b.elf" "$b.o") ;;
+    pie) lcmd=(ld -pie -e l_start -o "$b.elf" "$b.o" "$tmp/libtlsext.so") ;;
+  esac
+  if ! as --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err" || ! "${lcmd[@]}" 2>> "$b.err"; then
+    echo "FAIL: as or ld fails on the TLS image $n:"; head -10 "$b.err"; fail=1; continue
+  fi
+  x objcopy -O binary --only-section=.text "$b.elf" "$b.bin"
+  x nm "$b.elf" > "$b-syms.txt"
+  x readelf -rW "$b.elf" > "$b-relocs.txt"
+  x readelf -lW "$b.elf" > "$b-segs.txt"
+  awk '$1 == "TLS" { print $NF; f = 1 } END { if (!f) print "0" }' "$b-segs.txt" > "$b-tls.txt"
+done
+[ $fail -eq $tf ] && { "$exe" tlslink "$mode" "$seed" "$tmp" || fail=1; }
+
 # A GOT reference with an addend, in GNU's own syntax (`:got:ext+8`; Kraken cannot print it,
 # and the checker refuses the AST forms): as accepts it and writes the +8 in both
 # relocations, and ld drops it, linking each to ext's own slot (the same words as without

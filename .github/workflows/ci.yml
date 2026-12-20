@@ -429,7 +429,9 @@ jobs:
         # The encoder against the AArch64 `as`, `ld` and `objdump` (tests/A64EncodingOracle.lean),
         # quick mode (large in the nightly run): every accepted sample's word, relocations and
         # disassembly; the linked words of the samples with an external-symbol fixup and of
-        # the far samples (`ld`); every refused sample rejected by `as` or a documented refusal.
+        # the far samples (`ld`); the TLS samples linked by `ld` into executable, shared and
+        # position-independent images, resolved with the image's TLS offsets and slots or
+        # relaxed as `ld` does; every refused sample rejected by `as` or a documented refusal.
         run: tests/aarch64/encoding-oracle.sh quick
 
       - name: "AArch64: data oracle"
