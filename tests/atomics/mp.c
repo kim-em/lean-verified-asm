@@ -31,9 +31,9 @@
  *     cells in between), so the checked run shows the forbidden outcome once per round and every
  *     pair must fail with its diagnostic;
  *   --inject-retry (the first pair only): a forbidden outcome injected into the first checked
- *     attempt's results, which is made to retry: the run must still fail;
+ *     attempt's results, which always retries (even at MP_MAX): the run must still fail;
  *   --inject-torn (the first pair only): a torn flag injected into the first writer-swapped
- *     control attempt's results: the control must fail.
+ *     control attempt's results, which then always retries: the control must fail.
  *
  * Usage: mp_test ROUNDS [--mutate | --inject-retry | --inject-torn]   (MP_MIN <= ROUNDS <= MP_MAX)
  */
@@ -287,15 +287,19 @@ static const char *mode_name(int m) { return m == WSWAP ? "writer-swapped" : "re
 static long next_rounds(long r) { return r > MP_MAX / 4 ? MP_MAX : r * 4; }
 
 /* A negative control in order `m`: its rounds quadrupled from `r0` until it shows the forbidden
-   outcome MP_WANT times (or MP_MAX). Every attempt's torn values count. Returns the rounds of its
-   last attempt; its forbidden count there in `*c`, its torn values over all attempts in `*torn`. */
-static long control(const struct pair *p, int m, long r0, int inj, long *c, long *torn) {
+   outcome MP_WANT times (or MP_MAX). Every attempt's torn values count. An injection goes into the
+   first attempt, which then always retries (so the count must survive the retry). Returns the
+   rounds of its last attempt; its forbidden count there in `*c`, its torn values over all
+   attempts in `*torn`, its attempts in `*tries`. */
+static long control(const struct pair *p, int m, long r0, int inj, long *c, long *torn, long *tries) {
   long r = r0;
   *torn = 0;
   for (int a = 0;; a++) {
     struct result res = run(p, m, r, a == 0 ? inj : INJ_NONE);
     *c = res.out[O_FORBIDDEN];
     *torn += res.out[O_TORN];
+    *tries = a + 1;
+    if (a == 0 && inj != INJ_NONE) { r = next_rounds(r); continue; }
     if (*c >= MP_WANT || r >= MP_MAX) break;
     r = next_rounds(r);
   }
@@ -358,14 +362,14 @@ int main(int argc, char **argv) {
 
   for (int k = 0; k < np; k++) {
     const struct pair *p = &ps[k];
-    long cw, cr, tw, tr;
-    long rw = control(p, WSWAP, r0, inj_torn ? INJ_TORN : INJ_NONE, &cw, &tw);
-    long rr = control(p, RSWAP, r0, INJ_NONE, &cr, &tr);
+    long cw, cr, tw, tr, aw, ar;
+    long rw = control(p, WSWAP, r0, inj_torn ? INJ_TORN : INJ_NONE, &cw, &tw, &aw);
+    long rr = control(p, RSWAP, r0, INJ_NONE, &cr, &tr, &ar);
     /* The checked run, with as many rounds as the controls needed: its counts accumulate over
        its attempts, which are quadrupled until the reader was inside the publication window
        (flag 0, data written) and saw the flag published (flag and data written) MP_WANT times
-       each, or MP_MAX. --inject-retry injects a forbidden outcome into the first attempt and
-       makes it retry. */
+       each, or MP_MAX. --inject-retry injects a forbidden outcome into the first attempt, which
+       then always retries, whatever its rounds (at MP_MAX, with as many again). */
     long r = rw > rr ? rw : rr, total = 0;
     struct result acc = {{0}};
     mut_sync = mutate;
@@ -373,8 +377,8 @@ int main(int argc, char **argv) {
       struct result res = run(p, CLEAN, r, inj_retry && a == 0 ? INJ_FORBIDDEN : INJ_NONE);
       for (int o = 0; o < NOUT; o++) acc.out[o] += res.out[o];
       total += r;
-      bool forced = inj_retry && a == 0;
-      if (r >= MP_MAX || (!forced && acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
+      if (inj_retry && a == 0) { r = next_rounds(r); continue; }
+      if (r >= MP_MAX || (acc.out[O_0D] >= MP_WANT && acc.out[O_FD] >= MP_WANT)) break;
       r = next_rounds(r);
     }
     mut_sync = false;
@@ -389,9 +393,9 @@ int main(int argc, char **argv) {
       FAIL("%s: inconclusive: the reader saw the flag published (flag and data written) "
            "in only %ld instances in %ld rounds", p->name, acc.out[O_FD], total);
     printf("mp %s: rounds=%ld trounds=%ld forbidden=%ld torn=%ld 00=%ld 0d=%ld fd=%ld "
-           "wswap=%ld wtorn=%ld wrounds=%ld rswap=%ld rtorn=%ld rrounds=%ld\n",
+           "wswap=%ld wtorn=%ld wrounds=%ld wtries=%ld rswap=%ld rtorn=%ld rrounds=%ld rtries=%ld\n",
            p->name, r, total, acc.out[O_FORBIDDEN], acc.out[O_TORN], acc.out[O_00], acc.out[O_0D],
-           acc.out[O_FD], cw, tw, rw, cr, tr, rr);
+           acc.out[O_FD], cw, tw, rw, aw, cr, tr, rr, ar);
   }
   if (failures) { printf("%d failures in %d pairs\n", failures, np); return 1; }
   printf("mp: ok: %d pairs, %d instances per round, at least %ld rounds per run\n", np, NI, r0);
