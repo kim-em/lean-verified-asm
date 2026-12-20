@@ -37,6 +37,8 @@
 # named in LXA_A64_REQUIRE_CPU_FEATURES (separated by commas) must be present, and some case
 # requiring it must have run and passed: otherwise the script fails (ci.yml's arm job, on ubuntu-24.04-arm, and so localci-arm.sh, under QEMU's default
 # `max` CPU, require both: Codex's round 3 on step 20.5).
+# Each program run is bounded by LXA_A64_RUN_TIMEOUT seconds (default 60), and one that does
+# not finish fails, saying so.
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
 # (separated by spaces, as for tests/aarch64/printed.sh: relative paths are taken from the
@@ -86,6 +88,11 @@ disasm_seq() {
   return 1
 }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# Every program run (the probe and each case) is bounded, natively and under LXA_EXEC, so a
+# regression that makes a fixture spin (an exclusive loop that never gets a reservation, say)
+# fails instead of stalling the job (Codex's round 5 on step 20.5): LXA_A64_RUN_TIMEOUT seconds,
+# 60 by default, then SIGTERM, and SIGKILL 5 seconds later.
+run_limit=${LXA_A64_RUN_TIMEOUT:-60}
 # The CPU features the runs may require, as the kernel (or QEMU) reports them in AT_HWCAP:
 # HWCAP_ATOMICS (bit 8) and HWCAP_LRCPC (bit 15) of the arm64 ABI.
 known_features=(atomics lrcpc)
@@ -100,7 +107,7 @@ int main(void) {
 }
 C
 gcc -O1 -o "$tmp/hwcap" "$tmp/hwcap.c" || { echo "cli: cannot build the HWCAP probe"; exit 2; }
-"${exec_prefix[@]}" "$tmp/hwcap" > "$tmp/cpufeatures" || { echo "cli: the HWCAP probe failed"; exit 2; }
+timeout -k 5 "$run_limit" "${exec_prefix[@]}" "$tmp/hwcap" > "$tmp/cpufeatures" || { echo "cli: the HWCAP probe failed"; exit 2; }
 IFS=, read -r -a required_features <<< "${LXA_A64_REQUIRE_CPU_FEATURES:-}"
 for f in "${required_features[@]}"; do
   printf '%s\n' "${known_features[@]}" | grep -qxF -- "$f" ||
@@ -277,8 +284,10 @@ while IFS=$'\t' read -r -a f; do
       note=", skipped execution: the CPU lacks ${missing[*]}"
       nskipped=$((nskipped + 1))
     else
-      st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
-      if [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then
+      st=0; timeout -k 5 "$run_limit" "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
+      if [ $st -eq 124 ] || [ $st -eq 137 ]; then
+        echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: did not finish within ${run_limit} s (killed; LXA_A64_RUN_TIMEOUT)"; fail=1
+      elif [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then
         echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: exit $st, stdout $(head -c 200 "$tmp/out")"; fail=1
       else
         nruns=$((nruns + 1))
