@@ -29,6 +29,8 @@ and a premise no function can meet does not build:
     sequence's;
   * `direct_x16_to_x0`: the continuation premise is indexed by the entry the routing reached, so
     the continuation of a callee returning its entry's `x16` in `x0` sees the call site's `x16`;
+  * `ex_rule_x16`: the callee premise is asked only at routed entries, so an enclosing stop at the
+    callee's address for an `x16` the routing cannot produce does not block the rule;
   * `bodyInv_at_bodyStart`: for every function meeting `FnSegments`, whatever its body (one that
     loops back to its first address included), every state at the body's first address keeps
     the body's invariant; `ex_bodyStart` is `CallExample`'s.
@@ -89,9 +91,64 @@ abbrev exOwn [l : WellFormedLayout (exUnit off)] (s : MachineData) : MachineStat
     (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout (exUnit_eq off) l).toLayout 0)
     s (exRet (off := off))
 
+/-- A prefix from an `F` state none of whose sources is an `F` state is empty. -/
+theorem reach_nil_of_src {M : Machine} [ResolverMachine M] [EffectMachine M]
+    {X : Kraken.Executable M.A.Instr M.A.Const} {Stop F : Kraken.MachineState M.Data → Prop}
+    {x y : Kraken.MachineState M.Data} {tr : List (Kraken.MachineState M.Data × List Bool)}
+    (h : Reach M X Stop x tr y) (hx : F x)
+    (hsrc : ∀ p ∈ tr, ¬F p.1) : tr = [] := by
+  revert hsrc
+  induction h with
+  | refl => exact fun _ => rfl
+  | @step tr st st' ls hr _ _ ih =>
+    intro hsrc
+    obtain rfl := ih fun p hp => hsrc p (List.mem_append_left _ hp)
+    exact absurd (show F st by rw [hr.nil_eq]; exact hx) (hsrc (st, ls) (by simp))
+
+/-- **A direct call with no veneer enters the callee at the state after the `bl`**: when the
+`bl` lands on the callee (`P + off = a`), the state after it is already an entry, so the routing's
+first entry after the call sequence is that state. -/
+theorem direct_routed_eq {X : Executable} {cm : CodeModel} {Stop : MachineState → Prop}
+    {P a slot ret off : Int64} {skipped : Prop} {Rch : MachineData → MachineData → Prop}
+    {s : MachineData} {en : MachineState}
+    (hoff : P + off = a) (hal : a.toBitVec.toNat % 4 = 0) (hR : ∀ d, Rch s d) (hsk : ¬skipped)
+    (hro : CallRouted X Stop (CallSeqState cm false P a slot s) (callSeqLen false a)
+      (callChain false P a slot ret off s (callSeqLen false a)) (CallEntry skipped a ret Rch s)
+      ⟨s, P⟩ en) :
+    en = ⟨{ s with regs := s.regs.setXReg .X30 ret.toBitVec }, a⟩ := by
+  obtain ⟨trS, trV, -, -, -, hV, hsrc, -⟩ := hro
+  have hV' : Reach machine X Stop
+      ⟨{ s with regs := s.regs.setXReg .X30 ret.toBitVec }, P + off⟩ trV en := hV
+  have hend : CallEntry skipped a ret Rch s
+      ⟨{ s with regs := s.regs.setXReg .X30 ret.toBitVec }, P + off⟩ :=
+    ⟨fun h => absurd h hsk, fun _ => ⟨⟨hoff, hal, by simp only [getXReg_setXReg_self]; rfl,
+      Keeps.setXReg _ s (by simp) _⟩, hR _⟩⟩
+  obtain rfl := reach_nil_of_src hV' hend hsrc
+  rw [hV'.nil_eq, hoff]
+
+/-- `CallExample`'s body stop: at the final epilogue's entry with the body's `sp`, and at no
+state at the `bl` or the helper. -/
+theorem exStop_facts (off : Int64) [WellFormedLayout (exUnit off)] (h4 : A64Layout (exUnit off))
+    (ra : Int64) (t : MachineData) (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) :
+    (∀ st : MachineState, st.pc = addr (off := off) 3 → st.data.regs.SP.toBitVec = exB t →
+      exStop (off := off) ra t st) ∧
+    (∀ u, ¬exStop (off := off) ra t ⟨u, addr (off := off) 2⟩) ∧
+    (∀ u, ¬exStop (off := off) ra t ⟨u, addr (off := off) 5⟩) := by
+  have hexits : exits exCfg exParts = [1] := rfl
+  have hn : ∀ k ≤ 5, k ≠ 3 → ∀ u, ¬exStop (off := off) ra t ⟨u, addr (off := off) k⟩ := by
+    rintro k hk h3 u (⟨⟨j, hj, hpc⟩, -⟩ | ⟨hpc, -⟩)
+    · rw [hexits, List.mem_singleton] at hj
+      subst hj
+      exact addr_ne h4 hk (by omega) h3 hpc
+    · exact hra k hk hpc.symm
+  exact ⟨fun st hpc hsp => .inl ⟨⟨1, by rw [hexits]; simp, hpc⟩, hsp⟩,
+    hn 2 (by omega) (by omega), hn 5 (by omega) (by omega)⟩
+
 /-- **The call rule at the body's `bl`**: `callRuleP_correct` with every premise discharged, from a
-body start `s` in `FrameInv`, with the body's stop as the enclosing stop and the call's return as
-the continuation (a stop at once). -/
+body start `s` in `FrameInv`, with any enclosing stop `Stop` that holds at the final epilogue's
+entry at the body's `sp` (so the call's return is the continuation, a stop at once), not at the
+call site, and not at the callee's actual entry, the state after the `bl` (whatever it does at
+other states at the helper's address). -/
 theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
     (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
@@ -100,26 +157,30 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
     (hsite : M.Call26At null T (addr (off := off) 2) "ex_helper" off)
     (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
-    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) {s : MachineData}
-    (hinv : FrameInv exCfg.cfg e R ra t s) :
+    {s : MachineData} (hinv : FrameInv exCfg.cfg e R ra t s) (Stop : MachineState → Prop)
+    (hStop3 : ∀ st : MachineState, st.pc = addr (off := off) 3 →
+      st.data.regs.SP.toBitVec = exB t → Stop st)
+    (hnStop2 : ¬Stop ⟨s, addr (off := off) 2⟩)
+    (hnStop5 : ¬Stop ⟨{ s with regs := s.regs.setXReg .X30 (exRet (off := off)).toBitVec },
+      addr (off := off) 5⟩) :
     let X := Executable.withResolver (exUnit off).toExecutable M.resolver
     let skipped := false = true ∧ addr (off := off) 5 = 0
     let Seg := CallSegInv exCfg.cfg ra t (fun _ => True) (exOwn (off := off) s) .nonPic false
       (addr (off := off) 2) (addr (off := off) 5) 0 (exRet (off := off)) (exB t) s
     let Callee := CalleeSegInv exCfg.cfg ra t (fun _ => True) (exOwn (off := off) s)
       (exRet (off := off)) (exB t)
-    let Halt := exHalt (off := off) ra t
+    let Halt := fun st => Returned (exRet (off := off)) (exB t) st ∨ Stop st
     let Back := exBack (off := off) e R ra t
     let Seq := CallSeqState .nonPic false (addr (off := off) 2) (addr (off := off) 5) 0 s
     let seqEnd := callChain false (addr (off := off) 2) (addr (off := off) 5) 0
       (exRet (off := off)) off s 1
     let Entry := CallEntry skipped (addr (off := off) 5) (exRet (off := off)) (exReach (off := off)) s
-    let Routed := CallRouted X (exStop (off := off) ra t) Seq 1 seqEnd Entry ⟨s, addr (off := off) 2⟩
-    Guarantee machine X (exStop (off := off) ra t)
+    let Routed := CallRouted X Stop Seq 1 seqEnd Entry ⟨s, addr (off := off) 2⟩
+    Guarantee machine X Stop
         (fun u => (Seg u ∧ ¬Halt u) ∨ (¬skipped ∧ Callee u ∧ ¬Halt u) ∨
           ∃ en m, Routed en ∧ Back en m ∧ u = m)
         (fun st => ∃ en m, Routed en ∧ Back en m ∧ st = m) ⟨s, addr (off := off) 2⟩ ∧
-      CallTrace X (exStop (off := off) ra t) skipped Seq 1 seqEnd Seg Callee Entry Back
+      CallTrace X Stop skipped Seq 1 seqEnd Seg Callee Entry Back
         (fun _ m u => u = m) Halt ⟨s, addr (off := off) 2⟩ := by
   intro X skipped Seg Callee Halt Back Seq seqEnd Entry Routed
   have hU := exUnit_eq off
@@ -152,26 +213,16 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     obtain ⟨k, hk, h⟩ := hin _ hown.1
     exact addr_ne h4 (by omega) (by omega) (by omega) h
   let own : MachineState → Prop := OwnState inFn inCie s (addr (off := off) 2 + 4)
-  -- The body's stop: the final epilogue's entry at `B`, or the activation's return.
-  let Stop : MachineState → Prop := fun st =>
-    ((∃ j ∈ exits exCfg exParts, st.pc = (exUnit off).toExecutable.addrOf (0 + 2 + j)) ∧
-      st.data.regs.SP.toBitVec = B) ∨ Returned ra E st
-  have hStop3 : ∀ st : MachineState, st.pc = addr (off := off) 3 →
-      st.data.regs.SP.toBitVec = B → Stop st :=
-    fun st hpc hsp => .inl ⟨⟨1, by rw [hexits]; simp, hpc⟩, hsp⟩
-  have hnStop : ∀ st : MachineState, st.pc ≠ addr (off := off) 3 → st.pc ≠ ra → ¬Stop st := by
-    rintro st h3' hra' (⟨⟨j, hj, hpc⟩, -⟩ | ⟨hpc, -⟩)
-    · rw [hexits, List.mem_singleton] at hj
-      subst hj
-      exact h3' hpc
-    · exact hra' hpc
+  have hal5 : (addr (off := off) 5).toBitVec.toNat % 4 = 0 := by
+    rw [← addr6]
+    exact h4.2 6 _ get6
   have hrule := callRuleP_correct exCfg.cfg rfl .nonPic false "ex_helper" ".Lex_skip" off
     (enter exCfg).prog ((epilogue exCfg).prog ++ helper) M null (addr (off := off) 5) 0 T e []
     (Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
     (Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
     R R ra t Stop own (fun _ => True) (· = s) (fun _ _ => True)
     (fun _ _ m u => u = m) (fun _ _ m u => u = m)
-    rfl (Nat.zero_le _) ?_ (fun _ _ _ _ => trivial) (fun _ _ _ => trivial) h4 hnull hval ?_ ?_
+    rfl (Nat.zero_le _) ?_ (fun _ _ _ _ => trivial) (fun _ _ _ => trivial) h4 hnull hval ?_
     ?_ ?_ ?_ ?_ ?_ s rfl
   rotate_left
   · -- The call site's state is in the frame, with no arguments.
@@ -185,18 +236,12 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
         Owned.zero, emp_sep, emp_sep]
     rw [hS]
     exact hinv
-  · intro _
-    rw [← addr6]
-    exact h4.2 6 _ get6
-  · intro _
-    show addr 5 ≠ addr 2 + 4
-    rw [← h3]
-    exact addr_ne h4 (by omega) (by omega) (by omega)
+  · exact fun _ => hal5
   · -- The routing (the `bl`'s state) is not at the body's stop.
-    rintro s' - u hu
-    have hu' : u = ⟨s', addr (off := off) 2⟩ := hu
-    subst hu'
-    exact hnStop _ (addr_ne h4 (by omega) (by omega) (by omega)) (hra 2 (by omega)).symm
+    rintro s' hs' u hu
+    have hu' : u = ⟨s, addr (off := off) 2⟩ := by rw [← show s' = s from hs']; exact hu
+    rw [hu']
+    exact hnStop2
   · intro _
     refine ⟨hsite, ?_⟩
     show AlignedVeneerAvoiding _ (addr 2 + off) (addr 5) _ _
@@ -204,11 +249,20 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
     exact AlignedVeneerAvoiding.refl _ _ _ _
   · intro h
     simp [CodeModel.callAccess] at h
-  · -- The callee: the helper's total contract, lifted.
-    intro _
-    refine CalleeContract.toP (Keep := fun d => UnwindCells exCfg.cfg ra t d ∧ True) ?_
-    rintro s' hs' t' ⟨hpc, -, h30, hk⟩ - hargs
-    rw [hs'] at hk
+  · -- The callee: the helper's total contract, lifted, at the entry the `bl` reaches.
+    rintro hsk s' hs' en hro
+    rw [show s' = s from hs'] at hro
+    obtain rfl := direct_routed_eq hoff hal5 (fun _ h => by simp [CodeModel.callAccess] at h)
+      hsk hro
+    have hcalled : Called (addr (off := off) 5) (exRet (off := off)) s
+        ⟨{ s with regs := s.regs.setXReg .X30 (exRet (off := off)).toBitVec }, addr (off := off) 5⟩ :=
+      ⟨rfl, hal5, by simp only [getXReg_setXReg_self]; rfl, Keeps.setXReg _ s (by simp) _⟩
+    refine (CalleeContract.toP (Keep := fun d => UnwindCells exCfg.cfg ra t d ∧ True)
+      (Reach := fun s0 t' =>
+        t' = { s0 with regs := s0.regs.setXReg .X30 (exRet (off := off)).toBitVec })
+      ?_) s rfl _ hcalled rfl
+    rintro s' hs' t' ⟨hpc, -, h30, hk⟩ ht' hargs
+    rw [show s' = s from hs'.symm] at hk ht'
     have hsp' : t'.regs.SP = s.regs.SP := hk.sp
     have hcells : UnwindCells exCfg.cfg ra t t' :=
       unwindCells_of_dmem hinv.unwindCells hk.dmem
@@ -237,8 +291,8 @@ theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
       exact ⟨hret, hspB⟩
     · rintro (⟨h, -⟩ | h)
       · exact addr_ne h4 (by omega) (by omega) (by omega : 5 ≠ 3) (h.trans h3.symm)
-      · exact hnStop _ (addr_ne h4 (by omega) (by omega) (by omega : 5 ≠ 3))
-          (hra 5 (by omega)).symm h
+      · rw [ht'] at h
+        exact hnStop5 h
   · -- The continuation: the call's return is the final epilogue's entry, a stop.
     rintro _ - _ - m ⟨-, -, hb⟩
     obtain ⟨⟨hpc, hsp⟩, -, -, -⟩ := hb fun h => absurd h.1 (by decide)
@@ -318,7 +372,9 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     omega
   -- The body premise, by the call rule at trace level.
   intro s hinv _
-  have hrule := ex_rule off M null T e R ra t h4 hnull hval hsite hT hra hinv
+  have hst := exStop_facts off h4 ra t hra
+  have hrule := ex_rule off M null T e R ra t h4 hnull hval hsite hT hinv _ hst.1 (hst.2.1 _)
+    (hst.2.2 _)
   have hsB := hinv.2.2.1
   have hB : ((geometry exCfg.cfg).bodySp t.regs.SP.toBitVec).toNat % 16 = 0 := by
     rw [← hsB]; exact hinv.sp_aligned
@@ -429,7 +485,9 @@ theorem ex_callSplit (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
         exBack (off := off) e R ra t m m' ∧
         Reach machine X (exStop (off := off) ra t) m' tr₃ u := by
   intro X tr u hr hu
-  have hct := (ex_rule off M null T e R ra t h4 hnull hval hsite hT hra hinv).2 tr u hr
+  have hst := exStop_facts off h4 ra t hra
+  have hct := (ex_rule off M null T e R ra t h4 hnull hval hsite hT hinv _ hst.1 (hst.2.1 _)
+    (hst.2.2 _)).2 tr u hr
   have hnsk : ¬(false = true ∧ addr (off := off) 5 = 0) := fun h => absurd h.1 (by decide)
   have hent : ∀ p : MachineState, Called (addr (off := off) 5) (exRet (off := off)) s p →
       CallEntry (false = true ∧ addr (off := off) 5 = 0) (addr (off := off) 5) (exRet (off := off))
@@ -445,20 +503,6 @@ theorem ex_callSplit (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     · exact absurd (.inr hu) hnh
     · exact ⟨trS, trV, m, tr₂', m', tr₃, rfl, hlen, fun p hp hc => hV p hp (hent p.1 hc),
         (hm.2 hnsk).1, h₂, hh, hb, h₃⟩
-
-/-- A prefix from an `F` state none of whose sources is an `F` state is empty. -/
-theorem reach_nil_of_src {M : Machine} [ResolverMachine M] [EffectMachine M]
-    {X : Kraken.Executable M.A.Instr M.A.Const} {Stop F : Kraken.MachineState M.Data → Prop}
-    {x y : Kraken.MachineState M.Data} {tr : List (Kraken.MachineState M.Data × List Bool)}
-    (h : Reach M X Stop x tr y) (hx : F x)
-    (hsrc : ∀ p ∈ tr, ¬F p.1) : tr = [] := by
-  revert hsrc
-  induction h with
-  | refl => exact fun _ => rfl
-  | @step tr st st' ls hr _ _ ih =>
-    intro hsrc
-    obtain rfl := ih fun p hp => hsrc p (List.mem_append_left _ hp)
-    exact absurd (show F st by rw [hr.nil_eq]; exact hx) (hsrc (st, ls) (by simp))
 
 /-- **A direct call to its own address with `x30 = ret` keeps its `bl` in the routing.** At such
 a call site the callee's entry (`CallEntry`) already holds, so a cut at the first entry state
@@ -514,17 +558,44 @@ theorem direct_x16_to_x0 {X : Executable} {cm : CodeModel} {Stop K : MachineStat
       ⟨s, P⟩ en)
     (hb : CallBack skipped K ret B (fun en m => m.regs.X0 = en.regs.X16) F en m) :
     m.data.regs.X0 = s.regs.X16 := by
-  obtain ⟨trS, trV, -, -, -, hV, hsrc, -⟩ := hro
-  have hV' : Reach machine X Stop
-      ⟨{ s with regs := s.regs.setXReg .X30 ret.toBitVec }, P + off⟩ trV en := hV
-  have hend : CallEntry skipped a ret Rch s
-      ⟨{ s with regs := s.regs.setXReg .X30 ret.toBitVec }, P + off⟩ :=
-    ⟨fun h => absurd h hsk, fun _ => ⟨⟨hoff, hal, by simp only [getXReg_setXReg_self]; rfl,
-      Keeps.setXReg _ s (by simp) _⟩, hR _⟩⟩
-  obtain rfl := reach_nil_of_src hV' hend hsrc
-  obtain rfl := hV'.nil_eq
+  obtain rfl := direct_routed_eq hoff hal hR hsk hro
   rw [(hb.2.2 hsk).2.2.2]
   rfl
+
+/-- **An enclosing stop at the callee's address, for an `x16` the routing cannot produce.** With
+`Stop` the body's stop or "at the helper with `x16` not the call site's", a `Called` state with
+another `x16` is a `Stop` state at the helper's entry, where no callee can meet a contract (its
+first stop would have to be a return, and `a ≠ ret`). The direct `bl` with no veneer keeps `x16`,
+so the routing never reaches such a state, and the rule, whose callee premise is asked only at
+routed entries, still applies: every run from the `bl` returns to it. -/
+theorem ex_rule_x16 (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
+    (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+    (h4 : A64Layout (exUnit off))
+    (hnull : null "ex_helper" = false)
+    (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
+    (hsite : M.Call26At null T (addr (off := off) 2) "ex_helper" off)
+    (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
+    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) {s : MachineData}
+    (hinv : FrameInv exCfg.cfg e R ra t s) :
+    let X := Executable.withResolver (exUnit off).toExecutable M.resolver
+    let Stop := fun st : MachineState => exStop (off := off) ra t st ∨
+      (st.pc = addr (off := off) 5 ∧ st.data.regs.X16 ≠ s.regs.X16)
+    Guarantee machine X Stop (fun _ => True)
+      (fun st => Returned (exRet (off := off)) (exB t) st) ⟨s, addr (off := off) 2⟩ := by
+  intro X Stop
+  have hst := exStop_facts off h4 ra t hra
+  have hnsk : ¬(false = true ∧ addr (off := off) 5 = 0) := fun h => absurd h.1 (by decide)
+  refine (ex_rule off M null T e R ra t h4 hnull hval hsite hT hinv Stop
+    (fun st h1 h2 => .inl (hst.1 st h1 h2)) ?_ ?_).1.weaken (fun _ _ => trivial) ?_
+  · rintro (h | ⟨h, -⟩)
+    · exact hst.2.1 _ h
+    · exact addr_ne h4 (by omega) (by omega) (by omega : 2 ≠ 5) h
+  · rintro (h | ⟨-, h⟩)
+    · exact hst.2.2 _ h
+    · exact h rfl
+  · rintro st - ⟨_, m, -, ⟨-, -, hb⟩, rfl⟩
+    exact (hb hnsk).1
 
 /-- **A body state at the body's first address keeps the body's invariant**, for every function
 meeting its trace-level contract (`FnSegments`), whatever its body: a body whose loop returns to

@@ -13,9 +13,11 @@ public import VerifiedAsm.Segments
 
 Milestone 20, step 20.14b: the frame contracts of `AArch64Asm.Frame.Spec` (decision 29's
 `CalleeContract`, `EntersValidCallee`, `BodyInv`, `CallRule`, `FunctionContract`) restated over
-raw runs (`VerifiedAsm.Guarantee`, 20.14a), so that a body, a callee or a veneer may retry
+raw runs (`VerifiedAsm.Guarantee`, 20.14a), so that a body or a callee may retry
 (`Progressing`): its contract is safety at every finite prefix and liveness under the rely
-`FinFail` of the invocation's whole run, not a total derivation. `#148`'s statements are
+`FinFail` of the invocation's whole run, not a total derivation. The veneer phase of a call
+stays total (`AlignedVeneerAvoiding`): veneers are linker-generated stubs that never retry, so
+only the callee may rely on `FinFail` there. `#148`'s statements are
 unchanged; these sit beside them, and the `toP` adapters (`AArch64Asm.Frame.Proof.CallP`) turn
 each total contract into its trace-level form.
 
@@ -23,10 +25,11 @@ Every contract is a `Guarantee machine X stop inv post x` over the raw AArch64 m
 `SpAligned` in its invariant, which replaces `alignedStep`'s guard (an aligned run checks `sp`
 at every step's source).
 
-* **Callees.** `CalleeContractP`: from every entry a call reaches, every raw prefix up to the
-  first return or enclosing stop (`Returned ret B ∨ Stop`) keeps `Keep`, stays out of the
-  caller's own states and is aligned at every state; the first stop is a return with
-  `AAPCS64.RetArgs`; every run whose segment passes finitely many failures returns. `Keep` is a
+* **Callees.** `CalleeAt`: from one entry, every raw prefix up to the first return or enclosing
+  stop (`Returned ret B ∨ Stop`) keeps `Keep`, stays out of the caller's own states and is
+  aligned at every state; the first stop is a return with `AAPCS64.RetArgs`; every run whose
+  segment passes finitely many failures returns. `CalleeContractP` is `CalleeAt` at every entry a
+  call reaches; `CallRuleP` asks it only at the entries the routing reaches. `Keep` is a
   state predicate (#148's is on data), so a caller can pass an obligation of its own caller on.
   `EntersValidCalleeP` and `BodyInvP`: `EntersValidCallee` and `BodyInv` with the callee's run a
   guarantee.
@@ -67,6 +70,21 @@ namespace AArch64Asm.Frame
 
 /-! ## Callees -/
 
+/-- **The callee's run from one entry `en`**, in `AAPCS64.CallArgs`: every raw prefix up to the
+first return or enclosing stop (`Returned ret B ∨ Stop`) has no rejection and keeps `Keep`, stays
+out of the caller's own states `Own` at `B` and has `sp` aligned at every state; its first stop
+is a return, aligned, with `AAPCS64.RetArgs` and the result facts `Mres` of `en`; and every run
+from `en` whose segment passes finitely many `false` labels reaches it. -/
+def CalleeAt (X : Executable) (ret : Int64) (B : BitVec 64) (e : Nat) (args : List UInt8)
+    (Rc Rc' : Mem 64 → Prop) (Stop Keep Own : MachineState → Prop)
+    (Mres : MachineData → MachineData → Prop) (en : MachineState) : Prop :=
+  AAPCS64.CallArgs e args Rc ret en.data →
+    Guarantee machine X (fun st => Returned ret B st ∨ Stop st)
+      (fun u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
+      (fun st => Returned ret B st ∧ SpAligned st.data ∧
+        AAPCS64.RetArgs e args Rc' ret en.data st.data ∧ Mres en.data st.data)
+      en
+
 /-- **The callee's trace-level contract at a call**: `CalleeContract`, with its unconditional
 `Always` replaced by a raw-run guarantee. From every call-site state `s` in `Pre` and every
 entry `t'` the call reaches at `a` (`Called`, narrowed by `Reach`) in `AAPCS64.CallArgs`, every
@@ -79,12 +97,8 @@ def CalleeContractP (X : Executable) (a ret : Int64) (B : BitVec 64) (e : Nat) (
     (Rc Rc' : Mem 64 → Prop) (Stop Keep Own : MachineState → Prop)
     (Reach : MachineData → MachineData → Prop) (Pre : MachineData → Prop)
     (Mres : MachineData → MachineData → Prop) : Prop :=
-  ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' → AAPCS64.CallArgs e args Rc ret t' →
-    Guarantee machine X (fun st => Returned ret B st ∨ Stop st)
-      (fun u => Keep u ∧ StaysOut Own ret B u ∧ SpAligned u.data)
-      (fun st => Returned ret B st ∧ SpAligned st.data ∧
-        AAPCS64.RetArgs e args Rc' ret t' st.data ∧ Mres t' st.data)
-      ⟨t', a⟩
+  ∀ s, Pre s → ∀ t', Called a ret s ⟨t', a⟩ → Reach s t' →
+    CalleeAt X ret B e args Rc Rc' Stop Keep Own Mres ⟨t', a⟩
 
 /-- **The call at `st` enters a valid callee, at trace level**: `EntersValidCallee`, with the run
 from the entry `t'` a raw-run guarantee to the first return to `x30` at `B`, keeping `Cells`,
@@ -233,7 +247,12 @@ The premises are `CallRule`'s, with:
   callee keeps with the caller's unwind cells (its `Keep`) and the veneer avoids breaking;
 * **the boundary on the states routing reaches**: `Stop` holds at none of the call sequence's
   own states (`CallSeqState`), and the veneer and the callee avoid the whole `Halt`;
-* **the callee's trace-level contract** (`CalleeContractP`), unless the call is skipped;
+* **a total veneer** on the direct path (`AlignedVeneerAvoiding`, `CallRule`'s): a linker stub
+  that reaches the callee on every run. Only the callee and the continuation are raw-run
+  guarantees that may rely on the invocation's `FinFail`; a veneer that retries is not covered;
+* **the callee's run** (`CalleeAt`), unless the call is skipped, from every entry the routing
+  actually reaches (`CallRouted`), as the continuation's; `CalleeContractP.routed` gives it from
+  the callee's contract;
 * **the continuation**: from every entry `en` the routing actually reaches (`CallRouted`) and
   every state `m` the call returns to from it (`CallBack`: the skipped call's continuation, or a
   taken call's first return, with `K`, `FrameInvS` back and `en`'s result facts), a raw-run
@@ -284,16 +303,15 @@ def CallRuleP (cfg : FrameConfig) : Prop :=
     (skipped → ∀ s, Pre s → K (skipState s ret)) →
     A64Layout U → null sym = nullable → M.addrValue null sym = some a →
     (¬skipped → a.toBitVec.toNat % 4 = 0) →
-    (¬skipped → a ≠ ret) →
     (∀ s, Pre s → ∀ u, CallSeqState cm nullable P a slot s u → ¬Stop u) →
     (acc = .branch → M.Call26At null T P sym off ∧
       AlignedVeneerAvoiding X (P + off) a (fun st => Halt st ∨ ¬Keep st ∨
           (st.data.regs.SP.toBitVec = B ∧ Own st))
         (fun s' => ∃ s, Pre s ∧ s' = { s with regs := s.regs.setXReg .X30 ret.toUInt64 })) →
     (acc = .gotCall → M.got sym = some slot) →
-    (¬skipped →
-      CalleeContractP X a ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
-        (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Stop Keep Own Reach Pre Mres) →
+    (¬skipped → ∀ s, Pre s → ∀ en, Routed s en →
+      CalleeAt X ret B e args (Fr ⋆ g.LocalArea E L ⋆ outRest ⋆ R)
+        (Fr ⋆ g.LocalArea E L' ⋆ outRest ⋆ R') Stop Keep Own Mres en) →
     (∀ s, Pre s → ∀ en, Routed s en → ∀ m, Back en m →
       Guarantee machine X Stop (Jk s en m) (Qk s en m) m) →
     ∀ s, Pre s →

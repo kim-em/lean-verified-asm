@@ -4113,7 +4113,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.Function` | `function_correct : ∀ c parts, FunctionContract c parts`: the prologue (`enter_correct`), the body premise, then the epilogue it reaches, final or early (`leave_correct`), and its `ret` |
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `enter_falls`, `leave_falls`) is at the address its length gives, up to the code's end |
-| `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`; `EntersValidCalleeP.of_bl` and `of_blr` (a callee's trace-level contract gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
+| `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (a callee's trace-level contract gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
 | `AArch64Asm.Frame.Proof.FunctionP` | `functionP_correct : ∀ c parts, FunctionContractP c parts`: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`Reach.falls_count`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
 
 **How.** The frame code is stepped by `AArch64Asm.Step`'s lemmas, lifted to `alignedStep`
@@ -4219,10 +4219,12 @@ semantics, so that recursive activations take both its epilogues, and decides `S
 ### Trace-level frame contracts
 
 Milestone 20 (step 20.14b) restates the contracts over raw runs (`VerifiedAsm.Guarantee`, from
-step 20.14a; [`ASM.md`](ASM.md), "Verified fragments"), so that a body, a callee or a veneer may
-retry: a `Progressing` fragment has no total derivation, only safety at every finite prefix and
-liveness under the rely that the invocation's whole run passes finitely many failures
-(`Run.FinFail`). The statements are in `AArch64Asm.Frame.Trace`; milestone 17's are unchanged,
+step 20.14a; [`ASM.md`](ASM.md), "Verified fragments"), so that a body or a callee may retry: a
+`Progressing` fragment has no total derivation, only safety at every finite prefix and liveness
+under the rely that the invocation's whole run passes finitely many failures (`Run.FinFail`).
+The veneer phase stays total (`AlignedVeneerAvoiding`, as in `CallRule`): veneers are
+linker-generated stubs that never retry, so only the callee (and the code around the call) may
+rely on `FinFail`, and a retrying veneer is not covered. The statements are in `AArch64Asm.Frame.Trace`; milestone 17's are unchanged,
 and the `toP` adapters turn each total contract into its trace-level form. Every contract has
 `SpAligned` in its invariant, in place of `alignedStep`'s guard.
 
@@ -4230,7 +4232,10 @@ and the `toP` adapters turn each total contract into its trace-level form. Every
   first return or the enclosing run's stop (`Returned ret B ∨ Stop`). Its `Keep` is a state
   predicate, so a caller can pass on an obligation of its own caller (`K`), and it keeps the
   stronger `StaysOut`.
-* `CallRuleP` is `CallRule` from the call site to the enclosing run's `Stop`, with a
+* `CallRuleP` is `CallRule` from the call site to the enclosing run's `Stop`, with the callee's
+  run (`CalleeAt`) asked only at the entries the routing actually reaches (`CallRouted`;
+  `CalleeContractP.routed` gives it from a callee's contract), so a `Stop` at the callee's
+  address for a state the routing cannot produce does not block the rule (`ex_rule_x16`), and a
   continuation premise from every entry the routing actually reaches (`CallRouted`) and every
   state the call returns to from it (`CallBack en m`: the skipped call's continuation, or a taken
   call's first return, with `K`, `FrameInvS` back and the callee's result facts `Mres` of that
