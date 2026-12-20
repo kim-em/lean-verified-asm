@@ -21,6 +21,9 @@ import Kraken.AArch64.Print
 * Forms the encoder accepts that GNU `as` refuses or spells differently: `adrp` to a literal
   page displacement (the decoder's normal form, step 15.4; the printer's rules refuse it).
 * `tls`: the eight TLS relocation kinds (milestone 20, step 20.7), with GNU `as`'s words.
+* `atomicKnown` and `lseKnown`: milestone 20's ordered, exclusive and atomic accesses and the
+  barriers (step 20.5), with GNU `as` 2.46's words, the FEAT_LRCPC and FEAT_LSE forms under
+  their `.arch_extension`.
 * `refused`: every range the types leave open, out by one, and every unpredictable or
   silently-rewritten form, each with its class (`unsupported` or `unencodable`). Kraken's
   parser refuses most of these, so they are written as constructors.
@@ -28,7 +31,8 @@ import Kraken.AArch64.Print
   each kind's range, out of range and misaligned; the GOT and TLS kinds through
   `Fragment.resolveWith (withLink L G T I D)`, each against its own table.
 * Logical immediates: every `N:immr:imms`, at both widths.
-* `checkInstr`: the three classes, and `retaa`/`retab` behind `pauth`.
+* `checkInstr`: the three classes, `retaa`/`retab` behind `pauth`, the FEAT_LSE forms behind
+  `lse` and `ldapr` behind `rcpc`.
 -/
 
 open Kraken.AArch64 AArch64Asm AArch64Asm.Encode VerifiedAsm.Encode
@@ -362,6 +366,278 @@ def known : List (Instr × Expect) := [
 
 #guard known.length = 286
 
+/-! ## The ordered, exclusive and atomic accesses and the barriers
+
+Milestone 20's forms (step 20.5), with GNU `as` 2.46's words for Kraken's printed form
+(`--fatal-warnings`; `ldapr` after `.arch_extension rcpc`, the FEAT_LSE forms after
+`.arch_extension lse`): every `dmb` option and `clrex`; every load-acquire, load-acquire RCpc,
+store-release and exclusive at every size, at bases `x1`, `sp` and `x30`, with the zero register
+transferred, as the status register and as `ldxp`'s first destination (atomicsabi64's 128-bit
+store), and a status register equal to the base when the base is `sp`; every atomic memory
+operation, `cas` and `casp` at every ordering and size; the `x30`, `xzr` pair of `casp`; and the
+LSE operand overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, a `casp` base inside a pair). -/
+
+def atomicKnown : List (Instr × Expect) := [
+  (⸨instr| dmb oshld ⸩, .word 0xd50331bf),
+  (⸨instr| dmb oshst ⸩, .word 0xd50332bf),
+  (⸨instr| dmb osh ⸩, .word 0xd50333bf),
+  (⸨instr| dmb nshld ⸩, .word 0xd50335bf),
+  (⸨instr| dmb nshst ⸩, .word 0xd50336bf),
+  (⸨instr| dmb nsh ⸩, .word 0xd50337bf),
+  (⸨instr| dmb ishld ⸩, .word 0xd50339bf),
+  (⸨instr| dmb ishst ⸩, .word 0xd5033abf),
+  (⸨instr| dmb ish ⸩, .word 0xd5033bbf),
+  (⸨instr| dmb ld ⸩, .word 0xd5033dbf),
+  (⸨instr| dmb st ⸩, .word 0xd5033ebf),
+  (⸨instr| dmb sy ⸩, .word 0xd5033fbf),
+  (⸨instr| clrex ⸩, .word 0xd5033f5f),
+  (⸨instr| ldarb w0, [x1] ⸩, .word 0x08dffc20),
+  (⸨instr| ldarb w30, [sp] ⸩, .word 0x08dffffe),
+  (⸨instr| ldarb wzr, [x30] ⸩, .word 0x08dfffdf),
+  (⸨instr| ldarh w0, [x1] ⸩, .word 0x48dffc20),
+  (⸨instr| ldarh w30, [sp] ⸩, .word 0x48dffffe),
+  (⸨instr| ldarh wzr, [x30] ⸩, .word 0x48dfffdf),
+  (⸨instr| ldar w0, [x1] ⸩, .word 0x88dffc20),
+  (⸨instr| ldar w30, [sp] ⸩, .word 0x88dffffe),
+  (⸨instr| ldar wzr, [x30] ⸩, .word 0x88dfffdf),
+  (⸨instr| ldar x0, [x1] ⸩, .word 0xc8dffc20),
+  (⸨instr| ldar x30, [sp] ⸩, .word 0xc8dffffe),
+  (⸨instr| ldar xzr, [x17] ⸩, .word 0xc8dffe3f),
+  (⸨instr| stlrb w0, [x1] ⸩, .word 0x089ffc20),
+  (⸨instr| stlrb w30, [sp] ⸩, .word 0x089ffffe),
+  (⸨instr| stlrb wzr, [x30] ⸩, .word 0x089fffdf),
+  (⸨instr| stlrh w0, [x1] ⸩, .word 0x489ffc20),
+  (⸨instr| stlrh w30, [sp] ⸩, .word 0x489ffffe),
+  (⸨instr| stlrh wzr, [x30] ⸩, .word 0x489fffdf),
+  (⸨instr| stlr w0, [x1] ⸩, .word 0x889ffc20),
+  (⸨instr| stlr w30, [sp] ⸩, .word 0x889ffffe),
+  (⸨instr| stlr wzr, [x30] ⸩, .word 0x889fffdf),
+  (⸨instr| stlr x0, [x1] ⸩, .word 0xc89ffc20),
+  (⸨instr| stlr x30, [sp] ⸩, .word 0xc89ffffe),
+  (⸨instr| stlr xzr, [x17] ⸩, .word 0xc89ffe3f),
+  (⸨instr| ldaprb w0, [x1] ⸩, .word 0x38bfc020),
+  (⸨instr| ldaprb w30, [sp] ⸩, .word 0x38bfc3fe),
+  (⸨instr| ldaprb wzr, [x30] ⸩, .word 0x38bfc3df),
+  (⸨instr| ldaprh w0, [x1] ⸩, .word 0x78bfc020),
+  (⸨instr| ldaprh w30, [sp] ⸩, .word 0x78bfc3fe),
+  (⸨instr| ldaprh wzr, [x30] ⸩, .word 0x78bfc3df),
+  (⸨instr| ldapr w0, [x1] ⸩, .word 0xb8bfc020),
+  (⸨instr| ldapr w30, [sp] ⸩, .word 0xb8bfc3fe),
+  (⸨instr| ldapr wzr, [x30] ⸩, .word 0xb8bfc3df),
+  (⸨instr| ldapr x0, [x1] ⸩, .word 0xf8bfc020),
+  (⸨instr| ldapr x30, [sp] ⸩, .word 0xf8bfc3fe),
+  (⸨instr| ldapr xzr, [x17] ⸩, .word 0xf8bfc23f),
+  (⸨instr| ldxrb w0, [x1] ⸩, .word 0x085f7c20),
+  (⸨instr| ldxrb w30, [sp] ⸩, .word 0x085f7ffe),
+  (⸨instr| ldxrb wzr, [x30] ⸩, .word 0x085f7fdf),
+  (⸨instr| ldxrh w0, [x1] ⸩, .word 0x485f7c20),
+  (⸨instr| ldxrh w30, [sp] ⸩, .word 0x485f7ffe),
+  (⸨instr| ldxrh wzr, [x30] ⸩, .word 0x485f7fdf),
+  (⸨instr| ldxr w0, [x1] ⸩, .word 0x885f7c20),
+  (⸨instr| ldxr w30, [sp] ⸩, .word 0x885f7ffe),
+  (⸨instr| ldxr wzr, [x30] ⸩, .word 0x885f7fdf),
+  (⸨instr| ldxr x0, [x1] ⸩, .word 0xc85f7c20),
+  (⸨instr| ldxr x30, [sp] ⸩, .word 0xc85f7ffe),
+  (⸨instr| ldxr xzr, [x17] ⸩, .word 0xc85f7e3f),
+  (⸨instr| ldaxrb w0, [x1] ⸩, .word 0x085ffc20),
+  (⸨instr| ldaxrb w30, [sp] ⸩, .word 0x085ffffe),
+  (⸨instr| ldaxrb wzr, [x30] ⸩, .word 0x085fffdf),
+  (⸨instr| ldaxrh w0, [x1] ⸩, .word 0x485ffc20),
+  (⸨instr| ldaxrh w30, [sp] ⸩, .word 0x485ffffe),
+  (⸨instr| ldaxrh wzr, [x30] ⸩, .word 0x485fffdf),
+  (⸨instr| ldaxr w0, [x1] ⸩, .word 0x885ffc20),
+  (⸨instr| ldaxr w30, [sp] ⸩, .word 0x885ffffe),
+  (⸨instr| ldaxr wzr, [x30] ⸩, .word 0x885fffdf),
+  (⸨instr| ldaxr x0, [x1] ⸩, .word 0xc85ffc20),
+  (⸨instr| ldaxr x30, [sp] ⸩, .word 0xc85ffffe),
+  (⸨instr| ldaxr xzr, [x17] ⸩, .word 0xc85ffe3f),
+  (⸨instr| stxrb w0, w1, [x2] ⸩, .word 0x08007c41),
+  (⸨instr| stxrb w30, wzr, [sp] ⸩, .word 0x081e7fff),
+  (⸨instr| stxrb wzr, w3, [x30] ⸩, .word 0x081f7fc3),
+  (⸨instr| stxrb w2, w1, [sp] ⸩, .word 0x08027fe1),
+  (⸨instr| stxrh w0, w1, [x2] ⸩, .word 0x48007c41),
+  (⸨instr| stxrh w30, wzr, [sp] ⸩, .word 0x481e7fff),
+  (⸨instr| stxrh wzr, w3, [x30] ⸩, .word 0x481f7fc3),
+  (⸨instr| stxrh w2, w1, [sp] ⸩, .word 0x48027fe1),
+  (⸨instr| stxr w0, w1, [x2] ⸩, .word 0x88007c41),
+  (⸨instr| stxr w30, wzr, [sp] ⸩, .word 0x881e7fff),
+  (⸨instr| stxr wzr, w3, [x30] ⸩, .word 0x881f7fc3),
+  (⸨instr| stxr w2, w1, [sp] ⸩, .word 0x88027fe1),
+  (⸨instr| stxr w0, x1, [x2] ⸩, .word 0xc8007c41),
+  (⸨instr| stxr w30, xzr, [sp] ⸩, .word 0xc81e7fff),
+  (⸨instr| stxr wzr, x3, [x30] ⸩, .word 0xc81f7fc3),
+  (⸨instr| stxr w4, x5, [sp] ⸩, .word 0xc8047fe5),
+  (⸨instr| stlxrb w0, w1, [x2] ⸩, .word 0x0800fc41),
+  (⸨instr| stlxrb w30, wzr, [sp] ⸩, .word 0x081effff),
+  (⸨instr| stlxrb wzr, w3, [x30] ⸩, .word 0x081fffc3),
+  (⸨instr| stlxrb w2, w1, [sp] ⸩, .word 0x0802ffe1),
+  (⸨instr| stlxrh w0, w1, [x2] ⸩, .word 0x4800fc41),
+  (⸨instr| stlxrh w30, wzr, [sp] ⸩, .word 0x481effff),
+  (⸨instr| stlxrh wzr, w3, [x30] ⸩, .word 0x481fffc3),
+  (⸨instr| stlxrh w2, w1, [sp] ⸩, .word 0x4802ffe1),
+  (⸨instr| stlxr w0, w1, [x2] ⸩, .word 0x8800fc41),
+  (⸨instr| stlxr w30, wzr, [sp] ⸩, .word 0x881effff),
+  (⸨instr| stlxr wzr, w3, [x30] ⸩, .word 0x881fffc3),
+  (⸨instr| stlxr w2, w1, [sp] ⸩, .word 0x8802ffe1),
+  (⸨instr| stlxr w0, x1, [x2] ⸩, .word 0xc800fc41),
+  (⸨instr| stlxr w30, xzr, [sp] ⸩, .word 0xc81effff),
+  (⸨instr| stlxr wzr, x3, [x30] ⸩, .word 0xc81fffc3),
+  (⸨instr| stlxr w4, x5, [sp] ⸩, .word 0xc804ffe5),
+  (⸨instr| ldxp w0, w1, [x2] ⸩, .word 0x887f0440),
+  (⸨instr| ldxp w30, wzr, [sp] ⸩, .word 0x887f7ffe),
+  (⸨instr| ldxp x0, x1, [x2] ⸩, .word 0xc87f0440),
+  (⸨instr| ldxp xzr, x1, [x4] ⸩, .word 0xc87f049f),
+  (⸨instr| ldxp x30, x29, [sp] ⸩, .word 0xc87f77fe),
+  (⸨instr| ldxp x1, x0, [x1] ⸩, .word 0xc87f0021),
+  (⸨instr| ldaxp w0, w1, [x2] ⸩, .word 0x887f8440),
+  (⸨instr| ldaxp w30, wzr, [sp] ⸩, .word 0x887ffffe),
+  (⸨instr| ldaxp x0, x1, [x2] ⸩, .word 0xc87f8440),
+  (⸨instr| ldaxp xzr, x1, [x4] ⸩, .word 0xc87f849f),
+  (⸨instr| ldaxp x30, x29, [sp] ⸩, .word 0xc87ff7fe),
+  (⸨instr| ldaxp x1, x0, [x1] ⸩, .word 0xc87f8021),
+  (⸨instr| stxp w0, w1, w2, [x3] ⸩, .word 0x88200861),
+  (⸨instr| stxp wzr, w30, w29, [sp] ⸩, .word 0x883f77fe),
+  (⸨instr| stxp w5, x0, x1, [x2] ⸩, .word 0xc8250440),
+  (⸨instr| stxp w30, xzr, x1, [sp] ⸩, .word 0xc83e07ff),
+  (⸨instr| stxp w0, x1, x2, [sp] ⸩, .word 0xc8200be1),
+  (⸨instr| stlxp w0, w1, w2, [x3] ⸩, .word 0x88208861),
+  (⸨instr| stlxp wzr, w30, w29, [sp] ⸩, .word 0x883ff7fe),
+  (⸨instr| stlxp w5, x0, x1, [x2] ⸩, .word 0xc8258440),
+  (⸨instr| stlxp w30, xzr, x1, [sp] ⸩, .word 0xc83e87ff),
+  (⸨instr| stlxp w0, x1, x2, [sp] ⸩, .word 0xc8208be1)]
+
+/-- info: [] -/
+#guard_msgs in
+#eval failing atomicKnown
+
+#guard atomicKnown.length = 127
+
+/-- The FEAT_LSE forms (`.arch_extension lse`). -/
+def lseKnown : List (Instr × Expect) := [
+  (⸨instr| ldaddb w0, w1, [x2] ⸩, .word 0x38200041),
+  (⸨instr| ldaddh w0, w1, [x2] ⸩, .word 0x78200041),
+  (⸨instr| ldadd w3, w4, [sp] ⸩, .word 0xb82303e4),
+  (⸨instr| ldadd x5, x6, [x7] ⸩, .word 0xf82500e6),
+  (⸨instr| ldaddab w0, w1, [x2] ⸩, .word 0x38a00041),
+  (⸨instr| ldaddah w0, w1, [x2] ⸩, .word 0x78a00041),
+  (⸨instr| ldadda w3, w4, [sp] ⸩, .word 0xb8a303e4),
+  (⸨instr| ldadda x5, x6, [x7] ⸩, .word 0xf8a500e6),
+  (⸨instr| ldaddlb w0, w1, [x2] ⸩, .word 0x38600041),
+  (⸨instr| ldaddlh w0, w1, [x2] ⸩, .word 0x78600041),
+  (⸨instr| ldaddl w3, w4, [sp] ⸩, .word 0xb86303e4),
+  (⸨instr| ldaddl x5, x6, [x7] ⸩, .word 0xf86500e6),
+  (⸨instr| ldaddalb w0, w1, [x2] ⸩, .word 0x38e00041),
+  (⸨instr| ldaddalh w0, w1, [x2] ⸩, .word 0x78e00041),
+  (⸨instr| ldaddal w3, w4, [sp] ⸩, .word 0xb8e303e4),
+  (⸨instr| ldaddal x5, x6, [x7] ⸩, .word 0xf8e500e6),
+  (⸨instr| ldclrb w0, w1, [x2] ⸩, .word 0x38201041),
+  (⸨instr| ldclrh w0, w1, [x2] ⸩, .word 0x78201041),
+  (⸨instr| ldclr w3, w4, [sp] ⸩, .word 0xb82313e4),
+  (⸨instr| ldclr x5, x6, [x7] ⸩, .word 0xf82510e6),
+  (⸨instr| ldclrab w0, w1, [x2] ⸩, .word 0x38a01041),
+  (⸨instr| ldclrah w0, w1, [x2] ⸩, .word 0x78a01041),
+  (⸨instr| ldclra w3, w4, [sp] ⸩, .word 0xb8a313e4),
+  (⸨instr| ldclra x5, x6, [x7] ⸩, .word 0xf8a510e6),
+  (⸨instr| ldclrlb w0, w1, [x2] ⸩, .word 0x38601041),
+  (⸨instr| ldclrlh w0, w1, [x2] ⸩, .word 0x78601041),
+  (⸨instr| ldclrl w3, w4, [sp] ⸩, .word 0xb86313e4),
+  (⸨instr| ldclrl x5, x6, [x7] ⸩, .word 0xf86510e6),
+  (⸨instr| ldclralb w0, w1, [x2] ⸩, .word 0x38e01041),
+  (⸨instr| ldclralh w0, w1, [x2] ⸩, .word 0x78e01041),
+  (⸨instr| ldclral w3, w4, [sp] ⸩, .word 0xb8e313e4),
+  (⸨instr| ldclral x5, x6, [x7] ⸩, .word 0xf8e510e6),
+  (⸨instr| ldeorb w0, w1, [x2] ⸩, .word 0x38202041),
+  (⸨instr| ldeorh w0, w1, [x2] ⸩, .word 0x78202041),
+  (⸨instr| ldeor w3, w4, [sp] ⸩, .word 0xb82323e4),
+  (⸨instr| ldeor x5, x6, [x7] ⸩, .word 0xf82520e6),
+  (⸨instr| ldeorab w0, w1, [x2] ⸩, .word 0x38a02041),
+  (⸨instr| ldeorah w0, w1, [x2] ⸩, .word 0x78a02041),
+  (⸨instr| ldeora w3, w4, [sp] ⸩, .word 0xb8a323e4),
+  (⸨instr| ldeora x5, x6, [x7] ⸩, .word 0xf8a520e6),
+  (⸨instr| ldeorlb w0, w1, [x2] ⸩, .word 0x38602041),
+  (⸨instr| ldeorlh w0, w1, [x2] ⸩, .word 0x78602041),
+  (⸨instr| ldeorl w3, w4, [sp] ⸩, .word 0xb86323e4),
+  (⸨instr| ldeorl x5, x6, [x7] ⸩, .word 0xf86520e6),
+  (⸨instr| ldeoralb w0, w1, [x2] ⸩, .word 0x38e02041),
+  (⸨instr| ldeoralh w0, w1, [x2] ⸩, .word 0x78e02041),
+  (⸨instr| ldeoral w3, w4, [sp] ⸩, .word 0xb8e323e4),
+  (⸨instr| ldeoral x5, x6, [x7] ⸩, .word 0xf8e520e6),
+  (⸨instr| ldsetb w0, w1, [x2] ⸩, .word 0x38203041),
+  (⸨instr| ldseth w0, w1, [x2] ⸩, .word 0x78203041),
+  (⸨instr| ldset w3, w4, [sp] ⸩, .word 0xb82333e4),
+  (⸨instr| ldset x5, x6, [x7] ⸩, .word 0xf82530e6),
+  (⸨instr| ldsetab w0, w1, [x2] ⸩, .word 0x38a03041),
+  (⸨instr| ldsetah w0, w1, [x2] ⸩, .word 0x78a03041),
+  (⸨instr| ldseta w3, w4, [sp] ⸩, .word 0xb8a333e4),
+  (⸨instr| ldseta x5, x6, [x7] ⸩, .word 0xf8a530e6),
+  (⸨instr| ldsetlb w0, w1, [x2] ⸩, .word 0x38603041),
+  (⸨instr| ldsetlh w0, w1, [x2] ⸩, .word 0x78603041),
+  (⸨instr| ldsetl w3, w4, [sp] ⸩, .word 0xb86333e4),
+  (⸨instr| ldsetl x5, x6, [x7] ⸩, .word 0xf86530e6),
+  (⸨instr| ldsetalb w0, w1, [x2] ⸩, .word 0x38e03041),
+  (⸨instr| ldsetalh w0, w1, [x2] ⸩, .word 0x78e03041),
+  (⸨instr| ldsetal w3, w4, [sp] ⸩, .word 0xb8e333e4),
+  (⸨instr| ldsetal x5, x6, [x7] ⸩, .word 0xf8e530e6),
+  (⸨instr| swpb w0, w1, [x2] ⸩, .word 0x38208041),
+  (⸨instr| swph w0, w1, [x2] ⸩, .word 0x78208041),
+  (⸨instr| swp w3, w4, [sp] ⸩, .word 0xb82383e4),
+  (⸨instr| swp x5, x6, [x7] ⸩, .word 0xf82580e6),
+  (⸨instr| swpab w0, w1, [x2] ⸩, .word 0x38a08041),
+  (⸨instr| swpah w0, w1, [x2] ⸩, .word 0x78a08041),
+  (⸨instr| swpa w3, w4, [sp] ⸩, .word 0xb8a383e4),
+  (⸨instr| swpa x5, x6, [x7] ⸩, .word 0xf8a580e6),
+  (⸨instr| swplb w0, w1, [x2] ⸩, .word 0x38608041),
+  (⸨instr| swplh w0, w1, [x2] ⸩, .word 0x78608041),
+  (⸨instr| swpl w3, w4, [sp] ⸩, .word 0xb86383e4),
+  (⸨instr| swpl x5, x6, [x7] ⸩, .word 0xf86580e6),
+  (⸨instr| swpalb w0, w1, [x2] ⸩, .word 0x38e08041),
+  (⸨instr| swpalh w0, w1, [x2] ⸩, .word 0x78e08041),
+  (⸨instr| swpal w3, w4, [sp] ⸩, .word 0xb8e383e4),
+  (⸨instr| swpal x5, x6, [x7] ⸩, .word 0xf8e580e6),
+  (⸨instr| casb w0, w1, [x2] ⸩, .word 0x08a07c41),
+  (⸨instr| cash w0, w1, [x2] ⸩, .word 0x48a07c41),
+  (⸨instr| cas w3, w4, [sp] ⸩, .word 0x88a37fe4),
+  (⸨instr| cas x5, x6, [x7] ⸩, .word 0xc8a57ce6),
+  (⸨instr| casp w0, w1, w2, w3, [x4] ⸩, .word 0x08207c82),
+  (⸨instr| casp x0, x1, x2, x3, [sp] ⸩, .word 0x48207fe2),
+  (⸨instr| casab w0, w1, [x2] ⸩, .word 0x08e07c41),
+  (⸨instr| casah w0, w1, [x2] ⸩, .word 0x48e07c41),
+  (⸨instr| casa w3, w4, [sp] ⸩, .word 0x88e37fe4),
+  (⸨instr| casa x5, x6, [x7] ⸩, .word 0xc8e57ce6),
+  (⸨instr| caspa w0, w1, w2, w3, [x4] ⸩, .word 0x08607c82),
+  (⸨instr| caspa x0, x1, x2, x3, [sp] ⸩, .word 0x48607fe2),
+  (⸨instr| caslb w0, w1, [x2] ⸩, .word 0x08a0fc41),
+  (⸨instr| caslh w0, w1, [x2] ⸩, .word 0x48a0fc41),
+  (⸨instr| casl w3, w4, [sp] ⸩, .word 0x88a3ffe4),
+  (⸨instr| casl x5, x6, [x7] ⸩, .word 0xc8a5fce6),
+  (⸨instr| caspl w0, w1, w2, w3, [x4] ⸩, .word 0x0820fc82),
+  (⸨instr| caspl x0, x1, x2, x3, [sp] ⸩, .word 0x4820ffe2),
+  (⸨instr| casalb w0, w1, [x2] ⸩, .word 0x08e0fc41),
+  (⸨instr| casalh w0, w1, [x2] ⸩, .word 0x48e0fc41),
+  (⸨instr| casal w3, w4, [sp] ⸩, .word 0x88e3ffe4),
+  (⸨instr| casal x5, x6, [x7] ⸩, .word 0xc8e5fce6),
+  (⸨instr| caspal w0, w1, w2, w3, [x4] ⸩, .word 0x0860fc82),
+  (⸨instr| caspal x0, x1, x2, x3, [sp] ⸩, .word 0x4860ffe2),
+  (⸨instr| ldadd wzr, wzr, [x0] ⸩, .word 0xb83f001f),
+  (⸨instr| ldadd x30, xzr, [sp] ⸩, .word 0xf83e03ff),
+  (⸨instr| ldset x0, x0, [x0] ⸩, .word 0xf8203000),
+  (⸨instr| swpal x1, x1, [x1] ⸩, .word 0xf8e18021),
+  (⸨instr| cas x0, x0, [x1] ⸩, .word 0xc8a07c20),
+  (⸨instr| cas x1, x0, [x0] ⸩, .word 0xc8a17c00),
+  (⸨instr| casp x30, xzr, x2, x3, [x4] ⸩, .word 0x483e7c82),
+  (⸨instr| casp x0, x1, x30, xzr, [x0] ⸩, .word 0x48207c1e),
+  (⸨instr| caspal w28, w29, w0, w1, [x0] ⸩, .word 0x087cfc00),
+  (⸨instr| casb wzr, wzr, [sp] ⸩, .word 0x08bf7fff)]
+
+/-- info: [] -/
+#guard_msgs in
+#eval failing lseKnown
+
+#guard lseKnown.length = 114
+
+-- The two tables hold distinct instructions.
+#guard ((atomicKnown ++ lseKnown).map (·.1)).eraseDups.length == 241
+
 /-! ## Accepted beyond GNU `as`'s spellings
 
 Constructor forms the parser can't write: symbol addends (the printed `b (sym + 8)` and so on
@@ -646,13 +922,37 @@ def refused : List (Instr × Expect) := [
   -- Unscaled offsets: `[-256, 255]`, constants only.
   (⟨.W64, .LDUR .X0 ⟨.X1, .int64 256⟩⟩, .unencodable),
   (⟨.W32, .STURB .W0 ⟨.X1, .int64 (-257)⟩⟩, .unencodable),
-  (⟨.W64, .LDUR .X0 ⟨.X1, .lo12 (.label "s")⟩⟩, .unsupported)]
+  (⟨.W64, .LDUR .X0 ⟨.X1, .lo12 (.label "s")⟩⟩, .unsupported),
+  -- A store-exclusive's status register: not a stored register (the zero registers included)
+  -- and not the base, unless the base is `sp` (CONSTRAINED UNPREDICTABLE; GNU `as` warns).
+  (⟨.W32, .STXR .W0 .W0 ⟨.X1⟩⟩, .unencodable),
+  (⟨.W64, .STLXR .W0 .X0 ⟨.X1⟩⟩, .unencodable),
+  (⟨.W32, .STXRB .WZR .WZR ⟨.X1⟩⟩, .unencodable),
+  (⟨.W32, .STLXRH .W3 .W3 ⟨.SP⟩⟩, .unencodable),
+  (⟨.W64, .STXR .W1 .X0 ⟨.X1⟩⟩, .unencodable),
+  (⟨.W32, .STXRB .W1 .W0 ⟨.X1⟩⟩, .unencodable),
+  (⟨.W32, .STXP .W0 .W0 .W1 ⟨.X2⟩⟩, .unencodable),
+  (⟨.W32, .STXP .W1 .W0 .W1 ⟨.X2⟩⟩, .unencodable),
+  (⟨.W64, .STLXP .W0 .X0 .X1 ⟨.X2⟩⟩, .unencodable),
+  (⟨.W64, .STXP .W2 .X0 .X1 ⟨.X2⟩⟩, .unencodable),
+  (⟨.W64, .STLXP .WZR .X0 .XZR ⟨.SP⟩⟩, .unencodable),
+  -- A load-exclusive pair into one register.
+  (⟨.W64, .LDXP .X0 .X0 ⟨.X1⟩⟩, .unencodable),
+  (⟨.W32, .LDAXP .W0 .W0 ⟨.X1⟩⟩, .unencodable),
+  (⟨.W64, .LDXP .XZR .XZR ⟨.X1⟩⟩, .unencodable),
+  -- `casp`: two even-numbered pairs, each register and the next.
+  (⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩, .unencodable),
+  (⟨.W64, .CASP .acquire .X0 .X1 .X3 .X4 ⟨.X6⟩⟩, .unencodable),
+  (⟨.W64, .CASP .release .X0 .X2 .X4 .X5 ⟨.X6⟩⟩, .unencodable),
+  (⟨.W64, .CASP .plain .X0 .X1 .X4 .X6 ⟨.X6⟩⟩, .unencodable),
+  (⟨.W32, .CASP .acquireRelease .W29 .W30 .W0 .W1 ⟨.X6⟩⟩, .unencodable),
+  (⟨.W64, .CASP .plain .X0 .X1 .X30 .X0 ⟨.X6⟩⟩, .unencodable)]
 
 /-- info: [] -/
 #guard_msgs in
 #eval failing refused
 
-#guard refused.length = 154
+#guard refused.length = 174
 
 -- The diagnostics name what GNU `as` would have done instead.
 #guard mentions ⟨.W64, .LDR .X0 (.addr (at_ .X1 4))⟩ "ldur/stur"
@@ -662,6 +962,9 @@ def refused : List (Instr × Expect) := [
 #guard mentions ⟨.W64, .LDP .X0 .X0 (at_ .X1 0)⟩ "the same register twice"
 #guard mentions ⟨.W64, .ADD_e .X0 .X1 (.ext ⟨⟨.W64, .X2⟩, ⟨.UXTW, .E0⟩⟩)⟩ "32-bit register"
 #guard mentions ⟨.W64, .B (.int64 134217728)⟩ "displacement 134217728 outside"
+#guard mentions ⟨.W64, .STXR .W1 .X0 ⟨.X1⟩⟩ "stxr: a status register that is also"
+#guard mentions ⟨.W64, .LDXP .X0 .X0 ⟨.X1⟩⟩ "ldxp: loading the same register twice"
+#guard mentions ⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩ "even-numbered pairs"
 
 /-! ## Relocations -/
 
@@ -1055,11 +1358,27 @@ def classOf (fs : FeatureSet) (i : Instr) : String :=
 #guard classOf [] ⟨.W64, .LDR .X0 (.lit (.addr ⟨"label"⟩))⟩ == "unsupported"
 #guard classOf [.pauth] ⟨.W64, .LDR .X0 (.addr (at_ .X1 4))⟩ == "unencodable"
 #guard Feature.parse? "PAuth" == some .pauth
-#guard Feature.parse? "lse" == none
+#guard Feature.parse? "LSE" == some .lse
+#guard Feature.parse? "rcpc" == some .rcpc
+#guard Feature.parse? "lse2" == none
+#guard Feature.all.map (Feature.parse? ∘ Feature.name) == Feature.all.map some
+-- FEAT_LSE gates the atomic memory operations, `cas` and `casp`, at every size and ordering;
+-- FEAT_LRCPC gates `ldapr`, `ldaprb` and `ldaprh`; the rest of milestone 20's forms need none.
+#guard lseKnown.all fun (i, _) => classOf [] i == "needs lse" && classOf [.rcpc, .pauth] i ==
+  "needs lse" && classOf [.lse] i == "ok"
+#guard atomicKnown.all fun (i, _) =>
+  classOf [.lse] i == (if (Print.instr i).startsWith "ldapr" then "needs rcpc" else "ok") &&
+  classOf [.rcpc] i == "ok"
+#guard (atomicKnown.filter fun (i, _) => classOf [] i == "needs rcpc").length == 12
+-- The unpredictable forms are unencodable with every feature enabled.
+#guard classOf Feature.all ⟨.W64, .STXR .W1 .X0 ⟨.X1⟩⟩ == "unencodable"
+#guard classOf Feature.all ⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩ == "unencodable"
+#guard classOf [] ⟨.W64, .CASP .plain .X1 .X2 .X4 .X5 ⟨.X6⟩⟩ == "unencodable"
 
 /-- The table-driven checks again, for `lake test` (`tests/Tests.lean`). -/
 def failures : List String :=
-  failing known ++ failing accepted ++ failing tls ++ failing refused ++
+  failing known ++ failing atomicKnown ++ failing lseKnown ++ failing accepted ++ failing tls ++
+    failing refused ++
     (if (bitMaskStats .W64).2 == (5334, true) && (bitMaskStats .W32).2 == (1302, true) then []
      else ["logical immediates"])
 

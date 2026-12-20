@@ -1,0 +1,36 @@
+{
+  "format": "lean-verified-asm", "version": 1, "target": "aarch64",
+  "symbols": [
+    {"name": "main", "binding": "global", "type": "function", "definition": {"atLabel": {"size": {"untilLabel": ".Lmain_end"}}}}
+  ],
+  "sections": [
+    {"name": ".text", "items": [
+      {"label": "main"},
+      {"instr": {"op": "ADRP", "dst": "x0", "target": {"label": ".Lcount"}}},
+      {"instr": {"op": "ADD_e", "size": 64, "dst": "x0", "src1": "x0", "src2": {"imm": ["lo12", {"label": ".Lcount"}]}}},
+      {"instr": {"op": "LDAPR", "size": 64, "dst": "x1", "src": {"base": "x0"}}},
+      {"instr": {"op": "LDAPR", "size": 32, "dst": "w2", "src": {"base": "x0"}}},
+      {"instr": {"op": "LDAPRB", "dst": "w3", "src": {"base": "x0"}}},
+      {"instr": {"op": "LDAPRH", "dst": "w4", "src": {"base": "x0"}}},
+      {"instr": {"op": "SUBS_e", "size": 64, "dst": "xzr", "src1": "x1", "src2": {"imm": 513}}},
+      {"instr": {"op": "B_cond", "cond": "ne", "target": {"label": ".Lbad"}}},
+      {"instr": {"op": "SUBS_e", "size": 32, "dst": "wzr", "src1": "w2", "src2": {"imm": 513}}},
+      {"instr": {"op": "B_cond", "cond": "ne", "target": {"label": ".Lbad"}}},
+      {"instr": {"op": "SUBS_e", "size": 32, "dst": "wzr", "src1": "w3", "src2": {"imm": 1}}},
+      {"instr": {"op": "B_cond", "cond": "ne", "target": {"label": ".Lbad"}}},
+      {"instr": {"op": "SUBS_e", "size": 32, "dst": "wzr", "src1": "w4", "src2": {"imm": 513}}},
+      {"instr": {"op": "B_cond", "cond": "ne", "target": {"label": ".Lbad"}}},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 0}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lbad"},
+      {"instr": {"op": "MOVZ", "size": 32, "dst": "w0", "imm": 1}},
+      {"instr": {"op": "RET", "target": "x30"}},
+      {"label": ".Lmain_end"}
+    ]},
+    {"name": ".data", "items": [
+      {"align": 3},
+      {"label": ".Lcount"},
+      {"word": {"size": 8, "value": 513}}
+    ]}
+  ]
+}

@@ -7,12 +7,14 @@ import AArch64Asm.Decode.Normalise
 import AArch64Asm.Decode.Inverse.Branch
 import AArch64Asm.Decode.Inverse.Resolve
 import AArch64Asm.Decode.Inverse.DataReg
+import AArch64Asm.Decode.Inverse.Atomic
 
 /-!
 # AArch64 decoder unit tests (milestone 15, step 15.4)
 
-* **Known words.** Every word of the encoder's unit tests (`A64EncodeTests.known`, `accepted`
-  and `tls`, the words GNU `as` gives for Kraken's printed forms) decodes to `normalise` of its
+* **Known words.** Every word of the encoder's unit tests (`A64EncodeTests.known`,
+  `atomicKnown`, `lseKnown`, `accepted` and `tls`, the words GNU `as` gives for Kraken's printed
+  forms) decodes to `normalise` of its
   instruction; the ones with a fixup do so after `Fragment.resolveWith`, under several layouts
   of all five tables of `withLink L G T I D`.
 * **decode ∘ encode = normalise** on generated instances of every encoder class, at both
@@ -24,10 +26,12 @@ import AArch64Asm.Decode.Inverse.DataReg
   words in every class's encoding space, over uniformly random words, and over every logical
   immediate `N:immr:imms` (exactly one decodable word per bitmask value).
 * **`none`** for a sample of words outside the encoder's set: unallocated and reserved
-  encodings, other instructions (SIMD, atomics, literal loads, other hints and system
-  registers), and the forms the encoder refuses (writeback to a transferred register, a pair
-  load into one register, the byte register offset with `S = 0`, a logical immediate with
-  `immr` above its element size, `smulh` with `Ra ≠ 31`, …).
+  encodings, other instructions (SIMD, literal loads, the atomic memory operations Kraken lacks,
+  `ldlar`/`stllr`, other hints, barriers and system registers), and the forms the encoder
+  refuses (writeback to a transferred register, a pair load into one register, a
+  store-exclusive's status register that is stored or the base, an odd `casp` register, the
+  byte register offset with `S = 0`, a logical immediate with `immr` above its element size,
+  `smulh` with `Ra ≠ 31`, …).
 * **The inverse's toolkit** (milestone 19, step 19.17: `AArch64Asm.Decode.Inverse.Bits` and
   `Resolve`), on representative forms (not every field kind the class proofs meet; the logical
   immediates' bitmask, for one, is not exercised): `clz` (registers and fixed fields); `b` and
@@ -115,7 +119,8 @@ def stats (is : List Instr) : Stats :=
 
 /-- The encoder's known words, each decoded (after resolving its fixup) to its normal form. -/
 def knownFailures : List String :=
-  (A64EncodeTests.known ++ A64EncodeTests.accepted ++ A64EncodeTests.tls).filterMap fun (i, _) =>
+  (A64EncodeTests.known ++ A64EncodeTests.atomicKnown ++ A64EncodeTests.lseKnown ++
+      A64EncodeTests.accepted ++ A64EncodeTests.tls).filterMap fun (i, _) =>
     match roundTrip i with
     | .ok => none
     | .bad m => some m
@@ -141,6 +146,16 @@ def knownFailures : List String :=
 #guard decode 0x78626820 == some ⟨.W32, .LDRH .W0 ⟨.X1, .reg ⟨⟨.W64, .X2⟩, ⟨.UXTX, .E0⟩⟩⟩⟩
 #guard decode 0xa9bf7bfd == some ⟨.W64, .STP .X29 .X30 ⟨.SP, .imm ⟨.int64 (-16), some .Pre⟩⟩⟩
 #guard decode 0x00000000 == some ⟨.W64, .UDF 0⟩
+-- Milestone 20's forms: `ldaxr x1, [x0]`, `stlxr w2, x1, [x0]`, `ldxp xzr, x1, [x4]`,
+-- `ldaddal x1, x2, [sp]`, `ldaprb w0, [x1]`, `casp x30, xzr, x2, x3, [x4]`, `dmb ishld`, `clrex`.
+#guard decode 0xc85ffc01 == some ⟨.W64, .LDAXR .X1 ⟨.X0⟩⟩
+#guard decode 0xc802fc01 == some ⟨.W64, .STLXR .W2 .X1 ⟨.X0⟩⟩
+#guard decode 0xc87f049f == some ⟨.W64, .LDXP .XZR .X1 ⟨.X4⟩⟩
+#guard decode 0xf8e103e2 == some ⟨.W64, .ATOMIC .ADD .acquireRelease .X1 .X2 ⟨.SP⟩⟩
+#guard decode 0x38bfc020 == some ⟨.W32, .LDAPRB .W0 ⟨.X1⟩⟩
+#guard decode 0x483e7c82 == some ⟨.W64, .CASP .plain .X30 .XZR .X2 .X3 ⟨.X4⟩⟩
+#guard decode 0xd50339bf == some ⟨.W64, .DMB .ISHLD⟩
+#guard decode 0xd5033f5f == some ⟨.W64, .CLREX⟩
 
 -- Normalisation of what the encoding loses.
 def L0 : Kraken.Label → Option Int := fun _ => some 0x41238
@@ -421,6 +436,55 @@ def genPair : List Instr :=
             | 2, 2 => some ⟨.W64, .LDPSW (zr .W64 t1) (zr .W64 t2) a⟩
             | _, _ => none
 
+/-- The base registers of milestone 20's forms: `x0`, `x17`, `x30` and `sp`. -/
+def bases : List BaseAddrExpr := [0, 17, 30, 31].map fun n => ⟨sp .W64 n⟩
+
+def orders : List AtomicOrder := [.plain, .acquire, .release, .acquireRelease]
+
+/-- The single ordered and exclusive accesses of register `t` at `a`, at every size. -/
+def singleAtomics (t : Nat) (a : BaseAddrExpr) : List Instr :=
+  (ws.flatMap fun w =>
+    [⟨w, .LDAR (zr w t) a⟩, ⟨w, .STLR (zr w t) a⟩, ⟨w, .LDAPR (zr w t) a⟩, ⟨w, .LDXR (zr w t) a⟩,
+     ⟨w, .LDAXR (zr w t) a⟩]) ++
+  ([.LDARB, .LDARH, .STLRB, .STLRH, .LDAPRB, .LDAPRH, .LDXRB, .LDXRH, .LDAXRB, .LDAXRH] :
+    List (RegOrZr .W32 → BaseAddrExpr → Operation .W32)).map fun c => ⟨.W32, c (zr .W32 t) a⟩
+
+/-- The store-exclusives of status `st` and registers `t`, `t2` at `a`, and the load pairs. -/
+def storeExclusives (st t t2 : Nat) (a : BaseAddrExpr) : List Instr :=
+  (ws.flatMap fun w =>
+    [⟨w, .STXR (zr .W32 st) (zr w t) a⟩, ⟨w, .STLXR (zr .W32 st) (zr w t) a⟩,
+     ⟨w, .STXP (zr .W32 st) (zr w t) (zr w t2) a⟩, ⟨w, .STLXP (zr .W32 st) (zr w t) (zr w t2) a⟩,
+     ⟨w, .LDXP (zr w t) (zr w t2) a⟩, ⟨w, .LDAXP (zr w t) (zr w t2) a⟩]) ++
+  ([.STXRB, .STXRH, .STLXRB, .STLXRH] :
+    List (RegOrZr .W32 → RegOrZr .W32 → BaseAddrExpr → Operation .W32)).map fun c =>
+      ⟨.W32, c (zr .W32 st) (zr .W32 t) a⟩
+
+/-- The FEAT_LSE forms of ordering `o`, registers `s` and `t`, at `a`, but `casp`. -/
+def lseForms (o : AtomicOrder) (s t : Nat) (a : BaseAddrExpr) : List Instr :=
+  (([.ADD, .CLR, .EOR, .SET, .SWP] : List AtomicOp).flatMap fun op =>
+    (ws.map fun w => (⟨w, .ATOMIC op o (zr w s) (zr w t) a⟩ : Instr)) ++
+    [⟨.W32, .ATOMICB op o (zr .W32 s) (zr .W32 t) a⟩,
+     ⟨.W32, .ATOMICH op o (zr .W32 s) (zr .W32 t) a⟩]) ++
+  (ws.map fun w => (⟨w, .CAS o (zr w s) (zr w t) a⟩ : Instr)) ++
+  [⟨.W32, .CASB o (zr .W32 s) (zr .W32 t) a⟩, ⟨.W32, .CASH o (zr .W32 s) (zr .W32 t) a⟩]
+
+/-- Milestone 20's forms (step 20.5): every barrier option and `clrex`; the single accesses at
+every size, register and base; the store-exclusives and pairs over register triples that hit
+each refusal (the status register a stored register, the zero registers included, or the base,
+which is allowed only for `sp`; a pair load into one register); every atomic operation and
+ordering; and `casp` over even pairs, odd ones and pairs that are not consecutive. -/
+def genAtomic : List Instr :=
+  ([.OSHLD, .OSHST, .OSH, .NSHLD, .NSHST, .NSH, .ISHLD, .ISHST, .ISH, .LD, .ST, .SY] :
+    List BarrierOp).map (fun o => ⟨.W64, .DMB o⟩) ++ [⟨.W64, .CLREX⟩] ++
+  (rs.flatMap fun t => bases.flatMap fun a => singleAtomics t a) ++
+  ((r3 ++ [(0, 0, 1), (17, 1, 17), (2, 2, 2)]).flatMap fun (st, t, t2) =>
+    bases.flatMap fun a => storeExclusives st t t2 a) ++
+  (orders.flatMap fun o => r3.flatMap fun (s, t, _) => bases.flatMap fun a => lseForms o s t a) ++
+  (orders.flatMap fun o => bases.flatMap fun a => ws.flatMap fun w =>
+    [(0, 1, 2, 3), (30, 31, 0, 1), (28, 29, 30, 31), (1, 2, 4, 5), (0, 1, 3, 4), (0, 2, 4, 5),
+      (0, 1, 4, 6), (30, 0, 2, 3)].map fun (c1, c2, n1, n2) =>
+      (⟨w, .CASP o (zr w c1) (zr w c2) (zr w n1) (zr w n2) a⟩ : Instr))
+
 /-- Every class's instances, by name. -/
 def classes : List (String × List Instr) :=
   [("add/sub immediate", genAddSubImm), ("add/sub extended", genAddSubExt),
@@ -429,7 +493,7 @@ def classes : List (String × List Instr) :=
    ("bitfield", genBitfield), ("extract", genExtract), ("1, 2 and 3 source", genDp),
    ("conditional", genCond), ("pc-relative", genPcRel), ("branches", genBranch),
    ("system", genSystem), ("single load/store", genSingle), ("unscaled", genUnscaled),
-   ("pair", genPair)]
+   ("pair", genPair), ("atomic", genAtomic)]
 
 /-- The round trip's counts per class: `(name, round-tripped, refused, unresolved)`, and every
 failure. -/
@@ -447,7 +511,7 @@ info: [("add/sub immediate", 376, 712, 0), ("add/sub extended", 1280, 1280, 0), 
   ("logical shifted", 1024, 768, 0), ("with carry", 32, 0, 0), ("logical immediate", 360, 216, 0),
   ("move wide", 450, 270, 0), ("bitfield", 3504, 351, 0), ("extract", 40, 16, 0), ("1, 2 and 3 source", 132, 0, 0),
   ("conditional", 2304, 768, 0), ("pc-relative", 105, 35, 0), ("branches", 618, 400, 0), ("system", 44, 2, 0),
-  ("single load/store", 4861, 13894, 0), ("unscaled", 195, 78, 0), ("pair", 260, 370, 0)]
+  ("single load/store", 4861, 13894, 0), ("unscaled", 195, 78, 0), ("pair", 260, 370, 0), ("atomic", 2269, 384, 0)]
 -/
 #guard_msgs in
 #eval classStats.1
@@ -484,7 +548,8 @@ def selectors : List (Nat × Nat) :=
    (0x1F200000, 0x0B000000), (0x1F200000, 0x0B200000), (0x1FE00000, 0x1A000000),
    (0x1FE00000, 0x1A400000), (0x1FE00000, 0x1A800000), (0x5FE00000, 0x1AC00000),
    (0x5FE00000, 0x5AC00000), (0x1F000000, 0x1B000000), (0x3F000000, 0x39000000),
-   (0x3F000000, 0x38000000), (0x3E000000, 0x28000000), (0xFFFF0000, 0)]
+   (0x3F000000, 0x38000000), (0x3E000000, 0x28000000), (0x3F000000, 0x08000000),
+   (0xFFFF0000, 0)]
 
 /-- Random words in each class's space: `(words decoded, words not exact)`. -/
 def classSweep (n : Nat) : Nat × List Nat :=
@@ -494,7 +559,7 @@ def classSweep (n : Nat) : Nat × List Nat :=
       ((decodeNat x).elim dec (fun _ => dec + 1), if exact x then bad else x :: bad)
 
 #guard (classSweep 400).2 == []
-#guard (classSweep 400).1 == 4712
+#guard (classSweep 400).1 == 4753
 
 /-- Uniformly random words: `(words decoded, words not exact)`. -/
 def uniformSweep (n : Nat) : Nat × List Nat :=
@@ -502,7 +567,7 @@ def uniformSweep (n : Nat) : Nat × List Nat :=
     ((decodeNat x).elim dec (fun _ => dec + 1), if exact x then bad else x :: bad)
 
 #guard (uniformSweep 20000).2 == []
-#guard (uniformSweep 20000).1 == 3994
+#guard (uniformSweep 20000).1 == 4028
 
 /-- Every `N:immr:imms` of `and` at width `sf`: `(words decoded, distinct values, all exact)`. -/
 def bitmaskSweep (sf : Nat) : Nat × Nat × Bool :=
@@ -519,10 +584,18 @@ def bitmaskSweep (sf : Nat) : Nat × Nat × Bool :=
 /-! ## Words outside the encoder's set -/
 
 def outside : List Nat := [
-  -- Other instruction sets and classes: SIMD and floating point, SVE, exclusives, atomics,
-  -- pointer-authenticated loads, literal loads (refused by the encoder, decision D6).
-  0x4e208400, 0x1e202800, 0x04a00000, 0xc85f7c00, 0xf8200000, 0xf8200400, 0x58000000,
-  0x18000000, 0x98000000, 0xffffffff,
+  -- Other instruction sets and classes: SIMD and floating point, SVE, pointer-authenticated
+  -- loads, literal loads (refused by the encoder, decision D6).
+  0x4e208400, 0x1e202800, 0x04a00000, 0xf8200400, 0x58000000, 0x18000000, 0x98000000,
+  0xffffffff,
+  -- The exclusive class: `ldxr` with `Rs` or `Rt2` not `11111`, `stxr w0, w0, [x1]`,
+  -- `stxr w1, x0, [x1]`, `stxp w1, w0, w1, [x2]`, `ldxp x0, x0, [x1]`, `ldlar`, `stllr`,
+  -- `ldar` with `Rs` not `11111`, `cas` with `Rt2` not `11111`, `casp` with an odd register.
+  0xc85e7c00, 0xc85f7800, 0x88007c20, 0xc8017c20, 0x88210440, 0xc87f0020, 0xc8df7c00,
+  0xc89f7c00, 0xc8defc00, 0xc8a07800, 0x48217c82, 0x48207c83,
+  -- Atomic memory operations Kraken has no constructor for: `ldsmax`, `ldumin`, `swp` with
+  -- `opc ≠ 0`, `ldapr` with `Rs ≠ 11111` or without `A`, `ld64b`.
+  0xf8204000, 0xf8207000, 0xf8209000, 0xf8bec000, 0xf83fc000, 0xf83fd000,
   -- Add/subtract (immediate, with tags); move wide `opc = 1`, and `hw ≥ 2` at 32 bits.
   0x91800000, 0x32800000, 0x52c00000,
   -- Logical immediates: `N = 1` at 32 bits, an element of all ones, `immr` above the element
@@ -568,15 +641,16 @@ def outside : List Nat := [
   -- Branch register: `braa` and nonzero `op4`, `eret`, `drps`.
   0xd71f0800, 0xd61f0001, 0xd69f03e0, 0xd6bf03e0,
   -- Hints and system: `yield`, `wfe`, `bti` with no targets, `hint #1`, `xpaclri`,
-  -- `mrs x0, tpidrro_el0`, `msr tpidr_el0, x0`, `isb`, `dmb ish`.
+  -- `mrs x0, tpidrro_el0`, `msr tpidr_el0, x0`, `isb`, `dsb ish`, `dmb #0`, `dmb #4`,
+  -- `clrex #5`.
   0xd503203f, 0xd503205f, 0xd503241f, 0xd503207f, 0xd50320ff, 0xd53bd060, 0xd51bd040,
-  0xd5033fdf, 0xd5033bbf,
+  0xd5033fdf, 0xd5033b9f, 0xd50330bf, 0xd50334bf, 0xd503355f,
   -- Exception generation: `svc`, `hvc`, `hlt`, `brk` with low bits.
   0xd4000001, 0xd4000002, 0xd4400000, 0xd4200001,
   -- Reserved, above `udf`.
   0x00010000, 0x00200000]
 
-#guard outside.length == 95
+#guard outside.length == 114
 #guard outside.all fun x => decodeNat x == none
 
 /-- The table-driven checks again, for `lake test` (`tests/Tests.lean`), with larger sweeps. -/
