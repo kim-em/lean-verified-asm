@@ -141,7 +141,7 @@ base form (`add x29, sp, #0` rather than `mov x29, sp`; see "Aliases").
 ## The AArch64 backend of the CLI
 
 ```
-lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth]
+lean-verified-asm input.json -o out.s --target=aarch64 [--pic|--pie] [--features=pauth,lse,rcpc]
             [--decls-at-use] [--assume-copy-relocs] [--assume-canonical-plt]
 ```
 
@@ -162,8 +162,9 @@ with each symbol's declarations at its first use under `--decls-at-use`.
   function, relying on the copy relocation or the canonical PLT entry the program forces `ld`
   to make, under the whole-link contracts of "Code models on AArch64". Under `--pie` and
   `--pic` they change nothing.
-* **Features.** `pauth` (any case): `retaa`/`retab` are accepted, and the source starts with
-  `.arch_extension pauth`, which `as` needs for them (see "Features"). Any other feature name
+* **Features.** `pauth`, `lse` and `rcpc` (any case, separated by commas): each admits its
+  instructions, and the source starts with an `.arch_extension` for each, which `as` needs for
+  them (see "Features"). Any other feature name
   is a usage error (exit 1). `--cet` is x86-64's and is refused (exit 1). AArch64 has no
   options of its own yet: `--bti` and `--pac-ret` come in milestone 21 (decision D11 of the
   milestone-15 plan).
@@ -197,11 +198,11 @@ AArch64Asm.emit  : Target → Program → (opts : PrintOptions := {}) → Except
 
 `AArch64Asm.Interface` is the counterpart of x86-64's `X86Asm.Interface`. A `Target` has the
 code model (`codeModel`: `nonPic`, `pie`, `pic`) and the enabled features (`features`:
-`pauth`). `check` runs every checker (see "The checks, in order"), relaxes the conditional
+`pauth`, `lse`, `rcpc`). `check` runs every checker (see "The checks, in order"), relaxes the conditional
 branches that do not reach (see "Branch relaxation"), and returns the *relaxed* program as a
 `CheckedProgram`, which carries the proof that the checkers find nothing in it and that it needs
 no further relaxation. `print` takes only a `CheckedProgram`, so what is printed is exactly what
-was checked; it writes `.arch_extension pauth` first when the feature is on. `emit` is `check`
+was checked; it writes an `.arch_extension` for each enabled feature first. `emit` is `check`
 then `print`.
 
 Every error names where it is: an item (`sections[0].items[4]: …`), a symbol (`symbols[1]`) or a
@@ -226,8 +227,8 @@ AArch64"), not proved.
 ## Instruction forms
 
 Every constructor of Kraken's `Operation` is a JSON instruction and has a Lean value. The
-checker accepts all of them, with the operand ranges below, except the literal loads and, until
-step 20.5, the ordered, exclusive and atomic accesses and the barriers (see "Refusals").
+checker accepts all of them, with the operand ranges below, except the literal loads (see
+"Refusals").
 `BLR_tlsdesc` (`.tlsdesccall s` before `blr`) only in the TLS descriptor sequence (milestone 20,
 step 20.9; "Thread-local access"). Kraken prints each as the base instruction, in GNU `as`
 syntax.
@@ -277,10 +278,20 @@ is a plain integer unless the operand says otherwise (see "Symbolic operands").
 | Hints | `nop`; `bti c\|j\|jc`; `paciasp`, `pacibsp`, `autiasp`, `autibsp` | no feature needed (hint space) |
 | Authenticated return | `retaa`, `retab` | the feature `pauth` |
 | System | `mrs Xt, tpidr_el0`; `brk #imm`, `udf #imm` | `imm` in `[0, 65535]` |
+| Barriers | `dmb opt`; `clrex` | `opt` one of the twelve `oshld` … `sy`; `clrex` prints without its `#15` |
+| Load-acquire, store-release | `ldar`, `stlr` (W or X), `ldarb`, `ldarh`, `stlrb`, `stlrh` `Rt, [Xn\|sp]` | no offset |
+| Load-acquire RCpc | `ldapr` (W or X), `ldaprb`, `ldaprh` `Rt, [Xn\|sp]` | the feature `rcpc` |
+| Exclusives | `ldxr`, `ldaxr`, `stxr`, `stlxr` (W or X, and `b`/`h` forms); `ldxp`, `ldaxp`, `stxp`, `stlxp` (W or X) | a store's status register `Ws` not a stored register and not the base (unless the base is `sp`); a pair load into two distinct registers (`xzr` may be the first) |
+| Atomic memory operations | `ldadd`, `ldclr`, `ldeor`, `ldset`, `swp` with `a`, `l`, `al` and `b`/`h` forms, `Rs, Rt, [Xn\|sp]` (`ATOMIC`) | the feature `lse` |
+| Compare and swap | `cas` with `a`, `l`, `al` and `b`/`h` forms `Rs, Rt, [Xn\|sp]`; `casp` `Rs, Rs+1, Rt, Rt+1, [Xn\|sp]` (W or X) | the feature `lse`; `casp`'s registers two even-numbered pairs |
 
 A writeback to the base register of a transferred register and a pair load into one register
 twice are CONSTRAINED UNPREDICTABLE; GNU `as` only warns about them, and the encoder refuses
-them.
+them. So are a store-exclusive whose status register is a stored register or its base (other
+than `sp`) and an exclusive pair load into one register (`as` accepts both silently), and the
+encoder refuses them too. A `casp` with odd or non-consecutive registers is UNDEFINED, and
+refused. The Arm ARM sets no such condition on the atomic memory operations and compare and
+swaps (`Rs = Rt`, `Rt = Rn`, a `casp` base inside a pair): they are well defined, and accepted.
 
 A register offset always has its amount, `k`: Kraken prints it, `lsl #0` included
 (`ldrb w0, [x1, x2, lsl #0]`), and in JSON it defaults to 0. For a byte access the encoder gives
@@ -381,10 +392,13 @@ reads, and prints one holding a newline or NUL in a form GNU `as` rejects; the r
 
 ### Features
 
-`AArch64Asm.Feature` has one feature, `pauth` (`--features=pauth`, `Target.features :=
-[.pauth]`). It enables `retaa`/`retab` (FEAT_PAuth), and makes `AArch64Asm.print` write
-`.arch_extension pauth` first, without which `as` rejects them; without the feature the checker
-refuses them (`needs feature pauth`). The hint-space instructions (`bti`, `paciasp`, `pacibsp`,
+`AArch64Asm.Feature` has three features (`Feature.all`), each with its `--features=` name and
+its `Target.features` value: `pauth` (`.pauth`) enables `retaa`/`retab` (FEAT_PAuth), `lse`
+(`.lse`) the atomic memory operations and the compare and swaps (FEAT_LSE), and `rcpc` (`.rcpc`)
+`ldapr`, `ldaprb` and `ldaprh` (FEAT_LRCPC). `AArch64Asm.print` writes `.arch_extension NAME`
+first for each enabled feature, in that order, without which `as` rejects the instructions;
+without the feature the checker refuses them (`needs feature lse`). The exclusives, the
+load-acquires and store-releases, `dmb` and `clrex` are Armv8.0 and need none. The hint-space instructions (`bti`, `paciasp`, `pacibsp`,
 `autiasp`, `autibsp`) need no feature and no directive: they are `nop`s on a CPU without the
 extension.
 
@@ -447,13 +461,6 @@ them:
   the slot or a prefetch of it, not an access to `s`. That is not supported either.
   (`ldr Xt, [Xn, :got_lo12:s]` loads the slot, `s`'s address, and an access through `Xt` is to
   `s`: a different thing, not a replacement.)
-* **The ordered, exclusive and atomic accesses, and the barriers** (milestone 20, step 20.5):
-  `dmb`, `clrex`, the load-acquires `ldar`/`ldapr`, the store-releases `stlr`, the
-  load-exclusives `ldxr`/`ldaxr`/`ldxp`/`ldaxp`, the store-exclusives `stxr`/`stlxr`/`stxp`/
-  `stlxp`, the atomic memory operations `ldadd`/`ldclr`/`ldeor`/`ldset`/`swp` (`ATOMIC`), and the
-  compare and swaps `cas`/`casp`, with their byte and halfword forms. Kraken's semantics has them
-  (`docs/KRAKEN.md`); the encoder refuses each with "not supported yet (milestone 20)", so the
-  decoder never produces one and the checker refuses them.
 * **The current instruction's address** (`before_current_instruction`,
   `after_current_instruction`): Kraken prints both as `.`.
 * **`:lo12:` with `lsl #12`** (`add x0, x1, :lo12:ext, lsl #12`). This is not a silent rewrite:
@@ -2060,6 +2067,7 @@ form of each instruction.
 | `AArch64Asm.Encode.Basic` | register numbers; `Value.ofConstExpr` (a constant or `sym + k`); `RelocKind` and its `RelocInfo`; `EncodeError` and `isUnsupported` |
 | `AArch64Asm.Encode.BitMask` | logical immediates: `decodeBitMask` (the Arm ARM's `DecodeBitMasks`), `encodeBitMask`, and the theorem `decodeBitMask_encodeBitMask` |
 | `AArch64Asm.Encode.DataProc`, `LoadStore`, `Branch` | one function per encoding class, with the range checks |
+| `AArch64Asm.Encode.Atomic` | the ordered, exclusive and atomic accesses (the exclusive class and FEAT_LSE's), `dmb` and `clrex`, with the operand-overlap refusals |
 | `AArch64Asm.Encode.Encode` | `encode`: the dispatch over Kraken's `Operation` |
 | `AArch64Asm.Feature` | `Feature.pauth` |
 | `AArch64Asm.Check` | `checkInstr fs i`, with `InstrCheckError` `unsupported`, `unencodable`, `featureDisabled`, and the theorems characterising each |
@@ -2198,7 +2206,8 @@ So a decoded instruction runs directly in Kraken's semantics.
 | `AArch64Asm.Decode.DataImm` | PC-relative addressing, add/subtract, logical and move-wide immediates, bitfield, extract |
 | `AArch64Asm.Decode.DataReg` | shifted and extended registers, with carry, conditional compare and select, 1, 2 and 3 source |
 | `AArch64Asm.Decode.LoadStore` | single loads and stores (unsigned, unscaled, pre- and post-indexed, register offset), pairs |
-| `AArch64Asm.Decode.Branch` | branches, `cbz`/`tbz`, branch register, hints, `mrs`, `brk`, `udf` |
+| `AArch64Asm.Decode.Branch` | branches, `cbz`/`tbz`, branch register, hints, `mrs`, `brk`, `udf`, `dmb`, `clrex` |
+| `AArch64Asm.Decode.Atomic` | the exclusive class (exclusives, load-acquires, store-releases, compare and swaps) and FEAT_LSE's atomics and `ldapr` |
 | `AArch64Asm.Decode.Decode` | `decode`: the dispatch on each class's selecting bits |
 | `AArch64Asm.Decode.Normalise` | `normalise` |
 
@@ -2260,6 +2269,7 @@ them.
 | `AArch64Asm.Decode.Inverse.DataReg` | logical and add/subtract (shifted and extended register), with carry, conditional compare and select, 1, 2 and 3 source |
 | `AArch64Asm.Decode.Inverse.LoadStore` | single loads and stores in every addressing form (unsigned offset, with `:lo12:` at every access size and `:got_lo12:` in a 64-bit `ldr`; pre- and post-index; register offset), unscaled, pairs, `ldpsw`, `prfm` |
 | `AArch64Asm.Decode.Inverse.Branch` | branches, `cbz`/`tbz`, branch register, hints, BTI, PAC, `mrs`, `brk`, `udf` |
+| `AArch64Asm.Decode.Inverse.Atomic` | `dmb`, `clrex`, the ordered, exclusive and atomic accesses and the compare and swaps |
 | `AArch64Asm.Decode.Inverse.Main` | `encodeOp_inverse`, `encode_resolveWith_decode`, `checkInstr_resolveWith_decode` |
 
 The proofs use `simp` and `omega`, with no `bv_decide` or `native_decide`, and depend only on
