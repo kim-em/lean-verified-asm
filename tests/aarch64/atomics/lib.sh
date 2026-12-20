@@ -10,7 +10,7 @@
 #     s/REGEX/REPL/N   replace the N-th (1-based) line of the function matching REGEX (Python
 #                      syntax; the whole line's match replaced by REPL, with \1 groups)
 #     d/REGEX/N        delete the N-th matching line
-#     i/REGEX/N/TEXT   insert TEXT (\n for several lines) before the N-th matching line
+#     i/REGEX/N/TEXT   insert TEXT (\t a tab, \n between lines) before the N-th matching line
 #   The separator is the edit's second character, so a REGEX may contain `/` with another one.
 # atomics_expect_fail NAME LEDGER CHECK CASE: the mutant NAME passes the self-test if LEDGER has
 #   `RUN CHECK CASE <cpu> fail ...`; otherwise it fails the harness (prints and returns 1).
@@ -38,7 +38,7 @@ for e in edits:
     i = hits[n - 1]
     if k == 's': body[i] = re.sub(rx, repl, body[i], count=1)
     elif k == 'd': del body[i]
-    else: body[i:i] = text.split('\\n')
+    else: body[i:i] = text.replace('\\t', '\t').split('\\n')
 open(dst, 'w').write('\n'.join(lines[:a + 1] + body + lines[b:]))
 PY
 }
