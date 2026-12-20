@@ -164,9 +164,20 @@ def program (fs : List Fn) : AArch64Asm.Program :=
                  { name := .tdata, items := tdataItems }, { name := .tbss, items := tbssItems }],
     symbols := tlsSymbols ++ fs.map (fnSym ·.name) }
 
-def clobberText (c : Clobbers) : String :=
-  let xs := (c.xregs.map regNum).eraseDups.mergeSort (· ≤ ·)
-  s!"{",".intercalate (xs.map toString)} {if c.nzcv then 1 else 0}{if c.sp then " sp" else ""}"
+/-- The inventory's clobbers: every field of `Clobbers`, in its order, the registers sorted and
+without duplicates, each flag `0` or `1` (`0,1,30 0 1 1 1`: `xregs sp nzcv excl unknown`). The
+anonymous-constructor pattern names every field, so a field added to `Clobbers` stops this from
+elaborating until it is rendered too. -/
+def clobberText : Clobbers → String
+  | ⟨xregs, sp, nzcv, excl, unknown⟩ =>
+    let xs := (xregs.map regNum).eraseDups.mergeSort (· ≤ ·)
+    let b (x : Bool) : String := if x then "1" else "0"
+    s!"{",".intercalate (xs.map toString)} {b sp} {b nzcv} {b excl} {b unknown}"
+
+-- Each field changes the rendering on its own.
+#guard [{ xregs := [.X3] }, { sp := true }, { nzcv := true }, { excl := true }, { unknown := true }].all
+  fun (c : Clobbers) => clobberText c != clobberText {}
+#guard clobberText Link.LinkModel.tlsDescClobbers = "0,1,30 0 1 1 1"
 
 /-- The note's target for the accessor's symbol: the name quoted, then the addend (`"lx_big"+8`). -/
 def noteTarget (sym : String) : String :=

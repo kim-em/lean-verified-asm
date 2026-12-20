@@ -3245,8 +3245,12 @@ one `Frame.function` per access, every access by `Tls.address` and accepted by `
 `nonPic`, `pie`, `pic` with the initial-exec opt-in and `pic`, so local-exec, initial-exec and
 the descriptor of thread-local names defined in the program (global, local, hidden, and a 1 MiB
 `.tbss` one), in the driver and in a C library, into a dozen register pairs. Its inventory (each
-accessor's name, the name it reaches, model, registers and declared clobbers) must be exactly
-the one the script writes out itself. The script checks:
+accessor's name, the name it reaches, model, registers and declared clobbers, every field of
+`Clobbers`: the registers, `sp`, NZCV, the exclusive monitor and the UNKNOWN bytes) must be
+exactly the one the script writes out itself. The generator's rendering names every field of
+`Clobbers` in one pattern, so a new field cannot go unrendered, and its `#guard`s check that
+each field changes the rendering and that the descriptor's is `tlsDescClobbers`'s. The script
+checks:
 
 * each object's whole set of TLS records (`elf_view.py tls`) exactly against one expectation:
   each accessor's words, as its own encoder writes each model's sequence; the TLS sections
@@ -3259,7 +3263,8 @@ the one the script writes out itself. The script checks:
   default), each backed by its section (every byte of `st_value` to `st_value + st_size` inside
   it), and every TLS relocation and every relocation inside an accessor (each accessor's model
   relocations at their words, by type, symbol and signed addend, and no other), with no field
-  unchecked;
+  unchecked; and every function symbol, exactly the accessors, each global, default, in
+  `.text` at the sum of the sizes before it and the size of its words;
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3320,7 +3325,8 @@ those); the object check of the descriptor program with one same-size change in 
 accessor, a register of one word (its words' record only) or its relocations' target (its
 four relocation records only, missing and extra), and with `lx_own_hid` local, `.size lx_big, 8`
 (however the size is spelled), `lx_big`'s storage one byte short, its `.tbss` made a
-file-backed `.tdata.lx_big`, or the import `lx_libtls` made weak (each exactly its own missing
+file-backed `.tdata.lx_big`, the import `lx_libtls` made weak, or the accessor `lx_own_a`
+exported weak (each exactly its own missing
 and extra records); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and

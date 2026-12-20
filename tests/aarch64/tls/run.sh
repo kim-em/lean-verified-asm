@@ -18,8 +18,10 @@
 # a64-tls-gen writes four programs of accessors, every access by `Tls.address` and checked by
 # `check` (nonPic, pie, pic with iePic, pic), and their inventory (acc.txt), which must be
 # exactly the one written out below: every accessor's symbol, model, destination and scratch
-# registers, and the clobbers derived here from the model (local-exec dst; initial-exec dst and
-# tmp; the descriptor x0, x1, x30, dst and NZCV). The objects' (`as --fatal-warnings`) TLS
+# registers, and the clobbers derived here from the model, every field of Clobbers (the
+# registers, then sp, NZCV, the exclusive monitor and the UNKNOWN bytes, each 0 or 1:
+# local-exec dst; initial-exec dst and tmp; the descriptor x0, x1, x30, dst, NZCV, the monitor
+# and the UNKNOWN bytes, tlsDescClobbers). The objects' (`as --fatal-warnings`) TLS
 # records (elf_view.py tls: every TLS section, symbol and relocation, and the words of each
 # function one lies in, each with every field) must be exactly check_tls.py's OBJ_TLS, each
 # accessor's words (its model's, with those registers) and its relocations at its words against
@@ -224,9 +226,9 @@ awk -v addends="$addends" '
     if (p == "dyn") return "GD"
     return (s == "lx_counter" || s == "lx_libtls") ? "IE" : "LE" }
   function line(p, f, s, m, d, t,   c) {
-    if (m == "LE") c = d " 0"
-    else if (m == "IE") c = (d < t ? d "," t : t "," d) " 0"
-    else { c = "0,1"; if (d > 1) c = c "," d; c = c ",30 1" }
+    if (m == "LE") c = d " 0 0 0 0"
+    else if (m == "IE") c = (d < t ? d "," t : t "," d) " 0 0 0 0"
+    else { c = "0,1"; if (d > 1) c = c "," d; c = c ",30 0 1 1 1" }
     print p, f, s, m, d, t, c }
   FILENAME == "rows.txt" { f[++n] = $1; s[n] = $2; d[n] = $3; t[n] = $4; next }
   { af[++na] = $1; as[na] = $2; ad[na] = $3; at[na] = $4 }
@@ -250,7 +252,7 @@ acch() {
     init = (base == "lx_own") ? 4369 : (base == "lx_own_loc") ? 8738 : (base == "lx_own_hid") ? 13107 : \
       (base == "lx_counter") ? 5 : (base == "lx_libtls") ? 7 : 0
     w = (base != "lx_own_loc" && base != "lx_own_hid")
-    printf "ACC(\"%s\", \"%s\", %d, %.0fUL, %d, %d, %d, %d, %d)\n", $2, $3, $5, m, $8, $4 == "GD", init, w, ($2 ~ /_b$/) }' "$2"
+    printf "ACC(\"%s\", \"%s\", %d, %.0fUL, %d, %d, %d, %d, %d)\n", $2, $3, $5, m, $9, $4 == "GD", init, w, ($2 ~ /_b$/) }' "$2"
 }
 # The checks driver.c must report for program $1 by inventory $2: per accessor and thread, regs,
 # sp, tpidr, simd, stack and value, nzcv unless declared, lr unless x30 is declared, addr where C finds the address, same for
@@ -258,7 +260,7 @@ acch() {
 expect() {
   awk -v p="$1" '$1 == p {
     base = $3; sub(/\+.*/, "", base)
-    c = 6 + ($8 == 0) + (base != "lx_own_loc" && base != "lx_own_hid") + ($2 ~ /_b$/) + (("," $7 ",") !~ /,30,/)
+    c = 6 + ($9 == 0) + (base != "lx_own_loc" && base != "lx_own_hid") + ($2 ~ /_b$/) + (("," $7 ",") !~ /,30,/)
     n += 3 * c + 3 }
     END { print n + 0 }' "$2"
 }
@@ -507,7 +509,8 @@ else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of n
 # - the storage after lx_big's label one byte short (.zero 1048575, its .size unchanged): the
 #   section's size, and the symbol outside it;
 # - lx_big's .tbss (which holds it alone) made a file-backed .tdata.lx_big;
-# - lx_libtls imported weak (.weak lx_libtls added).
+# - lx_libtls imported weak (.weak lx_libtls added);
+# - the accessor lx_own_a exported weak (its .globl made .weak): its function symbol.
 # recctl NAME N AWK|@EDITS RECORDS: RECORDS one `missing R` or `extra R` per line.
 recctl() {
   local s=0 ed
@@ -554,6 +557,13 @@ extra sym lx_big GLOBAL DEFAULT TLS .tdata.lx_big 0x0 1048576"
 recctl objweak - '@append=.weak lx_libtls' \
   "missing sym lx_libtls GLOBAL DEFAULT TLS UND 0x0 0
 extra sym lx_libtls WEAK DEFAULT TLS UND 0x0 0"
+read -r fv fz <<< "$(readelf -sW gen_dyn.o | awk '$4 == "FUNC" && $8 == "lx_own_a" { print $2, $3 }')"
+if [[ ${fv:-} =~ ^[0-9a-f]+$ && ${fz:-} =~ ^[0-9]+$ ]]; then
+  fv=0x$(printf %x $((16#$fv)))
+  recctl objfnweak - '@drop=.globl lx_own_a;append=.weak lx_own_a' \
+    "missing func lx_own_a GLOBAL DEFAULT FUNC .text $fv $fz
+extra func lx_own_a WEAK DEFAULT FUNC .text $fv $fz"
+else bad "the obj control objfnweak: gen_dyn.o has no one function lx_own_a"; fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -630,7 +640,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=23; [ "$addends" = 1 ] && wctl=25
+wctl=24; [ "$addends" = 1 ] && wctl=26
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

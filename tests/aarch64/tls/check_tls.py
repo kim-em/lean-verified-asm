@@ -180,16 +180,37 @@ sym lx_own_loc LOCAL DEFAULT TLS .tdata 0x8 8
 """.split("\n")
 
 
+def func_records(path):
+    """`func NAME BIND VIS FUNC SECTION VALUE SIZE` for each STT_FUNC symbol of the object
+    (readelf -sW, its section by index from readelf -SW)."""
+    names = {int(m.group(1)): m.group(2) for m in
+             re.finditer(r"^\s*\[\s*(\d+)\]\s+(\S+)", tool("readelf", "-SW", path), re.M)}
+    out = []
+    for line in tool("readelf", "-sW", path).splitlines():
+        f = line.split()
+        if len(f) >= 8 and f[0].endswith(":") and f[3] == "FUNC":
+            where = names.get(int(f[6]), f[6]) if f[6].isdigit() else f[6]
+            out.append(f"func {f[7]} {f[4]} {f[5]} FUNC {where} {int(f[1], 16):#x} {int(f[2], 0)}")
+    return out
+
+
 def check_obj(prog, objp, accp):
+    """OBJ's TLS records (elf_view.py tls) and its function symbols must be exactly OBJ_TLS's,
+    each accessor's words and relocations, and each accessor's symbol: global, default, a
+    function in .text, at the sum of the sizes before it (the generator lays the accessors out
+    in the inventory's order, back to back) and the size of its words."""
     rows = read_acc(accp, prog)
     want = collections.Counter(ln for ln in OBJ_TLS if ln)
+    at = 0
     for r in rows:
         seq, wrel = sequence(r)
+        want[f"func {r['fn']} GLOBAL DEFAULT FUNC .text {at:#x} {4 * len(seq)}"] += 1
+        at += 4 * len(seq)
         name, _, k = r["sym"].partition("+")
         want[f"text .text {r['fn']} {' '.join(f'{w:08x}' for w in seq)}"] += 1
         for i, t in wrel.items():
             want[f"rel .text {r['fn']}+{4 * i:#x} {t} {name}+{int(k or 0):#x}"] += 1
-    got = collections.Counter(elf_view.tls_records(objp))
+    got = collections.Counter(elf_view.tls_records(objp) + func_records(objp))
     for m in sorted((want - got).elements()):
         fail("obj", f"{objp}: missing {m}")
     for x in sorted((got - want).elements()):
