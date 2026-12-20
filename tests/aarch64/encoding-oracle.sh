@@ -204,10 +204,18 @@ tail -n +2 "$mu.s" > "$mu.lines"
 : > "$mu.dis"; : > "$mu-crash.txt"
 # Disassemble lines $1 to $2 of mutants.lines, appending objdump's instruction lines to
 # mutants.dis, or bisect if objdump aborts (SIGABRT, status 134). Any other failure fails at
-# once, and so does a word objdump aborts on past the budget of 64 (as `refusals`' maxCrashes),
-# so the bisection stays bounded.
+# once. So does a word objdump aborts on past the budget of 64 (as `refusals`' maxCrashes), a
+# batch abort that neither half's words account for (objdump disassembles both halves, so no
+# word alone is the cause), and more objdump calls than the budget's bisections can need (64
+# words, a path of at most 2 calls a level each, 21 levels for 2^20 probe lines), so the
+# bisection stays bounded whatever objdump does.
+probe_calls=0
 probe_dis() {
   local lo=$1 hi=$2 st=0
+  probe_calls=$((probe_calls + 1))
+  if [ $probe_calls -gt $((1 + 64 * 2 * 21)) ]; then
+    echo "FAIL: more than $((1 + 64 * 2 * 21)) objdump calls bisecting the probe words"; exit 1
+  fi
   { echo ".text"; sed -n "${lo},${hi}p" "$mu.lines"; } > "$mu.part.s"
   x as --fatal-warnings "$mu.part.s" -o "$mu.part.o"
   (ulimit -c 0; objdump -d -M no-aliases "$mu.part.o" > "$mu.part.dis" 2> "$mu.part.err") || st=$?
@@ -221,8 +229,12 @@ probe_dis() {
       echo "FAIL: objdump aborts on more than 64 probe words alone:"; head -5 "$mu-crash.txt"; exit 1
     fi
   else
-    local mid=$(( (lo + hi) / 2 ))
+    local mid=$(( (lo + hi) / 2 )) before
+    before=$(wc -l < "$mu-crash.txt")
     probe_dis "$lo" "$mid"; probe_dis $((mid + 1)) "$hi"
+    if [ "$(wc -l < "$mu-crash.txt")" -eq "$before" ]; then
+      echo "FAIL: objdump aborts on probe lines $lo to $hi, but on no word of them alone"; exit 1
+    fi
   fi
 }
 probe_dis 1 "$(wc -l < "$mu.lines")"

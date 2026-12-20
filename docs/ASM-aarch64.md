@@ -2754,7 +2754,17 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     exclusive, ordered and compare-and-swap class, the atomic memory operations, and the
     barriers, `dsb` and `isb` among them) that
     `objdump` reads as another instruction (`ldsmax`, `ldlar`, ...) the decoder must refuse;
-    probes outside the classes that neither tool reads as one of these forms are skipped. The checker must accept a sample exactly when the operand rules written out in
+    probes outside the classes that neither tool reads as one of these forms are skipped.
+    Two classes are small enough to check whole, in Lean, with no tool, and are: the barrier
+    class, all 4096 words of `11010101000000110011 CRm op2 Rt`, which the decoder must accept exactly as `dmb` with a
+    named option and as the canonical `clrex`; and `casp`, all 2^18 words of `0 sz 001000 0 L 1
+    Rs o0 11111 Rn Rt`, which it must accept exactly when `Rs` and `Rt` are even, as the `casp`
+    of those fields that the checker encodes back to the word. The other classes (the
+    exclusives, the ordered accesses and `cas`, 2^24 words each with their should-be-one
+    fields, the exclusive pairs and the atomic memory operations, 2^23) are probed, not
+    checked whole. `objdump` stays the cross-check on the samples and the probes. A bisection
+    is bounded: past 64 words, past the calls 64 words can need, or when a batch abort cannot
+    be put down to a word alone, the run fails. The checker must accept a sample exactly when the operand rules written out in
     the oracle say its operands are valid. The operand overlaps are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a

@@ -67,6 +67,8 @@ hexadecimal and negative spellings of logical immediates), and the checker
   no-aliases` calls undefined or aborts on (`maxCrashes`), and each unsupported sibling in the
   forms' encoding classes (`atomicClass`), and decode each it reads as one of the forms
   (`formMnemonics`) to one with its mnemonic, which `as` assembles back to the probe.
+* **whole classes**: every word of the barrier class (4096) and of the `casp` class (2 ^ 18),
+  which the decoder must read as the Arm ARM says, checked in Lean (`exhaustiveFailures`).
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
@@ -1992,6 +1994,63 @@ def atomicClass (w : Nat) : Option String :=
   else if w &&& 0xfffff000 == 0xd5033000 then some "barrier"
   else none
 
+/-- `dmb`'s option of a `CRm` value, by the Arm ARM's table (`none`: no name, 0, 4, 8, 12). -/
+def crmOption : Nat → Option BarrierOp
+  | 1 => some .OSHLD | 2 => some .OSHST | 3 => some .OSH | 5 => some .NSHLD | 6 => some .NSHST
+  | 7 => some .NSH | 9 => some .ISHLD | 10 => some .ISHST | 11 => some .ISH | 13 => some .LD
+  | 14 => some .ST | 15 => some .SY | _ => none
+
+/-- Why the decoder's reading `d` of word `w` is wrong, if it is: it must be form `f`, and the
+checker must give `w` back for it (one word, no fixup). -/
+def readingFailure (w : Nat) (f : Form) (d : Instr) : Option String :=
+  if Form.ofInstr d != some f then some s!"decodes to {Print.instr d}, not {reprStr f}"
+  else match checkInstr allFeatures d with
+    | .ok a => if a.fixups.isEmpty && readLe a.bytes == w then none
+      else some s!"decodes to {Print.instr d}, which encodes to {hexDigits (readLe a.bytes)}"
+    | .error e => some s!"decodes to {Print.instr d}, which the checker refuses ({e})"
+
+/-- Every word of the classes of step 20.5's forms small enough to check whole (their variable
+space at most about 2 ^ 20), against the decoder, in Lean, with no tool: the "Barriers" class
+`11010101000000110011 CRm op2 Rt` (4096 words), which the decoder must accept exactly as
+`dmb` with a named option (`op2 = 101`, `Rt = 11111`, `crmOption`) and as `clrex` (`CRm =
+1111`, `op2 = 010`, `Rt = 11111`); and `casp`, `0 sz 001000 0 L 1 Rs o0 11111 Rn Rt` (2 ^ 18
+words), which it must accept exactly when `Rs` and `Rt` are even, as `casp` of width `sz`
+with the ordering of `L` and `o0`, the pairs from `Rs` and `Rt` and base `Rn`. The others are
+larger (2 ^ 23 and 2 ^ 24) and probed, not checked whole. The failures, and how many words. -/
+def exhaustiveFailures : Array String × Nat := Id.run do
+  let mut out : Array String := #[]
+  let mut n := 0
+  for v in [0:4096] do
+    let w := 0xd5033000 ||| v
+    n := n + 1
+    let (crm, op2, rt) := ((v >>> 8) % 16, (v >>> 5) % 8, v % 32)
+    let want : Option Form :=
+      if op2 == 5 && rt == 31 then (crmOption crm).map .dmb
+      else if w == 0xd5033f5f then some .clrex else none
+    match want, AArch64Asm.Decode.decodeBytes (le4 w) with
+    | none, some d => out := out.push s!"{hexDigits w}: a barrier-class word outside dmb and clrex, decoded as {Print.instr d}"
+    | some f, none => out := out.push s!"{hexDigits w}: {reprStr f}, refused"
+    | some f, some d => if let some why := readingFailure w f d then out := out.push s!"{hexDigits w}: {why}"
+    | none, none => pure ()
+  for v in [0:2 ^ 18] do
+    let (rt, rn, o0, rs, l, sz) := (v % 32, (v >>> 5) % 32, (v >>> 10) % 2, (v >>> 11) % 32,
+      (v >>> 16) % 2, (v >>> 17) % 2)
+    let w := (sz <<< 30) ||| 0x08200000 ||| (l <<< 22) ||| (rs <<< 16) ||| (o0 <<< 15) |||
+      (31 <<< 10) ||| (rn <<< 5) ||| rt
+    n := n + 1
+    let o : AtomicOrder := match l, o0 with
+      | 0, 0 => .plain | 1, 0 => .acquire | 0, _ => .release | _, _ => .acquireRelease
+    let wd : RegWidth := if sz == 1 then .W64 else .W32
+    match rs % 2 == 0 && rt % 2 == 0, AArch64Asm.Decode.decodeBytes (le4 w) with
+    | false, some d => out := out.push s!"{hexDigits w}: a casp with an odd first register, decoded as {Print.instr d}"
+    | true, none => out := out.push s!"{hexDigits w}: a valid casp, refused"
+    | true, some d =>
+      if let some why := readingFailure w (.casp o wd) d then out := out.push s!"{hexDigits w}: {why}"
+      else if caspPairsOf d != some ((rs, rs + 1), (rt, rt + 1)) || (slotRegs d).bind (·.getLast?) != some rn then
+        out := out.push s!"{hexDigits w}: decodes to {Print.instr d}, not the pairs from {rs} and {rt} at base {rn}"
+    | false, none => pure ()
+  return (out, n)
+
 /-- How many probe words `objdump` may abort on (Ubuntu's 2.42 aborts on some), which are left
 out of the comparison with it. -/
 def maxCrashes : Nat := 64
@@ -2169,6 +2228,11 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         fail := 1
   IO.println s!"a64-encoding-oracle: the decoder refuses all {nDesign.fold (fun a _ n => a + n) 0} of the {ms.size} probe words forbidden by their fields"
   for (why, n) in nDesign.toList.mergeSort (fun a b => a.1 ≤ b.1) do IO.println s!"  {n}: {why}"
+  -- The classes small enough to check whole (`exhaustiveFailures`).
+  let (exFails, exN) := exhaustiveFailures
+  for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
+  unless exFails.isEmpty do fail := 1
+  IO.println s!"a64-encoding-oracle: the decoder reads all {exN} words of the barrier and casp classes as the Arm ARM says ({exFails.size} failures)"
   IO.FS.writeFile (dir / "mutants.s") (".text\n" ++ String.join (ms.toList.map fun w =>
     s!"\t.inst 0x{hexDigits w}\n"))
   IO.FS.writeFile (dir / "mutants-dec.s") (header ++ String.join (ms.toList.map fun w =>
