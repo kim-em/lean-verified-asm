@@ -33,9 +33,9 @@
 # A run with `requires` (CPU features by their Linux HWCAP names: `atomics`, FEAT_LSE; `lrcpc`,
 # FEAT_LRCPC) is linked and run only when the CPU has them, read from `getauxval(AT_HWCAP)` by a
 # probe run under `${LXA_EXEC:-}` (so under QEMU, its `-cpu`); otherwise the script prints a
-# "skipped execution" line for it, and still assembles it. A feature named in
-# LXA_A64_REQUIRE_CPU_FEATURES (separated by commas) must be present: its absence fails the run
-# instead (ci.yml's arm job, on ubuntu-24.04-arm, and so localci-arm.sh, under QEMU's default
+# "skipped execution" line for it, and still assembles, links and disassembles it. A feature
+# named in LXA_A64_REQUIRE_CPU_FEATURES (separated by commas) must be present, and some case
+# requiring it must have run and passed: otherwise the script fails (ci.yml's arm job, on ubuntu-24.04-arm, and so localci-arm.sh, under QEMU's default
 # `max` CPU, require both: Codex's round 3 on step 20.5).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
@@ -219,10 +219,7 @@ while IFS=$'\t' read -r -a f; do
       echo "FAIL: $name: $input ${flags[*]}: the CPU lacks $f, which LXA_A64_REQUIRE_CPU_FEATURES requires"; fail=1
     fi
   done
-  if [ ${#missing[@]} -gt 0 ] && [ -f "$tmp/$name.link" ]; then
-    note=", skipped execution: the CPU lacks ${missing[*]}"
-    nskipped=$((nskipped + 1))
-  elif [ -f "$tmp/$name.link" ] && [ -f "$tmp/$name.0.o" ]; then
+  if [ -f "$tmp/$name.link" ] && [ -f "$tmp/$name.0.o" ]; then
     read -r -a link < "$tmp/$name.link" || true  # no newline at the end
     dsolink=()
     if [ -f "$tmp/$name.dso" ]; then
@@ -275,17 +272,29 @@ while IFS=$'\t' read -r -a f; do
           { echo "FAIL: $name: the linked library has no $r relocation (it has $(tr '\n' ';' < "$tmp/libdynrelocs"))"; fail=1; }
       done < "$tmp/$name.libDynRelocs"
     fi
-    st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
-    if [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then
-      echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: exit $st, stdout $(head -c 200 "$tmp/out")"; fail=1
+    # Linked and disassembled whatever the CPU; executed only when it has the case's features.
+    if [ ${#missing[@]} -gt 0 ]; then
+      note=", skipped execution: the CPU lacks ${missing[*]}"
+      nskipped=$((nskipped + 1))
     else
-      nruns=$((nruns + 1))
-      [ "$input" = tests/json/aarch64/valid/hello.json ] && ran+=("${link[@]}")
+      st=0; "${exec_prefix[@]}" "$tmp/$name.exe" > "$tmp/out" || st=$?
+      if [ $st -ne 0 ] || ! cmp -s "$tmp/out" "$tmp/$name.stdout"; then
+        echo "FAIL: $name: $input ${flags[*]}, linked with ${link[*]}: exit $st, stdout $(head -c 200 "$tmp/out")"; fail=1
+      else
+        nruns=$((nruns + 1))
+        [ "$input" = tests/json/aarch64/valid/hello.json ] && ran+=("${link[@]}")
+        [ -f "$tmp/$name.requires" ] && cat "$tmp/$name.requires" >> "$tmp/featuresran"
+      fi
     fi
   fi
   [ $fail -eq "$fail0" ] && echo "cli: $input ${flags[*]}: ok$note"
 done < "$tmp/cases.tsv"
 [ "$ncases" -gt 0 ] || { echo "FAIL: no AArch64 cases"; fail=1; }
+# Each required feature was exercised: some case requiring it ran and passed (Codex's round 4).
+for f in "${required_features[@]}"; do
+  grep -qxF -- "$f" "$tmp/featuresran" 2> /dev/null ||
+    { echo "FAIL: LXA_A64_REQUIRE_CPU_FEATURES requires $f, but no case requiring it ran and passed"; fail=1; }
+done
 for mode in -pie -no-pie; do
   printf '%s\n' "${ran[@]}" | grep -qxF -- "$mode" ||
     { echo "FAIL: tests/json/aarch64/valid/hello.json was not linked with $mode and run"; fail=1; }
