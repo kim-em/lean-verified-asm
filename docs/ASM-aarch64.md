@@ -2718,11 +2718,11 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     every value, 0 to 31, in an accepted sample (the other slots distinct registers below 31),
     `casp`'s pairs every valid pair. Each `casp` gets all 32 × 32 values of its compare pair
     with a valid new pair, of its new pair with a valid compare pair, each again with the
-    other pair the zero-register pair (`x30`, `xzr`), each at an ordinary base and at `sp`,
-    and of the two pairs
+    other pair the zero-register pair (`x30`, `xzr`), and of the two pairs
     together (identical), with one representative of each invalid kind of pair (an odd first
     register, a repeated one, one not followed by the next, an even register below 30 followed
-    by `xzr`, `x30` followed by another) in each pair, all 25 combinations at either base; and the whole valid
+    by `xzr`, `x30` followed by another) in each pair, all 25 combinations; every one of these
+    sweeps at an ordinary base and at `sp`, each required at each base; and the whole valid
     space, every valid compare pair with every valid new pair at every base (16 × 16 × 32),
     checked per form. The forms are listed apart from the generator, in an
     inventory of step 20.5's 153 forms, by constructor, size, width, operation, ordering and
@@ -2747,7 +2747,9 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     option with no name, a `clrex` with `CRm` other than `1111`), each form's fields at every
     value, and its fixed fields in pairs at every value, among the probes at every corner of
     its operands: all 0, and the base an ordinary register or `sp` with the transfer registers
-    all 0, ordinary, `x30` or the zero register. A probe that is legal by the same rules (some
+    all 0, ordinary, `x30` or the zero register; and every value of every fixed field crossed
+    with every combination of the operands' corner values (each operand independently 0, an
+    ordinary register, 30 or 31). A probe that is legal by the same rules (some
     form's fixed fields, no semantic refusal) the decoder must read as that form, also in Lean,
     so `objdump` calling it undefined or aborting on it proves nothing. Written out beside it
     are only the semantic refusals: a CONSTRAINED UNPREDICTABLE exclusive overlap and a `casp`
@@ -2823,8 +2825,9 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
   `ldapr` at each size; each such form must have them, by its form, not its mnemonic): `as` must reject each, after `.arch armv8-a` and every other
   feature's `.arch_extension` but not its own, and assemble the same lines after `.arch
   armv8-a` and its own alone to the words the checker gives with that feature alone. Under
-  every feature list, every ordering of every subset of the features (`[]` included, since the
-  command line keeps the order it is given) and lists with a feature repeated, the checker
+  every feature list, every list of length 0 to 4 over the three features in every order and
+  with repeats (121, `[]` included, since the command line keeps the list it is given, and a
+  repeated entry must not stand in for a missing one), the checker
   must refuse each gated form, and
   every accepted sample of step 20.5's forms, with `featureDisabled f` exactly when the list
   lacks the feature `f` the form needs (read from its constructor: none for the barriers,

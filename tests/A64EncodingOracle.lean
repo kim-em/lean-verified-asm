@@ -42,8 +42,8 @@ hexadecimal and negative spellings of logical immediates), and the checker
   needs a feature, `Form.feature`, generated from `Form.all`):
   `as` must reject each without its feature's `.arch_extension`, the others given, and assemble
   it after that one alone to the checker's word with that feature alone (both after `.arch
-  armv8-a`). Under every feature list (`featureLists`: every ordering of every subset, and
-  repeats), the checker must refuse each gated form, and
+  armv8-a`). Under every feature list (`featureLists`: every list of length 0 to 4 over the
+  features, in every order and with repeats), the checker must refuse each gated form, and
   every accepted sample of step 20.5's forms, exactly when the list lacks the feature it needs
   (`neededFeature`, `gatingFailure`), and otherwise give the word it gives with every feature.
   And every word the decoder accepts, anywhere here (the accepted samples' words, the probes,
@@ -58,9 +58,9 @@ hexadecimal and negative spellings of logical immediates), and the checker
   give the word of the sample's own fields (`exclusiveWord`), which the decoder must refuse.
 * **operand patterns**: every form of step 20.5 with register slots is sampled at every
   equality pattern of them (`slotPatterns`) but `casp`, at every value of each slot
-  (`slotSample`), and `casp` at all 32 × 32 values of each pair with the other pair valid and
-  of both together, each pair's sweeps again with the other `x30, xzr`, at an ordinary base and
-  at `sp`, at every pair of invalid kinds (`pairKind`) at either base, and at every base. `gen` reads each sample's form (`Form.ofInstr`), pattern and slot values back
+  (`slotSample`), and `casp` at every sweep of `caspSweeps` (all 32 × 32 values of each pair with the
+  other pair valid or `x30, xzr`, of both together, and every pair of invalid kinds, `pairKind`)
+  at every base of `caspBases` (`x8` and `sp`), each required at each, and at every base. `gen` reads each sample's form (`Form.ofInstr`), pattern and slot values back
   from its operands and requires every form of the inventory (`Form.all`, independent of the
   generator), all its patterns, every value of each slot in an accepted sample (`slotValues`)
   and `casp`'s full sweeps, and requires the checker to accept exactly the samples whose
@@ -70,7 +70,9 @@ hexadecimal and negative spellings of logical immediates), and the checker
   step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
   of its fixed fields jointly, and the same sweeps of each form's fixed fields at every corner of
   its operands (`fixedFieldWords`, `corners`: `sp` and an ordinary base, transfer registers 0,
-  ordinary, 30 and the zero register). The decoder must refuse each forbidden by its fields
+  ordinary, 30 and the zero register), and every value of every fixed field crossed with every
+  combination of the operands' corner values 0, ordinary, 30 and 31 (`cornerProduct`). The
+  decoder must refuse each forbidden by its fields
   (`byDesignRefusal`, checked in `gen`, with no tool), and read each legal by its fields (some
   form's fixed fields, `formsOf`, and no semantic refusal) as that form, also with no tool; of
   the others, each that `objdump -M
@@ -1036,6 +1038,26 @@ def slotSample (k j v : Nat) : List Nat :=
   let others := ((List.range 31).filter (· != v)).take (k - 1)
   others.take j ++ [v] ++ others.drop j
 
+/-- The bases every `casp` sweep (`caspSweeps`) runs at: an ordinary register and `sp`. -/
+def caspBases : List Nat := [8, 31]
+
+/-- `casp`'s operand sweeps, each a list of compare and new pairs `(s, s2, t, t2)` that the
+generator emits at every base of `caspBases` and `gen` requires at every one, for every form:
+every value of each pair (all 32 × 32) with the other a valid pair (`x4, x5` or `x0, x1`) or
+the zero-register pair `x30, xzr` (whose second register is no encoded field), every value of
+the two pairs together (identical), and one representative of each invalid kind (`pairKind`)
+per pair, all 25 combinations. -/
+def caspSweeps : List (String × List (Nat × Nat × Nat × Nat)) :=
+  let all := (List.range 32).flatMap fun a => (List.range 32).map (a, ·)
+  [("the compare pair at every value, the new pair x4, x5", all.map fun (a, b) => (a, b, 4, 5)),
+   ("the new pair at every value, the compare pair x0, x1", all.map fun (a, b) => (0, 1, a, b)),
+   ("the compare pair at every value, the new pair x30, xzr", all.map fun (a, b) => (a, b, 30, 31)),
+   ("the new pair at every value, the compare pair x30, xzr", all.map fun (a, b) => (30, 31, a, b)),
+   ("the two pairs together at every value", all.map fun (a, b) => (a, b, a, b)),
+   ("one of each invalid kind of pair in each pair",
+     [(1, 2), (0, 0), (0, 2), (4, 31), (30, 29)].flatMap fun (s, s2) =>
+       [(5, 6), (2, 2), (4, 6), (6, 31), (30, 0)].map fun (t, t2) => (s, s2, t, t2))]
+
 /-- An even register (`casp`'s pairs start at one), and now and then an odd one. -/
 def pairStart : G Nat := do
   let r ← reg
@@ -1140,30 +1162,16 @@ def genAtomic (m : Mode) : Gen Unit := do
       for v in [0:32] do
         if let [s, t, b] := slotSample 3 j v then emit' cls (mk s t b)
   for mk in caspOps do
-    -- Every value of each pair, the other a valid pair (`gen` checks the checker against the
-    -- even-and-next rule on each): the compare pair, all 32 × 32, with `x4, x5`; the new pair
-    -- with `x0, x1` (identical pairs among them); and again with the other pair the
-    -- zero-register pair `x30, xzr` (`w30, wzr`), whose second register is no encoded field;
-    -- each at base `x8` and at `sp`.
-    for base in [8, 31] do
-      for a in [0:32] do
-        for b in [0:32] do
-          emit' cls (mk a b 4 5 base)
-          emit' cls (mk 0 1 a b base)
-          emit' cls (mk a b 30 31 base)
-          emit' cls (mk 30 31 a b base)
+    -- Every sweep at every base (`caspSweeps`, `caspBases`; `gen` checks the checker against
+    -- the even-and-next rule on each, and requires each sweep at each base).
+    for (_, ps) in caspSweeps do
+      for base in caspBases do
+        for (s, s2, t, t2) in ps do emit' cls (mk s s2 t t2 base)
     -- The whole valid space: every valid compare pair, every valid new pair (`x30, xzr` among
     -- them, identical pairs included), every base (`sp` as 31).
     for s in [0:16] do
       for t in [0:16] do
         for b in [0:32] do emit' cls (mk (2 * s) (2 * s + 1) (2 * t) (2 * t + 1) b)
-    -- Both pairs at once: the diagonal, every value of the two pairs together (identical), and
-    -- the product of one representative of each invalid kind (`pairKind`) per pair.
-    for a in [0:32] do
-      for b in [0:32] do emit' cls (mk a b a b 8)
-    for base in [8, 31] do
-      for (s, s2) in [(1, 2), (0, 0), (0, 2), (4, 31), (30, 29)] do
-        for (t, t2) in [(5, 6), (2, 2), (4, 6), (6, 31), (30, 0)] do emit' cls (mk s s2 t t2 base)
   for mk in lseOps do
     -- The overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, `Rs = Rn`).
     for (s, t, b) in [(0, 1, 2), (31, 30, 31), (30, 31, 30), (3, 3, 4), (5, 6, 6), (7, 8, 7)] do
@@ -1631,13 +1639,16 @@ def orderings {α : Type} : List α → List (List α)
   | x :: xs => (orderings xs).flatMap fun p =>
     (List.range (p.length + 1)).map fun k => p.take k ++ x :: p.drop k
 
-/-- The feature lists the checker is run under: every ordering of every subset of the features
-(the command line keeps the order it is given, `--features=rcpc,lse`), and lists with a feature
-twice. -/
+/-- The feature lists the checker is run under: every list of length 0 to 4 over the features,
+in every order and with repeats (the command line keeps the list it is given,
+`--features=rcpc,lse`; a repeated entry must not stand in for a missing one, `[lse, lse,
+pauth]`). -/
 def featureLists : List FeatureSet :=
-  featureSubsets.flatMap orderings ++ Feature.all.map (fun f => [f, f]) ++ [Feature.all ++ Feature.all.reverse]
+  (List.range 5).flatMap fun n =>
+    (List.range n).foldl (fun ls _ => ls.flatMap fun l => Feature.all.map (l ++ [·])) [[]]
 
-#guard featureLists.length == 16 + 4 && featureLists.eraseDups.length == featureLists.length
+#guard featureLists.length == 1 + 3 + 9 + 27 + 81 && featureLists.eraseDups.length == featureLists.length &&
+  featureSubsets.all (fun s => (orderings s).all featureLists.contains) && featureLists.contains [.lse, .lse, .pauth]
 
 /-- Why the checker gates `g` wrongly, if it does: under every feature list, it must
 refuse `g` with `featureDisabled f` exactly when the subset lacks the feature `f` that `g`
@@ -2184,6 +2195,30 @@ must refuse each that is no form's, and read each that is a form's as that form.
 def fixedFieldWords (f : Form) : Array Nat :=
   corners.foldl (fun acc c => acc ++ fieldSweeps f (f.template c) true) #[]
 
+/-- A form's fixed fields (`Form.pattern`) with its operand fields at every combination of
+corner values, each field independently 0, an ordinary register (its position among the
+operands, 1 to 4), 30 or 31 (the zero register, or `sp` as the base): `4 ^ k` words for `k`
+operand fields. -/
+def Form.operandCorners (f : Form) : List Nat :=
+  let ops := (f.fields.filter fun (_, _, _, x) => x.isNone).zipIdx
+  ops.foldl (fun ws ((_, lo, _, _), j) =>
+    ws.flatMap fun w => [0, j + 1, 30, 31].map fun v => w ||| (v <<< lo)) [f.pattern.2]
+
+/-- Every value of every fixed field of each word of `Form.operandCorners`, the others kept: each
+fixed field at each value crossed with every combination of the operands' corner values
+(`0xc81f03e3`, `stxr wzr, x3, [sp]` with `Rt2 = 0`, among them). -/
+def cornerProduct (f : Form) : Array Nat := Id.run do
+  let mut out : Array Nat := #[]
+  for w in f.operandCorners do
+    for (_, lo, wd, x) in f.fields do
+      if x.isNone then continue
+      let cleared := w &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))
+      for v in [0:2 ^ wd] do out := out.push (cleared ||| (v <<< lo))
+  return out
+
+#guard (cornerProduct (.stxr .x)).contains 0xc81f03e3 &&
+  (Form.all.all fun f => f.operandCorners.length == 4 ^ (f.fields.filter fun (_, _, _, x) => x.isNone).length)
+
 #guard (fixedFieldWords (.ldapr .x)).contains 0xf8a0c000 &&
   (fixedFieldWords (.ldar .x)).contains 0xc8df83ff
 
@@ -2211,7 +2246,7 @@ def probeWords (is : Array Inst) : Array Nat := Id.run do
       let m := w ^^^ (1 <<< j)
       unless seen.contains m do seen := seen.insert m; out := out.push m
   for f in Form.all do
-    for m in fixedFieldWords f do
+    for m in fixedFieldWords f ++ cornerProduct f do
       unless seen.contains m do seen := seen.insert m; out := out.push m
     -- (`gen` fails if the checker refuses `f.toInstr 4`.)
     let .ok a := checkInstr allFeatures (f.toInstr 4) | continue
@@ -2377,6 +2412,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- Each form's fixed-field words are among the probes (above), and the checker's word of each
   -- form has the form's fixed fields (`Form.pattern`).
   let mut nFixed := 0
+  let mut nProduct := 0
   let probeSet : Std.HashSet Nat := ms.foldl (·.insert ·) {}
   for f in Form.all do
     -- Each form's sweeps at every corner (`corners`) are probes.
@@ -2385,13 +2421,17 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       nFixed := nFixed + ws.size
       unless ws.all probeSet.contains do
         IO.eprintln s!"FAIL: {reprStr f}: the field sweeps at corner {c} are not all probes"; fail := 1
+    let ws := cornerProduct f
+    nProduct := nProduct + ws.size
+    unless ws.all probeSet.contains do
+      IO.eprintln s!"FAIL: {reprStr f}: its fixed fields crossed with the operands' corners are not all probes"; fail := 1
     let (m, v) := f.pattern
     match checkInstr allFeatures (f.toInstr 4) with
     | .ok a =>
       unless readLe a.bytes &&& m == v do
         IO.eprintln s!"FAIL: {reprStr f}: the checker's word {hexDigits (readLe a.bytes)} lacks the form's fixed fields"; fail := 1
     | .error e => IO.eprintln s!"FAIL: {reprStr f}: the checker refuses {Print.instr (f.toInstr 4)} ({e})"; fail := 1
-  IO.println s!"a64-encoding-oracle: the probes hold every form's fixed-field words ({nFixed} sweeps over {corners.length} corners of the operands: sp and an ordinary base, transfer registers 0, ordinary, 30 and the zero register)"
+  IO.println s!"a64-encoding-oracle: the probes hold every form's fixed-field words ({nFixed} sweeps over {corners.length} corners of the operands: sp and an ordinary base, transfer registers 0, ordinary, 30 and the zero register; and {nProduct} of every fixed field at every value crossed with every combination of the operands' corners 0, ordinary, 30 and 31)"
   -- The classes small enough to check whole (`exhaustiveFailures`).
   let (exFails, exN) := exhaustiveFailures
   for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
@@ -2465,17 +2505,15 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     if statusZrSp i.instr != (AArch64.printInstr i.instr != Print.instr i.instr) then
       IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if statusZrSp i.instr then "not" else ""} printed as its word, as status wzr with base sp is"
       fail := 1
-  IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureLists.length} feature lists (every ordering of every subset, and repeats)"
+  IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureLists.length} feature lists (every list of length 0 to 4, in every order, with repeats)"
   -- Every form of the inventory (`Form.all`, independent of the builders) is sampled: with
   -- every equality pattern of its register slots but `casp`'s; every value in each slot
   -- (`slotValues`) in an accepted sample; and `casp` with all 32 × 32 values of each pair, the
   -- other a valid one. Each is read back from the samples' operands.
   let mut pats : Std.HashMap Form (Std.HashSet (List Nat × Option Nat)) := {}
   let mut vals : Std.HashMap (Form × Nat) (Std.HashSet Nat) := {}
-  -- (By form, which pair is swept, and whether the base is `sp`.)
-  let mut sweeps : Std.HashMap (Form × Bool × Bool) (Std.HashSet (Nat × Nat)) := {}
-  let mut zrSweeps : Std.HashMap (Form × Bool × Bool) (Std.HashSet (Nat × Nat)) := {}
-  let mut diag : Std.HashMap Form (Std.HashSet (Nat × Nat)) := {}
+  -- `casp`'s samples, by form, pairs and base (for `caspSweeps`).
+  let mut caspSeen : Std.HashSet (Form × Nat × Nat × Nat × Nat × Nat) := {}
   let mut kinds : Std.HashMap (Form × Bool) (Std.HashSet (String × String)) := {}
   let mut validSpace : Std.HashMap Form (Std.HashSet (Nat × Nat × Nat)) := {}
   let mut seen : Std.HashSet Form := {}
@@ -2492,12 +2530,9 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if i.accepted then
         for (v, j) in rs.zipIdx do vals := vals.insert (f, j) ((vals.getD (f, j) {}).insert v)
     if let some ((c, c2), (t, t2)) := caspPairsOf i.instr then
-      let atSp := (slotRegs i.instr).bind (·.getLast?) == some 31
-      if validPair t t2 then sweeps := sweeps.insert (f, false, atSp) ((sweeps.getD (f, false, atSp) {}).insert (c, c2))
-      if validPair c c2 then sweeps := sweeps.insert (f, true, atSp) ((sweeps.getD (f, true, atSp) {}).insert (t, t2))
-      if (t, t2) == (30, 31) then zrSweeps := zrSweeps.insert (f, false, atSp) ((zrSweeps.getD (f, false, atSp) {}).insert (c, c2))
-      if (c, c2) == (30, 31) then zrSweeps := zrSweeps.insert (f, true, atSp) ((zrSweeps.getD (f, true, atSp) {}).insert (t, t2))
-      if c == t && c2 == t2 then diag := diag.insert f ((diag.getD f {}).insert (c, c2))
+      let base := ((slotRegs i.instr).bind (·.getLast?)).getD 0
+      let atSp := base == 31
+      caspSeen := caspSeen.insert (f, c, c2, t, t2, base)
       kinds := kinds.insert (f, atSp) ((kinds.getD (f, atSp) {}).insert (pairKind c c2, pairKind t t2))
       if validPair c c2 && validPair t t2 then
         if let some [_, _, _, _, b] := slotRegs i.instr then
@@ -2515,20 +2550,13 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       unless missing.isEmpty do
         IO.eprintln s!"FAIL: {reprStr f}: register slot {j} has no accepted sample of {missing}"; fail := 1
     if f matches .casp .. then
-      for (newPair, name) in [(false, "compare"), (true, "new")] do
-        for (atSp, place) in [(false, "an ordinary base"), (true, "base sp")] do
-          let n := (sweeps.getD (f, newPair, atSp) {}).size
+      -- Every sweep at every base, read back from the samples' operands.
+      for (name, ps) in caspSweeps do
+        for base in caspBases do
+          let n := (ps.filter fun (c, c2, t, t2) => caspSeen.contains (f, c, c2, t, t2, base)).length
           npat := npat + n
-          unless n == 32 * 32 do
-            IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair valid, at {place}"; fail := 1
-          let n := (zrSweeps.getD (f, newPair, atSp) {}).size
-          npat := npat + n
-          unless n == 32 * 32 do
-            IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair x30, xzr, at {place}"; fail := 1
-      let n := (diag.getD f {}).size
-      npat := npat + n
-      unless n == 32 * 32 do
-        IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its two pairs together"; fail := 1
+          unless n == ps.length do
+            IO.eprintln s!"FAIL: {reprStr f}: {n} of the {ps.length} samples of {name}, at base {base}"; fail := 1
       -- The whole valid space: each valid compare pair, each valid new pair, each base.
       let n := (validSpace.getD f {}).size
       npat := npat + n
