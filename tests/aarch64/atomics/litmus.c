@@ -38,9 +38,11 @@
    r0 = t0's load, r1 = t1's, relaxed (or forbidden) 0,0.
 
    Usage: litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]
-                 [-cpus a,b] [-n instances] [-t seconds] [-w width] [-seed s] [-label text] TEST...
+                 [-cpus a,b] [-n instances] [-t seconds] [-w width] [-seed s] [-label text]
+                 [-delay d0:d1] TEST...
+   -delay paces each thread: thread t runs d_t nops before each instance (default 0:0).
    Each batch stops after at least n instances or t seconds, whichever comes first, and prints
-     LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=.. cpus=a,b n=<instances>
+     LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
        rounds=<r> 00:<c> 01:<c> 10:<c> 11:<c> relaxed=<c> kind=allowed|forbidden label=<text>
    Exit status: 0 on success (outcomes are reported, never judged here), 2 on a usage error,
    3 on a harness failure. */
@@ -68,6 +70,7 @@
 struct cfg {
   size_t K, n, line;
   unsigned stride, width;
+  unsigned delay[2];   /* each thread's pacing: delay[t] nops before each instance */
   int shuf, warm;
   int cpu[2];
   double secs;
@@ -123,6 +126,13 @@ static void barrier(struct bar *b, unsigned *sense) {
 
 /* ---- the hand-written kernels ---- */
 
+/* Pacing: d nops before an instance's accesses, so that a thread whose accesses are cheaper (the
+   MP reader against a fenced writer) does not run through all K instances before the other
+   starts. It lies between instances, never between a test's two accesses. */
+static inline void pace(unsigned d) {
+  for (unsigned k = d; k; k--) ASMV("nop");
+}
+
 #define ST1 "strb %w[v], [%[f]]\n"
 #define ST2 "strh %w[v], [%[f]]\n"
 #define ST4 "str %w[v], [%[f]]\n"
@@ -145,7 +155,7 @@ static void barrier(struct bar *b, unsigned *sense) {
   static void name(struct batch *b) {                                                         \
     const size_t K = b->c->K; uint64_t one = 1;                                              \
     for (size_t j = 0; j < K; j++) {                                                          \
-      size_t i = b->visit[j];                                                                 \
+      size_t i = b->visit[j]; pace(b->c->delay[0]);                                          \
       ASMV("str %x[v], [%[d]]\n" MID FST                                                      \
            :: [v] "r"(one), [d] "r"(b->loc0[i]), [f] "r"(b->loc1[i]) : "memory");             \
     }                                                                                         \
@@ -155,7 +165,7 @@ static void barrier(struct bar *b, unsigned *sense) {
   static void name(struct batch *b) {                                                         \
     const size_t K = b->c->K;                                                                 \
     for (size_t j = 0; j < K; j++) {                                                          \
-      size_t i = b->visit[j]; uint64_t r0, r1;                                                \
+      size_t i = b->visit[j]; uint64_t r0, r1; pace(b->c->delay[1]);                         \
       ASMV(FLD MID "ldr %x[s], [%[d]]\n"                                                      \
            : [r] "=&r"(r0), [s] "=&r"(r1) : [g] "r"(b->loc1[i]), [d] "r"(b->loc0[i]) : "memory"); \
       b->res0[i] = (uint8_t)r0; b->res1[i] = (uint8_t)r1;                                     \
@@ -168,7 +178,7 @@ static void barrier(struct bar *b, unsigned *sense) {
     unsigned char **mine = t ? b->loc1 : b->loc0, **other = t ? b->loc0 : b->loc1;            \
     uint8_t *res = t ? b->res1 : b->res0;                                                     \
     for (size_t j = 0; j < K; j++) {                                                          \
-      size_t i = b->visit[j]; uint64_t r;                                                     \
+      size_t i = b->visit[j]; uint64_t r; pace(b->c->delay[t]);                              \
       ASMV(ST MID LD : [r] "=&r"(r) : [v] "r"(one), [f] "r"(mine[i]), [g] "r"(other[i])       \
            : "memory");                                                                       \
       res[i] = (uint8_t)r;                                                                    \
@@ -366,10 +376,10 @@ static int run_batch(const struct cfg *c, const struct test *t) {
   if (b->error) return 3;
   /* MP: r0 = flag, r1 = data, relaxed 1,0. SB: relaxed 0,0. */
   uint64_t relaxed = t->mp ? b->counts[2] : b->counts[0];
-  printf("LITMUS %s w=%u cfg=K=%zu,order=%s,stride=%u,warm=%s,line=%zu cpus=%d,%d n=%zu rounds=%zu "
+  printf("LITMUS %s w=%u cfg=K=%zu,order=%s,stride=%u,warm=%s,line=%zu,delay=%u:%u cpus=%d,%d n=%zu rounds=%zu "
          "00:%llu 01:%llu 10:%llu 11:%llu relaxed=%llu kind=%s label=%s\n",
          t->name, c->width, c->K, c->shuf ? "shuf" : "seq", c->stride, c->warm ? "rd" : "none",
-         c->line, c->cpu[0], c->cpu[1], b->instances, b->rounds,
+         c->line, c->delay[0], c->delay[1], c->cpu[0], c->cpu[1], b->instances, b->rounds,
          (unsigned long long)b->counts[0], (unsigned long long)b->counts[1],
          (unsigned long long)b->counts[2], (unsigned long long)b->counts[3],
          (unsigned long long)relaxed, t->forbidden ? "forbidden" : "allowed", c->label);
@@ -382,7 +392,7 @@ static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b =
 static int usage(void) {
   fprintf(stderr, "usage: litmus [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] TEST...\n");
+                  "              [-label text] [-delay d0:d1] TEST...\n");
   return 2;
 }
 
@@ -406,6 +416,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(o, "-w")) c.width = (unsigned)strtoul(v, 0, 10);
     else if (!strcmp(o, "-seed")) c.seed = strtoull(v, 0, 10);
     else if (!strcmp(o, "-label")) c.label = v;
+    else if (!strcmp(o, "-delay")) {
+      if (sscanf(v, "%u:%u", &c.delay[0], &c.delay[1]) != 2) return usage();
+    }
     else return usage();
   }
   if (i >= argc || c.K == 0 || c.line < 8 || (c.line & (c.line - 1)) || widx(c.width) < 0 ||
