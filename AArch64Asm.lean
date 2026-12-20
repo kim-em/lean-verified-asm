@@ -42,6 +42,7 @@ public import AArch64Asm.Decode.Inverse.Resolve
 public import AArch64Asm.Decode.Inverse.DataImm
 public import AArch64Asm.Decode.Inverse.DataReg
 public import AArch64Asm.Decode.Inverse.LoadStore
+public import AArch64Asm.Decode.Inverse.Atomic
 public import AArch64Asm.Decode.Inverse.Main
 public import AArch64Asm.Json.Program
 public import AArch64Asm.Layout

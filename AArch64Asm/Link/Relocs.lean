@@ -465,6 +465,23 @@ theorem testBranch_addendZero {mn w op rt bit t f} (h : testBranch mn w op rt bi
   · cases h
   · exact branchRel_addendZero rfl h
 
+/-- The atomic forms' fragments are words, with no fixup (`AArch64Asm.Encode.Atomic`). -/
+theorem storeExcl_addendZero {mn size o0 rs rt a f} (h : storeExcl mn size o0 rs rt a = .ok f) :
+    AddendZero f := by
+  unfold storeExcl at h; addend_tac h
+
+theorem loadExclPair_addendZero {mn size o0 rt rt2 a f}
+    (h : loadExclPair mn size o0 rt rt2 a = .ok f) : AddendZero f := by
+  unfold loadExclPair at h; addend_tac h
+
+theorem storeExclPair_addendZero {mn size o0 rs rt rt2 a f}
+    (h : storeExclPair mn size o0 rs rt rt2 a = .ok f) : AddendZero f := by
+  unfold storeExclPair at h; addend_tac h
+
+theorem casp_addendZero {mn sz o rs rs2 rt rt2 a f}
+    (h : casp mn sz o rs rs2 rt rt2 a = .ok f) : AddendZero f := by
+  unfold casp at h; addend_tac h
+
 set_option maxHeartbeats 20000000 in
 /-- **The encoder's fixups that take no addend have addend 0**: it emits `ADR_GOT_PAGE`,
 `LD64_GOT_LO12_NC` and the initial-exec and descriptor kinds only for a bare symbol (`:got:s`,
@@ -496,9 +513,13 @@ theorem encode_addendZero {i : Instr} {frag : Fragment RelocKind} (h : encode i 
     | exact branchRel_addendZero rfl h
     | exact testBranch_addendZero h
     | (injection h with hh; subst hh
-       simp [AddendZero, word, wordFix, addSubCarry, dp1, dp2, dp3, condSelect]; done)
+       simp [AddendZero, word, wordFix, addSubCarry, dp1, dp2, dp3, condSelect, ordered, ldapr,
+         loadExcl, cas, lse]; done)
+    | exact storeExcl_addendZero h
+    | exact loadExclPair_addendZero h
+    | exact storeExclPair_addendZero h
+    | exact casp_addendZero h
     | (simp [literal] at h; done)
-    | (simp [atomicForm] at h; done)
     | addend_tac h
 
 end Encode

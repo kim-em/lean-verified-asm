@@ -4,16 +4,16 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 module
 
-public import AArch64Asm.Decode.Basic
+public import AArch64Asm.Decode.Atomic
 
 /-!
 # Decoding the branch, system and exception classes
 
 "Unconditional branch (immediate)", "Conditional branch (immediate)", "Compare and branch
 (immediate)", "Test and branch (immediate)", "Unconditional branch (register)", "Hints",
-"System register move", "Exception generation" and the reserved `udf` of the Arm ARM's A64
-encoding index, the inverses of `AArch64Asm.Encode.Branch` and of the fixed words in
-`AArch64Asm.Encode.Encode`.
+"System register move", "Exception generation", "Barriers" (`dmb`, `clrex`) and the reserved
+`udf` of the Arm ARM's A64 encoding index, the inverses of `AArch64Asm.Encode.Branch` and of the
+fixed words in `AArch64Asm.Encode.Encode`.
 
 A branch target is decoded as its displacement from the instruction, `.int64 d`, which is how
 Kraken (`ConstExpr.evalBranchTarget`) and GNU `as` read a literal target. `tbz`/`tbnz` with
@@ -55,7 +55,8 @@ def testBranch (x : Nat) : Option Instr :=
 /-- The fixed words and register forms of "Unconditional branch (register)", "Hints",
 "System register move" and "Exception generation" that the encoder produces: `br`, `blr`,
 `ret` (any register), `retaa`, `retab`, `nop`, `bti c`/`j`/`jc`, `paciasp`, `pacibsp`,
-`autiasp`, `autibsp`, `mrs xN, tpidr_el0` and `brk #imm16`. -/
+`autiasp`, `autibsp`, `mrs xN, tpidr_el0`, `brk #imm16`, `clrex` (`CRm = 1111` only) and
+`dmb` of a named option (`barrierOp`). -/
 def system (x : Nat) : Option Instr :=
   let rn := zr .W64 (field x 5 5)
   if x &&& 0xFFFFFC1F = 0xD61F0000 then some ⟨.W64, .BR rn⟩
@@ -73,6 +74,8 @@ def system (x : Nat) : Option Instr :=
   else if x = 0xD50323FF then some ⟨.W64, .AUTISP .B⟩
   else if x &&& 0xFFFFFFE0 = 0xD53BD040 then some ⟨.W64, .MRS (zr .W64 (field x 0 5)) .TPIDR_EL0⟩
   else if x &&& 0xFFE0001F = 0xD4200000 then some ⟨.W64, .BRK (field x 5 16)⟩
+  else if x = 0xD5033F5F then some ⟨.W64, .CLREX⟩
+  else if x &&& 0xFFFFF0FF = 0xD50330BF then (barrierOp (field x 8 4)).map fun o => ⟨.W64, .DMB o⟩
   else none
 
 /-- `UDF #imm16`: the word `imm16` (bits 31 to 16 zero). -/
