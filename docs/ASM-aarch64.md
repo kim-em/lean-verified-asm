@@ -1585,8 +1585,10 @@ register spills and frames) are not in `Lp`. `Kraken.Stack.Reserve n` covers the
 for glibc is **4096 bytes**. It is an assumption, not a proved bound. It rests on 20.0's
 measurement, a maximum of 1200 bytes changed below `sp` under glibc 2.39 on the hosted N2 (1192
 under 2.43, 1184 under 2.42), for a module in dynamic TLS. Bytes changed are a lower bound on bytes
-touched, so the allowance is about 3.4 times a lower bound. 20.12 measures it on every
-configuration.
+touched, so the allowance is about 3.4 times a lower bound. The TLS harness (step 20.12, "Testing
+on AArch64") measures it on every configuration it runs, and fails above the allowance: 1200
+bytes under glibc 2.42 (QEMU) for a `dlopen`ed module, the accessor's 16-byte frame included,
+and only that frame for a module in static TLS.
 
 `LinkModel.resolver` is Kraken's AArch64
 `SymbolResolver` (`:got:` from `got`, `:gottprel:` from `gottprel`, `:tlsdesc:` from `tlsdesc`,
@@ -2618,12 +2620,30 @@ on):
     resolved with supplied tables (the thread-pointer offsets, their GOT slots and the
     descriptors, apart from the symbols, at the ends of each page kind's reach and of
     `TPREL_HI12`'s `[0, 2^24)`, and misaligned for the 64-bit loads) both must give the same word,
-    decoding to `normalise`. They are not linked: `ld` links them against TLS definitions, with
-    the link model of step 20.8 (step 20.12's stage). The printer's rules accept them (step
+    decoding to `normalise`. The printer's rules accept them (step
     20.9) but for the local-exec addends, a printer gap the oracle counts apart. The misplaced TLS modifiers are refused samples, and the
     ones `as` assembles (a `:lo12:` with `lsl #12`, `:tprel_hi12:` without it, a GOT-indirect or
     descriptor `:lo12:` in another load or store, those with an addend, a TP-relative `ldr`) are
     documented refusals, which `as` must assemble with the relocation named;
+  - the accepted TLS instances (step 20.12, stage `tlslink`; 544 in quick mode) are linked by
+    `ld`, by model, into seven images: a static executable, where every descriptor and
+    initial-exec reference relaxes to local-exec; shared libraries, with the local-exec ones,
+    keeping the descriptor or initial-exec references, against global and against local
+    definitions of `ext` and `ext2`, and both together, where `ld` relaxes the descriptor to
+    initial-exec; and a PIE against a shared library defining `ext` and `ext2`, where the
+    descriptor relaxes to initial-exec of the library's symbols. Dynamic relocations
+    are allowed there. The tables of `withLink` are read from each image: the thread-pointer
+    offsets from the TLS segment's alignment and the symbols' offsets (AArch64's variant I, the
+    first byte at `align_up(16, p_align)`), the GOT slots and descriptors from the one
+    `R_AARCH64_TLS_TPREL64` or `R_AARCH64_TLSDESC` that names each symbol, or for a local
+    definition has no symbol and the symbol's offset as its addend. A word `ld` keeps must be
+    our fragment resolved with them, decoding to `normalise`; a relaxed word must be the
+    relaxed instruction, encoded from the sample's resolved values and registers (`movz Xd`,
+    `movk Xt` of the `adrp`'s and the `ldr`'s registers for initial-exec to local-exec; `movz x0`,
+    `movk x0`, `nop`, `nop` for the descriptor to local-exec; the `adrp`'s register,
+    `ldr x0, [Xn]` with the sample's base register, `nop`, `nop` to initial-exec: 2.42, 2.45.1
+    and 2.46 alike); and each image's TLS dynamic relocations must be exactly the slots and
+    descriptors its instances use;
   - `objdump` of `as`'s object and of our words (written as `.inst 0x…`, with our relocations as
     `.reloc`) must be the same, line by line. `objdump` prints the preferred aliases, so the
     comparison is between two `objdump` outputs, not with the input; each word must disassemble
@@ -2831,6 +2851,18 @@ writes its source; the script assembles, links and runs, every program bounded b
   wraps to -4 GiB: the `adrp` reaches exactly the page 8 GiB below `.got`'s, so the window is a
   hypothesis), and `PREL32` at its exact endpoints, `S + A - P` from `-2^31` to `2^31 - 1`
   (where it links, the word must hold `S + A - P`).
+* The TLS samples (`tests/A64TlsLinkSample.lean`, step 20.12), each accepted by `check` under
+  `nonPic` with the note the checker gives (a lower bound on `TPREL`, or none for a weak
+  definition), linked `-no-pie`: local-exec at the last offset in range (`TPREL` `0xffffff`, run),
+  one past it (`ld` refuses it with "relocation truncated to fit" naming the symbol and its
+  section), a 64-aligned `.tdata` (`TPREL` `0x40`), a weak definition overridden by another
+  object's strong one (in range, run; and placed out of range, refused), and 16 MiB of padding
+  in a section of its own, refused, and linked in range with `--gc-sections`. Each linked `TPREL`
+  is read from the disassembly and compared with the expected one, and a run prints its marker
+  only when the address, the value and a write agree with C. The negatives are references
+  `check` refuses that `ld` refuses too, each with its diagnostic: local-exec to a name a shared
+  library defines (`-no-pie` and `-pie`), and to an undefined name. The two addend cases
+  (local-exec at the edge and past it with addend 1) wait for step 20.4, as in the TLS harness.
 
 With `LXA_A64_EXTRA_BIN`, the script runs again with each directory first on PATH and given to
 `gcc -B`, so that its `as` and `ld` do the assembling and linking. The local gate runs 2.45.1 and
@@ -2888,16 +2920,19 @@ as above.
 **The PIC and interposition harness** (`tests/A64PicHarness.lean`, `lake exe a64-pic-harness`,
 driven by `tests/aarch64/pic-harness.sh [quick|long] [SEED]`, step "AArch64: PIC and
 interposition harness"; milestone 19, step 19.9; PLAN.md, *Testing*, "PIC"). The AArch64 port of
-x86-64's `tests/pic-harness.sh`, without TLS (milestone 20). Per variant the generator writes a
-`pic` shared library `libgen.so`, accepted by the full `check`, whose own data and functions
-have every binding (global, weak), visibility (default, protected, hidden) and interposer (none,
+x86-64's `tests/pic-harness.sh`, with thread-local data since step 20.12. Per variant the
+generator writes a `pic` shared library `libgen.so`, accepted by the full `check`, whose own
+data, functions and thread-local data (`.tdata`) have every binding (global, weak), visibility (default, protected, hidden) and interposer (none,
 the executable, an earlier-loaded `libint.so`, or both). Every accessor is a `Frame.function`
 (a leaf frame for an address or a load, a frame record for a call) whose body is
-`CodeModel.dataAddr`, `dataLoad` (aligned and not), `funcAddr` or `call`. It also refers to the
-executable's data and functions, to those of `liboth.so` (a `DT_NEEDED` of `libgen.so`), to
+`CodeModel.dataAddr`, `dataLoad` (aligned and not), `funcAddr` or `call`, or for a thread-local
+name `Tls.address`, the descriptor sequence (in a frame record, since it calls the resolver),
+which returns the name's address in the calling thread. It also refers to the
+executable's data, functions and thread-local data, to those of `liboth.so` (a `DT_NEEDED` of `libgen.so`), to
 libc's `strlen` and `environ`, and to undefined weak names of default and hidden visibility,
 absent or defined by the executable or `liboth.so`. Their calls use the nullable sequence, so an
-absent one's call is skipped. Every name also has an absolute 8-byte word in `.data`. A C
+absent one's call is skipped. Every name but a thread-local one also has an absolute 8-byte word
+in `.data`. A C
 `main.c` is linked against the libraries `-no-pie` and `-pie` (load order `libint.so`,
 `libgen.so`, `liboth.so`), and as a PIE that `dlopen`s `libgen.so`, all three `-z lazy` (none is
 `BIND_NOW`); each runs with lazy and with eager (`LD_BIND_NOW`) binding. The generator lists its
@@ -2929,7 +2964,7 @@ The checks:
   linked output has its ELF kind (`ET_EXEC` for `-no-pie`, `ET_DYN` with `DF_1_PIE` for `-pie`,
   `ET_DYN` without it for `-shared`);
 * `gen.o` defines each own name with its binding, visibility and ELF type (`OBJECT` for data,
-  `FUNC` for a function), and has each undefined weak reference undefined, weak and with its
+  `FUNC` for a function, `TLS` for thread-local data), and has each undefined weak reference undefined, weak and with its
   visibility;
 * every fixture symbol's provider is pinned: the global definitions of each C fixture are
   exactly those the lists and the fixed externals put there. `main.c` has the own names the
@@ -2955,7 +2990,9 @@ The checks:
   `ADD_ABS_LO12_NC` for an address, and for a load `LDST64_ABS_LO12_NC` where the generator
   asks for the aligned form (exactly at an even index in `own.txt`), else `ADD_ABS_LO12_NC`.
   A call is a `bl` (`CALL26`), except to a weak reference, which uses the nullable sequence
-  through its GOT slot. Every addend is 0. A `JUMP_SLOT` or a
+  through its GOT slot. A thread-local name, whatever its visibility, is reached by the
+  descriptor sequence's four relocations (`TLSDESC_ADR_PAGE21`, `TLSDESC_LD64_LO12`,
+  `TLSDESC_ADD_LO12`, `TLSDESC_CALL`), against the name. Every addend is 0. A `JUMP_SLOT` or a
   `RELATIVE` alone does not show the lowering, since `ld` makes one for a GOT-loaded function
   and fills a GOT slot of a hidden name too. `gen.o`'s `.data` relocations are exactly
   `lx_ptrs`' `ABS64` words, in order, with addend 0;
@@ -2972,7 +3009,8 @@ The checks:
     tiling the section, with the move-wide immediates of every own function's value and the
     registers of every `adrp`, `add` and `ldr`, the relocated fields being 0 in the object);
     the bytes of `.data` (each own data symbol's initial value, then `lx_ptrs`' zero words) and
-    of `.rodata` (the `strlen` test string);
+    of `.rodata` (the `strlen` test string), and of `.tdata` (each thread-local own name's
+    initial value; the section is there exactly when the library has one);
   * every symbol's whole symbol-table entry (section, value, size, type, binding and
     visibility), the local mapping and section symbols included;
   * every relocation section, entry by entry: `.rela.text` at exactly the model's relocated
@@ -3006,7 +3044,12 @@ The checks:
   their place in `lx_ptrs` (in the generator's order, which the script derives from the lists):
   a symbolic `ABS64` against that entry's name for a preemptible own name, an import and a
   default weak reference, a `RELATIVE` to the symbol's address for a hidden own one, either for
-  a protected one, nothing for a hidden weak reference, and no other relocation in the table;
+  a protected one, nothing for a hidden weak reference, and no other relocation in the table.
+  The TLS dynamic relocations are exactly one `R_AARCH64_TLSDESC` per thread-local own name,
+  against it when it is default or protected (the loader binds a protected one locally, which
+  the runs check), and for a hidden one with no symbol and the name's offset in the TLS segment
+  as the addend; one against each thread-local import; and no `TLS_TPREL64`, `DTPMOD64` or
+  `DTPREL64`;
 * lazy binding: in the `dlopen` build a probe sees a library `dlopen`ed `RTLD_GLOBAL` before
   its PLT slot's first call (2), and the eager run does not (1); `libgen.so` is not `BIND_NOW`;
 * an executable that needs a copy relocation of a protected object, or a canonical PLT entry of
@@ -3025,6 +3068,54 @@ theorems cover the emitted sequences for names bound to ordinary definitions, bu
 `strlen`, which glibc defines as an `STT_GNU_IFUNC`: `call_correct` excludes IFUNC
 definitions (an IFUNC's symbol value is its resolver, not its callable address), so the
 harness's `strlen` call and address are tested only.
+
+**The TLS harness** (`tests/A64TlsGen.lean`, `lake exe a64-tls-gen`, driven by
+`tests/aarch64/tls/run.sh [REPEAT]`, step "AArch64: TLS harness"; milestone 20, step 20.12; the
+counterpart of x86-64's `tests/tls/run.sh`). The generator writes four programs of accessors,
+one `Frame.function` per access, every access by `Tls.address` and accepted by `check`: under
+`nonPic`, `pie`, `pic` with the initial-exec opt-in and `pic`, so local-exec, initial-exec and
+the descriptor of thread-local names defined in the program (global, local, hidden, and a 1 MiB
+`.tbss` one), in the driver and in a C library, into a dozen register pairs. Its inventory (each
+accessor's name, the name it reaches, model, registers and declared clobbers) must be exactly
+the one the script writes out itself. The script checks:
+
+* each object's words and relocations against its own encoder of each model's sequence;
+* the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
+  in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
+  linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
+  linked `-z lazy` and `-z now`. Every library and executable is linked `-z text` and must have
+  no `TEXTREL`. Each linked accessor must hold the words `ld` is documented to leave: local-exec
+  with the name's `TPREL`, computed in the script from `PT_TLS` and the symbol table;
+  initial-exec and the descriptor relaxed to local-exec in an executable, but kept (the
+  descriptor relaxed to initial-exec) for the library's name; in a library both kept, against
+  the one GOT slot or descriptor whose dynamic relocation identifies the name (by dynamic
+  symbol, or for a local or hidden name by symbol index 0 and its offset as the addend), and no
+  other TLS dynamic relocation. The lazy libraries have `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT` and
+  no `BIND_NOW`, the eager ones neither tag and `BIND_NOW`. glibc resolves descriptors at load
+  time either way, so no lazy resolution path is reached and none is claimed tested.
+  `DF_STATIC_TLS` is only reported (GNU `ld` on AArch64 never sets it);
+* the checker's note (`AArch64Asm.notes`): its lower bound on each local-exec `TPREL` must not
+  exceed the linked one, and must equal it for the `.tdata` names;
+* the runs, with lazy and eager binding, every accessor called through an assembly trampoline
+  in the main thread and two more at once: the address against C's, every register outside the
+  declared clobbers, NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
+  bytes written below `sp` (none for local-exec and initial-exec, at most the 16-byte frame
+  record plus the documented 4096-byte allowance for the descriptor), each thread's own value,
+  and exactly the number of checks the script computes. The deepest descriptor write is
+  reported, and for the `dlopen`ed library must exceed the frame record, so the resolver's
+  slow path ran.
+
+Its negative controls each run after their pristine twin has passed on the same inputs, and
+must fail only their own check: the allowance at 0; an accessor's clobbers without a register
+it writes (a descriptor's `x1`, an initial-exec `tmp`); an accessor claimed for another name; a
+driver without its last accessor, which must exit 0 with the shortened count, refused by the
+full count; the linked-word check with the thread-pointer offsets moved by 16 (every local-exec
+word, and only those); the object check against another program's inventory; and the note's
+exactness with the driver first in the link (every `.tdata` accessor, and only those).
+`LXA_A64_EXTRA_BIN` reruns it with other binutils, checking that `gcc` runs that directory's
+`as` and `ld` (`-print-prog-name`, and every build traced with `-v`). The addend cases
+(`lx_big` plus 8, 4096, `0xfff8` and `0xffff8`, by `Emit.localExecSeq`) wait for the pin that
+prints local-exec addends (step 20.4), and are switched on by `LXA_TLS_ADDENDS=1`.
 
 **The jump-table harness** (`tests/aarch64/jump-harness.sh`, step "AArch64: jump-table
 harness"; milestone 19, step 19.8) links the switches of `Jump.table` and `Jump.tableChecked`
