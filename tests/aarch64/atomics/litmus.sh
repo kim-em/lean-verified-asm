@@ -49,8 +49,9 @@ if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
 fi
 N=${LITMUS_N:-1000000}; T=${LITMUS_T:-1}
 LN=${LITMUS_LONG_N:-20000000}; LT=${LITMUS_LONG_T:-30}
-# The defaults: the first hosted run's choice (run 50666811256; docs/ASM-aarch64.md records it).
-DEFAULT_CFG=${LITMUS_CFG:-"-K 4096 -order shuf -stride 31 -warm rd"}
+# The defaults: the first hosted run's configuration (run 50666811256) with the pacing run's
+# reader delay (run 50667283143); docs/ASM-aarch64.md records both.
+DEFAULT_CFG=${LITMUS_CFG:-"-K 4096 -order shuf -stride 31 -warm rd -delay 0:256"}
 limit=$(awk -v t="$LT" 'BEGIN { printf "%d", 10 * t + 120 }')
 
 gcc -O2 -pthread -DLITMUS_STANDALONE -o "$out/litmus" "$here/litmus.c"
@@ -124,9 +125,10 @@ PY
   done; done
   for w in 1 2 4 8; do batch p3 1 0,1 "$w" "$knobs" "$N" "$T" $CONTROLS mp_rel_acq sb_sc; done
 elif [ "$mode" = pace ]; then
-  echo "=== pace 1: $DEFAULT_CFG, reader delay 0, 4, 16, 64, 256 x 5 repetitions, CPUs 0,1, budget $N / ${T}s"
+  echo "=== pace 1: ${DEFAULT_CFG% -delay *}, reader delay 0, 4, 16, 64, 256 x 5 repetitions, CPUs 0,1, budget $N / ${T}s"
+  base=${DEFAULT_CFG% -delay *}
   for d in 0 4 16 64 256; do for rep in 1 2 3 4 5; do
-    batch q1 "$rep" 0,1 8 "$DEFAULT_CFG -delay 0:$d" "$N" "$T" mp_plain mp_wfence mp_rfence
+    batch q1 "$rep" 0,1 8 "$base -delay 0:$d" "$N" "$T" mp_plain mp_wfence mp_rfence
   done; done
   chosen=$(python3 -I - "$results" <<'PY'
 import sys, collections
@@ -145,7 +147,7 @@ print(score(best)[0], best.split('delay=0:')[1])
 PY
 )
   reps_ok=${chosen%% *}; d=${chosen#* }
-  knobs="$DEFAULT_CFG -delay 0:$d"
+  knobs="$base -delay 0:$d"
   echo "$knobs" > "$out/chosen.txt"
   echo "=== chosen: $knobs (both MP controls observed in $reps_ok of 5 repetitions)"
   echo "=== pace 2: every CPU pair, 5 repetitions; pace 3: every width, 5 repetitions, with sb_plain and the sanity tests"
