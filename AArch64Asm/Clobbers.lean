@@ -79,6 +79,12 @@ theorem Agree.trans {a b : Clobbers} {s s' s'' : MachineData} (h₁ : a.Agree s 
 def Sub (a b : Clobbers) : Prop :=
   (∀ r ∈ a.xregs, r ∈ b.xregs) ∧ (a.sp = true → b.sp = true) ∧ (a.nzcv = true → b.nzcv = true)
 
+/-- A union names everything its left operand does. Proved field-uniformly, so that it does not
+depend on how many kinds of state `Clobbers` has. -/
+theorem sub_union_left (a b : Clobbers) : a.Sub (a ∪ b) := by
+  cases a; cases b
+  simp +contextual [Sub, Union.union]
+
 theorem Agree.mono {a b : Clobbers} (hab : a.Sub b) {s s' : MachineData} (h : a.Agree s s') :
     b.Agree s s' := by
   obtain ⟨g, p, f, au, t⟩ := h

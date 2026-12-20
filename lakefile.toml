@@ -265,6 +265,11 @@ srcDir = "tests"
 name = "A64CallAlignedTests"
 srcDir = "tests"
 
+# `Tls.address` and the TLS emitters (milestone 20, step 20.10).
+[[lean_lib]]
+name = "A64TlsTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"
