@@ -30,6 +30,13 @@
 # `libDynRelocs` (each `TYPE SYMBOL`) must have each of those dynamic relocations, by type and
 # symbol name, in the linked shared library (for example, a TLS descriptor `ld` kept, not relaxed). The CI step
 # "AArch64: CLI output assembles" (docs/AARCH64-TOOLCHAIN.md: native tool names, `LXA_EXEC`).
+# A run with `requires` (CPU features by their Linux HWCAP names: `atomics`, FEAT_LSE; `lrcpc`,
+# FEAT_LRCPC) is linked and run only when the CPU has them, read from `getauxval(AT_HWCAP)` by a
+# probe run under `${LXA_EXEC:-}` (so under QEMU, its `-cpu`); otherwise the script prints a
+# "skipped execution" line for it, and still assembles it. A feature named in
+# LXA_A64_REQUIRE_CPU_FEATURES (separated by commas) must be present: its absence fails the run
+# instead (ci.yml's arm job, on ubuntu-24.04-arm, and so localci-arm.sh, under QEMU's default
+# `max` CPU, require both: Codex's round 3 on step 20.5).
 # Further AArch64 assemblers, such as other binutils versions, can be given in
 # LXA_A64_EXTRA_AS, separated by spaces, or as binutils directories in LXA_A64_EXTRA_BIN
 # (separated by spaces, as for tests/aarch64/printed.sh: relative paths are taken from the
@@ -79,6 +86,27 @@ disasm_seq() {
   return 1
 }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# The CPU features the runs may require, as the kernel (or QEMU) reports them in AT_HWCAP:
+# HWCAP_ATOMICS (bit 8) and HWCAP_LRCPC (bit 15) of the arm64 ABI.
+known_features=(atomics lrcpc)
+cat > "$tmp/hwcap.c" <<'C'
+#include <stdio.h>
+#include <sys/auxv.h>
+int main(void) {
+  unsigned long h = getauxval(AT_HWCAP);
+  if (h & (1UL << 8)) puts("atomics");
+  if (h & (1UL << 15)) puts("lrcpc");
+  return 0;
+}
+C
+gcc -O1 -o "$tmp/hwcap" "$tmp/hwcap.c" || { echo "cli: cannot build the HWCAP probe"; exit 2; }
+"${exec_prefix[@]}" "$tmp/hwcap" > "$tmp/cpufeatures" || { echo "cli: the HWCAP probe failed"; exit 2; }
+IFS=, read -r -a required_features <<< "${LXA_A64_REQUIRE_CPU_FEATURES:-}"
+for f in "${required_features[@]}"; do
+  printf '%s\n' "${known_features[@]}" | grep -qxF -- "$f" ||
+    { echo "cli: LXA_A64_REQUIRE_CPU_FEATURES: unknown feature $f (known: ${known_features[*]})"; exit 2; }
+done
+echo "cli: CPU features: $(tr '\n' ' ' < "$tmp/cpufeatures")(required: ${LXA_A64_REQUIRE_CPU_FEATURES:-none})"
 # A self-test of `disasm_seq`'s adjacency (Codex's round 21): the same two instructions at 0x100
 # and 0x108 (no line between them: a gap the listing does not show) are no run, and at 0x100 and
 # 0x104, its twin, they are.
@@ -118,6 +146,11 @@ def emit(name, path, flags, c):
             open(os.path.join(tmp, name + ".dso"), "w").write(c["a64run"]["dso"])
         if "main" in c["a64run"]:
             open(os.path.join(tmp, name + ".main"), "w").write(c["a64run"]["main"])
+        if "requires" in c["a64run"]:
+            r = c["a64run"]["requires"]
+            if not (isinstance(r, list) and r and all(f in ("atomics", "lrcpc") for f in r)):
+                sys.exit(f"{name}: a64run.requires is not a non-empty list of atomics and lrcpc")
+            open(os.path.join(tmp, name + ".requires"), "w").write("".join(f + "\n" for f in r))
         if "libDynRelocs" in c["a64run"] and "main" not in c["a64run"]:
             sys.exit(f"{name}: a64run.libDynRelocs needs a64run.main (it checks the linked library)")
         for k in ("disasm", "disasmAbsent", "disasmSeq", "disasmSeqAbsent", "dynRelocs", "libDynRelocs"):
@@ -134,7 +167,7 @@ for i, c in enumerate(json.load(open("tests/json/aarch64/cases.json"))):
     if c.get("decode") and c.get("exit", 0) == 0:
         emit(f"a64case{i}", os.path.join("tests/json/aarch64", c["file"]), ["--target=aarch64"], c)
 PY
-fail=0; ncases=0; nruns=0; ran=()
+fail=0; ncases=0; nruns=0; nskipped=0; ran=()
 while IFS=$'\t' read -r -a f; do
   name=${f[0]}; input=${f[1]}; flags=("${f[@]:2}"); s=$tmp/$name.s
   ncases=$((ncases + 1)); fail0=$fail
@@ -175,7 +208,21 @@ while IFS=$'\t' read -r -a f; do
     fi
     n=$((n + 1))
   done
-  if [ -f "$tmp/$name.link" ] && [ -f "$tmp/$name.0.o" ]; then
+  missing=(); note=
+  if [ -f "$tmp/$name.requires" ]; then
+    while IFS= read -r f; do
+      grep -qxF -- "$f" "$tmp/cpufeatures" || missing+=("$f")
+    done < "$tmp/$name.requires"
+  fi
+  for f in ${missing[@]+"${missing[@]}"}; do
+    if printf '%s\n' "${required_features[@]}" | grep -qxF -- "$f"; then
+      echo "FAIL: $name: $input ${flags[*]}: the CPU lacks $f, which LXA_A64_REQUIRE_CPU_FEATURES requires"; fail=1
+    fi
+  done
+  if [ ${#missing[@]} -gt 0 ] && [ -f "$tmp/$name.link" ]; then
+    note=", skipped execution: the CPU lacks ${missing[*]}"
+    nskipped=$((nskipped + 1))
+  elif [ -f "$tmp/$name.link" ] && [ -f "$tmp/$name.0.o" ]; then
     read -r -a link < "$tmp/$name.link" || true  # no newline at the end
     dsolink=()
     if [ -f "$tmp/$name.dso" ]; then
@@ -236,12 +283,12 @@ while IFS=$'\t' read -r -a f; do
       [ "$input" = tests/json/aarch64/valid/hello.json ] && ran+=("${link[@]}")
     fi
   fi
-  [ $fail -eq "$fail0" ] && echo "cli: $input ${flags[*]}: ok"
+  [ $fail -eq "$fail0" ] && echo "cli: $input ${flags[*]}: ok$note"
 done < "$tmp/cases.tsv"
 [ "$ncases" -gt 0 ] || { echo "FAIL: no AArch64 cases"; fail=1; }
 for mode in -pie -no-pie; do
   printf '%s\n' "${ran[@]}" | grep -qxF -- "$mode" ||
     { echo "FAIL: tests/json/aarch64/valid/hello.json was not linked with $mode and run"; fail=1; }
 done
-[ $fail -eq 0 ] && echo "cli: ok ($ncases outputs assembled with $((1 + ${#extra[@]})) assembler(s), $nruns run)"
+[ $fail -eq 0 ] && echo "cli: ok ($ncases outputs assembled with $((1 + ${#extra[@]})) assembler(s), $nruns run, $nskipped skipped)"
 exit $fail
