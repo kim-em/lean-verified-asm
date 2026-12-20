@@ -42,12 +42,13 @@ hexadecimal and negative spellings of logical immediates), and the checker
   needs a feature, `Form.feature`, generated from `Form.all`):
   `as` must reject each without its feature's `.arch_extension`, the others given, and assemble
   it after that one alone to the checker's word with that feature alone (both after `.arch
-  armv8-a`). Under every subset of the features, the checker must refuse each gated form, and
-  every accepted sample of step 20.5's forms, exactly when the subset lacks the feature it needs
+  armv8-a`). Under every feature list (`featureLists`: every ordering of every subset, and
+  repeats), the checker must refuse each gated form, and
+  every accepted sample of step 20.5's forms, exactly when the list lacks the feature it needs
   (`neededFeature`, `gatingFailure`), and otherwise give the word it gives with every feature.
   And every word the decoder accepts, anywhere here (the accepted samples' words, the probes,
   the whole classes), must come back from the checker, one word and no fixup, under exactly
-  the subsets with the feature its reading needs, and be refused as `featureDisabled` under
+  the lists with the feature its reading needs, and be refused as `featureDisabled` under
   the others (`roundTripFailure`).
 * **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`, with
   Kraken's text in a comment. `as` must warn of that text and, without `--fatal-warnings`,
@@ -58,16 +59,18 @@ hexadecimal and negative spellings of logical immediates), and the checker
 * **operand patterns**: every form of step 20.5 with register slots is sampled at every
   equality pattern of them (`slotPatterns`) but `casp`, at every value of each slot
   (`slotSample`), and `casp` at all 32 × 32 values of each pair with the other pair valid and
-  of both together, at every pair of invalid kinds (`pairKind`), and at every base. `gen` reads each sample's form (`Form.ofInstr`), pattern and slot values back
+  of both together, each pair's sweeps again with the other `x30, xzr`, at an ordinary base and
+  at `sp`, at every pair of invalid kinds (`pairKind`) at either base, and at every base. `gen` reads each sample's form (`Form.ofInstr`), pattern and slot values back
   from its operands and requires every form of the inventory (`Form.all`, independent of the
   generator), all its patterns, every value of each slot in an accepted sample (`slotValues`)
   and `casp`'s full sweeps, and requires the checker to accept exactly the samples whose
   operands `operandsValid` allows, and to refuse the others as `unencodable` under every
-  subset of the features.
+  feature list.
 * **probe words** (`probeWords`): the single-bit mutants of every distinct accepted word of
   step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
-  of its fixed fields jointly, and each form's fixed fields with each field at every value,
-  operands 0 (`fixedFieldWords`). The decoder must refuse each forbidden by its fields
+  of its fixed fields jointly, and the same sweeps of each form's fixed fields at every corner of
+  its operands (`fixedFieldWords`, `corners`: `sp` and an ordinary base, transfer registers 0,
+  ordinary, 30 and the zero register). The decoder must refuse each forbidden by its fields
   (`byDesignRefusal`, checked in `gen`, with no tool), and read each legal by its fields (some
   form's fixed fields, `formsOf`, and no semantic refusal) as that form, also with no tool; of
   the others, each that `objdump -M
@@ -1139,14 +1142,16 @@ def genAtomic (m : Mode) : Gen Unit := do
   for mk in caspOps do
     -- Every value of each pair, the other a valid pair (`gen` checks the checker against the
     -- even-and-next rule on each): the compare pair, all 32 × 32, with `x4, x5`; the new pair
-    -- with `x0, x1` (identical pairs among them); base `x8`. And again with the other pair the
-    -- zero-register pair `x30, xzr` (`w30, wzr`), whose second register is no encoded field.
-    for a in [0:32] do
-      for b in [0:32] do
-        emit' cls (mk a b 4 5 8)
-        emit' cls (mk 0 1 a b 8)
-        emit' cls (mk a b 30 31 8)
-        emit' cls (mk 30 31 a b 8)
+    -- with `x0, x1` (identical pairs among them); and again with the other pair the
+    -- zero-register pair `x30, xzr` (`w30, wzr`), whose second register is no encoded field;
+    -- each at base `x8` and at `sp`.
+    for base in [8, 31] do
+      for a in [0:32] do
+        for b in [0:32] do
+          emit' cls (mk a b 4 5 base)
+          emit' cls (mk 0 1 a b base)
+          emit' cls (mk a b 30 31 base)
+          emit' cls (mk 30 31 a b base)
     -- The whole valid space: every valid compare pair, every valid new pair (`x30, xzr` among
     -- them, identical pairs included), every base (`sp` as 31).
     for s in [0:16] do
@@ -1156,8 +1161,9 @@ def genAtomic (m : Mode) : Gen Unit := do
     -- the product of one representative of each invalid kind (`pairKind`) per pair.
     for a in [0:32] do
       for b in [0:32] do emit' cls (mk a b a b 8)
-    for (s, s2) in [(1, 2), (0, 0), (0, 2), (4, 31), (30, 29)] do
-      for (t, t2) in [(5, 6), (2, 2), (4, 6), (6, 31), (30, 0)] do emit' cls (mk s s2 t t2 8)
+    for base in [8, 31] do
+      for (s, s2) in [(1, 2), (0, 0), (0, 2), (4, 31), (30, 29)] do
+        for (t, t2) in [(5, 6), (2, 2), (4, 6), (6, 31), (30, 0)] do emit' cls (mk s s2 t t2 base)
   for mk in lseOps do
     -- The overlaps the Arm ARM permits (`Rs = Rt`, `Rt = Rn`, `Rs = Rn`).
     for (s, t, b) in [(0, 1, 2), (31, 30, 31), (30, 31, 30), (3, 3, 4), (5, 6, 6), (7, 8, 7)] do
@@ -1619,13 +1625,27 @@ def neededFeature : Instr → Option Feature
 def featureSubsets : List FeatureSet :=
   Feature.all.foldr (fun f acc => acc ++ acc.map (f :: ·)) [[]]
 
-/-- Why the checker gates `g` wrongly, if it does: under every subset of the features, it must
+/-- The orderings of a list. -/
+def orderings {α : Type} : List α → List (List α)
+  | [] => [[]]
+  | x :: xs => (orderings xs).flatMap fun p =>
+    (List.range (p.length + 1)).map fun k => p.take k ++ x :: p.drop k
+
+/-- The feature lists the checker is run under: every ordering of every subset of the features
+(the command line keeps the order it is given, `--features=rcpc,lse`), and lists with a feature
+twice. -/
+def featureLists : List FeatureSet :=
+  featureSubsets.flatMap orderings ++ Feature.all.map (fun f => [f, f]) ++ [Feature.all ++ Feature.all.reverse]
+
+#guard featureLists.length == 16 + 4 && featureLists.eraseDups.length == featureLists.length
+
+/-- Why the checker gates `g` wrongly, if it does: under every feature list, it must
 refuse `g` with `featureDisabled f` exactly when the subset lacks the feature `f` that `g`
 needs (`neededFeature`), and otherwise accept it as one word with no fixup, the same word as
 with every feature. -/
 def gatingFailure (g : Instr) : Option String := Id.run do
   let .ok ref := checkInstr allFeatures g | return some "refused with every feature"
-  for fs in featureSubsets do
+  for fs in featureLists do
     match neededFeature g, checkInstr fs g with
     | some f, .error (.featureDisabled f') =>
       unless f' == f && !fs.contains f do return some s!"refused for {f'} with {fs}"
@@ -1894,9 +1914,12 @@ def Form.pattern (f : Form) : Nat × Nat :=
     | some x => (m ||| ((2 ^ w - 1) <<< lo), v ||| (x <<< lo))
     | none => (m, v)) (0, 0)
 
+/-- Every form with its fixed fields (`Form.pattern`), computed once. -/
+def formPatterns : Array (Form × Nat × Nat) := Form.all.toArray.map fun f => (f, f.pattern)
+
 /-- The forms whose fixed fields a word has (`Form.pattern`). -/
 def formsOf (w : Nat) : List Form :=
-  Form.all.filter fun f => let (m, v) := f.pattern; w &&& m == v
+  (formPatterns.filterMap fun (f, m, v) => if w &&& m == v then some f else none).toList
 
 -- No two forms share their fixed fields, and each fits its widths.
 #guard Form.all.all fun f => (formsOf f.pattern.2) == [f] &&
@@ -2043,11 +2066,11 @@ def crmOption : Nat → Option BarrierOp
   | 14 => some .ST | 15 => some .SY | _ => none
 
 /-- Why the decoder's reading `d` of word `w` does not round-trip, if it does not: under every
-subset of the features, the checker must give `w` back for it (one word, no fixup) exactly when
-the subset has the feature its form needs (`neededFeature`, from the constructor), and refuse
+feature list (`featureLists`), the checker must give `w` back for it (one word, no fixup)
+exactly when the list has the feature its form needs (`neededFeature`, from the constructor), and refuse
 it with `featureDisabled` of that feature otherwise. -/
 def roundTripFailure (w : Nat) (d : Instr) : Option String := Id.run do
-  for fs in featureSubsets do
+  for fs in featureLists do
     match neededFeature d, checkInstr fs d with
     | some f, .error (.featureDisabled f') =>
       unless f' == f && !fs.contains f do
@@ -2117,15 +2140,52 @@ def maxCrashes : Nat := 64
 word of every form but `casp`, whose valid space alone is 8192 words). -/
 def mutantCap : Nat := 1024
 
-/-- Each form's fixed-field words: its fixed fields (`Form.pattern`), operands 0, with each
-field at each of its values in turn (`0xf8a0c000`, `ldapr`'s pattern with `Rs = 0`, among
-them). Probes (`probeWords`), so the decoder must refuse each that is no form's, and read each
-that is a form's as that form. -/
-def fixedFieldWords (f : Form) : List Nat :=
-  let v := f.pattern.2
-  f.fields.flatMap fun (_, lo, wd, _) =>
-    let cleared := v &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))
-    (List.range (2 ^ wd)).map fun x => cleared ||| (x <<< lo)
+/-- The corner operands of the field sweeps: every operand 0; and the base `Rn` an ordinary
+register (4) or `sp` (31), with the transfer registers (every other operand field) all 0, all
+ordinary distinct ones (1, 2, 3, in field order), all 30, or all 31 (the zero register). -/
+def corners : List (Nat × Option Nat) :=
+  (0, some 0) :: [4, 31].flatMap fun b => [some 0, none, some 30, some 31].map (b, ·)
+
+/-- A form's fixed fields (`Form.pattern`) with the operands of corner `c` (`corners`). -/
+def Form.template (f : Form) (c : Nat × Option Nat) : Nat := Id.run do
+  let mut w := f.pattern.2
+  let mut next := 1
+  for (name, lo, _, x) in f.fields do
+    if x.isSome then continue
+    if name == "Rn" then w := w ||| (c.1 <<< lo)
+    else
+      w := w ||| (c.2.getD next <<< lo)
+      next := next + 1
+  return w
+
+/-- Every value of every field of word `w` (`f`'s fields), the others kept, and, if `joint`,
+every value of every pair of `f`'s fixed fields jointly, the others kept. -/
+def fieldSweeps (f : Form) (w : Nat) (joint : Bool) : Array Nat := Id.run do
+  let mut out : Array Nat := #[]
+  for (_, lo, wd, _) in f.fields do
+    let cleared := w &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))
+    for v in [0:2 ^ wd] do out := out.push (cleared ||| (v <<< lo))
+  let fixed := (f.fields.filter fun (_, _, _, x) => x.isSome).toArray
+  if joint then
+    for a in [0:fixed.size] do
+      for b in [a + 1:fixed.size] do
+        let (_, lo, wd, _) := fixed[a]!
+        let (_, lo', wd', _) := fixed[b]!
+        let cleared := w &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo) ^^^ ((2 ^ wd' - 1) <<< lo'))
+        for v in [0:2 ^ wd] do
+          for v' in [0:2 ^ wd'] do out := out.push (cleared ||| (v <<< lo) ||| (v' <<< lo'))
+  return out
+
+/-- Each form's fixed-field words: the field sweeps (`fieldSweeps`) of its fixed fields with
+the operands of every corner (`corners`: `sp` and an ordinary base, transfer registers 0,
+ordinary, 30 and the zero register), `0xf8a0c000` (`ldapr`'s pattern with `Rs = 0`) and
+`0xc8df83ff` (`ldar xzr, [sp]` with `Rt2 = 0`) among them. Probes (`probeWords`), so the decoder
+must refuse each that is no form's, and read each that is a form's as that form. -/
+def fixedFieldWords (f : Form) : Array Nat :=
+  corners.foldl (fun acc c => acc ++ fieldSweeps f (f.template c) true) #[]
+
+#guard (fixedFieldWords (.ldapr .x)).contains 0xf8a0c000 &&
+  (fixedFieldWords (.ldar .x)).contains 0xc8df83ff
 
 /-- The probe words of the decoder: the single-bit mutants of the distinct accepted words of
 step 20.5's forms (at most `mutantCap` of each form) (each word with each of its 32 bits flipped), and every value of every field
@@ -2155,23 +2215,8 @@ def probeWords (is : Array Inst) : Array Nat := Id.run do
       unless seen.contains m do seen := seen.insert m; out := out.push m
     -- (`gen` fails if the checker refuses `f.toInstr 4`.)
     let .ok a := checkInstr allFeatures (f.toInstr 4) | continue
-    let w := readLe a.bytes
-    for (_, lo, wd, _) in f.fields do
-      let cleared := w &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))
-      for v in [0:2 ^ wd] do
-        let m := cleared ||| (v <<< lo)
-        unless seen.contains m do seen := seen.insert m; out := out.push m
-    -- Every pair of fixed fields jointly (`Rs × Rt2` of `ldar`, ...), all values of both.
-    let fixed := (f.fields.filter fun (_, _, _, x) => x.isSome).toArray
-    for a in [0:fixed.size] do
-      for b in [a + 1:fixed.size] do
-        let (_, lo, wd, _) := fixed[a]!
-        let (_, lo', wd', _) := fixed[b]!
-        let cleared := w &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo) ^^^ ((2 ^ wd' - 1) <<< lo'))
-        for v in [0:2 ^ wd] do
-          for v' in [0:2 ^ wd'] do
-            let m := cleared ||| (v <<< lo) ||| (v' <<< lo')
-            unless seen.contains m do seen := seen.insert m; out := out.push m
+    for m in fieldSweeps f (readLe a.bytes) true do
+      unless seen.contains m do seen := seen.insert m; out := out.push m
   return out
 
 /-! ## Files -/
@@ -2311,7 +2356,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if let some why := roundTripFailure w d then tripFails := tripFails.push s!"probe {hexDigits w}: {why}"
   for f in tripFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
   unless tripFails.isEmpty do fail := 1
-  IO.println s!"a64-encoding-oracle: all {nTrip} probe words the decoder accepts re-encode to themselves under exactly the feature subsets their forms need ({tripFails.size} failures)"
+  IO.println s!"a64-encoding-oracle: all {nTrip} probe words the decoder accepts re-encode to themselves under exactly the feature lists with the features their forms need ({tripFails.size} failures)"
   -- Every legal probe (some form's fixed fields, `formsOf`, and not refused by
   -- `byDesignRefusal`) the decoder reads as one of those forms, with no tool: `objdump`
   -- calling it undefined, or aborting on it, is no evidence it may be refused.
@@ -2332,15 +2377,21 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- Each form's fixed-field words are among the probes (above), and the checker's word of each
   -- form has the form's fixed fields (`Form.pattern`).
   let mut nFixed := 0
+  let probeSet : Std.HashSet Nat := ms.foldl (·.insert ·) {}
   for f in Form.all do
-    nFixed := nFixed + (fixedFieldWords f).length
+    -- Each form's sweeps at every corner (`corners`) are probes.
+    for c in corners do
+      let ws := fieldSweeps f (f.template c) true
+      nFixed := nFixed + ws.size
+      unless ws.all probeSet.contains do
+        IO.eprintln s!"FAIL: {reprStr f}: the field sweeps at corner {c} are not all probes"; fail := 1
     let (m, v) := f.pattern
     match checkInstr allFeatures (f.toInstr 4) with
     | .ok a =>
       unless readLe a.bytes &&& m == v do
         IO.eprintln s!"FAIL: {reprStr f}: the checker's word {hexDigits (readLe a.bytes)} lacks the form's fixed fields"; fail := 1
     | .error e => IO.eprintln s!"FAIL: {reprStr f}: the checker refuses {Print.instr (f.toInstr 4)} ({e})"; fail := 1
-  IO.println s!"a64-encoding-oracle: the probes hold every form's fixed-field words ({nFixed}, each field at every value, operands 0)"
+  IO.println s!"a64-encoding-oracle: the probes hold every form's fixed-field words ({nFixed} sweeps over {corners.length} corners of the operands: sp and an ordinary base, transfer registers 0, ordinary, 30 and the zero register)"
   -- The classes small enough to check whole (`exhaustiveFailures`).
   let (exFails, exN) := exhaustiveFailures
   for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
@@ -2358,7 +2409,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     fun i => s!"\t{i.text} // i_{i.k}\n"))
   let nAcc := (is.filter (·.accepted)).size
   IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted ({words.size} printed as their word), {is.size - nAcc} refused ({(unpredictable is).size} CONSTRAINED UNPREDICTABLE exclusives); {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"
-  -- The gating, under every subset of the features: of each gated form, which must need its
+  -- The gating, under every feature list: of each gated form, which must need its
   -- feature, and of every accepted sample of step 20.5's forms (the Armv8.0 ones need none).
   let mut gatings := 0
   -- Every form of the inventory that needs a feature has its gated samples (by `Form.ofInstr`,
@@ -2394,9 +2445,9 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): its word {why}"; fail := 1
         | none => IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): the decoder refuses its word"; fail := 1
     -- A refused one has invalid operands (an overlap, a `casp` pair): `unencodable` under
-    -- every subset of the features, never `featureDisabled`.
+    -- every feature list, never `featureDisabled`.
     else
-      for fs in featureSubsets do
+      for fs in featureLists do
         unless checkInstr fs i.instr matches .error (.unencodable _) do
           IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): refused with every feature, but not as unencodable with {fs}"
           fail := 1
@@ -2414,17 +2465,18 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     if statusZrSp i.instr != (AArch64.printInstr i.instr != Print.instr i.instr) then
       IO.eprintln s!"FAIL: [i_{i.k}] {i.text} ({i.cls}): {if statusZrSp i.instr then "not" else ""} printed as its word, as status wzr with base sp is"
       fail := 1
-  IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureSubsets.length} feature subsets"
+  IO.println s!"a64-encoding-oracle: the checker gates {gatings} forms right under all {featureLists.length} feature lists (every ordering of every subset, and repeats)"
   -- Every form of the inventory (`Form.all`, independent of the builders) is sampled: with
   -- every equality pattern of its register slots but `casp`'s; every value in each slot
   -- (`slotValues`) in an accepted sample; and `casp` with all 32 × 32 values of each pair, the
   -- other a valid one. Each is read back from the samples' operands.
   let mut pats : Std.HashMap Form (Std.HashSet (List Nat × Option Nat)) := {}
   let mut vals : Std.HashMap (Form × Nat) (Std.HashSet Nat) := {}
-  let mut sweeps : Std.HashMap (Form × Bool) (Std.HashSet (Nat × Nat)) := {}
-  let mut zrSweeps : Std.HashMap (Form × Bool) (Std.HashSet (Nat × Nat)) := {}
+  -- (By form, which pair is swept, and whether the base is `sp`.)
+  let mut sweeps : Std.HashMap (Form × Bool × Bool) (Std.HashSet (Nat × Nat)) := {}
+  let mut zrSweeps : Std.HashMap (Form × Bool × Bool) (Std.HashSet (Nat × Nat)) := {}
   let mut diag : Std.HashMap Form (Std.HashSet (Nat × Nat)) := {}
-  let mut kinds : Std.HashMap Form (Std.HashSet (String × String)) := {}
+  let mut kinds : Std.HashMap (Form × Bool) (Std.HashSet (String × String)) := {}
   let mut validSpace : Std.HashMap Form (Std.HashSet (Nat × Nat × Nat)) := {}
   let mut seen : Std.HashSet Form := {}
   let validPair (a b : Nat) : Bool := a % 2 == 0 && b == a + 1
@@ -2440,12 +2492,13 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if i.accepted then
         for (v, j) in rs.zipIdx do vals := vals.insert (f, j) ((vals.getD (f, j) {}).insert v)
     if let some ((c, c2), (t, t2)) := caspPairsOf i.instr then
-      if validPair t t2 then sweeps := sweeps.insert (f, false) ((sweeps.getD (f, false) {}).insert (c, c2))
-      if validPair c c2 then sweeps := sweeps.insert (f, true) ((sweeps.getD (f, true) {}).insert (t, t2))
-      if (t, t2) == (30, 31) then zrSweeps := zrSweeps.insert (f, false) ((zrSweeps.getD (f, false) {}).insert (c, c2))
-      if (c, c2) == (30, 31) then zrSweeps := zrSweeps.insert (f, true) ((zrSweeps.getD (f, true) {}).insert (t, t2))
+      let atSp := (slotRegs i.instr).bind (·.getLast?) == some 31
+      if validPair t t2 then sweeps := sweeps.insert (f, false, atSp) ((sweeps.getD (f, false, atSp) {}).insert (c, c2))
+      if validPair c c2 then sweeps := sweeps.insert (f, true, atSp) ((sweeps.getD (f, true, atSp) {}).insert (t, t2))
+      if (t, t2) == (30, 31) then zrSweeps := zrSweeps.insert (f, false, atSp) ((zrSweeps.getD (f, false, atSp) {}).insert (c, c2))
+      if (c, c2) == (30, 31) then zrSweeps := zrSweeps.insert (f, true, atSp) ((zrSweeps.getD (f, true, atSp) {}).insert (t, t2))
       if c == t && c2 == t2 then diag := diag.insert f ((diag.getD f {}).insert (c, c2))
-      kinds := kinds.insert f ((kinds.getD f {}).insert (pairKind c c2, pairKind t t2))
+      kinds := kinds.insert (f, atSp) ((kinds.getD (f, atSp) {}).insert (pairKind c c2, pairKind t t2))
       if validPair c c2 && validPair t t2 then
         if let some [_, _, _, _, b] := slotRegs i.instr then
           validSpace := validSpace.insert f ((validSpace.getD f {}).insert (c, t, b))
@@ -2463,14 +2516,15 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
         IO.eprintln s!"FAIL: {reprStr f}: register slot {j} has no accepted sample of {missing}"; fail := 1
     if f matches .casp .. then
       for (newPair, name) in [(false, "compare"), (true, "new")] do
-        let n := (sweeps.getD (f, newPair) {}).size
-        npat := npat + n
-        unless n == 32 * 32 do
-          IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair valid"; fail := 1
-        let n := (zrSweeps.getD (f, newPair) {}).size
-        npat := npat + n
-        unless n == 32 * 32 do
-          IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair x30, xzr"; fail := 1
+        for (atSp, place) in [(false, "an ordinary base"), (true, "base sp")] do
+          let n := (sweeps.getD (f, newPair, atSp) {}).size
+          npat := npat + n
+          unless n == 32 * 32 do
+            IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair valid, at {place}"; fail := 1
+          let n := (zrSweeps.getD (f, newPair, atSp) {}).size
+          npat := npat + n
+          unless n == 32 * 32 do
+            IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its {name} pair with the other pair x30, xzr, at {place}"; fail := 1
       let n := (diag.getD f {}).size
       npat := npat + n
       unless n == 32 * 32 do
@@ -2480,11 +2534,12 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       npat := npat + n
       unless n == 16 * 16 * 32 do
         IO.eprintln s!"FAIL: {reprStr f}: {n} of the 16 × 16 × 32 valid compare pairs, new pairs and bases"; fail := 1
-      for k in invalidKinds do
-        for k' in invalidKinds do
-          npat := npat + 1
-          unless (kinds.getD f {}).contains (k, k') do
-            IO.eprintln s!"FAIL: {reprStr f}: no sample with a compare pair {k} and a new pair {k'}"; fail := 1
+      for (atSp, place) in [(false, "an ordinary base"), (true, "base sp")] do
+        for k in invalidKinds do
+          for k' in invalidKinds do
+            npat := npat + 1
+            unless (kinds.getD (f, atSp) {}).contains (k, k') do
+              IO.eprintln s!"FAIL: {reprStr f}: no sample with a compare pair {k} and a new pair {k'}, at {place}"; fail := 1
     else if f.slots > 0 then
       -- Independently of `slotPatterns`: the samples' partitions of the `k` slots must be all
       -- `bell k` of them, and their partitions with no block or one block register 31 all
