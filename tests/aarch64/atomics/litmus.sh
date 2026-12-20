@@ -5,6 +5,7 @@
 # The AArch64 atomics litmus harness (milestone 20, step 20.20a; engine tests/aarch64/atomics/
 # litmus.c, whose header gives the round protocol):
 #   tests/aarch64/atomics/litmus.sh sweep OUTDIR    the sensitivity sweep (the first hosted run)
+#   tests/aarch64/atomics/litmus.sh pace OUTDIR     the pacing sweep (the second hosted run)
 #   tests/aarch64/atomics/litmus.sh long OUTDIR     the chosen configuration at the long budget
 # natively on arm64, or with `PATH=$CROSS/wrap:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT"`
 # (docs/AARCH64-TOOLCHAIN.md): `gcc` under its native name, every program run under
@@ -17,6 +18,15 @@
 # their two total counts' smaller, then the most repetitions in which sb_plain observed). It
 # then runs 5 times on every pair of the first LITMUS_MAX_CPUS (default 4) available CPUs, and
 # once at each width 1, 2, 4 and 8 with the forbidden-outcome sanity tests mp_rel_acq and sb_sc.
+# pace: the first hosted run (50666811256) chose K 4096, shuf, stride 31, warm rd, where
+# mp_wfence observed in 5 of 5 on CPUs 0,1 but only 1-4 of 5 on the other pairs and 0 of 1 at
+# widths 2, 4 and 8. Its histograms show why: about 99.99% of mp_wfence's instances end 0,0, the
+# reader running through all K instances before the fenced writer reaches them. pace slows the
+# reader (litmus -delay 0:d, d nops before each instance) at d = 0, 4, 16, 64 and 256, with
+# mp_plain, mp_wfence and mp_rfence, 5 times each on CPUs 0,1 at the per-push budget, in the
+# configuration of LITMUS_CFG (default the first run's choice); chooses the d in which both
+# mp_plain and mp_wfence observed in the most repetitions (ties: the larger smaller total); then
+# runs it 5 times on every CPU pair, and 5 times at each width with sb_plain and the sanity tests.
 # long: the configuration in LITMUS_CFG (default: the built-in defaults below), 5 times at the
 # long budget, on CPUs 0 and 1.
 #
@@ -29,8 +39,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 mode=${1:-}; out=${2:-}
-case "$mode" in sweep|long) ;; *) echo "usage: $0 sweep|long OUTDIR" >&2; exit 2 ;; esac
-[ -n "$out" ] || { echo "usage: $0 sweep|long OUTDIR" >&2; exit 2; }
+case "$mode" in sweep|pace|long) ;; *) echo "usage: $0 sweep|pace|long OUTDIR" >&2; exit 2 ;; esac
+[ -n "$out" ] || { echo "usage: $0 sweep|pace|long OUTDIR" >&2; exit 2; }
 mkdir -p "$out"; out=$(cd "$out" && pwd)
 read -r -a exec_prefix <<< "${LXA_EXEC:-}"
 if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
@@ -39,8 +49,8 @@ if [ -z "${LXA_EXEC:-}" ] && [ "$(uname -m)" != aarch64 ]; then
 fi
 N=${LITMUS_N:-1000000}; T=${LITMUS_T:-1}
 LN=${LITMUS_LONG_N:-20000000}; LT=${LITMUS_LONG_T:-30}
-# The defaults until the first hosted run chooses (docs/ASM-aarch64.md records the choice).
-DEFAULT_CFG=${LITMUS_CFG:-"-K 256 -order shuf -stride 1 -warm rd"}
+# The defaults: the first hosted run's choice (run 50666811256; docs/ASM-aarch64.md records it).
+DEFAULT_CFG=${LITMUS_CFG:-"-K 4096 -order shuf -stride 31 -warm rd"}
 limit=$(awk -v t="$LT" 'BEGIN { printf "%d", 10 * t + 120 }')
 
 gcc -O2 -pthread -DLITMUS_STANDALONE -o "$out/litmus" "$here/litmus.c"
@@ -113,6 +123,38 @@ PY
     for rep in 1 2 3 4 5; do batch p2 "$rep" "$a,$b" 8 "$knobs" "$N" "$T" $CONTROLS; done
   done; done
   for w in 1 2 4 8; do batch p3 1 0,1 "$w" "$knobs" "$N" "$T" $CONTROLS mp_rel_acq sb_sc; done
+elif [ "$mode" = pace ]; then
+  echo "=== pace 1: $DEFAULT_CFG, reader delay 0, 4, 16, 64, 256 x 5 repetitions, CPUs 0,1, budget $N / ${T}s"
+  for d in 0 4 16 64 256; do for rep in 1 2 3 4 5; do
+    batch q1 "$rep" 0,1 8 "$DEFAULT_CFG -delay 0:$d" "$N" "$T" mp_plain mp_wfence mp_rfence
+  done; done
+  chosen=$(python3 -I - "$results" <<'PY'
+import sys, collections
+rows = [l.rstrip('\n').split('\t') for l in open(sys.argv[1])][1:]
+obs = collections.defaultdict(dict)
+for r in rows:
+    if r[0] != 'q1': continue
+    obs[r[4]].setdefault(r[1], {})[r[2]] = int(r[12])
+def score(cfg):
+    reps = obs[cfg].values()
+    both = sum(1 for d in reps if d.get('mp_plain', 0) > 0 and d.get('mp_wfence', 0) > 0)
+    low = min(sum(d.get('mp_plain', 0) for d in reps), sum(d.get('mp_wfence', 0) for d in reps))
+    return (both, low)
+best = max(sorted(obs), key=score)
+print(score(best)[0], best.split('delay=0:')[1])
+PY
+)
+  reps_ok=${chosen%% *}; d=${chosen#* }
+  knobs="$DEFAULT_CFG -delay 0:$d"
+  echo "$knobs" > "$out/chosen.txt"
+  echo "=== chosen: $knobs (both MP controls observed in $reps_ok of 5 repetitions)"
+  echo "=== pace 2: every CPU pair, 5 repetitions; pace 3: every width, 5 repetitions, with sb_plain and the sanity tests"
+  for a in $(seq 0 $((ncpu - 1))); do for b in $(seq $((a + 1)) $((ncpu - 1))); do
+    for rep in 1 2 3 4 5; do batch q2 "$rep" "$a,$b" 8 "$knobs" "$N" "$T" mp_plain mp_wfence mp_rfence; done
+  done; done
+  for w in 1 2 4 8; do for rep in 1 2 3 4 5; do
+    batch q3 "$rep" 0,1 "$w" "$knobs" "$N" "$T" $CONTROLS mp_rel_acq sb_sc
+  done; done
 else
   knobs=$DEFAULT_CFG
   echo "$knobs" > "$out/chosen.txt"
@@ -139,9 +181,12 @@ tests = ['mp_plain', 'mp_wfence', 'mp_rfence', 'sb_plain', 'mp_rel_acq', 'sb_sc'
 w('| phase | configuration | CPUs | width | ' + ' | '.join(tests) + ' |')
 w('|---|---|---|---|' + '---|' * len(tests))
 for (ph, cfg, cpus, wd), d in agg.items():
-    cells = [f'{d[t][0]}/{d[t][1]} ({d[t][2]})' if t in d else '' for t in tests]
+    def cell(x):
+        n = sum(x[3].values()) or 1
+        return f'{x[0]}/{x[1]} ({x[2]}; 00 {100 * x[3]["00"] / n:.1f}%, 11 {100 * x[3]["11"] / n:.1f}%)'
+    cells = [cell(d[t]) if t in d else '' for t in tests]
     w(f'| {ph} | {cfg} | {cpus} | {wd} | ' + ' | '.join(cells) + ' |')
-w(); w('Each cell: repetitions that observed the relaxed (for mp_rel_acq and sb_sc, the forbidden) outcome, of those run, and (the total count).')
+w(); w('Each cell: repetitions that observed the relaxed (for mp_rel_acq and sb_sc, the forbidden) outcome, of those run, and (the total count; the shares of outcomes 0,0 and 1,1).')
 bad = [r for r in rows if r[13] == 'forbidden' and int(r[12]) > 0]
 w(); w('Forbidden outcomes in the sanity tests: ' + (', '.join(f'{r[2]} {r[4]} cpus {r[5]} w {r[3]}: {r[12]}' for r in bad) if bad else 'none'))
 out.close()
