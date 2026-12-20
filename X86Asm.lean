@@ -85,6 +85,7 @@ public import X86Asm.Select.Spec
 public import X86Asm.Block.Code
 public import X86Asm.Block.Spec
 public import X86Asm.Linked
+public import X86Asm.Effect
 public import X86Asm.Jump.Table
 public import X86Asm.Const.Pool
 public import X86Asm.Const.LoadFloat
