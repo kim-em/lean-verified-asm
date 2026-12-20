@@ -89,7 +89,8 @@
 # relocations' for a changed relocation target, and gen_dyn.s with lx_own_hid local (no .globl
 # or .hidden) once, at its binding (the objects must define lx_own_loc LOCAL DEFAULT and
 # lx_own_hid GLOBAL HIDDEN), with `.size lx_big, 8` once, at its size, and with lx_big's storage
-# one byte short once, at its section's backing; the note's exactness must fail for every .tdata
+# one byte short once, at its section's backing, and in a file-backed .tdata.lx_big once, at its
+# section's type; the note's exactness must fail for every .tdata
 # accessor, and only for those, when the driver comes first in the link; nonpic's lx_big bounds
 # all 16 lower in a copy of the note's bounds must fail exactly those rows, and (with the addend
 # cases) its lx_big+4096 bound set to 16 once, or flagged out of range once; libdyn.so with
@@ -511,8 +512,10 @@ else
 fi
 # And its extent: gen_dyn.s with lx_big's .size 8 (whatever the size expression's spelling; its
 # 1 MiB of .tbss still reserved, every word and relocation the same) must fail exactly once, at
-# lx_big's size, and with the storage after its label one byte short (.zero 1048575, its .size
-# unchanged) exactly once, at its section's backing.
+# lx_big's size; with the storage after its label one byte short (.zero 1048575, its .size
+# unchanged) exactly once, at its section's backing; and with its .tbss (which holds lx_big
+# alone) made a file-backed .tdata.lx_big, every address and value the same, exactly once, at its
+# section's type.
 # extctl NAME AWK MSG WHAT: gen_NAME.s from gen_dyn.s by AWK, which must change exactly one line
 # (exit 0); the obj check must fail exactly once, with MSG.
 extctl() {
@@ -527,6 +530,8 @@ extctl objsize '{ if ($0 ~ /^[ \t]*\.size[ \t]+lx_big[ \t]*,/) { $0 = "\t.size l
   "the TLS symbol lx_big is [('GLOBAL', 'DEFAULT', 8)]" "size (.size lx_big, 8)"
 extctl objback '{ if (lab && $0 !~ /^[ \t]*$/) { $0 = "\t.zero 1048575"; n++; lab = 0 } if ($0 ~ /^lx_big:[ \t]*$/) lab = 1; print }' \
   "the TLS symbol lx_big (st_value 0x0, st_size 1048576) is not inside its section's 1048575 bytes" "backing (.zero 1048575)"
+extctl objprog '{ if ($0 ~ /^[ \t]*\.section[ \t]+\.tbss[ \t]*,/) { $0 = "\t.section .tdata.lx_big,\"awT\",@progbits"; n++ } print }' \
+  "the TLS symbol lx_big is in a PROGBITS section with flags WAT, not a TLS NOBITS one" "storage (.tdata.lx_big)"
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -603,7 +608,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=20; [ "$addends" = 1 ] && wctl=22
+wctl=21; [ "$addends" = 1 ] && wctl=23
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

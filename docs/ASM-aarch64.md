@@ -2938,10 +2938,12 @@ writes its source; the script assembles, links and runs, every program bounded b
   control, on the matcher: the same errors without the `:tprel_lo12_nc:` add's diagnostic,
   against both positions, must fail that check). A case that
   runs must read and write inside its symbol's object (`lx_v+1` of a two-byte `lx_v`), both as
-  the program declares it and as assembled: the definition the link takes must have `K <
-  st_size` for the byte at `name+K` the C main reads and writes, and its section must hold all of
-  `st_value` to `st_value + st_size` (the controls, copies of `le-edge-addend` with `.size lx_v, 1`
-  and with `lx_v`'s storage one byte short, must each fail it). That library must define
+  the program declares it and as assembled: every definition of the name in the link's objects,
+  weak ones too, must lie inside its section (`st_value` to `st_value + st_size`), and the one the
+  link takes must have `K < st_size` for the byte at `name+K` the C main reads and writes (the
+  controls, copies of `le-edge-addend` with `.size lx_v, 1` and with `lx_v`'s storage one byte
+  short, and of `weak-over` with its weak `lx_w` declared nine bytes of its eight, which the strong
+  definition would mask, must each fail it). That library must define
   the name, as global TLS, in its dynamic symbols, and an initial-exec access to it must link
   and read its value, so the first two are not the third; and since `ld`'s diagnostic for them
   is the same without the library, each negative links with `-y` of its name, whose trace must
@@ -2949,7 +2951,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   first without the library, must fail that check). A refused link has no output, and `ld`'s
   diagnostic does not depend on the mode, so every refused TLS link, case or negative, is paired
   with a twin: the same flags and inputs, byte for byte, with the access object's local-exec
-  pair replaced by initial-exec (to `lx_d` for the undefined-name negative). The twin must link,
+  pair replaced by initial-exec (to `lx_d` for the undefined-name negative), each operand with or
+  without the optional `#` GCC writes before it. Both objects' TLS relocations, as assembled, must
+  be exactly their two: local-exec's to the case's `name+K` in the refused object, and
+  initial-exec's to the same (or to `lx_d`) in the twin, by symbol and addend. The twin must link,
   to an output of the intended kind in the loader's view (a dynamic executable, or a PIE for the
   `-pie` negative), and the two links' `ld` argument vectors must be equal. They are captured as
   `ld` receives them, NUL-separated, by a wrapper first on `gcc`'s `-B` path (as `ld.bfd`, with `-fuse-ld=bfd`) that then runs the
@@ -2957,7 +2962,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   The pairs' controls: `-pie` followed by `--no-pie`, by `-G` (which `ld` takes as `--shared`),
   and by `--unique` (its argument optional) and `--no-pie`, must each be caught by the twin's
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
-  alone must fail the argument vectors' comparison, and only it. The cases and negatives
+  alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before
+  both operands must pass; and only the low relocation retargeted (`lx_d+8`, `ld`'s diagnostic
+  unchanged) must fail at the refused object's relocations. The cases and negatives
   must be exactly the script's own table, by name, link, verdict, `TPREL` and diagnostic, and
   each must reach its verdict; every TLS link runs traced (`gcc -v -Wl,-v`), and the `ld` it runs
   must be `LXA_A64_LINK_DIR`'s, by path and version, or otherwise of the version on PATH. The two addend cases
@@ -3185,8 +3192,10 @@ the one the script writes out itself. The script checks:
 
 * each object's words and relocations against its own encoder of each model's sequence, and
   the binding, visibility and size of each name it defines (`lx_big`'s 1 MiB, which its addend
-  accesses stay inside, and 8 bytes for each of the others), each backed by its section (every
-  byte of `st_value` to `st_value + st_size` inside the section, as assembled);
+  accesses stay inside, and 8 bytes for each of the others), each in a TLS section of its kind
+  (`SHT_PROGBITS` for the initialised names, `SHT_NOBITS` for `lx_big`'s zeros, which must take no
+  file space) and backed by it (every byte of `st_value` to `st_value + st_size` inside the
+  section, as assembled);
 * the links: the programs in a `-no-pie` executable and a PIE, the initial-exec one in a PIE and
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
@@ -3244,8 +3253,9 @@ linked-word check with the thread-pointer offsets moved by 16 (every local-exec 
 those); the object check of the descriptor program with one same-size change in its last
 accessor, a register of one word (the words' diagnostic only) or its relocations' target (the
 relocations' only), and with `lx_own_hid` local, `.size lx_big, 8` (however the size is
-spelled), or `lx_big`'s storage one byte short (once each, at the binding, the size and the
-section's backing); the note's exactness with the driver first in the link (every `.tdata`
+spelled), `lx_big`'s storage one byte short, or its `.tbss` made a file-backed
+`.tdata.lx_big` (once each, at the binding, the size, the section's backing and the section's
+type); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and
 with the addend cases `lx_big+4096`'s set to 16, and flagged out of range (once each); the
