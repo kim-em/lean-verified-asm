@@ -2678,7 +2678,8 @@ on):
     for a descriptor, 8 for any other slot). The shared and PIE links are `-z text`. Each image
     must be its kind in the loader's view (`tests/aarch64/elf_view.py`, which reads the ELF
     header, the program headers and the dynamic tags through `PT_DYNAMIC`, as the loader does),
-    with no `TEXTREL`:
+    with no `TEXTREL` and one `PT_GNU_STACK` of exactly `RW` (each image's source ends with a
+    flagless `.note.GNU-stack`, as the printer's programs do):
     - the static executable `ET_EXEC` with no `PT_INTERP` and no `PT_DYNAMIC`; the same object
       linked `-pie`, and linked against the library with `--no-dynamic-linker`, must each fail
       that check;
@@ -2885,7 +2886,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   loader's view (`tests/aarch64/elf_view.py`: a dynamic executable, `ET_EXEC` with `PT_INTERP`
   and `PT_DYNAMIC`, for `-no-pie`; a static one, with neither, for `-static`; a PIE, `ET_DYN`
   with `DF_1_PIE`, `PT_INTERP` and `PT_DYNAMIC`, for `-pie`; `ET_DYN` with `PT_DYNAMIC` and
-  without `DF_1_PIE` for `-shared`), no `TEXTREL` (through `PT_DYNAMIC`) and a `GNU_STACK` segment with flags `RW` and no `E` (`readelf -l`); and on
+  without `DF_1_PIE` for `-shared`), no `TEXTREL` (through `PT_DYNAMIC`) and one
+  `PT_GNU_STACK` with flags exactly `RW` (both rules of `elf_view.py check`, so every
+  harness that uses it applies them to every image it checks); and on
   every object the script assembles or compiles on its own a `.note.GNU-stack` section with no
   flags (the C harnesses compiled within a link are covered by their output's `GNU_STACK`).
 * The negatives: references `check` refuses under `--pie` or `--pic` that `ld` refuses too, each
@@ -3125,7 +3128,8 @@ The checks:
   definition of every default-visibility name with an interposer is also called (a function) or
   read (data) through `dlsym` on `libgen.so`'s handle, so code and data that no access reaches
   still run and are checked;
-* no `TEXTREL` on any output; `libgen.so`'s loader relocation tables exactly the sections whose
+* no `TEXTREL` and one `PT_GNU_STACK` of exactly `RW` on any output; `libgen.so`'s loader
+  relocation tables exactly the sections whose
   dump the checks read (`elf_view.py`'s relocation rule), and its TLS rows, counted, the loader
   tables' own;
 * every requested variant is there, with all three executables passing both runs; every
@@ -3275,7 +3279,10 @@ checks:
   or undefined one, its `st_other` whole: the visibility and any other bit, such as
   `STO_AARCH64_VARIANT_PCS`): the TLS ones above, and the accessors, each a global, default
   function in `.text` at the sum of the sizes before it and the size of its words; and the
-  unwind rows of `.eh_frame`, from its raw CFA operations (`readelf --debug-dump=frames`, read
+  unwind rows of `.eh_frame`: its one CIE in full (version 1, augmentation `"zR"`, so no `S`
+  signal frame, code alignment 4, data alignment -8, return address `x30`, augmentation data
+  `1b`, the initial `DW_CFA_def_cfa: r31 ofs 0`), the CIE each FDE names, and the rows
+  from its raw CFA operations (`readelf --debug-dump=frames`, read
   by `tests/aarch64/frames/check_cfi.py`'s reader, which tells a restored rule from an explicit
   `DW_CFA_undefined`, as `frames-interp` does not) and each FDE's section (its `pc_begin`
   relocation): per accessor one FDE of `.text` over exactly its words, return address `x30`,
@@ -3287,7 +3294,9 @@ checks:
   in a library linked by a PIE, and the descriptor one in a PIE, a `-no-pie` executable, a library
   linked by a PIE (static TLS) and a library `dlopen`ed by a PIE (dynamic TLS), each library
   linked `-z lazy` and `-z now`. Every library and executable is linked `-z text` and must have
-  no `TEXTREL`. Each linked accessor must hold the words `ld` is documented to leave: local-exec
+  no `TEXTREL` and one `PT_GNU_STACK` of exactly `RW` (a control: the `-no-pie` driver built
+  from its program with the `.note.GNU-stack` flagged executable fails at exactly its stack).
+  Each linked accessor must hold the words `ld` is documented to leave: local-exec
   with the name's `TPREL`, computed in the script from `PT_TLS` and the symbol table;
   initial-exec and the descriptor relaxed to local-exec in an executable, but kept (the
   descriptor relaxed to initial-exec) for the library's name; in a library both kept, against
@@ -3348,7 +3357,8 @@ four relocation records only, missing and extra), and with `lx_own_hid` local, `
 file-backed `.tdata.lx_big`, the import `lx_libtls` made weak, or the accessor `lx_own_a`
 exported weak, marked `.variant_pcs`, or with `x30` saved at CFA-16, marked undefined rather
 than restored at its `ret`, or its unwind rows moved to another code section at the same offset
-(each exactly its own missing and extra records); `libie.so` linked without `libtls.so` (its
+(each exactly its own missing and extra records), and `lx_own_b` marked a signal frame (its FDE and
+the `"zRS"` CIE `as` gives it); `libie.so` linked without `libtls.so` (its
 `DT_NEEDED` list alone); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and

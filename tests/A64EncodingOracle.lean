@@ -958,6 +958,10 @@ def tlsDefs (global : Bool) : String :=
   ".type ext, %tls_object\n.type ext2, %tls_object\n.zero 0x2000\next:\n.quad 1\n" ++
   ".zero 0x1230\next2:\n.quad 2\n"
 
+/-- A flagless `.note.GNU-stack`, as `Print` ends every program with: `ld` then gives each TLS
+image a `PT_GNU_STACK` of `RW`, which `elf_view.py check` requires of every linked output. -/
+def stackNote : String := ".section .note.GNU-stack,\"\",%progbits\n"
+
 /-! ## Documented refusals -/
 
 /-- The unscaled (or, for `prfm`, `prfum`) mnemonic of a load or store. -/
@@ -1388,8 +1392,8 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if i.tlsLinked && (i.tlsClass.map cls.contains).getD false then
         t := t ++ s!"i_{i.k}:\n\t{i.text} // i_{i.k}\n"
     if defs != "ext" then t := t ++ tlsDefs (defs == "global")
-    IO.FS.writeFile (dir / s!"tls-{name}.s") t
-  IO.FS.writeFile (dir / "tls-lib.s") (tlsDefs true)
+    IO.FS.writeFile (dir / s!"tls-{name}.s") (t ++ stackNote)
+  IO.FS.writeFile (dir / "tls-lib.s") (tlsDefs true ++ stackNote)
   IO.FS.writeFile (dir / "link-args.txt") args
   IO.FS.writeFile (dir / "link-extra.txt") (" ".intercalate (farGotSections.map (·.1)) ++ "\n")
   IO.FS.writeFile (dir / "link.s") l

@@ -162,7 +162,8 @@ ctl() {
   [ $ok = 1 ] || { echo "FAIL: the $1 check of $what (status $s) does not fail exactly with: $want; it prints: ${v:-nothing}"; fail=1; }
 }
 tr0=$tmp/textrel
-printf '%s\n' '	.text' '	.globl	lx_tr' '	.p2align 3' '	.xword	lx_pd' '	.data' '	.globl	lx_pd' 'lx_pd:' '	.xword	0' > "$tr0.s"
+printf '%s\n' '	.text' '	.globl	lx_tr' '	.p2align 3' '	.xword	lx_pd' '	.data' '	.globl	lx_pd' 'lx_pd:' '	.xword	0' \
+  '	.section .note.GNU-stack,"",%progbits' > "$tr0.s"
 if as --fatal-warnings "$tr0.s" -o "$tr0.o" 2> "$tr0.err" && ld -shared -z notext -o "$tr0.so" "$tr0.o" 2>> "$tr0.err"; then
   ctl "$tr0.so" "the TEXTREL control (a preemptible word in .text)" "has TEXTREL" shared rels
   if ld -shared -z text -o "$tr0-z.so" "$tr0.o" 2> "$tr0-z.err"; then echo "FAIL: ld -z text links the TEXTREL control"; fail=1

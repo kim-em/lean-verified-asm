@@ -6,7 +6,8 @@
 The view is what the kernel and the dynamic loader read, and nothing else:
 - the ELF header's `e_type`;
 - the program headers: `PT_INTERP` (its string read at `p_offset`, as the kernel reads it),
-  `PT_DYNAMIC` and the `PT_LOAD` segments;
+  `PT_DYNAMIC`, the `PT_LOAD` segments and `PT_GNU_STACK` (whose flags the kernel and the
+  loader take for the stack's);
 - the dynamic tags, read through `PT_DYNAMIC` at its address mapped through the `PT_LOAD`
   segments, as the loader reads them in memory. That covers `DT_NEEDED` (its strings through
   `DT_STRTAB`), `DT_FLAGS`, `DT_FLAGS_1`, `DT_TEXTREL`, `DT_BIND_NOW`, and the relocation tables
@@ -22,6 +23,8 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
           pie     ET_DYN with DF_1_PIE, PT_INTERP and PT_DYNAMIC;
           shared  ET_DYN with PT_DYNAMIC, not DF_1_PIE (a shared library).
         Every image with PT_DYNAMIC must have no TEXTREL (DT_TEXTREL, or DF_TEXTREL in DT_FLAGS).
+        Every image must have exactly one PT_GNU_STACK, with p_flags exactly PF_R | PF_W (a
+        stack that is not executable; without the header the kernel's default would be).
         A RULE is one of:
           needs=LIB  a DT_NEEDED entry LIB;
           needed=LIB,LIB...  exactly these DT_NEEDED entries, in this order;
@@ -111,7 +114,8 @@ import struct
 import sys
 
 ET_EXEC, ET_DYN = 2, 3
-PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
+PT_LOAD, PT_DYNAMIC, PT_INTERP, PT_GNU_STACK = 1, 2, 3, 0x6474E551
+PF_X, PF_W, PF_R = 1, 2, 4
 SHT_RELA, SHT_REL, SHT_RELR, SHT_DYNSYM, SHT_STRTAB, SHF_ALLOC = 4, 9, 19, 11, 3, 2
 TAGS = {
     1: "NEEDED", 2: "PLTRELSZ", 3: "PLTGOT", 4: "HASH", 5: "STRTAB", 6: "SYMTAB", 7: "RELA",
@@ -159,9 +163,12 @@ class View:
         phoff, = struct.unpack_from("<Q", d, 0x20)
         phentsize, phnum = struct.unpack_from("<HH", d, 0x36)
         self.phdrs = []  # (index, type, offset, vaddr, filesz, memsz)
+        self.stacks = []  # each PT_GNU_STACK's p_flags
         for i in range(phnum):
-            t, _, off, va, _, fsz, msz, _ = struct.unpack_from("<IIQQQQQQ", d, phoff + i * phentsize)
+            t, fl, off, va, _, fsz, msz, _ = struct.unpack_from("<IIQQQQQQ", d, phoff + i * phentsize)
             self.phdrs.append((i, t, off, va, fsz, msz))
+            if t == PT_GNU_STACK:
+                self.stacks.append(fl)
         self.loads = [p for p in self.phdrs if p[1] == PT_LOAD]
         interp = [p for p in self.phdrs if p[1] == PT_INTERP]
         dyn = [p for p in self.phdrs if p[1] == PT_DYNAMIC]
@@ -370,6 +377,10 @@ def check(path, kind, rules):
         out.append(f"a {got} image, not {kind}")
     if v.dynamic is not None and v.textrel():
         out.append("has TEXTREL")
+    if [f for f in v.stacks] != [PF_R | PF_W]:
+        out.append("its stack is not exactly RW: PT_GNU_STACK " + (" ".join(
+            "".join(c for c, b in (("R", PF_R), ("W", PF_W), ("E", PF_X)) if f & b) + (f" {f:#x}" if f & ~7 else "")
+            for f in v.stacks) or "absent"))
     for r in rules:
         key, _, arg = r.partition("=")
         if key == "needed":

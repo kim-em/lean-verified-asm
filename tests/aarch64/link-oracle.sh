@@ -133,14 +133,12 @@ asm() {
   as --fatal-warnings "$1.s" -o "$1.o" 2> "$1.err" || { note "as rejects $1.s"; head -5 "$1.err"; return 1; }
   stacknote "$1.o"
 }
-# hygchk KIND FILE: FILE must have an RW GNU_STACK and be KIND in the loader's view (elf_view.py
-# check: no TEXTREL among its rules). Prints the failures and fails.
+# hygchk KIND FILE: FILE must be KIND in the loader's view (elf_view.py check, which every
+# AArch64 harness applies to its linked outputs: no TEXTREL, and one PT_GNU_STACK, exactly RW).
+# Prints the failures and fails.
 hygchk() {
-  local l v bad=0
-  l=$(readelf -lW "$2" 2>&1) || { echo "$2: readelf -lW fails: $(head -2 <<< "$l")"; return 1; }
-  [ "$(awk '$1 == "GNU_STACK" { print $7 }' <<< "$l")" = RW ] || { echo "$2: GNU_STACK is not RW: $(grep GNU_STACK <<< "$l")"; bad=1; }
-  v=$(python3 -I "$view" check "$2" "$1" 2>&1) || { tr '\n' ' ' <<< "$v"; echo; bad=1; }
-  return $bad
+  local v
+  v=$(python3 -I "$view" check "$2" "$1" 2>&1) || { tr '\n' ' ' <<< "$v"; echo; return 1; }
 }
 # hygiene KIND FILE...: hygchk of each FILE (KIND is exec, static, pie or shared), noting failures.
 hygiene() {

@@ -335,7 +335,7 @@ for e in "${execs[@]}"; do
 done
 
 # Every output's kind in the loader's view (tests/aarch64/elf_view.py: a shared library, a
-# dynamic executable or a PIE; no TEXTREL in any), its relocation tables (rels: the loader's
+# dynamic executable or a PIE; no TEXTREL in any, and one PT_GNU_STACK, exactly RW), its relocation tables (rels: the loader's
 # tables exactly the relocation sections whose dump check_tls.py reads, DT_RELAENT and
 # DT_RELACOUNT's prefix as the loader applies them), checked before the linked words below, and its
 # binding. libie.so, libdyn.so and libdynnow.so need exactly libtls.so, which defines their
@@ -516,7 +516,7 @@ else bad "moving TPREL by 16 does not fail exactly the $nle TPREL accessors of n
 # - lx_own_a marked .variant_pcs (STO_AARCH64_VARIANT_PCS in its st_other): its symbol;
 # - lx_own_a's unwind info with x30 saved at CFA-16 (where its stp put x29), with x30 marked
 #   undefined rather than restored at its ret, and moved to another code section at the same
-#   offset: its FDE.
+#   offset: its FDE; lx_own_b marked a signal frame: its FDE and the CIE as gives it.
 # recctl NAME N AWK|@EDITS RECORDS: RECORDS one `missing R` or `extra R` per line.
 recctl() {
   local s=0 ed
@@ -582,6 +582,15 @@ extra ${fd/ x30=c-8;/ x30=c-16;}"
 recctl objundef - '@sub=lx_own_a=.cfi_restore 30=.cfi_undefined 30' \
   "missing $fd
 extra ${fd% CFA=sp+0} CFA=sp+0 x30=undef; undefined x30 at +0x20"
+# lx_own_b marked a signal frame (`.cfi_signal_frame`): as gives it a CIE of its own, "zRS",
+# after the first CIE (0x14 bytes) and lx_own_a's FDE (0x20), so its FDE names that CIE.
+read -r bv <<< "$(readelf -sW gen_dyn.o | awk '$4 == "FUNC" && $8 == "lx_own_b" { print $2 }')"
+fdb=$(python3 -I "$dir/check_tls.py" unwind gen_dyn.o | grep "^fde \.text+0x$(printf %x $((16#${bv:-x})))\.\.")
+cie=$(python3 -I "$dir/check_tls.py" unwind gen_dyn.o | grep "^cie 0x0;")
+recctl objsig 1 '{ print } $0 == "lx_own_b:" { f = 1 } f && $0 ~ /^[ \t]*\.cfi_startproc$/ { print "\t.cfi_signal_frame"; n++; f = 0 }' \
+  "missing $fdb
+extra ${fdb/ cie 0x0 / cie 0x34 }
+extra $(sed 's/^cie 0x0; \(.*\) Augmentation: "zR";/cie 0x34; \1 Augmentation: "zRS";/' <<< "$cie")"
 # Its unwind rows moved, unchanged, to a second code section at the same offset (lx_own_a's own
 # directives dropped; nops for its TLS sequence there, so no other record changes): the FDE's
 # pc_begin relocation names that section, not .text.
@@ -602,6 +611,16 @@ if cc ${Tl[@]+"${Tl[@]}"} -shared -Wl,-z,text -Wl,-z,lazy -Wl,-soname,libie.so -
   if [ $s -eq 1 ] && [ "$(grep -c . libie-ctl.view)" -eq 1 ] && grep -q "^FAIL: libie-ctl.so: needs libc.so.6, not exactly libtls.so libc.so.6" libie-ctl.view; then nctl=$((nctl + 1))
   else bad "libie.so without libtls.so does not fail its DT_NEEDED alone (status $s): $(tr '\n' ';' < libie-ctl.view)"; fi
 else bad "the DT_NEEDED control: libie-ctl.so does not link"; head -3 libie-ctl.log; fi
+# The nonpic driver built from gen_nonpic.s with its .note.GNU-stack flagged executable (`"x"`):
+# ld then marks the stack executable, PT_GNU_STACK RWE, which no run shows; the loader's view
+# must fail it exactly once, at the stack.
+if awk '{ if ($0 ~ /^[ \t]*\.section[ \t]+\.note\.GNU-stack,"",@progbits$/) { sub(/,"",/, ",\"x\","); n++ } print }
+    END { exit n != 1 }' gen_nonpic.s > gen_xstack.s && as --fatal-warnings -o gen_xstack.o gen_xstack.s; then
+  keep=${eobjs[nonpic]}; eobjs[nonpic]=gen_xstack.o; build nonpic acc.txt ctl-xstack; eobjs[nonpic]=$keep
+  s=0; python3 -I "$view" check ctl-xstack/main exec rels lazy > xstack.view 2>&1 || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . xstack.view)" -eq 1 ] && grep -q "^FAIL: ctl-xstack/main: its stack is not exactly RW: PT_GNU_STACK RWE$" xstack.view; then nctl=$((nctl + 1))
+  else bad "the nonpic driver with an executable stack does not fail the loader's view once, at its stack (status $s): $(tr '\n' ';' < xstack.view)"; fi
+else bad "the stack control: gen_nonpic.s has no one flagless .note.GNU-stack, or its copy does not assemble"; fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -678,7 +697,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=29; [ "$addends" = 1 ] && wctl=31
+wctl=31; [ "$addends" = 1 ] && wctl=33
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then
