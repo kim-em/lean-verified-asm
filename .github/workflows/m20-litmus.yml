@@ -4,19 +4,21 @@ name: m20 litmus
 # It runs tests/aarch64/atomics/litmus.sh natively on the hosted arm runner, records the CPU
 # (/proc/cpuinfo, lscpu, MIDR from sysfs, the auxiliary vector), and uploads the results as the
 # artifact `m20-litmus-results`.
-#   sweep (pushes, and the default): the MP and SB controls in 24 configurations, 5 repetitions
+#   sweep (dispatch): the MP and SB controls in 24 configurations, 5 repetitions
 #     each at the per-push budget; the configuration in which both mp_plain and mp_wfence observed
 #     relaxed message passing most often is chosen, then run on every CPU pair and width.
+#   pace (pushes, and the dispatch default): the reader's pacing delay swept in the first run's
+#     configuration (litmus.sh's header gives why), then run on every CPU pair and width.
 #   long (dispatch only): the configuration in the `cfg` input at the long budget, 5 times.
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "sweep or long"
+        description: "sweep, pace or long"
         required: true
-        default: sweep
+        default: pace
         type: choice
-        options: [sweep, long]
+        options: [sweep, pace, long]
       cfg:
         description: "long mode: the litmus knobs (e.g. -K 256 -order shuf -stride 1 -warm rd)"
         required: false
@@ -53,7 +55,7 @@ jobs:
 
       - name: Litmus
         env:
-          MODE: ${{ github.event.inputs.mode || 'sweep' }}
+          MODE: ${{ github.event.inputs.mode || 'pace' }}
           LITMUS_CFG: ${{ github.event.inputs.cfg }}
         run: |
           set -o pipefail
