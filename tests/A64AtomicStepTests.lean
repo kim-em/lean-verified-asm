@@ -6,6 +6,7 @@ import AArch64Asm.Atomic.Retry
 import AArch64Asm.Atomic.Cell
 import AArch64Asm.Effect
 import VerifiedAsm.Progressing
+import A64AtomicTests
 
 /-!
 # The atomic step lemmas and the retry rule (milestone 20, step 20.14)
@@ -22,7 +23,7 @@ premise no block can meet, or a conclusion that says nothing, does not build:
 * **the contract is inhabited** (`loop_pre_seed`, `loop_seed`): a concrete state meets the
   precondition, so the theorem is not vacuous;
 * **statement shapes** (`shape_OP`): the `Interp` lemmas at every opcode 20.15's builders emit,
-  checked by a guard over the list `emitted`, each with
+  checked by a guard over the opcodes the builders emit (`emitted`), each with
   its right-hand side stated in full (both outcomes of a compare-and-swap, both successors of a
   reserved store-exclusive).
 -/
@@ -843,40 +844,44 @@ theorem shape_CBNZ :
 
 /-! ### Every emitted opcode has a shape test
 
-`emitted` is the opcodes 20.15's builders emit (`AArch64Asm.Atomic.Code` at `ba80a67`, every
-`ins (.OP …)` and `two .OP` in it). The guard below fails unless each `OP` has a theorem
-`shape_OP` here whose statement names `Operation.OP`, so that a test stated for one opcode (such
-as `ldxr`) cannot stand for another with the same semantics (`ldaxr`). -/
+`emitted` is every opcode 20.15's builders emit: the operations of the instructions of every
+block of its matrix on every path (`A64AtomicTests.blocks`), each named by the constructor of
+Kraken's `Operation` it is (the head constant of its `toExpr`). The guard below fails unless
+each such `Operation.OP` has a theorem `shape_OP` here whose statement names it, so that a test
+stated for one opcode (such as `ldxr`) cannot stand for another with the same semantics
+(`ldaxr`), and an opcode the builders start to emit fails the build until it has one. -/
 
-/-- The opcodes 20.15's builders emit. -/
-def emitted : List String :=
-  ["ADC", "ADDS_s", "ADD_s", "AND_s", "ATOMIC", "ATOMICB", "ATOMICH", "B", "B_cond", "CAS",
-   "CASB", "CASH", "CASP", "CBNZ", "CCMP_reg", "CSEL", "CSINC", "DMB", "EOR_s", "LDAPR",
-   "LDAPRB", "LDAPRH", "LDAR", "LDARB", "LDARH", "LDAXP", "LDAXR", "LDAXRB", "LDAXRH", "LDP",
-   "LDR", "LDRB", "LDRH", "LDXP", "LDXR", "LDXRB", "LDXRH", "MOVZ", "ORN_s", "ORR_s", "SBC",
-   "STLR", "STLRB", "STLRH", "STLXP", "STLXR", "STLXRB", "STLXRH", "STP", "STR", "STRB",
-   "STRH", "STXP", "STXR", "STXRB", "STXRH", "SUBS_e", "SUBS_s", "SUB_s"]
+open Lean in
+/-- The opcodes 20.15's builders emit, as constructors of `Kraken.AArch64.Operation`. -/
+def emitted : List Name :=
+  (A64AtomicTests.blocks.flatMap fun b => b.prog.filterMap fun
+    | .instr i => some (toExpr i.operation).getAppFn.constName!
+    | _ => none).eraseDups
 
 open Lean in
 /-- The opcodes of `ops` with no theorem `shape_OP` in `A64AtomicStepTests` whose statement
 names `Kraken.AArch64.Operation.OP`. -/
-def missingShapes (env : Environment) (ops : List String) : List String :=
+def missingShapes (env : Environment) (ops : List Name) : List Name :=
   ops.filter fun op =>
-    match env.find? (`A64AtomicStepTests ++ Name.mkSimple ("shape_" ++ op)) with
-    | some ci => !ci.type.getUsedConstants.contains (`Kraken.AArch64.Operation ++ Name.mkSimple op)
+    match env.find? (`A64AtomicStepTests ++ Name.mkSimple ("shape_" ++ op.getString!)) with
+    | some ci => !ci.type.getUsedConstants.contains op
     | none => true
 
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
+  -- The list is the builders' own: it has the forms of each family.
+  for op in [``Operation.LDAXR, ``Operation.CASP, ``Operation.STLXP, ``Operation.LDRB] do
+    unless emitted.contains op do throwError "the builders emit no {op}"
   let missing := missingShapes env emitted
   unless missing.isEmpty do throwError "no shape test for {missing}"
   -- The guard itself: an opcode with no test, and a test whose statement names another opcode
   -- (`shape_LDXRB` read as `LDXR`'s), are both reported.
-  unless missingShapes env ["CLREX_NONE"] == ["CLREX_NONE"] do throwError "guard missed a gap"
-  unless missingShapes env ["LDXRB"] == [] do throwError "guard missed a present test"
+  unless missingShapes env [``Operation.BRK] == [``Operation.BRK] do
+    throwError "guard missed a gap"
+  unless missingShapes env [``Operation.LDXRB] == [] do throwError "guard missed a present test"
   let renamed := env.find? `A64AtomicStepTests.shape_LDXRB |>.map fun ci =>
-    ci.type.getUsedConstants.contains `Kraken.AArch64.Operation.LDXR
+    ci.type.getUsedConstants.contains ``Operation.LDXR
   unless renamed == some false do throwError "guard would accept a confused opcode"
 
 end Shapes
