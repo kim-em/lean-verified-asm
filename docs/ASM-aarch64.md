@@ -4249,7 +4249,7 @@ lists, characterised by `libCall_isOk_iff`.
   9- to 15-byte `__atomic_load` whose object fits an aligned 16-byte word through its 16-byte
   path, which on baseline Armv8-A writes the word back with `stxp`. So the object of every
   generic load must be in writable memory; Kraken has no page permissions, and the load
-  contract carries this as an assumption.
+  contract (`Link.LoadRet`) carries this as an assumption, with the object owned.
 * **What `libCall` refuses statically**, beyond sizes and orders: buffers on the same base less
   than `n` apart, an `sp`-based buffer below `sp`, `k` buffers of `n` bytes with
   `k · n > 2^56`, which cannot all be disjoint in the untagged address space, and buffers on
@@ -4259,6 +4259,50 @@ lists, characterised by `libCall_isOk_iff`.
   left to the premise above, so an accepted call may have no state satisfying it; and
   displacements are compared as integers, so a layout that fits only because the 64-bit
   address addition wraps is refused.
+
+**The call boundary** (`AArch64Asm.Link.LibAtomic`, step 20.19b, the counterpart of
+`X86Asm.Link.LibAtomic`). The call runs into code outside the unit, so, like the TLS descriptor
+call, it is proved at the call boundary:
+
+* `Link.libCall_through`: from the state `s` before the setup, the setup and the linked `bl`
+  (`Link.call_correct`, with the site's `Call26At` and `Veneer`) reach the entry point `a` in a
+  state `LibEntry`: `AAPCS64.Call`, the argument registers holding the arguments, and everything
+  else as in `s` but `x16`, `x17`, `x30` and NZCV. Every return the AAPCS64 part of a contract
+  allows (`LibRet`) is back in the caller after the `bl` (`LibBack`).
+* `load_through`, `store_through`, `exchange_through` and `cas_through`: every return meeting
+  the entry point's contract (`LoadRet`, `StoreRet`, `ExchangeRet`, `CasRet`, stated with the
+  entry's argument registers) leaves the caller's buffers as the operation specifies, in terms
+  of `s`. The contracts are premises of the inner implication only: the theorems hold whatever
+  libatomic does. That GCC's libatomic meets them is tested (20.20b), not proved. The
+  `*_exists` theorems show each contract can be met from every entry the call reaches, so no
+  implication is vacuous, and a test instantiates `cas_through` end to end, with both flag
+  outcomes.
+* **The clobbers** (`libClobbers`) are `x0`–`x18` (`x18` is caller-saved on Linux), `x30`,
+  NZCV and the exclusive monitor, which is unconstrained at the return. The flag is
+  `RetFlag`, the low byte of `w0`.
+* **The UNKNOWN bytes are unchanged**, and no byte is both known and UNKNOWN before and after
+  (`MemApart`, a premise beside `BuffersOk`, not part of it). Kraken makes bytes UNKNOWN only
+  at a store-exclusive whose reservation is not its exact access (address, size, pair and
+  TagChecked), and every store-exclusive libatomic executes follows its own load-exclusive; and
+  it erases an UNKNOWN byte only by storing to it. So the contract is required only of a callee
+  whose write footprint is known memory at the entry. libatomic widens accesses (a 9-byte load
+  inside an aligned 16-byte word is an `ldxp`/`stxp` of the word; stores and compare-exchanges
+  may use an aligned 4-, 8- or 16-byte word around the object), so the footprint of a buffer is
+  the aligned 16-byte blocks it meets (`WideSpan`), padding included.
+* **The runtime** is a parameter, `LibRuntime`: its stack use and its private memory (the lock
+  table, initialised and with no lock held, the C library state its locking writes, and its
+  relocated GOT, with its own PLT slots already bound). `LibReady` is required where a contract
+  is applied: the stack allowance `A` covers the runtime's, every `WideSpan` byte is known, and
+  the private memory is in the caller's frame (`rt.state ⋆ F`).
+  The caller owns the padding because libatomic really does touch it. Both of `LibRuntime`'s fields
+  are parameters; step 20.20b must measure them (the stack an entry point uses, and the memory it
+  writes outside the stack and the buffers) for GCC's libatomic.
+* **Applying it to a linked image** needs what `Link.call_correct` documents. The site target
+  `T` is the one decoded from the linked `bl`. `Veneer` must model the routing taken: a direct
+  `bl`, a linker veneer, or a PLT entry whose slot is already resolved (`-z now`, or after the
+  first call), not a lazy first call, which runs the dynamic linker's resolver, and not a PAC
+  PLT. With a canonical PLT binding in a non-PIC executable, `a` is the stub (`Veneer.refl`),
+  and the stub followed by the function is the callee that must meet the contract from `a`.
 
 ## What is not there yet
 

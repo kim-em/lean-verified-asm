@@ -26,7 +26,8 @@ arguments in `x0`–`x5`, `n` as a `size_t` in `x0`, the orders as the `__ATOMIC
 
 **The compare-exchange's flag** is a C `bool`, which AAPCS64 returns in the low byte of `w0`
 only: bits 8 and up of `x0` are unspecified, so a caller must test the low byte (`tst w0, #0xff`
-or `uxtb`), not all of `w0`. The return theorem of step 20.19b says the same.
+or `uxtb`), not all of `w0`. The return contract (`Link.CasRet`, in `AArch64Asm.Link.LibAtomic`)
+says the same (`Link.RetFlag`).
 
 Unlike x86-64 (`X86Asm.Atomic.LibOp`), there are no 16-byte entry points: AArch64's 16-byte
 operations are always inline. The sizes 1, 2, 4, 8 and 16 are the inline blocks', and an object
@@ -76,7 +77,8 @@ The setup is straight-line, label-free and resolver-free (`resolverFreeB_setupPr
 only its destination registers, and leaves memory (the known and the UNKNOWN bytes, `memory`),
 `sp`, NZCV and the exclusive monitor unchanged. The call-boundary
 theorems, through the linked call (`Link.linkedCall`, `Call26At` and `Veneer`) and libatomic's
-contracts, are step 20.19b's (`AArch64Asm.Link.LibAtomic`).
+contracts, are in `AArch64Asm.Link.LibAtomic` (`Link.libCall_through` and the `*_through`
+theorems).
 -/
 
 @[expose] public section
@@ -603,7 +605,7 @@ inductive LibReq where
 /-- A libatomic call: its specification, with the arguments set up in order (`SetupOk`), valid
 memory orders and well-formed operands (`LibSpec.shapeOk`). The setup changes only the argument
 registers it writes (`setupV`'s clobbers); the call itself may change whatever an AAPCS64 callee
-may, which the call-boundary summary of step 20.19b states. -/
+may (`Link.libClobbers`), which `Link.libCall_through` states. -/
 structure LibCall where
   spec : LibSpec
   ok : SetupOk spec.args
@@ -799,8 +801,8 @@ theorem LibCall.no_overlap (c : LibCall) :
 
 /-! ## The buffers' run-time premises
 
-What the static checks cannot see, the call-boundary contracts (step 20.19b) take as one premise,
-`LibSpec.BuffersOk sp s lim A R`, about the flat, untagged region the call uses:
+What the static checks cannot see, the call-boundary theorems (`AArch64Asm.Link.LibAtomic`) take
+as one premise, `LibSpec.BuffersOk sp s lim A R`, about the flat, untagged region the call uses:
 
 * **When it is evaluated.** In the state `s` **before** the setup. The setup does not preserve
   every base register (a load's object based on `x3` is put in `x1`, then `x3` is overwritten
@@ -833,7 +835,7 @@ generic `__atomic_load` of 9 to 15 bytes whose object fits in an aligned 16-byte
 `stxp`. So a load's object on a read-only page can fault, although the call only reads it. Kraken
 has no page permissions (`Owned` says only that the bytes exist), so this is the caller's
 obligation on hardware, for every generic load (the simple and honest rule): the object must be
-in writable memory. The 20.19b load contract must carry it, as x86-64's 16-byte loads do. -/
+in writable memory. The load contract (`Link.LoadRet`) carries it, as x86-64's 16-byte loads do. -/
 
 /-- The `m` bytes from `a` and the `k` bytes from `b` are disjoint, as flat untagged addresses
 (`Nat`s below `2 ^ 56`, so no wrap); an empty span is disjoint from everything. -/
