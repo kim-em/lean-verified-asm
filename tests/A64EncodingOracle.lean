@@ -61,10 +61,12 @@ hexadecimal and negative spellings of logical immediates), and the checker
   operands `operandsValid` allows, and to refuse the others as `unencodable` under every
   subset of the features.
 * **probe words** (`probeWords`): the single-bit mutants of every distinct accepted word of
-  step 20.5's forms, and every value of every field of each form (`Form.fields`). The decoder
-  must refuse each forbidden by its fields (`byDesignRefusal`), whatever the tools say; of the
-  others, each that `objdump -M no-aliases` calls undefined, and decode each it reads as one of
-  the forms (`formMnemonics`) to one with its mnemonic, which `as` assembles back to the probe.
+  step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
+  of its fixed fields jointly. The decoder must refuse each forbidden by its fields
+  (`byDesignRefusal`, checked in `gen`, with no tool); of the others, each that `objdump -M
+  no-aliases` calls undefined or aborts on (`maxCrashes`), and each unsupported sibling in the
+  forms' encoding classes (`atomicClass`), and decode each it reads as one of the forms
+  (`formMnemonics`) to one with its mnemonic, which `as` assembles back to the probe.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
@@ -1134,7 +1136,9 @@ def genAtomic (m : Mode) : Gen Unit := do
       for b in [0:32] do
         emit' cls (mk a b 4 5 8)
         emit' cls (mk 0 1 a b 8)
-    for (s, t) in [(0, 4), (0, 0), (28, 30)] do
+    -- Every base with distinct pairs, `x28, x29` with `x30, xzr`, and each valid pair as both
+    -- (`x30, xzr` among them).
+    for (s, t) in [(0, 4), (28, 30)] ++ (List.range 16).map (fun r => (2 * r, 2 * r)) do
       for b in [0:32] do emit' cls (mk s (s + 1) t (t + 1) b)
     -- Both pairs at once: the diagonal, every value of the two pairs together (identical), and
     -- the product of one representative of each invalid kind (`pairKind`) per pair.
@@ -1820,8 +1824,9 @@ syntax names, or `dmb`'s option) rather than fixed by the form (opcode bits, the
 ordering bits, should-be-one fields). -/
 def Form.fields : Form → List (String × Nat × Nat × Bool)
   | .dmb _ | .clrex =>
-    -- `1101010100 L op0 op1 CRn CRm op2 Rt`: `dmb`'s option is `CRm`; `clrex`'s `CRm` is 1111.
-    [("1101010100", 22, 10, false), ("L", 21, 1, false), ("op0", 19, 2, false),
+    -- `110 1010 100 L op0 op1 CRn CRm op2 Rt` (the top-level `op0` 110 and 1010, the system
+    -- class 100): `dmb`'s option is `CRm`; `clrex`'s `CRm` is 1111.
+    [("110", 29, 3, false), ("1010", 25, 4, false), ("100", 22, 3, false), ("L", 21, 1, false), ("op0", 19, 2, false),
      ("op1", 16, 3, false), ("CRn", 12, 4, false), ("CRm", 8, 4, true), ("op2", 5, 3, false),
      ("Rt", 0, 5, false)]
   | .ldapr _ => lseFields false
@@ -1831,16 +1836,20 @@ def Form.fields : Form → List (String × Nat × Nat × Bool)
   | .ldxp _ | .ldaxp _ => exclFields false true
   | .stxp _ | .stlxp _ => exclFields true true
 where
-  /-- `size 111 V 00 A R 1 Rs o3 opc 00 Rn Rt`; `ldapr`'s `Rs` is 11111. -/
+  /-- `size 11 1 V 00 A R 1 Rs o3 opc 00 Rn Rt` (the load/store class's `op0` bits apart);
+  `ldapr`'s `Rs` is 11111. -/
   lseFields (rs : Bool) : List (String × Nat × Nat × Bool) :=
-    [("size", 30, 2, false), ("111", 27, 3, false), ("V", 26, 1, false), ("00", 24, 2, false),
+    [("size", 30, 2, false), ("11", 28, 2, false), ("1", 27, 1, false), ("V", 26, 1, false),
+     ("00", 24, 2, false),
      ("A", 23, 1, false), ("R", 22, 1, false), ("1", 21, 1, false), ("Rs", 16, 5, rs),
      ("o3", 15, 1, false), ("opc", 12, 3, false), ("00", 10, 2, false), ("Rn", 5, 5, true),
      ("Rt", 0, 5, true)]
-  /-- `size 001000 o2 L o1 Rs o0 Rt2 Rn Rt`: `Rs` is a register (the status, or `cas`'s compare)
-  or 11111, `Rt2` a register (the pairs) or 11111. -/
+  /-- `size 00 1 0 00 o2 L o1 Rs o0 Rt2 Rn Rt` (`001000`, the load/store class's `op0` bits
+  apart): `Rs` is a register (the status, or `cas`'s compare) or 11111, `Rt2` a register (the
+  pairs) or 11111. -/
   exclFields (rs rt2 : Bool) : List (String × Nat × Nat × Bool) :=
-    [("size", 30, 2, false), ("001000", 24, 6, false), ("o2", 23, 1, false), ("L", 22, 1, false),
+    [("size", 30, 2, false), ("00", 28, 2, false), ("1", 27, 1, false), ("V", 26, 1, false),
+     ("00", 24, 2, false), ("o2", 23, 1, false), ("L", 22, 1, false),
      ("o1", 21, 1, false), ("Rs", 16, 5, rs), ("o0", 15, 1, false), ("Rt2", 10, 5, rt2),
      ("Rn", 5, 5, true), ("Rt", 0, 5, true)]
 
@@ -1968,10 +1977,25 @@ def byDesignRefusal (w : Nat) : Option String :=
     else none
   else none
 
+/-- The encoding class of step 20.5's forms a word is in, by the class's fixed opcode bits in
+the Arm ARM: "Load/store exclusive", "Load/store ordered" and "Compare and swap" (`size 001000
+...`), "Atomic memory operations" (`size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt`), and the `DMB` and
+`CLREX` encodings (`11010101000000110011 CRm 101 11111`, `... CRm 010 11111`). -/
+def atomicClass (w : Nat) : Option String :=
+  if w &&& 0x3f000000 == 0x08000000 then some "exclusive, ordered and compare and swap"
+  else if w &&& 0x3f200c00 == 0x38200000 then some "atomic memory operation"
+  else if w &&& 0xfffff0ff == 0xd50330bf then some "dmb"
+  else if w &&& 0xfffff0ff == 0xd503305f then some "clrex"
+  else none
+
+/-- How many probe words `objdump` may abort on (Ubuntu's 2.42 aborts on some), which are left
+out of the comparison with it. -/
+def maxCrashes : Nat := 64
+
 /-- The probe words of the decoder: the single-bit mutants of every distinct accepted word of
 step 20.5's forms (each word with each of its 32 bits flipped), and every value of every field
 (`Form.fields`, all `2 ^ width`) of each form's word at base `x4` (`Form.toInstr`), the other
-fields kept. Distinct, in a fixed order. -/
+fields kept, and every value of every pair of its fixed (non-operand) fields jointly. Distinct, in a fixed order. -/
 def probeWords (is : Array Inst) : Array Nat := Id.run do
   let mut words : Std.HashSet Nat := {}
   let mut seen : Std.HashSet Nat := {}
@@ -1993,6 +2017,17 @@ def probeWords (is : Array Inst) : Array Nat := Id.run do
       for v in [0:2 ^ wd] do
         let m := cleared ||| (v <<< lo)
         unless seen.contains m do seen := seen.insert m; out := out.push m
+    -- Every pair of fixed fields jointly (`Rs × Rt2` of `ldar`, ...), all values of both.
+    let fixed := (f.fields.filter fun (_, _, _, op) => !op).toArray
+    for a in [0:fixed.size] do
+      for b in [a + 1:fixed.size] do
+        let (_, lo, wd, _) := fixed[a]!
+        let (_, lo', wd', _) := fixed[b]!
+        let cleared := w &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo) ^^^ ((2 ^ wd' - 1) <<< lo'))
+        for v in [0:2 ^ wd] do
+          for v' in [0:2 ^ wd'] do
+            let m := cleared ||| (v <<< lo) ||| (v' <<< lo')
+            unless seen.contains m do seen := seen.insert m; out := out.push m
   return out
 
 /-! ## Files -/
@@ -2111,6 +2146,16 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- each, where it is one of step 20.5's forms, else the word (`mutants-dec.s`), for `as` to
   -- assemble back to the probes.
   let ms := probeWords is
+  -- Every probe forbidden by its fields (`byDesignRefusal`) the decoder refuses, with no tool.
+  let mut nDesign : Std.HashMap String Nat := {}
+  for w in ms do
+    if let some why := byDesignRefusal w then
+      nDesign := nDesign.insert why (nDesign.getD why 0 + 1)
+      if let some d := AArch64Asm.Decode.decodeBytes (le4 w) then
+        IO.eprintln s!"FAIL: probe {hexDigits w}: forbidden by its fields ({why}), but the decoder decodes {Print.instr d}"
+        fail := 1
+  IO.println s!"a64-encoding-oracle: the decoder refuses all {nDesign.fold (fun a _ n => a + n) 0} of the {ms.size} probe words forbidden by their fields"
+  for (why, n) in nDesign.toList.mergeSort (fun a b => a.1 ≤ b.1) do IO.println s!"  {n}: {why}"
   IO.FS.writeFile (dir / "mutants.s") (".text\n" ++ String.join (ms.toList.map fun w =>
     s!"\t.inst 0x{hexDigits w}\n"))
   IO.FS.writeFile (dir / "mutants-dec.s") (header ++ String.join (ms.toList.map fun w =>
@@ -2183,6 +2228,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let mut sweeps : Std.HashMap (Form × Bool) (Std.HashSet (Nat × Nat)) := {}
   let mut diag : Std.HashMap Form (Std.HashSet (Nat × Nat)) := {}
   let mut kinds : Std.HashMap Form (Std.HashSet (String × String)) := {}
+  let mut sameBase : Std.HashMap Form (Std.HashSet (Nat × Nat)) := {}
   let mut seen : Std.HashSet Form := {}
   let validPair (a b : Nat) : Bool := a % 2 == 0 && b == a + 1
   for i in is do
@@ -2201,6 +2247,9 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if validPair c c2 then sweeps := sweeps.insert (f, true) ((sweeps.getD (f, true) {}).insert (t, t2))
       if c == t && c2 == t2 then diag := diag.insert f ((diag.getD f {}).insert (c, c2))
       kinds := kinds.insert f ((kinds.getD f {}).insert (pairKind c c2, pairKind t t2))
+      if c == t && c2 == t2 && validPair c c2 then
+        if let some [_, _, _, _, b] := slotRegs i.instr then
+          sameBase := sameBase.insert f ((sameBase.getD f {}).insert (c, b))
   let mut npat := 0
   let mut nval := 0
   for f in Form.all do
@@ -2223,6 +2272,11 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       npat := npat + n
       unless n == 32 * 32 do
         IO.eprintln s!"FAIL: {reprStr f}: {n} of the 32 × 32 values of its two pairs together"; fail := 1
+      -- Each valid pair as both pairs, at every base (`sp` as 31).
+      let n := (sameBase.getD f {}).size
+      npat := npat + n
+      unless n == 16 * 32 do
+        IO.eprintln s!"FAIL: {reprStr f}: {n} of the 16 × 32 valid pairs, as both pairs, at each base"; fail := 1
       for k in invalidKinds do
         for k' in invalidKinds do
           npat := npat + 1
@@ -2821,34 +2875,41 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- to such a form (with `objdump`'s mnemonic) that `as` assembles back to the word
   -- (`mutants-dec.bin`); the others (neither tool a form of step 20.5) are skipped.
   let ms := probeWords (insts m seed)
-  let mut dis : Std.HashMap Nat (String × String) := {}
+  -- `objdump`'s lines, by word (the batches' addresses are their own), and the words it aborts
+  -- on (`mutants-crash.txt`, bisected out by the script).
+  let mut dis : Std.HashMap Nat String := {}
   for line in (← IO.FS.readFile (dir / "mutants.dis")).splitOn "\n" do
     match line.splitOn "\t" with
     | a :: w :: rest =>
-      if let (some addr, some _) := (parseHex (a.trimAscii.toString.dropEnd 1).toString, parseHex w.trimAscii.toString) then
-        dis := dis.insert addr (w.trimAscii.toString, "\t".intercalate rest)
+      if let (some _, some w) := (parseHex (a.trimAscii.toString.dropEnd 1).toString, parseHex w.trimAscii.toString) then
+        dis := dis.insert w ("\t".intercalate rest)
     | _ => pure ()
+  let crashed : Std.HashSet Nat := ((← IO.FS.readFile (dir / "mutants-crash.txt")).splitOn "\n").foldl
+    (fun acc l => match parseHex (l.replace ".inst" "").trimAscii.toString with
+      | some w => acc.insert w | none => acc) {}
   let back := (← IO.FS.readBinFile (dir / "mutants-dec.bin")).data.toList
   if back.length != 4 * ms.size then
     failures := failures.push s!"mutants-dec.bin has {back.length} bytes, not 4 for each of the {ms.size} mutants"
   let mut nUndef := 0
   let mut nForm := 0
+  let mut nSibling := 0
   let mut nSkip := 0
-  let mut byDesign : Std.HashMap String Nat := {}
+  let mut nDesign := 0
+  let mut nCrash := 0
   for (w, j) in ms.zipIdx do
-    let some (hw, t) := dis.get? (4 * j)
-      | failures := failures.push s!"probe {hex8 w}: no objdump line"; continue
-    if parseHex hw != some w then
-      failures := failures.push s!"probe {hex8 w}: objdump's word at {4 * j} is {hw}"; continue
     let d := AArch64Asm.Decode.decodeBytes (le4 w)
     let form := d.bind Form.ofInstr
-    let mn := mnemonic t
     let shown := d.map Print.instr
-    if let some why := byDesignRefusal w then
-      byDesign := byDesign.insert why (byDesign.getD why 0 + 1)
-      if let some x := shown then
-        failures := failures.push s!"probe {hex8 w}: forbidden by its fields ({why}), but the decoder decodes {x}"
-    else if (t.splitOn "; undefined").length > 1 then
+    -- Forbidden by its fields: `gen` checks the decoder refuses it, with no tool.
+    if (byDesignRefusal w).isSome then nDesign := nDesign + 1; continue
+    if crashed.contains w then
+      nCrash := nCrash + 1
+      if let some x := shown then failures := failures.push s!"probe {hex8 w}: objdump aborts on it, and the decoder decodes {x}"
+      continue
+    let some t := dis.get? w
+      | failures := failures.push s!"probe {hex8 w}: no objdump line"; continue
+    let mn := mnemonic t
+    if (t.splitOn "; undefined").length > 1 then
       nUndef := nUndef + 1
       if let some x := shown then failures := failures.push s!"probe {hex8 w}: objdump calls it undefined, the decoder decodes {x}"
     else if formMnemonics.contains mn then
@@ -2861,12 +2922,21 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
           failures := failures.push s!"probe {hex8 w}: the decoder decodes {Print.instr d}, which as assembles to {hexWord ((back.drop (4 * j)).take 4)}"
       | none, _ => failures := failures.push s!"probe {hex8 w}: objdump decodes {t}, the decoder refuses it"
       | some d, none => failures := failures.push s!"probe {hex8 w}: objdump decodes {t}, the decoder {Print.instr d}, not a form of step 20.5"
+    else if let some c := atomicClass w then
+      -- An unsupported sibling inside one of the forms' encoding classes (`ldsmax`, `ldlar`,
+      -- ...): the decoder must refuse it, whatever `objdump` prints.
+      nSibling := nSibling + 1
+      if let some x := shown then
+        failures := failures.push s!"probe {hex8 w}: in the {c} class, objdump decodes {t}, not a form of step 20.5, the decoder {x}"
     else
       if let some x := shown then
         if form.isSome then failures := failures.push s!"probe {hex8 w}: objdump decodes {t}, not a form of step 20.5, the decoder {x}"
       nSkip := nSkip + 1
-  IO.println s!"a64-encoding-oracle: {ms.size} probe words (single-bit mutants of the accepted words of step 20.5's forms, and every value of each field of each form): {byDesign.fold (fun a _ n => a + n) 0} forbidden by their fields (the decoder refuses each), {nUndef} other undefined (the decoder refuses each), {nForm} of the forms (the decoder agrees with objdump, and as assembles its reading back), {nSkip} outside the forms (skipped)"
-  for (why, n) in byDesign.toList.mergeSort (fun a b => a.1 ≤ b.1) do IO.println s!"  {n}: {why}"
+  unless crashed.isEmpty do
+    IO.println s!"a64-encoding-oracle: objdump aborts on the probe words {(crashed.toList.mergeSort (· ≤ ·)).take maxCrashes |>.map hex8}"
+  if nCrash > maxCrashes then
+    failures := failures.push s!"objdump aborts on {nCrash} probe words, more than {maxCrashes}"
+  IO.println s!"a64-encoding-oracle: {ms.size} probe words: {nDesign} forbidden by their fields (gen checks them); objdump aborts on {nCrash} (left out; the decoder refuses each); {nUndef} undefined (the decoder refuses each); {nForm} of the forms (the decoder agrees with objdump, and as assembles its reading back); {nSibling} unsupported siblings in the forms' encoding classes (the decoder refuses each); {nSkip} outside the classes (skipped)"
   let total := (refusedInsts m seed).size
   for l in bad.toList do
     unless refusedLine 0 ≤ l ∧ l < refusedLine total do

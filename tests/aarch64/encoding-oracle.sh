@@ -191,13 +191,33 @@ if [ "$nm_" -eq 0 ] || [ "$nu_" -ne "$nm_" ] || [ "$ni_" -ne "$nm_" ]; then
 else
   echo "a64-encoding-oracle: objdump calls all $nm_ malformed casp words undefined"
 fi
-# The single-bit mutants of the accepted words of step 20.5's forms (gen's mutants.s), which
-# objdump decodes in one batch, and the decoder's readings of them (mutants-dec.s), which as
-# assembles back (without --fatal-warnings: a status wzr store-exclusive at sp warns); `refusals`
-# compares the two.
+# The probe words of the decoder (gen's mutants.s: single-bit mutants and field sweeps of the
+# accepted words of step 20.5's forms), which objdump decodes in batches, and the decoder's
+# readings of them (mutants-dec.s), which as assembles back (without --fatal-warnings: a status
+# wzr store-exclusive at sp warns); `refusals` compares the two. Some objdump versions abort on
+# some words (Ubuntu's 2.42, an assertion in get_sreg_qualifier_from_value): a batch objdump
+# aborts on is bisected down to the words it aborts on alone, which go to mutants-crash.txt,
+# for `refusals` to count and leave out of the comparison (it fails if there are too many, or
+# if the decoder accepts one).
 mu="$tmp/mutants"
-x as --fatal-warnings "$mu.s" -o "$mu.o"
-objdump -d -M no-aliases "$mu.o" > "$mu.dis" || { echo "FAIL: objdump failed on mutants.o"; exit 1; }
+tail -n +2 "$mu.s" > "$mu.lines"
+: > "$mu.dis"; : > "$mu-crash.txt"
+# Disassemble lines $1 to $2 of mutants.lines, appending objdump's instruction lines to
+# mutants.dis, or bisect if objdump aborts.
+probe_dis() {
+  local lo=$1 hi=$2
+  { echo ".text"; sed -n "${lo},${hi}p" "$mu.lines"; } > "$mu.part.s"
+  x as --fatal-warnings "$mu.part.s" -o "$mu.part.o"
+  if (ulimit -c 0; objdump -d -M no-aliases "$mu.part.o" > "$mu.part.dis" 2> /dev/null); then
+    grep -E '^ +[0-9a-f]+:' "$mu.part.dis" >> "$mu.dis"
+  elif [ "$lo" -eq "$hi" ]; then
+    sed -n "${lo}p" "$mu.lines" >> "$mu-crash.txt"
+  else
+    local mid=$(( (lo + hi) / 2 ))
+    probe_dis "$lo" "$mid"; probe_dis $((mid + 1)) "$hi"
+  fi
+}
+probe_dis 1 "$(wc -l < "$mu.lines")"
 if ! as "$mu-dec.s" -o "$mu-dec.o" 2> "$mu-dec.err"; then
   echo "FAIL: as rejects the decoder's readings of the mutants:"; grep -E 'Error' "$mu-dec.err" | head -10; exit 1
 fi

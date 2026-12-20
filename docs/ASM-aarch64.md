@@ -2721,7 +2721,8 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     together (identical), with one representative of each invalid kind of pair (an odd first
     register, a repeated one, one not followed by the next, an even register below 30 followed
     by `xzr`, `x30` followed by another) in each pair, all 25 combinations; and every base with
-    distinct and identical pairs. The forms are listed apart from the generator, in an
+    distinct pairs and with each valid pair as both pairs (`casp x30, xzr, x30, xzr, [sp]`
+    among them), checked per form. The forms are listed apart from the generator, in an
     inventory of step 20.5's 153 forms, by constructor, size, width, operation, ordering and
     `dmb` option, whose option lists are checked complete by exhaustive matches; the build
     checks that Kraken's `Operation` still has the 136 constructors it was written against. The
@@ -2735,16 +2736,21 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     pair) is also packed into its word from its own fields, which the decoder must refuse; the
     malformed `casp` words, which `as` never emits, must be undefined to `objdump` too. The
     decoder is probed with every distinct accepted word of these forms flipped at each of its
-    32 bits, and with every value of every field of each form's word (each form's fields listed
-    from the Arm ARM's encoding diagrams, checked to cover the 32 bits), and `objdump -M
-    no-aliases` decodes the probes in one batch. A probe forbidden by its fields must be
-    refused, whatever `objdump` and `as` say: a should-be-one field (`Rs`, `Rt2`) not all ones,
-    which `objdump` sometimes ignores; a CONSTRAINED UNPREDICTABLE exclusive overlap; a `dmb`
-    option with no name (`CRm` 0, 4, 8, 12); a `clrex` with `CRm` other than `1111`. Otherwise,
-    where `objdump` calls a probe undefined, the decoder must refuse it; where it decodes one as
-    one of these forms (its mnemonic among the 103, written out), the decoder must decode it to
-    one of them with the same mnemonic, and `as` must assemble the decoder's reading back to the
-    probe. Probes neither tool reads as one of these forms are skipped. The checker must accept a sample exactly when the operand rules written out in
+    32 bits, with every value of every field of each form's word, and with every value of every
+    pair of its fixed fields jointly (each form's fields listed from the Arm ARM's encoding
+    diagrams, checked to cover the 32 bits). A probe forbidden by its fields must be refused,
+    checked in Lean with no tool: a should-be-one field (`Rs`, `Rt2`) not all ones, which
+    `objdump` sometimes ignores; a CONSTRAINED UNPREDICTABLE exclusive overlap; a `dmb` option
+    with no name (`CRm` 0, 4, 8, 12); a `clrex` with `CRm` other than `1111`. `objdump -M
+    no-aliases` decodes the other probes in batches; a batch it aborts on (Ubuntu's 2.42 does,
+    on some words) is bisected to the words it aborts on alone, which are left out of the
+    comparison, counted, and must be refused by the decoder, at most 64 of them. Where `objdump`
+    calls a probe undefined, the decoder must refuse it; where it decodes one as one of these
+    forms (its mnemonic among the 103, written out), the decoder must decode it to one of them
+    with the same mnemonic, and `as` must assemble the decoder's reading back to the probe. A
+    probe in one of the forms' encoding classes (by the classes' fixed opcode bits) that
+    `objdump` reads as another instruction (`ldsmax`, `ldlar`, ...) the decoder must refuse;
+    probes outside the classes that neither tool reads as one of these forms are skipped. The checker must accept a sample exactly when the operand rules written out in
     the oracle say its operands are valid. The operand overlaps are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
     load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
