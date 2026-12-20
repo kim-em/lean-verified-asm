@@ -2951,6 +2951,34 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
+  path:
+  - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
+    the resolver function's entry: `pc` the function, `x0` the descriptor, `x30` `ret`, and
+    `TlsDescReady`, the state before the call (the former `TlsDescEntry`'s conjuncts, with `sp`
+    16-byte aligned and the thread's TLS state well formed, `ThreadTls.Wf`, beside `Current`).
+    `tlsDescRet_exists` takes the new `TlsDescEntry`.
+  - `TlsDescReady` also requires the symbol's TLS binding, `LinkModel.TlsDescBinding` (a module,
+    an offset in its block, and one instance for every definition in that module), and the
+    resolver function `fn` 4-aligned. New `tlsDescRet_of_entry`: every entry state has a return
+    `TlsDescRet` allows.
+  - `TlsDescEntry` also requires the return address `ret` 4-aligned (after `x30 = ret`), so every
+    return `TlsDescRet` allows is aligned (`TlsDescRet.pc_aligned`). `generalDynamic_runs` and
+    `generalDynamic_runs_aligned` take the unit's instructions 4-aligned (`hal`, after `hk`;
+    `generalDynamic_runs_ret` takes the return address's alignment itself), and the linked
+    theorems get it from `A64Layout`.
+  - The linked image premise on the image's bytes: `ImageMatch S img W i c` (each instruction's
+    fragment resolves at its place, to the image's word `imageWord img` there, and `W` holds its
+    decode). It gives `Resolved` (`ImageMatch.resolved`) and `resolved_of_relocs`'s premise
+    (`ImageMatch.decoded`). The public forms, `address_linked_correct_of_image` and
+    `generalDynamic_linked_runs_of_image`, take it and no relocation facts.
+  - New `AArch64Asm.Link.Tls`: `localExec`, `initialExec` (linked fragments),
+    `generalDynamic_runs`, `address_static_correct`, `address_generalDynamic`, and on the linked
+    image `Resolved`, `LinkModel.symMap`, `address_linked_correct`,
+    `generalDynamic_linked_runs` (both in the AArch64 layout, `A64Layout`), and from the range
+    theorem's per-fixup premises `resolved_of_relocs`, `address_linked_correct_of_relocs` and
+    `generalDynamic_linked_runs_of_relocs`.
+
 - **The AArch64 TLS checker rules and the driver's notes (milestone 20, step 20.9).** Breaking,
   with no compatibility path:
   - `VerifiedAsm.Driver.Backend.run` returns `Except Refusal Accepted`, where `Accepted` is the
