@@ -38,24 +38,25 @@ and every access to it must agree on going through libatomic, which may use a lo
   interface has no such entry point, and C defines them only on integer types, whose sizes are
   inline;
 * `n = 0`, `n ≥ 2 ^ 64` (it does not fit `size_t`), and the inline sizes (`LibSpec.sizeOk`);
-* buffers that cannot all be disjoint: `k` buffers of `n` bytes with `k · n > 2 ^ 64`
-  (`LibSpec.fitsB`), whatever their bases;
+* buffers that cannot all be disjoint: `k` buffers of `n` bytes with `k · n > 2 ^ 56`, the
+  untagged address space every buffer must lie in (`LibSpec.fitsB`), whatever their bases;
 * a displacement outside the signed 64-bit range (`Block.Addr.dispOk`);
-* an `sp`-based buffer with a negative displacement (`LibSpec.belowSp`): AAPCS64 has no red
-  zone, so it lies in stack space the callee may use;
+* an `sp`-based buffer with a negative displacement (`LibSpec.belowSp`). The API rule: an
+  `sp`-based buffer is at or above `sp`, since below it is stack space the callee may use
+  (AAPCS64 has no red zone); a buffer below the stack goes through a general-purpose register;
 * two operand buffers that visibly overlap (`LibSpec.overlap`). The `n`-byte buffers the
   postcondition distinguishes must be pairwise separate, and separate from the object: `obj, ret`
   (load), `obj, val` (store), `obj, val, ret` (exchange), and `obj, exp, des`
   (compare-exchange). An exchange with `val = ret` could not both keep the input and return the
   old value there. Overlap through different base registers cannot be seen here; the
-  call-boundary contracts require the buffers separate (`⋆`), as flat, untagged addresses, and
-  clear of the callee's stack space (`LibSpec.BuffersOk`, "The buffers' run-time premises"
-  below);
+  call-boundary contracts require the buffers separate, untagged and clear of the callee's
+  stack reservation (`LibSpec.BuffersOk`, "The buffers' run-time premises" below);
 * memory orders C11 does not allow for the operation (`LibSpec.ordersOk`);
 * an operand whose base register is an argument register the setup has already written when
-  the operand's address is computed: an earlier argument's, or its own (`SetupOk`). A register
-  written later may be a base: a load's object may be based on `x3`, which the order is
-  written to after the object's address is in `x1`.
+  the operand's address is computed (`SetupOk`): an earlier argument's, or its own unless the
+  address is a single `add` or `sub` (a displacement from −4095 to 4095), which reads the base
+  before it writes. A register written later may be a base: a load's object may be based on
+  `x3`, which the order is written to after the object's address is in `x1`.
 
 **The block** is the argument setup (`setupV`, a `Verified` fragment: afterwards `x0`, `x1`, …
 hold the arguments in AAPCS64's order, `setup_spec`) followed by `bl sym` (`LibCall.call`, the
@@ -123,9 +124,19 @@ theorem val_congr (x : Arg) {s s' : MachineData}
       simp [h]
     · simp [hsp]
 
-theorem base_ne {a : Addr} {r : XReg} (h : r ∉ (Arg.addr a).reads) : a.base ≠ .reg r := by
+/-- The argument's code is at most one instruction that reads before it writes: an immediate
+(which reads nothing), or an address whose displacement is within 12 bits (`Block.setup`'s
+single `add` or `sub`, from −4095 to 4095). Such an argument may be based on its own
+destination; the `movz`/`movk` form writes the destination before it reads the base. -/
+def short : Arg → Bool
+  | .imm _ => true
+  | .addr a => decide (-4096 < a.disp ∧ a.disp < 4096)
+
+theorem base_short {a : Addr} {r : XReg} (h : r ∈ (Arg.addr a).reads → (Arg.addr a).short = true) :
+    a.base = .reg r → -4096 < a.disp ∧ a.disp < 4096 := by
   intro hb
-  simp [reads, hb] at h
+  have := h (by simp [reads, hb])
+  simpa [short] using this
 
 theorem usedLabels_ins (r : XReg) (x : Arg) : (x.ins r).flatMap Directive.usedLabels = [] := by
   cases x with
@@ -151,15 +162,68 @@ theorem resolverFreeB_ins (r : XReg) (x : Arg) : resolverFreeB (x.ins r) = true 
     simp only [resolverFreeB, List.all_append, Bool.and_eq_true]
     exact ⟨resolverFreeB_movInto r _, rfl⟩
 
-/-- **One argument**: `r` holds its value, memory is unchanged, and only `r` changed. `r` must not
-be the base of an address. -/
-theorem ins_spec (r : XReg) (x : Arg) (hx : r ∉ x.reads) [l : WellFormedLayout (x.ins r)] :
+/-- **`t := base + disp`** (`Block.setup`) when the base may be `t` itself: then the
+displacement is within 12 bits, and the single `add` or `sub` reads the base before it writes
+`t`. Otherwise `Block.setup_spec`. -/
+theorem setup_spec_self (a : Addr) (t : XReg)
+    (hb : a.base = .reg t → -4096 < a.disp ∧ a.disp < 4096) [l : WellFormedLayout (Block.setup a t)] :
+    Kraken.FragmentSpec step1 (Block.setup a t) (fun _ => True)
+      (fun s s' => (s'.regs.getXReg t).toBitVec = a.val s ∧ s'.dmem = s.dmem ∧
+        ({ xregs := [t] } : Clobbers).Agree s s') := by
+  by_cases hbt : a.base = .reg t
+  rotate_left
+  · exact Block.setup_spec a t hbt
+  have hd := hb hbt
+  have hag : ∀ (s : MachineData) (v : BitVec 64),
+      ({ xregs := [t] } : Clobbers).Agree s { s with regs := s.regs.setXReg t v } :=
+    fun s v => Block.agree_xregs (fun r hr => getXReg_setXReg_ne _ _
+      (fun h => hr (h ▸ List.mem_singleton_self _))) (SP_setXReg ..) rfl rfl rfl
+  by_cases h1 : 0 ≤ a.disp ∧ a.disp < 4096
+  · refine FragmentSpec.of_eq machine
+      (show Block.setup a t = _ by unfold Block.setup; rw [ite_eq_left_of_eq_true _ _ (eq_true h1)]) ?_
+    intro l
+    apply Block.spec_of_run
+    intro s _
+    refine Step.add_imm (k := 0) rfl (.done _ ⟨rfl, ?_, rfl, ?_⟩)
+    · simp only [Frame.xs, setRegOrSp_low_reg, getXReg_setXReg_self, UInt64.toBitVec_ofBitVec,
+        BitVec.setWidth_eq, Bool.false_eq_true, ite_false, immValue_S0, Block.Addr.baseOp,
+        Block.getRegOrSp_low, Block.Addr.val]
+      rw [Block.ofInt_int64_ofNat]
+      congr 1
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_ofNat, BitVec.toNat_ofInt]
+      omega
+    · simp only [Frame.xs, setRegOrSp_low_reg]; exact hag _ _
+  · have h2 : -4096 < a.disp ∧ a.disp < 0 := by omega
+    refine FragmentSpec.of_eq machine
+      (show Block.setup a t = _ by
+        unfold Block.setup
+        rw [ite_eq_right_of_eq_false _ _ (eq_false h1), ite_eq_left_of_eq_true _ _ (eq_true h2)]) ?_
+    intro l
+    apply Block.spec_of_run
+    intro s _
+    refine Step.sub_imm (k := 0) rfl (.done _ ⟨rfl, ?_, rfl, ?_⟩)
+    · simp only [Frame.xs, setRegOrSp_low_reg, getXReg_setXReg_self, UInt64.toBitVec_ofBitVec,
+        BitVec.setWidth_eq, Bool.false_eq_true, ite_false, immValue_S0, Block.Addr.baseOp,
+        Block.getRegOrSp_low, Block.Addr.val]
+      rw [Block.ofInt_int64_ofNat]
+      have e : BitVec.ofInt 64 a.disp = - BitVec.ofNat 64 (-a.disp).toNat := by
+        have hd : a.disp = -(((-a.disp).toNat : Nat) : Int) := by omega
+        conv => lhs; rw [hd]
+        rw [BitVec.ofInt_neg, BitVec.ofInt_natCast]
+      rw [e, BitVec.sub_eq_add_neg]
+    · simp only [Frame.xs, setRegOrSp_low_reg]; exact hag _ _
+
+/-- **One argument**: `r` holds its value, memory is unchanged, and only `r` changed. `r` may be
+the base of an address only for a short argument (`short`: one `add` or `sub`). -/
+theorem ins_spec (r : XReg) (x : Arg) (hx : r ∈ x.reads → x.short = true)
+    [l : WellFormedLayout (x.ins r)] :
     Kraken.FragmentSpec step1 (x.ins r) (fun _ => True)
       (fun s s' => (s'.regs.getXReg r).toBitVec = x.val s ∧ s'.dmem = s.dmem ∧
         ({ xregs := [r] } : Clobbers).Agree s s') := by
   cases x with
   | imm v => exact @Block.movInto_spec r v l
-  | addr a => exact @Block.setup_spec a r (base_ne hx) l
+  | addr a => exact @setup_spec_self a r (base_short hx) l
 
 end Arg
 
@@ -170,18 +234,20 @@ def setupProg (args : List (XReg × Arg)) : Code :=
 theorem setupProg_cons (r : XReg) (x : Arg) (rest : List (XReg × Arg)) :
     setupProg ((r, x) :: rest) = x.ins r ++ setupProg rest := rfl
 
-/-- No argument reads a register the setup has already written when its code runs: neither a
-register of `w` (written before it) nor its own destination, which `Block.setup` and
-`movInto` may write before reading the base. A register written later is read before it
-changes, so it may be read. -/
+/-- No argument reads a register the setup has already written when its code runs: no register
+of `w` (written before it), and its own destination only when its code is a single `add` or
+`sub` (`Arg.short`), which reads the base before writing; the `movz`/`movk` form writes the
+destination first. A register written later is read before it changes, so it may be read. -/
 def readsOk : List XReg → List (XReg × Arg) → Bool
   | _, [] => true
   | w, (r, x) :: rest =>
-    x.reads.all (fun b => decide (b ≠ r) && w.all fun d => decide (b ≠ d)) && readsOk (r :: w) rest
+    x.reads.all (fun b => (decide (b ≠ r) || x.short) && w.all fun d => decide (b ≠ d)) &&
+      readsOk (r :: w) rest
 
 theorem readsOk_cons {w : List XReg} {r : XReg} {x : Arg} {rest : List (XReg × Arg)} :
     readsOk w ((r, x) :: rest) = true ↔
-      (∀ b ∈ x.reads, b ≠ r ∧ ∀ d ∈ w, b ≠ d) ∧ readsOk (r :: w) rest = true := by
+      (∀ b ∈ x.reads, (b ≠ r ∨ x.short = true) ∧ ∀ d ∈ w, b ≠ d) ∧
+        readsOk (r :: w) rest = true := by
   simp [readsOk, List.all_eq_true]
 
 theorem readsOk_mono : ∀ {args : List (XReg × Arg)} {w w' : List XReg},
@@ -259,7 +325,7 @@ theorem setup_spec : ∀ (args : List (XReg × Arg)) (_ : SetupOk args)
     have hr : r ∉ rest.map Prod.fst := (List.nodup_cons.mp hnd).1
     obtain ⟨hx₁, hrd'⟩ := readsOk_cons.mp hrd
     have hok : SetupOk rest := ⟨hnd', readsOk_mono hrd' fun _ h => nomatch h⟩
-    have hx : r ∉ x.reads := fun hb => (hx₁ r hb).1 rfl
+    have hx : r ∈ x.reads → x.short = true := fun hb => (hx₁ r hb).1.resolve_left (· rfl)
     refine FragmentSpec.of_eq machine (setupProg_cons r x rest) ?_
     intro l
     refine Block.seq' (l := l) (Block.usedLabels_nil (Arg.usedLabels_ins r x))
@@ -386,13 +452,16 @@ val`, or a compare-exchange whose expected buffer overlaps the object. -/
 def overlap (sp : LibSpec) : Bool := anyPair (visiblyOverlap sp.size) sp.addrs
 
 /-- The buffers can be pairwise disjoint at all: `k` buffers of `n` bytes need `k · n` bytes,
-at most the `2 ^ 64` of the address space. A compare-exchange of `2 ^ 63` bytes, say, cannot
-have three disjoint buffers whatever their bases. -/
-def fitsB (sp : LibSpec) : Bool := decide (sp.addrs.length * sp.size ≤ 2 ^ 64)
+at most the `2 ^ 56` of the untagged address space every buffer must lie in
+(`LibSpec.BuffersOk`). A load of more than `2 ^ 55` bytes, say, cannot have two disjoint
+untagged buffers whatever their bases. -/
+def fitsB (sp : LibSpec) : Bool := decide (sp.addrs.length * sp.size ≤ 2 ^ 56)
 
-/-- An `sp`-based buffer starts below `sp` (a negative displacement): it reaches into the
-stack space the callee may use, since AAPCS64 has no red zone. The run-time premise is
-`LibSpec.StackApart`; this is the part a static check can see. -/
+/-- An `sp`-based buffer starts below `sp` (a negative displacement). **The API rule**: an
+`sp`-based buffer must be at or above `sp`. Below `sp` is the stack space the callee may use
+(AAPCS64 has no red zone); memory below the stack, such as an allocation under a fixed-size
+stack's limit, is passed through a general-purpose register base, and its separation from the
+callee's reservation is the run-time premise (`LibSpec.BuffersOk`). -/
 def belowSp (sp : LibSpec) : Bool :=
   sp.addrs.any fun a => decide (a.base = .SP) && decide (a.disp < 0)
 
@@ -411,7 +480,7 @@ def reason? (sp : LibSpec) : Option String :=
   else if inlineSize n then
     some s!"{sym}: {n} bytes is an inline size (1, 2, 4, 8 or 16): use the inline block"
   else if !sp.fitsB then
-    some s!"{sym}: {sp.addrs.length} disjoint buffers of {n} bytes do not fit in the 2^64-byte address space"
+    some s!"{sym}: {sp.addrs.length} disjoint buffers of {n} bytes do not fit in the 2^56-byte untagged address space"
   else if !sp.addrs.all (·.dispOk) then
     some s!"{sym}: a displacement does not fit 64 bits"
   else if sp.belowSp then
@@ -583,7 +652,7 @@ theorem libCall_eq_ok_iff {r : LibReq} {c : LibCall} : libCall r = .ok c ↔ r =
 /-- The conditions `libCall` checks, spelled out (`LibSpec.shapeOk` and the rest). -/
 def LibSpec.Valid (sp : LibSpec) : Prop :=
   0 < sp.size ∧ sp.size < 2 ^ 64 ∧ inlineSize sp.size = false ∧
-    sp.addrs.length * sp.size ≤ 2 ^ 64 ∧ sp.addrs.all (·.dispOk) = true ∧
+    sp.addrs.length * sp.size ≤ 2 ^ 56 ∧ sp.addrs.all (·.dispOk) = true ∧
     sp.belowSp = false ∧ sp.overlap = false ∧ sp.ordersOk = true ∧ SetupOk sp.args
 
 theorem LibSpec.valid_iff (sp : LibSpec) :
@@ -600,7 +669,7 @@ theorem LibCall.valid (c : LibCall) : c.spec.Valid :=
   (LibSpec.valid_iff _).mpr ⟨c.orders, c.shape, c.ok⟩
 
 /-- **The characterisation**: `libCall` accepts exactly the generic calls whose size is
-`0 < n < 2 ^ 64` and not inline, whose buffers fit the address space together, whose
+`0 < n < 2 ^ 64` and not inline, whose buffers fit the untagged address space together, whose
 displacements are signed 64-bit numbers, with no `sp`-based buffer below `sp`, whose operand
 buffers do not visibly overlap, whose orders C11 allows, and whose arguments can be set up in
 order (`LibSpec.Valid`). -/
@@ -650,8 +719,9 @@ theorem libCall_inline {sp : LibSpec} (h : inlineSize sp.size = true) (c : LibCa
     libCall (.call sp) ≠ .ok c :=
   libCall_refused (fun _ e hv => by cases e; unfold LibSpec.Valid at hv; rw [h] at hv; exact Bool.noConfusion hv.2.2.1) c
 
-/-- Buffers that cannot all be disjoint (`k · n > 2 ^ 64`) are refused. -/
-theorem libCall_too_big {sp : LibSpec} (h : 2 ^ 64 < sp.addrs.length * sp.size) (c : LibCall) :
+/-- Buffers that cannot all be disjoint in the untagged address space (`k · n > 2 ^ 56`) are
+refused. -/
+theorem libCall_too_big {sp : LibSpec} (h : 2 ^ 56 < sp.addrs.length * sp.size) (c : LibCall) :
     libCall (.call sp) ≠ .ok c :=
   libCall_refused (fun _ e hv => by cases e; unfold LibSpec.Valid at hv; have := hv.2.2.2.1; omega) c
 
@@ -677,7 +747,7 @@ theorem libCall_orders {sp : LibSpec} (h : sp.ordersOk = false) (c : LibCall) :
 fit the address space together. -/
 theorem LibCall.size_ok (c : LibCall) :
     0 < c.spec.size ∧ c.spec.size < 2 ^ 64 ∧ inlineSize c.spec.size = false ∧
-      c.spec.addrs.length * c.spec.size ≤ 2 ^ 64 :=
+      c.spec.addrs.length * c.spec.size ≤ 2 ^ 56 :=
   ⟨c.valid.1, c.valid.2.1, c.valid.2.2.1, c.valid.2.2.2.1⟩
 
 /-- An accepted call has no `sp`-based buffer below `sp`, and its operand buffers do not visibly
@@ -687,42 +757,62 @@ theorem LibCall.no_overlap (c : LibCall) : c.spec.belowSp = false ∧ c.spec.ove
 
 /-! ## The buffers' run-time premises
 
-What the static checks cannot see, the call-boundary contracts (step 20.19b) take as premises,
-about the state `s` the block starts in (the setup changes neither `sp` nor the bases):
+What the static checks cannot see, the call-boundary contracts (step 20.19b) take as one premise,
+`LibSpec.BuffersOk sp s A R`, about the flat, untagged region the call uses:
 
-* **Flat, untagged addresses** (`LibSpec.Untagged`). Every buffer's bytes have a zero top byte.
-  With Top Byte Ignore, as in Linux user space, a tagged pointer reaches the address with its
-  top byte cleared, so `[x9]` and `[x9, #(2^56 + 1)]` would overlap after translation although
-  they are far apart as 64-bit values. The model does not translate addresses: it compares them
-  flat, as 64-bit values modulo `2 ^ 64`, and requiring untagged buffers makes that comparison
-  the translated one. The pairwise separation of the buffers (`⋆` in the contracts) is stated on
-  these flat addresses.
-* **Clear of the callee's stack** (`LibSpec.StackApart s A`). AAPCS64 has no red zone, so the
-  callee may use the `A` bytes below `sp` for its own frame. No buffer may overlap them, or
-  libatomic's result copy could overwrite the callee's data (or its frame the operands). The
-  allowance `A` is a parameter, like the TLS resolver's. `libCall` refuses the case it can see,
-  an `sp`-based buffer with a negative displacement (`LibSpec.belowSp`). -/
+* **When it is evaluated.** In the state `s` **before** the setup. The setup does not preserve
+  every base register (a load's object based on `x3` is put in `x1`, then `x3` is overwritten
+  with the order), so the premise is not about the bases at the callee's entry. It reaches the
+  callee through `setup_spec`'s argument-value equalities: at the `bl`, each argument register
+  holds `Arg.val` of its argument in `s`, so `x1`, `x2`, … hold exactly the addresses the
+  premise describes. The setup and the `bl` leave `sp` unchanged, so the reservation below `sp`
+  in `s` is the one below the callee's entry `sp`.
+* **Flat and untagged.** Every buffer, and the callee's stack reservation `[sp − A, sp)`, lies
+  below `2 ^ 56` without wrapping: its top byte is zero. With Top Byte Ignore, as in Linux user
+  space, a tagged pointer reaches the address with its top byte cleared, so two pointers far
+  apart as 64-bit values (`[x9]` and `[x9, #(2^56 + 1)]`) may name overlapping memory. The model
+  does not translate addresses; it compares them flat, and requiring the whole region untagged
+  makes that comparison the translated one, for the stack as for the buffers.
+* **Disjoint.** The buffers pairwise, and each buffer from the reservation. AAPCS64 has no red
+  zone, so the callee may use the `A` bytes below `sp` for its frame, and a buffer there could be
+  overwritten by it (or overwrite it).
+* **The callee's stack.** `sp` is 16-byte aligned, and the reservation of the actual callee's
+  `A` bytes is owned by the caller (`Kraken.Stack.Reserve A sp ⋆ R`): writable stack memory the
+  callee may use. The allowance `A` is a parameter, like the TLS resolver's.
 
-/-- The `m` bytes at `x` and the `k` bytes at `y` are disjoint, as flat 64-bit addresses
-(modulo `2 ^ 64`). -/
-def Apart (x : BitVec 64) (m : Nat) (y : BitVec 64) (k : Nat) : Prop :=
-  ∀ i < m, ∀ j < k, x + BitVec.ofNat 64 i ≠ y + BitVec.ofNat 64 j
+**Platform assumption: a generic load's object is writable.** GCC's libatomic may serve a
+generic `__atomic_load` of 9 to 15 bytes whose object fits in an aligned 16-byte word through its
+16-byte path, which on baseline Armv8-A reads the word with `ldxp` and writes it back with
+`stxp`. So a load's object on a read-only page can fault, although the call only reads it. Kraken
+has no page permissions (`Owned` says only that the bytes exist), so this is the caller's
+obligation on hardware, for every generic load (the simple and honest rule): the object must be
+in writable memory. The 20.19b load contract must carry it, as x86-64's 16-byte loads do. -/
+
+/-- The `m` bytes from `a` and the `k` bytes from `b` are disjoint, as flat untagged addresses
+(`Nat`s below `2 ^ 56`, so no wrap); an empty span is disjoint from everything. -/
+def SpanApart (a m b k : Nat) : Prop := m = 0 ∨ k = 0 ∨ a + m ≤ b ∨ b + k ≤ a
 
 namespace LibSpec
 
-/-- Every buffer is untagged in `s`: its `n` bytes lie below `2 ^ 56`, so their top byte is
-zero and the flat addresses are the translated ones. -/
-def Untagged (sp : LibSpec) (s : MachineData) : Prop :=
-  ∀ a ∈ sp.addrs, (a.val s).toNat + sp.size ≤ 2 ^ 56
-
-/-- No buffer overlaps the `A` bytes below `sp` in `s`, the callee's stack space. -/
-def StackApart (sp : LibSpec) (s : MachineData) (A : Nat) : Prop :=
-  ∀ a ∈ sp.addrs, Apart (a.val s) sp.size (s.regs.SP.toBitVec - BitVec.ofNat 64 A) A
-
-/-- **The call's buffer premise**: the buffers untagged and clear of the callee's stack
-space. Their pairwise separation is the contracts' `⋆`. -/
-def BuffersOk (sp : LibSpec) (s : MachineData) (A : Nat) : Prop :=
-  sp.Untagged s ∧ sp.StackApart s A
+/-- **The call's buffer premise**, in the state `s` before the setup, for a callee whose stack
+reservation is `A` bytes below `sp` and the rest of memory `R` (which holds the buffers): see
+"The buffers' run-time premises". -/
+structure BuffersOk (sp : LibSpec) (s : MachineData) (A : Nat) (R : Mem 64 → Prop) :
+    Prop where
+  /-- Every buffer is untagged and does not wrap. -/
+  untagged : ∀ a ∈ sp.addrs, (a.val s).toNat + sp.size ≤ 2 ^ 56
+  /-- So is the reservation `[sp − A, sp)`. -/
+  stackUntagged : A ≤ s.regs.SP.toBitVec.toNat ∧ s.regs.SP.toBitVec.toNat ≤ 2 ^ 56
+  /-- The buffers are pairwise disjoint. -/
+  separate : sp.addrs.Pairwise fun a b =>
+    SpanApart (a.val s).toNat sp.size (b.val s).toNat sp.size
+  /-- No buffer overlaps the reservation. -/
+  stackApart : ∀ a ∈ sp.addrs,
+    SpanApart (a.val s).toNat sp.size (s.regs.SP.toBitVec.toNat - A) A
+  /-- `sp` is 16-byte aligned. -/
+  aligned : s.regs.SP.toBitVec.toNat % 16 = 0
+  /-- The reservation is owned by the caller, beside the rest of memory. -/
+  reserved : s.dmem =⋆ (Kraken.Stack.Reserve A s.regs.SP.toBitVec ⋆ R)
 
 end LibSpec
 
