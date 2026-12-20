@@ -540,3 +540,28 @@ jobs:
         # a misaligned sp (skipped under QEMU). Natively, the misaligned accesses run on
         # hardware.
         run: tests/aarch64/blocks/run.sh quick 1
+      - name: "AArch64: atomics harness"
+        # tests/aarch64/atomics/run.sh (milestone 20, step 20.20a), quick mode (long in the
+        # nightly run): every row of the atomics matrix (matrix.txt: 942 C11 operations, sizes,
+        # orders and paths, checked against matrix.py's derivation and the generator's) as a
+        # function, run through the reentrant call.S: results, objects, expected slots and
+        # canaries at every placement and exit, registers outside the clobbers, NZCV and sp;
+        # the weak compare-exchange's forced store failure, the injected retry of every
+        # exclusive loop, and four-thread races checking every returned value; each check's
+        # ledger joined against the required cases; the mutants and self-tests that show each
+        # check fails. Every path must run here (SIGILL is checked under QEMU only).
+        run: LXA_A64_REQUIRE_CPU_FEATURES=atomics,lrcpc tests/aarch64/atomics/run.sh quick 1
+      - name: "AArch64: atomics compared with GCC"
+        # tests/aarch64/atomics/compare.sh: every row's function against GCC's __atomic builtin
+        # (-O2 -mno-outline-atomics, the path's -march), equal in access sequence (mnemonics,
+        # register widths, barrier operands, zero destinations), loop shape and calls; the 15
+        # mutants must each fail on their row with their key named.
+        run: tests/aarch64/atomics/compare.sh
+      - name: "AArch64: atomics litmus"
+        # tests/aarch64/atomics/litmus.sh quick: the 40 message-passing and store-buffering tests
+        # whose kernels are the rows' blocks, and their mutants, each batch after its matched
+        # controls; a forbidden outcome fails (SB always, MP where mp_plain observed relaxed
+        # message passing in the batch); mutants are reported. The summary goes to the job's.
+        run: |
+          LXA_A64_REQUIRE_CPU_FEATURES=atomics,lrcpc tests/aarch64/atomics/litmus.sh quick out-litmus
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat out-litmus/summary.md >> "$GITHUB_STEP_SUMMARY"; fi

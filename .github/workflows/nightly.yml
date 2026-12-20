@@ -120,6 +120,17 @@ jobs:
           d=$RUNNER_TEMP/aarch64-cross
           PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
             tests/aarch64/blocks/run.sh long ${{ github.run_number }}
+      - name: AArch64 atomics harness (long, Ubuntu's AArch64 cross toolchain, under QEMU)
+        # Every listed QEMU model (SIGILL on those without LSE or LRCPC), eight repetitions and
+        # longer races, seed = run number; the GCC comparison with Ubuntu's cross GCC; and the
+        # litmus tests, functional here (this QEMU is not qualified for store buffering). The arm
+        # job runs the quick modes natively on every push.
+        run: |
+          d=$RUNNER_TEMP/aarch64-cross
+          export PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu"
+          tests/aarch64/atomics/run.sh long ${{ github.run_number }}
+          tests/aarch64/atomics/compare.sh
+          tests/aarch64/atomics/litmus.sh quick "$RUNNER_TEMP/out-litmus"
 
       - name: AT&T parser round trip (large, seeds 20261212 and run number)
         run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
