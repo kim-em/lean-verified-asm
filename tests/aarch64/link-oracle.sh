@@ -931,6 +931,15 @@ if pctlsrc tlsneg-le-dso-decls tlsneg-le-dso.s \
   if pair pctl-decls nopie tlsneg-le-dso-decls.s "$DIAG" le-dso lx_d > pctl-decls.out; then npctl=$((npctl + 1))
   else note "the pair control with lx_d's declarations between the adds fails: $(tr '\n' ';' < pctl-decls.out)"; fi
 fi
+# With debug-line and call-frame notes between the adds (`.loc` after a `.file`, inside a
+# `.cfi_startproc`; they write only their own sections), and a string in .rodata spelling a
+# tprel operand (data, no relocation), it must pass too.
+HI="add x0, x0, :tprel_hi12:lx_d, lsl #12"
+if pctlsrc tlsneg-le-dso-notes tlsneg-le-dso.s 'before=lx_f=.file 1 "lx.c"' "after=$HI=.cfi_startproc" \
+    "after=$HI=.loc 1 2 0" "ret=.cfi_endproc" "append=.section .rodata" 'append=.ascii ":tprel_hi12:lx_d"'; then
+  if pair pctl-notes nopie tlsneg-le-dso-notes.s "$DIAG" le-dso lx_d > pctl-notes.out; then npctl=$((npctl + 1))
+  else note "the pair control with notes between the adds and a tprel string fails: $(tr '\n' ';' < pctl-notes.out)"; fi
+fi
 # Without its .note.GNU-stack, both objects of the pair must fail their stack note.
 grep -v '^[[:space:]]*\.section[[:space:]]*\.note\.GNU-stack,' tlsneg-le-dso.s > tlsneg-le-dso-nonote.s
 s=0; pair pctl-nonote nopie tlsneg-le-dso-nonote.s "$DIAG" le-dso lx_d > pctl-nonote.out || s=$?
@@ -956,9 +965,9 @@ if pctlsrc tlsneg-le-dso-pie-tr tlsneg-le-dso-pie.s "end=.xword stderr"; then
   else note "the pair control with a text relocation is not caught at the twin's hygiene alone: $(tr '\n' ';' < pctl-textrel.out)"; fi
 fi
 modefl nopie
-[ "$npctl" -eq 13 ] || note "$npctl of the 13 pair controls passed"
+[ "$npctl" -eq 14 ] || note "$npctl of the 14 pair controls passed"
 
 if [ $fail -eq 0 ]; then
-  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 13 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
+  echo "a64-link-oracle: ok ($(ld --version | head -1); nonpic, pie, pic samples linked and run, also with strong replacements of the weak definitions; nonpic and pie against a provider library, no copy relocations; $nneg negatives refused by ld; $nfact ld facts; copy sample with $ncopy copy relocations, $ncc copy cases; canonical-PLT sample with $nplt canonical entries against typed and untyped providers, $npc plt cases; $nw linked data words; $nven veneers; $nfar far cases; $ntls TLS cases ($ntrun linked and run, $ntfail refused, addend cases $([ "$addends" = 1 ] && echo on || echo off)), $ntneg TLS negatives refused by ld, each refusal with its twin, 14 pair controls; ELF hygiene of $nobj objects and $nout outputs)"
 fi
 exit $fail

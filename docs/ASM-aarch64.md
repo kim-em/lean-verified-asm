@@ -2987,8 +2987,10 @@ writes its source; the script assembles, links and runs, every program bounded b
   operands, each without its blanks or optional `#` (`lsl #12`, `lsl 12`, or no shift, which `as`
   infers and `lx_f`'s words check), each `label:` prefix a statement of its own, so it rewrites
   exactly the one pair (labels and symbol declarations, which emit nothing and which the
-  printer's `declsAtUse` puts after a name's first use, may come between its adds; labels are
-  never moved or duplicated), and the source must have no other `tprel` operand. That reader is
+  printer's `declsAtUse` puts after a name's first use, and `.file`, `.loc` and `.cfi_*`
+  directives, which write only their own sections, may come between its adds; any other
+  statement there, `.p2align` included, is refused; labels are never moved or duplicated), and
+  the source must have no other `tprel` operand outside a string literal. That reader is
   `tests/aarch64/asm_edit.py`, and it makes every control's copy of a fixture that changes a
   statement (the access, an initialiser, a label, an instruction found by its operands), in
   both harnesses; a respelling control picks a spelling that is not the source's. Both objects' TLS
@@ -3006,8 +3008,9 @@ writes its source; the script assembles, links and runs, every program bounded b
   kind; an rpath holding ` -pie ` must change nothing; and a flag given to the refused link
   alone must fail the argument vectors' comparison, and only it; the pair spelled with `#` before
   both operands and the shift, respelled (a tab, blanks around a comma or none, `lsl 12`, the
-  mnemonic and operator in capitals), with the high add's shift left to `as`, and with `lx_d`'s
-  declarations between the adds, must each pass; the pair without its `.note.GNU-stack` must fail at both objects'
+  mnemonic and operator in capitals), with the high add's shift left to `as`, with `lx_d`'s
+  declarations between the adds, and with `.loc` and `.cfi_startproc` between them and a
+  `.rodata` string spelling `:tprel_hi12:lx_d`, must each pass; the pair without its `.note.GNU-stack` must fail at both objects'
   stack notes; only the low relocation retargeted (`lx_d+8`, and `lx_d-8`, `ld`'s
   diagnostic unchanged) must fail at the refused object's relocations; and a word naming libc's
   `stderr` in the `-pie` negative's `.text`, after its function, must fail at the twin's hygiene

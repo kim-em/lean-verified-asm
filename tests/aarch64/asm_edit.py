@@ -18,10 +18,11 @@ operators in any case. Two statements are the same when they read the same.
 
 The local-exec access (the edits ie, lo, form, moved, ret, end) is the one pair
 `add x0, x0, :tprel_hi12:S` (with `lsl 12`, or without it, `as` inferring the shift) and, as
-the next statement that emits bytes (labels and the symbol declarations NOEMIT name, which the
-printer's declsAtUse puts after a name's first use, may come between), `add x0, x0,
-:tprel_lo12_nc:T`; SRC must have no other
-statement naming a tprel operator. Its function is `lx_f`, which ends at the label `.Lend_lx_f`.
+the next statement that emits bytes (labels, and the directives NOEMIT names: the symbol
+declarations the printer's declsAtUse puts after a name's first use, `.loc`, `.file` and
+`.cfi_*`, may come between), `add x0, x0, :tprel_lo12_nc:T`; SRC must have no other statement
+naming a tprel operator outside a string literal. Any other statement between the adds, a
+`.p2align` included, is refused. Its function is `lx_f`, which ends at the label `.Lend_lx_f`.
 The EDITs:
     ie | ie=SYM       the pair made initial-exec: `adrp x1, :gottprel:S`,
                       `ldr x1, [x1, :gottprel_lo12:T]` and `add x0, x0, x1` (to SYM for S and T);
@@ -48,8 +49,20 @@ The EDITs:
 import re
 import sys
 
-# The directives that only declare a symbol: no bytes, no change of section or location.
-NOEMIT = {".globl", ".global", ".weak", ".local", ".hidden", ".protected", ".internal", ".type", ".size"}
+# The directives that emit nothing into the section and leave its location where it is: a
+# symbol's declarations, and the debug-line and call-frame notes (`.loc`, `.file`, `.cfi_*`, which
+# write only their own sections). Not `.p2align` and the like, which can emit padding.
+NOEMIT = {".globl", ".global", ".weak", ".local", ".hidden", ".protected", ".internal", ".type", ".size",
+          ".loc", ".file"}
+
+
+def noemit(p):
+    return p is not None and (p[0] in NOEMIT or p[0].startswith(".cfi_"))
+
+
+def unquoted(text):
+    """TEXT with each string literal's contents (`"..."`, backslash escapes included) blanked."""
+    return re.sub(r'"(?:[^"\\]|\\.)*"?', '""', text)
 LAB = re.compile(r"\s*([A-Za-z_.$][\w.$]*|\d+):")
 
 
@@ -140,7 +153,7 @@ def access(s):
     """The pair's statements and targets (h, l, S, T), with the high add's shift (or None)."""
     ks = []
     for n in s.insns():
-        if (p := norm(s.st[n]["body"])) and p[0] in NOEMIT:
+        if noemit(norm(s.st[n]["body"])):
             continue
         p, b = norm(s.st[n]["body"]), s.st[n]["body"]
         if p and p[0] == "add" and p[1][:2] == ["x0", "x0"] and len(p[1]) in (3, 4) \
@@ -148,7 +161,7 @@ def access(s):
             ks.append((n, "hi", p[1][2][len(":tprel_hi12:"):]))
         elif p and p[0] == "add" and len(p[1]) == 3 and p[1][:2] == ["x0", "x0"] and p[1][2].startswith(":tprel_lo12_nc:"):
             ks.append((n, "lo", p[1][2][len(":tprel_lo12_nc:"):]))
-        elif re.search(r":tprel", b, re.I):
+        elif re.search(r":tprel", unquoted(b), re.I):
             ks.append((n, "other", b))
         else:
             ks.append((n, None, None))
