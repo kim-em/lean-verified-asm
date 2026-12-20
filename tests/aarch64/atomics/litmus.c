@@ -52,13 +52,16 @@
                  [-cpus a,b] [-n instances] [-t seconds] [-w width] [-seed s] [-label text]
                  [-delay d0:d1] TEST...
    -delay paces each thread: thread t runs d_t nops before each instance (default 0:0).
+   K, -stride, -line and -delay must keep the engine's rules (litmus_rules.h, which litmus.sh
+   writes from matrix.py's ENGINE_RULES, the one source the verdicts check evidence against too;
+   a usage error otherwise).
    -selftest breaks one check, which must then fail the batch (exit 3): drop and range break one
    result record per round after the run (the sentinel left, or the value 0x100), perm makes the
    visiting order visit one instance twice, cpu makes each worker expect the CPU after its own,
-   reset leaves one location 1 after the reset, bins swaps the arguments of count()'s tally and
-   pair pairs each instance's r0 with the next instance's r1, and visitpair with the r1 of the
-   instance visited at its index (res1[visit[i]], not res1[i]) (with -check, the probe's bins
-   pass sees each).
+   reset leaves one location 1 after the reset, bins swaps the arguments of count()'s tally, and
+   pair, visitpair and swap pair each instance's r0 with another instance's r1: the next one's,
+   the one visited at its index (res1[visit[i]]) and its neighbour's (res1[i ^ 1]) (with -check,
+   the probe's bins and pairing passes see each).
    Every kernel records, at its step j, K - j in its thread's order array at the instance it
    visits (`seq`); after every round (and in the probe) each thread's must hold K - j at visit[j]
    for every j, so that a kernel walking the instances in another order than the visiting
@@ -66,7 +69,8 @@
    -check runs, instead of the batches, the kernel probe (`probe` below): each thread's kernel
    alone, single-threaded, on values that tell every access apart, its results and stores
    checked exactly, then on 0s and 1s whose four outcomes have distinct counts, the histogram
-   checked bin by bin (exit 3 if not; K a multiple of 10), printing `CHECK <test> w=<w> ok`.
+   checked bin by bin, and each instance's outcome as count() pairs it checked against the
+   fixture's (exit 3 if not; K a multiple of 10), printing `CHECK <test> w=<w> ok`.
    Each batch stops after whole rounds, when it has at least n instances or has run t seconds,
    and prints
      LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
@@ -104,8 +108,9 @@ struct cfg {
   const char *label;
   int selftest;        /* the negative controls: 1 drops a result record, 2 writes 0x100, 3 breaks the
                           visiting order, 4 expects each worker on another CPU, 5 leaves a location
-                          1 after the reset, 6 bins outcomes with r0 and r1 swapped, 7 pairs an
-                          instance's r0 with the next instance's r1 */
+                          1 after the reset, 6 bins outcomes with r0 and r1 swapped, 7, 8 and 9 pair
+                          an instance's r0 with the r1 of the next instance, of the one visited at
+                          its index, and of its neighbour (i ^ 1) */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -157,6 +162,7 @@ struct batch {
   int stop;
   int error;
   int quit;                       /* the round barrier's decision: stop or error, at its release */
+  unsigned char *outc;            /* the probe's pairing check: count() records each instance's outcome */
   uint64_t rng;
   uint64_t counts[4];
   size_t rounds, instances;
@@ -372,7 +378,8 @@ static void count(struct batch *b) {
   const size_t K = b->c->K;
   for (size_t i = 0; i < K; i++) {
     const int st = b->c->selftest;
-    uint64_t r0 = b->res0[i], r1 = b->res1[st == 7 ? (i + 1) % K : st == 8 ? b->visit[i] : i];
+    uint64_t r0 = b->res0[i],
+             r1 = b->res1[st == 7 ? (i + 1) % K : st == 8 ? b->visit[i] : st == 9 && (i ^ 1) < K ? i ^ 1 : i];
     if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "[claim engine.records] an instance has no result record", i); return; }
     /* The whole register, before it is read as an outcome: a load returning 0x100 is no 0. */
     if (r0 > 1 || r1 > 1) { fail(b, "[claim engine.range] a result outside {0, 1}", i); return; }
@@ -383,6 +390,8 @@ static void count(struct batch *b) {
     }
     /* The tally (the bins control, -selftest bins, swaps its arguments). */
     b->counts[b->c->selftest == 6 ? outcome(r1, r0) : outcome(r0, r1)]++;
+    /* The probe's record of the pairing: the instance's own two results, written out. */
+    if (b->outc) b->outc[i] = (unsigned char)(2 * r0 + r1);
   }
   b->rounds++;
   b->instances += K;
@@ -532,14 +541,17 @@ static int run_batch(const struct cfg *c, const struct test *t) {
    narrowed or widened load, a byte moved, a result in the wrong slot or of the wrong location
    shows). The results must be exactly the values loaded (zero-extended at the width; MP data 8
    bytes), the loaded locations unchanged, and the stores exactly 1 at the width.
-   The bins pass: each instance loads 0 or 1 (MP flag and data; SB each thread's load) by an
-   assignment that gives the four outcomes 00, 01, 10, 11 distinct counts, which also change if
-   either result array is shifted by one instance or the second result is taken at the visit
-   index (res1[visit[i]]: the pass runs in the values pass's visiting order); the round's records
-   are then tallied by count(), the tally of the real rounds (every location set to 1, as a
-   round publishes it), and its histogram must hold exactly those counts in those bins, and the
-   relaxed bin its outcome's: bins swapped or mislabelled, or results paired across instances,
-   show. */
+   The bins and pairing passes (bpass()): each instance loads 0 or 1 (MP flag and data; SB each
+   thread's load) by an assignment of outcomes, the kernels run in the values pass's visiting
+   order, their records are checked, and count(), the tally of the real rounds, tallies them
+   (every location set to 1, as a round publishes it), recording each instance's outcome as it
+   pairs its two results, which must be the instance's assigned one. The bins pass's assignment
+   gives the four outcomes 00, 01, 10, 11 distinct counts, and the histogram must hold exactly
+   those counts in those bins, and the relaxed bin its outcome's: bins swapped or mislabelled
+   show. Pairing pass p (for each p with 2^p < K) assigns instance i the outcome 11 if bit p of i
+   is set, else 00: over the passes, each instance's outcomes spell its own index, so count()
+   pairing r0 or r1 of instance i with any other instance's result fails some pass, whatever
+   the pairing (a shift, a neighbour swap, the visit index). */
 #define JUNK 0xA5C3A5C3A5C3A5C3ull
 static uint64_t pval(uint64_t *s, unsigned w) {
   const uint64_t x = rnd(s);
@@ -548,11 +560,52 @@ static uint64_t pval(uint64_t *s, unsigned w) {
   return v;
 }
 /* The bins pass's assignment: instance i's outcome (r0 r1, as 2 r0 + r1, written out, not by
-   outcome()): i mod 10 is 0 (00), 1-2 (01), 3-5 (11) or 6-9 (10). Pairing r0 with the next or
-   the previous instance's r1 gives 0, 3, 5, 2 or 2, 1, 3, 4 per ten (00, 01, 10, 11), not 1,
-   2, 4, 3. */
+   outcome()): i mod 10 is 0 (00), 1-2 (01), 3-5 (11) or 6-9 (10). */
 static int passign(size_t i) { const size_t j = i % 10; return j == 0 ? 0 : j < 3 ? 1 : j < 6 ? 3 : 2; }
 static const uint64_t BIT_R0[4] = {0, 0, 1, 1}, BIT_R1[4] = {0, 1, 0, 1};
+#define LD(p) (*(volatile uint64_t *)(p))
+/* One bins or pairing pass with assignment ASG (MP the reader alone; SB thread 0 and then thread
+   1, each with its own location JUNK and the other's holding its assigned load): the records
+   checked, then count() over them, each instance's outcome checked against ASG, and the
+   histogram left in b->counts. Returns 0, or 1 with WHY set. */
+static int bpass(struct batch *b, const struct test *t, const int *asg, uint64_t hi, unsigned char *outc, char *why, size_t n) {
+  const size_t K = b->c->K;
+  memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
+  for (int th = t->mp; th < 2; th++) {
+    for (size_t i = 0; i < K; i++) {
+      const int o = asg[i];
+      if (t->mp) { LD(b->loc0[i]) = BIT_R1[o]; LD(b->loc1[i]) = hi | BIT_R0[o]; }
+      else if (th == 0) { LD(b->loc0[i]) = JUNK; LD(b->loc1[i]) = hi | BIT_R0[o]; }
+      else { LD(b->loc1[i]) = JUNK; LD(b->loc0[i]) = hi | BIT_R1[o]; }
+    }
+    if (b->k) b->k(b, th); else gkern(b, th);
+  }
+  for (size_t i = 0; i < K; i++) {
+    const int o = asg[i];
+    if (b->res0[i] != BIT_R0[o] || b->res1[i] != BIT_R1[o]) {
+      snprintf(why, n, "[claim engine.kernels] the bins pass recorded %#llx,%#llx (want %llu,%llu), instance %zu",
+               (unsigned long long)b->res0[i], (unsigned long long)b->res1[i], (unsigned long long)BIT_R0[o],
+               (unsigned long long)BIT_R1[o], i);
+      return 1;
+    }
+  }
+  for (size_t i = 0; i < K; i++) { LD(b->loc0[i]) = 1; LD(b->loc1[i]) = 1; }
+  memset(b->counts, 0, sizeof b->counts);
+  memset(outc, 0xFF, K);
+  b->instances = b->rounds = 0;
+  clock_gettime(CLOCK_MONOTONIC, &b->t0);
+  b->outc = outc;
+  count(b);
+  b->outc = 0;
+  if (b->error) { snprintf(why, n, "[relay] count() refused the bins pass's records (above)"); return 1; }
+  for (size_t i = 0; i < K; i++)
+    if (outc[i] != asg[i]) {
+      snprintf(why, n, "[claim engine.pairing] count() tallied instance %zu as %d%d, but its own results are %d%d", i,
+               outc[i] >> 1, outc[i] & 1, asg[i] >> 1, asg[i] & 1);
+      return 1;
+    }
+  return 0;
+}
 static int probe(const struct cfg *c, const struct test *t) {
   struct batch *b = new_batch(c, t);
   if (!b) return 3;
@@ -562,7 +615,6 @@ static int probe(const struct cfg *c, const struct test *t) {
   uint64_t s = c->seed * 0x2545F4914F6CDD1Dull + 7;
   uint64_t *v0 = malloc(K * sizeof *v0), *v1 = malloc(K * sizeof *v1);
   if (!v0 || !v1) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
-#define LD(p) (*(volatile uint64_t *)(p))
 #define PFAIL(...) do { if (!why[0]) snprintf(why, sizeof why, __VA_ARGS__); } while (0)  /* [relay] each caller names its claim */
   /* The values pass. MP: v1 the flag's (at the width), v0 the data's (8 bytes); SB: v0 thread
      1's load (of x, loc0), v1 thread 0's (of y, loc1). */
@@ -606,50 +658,22 @@ static int probe(const struct cfg *c, const struct test *t) {
       }
     }
   }
-  /* The bins pass: MP the reader alone; SB thread 0 and then thread 1, each with its own
-     location JUNK and the other's holding its assigned load; every instance, in the values
-     pass's visiting order (not the identity), so that a tally pairing by visit index shows. */
+  /* The bins pass, then the pairing passes, in the values pass's visiting order. */
   uint64_t want[4] = {0}, bins[4] = {0};
-  for (size_t i = 0; i < K; i++) want[passign(i)]++;
-  memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
-  for (int th = t->mp; th < 2 && !why[0]; th++) {
-    for (size_t i = 0; i < K; i++) {
-      const int o = passign(i);
-      if (t->mp) { LD(b->loc0[i]) = BIT_R1[o]; LD(b->loc1[i]) = hi | BIT_R0[o]; }
-      else if (th == 0) { LD(b->loc0[i]) = JUNK; LD(b->loc1[i]) = hi | BIT_R0[o]; }
-      else { LD(b->loc1[i]) = JUNK; LD(b->loc0[i]) = hi | BIT_R1[o]; }
-    }
-    if (b->k) b->k(b, th); else gkern(b, th);
-  }
-  for (size_t i = 0; i < K && !why[0]; i++) {
-    const int o = passign(i);
-    if (b->res0[i] != BIT_R0[o] || b->res1[i] != BIT_R1[o])
-      PFAIL("[claim engine.kernels] the bins pass recorded %#llx,%#llx (want %llu,%llu), instance %zu", (unsigned long long)b->res0[i],
-            (unsigned long long)b->res1[i], (unsigned long long)BIT_R0[o], (unsigned long long)BIT_R1[o], i);
-  }
-  /* The production tally: count() over the round's records, every location published. */
-  if (!why[0]) {
-    for (size_t i = 0; i < K; i++) { LD(b->loc0[i]) = 1; LD(b->loc1[i]) = 1; }
-    memset(b->counts, 0, sizeof b->counts);
-    b->instances = b->rounds = 0;
-    clock_gettime(CLOCK_MONOTONIC, &b->t0);
-    count(b);
-    if (b->error) PFAIL("[relay] count() refused the bins pass's records (above)");
-    for (int k = 0; k < 4; k++) bins[k] = b->counts[k];
-  }
+  int *asg = malloc(K * sizeof *asg);
+  unsigned char *outc = malloc(K ? K : 1);
+  if (!asg || !outc) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
+  for (size_t i = 0; i < K; i++) want[asg[i] = passign(i)]++;
   for (int k = 0; k < 4 && !why[0]; k++)
     for (int j = 0; j < k; j++)
       if (want[j] == want[k]) PFAIL("[harness] the bins pass's counts are not distinct (K %zu)", K);
-  /* The assignment's own check: r1 shifted by one instance either way, or taken at the visit
-     index (res1[visit[i]]), changes the counts. */
-  for (int d = 0; d < 3 && !why[0]; d++) {
-    uint64_t sh[4] = {0};
-    for (size_t i = 0; i < K; i++) {
-      const size_t i1 = d == 0 ? (i + 1) % K : d == 1 ? (i + K - 1) % K : b->visit[i];
-      sh[2 * BIT_R0[passign(i)] + BIT_R1[passign(i1)]]++;
-    }
-    if (!memcmp(sh, want, sizeof sh)) PFAIL("[harness] the bins pass's counts do not change under pairing %d (K %zu)", d, K);
+  if (!why[0] && !bpass(b, t, asg, hi, outc, why, sizeof why))
+    for (int k = 0; k < 4; k++) bins[k] = b->counts[k];
+  for (unsigned p = 0; !why[0] && ((size_t)1 << p) < K; p++) {
+    for (size_t i = 0; i < K; i++) asg[i] = (i >> p) & 1 ? 3 : 0;
+    bpass(b, t, asg, hi, outc, why, sizeof why);
   }
+  free(asg); free(outc);
   for (int k = 0; k < 4 && !why[0]; k++)
     if (bins[k] != want[k])
       PFAIL("[claim engine.bins] bin %d%d holds %llu instances, want %llu", k >> 1, k & 1, (unsigned long long)bins[k],
@@ -664,12 +688,26 @@ static int probe(const struct cfg *c, const struct test *t) {
   return 0;
 }
 
-static size_t gcd(size_t a, size_t b) { while (b) { size_t r = a % b; a = b; b = r; } return a; }
+static unsigned long long gcd(unsigned long long a, unsigned long long b) {
+  while (b) { unsigned long long r = a % b; a = b; b = r; }
+  return a;
+}
+/* The engine's rules for a configuration (K, stride, line, delay), from matrix.py's ENGINE_RULES
+   (litmus.sh writes the header with `matrix.py litmus-rules-h`): the one source of them, which
+   the verdicts check every plan and result against too. */
+#include "litmus_rules.h"
+/* A decimal number, all of V (digits only, at most 19 of them). */
+static int num(const char *v, unsigned long long *x) {
+  size_t n = strlen(v);
+  if (n == 0 || n > 19 || strspn(v, "0123456789") != n) return 0;
+  *x = strtoull(v, 0, 10);
+  return 1;
+}
 
 static int usage(void) {
   fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair|swap] TEST...\n");
   return 2;
 }
 
@@ -677,6 +715,7 @@ int main(int argc, char **argv) {
   struct cfg c = {.K = 256, .n = 1000000, .line = 64, .stride = 1, .width = 8, .shuf = 1,
                   .warm = 1, .cpu = {0, 1}, .secs = 1.0, .seed = 1, .label = "-"};
   int i = 1, check = 0;
+  unsigned long long K = c.K, stride = c.stride, line = c.line, d0 = 0, d1 = 0;
   if (argc == 2 && !strcmp(argv[1], "-hwcap")) {
     unsigned long h = getauxval(AT_HWCAP);
     printf("# hwcap atomics %d lrcpc %d\n", !!(h & (1ul << 8)), !!(h & (1ul << 15)));
@@ -690,13 +729,13 @@ int main(int argc, char **argv) {
     const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
     if (!strcmp(o, "-check")) { check = 1; i--; continue; }
     if (!v) return usage();
-    if (!strcmp(o, "-K")) c.K = strtoul(v, 0, 10);
+    if (!strcmp(o, "-K")) { if (!num(v, &K)) return usage(); }
     else if (!strcmp(o, "-order")) {
       if (!strcmp(v, "seq")) c.shuf = 0; else if (!strcmp(v, "shuf")) c.shuf = 1; else return usage();
-    } else if (!strcmp(o, "-stride")) c.stride = (unsigned)strtoul(v, 0, 10);
+    } else if (!strcmp(o, "-stride")) { if (!num(v, &stride)) return usage(); }
     else if (!strcmp(o, "-warm")) {
       if (!strcmp(v, "none")) c.warm = 0; else if (!strcmp(v, "rd")) c.warm = 1; else return usage();
-    } else if (!strcmp(o, "-line")) c.line = strtoul(v, 0, 10);
+    } else if (!strcmp(o, "-line")) { if (!num(v, &line)) return usage(); }
     else if (!strcmp(o, "-cpus")) { if (sscanf(v, "%d,%d", &c.cpu[0], &c.cpu[1]) != 2) return usage(); }
     else if (!strcmp(o, "-n")) c.n = strtoul(v, 0, 10);
     else if (!strcmp(o, "-t")) c.secs = atof(v);
@@ -709,19 +748,22 @@ int main(int argc, char **argv) {
       else if (!strcmp(v, "reset")) c.selftest = 5; else if (!strcmp(v, "bins")) c.selftest = 6;
       else if (!strcmp(v, "pair")) c.selftest = 7;
       else if (!strcmp(v, "visitpair")) c.selftest = 8;
+      else if (!strcmp(v, "swap")) c.selftest = 9;
       else return usage();
     }
     else if (!strcmp(o, "-delay")) {
-      if (sscanf(v, "%u:%u", &c.delay[0], &c.delay[1]) != 2) return usage();
+      char a[24], b[24];
+      const char *colon = strchr(v, ':');
+      if (!colon || (size_t)(colon - v) >= sizeof a || strlen(colon + 1) >= sizeof b) return usage();
+      memcpy(a, v, (size_t)(colon - v)); a[colon - v] = 0; strcpy(b, colon + 1);
+      if (!num(a, &d0) || !num(b, &d1)) return usage();
     }
     else return usage();
   }
-  if (i >= argc || c.K == 0 || c.line < 8 || (c.line & (c.line - 1)) || widx(c.width) < 0 ||
-      c.cpu[0] == c.cpu[1] || c.stride == 0 || gcd(c.stride, c.K) != 1 || (check && c.K % 10)) {
-    if (i < argc && c.K && c.stride && gcd(c.stride, c.K) != 1)
-      fprintf(stderr, "litmus: [harness] stride %u is not coprime to K = %zu\n", c.stride, c.K);
-    return usage();
-  }
+  const char *rule = litmus_rule_broken(K, stride, line, d0, d1);
+  if (rule) { fprintf(stderr, "litmus: [harness] the configuration breaks the engine rule %s\n", rule); return usage(); }
+  c.K = (size_t)K; c.stride = (unsigned)stride; c.line = (size_t)line; c.delay[0] = (unsigned)d0; c.delay[1] = (unsigned)d1;
+  if (i >= argc || widx(c.width) < 0 || c.cpu[0] == c.cpu[1] || (check && c.K % 10)) return usage();
   cpu_set_t avail;
   if (sched_getaffinity(0, sizeof avail, &avail) ||
       !CPU_ISSET(c.cpu[0], &avail) || !CPU_ISSET(c.cpu[1], &avail)) {

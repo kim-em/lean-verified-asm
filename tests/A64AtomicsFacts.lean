@@ -21,8 +21,9 @@ decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated
 * `FLOW`: `b`, `b.CC` (the condition, `al` and `nv` included), `cbz`, `cbnz`, `tbz`, `tbnz`,
   `bl`, `blr`, `br`, `ret`, `trap` (`brk`, `udf`), `undecoded`, or `-` for an instruction that
   falls through; `TARGET`: a direct branch's target, as a section offset;
-* `REG` and `BIT`: the register a `cbz`, `cbnz`, `tbz` or `tbnz` tests (its architectural name,
-  `xN`, or `zr`) and the bit a `tbz` or `tbnz` tests;
+* `REG` and `BIT`: the register a `cbz`, `cbnz`, `tbz` or `tbnz` tests, or a `ret` returns
+  through (its architectural name, `xN`, or `zr`; `x30` for `retaa` and `retab`), and the bit a
+  `tbz` or `tbnz` tests;
 * `WRITES`: the general-purpose registers the instruction writes, by architectural name (`xN`,
   for a write to `wN` too; `AArch64Asm.Frame.Writes.ofInstr`), and `sp`, comma-separated;
 * `STATUS`: a store-exclusive's status register (`xN` or `zr`);
@@ -84,7 +85,8 @@ def flow (addr : Nat) {w : RegWidth} : Operation w → List String
   | .BL t => ["bl", target addr t, "-", "-"]
   | .BLR _ | .BLR_tlsdesc _ _ => ["blr", "-", "-", "-"]
   | .BR _ => ["br", "-", "-", "-"]
-  | .RET _ | .RETA _ => ["ret", "-", "-", "-"]
+  | .RET r => ["ret", "-", regZr r, "-"]
+  | .RETA _ => ["ret", "-", "x30", "-"]
   | .BRK _ | .UDF _ => ["trap", "-", "-", "-"]
   | _ => ["-", "-", "-", "-"]
 

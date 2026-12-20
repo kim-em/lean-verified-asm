@@ -15,36 +15,45 @@
 # `a64-atomics-facts` (tests/A64AtomicsFacts.lean), which decodes every word of each function
 # symbol's extent (its ELF value and size; an instruction past it belongs to no function, and a
 # run of zero words is decoded like any other, as udf #0) with our AArch64 decoder, and prints
-# each instruction's text, control flow, branch target and tested register, written registers
-# (architectural: w and x alike) and store-exclusive status register, and whether a branch
-# relocation lies on it. Each function is reduced to its key:
+# each instruction's text, control flow, branch target and tested register (a ret's too), written
+# registers (architectural: w and x alike) and store-exclusive status register, and whether a
+# branch relocation lies on it. Each function is analysed by one forward dataflow over its
+# decoded control flow (analyse()): each register's provenance (a store-exclusive's status, with
+# what the branches on it have established: failed, succeeded or either; x30 the caller's return
+# address at the entry; anything else), refined on each edge of a cbz, cbnz, tbz or tbnz, an edge
+# no provenance can take being infeasible; and the store-exclusives whose failure a branch has
+# established since the last load-exclusive. The words it reaches and its feasible edges give the
+# paths. Each function is reduced to its key:
 #   - the access sequence, in program order: every load, store (exclusive, ordered, LSE or
 #     plain), `clrex` and barrier, as its mnemonic (size suffix included), the architectural
 #     width of each data register (w or x), a barrier's operand (dmb ish against ishld), and for
 #     an LSE load-operate or swap whether its destination is the zero register (the `st<op>`
 #     aliases read as `ld<op>` with a zero destination); register numbers and every other
 #     instruction left out;
-#   - the loop shape: the number of retry edges: backward branches to a load-exclusive taken
-#     when the last store-exclusive before them failed (cbnz on its status register, or tbnz on
-#     its bit 0, with no write to that register between them). Every reachable, takeable
-#     back-edge to a load-exclusive must be one: any other (a cmp and b.ne, a status register
-#     overwritten) is refused, as not proven to be a retry;
+#   - the loop shape: the number of retry edges: the DFS back-edges from the entry inside a
+#     strongly connected component with an exclusive in it (a cycle re-entering the exclusive
+#     sequence, wherever its branch lands), each proven only if the dataflow shows it taken only
+#     when a store-exclusive failed (a cbnz, or tbnz on bit 0, on a register holding only failed
+#     statuses on every path to it). An unproven one (a cmp and b.ne, a status register
+#     overwritten, a branch whose status is known 0 there) is refused;
 #   - calls: the number of bl, blr and br instructions, of branch relocations (CALL26, JUMP26,
 #     CONDBR19 and TSTBR14: a branch to another section or symbol), and of branches whose
 #     resolved target is outside the function's extent (one per address);
-#   - the paths (its control flow from the entry: each instruction to the next, a branch to its
-#     target too, or only, for b; ret, br and a branch out of the function end a path, and so
-#     does a trap, brk or udf, which must not be reached, and a word the decoder refuses, which
-#     must not be reached either): every
-#     access and barrier must lie on a path from the entry, and every barrier on every path from
-#     the entry to an end (so that a fence's dmb cannot be branched over); no instruction the
-#     entry reaches may fall through the end of the extent (a missing ret), and a ret must be
-#     reached; and the loop shape counts only back-edges the entry reaches and the branch can
-#     take. b, b.al and b.nv are always taken (A64 executes NV as AL), and so are cbz and tbz on
-#     the zero register; cbnz and tbnz on it never.
+#   - the paths (its feasible control flow from the entry: each instruction to the next, a branch
+#     to its target too, or only, for b; ret, br and a branch out of the function end a path, and
+#     so does a trap, brk or udf, which must not be reached, and a word the decoder refuses, which
+#     must not be reached either): every access and barrier must lie on a path from the entry,
+#     every barrier on every path from the entry to an end (so that a fence's dmb cannot be
+#     branched over), and so must every access, but a compare-exchange's store-exclusive, clrex
+#     and writeback of the expected value, which are conditional; no instruction the entry reaches
+#     may fall through the end of the extent (a missing ret), a ret must be reached, and every
+#     reached return must be a ret through x30 with x30 unwritten on every path to it; outside a
+#     weak compare-exchange, no store-exclusive's established failure may reach a return without
+#     a new load-exclusive. b, b.al and b.nv are always taken (A64 executes NV as AL), and so
+#     are cbz and tbz on the zero register; cbnz and tbnz on it never.
 # The retry expectation comes from the instruction family, not the other side: a function with a
-# load-exclusive has exactly one back-edge to one, unless its row is a weak compare-exchange,
-# which has none; a function without one has none. Both sides must meet it, have no call, and
+# load-exclusive has exactly one retry edge, unless its row is a weak compare-exchange, which has
+# none (its store failure exits); a function without one has none. Both sides must meet it, have no call, and
 # have equal keys, exactly, with every access reachable and every barrier on every path. Each
 # row gives a ledger line `RUN gcc ROW@gcc-VERSION - done
 # insns=OURS,GCC|fail WHY`, and `matrix.py join gcc` must find every row done, with its evidence.
@@ -69,7 +78,11 @@
 # load and a run of zero words before one (a reachable trap), an hlt before a load (a word the
 # decoder refuses), an exchange retrying with tbz on its status (on success, not failure), an
 # exchange whose status register is overwritten through its x name before the cbnz, an exchange
-# and a weak compare-exchange retrying with cmp and b.ne (unproven retry edges), an 8-byte load's
+# and a weak compare-exchange retrying with cmp and b.ne (unproven retry edges), an exchange whose
+# failed store exits at a cbnz just before its retry (the retry never taken on failure), a weak
+# compare-exchange whose store failure branches back before its load-exclusive (a retry cycle),
+# a load a cbz branches around (an access not on every path), returns through x0 and after x30
+# is overwritten (return register), an 8-byte load's
 # register as w (width), a byte ldxrb as ldxrh (size
 # suffix), an ldadda's destination the zero register (zero destination), a strong
 # compare-exchange exiting on a store failure and an LSE-path fetch_nand without its back-edge
@@ -136,8 +149,7 @@ LDX = re.compile(r'^ld(a?)x[rp][bh]?$')
 COND = {'cbz', 'cbnz', 'tbz', 'tbnz'}
 
 def keys(facts):
-    """a64-atomics-facts' output for an object -> {function: (sequence tuple, proven retry
-    edges, all retry edges, calls, words, dead, skipped, fall, noret, traps, undecoded)}. A
+    """a64-atomics-facts' output for an object -> {function: its key and findings (a dict)}. A
     function is its ELF symbol's extent, every word of it decoded: a branch to a word outside it
     is a call."""
     fns, cur = {}, None
@@ -150,26 +162,19 @@ def keys(facts):
             a, text, cf, t, r, bit, w, st, rel = x[1:]
             mn, _, ops = text.partition(' ')
             cur[1].append(dict(a=int(a), mn=mn, ops=ops, cf=cf, t=None if t == '-' else int(t), r=r, bit=bit,
-                               w=set() if w == '-' else set(w.split(',')), st=st, reloc=rel == '1'))
+                               w=set() if w == '-' else set(w.split(',')) - {'sp'}, st=st, reloc=rel == '1'))
     out = {}
     for fn, (lo, mine) in fns.items():
         at = {x['a']: x for x in mine}
-        live, dead, skipped, fall, edges, noret, traps, undec = paths(mine, at, lo)
-        seq, back, every, calls = [], 0, 0, set()
+        k = analyse(mine, at, lo)
+        seq, calls = [], set()
         for x in mine:
             a, mn, ops = x['a'], x['mn'], x['ops']
             if x['reloc'] or x['cf'] in ('bl', 'blr', 'br'): calls.add(a); continue
             if x['cf'] == 'b' or x['cf'].startswith('b.') or x['cf'] in COND:
                 # A branch to a word outside the function's extent (a tail call to a helper,
                 # with no relocation) counts as a call.
-                if x['t'] not in at: calls.add(a); continue
-                # Every back-edge to a load-exclusive the entry reaches and the branch can take
-                # is a retry edge; it is proven only if it is taken when the store-exclusive
-                # before it failed, and an unproven one fails the comparison.
-                tg = x['t']
-                if a in live and tg in edges[a] and tg < a and LDX.match(at[tg]['mn']):
-                    every += 1
-                    back += on_failure(mine, tg, x)
+                if x['t'] not in at: calls.add(a)
                 continue
             regs = re.findall(r'\b([wx])(?:\d+|zr)\b', ops.split('[')[0])
             zero = re.findall(r'\b[wx](\d+|zr)\b', ops.split('[')[0])
@@ -184,45 +189,114 @@ def keys(facts):
                 tok = f'{mn}:{"".join(regs)}'
                 if re.fullmatch(LSE_OP, mn): tok += ':zd' if zero[1] == 'zr' else ':rd'
                 seq.append(tok)
-        out[fn] = (tuple(seq), back, every, len(calls), len(at), dead, skipped, fall, noret, traps, undec)
+        k.update(seq=tuple(seq), calls=len(calls), words=len(at))
+        out[fn] = k
     return out
 
 ACCESS = re.compile(r'^(ld|st|cas|swp|clrex|dmb|dsb|isb)')
-
-def on_failure(mine, tg, br):
-    """Whether the branch BR (to TG) is taken when the last store-exclusive between TG and it
-    failed: cbnz on its status register, or tbnz on that register's bit 0, no instruction between
-    them writing the register (by its architectural name: a write to xN is one to wN)."""
-    insns = [x for x in mine if tg <= x['a'] < br['a']]
-    st = [i for i, x in enumerate(insns) if x['st'] != '-']
-    if not st: return False
-    s = insns[st[-1]]['st']
-    if s == 'zr' or any(s in x['w'] for x in insns[st[-1] + 1:]): return False
-    return br['r'] == s and (br['cf'] == 'cbnz' or (br['cf'] == 'tbnz' and br['bit'] == '0'))
-
 FALL, OUT = 'fall', 'out'   # a successor past the function's extent: falling through it, a branch
+OTHER, LR = 'other', 'lr'   # a register's provenance: anything else; the caller's return address
 
-def paths(mine, at, lo):
-    """The function's control flow, from the decoded words (each to the next, a branch to its
-    target as well, or only, as its encoding says; ret, br, a branch out of the function, a trap
-    (brk, udf) and an undecoded word end a path, and so does falling through the end of its
-    extent, which is a failure): the words the entry reaches (LIVE), the accesses and barriers it
-    does not reach, the barriers some path from the entry to an end avoids, the reached words that
-    fall through the extent's end (the last three as 'mnemonic+offset'), the edges, whether no ret
-    is reached, the reached traps and the reached undecoded words."""
+def refine(v, c):
+    """A register's provenance V (a set of OTHER, LR and (store-exclusive, outcome) tokens, the
+    outcome '?', 'ok' or 'fail') on an edge taken when the register is nonzero (C True), zero
+    (False), has a bit above bit 0 set ('high': a status register, 0 or 1, never has), or
+    whatever it holds (None): a status is 1 on failure and 0 on success. None if no token can
+    take the edge."""
+    if c is None: return v
+    out = set()
+    for t in v:
+        if not isinstance(t, tuple): out.add(t); continue
+        s, o = t
+        if c is True and o != 'ok': out.add((s, 'fail'))
+        elif c is False and o != 'fail': out.add((s, 'ok'))
+    return frozenset(out) or None
+
+def analyse(mine, at, lo):
+    """The function's control flow and data flow, from the decoded words, as one forward
+    dataflow from the entry. The state at a word: each register's provenance (refine()), x30
+    holding the caller's return address (LR) at the entry, and the store-exclusives whose failure
+    a branch has established since the last load-exclusive (pending). A store-exclusive sets its
+    status register to its own token, any other write to a register (by its architectural name:
+    xN for wN too) makes it OTHER; a cbz, cbnz, tbz or tbnz refines the register it tests on
+    each edge, and an edge no token can take is infeasible, as are cbnz and tbnz on the zero
+    register's target and cbz and tbz's fall-through. Each word goes to the next, a branch to its
+    target too, or only, as its encoding says; ret, br, a branch out of the function, a trap
+    (brk, udf) and an undecoded word end a path, and so does falling through the end of the
+    extent, which is a failure. Returns the findings: the words the dataflow reaches, its
+    feasible edges, retry edges (a DFS back-edge inside a cycle with an exclusive in it: all, and
+    those proven taken only when a store-exclusive failed), the accesses and barriers no path
+    reaches, those some path to an end avoids, the reached words that fall through the extent's
+    end, whether no ret is reached, the returns not through x30 holding the caller's return
+    address, the returns a store-exclusive's failure reaches with no load-exclusive since, and the
+    reached traps and undecoded words (each as 'mnemonic+offset')."""
     nxt = {mine[i]['a']: mine[i + 1]['a'] for i in range(len(mine) - 1)}
-    def succ(x):
+    def get(s, r): return s.get(r, frozenset([OTHER]))
+    def out(x, s):
+        """X's feasible edges from state S: [(successor, state, proven)], proven when the edge is
+        taken only when a store-exclusive failed."""
         a, cf = x['a'], x['cf']
+        s = dict(s)
+        if LDX.match(x['mn']): s['#pend'] = frozenset()
+        for r in x['w']: s[r] = frozenset([(a, '?')]) if r == x['st'] else frozenset([OTHER])
         if cf in ('ret', 'br', 'trap', 'undecoded'): return []
-        tk = x['t'] if x['t'] in at else OUT
+        fall, tk = nxt.get(a, FALL), x['t'] if x['t'] in at else OUT
         k = taken(x)
-        if k == 'always': return [tk]
-        if k == 'never': return [nxt.get(a, FALL)]
-        return [nxt.get(a, FALL), tk] if k == 'cond' else [nxt.get(a, FALL)]
-    edges = {x['a']: succ(x) for x in mine}
-    stop = {x['a'] for x in mine if x['cf'] in ('trap', 'undecoded')}
+        if k == 'always': return [(tk, s, False)]
+        if k == 'never' or k is None: return [(fall, s, False)]
+        if cf.startswith('b.'): return [(fall, s, False), (tk, s, False)]
+        if cf in ('cbz', 'cbnz') or x['bit'] == '0':
+            nz = cf in ('cbnz', 'tbnz')
+            conds = ((tk, nz), (fall, not nz))
+        else:
+            conds = ((tk, 'high'), (fall, None)) if cf == 'tbnz' else ((tk, None), (fall, 'high'))
+        e = []
+        for dest, c in conds:
+            w = refine(get(s, x['r']), c)
+            if w is None: continue
+            t = dict(s); t[x['r']] = w
+            if c is True:
+                t['#pend'] = s.get('#pend', frozenset()) | {q[0] for q in w if isinstance(q, tuple)}
+            e.append((dest, t, dest == tk and all(isinstance(q, tuple) and q[1] == 'fail' for q in w)))
+        return e
+    def join(a, b):
+        if a is None: return b
+        return {r: (a.get(r, frozenset() if r == '#pend' else frozenset([OTHER])) |
+                    b.get(r, frozenset() if r == '#pend' else frozenset([OTHER]))) for r in set(a) | set(b)}
+    state = {}
+    if lo in at:
+        state[lo] = {'x30': frozenset([LR])}
+        todo = [lo]
+        while todo:
+            a = todo.pop()
+            for d, s, _ in out(at[a], state[a]):
+                if d in (FALL, OUT): continue
+                j = join(state.get(d), s)
+                if j != state.get(d): state[d] = j; todo.append(d)
+    live = set(state)
+    edges, proven = {}, set()
+    for a in live:
+        es = out(at[a], state[a])
+        edges[a] = list(dict.fromkeys(d for d, _, _ in es))
+        for d, _, p in es:
+            if p and all(p2 for d2, _, p2 in es if d2 == d): proven.add((a, d))
+    # The retry edges: DFS back-edges from the entry inside a strongly connected component that
+    # has an exclusive (a load- or store-exclusive) in it, wherever they land.
+    back_edges, color = [], {}
+    if lo in live:
+        stack = [(lo, iter(edges[lo]))]; color[lo] = 1
+        while stack:
+            a, it = stack[-1]
+            d = next(it, None)
+            if d is None: color[a] = 2; stack.pop(); continue
+            if d in (FALL, OUT): continue
+            if color.get(d) == 1: back_edges.append((a, d))
+            elif d not in color: color[d] = 1; stack.append((d, iter(edges[d])))
+    comp = scc(live, edges)
+    excl = {comp[a] for a in live if LDX.match(at[a]['mn']) or at[a]['st'] != '-'}
+    retry = [(a, d) for a, d in back_edges if comp[a] == comp[d] and comp[a] in excl]
     def reach(avoid):
-        seen, todo, end = set(), [lo] if lo in at and lo != avoid else [], False
+        seen, todo, end = set(), [lo] if lo in live and lo != avoid else [], False
         while todo:
             a = todo.pop()
             if a in seen: continue
@@ -230,17 +304,45 @@ def paths(mine, at, lo):
             for b in edges[a]:
                 if b in (FALL, OUT): end = True
                 elif b != avoid and b not in seen: todo.append(b)
-            if not edges[a] and a not in stop: end = True
-        return seen, end
-    live, _ = reach(None)
-    acc = [(x['a'], x['mn']) for x in mine if ACCESS.match(x['mn'])]
-    dead = [f'{mn}+{a - lo}' for a, mn in acc if a not in live]
-    skipped = [f'{mn}+{a - lo}' for a, mn in acc if a in live and mn in ('dmb', 'dsb', 'isb') and reach(a)[1]]
-    fall = [f'{x["mn"]}+{x["a"] - lo}' for x in mine if x['a'] in live and FALL in edges[x['a']]]
-    noret = not any(x['cf'] == 'ret' and x['a'] in live for x in mine)
-    traps = [f'{x["mn"]}+{x["a"] - lo}' for x in mine if x['a'] in live and x['cf'] == 'trap']
-    undec = [f'+{x["a"] - lo}' for x in mine if x['a'] in live and x['cf'] == 'undecoded']
-    return live, dead, skipped, fall, edges, noret, traps, undec
+            if not edges[a] and at[a]['cf'] not in ('trap', 'undecoded'): end = True
+        return end
+    def tag(x): return f'{x["mn"]}+{x["a"] - lo}'
+    acc = [x for x in mine if ACCESS.match(x['mn'])]
+    rets = [x for x in mine if x['a'] in live and x['cf'] == 'ret']
+    return dict(
+        every=len(retry), back=sum(e in proven for e in retry),
+        dead=[tag(x) for x in acc if x['a'] not in live],
+        avoided=[(x['mn'], tag(x)) for x in acc if x['a'] in live and reach(x['a'])],
+        fall=[tag(x) for x in mine if x['a'] in live and FALL in edges[x['a']]],
+        noret=not rets,
+        badret=[tag(x) for x in rets if x['r'] != 'x30' or get(state[x['a']], 'x30') != frozenset([LR])],
+        pending=[tag(x) for x in rets if state[x['a']].get('#pend')],
+        traps=[tag(x) for x in mine if x['a'] in live and x['cf'] == 'trap'],
+        undec=[f'+{x["a"] - lo}' for x in mine if x['a'] in live and x['cf'] == 'undecoded'])
+
+def scc(nodes, edges):
+    """Tarjan's strongly connected components of the graph: {node: component id}."""
+    index, low, on, st, comp, n = {}, {}, set(), [], {}, [0]
+    for v0 in sorted(nodes):
+        if v0 in index: continue
+        work = [(v0, iter([d for d in edges[v0] if d in nodes]))]
+        index[v0] = low[v0] = n[0]; n[0] += 1; st.append(v0); on.add(v0)
+        while work:
+            v, it = work[-1]
+            w = next(it, None)
+            if w is not None:
+                if w not in index:
+                    index[w] = low[w] = n[0]; n[0] += 1; st.append(w); on.add(w)
+                    work.append((w, iter([d for d in edges[w] if d in nodes])))
+                elif w in on: low[v] = min(low[v], index[w])
+                continue
+            work.pop()
+            if work: low[work[-1][0]] = min(low[work[-1][0]], low[v])
+            if low[v] == index[v]:
+                while True:
+                    w = st.pop(); on.discard(w); comp[w] = v
+                    if w == v: break
+    return comp
 
 def taken(x):
     """Whether a decoded branch is always taken, never taken, or either ('cond'; None if it is
@@ -280,28 +382,36 @@ def compare(matrix, ours_od, gcc_ods, comp):
         if len(where) > 1: print(f'{case} fail [claim gcc.unique-peer] duplicate GCC peer: {n} in the {" and ".join(where)} objects'); continue
         if where != [path]: print(f'{case} fail [claim gcc.peer-path] the GCC peer {n} is in the {where[0]} object, not the {path} one'); continue
         peer = gcc[path][n]
-        errs = []
-        for side, (seq, back, every, calls, _, dead, skipped, fall, noret, traps, undec) in (('ours', ours[n]), ('gcc', peer)):
-            ldx = any(LDX.match(t.split(':')[0]) for t in seq)
+        errs, cas = [], r[0].startswith('cas_')
+        for side, k in (('ours', ours[n]), ('gcc', peer)):
+            ldx = any(LDX.match(t.split(':')[0]) for t in k['seq'])
             want = 1 if ldx and r[0] != 'cas_weak' else 0
-            if every != back: errs.append(f'[claim gcc.retry] {side} has {every - back} retry edges to a load-exclusive not proven taken on its store-exclusive\'s failure')
-            elif back != want: errs.append(f'[claim gcc.retry] retry expectation: {side} has {back} back-edges to a load-exclusive, want {want}')
-            if undec: errs.append(f'[claim gcc.decode] {side}: the decoder refuses the reached words {" ".join(undec)}')
-            if calls: errs.append(f'[claim gcc.calls] calls: {side} has {calls}')
-            if dead: errs.append(f'[claim gcc.reachable] {side}: no path from the entry reaches {" ".join(dead)}')
-            if skipped: errs.append(f'[claim gcc.barrier-path] {side}: a path from the entry to the end avoids {" ".join(skipped)}')
-            if fall: errs.append(f'[claim gcc.fallthrough] {side}: {" ".join(fall)} falls through the end of the function\'s extent')
-            if noret: errs.append(f'[claim gcc.ret] {side}: no ret on a path from the entry')
-            if traps: errs.append(f'[claim gcc.trap] {side}: the trap {" ".join(traps)} is on a path from the entry')
-        if not errs and (ours[n][0], ours[n][3]) != (peer[0], peer[3]):
-            errs.append(f'{why(ours[n][0], peer[0])}: ours {" ".join(ours[n][0])} | gcc {" ".join(peer[0])}')  # [relay] why() names the claim
-        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n][4]},{peer[4]}'))  # [relay] errs are tagged
+            if k['every'] != k['back']: errs.append(f'[claim gcc.retry] {side} has {k["every"] - k["back"]} retry edges (a cycle through an exclusive) not proven taken only on a store-exclusive\'s failure')
+            elif k['back'] != want: errs.append(f'[claim gcc.retry] retry expectation: {side} has {k["back"]} retry edges, want {want}')
+            if k['pending'] and r[0] != 'cas_weak':
+                errs.append(f'[claim gcc.retry] {side}: a store-exclusive\'s failure reaches the return {" ".join(k["pending"])} with no load-exclusive since')
+            if k['undec']: errs.append(f'[claim gcc.decode] {side}: the decoder refuses the reached words {" ".join(k["undec"])}')
+            if k['calls']: errs.append(f'[claim gcc.calls] calls: {side} has {k["calls"]}')
+            if k['dead']: errs.append(f'[claim gcc.reachable] {side}: no path from the entry reaches {" ".join(k["dead"])}')
+            bars = [t for mn, t in k['avoided'] if mn in ('dmb', 'dsb', 'isb')]
+            # A compare-exchange's store-exclusive, its clrex and its writeback of the expected
+            # value are conditional; every other access is on every path.
+            accs = [t for mn, t in k['avoided'] if mn not in ('dmb', 'dsb', 'isb') and not (cas and (mn.startswith('st') or mn == 'clrex'))]
+            if bars: errs.append(f'[claim gcc.barrier-path] {side}: a path from the entry to the end avoids {" ".join(bars)}')
+            if accs: errs.append(f'[claim gcc.access-path] {side}: a path from the entry to the end avoids {" ".join(accs)}')
+            if k['fall']: errs.append(f'[claim gcc.fallthrough] {side}: {" ".join(k["fall"])} falls through the end of the function\'s extent')
+            if k['noret']: errs.append(f'[claim gcc.ret] {side}: no ret on a path from the entry')
+            if k['badret']: errs.append(f'[claim gcc.return] {side}: {" ".join(k["badret"])} does not return through x30 holding the caller\'s return address')
+            if k['traps']: errs.append(f'[claim gcc.trap] {side}: the trap {" ".join(k["traps"])} is on a path from the entry')
+        if not errs and (ours[n]['seq'], ours[n]['calls']) != (peer['seq'], peer['calls']):
+            errs.append(f'{why(ours[n]["seq"], peer["seq"])}: ours {" ".join(ours[n]["seq"])} | gcc {" ".join(peer["seq"])}')  # [relay] why() names the claim
+        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={ours[n]["words"]},{peer["words"]}'))  # [relay] errs are tagged
 
 a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
 elif a[0] == 'compare': compare(a[1], a[2], a[4:], a[3])
 elif a[0] == 'keys':
-    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k[0]), *k[1:])
+    for fn, k in sorted(keys(a[1]).items()): print(fn, ' '.join(k['seq']), {x: y for x, y in k.items() if x != 'seq'})
 PY
 py() { python3 -I "$tmp/cmp.py" "$@"; }
 
@@ -425,6 +535,17 @@ mut undecoded load.4.acquire.-.baseline 'i/^\tldar /1/\thlt #0'
 mut status-x-clobber exchange.4.relaxed.-.baseline 's/^(\tstxr w(\d+), .*)$/\1\n\tmovz x\2, #0/1'
 mut cmp-retry exchange.4.relaxed.-.baseline 's/^\tcbnz (w\d+), (\.La\d+_retry)$/\tcmp \1, #0\n\tb.ne \2/1'
 mut weak-cmp-retry cas_weak.4.relaxed.relaxed.baseline 's/^\tcbnz (w\d+), (\.La\d+)_fail$/\tcmp \1, #0\n\tb.ne \2_retry/1'
+# An exchange whose failed store exits at a cbnz on its status just before the real retry, so
+# the retry is never taken on failure (its status is known 0 there), and a weak compare-exchange
+# whose store failure branches back to its load of the expected value, before the load-exclusive
+# (a cycle through the exclusive, wherever it lands).
+mut retry-exit-first exchange.4.relaxed.-.baseline 's/^\tcbnz (w\d+), (\.La\d+_retry)$/\tcbnz \1, 1f\n\tcbnz \1, \2/1' 's/^\tret$/1:\n\tret/1'
+mut weak-retry-early cas_weak.4.relaxed.relaxed.baseline 's/^(\tldr w\d+, \[x\d+\])$/1:\n\1/1' 's/^\tcbnz (w\d+), \.La\d+_fail$/\tcbnz \1, 1b/1'
+# A load a cbz on its own register branches around (the load reachable, but not on every path
+# to the return), a return through x0, and a return after x30 is overwritten.
+mut load-cond-skip load.4.acquire.-.baseline 's/^\tldar (w\d+), (\[x\d+\])$/\tcbz \1, 1f\n\tldar \1, \2\n1:/1'
+mut ret-x0 load.4.acquire.-.baseline 's/^\tret$/\tret x0/1'
+mut lr-clobber load.4.acquire.-.baseline 'i/^\tret$/1/\tmovz x30, #0, lsl #0'
 mut load-dead load.8.relaxed.-.baseline 's/^\tldr (x\d+), (\[x\d+\])$/\tb 1f\n\tldr \1, \2\n1:\n\tmovz \1, #0, lsl #0/1'
 mut load-w load.8.acquire.-.baseline 's/^\tldar x(\d+), /\tldar w\1, /1'
 mut ldxrh fetch_add.1.relaxed.-.baseline 's/^\tldxrb /\tldxrh /1'

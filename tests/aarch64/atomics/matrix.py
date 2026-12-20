@@ -8,7 +8,8 @@ Usage:
   matrix.py rows                      print the matrix from the C11 rules (one row per line)
   matrix.py check FILE...             each FILE must equal `rows` byte for byte
   matrix.py join CHECK LEDGER [--compilers A,B] [--cpus CPU:LR,...] [--allow-skip R,R]
-                [--reps R] [--race-m M] [--mutant CASE]   the verdict on a ledger
+                [--reps R] [--race-m M] [--mutant CASE] [--facts FACTS]   the verdict on a ledger
+                (sigill: FACTS, a64-atomics-facts of the run's atomics.o, required)
   matrix.py driver LOG MODE CPU REPS M LEDGER [ROW [CHECK CASE]...]   a driver run's whole report
   matrix.py claims DOC SCRIPT CONTROLS [qemu] [pre-batch] [--src FILE...]   the claims, their sites and controls
   matrix.py litmus-decide ENV RECORDS RESULTS PLAN OUTDIR       the litmus verdict
@@ -19,6 +20,7 @@ Usage:
   matrix.py litmus-choose PLAN RESULTS PHASE                   the probes' choice of configuration
   matrix.py litmus-cfg KNOB... [--set KEY=VALUE]               a batch's configuration, from its knobs
   matrix.py litmus-knobs CFG                                   the knobs of a configuration
+  matrix.py litmus-rules-h                                     the engine rules as litmus.c's header
   matrix.py litmus-tests FAMILY                                the generated tests of a family
 
 The matrix is written here from the C11 rules (the table of 20.0's gcc/gen.py), not from the
@@ -71,6 +73,7 @@ diagnostic that can fail a run names the claim it checks, `[claim ID]` (docs/ASM
 "The claims and their controls"); a failure that is the harness's own says `[harness]`, and one
 that passes on a diagnostic its callee printed and tagged says `[relay]`."""
 import collections
+import math
 import os
 import re
 import sys
@@ -335,6 +338,31 @@ def must_fault(r, lse, rcpc):
     return (e['lse'] and not lse) or (e['rcpc'] and not rcpc)
 
 
+LSE_INSN = re.compile(r'(cas|casp|swp|ld(add|clr|eor|set|smax|smin|umax|umin)|st(add|clr|eor|set|smax|smin|umax|umin))(a|l|al)?[bh]?')
+RCPC_INSN = re.compile(r'ldapr[bh]?')
+
+
+def first_faults(facts):
+    """FACTS (a64-atomics-facts of atomics.o: every word of every function, decoded by this
+    repository's decoder, independently of the generator's table) -> {function: [(offset in the
+    function, mnemonic)]} of its LSE and ldapr instructions, in address order."""
+    out, cur, lo = {}, None, 0
+    for n, line in enumerate(read_lines(facts), 1):
+        x = line.split('\t')
+        if x[0] == 'F' and len(x) == 5: cur, lo = out.setdefault(x[1], []), int(x[3]); continue
+        if x[0] != 'I' or len(x) != 10 or cur is None: harness(f'[harness] {facts}:{n}: not a facts line')
+        mn = x[2].split(' ')[0]
+        if LSE_INSN.fullmatch(mn) or RCPC_INSN.fullmatch(mn): cur.append((int(x[1]) - lo, mn))
+    return out
+
+
+def fault_at(faults, r, lse, rcpc):
+    """The offset of row R's first instruction a CPU with LSE, RCPC lacks, decoded (None if none)."""
+    for off, mn in faults.get('lxa_a_' + '_'.join(x for x in r if x != '-'), []):
+        if (not lse and LSE_INSN.fullmatch(mn)) or (not rcpc and RCPC_INSN.fullmatch(mn)): return off
+    return None
+
+
 def sigill_runs(body, cpu, lse, rcpc, where):
     """sigill's report lines (exactly one `SIGILL ID yes OFFSET fault=F` or `SIGILL ID no
     fault=F` per row) judged against the mapping, as ledger records: a row that must fault on this
@@ -436,7 +464,7 @@ def required(check, compilers, cpus=()):
     harness(f'[harness] unknown check {check}')
 
 
-def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None):
+def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None, facts=None):
     """The verdict on LEDGER's CHECK records (see the header). BUDGET (REPS, M): the driver's.
     MUTANT: a negative control's case, which must have failed, while every other case is as a
     clean run's (the mutant's run is otherwise complete)."""
@@ -445,6 +473,8 @@ def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None):
     if mutant is not None and mutant not in req: harness(f'[harness] the mutant case {mutant} is not a required {check} case')
     roster = {c: (lse, rcpc) for c, lse, rcpc in cpuset(cpus)} if check in ROSTER else {}
     sig = {c: (lse, rcpc) for c, lse, rcpc in cpuset(cpus)}
+    if check == 'sigill' and facts is None: harness('[harness] --facts is required for sigill')
+    faults = first_faults(facts) if check == 'sigill' else {}
     done, errs, by, mfail = set(), [], {}, False
     for r in read_ledger(ledger):
         if r.check != check: continue
@@ -457,6 +487,10 @@ def join(check, ledger, compilers, allow, cpus=(), budget=None, mutant=None):
             elif check == 'sigill' and (r.ev['report'] != 'no') != must_fault(ROWS[r.case.split('@')[0]], *sig[r.cpu]):
                 errs.append(f'[claim sigill.fault] {r.case}: report={r.line.split("=")[-1]}, but {r.cpu} must fault on it' if r.ev['report'] == 'no' else
                             f'[claim sigill.baseline] {r.case}: report={r.line.split("=")[-1]}, but no baseline row may fault')
+            elif check == 'sigill' and r.ev['report'] != 'no' and \
+                    r.ev["report"] != fault_at(faults, ROWS[r.case.split("@")[0]], *sig[r.cpu]):
+                errs.append(f'[claim sigill.fault] {r.case}: report=yes@{r.ev["report"]}, but its first instruction {r.cpu} lacks, '
+                            f'decoded, is at +{fault_at(faults, ROWS[r.case.split("@")[0]], *sig[r.cpu])}')
             else: done.add(r.case)
         elif r.status == 'fail' and r.case == mutant: mfail = True
         elif r.status == 'fail': errs.append(f'[claim join.fail] {r.case} on {r.cpu}: failed: {r.ev}')
@@ -538,6 +572,39 @@ def litmus_tests(fam):
 # A batch's configuration, as the engine reports it: every knob given, each once.
 CFG_RX = re.compile(r'K=([1-9][0-9]*),order=(seq|shuf),stride=([1-9][0-9]*),warm=(none|rd),line=([1-9][0-9]*),delay=(0|[1-9][0-9]*):(0|[1-9][0-9]*)')
 KNOBS = ['K', 'order', 'stride', 'warm', 'line', 'delay']
+# The engine's rules for a configuration, the one source of them: each an expression over K,
+# stride, line, d0 and d1 (the delay) in the syntax C and Python share (integers, parentheses,
+# + - % & == != <= >= < > and gcd(a, b); && and || spelt `and` and `or` here). matrix.py checks
+# every plan's and result's configuration against them (engine_rule()), and `litmus-rules-h`
+# writes them as litmus_rules.h, with which litmus.c's main checks its own options: evidence the
+# engine would refuse is never accepted.
+ENGINE_RULES = [
+    'K >= 1 and K <= 1048576',
+    'stride >= 1 and stride <= 4294967295 and gcd(stride, K) == 1',
+    'line >= 8 and line <= 65536 and (line & (line - 1)) == 0',
+    'd0 <= 4294967295 and d1 <= 4294967295',
+]
+RULE_TOKENS = re.compile(r'(\s+|K|stride|line|d0|d1|gcd|and|or|[0-9]+|[-+%&(),]|==|!=|<=|>=|<|>)')
+assert all(not RULE_TOKENS.sub('', x) for x in ENGINE_RULES), 'an engine rule outside the shared syntax'
+
+
+def engine_rule(cfg):
+    """The first engine rule configuration CFG (CFG_RX) breaks, or None."""
+    m = CFG_RX.fullmatch(cfg)
+    v = dict(K=int(m.group(1)), stride=int(m.group(3)), line=int(m.group(5)), d0=int(m.group(6)), d1=int(m.group(7)))
+    return next((x for x in ENGINE_RULES if not eval(x, {'__builtins__': {}, 'gcd': math.gcd}, v)), None)
+
+
+def rules_h():
+    """litmus_rules.h: the engine rules as litmus.c's check (gcd() defined before it)."""
+    out = ['/* Generated by matrix.py litmus-rules-h from its ENGINE_RULES: do not edit. */',
+           'static const char *litmus_rule_broken(unsigned long long K, unsigned long long stride, unsigned long long line,',
+           '                                      unsigned long long d0, unsigned long long d1) {']
+    for x in ENGINE_RULES:
+        c = x.replace(' and ', ' && ').replace(' or ', ' || ')
+        out.append(f'  if (!({c})) return "{x}";')
+    out += ['  (void)d0; (void)d1;', '  return 0;', '}']
+    return '\n'.join(out) + '\n'
 
 
 def cfg_of(args):
@@ -555,6 +622,7 @@ def cfg_of(args):
     if set(v) != set(KNOBS): harness(f'[harness] litmus-cfg: knobs {sorted(set(KNOBS) - set(v))} missing')
     s = ','.join(f'{k}={v[k]}' for k in KNOBS)
     if not CFG_RX.fullmatch(s): harness(f'[harness] litmus-cfg: {s} is not a configuration')
+    if engine_rule(s): harness(f'[harness] litmus-cfg: {s} breaks the engine rule {engine_rule(s)}')
     return s
 
 
@@ -585,6 +653,7 @@ def parse_result(line, where):
                (int(g[12]), float(g[13])), g[14], float(g[15]), g[16], family(t))
     d = f'{where}: {t} w={w} on {r.label}'
     if not CFG_RX.fullmatch(cfg) or not cpus_ok(cpus): raise Bad(f'[claim record.fields] {d}: cfg={cfg} cpus={cpus} is no configuration and CPU pair')
+    if engine_rule(cfg): raise Bad(f'[claim record.engine] {d}: cfg={cfg} breaks the engine rule {engine_rule(cfg)}, so the engine ran no such batch')
     want = kind_of(t)
     if want is None: raise Bad(f'[claim decide.kind] {d}: no such test in the inventory')
     if r.kind != want: raise Bad(f'[claim decide.kind] {d}: labelled kind={r.kind}, but the inventory says {want}')
@@ -607,11 +676,15 @@ def check_batch(b, where):
     """A batch's tests: (MP, SB) its family's controls first, then tests of the family the
     inventory knows; (probe) hand-written tests; none twice."""
     if len(set(b.tests)) != len(b.tests): raise Bad(f'[claim decide.unique] {where}: the {b.fam} batch w={b.w} on {b.model} has a test twice')
+    # Every batch with an SB test runs undelayed, whatever its family or label: a delayed thread
+    # runs after the other, which suppresses store buffering's relaxed outcome.
+    sb = [t for t in b.tests if family(t) == 'sb']
+    if sb and not b.cfg.endswith(',delay=0:0'):
+        raise Bad(f'[claim decide.sb-delay] {where}: the {b.fam} batch w={b.w} on {b.model} runs SB tests ({" ".join(sb[:3])}) '
+                  f'at {b.cfg}, not undelayed (delay=0:0)')
     if b.fam == 'probe':
         if not b.tests or any(t not in HAND for t in b.tests): raise Bad(f'[claim record.plan] {where}: a probe batch of {b.tests}')
         return
-    if b.fam == 'sb' and not b.cfg.endswith(',delay=0:0'):
-        raise Bad(f'[claim decide.sb-delay] {where}: the SB batch w={b.w} on {b.model} runs at {b.cfg}, not undelayed (delay=0:0)')
     c = CONTROLS[b.fam]
     if list(b.tests[:len(c)]) != c:
         raise Bad(f'[claim decide.controls] {where}: the {b.fam.upper()} batch w={b.w} on {b.model} does not start with its controls {c}')
@@ -632,6 +705,7 @@ def read_plan(path):
             if (x[1], x[2]) in models: raise Bad(f'[claim record.plan] {where}: a second model record of {x[1]} {x[2]}')
             models[(x[1], x[2])] = (x[3] == '1', x[4] == '1')
         elif len(x) >= 7 and x[0] == 'batch' and x[3] in WIDTHS and cpus_ok(x[4]) and CFG_RX.fullmatch(x[5]):
+            if engine_rule(x[5]): raise Bad(f'[claim record.engine] {where}: cfg={x[5]} breaks the engine rule {engine_rule(x[5])}')
             b = Batch(x[1], x[2], x[3], x[4], x[5], tuple(x[6:]))
             if b.fam != 'probe' and (b.fam, b.model) not in models: raise Bad(f'[claim record.plan] {where}: a batch of no model record')
             if (b.fam, b.model, b.w) in keys: raise Bad(f'[claim decide.unique] {where}: a second {b.fam} batch w={b.w} on {b.model}')
@@ -749,7 +823,7 @@ def decide(env, records, results, plan, outdir, fixture=False):
                 fs['tests'] += 1; fs['gated'] += gates; fs['forbidden'] += r.relaxed
                 case = f'RUN litmus {test}@{b.w}@{path} {b.model}'
                 if r.relaxed and gates:
-                    fails.append(f'[claim decide.gates] {t} w={b.w} on {b.model}: the forbidden outcome {r.relaxed} times in {r.n}')
+                    fails.append(f'{t} w={b.w} on {b.model}: the forbidden outcome {r.relaxed} times in {r.n}')
                     L.append(f'{case} fail [claim decide.gates] forbidden outcome {r.relaxed} times in {r.n}')
                 else:
                     if r.relaxed: S.append(f'- [claim decide.reports] {t} w={b.w} on {b.model}: the forbidden outcome {r.relaxed} times in {r.n}, reported ({why})')
@@ -777,7 +851,9 @@ def decide(env, records, results, plan, outdir, fixture=False):
         else: out.append(f'{f.upper()}: {"sensitive" if f == "mp" else "gated"} ({obs}; {c}); {runs}')
         m = fs['mut']
         out.append(f'{f.upper()} mutants: {m[0]} run, {m[1]} counted, {m[2]} detected (reported, never gated)')
-    out += [''] + ([f'FAIL: {x}' for x in fails] or ['No gating failure.']) + [''] + S  # [relay] fails are tagged
+    # One verdict line, then (on a failure) one line per gating failure.
+    out += [''] + ([f'FAIL: [claim decide.gates] {len(fails)} gating failures'] + [f'- {x}' for x in fails] if fails
+                   else ['No gating failure.']) + [''] + S
     if outdir:
         open(os.path.join(outdir, 'summary.md'), 'w').write('\n'.join(out) + '\n')
         open(os.path.join(outdir, 'ledger'), 'w').write(''.join(x + '\n' for x in L))
@@ -1059,7 +1135,9 @@ def run(a):
     if c == 'join':
         b = (int(opt(a, '--reps')[0]), int(opt(a, '--race-m')[0])) if '--reps' in a and '--race-m' in a else None
         mu = opt(a, '--mutant')
-        return join(a[1], a[2], opt(a, '--compilers'), opt(a, '--allow-skip'), opt(a, '--cpus'), b, mu[0] if mu else None)
+        fa = opt(a, '--facts')
+        return join(a[1], a[2], opt(a, '--compilers'), opt(a, '--allow-skip'), opt(a, '--cpus'), b, mu[0] if mu else None,
+                    fa[0] if fa else None)
     if c == 'driver':
         row = a[7] if len(a) > 7 and a[7] != '-' else None
         return driver_main(a[1], a[2], a[3], int(a[4]), int(a[5]), a[6], row, list(zip(a[8::2], a[9::2])))
@@ -1077,6 +1155,7 @@ def run(a):
     if c == 'litmus-choose': return choose(a[1], a[2], a[3])
     if c == 'litmus-cfg': print(cfg_of(a[1:])); return 0
     if c == 'litmus-knobs': print(knobs_of(a[1])); return 0
+    if c == 'litmus-rules-h': sys.stdout.write(rules_h()); return 0
     if c == 'litmus-tests': print(' '.join(litmus_tests(a[1]))); return 0
     harness('[harness] ' + __doc__)
 

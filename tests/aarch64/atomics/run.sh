@@ -29,7 +29,9 @@
 # least 64; long 20000) on the last quick model or natively, or in long mode on the first model of
 # each feature set, and its `sigill` only under QEMU (D4), on each model lacking a feature, its
 # report judged against the expected mapping: its cases are ROW@MODEL, for each such model every
-# row that must fault on it and every baseline row. Every driver run goes through `drive`: lib.sh's
+# row that must fault on it and every baseline row; the join binds each fault's offset to the
+# row's first instruction the model lacks, found by decoding the seed's atomics.o
+# (a64-atomics-facts), not from the generator's table. Every driver run goes through `drive`: lib.sh's
 # `tool` (exit 0 and the verdict line `END MODE`), then `matrix.py driver`, which validates the
 # report whole through the record layer (matrix.py's header: the header line, every record typed
 # and on the driver's CPU, exactly the mode's cases, each run or skipped as the CPU's features
@@ -127,8 +129,8 @@ else
 fi
 echo "as: $(command -v as): $(as --version | head -1)"
 echo "gcc: $(command -v gcc)${B[*]:+ ${B[*]}}: $(gcc --version | head -1); as for gcc: $(cc -print-prog-name=as); ld for gcc: $(cc -print-prog-name=ld)"
-lake build a64-atomics-gen >/dev/null || { echo "a64-atomics: [harness] build failed"; exit 2; }
-gen=$PWD/.lake/build/bin/a64-atomics-gen
+lake build a64-atomics-gen a64-atomics-facts >/dev/null || { echo "a64-atomics: [harness] build failed"; exit 2; }
+gen=$PWD/.lake/build/bin/a64-atomics-gen facts=$PWD/.lake/build/bin/a64-atomics-facts
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 timeout_s=${LXA_ATOMICS_TIMEOUT:-900}
 fail=0
@@ -210,6 +212,9 @@ for seed in "${seeds[@]}"; do
   "$gen" "$seed" "$t" > "$t/gen.log" 2>&1 || { bad "seed $seed: the generator failed: $(tail -3 "$t/gen.log")"; continue; }  # [relay] the generator's diagnostic
   python3 -I "$dir/matrix.py" check "$dir/matrix.txt" "$t/matrix.txt" || { bad "seed $seed: the matrices differ"; continue; }  # [relay]
   link "$t" || { bad "[harness] seed $seed: the build failed"; continue; }
+  # The decoded functions, for the SIGILL join's expected fault offsets (independent of the
+  # generator's table).
+  "$facts" "$t/atomics.o" > "$t/atomics.facts" || { bad "[harness] seed $seed: a64-atomics-facts failed"; continue; }
   export LXA_ATOMICS_SEED=$seed
   ref=neoverse-n1; [ -z "$qemu" ] && ref=native
 
@@ -495,7 +500,7 @@ for seed in "${seeds[@]}"; do
   join() {
     local r=$all_cpus
     case $1 in race) r=$race_roster ;; sigill) r=$sigill_cpus ;; esac
-    python3 -I "$dir/matrix.py" join "$1" "$2" --allow-skip "$allow" --cpus "$r" --reps "$reps" --race-m "$race_m"
+    python3 -I "$dir/matrix.py" join "$1" "$2" --allow-skip "$allow" --cpus "$r" --reps "$reps" --race-m "$race_m" --facts "$t/atomics.facts"
   }
   for k in $checks; do
     d=$(tool "$t/join-$k" 0 "^$k: [0-9]+ of [0-9]+ required cases done, 0 problems\$" join "$k" "$t/ledger") ||
@@ -569,6 +574,12 @@ for seed in "${seeds[@]}"; do
       ljoin join-sigill-nofault sigill "$tmp/l-nofault"
       awk '!d && $2 == "sigill" && $6 == "report=no" { $6 = "report=yes@4"; d = 1 } { print }' "$t/ledger" > "$tmp/l-fault"
       ljoin join-sigill-fault sigill "$tmp/l-fault"
+      # A required fault recorded at an offset that is no instruction's (+1), and at the next
+      # instruction's: each must be the row's first instruction its model lacks, decoded.
+      awk '!d && $2 == "sigill" && $6 ~ /^report=yes@/ { $6 = "report=yes@1"; d = 1 } { print }' "$t/ledger" > "$tmp/l-offset"
+      ljoin join-sigill-offset sigill "$tmp/l-offset"
+      awk '!d && $2 == "sigill" && $6 ~ /^report=yes@/ { split($6, a, "@"); $6 = "report=yes@" (a[2] + 4); d = 1 } { print }' "$t/ledger" > "$tmp/l-nextpc"
+      ljoin join-sigill-nextpc sigill "$tmp/l-nextpc"
     fi
     tags=""; [ -n "$qemu" ] && tags=qemu
     python3 -I "$dir/matrix.py" claims docs/ASM-aarch64.md run "$tmp/controls" $tags || fail=1  # [relay] the claims check's diagnostics

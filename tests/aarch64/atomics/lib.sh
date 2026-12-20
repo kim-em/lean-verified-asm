@@ -23,8 +23,9 @@
 #   match the ERE VERDICT, its verdict line; otherwise it prints the tagged diagnostic and
 #   returns 1. The caller then validates DIR/out whole through matrix.py's record layer.
 # vtool DIR SPEC CMD...: `tool` for a verdict, SPEC `S=ERE;S=ERE...`: the status must be one of
-#   the Ss, and DIR/out must have a line matching that status's own ERE (a verdict line that
-#   disagrees with the status is refused, as tool.verdict).
+#   the Ss, and DIR/out must have exactly one verdict line (a line matching any of the EREs), and
+#   it must match that status's own ERE: a missing, repeated or contradicting verdict line is
+#   refused, as tool.verdict.
 
 atomics_mutate() {
   python3 -I - "$@" <<'PY'
@@ -88,6 +89,9 @@ vtool() {
   tool "$d" "$want" '' "$@" || return 1
   st=$(cat "$d/status")
   for p in "${ps[@]}"; do [ "${p%%=*}" = "$st" ] && re=${p#*=}; done
-  grep -qE -- "$re" "$d/out" ||
-    { echo "[claim tool.verdict] $* exited $st without its verdict line /$re/: $(tail -1 "$d/out" | cut -c1-120)"; return 1; }
+  local all n
+  all=$(for p in "${ps[@]}"; do printf '%s|' "(${p#*=})"; done)
+  n=$(grep -cE -- "${all%|}" "$d/out")
+  [ "$n" = 1 ] && grep -qE -- "$re" "$d/out" ||
+    { echo "[claim tool.verdict] $* exited $st with $n verdict lines, not exactly one matching /$re/: $(grep -E -- "${all%|}" "$d/out" | head -2 | tr '\n' ' ' | cut -c1-160)"; return 1; }
 }

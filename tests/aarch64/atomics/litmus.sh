@@ -90,7 +90,9 @@
 # them. pace slows the reader (the delay 0:d, d nops before each instance) at d = 0, 4, 16, 64 and
 # 256, with mp_plain, mp_wfence and mp_rfence, 5 times each on CPUs 0,1 at the per-push budget, in
 # LITMUS_CFG's configuration, chooses one as sweep does, then runs it 5 times on every CPU pair,
-# and 5 times at each width with sb_plain and the sanity tests. The probes write OUTDIR/plan.txt,
+# and 5 times at each width with sb_plain and the sanity tests. The sanity tests run in two
+# batches: MP's at the chosen configuration, SB's (sb_plain and sb_sc) at it undelayed, as every
+# SB batch must (decide.sb-delay). The probes write OUTDIR/plan.txt,
 # results.txt, summary.md and chosen.txt (matrix.py litmus-probe), and fail if a sanity test
 # observed its forbidden outcome, or (exit 3) if the results are not the plan's or lack a sanity
 # test at a width.
@@ -224,6 +226,8 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   selftest stop-early refuse native "$R" "" "$(st_line sb_plain allowed 5 native 125 t)"
   selftest same-cpu refuse native "$R" "" "$(st_line sb_plain allowed 5 native | sed 's/cpus=0,1/cpus=0,0/')"
   selftest cfg-short refuse native "$R" "" "$(st_line sb_plain allowed 5 native | sed "s/cfg=$SCFG/cfg=K=8/")"
+  # A configuration the engine refuses (stride 2 with K 8: not coprime, so no visiting order).
+  selftest cfg-stride refuse native "$R" "" "$(st_line sb_plain allowed 5 native | sed "s/stride=1,/stride=2,/")"
   selftest mp-control-missing refuse native "$R" "" "${mp3[0]}" "${mp3[2]}" "$(st_line mp.sl@baseline forbidden 0 native)"
   selftest controls-last refuse native "$R" "" "$(st_line mp.sl@baseline forbidden 0 native)" "${mp3[@]}"
   selftest duplicate refuse native "$R" "" "${sb[@]//LABELX/native}" "${sb[1]//LABELX/native}"
@@ -251,18 +255,22 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   # The public verdict without a plan: refused (only the fixtures above may omit it).
   printf '%s\n' "${sb[@]//LABELX/native}" > "$work/noplan.txt"
   refused decide-noplan "$work/noplan" 3 "$here/litmus.sh" decide native "$work/noplan.txt"
-  # The verdict wrapper refuses a verdict line that disagrees with its status: a gating
-  # failure's line with status 0 (the line spelt through a variable, so this file names no claim).
-  fakev() { echo "$1"; return "$2"; }
+  # The verdict wrapper refuses a verdict line that disagrees with its status (a gating failure's
+  # line with status 0) and a contradicting second verdict line (the pass's and a gating
+  # failure's, status 0); the lines spelt through a variable, so this file names no claim.
+  fakev() { local st=${!#}; printf '%s\n' "${@:1:$#-1}"; return "$st"; }
   g=decide.gates
   if r=$(vtool "$work/vt" "$VDECIDE" fakev "FA""IL: [claim $g] synthetic" 0); then control tool-verdict-mismatch missed "accepted"
   else control tool-verdict-mismatch caught "$r"; fi
+  if r=$(vtool "$work/vt" "$VDECIDE" fakev "No gating failure." "FA""IL: [claim $g] synthetic" 0); then control tool-verdict-two missed "accepted"
+  else control tool-verdict-two caught "$r"; fi
 
   # qualify's controls, on synthetic plans and results for the three candidates (qgen.py: PLAN
   # RESULTS [plain-only] [drop TEST] [zero MODEL] [zero-width MODEL W] [forbid TEST] [drop-model
-  # MODEL] [budget N] [extra] [delay] [misfeature]: extra adds sb.x@lse, a path it lacks, to
-  # cortex-a53's batches; delay runs every batch with the reader delay 0:256; misfeature records
-  # cortex-a78ae as measured without LSE and LRCPC).
+  # MODEL] [budget N] [extra] [delay] [misfeature] [stride]: extra adds sb.x@lse, a path it
+  # lacks, to cortex-a53's batches; delay runs every batch with the reader delay 0:256;
+  # misfeature records cortex-a78ae as measured without LSE and LRCPC; stride runs every batch at
+  # stride 2, which the engine refuses with K 8).
   cat > "$work/qgen.py" <<'PY'
 import sys
 plan, res, cfg, opts = open(sys.argv[1], 'w'), open(sys.argv[2], 'w'), sys.argv[3], sys.argv[6:]
@@ -270,6 +278,7 @@ tests = {'0': sys.argv[4].split(), '1': sys.argv[5].split()}   # SB tests withou
 arg = lambda k, i=1: opts[opts.index(k) + i] if k in opts else None
 C = {'cortex-a53': '0', 'cortex-a72': '0', 'cortex-a78ae': '1'}
 if 'delay' in opts: cfg = cfg.replace('delay=0:0', 'delay=0:256')
+if 'stride' in opts: cfg = cfg.replace('stride=1,', 'stride=2,')
 bn = int(arg('budget') or 20000000)
 plan.write(f'budget {bn} 30\n')
 for c, f in C.items():
@@ -314,26 +323,30 @@ PY
   qtest excluded 4 'is excluded' "$q10"
   qtest sb-delayed 3 'not undelayed' "$q11" delay
   qtest features 3 'measured cortex-a78ae as LSE, LRCPC' "$q11" misfeature
+  qtest engine-stride 3 'breaks the engine rule stride' "$q11" stride
   qtest 10-2-10 0 '"qemu-aarch64 version 10.2.10" is not excluded' "$q1010"
 
   # The probes' verdict (sweep, pace), on synthetic sanity batches at every width, sb_sc's width
-  # 8 with its forbidden outcome; and the same without mp_rel_acq's width 1 (no verdict).
-  psan() { # NAME [short]: the sanity batches (short: without mp_rel_acq at width 1)
-    local w r ts
+  # 8 with its forbidden outcome; the same without mp_rel_acq's width 1 (no verdict); and clean
+  # ones run with the reader delay 0:256, SB's included (no verdict: decide.sb-delay).
+  psan() { # NAME [short|delayed]: the sanity batches (short: without mp_rel_acq at width 1)
+    local w r ts c=$SCFG
+    [ "${2:-}" = delayed ] && c=${SCFG//delay=0:0/delay=0:256}
     echo "budget 1000 1" > "$work/$1.plan"; : > "$work/$1.txt"
     for w in 1 2 4 8; do
-      r=0; [ $w = 8 ] && r=3
+      r=0; [ $w = 8 ] && [ "${2:-}" != delayed ] && r=3
       ts="mp_rel_acq sb_sc"; [ "${2:-}" = short ] && [ $w = 1 ] && ts=sb_sc
-      echo "batch probe p3/$w $w 0,1 $SCFG $ts" >> "$work/$1.plan"
-      for x in $ts; do st_line "$x" forbidden $r "p3/$w" | sed "s/ w=8 / w=$w /" >> "$work/$1.txt"; done
+      echo "batch probe p3/$w $w 0,1 $c $ts" >> "$work/$1.plan"
+      for x in $ts; do st_line "$x" forbidden $r "p3/$w" | sed "s/ w=8 / w=$w /; s/cfg=$SCFG/cfg=$c/" >> "$work/$1.txt"; done
     done
   }
-  psan p-sanity; psan p-short short
+  psan p-sanity; psan p-short short; psan p-delayed delayed
   if r=$(tool "$work/p-sanity" 4 '^Forbidden outcomes in the sanity tests: \[claim probe.sanity\]' mx litmus-probe \
            "$work/p-sanity.plan" "$work/p-sanity.txt" "$work/p-sanity.sum" sweep -); then
     control probe-sanity caught "$(tagged "$work/p-sanity/out")"
   else control probe-sanity missed "$r"; fi
   refused probe-coverage "$work/p-short" 3 mx litmus-probe "$work/p-short.plan" "$work/p-short.txt" "$work/p-short.sum" sweep -
+  refused probe-sb-delayed "$work/p-delayed" 3 mx litmus-probe "$work/p-delayed.plan" "$work/p-delayed.txt" "$work/p-delayed.sum" pace -
 
   # The generator, the engine and its kernels.
   (cd "$root" && lake build a64-atomics-gen > /dev/null) || { echo "litmus: [harness] build failed" >&2; exit 2; }
@@ -343,6 +356,7 @@ PY
   done
   mx check "$here/matrix.txt" "$work/matrix.txt" || { echo "litmus: FAIL: [relay] the matrices differ"; exit 1; }
   as --fatal-warnings -o "$work/litmus.o" "$work/litmus.s"
+  mx litmus-rules-h > "$work/litmus_rules.h"   # the engine rules' one source (matrix.py's)
   gcc -O2 -Wall -Wextra -Werror -pthread -I"$work" -o "$work/litmus" "$here/litmus.c" "$work/litmus.o"
   {
     echo "uname: $(uname -a)"
@@ -399,10 +413,11 @@ PY
   # The engine's controls (its self-tests, each refused with status 3 and its claim): a result
   # record dropped, one out of range (0x100), injected after the kernels, a visiting order that
   # is not a permutation, each worker expecting another CPU, a location left 1 by the reset, and
-  # (the kernel probe's bins pass) a tally with r0 and r1 swapped and one pairing each instance's
-  # r0 with the next instance's r1.
-  for x in drop range perm cpu reset bins pair visitpair; do
-    ck=(); case $x in bins|pair|visitpair) ck=(-check) ;; esac
+  # (the kernel probe's bins and pairing passes) a tally with r0 and r1 swapped, and ones pairing
+  # each instance's r0 with the r1 of the next instance, of the one visited at its index, and of
+  # its neighbour (i ^ 1).
+  for x in drop range perm cpu reset bins pair visitpair swap; do
+    ck=(); case $x in bins|pair|visitpair|swap) ck=(-check) ;; esac
     refused "engine-$x" "$work/e-$x" 3 on "${sb_models[0]}" "$work/litmus" "${ck[@]}" -K 20 -n 80 -cpus "$cpus" -selftest $x sb_plain
   done
   # Kernel mutants of mp.sl@baseline: the reader's 2-byte flag result with bit 8 set (a 2-byte
@@ -541,7 +556,8 @@ fi
 # The probes (sweep, pace): the standalone engine, the hand-written controls only, judged by
 # matrix.py's litmus-choose and litmus-probe on the plan and results.
 limit=$(awk -v t="$LT" 'BEGIN { printf "%d", 10 * t + 120 }')
-gcc -O2 -pthread -DLITMUS_STANDALONE -o "$out/litmus" "$here/litmus.c"
+mx litmus-rules-h > "$out/litmus_rules.h"
+gcc -O2 -pthread -DLITMUS_STANDALONE -I"$out" -o "$out/litmus" "$here/litmus.c"
 {
   echo "uname: $(uname -a)"
   echo "gcc: $(gcc --version | head -1)"
@@ -573,6 +589,13 @@ batch() {
 # choose PHASE: the chosen configuration among PHASE's (matrix.py litmus-choose), as "REPS CFG".
 choose() { mx litmus-choose "$plan" "$results" "$1" || exit 3; }  # [relay] its diagnostic
 CONTROLS="mp_plain mp_wfence mp_rfence sb_plain"
+# sanity PHASE REP W CFG: the sanity tests at width W, on CPUs 0,1: MP's (with its controls) at CFG,
+# SB's (with sb_plain) at CFG undelayed, as every SB batch runs (matrix.py: decide.sb-delay).
+sanity() {
+  batch "$1" "$2" 0,1 "$3" "$4" mp_plain mp_wfence mp_rfence mp_rel_acq
+  # shellcheck disable=SC2046
+  batch "$1" "$2" 0,1 "$3" "$(mx litmus-cfg $(mx litmus-knobs "$4") --set delay=0:0)" sb_plain sb_sc
+}
 if [ "$mode" = sweep ]; then
   echo "=== phase 1: 24 configurations x 5 repetitions, the controls at width 8, CPUs 0,1, budget $N / ${T}s"
   for K in 16 256 4096; do for order in seq shuf; do for stride in 1 31; do for warm in none rd; do
@@ -587,7 +610,7 @@ if [ "$mode" = sweep ]; then
   for a in $(seq 0 $((ncpu - 1))); do for b in $(seq $((a + 1)) $((ncpu - 1))); do
     for rep in 1 2 3 4 5; do batch p2 "$rep" "$a,$b" 8 "$cfg" $CONTROLS; done
   done; done
-  for w in 1 2 4 8; do batch p3 1 0,1 "$w" "$cfg" $CONTROLS mp_rel_acq sb_sc; done
+  for w in 1 2 4 8; do sanity p3 1 "$w" "$cfg"; done
 elif [ "$mode" = pace ]; then
   echo "=== pace 1: $CFG_MP with the reader delay 0, 4, 16, 64, 256 x 5 repetitions, CPUs 0,1, budget $N / ${T}s"
   for d in 0 4 16 64 256; do for rep in 1 2 3 4 5; do
@@ -597,12 +620,12 @@ elif [ "$mode" = pace ]; then
   read -r reps_ok cfg <<< "$(choose q1)"
   echo "$cfg" > "$out/chosen.txt"
   echo "=== chosen: $cfg (both MP controls observed in $reps_ok of 5 repetitions)"
-  echo "=== pace 2: every CPU pair, 5 repetitions; pace 3: every width, 5 repetitions, with sb_plain and the sanity tests"
+  echo "=== pace 2: every CPU pair, 5 repetitions; pace 3: every width, 5 repetitions, with sb_plain and the sanity tests (SB undelayed)"
   for a in $(seq 0 $((ncpu - 1))); do for b in $(seq $((a + 1)) $((ncpu - 1))); do
     for rep in 1 2 3 4 5; do batch q2 "$rep" "$a,$b" 8 "$cfg" mp_plain mp_wfence mp_rfence; done
   done; done
   for w in 1 2 4 8; do for rep in 1 2 3 4 5; do
-    batch q3 "$rep" 0,1 "$w" "$cfg" $CONTROLS mp_rel_acq sb_sc
+    sanity q3 "$rep" "$w" "$cfg"
   done; done
 fi
 
