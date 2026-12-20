@@ -43,8 +43,12 @@ Each is the checker's sequence of its model wherever it is placed
 (`AArch64.tlsSeqAt_tlsAddrSeq`). The descriptor sequence is a call (`Access.isCall`): it writes
 `x30`, so the enclosing function must have saved its return address, and the resolver needs a
 16-byte aligned `sp` and stack space below it (docs/ASM-aarch64.md, "Platform assumption: the
-resolver's stack"). The resolver may change NZCV, and returns with every other register but
-`x0` as it was (SYSVABI64), so the sequence's clobbers are `x0`, `x1`, `x30`, `dst` and NZCV.
+resolver's stack"). The resolver may change `x0`, `x1` and `x30` and NZCV, and returns with every
+other register as it was (SYSVABI64); it may also clear the exclusive monitor, and change UNKNOWN
+memory within the loader's memory `Lp` (`LinkModel.TlsDescRet`). So the sequence's clobbers
+(`tlsDescClobbers` and `dst`) are `x0`, `x1`, `x30`, `dst`, NZCV, the exclusive monitor and the
+UNKNOWN memory: no reservation survives a descriptor access, and a caller may rely on UNKNOWN
+bytes only outside `Lp`, as `TlsDescRet` bounds them.
 
 `AArch64Asm.Link.Tls` proves that each sequence computes the address (milestone 20, step 20.11).
 -/

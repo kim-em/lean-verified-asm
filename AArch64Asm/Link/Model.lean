@@ -256,7 +256,11 @@ descriptor `M.tlsdesc l` holding `fn` and `arg`, `n` bytes of stack below `sp`, 
 (`TlsDescEntry`) inherits from the state before the sequence, whose instructions up to the call
 change only `x0`, `x1` and `x30`.
 
-* `tpidr_el0` is the thread pointer, and the thread's blocks are current (`ThreadTls.Current`);
+* `tpidr_el0` is the thread pointer, and the thread's TLS state is well formed (`ThreadTls.Wf`:
+  every static-TLS definition's block is where its `TPREL` puts it) and current
+  (`ThreadTls.Current`): generations alone do not pin a block's address, so a current block at
+  the wrong base would let a resolver that returns the loader's `TPREL` (the static resolver)
+  return an offset other than the one `TlsDescRet` computes from the block;
 * `sp` is 16-byte aligned, as AAPCS64 requires at a call, and the resolver, an AAPCS64 function
   that may use the stack below it, needs;
 * memory is the descriptor, the stack, the frame and the loader's memory, and the descriptor,
@@ -266,7 +270,8 @@ change only `x0`, `x1` and `x30`.
   byte. -/
 def TlsDescReady (th : ThreadTls) (l : Kraken.Label) (fn arg : Int64) (n : Nat)
     (R' : DataMem → Prop) (Lp : BitVec 64 → Prop) (s : Kraken.AArch64.MachineData) : Prop :=
-  s.tpidrEL0 = th.tp.toUInt64 ∧ th.Current M.toLinkCore ∧ s.regs.SP.toBitVec.toNat % 16 = 0 ∧
+  s.tpidrEL0 = th.tp.toUInt64 ∧ th.Wf M.toLinkCore ∧ th.Current M.toLinkCore ∧
+    s.regs.SP.toBitVec.toNat % 16 = 0 ∧
     Outside Lp (M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n s.regs.SP.toBitVec ⋆ R') ∧
     (s.dmem =⋆ M.TlsDescFilled l fn arg ⋆ Kraken.Stack.Reserve n s.regs.SP.toBitVec ⋆
       R' ⋆ LoaderMem Lp) ∧
@@ -352,7 +357,7 @@ theorem tlsDescRet_exists {th : ThreadTls} {l : Kraken.Label} {m off : Int64} {g
     (y : BitVec 64) (hy : Lp y) (hyf : y ∉ t.data.dmem) (v : UInt8) :
     ∃ th' t', M.TlsDescRet th th' l fn arg ret n R' Lp t t' ∧ th' = th.withBlock m b g ∧
       t'.data.dmem[y]? = some v := by
-  obtain ⟨-, -, -, _, hcur, -, _, ⟨a, c, hu, hd, ha, hc⟩, hap⟩ := he
+  obtain ⟨-, -, -, _, -, hcur, -, _, ⟨a, c, hu, hd, ha, hc⟩, hap⟩ := he
   have hdm : ∀ k, k ∈ a ∨ k ∈ c → k ∈ t.data.dmem := fun k h => by rw [← hu]; exact mem_union.2 h
   obtain ⟨b', hb'⟩ : ∃ b', (th.withBlock m b g).block m = some b' := by
     simp only [ThreadTls.withBlock]; cases th.block m <;> simp

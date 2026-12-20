@@ -2138,7 +2138,7 @@ theorem reused_not_current :
       (by decide)
     simp [reusedThread, VerifiedAsm.Link.LinkCore.gen, dynModel, dynDef,
       VerifiedAsm.Link.HasTls.tls] at this
-  refine ⟨by decide, hnc, fun _ _ _ _ _ _ _ he => hnc he.2.2.2.2.1, fun _ _ _ _ hb => ?_⟩
+  refine ⟨by decide, hnc, fun _ _ _ _ _ _ _ he => hnc he.2.2.2.2.2.1, fun _ _ _ _ hb => ?_⟩
   simp [bareThread] at hb
 
 /-- **The descriptor contract is not vacuous for a dynamic-only definition at its first

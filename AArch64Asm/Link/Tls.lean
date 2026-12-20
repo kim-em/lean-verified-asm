@@ -11,6 +11,7 @@ public import AArch64Asm.Aligned
 public import AArch64Asm.Link.Lowering
 public import AArch64Asm.Frame.Proof.Step
 public import AArch64Asm.Decode.Inverse.Main
+public import AArch64Asm.Link.Relocs
 
 /-!
 # The TLS lowering proofs
@@ -545,7 +546,7 @@ theorem generalDynamic_runs_of (M : LinkModel) (sym : Kraken.Label) (dst : XReg)
               (descClobbers dst).Agree s st'.data ∧ memory st'.data = memory t'.data) t')
       ⟨s, W.toExecutable.addrOf i⟩ := by
   intro ret
-  have hm := hs.2.2.2.2.1
+  have hm := hs.2.2.2.2.2.1
   rw [M.tlsDescFilled_eq hv] at hm
   simp only [Std.ExtHashMap.sep_assoc] at hm
   have hsp3 : ∀ (v v' v'' : BitVec 64),
@@ -666,12 +667,12 @@ theorem generalDynamic_runs_aligned (M : LinkModel) (sym : Kraken.Label) (dst : 
     (codeAt_spFree hk (keepsSp_descriptorSeq sym dst)) th fn arg n R' Lp s hs
   simp only [Step.Run, toExecutable_spFreeWF, addrOf_spFreeExec, withResolver_spFreeExec] at h
   refine eventually_weaken _ _ _ _ ?_
-    (eventually_aligned (fun st _ => step1_spFree st) h hs.2.2.1)
+    (eventually_aligned (fun st _ => step1_spFree st) h hs.2.2.2.1)
   rintro st ⟨⟨he, hx1, hag, hmem, hback⟩, hsp⟩
   refine ⟨⟨he, hx1, hag, hmem, fun th' t' hret => ?_⟩, hsp⟩
   have hsp' : t'.data.regs.SP = s.regs.SP := (hret.2.2.2.2.1.2.1 rfl).trans hsp
   exact eventually_aligned (fun st _ => step1_spFree st) (hback th' t' hret)
-    (by simp only [SpAligned, hsp']; exact hs.2.2.1)
+    (by simp only [SpAligned, hsp']; exact hs.2.2.2.1)
 
 /-! ## The hypotheses can hold
 
@@ -786,6 +787,19 @@ theorem Resolved.get {S : SymMap} {W : Kraken.AArch64.Program} [Layout W] {i : N
   rw [Decode.Inverse.encode_resolveWith_decode he hr, Option.some.injEq] at hd
   subst hd
   simp only [normDir, Decode.normalise, he, hr]
+
+theorem Resolved.instr {S : SymMap} {W : Kraken.AArch64.Program} [Layout W] {i : Nat} {c : Code}
+    (h : Resolved S W i c) {j : Nat} (hj : j < c.length) :
+    ∃ ins, W[i + j]? = some (.instr ins) := by
+  obtain ⟨_, _, _, _, _, _, d', _, hw⟩ := h j hj
+  exact ⟨d', hw⟩
+
+/-- Under the AArch64 layout (`A64Sized`), the code the image holds at `i` takes 4 bytes per
+instruction: `k` of them from its start end `4 k` bytes on. -/
+theorem Resolved.addrOf {S : SymMap} {W : Kraken.AArch64.Program} [Layout W] {i : Nat} {c : Code}
+    (h4 : A64Sized W) (h : Resolved S W i c) {k : Nat} (hk : k ≤ c.length) :
+    W.toExecutable.addrOf (i + k) = W.toExecutable.addrOf i + Int64.ofNat (4 * k) :=
+  addrOf_instrs h4 i fun _ hj => h.instr (by omega)
 
 
 section Linked
@@ -1025,14 +1039,16 @@ pointer is `tpidr_el0`, under any resolver (the decoded words name no symbol), r
 with `dst` holding the symbol's address in `th` plus `a`, having changed only `dst`: the
 postcondition and clobbers of the linked fragment `localExec`. -/
 theorem localExec_linked (M : LinkModel) (L G : Kraken.Label → Option Int) (sym : Kraken.Label)
-    (dst : XReg) (a : Int64) (W : Code) [WellFormedLayout W] (i : Nat)
+    (dst : XReg) (a : Int64) (W : Code) [WellFormedLayout W] (h4 : A64Sized W) (i : Nat)
     (hW : Resolved (M.symMap L G) W i (Emit.localExecSeq sym dst a)) (R : SymbolResolver)
     (th : ThreadTls) (s : MachineData) (hwf : th.Wf M.toLinkCore)
     (htp : s.tpidrEL0 = th.tp.toUInt64) {o : Int64} (ho : M.tprel sym = some o)
     {P : Int} (hr : Encode.RelocKind.tlsleAddTprelHi12.InRange (o.toInt + a.toInt) P) :
-    Step.Run R W (fun st => StaticPost M th sym dst a (W.toExecutable.addrOf (i + 3)) s st ∧
+    Step.Run R W (fun st => StaticPost M th sym dst a (W.toExecutable.addrOf i + 12) s st ∧
         ({ xregs := [dst] } : Clobbers).Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
+  rw [show W.toExecutable.addrOf i + 12 = W.toExecutable.addrOf (i + 3) from
+    (hW.addrOf h4 (k := 3) (by simp [Emit.localExecSeq])).symm]
   obtain ⟨h0, h1⟩ := tprel_inRange hr
   have hS : ∀ k, Encode.RelocKind.targetClass k = .tprel →
       M.symMap L G k sym = some o.toInt := fun k hk => by
@@ -1048,15 +1064,17 @@ theorem localExec_linked (M : LinkModel) (L G : Kraken.Label → Option Int) (sy
 /-- **Initial-exec, in the linked image**: as `localExec_linked`, from the precondition of the
 linked fragment `initialExec` (the symbol's GOT slot holds its offset). -/
 theorem initialExec_linked (M : LinkModel) (L G : Kraken.Label → Option Int) (sym : Kraken.Label)
-    (dst tmp : XReg) (W : Code) [WellFormedLayout W] (i : Nat)
+    (dst tmp : XReg) (W : Code) [WellFormedLayout W] (h4 : A64Sized W) (i : Nat)
     (hW : Resolved (M.symMap L G) W i (Emit.initialExecSeq sym dst tmp)) (R : SymbolResolver)
     (th : ThreadTls) (s : MachineData) (htd : tmp ≠ dst) (hwf : th.Wf M.toLinkCore)
     (htp : s.tpidrEL0 = th.tp.toUInt64) {o : Int64} (ho : M.tprel sym = some o)
     (hg : (M.gottprel sym).isSome) {Rest : DataMem → Prop}
     (hm : s.dmem =⋆ M.GotTprelFilled sym o ⋆ Rest) :
-    Step.Run R W (fun st => StaticPost M th sym dst 0 (W.toExecutable.addrOf (i + 4)) s st ∧
+    Step.Run R W (fun st => StaticPost M th sym dst 0 (W.toExecutable.addrOf i + 16) s st ∧
         ({ xregs := [dst, tmp] } : Clobbers).Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
+  rw [show W.toExecutable.addrOf i + 16 = W.toExecutable.addrOf (i + 4) from
+    (hW.addrOf h4 (k := 4) (by simp [Emit.initialExecSeq])).symm]
   cases hv : M.gottprel sym with
   | none => simp [hv] at hg
   | some slot =>
@@ -1073,22 +1091,30 @@ theorem initialExec_linked (M : LinkModel) (L G : Kraken.Label → Option Int) (
     · exact agree_setXReg₂ (by simp) (by simp) s _ _
 
 /-- **The descriptor call, in the linked image**: `generalDynamic_runs` for the image `W` holding
-the descriptor sequence resolved under `M`'s symbol map at `i`, under any resolver; the
-resolved `blr x1` (`.tlsdesccall` dropped) runs as the symbolic one. -/
+the descriptor sequence resolved under `M`'s symbol map at `i`, in the AArch64 layout
+(`A64Sized`: every instruction 4 bytes), under any resolver. The resolved `blr x1`
+(`.tlsdesccall` dropped) runs as the symbolic one, and its return address is the sequence's
+start plus 16, the end of its fourth instruction; the sequence ends at its start plus 24. -/
 theorem generalDynamic_linked_runs (M : LinkModel) (L G : Kraken.Label → Option Int)
-    (sym : Kraken.Label) (dst : XReg) (W : Code) [WellFormedLayout W] (i : Nat)
+    (sym : Kraken.Label) (dst : XReg) (W : Code) [WellFormedLayout W] (h4 : A64Sized W) (i : Nat)
     (hW : Resolved (M.symMap L G) W i (Emit.descriptorSeq sym dst)) (R : SymbolResolver)
     (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop) (Lp : BitVec 64 → Prop)
     (s : MachineData) (hd : (M.tlsdesc sym).isSome) (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
-    let ret := W.toExecutable.addrOf (i + 4)
+    let ret := W.toExecutable.addrOf i + 16
     Step.Run R W (fun st => M.TlsDescEntry th sym fn arg ret n R' Lp st ∧
         st.data.regs.X1 = fn.toUInt64 ∧
         ({ xregs := [.X0, .X1, .X30] } : Clobbers).Agree s st.data ∧ memory st.data = memory s ∧
         ∀ th' t', M.TlsDescRet th th' sym fn arg ret n R' Lp st t' →
-          Step.Run R W (fun st' => st'.pc = W.toExecutable.addrOf (i + 6) ∧
+          Step.Run R W (fun st' => st'.pc = W.toExecutable.addrOf i + 24 ∧
               (∃ a, M.tlsAddr th' sym = some a ∧ st'.data.regs.getXReg dst = a.toUInt64) ∧
               (descClobbers dst).Agree s st'.data ∧ memory st'.data = memory t'.data) t')
       ⟨s, W.toExecutable.addrOf i⟩ := by
+  intro ret
+  simp only [ret]
+  rw [show W.toExecutable.addrOf i + 16 = W.toExecutable.addrOf (i + 4) from
+      (hW.addrOf h4 (k := 4) (by simp [Emit.descriptorSeq])).symm,
+    show W.toExecutable.addrOf i + 24 = W.toExecutable.addrOf (i + 6) from
+      (hW.addrOf h4 (k := 6) (by simp [Emit.descriptorSeq])).symm]
   cases hv : M.tlsdesc sym with
   | none => simp [hv] at hd
   | some desc =>
@@ -1101,17 +1127,18 @@ theorem generalDynamic_linked_runs (M : LinkModel) (L G : Kraken.Label → Optio
       (fun h => descriptorBack_linked_at hW h) th fn arg n R' Lp s hs
 
 /-- **`Tls.address`, static models, in the linked image.** When `Tls.access` picks local-exec or
-initial-exec, and the image `W` holds its code resolved under `M`'s symbol map at `i`, then from
-any state meeting the precondition of the linked fragment `staticAccess` (with the symbol's GOT
-slot in the model for initial-exec, `hg`, as `initialExec_req` needs), a run of `W` under any
-resolver reaches the end of the code with the symbol's address in this thread in the access's
-result register, having changed only the access's clobbers: the run of `address_static_correct`,
-on the linked image's decoded words. -/
+initial-exec, and the image `W`, in the AArch64 layout (`A64Sized`), holds its code resolved
+under `M`'s symbol map at `i`, then from any state meeting the precondition of the linked
+fragment `staticAccess` (with the symbol's GOT slot in the model for initial-exec, `hg`, as
+`initialExec_req` needs), a run of `W` under any resolver reaches the end of the code, 4 bytes
+per instruction from its start, with the symbol's address in this thread in the access's result
+register, having changed only the access's clobbers: the run of `address_static_correct`, on
+the linked image's decoded words. -/
 theorem address_linked_correct (M : LinkModel) (cm : CodeModel) (syms : List Symbol)
     (sym : Kraken.Label) (dst tmp : XReg) (iePic : Bool)
     (hm : (Tls.access cm syms sym dst tmp iePic).model = .localExec ∨
       (Tls.access cm syms sym dst tmp iePic).model = .initialExec)
-    (L G : Kraken.Label → Option Int) (W : Code) [WellFormedLayout W] (i : Nat)
+    (L G : Kraken.Label → Option Int) (W : Code) [WellFormedLayout W] (h4 : A64Sized W) (i : Nat)
     (hW : Resolved (M.symMap L G) W i (Tls.access cm syms sym dst tmp iePic).code)
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
     (A : Kraken.Label → Int64)
@@ -1120,7 +1147,8 @@ theorem address_linked_correct (M : LinkModel) (cm : CodeModel) (syms : List Sym
     (hg : (Tls.access cm syms sym dst tmp iePic).model = .initialExec → (M.gottprel sym).isSome) :
     let a := Tls.access cm syms sym dst tmp iePic
     Step.Run R W (fun st =>
-        StaticPost M th sym a.result 0 (W.toExecutable.addrOf (i + a.code.length)) s st ∧
+        StaticPost M th sym a.result 0
+          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.code.length)) s st ∧
           a.clobbers.Agree s st.data)
       ⟨s, W.toExecutable.addrOf i⟩ := by
   intro a
@@ -1128,8 +1156,243 @@ theorem address_linked_correct (M : LinkModel) (cm : CodeModel) (syms : List Sym
   simp only [a, Tls.access, staticAccess] at hm hW hg ⊢
   rcases hm with h | h <;> rw [h] at hW hg ⊢ <;> intro lv hs
   · obtain ⟨hwf, htp, o, ho, hr⟩ := hs
-    exact localExec_linked M L G sym dst 0 W i hW R th s hwf htp ho hr
+    exact localExec_linked M L G sym dst 0 W h4 i hW R th s hwf htp ho hr
   · obtain ⟨htd, hwf, htp, o, ho, Rest, hmem⟩ := hs
-    exact initialExec_linked M L G sym dst tmp W i hW R th s htd hwf htp ho (hg rfl) hmem
+    exact initialExec_linked M L G sym dst tmp W h4 i hW R th s htd hwf htp ho (hg rfl) hmem
+
+/-! ## From the relocation facts to the linked image
+
+`Resolved` asks each instruction's fragment to resolve. For the TLS sequences that follows from
+the facts the range theorem (`Program.relocs_ok`, `CheckedProgram.relocs_ok`) takes at each
+fixup's place: its target from the model (`hS`, `LinkModel.relocSym`, which for the TLS kinds is
+`symMap`'s table), its range (`hR`) and its `:lo12:` alignment (`hAl`). Each instruction of the
+sequences encodes to one word with at most one fixup, of a TLS kind (`TlsWordAt`, computed from
+the encoder); the image premise is then only that the words there are those resolved words. -/
+
+/-- A fragment of one of the TLS sequences: a word with no fixup, or with one fixup at offset 0
+against an entry of one of the TLS tables (`TargetClass.tls`). -/
+def TlsWord (f : VerifiedAsm.Encode.Fragment Encode.RelocKind) : Prop :=
+  (∃ w, f = Encode.word w) ∨ ∃ w k s a, f = Encode.wordFix w k s a ∧ k.targetClass.tls = true
+
+/-- An instruction that encodes to a `TlsWord`. -/
+def TlsWordAt (x : Kraken.AArch64.Directive) : Prop :=
+  ∃ d frag, x = .instr d ∧ Encode.encode d = .ok frag ∧ TlsWord frag
+
+theorem tlsWordAt_adrp (dst : XReg) {md : SymModifier} {kd : Encode.RelocKind} (h : Encode.RelocKind.modPage md = some kd)
+    (hc : kd.targetClass.tls = true) (sym : Kraken.Label) : TlsWordAt (Emit.adrp dst (.pg_hi21 (.sym md sym))) :=
+  ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.adrp, h, pure, Except.pure]; rfl, .inr ⟨_, _, _, _, rfl, hc⟩⟩
+
+theorem tlsWordAt_ldr (dst base : XReg) {md : SymModifier} {kd : Encode.RelocKind} (h : Encode.RelocKind.modLd64 md = some kd)
+    (hc : kd.targetClass.tls = true) (sym : Kraken.Label) : TlsWordAt (Emit.ldr dst base (.lo12 (.sym md sym))) :=
+  ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.single, h, Encode.sgl, Encode.regSize, Encode.require, pure, Except.pure]; rfl,
+    .inr ⟨_, _, _, _, rfl, hc⟩⟩
+
+theorem tlsWordAt_mrsTp (dst : XReg) : TlsWordAt (Emit.mrsTp dst) :=
+  ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp]; rfl, .inl ⟨_, rfl⟩⟩
+
+theorem tlsWordAt_addReg (dst n m : XReg) : TlsWordAt (Emit.addReg dst n m) :=
+  ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.addSubShift, Encode.require, Encode.shiftAmount, pure, Except.pure]; rfl, .inl ⟨_, rfl⟩⟩
+
+theorem tlsWordAt_blr (sym : Kraken.Label) (r : XReg) : TlsWordAt (Emit.blrTlsdesc sym r) :=
+  ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp]; rfl, .inr ⟨_, _, _, _, rfl, rfl⟩⟩
+
+theorem tlsWordAt_addDesc (sym : Kraken.Label) (dst src : XReg) : TlsWordAt (Emit.addImm dst src (.lo12 (.sym .tlsdesc sym))) :=
+  ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.addSubImm, Encode.addLo12, pure, Except.pure]; rfl,
+    .inr ⟨_, _, _, _, rfl, rfl⟩⟩
+
+theorem tlsWordAt_addHi (sym : Kraken.Label) (dst : XReg) (a : Int64) : TlsWordAt (Emit.addImmHi dst dst (.hi12 (Emit.tprelOf sym a))) := by
+  unfold Emit.tprelOf; split
+  · exact ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.addSubImm, Encode.tprelOf, Encode.linTprel, pure, Except.pure]; rfl,
+      .inr ⟨_, _, _, _, rfl, rfl⟩⟩
+  · exact ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.addSubImm, Encode.tprelOf, Encode.linTprel, pure, Except.pure]; rfl,
+      .inr ⟨_, _, _, _, rfl, rfl⟩⟩
+
+theorem tlsWordAt_addLo (sym : Kraken.Label) (dst : XReg) (a : Int64) : TlsWordAt (Emit.addImm dst dst (.lo12 (Emit.tprelOf sym a))) := by
+  unfold Emit.tprelOf; split
+  · exact ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.addSubImm, Encode.addLo12, Encode.tprelOf, Encode.linTprel, pure, Except.pure]; rfl,
+      .inr ⟨_, _, _, _, rfl, rfl⟩⟩
+  · exact ⟨_, _, rfl, by simp [Encode.encode, Encode.encodeOp, Encode.addSubImm, Encode.addLo12, Encode.tprelOf, Encode.linTprel, pure, Except.pure]; rfl,
+      .inr ⟨_, _, _, _, rfl, rfl⟩⟩
+
+theorem resolveWith_wordFix_ok {S : Encode.RelocKind → Kraken.Label → Option Int} {pc : Int} {w : Nat}
+    {k : Encode.RelocKind} {s : Kraken.Label} {a x : Int} {bs : List UInt8} (hS : S k s = some x)
+    (hz : k.addendZero = true → a = 0) (hb : k.bytes = 4)
+    (hap : k.apply (k.value (x + a) pc) (VerifiedAsm.Elf.le 4 w) = .ok bs) (hl : bs.length = 4) :
+    (Encode.wordFix w k s a).resolveWith S pc = .ok bs := by
+  have e1 : ∀ k : Encode.RelocKind, VerifiedAsm.Encode.RelocInfo.bytes k = k.bytes := fun _ => rfl
+  have e2 : ∀ k : Encode.RelocKind, VerifiedAsm.Encode.RelocInfo.addendZero k = k.addendZero := fun _ => rfl
+  have e3 : ∀ (k : Encode.RelocKind) t p, VerifiedAsm.Encode.RelocInfo.value k t p = k.value t p := fun _ _ _ => rfl
+  have e4 : ∀ (k : Encode.RelocKind) v w, VerifiedAsm.Encode.RelocInfo.apply k v w = k.apply v w :=
+    fun _ _ _ => rfl
+  have hle := AArch64Asm.le_length 4 (w : Int)
+  have hc : VerifiedAsm.Encode.RelocInfo.addendZero k = false ∨ a = 0 := by
+    cases h : k.addendZero
+    · exact .inl (by rw [e2]; exact h)
+    · exact .inr (hz h)
+  simp [VerifiedAsm.Encode.Fragment.resolveWith, Encode.wordFix, VerifiedAsm.Encode.Fragment.check, VerifiedAsm.Encode.Fixup.checkIn, VerifiedAsm.Encode.Fixup.valueWith, hS, e1,
+    e3, e4, hb, hle, hc, hap, hl, bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure,
+    Except.pure, List.take_of_length_le]
+
+theorem LinkModel.relocSym_eq_symMap (M : LinkModel) (L G : Kraken.Label → Option Int)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (A P : Int)
+    {k : Encode.RelocKind} (hk : k.targetClass.tls = true) (l : Kraken.Label) :
+    M.relocSym null T A P k l = M.symMap L G k l := by
+  simp only [LinkModel.relocSym, LinkModel.symMap, VerifiedAsm.Encode.withLink]
+  rw [show Encode.RelocInfo.targetClass k = k.targetClass from rfl]
+  cases h : k.targetClass <;> simp_all [VerifiedAsm.Encode.TargetClass.tls]
+
+theorem bytes_of_class {k : Encode.RelocKind} (hk : k.targetClass.tls = true) : k.bytes = 4 := by
+  cases k <;> simp_all [Encode.RelocKind.targetClass, Encode.RelocKind.bytes,
+    VerifiedAsm.Encode.TargetClass.tls]
+
+/-- **The linked image from the relocation facts.** For code `c` each of whose instructions
+encodes to a `TlsWord` (`hshape`: `localExecSeq_tlsWord` and its siblings), the image holds `c`
+at `i` resolved under `M`'s symbol map (`Resolved`) if every fixup meets, at its place in `W`, the
+premises the range theorem takes (`hsite`: the model's target, the kind's range and its
+`:lo12:` alignment, as `Program.relocs_ok` and `CheckedProgram.relocs_ok` state them), and the
+image's words there decode to what `W` holds (`himage`, the image premise: the linked words at
+the sequence are the model-resolved words). -/
+theorem resolved_of_relocs (M : LinkModel) (L G : Kraken.Label → Option Int)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
+    (W : Code) [Layout W] (i : Nat) (c : Code)
+    (hshape : ∀ j (hj : j < c.length), TlsWordAt c[j])
+    (hsite : ∀ j (hj : j < c.length) d frag, c[j] = .instr d → Encode.encode d = .ok frag →
+      ∀ f ∈ frag.fixups, ∃ x,
+        M.relocSym null T f.addend (pcOf W (i + j) + f.offset) f.kind f.symbol = some x ∧
+        f.kind.InRange (x + f.addend) (pcOf W (i + j) + f.offset) ∧
+        (x + f.addend) % f.kind.lo12Scale = 0)
+    (himage : ∀ j (hj : j < c.length) d frag bs, c[j] = .instr d →
+      Encode.encode d = .ok frag → frag.resolveWith (M.symMap L G) (pcOf W (i + j)) = .ok bs →
+      ∃ d', Decode.decodeBytes bs = some d' ∧ W[i + j]? = some (.instr d')) :
+    Resolved (M.symMap L G) W i c := by
+  intro j hj
+  obtain ⟨d, frag, hc, he, hw⟩ := hshape j hj
+  have hres : ∃ bs, frag.resolveWith (M.symMap L G) (pcOf W (i + j)) = .ok bs := by
+    rcases hw with ⟨w, rfl⟩ | ⟨w, k, l, a, rfl, hk⟩
+    · exact ⟨_, AArch64Asm.Decode.resolveWith_word _ _ w⟩
+    · have hf : ({ offset := 0, kind := k, symbol := l, addend := a } :
+          VerifiedAsm.Encode.Fixup Encode.RelocKind) ∈ (Encode.wordFix w k l a).fixups := by
+        simp [Encode.wordFix]
+      obtain ⟨x, hS, hR, hAl⟩ := hsite j hj d _ hc he _ hf
+      rw [M.relocSym_eq_symMap L G null T _ _ hk] at hS
+      have hb := bytes_of_class hk
+      obtain ⟨w', hap, hl, -⟩ := (Fixup.valueWith_ok (M.symMap L G) _ (pcOf W (i + j)) hS
+        (by simpa using hR) hAl).2 (VerifiedAsm.Elf.le 4 w)
+        (by rw [AArch64Asm.le_length]; exact hb.symm)
+      rw [show ((0 : Nat) : Int) = 0 from rfl, Int.add_zero] at hap
+      exact ⟨w', resolveWith_wordFix_ok hS
+        (fun hz => Encode.encode_addendZero he _ hf hz) hb hap
+        (by rw [hl, AArch64Asm.le_length])⟩
+  obtain ⟨bs, hbs⟩ := hres
+  obtain ⟨d', hd, hW⟩ := himage j hj d frag bs hc he hbs
+  exact ⟨d, frag, bs, hc, he, hbs, d', hd, hW⟩
+
+theorem localExecSeq_tlsWord (sym : Kraken.Label) (dst : XReg) (a : Int64) :
+    ∀ j (hj : j < (Emit.localExecSeq sym dst a).length), TlsWordAt (Emit.localExecSeq sym dst a)[j] := by
+  intro j hj
+  simp only [Emit.localExecSeq, List.length_cons, List.length_nil] at hj
+  rcases (show j = 0 ∨ j = 1 ∨ j = 2 by omega) with rfl | rfl | rfl
+  · exact tlsWordAt_mrsTp dst
+  · exact tlsWordAt_addHi sym dst a
+  · exact tlsWordAt_addLo sym dst a
+
+theorem initialExecSeq_tlsWord (sym : Kraken.Label) (dst tmp : XReg) :
+    ∀ j (hj : j < (Emit.initialExecSeq sym dst tmp).length),
+      TlsWordAt (Emit.initialExecSeq sym dst tmp)[j] := by
+  intro j hj
+  simp only [Emit.initialExecSeq, List.length_cons, List.length_nil] at hj
+  rcases (show j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 by omega) with rfl | rfl | rfl | rfl
+  · exact tlsWordAt_adrp dst rfl rfl sym
+  · exact tlsWordAt_ldr dst dst rfl rfl sym
+  · exact tlsWordAt_mrsTp tmp
+  · exact tlsWordAt_addReg dst dst tmp
+
+theorem descriptorSeq_tlsWord (sym : Kraken.Label) (dst : XReg) :
+    ∀ j (hj : j < (Emit.descriptorSeq sym dst).length), TlsWordAt (Emit.descriptorSeq sym dst)[j] := by
+  intro j hj
+  simp only [Emit.descriptorSeq, List.length_cons, List.length_nil] at hj
+  rcases (show j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 by omega) with
+    rfl | rfl | rfl | rfl | rfl | rfl
+  · exact tlsWordAt_adrp .X0 rfl rfl sym
+  · exact tlsWordAt_ldr .X1 .X0 rfl rfl sym
+  · exact tlsWordAt_addDesc sym .X0 .X0
+  · exact tlsWordAt_blr sym .X1
+  · exact tlsWordAt_mrsTp .X1
+  · exact tlsWordAt_addReg dst .X0 .X1
+
+theorem tlsAddrSeq_tlsWord (m : TlsModel) (sym : Kraken.Label) (dst tmp : XReg) :
+    ∀ j (hj : j < (Emit.tlsAddrSeq m sym dst tmp).length),
+      TlsWordAt (Emit.tlsAddrSeq m sym dst tmp)[j] := by
+  cases m
+  · exact localExecSeq_tlsWord sym dst 0
+  · exact initialExecSeq_tlsWord sym dst tmp
+  · exact descriptorSeq_tlsWord sym dst
+  · exact descriptorSeq_tlsWord sym dst
+
+/-- **`Tls.address`, static models, from the relocation facts**: `address_linked_correct` with
+its image premise `Resolved` derived (`resolved_of_relocs`) from the range theorem's premises at
+each fixup of the access's code and the image premise that the image's words there are the
+model-resolved words. -/
+theorem address_linked_correct_of_relocs (M : LinkModel) (cm : CodeModel) (syms : List Symbol)
+    (sym : Kraken.Label) (dst tmp : XReg) (iePic : Bool)
+    (hm : (Tls.access cm syms sym dst tmp iePic).model = .localExec ∨
+      (Tls.access cm syms sym dst tmp iePic).model = .initialExec)
+    (L G : Kraken.Label → Option Int) (null : Kraken.Label → Bool)
+    (T : Kraken.Label → Int → Int → Option Int) (W : Code) [WellFormedLayout W] (h4 : A64Sized W)
+    (i : Nat)
+    (hsite : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).code.length) d frag,
+      (Tls.access cm syms sym dst tmp iePic).code[j] = .instr d → Encode.encode d = .ok frag →
+      ∀ f ∈ frag.fixups, ∃ x,
+        M.relocSym null T f.addend (pcOf W (i + j) + f.offset) f.kind f.symbol = some x ∧
+        f.kind.InRange (x + f.addend) (pcOf W (i + j) + f.offset) ∧
+        (x + f.addend) % f.kind.lo12Scale = 0)
+    (himage : ∀ j (hj : j < (Tls.access cm syms sym dst tmp iePic).code.length) d frag bs,
+      (Tls.access cm syms sym dst tmp iePic).code[j] = .instr d →
+      Encode.encode d = .ok frag → frag.resolveWith (M.symMap L G) (pcOf W (i + j)) = .ok bs →
+      ∃ d', Decode.decodeBytes bs = some d' ∧ W[i + j]? = some (.instr d'))
+    (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
+    (A : Kraken.Label → Int64) (th : ThreadTls) (s : MachineData)
+    (hs : (staticAccess M cm syms sym dst tmp iePic).pre lv A th s)
+    (hg : (Tls.access cm syms sym dst tmp iePic).model = .initialExec → (M.gottprel sym).isSome) :
+    let a := Tls.access cm syms sym dst tmp iePic
+    Step.Run R W (fun st =>
+        StaticPost M th sym a.result 0
+          (W.toExecutable.addrOf i + Int64.ofNat (4 * a.code.length)) s st ∧
+          a.clobbers.Agree s st.data)
+      ⟨s, W.toExecutable.addrOf i⟩ :=
+  address_linked_correct M cm syms sym dst tmp iePic hm L G W h4 i
+    (resolved_of_relocs M L G null T W i _ (tlsAddrSeq_tlsWord _ sym dst tmp) hsite himage)
+    R lv A th s hs hg
+
+/-- **The descriptor call, from the relocation facts**: `generalDynamic_linked_runs` with
+`Resolved` derived as in `address_linked_correct_of_relocs`. -/
+theorem generalDynamic_linked_runs_of_relocs (M : LinkModel) (L G : Kraken.Label → Option Int)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
+    (sym : Kraken.Label) (dst : XReg) (W : Code) [WellFormedLayout W] (h4 : A64Sized W) (i : Nat)
+    (hsite : ∀ j (hj : j < (Emit.descriptorSeq sym dst).length) d frag,
+      (Emit.descriptorSeq sym dst)[j] = .instr d → Encode.encode d = .ok frag →
+      ∀ f ∈ frag.fixups, ∃ x,
+        M.relocSym null T f.addend (pcOf W (i + j) + f.offset) f.kind f.symbol = some x ∧
+        f.kind.InRange (x + f.addend) (pcOf W (i + j) + f.offset) ∧
+        (x + f.addend) % f.kind.lo12Scale = 0)
+    (himage : ∀ j (hj : j < (Emit.descriptorSeq sym dst).length) d frag bs,
+      (Emit.descriptorSeq sym dst)[j] = .instr d →
+      Encode.encode d = .ok frag → frag.resolveWith (M.symMap L G) (pcOf W (i + j)) = .ok bs →
+      ∃ d', Decode.decodeBytes bs = some d' ∧ W[i + j]? = some (.instr d'))
+    (R : SymbolResolver) (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop)
+    (Lp : BitVec 64 → Prop) (s : MachineData) (hd : (M.tlsdesc sym).isSome)
+    (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
+    let ret := W.toExecutable.addrOf i + 16
+    Step.Run R W (fun st => M.TlsDescEntry th sym fn arg ret n R' Lp st ∧
+        st.data.regs.X1 = fn.toUInt64 ∧
+        ({ xregs := [.X0, .X1, .X30] } : Clobbers).Agree s st.data ∧ memory st.data = memory s ∧
+        ∀ th' t', M.TlsDescRet th th' sym fn arg ret n R' Lp st t' →
+          Step.Run R W (fun st' => st'.pc = W.toExecutable.addrOf i + 24 ∧
+              (∃ a, M.tlsAddr th' sym = some a ∧ st'.data.regs.getXReg dst = a.toUInt64) ∧
+              (descClobbers dst).Agree s st'.data ∧ memory st'.data = memory t'.data) t')
+      ⟨s, W.toExecutable.addrOf i⟩ :=
+  generalDynamic_linked_runs M L G sym dst W h4 i
+    (resolved_of_relocs M L G null T W i _ (descriptorSeq_tlsWord sym dst) hsite himage)
+    R th fn arg n R' Lp s hd hs
 
 end AArch64Asm.Link

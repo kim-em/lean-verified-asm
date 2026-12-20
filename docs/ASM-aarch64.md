@@ -1538,7 +1538,9 @@ assumptions for TLS are `GotTprelFilled` (the slot `gottprel l` holds the offset
 the descriptor call's entry premise is `TlsDescEntry`: at the resolver function's entry, `x0`
 holds the descriptor's address, `x30` the return address, and the state is ready for the call
 (`TlsDescReady`, the state the sequence starts from): `sp` is 16-byte aligned, `tpidr_el0` is the
-thread pointer, the thread's blocks are those of the current module instances (`ThreadTls.Current`: each block
+thread pointer, the thread's TLS state is well formed (`ThreadTls.Wf`: a current block at the
+wrong base would make a static resolver's correct return contradict `TlsDescRet`), the thread's
+blocks are those of the current module instances (`ThreadTls.Current`: each block
 carries its instance's generation, `TlsDef.gen`, so a stale block for a reused module id does not
 count), and the descriptor, the reserved stack and the caller's frame lie outside the loader's
 memory `Lp`, address by address (`Outside`). `Lp` is a parameter of the call: one opaque region,
@@ -1557,17 +1559,25 @@ It can be met, with the block allocated and the loader's memory changed (`tlsDes
 
 **The TLS lowering theorems** (`AArch64Asm.Link.Tls`). Local-exec and initial-exec are linked
 fragments (`localExec`, `initialExec`: `Linked` over the thread, `ThreadTls`): from a well-formed
-thread whose pointer is `tpidr_el0`, a symbol in static TLS (and its GOT slot filled, for
-initial-exec), the block ends with the symbol's address in that thread in `dst`, memory unchanged
-and only the registers written changed, linked against any resolver that agrees with the model on
-the block's references. The descriptor call is stated at its call boundary
+thread whose pointer is `tpidr_el0` and a symbol in static TLS, the block ends with the symbol's
+address in that thread plus the addend in `dst` (the addend is 0 for initial-exec and for
+`Tls.address`), memory unchanged and only the registers written changed, linked against any
+resolver that agrees with the model on the block's references. Static eligibility is not enough
+on its own: local-exec also needs the offset plus the addend, `TPREL(S) + A`, in `[0, 2^24)`, the
+range of `TLSLE_ADD_TPREL_HI12` that the checker checks, and initial-exec needs the symbol's GOT
+slot filled with its offset (`GotTprelFilled`). The descriptor call is stated at its call boundary
 (`generalDynamic_runs`): from a state ready for the call, the run reaches the resolver with
 `TlsDescEntry` holding, and from every return the resolver's contract allows, the rest reaches the
 end with the symbol's address, in the thread the resolver returns in, in `dst`. The same runs hold
 on the linked image (`localExec_linked`, `initialExec_linked`, `generalDynamic_linked_runs`,
 `address_linked_correct`): where the image holds the sequence's words resolved under the link's
 symbol map (`LinkModel.symMap`, the model's TLS tables) and decoded back (`Resolved`), the decoded
-instructions run as the symbolic ones. The sequences GNU `ld` relaxes in an executable are other
+instructions run as the symbolic ones, in the AArch64 layout (`A64Sized`: 4 bytes per instruction,
+so the descriptor call's return address is the sequence's start plus 16).
+`address_linked_correct_of_relocs` and `generalDynamic_linked_runs_of_relocs` derive `Resolved`
+(`resolved_of_relocs`) from the range theorem's premises at each fixup (the model's target, the
+kind's range and its `:lo12:` alignment) and the premise that the image's words there are the
+model-resolved words. The sequences GNU `ld` relaxes in an executable are other
 words, and are not covered.
 
 **Platform assumption: the loader's memory on glibc.** `Lp` is a set of bytes, not of blocks. It
