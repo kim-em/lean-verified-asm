@@ -37,9 +37,10 @@ checked against what the code writes.
 `acc.txt` is the inventory, one line per accessor: `PROG FN SYM MODEL DST TMP XREGS NZCV`, the
 model, destination and declared clobbers read from the `Tls.Access` that was emitted (`XREGS`
 the declared general registers' numbers, comma separated; `NZCV` 1 or 0). `notes.txt` has, per
-local-exec accessor, `PROG FN SYM BOUND`, the lower bound of `TPREL` that `AArch64Asm.notes`
-(the CLI's note) gives at its `:tprel_hi12:` (`-` for none), for the script to compare with the
-linked value.
+local-exec accessor, `PROG FN SYM BOUND RANGE`: the lower bound of `TPREL` that `AArch64Asm.notes`
+(the CLI's note) gives at its `:tprel_hi12:` (`-` for none), and whether the note flags it out
+of range (`range`: "out of range if linked as written"; `in`: no flag; `-` with no bound), for
+the script to compare with the bound it computes and with the linked value.
 
 **The addend cases** (`addendRows`, written only with the argument `addends`): local-exec accesses
 to `lx_big` plus an addend, through `Emit.localExecSeq` (the public emitter; `Tls.address` emits
@@ -176,9 +177,11 @@ def noteTarget (sym : String) : String :=
 /-- The note's bound at each local-exec accessor. Each note line names one item
 (`sections[0].items[K]: TARGET: …`), which must be exactly a local-exec accessor's
 `:tprel_hi12:` `add` (`Fn.hi`, found here in `.text`'s items) with the accessor's own target;
-every local-exec accessor must have exactly one line. Returns the bounds, or the mismatches. -/
+every local-exec accessor must have exactly one line. A bound is either bare (`at least B`) or
+flagged (`at least B, out of range if linked as written`); anything else after it is a mismatch.
+Returns `(function, symbol, bound, range flag)`, or the mismatches. -/
 def noteBounds (fs : List Fn) (note : List String) :
-    Except (List String) (List (String × String × String)) := Id.run do
+    Except (List String) (List (String × String × String × String)) := Id.run do
   -- The global index of each local-exec accessor's `:tprel_hi12:` item.
   let mut his : Array (Nat × Fn) := #[]
   let mut k := 0
@@ -201,9 +204,17 @@ def noteBounds (fs : List Fn) (note : List String) :
       errs := errs.push s!"a note line without an item index: {line}"; continue
     let tail := String.intercalate "]" ((rest.splitOn "]").drop 1)
     let target := ((tail.drop 2).toString.splitOn ": ").headD ""
-    let bound := match (rest.splitOn "at least ").tail.head? with
-      | some b => ((b.splitOn ",").headD b).trimAscii.toString
-      | none => "-"
+    let (bound, flag) := match (rest.splitOn "at least ").tail.head? with
+      | some b =>
+        let parts := b.splitOn ","
+        let flag := match parts.drop 1 with
+          | [] => "in"
+          | [w] => if w.trimAscii.toString == "out of range if linked as written" then "range" else "?"
+          | _ => "?"
+        ((parts.headD b).trimAscii.toString, flag)
+      | none => ("-", "-")
+    if flag == "?" then
+      errs := errs.push s!"a note bound followed by something other than the range flag: {line}"; continue
     match his.find? (·.1 == idx) with
     | none => errs := errs.push s!"a note names item {idx}, which is no local-exec accessor's :tprel_hi12: add: {line}"
     | some (_, f) =>
@@ -212,7 +223,7 @@ def noteBounds (fs : List Fn) (note : List String) :
       else if seen.contains f.name then errs := errs.push s!"{f.name}: a second note line: {line}"
       else
         seen := seen.push f.name
-        out := out.push (f.name, f.sym, bound)
+        out := out.push (f.name, f.sym, bound, flag)
   for (_, f) in his do
     unless seen.contains f.name do errs := errs.push s!"{f.name}: no note line"
   return if errs.isEmpty then .ok out.toList else .error errs.toList
@@ -240,7 +251,7 @@ def main (args : List String) : IO UInt32 := do
     for f in fs do
       inv := inv ++ s!"{pname} {f.name} {f.sym} {modelName f.model} {regNum f.dst} {regNum f.tmp} {clobberText f.clobbers}\n"
     match noteBounds fs (AArch64Asm.notes p) with
-    | .ok bs => for (fn, sym, b) in bs do notes := notes ++ s!"{pname} {fn} {sym} {b}\n"
+    | .ok bs => for (fn, sym, b, r) in bs do notes := notes ++ s!"{pname} {fn} {sym} {b} {r}\n"
     | .error es =>
       for e in es do IO.eprintln s!"a64-tls-gen ({pname}): the note: {e}"
       bad := true

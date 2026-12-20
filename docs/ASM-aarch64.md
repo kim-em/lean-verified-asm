@@ -2693,14 +2693,18 @@ on):
     point to, through `PT_DYNAMIC`) must be exactly the relocation sections whose dump the stage
     reads, with no `DT_REL` or `DT_RELR`. They are read from the ELF, since 2.46's `readelf -rD`
     prints no rows for a `DT_JMPREL` table without `DT_RELAENT`. The controls are the desc image
-    with `DT_PLTRELSZ` set to 0, and with its `PT_DYNAMIC` header removed but its sections intact,
-    and the IE image with `DT_RELAENT` 8; each must fail. The rule also requires `DT_RELAENT` 24
-    with `DT_RELA`, `DT_RELACOUNT` exactly the table's relative rows, first (the loader applies
-    that many rows as `R_AARCH64_RELATIVE` without reading their type), and no tag the view does
-    not model. Each control of the loader view must fail with exit 1 and exactly its own
+    with `DT_PLTRELSZ` set to 0, with its `PT_DYNAMIC` header removed but its sections intact,
+    with `DT_SYMTAB` one symbol on, and with a second `DT_PLTREL`, and the IE image with
+    `DT_RELAENT` 8, and with a second `DT_RELAENT` of the same 24; each must fail. The rule also
+    requires `DT_RELAENT` 24 with `DT_RELA`; the table's first `DT_RELACOUNT` rows relative ones
+    with no symbol (the loader applies that many rows as `R_AARCH64_RELATIVE` without reading
+    their type; later rows, relative ones included, it applies by their type); each relocation
+    section's linked symbol table, through which the dump names the rows' symbols, the one at
+    `DT_SYMTAB`, and its strings those at `DT_STRTAB`; every tag but `DT_NEEDED`, `DT_AUXILIARY`
+    and `DT_FILTER` at most once, whichever check reads it; and no tag the view does not model. Each control of the loader view must fail with exit 1 and exactly its own
     failures, the PIE without an interpreter for its missing `PT_INTERP` alone. Five more controls run with it: a shared library
-    with a preemptible word in `.text`, linked `-z notext`, must fail the kind check exactly for
-    its `TEXTREL`, and `-z text` must refuse it with "read-only segment has dynamic
+    with a preemptible word in `.text`, linked `-z notext`, must fail the kind check with exit 1,
+    exactly for its `TEXTREL`, and `-z text` must refuse it with "read-only segment has dynamic
     relocations"; an extra `R_AARCH64_TLS_DTPMOD64` row, or an extra `TLSDESC` row for another
     symbol at a fresh offset, in an image's dump must each be the stage's one failure, with
     exit 1; `ext2`'s descriptor row moved to `ext`'s must fail the storage check once, every
@@ -3197,7 +3201,8 @@ the one the script writes out itself. The script checks:
   linked one, and must equal it for the `.tdata` names; every bound must be the note's
   specification's, computed from the program's object itself: `max(16, a)` plus the symbol's
   offset in its section plus the addend, `a` the section's alignment (16 for `lx_big` and its
-  addend rows here);
+  addend rows here), and the note must flag it "out of range if linked as written" exactly when
+  that bound is `2^24` or more;
 * the runs, with lazy and eager binding, every accessor called through an assembly trampoline
   in the main thread and two more at once: the address against C's, every register outside the
   declared clobbers, NZCV unless declared, `sp`, `TPIDR_EL0` and `q0`–`q31` preserved, the
@@ -3231,8 +3236,9 @@ accessor, a register of one word (the words' diagnostic only) or its relocations
 relocations' only); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and
-with the addend cases `lx_big+4096`'s set to 16 (once); the `-z lazy` descriptor library with
-`DT_RELACOUNT` one more and one less than its relative rows (the relocation rule, once each);
+with the addend cases `lx_big+4096`'s set to 16, and flagged out of range (once each); the
+`-z lazy` descriptor library with `DT_RELACOUNT` one more than its leading relative rows (the
+relocation rule, once; one less, a shorter valid prefix, must pass);
 the same library with `DT_PLTRELSZ` one row shorter (the linked-word check's comparison of its
 TLS rows with the loader's, once); and a passing run's log with a worker's failure line inserted
 before its summary, which the run check must refuse (a run passes only with no failure line

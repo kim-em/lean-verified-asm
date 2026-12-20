@@ -36,12 +36,19 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
                      - DT_RELAENT is one 24 exactly when there is DT_RELA;
                      - DT_RELACOUNT (0 if absent): the loader takes DT_RELA's first that many
                        rows as R_AARCH64_RELATIVE without reading their type (glibc's
-                       elf_dynamic_do_Rela), so they must be exactly DT_RELA's RELATIVE rows,
-                       with symbol index 0, and DT_JMPREL must have none;
+                       elf_dynamic_do_Rela), so each must be one, with symbol index 0 (later
+                       rows, relative ones included, it processes by their type); DT_JMPREL
+                       must have no relative row;
+                     - each section's sh_link symbol table, through which the dump names a row's
+                       symbol, is the SHT_DYNSYM at DT_SYMTAB, and its string table the one at
+                       DT_STRTAB of DT_STRSZ bytes, each at the file offset its address maps to
+                       (a section of symbol-less rows may have none);
                      - no tag this view does not model the processing of: DT_REL, DT_RELR and
                        their companions, DT_RELCOUNT, Android's packed tables,
                        DT_AARCH64_VARIANT_PCS, or any tag not named in `TAGS`; and no SHT_REL
                        or SHT_RELR section.
+        Every tag but DT_NEEDED, DT_AUXILIARY and DT_FILTER must appear at most once. The
+        verdict comes after every rule, so an error any rule finds in the view fails it.
         Prints `FAIL: IMAGE: ...` per failure and exits 1; exits 0 silently otherwise.
     elf_view.py tag IMAGE TAG
         Prints the value of IMAGE's one DT_TAG (read through PT_DYNAMIC); exits 1 unless there
@@ -54,9 +61,9 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
     elf_view.py show IMAGE
         Prints the view: `kind K`, `interp PATH`, `needed LIB...`, `tags TAG...`,
         `flags FLAG...` and `flags_1 FLAG...`, one line each.
-    elf_view.py patch IMAGE OUT TAG=VALUE | nodynamic
+    elf_view.py patch IMAGE OUT TAG=VALUE | TAG>NEW=VALUE | nodynamic
         Writes a copy of IMAGE to OUT, either with the one DT_TAG entry (read through
-        PT_DYNAMIC) set to VALUE, or with PT_DYNAMIC's program header made PT_NULL, its sections
+        PT_DYNAMIC) set to VALUE (and made a DT_NEW entry, with `>NEW`), or with PT_DYNAMIC's program header made PT_NULL, its sections
         intact. These are the harnesses' negative controls. Exits 1 if there is no single such
         entry or header.
 
@@ -68,7 +75,7 @@ import sys
 
 ET_EXEC, ET_DYN = 2, 3
 PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
-SHT_RELA, SHT_REL, SHT_RELR, SHF_ALLOC = 4, 9, 19, 2
+SHT_RELA, SHT_REL, SHT_RELR, SHT_DYNSYM, SHT_STRTAB, SHF_ALLOC = 4, 9, 19, 11, 3, 2
 TAGS = {
     1: "NEEDED", 2: "PLTRELSZ", 3: "PLTGOT", 4: "HASH", 5: "STRTAB", 6: "SYMTAB", 7: "RELA",
     8: "RELASZ", 9: "RELAENT", 10: "STRSZ", 11: "SYMENT", 12: "INIT", 13: "FINI", 14: "SONAME",
@@ -89,6 +96,7 @@ BYNAME = {v: k for k, v in TAGS.items()}
 UNMODELLED = {"REL", "RELSZ", "RELENT", "RELCOUNT", "RELR", "RELRSZ", "RELRENT", "ANDROID_REL",
               "ANDROID_RELSZ", "ANDROID_RELA", "ANDROID_RELASZ", "AARCH64_VARIANT_PCS"}
 R_AARCH64_RELATIVE = 1027
+REPEATABLE = {1, 0x7FFFFFFD, 0x7FFFFFFF}  # DT_NEEDED, DT_AUXILIARY, DT_FILTER
 DF = {0x1: "ORIGIN", 0x2: "SYMBOLIC", 0x4: "TEXTREL", 0x8: "BIND_NOW", 0x10: "STATIC_TLS"}
 DF_1 = {0x1: "NOW", 0x2: "GLOBAL", 0x4: "GROUP", 0x8: "NODELETE", 0x80: "INITFIRST",
         0x800: "NODEFLIB", 0x08000000: "PIE"}
@@ -147,6 +155,12 @@ class View:
                     self.tags.append((t, v))
                 else:
                     self.errs.append("PT_DYNAMIC has no DT_NULL")
+        # Every tag but the list ones (DT_NEEDED, DT_AUXILIARY, DT_FILTER) is a singleton: a
+        # second one is an error, whichever check would read it.
+        for t in sorted({t for t, _ in self.tags} - REPEATABLE):
+            n = sum(1 for u, _ in self.tags if u == t)
+            if n > 1:
+                self.errs.append(f"{n} DT_{TAGS.get(t, hex(t))} entries")
         self.flags = self.one("FLAGS") or 0
         self.flags_1 = self.one("FLAGS_1") or 0
         self.needed = []
@@ -171,7 +185,7 @@ class View:
 
     def one(self, name):
         vs = self.all(name)
-        if len(vs) > 1:
+        if len(vs) > 1 and f"{len(vs)} DT_{name} entries" not in self.errs:
             self.errs.append(f"{len(vs)} DT_{name} entries")
         return vs[0] if vs else None
 
@@ -221,6 +235,14 @@ class View:
             rows.append((off, info & 0xFFFFFFFF, info >> 32, add))
         return va, sz, rows
 
+    def rows_at(self, va, size):
+        """The Elf64_Rela rows at the loaded bytes [va, va + size)."""
+        o = self.offset(va, size)
+        if o is None:
+            return []
+        return [(off, info & 0xFFFFFFFF, info >> 32, add) for off, info, add in
+                (struct.unpack_from("<QQq", self.data, e) for e in range(o, o + size - size % 24, 24))]
+
     def rows(self):
         """Every row the loader processes: DT_RELA's, then DT_JMPREL's (each a failure string if unreadable)."""
         out = []
@@ -253,14 +275,16 @@ class View:
             relative[a] = [i for i, r in enumerate(rows) if r[1] == R_AARCH64_RELATIVE]
             if a == "RELA":
                 # The loader takes the first DT_RELACOUNT rows as R_AARCH64_RELATIVE without
-                # reading their type (glibc's elf_dynamic_do_Rela): they must be exactly the
-                # table's relative rows, first, each with symbol index 0.
+                # reading their type (glibc's elf_dynamic_do_Rela), and processes the rest by
+                # their type, relative rows among them: the prefix must be relative rows, each
+                # with symbol index 0.
                 n = self.one("RELACOUNT") or 0
+                bad = [i for i in range(min(n, len(rows))) if rows[i][1] != R_AARCH64_RELATIVE or rows[i][2]]
                 if n > len(rows):
                     out.append(f"DT_RELACOUNT {n} exceeds DT_RELA's {len(rows)} rows")
-                elif relative[a] != list(range(n)) or any(rows[i][2] for i in range(n)):
-                    out.append(f"DT_RELACOUNT {n}, but DT_RELA's R_AARCH64_RELATIVE rows are "
-                               f"{relative[a][:8]} (they must be exactly the first {n}, symbol index 0)")
+                elif bad:
+                    out.append(f"DT_RELACOUNT {n}, but DT_RELA's row {bad[0]} is not an R_AARCH64_RELATIVE "
+                               f"with symbol index 0 (type {rows[bad[0]][1]}, symbol {rows[bad[0]][2]})")
         if self.has("RELA") != self.has("RELAENT") or (self.has("RELAENT") and self.one("RELAENT") != 24):
             out.append(f"DT_RELAENT is {self.all('RELAENT') or 'absent'}, not one 24 with DT_RELA")
         if self.has("RELACOUNT") and not self.has("RELA"):
@@ -270,14 +294,29 @@ class View:
         shoff, = struct.unpack_from("<Q", d, 0x28)
         shentsize, shnum = struct.unpack_from("<HH", d, 0x3A)
         secs = set()
-        for i in range(shnum):
-            _, typ, flags, addr, off, size = struct.unpack_from("<IIQQQQ", d, shoff + i * shentsize)
+        sh = [struct.unpack_from("<IIQQQQI", d, shoff + i * shentsize) for i in range(shnum)]
+        for _, typ, flags, addr, off, size, link in sh:
             if typ in (SHT_REL, SHT_RELR) and flags & SHF_ALLOC:
                 out.append(f"has an allocated {'SHT_REL' if typ == SHT_REL else 'SHT_RELR'} section")
             if typ == SHT_RELA and flags & SHF_ALLOC and size:
                 secs.add((addr, size))
                 if self.offset(addr, size) != off:
                     out.append(f"the SHT_RELA section at {addr:#x} is not at the file offset its address maps to")
+                # The dump names a row's symbol through the section's sh_link symbol table and
+                # that table's string table; the loader through DT_SYMTAB and DT_STRTAB. They
+                # must be the same tables, at the file offsets their addresses map to.
+                if link == 0 and all(r[2] == 0 for r in self.rows_at(addr, size)):
+                    continue
+                st = sh[link] if 0 < link < shnum else None
+                ss = sh[st[6]] if st and 0 < st[6] < shnum else None
+                if (st is None or st[1] != SHT_DYNSYM or st[3] != self.one("SYMTAB")
+                        or self.offset(st[3], st[5]) != st[4]):
+                    out.append(f"the SHT_RELA section at {addr:#x}: its symbol table is not DT_SYMTAB's "
+                               f"(sh_link {link}, at {st[3] if st else 0:#x}; DT_SYMTAB {self.one('SYMTAB') or 0:#x})")
+                elif (ss is None or ss[1] != SHT_STRTAB or ss[3] != self.one("STRTAB") or ss[5] != self.one("STRSZ")
+                        or self.offset(ss[3], ss[5]) != ss[4]):
+                    out.append(f"the SHT_RELA section at {addr:#x}: its symbol table's strings are not "
+                               f"DT_STRTAB's (at {ss[3] if ss else 0:#x}; DT_STRTAB {self.one('STRTAB') or 0:#x})")
         if tables != secs:
             fmt = lambda s: ", ".join(f"({a:#x}, {z:#x})" for a, z in sorted(s)) or "none"
             out.append(f"the loader's relocation tables [{fmt(tables)}] are not the relocation "
@@ -288,6 +327,7 @@ class View:
 def check(path, kind, rules):
     v = View(path)
     got = v.kind()
+    known = len(v.errs)  # the errors the kind already reports
     out = []
     if got != kind:
         out.append(f"a {got} image, not {kind}")
@@ -312,6 +352,9 @@ def check(path, kind, rules):
         else:
             print(f"elf_view: unknown rule {r}")
             raise SystemExit(2)
+    # The verdict comes after every rule: an error any of them recorded in the view (a
+    # duplicate tag one of them read, say) fails it too.
+    out += v.errs[known:]
     for m in out:
         print(f"FAIL: {path}: {m}")
     return 1 if out else 0
@@ -339,10 +382,13 @@ def patch(path, out, what):
         struct.pack_into("<I", d, phoff + v.dynamic[0] * phentsize, 0)
     else:
         name, _, val = what.partition("=")
-        if v.dynamic is None or name not in BYNAME or len(v.all(name)) != 1:
+        name, _, new = name.partition(">")
+        if v.dynamic is None or name not in BYNAME or len(v.all(name)) != 1 or (new and new not in BYNAME):
             return 1
         base = v.offset(v.dynamic[3], v.dynamic[5])
         i = [t for t, _ in v.tags].index(BYNAME[name])
+        if new:
+            struct.pack_into("<q", d, base + 16 * i, BYNAME[new])
         struct.pack_into("<Q", d, base + 16 * i + 8, int(val, 0))
     open(out, "wb").write(d)
     return 0

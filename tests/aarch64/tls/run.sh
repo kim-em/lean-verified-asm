@@ -40,7 +40,8 @@
 # local and hidden ones), and no other TLS dynamic relocation. The note's lower bound
 # (`AArch64Asm.notes`, notes.txt) must be the specification's, computed from gen_PROG.o itself
 # (max(16, the section's alignment) + the symbol's offset in it + the addend), must not exceed
-# any linked local-exec TPREL, and must equal it for the .tdata symbols (check_tls.py notes).
+# any linked local-exec TPREL, must equal it for the .tdata symbols, and must be flagged out of
+# range exactly when the computed bound is 2^24 or more (check_tls.py notes).
 # Every output must be its kind in the loader's view (tests/aarch64/elf_view.py check: the
 # libraries shared, the -no-pie drivers dynamic executables, the others PIEs; none with
 # TEXTREL), and its loader relocation tables the sections whose dump check_tls.py reads (rels,
@@ -89,8 +90,9 @@
 # lx_own_hid GLOBAL HIDDEN); the note's exactness must fail for every .tdata
 # accessor, and only for those, when the driver comes first in the link; nonpic's lx_big bounds
 # all 16 lower in a copy of the note's bounds must fail exactly those rows, and (with the addend
-# cases) its lx_big+4096 bound set to 16 once; libdyn.so with DT_RELACOUNT one more, and one
-# less, than its relative rows must each fail rels once, at DT_RELACOUNT; libdyn.so with
+# cases) its lx_big+4096 bound set to 16 once, or flagged out of range once; libdyn.so with
+# DT_RELACOUNT one more than its leading relative rows must fail rels once, at DT_RELACOUNT, and
+# one less (a shorter valid prefix) must pass it; libdyn.so with
 # DT_PLTRELSZ one row shorter must fail the linked words once, at the loader's rows; and a
 # passing run's
 # log with a failure line inserted before its summary must be refused (a run passes only with no
@@ -329,7 +331,7 @@ done
 # Every output's kind in the loader's view (tests/aarch64/elf_view.py: a shared library, a
 # dynamic executable or a PIE; no TEXTREL in any), its relocation tables (rels: the loader's
 # tables exactly the relocation sections whose dump check_tls.py reads, DT_RELAENT and
-# DT_RELACOUNT as the loader applies them), checked before the linked words below, and its
+# DT_RELACOUNT's prefix as the loader applies them), checked before the linked words below, and its
 # binding. libie.so and libdyn.so are
 # -z lazy, and libdyn.so has the lazy descriptor tags DT_TLSDESC_PLT and DT_TLSDESC_GOT;
 # libdynnow.so is bound at load time and has neither. The drivers are linked -z lazy (after the
@@ -509,15 +511,21 @@ ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
 else bad "with the driver first, the note's exactness does not fail exactly the $ntd .tdata accessors with status 1 (status $s):"; head -3 late.out; fi
-# The rels rule's controls, on copies of libdyn.so: DT_RELACOUNT one more, and one less, than
-# its R_AARCH64_RELATIVE rows must each fail it exactly once, at DT_RELACOUNT.
-nrel=$(python3 -I "$view" rows libdyn.so | awk '$2 == 1027' | wc -l)
-[ "$nrel" -ge 1 ] || bad "the DT_RELACOUNT controls: libdyn.so has no relative relocation"
+# The rels rule's controls, on copies of libdyn.so, whose DT_RELA table starts with its
+# R_AARCH64_RELATIVE rows: DT_RELACOUNT one more than them, so that the prefix the loader takes
+# as relative without reading the type holds another row, must fail it exactly once, at
+# DT_RELACOUNT; one less, a shorter prefix of relative rows (the last one processed by its
+# type), must pass it.
+nrel=$(python3 -I "$view" rows libdyn.so | awk '$2 != 1027 { exit } { n++ } END { print n + 0 }')
+[ "$nrel" -ge 1 ] || bad "the DT_RELACOUNT controls: libdyn.so's DT_RELA has no leading relative row"
 for c in $((nrel + 1)) $((nrel - 1)); do
   if python3 -I "$view" patch libdyn.so "relacount-$c.so" "RELACOUNT=$c"; then
     s=0; v=$(python3 -I "$view" check "relacount-$c.so" shared rels 2>&1) || s=$?
-    if [ $s -eq 1 ] && [ "$(grep -c . <<< "$v")" -eq 1 ] && grep -q "^FAIL: relacount-$c.so: DT_RELACOUNT $c, but" <<< "$v"; then nctl=$((nctl + 1))
-    else bad "libdyn.so with DT_RELACOUNT $c ($nrel relative rows) does not fail rels once, at DT_RELACOUNT (status $s): $v"; fi
+    if [ "$c" -gt "$nrel" ]; then
+      if [ $s -eq 1 ] && [ "$(grep -c . <<< "$v")" -eq 1 ] && grep -q "^FAIL: relacount-$c.so: DT_RELACOUNT $c, but DT_RELA's row $nrel is not" <<< "$v"; then nctl=$((nctl + 1))
+      else bad "libdyn.so with DT_RELACOUNT $c ($nrel leading relative rows) does not fail rels once, at DT_RELACOUNT (status $s): $v"; fi
+    elif [ $s -eq 0 ] && [ -z "$v" ]; then nctl=$((nctl + 1))
+    else bad "libdyn.so with DT_RELACOUNT $c, a shorter prefix of its $nrel relative rows, does not pass rels (status $s): $v"; fi
   else bad "libdyn.so has no one DT_RELACOUNT to patch"; fi
 done
 # The count's control: check_tls.py's TLS relocations must be the loader's. A copy of
@@ -546,6 +554,11 @@ if [ "$addends" = 1 ]; then
   s=0; python3 -I "$dir/check_tls.py" notes nonpic/main gen_nonpic.o expected-acc.txt notes-addend.txt nonpic > addend.out || s=$?
   if [ $s -eq 1 ] && [ "$(grep -c . addend.out)" -eq 1 ] && grep -q "^FAIL note: .*bound 16 for lx_big+4096, not the specification's 4112 " addend.out; then nctl=$((nctl + 1))
   else bad "with lx_big+4096's bound 16, the note check does not fail once, at its bound (status $s):"; head -3 addend.out; fi
+  # The range flag: lx_big+4096 (bound 4112) flagged out of range must fail once, at the flag.
+  awk '$1 == "nonpic" && $3 == "lx_big+4096" { $5 = "range" } { print }' notes.txt > notes-range.txt
+  s=0; python3 -I "$dir/check_tls.py" notes nonpic/main gen_nonpic.o expected-acc.txt notes-range.txt nonpic > range.out || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . range.out)" -eq 1 ] && grep -q "^FAIL note: .*range flag range for lx_big+4096, not in " range.out; then nctl=$((nctl + 1))
+  else bad "with lx_big+4096 flagged out of range, the note check does not fail once, at the flag (status $s):"; head -3 range.out; fi
 fi
 # The run check's control: dyn-exe's passing log with a worker's failure line inserted before
 # its summary must be refused.
@@ -570,7 +583,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=18; [ "$addends" = 1 ] && wctl=19
+wctl=18; [ "$addends" = 1 ] && wctl=20
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

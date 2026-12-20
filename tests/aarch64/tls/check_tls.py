@@ -33,7 +33,9 @@ its offset in the segment).
         For each local-exec accessor of PROG, the note's lower bound (NOTES, notes.txt) is the
         one the note's specification gives from OBJ (gen_PROG.o) itself: max(16, a) + the
         symbol's offset in its section + the addend, a the section's alignment (docs/ASM-aarch64.md,
-        "The local-exec note"), the addend rows (`lx_big+K`) included. It is at most the linked
+        "The local-exec note"), the addend rows (`lx_big+K`) included, and its range flag
+        (`range`, "out of range if linked as written") is there exactly when that bound is 2^24
+        or more (`in` otherwise, `-` with no bound). It is at most the linked
         TPREL, and equal to it for the symbols in .tdata, whose section starts the TLS segment
         (gen_PROG.o is the first input) at an alignment of at most 16.
 
@@ -349,7 +351,7 @@ def check_notes(image, objp, accp, notesp, prog):
     rows = {r["fn"]: r for r in read_acc(accp, prog) if r["model"] == "LE"}
     seen = set()
     for line in open(notesp):
-        p, fn, sym, bound = line.split()
+        p, fn, sym, bound, flag = line.split()
         if p != prog:
             continue
         seen.add(fn)
@@ -357,6 +359,12 @@ def check_notes(image, objp, accp, notesp, prog):
             fail("note", f"the note names {fn} ({sym}), which is no local-exec accessor of {sym}"); continue
         tp = e.tprel(sym)
         want = note_bound(defs, sym)
+        # The range flag ("out of range if linked as written") exactly when the specification's
+        # bound reaches 2^24, TLSLE_ADD_TPREL_HI12's limit.
+        wflag = "-" if want is None else "range" if want >= 1 << 24 else "in"
+        if flag != wflag:
+            fail("note", f"{image}: {fn}: the note's range flag {flag} for {sym}, not {wflag} "
+                 f"(the specification's bound {'-' if want is None else want})")
         if bound == "-" or want is None:
             if (bound == "-") != (want is None):
                 fail("note", f"{image}: {fn}: the note's bound {bound} for {sym}, the specification's "
