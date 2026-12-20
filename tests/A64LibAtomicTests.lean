@@ -374,6 +374,41 @@ def written (c : Code) : List XReg :=
   | .ok c :: _ => c.symbol == { name := "__atomic_load", binding := .global, type := .function }
   | _ => false
 
+/-! ## The buffers' premise is satisfiable
+
+`LibSpec.BuffersOk` is not vacuous: a concrete state in which it holds, for an accepted
+compare-exchange (the operation with three buffers). `sp` is `0x10000` (16-byte aligned), the
+callee's reservation is the 4096 bytes below it, and the three 24-byte buffers are at `[sp]`,
+`[sp, #24]` and `[sp, #48]`: memory is the reservation and the buffers, one contiguous span from
+`sp − 4096`, all of it untagged. The reservation is owned beside the buffers' 72 bytes
+(`Owned.split`), which are the rest of memory `R`. -/
+
+section NonVacuity
+open Kraken.Stack
+
+def nvSpec : LibSpec := .compareExchange 24 ⟨.SP, 0⟩ ⟨.SP, 24⟩ ⟨.SP, 48⟩ .seqCst .acquire
+#guard accepted (.call nvSpec)
+
+def nvSp : BitVec 64 := 0x10000
+
+def nvState : MachineData :=
+  { regs := { SP := 0x10000 },
+    dmem := (List.replicate (4096 + 72) (0 : UInt8)).At (nvSp - BitVec.ofNat 64 4096) }
+
+theorem nv_buffersOk : nvSpec.BuffersOk nvState 4096 (Owned 72 nvSp) where
+  untagged := by decide
+  stackUntagged := by decide
+  separate := by unfold SpanApart; decide
+  stackApart := by unfold SpanApart; decide
+  aligned := by decide
+  reserved := by
+    show (Reserve 4096 nvSp ⋆ Owned 72 nvSp) nvState.dmem
+    have e : nvSp - BitVec.ofNat 64 4096 + BitVec.ofNat 64 4096 = nvSp := by decide
+    rw [Reserve, ← congrArg (Owned 72) e, ← Owned.split 4096 72 _ (by decide)]
+    exact ⟨_, List.length_replicate, rfl⟩
+
+end NonVacuity
+
 /-! ## The characterisation, on examples -/
 
 example : ∀ c, libCall (.fetchOp .add 3 (xa .X9) (xa .X9 3) (xa .X9 6) .seqCst) ≠ .ok c :=
