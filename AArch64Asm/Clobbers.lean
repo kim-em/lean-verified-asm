@@ -24,8 +24,10 @@ and `TPIDR_EL0`, which no fragment changes. Milestone 18 adds the vector registe
 contract's footprint is a separation assertion over `dmem`, and its frame `R` keeps every other
 known byte. Separation over `dmem` cannot see the UNKNOWN bytes (`unknownMem`, the bytes a
 mismatched store-exclusive left UNKNOWN), so the clobber set frames them: a fragment that does
-not declare `unknown` leaves the whole UNKNOWN map as it was. Kraken writes a store to known bytes
-in `dmem` alone, so a fragment whose stores all hit its footprint changes no UNKNOWN byte.
+not declare `unknown` leaves the whole UNKNOWN map as it was. A store writes its bytes to `dmem`
+and erases them from `unknownMem` (Kraken's `MachineData.write`), so a fragment whose stores all
+hit bytes of its footprint that are not UNKNOWN (`AArch64Asm.Known`, in `AArch64Asm.Step`) changes
+no UNKNOWN byte.
 
 `machine` is the AArch64 instance of `VerifiedAsm.Machine`: Kraken's AArch64 `step1`, the
 directives' used labels, these clobber sets, and Kraken's `Eventually.append_left`/

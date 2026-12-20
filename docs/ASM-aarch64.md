@@ -65,6 +65,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
+| `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry` | the atomic blocks' cells and the exclusive retry loops' proof technique (see "Atomic proofs") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
@@ -2612,6 +2613,9 @@ and the oracle does not.
   executable semantics from random states, compared with the formulas the lemmas state (not
   every case of every lemma: its `ubfm` runs, for one, use only the `lsl` alias), `writesSp`
   against the semantics, and selected lemmas applied to small programs (see "Results, terminal fragments and the stepping lemmas");
+* `tests/A64AtomicStepTests.lean` and `tests/A64Directed.lean`: an exclusive retry loop proved
+  `Progressing`, the atomic `Interp` lemmas at 20.15's directives, and directed runs with the
+  store-exclusives' outcomes given (see "Atomic proofs");
 * `tests/A64BlockTests.lean`, `tests/A64BuiltinTests.lean` and `tests/A64JumpTests.lean`: the
   building blocks' text, refusals, aliasing and clobbers, `check` under every code model, and
   runs in Kraken's executable semantics against independent models (every read and write
@@ -4558,6 +4562,34 @@ The stepping workarounds and layout gaps the proofs found are Kraken's AArch64 f
 A1–A5 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps found by the AArch64 feasibility proofs
 (milestone 14)"). The floating-point form of the pool load (`ldr dN`) waits on the SIMD and FP
 registers of milestone 18.
+
+## Atomic proofs
+
+Milestone 20, step 20.14, gives the atomic blocks' proofs their instructions, cells and loop rule.
+
+* **The instructions** (`AArch64Asm.Step`, its atomic section): an `Interp` equation and a
+  `Step` lemma for each ordered, exclusive and FEAT_LSE access, `clrex`, `dmb`, and the data
+  processing the blocks use. Each access takes its address untagged (`tagged A = false`),
+  aligned (`Aligned A n`), and its bytes framed off. A store-exclusive whose reservation
+  matches exactly (`Reserved`) takes its bytes not UNKNOWN as well (`Known`): it passes
+  (`passSt`, status 0, its bytes stored and erased from `unknownMem`) or fails (`failSt`,
+  status 1), Kraken's labelled choice taken after the address checks and before the write
+  permission. With the monitor open it fails (`*_open`).
+* **Cells** (`AArch64Asm.Atomic.Cell`): `Cell w A v`, the `w.bytes` little-endian bytes of `v` at
+  `A`, with the value a load reads (`cell_val`), a store (`cell_store`), and a 16-byte cell as two
+  8-byte ones (`cell128_split`).
+* **Retry loops** (`AArch64Asm.Atomic.Retry`): a loop that retries a store-exclusive is
+  `Progressing` under the rely that the store-exclusives fail only finitely often. Its proof is a
+  guarded budgeted run (`Seg`), stepped by `SegStep.next`, `jump`, `label`, `cond` and the
+  store-exclusives (`SegStep.stxr` and its seven siblings: the pass at the same budget, the
+  failure at one less). `retry_eventually` closes the loop on the budget, and
+  `ProgressingAt.ofBudget` gives the contract. The budget transport is generic
+  (`VerifiedAsm.Always.budget_at`, `budget_anti`). `store_sees_reservation` carries `Reserved`
+  from the load-exclusive (`ldxr_reserved`, `ldxp_reserved`) across a window that keeps the
+  monitor and the base register.
+
+A block that emits an exclusive pair needs its address untagged, on every path through it: Kraken
+does not model an exclusive through a tagged pointer.
 
 ## libatomic calls
 

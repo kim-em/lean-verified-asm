@@ -2965,6 +2965,16 @@ this library at `076f3f98` (the milestone-13 split):
     machines have an `effectMachine` instance. On AArch64 the frame code is available over the
     raw machine, with `SpAligned` as the invariant (`Frame.ofAligned`, `enterProgressing`,
     `leaveProgressing`, `leaveRet`; `AArch64Asm.Frame.Proof.Progressing`).
+- **The atomic proof infrastructure (milestone 20, step 20.14).** New, with no breaking change:
+  - `AArch64Asm.Step` steps the atomic instructions of step 20.5 and the data processing the
+    atomic blocks use, with the premises `Aligned`, `Known` and `Reserved` and the
+    store-exclusive's two results `passSt` and `failSt`.
+  - `AArch64Asm.Atomic.Cell` (cells) and `AArch64Asm.Atomic.Retry` (the retry loops: `Seg`,
+    `SegStep`, `retry_eventually`, `store_sees_reservation`); the core's budget transport
+    (`VerifiedAsm.DownClosed`, `AllB_anti`, `Always.budget_anti`, `Always.budget_at`,
+    `Always.budget_at_all`).
+  - Tests: `tests/A64AtomicStepTests.lean` (an exclusive retry loop proved `Progressing`, with a
+    seed meeting its precondition) and `tests/A64Directed.lean` (directed runs).
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
