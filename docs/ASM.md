@@ -847,7 +847,8 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   - `Verified.toProgressing` and `Linked.toProgressing` (with `Linked.firstStop_of_closed`) are
     the adapters.
   - Segments (`VerifiedAsm/Segments.lean`): `Reach.split_always_src` splits a prefix where an
-    `Always` derivation from its start ends, `Guarantee.narrowStop`, `stopOr` and `strengthen`
+    `Always` derivation from its start ends (at its first final state, after `Always.cutFin`),
+    `Reach.splitFirst` at a first stop, `Guarantee.narrowStop`, `stopOr` and `strengthen`
     change a guarantee's stop or invariant, `Run.failsOn` counts a run's failures in a set of
     steps before its first stop, and `Live.of_cover` and `Guarantee.total` give liveness from
     segments' bounds or with no failure at all. The AArch64 trace-level frame contracts are built

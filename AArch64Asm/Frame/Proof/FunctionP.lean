@@ -24,7 +24,10 @@ The run, from the entry, in three phases sequenced at their first stops (`Guaran
 * **the epilogue** at that exit and its `ret` (`exitAt`): `leaveProgressing` lifted, to its end,
   at its addresses and, by `ReturnsOnce`, not the return, then the `ret`, to `Returned ra E`.
 
-The trace decomposition (`FnSegments`) is the same two splits on traces (`Reach.split`).
+The trace decomposition (`FnSegments`) is the same two splits on traces, at first stops
+(`Reach.splitFirst`), with each phase's guarantee giving the invariant on its part. A state at the
+prologue's end is a prologue stop, so its invariant is the body's first (`withPost` and the body's
+guarantee at its empty prefix).
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -112,6 +115,16 @@ theorem exitAt (c : CheckedFrameConfig) (Rs : SymbolResolver) {W : Code} [WellFo
     obtain ⟨m, -, ⟨⟨-, hal, hsa, hmem⟩, hag⟩, rfl⟩ := h
     exact ⟨⟨rfl, hal.1⟩, hsa, hal, hmem, hag⟩
 
+/-- **Every state of the activation is aligned**, whatever its phase. -/
+theorem FnSegInv.spAligned {c : CheckedFrameConfig} {parts : List FnPart} {W : Code} {_ : Layout W}
+    {start e : Nat} {R R' : Mem 64 → Prop} {ra : Int64} {Q : MachineData → MachineData → Prop}
+    {t : MachineData} {I : MachineState → Prop} {Jb : MachineData → MachineState → Prop}
+    {u : MachineState} (h : FnSegInv c parts W start e R R' ra Q t I Jb u) : SpAligned u.data := by
+  rcases h with h | ⟨_, -, -, h, -⟩ | ⟨_, -, _, -, -, h⟩
+  · exact h.1
+  · exact h
+  · exact h.1
+
 /-- **The function meets its trace-level contract** (`FunctionContractP`, stated in
 `AArch64Asm.Frame.Trace`), for every checked configuration and every body. As in
 `function_correct`, `Frame.function` accepting `parts` and `ValidEntry` are separate premises,
@@ -127,8 +140,8 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
   let Inv := FnSegInv c parts W before.length e R R' ra Q t I Jb
   let Post : MachineState → Prop := fun st => Returned ra E st ∧ SpAligned st.data ∧
     AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data
-  -- The prologue, with its states at its addresses and not the return.
-  have hP := (enterAt c Rs hle hroom hcall).strengthen
+  -- The prologue, with its states before its end at its addresses and not the return.
+  have hP := ((enterAt c Rs hle hroom hcall).strengthen
     (P := fun st => (st.pc ≠ W.toExecutable.addrOf base → ¬Returned ra E st) ∧
       (st.pc ≠ W.toExecutable.addrOf base →
         ∃ n < (enter c).prog.length, st.pc = W.toExecutable.addrOf (before.length + n)))
@@ -137,10 +150,11 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
       · have ⟨hle', hpc⟩ := Reach.falls Rs (enter_falls c) hle.get (fun _ h => h) rfl hr
         refine Nat.lt_of_le_of_ne hle' fun heq => hne ?_
         rw [hpc, heq]
-      · exact (Reach.falls Rs (enter_falls c) hle.get (fun _ h => h) rfl hr).2
+      · exact (Reach.falls Rs (enter_falls c) hle.get (fun _ h => h) rfl hr).2).withPost
   -- The epilogue at each exit.
   have hX : ∀ j ∈ exits c parts, ∀ s, FrameInv c.cfg e R' ra t s → Q t s →
-      Guarantee machine X (Returned ra E) Inv Post ⟨s, W.toExecutable.addrOf (base + j)⟩ := by
+      Guarantee machine X (Returned ra E) (EpiState c W before.length j ra E) Post
+        ⟨s, W.toExecutable.addrOf (base + j)⟩ := by
     intro j hj s hs hq
     obtain ⟨A, C, hW, hA⟩ := exit_split (before := before) (after := after) hb hj
     obtain ⟨ll, hll⟩ := sub_of_eq (W := W) (A := A) (p := (leave c).prog) (C := [retInstr] ++ C)
@@ -150,8 +164,7 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
       rw [hW, List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
       simp
     rw [hA] at hll hk
-    refine (exitAt c Rs hll hk hs (hepi j hj s hs)).weaken
-      (fun st h => ⟨h.1, .inr (.inr ⟨j, hj, s, hs, hq, h.2⟩)⟩) ?_
+    refine (exitAt c Rs hll hk hs (hepi j hj s hs)).weaken (fun st h => h) ?_
     rintro st _ ⟨hr, hsa, ⟨hsp, hsaved, -, hm⟩, hmem, hag⟩
     exact ⟨hr, hsa, ⟨hsp, hsaved, hm⟩, hQ _ _ (Clobbers.agreeOn_of_agree hd hag) hmem hq⟩
   -- The body, then the epilogue at its first exit.
@@ -163,41 +176,73 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     · rintro ⟨md, pc⟩ - - ⟨⟨⟨j, hj, hpc⟩, -⟩, hs', hq⟩
       simp only at hpc
       subst hpc
-      exact hX j hj md hs' hq
+      exact (hX j hj md hs' hq).weaken (fun _ h => .inr (.inr ⟨j, hj, md, hs', hq, h⟩))
+        fun _ _ h => h
     · intro u h
       rcases h with ⟨hsa, hI, hJ⟩ | ⟨_, -, -, h⟩
-      · exact ⟨hsa, .inr (.inl ⟨s, hs, ha, hI, hJ⟩)⟩
+      · exact .inr (.inl ⟨s, hs, ha, hsa, hI, hJ⟩)
       · exact h
     · intro _ _ h
       obtain ⟨_, -, -, h⟩ := h
       exact h
   refine ⟨?_, ?_⟩
   · refine (Guarantee.seq hP (S₂ := Returned ra E) (J := fun _ u => Inv u)
-      (Q₂ := fun _ u => Post u) ?_ fun _ h hn => h.2.1 hn).weaken ?_ ?_
+      (Q₂ := fun _ u => Post u) ?_ fun _ h hn => h.1.2.1 hn).weaken ?_ ?_
     · rintro ⟨md, pc⟩ hpc - ⟨hs, ha⟩
       simp only at hpc
       subst hpc
       exact hBE md hs ha
     · intro u h
-      rcases h with ⟨hsa, -, hn⟩ | ⟨_, -, -, h⟩
-      · exact ⟨hsa, .inl hn⟩
+      rcases h with ⟨⟨hsa, -, hn⟩, hpost⟩ | ⟨_, -, -, h⟩
+      · -- A state at the prologue's end is the body's first.
+        by_cases hpc : u.pc = W.toExecutable.addrOf base
+        · obtain ⟨hs, ha⟩ := hpost hpc
+          obtain ⟨md, pc⟩ := u
+          simp only at hpc
+          subst hpc
+          exact (hBE md hs ha).safe.inv [] _ .refl
+        · exact .inl ⟨hsa, hn hpc⟩
       · exact h
     · intro _ _ h
       obtain ⟨_, -, -, h⟩ := h
       exact h
-  · -- The trace decomposition.
+  · -- The trace decomposition, with each phase's invariant on its part.
     intro tr u hr
-    rcases hr.split (S₁ := fun st => st.pc = W.toExecutable.addrOf base) with
-      h | ⟨tr₁, ⟨md, pc⟩, tr₂, rfl, h₁, hm, h₂⟩
-    · exact .inl h
+    have hpro : ∀ tr' u', VerifiedAsm.Reach machine X (fun st => st.pc = W.toExecutable.addrOf base)
+        ⟨t, W.toExecutable.addrOf before.length⟩ tr' u' →
+        u'.pc ≠ W.toExecutable.addrOf base → ProState c W before.length u' :=
+      fun tr' u' h hne => by
+        obtain ⟨⟨hsa, -, hn⟩, -⟩ := hP.safe.inv _ _ h
+        exact ⟨hsa, hn hne⟩
+    have hprosrc : ∀ tr' u', VerifiedAsm.Reach machine X
+        (fun st => st.pc = W.toExecutable.addrOf base)
+        ⟨t, W.toExecutable.addrOf before.length⟩ tr' u' →
+        ∀ p ∈ tr', ProState c W before.length p.1 := fun tr' u' h p hp => by
+      obtain ⟨_, hr', hn⟩ := h.mem_src p hp
+      exact hpro _ _ hr' hn
+    rcases hr.splitFirst (S₁ := fun st => st.pc = W.toExecutable.addrOf base) with
+      ⟨h, hne⟩ | ⟨tr₁, ⟨md, pc⟩, tr₂, rfl, h₁, hm, h₂⟩
+    · exact .inl ⟨h, hprosrc _ _ h, hpro _ _ h hne, hne⟩
     · simp only at hm
       subst hm
       obtain ⟨hs, ha⟩ := hP.safe.post _ _ h₁ rfl
-      refine .inr ⟨tr₁, _, tr₂, rfl, h₁, rfl, hs, ha, ?_⟩
-      rcases h₂.split (S₁ := bodyStop) with h | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
-      · exact .inl h
-      · obtain ⟨hx, hs', hq⟩ := (hbody md hs ha).safe.post _ _ h₂' hm'
-        exact .inr ⟨tr₂', m', tr₃, rfl, h₂', hx, hs', hq, h₃⟩
+      have hB := hbody md hs ha
+      have hbsrc : ∀ tr' u', VerifiedAsm.Reach machine X bodyStop ⟨md, W.toExecutable.addrOf base⟩
+          tr' u' → ∀ p ∈ tr', SpAligned p.1.data ∧ I p.1 ∧ Jb md p.1 := fun tr' u' h p hp => by
+        obtain ⟨_, hr', -⟩ := h.mem_src p hp
+        exact hB.safe.inv _ _ hr'
+      refine .inr ⟨tr₁, _, tr₂, rfl, h₁, hprosrc _ _ h₁, rfl, hs, ha, ?_⟩
+      rcases h₂.splitFirst (S₁ := bodyStop) with ⟨h, hne⟩ | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
+      · exact .inl ⟨h, hbsrc _ _ h, hB.safe.inv _ _ h, hne⟩
+      · obtain ⟨⟨⟨j, hj, hpc⟩, hsp⟩, hs', hq⟩ := hB.safe.post _ _ h₂' hm'
+        obtain ⟨md', pc'⟩ := m'
+        simp only at hpc
+        subst hpc
+        have hE := hX j hj md' hs' hq
+        refine .inr ⟨tr₂', _, tr₃, rfl, h₂', hbsrc _ _ h₂', hB.safe.inv _ _ h₂', hs', hq, j, hj,
+          rfl, hsp, h₃, fun p hp => ?_, hE.safe.inv _ _ h₃⟩
+        obtain ⟨_, hr', -⟩ := h₃.mem_src p hp
+        exact hE.safe.inv _ _ hr'
 
 /-! ## Returning once -/
 

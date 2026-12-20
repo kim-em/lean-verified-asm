@@ -2955,13 +2955,14 @@ this library at `076f3f98` (the milestone-13 split):
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies, callees and veneers that retry
     (`AArch64Asm.Frame.Trace`): `CalleeContractP`, `EntersValidCalleeP`, `BodyInvP`, `CallRuleP`
-    (with `CallSegInv`, `CalleeSegInv`, `CallBack`, `CallTrace`), `ReturnsOnce`, `FnSegInv`,
-    `FnSegments` and `FunctionContractP`. They are proved by `callRuleP_correct` and
-    `functionP_correct` (`AArch64Asm.Frame.Proof.CallP`, `Proof.FunctionP`, `Proof.Falls`), with
-    `ReturnsOnce.of_frame`, `EntersValidCalleeP.of_bl`/`of_blr`, and the adapters
-    `CalleeContract.toP`, `EntersValidCallee.toP` and `BodyInv.toP`.
-  - New in the core: `VerifiedAsm.Segments` (splitting raw prefixes, changing a guarantee's stop,
-    `Run.failsOn`, `Live.of_cover`, `Guarantee.total`).
+    (with `CallSegInv`, `CalleeSegInv`, `CallEntry`, `CallBack`, `CallTrace`), `ReturnsOnce`,
+    `ProState`, `EpiState`, `FnSegInv`, `FnSegments` and `FunctionContractP`. They are proved by
+    `callRuleP_correct` and `functionP_correct` (`AArch64Asm.Frame.Proof.CallP`,
+    `Proof.FunctionP`, `Proof.Falls`), with `ReturnsOnce.of_frame`,
+    `EntersValidCalleeP.of_bl`/`of_blr`, and the adapters `CalleeContract.toP`,
+    `EntersValidCallee.toP` and `BodyInv.toP`.
+  - New in the core: `VerifiedAsm.Segments` (splitting raw prefixes at first stops, changing a
+    guarantee's stop, `Run.failsOn`, `Live.of_cover`, `Guarantee.total`).
 - **Raw traces and `Progressing` fragments (milestone 20, step 20.14a).** Breaking, with no
   compatibility path:
   - `Always`, `Always.mono`, `Always.trans` and `Always.init` move from `AArch64Asm`

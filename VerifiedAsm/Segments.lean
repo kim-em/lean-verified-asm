@@ -15,10 +15,12 @@ its body, each call's routing and callee, its epilogue); these lemmas move a gua
 between the whole and its segments.
 
 * **The trace.** `Reach.mem_src`: every source state of a raw prefix is reached by a shorter
-  prefix, and is not a stop. `Reach.split_always_src`: `Reach.split_always`, also recording a
+  prefix, and is not a stop. `Reach.splitFirst`: `Reach.split`, with the first alternative
+  strictly before the first stop. `Reach.split_always_src`: `Reach.split_always`, also recording a
   property of the derivation's source states (that they are not the derivation's own stop).
   `Always.guardStop`: the states of a derivation whose steps are not from `H` satisfy `H` only
-  at its end.
+  at its end. `Always.cutFin`: a derivation cut at its final states, so a split along it is at
+  the first final state of the trace.
 * **The invariant.** `Guarantee.strengthen` adds a fact proved of every reachable state;
   `Guarantee.withPost` puts the postcondition at stops into the invariant.
 * **The stop.** `Guarantee.stopOr` widens the stop by a condition that no reachable state before
@@ -30,7 +32,7 @@ between the whole and its segments.
   the run, each with boundedly many failures, give `FinFail`. `Run.InSeg r i H`: the indices of
   the segment from state `i` up to (not including) its first `H` state, or all of them from `i`
   if none comes. `Run.failsOn_inSeg`: the segment's failures are those of the run from `i` cut
-  at `H` (`Run.drop`, `Run.recast`), so a callee's rely bounds them. `Live.of_segments`: the
+  at `H` (`Run.drop`, `Run.recast`), so a callee's rely bounds them. `Live.of_cover`: the
   liveness corollary for a run cut into segments.
 * **The total case.** `Run.finFail_of_noFalse`, `Guarantee.total`: a run that passes no `false`
   label before its first stop needs no rely.
@@ -70,6 +72,20 @@ theorem Reach.mem_src {tr : List (Kraken.MachineState M.Data × List Bool)}
       subst hp
       exact ⟨tr, hr, hns⟩
 
+/-- **The trace split at a first stop, strictly**: a prefix up to `S₂` is one strictly before
+its first `S₁` state, or one to its first `S₁` state `m` followed by a prefix from `m` (empty when
+the prefix ends at `m`). -/
+theorem Reach.splitFirst {S₁ S₂ : Kraken.MachineState M.Data → Prop}
+    {tr : List (Kraken.MachineState M.Data × List Bool)} {st : Kraken.MachineState M.Data}
+    (h : Reach M e S₂ x tr st) :
+    (Reach M e S₁ x tr st ∧ ¬ S₁ st) ∨
+      ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ Reach M e S₁ x tr₁ m ∧ S₁ m ∧ Reach M e S₂ m tr₂ st := by
+  rcases h.split (S₁ := S₁) with h | h
+  · by_cases hs : S₁ st
+    · exact .inr ⟨tr, st, [], (List.append_nil _).symm, h, hs, .refl⟩
+    · exact .inl ⟨h, hs⟩
+  · exact .inr h
+
 /-- The empty prefix ends where it starts. -/
 theorem Reach.nil_eq {st : Kraken.MachineState M.Data} (h : Reach M e stop x [] st) : st = x := by
   generalize hn : ([] : List (Kraken.MachineState M.Data × List Bool)) = tr at h
@@ -85,6 +101,18 @@ theorem Always.guardStop {State : Type} {I F H : State → Prop} {T : State → 
   induction h with
   | done s hp => exact .done s ⟨⟨hp.1, fun _ => hp.2⟩, hp.2⟩
   | step s mid hs _ ih => exact .step s mid ⟨⟨hs.1, fun hH => absurd hH (hT s mid hs.2)⟩, hs.2⟩ ih
+
+/-- **A derivation cut at its final states**: a derivation that steps from a final state may stop
+there instead, so every step is from a state that is not final. Splitting a trace along it
+(`Reach.split_always_src`, with `G` the step's `¬ F`) cuts at the **first** final state. -/
+theorem Always.cutFin {State : Type} {I F : State → Prop} {T : State → @Post State → Prop}
+    {x : State} (h : Always I T F x) : Always I (fun st P => ¬ F st ∧ T st P) F x := by
+  induction h with
+  | done s hp => exact .done s hp
+  | step s mid hs _ ih =>
+    by_cases hf : F s
+    · exact .done s ⟨hs.1, hf⟩
+    · exact .step s mid ⟨hs.1, hf, hs.2⟩ ih
 
 section Always
 

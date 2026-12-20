@@ -302,14 +302,44 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
     · rcases h with h | h
       · exact .inr (.inl h)
       · exact .inr (.inr h)
-  · -- The call's trace.
+  · -- The call's trace, cut at the routing's first end (`Always.cutFin`).
+    have hfin : ∀ m : MachineState, SpAligned m.data → CallEntry skipped a ret Reach s m →
+        Fin m := by
+      intro m hsa hce
+      refine ⟨hsa, ?_⟩
+      by_cases hsk : nullable = true ∧ a = 0
+      · rw [ite_eq_left hsk, hce.1 hsk]
+        exact ⟨rfl, rfl⟩
+      · rw [ite_eq_right hsk]
+        exact hce.2 hsk
+    have hT' : ∀ st P, (¬Fin st ∧ gstepUntil alignedMachine SpAligned X Halt st P) →
+        ¬Stop st ∧ machine.step X st P := fun st P h => hT st P h.2
     intro tr u hr
-    rcases hr.split_always_src hT (G := fun st => ¬Halt st) (fun _ _ h => h.1) hroute' with
-      ⟨hA, hsrc⟩ | ⟨tr₁, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
-    · exact .inl ⟨fun p hp => ⟨(hsrc p hp).1.1, (hsrc p hp).2⟩, (Always.init hA).1⟩
+    let Seg := CallSegInv cfg ra t K Own cm nullable P a slot ret B s
+    let Ent := CallEntry skipped a ret Reach s
+    have hsplit : ((∀ p ∈ tr, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Ent p.1) ∧ Seg u ∧ ¬Halt u ∧ ¬Ent u) ∨
+        ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ VerifiedAsm.Reach machine X Stop ⟨s, P⟩ tr₁ m ∧
+          (∀ p ∈ tr₁, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Ent p.1) ∧
+          ((SpAligned m.data ∧ Ir m) ∧ (Halt m → Fin m)) ∧ Fin m ∧
+          VerifiedAsm.Reach machine X Stop m tr₂ u := by
+      have hs' : ∀ p : MachineState × List Bool,
+          (((SpAligned p.1.data ∧ Ir p.1) ∧ (Halt p.1 → Fin p.1)) ∧ ¬Halt p.1 ∧ ¬Fin p.1) →
+            Seg p.1 ∧ ¬Halt p.1 ∧ ¬Ent p.1 :=
+        fun p h => ⟨h.1.1, h.2.1, fun he => h.2.2 (hfin _ h.1.1.1 he)⟩
+      rcases hr.split_always_src hT' (G := fun st => ¬Halt st ∧ ¬Fin st)
+          (fun _ _ h => ⟨h.2.1, h.1⟩) (Always.cutFin hroute') with
+        ⟨hA, hsrc⟩ | ⟨tr₁, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
+      · have hu := Always.init hA
+        by_cases hfu : Fin u
+        · exact .inr ⟨tr, u, [], (List.append_nil _).symm, hr, fun p hp => hs' p (hsrc p hp),
+            hu, hfu, .refl⟩
+        · exact .inl ⟨fun p hp => hs' p (hsrc p hp), hu.1, fun hh => hfu (hu.2 hh),
+            fun he => hfu (hfin u hu.1.1 he)⟩
+      · exact .inr ⟨tr₁, m, tr₂, rfl, h₁, fun p hp => hs' p (hsrc p hp), hIm, hFm, h₂⟩
+    rcases hsplit with h | ⟨tr₁, m, tr₂, rfl, h₁, hsrc, hIm, hFm, h₂⟩
+    · exact .inl h
     · have hce := hend m hIm hFm
-      refine .inr ⟨tr₁, m, tr₂, rfl, h₁, fun p hp => ⟨(hsrc p hp).1.1, (hsrc p hp).2⟩, hIm.1,
-        hce, ?_⟩
+      refine .inr ⟨tr₁, m, tr₂, rfl, h₁, hsrc, hIm.1, hce, ?_⟩
       by_cases hsk : skipped
       · exact .inl ⟨hsk, h₂⟩
       · obtain ⟨hcall, hreach⟩ := hce.2 hsk
@@ -318,15 +348,22 @@ theorem callRuleP_correct (cfg : FrameConfig) (hrec : cfg.record = true) : CallR
             CalleeSegInv cfg ra t K Own ret B u' := fun tr' u' h => by
           have hI := hGm.safe.inv tr' u' h
           exact ⟨hI.2.2, hI.1.1, hI.1.2, hI.2.1⟩
-        have hsrc' : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
+        have hcsrc : ∀ tr' u', VerifiedAsm.Reach machine X Halt m tr' u' →
             ∀ p ∈ tr', CalleeSegInv cfg ra t K Own ret B p.1 ∧ ¬Halt p.1 := fun tr' u' h p hp => by
           obtain ⟨tr'', hr'', hn⟩ := h.mem_src p hp
           exact ⟨hcal _ _ hr'', hn⟩
         rcases h₂.split (S₁ := Halt) with h | ⟨tr₂', m', tr₃, rfl, h₂', hm', h₃⟩
-        · exact .inr (.inl ⟨hsk, h, hsrc' _ _ h, hcal _ _ h⟩)
+        · by_cases hhu : Halt u
+          · -- The prefix ends at the callee's first `Halt`.
+            have hI := hGm.safe.inv _ _ h
+            have hQ := hGm.safe.post _ _ h hhu
+            exact .inr (.inr ⟨hsk, tr₂, u, [], (List.append_nil _).symm, h, hcsrc _ _ h,
+              hcal _ _ h, hhu, hback hsk m hcall hreach u hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2,
+              .refl⟩)
+          · exact .inr (.inl ⟨hsk, h, hcsrc _ _ h, hcal _ _ h, hhu⟩)
         · have hI := hGm.safe.inv _ _ h₂'
           have hQ := hGm.safe.post _ _ h₂' hm'
-          exact .inr (.inr ⟨hsk, tr₂', m', tr₃, rfl, h₂', hsrc' _ _ h₂', hcal _ _ h₂', hm',
+          exact .inr (.inr ⟨hsk, tr₂', m', tr₃, rfl, h₂', hcsrc _ _ h₂', hcal _ _ h₂', hm',
             hback hsk m hcall hreach m' hI.1 hQ.1 hQ.2.1 hQ.2.2.1 hQ.2.2.2, h₃⟩)
 
 /-! ## The callee's registers and the caller's own states -/

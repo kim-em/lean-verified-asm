@@ -540,7 +540,8 @@ example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame
     (Jb : Kraken.AArch64.MachineData → Kraken.AArch64.MachineState → Prop) : True := by
   -- Nine premises, then the guarantee to the return and the trace decomposition.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ →
-      VerifiedAsm.Guarantee AArch64Asm.machine _ _ _ _ _ ∧ AArch64Asm.Frame.FnSegments c parts _ _ _ _ _ _ _ _ _ :=
+      VerifiedAsm.Guarantee AArch64Asm.machine _ _ _ _ _ ∧
+        AArch64Asm.Frame.FnSegments c parts _ _ _ _ _ _ _ _ _ _ _ :=
     h before fl after Rs e R R' ra Q d t name ValidEntry Jb
   trivial
 example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRuleP cfg)

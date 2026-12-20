@@ -35,15 +35,20 @@ at every step's source).
   **continuation premise** from every state the call returns to, taken or skipped (`CallBack`).
   Its conclusion is a guarantee whose invariant says which phase a state is in, and the call's
   trace decomposition (`CallTrace`): every prefix is a routing prefix, or splits at the routing's
-  end (the callee's entry or the skipped call's continuation), and a taken call's part splits
-  again at the callee's first `Halt`, if any; unfinished calls are prefixes of the callee.
+  **first** end (the callee's entry or the skipped call's continuation), and a taken call's part
+  splits again at the callee's **first** `Halt`, if any; unfinished calls are prefixes of the
+  callee with no `Halt` state.
 * **Functions.** `ReturnsOnce`: no prologue state before its end, and no epilogue state up to and
   including its `ret`, is the activation's return; with the body's stop that is "no state before
   the activation's own `ret` is at `ra` with the entry `sp`". `FunctionContractP`: the function
   from its entry to the first `Returned ra E`, with the activation's segment invariant
   (`FnSegInv`) and its trace decomposition (`FnSegments`: every prefix splits at the prologue's
-  first end and at the body's first exit), so a stronger invariant proved of one phase later
-  applies to that phase's part of every trace without a change of statement.
+  first end and at the body's first exit, with each phase's invariant on its part), so a
+  stronger invariant proved of one phase later applies to that phase's part of every trace
+  without a change of statement.
+
+Every part of a trace is fixed by the indices of first boundary events, never by a state predicate
+that a neighbouring part's states also meet.
 -/
 
 open Kraken (WellFormedLayout Layout)
@@ -143,26 +148,27 @@ def CallBack (skipped : Prop) (K : MachineState → Prop) (a ret : Int64) (B : B
       ∃ t', Called a ret s t' ∧ Reach s t'.data ∧ Mres t'.data m.data)
 
 /-- **A call's trace**, from the call-site state `s` at `P`, under the enclosing run's stop
-`Stop`, with `Halt = Returned ret B ∨ Stop` the callee's boundary: every raw prefix is
-* a **routing** prefix, every source state in `CallSegInv` and not a `Halt` state, the last in
-  `CallSegInv`; or
-* a routing prefix to its end `m` (`CallEntry`), then
+`Stop`, with `Halt = Returned ret B ∨ Stop` the callee's boundary. Each part is fixed by the trace,
+at the **first** state of its boundary, not by a state predicate a neighbouring part's states also
+meet (a callee's states are `CallSegInv` too). Every raw prefix is
+* a **routing** prefix strictly before the routing's end: every state in `CallSegInv`, none an
+  `Entry` (the callee's entry or the skipped call's continuation) or a `Halt` state; or
+* a routing prefix to its **first** `Entry` state `m`, then
   * a skipped call's continuation from `m`, or
-  * a prefix of the callee's run from its entry `m`, up to its first `Halt` at most, every
-    source state in `CalleeSegInv` and not a `Halt` state, the last in `CalleeSegInv`: an
-    **unfinished call**; or
+  * an **unfinished call**: a prefix of the callee's run from its entry `m`, every state in
+    `CalleeSegInv` and none a `Halt` state; or
   * the callee's run to its **first** `Halt` state `m'`, a return (`CallBack`), then the
     continuation from `m'`. -/
 def CallTrace (X : Executable) (Stop : MachineState → Prop) (skipped : Prop)
     (Seg Callee Entry Back : MachineState → Prop) (Halt : MachineState → Prop)
     (x : MachineState) : Prop :=
   ∀ tr u, VerifiedAsm.Reach machine X Stop x tr u →
-    ((∀ p ∈ tr, Seg p.1 ∧ ¬Halt p.1) ∧ Seg u) ∨
+    ((∀ p ∈ tr, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Entry p.1) ∧ Seg u ∧ ¬Halt u ∧ ¬Entry u) ∨
     ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧ VerifiedAsm.Reach machine X Stop x tr₁ m ∧
-      (∀ p ∈ tr₁, Seg p.1 ∧ ¬Halt p.1) ∧ Seg m ∧ Entry m ∧
+      (∀ p ∈ tr₁, Seg p.1 ∧ ¬Halt p.1 ∧ ¬Entry p.1) ∧ Seg m ∧ Entry m ∧
       ((skipped ∧ VerifiedAsm.Reach machine X Stop m tr₂ u) ∨
        (¬skipped ∧ VerifiedAsm.Reach machine X Halt m tr₂ u ∧
-          (∀ p ∈ tr₂, Callee p.1 ∧ ¬Halt p.1) ∧ Callee u) ∨
+          (∀ p ∈ tr₂, Callee p.1 ∧ ¬Halt p.1) ∧ Callee u ∧ ¬Halt u) ∨
        (¬skipped ∧ ∃ tr₂' m' tr₃, tr₂ = tr₂' ++ tr₃ ∧ VerifiedAsm.Reach machine X Halt m tr₂' m' ∧
           (∀ p ∈ tr₂', Callee p.1 ∧ ¬Halt p.1) ∧ Callee m' ∧ Halt m' ∧ Back m' ∧
           VerifiedAsm.Reach machine X Stop m' tr₃ u))
@@ -267,37 +273,55 @@ def ReturnsOnce (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layou
         (fun st => st.pc = W.toExecutable.addrOf (base + j + (leave c).prog.length))
         ⟨s, W.toExecutable.addrOf (base + j)⟩ tr u → ¬Returned ra E u)
 
-/-- **The activation's invariant, by phase**, for a function at index `start` of `W` entered in
-`t`: `sp` aligned, and
-* **the prologue**: before its end, at one of its addresses;
-* **the body**, from a start `s` in `FrameInv` with the arguments: `BodyInvP` (`I`) and the body
-  prover's own `Jb s`;
-* **an epilogue** `j`, from a first exit `s` in `FrameInv … R'` with `Q`: at one of its
-  addresses or its `ret`, or the return.
+/-- **A state of the prologue**, strictly before its end: aligned, at one of its addresses. -/
+def ProState (c : CheckedFrameConfig) (W : Code) [Layout W] (start : Nat) (u : MachineState) :
+    Prop :=
+  SpAligned u.data ∧ ∃ n < (enter c).prog.length, u.pc = W.toExecutable.addrOf (start + n)
 
-`FnSegments` says which part of a trace each phase covers. -/
+/-- **A state of the epilogue at exit `j`**, up to the return: aligned, at one of its addresses or
+its `ret`'s, or the return. -/
+def EpiState (c : CheckedFrameConfig) (W : Code) [Layout W] (start j : Nat) (ra : Int64)
+    (E : BitVec 64) (u : MachineState) : Prop :=
+  SpAligned u.data ∧
+    ((∃ n ≤ (leave c).prog.length,
+        u.pc = W.toExecutable.addrOf (start + (enter c).prog.length + j + n)) ∨
+      Returned ra E u)
+
+/-- **The activation's invariant, by phase**, for a function at index `start` of `W` entered in
+`t`: one of
+* **the prologue**, strictly before its end (`ProState`);
+* **the body**, from a start `s` in `FrameInv` with the arguments: aligned, `BodyInvP` (`I`) and
+  the body prover's own `Jb s`;
+* **an epilogue** `j`, from a first exit `s` in `FrameInv … R'` with `Q` (`EpiState`).
+
+A state at the prologue's end is not a prologue state, so it is the body's (or an epilogue's).
+This is the pointwise form; `FnSegments` says which part of a trace each phase covers. -/
 def FnSegInv (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W] (start : Nat)
     (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64) (Q : MachineData → MachineData → Prop)
     (t : MachineData) (I : MachineState → Prop) (Jb : MachineData → MachineState → Prop)
     (u : MachineState) : Prop :=
-  let base := start + (enter c).prog.length
-  SpAligned u.data ∧
-    ((u.pc ≠ W.toExecutable.addrOf base →
-        ∃ n < (enter c).prog.length, u.pc = W.toExecutable.addrOf (start + n)) ∨
-     (∃ s, FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ I u ∧ Jb s u) ∨
-     (∃ j ∈ exits c parts, ∃ s, FrameInv c.cfg e R' ra t s ∧ Q t s ∧
-        ((∃ n ≤ (leave c).prog.length, u.pc = W.toExecutable.addrOf (base + j + n)) ∨
-          Returned ra t.regs.SP.toBitVec u)))
+  ProState c W start u ∨
+    (∃ s, FrameInv c.cfg e R ra t s ∧ SameArgs t s ∧ SpAligned u.data ∧ I u ∧ Jb s u) ∨
+    (∃ j ∈ exits c parts, ∃ s, FrameInv c.cfg e R' ra t s ∧ Q t s ∧
+      EpiState c W start j ra t.regs.SP.toBitVec u)
 
 /-- **The activation's trace decomposition**, for a function at index `start` of `W` entered in
-`t`: every raw prefix from the entry up to the return `Returned ra E` is a prologue prefix, or
-splits at the prologue's **first** end `m` (in `FrameInv` with the arguments) into it and a body
-prefix, which is unfinished or splits at the body's **first** stop `m'`, an exit (`atExit`, in
-`FrameInv … R'` with `Q`), into it and an epilogue prefix. The split points are first stops, so
-the trace fixes them, not the pc. -/
+`t`, with each phase's invariant on its own part of the trace. Every raw prefix from the entry up
+to the return `Returned ra E` is
+* a **prologue** prefix strictly before the prologue's end, every state a `ProState`; or
+* a prologue prefix to its **first** end `m` (in `FrameInv` with the arguments), then
+  * an **unfinished body** prefix from `m`, before the body's first stop, every state aligned,
+    in `I` and in `Jb m`; or
+  * the body's prefix to its **first** stop `m'`, an exit `j` (`atExit`, in `FrameInv … R'` with
+    `Q`), every state aligned, in `I` and in `Jb m`, then an **epilogue** prefix from `m'`, every
+    state an `EpiState` of `j`.
+
+The split points are first stops, so the trace fixes them, not the pc: a body state at the
+prologue's end (a loop back to the body's first address) is in the body's part. -/
 def FnSegments (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W]
     (start : Nat) (X : Executable) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
-    (Q : MachineData → MachineData → Prop) (t : MachineData) : Prop :=
+    (Q : MachineData → MachineData → Prop) (t : MachineData) (I : MachineState → Prop)
+    (Jb : MachineData → MachineState → Prop) : Prop :=
   let base := start + (enter c).prog.length
   let E := t.regs.SP.toBitVec
   let atExit : MachineState → Prop := fun st =>
@@ -305,15 +329,23 @@ def FnSegments (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout
       st.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E
   let proEnd : MachineState → Prop := fun st => st.pc = W.toExecutable.addrOf base
   let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
+  let Body : MachineData → MachineState → Prop := fun s u => SpAligned u.data ∧ I u ∧ Jb s u
   ∀ tr u, VerifiedAsm.Reach machine X (Returned ra E) ⟨t, W.toExecutable.addrOf start⟩ tr u →
-    VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr u ∨
+    (VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr u ∧
+      (∀ p ∈ tr, ProState c W start p.1) ∧ ProState c W start u ∧ ¬proEnd u) ∨
     ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧
-      VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧ proEnd m ∧
+      VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
+      (∀ p ∈ tr₁, ProState c W start p.1) ∧ proEnd m ∧
       FrameInv c.cfg e R ra t m.data ∧ SameArgs t m.data ∧
-      (VerifiedAsm.Reach machine X bodyStop m tr₂ u ∨
+      ((VerifiedAsm.Reach machine X bodyStop m tr₂ u ∧ (∀ p ∈ tr₂, Body m.data p.1) ∧
+          Body m.data u ∧ ¬bodyStop u) ∨
         ∃ tr₂' m' tr₃, tr₂ = tr₂' ++ tr₃ ∧ VerifiedAsm.Reach machine X bodyStop m tr₂' m' ∧
-          atExit m' ∧ FrameInv c.cfg e R' ra t m'.data ∧ Q t m'.data ∧
-          VerifiedAsm.Reach machine X (Returned ra E) m' tr₃ u)
+          (∀ p ∈ tr₂', Body m.data p.1) ∧ Body m.data m' ∧
+          FrameInv c.cfg e R' ra t m'.data ∧ Q t m'.data ∧
+          ∃ j ∈ exits c parts, m'.pc = W.toExecutable.addrOf (base + j) ∧
+            m'.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E ∧
+            VerifiedAsm.Reach machine X (Returned ra E) m' tr₃ u ∧
+            (∀ p ∈ tr₃, EpiState c W start j ra E p.1) ∧ EpiState c W start j ra E u)
 
 /-- **The function's trace-level contract** (proved for every frame and body:
 `functionP_correct`, in `AArch64Asm.Frame.Proof.FunctionP`): `FunctionContract`, over raw runs.
@@ -368,6 +400,6 @@ def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
         (fun st => Returned ra E st ∧ SpAligned st.data ∧
           AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data)
         ⟨t, W.toExecutable.addrOf before.length⟩ ∧
-      FnSegments c parts W before.length X e R R' ra Q t
+      FnSegments c parts W before.length X e R R' ra Q t I Jb
 
 end AArch64Asm.Frame

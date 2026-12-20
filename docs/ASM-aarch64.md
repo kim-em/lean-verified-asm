@@ -4114,7 +4114,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `enter_falls`, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_always_of_states` (`callSeq_always` with the boundary asked only at the call sequence's own states) and `Guarantee.always_then`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`; `EntersValidCalleeP.of_bl` and `of_blr` (a callee's trace-level contract gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
-| `AArch64Asm.Frame.Proof.FunctionP` | `functionP_correct : ∀ c parts, FunctionContractP c parts`: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.always_then`, and `FnSegments` from `Reach.split`; `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee` |
+| `AArch64Asm.Frame.Proof.FunctionP` | `functionP_correct : ∀ c parts, FunctionContractP c parts`: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant; `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
 
 **How.** The frame code is stepped by `AArch64Asm.Step`'s lemmas, lifted to `alignedStep`
 (`alignedStep_at`): every lemma is in continuation style at an index, so one lemma serves a
@@ -4236,27 +4236,35 @@ and the `toP` adapters turn each total contract into its trace-level form. Every
   to fail only at the call sequence's own states (`CallSeqState`): those are the states routing
   reaches. The veneer and the callee avoid the whole `Halt`. The conclusion is a guarantee whose
   invariant names the phase of each state (`CallSegInv`, `CalleeSegInv`, or the continuation's)
-  and the call's trace decomposition (`CallTrace`): every prefix is the routing's, or splits at
-  the routing's end and, for a taken call, again at the callee's first `Halt`; an unfinished call
-  is a prefix of the callee.
+  and the call's trace decomposition (`CallTrace`): every prefix is the routing's strictly before
+  its end, or splits at the routing's first end (the callee's entry or the skipped call's
+  continuation) and, for a taken call, again at the callee's first `Halt`; an unfinished call is
+  a prefix of the callee with no `Halt` state. A callee's states meet the routing's invariant
+  too, so only these first-occurrence cuts tell them apart: in `bl f; <epilogue>`, where the
+  call's return is also the body's stop, a prefix to that stop recovers the callee's entry and
+  the return (`ex_callSplit`, `tests/A64FrameTraceTests.lean`).
 * `FunctionContractP` is `FunctionContract`, with the body premise a guarantee to the body's
   first exit or the activation's return, and the conclusion a guarantee to the first
-  `Returned ra E` with the activation's invariant by phase (`FnSegInv`) and its trace
-  decomposition at the prologue's first end and the body's first exit (`FnSegments`). Its new
+  `Returned ra E` with the activation's invariant by phase (`FnSegInv`: a prologue state is
+  strictly before its end, so a state at the body's first address is the body's) and its trace
+  decomposition at the prologue's first end and the body's first exit, with each phase's
+  invariant on its part (`FnSegments`: `ProState`, the body's `BodyInvP` and `Jb`, `EpiState`).
+  A body that loops back to its first address keeps `BodyInvP` there (`bodyInv_at_bodyStart`). Its new
   premise `ReturnsOnce` says that no prologue state before its end and no epilogue state up to its
   `ret` is that return; `ReturnsOnce.of_frame` discharges it when the frame size is positive and
   `ra` is no prologue address and no epilogue address past the epilogue's first, so a `bl f`
   just before an epilogue is covered (the epilogue's first state has `sp = B ≠ E`).
 
-Because the split points are first stops, the trace fixes them, not the `pc`. A fact proved of
-one phase later (say, of the callee's run alone) therefore applies to that phase's part of every
-trace with no change to these statements. Liveness is the rely's, for the whole invocation:
+Every split point is the first state of its boundary, so the trace fixes it, not the `pc` or a
+state predicate a neighbouring part's states also meet. A fact proved of one phase later (say,
+of the callee's run alone) therefore applies to that phase's part of every trace with no change
+to these statements. Liveness is the rely's, for the whole invocation:
 `Live.of_cover` gives `FinFail` from bounds on each segment's failures, counted only before the
 run's first stop (`VerifiedAsm.Segments`, `Run.failsOn`), and `Guarantee.total` gives a stop
 with no rely to a run that passes no failure before its first stop.
 `tests/A64FrameTraceTests.lean` proves `CallExample`'s function over raw runs through
 `functionP_correct`, `ReturnsOnce.of_frame` and `callRuleP_correct`, from the helper's total
-contract (`CalleeContract.toP`).
+contract (`CalleeContract.toP`), and checks both cuts above.
 
 ## Building blocks on AArch64
 

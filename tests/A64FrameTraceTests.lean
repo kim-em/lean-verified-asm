@@ -12,15 +12,21 @@ import AArch64Asm.Frame.Proof.CallExample
 leaf helper) at trace level, with every premise discharged, so that the contracts fit together
 and a premise no function can meet does not build:
 
-* **`ex_correctP`**: `functionP_correct`, with `ReturnsOnce` from `ReturnsOnce.of_frame` and the
-  body premise from `callRuleP_correct`, whose callee premise is the helper's total contract
-  through `CalleeContract.toP`, whose continuation is the final epilogue's entry (a stop of the
-  body at once), and whose conclusion gives `BodyInvP` at every state of the body
-  (`bodyInvP_of_callSeg`, `bodyInvP_of_calleeSeg`, and `BodyInv.toP` of `CallExample`'s
-  `bodyInv_site` and `bodyInv_exit`);
+* **`ex_contractP`**: `functionP_correct`, with `ReturnsOnce` from `ReturnsOnce.of_frame` and the
+  body premise from the call rule at the body's `bl` (`ex_rule`: `callRuleP_correct`, whose
+  callee premise is the helper's total contract through `CalleeContract.toP` and whose
+  continuation is the final epilogue's entry, a stop of the body at once), with `BodyInvP` at
+  every state of the body (`bodyInvP_of_callSeg`, `bodyInvP_of_calleeSeg`, and `BodyInv.toP` of
+  `CallExample`'s `bodyInv_site` and `bodyInv_exit`);
 * **`ex_total`**: the total case, `Guarantee.total`: a run of the function that passes no `false`
   label before its first return reaches it, with no rely;
-* **`ex_segments`**: the trace decomposition, `FnSegments`, of the same function.
+* **the parts of a trace are fixed by first boundary events**:
+  * `ex_callSplit`: the body is `bl f; <epilogue>`, so the call's return is also the body's stop;
+    a prefix of the call to that stop splits at the first state at the callee's entry and at the
+    callee's first `Halt`, a `CallBack` state;
+  * `bodyInv_at_bodyStart`: for every function meeting `FnSegments`, whatever its body (one that
+    loops back to its first address included), every state at the body's first address keeps
+    the body's invariant; `ex_bodyStart` is `CallExample`'s.
 
 The return address `ra` is outside the unit's code (`hra`): `ReturnsOnce.of_frame` needs it off
 the prologue and off the epilogue past its first instruction, and the callee's boundary needs
@@ -39,9 +45,49 @@ namespace A64FrameTraceTests
 
 variable {off : Int64}
 
-/-- The function at trace level: `functionP_correct` and `functionP_correct`'s trace
-decomposition, from `AAPCS64.Call`, to the first return to `ra` with `sp` back at `E`. -/
-theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
+/-- The body's `sp`. -/
+abbrev exB (t : MachineData) : BitVec 64 := (geometry exCfg.cfg).bodySp t.regs.SP.toBitVec
+
+/-- The call's return address, the final epilogue's first instruction. -/
+abbrev exRet [WellFormedLayout (exUnit off)] : Int64 := addr (off := off) 2 + 4
+
+/-- The body's stop: the final epilogue's entry at the body's `sp`, or the activation's return. -/
+abbrev exStop [WellFormedLayout (exUnit off)] (ra : Int64) (t : MachineData) (st : MachineState) :
+    Prop :=
+  ((∃ j ∈ exits exCfg exParts, st.pc = (exUnit off).toExecutable.addrOf (0 + 2 + j)) ∧
+    st.data.regs.SP.toBitVec = exB t) ∨ Returned ra t.regs.SP.toBitVec st
+
+/-- The callee's boundary: the call's return, or the body's stop. -/
+abbrev exHalt [WellFormedLayout (exUnit off)] (ra : Int64) (t : MachineData) (st : MachineState) :
+    Prop :=
+  Returned (exRet (off := off)) (exB t) st ∨ exStop (off := off) ra t st
+
+/-- The direct call's routing facts: none. -/
+abbrev exReach [WellFormedLayout (exUnit off)] : MachineData → MachineData → Prop := fun s t' =>
+  CodeModel.callAccess .nonPic false = .gotCall →
+    t'.regs.X16 = (addr (off := off) 5).toUInt64 ∧ t'.regs.X17 = s.regs.X17 ∧ t'.status = s.status
+
+/-- The states the call returns to. -/
+abbrev exBack [WellFormedLayout (exUnit off)] (e : Nat) (R : Mem 64 → Prop) (ra : Int64)
+    (t : MachineData) : MachineData → MachineState → Prop :=
+  CallBack (false = true ∧ addr (off := off) 5 = 0) (fun _ => True) (addr (off := off) 5)
+    (exRet (off := off)) (exB t) (exReach (off := off)) (fun _ _ => True)
+    (FrameInvS exCfg.cfg e
+      (Owned (geometry exCfg.cfg).out ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec) ⋆
+        Owned (geometry exCfg.cfg).A_b ((geometry exCfg.cfg).bodyAddr t.regs.SP.toBitVec))
+      (LinkModel.CallReady (CodeModel.callAccess .nonPic false) 0 (addr (off := off) 5) R) ra t)
+
+/-- The body's own states for the call from `s`. -/
+abbrev exOwn [l : WellFormedLayout (exUnit off)] (s : MachineData) : MachineState → Prop :=
+  OwnState
+    (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout (exUnit_eq off) l).toLayout 0)
+    (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout (exUnit_eq off) l).toLayout 0)
+    s (exRet (off := off))
+
+/-- **The call rule at the body's `bl`**: `callRuleP_correct` with every premise discharged, from a
+body start `s` in `FrameInv`, with the body's stop as the enclosing stop and the call's return as
+the continuation (a stop at once). -/
+theorem ex_rule (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
     (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
     (h4 : A64Layout (exUnit off))
@@ -49,32 +95,24 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
     (hsite : M.Call26At null T (addr (off := off) 2) "ex_helper" off)
     (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
-    (hroom : 16 + e ≤ t.regs.SP.toBitVec.toNat)
-    (hcall : AAPCS64.Call (stackNeed exCfg.cfg e t) R ra t)
-    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) :
-    let hU := exUnit_eq off
+    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) {s : MachineData}
+    (hinv : FrameInv exCfg.cfg e R ra t s) :
     let X := Executable.withResolver (exUnit off).toExecutable M.resolver
-    let E := t.regs.SP.toBitVec
-    Guarantee machine X (Returned ra E)
-        (@FnSegInv exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0 e R R
-          ra (fun _ _ => True) t
-          (BodyInvP exCfg.cfg ra t X
-            (@bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
-            (OwnState
-              (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
-              (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
-            (· = addr (off := off) 5)
-            (fun brPc pc => ∃ b ∈ dispatchBrs exCfg exParts,
-              brPc = (exUnit off).toExecutable.addrOf (0 + (enter exCfg).prog.length + b.1) ∧
-                ∃ l ∈ b.2, (exUnit off).toExecutable.labels.label? l = some pc))
-          (fun _ _ => True))
-        (fun st => Returned ra E st ∧ SpAligned st.data ∧
-          AAPCS64.Ret (stackNeed exCfg.cfg e t) R ra t st.data ∧ True)
-        ⟨t, addr (off := off) 0⟩ ∧
-      @FnSegments exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0 X e R R
-        ra (fun _ _ => True) t := by
-  intro hU X E
-  -- The site's target is the helper.
+    let skipped := false = true ∧ addr (off := off) 5 = 0
+    let Seg := CallSegInv exCfg.cfg ra t (fun _ => True) (exOwn (off := off) s) .nonPic false
+      (addr (off := off) 2) (addr (off := off) 5) 0 (exRet (off := off)) (exB t) s
+    let Callee := CalleeSegInv exCfg.cfg ra t (fun _ => True) (exOwn (off := off) s)
+      (exRet (off := off)) (exB t)
+    let Halt := exHalt (off := off) ra t
+    let Back := exBack (off := off) e R ra t s
+    Guarantee machine X (exStop (off := off) ra t)
+        (fun u => (Seg u ∧ ¬Halt u) ∨ (¬skipped ∧ Callee u ∧ ¬Halt u) ∨ ∃ m, Back m ∧ u = m)
+        (fun st => ∃ m, Back m ∧ st = m) ⟨s, addr (off := off) 2⟩ ∧
+      CallTrace X (exStop (off := off) ra t) skipped Seg Callee
+        (CallEntry skipped (addr (off := off) 5) (exRet (off := off)) (exReach (off := off)) s)
+        Back Halt ⟨s, addr (off := off) 2⟩ := by
+  intro X skipped Seg Callee Halt Back
+  have hU := exUnit_eq off
   have hoff : addr (off := off) 2 + off = addr (off := off) 5 := by
     obtain ⟨S, hS, he⟩ := hsite.target
     rw [hT] at hS
@@ -83,35 +121,7 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     exact Int64.ofInt_toInt _
   have h3 : addr (off := off) 3 = addr (off := off) 2 + 4 := addrOf_instr_succ h4.1 get2
   have hexits : exits exCfg exParts = [1] := rfl
-  have hfn := @functionP_correct exCfg exParts [] (exFl off) helper (castLayout hU l) M.resolver
-    e R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5) (fun _ _ => True)
-  simp only [toExecutable_cast hU l] at hfn
-  -- `ReturnsOnce`, from the addresses: `ra` is none of the function's.
-  have hro := @ReturnsOnce.of_frame exCfg exParts [] (exFl off) helper (castLayout hU l)
-    M.resolver e R ra t (exParts_linked off) (by decide)
-    (fun n hn => by
-      rw [toExecutable_cast hU l, List.length_nil, Nat.zero_add]
-      exact hra n (by have : (enter exCfg).prog.length = 2 := rfl; omega))
-    (fun j hj n hn hn' => by
-      rw [toExecutable_cast hU l]
-      rw [hexits, List.mem_singleton] at hj
-      subst hj
-      have : (leave exCfg).prog.length = 1 := rfl
-      have : n = 1 := by omega
-      subst this
-      exact hra 4 (by omega))
-  simp only [toExecutable_cast hU l] at hro
-  refine hfn exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ hro ?_
-    hcall
-  · -- The helper is not inside the function.
-    rintro pc rfl j hj0 hj
-    have : (exFl off).length = 5 := rfl
-    rw [List.length_nil, Nat.zero_add]
-    exact addr_ne h4 (Nat.le_refl 5) (by omega) (by omega)
-  · have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl
-    omega
-  -- The body premise, by the call rule at trace level.
-  intro s hinv _
+  let E := t.regs.SP.toBitVec
   have hsB := hinv.2.2.1
   have hB : ((geometry exCfg.cfg).bodySp t.regs.SP.toBitVec).toNat % 16 = 0 := by
     rw [← hsB]; exact hinv.sp_aligned
@@ -223,10 +233,104 @@ theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : Link
     rintro _ - m ⟨-, -, hb⟩
     obtain ⟨⟨hpc, hsp⟩, -, -, -⟩ := hb fun h => absurd h.1 (by decide)
     exact Guarantee.at_stop (hStop3 m (hpc.trans h3.symm) hsp) rfl rfl
+  exact hrule
+
+
+/-- The function at trace level: `functionP_correct` and `functionP_correct`'s trace
+decomposition, from `AAPCS64.Call`, to the first return to `ra` with `sp` back at `E`. -/
+theorem ex_contractP (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
+    (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+    (h4 : A64Layout (exUnit off))
+    (hnull : null "ex_helper" = false)
+    (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
+    (hsite : M.Call26At null T (addr (off := off) 2) "ex_helper" off)
+    (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
+    (hroom : 16 + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed exCfg.cfg e t) R ra t)
+    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) :
+    let hU := exUnit_eq off
+    let X := Executable.withResolver (exUnit off).toExecutable M.resolver
+    let E := t.regs.SP.toBitVec
+    let I := BodyInvP exCfg.cfg ra t X
+      (@bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+      (OwnState
+        (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+        (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
+      (· = addr (off := off) 5)
+      (fun brPc pc => ∃ b ∈ dispatchBrs exCfg exParts,
+        brPc = (exUnit off).toExecutable.addrOf (0 + (enter exCfg).prog.length + b.1) ∧
+          ∃ l ∈ b.2, (exUnit off).toExecutable.labels.label? l = some pc)
+    Guarantee machine X (Returned ra E)
+        (@FnSegInv exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0 e R R
+          ra (fun _ _ => True) t I (fun _ _ => True))
+        (fun st => Returned ra E st ∧ SpAligned st.data ∧
+          AAPCS64.Ret (stackNeed exCfg.cfg e t) R ra t st.data ∧ True)
+        ⟨t, addr (off := off) 0⟩ ∧
+      @FnSegments exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0 X e R R
+        ra (fun _ _ => True) t I (fun _ _ => True) := by
+  intro hU X E I
+  -- The site's target is the helper.
+  have hoff : addr (off := off) 2 + off = addr (off := off) 5 := by
+    obtain ⟨S, hS, he⟩ := hsite.target
+    rw [hT] at hS
+    cases hS
+    rw [he]
+    exact Int64.ofInt_toInt _
+  have h3 : addr (off := off) 3 = addr (off := off) 2 + 4 := addrOf_instr_succ h4.1 get2
+  have hexits : exits exCfg exParts = [1] := rfl
+  have hfn := @functionP_correct exCfg exParts [] (exFl off) helper (castLayout hU l) M.resolver
+    e R R ra (fun _ _ => True) {} t "ex_fn" (· = addr (off := off) 5) (fun _ _ => True)
+  simp only [toExecutable_cast hU l] at hfn
+  -- `ReturnsOnce`, from the addresses: `ra` is none of the function's.
+  have hro := @ReturnsOnce.of_frame exCfg exParts [] (exFl off) helper (castLayout hU l)
+    M.resolver e R ra t (exParts_linked off) (by decide)
+    (fun n hn => by
+      rw [toExecutable_cast hU l, List.length_nil, Nat.zero_add]
+      exact hra n (by have : (enter exCfg).prog.length = 2 := rfl; omega))
+    (fun j hj n hn hn' => by
+      rw [toExecutable_cast hU l]
+      rw [hexits, List.mem_singleton] at hj
+      subst hj
+      have : (leave exCfg).prog.length = 1 := rfl
+      have : n = 1 := by omega
+      subst this
+      exact hra 4 (by omega))
+  simp only [toExecutable_cast hU l] at hro
+  refine hfn exParts_function (exParts_linked off) ?_ rfl (fun _ _ _ _ _ => trivial) ?_ hro ?_
+    hcall
+  · -- The helper is not inside the function.
+    rintro pc rfl j hj0 hj
+    have : (exFl off).length = 5 := rfl
+    rw [List.length_nil, Nat.zero_add]
+    exact addr_ne h4 (Nat.le_refl 5) (by omega) (by omega)
+  · have : (geometry exCfg.cfg).N + exCfg.cfg.realignMax = 16 := rfl
+    omega
+  -- The body premise, by the call rule at trace level.
+  intro s hinv _
+  have hrule := ex_rule off M null T e R ra t h4 hnull hval hsite hT hra hinv
+  have hsB := hinv.2.2.1
+  have hB : ((geometry exCfg.cfg).bodySp t.regs.SP.toBitVec).toNat % 16 = 0 := by
+    rw [← hsB]; exact hinv.sp_aligned
+  have hin : ∀ pc, @fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0
+      pc → ∃ k, k ≤ 4 ∧ pc = addr (off := off) k := by
+    rintro pc ⟨j, hj, hpc⟩
+    rw [toExecutable_cast hU l] at hpc
+    have hlen : (fnFrag exCfg exParts).prog.length = 5 := by rw [fnFrag_prog]; rfl
+    rw [hlen, List.mem_range] at hj
+    rw [hpc, Nat.zero_add]
+    exact ⟨j, by omega, rfl⟩
+  have hout : ∀ d' ret u, ¬OwnState
+      (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+      (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+      d' ret ⟨u, addr (off := off) 5⟩ := by
+    intro _ _ _ hown
+    obtain ⟨k, hk, h⟩ := hin _ hown.1
+    exact addr_ne h4 (by omega) (by omega) (by omega) h
   -- The call rule's guarantee is the body's: `BodyInvP` at every state.
   have hIn : ∀ u : MachineState,
       @bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout
-        ([] : Code).length u.pc → own u :=
+        ([] : Code).length u.pc → exOwn (off := off) s u :=
     fun _ h => @ownState_of_bodyCode exCfg exParts _ (castLayout hU l).toLayout _ _ _ _ h
   have hnsk : ¬(false = true ∧ addr (off := off) 5 = 0) := fun h => absurd h.1 (by decide)
   refine hrule.1.weaken ?_ ?_
@@ -285,7 +389,119 @@ theorem ex_safe (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel
       (Returned ra t.regs.SP.toBitVec) (fun st => SpAligned st.data)
       (fun st => AAPCS64.Ret (stackNeed exCfg.cfg e t) R ra t st.data) ⟨t, addr (off := off) 0⟩ :=
   (ex_contractP off M null T e R ra t h4 hnull hval hsite hT hroom hcall hra).1.weaken
-    (fun _ h => h.1) fun _ _ h => h.2.2.1
+    (fun _ h => h.spAligned) fun _ _ h => h.2.2.1
+
+/-! ## The trace's parts are fixed by first boundary events -/
+
+/-- **`bl f; <epilogue>`: the call's split recovers the callee's entry and the return.** The call's
+return is the final epilogue's first instruction, so it is also the body's stop. A prefix of the
+call from the `bl` to the body's stop is not a routing prefix nor an unfinished call: it splits
+at the first state at the callee's entry, before which no state is at the entry, and at the
+callee's first `Halt`, a state the call returns to (`CallBack`), then the continuation. -/
+theorem ex_callSplit (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
+    (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+    (h4 : A64Layout (exUnit off))
+    (hnull : null "ex_helper" = false)
+    (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
+    (hsite : M.Call26At null T (addr (off := off) 2) "ex_helper" off)
+    (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
+    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) {s : MachineData}
+    (hinv : FrameInv exCfg.cfg e R ra t s) :
+    let X := Executable.withResolver (exUnit off).toExecutable M.resolver
+    ∀ tr u, Reach machine X (exStop (off := off) ra t) ⟨s, addr (off := off) 2⟩ tr u →
+      exStop (off := off) ra t u →
+      ∃ tr₁ m tr₂ m' tr₃, tr = tr₁ ++ (tr₂ ++ tr₃) ∧
+        (∀ p ∈ tr₁, ¬Called (addr (off := off) 5) (exRet (off := off)) s p.1) ∧
+        Called (addr (off := off) 5) (exRet (off := off)) s m ∧
+        Reach machine X (exHalt (off := off) ra t) m tr₂ m' ∧ exHalt (off := off) ra t m' ∧
+        exBack (off := off) e R ra t s m' ∧
+        Reach machine X (exStop (off := off) ra t) m' tr₃ u := by
+  intro X tr u hr hu
+  have hct := (ex_rule off M null T e R ra t h4 hnull hval hsite hT hra hinv).2 tr u hr
+  have hnsk : ¬(false = true ∧ addr (off := off) 5 = 0) := fun h => absurd h.1 (by decide)
+  have hent : ∀ p : MachineState, Called (addr (off := off) 5) (exRet (off := off)) s p →
+      CallEntry (false = true ∧ addr (off := off) 5 = 0) (addr (off := off) 5) (exRet (off := off))
+        (exReach (off := off)) s p :=
+    fun p hc => ⟨fun h => absurd h hnsk, fun _ => ⟨hc, fun h => by
+      simp [CodeModel.callAccess] at h⟩⟩
+  rcases hct with ⟨-, -, hnh, -⟩ | ⟨tr₁, m, tr₂, rfl, -, hsrc, -, hm, h⟩
+  · exact absurd (.inr hu) hnh
+  · rcases h with ⟨hsk, -⟩ | ⟨-, -, -, -, hnh⟩ | ⟨-, tr₂', m', tr₃, rfl, h₂, -, -, hh, hb, h₃⟩
+    · exact absurd hsk hnsk
+    · exact absurd (.inr hu) hnh
+    · exact ⟨tr₁, m, tr₂', m', tr₃, rfl, fun p hp hc => (hsrc p hp).2.2 (hent p.1 hc),
+        (hm.2 hnsk).1, h₂, hh, hb, h₃⟩
+
+/-- **A body state at the body's first address keeps the body's invariant**, for every function
+meeting its trace-level contract (`FnSegments`), whatever its body: a body whose loop returns to
+its first address, a retry loop say, keeps `I` and `Jb` there. That address is the prologue's end,
+which no prologue state reaches before its end, and, when it is no epilogue address and not `ra`,
+no epilogue state is at. -/
+theorem bodyInv_at_bodyStart {c : CheckedFrameConfig} {parts : List FnPart} {W : Code} [Layout W]
+    {start : Nat} {X : Executable} {e : Nat} {R R' : Mem 64 → Prop} {ra : Int64}
+    {Q : MachineData → MachineData → Prop} {t : MachineData} {I : MachineState → Prop}
+    {Jb : MachineData → MachineState → Prop}
+    (h : FnSegments c parts W start X e R R' ra Q t I Jb)
+    (hepi : ∀ j ∈ exits c parts, ∀ n ≤ (leave c).prog.length,
+      W.toExecutable.addrOf (start + (enter c).prog.length + j + n) ≠
+        W.toExecutable.addrOf (start + (enter c).prog.length))
+    (hra : ra ≠ W.toExecutable.addrOf (start + (enter c).prog.length))
+    {tr : List (MachineState × List Bool)} {u : MachineState}
+    (hr : Reach machine X (Returned ra t.regs.SP.toBitVec) ⟨t, W.toExecutable.addrOf start⟩ tr u)
+    (hu : u.pc = W.toExecutable.addrOf (start + (enter c).prog.length)) :
+    ∃ s, I u ∧ Jb s u := by
+  rcases h tr u hr with ⟨-, -, -, hne⟩ | ⟨tr₁, m, tr₂, rfl, -, -, -, -, -, hb⟩
+  · exact absurd hu hne
+  · rcases hb with ⟨-, -, hB, -⟩ | ⟨tr₂', m', tr₃, rfl, -, -, -, -, -, j, hj, -, -, -, -, hE⟩
+    · exact ⟨m.data, hB.2.1, hB.2.2⟩
+    · rcases hE.2 with ⟨n, hn, hpc⟩ | hret
+      · exact absurd (hpc.symm.trans hu) (hepi j hj n hn)
+      · exact absurd (hret.1.symm.trans hu) hra
+
+/-- **`CallExample` at its body's first address**: every state of the function's run at the `bl`
+has `BodyInvP`, from the trace alone. -/
+theorem ex_bodyStart (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
+    (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+    (h4 : A64Layout (exUnit off))
+    (hnull : null "ex_helper" = false)
+    (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
+    (hsite : M.Call26At null T (addr (off := off) 2) "ex_helper" off)
+    (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
+    (hroom : 16 + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed exCfg.cfg e t) R ra t)
+    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) :
+    let hU := exUnit_eq off
+    let X := Executable.withResolver (exUnit off).toExecutable M.resolver
+    ∀ tr u, Reach machine X (Returned ra t.regs.SP.toBitVec) ⟨t, addr (off := off) 0⟩ tr u →
+      u.pc = addr (off := off) 2 →
+      BodyInvP exCfg.cfg ra t X
+        (@bodyCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+        (OwnState
+          (@fnCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0)
+          (@cieCode exCfg exParts ([] ++ (exFl off ++ helper)) (castLayout hU l).toLayout 0))
+        (· = addr (off := off) 5)
+        (fun brPc pc => ∃ b ∈ dispatchBrs exCfg exParts,
+          brPc = (exUnit off).toExecutable.addrOf (0 + (enter exCfg).prog.length + b.1) ∧
+            ∃ l ∈ b.2, (exUnit off).toExecutable.labels.label? l = some pc) u := by
+  intro hU X tr u hr hu
+  have hexits : exits exCfg exParts = [1] := rfl
+  have hseg := (ex_contractP off M null T e R ra t h4 hnull hval hsite hT hroom hcall hra).2
+  refine (@bodyInv_at_bodyStart exCfg exParts _ (castLayout hU l).toLayout 0 X e R R ra
+    (fun _ _ => True) t _ (fun _ _ => True) hseg ?_ ?_ tr u ?_ ?_).elim fun _ h => h.1
+  · intro j hj n hn
+    rw [hexits, List.mem_singleton] at hj
+    subst hj
+    have : (leave exCfg).prog.length = 1 := rfl
+    have : (enter exCfg).prog.length = 2 := rfl
+    rw [toExecutable_cast hU l]
+    exact addr_ne h4 (by omega) (by omega) (by omega)
+  · rw [toExecutable_cast hU l]
+    exact hra 2 (by omega)
+  · simpa only [toExecutable_cast hU l] using hr
+  · rw [toExecutable_cast hU l]
+    exact hu
 
 /-! ## The glue on its own -/
 
