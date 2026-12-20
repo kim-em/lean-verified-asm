@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.38.0-rc1`
+`leanprover/lean4:v4.38.0-rc2`
 
 ## Binutils
 
@@ -2667,7 +2667,7 @@ this library at `076f3f98` (the milestone-13 split):
 
 ## Notes
 
-- Kraken is pinned to the `m20-integration` branch (`ac6419f05`: `prep/hwfloat-value-types`
+- Kraken is pinned to the `prep/v4.38.0-rc2` branch (`385120a3e`: `m20-integration` `ac6419f05` plus one commit, toolchain `v4.38.0-rc2` and lean-hardware-float at `780e83b78`, its toolchain-only rc2 bump; `m20-integration` is `ac6419f05`: `prep/hwfloat-value-types`
   `ced3a53db` with milestone 20's `a64-ordered`, `a64-fuzz-readback`, `a64-exclusive`, `a64-lse`
   and `a64-tls-addend` merged: `dmb`, the load-acquires and store-releases, the exclusive monitor
   `MachineData.excl` with the exclusives and `clrex`, FEAT_LSE's atomics and compare and swaps,

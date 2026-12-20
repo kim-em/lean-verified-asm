@@ -65,7 +65,7 @@ types, the checker, JSON and the CLI), with the target parts
 
 ## Lean toolchain
 
-Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.38.0-rc1`, tracking every Lean release
+Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.38.0-rc2`, tracking every Lean release
 candidate and stable release. This repository, lean-hardware-float, lean-c-frontend,
 lean-verified-c-compiler and Kraken share one toolchain and are bumped together (PLAN.md,
 *Ground rules*). The bumps are kept current by an AI agent, see
