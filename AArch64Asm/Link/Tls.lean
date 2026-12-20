@@ -340,6 +340,97 @@ def initialExec (M : LinkModel) (sym : Kraken.Label) (dst tmp : XReg) : Linked T
       simp [BitVec.add_comm]
     · exact agree_setXReg₂ (by simp) (by simp) s _ _
 
+theorem localExec_fallsThrough (M : LinkModel) (sym : Kraken.Label) (dst : XReg) (a : Int64) :
+    (localExec M sym dst a).FallsThrough :=
+  fun _ _ _ _ _ h => h.1
+
+theorem initialExec_fallsThrough (M : LinkModel) (sym : Kraken.Label) (dst tmp : XReg) :
+    (initialExec M sym dst tmp).FallsThrough :=
+  fun _ _ _ _ _ h => h.1
+
+/-- **Discharging local-exec's requirement** at the model's own resolver: its one key,
+`(:tprel:, sym)`, has a value in the model. -/
+theorem localExec_req {M : LinkModel} {sym : Kraken.Label} (h : (M.tprel sym).isSome)
+    (dst : XReg) (a : Int64) : (localExec M sym dst a).req M.resolver :=
+  AgreesOn.of_eq rfl fun k hk => by
+    change k ∈ progRefs (M := machine) (Emit.localExecSeq sym dst a) at hk
+    rw [refs_localExecSeq] at hk
+    simp only [List.mem_cons, List.not_mem_nil, or_false, or_self] at hk
+    subst hk
+    exact h
+
+/-- **Discharging initial-exec's requirement** at the model's own resolver: its one key,
+`(:gottprel:, sym)`, has a value in the model. -/
+theorem initialExec_req {M : LinkModel} {sym : Kraken.Label} (h : (M.gottprel sym).isSome)
+    (dst tmp : XReg) : (initialExec M sym dst tmp).req M.resolver :=
+  AgreesOn.of_eq rfl fun k hk => by
+    change k ∈ progRefs (M := machine) (Emit.initialExecSeq sym dst tmp) at hk
+    rw [refs_initialExecSeq] at hk
+    simp only [List.mem_cons, List.not_mem_nil, or_false, or_self] at hk
+    subst hk
+    exact h
+
+/-- **Local-exec, aligned** (`Linked.toAligned`): from an aligned state its runs are aligned
+runs of the unit, ending with `sp` unchanged. -/
+theorem localExec_aligned (M : LinkModel) (sym : Kraken.Label) (dst : XReg) (a : Int64)
+    (R : SymbolResolver) (hreq : (localExec M sym dst a).req R) (W : Code) [WellFormedLayout W]
+    (i : Nat) (lv : WellFormedLayout (Emit.localExecSeq sym dst a))
+    (hsub : @Sub _ _ (Emit.localExecSeq sym dst a) lv.toLayout W _ i) (A : Kraken.Label → Int64)
+    (th : ThreadTls) (s : MachineData) (hpre : (localExec M sym dst a).pre lv A th s)
+    (ha : SpAligned s) :
+    Eventually (alignedStep (Executable.withResolver W.toExecutable R))
+      (fun st => ((localExec M sym dst a).post lv A th s st ∧
+          Clobbers.Agree { xregs := [dst] } s st.data) ∧ st.data.regs.SP = s.regs.SP)
+      ⟨s, W.toExecutable.addrOf i⟩ :=
+  Linked.toAligned (localExec M sym dst a) (keepsSp_localExecSeq sym dst a) R hreq W i lv hsub A
+    th (fun _ h => nomatch h) s hpre ha
+
+/-- **Initial-exec, aligned** (`Linked.toAligned`). -/
+theorem initialExec_aligned (M : LinkModel) (sym : Kraken.Label) (dst tmp : XReg)
+    (R : SymbolResolver) (hreq : (initialExec M sym dst tmp).req R) (W : Code)
+    [WellFormedLayout W] (i : Nat) (lv : WellFormedLayout (Emit.initialExecSeq sym dst tmp))
+    (hsub : @Sub _ _ (Emit.initialExecSeq sym dst tmp) lv.toLayout W _ i)
+    (A : Kraken.Label → Int64) (th : ThreadTls) (s : MachineData)
+    (hpre : (initialExec M sym dst tmp).pre lv A th s) (ha : SpAligned s) :
+    Eventually (alignedStep (Executable.withResolver W.toExecutable R))
+      (fun st => ((initialExec M sym dst tmp).post lv A th s st ∧
+          Clobbers.Agree { xregs := [dst, tmp] } s st.data) ∧ st.data.regs.SP = s.regs.SP)
+      ⟨s, W.toExecutable.addrOf i⟩ :=
+  Linked.toAligned (initialExec M sym dst tmp) (keepsSp_initialExecSeq sym dst tmp) R hreq W i lv
+    hsub A th (fun _ h => nomatch h) s hpre ha
+
+/-! ### `Tls.address`, static models -/
+
+/-- The linked fragment of `Tls.access` for a static model (local-exec, initial-exec): see
+`address_static_correct`. Under the dynamic models the access is the descriptor call
+(`address_generalDynamic`), which is not a linked fragment, and this is not its code. -/
+def staticAccess (M : LinkModel) (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
+    (dst tmp : XReg) (iePic : Bool := false) : Linked ThreadTls :=
+  match Tls.model cm syms sym iePic with
+  | .initialExec => initialExec M sym dst tmp
+  | _ => localExec M sym dst 0
+
+/-- **`Tls.address`, static models** (`A = 0`): when `Tls.access` picks local-exec or initial-exec
+(always in an executable, for a name that is not undefined weak: `Tls.model_exec`), its code and
+clobbers are those of the linked fragment `staticAccess`, whose requirement is agreement with
+the model on the code's references, and whose postcondition leaves the symbol's address in this
+thread in the access's result register, with memory unchanged, at the end of the code. -/
+theorem address_static_correct (M : LinkModel) (cm : CodeModel) (syms : List Symbol)
+    (sym : Kraken.Label) (dst tmp : XReg) (iePic : Bool)
+    (hm : (Tls.access cm syms sym dst tmp iePic).model = .localExec ∨
+      (Tls.access cm syms sym dst tmp iePic).model = .initialExec) :
+    let a := Tls.access cm syms sym dst tmp iePic
+    let L := staticAccess M cm syms sym dst tmp iePic
+    L.prog = a.code ∧ L.clobbers = a.clobbers ∧ L.externs = [] ∧
+      (∀ R, L.req R = AgreesOn (M := machine) R M.resolver (progRefs (M := machine) a.code)) ∧
+      L.FallsThrough ∧
+      ∀ lv A th s st, L.post lv A th s st →
+        StaticPost M th sym a.result 0 (addrIn L.prog lv L.prog.length) s st := by
+  intro a L
+  simp only [a, L, Tls.access, staticAccess] at hm ⊢
+  rcases hm with h | h <;> rw [h] <;>
+    exact ⟨rfl, rfl, rfl, fun _ => rfl, fun _ _ _ _ _ h => h.1, fun _ _ _ _ _ h => h⟩
+
 /-! ## The descriptor call -/
 
 theorem tlsDescReady_setRegs {M : LinkModel} {th : ThreadTls} {l : Kraken.Label} {fn arg : Int64}
@@ -433,5 +524,68 @@ theorem generalDynamic_runs (M : LinkModel) (sym : Kraken.Label) (dst : XReg) (R
       simp only [Clobbers.union_xregs, LinkModel.tlsDescClobbers, List.mem_append, List.mem_cons,
         List.not_mem_nil, or_false] at hr ⊢
       rcases hr with (h | h) | h | h <;> simp_all
+
+/-- **`Tls.address`, the descriptor**: when `Tls.access` picks a dynamic model (under `pic`
+without `iePic`), its code is the descriptor sequence of `generalDynamic_runs`, its clobbers are
+that theorem's, and its result is `dst`. -/
+theorem address_generalDynamic (cm : CodeModel) (syms : List Symbol) (sym : Kraken.Label)
+    (dst tmp : XReg) (iePic : Bool)
+    (h : (Tls.access cm syms sym dst tmp iePic).isCall = true) :
+    (Tls.access cm syms sym dst tmp iePic).code = Emit.descriptorSeq sym dst ∧
+      (Tls.access cm syms sym dst tmp iePic).clobbers = descClobbers dst ∧
+      (Tls.access cm syms sym dst tmp iePic).result = dst := by
+  simp only [Tls.Access.isCall, Tls.access, Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with h | h <;>
+    exact ⟨by simp [Tls.access, h, Emit.tlsAddrSeq], by simp [Tls.access, h, Tls.clobbersOf], rfl⟩
+
+/-! ### Aligned -/
+
+theorem toExecutable_spFreeWF (W : Code) [WellFormedLayout W] :
+    @Kraken.Program.toExecutable _ _ (W.map spFree) (spFreeWF W).toLayout =
+      spFreeExec W.toExecutable :=
+  toExecutable_spFree W
+
+/-- Code that keeps `sp` is unchanged in `W.map spFree`. -/
+theorem codeAt_spFree {W c : Code} {i : Nat} (hk : Frame.CodeAt W i c) (hc : keepsSpB c = true) :
+    Frame.CodeAt (W.map spFree) i c := fun j hj => by
+  rw [List.getElem?_map, hk j hj, Option.map_some,
+    spFree_of_keepsSp (List.all_eq_true.mp hc _ (List.getElem_mem hj))]
+
+/-- **The descriptor call, aligned**: `generalDynamic_runs` for aligned runs (`alignedStep`, the
+machine of the frame contracts), from an aligned state (`TlsDescReady` says `sp` is aligned) to
+the call, and from every return state the resolver's contract allows to the end. Each run ends
+with `sp` as it started. -/
+theorem generalDynamic_runs_aligned (M : LinkModel) (sym : Kraken.Label) (dst : XReg)
+    (R : SymbolResolver)
+    (hreq : AgreesOn (M := machine) R M.resolver
+      (progRefs (M := machine) (Emit.descriptorSeq sym dst)))
+    (W : Code) [WellFormedLayout W] (i : Nat) (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst))
+    (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop) (Lp : BitVec 64 → Prop)
+    (s : MachineData) (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
+    let ret := W.toExecutable.addrOf (i + 4)
+    Eventually (alignedStep (Executable.withResolver W.toExecutable R))
+      (fun st => (M.TlsDescEntry th sym fn arg ret n R' Lp st ∧
+        st.data.regs.X1 = fn.toUInt64 ∧
+        ({ xregs := [.X0, .X1, .X30] } : Clobbers).Agree s st.data ∧ memory st.data = memory s ∧
+        ∀ th' t', M.TlsDescRet th th' sym fn arg ret n R' Lp st t' →
+          Eventually (alignedStep (Executable.withResolver W.toExecutable R))
+            (fun st' => (st'.pc = W.toExecutable.addrOf (i + 6) ∧
+              (∃ a, M.tlsAddr th' sym = some a ∧ st'.data.regs.getXReg dst = a.toUInt64) ∧
+              (descClobbers dst).Agree s st'.data ∧ memory st'.data = memory t'.data) ∧
+              st'.data.regs.SP = t'.data.regs.SP) t') ∧
+        st.data.regs.SP = s.regs.SP)
+      ⟨s, W.toExecutable.addrOf i⟩ := by
+  intro ret
+  letI := spFreeWF W
+  have h := generalDynamic_runs M sym dst R hreq (W.map spFree) i
+    (codeAt_spFree hk (keepsSp_descriptorSeq sym dst)) th fn arg n R' Lp s hs
+  simp only [Step.Run, toExecutable_spFreeWF, addrOf_spFreeExec, withResolver_spFreeExec] at h
+  refine eventually_weaken _ _ _ _ ?_
+    (eventually_aligned (fun st _ => step1_spFree st) h hs.2.2.1)
+  rintro st ⟨⟨he, hx1, hag, hmem, hback⟩, hsp⟩
+  refine ⟨⟨he, hx1, hag, hmem, fun th' t' hret => ?_⟩, hsp⟩
+  have hsp' : t'.data.regs.SP = s.regs.SP := (hret.2.2.2.2.1.2.1 rfl).trans hsp
+  exact eventually_aligned (fun st _ => step1_spFree st) (hback th' t' hret)
+    (by simp only [SpAligned, hsp']; exact hs.2.2.1)
 
 end AArch64Asm.Link
