@@ -47,6 +47,8 @@
 # (max(16, the section's alignment) + the symbol's offset in it + the addend), must not exceed
 # any linked local-exec TPREL, must equal it for the .tdata symbols, and must be flagged out of
 # range exactly when the computed bound is 2^24 or more (check_tls.py notes).
+# Every object assembled from the printer's output must carry the printer's own stack note, one
+# empty .note.GNU-stack with no flags (elf_view.py stacknote), whatever a link's other inputs give.
 # Every output must be its kind in the loader's view (tests/aarch64/elf_view.py check: the
 # libraries shared, the -no-pie drivers dynamic executables, the others PIEs; none with
 # TEXTREL), and its loader relocation tables the sections whose dump check_tls.py reads (rels,
@@ -269,6 +271,9 @@ expect() {
 for p in nonpic pie ie dyn; do
   traced as "gen_$p.as" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "gen_$p.o" "gen_$p.s" ||
     { bad "as rejects gen_$p.s"; head -5 "gen_$p.as"; continue; }
+  # The printer's own stack note (elf_view.py stacknote): one empty .note.GNU-stack with no
+  # flags, which a link's other inputs could otherwise make up for.
+  python3 -I "$view" stacknote "gen_$p.o" || fail=1
   python3 -I "$dir/check_tls.py" obj "$p" "gen_$p.o" expected-acc.txt || fail=1
 done
 printf '__thread long lx_libtls = 7;\n' > libtls.c
@@ -628,6 +633,14 @@ if awk '{ if ($0 ~ /^[ \t]*\.section[ \t]+\.note\.GNU-stack,"",@progbits$/) { su
   if [ $s -eq 1 ] && [ "$(grep -c . xstack.view)" -eq 1 ] && grep -q "^FAIL: ctl-xstack/main: its stack is not exactly RW: PT_GNU_STACK RWE$" xstack.view; then nctl=$((nctl + 1))
   else bad "the nonpic driver with an executable stack does not fail the loader's view once, at its stack (status $s): $(tr '\n' ';' < xstack.view)"; fi
 else bad "the stack control: gen_nonpic.s has no one flagless .note.GNU-stack, or its copy does not assemble"; fi
+# The object's own: gen_dyn.s without its .note.GNU-stack line, whose links would still get an RW
+# stack from their other inputs, must fail elf_view.py stacknote exactly once, at that object.
+if awk '$0 ~ /^[ \t]*\.section[ \t]+\.note\.GNU-stack,"",@progbits$/ { n++; next } { print }
+    END { exit n != 1 }' gen_dyn.s > gen_nonote.s && as --fatal-warnings -o gen_nonote.o gen_nonote.s; then
+  s=0; python3 -I "$view" stacknote gen_nonote.o > nonote.view 2>&1 || s=$?
+  if [ $s -eq 1 ] && [ "$(grep -c . nonote.view)" -eq 1 ] && grep -qx "FAIL: gen_nonote.o: 0 .note.GNU-stack sections, not one" nonote.view; then nctl=$((nctl + 1))
+  else bad "gen_dyn.s without its stack note does not fail the object's stack-note check once (status $s): $(tr '\n' ';' < nonote.view)"; fi
+else bad "the object stack-note control: gen_dyn.s has no one flagless .note.GNU-stack, or its copy does not assemble"; fi
 ntd=$(awk '$1 == "nonpic" && $4 == "LE" && $3 ~ /^lx_own/' expected-acc.txt | wc -l)
 s=0; python3 -I "$dir/check_tls.py" notes nonpic-late/main gen_nonpic.o expected-acc.txt notes.txt nonpic > late.out || s=$?
 if [ $s -eq 1 ] && [ "$(grep -c '^FAIL note: .*exact expected' late.out)" -eq "$ntd" ] && [ "$(grep -c . late.out)" -eq "$ntd" ]; then nctl=$((nctl + 1))
@@ -704,7 +717,7 @@ if [ $s -eq 0 ] && [ "$(cat probe-in.out)" = "probe ok $lim" ]; then
   done
   [ $g -eq 2 ] && nctl=$((nctl + 1))
 else bad "the guard's twin, a store $lim bytes below sp, does not run (status $s): $(head -2 probe-in.out)"; fi
-wctl=31; [ "$addends" = 1 ] && wctl=33
+wctl=32; [ "$addends" = 1 ] && wctl=34
 [ "$nctl" -eq "$wctl" ] || bad "$nctl of the $wctl negative controls passed"
 
 if [ $fail -eq 0 ]; then

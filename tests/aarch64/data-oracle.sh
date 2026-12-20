@@ -66,4 +66,11 @@ for t in readelf objdump; do
 done
 echo "a64-data-oracle: $(as --version | head -1) ($(command -v as)), $mode, seed $seed"
 if [ -n "${LXA_KEEP:-}" ]; then tmp=$LXA_KEEP; mkdir -p "$tmp"; else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
-.lake/build/bin/a64-data-oracle "$mode" "$seed" "$tmp"
+st=0; .lake/build/bin/a64-data-oracle "$mode" "$seed" "$tmp" || st=$?
+# Every object the oracle assembled from the printer's output must carry its stack note
+# (tests/aarch64/elf_view.py stacknote: one empty .note.GNU-stack with no flags).
+objs=(); for o in "$tmp"/*.o; do [ -e "$o" ] && objs+=("$o"); done
+if [ ${#objs[@]} -eq 0 ]; then echo "FAIL: the data oracle assembled no object"; [ $st -gt 1 ] || st=1
+elif ! python3 -I tests/aarch64/elf_view.py stacknote "${objs[@]}"; then [ $st -gt 1 ] || st=1
+else echo "a64-data-oracle: ${#objs[@]} objects carry the printer's stack note"; fi
+exit $st

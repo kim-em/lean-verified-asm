@@ -111,18 +111,17 @@ oargs=("$tmp"); [ "$addends" = 1 ] && oargs+=(addends)
 .lake/build/bin/a64-link-oracle "${oargs[@]}" || note "the checker's verdicts (above)"
 cd "$tmp" || { echo "a64-link-oracle: cannot enter $tmp"; exit 2; }
 
-# ELF hygiene. Every object the script assembles or compiles on its own: a .note.GNU-stack
-# section with no flags (so ld makes the stack not executable); the C harnesses gcc compiles
+# ELF hygiene. Every object the script assembles or compiles on its own: one .note.GNU-stack
+# section, empty and with no flags (so ld makes the stack not executable); the C harnesses gcc compiles
 # within a link are covered by their outputs' GNU_STACK only. Every output of a successful link:
 # its link's kind (exec, static, pie or shared, as elf_view.py defines them; TEXTREL fails every
 # kind), and GNU_STACK with flags RW.
 nobj=0; nout=0
-# stackchk OBJ: OBJ has a .note.GNU-stack without flags. Prints the failure and fails.
+# stackchk OBJ: OBJ has one .note.GNU-stack, empty and without flags (elf_view.py stacknote, the
+# rule every AArch64 harness applies to the printer's objects). Prints the failure and fails.
 stackchk() {
-  local s
-  s=$(readelf -SW "$1") || { echo "$1: readelf -SW fails"; return 1; }
-  sed 's/^ *\[ *[0-9]*\]//' <<< "$s" | awk '$1 == ".note.GNU-stack" { f = 1; if (NF != 9) bad = 1 }
-    END { exit !(f && !bad) }' || { echo "$1: no .note.GNU-stack, or one with flags"; return 1; }
+  local v
+  v=$(python3 -I "$view" stacknote "$1" 2>&1) || { sed 's/^FAIL: //' <<< "$v" | tr '\n' ' '; echo; return 1; }
 }
 stacknote() {
   local why
@@ -982,8 +981,8 @@ done
 grep -v '^[[:space:]]*\.section[[:space:]]*\.note\.GNU-stack,' tlsneg-le-dso.s > tlsneg-le-dso-nonote.s
 s=0; pair pctl-nonote nopie tlsneg-le-dso-nonote.s "$DIAG" le-dso lx_d > pctl-nonote.out || s=$?
 if cmp -s tlsneg-le-dso.s tlsneg-le-dso-nonote.s; then note "the stack-note pair control changes nothing"
-elif [ $s -ne 0 ] && grep -qE "^the refused object: .*/neg/x\.o: no \.note\.GNU-stack" pctl-nonote.out &&
-  grep -qE "^the twin: .*/twin/x\.o: no \.note\.GNU-stack" pctl-nonote.out; then npctl=$((npctl + 1))
+elif [ $s -ne 0 ] && grep -qE "^the refused object: .*/neg/x\.o: 0 \.note\.GNU-stack sections" pctl-nonote.out &&
+  grep -qE "^the twin: .*/twin/x\.o: 0 \.note\.GNU-stack sections" pctl-nonote.out; then npctl=$((npctl + 1))
 else note "the pair control without .note.GNU-stack is not caught at both objects' stack notes: $(tr '\n' ';' < pctl-nonote.out)"; fi
 # With only its low relocation to lx_d+8 (ld's diagnostic, from the high one, unchanged), and
 # to lx_d-8 (readelf: `lx_d - 8`, by its sign), it must fail at the refused object's relocations.

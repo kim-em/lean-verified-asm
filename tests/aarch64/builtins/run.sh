@@ -169,6 +169,8 @@ build() {
   fns "$1" "$n"
   traced as "$1/as.err" as ${Av[@]+"${Av[@]}"} --fatal-warnings -o "$1/builtins.o" "$1/builtins.s" ||
     { echo "as rejects $1/builtins.s:"; head -5 "$1/as.err"; return 1; }
+  # builtins.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  python3 -I "$PWD/tests/aarch64/elf_view.py" stacknote "$1/builtins.o" || return 1
   traced as "$1/driver.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -Wall -Wextra -Werror -I"$1" -c -o "$1/driver.o" "$dir/driver.c" &&
     traced as "$1/fns.err" cc ${Ta[@]+"${Ta[@]}"} -fPIE -O2 -Wall -Wextra -Werror -c -o "$1/fns.o" "$1/fns.c" &&
     traced ld "$1/link.err" cc ${Tl[@]+"${Tl[@]}"} -pie -o "$1/builtins_test" "$1/driver.o" "$1/fns.o" "$tmp/trampoline.o" "$1/builtins.o" ||

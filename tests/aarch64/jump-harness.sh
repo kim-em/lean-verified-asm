@@ -215,9 +215,11 @@ cdriver() {
     traced as "$1/fns.err" cc ${Ta[@]+"${Ta[@]}"} "${cflags[@]}" -fPIE -c -o "$1/fns.o" "$1/fns.c" ||
     { echo "the driver does not compile:"; diag "$1/driver.err" "$1/ref.err" "$1/fns.err" 2>/dev/null | head -10; return 1; }
 }
+# asm DIR/NAME: assemble the printer's DIR/NAME.s, which must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
 asm() {
   traced as "$1.err" as ${Av[@]+"${Av[@]}"} --fatal-warnings -L -o "$1.o" "$1.s" ||
     { echo "as rejects $1.s:"; head -5 "$1.err"; return 1; }
+  python3 -I "$view" stacknote "$1.o"
 }
 ldflags=(-Wl,--fatal-warnings -Wl,--discard-none)
 # link DIR NAME CM: link DIR/NAME.o with DIR's driver under the code model CM, as an executable

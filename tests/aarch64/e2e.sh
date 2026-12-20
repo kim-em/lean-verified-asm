@@ -20,7 +20,8 @@
 #     for tbz, 1 MiB - 4 for b.ne and cbz), so the relaxation was needed.
 # Each run is bounded by `timeout` (LXA_E2E_TIMEOUT seconds, default 120), so a bad branch fails
 # rather than hangs.
-# Each object must have exactly the expected relocation types (`readelf -r`, as a set), and each
+# Each object must have exactly the expected relocation types (`readelf -r`, as a set) and the
+# printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack with no flags), and each
 # executable must be of the expected kind in the loader's view (tests/aarch64/elf_view.py check:
 # a dynamically linked executable for -no-pie, a PIE for -pie), with no TEXTREL and a stack that
 # is exactly RW. Further
@@ -110,6 +111,7 @@ for model in nopic pie; do
         echo "FAIL: ${asms[$n]} rejects $p.json ${flags[*]}:"; head -5 "$tmp/err"; fail=1; continue
       fi
       readelf -h "$o" | grep -qE 'Machine: +AArch64$' || { echo "FAIL: $p: ${asms[$n]} made no AArch64 object"; fail=1; }
+      python3 -I tests/aarch64/elf_view.py stacknote "$o" || fail=1
       if [ "$p" = relax ] && [ "$(far "$o")" != "$farWant" ]; then
         echo "FAIL: relax.json ${flags[*]} (${asms[$n]}): the assembled branches are not as expected:"
         far "$o"; fail=1

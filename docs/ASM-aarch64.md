@@ -2641,7 +2641,8 @@ on):
     AST forms with an addend print as `ext@got` and are refused samples) are a raw fixture
     of the script: `as` must accept them with an addend of 8 in both relocations, and `ld`
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
-    checker refuses an addend);
+    checker refuses an addend; the fixture ends with a flagless `.note.GNU-stack`, and its image
+    must be a static executable in the loader's view);
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are
@@ -2891,9 +2892,16 @@ writes its source; the script assembles, links and runs, every program bounded b
   harness checks every image it links this way, as its kind: the toolchain check, the CLI and
   end-to-end runs, the veneer probe, the frames, calls, builtins, blocks, jump-table, PIC and TLS
   harnesses, the link oracle and the encoding oracle (whose provider `libtlsext.so` is checked as
-  soon as it is linked, with a control built with its stack note flagged executable). And on
-  every object the script assembles or compiles on its own a `.note.GNU-stack` section with no
-  flags (the C harnesses compiled within a link are covered by their output's `GNU_STACK`).
+  soon as it is linked, with a control built with its stack note flagged executable, and whose
+  `link.s` and GOT-addend images, from sources ending with a flagless note, are static
+  executables). And on every object the script assembles or compiles on its own one
+  `.note.GNU-stack` section, empty and with no flags (`elf_view.py stacknote`; the C harnesses
+  compiled within a link are covered by their output's `PT_GNU_STACK`). That object rule is the
+  printer's own promise (`VerifiedAsm/Program/Print.lean`: every program ends with the note), so
+  every harness that assembles the printer's output applies it to each such object, whatever a
+  link's other inputs would make up for: the CLI, end-to-end, printed, layout and data-oracle
+  checks, and the frames, calls, builtins, blocks, jump-table, PIC and TLS harnesses (whose
+  control is `gen_dyn.s` without its note, which must fail it exactly once).
 * The negatives: references `check` refuses under `--pie` or `--pic` that `ld` refuses too, each
   with its diagnostic (`which may bind externally`, `R_AARCH64_ABS32 against a local symbol`,
   `read-only segment has dynamic relocations` under `-z text`).
@@ -3361,7 +3369,8 @@ file-backed `.tdata.lx_big`, the import `lx_libtls` made weak, or the accessor `
 exported weak, marked `.variant_pcs`, or with `x30` saved at CFA-16, marked undefined rather
 than restored at its `ret`, or its unwind rows moved to another code section at the same offset
 (each exactly its own missing and extra records), and `lx_own_b` marked a signal frame (its FDE and
-the `"zRS"` CIE `as` gives it); `libie.so` linked without `libtls.so` (its
+the `"zRS"` CIE `as` gives it); `gen_dyn.s` without its `.note.GNU-stack` (the object's stack
+note, exactly once); `libie.so` linked without `libtls.so` (its
 `DT_NEEDED` list alone); the note's exactness with the driver first in the link (every `.tdata`
 accessor, and only those); the `lx_big` bounds all 16 lower in a copy of the note's bounds
 (still consistent with one another: each of those rows fails the specification's bound), and

@@ -56,6 +56,8 @@ for seed in "${seeds[@]}"; do
   "$gen" "$seed" "$count" "$out"
   as --fatal-warnings -o "$out/frames.o" "$out/frames.s" 2> "$out/as.err" ||
     { echo "seed $seed: as rejects frames.s:"; head -5 "$out/as.err"; fail=1; continue; }
+  # frames.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  python3 -I tests/aarch64/elf_view.py stacknote "$out/frames.o" || fail=1
   gcc -fPIE -O1 -Wall -Wextra -Werror -I"$out" -c -o "$out/driver.o" "$dir/driver.c"
   gcc -pie -o "$out/frames_test" "$out/driver.o" "$tmp/trampoline.o" "$out/frames.o"
   pieview "$out/frames_test" || fail=1

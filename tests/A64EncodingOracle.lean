@@ -958,8 +958,9 @@ def tlsDefs (global : Bool) : String :=
   ".type ext, %tls_object\n.type ext2, %tls_object\n.zero 0x2000\next:\n.quad 1\n" ++
   ".zero 0x1230\next2:\n.quad 2\n"
 
-/-- A flagless `.note.GNU-stack`, as `Print` ends every program with: `ld` then gives each TLS
-image a `PT_GNU_STACK` of `RW`, which `elf_view.py check` requires of every linked output. -/
+/-- A flagless `.note.GNU-stack`, as `Print` ends every program with: `ld` then gives each
+linked image (`link.s`'s and the TLS ones) a `PT_GNU_STACK` of `RW`, which `elf_view.py check`
+requires of every linked output. -/
 def stackNote : String := ".section .note.GNU-stack,\"\",%progbits\n"
 
 /-! ## Documented refusals -/
@@ -1396,7 +1397,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   IO.FS.writeFile (dir / "tls-lib.s") (tlsDefs true ++ stackNote)
   IO.FS.writeFile (dir / "link-args.txt") args
   IO.FS.writeFile (dir / "link-extra.txt") (" ".intercalate (farGotSections.map (·.1)) ++ "\n")
-  IO.FS.writeFile (dir / "link.s") l
+  IO.FS.writeFile (dir / "link.s") (l ++ stackNote)
   IO.FS.writeFile (dir / "gated.s") (".text\n" ++ String.join (gated.map (s!"\t{Print.instr ·}\n")))
   let nAcc := (is.filter (·.accepted)).size
   IO.println s!"a64-encoding-oracle: {is.size} samples: {nAcc} accepted, {is.size - nAcc} refused; {gated.length} feature-gated; {farSamples.length} far and {farGotSamples.length} far GOT (linked only)"

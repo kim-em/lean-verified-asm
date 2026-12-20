@@ -77,6 +77,8 @@ build() {
   done
   as --fatal-warnings -o "$out/gen.o" "$out/gen.s" 2> "$out/as.err" ||
     { echo "calls: as rejects gen.s:"; head -5 "$out/as.err"; return 1; }
+  # gen.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  python3 -I tests/aarch64/elf_view.py stacknote "$out/gen.o" || return 1
   gcc -pie -o "$out/calls_test" "${objs[@]}" "$out/gen.o" "$tmp/harness.o" "$tmp/stubs.o" &&
     python3 -I tests/aarch64/elf_view.py check "$out/calls_test" pie
 }

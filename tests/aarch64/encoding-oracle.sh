@@ -87,11 +87,13 @@ x readelf -rW "$tmp/cases.o" > "$tmp/relocs.txt"
 # Our relocation fields against GNU ld's: the instances with external fixups, the far samples
 # (their symbols at the ends of the fields' reach: link-args.txt), and the far GOT samples (in
 # sections at the ends of ADR_GOT_PAGE's reach from .got, link-extra.txt), linked; the GOT
-# kinds against the .got slots ld fills.
+# kinds against the .got slots ld fills. link.s ends with a flagless .note.GNU-stack, and the
+# linked image must be a static executable in the loader's view (elf_view.py check: an RW stack).
 if ! as --fatal-warnings "$tmp/link.s" -o "$tmp/link.o" 2> "$tmp/link.err" ||
    ! xargs ld -e l_start -o "$tmp/link.elf" "$tmp/link.o" < "$tmp/link-args.txt" 2>> "$tmp/link.err"; then
   echo "FAIL: as or ld fails on the instances with external fixups:"; head -20 "$tmp/link.err"; fail=1
 else
+  python3 -I tests/aarch64/elf_view.py check "$tmp/link.elf" static || fail=1
   x objcopy -O binary --only-section=.text "$tmp/link.elf" "$tmp/link.bin"
   x objcopy -O binary --only-section=.got "$tmp/link.elf" "$tmp/link-got.bin"
   for sec in $(cat "$tmp/link-extra.txt"); do
@@ -232,8 +234,9 @@ done
 symtab=$(python3 -I "$view" tag "$tmp/tls-desc.elf" SYMTAB) || symtab=0
 for img in desc ie; do
   [ -f "$tmp/tls-$img.elf" ] || continue
-  ld -shared -z text --spare-dynamic-tags 1 -o "$tmp/tls-$img-spare.elf" "$tmp/tls-$img.o" 2> "$tmp/tls-$img-spare.err" ||
-    { echo "FAIL: ld --spare-dynamic-tags 1 fails on the TLS image $img:"; head -3 "$tmp/tls-$img-spare.err"; fail=1; }
+  if ld -shared -z text --spare-dynamic-tags 1 -o "$tmp/tls-$img-spare.elf" "$tmp/tls-$img.o" 2> "$tmp/tls-$img-spare.err"; then
+    viewfails "$tmp/tls-$img-spare.elf" shared rels || fail=1
+  else echo "FAIL: ld --spare-dynamic-tags 1 fails on the TLS image $img:"; head -3 "$tmp/tls-$img-spare.err"; fail=1; fi
 done
 nc=0
 while IFS='|' read -r img c want; do
@@ -297,15 +300,18 @@ fi
 # and the checker refuses the AST forms): as accepts it and writes the +8 in both
 # relocations, and ld drops it, linking each to ext's own slot (the same words as without
 # the addend, and no slot holding ext+8): why `:got:` and `:got_lo12:` take no addend.
+# Its image, from a source with a flagless .note.GNU-stack, must be a static executable in the
+# loader's view.
 ga="$tmp/got-addend"
 printf '%s\n' '	.text' '	.globl	l_start' '	.p2align 12' 'l_start:' \
   '	adrp	x0, :got:ext+8' '	ldr	x0, [x0, :got_lo12:ext+8]' \
   '	adrp	x0, :got:ext' '	ldr	x0, [x0, :got_lo12:ext]' \
-  '	.data' '	.globl	ext' '	.p2align 3' 'ext:' '	.quad	1, 2, 3' > "$ga.s"
+  '	.data' '	.globl	ext' '	.p2align 3' 'ext:' '	.quad	1, 2, 3' '	.section .note.GNU-stack,"",%progbits' > "$ga.s"
 f0=$fail
 if ! as --fatal-warnings "$ga.s" -o "$ga.o" 2> "$ga.err" || ! ld -e l_start -o "$ga.elf" "$ga.o" 2>> "$ga.err"; then
   echo "FAIL: as or ld rejects GNU's GOT addend syntax:"; head -5 "$ga.err"; fail=1
 else
+  python3 -I tests/aarch64/elf_view.py check "$ga.elf" static || fail=1
   x readelf -rW "$ga.o" > "$ga-relocs.txt"
   for r in ADR_GOT_PAGE LD64_GOT_LO12_NC; do
     grep -qE "R_AARCH64_$r +0+ ext \+ 8\$" "$ga-relocs.txt" ||

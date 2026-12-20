@@ -219,6 +219,8 @@ for ((i = 0; i < count; i++)); do
   [ -d "$d" ] || { note "the generator wrote no $d"; continue; }
   cd "$d" || exit 2
   if ! as --fatal-warnings gen.s -o gen.o 2> as.err; then note "as rejects gen.s"; head -5 as.err; continue; fi
+  # gen.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  sv=$(python3 -I "$view" stacknote gen.o 2>&1) || note "$(tr '\n' ' ' <<< "$sv")"
   if ! { cc "${cflags[@]}" -fPIC -shared -o liboth.so oth.c &&
       cc "${cflags[@]}" -fPIC -shared -o libint.so int.c &&
       cc "${cflags[@]}" -fPIC -shared -o liblate.so late.c &&

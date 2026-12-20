@@ -140,6 +140,8 @@ cc -fPIE -O2 -Wall -Wextra -Werror -c -o "$tmp/trampoline.o" "$dir/trampoline.S"
 build() {
   as --fatal-warnings -o "$1/blocks.o" "$1/blocks.s" 2> "$1/as.err" ||
     { echo "as rejects $1/blocks.s:"; head -5 "$1/as.err"; return 1; }
+  # blocks.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  python3 -I tests/aarch64/elf_view.py stacknote "$1/blocks.o" || return 1
   cc -fPIE -O2 -Wall -Wextra -Werror -I"$1" -c -o "$1/driver.o" "$dir/driver.c" &&
     cc -pie -o "$1/blocks_test" "$1/driver.o" "$tmp/trampoline.o" "$1/blocks.o" && pieview "$1/blocks_test" || return 1
   objdump -d -M no-aliases --no-show-raw-insn "$1/blocks.o" > "$1/od.txt" || return 1

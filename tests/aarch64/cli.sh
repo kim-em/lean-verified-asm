@@ -153,6 +153,8 @@ while IFS=$'\t' read -r -a f; do
       echo "FAIL: $asm rejects the output of $input ${flags[*]}:"; head -5 "$tmp/err"; fail=1; continue
     fi
     readelf -h "$o" | grep -qE 'Machine: +AArch64$' || { echo "FAIL: $name: $asm made no AArch64 object"; fail=1; }
+    # The printer's stack note: one empty .note.GNU-stack with no flags.
+    python3 -I tests/aarch64/elf_view.py stacknote "$o" || fail=1
     if [ -f "$tmp/$name.relocs" ]; then
       readelf -r -W "$o" | awk '$3 ~ /^R_AARCH64_/ { print $3 }' | sort -u > "$tmp/relocs"
       cmp -s "$tmp/relocs" "$tmp/$name.relocs" ||

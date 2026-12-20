@@ -74,6 +74,11 @@ loader's relocation tables with the sections whose dump (`readelf -r`) the harne
         - nodynamic: PT_DYNAMIC's program header made PT_NULL, its sections intact.
         These are the harnesses' negative controls. Exits 1 if there is no single such entry,
         no spare slot, or no such header.
+    elf_view.py stacknote OBJ...
+        Each relocatable object OBJ (ET_REL, read through its section headers) has exactly one
+        .note.GNU-stack section, an empty SHT_PROGBITS one with no flags (sh_flags 0, sh_size
+        0): the printer's promise, checked on every object a harness assembles from its output.
+        Prints `FAIL: OBJ: ...` per failure and exits 1; exits 0 silently otherwise.
     elf_view.py tls OBJ
         Prints the TLS records of the relocatable object OBJ (ET_REL), the assembler's output
         rather than the loader's view, read through its section headers, sorted, one per line:
@@ -522,6 +527,47 @@ STTS = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON
 SHTS = {1: "PROGBITS", 8: "NOBITS"}
 
 
+def sections(path):
+    """The relocatable object's bytes, section headers (as `Elf64_Shdr` tuples) and section
+    names. Exits 2 (not a check's verdict) unless it is an ELF64 little-endian AArch64 ET_REL."""
+    d = open(path, "rb").read()
+    if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 1 or struct.unpack_from("<H", d, 18)[0] != 183:
+        print(f"elf_view: {path} is not an ELF64 little-endian AArch64 file")
+        raise SystemExit(2)
+    if struct.unpack_from("<H", d, 16)[0] != 1:
+        print(f"elf_view: {path} is not a relocatable object (ET_REL)")
+        raise SystemExit(2)
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 0x3A)
+    sh = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+    strs = sh[shstrndx][4]
+    names = [d[strs + h[0]:d.index(b"\0", strs + h[0])].decode("latin-1") for h in sh]
+    return d, sh, names
+
+
+def stacknote(paths):
+    """Each relocatable OBJ has exactly one `.note.GNU-stack` section, and it is an empty
+    SHT_PROGBITS section with no flags: the printer's promise (every program it prints ends with
+    `.section .note.GNU-stack,"",@progbits`), so that ld never makes the stack executable on the
+    object's account, whatever the other inputs of a link carry. Prints `FAIL: OBJ: ...` per
+    failure and exits 1; exits 0 silently otherwise."""
+    bad = 0
+    for path in paths:
+        _, sh, names = sections(path)
+        notes = [h for h, n in zip(sh, names) if n == ".note.GNU-stack"]
+        why = None
+        if len(notes) != 1:
+            why = f"{len(notes)} .note.GNU-stack sections, not one"
+        elif (notes[0][1], notes[0][2], notes[0][5]) != (1, 0, 0):
+            h = notes[0]
+            why = (f"its .note.GNU-stack is {SHTS.get(h[1], h[1])}, flags {h[2]:#x}, {h[5]} bytes, "
+                   "not an empty PROGBITS section with no flags")
+        if why:
+            print(f"FAIL: {path}: {why}")
+            bad = 1
+    return bad
+
+
 def tls_records(path):
     """The object's TLS records, sorted, one line each:
     - `sec NAME TYPE FLAGS SIZE ALIGN`, for each SHF_TLS section (FLAGS the whole sh_flags
@@ -543,21 +589,12 @@ def tls_records(path):
     - `err WHY`, for what no expectation may hold: an SHT_REL section (no addends), a TLS
       symbol outside a TLS section, or outside its section's bytes, or a function outside its
       section's file bytes."""
-    d = open(path, "rb").read()
-    if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 1 or struct.unpack_from("<H", d, 18)[0] != 183:
-        print(f"elf_view: {path} is not an ELF64 little-endian AArch64 file")
-        raise SystemExit(2)
-    if struct.unpack_from("<H", d, 16)[0] != 1:
-        print(f"elf_view: {path} is not a relocatable object (ET_REL)")
-        raise SystemExit(2)
-    shoff, = struct.unpack_from("<Q", d, 0x28)
-    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 0x3A)
-    sh = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+    d, sh, names = sections(path)
+    shnum = len(sh)
 
     def cstr(off):
         return d[off:d.index(b"\0", off)].decode("latin-1")
 
-    names = [cstr(sh[shstrndx][4] + h[0]) for h in sh]
     out, err, texts = [], [], {}
 
     for i, h in enumerate(sh):
@@ -690,6 +727,8 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "tls":
         print(*tls_records(argv[1]), sep="\n")
         return 0
+    if len(argv) >= 2 and argv[0] == "stacknote":
+        return stacknote(argv[1:])
     if len(argv) == 3 and argv[0] == "tlscheck":
         return tlscheck(*argv[1:])
     print(__doc__)
