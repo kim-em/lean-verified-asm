@@ -64,40 +64,44 @@ open Regs
 
 namespace FloatWidth
 
+/-! The lane functions below are on the register contents (`BitVec`); each reads its operands
+with `F32.ofBits`/`F64.ofBits` and writes its result back with `toBits` (or `toBitVec` for an
+RFLAGS value), as Kraken's semantics does. -/
+
 /-- `ucomiss`/`ucomisd`'s RFLAGS value. -/
 def cmpRflags : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec 64
-  | .f32 => X86Float.F32.cmpRflags
-  | .f64 => X86Float.F64.cmpRflags
+  | .f32 => fun a b => (X86Float.F32.cmpRflags (.ofBits a) (.ofBits b)).toBitVec
+  | .f64 => fun a b => (X86Float.F64.cmpRflags (.ofBits a) (.ofBits b)).toBitVec
 
 /-- `minss`/`minsd`. -/
 def min : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec fw.bits
-  | .f32 => X86Float.F32.min
-  | .f64 => X86Float.F64.min
+  | .f32 => fun a b => (X86Float.F32.min (.ofBits a) (.ofBits b)).toBits
+  | .f64 => fun a b => (X86Float.F64.min (.ofBits a) (.ofBits b)).toBits
 
 /-- `maxss`/`maxsd`. -/
 def max : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec fw.bits
-  | .f32 => X86Float.F32.max
-  | .f64 => X86Float.F64.max
+  | .f32 => fun a b => (X86Float.F32.max (.ofBits a) (.ofBits b)).toBits
+  | .f64 => fun a b => (X86Float.F64.max (.ofBits a) (.ofBits b)).toBits
 
 /-- `addss`/`addsd`. -/
 def add : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec fw.bits
-  | .f32 => X86Float.F32.add
-  | .f64 => X86Float.F64.add
+  | .f32 => fun a b => (X86Float.F32.add (.ofBits a) (.ofBits b)).toBits
+  | .f64 => fun a b => (X86Float.F64.add (.ofBits a) (.ofBits b)).toBits
 
 /-- `isnan`. -/
 def isNaN : (fw : FloatWidth) → BitVec fw.bits → Bool
-  | .f32 => X86Float.F32.isNaN
-  | .f64 => X86Float.F64.isNaN
+  | .f32 => fun a => (IEEEFloat.F32.ofBits a).isNaN
+  | .f64 => fun a => (IEEEFloat.F64.ofBits a).isNaN
 
 /-- C's `fmin` (lean-hardware-float's C view, `IEEEFloat.C.fmin`). -/
 def fmin : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec fw.bits
-  | .f32 => X86Float.C.Single.fmin
-  | .f64 => X86Float.C.Double.fmin
+  | .f32 => fun a b => (X86Float.C.Single.fmin (.ofBits a) (.ofBits b)).toBits
+  | .f64 => fun a b => (X86Float.C.Double.fmin (.ofBits a) (.ofBits b)).toBits
 
 /-- C's `fmax`. -/
 def fmax : (fw : FloatWidth) → BitVec fw.bits → BitVec fw.bits → BitVec fw.bits
-  | .f32 => X86Float.C.Single.fmax
-  | .f64 => X86Float.C.Double.fmax
+  | .f32 => fun a b => (X86Float.C.Single.fmax (.ofBits a) (.ofBits b)).toBits
+  | .f64 => fun a b => (X86Float.C.Double.fmax (.ofBits a) (.ofBits b)).toBits
 
 /-- The scalar width as Kraken's `Width`. -/
 abbrev width : FloatWidth → Width
@@ -198,13 +202,17 @@ theorem minmax {fw : FloatWidth} {isMax : Bool} {d x : RegMm}
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   cases fw <;> cases isMax
-  · exact X86Asm.Step.scalar (n := .W32) (d := d) (x := x) X86Float.F32.min hk
+  · exact X86Asm.Step.scalar (n := .W32) (d := d) (x := x)
+      (fun a b => (X86Float.F32.min (.ofBits a) (.ofBits b)).toBits) hk
       (fun _ _ _ => rfl) h
-  · exact X86Asm.Step.scalar (n := .W32) (d := d) (x := x) X86Float.F32.max hk
+  · exact X86Asm.Step.scalar (n := .W32) (d := d) (x := x)
+      (fun a b => (X86Float.F32.max (.ofBits a) (.ofBits b)).toBits) hk
       (fun _ _ _ => rfl) h
-  · exact X86Asm.Step.scalar (n := .W64) (d := d) (x := x) X86Float.F64.min hk
+  · exact X86Asm.Step.scalar (n := .W64) (d := d) (x := x)
+      (fun a b => (X86Float.F64.min (.ofBits a) (.ofBits b)).toBits) hk
       (fun _ _ _ => rfl) h
-  · exact X86Asm.Step.scalar (n := .W64) (d := d) (x := x) X86Float.F64.max hk
+  · exact X86Asm.Step.scalar (n := .W64) (d := d) (x := x)
+      (fun a b => (X86Float.F64.max (.ofBits a) (.ofBits b)).toBits) hk
       (fun _ _ _ => rfl) h
 
 theorem adds {fw : FloatWidth} {d x : RegMm} (hk : p[k]? = some (addsI fw d x))
@@ -215,9 +223,11 @@ theorem adds {fw : FloatWidth} {d x : RegMm} (hk : p[k]? = some (addsI fw d x))
         p.toExecutable.addrOf (k + 1)⟩) :
     Eventually (step1 p.toExecutable) post ⟨s, p.toExecutable.addrOf k⟩ := by
   cases fw
-  · exact X86Asm.Step.scalar (n := .W32) (d := d) (x := x) X86Float.F32.add hk
+  · exact X86Asm.Step.scalar (n := .W32) (d := d) (x := x)
+      (fun a b => (X86Float.F32.add (.ofBits a) (.ofBits b)).toBits) hk
       (fun _ _ _ => rfl) h
-  · exact X86Asm.Step.scalar (n := .W64) (d := d) (x := x) X86Float.F64.add hk
+  · exact X86Asm.Step.scalar (n := .W64) (d := d) (x := x)
+      (fun a b => (X86Float.F64.add (.ofBits a) (.ofBits b)).toBits) hk
       (fun _ _ _ => rfl) h
 
 theorem movs {fw : FloatWidth} {d x : RegMm} (hk : p[k]? = some (movsI fw d x))
@@ -268,7 +278,7 @@ section Generic
 variable {f : IEEEFloat.Format}
 
 theorem pf_cmp (a b : IEEEFloat.Bits f) :
-    (StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.Spec.Cmp.rflags (IEEEFloat.Spec.cmp f a b)))).pf =
+    (StatusFlags.ofRflags (BitVec.ofNat 64 (X86Float.SSE.rflags (IEEEFloat.Spec.cmp f a b)))).pf =
       (a.isNaN || b.isNaN) := by
   have hu := IEEEFloat.Spec.cmp_unordered_iff a b
   cases hc : IEEEFloat.Spec.cmp f a b <;> rw [hc] at hu <;>
@@ -277,22 +287,22 @@ theorem pf_cmp (a b : IEEEFloat.Bits f) :
 
 theorem fmin_num (hf : f.WF) (a b : IEEEFloat.Bits f) (ha : a.isNaN = false)
     (hb : b.isNaN = false) :
-    IEEEFloat.C.fmin a b = (X86Float.Spec.min f b a).1 ||| (X86Float.Spec.min f a b).1 := by
+    IEEEFloat.C.fmin a b = (X86Float.SSE.min f b a).1 ||| (X86Float.SSE.min f a b).1 := by
   rw [← X86Float.Consumer.fminSeq_eq hf, X86Float.Consumer.fminSeq_cases]
   simp only [ha, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   exact BitVec.or_comm ..
 
 theorem fmax_num (hf : f.WF) (a b : IEEEFloat.Bits f) (ha : a.isNaN = false)
     (hb : b.isNaN = false) :
-    IEEEFloat.C.fmax a b = (X86Float.Spec.max f b a).1 &&& (X86Float.Spec.max f a b).1 := by
+    IEEEFloat.C.fmax a b = (X86Float.SSE.max f b a).1 &&& (X86Float.SSE.max f a b).1 := by
   rw [← X86Float.Consumer.fmaxSeq_eq hf, X86Float.Consumer.fmaxSeq_cases]
   simp only [ha, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   exact BitVec.and_comm ..
 
 /-- Adding to a NaN gives it quieted (x86 NaN propagation: the first NaN operand). -/
 theorem add_nan (a b : IEEEFloat.Bits f) (ha : a.isNaN = true) :
-    (X86Float.Spec.add f .nearestEven a b).1 = IEEEFloat.Bits.quiet a := by
-  rw [X86Float.Spec.add_eq_cases]
+    (IEEEFloat.Spec.add X86Float.x86Policy f .nearestEven a b).1 = IEEEFloat.Bits.quiet a := by
+  rw [X86Float.SSE.add_eq_cases]
   simp [X86Float.NaN.propagate, List.find?, ha, X86Float.NaN.quiet]
 
 theorem minmax_nan (isMax : Bool) (a b : IEEEFloat.Bits f) :
@@ -302,7 +312,7 @@ theorem minmax_nan (isMax : Bool) (a b : IEEEFloat.Bits f) :
       (if isMax then IEEEFloat.C.fmax a b else IEEEFloat.C.fmin a b) = b) ∧
     (a.isNaN = true → b.isNaN = true →
       (if isMax then IEEEFloat.C.fmax a b else IEEEFloat.C.fmin a b) =
-        (X86Float.Spec.add f .nearestEven a b).1) := by
+        (IEEEFloat.Spec.add X86Float.x86Policy f .nearestEven a b).1) := by
   refine ⟨fun ha hb => ?_, fun ha hb => ?_, fun ha hb => ?_⟩ <;> cases isMax <;>
     simp [IEEEFloat.C.fmin, IEEEFloat.C.fmax, ha, hb]
   all_goals exact (add_nan a b ha).symm
