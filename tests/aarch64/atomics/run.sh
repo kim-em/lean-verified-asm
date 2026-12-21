@@ -338,6 +338,12 @@ for seed in "${seeds[@]}"; do
       expect race-cas-two race $ref $k8 race $k8
     mutant race-cas-always-fails atomics.s $k8 's/^\tb\.ne (\.La\d+_fail)$/\tb \1/1' &&
       expect race-cas-always-fails race $ref $k8 race $k8
+    # A compare-exchange race whose round 0 is replaced by a success from v to v + 1 and only then
+    # an attempt expecting v + 1 that fails observing v (stale: only the real-time order shows it),
+    # and one whose threads move on to their next update after a failed attempt (the driver's
+    # self-tests).
+    LXA_ATOMICS_SELFTEST=stale sdrive race-cas-stale race $k8 race $k8
+    LXA_ATOMICS_SELFTEST=casskip sdrive race-cas-skip race $k8 race $k8
     st8=store.8.relaxed.-.baseline ld8=load.8.relaxed.-.baseline
     mutant race-store-drops atomics.s $st8 'd/^\tstr x/1' && expect race-store-drops race $ref $st8 race $st8
     mutant race-load-zero atomics.s $ld8 's/^\tldr (x\d+), \[x\d+\]$/\tmovz \1, #0, lsl #0/1' &&
@@ -558,12 +564,16 @@ for seed in "${seeds[@]}"; do
     # ljoin NAME CHECK LEDGER: a control whose ledger the CHECK join must refuse.
     ljoin() { refused "$1" "$tmp/j-$1" 3,4 join "$2" "$3"; }
     # A canary record of a compare-exchange's mismatch exit with the directed values only (not
-    # every bit), and an exchange race record whose threads made M calls (not whole rounds).
+    # every bit), an exchange race record whose threads made M calls (not whole rounds), and a
+    # compare-exchange race record with a thread's successes short.
     cm=$(awk '$2 == "canary" && $3 ~ /^cas_strong\.8\..*@0@mismatch$/ && $5 == "done" { print $3; exit }' "$t/ledger")
     awk -v c="$cm" -v n=$((8 + reps)) '$2 == "canary" && $3 == c { $6 = "calls=" n } { print }' "$t/ledger" > "$tmp/l-bits-short"
     ljoin join-calls-bits canary "$tmp/l-bits-short"
     awk -v m="$race_m" '$2 == "race" && $3 == "exchange.1.relaxed.-.baseline" && $5 == "done" { $6 = "calls=" m "," m "," m "," m } { print }' "$t/ledger" > "$tmp/l-race-short"
     ljoin race-calls-short race "$tmp/l-race-short"
+    # A compare-exchange race record with one thread's successes one short of its whole rounds.
+    awk '$2 == "race" && $3 == "cas_strong.8.relaxed.relaxed.baseline" && $5 == "done" { split($7, o, /[=,]/); $7 = "ok=" o[2] - 1 "," o[3] "," o[4] "," o[5] } { print }' "$t/ledger" > "$tmp/l-race-ok"
+    ljoin race-ok-short race "$tmp/l-race-ok"
     if [ -n "$qemu" ]; then
       # A skip relabelled a done on a model lacking the row's path, with the evidence of the
       # case's done record on another model.

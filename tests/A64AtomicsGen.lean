@@ -468,7 +468,8 @@ def mutate (m : Mut) (ls : List String) : Except String (List String) := do
   | xs => throw s!"[harness] mutant {m.name}: {xs.length} lines match {m.src}, not 1"
 
 /-- A kernel: the loop around one instance's accesses (`body`). Per instance, `x1` is
-`mine[i]`, `x10` is `other[i]` (the MP writer's data in `x9`, the reader's in `x9` too). -/
+`mine[i]`, `x10` is `other[i]` (the MP writer's data in `x9`, the reader's in `x9` too); `x11`
+starts at `vals` (the MP reader reuses it for its data load). -/
 def kernel (name : String) (body : List String) : String :=
   let l := s!".Lk_{name}"
   let lines := [
@@ -477,7 +478,7 @@ def kernel (name : String) (body : List String) : String :=
     "\tstp x19, x20, [sp, #16]", "\tstp x21, x22, [sp, #32]", "\tstp x23, x24, [sp, #48]",
     "\tstp x25, x26, [sp, #64]", "\tstp x27, x28, [sp, #80]",
     "\tldp x19, x20, [x0]", "\tldp x21, x22, [x0, #16]", "\tldp x23, x24, [x0, #32]",
-    "\tldr x25, [x0, #48]", "\tldr x0, [x0, #56]", "\tmovz x27, #1", s!"\tcbz x22, {l}_end",
+    "\tldr x25, [x0, #48]", "\tldr x11, [x0, #64]", "\tldr x0, [x0, #56]", s!"\tcbz x22, {l}_end",
     s!"{l}_loop:", "\tldr x26, [x21], #8", "\tstr x22, [x0, x26, lsl #3]", "\tmov x28, x25",
     s!"{l}_pace:", s!"\tcbz x28, {l}_go", "\tnop", "\tsub x28, x28, #1", s!"\tb {l}_pace",
     s!"{l}_go:"] ++ body ++ [
@@ -488,9 +489,11 @@ def kernel (name : String) (body : List String) : String :=
     "\tret", s!"\t.size {name}, .-{name}"]
   "\n".intercalate lines ++ "\n"
 
+/-- The MP writer and each SB thread store the step's value (`x11` walks `vals`, one a step: 1 in
+a round, step-distinct in the engine's probe). -/
 def mpWriter (blocks : List String) : List String :=
-  ["\tldr x9, [x19, x26, lsl #3]", "\tldr x1, [x20, x26, lsl #3]", "\tmovz x3, #1",
-   "\tstr x27, [x9]"] ++ blocks
+  ["\tldr x9, [x19, x26, lsl #3]", "\tldr x1, [x20, x26, lsl #3]", "\tldr x3, [x11], #8",
+   "\tstr x3, [x9]"] ++ blocks
 
 /-- The results are stored whole (8 bytes each), so that the engine checks the full register
 before an outcome is counted: a load returning `0x100` is not read as 0. -/
@@ -499,7 +502,7 @@ def mpReader (blocks : List String) : List String :=
   ["\tldr x11, [x9]", "\tstr x4, [x23, x26, lsl #3]", "\tstr x11, [x24, x26, lsl #3]"]
 
 def sbThread (blocks : List String) : List String :=
-  ["\tldr x1, [x19, x26, lsl #3]", "\tldr x10, [x20, x26, lsl #3]", "\tmovz x3, #1"] ++ blocks ++
+  ["\tldr x1, [x19, x26, lsl #3]", "\tldr x10, [x20, x26, lsl #3]", "\tldr x3, [x11], #8"] ++ blocks ++
   ["\tstr x12, [x23, x26, lsl #3]"]
 
 structure LOut where

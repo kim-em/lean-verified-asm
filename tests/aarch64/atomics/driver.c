@@ -24,7 +24,8 @@
    forced and retry (a strong compare-exchange's retry `calls=RETRYOK,RETRY`, each kind's
    apart), and `calls=a,b,c,d` (each thread's) for race, a load or store race adding
    `sync=a,b,c,d` (each thread's synchronized calls after it: thread 0's publications, the
-   readers' checked loads). Its output starts with the line `# cpu CPU: hwcap atomics A lrcpc R`
+   readers' checked loads) and a compare-exchange race `ok=a,b,c,d` (each thread's successes,
+   counted from its record of its attempts). Its output starts with the line `# cpu CPU: hwcap atomics A lrcpc R`
    and, if every case ran, ends with `END MODE`, its verdict line (matrix.py driver requires both
    and validates every record between them). The driver itself exits 0 unless the harness is
    broken (2: a usage error or M below 64).
@@ -60,11 +61,13 @@
    join refuses a record with a thread below 64 calls). A read-modify-write row runs in rounds
    between barriers, each thread making a round's calls (a compare-exchange: successes) in whole
    rounds, rounded up to at least M; thread 0 writes each round's initial value and reads its
-   final one. Each round's calls must form one history from the initial value to the final one
-   (linearizability): an order of all of them, each thread's in its program order, in which each
-   call returned the object as the calls before it left it and applied exactly its own update (a
-   failed compare-exchange none, a strong one only on a mismatch), found by a depth-first search
-   over each thread's next call. The operands keep a round's values apart, so that the search
+   final one. Each call is stamped just before and just after it from one seq_cst counter, the
+   race's clock. Each round's calls must form one history from the initial value to the final one
+   (linearizability): an order of all of them, each thread's in its program order and each call
+   after every call that completed (its stamp after) before it was invoked (its stamp before), in
+   which each call returned the object as the calls before it left it and applied exactly its own
+   update (a failed compare-exchange none, a strong one only on a mismatch), found by a
+   depth-first search over each thread's next call. The operands keep a round's values apart, so that the search
    rarely branches:
      fetch_or, fetch_and,   each thread its lane bits t, t + 4, ... below the width (2n a round),
      fetch_xor              one a call, from 0 (fetch_and all ones, fetch_xor a random value):
@@ -75,7 +78,8 @@
      fetch_add, fetch_sub   thread t's operand t + 1, from a random value, min(M, (2^8n - 1) / 10)
                             a round (its values distinct);
      cas_*                  a C increment loop by t + 1, as fetch_add, recording each attempt
-                            (its expected value, and a failure's observation in the slot): every
+                            (its expected value, and a failure's observation in the slot): each
+                            thread's successes are exactly a round's in every round, every
                             result is 0 or 1, a strong failure reports an observation different
                             from its expected value (either failure stops the thread), and after
                             the race a compare-exchange whose expected value differs from the
@@ -130,9 +134,12 @@ static int hw_lse, hw_rcpc;
    chain that visits thread 0's second exchange before its first), `exit` (exit 1 after a
    complete report: run.sh checks every driver's exit status) and `retrykind` (a strong
    compare-exchange's retryok calls made as retry calls), `onepub` (a load or store race's
-   synchronized reads after one publication, not two) and `orlane` (an OR or AND race's thread 0
+   synchronized reads after one publication, not two), `orlane` (an OR or AND race's thread 0
    seeing, in its first value of each round, thread 1's second lane bit updated and its first
-   not). */
+   not), `otherlanes` (every OR or AND value showing the other threads' lanes as they started the
+   round), `stale` (a compare-exchange race's round 0 replaced by a failure observing a value
+   overwritten before it was invoked) and `casskip` (a compare-exchange race thread moving on
+   to its next update after a failed attempt). */
 static const char *selftest = "";
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -450,9 +457,12 @@ static int sptest(void) {
 
 /* A read-modify-write call, as its thread recorded it: its operand (a compare-exchange: the
    desired value), its expected value (a compare-exchange), the old value it returned (a
-   compare-exchange: the expected value if it succeeded, its observation if not) and whether a
-   compare-exchange succeeded. */
-struct rcall { uint64_t a, e, old; int ok; };
+   compare-exchange: the expected value if it succeeded, its observation if not), whether a
+   compare-exchange succeeded, and its invocation and completion stamps: the race's clock (one
+   seq_cst counter every thread increments) just before the call and just after it. A call whose
+   completion stamp is below another's invocation stamp happens before it (the release and
+   acquire of the two increments), so it must come first in the history. */
+struct rcall { uint64_t a, e, old, inv, res; int ok; };
 
 struct rctx {
   const struct arow *r, *peer;   /* peer: the tearing race's other row */
@@ -470,6 +480,7 @@ struct rctx {
   struct rcall *log;             /* its calls, in program order */
   int nlog, cap;
   int *rstart;                   /* the index in log of each round's first call, and the end */
+  uint64_t *clk;                 /* the race's clock */
   uint64_t *fins;                /* read-modify-write: the object at the end of each round (thread 0);
                                     load and store: the object after the race (thread 0) */
 };
@@ -504,13 +515,14 @@ static void pin(int t) {
   sched_setaffinity(0, sizeof s, &s);
 }
 
-static void logc(struct rctx *c, uint64_t a, uint64_t e, uint64_t old, int ok) {
+static uint64_t stamp(struct rctx *c) { return __atomic_fetch_add(c->clk, 1, __ATOMIC_SEQ_CST); }
+static void logc(struct rctx *c, uint64_t a, uint64_t e, uint64_t old, int ok, uint64_t inv, uint64_t res) {
   if (c->nlog == c->cap) {
     c->cap = c->cap ? 2 * c->cap : 256;
     c->log = realloc(c->log, (size_t)c->cap * sizeof *c->log);
     if (!c->log) { fprintf(stderr, "driver: [harness] out of memory\n"); exit(2); }
   }
-  c->log[c->nlog++] = (struct rcall){a, e, old, ok};
+  c->log[c->nlog++] = (struct rcall){a, e, old, inv, res, ok};
 }
 
 /* Thread T's lane bits (T, T + 4, ... below the width, N bytes): its fetch_or, fetch_and and
@@ -542,7 +554,9 @@ static void *racer(void *arg) {
       for (int i = 0; i < c->xr && !c->err[0]; i++) {
         const uint64_t a = c->opv[rd_ * c->xr + i];
         if (r->op != CAS) {
+          const uint64_t t0 = stamp(c);
           call1(r, c->obj, slot, a, &res); c->calls++;
+          const uint64_t t1 = stamp(c);
           /* The self-tests (run.sh's controls): `orlane`, thread 0's first value of each round
              with thread 1's second lane bit updated and its first not; `otherlanes`, every value
              with every other thread's lanes as they started the round. */
@@ -550,24 +564,28 @@ static void *racer(void *arg) {
             if (i == 0 && c->t == 0 && !strcmp(selftest, "orlane")) res = r->rmw == OR ? (res | 0x20) & ~2ull : (res & ~0x20ull) | 2;
             if (!strcmp(selftest, "otherlanes")) res = (res & lanes(c->t, n)) | (c->inits[rd_] & ~lanes(c->t, n));
           }
-          logc(c, a, 0, res, 0);
+          logc(c, a, 0, res, 0, t0, t1);
           continue;
         }
         uint64_t e = rd(c->obj, n);
         for (;;) {
           const uint64_t d = (e + a) & m;
           wr(slot, n, e);
+          const uint64_t t0 = stamp(c);
           call1(r, c->obj, slot, d, &res); c->calls++;
-          if (res == 1) { logc(c, d, e, e, 1); break; }
+          const uint64_t t1 = stamp(c);
+          if (res == 1) { logc(c, d, e, e, 1, t0, t1); break; }
           /* A compare-exchange's result is exactly 0 or 1, and a strong one fails only on a
              mismatch: either failure stops the thread (it could loop forever). */
           if (res != 0) { TFAIL("[claim race.cas-result] thread %d: a compare-exchange returned %#llx, not 0 or 1", c->t, (unsigned long long)res); break; }
           const uint64_t obs = rd(slot, n);
-          logc(c, d, e, obs, 0);
+          logc(c, d, e, obs, 0, t0, t1);
           if (!r->weak && obs == e) {
             TFAIL("[claim race.cas-strong] a strong compare-exchange failed with the expected value %#llx observed", (unsigned long long)e);
             break;
           }
+          /* (The `casskip` self-test moves on to the next update after a failed attempt.) */
+          if (!strcmp(selftest, "casskip")) break;
           e = obs;
         }
       }
@@ -672,15 +690,27 @@ static int hfind(struct hist *h, const struct hstate *s, int add) {
   }
 }
 
-/* S advanced through every call that keeps the object: taking one at once is never wrong (any
-   history that takes it later, at the same object, still holds with it moved here, the calls
-   between being other threads'). Its depth, the calls applied. */
+/* Whether thread T's next call may come next in state S: its old value fits the object (apply),
+   and no other thread's next call completed before it was invoked (that call, and so every later
+   one of its thread, would have to come first: real-time order). */
+static int ready(const struct hist *h, const struct hstate *s, int t, uint64_t *nx) {
+  if (s->p[t] >= h->len[t]) return 0;
+  const struct rcall *k = &h->q[t][s->p[t]];
+  for (int u = 0; u < 4; u++)
+    if (u != t && s->p[u] < h->len[u] && h->q[u][s->p[u]].res < k->inv) return 0;
+  return apply(h->r, k, s->x, nx);
+}
+
+/* S advanced through every ready call that keeps the object: taking one at once is never wrong
+   (any history that takes it later, at the same object, still holds with it moved here: the
+   calls between are other threads', none of which it must follow, since it is ready, and moving
+   it earlier only eases its own real-time successors). Its depth, the calls applied. */
 static int hclose(struct hist *h, struct hstate *s) {
   for (int moved = 1; moved;) {
     moved = 0;
     for (int t = 0; t < 4; t++) {
       uint64_t nx;
-      while (s->p[t] < h->len[t] && apply(h->r, &h->q[t][s->p[t]], s->x, &nx) && nx == s->x) { s->p[t]++; moved = 1; }
+      while (ready(h, s, t, &nx) && nx == s->x) { s->p[t]++; moved = 1; }
     }
   }
   const int d = s->p[0] + s->p[1] + s->p[2] + s->p[3];
@@ -689,8 +719,8 @@ static int hclose(struct hist *h, struct hstate *s) {
 }
 
 /* Whether the round's calls form one history from X0 to FIN: an order of all of them, each
-   thread's in its program order, in which each returned the object as the calls before it left
-   it. A depth-first search (iterative: a round may have tens of thousands of calls); -1 if it
+   thread's in its program order and every call after each one that completed before it was
+   invoked, in which each returned the object as the calls before it left it. A depth-first search (iterative: a round may have tens of thousands of calls); -1 if it
    visits more than HIST_NODES states. */
 static int history(struct hist *h, uint64_t x0, uint64_t fin) {
   const int total = h->len[0] + h->len[1] + h->len[2] + h->len[3];
@@ -710,7 +740,7 @@ static int history(struct hist *h, uint64_t x0, uint64_t fin) {
     }
     uint64_t nx = 0;
     int t = f->next;
-    while (t < 4 && !(f->s.p[t] < h->len[t] && apply(h->r, &h->q[t][f->s.p[t]], f->s.x, &nx))) t++;
+    while (t < 4 && !ready(h, &f->s, t, &nx)) t++;
     if (t == 4) { hfind(h, &f->s, 1); sp--; continue; }
     f->next = t + 1;
     st[sp].s = f->s;
@@ -730,6 +760,7 @@ static const struct arow *find(const char *id) {
 
 static const char *pathname(int p) { return p == BASELINE ? "baseline" : p == RCPC ? "rcpc" : "lse"; }
 
+static long race_ok[4];                    /* a compare-exchange race's successes per thread */
 static long race_calls[4], race_sync[4];   /* the last race1's block calls per thread, in the race
                                               and synchronized after it (the ledger's evidence) */
 static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
@@ -775,8 +806,11 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   pthread_barrier_init(&bar, NULL, 4);
   struct rctx c[4];
   pthread_t th[4];
+  _Alignas(64) static uint64_t clk;
+  clk = 1;
   for (int t = 0; t < 4; t++) {
     memset(&c[t], 0, sizeof c[t]);
+    c[t].clk = &clk;
     c[t].r = r; c[t].peer = peer; c[t].t = t; c[t].ops = M; c[t].obj = obj;
     c[t].bar = &bar;
     c[t].xr = xr; c[t].xrounds = xrounds; c[t].opv = opv[t]; c[t].inits = inits; c[t].fins = fins;
@@ -793,8 +827,17 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
     RFAIL("[claim race.store] final %#llx is no writer's pattern (%#llx, %#llx)", (unsigned long long)fins[0],
           (unsigned long long)pat(1, m), (unsigned long long)pat(2, m));
   for (int t = 0; t < 4 && !res; t++) if (c[t].err[0]) RFAIL("%s", c[t].err);   /* [relay] tagged by TFAIL */
-  for (int t = 0; t < 4; t++) { race_calls[t] = c[t].calls; race_sync[t] = c[t].sync; }
+  for (int t = 0; t < 4; t++) { race_calls[t] = c[t].calls; race_sync[t] = c[t].sync; race_ok[t] = 0; }
   uint64_t fin = rd(obj, n);
+  /* A compare-exchange race's successes, counted from each thread's record of its attempts,
+     apart from them: exactly xr a round (the ledger's ok= has each thread's total). */
+  for (int t = 0; t < 4 && r->op == CAS; t++)
+    for (int rd_ = 0; rd_ < xrounds; rd_++) {
+      int k = 0;
+      for (int j = c[t].rstart[rd_]; j < c[t].rstart[rd_ + 1]; j++) k += c[t].log[j].ok;
+      race_ok[t] += k;
+      if (!res && k != xr) RFAIL("[claim race.cas-successes] round %d: thread %d's compare-exchanges succeeded %d times, not %d", rd_, t, k, xr);
+    }
   if (!res && r->op == EXCHANGE && !strcmp(selftest, "reorder")) {
     /* The control: round 0 replaced by one whole chain from 0 through every exchange, thread 0's
        second exchange first, then its first, then every other in program order. */
@@ -809,12 +852,22 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   /* Each round's calls must form one history from its initial value to its final one: an order
      of them all, each thread's in its program order, each call returning the object as the calls
      before it left it and applying its own update (a failed compare-exchange none). */
+  /* The `stale` control: round 0 of a compare-exchange race replaced by thread 0's success from
+     the initial value v to v + 1, completed, and only then thread 1's attempt expecting v + 1
+     failing with v observed (stale), and its success from v + 1 to v + 3: without the real-time
+     rule, the stale failure could go first. */
+  const struct rcall stale[2][2] = {{{inits[0] + 1, inits[0], inits[0], 1, 2, 1}},
+                                    {{inits[0] + 3, inits[0] + 1, inits[0], 3, 4, 0}, {inits[0] + 3, inits[0] + 1, inits[0] + 1, 5, 6, 1}}};
   for (int rd_ = 0; rd_ < xrounds && !res; rd_++) {
     struct hist h;
     memset(&h, 0, sizeof h);
     h.r = r;
     h.bestd = -1;
     for (int t = 0; t < 4; t++) { h.q[t] = c[t].log + c[t].rstart[rd_]; h.len[t] = c[t].rstart[rd_ + 1] - c[t].rstart[rd_]; }
+    if (rd_ == 0 && r->op == CAS && !strcmp(selftest, "stale")) {
+      for (int t = 0; t < 4; t++) { h.q[t] = t < 2 ? stale[t] : NULL; h.len[t] = t == 0 ? 1 : t == 1 ? 2 : 0; }
+      fins[0] = (inits[0] + 3) & m;
+    }
     const int ok = history(&h, inits[rd_], fins[rd_]), total = h.len[0] + h.len[1] + h.len[2] + h.len[3];
     if (ok < 0)
       RFAIL("[claim race.history] round %d: no history found from %#llx to %#llx within %ld states", rd_,
@@ -865,6 +918,9 @@ static int race(int M, const char *only) {
     else if (r->op == LOAD || r->op == STORE)
       printf("RUN race %s %s done calls=%ld,%ld,%ld,%ld sync=%ld,%ld,%ld,%ld\n", r->id, cpu, race_calls[0], race_calls[1],
              race_calls[2], race_calls[3], race_sync[0], race_sync[1], race_sync[2], race_sync[3]);
+    else if (r->op == CAS)
+      printf("RUN race %s %s done calls=%ld,%ld,%ld,%ld ok=%ld,%ld,%ld,%ld\n", r->id, cpu, race_calls[0], race_calls[1],
+             race_calls[2], race_calls[3], race_ok[0], race_ok[1], race_ok[2], race_ok[3]);
     else printf("RUN race %s %s done calls=%ld,%ld,%ld,%ld\n", r->id, cpu, race_calls[0], race_calls[1],
                 race_calls[2], race_calls[3]);
     fflush(stdout);

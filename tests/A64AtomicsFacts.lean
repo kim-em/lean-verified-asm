@@ -31,12 +31,13 @@ decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated
 * `STATUS`: a store-exclusive's status register (`xN` or `zr`);
 * `RELOC`: `1` if a relocation of any type patches a byte of the word, wherever it starts (the
   linker rewrites it: a branch's target, an immediate, an address; its patch 2, 4 or 8 bytes by
-  its type, 8 if unknown), else `0`.
+  its type, from `relocTable`), else `0`.
 
 `-` stands for an empty field. The comparator matches each function's shape and derives its
 access sequence from these facts alone, not from a disassembler's text. An object that is not an
 AArch64 ELF64 little-endian file, or a function whose extent is not whole words inside its
-section, or a REL relocation section, is an error (exit 2).
+section, or a REL relocation section, is an error (exit 2), and so is a relocation of a type the
+AArch64 ELF ABI does not define for a relocatable object (`relocTable`).
 -/
 
 open Kraken.AArch64
@@ -94,12 +95,31 @@ def flow (addr : Nat) {w : RegWidth} : Operation w → List String
   | .BRK _ | .UDF _ => ["trap", "-", "-", "-"]
   | _ => ["-", "-", "-", "-"]
 
-/-- The bytes a relocation of type `t` patches from its offset: 2, 4 or 8 for the data
-relocations `ABS16`/`PREL16`, `ABS32`/`PREL32` and `ABS64`/`PREL64`, 4 for every other
-(instruction) type below the dynamic ones (1024 on), and 8, the widest, for any other. -/
-def patched (t : Nat) : Nat :=
-  if t = 257 || t = 260 then 8 else if t = 258 || t = 261 then 4 else if t = 259 || t = 262 then 2
-  else if 263 ≤ t && t < 1024 then 4 else 8
+/-- The relocation types the AArch64 ELF ABI (aaelf64) defines for an ELF64 relocatable object,
+as ranges `(first, last, bytes)`, with the bytes each patches from its offset. Every other type
+(the ILP32 ones, the dynamic ones from 1024, which only a linked file carries, and the unallocated
+numbers) is refused. -/
+def relocTable : List (Nat × Nat × Nat) := [
+  (0, 0, 0),        -- R_AARCH64_NONE
+  (257, 257, 8),    -- ABS64
+  (258, 258, 4),    -- ABS32
+  (259, 259, 2),    -- ABS16
+  (260, 260, 8),    -- PREL64
+  (261, 261, 4),    -- PREL32
+  (262, 262, 2),    -- PREL16
+  (263, 280, 4),    -- MOVW_UABS_G0 ... CONDBR19: instructions
+  (282, 293, 4),    -- JUMP26 ... MOVW_PREL_G3: instructions
+  (299, 306, 4),    -- LDST128_ABS_LO12_NC ... MOVW_GOTOFF_G3: instructions
+  (307, 307, 8),    -- GOTREL64
+  (308, 308, 4),    -- GOTREL32
+  (309, 313, 4),    -- GOT_LD_PREL19 ... LD64_GOTPAGE_LO15: instructions
+  (314, 314, 4),    -- PLT32
+  (315, 315, 4),    -- GOTPCREL32
+  (512, 573, 4)]    -- the TLS relocations (TLSGD ... TLSLD_LDST128_DTPREL_LO12_NC): instructions
+
+/-- The bytes a relocation of type `t` patches, if `relocTable` has it. -/
+def patched (t : Nat) : Option Nat :=
+  (relocTable.find? fun (lo, hi, _) => lo ≤ t && t ≤ hi).map (·.2.2)
 
 def orDash (l : List String) : String := if l.isEmpty then "-" else ",".intercalate l
 
@@ -116,7 +136,12 @@ def word (addr w : Nat) (reloc : Bool) : String :=
 
 def fail {α : Type} (msg : String) : IO α := do
   IO.eprintln s!"a64-atomics-facts: [harness] {msg}"
-  IO.Process.exit 2
+  IO.Process.exit 2  -- [harness] its message
+
+/-- A relocation of a type `relocTable` does not have: refused, the object not compared. -/
+def refuseReloc {α : Type} (path : String) (sec t : Nat) : IO α := do
+  IO.eprintln s!"a64-atomics-facts: [claim gcc.reloc-type] {path}: a relocation of type {t} (section {sec}), which the AArch64 ELF ABI does not define for an ELF64 relocatable object"
+  IO.Process.exit 2  -- [claim gcc.reloc-type]
 
 def facts (path : String) : IO Unit := do
   let b ← IO.FS.readBinFile path
@@ -140,7 +165,10 @@ def facts (path : String) : IO Unit := do
     if s.type = 4 then
       for k in [0:s.size / 24] do
         let o := le b (s.offset + 24 * k) 8
-        for i in [0:patched (le b (s.offset + 24 * k + 8) 4)] do relocs := relocs.insert (s.info, o + i)
+        let t := le b (s.offset + 24 * k + 8) 4
+        match patched t with
+        | none => refuseReloc path s.info t
+        | some n => for i in [0:n] do relocs := relocs.insert (s.info, o + i)
   for s in secs do
     if s.type = 2 then
       let strtab := secs[s.link]!

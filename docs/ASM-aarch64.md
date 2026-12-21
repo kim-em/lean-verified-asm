@@ -4352,15 +4352,17 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   at least 64 completed calls a thread (whole rounds, rounded up) and every thread's count in the
   ledger, as its budget gives it. Every read-modify-write race (add, sub, and, or, xor, nand,
   exchange and the compare-exchange increment loop, each attempt) runs in rounds between
-  barriers, and each round's calls must form one history (linearizability): an order of all of
-  them, each thread's in its program order, from the round's initial value to its final one, in
-  which each call returned the object as the calls before it left it and applied exactly its own
+  barriers, each call stamped just before and after it from one seq_cst counter (the race's
+  clock), and each round's calls must form one history (linearizability): an order of all of
+  them, each thread's in its program order and each call after every call that completed before
+  it was invoked, from the round's initial value to its final one, in which each call returned the object as the calls before it left it and applied exactly its own
   update (a failed compare-exchange none, a strong one only on a mismatch). A depth-first search
   over each thread's next call finds it, and the operands keep a round's values apart so that it
   rarely branches: one lane bit a call for or, and and xor, random operands for nand, distinct
   values for exchange, and each thread's own increment for add, sub and compare-exchange, in
-  rounds short enough that the values do not wrap. Every compare-exchange result must also be 0
-  or 1, and a compare-exchange that must fail after the race must return 0 and write the object
+  rounds short enough that the values do not wrap. Each compare-exchange race thread's successes,
+  counted from its record of its attempts, must be exactly the round's updates in every round
+  (and its total is in the ledger, `ok=`), every compare-exchange result must also be 0 or 1, and a compare-exchange that must fail after the race must return 0 and write the object
   to its slot; and for loads and stores, an initial pattern and two writers' patterns,
   pairwise different in every byte, every value read one of them and the final value a writer's,
   then two publications through the store row, each of which every reader must load exactly,
@@ -4375,8 +4377,10 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   (`tests/A64AtomicsFacts.lean`), which decodes every word of each function's ELF extent with
   this repository's AArch64 decoder and prints each instruction's control flow, branch target,
   tested and written registers (architectural, so `w` and `x` names alias), store-exclusive
-  status register and whether any relocation patches any of its bytes, and whether the
-  symbol's section is code (PROGBITS, allocated and executable; any other fails): the comparator
+  status register and whether any relocation patches any of its bytes (its width by its type,
+  from one table of every type the AArch64 ELF ABI defines for an ELF64 relocatable object; an
+  object with any other type is refused), and whether the symbol's section is code (PROGBITS,
+  allocated and executable; any other fails): the comparator
   works from the decoded instruction, not from disassembly text. GCC's output, like ours, comes
   in a handful of fixed shapes, and the comparator recognizes exactly those and fails on
   everything else. Each operation has its templates, instruction by instruction: straight-line
@@ -4398,9 +4402,11 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   immediate) is an unrecognized shape. In the template it matches, each role must be one
   register and keep its live range: two live roles never share a register, an instruction that
   does not name a live role never writes its register (nothing clobbers the base, the loaded
-  value, a result or x30), and the `ret` is through x30. Then the two sides' access sequences
+  value, a result or x30), and the `ret` is through x30. The external roles must be the call
+  interface's registers: ours the generator's call table's, GCC's AAPCS64's (the object in x0,
+  the operand or the expected slot in x1, the desired value in x2, the result in x0). Then the two sides' access sequences
   must be equal (mnemonics with their size suffixes, barrier operands). A row's GCC peer must be
-  defined in its own path's object and no other. Fifty-seven mutants must each fail on exactly
+  defined in its own path's object and no other. Sixty mutants must each fail on exactly
   their row, with their claim named, the comparison
   exiting 0 with every other row done. Every row of GCC 15.2 (Arm's and Ubuntu's) and of
   Ubuntu 24.04's GCC 13.3 (the arm job's) matches a template, as does every row of ours.
@@ -4411,27 +4417,35 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   kernels are released. A sentinel check makes sure every instance has
   exactly one result record. The records are whole 8-byte registers, each checked to be 0 or 1
   before it counts, and after each round every location must hold the 1 its thread stored. Before
-  each batch, a kernel probe runs each thread's kernel alone, at the batch's configuration and
-  seed (one seed, in the plan, shared by the probe and the batch, so the probe's locations are
-  the batch's), on values that tell every access apart (every byte of the width nonzero and
-  distinct, different per instance and location, the bytes above the width set), and requires
-  exactly the values loaded in the right slots and stores of exactly 1 at the width, in two
-  visiting orders: the batch's scheduled one (its first round's, drawn with its shuffle and
-  stride) and a fixed one that is neither the identity nor its reverse. Then, on 0s and 1s, it
-  checks the bin the real rounds' own count tallies each instance in: that count computes each
-  instance's bin once and increments it, and the probe checks the bin it recorded for every
-  instance against the instance's own outcome, since a histogram cannot tell pairings apart, in
-  four uniform passes (every instance the same outcome, one pass per outcome) and in pairing
-  pass p (for each p with 2^p < K), where instance i's outcome is 11 if bit p of i is set and 00
-  otherwise, so over the passes each instance's outcomes spell its index and any other pairing
-  fails (the engine's self-tests pair each first result with the next instance's second, with
-  the second at its visit index, with its neighbour's, `i ^ 1`, and at an index narrowed to 8
-  bits, which only a K above 256 shows). Apart from those records, in each uniform pass the
-  counter of its outcome must hold K and the other three 0, so every counter has its own
-  signature at every K, and a tally that increments another counter than the bin it records
-  fails (a self-test crosses the 01 and 11 counters). Each kernel records the step that visited
-  each instance (its order record), checked after every round and in both of the probe's orders
-  (a self-test runs the kernels in the fixed order whatever the visiting order, which only the
+  each batch, a kernel probe checks every quantity the engine derives against a known answer
+  computed apart from it, at the batch's configuration and seed (one seed, in the plan, shared
+  by the probe and the batch, so the probe's locations are the batch's). The visiting order
+  first: the engine's draw on K 10, seq, stride 3 must give 0, 3, 6, 9, 2, 5, 8, 1, 4, 7, and
+  the batch's first round's order must be the one the probe computes itself (the seed's shuffle
+  redone, then the stride applied by repeated addition; a self-test drops the stride). Then, in
+  two visiting orders, the batch's scheduled one and a fixed one that is neither the identity nor
+  its reverse, it runs each thread's kernel alone on values that tell every access apart (every
+  byte of the width nonzero and distinct, different per instance and location, the bytes above
+  the width set), and requires exactly the values loaded in the right slots, and at each step
+  the step's own value (every step's different at the width, over as many passes as K needs)
+  stored at the instance the step visits, so a store to another instance shows whatever the
+  order record says. Then, on 0s and 1s and in both orders, it checks the bin the real rounds'
+  own count tallies each instance in: that count computes each instance's bin once and
+  increments it, and the probe checks the bin it recorded for every instance against the
+  instance's own outcome, since a histogram cannot tell pairings apart, in four uniform passes
+  (every instance the same outcome, one pass per outcome), in pairing pass p (for each p with
+  2^p < K), where instance i's outcome is 11 if bit p of i is set and 00 otherwise, so over the
+  passes each instance's outcomes spell its index and any other pairing fails, and in a mixed
+  pass of random outcomes (the engine's self-tests pair each first result with the next
+  instance's second, with the second at its visit index, at the visit index of its visit index,
+  which the fixed order, its own inverse, hides, with its neighbour's, `i ^ 1`, and at an index
+  narrowed to 8 bits, which only a K above 256 shows). Apart from those records, in every pass
+  the four counters must be the pass's histogram, counted by the probe, so over the uniform
+  passes every counter has its own signature at every K, and a tally that increments another
+  counter than the bin it records fails (self-tests cross the 01 and 11 counters, and count a
+  00 as 11 once a 11 was seen). Each kernel records the step that visited each instance (its
+  order record), checked after every round and in both of the probe's orders (a self-test runs
+  the kernels in the fixed order whatever the visiting order, which only the
   scheduled pass shows). The probe must report exactly one `ok` for each test of the batch, each
   echoing every knob the engine took (width, K, order, stride, warm-up, line, delays, CPUs,
   seed), and each must be the batch's, as the batch's own results echo them and must match the
@@ -4559,7 +4573,8 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `single.weak-bounded` | `driver.c` | a weak compare-exchange's success case fails if its store-exclusive fails 9 times running | `run:weak-always-fails` |
 | `forced.edge` | `driver.c` | the forced copy's store-exclusive ran and failed (its status, copied to the counter register, is 1) | `run:forced-bypass` |
 | `retry.edge` | `driver.c` | the retry copy reached its store-exclusive exactly twice (the injected failure was retried), or once for a strong compare-exchange whose reload mismatches | `run:retry-no-interference` |
-| `race.history` | `driver.c` | each round of a read-modify-write race (fetch_add, fetch_sub, fetch_and, fetch_or, fetch_xor, fetch_nand, exchange, and each attempt of the compare-exchange increment loop) forms one history from the round's initial value to its final one: an order of all its calls, each thread's in its program order, in which each call returned the object as the calls before it left it and applied exactly its own update (a failed compare-exchange none, a strong one only on a mismatch) | `run:race-add-new`, `run:race-cas-no-write`, `run:race-xor-new`, `run:race-xor-high`, `run:race-or-new`, `run:race-or-lane`, `run:race-and-lane`, `run:race-or-others`, `run:race-and-others`, `run:race-nand-and`, `run:race-exchange-dropped`, `run:race-exchange-reorder`, `run:race-plain-rmw` (reported) |
+| `race.history` | `driver.c` | each round of a read-modify-write race (fetch_add, fetch_sub, fetch_and, fetch_or, fetch_xor, fetch_nand, exchange, and each attempt of the compare-exchange increment loop) forms one history from the round's initial value to its final one: an order of all its calls, each thread's in its program order and each call after every call that completed before it was invoked (their stamps from one seq_cst counter, the race's clock), in which each call returned the object as the calls before it left it and applied exactly its own update (a failed compare-exchange none, a strong one only on a mismatch) | `run:race-add-new`, `run:race-cas-no-write`, `run:race-xor-new`, `run:race-xor-high`, `run:race-or-new`, `run:race-or-lane`, `run:race-and-lane`, `run:race-or-others`, `run:race-and-others`, `run:race-nand-and`, `run:race-exchange-dropped`, `run:race-exchange-reorder`, `run:race-cas-stale`, `run:race-plain-rmw` (reported) |
+| `race.cas-successes` | `driver.c` | in every round of a compare-exchange race, each thread's successes, counted from its record of its attempts, are exactly the round's updates | `run:race-cas-skip` |
 | `race.cas-result` | `driver.c` | a compare-exchange's result is exactly 0 or 1, and one that must fail (alone, after the race) returns 0 and writes the object to the slot | `run:race-cas-two` |
 | `race.cas-strong` | `driver.c` | a strong compare-exchange never fails with its expected value observed | `run:race-cas-always-fails` |
 | `race.store` | `driver.c` | the store race's object ends with a writer's pattern | `run:race-store-drops` |
@@ -4586,7 +4601,7 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `record.whole` | `matrix.py` | a driver report has exactly the cases its mode (and row) requires, each once | `run:mutant-placement` |
 | `record.plan` | `matrix.py` | a litmus plan is records: its budget first and once, one model record per (family, model), every batch of a model the plan records, a probe batch of hand-written tests | `litmus:decide-plan-dupmodel`, `litmus:decide-plan-dupbudget` |
 | `join.complete` | `matrix.py` | every required case is done on some CPU | `run:join-removed`, `run:join-sigill-model`, `compare:gcc-join-removed`, `compare:truncated`, `litmus:litmus-join-removed` (after) |
-| `join.calls` | `matrix.py` | each single, canary, forced, retry and race record has the call counts the run's budget (REPS, M) gives its case: every directed and random value, every bit of a mismatch or an interference value, a strong compare-exchange's two retry kinds (each kind's count on its own, as the calls ran), a race thread's M calls (load and store) or whole rounds (every read-modify-write race) and, for a load or store race, each thread's synchronized calls after it (two publications, each read by both readers), with room only for a weak compare-exchange's bounded retries and a race compare-exchange's failed attempts | `run:join-calls`, `run:join-calls-bits`, `run:race-calls-short`, `run:retry-kinds`, `run:race-onepub` |
+| `join.calls` | `matrix.py` | each single, canary, forced, retry and race record has the call counts the run's budget (REPS, M) gives its case: every directed and random value, every bit of a mismatch or an interference value, a strong compare-exchange's two retry kinds (each kind's count on its own, as the calls ran), a race thread's M calls (load and store) or whole rounds (every read-modify-write race), a compare-exchange race thread's successes exactly its whole rounds' and, for a load or store race, each thread's synchronized calls after it (two publications, each read by both readers), with room only for a weak compare-exchange's bounded retries and a race compare-exchange's failed attempts | `run:join-calls`, `run:join-calls-bits`, `run:race-calls-short`, `run:race-ok-short`, `run:retry-kinds`, `run:race-onepub` |
 | `join.mutant` | `matrix.py` | a mutant's run is complete: in the comparison its row fails exactly once and every other case is done with its evidence; in the driver every targeted case of its row failed (its report whole: record.whole) | `compare:mutant-done` |
 | `join.skips` | `matrix.py` | a skip only where the row's path does not run on that CPU, with the matching reason, and only where the run allows skips | `run:join-skip` |
 | `join.fail` | `matrix.py` | a record of a failure fails the join (and names a claim) | `run:join-fail` |
@@ -4595,9 +4610,11 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `join.roster-path` | `matrix.py` | no case is done on a CPU that lacks its path | `run:join-relabel-done` (QEMU) |
 | `gcc.sequence` | `compare.sh` | the access sequences are equal: every load, store, LSE access and barrier's mnemonic, its ordering included, in program order | `compare:load-relaxed`, `compare:store-relaxed`, `compare:rcpc-stronger`, `compare:swp-acquire` |
 | `gcc.barrier` | `compare.sh` | barrier operands are equal | `compare:fence-ishld` |
-| `gcc.shape` | `compare.sh` | on both sides, the function's words (decoded by this repository's AArch64 decoder, `a64-atomics-facts`) are, one for one, the lines of one of its row's operation's templates at the row's size: each word's mnemonic (its class's, with the size's suffix) and each branch's target the template's; nothing else (another instruction, branch or edge, a trap, a zero word, an undecoded word) and no relocation patching any byte of the function, wherever it starts | `compare:fence-skip`, `compare:fence-cond-skip`, `compare:retry-dead`, `compare:no-ret`, `compare:bal-skip`, `compare:cbz-zr-skip`, `compare:self-loop`, `compare:trap-load`, `compare:zero-run`, `compare:undecoded`, `compare:retry-on-success`, `compare:status-x-clobber`, `compare:cmp-retry`, `compare:weak-cmp-retry`, `compare:retry-exit-first`, `compare:weak-retry-early`, `compare:load-cond-skip`, `compare:lr-clobber`, `compare:xchg-bypass`, `compare:cas-const-skip`, `compare:fence-loop`, `compare:retaa`, `compare:load-dead`, `compare:ldxrh`, `compare:strong-weak-exit`, `compare:nand-no-loop`, `compare:clrex`, `compare:call`, `compare:tail-branch`, `compare:helper-outside`, `compare:cross-section`, `compare:split-store`, `compare:width-skip`, `compare:reloc-imm`, `compare:stxr-retry`, `compare:merged-loop`, `compare:base-write`, `compare:weak-strong-loop`, `compare:weak-status-add`, `compare:reloc-overlap` |
+| `gcc.shape` | `compare.sh` | on both sides, the function's words (decoded by this repository's AArch64 decoder, `a64-atomics-facts`) are, one for one, the lines of one of its row's operation's templates at the row's size: each word's mnemonic (its class's, with the size's suffix) and each branch's target the template's; nothing else (another instruction, branch or edge, a trap, a zero word, an undecoded word) and no relocation patching any byte of the function, wherever it starts (its width by its type: `a64-atomics-facts`' one table) | `compare:fence-skip`, `compare:fence-cond-skip`, `compare:retry-dead`, `compare:no-ret`, `compare:bal-skip`, `compare:cbz-zr-skip`, `compare:self-loop`, `compare:trap-load`, `compare:zero-run`, `compare:undecoded`, `compare:retry-on-success`, `compare:status-x-clobber`, `compare:cmp-retry`, `compare:weak-cmp-retry`, `compare:retry-exit-first`, `compare:weak-retry-early`, `compare:load-cond-skip`, `compare:lr-clobber`, `compare:xchg-bypass`, `compare:cas-const-skip`, `compare:fence-loop`, `compare:retaa`, `compare:load-dead`, `compare:ldxrh`, `compare:strong-weak-exit`, `compare:nand-no-loop`, `compare:clrex`, `compare:call`, `compare:tail-branch`, `compare:helper-outside`, `compare:cross-section`, `compare:split-store`, `compare:width-skip`, `compare:reloc-imm`, `compare:stxr-retry`, `compare:merged-loop`, `compare:base-write`, `compare:weak-strong-loop`, `compare:weak-status-add`, `compare:reloc-overlap`, `compare:reloc-gotrel64` |
 | `gcc.roles` | `compare.sh` | on both sides, every operand of the matched template plays its role: the same register wherever a role recurs (the compare between the loaded and the expected value, the writeback to the expected value's address, the store-exclusive to the load-exclusive's address, the status the retry or the weak form's `subs` tests), at the template's width; two roles live at once are different registers, nothing writes a role's register while it is live (an input from the entry, through the loop it is read in), no role is x30, a store-exclusive's status is neither its data nor its address, and `ret` is through x30 | `compare:cbnz-zr-retry`, `compare:ret-x0`, `compare:load-w`, `compare:ldadda-zero`, `compare:cas-cmp-self`, `compare:cas-wb-object`, `compare:xchg-store-old` |
 | `gcc.section` | `compare.sh` | on both sides, every function is in a code section: `SHT_PROGBITS`, allocated and executable | `compare:rodata-fn` |
+| `gcc.interface` | `compare.sh` | on both sides, the matched template's external roles are the call interface's registers: ours the generator's call table's (the object, the expected slot, the operand or desired value, the result), GCC's AAPCS64's (the object in x0, the operand or the expected slot in x1, the desired value in x2, the result in x0) | `compare:cas-swap-pe`, `compare:gcc-arg-swap` |
+| `gcc.reloc-type` | `A64AtomicsFacts.lean` | every relocation in either object is of a type the AArch64 ELF ABI defines for an ELF64 relocatable object (`a64-atomics-facts`' table, with its patch width); any other is refused | `compare:reloc-unknown` |
 | `gcc.present` | `compare.sh` | every row has our function and a GCC peer | `compare:deleted`, `compare:nopeer` |
 | `gcc.unique-peer` | `compare.sh` | each GCC peer is defined in one of the three path objects only | `compare:dup-peer` |
 | `gcc.peer-path` | `compare.sh` | each row's GCC peer is defined in its own path's object | `compare:moved-peer` |
@@ -4607,12 +4624,13 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `engine.permutation` | `litmus.c` | each round's visiting order visits every instance exactly once | `litmus:engine-perm` |
 | `engine.placement` | `litmus.c` | each worker is pinned to its CPU and runs on it every round | `litmus:engine-cpu` |
 | `engine.reset` | `litmus.c` | every location holds 0 (all 8 bytes) before the round's kernels are released | `litmus:engine-reset` |
-| `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart (every byte of the width nonzero and distinct, different per instance and location, junk above the width), records exactly the values it loads in its own slots, leaves them, and stores exactly 1 at the width | `litmus:kernel-misroute`, `litmus:kernel-narrow` |
+| `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart (every byte of the width nonzero and distinct, different per instance and location, junk above the width), records exactly the values it loads in its own slots, leaves them, and at each step stores exactly that step's value (step-distinct, at the width) at the instance the step visits, in the batch's scheduled order and in a fixed one | `litmus:kernel-misroute`, `litmus:kernel-narrow`, `litmus:kernel-waddr` |
 | `engine.order` | `litmus.c` | each thread's kernel visits the instances in the visiting order: each instance records the step that visited it (the order record), checked after every round and in the probe, both on a fixed order that is neither the identity nor its reverse and on the batch's scheduled order (its first round's, drawn from its seed with its shuffle and stride) | `litmus:kernel-sequential`, `litmus:kernel-sequential-run`, `litmus:engine-sched` |
+| `engine.schedule` | `litmus.c` | the visiting order is the one the configuration asks for: in the probe, draw_visit() on K 10, seq, stride 3 gives 0, 3, 6, 9, 2, 5, 8, 1, 4, 7, and the batch's first round's order is the one computed apart from it (its seed's shuffle redone, then the stride applied by repeated addition) | `litmus:engine-stride` |
 | `engine.check-records` | `matrix.py` | before each batch, the kernel probe reported exactly one ok for each test of the batch at its width | `litmus:probe-records` |
 | `engine.check-knobs` | `matrix.py` | the kernel probe's record for each test echoes every knob the engine took (its width, K, order, stride, warm-up, line, delays, CPUs and seed), and each is the batch's own: one seed, in the plan, is the probe's and the batch's, whose results echo it too | `litmus:probe-knobs`, `litmus:probe-seed` |
-| `engine.bins` | `litmus.c` | the real rounds' tally (count()) computes each instance's bin once, from its own two results, and increments that bin: in the probe (at the batch's own K), the bin it records for each instance, the one it incremented, is the instance's assigned outcome, in four uniform passes (one per outcome) and in pairing passes (instance i's outcome 11 where bit p of i is set, else 00, for each p with 2^p < K, in a non-identity visiting order), so any other pairing or binning fails; and the relaxed bin is the test's relaxed outcome | `litmus:engine-bins`, `litmus:engine-pair`, `litmus:engine-visitpair`, `litmus:engine-swap`, `litmus:engine-narrow` |
-| `engine.histogram` | `litmus.c` | in the probe's four uniform passes (every instance the same outcome, one pass per outcome), apart from the per-instance records, the counter of the pass's outcome holds K and the other three 0: each counter's signature over the passes is its own at every K, so an increment of any instance into another counter than its bin shows | `litmus:engine-hist` |
+| `engine.bins` | `litmus.c` | the real rounds' tally (count()) computes each instance's bin once, from its own two results, and increments that bin: in the probe (at the batch's own K), the bin it records for each instance, the one it incremented, is the instance's assigned outcome, in four uniform passes (one per outcome), in pairing passes (instance i's outcome 11 where bit p of i is set, else 00, for each p with 2^p < K) and in a mixed pass, each run in the batch's scheduled order and in a fixed non-identity one, so any other pairing or binning fails; and the relaxed bin is the test's relaxed outcome | `litmus:engine-bins`, `litmus:engine-pair`, `litmus:engine-visitpair`, `litmus:engine-swap`, `litmus:engine-narrow`, `litmus:engine-visit2` |
+| `engine.histogram` | `litmus.c` | in every tally pass of the probe (the four uniform passes, the pairing passes and the mixed pass, in both orders), apart from the per-instance records, the four counters are the pass's assigned outcomes' histogram, counted apart from count(): over the uniform passes each counter's signature is its own at every K, and the mixed passes show an increment that depends on the instances before it | `litmus:engine-hist`, `litmus:engine-hist2` |
 | `decide.parse` | `matrix.py` | every result line parses, with all its fields | `litmus:decide-unparsed`, `litmus:decide-elapsed` |
 | `decide.histogram` | `matrix.py` | every count comes from the histogram, which must sum to n and agree with the relaxed count | `litmus:decide-histogram-inconsistent`, `litmus:decide-histogram-short` |
 | `decide.budget` | `matrix.py` | n is whole rounds of K, and the batch stopped at its budget (n instances, or t seconds elapsed) | `litmus:decide-rounds`, `litmus:decide-stop-early` |

@@ -148,10 +148,11 @@ class Bad(Exception):
 
 # ---- the ledger records ----
 
-# A done's evidence, exactly these fields in this order (a load or store race adds sync):
+# A done's evidence, exactly these fields in this order (a load or store race adds sync, a
+# compare-exchange race ok):
 # `calls` the checked calls (one count per kind: a strong compare-exchange's retry two, its
 # retryok and retry calls; a race one per thread), `sync` a load or store race thread's
-# synchronized calls after it, `report` sigill's, `insns` gcc's (ours, GCC's), `n` and
+# synchronized calls after it, `ok` a compare-exchange race thread's successes, `report` sigill's, `insns` gcc's (ours, GCC's), `n` and
 # `control` litmus's (the instances, and the batch's first control's relaxed count).
 EVIDENCE = {'single': ['calls'], 'canary': ['calls'], 'forced': ['calls'], 'retry': ['calls'],
             'race': ['calls'], 'sigill': ['report'], 'gcc': ['insns'], 'litmus': ['n', 'control']}
@@ -210,7 +211,9 @@ def ncounts(check, case):
 
 def evidence(check, case, words, where):
     """A done's evidence WORDS, typed: {field: value}, exactly its check's fields in order."""
-    keys = EVIDENCE[check] + (['sync'] if check == 'race' and case.split('.')[0] in ('load', 'store') else [])
+    op = case.split('.')[0]
+    keys = EVIDENCE[check] + (['sync'] if check == 'race' and op in ('load', 'store') else []) + \
+        (['ok'] if check == 'race' and op.startswith('cas') else [])
     kv = [w.partition('=') for w in words]
     if [k for k, _, _ in kv] != keys or any(not s for _, s, _ in kv):
         raise Bad(f'[claim record.fields] {where}: {check} {case}: done with {" ".join(words) or "no evidence"}, '
@@ -219,6 +222,7 @@ def evidence(check, case, words, where):
     if check in ROSTER:
         ev['calls'] = ints(v['calls'], ncounts(check, case))
         if 'sync' in v: ev['sync'] = ints(v['sync'], 4)
+        if 'ok' in v: ev['ok'] = ints(v['ok'], 4)
     elif check == 'sigill':
         m = re.fullmatch(r'no|yes@(0|[1-9][0-9]*)', v['report'])
         ev['report'] = None if not m else int(m.group(1)) if m.group(1) else 'no'
@@ -317,15 +321,25 @@ def race_round(op, n, M):
 def counts_ok(r, budget):
     """A roster record's counts against the budget (REPS, M): each in calls()'s range, and a
     load or store race's synchronized calls exactly SYNC (thread 0 publishes NPUB times, the other
-    writer not at all, each reader loads each publication)."""
+    writer not at all, each reader loads each publication), and a compare-exchange race's
+    successes exactly its whole rounds' (race_successes)."""
     if r.case == 'sp-test': return r.ev['calls'] == (1,)
     rng = calls(r.check, r.case, *budget)
-    return all(lo <= x and (hi is None or x <= hi) for x, (lo, hi) in zip(r.ev['calls'], rng)) and r.ev.get('sync', SYNC) == SYNC
+    return all(lo <= x and (hi is None or x <= hi) for x, (lo, hi) in zip(r.ev['calls'], rng)) and \
+        r.ev.get('sync', SYNC) == SYNC and ('ok' not in r.ev or r.ev['ok'] == race_successes(r.case, budget[1]))
+
+
+def race_successes(case, M):
+    """A compare-exchange race's successes per thread: whole rounds of race_round's."""
+    r = case.split('.')
+    xr = race_round(r[0], int(r[1]), M)
+    return (-(-M // xr) * xr,) * 4
 
 
 def want_calls(r, budget):
     s = ','.join(f'{lo}' if lo == hi else f'{lo}..{hi or ""}' for lo, hi in calls(r.check, r.case, *budget))
-    return f'calls={s}' + (' sync=' + ','.join(map(str, SYNC)) if 'sync' in r.ev else '')
+    return f'calls={s}' + (' sync=' + ','.join(map(str, SYNC)) if 'sync' in r.ev else '') + \
+        (' ok=' + ','.join(map(str, race_successes(r.case, budget[1]))) if 'ok' in r.ev else '')
 
 
 def runnable(case, check, lse, rcpc):
@@ -984,7 +998,7 @@ def litmus_check(out, w, cfg, cpus, seed, tests):
 # diagnostic its callee printed), in its text or a comment on the line.
 SOURCES = ['tests/aarch64/atomics/' + f for f in
            ('driver.c', 'call.S', 'trampoline.S', 'litmus.c', 'matrix.py', 'run.sh', 'compare.sh',
-            'litmus.sh', 'lib.sh')] + ['tests/A64AtomicsGen.lean']
+            'litmus.sh', 'lib.sh')] + ['tests/A64AtomicsGen.lean', 'tests/A64AtomicsFacts.lean']
 # Each kind's failure-site patterns, each with an example line it must flag (the scanner's own
 # check, run by every `claims`: each example untagged is a site, and tagged is not). In C every
 # macro or function whose name contains FAIL (or is `fail`) is a site, so a new one is too. The

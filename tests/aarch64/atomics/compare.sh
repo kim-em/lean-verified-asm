@@ -16,8 +16,10 @@
 # symbol's extent (its ELF value and size; a run of zero words is decoded like any other, as
 # udf #0) with our AArch64 decoder, and prints each instruction's text, control flow, branch
 # target and tested register (a ret's too), written registers (architectural: w and x alike),
-# store-exclusive status register, and whether any relocation patches any of its bytes, and
-# whether the symbol's section is code (PROGBITS, SHF_ALLOC and SHF_EXECINSTR; gcc.section).
+# store-exclusive status register, and whether any relocation patches any of its bytes (its
+# width by its type, from the reader's one table of the AArch64 ELF ABI's types; any other type
+# is refused, gcc.reloc-type), and whether the symbol's section is code (PROGBITS, SHF_ALLOC and
+# SHF_EXECINSTR; gcc.section).
 #
 # Each function must match one of its operation's templates (TEMPLATES), the shapes GCC's
 # output and ours come in, instruction by instruction (shape()): every position names its
@@ -36,7 +38,10 @@
 # consistently (one register a role, the ret through x30) and keep their live ranges (gcc.roles):
 # two live roles never share a register, an instruction that does not name a live role never
 # writes its register (so no instruction clobbers the base, the loaded value or a result), no
-# role is x30, and the status register is neither the store's data nor its base. Then both
+# role is x30, and the status register is neither the store's data nor its base. The external
+# roles must be the call interface's registers (gcc.interface): ours the generator's call table's
+# (atomics_table.h), GCC's AAPCS64's (x0 the object, x1 the operand or the expected slot, x2 the
+# desired value, the result in x0). Then both
 # sides' access sequences must be equal (gcc.sequence): every load, store (exclusive, ordered,
 # LSE or plain) and barrier in program order, as its mnemonic, a barrier with its operand (dmb
 # ish against ishld). Each row gives a ledger line
@@ -56,7 +61,10 @@
 # operand, a register width or a size suffix; add a branch, trap, undecoded word, call,
 # relocation (at a word or overlapping one) or instruction no template has; break a register
 # role at any position (the weak status slot, the compare's operands, the writeback's base, the
-# store's data); give a row another operation's loop; put a function in a data section; or
+# store's data), or bind it to another register than the interface's (ours swapping the object
+# and the expected slot, a GCC peer taking its pointer in x1); count an 8-byte relocation's
+# eight bytes (GOTREL64) and refuse an unknown type; give a row another operation's loop; put a
+# function in a data section; or
 # remove a function or a GCC peer, or put a peer in two objects or the wrong one. The join must also refuse a mutant's ledger cut after its row, and one in which
 # its row fails twice. Every comparison and join runs through lib.sh's `tool` (its exit status
 # checked) and its ledger through matrix.py's record layer. Last, `matrix.py claims` must find
@@ -237,15 +245,45 @@ def roles(mine, reg, seen):
             return f'{tag(mine, i)}: the status register is also its data or address'
     return reg
 
-def shape(mine, r):
-    """Row R's function MINE against its operation's templates: None, or why not (claimed)."""
+# The external roles' registers, by the call interface: GCC's by AAPCS64 (the arguments in x0,
+# x1, x2 in the C signature's order, the result in x0), ours by the generator's call table
+# (atomics_table.h: the object, the expected slot, the operand or desired value, the result).
+def gcc_iface(op):
+    if op == 'fence': return {}
+    if op == 'load': return {'P': '0', 'O': '0'}
+    if op == 'store': return {'P': '0', 'V': '1'}
+    if op.startswith('cas'): return {'P': '0', 'E': '1', 'D': '2', 'R': '0'}
+    return {'P': '0', 'V': '1', 'O': '0'}
+
+ENTRY = re.compile(r'\s*\{"([^"]+)", \w+, \w+, \w+, (?:-?\d+, ){7}(-?\d+), (-?\d+), (-?\d+), (-?\d+),')
+
+def our_ifaces(table):
+    """atomics_table.h -> {row id: its interface}: ra the object, re the expected slot, rv the
+    operand (a compare-exchange's desired value), rr the result (-1: none)."""
+    out = {}
+    for line in open(table):
+        m = ENTRY.match(line)
+        if not m: continue
+        op = m.group(1).split('.')[0]
+        ra, re_, rv, rr = m.group(2, 3, 4, 5)
+        f = {'P': ra, 'E': re_, 'D' if op.startswith('cas') else 'V': rv, 'R' if op.startswith('cas') else 'O': rr}
+        out[m.group(1)] = {k: v for k, v in f.items() if v != '-1'}
+    return out
+
+def shape(mine, r, iface):
+    """Row R's function MINE against its operation's templates, its external roles bound to
+    IFACE: None, or why not (claimed)."""
     for i, x in enumerate(mine):
         if x['reloc']: return f'[claim gcc.shape] a relocation applies to {tag(mine, i)}'
     why = None
     for name, lines in TEMPLATES[r[0]].items():
         for v in expand(lines, r[1] if r[1] != '-' else '8'):
             m = match(mine, v)
-            if isinstance(m, dict): return None
+            if isinstance(m, dict):
+                bad = [f'{k} is {"x" + m[k] if k in m else "absent"}, but the call passes it in x{n}' for k, n in iface.items() if m.get(k) != n]
+                if not bad: return None
+                m = None
+                if not why: why = f'[claim gcc.interface] {name}: {"; ".join(bad)}'
             if m and not why: why = f'[claim gcc.roles] {name}: {m}'
     if why: return why
     return f'[claim gcc.shape] in no template of {r[0]} (' + ', '.join(TEMPLATES[r[0]]) + f'): {" ; ".join(x["mn"] or "?" for x in mine)}'
@@ -277,9 +315,10 @@ def why(a, b):
 
 PATHS = ['baseline', 'rcpc', 'lse']
 
-def compare(matrix, ours_od, gcc_ods, comp):
-    """GCC_ODS: the baseline, rcpc and lse objects' facts, in that order."""
-    ours, gcc = keys(ours_od), {p: keys(g) for p, g in zip(PATHS, gcc_ods)}
+def compare(matrix, ours_od, table, gcc_ods, comp):
+    """TABLE: our call table (atomics_table.h); GCC_ODS: the baseline, rcpc and lse objects'
+    facts, in that order."""
+    ours, gcc, ifs = keys(ours_od), {p: keys(g) for p, g in zip(PATHS, gcc_ods)}, our_ifaces(table)
     for r in rows(matrix):
         i, n, path = rid(r), fname(r), r[4]
         case = f'RUN gcc {i}@{comp} -'
@@ -291,13 +330,28 @@ def compare(matrix, ours_od, gcc_ods, comp):
         (a, ca, sa), (b, cb, sb) = ours[n], gcc[path][n]
         errs = [f'{side}: [claim gcc.section] {n} is not in a code section (PROGBITS, allocated, executable)'
                 for side, c in (('ours', ca), ('gcc', cb)) if not c]
-        errs += [f'{side}: {e}' for side, e in (('ours', shape(a, r)), ('gcc', shape(b, r))) if e]  # [relay] shape() names the claim
+        if i not in ifs: sys.exit(f'compare: [harness] {table}: no entry for {i}')
+        errs += [f'{side}: {e}' for side, e in (('ours', shape(a, r, ifs[i])), ('gcc', shape(b, r, gcc_iface(r[0])))) if e]  # [relay] shape() names the claim
         if not errs and sa != sb: errs.append(f'{why(sa, sb)}: ours {" ".join(sa)} | gcc {" ".join(sb)}')  # [relay] why() names the claim
         print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={len(a)},{len(b)}'))  # [relay] errs are tagged
 
 a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
-elif a[0] == 'compare': compare(a[1], a[2], a[4:], a[3])
+elif a[0] == 'compare': compare(a[1], a[2], a[3], a[5:], a[4])
+elif a[0] == 'retype':
+    # retype OBJ FROM TO: the first RELA entry of type FROM given type TO (a control's object).
+    b = bytearray(open(a[1], 'rb').read())
+    shoff, shnum = int.from_bytes(b[0x28:0x30], 'little'), int.from_bytes(b[0x3C:0x3E], 'little')
+    for k in range(shnum):
+        h = shoff + 64 * k
+        if int.from_bytes(b[h + 4:h + 8], 'little') != 4: continue
+        off, size = int.from_bytes(b[h + 24:h + 32], 'little'), int.from_bytes(b[h + 32:h + 40], 'little')
+        for e in range(off, off + size, 24):
+            if int.from_bytes(b[e + 8:e + 12], 'little') == int(a[2]):
+                b[e + 8:e + 12] = int(a[3]).to_bytes(4, 'little')
+                open(a[1], 'wb').write(b)
+                sys.exit(0)
+    sys.exit(f'compare: [harness] {a[1]}: no relocation of type {a[2]}')
 elif a[0] == 'keys':
     for fn, (_, _, k) in sorted(keys(a[1]).items()): print(fn, ' '.join(k))
 PY
@@ -329,7 +383,7 @@ gccobj "$tmp/gcc" || { echo "a64-atomics-gcc: [harness] GCC failed"; exit 1; }
 ours "$tmp/atomics.s" || { echo "a64-atomics-gcc: [harness] as rejects atomics.s"; exit 1; }
 # cmpw DIR OURS GCC: the comparison of OURS (an object's facts) with GCC's objects in GCC, through
 # `tool` (exit 0), its ledger DIR/out.
-cmpw() { tool "$1" 0 '' py compare "$dir/matrix.txt" "$2" "$ver" "$3/baseline.facts" "$3/rcpc.facts" "$3/lse.facts"; }
+cmpw() { tool "$1" 0 '' py compare "$dir/matrix.txt" "$2" "$tmp/atomics_table.h" "$ver" "$3/baseline.facts" "$3/rcpc.facts" "$3/lse.facts"; }
 # gjoin DIR LEDGER [CASE]: the gcc join of LEDGER (with --mutant CASE), through `tool`: its
 # status (0 a pass, 4 refused, 3 not evidence) in DIR/status, its verdict line required.
 gjoin() {
@@ -509,6 +563,40 @@ sed '/^\t\.globl lxa_a_load_4_relaxed_baseline$/,/^lxa_a_load_4_relaxed_baseline
   "$tmp/atomics.s" > "$tmp/mut/rodata-fn/atomics.s"
 if ours "$tmp/mut/rodata-fn/atomics.s"; then judge rodata-fn load.4.relaxed.-.baseline "$tmp/mut/rodata-fn/atomics.facts" "$tmp/gcc"
 else control rodata-fn missed "does not assemble"; fi
+# A strong compare-exchange whose object and expected-slot registers are swapped throughout
+# (consistent roles, the wrong interface: the call table's), and a GCC load peer whose pointer
+# arrives in x1 (`uint32_t f(uint32_t *, uint32_t *p)`: AAPCS64 passes the row's in x0).
+fn=lxa_a_cas_strong_4_relaxed_relaxed_baseline
+read -r ra re < <(awk -F', ' '$1 ~ /"cas_strong\.4\.relaxed\.relaxed\.baseline"/ { print $12, $13 }' "$tmp/atomics_table.h")
+mkdir -p "$tmp/mut/cas-swap-pe"
+sed -E "/^$fn:\$/,/^\t\.size $fn,/ { s/\b([wx])$ra\b/\1@T/g; s/\b([wx])$re\b/\1$ra/g; s/([wx])@T/\1$re/g }" \
+  "$tmp/atomics.s" > "$tmp/mut/cas-swap-pe/atomics.s"
+if [ -n "$ra" ] && ! cmp -s "$tmp/atomics.s" "$tmp/mut/cas-swap-pe/atomics.s" && ours "$tmp/mut/cas-swap-pe/atomics.s"; then
+  judge cas-swap-pe cas_strong.4.relaxed.relaxed.baseline "$tmp/mut/cas-swap-pe/atomics.facts" "$tmp/gcc"
+else control cas-swap-pe missed "the edit does not apply"; fi
+g=$tmp/mut/gcc-arg-swap/gcc
+if gccobj "$g" load.4.relaxed.-.baseline &&
+   echo 'uint32_t lxa_a_load_4_relaxed_baseline(uint32_t *u, uint32_t *p) { (void)u; return __atomic_load_n(p, __ATOMIC_RELAXED); }' >> "$g/baseline.c" &&
+   gcc -O2 -mno-outline-atomics -march=armv8-a -c -o "$g/baseline.o" "$g/baseline.c" && "$facts" "$g/baseline.o" > "$g/baseline.facts"; then
+  judge gcc-arg-swap load.4.relaxed.-.baseline "$tmp/atomics.facts" "$g"
+else bad "[harness] mutant gcc-arg-swap: GCC failed"; fi
+# A load with an 8-byte relocation starting at a padding word just before it, so that only its
+# second half patches the function: assembled as ABS64, then retyped GOTREL64 (307, which gas
+# cannot write), whose eight bytes the facts reader must count; and the same retyped 281, a type
+# the ABI leaves unallocated, which it must refuse.
+fn=lxa_a_load_4_relaxed_baseline
+mkdir -p "$tmp/mut/reloc-gotrel64" "$tmp/mut/reloc-unknown"
+sed "s/^$fn:\$/\t.reloc ., BFD_RELOC_64, lxa_atomics_nowhere\n\t.word 0\n&/" "$tmp/atomics.s" > "$tmp/mut/reloc-gotrel64/atomics.s"
+cp "$tmp/mut/reloc-gotrel64/atomics.s" "$tmp/mut/reloc-unknown/atomics.s"
+m=$tmp/mut/reloc-gotrel64
+if as --fatal-warnings -o "$m/atomics.o" "$m/atomics.s" && py retype "$m/atomics.o" 257 307 && "$facts" "$m/atomics.o" > "$m/atomics.facts"; then
+  judge reloc-gotrel64 load.4.relaxed.-.baseline "$m/atomics.facts" "$tmp/gcc"
+else control reloc-gotrel64 missed "does not assemble or decode"; fi
+m=$tmp/mut/reloc-unknown
+if as --fatal-warnings -o "$m/atomics.o" "$m/atomics.s" && py retype "$m/atomics.o" 257 281; then
+  if "$facts" "$m/atomics.o" > "$m/atomics.facts" 2> "$m/facts.err"; then control reloc-unknown missed "the facts reader accepted it"
+  else control reloc-unknown caught "$(head -1 "$m/facts.err")"; fi  # [relay] the reader's diagnostic
+else control reloc-unknown missed "does not assemble"; fi
 gccobj "$tmp/mut/nopeer/gcc" exchange.2.acq_rel.-.rcpc || bad "[harness] mutant nopeer: GCC failed"
 judge nopeer exchange.2.acq_rel.-.rcpc "$tmp/atomics.facts" "$tmp/mut/nopeer/gcc"
 gccobj "$tmp/mut/dup-peer/gcc" "" load.4.acquire.-.baseline || bad "[harness] mutant dup-peer: GCC failed"

@@ -62,18 +62,23 @@
    pair, visitpair and swap pair each instance's r0 with another instance's r1: the next one's,
    the one visited at its index (res1[visit[i]]) and its neighbour's (res1[i ^ 1]), and narrow
    with the r1 at its index narrowed to 8 bits (res1[(uint8_t)i], unseen below K 257), and hist
-   increments the 01 and 11 counters in each other's place while recording the right bin, and
-   sched runs the probe's kernels in its fixed order whatever the visiting order (with -check,
-   the probe's tally passes see each, and its scheduled values pass sched).
+   increments the 01 and 11 counters in each other's place while recording the right bin, sched
+   runs the probe's kernels in its fixed order whatever the visiting order, stride draws the
+   visiting order without its stride, visit2 pairs r0 of instance i with the r1 of
+   visit[visit[i]], and hist2 counts a 00 as 11 once it has seen a 11, recording the right bin
+   (with -check, the probe sees each).
    Every kernel records, at its step j, K - j in its thread's order array at the instance it
    visits (`seq`); after every round (and in the probe) each thread's must hold K - j at visit[j]
    for every j, so that a kernel walking the instances in another order than the visiting
    order's shows (engine.order).
-   -check runs, instead of the batches, the kernel probe (`probe` below): each thread's kernel
-   alone, single-threaded, on values that tell every access apart, in a fixed order and in the
-   batch's scheduled one, its results and stores checked exactly, then on 0s and 1s, the bin
-   count() tallies each instance in checked against the instance's own outcome and every counter
-   against its outcome's uniform pass (exit 3 if not), printing `CHECK <test> w=<w>
+   Each step j of a kernel stores vals[j] (1 in a round; the probe's values passes give every
+   step its own value).
+   -check runs, instead of the batches, the kernel probe (`probe` below): the visiting order
+   checked against known answers, then each thread's kernel alone, single-threaded, in the
+   batch's scheduled order and in a fixed one, on values that tell every access apart, its
+   results and its step-valued stores checked exactly, then on 0s and 1s, the bin count()
+   tallies each instance in checked against the instance's own outcome and its counters against
+   the pass's histogram (exit 3 if not), printing `CHECK <test> w=<w>
    cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b seed=s ok`, every knob as the
    engine took it. litmus.sh runs it at the batch's own configuration and seed, and matrix.py
    litmus-check matches each echoed knob against the batch's.
@@ -118,8 +123,10 @@ struct cfg {
                           an instance's r0 with the r1 of the next instance, of the one visited at
                           its index, and of its neighbour (i ^ 1), 10 with the r1 at its index
                           narrowed to 8 bits, 11 increments the 01 and 11 counters in each
-                          other's place, and 12 runs the probe's kernels in its fixed order
-                          whatever the visiting order */
+                          other's place, 12 runs the probe's kernels in its fixed order
+                          whatever the visiting order, 13 drops the stride, 14 pairs r0 of i
+                          with the r1 of visit[visit[i]], and 15 counts a 00 as 11 once a 11
+                          was seen */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -130,7 +137,8 @@ typedef void (*kern_fn)(struct batch *b, int t);
 /* A generated kernel's arguments (a64-atomics-gen's litmus.s; the offsets are its): the
    locations the thread stores (MP: the writer's data, the reader's flag) and the other ones, the
    visiting order, K, the result arrays (MP reader: flag, data; SB: the thread's), the delay and
-   the thread's order array. */
+   the thread's order array, and the value each step stores (vals[j] at step j: 1 in a round,
+   the probe's step-distinct values in its values passes). */
 struct kargs {
   unsigned char **mine, **other;
   const size_t *visit;
@@ -138,6 +146,7 @@ struct kargs {
   uint64_t *r0, *r1;
   uint64_t delay;
   size_t *seq;
+  const uint64_t *vals;
 };
 typedef void (*gkern_fn)(const struct kargs *);
 
@@ -167,6 +176,8 @@ struct batch {
   uint64_t *res0, *res1;          /* MP: reader's flag, data; SB: t0's load, t1's load (whole) */
   size_t *perm, *visit;
   size_t *seq[2];                 /* each thread's order record: K - j at visit[j] */
+  uint64_t *vals;                 /* the value each step stores: 1 (the probe's values passes:
+                                     step-distinct) */
   struct bar bar;
   int stop;
   int error;
@@ -227,11 +238,11 @@ static inline void pace(unsigned d) {
 /* MP writer: str data (8 bytes); MID; the flag store FST at the width. */
 #define MP_W(name, MID, FST)                                                                  \
   static void name(struct batch *b) {                                                         \
-    const size_t K = b->c->K; uint64_t one = 1;                                              \
+    const size_t K = b->c->K;                                                                 \
     for (size_t j = 0; j < K; j++) {                                                          \
       size_t i = b->visit[j]; b->seq[0][i] = K - j; pace(b->c->delay[0]);                   \
       ASMV("str %x[v], [%[d]]\n" MID FST                                                      \
-           :: [v] "r"(one), [d] "r"(b->loc0[i]), [f] "r"(b->loc1[i]) : "memory");             \
+           :: [v] "r"(b->vals[j]), [d] "r"(b->loc0[i]), [f] "r"(b->loc1[i]) : "memory");      \
     }                                                                                         \
   }
 /* MP reader: the flag load FLD at the width; MID; ldr data (8 bytes). */
@@ -248,12 +259,12 @@ static inline void pace(unsigned d) {
 /* SB thread: ST to its own location, MID, LD of the other's, into its result array. */
 #define SB_T(name, ST, MID, LD)                                                               \
   static void name(struct batch *b, int t) {                                                  \
-    const size_t K = b->c->K; uint64_t one = 1;                                              \
+    const size_t K = b->c->K;                                                                 \
     unsigned char **mine = t ? b->loc1 : b->loc0, **other = t ? b->loc0 : b->loc1;            \
     uint64_t *res = t ? b->res1 : b->res0;                                                    \
     for (size_t j = 0; j < K; j++) {                                                          \
       size_t i = b->visit[j]; uint64_t r; b->seq[t][i] = K - j; pace(b->c->delay[t]);       \
-      ASMV(ST MID LD : [r] "=&r"(r) : [v] "r"(one), [f] "r"(mine[i]), [g] "r"(other[i])       \
+      ASMV(ST MID LD : [r] "=&r"(r) : [v] "r"(b->vals[j]), [f] "r"(mine[i]), [g] "r"(other[i]) \
            : "memory");                                                                       \
       res[i] = r;                                                                             \
     }                                                                                         \
@@ -299,7 +310,8 @@ static void gkern(struct batch *b, int t) {
   /* MP: the writer stores data (loc0), the reader's flag (loc1) is "mine" for its accesses;
      SB: each thread stores its own location. */
   struct kargs a = {.mine = t ? b->loc1 : b->loc0, .other = t ? b->loc0 : b->loc1,
-                    .visit = b->visit, .K = b->c->K, .delay = b->c->delay[t], .seq = b->seq[t]};
+                    .visit = b->visit, .K = b->c->K, .delay = b->c->delay[t], .seq = b->seq[t],
+                    .vals = b->vals};
   if (b->t->mp) { if (t) { a.r0 = b->res0; a.r1 = b->res1; } }
   else a.r0 = t ? b->res1 : b->res0;
   b->t->gk[widx(b->c->width)][t](&a);
@@ -359,7 +371,8 @@ static void draw_visit(struct batch *b) {
       size_t j = rnd(&b->rng) % i, x = b->perm[i - 1];
       b->perm[i - 1] = b->perm[j]; b->perm[j] = x;
     }
-  for (size_t j = 0; j < K; j++) b->visit[j] = b->perm[(j * (size_t)b->c->stride) % K];
+  const size_t stride = b->c->selftest == 13 ? 1 : b->c->stride;   /* the stride control: dropped */
+  for (size_t j = 0; j < K; j++) b->visit[j] = b->perm[(j * stride) % K];
   if (b->c->selftest == 3 && K > 1) b->visit[1] = b->visit[0];   /* the control: not a permutation */
   /* The check: every instance visited exactly once (perm[] reused as the mark array). */
   for (size_t i = 0; i < K; i++) b->perm[i] = 0;
@@ -398,11 +411,12 @@ static int order_ok(const struct batch *b, int t) {
 
 static void count(struct batch *b) {
   const size_t K = b->c->K;
+  int seen11 = 0;   /* (the hist2 control's state) */
   for (size_t i = 0; i < K; i++) {
     const int st = b->c->selftest;
     uint64_t r0 = b->res0[i],
              r1 = b->res1[st == 7 ? (i + 1) % K : st == 8 ? b->visit[i] : st == 9 && (i ^ 1) < K ? i ^ 1 :
-                          st == 10 ? (uint8_t)i : i];
+                          st == 10 ? (uint8_t)i : st == 14 ? b->visit[b->visit[i]] : i];
     if (r0 == SENTINEL || r1 == SENTINEL) { fail(b, "[claim engine.records] an instance has no result record", i); return; }
     /* The whole register, before it is read as an outcome: a load returning 0x100 is no 0. */
     if (r0 > 1 || r1 > 1) { fail(b, "[claim engine.range] a result outside {0, 1}", i); return; }
@@ -413,7 +427,9 @@ static void count(struct batch *b) {
     }
     /* The tally (the bins control, -selftest bins, swaps its arguments). */
     const int bin = b->c->selftest == 6 ? outcome(r1, r0) : outcome(r0, r1);
-    b->counts[b->c->selftest == 11 && (bin & 1) ? bin ^ 2 : bin]++;   /* the hist control: 01 and 11 crossed */
+    /* The hist control: 01 and 11 crossed; hist2: a 00 counted as 11 once a 11 was seen. */
+    b->counts[b->c->selftest == 11 && (bin & 1) ? bin ^ 2 : b->c->selftest == 15 && bin == 0 && seen11 ? 3 : bin]++;
+    seen11 |= bin == 3;
     /* The probe's record: the very bin the tally incremented, for each instance. */
     if (b->outc) b->outc[i] = (unsigned char)bin;
   }
@@ -525,10 +541,12 @@ static struct batch *new_batch(const struct cfg *c, const struct test *t) {
   b->res0 = alloc_lines(8 * c->K + 4096); b->res1 = alloc_lines(8 * c->K + 4096);
   b->perm = malloc(c->K * sizeof *b->perm); b->visit = malloc(c->K * sizeof *b->visit);
   b->seq[0] = calloc(c->K, sizeof *b->seq[0]); b->seq[1] = calloc(c->K, sizeof *b->seq[1]);
-  if (!b->loc0 || !b->loc1 || !b->res0 || !b->res1 || !b->perm || !b->visit || !b->seq[0] || !b->seq[1] || place(b)) {
+  b->vals = malloc(c->K * sizeof *b->vals);
+  if (!b->loc0 || !b->loc1 || !b->res0 || !b->res1 || !b->perm || !b->visit || !b->seq[0] || !b->seq[1] || !b->vals || place(b)) {
     fprintf(stderr, "litmus: [harness] out of memory\n");
     return 0;
   }
+  for (size_t j = 0; j < c->K; j++) b->vals[j] = 1;
   return b;
 }
 
@@ -559,31 +577,38 @@ static int run_batch(const struct cfg *c, const struct test *t) {
 /* ---- the kernel probe (-check) ---- */
 
 /* Each thread's kernel run alone, single-threaded, at the batch's configuration and seed (so
-   its locations are the batch's, placed by the same draws).
-   The values passes: the locations hold values that tell every access apart: the bytes above the
-   width JUNK (a store or load of the wrong width shows), and every loaded value nonzero in each
-   byte of its width, its bytes distinct, and different for every instance and location (a
-   narrowed or widened load, a byte moved, a result in the wrong slot or of the wrong location
-   shows). The results must be exactly the values loaded (zero-extended at the width; MP data 8
-   bytes), the loaded locations unchanged, the stores exactly 1 at the width, and each thread's
-   order record the visiting order's. It runs twice: in a fixed visiting order that is neither
-   the identity nor its reverse nor a rotation of either (0, then K - 1 down to 1), so that a
-   kernel walking the instances in its own order shows whatever the batch's order is; and in the
-   batch's scheduled order (the first round's, drawn as the round draws it: its shuffle and its
-   stride).
-   The tally passes (bpass()), in the fixed order: each instance loads 0 or 1 (MP flag and data;
-   SB each thread's load) by an assignment of outcomes, the kernels run, their records are
-   checked, and count(), the tally of the real rounds, tallies them (every location set to 1, as
-   a round publishes it), recording for each instance the very bin index it incremented, which
-   must be the instance's assigned outcome. The four uniform passes assign every instance the
-   same outcome, 00, 01, 10 or 11, and then the counter of that outcome must hold K and the
-   other three 0: each counter's signature over the four passes is its own (K in its pass, 0 in
-   the others), at every K, so an increment of any instance, for any outcome, into another
-   counter shows. Pairing pass p (for each p with 2^p < K) assigns instance i the outcome 11 if
-   bit p of i is set, else 00: over the passes, each instance's outcomes spell its own index, so
-   count() pairing r0 or r1 of instance i with any other instance's result fails some pass,
-   whatever the pairing (a shift, a neighbour swap, the visit index). The relaxed bin must be
-   the test's relaxed outcome's. */
+   its locations are the batch's, placed by the same draws), and every quantity the engine
+   derives checked against a known answer computed apart from it.
+   The schedule: draw_visit() on K 10, seq, stride 3 must give 0 3 6 9 2 5 8 1 4 7; and the
+   batch's first round's order, drawn as the round draws it right after the placement, must be
+   the one computed here independently (its seed's shuffle redone, then the stride applied by
+   repeated addition, not multiplication).
+   Then, in each of two visiting orders, the batch's scheduled one and a fixed one that is
+   neither the identity nor its reverse nor a rotation of either (0, then K - 1 down to 1), so
+   that a kernel walking the instances in its own order, or a tally that composes the order with
+   itself (the fixed order is its own inverse), shows:
+   The values passes (vpass()): the locations hold values that tell every access apart: the
+   bytes above the width JUNK (a store or load of the wrong width shows), and every loaded value
+   nonzero in each byte of its width, its bytes distinct, and different for every instance and
+   location (a narrowed or widened load, a byte moved, a result in the wrong slot or of the
+   wrong location shows). Each step j stores vals[j], its own value: digit p of j in base
+   2^(8w - 1), over as many passes p as K needs, so that every step's value differs from every
+   other's and from JUNK's at the width. The results must be exactly the values loaded
+   (zero-extended at the width; MP data 8 bytes), the loaded locations unchanged, the location
+   of the instance visit[j] exactly vals[j] at the width after the run (so a store to another
+   instance than the step's shows, whatever the order record says), and each thread's order
+   record the visiting order's.
+   The tally passes (bpass()): each instance loads 0 or 1 (MP flag and data; SB each thread's
+   load) by an assignment of outcomes, the kernels run, their records are checked, and count(),
+   the tally of the real rounds, tallies them (every location set to 1, as a round publishes it),
+   recording for each instance the very bin index it incremented, which must be the instance's
+   assigned outcome; and its four counters must be the assignment's histogram, counted here.
+   The assignments: four uniform ones (every instance 00, 01, 10 or 11: each counter's
+   signature over them is its own at every K), pairing pass p (for each p with 2^p < K: instance
+   i's outcome 11 if bit p of i is set, else 00: over the passes each instance's outcomes spell
+   its own index, so count() pairing r0 or r1 of instance i with any other instance's result
+   fails some pass, whatever the pairing), and a mixed one (random outcomes, all four). The
+   relaxed bin must be the test's relaxed outcome's. */
 #define JUNK 0xA5C3A5C3A5C3A5C3ull
 static uint64_t pval(uint64_t *s, unsigned w) {
   const uint64_t x = rnd(s);
@@ -595,11 +620,13 @@ static const uint64_t BIT_R0[4] = {0, 0, 1, 1}, BIT_R1[4] = {0, 1, 0, 1};
 #define LD(p) (*(volatile uint64_t *)(p))
 /* One tally pass with assignment ASG (MP the reader alone; SB thread 0 and then thread
    1, each with its own location JUNK and the other's holding its assigned load): the records
-   checked, then count() over them, each instance's tallied bin checked against ASG, and the
-   histogram left in b->counts. Returns 0, or 1 with WHY set. */
-static int bpass(struct batch *b, const struct test *t, const int *asg, uint64_t hi, unsigned char *outc, char *why, size_t n) {
+   checked, then count() over them, each instance's tallied bin checked against ASG, and its four
+   counters against ASG's histogram. Returns 0, or 1 with WHY set. */
+static int bpass(struct batch *b, const struct test *t, const int *asg, uint64_t hi, unsigned char *outc,
+                 const char *order, char *why, size_t n) {
   const size_t K = b->c->K;
   memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
+  for (size_t j = 0; j < K; j++) b->vals[j] = 1;
   for (int th = t->mp; th < 2; th++) {
     for (size_t i = 0; i < K; i++) {
       const int o = asg[i];
@@ -612,7 +639,7 @@ static int bpass(struct batch *b, const struct test *t, const int *asg, uint64_t
   for (size_t i = 0; i < K; i++) {
     const int o = asg[i];
     if (b->res0[i] != BIT_R0[o] || b->res1[i] != BIT_R1[o]) {
-      snprintf(why, n, "[claim engine.kernels] the bins pass recorded %#llx,%#llx (want %llu,%llu), instance %zu",
+      snprintf(why, n, "%s order: [claim engine.kernels] the bins pass recorded %#llx,%#llx (want %llu,%llu), instance %zu", order,
                (unsigned long long)b->res0[i], (unsigned long long)b->res1[i], (unsigned long long)BIT_R0[o],
                (unsigned long long)BIT_R1[o], i);
       return 1;
@@ -627,21 +654,32 @@ static int bpass(struct batch *b, const struct test *t, const int *asg, uint64_t
   count(b);
   b->outc = 0;
   if (b->error) { snprintf(why, n, "[relay] count() refused the bins pass's records (above)"); return 1; }
-  for (size_t i = 0; i < K; i++)
+  uint64_t want[4] = {0, 0, 0, 0};
+  for (size_t i = 0; i < K; i++) {
+    want[asg[i]]++;
     if (outc[i] != asg[i]) {
-      snprintf(why, n, "[claim engine.bins] count() tallied instance %zu in bin %d%d, but its own results are %d%d", i,
+      snprintf(why, n, "%s order: [claim engine.bins] count() tallied instance %zu in bin %d%d, but its own results are %d%d", order, i,
                outc[i] >> 1, outc[i] & 1, asg[i] >> 1, asg[i] & 1);
+      return 1;
+    }
+  }
+  for (int k = 0; k < 4; k++)
+    if (b->counts[k] != want[k]) {
+      snprintf(why, n, "%s order: [claim engine.histogram] the counter %d%d holds %llu, but the pass's outcomes give %llu", order,
+               k >> 1, k & 1, (unsigned long long)b->counts[k], (unsigned long long)want[k]);
       return 1;
     }
   return 0;
 }
-/* One values pass in the visiting order b->visit (set by the caller); WHY set on a failure. The
-   sched control (-selftest sched) gives the kernels FIXED, the fixed order, whatever b->visit
-   is, as a kernel that walks the probe's fixed order would. */
+/* One values pass in the visiting order b->visit (set by the caller), its stores' values digit P
+   of their steps (D bits a digit); WHY set on a failure. The sched control (-selftest sched)
+   gives the kernels FIXED, the fixed order, whatever b->visit is, as a kernel that walks the
+   probe's fixed order would. */
 static void vpass(struct batch *b, const struct test *t, const uint64_t *v0, const uint64_t *v1, uint64_t hi,
-                  size_t *fixed, const char *order, char *why, size_t n) {
+                  size_t *fixed, unsigned p, unsigned d, const char *order, char *why, size_t n) {
   const size_t K = b->c->K;
 #define VFAIL(...) do { if (!why[0]) { int k_ = snprintf(why, n, "%s order: ", order); snprintf(why + k_, n - (size_t)k_, __VA_ARGS__); } } while (0)  /* [relay] each caller names its claim */
+  for (size_t j = 0; j < K; j++) b->vals[j] = p * d < 64 ? (j >> (p * d)) & ((1ull << d) - 1) : 0;
   for (int th = 0; th < 2 && !why[0]; th++) {
     for (size_t i = 0; i < K; i++) {
       if (t->mp) {
@@ -659,11 +697,13 @@ static void vpass(struct batch *b, const struct test *t, const uint64_t *v0, con
     if (b->k) b->k(b, th); else gkern(b, th);
     b->visit = keep;
     if (!order_ok(b, th)) VFAIL("[claim engine.order] thread %d did not visit the instances in the visiting order", th);
-    for (size_t i = 0; i < K && !why[0]; i++) {
+    for (size_t j = 0; j < K && !why[0]; j++) {
+      const size_t i = b->visit[j];
+      const uint64_t s = b->vals[j];
       if (t->mp && th == 0) {
-        if (LD(b->loc0[i]) != 1 || LD(b->loc1[i]) != (hi | 1))
-          VFAIL("[claim engine.kernels] the writer left data %#llx and flag %#llx (want 1 and %#llx), instance %zu",
-                (unsigned long long)LD(b->loc0[i]), (unsigned long long)LD(b->loc1[i]), (unsigned long long)(hi | 1), i);
+        if (LD(b->loc0[i]) != s || LD(b->loc1[i]) != (hi | s))
+          VFAIL("[claim engine.kernels] at step %zu the writer left data %#llx and flag %#llx at instance %zu (want %#llx and %#llx)", j,
+                (unsigned long long)LD(b->loc0[i]), (unsigned long long)LD(b->loc1[i]), i, (unsigned long long)s, (unsigned long long)(hi | s));
       } else if (t->mp) {
         if (b->res0[i] != v1[i] || b->res1[i] != v0[i] || LD(b->loc0[i]) != v0[i] || LD(b->loc1[i]) != (hi | v1[i]))
           VFAIL("[claim engine.kernels] the reader recorded flag %#llx and data %#llx (want %#llx and %#llx), instance %zu",
@@ -671,13 +711,43 @@ static void vpass(struct batch *b, const struct test *t, const uint64_t *v0, con
       } else {
         const uint64_t want = th ? v0[i] : v1[i];
         const uint64_t r = th ? b->res1[i] : b->res0[i], own = LD(th ? b->loc1[i] : b->loc0[i]), other = LD(th ? b->loc0[i] : b->loc1[i]);
-        if (r != want || own != (hi | 1) || other != (hi | want))
-          VFAIL("[claim engine.kernels] thread %d recorded %#llx (want %#llx) and left its location %#llx (want %#llx), instance %zu",
-                th, (unsigned long long)r, (unsigned long long)want, (unsigned long long)own, (unsigned long long)(hi | 1), i);
+        if (r != want || own != (hi | s) || other != (hi | want))
+          VFAIL("[claim engine.kernels] at step %zu thread %d recorded %#llx (want %#llx) and left its location %#llx (want %#llx), instance %zu",
+                j, th, (unsigned long long)r, (unsigned long long)want, (unsigned long long)own, (unsigned long long)(hi | s), i);
       }
     }
   }
 #undef VFAIL
+}
+/* The schedule's known answers (above); WHY set on a failure. */
+static void schedule_check(struct batch *b, const struct test *t, char *why, size_t n) {
+  static const size_t kat[10] = {0, 3, 6, 9, 2, 5, 8, 1, 4, 7};
+  struct cfg kc = *b->c;
+  kc.K = 10; kc.shuf = 0; kc.stride = 3;
+  size_t kp[10], kv[10];
+  struct batch kb;
+  memset(&kb, 0, sizeof kb);
+  kb.c = &kc; kb.t = t; kb.perm = kp; kb.visit = kv;
+  draw_visit(&kb);
+  for (size_t j = 0; j < 10 && !why[0]; j++)
+    if (kb.error || kv[j] != kat[j])
+      snprintf(why, n, "[claim engine.schedule] K 10, seq, stride 3: step %zu visits %zu, not %zu", j, kv[j], kat[j]);
+  const size_t K = b->c->K;
+  size_t *e = malloc(K * sizeof *e);
+  if (!e) { fprintf(stderr, "litmus: [harness] out of memory\n"); exit(3); }
+  uint64_t r = b->rng;
+  draw_visit(b);
+  for (size_t i = 0; i < K; i++) e[i] = i;
+  if (b->c->shuf)
+    for (size_t i = K; i > 1; i--) {
+      const size_t j = rnd(&r) % i, x = e[i - 1];
+      e[i - 1] = e[j]; e[j] = x;
+    }
+  for (size_t j = 0, pos = 0; j < K && !why[0]; j++, pos = (pos + b->c->stride) % K)
+    if (b->visit[j] != e[pos])
+      snprintf(why, n, "[claim engine.schedule] the scheduled order's step %zu visits %zu, not %zu (its shuffle, then stride %u)", j,
+               b->visit[j], e[pos], b->c->stride);
+  free(e);
 }
 static int probe(const struct cfg *c, const struct test *t) {
   struct batch *b = new_batch(c, t);
@@ -689,8 +759,8 @@ static int probe(const struct cfg *c, const struct test *t) {
   uint64_t *v0 = malloc(K * sizeof *v0), *v1 = malloc(K * sizeof *v1);
   int *asg = malloc(K * sizeof *asg);
   unsigned char *outc = malloc(K);
-  size_t *fixed = malloc(K * sizeof *fixed);
-  if (!v0 || !v1 || !asg || !outc || !fixed) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
+  size_t *fixed = malloc(K * sizeof *fixed), *sched = malloc(K * sizeof *sched), *visit = b->visit;
+  if (!v0 || !v1 || !asg || !outc || !fixed || !sched) { fprintf(stderr, "litmus: [harness] out of memory\n"); return 3; }
 #define PFAIL(...) do { if (!why[0]) snprintf(why, sizeof why, __VA_ARGS__); } while (0)  /* [relay] each caller names its claim */
   /* The values. MP: v1 the flag's (at the width), v0 the data's (8 bytes); SB: v0 thread 1's
      load (of x, loc0), v1 thread 0's (of y, loc1). */
@@ -698,28 +768,33 @@ static int probe(const struct cfg *c, const struct test *t) {
     v0[i] = pval(&s, t->mp ? 8 : c->width);
     do v1[i] = pval(&s, c->width); while ((v1[i] & m) == (v0[i] & m));
   }
-  /* The scheduled order first, drawn from the batch's seed right after the placement, as the
-     batch's first round draws it; then the fixed order, which the tally passes keep. */
-  for (size_t j = 0; j < K; j++) fixed[j] = (K - j) % K;
-  draw_visit(b);
+  /* The schedule, drawn from the batch's seed right after the placement, as the batch's first
+     round draws it, checked; then each order's passes. */
+  schedule_check(b, t, why, sizeof why);
   if (b->error) PFAIL("[relay] the scheduled visiting order (above)");
-  vpass(b, t, v0, v1, hi, fixed, "the scheduled", why, sizeof why);
-  memcpy(b->visit, fixed, K * sizeof *fixed);
-  vpass(b, t, v0, v1, hi, fixed, "the fixed", why, sizeof why);
-  /* The uniform passes, each counter checked, then the pairing passes. */
-  for (int o = 0; o < 4 && !why[0]; o++) {
-    for (size_t i = 0; i < K; i++) asg[i] = o;
-    if (bpass(b, t, asg, hi, outc, why, sizeof why)) break;
-    for (int k = 0; k < 4; k++)
-      if (b->counts[k] != (k == o ? K : 0))
-        PFAIL("[claim engine.histogram] with every instance's outcome %d%d, the counter %d%d holds %llu, want %zu", o >> 1, o & 1,
-              k >> 1, k & 1, (unsigned long long)b->counts[k], k == o ? K : (size_t)0);
+  memcpy(sched, b->visit, K * sizeof *sched);
+  for (size_t j = 0; j < K; j++) fixed[j] = (K - j) % K;
+  const unsigned d = 8 * c->width - 1 < 63 ? 8 * c->width - 1 : 63;   /* a step value's digit bits */
+  unsigned bits = 0;
+  while (((size_t)1 << bits) < K) bits++;
+  const unsigned digits = bits ? (bits + d - 1) / d : 1;
+  for (int o = 0; o < 2 && !why[0]; o++) {
+    const char *name = o ? "the fixed" : "the scheduled";
+    memcpy(visit, o ? fixed : sched, K * sizeof *visit);
+    for (unsigned p = 0; p < digits; p++) vpass(b, t, v0, v1, hi, fixed, p, d, name, why, sizeof why);
+    for (int u = 0; u < 4 && !why[0]; u++) {
+      for (size_t i = 0; i < K; i++) asg[i] = u;
+      bpass(b, t, asg, hi, outc, name, why, sizeof why);
+    }
+    for (unsigned p = 0; !why[0] && ((size_t)1 << p) < K; p++) {
+      for (size_t i = 0; i < K; i++) asg[i] = (i >> p) & 1 ? 3 : 0;
+      bpass(b, t, asg, hi, outc, name, why, sizeof why);
+    }
+    for (size_t i = 0; i < K; i++) asg[i] = (int)(rnd(&s) % 4);
+    if (!why[0]) bpass(b, t, asg, hi, outc, name, why, sizeof why);
   }
-  for (unsigned p = 0; !why[0] && ((size_t)1 << p) < K; p++) {
-    for (size_t i = 0; i < K; i++) asg[i] = (i >> p) & 1 ? 3 : 0;
-    bpass(b, t, asg, hi, outc, why, sizeof why);
-  }
-  free(asg); free(outc); free(fixed);
+  for (size_t j = 0; j < K; j++) b->vals[j] = 1;
+  free(asg); free(outc); free(fixed); free(sched);
   const int rx = t->mp ? 2 : 0;   /* the relaxed outcome, written out: MP 1,0; SB 0,0 */
   if (!why[0] && relaxed_bin(t) != rx) PFAIL("[claim engine.bins] the relaxed bin is %d, not %d", relaxed_bin(t), rx);
   free(v0); free(v1);
@@ -757,7 +832,7 @@ static int pair(const char *v, char sep, unsigned long long *x, unsigned long lo
 static int usage(void) {
   fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair|swap|narrow|hist|sched] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair|swap|narrow|hist|sched|stride|visit2|hist2] TEST...\n");
   return 2;
 }
 
@@ -802,6 +877,9 @@ int main(int argc, char **argv) {
       else if (!strcmp(v, "narrow")) c.selftest = 10;
       else if (!strcmp(v, "hist")) c.selftest = 11;
       else if (!strcmp(v, "sched")) c.selftest = 12;
+      else if (!strcmp(v, "stride")) c.selftest = 13;
+      else if (!strcmp(v, "visit2")) c.selftest = 14;
+      else if (!strcmp(v, "hist2")) c.selftest = 15;
       else return usage();
     }
     else if (!strcmp(o, "-delay")) { if (!pair(v, ':', &d0, &d1)) return usage(); }
