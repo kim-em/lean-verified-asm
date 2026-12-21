@@ -2969,6 +2969,40 @@ this library at `076f3f98` (the milestone-13 split):
   - New, generic: `IsNormal`, `inducedWF`, `labels_induced`, `interp_normal`,
     `eventually_transfer`, `runs_normal` and `runs_unit` (a run of a resolver-free program is
     one of its decoded image).
+- **The AArch64 atomics roster and shape table (milestone 20, step 20.20a, first part).**
+  Additive: no existing statement changes.
+  - New: `AArch64Asm.Atomic.Roster`, the legal requests as a finite roster of keys (942 narrow
+    keys on `baseline`, `rcpc` and `lse`, 154 16-byte keys on `baseline` and `lse`), C11
+    legality written independently (`C11.legal`, tied to `ordersOk` by `legal_keyOf`), path
+    projection (`prog_project`, `rosterPath`, `keyOf`), and the bridge to `inlineBlock`:
+    `roster_accepted` (a witness with each key is accepted) and `accepted_mem` (an accepted
+    request's key is in the roster, with the same code).
+  - New: `AArch64Asm.Atomic.Mapping`, the mapping as an independent table of whole-instruction
+    templates (`armShape`, `armShape16`), printed by `render`. Proved for every register and
+    label: selection (`shape_eq`, `shape16_eq`, `prog_eq`); `nand_loop`, `fence_domain`,
+    `lse_dst_real`; every roster row equals an independent specification of its complete
+    instruction sequence, written from the Arm mapping without the table's helpers, with each
+    access's role (`spec_eq`, `spec`, `spec16`), from which `sc_load_ldar`, `acq_rel_bits`,
+    `plain_pairs` and `guess_loops` follow; the checker accepts a valid block exactly when it allows its shape's features (`checks_iff`, `accepted_checks`) and the first feature
+    instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
+    `clobbers_eq` (as sets of registers).
+  - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
+  changes.
+  - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and
+    `EpiState`: the same proposition, by definition, with the per-state predicates of the
+    prologue and the epilogue as parameters.
+  - New: the prologue's and the epilogue's ghosts, one op per instruction (`ProOp`, `ProGhost`,
+    `proGhost`, `EpiOp`, `EpiGhost`, `epiGhost`, `reloadedRegs`), and each state's description,
+    `ProAt` and `EpiAt` (`AArch64Asm.Frame.States`), with `ProStateAt`, `EpiStateAt` and
+    `FnStates`, the trace decomposition with each state's description.
+  - New proofs: the frame code's instructions as determined steps (`Proof.StateSteps`);
+    `enter_states` (`Proof.EnterStates`: every state of every raw prefix of a prologue is at its
+    index `k`, aligned, in `ProAt k`) with `ProAt.saved`, `ProAt.reserve` and `ProAt.sp_bounds`;
+    `leave_states` (`Proof.LeaveStates`: the same for an epilogue and its `ret`, in `EpiAt k` or
+    the return) with `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`
+    and `EpiAt.atRet`; and `FnSegments.states` (`Proof.FnStates`), from `FnSegments` to
+    `FnStates`.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
@@ -3008,6 +3042,17 @@ this library at `076f3f98` (the milestone-13 split):
     `Always.budget_at_all`).
   - Tests: `tests/A64AtomicStepTests.lean` (an exclusive retry loop proved `Progressing`, with a
     seed meeting its precondition) and `tests/A64Directed.lean` (directed runs).
+- **The premise-free inline atomic contracts (milestone 20, step 20.16).** New, with no breaking
+  change:
+  - `AArch64Asm.Atomic.CodeStep`: the width-indexed step equations of 20.15's builders, the
+    shared ghosts (`CellG`, `CasG`), the preconditions and postconditions, and `CasResult` and
+    `CasResultWeak`. `InlineBlock.toFragment`. `Clobbers.Agree.setXReg`, `status`, `excl` and
+    `dmem` are now in `AArch64Asm.Clobbers`. Formerly `setXReg` and `status` were in
+    `Jump/Table.lean`, with the same statements.
+  - `AArch64Asm.Atomic.Spec`: `loadV`, `storeV`, `fenceV`, `exchangeV`, `fetchOpV`, `casV` and
+    `casWeakV`, `Verified`, each tied to `inlineBlock` (`*_eq_ok`). See `docs/ASM-aarch64.md`,
+    "The inline blocks' contracts".
+  - Tests: `tests/A64AtomicSpecTests.lean`.
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at

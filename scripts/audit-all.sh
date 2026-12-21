@@ -10,8 +10,8 @@ cd "$(dirname "$0")/.."
 # (for Main), the tools, the test libraries and every harness executable.
 lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ParityShape AtomicNames A64AtomicNames ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
-  BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests A64TlsTests A64LibAtomicTests A64AtomicTests PeepholeTests InlineAsmTests \
-  ProgressingTests A64ProgressingTests A64FrameTraceTests A64AtomicStepTests A64Directed A64AtomicBytesTests \
+  BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests A64TlsTests A64LibAtomicTests A64AtomicTests A64AtomicRouteTests PeepholeTests InlineAsmTests \
+  ProgressingTests A64ProgressingTests A64FrameTraceTests A64FrameStateTests A64AtomicStepTests A64Directed A64AtomicSpecTests A64AtomicBytesTests \
   DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen a64-jump-harness a64-blocks-gen a64-builtins-gen a64-calls-harness a64-pic-harness pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle a64-encoding-oracle a64-data-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
@@ -47,12 +47,13 @@ lake exe audit A64DecodeTests
 lake exe audit A64LayoutTests A64Layout
 lake exe audit A64LinkTests
 lake exe audit A64TlsTests
-lake exe audit A64LibAtomicTests A64AtomicTests
+lake exe audit A64LibAtomicTests A64AtomicTests A64AtomicRouteTests
 lake exe audit A64FrameTests CfiRows A64AgreeParts A64BlockInvariantsTests A64StepTests
 lake exe audit A64CallAlignedTests
 lake exe audit ProgressingTests A64ProgressingTests
 lake exe audit A64FrameTraceTests
-lake exe audit A64AtomicStepTests A64Directed
+lake exe audit A64FrameStateTests
+lake exe audit A64AtomicStepTests A64Directed A64AtomicSpecTests
 lake exe audit A64AtomicBytesTests
 lake exe audit A64BlockTests
 lake exe audit A64BuiltinTests
