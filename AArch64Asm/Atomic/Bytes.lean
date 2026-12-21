@@ -516,7 +516,7 @@ theorem normal_unit [WellFormedLayout (before ++ (code ++ rest))]
 /-- **The execution bridge** for closed, resolver-free code `c` whose non-branch directives are
 their own normal forms: when the link unit `before ++ (code ++ rest)`'s image matches `c` at
 `code`'s place (`ImageMatchL`) and `S` resolves `c`'s labels to their places there
-(`LabelsAt`), every specification `c` meets at every layout holds, at the layout `code`'s place
+(`LabelsAt`), every specification `c` meets at every layout (indexed by a ghost `g`) holds, at the layout `code`'s place
 induces on `c` (which puts directive `k` of `c` at the unit's address `before.length + k`), of
 the decoded `code` in its unit, linked against any `R` (`RunsAt`). -/
 theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
@@ -526,13 +526,14 @@ theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ res
     (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hlen : code.length = c.length)
     (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length c)
     (hL : LabelsAt S (before ++ (code ++ rest)) before.length c)
-    {P : WellFormedLayout c → MachineData → Prop}
-    {Q : WellFormedLayout c → MachineData → MachineData → Prop}
-    (hspec : ∀ lc : WellFormedLayout c, @Kraken.FragmentSpec _ _ _ step1 c lc (P lc) (Q lc)) :
+    {ι : Type} {P : WellFormedLayout c → ι → MachineData → Prop}
+    {Q : WellFormedLayout c → ι → MachineData → MachineData → Prop}
+    (hspec : ∀ (lc : WellFormedLayout c) (g : ι),
+      @Kraken.FragmentSpec _ _ _ step1 c lc (P lc g) (Q lc g)) :
     ∃ lc : WellFormedLayout c,
       (∀ k ≤ c.length, c.toExecutable.addrOf k =
         (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
-      Link.RunsAt R before code rest (P lc) (Q lc) := by
+      ∀ g, Link.RunsAt R before code rest (P lc g) (Q lc g) := by
   letI lq : WellFormedLayout code :=
     @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
   have hN : IsNormal S c code := normal_unit himg hlen
@@ -565,9 +566,86 @@ theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ res
       cases hxd
   refine ⟨inducedWF c code hN, fun k hk => ?_, ?_⟩
   · exact (addrOf_induced hN k).symm.trans (addrOf_unit before code rest (by omega))
-  · exact Link.RunsAt.of_fragment R before code rest hbound
-      (fun s hs => runs_normal R hN hfree hfix' hS (hspec _) s hs)
+  · exact fun g => Link.RunsAt.of_fragment R before code rest hbound
+      (fun s hs => runs_normal R hN hfree hfix' hS (hspec _ g) s hs)
 
 end Bridge
+
+/-! ## The atomic block in its link unit -/
+
+section Block
+
+variable {S : SymMap} {img : Int → UInt8} (b : InlineBlock)
+
+/-- The block's code names only its own labels (`InlineSpec.closed`). -/
+theorem closed_prog : Program.usedLabels b.prog ⊆ Kraken.Program.labels b.prog :=
+  InlineSpec.closed b.path b.spec
+
+/-- The block reads no relocation (`resolverFreeB_prog`). -/
+theorem free_prog : ∀ d ∈ b.prog, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
+    @Directive.interp L R₁ d = @Directive.interp L R₂ d :=
+  resolverFree_of_resolverFreeB (InlineSpec.resolverFreeB_prog b.path b.spec)
+
+/-- The block's non-branch directives are their own normal forms (`normDir_prog`). -/
+theorem fix_prog : ∀ d ∈ b.prog, branchLabel? d = none → ∀ pc, normDir S pc d = d :=
+  fun d hd hb _ => normDir_prog b.path b.spec d hd hb
+
+variable {b} {W : Kraken.AArch64.Program} {i : Nat}
+
+/-- **`W` holds the block decoded** at `i`: directive `i + j` of `W` is the normal form of the
+block's directive `j` at its place. -/
+theorem block_resolved [Layout W] (himg : ImageMatchL S img W i b.prog) {j : Nat}
+    (hj : j < b.prog.length) : W[i + j]? = some (normDir S (pcOf W (i + j)) b.prog[j]) :=
+  himg.get hj
+
+/-- **The block's labels resolve to their places** in `W`, under `W`'s labels. -/
+theorem block_labels [WellFormedLayout W] (himg : ImageMatchL S img W i b.prog) {j : Nat}
+    {l : Kraken.Label} (hj : b.prog[j]? = some (.label l)) :
+    @Kraken.Labels.label! W.toExecutable.labels l = W.toExecutable.addrOf (i + j) :=
+  himg.label! hj
+
+/-- **The block's branches carry their displacements** in `W`: a branch to `l` at `j` holds
+there with target `pcOf W (i + j') - pcOf W (i + j)`, for `l`'s index `j'` in the block. -/
+theorem block_branch [Layout W] (himg : ImageMatchL S img W i b.prog)
+    (hL : LabelsAt S W i b.prog) {j : Nat} (hj : j < b.prog.length) {l : Kraken.Label}
+    (hb : branchLabel? b.prog[j] = some l) :
+    ∃ j', b.prog[j']? = some (.label l) ∧
+      W[i + j]? = some (withTarget b.prog[j] (disp (pcOf W (i + j)) (pcOf W (i + j')))) :=
+  himg.branch hL (closed_prog b) hj hb
+
+variable {before code rest : Kraken.AArch64.Program}
+
+/-- **The execution bridge for an atomic block** (`runs_unit`): every specification the block's
+code meets at every layout holds of the decoded image in its link unit, at the layout the
+image's place induces on the block. -/
+theorem block_runs (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
+    (hlen : code.length = b.prog.length)
+    (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length b.prog)
+    (hL : LabelsAt S (before ++ (code ++ rest)) before.length b.prog)
+    {ι : Type} {P : WellFormedLayout b.prog → ι → MachineData → Prop}
+    {Q : WellFormedLayout b.prog → ι → MachineData → MachineData → Prop}
+    (hspec : ∀ (lb : WellFormedLayout b.prog) (g : ι),
+      @Kraken.FragmentSpec _ _ _ step1 b.prog lb (P lb g) (Q lb g)) :
+    ∃ lb : WellFormedLayout b.prog,
+      (∀ k ≤ b.prog.length, b.prog.toExecutable.addrOf k =
+        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
+      ∀ g, Link.RunsAt R before code rest (P lb g) (Q lb g) :=
+  runs_unit R (free_prog b) (fix_prog b) (closed_prog b) hlen himg hL hspec
+
+/-- **A block contract holds of the decoded image**: a `Verified` contract whose code is the
+block's (`hV`), at the layout the image's place induces on it, for every ghost. -/
+theorem block_runs_verified {G : Type} (V : Verified G) (hV : V.prog = b.prog)
+    (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
+    (hlen : code.length = V.prog.length)
+    (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length V.prog)
+    (hL : LabelsAt S (before ++ (code ++ rest)) before.length V.prog) :
+    ∃ lv : WellFormedLayout V.prog,
+      (∀ k ≤ V.prog.length, V.prog.toExecutable.addrOf k =
+        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
+      ∀ g, Link.RunsAt R before code rest (V.pre lv g)
+        (fun s s' => V.post lv g s s' ∧ Clobbers.Agree V.clobbers s s') :=
+  runs_unit R (hV ▸ free_prog b) (hV ▸ fix_prog b) (hV ▸ closed_prog b) hlen himg hL V.spec
+
+end Block
 
 end AArch64Asm.Atomic.Bytes
