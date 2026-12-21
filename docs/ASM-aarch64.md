@@ -4094,6 +4094,22 @@ against GCC, predictions from the public variadic `classify`, a GCC oracle that 
 refusals without trusting the detector, and every unwind row of every generated function
 checked by `check_cfi.py`.
 
+## Untagged addresses
+
+Linux runs AArch64 user space with Top Byte Ignore, so the hardware ignores bits 56–63 of a data
+address. Kraken does not model this: a tagged address and its untagged form are different bytes in
+its memory. Every AArch64 memory theorem here therefore assumes that the Kraken state for a Linux
+process maps only addresses below `2^56`. Programs that form tagged pointers are outside the
+theorems, as Memory Tagging is.
+
+Kraken never adds an address to memory: a store writes bytes that are already mapped, and the
+UNKNOWN transitions move bytes between mapped and UNKNOWN memory. So the assumption is about the
+initial state. In every reachable state a separating conjunction is then separation on the
+hardware, and an access through a tagged address finds no mapped byte, so it faults, which every
+contract already excludes. A proof that each step preserves an untagged memory domain is planned
+on the Kraken fork. The exclusive and atomic steps keep their own untagged-address premises,
+because Kraken refuses exclusives through a tagged address.
+
 ## Frame and call proofs
 
 Milestone 19 proves every contract of "The contracts", as milestone 17 stated them, with one

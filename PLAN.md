@@ -1583,6 +1583,31 @@ default-NaN mode, saturating float-to-integer conversion, and
 assumes Linux's default FPCR (round to nearest even, no flush-to-zero,
 default-NaN off, traps disabled), and `docs/ASM-aarch64.md` says so.
 
+**Untagged addresses on AArch64.** Linux runs AArch64 user space with
+Top Byte Ignore: the hardware ignores bits 56–63 of a data address.
+Kraken does not model this. It treats a tagged address and its untagged
+form as different bytes, so a separating conjunction over raw addresses
+would not be separation on the hardware.
+
+- **The assumption.** Every AArch64 memory theorem assumes that the Kraken
+  state for a Linux process maps only addresses below `2^56`. Programs that
+  form tagged pointers are outside the theorems, as Memory Tagging already
+  is (see *Non-goals*). `docs/ASM-aarch64.md` says so.
+- **Why it suffices.** Kraken never adds an address to memory. A store
+  writes bytes that are already mapped, and the UNKNOWN transitions move
+  bytes between mapped and UNKNOWN memory. So an initial state with only
+  untagged addresses has only untagged addresses in every reachable state.
+  In such a state, separation is hardware separation, and an access
+  through a tagged address finds no mapped byte, so it faults, which every
+  contract already excludes.
+- **Turning it into a theorem.** Prove that every step preserves an
+  untagged memory domain (`MemUntagged`), on the Kraken fork. The
+  assumption is then only about the initial state.
+- **Premises that stay.** The exclusive and atomic steps keep their
+  untagged-address premises, because Kraken refuses tagged exclusives.
+- **x86-64.** It has no such gap: addresses are canonical and Linear
+  Address Masking is off, and `docs/ASM-x86_64.md` says so.
+
 ## Integration with the compiler core
 
 - **Early end-to-end check.** As soon as the compiler core's skeleton
