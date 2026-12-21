@@ -1124,7 +1124,8 @@ def g3 : List Case :=
 inside a pair) and not. -/
 def g4 : List Case :=
   [⟨caspX 0 1 0 1 2, .accept, "r1"⟩, ⟨caspX 0 1 0 1 0, .accept, "r6"⟩,
-   ⟨caspX 30 31 30 31 31, .accept, "r11"⟩, ⟨caspX 30 31 0 1 0, .accept, "r12"⟩,
+   ⟨caspX 30 31 30 31 31, .accept, "r11"⟩, ⟨caspX 30 31 30 31 30, .accept, "r11"⟩,
+   ⟨caspX 30 31 0 1 0, .accept, "r12"⟩,
    ⟨caspX 30 31 28 29 31, .accept, "r13"⟩, ⟨caspX 2 3 4 5 8, .accept, "r20"⟩,
    ⟨⟨.W32, .CASP .acquireRelease (wr 4) (wr 5) (wr 6) (wr 7) (base 4)⟩, .accept, ""⟩,
    ⟨caspX 0 1 2 5 4, .error nextDiag, "r5"⟩, ⟨caspX 2 2 4 5 8, .error nextDiag, "r8"⟩,
@@ -1186,7 +1187,7 @@ def atomicClasses : List String := rosterGroups.map (·.1)
 /-- Every roster case, with its class, in order. -/
 def roster : List (String × Case) := rosterGroups.flatMap fun (c, cs) => cs.map (c, ·)
 
-#guard roster.length == 153 + 15 + 20 + 10 + 4 + 6 && roster.length + boundaryLiterals.length ≤ 256
+#guard roster.length == 153 + 15 + 21 + 10 + 4 + 6 && roster.length + boundaryLiterals.length ≤ 256
 
 /-- The roster, in order. -/
 def genAtomic : Gen Unit := do
@@ -1874,16 +1875,17 @@ L1: the decoder on every word a review cited and on the dispatch neighbours, by 
 cases, by kernel `decide`. L3: the roster's completeness, the regression set and the printer's
 `.inst` predicate, by `#guard`. -/
 
-open AArch64Asm.Decode in
 /-- L1, the words the decoder must refuse. -/
-example : ∀ w ∈ [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd503305f,
+def l1Refused : List Nat := [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd503305f,
     0xd503309f, 0xd5033b9f, 0x483f7ffc, 0xd503309e, 0x88a00081, 0xf8a0c080, 0xf8a0c000,
     0xc8df83ff, 0xc81f03e2, 0xc8007c01, 0xc8c083df, 0x482500a4, 0xc81f03e3, 0xc8df03ff,
-    0x483f7bfc, 0x48a20104, 0xd5033fdf, 0xb8204041], decodeNat w = none := by decide
+    0x483f7bfc, 0x48a20104, 0xd5033fdf, 0xb8204041]
 
 open AArch64Asm.Decode in
+example : ∀ w ∈ l1Refused, decodeNat w = none := by decide
+
 /-- L1, the words the decoder must read, and as what. -/
-example : ∀ p ∈ ([(0xf8bfc2cc, ⟨.W64, .LDAPR (xr 12) (base 22)⟩),
+def l1Reads : List (Nat × Instr) := [(0xf8bfc2cc, ⟨.W64, .LDAPR (xr 12) (base 22)⟩),
     (0xf8bfc3e8, ⟨.W64, .LDAPR (xr 8) (base 31)⟩),
     (0x88a07c81, ⟨.W32, .CAS .plain (wr 0) (wr 1) (base 4)⟩), (0x48227d04, caspX 2 3 4 5 8),
     (0x48a27d04, ⟨.W32, .CASH .plain (wr 2) (wr 4) (base 8)⟩),
@@ -1891,7 +1893,10 @@ example : ∀ p ∈ ([(0xf8bfc2cc, ⟨.W64, .LDAPR (xr 12) (base 22)⟩),
     (0xd5033bbf, ⟨.W64, .DMB .ISH⟩), (0xd5033f5f, ⟨.W64, .CLREX⟩),
     (0xf8626820, ⟨.W64, .LDR (xr 0) (.addr ⟨rs .W64 1, .reg ⟨⟨.W64, xr 2⟩, ⟨.UXTX, .E0⟩⟩⟩)⟩),
     (0xa9000440, ⟨.W64, .STP (xr 0) (xr 1) ⟨rs .W64 2, .imm ⟨ci 0, none⟩⟩⟩),
-    (0xd503201f, ⟨.W64, .NOP⟩)] : List (Nat × Instr)), decodeNat p.1 = some p.2 := by decide
+    (0xd503201f, ⟨.W64, .NOP⟩)]
+
+open AArch64Asm.Decode in
+example : ∀ p ∈ l1Reads, decodeNat p.1 = some p.2 := by decide
 
 /-- L2: `ldapr x8, [sp]` needs `rcpc` (round 14's witnessed mutant accepted it under `[]`). -/
 example : (checkInstr [] ⟨.W64, .LDAPR (xr 8) (base 31)⟩) matches .error (.featureDisabled .rcpc) := by
@@ -1912,7 +1917,7 @@ example : (checkInstr [] ⟨.W64, .STXR (wr 0) (xr 1) (base 0)⟩) matches
 example : (checkInstr [] ⟨.W64, .LDXP (xr 1) (xr 1) (base 2)⟩) matches
     .error (.unencodable (.pairOverlap _)) := by decide
 
-/-- Every instruction a review cited (rounds 1 to 20), in Kraken's text: each is a roster case
+/-- Every instruction a review cited (rounds 1 to 21), in Kraken's text: each is a roster case
 or a literal of `boundaryLiterals` (`ldsetal x0, x1, [sp, #8]`, round 1, has no instruction:
 the base takes no offset). -/
 def citedTexts : List String :=
@@ -1922,7 +1927,7 @@ def citedTexts : List String :=
    "casp x0, x1, x2, x5, [x4]", "ldxp x1, x2, [x2]", "stxp w0, x1, x2, [x1]",
    "casp x0, x1, x0, x1, [x0]", "casp x2, x2, x4, x5, [x8]", "casp x0, x3, x4, x5, [x8]",
    "ldapr x0, [x1]", "casp x0, x0, x4, x4, [x8]", "clrex #0", "stxr w16, x16, [x1]",
-   "stxrb w0, w1, [x2]", "casp x30, xzr, x30, xzr, [sp]", "casp x30, xzr, x0, x1, [x0]",
+   "stxrb w0, w1, [x2]", "casp x30, xzr, x30, xzr, [sp]", "casp x30, xzr, x30, xzr, [x30]", "casp x30, xzr, x0, x1, [x0]",
    "dmb ish", "dsb ish", "casp x30, xzr, x28, x29, [sp]", "ldapr x8, [sp]",
    "casp x30, xzr, x4, x7, [x8]", "ldapr x12, [x22]", "casp x0, x1, x4, xzr, [sp]",
    "casp x0, x0, x0, x0, [sp]", "stxr wzr, x2, [sp]", "casp x4, x5, x10, x12, [x4]",
@@ -1930,12 +1935,24 @@ def citedTexts : List String :=
    "stxr wzr, x3, [sp]", "cash w2, w4, [x8]", "casp x3, x4, x6, x7, [x3]",
    "prfm plil3keep, [x22, wzr, sxtw #0]", "ldsmax w0, w1, [x2]"]
 
+/-- Every raw word a review cited (rounds 1 to 21): each is an L1 word, or the word of an
+accepted roster case. -/
+def citedWords : List Nat :=
+  [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd5033b9f, 0xd503309f,
+   0x483f7ffc, 0xd503309e, 0x88a00081, 0xf8a0c080, 0xf8a0c000, 0xf8bfc2cc, 0xc8df83ff,
+   0xc81f03e2, 0xc8c083df, 0xc8007c01, 0x482500a4, 0xc8df03ff, 0xc81f03e3, 0x48a20104,
+   0x483f7bfc, 0x48227d04, 0xf8bfcacc, 0x483e7fde]
+
 /-- The words Ubuntu's 2.42 `objdump` aborts on, which no roster word may be. -/
 def abortWords : List Nat := [0xdd8339bf, 0xdd833abf, 0xdd833bbf, 0xddc339bf, 0xddc33abf, 0xddc33bbf]
 
--- L3: every cited instruction is in the roster; the designated G1 entries are one per form;
+-- L3: every cited word is an L1 word or an accepted roster case's, every cited instruction
+-- is in the roster; the designated G1 entries are one per form;
 -- the printer writes `.inst` for exactly the G6 cases, with Kraken's text in the comment and
 -- the word of the case's fields; and no roster word is one `objdump` 2.42 aborts on.
+#guard citedWords.all fun w => l1Refused.contains w || l1Reads.any (·.1 == w) ||
+  roster.any fun (_, c) => c.expect == .accept &&
+    (match checkInstr allFeatures c.instr with | .ok a => readLe a.bytes == w | .error _ => false)
 #guard citedTexts.all fun t => roster.any (Print.instr ·.2.instr == t) || boundaryLiterals.any (·.1 == t)
 #guard g1.map (Form.ofInstr ·.instr) == Form.all.map some
 #guard roster.all fun (_, c) =>
@@ -2868,7 +2885,17 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       -- The word holds the sample's own operands, whatever the printer wrote.
       if exclusiveWord i.instr != some (readLe w) then
         failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w}, not the sample's fields {(exclusiveWord i.instr).map hex8}"
-  IO.println s!"a64-encoding-oracle: as gives the CONSTRAINED UNPREDICTABLE exclusives' {us.size} words from their own fields, and the decoder refuses each ({failures.size - f0} failures)"
+  -- Without `--fatal-warnings` too, `as`'s warning at each line is the case's own diagnostic.
+  let umsgs := messagesAt "unpredictable.s" (← IO.FS.readFile (dir / "unpredictable.err"))
+  let uCases := (atomicInsts (insts m seed)).filterMap fun (i, c) =>
+    match c.expect with | .warn _ d => some (i, d) | _ => none
+  if uCases.size != us.size then
+    failures := failures.push s!"{uCases.size} warned roster cases, but {us.size} lines of unpredictable.s"
+  for ((i, d), j) in uCases.zipIdx do
+    let here := umsgs.getD (refusedLine j) []
+    unless here.any fun (s, t) => s == "Warning" && (t.splitOn d).length > 1 do
+      failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): without --fatal-warnings, as says {here}, not Warning: {d}"
+  IO.println s!"a64-encoding-oracle: as gives the CONSTRAINED UNPREDICTABLE exclusives' {us.size} words from their own fields, with each case's warning, and the decoder refuses each ({failures.size - f0} failures)"
   -- Each refused roster case: `as`'s message at its line is its path's, `Error` for invalid
   -- operands and `Warning` for an overlap, with the case's diagnostic.
   let f1 := failures.size
