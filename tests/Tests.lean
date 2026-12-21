@@ -26,6 +26,7 @@ import A64TlsTests
 import A64LibAtomicTests
 import A64AtomicTests
 import A64AtomicLoopTests
+import A64AtomicWideTests
 import A64FrameTests
 import A64BlockTests
 import A64BuiltinTests
