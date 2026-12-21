@@ -570,3 +570,11 @@ jobs:
         # natively here (`atomics` and `lrcpc` required), the feature trap and its control under
         # qemu-user. Then the 8 known-bad fixtures, each its verdict and exit status.
         run: tests/aarch64/atomics/run.sh && tests/aarch64/atomics/run.sh fixtures
+      - name: "AArch64: ordering gate"
+        # tests/aarch64/atomics/litmus.sh (milestone 20, step 20.20a), the only gate for ordering:
+        # at 8 bytes, 5 message-passing and 4 store-buffering cases and their relaxed controls,
+        # 2^20 instances each on a fixed CPU pair, after litmus.c's known-answer passes. Any
+        # forbidden outcome fails; an insensitive SB control fails; an insensitive MP control is
+        # informational (the job summary says so); a case whose feature this CPU lacks is not
+        # evidence. Then the 7 known-bad fixtures, each its verdict and exit status.
+        run: tests/aarch64/atomics/litmus.sh && tests/aarch64/atomics/litmus.sh fixtures

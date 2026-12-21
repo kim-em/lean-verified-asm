@@ -21,9 +21,9 @@ The shared generator of the narrow atomics gates (milestone 20, step 20.20a;
   features its code needs (`Mapping.Shape.features`) and the byte offset of its first
   instruction that needs one (`Mapping.Shape.firstFeatureByte`, or -1). Both come from the shape table, which `checks_iff` and `firstFeatureByte_eq` prove are the
   checker's requirement and the code's offset; nothing here recomputes them from the text.
-* `litmus.s` and `litmus.txt`, for the ordering gate (the rest of step 20.20a, not yet in the
-  tree): the kernels of its 8-byte roster (`ltests`), each test's blocks `inlineBlock` requests
-  checked the same way.
+* `litmus.s` and `litmus.txt`, for the ordering gate (`tests/aarch64/atomics/litmus.sh` and
+  `litmus.c`): the kernels of its 8-byte roster and of its two relaxed controls (`ltests`), each
+  test's blocks `inlineBlock` requests checked the same way.
 
 Each family's key is in the roster (`families_legal`, by `decide`), and the generator requires
 the request it builds to have that key (`keyOf`) and to be accepted; otherwise it fails with
@@ -182,7 +182,8 @@ structure LTest where
   /-- The MP reader's accesses (before the data load). -/
   r : List LOp := []
 
-/-- The ordering roster at 8 bytes: five message-passing and four store-buffering cases. -/
+/-- The ordering roster at 8 bytes: five message-passing and four store-buffering cases, then the
+two relaxed controls. -/
 def ltests : List LTest := [
   { name := "mp.sl", mp := true, paths := [{}, { rcpc := true }],
     w := [⟨.store, .release⟩], r := [⟨.load, .acquire⟩] },
@@ -194,7 +195,11 @@ def ltests : List LTest := [
   { name := "sb.x", mp := false, paths := [{}, { lse := true }],
     w := [⟨.exchange, .seqCst⟩, ⟨.load, .seqCst⟩] },
   { name := "sb.f", mp := false, paths := [{}],
-    w := [⟨.store, .relaxed⟩, ⟨.fence, .seqCst⟩, ⟨.load, .relaxed⟩] }
+    w := [⟨.store, .relaxed⟩, ⟨.fence, .seqCst⟩, ⟨.load, .relaxed⟩] },
+  -- The matched relaxed controls, whose relaxed outcome is allowed: `str; str` / `ldr; ldr` and
+  -- `str; ldr`.
+  { name := "mp.plain", mp := true, paths := [{}], w := [⟨.store, .relaxed⟩], r := [⟨.load, .relaxed⟩] },
+  { name := "sb.plain", mp := false, paths := [{}], w := [⟨.store, .relaxed⟩, ⟨.load, .relaxed⟩] }
 ]
 
 /-- The kernels' role registers: on the location the thread stores (and the MP flag), and, for an
