@@ -2951,6 +2951,22 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The AArch64 atomics roster and shape table (milestone 20, step 20.20a, first part).**
+  Additive: no existing statement changes.
+  - New: `AArch64Asm.Atomic.Roster`, the legal requests as a finite roster of keys (942 narrow
+    keys on `baseline`, `rcpc` and `lse`, 154 16-byte keys on `baseline` and `lse`), C11
+    legality written independently (`C11.legal`, tied to `ordersOk` by `legal_keyOf`), path
+    projection (`prog_project`, `rosterPath`, `keyOf`), and the bridge to `inlineBlock`:
+    `roster_accepted` (a witness with each key is accepted) and `accepted_mem` (an accepted
+    request's key is in the roster, with the same code).
+  - New: `AArch64Asm.Atomic.Mapping`, the mapping as an independent table of whole-instruction
+    templates (`armShape`, `armShape16`), printed by `render`. Proved for every register and
+    label: selection (`shape_eq`, `shape16_eq`, `prog_eq`); `sc_load_ldar`, `nand_loop`,
+    `fence_domain`, `acq_rel_bits`, `lse_dst_real`; the checker accepts a valid block exactly
+    when it allows its shape's features (`checks_iff`, `accepted_checks`) and the first feature
+    instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
+    `clobbers_eq` (as sets of registers).
+  - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the

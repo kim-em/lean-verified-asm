@@ -10,15 +10,16 @@ public import AArch64Asm.Atomic.Code
 # Atomics on AArch64: the roster of requests
 
 The requests the checked constructor `inlineBlock` accepts, as a finite roster of keys, with
-its bridge to the constructor (milestone 20, step 20.20a). A **key** (`Key`, `Key16`) is what selects a block's code: the
-operation, its width, its memory orders and its path; the registers and labels a request also
-names do not select anything.
+its bridge to the constructor (milestone 20, step 20.20a). A **key** (`Key`, `Key16`) is what
+selects a block's code: the operation, its width, its memory orders and its path; the registers
+and labels a request also names do not select anything.
 
 * **Legality** (`C11.legal`, `C11.legal16`) is written from C11 7.17.7 here, independently of
   `Order.loadOk`, `storeOk` and `casOk`: a load is not release or acq_rel; a store is relaxed,
   release or seq_cst; a compare-exchange's failure order is not release or acq_rel and no
   stronger than its success order (the table `C11.casFailures`); the read-modify-writes and
-  fences take every order. `legal_keyOf` and `legal16_key16Of` tie it to the constructor's own check.
+  fences take every order. `legal_keyOf` and `legal16_key16Of` tie it to the constructor's own
+  check.
 * **The roster** (`roster`, `roster16`) is the legal keys: 942 narrow ones (314 on each of the
   three roster paths, `baseline`, `rcpc` and `lse`) and 154 16-byte ones (77 on each of
   `baseline` and `lse`). `mem_roster` and `mem_roster16` characterise membership.
@@ -429,8 +430,10 @@ theorem rosterPath_mem (p : Path) {s : InlineSpec} (hn : s.narrow = true) :
   obtain ⟨l, r⟩ := p
   cases s <;> simp only [InlineSpec.narrow, reduceCtorEq] at hn
   case fetchOp op _ _ _ _ _ _ _ =>
-    cases op <;> cases l <;> cases r <;> simp [rosterPath, Path.project, Path.meet, Path.reads, InlineSpec.narrow, narrowPaths]
-  all_goals cases l <;> cases r <;> simp [rosterPath, Path.project, Path.meet, Path.reads, InlineSpec.narrow, narrowPaths]
+    cases op <;> cases l <;> cases r <;>
+      simp [rosterPath, Path.project, Path.meet, Path.reads, InlineSpec.narrow, narrowPaths]
+  all_goals cases l <;> cases r <;>
+    simp [rosterPath, Path.project, Path.meet, Path.reads, InlineSpec.narrow, narrowPaths]
 
 /-- A 16-byte request's key path is a 16-byte roster path. -/
 theorem rosterPath_mem16 (p : Path) {s : InlineSpec} (hn : s.narrow = false) :
@@ -478,7 +481,8 @@ theorem witnessLabels_ok :
 /-- `Valid`, with its labels condition as the labels being distinct witness labels. -/
 def ValidAt (p : Path) (s : InlineSpec) : Prop :=
   s.ordersOk = true ∧ s.atomicRegs p ∧
-    ((s.labels p).Nodup ∧ ∀ l ∈ s.labels p, l ∈ witnessLabels) ∧ (s.caspPairs p).all Pair.even = true
+    ((s.labels p).Nodup ∧ ∀ l ∈ s.labels p, l ∈ witnessLabels) ∧
+    (s.caspPairs p).all Pair.even = true
 
 instance (p : Path) (s : InlineSpec) : Decidable (ValidAt p s) := by
   unfold ValidAt; infer_instance
@@ -489,7 +493,8 @@ theorem ValidAt.valid {p : Path} {s : InlineSpec} (h : ValidAt p s) : s.Valid p 
   exact List.all_eq_true.mpr fun l hl => hw l (h.2.2.1.2 l hl)
 
 set_option maxRecDepth 100000 in
-theorem roster_validAt : ∀ k ∈ roster, keyOf k.path (witness k) = k ∧ ValidAt k.path (witness k) := by
+theorem roster_validAt :
+    ∀ k ∈ roster, keyOf k.path (witness k) = k ∧ ValidAt k.path (witness k) := by
   decide +kernel
 
 set_option maxRecDepth 100000 in
@@ -497,24 +502,25 @@ theorem roster16_validAt :
     ∀ k ∈ roster16, key16Of k.path (witness16 k) = k ∧ ValidAt k.path (witness16 k) := by
   decide +kernel
 
-/-- **Every narrow roster key is accepted**, by a request with that key. -/
-theorem roster_accepted :
+/-- Every narrow roster key's witness has that key and is valid. -/
+theorem roster_valid :
     ∀ k ∈ roster, keyOf k.path (witness k) = k ∧ (witness k).Valid k.path :=
   fun k hk => ⟨(roster_validAt k hk).1, (roster_validAt k hk).2.valid⟩
 
-/-- **Every 16-byte roster key is accepted**, by a request with that key. -/
-theorem roster16_accepted :
+theorem roster16_valid :
     ∀ k ∈ roster16, key16Of k.path (witness16 k) = k ∧ (witness16 k).Valid k.path :=
   fun k hk => ⟨(roster16_validAt k hk).1, (roster16_validAt k hk).2.valid⟩
 
-/-- The same, as `inlineBlock` accepting the witness. -/
-theorem roster_inlineBlock {k : Key} (hk : k ∈ roster) :
-    ∃ b, inlineBlock k.path (witness k) = .ok b :=
-  (inlineBlock_isOk_iff _ _).mpr (roster_accepted k hk).2
+/-- **Every narrow roster key is accepted**, by a request with that key. -/
+theorem roster_accepted :
+    ∀ k ∈ roster, keyOf k.path (witness k) = k ∧ ∃ b, inlineBlock k.path (witness k) = .ok b :=
+  fun k hk => ⟨(roster_valid k hk).1, (inlineBlock_isOk_iff _ _).mpr (roster_valid k hk).2⟩
 
-theorem roster16_inlineBlock {k : Key16} (hk : k ∈ roster16) :
-    ∃ b, inlineBlock k.path (witness16 k) = .ok b :=
-  (inlineBlock_isOk_iff _ _).mpr (roster16_accepted k hk).2
+/-- **Every 16-byte roster key is accepted**, by a request with that key. -/
+theorem roster16_accepted :
+    ∀ k ∈ roster16,
+      key16Of k.path (witness16 k) = k ∧ ∃ b, inlineBlock k.path (witness16 k) = .ok b :=
+  fun k hk => ⟨(roster16_valid k hk).1, (inlineBlock_isOk_iff _ _).mpr (roster16_valid k hk).2⟩
 
 /-- **Every accepted narrow request's key is in the roster**, and its code is the code at the
 key's path. -/

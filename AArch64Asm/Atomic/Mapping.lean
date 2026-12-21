@@ -19,11 +19,27 @@ over role variables, transcribed from PLAN.md's AArch64 mapping (*Verified build
 `storeHalf`) are its own. `render` prints a shape with Kraken's constructors, sharing with
 `Code.lean` only the operand builders (`reg`, `zr`, `baseOf`, `at0`, `sh`).
 
-* **Selection** (`shape_eq`, `shape16_eq`): every request whose orders C11 allows has the code
-  of its key's shape, for all registers and labels. So every instruction, its operand
-  preparation, the base each access uses and every branch with its target is the table's.
-* **Corollaries** stated from the table alone: `sc_load_ldar`, `nand_loop`, `lse_dst_real`,
-  `fence_domain`, `acq_rel_bits`.
+* **Selection** (`shape_eq`, `shape16_eq`, both as `prog_eq` with `shapeOf`): every request
+  whose orders C11 allows has the code of its key's shape, for all registers and labels. So
+  every instruction, its operand preparation, the base each access uses (a compare-exchange's
+  mismatch write-back goes through `E`) and every branch with its target is the table's. The
+  proof is one `rfl` per operation, order, width and path.
+* **Corollaries** stated from the table alone: `sc_load_ldar` (a seq_cst load is `ldar` on
+  every path, `rcpc` included), `nand_loop`, `fence_domain`, `acq_rel_bits` (the ordering bits
+  of every access to the object are the order's halves, a compare-exchange's from its success
+  order, and a 16-byte load's have no release half) and `lse_dst_real`.
+* **Feature requirements** from the table, not from the path (`Line.features`,
+  `Shape.features`, `Shape.firstFeatureByte`): every printed instruction encodes under its
+  line's register conditions (`encode_renderLine`), which a valid request meets
+  (`regsOk_of_valid`); so the checker accepts a valid block exactly when it allows the
+  shape's features (`checks_iff`), always with the block's own path (`accepted_checks`), and
+  the byte offset of the first instruction that needs a feature is the shape's
+  (`firstFeatureByte_eq`).
+* **Roles and clobbers** (`Shape.roles`, `Shape.writes`, `Shape.setsFlags`,
+  `Shape.exclusive`): `roles_eq` and `clobbers_eq` give a block's role registers and
+  clobbered registers as the shape's, as sets (the lists' order is `Code.lean`'s), and its
+  flags and monitor clobbers exactly. `Shape.backEdge` is whether a branch targets an earlier
+  label; it is a fact about the control flow, apart from a contract's proof kind.
 -/
 
 @[expose] public section
@@ -168,14 +184,17 @@ def armShape (k : Key) : Shape :=
     | .relaxed => [.ldr w (.x .Res) (.x .A)]
     | .consume | .acquire =>
       if k.path.rcpc then [.ldapr w (.x .Res) (.x .A)] else [.ldar w (.x .Res) (.x .A)]
+    -- seq_cst (release and acq_rel are not load orders)
     | _ => [.ldar w (.x .Res) (.x .A)]
   | .store, some w =>
     match k.order with
     | .relaxed => [.str w (.x .V) (.x .A)]
+    -- release and seq_cst (consume, acquire and acq_rel are not store orders)
     | _ => [.stlr w (.x .V) (.x .A)]
   | .exchange, some w =>
     if k.path.lse then [.amo w .SWP a r (.x .V) (.x .Res) (.x .A)]
-    else [.label .R, .ldx w a (.x .Res) (.x .A), .stx w r (.x .St) (.x .V) (.x .A), .cbnz (.x .St) .R]
+    else
+      [.label .R, .ldx w a (.x .Res) (.x .A), .stx w r (.x .St) (.x .V) (.x .A), .cbnz (.x .St) .R]
   | .fetch op, some w =>
     let loop := [.label .R, .ldx w a (.x .Res) (.x .A)] ++ rmwOps w op ++
       [.stx w r (.x .St) (.x .Tmp) (.x .A), .cbnz (.x .St) .R]
@@ -190,9 +209,9 @@ def armShape (k : Key) : Shape :=
     else loop
   | .casStrong, some w | .casWeak, some w =>
     if k.path.lse then
-      [.ldr w (.x .Exp) (.x .E), .mov (rw w) (.x .Obs) (.x .Exp), .cas w a r (.x .Obs) (.x .D) (.x .A),
-        .cmp w (.x .Obs) (.x .Exp), .cset (.x .Res), .bcond .EQ .Z, .str w (.x .Obs) (.x .E),
-        .label .Z]
+      [.ldr w (.x .Exp) (.x .E), .mov (rw w) (.x .Obs) (.x .Exp),
+        .cas w a r (.x .Obs) (.x .D) (.x .A), .cmp w (.x .Obs) (.x .Exp), .cset (.x .Res),
+        .bcond .EQ .Z, .str w (.x .Obs) (.x .E), .label .Z]
     else
       [.ldr w (.x .Exp) (.x .E), .label .R, .ldx w a (.x .Obs) (.x .A), .cmp w (.x .Obs) (.x .Exp),
         .bcond .NE .F, .stx w r (.x .St) (.x .D) (.x .A),
@@ -201,14 +220,16 @@ def armShape (k : Key) : Shape :=
 
 /-- The 16-byte update `Tmp := Res op V`. -/
 def rmwOps16 : RmwOp → Shape
-  | .add => [.alu .adds .W64 (.lo .Tmp) (.lo .Res) (.lo .V), .alu .adc .W64 (.hi .Tmp) (.hi .Res) (.hi .V)]
-  | .sub => [.alu .subs .W64 (.lo .Tmp) (.lo .Res) (.lo .V), .alu .sbc .W64 (.hi .Tmp) (.hi .Res) (.hi .V)]
-  | .and => [.alu .and .W64 (.lo .Tmp) (.lo .Res) (.lo .V), .alu .and .W64 (.hi .Tmp) (.hi .Res) (.hi .V)]
-  | .or => [.alu .orr .W64 (.lo .Tmp) (.lo .Res) (.lo .V), .alu .orr .W64 (.hi .Tmp) (.hi .Res) (.hi .V)]
-  | .xor => [.alu .eor .W64 (.lo .Tmp) (.lo .Res) (.lo .V), .alu .eor .W64 (.hi .Tmp) (.hi .Res) (.hi .V)]
-  | .nand =>
-    [.alu .and .W64 (.lo .Tmp) (.lo .Res) (.lo .V), .alu .and .W64 (.hi .Tmp) (.hi .Res) (.hi .V),
-      .mvn .W64 (.lo .Tmp) (.lo .Tmp), .mvn .W64 (.hi .Tmp) (.hi .Tmp)]
+  | .add => halves .adds .adc
+  | .sub => halves .subs .sbc
+  | .and => halves .and .and
+  | .or => halves .orr .orr
+  | .xor => halves .eor .eor
+  | .nand => halves .and .and ++ [.mvn .W64 (.lo .Tmp) (.lo .Tmp), .mvn .W64 (.hi .Tmp) (.hi .Tmp)]
+where
+  /-- `Tmp.lo := Res.lo opLo V.lo; Tmp.hi := Res.hi opHi V.hi`. -/
+  halves (opLo opHi : Alu) : Shape :=
+    [.alu opLo .W64 (.lo .Tmp) (.lo .Res) (.lo .V), .alu opHi .W64 (.hi .Tmp) (.hi .Res) (.hi .V)]
 
 /-- `mov d, s` on both halves. -/
 def movPair (d s : Role) : Shape := [.mov .W64 (.lo d) (.lo s), .mov .W64 (.hi d) (.hi s)]
@@ -230,11 +251,13 @@ def armShape16 (k : Key16) : Shape :=
   match k.op with
   | .load =>
     if k.path.lse then [.casp a false .Res .Res (.x .A)]
-    else [.label .R, .ldxp a (some (.lo .Res)) (.hi .Res) (.x .A), .stxp false (.x .St) .Res (.x .A),
-      .cbnz (.x .St) .R]
+    else
+      [.label .R, .ldxp a (some (.lo .Res)) (.hi .Res) (.x .A),
+        .stxp false (.x .St) .Res (.x .A), .cbnz (.x .St) .R]
   | .store =>
     if k.path.lse then caspLoop a r .Obs .V []
-    else [.label .R, .ldxp a none (.hi .Obs) (.x .A), .stxp r (.x .St) .V (.x .A), .cbnz (.x .St) .R]
+    else
+      [.label .R, .ldxp a none (.hi .Obs) (.x .A), .stxp r (.x .St) .V (.x .A), .cbnz (.x .St) .R]
   | .exchange =>
     if k.path.lse then caspLoop a r .Res .V []
     else [.label .R, .ldxp a (some (.lo .Res)) (.hi .Res) (.x .A), .stxp r (.x .St) .V (.x .A),
@@ -245,8 +268,8 @@ def armShape16 (k : Key16) : Shape :=
       [.stxp r (.x .St) .Tmp (.x .A), .cbnz (.x .St) .R]
   | .casStrong | .casWeak =>
     if k.path.lse then
-      [.ldp .Exp (.x .E)] ++ movPair .Obs .Exp ++ [.casp a r .Obs .D (.x .A)] ++ cmpPair .Obs .Exp ++
-        [.cset (.x .Res), .bcond .EQ .Z, .stp .Obs (.x .E), .label .Z]
+      [.ldp .Exp (.x .E)] ++ movPair .Obs .Exp ++ [.casp a r .Obs .D (.x .A)] ++
+        cmpPair .Obs .Exp ++ [.cset (.x .Res), .bcond .EQ .Z, .stp .Obs (.x .E), .label .Z]
     else
       [.ldp .Exp (.x .E), .label .R, .ldxp a (some (.lo .Obs)) (.hi .Obs) (.x .A)] ++
         cmpPair .Obs .Exp ++
@@ -332,8 +355,10 @@ def renderLine (ρ : RoleRegs) (L : Labels) : Line → Directive
     | .b8, true => ins (.STLXR (reg .W32 (ρ.get st)) (reg .W64 (ρ.get t)) (baseOf (ρ.get b)))
   | .amo w op a r s t b =>
     match w with
-    | .b1 => ins (.ATOMICB op (sfx a r) (reg .W32 (ρ.get s)) (reg .W32 (ρ.get t)) (baseOf (ρ.get b)))
-    | .b2 => ins (.ATOMICH op (sfx a r) (reg .W32 (ρ.get s)) (reg .W32 (ρ.get t)) (baseOf (ρ.get b)))
+    | .b1 =>
+      ins (.ATOMICB op (sfx a r) (reg .W32 (ρ.get s)) (reg .W32 (ρ.get t)) (baseOf (ρ.get b)))
+    | .b2 =>
+      ins (.ATOMICH op (sfx a r) (reg .W32 (ρ.get s)) (reg .W32 (ρ.get t)) (baseOf (ρ.get b)))
     | .b4 => ins (.ATOMIC op (sfx a r) (reg .W32 (ρ.get s)) (reg .W32 (ρ.get t)) (baseOf (ρ.get b)))
     | .b8 => ins (.ATOMIC op (sfx a r) (reg .W64 (ρ.get s)) (reg .W64 (ρ.get t)) (baseOf (ρ.get b)))
   | .cas w a r c n b =>
@@ -429,7 +454,8 @@ def labelsOf : InlineSpec → Labels
   | .fetchOp16 _ _ _ _ _ _ _ _ retry => fun _ => retry
   | .compareExchange _ _ _ _ _ _ _ _ _ _ _ retry fail done =>
     fun | .R => retry | .F => fail | .Z => done
-  | .compareExchange16 _ _ _ _ _ _ _ _ _ _ _ retry done => fun | .R => retry | .F => done | .Z => done
+  | .compareExchange16 _ _ _ _ _ _ _ _ _ _ _ retry done =>
+    fun | .R => retry | .F => done | .Z => done
   | _ => fun _ => ""
 
 /-! ## Selection -/
@@ -537,7 +563,8 @@ def realOperands : Directive → Bool
   | .instr ⟨_, .CASP _ (.low (.reg _) _) (.low (.reg _) _) (.low (.reg _) _) (.low (.reg _) _) _⟩ =>
     true
   | .instr ⟨_, .ATOMIC ..⟩ | .instr ⟨_, .ATOMICB ..⟩ | .instr ⟨_, .ATOMICH ..⟩
-  | .instr ⟨_, .CAS ..⟩ | .instr ⟨_, .CASB ..⟩ | .instr ⟨_, .CASH ..⟩ | .instr ⟨_, .CASP ..⟩ => false
+  | .instr ⟨_, .CAS ..⟩ | .instr ⟨_, .CASB ..⟩ | .instr ⟨_, .CASH ..⟩
+  | .instr ⟨_, .CASP ..⟩ => false
   | _ => true
 
 theorem render_realOperands (sh : Shape) (ρ : RoleRegs) (L : Labels) :
@@ -724,7 +751,7 @@ theorem free_of_access :
 role registers' distinctness and the `casp` pairs' evenness. -/
 local macro "regs_simp" : tactic =>
   `(tactic| (simp only [shapeOf, InlineSpec.narrow, keyOf, key16Of, rosterPath, Path.project,
-      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, caspLoop, movPair, cmpPair,
+      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, rmwOps16.halves, caspLoop, movPair, cmpPair,
       Line.regsOk, RoleRegs.get, rolesOf, List.mem_cons, List.mem_append, List.cons_append,
       List.nil_append, forall_eq_or_imp, List.not_mem_nil, false_imp_iff, imp_self, implies_true,
       and_true, true_and, Bool.and_true, Bool.true_and, Bool.not_true, Bool.not_false,
@@ -880,7 +907,7 @@ theorem access_shape (w : Width) (o : Order) (f : Option Order) (p : Path) :
 /-- The simplification set of `roles_clobbers`. -/
 local macro "mem_simp" : tactic =>
   `(tactic| (simp only [shapeOf, InlineSpec.narrow, keyOf, key16Of, rosterPath, Path.project,
-      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, caspLoop, movPair, cmpPair,
+      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, rmwOps16.halves, caspLoop, movPair, cmpPair,
       Shape.roles, Shape.writes, Shape.setsFlags, Shape.exclusive, Line.regs, Line.writes,
       Line.setsFlags, Line.exclusive, Option.toList, RoleRegs.get, rolesOf, InlineSpec.roles,
       InlineSpec.inputs, InlineSpec.outputs, InlineSpec.clobbers, InlineSpec.setsFlags,
@@ -904,7 +931,8 @@ theorem roles_clobbers (p : Path) (s : InlineSpec) :
   obtain ⟨lse, rcpc⟩ := p
   cases s
   case load w o a d =>
-    obtain ⟨⟨l, hl, hr, hw, hf, he⟩, -⟩ := access_shape w o none (rosterPath ⟨lse, rcpc⟩ (.load w o a d))
+    obtain ⟨⟨l, hl, hr, hw, hf, he⟩, -⟩ :=
+      access_shape w o none (rosterPath ⟨lse, rcpc⟩ (.load w o a d))
     simp only [shapeOf, InlineSpec.narrow, keyOf, ite_true, hl, Shape.roles, Shape.writes,
       Shape.setsFlags, Shape.exclusive, List.flatMap_cons, List.flatMap_nil, List.append_nil, hr,
       hw, List.any_cons, List.any_nil, hf, he]
@@ -922,7 +950,8 @@ theorem roles_clobbers (p : Path) (s : InlineSpec) :
         InlineSpec.clobbers] <;> grind
   case fence o =>
     obtain ⟨-, -, hr, hf, he⟩ := access_shape .b8 o none (rosterPath ⟨lse, rcpc⟩ (.fence o))
-    have hw : (armShape ⟨.fence, none, o, none, rosterPath ⟨lse, rcpc⟩ (.fence o)⟩).writes = [] := by
+    have hw :
+        (armShape ⟨.fence, none, o, none, rosterPath ⟨lse, rcpc⟩ (.fence o)⟩).writes = [] := by
       cases o <;> rfl
     simp only [shapeOf, InlineSpec.narrow, keyOf, ite_true, hr, hw, hf, he]
     refine ⟨?_, ?_, rfl, rfl, rfl, rfl⟩ <;> simp [InlineSpec.roles, InlineSpec.inputs,
