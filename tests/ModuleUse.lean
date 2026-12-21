@@ -43,6 +43,7 @@ meta import Kraken.X64.PrintATT
 meta import X86Asm.Feasibility.JumpTable
 meta import X86Asm.Feasibility.ConstPool
 meta import X86Asm.Interface
+meta import AArch64Asm.Atomic.Code
 
 /-!
 # Using the feasibility contracts from a downstream `module`
@@ -562,5 +563,184 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRuleP cfg
     h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own K Pre
       Mres Jk Qk
   trivial
+
+/-! ## The milestone-20 entry points, from a downstream module (step 20.24)
+
+The atomic and thread-local entry points of the parity table, and the differences its rows
+record (`tests/parity.txt`, "Atomics" and "Thread-local access"), checked on each architecture:
+the 16-byte default, the libatomic size check, the success flag's width, zero-extension, the
+16-byte store's result, the `FinFail` rely of AArch64's retry loops, and `Tls.model` under
+`pic`. -/
+
+/-! ### x86-64 -/
+
+-- The checked constructors: a 4-byte load is accepted; a 16-byte load is opt-in (`inline16`),
+-- the default 16-byte access being the libatomic call.
+example : (X86Asm.Atomic.load .W32 ⟨.rdi, 0⟩ .rax matches .ok _) = true := by decide
+example : (X86Asm.Atomic.load16 ⟨.rdi, 0⟩ matches .error _) = true := by decide
+example : (X86Asm.Atomic.load16 ⟨.rdi, 0⟩ (inline16 := true) matches .ok _) = true := by decide
+-- A generic libatomic load of 3 bytes; the size check accepts `n = 0` and the inline sizes.
+example : (X86Asm.Atomic.libCall (.load 3 ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ .seqCst) matches .ok _) = true := by
+  decide
+example : ((X86Asm.Atomic.LibSpec.load 0 ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ .seqCst).sizeOk,
+    (X86Asm.Atomic.LibSpec.load 4 ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ .seqCst).sizeOk) = (true, true) := by decide
+-- A load merges the value into the destination's low bits (`mergeLow`).
+example (w : Width) (a : X86Asm.Block.Addr) (dst : Reg64) (l) (g : X86Asm.Atomic.CellG w)
+    (s s' : MachineData) (h : (X86Asm.Atomic.loadV w a dst).post l g s s') :
+    s'.regs.get64 dst = X86Asm.mergeLow w (s.regs.get64 dst) g.v := h.1
+-- Compare-exchange's flag is the result register's low byte (`setcc`).
+example (w : Width) (a e : X86Asm.Block.Addr) (des res : Reg64) (d : Kraken.Label)
+    (hr : X86Asm.Atomic.CasRegs a e des res) (l) (g : X86Asm.Atomic.CasG w) (s s' : MachineData)
+    (h : (X86Asm.Atomic.casV w a e des res d hr).post l g s s') :
+    ∃ ok : Bool, s'.regs.get64 res = X86Asm.mergeLow .W8 (s.regs.get64 res)
+      (BitVec.ofNat 8 ok.toNat) := by
+  obtain ⟨ok, _, h, _⟩ := h; exact ⟨ok, h⟩
+-- The shared 16-byte store/exchange block also returns the old pair in `%rdx:%rax`.
+example (a : X86Asm.Block.Addr) (r : Kraken.Label) (hr) (l) (g : X86Asm.Atomic.Cell16G)
+    (s s' : MachineData) (h : (X86Asm.Atomic.store16V a r hr).post l g s s') :
+    X86Asm.Atomic.pair (s'.regs.get64 .rdx) (s'.regs.get64 .rax) = g.v := h.2
+-- The 16-byte compare-exchange's flag is also the result register's low byte.
+example (a e : X86Asm.Block.Addr) (res : Reg64) (d : Kraken.Label) (hr) (l)
+    (g : X86Asm.Atomic.Cas16G) (s s' : MachineData)
+    (h : (X86Asm.Atomic.cas16V a e res d hr).post l g s s') :
+    ∃ ok : Bool, s'.regs.get64 res = X86Asm.mergeLow .W8 (s.regs.get64 res)
+      (BitVec.ofNat 8 ok.toNat) := by
+  obtain ⟨ok, _, h, _⟩ := h; exact ⟨ok, h⟩
+-- `Tls.model` under `pic`, for a name that is not preemptible: local-dynamic. A local-exec
+-- access in a PIE, and an initial-exec one (an undefined, so preemptible, name), with no
+-- scratch register.
+example : X86Asm.Tls.model .pic [] "x" = .localDynamic := by decide
+example : (match X86Asm.Tls.address .pie [] "x" .rax with
+    | .ok a => a.model == .localExec && !a.isCall | .error _ => false) = true := by decide
+example : (match X86Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x" .rax with
+    | .ok a => a.model == .initialExec && a.clobbers.gprs == [.rax] | .error _ => false) =
+    true := by decide
+
+/-! ### AArch64 -/
+
+-- A 16-byte load is inline on every path (`#guard`: `labelsOk`'s `String.startsWith` does not
+-- reduce in a downstream module).
+#guard (AArch64Asm.Atomic.inlineBlock .baseline
+  (.load16 .seqCst .X0 ⟨.X2, .X3⟩ .X4 ".Lr")).toBool
+#guard (AArch64Asm.Atomic.inlineBlock { lse := true }
+  (.load16 .seqCst .X0 ⟨.X2, .X3⟩ .X4 ".Lr")).toBool
+-- With `rcpc`, an acquire load is `ldapr`; without it, `ldar` (`Path.ofFeatures`).
+example : (AArch64Asm.Atomic.InlineSpec.load .b4 .acquire .X1 .X0).prog
+    (AArch64Asm.Atomic.Path.ofFeatures [.rcpc]) = [AArch64Asm.Atomic.ldaprW .b4 .X0 .X1] := rfl
+example : (AArch64Asm.Atomic.InlineSpec.load .b4 .acquire .X1 .X0).prog
+    (AArch64Asm.Atomic.Path.ofFeatures []) = [AArch64Asm.Atomic.ldarW .b4 .X0 .X1] := rfl
+-- libatomic: a generic call is accepted, a `fetch_op` refused; the size check refuses `n = 0`
+-- and the inline sizes.
+example : (AArch64Asm.Atomic.libCall (.call (.load 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .seqCst)) matches .ok _) =
+    true := by decide
+example : (AArch64Asm.Atomic.libCall (.fetchOp .add 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩ ⟨.SP, 16⟩ .seqCst)
+    matches .error _) = true := by decide
+example : ((AArch64Asm.Atomic.LibSpec.load 0 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .seqCst).sizeOk,
+    (AArch64Asm.Atomic.LibSpec.load 4 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .seqCst).sizeOk) = (false, false) := by
+  decide
+-- A load zero-extends the value (`LoadPost`).
+example (p : AArch64Asm.Atomic.Path) (w : AArch64Asm.Atomic.Width) (o : AArch64Asm.Atomic.Order)
+    (a dst : Kraken.AArch64.XReg) (hv) (l) (g : AArch64Asm.Atomic.CellG w.mem)
+    (s s' : Kraken.AArch64.MachineData)
+    (h : (AArch64Asm.Atomic.loadV p w o a dst hv).post l g s s') :
+    AArch64Asm.Atomic.xval s' dst = g.v.setWidth 64 := h.1
+-- Compare-exchange's flag is the whole result register, 0 or 1 (`CasPost`).
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = true) (w : AArch64Asm.Atomic.Width)
+    (so fo : AArch64Asm.Atomic.Order) (a e des exp obs st res : Kraken.AArch64.XReg)
+    (r f d : Kraken.Label) (hv) (l) (g : AArch64Asm.Atomic.CasG w.mem)
+    (s s' : Kraken.AArch64.MachineData)
+    (h : (AArch64Asm.Atomic.casV p hp w so fo a e des exp obs st res r f d hv).post l g s s') :
+    ∃ ok : Bool, AArch64Asm.Atomic.xval s' res = BitVec.ofNat 64 ok.toNat := by
+  obtain ⟨ok, _, h, _⟩ := h; exact ⟨ok, h⟩
+-- The weak compare-exchange admits a spurious failure: the expected value matches, the flag is
+-- 0, and both cells keep the current value.
+example (w : Kraken.AArch64.MemWidth) (A E : BitVec 64) (v d : BitVec w.bits) (F : DataMem → Prop)
+    (m : DataMem)
+    (h : m =⋆ AArch64Asm.Atomic.Cell w A v ⋆ AArch64Asm.Atomic.Cell w E v ⋆ F) :
+    AArch64Asm.Atomic.CasResultWeak w A E v v d F false m :=
+  .inr ⟨rfl, rfl, h⟩
+-- The 16-byte compare-exchange's flag is the whole result register too (`Cas16Post`), on both
+-- paths.
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = true) (weak : Bool)
+    (so fo : AArch64Asm.Atomic.Order) (a e : Kraken.AArch64.XReg)
+    (des exp obs new : AArch64Asm.Atomic.Pair) (st res : Kraken.AArch64.XReg)
+    (r d : Kraken.Label) (hv) (l) (g : AArch64Asm.Atomic.CasG .W128)
+    (s s' : Kraken.AArch64.MachineData)
+    (h : (AArch64Asm.Atomic.compareExchange16V p hp weak so fo a e des exp obs new st res r d
+      hv).post l g s s') :
+    ∃ ok : Bool, AArch64Asm.Atomic.xval s' res = BitVec.ofNat 64 ok.toNat := by
+  obtain ⟨ok, _, h, _⟩ := h; exact ⟨ok, h⟩
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = false) (weak : Bool)
+    (so fo : AArch64Asm.Atomic.Order) (a e : Kraken.AArch64.XReg)
+    (des exp obs new : AArch64Asm.Atomic.Pair) (st res : Kraken.AArch64.XReg)
+    (r d : Kraken.Label) (hv) (l) (g : AArch64Asm.Atomic.CasG .W128)
+    (s : Kraken.AArch64.MachineData) (t : Kraken.AArch64.MachineState)
+    (h : (AArch64Asm.Atomic.compareExchange16P p hp weak so fo a e des exp obs new st res r d
+      hv).post l g s t) :
+    ∃ ok : Bool, AArch64Asm.Atomic.xval t.data res = BitVec.ofNat 64 ok.toNat := by
+  obtain ⟨ok, _, h, _⟩ := h; exact ⟨ok, h⟩
+-- The 16-byte store promises the update alone; the exchange also the old pair.
+example (g : AArch64Asm.Atomic.CellG .W128) (a : Kraken.AArch64.XReg)
+    (src res : AArch64Asm.Atomic.Pair) (s s' : Kraken.AArch64.MachineData) :
+    AArch64Asm.Atomic.Store16Post g a src s s' =
+      (s'.dmem =⋆ AArch64Asm.Atomic.Cell .W128 (AArch64Asm.Atomic.xval s a)
+        (AArch64Asm.Atomic.pval s src) ⋆ g.F) ∧
+    AArch64Asm.Atomic.Exchange16Post g a src res s s' =
+      ((s'.dmem =⋆ AArch64Asm.Atomic.Cell .W128 (AArch64Asm.Atomic.xval s a)
+        (AArch64Asm.Atomic.pval s src) ⋆ g.F) ∧ AArch64Asm.Atomic.pval s' res = g.v) :=
+  ⟨rfl, rfl⟩
+-- and the values' postconditions are those predicates, on both paths.
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = true) (o : AArch64Asm.Atomic.Order)
+    (a : Kraken.AArch64.XReg) (src obs cpy : AArch64Asm.Atomic.Pair) (st : Kraken.AArch64.XReg)
+    (r : Kraken.Label) (hv) (l) (g : AArch64Asm.Atomic.CellG .W128)
+    (s s' : Kraken.AArch64.MachineData) :
+    (AArch64Asm.Atomic.store16V p hp o a src obs cpy st r hv).post l g s s' =
+      AArch64Asm.Atomic.Store16Post g a src s s' := rfl
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = false) (o : AArch64Asm.Atomic.Order)
+    (a : Kraken.AArch64.XReg) (src res cpy : AArch64Asm.Atomic.Pair) (st : Kraken.AArch64.XReg)
+    (r : Kraken.Label) (hv) (l) (g : AArch64Asm.Atomic.CellG .W128)
+    (s : Kraken.AArch64.MachineData) (t : Kraken.AArch64.MachineState) :
+    (AArch64Asm.Atomic.exchange16P p hp o a src res cpy st r hv).post l g s t =
+      AArch64Asm.Atomic.Exchange16Post g a src res s t.data := rfl
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = false) (o : AArch64Asm.Atomic.Order)
+    (a : Kraken.AArch64.XReg) (src obs cpy : AArch64Asm.Atomic.Pair) (st : Kraken.AArch64.XReg)
+    (r : Kraken.Label) (hv) (l) (g : AArch64Asm.Atomic.CellG .W128)
+    (s : Kraken.AArch64.MachineData) (t : Kraken.AArch64.MachineState) :
+    (AArch64Asm.Atomic.store16P p hp o a src obs cpy st r hv).post l g s t =
+      AArch64Asm.Atomic.Store16Post g a src s t.data := rfl
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = true) (o : AArch64Asm.Atomic.Order)
+    (a : Kraken.AArch64.XReg) (src res cpy : AArch64Asm.Atomic.Pair) (st : Kraken.AArch64.XReg)
+    (r : Kraken.Label) (hv) (l) (g : AArch64Asm.Atomic.CellG .W128)
+    (s s' : Kraken.AArch64.MachineData) :
+    (AArch64Asm.Atomic.exchange16V p hp o a src res cpy st r hv).post l g s s' =
+      AArch64Asm.Atomic.Exchange16Post g a src res s s' := rfl
+-- The baseline exchange is `Progressing`: every run whose store-exclusives fail finitely often
+-- (`FinFail`, the rely) reaches its stop.
+example (p : AArch64Asm.Atomic.Path) (hp : p.lse = false) (w : AArch64Asm.Atomic.Width)
+    (o : AArch64Asm.Atomic.Order) (a src res st : Kraken.AArch64.XReg) (r : Kraken.Label) (hv)
+    (R : VerifiedAsm.ResolverMachine.Resolver AArch64Asm.machine) (l)
+    (g : AArch64Asm.Atomic.CellG w.mem) (s₀ : Kraken.AArch64.MachineData)
+    (hs : (AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).pre l g s₀) :
+    ∀ x : VerifiedAsm.Run AArch64Asm.machine
+        ((AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).exe l R)
+        ((AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).stop l g)
+        ⟨s₀, VerifiedAsm.addrIn (AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).prog l 0⟩,
+      x.FinFail →
+        ∃ n, (AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).stop l g (x.st n) :=
+  (AArch64Asm.Atomic.exchangeP p hp w o a src res st r hv).live (R := R) trivial l g hs
+-- `Tls.model` under `pic`, for a name that is not preemptible: the descriptor (`model_pic`;
+-- AArch64 has no local-dynamic sequence). A local-exec access in a PIE.
+example : AArch64Asm.Tls.model .pic [] "x" = .generalDynamic := by decide
+example : AArch64Asm.Tls.model .pic [] "x" = .generalDynamic :=
+  (AArch64Asm.Tls.model_pic [] "x" false rfl).trans rfl
+example : (match AArch64Asm.Tls.address .pie [] "x" .X0 .X1 with
+    | .ok a => a.model == .localExec && !a.isCall | .error _ => false) = true := by decide
+-- Initial-exec reads the thread pointer into the scratch `tmp`, a clobber, which must differ
+-- from `dst`.
+example : (match AArch64Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x" .X0 .X1 with
+    | .ok a => a.model == .initialExec && a.clobbers.xregs == [.X0, .X1] | .error _ => false) =
+    true := by decide
+example : (AArch64Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x" .X0 .X0
+    matches .error _) = true := by decide
 
 end ParityUse

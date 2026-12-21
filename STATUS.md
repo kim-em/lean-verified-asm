@@ -2987,6 +2987,25 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **Architecture parity for the atomics and thread-local storage (milestone 20, step 20.24).**
+  Additive: no proved statement changes.
+  - `tests/parity.txt` gains 217 rows (318 in all; 48 new `differs:` rows, 89 AArch64-only and
+    58 x86-64-only): the cells, ghosts and named postconditions, the checked constructors and
+    their routes, the `Verified` and `Progressing` values and the code contracts behind them,
+    the libatomic requests, calls, call-boundary theorems and callee contracts, and the rest of
+    `Tls.*` with the dynamic models' contracts and call predicates. The recorded differences
+    include the success flag's width (x86-64's low byte, AArch64's whole register),
+    zero-extension (`mergeLow` against `setWidth 64`), x86-64's opt-in inline 16-byte blocks
+    (`inline16`) against AArch64's always-inline ones, the 16-byte store's result,
+    `LibSpec.sizeOk` (AArch64 alone refuses `n = 0` and the inline sizes), AArch64's scratch
+    `tmp`, and `Tls.model` under `pic` (`Tls.model_pic`).
+  - `scripts/Parity.lean` prints each signature on one line (the printer's breaks in a
+    statement's `have` and `let` bindings become spaces), refusing a `«…»` name with a line break,
+    which that would change.
+  - `tests/ModuleUse.lean` checks each recorded difference on both architectures;
+    `tests/ParityShape.lean`'s consumer takes the libatomic constructor and the TLS address
+    function, and builds a libatomic compare-exchange and a local-exec access with one source
+    text for both (`docs/ASM.md`, "Architecture parity").
 - **The framed acceptance proof (milestone 20, step 20.14c).** Additive: no proved statement
   changes; `functionP_correct`'s statement is unchanged.
   - New: `EnterKeeps` (the entry's thread pointer and UNKNOWN bytes, kept by the prologue) and

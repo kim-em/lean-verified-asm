@@ -35,12 +35,29 @@ open Lean Meta
 
 namespace Parity
 
-/-- `e`, printed on one line. -/
-def pp (e : Expr) : MetaM String := return (← ppExpr e).pretty 1000000
+/-- `s` on one line: the pretty printer breaks a statement's `have` and `let` bindings onto lines
+of their own even within the width, so each line break and the next line's indentation become
+one space. Whitespace between tokens is insignificant in the printed term, so this keeps its
+tokens, except inside a `«…»` name, the one token that prints a line break raw (string and
+character literals print it escaped): `«a\n b»` would become `«a b»`, another name. So a line
+break after a `«` with no `»` since is refused, whatever kind of name it is in (a constant, a
+binder, a universe, a field). A `«…»` name cannot contain `»`, so every such break is caught; a
+`«` in a string literal can only make the check refuse more. -/
+def oneLine (what : Name) (s : String) : MetaM String := do
+  let mut name := false
+  for c in s.toList do
+    if c == '«' then name := true
+    else if c == '»' then name := false
+    else if c == '\n' && name then
+      throwError "{what}: a name with a line break, which the one-line printing would lose"
+  return " ".intercalate ((s.splitOn "\n").map (·.trimAsciiStart.toString))
 
-/-- The signature of `n` without its name: the binders and the result type. -/
+/-- `e`, printed on one line. -/
+def pp (what : Name) (e : Expr) : MetaM String := do oneLine what ((← ppExpr e).pretty 1000000)
+
+/-- The signature of `n` without its name, on one line: the binders and the result type. -/
 def signature (n : Name) : MetaM String := do
-  let s := (← PrettyPrinter.ppSignature n).fmt.pretty 1000000
+  let s ← oneLine n ((← PrettyPrinter.ppSignature n).fmt.pretty 1000000)
   let name := n.toString
   return if s.startsWith name then (s.drop name.length).trimAscii.toString else s
 
@@ -70,7 +87,7 @@ def describe (env : Environment) (n : Name) : MetaM (List String) := do
       if let some cc := env.find? c then es := cc.type :: es
   if let .defnInfo di := ci then
     if ((← getReducibilityStatus n) == .reducible) && (← isTypeFormer di.type) then
-      out := out ++ [s!"value {← lambdaTelescope di.value fun _ b => pp b}"]
+      out := out ++ [s!"value {← lambdaTelescope di.value fun _ b => pp n b}"]
       es := di.value :: es
   return out ++ (krakenRoots env es).map (s!"kraken {·}")
 
