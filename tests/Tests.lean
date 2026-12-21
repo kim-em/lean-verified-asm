@@ -22,6 +22,7 @@ import A64FrameStateTests
 import A64AtomicStepTests
 import A64Directed
 import A64AtomicSpecTests
+import A64AtomicBytesTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests
