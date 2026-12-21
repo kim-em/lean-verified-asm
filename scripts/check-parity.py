@@ -276,8 +276,9 @@ def mutations(lines):
 
 # Declarations whose lines would print a name with a line break, each of which `Parity.describe`
 # must refuse, then a control it must accept: appended to `scripts/Parity.lean` and run with
-# `lake env lean --stdin`. `Name.mkSimple "a»\n b"` prints as `«a»\n b»`: a scan of the printed
-# text for `«…»` would take its `»` for the closing one (a review's reproducer).
+# `lake env lean --stdin`. Among them, from reviews: `Name.mkSimple "a»\n b"`, which prints as
+# `«a»\n b»`, and a field printed in structure instance notation from a constructor application
+# alone (`ctorOnly`), with no mention of the structure's type.
 BREAKS = r"""
 namespace Parity.T
 opaque «a
@@ -297,6 +298,8 @@ structure S where
 axiom field (s : S) : s.«x
  y» = 0
 axiom build : (fun _ => True) (S.mk 0)
+axiom P : S → Prop
+axiom ctorOnly : P (S.mk 1)
 axiom letBind : let «x
  y» := 0; «x
  y» = 0
@@ -321,8 +324,8 @@ run_meta do
   let env ← getEnv
   let refused := [raw, `Parity.T.«a
  b», `Parity.T.const, `Parity.T.univ, `Parity.T.binder,
-    `Parity.T.S, `Parity.T.field, `Parity.T.build, `Parity.T.letBind, `Parity.T.value,
-    `Parity.T.I, `Parity.T.rawConst, `Parity.T.rawBinder, `Parity.T.rawUniverse]
+    `Parity.T.S, `Parity.T.field, `Parity.T.build, `Parity.T.ctorOnly, `Parity.T.letBind,
+    `Parity.T.value, `Parity.T.I, `Parity.T.rawConst, `Parity.T.rawBinder, `Parity.T.rawUniverse]
   for n in refused do
     if (← observing? (Parity.describe env n)).isSome then
       throwError "Parity.describe printed {repr n}, whose lines have a name with a line break"

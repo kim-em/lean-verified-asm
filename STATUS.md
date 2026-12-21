@@ -3009,11 +3009,11 @@ this library at `076f3f98` (the milestone-13 split):
     (`Tls.model_pic`). Rows whose signatures agree but whose values differ carry a comment:
     `LibSpec.shapeOk` (a buffer below `sp`, a displacement of `2^31`), `LibCall.call`,
     `Link.GenericPre` and `Tls.Access.clobbers`.
-  - `scripts/Parity.lean` prints each signature on one line (the printer's breaks in a
-    statement's `have` and `let` bindings become spaces), refusing a declaration if a name its
-    lines would print (a constant, binder, universe, constructor or field) has a component
-    with a line break, which that would change; the check is on the `Name`s, not the printed
-    text. `scripts/check-parity.py --self-test` checks the refusals.
+  - `scripts/Parity.lean` prints each signature on one line: the breaks the formatter forces
+    in a statement's `have` and `let` bindings become spaces, and the rest is rendered at a
+    width it always fits. Any line break left is in a name, which joining would change, so a
+    declaration whose printed text has one is refused. `scripts/check-parity.py --self-test`
+    checks the refusals.
   - `tests/ModuleUse.lean` checks each recorded difference on both architectures, among them
     x86-64's default 16-byte libatomic call and the `pic` accesses (`__tls_get_addr`, the
     descriptor call); `tests/ParityShape.lean`'s consumer takes the libatomic constructor, the
