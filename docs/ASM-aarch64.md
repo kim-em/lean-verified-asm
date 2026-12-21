@@ -4843,9 +4843,17 @@ blocks).
   (`InlineSpec.prog`, `InlineSpec.clobbers`). The `*_eq_ok` theorems give its fragment as the
   block `inlineBlock` returns. The precondition and postcondition depend only on the request,
   not on the path (`AArch64Asm.Atomic.CodeStep`'s predicates): a load or store takes the object
-  aligned, in a cell framed off from the rest (`CellG.Holds`); an exchange, fetch-op or
-  compare-exchange also takes it untagged and its bytes not UNKNOWN (`ObjOk`), on `lse` as on
-  the baseline. A compare-exchange's expected slot is a framed cell with no alignment premise.
+  untagged and aligned, in a cell framed off from the rest (`CellG.Holds`); an exchange,
+  fetch-op or compare-exchange also takes its bytes not UNKNOWN (`ObjOk`), on `lse` as on the
+  baseline. A compare-exchange's expected slot is a framed cell with no alignment premise, its
+  span untagged (`SlotUntagged E w.bytes`: below `2^56`, without wrapping).
+* **Why the addresses are untagged.** Kraken keeps cells at distinct 64-bit addresses apart and
+  accesses a tagged address as the whole address, but under Top Byte Ignore a tagged address
+  names the bytes of the untagged one below it, which may be another cell's. So, as for
+  libatomic's buffers, the separation a precondition states holds on the hardware only for
+  untagged spans: the object's (`tagged A = false`, which with natural alignment keeps its span
+  below `2^56`) and the expected slot's (`SlotUntagged`). The frame `F` is the caller's, and a
+  caller's own tagged aliases in it are outside what these premises can rule out.
 * **Results.** A register result is the full 64-bit value, the loaded value zero-extended. A
   stored value is the source's low `w` bits. A compare-exchange returns the flag in all of
   `res` (0 or 1) and the observed value, zero-extended, in `obs`. Its memory is `CasResult`
@@ -4853,8 +4861,8 @@ blocks).
   the expected slot rewritten with its own value. A load leaves `memory` unchanged.
 * **Tests.** `tests/A64AtomicSpecTests.lean` runs the blocks `inlineBlock` returns against the
   contracts' readings (every width, both paths, both choices of each unlabelled choice, the
-  expected slot with nothing mapped past it). It also applies each contract shape to a state
-  meeting its full precondition.
+  expected slot with nothing mapped past it), each exit also against the request's declared
+  clobbers. It also applies each contract shape to a state meeting its full precondition.
 
 ## What is not there yet
 

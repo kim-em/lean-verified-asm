@@ -72,7 +72,7 @@ def loadV (p : Path) (w : Width) (o : Order) (a dst : XReg)
   pre _ g s := g.Holds (xval s a) s
   post _ g s s' := LoadPost w g dst s s'
   closed := InlineSpec.closed p _
-  spec _ g := Block.spec_of_run fun s ⟨hal, hm⟩ =>
+  spec _ g := Block.spec_of_run fun s ⟨_, hal, hm⟩ =>
     Step.next (k := 0) rfl (fun _ _ _ => load_eq hal hm)
       (.done _ ⟨rfl, ⟨by simp [xval], rfl⟩,
         Clobbers.Agree.setXReg (Clobbers.Agree.refl _ s)
@@ -86,7 +86,7 @@ def storeV (p : Path) (w : Width) (o : Order) (a src : XReg)
   pre _ g s := g.Holds (xval s a) s
   post _ g s s' := StorePost w g a src s s'
   closed := InlineSpec.closed p _
-  spec _ _ := Block.spec_of_run fun s ⟨hal, hm⟩ =>
+  spec _ _ := Block.spec_of_run fun s ⟨_, hal, hm⟩ =>
     Step.next (k := 0) rfl (fun _ _ _ => store_eq hal hm)
       (.done _ ⟨rfl, cell_store hm _, Clobbers.Agree.dmem (Clobbers.Agree.refl _ s) _⟩)
 
@@ -235,7 +235,7 @@ theorem casLse_spec (w : Width) (sOrd : Order) (a e des exp obs res : XReg)
   obtain ⟨⟨hae, had, haexp, haobs, hares⟩, ⟨hed, heexp, heobs, heres⟩, ⟨hdexp, hdobs, hdres⟩,
     ⟨hexpobs, hexpres⟩, hobsres⟩ := hn
   apply Block.spec_of_run
-  rintro s ⟨⟨_, hal, _⟩, hm⟩
+  rintro s ⟨⟨_, hal, _⟩, _, hm⟩
   have hmE : s.dmem =⋆ Cell w.mem (xval s e) g.exp ⋆ (Cell w.mem (xval s a) g.cur ⋆ g.F) := by
     sep_ac hm
   have hmA : s.dmem =⋆ Cell w.mem (xval s a) g.cur ⋆ (Cell w.mem (xval s e) g.exp ⋆ g.F) := by
@@ -381,7 +381,7 @@ theorem casWeakLoop_spec (w : Width) (sOrd : Order) (a e des exp obs st res : XR
   obtain ⟨⟨hae, had, haexp, haobs, hast, hares⟩, ⟨hed, heexp, heobs, hest, heres⟩,
     ⟨hdexp, hdobs, hdst, hdres⟩, ⟨hexpobs, hexpst, hexpres⟩, ⟨hobsst, hobsres⟩, hstres⟩ := hn
   apply Block.spec_of_run
-  rintro s ⟨⟨htag, hal, hkn⟩, hm⟩
+  rintro s ⟨⟨htag, hal, hkn⟩, _, hm⟩
   have hmE : s.dmem =⋆ Cell w.mem (xval s e) g.exp ⋆ (Cell w.mem (xval s a) g.cur ⋆ g.F) := by
     sep_ac hm
   have hmA : s.dmem =⋆ Cell w.mem (xval s a) g.cur ⋆ (Cell w.mem (xval s e) g.exp ⋆ g.F) := by
