@@ -26,7 +26,8 @@ Tests of `AArch64Asm.Atomic.Loop`, on the code `inlineBlock` accepts (not a rety
   width shows. Every run is under two register-and-label assignments with nothing in common
   (`rolesAll`), at two aligned object addresses; the compare-exchange's expected slot, whose
   alignment the contract leaves open, is at aligned and misaligned positions (odd, and by the
-  width less one), before and after the object, near and far (`casLayouts`). Failing
+  width less one), before and after the object, near and far, and in a different upper half
+  (`casLayouts`); a fetch-op also keeps the seeded flags, all clear or all set. Failing
   store-exclusives are run under both constant choices, so both branches of their access check
   run;
 * **mutations**: sign-extending the narrow load-exclusive's register (`ldrsb`/`ldrsh`/`ldrsw`
@@ -35,7 +36,9 @@ Tests of `AArch64Asm.Atomic.Loop`, on the code `inlineBlock` accepts (not a rety
   misaligned one;
 * **the contracts are inhabited**: for one accepted block of each contract, a concrete state at
   a concrete layout meets the whole precondition, and the contract's safety and liveness apply
-  there; for the compare-exchange, with equal and with unequal values, at a misaligned slot;
+  there; for the compare-exchange, with equal and with unequal values, at a misaligned slot, and
+  at the slot-span boundary (accepted with the slot's last byte at `2 ^ 56 - 1`, refused one
+  byte higher);
 * **the ties** (`*_eq_ok`) applied to blocks the constructor accepts.
 -/
 
@@ -263,9 +266,15 @@ def slotOffs (w : Width) : List Int :=
   let n : Int := w.bytes
   [n, n + 1, 2 * n - 1, -(n + 1), 0x101, 0x100 + n - 1].eraseDups
 
-/-- The compare-exchange's layouts: every object address with every slot offset. -/
+/-- Layouts whose object and slot differ in their upper 32 bits, one each way round, with the
+slot misaligned (odd). -/
+def crossLayouts : List (Nat × Nat) := [(0x1000, 0x1_0000_2003), (0x12_3456_7000, 0x2003)]
+
+/-- The compare-exchange's layouts: every object address with every slot offset, and the
+`crossLayouts`. -/
 def casLayouts (w : Width) : List (Nat × Nat) :=
-  objAddrs.flatMap fun A => (slotOffs w).map fun o => (A, ((A : Int) + o).toNat)
+  (objAddrs.flatMap fun (A : Nat) => (slotOffs w).map fun o => (A, ((A : Int) + o).toNat)) ++
+    crossLayouts
 
 -- Every object is aligned at every width; the slot never overlaps it.
 #guard Width.all.all fun w => (casLayouts w).all fun (A, E) =>
@@ -279,7 +288,11 @@ def casLayouts (w : Width) : List (Nat × Nat) :=
 -- Some layout is above 4 GiB, and every slot's span is untagged (`SlotUntagged`).
 #guard Width.all.all fun w => (casLayouts w).any (fun (A, E) => A ≥ 2 ^ 32 && E ≥ 2 ^ 32) &&
   (casLayouts w).all fun (_, E) => decide (SlotUntagged (BitVec.ofNat 64 E) w.bytes) && E < 2 ^ 64
-#guard (casLayouts .b8).length == 18 && (casLayouts .b2).length == 12
+-- Some layouts have the object and the slot in different upper halves, each way round.
+#guard Width.all.all fun w =>
+  (casLayouts w).any (fun (A, E) => A / 2 ^ 32 < E / 2 ^ 32) &&
+    (casLayouts w).any fun (A, E) => E / 2 ^ 32 < A / 2 ^ 32
+#guard (casLayouts .b8).length == 20 && (casLayouts .b2).length == 14
 
 /-! ### The exchange -/
 
@@ -326,10 +339,16 @@ def rmwSeed (r : Roles) (w : Width) (A v : Nat) (f : StatusFlags := flagsClear) 
   { seed [(r.a, UInt64.ofNat A), (r.src, UInt64.ofNat srcVal), (r.res, ones), (r.tmp, ones),
       (r.st, ones)] (withCanaries [(BitVec.ofNat 64 A, bytesW w v)]) with status := f }
 
-/-- The fetch-op's exit: the cell holds `op v src`, `res` the old value. -/
-def rmwExit (r : Roles) (w : Width) (op : RmwOp) (A v : Nat) (s : MachineData) : Bool :=
+/-- The fetch-op's result: the cell holds `op v src`, `res` the old value. -/
+def rmwResult (r : Roles) (w : Width) (op : RmwOp) (A v : Nat) (s : MachineData) : Bool :=
   readCell s (BitVec.ofNat 64 A) w.bytes == some (bytesW w (opNat w op v srcVal)) &&
     resIs s r.res v && canariesIntact [(BitVec.ofNat 64 A, bytesW w v)] s
+
+/-- The fetch-op's exit: its result, with the seeded flags `f` kept (the contract's clobbers do
+not include NZCV). -/
+def rmwExit (r : Roles) (w : Width) (op : RmwOp) (A v : Nat) (f : StatusFlags)
+    (s : MachineData) : Bool :=
+  rmwResult r w op A v s && s.status == f
 
 /-- The paths the loop contract covers for `op`: the baseline, and every path for NAND. -/
 def loopPaths (op : RmwOp) : List Path := if op == .nand then Path.all else basePaths
@@ -346,10 +365,10 @@ def loopPaths (op : RmwOp) : List Path := if op == .nand then Path.all else base
   objAddrs.all fun A => Width.all.all fun w => Order.all.all fun o => (olds w).all fun v =>
     flagStates.all fun f =>
       let c := code p (fetchOpR r w op o)
-      exitsWith (run c (rmwSeed r w A v f) [true]) (rmwExit r w op A v) &&
+      exitsWith (run c (rmwSeed r w A v f) [true]) (rmwExit r w op A v f) &&
         [(0 : UInt64), ones].all fun k =>
           exitsWith (run c (rmwSeed r w A v f) [false, false, true] (choose := fun _ => k))
-            (rmwExit r w op A v)
+            (rmwExit r w op A v f)
 
 #guard RmwOp.all.all fun op => (loopPaths op).all fun p => rolesAll.all fun r =>
   Width.all.all fun w => Order.all.all fun o =>
@@ -458,8 +477,8 @@ def narrow : List Width := [.b1, .b2, .b4]
     let c := m w r.res r.a (code p (fetchOpR r w op .seqCst))
     let set := (fx w).set
     let clr := (fx w).clear
-    !exitsWith (run c (rmwSeed r w 0x1000 set) [true]) (rmwExit r w op 0x1000 set) &&
-      exitsWith (run c (rmwSeed r w 0x1000 clr) [true]) (rmwExit r w op 0x1000 clr)
+    !exitsWith (run c (rmwSeed r w 0x1000 set) [true]) (rmwExit r w op 0x1000 set flagsClear) &&
+      exitsWith (run c (rmwSeed r w 0x1000 clr) [true]) (rmwExit r w op 0x1000 clr flagsClear)
 
 -- The compare-exchange: `obs` (and, below 4 bytes, the compare) is wrong on equal set values
 -- and on some mismatch, and both are right on the clear value.
@@ -538,9 +557,49 @@ def adcAdd (w : Width) (r : Roles) (c : Kraken.AArch64.Program) : Kraken.AArch64
   let real := code p (fetchOpR r w .add .seqCst)
   let c := adcAdd w r real
   c != real && (olds w).all (fun v =>
-    exitsWith (run c (rmwSeed r w 0x1000 v flagsClear) [true]) (rmwExit r w .add 0x1000 v)) &&
+    exitsWith (run c (rmwSeed r w 0x1000 v flagsClear) [true])
+      (rmwExit r w .add 0x1000 v flagsClear)) &&
     (olds w).all fun v =>
-      !exitsWith (run c (rmwSeed r w 0x1000 v flagsSet) [true]) (rmwExit r w .add 0x1000 v)
+      !exitsWith (run c (rmwSeed r w 0x1000 v flagsSet) [true]) (rmwResult r w .add 0x1000 v)
+
+/-- The slot address's upper half taken from the object address before the slot load:
+`mov we, we`, `lsr tmp, a, #32`, `orr e, e, tmp, lsl #32` (`tmp` is free in the
+compare-exchange). -/
+def slotHiFromObj (w : Width) (r : Roles) (c : Kraken.AArch64.Program) :
+    Kraken.AArch64.Program :=
+  c.flatMap fun x =>
+    if x == ldrW w r.exp r.e then
+      [movR .W32 r.e r.e, Emit.ins (.ORR_s (reg .W64 r.tmp) (zr .W64) ⟨reg .W64 r.a, 32, .LSR⟩),
+        Emit.ins (.ORR_s (reg .W64 r.e) (reg .W64 r.e) ⟨reg .W64 r.tmp, 32, .LSL⟩), x]
+    else [x]
+
+-- It changes every compare-exchange loop, passes every layout whose object and slot share their
+-- upper half, and is rejected by some layout where they differ.
+#guard basePaths.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+  let real := code p (casR r w .seqCst .seqCst)
+  let c := slotHiFromObj w r real
+  let same := (casLayouts w).filter fun (A, E) => A / 2 ^ 32 == E / 2 ^ 32
+  c != real && same.length + 2 == (casLayouts w).length &&
+    same.all (fun (A, E) => casChecks c r w A E) &&
+    (casLayouts w).any fun (A, E) => !casChecks c r w A E
+
+/-- The fetch-add's `add` made an `adds`, which sets NZCV. -/
+def addsAdd (w : Width) (r : Roles) (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  c.map fun x =>
+    if x == Emit.ins (.ADD_s (reg w.reg r.tmp) (reg w.reg r.res) (sh r.src)) then
+      Emit.ins (.ADDS_s (reg w.reg r.tmp) (reg w.reg r.res) (sh r.src))
+    else x
+
+-- It changes every fetch-add loop and leaves the result right, under either incoming flags; only
+-- the exit's flag check rejects it, with the flags seeded set.
+#guard basePaths.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+  let real := code p (fetchOpR r w .add .seqCst)
+  let c := addsAdd w r real
+  c != real && (olds w).all (fun v => flagStates.all fun f =>
+    exitsWith (run c (rmwSeed r w 0x1000 v f) [true]) (rmwResult r w .add 0x1000 v)) &&
+    (olds w).all fun v =>
+      !exitsWith (run c (rmwSeed r w 0x1000 v flagsSet) [true])
+        (rmwExit r w .add 0x1000 v flagsSet)
 
 /-! ## The contracts are inhabited
 
@@ -657,18 +716,22 @@ def cE : BitVec 64 := 0x2007#64
 
 #guard cE.toNat % 2 == 1 && cE.toNat % 4 == 3
 
-/-- `x20 = 0x2000` holding `cur`, `x21 = cE` holding `exp`, `x2` the desired value. -/
-def cSeed (cur exp : BitVec 32) : MachineData :=
-  { regs := ((({} : Reg64s).setXReg .X20 0x2000#64).setXReg .X21 cE).setXReg .X2
+/-- `x20 = 0x2000` holding `cur`, `x21 = E` holding `exp`, `x2` the desired value. -/
+def cSeedAt (E : BitVec 64) (cur exp : BitVec 32) : MachineData :=
+  { regs := ((({} : Reg64s).setXReg .X20 0x2000#64).setXReg .X21 E).setXReg .X2
       (BitVec.ofNat 64 desVal)
-    dmem := (cellMem .b4 0x2000 cur).union (cellMem .b4 cE exp) }
+    dmem := (cellMem .b4 0x2000 cur).union (cellMem .b4 E exp) }
+
+/-- The seed with the slot at `cE`. -/
+def cSeed (cur exp : BitVec 32) : MachineData := cSeedAt cE cur exp
 
 def cP : Progressing machine (CasG .W32) :=
   compareExchangeP {} rfl .b4 .seqCst .acquire .X20 .X21 .X2 .X12 .X10 .X5 .X0 A64AtomicTests.lr
     A64AtomicTests.lf A64AtomicTests.ld cValid
 
-theorem c_cells_disjoint (cur exp : BitVec 32) :
-    (cellMem .b4 0x2000 cur).inter (cellMem .b4 cE exp) = ∅ := by
+/-- The cells are disjoint when the slot is above the object and does not wrap. -/
+theorem c_cells_disjoint {E : BitVec 64} (h1 : 0x2004 ≤ E.toNat) (h2 : E.toNat + 4 ≤ 2 ^ 64)
+    (cur exp : BitVec 32) : (cellMem .b4 0x2000 cur).inter (cellMem .b4 E exp) = ∅ := by
   rw [Std.ExtHashMap.eq_empty_iff_forall_not_mem]
   intro k hk
   rw [Std.ExtHashMap.inter_eq, Std.ExtHashMap.mem_inter_iff] at hk
@@ -676,20 +739,44 @@ theorem c_cells_disjoint (cur exp : BitVec 32) :
   obtain ⟨j, hj, h⟩ := (mem_At_iff _ _ _).1 hk.2
   simp only [Int.toBytes_length, Width.bytes] at hi hj
   have := congrArg BitVec.toNat h
-  simp [BitVec.toNat_add, cE] at this
+  simp [BitVec.toNat_add] at this
   omega
 
-theorem c_pre (cur exp : BitVec 32) :
-    cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeed cur exp) := by
-  have ha : xval (cSeed cur exp) .X20 = 0x2000#64 := rfl
-  have he : xval (cSeed cur exp) .X21 = cE := rfl
+/-- The precondition at a slot `E` above the object whose span is untagged. -/
+theorem c_preAt {E : BitVec 64} (h1 : 0x2004 ≤ E.toNat) (hE : SlotUntagged E 4)
+    (cur exp : BitVec 32) : cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeedAt E cur exp) := by
+  have ha : xval (cSeedAt E cur exp) .X20 = 0x2000#64 := rfl
+  have he : xval (cSeedAt E cur exp) .X21 = E := rfl
   refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
   · rw [ha]; rfl
   · rw [ha]; decide
-  · intro i _; simp [cSeed, cellMem]
-  · rw [he]; decide
+  · intro i _; simp [cSeedAt, cellMem]
+  · rw [he]; exact hE
   · rw [Std.ExtHashMap.sep_emp, ha, he]
-    exact ⟨_, _, rfl, c_cells_disjoint cur exp, rfl, rfl⟩
+    exact ⟨_, _, rfl, c_cells_disjoint h1 (by unfold SlotUntagged at hE; omega) cur exp, rfl,
+      rfl⟩
+
+theorem c_pre (cur exp : BitVec 32) :
+    cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeed cur exp) :=
+  c_preAt (by decide) (by decide) cur exp
+
+/-- **The slot-span boundary**: the precondition holds with the slot's last byte at
+`2 ^ 56 - 1`, and fails one byte higher, where the slot's start is still untagged but its span
+is not. -/
+theorem c_pre_top (cur exp : BitVec 32) :
+    cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩
+      (cSeedAt (BitVec.ofNat 64 (2 ^ 56 - 4)) cur exp) :=
+  c_preAt (by decide) (by decide) cur exp
+
+theorem c_pre_over (cur exp : BitVec 32) :
+    ¬ cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩
+      (cSeedAt (BitVec.ofNat 64 (2 ^ 56 - 3)) cur exp) := by
+  intro h
+  have hu : SlotUntagged (BitVec.ofNat 64 (2 ^ 56 - 3)) 4 := h.2.1
+  exact absurd hu (by decide)
+
+-- The start of that slot is untagged: only the span check rejects it.
+#guard !tagged (BitVec.ofNat 64 (2 ^ 56 - 3)) && tagged (BitVec.ofNat 64 (2 ^ 56))
 
 theorem c_safe (R : SymbolResolver) (cur exp : BitVec 32) :
     Safe machine (cP.exe cLayout R) (cP.stop cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩)
