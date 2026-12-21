@@ -4972,8 +4972,9 @@ and stopping rule.
   narrowed store shows. A failure fails the gate (status 4).
 * **The verdicts.** Every case and control must have exactly one result in this run, of
   exactly 2^20 instances whose histogram sums to them, every field well formed, completed within
-  120 s. Each test is its own engine process under its own `timeout`, so a round that never
-  returns stops only its own test. A case fails on any forbidden outcome. It passes if its control observed its
+  120 s of its engine process's launch, on the launcher's one CPU pair. Each test is its own
+  engine process under its own `timeout`, so a round that never returns stops only its own
+  test. A case fails on any forbidden outcome. It passes if its control observed its
   relaxed outcome. If the control observed nothing, a message-passing case is insensitive,
   which is informational and said in the job's summary, and a store-buffering case fails. A
   case whose feature the CPU lacks (`/proc/cpuinfo`) is not run, which is not evidence, since

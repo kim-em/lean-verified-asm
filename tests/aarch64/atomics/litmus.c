@@ -7,11 +7,11 @@
    Compiled with litmus.sh's litmus_table.h (TESTS: each test's name, kind and the two kernels
    that a64-atomics-gen writes to litmus.s) and linked with litmus.s.
 
-     litmus [-n N] [-t SECONDS] [-delay D0:D1] TEST
+     litmus -cpus A,B [-n N] [-t SECONDS] [-delay D0:D1] TEST
 
    First TEST's known answers (`known` below), then its batch: rounds of K = 4096 instances on
-   a fixed CPU pair (the first two CPUs of the affinity mask), until N instances (a multiple of
-   K) or SECONDS seconds, whichever comes first; a batch that ends at or after SECONDS is not
+   CPUs A and B (litmus.sh's one pair), until N instances (a multiple of K) or SECONDS seconds
+   from the process's start, whichever comes first; a batch that ends at or after SECONDS is not
    evidence, even with N instances (litmus.sh's `timeout` stops one whose round never returns).
    The batch prints
      LITMUS TEST n=INSTANCES 00:C 01:C 10:C 11:C cpus=A,B
@@ -257,10 +257,11 @@ static void *work(void *arg) {
   return 0;
 }
 
+static struct timespec start;  /* the process's start: the deadline runs from it */
+
 static int run(const struct test *t, size_t n, double secs, const unsigned delay[2], const int cpu[2]) {
   struct batch *b = new_batch(t, KB, delay, cpu);
-  b->n = n; b->secs = secs;
-  clock_gettime(CLOCK_MONOTONIC, &b->t0);
+  b->n = n; b->secs = secs; b->t0 = start;
   pthread_t th[2];
   struct worker w[2] = {{b, 0}, {b, 1}};
   for (int i = 0; i < 2; i++) {
@@ -388,7 +389,7 @@ static int known(const struct test *t, const unsigned delay[2], const int cpu[2]
 }
 
 static int usage(void) {
-  fprintf(stderr, "usage: litmus [-n N] [-t SECONDS] [-delay D0:D1] TEST  (N a multiple of %d)\n", KB);
+  fprintf(stderr, "usage: litmus -cpus A,B [-n N] [-t SECONDS] [-delay D0:D1] TEST  (N a multiple of %d)\n", KB);
   return 2;
 }
 
@@ -397,18 +398,18 @@ int main(int argc, char **argv) {
   double secs = 120;
   unsigned delay[2] = {0, 0};
   int i = 1, cpu[2] = {-1, -1};
+  clock_gettime(CLOCK_MONOTONIC, &start);
   for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
     char *end;
     if (!strcmp(argv[i], "-n")) { n = strtoull(argv[i + 1], &end, 10); if (*end) return usage(); }
     else if (!strcmp(argv[i], "-t")) { secs = strtod(argv[i + 1], &end); if (*end) return usage(); }
     else if (!strcmp(argv[i], "-delay")) { if (sscanf(argv[i + 1], "%u:%u", &delay[0], &delay[1]) != 2) return usage(); }
+    else if (!strcmp(argv[i], "-cpus")) { if (sscanf(argv[i + 1], "%d,%d", &cpu[0], &cpu[1]) != 2) return usage(); }
     else return usage();
   }
-  if (i + 1 != argc || n == 0 || n % KB) return usage();
-  cpu_set_t avail;
-  if (sched_getaffinity(0, sizeof avail, &avail)) { fprintf(stderr, "litmus: harness: sched_getaffinity\n"); return 2; }
-  for (int c = 0, k = 0; c < CPU_SETSIZE && k < 2; c++) if (CPU_ISSET(c, &avail)) cpu[k++] = c;
-  if (cpu[1] < 0) { fprintf(stderr, "litmus: harness: fewer than two CPUs\n"); return 2; }
+  if (i + 1 != argc || n == 0 || n % KB || cpu[0] < 0 || cpu[1] < 0 || cpu[0] >= CPU_SETSIZE || cpu[1] >= CPU_SETSIZE ||
+      cpu[0] == cpu[1])
+    return usage();
   const struct test *t = 0;
   for (size_t k = 0; k < NTESTS; k++) if (!strcmp(TESTS[k].name, argv[i])) t = &TESTS[k];
   if (!t) { fprintf(stderr, "litmus: harness: unknown test %s\n", argv[i]); return 2; }
