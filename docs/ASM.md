@@ -1003,8 +1003,14 @@ line of a `differs:` row: x86-64's `Builtin.Terminal` and `Builtin.Result` are A
 `scripts/check-parity.py` (CI step "Architecture parity", in both jobs) prints every name with
 `scripts/Parity.lean` (`lake env lean --run`, from the built libraries), on one line (the
 line breaks the formatter forces in a statement's `have` and `let` bindings become spaces, and
-the rest is rendered at a width it always fits; a declaration whose text still has a line
-break, which can only be in a name, is refused), in the environment a
+the rest is rendered at a width it always fits; a declaration is refused if a name it would
+print has a component with a line break, checked on the names and on the text, or if an
+auto-parameter's tactic does not print on one line by itself, its layout being part of its
+meaning). So two declarations that `#check` prints differently (but for whitespace between
+tokens) never share a row's lines; the
+lines do not determine a declaration, though, since the printer hides universe levels, proofs
+past its threshold (`⋯`), bodies, attributes and docstrings (`scripts/Parity.lean`'s header).
+This happens in the environment a
 downstream `module` gets from `public import X86Asm` or `public import AArch64Asm` (imported at
 the exported level, one umbrella at a time). It fails if an architecture's umbrella does not
 export a name its row does not mark specific to the other (a core name must be exported by

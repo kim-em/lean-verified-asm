@@ -277,8 +277,11 @@ def mutations(lines):
 # Declarations whose lines would print a name with a line break, each of which `Parity.describe`
 # must refuse, then a control it must accept: appended to `scripts/Parity.lean` and run with
 # `lake env lean --stdin`. Among them, from reviews: `Name.mkSimple "a»\n b"`, which prints as
-# `«a»\n b»`, and a field printed in structure instance notation from a constructor application
-# alone (`ctorOnly`), with no mention of the structure's type.
+# `«a»\n b»`; a field printed in structure instance notation from a constructor application
+# alone (`ctorOnly`), with no mention of the structure's type; an inaccessible name with a
+# trailing break (`«a✝\n»`, printed as `a✝` like its twin); and auto-parameter tactics whose
+# layout matters (`tacInner` and `tacOuter` differ only in a column) or that force an alignment
+# (`tacAlign`), refused, against a one-line one (`tacOneLine`), printed.
 BREAKS = r"""
 namespace Parity.T
 opaque «a
@@ -309,6 +312,30 @@ abbrev value : Type := ∀ («x
 inductive I where
   | «c
  d»
+opaque «a✝
+» : Nat
+opaque «a✝» : Nat
+axiom dagger : 0 = «a✝
+»
+axiom daggerTwin : 0 = «a✝»
+def tacInner (x : Nat := by
+  first
+  | try first
+        | fail "oops"
+        | exact 1) : Nat := x
+def tacOuter (x : Nat := by
+  first
+  | try first
+        | fail "oops"
+  | exact 1) : Nat := x
+structure Pair where
+  a : Nat
+  b : Nat
+def tacAlign (x : Pair := by
+  exact {
+    a := 1
+    b := 2 }) : Pair := x
+def tacOneLine (x : Nat := by exact 1) : Nat := x
 end Parity.T
 
 open Lean Meta in
@@ -326,12 +353,27 @@ run_meta do
  b», `Parity.T.const, `Parity.T.univ, `Parity.T.binder,
     `Parity.T.S, `Parity.T.field, `Parity.T.build, `Parity.T.ctorOnly, `Parity.T.letBind,
     `Parity.T.value, `Parity.T.I, `Parity.T.rawConst, `Parity.T.rawBinder, `Parity.T.rawUniverse]
-  for n in refused do
-    if (← observing? (Parity.describe env n)).isSome then
-      throwError "Parity.describe printed {repr n}, whose lines have a name with a line break"
-  for n in [Name.mkSimple "a» b", `Parity.T.«a b»] do
+  -- Refused, for the reason `why` says.
+  let refuses (n : Name) (why : String) : MetaM Unit := do
+    let msg? ← try
+        discard <| Parity.describe env n
+        pure none
+      catch e => some <$> e.toMessageData.toString
+    let some msg := msg? |
+      throwError "Parity.describe printed {repr n}, which it must refuse ({why})"
+    unless (msg.splitOn why).length > 1 do
+      throwError "Parity.describe refused {repr n} for another reason: {msg}"
+  for n in refused ++ [`Parity.T.dagger] do refuses n "line break"
+  -- An auto-parameter's tactic whose layout matters, two that differ only in it (`tacOuter`'s
+  -- `exact 1` is an alternative of the outer `first`), and one with a forced alignment.
+  for n in [`Parity.T.tacInner, `Parity.T.tacOuter, `Parity.T.tacAlign] do
+    refuses n "does not print on one line"
+  for n in [Name.mkSimple "a» b", `Parity.T.«a b», `Parity.T.daggerTwin] do
     discard <| Parity.describe env n
-  IO.println s!"parity-breaks: {refused.length} refused"
+  let ls ← Parity.describe env `Parity.T.tacOneLine
+  unless ls.contains "type (x : Nat := by exact 1) : Nat" do
+    throwError "a one-line auto-parameter's tactic printed as {ls}"
+  IO.println s!"parity-breaks: {refused.length + 4} refused"
 """
 
 

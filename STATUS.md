@@ -3011,9 +3011,12 @@ this library at `076f3f98` (the milestone-13 split):
     `Link.GenericPre` and `Tls.Access.clobbers`.
   - `scripts/Parity.lean` prints each signature on one line: the breaks the formatter forces
     in a statement's `have` and `let` bindings become spaces, and the rest is rendered at a
-    width it always fits. Any line break left is in a name, which joining would change, so a
-    declaration whose printed text has one is refused. `scripts/check-parity.py --self-test`
-    checks the refusals.
+    width it always fits. It refuses a declaration if a name it would print has a component
+    with a line break (checked on the names before printing and on the printed text), or if
+    an auto-parameter's tactic does not print on one line by itself (a tactic's layout is
+    part of its meaning). Its header states what this guarantees (two declarations printed
+    differently never share lines) and what it does not (the lines do not determine the
+    declaration). `scripts/check-parity.py --self-test` checks the refusals.
   - `tests/ModuleUse.lean` checks each recorded difference on both architectures, among them
     x86-64's default 16-byte libatomic call and the `pic` accesses (`__tls_get_addr`, the
     descriptor call); `tests/ParityShape.lean`'s consumer takes the libatomic constructor, the
