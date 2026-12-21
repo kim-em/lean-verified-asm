@@ -130,9 +130,10 @@ end Seg
 
 /-! ## Contracts' vocabulary -/
 
-/-- The frame invariant: the object holds some value, framed off from `F`. -/
-def ObjFrame (w : Width) (A : BitVec 64) (F : DataMem → Prop) (s : MachineData) : Prop :=
-  ∃ v : BitVec w.mem.bits, s.dmem =⋆ Cell w.mem A v ⋆ F
+/-- The frame invariant: the object holds some value, framed off from `F`. Indexed by Kraken's
+`MemWidth`, as CodeStep's predicates are: a narrow block passes `w.mem`, a 16-byte one `.W128`. -/
+def ObjFrame (w : MemWidth) (A : BitVec 64) (F : DataMem → Prop) (s : MachineData) : Prop :=
+  ∃ v : BitVec w.bits, s.dmem =⋆ Cell w A v ⋆ F
 
 theorem xval_of_agree {c : Clobbers} {s₀ s : MachineData} {r : XReg} (h : c.Agree s₀ s)
     (hr : r ∉ c.xregs) : xval s r = xval s₀ r := by
@@ -168,32 +169,34 @@ structure SwapClob (c : Clobbers) (src res st : XReg) : Prop where
 
 /-- The invariant at every state: the object holds some value, framed off from `F`, and the
 state agrees with the entry outside the clobbers. -/
-def LoopInv (w : Width) (c : Clobbers) (a : XReg) (s₀ : MachineData) (g : CellG w.mem)
+def LoopInv (w : MemWidth) (c : Clobbers) (a : XReg) (s₀ : MachineData) (g : CellG w)
     (st : MachineState) : Prop :=
   ObjFrame w (xval s₀ a) g.F st.data ∧ c.Agree s₀ st.data
 
 /-- The loop head's state: the base holds `A`, the object its entry value, its bytes are not
 UNKNOWN, and the state agrees with the entry outside the clobbers. -/
-def CellHead (w : Width) (c : Clobbers) (a : XReg) (s₀ : MachineData) (g : CellG w.mem)
+def CellHead (w : MemWidth) (c : Clobbers) (a : XReg) (s₀ : MachineData) (g : CellG w)
     (s : MachineData) : Prop :=
-  xval s a = xval s₀ a ∧ Known s (xval s₀ a) w.mem.bytes ∧
-    (s.dmem =⋆ Cell w.mem (xval s₀ a) g.v ⋆ g.F) ∧ c.Agree s₀ s
+  xval s a = xval s₀ a ∧ Known s (xval s₀ a) w.bytes ∧
+    (s.dmem =⋆ Cell w (xval s₀ a) g.v ⋆ g.F) ∧ c.Agree s₀ s
 
-/-- The loop's final predicate over a budgeted run from a head with budget `n`: the end with
-`Q` and the clobber guarantee, or the head again with less budget. -/
-def LoopExit (p : Kraken.AArch64.Program) [l : WellFormedLayout p] (w : Width) (c : Clobbers)
-    (a : XReg) (s₀ : MachineData) (g : CellG w.mem) (Q : MachineState → Prop) (n : Nat)
-    (y : MachineState × Nat) : Prop :=
-  (atEnd (M := machine) p l y.1 ∧ Q y.1 ∧ c.Agree s₀ y.1.data) ∨
-    ((y.1.pc = p.toExecutable.addrOf 0 ∧ CellHead w c a s₀ g y.1.data) ∧ y.2 < n)
+/-- The final predicate of one loop iteration, from a head with budget `n`: the end with the
+success predicate `Q` and the clobber guarantee, or a state satisfying `Head` (which names the
+head's pc) with less budget. -/
+def LoopExit (p : Kraken.AArch64.Program) [l : WellFormedLayout p] (c : Clobbers)
+    (s₀ : MachineData) (Q Head : MachineState → Prop) (n : Nat) (y : MachineState × Nat) : Prop :=
+  (atEnd (M := machine) p l y.1 ∧ Q y.1 ∧ c.Agree s₀ y.1.data) ∨ (Head y.1 ∧ y.2 < n)
 
-theorem LoopExit.downClosed {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {w : Width}
-    {c : Clobbers} {a : XReg} {s₀ : MachineData} {g : CellG w.mem} {Q : MachineState → Prop}
-    {n : Nat} : DownClosed (LoopExit p w c a s₀ g Q n) :=
+theorem LoopExit.downClosed {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {c : Clobbers}
+    {s₀ : MachineData} {Q Head : MachineState → Prop} {n : Nat} :
+    DownClosed (LoopExit p c s₀ Q Head n) :=
   (DownClosed.of_state fun t : MachineState => atEnd (M := machine) p l t ∧ Q t ∧
-      c.Agree s₀ t.data).or
-    ((DownClosed.of_state fun t : MachineState =>
-      t.pc = p.toExecutable.addrOf 0 ∧ CellHead w c a s₀ g t.data).and (DownClosed.lt n))
+      c.Agree s₀ t.data).or ((DownClosed.of_state Head).and (DownClosed.lt n))
+
+/-- The head of a loop over one cell: the pc at directive `k`, and `CellHead`. -/
+abbrev CellAt (p : Kraken.AArch64.Program) [WellFormedLayout p] (k : Nat) (w : MemWidth)
+    (c : Clobbers) (a : XReg) (s₀ : MachineData) (g : CellG w) (t : MachineState) : Prop :=
+  t.pc = p.toExecutable.addrOf k ∧ CellHead w c a s₀ g t.data
 
 /-- **The store and the back edge**, `st{l}xr st, x, [a]; cbnz st, retry` at `K` and `K + 1`,
 ending the program, with `retry` its first directive: from a reserved state whose object holds
@@ -213,9 +216,9 @@ theorem storeTail (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellFor
       Q ⟨{ s with excl := .openAccess,
                   dmem := Mem.storeInt s.dmem (xval s₀ a) w.mem.bytes (low w (xval s x)).toInt,
                   regs := s.regs.setXReg st 0 }, p.toExecutable.addrOf (K + 2)⟩) :
-    Seg R p (atEnd (M := machine) p l) (LoopInv w c a s₀ g) (LoopExit p w c a s₀ g Q n)
-      (⟨s, p.toExecutable.addrOf K⟩, n) := by
-  have hΦ : DownClosed (LoopExit p w c a s₀ g Q n) := LoopExit.downClosed
+    Seg R p (atEnd (M := machine) p l) (LoopInv w.mem c a s₀ g)
+      (LoopExit p c s₀ Q (CellAt p 0 w.mem c a s₀ g) n) (⟨s, p.toExecutable.addrOf K⟩, n) := by
+  have hΦ : DownClosed (LoopExit p c s₀ Q (CellAt p 0 w.mem c a s₀ g) n) := LoopExit.downClosed
   refine segStxW hk1 hsx hsa hA htag hal hm hkn hres ⟨⟨_, hm⟩, hag⟩ ?_ ?_
   · -- The store-exclusive passed: `st = 0`, so the `cbnz` falls through to the end.
     have e2 : passSt s (reg .W32 st) (xval s₀ a) w.mem.bytes (low w (xval s x)) =
@@ -262,9 +265,9 @@ theorem loadHead (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellForm
     (h : ∀ s1 : MachineData, xval s1 a = xval s₀ a → s1.dmem = s.dmem →
       s1.unknownMem = s.unknownMem → Reserved (baseOf a) w.mem.bytes false s1 →
       c.Agree s₀ s1 → xval s1 res = g.v.setWidth 64 → (∀ r, r ≠ res → xval s1 r = xval s r) →
-      Seg R p (atEnd (M := machine) p l) (LoopInv w c a s₀ g) Φ
+      Seg R p (atEnd (M := machine) p l) (LoopInv w.mem c a s₀ g) Φ
         (⟨s1, p.toExecutable.addrOf 2⟩, n)) :
-    Seg R p (atEnd (M := machine) p l) (LoopInv w c a s₀ g) Φ
+    Seg R p (atEnd (M := machine) p l) (LoopInv w.mem c a s₀ g) Φ
       (⟨s, p.toExecutable.addrOf 1⟩, n) := by
   refine segNext (k := 1) hk (ldxW_instr ..) hΦ
     (fun _ _ _ => by rw [Interp.ldxW_eq (hA ▸ htag) (hA ▸ hal) (hA ▸ hm), hA])
@@ -283,9 +286,10 @@ theorem swap_body (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellFor
     (hp : p = swapLoop w o a src res st retry) (hr : SwapRegs a src res st)
     (hc : SwapClob c src res st) {s₀ : MachineData} {g : CellG w.mem}
     (htag : tagged (xval s₀ a) = false) (hal : Aligned (xval s₀ a) w.mem.bytes) (n : Nat)
-    (x : MachineState) (hx : x.pc = p.toExecutable.addrOf 0 ∧ CellHead w c a s₀ g x.data) :
-    Seg R p (atEnd (M := machine) p l) (LoopInv w c a s₀ g)
-      (LoopExit p w c a s₀ g (fun t => ExchangePost w g a src res s₀ t.data) n) (x, n) := by
+    (x : MachineState) (hx : x.pc = p.toExecutable.addrOf 0 ∧ CellHead w.mem c a s₀ g x.data) :
+    Seg R p (atEnd (M := machine) p l) (LoopInv w.mem c a s₀ g)
+      (LoopExit p c s₀ (fun t => ExchangePost w g a src res s₀ t.data)
+        (CellAt p 0 w.mem c a s₀ g) n) (x, n) := by
   subst hp
   rcases x with ⟨s, pc⟩
   obtain ⟨hpc, hA, hkn, hm, hag⟩ := hx
@@ -307,12 +311,12 @@ theorem swapLoop_spec (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : Wel
     (hp : p = swapLoop w o a src res st retry) (hr : SwapRegs a src res st)
     (hc : SwapClob c src res st) {s₀ : MachineData} {g : CellG w.mem}
     (hpre : g.HoldsX (xval s₀ a) s₀) (n : Nat) :
-    Seg R p (atEnd (M := machine) p l) (LoopInv w c a s₀ g)
+    Seg R p (atEnd (M := machine) p l) (LoopInv w.mem c a s₀ g)
       (fun y => atEnd (M := machine) p l y.1 ∧ ExchangePost w g a src res s₀ y.1.data ∧
         c.Agree s₀ y.1.data) (⟨s₀, p.toExecutable.addrOf 0⟩, n) := by
   obtain ⟨⟨htag, hal, hkn⟩, hm⟩ := hpre
-  exact retry_eventually (I := LoopInv w c a s₀ g)
-    (Head := fun x => x.pc = p.toExecutable.addrOf 0 ∧ CellHead w c a s₀ g x.data)
+  exact retry_eventually (I := LoopInv w.mem c a s₀ g)
+    (Head := fun x => x.pc = p.toExecutable.addrOf 0 ∧ CellHead w.mem c a s₀ g x.data)
     (post := fun t => atEnd (M := machine) p l t ∧ ExchangePost w g a src res s₀ t.data ∧
       c.Agree s₀ t.data)
     (fun n x hx => swap_body R hp hr hc htag hal n x hx) n ⟨s₀, p.toExecutable.addrOf 0⟩
@@ -340,7 +344,8 @@ def exchangeP (p : Path) (hp : p.lse = false) (w : Width) (o : Order) (a src res
     { prog := (InlineSpec.exchange w o a src res st retry).prog p
       clobbers := (InlineSpec.exchange w o a src res st retry).clobbers p }
     (fun _ g s => g.HoldsX (xval s a) s)
-    (fun _ g s₀ t => LoopInv w ((InlineSpec.exchange w o a src res st retry).clobbers p) a s₀ g t)
+    (fun _ g s₀ t =>
+      LoopInv w.mem ((InlineSpec.exchange w o a src res st retry).clobbers p) a s₀ g t)
     (fun _ g s₀ t => ExchangePost w g a src res s₀ t.data)
     (h := fun R _ l g s₀ n hs => by
       have hn : [a, src, res, st].Nodup := by
@@ -394,9 +399,10 @@ theorem rmw_body (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellForm
     (hp : p = rmwLoop w op o a src res tmp st retry) (hr : RmwRegs a src res tmp st)
     (hc : RmwClob c src res tmp st) {s₀ : MachineData} {g : CellG w.mem}
     (htag : tagged (xval s₀ a) = false) (hal : Aligned (xval s₀ a) w.mem.bytes) (n : Nat)
-    (x : MachineState) (hx : x.pc = p.toExecutable.addrOf 0 ∧ CellHead w c a s₀ g x.data) :
-    Seg R p (atEnd (M := machine) p l) (LoopInv w c a s₀ g)
-      (LoopExit p w c a s₀ g (fun t => FetchOpPost w op g a src res s₀ t.data) n) (x, n) := by
+    (x : MachineState) (hx : x.pc = p.toExecutable.addrOf 0 ∧ CellHead w.mem c a s₀ g x.data) :
+    Seg R p (atEnd (M := machine) p l) (LoopInv w.mem c a s₀ g)
+      (LoopExit p c s₀ (fun t => FetchOpPost w op g a src res s₀ t.data)
+        (CellAt p 0 w.mem c a s₀ g) n) (x, n) := by
   rcases x with ⟨s, pc⟩
   obtain ⟨hpc, hA, hkn, hm, hag⟩ := hx
   dsimp only at hpc hA hkn hm hag
@@ -455,12 +461,12 @@ theorem rmwLoop_spec (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : Well
     (hp : p = rmwLoop w op o a src res tmp st retry) (hr : RmwRegs a src res tmp st)
     (hc : RmwClob c src res tmp st) {s₀ : MachineData} {g : CellG w.mem}
     (hpre : g.HoldsX (xval s₀ a) s₀) (n : Nat) :
-    Seg R p (atEnd (M := machine) p l) (LoopInv w c a s₀ g)
+    Seg R p (atEnd (M := machine) p l) (LoopInv w.mem c a s₀ g)
       (fun y => atEnd (M := machine) p l y.1 ∧ FetchOpPost w op g a src res s₀ y.1.data ∧
         c.Agree s₀ y.1.data) (⟨s₀, p.toExecutable.addrOf 0⟩, n) := by
   obtain ⟨⟨htag, hal, hkn⟩, hm⟩ := hpre
-  exact retry_eventually (I := LoopInv w c a s₀ g)
-    (Head := fun x => x.pc = p.toExecutable.addrOf 0 ∧ CellHead w c a s₀ g x.data)
+  exact retry_eventually (I := LoopInv w.mem c a s₀ g)
+    (Head := fun x => x.pc = p.toExecutable.addrOf 0 ∧ CellHead w.mem c a s₀ g x.data)
     (post := fun t => atEnd (M := machine) p l t ∧ FetchOpPost w op g a src res s₀ t.data ∧
       c.Agree s₀ t.data)
     (fun n x hx => rmw_body R hp hr hc htag hal n x hx) n ⟨s₀, p.toExecutable.addrOf 0⟩
@@ -520,10 +526,9 @@ structure CasClob (c : Clobbers) (des exp obs st res : XReg) : Prop where
 
 /-- The invariant at every state: the object and the expected slot hold some values, framed off
 from `F`, and the state agrees with the entry outside the clobbers. -/
-def CasInv (w : Width) (c : Clobbers) (a e : XReg) (s₀ : MachineData) (g : CasG w.mem)
+def CasInv (w : MemWidth) (c : Clobbers) (a e : XReg) (s₀ : MachineData) (g : CasG w)
     (t : MachineState) : Prop :=
-  (∃ v x : BitVec w.mem.bits,
-    t.data.dmem =⋆ Cell w.mem (xval s₀ a) v ⋆ Cell w.mem (xval s₀ e) x ⋆ g.F) ∧
+  (∃ v x : BitVec w.bits, t.data.dmem =⋆ Cell w (xval s₀ a) v ⋆ Cell w (xval s₀ e) x ⋆ g.F) ∧
     c.Agree s₀ t.data
 
 /-- The loop head's state. -/
@@ -534,21 +539,6 @@ def CasHead (w : Width) (c : Clobbers) (a e exp : XReg) (s₀ : MachineData) (g 
     (s.dmem =⋆ Cell w.mem (xval s₀ a) g.cur ⋆ Cell w.mem (xval s₀ e) g.exp ⋆ g.F) ∧
     c.Agree s₀ s
 
-/-- The final predicate of one iteration. -/
-def CasExit (p : Kraken.AArch64.Program) [l : WellFormedLayout p] (w : Width) (c : Clobbers)
-    (a e des exp obs res : XReg) (s₀ : MachineData) (g : CasG w.mem) (n : Nat)
-    (y : MachineState × Nat) : Prop :=
-  (atEnd (M := machine) p l y.1 ∧ CasPost w g a e des obs res s₀ y.1.data ∧ c.Agree s₀ y.1.data) ∨
-    ((y.1.pc = p.toExecutable.addrOf 1 ∧ CasHead w c a e exp s₀ g y.1.data) ∧ y.2 < n)
-
-theorem CasExit.downClosed {p : Kraken.AArch64.Program} [l : WellFormedLayout p] {w : Width}
-    {c : Clobbers} {a e des exp obs res : XReg} {s₀ : MachineData} {g : CasG w.mem} {n : Nat} :
-    DownClosed (CasExit p w c a e des exp obs res s₀ g n) :=
-  (DownClosed.of_state fun t : MachineState => atEnd (M := machine) p l t ∧
-      CasPost w g a e des obs res s₀ t.data ∧ c.Agree s₀ t.data).or
-    ((DownClosed.of_state fun t : MachineState =>
-      t.pc = p.toExecutable.addrOf 1 ∧ CasHead w c a e exp s₀ g t.data).and (DownClosed.lt n))
-
 /-- **One iteration of the strong compare-exchange loop**, from the head (`retry`, directive 1):
 the compare-mismatch exit, the success exit, or the head again with less budget. -/
 theorem cas_body (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellFormedLayout p]
@@ -557,15 +547,18 @@ theorem cas_body (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : WellForm
     {s₀ : MachineData} {g : CasG w.mem}
     (htag : tagged (xval s₀ a) = false) (hal : Aligned (xval s₀ a) w.mem.bytes) (n : Nat)
     (x : MachineState) (hx : x.pc = p.toExecutable.addrOf 1 ∧ CasHead w c a e exp s₀ g x.data) :
-    Seg R p (atEnd (M := machine) p l) (CasInv w c a e s₀ g)
-      (CasExit p w c a e des exp obs res s₀ g n) (x, n) := by
+    Seg R p (atEnd (M := machine) p l) (CasInv w.mem c a e s₀ g)
+      (LoopExit p c s₀ (fun t => CasPost w g a e des obs res s₀ t.data)
+        (fun t => t.pc = p.toExecutable.addrOf 1 ∧ CasHead w c a e exp s₀ g t.data) n) (x, n) := by
   subst hp
   rcases x with ⟨s, pc⟩
   obtain ⟨hpc, hA, hE, hx, hkn, hm, hag⟩ := hx
   dsimp only at hpc hA hE hx hkn hm hag
   subst hpc
-  have hΦ : DownClosed (CasExit (casLoop w false sOrd a e des exp obs st res retry fail done) w c
-      a e des exp obs res s₀ g n) := CasExit.downClosed
+  have hΦ : DownClosed (LoopExit (casLoop w false sOrd a e des exp obs st res retry fail done) c
+      s₀ (fun t => CasPost w g a e des obs res s₀ t.data) (fun t => t.pc =
+        (casLoop w false sOrd a e des exp obs st res retry fail done).toExecutable.addrOf 1 ∧
+        CasHead w c a e exp s₀ g t.data) n) := LoopExit.downClosed
   refine SegStep.label (k := 1) rfl ?_
   -- `ld{a}xr obs, [a]`: `obs` gets `cur`, the monitor the reservation.
   have hmA : s.dmem =⋆ Cell w.mem (xval s₀ a) g.cur ⋆ (Cell w.mem (xval s₀ e) g.exp ⋆ g.F) := by
@@ -690,7 +683,7 @@ theorem casLoop_spec (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : Well
     (hr : CasRegs a e des exp obs st res) (hc : CasClob c des exp obs st res)
     {s₀ : MachineData} {g : CasG w.mem}
     (hpre : g.Holds (xval s₀ a) (xval s₀ e) s₀) (n : Nat) :
-    Seg R p (atEnd (M := machine) p l) (CasInv w c a e s₀ g)
+    Seg R p (atEnd (M := machine) p l) (CasInv w.mem c a e s₀ g)
       (fun y => atEnd (M := machine) p l y.1 ∧ CasPost w g a e des obs res s₀ y.1.data ∧
         c.Agree s₀ y.1.data) (⟨s₀, p.toExecutable.addrOf 0⟩, n) := by
   obtain ⟨⟨htag, hal, hkn⟩, hm⟩ := hpre
@@ -701,7 +694,7 @@ theorem casLoop_spec (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : Well
     (DownClosed.of_state fun t : MachineState => atEnd (M := machine) p l t ∧
       CasPost w g a e des obs res s₀ t.data ∧ c.Agree s₀ t.data)
     (fun _ _ _ => Interp.ldrW_eq hmE) ⟨⟨_, _, hm⟩, Clobbers.Agree.refl _ _⟩ ?_
-  exact retry_eventually (I := CasInv w c a e s₀ g)
+  exact retry_eventually (I := CasInv w.mem c a e s₀ g)
     (Head := fun x => x.pc = p.toExecutable.addrOf 1 ∧ CasHead w c a e exp s₀ g x.data)
     (post := fun t => atEnd (M := machine) p l t ∧ CasPost w g a e des obs res s₀ t.data ∧
       c.Agree s₀ t.data)
@@ -731,7 +724,7 @@ def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Or
       clobbers := (InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st res retry fail
         done).clobbers p }
     (fun _ g s => g.Holds (xval s a) (xval s e) s)
-    (fun _ g s₀ t => CasInv w ((InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st
+    (fun _ g s₀ t => CasInv w.mem ((InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st
       res retry fail done).clobbers p) a e s₀ g t)
     (fun _ g s₀ t => CasPost w g a e des obs res s₀ t.data)
     (h := fun R _ l g s₀ n hs => by
@@ -775,7 +768,7 @@ def fetchOpP (p : Path) (w : Width) (op : RmwOp) (hp : p.lse = false ∨ op = .n
     { prog := (InlineSpec.fetchOp w op o a src res tmp st retry).prog p
       clobbers := (InlineSpec.fetchOp w op o a src res tmp st retry).clobbers p }
     (fun _ g s => g.HoldsX (xval s a) s)
-    (fun _ g s₀ t => LoopInv w ((InlineSpec.fetchOp w op o a src res tmp st retry).clobbers p)
+    (fun _ g s₀ t => LoopInv w.mem ((InlineSpec.fetchOp w op o a src res tmp st retry).clobbers p)
       a s₀ g t)
     (fun _ g s₀ t => FetchOpPost w op g a src res s₀ t.data)
     (h := fun R _ l g s₀ n hs => by
