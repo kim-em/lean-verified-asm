@@ -100,4 +100,55 @@ theorem normDir_prog (p : Path) (sp : InlineSpec) :
 
 end Fixed
 
+/-! ## Branches -/
+
+/-- The directive with its branch target replaced by `t` (`b`, `b.cond`, `cbnz`); any other
+directive unchanged. -/
+def withTarget : Directive → ConstExpr → Directive
+  | .instr ⟨_, .B _⟩, t => .instr ⟨.W64, .B t⟩
+  | .instr ⟨_, .B_cond c _⟩, t => .instr ⟨.W64, .B_cond c t⟩
+  | .instr ⟨w, .CBNZ r _⟩, t => .instr ⟨w, .CBNZ r t⟩
+  | d, _ => d
+
+/-- The PC-relative displacement from `a` to `b`, as the decoded branch holds it. -/
+def disp (a b : Int) : ConstExpr := .int64 (Int64.ofInt b - Int64.ofInt a)
+
+theorem ofInt_bmod (v : Int) : Int64.ofInt (Int.bmod v (2 ^ 64)) = Int64.ofInt v := by
+  apply Int64.toBitVec_inj.mp
+  simp only [Int64.toBitVec_ofInt]
+  apply BitVec.eq_of_toInt_eq
+  simp [BitVec.toInt_ofInt]
+
+/-- **A local branch, decoded**: the normal form of a branch to `l`, at `pc`, under a symbol map
+that puts `l` at `x` for the branch's kind, is the branch by the displacement `x - pc`. -/
+theorem normDir_branch {S : SymMap} {pc x : Int} {d : Directive} {l : Kraken.Label}
+    (h : branchLabel? d = some l) (hS : ∀ k, S k l = some x) :
+    normDir S pc d = withTarget d (disp pc x) := by
+  unfold branchLabel? at h
+  split at h <;> cases h <;>
+    simp [normDir, normaliseCore, Decode.normaliseBranch, Decode.target, Encode.relTarget,
+      Encode.Value.ofConstExpr, Encode.lin, hS, Encode.RelocKind.value, Encode.RelocKind.pcrel,
+      Decode.imm, withTarget, disp] <;>
+    rw [ofInt_bmod] <;> simp
+
+/-- A branch by `disp` from `a` reaches `b`. -/
+theorem add_disp (a b : Int64) : a + (Int64.ofInt b.toInt - Int64.ofInt a.toInt) = b := by
+  simp only [Int64.ofInt_toInt]
+  apply Int64.toBitVec_inj.mp
+  simp only [Int64.toBitVec_add, Int64.toBitVec_sub]
+  bv_omega
+
+/-- **A branch by a displacement behaves as the branch to its label** when the displacement
+reaches the label's address from the branch's own address. -/
+theorem interp_withTarget {L : Labels} {R : SymbolResolver} {d : Directive} {l : Kraken.Label}
+    (h : branchLabel? d = some l) {v : Int64} {q : Std.Rco Int64}
+    (ha : q.lower + v = @Kraken.Labels.label! L l) (s : MachineData)
+    (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects) :
+    @Directive.interp L R (withTarget d (.int64 v)) s q next jmp =
+      @Directive.interp L R d s q next jmp := by
+  unfold branchLabel? at h
+  split at h <;> cases h <;>
+    simp only [withTarget, Directive.interp, Instr.interp, Operation.interp,
+      ConstExpr.evalBranchTarget, ha] <;> rfl
+
 end AArch64Asm.Atomic.Bytes
