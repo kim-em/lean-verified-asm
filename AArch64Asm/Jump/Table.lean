@@ -112,23 +112,6 @@ open Frame (xs xz)
 /-- The registers the dispatch changes: `idx` and `tmp`. NZCV is not changed. -/
 def clobbers (r : Regs) : Clobbers := { xregs := [r.idx, r.tmp] }
 
-/-! ## Register-file lemmas -/
-
-theorem _root_.AArch64Asm.Clobbers.Agree.setXReg {c : Clobbers} {s s' : MachineData} {r : XReg}
-    (h : c.Agree s s') (hr : r ∈ c.xregs) (v : BitVec 64) :
-    c.Agree s { s' with regs := s'.regs.setXReg r v } := by
-  obtain ⟨g, p, f, a, t⟩ := h
-  refine ⟨fun r' hr' => ?_, fun h => (SP_setXReg ..).trans (p h), f, a, t⟩
-  show (s'.regs.setXReg r v).getXReg r' = _
-  rw [getXReg_setXReg_ne _ _ (fun h => hr' (by rw [h]; exact hr))]
-  exact g r' hr'
-
-theorem _root_.AArch64Asm.Clobbers.Agree.status {c : Clobbers} {s s' : MachineData}
-    (h : c.Agree s s') (hc : c.nzcv = true) (f : StatusFlags) :
-    c.Agree s { s' with status := f } := by
-  obtain ⟨g, p, _, a, t⟩ := h
-  exact ⟨g, p, fun h => absurd hc (by simp [h]), a, t⟩
-
 /-! ## The entry -/
 
 /-- The address `ldrsw` reads entry `i` at: the base plus the index times 4. -/
