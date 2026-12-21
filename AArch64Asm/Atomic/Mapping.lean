@@ -1057,7 +1057,13 @@ def spec (k : Key) : List SpecLine :=
 
 /-- **The 16-byte rows, written out.** An LSE store, exchange or fetch is the `ldp` guess into
 `P`, the loop label, the copy of `P` into `Cpy`, the update, the `casp` on `P`, the compare of
-`P` with `Cpy` and the retry `b.ne R`. -/
+`P` with `Cpy` and the retry `b.ne R`.
+
+**A deliberate adaptation of the published rows.** atomicsabi64's 128-bit baseline
+`fetch_add` (and the other fetch operations) writes the `adds`/`adc` result into the pair it
+loaded, which its `stxp` then stores. Here the update writes `Tmp` and the `stxp` stores
+`Tmp`, so `Res` keeps the old value, which C11's `atomic_fetch_op` returns. This is
+intentional: do not change it to match the printed row. -/
 def spec16 (k : Key16) : List SpecLine :=
   let a := loadHalf k.order
   let r := storeHalf k.order
@@ -1184,12 +1190,25 @@ theorem acq_rel_bits :
       (loadHalf k.order) (k.op != .load && storeHalf k.order) (spec16 k) = true) := by
   decide +kernel
 
-/-- The roles of a row's accesses are well placed: every line that makes a memory access has a
+/-- The opcode and base each tag permits: the atomic access is through `A` and not a plain
+pair access; a guess is an `ldp` through `A`; a slot read is an `ldr` or `ldp` through `E`;
+a write-back is an `str` or `stp` through `E`. -/
+def tagOk : AccRole → Acc → Bool
+  | .atomic, x => x.base == .x .A && x.op != .ldp && x.op != .stp
+  | .guess, x => x.base == .x .A && x.op == .ldp
+  | .slot, x => x.base == .x .E && (x.op == .ldr || x.op == .ldp)
+  | .writeBack, x => x.base == .x .E && (x.op == .str || x.op == .stp)
+
+/-- The roles of a row's accesses are well placed: each tag matches its opcode and base
+(`tagOk`); every line that makes a memory access has a
 role and no other line has one; an access through `E` is a compare-exchange's (`cas`), the slot
 read (`ldr`/`ldp`) or the write-back (`str`/`stp`); a guess is an `ldp` through `A` and only the
 row's first line; and every plain pair access (`ldp`, `stp`) is a guess or goes through `E`. -/
 def rolesOk (cas : Bool) (sp : List SpecLine) : Bool :=
   sp.all (fun (l, ro) => l.access?.isSome == ro.isSome) &&
+  sp.all (fun (l, ro) => match l.access?, ro with
+    | some x, some r => tagOk r x
+    | _, _ => true) &&
   sp.all (fun (l, ro) => match l.access? with
     | some x =>
       (x.base != .x .E || cas && (ro == some .slot && (x.op == .ldr || x.op == .ldp) ||
@@ -1209,9 +1228,16 @@ theorem plain_pairs :
     (∀ k ∈ roster16, rolesOk (k.op == .casStrong || k.op == .casWeak) (spec16 k) = true) := by
   decide +kernel
 
+/-- The line is straight-line arithmetic on registers (`mov`, `mvn`, `neg`, an ALU operation):
+no memory access, no branch, no label. -/
+def Line.isArith : Line → Bool
+  | .mov .. | .mvn .. | .neg .. | .alu .. => true
+  | _ => false
+
 /-- The specification of a row with a guess feeds it to a `casp` loop: it starts with
 `ldp P, [A]` (the guess), the loop label `R`, and the copy `mov Cpy.lo, P.lo; mov Cpy.hi, P.hi`;
-the update lines between the copy and the `casp` write neither `P` nor `Cpy`; and it ends with
+the update lines between the copy and the `casp` are straight-line arithmetic (`Line.isArith`:
+no branch, so the guess reaches the `casp`) and write neither `P` nor `Cpy`; and it ends with
 the `casp` on `P` through `A`, `cmp P.lo, Cpy.lo; ccmp P.hi, Cpy.hi` and the retry `b.ne R`. -/
 def feedsRetry (sh : Shape) : Bool :=
   match sh with
@@ -1222,7 +1248,7 @@ def feedsRetry (sh : Shape) : Bool :=
     | .bcond .NE .R :: .ccmp (.hi Q₁) (.hi .Cpy) :: .cmp .b8 (.lo Q₂) (.lo .Cpy) ::
         .casp _ _ Q₃ _ (.x .A) :: upd =>
       Q₁ == P && Q₂ == P && Q₃ == P &&
-        upd.all (fun l => l.writes.all fun x =>
+        upd.all (fun l => l.isArith && l.writes.all fun x =>
           x != .lo P && x != .hi P && x != .lo .Cpy && x != .hi .Cpy)
     | _ => false
   | _ => false

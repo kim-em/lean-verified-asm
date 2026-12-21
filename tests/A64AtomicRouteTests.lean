@@ -19,6 +19,8 @@ stated on the shape table (`AArch64Asm.Atomic.Mapping`) and, through `prog_eq`, 
   through `A`, reached by a mismatch and skipped by a success;
 * a failed store-exclusive of a compare-exchange retries (strong) or fails (weak), pinned by
   the `cbnz St` target;
+* a mistagged access fails `rolesOk`, and a branch in a `casp` loop's update fails
+  `feedsRetry`;
 * a mutated row fails its independent specification: an extra plain `ldp` or `stp` through
   `A` (even inside a `casp` loop, before its back edge), the retry `b.ne R` as `b.eq R`, an LSE
   `ldset` as `ldeor`, or an access at another width;
@@ -138,6 +140,20 @@ theorem mutants_fail_spec :
     armShape fo = (spec fo).map (·.1) ∧
     [Line.amo .b4 .EOR a r (.x .V) (.x .Res) (.x .A)] ≠ (spec fo).map (·.1) ∧
     [Line.amo .b8 .SET a r (.x .V) (.x .Res) (.x .A)] ≠ (spec fo).map (·.1) := by
+  decide +kernel
+
+/-- **The corollaries' predicates reject mistagged and branching rows**: tagging the sole `swp`
+of a relaxed LSE exchange as a slot read fails `rolesOk` (`tagOk`: a slot read is an `ldr` or
+`ldp` through `E`), and a `b R` inserted before the seq_cst store's `casp` fails `feedsRetry`
+(the update must be straight-line arithmetic), while the unmutated rows pass. -/
+theorem predicate_mutants :
+    let ex : Key := ⟨.exchange, some .b8, .relaxed, none, { lse := true }⟩
+    let st : Key16 := ⟨.store, .seqCst, none, { lse := true }⟩
+    let sh := (spec16 st).map (·.1)
+    rolesOk false (spec ex) = true ∧
+    rolesOk false ((spec ex).map fun x => (x.1, some .slot)) = false ∧
+    feedsRetry sh = true ∧
+    feedsRetry (sh.take (sh.length - 4) ++ [Line.b .R] ++ sh.drop (sh.length - 4)) = false := by
   decide +kernel
 
 /-- On `lse+rcpc`, an exchange is keyed at `lse` and a load at `rcpc`. -/
