@@ -236,4 +236,138 @@ theorem eventually_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
 
 end Transfer
 
+/-! ## A program and its decoded image -/
+
+section Normal
+
+variable {S : SymMap} {p q : Kraken.AArch64.Program}
+
+/-- **`q` is `p` decoded**: as long as `p`, each directive of `q` is the decoder's normal form
+(`normDir`) of `p`'s, at `q`'s own address there. -/
+def IsNormal (S : SymMap) (p q : Kraken.AArch64.Program) [Layout q] : Prop :=
+  q.length = p.length ∧ ∀ k (hk : k < p.length), q[k]? = some (normDir S (pcOf q k) p[k])
+
+/-- The label a directive defines. -/
+def labelOf : Directive → Option Kraken.Label
+  | .label l => some l
+  | _ => none
+
+@[simp] theorem labelOf_normDir (pc : Int) (d : Directive) : labelOf (normDir S pc d) = labelOf d := by
+  cases d <;> rfl
+
+theorem isLabel_normDir (pc : Int) (d : Directive) (l : Kraken.Label) :
+    (normDir S pc d).isLabel l = d.isLabel l := by
+  cases d <;> rfl
+
+theorem filterMap_of_pointwise {α β : Type} (g : α → Option β) :
+    ∀ (p q : List α) (f : Nat → α → α), q.length = p.length →
+      (∀ k (hk : k < p.length), q[k]? = some (f k p[k])) → (∀ k d, g (f k d) = g d) →
+      q.filterMap g = p.filterMap g
+  | [], [], _, _, _, _ => rfl
+  | [], _ :: _, _, h, _, _ => by simp at h
+  | _ :: _, [], _, h, _, _ => by simp at h
+  | a :: p, b :: q, f, h, hk, hg => by
+    have h0 := hk 0 (by simp)
+    simp only [List.getElem?_cons_zero, List.getElem_cons_zero, Option.some.injEq] at h0
+    subst h0
+    simp only [List.filterMap_cons, hg]
+    rw [filterMap_of_pointwise g p q (fun k => f (k + 1)) (by simpa using h)
+      (fun k hk' => by
+        have h1 := hk (k + 1) (by simp; omega)
+        rw [List.getElem?_cons_succ, List.getElem_cons_succ] at h1
+        exact h1) (fun k d => hg _ d)]
+
+/-- The layout of `p` with `q`'s start and instruction sizes. -/
+@[instance_reducible]
+def induced (p q : Kraken.AArch64.Program) [lq : Layout q] : Layout p where
+  start := lq.start
+  instrSize := lq.instrSize
+  instrSize_pos := lq.instrSize_pos
+
+theorem size_induced [lq : Layout q] (hN : IsNormal S p q) (k : Nat) :
+    (induced p q).size k = lq.size k := by
+  unfold Kraken.Layout.size
+  rcases Nat.lt_or_ge k p.length with h | h
+  · rw [hN.2 k h, List.getElem?_eq_getElem h]
+    cases p[k] <;> rfl
+  · rw [List.getElem?_eq_none h, List.getElem?_eq_none (hN.1 ▸ h)]
+
+theorem labels_normal [Layout q] (hN : IsNormal S p q) :
+    Kraken.Program.labels q = Kraken.Program.labels p :=
+  filterMap_of_pointwise _ p q (fun k => normDir S (pcOf q k)) hN.1 hN.2
+    (fun k d => by cases d <;> rfl)
+
+theorem size_normal [lq : Layout q] (hN : IsNormal S p q) :
+    @Kraken.Program.size _ _ p (induced p q) = @Kraken.Program.size _ _ q lq := by
+  simp only [Kraken.Program.size]
+  congr 1
+  apply List.ext_getElem? ; intro k
+  simp only [List.getElem?_mapIdx]
+  rcases Nat.lt_or_ge k p.length with h | h
+  · simp [List.getElem?_eq_getElem h, List.getElem?_eq_getElem (hN.1 ▸ h), size_induced hN]
+  · simp [List.getElem?_eq_none h, List.getElem?_eq_none (hN.1 ▸ h : q.length ≤ k)]
+
+/-- **The layout `q`'s induces on `p`**: `q`'s start and instruction sizes, well formed because
+`p` has `q`'s labels and size. -/
+@[instance_reducible]
+def inducedWF (p q : Kraken.AArch64.Program) [lq : WellFormedLayout q] (hN : IsNormal S p q) :
+    WellFormedLayout p where
+  toLayout := induced p q
+  no_overflow := (size_normal hN).symm ▸ lq.no_overflow
+  unique_labels := (labels_normal hN) ▸ lq.unique_labels
+
+theorem findSome?_congr {α β : Type} {f : α → Option β} :
+    ∀ {xs ys : List α}, xs.map f = ys.map f → xs.findSome? f = ys.findSome? f
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp at h
+  | _ :: _, [], h => by simp at h
+  | a :: xs, b :: ys, h => by
+    simp only [List.map_cons, List.cons.injEq] at h
+    simp only [List.findSome?_cons, h.1, findSome?_congr h.2]
+
+theorem addrOf_induced [lq : Layout q] (hN : IsNormal S p q) (k : Nat) :
+    q.toExecutable.addrOf k = ((induced p q).apply p).addrOf k :=
+  addrOf_eq (lp := induced p q) (lq := lq) hN.1 (fun k => (size_induced hN k).symm) rfl k
+
+/-- **`p` has `q`'s labels**: at the induced layout each label of `p` has the address it has
+in `q`, since `normDir` keeps labels where they are. -/
+theorem labels_induced [lq : Layout q] (hN : IsNormal S p q) :
+    ((induced p q).apply p).labels = q.toExecutable.labels := by
+  letI := induced p q
+  unfold Kraken.Executable.labels
+  congr 1; funext l
+  apply findSome?_congr
+  show List.map _ p.toExecutable.withAddresses = List.map _ q.toExecutable.withAddresses
+  rw [Kraken.Program.withAddresses_toExecutable, Kraken.Program.withAddresses_toExecutable]
+  apply List.ext_getElem? ; intro k
+  simp only [List.getElem?_map, List.getElem?_mapIdx]
+  rcases Nat.lt_or_ge k p.length with h | h
+  · rw [List.getElem?_eq_getElem h, hN.2 k h]
+    simp only [Option.map_some, isLabel_normDir, addrOf_induced hN]; rfl
+  · rw [List.getElem?_eq_none h, List.getElem?_eq_none (hN.1 ▸ h : q.length ≤ k)]; rfl
+
+/-- **The decoded image behaves as the program**, directive by directive: at the address of
+directive `k`, `q`'s directive under `q`'s labels does what `p`'s does under the labels of the
+layout `q` induces on `p`. A non-branch directive is its own normal form (`hfix`); a branch to
+`l` carries the displacement from its place to `l`, when `S` resolves `l` to `l`'s address in
+`q` (`hS`). -/
+theorem interp_normal [lq : Layout q] (R : SymbolResolver) (hN : IsNormal S p q)
+    (hfix : ∀ k (hk : k < p.length) pc, branchLabel? p[k] = none → normDir S pc p[k] = p[k])
+    (hS : ∀ k (hk : k < p.length) l, branchLabel? p[k] = some l →
+      ∀ kd, S kd l = some (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
+    (k : Nat) (hk : k < p.length) (e : Std.Rco Int64) (he : e.lower = q.toExecutable.addrOf k)
+    (s : MachineData) (next : MachineData → Effects) (jmp : Int64 → MachineData → Effects) :
+    @Directive.interp q.toExecutable.labels R (q[k]'(hN.1 ▸ hk)) s e next jmp =
+      @Directive.interp ((induced p q).apply p).labels R p[k] s e next jmp := by
+  have hq : q[k]'(hN.1 ▸ hk) = normDir S (pcOf q k) p[k] :=
+    Option.some.inj ((List.getElem?_eq_getElem _).symm.trans (hN.2 k hk))
+  rw [hq, labels_induced hN]
+  cases hb : branchLabel? p[k] with
+  | none => rw [hfix k hk _ hb]
+  | some l =>
+    rw [normDir_branch hb (hS k hk l hb), disp]
+    exact interp_withTarget hb (by rw [he]; exact add_disp _ _) s next jmp
+
+end Normal
+
 end AArch64Asm.Atomic.Bytes
