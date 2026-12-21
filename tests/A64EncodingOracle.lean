@@ -1941,7 +1941,7 @@ def citedWords : List Nat :=
   [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd5033b9f, 0xd503309f,
    0x483f7ffc, 0xd503309e, 0x88a00081, 0xf8a0c080, 0xf8a0c000, 0xf8bfc2cc, 0xc8df83ff,
    0xc81f03e2, 0xc8c083df, 0xc8007c01, 0x482500a4, 0xc8df03ff, 0xc81f03e3, 0x48a20104,
-   0x483f7bfc, 0x48227d04, 0xf8bfcacc, 0x483e7fde]
+   0x483f7bfc, 0x48227d04, 0xf8bfcacc, 0x483e7fde, 0xd503305f]
 
 /-- The words Ubuntu's 2.42 `objdump` aborts on, which no roster word may be. -/
 def abortWords : List Nat := [0xdd8339bf, 0xdd833abf, 0xdd833bbf, 0xddc339bf, 0xddc33abf, 0xddc33bbf]
@@ -2885,7 +2885,9 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       -- The word holds the sample's own operands, whatever the printer wrote.
       if exclusiveWord i.instr != some (readLe w) then
         failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): as's word {hexWord w}, not the sample's fields {(exclusiveWord i.instr).map hex8}"
-  -- Without `--fatal-warnings` too, `as`'s warning at each line is the case's own diagnostic.
+  -- Without `--fatal-warnings` too, `as`'s warning at each line is exactly the case's own
+  -- diagnostic, once GNU's echo of the instruction (from ` --`, with or without a space
+  -- before the instruction) is stripped.
   let umsgs := messagesAt "unpredictable.s" (← IO.FS.readFile (dir / "unpredictable.err"))
   let uCases := (atomicInsts (insts m seed)).filterMap fun (i, c) =>
     match c.expect with | .warn _ d => some (i, d) | _ => none
@@ -2893,7 +2895,8 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
     failures := failures.push s!"{uCases.size} warned roster cases, but {us.size} lines of unpredictable.s"
   for ((i, d), j) in uCases.zipIdx do
     let here := umsgs.getD (refusedLine j) []
-    unless here.any fun (s, t) => s == "Warning" && (t.splitOn d).length > 1 do
+    unless here.any fun (s, t) => s == "Warning" &&
+        ((t.splitOn " --").headD "").trimAscii.toString == d do
       failures := failures.push s!"[i_{i.k}] {i.text} ({i.cls}): without --fatal-warnings, as says {here}, not Warning: {d}"
   IO.println s!"a64-encoding-oracle: as gives the CONSTRAINED UNPREDICTABLE exclusives' {us.size} words from their own fields, with each case's warning, and the decoder refuses each ({failures.size - f0} failures)"
   -- Each refused roster case: `as`'s message at its line is its path's, `Error` for invalid
