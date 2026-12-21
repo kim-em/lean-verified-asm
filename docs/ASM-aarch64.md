@@ -4935,8 +4935,59 @@ criterion, required cases per target, timeouts, trusted base and stopping rule.
   `nop` before it (`SIGILL at +4, not +0`) and a function dropped from the table
   (`missing case`, 3).
 
-The gate does not order anything: atomicity and message passing or store buffering are the
-ordering gate's, a later part of step 20.20a, whose kernels the same generator writes (`litmus.s`).
+The gate does not order anything: message passing and store buffering are the ordering
+gate's, below, whose kernels the same generator writes (`litmus.s`).
+
+### The ordering gate
+
+Ordering is tested only where no proof reaches: whether the CPU orders the blocks' instructions
+as the C11 orders require. The gate (`tests/aarch64/atomics/litmus.sh` and its engine
+`litmus.c`, step 20.20a; CI step "AArch64: ordering gate") is gated only on the hosted arm job,
+natively. `litmus.sh`'s header states its roster, acceptance criterion, timeouts, trusted base
+and stopping rule.
+
+* **The roster, at 8 bytes.** Message passing (the writer stores data then the flag, the reader
+  loads the flag then the data; forbidden: flag seen, data not): `str; stlr` / `ldar; ldr`,
+  `str; stlr` / `ldapr; ldr` (`rcpc`), an exclusive exchange release / an exclusive
+  `fetch_add(flag, 0)` acquire, `swpl` / `ldadda` (`lse`), and `str; dmb ish; str` /
+  `ldr; dmb ishld; ldr`. Store buffering (each thread stores its location and loads the
+  other's; forbidden: both loads 0): `stlr; ldar`, a seq_cst exclusive exchange then `ldar`,
+  `swpal; ldar`, and `str; dmb ish; ldr`. The matched relaxed controls are `mp.plain`
+  (`str; str` / `ldr; ldr`) and `sb.plain` (`str; ldr`), each first in its batch, on the
+  batch's CPU pair. Every block, controls included, is an `inlineBlock` request
+  (`tests/A64AtomicsGen.lean`, `ltests`).
+* **The settings** are #172's, from two hosted runs of the probe workflow (branch
+  `m20-litmus-probe`, not merged) on the `ubuntu-24.04-arm` runner (a Neoverse N2, 4 CPUs).
+  Run 50666811256 swept 24 configurations of the controls and chose K 4096, a shuffled order,
+  stride 31 and a reader warm-up, on 64-byte lines. Run 50667283143 paced the reader (d nops
+  per instance) and chose d = 256: the controls observed in 5 of 5 repetitions on every CPU
+  pair, with no forbidden outcome. Store buffering runs undelayed, its threads being symmetric.
+* **The known answers.** Before the batches, `litmus.c` runs every kernel and the tally
+  single-threaded, at K = 64 in the batch's own visiting order, on whole 8-byte observations:
+  the writer alone on step-distinct values (its traversal), the reader alone on full-width
+  values and on an asymmetric pattern of outcomes (7, 13, 19 and 25 of 00, 01, 10 and 11: its
+  records and the tally's bins), the reader's loads aliased to its own order record (its order
+  of access: a load of any instance but the step's reads another step's value), and each
+  store-buffering thread the same way. A failure fails the gate (status 4).
+* **The verdicts.** Every case and control must complete exactly 2^20 instances, in this run,
+  within 120 s. A case fails on any forbidden outcome. It passes if its control observed its
+  relaxed outcome. If the control observed nothing, a message-passing case is insensitive,
+  which is informational and said in the job's summary, and a store-buffering case fails. A
+  case whose feature the CPU lacks (`/proc/cpuinfo`) is not run, which is not evidence, since
+  the hosted job has both. Exit 0 is a pass, 4 a failed verdict, 3 not evidence (which wins
+  over 4, except after a batch whose known answers failed), 2 a harness error.
+  `litmus.sh fixtures` runs the launcher on 7 known-bad inputs (honoured only with
+  `LITMUS_FIXTURES=1`), each of which must give its verdict and status: replaced results for a
+  forbidden outcome with a sensitive and with an insensitive control (4), an insensitive SB
+  control (4), an insensitive MP control (0, with the summary line), a short count (3) and a
+  missing control (3), and a reader kernel visiting instance K-1-j at step j (known-answer pass
+  3, 4).
+* **QEMU** is functional evidence only, never ordering evidence. Under QEMU (the local gate,
+  nightly) the gate is a smoke run on `neoverse-n1`: 2^12 instances, the known answers and
+  complete results, no ordering verdict, and only the fixtures that need none. The local merge
+  gate therefore never satisfies the ordering gate; a failure on the hosted job is fixed
+  forward. For the record: QEMU 10.2.1 shows the forbidden store-buffering outcome of
+  `stlr; ldar`, and 11.1.4 did not in #172's runs.
 
 ## What is not there yet
 

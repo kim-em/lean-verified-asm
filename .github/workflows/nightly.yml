@@ -133,6 +133,13 @@ jobs:
           d=$RUNNER_TEMP/aarch64-cross
           export PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu"
           tests/aarch64/atomics/run.sh && tests/aarch64/atomics/run.sh fixtures
+      - name: AArch64 ordering gate, smoke (Ubuntu's AArch64 cross toolchain, under QEMU)
+        # The known answers and complete results under QEMU, no ordering verdict, and the
+        # fixtures that need none; the arm job gates ordering natively on every push.
+        run: |
+          d=$RUNNER_TEMP/aarch64-cross
+          export PATH=$d:$PATH LXA_EXEC="qemu-aarch64 -L /usr/aarch64-linux-gnu"
+          tests/aarch64/atomics/litmus.sh && tests/aarch64/atomics/litmus.sh fixtures
 
       - name: AT&T parser round trip (large, seeds 20261212 and run number)
         run: lake exe att-roundtrip large && lake exe att-roundtrip large ${{ github.run_number }}
