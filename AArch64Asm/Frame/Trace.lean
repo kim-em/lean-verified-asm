@@ -507,4 +507,55 @@ def FunctionContractP (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
         ⟨t, W.toExecutable.addrOf before.length⟩ ∧
       FnSegments c parts W before.length X e R R' ra Q t I Jb
 
+/-- **What the prologue keeps from the entry** `t`, at every state of it (`ProDesc`), so at the
+body's start: the thread pointer and the UNKNOWN bytes. A body that reads thread-local storage
+needs both, and `FrameInv` and `SameArgs` say neither. -/
+def EnterKeeps (t s : MachineData) : Prop := s.tpidrEL0 = t.tpidrEL0 ∧ s.unknownMem = t.unknownMem
+
+/-- **The function's trace-level contract, with what the prologue keeps** (proved for every
+frame and body: `functionPK_correct`, in `AArch64Asm.Frame.Proof.FunctionP`):
+`FunctionContractP`, with the body premise asked only from body starts that also keep the entry's
+thread pointer and UNKNOWN bytes (`EnterKeeps`), as the prologue does. `FunctionContractP` is the
+case of a body premise that does not use them (`functionP_correct`). -/
+def FunctionContractPK (c : CheckedFrameConfig) (parts : List FnPart) : Prop :=
+  ∀ (before fl after : Code) [WellFormedLayout (before ++ (fl ++ after))]
+    (Rs : SymbolResolver) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
+    (Q : MachineData → MachineData → Prop) (d : Clobbers) (t : MachineData) (name : String)
+    (ValidEntry : Int64 → Prop) (Jb : MachineData → MachineState → Prop),
+    let W := before ++ (fl ++ after)
+    let X := Executable.withResolver W.toExecutable Rs
+    let base := before.length + (enter c).prog.length
+    let E := t.regs.SP.toBitVec
+    let B := (geometry c.cfg).bodySp E
+    let atExit : MachineState → Prop := fun st =>
+      (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
+        st.data.regs.SP.toBitVec = B
+    let inBody : Int64 → Prop := bodyCode c parts W before.length
+    let own : MachineData → Int64 → MachineState → Prop :=
+      OwnState (fnCode c parts W before.length) (cieCode c parts W before.length)
+    let targets : Int64 → Int64 → Prop := fun brPc pc =>
+      ∃ b ∈ dispatchBrs c parts, brPc = W.toExecutable.addrOf (base + b.1) ∧
+        ∃ l ∈ b.2, W.toExecutable.labels.label? l = some pc
+    let I := BodyInvP c.cfg ra t X inBody own ValidEntry targets
+    let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
+    (∃ items, Frame.function c.cfg name parts = .ok items) →
+    LinkedAs (fnProg c parts) fl →
+    (∀ pc, ValidEntry pc → ∀ j, 0 < j → j < fl.length →
+      pc ≠ W.toExecutable.addrOf (before.length + j)) →
+    d.disjoint (geometry c.cfg).leaveClobbers = true →
+    (∀ s s', d.AgreeOn s s' → memory s' = memory s → Q t s → Q t s') →
+    (geometry c.cfg).N + c.cfg.realignMax + e ≤ E.toNat →
+    ReturnsOnce c parts W before.length X e R' ra t →
+    (∀ s, FrameInv c.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
+      Guarantee machine X bodyStop (fun u => SpAligned u.data ∧ I u ∧ Jb s u)
+        (fun st => atExit st ∧ FrameInv c.cfg e R' ra t st.data ∧ Q t st.data)
+        ⟨s, W.toExecutable.addrOf base⟩) →
+    AAPCS64.Call (stackNeed c.cfg e t) R ra t →
+    Guarantee machine X (Returned ra E)
+        (FnSegInv c parts W before.length e R R' ra Q t I Jb)
+        (fun st => Returned ra E st ∧ SpAligned st.data ∧
+          AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data)
+        ⟨t, W.toExecutable.addrOf before.length⟩ ∧
+      FnSegments c parts W before.length X e R R' ra Q t I Jb
+
 end AArch64Asm.Frame
