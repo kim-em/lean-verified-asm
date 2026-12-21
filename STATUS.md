@@ -2982,12 +2982,16 @@ this library at `076f3f98` (the milestone-13 split):
     `generalDynamic_linked_runs_decoded`.
   - New: `AArch64Asm.Link.Checked`, the link unit of a checked section entry (`sectionUnit`,
     laid out from the entry's start `entryOffset`; `sectionWF`, `a64_unit`,
-    `CheckedProgram.label_at`), and on it `address_linked_correct_checked`,
-    `generalDynamic_linked_runs_checked` and `tls_imageMatch_checked` (every base).
+    `CheckedProgram.label_at`), the entry's code (`packUnit`: the directives that emit bytes;
+    `packWF`, `a64_pack`, `pack_access`), and on it `address_linked_correct_checked`,
+    `generalDynamic_linked_runs_checked` and `tls_imageMatch_checked` (every base), for an
+    access located by address (`AccessAt`), so items that emit no bytes, such as a comment, may
+    lie between its instructions.
   - **Scope.** These theorems are about the modelled link (`LinkModel`), unrelaxed, not GNU
     `ld`'s output, which can rewrite the TLS sequences (docs/ASM-aarch64.md, "Thread-local
     access"). The model's agreement with `ld`'s output is not proved, and no test checks it
-    directly: the TLS harness (`tests/aarch64/tls/check_tls.py link`) and the link oracle are
+    directly: the TLS harness (`tests/aarch64/tls/check_tls.py link`, which expects the sequences
+    kept or relaxed as its fixture matrix's executables relax them) and the link oracle are
     independent oracles of `ld`'s output. The ELF-facing forms, `address_linked_correct_agree`
     and `generalDynamic_linked_runs_agree`, take it as a premise: the linked image's words at the
     access are the modelled image's. The linked unit has its own directives and access index,

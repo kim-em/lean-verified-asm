@@ -37,18 +37,20 @@ siblings) take a link unit `W`, an image `img` and an image premise relating the
 **Scope: the modelled link.** `image S P` and `decoded S P` are the unit as the link model
 (`LinkModel`, through its symbol map `S`) would link it, unrelaxed: each instruction's fragment
 resolution is attempted in place, at its own address. Resolution can fail (a symbol `S` does not
-map, a value out of range): the instruction's bytes are then zeros (`resolvedAt`, `fit`), which
-decode to `udf #0`. Only the matched words are guaranteed resolved: the theorems' per-fixup
-premises (`hsite`) give it for the access's words, and nothing here says it of the rest of the
-unit. Nor are these units GNU `ld`'s output, and the theorems on them say nothing about that
-output. `ld` can rewrite the TLS sequences, even with `--no-relax` (docs/ASM-aarch64.md,
-"Thread-local access": initial-exec past `2 ^ 32` in an executable, a descriptor beside another
-input's initial-exec access in a shared library), and the checker sees one unit only. That the
-model agrees with `ld`'s output is a separate boundary, which no theorem crosses (PLAN.md,
-"Proofs": ELF loading, which a machine-state triple does not give, is covered by the link
-model's assumptions and by tests). The tests there are independent oracles, not checks of
-agreement with `image`: the TLS harness compares each accessor's words in `ld`'s output, kept
-or relaxed, with words it computes itself from the Arm ARM and the TLS ABI
+map, a value out of range): the instruction's bytes are then zeros of its layout size
+(`resolvedAt`, `fit`). For a 4-byte instruction (as `A64Layout` has) they decode to `udf #0`;
+for any other size they do not decode, and `decoded` keeps the symbolic instruction. Only the
+matched words are guaranteed resolved: the theorems' per-fixup premises (`hsite`) give it for
+the access's words, and nothing here says it of the rest of the unit. Nor are these units GNU
+`ld`'s output, and the theorems on them say nothing about that output. `ld` can rewrite the TLS
+sequences, even with `--no-relax` (docs/ASM-aarch64.md, "Thread-local access": initial-exec past
+`2 ^ 32` in an executable, a descriptor beside another input's initial-exec access in a shared
+library), and the checker sees one unit only. That the model agrees with `ld`'s output is a
+separate boundary, which no theorem crosses (PLAN.md, "Proofs": ELF loading, which a
+machine-state triple does not give, is covered by the link model's assumptions and by tests).
+The tests there are independent oracles, not checks of agreement with `image`: the TLS harness
+compares each accessor's words in `ld`'s output with words it computes itself from the Arm ARM
+and the TLS ABI, kept, or relaxed as its fixture matrix's executables relax them
 (`tests/aarch64/tls/check_tls.py link`), and the link oracle runs the other links
 (`tests/aarch64/link-oracle.sh`). A statement about an ELF image keeps the agreement as a
 premise (linked-word agreement): `ImageMatch.of_agree` here, and `address_linked_correct_agree`
