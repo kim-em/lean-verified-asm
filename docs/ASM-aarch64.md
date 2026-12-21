@@ -4640,7 +4640,9 @@ returns. A request's pre- and postcondition are the same on both paths.
 * **Pre**: CodeStep's at `.W128`. `CellG.HoldsX` for the load, store, exchange and fetch-op (the
   object at `a` untagged, 16-byte aligned, its bytes not UNKNOWN, framed off from `F`);
   `CasG.Holds` for the compare-exchange, which adds the expected slot's cell at `e`, framed off
-  from the object's and from `F`. The slot needs no alignment: the `ldp` and `stp` that read and
+  from the object's and from `F`, and `SlotUntagged`: the slot's 16 bytes lie below `2 ^ 56`.
+  Kraken models no Top Byte Ignore, so a tagged slot framed apart from the object could name the
+  object's bytes on hardware. The slot needs no alignment: the `ldp` and `stp` that read and
   write it are plain 8-byte accesses, which Kraken does not check for alignment.
 * **Post**: CodeStep's, with register pairs (`pval`, the low register the low 64 bits) for
   zero-extended registers. `Load16Post`: `dst` holds the object's value and `memory` is
@@ -4683,8 +4685,10 @@ passing store-exclusive); the `lse` rows leave it as they found it.
 
 `tests/A64AtomicWideTests.lean` checks that every accepted 16-byte request is the program its
 contract is about, runs every row on all four paths at every order (and fetch-op) through the
-directed-run helpers, with a carry and a borrow across the halves and compare-exchange
-mismatches in each half, proves each contract's precondition at a concrete seed with the empty
+directed-run helpers (the `lse` runs with the fuel of one pass), at two addresses (one above
+4 GiB), with a carry and a borrow across the halves, both incoming carry states, operand bits
+above bit 31 of each half, and compare-exchange mismatches in each half and in each half's top
+bit, rejects five code mutants, proves each contract's precondition at a concrete seed with the empty
 frame and applies the contract there, and applies the ten ties.
 
 ## libatomic calls

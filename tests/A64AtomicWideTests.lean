@@ -22,10 +22,18 @@ Tests of `AArch64Asm.Atomic.Wide`, on the code `inlineBlock` accepts (not a rety
   halves differ, so a dropped carry or a swapped half shows. On the baseline paths, two failing
   store-exclusives then a pass run under both constant choices (both branches of the failing
   access check), and a run with too few outcomes needs one more (`needsOutcome`); on `lse`, no
-  outcome is consumed. The `lse` load runs with `dst` holding the object's value (the `casp`
-  matches and writes it back) and another value, under both choices of the failed write-back.
-  The compare-exchange runs equal, unequal in the low half only, in the high half only, and in
-  both, with the expected slot unaligned and disjoint from the object;
+  outcome is consumed and the run has the fuel of one pass through the program, so a `casp`
+  retry fails. Every row runs at two addresses, one below 4 GiB and one above it (the slot at
+  the top of the untagged address space). An old value and the source share set bits above
+  bit 31 of each half, and the fetch-ops run with the incoming carry flag clear and set. The
+  `lse` load runs with `dst` holding the object's value (the `casp` matches and writes it back)
+  and another value, under both choices of the failed write-back. The compare-exchange runs
+  equal, unequal in the low half only, in the high half only, in both, and only in bit 63 or
+  bit 127, with the expected slot unaligned and disjoint from the object; a tagged slot fails
+  `SlotUntagged`;
+* **mutations**: a 32-bit fetch-and, a 32-bit `lse` guess, a compare blind to bit 63, an `adcs`
+  for the low `adds`, and the address registers cut to 32 bits each change the code and are
+  rejected, and each passes without the fixture that catches it;
 * **the contracts are inhabited**: for one accepted block of each value, a concrete state meets
   the whole precondition with the empty frame, and the contract applies there (`spec` for the
   `lse` values, `safe` and `live` at a concrete layout for the baseline ones); the
@@ -72,12 +80,20 @@ def pairIs (s : MachineData) (q : Pair) (n : Nat) : Bool :=
 def setPair (q : Pair) (n : Nat) : List (XReg × UInt64) := [(q.lo, loN n), (q.hi, hiN n)]
 def onesPair (q : Pair) : List (XReg × UInt64) := [(q.lo, ones), (q.hi, ones)]
 
-/-- The object, 16-byte aligned, and the compare-exchange's expected slot: unaligned, disjoint
-from the object and its canaries. -/
-def objA : Nat := 0x1000
-def slotE : Nat := 0x1043
+/-- The addresses: an object, 16-byte aligned, and the compare-exchange's expected slot,
+unaligned and disjoint from the object and its canaries. One pair is below 4 GiB; the other is
+above it, the slot at the top of the untagged address space (`SlotUntagged`), so a pointer cut
+to 32 bits shows. -/
+structure Addrs where
+  obj : Nat
+  slot : Nat
+  deriving Inhabited
 
-#guard objA % 16 == 0 && slotE % 8 != 0 && objA + 16 + 8 < slotE - 8
+def addrs : List Addrs := [⟨0x1000, 0x1043⟩, ⟨0x7F_1234_5000, 2 ^ 56 - 0x19⟩]
+
+#guard addrs.all fun L => L.obj % 16 == 0 && L.slot % 8 != 0 && L.obj + 16 + 8 < L.slot - 8 &&
+  L.slot + 16 + 8 ≤ 2 ^ 56
+#guard addrs.any fun L => L.obj ≥ 2 ^ 32 && L.slot ≥ 2 ^ 32
 
 /-- The operation at 128 bits, written out independently of `RmwOp.apply`. -/
 def opNat (op : RmwOp) (x y : Nat) : Nat :=
@@ -96,18 +112,25 @@ subtracted, under distinct high halves. -/
 def olds : List Nat :=
   [0x1111_2222_3333_4444 * 2 ^ 64 + (2 ^ 64 - 0x0E), 0x0FED_CBA9_8765_4321 * 2 ^ 64 + 0x05]
 
-/-- The source, its halves distinct from each other and from the old values'. -/
-def srcVal : Nat := 0xA5A5_0000_1234_5678 * 2 ^ 64 + 0x34
+/-- The source, its halves distinct from each other and from the old values', with bits set in
+both 32-bit words of each half. -/
+def srcVal : Nat := 0xA5A5_0000_1234_5678 * 2 ^ 64 + 0x5A5A_0F0F_0000_0034
 
 -- The adds carry into the high half, the subtractions borrow from it.
 #guard olds[0]! % 2 ^ 64 + srcVal % 2 ^ 64 ≥ 2 ^ 64 && olds[1]! % 2 ^ 64 < srcVal % 2 ^ 64
 
+-- An old value and the source share a set bit in bits 32–63 of the low half, and of the high
+-- half, so an `and` (or any logical operation) cut to 32 bits shows.
+#guard olds.any fun v => (v % 2 ^ 64 &&& srcVal % 2 ^ 64) >>> 32 != 0 &&
+  ((v / 2 ^ 64) &&& (srcVal / 2 ^ 64)) >>> 32 != 0
+
 /-- The object as a slot. -/
-def objSlot (v : Nat) : List (BitVec 64 × List UInt8) := [(BitVec.ofNat 64 objA, bytes16 v)]
+def objSlot (L : Addrs) (v : Nat) : List (BitVec 64 × List UInt8) :=
+  [(BitVec.ofNat 64 L.obj, bytes16 v)]
 
 /-- The object holds `n`, between intact canaries (laid around its entry value `v`). -/
-def objIs (s : MachineData) (v n : Nat) : Bool :=
-  readCell s (BitVec.ofNat 64 objA) 16 == some (bytes16 n) && canariesIntact (objSlot v) s
+def objIs (L : Addrs) (s : MachineData) (v n : Nat) : Bool :=
+  readCell s (BitVec.ofNat 64 L.obj) 16 == some (bytes16 n) && canariesIntact (objSlot L v) s
 
 /-- A baseline row's runs: one pass, and two failures then a pass, under both constant
 choices, each with `exit`; and without a passing outcome the loop cannot end. -/
@@ -118,39 +141,50 @@ def baseRuns (c : Kraken.AArch64.Program) (s : MachineData) (exit : MachineData 
       exitsWith (run c s [false, false, true] (choose := fun _ => k)) exit) &&
     needsOutcome (run c s []) && needsOutcome (run c s [false])
 
-/-- An `lse` row's runs: no outcome consumed, under both constant choices. -/
+/-- The program's instructions (its directives other than labels): the steps of one pass
+through it. -/
+def insns (c : Kraken.AArch64.Program) : Nat :=
+  c.countP fun | .label _ => false | _ => true
+
+/-- An `lse` row's runs: no outcome consumed, under both constant choices, within one pass
+through the program (`insns`), so a second `casp` (a guess that missed) fails. -/
 def lseRuns (c : Kraken.AArch64.Program) (s : MachineData) (exit : MachineData → Bool) : Bool :=
-  [(0 : UInt64), ones].all fun k => exitsWith (run c s [] (choose := fun _ => k)) exit
+  [(0 : UInt64), ones].all fun k =>
+    exitsWith (run c s [] (choose := fun _ => k) (fuel := insns c)) exit
 
 /-! ### The load -/
 
 /-- The load's seed: `x20 = A`, `dst` (`x0`, `x1`) holding `d`, `x5` (`st`) ones. -/
-def loadSeed (v d : Nat) : MachineData :=
-  seed ([(.X20, UInt64.ofNat objA), (.X5, ones)] ++ setPair p0 d) (withCanaries (objSlot v))
+def loadSeed (L : Addrs) (v d : Nat) : MachineData :=
+  seed ([(.X20, UInt64.ofNat L.obj), (.X5, ones)] ++ setPair p0 d) (withCanaries (objSlot L v))
 
 /-- The load's exit: `dst` holds the object's value, memory is unchanged. -/
-def loadExit (v d : Nat) (s : MachineData) : Bool :=
-  pairIs s p0 v && s.dmem == (loadSeed v d).dmem && s.unknownMem == (loadSeed v d).unknownMem
+def loadExit (L : Addrs) (v d : Nat) (s : MachineData) : Bool :=
+  pairIs s p0 v && s.dmem == (loadSeed L v d).dmem &&
+    s.unknownMem == (loadSeed L v d).unknownMem
 
 #guard Order.all.all fun o => Order.loadOk o → (Path.all.all fun p =>
   A64AtomicTests.accepted p (A64AtomicTests.load16 o) &&
     code p (A64AtomicTests.load16 o) ==
       if p.lse then load16Casp o .X20 p0 else load16Loop o .X20 p0 .X5 lr)
 
-#guard basePaths.all fun p => (Order.all.filter Order.loadOk).all fun o => olds.all fun v =>
-  baseRuns (code p (A64AtomicTests.load16 o)) (loadSeed v (2 ^ 128 - 1)) (loadExit v (M - 1))
+#guard addrs.all fun L => basePaths.all fun p => (Order.all.filter Order.loadOk).all fun o =>
+  olds.all fun v =>
+    baseRuns (code p (A64AtomicTests.load16 o)) (loadSeed L v (M - 1)) (loadExit L v (M - 1))
 
 -- On `lse`, with `dst` holding the object's value (a match, written back) and another one.
-#guard lsePaths.all fun p => (Order.all.filter Order.loadOk).all fun o => olds.all fun v =>
-  [v, srcVal].all fun d => lseRuns (code p (A64AtomicTests.load16 o)) (loadSeed v d) (loadExit v d)
+#guard addrs.all fun L => lsePaths.all fun p => (Order.all.filter Order.loadOk).all fun o =>
+  olds.all fun v => [v, srcVal].all fun d =>
+    lseRuns (code p (A64AtomicTests.load16 o)) (loadSeed L v d) (loadExit L v d)
 
 /-! ### The store -/
 
-/-- The store's (and exchange's) seed: `x20 = A`, `src` (`x2`, `x3`) the source, the outputs
-ones. -/
-def swapSeed (v : Nat) : MachineData :=
-  seed ([(.X20, UInt64.ofNat objA), (.X5, ones)] ++ setPair p2 srcVal ++ onesPair p0 ++
-    onesPair p6 ++ onesPair p8) (withCanaries (objSlot v))
+/-- The store's (and exchange's and fetch-op's) seed: `x20 = A`, `src` (`x2`, `x3`) the source,
+the outputs ones, and the carry flag `cin`. -/
+def swapSeed (L : Addrs) (v : Nat) (cin : Bool := false) : MachineData :=
+  let s := seed ([(.X20, UInt64.ofNat L.obj), (.X5, ones)] ++ setPair p2 srcVal ++
+    onesPair p0 ++ onesPair p6 ++ onesPair p8) (withCanaries (objSlot L v))
+  { s with status := { s.status with c := cin } }
 
 #guard Order.all.all fun o => Order.storeOk o → (Path.all.all fun p =>
   A64AtomicTests.accepted p (A64AtomicTests.store16 o) &&
@@ -158,12 +192,14 @@ def swapSeed (v : Nat) : MachineData :=
       if p.lse then swap16Casp o .X20 p2 p0 p6 lr else store16Loop o .X20 p2 .X1 .X5 lr)
 
 -- The object holds the source; on the baseline the discarded low half (`xzr`) writes nothing.
-#guard basePaths.all fun p => (Order.all.filter Order.storeOk).all fun o => olds.all fun v =>
-  baseRuns (code p (A64AtomicTests.store16 o)) (swapSeed v) fun s =>
-    objIs s v srcVal && s.regs.getXReg .X0 == ones
+#guard addrs.all fun L => basePaths.all fun p => (Order.all.filter Order.storeOk).all fun o =>
+  olds.all fun v =>
+    baseRuns (code p (A64AtomicTests.store16 o)) (swapSeed L v) fun s =>
+      objIs L s v srcVal && s.regs.getXReg .X0 == ones
 
-#guard lsePaths.all fun p => (Order.all.filter Order.storeOk).all fun o => olds.all fun v =>
-  lseRuns (code p (A64AtomicTests.store16 o)) (swapSeed v) fun s => objIs s v srcVal
+#guard addrs.all fun L => lsePaths.all fun p => (Order.all.filter Order.storeOk).all fun o =>
+  olds.all fun v =>
+    lseRuns (code p (A64AtomicTests.store16 o)) (swapSeed L v) fun s => objIs L s v srcVal
 
 /-! ### The exchange -/
 
@@ -172,28 +208,34 @@ def swapSeed (v : Nat) : MachineData :=
     code p (A64AtomicTests.exchange16 o) ==
       if p.lse then swap16Casp o .X20 p2 p0 p6 lr else swap16Loop o .X20 p2 p0 .X5 lr
 
-#guard basePaths.all fun p => Order.all.all fun o => olds.all fun v =>
-  baseRuns (code p (A64AtomicTests.exchange16 o)) (swapSeed v) fun s =>
-    objIs s v srcVal && pairIs s p0 v
+#guard addrs.all fun L => basePaths.all fun p => Order.all.all fun o => olds.all fun v =>
+  baseRuns (code p (A64AtomicTests.exchange16 o)) (swapSeed L v) fun s =>
+    objIs L s v srcVal && pairIs s p0 v
 
-#guard lsePaths.all fun p => Order.all.all fun o => olds.all fun v =>
-  lseRuns (code p (A64AtomicTests.exchange16 o)) (swapSeed v) fun s =>
-    objIs s v srcVal && pairIs s p0 v
+#guard addrs.all fun L => lsePaths.all fun p => Order.all.all fun o => olds.all fun v =>
+  lseRuns (code p (A64AtomicTests.exchange16 o)) (swapSeed L v) fun s =>
+    objIs L s v srcVal && pairIs s p0 v
 
-/-! ### The fetch-ops -/
+/-! ### The fetch-ops
+
+Every row runs with the incoming carry flag clear and set: the result must not depend on it. -/
 
 #guard RmwOp.all.all fun op => Order.all.all fun o => Path.all.all fun p =>
   A64AtomicTests.accepted p (A64AtomicTests.fetchOp16 op o) &&
     code p (A64AtomicTests.fetchOp16 op o) ==
       if p.lse then rmw16Casp op o .X20 p2 p0 p8 p6 lr else rmw16Loop op o .X20 p2 p0 p8 .X5 lr
 
-#guard RmwOp.all.all fun op => basePaths.all fun p => Order.all.all fun o => olds.all fun v =>
-  baseRuns (code p (A64AtomicTests.fetchOp16 op o)) (swapSeed v) fun s =>
-    objIs s v (opNat op v srcVal) && pairIs s p0 v
+/-- A fetch-op row's exit: the object holds `op v src`, `res` (`x0`, `x1`) the old value. -/
+def rmwExit (L : Addrs) (op : RmwOp) (v : Nat) (s : MachineData) : Bool :=
+  objIs L s v (opNat op v srcVal) && pairIs s p0 v
 
-#guard RmwOp.all.all fun op => lsePaths.all fun p => Order.all.all fun o => olds.all fun v =>
-  lseRuns (code p (A64AtomicTests.fetchOp16 op o)) (swapSeed v) fun s =>
-    objIs s v (opNat op v srcVal) && pairIs s p0 v
+/-- A fetch-op row's checks on a path: every address, old value and incoming carry. -/
+def rmwChecks (p : Path) (op : RmwOp) (c : Kraken.AArch64.Program) : Bool :=
+  addrs.all fun L => olds.all fun v => [false, true].all fun cin =>
+    (if p.lse then lseRuns else baseRuns) c (swapSeed L v cin) (rmwExit L op v)
+
+#guard RmwOp.all.all fun op => Path.all.all fun p => Order.all.all fun o =>
+  rmwChecks p op (code p (A64AtomicTests.fetchOp16 op o))
 
 /-! ### The compare-exchange -/
 
@@ -201,30 +243,36 @@ def swapSeed (v : Nat) : MachineData :=
 def desVal : Nat := 0x0123_4567_89AB_CDEF * 2 ^ 64 + 0x5A5A_0000_FFFF_1357
 
 /-- The object holds `cur`, the expected slot `exp`. -/
-def casSlots (cur exp : Nat) : List (BitVec 64 × List UInt8) :=
-  [(BitVec.ofNat 64 objA, bytes16 cur), (BitVec.ofNat 64 slotE, bytes16 exp)]
+def casSlots (L : Addrs) (cur exp : Nat) : List (BitVec 64 × List UInt8) :=
+  [(BitVec.ofNat 64 L.obj, bytes16 cur), (BitVec.ofNat 64 L.slot, bytes16 exp)]
 
 /-- The seed: `x20 = A`, `x21 = E`, `des` (`x2`, `x3`) the desired value, the outputs ones. -/
-def casSeed (cur exp : Nat) : MachineData :=
-  seed ([(.X20, UInt64.ofNat objA), (.X21, UInt64.ofNat slotE), (.X5, ones), (.X12, ones)] ++
+def casSeed (L : Addrs) (cur exp : Nat) : MachineData :=
+  seed ([(.X20, UInt64.ofNat L.obj), (.X21, UInt64.ofNat L.slot), (.X5, ones), (.X12, ones)] ++
     setPair p2 desVal ++ onesPair p14 ++ onesPair p0 ++ onesPair p8)
-    (withCanaries (casSlots cur exp))
+    (withCanaries (casSlots L cur exp))
 
 /-- The exit (`CasResult`): equal, the object holds `des` and the slot `exp`, `res = 1`;
 otherwise both hold `cur`, `res = 0`; `obs` holds `cur`. -/
-def casExit (cur exp : Nat) (s : MachineData) : Bool :=
+def casExit (L : Addrs) (cur exp : Nat) (s : MachineData) : Bool :=
   let eq := cur % M == exp % M
-  readCell s (BitVec.ofNat 64 objA) 16 == some (bytes16 (if eq then desVal else cur)) &&
-    readCell s (BitVec.ofNat 64 slotE) 16 == some (bytes16 (if eq then exp else cur)) &&
+  readCell s (BitVec.ofNat 64 L.obj) 16 == some (bytes16 (if eq then desVal else cur)) &&
+    readCell s (BitVec.ofNat 64 L.slot) 16 == some (bytes16 (if eq then exp else cur)) &&
     s.regs.getXReg .X12 == (if eq then 1 else 0) && pairIs s p0 cur &&
-    canariesIntact (casSlots cur exp) s
+    canariesIntact (casSlots L cur exp) s
 
-/-- The expected values for `cur`: equal, unequal in the low half only, in the high half only,
-and in both. -/
-def exps (cur : Nat) : List Nat := [cur, cur ^^^ 1, cur ^^^ 2 ^ 64, cur ^^^ (2 ^ 64 + 1)]
+/-- The expected values for `cur`: equal; unequal in the low half only, in the high half only,
+and in both; and unequal only in a half's top bit (bit 63, bit 127). -/
+def exps (cur : Nat) : List Nat :=
+  [cur, cur ^^^ 1, cur ^^^ 2 ^ 64, cur ^^^ (2 ^ 64 + 1), cur ^^^ 2 ^ 63, cur ^^^ 2 ^ 127]
 
 #guard olds.all fun cur => (exps cur).all fun x => x < M &&
   ((x == cur) || (x % 2 ^ 64 != cur % 2 ^ 64) || (x / 2 ^ 64 != cur / 2 ^ 64))
+
+/-- A compare-exchange's checks on a path: every address, old value and expected value. -/
+def casChecks (p : Path) (c : Kraken.AArch64.Program) : Bool :=
+  addrs.all fun L => olds.all fun cur => (exps cur).all fun x =>
+    (if p.lse then lseRuns else baseRuns) c (casSeed L cur x) (casExit L cur x)
 
 #guard [false, true].all fun weak => casPairs.all fun (so, fo) => Path.all.all fun p =>
   A64AtomicTests.accepted p (A64AtomicTests.cas16 weak so fo) &&
@@ -233,14 +281,100 @@ def exps (cur : Nat) : List Nat := [cur, cur ^^^ 1, cur ^^^ 2 ^ 64, cur ^^^ (2 ^
       else cas16Loop so .X20 .X21 p2 p14 p0 p8 .X5 .X12 lr ld
 
 -- Baseline: equal or not, the store-exclusive runs (a mismatch stores `cur` back), so every
--- row consumes an outcome and retries on a failure.
-#guard [false, true].all fun weak => casPairs.all fun (so, fo) => basePaths.all fun p =>
-  olds.all fun cur => (exps cur).all fun x =>
-    baseRuns (code p (A64AtomicTests.cas16 weak so fo)) (casSeed cur x) (casExit cur x)
+-- row consumes an outcome and retries on a failure. `lse`: one pass, no outcome.
+#guard [false, true].all fun weak => casPairs.all fun (so, fo) => Path.all.all fun p =>
+  casChecks p (code p (A64AtomicTests.cas16 weak so fo))
 
-#guard [false, true].all fun weak => casPairs.all fun (so, fo) => lsePaths.all fun p =>
-  olds.all fun cur => (exps cur).all fun x =>
-    lseRuns (code p (A64AtomicTests.cas16 weak so fo)) (casSeed cur x) (casExit cur x)
+-- The expected slot must be untagged: each slot is, and its tagged twin (which names the same
+-- bytes under Top Byte Ignore) is not, nor is a slot crossing into the tagged space.
+#guard addrs.all fun L => decide (SlotUntagged (BitVec.ofNat 64 L.slot) 16) &&
+  !decide (SlotUntagged (BitVec.ofNat 64 (L.slot + 2 ^ 56)) 16)
+#guard decide (SlotUntagged (BitVec.ofNat 64 (2 ^ 56 - 16)) 16) &&
+  !decide (SlotUntagged (BitVec.ofNat 64 (2 ^ 56 - 15)) 16)
+
+/-! ### Mutations
+
+Each mutation changes the real code, the checks above reject it, and it passes the checks
+without the fixture that catches it. -/
+
+/-- Replace every directive `x` by `ys`. -/
+def subst (x : Directive) (ys : List Directive) (c : Kraken.AArch64.Program) :
+    Kraken.AArch64.Program :=
+  c.flatMap fun d => if d == x then ys else [d]
+
+/-- The fetch-and's low-half `and x8, x0, x2` cut to `and w8, w0, w2`. -/
+def andW (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  subst (Emit.ins (.AND_s (reg .W64 .X8) (reg .W64 .X0) (sh .X2)))
+    [Emit.ins (.AND_s (reg .W32 .X8) (reg .W32 .X0) (sh .X2))] c
+
+/-- The `lse` guess `ldp x0, x1, [x20]` cut to `ldp w0, w1, [x20]`: the first `casp` misses
+and the second repairs it. -/
+def ldpW (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  subst (Emit.ins (.LDP (reg .W64 .X0) (reg .W64 .X1) (at0 .X20)))
+    [Emit.ins (.LDP (reg .W32 .X0) (reg .W32 .X1) (at0 .X20))] c
+
+/-- The low halves' compare `cmp x0, x14` made blind to bit 63: `eor x8, x0, x14` then
+`cmp xzr, x8, lsl #1` (`x8` is `new.lo` on the baseline, unused on `lse`). -/
+def cmpLo63 (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  subst (Interp.cmpLo p0 p14)
+    [Emit.ins (.EOR_s (reg .W64 .X8) (reg .W64 .X0) (sh .X14)),
+     Emit.ins (.SUBS_s (zr .W64) (zr .W64) ⟨reg .W64 .X8, 1, .LSL⟩)] c
+
+/-- The fetch-add's low-half `adds` made `adcs`: it adds the incoming carry. -/
+def addsAdcs (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  subst (Emit.ins (.ADDS_s (reg .W64 .X8) (reg .W64 .X0) (sh .X2)))
+    [Emit.ins (.ADCS (reg .W64 .X8) (reg .W64 .X0) (reg .W64 .X2))] c
+
+/-- The address registers cut to 32 bits first (`mov w20, w20`, `mov w21, w21`). -/
+def addr32 (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  Emit.ins (.ORR_s (reg .W32 .X20) (zr .W32) (sh .X20)) ::
+    Emit.ins (.ORR_s (reg .W32 .X21) (zr .W32) (sh .X21)) :: c
+
+/-- The fetch-op checks with the original source (no set bit above bit 31 of its low half). -/
+def rmwChecksOld (p : Path) (op : RmwOp) (c : Kraken.AArch64.Program) : Bool :=
+  let src := 0xA5A5_0000_1234_5678 * 2 ^ 64 + 0x34
+  addrs.all fun L => olds.all fun v =>
+    let s := seed ([(.X20, UInt64.ofNat L.obj), (.X5, ones)] ++ setPair p2 src ++
+      onesPair p0 ++ onesPair p6 ++ onesPair p8) (withCanaries (objSlot L v))
+    (if p.lse then lseRuns else baseRuns) c s fun s' =>
+      objIs L s' v (opNat op v src) && pairIs s' p0 v
+
+-- `andW`: caught by the shared bits above bit 31, missed without them.
+#guard Path.all.all fun p => Order.all.all fun o =>
+  let c := code p (A64AtomicTests.fetchOp16 .and o)
+  andW c != c && !rmwChecks p .and (andW c) && rmwChecksOld p .and (andW c)
+
+-- `ldpW`: on `lse` the fetch-ops' guess misses; one pass rejects it, unbounded fuel does not.
+#guard lsePaths.all fun p => RmwOp.all.all fun op => Order.all.all fun o =>
+  let c := code p (A64AtomicTests.fetchOp16 op o)
+  ldpW c != c && !rmwChecks p op (ldpW c) &&
+    (addrs.all fun L => olds.all fun v => [(0 : UInt64), ones].all fun k =>
+      exitsWith (run (ldpW c) (swapSeed L v) [] (choose := fun _ => k)) (rmwExit L op v))
+
+-- `cmpLo63`: caught by the bit-63 mismatch, missed by the others.
+#guard [false, true].all fun weak => casPairs.all fun (so, fo) => Path.all.all fun p =>
+  let c := code p (A64AtomicTests.cas16 weak so fo)
+  cmpLo63 c != c && !casChecks p (cmpLo63 c) &&
+    (addrs.all fun L => olds.all fun cur => ((exps cur).filter (· != cur ^^^ 2 ^ 63)).all
+      fun x => (if p.lse then lseRuns else baseRuns) (cmpLo63 c) (casSeed L cur x)
+        (casExit L cur x))
+
+-- `addsAdcs`: caught with the carry set, and missed with it clear in one pass (on `lse`, and
+-- the baseline's first iteration; a baseline retry also starts with the carry the failed
+-- iteration left).
+#guard Path.all.all fun p => Order.all.all fun o =>
+  let c := code p (A64AtomicTests.fetchOp16 .add o)
+  addsAdcs c != c && !rmwChecks p .add (addsAdcs c) &&
+    (addrs.all fun L => olds.all fun v =>
+      if p.lse then lseRuns (addsAdcs c) (swapSeed L v false) (rmwExit L .add v)
+      else exitsWith (run (addsAdcs c) (swapSeed L v false) [true]) (rmwExit L .add v))
+
+-- `addr32`: caught above 4 GiB, missed below it (the compare-exchange cuts both `a` and `e`).
+#guard [false, true].all fun weak => Path.all.all fun p =>
+  let c := code p (A64AtomicTests.cas16 weak .seqCst .seqCst)
+  !casChecks p (addr32 c) && (olds.all fun cur => (exps cur).all fun x =>
+    (if p.lse then lseRuns else baseRuns) (addr32 c) (casSeed addrs[0]! cur x)
+      (casExit addrs[0]! cur x))
 
 /-! ## The contracts are inhabited
 
@@ -294,10 +428,13 @@ theorem cells_disjoint (cur exp : BitVec 128) : (cell16 objW cur).inter (cell16 
   omega
 
 theorem holds_seed2 (cur exp : BitVec 128) :
-    (g2 cur exp).Holds (xval (seed2 cur exp) .X20) (xval (seed2 cur exp) .X21) (seed2 cur exp) :=
-  ⟨objOk_seed _ rfl rfl, by
+    (g2 cur exp).Holds (xval (seed2 cur exp) .X20) (xval (seed2 cur exp) .X21) (seed2 cur exp) ∧
+      SlotUntagged (xval (seed2 cur exp) .X21) 16 :=
+  ⟨⟨objOk_seed _ rfl rfl, by
     rw [g2, Std.ExtHashMap.sep_emp]
-    exact ⟨_, _, rfl, cells_disjoint cur exp, rfl, rfl⟩⟩
+    exact ⟨_, _, rfl, cells_disjoint cur exp, rfl, rfl⟩⟩, by
+    show (xval (seed2 cur exp) .X21).toNat + 16 ≤ 2 ^ 56
+    rw [show xval (seed2 cur exp) .X21 = slotW from rfl]; decide⟩
 
 /-! ### The `lse` values -/
 

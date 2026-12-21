@@ -25,7 +25,8 @@ A request's pre- and postcondition are the same on both paths; only the clobbers
 **The precondition** is CodeStep's at `.W128`: `CellG.HoldsX` (the object at `A = a` untagged,
 16-byte aligned, its bytes not UNKNOWN, and framed off from `F`) and, for the compare-exchange,
 `CasG.Holds` (also the expected slot's cell at `E = e`, which needs no alignment: `ldp` and
-`stp` do not check it). Every row may write the object, the loads included, so the object's
+`stp` do not check it) with the slot untagged (`SlotUntagged`: under Top Byte Ignore a tagged
+slot could alias the object). Every row may write the object, the loads included, so the object's
 storage must be readable and writable (the contracts' cells are), and the expected slot's too.
 **The postconditions** (`Load16Post`, ..., `Cas16Post`) are CodeStep's narrow ones with register
 pairs (`pval`) in place of zero-extended registers. The compare-exchange, strong and weak alike
@@ -52,6 +53,16 @@ open Std.ExtHashMap
 namespace AArch64Asm.Atomic
 
 /-! ## Postconditions and invariants -/
+
+/-- **The expected slot is untagged**: its `n` bytes at `E` lie below `2 ^ 56`, without
+wrapping. Kraken models no Top Byte Ignore, so cells framed apart at a tagged `E` and an untagged
+object can be the same bytes on hardware (`E = 0x0100_0000_0000_2000` against `A = 0x2000`), and
+the compare would see the object where the contract predicts the slot. The slot need not be
+aligned. -/
+def SlotUntagged (E : BitVec 64) (n : Nat) : Prop := E.toNat + n ≤ 2 ^ 56
+
+instance (E : BitVec 64) (n : Nat) : Decidable (SlotUntagged E n) :=
+  inferInstanceAs (Decidable (_ ≤ _))
 
 /-- A 16-byte load: `dst` holds the object's value; memory is unchanged. -/
 def Load16Post (g : CellG .W128) (dst : Pair) (s s' : MachineData) : Prop :=
@@ -1308,10 +1319,10 @@ def fetchOp16V (p : Path) (hp : p.lse = true) (op : RmwOp) (o : Order) (a : XReg
 
 /-- **The 16-byte `atomic_compare_exchange` on a path without `lse`** (`cas16Loop`, strong and
 weak: the weak request emits the strong sequence), as a `Progressing` fragment with the rely
-`FinFail`: from `CasG.Holds`, every run keeps both cells framed, and every run in which the
-invocation's store-exclusives fail finitely often ends with `CasResult` (on success the object
-holds `des`'s value; otherwise the expected slot holds `cur`), the flag in `res` and `cur` in
-`obs`. -/
+`FinFail`: from `CasG.Holds` and `SlotUntagged`, every run keeps both cells framed, and every
+run in which the invocation's store-exclusives fail finitely often ends with `CasResult` (on
+success the object holds `des`'s value; otherwise the expected slot holds `cur`), the flag in
+`res` and `cur` in `obs`. -/
 def compareExchange16P (p : Path) (hp : p.lse = false) (weak : Bool) (sOrd fOrd : Order)
     (a e : XReg) (des exp obs new : Pair) (st res : XReg) (retry done : Kraken.Label)
     (h : (InlineSpec.compareExchange16 weak sOrd fOrd a e des exp obs new st res retry
@@ -1322,7 +1333,7 @@ def compareExchange16P (p : Path) (hp : p.lse = false) (weak : Bool) (sOrd fOrd 
         done).prog p
       clobbers := (InlineSpec.compareExchange16 weak sOrd fOrd a e des exp obs new st res retry
         done).clobbers p }
-    (fun _ g s => g.Holds (xval s a) (xval s e) s)
+    (fun _ g s => g.Holds (xval s a) (xval s e) s ∧ SlotUntagged (xval s e) 16)
     (fun _ g s₀ t => CasInv .W128 ((InlineSpec.compareExchange16 weak sOrd fOrd a e des exp obs
       new st res retry done).clobbers p) a e s₀ g t)
     (fun _ g s₀ t => Cas16Post g a e des obs res s₀ t.data)
@@ -1332,10 +1343,11 @@ def compareExchange16P (p : Path) (hp : p.lse = false) (weak : Bool) (sOrd fOrd 
       exact cas16Loop_spec (sOrd := sOrd) (retry := retry) (done := done) R
         (by simp [InlineSpec.prog, hp]) hn
         ⟨by clob hp, by clob hp, by clob hp, by clob hp, by clob hp, by clob hp, by clob hp,
-          by clob hp, by clob hp, by clob hp, by clob hp, by clob hp⟩ hs n)
+          by clob hp, by clob hp, by clob hp, by clob hp, by clob hp⟩ hs.1 n)
 
-/-- **The 16-byte `atomic_compare_exchange` on `lse`** (`cas16Casp`, strong and weak): one
-`casp`, `CasResult`, the flag in `res` and `cur` in `obs`. -/
+/-- **The 16-byte `atomic_compare_exchange` on `lse`** (`cas16Casp`, strong and weak): from
+`CasG.Holds` and `SlotUntagged`, one `casp`, `CasResult`, the flag in `res` and `cur` in
+`obs`. -/
 def compareExchange16V (p : Path) (hp : p.lse = true) (weak : Bool) (sOrd fOrd : Order)
     (a e : XReg) (des exp obs new : Pair) (st res : XReg) (retry done : Kraken.Label)
     (h : (InlineSpec.compareExchange16 weak sOrd fOrd a e des exp obs new st res retry
@@ -1345,14 +1357,15 @@ def compareExchange16V (p : Path) (hp : p.lse = true) (weak : Bool) (sOrd fOrd :
     done).prog p
   clobbers := (InlineSpec.compareExchange16 weak sOrd fOrd a e des exp obs new st res retry
     done).clobbers p
-  pre _ g s := g.Holds (xval s a) (xval s e) s
+  pre _ g s := g.Holds (xval s a) (xval s e) s ∧ SlotUntagged (xval s e) 16
   post _ g s s' := Cas16Post g a e des obs res s s'
   closed := InlineSpec.closed p _
   spec _ g := by
     have hn : [a, e, des.lo, des.hi, exp.lo, exp.hi, obs.lo, obs.hi, res].Nodup := by roles hp
     exact FragmentSpec.of_eq machine (by simp [InlineSpec.prog, hp])
-      (cas16Casp_spec sOrd a e des exp obs res done _ hn (by clob hp) (by clob hp) (by clob hp)
-        (by clob hp) (by clob hp) (by clob hp) g)
+      (FragmentSpec.weaken machine (cas16Casp_spec sOrd a e des exp obs res done _ hn
+        (by clob hp) (by clob hp) (by clob hp) (by clob hp) (by clob hp) (by clob hp) g)
+        (fun _ h => h.1) (fun _ _ _ h => h))
 
 /-! ## The ties to the checked constructor
 
