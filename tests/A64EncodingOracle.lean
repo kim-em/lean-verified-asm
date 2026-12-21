@@ -1813,6 +1813,7 @@ example : ∀ w ∈ l1Refused, decodeNat w = none := by decide
 def l1Reads : List (Nat × Instr) := [(0xf8bfc2cc, ⟨.W64, .LDAPR (xr 12) (base 22)⟩),
     (0xf8bfc3e8, ⟨.W64, .LDAPR (xr 8) (base 31)⟩),
     (0x88a07c81, ⟨.W32, .CAS .plain (wr 0) (wr 1) (base 4)⟩), (0x48227d04, caspX 2 3 4 5 8),
+    (0x48347c82, caspX 20 21 2 3 4),
     (0x48a27d04, ⟨.W32, .CASH .plain (wr 2) (wr 4) (base 8)⟩),
     (0xf8bfcacc, ⟨.W64, .PRFM .plil3keep ⟨rs .W64 22, .reg ⟨⟨.W32, rz .W32 31⟩, ⟨.SXTW, .E0⟩⟩⟩⟩),
     (0xd5033bbf, ⟨.W64, .DMB .ISH⟩), (0xd5033f5f, ⟨.W64, .CLREX⟩),
@@ -1860,13 +1861,13 @@ def citedTexts : List String :=
    "stxr wzr, x3, [sp]", "cash w2, w4, [x8]", "casp x3, x4, x6, x7, [x3]",
    "prfm plil3keep, [x22, wzr, sxtw #0]", "ldsmax w0, w1, [x2]"]
 
-/-- Every raw word a review cited (rounds 1 to 21): each is an L1 word, or the word of an
-accepted roster case. -/
+/-- Every raw word a review cited (rounds 1 to 21, and round 1 of step 20.6b): each is an L1
+word, or the word of an accepted roster case. -/
 def citedWords : List Nat :=
   [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd5033b9f, 0xd503309f,
    0x483f7ffc, 0xd503309e, 0x88a00081, 0xf8a0c080, 0xf8a0c000, 0xf8bfc2cc, 0xc8df83ff,
    0xc81f03e2, 0xc8c083df, 0xc8007c01, 0x482500a4, 0xc8df03ff, 0xc81f03e3, 0x48a20104,
-   0x483f7bfc, 0x48227d04, 0xf8bfcacc, 0x483e7fde, 0xd503305f]
+   0x483f7bfc, 0x48227d04, 0xf8bfcacc, 0x483e7fde, 0xd503305f, 0x48347c82]
 
 /-- The words Ubuntu's 2.42 `objdump` aborts on, which no roster word may be. -/
 def abortWords : List Nat := [0xdd8339bf, 0xdd833abf, 0xdd833bbf, 0xddc339bf, 0xddc33abf, 0xddc33bbf]

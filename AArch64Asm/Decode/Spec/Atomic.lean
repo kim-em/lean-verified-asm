@@ -13,9 +13,12 @@ public import AArch64Asm.Feature
 The specification the class theorems of milestone 20, step 20.6b
 (`AArch64Asm.Decode.Inverse.AtomicClass`) hold the decoder and the checker to. Every table
 here is written from the Arm ARM's A64 encoding index and its instruction pages, not from
-the decoder (`AArch64Asm.Decode.Atomic`) or the encoder (`AArch64Asm.Encode.Atomic`). Only
-the operand readers are shared: register number `n` is `zr w n` or `sp w n` (31 the zero
-register or `sp`, as the position says), and an operand's number is `zrNum` or `spNum`.
+the decoder (`AArch64Asm.Decode.Atomic`) or the encoder (`AArch64Asm.Encode.Atomic`), and
+that includes the register numbering. `gprs` lists the general registers in the order of
+their architectural numbers. A register field `n` is the operand `gprZr w n` or `gprSp w n`
+(31 the zero register or `sp`, as the position says), and an operand's field is `gprNo` or
+`baseNo`. The decoder's `zr`, `sp` and the encoder's `zrNum`, `spNum` are proved to agree
+with them, in `AArch64Asm.Decode.Inverse.AtomicClass`.
 
 * **Raw words.** Three classes, each by its fields:
   - `exclSpec`: "Load/store exclusive register", "Load/store exclusive pair", "Compare and
@@ -35,10 +38,11 @@ register or `sp`, as the position says), and an operand's number is `zrNum` or `
   must give an instruction that is not `legal`.
 
 Kraken's subset leaves out encodings the Arm ARM has: these are rows of `none`. They are
-`ldlar`/`stllr` (FEAT_LOR), `ldsmax`, `ldsmin`, `ldumax`, `ldumin`, `st64b` and the other
-`o3 = 1` operations, `dsb`, `isb` and `sb`, `dmb` with no option name (`CRm` 0, 4, 8 and 12),
-and `clrex` with an immediate other than 15. A register field the Arm ARM marks `(1)` or fixes
-at `11111` must be 31. Encodings the Arm ARM makes CONSTRAINED UNPREDICTABLE are `none` too.
+`ldlar`/`stllr` (FEAT_LOR); `ldsmax`, `ldsmin`, `ldumax` and `ldumin`; the `o3 = 1`
+operations other than `swp` (`opc = 000`) and `ldapr` (`opc = 100` with `A = 1`, `R = 0`,
+`Rs = 11111`), such as `st64b`; `dsb`, `isb` and `sb`; `dmb` with no option name (`CRm` 0, 4,
+8 and 12); and `clrex` with an immediate other than 15. A register field the Arm ARM marks
+`(1)` or fixes at `11111` must be 31. Encodings the Arm ARM makes CONSTRAINED UNPREDICTABLE are `none` too.
 These are a store-exclusive whose status register is a transferred register, or the base
 other than `sp`, and a load-exclusive pair into one register twice. So is `casp` with an odd
 register, which the Arm ARM makes UNDEFINED.
@@ -49,7 +53,34 @@ register, which the Arm ARM makes UNDEFINED.
 namespace AArch64Asm.Decode.Spec
 
 open Kraken.AArch64
-open AArch64Asm.Encode (zrNum spNum EncodeError)
+open AArch64Asm.Encode (EncodeError)
+
+/-! ## Registers -/
+
+/-- The general registers in the order of their architectural numbers: `Xn` (and `Wn`, its
+low half) is the Arm ARM's register `n`, `X[n]`, for `n` from 0 to 30. Number 31 is not a
+general register: it is `XZR`/`WZR` or `SP`, as the operand's position says. -/
+def gprs : List XReg :=
+  [.X0, .X1, .X2, .X3, .X4, .X5, .X6, .X7, .X8, .X9, .X10, .X11, .X12, .X13, .X14, .X15,
+    .X16, .X17, .X18, .X19, .X20, .X21, .X22, .X23, .X24, .X25, .X26, .X27, .X28, .X29, .X30]
+
+/-- The operand of register field `n` in a position where 31 is the zero register. -/
+def gprZr (w : RegWidth) (n : Nat) : RegOrZr w :=
+  .low (match gprs[n]? with | some r => .reg r | none => .XZR) w
+
+/-- The operand of register field `n` in a position where 31 is the stack pointer. -/
+def gprSp (w : RegWidth) (n : Nat) : RegOrSp w :=
+  .low (match gprs[n]? with | some r => .reg r | none => .SP) w
+
+/-- The register field of an operand in a zero-register position. -/
+def gprNo {w : RegWidth} : RegOrZr w → Nat
+  | .low (.reg r) _ => gprs.idxOf r
+  | .low .XZR _ => 31
+
+/-- The register field of an operand in a stack-pointer position. -/
+def baseNo {w : RegWidth} : RegOrSp w → Nat
+  | .low (.reg r) _ => gprs.idxOf r
+  | .low .SP _ => 31
 
 /-! ## Fields -/
 
@@ -136,40 +167,42 @@ fields, with the base `[Xn|SP]` of `Rn`.
   `STLLR` and `LDLAR` (FEAT_LOR). `Rs` and `Rt2` are `(1)`.
 * `o2 = 1, o1 = 1`: `CAS` (`L` acquire, `o0` release, by `size`), `Rt2 = 11111`. -/
 def exclSpec (size o2 l o1 rs o0 rt2 rn rt : Nat) : Option Instr :=
-  let a : BaseAddrExpr := ⟨sp .W64 rn⟩
+  let a : BaseAddrExpr := ⟨gprSp .W64 rn⟩
   let storeOk : Prop := ¬ (rs = rt ∨ (rs = rn ∧ rn ≠ 31))
   let pairStoreOk : Prop := ¬ (rs = rt ∨ rs = rt2 ∨ (rs = rn ∧ rn ≠ 31))
   match o2, o1, l, o0 with
   | 0, 0, 0, 0 => onlyIf (rt2 = 31 ∧ storeOk) <| sized size
-      (.STXRB (zr _ rs) (zr _ rt) a) (.STXRH (zr _ rs) (zr _ rt) a)
-      fun w => .STXR (zr _ rs) (zr w rt) a
+      (.STXRB (gprZr _ rs) (gprZr _ rt) a) (.STXRH (gprZr _ rs) (gprZr _ rt) a)
+      fun w => .STXR (gprZr _ rs) (gprZr w rt) a
   | 0, 0, 0, _ => onlyIf (rt2 = 31 ∧ storeOk) <| sized size
-      (.STLXRB (zr _ rs) (zr _ rt) a) (.STLXRH (zr _ rs) (zr _ rt) a)
-      fun w => .STLXR (zr _ rs) (zr w rt) a
+      (.STLXRB (gprZr _ rs) (gprZr _ rt) a) (.STLXRH (gprZr _ rs) (gprZr _ rt) a)
+      fun w => .STLXR (gprZr _ rs) (gprZr w rt) a
   | 0, 0, _, 0 => onlyIf (rs = 31 ∧ rt2 = 31) <| sized size
-      (.LDXRB (zr _ rt) a) (.LDXRH (zr _ rt) a) fun w => .LDXR (zr w rt) a
+      (.LDXRB (gprZr _ rt) a) (.LDXRH (gprZr _ rt) a) fun w => .LDXR (gprZr w rt) a
   | 0, 0, _, _ => onlyIf (rs = 31 ∧ rt2 = 31) <| sized size
-      (.LDAXRB (zr _ rt) a) (.LDAXRH (zr _ rt) a) fun w => .LDAXR (zr w rt) a
+      (.LDAXRB (gprZr _ rt) a) (.LDAXRH (gprZr _ rt) a) fun w => .LDAXR (gprZr w rt) a
   | 0, _, l, o0 =>
     if size < 2 then
       onlyIf (rt2 = 31 ∧ rs % 2 = 0 ∧ rt % 2 = 0) <| bySz (size % 2) fun w =>
-        .CASP (ordering l o0) (zr w rs) (zr w (rs + 1)) (zr w rt) (zr w (rt + 1)) a
+        .CASP (ordering l o0) (gprZr w rs) (gprZr w (rs + 1)) (gprZr w rt) (gprZr w (rt + 1)) a
     else match l, o0 with
       | 0, 0 => onlyIf pairStoreOk <| bySz (size % 2) fun w =>
-          .STXP (zr _ rs) (zr w rt) (zr w rt2) a
+          .STXP (gprZr _ rs) (gprZr w rt) (gprZr w rt2) a
       | 0, _ => onlyIf pairStoreOk <| bySz (size % 2) fun w =>
-          .STLXP (zr _ rs) (zr w rt) (zr w rt2) a
-      | _, 0 => onlyIf (rs = 31 ∧ rt ≠ rt2) <| bySz (size % 2) fun w => .LDXP (zr w rt) (zr w rt2) a
+          .STLXP (gprZr _ rs) (gprZr w rt) (gprZr w rt2) a
+      | _, 0 => onlyIf (rs = 31 ∧ rt ≠ rt2) <| bySz (size % 2) fun w =>
+          .LDXP (gprZr w rt) (gprZr w rt2) a
       | _, _ => onlyIf (rs = 31 ∧ rt ≠ rt2) <| bySz (size % 2) fun w =>
-          .LDAXP (zr w rt) (zr w rt2) a
+          .LDAXP (gprZr w rt) (gprZr w rt2) a
   | _, 0, _, 0 => none
   | _, 0, 0, _ => onlyIf (rs = 31 ∧ rt2 = 31) <| sized size
-      (.STLRB (zr _ rt) a) (.STLRH (zr _ rt) a) fun w => .STLR (zr w rt) a
+      (.STLRB (gprZr _ rt) a) (.STLRH (gprZr _ rt) a) fun w => .STLR (gprZr w rt) a
   | _, 0, _, _ => onlyIf (rs = 31 ∧ rt2 = 31) <| sized size
-      (.LDARB (zr _ rt) a) (.LDARH (zr _ rt) a) fun w => .LDAR (zr w rt) a
+      (.LDARB (gprZr _ rt) a) (.LDARH (gprZr _ rt) a) fun w => .LDAR (gprZr w rt) a
   | _, _, l, o0 => onlyIf (rt2 = 31) <| sized size
-      (.CASB (ordering l o0) (zr _ rs) (zr _ rt) a) (.CASH (ordering l o0) (zr _ rs) (zr _ rt) a)
-      fun w => .CAS (ordering l o0) (zr w rs) (zr w rt) a
+      (.CASB (ordering l o0) (gprZr _ rs) (gprZr _ rt) a)
+      (.CASH (ordering l o0) (gprZr _ rs) (gprZr _ rt) a)
+      fun w => .CAS (ordering l o0) (gprZr w rs) (gprZr w rt) a
 
 /-- "Atomic memory operations": `size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt`, by its fields, with
 the base `[Xn|SP]` of `Rn`. `o3 = 0` is `LDADD` (`opc = 000`), `LDCLR` (`001`), `LDEOR`
@@ -177,11 +210,11 @@ the base `[Xn|SP]` of `Rn`. `o3 = 0` is `LDADD` (`opc = 000`), `LDCLR` (`001`), 
 000` is `SWP`; and `o3 = 1, opc = 100` with `A = 1, R = 0` and `Rs = 11111` is `LDAPR` (by
 `size`). The operations have every ordering (`A` acquire, `R` release) and any registers. -/
 def lseSpec (size a r rs o3 opc rn rt : Nat) : Option Instr :=
-  let b : BaseAddrExpr := ⟨sp .W64 rn⟩
+  let b : BaseAddrExpr := ⟨gprSp .W64 rn⟩
   let amo (op : AtomicOp) : Option Instr := some <| sized size
-    (.ATOMICB op (ordering a r) (zr _ rs) (zr _ rt) b)
-    (.ATOMICH op (ordering a r) (zr _ rs) (zr _ rt) b)
-    fun w => .ATOMIC op (ordering a r) (zr w rs) (zr w rt) b
+    (.ATOMICB op (ordering a r) (gprZr _ rs) (gprZr _ rt) b)
+    (.ATOMICH op (ordering a r) (gprZr _ rs) (gprZr _ rt) b)
+    fun w => .ATOMIC op (ordering a r) (gprZr w rs) (gprZr w rt) b
   match o3, opc with
   | 0, 0b000 => amo .ADD
   | 0, 0b001 => amo .CLR
@@ -190,10 +223,11 @@ def lseSpec (size a r rs o3 opc rn rt : Nat) : Option Instr :=
   | 0, _ => none
   | _, 0b000 => amo .SWP
   | _, 0b100 => onlyIf (a = 1 ∧ r = 0 ∧ rs = 31) <| sized size
-      (.LDAPRB (zr _ rt) b) (.LDAPRH (zr _ rt) b) fun w => .LDAPR (zr w rt) b
+      (.LDAPRB (gprZr _ rt) b) (.LDAPRH (gprZr _ rt) b) fun w => .LDAPR (gprZr w rt) b
   | _, _ => none
 
-/-- "Barriers": `11010101000000110011 CRm op2 Rt`, by its fields. `Rt` is `(1)`. `op2 = 010`
+/-- "Barriers": `11010101000000110011 CRm op2 Rt`, by its fields. `Rt` is fixed at `11111`
+(the encoding index makes `Rt ≠ 11111` unallocated), not a `(1)` field. `op2 = 010`
 is `CLREX #CRm`, of which Kraken has the bare `clrex` (`CRm = 1111`); `op2 = 101` is `DMB`
 with the option of `CRm`; the others (`DSB`, `ISB`, `SB`, …) are none of these forms. -/
 def barrierSpec (crm op2 rt : Nat) : Option Instr :=
@@ -250,12 +284,12 @@ the next by the instruction's syntax, `<Ws>, <W(s+1)>`. -/
 def legal : Instr → Prop
   | ⟨_, .STXR s t a⟩ | ⟨_, .STXRB s t a⟩ | ⟨_, .STXRH s t a⟩
   | ⟨_, .STLXR s t a⟩ | ⟨_, .STLXRB s t a⟩ | ⟨_, .STLXRH s t a⟩ =>
-    ¬ (zrNum s = zrNum t ∨ (zrNum s = spNum a.base ∧ spNum a.base ≠ 31))
+    ¬ (gprNo s = gprNo t ∨ (gprNo s = baseNo a.base ∧ baseNo a.base ≠ 31))
   | ⟨_, .STXP s t t2 a⟩ | ⟨_, .STLXP s t t2 a⟩ =>
-    ¬ (zrNum s = zrNum t ∨ zrNum s = zrNum t2 ∨ (zrNum s = spNum a.base ∧ spNum a.base ≠ 31))
-  | ⟨_, .LDXP t t2 _⟩ | ⟨_, .LDAXP t t2 _⟩ => zrNum t ≠ zrNum t2
+    ¬ (gprNo s = gprNo t ∨ gprNo s = gprNo t2 ∨ (gprNo s = baseNo a.base ∧ baseNo a.base ≠ 31))
+  | ⟨_, .LDXP t t2 _⟩ | ⟨_, .LDAXP t t2 _⟩ => gprNo t ≠ gprNo t2
   | ⟨_, .CASP _ s s2 t t2 _⟩ =>
-    zrNum s % 2 = 0 ∧ zrNum s2 = zrNum s + 1 ∧ zrNum t % 2 = 0 ∧ zrNum t2 = zrNum t + 1
+    gprNo s % 2 = 0 ∧ gprNo s2 = gprNo s + 1 ∧ gprNo t % 2 = 0 ∧ gprNo t2 = gprNo t + 1
   | _ => True
 
 /-- The encoder error the checker must refuse a form that is not `legal` with (`False` for a
@@ -282,48 +316,48 @@ def specFeatures : Instr → List Feature
 def specWord : Instr → Nat
   | ⟨_, .DMB o⟩ => barrierPack (dmbCRm o) 0b101 31
   | ⟨_, .CLREX⟩ => barrierPack 0b1111 0b010 31
-  | ⟨_, .STXRB s t a⟩ => exclPack 0 0 0 0 (zrNum s) 0 31 (spNum a.base) (zrNum t)
-  | ⟨_, .STXRH s t a⟩ => exclPack 1 0 0 0 (zrNum s) 0 31 (spNum a.base) (zrNum t)
-  | ⟨w, .STXR s t a⟩ => exclPack (wordSize w) 0 0 0 (zrNum s) 0 31 (spNum a.base) (zrNum t)
-  | ⟨_, .STLXRB s t a⟩ => exclPack 0 0 0 0 (zrNum s) 1 31 (spNum a.base) (zrNum t)
-  | ⟨_, .STLXRH s t a⟩ => exclPack 1 0 0 0 (zrNum s) 1 31 (spNum a.base) (zrNum t)
-  | ⟨w, .STLXR s t a⟩ => exclPack (wordSize w) 0 0 0 (zrNum s) 1 31 (spNum a.base) (zrNum t)
-  | ⟨_, .LDXRB t a⟩ => exclPack 0 0 1 0 31 0 31 (spNum a.base) (zrNum t)
-  | ⟨_, .LDXRH t a⟩ => exclPack 1 0 1 0 31 0 31 (spNum a.base) (zrNum t)
-  | ⟨w, .LDXR t a⟩ => exclPack (wordSize w) 0 1 0 31 0 31 (spNum a.base) (zrNum t)
-  | ⟨_, .LDAXRB t a⟩ => exclPack 0 0 1 0 31 1 31 (spNum a.base) (zrNum t)
-  | ⟨_, .LDAXRH t a⟩ => exclPack 1 0 1 0 31 1 31 (spNum a.base) (zrNum t)
-  | ⟨w, .LDAXR t a⟩ => exclPack (wordSize w) 0 1 0 31 1 31 (spNum a.base) (zrNum t)
+  | ⟨_, .STXRB s t a⟩ => exclPack 0 0 0 0 (gprNo s) 0 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .STXRH s t a⟩ => exclPack 1 0 0 0 (gprNo s) 0 31 (baseNo a.base) (gprNo t)
+  | ⟨w, .STXR s t a⟩ => exclPack (wordSize w) 0 0 0 (gprNo s) 0 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .STLXRB s t a⟩ => exclPack 0 0 0 0 (gprNo s) 1 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .STLXRH s t a⟩ => exclPack 1 0 0 0 (gprNo s) 1 31 (baseNo a.base) (gprNo t)
+  | ⟨w, .STLXR s t a⟩ => exclPack (wordSize w) 0 0 0 (gprNo s) 1 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .LDXRB t a⟩ => exclPack 0 0 1 0 31 0 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .LDXRH t a⟩ => exclPack 1 0 1 0 31 0 31 (baseNo a.base) (gprNo t)
+  | ⟨w, .LDXR t a⟩ => exclPack (wordSize w) 0 1 0 31 0 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .LDAXRB t a⟩ => exclPack 0 0 1 0 31 1 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .LDAXRH t a⟩ => exclPack 1 0 1 0 31 1 31 (baseNo a.base) (gprNo t)
+  | ⟨w, .LDAXR t a⟩ => exclPack (wordSize w) 0 1 0 31 1 31 (baseNo a.base) (gprNo t)
   | ⟨w, .CASP o s _ t _ a⟩ =>
-    exclPack (pairSz w) 0 (acqBit o) 1 (zrNum s) (relBit o) 31 (spNum a.base) (zrNum t)
+    exclPack (pairSz w) 0 (acqBit o) 1 (gprNo s) (relBit o) 31 (baseNo a.base) (gprNo t)
   | ⟨w, .STXP s t t2 a⟩ =>
-    exclPack (wordSize w) 0 0 1 (zrNum s) 0 (zrNum t2) (spNum a.base) (zrNum t)
+    exclPack (wordSize w) 0 0 1 (gprNo s) 0 (gprNo t2) (baseNo a.base) (gprNo t)
   | ⟨w, .STLXP s t t2 a⟩ =>
-    exclPack (wordSize w) 0 0 1 (zrNum s) 1 (zrNum t2) (spNum a.base) (zrNum t)
-  | ⟨w, .LDXP t t2 a⟩ => exclPack (wordSize w) 0 1 1 31 0 (zrNum t2) (spNum a.base) (zrNum t)
-  | ⟨w, .LDAXP t t2 a⟩ => exclPack (wordSize w) 0 1 1 31 1 (zrNum t2) (spNum a.base) (zrNum t)
-  | ⟨_, .STLRB t a⟩ => exclPack 0 1 0 0 31 1 31 (spNum a.base) (zrNum t)
-  | ⟨_, .STLRH t a⟩ => exclPack 1 1 0 0 31 1 31 (spNum a.base) (zrNum t)
-  | ⟨w, .STLR t a⟩ => exclPack (wordSize w) 1 0 0 31 1 31 (spNum a.base) (zrNum t)
-  | ⟨_, .LDARB t a⟩ => exclPack 0 1 1 0 31 1 31 (spNum a.base) (zrNum t)
-  | ⟨_, .LDARH t a⟩ => exclPack 1 1 1 0 31 1 31 (spNum a.base) (zrNum t)
-  | ⟨w, .LDAR t a⟩ => exclPack (wordSize w) 1 1 0 31 1 31 (spNum a.base) (zrNum t)
+    exclPack (wordSize w) 0 0 1 (gprNo s) 1 (gprNo t2) (baseNo a.base) (gprNo t)
+  | ⟨w, .LDXP t t2 a⟩ => exclPack (wordSize w) 0 1 1 31 0 (gprNo t2) (baseNo a.base) (gprNo t)
+  | ⟨w, .LDAXP t t2 a⟩ => exclPack (wordSize w) 0 1 1 31 1 (gprNo t2) (baseNo a.base) (gprNo t)
+  | ⟨_, .STLRB t a⟩ => exclPack 0 1 0 0 31 1 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .STLRH t a⟩ => exclPack 1 1 0 0 31 1 31 (baseNo a.base) (gprNo t)
+  | ⟨w, .STLR t a⟩ => exclPack (wordSize w) 1 0 0 31 1 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .LDARB t a⟩ => exclPack 0 1 1 0 31 1 31 (baseNo a.base) (gprNo t)
+  | ⟨_, .LDARH t a⟩ => exclPack 1 1 1 0 31 1 31 (baseNo a.base) (gprNo t)
+  | ⟨w, .LDAR t a⟩ => exclPack (wordSize w) 1 1 0 31 1 31 (baseNo a.base) (gprNo t)
   | ⟨_, .CASB o s t a⟩ =>
-    exclPack 0 1 (acqBit o) 1 (zrNum s) (relBit o) 31 (spNum a.base) (zrNum t)
+    exclPack 0 1 (acqBit o) 1 (gprNo s) (relBit o) 31 (baseNo a.base) (gprNo t)
   | ⟨_, .CASH o s t a⟩ =>
-    exclPack 1 1 (acqBit o) 1 (zrNum s) (relBit o) 31 (spNum a.base) (zrNum t)
+    exclPack 1 1 (acqBit o) 1 (gprNo s) (relBit o) 31 (baseNo a.base) (gprNo t)
   | ⟨w, .CAS o s t a⟩ =>
-    exclPack (wordSize w) 1 (acqBit o) 1 (zrNum s) (relBit o) 31 (spNum a.base) (zrNum t)
+    exclPack (wordSize w) 1 (acqBit o) 1 (gprNo s) (relBit o) 31 (baseNo a.base) (gprNo t)
   | ⟨_, .ATOMICB op o s t a⟩ =>
-    lsePack 0 (acqBit o) (relBit o) (zrNum s) (amoO3 op) (amoOpc op) (spNum a.base) (zrNum t)
+    lsePack 0 (acqBit o) (relBit o) (gprNo s) (amoO3 op) (amoOpc op) (baseNo a.base) (gprNo t)
   | ⟨_, .ATOMICH op o s t a⟩ =>
-    lsePack 1 (acqBit o) (relBit o) (zrNum s) (amoO3 op) (amoOpc op) (spNum a.base) (zrNum t)
+    lsePack 1 (acqBit o) (relBit o) (gprNo s) (amoO3 op) (amoOpc op) (baseNo a.base) (gprNo t)
   | ⟨w, .ATOMIC op o s t a⟩ =>
-    lsePack (wordSize w) (acqBit o) (relBit o) (zrNum s) (amoO3 op) (amoOpc op) (spNum a.base)
-      (zrNum t)
-  | ⟨_, .LDAPRB t a⟩ => lsePack 0 1 0 31 1 0b100 (spNum a.base) (zrNum t)
-  | ⟨_, .LDAPRH t a⟩ => lsePack 1 1 0 31 1 0b100 (spNum a.base) (zrNum t)
-  | ⟨w, .LDAPR t a⟩ => lsePack (wordSize w) 1 0 31 1 0b100 (spNum a.base) (zrNum t)
+    lsePack (wordSize w) (acqBit o) (relBit o) (gprNo s) (amoO3 op) (amoOpc op) (baseNo a.base)
+      (gprNo t)
+  | ⟨_, .LDAPRB t a⟩ => lsePack 0 1 0 31 1 0b100 (baseNo a.base) (gprNo t)
+  | ⟨_, .LDAPRH t a⟩ => lsePack 1 1 0 31 1 0b100 (baseNo a.base) (gprNo t)
+  | ⟨w, .LDAPR t a⟩ => lsePack (wordSize w) 1 0 31 1 0b100 (baseNo a.base) (gprNo t)
   | _ => 0
 
 end AArch64Asm.Decode.Spec

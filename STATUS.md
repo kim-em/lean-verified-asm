@@ -2954,9 +2954,9 @@ this library at `076f3f98` (the milestone-13 split):
 - **The atomic forms' class theorems (milestone 20, step 20.6b).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Decode.Spec.Atomic`, the Arm ARM's tables for the classes of step 20.5's
-    forms, written independently of the decoder and the encoder (`exclSpec`, `lseSpec`,
-    `barrierSpec`, `atomicClass`, `atomicForm`, `legal`, `refusal`, `specWord`,
-    `specFeatures`), and `AArch64Asm.Decode.Inverse.AtomicClass`, the class theorems: the
+    forms, written independently of the decoder and the encoder, register numbering included
+    (`gprs`, `gprZr`, `gprSp`, `gprNo`, `baseNo`, `exclSpec`, `lseSpec`, `barrierSpec`,
+    `atomicClass`, `atomicForm`, `legal`, `refusal`, `specWord`, `specFeatures`), and `AArch64Asm.Decode.Inverse.AtomicClass`, the class theorems: the
     dispatch (`singleOther_split`, `system_barrierClass`), the decoder on every word of each
     class (`decodeNat_exclClass`, `decodeNat_lseClass`, `decodeNat_barrierClass`), the reverse
     (`decoded_spec`, `checkInstr_decoded`, `checkInstr_decoded_eq`), and the checker on every

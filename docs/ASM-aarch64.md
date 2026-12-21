@@ -2384,7 +2384,11 @@ exclusive pair", "Compare and swap pair", "Load/store ordered" and "Compare and 
 its condition on the register fields), `lseSpec` for "Atomic memory operations" (`size 111 0
 00 A R 1 Rs o3 opc 00 Rn Rt`, 256 rows), `barrierSpec` for "Barriers" (`dmb` and `clrex`), and
 for each of the 34 constructors `legal` (the CONSTRAINED UNPREDICTABLE overlaps, `casp`'s
-pairs), `specWord` and `specFeatures`. In `AArch64Asm.Decode.Inverse.AtomicClass`:
+pairs), `specWord` and `specFeatures`. The register numbering is the spec's own too (`gprs`,
+the general registers in architectural order, with `gprZr`, `gprSp`, `gprNo` and `baseNo`);
+the decoder's `zr` and `sp` and the encoder's `zrNum` and `spNum` are proved to agree with it
+(`zr_eq`, `sp_eq`, `zrNum_eq`, `spNum_eq`), so a register map permuted consistently in the
+decoder and the encoder fails the build. In `AArch64Asm.Decode.Inverse.AtomicClass`:
 
 | Theorem | Statement |
 |---|---|
@@ -2393,7 +2397,7 @@ pairs), `specWord` and `specFeatures`. In `AArch64Asm.Decode.Inverse.AtomicClass
 | `decoded_spec`, `checkInstr_decoded`, `checkInstr_decoded_eq` | a decoded word of the classes is a `legal` form whose `specWord` is the word; the checker gives it back, one word with no fixup, exactly under the feature lists with its `specFeatures`, and otherwise refuses it as `featureDisabled` of the first missing one |
 | `checkInstr_ok_spec` | for each constructor: `checkInstr fs i = .ok f ↔ legal i ∧ specFeatures i ⊆ fs ∧ f = word (specWord i)` |
 | `checkInstr_legal`, `checkInstr_illegal` | the refusals, in the checker's order: an illegal form is `unencodable` with the error `refusal` fixes (`invalidOperands` for `casp`, `pairOverlap`, `statusOverlap`), under every list; a legal one is `featureDisabled` of the first missing feature |
-| `checkInstr_casp` | `casp`'s second registers, which have no field: the checker accepts it exactly when each pair is an even-numbered register and the next |
+| `checkInstr_casp` | `casp`'s second registers, which have no field: the checker accepts it exactly when each pair is an even-numbered register and the next and `.lse ∈ fs` |
 
 The class proofs split the small fields and keep the register fields symbolic, closing each
 row by `simp` and `omega`; there is no `native_decide` and no `decide` over words. They

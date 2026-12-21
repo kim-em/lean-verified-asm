@@ -77,6 +77,48 @@ theorem spNum_sp {w : RegWidth} {n : Nat} (h : n < 32) : spNum (sp w n) = n := b
   · simp [spNum, xregNum_xreg _ ‹_›]
   · simp [spNum]; omega
 
+/-- The decoder's `xreg` is the table's numbering: `gprs[n]` for `n < 31`. -/
+theorem gprs_xreg : ∀ n, n < 31 → gprs[n]? = some (xreg n) := by decide
+
+/-- The encoder's `xregNum` is the table's numbering. -/
+theorem xregNum_eq (r : XReg) : xregNum r = gprs.idxOf r := by cases r <;> decide
+
+theorem gprs_length : gprs.length = 31 := rfl
+
+/-- The decoder's register reader in a zero-register position is the table's. -/
+theorem zr_eq (w : RegWidth) (n : Nat) : zr w n = gprZr w n := by
+  unfold zr gprZr
+  by_cases h : n < 31
+  · simp [h, gprs_xreg n h]
+  · have : gprs[n]? = none := List.getElem?_eq_none (by rw [gprs_length]; omega)
+    simp [h, this]
+
+/-- The decoder's register reader in a stack-pointer position is the table's. -/
+theorem sp_eq (w : RegWidth) (n : Nat) : sp w n = gprSp w n := by
+  unfold sp gprSp
+  by_cases h : n < 31
+  · simp [h, gprs_xreg n h]
+  · have : gprs[n]? = none := List.getElem?_eq_none (by rw [gprs_length]; omega)
+    simp [h, this]
+
+/-- The encoder's register number in a zero-register position is the table's. -/
+theorem zrNum_eq {w : RegWidth} (r : RegOrZr w) : zrNum r = gprNo r := by
+  rcases r with ⟨_ | _, _⟩ <;> simp [zrNum, gprNo, xregNum_eq]
+
+/-- The encoder's register number in a stack-pointer position is the table's. -/
+theorem spNum_eq {w : RegWidth} (r : RegOrSp w) : spNum r = baseNo r := by
+  rcases r with ⟨_ | _, _⟩ <;> simp [spNum, baseNo, xregNum_eq]
+
+theorem gprNo_lt {w : RegWidth} (r : RegOrZr w) : gprNo r < 32 := zrNum_eq r ▸ zrNum_lt r
+
+theorem baseNo_lt {w : RegWidth} (r : RegOrSp w) : baseNo r < 32 := spNum_eq r ▸ spNum_lt r
+
+theorem gprNo_gprZr {w : RegWidth} {n : Nat} (h : n < 32) : gprNo (gprZr w n) = n := by
+  rw [← zr_eq, ← zrNum_eq, zrNum_zr h]
+
+theorem baseNo_gprSp {w : RegWidth} {n : Nat} (h : n < 32) : baseNo (gprSp w n) = n := by
+  rw [← sp_eq, ← spNum_eq, spNum_sp h]
+
 /-- A word of the exclusive class is `exclPack` of its fields. -/
 theorem excl_pack {x : Nat} (hx : x < 2 ^ 32) (h : field x 24 6 = 0x08) :
     x = exclPack (field x 30 2) (field x 23 1) (field x 22 1) (field x 21 1) (field x 16 5)
@@ -123,8 +165,8 @@ theorem exclFields_eq {size o2 l o1 rs o0 rt2 rn rt : Nat} (hsize : size < 4) (h
   rcases (by omega : l = 0 ∨ l = 1) with rfl | rfl <;>
   rcases (by omega : o0 = 0 ∨ o0 = 1) with rfl | rfl <;>
   rcases (by omega : size = 0 ∨ size = 1 ∨ size = 2 ∨ size = 3) with rfl | rfl | rfl | rfl <;>
-  simp [exclFields, exclSpec, onlyIf, sized, bySz, loadExclOp, storeExclOp, loadExclPairOp,
-    storeExclPairOp, casOp, caspOp, orderedOp, atomicOrder, ordering] <;>
+  simp [exclFields, exclSpec, onlyIf, sized, bySz, zr_eq, sp_eq, loadExclOp, storeExclOp,
+    loadExclPairOp, storeExclPairOp, casOp, caspOp, orderedOp, atomicOrder, ordering] <;>
   ((repeat' split) <;> first | rfl | (exfalso; omega))
 
 /-- The decoder's ordering of two bits is the table's. -/
@@ -141,7 +183,7 @@ theorem lseFields_eq {size a r rs o3 opc rn rt : Nat} (hsize : size < 4) (ha : a
   rcases (by omega : opc = 0 ∨ opc = 1 ∨ opc = 2 ∨ opc = 3 ∨ opc = 4 ∨ opc = 5 ∨ opc = 6 ∨
     opc = 7) with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
   rcases (by omega : size = 0 ∨ size = 1 ∨ size = 2 ∨ size = 3) with rfl | rfl | rfl | rfl <;>
-  simp [lseSpec, onlyIf, sized, atomicOp, lseOp, ldaprOp]
+  simp [lseSpec, onlyIf, sized, atomicOp, lseOp, ldaprOp, zr_eq, sp_eq]
 
 /-- The decoder's `dmb` options are the Arm ARM's. -/
 theorem barrierOp_eq : ∀ n, n < 16 → barrierOp n = dmbOption n := by decide
@@ -266,7 +308,8 @@ theorem require_of {b : Bool} {e : EncodeError} (h : b = true) : require b e = .
 
 /-- The bounds of the encoder's field values, and a `require`'s condition from `legal`. -/
 macro "atomic_disch" : tactic => `(tactic| first
-  | exact zrNum_lt _ | exact spNum_lt _ | exact regSize_lt _ | exact pairSz_lt _
+  | exact zrNum_lt _ | exact spNum_lt _ | exact gprNo_lt _ | exact baseNo_lt _
+  | exact regSize_lt _ | exact pairSz_lt _
   | exact orderAcq_lt _ | exact orderRel_lt _ | exact atomicO3_lt _ | exact atomicOpc_lt _
   | omega | (simp only [decide_eq_true_eq]; omega))
 
@@ -277,7 +320,8 @@ theorem encode_legal {i : Instr} (hf : atomicForm i = true) (hl : legal i) :
   cases op <;> simp only [atomicForm, Bool.false_eq_true] at hf <;> simp only [legal] at hl <;>
     simp (disch := atomic_disch) only [encode, encodeOp, specWord, ordered, ldapr, loadExcl,
       storeExcl, loadExclPair, storeExclPair, cas, casp, lse, wordSize_eq, pairSz_eq, acqBit_eq,
-      relBit_eq, amoO3_eq, amoOpc_eq, exclWord_eq, lseWord_eq, dmb_word, require_of] <;>
+      relBit_eq, amoO3_eq, amoOpc_eq, zrNum_eq, spNum_eq, exclWord_eq, lseWord_eq, dmb_word,
+      require_of] <;>
     first | rfl | decide
 
 /-- A `require` that fails. -/
@@ -291,7 +335,8 @@ theorem encode_illegal {i : Instr} (hf : atomicForm i = true) (hl : ¬ legal i) 
   cases op <;> simp only [atomicForm, Bool.false_eq_true] at hf <;>
     simp only [legal, not_true_eq_false] at hl <;>
     simp (disch := simp only [decide_eq_false_iff_not]; omega) only [encode, encodeOp,
-      storeExcl, loadExclPair, storeExclPair, casp, require_of_not, refusal] <;>
+      storeExcl, loadExclPair, storeExclPair, casp, zrNum_eq, spNum_eq, require_of_not,
+      refusal] <;>
     exact ⟨_, rfl, _, rfl⟩
 
 /-- The checker's features of a form of step 20.5 are `specFeatures`. -/
@@ -337,15 +382,16 @@ theorem checkInstr_ok_spec {fs : FeatureSet} {i : Instr} {f : Fragment RelocKind
     simp [he, hl]
 
 /-- **Statement 2, `casp`.** The checker accepts a compare and swap pair exactly when its
-compare and new registers are each an even-numbered register and the next one, with FEAT_LSE,
-and then gives the word of the first of each. -/
+compare and new registers are each an even-numbered register and the next one (by the
+architectural numbering, `gprNo`) and FEAT_LSE is enabled, and then gives the word of the
+first of each. -/
 theorem checkInstr_casp {fs : FeatureSet} {f : Fragment RelocKind} {w : RegWidth}
     {o : AtomicOrder} {s s2 t t2 : RegOrZr w} {a : BaseAddrExpr} :
     checkInstr fs ⟨w, .CASP o s s2 t t2 a⟩ = .ok f ↔
-      (zrNum s % 2 = 0 ∧ zrNum s2 = zrNum s + 1 ∧ zrNum t % 2 = 0 ∧ zrNum t2 = zrNum t + 1) ∧
+      (gprNo s % 2 = 0 ∧ gprNo s2 = gprNo s + 1 ∧ gprNo t % 2 = 0 ∧ gprNo t2 = gprNo t + 1) ∧
       .lse ∈ fs ∧
-      f = word (exclPack (pairSz w) 0 (acqBit o) 1 (zrNum s) (relBit o) 31 (spNum a.base)
-        (zrNum t)) := by
+      f = word (exclPack (pairSz w) 0 (acqBit o) 1 (gprNo s) (relBit o) 31 (baseNo a.base)
+        (gprNo t)) := by
   rw [checkInstr_ok_spec rfl]
   simp [legal, specFeatures, specWord]
 
@@ -364,8 +410,8 @@ theorem relBit_ordering {a r : Nat} (ha : a < 2) (hr : r < 2) : relBit (ordering
 /-- A row's instruction: a form of step 20.5, `legal`, with the row's word. -/
 macro "atomic_row" : tactic => `(tactic| (
   refine ⟨rfl, ?_, ?_⟩ <;>
-  simp (disch := omega) [legal, specWord, zrNum_zr, spNum_sp, wordSize, pairSz, amoO3, amoOpc,
-    acqBit_ordering, relBit_ordering] <;> first | omega | (congr 1 <;> omega)))
+  simp (disch := omega) [legal, specWord, gprNo_gprZr, baseNo_gprSp, wordSize, pairSz, amoO3,
+    amoOpc, acqBit_ordering, relBit_ordering] <;> first | omega | (congr 1 <;> omega)))
 
 /-- Each form of `exclSpec` is `legal`, with the word of its fields. -/
 theorem exclSpec_some {size o2 l o1 rs o0 rt2 rn rt : Nat} {i : Instr} (hsize : size < 4)
@@ -447,5 +493,15 @@ theorem checkInstr_decoded_eq {x : Nat} {i : Instr} {fs : FeatureSet} (hx : x < 
       | none => .ok (word x) := by
   obtain ⟨ha, hl, hw⟩ := decoded_spec hx hc hd
   rw [checkInstr_legal ha hl, hw]
+
+/-- A fixture by kernel `decide`, with the registers written as Kraken's constructors (not
+through any register map): `0x48347c82` is `casp x20, x21, x2, x3, [x4]` (Codex, round 1 on
+step 20.6b), a word whose pairs a swap of `x20` and `x21` in both register maps would reverse. -/
+example : decodeNat 0x48347c82 = some ⟨.W64, .CASP .plain (.low (.reg .X20) .W64)
+    (.low (.reg .X21) .W64) (.low (.reg .X2) .W64) (.low (.reg .X3) .W64)
+    ⟨.low (.reg .X4) .W64⟩⟩ := by decide
+
+example : gprZr .W64 20 = .low (.reg .X20) .W64 ∧ gprNo (.low (.reg .X21) .W32) = 21 := by
+  decide
 
 end AArch64Asm.Decode.Inverse.AtomicClass
