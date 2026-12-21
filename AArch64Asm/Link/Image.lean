@@ -214,9 +214,163 @@ theorem himage_decoded (h4 : A64Sized P) {i : Nat} {c : Code}
 
 end Decoded
 
+/-! ## The image's bytes -/
+
+section Bytes
+
+/-- The chunks `f n, f (n + 1), …, f (n + m - 1)`, concatenated. -/
+def chunks {α : Type} (f : Nat → List α) : Nat → Nat → List α
+  | _, 0 => []
+  | n, m + 1 => f n ++ chunks f (n + 1) m
+
+/-- The total length of `f n, …, f (n + k - 1)`. -/
+def lenBefore {α : Type} (f : Nat → List α) : Nat → Nat → Nat
+  | _, 0 => 0
+  | n, k + 1 => (f n).length + lenBefore f (n + 1) k
+
+theorem drop_chunks {α : Type} (f : Nat → List α) :
+    ∀ (k n m : Nat), k < m →
+      (chunks f n m).drop (lenBefore f n k) = f (n + k) ++ chunks f (n + k + 1) (m - k - 1)
+  | 0, n, m + 1, _ => by simp [chunks, lenBefore]
+  | k + 1, n, m + 1, h => by
+    simp only [chunks, lenBefore]
+    rw [List.drop_append, List.drop_eq_nil_of_le (by omega), List.nil_append,
+      Nat.add_sub_cancel_left, drop_chunks f k (n + 1) m (by omega)]
+    rw [show n + 1 + k = n + (k + 1) by omega, show m + 1 - (k + 1) - 1 = m - k - 1 by omega]
+
+theorem lenBefore_succ {α : Type} (f : Nat → List α) :
+    ∀ (n k : Nat), lenBefore f n (k + 1) = lenBefore f n k + (f (n + k)).length
+  | n, 0 => by simp [lenBefore]
+  | n, k + 1 => by
+    rw [lenBefore, lenBefore_succ f (n + 1) k, lenBefore]
+    rw [show n + 1 + k = n + (k + 1) by omega]; omega
+
+variable (S : SymMap) (P : Code) [lp : Layout P]
+
+/-- **The modelled bytes of the unit**, from its start: each directive's `imageChunk`, in
+order. -/
+def imageBytes : List UInt8 := chunks (imageChunk S P) 0 P.length
+
+/-- **The modelled image**: the byte at address `x` is the unit's byte at `x` minus its start
+(zero outside the unit). -/
+def image (x : Int) : UInt8 :=
+  if lp.start.toInt ≤ x then (imageBytes S P)[(x - lp.start.toInt).toNat]?.getD 0 else 0
+
+theorem sizeBefore_eq_lenBefore :
+    ∀ k ≤ P.length, P.toExecutable.sizeBefore k = lenBefore (imageChunk S P) 0 k
+  | 0, _ => by simp [Kraken.Executable.sizeBefore, lenBefore]
+  | k + 1, h => by
+    have hk : k < P.length := by omega
+    rw [Kraken.Executable.sizeBefore_succ (List.toExecutable P) (c := ⟨P[k], lp.size k⟩)
+      (by simp [Kraken.Layout.apply, List.getElem?_mapIdx, List.getElem?_eq_getElem hk]),
+      sizeBefore_eq_lenBefore k (by omega), lenBefore_succ, length_imageChunk, Nat.zero_add]
+
+/-- The address of directive `k`, as an integer, when the unit sits in the non-negative half of
+the address space (`hfit`). -/
+theorem pcOf_eq (hfit : 0 ≤ lp.start.toInt ∧ lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
+    {k : Nat} (hk : k ≤ P.length) :
+    pcOf P k = lp.start.toInt + P.toExecutable.sizeBefore k := by
+  have hm := P.toExecutable.sizeBefore_mono hk
+  have hs : P.toExecutable.startAddr = lp.start := rfl
+  simp only [pcOf, Kraken.Executable.addrOf, Int64.toInt_add, Int64.toInt_ofNat', hs]
+  have h63 : (P.toExecutable.sizeBefore k : Int) < 2 ^ 63 := by omega
+  rw [Int.bmod_eq_of_le (n := (P.toExecutable.sizeBefore k : Int)) (by omega) (by
+    simp only [Int64.size]; omega)]
+  exact Int.bmod_eq_of_le (by simp; omega) (by omega)
+
+/-- **The image's word at an instruction** is its resolved fragment: where `P` has a 4-byte
+instruction whose fragment resolves at its address to `bs`, `imageWord (image S P)` there is
+`bs`. -/
+theorem image_word (hfit : 0 ≤ lp.start.toInt ∧
+      lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
+    {k : Nat} {d : Instr} {frag : VerifiedAsm.Encode.Fragment Encode.RelocKind}
+    {bs : List UInt8} (hk : P[k]? = some (.instr d)) (h4 : lp.instrSize k = 4)
+    (he : Encode.encode d = .ok frag) (hr : frag.resolveWith S (pcOf P k) = .ok bs) :
+    imageWord (image S P) (pcOf P k) = bs := by
+  have hkl : k < P.length := (List.getElem?_eq_some_iff.mp hk).1
+  have hd := Decode.Inverse.encode_resolveWith_decode he hr
+  have hl : bs.length = 4 := by
+    unfold Decode.decodeBytes at hd
+    split at hd
+    · assumption
+    · cases hd
+  have hc : imageChunk S P k = bs := by
+    simp only [imageChunk, hk, resolvedAt, he, hr]
+    rw [show lp.size k = 4 by simp [Kraken.Layout.size, hk, h4]]
+    exact fit_of_length hl
+  have hdrop := drop_chunks (imageChunk S P) k 0 P.length hkl
+  rw [Nat.zero_add, hc, ← sizeBefore_eq_lenBefore S P k (by omega)] at hdrop
+  have hpc := pcOf_eq P hfit (Nat.le_of_lt hkl)
+  have hb : ∀ t : Nat, t < 4 → image S P (pcOf P k + t) = bs[t]! := by
+    intro t ht
+    have hget : (imageBytes S P)[P.toExecutable.sizeBefore k + t]? = bs[t]? := by
+      rw [← List.getElem?_drop, imageBytes, hdrop, List.getElem?_append_left (by omega)]
+    have hle : lp.start.toInt ≤ lp.start.toInt + (P.toExecutable.sizeBefore k : Int) + t := by
+      omega
+    simp only [image, hpc, hle, ↓reduceIte]
+    rw [show (↑lp.start.toInt + ↑(P.toExecutable.sizeBefore k) + ↑t -
+      lp.start.toInt).toNat = P.toExecutable.sizeBefore k + t by omega, hget]
+    rw [List.getElem?_eq_getElem (by omega), Option.getD_some, List.getElem!_eq_getElem?_getD,
+      List.getElem?_eq_getElem (by omega), Option.getD_some]
+  match bs, hl with
+  | [b0, b1, b2, b3], _ =>
+    have h0 : image S P (pcOf P k) = b0 := by simpa using hb 0 (by omega)
+    have h1 : image S P (pcOf P k + 1) = b1 := by simpa using hb 1 (by omega)
+    have h2 : image S P (pcOf P k + 2) = b2 := by simpa using hb 2 (by omega)
+    have h3 : image S P (pcOf P k + 3) = b3 := by simpa using hb 3 (by omega)
+    simp only [imageWord, h0, h1, h2, h3]
+
+/-- **The image-byte match on the decoded unit**: where the decoded unit holds `c` at `i`
+resolved (`Resolved`), and `P`'s instructions are 4 bytes and the unit does not wrap
+(`hfit`), the modelled image matches it (`ImageMatch`): each fragment's resolution is the
+image's word at its place. -/
+theorem imageMatch_decoded (h4 : A64Sized P) (hfit : 0 ≤ lp.start.toInt ∧
+      lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
+    {i : Nat} {c : Code} (hc : ∀ j (hj : j < c.length), P[i + j]? = some c[j])
+    (hW : @Resolved S (decoded S P) (decodedLayout S P) i c) :
+    @ImageMatch S (image S P) (decoded S P) (decodedLayout S P) i c := by
+  intro j hj
+  obtain ⟨d, frag, bs, hcj, he, hr, d', hd, hw⟩ := hW j hj
+  have hk : P[i + j]? = some (.instr d) := by rw [hc j hj, hcj]
+  have hr' : frag.resolveWith S (pcOf P (i + j)) = .ok bs := by
+    rw [← pcOf_decoded S P]; exact hr
+  have himg := image_word S P hfit hk (h4 _ _ hk) he hr'
+  refine ⟨d, frag, hcj, he, ?_, d', ?_, hw⟩
+  · rw [pcOf_decoded, himg]; exact hr'
+  · rw [pcOf_decoded, himg]; exact hd
+
+end Bytes
+
 /-! ## The TLS theorems on the decoded unit -/
 
 section TlsDecoded
+
+/-- **The TLS image-byte match by construction**: code `c` of TLS words (`TlsWordAt`) at
+index `i` of `P`, each fixup meeting the range theorem's premises at its place (`hsite`), is
+matched by the modelled image in the decoded unit (`ImageMatch`, the premise of
+`address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`). -/
+theorem tls_imageMatch_decoded (M : LinkModel) (L G : Kraken.Label → Option Int)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (P : Code)
+    [lp : Layout P] (h4 : A64Sized P)
+    (hfit : 0 ≤ lp.start.toInt ∧ lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
+    (i : Nat) (c : Code) (hshape : ∀ j (hj : j < c.length), TlsWordAt c[j])
+    (hc : ∀ j (hj : j < c.length), P[i + j]? = some c[j])
+    (hsite : ∀ j (hj : j < c.length) d frag, c[j] = .instr d → Encode.encode d = .ok frag →
+      ∀ f ∈ frag.fixups, ∃ x,
+        M.relocSym null T f.addend (pcOf P (i + j) + f.offset) f.kind f.symbol = some x ∧
+        f.kind.InRange (x + f.addend) (pcOf P (i + j) + f.offset) ∧
+        (x + f.addend) % f.kind.lo12Scale = 0) :
+    @ImageMatch (M.symMap L G) (image (M.symMap L G) P) (decoded (M.symMap L G) P)
+      (decodedLayout (M.symMap L G) P) i c := by
+  letI := decodedLayout (M.symMap L G) P
+  apply imageMatch_decoded _ P h4 hfit hc
+  apply resolved_of_relocs M L G null T _ i c hshape
+  · intro j hj d frag hcj he f hf
+    have h := hsite j hj d frag hcj he f hf
+    rw [pcOf_decoded]; exact h
+  · intro j hj d frag bs hcj he hr
+    rw [pcOf_decoded] at hr
+    exact decoded_get _ P (by rw [hc j hj, hcj]) (h4 _ _ (by rw [hc j hj, hcj])) he hr
 
 /-- **`Tls.address`, static models, on the decoded unit**: `address_linked_correct_of_relocs`
 with the unit the decode of the access's own unit `P` (`decoded`), so the image premise holds
