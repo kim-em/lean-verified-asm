@@ -25,10 +25,14 @@ area:
 * `CallExample`'s function through its trace decomposition (`ex_states`, from `ex_contractP`'s
   `FnSegments` by `FnSegments.states`), with each prologue state (`ex_pro`) and each epilogue
   state (`ex_epi`: at the `ldp`, at the `ret`, and the return after it, separately) read off;
-  the entry's registers, `x16` included, from the zero-step prefix (`ex_entry`);
+  the entry's registers, `x16` included, from the zero-step prefix (`ex_entry`); and the linked
+  activation's own prefixes (`ex_prefix`): each raw prefix's last state, through the split
+  `FnStates` gives it, at each prologue and epilogue index, the `ret` and the return after it;
 * a frame with saves (`twoVa_pro`, `twoVa_epi`: `sp`, the save slots and the general-purpose
-  save area once stored, the registers once reloaded) and a realigned frame (`realVa_pro`,
-  `realVa_epi`), through `enter_states` and `leave_states` at any index of any unit.
+  save area once stored, the pair right after its `stp`, the registers once reloaded), a
+  realigned frame (`realVa_pro`, `realVa_epi`) and a register-class frame (`twoBig_pro`,
+  `twoBig_epi`: `sp` before and after the `sub`/`add sp, sp, x16` that consumes the
+  `movz`/`movk x16`), through `enter_states` and `leave_states` at any index of any unit.
 -/
 
 open AArch64Asm AArch64Asm.Frame Kraken.AArch64
@@ -351,6 +355,80 @@ theorem ex_epi {W : Code} [Layout W] {e : Nat} {R' : Mem 64 → Prop} {ra : Int6
     exact .inr (.inr ⟨hret.1, hret.2, h29, h30, hat.1⟩)
 
 
+/-- **`CallExample`'s linked activation, state by state**: on every raw prefix of its run to the
+first return, through `ex_states`'s `FnStates`, the prefix's last state is, at the zero-step prefix, the entry with every register as on entry,
+and in any case one of
+* the entry's address: `sp = E`, `x29` and every register but `x16` as on entry;
+* after the record's push: `sp = E − 16`, the record's cells the caller's `x29` and `ra`;
+* a body state, from a start in `FrameInv`;
+* the epilogue's `ldp`, at `sp = E − 16` with the unwind cells intact;
+* the `ret`, at `sp = E` with `x29`, `x30` the caller's and memory the exit's;
+* the return after it, at `pc = ra`, with the same data. -/
+theorem ex_prefix (off : Int64) [l : WellFormedLayout (exUnit off)] (M : LinkModel)
+    (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (e : Nat)
+    (R : Mem 64 → Prop) (ra : Int64) (t : MachineData)
+    (h4 : A64Layout (exUnit off))
+    (hnull : null "ex_helper" = false)
+    (hval : M.addrValue null "ex_helper" = some (addr (off := off) 5))
+    (hsite : M.Call26At null T (addr (off := off) 2) "ex_helper" off)
+    (hT : T "ex_helper" 0 (addr (off := off) 2).toInt = some (addr (off := off) 5).toInt)
+    (hroom : 16 + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed exCfg.cfg e t) R ra t)
+    (hra : ∀ k ≤ 5, ra ≠ addr (off := off) k) {tr : List (MachineState × List Bool)}
+    {u : MachineState}
+    (hr : Reach machine (Executable.withResolver (exUnit off).toExecutable M.resolver)
+      (Returned ra t.regs.SP.toBitVec) ⟨t, addr (off := off) 0⟩ tr u) :
+    let E := t.regs.SP.toBitVec
+    (tr = [] → u.pc = addr (off := off) 0 ∧ ∀ r, u.data.regs.getXReg r = t.regs.getXReg r) ∧
+    ((u.pc = addr (off := off) 0 ∧ u.data.regs.SP.toBitVec = E ∧ u.data.regs.X29 = t.regs.X29 ∧
+        ∀ r, r ≠ .X16 → r ≠ .X29 → u.data.regs.getXReg r = t.regs.getXReg r) ∨
+      (u.pc = addr (off := off) 1 ∧ u.data.regs.SP.toBitVec = below E 16 ∧
+        u.data.regs.X29 = t.regs.X29 ∧
+        (u.data.dmem =⋆ (Cell t.regs.X29 (below E 16) ⋆ RaCell ra (below E 16 + 8)) ⋆
+          fun _ => True)) ∨
+      (∃ s, FrameInv exCfg.cfg e R ra t s ∧ SpAligned u.data) ∨
+      (∃ s, FrameInv exCfg.cfg e R ra t s ∧ u.pc = addr (off := off) 3 ∧
+        u.data.regs.SP.toBitVec = below E 16 ∧ UnwindCells exCfg.cfg ra t u.data) ∨
+      (∃ s, FrameInv exCfg.cfg e R ra t s ∧ u.pc = addr (off := off) 4 ∧
+        u.data.regs.SP.toBitVec = E ∧ u.data.regs.X29 = t.regs.X29 ∧
+        u.data.regs.X30.toBitVec = ra.toBitVec ∧ memory u.data = memory s) ∨
+      (∃ s, FrameInv exCfg.cfg e R ra t s ∧ u.pc = ra ∧ u.data.regs.SP.toBitVec = E ∧
+        u.data.regs.X29 = t.regs.X29 ∧ u.data.regs.X30.toBitVec = ra.toBitVec ∧
+        memory u.data = memory s)) := by
+  intro E
+  have hU := exUnit_eq off
+  obtain ⟨I, hst⟩ := ex_states off M null T e R ra t h4 hnull hval hsite hT hroom hcall hra
+  have hexits : exits exCfg exParts = [1] := rfl
+  have hcast := toExecutable_cast hU l
+  have ha : ∀ k, (@List.toExecutable _ _ ([] ++ (exFl off ++ helper))
+      (castLayout hU l).toLayout).addrOf k = addr (off := off) k := fun k => by rw [hcast]
+  have hr' := hr
+  rw [← ha 0] at hr'
+  refine ⟨fun h0 => ?_, ?_⟩
+  · subst h0
+    obtain ⟨hpc, -, hregs⟩ := ex_entry hr
+    exact ⟨hpc, hregs⟩
+  unfold FnStates FnSegmentsBy at hst
+  rcases hst tr u hr' with ⟨-, -, ⟨-, hpa⟩, -⟩ |
+      ⟨tr₁, m, tr₂, -, -, -, -, -, hfi, -, ⟨-, -, ⟨hsa, -⟩, -⟩ |
+        ⟨-, m', -, -, -, -, -, hfi', -, j, hj, -, -, -, -, -, hepi⟩⟩
+  · -- The prologue.
+    obtain ⟨hregs, h29, hpc⟩ := @ex_pro _ (castLayout hU l).toLayout _ _ _ _ _ hpa
+    rw [ha, ha] at hpc
+    rcases hpc with ⟨hpc, hsp⟩ | ⟨hpc, hsp, hmem⟩
+    · exact .inl ⟨hpc, hsp, h29, hregs⟩
+    · exact .inr (.inl ⟨hpc, hsp, h29, hmem⟩)
+  · exact .inr (.inr (.inl ⟨m.data, hfi, hsa⟩))
+  · rw [hexits, List.mem_singleton] at hj
+    subst hj
+    rcases @ex_epi _ (castLayout hU l).toLayout _ _ _ _ _ _ _ hfi' hepi with ⟨hpc, hsp, hun⟩ | ⟨hpc, hsp, h29, h30, hmem⟩ |
+        ⟨hpc, hsp, h29, h30, hmem⟩
+    · rw [ha] at hpc
+      exact .inr (.inr (.inr (.inl ⟨m'.data, hfi', hpc, hsp, hun⟩)))
+    · rw [ha] at hpc
+      exact .inr (.inr (.inr (.inr (.inl ⟨m'.data, hfi', hpc, hsp, h29, h30, hmem⟩))))
+    · exact .inr (.inr (.inr (.inr (.inr ⟨m'.data, hfi', hpc, hsp, h29, h30, hmem⟩))))
+
 /-! ## A frame with saves, at every state
 
 `twoVa` (`twoStep`, variadic, a frame pointer, an odd number of saves, a shifted body area), at
@@ -377,11 +455,19 @@ theorem sep_left_true {A B C : Mem 64 → Prop} {m : Mem 64} (h : ((A ⋆ B ⋆ 
 def twoVaProDepth : List Nat := [0, 64, 64, 64, 64, 64, 4160, 5072]
 
 theorem twoVa_proGhost : ∀ k < 8, ((geometry twoVaC.cfg).proGhost k).sp = .depth (twoVaProDepth.getD k 0) ∧
+    (k = 2 → ((geometry twoVaC.cfg).proGhost k).saves = 2) ∧
     (3 ≤ k → ((geometry twoVaC.cfg).proGhost k).saves = 3) ∧
     (4 ≤ k → ((geometry twoVaC.cfg).proGhost k).gps = 2) := by decide
 
+/-- The first `n` of a list's cells, from all of them. -/
+theorem sepAll_take_true (n : Nat) {l : List (Mem 64 → Prop)} {m : Mem 64}
+    (h : (sepAll l ⋆ fun _ => True) m) : (sepAll (l.take n) ⋆ fun _ => True) m := by
+  rw [← List.take_append_drop n l, sepAll_append, Std.ExtHashMap.sep_assoc] at h
+  exact sep_mono (fun _ h => h) (fun _ _ => trivial) h
+
 /-- **`twoVa`'s prologue at every state**: at its index `k`, `sp = E − twoVaProDepth[k]`; from
-`k = 3` (after `stp x19, x20` and `str x21`) the saved registers' cells hold their entry values;
+`k = 2` (right after `stp x19, x20`) the cells of `x19` and `x20` hold their entry values, and
+from `k = 3` (after `str x21`) all the saved registers' cells;
 from `k = 4` (after `stp x6, x7`) the general-purpose save area's. -/
 theorem twoVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
     (hW : CodeAt W i (enter twoVaC).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
@@ -394,6 +480,8 @@ theorem twoVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat
     let E := t.regs.SP.toBitVec
     u.pc = W.toExecutable.addrOf (i + tr.length) ∧
       u.data.regs.SP.toBitVec = below E (twoVaProDepth.getD tr.length 0) ∧
+      (2 ≤ tr.length → u.data.dmem =⋆ sepAll [Cell (t.regs.getXReg .X19) (below E 40),
+        Cell (t.regs.getXReg .X20) (below E 32)] ⋆ fun _ => True) ∧
       (3 ≤ tr.length → u.data.dmem =⋆ sepAll [Cell (t.regs.getXReg .X19) (below E 40),
         Cell (t.regs.getXReg .X20) (below E 32), Cell (t.regs.getXReg .X21) (below E 24)] ⋆
           fun _ => True) ∧
@@ -403,12 +491,18 @@ theorem twoVa_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat
   have hL : (enter twoVaC).prog.length = 7 := rfl
   obtain ⟨hle, hpc, -, hat⟩ := enter_states twoVaC Rs hW hroom hcall (S := fun st =>
     st.pc = W.toExecutable.addrOf (i + 7)) (fun _ h => by rw [hL] at h; exact h) hr
-  obtain ⟨hsp, hsv, hgp⟩ := twoVa_proGhost tr.length (by omega)
+  obtain ⟨hsp, hsv2, hsv, hgp⟩ := twoVa_proGhost tr.length (by omega)
   have hsr : (geometry twoVaC.cfg).saveRegs = [(.X19, 40), (.X20, 32), (.X21, 24)] := by decide
   have hgs : (geometry twoVaC.cfg).gpSlots = [(.X6, 16), (.X7, 8)] := by decide
-  refine ⟨hpc, ?_, fun h3 => ?_, fun h4 => ?_⟩
+  refine ⟨hpc, ?_, fun h2 => ?_, fun h3 => ?_, fun h4 => ?_⟩
   · have := hat.2.2.2.2.2.1
     rwa [hsp] at this
+  · have := sepAll_take_true 2 (sep_mid_true hat.saved)
+    rcases (by omega : tr.length = 2 ∨ 3 ≤ tr.length) with h | h
+    · rw [hsv2 h, hsr] at this
+      simpa using this
+    · rw [hsv h, hsr] at this
+      simpa using this
   · have := sep_mid_true hat.saved
     rw [hsv h3, hsr] at this
     simpa using this
@@ -537,5 +631,82 @@ theorem realVa_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Na
     · rw [h2] at hsp; exact .inr (.inl ⟨.inr h, by rw [h]; exact hpc, hsp⟩)
     · rw [h3] at hsp; exact .inr (.inr (.inl ⟨h, hpc, by simpa [SpAt.value] using hsp⟩))
   · exact .inr (.inr (.inr ⟨by rw [hlen, hLl], hret⟩))
+
+
+/-! ## A register-class frame, at every state
+
+`twoBig` (`twoStep`, a register-class body area): the prologue's `sub sp, sp, x16, uxtx` and the
+epilogue's `add sp, sp, x16, uxtx` move `sp` by the value the `movz`/`movk x16` before them
+built, on every raw prefix (the chains' `x16` invariant). -/
+
+def twoBigC : CheckedFrameConfig := ⟨twoBig, by decide⟩
+
+def twoBigProDepth : List Nat := [0, 32, 32, 32, 32, 0x1001250]
+def twoBigEpiDepth : List Nat := [0x1001250, 0x1001250, 0x1001250, 32, 32, 0]
+
+theorem twoBig_ghosts :
+    (∀ k < 6, ((geometry twoBigC.cfg).proGhost k).sp = .depth (twoBigProDepth.getD k 0) ∧
+      (2 ≤ k → ((geometry twoBigC.cfg).proGhost k).saves = 1)) ∧
+    (∀ k < 6, ((geometry twoBigC.cfg).epiGhost k).sp = .depth (twoBigEpiDepth.getD k 0) ∧
+      (4 ≤ k → .x19 ∈ (geometry twoBigC.cfg).reloadedRegs
+        ((geometry twoBigC.cfg).epiGhost k).reloads)) := by decide
+
+/-- **`twoBig`'s prologue at every state**: at its index `k`, `sp = E − twoBigProDepth[k]`
+(`E − 32` through the `movz`/`movk x16`, then `E − 0x1001250` after the `sub sp, sp, x16`), and
+the `x19` cell its entry value from `k = 2` (after `str x19`). -/
+theorem twoBig_pro (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+    (hW : CodeAt W i (enter twoBigC).prog) {e : Nat} {R : Mem 64 → Prop} {ra : Int64}
+    {t : MachineData}
+    (hroom : (geometry twoBigC.cfg).N + twoBigC.cfg.realignMax + e ≤ t.regs.SP.toBitVec.toNat)
+    (hcall : AAPCS64.Call (stackNeed twoBigC.cfg e t) R ra t) {tr : List (MachineState × List Bool)}
+    {u : MachineState}
+    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+      (fun st => st.pc = W.toExecutable.addrOf (i + 5)) ⟨t, W.toExecutable.addrOf i⟩ tr u) :
+    let E := t.regs.SP.toBitVec
+    u.pc = W.toExecutable.addrOf (i + tr.length) ∧
+      u.data.regs.SP.toBitVec = below E (twoBigProDepth.getD tr.length 0) ∧
+      (2 ≤ tr.length → u.data.dmem =⋆ sepAll [Cell (t.regs.getXReg .X19) (below E 8)] ⋆
+        fun _ => True) := by
+  intro E
+  have hL : (enter twoBigC).prog.length = 5 := rfl
+  obtain ⟨hle, hpc, -, hat⟩ := enter_states twoBigC Rs hW hroom hcall (S := fun st =>
+    st.pc = W.toExecutable.addrOf (i + 5)) (fun _ h => by rw [hL] at h; exact h) hr
+  obtain ⟨hsp, hsv⟩ := twoBig_ghosts.1 tr.length (by omega)
+  have hsr : (geometry twoBigC.cfg).saveRegs = [(.X19, 8)] := by decide
+  refine ⟨hpc, ?_, fun h2 => ?_⟩
+  · have := hat.2.2.2.2.2.1
+    rwa [hsp] at this
+  · have := sep_mid_true hat.saved
+    rw [hsv h2, hsr] at this
+    simpa using this
+
+/-- **`twoBig`'s epilogue at every state**, from an exit state in `FrameInv`: at its index `k`,
+`sp = E − twoBigEpiDepth[k]` (`B` through the `movz`/`movk x16`, `E − 32` after the
+`add sp, sp, x16`), `x19` its entry value from `k = 4` (after `ldr x19`); and the return after
+the `ret`, at `sp = E` with `x19` restored. -/
+theorem twoBig_epi (Rs : SymbolResolver) {W : Code} [WellFormedLayout W] {i : Nat}
+    (hW : CodeAt W i (leave twoBigC).prog) (hk : W[i + (leave twoBigC).prog.length]? = some retInstr)
+    {e : Nat} {R' : Mem 64 → Prop} {ra : Int64} {t s : MachineData}
+    (hs : FrameInv twoBigC.cfg e R' ra t s) {tr : List (MachineState × List Bool)}
+    {u : MachineState}
+    (hr : Reach machine (Executable.withResolver W.toExecutable Rs)
+      (Returned ra t.regs.SP.toBitVec) ⟨s, W.toExecutable.addrOf i⟩ tr u) :
+    let E := t.regs.SP.toBitVec
+    (tr.length ≤ 5 ∧ u.pc = W.toExecutable.addrOf (i + tr.length) ∧
+        u.data.regs.SP.toBitVec = below E (twoBigEpiDepth.getD tr.length 0) ∧
+        (4 ≤ tr.length → u.data.regs.getXReg .X19 = t.regs.getXReg .X19)) ∨
+      (tr.length = 6 ∧ u.pc = ra ∧ u.data.regs.SP.toBitVec = E ∧
+        u.data.regs.getXReg .X19 = t.regs.getXReg .X19) := by
+  intro E
+  have hLl : (leave twoBigC).prog.length = 5 := rfl
+  rcases leave_states twoBigC Rs hW hk hs hr with ⟨hle, hpc, -, hat⟩ | ⟨hlen, hret, -, hat⟩
+  · rw [hLl] at hle
+    obtain ⟨hsp, h19⟩ := twoBig_ghosts.2 tr.length (by omega)
+    have h := hat.2.2.2.2.2.1
+    rw [hsp] at h
+    exact .inl ⟨hle, hpc, h, fun h4 => hat.2.2.2.2.2.2.1 _ (h19 h4)⟩
+  · rw [hLl] at hlen hat
+    exact .inr ⟨hlen, hret.1, hret.2,
+      hat.2.2.2.2.2.2.1 _ ((twoBig_ghosts.2 5 (by omega)).2 (by omega))⟩
 
 end A64FrameStateTests
