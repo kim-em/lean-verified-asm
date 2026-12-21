@@ -2996,6 +2996,18 @@ this library at `076f3f98` (the milestone-13 split):
   - Tests: `tests/A64FunctionProgressingTests.lean`, a recursive framed function with a `bl`
     to itself, a local-exec TLS access and a `fetch_add` retry block, proved at every depth
     over raw runs (`rec_correct`).
+- **The AArch64 atomics route (milestone 20, step 20.20a, narrow blocks).** Additive: no
+  existing statement changes.
+  - New: `AArch64Asm.Atomic.Route`. The named specifications (`InlineSpec.named`, `NamedSpec`);
+    `NarrowBlock` and `BlockContract`, with `NarrowBlock.contract`, the one contract of every
+    narrow block, `Verified` or `Progressing`, on the block's fragment with the named
+    precondition and postcondition (and, if `Progressing`, the default stop and no resolver
+    requirement); `kindTable` with `contract_kind`, `kind_backEdge` and `contract_backEdge`;
+    `contract_prog`, `contract_roles` and `contract_clobbers` from the shape table; `pre_sat`
+    with `holds_sat`, `holdsX_sat` and `casHolds_sat`; and the libatomic route `libRoute`, with
+    `LibSpec.Ghost`, `Lengths`, `Before`, `Ready`, `Callee` and `After`.
+  - Tests: `tests/A64AtomicRouteTests.lean` (the kinds and the contracts' preconditions on
+    concrete blocks) and `tests/A64LibAtomicTests.lean` (`route_nv`).
 - **The byte bridges' premises from a checked program (milestone 20, step 20.20a, A4b).**
   Additive: no existing statement changes. The structural checker's label scan is a fold
   (`Check.labelDefs`, `labelStep`), with the same errors at the same positions.
@@ -3096,6 +3108,22 @@ this library at `076f3f98` (the milestone-13 split):
     `casWeakV`, `Verified`, each tied to `inlineBlock` (`*_eq_ok`). See `docs/ASM-aarch64.md`,
     "The inline blocks' contracts".
   - Tests: `tests/A64AtomicSpecTests.lean`.
+- **The 16-byte atomic blocks' contracts (milestone 20, step 20.18).** New, with one change to
+  step 20.17's vocabulary:
+  - `AArch64Asm.Atomic.Loop`: `ObjFrame`, `LoopInv`, `CellHead` and `CasInv` take a `MemWidth`;
+    `LoopExit` (over a head predicate and the success predicate) replaces `CasExit`; new
+    `CellAt`. The narrow contracts are unchanged.
+  - `AArch64Asm.Step`: `adds_c`, beside `subs_c`.
+  - `AArch64Asm.Atomic.WideStep`: the pair-level step equations (`ldxp`, `ldp`, `stp`, `casp`,
+    the pair moves, compare, `csel` and 128-bit operations, the budgeted `stxp`) and `pval`.
+  - `AArch64Asm.Atomic.Wide`: `load16P`, `store16P`, `exchange16P`, `fetchOp16P` and
+    `compareExchange16P` (without `lse`, `Progressing` with the rely `FinFail`) and `load16V`,
+    `store16V`, `exchange16V`, `fetchOp16V` and `compareExchange16V` (with `lse`, `Verified`),
+    each taking `InlineSpec.Valid` and tied to `inlineBlock` by its `*_eq_ok`
+    (`docs/ASM-aarch64.md`, "The 16-byte blocks' contracts", with the write matrix for 20.22).
+  - Tests: `tests/A64AtomicWideTests.lean` (directed runs of every accepted 16-byte request on
+    every path, code mutants each rejected, each contract applied at a seed meeting its
+    precondition, and the ties).
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
