@@ -797,4 +797,152 @@ theorem firstFeatureByte_eq {p : Path} {s : InlineSpec} (h : s.ordersOk = true) 
   rw [prog_eq h]
   exact render_firstFeatureByte _ _ _
 
+/-! ## Roles, clobbers and control flow -/
+
+/-- The register operands a line names. -/
+def Line.regs : Line → List Reg
+  | .label _ | .dmb _ | .b _ | .bcond .. => []
+  | .ldr _ t r | .str _ t r | .ldar _ t r | .ldapr _ t r | .stlr _ t r | .ldx _ _ t r => [t, r]
+  | .stx _ _ st t r => [st, t, r]
+  | .amo _ _ _ _ x t r => [x, t, r]
+  | .cas _ _ _ c n r => [c, n, r]
+  | .ldxp _ lo hi r => lo.toList ++ [hi, r]
+  | .stxp _ st p r => [st, .lo p, .hi p, r]
+  | .casp _ _ c n r => [.lo c, .hi c, .lo n, .hi n, r]
+  | .ldp p r | .stp p r => [.lo p, .hi p, r]
+  | .mov _ d x | .mvn _ d x | .neg _ d x => [d, x]
+  | .alu _ _ d n m => [d, n, m]
+  | .cmp _ x y | .ccmp x y => [x, y]
+  | .csel d n m => [d, n, m]
+  | .cset d | .movFlag d _ | .cbnz d _ => [d]
+
+/-- The register operands a line writes. -/
+def Line.writes : Line → List Reg
+  | .ldr _ t _ | .ldar _ t _ | .ldapr _ t _ | .ldx _ _ t _ | .amo _ _ _ _ _ t _ | .cas _ _ _ t _ _
+  | .stx _ _ t _ _ | .stxp _ t _ _ => [t]
+  | .ldxp _ lo hi _ => lo.toList ++ [hi]
+  | .casp _ _ c _ _ | .ldp c _ => [.lo c, .hi c]
+  | .mov _ d _ | .mvn _ d _ | .neg _ d _ | .alu _ _ d _ _ | .csel d _ _ | .cset d
+  | .movFlag d _ => [d]
+  | _ => []
+
+/-- The line sets the condition flags. -/
+def Line.setsFlags : Line → Bool
+  | .cmp .. | .ccmp .. | .alu .adds .. | .alu .subs .. => true
+  | _ => false
+
+/-- The line uses the exclusive monitor. -/
+def Line.exclusive : Line → Bool
+  | .ldx .. | .stx .. | .ldxp .. | .stxp .. => true
+  | _ => false
+
+/-- **The role registers** a shape names. -/
+def Shape.roles (sh : Shape) : List Reg := sh.flatMap Line.regs
+
+/-- The registers a shape writes. -/
+def Shape.writes (sh : Shape) : List Reg := sh.flatMap Line.writes
+
+def Shape.setsFlags (sh : Shape) : Bool := sh.any Line.setsFlags
+
+def Shape.exclusive (sh : Shape) : Bool := sh.any Line.exclusive
+
+/-- The label a branch line targets. -/
+def Line.target? : Line → Option Lbl
+  | .b l | .bcond _ l | .cbnz _ l => some l
+  | _ => none
+
+/-- A branch targets a label defined earlier, given the labels `seen` so far. -/
+def backEdgeFrom (seen : List Lbl) : Shape → Bool
+  | [] => false
+  | .label l :: t => backEdgeFrom (l :: seen) t
+  | l :: t =>
+    match l.target? with
+    | some x => seen.contains x || backEdgeFrom seen t
+    | none => backEdgeFrom seen t
+
+/-- **The shape has a back edge**: a branch to a label defined before it. -/
+def Shape.backEdge (sh : Shape) : Bool := backEdgeFrom [] sh
+
+/-- The narrow load, store and fence shapes: one access to `A` (or a barrier), naming no other
+register. -/
+theorem access_shape (w : Width) (o : Order) (f : Option Order) (p : Path) :
+    (∃ l, armShape ⟨.load, some w, o, f, p⟩ = [l] ∧ l.regs = [.x .Res, .x .A] ∧
+      l.writes = [.x .Res] ∧ l.setsFlags = false ∧ l.exclusive = false) ∧
+    (∃ l, armShape ⟨.store, some w, o, f, p⟩ = [l] ∧ l.regs = [.x .V, .x .A] ∧
+      l.writes = [] ∧ l.setsFlags = false ∧ l.exclusive = false) ∧
+    (armShape ⟨.fence, none, o, f, p⟩).roles = [] ∧
+      (armShape ⟨.fence, none, o, f, p⟩).setsFlags = false ∧
+      (armShape ⟨.fence, none, o, f, p⟩).exclusive = false := by
+  cases o <;> cases h : p.rcpc <;>
+    simp [armShape, h, Line.regs, Line.writes, Line.setsFlags, Line.exclusive, Shape.roles,
+      Shape.setsFlags, Shape.exclusive]
+
+/-- The simplification set of `roles_clobbers`. -/
+local macro "mem_simp" : tactic =>
+  `(tactic| (simp only [shapeOf, InlineSpec.narrow, keyOf, key16Of, rosterPath, Path.project,
+      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, caspLoop, movPair, cmpPair,
+      Shape.roles, Shape.writes, Shape.setsFlags, Shape.exclusive, Line.regs, Line.writes,
+      Line.setsFlags, Line.exclusive, Option.toList, RoleRegs.get, rolesOf, InlineSpec.roles,
+      InlineSpec.inputs, InlineSpec.outputs, InlineSpec.clobbers, InlineSpec.setsFlags,
+      InlineSpec.exclusive, Pair.regs, LseOp.of?, LseOp.prep, List.flatMap_cons,
+      List.flatMap_nil, List.flatMap_append, List.map_cons, List.map_nil, List.map_append,
+      List.cons_append, List.nil_append, List.append_nil, List.any_cons, List.any_nil,
+      List.any_append, List.mem_cons, List.mem_append, List.not_mem_nil, ite_true, ite_false,
+      Bool.false_eq_true, Bool.or_false, Bool.or_true, Bool.false_or, Bool.true_or, Bool.and_true,
+      Bool.and_false, Bool.not_true, Bool.not_false, Option.isSome, beq_self_eq_true,
+      reduceCtorEq, reduceIte, or_false, true_and, and_true] <;> grind))
+
+/-- **The role registers and the clobbers are the shape's**: the registers the block names are
+those its shape names, and it writes exactly the registers its shape writes, sets the flags and
+uses the exclusive monitor exactly when its shape does (and never clobbers `sp` or the UNKNOWN
+bytes). -/
+theorem roles_clobbers (p : Path) (s : InlineSpec) :
+    (∀ x, x ∈ s.roles p ↔ x ∈ (shapeOf p s).roles.map (rolesOf s).get) ∧
+    (∀ x, x ∈ (s.clobbers p).xregs ↔ x ∈ (shapeOf p s).writes.map (rolesOf s).get) ∧
+    (s.clobbers p).nzcv = (shapeOf p s).setsFlags ∧ (s.clobbers p).excl = (shapeOf p s).exclusive ∧
+    (s.clobbers p).sp = false ∧ (s.clobbers p).unknown = false := by
+  obtain ⟨lse, rcpc⟩ := p
+  cases s
+  case load w o a d =>
+    obtain ⟨⟨l, hl, hr, hw, hf, he⟩, -⟩ := access_shape w o none (rosterPath ⟨lse, rcpc⟩ (.load w o a d))
+    simp only [shapeOf, InlineSpec.narrow, keyOf, ite_true, hl, Shape.roles, Shape.writes,
+      Shape.setsFlags, Shape.exclusive, List.flatMap_cons, List.flatMap_nil, List.append_nil, hr,
+      hw, List.any_cons, List.any_nil, hf, he]
+    refine ⟨?_, ?_, rfl, rfl, rfl, rfl⟩ <;>
+      simp [RoleRegs.get, rolesOf, InlineSpec.roles, InlineSpec.inputs, InlineSpec.outputs,
+        InlineSpec.clobbers] <;> grind
+  case store w o a v =>
+    obtain ⟨-, ⟨l, hl, hr, hw, hf, he⟩, -⟩ :=
+      access_shape w o none (rosterPath ⟨lse, rcpc⟩ (.store w o a v))
+    simp only [shapeOf, InlineSpec.narrow, keyOf, ite_true, hl, Shape.roles, Shape.writes,
+      Shape.setsFlags, Shape.exclusive, List.flatMap_cons, List.flatMap_nil, List.append_nil, hr,
+      hw, List.any_cons, List.any_nil, hf, he]
+    refine ⟨?_, ?_, rfl, rfl, rfl, rfl⟩ <;>
+      simp [RoleRegs.get, rolesOf, InlineSpec.roles, InlineSpec.inputs, InlineSpec.outputs,
+        InlineSpec.clobbers] <;> grind
+  case fence o =>
+    obtain ⟨-, -, hr, hf, he⟩ := access_shape .b8 o none (rosterPath ⟨lse, rcpc⟩ (.fence o))
+    have hw : (armShape ⟨.fence, none, o, none, rosterPath ⟨lse, rcpc⟩ (.fence o)⟩).writes = [] := by
+      cases o <;> rfl
+    simp only [shapeOf, InlineSpec.narrow, keyOf, ite_true, hr, hw, hf, he]
+    refine ⟨?_, ?_, rfl, rfl, rfl, rfl⟩ <;> simp [InlineSpec.roles, InlineSpec.inputs,
+      InlineSpec.outputs, InlineSpec.clobbers]
+  case fetchOp w op o _ _ _ _ _ _ => cases lse <;> cases rcpc <;> cases op <;> mem_simp
+  case fetchOp16 op o _ _ _ _ _ _ _ => cases lse <;> cases rcpc <;> cases op <;> mem_simp
+  case compareExchange _ weak _ _ _ _ _ _ _ _ _ _ _ _ =>
+    cases lse <;> cases rcpc <;> cases weak <;> mem_simp
+  case compareExchange16 weak _ _ _ _ _ _ _ _ _ _ _ _ =>
+    cases lse <;> cases rcpc <;> cases weak <;> mem_simp
+  all_goals cases lse <;> cases rcpc <;> mem_simp
+
+theorem roles_eq (p : Path) (s : InlineSpec) :
+    ∀ x, x ∈ s.roles p ↔ x ∈ (shapeOf p s).roles.map (rolesOf s).get :=
+  (roles_clobbers p s).1
+
+theorem clobbers_eq (p : Path) (s : InlineSpec) :
+    (∀ x, x ∈ (s.clobbers p).xregs ↔ x ∈ (shapeOf p s).writes.map (rolesOf s).get) ∧
+    (s.clobbers p).nzcv = (shapeOf p s).setsFlags ∧ (s.clobbers p).excl = (shapeOf p s).exclusive ∧
+    (s.clobbers p).sp = false ∧ (s.clobbers p).unknown = false :=
+  (roles_clobbers p s).2
+
 end AArch64Asm.Atomic.Mapping
