@@ -67,6 +67,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry`, `AArch64Asm.Atomic.Loop`, `AArch64Asm.Atomic.WideStep`, `AArch64Asm.Atomic.Wide` | the atomic blocks' cells, the exclusive retry loops' proof technique, the narrow retry loops' `Progressing` contracts, and the 16-byte blocks' pair-level step equations and contracts (see "Atomic proofs") |
 | `AArch64Asm.Atomic.Roster`, `AArch64Asm.Atomic.Mapping` | the roster of accepted atomic requests and the independent shape table of their code (see "Inline atomic blocks") |
+| `AArch64Asm.Atomic.Route` | one route from every accepted narrow block and libatomic call to its named contract (see "The route to the named contracts") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
@@ -5014,6 +5015,48 @@ blocks).
   contracts' readings (every width, both paths, both choices of each unlabelled choice, the
   expected slot with nothing mapped past it), each exit also against the request's declared
   clobbers. It also applies each contract shape to a state meeting its full precondition.
+
+### The route to the named contracts
+
+`AArch64Asm.Atomic.Route` (milestone 20, step 20.20a) ties every accepted request to one
+contract, stated with named predicates.
+
+* **Named specifications** (`InlineSpec.named`): each narrow operation's ghost type,
+  precondition and postcondition, written from `CodeStep`'s predicates and independent of the
+  path and the layout: `CellG.Holds` with `LoadPost` or `StorePost`; `CellG.HoldsX` with
+  `ExchangePost` or `FetchOpPost`; `CasG.Holds` with `CasPost` (strong) or `CasWeakPost`
+  (weak); `True` and `s' = s` for a fence.
+* **The route** (`NarrowBlock.contract`): every narrow block (`NarrowBlock`) has a
+  `BlockContract`, `Verified` or `Progressing` with the rely `FinFail`, on the block's own
+  fragment, whose precondition and postcondition are the named ones at every layout (a
+  `Progressing` postcondition of the final state's data). A `Progressing` contract also has
+  the default first stop (the end of its code) and no requirement on the resolver, so its
+  guarantee is not conditional on either.
+* **The kind** (`kindTable`, `contract_kind`): `Progressing` exactly for the exclusive retry
+  loops. On every narrow roster row it agrees with the shape table's back edge
+  (`kind_backEdge`), so a block's contract is `Progressing` exactly when its shape branches
+  back (`contract_backEdge`). The code, role registers and clobbers are the table's
+  (`contract_prog`, `contract_roles`, `contract_clobbers`).
+* **Non-vacuity** (`pre_sat`): every narrow block's named precondition holds of some state.
+  For every value of the object (and of the expected slot), a canonical state meets it: the
+  cells at `0x1000` (and `0x1010`) in an otherwise empty memory, held by the base registers
+  (`holds_sat`, `holdsX_sat`, `casHolds_sat`, the last for distinct base registers, which
+  every accepted request has).
+* **libatomic** (`libRoute`): when the link premises (`Call26At`, `Veneer`) and the caller's
+  (`BuffersOk`, readiness, `MemApart`, the operands' lengths) hold, a call runs its setup and its
+  linked `bl` to the entry point, where its named callee contract (`LibSpec.Callee`) can be met,
+  and every return meeting it is back in the caller with the named outcome (`LibSpec.After`).
+  Acceptance does not imply those premises: `BuffersOk` can be unsatisfiable for an accepted
+  call (an exchange of `2^54 + 1` bytes at `[x9]`, `[x9, #2^55]` and `[x10]` leaves no room for
+  the third buffer), so the callee witness shows non-vacuity only once they hold. The callee
+  contract is a premise of the inner implication only, as in `Link.load_through` and the
+  others.
+* **Not yet.** The 16-byte blocks are not routed. The byte bridge for a `Progressing`
+  contract, to the decoded instructions of a link image, waits on step 20.20a's bytes module,
+  which carries the `Verified` contracts.
+* **Tests.** `tests/A64AtomicRouteTests.lean` fixes the kinds of four blocks and meets the
+  contracts' own preconditions at the canonical states; `tests/A64LibAtomicTests.lean` meets
+  every premise of `libRoute` for a 24-byte compare-exchange (`route_nv`).
 
 ## What is not there yet
 
