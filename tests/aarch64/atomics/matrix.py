@@ -16,7 +16,7 @@ Usage:
   matrix.py litmus-fixture ENV RECORDS RESULTS [PLAN]          the same on a self-test's results
   matrix.py litmus-qualify QLINE RESULTS PLAN                  whether a QEMU may gate SB
   matrix.py litmus-probe PLAN RESULTS SUMMARY MODE CHOSEN      the probes' summary and sanity verdict
-  matrix.py litmus-check OUT WIDTH CFG CPUS TEST...            the kernel probe's report
+  matrix.py litmus-check OUT WIDTH CFG CPUS SEED TEST...       the kernel probe's report
   matrix.py litmus-choose PLAN RESULTS PHASE                   the probes' choice of configuration
   matrix.py litmus-cfg KNOB... [--set KEY=VALUE]               a batch's configuration, from its knobs
   matrix.py litmus-knobs CFG                                   the knobs of a configuration
@@ -51,14 +51,15 @@ file of records is refused (exit 3, "not evidence") on its first line that is no
     line `END MODE`; sigill's report lines (`SIGILL ID yes|no ...`), exactly one per row, are
     judged against the mapping into ledger records;
   - a litmus plan: `budget N T` first and once, `model FAMILY MODEL L R` once per (family,
-    model), and `batch FAMILY MODEL WIDTH CPUS CFG TEST...`: its family's controls first, then
+    model), and `batch FAMILY MODEL WIDTH CPUS CFG SEED TEST...`: its family's controls first, then
     tests of the family the inventory knows, none twice, one batch per (family, model, width),
-    the CPUs two distinct ones and CFG all six knobs (litmus-cfg);
-  - a litmus result `LITMUS TEST w=W cfg=CFG cpus=A,B n=N rounds=R 00:C 01:C 10:C 11:C
+    the CPUs two distinct ones, CFG all six knobs (litmus-cfg) and SEED the engine's seed (a
+    decimal below 2^64), shared by the batch's kernel probe;
+  - a litmus result `LITMUS TEST w=W cfg=CFG cpus=A,B seed=S n=N rounds=R 00:C 01:C 10:C 11:C
     relaxed=C kind=K budget=n:N,t:T stop=n|t elapsed=S label=L`, every field typed, its
     histogram summing to n and agreeing with relaxed, n whole rounds of K, the stop at its
     budget, its kind the inventory's; the results must be the plan's batches exactly, in order,
-    each result with its batch's width, CFG, CPUs, label (its model) and the plan's budget.
+    each result with its batch's width, CFG, CPUs, seed, label (its model) and the plan's budget.
 `join` judges a ledger: every required case done (a skip never satisfies a requirement), with
 the budget's call counts (`--reps R --race-m M`), no failure (with `--mutant CASE`, a negative
 control's: CASE must have failed and every other case be as a clean run's), no skip the run
@@ -279,9 +280,8 @@ def calls(check, case, reps, M):
     directed value then REPS random ones (nk), a mismatch exit at least 8n times (each bit), the
     retry copy's retryok kind (a strong compare-exchange) and then at least 8n interference values;
     a weak compare-exchange's `ok` exit may retry a spurious failure up to 8 times a value. A race
-    thread makes M calls (thread 0 M + 1); fetch_or and fetch_and whole rounds of 2n (its lanes),
-    exchange whole rounds of min(M, (2^8n - 1) / 4), rounded up; a compare-exchange thread counts
-    its failed attempts too (no upper bound)."""
+    thread makes M calls (load and store), or whole rounds of race_round's length, rounded up to
+    at least M; a compare-exchange thread counts its failed attempts too (no upper bound)."""
     r = case.split('@')[0].split('.')
     op, n = r[0], 8 if r[1] == '-' else int(r[1])
     nk = NDIRECTED + reps
@@ -299,16 +299,19 @@ def calls(check, case, reps, M):
         # A strong compare-exchange: its retryok calls, then its retry calls, each counted apart.
         c = max(8 * n, nk)
         return [(nk, nk), (c, c)] if op == 'cas_strong' else [(c, c)]
+    xr = race_round(op, n, M)
+    c = M if op in ('load', 'store') else -(-M // xr) * xr
+    return [(c, None if op.startswith('cas') else c)] * 4
+
+
+def race_round(op, n, M):
+    """A read-modify-write race's round, the calls (a compare-exchange: the successes) each thread
+    makes in it, as the driver's: 2n (the thread's lane bits) for fetch_or, fetch_and, fetch_xor
+    and fetch_nand; min(M, (2^8n - 1) / 4) for exchange; min(M, (2^8n - 1) / 10) for fetch_add,
+    fetch_sub and a compare-exchange (thread t adding t + 1, the round's values distinct)."""
     m = (1 << (8 * n)) - 1
-    out = []
-    for t in range(4):
-        if op in ('fetch_or', 'fetch_and'): c = -(-M // (2 * n)) * 2 * n
-        elif op == 'exchange':
-            xr = M if M < (m - 1) // 4 else (m - 1) // 4
-            c = -(-M // xr) * xr
-        else: c = M + (t == 0)
-        out.append((c, None if op.startswith('cas') else c))
-    return out
+    if op in ('fetch_or', 'fetch_and', 'fetch_xor', 'fetch_nand'): return 2 * n
+    return min(M, m // 4 if op == 'exchange' else m // 10)
 
 
 def counts_ok(r, budget):
@@ -349,7 +352,7 @@ def first_faults(facts):
     out, cur, lo = {}, None, 0
     for n, line in enumerate(read_lines(facts), 1):
         x = line.split('\t')
-        if x[0] == 'F' and len(x) == 5: cur, lo = out.setdefault(x[1], []), int(x[3]); continue
+        if x[0] == 'F' and len(x) == 6: cur, lo = out.setdefault(x[1], []), int(x[3]); continue
         if x[0] != 'I' or len(x) != 10 or cur is None: harness(f'[harness] {facts}:{n}: not a facts line')
         mn = x[2].split(' ')[0]
         if LSE_INSN.fullmatch(mn) or RCPC_INSN.fullmatch(mn): cur.append((int(x[1]) - lo, mn))
@@ -570,6 +573,7 @@ def litmus_tests(fam):
 
 
 # A batch's configuration, as the engine reports it: every knob given, each once.
+SEED = re.compile(r'0|[1-9][0-9]{0,18}')
 CFG_RX = re.compile(r'K=([1-9][0-9]*),order=(seq|shuf),stride=([1-9][0-9]*),warm=(none|rd),line=([1-9][0-9]*),delay=(0|[1-9][0-9]*):(0|[1-9][0-9]*)')
 KNOBS = ['K', 'order', 'stride', 'warm', 'line', 'delay']
 CPU_LIMIT = 1024   # glibc's CPU_SETSIZE: the engine's cpu_set_t holds CPUs 0 to 1023 (litmus_rules.h asserts it)
@@ -637,12 +641,12 @@ def knobs_of(cfg):
     return ' '.join(f'-{k} {x.partition("=")[2]}' for k, x in zip(KNOBS, cfg.split(',')))
 
 
-Batch = collections.namedtuple('Batch', 'fam model w cpus cfg tests')
+Batch = collections.namedtuple('Batch', 'fam model w cpus cfg seed tests')
 Plan = collections.namedtuple('Plan', 'budget models batches')
-RESULT = re.compile(r'LITMUS (\S+) w=(1|2|4|8) cfg=(\S+) cpus=((?:0|[1-9][0-9]*),(?:0|[1-9][0-9]*)) n=([0-9]+) rounds=([0-9]+) '
+RESULT = re.compile(r'LITMUS (\S+) w=(1|2|4|8) cfg=(\S+) cpus=((?:0|[1-9][0-9]*),(?:0|[1-9][0-9]*)) seed=(0|[1-9][0-9]{0,18}) n=([0-9]+) rounds=([0-9]+) '
                     r'00:([0-9]+) 01:([0-9]+) 10:([0-9]+) 11:([0-9]+) relaxed=([0-9]+) kind=(allowed|forbidden|mutant) '
                     r'budget=n:([0-9]+),t:([0-9]+(?:\.[0-9]+)?) stop=([nt]) elapsed=([0-9]+\.[0-9]+) label=(\S+)')
-Result = collections.namedtuple('Result', 'test w cfg cpus n rounds bins relaxed kind budget stop elapsed label fam')
+Result = collections.namedtuple('Result', 'test w cfg cpus seed n rounds bins relaxed kind budget stop elapsed label fam')
 
 
 def cpus_ok(c):
@@ -654,8 +658,8 @@ def parse_result(line, where):
     m = RESULT.fullmatch(line)
     if not m: raise Bad(f'[claim decide.parse] {where}: not a result: {line[:140]}')
     g = m.groups()
-    t, w, cfg, cpus = g[0], g[1], g[2], g[3]
-    r = Result(t, w, cfg, cpus, int(g[4]), int(g[5]), tuple(int(x) for x in g[6:10]), int(g[10]), g[11],
+    t, w, cfg, cpus, seed, g = g[0], g[1], g[2], g[3], g[4], g[1:]
+    r = Result(t, w, cfg, cpus, seed, int(g[4]), int(g[5]), tuple(int(x) for x in g[6:10]), int(g[10]), g[11],
                (int(g[12]), float(g[13])), g[14], float(g[15]), g[16], family(t))
     d = f'{where}: {t} w={w} on {r.label}'
     if not CFG_RX.fullmatch(cfg) or not cpus_ok(cpus): raise Bad(f'[claim record.fields] {d}: cfg={cfg} cpus={cpus} is no configuration and CPU pair')
@@ -710,9 +714,9 @@ def read_plan(path):
         elif len(x) == 5 and x[0] == 'model' and x[1] in CONTROLS and x[3] in '01' and x[4] in '01' and len(x[3] + x[4]) == 2:
             if (x[1], x[2]) in models: raise Bad(f'[claim record.plan] {where}: a second model record of {x[1]} {x[2]}')
             models[(x[1], x[2])] = (x[3] == '1', x[4] == '1')
-        elif len(x) >= 7 and x[0] == 'batch' and x[3] in WIDTHS and cpus_ok(x[4]) and CFG_RX.fullmatch(x[5]):
+        elif len(x) >= 8 and x[0] == 'batch' and x[3] in WIDTHS and cpus_ok(x[4]) and CFG_RX.fullmatch(x[5]) and SEED.fullmatch(x[6]):
             if engine_rule(x[5], x[4]): raise Bad(f'[claim record.engine] {where}: cfg={x[5]} cpus={x[4]} breaks the engine rule {engine_rule(x[5], x[4])}')
-            b = Batch(x[1], x[2], x[3], x[4], x[5], tuple(x[6:]))
+            b = Batch(x[1], x[2], x[3], x[4], x[5], x[6], tuple(x[7:]))
             if b.fam != 'probe' and (b.fam, b.model) not in models: raise Bad(f'[claim record.plan] {where}: a batch of no model record')
             if (b.fam, b.model, b.w) in keys: raise Bad(f'[claim decide.unique] {where}: a second {b.fam} batch w={b.w} on {b.model}')
             keys.add((b.fam, b.model, b.w))
@@ -728,12 +732,12 @@ def plan_of(results, where):
     one width, cfg, CPUs and label), checked as a plan's would be."""
     batches, keys = [], set()
     for r in results:
-        k = (r.fam, r.label, r.w, r.cpus, r.cfg)
+        k = (r.fam, r.label, r.w, r.cpus, r.cfg, r.seed)
         if batches and batches[-1][0] == k: batches[-1][1].append(r.test); continue
         if (r.fam, r.label, r.w) in keys: raise Bad(f'[claim decide.unique] {where}: a second {r.fam} batch w={r.w} on {r.label}')
         keys.add((r.fam, r.label, r.w))
         batches.append((k, [r.test]))
-    out = [Batch(f, m, w, c, g, tuple(ts)) for (f, m, w, c, g), ts in batches]
+    out = [Batch(f, m, w, c, g, sd, tuple(ts)) for (f, m, w, c, g, sd), ts in batches]
     for b in out: check_batch(b, where)
     return Plan(results[0].budget if results else None, {}, out)
 
@@ -747,7 +751,7 @@ def match(plan, results, where):
         rs = {}
         for t in b.tests:
             r = results[i]; i += 1
-            got, exp = (r.test, r.w, r.cfg, r.cpus, r.label, r.budget), (t, b.w, b.cfg, b.cpus, b.model, plan.budget)
+            got, exp = (r.test, r.w, r.cfg, r.cpus, r.seed, r.label, r.budget), (t, b.w, b.cfg, b.cpus, b.seed, b.model, plan.budget)
             if got != exp: raise Bad(f'[claim decide.plan] {where}: result {i} is {got}, but the plan has {exp}')
             rs[t] = r
         out.append((b, rs))
@@ -960,16 +964,17 @@ def choose(plan, results, phase):
     return 0
 
 
-def litmus_check(out, w, cfg, cpus, tests):
-    """The kernel probe's report: exactly `CHECK TEST w=W cfg=CFG cpus=CPUS ok` for each test, in
-    order: every knob the engine echoes (its width, configuration and CPUs) the batch's."""
+def litmus_check(out, w, cfg, cpus, seed, tests):
+    """The kernel probe's report: exactly `CHECK TEST w=W cfg=CFG cpus=CPUS seed=SEED ok` for each
+    test, in order: every knob the engine echoes (its width, configuration, CPUs and seed) the
+    batch's."""
     got = read_lines(out)
     names = [x.split(' ')[1] if x.startswith('CHECK ') and x.count(' ') > 1 else None for x in got]
     if names != list(tests) or any(not x.endswith(' ok') for x in got):
         raise Bad(f'[claim engine.check-records] the kernel probe at width {w} reported {len(got)} records, not exactly one ok for each of the {len(tests)} tests')
     for x, t in zip(got, tests):
-        if x != f'CHECK {t} w={w} cfg={cfg} cpus={cpus} ok':
-            raise Bad(f'[claim engine.check-knobs] the kernel probe ran {t} as {x[len("CHECK "):]!r}, not at the batch\'s w={w} cfg={cfg} cpus={cpus}')
+        if x != f'CHECK {t} w={w} cfg={cfg} cpus={cpus} seed={seed} ok':
+            raise Bad(f'[claim engine.check-knobs] the kernel probe ran {t} as {x[len("CHECK "):]!r}, not at the batch\'s w={w} cfg={cfg} cpus={cpus} seed={seed}')
     return 0
 
 
@@ -1162,7 +1167,7 @@ def run(a):
     if c == 'litmus-fixture': return decide(a[1], a[2], a[3], a[4] if len(a) > 4 else None, None, True)
     if c == 'litmus-qualify': return qualify(a[1], a[2], a[3])
     if c == 'litmus-probe': return probe(a[1], a[2], a[3], a[4], a[5])
-    if c == 'litmus-check': return litmus_check(a[1], a[2], a[3], a[4], a[5:])
+    if c == 'litmus-check': return litmus_check(a[1], a[2], a[3], a[4], a[5], a[6:])
     if c == 'litmus-choose': return choose(a[1], a[2], a[3])
     if c == 'litmus-cfg': print(cfg_of(a[1:])); return 0
     if c == 'litmus-knobs': print(knobs_of(a[1])); return 0

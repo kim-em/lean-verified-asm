@@ -34,7 +34,7 @@
 # first pass the three-way matrix check. Before each width's batch, the engine's kernel probe
 # (`litmus -check`) runs every test of the batch at the batch's configuration, and must report
 # each one ok, echoing every knob it ran with, each the batch's (matrix.py litmus-check). Every batch's model,
-# width, CPUs, configuration and tests, the budget and each (family, model) are written to
+# width, CPUs, configuration, seed and tests, the budget and each (family, model) are written to
 # OUTDIR/plan.txt as it is scheduled; then `matrix.py litmus-decide` judges the results against
 # it, writing the summary (OUTDIR/summary.md, appended to $GITHUB_STEP_SUMMARY by the CI step) and
 # the ledger (each done carrying `n=<instances> control=<control>:<its relaxed count>`), which
@@ -153,7 +153,7 @@ SCFG=K=8,order=seq,stride=1,warm=none,line=64,delay=0:0
 st_line() {
   local t=$1 k=$2 r=$3 lab=$4 rounds=${5:-125} stop=${6:-n} o
   if [[ $t == mp* ]]; then o="00:0 01:0 10:$r 11:$((1000 - r))"; else o="00:$r 01:$((1000 - r)) 10:0 11:0"; fi
-  echo "LITMUS $t w=8 cfg=$SCFG cpus=0,1 n=1000 rounds=$rounds $o relaxed=$r kind=$k budget=n:1000,t:1 stop=$stop elapsed=0.010 label=$lab"
+  echo "LITMUS $t w=8 cfg=$SCFG cpus=0,1 seed=1 n=1000 rounds=$rounds $o relaxed=$r kind=$k budget=n:1000,t:1 stop=$stop elapsed=0.010 label=$lab"
 }
 # refused NAME DIR WANT CMD...: a control whose tool run must end with a status in WANT, its
 # diagnostic (stdout and stderr) naming the claim.
@@ -234,7 +234,7 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   selftest mp-control-missing refuse native "$R" "" "${mp3[0]}" "${mp3[2]}" "$(st_line mp.sl@baseline forbidden 0 native)"
   selftest controls-last refuse native "$R" "" "$(st_line mp.sl@baseline forbidden 0 native)" "${mp3[@]}"
   selftest duplicate refuse native "$R" "" "${sb[@]//LABELX/native}" "${sb[1]//LABELX/native}"
-  pl() { printf 'budget %s 1\nmodel sb native 1 1\nbatch sb native 8 %s %s %s\n' "$1" "$2" "$SCFG" "$3"; }
+  pl() { printf 'budget %s 1\nmodel sb native 1 1\nbatch sb native 8 %s %s 1 %s\n' "$1" "$2" "$SCFG" "$3"; }
   pl 1000 0,1 "sb_plain sb.sc@baseline sb.x@baseline" > "$work/plan-selftest"
   selftest not-the-plan refuse native "$R" "$work/plan-selftest" "${sb[@]//LABELX/native}"
   pl 2000 0,1 "sb_plain sb.sc@baseline" > "$work/plan-budget"
@@ -242,7 +242,7 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   pl 1000 2,3 "sb_plain sb.sc@baseline" > "$work/plan-cpus"
   selftest plan-cpus refuse native "$R" "$work/plan-cpus" "${sb[@]//LABELX/native}"
   # Plans that are not records: a test twice, a model twice, a second budget.
-  { pl 1000 0,1 "sb_plain sb.sc@baseline"; echo "batch sb native 4 0,1 $SCFG sb_plain sb.sc@baseline sb.sc@baseline"; } > "$work/plan-duptest"
+  { pl 1000 0,1 "sb_plain sb.sc@baseline"; echo "batch sb native 4 0,1 $SCFG 1 sb_plain sb.sc@baseline sb.sc@baseline"; } > "$work/plan-duptest"
   { pl 1000 0,1 "sb_plain sb.sc@baseline"; echo "model sb native 1 1"; } > "$work/plan-dupmodel"
   { pl 1000 0,1 "sb_plain sb.sc@baseline"; echo "budget 1000 1"; } > "$work/plan-dupbudget"
   for v in duptest dupmodel dupbudget; do
@@ -291,13 +291,13 @@ for c, f in C.items():
     if arg('drop-model') == c: continue
     ts = [] if 'plain-only' in opts else tests[f] + (['sb.x@lse'] if 'extra' in opts and c == 'cortex-a53' else [])
     for w in (1, 2, 4, 8):
-        plan.write(f'batch sb {c} {w} 0,1 {cfg} ' + ' '.join(['sb_plain'] + ts) + '\n')
+        plan.write(f'batch sb {c} {w} 0,1 {cfg} 1 ' + ' '.join(['sb_plain'] + ts) + '\n')
         for t in ['sb_plain'] + ts:
             if arg('drop') == t and c == 'cortex-a78ae' and w == 8: continue
             r0 = 5 if t == 'sb_plain' and arg('zero') != c and not (arg('zero-width') == c and arg('zero-width', 2) == str(w)) else 0
             if arg('forbid') == t: r0 = 1
             k = 'allowed' if t == 'sb_plain' else 'mutant' if '~' in t else 'forbidden'
-            res.write(f'LITMUS {t} w={w} cfg={cfg} cpus=0,1 n=1000 rounds=125 00:{r0} 01:{1000 - r0} 10:0 11:0 '
+            res.write(f'LITMUS {t} w={w} cfg={cfg} cpus=0,1 seed=1 n=1000 rounds=125 00:{r0} 01:{1000 - r0} 10:0 11:0 '
                       f'relaxed={r0} kind={k} budget=n:{bn},t:30 stop=t elapsed=30.500 label={c}\n')
 PY
   sbtests=$(mx litmus-tests sb)
@@ -339,7 +339,7 @@ PY
     for w in 1 2 4 8; do
       r=0; [ $w = 8 ] && [ "${2:-}" != delayed ] && r=3
       ts="mp_rel_acq sb_sc"; [ "${2:-}" = short ] && [ $w = 1 ] && ts=sb_sc
-      echo "batch probe p3/$w $w 0,1 $c $ts" >> "$work/$1.plan"
+      echo "batch probe p3/$w $w 0,1 $c 1 $ts" >> "$work/$1.plan"
       for x in $ts; do st_line "$x" forbidden $r "p3/$w" | sed "s/ w=8 / w=$w /; s/cfg=$SCFG/cfg=$c/" >> "$work/$1.txt"; done
     done
   }
@@ -418,10 +418,11 @@ PY
   # is not a permutation, each worker expecting another CPU, a location left 1 by the reset, and
   # (the kernel probe's bins and pairing passes) a tally with r0 and r1 swapped, and ones pairing
   # each instance's r0 with the r1 of the next instance, of the one visited at its index, and of
-  # its neighbour (i ^ 1), and one incrementing the 01 and 11 counters in each other's place
-  # while recording the right bin (the probe's histogram check).
-  for x in drop range perm cpu reset bins pair visitpair swap hist; do
-    ck=(); case $x in bins|pair|visitpair|swap|hist) ck=(-check) ;; esac
+  # its neighbour (i ^ 1), one incrementing the 01 and 11 counters in each other's place while
+  # recording the right bin (the probe's uniform passes), and kernels walking the probe's fixed
+  # order whatever the visiting order (its scheduled pass).
+  for x in drop range perm cpu reset bins pair visitpair swap hist sched; do
+    ck=(); case $x in bins|pair|visitpair|swap|hist|sched) ck=(-check) ;; esac
     refused "engine-$x" "$work/e-$x" 3 on "${sb_models[0]}" "$work/litmus" "${ck[@]}" -K 20 -n 80 -cpus "$cpus" -selftest $x sb_plain
   done
   # A tally whose index is narrowed to 8 bits, which only a probe at the batch's K (above 256)
@@ -452,13 +453,17 @@ PY
   kmut kernel-sequential-run "lxa_l${kn}_8_1" mp.sl@baseline 8 batch 's/^\tldr x26, \[x21\], #8$/\tsub x26, x22, #1/1'
   # A probe report with one test's record missing must be refused, and so must one whose engine
   # ran at another K than the batch's (1024, or 2048 if the batch's is 1024).
-  printf 'CHECK mp_plain w=8 cfg=%s cpus=%s ok\nCHECK mp_rfence w=8 cfg=%s cpus=%s ok\n' "$CFG_MP" "$cpus" "$CFG_MP" "$cpus" > "$work/check-short.out"
-  refused probe-records "$work/check-short" 3 mx litmus-check "$work/check-short.out" 8 "$CFG_MP" "$cpus" mp_plain mp_wfence mp_rfence
+  printf 'CHECK mp_plain w=8 cfg=%s cpus=%s seed=7 ok\nCHECK mp_rfence w=8 cfg=%s cpus=%s seed=7 ok\n' "$CFG_MP" "$cpus" "$CFG_MP" "$cpus" > "$work/check-short.out"
+  refused probe-records "$work/check-short" 3 mx litmus-check "$work/check-short.out" 8 "$CFG_MP" "$cpus" 7 mp_plain mp_wfence mp_rfence
   kk=1024; [[ $CFG_MP == K=1024,* ]] && kk=2048
   # shellcheck disable=SC2046
   kcfg=$(mx litmus-cfg $(mx litmus-knobs "$CFG_MP") --set K=$kk)
-  printf 'CHECK mp_plain w=8 cfg=%s cpus=%s ok\n' "$kcfg" "$cpus" > "$work/check-k.out"
-  refused probe-knobs "$work/check-k" 3 mx litmus-check "$work/check-k.out" 8 "$CFG_MP" "$cpus" mp_plain
+  printf 'CHECK mp_plain w=8 cfg=%s cpus=%s seed=7 ok\n' "$kcfg" "$cpus" > "$work/check-k.out"
+  refused probe-knobs "$work/check-k" 3 mx litmus-check "$work/check-k.out" 8 "$CFG_MP" "$cpus" 7 mp_plain
+  # ... and one whose engine ran at another seed than the batch's (so on other locations, in
+  # another visiting order).
+  printf 'CHECK mp_plain w=8 cfg=%s cpus=%s seed=1 ok\n' "$CFG_MP" "$cpus" > "$work/check-seed.out"
+  refused probe-seed "$work/check-seed" 3 mx litmus-check "$work/check-seed.out" 8 "$CFG_MP" "$cpus" 7 mp_plain
   [ $ctl_fail -eq 0 ] || { echo "litmus: FAIL: [relay] a negative control was not caught (above)"; exit 1; }
   # Before any verdict (qualify's record included): every control but those that run after the
   # batches (flagged `(after)` in the table) ran and was caught by its own claim.
@@ -472,7 +477,7 @@ PY
   # run_family FAMILY MODEL: every width's kernel probe and batch, with the tests whose path the
   # model has, each batch written to the plan before it runs.
   run_family() {
-    local fam=$1 m=$2 hw lse rcpc w tests="" ctl cfg name path d
+    local fam=$1 m=$2 hw lse rcpc w tests="" ctl cfg name path d seed
     hw=$(hwcap "$m") || exit 3  # [relay] hwcap's diagnostic
     read -r lse rcpc <<< "$hw"
     echo "model $fam $m $lse $rcpc" >> "$plan"
@@ -490,16 +495,19 @@ PY
       tests="$tests $name"
     done
     for w in 1 2 4 8; do
-      # The kernel probe at the batch's own configuration, so that its tally runs at the batch's K.
+      # The kernel probe at the batch's own configuration and seed (one seed, in the plan, shared
+      # by the probe and the batch), so that it runs at the batch's K, on its placement, in its
+      # first round's visiting order too.
+      seed=$(( (RANDOM << 15) | RANDOM ))
       # shellcheck disable=SC2046,SC2086
-      d=$(tool "$work/check-$fam-$m-$w" 0 '' on "$m" "$work/litmus" -check $(mx litmus-knobs "$cfg") -cpus "$cpus" -w "$w" $ctl $tests) ||
+      d=$(tool "$work/check-$fam-$m-$w" 0 '' on "$m" "$work/litmus" -check $(mx litmus-knobs "$cfg") -cpus "$cpus" -w "$w" -seed "$seed" $ctl $tests) ||
         { echo "litmus: FAIL: the kernel probe ($fam, $m, width $w): $d $(tagged "$work/check-$fam-$m-$w/err")"; exit 3; }  # [relay] tagged
       # shellcheck disable=SC2086
-      d=$(mx litmus-check "$work/check-$fam-$m-$w/out" "$w" "$cfg" "$cpus" $ctl $tests) || { echo "litmus: FAIL: $m: $d"; exit 3; }  # [relay] tagged
-      echo "batch $fam $m $w $cpus $cfg $ctl$tests" >> "$plan"
+      d=$(mx litmus-check "$work/check-$fam-$m-$w/out" "$w" "$cfg" "$cpus" "$seed" $ctl $tests) || { echo "litmus: FAIL: $m: $d"; exit 3; }  # [relay] tagged
+      echo "batch $fam $m $w $cpus $cfg $seed $ctl$tests" >> "$plan"
       # shellcheck disable=SC2046,SC2086
       d=$(tool "$work/batch-$fam-$m-$w" 0 '' on "$m" "$work/litmus" $(mx litmus-knobs "$cfg") -cpus "$cpus" -w "$w" -n "$n" -t "$t" \
-            -seed $(( (RANDOM << 15) | RANDOM )) -label "$m" $ctl $tests) ||
+            -seed "$seed" -label "$m" $ctl $tests) ||
         { echo "litmus: FAIL: the engine ($fam, $m, width $w): $d $(tagged "$work/batch-$fam-$m-$w/err")"; exit 3; }  # [relay] tagged
       cat "$work/batch-$fam-$m-$w/out" >> "$raw"
     done
@@ -546,7 +554,7 @@ PY
   # ... and with more than the roster: sb.x@lse added to m1's width-8 batch if m1 lacks LSE, or
   # else (every SB test is required there) a model the run does not schedule, with a batch.
   awk -v m="$m1" '$1 == "batch" && $2 == "sb" && $3 == m && $4 == 8 && $0 !~ / sb\.x@lse( |$)/ { $0 = $0 " sb.x@lse"; x = 1 }
-    { print } END { if (!x) { print "model sb cortex-a55 0 0"; print "batch sb cortex-a55 8 0,1 '"$CFG_SB"' sb_plain" } }' "$plan" > "$work/plan-extra"
+    { print } END { if (!x) { print "model sb cortex-a55 0 0"; print "batch sb cortex-a55 8 0,1 '"$CFG_SB"' 1 sb_plain" } }' "$plan" > "$work/plan-extra"
   cp "$raw" "$work/results-extra"
   for v in nomodel:decide-roster notuple:decide-roster-tuple nomutant:decide-roster-mutant extra:decide-roster-extra; do
     refused "${v#*:}" "$work/r-${v%%:*}" 3 mx litmus-decide "$env" "$records" "$work/results-${v%%:*}" "$work/plan-${v%%:*}" "$work/r-${v%%:*}"
@@ -592,12 +600,12 @@ echo "budget $N $T" > "$plan"; : > "$results"
 # PHASE/I, I counting every batch), its results appended.
 nb=0
 batch() {
-  local phase=$1 rep=$2 cpus=$3 w=$4 cfg=$5 d; shift 5
+  local phase=$1 rep=$2 cpus=$3 w=$4 cfg=$5 d seed=$(( (RANDOM << 15) | RANDOM )); shift 5
   nb=$((nb + 1))
-  echo "batch probe $phase/$nb $w $cpus $cfg $*" >> "$plan"
+  echo "batch probe $phase/$nb $w $cpus $cfg $seed $*" >> "$plan"
   # shellcheck disable=SC2046
   d=$(tool "$out/run" 0 '' timeout --foreground -k 5 "$limit" ${exec_prefix[@]+"${exec_prefix[@]}"} "$out/litmus" $(mx litmus-knobs "$cfg") \
-        -cpus "$cpus" -w "$w" -n "$N" -t "$T" -seed $(( (RANDOM << 15) | RANDOM )) -label "$phase/$nb" "$@") ||
+        -cpus "$cpus" -w "$w" -n "$N" -t "$T" -seed "$seed" -label "$phase/$nb" "$@") ||
     { echo "litmus: FAILED: $phase rep $rep cpus $cpus w $w $cfg: $* $d $(tail -1 "$out/run/err")" >&2; exit 3; }  # [relay] the engine's diagnostic
   cat "$out/run/out" >> "$results"
 }

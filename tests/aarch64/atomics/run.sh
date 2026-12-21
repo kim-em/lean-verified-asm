@@ -309,17 +309,20 @@ for seed in "${seeds[@]}"; do
     x4=fetch_xor.4.relaxed.-.lse o4=fetch_or.4.relaxed.-.lse
     mutant race-xor-new atomics.s $x4 's/^(\tldeor (w\d+), (w\d+), \[x\d+\])$/\1\n\teor \3, \3, \2/1' &&
       expect race-xor-new race $ref $x4 race $x4
-    # The XOR race's returned value with bit 4 set, which no thread toggles (each value checked,
-    # not only the final object).
+    # The XOR race's returned value with bit 4 (thread 0's second lane bit) always set: each
+    # value is checked, not only the final object.
     mutant race-xor-high atomics.s $x4 's/^(\tldeor (w\d+), (w\d+), \[x\d+\])$/\1\n\torr \3, \3, #0x10/1' &&
       expect race-xor-high race $ref $x4 race $x4
     mutant race-or-new atomics.s $o4 's/^(\tldset (w\d+), (w\d+), \[x\d+\])$/\1\n\torr \3, \3, \2/1' &&
       expect race-or-new race $ref $o4 race $o4
     # OR and AND races whose thread 0 sees, in its first value of each round, thread 1's second
-    # lane bit updated and its first not (the driver's self-test): its own lane is right, and
-    # only the other lanes' prefix check shows it.
+    # lane bit updated and its first not, and whose every value shows the other threads' lanes
+    # as they started the round (so that all four first calls see the initial object): the
+    # driver's self-tests. Each thread's own lane is right; only the round's history shows them.
     LXA_ATOMICS_SELFTEST=orlane sdrive race-or-lane race fetch_or.1.relaxed.-.baseline race fetch_or.1.relaxed.-.baseline
     LXA_ATOMICS_SELFTEST=orlane sdrive race-and-lane race fetch_and.2.relaxed.-.lse race fetch_and.2.relaxed.-.lse
+    LXA_ATOMICS_SELFTEST=otherlanes sdrive race-or-others race fetch_or.4.relaxed.-.lse race fetch_or.4.relaxed.-.lse
+    LXA_ATOMICS_SELFTEST=otherlanes sdrive race-and-others race fetch_and.8.relaxed.-.baseline race fetch_and.8.relaxed.-.baseline
     mutant race-nand-and atomics.s $n4 'd/^\torn /1' && expect race-nand-and race $ref $n4 race $n4
     e8=exchange.8.relaxed.-.baseline
     mutant race-exchange-dropped atomics.s $e8 's/^\tstxr (w\d+), x\d+, \[x\d+\]$/\tmovz \1, #0, lsl #0/1' &&
@@ -559,7 +562,7 @@ for seed in "${seeds[@]}"; do
     cm=$(awk '$2 == "canary" && $3 ~ /^cas_strong\.8\..*@0@mismatch$/ && $5 == "done" { print $3; exit }' "$t/ledger")
     awk -v c="$cm" -v n=$((8 + reps)) '$2 == "canary" && $3 == c { $6 = "calls=" n } { print }' "$t/ledger" > "$tmp/l-bits-short"
     ljoin join-calls-bits canary "$tmp/l-bits-short"
-    awk -v m="$race_m" '$2 == "race" && $3 == "exchange.1.relaxed.-.baseline" && $5 == "done" { $6 = "calls=" m+1 "," m "," m "," m } { print }' "$t/ledger" > "$tmp/l-race-short"
+    awk -v m="$race_m" '$2 == "race" && $3 == "exchange.1.relaxed.-.baseline" && $5 == "done" { $6 = "calls=" m "," m "," m "," m } { print }' "$t/ledger" > "$tmp/l-race-short"
     ljoin race-calls-short race "$tmp/l-race-short"
     if [ -n "$qemu" ]; then
       # A skip relabelled a done on a model lacking the row's path, with the evidence of the

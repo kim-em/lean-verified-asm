@@ -16,35 +16,30 @@
 # symbol's extent (its ELF value and size; a run of zero words is decoded like any other, as
 # udf #0) with our AArch64 decoder, and prints each instruction's text, control flow, branch
 # target and tested register (a ret's too), written registers (architectural: w and x alike),
-# store-exclusive status register, and whether any relocation applies to it.
+# store-exclusive status register, and whether any relocation patches any of its bytes, and
+# whether the symbol's section is code (PROGBITS, SHF_ALLOC and SHF_EXECINSTR; gcc.section).
 #
-# Each function must match one of a few templates, the shapes GCC's output and ours come in
-# (shape()). Every word is classified (a register operation from a fixed list, a plain or
-# ordered load or store, an LSE access, a barrier, a load- or store-exclusive, cbnz, b.ne, b.eq,
-# b or ret; anything else, a relocation on any word, or a write to x30 matches none), and the
-# class string must be one of:
-#   - straight-line: register operations, loads, stores, LSE accesses and barriers, then ret;
-#   - the LL/SC loop: register operations, then the head ld{a}xr, register operations,
-#     st{l}xr ws and `cbnz ws, head`, then ret;
-#   - a strong compare-exchange: the expected value's load, register operations, the LL/SC loop
-#     with its compare and `b.ne` to the exit, and the exit: a register operation and `b.eq`
-#     over the writeback store to the ret (GCC's), or a register operation and `b` over the
-#     writeback (the b.ne's target), a register operation and the ret (ours);
-#   - a weak compare-exchange: the same with no retry, its status tested by `subs` (read by the
-#     exit's b.eq; GCC's) or by `cbnz ws` to the writeback (ours);
-#   - the LSE compare-exchange: the expected value's load, register operations, cas, register
-#     operations and `b.eq` over the writeback store to the ret;
-# with every branch to the template's own target, the store-exclusive to the load-exclusive's
-# base register, unwritten between them, the cbnz (or subs) reading the store-exclusive's
-# status, and the ret through x30. A function that matches none fails as an unrecognized shape
-# (gcc.shape), or with the role it breaks (gcc.roles). Both sides must match a template of the
-# same family, one the row's operation admits (gcc.family): a strong or weak compare-exchange's
-# loop, or the LSE cas, for its compare-exchange rows, and straight-line or the LL/SC loop for
-# the rest. Then their access sequences must be equal: every load, store (exclusive, ordered,
-# LSE or plain) and barrier in program order, as its mnemonic (size suffix included), the
-# architectural width of each data register (w or x), a barrier's operand (dmb ish against
-# ishld), and for an LSE load-operate or swap whether its destination is the zero register (the
-# `st<op>` aliases read as `ld<op>` with a zero destination). Each row gives a ledger line
+# Each function must match one of its operation's templates (TEMPLATES), the shapes GCC's
+# output and ours come in, instruction by instruction (shape()): every position names its
+# mnemonic (a size suffix and width from the row) and each operand's role, a register letter or
+# a branch label: P the object's address, E the expected slot's, V the operand, D the desired
+# value, Q the expected value, O the loaded (old) value, S the store-exclusive status, C the
+# LSE cas's compare register, R the result, B a copy of the object's address, T and N
+# temporaries. So a compare reads the loaded and the expected value (two roles), the weak
+# status is `subs wzr, ws, #0` (GCC's, read by the exit's b.eq) or `cbnz ws` (ours), the
+# failure writeback stores the loaded value through the expected slot's address, and the
+# store-exclusive stores the role its operation names (D, V, or a computed N) through the
+# load-exclusive's base. Lines may be optional (GCC's zero-extension of a subword operand, its
+# copy of the base), and a branch's target must be its label's position. A function that
+# matches no template's structure (mnemonics, branches, length; or any relocation) fails as an
+# unrecognized shape (gcc.shape). Within the template it matches, the roles must bind
+# consistently (one register a role, the ret through x30) and keep their live ranges (gcc.roles):
+# two live roles never share a register, an instruction that does not name a live role never
+# writes its register (so no instruction clobbers the base, the loaded value or a result), no
+# role is x30, and the status register is neither the store's data nor its base. Then both
+# sides' access sequences must be equal (gcc.sequence): every load, store (exclusive, ordered,
+# LSE or plain) and barrier in program order, as its mnemonic, a barrier with its operand (dmb
+# ish against ishld). Each row gives a ledger line
 # `RUN gcc ROW@gcc-VERSION - done insns=OURS,GCC|fail WHY`, and `matrix.py join gcc` must find
 # every row done, with its evidence. A function name defined twice in an object is an error; a
 # row's GCC peer must be defined in its own path's object, and in no other.
@@ -58,10 +53,11 @@
 # side's C changed) must assemble, and its comparison must exit 0 with a complete ledger in which
 # exactly its row fails, once, and every other row is done with its evidence (matrix.py join gcc
 # --mutant). The mutants (each commented where it is made) break the sequence, a barrier
-# operand, a register width, a size suffix or a zero destination; add a branch, trap, undecoded
-# word, call, relocation or instruction no template has; break a register role; give a row
-# another family's loop; or remove a function or a GCC peer, or put a peer in two objects or
-# the wrong one. The join must also refuse a mutant's ledger cut after its row, and one in which
+# operand, a register width or a size suffix; add a branch, trap, undecoded word, call,
+# relocation (at a word or overlapping one) or instruction no template has; break a register
+# role at any position (the weak status slot, the compare's operands, the writeback's base, the
+# store's data); give a row another operation's loop; put a function in a data section; or
+# remove a function or a GCC peer, or put a peer in two objects or the wrong one. The join must also refuse a mutant's ledger cut after its row, and one in which
 # its row fails twice. Every comparison and join runs through lib.sh's `tool` (its exit status
 # checked) and its ledger through matrix.py's record layer. Last, `matrix.py claims` must find
 # the claims table equal to the sources' ids and every control of compare.sh caught by its own
@@ -113,121 +109,173 @@ def csrc(matrix, path, drop):
             out.append(f'_Bool {n}({t} *p, {t} *e, {t} d) {{ return __atomic_compare_exchange_n(p, e, d, {weak}, {ORD[s]}, {ORD[f]}); }}')
     print('\n'.join(out))
 
-LDX = re.compile(r'^ld(a?)xr[bh]?$')
 STX = re.compile(r'^st(l?)xr[bh]?$')
-MEM = re.compile(r'^(ldr|ldar|ldapr|str|stlr)[bh]?$')
-LSE = re.compile(r'^(cas|swp|ld(add|clr|eor|set|smax|smin|umax|umin)|st(add|clr|eor|set|smax|smin|umax|umin))a?l?[bh]?$')
-LSE_OP = re.compile(r'^(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|swp)a?l?[bh]?$')
-ST_ALIAS = re.compile(r'^st(add|clr|eor|set|smax|smin|umax|umin)(l?)([bh]?)$')
-# The register operations the templates admit: those GCC's and our functions use.
-ALU = {'add', 'sub', 'subs', 'and', 'orr', 'orn', 'eor', 'csinc', 'movz'}
-BRANCH = {'cbnz': 'n', 'b.ne': 'c', 'b.eq': 'e', 'b': 'b', 'ret': 'R'}
 
-def letter(x):
-    """An instruction's class in the templates: A a register operation, M a plain or ordered
-    load or store, L an LSE access, D a barrier, X a load-exclusive, S a store-exclusive; the
-    branches n (cbnz), c (b.ne), e (b.eq), b and R (ret); '?' anything else."""
-    mn, cf = x['mn'], x['cf']
-    if cf != '-': return BRANCH.get(cf, '?')
-    if mn in ALU: return 'A'
-    if MEM.match(mn): return 'M'
-    if LSE.match(mn): return 'L'
-    if mn in ('dmb', 'dsb', 'isb'): return 'D'
-    if LDX.match(mn): return 'X'
-    if STX.match(mn): return 'S'
-    return '?'
+# The templates. A row's function must be one of its operation's templates, instantiated at the
+# row's size, instruction by instruction: each line a mnemonic (a class name below, given the
+# size's suffix, or a literal one) and its operands, in which every register is a role: P the
+# object's address, E the expected value's address, V the operand, D the desired value (the
+# inputs, live from the entry), and every other capital letter a register the function defines
+# (O the old value a load-exclusive or LSE access returns, Q the expected value, N the new
+# value, T a temporary, S the store-exclusive's status, B the object's address copied, C the
+# value cas compares and returns, R the result). `{W}` is the data width (x for 8 bytes, w
+# otherwise), `@L` the branch target labelled `L:`, `MASK` and `EXT` the size's zero-extension
+# mask and its extended-register compare. A line starting `?` may be absent. The roles are then
+# checked against the registers' live ranges (roles()).
+SFX = {'1': 'b', '2': 'h', '4': '', '8': ''}
+MASKS = {'1': '#255', '2': '#65535'}
+EXTS = {'1': ', uxtb #0', '2': ', uxth #0', '4': '', '8': ''}
+CLASS = {'LD': '(?:ldr|ldar|ldapr)', 'ST': '(?:str|stlr)', 'LDX': 'ld(?:a)?xr', 'STX': 'st(?:l)?xr', 'CAS': 'cas(?:a|l|al)?',
+         'SWP': 'swp(?:a|l|al)?', 'LDADD': 'ldadd(?:a|l|al)?', 'LDCLR': 'ldclr(?:a|l|al)?', 'LDEOR': 'ldeor(?:a|l|al)?',
+         'LDSET': 'ldset(?:a|l|al)?', 'LDR': 'ldr', 'STR': 'str'}
+INPUTS, RESULTS = set('PEVD'), set('OR')
+ACCESS = re.compile(r'^(ld|st|cas|swp|clrex|dmb|dsb|isb)')
+ZEXT = '?and {W}%s, {W}%s, MASK'
 
-# The templates: (family, variant, the class string, the branch targets: {branch: target}, a
-# position being a letter (its one occurrence), 'M2' the last M, or 'n+1' and 'S+2' the words
-# after those). Every word of the function is in the string, so no other instruction, branch or
-# edge is admitted.
-TEMPLATES = [
-    ('straight', 'straight-line', r'[AMLD]*R', {}),
-    ('llsc', 'LL/SC loop', r'A*XA*SnR', {'n': 'X'}),
-    ('cas-strong', 'LL/SC, exit by b.eq', r'MA*XA*cSnAeMR', {'c': 'n+1', 'n': 'X', 'e': 'R'}),
-    ('cas-strong', 'LL/SC, exit by b', r'MA*XA*cSnAbMAR', {'c': 'M2', 'n': 'X', 'b': 'R'}),
-    ('cas-weak', 'LL/SC, status tested by subs', r'MA*XA*cSAAeMR', {'c': 'S+2', 'e': 'R'}),
-    ('cas-weak', 'LL/SC, status tested by cbnz', r'MA*XA*cSnAbMAR', {'c': 'M2', 'n': 'M2', 'b': 'R'}),
-    ('cas-lse', 'LSE cas', r'MA*LA*eMR', {'e': 'R'}),
-]
+def llsc(body, data):
+    return [ZEXT % ('V', 'V'), '?orr xB, xzr, xP', 'X: LDX {W}O, [xB]', *body, f'STX wS, {{W}}{data}, [xB]', 'cbnz wS, @X', 'ret']
 
-def base(x): return re.search(r'\[(x\d+|sp)\]', x['ops']).group(1)
+def lse(op, pre=()):
+    return [ZEXT % ('V', 'V'), *pre, f'{op} {{W}}{"N" if pre else "V"}, {{W}}O, [xP]', 'ret']
 
-def shape(mine):
-    """The template the function's words match: (family, None), or (None, why not)."""
-    def tag(x): return f'{x["mn"] or "?"}+{x["a"] - mine[0]["a"]}'
-    for x in mine:
-        if x['reloc']: return None, f'[claim gcc.shape] a relocation applies to {tag(x)}'
-        if letter(x) == '?': return None, f'[claim gcc.shape] {tag(x)} is in no template'
-        if 'x30' in x['w']: return None, f'[claim gcc.roles] {tag(x)} writes x30'
-    if mine[-1]['cf'] == 'ret' and mine[-1]['r'] != 'x30':
-        return None, f'[claim gcc.roles] {tag(mine[-1])} returns through {mine[-1]["r"]}, not x30'
-    s = ''.join(letter(x) for x in mine)
-    for fam, var, pat, edges in TEMPLATES:
-        if not re.fullmatch(pat, s): continue
-        at = {c: s.index(c) for c in set(s) if c != 'A' and s.count(c) == 1}
-        at.update({'M2': s.rfind('M'), 'n+1': at.get('n', -2) + 1, 'S+2': at.get('S', -3) + 2})
-        if any(mine[i]['t'] != mine[at[t]]['a'] for b, t in edges.items() for i in [at[b]]): continue
-        if 'S' in at:
-            x, st = mine[at['X']], mine[at['S']]
-            ws = st['st']
-            if base(x) != base(st) or any(base(x) in mine[i]['w'] for i in range(at['X'], at['S'])):
-                return None, f'[claim gcc.roles] {var}: {tag(st)} is not to {tag(x)}\'s address, its base register unwritten between'
-            if 'n' in at and mine[at['n']]['r'] != ws or ws == 'zr':
-                return None, f'[claim gcc.roles] {var}: the cbnz does not test {tag(st)}\'s status'
-            if 'n' not in at and not re.search(rf'\bw{ws[1:]}\b', mine[at['S'] + 1]['ops']):
-                return None, f'[claim gcc.roles] {var}: {tag(mine[at["S"] + 1])} does not read {tag(st)}\'s status'
-        return fam, None
-    return None, f'[claim gcc.shape] unrecognized shape {s}'
+CAS_HEAD = ['LDR {W}Q, [xE]', ZEXT % ('D', 'D'), 'X: LDX {W}O, [xP]', 'subs {W}zr, {W}O, {W}QEXT', 'b.ne @F', 'STX wS, {W}D, [xP]']
+CAS_GCC_EXIT = ['F: csinc wR, wzr, wzr, ne', 'b.eq @Z', 'STR {W}O, [xE]', 'Z: ret']
+CAS_OURS_EXIT = ['movz wR, #1, lsl #0', 'b @Z', 'F: STR {W}O, [xE]', 'movz wR, #0, lsl #0', 'Z: ret']
+CAS_LSE = ['LDR {W}Q, [xE]', ZEXT % ('D', 'D'), 'orr {W}C, {W}zr, {W}Q', 'CAS {W}C, {W}D, [xP]', 'subs {W}zr, {W}C, {W}QEXT',
+           'csinc wR, wzr, wzr, ne', 'b.eq @Z', 'STR {W}C, [xE]', 'Z: ret']
+BODY = {'fetch_add': ['add {W}N, {W}O, {W}V'], 'fetch_sub': ['sub {W}N, {W}O, {W}V'], 'fetch_and': ['and {W}N, {W}O, {W}V'],
+        'fetch_or': ['orr {W}N, {W}O, {W}V'], 'fetch_xor': ['eor {W}N, {W}O, {W}V'],
+        'fetch_nand': ['and {W}T, {W}O, {W}V', 'orn {W}N, {W}zr, {W}T']}
+TEMPLATES = {
+    'load': {'load': ['LD {W}O, [xP]', 'ret']},
+    'store': {'store': [ZEXT % ('V', 'V'), 'ST {W}V, [xP]', 'ret']},
+    'fence': {'no barrier': ['ret'], 'dmb ish': ['dmb ish', 'ret'], 'dmb ishld': ['dmb ishld', 'ret']},
+    'exchange': {'LL/SC loop': llsc([], 'V'), 'swp': lse('SWP')},
+    'fetch_add': {'LSE': lse('LDADD')}, 'fetch_sub': {'LSE': lse('LDADD', ['sub {W}N, {W}zr, {W}V'])},
+    'fetch_and': {'LSE': lse('LDCLR', ['orn {W}N, {W}zr, {W}V'])}, 'fetch_or': {'LSE': lse('LDSET')},
+    'fetch_xor': {'LSE': lse('LDEOR')}, 'fetch_nand': {},
+    'cas_strong': {'LL/SC, exit by b.eq': CAS_HEAD + ['cbnz wS, @X'] + CAS_GCC_EXIT,
+                   'LL/SC, exit by b': CAS_HEAD + ['cbnz wS, @X'] + CAS_OURS_EXIT, 'cas': CAS_LSE},
+    'cas_weak': {'LL/SC, status compared': CAS_HEAD + ['subs wzr, wS, #0'] + CAS_GCC_EXIT,
+                 'LL/SC, status tested by cbnz': CAS_HEAD + ['cbnz wS, @F'] + CAS_OURS_EXIT, 'cas': CAS_LSE},
+}
+for op, body in BODY.items(): TEMPLATES[op]['LL/SC loop'] = llsc(body, 'N')
+
+def expand(lines, size):
+    """A template at SIZE: its variants, each optional line present or absent (without the copy
+    `orr xB, xzr, xP`, B is the input P; a MASK line only below 4 bytes), each a list of (label,
+    mnemonic regex, operand pattern)."""
+    vs = [[]]
+    for l in lines:
+        opt, l = l.startswith('?'), l.lstrip('?')
+        if 'MASK' in l and size not in MASKS: continue
+        vs = [v + [l] for v in vs] + (vs if opt else [])
+    out = []
+    for v in vs:
+        if not any(l.startswith('orr xB') for l in v): v = [l.replace('xB', 'xP') for l in v]
+        out.append([])
+        for l in v:
+            lab, _, l = l.rpartition(': ')
+            mn, _, ops = l.partition(' ')
+            out[-1].append((lab, CLASS[mn] + SFX[size] if mn in CLASS else re.escape(mn),
+                            ops.replace('{W}', 'x' if size == '8' else 'w').replace('MASK', MASKS.get(size, '')).replace('EXT', EXTS[size])))
+    return out
+
+def operands(pat):
+    """An operand pattern -> (regex, [role names in order]); a branch target is any immediate."""
+    names = []
+    def var(m): names.append(m.group(2)); return m.group(1) + r'(\d+)'
+    rx = re.sub(r'([wx])([A-Z])(?![a-z])', var, re.escape(pat).replace('@', '@'))
+    rx = re.sub(r'@[A-Z]', r'#-?\\d+', rx)
+    return rx, names
+
+def tag(mine, i): return f'{mine[i]["mn"] or "?"}+{mine[i]["a"] - mine[0]["a"]}'
+
+def match(mine, variant):
+    """MINE against one variant: None if its mnemonics or branch targets differ (the shape), else
+    the roles' registers and their appearances, or a string, the first role broken."""
+    if len(mine) != len(variant): return None
+    at = {lab: i for i, (lab, _, _) in enumerate(variant) if lab}
+    for i, (x, (_, mn, ops)) in enumerate(zip(mine, variant)):
+        if not re.fullmatch(mn, x['mn']): return None
+        t = re.search(r'@([A-Z])', ops)
+        if t and x['t'] != mine[at[t.group(1)]]['a']: return None
+        if (x['cf'] != '-') != bool(t or mn == 'ret'): return None
+    reg, seen = {}, {}
+    for i, (x, (_, mn, ops)) in enumerate(zip(mine, variant)):
+        rx, names = operands(ops)
+        m = re.fullmatch(rx, x['ops'])
+        if not m: return f'{tag(mine, i)} is `{x["mn"]} {x["ops"]}`, not `{ops}`'
+        for v, n in zip(names, m.groups()):
+            if reg.setdefault(v, n) != n: return f'{tag(mine, i)}: {v} is x{n} here, x{reg[v]} before'
+            seen.setdefault(v, []).append(i)
+        if mn == 'ret' and x['r'] != 'x30': return f'{tag(mine, i)} returns through {x["r"]}, not x30'
+    return roles(mine, reg, seen)
+
+def roles(mine, reg, seen):
+    """The roles' live ranges: an input from the entry, another role from its first appearance
+    (its definition), to its last appearance, and across the whole loop if it appears in it and
+    lives into it. Two roles live at once must be different registers, no instruction may write
+    a role's register while it is live unless the role appears in it, no role is x30, and a
+    store-exclusive's status is neither its data nor its address."""
+    loop = [(j, i) for i, x in enumerate(mine) for j, y in enumerate(mine) if x['t'] is not None and x['t'] == y['a'] and j <= i]
+    def live(v):
+        lo, hi = (0 if v in INPUTS else min(seen[v]) + 1), (len(mine) - 1 if v in RESULTS else max(seen[v]))
+        s = set(range(lo, hi + 1))
+        for h, e in loop:
+            if any(h <= i <= e for i in seen[v]) and (v in INPUTS or min(seen[v]) < h): s |= set(range(h, e + 1))
+        return s
+    lv = {v: live(v) for v in reg}
+    for v, n in reg.items():
+        if n == '30': return f'{v} is x30'
+        for u in reg:
+            if u < v and reg[u] == n and lv[u] & lv[v]: return f'{u} and {v} are both x{n}, live at once'
+        for i in sorted(lv[v] - set(seen[v])):
+            if f'x{n}' in mine[i]['w'] and i not in seen[v]: return f'{tag(mine, i)} writes x{n}, {v}, while it is live'
+    for i, x in enumerate(mine):
+        if STX.match(x['mn']) and x['st'] != '-' and re.findall(r'\b[wx](\d+)\b', x['ops']).count(x['st'][1:]) > 1:
+            return f'{tag(mine, i)}: the status register is also its data or address'
+    return reg
+
+def shape(mine, r):
+    """Row R's function MINE against its operation's templates: None, or why not (claimed)."""
+    for i, x in enumerate(mine):
+        if x['reloc']: return f'[claim gcc.shape] a relocation applies to {tag(mine, i)}'
+    why = None
+    for name, lines in TEMPLATES[r[0]].items():
+        for v in expand(lines, r[1] if r[1] != '-' else '8'):
+            m = match(mine, v)
+            if isinstance(m, dict): return None
+            if m and not why: why = f'[claim gcc.roles] {name}: {m}'
+    if why: return why
+    return f'[claim gcc.shape] in no template of {r[0]} (' + ', '.join(TEMPLATES[r[0]]) + f'): {" ; ".join(x["mn"] or "?" for x in mine)}'
 
 def keys(facts):
-    """a64-atomics-facts' output for an object -> {function: its key (a dict)}: its template
-    (shape()), its access sequence and its number of words."""
-    fns, cur = {}, None
+    """a64-atomics-facts' output for an object -> {function: (its words, whether its section is
+    code, its access sequence)}:
+    every load, store, LSE access, clrex and barrier, as its mnemonic (a barrier with its operand)."""
+    fns, code, cur = {}, {}, None
     for line in open(facts):
         x = line.rstrip('\n').split('\t')
         if x[0] == 'F':
             if x[1] in fns: sys.exit(f'compare: [harness] {facts}: two functions named {x[1]}')
             cur = fns[x[1]] = []
+            code[x[1]] = x[5] == '1'
         else:
             a, text, cf, t, r, bit, w, st, rel = x[1:]
             mn, _, ops = text.partition(' ')
             cur.append(dict(a=int(a), mn='' if text == '?' else mn, ops=ops, cf=cf, t=None if t == '-' else int(t),
                             r=r, w=set() if w == '-' else set(w.split(',')), st=st, reloc=rel == '1'))
-    out = {}
-    for fn, mine in fns.items():
-        seq = []
-        for x in mine:
-            mn, ops = x['mn'], x['ops'].split('[')[0]
-            regs = re.findall(r'\b([wx])(?:\d+|zr)\b', ops)
-            zero = re.findall(r'\b[wx](\d+|zr)\b', ops)
-            st = ST_ALIAS.match(mn)
-            if st: seq.append(f'ld{st.group(1)}{st.group(2)}{st.group(3)}:{regs[0] * 2}:zd')
-            elif mn in ('dmb', 'dsb', 'isb'): seq.append(f'{mn}:{x["ops"]}')
-            elif letter(x) in 'MLXS':
-                tok = f'{mn}:{"".join(regs)}'
-                if LSE_OP.match(mn): tok += ':zd' if zero[1] == 'zr' else ':rd'
-                seq.append(tok)
-        fam, err = shape(mine) if mine else (None, '[claim gcc.shape] an empty function')
-        out[fn] = dict(seq=tuple(seq), fam=fam, err=err, words=len(mine))
-    return out
+    return {fn: (mine, code[fn], tuple(f'{x["mn"]} {x["ops"]}' if x['mn'] in ('dmb', 'dsb', 'isb') else x['mn']
+                             for x in mine if ACCESS.match(x['mn']))) for fn, mine in fns.items()}
 
 def why(a, b):
-    """The key two different sequences differ in, with its claim."""
-    if len(a) != len(b): return '[claim gcc.sequence] sequence'
-    for x, y in zip(a, b):
-        if x == y: continue
-        xm, ym = x.split(':'), y.split(':')
-        if xm[0] in ('dmb', 'dsb') and xm[0] == ym[0]: return '[claim gcc.barrier] barrier operand'
-        if xm[0] == ym[0] and len(xm) > 2 and len(ym) > 2 and xm[1] == ym[1]: return '[claim gcc.zero-destination] zero destination'
-        if xm[0] == ym[0]: return '[claim gcc.width] width'
-        if re.sub(r'[bh]$', '', xm[0]) == re.sub(r'[bh]$', '', ym[0]): return '[claim gcc.suffix] size suffix'
-        return '[claim gcc.sequence] sequence'
+    """The key two different access sequences differ in, with its claim."""
+    if len(a) == len(b) and all(x == y or (x.split(' ')[0] == y.split(' ')[0] and x.startswith('dmb ')) for x, y in zip(a, b)):
+        return '[claim gcc.barrier] barrier operand'
     return '[claim gcc.sequence] sequence'
 
 PATHS = ['baseline', 'rcpc', 'lse']
-# The families a row's operation admits.
-FAMILY = {'cas_strong': {'cas-strong', 'cas-lse'}, 'cas_weak': {'cas-weak', 'cas-lse'}}
 
 def compare(matrix, ours_od, gcc_ods, comp):
     """GCC_ODS: the baseline, rcpc and lse objects' facts, in that order."""
@@ -240,21 +288,18 @@ def compare(matrix, ours_od, gcc_ods, comp):
         if not where: print(f'{case} fail [claim gcc.present] missing GCC peer: no {n} in GCC\'s objects'); continue
         if len(where) > 1: print(f'{case} fail [claim gcc.unique-peer] duplicate GCC peer: {n} in the {" and ".join(where)} objects'); continue
         if where != [path]: print(f'{case} fail [claim gcc.peer-path] the GCC peer {n} is in the {where[0]} object, not the {path} one'); continue
-        a, b = ours[n], gcc[path][n]
-        want = FAMILY.get(r[0], {'straight', 'llsc'})
-        errs = [f'{side}: {k["err"]}' for side, k in (('ours', a), ('gcc', b)) if k['err']]  # [relay] shape() tags
-        errs += [f'[claim gcc.family] {side} is a {k["fam"]} function, which a {r[0]} row is not'
-                 for side, k in (('ours', a), ('gcc', b)) if k['fam'] and k['fam'] not in want]
-        if not errs and a['fam'] != b['fam']: errs.append(f'[claim gcc.family] ours is a {a["fam"]} function, gcc a {b["fam"]} one')
-        if not errs and a['seq'] != b['seq']:
-            errs.append(f'{why(a["seq"], b["seq"])}: ours {" ".join(a["seq"])} | gcc {" ".join(b["seq"])}')  # [relay] why() names the claim
-        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={a["words"]},{b["words"]}'))  # [relay] errs are tagged
+        (a, ca, sa), (b, cb, sb) = ours[n], gcc[path][n]
+        errs = [f'{side}: [claim gcc.section] {n} is not in a code section (PROGBITS, allocated, executable)'
+                for side, c in (('ours', ca), ('gcc', cb)) if not c]
+        errs += [f'{side}: {e}' for side, e in (('ours', shape(a, r)), ('gcc', shape(b, r))) if e]  # [relay] shape() names the claim
+        if not errs and sa != sb: errs.append(f'{why(sa, sb)}: ours {" ".join(sa)} | gcc {" ".join(sb)}')  # [relay] why() names the claim
+        print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={len(a)},{len(b)}'))  # [relay] errs are tagged
 
 a = sys.argv[1:]
 if a[0] == 'csrc': csrc(a[1], a[2], a[3] if len(a) > 3 else '')
 elif a[0] == 'compare': compare(a[1], a[2], a[4:], a[3])
 elif a[0] == 'keys':
-    for fn, k in sorted(keys(a[1]).items()): print(fn, k['fam'] or k['err'], ' '.join(k['seq']))
+    for fn, (_, _, k) in sorted(keys(a[1]).items()): print(fn, ' '.join(k))
 PY
 py() { python3 -I "$tmp/cmp.py" "$@"; }
 
@@ -429,6 +474,28 @@ mut stxr-retry exchange.4.relaxed.-.baseline 's/^(\tstxr w\d+, .*)$/2:\n\1/1' 's
 mut merged-loop fence.-.seq_cst.-.baseline 's/^\tdmb ish$/\tcbz x0, 1f\n\tmovz x1, #1\n\tb 2f\n1:\n\tmovz x1, #0\n2:\n\tcbnz x1, 2b\n\tdmb ish/1'
 mut base-write fetch_add.4.relaxed.-.baseline 's/^(\tldxr w\d+, \[(x\d+)\])$/\1\n\tadd \2, \2, #8/1'
 mut weak-strong-loop cas_weak.4.relaxed.relaxed.baseline 's/^\tcbnz (w\d+), (\.La\d+)_fail$/\tcbnz \1, \2_retry/1'
+# A weak compare-exchange in GCC's shape, but its status slot `add w3, w3, #0`, which sets no
+# flags (seed 1's registers); and the same with `subs wzr, w3, #0`, GCC's own, which must pass
+# (the first's control: judged by the clean ledger's join, not as a mutant). A strong
+# compare-exchange comparing its loaded value with itself, one writing back to the object, not
+# the expected slot, and a load with an ABS16 relocation patching its bytes 1 and 2.
+gccweak() { # STATUS-SLOT: the edits turning seed 1's weak compare-exchange into GCC's shape
+  echo "s/^\tcbnz (w\d+), \.La\d+_fail$/\t$1/1"; echo 'd/^\tmovz w\d+, #1, lsl #0$/1'; echo 'd/^\tb \.La\d+_done$/1'
+  echo 's/^(\.La\d+)_fail:$/\1_fail:\n\tcsinc w26, wzr, wzr, ne\n\tb.eq \1_done/1'; echo 'd/^\tmovz w\d+, #0, lsl #0$/1'
+}
+mapfile -t ed < <(gccweak 'add w3, w3, #0')
+mut weak-status-add cas_weak.4.relaxed.relaxed.baseline "${ed[@]}"
+mapfile -t ed < <(gccweak 'subs wzr, w3, #0')
+m=$tmp/mut/weak-status-subs; mkdir -p "$m"
+if atomics_mutate "$tmp/atomics.s" "$m/atomics.s" lxa_a_cas_weak_4_relaxed_relaxed_baseline "${ed[@]}" && ours "$m/atomics.s" &&
+   d=$(cmpw "$m/cmp" "$m/atomics.facts" "$tmp/gcc") && d=$(gjoin "$m/join" "$m/cmp/out") && [ "$(cat "$m/join/status")" = 0 ]; then
+  echo "control weak-status-subs: passes, as it must"
+else bad "[harness] GCC's own weak shape, assembled as ours, does not pass: $(grep -m1 ' fail ' "$m/cmp/out" 2>/dev/null)"; fi
+mut cas-cmp-self cas_strong.4.relaxed.relaxed.baseline 's/^\tsubs wzr, (w\d+), w\d+$/\tsubs wzr, \1, \1/1'
+mut cas-wb-object cas_strong.4.relaxed.relaxed.baseline 's/^\tstr (w\d+), \[x1\]$/\tstr \1, [x4]/1'
+# An exchange storing the value its load-exclusive returned (O and V one register while both live).
+mut xchg-store-old exchange.1.relaxed.-.baseline 's/^(\tstxrb w\d+, )w\d+(, \[x\d+\])$/\1w21\2/1'
+mut reloc-overlap load.4.acquire.-.baseline 'i/^\tldar /1/\t.reloc .+1, R_AARCH64_ABS16, lxa_atomics_nowhere'
 # A function deleted, a GCC peer missing, a GCC peer defined in two path objects, and one
 # defined only in another path's object.
 fn=lxa_a_load_2_seq_cst_baseline
@@ -436,6 +503,12 @@ mkdir -p "$tmp/mut/deleted"
 sed "/^$fn:\$/,/^\t\.size $fn,/d" "$tmp/atomics.s" > "$tmp/mut/deleted/atomics.s"
 if ours "$tmp/mut/deleted/atomics.s"; then judge deleted load.2.seq_cst.-.baseline "$tmp/mut/deleted/atomics.facts" "$tmp/gcc"
 else control deleted missed "does not assemble"; fi
+# A load row's function moved to .rodata, its symbol still STT_FUNC and its bytes unchanged.
+mkdir -p "$tmp/mut/rodata-fn"
+sed '/^\t\.globl lxa_a_load_4_relaxed_baseline$/,/^lxa_a_load_4_relaxed_baseline:$/ s/^\t\.section \.text,"ax",@progbits$/\t.section .rodata,"a",@progbits/' \
+  "$tmp/atomics.s" > "$tmp/mut/rodata-fn/atomics.s"
+if ours "$tmp/mut/rodata-fn/atomics.s"; then judge rodata-fn load.4.relaxed.-.baseline "$tmp/mut/rodata-fn/atomics.facts" "$tmp/gcc"
+else control rodata-fn missed "does not assemble"; fi
 gccobj "$tmp/mut/nopeer/gcc" exchange.2.acq_rel.-.rcpc || bad "[harness] mutant nopeer: GCC failed"
 judge nopeer exchange.2.acq_rel.-.rcpc "$tmp/atomics.facts" "$tmp/mut/nopeer/gcc"
 gccobj "$tmp/mut/dup-peer/gcc" "" load.4.acquire.-.baseline || bad "[harness] mutant dup-peer: GCC failed"

@@ -56,34 +56,30 @@
    Ledger cases: `single ID`, `canary ID@OFFSET@EXIT`, `forced ID`, `retry ID`.
 
    race: four threads, each pinned to its own CPU where there are four, call the row's function
-   through atomics_call, M + 1 times (thread 0) or M times (the others), so that the total N is odd
-   (fetch_or, fetch_and and exchange in whole rounds, rounded up: at least M), each recording what
-   it gets back; M below 64 is a usage error (matrix.py join refuses a record with a thread below
-   64 calls):
-     fetch_add, fetch_sub   operand 1: the returned values are exactly init +- k (0 <= k < N), each
-                            once, and the object ends init +- N;
-     fetch_xor              each thread its own lane bit (bits 0-3, the object starting with
-                            only those possibly set): its returned values show its bit
-                            alternating and every higher bit clear, and the object ends with each
-                            thread's parity;
-     fetch_or, fetch_and    in rounds between barriers, each thread sets (clears) its lane bits
-                            one at a time, in order; its returned values show exactly its bits
-                            so far, every other thread's lane a prefix of its updates (its first
-                            k bits set (cleared) and no other), and no bit above the width, and
-                            the object ends the round all ones (zeros);
-     fetch_nand             operand all ones (a NOT): init returned ceil(N/2) times and ~init
-                            floor(N/2) times, and the object ends ~init;
-     exchange               in rounds from 0, each thread writing its own values t + 4i + 1
-                            (distinct within the round): from 0, the exchange that returned each
-                            value leads, through its written value, to the next, through every
-                            exchange of the round, to the round's final value (one chain), and
-                            each thread's exchanges come along it in its program order;
-     cas_*                  a C increment loop: every result is 0 or 1, the old values of the
-                            successes are exactly init + k, each once, the object ends init + N,
-                            a strong failure reports an observation different from its expected
-                            value, and after the race a compare-exchange whose expected value
-                            differs from the object in bit 0 returns 0, writes the object to the
-                            slot and keeps it;
+   through atomics_call, each recording what it gets back; M below 64 is a usage error (matrix.py
+   join refuses a record with a thread below 64 calls). A read-modify-write row runs in rounds
+   between barriers, each thread making a round's calls (a compare-exchange: successes) in whole
+   rounds, rounded up to at least M; thread 0 writes each round's initial value and reads its
+   final one. Each round's calls must form one history from the initial value to the final one
+   (linearizability): an order of all of them, each thread's in its program order, in which each
+   call returned the object as the calls before it left it and applied exactly its own update (a
+   failed compare-exchange none, a strong one only on a mismatch), found by a depth-first search
+   over each thread's next call. The operands keep a round's values apart, so that the search
+   rarely branches:
+     fetch_or, fetch_and,   each thread its lane bits t, t + 4, ... below the width (2n a round),
+     fetch_xor              one a call, from 0 (fetch_and all ones, fetch_xor a random value):
+                            each bit changes once a round;
+     fetch_nand             random operands, 2n a round, from a random value;
+     exchange               thread t's values t + 4i + 1 (distinct), from 0, min(M, (2^8n - 1) / 4)
+                            a round;
+     fetch_add, fetch_sub   thread t's operand t + 1, from a random value, min(M, (2^8n - 1) / 10)
+                            a round (its values distinct);
+     cas_*                  a C increment loop by t + 1, as fetch_add, recording each attempt
+                            (its expected value, and a failure's observation in the slot): every
+                            result is 0 or 1, a strong failure reports an observation different
+                            from its expected value (either failure stops the thread), and after
+                            the race a compare-exchange whose expected value differs from the
+                            object in bit 0 returns 0, writes the object to the slot and keeps it;
      load, store            the object starts p0; two writers alternate p1 and p2 (through the
                             store row, or the seq_cst store of the load row's size and path), two
                             readers load (through the load row, or the relaxed load of the store
@@ -452,20 +448,29 @@ static int sptest(void) {
 
 /* ---- race ---- */
 
+/* A read-modify-write call, as its thread recorded it: its operand (a compare-exchange: the
+   desired value), its expected value (a compare-exchange), the old value it returned (a
+   compare-exchange: the expected value if it succeeded, its observation if not) and whether a
+   compare-exchange succeeded. */
+struct rcall { uint64_t a, e, old; int ok; };
+
 struct rctx {
   const struct arow *r, *peer;   /* peer: the tearing race's other row */
-  int t, ops;
+  int t, ops;                    /* ops: load and store, the calls a thread makes */
   unsigned char *obj;
-  uint64_t init;
-  uint64_t *got;                 /* the values returned */
-  int ngot;
   long calls;                    /* the block calls this thread made in the race */
   long sync;                     /* load and store: its synchronized calls after the race (the
                                     publications, thread 0; the checked reads, the readers) */
   char err[256];
   pthread_barrier_t *bar;
-  int xr, xrounds;               /* exchange: the operations a thread makes per round, the rounds */
-  uint64_t *fins;                /* exchange: the object at the end of each round (thread 0);
+  int xr, xrounds;               /* read-modify-write: a round's calls a thread (a compare-exchange:
+                                    its successes), the rounds */
+  const uint64_t *opv;           /* its operands, xr a round */
+  const uint64_t *inits;         /* the object at the start of each round (thread 0 writes it) */
+  struct rcall *log;             /* its calls, in program order */
+  int nlog, cap;
+  int *rstart;                   /* the index in log of each round's first call, and the end */
+  uint64_t *fins;                /* read-modify-write: the object at the end of each round (thread 0);
                                     load and store: the object after the race (thread 0) */
 };
 /* A thread's failure: the first one is kept. */
@@ -499,18 +504,21 @@ static void pin(int t) {
   sched_setaffinity(0, sizeof s, &s);
 }
 
-/* Whether every lane of V (thread u's bits u, u + 4, ... below the width, N bytes) is a prefix of
-   its owner's updates: its first k bits set (OR) or clear (AND), for some k, and the rest not. */
-static int lanes_ok(uint64_t v, int n, int or_) {
-  for (int u = 0; u < 4; u++) {
-    int open = 1;
-    for (int b = u; b < 8 * n; b += 4) {
-      const int done = (int)((v >> b) & 1) == or_;
-      if (done && !open) return 0;
-      if (!done) open = 0;
-    }
+static void logc(struct rctx *c, uint64_t a, uint64_t e, uint64_t old, int ok) {
+  if (c->nlog == c->cap) {
+    c->cap = c->cap ? 2 * c->cap : 256;
+    c->log = realloc(c->log, (size_t)c->cap * sizeof *c->log);
+    if (!c->log) { fprintf(stderr, "driver: [harness] out of memory\n"); exit(2); }
   }
-  return 1;
+  c->log[c->nlog++] = (struct rcall){a, e, old, ok};
+}
+
+/* Thread T's lane bits (T, T + 4, ... below the width, N bytes): its fetch_or, fetch_and and
+   fetch_xor operands, one bit a call. */
+static uint64_t lanes(int t, int n) {
+  uint64_t l = 0;
+  for (int b = t; b < 8 * n; b += 4) l |= 1ull << b;
+  return l;
 }
 
 static void *racer(void *arg) {
@@ -522,111 +530,71 @@ static void *racer(void *arg) {
   pthread_barrier_wait(c->bar);
   _Alignas(16) unsigned char slot[16];
   uint64_t res;
-  if (r->op == FETCH && (r->rmw == OR || r->rmw == AND)) {
-    int lane[64], nl = 0;
-    for (int b = c->t; b < 8 * n; b += 4) lane[nl++] = b;
-    uint64_t lanemask = 0;
-    for (int i = 0; i < nl; i++) lanemask |= 1ull << lane[i];
-    /* Whole rounds, rounded up, so that every thread makes at least M calls. */
-    const int M = c->ops - (c->t == 0), rounds = (M + nl - 1) / nl;   /* the same for every thread */
-    for (int rd_ = 0; rd_ < rounds; rd_++) {
-      if (c->t == 0) wr(c->obj, n, r->rmw == OR ? 0 : m);
-      pthread_barrier_wait(c->bar);
-      uint64_t mine = r->rmw == OR ? 0 : lanemask;
-      for (int i = 0; i < nl; i++) {
-        uint64_t bitv = 1ull << lane[i];
-        call1(r, c->obj, slot, r->rmw == OR ? bitv : (m & ~bitv), &res); c->calls++;
-        if (i == 0 && c->t == 0 && !strcmp(selftest, "orlane")) res = r->rmw == OR ? (res | 0x20) & ~2ull : (res & ~0x20ull) | 2;
-        if (res & ~m)   /* every value returned is the object's, at the width (zero-extended) */
-          TFAIL("[claim race.or-and] thread %d got %#llx, with a bit above the width set", c->t, (unsigned long long)res);
-        else if ((res & lanemask) != mine)
-          TFAIL("[claim race.or-and] thread %d got %#llx, its lane %#llx", c->t, (unsigned long long)res, (unsigned long long)mine);
-        else if (!lanes_ok(res, n, r->rmw == OR))
-          TFAIL("[claim race.or-and] thread %d got %#llx, in which another thread's lane is no prefix of its updates", c->t,
-                (unsigned long long)res);
-        mine = r->rmw == OR ? (mine | bitv) : (mine & ~bitv);
-      }
-      pthread_barrier_wait(c->bar);
-      if (c->t == 0 && rd(c->obj, n) != (r->rmw == OR ? m : 0))
-        TFAIL("[claim race.or-and] round %d ended %#llx", rd_, (unsigned long long)rd(c->obj, n));
-      pthread_barrier_wait(c->bar);
-    }
-    return 0;
-  }
-  if (r->op == EXCHANGE) {
-    /* Rounds from 0, each thread writing its own values t + 4i + 1 (distinct in a round), so
-       that every returned value names the exchange it came from: the round's exchanges must
-       form one chain from 0 to the round's final value. */
+  if (r->op != LOAD && r->op != STORE) {
+    /* Rounds between barriers: thread 0 writes the round's initial value, then every thread makes
+       its calls in program order, recording each (a compare-exchange: an increment loop, each
+       attempt), and thread 0 reads the round's final value. A failure stops the thread's calls,
+       not its barriers. */
     for (int rd_ = 0; rd_ < c->xrounds; rd_++) {
-      if (c->t == 0) wr(c->obj, n, 0);
+      if (c->t == 0) wr(c->obj, n, c->inits[rd_]);
       pthread_barrier_wait(c->bar);
-      for (int i = 0; i < c->xr; i++) {
-        call1(r, c->obj, slot, (uint64_t)(c->t + 4 * i + 1) & m, &res); c->calls++;
-        c->got[rd_ * c->xr + i] = res;
+      c->rstart[rd_] = c->nlog;
+      for (int i = 0; i < c->xr && !c->err[0]; i++) {
+        const uint64_t a = c->opv[rd_ * c->xr + i];
+        if (r->op != CAS) {
+          call1(r, c->obj, slot, a, &res); c->calls++;
+          /* The self-tests (run.sh's controls): `orlane`, thread 0's first value of each round
+             with thread 1's second lane bit updated and its first not; `otherlanes`, every value
+             with every other thread's lanes as they started the round. */
+          if (r->op == FETCH && (r->rmw == OR || r->rmw == AND)) {
+            if (i == 0 && c->t == 0 && !strcmp(selftest, "orlane")) res = r->rmw == OR ? (res | 0x20) & ~2ull : (res & ~0x20ull) | 2;
+            if (!strcmp(selftest, "otherlanes")) res = (res & lanes(c->t, n)) | (c->inits[rd_] & ~lanes(c->t, n));
+          }
+          logc(c, a, 0, res, 0);
+          continue;
+        }
+        uint64_t e = rd(c->obj, n);
+        for (;;) {
+          const uint64_t d = (e + a) & m;
+          wr(slot, n, e);
+          call1(r, c->obj, slot, d, &res); c->calls++;
+          if (res == 1) { logc(c, d, e, e, 1); break; }
+          /* A compare-exchange's result is exactly 0 or 1, and a strong one fails only on a
+             mismatch: either failure stops the thread (it could loop forever). */
+          if (res != 0) { TFAIL("[claim race.cas-result] thread %d: a compare-exchange returned %#llx, not 0 or 1", c->t, (unsigned long long)res); break; }
+          const uint64_t obs = rd(slot, n);
+          logc(c, d, e, obs, 0);
+          if (!r->weak && obs == e) {
+            TFAIL("[claim race.cas-strong] a strong compare-exchange failed with the expected value %#llx observed", (unsigned long long)e);
+            break;
+          }
+          e = obs;
+        }
       }
       pthread_barrier_wait(c->bar);
       if (c->t == 0) c->fins[rd_] = rd(c->obj, n);
       pthread_barrier_wait(c->bar);
     }
+    c->rstart[c->xrounds] = c->nlog;
     return 0;
   }
+  /* Load and store: the object starts p0; two writers alternate p1 and p2: a value read that
+     is none of the three is torn, byte-permuted or invented. */
+  const struct arow *ld = r->op == LOAD ? r : c->peer, *st = r->op == STORE ? r : c->peer;
+  const uint64_t p0 = pat(0, m), p1 = pat(1, m), p2 = pat(2, m);
   for (int i = 0; i < c->ops; i++) {
-    switch (r->op) {
-    case FETCH: {
-      uint64_t v = r->rmw == XOR ? 1ull << c->t : r->rmw == NAND ? m : 1;
-      call1(r, c->obj, slot, v, &res); c->calls++;
-      if (r->rmw == XOR) {
-        /* The object starts with only bits 0-3 possibly set, and each thread toggles its own one
-           of them: every value returned has every higher bit clear. */
-        if (res & ~0xFull)
-          TFAIL("[claim race.xor] thread %d op %d got %#llx, with a bit above bit 3 set, which no thread toggles", c->t, i,
-                (unsigned long long)res);
-        uint64_t want = ((c->init >> c->t) ^ (uint64_t)i) & 1;
-        if (((res >> c->t) & 1) != want)
-          TFAIL("[claim race.xor] thread %d op %d saw its bit %llu, want %llu", c->t, i,
-                (unsigned long long)((res >> c->t) & 1), (unsigned long long)want);
-      }
-      c->got[c->ngot++] = res;
-      break;
-    }
-    case CAS: {
-      uint64_t e = rd(c->obj, n);
-      for (;;) {
-        wr(slot, n, e);
-        call1(r, c->obj, slot, (e + 1) & m, &res); c->calls++;
-        if (res == 1) { c->got[c->ngot++] = e; break; }
-        /* A compare-exchange's result is exactly 0 or 1; after a failure the thread stops. */
-        if (res != 0) { TFAIL("[claim race.cas-result] thread %d: a compare-exchange returned %#llx, not 0 or 1", c->t, (unsigned long long)res); return 0; }
-        uint64_t obs = rd(slot, n);
-        if (!r->weak && obs == e) {
-          TFAIL("[claim race.cas-strong] a strong compare-exchange failed with the expected value %#llx observed", (unsigned long long)e);
-          return 0;
-        }
-        e = obs;
-      }
-      break;
-    }
-    case LOAD: case STORE: {
-      const struct arow *ld = r->op == LOAD ? r : c->peer, *st = r->op == STORE ? r : c->peer;
-      /* The object starts p0; two writers alternate p1 and p2: a value read that is none of
-         the three is torn, byte-permuted or invented. */
-      uint64_t p0 = pat(0, m), p1 = pat(1, m), p2 = pat(2, m);
-      if (c->t < 2) { call1(st, c->obj, slot, (i + c->t) & 1 ? p2 : p1, NULL); c->calls++; }
-      else {
-        call1(ld, c->obj, slot, 0, &res); c->calls++;
-        if (res != p0 && res != p1 && res != p2)
-          TFAIL("[claim race.load] torn value %#llx (patterns %#llx, %#llx, %#llx)", (unsigned long long)res,
-                (unsigned long long)p0, (unsigned long long)p1, (unsigned long long)p2);
-      }
-      break;
-    }
+    if (c->t < 2) { call1(st, c->obj, slot, (i + c->t) & 1 ? p2 : p1, NULL); c->calls++; }
+    else {
+      call1(ld, c->obj, slot, 0, &res); c->calls++;
+      if (res != p0 && res != p1 && res != p2)
+        TFAIL("[claim race.load] torn value %#llx (patterns %#llx, %#llx, %#llx)", (unsigned long long)res,
+              (unsigned long long)p0, (unsigned long long)p1, (unsigned long long)p2);
     }
   }
-  if (r->op == LOAD || r->op == STORE) {
+  {
     /* The object after the race (thread 0, for the final-pattern check), then the synchronized
        reads: thread 0 publishes p1 and then p2 through the store row, each between barriers,
        and each reader must then load exactly it through the load row. */
-    const struct arow *ld = r->op == LOAD ? r : c->peer, *st = r->op == STORE ? r : c->peer;
     pthread_barrier_wait(c->bar);
     if (c->t == 0) c->fins[0] = rd(c->obj, n);
     /* (The `onepub` self-test publishes p1 only.) */
@@ -646,9 +614,113 @@ static void *racer(void *arg) {
   return 0;
 }
 
-static int cmpu64(const void *a, const void *b) {
-  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-  return x < y ? -1 : x > y;
+/* ---- the read-modify-write history ---- */
+
+/* Call K applied to the object X: whether it can be (its old value is X, and a strong
+   compare-exchange that failed expected something else), and the object after it. */
+static int apply(const struct arow *r, const struct rcall *k, uint64_t x, uint64_t *nx) {
+  if (k->old != x) return 0;
+  if (r->op == EXCHANGE) *nx = k->a;
+  else if (r->op == CAS) {
+    if (!k->ok && !r->weak && k->e == x) return 0;
+    *nx = k->ok ? k->a : x;
+  } else *nx = rmw_c(r->rmw, x, k->a, r->size);
+  return 1;
+}
+
+/* A round's search: each thread's calls (q, len), its state (each thread's calls applied, the
+   object), the states known to lead nowhere (an open-addressed set), and the deepest reached. */
+struct hstate { int p[4]; uint64_t x; };
+struct hist {
+  const struct arow *r;
+  const struct rcall *q[4];
+  int len[4];
+  struct hstate *seen;
+  unsigned char *used;
+  size_t cap, nseen;
+  long nodes;
+  struct hstate best;
+  int bestd;
+};
+#define HIST_NODES (1L << 20)   /* the states a round's search may visit */
+
+static size_t hhash(const struct hstate *s, size_t cap) {
+  uint64_t h = s->x * 0x9E3779B97F4A7C15ull;
+  for (int t = 0; t < 4; t++) h = (h ^ (uint64_t)s->p[t]) * 0xBF58476D1CE4E5B9ull;
+  return (size_t)(h ^ (h >> 31)) & (cap - 1);
+}
+static int hfind(struct hist *h, const struct hstate *s, int add) {
+  if (add && 2 * (h->nseen + 1) > h->cap) {
+    struct hstate *os = h->seen;
+    unsigned char *ou = h->used;
+    const size_t oc = h->cap;
+    h->cap = oc ? 2 * oc : 1024;
+    h->seen = malloc(h->cap * sizeof *h->seen);
+    h->used = calloc(h->cap, 1);
+    if (!h->seen || !h->used) { fprintf(stderr, "driver: [harness] out of memory\n"); exit(2); }
+    h->nseen = 0;
+    for (size_t i = 0; i < oc; i++) if (ou[i]) hfind(h, &os[i], 1);
+    free(os); free(ou);
+  }
+  if (!h->cap) return 0;
+  for (size_t i = hhash(s, h->cap);; i = (i + 1) & (h->cap - 1)) {
+    if (!h->used[i]) {
+      if (add) { h->used[i] = 1; h->seen[i] = *s; h->nseen++; }
+      return 0;
+    }
+    if (h->seen[i].x == s->x && !memcmp(h->seen[i].p, s->p, sizeof s->p)) return 1;
+  }
+}
+
+/* S advanced through every call that keeps the object: taking one at once is never wrong (any
+   history that takes it later, at the same object, still holds with it moved here, the calls
+   between being other threads'). Its depth, the calls applied. */
+static int hclose(struct hist *h, struct hstate *s) {
+  for (int moved = 1; moved;) {
+    moved = 0;
+    for (int t = 0; t < 4; t++) {
+      uint64_t nx;
+      while (s->p[t] < h->len[t] && apply(h->r, &h->q[t][s->p[t]], s->x, &nx) && nx == s->x) { s->p[t]++; moved = 1; }
+    }
+  }
+  const int d = s->p[0] + s->p[1] + s->p[2] + s->p[3];
+  if (d > h->bestd) { h->bestd = d; h->best = *s; }
+  return d;
+}
+
+/* Whether the round's calls form one history from X0 to FIN: an order of all of them, each
+   thread's in its program order, in which each returned the object as the calls before it left
+   it. A depth-first search (iterative: a round may have tens of thousands of calls); -1 if it
+   visits more than HIST_NODES states. */
+static int history(struct hist *h, uint64_t x0, uint64_t fin) {
+  const int total = h->len[0] + h->len[1] + h->len[2] + h->len[3];
+  struct frame { struct hstate s; int next; } *st = malloc(((size_t)total + 1) * sizeof *st);
+  if (!st) { fprintf(stderr, "driver: [harness] out of memory\n"); exit(2); }
+  int sp = 0, found = 0;
+  st[sp].s = (struct hstate){{0, 0, 0, 0}, x0};
+  st[sp].next = -1;
+  sp++;
+  while (sp > 0 && !found) {
+    struct frame *f = &st[sp - 1];
+    if (f->next < 0) {
+      f->next = 0;
+      if (hclose(h, &f->s) == total) { found = f->s.x == fin; sp--; continue; }
+      if (hfind(h, &f->s, 0)) { sp--; continue; }
+      if (++h->nodes > HIST_NODES) { found = -1; break; }
+    }
+    uint64_t nx = 0;
+    int t = f->next;
+    while (t < 4 && !(f->s.p[t] < h->len[t] && apply(h->r, &h->q[t][f->s.p[t]], f->s.x, &nx))) t++;
+    if (t == 4) { hfind(h, &f->s, 1); sp--; continue; }
+    f->next = t + 1;
+    st[sp].s = f->s;
+    st[sp].s.p[t]++;
+    st[sp].s.x = nx;
+    st[sp].next = -1;
+    sp++;
+  }
+  free(st);
+  return found;
 }
 
 static const struct arow *find(const char *id) {
@@ -672,27 +744,43 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   }
   _Alignas(64) static unsigned char objbuf[64];
   unsigned char *obj = objbuf + 8;
-  uint64_t init = r->op == FETCH && r->rmw == NAND ? (0x3c3c3c3c3c3c3c3cull & m) : (rnd(&rng) & m);
-  if (r->op == LOAD || r->op == STORE) init = pat(0, m);
-  if (r->op == FETCH && r->rmw == XOR) init = rnd(&rng) & 0xF;
   memset(objbuf, 0, sizeof objbuf);
-  wr(obj, n, init);
+  wr(obj, n, pat(0, m));
+  /* A read-modify-write race's rounds: a thread's calls a round (a compare-exchange: its
+     successes), rounded up so that each makes at least M, with operands that keep a round's
+     values apart: fetch_or, fetch_and and fetch_xor one lane bit a call (thread t's bits t,
+     t + 4, ...: 2n), from 0 (all ones for fetch_and, random for fetch_xor), so that each bit
+     changes once; fetch_nand random operands, 2n a round; exchange thread t's values t + 4i + 1
+     from 0, all distinct (min(M, (2^8n - 1) / 4) a round); fetch_add, fetch_sub and a
+     compare-exchange thread t's t + 1 from a random value, the round's values distinct (min(M,
+     (2^8n - 1) / 10) a round). matrix.py's race_round is the same. */
+  const int rmw = r->op != LOAD && r->op != STORE, op = r->op == FETCH ? r->rmw : -1;
+  const uint64_t xcap = op == OR || op == AND || op == XOR || op == NAND ? (uint64_t)(2 * n)
+                        : r->op == EXCHANGE ? m / 4 : m / 10;
+  const int xr = !rmw ? 0 : (uint64_t)M < xcap ? M : (int)xcap, xrounds = rmw ? (M + xr - 1) / xr : 0;
+  uint64_t *fins = calloc((size_t)xrounds + 1, sizeof(uint64_t)), *inits = calloc((size_t)xrounds + 1, sizeof(uint64_t));
+  uint64_t *opv[4];
+  for (int rd_ = 0; rd_ < xrounds; rd_++)
+    inits[rd_] = op == OR || r->op == EXCHANGE ? 0 : op == AND ? m : rnd(&rng) & m;
+  for (int t = 0; t < 4; t++) {
+    opv[t] = calloc((size_t)xr * xrounds + 1, sizeof(uint64_t));
+    for (int k = 0; k < xr * xrounds; k++) {
+      const int i = k % xr;
+      const uint64_t bit = 1ull << (t + 4 * (i % (2 * n)));
+      opv[t][k] = op == OR || op == XOR ? bit : op == AND ? m & ~bit : op == NAND ? rnd(&rng) & m
+                  : r->op == EXCHANGE ? (uint64_t)(t + 4 * i + 1) & m : (uint64_t)(t + 1);
+    }
+  }
   pthread_barrier_t bar;
   pthread_barrier_init(&bar, NULL, 4);
   struct rctx c[4];
   pthread_t th[4];
-  int total = 0;
-  /* exchange: rounds of xr operations a thread, its values below the width's range, rounded up
-     so that every thread makes at least M. */
-  const int xr = (uint64_t)M < (m - 1) / 4 ? M : (int)((m - 1) / 4), xrounds = (M + xr - 1) / xr;
-  uint64_t *fins = calloc((size_t)xrounds + 1, sizeof(uint64_t));
   for (int t = 0; t < 4; t++) {
     memset(&c[t], 0, sizeof c[t]);
-    c[t].r = r; c[t].peer = peer; c[t].t = t; c[t].ops = M + (t == 0); c[t].obj = obj; c[t].init = init;
-    c[t].got = calloc((size_t)(c[t].ops > xr * xrounds ? c[t].ops : xr * xrounds) + 1, sizeof(uint64_t));
+    c[t].r = r; c[t].peer = peer; c[t].t = t; c[t].ops = M; c[t].obj = obj;
     c[t].bar = &bar;
-    c[t].xr = xr; c[t].xrounds = xrounds; c[t].fins = fins;
-    total += c[t].ops;
+    c[t].xr = xr; c[t].xrounds = xrounds; c[t].opv = opv[t]; c[t].inits = inits; c[t].fins = fins;
+    c[t].rstart = calloc((size_t)xrounds + 1, sizeof(int));
   }
   for (int t = 0; t < 4; t++) pthread_create(&th[t], NULL, racer, &c[t]);
   for (int t = 0; t < 4; t++) pthread_join(th[t], NULL);
@@ -701,7 +789,7 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
 #define RFAIL(...) do { snprintf(buf, bl, __VA_ARGS__); res = buf; } while (0)  /* [relay] each caller names its claim */
   /* The store race's object after the race first (the synchronized reads that follow it would
      also see a dropped store), then each thread's failure. */
-  if ((r->op == LOAD || r->op == STORE) && fins[0] != pat(1, m) && fins[0] != pat(2, m))
+  if (!rmw && fins[0] != pat(1, m) && fins[0] != pat(2, m))
     RFAIL("[claim race.store] final %#llx is no writer's pattern (%#llx, %#llx)", (unsigned long long)fins[0],
           (unsigned long long)pat(1, m), (unsigned long long)pat(2, m));
   for (int t = 0; t < 4 && !res; t++) if (c[t].err[0]) RFAIL("%s", c[t].err);   /* [relay] tagged by TFAIL */
@@ -713,70 +801,37 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
     uint64_t prev = 0;
     for (int k = 0; k < 4 * xr; k++) {
       const int t = k / xr, i = k < 2 ? 1 - k : k % xr;
-      c[t].got[i] = prev;
-      prev = (uint64_t)(t + 4 * i + 1) & m;
+      c[t].log[i].old = prev;
+      prev = c[t].log[i].a;
     }
     fins[0] = prev;
   }
-  if (!res && r->op == EXCHANGE) {
-    /* Per round: who[v] is the exchange (t * xr + i) that returned v; from 0, each exchange's
-       written value must lead to the next, through all 4 xr of them, to the final value, and
-       each thread's exchanges must come in its program order (i increasing). */
-    int *who = malloc(((size_t)4 * xr + 2) * sizeof(int));
-    for (int rd_ = 0; rd_ < xrounds && !res; rd_++) {
-      for (int v = 0; v <= 4 * xr; v++) who[v] = -1;
-      for (int t = 0; t < 4 && !res; t++)
-        for (int i = 0; i < xr && !res; i++) {
-          uint64_t v = c[t].got[rd_ * xr + i];
-          if (v > (uint64_t)(4 * xr)) RFAIL("[claim race.exchange] round %d: thread %d got %#llx, never written", rd_, t, (unsigned long long)v);
-          else if (who[v] >= 0) RFAIL("[claim race.exchange] round %d: %#llx returned twice", rd_, (unsigned long long)v);
-          else who[v] = t * xr + i;
-        }
-      uint64_t x = 0;
-      int steps = 0, last[4] = {-1, -1, -1, -1};
-      while (!res && who[x] >= 0 && steps <= 4 * xr) {
-        const int op = who[x], t = op / xr, i = op % xr;
-        if (i <= last[t])
-          RFAIL("[claim race.exchange-order] round %d: thread %d's exchange %d comes after its exchange %d in the chain", rd_, t, i, last[t]);
-        last[t] = i;
-        x = (uint64_t)(t + 4 * i + 1) & m;
-        steps++;
-      }
-      if (!res && (steps != 4 * xr || x != fins[rd_]))
-        RFAIL("[claim race.exchange] round %d: the chain from 0 has %d of %d exchanges and ends %#llx, the object %#llx",
-              rd_, steps, 4 * xr, (unsigned long long)x, (unsigned long long)fins[rd_]);
+  /* Each round's calls must form one history from its initial value to its final one: an order
+     of them all, each thread's in its program order, each call returning the object as the calls
+     before it left it and applying its own update (a failed compare-exchange none). */
+  for (int rd_ = 0; rd_ < xrounds && !res; rd_++) {
+    struct hist h;
+    memset(&h, 0, sizeof h);
+    h.r = r;
+    h.bestd = -1;
+    for (int t = 0; t < 4; t++) { h.q[t] = c[t].log + c[t].rstart[rd_]; h.len[t] = c[t].rstart[rd_ + 1] - c[t].rstart[rd_]; }
+    const int ok = history(&h, inits[rd_], fins[rd_]), total = h.len[0] + h.len[1] + h.len[2] + h.len[3];
+    if (ok < 0)
+      RFAIL("[claim race.history] round %d: no history found from %#llx to %#llx within %ld states", rd_,
+            (unsigned long long)inits[rd_], (unsigned long long)fins[rd_], HIST_NODES);
+    else if (!ok) {
+      char nx[4][24];
+      for (int t = 0; t < 4; t++)
+        if (h.best.p[t] < h.len[t]) snprintf(nx[t], sizeof nx[t], "%#llx", (unsigned long long)h.q[t][h.best.p[t]].old);
+        else snprintf(nx[t], sizeof nx[t], "-");
+      RFAIL("[claim race.history] round %d: no history from %#llx to %#llx: at best %d of %d calls (%d,%d,%d,%d) leave %#llx, and the threads' next returned %s, %s, %s, %s",
+            rd_, (unsigned long long)inits[rd_], (unsigned long long)fins[rd_], h.bestd, total, h.best.p[0], h.best.p[1],
+            h.best.p[2], h.best.p[3], (unsigned long long)h.best.x, nx[0], nx[1], nx[2], nx[3]);
     }
-    free(who);
+    free(h.seen); free(h.used);
   }
-  free(fins);
-  if (!res && r->op != LOAD && r->op != STORE && r->op != EXCHANGE && !(r->op == FETCH && (r->rmw == OR || r->rmw == AND))) {
-    uint64_t *all = calloc((size_t)total + 1, sizeof(uint64_t)), *want = calloc((size_t)total + 1, sizeof(uint64_t));
-    int na = 0, nw = 0;
-    for (int t = 0; t < 4; t++) for (int i = 0; i < c[t].ngot; i++) all[na++] = c[t].got[i];
-    if (r->op == FETCH && r->rmw == XOR) {
-      uint64_t want_fin = init;
-      for (int t = 0; t < 4; t++) if (c[t].ops & 1) want_fin ^= 1ull << t;
-      if (fin != want_fin) RFAIL("[claim race.xor] final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin);
-    } else if (r->op == FETCH && r->rmw == NAND) {
-      int a = 0, b = 0;
-      for (int i = 0; i < na; i++) { if (all[i] == init) a++; else if (all[i] == (~init & m)) b++; }
-      if (fin != (~init & m) || a != (total + 1) / 2 || b != total / 2)
-        RFAIL("[claim race.nand] final %#llx (want %#llx), init returned %d times (want %d), ~init %d (want %d), of %d",
-              (unsigned long long)fin, (unsigned long long)(~init & m), a, (total + 1) / 2, b, total / 2, na);
-    } else {
-      int down = r->op == FETCH && r->rmw == SUB;
-      for (int k = 0; k < total; k++) want[nw++] = (down ? init - (uint64_t)k : init + (uint64_t)k) & m;
-      uint64_t want_fin = (down ? init - (uint64_t)total : init + (uint64_t)total) & m;
-      if (fin != want_fin) RFAIL("[claim race.counter] final %#llx, want %#llx", (unsigned long long)fin, (unsigned long long)want_fin);
-      if (!res) {
-        qsort(all, (size_t)na, sizeof *all, cmpu64);
-        qsort(want, (size_t)nw, sizeof *want, cmpu64);
-        if (na != nw || memcmp(all, want, (size_t)na * sizeof *all))
-          RFAIL("[claim race.counter] the values returned are not the expected multiset (%d values, want %d)", na, nw);
-      }
-    }
-    free(all); free(want);
-  }
+  free(fins); free(inits);
+  for (int t = 0; t < 4; t++) { free(opv[t]); free(c[t].log); free(c[t].rstart); }
   if (!res && r->op == CAS) {
     /* A compare-exchange that must fail, alone after the race: the expected value differs from
        the object in bit 0. It must return exactly 0, write the object to the slot and keep it. */
@@ -789,11 +844,10 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
             (unsigned long long)got, (unsigned long long)rd(slot, n), (unsigned long long)rd(obj, n),
             (unsigned long long)fin, (unsigned long long)fin);
   }
-  for (int t = 0; t < 4; t++) free(c[t].got);
   return res;
 }
 
-/* The least M: every fetch_or and fetch_and thread completes a round at every width (8 bytes,
+/* The least M: every lane race (fetch_or, fetch_and, fetch_xor, fetch_nand) completes a round at every width (8 bytes,
    16 lanes a thread), and each tearing reader loads. */
 #define RACE_MIN_M 64
 static int race(int M, const char *only) {

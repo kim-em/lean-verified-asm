@@ -11,7 +11,8 @@ import Kraken.AArch64.Print
 
 `a64-atomics-facts OBJ` (milestone 20, step 20.20a; `tests/aarch64/atomics/compare.sh`) reads the
 AArch64 ELF64 relocatable object `OBJ` and prints, for every defined function symbol (`STT_FUNC`),
-its line `F NAME SECTION VALUE SIZE` and then one line per 4-byte word of its extent, each
+its line `F NAME SECTION VALUE SIZE CODE` (`CODE` 1 if the section is code: `SHT_PROGBITS` with
+`SHF_ALLOC` and `SHF_EXECINSTR`, else 0) and then one line per 4-byte word of its extent, each
 decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated:
 
     I  OFFSET  TEXT  FLOW  TARGET  REG  BIT  WRITES  STATUS  RELOC
@@ -28,8 +29,9 @@ decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated
 * `WRITES`: the general-purpose registers the instruction writes, by architectural name (`xN`,
   for a write to `wN` too; `AArch64Asm.Frame.Writes.ofInstr`), and `sp`, comma-separated;
 * `STATUS`: a store-exclusive's status register (`xN` or `zr`);
-* `RELOC`: `1` if a relocation of any type applies to the word (the linker rewrites it: a
-  branch's target, an immediate, an address), else `0`.
+* `RELOC`: `1` if a relocation of any type patches a byte of the word, wherever it starts (the
+  linker rewrites it: a branch's target, an immediate, an address; its patch 2, 4 or 8 bytes by
+  its type, 8 if unknown), else `0`.
 
 `-` stands for an empty field. The comparator matches each function's shape and derives its
 access sequence from these facts alone, not from a disassembler's text. An object that is not an
@@ -52,6 +54,7 @@ partial def cstr (b : ByteArray) (o : Nat) (acc : String := "") : String :=
 structure Section where
   name : String
   type : Nat
+  flags : Nat
   offset : Nat
   size : Nat
   link : Nat
@@ -91,6 +94,13 @@ def flow (addr : Nat) {w : RegWidth} : Operation w → List String
   | .BRK _ | .UDF _ => ["trap", "-", "-", "-"]
   | _ => ["-", "-", "-", "-"]
 
+/-- The bytes a relocation of type `t` patches from its offset: 2, 4 or 8 for the data
+relocations `ABS16`/`PREL16`, `ABS32`/`PREL32` and `ABS64`/`PREL64`, 4 for every other
+(instruction) type below the dynamic ones (1024 on), and 8, the widest, for any other. -/
+def patched (t : Nat) : Nat :=
+  if t = 257 || t = 260 then 8 else if t = 258 || t = 261 then 4 else if t = 259 || t = 262 then 2
+  else if 263 ≤ t && t < 1024 then 4 else 8
+
 def orDash (l : List String) : String := if l.isEmpty then "-" else ",".intercalate l
 
 /-- One word's line. -/
@@ -118,18 +128,19 @@ def facts (path : String) : IO Unit := do
   unless shoff + 64 * shnum ≤ b.size && shstr < shnum do fail s!"{path}: bad section headers"
   let raw := (List.range shnum).map fun i =>
     let o := shoff + 64 * i
-    (le b o 4, Section.mk "" (le b (o + 4) 4) (le b (o + 24) 8) (le b (o + 32) 8) (le b (o + 40) 4) (le b (o + 44) 4))
+    (le b o 4, Section.mk "" (le b (o + 4) 4) (le b (o + 8) 8) (le b (o + 24) 8) (le b (o + 32) 8) (le b (o + 40) 4) (le b (o + 44) 4))
   let strOff := (raw[shstr]!).2.offset
   let secs := raw.toArray.map fun (n, s) => { s with name := cstr b (strOff + n) }
   for s in secs do
     unless s.type = 8 || s.offset + s.size ≤ b.size do fail s!"{path}: section {s.name} past the end"
-  -- The relocations (RELA sections), as (section, offset).
+  -- Every byte a relocation (RELA sections) patches, as (section, offset).
   let mut relocs : Std.HashSet (Nat × Nat) := {}
   for s in secs do
     if s.type = 9 then fail s!"{path}: a REL section ({s.name}): AArch64 objects use RELA"
     if s.type = 4 then
       for k in [0:s.size / 24] do
-        relocs := relocs.insert (s.info, le b (s.offset + 24 * k) 8)
+        let o := le b (s.offset + 24 * k) 8
+        for i in [0:patched (le b (s.offset + 24 * k + 8) 4)] do relocs := relocs.insert (s.info, o + i)
   for s in secs do
     if s.type = 2 then
       let strtab := secs[s.link]!
@@ -143,10 +154,11 @@ def facts (path : String) : IO Unit := do
           let sec := secs[shndx]!
           unless lo % 4 = 0 && size % 4 = 0 && lo + size ≤ sec.size do
             fail s!"{path}: function {name} is not whole words inside {sec.name}"
-          IO.println s!"F\t{name}\t{sec.name}\t{lo}\t{size}"
+          let code := if sec.type = 1 && sec.flags &&& 6 = 6 then "1" else "0"
+          IO.println s!"F\t{name}\t{sec.name}\t{lo}\t{size}\t{code}"
           for j in [0:size / 4] do
             let a := lo + 4 * j
-            IO.println (word a (le b (sec.offset + a) 4) (relocs.contains (shndx, a)))
+            IO.println (word a (le b (sec.offset + a) 4) ((List.range 4).any fun i => relocs.contains (shndx, a + i)))
 
 end A64AtomicsFacts
 
