@@ -2991,8 +2991,10 @@ this library at `076f3f98` (the milestone-13 split):
     `EffectsCheck` (`rosterLseCasOk_eq`, `roster16LseCasOk_eq`, `rosterWeakOk_eq`,
     `roster16LoadOk_eq`) give the sets, and make the branching instruction the shape's only one
     of its kind, reached by a certificate state (`lseCas_unique`, `weakCas_unique`); `EndsAt`
-    also requires an abstract end among the explored states, so no outcome that can only loop
-    passes.
+    also requires an abstract end among the explored states, so no outcome whose abstract
+    continuations all loop passes. This is not concrete termination: the analyzer forgets
+    comparison results, so a suffix whose concrete runs all loop can still pass, and the
+    corollaries assume a run that reaches the end.
     - `lseCas_prefix`: every logged prefix of an `lse` compare-exchange's run, narrow or
       16-byte, that ends at its compare-and-swap has written nothing. `lseCas_outcome` and
       `lseCas_mismatch`: for a run that goes on to the end, that step's raw path decides the
@@ -3003,16 +3005,18 @@ this library at `076f3f98` (the milestone-13 split):
     - `weakCas_prefix` and `weakCas_spurious`: a run of the narrow weak compare-exchange without
       `lse` writes nothing before its store-exclusive; when it reaches it (a mismatch's `cmp;
       b.ne` bypasses it) and that step fails, under either `Access` choice, and the run goes on
-      to the end, the step writes nothing, the rest
-      writes only the slot, and the exit is the spurious one; by the contract, the object and
-      the slot both end holding the object's entry value, so when that is the expected value
-      the slot's bytes are as at entry.
+      to the end, the step writes nothing, the rest writes only the slot, and the exit is the
+      spurious one; by the contract, in Kraken's sequential model, the object and the slot both
+      end holding the object's entry value, so when that is the expected value the slot's bytes
+      are as at entry (on hardware another PE may store to the object between the `ldxr` and
+      the `stxr`).
     - `load16Lse_nil_iff`: the single-`casp` load's run is its one step, and it writes nothing
-      exactly on the mismatch without write-back.
+      exactly on the mismatch without write-back, and otherwise the object once.
     - The macro lemmas for the compare-exchange heads now also say which outcome a step reaches.
       Tests: the new checks' mutants rejected (a dead compare-and-swap or store-exclusive before
-      the real one, the only one branched over, and an outcome that can only loop among them),
-      and the corollaries applied.
+      the real one, the only one branched over, and an outcome with no abstract exit among them;
+      a concretely looping but abstractly exiting suffix is shown accepted), and the corollaries
+      applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block

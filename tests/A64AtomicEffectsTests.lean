@@ -191,6 +191,19 @@ def deadFirst (p : Line → Bool) (sh : Shape) : Shape :=
       if l matches .label .F then [l, .bcond .EQ .F] else [l])
   | none => false
 
+-- Accepted, and fine: the end witness is abstract. A `R:; cmp A, A; b.eq R` self-loop after the
+-- `lse` compare-exchange's `b.eq Z` makes every concrete mismatch run loop before the slot
+-- store, but the analyzer forgets the `cmp` result, so it keeps the fall-through and both the
+-- matrix check and `lseCasOk` accept the mutant. The corollaries stay sound on it: they assume a
+-- run that reaches the end (`tail_exit`), and no concrete mismatch run does.
+#guard match key? .casStrong true with
+  | some k =>
+    let sh := (armShape k).flatMap fun l =>
+      if l matches .bcond .EQ .Z then [l, .label .R, .cmp .b8 (.x .A) (.x .A), .bcond .EQ .R]
+      else [l]
+    check (cfgOf k) sh (matrix k) && lseCasOk (cfgOf k) sh
+  | none => false
+
 #guard match key16? .load true, key16? .store true with
   | some k, some k' => load16LseShape (armShape16 k) && !load16LseShape (armShape16 k')
   | _, _ => false
@@ -278,7 +291,7 @@ example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hn : s.narrow = false)
       (log = [] → ns = [.exec, .read sp, .write sp, .read sp, .choice]) ∧
       (ns = [.exec, .read sp, .write sp, .read sp, .choice] → log = []) := by
   intro sp
-  obtain ⟨ns, -, hl, hiff⟩ := load16Lse_nil_iff hv hpre hn hop hlse hr hend
+  obtain ⟨ns, -, hl, hiff, -⟩ := load16Lse_nil_iff hv hpre hn hop hlse hr hend
   exact ⟨ns, hl, hiff.mp, hiff.mpr⟩
 
 -- The node lists: the mismatch without write-back performs nothing; with write-back, and the

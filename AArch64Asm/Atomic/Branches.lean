@@ -42,9 +42,11 @@ the run from that step's successor to the end.
   store-exclusive, under either `Access` choice, performs nothing, and the rest of the run writes
   exactly the slot: the spurious exit, `Res` 0 and Z set. By the block's contract (`casWeakV`), with
   `Res` 0, the object and the slot both end holding the object's entry value, so when that is the
-  expected value every byte of the slot is as at entry.
+  expected value every byte of the slot is as at entry. That two-cell result is Kraken's
+  sequential model's: on hardware another PE may store to the object between the `ldxr` and the
+  `stxr`.
 * **`load16Lse_nil_iff`**: the single-`casp` load's run is its one step, and it logs nothing
-  exactly when that step is the mismatch without write-back.
+  exactly when that step is the mismatch without write-back; otherwise it logs the object once.
 
 The checks also make the branching instruction the shape's only one of its kind, and reached by
 a certificate state (`lseCas_unique`, `weakCas_unique`), so no dead copy before it is selected.
@@ -79,11 +81,14 @@ theorem certificate_closed {cfg : Cfg} {sh : Shape} {S : List AState}
 
 theorem endsAt_spec {cfg : Cfg} {sh : Shape} {b : AState} {x : AExit}
     (h : EndsAt cfg sh b x = true) :
-    ∃ S, StepClosed cfg sh S = true ∧ b ∈ S ∧ (∃ e ∈ S, e.pc = sh.length) ∧
+    ∃ S, suffixFrom cfg sh b = some S ∧ StepClosed cfg sh S = true ∧ b ∈ S ∧
+      (∃ e ∈ S, e.pc = sh.length) ∧
       ∀ e ∈ S, e.pc = sh.length → toExit e = x := by
-  unfold EndsAt suffixFrom at h
+  unfold EndsAt at h
   split at h
   · rename_i S hS
+    have hsuf := hS
+    unfold suffixFrom at hS
     split at hS
     · split at hS
       · rename_i hc
@@ -91,7 +96,7 @@ theorem endsAt_spec {cfg : Cfg} {sh : Shape} {b : AState} {x : AExit}
         simp only [Bool.and_eq_true, List.contains_iff_mem] at hc
         simp only [Bool.and_eq_true, List.all_eq_true, List.any_eq_true, Bool.or_eq_true,
           Bool.not_eq_true', beq_iff_eq] at h
-        refine ⟨S, hc.2, hc.1, ?_, fun e he hpc => ?_⟩
+        refine ⟨S, hsuf, hc.2, hc.1, ?_, fun e he hpc => ?_⟩
         · obtain ⟨e, he, hend⟩ := h.1
           exact ⟨e, he, by simpa [Mapping.atEnd] using hend⟩
         rcases h.2 e he with h | h
@@ -185,13 +190,15 @@ variable {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.
   {R : SymbolResolver}
 
 /-- **The rest of the run from an abstracted outcome**: if every end reachable from `b` is the
-exit `x`, a run from a state `b` abstracts, with its writes so far allowed, ends at `x`. -/
+exit `x`, a run from a state `b` abstracts, with its writes so far allowed, that reaches the end
+(`hend`) ends at `x`. It assumes the run reaches the end: `EndsAt`'s end witness is abstract, and
+says nothing of whether a concrete run from `b` terminates. -/
 theorem tail_exit (H : X.Hyp) {b : AState} {x : AExit} (hb : EndsAt X.cfg X.sh b x = true)
     {log₀ : List Span} {x₁ : MachineState} (hal : ∀ sp ∈ log₀, X.Allowed sp)
     (hγ : X.Gamma (X.addr L') b log₀ x₁) {log : List Span} {st : MachineState}
     (hr : ReachW machine (X.exe L' R) (X.atEnd L') x₁ log st) (hend : X.atEnd L' st) :
     x.Holds X (log₀ ++ log) st := by
-  obtain ⟨S, hS, hbS, -, hex⟩ := endsAt_spec hb
+  obtain ⟨S, -, hS, hbS, -, hex⟩ := endsAt_spec hb
   obtain ⟨e, he, hpc, hγe⟩ := Inv.exit hS (analyze_from H hS ⟨hal, b, hbS, .inl hγ⟩ hr) hend
   rw [← hex e he hpc]
   exact hγe.holds
@@ -518,7 +525,7 @@ theorem load16_ctx (H : X.Hyp) {ac rl : Bool} (hsh : X.sh = [.casp ac rl .Res .R
     ∃ ns, Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) ⟨X.s₀, X.addr L' 0⟩) ns
         (.next st) ∧ log = performed ns ∧
       (log = [] ↔ ns = [.exec, .read (X.span .obj), .write (X.span .obj), .read (X.span .obj),
-        .choice]) := by
+        .choice]) ∧ (log = [] ∨ log = [X.span .obj]) := by
   have hl0 : X.sh[0]? = some (.casp ac rl .Res .Res (.x .A)) := by rw [hsh]; rfl
   obtain ⟨ns, x₁, log', hp₀, hr₁, rfl⟩ := peel hr hend (addr_ne_end hl0 rfl)
   have hp := hp₀
@@ -739,7 +746,9 @@ raw path `ns` there fails (`pass false`), then the run had written nothing befor
 under either `Access` choice, performs nothing; the rest of the run writes exactly the slot and
 ends at the spurious exit (the monitor open in Kraken's model, `Res` 0, Z set); at the end
 the object and the slot both hold `g.cur`, framed off from `g.F`; so when the object held the
-expected value (`g.exp = g.cur`), every byte of the slot is as at entry. -/
+expected value (`g.exp = g.cur`), every byte of the slot is as at entry. The memory claims are
+Kraken's sequential model's, not guarantees under interference: on hardware another PE may
+store to the object between the `ldxr` and the failed `stxr`. -/
 theorem weakCas_spurious {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
     {retry fail done : Kraken.Label}
     (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
@@ -824,7 +833,7 @@ theorem load16_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayo
     ∃ ns, Writes.Path (EffectMachine.eff (M := machine) (Executable.withResolver q.toExecutable R)
         ⟨X.s₀, q.toExecutable.addrOf 0⟩) ns (.next st) ∧ log = performed ns ∧
       (log = [] ↔ ns = [.exec, .read (X.span .obj), .write (X.span .obj), .read (X.span .obj),
-        .choice]) := by
+        .choice]) ∧ (log = [] ∨ log = [X.span .obj]) := by
   subst hq
   have hlen : (render X.sh X.ρ L').length = X.sh.length := List.length_map _
   rw [hlen] at hr hend
@@ -833,8 +842,8 @@ theorem load16_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayo
 /-- **The single-`casp` 16-byte load** (20.22, D-5): a valid 16-byte `lse` load, run from its
 entry to its end under its precondition, is its `casp`'s one step, along a raw path `ns`; its
 writes are `ns`'s; and it writes nothing exactly when `ns` is the mismatch with the write-back
-skipped, `[exec, read, write, read, choice]` on the object. Otherwise it writes the object
-once. -/
+skipped, `[exec, read, write, read, choice]` on the object; otherwise (the match, or the
+mismatch with write-back) it writes the object exactly once, `[obj]`. -/
 theorem load16Lse_nil_iff (hv : s.Valid p) [WellFormedLayout (s.prog p)]
     (hpre : RowPre p s F s₀) (hn : s.narrow = false) (hop : (key16Of p s).op = .load)
     (hlse : (key16Of p s).path.lse = true)
@@ -846,7 +855,8 @@ theorem load16Lse_nil_iff (hv : s.Valid p) [WellFormedLayout (s.prog p)]
         (Executable.withResolver (s.prog p).toExecutable R)
         ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩) ns (.next st) ∧ log = performed ns ∧
       (log = [] ↔ ns = [.exec, .read ((ctxOf p s F s₀).span .obj),
-        .write ((ctxOf p s F s₀).span .obj), .read ((ctxOf p s F s₀).span .obj), .choice]) := by
+        .write ((ctxOf p s F s₀).span .obj), .read ((ctxOf p s F s₀).span .obj), .choice]) ∧
+      (log = [] ∨ log = [(ctxOf p s F s₀).span .obj]) := by
   have hk := (mem_roster16 _).mpr ((legal16_key16Of p hn).trans hv.1)
   have h := List.all_eq_true.mp roster16LoadOk_eq _ hk
   simp only [hop, hlse, beq_self_eq_true, Bool.and_self, Bool.not_true, Bool.false_or] at h

@@ -4791,10 +4791,15 @@ the model only: Arm permits a mismatching `cas` or `casp` read to clear a reserv
 entry, even without the write-back. For the narrow weak compare-exchange without `lse`, when the run
 reaches the store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and that step fails, under
 both `Access` choices, it writes nothing, and the run ends at the spurious exit having written
-only the slot; the block's contract then puts the
-object's entry value in both the object and the slot, so when that is the expected value the
-slot's bytes are as at entry (`weakCas_spurious`). The single-`casp` 16-byte load writes
-nothing exactly when its `casp` is the mismatch without write-back (`load16Lse_nil_iff`).
+only the slot; in Kraken's sequential model the block's contract then puts the object's entry
+value in both the object and the slot, so when that is the expected value the slot's bytes are
+as at entry (`weakCas_spurious`). That two-cell result is not a guarantee under interference:
+another PE may store to the object between the `ldxr` and the failed `stxr`, leaving the object
+changed while the failure tail writes the old value to the slot. The single-`casp` 16-byte load
+writes nothing exactly when its `casp` is the mismatch without write-back, and otherwise writes
+the object once (`load16Lse_nil_iff`). The branch checks' end witness is abstract: the
+corollaries assume a run that reaches the end, and a suffix whose concrete runs all loop can
+still pass the checks.
 
 The exclusive monitor at exit: every completed baseline row opens it (its last exclusive is a
 passing store-exclusive); the `lse` rows leave it out of their clobbers, so in the model they
