@@ -438,9 +438,12 @@ theorem a64_unit (base : Int64) (hbase : base.toBitVec.toNat % 4 = 0) :
 
 /-- **The entry's code**: its unit without the directives that emit no bytes (`pack`): labels,
 and the empty byte arrays of `.loc`, `.cfi`, `.comment`, `.comm` and of zero padding. It is the
-unit the TLS theorems run: its bytes are the entry's, at the same addresses (`pack_access`), and
-an instruction sequence at consecutive word addresses is consecutive in it, whatever emits no
-bytes between its instructions. -/
+unit the TLS theorems run: its bytes are the modelled unit's (`sectionUnit`), at the same
+addresses (`pack_access`), and an instruction sequence at consecutive word addresses is
+consecutive in it, whatever emits no bytes between its instructions. The modelled unit's bytes
+need not be the linked entry's: alignment padding, for one, is modelled as zeros where `as`
+fills code with `nop`s. Only the access's words are tied to the linked image, by `hagree` in the
+`_agree` forms. -/
 def packUnit (p : Program) (si : Nat) (s : Section) : Code := pack (sectionUnit p si s)
 
 /-- The layout of the entry's code: from the entry's start, with 4-byte instructions. -/
@@ -541,7 +544,9 @@ section TlsChecked
 
 /-- The premise locating an access by address: word `j` of `cd` is an item of `sec` at offset
 `off + 4 * j` of its section name. The items need not be consecutive: items that emit no bytes
-(comments, labels, …) may lie between the access's instructions. -/
+(comments, labels, …) may lie between the access's instructions. This is what the packing
+supports; the checked TLS theorems also need the program to pass `check`, whose TLS sequence
+check (`instrRun`) skips only comments, so a label inside a TLS access is still refused. -/
 def AccessAt (c : CheckedProgram) (si : Nat) (sec : Section) (off : Nat) (cd : Code) : Prop :=
   ∀ j (hj : j < cd.length), ∃ k, sec.items[k]? = some (.kraken cd[j]) ∧
     (Layout.finalLayout c.program).offset (si, k) = off + 4 * j
