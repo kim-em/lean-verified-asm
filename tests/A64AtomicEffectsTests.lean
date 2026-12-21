@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
-import AArch64Asm.Atomic.Effects
+import AArch64Asm.Atomic.Branches
 import AArch64Asm.Link.Effects
 
 /-!
@@ -22,6 +22,13 @@ check only that the check they rest on is not vacuous, at compile time:
 * **An empty span overlaps nothing**, so it hides no earlier write from `performed`.
 * **The equality-frame projection applies** to a libatomic load's return.
 * **The block theorems apply** to every valid request, with the matrix of its key.
+* **The branch checks reject mutants** (`AArch64Asm.Atomic.Branches`): an `lse`
+  compare-exchange or a weak baseline one without its slot store, and a 16-byte `lse` store as a
+  single `casp`. The unmutated rows pass (`rosterLseCasOk_eq`, `rosterWeakOk_eq`,
+  `roster16LoadOk_eq`).
+* **The branch corollaries apply**: an `lse` compare-exchange's mismatch, a weak baseline one's
+  failed store-exclusive (with the slot unchanged when the object equals the expected value),
+  and the single-`casp` load's empty log.
 -/
 
 namespace A64AtomicEffectsTests
@@ -118,5 +125,87 @@ example {A n : Nat} {bs : List UInt8} {o r : BitVec 64} {pd m : Mem 64} {S F' : 
     (h : Link.LibBack A (Eq (bs.At o) ⋆ Eq (bs.At r) ⋆ (Eq pd ⋆ (S ⋆ (Eq m ⋆ F')))) e s t') :
     ∀ k ∈ m, t'.data.dmem[k]? = s.dmem[k]? :=
   fun _ hk => Link.LibBack.eq_frame hb h hk
+
+/-! The branch checks, unmutated and mutated: without the slot store, a mismatch outcome no
+longer reaches its exit. -/
+
+/-- No slot store. -/
+def noSlotStore (sh : Shape) : Shape := sh.filter fun l => !(l matches .str _ _ (.x .E))
+
+#guard match key? .casStrong true with
+  | some k => lseCasOk (cfgOf k) (armShape k) && !lseCasOk (cfgOf k) (noSlotStore (armShape k))
+  | none => false
+#guard match key16? .casStrong true with
+  | some k => lseCasOk (cfg16Of k) (armShape16 k) &&
+      !lseCasOk (cfg16Of k) ((armShape16 k).filter fun l => !(l matches .stp ..))
+  | none => false
+#guard match key? .casWeak false true with
+  | some k => weakSpuriousOk (cfgOf k) (armShape k) &&
+      !weakSpuriousOk (cfgOf k) (noSlotStore (armShape k))
+  | none => false
+#guard match key16? .load true, key16? .store true with
+  | some k, some k' => load16LseShape (armShape16 k) && !load16LseShape (armShape16 k')
+  | _, _ => false
+
+/-! The branch corollaries. -/
+
+section Branches
+
+open Effects
+
+variable {p : Path} {s : InlineSpec} [Kraken.WellFormedLayout (s.prog p)] {R : SymbolResolver}
+  {F : DataMem → Prop} {s₀ : MachineData} {log : List Writes.Span} {st : MachineState}
+
+/-- On a mismatch, the rest of an `lse` compare-exchange's run writes exactly the slot. -/
+example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hk : keyLseCas p s = true)
+    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
+      ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
+    (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas))
+    {ns st₁} (hp : Writes.Path (EffectMachine.eff (M := machine)
+      (Executable.withResolver (s.prog p).toExecutable R) st) ns (.next st₁))
+    (hch : Writes.Node.choice ∈ ns) {log' st₂}
+    (hr' : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) st₁ log' st₂)
+    (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
+    log' = (slotWrs (cfgOfSpec p s)).map (ctxOf p s F s₀).span :=
+  (lseCas_mismatch hv hpre hk hr hpc hp hch hr' hend).2.1
+
+/-- A weak baseline compare-exchange's failed store-exclusive, when the object holds the
+expected value: the end memory is the entry's own assertion, and the slot's bytes are its entry
+bytes. -/
+example {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
+    {retry fail done : Kraken.Label}
+    (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
+    (hl : p.lse = false) (hv : s.Valid p) {g : CasG w.mem}
+    (hg : g.Holds (xval s₀ a) (xval s₀ e) s₀) (hce : g.exp = g.cur)
+    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
+      ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
+    (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isStx))
+    {ns st₁} (hp : Writes.Path (EffectMachine.eff (M := machine)
+      (Executable.withResolver (s.prog p).toExecutable R) st) ns (.next st₁))
+    (hf : Writes.Node.pass false ∈ ns) {log' st₂}
+    (hr' : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) st₁ log' st₂)
+    (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
+    Writes.performed ns = [] ∧
+      (st₂.data.dmem =⋆ Cell w.mem (xval s₀ a) g.cur ⋆ Cell w.mem (xval s₀ e) g.exp ⋆ g.F) ∧
+      ∀ k, InBytes (xval s₀ e) w.mem.bytes k → st₂.data.dmem[k]? = s₀.dmem[k]? := by
+  obtain ⟨-, h0, -, -, hm, hb⟩ := weakCas_spurious hs hl hv hg hr hpc hp hf hr' hend
+  exact ⟨h0, hce ▸ hm, hb hce⟩
+
+/-- The single-`casp` load writes nothing exactly on the mismatch without write-back. -/
+example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hn : s.narrow = false)
+    (hop : (key16Of p s).op = .load) (hlse : (key16Of p s).path.lse = true)
+    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
+      ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
+    (hend : st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
+    ∃ ns, log = Writes.performed ns ∧ (log = [] → Writes.Node.choice ∈ ns) := by
+  obtain ⟨ns, -, hl, hiff⟩ := load16Lse_nil_iff hv hpre hn hop hlse hr hend
+  exact ⟨ns, hl, fun h => by simp [hiff.mp h]⟩
+
+end Branches
 
 end A64AtomicEffectsTests

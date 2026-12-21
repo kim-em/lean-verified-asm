@@ -4781,6 +4781,17 @@ object and the slot, and `block_exits` gives every exit as one of the row's exit
 | compare-exchange, match | the passing store-exclusive writes `des` | the `casp` writes `des` |
 | compare-exchange, mismatch | three writes: the passing store-exclusive writes the object back unchanged, then the `stp` writes the slot's low and high 8 bytes | the `stp` writes the slot's low and high 8 bytes under both write-back choices; before it, the `casp` writes the object only on the write-back choice |
 
+Which choice leads to which exit is proved for the rows where it differs
+(`AArch64Asm.Atomic.Branches`). For an `lse` compare-exchange, narrow or 16-byte, the
+compare-and-swap's raw path decides the exit (`lseCas_outcome`, `lseCas_mismatch`): a match
+writes the object and nothing more, and a mismatch writes the object under write-back and
+nothing without, then the slot (16-byte: its two halves). For the weak compare-exchange
+without `lse`, a failed store-exclusive, under both `Access` choices, writes nothing, and the run
+ends at the spurious exit having written only the slot; the block's contract then puts the
+object's entry value in both the object and the slot, so when that is the expected value the
+slot's bytes are as at entry (`weakCas_spurious`). The single-`casp` 16-byte load writes
+nothing exactly when its `casp` is the mismatch without write-back (`load16Lse_nil_iff`).
+
 The exclusive monitor at exit: every completed baseline row opens it (its last exclusive is a
 passing store-exclusive); the `lse` rows leave it out of their clobbers, so in the model they
 leave it as they found it, which on the hardware means what "Linux EL0 platform"'s monitor

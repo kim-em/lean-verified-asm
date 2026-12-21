@@ -418,4 +418,108 @@ def rosterRegsOk : Bool := roster.all fun k => rowOk (cfgOf k) (armShape k) (key
 /-- Every 16-byte roster row meets its register side conditions. -/
 def roster16RegsOk : Bool := roster16.all fun k => rowOk (cfg16Of k) (armShape16 k) (key16Roles k)
 
+/-! ## Suffixes: the branch-conditioned checks
+
+The block-level exits (`check`) do not say which choice led to an exit. These checks explore from
+a chosen abstract state, mid-block, and fix the exits reachable from it; `AArch64Asm.Atomic.
+Branches` composes them with the branching step's raw paths. -/
+
+/-- **Step closure**: every state of `S` not at the end has supported successors, all in `S`.
+`Closed` is this and the entry. -/
+def StepClosed (cfg : Cfg) (sh : Shape) (S : List AState) : Bool :=
+  S.all fun a => atEnd sh a ||
+    match step cfg sh a with
+    | some succs => succs.all S.contains
+    | none => false
+
+/-- The states explored from `b`, when they are step-closed and contain `b`. -/
+def suffixFrom (cfg : Cfg) (sh : Shape) (b : AState) : Option (List AState) :=
+  match explore cfg sh 256 [b] [] with
+  | some S => if S.contains b && StepClosed cfg sh S then some S else none
+  | none => none
+
+/-- **Every end reachable from `b` is the exit `x`.** -/
+def EndsAt (cfg : Cfg) (sh : Shape) (b : AState) (x : AExit) : Bool :=
+  match suffixFrom cfg sh b with
+  | some S => S.all fun e => !atEnd sh e || toExit e == x
+  | none => false
+
+/-- A compare-and-swap line, narrow or 16-byte. -/
+def Line.isCas : Line → Bool
+  | .cas .. | .casp .. => true
+  | _ => false
+
+/-- A narrow store-exclusive line. -/
+def Line.isStx : Line → Bool
+  | .stx .. => true
+  | _ => false
+
+/-- The slot's writes: the narrow slot, or a 16-byte slot's halves. -/
+def slotWrs (cfg : Cfg) : List Wr := if cfg.sz == .wide then [.slotLo, .slotHi] else [.slot]
+
+/-- **A compare-exchange head's outcome `b`, at the exit**: on a match (Z set) nothing more is
+written; on a mismatch the slot is; the monitor is the entry's, and `Res` is Z. -/
+def headExit (cfg : Cfg) (b : AState) : AExit :=
+  { log := b.log ++ (if b.z == some true then [] else slotWrs cfg), mon := .entry, res := b.z,
+    z := b.z }
+
+/-- **The `lse` compare-exchange check**: the shape has a compare-and-swap; no certificate state
+sits at it; every macro is a compare-exchange head, starting with nothing written and the
+entry's monitor; and each of its outcomes reaches only its exit (`headExit`). -/
+def lseCasOk (cfg : Cfg) (sh : Shape) : Bool :=
+  let i := sh.findIdx Line.isCas
+  (sh[i]?.map Line.isCas).getD false &&
+    match certificate cfg sh with
+    | some S => S.all fun a => a.pc != i &&
+        match macroAt cfg sh a.pc with
+        | none => true
+        | some m => (m == .casHead || m == .caspHead16) && a.log == [] && a.mon == .entry &&
+            (m.post a).all fun b => EndsAt cfg sh b (headExit cfg b)
+    | none => false
+
+/-- The spurious failure's exit: the slot written, the monitor open, `Res` 0, Z set. -/
+def spuriousExit : AExit := { log := [.slot], mon := .opened, res := some false, z := some true }
+
+/-- **The weak baseline check**: the shape has a store-exclusive; no state starts a macro; and
+every certificate state at it has written nothing, its failure outcome writes nothing more, and
+that outcome reaches only the spurious exit. -/
+def weakSpuriousOk (cfg : Cfg) (sh : Shape) : Bool :=
+  let i := sh.findIdx Line.isStx
+  (sh[i]?.map Line.isStx).getD false &&
+    match certificate cfg sh with
+    | some S => S.all fun a => macroAt cfg sh a.pc == none && (a.pc != i ||
+        match step cfg sh a with
+        | some [b₁, b₂] => a.log == [] && b₁.log == [.obj] && b₂.log == [] &&
+            EndsAt cfg sh b₂ spuriousExit
+        | _ => false)
+    | none => false
+
+/-- The single-`casp` load's shape. -/
+def load16LseShape : Shape → Bool
+  | [.casp _ _ .Res .Res (.x .A)] => true
+  | _ => false
+
+/-- A narrow key is an `lse` compare-exchange. -/
+def _root_.AArch64Asm.Atomic.Key.lseCas (k : Key) : Bool :=
+  (k.op == .casStrong || k.op == .casWeak) && k.path.lse
+
+/-- A 16-byte key is an `lse` compare-exchange. -/
+def _root_.AArch64Asm.Atomic.Key16.lseCas (k : Key16) : Bool :=
+  (k.op == .casStrong || k.op == .casWeak) && k.path.lse
+
+/-- Every narrow `lse` compare-exchange row passes `lseCasOk`. -/
+def rosterLseCasOk : Bool := roster.all fun k => !k.lseCas || lseCasOk (cfgOf k) (armShape k)
+
+/-- Every 16-byte `lse` compare-exchange row passes `lseCasOk`. -/
+def roster16LseCasOk : Bool :=
+  roster16.all fun k => !k.lseCas || lseCasOk (cfg16Of k) (armShape16 k)
+
+/-- Every weak baseline compare-exchange row passes `weakSpuriousOk`. -/
+def rosterWeakOk : Bool :=
+  roster.all fun k => !(k.op == .casWeak && !k.path.lse) || weakSpuriousOk (cfgOf k) (armShape k)
+
+/-- Every 16-byte `lse` load row is the single `casp`. -/
+def roster16LoadOk : Bool :=
+  roster16.all fun k => !(k.op == .load && k.path.lse) || load16LseShape (armShape16 k)
+
 end AArch64Asm.Atomic.Mapping
