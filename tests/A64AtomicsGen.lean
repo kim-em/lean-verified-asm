@@ -16,10 +16,10 @@ The shared generator of the narrow atomics gates (milestone 20, step 20.20a;
   width), and the three fence functions. Each is the `inlineBlock` request's code and `ret`,
   checked as a program of its own (`AArch64Asm.emit`, PIE) with exactly its path's features.
   Its registers are AAPCS64 argument and scratch registers (`callRegs`), so `caller.c` calls it
-  through the family's C prototype, which `atomics_table.h` declares. The table also gives each
-  function's kind, operation, width, the features its code needs (`Mapping.Shape.features`) and
-  the byte offset of its first instruction that needs one (`Mapping.Shape.firstFeatureByte`, or
-  -1). Both come from the shape table, which `checks_iff` and `firstFeatureByte_eq` prove are the
+  through the family's C prototype: `atomics_table.h` declares it and stores it in a pointer
+  of exactly that type. The table also gives each function's kind, operation, width, the
+  features its code needs (`Mapping.Shape.features`) and the byte offset of its first
+  instruction that needs one (`Mapping.Shape.firstFeatureByte`, or -1). Both come from the shape table, which `checks_iff` and `firstFeatureByte_eq` prove are the
   checker's requirement and the code's offset; nothing here recomputes them from the text.
 * `litmus.s` and `litmus.txt`, for the ordering gate (the rest of step 20.20a, not yet in the
   tree): the kernels of its 8-byte roster (`ltests`), each test's blocks `inlineBlock` requests
@@ -127,16 +127,18 @@ def note : String := "\t.section .note.GNU-stack,\"\",@progbits\n"
 /-- The C type of a width's object. -/
 def cty (k : Key) : String := s!"uint{8 * (k.width.getD .b8).bytes}_t"
 
-/-- The kind `caller.c` reads (load 0, store 1, exchange 2, fetch 3, compare-exchange 4, fence 5)
-and the function's C prototype. -/
-def kind (k : Key) (fn : String) : Nat × String :=
+/-- The kind `caller.c` reads (load 0, store 1, exchange 2, fetch 3, compare-exchange 4, fence 5),
+the function's C prototype, and the member of `caller.c`'s `union call` of that exact type, which
+the table initialises with the function (so a prototype of any other type does not compile). -/
+def kind (k : Key) (fn : String) : Nat × String × String :=
+  let n := (k.width.getD .b8).bytes
   match k.op with
-  | .load => (0, s!"uint64_t {fn}(void *, const {cty k} *)")
-  | .store => (1, s!"void {fn}({cty k} *, uint64_t)")
-  | .exchange => (2, s!"uint64_t {fn}(void *, {cty k} *, uint64_t)")
-  | .fetch _ => (3, s!"uint64_t {fn}(void *, {cty k} *, uint64_t)")
-  | .casStrong | .casWeak => (4, s!"uint64_t {fn}(void *, {cty k} *, {cty k} *, uint64_t)")
-  | .fence => (5, s!"void {fn}(void)")
+  | .load => (0, s!"uint64_t {fn}(void *, const {cty k} *)", s!"ld{n}")
+  | .store => (1, s!"void {fn}({cty k} *, uint64_t)", s!"st{n}")
+  | .exchange => (2, s!"uint64_t {fn}(void *, {cty k} *, uint64_t)", s!"rmw{n}")
+  | .fetch _ => (3, s!"uint64_t {fn}(void *, {cty k} *, uint64_t)", s!"rmw{n}")
+  | .casStrong | .casWeak => (4, s!"uint64_t {fn}(void *, {cty k} *, {cty k} *, uint64_t)", s!"cas{n}")
+  | .fence => (5, s!"void {fn}(void)", "fence")
 
 def rmwCode : RmwOp → Nat
   | .add => 0 | .sub => 1 | .and => 2 | .or => 3 | .xor => 4 | .nand => 5
@@ -149,10 +151,10 @@ def function (name : String) (k : Key) : Except String (String × String × Stri
   let sh := Mapping.shapeOf b.path b.spec
   let feats := (if sh.features.contains .lse then 1 else 0) + (if sh.features.contains .rcpc then 2 else 0)
   let ffb : Int := match sh.firstFeatureByte with | some n => n | none => -1
-  let (kd, proto) := kind k fn
+  let (kd, proto, mem) := kind k fn
   let op := match k.op with | .fetch op => rmwCode op | _ => 0
   let weak := if k.op == .casWeak then 1 else 0
-  let line := s!"  \{\"{name}\", (void (*)(void)){fn}, {kd}, {op}, {weak}, " ++
+  let line := s!"  \{\"{name}\", \{.{mem} = {fn}}, (const void *)(uintptr_t){fn}, {kd}, {op}, {weak}, " ++
     s!"{(k.width.map Width.bytes).getD 0}, {feats}, {ffb}},\n"
   return (src, s!"{proto};\n", line)
 

@@ -4900,14 +4900,16 @@ criterion, required cases per target, timeouts, trusted base and stopping rule.
   accepted. A function is the block's code and `ret`, checked as a program of its own
   (`AArch64Asm.emit`, PIE) with exactly its path's features, on AAPCS64 registers (the object
   in `x1`, or `x0` for a store; the result in `x0`; scratch in `x9`–`x11`).
-* **The caller.** `caller.c` calls each function through its family's C prototype, which the
-  generated table declares with the features its code needs and the byte offset of its first
-  feature instruction, both read from the shape table (`Shape.features`,
+* **The caller.** `caller.c` calls each function through its family's C prototype: the
+  generated table declares it and stores it in a pointer of exactly that type, so a function
+  declared with any other type does not compile. The table also gives the features its code
+  needs and the byte offset of its first feature instruction, both read from the shape table (`Shape.features`,
   `Shape.firstFeatureByte`, which `checks_iff` and `firstFeatureByte_eq` tie to the code). It
   checks, exactly: the full `x0` of each function with a result, the object as plain C computes
   it, and the 8 bytes either side of it; a compare-exchange's match and mismatch, its result 0
   or 1, its expected slot and the 8 bytes either side, each weak attempt before the next (at most
-  16); and that a fence returns with the caller's live values intact. Operands carry bits above
+  16); and that a fence returns with `x19`–`x28` unchanged (a call stub in `caller.c` loads
+  them with distinct values before the call and reads them after it). Operands carry bits above
   the width.
 * **The counters.** Four threads make 50001 calls each of the exclusive and LSE `fetch_add`
   and of compare-exchange increment loops over the exclusive and LSE compare-exchange, at
@@ -4923,7 +4925,8 @@ criterion, required cases per target, timeouts, trusted base and stopping rule.
   functions, the fences, the baseline counters and the trap, `a64fx` the LSE functions and
   counters, and `neoverse-n1` the `ldapr` functions and the control.
 * **Verdicts.** Exit 0 is a pass, 4 a failed verdict, 3 not evidence (a missing required case,
-  a timeout, a crash), 2 a usage or harness error. `run.sh fixtures` runs the launcher on eight
+  a timeout, a crash), 2 a usage or harness error. Status 3 wins over 4, and both are
+  reported, since a run that did not finish shows nothing about what it left out. `run.sh fixtures` runs the launcher on eight
   known-bad edits (`LXA_ATOMICS_FIXTURE`, honoured only with `LXA_ATOMICS_FIXTURES=1`), each of
   which must give its verdict line and status: a widened load (`wrong value`), a widened
   subword store (`canary changed`), a compare-exchange without its mismatch write-back

@@ -35,13 +35,14 @@
 # full x0 of each function with a result, the object as plain C computes it, the 8 bytes either
 # side of the object unchanged; compare-exchange match and mismatch with the result 0 or 1, the
 # expected slot and its 8 bytes either side, each weak attempt checked before the next (at most
-# 16); a fence returns with the caller's live values intact; a counter's 4 threads complete
+# 16); a fence returns with x19-x28 unchanged (caller.c's call stub); a counter's 4 threads complete
 # exactly 50001 calls each (a compare-exchange counter's successes, apart from its attempts)
 # and the object ends at exactly 200004 (68 at width 1) between intact canaries.
 # Timeouts: 60 s per function batch, 120 s per counter, 30 s per trap run.
 # Exit status: 0 pass; 4 a verdict failed (a wrong value, a changed canary or slot, a counter,
 # a missing or misplaced SIGILL); 3 not evidence (a missing case, a timeout, a crash, a CPU
-# lacking a feature); 2 a usage or harness error.
+# lacking a feature), even with a failed verdict too (both are reported); 2 a usage or harness
+# error.
 # Fixtures (`run.sh fixtures`): each runs this launcher with one edit (LXA_ATOMICS_FIXTURE, only
 # with LXA_ATOMICS_FIXTURES=1) and requires its verdict line and exit status: `value` (ldr_1
 # widened to ldrh), `canary` (str_1 widened to strh), `slot` (cas_x_4's mismatch write-back
@@ -62,6 +63,7 @@ dir=tests/aarch64/atomics
 say() { echo "a64-atomics: $*"; }
 
 if [ "${1:-}" = fixtures ]; then
+  [ $# -eq 1 ] || { echo "usage: $dir/run.sh [fixtures]"; exit 2; }
   st=0
   while read -r f want re; do
     out=$(LXA_ATOMICS_FIXTURES=1 LXA_ATOMICS_FIXTURE=$f "$self" 2>&1); s=$?
@@ -116,7 +118,7 @@ fams() { local f w; for f in "$@"; do for w in 1 2 4 8; do echo "${f}_$w"; done;
 base=$(fams ldr ldar str stlr xchg_x fadd_x fsub_x fand_x for_x fxor_x fnand_x cas_x casw_x; echo fence_relaxed fence_acquire fence_seq_cst)
 lse=$(fams swp ldadd ldadd_neg ldclr_mvn ldset ldeor cas)
 rcpc=$(fams ldapr)
-required=() res=$out/results st=0
+required=() res=$out/results failed=0 incomplete=0
 : > "$res"
 # run SECONDS RUNNER... -- CALLER-ARGS: one caller run, its lines appended to the results; a
 # timeout, a crash or a harness error is reported here.
@@ -126,9 +128,9 @@ run() {
   timeout "$t" ${r[@]+"${r[@]}"} "$out/caller" "$@" >> "$res"; s=$?
   case $s in
     0) ;;
-    124) say "timeout after $t s: ${r[*]} caller $*"; [ $st = 4 ] || st=3 ;;
+    124) say "timeout after $t s: ${r[*]} caller $*"; incomplete=1 ;;
     2) say "harness error: ${r[*]} caller ${*:1:3}"; exit 2 ;;
-    *) say "caller exited $s: ${r[*]} caller ${*:1:3}"; [ $st = 4 ] || st=3 ;;
+    *) say "caller exited $s: ${r[*]} caller ${*:1:3}"; incomplete=1 ;;
   esac
 }
 # shellcheck disable=SC2086
@@ -165,16 +167,19 @@ fi
 n=0
 for c in "${required[@]}"; do
   k=$(grep -cE "^(PASS $c( |$)|FAIL $c: )" "$res")
-  if [ "$k" = 0 ]; then echo "missing case $c"; [ $st = 4 ] || st=3
+  if [ "$k" = 0 ]; then echo "missing case $c"; incomplete=1
   elif [ "$k" != 1 ]; then say "harness: case $c reported $k times"; exit 2
   elif grep -q "^FAIL $c: harness" "$res"; then grep "^FAIL $c: " "$res"; exit 2
-  elif grep -q "^FAIL $c: " "$res"; then grep "^FAIL $c: " "$res"; st=4
+  elif grep -q "^FAIL $c: " "$res"; then grep "^FAIL $c: " "$res"; failed=1
   else n=$((n + 1)); fi
 done
 grep -E '^PASS (casw_x|counter:)' "$res"
+# Not evidence (3) wins over a failed verdict (4): a run that did not finish proves nothing
+# about what it left out. Both are reported.
+st=0; [ $failed = 0 ] || st=4; [ $incomplete = 0 ] || st=3
 case $st in
   0) say "PASS: $n of ${#required[@]} required cases ($target)" ;;
   4) say "FAIL: $n of ${#required[@]} required cases passed ($target)" ;;
-  *) say "NOT EVIDENCE: $n of ${#required[@]} required cases passed ($target)" ;;
+  *) say "NOT EVIDENCE: $n of ${#required[@]} required cases passed ($target)$([ $failed = 0 ] || echo ", and a verdict FAILED")" ;;
 esac
 exit $st
