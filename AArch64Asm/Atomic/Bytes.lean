@@ -1,0 +1,103 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0; see LICENSE.
+-/
+module
+
+public import AArch64Asm.Atomic.CodeStep
+public import AArch64Asm.Link.Tls
+public import AArch64Asm.Interface
+
+/-!
+# Atomics on AArch64: the block's bytes
+-/
+
+@[expose] public section
+
+open Kraken (WellFormedLayout Layout Labels)
+open Kraken.AArch64
+open AArch64Asm.Link (normDir pcOf imageWord)
+open AArch64Asm.Decode (SymMap normaliseCore)
+
+namespace AArch64Asm.Atomic.Bytes
+
+/-- The label a local branch of a block targets (`b`, `b.cond`, `cbnz` to a label). -/
+def branchLabel? : Directive → Option Kraken.Label
+  | .instr ⟨_, .B (.label l)⟩ | .instr ⟨_, .B_cond _ (.label l)⟩
+  | .instr ⟨_, .CBNZ _ (.label l)⟩ => some l
+  | _ => none
+
+section Fixed
+variable {S : SymMap} {pc : Int} {w : Width} {d a x y st : XReg} {q : Bool} {op : AtomicOp}
+  {o : AtomicOrder} {rw : RegWidth}
+
+@[simp] theorem normDir_label (l : Kraken.Label) : normDir S pc (.label l) = .label l := rfl
+@[simp] theorem normDir_ldrW : normDir S pc (ldrW w d a) = ldrW w d a := by cases w <;> rfl
+@[simp] theorem normDir_strW : normDir S pc (strW w d a) = strW w d a := by cases w <;> rfl
+@[simp] theorem normDir_ldarW : normDir S pc (ldarW w d a) = ldarW w d a := by cases w <;> rfl
+@[simp] theorem normDir_ldaprW : normDir S pc (ldaprW w d a) = ldaprW w d a := by cases w <;> rfl
+@[simp] theorem normDir_stlrW : normDir S pc (stlrW w d a) = stlrW w d a := by cases w <;> rfl
+@[simp] theorem normDir_ldxW : normDir S pc (ldxW w q d a) = ldxW w q d a := by
+  cases w <;> cases q <;> rfl
+@[simp] theorem normDir_stxW : normDir S pc (stxW w q st d a) = stxW w q st d a := by
+  cases w <;> cases q <;> rfl
+@[simp] theorem normDir_lseW : normDir S pc (lseW w op o x d a) = lseW w op o x d a := by
+  cases w <;> rfl
+@[simp] theorem normDir_casW : normDir S pc (casW w o x y a) = casW w o x y a := by cases w <;> rfl
+@[simp] theorem normDir_cmpW : normDir S pc (cmpW w x y) = cmpW w x y := by cases w <;> rfl
+@[simp] theorem normDir_movR : normDir S pc (movR rw x y) = movR rw x y := rfl
+@[simp] theorem normDir_mvnR : normDir S pc (mvnR rw x y) = mvnR rw x y := rfl
+@[simp] theorem normDir_negR : normDir S pc (negR rw x y) = negR rw x y := rfl
+@[simp] theorem normDir_movImm0 : normDir S pc (movImm x 0) = movImm x 0 := rfl
+@[simp] theorem normDir_movImm1 : normDir S pc (movImm x 1) = movImm x 1 := rfl
+@[simp] theorem normDir_csetEq : normDir S pc (csetEq x) = csetEq x := rfl
+@[simp] theorem normDir_ldxp {lo : RegOrZr .W64} : normDir S pc (ldxp q lo d a) = ldxp q lo d a := by
+  cases q <;> rfl
+@[simp] theorem normDir_stxp {p : Pair} : normDir S pc (stxp q st p a) = stxp q st p a := by
+  cases q <;> rfl
+@[simp] theorem normDir_caspIns {c n : Pair} : normDir S pc (caspIns o c n a) = caspIns o c n a := rfl
+@[simp] theorem normDir_ldpP {p : Pair} : normDir S pc (ldpP p a) = ldpP p a := rfl
+@[simp] theorem normDir_stpP {p : Pair} : normDir S pc (stpP p a) = stpP p a := rfl
+@[simp] theorem normDir_csel {rd rs rt : XReg} :
+    normDir S pc (Emit.ins (.CSEL (reg .W64 rd) (reg .W64 rs) (reg .W64 rt) .EQ)) =
+      Emit.ins (.CSEL (reg .W64 rd) (reg .W64 rs) (reg .W64 rt) .EQ) := rfl
+
+theorem normDir_fenceProg (o' : Order) : ∀ d ∈ fenceProg o', normDir S pc d = d := by
+  cases o' <;> simp [fenceProg] <;> (try and_intros) <;> rfl
+theorem normDir_opIns (op' : RmwOp) : ∀ d ∈ opIns w op' x y a, normDir S pc d = d := by
+  cases op' <;> cases w <;> simp [opIns] <;> (try and_intros) <;> rfl
+theorem normDir_op16 (op' : RmwOp) (t r u : Pair) : ∀ d ∈ op16 op' t r u, normDir S pc d = d := by
+  cases op' <;> simp [op16] <;> (try and_intros) <;> rfl
+theorem normDir_lseRmw (l : LseOp) (o' : Order) :
+    ∀ d ∈ lseRmw w l o' a x y st, normDir S pc d = d := by
+  cases l <;> simp [lseRmw]
+theorem normDir_cmpP (u v : Pair) : ∀ d ∈ cmpP u v, normDir S pc d = d := by
+  simp [cmpP] <;> (try and_intros) <;> rfl
+theorem normDir_movP (u v : Pair) : ∀ d ∈ movP u v, normDir S pc d = d := by
+  simp [movP]
+
+/-- **The decoder's normal form leaves a block's code alone, but for its branches**: every
+directive of every block that is not a branch to a label is its own normal form, at every place
+and under every symbol map. -/
+theorem normDir_prog (p : Path) (sp : InlineSpec) :
+    ∀ d ∈ sp.prog p, branchLabel? d = none → normDir S pc d = d := by
+  cases sp <;> simp only [InlineSpec.prog] <;> (repeat' split) <;>
+    (try simp only [loadProg, storeProg, swpProg, swapLoop, rmwLoop, casLoop, casLse, load16Loop,
+      load16Casp, store16Loop, swap16Loop, swap16Casp, rmw16Loop, rmw16Casp, cas16Loop, cas16Casp,
+      List.forall_mem_cons, List.forall_mem_append, List.not_mem_nil, false_imp_iff,
+      implies_true, and_true]) <;>
+    (repeat' apply And.intro) <;>
+    first
+    | (intro _; simp; done)
+    | (intro _; (repeat' split) <;> simp; done)
+    | (intro h; exfalso; revert h; simp [branchLabel?, cbnzW, bcond, bAlways, Emit.ins]; done)
+    | exact fun d hd _ => normDir_fenceProg _ d hd
+    | exact fun d hd _ => normDir_opIns _ d hd
+    | exact fun d hd _ => normDir_op16 _ _ _ _ d hd
+    | exact fun d hd _ => normDir_lseRmw _ _ d hd
+    | exact fun d hd _ => normDir_cmpP _ _ d hd
+    | exact fun d hd _ => normDir_movP _ _ d hd
+
+end Fixed
+
+end AArch64Asm.Atomic.Bytes
