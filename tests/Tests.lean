@@ -18,14 +18,17 @@ import A64CallAlignedTests
 import ProgressingTests
 import A64ProgressingTests
 import A64FrameTraceTests
+import A64FrameStateTests
 import A64AtomicStepTests
 import A64Directed
+import A64AtomicSpecTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests
 import A64TlsTests
 import A64LibAtomicTests
 import A64AtomicTests
+import A64AtomicLoopTests
 import A64AtomicRouteTests
 import A64FrameTests
 import A64BlockTests

@@ -2996,6 +2996,22 @@ this library at `076f3f98` (the milestone-13 split):
     and `generalDynamic_linked_runs_agree`, take it as a premise: the linked image's words at the
     access are the modelled image's. The linked unit has its own directives and access index,
     related to the source items by address.
+- **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
+  changes.
+  - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and
+    `EpiState`: the same proposition, by definition, with the per-state predicates of the
+    prologue and the epilogue as parameters.
+  - New: the prologue's and the epilogue's ghosts, one op per instruction (`ProOp`, `ProGhost`,
+    `proGhost`, `EpiOp`, `EpiGhost`, `epiGhost`, `reloadedRegs`), and each state's description,
+    `ProAt` and `EpiAt` (`AArch64Asm.Frame.States`), with `ProStateAt`, `EpiStateAt` and
+    `FnStates`, the trace decomposition with each state's description.
+  - New proofs: the frame code's instructions as determined steps (`Proof.StateSteps`);
+    `enter_states` (`Proof.EnterStates`: every state of every raw prefix of a prologue is at its
+    index `k`, aligned, in `ProAt k`) with `ProAt.saved`, `ProAt.reserve` and `ProAt.sp_bounds`;
+    `leave_states` (`Proof.LeaveStates`: the same for an epilogue and its `ret`, in `EpiAt k` or
+    the return) with `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`
+    and `EpiAt.atRet`; and `FnSegments.states` (`Proof.FnStates`), from `FnSegments` to
+    `FnStates`.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
@@ -3035,6 +3051,24 @@ this library at `076f3f98` (the milestone-13 split):
     `Always.budget_at_all`).
   - Tests: `tests/A64AtomicStepTests.lean` (an exclusive retry loop proved `Progressing`, with a
     seed meeting its precondition) and `tests/A64Directed.lean` (directed runs).
+- **The narrow retry loops' contracts (milestone 20, step 20.17).** New, with no breaking change:
+  - `AArch64Asm.Atomic.Loop`: `exchangeP`, `fetchOpP` (nand on every path) and
+    `compareExchangeP` (strong), `Progressing` fragments with the rely `FinFail`. They take
+    `InlineSpec.Valid` and are tied to `inlineBlock` by `exchangeP_eq_ok`, `fetchOpP_eq_ok` and
+    `compareExchangeP_eq_ok` (`docs/ASM-aarch64.md`, "Atomic proofs").
+  - Tests: `tests/A64AtomicLoopTests.lean` (directed runs of every accepted loop request, and
+    each contract applied at a seed meeting its precondition).
+- **The premise-free inline atomic contracts (milestone 20, step 20.16).** New, with no breaking
+  change:
+  - `AArch64Asm.Atomic.CodeStep`: the width-indexed step equations of 20.15's builders, the
+    shared ghosts (`CellG`, `CasG`), the preconditions and postconditions, and `CasResult` and
+    `CasResultWeak`. `InlineBlock.toFragment`. `Clobbers.Agree.setXReg`, `status`, `excl` and
+    `dmem` are now in `AArch64Asm.Clobbers`. Formerly `setXReg` and `status` were in
+    `Jump/Table.lean`, with the same statements.
+  - `AArch64Asm.Atomic.Spec`: `loadV`, `storeV`, `fenceV`, `exchangeV`, `fetchOpV`, `casV` and
+    `casWeakV`, `Verified`, each tied to `inlineBlock` (`*_eq_ok`). See `docs/ASM-aarch64.md`,
+    "The inline blocks' contracts".
+  - Tests: `tests/A64AtomicSpecTests.lean`.
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
