@@ -312,6 +312,12 @@ srcDir = "tests"
 name = "A64Directed"
 srcDir = "tests"
 
+# The atomic blocks' bytes (milestone 20, step 20.20a, A4): the image, label and layout premises
+# of `AArch64Asm.Atomic.Bytes` met on concrete units.
+[[lean_lib]]
+name = "A64AtomicBytesTests"
+srcDir = "tests"
+
 # `Tls.address` and the TLS emitters (milestone 20, step 20.10).
 [[lean_lib]]
 name = "A64TlsTests"
