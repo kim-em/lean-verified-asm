@@ -759,7 +759,7 @@ theorem ok_amo {op : AtomicOp} {ac rl : Bool} {x t b : Reg} (H : X.Hyp)
     have hns := nodes_lseW hal hm hnw hp
     subst hns
     refine ⟨?_, fun t' ht' => ⟨_, List.mem_singleton_self _, ?_⟩⟩
-    · simp only [required, List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false,
+    · simp only [required, List.mem_cons, List.not_mem_nil, or_false,
         forall_eq_or_imp, forall_eq, hA, ← hzb, and_self]
       exact allowed_of hr' (hzb ▸ hA ▸ hnw)
     rw [next_of_eq hp (fun P => by rw [T, Atomic.Interp.lseW_eq hal hm]; rfl)] at ht'
@@ -821,7 +821,7 @@ theorem ok_cas {ac rl : Bool} {c n b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a lo
     have hns := nodes_casW hal hm hnw hp
     refine ⟨?_, fun t' ht' => ?_⟩
     · rcases hns with rfl | rfl | rfl <;>
-        simp only [required, List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false,
+        simp only [required, List.mem_cons, List.not_mem_nil, or_false,
           forall_eq_or_imp, forall_eq, and_self, hsp]
     obtain ⟨d', rfl, hf, he, hc', hfr'⟩ := hnext t' ht'
     have hobjlog : log ++ [spanOf (xval d (X.ρ.x .A)) w.mem.bytes] =
@@ -1273,7 +1273,7 @@ theorem ok_casp {ac rl : Bool} {c n : Role} {b : Reg} (H : X.Hyp)
     have hns := nodes_caspIns hal hm hnw hp
     refine ⟨?_, fun t' ht' => ?_⟩
     · rcases hns with rfl | rfl | rfl <;>
-        simp only [required, List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false,
+        simp only [required, List.mem_cons, List.not_mem_nil, or_false,
           forall_eq_or_imp, forall_eq, and_self, hsp]
     obtain ⟨d', rfl, hf, he, hc', hfr'⟩ := hnext t' ht'
     have hobjlog : log ++ [spanOf (xval d (X.ρ.x .A)) 16] = (a.log ++ [Wr.obj]).map X.span := by

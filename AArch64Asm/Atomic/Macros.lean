@@ -146,8 +146,7 @@ theorem macroAt_caspLoop {cfg : Cfg} {sh : Shape} {pc n : Nat}
       · rename_i P'' N'' P₁' P₂' heqt
         simp only [Bool.and_eq_true, beq_iff_eq] at ht
         obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := ht
-        simp only [Line.casp.injEq, Line.cmp.injEq, Line.ccmp.injEq, Line.bcond.injEq,
-          Reg.lo.injEq, Reg.hi.injEq] at heqt
+        simp only [Line.casp.injEq] at heqt
         obtain ⟨-, -, rfl, -, rfl⟩ := heqt
         have hidx : ∀ j, sh[pc + 4 + (rest.takeWhile updLine).length + j]? =
             (rest.drop (rest.takeWhile updLine).length)[j]? := by
@@ -746,7 +745,7 @@ theorem loop_casp {ac rl : Bool} (H : X.Hyp) (hz : X.cfg.sz = .wide) (hobj : X.c
   rcases hI with ⟨-, -, hγ, v, Rest, hmv, hv, hlo, hhi⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ <;> try omega
   have hs : lineStep X.cfg X.sh (.casp ac rl P N (.x .A)) (a.loop (4 + u) a.log) =
       some [a.loop (4 + u + 1) (a.log ++ [.obj]), a.loop (4 + u + 1) a.log] := by
-    simp only [lineStep, hz, hobj, beq_self_eq_true, Bool.and_self, Bool.true_and, ite_true]
+    simp only [lineStep, hz, hobj, beq_self_eq_true, Bool.and_self, ite_true]
     rw [loop_clob (P := P) (.inr (.inr (.inr (.inr rfl))))]
     simp [AState.clob, Line.writes, Line.setsFlags, Nat.add_assoc]
   obtain ⟨hreq, hnext⟩ := ok_casp H hγ hl hs hp
@@ -825,8 +824,7 @@ theorem loop_ccmp (H : X.Hyp)
   dsimp only at hz ⊢
   rw [hz, ite_eq_left rfl, subs_z, hhi]; simp
 
-theorem loop_bne (H : X.Hyp)
-    (hI : X.LoopInv addr a P u (4 + u + 3) log ⟨d, addr (a.pc + (4 + u + 3))⟩)
+theorem loop_bne (hI : X.LoopInv addr a P u (4 + u + 3) log ⟨d, addr (a.pc + (4 + u + 3))⟩)
     (hl : X.sh[a.pc + (4 + u + 3)]? = some (.bcond .NE .R))
     (hp : Writes.Path (Tl X L R L' addr (.bcond .NE .R) d q (a.pc + (4 + u + 3))) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
@@ -1098,7 +1096,7 @@ theorem macro_step {l : Line} (H : X.Hyp) (hm : macroAt X.cfg X.sh a.pc = some m
       exact ⟨hreq, wrap h⟩
     · subst h'
       rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega, h7] at hl; cases hl
-      obtain ⟨hreq, h⟩ := loop_bne H hI
+      obtain ⟨hreq, h⟩ := loop_bne hI
         (by rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega]; exact h7) hp
       exact ⟨hreq, fun t' ht' => .inr (h t' ht')⟩
 

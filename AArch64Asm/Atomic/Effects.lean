@@ -426,8 +426,7 @@ theorem rowOk_spec {cfg : Cfg} {sh : Shape} {rs : List Reg} (h : rowOk cfg sh rs
       (cfg.obj = true → Reg.x .A ∈ sh.roles ∧ Reg.x .A ∉ sh.writes) ∧
       (cfg.slot = true → cfg.obj = true ∧ Reg.x .E ∈ sh.roles ∧ Reg.x .E ∉ sh.writes) := by
   simp only [rowOk, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem,
-    decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_eq_eq_not,
-    Bool.not_true, decide_eq_false_iff_not] at h
+    decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at h
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
   refine ⟨h1, h2, fun ho => ?_, fun hs => ?_⟩
   · rcases h3 with h | h
