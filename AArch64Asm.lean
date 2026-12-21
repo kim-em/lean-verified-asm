@@ -63,3 +63,5 @@ public import AArch64Asm.Atomic.Cell
 public import AArch64Asm.Atomic.Retry
 public import AArch64Asm.Atomic.CodeStep
 public import AArch64Asm.Atomic.Loop
+public import AArch64Asm.Atomic.WideStep
+public import AArch64Asm.Atomic.Wide
