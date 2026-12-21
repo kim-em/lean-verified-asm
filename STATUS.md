@@ -2956,9 +2956,11 @@ this library at `076f3f98` (the milestone-13 split):
   - New, generic: `VerifiedAsm.Writes`. `Path` is a resolution of an effect tree with the nodes
     it passes; `required` lists its write requirements and `performed` the writes it performs
     (a write requirement with no later branch or overlapping write requirement, and no earlier
-    `exclusive_pass false`). `ReachW` is `Reach` with the performed writes so far, with Floyd
-    induction (`ReachW.induct`).
-  - New: `AArch64Asm.Atomic.RawStep` (each atomic line's raw paths), `Analysis` (the write
+    `exclusive_pass false`; an empty span overlaps nothing). `ReachW` is `Reach` with the
+    performed writes so far, with Floyd induction (`ReachW.induct`).
+  - New: `AArch64Asm.Atomic.RawStep` (each atomic line's raw paths, and conversely that each
+    listed branch exists: `stxW_paths`, `stxp_paths`, `casW_paths`, `caspIns_paths`, and the
+    store, `stp` and LSE paths), `Analysis` (the write
     matrices `matrix`/`matrix16` and a shape analyzer), `EffectsCheck` (by `decide +kernel`, the
     analyzer meets the matrix on every roster row, both ways, and every row meets its register
     side conditions), `Lines` (the line invariant and each line's soundness), `Macros` (the three
@@ -2973,12 +2975,15 @@ this library at `076f3f98` (the milestone-13 split):
     setup and `bl`, unlinked or linked, makes no write requirement and keeps memory and the
     monitor (`tlsAddrSeq_step`, `libCall_step`, `libCallLinked_step`); `tlsDesc_frame` projects
     `TlsDescRet`'s frame to the descriptor sequence's end; `VeneerW` is the write-free veneer
-    premise, and `VeneerW.refl` proves it for a direct call.
+    premise, and `VeneerW.refl` proves it for a direct call. Across libatomic, when the caller
+    frames by equality (`F = Eq m ⋆ F'`), the bytes of `m` are back at the block's end as before
+    the setup (`LibBack.eq_frame`, `LibBack.eq_frame_cas`).
   - The exact write counts and orders are results of Kraken's sequential model; the span claims
     are what carries to hardware (`docs/ASM-aarch64.md`, "Note for step 20.22 (the write
     matrix, proved)").
   - Tests: `tests/A64AtomicEffectsTests.lean`, the analyzer's and the register check's mutants
-    rejected, and the block theorems applied.
+    rejected, an empty span overlapping nothing, and the block theorems and the equality-frame
+    projection applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block

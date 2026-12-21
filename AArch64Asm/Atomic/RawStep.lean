@@ -23,10 +23,14 @@ slot framed off as a cell, aligned where the instruction checks alignment, not w
   tree equations, in place of their `All` forms.
 * **Nodes** (`nodes_ldrW`, ..., `nodes_reg`): each builder's paths to a next state pass exactly
   the nodes listed: the execute check, then the read and write requirements of its access. The
-  store-exclusives (`paths_stxW`, `paths_stxp`) and the compare-and-swaps (`paths_casW`,
-  `paths_caspIns`) branch, and their lemmas say which branch gives which nodes and which state:
+  store-exclusives (`paths_stxW`, `paths_stxp`) and the compare-and-swaps (`nodes_casW`,
+  `nodes_caspIns`) branch, and their lemmas say which branch gives which nodes and which state:
   both `exclusive_pass` outcomes, both `Access` choices of a failure, and both write-back choices
   of a mismatch.
+* **Existence**, the converse (`stxW_paths`, `stxp_paths`, `casW_paths`, `caspIns_paths`,
+  `lseW_path`, `strW_path`, `stlrW_path`, `stpP_path`): under the same premises, each listed
+  node list is a path. The store-exclusives reach their stated states; a `cas` or `casp` takes
+  its write path when the comparison matches, and both mismatch paths when it does not.
 * **Performed writes** of those node lists (`performed_*`): a passing store-exclusive, a matching
   `cas`/`casp` and one that writes back perform their span; a failing store-exclusive under
   either `Access` choice, and a mismatch without write-back, perform nothing; `stp` performs its
@@ -218,6 +222,43 @@ theorem paths_storeExclusive {st : RegOrZr .W32} {bytes : Nat} {pair : Bool} {n 
     rw [write_of_known hk'] at h₂
     simpa [MachineData.setRegOrZr, Mem.storeInt, passSt] using h₂
 
+/-- **The reserved store-exclusive's paths exist** (the converse of `paths_storeExclusive`):
+each of its three node prefixes leads to its state, so every continuation path from that state
+extends it. -/
+theorem storeExclusive_paths {st : RegOrZr .W32} {bytes : Nat} {pair : Bool} {n : Nat}
+    {v : BitVec n} (hA : mem.eval s = A) (hsp : mem.base = .low .SP .W64 → SpAligned s)
+    (htag : tagged A = false) (hal : Aligned A bytes) (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
+    (hl : bs.length = bytes) (hkn : Known s A bytes) (hres : Reserved mem bytes pair s)
+    (hbase : st.isBase mem.base = false) (hnw : A.toNat + bytes < 2 ^ 64)
+    {next : MachineData → Effects} {nsP nsF : List Node} {oP oF : Outcome MachineData}
+    (hp : Writes.Path (next (passSt s st A bytes v)) nsP oP)
+    (hf : Writes.Path (next (failSt s st)) nsF oF) :
+    Writes.Path (mem.interpStoreExclusiveOverlaps s st false bytes pair v next)
+        (.pass true :: .write (spanOf A bytes) :: nsP) oP ∧
+      Writes.Path (mem.interpStoreExclusiveOverlaps s st false bytes pair v next)
+        (.pass false :: .choice :: .write (spanOf A bytes) :: nsF) oF ∧
+      Writes.Path (mem.interpStoreExclusiveOverlaps s st false bytes pair v next)
+        (.pass false :: .choice :: nsF) oF := by
+  subst hA
+  have hmap := mapped_of_sep hm
+  rw [hl] at hmap
+  have hk' : Known { s with excl := .openAccess } (mem.eval s)
+      (Int.toBytes bytes v.toInt).length := by
+    rw [Int.toBytes_length]; exact hkn
+  have hmap' : ({ s with excl := .openAccess } : MachineData).mapped (mem.eval s) bytes := hmap
+  simp only [BaseAddrExpr.interpStoreExclusiveOverlaps, hbase, Bool.false_eq_true, ite_false,
+    BaseAddrExpr.interpStoreExclusive, BaseAddrExpr.checkSPAlignment_ok mem s _ (spOk hsp),
+    MachineData.storeExclusiveAt]
+  simp only [Reserved] at hres
+  simp only [hres, hal, htag, hmap', Bool.not_true, bne_self_eq_false, Bool.false_eq_true,
+    ↓reduceIte, require_access_eq hnw]
+  refine ⟨.pass true (.write ?_), .pass false (.undefined Access.check (.write ?_)),
+    .pass false (.undefined Access.skip ?_)⟩
+  · rw [write_of_known hk']
+    simpa [MachineData.setRegOrZr, Mem.storeInt, passSt] using hp
+  · simpa [MachineData.setRegOrZr, failSt] using hf
+  · simpa [MachineData.setRegOrZr, failSt] using hf
+
 /-- `load_sep` after the monitor changes. -/
 theorem load_excl {w : MemWidth} {X : Monitor} (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest)
     (hl : bs.length = w.bytes) (ret : w.type → MachineData → Effects) :
@@ -362,6 +403,41 @@ theorem nodes_lseW {op : AtomicOp} {ord : AtomicOrder} {x d a : XReg}
     obtain ⟨_, rfl, _, rfl, _, rfl, _, rfl, _, rfl, rfl, -⟩ := h
     rfl
 
+/-- **The plain store's path exists** (the converse of `nodes_strW`). -/
+theorem strW_path {x a : XReg} (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F)
+    (hnw : (xval s a).toNat + w.mem.bytes < 2 ^ 64) :
+    ∃ o, Writes.Path (T L R (strW w x a) s q pc')
+      [.exec, .write (spanOf (xval s a) w.mem.bytes)] o := by
+  cases w <;>
+  · simp only [strW, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp]
+    erw [at0_store_raw hm (cell_len _ v), require_access_eq hnw]
+    exact ⟨_, .exec (.write (.done _))⟩
+
+/-- **The release store's path exists** (the converse of `nodes_stlrW`). -/
+theorem stlrW_path {x a : XReg} (hal : Aligned (xval s a) w.mem.bytes)
+    (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F) (hnw : (xval s a).toNat + w.mem.bytes < 2 ^ 64) :
+    ∃ o, Writes.Path (T L R (stlrW w x a) s q pc')
+      [.exec, .write (spanOf (xval s a) w.mem.bytes)] o := by
+  cases w <;>
+  · simp only [stlrW, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp]
+    erw [interpStore_raw (eval_baseOf s a) baseOf_sp hal hm (cell_len _ v),
+      require_access_eq hnw]
+    exact ⟨_, .exec (.write (.done _))⟩
+
+/-- **The LSE read-modify-write's path exists** (the converse of `nodes_lseW`). -/
+theorem lseW_path {op : AtomicOp} {ord : AtomicOrder} {x d a : XReg}
+    (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F)
+    (hnw : (xval s a).toNat + w.mem.bytes < 2 ^ 64) :
+    let sp := spanOf (xval s a) w.mem.bytes
+    ∃ o, Writes.Path (T L R (lseW w op ord x d a) s q pc')
+      [.exec, .read sp, .write sp, .read sp, .write sp] o := by
+  intro sp
+  cases w <;>
+  · simp only [lseW, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp]
+    erw [interpAtomicOp_raw (eval_baseOf s a) baseOf_sp hal hm (cell_len _ v)]
+    simp only [require_access_eq hnw]
+    exact ⟨_, .exec (.read (.write (.read (.write (.done _)))))⟩
+
 /-- **The compare-and-swap's paths**: the match, and the mismatch with and without write-back. -/
 theorem nodes_casW {ord : AtomicOrder} {c n a : XReg}
     (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F)
@@ -407,6 +483,50 @@ theorem nodes_casW_match {ord : AtomicOrder} {c n a : XReg}
       obtain ⟨_, rfl, rfl, -⟩ := h
       rfl
     · rename_i hc
+      exfalso
+      apply hc
+      rw [cell_val]
+      revert hv
+      generalize v = v'
+      intro hv
+      subst hv
+      simp [reg, BitVec.take, low, xval, extractLsb'_zero_eq_setWidth,
+        BitVec.setWidth_setWidth_of_le]
+      all_goals rfl
+
+/-- **The compare-and-swap's paths exist** (the converse of `nodes_casW`): on a match, the
+write path; on a mismatch, the paths with and without write-back. -/
+theorem casW_paths {ord : AtomicOrder} {c n a : XReg}
+    (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F)
+    (hnw : (xval s a).toNat + w.mem.bytes < 2 ^ 64) :
+    let sp := spanOf (xval s a) w.mem.bytes
+    (v = low w (xval s c) →
+        ∃ o, Writes.Path (T L R (casW w ord c n a) s q pc')
+          [.exec, .read sp, .write sp, .read sp, .write sp] o) ∧
+      (v ≠ low w (xval s c) →
+        (∃ o, Writes.Path (T L R (casW w ord c n a) s q pc')
+          [.exec, .read sp, .write sp, .read sp, .choice, .write sp] o) ∧
+        ∃ o, Writes.Path (T L R (casW w ord c n a) s q pc')
+          [.exec, .read sp, .write sp, .read sp, .choice] o) := by
+  intro sp
+  cases w <;>
+  · simp only [casW, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp]
+    erw [interpCAS_raw (eval_baseOf s a) baseOf_sp hal hm (cell_len _ v)]
+    simp only [require_access_eq hnw]
+    split
+    · rename_i hc
+      refine ⟨fun _ => ⟨_, .exec (.read (.write (.read (.write (.done _)))))⟩, fun hv => ?_⟩
+      exfalso
+      apply hv
+      rw [cell_val] at hc
+      rw [hc]
+      simp [reg, BitVec.take, low, xval, extractLsb'_zero_eq_setWidth,
+        BitVec.setWidth_setWidth_of_le]
+      all_goals rfl
+    · rename_i hc
+      refine ⟨fun hv => ?_, fun _ => ⟨⟨_, .exec (.read (.write (.read
+        (.undefined true (.write (.done _))))))⟩,
+        ⟨_, .exec (.read (.write (.read (.undefined false (.done _)))))⟩⟩⟩
       exfalso
       apply hc
       rw [cell_val]
@@ -467,6 +587,48 @@ theorem paths_stxp {rel : Bool} {st a : XReg} {x : Pair} {v : BitVec 128}
     rcases hns with rfl | rfl
     · exact .inr ⟨.inl rfl, rfl⟩
     · exact .inr ⟨.inr rfl, rfl⟩
+
+/-- **The store-exclusive's paths exist** (the converse of `paths_stxW`): with the
+reservation, the pass and both `Access` choices of the failure each reach their state. -/
+theorem stxW_paths {rel : Bool} {st x a : XReg} (htag : tagged (xval s a) = false)
+    (hal : Aligned (xval s a) w.mem.bytes) (hm : s.dmem =⋆ Cell w.mem (xval s a) v ⋆ F)
+    (hkn : Known s (xval s a) w.mem.bytes) (hres : Reserved (baseOf a) w.mem.bytes false s)
+    (hsx : st ≠ x) (hsa : st ≠ a) (hnw : (xval s a).toNat + w.mem.bytes < 2 ^ 64) :
+    let sp := spanOf (xval s a) w.mem.bytes
+    let t := T L R (stxW w rel st x a) s q pc'
+    Writes.Path t [.exec, .pass true, .write sp]
+        (.next ⟨passSt s (reg .W32 st) (xval s a) w.mem.bytes (low w (xval s x)), pc'⟩) ∧
+      Writes.Path t [.exec, .pass false, .choice, .write sp]
+        (.next ⟨failSt s (reg .W32 st), pc'⟩) ∧
+      Writes.Path t [.exec, .pass false, .choice] (.next ⟨failSt s (reg .W32 st), pc'⟩) := by
+  intro sp t
+  simp only [t, T]
+  rw [Atomic.Interp.stxW_raw hsx]
+  obtain ⟨h₁, h₂, h₃⟩ := storeExclusive_paths (eval_baseOf s a) baseOf_sp htag hal hm
+    (cell_len _ v) hkn hres (isBase_reg hsa) hnw
+    (next := fun s' => .done ⟨s', pc'⟩) (.done _) (.done _)
+  exact ⟨.exec h₁, .exec h₂, .exec h₃⟩
+
+/-- **The pair store-exclusive's paths exist** (the converse of `paths_stxp`), likewise. -/
+theorem stxp_paths {rel : Bool} {st a : XReg} {x : Pair} {v : BitVec 128}
+    (htag : tagged (xval s a) = false) (hal : Aligned (xval s a) 16)
+    (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) (hkn : Known s (xval s a) 16)
+    (hres : Reserved (baseOf a) 16 true s) (hl : st ≠ x.lo) (hh : st ≠ x.hi) (hsa : st ≠ a)
+    (hnw : (xval s a).toNat + 16 < 2 ^ 64) :
+    let sp := spanOf (xval s a) 16
+    let t := T L R (stxp rel st x a) s q pc'
+    Writes.Path t [.exec, .pass true, .write sp]
+        (.next ⟨passSt s (reg .W32 st) (xval s a) 16 (pval s x), pc'⟩) ∧
+      Writes.Path t [.exec, .pass false, .choice, .write sp]
+        (.next ⟨failSt s (reg .W32 st), pc'⟩) ∧
+      Writes.Path t [.exec, .pass false, .choice] (.next ⟨failSt s (reg .W32 st), pc'⟩) := by
+  intro sp t
+  simp only [t, T]
+  rw [Atomic.Interp.stxp_raw hl hh]
+  obtain ⟨h₁, h₂, h₃⟩ := storeExclusive_paths (eval_baseOf s a) baseOf_sp htag hal hm
+    (cell_len .W128 v) hkn hres (isBase_reg hsa) hnw
+    (next := fun s' => .done ⟨s', pc'⟩) (.done _) (.done _)
+  exact ⟨.exec h₁, .exec h₂, .exec h₃⟩
 
 /-- The pair load-exclusive reads, and requires no write. -/
 theorem nodes_ldxp {acq : Bool} {lo : RegOrZr .W64} {hi a : XReg} {v : BitVec 128}
@@ -554,6 +716,52 @@ theorem nodes_caspIns_match {ord : AtomicOrder} {c n : Pair} {a : XReg} {v : Bit
     simp only [lo, hi] at e1 e2
     simp [reg, pval, xval, e1, e2]
 
+/-- **The pair compare-and-swap's paths exist** (the converse of `nodes_caspIns`): on a
+match, the write path; on a mismatch, the paths with and without write-back. -/
+theorem caspIns_paths {ord : AtomicOrder} {c n : Pair} {a : XReg} {v : BitVec 128}
+    (hal : Aligned (xval s a) 16) (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F)
+    (hnw : (xval s a).toNat + 16 < 2 ^ 64) :
+    let sp := spanOf (xval s a) 16
+    let t := T L R (caspIns ord c n a) s q pc'
+    (v = pval s c → ∃ o, Writes.Path t [.exec, .read sp, .write sp, .read sp, .write sp] o) ∧
+      (v ≠ pval s c →
+        (∃ o, Writes.Path t [.exec, .read sp, .write sp, .read sp, .choice, .write sp] o) ∧
+        ∃ o, Writes.Path t [.exec, .read sp, .write sp, .read sp, .choice] o) := by
+  intro sp t
+  simp only [t, caspIns, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp,
+    BaseAddrExpr.interpCASP]
+  erw [interpAtomic_raw (eval_baseOf s a) baseOf_sp hal, load_sep _ _ _ _ _ _ hm
+    (cell_len .W128 v)]
+  simp only [require_access_eq hnw]
+  have e1 := lo_pair (xval s c.hi) (xval s c.lo)
+  have e2 := hi_pair (xval s c.hi) (xval s c.lo)
+  simp only [lo, hi] at e1 e2
+  split
+  · rename_i hc
+    erw [store_sep _ _ _ _ _ _ _ hm (cell_len .W128 v)]
+    simp only [require_access_eq hnw]
+    refine ⟨fun _ => ⟨_, .exec (.read (.write (.read (.write (.done _)))))⟩, fun hv => ?_⟩
+    exfalso
+    apply hv
+    rw [cell_val] at hc
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨h₁, h₂⟩ := hc
+    have hl : lo v = xval s c.lo := by simpa [reg, xval] using h₁
+    have hh : hi v = xval s c.hi := by simpa [reg, xval] using h₂
+    rw [← pair_hi_lo v, hl, hh]
+  · rename_i hc
+    simp only [writeFailedCAS]
+    erw [store_sep _ _ _ _ _ _ _ hm (cell_len .W128 v)]
+    simp only [require_access_eq hnw]
+    refine ⟨fun hv => ?_, fun _ => ⟨⟨_, .exec (.read (.write (.read
+      (.undefined true (.write (.done _))))))⟩,
+      ⟨_, .exec (.read (.write (.read (.undefined false (.done _)))))⟩⟩⟩
+    exfalso
+    apply hc
+    rw [cell_val]
+    subst hv
+    simp [reg, pval, xval, e1, e2]
+
 /-- `ldp` reads both halves, and requires no write. -/
 theorem nodes_ldpP {x : Pair} {a : XReg} {v : BitVec 128}
     (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) (hnw : (xval s a).toNat + 16 < 2 ^ 64)
@@ -598,6 +806,26 @@ theorem nodes_stpP {x : Pair} {a : XReg} {v : BitVec 128}
   simp only [path_exec_iff, path_write_iff, path_done_iff] at h
   obtain ⟨_, rfl, _, rfl, _, rfl, rfl, -⟩ := h
   rfl
+
+/-- **`stp`'s path exists** (the converse of `nodes_stpP`). -/
+theorem stpP_path {x : Pair} {a : XReg} {v : BitVec 128}
+    (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F) (hnw : (xval s a).toNat + 16 < 2 ^ 64) :
+    ∃ o, Writes.Path (T L R (stpP x a) s q pc') [.exec, .write (spanOf (xval s a) 8),
+      .write (spanOf (xval s a + BitVec.ofNat 64 8) 8)] o := by
+  have hm1 : s.dmem =⋆ Cell .W64 (xval s a) (Atomic.lo v) ⋆
+      (Cell .W64 (xval s a + BitVec.ofNat 64 8) (Atomic.hi v) ⋆ F) := by
+    rw [cell128_split, sep_assoc] at hm; exact hm
+  have h8 := toNat_add8 hnw
+  have hnw1 : (xval s a).toNat + 8 < 2 ^ 64 := by omega
+  have hnw2 : (xval s a + BitVec.ofNat 64 8).toNat + 8 < 2 ^ 64 := by omega
+  have hm2 := cell_store hm1 (s.regs.getRegOrZr (reg .W64 x.lo))
+  rw [sep_comm_l] at hm2
+  simp only [stpP, Emit.ins, T, Directive.interp, Instr.interp, Operation.interp]
+  simp only [at0_eval]
+  simp only [AddrExpr.checkSPAlignment, at0]
+  erw [store_sep _ _ _ _ _ _ _ hm1 (cell_len .W64 _), require_access_eq hnw1]
+  erw [store_dmem hm2 (cell_len .W64 _), require_access_eq hnw2]
+  exact ⟨_, .exec (.write (.write (.done _)))⟩
 
 open Mapping in
 /-- The lines that touch no memory and the monitor's state only through registers. -/

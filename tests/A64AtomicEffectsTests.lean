@@ -19,6 +19,8 @@ check only that the check they rest on is not vacuous, at compile time:
   `roster16Ok_eq`).
 * **The register side conditions reject mutants**: a row whose roles repeat, and one whose shape
   writes the object's base.
+* **An empty span overlaps nothing**, so it hides no earlier write from `performed`.
+* **The equality-frame projection applies** to a libatomic load's return.
 * **The block theorems apply** to every valid request, with the matrix of its key.
 -/
 
@@ -88,6 +90,12 @@ def mutant16 (k? : Option Key16) (fm : List AExit → List AExit) (fs : Shape �
   | some k => !rowOk (cfgOf k) (armShape k ++ [.mov .W64 (.x .A) (.x .V)]) (keyRoles k)
   | none => true
 
+-- An empty span overlaps nothing, so a later empty write requirement does not hide an earlier
+-- write from `performed`.
+#guard !Writes.Span.overlaps ⟨4, 4⟩ ⟨0, 8⟩ && !Writes.Span.overlaps ⟨0, 8⟩ ⟨4, 4⟩ &&
+  Writes.Span.overlaps ⟨0, 8⟩ ⟨4, 5⟩
+#guard (Writes.performed [.write ⟨0, 8⟩, .write ⟨4, 4⟩]).length == 2
+
 /-! The block theorems, for every valid request and layout. -/
 
 example {p : Path} {s : InlineSpec} (hv : s.Valid p) [Kraken.WellFormedLayout (s.prog p)]
@@ -100,5 +108,15 @@ example {p : Path} {s : InlineSpec} (hv : s.Valid p) [Kraken.WellFormedLayout (s
     (∀ sp ∈ log, (Effects.ctxOf p s F s₀).Allowed sp) ∧
       ∃ x ∈ Effects.rowMatrix p s, x.Holds (Effects.ctxOf p s F s₀) log st :=
   ⟨(Effects.block_prefix hv hpre hr).1, Effects.block_exits hv hpre hr hend⟩
+
+/-! The equality-frame projection applies to `load_through`'s return, with `F = Eq m ⋆ F'`. -/
+
+example {A n : Nat} {bs : List UInt8} {o r : BitVec 64} {pd m : Mem 64} {S F' : Mem 64 → Prop}
+    {e : Int64} {s : MachineData} {t' : MachineState}
+    (hb : s.dmem =⋆ (Kraken.Stack.Reserve A s.regs.SP.toBitVec ⋆
+      (Eq (bs.At o) ⋆ Kraken.Stack.Owned n r ⋆ (Eq pd ⋆ (S ⋆ (Eq m ⋆ F'))))))
+    (h : Link.LibBack A (Eq (bs.At o) ⋆ Eq (bs.At r) ⋆ (Eq pd ⋆ (S ⋆ (Eq m ⋆ F')))) e s t') :
+    ∀ k ∈ m, t'.data.dmem[k]? = s.dmem[k]? :=
+  fun _ hk => Link.LibBack.eq_frame hb h hk
 
 end A64AtomicEffectsTests

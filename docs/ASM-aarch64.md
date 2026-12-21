@@ -4767,9 +4767,11 @@ access.
 **Note for step 20.22 (the write matrix, proved).** The memory writes of each row, counting an
 `stp` as two 8-byte writes. They are proved over Kraken's raw effects, which carry the
 store-exclusive's `exclusive_pass` outcome and both write-back choices of a failed compare and
-swap (`AArch64Asm.Atomic.Effects`): `block_prefix` bounds every prefix's writes to the object
-and the slot, and `block_exits` gives every exit as one of the row's exits in `matrix16` (and
-`matrix` for the narrow rows):
+swap (`AArch64Asm.Atomic.Effects`). Per instruction, `AArch64Asm.Atomic.RawStep` lists each
+line's raw paths and, conversely, shows that each listed branch exists (`stxW_paths`,
+`casW_paths` and the like). Over the block, `block_prefix` bounds every prefix's writes to the
+object and the slot, and `block_exits` gives every exit as one of the row's exits in `matrix16`
+(and `matrix` for the narrow rows):
 
 | Row | Baseline (`ld{a}xp`/`st{l}xp`) | `lse` (`casp`) |
 |---|---|---|
@@ -4792,7 +4794,10 @@ back and retries. Every such write is still in the object's span, so the span cl
 counts are sequential-model facts. The calls write nothing of their own
 (`AArch64Asm.Link.Effects`: every step of the TLS sequences and of a libatomic call's setup and
 `bl`); across the TLSDESC resolver, a linker stub (`VeneerW`, a premise) and libatomic, the claims
-are their contracts'. The resolver's `blr` and a stub's `br` are indirect branches, so on a
+are their contracts'. For libatomic one projection is stated: a caller that frames by equality,
+`F = Eq m ⋆ F'`, gets the bytes of `m` back at the block's end as before the setup
+(`LibBack.eq_frame`, `LibBack.eq_frame_cas`); nothing is said of the callee's accesses before it
+returns. The resolver's `blr` and a stub's `br` are indirect branches, so on a
 BTI-guarded page their targets need landing pads, which Kraken does not check (#178's BTI
 premise).
 

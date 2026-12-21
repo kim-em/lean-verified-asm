@@ -40,8 +40,22 @@ namespace Writes
 /-- A byte span, as Kraken's permission nodes carry it. -/
 abbrev Span := Std.Rco Kraken.AddressBound
 
-/-- Two spans share a byte. -/
-def Span.overlaps (a b : Span) : Bool := a.lower < b.upper && b.lower < a.upper
+/-- Two spans share a byte: both are nonempty and they intersect. An empty span overlaps
+nothing, so it never hides an earlier write in `performed`. -/
+def Span.overlaps (a b : Span) : Bool :=
+  a.lower < a.upper && b.lower < b.upper && a.lower < b.upper && b.lower < a.upper
+
+/-- An empty span overlaps nothing. -/
+theorem Span.overlaps_of_empty_right {a b : Span} (h : b.upper ≤ b.lower) :
+    a.overlaps b = false := by
+  simp only [Span.overlaps, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+  exact .inl (.inl (.inr (Std.not_lt.mpr h)))
+
+/-- An empty span overlaps nothing. -/
+theorem Span.overlaps_of_empty_left {a b : Span} (h : a.upper ≤ a.lower) :
+    a.overlaps b = false := by
+  simp only [Span.overlaps, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+  exact .inl (.inl (.inl (Std.not_lt.mpr h)))
 
 /-- One node a resolution passes. -/
 inductive Node where

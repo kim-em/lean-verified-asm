@@ -9,6 +9,7 @@ public import AArch64Asm.Link.LibAtomic
 public import VerifiedAsm.Writes
 public import AArch64Asm.Effect
 public import AArch64Asm.Atomic.Retry
+import all Kraken.Separation
 
 /-!
 # The TLS sequences' and libatomic calls' writes, over raw effects (milestone 20, step 20.22)
@@ -28,7 +29,10 @@ Across an opaque call the claims are the contracts' only:
 * **The veneer** (`VeneerW`): a linked call through a linker stub takes the raw-prefix premise
   that the stub makes no write requirement before it reaches the callee, beside `Veneer`; a
   direct call has none (`VeneerW.refl`).
-* **The callee**: the `*Ret` contracts, as stated.
+* **The callee**: the `*Ret` contracts, as stated. One projection is stated because callers use
+  it (`LibBack.eq_frame`, `LibBack.eq_frame_cas`): when the caller frames by equality,
+  `F = Eq m ⋆ F'`, the bytes of `m` are back at the block's end as they were before the setup.
+  It says nothing about the callee's accesses before it returns.
 -/
 
 open Kraken (WellFormedLayout)
@@ -325,5 +329,53 @@ theorem VeneerW.refl (E : Kraken.AArch64.Executable) (a : Int64) (P : DataMem �
     | refl => rfl
     | step _ hns _ ih => exact absurd (by rw [ih (by simp_all)]) hns
   exact absurd (by rw [this]) hne
+
+/-! ## The callee: the equality-frame projection -/
+
+/-- A memory separated into an equality part and a rest holds the part's bytes. -/
+theorem getElem?_of_eq_sep {M x : Mem 64} {K : Mem 64 → Prop} (h : M =⋆ Eq x ⋆ K)
+    {k : BitVec 64} (hk : k ∈ x) : M[k]? = x[k]? := by
+  obtain ⟨y, z, hu, hi, rfl, -⟩ := h
+  have hz : k ∉ z := fun hkz => by
+    have : k ∈ x.inter z := by
+      rw [Std.ExtHashMap.inter_eq, Std.ExtHashMap.mem_inter_iff]; exact ⟨hk, hkz⟩
+    rw [hi] at this
+    exact Std.ExtHashMap.not_mem_empty this
+  rw [← hu, Std.ExtHashMap.union_eq, Std.ExtHashMap.getElem?_union_of_not_mem_right hz]
+
+/-- A memory of the contracts' shape (`frame_parts`), with the caller's frame `Eq m ⋆ F'`,
+holds `m`'s bytes. -/
+theorem getElem?_of_eqFrame {M : Mem 64} {Rs B S F' : Mem 64 → Prop} {pd m : Mem 64}
+    (h : M =⋆ Rs ⋆ (B ⋆ (Eq pd ⋆ (S ⋆ (Eq m ⋆ F'))))) {k : BitVec 64} (hk : k ∈ m) :
+    M[k]? = m[k]? := by
+  rw [Std.ExtHashMap.sep_comm_l S (Eq m) F', Std.ExtHashMap.sep_comm_l (Eq pd) (Eq m),
+    Std.ExtHashMap.sep_comm_l B (Eq m), Std.ExtHashMap.sep_comm_l Rs (Eq m)] at h
+  exact getElem?_of_eq_sep h hk
+
+/-- **The equality-frame projection** (`load_through`, `store_through`, `exchange_through`):
+when the caller frames by equality, `F = Eq m ⋆ F'`, before the setup (`BuffersOk.reserved`) and
+in the return contract, every byte of `m` is back at the block's end as before the setup. The
+buffers `B` and `B'` may differ. -/
+theorem LibBack.eq_frame {A : Nat} {Rs B B' S S' F' F'' : Mem 64 → Prop} {pd pd' m : Mem 64}
+    {e : Int64} {s : MachineData} {t' : MachineState}
+    (hs : s.dmem =⋆ Rs ⋆ (B ⋆ (Eq pd ⋆ (S ⋆ (Eq m ⋆ F')))))
+    (h : LibBack A (B' ⋆ (Eq pd' ⋆ (S' ⋆ (Eq m ⋆ F'')))) e s t') {k : BitVec 64} (hk : k ∈ m) :
+    t'.data.dmem[k]? = s.dmem[k]? := by
+  rw [getElem?_of_eqFrame h.2.2.1 hk, getElem?_of_eqFrame hs hk]
+
+/-- **The equality-frame projection for a compare-exchange** (`cas_through`),
+likewise, on either outcome. -/
+theorem LibBack.eq_frame_cas {A : Nat} {Rs B S S' F' F'' : Mem 64 → Prop} {pd pd' m : Mem 64}
+    {O E D : BitVec 64} {cur exp des : List UInt8} {ok : Bool} {e : Int64} {s : MachineData}
+    {t' : MachineState} (hs : s.dmem =⋆ Rs ⋆ (B ⋆ (Eq pd ⋆ (S ⋆ (Eq m ⋆ F')))))
+    (h : LibBack A (CasBytes O E D cur exp des (Eq pd' ⋆ (S' ⋆ (Eq m ⋆ F''))) ok) e s t')
+    {k : BitVec 64} (hk : k ∈ m) : t'.data.dmem[k]? = s.dmem[k]? := by
+  have h' : t'.data.dmem =⋆ Kraken.Stack.Reserve A s.regs.SP.toBitVec ⋆
+      ((fun _ => True) ⋆ (Eq pd' ⋆ (S' ⋆ (Eq m ⋆ F'')))) :=
+    Std.ExtHashMap.sep_mono (fun _ hr => hr) (fun x hx => by
+      unfold CasBytes at hx
+      split at hx <;> exact Std.ExtHashMap.sep_mono (fun _ _ => trivial) (fun _ hf => hf) hx.2)
+      h.2.2.1
+  rw [getElem?_of_eqFrame h' hk, getElem?_of_eqFrame hs hk]
 
 end AArch64Asm.Link
