@@ -1836,8 +1836,17 @@ for `lock`, and the AAPCS64 classifier for the System V one.
      write lies outside the allowed spans, and on each relevant exit,
      under the effect choice that leads to it, the performed spans are
      exact. A write is performed when, within its instruction's own
-     effect path, no branch node and no overlapping write requirement
-     follows it (Kraken's permission convention). A failed
+     completed effect path, no branch node and no overlapping write
+     requirement follows it, and no `exclusive_pass false` precedes it
+     (Kraken's permission convention). So a failed store-exclusive's
+     final write requirement under `Access.check` is a permission
+     check, not a write, while a failed `cas` or `casp` that writes
+     back, whose path has no `exclusive_pass`, performs its write. The
+     rule is applied only to completed single-instruction paths of the
+     roster's blocks under their contracts' premises: an unmapped plain
+     store, for example, can make its write requirement and then be
+     rejected, and a store-exclusive with an open or mismatched monitor
+     can take `Access.check` with no `exclusive_pass` label. A failed
      store-exclusive performs no write under either choice. A weak
      exclusive compare-exchange that fails spuriously writes only the
      expected slot (the observed value, unchanged). An LSE
