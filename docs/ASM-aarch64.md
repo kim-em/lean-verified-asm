@@ -4115,6 +4115,11 @@ state, and an access through a tagged address finds no mapped byte, so it faults
 contract already excludes. A proof that each step of a run rejecting the device effects preserves
 an untagged memory domain is planned on the Kraken fork. The exclusive and atomic steps keep their
 own untagged-address premises, because Kraken refuses exclusives through a tagged address.
+The memory domain says nothing about the program counter. A branch to a tagged target keeps the
+tag in Kraken, while the hardware strips it or faults (`TCR_EL1.TBID0`). The next fetch faults
+in Kraken, because code is mapped below `2^56`, so only an exit at the branch itself, such as a
+return through a tagged `x30`, is exposed. The assumption also covers it: every branch target a
+contract ends at is untagged, as a return address formed by `bl` or `blr` is.
 
 **No aliased mappings.** Distinct mapped addresses name distinct backing storage: the program's
 data has no page mapped twice (two `MAP_SHARED` mappings of one file or `memfd`, say). Untagged

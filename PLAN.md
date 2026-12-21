@@ -1615,6 +1615,16 @@ the hardware; the Lean statements do not change.
     initial state.
   - *Premises that stay.* The exclusive and atomic steps keep their
     untagged-address premises, because Kraken refuses tagged exclusives.
+  - *Branch targets.* The memory domain says nothing about the program
+    counter. Whether the hardware ignores the top byte of a branch target
+    depends on the kernel (`TCR_EL1.TBID0`): it may strip the tag or
+    fault, while Kraken keeps the tagged value. Code is mapped below
+    `2^56`, so in Kraken the fetch after a branch to a tagged target finds
+    no instruction and faults, which every contract excludes. That leaves
+    one case: a contract whose exit is the branch itself, such as a return
+    through a tagged `x30`. The assumption also covers it: every branch
+    target a contract ends at is untagged, as a return address formed by
+    `bl` or `blr` is.
 - **No aliased mappings.** Distinct mapped addresses name distinct backing
   storage: the program's data has no page mapped twice (two `MAP_SHARED`
   mappings of one file or `memfd`, say). Without this, untagged addresses
