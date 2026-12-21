@@ -2987,18 +2987,20 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
-- **The AArch64 atomics route (milestone 20, step 20.20a, narrow blocks).** Additive: no
+- **The AArch64 atomics route (milestone 20, step 20.20a, every inline block).** Additive: no
   existing statement changes.
-  - New: `AArch64Asm.Atomic.Route`. The named specifications (`InlineSpec.named`, `NamedSpec`);
-    `NarrowBlock` and `BlockContract`, with `NarrowBlock.contract`, the one contract of every
-    narrow block, `Verified` or `Progressing`, on the block's fragment with the named
+  - New: `AArch64Asm.Atomic.Route`. The named specifications (`InlineSpec.named`, `NamedSpec`),
+    narrow and 16-byte; `BlockContract`, with `InlineBlock.contract`, the one contract of every
+    accepted block, `Verified` or `Progressing`, on the block's fragment with the named
     precondition and postcondition (and, if `Progressing`, the default stop and no resolver
-    requirement); `kindTable` with `contract_kind`, `kind_backEdge` and `contract_backEdge`;
-    `contract_prog`, `contract_roles` and `contract_clobbers` from the shape table; `pre_sat`
-    with `holds_sat`, `holdsX_sat` and `casHolds_sat`; and the libatomic route `libRoute`, with
+    requirement); `kindTable`, `kindTable16` and `kindOf` with `contract_kind`,
+    `kind_backEdge`, `kind16_backEdge` (the kind and the back edge differ exactly on the
+    16-byte guess rows, `Key16.guess`) and `contract_backEdge`; `contract_prog`,
+    `contract_roles` and `contract_clobbers` from the shape table; `pre_sat` with `holds_sat`,
+    `holdsX_sat` and `casHolds_sat` at every width; and the libatomic route `libRoute`, with
     `LibSpec.Ghost`, `Lengths`, `Before`, `Ready`, `Callee` and `After`.
   - Tests: `tests/A64AtomicRouteTests.lean` (the kinds and the contracts' preconditions on
-    concrete blocks) and `tests/A64LibAtomicTests.lean` (`route_nv`).
+    concrete blocks, two of 16 bytes) and `tests/A64LibAtomicTests.lean` (`route_nv`).
 - **The byte bridges' premises from a checked program (milestone 20, step 20.20a, A4b).**
   Additive: no existing statement changes. The structural checker's label scan is a fold
   (`Check.labelDefs`, `labelStep`), with the same errors at the same positions.
