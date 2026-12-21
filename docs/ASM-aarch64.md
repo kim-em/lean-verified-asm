@@ -2753,8 +2753,8 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     assignment of each form (the samples' own) crossed with every value of each fixed field
     and with every joint corruption of its reserved register fields (`Rs`, `Rt2` at every
     combination of values other than 31), and every pair of its fixed fields, opcode fields
-    included, at every combination of values at every assignment of corner registers (and,
-    in large mode, at the all-ordinary ones), among the probes. A probe that is legal by the same rules (some
+    included, at every combination of values at every assignment of corner registers and at
+    the all-ordinary ones, among the probes. A probe that is legal by the same rules (some
     form's fixed fields, no semantic refusal) the decoder must read as that form, also in Lean,
     so `objdump` calling it undefined or aborting on it proves nothing. Written out beside it
     are only the semantic refusals: a CONSTRAINED UNPREDICTABLE exclusive overlap and a `casp`

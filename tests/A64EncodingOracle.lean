@@ -72,8 +72,8 @@ hexadecimal and negative spellings of logical immediates), and the checker
   step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
   of its fixed fields jointly, and every operand assignment of each form, the samples' own,
   crossed with every value of each fixed field, every joint corruption of its reserved
-  register fields, and every pair of fixed fields jointly at the corner assignments (and, in
-  large mode, the all-ordinary ones) (`assignmentProbes`); and the regression set (`regressionWords`,
+  register fields, and every pair of fixed fields jointly at the corner and all-ordinary
+  assignments (`assignmentProbes`); and the regression set (`regressionWords`,
   `regressionInstrs`), required among the probes and the samples. The decoder must refuse each forbidden by its fields
   (`byDesignRefusal`, checked in `gen`, with no tool), and read each legal by its fields (some
   form's fixed fields, `formsOf`, and no semantic refusal) as that form, also with no tool; of
@@ -2289,11 +2289,11 @@ def Form.assignments (f : Form) : List (List Nat) :=
 (`Form.operandWord`) with each fixed field at each of its values, the others kept, and with
 every set of two or more of its reserved register fields (fixed 5-bit `Rs`, `Rt2`, `Rt`) at
 every combination of their corrupt values (`0xc8c083df`, `ldar xzr, [x30]` with both `Rs` and
-`Rt2` 0, among them); and, at every assignment of corner registers (each 0, 1, 30 or 31) and,
-in large mode, at the all-ordinary ones, every value of every field and of every pair of fixed
-fields jointly, opcode fields included (`fieldSweeps`; `0xc8df03ff`, `ldar xzr, [sp]` with `o0`
-and `Rt2` 0). Distinct. -/
-def assignmentProbes (md : Mode) (f : Form) : Array Nat := Id.run do
+`Rt2` 0, among them); and, at every assignment of corner registers (each 0, 1, 30 or 31) and
+at the all-ordinary ones, every value of every field and of every pair of fixed fields
+jointly, opcode fields included (`fieldSweeps`; `0xc8df03ff`, `ldar xzr, [sp]` with `o0` and
+`Rt2` 0). Distinct. -/
+def assignmentProbes (f : Form) : Array Nat := Id.run do
   let fixed := f.fields.filter fun (_, _, _, x) => x.isSome
   let regs := (fixed.filter fun (n, _, wd, _) => wd == 5 && ["Rs", "Rt2", "Rt"].contains n).toArray
   -- Every subset of two or more reserved register fields.
@@ -2314,10 +2314,9 @@ def assignmentProbes (md : Mode) (f : Form) : Array Nat := Id.run do
         unless seen.contains m do seen := seen.insert m; out := out.push m
     -- Every pair of fixed fields jointly, opcode fields included, at every combination of
     -- values: at every corner assignment (every register 0, 1, 30 or 31: `casp`'s `x0, x1`
-    -- among them) and, in large mode, at the all-ordinary ones (every slot its own ordinary
-    -- register, even and odd), the others sampled by those.
-    if rs.all ([0, 1, 30, 31].contains ·) ||
-        (md == .large && rs.eraseDups.length == rs.length && rs.all (· ∉ [0, 30, 31])) then
+    -- among them) and at the all-ordinary ones (every slot its own ordinary register, even
+    -- and odd), the others sampled by those.
+    if rs.all ([0, 1, 30, 31].contains ·) || (rs.eraseDups.length == rs.length && rs.all (· ∉ [0, 30, 31])) then
       for m in fieldSweeps f w true do
         unless seen.contains m do seen := seen.insert m; out := out.push m
     for sub in subsets do
@@ -2328,12 +2327,12 @@ def assignmentProbes (md : Mode) (f : Form) : Array Nat := Id.run do
         unless seen.contains m do seen := seen.insert m; out := out.push m
   return out
 
-#guard (assignmentProbes .quick (.ldar .x)).contains 0xc8c083df &&
-  (assignmentProbes .quick (.ldar .x)).contains 0xc8df83ff &&
-  (assignmentProbes .quick (.ldar .x)).contains 0xc8df03ff &&
-  (assignmentProbes .quick (.ldapr .x)).contains 0xf8a0c000 &&
-  (assignmentProbes .quick (.stxr .x)).contains 0xc81f03e3 &&
-  (assignmentProbes .quick (.stxr .x)).contains 0xc81f03e2
+#guard (assignmentProbes (.ldar .x)).contains 0xc8c083df &&
+  (assignmentProbes (.ldar .x)).contains 0xc8df83ff &&
+  (assignmentProbes (.ldar .x)).contains 0xc8df03ff &&
+  (assignmentProbes (.ldapr .x)).contains 0xf8a0c000 &&
+  (assignmentProbes (.stxr .x)).contains 0xc81f03e3 &&
+  (assignmentProbes (.stxr .x)).contains 0xc81f03e2
 
 /-- Every word cited in a review of this oracle (rounds 13 to 19) and in its guards: `gen`
 requires each among the probes, or in a class checked whole (`exhaustiveFailures`), so a
@@ -2351,7 +2350,7 @@ fields kept, and every value of every pair of its fixed (non-operand) fields joi
 form's operand assignments, the samples' own, crossed with its fixed-field corruptions
 (`assignmentProbes`); and the words of the regression set's instructions (`regressionInstrs`)
 and their single-bit mutants, in every mode, outside the cap. Distinct, in a fixed order. -/
-def probeWords (md : Mode) (is : Array Inst) : Array Nat := Id.run do
+def probeWords (is : Array Inst) : Array Nat := Id.run do
   let mut words : Std.HashSet Nat := {}
   let mut seen : Std.HashSet Nat := {}
   let mut out : Array Nat := #[]
@@ -2377,7 +2376,7 @@ def probeWords (md : Mode) (is : Array Inst) : Array Nat := Id.run do
       let m := w ^^^ (1 <<< j)
       unless seen.contains m do seen := seen.insert m; out := out.push m
   for f in Form.all do
-    for m in assignmentProbes md f do
+    for m in assignmentProbes f do
       unless seen.contains m do seen := seen.insert m; out := out.push m
     -- (`gen` fails if the checker refuses `f.toInstr 4`.)
     let .ok a := checkInstr allFeatures (f.toInstr 4) | continue
@@ -2500,7 +2499,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- `objdump` to decode (`refusals` checks the decoder against it); and the decoder's reading of
   -- each, where it is one of step 20.5's forms, else the word (`mutants-dec.s`), for `as` to
   -- assemble back to the probes.
-  let ms := probeWords m is
+  let ms := probeWords is
   -- Every probe forbidden by its fields (`byDesignRefusal`) the decoder refuses, with no tool.
   let mut nDesign : Std.HashMap String Nat := {}
   let mut nDesignDecoded := 0
@@ -2546,7 +2545,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   let probeSet : Std.HashSet Nat := ms.foldl (·.insert ·) {}
   for f in Form.all do
     -- Each form's operand assignments crossed with its fixed-field corruptions are probes.
-    let ws := assignmentProbes m f
+    let ws := assignmentProbes f
     nFixed := nFixed + ws.size
     unless ws.all probeSet.contains do
       IO.eprintln s!"FAIL: {reprStr f}: its operand assignments crossed with its fixed-field corruptions are not all probes"; fail := 1
@@ -2556,7 +2555,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       unless readLe a.bytes &&& m == v do
         IO.eprintln s!"FAIL: {reprStr f}: the checker's word {hexDigits (readLe a.bytes)} lacks the form's fixed fields"; fail := 1
     | .error e => IO.eprintln s!"FAIL: {reprStr f}: the checker refuses {Print.instr (f.toInstr 4)} ({e})"; fail := 1
-  IO.println s!"a64-encoding-oracle: the probes hold every form's operand assignments (every equality pattern of its register slots, each class at 0, ordinary even or odd, 30 or 31) crossed with every value of each fixed field, every joint corruption of its reserved register fields, and every pair of fixed fields jointly at the corner assignments{if m == .large then " and the all-ordinary ones" else ""} ({nFixed} words)"
+  IO.println s!"a64-encoding-oracle: the probes hold every form's operand assignments (every equality pattern of its register slots, each class at 0, ordinary even or odd, 30 or 31) crossed with every value of each fixed field, every joint corruption of its reserved register fields, and every pair of fixed fields jointly at the corner and all-ordinary assignments ({nFixed} words)"
   -- The classes small enough to check whole (`exhaustiveFailures`).
   -- The regression set: every word cited in a review among the probes or in a class checked
   -- whole, every cited instruction among the samples.
@@ -3310,7 +3309,7 @@ def refusals (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- refuses; one `objdump` decodes as a form of step 20.5 (`formMnemonics`) the decoder decodes
   -- to such a form (with `objdump`'s mnemonic) that `as` assembles back to the word
   -- (`mutants-dec.bin`); the others (neither tool a form of step 20.5) are skipped.
-  let ms := probeWords m (insts m seed)
+  let ms := probeWords (insts m seed)
   -- `objdump`'s lines, by word (the batches' addresses are their own), and the words it aborts
   -- on (`mutants-crash.txt`, bisected out by the script).
   let mut dis : Std.HashMap Nat String := {}
