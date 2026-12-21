@@ -14,7 +14,8 @@ states what the fold computes, as facts about one item:
 
 * **offsets** (`offset_succ`): within a section entry, item `ii + 1` is at item `ii`'s offset
   plus its size (`itemSize`); `outer_offsets` gives an entry's offsets from the size its section
-  name had before it;
+  name had before it, and `offset_zero` that an entry's first item is at its start
+  (`entryStart`, the size its section name has after the entries before it);
 * **labels** (`labels_of_fresh`): a label defined by exactly one item of the program, at
   `(si, ii)`, is at that item's section name and offset;
 * **sizes** (`end_le_size`): every item ends by the layout's size of its section name, which
@@ -375,6 +376,26 @@ theorem outer_first (relaxed : ItemPos → Bool) (lb : Kraken.Label) :
     refine ⟨arr, x, ?_, h2, h3⟩
     rw [← h1, Array.size_push, show offs.size + 1 + si = offs.size + (si + 1) by omega]
 
+/-- The outer fold keeps the offsets of the entries before, over any list of entries. -/
+theorem outer_prefix_list (relaxed : ItemPos → Bool) :
+    ∀ (xs : List (Section × Nat)) offs sizes labs (k : Nat), k < offs.size →
+      (xs.foldl (outerStep relaxed) (offs, sizes, labs)).1[k]? = offs[k]?
+  | [], _, _, _, _, _ => rfl
+  | (s, si) :: xs, offs, sizes, labs, k, hk => by
+    simp only [List.foldl_cons, outerStep_eq]
+    rw [outer_prefix_list relaxed xs _ _ _ k (by simp; omega)]
+    simp [Array.getElem?_push, show k ≠ offs.size by omega]
+
+/-- The outer fold pushes one offset array per entry. -/
+theorem outer_size (relaxed : ItemPos → Bool) :
+    ∀ (xs : List (Section × Nat)) offs sizes labs,
+      (xs.foldl (outerStep relaxed) (offs, sizes, labs)).1.size = offs.size + xs.length
+  | [], _, _, _ => rfl
+  | (s, si) :: xs, offs, sizes, labs => by
+    simp only [List.foldl_cons, outerStep_eq]
+    rw [outer_size relaxed xs]
+    simp; omega
+
 /-! ## The layout's facts -/
 
 /-- **A fresh label's place**: a label defined by exactly one item of the program, item `ii` of
@@ -395,6 +416,47 @@ theorem labels_of_fresh (p : Program) (relaxed : ItemPos → Bool) {si ii : Nat}
   rw [layout_labels, h3, Layout.offset, layout_offsets]
   simp only [Array.size_empty, Nat.zero_add] at h1
   simp [h1, h2]
+
+/-- **Where an entry starts**: the size its section name `nm` has after the entries before
+entry `si`. Entry `si`'s first item is there (`offset_zero`); an empty entry occupies no bytes
+there. -/
+def entryStart (p : Program) (relaxed : ItemPos → Bool) (si : Nat) (nm : String) : Nat :=
+  ((p.sections.zipIdx.take si).foldl (outerStep relaxed) (#[], {}, {})).2.1.getD nm 0
+
+/-- **An entry's first item is at its start** (`entryStart`). -/
+theorem offset_zero (p : Program) (relaxed : ItemPos → Bool) {si : Nat} {s : Section}
+    {it : Item} (hs : p.sections[si]? = some s) (h0 : s.items[0]? = some it) :
+    (layout p relaxed).offset (si, 0) = entryStart p relaxed si s.name.name := by
+  have hlt : si < p.sections.zipIdx.length := by
+    rw [List.length_zipIdx]; exact (List.getElem?_eq_some_iff.mp hs).1
+  have hget : p.sections.zipIdx[si] = (s, si) := by
+    rw [List.getElem_zipIdx]
+    simp [(List.getElem?_eq_some_iff.mp hs).2]
+  have hsplit : p.sections.zipIdx =
+      p.sections.zipIdx.take si ++ (s, si) :: p.sections.zipIdx.drop (si + 1) := by
+    conv => lhs; rw [← List.take_append_drop si p.sections.zipIdx]
+    rw [List.drop_eq_getElem_cons hlt, hget]
+  have hlen : (p.sections.zipIdx.take si).length = si := by
+    rw [List.length_take]; omega
+  obtain ⟨offs, sizes, labs, hX⟩ : ∃ offs sizes labs,
+      (p.sections.zipIdx.take si).foldl (outerStep relaxed) (#[], {}, {}) = (offs, sizes, labs) :=
+    ⟨_, _, _, rfl⟩
+  have hsize : offs.size = si := by
+    have := outer_size relaxed (p.sections.zipIdx.take si) #[] {} {}
+    rw [hX, hlen] at this; simpa using this
+  have hstart : entryStart p relaxed si s.name.name = sizes.getD s.name.name 0 := by
+    rw [entryStart, hX]
+  obtain ⟨it₀, rest, hitems⟩ : ∃ it₀ rest, s.items = it₀ :: rest := by
+    cases h : s.items with
+    | nil => rw [h] at h0; simp at h0
+    | cons a l => exact ⟨a, l, rfl⟩
+  simp only [Layout.offset, layout_offsets]
+  rw [hsplit, List.foldl_append, hX, List.foldl_cons, outerStep_eq,
+    outer_prefix_list relaxed _ _ _ _ si (by simp [hsize])]
+  rw [hstart]
+  simp only [Array.getElem?_push, hsize, ↓reduceIte, Option.bind_some]
+  rw [← Array.getElem?_toList, innerOf, inner_offsets, hitems]
+  simp [itemOffsets]
 
 /-- **Item offsets**: item `ii + 1` of an entry is at item `ii`'s offset plus its size. -/
 theorem offset_succ (p : Program) (relaxed : ItemPos → Bool) {si ii : Nat} {s : Section}

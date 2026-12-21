@@ -22,14 +22,34 @@ siblings) take a link unit `W`, an image `img` and an image premise relating the
   of its image word. It is laid out as `P` is (`decodedLayout`, the same start and sizes), so it
   is well formed and AArch64's whenever `P` is (`decodedWF`, `a64_decoded`);
 * `image_word`: the image's 4 bytes at an instruction's address are its resolved fragment,
-  when the unit sits in the non-negative half of the address space (`hfit`); `decoded_get`: the
-  decoded unit holds their decode there;
+  wherever the unit starts (the image indexes by the address's offset modulo `2 ^ 64`, so a
+  unit placed across the signed boundary is covered); `decoded_get`: the decoded unit holds
+  their decode there;
 * `himage_decoded`: `resolved_of_relocs`'s image premise, for code `c` at index `i` of `P`, in
   the decoded unit; `imageMatch_decoded`: `ImageMatch` there, from `Resolved`;
   `tls_imageMatch_decoded`: `ImageMatch` for TLS words from the range premises alone;
 * `address_linked_correct_decoded` and `generalDynamic_linked_runs_decoded`: the TLS theorems
   on the decoded unit, with only the range theorem's per-fixup premises (`hsite`, the link's
-  `ld` check, which `CheckedProgram.relocs_ok` also takes) at the code's places in `P`.
+  `ld` check, which `CheckedProgram.relocs_ok` also takes) at the code's places in `P`;
+* `ImageMatch.of_agree`: the match moved to another image that agrees with the modelled one
+  at the code's words (**linked-word agreement**).
+
+**Scope: the modelled link.** `image S P` and `decoded S P` are the unit as the link model
+(`LinkModel`, through its symbol map `S`) links it, unrelaxed: every fixup resolved in place.
+They are not GNU `ld`'s output, and the theorems on them say nothing about that output. `ld`
+can rewrite the TLS sequences, even with `--no-relax` (docs/ASM-aarch64.md, "Thread-local
+access": initial-exec past `2 ^ 32` in an executable, a descriptor beside another input's
+initial-exec access in a shared library), and the checker sees one unit only. That the model
+agrees with `ld`'s output is a separate boundary, tested rather than proved (PLAN.md, "Proofs":
+ELF loading, which a machine-state triple does not give, is covered by the link model's
+assumptions and by tests): the TLS harness checks each accessor's words in `ld`'s output,
+kept or relaxed, against words it computes from the Arm ARM and the TLS ABI
+(`tests/aarch64/tls/check_tls.py link`), and the link oracle runs the other links
+(`tests/aarch64/link-oracle.sh`). A statement about an ELF image keeps that agreement
+as a premise: `ImageMatch.of_agree` here, and `address_linked_correct_agree` and
+`generalDynamic_linked_runs_agree` in `Link/Checked.lean`; `address_linked_correct_of_image` and
+`generalDynamic_linked_runs_of_image` (20.12) take the same fact as `ImageMatch` against the
+image's own bytes.
 
 The statements are about the modelled bytes (AArch64 has no direct object writer until
 milestone 22): that GNU `as` produces the same bytes from the printed text is the encoding
@@ -254,10 +274,13 @@ variable (S : SymMap) (P : Code) [lp : Layout P]
 order. -/
 def imageBytes : List UInt8 := chunks (imageChunk S P) 0 P.length
 
-/-- **The modelled image**: the byte at address `x` is the unit's byte at `x` minus its start
-(zero outside the unit). -/
+/-- **The modelled image**: the byte at address `x` is the unit's byte at `x` minus its start,
+the difference taken modulo `2 ^ 64` (zero outside the unit). Addresses are 64-bit and wrap,
+as the layout's do (`Executable.addrOf` adds in `Int64`): a unit placed across the signed
+boundary has its bytes at the wrapped addresses, and a well-formed unit (`no_overflow`: fewer
+than `2 ^ 64` bytes) has each byte at exactly one address modulo `2 ^ 64`. -/
 def image (x : Int) : UInt8 :=
-  if lp.start.toInt ≤ x then (imageBytes S P)[(x - lp.start.toInt).toNat]?.getD 0 else 0
+  (imageBytes S P)[((x - lp.start.toInt) % 2 ^ 64).toNat]?.getD 0
 
 theorem sizeBefore_eq_lenBefore :
     ∀ k ≤ P.length, P.toExecutable.sizeBefore k = lenBefore (imageChunk S P) 0 k
@@ -268,25 +291,35 @@ theorem sizeBefore_eq_lenBefore :
       (by simp [Kraken.Layout.apply, List.getElem?_mapIdx, List.getElem?_eq_getElem hk]),
       sizeBefore_eq_lenBefore k (by omega), lenBefore_succ, length_imageChunk, Nat.zero_add]
 
-/-- The address of directive `k`, as an integer, when the unit sits in the non-negative half of
-the address space (`hfit`). -/
-theorem pcOf_eq
-    (hfit : 0 ≤ lp.start.toInt ∧ lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
-    {k : Nat} (hk : k ≤ P.length) :
-    pcOf P k = lp.start.toInt + P.toExecutable.sizeBefore k := by
-  have hm := P.toExecutable.sizeBefore_mono hk
+/-- The unit's size is its directives' offset past the last one. -/
+theorem size_eq_sizeBefore : Kraken.Program.size P = P.toExecutable.sizeBefore P.length := by
+  rw [← Kraken.Program.map_size_toExecutable_eq]
+  simp only [Kraken.Executable.sizeBefore, Kraken.Layout.apply]
+  rw [List.take_of_length_le (by simp)]
+
+/-- **The image's index of an address in a directive**: byte `t` of directive `k` is at index
+its offset plus `t`, for any start, as long as the unit has fewer than `2 ^ 64` bytes. -/
+theorem image_index (hsize : Kraken.Program.size P < 2 ^ 64) {k t : Nat} (hk : k < P.length)
+    (ht : t < lp.size k) :
+    ((pcOf P k + t - lp.start.toInt) % 2 ^ 64).toNat = P.toExecutable.sizeBefore k + t := by
+  have hend : P.toExecutable.sizeBefore k + lp.size k ≤ Kraken.Program.size P := by
+    rw [size_eq_sizeBefore]
+    have hm := P.toExecutable.sizeBefore_mono (Nat.succ_le_of_lt hk)
+    rw [Kraken.Executable.sizeBefore_succ (List.toExecutable P) (c := ⟨P[k], lp.size k⟩)
+      (by simp [Kraken.Layout.apply, List.getElem?_mapIdx, List.getElem?_eq_getElem hk])] at hm
+    exact hm
   have hs : P.toExecutable.startAddr = lp.start := rfl
   simp only [pcOf, Kraken.Executable.addrOf, Int64.toInt_add, Int64.toInt_ofNat', hs]
-  have h63 : (P.toExecutable.sizeBefore k : Int) < 2 ^ 63 := by omega
-  rw [Int.bmod_eq_of_le (n := (P.toExecutable.sizeBefore k : Int)) (by omega) (by
-    simp only [Int64.size]; omega)]
-  exact Int.bmod_eq_of_le (by simp; omega) (by omega)
+  generalize lp.start.toInt = a
+  generalize hn : P.toExecutable.sizeBefore k = n at hend ⊢
+  rw [Int.bmod_def, Int.bmod_def]
+  simp only [Int64.size]
+  split <;> split <;> omega
 
 /-- **The image's word at an instruction** is its resolved fragment: where `P` has a 4-byte
 instruction whose fragment resolves at its address to `bs`, `imageWord (image S P)` there is
-`bs`. -/
-theorem image_word (hfit : 0 ≤ lp.start.toInt ∧
-      lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
+`bs`. For any start: the image indexes by the address's offset modulo `2 ^ 64`. -/
+theorem image_word (hsize : Kraken.Program.size P < 2 ^ 64)
     {k : Nat} {d : Instr} {frag : VerifiedAsm.Encode.Fragment Encode.RelocKind}
     {bs : List UInt8} (hk : P[k]? = some (.instr d)) (h4 : lp.instrSize k = 4)
     (he : Encode.encode d = .ok frag) (hr : frag.resolveWith S (pcOf P k) = .ok bs) :
@@ -298,22 +331,19 @@ theorem image_word (hfit : 0 ≤ lp.start.toInt ∧
     split at hd
     · assumption
     · cases hd
+  have hsz : lp.size k = 4 := by simp [Kraken.Layout.size, hk, h4]
   have hc : imageChunk S P k = bs := by
     simp only [imageChunk, hk, resolvedAt, he, hr]
-    rw [show lp.size k = 4 by simp [Kraken.Layout.size, hk, h4]]
+    rw [hsz]
     exact fit_of_length hl
   have hdrop := drop_chunks (imageChunk S P) k 0 P.length hkl
   rw [Nat.zero_add, hc, ← sizeBefore_eq_lenBefore S P k (by omega)] at hdrop
-  have hpc := pcOf_eq P hfit (Nat.le_of_lt hkl)
   have hb : ∀ t : Nat, t < 4 → image S P (pcOf P k + t) = bs[t]! := by
     intro t ht
     have hget : (imageBytes S P)[P.toExecutable.sizeBefore k + t]? = bs[t]? := by
       rw [← List.getElem?_drop, imageBytes, hdrop, List.getElem?_append_left (by omega)]
-    have hle : lp.start.toInt ≤ lp.start.toInt + (P.toExecutable.sizeBefore k : Int) + t := by
-      omega
-    simp only [image, hpc, hle, ↓reduceIte]
-    rw [show (↑lp.start.toInt + ↑(P.toExecutable.sizeBefore k) + ↑t -
-      lp.start.toInt).toNat = P.toExecutable.sizeBefore k + t by omega, hget]
+    simp only [image]
+    rw [image_index P hsize hkl (by omega), hget]
     rw [List.getElem?_eq_getElem (by omega), Option.getD_some, List.getElem!_eq_getElem?_getD,
       List.getElem?_eq_getElem (by omega), Option.getD_some]
   match bs, hl with
@@ -325,11 +355,10 @@ theorem image_word (hfit : 0 ≤ lp.start.toInt ∧
     simp only [imageWord, h0, h1, h2, h3]
 
 /-- **The image-byte match on the decoded unit**: where the decoded unit holds `c` at `i`
-resolved (`Resolved`), and `P`'s instructions are 4 bytes and the unit does not wrap
-(`hfit`), the modelled image matches it (`ImageMatch`): each fragment's resolution is the
-image's word at its place. -/
-theorem imageMatch_decoded (h4 : A64Sized P) (hfit : 0 ≤ lp.start.toInt ∧
-      lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
+resolved (`Resolved`), and `P`'s instructions are 4 bytes and it has fewer than `2 ^ 64` bytes
+(`hsize`, as a well-formed layout has; wherever it starts), the modelled image matches it
+(`ImageMatch`): each fragment's resolution is the image's word at its place. -/
+theorem imageMatch_decoded (h4 : A64Sized P) (hsize : Kraken.Program.size P < 2 ^ 64)
     {i : Nat} {c : Code} (hc : ∀ j (hj : j < c.length), P[i + j]? = some c[j])
     (hW : @Resolved S (decoded S P) (decodedLayout S P) i c) :
     @ImageMatch S (image S P) (decoded S P) (decodedLayout S P) i c := by
@@ -338,10 +367,29 @@ theorem imageMatch_decoded (h4 : A64Sized P) (hfit : 0 ≤ lp.start.toInt ∧
   have hk : P[i + j]? = some (.instr d) := by rw [hc j hj, hcj]
   have hr' : frag.resolveWith S (pcOf P (i + j)) = .ok bs := by
     rw [← pcOf_decoded S P]; exact hr
-  have himg := image_word S P hfit hk (h4 _ _ hk) he hr'
+  have himg := image_word S P hsize hk (h4 _ _ hk) he hr'
   refine ⟨d, frag, hcj, he, ?_, d', ?_, hw⟩
   · rw [pcOf_decoded, himg]; exact hr'
   · rw [pcOf_decoded, himg]; exact hd
+
+/-- **The image-byte match on another image, by linked-word agreement**: an image `img` (the
+linked output's bytes, say) that agrees with `img₀` at the words of `c` (`hagree`), on a unit
+`W` that places `c` where `W₀` does (`hpc`) and holds the decode of `img`'s words there (`hW`),
+has `W₀`'s match. The agreement premise is what a byte comparison of the linked output against
+the modelled image checks. -/
+theorem ImageMatch.of_agree {S : SymMap} {img₀ img : Int → UInt8} {W₀ W : Code}
+    {l₀ : Layout W₀} [Layout W] {i : Nat} {c : Code} (h : ImageMatch S img₀ W₀ i c)
+    (hpc : ∀ j < c.length, pcOf W (i + j) = pcOf W₀ (i + j))
+    (hagree : ∀ j < c.length,
+      imageWord img (pcOf W (i + j)) = imageWord img₀ (pcOf W (i + j)))
+    (hW : ∀ j < c.length, ∀ d',
+      Decode.decodeBytes (imageWord img (pcOf W (i + j))) = some d' →
+      W[i + j]? = some (.instr d')) :
+    ImageMatch S img W i c := by
+  intro j hj
+  obtain ⟨d, frag, hcj, he, hr, d', hd, -⟩ := h j hj
+  rw [← hpc j hj, ← hagree j hj] at hr hd
+  exact ⟨d, frag, hcj, he, hr, d', hd, hW j hj d' hd⟩
 
 end Bytes
 
@@ -352,12 +400,13 @@ section TlsDecoded
 /-- **The TLS image-byte match by construction**: code `c` of TLS words (`TlsWordAt`) at
 index `i` of `P`, each fixup meeting the range theorem's premises at its place (`hsite`), is
 matched by the modelled image in the decoded unit (`ImageMatch`, the premise of
-`address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`). -/
+`address_linked_correct_of_image` and `generalDynamic_linked_runs_of_image`), wherever `P`
+starts. The modelled image, not `ld`'s: `ImageMatch.of_agree` moves it to an image that agrees
+with it at `c`'s words. -/
 theorem tls_imageMatch_decoded (M : LinkModel) (L G : Kraken.Label → Option Int)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (P : Code)
-    [lp : Layout P] (h4 : A64Sized P)
-    (hfit : 0 ≤ lp.start.toInt ∧ lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
-    (i : Nat) (c : Code) (hshape : ∀ j (hj : j < c.length), TlsWordAt c[j])
+    [lw : WellFormedLayout P] (h4 : A64Sized P) (i : Nat) (c : Code)
+    (hshape : ∀ j (hj : j < c.length), TlsWordAt c[j])
     (hc : ∀ j (hj : j < c.length), P[i + j]? = some c[j])
     (hsite : ∀ j (hj : j < c.length) d frag, c[j] = .instr d → Encode.encode d = .ok frag →
       ∀ f ∈ frag.fixups, ∃ x,
@@ -367,7 +416,7 @@ theorem tls_imageMatch_decoded (M : LinkModel) (L G : Kraken.Label → Option In
     @ImageMatch (M.symMap L G) (image (M.symMap L G) P) (decoded (M.symMap L G) P)
       (decodedLayout (M.symMap L G) P) i c := by
   letI := decodedLayout (M.symMap L G) P
-  apply imageMatch_decoded _ P h4 hfit hc
+  apply imageMatch_decoded _ P h4 lw.no_overflow hc
   apply resolved_of_relocs M L G null T _ i c hshape
   · intro j hj d frag hcj he f hf
     have h := hsite j hj d frag hcj he f hf
@@ -379,7 +428,8 @@ theorem tls_imageMatch_decoded (M : LinkModel) (L G : Kraken.Label → Option In
 /-- **`Tls.address`, static models, on the decoded unit**: `address_linked_correct_of_relocs`
 with the unit the decode of the access's own unit `P` (`decoded`), so the image premise holds
 by construction. What is left are the range theorem's per-fixup premises (`hsite`, the link's
-`ld` check) at the code's places in `P`. -/
+`ld` check) at the code's places in `P`. This is the modelled link (see the module
+documentation, "Scope"): it does not say that `ld`'s output holds these words. -/
 theorem address_linked_correct_decoded (M : LinkModel) (cm : CodeModel) (syms : List Symbol)
     (sym : Kraken.Label) (dst tmp : XReg) (iePic : Bool)
     (hm : (Tls.access cm syms sym dst tmp iePic).model = .localExec ∨
@@ -422,7 +472,9 @@ theorem address_linked_correct_decoded (M : LinkModel) (cm : CodeModel) (syms : 
   exact h
 
 /-- **The descriptor call, on the decoded unit**: `generalDynamic_linked_runs_of_relocs` with
-the image premise by construction, as in `address_linked_correct_decoded`. -/
+the image premise by construction, as in `address_linked_correct_decoded`. The modelled link
+only: `ld` may relax the descriptor (its `add` and `blr` to `nop`s), which the decoded unit does
+not model. -/
 theorem generalDynamic_linked_runs_decoded (M : LinkModel) (L G : Kraken.Label → Option Int)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int)
     (sym : Kraken.Label) (dst : XReg) (P : Code) [WellFormedLayout P] (h4 : A64Layout P)

@@ -2969,6 +2969,27 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **The byte bridges' premises from a checked program (milestone 20, step 20.20a, A4b).**
+  Additive: no existing statement changes. The structural checker's label scan is a fold
+  (`Check.labelDefs`, `labelStep`), with the same errors at the same positions.
+  - New: `AArch64Asm.Layout.Facts`, what the section layout computes (`offset_succ`,
+    `offset_zero` with `entryStart`, `labels_of_fresh`, `end_le_size`); `labelDefs_nodup` and
+    `Program.label_unique` (a checked program defines each label once).
+  - New: `AArch64Asm.Link.Image`, the modelled image `image S P` (indexed by the address's
+    offset modulo `2 ^ 64`, so a unit placed across the signed boundary is covered) and the
+    decoded unit `decoded S P`, with `imageMatch_decoded`, `tls_imageMatch_decoded`,
+    `ImageMatch.of_agree`, `address_linked_correct_decoded` and
+    `generalDynamic_linked_runs_decoded`.
+  - New: `AArch64Asm.Link.Checked`, the link unit of a checked section entry (`sectionUnit`,
+    laid out from the entry's start `entryOffset`; `sectionWF`, `a64_unit`,
+    `CheckedProgram.label_at`), and on it `address_linked_correct_checked`,
+    `generalDynamic_linked_runs_checked` and `tls_imageMatch_checked` (every base).
+  - **Scope.** These theorems are about the modelled link (`LinkModel`), unrelaxed, not GNU
+    `ld`'s output, which can rewrite the TLS sequences (docs/ASM-aarch64.md, "Thread-local
+    access"). The model's agreement with `ld`'s output stays a tested boundary (the TLS harness,
+    `tests/aarch64/tls/check_tls.py link`; the link oracle). The ELF-facing forms,
+    `address_linked_correct_agree` and `generalDynamic_linked_runs_agree`, take it as a premise:
+    the linked image's words at the access are the modelled image's.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
