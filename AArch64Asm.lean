@@ -61,4 +61,7 @@ public import AArch64Asm.Call.Properties
 public import AArch64Asm.Call.Varargs
 public import AArch64Asm.Atomic.Vocab
 public import AArch64Asm.Atomic.Lib
+public import AArch64Asm.Link.LibAtomic
 public import AArch64Asm.Atomic.Code
+public import AArch64Asm.Atomic.Cell
+public import AArch64Asm.Atomic.Retry

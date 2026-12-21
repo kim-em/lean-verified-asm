@@ -65,6 +65,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
+| `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry` | the atomic blocks' cells and the exclusive retry loops' proof technique (see "Atomic proofs") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
@@ -2612,6 +2613,9 @@ and the oracle does not.
   executable semantics from random states, compared with the formulas the lemmas state (not
   every case of every lemma: its `ubfm` runs, for one, use only the `lsl` alias), `writesSp`
   against the semantics, and selected lemmas applied to small programs (see "Results, terminal fragments and the stepping lemmas");
+* `tests/A64AtomicStepTests.lean` and `tests/A64Directed.lean`: an exclusive retry loop proved
+  `Progressing`, the atomic `Interp` lemmas at 20.15's directives, and directed runs with the
+  store-exclusives' outcomes given (see "Atomic proofs");
 * `tests/A64BlockTests.lean`, `tests/A64BuiltinTests.lean` and `tests/A64JumpTests.lean`: the
   building blocks' text, refusals, aliasing and clobbers, `check` under every code model, and
   runs in Kraken's executable semantics against independent models (every read and write
@@ -4629,6 +4633,34 @@ A1–A5 ([`KRAKEN.md`](KRAKEN.md), "Kraken gaps found by the AArch64 feasibility
 (milestone 14)"). The floating-point form of the pool load (`ldr dN`) waits on the SIMD and FP
 registers of milestone 18.
 
+## Atomic proofs
+
+Milestone 20, step 20.14, gives the atomic blocks' proofs their instructions, cells and loop rule.
+
+* **The instructions** (`AArch64Asm.Step`, its atomic section): an `Interp` equation and a
+  `Step` lemma for each ordered, exclusive and FEAT_LSE access, `clrex`, `dmb`, and the data
+  processing the blocks use. Each access takes its address untagged (`tagged A = false`),
+  aligned (`Aligned A n`), and its bytes framed off. A store-exclusive whose reservation
+  matches exactly (`Reserved`) takes its bytes not UNKNOWN as well (`Known`): it passes
+  (`passSt`, status 0, its bytes stored and erased from `unknownMem`) or fails (`failSt`,
+  status 1), Kraken's labelled choice taken after the address checks and before the write
+  permission. With the monitor open it fails (`*_open`).
+* **Cells** (`AArch64Asm.Atomic.Cell`): `Cell w A v`, the `w.bytes` little-endian bytes of `v` at
+  `A`, with the value a load reads (`cell_val`), a store (`cell_store`), and a 16-byte cell as two
+  8-byte ones (`cell128_split`).
+* **Retry loops** (`AArch64Asm.Atomic.Retry`): a loop that retries a store-exclusive is
+  `Progressing` under the rely that the store-exclusives fail only finitely often. Its proof is a
+  guarded budgeted run (`Seg`), stepped by `SegStep.next`, `jump`, `label`, `cond` and the
+  store-exclusives (`SegStep.stxr` and its seven siblings: the pass at the same budget, the
+  failure at one less). `retry_eventually` closes the loop on the budget, and
+  `ProgressingAt.ofBudget` gives the contract. The budget transport is generic
+  (`VerifiedAsm.Always.budget_at`, `budget_anti`). `store_sees_reservation` carries `Reserved`
+  from the load-exclusive (`ldxr_reserved`, `ldxp_reserved`) across a window that keeps the
+  monitor and the base register.
+
+A block that emits an exclusive pair needs its address untagged, on every path through it: Kraken
+does not model an exclusive through a tagged pointer.
+
 ## libatomic calls
 
 `AArch64Asm.Atomic.Lib` (milestone 20, step 20.19a) emits calls to libatomic's generic entry
@@ -4667,7 +4699,7 @@ lists, characterised by `libCall_isOk_iff`.
   9- to 15-byte `__atomic_load` whose object fits an aligned 16-byte word through its 16-byte
   path, which on baseline Armv8-A writes the word back with `stxp`. So the object of every
   generic load must be in writable memory; Kraken has no page permissions, and the load
-  contract carries this as an assumption.
+  contract (`Link.LoadRet`) carries this as an assumption, with the object owned.
 * **What `libCall` refuses statically**, beyond sizes and orders: buffers on the same base less
   than `n` apart, an `sp`-based buffer below `sp`, `k` buffers of `n` bytes with
   `k · n > 2^56`, which cannot all be disjoint in the untagged address space, and buffers on
@@ -4677,6 +4709,85 @@ lists, characterised by `libCall_isOk_iff`.
   left to the premise above, so an accepted call may have no state satisfying it; and
   displacements are compared as integers, so a layout that fits only because the 64-bit
   address addition wraps is refused.
+
+**The call boundary** (`AArch64Asm.Link.LibAtomic`, step 20.19b, the counterpart of
+`X86Asm.Link.LibAtomic`). The call runs into code outside the unit, so, like the TLS descriptor
+call, it is proved at the call boundary:
+
+* `Link.libCall_through`: from the state `s` before the setup, the setup and the linked `bl`
+  (`Link.call_correct`, with the site's `Call26At` and `Veneer`) reach the entry point `a` in a
+  state `LibEntry`: `AAPCS64.Call`, the argument registers holding the arguments, and everything
+  else as in `s` but `x16`, `x17`, `x30` and NZCV. Every return the AAPCS64 part of a contract
+  allows (`LibRet`) is back in the caller after the `bl` (`LibBack`).
+* `load_through`, `store_through`, `exchange_through` and `cas_through`: every return meeting
+  the entry point's contract (`LoadRet`, `StoreRet`, `ExchangeRet`, `CasRet`, stated with the
+  entry's argument registers) leaves the caller's buffers as the operation specifies, in terms
+  of `s`. The contracts are premises of the inner implication only: the theorems hold whatever
+  libatomic does. That GCC's libatomic meets them is tested (20.20b), not proved. The
+  `*_exists` theorems show each contract can be met from every entry the call reaches, so no
+  implication is vacuous. Tests instantiate `cas_through` end to end, with both flag
+  outcomes and two calls in a row, and `load_through` for a 3-byte load in which every part of
+  the frame is non-empty and UNKNOWN memory lies right after the padding.
+* **The clobbers** (`libClobbers`) are `x0`–`x18` (`x18` is caller-saved on Linux), `x30`,
+  NZCV and the exclusive monitor, which is unconstrained at the return. The flag is
+  `RetFlag`, the low byte of `w0`.
+* **The UNKNOWN bytes are unchanged**, and no byte is both known and UNKNOWN before and after
+  (`MemApart`, a premise beside `BuffersOk`, not part of it). Kraken makes bytes UNKNOWN only
+  at a store-exclusive whose reservation is not its exact access (address, size, pair and
+  TagChecked), and every store-exclusive libatomic executes follows its own load-exclusive; and
+  it erases an UNKNOWN byte only by storing to it. So the contract is required only of a callee
+  whose write footprint is known memory at the entry. Only the atomic object's access is ever
+  widened; the expected, desired, value and result buffers are copied exactly. The object's
+  footprint (`WideSpan`) follows GCC's libatomic (GCC 15.2.0 `libatomic/gload.c`, the macro
+  `LARGER(N)` at lines 58–65 and the size switch of `libat_load` at lines 74–90, and the same
+  switch in `gstore.c`, `gexch.c` and `gcas.c`). An aligned access of 1, 2, 4, 8 or 16 bytes is
+  exact. Otherwise an object of fewer than 16 bytes is accessed as the first aligned word that
+  holds all of it among the widths the entry point supports in the library's build, tried in
+  order (`widenWidth`, with the widths `LibRuntime.widths op`): with 4, 8 and 16, a 3-byte object
+  at a multiple of 4 is read and written as its 4-byte word, so the padding is the one byte up
+  to `obj + 4`, and a 9-byte object inside an aligned 16-byte word is an `ldxp`/`stxp` of that
+  word. Every other call, including every call of 17 bytes or more, takes libatomic's lock and
+  copies exactly, so its footprint is the object alone and the padding may be empty
+  (`PadOk.of_not_widens`, `PadOk.of_size`). The widths depend on the entry point and the build:
+  in Ubuntu's AArch64 GCC 15.2.0 build an aligned 12-byte load uses the 16-byte helper, while a
+  store, an exchange or a compare-exchange of it takes the lock. `gcc15Widths` (a load tries 4,
+  8 and 16; the others 4 and 8) is our reading of that build, an assumption, not a fact. Step
+  20.20b must measure the widths and confirm this case split against the real library. The
+  tests hold for every build they can, under a stated condition on the widths
+  (`CasWidths`, `LoadWidths`), which `gcc15Widths` meets.
+* **The runtime** is a parameter, `LibRuntime`: its stack use; its whole footprint outside the
+  stack, the buffers and the object's padding, everything it reads or writes there, held at the
+  entry (the lock table,
+  initialised and with no lock held, the C library state its locking reads and writes, including
+  the thread's descriptor, which `pthread_mutex_lock` reads for the thread's `tid`, and the
+  relocated GOTs, with libatomic's own PLT slots already bound); the thread pointer `tp`
+  through which the C library finds that descriptor; and the widths each entry point tries
+  (`widths`). `LibReady` is required where a contract is
+  applied: the stack allowance `A` covers the runtime's, every byte of the object's `WideSpan`
+  for the entry point's widths is in a buffer or in the padding `pd` (`PadOk`), and
+  `TPIDR_EL0 = tp`, which every call
+  preserves. Every contract's memory is the buffers, then
+  `Eq pd ⋆ (rt.state ⋆ F)`: the padding exactly, framed apart from the buffers, the reservation,
+  the runtime's private memory and the caller's frame `F`, and returned unchanged, so the
+  caller meets `LibReady` for its next call from the last one's result (a test makes two calls
+  in a row). **`rt.state` is an invariant**: it holds again at every return, of whatever bytes
+  the runtime leaves there (its lock words, the C library's bookkeeping), and the contracts do
+  not say those bytes come back as they were. The bytes kept exactly are those framed by
+  equality: `pd`, `F` where the caller states it as an equality, the UNKNOWN bytes, and the
+  buffers other than the outputs the operation writes. Where it widens, the caller owns the padding because libatomic really does touch
+  it. The padding is not part of `rt.state`. Separation makes every contract's five parts, the
+  reservation, the buffers, `pd`, `rt.state` and `F`, pairwise disjoint by definition, with the
+  memory exactly their union (`frame_parts`, `LibRet.frame`), and the 3-byte load test meets a
+  contract with each of them non-empty. `LibRuntime`'s fields are parameters; step 20.20b must
+  measure them for GCC's libatomic (the stack an entry point uses, the memory it reads or
+  writes outside the stack, the buffers and the padding, reads as well as writes, and the
+  widths each entry point widens to).
+* **Applying it to a linked image** needs what `Link.call_correct` documents. The site target
+  `T` is the one decoded from the linked `bl`. `Veneer` must model the routing taken: a direct
+  `bl`, a linker veneer, or a PLT entry whose slot is already resolved (`-z now`, or after the
+  first call), not a lazy first call, which runs the dynamic linker's resolver, and not a PAC
+  PLT. With a canonical PLT binding in a non-PIC executable, `a` is the stub (`Veneer.refl`),
+  and the stub followed by the function is the callee that must meet the contract from `a`.
 
 ## Inline atomic blocks
 

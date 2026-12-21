@@ -840,7 +840,9 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   - `Guarantee.seq` and `Guarantee.always_then` compose, with the continuation chosen from the
     exit state. `Guarantee.lift` lifts along `Embeds` (equal effects at the part's addresses,
     from L1 for a label-closed part).
-  - `AllB` and `Guarantee.ofBudget` count failures against a budget.
+  - `AllB` and `Guarantee.ofBudget` count failures against a budget. `Always.budget_at` steps
+    a guarded budgeted run at one directive (from L3), and `Always.budget_anti` lowers its
+    budget, for a final predicate closed under that (`DownClosed`).
   - `ProgressingAt M R W i` is a unit's guarantee from directive `i`, and `Progressing M G` a
     fragment whose contract is it, for every resolver meeting `req`. It has `ofBudget`, `at`,
     `atConfined`, `seq`, `phase_default`, `seqEmpty`, `weaken` and `comap`.
