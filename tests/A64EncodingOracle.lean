@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import AArch64Asm.Check
 import AArch64Asm.Program.AArch64
 import AArch64Asm.Decode.Normalise
+import AArch64Asm.Decode.Inverse.AtomicClass
 import Kraken.AArch64.Print
 
 /-!
@@ -19,7 +20,8 @@ produces instructions (Kraken `Instr`s) at every
 operand boundary, on both sides of it, systematically and at random (seeded). The ordered,
 exclusive and atomic accesses and the barriers (step 20.5's forms) are a fixed roster of
 directed cases instead (`roster`, `genAtomic`), the same in both modes, each with its expected
-verdict (`Expect`); their exhaustive claims are left to Lean theorems (step 20.6b). Each sample is
+verdict (`Expect`); their exhaustive claims are Lean theorems
+(`AArch64Asm.Decode.Inverse.AtomicClass`, step 20.6b). Each sample is
 printed with the repository's printer (`AArch64.printInstr`: Kraken's text, or the word of a
 form GNU `as` refuses under `--fatal-warnings`), or with an explicit spelling (the
 hexadecimal and negative spellings of logical immediates), and the checker
@@ -52,10 +54,9 @@ hexadecimal and negative spellings of logical immediates), and the checker
   features, in every order and with repeats), the checker must refuse each gated form, and
   every accepted roster case, exactly when the list lacks the feature it needs
   (`neededFeature`, `gatingFailure`), and otherwise give the word it gives with every feature.
-  And every word the decoder accepts, anywhere here (the roster's words and the whole
-  classes), must come back from the checker, one word and no fixup, under exactly
-  the lists with the feature its reading needs, and be refused as `featureDisabled` under
-  the others (`roundTripFailure`).
+  And every roster word the decoder accepts must come back from the checker, one word and no
+  fixup, under exactly the lists with the feature its reading needs, and be refused as
+  `featureDisabled` under the others (`roundTripFailure`).
 * **printed as their word**: the accepted samples `AArch64.printInstr` writes as `.inst`, with
   Kraken's text in a comment (the roster's `Expect.inst` cases, the single store-exclusives
   with status `wzr` and base `sp`). `as` must warn of that text (`instDiag`) and, without
@@ -78,8 +79,14 @@ hexadecimal and negative spellings of logical immediates), and the checker
 * **Lean fixtures**: the decoder on every word a review cited and on the dispatch neighbours,
   and the checker on the cited feature and operand cases, by kernel `decide` (`example`s), and
   the roster's completeness and the printer's `.inst` predicate (`#guard`), at build time.
-* **whole classes**: every word of the barrier class (4096) and of the `casp` class (2 ^ 18),
-  which the decoder must read as the Arm ARM says, checked in Lean (`exhaustiveFailures`).
+
+The whole classes (every word of the exclusive and barrier classes and of the integer slice
+of the atomic-memory class, `VR = 0`, and every typed instruction of these forms) are not
+sampled: `AArch64Asm.Decode.Inverse.AtomicClass`
+proves the decoder and the checker on them against the Arm ARM's tables
+(`AArch64Asm.Decode.Spec.Atomic`). This file imports that module, and its Lean fixtures name
+the class theorems (`classTheorems`), so building `a64-encoding-oracle` (as
+`tests/aarch64/encoding-oracle.sh` does) checks those proofs too.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
@@ -88,8 +95,7 @@ Every instance is one 4-byte word, so `as`'s layout and ours are the same. The s
   latter (`gated-F-on.bin`), `inst.s` and `inst-words.s` (the samples printed as their word:
   their comments' mnemonics and their words), `unpredictable.s`, `boundary.s`, `link.s` and
   `link-args.txt` (`ld`'s arguments for the far samples), and fails (1) if the checker gives a
-  roster case another verdict, gates a sample wrongly, refuses a far sample, or misreads a word
-  of the whole classes.
+  roster case another verdict, gates a sample wrongly, or refuses a far sample.
 * `compare MODE SEED DIR` reads `as`'s output for `cases.s` (`text.bin`, the `.text` bytes;
   `syms.txt`, `nm`; `relocs.txt`, `readelf -rW`), checks every accepted sample, and writes
   `ours.s`: our words as `.inst 0x…` (so that `as` maps them as code, `$x`) with our remaining
@@ -917,8 +923,7 @@ def genTls (m : Mode) : Gen Unit := do
 
 A fixed roster of directed cases (`roster`), each with its expected verdict (`Expect`), the
 same in both modes: no random or systematic sampling. The exhaustive claims about these forms
-are Lean's (step 20.6b); until they land, `exhaustiveFailures` checks the barrier class and the
-`casp` class word by word. -/
+are Lean's (`AArch64Asm.Decode.Inverse.AtomicClass`, step 20.6b). -/
 
 /-- The address `[Xn|SP]` of register `n` (31 is `sp`). -/
 def base (n : Nat) : BaseAddrExpr := ⟨rs .W64 n⟩
@@ -1746,28 +1751,6 @@ def exclOverlap : Instr → Option Bool
   | ⟨_, .LDXP t t2 _⟩ | ⟨_, .LDAXP t t2 _⟩ => some (zrNo t == zrNo t2)
   | _ => none
 
-/-- The register slots of a form of step 20.5, in the order of the Arm ARM's syntax: the
-numbers of `s` (and `casp`'s `s2`), `t`, `t2` and the base `n`, where it has
-them. -/
-def slotRegs : Instr → Option (List Nat)
-  | ⟨_, .LDAR t a⟩ | ⟨_, .LDARB t a⟩ | ⟨_, .LDARH t a⟩ | ⟨_, .LDAPR t a⟩ | ⟨_, .LDAPRB t a⟩
-  | ⟨_, .LDAPRH t a⟩ | ⟨_, .STLR t a⟩ | ⟨_, .STLRB t a⟩ | ⟨_, .STLRH t a⟩ | ⟨_, .LDXR t a⟩
-  | ⟨_, .LDXRB t a⟩ | ⟨_, .LDXRH t a⟩ | ⟨_, .LDAXR t a⟩ | ⟨_, .LDAXRB t a⟩
-  | ⟨_, .LDAXRH t a⟩ => some [zrNo t, spNo a.base]
-  | ⟨_, .STXR s t a⟩ | ⟨_, .STXRB s t a⟩ | ⟨_, .STXRH s t a⟩ | ⟨_, .STLXR s t a⟩
-  | ⟨_, .STLXRB s t a⟩ | ⟨_, .STLXRH s t a⟩ => some [zrNo s, zrNo t, spNo a.base]
-  | ⟨_, .LDXP t t2 a⟩ | ⟨_, .LDAXP t t2 a⟩ => some [zrNo t, zrNo t2, spNo a.base]
-  | ⟨_, .STXP s t t2 a⟩ | ⟨_, .STLXP s t t2 a⟩ => some [zrNo s, zrNo t, zrNo t2, spNo a.base]
-  | ⟨_, .ATOMIC _ _ s t a⟩ | ⟨_, .ATOMICB _ _ s t a⟩ | ⟨_, .ATOMICH _ _ s t a⟩
-  | ⟨_, .CAS _ s t a⟩ | ⟨_, .CASB _ s t a⟩ | ⟨_, .CASH _ s t a⟩ => some [zrNo s, zrNo t, spNo a.base]
-  | ⟨_, .CASP _ s s2 t t2 a⟩ => some [zrNo s, zrNo s2, zrNo t, zrNo t2, spNo a.base]
-  | _ => none
-
-/-- `casp`'s two pairs' register numbers. -/
-def caspPairsOf : Instr → Option ((Nat × Nat) × (Nat × Nat))
-  | ⟨_, .CASP _ s s2 t t2 _⟩ => some ((zrNo s, zrNo s2), (zrNo t, zrNo t2))
-  | _ => none
-
 /-- Whether a store-exclusive is the permitted one GNU `as` warns of: status `wzr`, base `sp`,
 stored register not the zero register (so not an overlap), which the printer must print as its
 word. -/
@@ -1775,12 +1758,6 @@ def statusZrSp : Instr → Bool
   | ⟨_, .STXR s t a⟩ | ⟨_, .STXRB s t a⟩ | ⟨_, .STXRH s t a⟩ | ⟨_, .STLXR s t a⟩
   | ⟨_, .STLXRB s t a⟩ | ⟨_, .STLXRH s t a⟩ => zrNo s == 31 && spNo a.base == 31 && zrNo t != 31
   | _ => false
-
-/-- `dmb`'s option of a `CRm` value, by the Arm ARM's table (`none`: no name, 0, 4, 8, 12). -/
-def crmOption : Nat → Option BarrierOp
-  | 1 => some .OSHLD | 2 => some .OSHST | 3 => some .OSH | 5 => some .NSHLD | 6 => some .NSHST
-  | 7 => some .NSH | 9 => some .ISHLD | 10 => some .ISHST | 11 => some .ISH | 13 => some .LD
-  | 14 => some .ST | 15 => some .SY | _ => none
 
 /-- Why the decoder's reading `d` of word `w` does not round-trip, if it does not: under every
 feature list (`featureLists`), the checker must give `w` back for it (one word, no fixup)
@@ -1800,54 +1777,6 @@ def roundTripFailure (w : Nat) (d : Instr) : Option String := Id.run do
       unless a.fixups.isEmpty && a.bytes == le4 w do
         return some s!"decodes to {Print.instr d}, which encodes to {hexDigits (readLe a.bytes)} with {fs}"
   return none
-
-/-- Why the decoder's reading `d` of word `w` is wrong, if it is: it must be form `f`, and the
-checker must give `w` back for it (one word, no fixup). -/
-def readingFailure (w : Nat) (f : Form) (d : Instr) : Option String :=
-  if Form.ofInstr d != some f then some s!"decodes to {Print.instr d}, not {reprStr f}"
-  else roundTripFailure w d
-
-/-- Every word of the classes of step 20.5's forms small enough to check whole (their variable
-space at most about 2 ^ 20), against the decoder, in Lean, with no tool: the "Barriers" class
-`11010101000000110011 CRm op2 Rt` (4096 words), which the decoder must accept exactly as
-`dmb` with a named option (`op2 = 101`, `Rt = 11111`, `crmOption`) and as `clrex` (`CRm =
-1111`, `op2 = 010`, `Rt = 11111`); and `casp`, `0 sz 001000 0 L 1 Rs o0 11111 Rn Rt` (2 ^ 18
-words), which it must accept exactly when `Rs` and `Rt` are even, as `casp` of width `sz`
-with the ordering of `L` and `o0`, the pairs from `Rs` and `Rt` and base `Rn`. Step 20.6b's
-class theorems replace it. The failures, and how many words. -/
-def exhaustiveFailures : Array String × Nat := Id.run do
-  let mut out : Array String := #[]
-  let mut n := 0
-  for v in [0:4096] do
-    let w := 0xd5033000 ||| v
-    n := n + 1
-    let (crm, op2, rt) := ((v >>> 8) % 16, (v >>> 5) % 8, v % 32)
-    let want : Option Form :=
-      if op2 == 5 && rt == 31 then (crmOption crm).map .dmb
-      else if w == 0xd5033f5f then some .clrex else none
-    match want, AArch64Asm.Decode.decodeBytes (le4 w) with
-    | none, some d => out := out.push s!"{hexDigits w}: a barrier-class word outside dmb and clrex, decoded as {Print.instr d}"
-    | some f, none => out := out.push s!"{hexDigits w}: {reprStr f}, refused"
-    | some f, some d => if let some why := readingFailure w f d then out := out.push s!"{hexDigits w}: {why}"
-    | none, none => pure ()
-  for v in [0:2 ^ 18] do
-    let (rt, rn, o0, rs, l, sz) := (v % 32, (v >>> 5) % 32, (v >>> 10) % 2, (v >>> 11) % 32,
-      (v >>> 16) % 2, (v >>> 17) % 2)
-    let w := (sz <<< 30) ||| 0x08200000 ||| (l <<< 22) ||| (rs <<< 16) ||| (o0 <<< 15) |||
-      (31 <<< 10) ||| (rn <<< 5) ||| rt
-    n := n + 1
-    let o : AtomicOrder := match l, o0 with
-      | 0, 0 => .plain | 1, 0 => .acquire | 0, _ => .release | _, _ => .acquireRelease
-    let wd : RegWidth := if sz == 1 then .W64 else .W32
-    match rs % 2 == 0 && rt % 2 == 0, AArch64Asm.Decode.decodeBytes (le4 w) with
-    | false, some d => out := out.push s!"{hexDigits w}: a casp with an odd first register, decoded as {Print.instr d}"
-    | true, none => out := out.push s!"{hexDigits w}: a valid casp, refused"
-    | true, some d =>
-      if let some why := readingFailure w (.casp o wd) d then out := out.push s!"{hexDigits w}: {why}"
-      else if caspPairsOf d != some ((rs, rs + 1), (rt, rt + 1)) || (slotRegs d).bind (·.getLast?) != some rn then
-        out := out.push s!"{hexDigits w}: decodes to {Print.instr d}, not the pairs from {rs} and {rt} at base {rn}"
-    | false, none => pure ()
-  return (out, n)
 
 /-- The feature-gated samples, with their feature: FEAT_PAuth's authenticated returns, and every
 accepted roster case whose constructor needs a feature (`neededFeature`). `as` must reject each
@@ -1873,7 +1802,16 @@ def unpredictable (is : Array Inst) : Array Inst :=
 L1: the decoder on every word a review cited and on the dispatch neighbours, by kernel
 `decide`. L2: the checker's verdict and error constructor on the cited feature and operand
 cases, by kernel `decide`. L3: the roster's completeness, the regression set and the printer's
-`.inst` predicate, by `#guard`. -/
+`.inst` predicate, by `#guard`. The class theorems that replace the exhaustive gate are named
+here (`classTheorems`), so the oracle's build depends on their proofs. -/
+
+open AArch64Asm.Decode.Inverse.AtomicClass in
+/-- The class theorems of step 20.6b, which the oracle no longer checks word by word: naming
+them makes `a64-encoding-oracle` depend on `AArch64Asm.Decode.Inverse.AtomicClass`. -/
+theorem classTheorems : True := by
+  have := @decodeNat_exclClass; have := @decodeNat_lseClass; have := @decodeNat_barrierClass
+  have := @decoded_spec; have := @checkInstr_decoded; have := @checkInstr_ok_spec
+  trivial
 
 /-- L1, the words the decoder must refuse. -/
 def l1Refused : List Nat := [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd503305f,
@@ -1888,6 +1826,7 @@ example : ∀ w ∈ l1Refused, decodeNat w = none := by decide
 def l1Reads : List (Nat × Instr) := [(0xf8bfc2cc, ⟨.W64, .LDAPR (xr 12) (base 22)⟩),
     (0xf8bfc3e8, ⟨.W64, .LDAPR (xr 8) (base 31)⟩),
     (0x88a07c81, ⟨.W32, .CAS .plain (wr 0) (wr 1) (base 4)⟩), (0x48227d04, caspX 2 3 4 5 8),
+    (0x48347c82, caspX 20 21 2 3 4),
     (0x48a27d04, ⟨.W32, .CASH .plain (wr 2) (wr 4) (base 8)⟩),
     (0xf8bfcacc, ⟨.W64, .PRFM .plil3keep ⟨rs .W64 22, .reg ⟨⟨.W32, rz .W32 31⟩, ⟨.SXTW, .E0⟩⟩⟩⟩),
     (0xd5033bbf, ⟨.W64, .DMB .ISH⟩), (0xd5033f5f, ⟨.W64, .CLREX⟩),
@@ -1935,13 +1874,13 @@ def citedTexts : List String :=
    "stxr wzr, x3, [sp]", "cash w2, w4, [x8]", "casp x3, x4, x6, x7, [x3]",
    "prfm plil3keep, [x22, wzr, sxtw #0]", "ldsmax w0, w1, [x2]"]
 
-/-- Every raw word a review cited (rounds 1 to 21): each is an L1 word, or the word of an
-accepted roster case. -/
+/-- Every raw word a review cited (rounds 1 to 21, and round 1 of step 20.6b): each is an L1
+word, or the word of an accepted roster case. -/
 def citedWords : List Nat :=
   [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd5033b9f, 0xd503309f,
    0x483f7ffc, 0xd503309e, 0x88a00081, 0xf8a0c080, 0xf8a0c000, 0xf8bfc2cc, 0xc8df83ff,
    0xc81f03e2, 0xc8c083df, 0xc8007c01, 0x482500a4, 0xc8df03ff, 0xc81f03e3, 0x48a20104,
-   0x483f7bfc, 0x48227d04, 0xf8bfcacc, 0x483e7fde, 0xd503305f]
+   0x483f7bfc, 0x48227d04, 0xf8bfcacc, 0x483e7fde, 0xd503305f, 0x48347c82]
 
 /-- The words Ubuntu's 2.42 `objdump` aborts on, which no roster word may be. -/
 def abortWords : List Nat := [0xdd8339bf, 0xdd833abf, 0xdd833bbf, 0xddc339bf, 0xddc33abf, 0xddc33bbf]
@@ -2073,11 +2012,6 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- to their words (`boundary.bin`, checked in `refusals`).
   IO.FS.writeFile (dir / "boundary.s") (header ++ String.join (boundaryLiterals.map fun (t, _, _) =>
     s!"\t{t}\n"))
-  -- The classes small enough to check whole (`exhaustiveFailures`).
-  let (exFails, exN) := exhaustiveFailures
-  for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
-  unless exFails.isEmpty do fail := 1
-  IO.println s!"a64-encoding-oracle: the decoder reads all {exN} words of the barrier and casp classes as the Arm ARM says ({exFails.size} failures)"
   -- The refused exclusives (`unpredictable`): `as` must warn of each, and, without
   -- `--fatal-warnings`, give words the decoder refuses (`refusals`).
   IO.FS.writeFile (dir / "unpredictable.s") (header ++ String.join ((unpredictable is).toList.map
