@@ -22,8 +22,9 @@
 #   the matched relaxed controls mp.plain@baseline (str; str / ldr; ldr), first in the MP batch,
 #   and sb.plain@baseline (str; ldr), first in the SB batch, each on its batch's CPU pair.
 # Settings (docs/ASM-aarch64.md): K 4096, a shuffled order with stride 31, reader warm-up,
-# 64-byte lines; the reader delay 0:256 for MP and 0:0 for SB. Before the batches, litmus.c's
-# known-answer passes run every kernel and the tally single-threaded (litmus.c, `known`).
+# 64-byte lines; the reader delay 0:256 for MP and 0:0 for SB. Before each test's rounds, in the
+# same engine process, litmus.c's known-answer passes run its kernels and the tally
+# single-threaded (litmus.c, `known`).
 # Acceptance (natively): every case and control exactly one result of exactly N = 2^20
 # instances (2^12 under QEMU), its histogram summing to N, within its deadline, from this run
 # (a fresh directory). A case passes with no forbidden outcome (MP 1 0, SB 0 0)
@@ -33,11 +34,12 @@
 # LRCPC) the run is a smoke test: the known answers and complete results, no ordering verdict.
 # Required cases: all of the roster. Natively a case whose feature /proc/cpuinfo lacks
 # (`atomics` for @lse, `lrcpc` for @rcpc) is NOT RUN, which is not evidence.
-# Timeouts: 120 s per case or control (litmus.c -t), and 120 s per test plus 60 per batch.
+# Timeouts: 120 s per case or control (litmus.c -t), each its own engine process, which
+# `timeout` stops at 150 s (a round that never returns); either is not evidence.
 # Exit status: 0 pass; 4 a verdict failed (a forbidden outcome, an insensitive SB control, a
 # known-answer pass); 3 not evidence (a missing, partial or short result, a missing control, a
 # feature not run, a timeout, a round not evidence), which wins over 4 (both are reported),
-# except for a batch whose known answers failed, which ran nothing; 2 usage or harness error.
+# except for a case whose known answers failed, which ran nothing; 2 usage or harness error.
 # Fixtures (`litmus.sh fixtures`): each runs this launcher with LITMUS_FIXTURES=1 and one input,
 # and requires its verdict line and exit status. LITMUS_RESULTS_FIXTURE="CASE:FILE ..." replaces
 # each CASE's result with FILE's lines: `forbidden` (a forbidden outcome, sensitive control: 4),
@@ -46,7 +48,8 @@
 # summary line), `short` (a short
 # count: 3), `nocontrol` (the MP control's result removed: 3). LITMUS_KERNEL_FIXTURE=reader:
 # `kernel`, mp.sl@baseline's reader visiting instance K-1-j at step j: known-answer pass 3, 4.
-# The first four need the ordering verdict and run natively only.
+# The first four need the ordering verdict and run natively only. The children's summary lines
+# go to stdout only, never to GITHUB_STEP_SUMMARY.
 # Trusted base: this launcher and the generator (outside the proved blocks: the kernels' loop);
 # the project's printer, GNU as and ld, GCC for litmus.c; litmus.c (the round protocol,
 # sched_setaffinity, the visiting order, the tally); the Linux scheduler and the CPU or QEMU.
@@ -87,7 +90,7 @@ if [ "${1:-}" = fixtures ]; then
   while IFS='|' read -r f nat want re rfix kfix; do
     if [ "$nat" = 1 ] && [ $target != native ]; then say "fixture $f: not run under QEMU (no ordering verdict)"; continue; fi
     rf=""; for p in $rfix; do rf+=" ${p%%:*}:$fx/${p#*:}"; done
-    out=$(LITMUS_FIXTURES=1 LITMUS_RESULTS_FIXTURE="$rf" LITMUS_KERNEL_FIXTURE="$kfix" "$self" < /dev/null 2>&1); s=$?
+    out=$(LITMUS_FIXTURES=1 LITMUS_RESULTS_FIXTURE="$rf" LITMUS_KERNEL_FIXTURE="$kfix" env -u GITHUB_STEP_SUMMARY "$self" < /dev/null 2>&1); s=$?
     if [ "$s" = "$want" ] && grep -qE -- "$re" <<< "$out"; then say "fixture $f: exit $s, $(grep -m1 -E -- "$re" <<< "$out")"
     else say "fixture $f: FAILED: exit $s (want $want), verdict /$re/ $(grep -cE -- "$re" <<< "$out") times"; tail -5 <<< "$out"; st=4; fi
   done <<EOF
@@ -142,18 +145,22 @@ else
   ex+=(-cpu neoverse-n1)
   say "QEMU: $("${ex[0]}" --version | head -1), -cpu neoverse-n1; a smoke run, no ordering verdict"
 fi
-# batch DELAY CONTROL CASES...: one engine run, its lines appended to the results.
+# batch DELAY CONTROL CASES...: one engine run per test, the control first, each under its own
+# timeout, its lines appended to the results.
 batch() {
   local d=$1 c s; shift
-  local -a ts=(); for c in "$@"; do case $skip in *" $c "*) ;; *) ts+=("$c") ;; esac; done
-  timeout $((120 * ${#ts[@]} + 60)) ${ex[@]+"${ex[@]}"} "$out/litmus" -n $N -t 120 -delay "$d" "${ts[@]}" >> "$res"; s=$?
-  case $s in
-    0) ;;
-    4) grep '^FAIL' "$res"; failed=1; skip+="${ts[*]} " ;;
-    3) grep '^NOT EVIDENCE' "$res"; incomplete=1 ;;
-    124) say "timeout: the batch of $1"; incomplete=1 ;;
-    *) say "harness error: the engine exited $s on the batch of $1"; exit 2 ;;
-  esac
+  for c in "$@"; do
+    case $skip in *" $c "*) continue ;; esac
+    timeout 150 ${ex[@]+"${ex[@]}"} "$out/litmus" -n $N -t 120 -delay "$d" "$c" > "$out/one"; s=$?
+    cat "$out/one" >> "$res"
+    case $s in
+      0) ;;
+      4) grep '^FAIL' "$out/one"; failed=1; skip+="$c " ;;
+      3) grep '^NOT EVIDENCE' "$out/one"; incomplete=1 ;;
+      124) echo "NOT EVIDENCE $c: timeout after 150 s"; incomplete=1 ;;
+      *) say "harness error: the engine exited $s on $c"; exit 2 ;;
+    esac
+  done
 }
 # shellcheck disable=SC2086
 batch 0:256 $MPC $MP
@@ -166,16 +173,16 @@ done
 grep -E '^(KNOWN|LITMUS) ' "$res"
 
 # usable CASE: n and o (the four outcome counts) from CASE's one complete result: exactly one
-# line, exactly N instances, a histogram summing to N. Otherwise 1, with why it is not evidence.
+# line, every field well formed, exactly N instances, a histogram summing to N. Otherwise 1, with why it is not evidence.
 usable() {
-  local l k a b c d
+  local l k
   l=$(awk -v c="$1" '$1 == "LITMUS" && $2 == c' "$res")
   k=$(grep -c . <<< "$l")
   [ "$k" != 0 ] || { why=missing; return 1; }
   [ "$k" = 1 ] || { why="reported $k times"; return 1; }
-  read -r _ _ n a b c d _ <<< "$l"
-  n=${n#n=} o=("${a#00:}" "${b#01:}" "${c#10:}" "${d#11:}")
-  [[ "$n ${o[*]}" =~ ^[0-9]+( [0-9]+){4}$ ]] || { say "harness: malformed result: $l"; exit 2; }
+  [[ "$l" =~ ^LITMUS\ [^\ ]+\ n=([0-9]+)\ 00:([0-9]+)\ 01:([0-9]+)\ 10:([0-9]+)\ 11:([0-9]+)\ cpus=[0-9]+,[0-9]+$ ]] ||
+    { why="malformed result: $l"; return 1; }
+  n=${BASH_REMATCH[1]} o=("${BASH_REMATCH[@]:2:4}")
   [ "$n" = $N ] || { why="short count $n of $N"; return 1; }
   k=$((o[0] + o[1] + o[2] + o[3]))
   [ "$k" = "$n" ] || { why="its histogram covers $k of $n instances"; return 1; }

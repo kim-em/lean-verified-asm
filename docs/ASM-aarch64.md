@@ -4962,7 +4962,7 @@ and stopping rule.
   stride 31 and a reader warm-up, on 64-byte lines. Run 50667283143 paced the reader (d nops
   per instance) and chose d = 256: the controls observed in 5 of 5 repetitions on every CPU
   pair, with no forbidden outcome. Store buffering runs undelayed, its threads being symmetric.
-* **The known answers.** Before the batches, `litmus.c` runs every kernel and the tally
+* **The known answers.** Before each test's rounds, `litmus.c` runs its kernels and the tally
   single-threaded, at K = 64 in the batch's own visiting order, on whole 8-byte observations:
   the writer alone on step-distinct values (its traversal), the reader alone on full-width
   values and on an asymmetric pattern of outcomes (7, 13, 19 and 25 of 00, 01, 10 and 11: its
@@ -4971,12 +4971,14 @@ and stopping rule.
   store-buffering thread the same way. The step values have both 32-bit halves nonzero, so a
   narrowed store shows. A failure fails the gate (status 4).
 * **The verdicts.** Every case and control must have exactly one result in this run, of
-  exactly 2^20 instances whose histogram sums to them, completed within 120 s. A case fails on any forbidden outcome. It passes if its control observed its
+  exactly 2^20 instances whose histogram sums to them, every field well formed, completed within
+  120 s. Each test is its own engine process under its own `timeout`, so a round that never
+  returns stops only its own test. A case fails on any forbidden outcome. It passes if its control observed its
   relaxed outcome. If the control observed nothing, a message-passing case is insensitive,
   which is informational and said in the job's summary, and a store-buffering case fails. A
   case whose feature the CPU lacks (`/proc/cpuinfo`) is not run, which is not evidence, since
   the hosted job has both. Exit 0 is a pass, 4 a failed verdict, 3 not evidence (which wins
-  over 4, except after a batch whose known answers failed), 2 a harness error.
+  over 4, except for a test whose known answers failed), 2 a harness error.
   `litmus.sh fixtures` runs the launcher on 7 known-bad inputs (honoured only with
   `LITMUS_FIXTURES=1`), each of which must give its verdict and status: replaced results for a
   forbidden outcome with a sensitive and with an insensitive control (4), an insensitive SB

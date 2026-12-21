@@ -7,12 +7,13 @@
    Compiled with litmus.sh's litmus_table.h (TESTS: each test's name, kind and the two kernels
    that a64-atomics-gen writes to litmus.s) and linked with litmus.s.
 
-     litmus [-n N] [-t SECONDS] [-delay D0:D1] TEST...
+     litmus [-n N] [-t SECONDS] [-delay D0:D1] TEST
 
-   First the known answers (`known` below) for every TEST, then each TEST's batch: rounds of
-   K = 4096 instances on a fixed CPU pair (the first two CPUs of the affinity mask), until N
-   instances (a multiple of K) or SECONDS seconds, whichever comes first; a batch that ends at
-   or after SECONDS is not evidence, even with N instances. Each batch prints
+   First TEST's known answers (`known` below), then its batch: rounds of K = 4096 instances on
+   a fixed CPU pair (the first two CPUs of the affinity mask), until N instances (a multiple of
+   K) or SECONDS seconds, whichever comes first; a batch that ends at or after SECONDS is not
+   evidence, even with N instances (litmus.sh's `timeout` stops one whose round never returns).
+   The batch prints
      LITMUS TEST n=INSTANCES 00:C 01:C 10:C 11:C cpus=A,B
    counting each instance's outcome r0 r1: MP r0 the flag, r1 the data (forbidden 1 0); SB r0
    thread 0's load, r1 thread 1's (forbidden 0 0). Outcomes are reported, never judged here.
@@ -33,8 +34,8 @@
    Each worker checks every round that it runs on its CPU.
 
    Exit status: 0; 4 a known-answer pass failed (`FAIL TEST: known-answer pass P: ...`); 3 a
-   batch is not evidence (`NOT EVIDENCE TEST: ...`: a round's records, or the deadline; the
-   other batches still run); 2 a usage or harness error. */
+   batch is not evidence (`NOT EVIDENCE TEST: ...`: a round's records, or the deadline); 2 a
+   usage or harness error. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -387,7 +388,7 @@ static int known(const struct test *t, const unsigned delay[2], const int cpu[2]
 }
 
 static int usage(void) {
-  fprintf(stderr, "usage: litmus [-n N] [-t SECONDS] [-delay D0:D1] TEST...  (N a multiple of %d)\n", KB);
+  fprintf(stderr, "usage: litmus [-n N] [-t SECONDS] [-delay D0:D1] TEST  (N a multiple of %d)\n", KB);
   return 2;
 }
 
@@ -403,22 +404,15 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "-delay")) { if (sscanf(argv[i + 1], "%u:%u", &delay[0], &delay[1]) != 2) return usage(); }
     else return usage();
   }
-  if (i >= argc || n == 0 || n % KB) return usage();
+  if (i + 1 != argc || n == 0 || n % KB) return usage();
   cpu_set_t avail;
   if (sched_getaffinity(0, sizeof avail, &avail)) { fprintf(stderr, "litmus: harness: sched_getaffinity\n"); return 2; }
   for (int c = 0, k = 0; c < CPU_SETSIZE && k < 2; c++) if (CPU_ISSET(c, &avail)) cpu[k++] = c;
   if (cpu[1] < 0) { fprintf(stderr, "litmus: harness: fewer than two CPUs\n"); return 2; }
-  const struct test *ts[64];
-  int nt = 0;
-  for (; i < argc; i++) {
-    const struct test *t = 0;
-    for (size_t k = 0; k < NTESTS; k++) if (!strcmp(TESTS[k].name, argv[i])) t = &TESTS[k];
-    if (!t || nt == 64) { fprintf(stderr, "litmus: harness: unknown test %s\n", argv[i]); return 2; }
-    ts[nt++] = t;
-  }
-  for (int k = 0; k < nt; k++) { int r = known(ts[k], delay, cpu); if (r) return r; }
+  const struct test *t = 0;
+  for (size_t k = 0; k < NTESTS; k++) if (!strcmp(TESTS[k].name, argv[i])) t = &TESTS[k];
+  if (!t) { fprintf(stderr, "litmus: harness: unknown test %s\n", argv[i]); return 2; }
+  int r = known(t, delay, cpu);
   fflush(stdout);
-  int st = 0;
-  for (int k = 0; k < nt; k++) if (run(ts[k], n, secs, delay, cpu)) st = 3;
-  return st;
+  return r ? r : run(t, n, secs, delay, cpu);
 }
