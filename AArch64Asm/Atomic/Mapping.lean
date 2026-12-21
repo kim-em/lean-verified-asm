@@ -24,20 +24,22 @@ over role variables, transcribed from PLAN.md's AArch64 mapping (*Verified build
   every instruction, its operand preparation, the base each access uses (a compare-exchange's
   mismatch write-back goes through `E`) and every branch with its target is the table's. The
   proof is one `rfl` per operation, order, width and path.
-* **Corollaries** stated from the table alone: `sc_load_ldar` (a seq_cst load is `ldar` on
-  every path, `rcpc` included), `nand_loop`, `fence_domain` and `lse_dst_real`; and from the
-  expected access lists (below), `acq_rel_bits` (every atomic access to the object has the
-  order's halves as its bits, a compare-exchange's from its success order, every row but a
-  fence has one, and a 16-byte load's have no release half; `halves_eq` ties the table's halves
-  to `Code.lean`'s) and `plain_pairs` (a plain `ldp` or `stp` is a compare-exchange's slot
-  access or a `casp` loop's guess, the row's first access, followed by the `casp` it feeds).
-* **Accesses** (`accesses_eq`): each roster row's memory accesses (`Shape.accesses`: the
-  instruction, base and bits of every access line) are exactly the row's expected list
-  (`expected`, `expected16`), written from the Arm mapping and the order halves independently
-  of the table, each access with its role (`AccRole`: the atomic access, a `casp` loop's guess,
-  a compare-exchange's slot read and write-back). The ordering corollaries are stated on these
-  lists, not by a checker over arbitrary shapes; `guess_loops` shows each guess feeds its
-  `casp` loop.
+* **The specification** (`spec`, `spec16`, `spec_eq`): every row's complete instruction
+  sequence written out again from the Arm mapping and the order halves, without the table's
+  helpers and independently of `Code.lean`: each line's exact opcode (each LSE operation by its
+  `AtomicOp`), width, registers by role, base, acquire and release bits, each branch's condition
+  and target, and each memory access's role (`AccRole`: the atomic access, a `casp` loop's
+  guess, a compare-exchange's slot read and write-back). The table equals it on every roster
+  row. The corollaries are stated on it: `sc_load_ldar` (a seq_cst load is `ldar` on every
+  path, `rcpc` included), `acq_rel_bits` (every atomic access carries the order's halves, a
+  compare-exchange's from its success order, a 16-byte load's release half clear, and an atomic
+  access carries each bit the operation asks for; `halves_eq` ties the halves to `Code.lean`'s),
+  `plain_pairs` (the expected slot is accessed only by a compare-exchange's slot read and
+  write-back; a plain `ldp` or `stp` is one of those or the guess, an `ldp` through `A` and the
+  row's first line) and `guess_loops` (each guess is copied, fed to a `casp` on the same pair,
+  compared with the copy, and retried by `b.ne R`, with no update line writing the pair or the
+  copy).
+* **Corollaries of the table**: `nand_loop`, `fence_domain` and `lse_dst_real`.
 * **Feature requirements** from the table, not from the path (`Line.features`,
   `Shape.features`, `Shape.firstFeatureByte`): every printed instruction encodes under its
   line's register conditions (`encode_renderLine`), which a valid request meets
@@ -507,10 +509,6 @@ theorem shape16_eq {p : Path} {s : InlineSpec} (hn : s.narrow = false) :
 
 /-! ## Corollaries of the table -/
 
-/-- **A seq_cst load is `ldar`** on every path, `rcpc` included. -/
-theorem sc_load_ldar (w : Width) (f : Option Order) (p : Path) :
-    armShape ⟨.load, some w, .seqCst, f, p⟩ = [.ldar w (.x .Res) (.x .A)] := rfl
-
 /-- The narrow exclusive `fetch_nand` loop. -/
 def nandLoop (w : Width) (o : Order) : Shape :=
   [.label .R, .ldx w (loadHalf o) (.x .Res) (.x .A), .alu .and (rw w) (.x .Tmp) (.x .Res) (.x .V),
@@ -531,157 +529,6 @@ theorem fence_domain (o : Order) (f : Option Order) (p : Path) :
       | .consume | .acquire => [.dmb true]
       | .release | .acqRel | .seqCst => [.dmb false] := by
   cases o <;> rfl
-
-/-! ## The memory accesses of each row -/
-
-/-- The memory-access instructions of the table. -/
-inductive AccOp where
-  | ldr | str | ldar | ldapr | stlr | ldx | stx | ldxp | stxp | amo | cas | casp | ldp | stp
-  deriving DecidableEq, Repr
-
-/-- The access reads memory. -/
-def AccOp.reads : AccOp → Bool
-  | .ldr | .ldar | .ldapr | .ldx | .ldxp | .amo | .cas | .casp | .ldp => true
-  | .str | .stlr | .stx | .stxp | .stp => false
-
-/-- The access writes memory. -/
-def AccOp.writes : AccOp → Bool
-  | .str | .stlr | .stx | .stxp | .amo | .cas | .casp | .stp => true
-  | .ldr | .ldar | .ldapr | .ldx | .ldxp | .ldp => false
-
-/-- A memory access: the instruction, its base register, and its acquire and release bits. -/
-structure Acc where
-  op : AccOp
-  base : Reg
-  acq : Bool
-  rel : Bool
-  deriving DecidableEq, Repr
-
-/-- The memory access a line makes, if it makes one, read off its constructor and fields. -/
-def Line.access? : Line → Option Acc
-  | .ldr _ _ base => some ⟨.ldr, base, false, false⟩
-  | .str _ _ base => some ⟨.str, base, false, false⟩
-  | .ldar _ _ base => some ⟨.ldar, base, true, false⟩
-  | .ldapr _ _ base => some ⟨.ldapr, base, true, false⟩
-  | .stlr _ _ base => some ⟨.stlr, base, false, true⟩
-  | .ldx _ a _ base => some ⟨.ldx, base, a, false⟩
-  | .stx _ r _ _ base => some ⟨.stx, base, false, r⟩
-  | .amo _ _ a r _ _ base => some ⟨.amo, base, a, r⟩
-  | .cas _ a r _ _ base => some ⟨.cas, base, a, r⟩
-  | .ldxp a _ _ base => some ⟨.ldxp, base, a, false⟩
-  | .stxp r _ _ base => some ⟨.stxp, base, false, r⟩
-  | .casp a r _ _ base => some ⟨.casp, base, a, r⟩
-  | .ldp _ base => some ⟨.ldp, base, false, false⟩
-  | .stp _ base => some ⟨.stp, base, false, false⟩
-  | _ => none
-
-/-- A shape's memory accesses, in order. -/
-def Shape.accesses (sh : Shape) : List Acc := sh.filterMap Line.access?
-
-/-- What an access is for. -/
-inductive AccRole where
-  /-- The atomic access to the object. -/
-  | atomic
-  /-- The plain `ldp` that seeds a 16-byte `casp` loop: unordered and possibly torn, it only
-  supplies the loop's first compare value, and the `casp` it feeds retries until it was
-  current (`guess_loops`). -/
-  | guess
-  /-- A compare-exchange's read of the expected slot. -/
-  | slot
-  /-- A compare-exchange's write of the observed value back to the expected slot. -/
-  | writeBack
-  deriving DecidableEq, Repr
-
-/-- **The expected accesses of a narrow row**, written from the Arm mapping and the order halves
-(`loadHalf`, `storeHalf`; a compare-exchange's from its success order), independently of the
-table and of `Code.lean`: relaxed loads and stores are `ldr` and `str`; ordered loads `ldapr`
-(consume and acquire, with `rcpc`) or `ldar`; ordered stores `stlr`; an LSE exchange or fetch
-(all but nand) one `swp`/`ld<op>`, otherwise a load-exclusive and a store-exclusive; a
-compare-exchange reads the expected slot, makes one `cas` (LSE) or an exclusive pair, and writes
-the observed value back to the slot. -/
-def expected (k : Key) : List (Acc × AccRole) :=
-  let a := loadHalf k.order
-  let r := storeHalf k.order
-  let A : Reg := .x .A
-  let E : Reg := .x .E
-  let excl := [(⟨.ldx, A, a, false⟩, .atomic), (⟨.stx, A, false, r⟩, .atomic)]
-  match k.op with
-  | .fence => []
-  | .load =>
-    [(⟨if !a then .ldr else if k.path.rcpc && k.order != .seqCst then .ldapr else .ldar,
-      A, a, false⟩, .atomic)]
-  | .store => [(⟨if r then .stlr else .str, A, false, r⟩, .atomic)]
-  | .exchange => if k.path.lse then [(⟨.amo, A, a, r⟩, .atomic)] else excl
-  | .fetch op => if k.path.lse && op != .nand then [(⟨.amo, A, a, r⟩, .atomic)] else excl
-  | .casStrong | .casWeak =>
-    [(⟨.ldr, E, false, false⟩, .slot)] ++
-      (if k.path.lse then [(⟨.cas, A, a, r⟩, .atomic)] else excl) ++
-      [(⟨.str, E, false, false⟩, .writeBack)]
-
-/-- **The expected accesses of a 16-byte row**: an LSE load is one `casp`, otherwise a pair
-load-exclusive and a store-exclusive of what it read (no release half); an LSE store, exchange
-or fetch is the `ldp` guess and then the `casp` it feeds, otherwise a pair load-exclusive and
-store-exclusive; a compare-exchange reads the expected pair with `ldp`, makes one `casp` (LSE)
-or an exclusive pair, and writes the observed pair back with `stp`. -/
-def expected16 (k : Key16) : List (Acc × AccRole) :=
-  let a := loadHalf k.order
-  let r := storeHalf k.order
-  let A : Reg := .x .A
-  let E : Reg := .x .E
-  let excl (r : Bool) := [(⟨.ldxp, A, a, false⟩, .atomic), (⟨.stxp, A, false, r⟩, .atomic)]
-  let guessed := [(⟨.ldp, A, false, false⟩, .guess), (⟨.casp, A, a, r⟩, .atomic)]
-  match k.op with
-  | .load => if k.path.lse then [(⟨.casp, A, a, false⟩, .atomic)] else excl false
-  | .store | .exchange | .fetch _ => if k.path.lse then guessed else excl r
-  | .casStrong | .casWeak =>
-    [(⟨.ldp, E, false, false⟩, .slot)] ++
-      (if k.path.lse then [(⟨.casp, A, a, r⟩, .atomic)] else excl r) ++
-      [(⟨.stp, E, false, false⟩, .writeBack)]
-
-/-- **Each row's accesses are the expected ones**: for every narrow and 16-byte roster key, the
-table's row makes exactly the expected accesses, in order (checked row by row by evaluation). -/
-theorem accesses_eq :
-    (∀ k ∈ roster, (armShape k).accesses = (expected k).map (·.1)) ∧
-    (∀ k ∈ roster16, (armShape16 k).accesses = (expected16 k).map (·.1)) := by
-  decide +kernel
-
-/-- **The guess feeds a `casp` loop**: every 16-byte LSE row with a guess is `caspLoop`, which
-loads the guess into `P`, compares the `casp` result in `P` with the copy of the guess, and
-branches back to `R` (before the guess's copy) on a mismatch. -/
-theorem guess_loops (o : Order) (f : Option Order) (p : Path) (hp : p.lse = true) :
-    armShape16 ⟨.store, o, f, p⟩ = caspLoop (loadHalf o) (storeHalf o) .Obs .V [] ∧
-    armShape16 ⟨.exchange, o, f, p⟩ = caspLoop (loadHalf o) (storeHalf o) .Res .V [] ∧
-    ∀ op, armShape16 ⟨.fetch op, o, f, p⟩ =
-      caspLoop (loadHalf o) (storeHalf o) .Res .Tmp (rmwOps16 op) := by
-  simp [armShape16, hp]
-
-/-- The atomic accesses of a row carry the order's halves: one that reads has the load half
-`a`, one that writes the store half `r` (a 16-byte load's `r` is clear). -/
-def bitsAsked (a r : Bool) (x : Acc × AccRole) : Bool :=
-  x.2 != .atomic || ((!x.1.op.reads || x.1.acq == a) && (!x.1.op.writes || x.1.rel == r))
-
-/-- **The ordering bits**, from the expected lists: every atomic access of every narrow and
-16-byte roster row carries the order's halves (`loadHalf`, `storeHalf`, a compare-exchange's from
-its success order; a 16-byte load's release half is clear), and every row but a fence has an
-atomic access. -/
-theorem acq_rel_bits :
-    (∀ k ∈ roster, (expected k).all (bitsAsked (loadHalf k.order) (storeHalf k.order)) = true ∧
-      (k.op ≠ .fence → (expected k).any (·.2 == .atomic) = true)) ∧
-    (∀ k ∈ roster16, (expected16 k).all
-      (bitsAsked (loadHalf k.order) (k.op != .load && storeHalf k.order)) = true ∧
-      (expected16 k).any (·.2 == .atomic) = true) := by
-  decide +kernel
-
-/-- **Plain pair accesses**, from the expected lists: no narrow row has one; in a 16-byte row
-each `ldp` or `stp` goes through `E` (the expected slot of a compare-exchange) or is the guess,
-which is the row's first access and is followed by the `casp` it feeds. -/
-theorem plain_pairs :
-    (∀ k ∈ roster, (expected k).all (fun x => x.1.op != .ldp && x.1.op != .stp) = true) ∧
-    (∀ k ∈ roster16, ∀ x ∈ expected16 k, (x.1.op = .ldp ∨ x.1.op = .stp) →
-      x.1.base = .x .E ∨
-        (x.2 = .guess ∧ (expected16 k).take 2 = [x, (⟨.casp, .x .A, loadHalf k.order,
-          storeHalf k.order⟩, .atomic)])) := by
-  decide +kernel
 
 /-- The table's order halves are those `Code.lean` reads (`acq`, `rel`). -/
 theorem halves_eq : loadHalf = acq ∧ storeHalf = rel :=
@@ -1119,5 +966,285 @@ theorem clobbers_eq (p : Path) (s : InlineSpec) :
     (s.clobbers p).nzcv = (shapeOf p s).setsFlags ∧ (s.clobbers p).excl = (shapeOf p s).exclusive ∧
     (s.clobbers p).sp = false ∧ (s.clobbers p).unknown = false :=
   (roles_clobbers p s).2
+
+/-! ## The independent specification of every row
+
+`spec` and `spec16` write out every row's complete instruction sequence again, from the Arm
+mapping and the order halves, without the table's helpers (`rmwOps`, `rmwOps16`, `movPair`,
+`cmpPair`, `caspLoop`) and independently of `Code.lean`: each line with its exact opcode (each
+LSE operation by its `AtomicOp`), width, registers by role, base, acquire and release bits, and
+each branch's condition and target; each memory access with its role (`AccRole`). `spec_eq`
+proves the table equals it on every roster row, by evaluation. The corollaries below are stated
+on the specification, so they do not rest on the helpers that build the table. -/
+
+/-- What a memory access is for. -/
+inductive AccRole where
+  /-- The atomic access to the object. -/
+  | atomic
+  /-- The plain `ldp` that seeds a 16-byte `casp` loop: unordered and possibly torn, it only
+  supplies the loop's first compare value; the `casp` it feeds retries until it was current
+  (`guess_loops`). -/
+  | guess
+  /-- A compare-exchange's read of the expected slot. -/
+  | slot
+  /-- A compare-exchange's write of the observed value back to the expected slot. -/
+  | writeBack
+  deriving DecidableEq, Repr
+
+/-- A line of a specification: the line, and the role of its memory access (`none` for a line
+that makes none). -/
+abbrev SpecLine := Line × Option AccRole
+
+/-- **The narrow rows, written out.** -/
+def spec (k : Key) : List SpecLine :=
+  let a := loadHalf k.order
+  let r := storeHalf k.order
+  let A : Reg := .x .A
+  let E : Reg := .x .E
+  let V : Reg := .x .V
+  let D : Reg := .x .D
+  let Res : Reg := .x .Res
+  let Tmp : Reg := .x .Tmp
+  let St : Reg := .x .St
+  let Exp : Reg := .x .Exp
+  let Obs : Reg := .x .Obs
+  let n (l : Line) : SpecLine := (l, none)
+  let m (l : Line) (ro : AccRole) : SpecLine := (l, some ro)
+  match k.op, k.width with
+  | .fence, _ =>
+    match k.order with
+    | .relaxed => []
+    | .consume | .acquire => [n (.dmb true)]
+    | .release | .acqRel | .seqCst => [n (.dmb false)]
+  | _, none => []
+  | .load, some w =>
+    if !a then [m (.ldr w Res A) .atomic]
+    else if k.path.rcpc && k.order != .seqCst then [m (.ldapr w Res A) .atomic]
+    else [m (.ldar w Res A) .atomic]
+  | .store, some w => [m (if r then .stlr w V A else .str w V A) .atomic]
+  | .exchange, some w =>
+    if k.path.lse then [m (.amo w .SWP a r V Res A) .atomic]
+    else [n (.label .R), m (.ldx w a Res A) .atomic, m (.stx w r St V A) .atomic,
+      n (.cbnz St .R)]
+  | .fetch op, some w =>
+    let x : RegWidth := if w = .b8 then .W64 else .W32
+    let loop (upd : List SpecLine) : List SpecLine :=
+      [n (.label .R), m (.ldx w a Res A) .atomic] ++ upd ++
+        [m (.stx w r St Tmp A) .atomic, n (.cbnz St .R)]
+    match k.path.lse, op with
+    | true, .add => [m (.amo w .ADD a r V Res A) .atomic]
+    | true, .sub => [n (.neg x Tmp V), m (.amo w .ADD a r Tmp Res A) .atomic]
+    | true, .and => [n (.mvn x Tmp V), m (.amo w .CLR a r Tmp Res A) .atomic]
+    | true, .or => [m (.amo w .SET a r V Res A) .atomic]
+    | true, .xor => [m (.amo w .EOR a r V Res A) .atomic]
+    | _, .add => loop [n (.alu .add x Tmp Res V)]
+    | _, .sub => loop [n (.alu .sub x Tmp Res V)]
+    | _, .and => loop [n (.alu .and x Tmp Res V)]
+    | _, .or => loop [n (.alu .orr x Tmp Res V)]
+    | _, .xor => loop [n (.alu .eor x Tmp Res V)]
+    | _, .nand => loop [n (.alu .and x Tmp Res V), n (.mvn x Tmp Tmp)]
+  | .casStrong, some w | .casWeak, some w =>
+    let x : RegWidth := if w = .b8 then .W64 else .W32
+    if k.path.lse then
+      [m (.ldr w Exp E) .slot, n (.mov x Obs Exp), m (.cas w a r Obs D A) .atomic,
+        n (.cmp w Obs Exp), n (.cset Res), n (.bcond .EQ .Z), m (.str w Obs E) .writeBack,
+        n (.label .Z)]
+    else
+      [m (.ldr w Exp E) .slot, n (.label .R), m (.ldx w a Obs A) .atomic, n (.cmp w Obs Exp),
+        n (.bcond .NE .F), m (.stx w r St D A) .atomic,
+        n (.cbnz St (if k.op = .casWeak then .F else .R)), n (.movFlag Res true), n (.b .Z),
+        n (.label .F), m (.str w Obs E) .writeBack, n (.movFlag Res false), n (.label .Z)]
+
+/-- **The 16-byte rows, written out.** An LSE store, exchange or fetch is the `ldp` guess into
+`P`, the loop label, the copy of `P` into `Cpy`, the update, the `casp` on `P`, the compare of
+`P` with `Cpy` and the retry `b.ne R`. -/
+def spec16 (k : Key16) : List SpecLine :=
+  let a := loadHalf k.order
+  let r := storeHalf k.order
+  let A : Reg := .x .A
+  let E : Reg := .x .E
+  let St : Reg := .x .St
+  let n (l : Line) : SpecLine := (l, none)
+  let m (l : Line) (ro : AccRole) : SpecLine := (l, some ro)
+  let guessLoop (P N : Role) (upd : List SpecLine) : List SpecLine :=
+    [m (.ldp P A) .guess, n (.label .R), n (.mov .W64 (.lo .Cpy) (.lo P)),
+      n (.mov .W64 (.hi .Cpy) (.hi P))] ++ upd ++
+    [m (.casp a r P N A) .atomic, n (.cmp .b8 (.lo P) (.lo .Cpy)), n (.ccmp (.hi P) (.hi .Cpy)),
+      n (.bcond .NE .R)]
+  let two (lo hi : Alu) : List SpecLine :=
+    [n (.alu lo .W64 (.lo .Tmp) (.lo .Res) (.lo .V)),
+      n (.alu hi .W64 (.hi .Tmp) (.hi .Res) (.hi .V))]
+  let upd (op : RmwOp) : List SpecLine := match op with
+    | .add => two .adds .adc
+    | .sub => two .subs .sbc
+    | .and => two .and .and
+    | .or => two .orr .orr
+    | .xor => two .eor .eor
+    | .nand => two .and .and ++
+      [n (.mvn .W64 (.lo .Tmp) (.lo .Tmp)), n (.mvn .W64 (.hi .Tmp) (.hi .Tmp))]
+  match k.op with
+  | .load =>
+    if k.path.lse then [m (.casp a false .Res .Res A) .atomic]
+    else [n (.label .R), m (.ldxp a (some (.lo .Res)) (.hi .Res) A) .atomic,
+      m (.stxp false St .Res A) .atomic, n (.cbnz St .R)]
+  | .store =>
+    if k.path.lse then guessLoop .Obs .V []
+    else [n (.label .R), m (.ldxp a none (.hi .Obs) A) .atomic, m (.stxp r St .V A) .atomic,
+      n (.cbnz St .R)]
+  | .exchange =>
+    if k.path.lse then guessLoop .Res .V []
+    else [n (.label .R), m (.ldxp a (some (.lo .Res)) (.hi .Res) A) .atomic,
+      m (.stxp r St .V A) .atomic, n (.cbnz St .R)]
+  | .fetch op =>
+    if k.path.lse then guessLoop .Res .Tmp (upd op)
+    else [n (.label .R), m (.ldxp a (some (.lo .Res)) (.hi .Res) A) .atomic] ++ upd op ++
+      [m (.stxp r St .Tmp A) .atomic, n (.cbnz St .R)]
+  | .casStrong | .casWeak =>
+    if k.path.lse then
+      [m (.ldp .Exp E) .slot, n (.mov .W64 (.lo .Obs) (.lo .Exp)),
+        n (.mov .W64 (.hi .Obs) (.hi .Exp)), m (.casp a r .Obs .D A) .atomic,
+        n (.cmp .b8 (.lo .Obs) (.lo .Exp)), n (.ccmp (.hi .Obs) (.hi .Exp)), n (.cset (.x .Res)),
+        n (.bcond .EQ .Z), m (.stp .Obs E) .writeBack, n (.label .Z)]
+    else
+      [m (.ldp .Exp E) .slot, n (.label .R),
+        m (.ldxp a (some (.lo .Obs)) (.hi .Obs) A) .atomic, n (.cmp .b8 (.lo .Obs) (.lo .Exp)),
+        n (.ccmp (.hi .Obs) (.hi .Exp)), n (.csel (.lo .New) (.lo .D) (.lo .Obs)),
+        n (.csel (.hi .New) (.hi .D) (.hi .Obs)), m (.stxp r St .New A) .atomic,
+        n (.cbnz St .R), n (.cset (.x .Res)), n (.bcond .EQ .Z), m (.stp .Obs E) .writeBack,
+        n (.label .Z)]
+
+/-- **The table is the specification**, line for line, on every narrow and 16-byte roster row
+(checked row by row by evaluation). -/
+theorem spec_eq :
+    (∀ k ∈ roster, armShape k = (spec k).map (·.1)) ∧
+    (∀ k ∈ roster16, armShape16 k = (spec16 k).map (·.1)) := by
+  decide +kernel
+
+/-! ### Corollaries of the specification -/
+
+/-- The memory-access instructions. -/
+inductive AccOp where
+  | ldr | str | ldar | ldapr | stlr | ldx | stx | ldxp | stxp | amo | cas | casp | ldp | stp
+  deriving DecidableEq, Repr
+
+/-- The access reads memory. -/
+def AccOp.reads : AccOp → Bool
+  | .ldr | .ldar | .ldapr | .ldx | .ldxp | .amo | .cas | .casp | .ldp => true
+  | .str | .stlr | .stx | .stxp | .stp => false
+
+/-- The access writes memory. -/
+def AccOp.writes : AccOp → Bool
+  | .str | .stlr | .stx | .stxp | .amo | .cas | .casp | .stp => true
+  | .ldr | .ldar | .ldapr | .ldx | .ldxp | .ldp => false
+
+/-- A memory access: the instruction, its base register, and its acquire and release bits. -/
+structure Acc where
+  op : AccOp
+  base : Reg
+  acq : Bool
+  rel : Bool
+  deriving DecidableEq, Repr
+
+/-- The memory access a line makes, if it makes one. -/
+def Line.access? : Line → Option Acc
+  | .ldr _ _ base => some ⟨.ldr, base, false, false⟩
+  | .str _ _ base => some ⟨.str, base, false, false⟩
+  | .ldar _ _ base => some ⟨.ldar, base, true, false⟩
+  | .ldapr _ _ base => some ⟨.ldapr, base, true, false⟩
+  | .stlr _ _ base => some ⟨.stlr, base, false, true⟩
+  | .ldx _ a _ base => some ⟨.ldx, base, a, false⟩
+  | .stx _ r _ _ base => some ⟨.stx, base, false, r⟩
+  | .amo _ _ a r _ _ base => some ⟨.amo, base, a, r⟩
+  | .cas _ a r _ _ base => some ⟨.cas, base, a, r⟩
+  | .ldxp a _ _ base => some ⟨.ldxp, base, a, false⟩
+  | .stxp r _ _ base => some ⟨.stxp, base, false, r⟩
+  | .casp a r _ _ base => some ⟨.casp, base, a, r⟩
+  | .ldp _ base => some ⟨.ldp, base, false, false⟩
+  | .stp _ base => some ⟨.stp, base, false, false⟩
+  | _ => none
+
+/-- Every atomic access carries the halves `a` (if it reads) and `r` (if it writes); and when
+`ra` (`rr`) is asked, an atomic access carries the acquire (release) bit. -/
+def bitsOk (a r ra rr : Bool) (sp : List SpecLine) : Bool :=
+  sp.all (fun (l, ro) => ro != some .atomic || match l.access? with
+    | some x => (!x.op.reads || x.acq == a) && (!x.op.writes || x.rel == r)
+    | none => false) &&
+  (!ra || sp.any (fun (l, ro) => ro == some .atomic && (l.access?.map (·.acq)) == some true)) &&
+  (!rr || sp.any (fun (l, ro) => ro == some .atomic && (l.access?.map (·.rel)) == some true))
+
+/-- **The ordering bits**: in every roster row every atomic access carries the order's halves
+(`loadHalf`, `storeHalf`; a compare-exchange's from its success order; a 16-byte load's release
+half clear), and for each half the operation asks for (a load's or read-modify-write's acquire,
+a store's or read-modify-write's release) an atomic access carries the bit. -/
+theorem acq_rel_bits :
+    (∀ k ∈ roster, bitsOk (loadHalf k.order) (storeHalf k.order)
+      (k.op != .store && k.op != .fence && loadHalf k.order)
+      (k.op != .load && k.op != .fence && storeHalf k.order) (spec k) = true) ∧
+    (∀ k ∈ roster16, bitsOk (loadHalf k.order) (k.op != .load && storeHalf k.order)
+      (loadHalf k.order) (k.op != .load && storeHalf k.order) (spec16 k) = true) := by
+  decide +kernel
+
+/-- The roles of a row's accesses are well placed: every line that makes a memory access has a
+role and no other line has one; an access through `E` is a compare-exchange's (`cas`), the slot
+read (`ldr`/`ldp`) or the write-back (`str`/`stp`); a guess is an `ldp` through `A` and only the
+row's first line; and every plain pair access (`ldp`, `stp`) is a guess or goes through `E`. -/
+def rolesOk (cas : Bool) (sp : List SpecLine) : Bool :=
+  sp.all (fun (l, ro) => l.access?.isSome == ro.isSome) &&
+  sp.all (fun (l, ro) => match l.access? with
+    | some x =>
+      (x.base != .x .E || cas && (ro == some .slot && (x.op == .ldr || x.op == .ldp) ||
+        ro == some .writeBack && (x.op == .str || x.op == .stp))) &&
+      (ro != some .guess || x.op == .ldp && x.base == .x .A) &&
+      ((x.op != .ldp && x.op != .stp) || ro == some .guess || x.base == .x .E)
+    | none => true) &&
+  (sp.drop 1).all (·.2 != some .guess)
+
+/-- **Plain pair accesses and the expected slot.** No narrow row has a plain pair access; the
+expected slot `E` is accessed only by compare-exchange rows, by their slot read and write-back;
+and a 16-byte row's `ldp` or `stp` is a slot access or the guess, an `ldp` through `A` that is
+the row's first line. -/
+theorem plain_pairs :
+    (∀ k ∈ roster, rolesOk (k.op == .casStrong || k.op == .casWeak) (spec k) = true ∧
+      (spec k).all (fun (l, _) => match l with | .ldp .. | .stp .. => false | _ => true)) ∧
+    (∀ k ∈ roster16, rolesOk (k.op == .casStrong || k.op == .casWeak) (spec16 k) = true) := by
+  decide +kernel
+
+/-- The specification of a row with a guess feeds it to a `casp` loop: it starts with
+`ldp P, [A]` (the guess), the loop label `R`, and the copy `mov Cpy.lo, P.lo; mov Cpy.hi, P.hi`;
+the update lines between the copy and the `casp` write neither `P` nor `Cpy`; and it ends with
+the `casp` on `P` through `A`, `cmp P.lo, Cpy.lo; ccmp P.hi, Cpy.hi` and the retry `b.ne R`. -/
+def feedsRetry (sh : Shape) : Bool :=
+  match sh with
+  | .ldp P (.x .A) :: .label .R :: .mov .W64 (.lo .Cpy) (.lo P₁) ::
+      .mov .W64 (.hi .Cpy) (.hi P₂) :: rest =>
+    P₁ == P && P₂ == P &&
+    match rest.reverse with
+    | .bcond .NE .R :: .ccmp (.hi Q₁) (.hi .Cpy) :: .cmp .b8 (.lo Q₂) (.lo .Cpy) ::
+        .casp _ _ Q₃ _ (.x .A) :: upd =>
+      Q₁ == P && Q₂ == P && Q₃ == P &&
+        upd.all (fun l => l.writes.all fun x =>
+          x != .lo P && x != .hi P && x != .lo .Cpy && x != .hi .Cpy)
+    | _ => false
+  | _ => false
+
+/-- **Each guess feeds a `casp` loop that retries on a mismatch**: every 16-byte roster row with
+a guess is `feedsRetry`, and the guess rows are exactly the LSE stores, exchanges and fetches. -/
+theorem guess_loops :
+    ∀ k ∈ roster16, ((spec16 k).any (·.2 == some .guess) = true →
+        feedsRetry ((spec16 k).map (·.1)) = true) ∧
+      ((spec16 k).any (·.2 == some .guess) =
+        (k.path.lse && k.op != .load && k.op != .casStrong && k.op != .casWeak)) := by
+  decide +kernel
+
+/-- **A seq_cst load is `ldar`** on every path, `rcpc` included, from the specification. -/
+theorem sc_load_ldar :
+    ∀ k ∈ roster, k.op = .load → k.order = .seqCst →
+      armShape k = [.ldar (k.width.getD .b8) (.x .Res) (.x .A)] := by
+  have h : ∀ k ∈ roster, k.op = .load → k.order = .seqCst →
+      (spec k).map (·.1) = [.ldar (k.width.getD .b8) (.x .Res) (.x .A)] := by
+    decide +kernel
+  intro k hk ho hs
+  rw [spec_eq.1 k hk]
+  exact h k hk ho hs
 
 end AArch64Asm.Atomic.Mapping

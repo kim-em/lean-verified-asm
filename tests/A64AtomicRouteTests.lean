@@ -19,8 +19,9 @@ stated on the shape table (`AArch64Asm.Atomic.Mapping`) and, through `prog_eq`, 
   through `A`, reached by a mismatch and skipped by a success;
 * a failed store-exclusive of a compare-exchange retries (strong) or fails (weak), pinned by
   the `cbnz St` target;
-* a row with an extra plain `ldp` or `stp` through `A` (even inside a `casp` loop, before its
-  back edge) fails the per-row access equality;
+* a mutated row fails its independent specification: an extra plain `ldp` or `stp` through
+  `A` (even inside a `casp` loop, before its back edge), the retry `b.ne R` as `b.eq R`, an LSE
+  `ldset` as `ldeor`, or an access at another width;
 * the weak exclusive compare-exchange has no back edge (the strong one has);
 * the 16-byte LSE exchange (`swap16Casp`) has a back edge;
 * a request on `lse+rcpc` is keyed at `lse` for an exchange and at `rcpc` for a load.
@@ -114,20 +115,29 @@ theorem swap16Casp_backEdge :
     ∀ k ∈ roster16, k.op = .exchange → k.path.lse = true → (armShape16 k).backEdge = true := by
   decide +kernel
 
-/-- **Mutated rows fail the per-row access equality** (`accesses_eq`): appending an `ldp` from
-the object to the 16-byte LSE acquire load, inserting an `stp` to the object before the back
-edge of the 16-byte LSE seq_cst store's `casp` loop, or prepending an `ldp` guess to a row with
-no loop each changes the row's accesses, so the equality with the expected list no longer holds
-(the unmutated rows satisfy it). -/
-theorem mutants_fail_accesses :
+/-- **Mutated rows fail the specification** (`spec_eq`): each mutation of a row makes it differ
+from the row's independent specification, while the unmutated rows equal it. The mutations: an
+`ldp` from the object appended to the 16-byte LSE acquire load; an `stp` to the object inserted
+before the back edge of the 16-byte LSE seq_cst store's `casp` loop; an `ldp` guess prepended to
+a row with no loop; that loop's retry `b.ne R` turned into `b.eq R`; a 4-byte LSE `fetch_or`'s
+`ldset` turned into `ldeor`; and the same `ldset` at 8 bytes. -/
+theorem mutants_fail_spec :
     let ld : Key16 := ⟨.load, .acquire, none, { lse := true }⟩
     let st : Key16 := ⟨.store, .seqCst, none, { lse := true }⟩
-    (armShape16 ld).accesses = (expected16 ld).map (·.1) ∧
-    Shape.accesses (armShape16 ld ++ [Line.ldp .Res (.x .A)]) ≠ (expected16 ld).map (·.1) ∧
-    (armShape16 st).accesses = (expected16 st).map (·.1) ∧
-    Shape.accesses ((armShape16 st).dropLast ++ [Line.stp .V (.x .A), Line.bcond .NE .R]) ≠
-      (expected16 st).map (·.1) ∧
-    Shape.accesses (Line.ldp .Res (.x .A) :: armShape16 ld) ≠ (expected16 ld).map (·.1) := by
+    let fo : Key := ⟨.fetch .or, some .b4, .acqRel, none, { lse := true }⟩
+    let a := loadHalf .acqRel
+    let r := storeHalf .acqRel
+    armShape16 ld = (spec16 ld).map (·.1) ∧
+    armShape16 ld ++ [Line.ldp .Res (.x .A)] ≠ (spec16 ld).map (·.1) ∧
+    Line.ldp .Res (.x .A) :: armShape16 ld ≠ (spec16 ld).map (·.1) ∧
+    armShape16 st = (spec16 st).map (·.1) ∧
+    (armShape16 st).dropLast ++ [Line.stp .V (.x .A), Line.bcond .NE .R] ≠
+      (spec16 st).map (·.1) ∧
+    (armShape16 st).dropLast ++ [Line.bcond .EQ .R] ≠ (spec16 st).map (·.1) ∧
+    armShape fo = [Line.amo .b4 .SET a r (.x .V) (.x .Res) (.x .A)] ∧
+    armShape fo = (spec fo).map (·.1) ∧
+    [Line.amo .b4 .EOR a r (.x .V) (.x .Res) (.x .A)] ≠ (spec fo).map (·.1) ∧
+    [Line.amo .b8 .SET a r (.x .V) (.x .Res) (.x .A)] ≠ (spec fo).map (·.1) := by
   decide +kernel
 
 /-- On `lse+rcpc`, an exchange is keyed at `lse` and a load at `rcpc`. -/

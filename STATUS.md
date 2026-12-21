@@ -2961,12 +2961,11 @@ this library at `076f3f98` (the milestone-13 split):
     request's key is in the roster, with the same code).
   - New: `AArch64Asm.Atomic.Mapping`, the mapping as an independent table of whole-instruction
     templates (`armShape`, `armShape16`), printed by `render`. Proved for every register and
-    label: selection (`shape_eq`, `shape16_eq`, `prog_eq`); `sc_load_ldar`, `nand_loop`,
-    `fence_domain`, `lse_dst_real`; each roster row's memory accesses are an explicit expected
-    list written from the Arm mapping, with each access's role (`accesses_eq`, `expected`,
-    `expected16`), from which `acq_rel_bits` and `plain_pairs` follow, and each `ldp` guess
-    feeds its `casp` loop (`guess_loops`); the checker accepts a valid block exactly
-    when it allows its shape's features (`checks_iff`, `accepted_checks`) and the first feature
+    label: selection (`shape_eq`, `shape16_eq`, `prog_eq`); `nand_loop`, `fence_domain`,
+    `lse_dst_real`; every roster row equals an independent specification of its complete
+    instruction sequence, written from the Arm mapping without the table's helpers, with each
+    access's role (`spec_eq`, `spec`, `spec16`), from which `sc_load_ldar`, `acq_rel_bits`,
+    `plain_pairs` and `guess_loops` follow; the checker accepts a valid block exactly when it allows its shape's features (`checks_iff`, `accepted_checks`) and the first feature
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
