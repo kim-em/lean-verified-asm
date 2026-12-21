@@ -364,6 +364,11 @@ srcDir = "tests"
 name = "A64AtomicRouteTests"
 srcDir = "tests"
 
+# The 16-byte atomic blocks' contracts (milestone 20, step 20.18).
+[[lean_lib]]
+name = "A64AtomicWideTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"

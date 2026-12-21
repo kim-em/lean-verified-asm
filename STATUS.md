@@ -3125,6 +3125,22 @@ this library at `076f3f98` (the milestone-13 split):
     `casWeakV`, `Verified`, each tied to `inlineBlock` (`*_eq_ok`). See `docs/ASM-aarch64.md`,
     "The inline blocks' contracts".
   - Tests: `tests/A64AtomicSpecTests.lean`.
+- **The 16-byte atomic blocks' contracts (milestone 20, step 20.18).** New, with one change to
+  step 20.17's vocabulary:
+  - `AArch64Asm.Atomic.Loop`: `ObjFrame`, `LoopInv`, `CellHead` and `CasInv` take a `MemWidth`;
+    `LoopExit` (over a head predicate and the success predicate) replaces `CasExit`; new
+    `CellAt`. The narrow contracts are unchanged.
+  - `AArch64Asm.Step`: `adds_c`, beside `subs_c`.
+  - `AArch64Asm.Atomic.WideStep`: the pair-level step equations (`ldxp`, `ldp`, `stp`, `casp`,
+    the pair moves, compare, `csel` and 128-bit operations, the budgeted `stxp`) and `pval`.
+  - `AArch64Asm.Atomic.Wide`: `load16P`, `store16P`, `exchange16P`, `fetchOp16P` and
+    `compareExchange16P` (without `lse`, `Progressing` with the rely `FinFail`) and `load16V`,
+    `store16V`, `exchange16V`, `fetchOp16V` and `compareExchange16V` (with `lse`, `Verified`),
+    each taking `InlineSpec.Valid` and tied to `inlineBlock` by its `*_eq_ok`
+    (`docs/ASM-aarch64.md`, "The 16-byte blocks' contracts", with the write matrix for 20.22).
+  - Tests: `tests/A64AtomicWideTests.lean` (directed runs of every accepted 16-byte request on
+    every path, code mutants each rejected, each contract applied at a seed meeting its
+    precondition, and the ties).
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at

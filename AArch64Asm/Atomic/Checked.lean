@@ -32,9 +32,10 @@ program's.
   address: there both step alike, as a decoded instruction names no label, and between them
   neither has a directive. `W` may order the instructions as it likes, interleave them with
   anything that emits no bytes, and hold none of the block's labels, which enter only through
-  the symbol map. `runs_byAddr` and `progressing_byAddr` are the two bridges; the run is from
-  `A` to the block's end `blockPc A p p.length`, an empty block's included, at the AArch64
-  layout of `p` from `A`.
+  the symbol map. `runs_byAddr` and `progressing_byAddr` are the two bridges, at the AArch64 layout of `p`
+  from `A`. `runs_byAddr`'s run is from `A` to the block's end `blockPc A p p.length`, an empty
+  block's included; `progressing_byAddr` keeps the contract's own stop predicate, which for the
+  retry loops' contracts is that end.
 * **The checked program's symbol map.** `CheckedProgram.labelAddr c B`: each label at its
   section name's base `B ls` plus its offset at the final layout (`Layout.finalLayout`, unique
   by `CheckedProgram.label_at`); `CheckedProgram.symMap c B G T I D` is `Encode.withLink` with
