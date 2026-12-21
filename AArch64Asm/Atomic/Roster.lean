@@ -35,8 +35,9 @@ and labels a request also names do not select anything.
   `lse+rcpc` takes its projection, which is always a roster path. A 16-byte request takes its
   projection: `rcpc` alone is `baseline`, `lse+rcpc` is `lse`.
 * **The bridge.** Every roster key is accepted by a request with that very key
-  (`roster_accepted`, `roster16_accepted`: `witness k` has key `k`, so no single request can
-  witness every row), and every accepted request's key is in the roster, with the same code at
+  (`roster_accepted`, `roster16_accepted`: `witness k` is a request of `k`'s size, narrow or
+  16-byte, with key `k`, so no single request witnesses every row and no request of the other
+  size witnesses any), and every accepted request's key is in the roster, with the same code at
   the key's path (`accepted_mem`, `accepted_mem16`).
 
 The roster-wide facts are checked by kernel reduction (`decide +kernel`), none by
@@ -493,34 +494,38 @@ theorem ValidAt.valid {p : Path} {s : InlineSpec} (h : ValidAt p s) : s.Valid p 
   exact List.all_eq_true.mpr fun l hl => hw l (h.2.2.1.2 l hl)
 
 set_option maxRecDepth 100000 in
-theorem roster_validAt :
-    ∀ k ∈ roster, keyOf k.path (witness k) = k ∧ ValidAt k.path (witness k) := by
+theorem roster_validAt : ∀ k ∈ roster,
+    (witness k).narrow = true ∧ keyOf k.path (witness k) = k ∧ ValidAt k.path (witness k) := by
   decide +kernel
 
 set_option maxRecDepth 100000 in
 theorem roster16_validAt :
-    ∀ k ∈ roster16, key16Of k.path (witness16 k) = k ∧ ValidAt k.path (witness16 k) := by
+    ∀ k ∈ roster16, (witness16 k).narrow = false ∧ key16Of k.path (witness16 k) = k ∧
+      ValidAt k.path (witness16 k) := by
   decide +kernel
 
-/-- Every narrow roster key's witness has that key and is valid. -/
-theorem roster_valid :
-    ∀ k ∈ roster, keyOf k.path (witness k) = k ∧ (witness k).Valid k.path :=
-  fun k hk => ⟨(roster_validAt k hk).1, (roster_validAt k hk).2.valid⟩
+/-- Every narrow roster key's witness is a narrow request with that key, and valid. -/
+theorem roster_valid : ∀ k ∈ roster,
+    (witness k).narrow = true ∧ keyOf k.path (witness k) = k ∧ (witness k).Valid k.path :=
+  fun k hk => have h := roster_validAt k hk; ⟨h.1, h.2.1, h.2.2.valid⟩
 
-theorem roster16_valid :
-    ∀ k ∈ roster16, key16Of k.path (witness16 k) = k ∧ (witness16 k).Valid k.path :=
-  fun k hk => ⟨(roster16_validAt k hk).1, (roster16_validAt k hk).2.valid⟩
+/-- Every 16-byte roster key's witness is a 16-byte request with that key, and valid. -/
+theorem roster16_valid : ∀ k ∈ roster16,
+    (witness16 k).narrow = false ∧ key16Of k.path (witness16 k) = k ∧
+      (witness16 k).Valid k.path :=
+  fun k hk => have h := roster16_validAt k hk; ⟨h.1, h.2.1, h.2.2.valid⟩
 
-/-- **Every narrow roster key is accepted**, by a request with that key. -/
-theorem roster_accepted :
-    ∀ k ∈ roster, keyOf k.path (witness k) = k ∧ ∃ b, inlineBlock k.path (witness k) = .ok b :=
-  fun k hk => ⟨(roster_valid k hk).1, (inlineBlock_isOk_iff _ _).mpr (roster_valid k hk).2⟩
+/-- **Every narrow roster key is accepted**, by a narrow request with that key. -/
+theorem roster_accepted : ∀ k ∈ roster,
+    (witness k).narrow = true ∧ keyOf k.path (witness k) = k ∧
+      ∃ b, inlineBlock k.path (witness k) = .ok b :=
+  fun k hk => have h := roster_valid k hk; ⟨h.1, h.2.1, (inlineBlock_isOk_iff _ _).mpr h.2.2⟩
 
-/-- **Every 16-byte roster key is accepted**, by a request with that key. -/
-theorem roster16_accepted :
-    ∀ k ∈ roster16,
-      key16Of k.path (witness16 k) = k ∧ ∃ b, inlineBlock k.path (witness16 k) = .ok b :=
-  fun k hk => ⟨(roster16_valid k hk).1, (inlineBlock_isOk_iff _ _).mpr (roster16_valid k hk).2⟩
+/-- **Every 16-byte roster key is accepted**, by a 16-byte request with that key. -/
+theorem roster16_accepted : ∀ k ∈ roster16,
+    (witness16 k).narrow = false ∧ key16Of k.path (witness16 k) = k ∧
+      ∃ b, inlineBlock k.path (witness16 k) = .ok b :=
+  fun k hk => have h := roster16_valid k hk; ⟨h.1, h.2.1, (inlineBlock_isOk_iff _ _).mpr h.2.2⟩
 
 /-- **Every accepted narrow request's key is in the roster**, and its code is the code at the
 key's path. -/

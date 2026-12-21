@@ -25,9 +25,11 @@ over role variables, transcribed from PLAN.md's AArch64 mapping (*Verified build
   mismatch write-back goes through `E`) and every branch with its target is the table's. The
   proof is one `rfl` per operation, order, width and path.
 * **Corollaries** stated from the table alone: `sc_load_ldar` (a seq_cst load is `ldar` on
-  every path, `rcpc` included), `nand_loop`, `fence_domain`, `acq_rel_bits` (the ordering bits
-  of every access to the object are the order's halves, a compare-exchange's from its success
-  order, and a 16-byte load's have no release half) and `lse_dst_real`.
+  every path, `rcpc` included), `nand_loop`, `fence_domain`, `acq_rel_bits` (every atomic access
+  to the object has the order's halves as its bits, a compare-exchange's from its success
+  order, the accesses carrying each asked bit are present, a 16-byte load's have no release
+  half, and a `casp` loop's initial `ldp` guess is unordered; `halves_eq` ties the table's
+  halves to `Code.lean`'s) and `lse_dst_real`.
 * **Feature requirements** from the table, not from the path (`Line.features`,
   `Shape.features`, `Shape.firstFeatureByte`): every printed instruction encodes under its
   line's register conditions (`encode_renderLine`), which a valid request meets
@@ -38,8 +40,12 @@ over role variables, transcribed from PLAN.md's AArch64 mapping (*Verified build
 * **Roles and clobbers** (`Shape.roles`, `Shape.writes`, `Shape.setsFlags`,
   `Shape.exclusive`): `roles_eq` and `clobbers_eq` give a block's role registers and
   clobbered registers as the shape's, as sets (the lists' order is `Code.lean`'s), and its
-  flags and monitor clobbers exactly. `Shape.backEdge` is whether a branch targets an earlier
-  label; it is a fact about the control flow, apart from a contract's proof kind.
+  flags and monitor clobbers exactly. The monitor is Kraken's sequential `MachineData.excl`: a
+  block that leaves it out of its clobbers keeps the model's monitor, which on the hardware
+  gives only the relation of the section Linux EL0 platform of docs/ASM-aarch64.md (#178), not a
+  reservation that survives (an LSE `cas` or `casp` may clear the hardware monitor even when
+  the compare fails). `Shape.backEdge` is whether a branch targets an earlier label; it is a
+  fact about the control flow, apart from a contract's proof kind.
 -/
 
 @[expose] public section
@@ -539,17 +545,49 @@ def Line.relBit : Line → Option Bool
   | .stx _ r .. | .stxp r .. | .amo _ _ _ r .. | .cas _ _ r .. | .casp _ r .. => some r
   | _ => none
 
-/-- **The ordering bits** of every access to the object (`A`) are the order's load and store
-halves as `Code.lean` reads them (`acq`, `rel`), a compare-exchange's from its success order; a
-16-byte load's accesses have no release half. -/
+/-- The plain pair load from the object that seeds a 16-byte `casp` loop with a guess: not the
+atomic access, and unordered. -/
+def Line.isGuess : Line → Bool
+  | .ldp _ (.x .A) => true
+  | _ => false
+
+/-- The line is an atomic access to the object: it accesses `A` and is not the initial guess. -/
+def Line.atomicAccess (l : Line) : Bool := l.base? == some (.x .A) && !l.isGuess
+
+/-- The acquire bit C11 asks of a narrow key's atomic accesses (`none`: none of them reads the
+object, a store's), and the release bit (`none`: none of them writes it, a load's). -/
+def expAcq (k : Key) : Option Bool := if k.op = .store then none else some (loadHalf k.order)
+
+def expRel (k : Key) : Option Bool := if k.op = .load then none else some (storeHalf k.order)
+
+/-- The bits asked of a 16-byte key's atomic accesses: a load's release bit is clear (its
+store-exclusive or `casp` writes back what it read). -/
+def expAcq16 (k : Key16) : Option Bool := some (loadHalf k.order)
+
+def expRel16 (k : Key16) : Option Bool := some (k.op != .load && storeHalf k.order)
+
+/-- Every atomic access carries the expected bits, where it has them; one carries the expected
+acquire bit and one the expected release bit, when they are asked; the initial guess is
+unordered. -/
+def bitsOk (ea er : Option Bool) (sh : Shape) : Bool :=
+  sh.all (fun l => !l.atomicAccess || ((l.acqBit == none || l.acqBit == ea) &&
+      (l.relBit == none || l.relBit == er))) &&
+    (ea.isNone || sh.any (fun l => l.atomicAccess && l.acqBit == ea)) &&
+    (er.isNone || sh.any (fun l => l.atomicAccess && l.relBit == er)) &&
+    sh.all (fun l => !l.isGuess || (l.acqBit == none && l.relBit == none))
+
+/-- **The ordering bits.** Every narrow and 16-byte roster key's shape has its atomic accesses to
+the object (`atomicAccess`) with the order's load and store halves (`loadHalf`, `storeHalf`), a
+compare-exchange's from its success order; the accesses asked to carry each bit are present; a
+16-byte load's have no release half; and the plain `ldp` guess of a `casp` loop is unordered. -/
 theorem acq_rel_bits :
-    (∀ k ∈ roster, ∀ l ∈ armShape k, l.base? = some (.x .A) →
-      (l.acqBit = none ∨ l.acqBit = some (acq k.order)) ∧
-        (l.relBit = none ∨ l.relBit = some (rel k.order))) ∧
-    (∀ k ∈ roster16, ∀ l ∈ armShape16 k, l.base? = some (.x .A) →
-      (l.acqBit = none ∨ l.acqBit = some (acq k.order)) ∧
-        (l.relBit = none ∨ l.relBit = some (rel k.order && k.op != .load))) := by
+    (∀ k ∈ roster, k.op ≠ .fence → bitsOk (expAcq k) (expRel k) (armShape k) = true) ∧
+    (∀ k ∈ roster16, bitsOk (expAcq16 k) (expRel16 k) (armShape16 k) = true) := by
   decide +kernel
+
+/-- The table's order halves are those `Code.lean` reads (`acq`, `rel`). -/
+theorem halves_eq : loadHalf = acq ∧ storeHalf = rel :=
+  ⟨funext fun o => by cases o <;> rfl, funext fun o => by cases o <;> rfl⟩
 
 /-- Every register operand of an LSE operation, `cas` or `casp` that `render` prints is a real
 register, never `wzr` or `xzr`. -/
@@ -751,7 +789,8 @@ theorem free_of_access :
 role registers' distinctness and the `casp` pairs' evenness. -/
 local macro "regs_simp" : tactic =>
   `(tactic| (simp only [shapeOf, InlineSpec.narrow, keyOf, key16Of, rosterPath, Path.project,
-      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, rmwOps16.halves, caspLoop, movPair, cmpPair,
+      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, rmwOps16.halves, caspLoop,
+      movPair, cmpPair,
       Line.regsOk, RoleRegs.get, rolesOf, List.mem_cons, List.mem_append, List.cons_append,
       List.nil_append, forall_eq_or_imp, List.not_mem_nil, false_imp_iff, imp_self, implies_true,
       and_true, true_and, Bool.and_true, Bool.true_and, Bool.not_true, Bool.not_false,
@@ -907,7 +946,8 @@ theorem access_shape (w : Width) (o : Order) (f : Option Order) (p : Path) :
 /-- The simplification set of `roles_clobbers`. -/
 local macro "mem_simp" : tactic =>
   `(tactic| (simp only [shapeOf, InlineSpec.narrow, keyOf, key16Of, rosterPath, Path.project,
-      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, rmwOps16.halves, caspLoop, movPair, cmpPair,
+      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, rmwOps16.halves, caspLoop,
+      movPair, cmpPair,
       Shape.roles, Shape.writes, Shape.setsFlags, Shape.exclusive, Line.regs, Line.writes,
       Line.setsFlags, Line.exclusive, Option.toList, RoleRegs.get, rolesOf, InlineSpec.roles,
       InlineSpec.inputs, InlineSpec.outputs, InlineSpec.clobbers, InlineSpec.setsFlags,
@@ -922,7 +962,14 @@ local macro "mem_simp" : tactic =>
 /-- **The role registers and the clobbers are the shape's**: the registers the block names are
 those its shape names, and it writes exactly the registers its shape writes, sets the flags and
 uses the exclusive monitor exactly when its shape does (and never clobbers `sp` or the UNKNOWN
-bytes). -/
+bytes).
+
+The monitor here is Kraken's sequential model of it (`MachineData.excl`), not the hardware's. A
+block without `excl` in its clobbers keeps the model's monitor; on the hardware that gives only
+the relation the section Linux EL0 platform of docs/ASM-aarch64.md states (#178): the model may
+hold a reservation the hardware has dropped, and no block promises that a hardware reservation
+survives it (the read of an LSE `cas` or `casp` may clear the monitor even when the compare
+fails). -/
 theorem roles_clobbers (p : Path) (s : InlineSpec) :
     (∀ x, x ∈ s.roles p ↔ x ∈ (shapeOf p s).roles.map (rolesOf s).get) ∧
     (∀ x, x ∈ (s.clobbers p).xregs ↔ x ∈ (shapeOf p s).writes.map (rolesOf s).get) ∧
@@ -968,6 +1015,7 @@ theorem roles_eq (p : Path) (s : InlineSpec) :
     ∀ x, x ∈ s.roles p ↔ x ∈ (shapeOf p s).roles.map (rolesOf s).get :=
   (roles_clobbers p s).1
 
+/-- The clobbers as the shape's; the monitor is Kraken's model of it (see `roles_clobbers`). -/
 theorem clobbers_eq (p : Path) (s : InlineSpec) :
     (∀ x, x ∈ (s.clobbers p).xregs ↔ x ∈ (shapeOf p s).writes.map (rolesOf s).get) ∧
     (s.clobbers p).nzcv = (shapeOf p s).setsFlags ∧ (s.clobbers p).excl = (shapeOf p s).exclusive ∧

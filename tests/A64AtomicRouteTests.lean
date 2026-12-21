@@ -15,7 +15,8 @@ stated on the shape table (`AArch64Asm.Atomic.Mapping`) and, through `prog_eq`, 
 * `fetch_and` on `lse` is `mvn` then `ldclr`, its first feature instruction at byte 4;
 * `fetch_nand` on `lse` needs no feature;
 * an acquire `ldadd` whose result is unused still writes a real register;
-* a compare-exchange's mismatch write-back is a `str` through `E`, never through `A`;
+* a compare-exchange's mismatch write-back is a `str` (`stp` at 16 bytes) through `E`, never
+  through `A`, reached by a mismatch and skipped by a success;
 * the weak exclusive compare-exchange has no back edge (the strong one has);
 * the 16-byte LSE exchange (`swap16Casp`) has a back edge;
 * a request on `lse+rcpc` is keyed at `lse` for an exchange and at `rcpc` for a load.
@@ -57,11 +58,37 @@ theorem acquire_ldadd_real (a src res tmp st : XReg) (r : Kraken.Label) :
       [Emit.ins (.ATOMIC .ADD .acquire (reg .W64 src) (reg .W64 res) (baseOf a))] :=
   rfl
 
-/-- Every compare-exchange stores the observed value back through `E`, and stores nothing
-through `A` with a plain `str`. -/
+/-- `pat` occurs in `sh` as consecutive lines. -/
+def occurs (pat : Shape) : Shape → Bool
+  | [] => pat.isEmpty
+  | l :: t => pat.isPrefixOf (l :: t) || occurs pat t
+
+/-- **Every compare-exchange stores the observed value back through `E` on a mismatch, and only
+then**: the write-back is a `str` through `E` (never through `A`) that a mismatch reaches and a
+success skips. On `lse`, the compare is followed by `cset`, `b.eq` past the write-back, the
+write-back and the exit label. On the baseline, a mismatch takes `b.ne` to the failure label,
+which the write-back follows, and the success path branches to the exit before it. A `b.eq` →
+`b.ne` mutant of either fails. -/
 theorem cas_writeback_E : ∀ k ∈ roster, k.op.isCas = true →
-    (armShape k).contains (.str (k.width.getD .b8) (.x .Obs) (.x .E)) = true ∧
-      (armShape k).all (fun | .str _ _ b => b == .x .E | _ => true) = true := by
+    (armShape k).all (fun | .str _ _ b => b == .x .E | _ => true) = true ∧
+    let w := k.width.getD .b8
+    if k.path.lse then
+      occurs [.cmp w (.x .Obs) (.x .Exp), .cset (.x .Res), .bcond .EQ .Z,
+        .str w (.x .Obs) (.x .E), .label .Z] (armShape k) = true
+    else
+      occurs [.cmp w (.x .Obs) (.x .Exp), .bcond .NE .F] (armShape k) = true ∧
+      occurs [.movFlag (.x .Res) true, .b .Z, .label .F, .str w (.x .Obs) (.x .E),
+        .movFlag (.x .Res) false, .label .Z] (armShape k) = true := by
+  decide +kernel
+
+/-- The same at 16 bytes: the observed pair is stored back through `E` (`stp`) after `b.eq`
+past it, the flags those of the pair compare (`cbnz` sets none). -/
+theorem cas16_writeback_E : ∀ k ∈ roster16, k.op = .casStrong ∨ k.op = .casWeak →
+    (armShape16 k).all (fun | .stp _ b => b == .x .E | _ => true) = true ∧
+    occurs (cmpPair .Obs .Exp) (armShape16 k) = true ∧
+    occurs [.cset (.x .Res), .bcond .EQ .Z, .stp .Obs (.x .E), .label .Z] (armShape16 k) = true ∧
+    (armShape16 k).all (fun l => l.setsFlags == false ||
+      (cmpPair .Obs .Exp).contains l) = true := by
   decide +kernel
 
 /-- The weak exclusive compare-exchange has no back edge: a failed store-exclusive exits. The
