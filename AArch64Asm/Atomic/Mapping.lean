@@ -28,8 +28,8 @@ over role variables, transcribed from PLAN.md's AArch64 mapping (*Verified build
   every path, `rcpc` included), `nand_loop`, `fence_domain`, `acq_rel_bits` (every atomic access
   to the object has the order's halves as its bits, a compare-exchange's from its success
   order, the accesses carrying each asked bit are present, a 16-byte load's have no release
-  half, and a `casp` loop's initial `ldp` guess is unordered; `halves_eq` ties the table's
-  halves to `Code.lean`'s) and `lse_dst_real`.
+  half, and the only plain pair access to the object is a `casp` loop's initial `ldp` guess;
+  `halves_eq` ties the table's halves to `Code.lean`'s) and `lse_dst_real`.
 * **Feature requirements** from the table, not from the path (`Line.features`,
   `Shape.features`, `Shape.firstFeatureByte`): every printed instruction encodes under its
   line's register conditions (`encode_renderLine`), which a valid request meets
@@ -545,14 +545,27 @@ def Line.relBit : Line → Option Bool
   | .stx _ r .. | .stxp r .. | .amo _ _ _ r .. | .cas _ _ r .. | .casp _ r .. => some r
   | _ => none
 
-/-- The plain pair load from the object that seeds a 16-byte `casp` loop with a guess: not the
-atomic access, and unordered. -/
-def Line.isGuess : Line → Bool
-  | .ldp _ (.x .A) => true
+/-- The shape is a `casp` loop seeded with a guess (`caspLoop`): it starts with a plain `ldp`
+of a pair `P` from the object and the loop label `R`, holds a `casp` on `P` through `A`, and ends
+with the back edge `b.ne R`. -/
+def Shape.caspGuess : Shape → Bool
+  | .ldp P (.x .A) :: .label .R :: rest =>
+    rest.any (fun | .casp _ _ P' _ (.x .A) => P' == P | _ => false) &&
+      rest.getLast? == some (.bcond .NE .R)
   | _ => false
 
-/-- The line is an atomic access to the object: it accesses `A` and is not the initial guess. -/
-def Line.atomicAccess (l : Line) : Bool := l.base? == some (.x .A) && !l.isGuess
+/-- The lines whose accesses to the object are checked: all of them, except the initial guess of
+an actual `casp` loop. -/
+def Shape.accesses (sh : Shape) : Shape := if sh.caspGuess then sh.tail else sh
+
+/-- The line accesses the object, through `A`. -/
+def Line.atomicAccess (l : Line) : Bool := l.base? == some (.x .A)
+
+/-- The line is a plain pair access (`ldp`, `stp`), which is not single-copy atomic and carries
+no order. -/
+def Line.isPlainPair : Line → Bool
+  | .ldp .. | .stp .. => true
+  | _ => false
 
 /-- The acquire bit C11 asks of a narrow key's atomic accesses (`none`: none of them reads the
 object, a store's), and the release bit (`none`: none of them writes it, a load's). -/
@@ -566,20 +579,20 @@ def expAcq16 (k : Key16) : Option Bool := some (loadHalf k.order)
 
 def expRel16 (k : Key16) : Option Bool := some (k.op != .load && storeHalf k.order)
 
-/-- Every atomic access carries the expected bits, where it has them; one carries the expected
-acquire bit and one the expected release bit, when they are asked; the initial guess is
-unordered. -/
+/-- Every access to the object except a `casp` loop's initial guess (`Shape.accesses`) is an
+atomic one, not a plain pair access, and carries the expected bits, where it has them; one
+carries the expected acquire bit and one the expected release bit, when they are asked. -/
 def bitsOk (ea er : Option Bool) (sh : Shape) : Bool :=
-  sh.all (fun l => !l.atomicAccess || ((l.acqBit == none || l.acqBit == ea) &&
-      (l.relBit == none || l.relBit == er))) &&
-    (ea.isNone || sh.any (fun l => l.atomicAccess && l.acqBit == ea)) &&
-    (er.isNone || sh.any (fun l => l.atomicAccess && l.relBit == er)) &&
-    sh.all (fun l => !l.isGuess || (l.acqBit == none && l.relBit == none))
+  sh.accesses.all (fun l => !l.atomicAccess || (!l.isPlainPair &&
+      (l.acqBit == none || l.acqBit == ea) && (l.relBit == none || l.relBit == er))) &&
+    (ea.isNone || sh.accesses.any (fun l => l.atomicAccess && l.acqBit == ea)) &&
+    (er.isNone || sh.accesses.any (fun l => l.atomicAccess && l.relBit == er))
 
-/-- **The ordering bits.** Every narrow and 16-byte roster key's shape has its atomic accesses to
-the object (`atomicAccess`) with the order's load and store halves (`loadHalf`, `storeHalf`), a
-compare-exchange's from its success order; the accesses asked to carry each bit are present; a
-16-byte load's have no release half; and the plain `ldp` guess of a `casp` loop is unordered. -/
+/-- **The ordering bits.** In every narrow and 16-byte roster key's shape, every access to the
+object other than the initial `ldp` guess of a `casp` loop (`Shape.caspGuess`) is atomic, never
+a plain `ldp` or `stp`, with the order's load and store halves (`loadHalf`, `storeHalf`), a
+compare-exchange's from its success order; the accesses asked to carry each bit are present;
+and a 16-byte load's have no release half. -/
 theorem acq_rel_bits :
     (∀ k ∈ roster, k.op ≠ .fence → bitsOk (expAcq k) (expRel k) (armShape k) = true) ∧
     (∀ k ∈ roster16, bitsOk (expAcq16 k) (expRel16 k) (armShape16 k) = true) := by

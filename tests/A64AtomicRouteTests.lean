@@ -17,6 +17,9 @@ stated on the shape table (`AArch64Asm.Atomic.Mapping`) and, through `prog_eq`, 
 * an acquire `ldadd` whose result is unused still writes a real register;
 * a compare-exchange's mismatch write-back is a `str` (`stp` at 16 bytes) through `E`, never
   through `A`, reached by a mismatch and skipped by a success;
+* a failed store-exclusive of a compare-exchange retries (strong) or fails (weak), pinned by
+  the `cbnz St` target;
+* the order check rejects a plain `ldp` or `stp` through `A` other than a `casp` loop's guess;
 * the weak exclusive compare-exchange has no back edge (the strong one has);
 * the 16-byte LSE exchange (`swap16Casp`) has a back edge;
 * a request on `lse+rcpc` is keyed at `lse` for an exchange and at `rcpc` for a load.
@@ -67,8 +70,9 @@ def occurs (pat : Shape) : Shape → Bool
 then**: the write-back is a `str` through `E` (never through `A`) that a mismatch reaches and a
 success skips. On `lse`, the compare is followed by `cset`, `b.eq` past the write-back, the
 write-back and the exit label. On the baseline, a mismatch takes `b.ne` to the failure label,
-which the write-back follows, and the success path branches to the exit before it. A `b.eq` →
-`b.ne` mutant of either fails. -/
+which the write-back follows, and the success path branches to the exit before it; a failed
+store-exclusive (`cbnz St`) retries from the loop head `R` (strong) or takes the failure label
+`F` (weak). A `b.eq` → `b.ne` mutant of either fails, and so does retargeting `cbnz St`. -/
 theorem cas_writeback_E : ∀ k ∈ roster, k.op.isCas = true →
     (armShape k).all (fun | .str _ _ b => b == .x .E | _ => true) = true ∧
     let w := k.width.getD .b8
@@ -76,19 +80,26 @@ theorem cas_writeback_E : ∀ k ∈ roster, k.op.isCas = true →
       occurs [.cmp w (.x .Obs) (.x .Exp), .cset (.x .Res), .bcond .EQ .Z,
         .str w (.x .Obs) (.x .E), .label .Z] (armShape k) = true
     else
+      occurs [.ldr w (.x .Exp) (.x .E), .label .R] (armShape k) = true ∧
       occurs [.cmp w (.x .Obs) (.x .Exp), .bcond .NE .F] (armShape k) = true ∧
-      occurs [.movFlag (.x .Res) true, .b .Z, .label .F, .str w (.x .Obs) (.x .E),
-        .movFlag (.x .Res) false, .label .Z] (armShape k) = true := by
+      occurs [.cbnz (.x .St) (if k.op = .casWeak then .F else .R), .movFlag (.x .Res) true,
+        .b .Z, .label .F, .str w (.x .Obs) (.x .E), .movFlag (.x .Res) false, .label .Z]
+        (armShape k) = true := by
   decide +kernel
 
 /-- The same at 16 bytes: the observed pair is stored back through `E` (`stp`) after `b.eq`
-past it, the flags those of the pair compare (`cbnz` sets none). -/
+past it, the flags those of the pair compare (`cbnz` sets none). On the baseline a failed
+`stxp` (`cbnz St`) retries from the loop head `R`, so retargeting it fails. -/
 theorem cas16_writeback_E : ∀ k ∈ roster16, k.op = .casStrong ∨ k.op = .casWeak →
     (armShape16 k).all (fun | .stp _ b => b == .x .E | _ => true) = true ∧
     occurs (cmpPair .Obs .Exp) (armShape16 k) = true ∧
     occurs [.cset (.x .Res), .bcond .EQ .Z, .stp .Obs (.x .E), .label .Z] (armShape16 k) = true ∧
     (armShape16 k).all (fun l => l.setsFlags == false ||
-      (cmpPair .Obs .Exp).contains l) = true := by
+      (cmpPair .Obs .Exp).contains l) = true ∧
+    (k.path.lse = false →
+      occurs [.ldp .Exp (.x .E), .label .R] (armShape16 k) = true ∧
+      occurs [.cbnz (.x .St) .R, .cset (.x .Res), .bcond .EQ .Z, .stp .Obs (.x .E), .label .Z]
+        (armShape16 k) = true) := by
   decide +kernel
 
 /-- The weak exclusive compare-exchange has no back edge: a failed store-exclusive exits. The
@@ -100,6 +111,20 @@ theorem weak_no_backEdge : ∀ k ∈ roster, k.op.isCas = true → k.path.lse = 
 /-- The 16-byte LSE exchange retries its `casp` until the guess was current. -/
 theorem swap16Casp_backEdge :
     ∀ k ∈ roster16, k.op = .exchange → k.path.lse = true → (armShape16 k).backEdge = true := by
+  decide +kernel
+
+/-- **The order check exempts only a `casp` loop's guess.** A plain pair access through `A`
+anywhere else fails `bitsOk`: a trailing `ldp` after a 16-byte LSE acquire load (which could
+return a torn value), a trailing `stp` after a 16-byte LSE seq_cst store (an unordered write
+outside the loop), and an `ldp` guess with no `casp` loop after it. -/
+theorem bitsOk_plain_pair :
+    let ld : Key16 := ⟨.load, .acquire, none, { lse := true }⟩
+    let st : Key16 := ⟨.store, .seqCst, none, { lse := true }⟩
+    bitsOk (expAcq16 ld) (expRel16 ld) (armShape16 ld) = true ∧
+    bitsOk (expAcq16 ld) (expRel16 ld) (armShape16 ld ++ [.ldp .Res (.x .A)]) = false ∧
+    bitsOk (expAcq16 st) (expRel16 st) (armShape16 st) = true ∧
+    bitsOk (expAcq16 st) (expRel16 st) (armShape16 st ++ [.stp .V (.x .A)]) = false ∧
+    bitsOk (expAcq16 ld) (expRel16 ld) (.ldp .Res (.x .A) :: armShape16 ld) = false := by
   decide +kernel
 
 /-- On `lse+rcpc`, an exchange is keyed at `lse` and a load at `rcpc`. -/
