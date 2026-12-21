@@ -178,70 +178,14 @@ for i in $(grep -n "^	" "$u.s" | cut -d: -f1); do
     { echo "FAIL: as assembles $(sed -n "${i}p" "$u.s" | sed 's/^\t//') without a warning"; fail=1; }
 done
 x objcopy -O binary --only-section=.text "$u.o" "$u.bin"
-# The malformed casp words (an odd first register in a pair: fields `as` never emits), which
-# the decoder refuses (gen): objdump must call every one undefined.
-mf="$tmp/malformed"
-nm_=$(grep -c "\.inst" "$mf.s")
-x as "$mf.s" -o "$mf.o"
-objdump -d "$mf.o" > "$mf.dis" || { echo "FAIL: objdump failed on malformed.o"; exit 1; }
-nu_=$(grep -cE '^ +[0-9a-f]+:.*; undefined$' "$mf.dis")
-ni_=$(grep -cE '^ +[0-9a-f]+:' "$mf.dis")
-if [ "$nm_" -eq 0 ] || [ "$nu_" -ne "$nm_" ] || [ "$ni_" -ne "$nm_" ]; then
-  echo "FAIL: objdump calls $nu_ of the $nm_ malformed casp words undefined ($ni_ lines)"; grep -vE '; undefined$' "$mf.dis" | grep -E '^ +[0-9a-f]+:' | head -5; fail=1
-else
-  echo "a64-encoding-oracle: objdump calls all $nm_ malformed casp words undefined"
+# The literal spellings at the dispatch boundary (gen's boundary.s, instructions Kraken has no
+# constructor for): as assembles each, with --fatal-warnings, and `refusals` checks the words
+# and that the decoder refuses each.
+b="$tmp/boundary"
+if ! as --fatal-warnings "$b.s" -o "$b.o" 2> "$b.err"; then
+  echo "FAIL: as rejects boundary.s:"; head -5 "$b.err"; exit 1
 fi
-# The probe words of the decoder (gen's mutants.s: single-bit mutants and field sweeps of the
-# accepted words of step 20.5's forms), which objdump decodes in batches, and the decoder's
-# readings of them (mutants-dec.s), which as assembles back (without --fatal-warnings: a status
-# wzr store-exclusive at sp warns); `refusals` compares the two. Some objdump versions abort on
-# some words (Ubuntu's 2.42, an assertion in get_sreg_qualifier_from_value): a batch objdump
-# aborts on is bisected down to the words it aborts on alone, which go to mutants-crash.txt,
-# for `refusals` to count and leave out of the comparison (it fails if there are too many, or
-# if the decoder accepts one).
-mu="$tmp/mutants"
-tail -n +2 "$mu.s" > "$mu.lines"
-: > "$mu.dis"; : > "$mu-crash.txt"
-# Disassemble lines $1 to $2 of mutants.lines, appending objdump's instruction lines to
-# mutants.dis, or bisect if objdump aborts (SIGABRT, status 134). Any other failure fails at
-# once. So does a word objdump aborts on past the budget of 64 (as `refusals`' maxCrashes), a
-# batch abort that neither half's words account for (objdump disassembles both halves, so no
-# word alone is the cause), and more objdump calls than the budget's bisections can need (64
-# words, a path of at most 2 calls a level each, 21 levels for 2^20 probe lines), so the
-# bisection stays bounded whatever objdump does.
-probe_calls=0
-probe_dis() {
-  local lo=$1 hi=$2 st=0
-  probe_calls=$((probe_calls + 1))
-  if [ $probe_calls -gt $((1 + 64 * 2 * 21)) ]; then
-    echo "FAIL: more than $((1 + 64 * 2 * 21)) objdump calls bisecting the probe words"; exit 1
-  fi
-  { echo ".text"; sed -n "${lo},${hi}p" "$mu.lines"; } > "$mu.part.s"
-  x as --fatal-warnings "$mu.part.s" -o "$mu.part.o"
-  (ulimit -c 0; objdump -d -M no-aliases "$mu.part.o" > "$mu.part.dis" 2> "$mu.part.err") || st=$?
-  if [ $st -eq 0 ]; then
-    grep -E '^ +[0-9a-f]+:' "$mu.part.dis" >> "$mu.dis"
-  elif [ $st -ne 134 ]; then
-    echo "FAIL: objdump exits $st (not an abort) on probe lines $lo to $hi:"; head -3 "$mu.part.err"; exit 1
-  elif [ "$lo" -eq "$hi" ]; then
-    sed -n "${lo}p" "$mu.lines" >> "$mu-crash.txt"
-    if [ "$(wc -l < "$mu-crash.txt")" -gt 64 ]; then
-      echo "FAIL: objdump aborts on more than 64 probe words alone:"; head -5 "$mu-crash.txt"; exit 1
-    fi
-  else
-    local mid=$(( (lo + hi) / 2 )) before
-    before=$(wc -l < "$mu-crash.txt")
-    probe_dis "$lo" "$mid"; probe_dis $((mid + 1)) "$hi"
-    if [ "$(wc -l < "$mu-crash.txt")" -eq "$before" ]; then
-      echo "FAIL: objdump aborts on probe lines $lo to $hi, but on no word of them alone"; exit 1
-    fi
-  fi
-}
-probe_dis 1 "$(wc -l < "$mu.lines")"
-if ! as "$mu-dec.s" -o "$mu-dec.o" 2> "$mu-dec.err"; then
-  echo "FAIL: as rejects the decoder's readings of the mutants:"; grep -E 'Error' "$mu-dec.err" | head -10; exit 1
-fi
-x objcopy -O binary --only-section=.text "$mu-dec.o" "$mu-dec.bin"
+x objcopy -O binary --only-section=.text "$b.o" "$b.bin"
 "$exe" refusals "$mode" "$seed" "$tmp" || fail=1
 
 # The printer's rules (instrIssues, step 15.2) on the accepted samples.
@@ -264,7 +208,7 @@ for spec in "pauth:retaa retab" \
   [ $gst -eq 1 ] || { echo "FAIL: as exits $gst on gated-$f.s, not 1"; fail=1; }
   f0=$fail
   for i in $lines; do
-    if ! grep -q "gated-$f.s:$i: \(Error\|Warning\):" "$tmp/g.err"; then
+    if ! grep -q "gated-$f.s:$i: Error: selected processor does not support" "$tmp/g.err"; then
       echo "FAIL: as accepts a feature-gated form without .arch_extension $f: $(sed -n "${i}p" "$g")"; fail=1
     fi
   done
@@ -291,7 +235,7 @@ elif [ $ist -ne 0 ] || ! as --fatal-warnings "$tmp/inst-words.s" -o "$tmp/inst-w
   echo "FAIL: as rejects inst.s (exit $ist) or inst-words.s:"; head -5 "$tmp/inst.err" "$tmp/inst-words.err"; fail=1
 else
   for i in $(grep -n "^	" "$tmp/inst.s" | cut -d: -f1); do
-    grep -q "inst.s:$i: Warning:" "$tmp/inst.err" ||
+    grep -q "inst.s:$i: Warning: unpredictable: identical base and status registers" "$tmp/inst.err" ||
       { echo "FAIL: as assembles $(sed -n "${i}p" "$tmp/inst.s" | sed 's/^\t//') without a warning, so its word need not be printed"; fail=1; }
   done
   x objcopy -O binary --only-section=.text "$tmp/inst.o" "$tmp/inst.bin"

@@ -2707,99 +2707,38 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     must link them as without it, to `ext`'s own slot, with no slot holding `ext+8` (why the
     checker refuses an addend);
   - the ordered, exclusive and atomic accesses and the barriers (milestone 20, step 20.6, the
-    forms of step 20.5) are accepted samples like the others: every `dmb` option and `clrex`;
-    every load-acquire, load-acquire RCpc (`ldapr`), store-release, load- and store-exclusive
-    and exclusive pair, atomic memory operation (`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`),
-    `cas` and `casp`, at every size, ordering and width, at the register boundaries (0, 30 and
-    31: the zero register transferred, `sp` as the base) and at random. Each form with register
-    slots also gets every operand assignment of them, the one source of operands for both
-    these samples and the decoder's probes: every partition of its slots (`s`, `t`, `t2`, the
-    base, and both registers of each `casp` pair, whichever it has) into classes of equal
-    registers, each class at each of 0, an ordinary register (an even one and, in a second
-    variant, an odd one), 30 and 31 (the zero register, or `sp` as the base), distinct classes
-    distinct; for `casp`, either pair's second register may be the successor of its first, a
-    constraint on the classes, so every slot of a class moves with it. A regression set, every
-    word and instruction cited in a review, must be among the probes and the samples. Every register slot of every form also takes
-    every value, 0 to 31, in an accepted sample (the other slots distinct registers below 31),
-    `casp`'s pairs every valid pair. Each `casp` gets all 32 × 32 values of its compare pair
-    with a valid new pair, of its new pair with a valid compare pair, each again with the
-    other pair the zero-register pair (`x30`, `xzr`), and of the two pairs
-    together (identical), with one representative of each invalid kind of pair (an odd first
-    register, a repeated one, one not followed by the next, an even register below 30 followed
-    by `xzr`, `x30` followed by another) in each pair, all 25 combinations; every one of these
-    sweeps at an ordinary base and at `sp`, each required at each base; and the whole valid
-    space, every valid compare pair with every valid new pair at every base (16 × 16 × 32),
-    checked per form. The forms are listed apart from the generator, in an
-    inventory of step 20.5's 153 forms, by constructor, size, width, operation, ordering and
-    `dmb` option, whose option lists are checked complete by exhaustive matches; the build
-    checks that Kraken's `Operation` still has the 136 constructors it was written against. The
-    oracle reads each sample's form, pattern and slot values back from its operands and fails
-    if a form of the inventory, one of its patterns, a value of one of its slots, or a value of
-    a `casp` pair has no sample. The expected patterns are counted apart from the generator: a
-    form with `k` register slots other than `casp` must show all `B(k)` partitions of them,
-    distinct restricted growth strings (the Bell numbers, written out), and all `B(k + 1)`
-    patterns with no block or one block register 31. Every refused sample whose fields fit the
-    encoding (a CONSTRAINED UNPREDICTABLE exclusive, a `casp` with an odd first register in a
-    pair) is also packed into its word from its own fields, which the decoder must refuse; the
-    malformed `casp` words, which `as` never emits, must be undefined to `objdump` too. The
-    decoder is probed with the distinct accepted words of these forms (up to 1024 of each)
-    flipped at each of their 32 bits, with every value of every field of each form's word, and with every value of every
-    pair of its fixed fields jointly (each form's fields listed from the Arm ARM's encoding
-    diagrams, checked to cover the 32 bits). A probe forbidden by its fields must be refused,
-    checked in Lean with no tool. The field rule is derived from the forms' fields: a word in
-    one of the forms' encoding classes whose fixed fields are no form's (a should-be-one `Rs` or
-    `Rt2` not all ones, which `objdump` sometimes ignores, an opcode no form has, a `dmb`
-    option with no name, a `clrex` with `CRm` other than `1111`), every operand
-    assignment of each form (the samples' own) crossed with every value of each fixed field
-    and with every joint corruption of its reserved register fields (`Rs`, `Rt2` at every
-    combination of values other than 31), and every pair of its fixed fields, opcode fields
-    included, at every combination of values at every assignment of corner registers and at
-    the all-ordinary ones, among the probes. A probe that is legal by the same rules (some
-    form's fixed fields, no semantic refusal) the decoder must read as that form, also in Lean,
-    so `objdump` calling it undefined or aborting on it proves nothing. Written out beside it
-    are only the semantic refusals: a CONSTRAINED UNPREDICTABLE exclusive overlap and a `casp`
-    with an odd first register. `objdump -M
-    no-aliases` decodes the probes in batches; a batch it aborts on (Ubuntu's 2.42 does, on
-    some words) is bisected to the words it aborts on alone, which are left out of the
-    comparison, counted, and must be refused by the decoder, at most 64 of them (the script
-    stops the bisection past that budget, and fails at once on any objdump failure other than
-    an abort). Where `objdump`
-    calls a probe undefined, the decoder must refuse it; where it decodes one as one of these
-    forms (its mnemonic among the 103, written out), the decoder must decode it to one of them
-    with the same mnemonic, and `as` must assemble the decoder's reading back to the probe. A
-    probe in one of the forms' encoding classes (by the classes' fixed opcode bits: the
-    exclusive, ordered and compare-and-swap class, the atomic memory operations, and the
-    barriers, `dsb` and `isb` among them) with a form's fixed fields `objdump` must read as
-    one of these forms (the others, `ldsmax`, `ldlar`, ..., are forbidden by their fields);
-    probes outside the classes that neither tool reads as one of these forms are skipped.
-    Two classes are small enough to check whole, in Lean, with no tool, and are: the barrier
-    class, all 4096 words of `11010101000000110011 CRm op2 Rt`, which the decoder must accept exactly as `dmb` with a
-    named option and as the canonical `clrex`; and `casp`, all 2^18 words of `0 sz 001000 0 L 1
-    Rs o0 11111 Rn Rt`, which it must accept exactly when `Rs` and `Rt` are even, as the `casp`
-    of those fields that the checker encodes back to the word. The other classes (the
-    exclusives, the ordered accesses and `cas`, 2^24 words each with their should-be-one
-    fields, the exclusive pairs and the atomic memory operations, 2^23) are probed, not
-    checked whole. `objdump` stays the cross-check on the samples and the probes. A bisection
-    is bounded: past 64 words, past the calls 64 words can need, or when a batch abort cannot
-    be put down to a word alone, the run fails. The checker must accept a sample exactly when the operand rules written out in
-    the oracle say its operands are valid. The operand overlaps are sampled on purpose. Those the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
+    forms of step 20.5) are a fixed roster of directed cases instead, the same in both modes,
+    each with its expected verdict; their exhaustive claims are left to Lean theorems about the
+    decoder and the checker (step 20.6b). The roster has one case per form of an inventory of
+    step 20.5's 153 forms (by constructor, size, width, operation, ordering and `dmb` option,
+    its option lists checked complete by exhaustive matches, and Kraken's `Operation` checked to
+    have the 136 constructors it was written against), register 31 as `sp` and as the zero
+    register, the `casp` pairs (valid ones, `x30` with `xzr` and identical pairs among them,
+    and each invalid kind), the CONSTRAINED UNPREDICTABLE exclusives with their legal twins,
+    the store-exclusives printed as their word, and the supported neighbours where the
+    decoder's masks meet (`prfm` and `ldr` with a register offset, `ldur`, `stp`, `nop`,
+    `cash`), with every instruction a review cited. Each case is accepted
+    (and assembled, compared and disassembled like every accepted sample), or refused as
+    invalid operands, which `as` must reject with the case's own `Error:` diagnostic at its
+    line, or refused as an overlap the Arm ARM makes CONSTRAINED UNPREDICTABLE (a
     store-exclusive's status register equal to a transferred register or to its base, a
-    load-exclusive pair into one register twice) are refused samples, which `as` warns of, a
-    rejection under `--fatal-warnings`. Which exclusives are overlaps is decided from the
-    sample's register numbers by the Arm ARM's rules, written out in the oracle, not by the
-    checker: the checker must accept every exclusive that is not one and refuse every one that
-    is, as `unencodable` under every feature list, as it must every refused sample of
-    these forms; assembled again without it, `as` must warn at
-    every one and give the word of the sample's own operands (computed from the Arm ARM's
-    fields, not the printer's text), and the decoder must refuse every such word. The LSE overlaps the Arm ARM permits
-    are accepted, and `as` takes them silently. A `casp` pair of an even register and the next
-    (`x30`, `xzr` among them) is accepted, identical compare and new pairs included (the
-    128-bit load); other pairs are refused samples that `as` rejects. A store-exclusive with
-    status `wzr` and base `sp` (permitted, but `as` warns), and no other sample, is printed as
-    its word, `.inst`, the word of its own fields, with Kraken's text in a comment: that comment
-    must be there, and the script assembles it
-    too, without `--fatal-warnings`; `as` must warn at every such line and give exactly the
-    printed words;
+    load-exclusive pair into one register twice), which `as` must warn of with the case's own
+    `Warning:`, and, assembled again without `--fatal-warnings`, give the word of the case's own
+    fields, which the decoder must refuse. Which exclusives overlap is decided from the
+    registers by the Arm ARM's rules, written out in the oracle, not by the checker, which must
+    refuse each as `unencodable` under every feature list. The single store-exclusives with
+    status `wzr` and base `sp` (permitted, but `as` warns) are printed as their word, `.inst`,
+    with Kraken's text in a comment: `as` must warn at every such line and, without
+    `--fatal-warnings`, give exactly the printed words. Spellings Kraken has no instruction for
+    at the boundary of the forms' classes (`ldsmax`, `clrex #0`, `dsb ish`, `isb`) are assembled as text, under `--fatal-warnings`, to their words, which the decoder must
+    refuse. At build time, kernel `decide` checks the decoder on every word a review cited and
+    on the dispatch neighbours, and the checker on the cited feature and operand cases, and
+    `#guard`s check the roster's completeness and the printer's `.inst` rule. Two classes are
+    checked whole, in Lean, with no tool, until step 20.6b's theorems replace them: the barrier
+    class, all 4096 words of `11010101000000110011 CRm op2 Rt`, which the decoder must accept
+    exactly as `dmb` with a named option and as the canonical `clrex`; and `casp`, all 2^18
+    words of `0 sz 001000 0 L 1 Rs o0 11111 Rn Rt`, which it must accept exactly when `Rs` and
+    `Rt` are even, as the `casp` of those fields that the checker encodes back to the word;
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are
@@ -2824,22 +2763,21 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
   call, a literal load or `:lo12:` with `lsl #12`, its relocation with its symbol and addend. A
   rejection is `as` exiting 1 with an `Error:` (or, being fatal, a `Warning:`) at the sample's
   line; anything else fails. Any other sample `as` accepts is a gap, and fails.
-* **Feature-gated** forms (`retaa` and `retab` for `pauth`; for `lse` and `rcpc`, every form of
-  the inventory that needs the feature, generated from it at bases `sp` and `x4`: every atomic
-  memory operation and `cas` at every size and ordering, `casp` at every ordering and width,
-  `ldapr` at each size; each such form must have them, by its form, not its mnemonic): `as` must reject each, after `.arch armv8-a` and every other
+* **Feature-gated** forms (`retaa` and `retab` for `pauth`; for `lse` and `rcpc`, every
+  accepted case of the roster whose constructor needs the feature, so every form of the
+  inventory that needs one): `as` must reject each, with `Error: selected processor does not
+  support` at its line, after `.arch armv8-a` and every other
   feature's `.arch_extension` but not its own, and assemble the same lines after `.arch
   armv8-a` and its own alone to the words the checker gives with that feature alone. Under
   every feature list, every list of length 0 to 4 over the three features in every order and
   with repeats (121, `[]` included, since the command line keeps the list it is given, and a
   repeated entry must not stand in for a missing one), the checker
   must refuse each gated form, and
-  every accepted sample of step 20.5's forms, with `featureDisabled f` exactly when the list
+  every accepted case of the roster, with `featureDisabled f` exactly when the list
   lacks the feature `f` the form needs (read from its constructor: none for the barriers,
   ordered accesses and exclusives), and otherwise accept it as one word with no fixup, the word
   it gives with every feature. The same round trip holds for every word the decoder accepts,
-  wherever the oracle meets it (the accepted samples' words, every probe, the whole barrier
-  and `casp` classes): under exactly the lists with the feature its reading needs, the
+  wherever the oracle meets it (the roster's words and the whole barrier and `casp` classes): under exactly the lists with the feature its reading needs, the
   checker gives that word back, one word with no fixup, and under the others refuses it as
   `featureDisabled`.
 * **The printer's rules**: `instrIssues` must accept every accepted sample.
