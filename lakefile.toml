@@ -302,7 +302,7 @@ name = "A64FrameTraceTests"
 srcDir = "tests"
 
 # The frame code's states (milestone 20, step 20.14d): the prologue's and the epilogue's ghosts,
-# one per instruction, for each shape and adjustment class.
+# one per instruction, for each shape and adjustment class, and the facts at every state.
 [[lean_lib]]
 name = "A64FrameStateTests"
 srcDir = "tests"

@@ -32,6 +32,9 @@ public import AArch64Asm.Frame.Proof.CallP
 public import AArch64Asm.Frame.Proof.FunctionP
 public import AArch64Asm.Frame.Proof.StateSteps
 public import AArch64Asm.Frame.Proof.States
+public import AArch64Asm.Frame.Proof.EnterStates
+public import AArch64Asm.Frame.Proof.LeaveStates
+public import AArch64Asm.Frame.Proof.FnStates
 public import AArch64Asm.Frame.Proof.CallExample
 public import AArch64Asm.Block.Code
 public import AArch64Asm.Builtin

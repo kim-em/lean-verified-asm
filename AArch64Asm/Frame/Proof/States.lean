@@ -52,19 +52,30 @@ theorem storeOps_length {α : Type} (mk : Nat → ProOp) (l : List α) :
     (storeOps mk l).length = (l.length + 1) / 2 := by
   simp [storeOps, pairs_length]
 
+theorem movScratch_length (r : XReg) (n : Nat) : (movScratch n).length = (movInto r n).length := by
+  simp [movScratch, movInto_length]
+
+theorem realignOps_length (d : Nat) (a : Adjust) (k : Nat) :
+    (realignOps d a).length + 1 = (realignProg a k).length := by
+  cases a with
+  | none => rfl
+  | imm n => rfl
+  | shifted hi lo => by_cases h : lo = 0 <;> simp [realignOps, realignProg, h]
+  | reg n => simp [realignOps, realignProg, movScratch_length .X16]
+
 theorem subSpOps_length (a : Adjust) : (subSpOps a).length = (subSp a).length := by
   cases a with
   | none => rfl
   | imm n => rfl
   | shifted hi lo => by_cases h : lo = 0 <;> simp [subSpOps, subSp, h]
-  | reg n => simp [subSpOps, subSp]
+  | reg n => simp [subSpOps, subSp, movScratch_length .X16]
 
 theorem addSpOps_length (a : Adjust) : (addSpOps a).length = (addSp a).length := by
   cases a with
   | none => rfl
   | imm n => rfl
   | shifted hi lo => by_cases h : lo = 0 <;> simp [addSpOps, addSp, h]
-  | reg n => simp [addSpOps, addSp]
+  | reg n => simp [addSpOps, addSp, movScratch_length .X16]
 
 /-- A step of a prologue: the record's push, a `sub sp`, `setFp`, the realignment. -/
 def Step.IsPro : Step → Prop
@@ -76,17 +87,15 @@ def Step.IsEpi : Step → Prop
   | .up _ | .fromFp | .popRecord _ => True
   | .pushRecord _ | .down _ | .setFp | .realign .. => False
 
-theorem ProOp.ofStep_length {s : Step} (h : s.IsPro) :
-    (ProOp.ofStep s).length = (stepProg s).length := by
+theorem ProOp.ofStep_length (d : Nat) {s : Step} (h : s.IsPro) :
+    (ProOp.ofStep d s).length = (stepProg s).length := by
   cases s with
   | pushRecord n => rfl
   | down n => exact subSpOps_length _
   | setFp => rfl
   | realign a k =>
-    simp only [ProOp.ofStep, List.length_append, List.length_map, List.length_dropLast,
-      List.length_singleton, stepProg]
-    have : 0 < (realignProg a k).length := by simp [realignProg]
-    omega
+    simp only [ProOp.ofStep, List.length_append, List.length_singleton, stepProg]
+    exact realignOps_length d a k
   | fromFp => exact h.elim
   | up _ => exact h.elim
   | popRecord _ => exact h.elim
@@ -102,13 +111,13 @@ theorem EpiOp.ofStep_length (f : Nat) {s : Step} (h : s.IsEpi) :
   | setFp => exact h.elim
   | realign _ _ => exact h.elim
 
-theorem flatMap_ofStep_length {l : List Step} (h : ∀ s ∈ l, s.IsPro) :
-    (l.flatMap ProOp.ofStep).length = (l.flatMap stepProg).length := by
+theorem flatMap_ofStep_length (d : Nat) {l : List Step} (h : ∀ s ∈ l, s.IsPro) :
+    (l.flatMap (ProOp.ofStep d)).length = (l.flatMap stepProg).length := by
   induction l with
   | nil => rfl
   | cons s l ih =>
     simp only [List.flatMap_cons, List.length_append]
-    rw [ProOp.ofStep_length (h s (by simp)), ih fun s hs => h s (by simp [hs])]
+    rw [ProOp.ofStep_length d (h s (by simp)), ih fun s hs => h s (by simp [hs])]
 
 theorem flatMap_epiOfStep_length (f : Nat) {l : List Step} (h : ∀ s ∈ l, s.IsEpi) :
     (l.flatMap (EpiOp.ofStep f)).length = (l.flatMap stepProg).length := by
@@ -157,8 +166,8 @@ theorem proOps_length (cfg : FrameConfig) :
   | cons s rest =>
     rw [hp] at hpro
     simp only [List.length_append, hsv, hgp,
-      ProOp.ofStep_length (hpro s (by simp)),
-      flatMap_ofStep_length fun s hs => hpro s (List.mem_cons_of_mem _ hs)]
+      ProOp.ofStep_length _ (hpro s (by simp)),
+      flatMap_ofStep_length _ fun s hs => hpro s (List.mem_cons_of_mem _ hs)]
 
 theorem reloadOps_length (g : Geometry) : g.reloadOps.length = g.reloadProg.prog.length := by
   rw [Geometry.reloadOps, Geometry.reloadProg, reloadsProg_length]

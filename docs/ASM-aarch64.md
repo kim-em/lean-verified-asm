@@ -4119,6 +4119,10 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `enter_falls`, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
 | `AArch64Asm.Frame.Proof.FunctionP` | `functionP_correct : ∀ c parts, FunctionContractP c parts`: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`Reach.falls_count`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
+| `AArch64Asm.Frame.Proof.StateSteps` | the frame code's instructions as determined steps (`StepTo`, `step_at`), and chains of them (`Steps`, `GSteps` through a ghost) with `Steps.reach`: every raw prefix through a chain is at the index of its length, in the chain's invariant there |
+| `AArch64Asm.Frame.Proof.EnterStates` | `enter_states`: every state of every raw prefix of a prologue, at any index of any unit, is at its index `k`, aligned, in `ProAt k` (the frame's cells stored so far hold their entry values, `sp` where the ghost `proGhost k` says, every register but `x16` and `x29` as on entry); `ProAt.saved`, `ProAt.reserve` (the caller's `Reserve ⋆ R` at every state), `ProAt.sp_bounds` (`B ≤ sp ≤ E`) |
+| `AArch64Asm.Frame.Proof.LeaveStates` | `leave_states`: the same for an epilogue and its `ret`, from a body state in `FrameInv`, in `EpiAt k` (memory the exit's, the registers reloaded so far their entry values) or the return after the `ret`; `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`, `EpiAt.atRet` |
+| `AArch64Asm.Frame.Proof.FnStates` | `FnSegments.states`: `FunctionContractP`'s trace decomposition with each prologue state in `ProAt` at its index and each epilogue state in `EpiAt` at its index or the return (`FnStates`) |
 
 **How.** The frame code is stepped by `AArch64Asm.Step`'s lemmas, lifted to `alignedStep`
 (`alignedStep_at`): every lemma is in continuation style at an index, so one lemma serves a
@@ -4284,6 +4288,19 @@ with no rely to a run that passes no failure before its first stop.
 `tests/A64FrameTraceTests.lean` proves `CallExample`'s function over raw runs through
 `functionP_correct`, `ReturnsOnce.of_frame` and `callRuleP_correct`, from the helper's total
 contract (`CalleeContract.toP`), and checks both cuts above.
+
+Milestone 20 (step 20.14d) describes every state of the prologue and the epilogue. Each is
+straight-line code of determined steps, so each is a chain: the instruction at index `k` steps
+from a state in the description at `k` to exactly one state, in the description at `k + 1`. The
+descriptions follow a ghost, one op per instruction (`proGhost k`, `epiGhost k`): where `sp` is,
+which of the record, the saved registers and the general-purpose save area are stored, which
+saved registers are reloaded and whether the record is. `ProAt k` and `EpiAt k` say what holds
+there; the chains' invariants also track `x16` while the frame code's `movz`/`movk x16` or the
+realignment's `sub x16, sp, …` feed a later instruction. `FnSegments.states` puts the
+descriptions on `FnSegments`'s phases (`FnStates`). `tests/A64FrameStateTests.lean` checks the
+ghosts for each shape and adjustment class, and reads the facts off at every state:
+`CallExample`'s function through `FnSegments.states`, and a frame with saves and a realigned
+frame through `enter_states` and `leave_states`.
 
 ## Building blocks on AArch64
 

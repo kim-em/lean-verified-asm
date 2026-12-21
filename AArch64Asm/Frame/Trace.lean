@@ -396,6 +396,40 @@ def FnSegInv (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W
     (∃ j ∈ exits c parts, ∃ s, FrameInv c.cfg e R' ra t s ∧ Q t s ∧
       EpiState c W start j ra t.regs.SP.toBitVec u)
 
+/-- **The activation's trace decomposition, by phase predicates**: `FnSegments`, with the
+prologue's per-state predicate `Pro` and the epilogue's `Epi j s` (at exit `j`, entered in `s`)
+as parameters. `FnSegments` is it at `ProState` and `EpiState`; step 20.14d's `FnStates` at their
+strengthenings with each state's description. -/
+def FnSegmentsBy (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout W]
+    (start : Nat) (X : Executable) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
+    (Q : MachineData → MachineData → Prop) (t : MachineData) (I : MachineState → Prop)
+    (Jb : MachineData → MachineState → Prop) (Pro : MachineState → Prop)
+    (Epi : Nat → MachineData → MachineState → Prop) : Prop :=
+  let base := start + (enter c).prog.length
+  let E := t.regs.SP.toBitVec
+  let atExit : MachineState → Prop := fun st =>
+    (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
+      st.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E
+  let proEnd : MachineState → Prop := fun st => st.pc = W.toExecutable.addrOf base
+  let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
+  let Body : MachineData → MachineState → Prop := fun s u => SpAligned u.data ∧ I u ∧ Jb s u
+  ∀ tr u, VerifiedAsm.Reach machine X (Returned ra E) ⟨t, W.toExecutable.addrOf start⟩ tr u →
+    (VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr u ∧
+      (∀ p ∈ tr, Pro p.1) ∧ Pro u ∧ ¬proEnd u) ∨
+    ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧
+      VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
+      tr₁.length = (enter c).prog.length ∧ (∀ p ∈ tr₁, Pro p.1) ∧ proEnd m ∧
+      FrameInv c.cfg e R ra t m.data ∧ SameArgs t m.data ∧
+      ((VerifiedAsm.Reach machine X bodyStop m tr₂ u ∧ (∀ p ∈ tr₂, Body m.data p.1) ∧
+          Body m.data u ∧ ¬bodyStop u) ∨
+        ∃ tr₂' m' tr₃, tr₂ = tr₂' ++ tr₃ ∧ VerifiedAsm.Reach machine X bodyStop m tr₂' m' ∧
+          (∀ p ∈ tr₂', Body m.data p.1) ∧ Body m.data m' ∧
+          FrameInv c.cfg e R' ra t m'.data ∧ Q t m'.data ∧
+          ∃ j ∈ exits c parts, m'.pc = W.toExecutable.addrOf (base + j) ∧
+            m'.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E ∧
+            VerifiedAsm.Reach machine X (Returned ra E) m' tr₃ u ∧
+            (∀ p ∈ tr₃, Epi j m'.data p.1) ∧ Epi j m'.data u)
+
 /-- **The activation's trace decomposition**, for a function at index `start` of `W` entered in
 `t`, with each phase's invariant on its own part of the trace. Every raw prefix from the entry up
 to the return `Returned ra E` is
@@ -415,30 +449,8 @@ def FnSegments (c : CheckedFrameConfig) (parts : List FnPart) (W : Code) [Layout
     (start : Nat) (X : Executable) (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
     (Q : MachineData → MachineData → Prop) (t : MachineData) (I : MachineState → Prop)
     (Jb : MachineData → MachineState → Prop) : Prop :=
-  let base := start + (enter c).prog.length
-  let E := t.regs.SP.toBitVec
-  let atExit : MachineState → Prop := fun st =>
-    (∃ j ∈ exits c parts, st.pc = W.toExecutable.addrOf (base + j)) ∧
-      st.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E
-  let proEnd : MachineState → Prop := fun st => st.pc = W.toExecutable.addrOf base
-  let bodyStop : MachineState → Prop := fun st => atExit st ∨ Returned ra E st
-  let Body : MachineData → MachineState → Prop := fun s u => SpAligned u.data ∧ I u ∧ Jb s u
-  ∀ tr u, VerifiedAsm.Reach machine X (Returned ra E) ⟨t, W.toExecutable.addrOf start⟩ tr u →
-    (VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr u ∧
-      (∀ p ∈ tr, ProState c W start p.1) ∧ ProState c W start u ∧ ¬proEnd u) ∨
-    ∃ tr₁ m tr₂, tr = tr₁ ++ tr₂ ∧
-      VerifiedAsm.Reach machine X proEnd ⟨t, W.toExecutable.addrOf start⟩ tr₁ m ∧
-      tr₁.length = (enter c).prog.length ∧ (∀ p ∈ tr₁, ProState c W start p.1) ∧ proEnd m ∧
-      FrameInv c.cfg e R ra t m.data ∧ SameArgs t m.data ∧
-      ((VerifiedAsm.Reach machine X bodyStop m tr₂ u ∧ (∀ p ∈ tr₂, Body m.data p.1) ∧
-          Body m.data u ∧ ¬bodyStop u) ∨
-        ∃ tr₂' m' tr₃, tr₂ = tr₂' ++ tr₃ ∧ VerifiedAsm.Reach machine X bodyStop m tr₂' m' ∧
-          (∀ p ∈ tr₂', Body m.data p.1) ∧ Body m.data m' ∧
-          FrameInv c.cfg e R' ra t m'.data ∧ Q t m'.data ∧
-          ∃ j ∈ exits c parts, m'.pc = W.toExecutable.addrOf (base + j) ∧
-            m'.data.regs.SP.toBitVec = (geometry c.cfg).bodySp E ∧
-            VerifiedAsm.Reach machine X (Returned ra E) m' tr₃ u ∧
-            (∀ p ∈ tr₃, EpiState c W start j ra E p.1) ∧ EpiState c W start j ra E u)
+  FnSegmentsBy c parts W start X e R R' ra Q t I Jb (ProState c W start)
+    (fun j _ => EpiState c W start j ra t.regs.SP.toBitVec)
 
 /-- **The function's trace-level contract** (proved for every frame and body:
 `functionP_correct`, in `AArch64Asm.Frame.Proof.FunctionP`): `FunctionContract`, over raw runs.
