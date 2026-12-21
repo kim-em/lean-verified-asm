@@ -2951,6 +2951,24 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The AArch64 atomics roster and shape table (milestone 20, step 20.20a, first part).**
+  Additive: no existing statement changes.
+  - New: `AArch64Asm.Atomic.Roster`, the legal requests as a finite roster of keys (942 narrow
+    keys on `baseline`, `rcpc` and `lse`, 154 16-byte keys on `baseline` and `lse`), C11
+    legality written independently (`C11.legal`, tied to `ordersOk` by `legal_keyOf`), path
+    projection (`prog_project`, `rosterPath`, `keyOf`), and the bridge to `inlineBlock`:
+    `roster_accepted` (a witness with each key is accepted) and `accepted_mem` (an accepted
+    request's key is in the roster, with the same code).
+  - New: `AArch64Asm.Atomic.Mapping`, the mapping as an independent table of whole-instruction
+    templates (`armShape`, `armShape16`), printed by `render`. Proved for every register and
+    label: selection (`shape_eq`, `shape16_eq`, `prog_eq`); `nand_loop`, `fence_domain`,
+    `lse_dst_real`; every roster row equals an independent specification of its complete
+    instruction sequence, written from the Arm mapping without the table's helpers, with each
+    access's role (`spec_eq`, `spec`, `spec16`), from which `sc_load_ldar`, `acq_rel_bits`,
+    `plain_pairs` and `guess_loops` follow; the checker accepts a valid block exactly when it allows its shape's features (`checks_iff`, `accepted_checks`) and the first feature
+    instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
+    `clobbers_eq` (as sets of registers).
+  - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
 - **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
   changes.
   - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and

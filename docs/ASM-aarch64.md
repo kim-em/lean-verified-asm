@@ -66,6 +66,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry` | the atomic blocks' cells and the exclusive retry loops' proof technique (see "Atomic proofs") |
+| `AArch64Asm.Atomic.Roster`, `AArch64Asm.Atomic.Mapping` | the roster of accepted atomic requests and the independent shape table of their code (see "Inline atomic blocks") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
@@ -4844,6 +4845,18 @@ not yet `Verified` or `Progressing` fragments.
   weak compare-exchange, out of the block). `tests/A64AtomicTests.lean` checks every emitted
   loop against it. Conformance is the evidence for assuming that a loop's store-exclusive does
   not fail forever; it does not prove it.
+* **The roster and the shape table** (step 20.20a). `AArch64Asm.Atomic.Roster` lists the
+  requests `inlineBlock` accepts as keys (operation, width, orders, path): 942 narrow and 154
+  16-byte ones, with C11 legality written independently of `ordersOk`. A request on
+  `lse+rcpc`, and every 16-byte one, is keyed at its projection, the path with the features
+  its operation does not read dropped. `AArch64Asm.Atomic.Mapping` transcribes the mapping as
+  a table of whole-instruction templates over role variables (`armShape`, `armShape16`),
+  written without `Code.lean`'s selection, and proves for every register and label that each
+  accepted block's code is its key's template (`shape_eq`, `shape16_eq`). From the table come
+  the features a block needs (`checks_iff`, `accepted_checks`), the byte offset of its first
+  feature instruction (`firstFeatureByte_eq`), its role registers and clobbers (`roles_eq`,
+  `clobbers_eq`) and whether it has a back edge (`Shape.backEdge`). A seq_cst load on `rcpc`
+  is `ldar`, and `fetch_nand` on `lse` is a loop, so neither needs a feature.
 
 ## What is not there yet
 
