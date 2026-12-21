@@ -7,6 +7,7 @@ module
 public import AArch64Asm.Frame.Proof.CallP
 public import AArch64Asm.Frame.Proof.Progressing
 public import AArch64Asm.Frame.Proof.Falls
+public import AArch64Asm.Frame.Proof.EnterStates
 
 /-!
 # The function's contract, at trace level
@@ -14,7 +15,10 @@ public import AArch64Asm.Frame.Proof.Falls
 Milestone 20, step 20.14b: `functionP_correct : ∀ c parts, FunctionContractP c parts`, the
 function's contract over raw runs, for every checked configuration and every body whose run is
 a guarantee (so a body may retry), and `ReturnsOnce.of_frame`, which discharges its premise
-`ReturnsOnce` from the code's addresses.
+`ReturnsOnce` from the code's addresses. Step 20.14c proves it as the case of
+`functionPK_correct : ∀ c parts, FunctionContractPK c parts`, whose body premise is asked only
+from body starts that keep the entry's thread pointer and UNKNOWN bytes (`EnterKeeps`, at every
+prologue state by `enter_states`).
 
 The run, from the entry, in three phases sequenced at their first stops (`Guarantee.seq`):
 * **the prologue** (`enterAt`): `enterProgressing` lifted into the unit, to its end, in
@@ -146,12 +150,14 @@ theorem Reach.falls_count {W : Code} [WellFormedLayout W] (R : SymbolResolver) {
     (by omega) ?_
   rw [show i + tr.length + (p.length - tr.length) = i + p.length by omega, ← hu, hpc]
 
-/-- **The function meets its trace-level contract** (`FunctionContractP`, stated in
-`AArch64Asm.Frame.Trace`), for every checked configuration and every body. As in
+/-- **The function meets its trace-level contract, with what the prologue keeps**
+(`FunctionContractPK`, stated in `AArch64Asm.Frame.Trace`), for every checked configuration and
+every body. The prologue's states keep the entry's thread pointer and UNKNOWN bytes
+(`enter_states`), so the body premise is asked only from body starts in `EnterKeeps`. As in
 `function_correct`, `Frame.function` accepting `parts` and `ValidEntry` are separate premises,
 unused here, and the body premise's `BodyInvP` and `Jb` pass to the conclusion's invariant. -/
-theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
-    FunctionContractP c parts := by
+theorem functionPK_correct (c : CheckedFrameConfig) (parts : List FnPart) :
+    FunctionContractPK c parts := by
   intro before fl after _ Rs e R R' ra Q d t name ValidEntry Jb W X base E B atExit inBody own
     targets I bodyStop _hok hlink _hvalid hd hQ hroom hro hbody hcall
   obtain ⟨bfl, rfl, hb⟩ := fnProg_linked hlink
@@ -161,13 +167,19 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
   let Inv := FnSegInv c parts W before.length e R R' ra Q t I Jb
   let Post : MachineState → Prop := fun st => Returned ra E st ∧ SpAligned st.data ∧
     AAPCS64.Ret (stackNeed c.cfg e t) R' ra t st.data ∧ Q t st.data
-  -- The prologue, with its states before its end at its addresses and not the return.
+  -- The prologue, with its states before its end at its addresses and not the return, and every
+  -- state keeping the entry's thread pointer and UNKNOWN bytes (`ProDesc`, by `enter_states`).
   have hP := ((enterAt c Rs hle hroom hcall).strengthen
     (P := fun st => (st.pc ≠ W.toExecutable.addrOf base → ¬Returned ra E st) ∧
       (st.pc ≠ W.toExecutable.addrOf base →
-        ∃ n < (enter c).prog.length, st.pc = W.toExecutable.addrOf (before.length + n)))
+        ∃ n < (enter c).prog.length, st.pc = W.toExecutable.addrOf (before.length + n)) ∧
+      EnterKeeps t st.data)
     fun tr st hr => by
-      refine ⟨hpro tr st hr, fun hne => ⟨tr.length, ?_, ?_⟩⟩
+      refine ⟨hpro tr st hr, fun hne => ⟨tr.length, ?_, ?_⟩, ?_⟩
+      rotate_right
+      · obtain ⟨-, -, -, h⟩ := enter_states c Rs (fun k hk => by rw [hle.get k hk]; simp) hroom
+          hcall (fun _ h => h) hr
+        exact ⟨h.2.2.1, h.2.2.2.2.1⟩
       · have ⟨hle', hpc⟩ := Reach.falls Rs (enter_falls c) hle.get (fun _ h => h) rfl hr
         refine Nat.lt_of_le_of_ne hle' fun heq => hne ?_
         rw [hpc, heq]
@@ -189,10 +201,10 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     rintro st _ ⟨hr, hsa, ⟨hsp, hsaved, -, hm⟩, hmem, hag⟩
     exact ⟨hr, hsa, ⟨hsp, hsaved, hm⟩, hQ _ _ (Clobbers.agreeOn_of_agree hd hag) hmem hq⟩
   -- The body, then the epilogue at its first exit.
-  have hBE : ∀ s, FrameInv c.cfg e R ra t s → SameArgs t s →
+  have hBE : ∀ s, FrameInv c.cfg e R ra t s → SameArgs t s → EnterKeeps t s →
       Guarantee machine X (Returned ra E) Inv Post ⟨s, W.toExecutable.addrOf base⟩ := by
-    intro s hs ha
-    refine (Guarantee.seq (hbody s hs ha) (S₂ := Returned ra E) (J := fun _ u => Inv u)
+    intro s hs ha hk
+    refine (Guarantee.seq (hbody s hs ha hk) (S₂ := Returned ra E) (J := fun _ u => Inv u)
       (Q₂ := fun _ u => Post u) ?_ fun _ _ h hr => h (.inr hr)).weaken ?_ ?_
     · rintro ⟨md, pc⟩ - - ⟨⟨⟨j, hj, hpc⟩, -⟩, hs', hq⟩
       simp only at hpc
@@ -209,19 +221,19 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
   refine ⟨?_, ?_⟩
   · refine (Guarantee.seq hP (S₂ := Returned ra E) (J := fun _ u => Inv u)
       (Q₂ := fun _ u => Post u) ?_ fun _ h hn => h.1.2.1 hn).weaken ?_ ?_
-    · rintro ⟨md, pc⟩ hpc - ⟨hs, ha⟩
+    · rintro ⟨md, pc⟩ hpc ⟨⟨-, -, -, hk⟩, -⟩ ⟨hs, ha⟩
       simp only at hpc
       subst hpc
-      exact hBE md hs ha
+      exact hBE md hs ha hk
     · intro u h
-      rcases h with ⟨⟨hsa, -, hn⟩, hpost⟩ | ⟨_, -, -, h⟩
+      rcases h with ⟨⟨hsa, -, hn, hk⟩, hpost⟩ | ⟨_, -, -, h⟩
       · -- A state at the prologue's end is the body's first.
         by_cases hpc : u.pc = W.toExecutable.addrOf base
         · obtain ⟨hs, ha⟩ := hpost hpc
           obtain ⟨md, pc⟩ := u
           simp only at hpc
           subst hpc
-          exact (hBE md hs ha).safe.inv [] _ .refl
+          exact (hBE md hs ha hk).safe.inv [] _ .refl
         · exact .inl ⟨hsa, hn hpc⟩
       · exact h
     · intro _ _ h
@@ -233,7 +245,7 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
         ⟨t, W.toExecutable.addrOf before.length⟩ tr' u' →
         u'.pc ≠ W.toExecutable.addrOf base → ProState c W before.length u' :=
       fun tr' u' h hne => by
-        obtain ⟨⟨hsa, -, hn⟩, -⟩ := hP.safe.inv _ _ h
+        obtain ⟨⟨hsa, -, hn, -⟩, -⟩ := hP.safe.inv _ _ h
         exact ⟨hsa, hn hne⟩
     have hprosrc : ∀ tr' u', VerifiedAsm.Reach machine X
         (fun st => st.pc = W.toExecutable.addrOf base)
@@ -247,7 +259,8 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
     · simp only at hm
       subst hm
       obtain ⟨hs, ha⟩ := hP.safe.post _ _ h₁ rfl
-      have hB := hbody md hs ha
+      obtain ⟨⟨-, -, -, hk⟩, -⟩ := hP.safe.inv _ _ h₁
+      have hB := hbody md hs ha hk
       have hbsrc : ∀ tr' u', VerifiedAsm.Reach machine X bodyStop ⟨md, W.toExecutable.addrOf base⟩
           tr' u' → ∀ p ∈ tr', SpAligned p.1.data ∧ I p.1 ∧ Jb md p.1 := fun tr' u' h p hp => by
         obtain ⟨_, hr', -⟩ := h.mem_src p hp
@@ -266,6 +279,15 @@ theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
           rfl, hsp, h₃, fun p hp => ?_, hE.safe.inv _ _ h₃⟩
         obtain ⟨_, hr', -⟩ := h₃.mem_src p hp
         exact hE.safe.inv _ _ hr'
+
+/-- **The function's trace-level contract** (`FunctionContractP`): `functionPK_correct` with a
+body premise that does not use what the prologue keeps. -/
+theorem functionP_correct (c : CheckedFrameConfig) (parts : List FnPart) :
+    FunctionContractP c parts := by
+  intro before fl after _ Rs e R R' ra Q d t name ValidEntry Jb W X base E B atExit inBody own
+    targets I bodyStop hok hlink hvalid hd hQ hroom hro hbody hcall
+  exact functionPK_correct c parts before fl after Rs e R R' ra Q d t name ValidEntry Jb
+    hok hlink hvalid hd hQ hroom hro (fun s hs ha _ => hbody s hs ha) hcall
 
 /-! ## Returning once -/
 

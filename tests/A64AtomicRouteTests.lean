@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Atomic.Mapping
+import AArch64Asm.Atomic.Route
 
 /-!
 # Selection fixtures of the AArch64 atomics
@@ -26,7 +27,14 @@ stated on the shape table (`AArch64Asm.Atomic.Mapping`) and, through `prog_eq`, 
   `ldset` as `ldeor`, or an access at another width;
 * the weak exclusive compare-exchange has no back edge (the strong one has);
 * the 16-byte LSE exchange (`swap16Casp`) has a back edge;
-* a request on `lse+rcpc` is keyed at `lse` for an exchange and at `rcpc` for a load.
+* a request on `lse+rcpc` is keyed at `lse` for an exchange and at `rcpc` for a load;
+* the route (`AArch64Asm.Atomic.Route`): the weak exclusive compare-exchange's contract is
+  `Verified`, `fetch_nand`'s on `lse` and the strong exclusive compare-exchange's are
+  `Progressing`, an exchange on `lse+rcpc` is `Verified`, the 16-byte LSE exchange is `Verified`
+  though its shape has a back edge, the weak 16-byte compare-exchange without `lse` is
+  `Progressing`, and each contract's own precondition
+  holds of the canonical state, through `hpre` (so the premises the route's contracts take are
+  satisfiable on concrete blocks, not only by `pre_sat`).
 
 Every one quantifies over the registers, labels, widths and orders it does not fix.
 -/
@@ -161,5 +169,73 @@ theorem lseRcpc_keys (w : Width) (o : Order) (a src res st : XReg) (r : Kraken.L
     (keyOf { lse := true, rcpc := true } (.exchange w o a src res st r)).path = { lse := true } ∧
       (keyOf { lse := true, rcpc := true } (.load w o a res)).path = { rcpc := true } :=
   ⟨rfl, rfl⟩
+
+/-! ## The route -/
+
+/-- The block of a request on a path, when it is valid. -/
+def nb (p : Path) (s : InlineSpec) (hv : s.Valid p) : InlineBlock := ⟨p, s, hv⟩
+
+def casWeakB := nb {} (.compareExchange .b4 true .seqCst .acquire .X0 .X1 .X2 .X3 .X4 .X5 .X6
+  ".Lr" ".Lf" ".Ld") (by decide +kernel)
+def casStrongB := nb {} (.compareExchange .b4 false .seqCst .acquire .X0 .X1 .X2 .X3 .X4 .X5 .X6
+  ".Lr" ".Lf" ".Ld") (by decide +kernel)
+def nandB := nb { lse := true } (.fetchOp .b1 .nand .relaxed .X0 .X1 .X2 .X3 .X4 ".Lr")
+  (by decide +kernel)
+def exchangeB := nb { lse := true, rcpc := true } (.exchange .b8 .acqRel .X0 .X1 .X2 .X3 ".Lr")
+  (by decide +kernel)
+def exchange16B := nb { lse := true } (.exchange16 .seqCst .X1 ⟨.X2, .X3⟩ ⟨.X4, .X5⟩ ⟨.X6, .X7⟩
+  .X8 ".Lr") (by decide +kernel)
+def cas16B := nb {} (.compareExchange16 true .seqCst .acquire .X0 .X1 ⟨.X2, .X3⟩ ⟨.X4, .X5⟩
+  ⟨.X6, .X7⟩ ⟨.X8, .X9⟩ .X10 .X11 ".Lr" ".Ld") (by decide +kernel)
+
+-- The proof kinds.
+example : casWeakB.contract.isProgressing = false := rfl
+example : casStrongB.contract.isProgressing = true := rfl
+example : nandB.contract.isProgressing = true := rfl
+example : exchangeB.contract.isProgressing = false := rfl
+-- The 16-byte LSE exchange is a guess row: `Verified`, though its `casp` loop branches back.
+example : exchange16B.contract.isProgressing = false ∧
+    (shapeOf exchange16B.path exchange16B.spec).backEdge = true := ⟨rfl, by decide +kernel⟩
+-- The weak 16-byte compare-exchange without `lse` is the exclusive pair loop: `Progressing`.
+example : cas16B.contract.isProgressing = true := rfl
+
+/-- The weak compare-exchange's contract's own precondition holds of the canonical state. -/
+theorem casWeak_pre :
+    match casWeakB.contract with
+    | .verified V .. => ∀ l, V.pre l ⟨0, 0, Std.ExtHashMap.emp⟩ (casState .W32 .X0 .X1 0 0)
+    | .progressing .. => False :=
+  fun _ => casHolds_sat .W32 (by decide) 0 0
+
+/-- The strong exclusive compare-exchange's `Progressing` contract's own precondition holds of
+the canonical state. -/
+theorem casStrong_pre :
+    match casStrongB.contract with
+    | .verified .. => False
+    | .progressing P .. => ∀ l, P.pre l ⟨0, 0, Std.ExtHashMap.emp⟩ (casState .W32 .X0 .X1 0 0) :=
+  fun _ => casHolds_sat .W32 (by decide) 0 0
+
+/-- `fetch_nand`'s `Progressing` contract's own precondition holds of the canonical state. -/
+theorem nand_pre :
+    match nandB.contract with
+    | .verified .. => False
+    | .progressing P .. => ∀ l, P.pre l ⟨0, Std.ExtHashMap.emp⟩ (cellState .W8 .X0 0) :=
+  fun _ => holdsX_sat .W8 .X0 0
+
+/-- The 16-byte LSE exchange's `Verified` contract's own precondition holds of the canonical
+state. -/
+theorem exchange16_pre :
+    match exchange16B.contract with
+    | .verified V .. => ∀ l, V.pre l ⟨0, Std.ExtHashMap.emp⟩ (cellState .W128 .X1 0)
+    | .progressing .. => False :=
+  fun _ => holdsX_sat .W128 .X1 0
+
+/-- The weak 16-byte compare-exchange's `Progressing` contract's own precondition holds of the
+canonical state. -/
+theorem cas16_pre :
+    match cas16B.contract with
+    | .verified .. => False
+    | .progressing P .. =>
+      ∀ l, P.pre l ⟨0, 0, Std.ExtHashMap.emp⟩ (casState .W128 .X0 .X1 0 0) :=
+  fun _ => casHolds_sat .W128 (by decide) 0 0
 
 end A64AtomicRouteTests
