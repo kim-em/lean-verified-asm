@@ -4763,9 +4763,12 @@ storage must be readable and writable, on both paths; the contracts' cells are. 
 compare-exchange's expected slot has its own framed cell and needs ordinary read and write
 access.
 
-**Note for step 20.22 (the write matrix).** The memory writes of each row, counting an `stp` as
-two 8-byte writes. A classifier over these rows runs on the raw effects and carries the
-store-exclusive's `exclusive_pass` outcome:
+**Note for step 20.22 (the write matrix, proved).** The memory writes of each row, counting an
+`stp` as two 8-byte writes. They are proved over Kraken's raw effects, which carry the
+store-exclusive's `exclusive_pass` outcome and both write-back choices of a failed compare and
+swap (`AArch64Asm.Atomic.Effects`): `block_prefix` bounds every prefix's writes to the object
+and the slot, and `block_exits` gives every exit as one of the row's exits in `matrix16` (and
+`matrix` for the narrow rows):
 
 | Row | Baseline (`ld{a}xp`/`st{l}xp`) | `lse` (`casp`) |
 |---|---|---|
@@ -4773,12 +4776,24 @@ store-exclusive's `exclusive_pass` outcome:
 | load | the passing store-exclusive writes the object back unchanged | one `casp`: writes the object on a match; on a mismatch, follows the write-back choice |
 | store, exchange, fetch-op | the passing store-exclusive writes the object once | one iteration: one object write |
 | compare-exchange, match | the passing store-exclusive writes `des` | the `casp` writes `des` |
-| compare-exchange, mismatch | the passing store-exclusive writes the object back unchanged, then the `stp` writes the slot (two writes) | the `stp` always writes the slot; the object is written only on the write-back choice |
+| compare-exchange, mismatch | three writes: the passing store-exclusive writes the object back unchanged, then the `stp` writes the slot's low and high 8 bytes | the `stp` writes the slot's low and high 8 bytes under both write-back choices; before it, the `casp` writes the object only on the write-back choice |
 
 The exclusive monitor at exit: every completed baseline row opens it (its last exclusive is a
 passing store-exclusive); the `lse` rows leave it out of their clobbers, so in the model they
 leave it as they found it, which on the hardware means what "Linux EL0 platform"'s monitor
 relation says (the block creates no reservation).
+
+**What carries to hardware.** The exact write counts and orders, the one-iteration `lse` loops
+and every exit's log included, are results of Kraken's sequential model: on hardware another
+thread may change the object between the `ldp` guess and the first `casp`, which then writes
+back and retries. Every such write is still in the object's span, so the span claims
+(`block_prefix`) carry under the platform assumptions of "Linux EL0 platform" (#178), and the
+counts are sequential-model facts. The calls write nothing of their own
+(`AArch64Asm.Link.Effects`: every step of the TLS sequences and of a libatomic call's setup and
+`bl`); across the TLSDESC resolver, a linker stub (`VeneerW`, a premise) and libatomic, the claims
+are their contracts'. The resolver's `blr` and a stub's `br` are indirect branches, so on a
+BTI-guarded page their targets need landing pads, which Kraken does not check (#178's BTI
+premise).
 
 `tests/A64AtomicWideTests.lean`:
 

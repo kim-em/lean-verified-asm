@@ -2951,6 +2951,34 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The AArch64 atomic blocks' writes, over raw effects (milestone 20, step 20.22).** Additive:
+  no existing statement changes.
+  - New, generic: `VerifiedAsm.Writes`. `Path` is a resolution of an effect tree with the nodes
+    it passes; `required` lists its write requirements and `performed` the writes it performs
+    (a write requirement with no later branch or overlapping write requirement, and no earlier
+    `exclusive_pass false`). `ReachW` is `Reach` with the performed writes so far, with Floyd
+    induction (`ReachW.induct`).
+  - New: `AArch64Asm.Atomic.RawStep` (each atomic line's raw paths), `Analysis` (the write
+    matrices `matrix`/`matrix16` and a shape analyzer), `EffectsCheck` (by `decide +kernel`, the
+    analyzer meets the matrix on every roster row, both ways, and every row meets its register
+    side conditions), `Lines` (the line invariant and each line's soundness), `Macros` (the three
+    value-correlated sequences) and `Effects` (`analyze_sound`, and the block theorems).
+  - `block_prefix`: on every logged prefix of a valid request's run from its entry under
+    `RowPre`, every performed write and every write the next step's raw paths require is in the
+    object or the slot (`Allowed`), the state agrees with the entry outside the clobbers, and
+    outside the object and the slot (`MemFrame`). `block_exits`: at the end, the performed
+    writes, by role and in order, the monitor, and `Res` and Z where stated, are one of the
+    row's matrix exits (`AExit.Holds`).
+  - New: `AArch64Asm.Link.Effects`. Every step of the TLS sequences and of a libatomic call's
+    setup and `bl`, unlinked or linked, makes no write requirement and keeps memory and the
+    monitor (`tlsAddrSeq_step`, `libCall_step`, `libCallLinked_step`); `tlsDesc_frame` projects
+    `TlsDescRet`'s frame to the descriptor sequence's end; `VeneerW` is the write-free veneer
+    premise, and `VeneerW.refl` proves it for a direct call.
+  - The exact write counts and orders are results of Kraken's sequential model; the span claims
+    are what carries to hardware (`docs/ASM-aarch64.md`, "Note for step 20.22 (the write
+    matrix, proved)").
+  - Tests: `tests/A64AtomicEffectsTests.lean`, the analyzer's and the register check's mutants
+    rejected, and the block theorems applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block
