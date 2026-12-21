@@ -2382,7 +2382,8 @@ written from the Arm ARM, not from the decoder or the encoder
 exclusive pair", "Compare and swap pair", "Load/store ordered" and "Compare and swap" (`size
 001000 o2 L o1 Rs o0 Rt2 Rn Rt`, a row for each of the 64 values of `size o2 L o1 o0`, with
 its condition on the register fields), `lseSpec` for "Atomic memory operations" (`size 111 0
-00 A R 1 Rs o3 opc 00 Rn Rt`, 256 rows), `barrierSpec` for "Barriers" (`dmb` and `clrex`), and
+00 A R 1 Rs o3 opc 00 Rn Rt`, 256 rows; the integer slice, `VR`, bit 26, clear: the `VR = 1`
+forms such as `ldfadda` are outside step 20.5), `barrierSpec` for "Barriers" (`dmb` and `clrex`), and
 for each of the 34 constructors `legal` (the CONSTRAINED UNPREDICTABLE overlaps, `casp`'s
 pairs), `specWord` and `specFeatures`. The register numbering is the spec's own too (`gprs`,
 the general registers in architectural order, with `gprZr`, `gprSp`, `gprNo` and `baseNo`);
@@ -2770,9 +2771,11 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     assembled as text, under `--fatal-warnings`, to their words, which the decoder must refuse. At build time, kernel `decide` checks the decoder on every word a review cited and
     on the dispatch neighbours, and the checker on the cited feature and operand cases, and
     `#guard`s check the roster's completeness and the printer's `.inst` rule. The whole
-    classes are not sampled: every word of the exclusive, atomic-memory and barrier classes,
-    and every typed instruction of these forms, is covered by the class theorems of step
-    20.6b;
+    classes are not sampled: every word of the exclusive and barrier classes and of the
+    integer slice of the atomic-memory class (`VR`, bit 26, clear; the `VR = 1` forms such as
+    `ldfadda` are outside step 20.5), and every typed instruction of these forms, is covered
+    by the class theorems of step 20.6b, which the oracle's build checks (it imports
+    `AArch64Asm.Decode.Inverse.AtomicClass` and names them, `classTheorems`);
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are

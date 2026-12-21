@@ -5,6 +5,7 @@ Released under the Apache License 2.0; see LICENSE.
 import AArch64Asm.Check
 import AArch64Asm.Program.AArch64
 import AArch64Asm.Decode.Normalise
+import AArch64Asm.Decode.Inverse.AtomicClass
 import Kraken.AArch64.Print
 
 /-!
@@ -79,10 +80,13 @@ hexadecimal and negative spellings of logical immediates), and the checker
   and the checker on the cited feature and operand cases, by kernel `decide` (`example`s), and
   the roster's completeness and the printer's `.inst` predicate (`#guard`), at build time.
 
-The whole classes (every word of the exclusive, atomic-memory and barrier classes, and every
-typed instruction of these forms) are not sampled: `AArch64Asm.Decode.Inverse.AtomicClass`
+The whole classes (every word of the exclusive and barrier classes and of the integer slice
+of the atomic-memory class, `VR = 0`, and every typed instruction of these forms) are not
+sampled: `AArch64Asm.Decode.Inverse.AtomicClass`
 proves the decoder and the checker on them against the Arm ARM's tables
-(`AArch64Asm.Decode.Spec.Atomic`).
+(`AArch64Asm.Decode.Spec.Atomic`). This file imports that module, and its Lean fixtures name
+the class theorems (`classTheorems`), so building `a64-encoding-oracle` (as
+`tests/aarch64/encoding-oracle.sh` does) checks those proofs too.
 
 Every instance is one 4-byte word, so `as`'s layout and ours are the same. The stages:
 
@@ -1798,7 +1802,16 @@ def unpredictable (is : Array Inst) : Array Inst :=
 L1: the decoder on every word a review cited and on the dispatch neighbours, by kernel
 `decide`. L2: the checker's verdict and error constructor on the cited feature and operand
 cases, by kernel `decide`. L3: the roster's completeness, the regression set and the printer's
-`.inst` predicate, by `#guard`. -/
+`.inst` predicate, by `#guard`. The class theorems that replace the exhaustive gate are named
+here (`classTheorems`), so the oracle's build depends on their proofs. -/
+
+open AArch64Asm.Decode.Inverse.AtomicClass in
+/-- The class theorems of step 20.6b, which the oracle no longer checks word by word: naming
+them makes `a64-encoding-oracle` depend on `AArch64Asm.Decode.Inverse.AtomicClass`. -/
+theorem classTheorems : True := by
+  have := @decodeNat_exclClass; have := @decodeNat_lseClass; have := @decodeNat_barrierClass
+  have := @decoded_spec; have := @checkInstr_decoded; have := @checkInstr_ok_spec
+  trivial
 
 /-- L1, the words the decoder must refuse. -/
 def l1Refused : List Nat := [0xc87f0441, 0x08607c83, 0xf8ffc020, 0x08000041, 0xc8107c30, 0xd503305f,

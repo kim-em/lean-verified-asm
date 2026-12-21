@@ -26,7 +26,8 @@ with them, in `AArch64Asm.Decode.Inverse.AtomicClass`.
     Rt`: a row for each value of the small fields `size o2 L o1 o0` (64), each a form or
     `none`, and the form's condition on the register fields `Rs Rt2 Rn Rt`;
   - `lseSpec`: "Atomic memory operations", `size 111 0 00 A R 1 Rs o3 opc 00 Rn Rt`: a row for
-    each value of `size A R o3 opc` (256);
+    each value of `size A R o3 opc` (256). This is the integer slice, `VR` (bit 26) clear; the
+    `VR = 1` forms (`ldfadda` and its kin) are outside step 20.5;
   - `barrierSpec`: "Barriers", `11010101000000110011 CRm op2 Rt`: `dmb` and `clrex`.
 
   `atomicClass` is the three classes' words, and `exclPack`, `lsePack` and `barrierPack` lay
@@ -252,7 +253,8 @@ def barrierPack (crm op2 rt : Nat) : Nat :=
   0b11010101000000110011 * 2 ^ 12 + crm * 2 ^ 8 + op2 * 2 ^ 5 + rt
 
 /-- The words of the three classes: "Load/store exclusive" and its neighbours (bits 29:24 =
-`001000`), "Atomic memory operations" (bits 29:24 = `111000`, bit 21 set, bits 11:10 clear)
+`001000`), "Atomic memory operations" (bits 29:24 = `111000`, so `VR = 0`, the integer slice;
+bit 21 set, bits 11:10 clear)
 and "Barriers" (bits 31:12 = `11010101000000110011`). -/
 def atomicClass (x : Nat) : Prop :=
   field x 24 6 = 0b001000 ∨ (field x 24 6 = 0b111000 ∧ field x 21 1 = 1 ∧ field x 10 2 = 0) ∨

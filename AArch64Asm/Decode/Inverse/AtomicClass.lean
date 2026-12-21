@@ -15,7 +15,8 @@ Milestone 20, step 20.6b: the decoder and the checker on the whole classes of st
 forms, against the Arm ARM's tables of `AArch64Asm.Decode.Spec.Atomic`. They replace the
 executable exhaustive gate of the encoding oracle (step 20.6), which checked the barrier class
 and the `casp` words with `Rt2 = 11111` word by word; these cover every word of the three
-classes, every `Rt2` included, and every typed instruction.
+classes, every `Rt2` included (of "Atomic memory operations", the integer slice, `VR = 0`;
+the `VR = 1` forms are outside step 20.5), and every typed instruction.
 
 **Statement 1, raw words** (`x < 2 ^ 32`).
 * *Dispatch.* `singleOther_split`: the load/store class `singleOther` splits by bit 21 and bits

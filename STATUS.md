@@ -2966,7 +2966,10 @@ this library at `076f3f98` (the milestone-13 split):
   - The class claims are now theorems, so the AArch64 encoding oracle no longer checks the
     barrier class and the `casp` words with `Rt2 = 11111` word by word: `exhaustiveFailures`
     and its helpers (`readingFailure`, `crmOption`, `slotRegs`, `caspPairsOf`) are gone. The
-    roster, its Lean fixtures and its other checks are unchanged.
+    directed roster and its other checks are unchanged; the Lean fixtures gain one L1 word,
+    `0x48347c82` (`casp x20, x21, x2, x3, [x4]`), pinning the architectural register
+    numbering, and `classTheorems`, which names the class theorems so the oracle's build
+    (`tests/aarch64/encoding-oracle.sh`) checks them.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
