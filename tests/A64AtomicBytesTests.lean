@@ -18,7 +18,9 @@ indexing, label lookup, the relocation kinds) fails here while the proofs still 
   is the standard `Encode.withLink` one, with no GOT slot for the label;
 * **a fence's contract run on its bytes** (`block_runs_verified`), at the 4-byte layout;
 * **the 8-byte layout is refused**: under it a `dmb` at PC 0 falls through to PC 8, and the
-  AArch64 layout premise does not hold (`not_a64_8`).
+  AArch64 layout premise does not hold (`not_a64_8`);
+* **a misaligned layout is refused**: a `dmb` at PC 2 meets the image and label premises, but
+  not the AArch64 layout premise (`not_a64_misaligned`).
 -/
 
 open Kraken (Layout WellFormedLayout)
@@ -196,5 +198,42 @@ theorem not_a64_8 : ¬ @Link.A64Layout F (wfF 8 (by decide) (by decide)).toLayou
   cases this
 
 example : letI := wfF 8 (by decide) (by decide); F.toExecutable.addrOf 1 = 8 := rfl
+
+/-! ## A misaligned layout is refused -/
+
+/-- The fence's unit with 4-byte directives, from PC 2. -/
+@[instance_reducible]
+def wfF2 : WellFormedLayout F where
+  start := 2
+  instrSize _ := 4
+  instrSize_pos _ := by decide
+  no_overflow := by decide
+  unique_labels := by decide
+
+/-- `dmb ish`'s bytes from PC 2. -/
+def dmbImg2 : Int → UInt8 := fun k => ([0xbf, 0x3b, 0x03, 0xd5] : List UInt8)[(k - 2).toNat]!
+
+theorem fenceImage2 : @ImageMatchL noSyms dmbImg2 F wfF2.toLayout empty.length fenceV.prog := by
+  intro j hj
+  have : j = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ hj)
+  subst j
+  refine Or.inr ⟨_, _, rfl, rfl, rfl, _, ?_, rfl⟩
+  exact Decode.Inverse.encode_resolveWith_decode (S := noSyms) (pc := 2)
+    (i := ⟨.W64, .DMB .ISH⟩) rfl rfl
+
+theorem fenceLabels2 : @LabelsAt noSyms F wfF2.toLayout empty.length fenceV.prog := by
+  intro j l hj
+  rcases j with _ | j <;> cases hj
+
+/-- **The misaligned layout is refused**: with the `dmb` at PC 2, 4 bytes wide, the image and
+label premises hold (`fenceImage2`, `fenceLabels2`), but the AArch64 layout premise does not:
+the instruction is not at a multiple of 4. -/
+theorem not_a64_misaligned : ¬ @Link.A64Layout F wfF2.toLayout := by
+  intro h
+  have := h.2 0 ⟨.W64, .DMB .ISH⟩ rfl
+  revert this
+  decide
+
+example : letI := wfF2; F.toExecutable.addrOf 0 = 2 := rfl
 
 end A64AtomicBytesTests

@@ -37,8 +37,10 @@ image's bytes are an arbitrary `img`, and the premise is that they match.
   a terminating specification (`Kraken.FragmentSpec`) the block meets at every layout, and so a
   `Verified` contract with its clobbers, holds of `W`'s decoded instructions, in the unit
   `before ++ (code ++ rest)`, linked against any resolver (`Link.RunsAt`), at the layout
-  `code`'s place induces on the block. That layout puts the block's directive `k` at the unit's
-  address `before.length + k` and is AArch64's (`Link.A64Layout`).
+  `code`'s place induces on the block. That layout gives the block's directive `k` the address
+  the unit has at its directive `before.length + k` (a directive index, not a byte address:
+  after a one-instruction prefix, block directive 0 is unit directive 1, at PC 4), and is
+  AArch64's (`Link.A64Layout`).
 
 The bridge does not carry a `Progressing` contract (the retrying blocks' kind, with its
 finite-failure rely): that transfer is over raw runs and is left to the block contracts' route
@@ -562,12 +564,12 @@ theorem normal_unit [WellFormedLayout (before ++ (code ++ rest))]
 their own normal forms: when the link unit `before ++ (code ++ rest)`'s image matches `c` at
 `code`'s place (`ImageMatchL`) and `S` resolves `c`'s labels to their places there
 (`LabelsAt`), every terminating specification (`Kraken.FragmentSpec`) `c` meets at every
-layout, for every ghost `g`, holds of the
-decoded `code` in its unit, linked against any `R` (`RunsAt`). It holds at the layout `code`'s
-place induces on `c`, which puts directive `k` of `c` at the unit's address `before.length + k`
-and, as the unit's layout is AArch64's (`h4`), is AArch64's too: every instruction 4 bytes, at a
-multiple of 4. Without `h4`, a layout with 8-byte instructions would carry the contract to a
-run that falls through by 8.
+layout, for every ghost `g`, holds of the decoded `code` in its unit, linked against any `R`
+(`RunsAt`). It holds at the layout `code`'s place induces on `c`, which gives directive `k` of
+`c` the address of the unit's directive `before.length + k` (an index into the unit, not a byte
+address). As the unit's layout is AArch64's (`h4`), so is that one: every instruction 4 bytes,
+at a multiple of 4. Without `h4`, a layout with 8-byte instructions would carry the contract to
+a run that falls through by 8.
 -/
 theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
     (hfree : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),

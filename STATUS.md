@@ -2965,7 +2965,7 @@ this library at `076f3f98` (the milestone-13 split):
     unit, linked against any resolver (`block_runs`, `block_runs_verified`), at the AArch64
     layout the image's place induces on the block. `Progressing` contracts are not carried.
   - Tests: `tests/A64AtomicBytesTests.lean`, the premises met on a baseline exchange and a
-    fence, and the 8-byte layout refused.
+    fence, and the 8-byte and misaligned layouts refused.
   - New, generic: `IsNormal`, `inducedWF`, `labels_induced`, `interp_normal`,
     `eventually_transfer`, `runs_normal` and `runs_unit` (a run of a resolver-free program is
     one of its decoded image).
