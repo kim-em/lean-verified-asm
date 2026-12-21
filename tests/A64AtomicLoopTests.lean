@@ -17,9 +17,13 @@ Tests of `AArch64Asm.Atomic.Loop`, on the code `inlineBlock` accepts (not a rety
   exactly the contract's postcondition: the object (and the expected slot) hold the predicted
   bytes, between intact canaries; `res` and `obs` hold the predicted full registers, seeded with
   ones in every bit; a run with too few outcomes needs one more (`needsOutcome`). The operands
-  carry and borrow past the access width, and the source's high bits are garbage, so a dropped
-  truncation shows. Failing store-exclusives are run under both constant choices, so both
-  branches of their access check run;
+  carry and borrow past the access width, the source's high bits are garbage, and the source
+  and one old value (`pat`) have a distinct non-zero byte in every position, so a dropped
+  truncation or a lost byte shows. The compare-exchange mismatches differ from the expected
+  value in exactly one byte, at every byte position of the width, and at 8 bytes also only
+  above bit 31 (`casMismatches`), so a compare narrower than the width shows. Failing
+  store-exclusives are run under both constant choices, so both branches of their access
+  check run;
 * **the contracts are inhabited**: for one accepted block of each contract, a concrete state at
   a concrete layout meets the whole precondition, and the contract's safety and liveness apply
   there; for the compare-exchange, with equal and with unequal values;
@@ -73,12 +77,24 @@ def opNat (w : Width) (op : RmwOp) (x y : Nat) : Nat :=
   | .xor => x ^^^ y
   | .nand => m - 1 - (x &&& y)
 
-/-- The old values: one that carries past the width when added, one that borrows when the
-source is subtracted. -/
-def olds (w : Width) : List Nat := [modW w - 0x0E, 0x05]
+/-- A value with a distinct non-zero byte in every position of the width, so that every byte of
+a result is checked. -/
+def pat (w : Width) : Nat := 0x8877_6655_4433_2211 % modW w
 
-/-- The source: garbage above every width, `0x34` in its low byte. -/
+/-- The value's bytes at the width are non-zero and pairwise distinct. -/
+def distinctBytes (w : Width) (v : Nat) : Bool :=
+  let bs := bytesW w v
+  bs.all (· != 0) && bs.eraseDups.length == bs.length
+
+/-- The old values: one that carries past the width when added, one that borrows when the
+source is subtracted, and `pat`, whose every byte differs. -/
+def olds (w : Width) : List Nat := [modW w - 0x0E, 0x05, pat w]
+
+/-- The source: garbage above every width, `0x34` in its low byte, and distinct non-zero bytes
+(so every byte of the source matters to the exchange's and every fetch-op's result). -/
 def srcVal : Nat := 0xDEAD_BEEF_CAFE_F034
+
+#guard Width.all.all fun w => distinctBytes w (pat w) && distinctBytes w srcVal
 
 /-- `res`, the full register, holds `v` zero-extended. -/
 def resIs (s : MachineData) (r : XReg) (v : Nat) : Bool := s.regs.getXReg r == UInt64.ofNat v
@@ -184,30 +200,57 @@ def casExit (w : Width) (cur exp : Nat) (s : MachineData) : Bool :=
       casLoop w false so .X20 .X21 .X2 .X12 .X10 .X5 .X0 A64AtomicTests.lr A64AtomicTests.lf
         A64AtomicTests.ld
 
-/-- The values: equal, and unequal in the low byte only. -/
-def casEq (w : Width) : Nat := modW w - 0x0E
-def casNe (w : Width) : Nat := modW w - 0x0F
+/-- The equal values: one with every byte distinct (`pat`), and one with ones above its low
+byte. -/
+def casEqs (w : Width) : List Nat := [pat w, modW w - 0x0E]
+
+/-- `v` with byte `i` changed (xor `0xA5`). -/
+def flipByte (v i : Nat) : Nat := v ^^^ (0xA5 <<< (8 * i))
+
+/-- **The mismatches**: `pat` against `pat` with exactly one byte changed, at every byte position
+of the width (above bit 31 at 8 bytes), both ways round; at 8 bytes also equal low halves with
+different high halves, `0x1_0000_0007` against `7`, both ways round. A compare narrower than the
+width, or one that skips a byte, takes one of them for a match. -/
+def casMismatches (w : Width) : List (Nat × Nat) :=
+  ((List.range w.bytes).flatMap fun i =>
+    [(pat w, flipByte (pat w) i), (flipByte (pat w) i, pat w)]) ++
+  (if w == .b8 then [(0x1_0000_0007, 7), (7, 0x1_0000_0007)] else [])
+
+/-- The byte positions where two values differ at the width. -/
+def diffBytes (w : Width) (x y : Nat) : List Nat :=
+  ((List.range w.bytes).zip ((bytesW w x).zip (bytesW w y))).filterMap fun (i, b, c) =>
+    if b != c then some i else none
+
+-- Every byte position is covered, each pair differs in exactly one byte, and at 8 bytes there
+-- are pairs differing only above bit 31.
+#guard Width.all.all fun w =>
+  (casMismatches w).all (fun (x, y) => (diffBytes w x y).length == 1) &&
+    (List.range w.bytes).all fun i => (casMismatches w).any fun (x, y) => diffBytes w x y == [i]
+#guard (casMismatches .b8).any fun (x, y) => x % 2 ^ 32 == y % 2 ^ 32
+#guard (casMismatches .b8).length == 18 && (casMismatches .b1).length == 2
 
 -- Equal values: one pass, and two failures then a pass, under both constant choices.
 #guard basePaths.all fun p => Width.all.all fun w => A64AtomicTests.casPairs.all fun (so, fo) =>
-  let c := code p (A64AtomicTests.cas w false so fo)
-  let s := casSeed w (casEq w) (casEq w)
-  exitsWith (run c s [true]) (casExit w (casEq w) (casEq w)) &&
-    [(0 : UInt64), ones].all fun k =>
-      exitsWith (run c s [false, false, true] (choose := fun _ => k))
-        (casExit w (casEq w) (casEq w))
+  (casEqs w).all fun v =>
+    let c := code p (A64AtomicTests.cas w false so fo)
+    let s := casSeed w v v
+    exitsWith (run c s [true]) (casExit w v v) &&
+      [(0 : UInt64), ones].all fun k =>
+        exitsWith (run c s [false, false, true] (choose := fun _ => k)) (casExit w v v)
 
 -- Equal values need a passing outcome.
 #guard basePaths.all fun p => Width.all.all fun w => A64AtomicTests.casPairs.all fun (so, fo) =>
-  let c := code p (A64AtomicTests.cas w false so fo)
-  let s := casSeed w (casEq w) (casEq w)
-  needsOutcome (run c s []) && needsOutcome (run c s [false])
+  (casEqs w).all fun v =>
+    let c := code p (A64AtomicTests.cas w false so fo)
+    let s := casSeed w v v
+    needsOutcome (run c s []) && needsOutcome (run c s [false])
 
--- Unequal values: no store-exclusive, so no outcome is consumed; the slot gets `cur`.
+-- Every mismatch: no store-exclusive, so no outcome is consumed; the object keeps `cur`, the
+-- slot gets `cur`, `res` is 0 and `obs` holds `cur`.
 #guard basePaths.all fun p => Width.all.all fun w => A64AtomicTests.casPairs.all fun (so, fo) =>
-  let c := code p (A64AtomicTests.cas w false so fo)
-  exitsWith (run c (casSeed w (casEq w) (casNe w)) []) (casExit w (casEq w) (casNe w)) &&
-    exitsWith (run c (casSeed w (casNe w) (casEq w)) []) (casExit w (casNe w) (casEq w))
+  (casMismatches w).all fun (cur, exp) =>
+    let c := code p (A64AtomicTests.cas w false so fo)
+    exitsWith (run c (casSeed w cur exp) []) (casExit w cur exp)
 
 /-! ## The contracts are inhabited
 
