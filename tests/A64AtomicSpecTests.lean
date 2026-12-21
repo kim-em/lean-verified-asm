@@ -29,8 +29,9 @@ import A64AgreeParts
     alignment they do not) is, at each width, aligned, odd and `width - 1` past an aligned
     position, both right after the object (`adjLays`) and apart from it (`farLays`), every
     one untagged, as the contracts require (`SlotUntagged`). The one-object blocks run with the
-    object in canaries and with it mapped exactly, nothing after it, so a widened access
-    faults. Tagged slots (`taggedLays`) are outside the contracts and only show why;
+    object in canaries, with it mapped exactly, nothing after it, so a widened access faults,
+    and with a live reservation of it, which a block that does not clobber the monitor must
+    keep (`modes`). Tagged slots (`taggedLays`) are outside the contracts and only show why;
   - **registers**: every block runs under two assignments (`roles1`, `roles2`), the second
     renaming every role and label, with the pointers seeded there and the written registers
     seeded with a different value (all ones, then `fill2`), so a hard-coded register or label,
@@ -47,13 +48,14 @@ import A64AgreeParts
   each checks the object and the expected slot, the full 64-bit result registers, the
   canaries around the slots (`withCanaries`), and that nothing outside the request's declared
   clobbers changed (`exitsAs`); the far-slot checks run the weak request on every path and the
-  strong one on `lse`;
+  strong one on `lse`, at plain and acquire-release;
 * **mutations**: the same checks reject a narrowed expected-slot load and store, a hard-coded
   expected-slot base `x21`, the expected-slot load as a load-exclusive (which requires the
   alignment the contract does not, and at one byte an untagged address), a 4-byte comparison
   ignoring bit 31, a 32-bit `ldclr` in the 8-byte fetch-and, the narrow loads sign-extending
   (`ldrsb`, `ldrsh`, `ldrsw`), the 4-byte load widened to 8 bytes and truncated, the 4-byte
-  load and store post-indexed, and the strong byte slot load as `ldrh` then `uxtb`; most of
+  load and store post-indexed, the strong byte slot load as `ldrh` then `uxtb` (at every order
+  pair, and at the relaxed pair alone), and a `clrex` before each load; most of
   them are also shown to pass without the fixture that catches them;
 * **the contracts are inhabited**: for one accepted request per contract shape (load, store,
   fence, exchange, fetch-op, compare-exchange, weak compare-exchange), a concrete state (its
@@ -357,22 +359,35 @@ def orders : List Order := [.relaxed, .seqCst]
 def objSlots (A : Nat) (w : Width) (v : Nat) : List (BitVec 64 × List UInt8) :=
   [(BitVec.ofNat 64 A, bytesW w v)]
 
+/-- How a one-object seed maps the object and sets the monitor. -/
+structure Mode where
+  /-- The object mapped alone, exactly its own bytes, so that any access past it faults
+  (otherwise in canaries). -/
+  exact : Bool := false
+  /-- The monitor in Exclusive Access, marked at the object (otherwise Open), so that a block
+  that does not clobber it must keep a live reservation. -/
+  live : Bool := false
+
+/-- The modes the one-object suites run: in canaries, exact, and with a live monitor. -/
+def modes : List Mode := [{}, { exact := true }, { live := true }]
+
 /-- A one-object seed: the base `a` at the object, the source `x`, the assignment's fill in the
-written registers. The object is in canaries, or, when `ex`, mapped alone, exactly its own
-bytes, so that any access past it faults. -/
-def objSeed (r : Roles) (A : Nat) (w : Width) (v x : Nat) (ex : Bool := false) : MachineData :=
-  seed [(r.a, UInt64.ofNat A), (r.src, UInt64.ofNat x), (r.exp, r.fill), (r.obs, r.fill),
+written registers, in the mode `m`. -/
+def objSeed (r : Roles) (A : Nat) (w : Width) (v x : Nat) (m : Mode := {}) : MachineData :=
+  let s := seed [(r.a, UInt64.ofNat A), (r.src, UInt64.ofNat x), (r.exp, r.fill), (r.obs, r.fill),
     (r.st, r.fill), (r.res, r.fill), (r.tmp, r.fill)]
-    (if ex then objSlots A w v else withCanaries (objSlots A w v))
+    (if m.exact then objSlots A w v else withCanaries (objSlots A w v))
+  if m.live then { s with excl := .exclusiveAccess ⟨BitVec.ofNat 64 A, w.bytes, false, true⟩ }
+  else s
 
-/-- The canaries are intact, if there are any (not `ex`). -/
-def objIntact (ex : Bool) (A : Nat) (w : Width) (v : Nat) (s : MachineData) : Bool :=
-  ex || canariesIntact (objSlots A w v) s
+/-- The canaries are intact, if there are any (not `exact`). -/
+def objIntact (ex : Mode) (A : Nat) (w : Width) (v : Nat) (s : MachineData) : Bool :=
+  ex.exact || canariesIntact (objSlots A w v) s
 
-/-- Every one-object case: mapping (in canaries, and exact unless `exs` says otherwise),
-assignment, object address, width, old value and source. -/
-def objCases (vals : Width → List Nat) (k : Bool → Roles → Nat → Width → Nat → Nat → Bool)
-    (exs : List Bool := [false, true]) : Bool :=
+/-- Every one-object case: mode (every one of `modes` unless `exs` says otherwise), assignment,
+object address, width, old value and source. -/
+def objCases (vals : Width → List Nat) (k : Mode → Roles → Nat → Width → Nat → Nat → Bool)
+    (exs : List Mode := modes) : Bool :=
   exs.all fun ex => rolesAll.all fun r => objAddrs.all fun A => Width.all.all fun w =>
     (vals w).all fun v => srcVals.all fun x => k ex r A w v x
 
@@ -386,7 +401,7 @@ def exitsAs (p : Path) (q : InlineSpec) (s₀ : MachineData)
 /-! ### Loads, stores and fences, on every path -/
 
 /-- The load's exit: `dst` holds the object's value, memory is as it was. -/
-def loadSuite (c : Coder) (exs : List Bool := [false, true]) : Bool :=
+def loadSuite (c : Coder) (exs : List Mode := modes) : Bool :=
   Path.all.all fun p => objCases (exs := exs) objVals fun ex r A w v x =>
     (Order.all.filter Order.loadOk).all fun o =>
       let s₀ := objSeed r A w v x ex
@@ -424,7 +439,7 @@ def exchangeSuite (c : Coder) : Bool :=
 def lseOps : List RmwOp := [.add, .sub, .and, .or, .xor]
 
 /-- The fetch-op's run and exit: the object holds `op v src`, `res` the old value. -/
-def fetchOpExit (c : Coder) (p : Path) (ex : Bool) (r : Roles) (A : Nat) (w : Width)
+def fetchOpExit (c : Coder) (p : Path) (ex : Mode) (r : Roles) (A : Nat) (w : Width)
     (op : RmwOp) (o : Order) (v x : Nat) : Bool :=
   let s₀ := objSeed r A w v x ex
   exitsAs p (fetchOpR r w op o) s₀ (run (c p (fetchOpR r w op o)) s₀ []) fun s =>
@@ -443,7 +458,7 @@ def fetchOpSuite (c : Coder) : Bool :=
 -- Every order, on one assignment and value.
 #guard lsePaths.all fun p => Width.all.all fun w => lseOps.all fun op => Order.all.all fun o =>
   let A := objAddrs.head!
-  fetchOpExit real p false roles1 A w op o (fx w).set srcVal
+  fetchOpExit real p {} roles1 A w op o (fx w).set srcVal
 
 /-! ### The compare-exchanges -/
 
@@ -551,20 +566,20 @@ def farWeaks (p : Path) : List Bool := if p.lse then [false, true] else [true]
 
 /-- With the slot apart and `k` of its bytes mapped: the mismatch (which loads and stores the
 slot) and the success (which loads it), each with its seed. -/
-def farRuns (c : Coder) (p : Path) (weak : Bool) (r : Roles) (l : Lay) (w : Width) (k : Nat) :
-    List (MachineData × Except String (MachineData × List Bool)) :=
-  let code := c p (casR r w weak .seqCst .seqCst)
+def farRuns (c : Coder) (p : Path) (weak : Bool) (r : Roles) (l : Lay) (w : Width) (k : Nat)
+    (so fo : Order := .seqCst) : List (MachineData × Except String (MachineData × List Bool)) :=
+  let code := c p (casR r w weak so fo)
   let sm := farSeed r l w (farMismatch w).1 (farMismatch w).2 k
   let se := farSeed r l w (farEqual w) (farEqual w) k
   [(sm, run code sm []), (se, run code se (if p.lse then [] else [true]))]
 
 /-- With only the slot's own bytes mapped, both runs end with the contract's exit, on every
-path and request, at every far layout (the slot aligned and not). -/
+path and request, both pairs of `pairs`, at every far layout (the slot aligned and not). -/
 def casFarSuite (c : Coder) (lays : Width → List Lay := farLays) : Bool :=
   Path.all.all fun p => (farWeaks p).all fun weak => rolesAll.all fun r => Width.all.all fun w =>
-    (lays w).all fun l =>
-      let q := casR r w weak .seqCst .seqCst
-      match farRuns c p weak r l w w.bytes with
+    (lays w).all fun l => pairs.all fun (so, fo) =>
+      let q := casR r w weak so fo
+      match farRuns c p weak r l w w.bytes so fo with
       | [(sm, m), (se, e)] =>
         exitsAs p q sm m (casPost r l w (farMismatch w).1 (farMismatch w).2 desVal false) &&
           exitsAs p q se e (casPost r l w (farEqual w) (farEqual w) desVal true)
@@ -698,7 +713,7 @@ def widenLoad : Coder := mutateMany fun
 -- It changes the block, passes with the object in canaries, and faults with the object mapped
 -- exactly.
 #guard widenLoad base (loadR roles1 .b4 .relaxed) != real base (loadR roles1 .b4 .relaxed)
-#guard loadSuite widenLoad [false]
+#guard loadSuite widenLoad [{}, { live := true }]
 #guard !loadSuite widenLoad
 
 /-- The 4-byte compare-exchange's comparison ignoring bit 31: `eor res, obs, exp` then
@@ -737,7 +752,21 @@ def slotLdxByte : Coder := mutate fun
   slotLdxByte p (casR roles1 .b1 true .seqCst .seqCst) !=
     real p (casR roles1 .b1 true .seqCst .seqCst)
 #guard casWeakBaseSuite slotLdxByte && !casLseSuite slotLdxByte
-#guard casFarSuite real taggedLays && !casFarSuite slotLdxByte taggedLays
+#guard casFarSuite real taggedLays
+-- On the baseline, where changing the monitor is allowed: at every untagged far slot it ends
+-- with the contract's exit, and at every tagged one both runs stop with Kraken's
+-- tagged-exclusive error and nothing else.
+#guard (farLays .b1).all fun l => rolesAll.all fun r =>
+  match farRuns slotLdxByte base true r l .b1 1 with
+  | [(sm, m), (se, e)] =>
+    let q := casR r .b1 true .seqCst .seqCst
+    exitsAs base q sm m (casPost r l .b1 (farMismatch .b1).1 (farMismatch .b1).2 desVal false) &&
+      exitsAs base q se e (casPost r l .b1 (farEqual .b1) (farEqual .b1) desVal true)
+  | _ => false
+#guard (taggedLays .b1).all fun l => rolesAll.all fun r =>
+  (farRuns slotLdxByte base true r l .b1 1).all fun
+    | (_, .error e) => e == exclusiveTaggedError
+    | (_, .ok _) => false
 
 -- Why the contracts need the slot untagged: with the slot at the object's address tagged,
 -- Kraken keeps the two apart, so a mismatch leaves the object and gives the slot the object's
@@ -763,7 +792,7 @@ def postIndex : Coder := mutate fun
 -- check: the base is not clobbered.
 #guard postIndex base (loadR roles1 .b4 .relaxed) != real base (loadR roles1 .b4 .relaxed) &&
   postIndex base (storeR roles1 .b4 .relaxed) != real base (storeR roles1 .b4 .relaxed)
-#guard [false, true].all fun ex =>
+#guard modes.all fun ex =>
   let A := objAddrs.head!
   let v := (fx .b4).set
   let s₀ := objSeed roles1 A .b4 v srcVal ex
@@ -789,6 +818,33 @@ def slotLdrh : Coder := mutateMany fun
   real lse (casR roles1 .b1 false .seqCst .seqCst)
 #guard casLseSuite slotLdrh
 #guard !casFarSuite slotLdrh
+
+/-- `slotLdrh` at the relaxed pair only. -/
+def slotLdrhRelaxed : Coder := mutateMany fun
+  | .compareExchange .b1 false .relaxed .relaxed _ e _ exp .., d =>
+    if d == ldrW .b1 exp e then [ldrW .b2 exp e, Emit.ins (.UBFM (reg .W32 exp) (reg .W32 exp) 0 7)]
+    else [d]
+  | _, d => [d]
+
+-- It changes the relaxed strong block, passes the adjacent checks, and fails the far-slot
+-- checks, which run the relaxed pair too.
+#guard slotLdrhRelaxed lse (casR roles1 .b1 false .relaxed .relaxed) !=
+  real lse (casR roles1 .b1 false .relaxed .relaxed)
+#guard casLseSuite slotLdrhRelaxed
+#guard !casFarSuite slotLdrhRelaxed
+
+/-- A `clrex` before each load: right value and memory, but a live reservation lost. -/
+def clrexLoad : Coder := fun p q =>
+  match q with
+  | .load .. => Emit.ins .CLREX :: real p q
+  | _ => real p q
+
+-- It changes every load, passes the load checks with the monitor open, and fails them with a
+-- live monitor (a load does not clobber it).
+#guard Path.all.all fun p =>
+  clrexLoad p (loadR roles1 .b4 .relaxed) != real p (loadR roles1 .b4 .relaxed)
+#guard loadSuite clrexLoad [{}, { exact := true }]
+#guard !loadSuite clrexLoad
 
 /-! ## The contracts are inhabited
 
