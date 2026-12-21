@@ -151,4 +151,89 @@ theorem interp_withTarget {L : Labels} {R : SymbolResolver} {d : Directive} {l :
     simp only [withTarget, Directive.interp, Instr.interp, Operation.interp,
       ConstExpr.evalBranchTarget, ha] <;> rfl
 
+/-! ## Runs transfer between programs with the same layout -/
+
+section Transfer
+
+variable {p q : Kraken.AArch64.Program}
+
+/-- Two programs of the same length laid out with the same directive sizes and start have the
+same directive addresses. -/
+theorem addrOf_eq [lp : Layout p] [lq : Layout q] (hlen : q.length = p.length)
+    (hsize : ∀ k, lq.size k = lp.size k) (hstart : lq.start = lp.start) (k : Nat) :
+    q.toExecutable.addrOf k = p.toExecutable.addrOf k := by
+  have hm : q.toExecutable.program.map (·.size) = p.toExecutable.program.map (·.size) := by
+    apply List.ext_getElem? ; intro i
+    simp [Kraken.Layout.apply, List.getElem?_mapIdx]
+    rcases Nat.lt_or_ge i p.length with h | h
+    · simp [List.getElem?_eq_getElem h, List.getElem?_eq_getElem (hlen ▸ h), hsize]
+    · simp [List.getElem?_eq_none h, List.getElem?_eq_none (hlen ▸ h : q.length ≤ i)]
+  simp only [Kraken.Executable.addrOf, Kraken.Executable.sizeBefore]
+  rw [show q.toExecutable.startAddr = p.toExecutable.startAddr from hstart]
+  congr 3
+  rw [List.map_take, List.map_take, hm]
+
+/-- **Runs transfer** from `p` to `q`, of the same length and laid out alike, when each
+directive of `q` behaves at its place as the directive of `p` there (`hI`, each under its own
+program's labels): every run of `p` linked against `R` is one of `q`. -/
+theorem eventually_transfer (R : SymbolResolver) [lp : WellFormedLayout p]
+    [lq : WellFormedLayout q] (hlen : q.length = p.length) (hsize : ∀ k, lq.size k = lp.size k)
+    (hstart : lq.start = lp.start)
+    (hI : ∀ k (hk : k < p.length) (s : MachineData) (next : MachineData → Effects)
+      (jmp : Int64 → MachineData → Effects),
+      @Directive.interp q.toExecutable.labels R (q[k]'(hlen ▸ hk)) s
+          ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp =
+        @Directive.interp p.toExecutable.labels R p[k] s
+          ⟨p.toExecutable.addrOf k, p.toExecutable.addrOf k + .ofNat (lp.size k)⟩ next jmp)
+    {post : MachineState → Prop} {init : MachineState}
+    (h : Eventually (step1 (Executable.withResolver p.toExecutable R)) post init) :
+    Eventually (step1 (Executable.withResolver q.toExecutable R)) post init := by
+  have hA := addrOf_eq (lp := lp.toLayout) (lq := lq.toLayout) hlen hsize hstart
+  induction h with
+  | done s hp => exact .done s hp
+  | step s mid hstep _ ih =>
+    refine .step s mid ?_ ih
+    dsimp only [step1, Executable.step] at hstep ⊢
+    rw [Executable.labels_withResolver, Executable.directivesAtAddress_withResolver,
+      Executable.resolver_withResolver] at hstep ⊢
+    by_cases hpos : ∃ k, ∃ hk : k < p.length, p.toExecutable.addrOf k = s.pc ∧ 0 < lp.size k
+    · obtain ⟨k, hk, ha, hz⟩ := hpos
+      have hkq : k < q.length := hlen ▸ hk
+      have hzq : 0 < lq.size k := (hsize k).symm ▸ hz
+      have hp : Kraken.ZeroSizePrefix
+          ((List.toExecutable p).directivesAtAddress ((List.toExecutable p).addrOf k))
+          [{ directive := p[k], size := lp.size k }] :=
+        Kraken.Program.directivesAtAddress_addrOf p (List.getElem?_eq_getElem hk) hz
+      have hq : Kraken.ZeroSizePrefix
+          ((List.toExecutable q).directivesAtAddress ((List.toExecutable q).addrOf k))
+          [{ directive := q[k], size := lq.size k }] :=
+        Kraken.Program.directivesAtAddress_addrOf q (List.getElem?_eq_getElem hkq) hzq
+      rw [hA k] at hq
+      rw [← ha] at hstep ⊢
+      letI := p.toExecutable.labels
+      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hp] at hstep
+      letI := q.toExecutable.labels
+      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hq]
+      simp only [Directives.interp] at hstep ⊢
+      rw [hsize k, hI k hk]
+      exact hstep
+    · have hzp : Kraken.ZeroSizePrefix (p.toExecutable.directivesAtAddress s.pc) [] :=
+        ⟨p.toExecutable.directivesAtAddress s.pc, (List.append_nil _).symm, fun c hc => by
+          obtain ⟨i, rfl, hi⟩ := Kraken.Program.mem_directivesAtAddress p hc
+          exact Nat.eq_zero_of_not_pos fun h => hpos ⟨i, i.isLt, hi, h⟩⟩
+      have hzq : Kraken.ZeroSizePrefix (q.toExecutable.directivesAtAddress s.pc) [] :=
+        ⟨q.toExecutable.directivesAtAddress s.pc, (List.append_nil _).symm, fun c hc => by
+          obtain ⟨i, rfl, hi⟩ := Kraken.Program.mem_directivesAtAddress q hc
+          have hi' : i.val < p.length := hlen ▸ i.isLt
+          show lq.size i = 0
+          rw [hsize]
+          exact Nat.eq_zero_of_not_pos fun h => hpos ⟨i, hi', (hA i).symm.trans hi, h⟩⟩
+      letI := p.toExecutable.labels
+      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hzp] at hstep
+      letI := q.toExecutable.labels
+      rw [Directives.interp_directivesAtAddress_of_zeroSizePrefix hzq]
+      exact hstep
+
+end Transfer
+
 end AArch64Asm.Atomic.Bytes
