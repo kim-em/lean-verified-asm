@@ -3008,6 +3008,17 @@ this library at `076f3f98` (the milestone-13 split):
     `Always.budget_at_all`).
   - Tests: `tests/A64AtomicStepTests.lean` (an exclusive retry loop proved `Progressing`, with a
     seed meeting its precondition) and `tests/A64Directed.lean` (directed runs).
+- **The premise-free inline atomic contracts (milestone 20, step 20.16).** New, with no breaking
+  change:
+  - `AArch64Asm.Atomic.CodeStep`: the width-indexed step equations of 20.15's builders, the
+    shared ghosts (`CellG`, `CasG`), the preconditions and postconditions, and `CasResult` and
+    `CasResultWeak`. `InlineBlock.toFragment`. `Clobbers.Agree.setXReg`, `status`, `excl` and
+    `dmem` are now in `AArch64Asm.Clobbers`. Formerly `setXReg` and `status` were in
+    `Jump/Table.lean`, with the same statements.
+  - `AArch64Asm.Atomic.Spec`: `loadV`, `storeV`, `fenceV`, `exchangeV`, `fetchOpV`, `casV` and
+    `casWeakV`, `Verified`, each tied to `inlineBlock` (`*_eq_ok`). See `docs/ASM-aarch64.md`,
+    "The inline blocks' contracts".
+  - Tests: `tests/A64AtomicSpecTests.lean`.
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at

@@ -2617,6 +2617,8 @@ and the oracle does not.
 * `tests/A64AtomicStepTests.lean` and `tests/A64Directed.lean`: an exclusive retry loop proved
   `Progressing`, the atomic `Interp` lemmas at 20.15's directives, and directed runs with the
   store-exclusives' outcomes given (see "Atomic proofs");
+* `tests/A64AtomicSpecTests.lean`: the premise-free inline blocks' contracts, by directed runs
+  and by each contract applied to a seed (see "The inline blocks' contracts");
 * `tests/A64BlockTests.lean`, `tests/A64BuiltinTests.lean` and `tests/A64JumpTests.lean`: the
   building blocks' text, refusals, aliasing and clobbers, `check` under every code model, and
   runs in Kraken's executable semantics against independent models (every read and write
@@ -4796,8 +4798,7 @@ call, it is proved at the call boundary:
 1, 2, 4 and 8 bytes and at 16 bytes, on an object whose address is in a general-purpose
 register: loads, stores, exchange, `fetch_op` (add, sub, and, or, xor, nand), strong and weak
 compare-exchange, and fences. Its module documentation gives every sequence. The sequential
-contracts are steps 20.16–20.18; until they land, the blocks are code with checked operands,
-not yet `Verified` or `Progressing` fragments.
+contracts are steps 20.16–20.18 (see "The inline blocks' contracts" below).
 
 * **The path.** `Path` is the set of optional features the code may use, `lse` and `rcpc`, and
   each operation reads only the one it can use: `rcpc` turns consume and acquire loads into
@@ -4840,6 +4841,46 @@ not yet `Verified` or `Progressing` fragments.
   feature instruction (`firstFeatureByte_eq`), its role registers and clobbers (`roles_eq`,
   `clobbers_eq`) and whether it has a back edge (`Shape.backEdge`). A seq_cst load on `rcpc`
   is `ldar`, and `fetch_nand` on `lse` is a loop, so neither needs a feature.
+
+### The inline blocks' contracts
+
+`AArch64Asm.Atomic.Spec` (milestone 20, step 20.16) proves the narrow blocks with no back edge
+`Verified` under Kraken's `step1`: `loadV`, `storeV` and `fenceV` on every path;
+`exchangeV`, `fetchOpV` (every operation but nand) and the strong `casV` on `lse`; and the weak
+`casWeakV` on every path, the baseline's `casLoop` exiting through `fail` when its
+store-exclusive fails. The retrying blocks are `Progressing`, by step 20.17 (the retrying
+blocks).
+
+* **One contract per request.** Each value takes the request's fields, its path and
+  `InlineSpec.Valid` of the request, and its code and clobbers are the request's on the path
+  (`InlineSpec.prog`, `InlineSpec.clobbers`). The `*_eq_ok` theorems give its fragment as the
+  block `inlineBlock` returns. The precondition and postcondition depend only on the request,
+  not on the path (`AArch64Asm.Atomic.CodeStep`'s predicates): a load or store takes the object
+  untagged and aligned, in a cell framed off from the rest (`CellG.Holds`); an exchange,
+  fetch-op or compare-exchange also takes its bytes not UNKNOWN (`ObjOk`), on `lse` as on the
+  baseline. A compare-exchange's expected slot is a framed cell with no alignment premise (its
+  plain, possibly unaligned accesses rely on the alignment assumption in "Linux EL0 platform"),
+  its span untagged (`SlotUntagged E w.bytes`: below `2^56`, without wrapping). The contracts
+  that leave the monitor out of their clobbers (every one on `lse`, and every load, store and
+  fence) promise, under that section's monitor relation, that the block creates no reservation.
+* **Why the addresses are untagged.** Under Top Byte Ignore a tagged address names the bytes
+  of the untagged one below it. Kraken keeps cells at distinct 64-bit addresses apart: a plain
+  load or store through a tagged address accesses that whole address, and an exclusive through
+  one is not modelled. The untagged-address assumption in "Linux EL0 platform" (above) covers every
+  byte the model's memory holds, the frame `F` included, so separation in the model is
+  separation on the hardware. The contracts also state the footprint's own premises, which the
+  exclusives' proofs need: the object untagged (`tagged A = false`, which with natural
+  alignment keeps its span below `2^56`) and the expected slot's span untagged
+  (`SlotUntagged`).
+* **Results.** A register result is the full 64-bit value, the loaded value zero-extended. A
+  stored value is the source's low `w` bits. A compare-exchange returns the flag in all of
+  `res` (0 or 1) and the observed value, zero-extended, in `obs`. Its memory is `CasResult`
+  (strong) or `CasResultWeak` (weak), which adds the spurious failure: the object unchanged,
+  the expected slot rewritten with its own value. A load leaves `memory` unchanged.
+* **Tests.** `tests/A64AtomicSpecTests.lean` runs the blocks `inlineBlock` returns against the
+  contracts' readings (every width, both paths, both choices of each unlabelled choice, the
+  expected slot with nothing mapped past it), each exit also against the request's declared
+  clobbers. It also applies each contract shape to a state meeting its full precondition.
 
 ## What is not there yet
 
