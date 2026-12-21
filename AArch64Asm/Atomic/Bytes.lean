@@ -368,6 +368,110 @@ theorem interp_normal [lq : Layout q] (R : SymbolResolver) (hN : IsNormal S p q)
     rw [normDir_branch hb (hS k hk l hb), disp]
     exact interp_withTarget hb (by rw [he]; exact add_disp _ _) s next jmp
 
+/-- **The run of the decoded image**: a run of a resolver-free `p` from its start to its end,
+at the layout `q` induces on it, is one of `q`, `p`'s decoded image (`IsNormal`), linked
+against any `R`: the same states at the same addresses. -/
+theorem runs_normal [lq : WellFormedLayout q] (R : SymbolResolver) (hN : IsNormal S p q)
+    (hfree : ∀ d ∈ p, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
+      @Directive.interp L R₁ d = @Directive.interp L R₂ d)
+    (hfix : ∀ k (hk : k < p.length) pc, branchLabel? p[k] = none → normDir S pc p[k] = p[k])
+    (hS : ∀ k (hk : k < p.length) l, branchLabel? p[k] = some l →
+      ∀ kd, S kd l = some (@Kraken.Labels.label! q.toExecutable.labels l).toInt)
+    {P : MachineData → Prop} {Q : MachineData → MachineData → Prop}
+    (h : @Kraken.FragmentSpec _ _ _ step1 p (inducedWF p q hN) P Q) (s : MachineData)
+    (hs : P s) :
+    Eventually (step1 (Executable.withResolver q.toExecutable R))
+      (fun st => st.pc = q.toExecutable.addrOf q.length ∧ Q s st.data)
+      ⟨s, q.toExecutable.startAddr⟩ := by
+  letI lp : WellFormedLayout p := inducedWF p q hN
+  have h1 := h s hs
+  rw [← step1_withResolver_of_free R hfree] at h1
+  have h2 := eventually_transfer (p := p) (q := q) R hN.1 (fun k => (size_induced hN k).symm) rfl
+    (fun k hk s next jmp => interp_normal R hN hfix hS k hk _ (addrOf_induced hN k).symm s next
+      jmp) h1
+  refine eventually_weaken _ _ _ _ (fun st ⟨hpc, hq⟩ => ⟨?_, hq⟩) h2
+  rw [hpc, addrOf_induced hN, hN.1]; rfl
+
 end Normal
+
+/-! ## The block in its link unit -/
+
+section Unit
+
+variable {S : SymMap} {img : Int → UInt8} {W c : Kraken.AArch64.Program} {i : Nat}
+
+/-- **The image-byte match for code with labels**, `Link/Tls.lean`'s `ImageMatch` extended to
+label directives, which take no bytes. Each label of `c` is the label `W` holds there; each
+instruction encodes, and its fragment resolves under `S`, at its place `pcOf W (i + j)`, to the
+image's 4-byte word there, whose decode `W` holds. -/
+def ImageMatchL (S : SymMap) (img : Int → UInt8) (W : Kraken.AArch64.Program) [Layout W]
+    (i : Nat) (c : Kraken.AArch64.Program) : Prop :=
+  ∀ j (hj : j < c.length),
+    (∃ l, c[j] = .label l ∧ W[i + j]? = some (.label l)) ∨
+    ∃ d frag, c[j] = .instr d ∧ Encode.encode d = .ok frag ∧
+      frag.resolveWith S (pcOf W (i + j)) = .ok (imageWord img (pcOf W (i + j))) ∧
+      ∃ d', Decode.decodeBytes (imageWord img (pcOf W (i + j))) = some d' ∧
+        W[i + j]? = some (.instr d')
+
+/-- **The resolution premise on the block's own labels**: `S` resolves each label `c` defines,
+under every relocation kind, to its place in `W`. Nothing is assumed of any other symbol. -/
+def LabelsAt (S : SymMap) (W : Kraken.AArch64.Program) [Layout W] (i : Nat)
+    (c : Kraken.AArch64.Program) : Prop :=
+  ∀ j l, c[j]? = some (.label l) → ∀ kd, S kd l = some (pcOf W (i + j))
+
+/-- **`W` holds `c` decoded** (`Resolved.get`, with labels): its directive at `i + j` is the
+normal form of `c`'s directive `j` at its place. -/
+theorem ImageMatchL.get [Layout W] (h : ImageMatchL S img W i c) {j : Nat} (hj : j < c.length) :
+    W[i + j]? = some (normDir S (pcOf W (i + j)) c[j]) := by
+  rcases h j hj with ⟨l, hc, hw⟩ | ⟨d, f, hc, he, hr, d', hd, hw⟩
+  · rw [hw, hc]; rfl
+  · rw [hw, hc]
+    rw [Decode.Inverse.encode_resolveWith_decode he hr, Option.some.injEq] at hd
+    subst hd
+    simp only [normDir, Decode.normalise, he, hr]
+
+/-- **A label of the block has its place in `W`** as its address, under `W`'s labels. -/
+theorem ImageMatchL.label! [WellFormedLayout W] (h : ImageMatchL S img W i c) {j : Nat}
+    {l : Kraken.Label} (hj : c[j]? = some (.label l)) :
+    @Kraken.Labels.label! W.toExecutable.labels l = W.toExecutable.addrOf (i + j) := by
+  obtain ⟨hjl, hcj⟩ := List.getElem?_eq_some_iff.mp hj
+  have hw := h.get hjl
+  rw [hcj] at hw
+  exact label!_eq_addrOf hw
+
+theorem mem_usedLabels {d : Directive} {l : Kraken.Label} (h : branchLabel? d = some l) :
+    l ∈ Directive.usedLabels d := by
+  unfold branchLabel? at h
+  split at h <;> cases h <;>
+    simp [Directive.usedLabels, Instr.usedLabels, Operation.usedLabels, ConstExpr.usedLabels]
+
+theorem usedLabels_withTarget {d : Directive} {l : Kraken.Label} (h : branchLabel? d = some l)
+    (v : Int64) : Directive.usedLabels (withTarget d (.int64 v)) = [] := by
+  unfold branchLabel? at h
+  split at h <;> cases h <;>
+    simp [withTarget, Directive.usedLabels, Instr.usedLabels, Operation.usedLabels,
+      ConstExpr.usedLabels]
+
+/-- A branch of closed code targets one of its labels. -/
+theorem branch_target (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) {j : Nat}
+    (hj : j < c.length) {l : Kraken.Label} (hb : branchLabel? c[j] = some l) :
+    ∃ j' : Nat, c[j']? = some (Kraken.Directive.label l) := by
+  have hl : l ∈ Program.usedLabels c :=
+    List.mem_flatMap.mpr ⟨c[j], List.getElem_mem hj, mem_usedLabels hb⟩
+  exact List.mem_iff_getElem?.mp (mem_labels.mp (hclosed hl))
+
+/-- **A branch of the block, in `W`, carries the displacement from its place to its target's**:
+the branch to `l`, with the label operand replaced by `pcOf W (i + j') - pcOf W (i + j)`, where
+`j'` is `l`'s index in the block. -/
+theorem ImageMatchL.branch [Layout W] (h : ImageMatchL S img W i c) (hL : LabelsAt S W i c)
+    (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) {j : Nat} (hj : j < c.length)
+    {l : Kraken.Label} (hb : branchLabel? c[j] = some l) :
+    ∃ j', c[j']? = some (.label l) ∧
+      W[i + j]? = some (withTarget c[j] (disp (pcOf W (i + j)) (pcOf W (i + j')))) := by
+  obtain ⟨j', hj'⟩ := branch_target hclosed hj hb
+  refine ⟨j', hj', ?_⟩
+  rw [h.get hj, normDir_branch hb (hL j' l hj')]
+
+end Unit
 
 end AArch64Asm.Atomic.Bytes
