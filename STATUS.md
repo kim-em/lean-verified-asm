@@ -2969,6 +2969,22 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
+  changes.
+  - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and
+    `EpiState`: the same proposition, by definition, with the per-state predicates of the
+    prologue and the epilogue as parameters.
+  - New: the prologue's and the epilogue's ghosts, one op per instruction (`ProOp`, `ProGhost`,
+    `proGhost`, `EpiOp`, `EpiGhost`, `epiGhost`, `reloadedRegs`), and each state's description,
+    `ProAt` and `EpiAt` (`AArch64Asm.Frame.States`), with `ProStateAt`, `EpiStateAt` and
+    `FnStates`, the trace decomposition with each state's description.
+  - New proofs: the frame code's instructions as determined steps (`Proof.StateSteps`);
+    `enter_states` (`Proof.EnterStates`: every state of every raw prefix of a prologue is at its
+    index `k`, aligned, in `ProAt k`) with `ProAt.saved`, `ProAt.reserve` and `ProAt.sp_bounds`;
+    `leave_states` (`Proof.LeaveStates`: the same for an epilogue and its `ret`, in `EpiAt k` or
+    the return) with `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`
+    and `EpiAt.atRet`; and `FnSegments.states` (`Proof.FnStates`), from `FnSegments` to
+    `FnStates`.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
