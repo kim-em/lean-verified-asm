@@ -66,6 +66,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry`, `AArch64Asm.Atomic.Loop` | the atomic blocks' cells, the exclusive retry loops' proof technique, and the narrow retry loops' `Progressing` contracts (see "Atomic proofs") |
+| `AArch64Asm.Atomic.Bytes`, `AArch64Asm.Atomic.Checked` | the atomic blocks' contracts on their bytes: on any link unit whose image matches, and on a checked program's section (see "The blocks' bytes") |
 | `AArch64Asm.Atomic.Roster`, `AArch64Asm.Atomic.Mapping` | the roster of accepted atomic requests and the independent shape table of their code (see "Inline atomic blocks") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
@@ -2619,6 +2620,9 @@ and the oracle does not.
   store-exclusives' outcomes given (see "Atomic proofs");
 * `tests/A64AtomicSpecTests.lean`: the premise-free inline blocks' contracts, by directed runs
   and by each contract applied to a seed (see "The inline blocks' contracts");
+* `tests/A64AtomicBytesTests.lean` and `tests/A64AtomicCheckedTests.lean`: the atomic blocks'
+  byte bridges' premises on concrete units, and their checked forms applied to a checked
+  program (see "The blocks' bytes");
 * `tests/A64BlockTests.lean`, `tests/A64BuiltinTests.lean` and `tests/A64JumpTests.lean`: the
   building blocks' text, refusals, aliasing and clobbers, `check` under every code model, and
   runs in Kraken's executable semantics against independent models (every read and write
@@ -4713,6 +4717,45 @@ The only back edge is a failed store-exclusive, which costs one unit of budget.
 `tests/A64AtomicLoopTests.lean` runs every accepted request of these shapes, at every width and
 order, through the directed-run helpers. It also proves each contract's precondition at a
 concrete seed and applies the contract there.
+
+### The blocks' bytes
+
+The contracts are about Kraken's program `b.prog`, with label operands, at an arbitrary
+layout. `AArch64Asm.Atomic.Bytes` (step 20.20a, A4) carries them to a link unit `W` holding the
+block from index `i`, from three premises: the image's 4-byte words at the block's instructions
+are their encodings, resolved there, and `W` holds their decodes (`ImageMatchL`); the symbol
+map resolves the block's labels to their places under `.jump26` and `.condbr19` (`LabelsAt`);
+and `W`'s layout is AArch64's (`Link.A64Layout`). A terminating specification or `Verified`
+contract then holds of `W`'s decoded instructions linked against any resolver (`block_runs`,
+`block_runs_verified`), and a `Progressing` contract (the retry loops of `Atomic.Loop`) holds of
+`W`'s raw runs from the block's place, safe and live under the rely, for every resolver meeting
+its requirement (`block_runs_progressing`), at the layout the place induces on the block.
+
+`AArch64Asm.Atomic.Checked` (A4b) proves the three premises for a block among the items of a
+section entry of a checked program, in the entry's unit (`Link.sectionUnit`) decoded under the
+checked program's symbol map (`CheckedProgram.symMap`: `Encode.withLink`, each label at its
+section's base `B` plus its final-layout offset, `CheckedProgram.labelAddr`). The block is
+located by its first item (`BlockAt`: its directives are the entry's items from `k`;
+`BlockAt.of_append` for a section built with `InlineBlock.items`), and stated by address
+(`itemAddr`). The encoder's facts on block code are proved for every block (`blockDir_prog`:
+every directive an instruction or a label, every non-branch with no fixup; `encode_branch`).
+The branch range is the block's own: a block has at most 32 directives (`length_prog`), so a
+branch and its target are within 128 bytes, and since the relocation's value is taken modulo
+`2 ^ 64`, as `ld` takes it, a block across the signed boundary is covered (`bmod_sub_addr`).
+`block_runs_checked`, `block_runs_verified_checked` and `block_runs_progressing_checked` keep
+only the location, the base being a multiple of 4 and the run-time premises. Their ELF-facing
+forms, `block_runs_agree`, `block_runs_verified_agree` and `block_runs_progressing_agree`, are
+about the unit the processor runs from a linked image: it holds the block at the block's
+addresses, with its labels and the decodes of the image's words, and the image's words at the
+block's instructions are the modelled image's (linked-word agreement, a premise). They are
+about the modelled link, not `ld`'s output. The agreement is expected (a block's only
+references are its branches to its own labels, which `as` resolves itself), but no theorem or
+test checks it directly.
+
+`tests/A64AtomicBytesTests.lean` meets the first three premises on concrete units;
+`tests/A64AtomicCheckedTests.lean` applies the checked theorems to a checked program holding a
+baseline exchange retry loop and an LSE `swpal`, at every 4-aligned base, and evaluates the
+modelled image's words (the bytes `as` assembles) at `0x400000` and across the signed boundary.
 
 ## libatomic calls
 
