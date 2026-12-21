@@ -474,4 +474,100 @@ theorem ImageMatchL.branch [Layout W] (h : ImageMatchL S img W i c) (hL : Labels
 
 end Unit
 
+/-! ## The execution bridge -/
+
+section Bridge
+
+variable {S : SymMap} {img : Int → UInt8} {c : Kraken.AArch64.Program}
+  (before code rest : Kraken.AArch64.Program)
+
+theorem getElem?_unit {k : Nat} (hk : k < code.length) :
+    (before ++ (code ++ rest))[before.length + k]? = code[k]? := by
+  rw [List.getElem?_append_right (Nat.le_add_right _ _), Nat.add_sub_cancel_left,
+    List.getElem?_append_left hk]
+
+/-- `code`'s addresses, at the layout its link unit induces on it, are its places in the unit. -/
+theorem addrOf_unit [l : WellFormedLayout (before ++ (code ++ rest))] {k : Nat}
+    (hk : k ≤ code.length) :
+    letI : WellFormedLayout code :=
+      @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+    code.toExecutable.addrOf k =
+      (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k) := by
+  have h1 := VerifiedAsm.Layout.addrOf_take code rest (l := (WellFormedLayout.drop before
+    (p₂ := code ++ rest)).toLayout) hk
+  have h2 := VerifiedAsm.Layout.addrOf_drop before (code ++ rest) (l := l.toLayout) k
+  exact h1.trans h2
+
+variable {before code rest}
+
+/-- **`code` is `c` decoded**, at the layout its link unit induces on it, when the unit's image
+matches `c` at `code`'s place. -/
+theorem normal_unit [WellFormedLayout (before ++ (code ++ rest))]
+    (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length c)
+    (hlen : code.length = c.length) :
+    letI : WellFormedLayout code :=
+      @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+    IsNormal S c code := by
+  refine ⟨hlen, fun k hk => ?_⟩
+  have h := himg.get hk
+  rw [getElem?_unit before code rest (hlen ▸ hk)] at h
+  rw [h, pcOf, pcOf, addrOf_unit before code rest (by omega)]
+
+/-- **The execution bridge** for closed, resolver-free code `c` whose non-branch directives are
+their own normal forms: when the link unit `before ++ (code ++ rest)`'s image matches `c` at
+`code`'s place (`ImageMatchL`) and `S` resolves `c`'s labels to their places there
+(`LabelsAt`), every specification `c` meets at every layout holds, at the layout `code`'s place
+induces on `c` (which puts directive `k` of `c` at the unit's address `before.length + k`), of
+the decoded `code` in its unit, linked against any `R` (`RunsAt`). -/
+theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
+    (hfree : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
+      @Directive.interp L R₁ d = @Directive.interp L R₂ d)
+    (hfix : ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d)
+    (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hlen : code.length = c.length)
+    (himg : ImageMatchL S img (before ++ (code ++ rest)) before.length c)
+    (hL : LabelsAt S (before ++ (code ++ rest)) before.length c)
+    {P : WellFormedLayout c → MachineData → Prop}
+    {Q : WellFormedLayout c → MachineData → MachineData → Prop}
+    (hspec : ∀ lc : WellFormedLayout c, @Kraken.FragmentSpec _ _ _ step1 c lc (P lc) (Q lc)) :
+    ∃ lc : WellFormedLayout c,
+      (∀ k ≤ c.length, c.toExecutable.addrOf k =
+        (before ++ (code ++ rest)).toExecutable.addrOf (before.length + k)) ∧
+      Link.RunsAt R before code rest (P lc) (Q lc) := by
+  letI lq : WellFormedLayout code :=
+    @WellFormedLayout.take _ _ code rest (WellFormedLayout.drop before)
+  have hN : IsNormal S c code := normal_unit himg hlen
+  -- `S` resolves each branch target to its address in `code`.
+  have hS : ∀ k (hk : k < c.length) l, branchLabel? c[k] = some l →
+      ∀ kd, S kd l = some (@Kraken.Labels.label! code.toExecutable.labels l).toInt := by
+    intro k hk l hb kd
+    obtain ⟨j', hj'⟩ := branch_target hclosed hk hb
+    have hj'l : j' < c.length := (List.getElem?_eq_some_iff.mp hj').1
+    have hc : code[j']? = some (.label l) := by
+      rw [hN.2 j' hj'l, (List.getElem?_eq_some_iff.mp hj').2]; rfl
+    rw [hL j' l hj' kd, label!_eq_addrOf hc, addrOf_unit before code rest (by omega)]
+  have hfix' : ∀ k (hk : k < c.length) pc, branchLabel? c[k] = none →
+      normDir S pc c[k] = c[k] := fun k hk pc hb => hfix _ (List.getElem_mem hk) hb pc
+  have hbound : Program.usedLabels code ⊆ Kraken.Program.labels code := by
+    intro x hx
+    rw [labels_normal hN]
+    obtain ⟨d, hd, hxd⟩ := List.mem_flatMap.mp hx
+    obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hd
+    have hkc : k < c.length := hlen ▸ hk
+    have hq : code[k] = normDir S (pcOf code k) c[k] :=
+      Option.some.inj ((List.getElem?_eq_getElem _).symm.trans (hN.2 k hkc))
+    rw [hq] at hxd
+    cases hb : branchLabel? c[k] with
+    | none =>
+      rw [hfix' k hkc _ hb] at hxd
+      exact hclosed (List.mem_flatMap.mpr ⟨_, List.getElem_mem hkc, hxd⟩)
+    | some l =>
+      rw [normDir_branch hb (hS k hkc l hb), disp, usedLabels_withTarget hb] at hxd
+      cases hxd
+  refine ⟨inducedWF c code hN, fun k hk => ?_, ?_⟩
+  · exact (addrOf_induced hN k).symm.trans (addrOf_unit before code rest (by omega))
+  · exact Link.RunsAt.of_fragment R before code rest hbound
+      (fun s hs => runs_normal R hN hfree hfix' hS (hspec _) s hs)
+
+end Bridge
+
 end AArch64Asm.Atomic.Bytes
