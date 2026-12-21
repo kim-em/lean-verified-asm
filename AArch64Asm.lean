@@ -65,5 +65,6 @@ public import AArch64Asm.Link.LibAtomic
 public import AArch64Asm.Atomic.Code
 public import AArch64Asm.Atomic.Cell
 public import AArch64Asm.Atomic.Retry
+public import AArch64Asm.Atomic.CodeStep
 public import AArch64Asm.Atomic.Roster
 public import AArch64Asm.Atomic.Mapping
