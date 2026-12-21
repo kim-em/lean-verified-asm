@@ -32,7 +32,8 @@
 # `--version`'s first line), or on neoverse-n1 if none; if the qualified models do not cover both
 # LSE and LRCPC between them, SB runs on neoverse-n1 too, reporting only. The generated matrix must
 # first pass the three-way matrix check. Before each width's batch, the engine's kernel probe
-# (`litmus -check`) runs every test of the batch, and must report each one ok. Every batch's model,
+# (`litmus -check`) runs every test of the batch at the batch's configuration, and must report
+# each one ok, echoing every knob it ran with, each the batch's (matrix.py litmus-check). Every batch's model,
 # width, CPUs, configuration and tests, the budget and each (family, model) are written to
 # OUTDIR/plan.txt as it is scheduled; then `matrix.py litmus-decide` judges the results against
 # it, writing the summary (OUTDIR/summary.md, appended to $GITHUB_STEP_SUMMARY by the CI step) and
@@ -417,9 +418,10 @@ PY
   # is not a permutation, each worker expecting another CPU, a location left 1 by the reset, and
   # (the kernel probe's bins and pairing passes) a tally with r0 and r1 swapped, and ones pairing
   # each instance's r0 with the r1 of the next instance, of the one visited at its index, and of
-  # its neighbour (i ^ 1).
-  for x in drop range perm cpu reset bins pair visitpair swap; do
-    ck=(); case $x in bins|pair|visitpair|swap) ck=(-check) ;; esac
+  # its neighbour (i ^ 1), and one incrementing the 01 and 11 counters in each other's place
+  # while recording the right bin (the probe's histogram check).
+  for x in drop range perm cpu reset bins pair visitpair swap hist; do
+    ck=(); case $x in bins|pair|visitpair|swap|hist) ck=(-check) ;; esac
     refused "engine-$x" "$work/e-$x" 3 on "${sb_models[0]}" "$work/litmus" "${ck[@]}" -K 20 -n 80 -cpus "$cpus" -selftest $x sb_plain
   done
   # A tally whose index is narrowed to 8 bits, which only a probe at the batch's K (above 256)
@@ -448,9 +450,15 @@ PY
   kmut kernel-narrow "lxa_l${kn}_2_1" mp.sl@baseline 2 check 's/^\tldarh (w\d+), /\tldarb \1, /1'
   kmut kernel-sequential "lxa_l${kn}_8_1" mp.sl@baseline 8 check 's/^\tldr x26, \[x21\], #8$/\tsub x26, x22, #1/1'
   kmut kernel-sequential-run "lxa_l${kn}_8_1" mp.sl@baseline 8 batch 's/^\tldr x26, \[x21\], #8$/\tsub x26, x22, #1/1'
-  # A probe report with one test's record missing must be refused.
-  printf 'CHECK mp_plain w=8 ok\nCHECK mp_rfence w=8 ok\n' > "$work/check-short.out"
-  refused probe-records "$work/check-short" 3 mx litmus-check "$work/check-short.out" 8 mp_plain mp_wfence mp_rfence
+  # A probe report with one test's record missing must be refused, and so must one whose engine
+  # ran at another K than the batch's (1024, or 2048 if the batch's is 1024).
+  printf 'CHECK mp_plain w=8 cfg=%s cpus=%s ok\nCHECK mp_rfence w=8 cfg=%s cpus=%s ok\n' "$CFG_MP" "$cpus" "$CFG_MP" "$cpus" > "$work/check-short.out"
+  refused probe-records "$work/check-short" 3 mx litmus-check "$work/check-short.out" 8 "$CFG_MP" "$cpus" mp_plain mp_wfence mp_rfence
+  kk=1024; [[ $CFG_MP == K=1024,* ]] && kk=2048
+  # shellcheck disable=SC2046
+  kcfg=$(mx litmus-cfg $(mx litmus-knobs "$CFG_MP") --set K=$kk)
+  printf 'CHECK mp_plain w=8 cfg=%s cpus=%s ok\n' "$kcfg" "$cpus" > "$work/check-k.out"
+  refused probe-knobs "$work/check-k" 3 mx litmus-check "$work/check-k.out" 8 "$CFG_MP" "$cpus" mp_plain
   [ $ctl_fail -eq 0 ] || { echo "litmus: FAIL: [relay] a negative control was not caught (above)"; exit 1; }
   # Before any verdict (qualify's record included): every control but those that run after the
   # batches (flagged `(after)` in the table) ran and was caught by its own claim.
@@ -487,7 +495,7 @@ PY
       d=$(tool "$work/check-$fam-$m-$w" 0 '' on "$m" "$work/litmus" -check $(mx litmus-knobs "$cfg") -cpus "$cpus" -w "$w" $ctl $tests) ||
         { echo "litmus: FAIL: the kernel probe ($fam, $m, width $w): $d $(tagged "$work/check-$fam-$m-$w/err")"; exit 3; }  # [relay] tagged
       # shellcheck disable=SC2086
-      d=$(mx litmus-check "$work/check-$fam-$m-$w/out" "$w" $ctl $tests) || { echo "litmus: FAIL: $m: $d"; exit 3; }  # [relay] tagged
+      d=$(mx litmus-check "$work/check-$fam-$m-$w/out" "$w" "$cfg" "$cpus" $ctl $tests) || { echo "litmus: FAIL: $m: $d"; exit 3; }  # [relay] tagged
       echo "batch $fam $m $w $cpus $cfg $ctl$tests" >> "$plan"
       # shellcheck disable=SC2046,SC2086
       d=$(tool "$work/batch-$fam-$m-$w" 0 '' on "$m" "$work/litmus" $(mx litmus-knobs "$cfg") -cpus "$cpus" -w "$w" -n "$n" -t "$t" \

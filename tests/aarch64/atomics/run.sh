@@ -315,6 +315,11 @@ for seed in "${seeds[@]}"; do
       expect race-xor-high race $ref $x4 race $x4
     mutant race-or-new atomics.s $o4 's/^(\tldset (w\d+), (w\d+), \[x\d+\])$/\1\n\torr \3, \3, \2/1' &&
       expect race-or-new race $ref $o4 race $o4
+    # OR and AND races whose thread 0 sees, in its first value of each round, thread 1's second
+    # lane bit updated and its first not (the driver's self-test): its own lane is right, and
+    # only the other lanes' prefix check shows it.
+    LXA_ATOMICS_SELFTEST=orlane sdrive race-or-lane race fetch_or.1.relaxed.-.baseline race fetch_or.1.relaxed.-.baseline
+    LXA_ATOMICS_SELFTEST=orlane sdrive race-and-lane race fetch_and.2.relaxed.-.lse race fetch_and.2.relaxed.-.lse
     mutant race-nand-and atomics.s $n4 'd/^\torn /1' && expect race-nand-and race $ref $n4 race $n4
     e8=exchange.8.relaxed.-.baseline
     mutant race-exchange-dropped atomics.s $e8 's/^\tstxr (w\d+), x\d+, \[x\d+\]$/\tmovz \1, #0, lsl #0/1' &&

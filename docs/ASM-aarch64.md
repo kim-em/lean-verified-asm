@@ -4353,7 +4353,8 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   ledger, as its budget gives it: multisets for add, sub and compare-exchange increments, every compare-exchange result 0
   or 1, and a compare-exchange that must fail after the race; for exchange, rounds of distinct
   values whose returned values must chain from 0 through every exchange to the final value, each
-  thread's exchanges in its program order; lane histories for xor, or and and; the NOT counts for
+  thread's exchanges in its program order; lane histories for xor, or and and (each other thread's lane in every value a prefix of its
+  updates); the NOT counts for
   nand with an odd total; and for loads and stores, an initial pattern and two writers' patterns,
   pairwise different in every byte, every value read one of them and the final value a writer's,
   then two publications through the store row, each of which every reader must load exactly,
@@ -4364,44 +4365,36 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   status and verdict line (`END MODE`, last) are checked. The negative controls are listed under "The claims and their controls"
   below.
 * **`compare.sh`: GCC.** Every row's function against GCC's `__atomic` builtin (`-O2
-  -mno-outline-atomics`, the path's `-march`): the access sequence (mnemonics with their size
-  suffixes, register widths, barrier operands, LSE zero destinations), the loop shape (the retry
-  loop the instruction family requires, on both sides) and calls must be equal. Both objects are
-  read by `a64-atomics-facts` (`tests/A64AtomicsFacts.lean`), which decodes every word with this
-  repository's AArch64 decoder and prints each instruction's control flow, branch target, tested
-  and written registers (architectural, so `w` and `x` names alias) and store-exclusive status
-  register: the comparator's control flow and data flow come from the decoded instruction, not
-  from disassembly text. The comparator runs one forward dataflow over each function's decoded
-  control flow: each register's provenance (a store-exclusive's status, and what the branches on
-  it have established; a known constant from an immediate move; x30 the caller's return address
-  at the entry), refined on each edge of a `cbz`, `cbnz`, `tbz` or `tbnz`, an edge nothing can
-  take being infeasible, and the store-exclusives that may have failed: each from the store
-  itself until a branch on its status establishes its success or a load-exclusive starts again. A function is its
-  ELF symbol's extent (value and size), and a branch out of it counts as a call, as does a branch
-  relocation (a branch to another section or symbol, whatever its operand shows). On both sides
-  every access and barrier must lie on a feasible path from the entry, and every barrier on every
-  path from the entry to the end, so a fence cannot branch over its `dmb`, and so must every
-  access (a load cannot be branched around), but a compare-exchange's store-exclusive, `clrex`
-  and writeback of the expected value, which are conditional; no instruction the entry reaches
-  may fall through the end of the extent, a `ret` must lie on a path from the entry, every
-  reached word must have a path to an end (no closed loop, even beside a path that returns), and
-  every return must be a plain `ret` (not `retaa` or `retab`, which fault without pointer
-  authentication) through x30, which nothing writes on any path to it. A retry edge is a
-  back-edge (from the entry's depth-first search) of a cycle through an exclusive, wherever it
-  lands, so a weak compare-exchange looping back before its load-exclusive still has one; it is
-  proven only if the dataflow shows it taken only when a store-exclusive failed (`cbnz`, or
-  `tbnz` on bit 0, on a register holding only failed statuses on every path to it), and any
-  other (a `cmp` and `b.ne`, a status overwritten through its `x` name, a retry whose status is
-  known 0 because a failure already left) fails as unproven. Outside a weak compare-exchange, a
-  store-exclusive that may have failed must not reach a return: a path branching around its
-  status test fails. `brk` and
-  `udf` end a path as a trap (a zero word is `udf #0`, so a run of zeros is decoded, not skipped),
-  a word the decoder refuses ends one too, and either one reached from the entry fails. A branch's
-  successors follow its encoding: `b`, `b.al` and `b.nv` always branch, `cbz` and `tbz` on the
-  zero register always branch, and `cbnz` and `tbnz` on it never do. A row's GCC peer must be
-  defined in its own path's object and no other. Forty-five mutants must each fail on exactly
-  their row, with their claim named, the comparison exiting 0 with every other row done. GCC 15.2 (Arm's and Ubuntu's) agrees on every
-  row; the arm job runs GCC 13.3.
+  -mno-outline-atomics`, the path's `-march`). Both objects are read by `a64-atomics-facts`
+  (`tests/A64AtomicsFacts.lean`), which decodes every word of each function's ELF extent with
+  this repository's AArch64 decoder and prints each instruction's control flow, branch target,
+  tested and written registers (architectural, so `w` and `x` names alias), store-exclusive
+  status register and whether any relocation applies to it: the comparator works from the
+  decoded instruction, not from disassembly text. GCC's output, like ours, comes in a handful of
+  fixed shapes, and the comparator recognizes exactly those and fails on everything else. Each
+  word is classified (a register operation from a fixed list, a plain or ordered load or store,
+  an LSE access, a barrier, a load- or store-exclusive, `cbnz`, `b.ne`, `b.eq`, `b` or `ret`),
+  and the function must match one template: straight-line accesses, barriers and register
+  operations ending in `ret`; the LL/SC loop (`ld{a}xr` at its head, register operations,
+  `st{l}xr ws`, `cbnz ws` back to the head, `ret`); a strong compare-exchange's loop with its
+  compare and `b.ne` to the exit, and its exit by `b.eq` (GCC's) or `b` (ours) over the
+  writeback of the expected value; a weak one's, with no retry, its status tested by `subs`
+  (GCC's) or by `cbnz` to the writeback (ours); and the LSE `cas` with `b.eq` over the
+  writeback. Each branch must go to the template's own target, the store-exclusive must be to the
+  load-exclusive's base register, unwritten between them, the `cbnz` (or `subs`) must read its
+  status, nothing may write x30, and the `ret` must be through it. Any other instruction (a trap,
+  a zero word, which is `udf #0`, a word the decoder refuses, `clrex`, `retaa`), any other
+  branch or edge (a branch over a barrier or an access, on a constant or not, a loop other than
+  the template's, a branch out of the extent), and a relocation on any word (a call, a branch to
+  another section, a relocated immediate) is an unrecognized shape. Both sides must match a
+  template of the same family, one the row's operation admits (a strong compare-exchange's loop
+  for a strong row, a weak one's for a weak row, the LSE `cas` for either; straight-line or the
+  LL/SC loop for every other operation), and then their access sequences must be equal
+  (mnemonics with their size suffixes, register widths, barrier operands, LSE zero
+  destinations). A row's GCC peer must be defined in its own path's object and no other.
+  Fifty-one mutants must each fail on exactly their row, with their claim named, the comparison
+  exiting 0 with every other row done. Every row of GCC 15.2 (Arm's and Ubuntu's) and of
+  Ubuntu 24.04's GCC 13.3 (the arm job's) matches a template, as does every row of ours.
 * **`litmus.sh`: ordering.** A litmus7-style engine (`litmus.c`) runs rounds of K instances, each
   on cache lines of its own at random lines of an arena, two pinned threads running their kernels
   between barriers over a shared shuffled visiting order, checked to be a permutation, each
@@ -4421,10 +4414,15 @@ steps of the arm job, each a script in `tests/aarch64/atomics/` with the generat
   is set and 00 otherwise, so over the passes each instance's outcomes spell its index and any
   other pairing fails (the engine's self-tests pair each first result with the next instance's
   second, with the second at its visit index, with its neighbour's, `i ^ 1`, and at an index
-  narrowed to 8 bits, which only a K above 256 shows). Each kernel records the step that visited each instance (its order record), checked
+  narrowed to 8 bits, which only a K above 256 shows). Apart from those records, the bins pass's
+  four accumulated counters must hold the assignment's counts, bin by bin, so a tally that
+  increments another counter than the bin it records fails (a self-test crosses the 01 and 11
+  counters). Each kernel records the step that visited each instance (its order record), checked
   after every round and in the probe on a visiting order that is neither the identity nor its
   reverse. The probe must report exactly one `ok` for
-  each test of the batch at its width. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
+  each test of the batch, each echoing every knob the engine took (width, K, order, stride,
+  warm-up, line, delays, CPUs), and each must be the batch's, as the batch's own results echo
+  them and must match the plan. The 40 gated tests are message passing (`mp.sl`: release store and acquire load;
   `mp.xf`: release exchange and acquire `fetch_add`; `mp.f`: release and acquire fences around
   relaxed accesses) and store buffering (`sb.sc`: seq_cst store and load; `sb.x`: seq_cst exchange
   and load; `sb.f`: a seq_cst fence between relaxed accesses), at the flag widths 1, 2, 4 and 8 on
@@ -4550,7 +4548,7 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `retry.edge` | `driver.c` | the retry copy reached its store-exclusive exactly twice (the injected failure was retried), or once for a strong compare-exchange whose reload mismatches | `run:retry-no-interference` |
 | `race.counter` | `driver.c` | fetch_add, fetch_sub and the compare-exchange increment loop return init ± k each once and end at init ± N | `run:race-add-new`, `run:race-cas-no-write`, `run:race-plain-rmw` (reported) |
 | `race.xor` | `driver.c` | each fetch_xor thread sees its own lane bit alternate, every value returned has the bits no thread toggles (above bit 3) clear, and the object ends with each thread's parity | `run:race-xor-new`, `run:race-xor-high` |
-| `race.or-and` | `driver.c` | each fetch_or or fetch_and thread sees exactly its own lane bits so far in every value returned, which has no bit above the width, and each round ends all ones or zeros | `run:race-or-new` |
+| `race.or-and` | `driver.c` | each fetch_or or fetch_and thread sees exactly its own lane bits so far in every value returned, every other thread's lane a prefix of its owner's updates (its first k bits set, or cleared), and no bit above the width, and each round ends all ones or zeros | `run:race-or-new`, `run:race-or-lane`, `run:race-and-lane` |
 | `race.nand` | `driver.c` | fetch_nand with an all-ones operand returns init ⌈N/2⌉ times and ~init ⌊N/2⌋ times, ending ~init | `run:race-nand-and` |
 | `race.exchange` | `driver.c` | each round's exchanges, of distinct values, form one chain from 0 through every exchange to the final value | `run:race-exchange-dropped` |
 | `race.exchange-order` | `driver.c` | along the chain, each thread's exchanges come in its program order | `run:race-exchange-reorder` |
@@ -4587,23 +4585,15 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `join.unknown` | `matrix.py` | a record of no required case (a SIGILL case of a model the run did not check) fails the join | `run:join-unknown` (QEMU) |
 | `join.roster` | `matrix.py` | every CPU a check ran on has a record of every required case, and no other CPU appears | `run:join-nocpu` |
 | `join.roster-path` | `matrix.py` | no case is done on a CPU that lacks its path | `run:join-relabel-done` (QEMU) |
-| `gcc.sequence` | `compare.sh` | the access sequences are equal: mnemonics (with order and size), in program order | `compare:load-relaxed`, `compare:store-relaxed`, `compare:rcpc-stronger`, `compare:swp-acquire`, `compare:clrex`, `compare:split-store` |
+| `gcc.sequence` | `compare.sh` | the access sequences are equal: mnemonics (with order and size), in program order | `compare:load-relaxed`, `compare:store-relaxed`, `compare:rcpc-stronger`, `compare:swp-acquire`, `compare:split-store` |
 | `gcc.barrier` | `compare.sh` | barrier operands are equal | `compare:fence-ishld` |
 | `gcc.width` | `compare.sh` | register widths are equal | `compare:load-w` |
 | `gcc.suffix` | `compare.sh` | size suffixes are equal | `compare:ldxrh` |
 | `gcc.zero-destination` | `compare.sh` | LSE zero destinations are equal | `compare:ldadda-zero` |
-| `gcc.retry` | `compare.sh` | both sides have the retry edges the instruction family requires (one, none for a weak compare-exchange or a function without a load-exclusive): a retry edge is a back-edge of a cycle through an exclusive, wherever it lands, on a feasible path from the entry, and it is proven only if a dataflow over the incoming edges shows it taken only when a store-exclusive failed (the status register's provenance on every path, refined by each branch on it, written by nothing else, by its architectural name); every unproven one is refused, and outside a weak compare-exchange no store-exclusive may reach a return until a branch on its status establishes its success or a new load-exclusive starts | `compare:strong-weak-exit`, `compare:nand-no-loop`, `compare:retry-dead`, `compare:cbnz-zr-retry`, `compare:retry-on-success`, `compare:status-x-clobber`, `compare:cmp-retry`, `compare:weak-cmp-retry`, `compare:retry-exit-first`, `compare:weak-retry-early`, `compare:xchg-bypass` |
-| `gcc.calls` | `compare.sh` | neither side calls or branches out of its ELF symbol's extent, a branch relocation (to another section or symbol) included | `compare:call`, `compare:tail-branch`, `compare:helper-outside`, `compare:cross-section` |
+| `gcc.shape` | `compare.sh` | on both sides, every word of the function's ELF extent (decoded by this repository's AArch64 decoder, `a64-atomics-facts`) is in one of the templates, in order: a straight-line run of register operations, loads, stores, LSE accesses and barriers ending in `ret`; the LL/SC loop (a load-exclusive, register operations, a store-exclusive and `cbnz` back to the load-exclusive, then `ret`); a strong compare-exchange's LL/SC loop with its compare and `b.ne` to the exit, and exit by `b.eq` or by `b` over the writeback; a weak one's, its status tested by `subs` or by `cbnz` to the writeback; and the LSE `cas` with `b.eq` over the writeback; each branch to the template's own target. Any other instruction, branch or edge, a relocation on any word (a call, a branch to another section, a relocated immediate) or a branch out of the extent is an unrecognized shape | `compare:fence-skip`, `compare:fence-cond-skip`, `compare:retry-dead`, `compare:no-ret`, `compare:bal-skip`, `compare:cbz-zr-skip`, `compare:self-loop`, `compare:trap-load`, `compare:zero-run`, `compare:undecoded`, `compare:retry-on-success`, `compare:status-x-clobber`, `compare:cmp-retry`, `compare:weak-cmp-retry`, `compare:retry-exit-first`, `compare:weak-retry-early`, `compare:load-cond-skip`, `compare:retaa`, `compare:xchg-bypass`, `compare:cas-const-skip`, `compare:fence-loop`, `compare:load-dead`, `compare:nand-no-loop`, `compare:clrex`, `compare:call`, `compare:tail-branch`, `compare:helper-outside`, `compare:cross-section`, `compare:width-skip`, `compare:reloc-imm`, `compare:stxr-retry`, `compare:merged-loop` |
+| `gcc.roles` | `compare.sh` | on both sides, the template's registers keep their roles: the store-exclusive is to the load-exclusive's base register, unwritten between them; the retry `cbnz` (or a weak compare-exchange's status test) reads the store-exclusive's status; nothing writes x30, and the `ret` is through it | `compare:cbnz-zr-retry`, `compare:ret-x0`, `compare:lr-clobber`, `compare:base-write` |
+| `gcc.family` | `compare.sh` | both sides match a template of the same family, one the row's operation admits: a strong compare-exchange's loop for a strong one, a weak one's for a weak one, the LSE `cas` for either, and a straight-line run or the LL/SC loop for every other operation | `compare:strong-weak-exit`, `compare:weak-strong-loop` |
 | `gcc.present` | `compare.sh` | every row has our function and a GCC peer | `compare:deleted`, `compare:nopeer` |
-| `gcc.reachable` | `compare.sh` | on both sides, every access and barrier compared lies on a feasible path from the function's entry (an always-taken branch has no fall-through, a never-taken one no target, and a branch on a register holding a known constant (an immediate move's) only its one edge) | `compare:fence-skip`, `compare:load-dead`, `compare:bal-skip`, `compare:cbz-zr-skip`, `compare:cas-const-skip` |
-| `gcc.barrier-path` | `compare.sh` | on both sides, every barrier lies on every path from the entry to the function's end | `compare:fence-cond-skip` |
-| `gcc.access-path` | `compare.sh` | on both sides, every access lies on every path from the entry to the function's end (in a compare-exchange, all but its conditional store-exclusive, clrex and writeback of the expected value) | `compare:load-cond-skip` |
-| `gcc.fallthrough` | `compare.sh` | on both sides, no instruction the entry reaches falls through the end of the function's ELF extent | `compare:no-ret` |
-| `gcc.ret` | `compare.sh` | on both sides, a ret lies on a path from the entry (b, b.al and b.nv always taken, cbz and tbz on the zero register always, cbnz and tbnz on it never) | `compare:self-loop` |
-| `gcc.loop` | `compare.sh` | on both sides, every word the entry reaches has a path to an end: no reached closed loop, even beside a path that returns | `compare:fence-loop` |
-| `gcc.return` | `compare.sh` | on both sides, every return on a path from the entry is a plain ret (not `retaa` or `retab`) through x30, which holds the caller's return address on every path to it (nothing writes x30) | `compare:ret-x0`, `compare:lr-clobber`, `compare:retaa` |
-| `gcc.trap` | `compare.sh` | brk and udf (a zero word is `udf #0`) end a path as a trap, and no trap lies on a path from the entry | `compare:trap-load`, `compare:zero-run` |
-| `gcc.decode` | `compare.sh` | every word of each function's extent is decoded by this repository's AArch64 decoder (`a64-atomics-facts`), and no word it refuses lies on a path from the entry | `compare:undecoded` |
 | `gcc.unique-peer` | `compare.sh` | each GCC peer is defined in one of the three path objects only | `compare:dup-peer` |
 | `gcc.peer-path` | `compare.sh` | each row's GCC peer is defined in its own path's object | `compare:moved-peer` |
 | `engine.records` | `litmus.c` | every instance has exactly one result record per round | `litmus:engine-drop` |
@@ -4615,7 +4605,9 @@ check is itself claimed (`claims.*`), with controls on a synthetic table, source
 | `engine.kernels` | `litmus.c` | each thread's kernel alone, on values that tell every access apart (every byte of the width nonzero and distinct, different per instance and location, junk above the width), records exactly the values it loads in its own slots, leaves them, and stores exactly 1 at the width | `litmus:kernel-misroute`, `litmus:kernel-narrow` |
 | `engine.order` | `litmus.c` | each thread's kernel visits the instances in the visiting order: each instance records the step that visited it (the order record), checked after every round and in the probe on an order that is neither the identity nor its reverse | `litmus:kernel-sequential`, `litmus:kernel-sequential-run` |
 | `engine.check-records` | `matrix.py` | before each batch, the kernel probe reported exactly one ok for each test of the batch at its width | `litmus:probe-records` |
+| `engine.check-knobs` | `matrix.py` | the kernel probe's record for each test echoes every knob the engine took (its width, K, order, stride, warm-up, line, delays and CPUs), and each is the batch's own | `litmus:probe-knobs` |
 | `engine.bins` | `litmus.c` | the real rounds' tally (count()) computes each instance's bin once, from its own two results, and increments that bin: in the probe (at the batch's own K), the bin it records for each instance, the one it incremented, is the instance's assigned outcome, in a bins pass using all four outcomes and in pairing passes (instance i's outcome 11 where bit p of i is set, else 00, for each p with 2^p < K, in a non-identity visiting order), so any other pairing or binning fails; and the relaxed bin is the test's relaxed outcome | `litmus:engine-bins`, `litmus:engine-pair`, `litmus:engine-visitpair`, `litmus:engine-swap`, `litmus:engine-narrow` |
+| `engine.histogram` | `litmus.c` | in the probe's bins pass, apart from the per-instance records, the four counters the tally (count()) accumulated hold the assignment's counts, bin by bin, so an increment of another counter than the bin it records shows | `litmus:engine-hist` |
 | `decide.parse` | `matrix.py` | every result line parses, with all its fields | `litmus:decide-unparsed`, `litmus:decide-elapsed` |
 | `decide.histogram` | `matrix.py` | every count comes from the histogram, which must sum to n and agree with the relaxed count | `litmus:decide-histogram-inconsistent`, `litmus:decide-histogram-short` |
 | `decide.budget` | `matrix.py` | n is whole rounds of K, and the batch stopped at its budget (n instances, or t seconds elapsed) | `litmus:decide-rounds`, `litmus:decide-stop-early` |

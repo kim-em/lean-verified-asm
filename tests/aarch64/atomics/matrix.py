@@ -16,7 +16,7 @@ Usage:
   matrix.py litmus-fixture ENV RECORDS RESULTS [PLAN]          the same on a self-test's results
   matrix.py litmus-qualify QLINE RESULTS PLAN                  whether a QEMU may gate SB
   matrix.py litmus-probe PLAN RESULTS SUMMARY MODE CHOSEN      the probes' summary and sanity verdict
-  matrix.py litmus-check OUT WIDTH TEST...                     the kernel probe's report
+  matrix.py litmus-check OUT WIDTH CFG CPUS TEST...            the kernel probe's report
   matrix.py litmus-choose PLAN RESULTS PHASE                   the probes' choice of configuration
   matrix.py litmus-cfg KNOB... [--set KEY=VALUE]               a batch's configuration, from its knobs
   matrix.py litmus-knobs CFG                                   the knobs of a configuration
@@ -350,7 +350,7 @@ def first_faults(facts):
     for n, line in enumerate(read_lines(facts), 1):
         x = line.split('\t')
         if x[0] == 'F' and len(x) == 5: cur, lo = out.setdefault(x[1], []), int(x[3]); continue
-        if x[0] != 'I' or len(x) != 11 or cur is None: harness(f'[harness] {facts}:{n}: not a facts line')
+        if x[0] != 'I' or len(x) != 10 or cur is None: harness(f'[harness] {facts}:{n}: not a facts line')
         mn = x[2].split(' ')[0]
         if LSE_INSN.fullmatch(mn) or RCPC_INSN.fullmatch(mn): cur.append((int(x[1]) - lo, mn))
     return out
@@ -960,11 +960,16 @@ def choose(plan, results, phase):
     return 0
 
 
-def litmus_check(out, w, tests):
-    """The kernel probe's report: exactly `CHECK TEST w=W ok` for each test, in order."""
+def litmus_check(out, w, cfg, cpus, tests):
+    """The kernel probe's report: exactly `CHECK TEST w=W cfg=CFG cpus=CPUS ok` for each test, in
+    order: every knob the engine echoes (its width, configuration and CPUs) the batch's."""
     got = read_lines(out)
-    if got != [f'CHECK {t} w={w} ok' for t in tests]:
+    names = [x.split(' ')[1] if x.startswith('CHECK ') and x.count(' ') > 1 else None for x in got]
+    if names != list(tests) or any(not x.endswith(' ok') for x in got):
         raise Bad(f'[claim engine.check-records] the kernel probe at width {w} reported {len(got)} records, not exactly one ok for each of the {len(tests)} tests')
+    for x, t in zip(got, tests):
+        if x != f'CHECK {t} w={w} cfg={cfg} cpus={cpus} ok':
+            raise Bad(f'[claim engine.check-knobs] the kernel probe ran {t} as {x[len("CHECK "):]!r}, not at the batch\'s w={w} cfg={cfg} cpus={cpus}')
     return 0
 
 
@@ -1157,7 +1162,7 @@ def run(a):
     if c == 'litmus-fixture': return decide(a[1], a[2], a[3], a[4] if len(a) > 4 else None, None, True)
     if c == 'litmus-qualify': return qualify(a[1], a[2], a[3])
     if c == 'litmus-probe': return probe(a[1], a[2], a[3], a[4], a[5])
-    if c == 'litmus-check': return litmus_check(a[1], a[2], a[3:])
+    if c == 'litmus-check': return litmus_check(a[1], a[2], a[3], a[4], a[5:])
     if c == 'litmus-choose': return choose(a[1], a[2], a[3])
     if c == 'litmus-cfg': print(cfg_of(a[1:])); return 0
     if c == 'litmus-knobs': print(knobs_of(a[1])); return 0

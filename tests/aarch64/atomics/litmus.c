@@ -61,7 +61,8 @@
    reset leaves one location 1 after the reset, bins swaps the arguments of count()'s tally, and
    pair, visitpair and swap pair each instance's r0 with another instance's r1: the next one's,
    the one visited at its index (res1[visit[i]]) and its neighbour's (res1[i ^ 1]), and narrow
-   with the r1 at its index narrowed to 8 bits (res1[(uint8_t)i], unseen below K 257) (with
+   with the r1 at its index narrowed to 8 bits (res1[(uint8_t)i], unseen below K 257), and hist
+   increments the 01 and 11 counters in each other's place while recording the right bin (with
    -check, the probe's bins and pairing passes see each).
    Every kernel records, at its step j, K - j in its thread's order array at the instance it
    visits (`seq`); after every round (and in the probe) each thread's must hold K - j at visit[j]
@@ -70,8 +71,10 @@
    -check runs, instead of the batches, the kernel probe (`probe` below): each thread's kernel
    alone, single-threaded, on values that tell every access apart, its results and stores
    checked exactly, then on 0s and 1s, the bin count() tallies each instance in checked against
-   the instance's own outcome (exit 3 if not), printing `CHECK <test> w=<w> ok`. litmus.sh runs
-   it at the batch's own configuration (its K included).
+   the instance's own outcome and the four accumulated counts against the assignment's (exit 3
+   if not), printing `CHECK <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1
+   cpus=a,b ok`, every knob as the engine took it. litmus.sh runs it at the batch's own
+   configuration, and matrix.py litmus-check matches each echoed knob against the batch's.
    Each batch stops after whole rounds, when it has at least n instances or has run t seconds,
    and prints
      LITMUS <test> w=<w> cfg=K=..,order=..,stride=..,warm=..,line=..,delay=d0:d1 cpus=a,b n=<instances>
@@ -111,8 +114,9 @@ struct cfg {
                           visiting order, 4 expects each worker on another CPU, 5 leaves a location
                           1 after the reset, 6 bins outcomes with r0 and r1 swapped, 7, 8 and 9 pair
                           an instance's r0 with the r1 of the next instance, of the one visited at
-                          its index, and of its neighbour (i ^ 1), and 10 with the r1 at its index
-                          narrowed to 8 bits */
+                          its index, and of its neighbour (i ^ 1), 10 with the r1 at its index
+                          narrowed to 8 bits, and 11 increments the 01 and 11 counters in each
+                          other's place */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -302,6 +306,12 @@ static void gkern(struct batch *b, int t) {
    (MP 1,0; SB 0,0): the count's and the kernel probe's. */
 static int outcome(uint64_t r0, uint64_t r1) { return (int)(r0 * 2 + r1); }
 static int relaxed_bin(const struct test *t) { return t->mp ? 2 : 0; }
+/* Every knob of the configuration as the engine took it, `cfg=K=..,order=..,stride=..,warm=..,
+   line=..,delay=d0:d1 cpus=a,b`: the batch's and the probe's records both echo it. */
+static void knobs(const struct cfg *c, char *s, size_t n) {
+  snprintf(s, n, "cfg=K=%zu,order=%s,stride=%u,warm=%s,line=%zu,delay=%u:%u cpus=%d,%d", c->K, c->shuf ? "shuf" : "seq",
+           c->stride, c->warm ? "rd" : "none", c->line, c->delay[0], c->delay[1], c->cpu[0], c->cpu[1]);
+}
 
 static void fail(struct batch *b, const char *what, size_t i) {  /* [relay] the definition: every caller's WHAT is tagged */
   fprintf(stderr, "litmus: %s: %s (instance %zu)\n", b->t->name, what, i);  /* [relay] WHAT is tagged */
@@ -393,7 +403,7 @@ static void count(struct batch *b) {
     }
     /* The tally (the bins control, -selftest bins, swaps its arguments). */
     const int bin = b->c->selftest == 6 ? outcome(r1, r0) : outcome(r0, r1);
-    b->counts[bin]++;
+    b->counts[b->c->selftest == 11 && (bin & 1) ? bin ^ 2 : bin]++;   /* the hist control: 01 and 11 crossed */
     /* The probe's record: the very bin the tally incremented, for each instance. */
     if (b->outc) b->outc[i] = (unsigned char)bin;
   }
@@ -523,10 +533,11 @@ static int run_batch(const struct cfg *c, const struct test *t) {
   for (int i = 0; i < 2; i++) pthread_join(th[i], 0);
   if (b->error) return 3;
   const uint64_t relaxed = b->counts[relaxed_bin(t)];
-  printf("LITMUS %s w=%u cfg=K=%zu,order=%s,stride=%u,warm=%s,line=%zu,delay=%u:%u cpus=%d,%d n=%zu rounds=%zu "
+  char k[160];
+  knobs(c, k, sizeof k);
+  printf("LITMUS %s w=%u %s n=%zu rounds=%zu "
          "00:%llu 01:%llu 10:%llu 11:%llu relaxed=%llu kind=%s budget=n:%zu,t:%g stop=%s elapsed=%.3f label=%s\n",
-         t->name, c->width, c->K, c->shuf ? "shuf" : "seq", c->stride, c->warm ? "rd" : "none",
-         c->line, c->delay[0], c->delay[1], c->cpu[0], c->cpu[1], b->instances, b->rounds,
+         t->name, c->width, k, b->instances, b->rounds,
          (unsigned long long)b->counts[0], (unsigned long long)b->counts[1],
          (unsigned long long)b->counts[2], (unsigned long long)b->counts[3],
          (unsigned long long)relaxed, t->kind == FORBIDDEN ? "forbidden" : t->kind == MUTANT ? "mutant" : "allowed",
@@ -671,6 +682,12 @@ static int probe(const struct cfg *c, const struct test *t) {
   for (size_t i = 0; i < K; i++) want[asg[i] = passign(i)]++;
   if (!why[0] && !bpass(b, t, asg, hi, outc, why, sizeof why))
     for (int k = 0; k < 4; k++) bins[k] = b->counts[k];
+  /* The histogram, apart from the per-instance records: the four counters count() incremented
+     must hold the assignment's counts, bin by bin. */
+  for (int k = 0; k < 4 && !why[0]; k++)
+    if (bins[k] != want[k])
+      PFAIL("[claim engine.histogram] the bins pass's counter %d%d holds %llu, want %llu", k >> 1, k & 1,
+            (unsigned long long)bins[k], (unsigned long long)want[k]);
   for (unsigned p = 0; !why[0] && ((size_t)1 << p) < K; p++) {
     for (size_t i = 0; i < K; i++) asg[i] = (i >> p) & 1 ? 3 : 0;
     bpass(b, t, asg, hi, outc, why, sizeof why);
@@ -682,7 +699,9 @@ static int probe(const struct cfg *c, const struct test *t) {
           (unsigned long long)bins[relaxed_bin(t)], rx, (unsigned long long)want[rx]);
   free(v0); free(v1);
   if (why[0]) { fprintf(stderr, "litmus: %s w=%u: %s\n", t->name, c->width, why); return 3; }  /* [relay] tagged */
-  printf("CHECK %s w=%u ok\n", t->name, c->width);
+  char k[160];
+  knobs(c, k, sizeof k);
+  printf("CHECK %s w=%u %s ok\n", t->name, c->width, k);
   return 0;
 }
 
@@ -713,7 +732,7 @@ static int pair(const char *v, char sep, unsigned long long *x, unsigned long lo
 static int usage(void) {
   fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair|swap|narrow] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair|swap|narrow|hist] TEST...\n");
   return 2;
 }
 
@@ -756,6 +775,7 @@ int main(int argc, char **argv) {
       else if (!strcmp(v, "visitpair")) c.selftest = 8;
       else if (!strcmp(v, "swap")) c.selftest = 9;
       else if (!strcmp(v, "narrow")) c.selftest = 10;
+      else if (!strcmp(v, "hist")) c.selftest = 11;
       else return usage();
     }
     else if (!strcmp(o, "-delay")) { if (!pair(v, ':', &d0, &d1)) return usage(); }

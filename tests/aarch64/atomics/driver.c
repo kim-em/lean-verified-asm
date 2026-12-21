@@ -15,7 +15,7 @@
 
    Every failure names its claim, `[claim ID]` (docs/ASM-aarch64.md, "The claims and their
    controls"). LXA_ATOMICS_SELFTEST breaks one of the driver's own checks for run.sh's controls
-   (`cmodel`, `reorder`, `exit`, `retrykind`, `onepub`: see `selftest` below), and
+   (`cmodel`, `reorder`, `exit`, `retrykind`, `onepub`, `orlane`: see `selftest` below), and
    LXA_ATOMICS_SIGILL_STOP stops sigill early.
 
    Every check's result is a ledger line, `RUN <check> <case> <cpu> done EVIDENCE|fail <why>|skip
@@ -67,8 +67,10 @@
                             alternating and every higher bit clear, and the object ends with each
                             thread's parity;
      fetch_or, fetch_and    in rounds between barriers, each thread sets (clears) its lane bits
-                            one at a time; its returned values show exactly its bits so far and
-                            no bit above the width, and the object ends the round all ones (zeros);
+                            one at a time, in order; its returned values show exactly its bits
+                            so far, every other thread's lane a prefix of its updates (its first
+                            k bits set (cleared) and no other), and no bit above the width, and
+                            the object ends the round all ones (zeros);
      fetch_nand             operand all ones (a NOT): init returned ceil(N/2) times and ~init
                             floor(N/2) times, and the object ends ~init;
      exchange               in rounds from 0, each thread writing its own values t + 4i + 1
@@ -131,8 +133,10 @@ static int hw_lse, hw_rcpc;
    fetch_nand computes fetch_and), `reorder` (an exchange race's first round replaced by a whole
    chain that visits thread 0's second exchange before its first), `exit` (exit 1 after a
    complete report: run.sh checks every driver's exit status) and `retrykind` (a strong
-   compare-exchange's retryok calls made as retry calls) and `onepub` (a load or store race's
-   synchronized reads after one publication, not two). */
+   compare-exchange's retryok calls made as retry calls), `onepub` (a load or store race's
+   synchronized reads after one publication, not two) and `orlane` (an OR or AND race's thread 0
+   seeing, in its first value of each round, thread 1's second lane bit updated and its first
+   not). */
 static const char *selftest = "";
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -495,6 +499,20 @@ static void pin(int t) {
   sched_setaffinity(0, sizeof s, &s);
 }
 
+/* Whether every lane of V (thread u's bits u, u + 4, ... below the width, N bytes) is a prefix of
+   its owner's updates: its first k bits set (OR) or clear (AND), for some k, and the rest not. */
+static int lanes_ok(uint64_t v, int n, int or_) {
+  for (int u = 0; u < 4; u++) {
+    int open = 1;
+    for (int b = u; b < 8 * n; b += 4) {
+      const int done = (int)((v >> b) & 1) == or_;
+      if (done && !open) return 0;
+      if (!done) open = 0;
+    }
+  }
+  return 1;
+}
+
 static void *racer(void *arg) {
   struct rctx *c = arg;
   const struct arow *r = c->r;
@@ -518,10 +536,14 @@ static void *racer(void *arg) {
       for (int i = 0; i < nl; i++) {
         uint64_t bitv = 1ull << lane[i];
         call1(r, c->obj, slot, r->rmw == OR ? bitv : (m & ~bitv), &res); c->calls++;
+        if (i == 0 && c->t == 0 && !strcmp(selftest, "orlane")) res = r->rmw == OR ? (res | 0x20) & ~2ull : (res & ~0x20ull) | 2;
         if (res & ~m)   /* every value returned is the object's, at the width (zero-extended) */
           TFAIL("[claim race.or-and] thread %d got %#llx, with a bit above the width set", c->t, (unsigned long long)res);
         else if ((res & lanemask) != mine)
           TFAIL("[claim race.or-and] thread %d got %#llx, its lane %#llx", c->t, (unsigned long long)res, (unsigned long long)mine);
+        else if (!lanes_ok(res, n, r->rmw == OR))
+          TFAIL("[claim race.or-and] thread %d got %#llx, in which another thread's lane is no prefix of its updates", c->t,
+                (unsigned long long)res);
         mine = r->rmw == OR ? (mine | bitv) : (mine & ~bitv);
       }
       pthread_barrier_wait(c->bar);

@@ -14,7 +14,7 @@ AArch64 ELF64 relocatable object `OBJ` and prints, for every defined function sy
 its line `F NAME SECTION VALUE SIZE` and then one line per 4-byte word of its extent, each
 decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated:
 
-    I  OFFSET  TEXT  FLOW  TARGET  REG  BIT  WRITES  STATUS  RELOC  CONST
+    I  OFFSET  TEXT  FLOW  TARGET  REG  BIT  WRITES  STATUS  RELOC
 
 * `OFFSET`: the word's offset in its section; `TEXT`: Kraken's printing of the instruction
   (`Kraken.AArch64.Print.instr`), or `?` for a word the decoder refuses;
@@ -28,15 +28,13 @@ decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated
 * `WRITES`: the general-purpose registers the instruction writes, by architectural name (`xN`,
   for a write to `wN` too; `AArch64Asm.Frame.Writes.ofInstr`), and `sp`, comma-separated;
 * `STATUS`: a store-exclusive's status register (`xN` or `zr`);
-* `RELOC`: `1` if a branch relocation (`CALL26`, `JUMP26`, `CONDBR19`, `TSTBR14`) applies to
-  the word, else `0`;
-* `CONST`: the value an immediate move (`movz`, `movn`, `mov` of a bitmask immediate: `orr`
-  with the zero register) writes to its destination, in decimal, at its width.
+* `RELOC`: `1` if a relocation of any type applies to the word (the linker rewrites it: a
+  branch's target, an immediate, an address), else `0`.
 
-`-` stands for an empty field. The comparator derives the control flow, the retry edges and the
+`-` stands for an empty field. The comparator matches each function's shape and derives its
 access sequence from these facts alone, not from a disassembler's text. An object that is not an
 AArch64 ELF64 little-endian file, or a function whose extent is not whole words inside its
-section, is an error (exit 2).
+section, or a REL relocation section, is an error (exit 2).
 -/
 
 open Kraken.AArch64
@@ -93,31 +91,18 @@ def flow (addr : Nat) {w : RegWidth} : Operation w → List String
   | .BRK _ | .UDF _ => ["trap", "-", "-", "-"]
   | _ => ["-", "-", "-", "-"]
 
-/-- A value at the operation's width (zero-extended to 64 bits). -/
-def atWidth : RegWidth → Nat → Nat
-  | .W32, n => n % 2 ^ 32
-  | .W64, n => n % 2 ^ 64
-
-/-- The constant an immediate move writes to its destination: `movz`, `movn`, and `orr` of an
-immediate with the zero register (`mov` of a bitmask immediate). -/
-def constOf : {w : RegWidth} → Operation w → Option Nat
-  | w, .MOVZ _ (.int64 v) sh => some (atWidth w (v.toBitVec.toNat <<< sh.toNat))
-  | w, .MOVN _ (.int64 v) sh => some (atWidth w ((2 ^ 64 - 1) ^^^ ((v.toBitVec.toNat <<< sh.toNat) % 2 ^ 64)))
-  | w, .ORR_i _ (.low .XZR _) (.int64 v) => some (atWidth w v.toBitVec.toNat)
-  | _, _ => none
-
 def orDash (l : List String) : String := if l.isEmpty then "-" else ",".intercalate l
 
 /-- One word's line. -/
 def word (addr w : Nat) (reloc : Bool) : String :=
   let r := if reloc then "1" else "0"
   match AArch64Asm.Decode.decodeNat w with
-  | none => "\t".intercalate ["I", toString addr, "?", "undecoded", "-", "-", "-", "-", "-", r, "-"]
+  | none => "\t".intercalate ["I", toString addr, "?", "undecoded", "-", "-", "-", "-", "-", r]
   | some i =>
     let wr := AArch64Asm.Frame.Writes.ofInstr i
     let ws := wr.xregs.map (Print.xreg .W64) ++ (if wr.sp then ["sp"] else [])
     "\t".intercalate (["I", toString addr, Print.instr i] ++ flow addr i.operation ++
-      [orDash ws, (status i.operation).getD "-", r, ((constOf i.operation).map toString).getD "-"])
+      [orDash ws, (status i.operation).getD "-", r])
 
 def fail {α : Type} (msg : String) : IO α := do
   IO.eprintln s!"a64-atomics-facts: [harness] {msg}"
@@ -138,13 +123,13 @@ def facts (path : String) : IO Unit := do
   let secs := raw.toArray.map fun (n, s) => { s with name := cstr b (strOff + n) }
   for s in secs do
     unless s.type = 8 || s.offset + s.size ≤ b.size do fail s!"{path}: section {s.name} past the end"
-  -- The branch relocations, as (section, offset).
+  -- The relocations (RELA sections), as (section, offset).
   let mut relocs : Std.HashSet (Nat × Nat) := {}
   for s in secs do
+    if s.type = 9 then fail s!"{path}: a REL section ({s.name}): AArch64 objects use RELA"
     if s.type = 4 then
       for k in [0:s.size / 24] do
-        let t := le b (s.offset + 24 * k + 8) 4
-        if t = 279 || t = 280 || t = 282 || t = 283 then relocs := relocs.insert (s.info, le b (s.offset + 24 * k) 8)
+        relocs := relocs.insert (s.info, le b (s.offset + 24 * k) 8)
   for s in secs do
     if s.type = 2 then
       let strtab := secs[s.link]!
