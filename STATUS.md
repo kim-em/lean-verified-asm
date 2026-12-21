@@ -2951,6 +2951,21 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
+  statement changes.
+  - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
+    veneer phase stays total) (`AArch64Asm.Frame.Trace`): `CalleeContractP`, `EntersValidCalleeP`, `BodyInvP`, `CallRuleP`
+    (with `CallSegInv`, `CalleeSegInv`, `CalleeAt`, `CallEntry`, `callSeqLen`, `callChain`, `CallRoute`,
+    `CallRouted`, `EntryFrom`, `CallBack`, `CallTrace`), `ReturnsOnce`,
+    `ProState`, `EpiState`, `FnSegInv`, `FnSegments` and `FunctionContractP`. They are proved by
+    `callRuleP_correct` and `functionP_correct` (`AArch64Asm.Frame.Proof.CallP`,
+    `Proof.FunctionP`, `Proof.Falls`), with `ReturnsOnce.of_frame`,
+    `EntersValidCalleeP.of_bl`/`of_blr`, `callSeq_chain`, `CalleeContractP.routed`, `CallRouted.of_step`,
+    `Reach.falls_count`, and the adapters `CalleeContract.toP`,
+    `EntersValidCallee.toP` and `BodyInv.toP`.
+  - New in the core: `VerifiedAsm.Segments` (splitting raw prefixes at first stops and chains
+    of determined steps by count, continuing from the final state reached, changing a
+    guarantee's stop, `Run.failsOn`, `Live.of_cover`, `Guarantee.total`).
 - **Raw traces and `Progressing` fragments (milestone 20, step 20.14a).** Breaking, with no
   compatibility path:
   - `Always`, `Always.mono`, `Always.trans` and `Always.init` move from `AArch64Asm`

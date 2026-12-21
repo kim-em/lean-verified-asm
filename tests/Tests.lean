@@ -17,6 +17,7 @@ import A64StepTests
 import A64CallAlignedTests
 import ProgressingTests
 import A64ProgressingTests
+import A64FrameTraceTests
 import A64AtomicStepTests
 import A64Directed
 import A64AtomicSpecTests
