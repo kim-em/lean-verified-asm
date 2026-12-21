@@ -1027,10 +1027,12 @@ On AArch64 the mapping follows the Arm ARM's memory model:
 Kraken's semantics is sequential on AArch64 too. Its exclusive monitor is
 a sequential abstraction of the Arm ARM's (DDI 0487 M.d), for arm64 Linux
 at EL0 without FEAT_LSE2, and part of the observed state that clobber sets
-name. The model admits every outcome the Arm ARM permits there. Where it
-admits more, the extra outcomes are documented as a deliberate sound
-over-approximation; where it does not model a case, the run stops with a
-"not modelled" error, which every contract excludes.
+name. It over-approximates the hardware's monitor, as *Linux EL0 platform
+assumptions on AArch64* (in *Proofs*) states. The model admits every
+outcome the Arm ARM permits there. Where it admits more, the extra
+outcomes are documented as a deliberate sound over-approximation; where
+it does not model a case, the run stops with a "not modelled" error,
+which every contract excludes.
 - An exclusive load sets a reservation of its address, its access size,
   whether it is a pair, and its TagChecked property (whether its base is
   not `sp`). `ldxp` and `ldaxp` of two X registers are two 64-bit reads
@@ -1583,30 +1585,72 @@ default-NaN mode, saturating float-to-integer conversion, and
 assumes Linux's default FPCR (round to nearest even, no flush-to-zero,
 default-NaN off, traps disabled), and `docs/ASM-aarch64.md` says so.
 
-**Untagged addresses on AArch64.** Linux runs AArch64 user space with
-Top Byte Ignore: the hardware ignores bits 56–63 of a data address.
-Kraken does not model this. It treats a tagged address and its untagged
-form as different bytes, so a separating conjunction over raw addresses
-would not be separation on the hardware.
+**Linux EL0 platform assumptions on AArch64.** Every AArch64 theorem
+is about arm64 Linux user space (EL0). Three properties of that platform
+are assumptions, stated here once, and `docs/ASM-aarch64.md` ("Linux EL0
+platform") says so.
 
-- **The assumption.** Every AArch64 memory theorem assumes that the Kraken
-  state for a Linux process maps only addresses below `2^56`. Programs that
-  form tagged pointers are outside the theorems, as Memory Tagging already
-  is (see *Non-goals*). `docs/ASM-aarch64.md` says so.
-- **Why it suffices.** Kraken never adds an address to memory. A store
-  writes bytes that are already mapped, and the UNKNOWN transitions move
-  bytes between mapped and UNKNOWN memory. So an initial state with only
-  untagged addresses has only untagged addresses in every reachable state.
-  In such a state, separation is hardware separation, and an access
-  through a tagged address finds no mapped byte, so it faults, which every
-  contract already excludes.
-- **Turning it into a theorem.** Prove that every step preserves an
-  untagged memory domain (`MemUntagged`), on the Kraken fork. The
-  assumption is then only about the initial state.
-- **Premises that stay.** The exclusive and atomic steps keep their
-  untagged-address premises, because Kraken refuses tagged exclusives.
-- **x86-64.** It has no such gap: addresses are canonical and Linear
-  Address Masking is off, and `docs/ASM-x86_64.md` says so.
+- **Untagged addresses.** Linux runs AArch64 user space with Top Byte
+  Ignore: the hardware ignores bits 56–63 of a data address. Kraken does
+  not model this. It treats a tagged address and its untagged form as
+  different bytes, so a separating conjunction over raw addresses would
+  not be separation on the hardware.
+  - *The assumption.* Every AArch64 memory theorem assumes that the Kraken
+    state for a Linux process maps only addresses below `2^56`. Programs
+    that form tagged pointers are outside the theorems, as Memory Tagging
+    already is (see *Non-goals*).
+  - *Why it suffices.* Kraken never adds an address to memory. A store
+    writes bytes that are already mapped, and the UNKNOWN transitions move
+    bytes between mapped and UNKNOWN memory. So an initial state with only
+    untagged addresses has only untagged addresses in every reachable
+    state. In such a state, separation is hardware separation, and an
+    access through a tagged address finds no mapped byte, so it faults,
+    which every contract already excludes.
+  - *Turning it into a theorem.* Prove that every step preserves an
+    untagged memory domain (`MemUntagged`), on the Kraken fork. The
+    assumption is then only about the initial state.
+  - *Premises that stay.* The exclusive and atomic steps keep their
+    untagged-address premises, because Kraken refuses tagged exclusives.
+  - *x86-64.* It has no such gap: addresses are canonical and Linear
+    Address Masking is off, and `docs/ASM-x86_64.md` says so.
+- **Alignment checking off, data in Normal memory.** Linux runs EL0 with
+  `SCTLR_EL1.A = 0`, and the program's data is in Normal memory, never
+  in a device mapping.
+  - So a plain load or store, a pair included, may be unaligned: the Arm
+    ARM performs it (B2.8.2.1.1). Kraken has no data-alignment check for
+    these, and the contracts that accept an unaligned address rely on this
+    assumption: a compare-exchange's expected slot (narrow and 16-byte),
+    `Block.copy` and `Block.set` with `misaligned`, and the link model's
+    unaligned GOT and direct loads.
+  - `sp` alignment checking is on (`SCTLR_EL1.SA0`), and Kraken models it.
+  - Exclusives and atomics must be naturally aligned whatever
+    `SCTLR_EL1.A` is, without FEAT_LSE2 (B2.8.2.1.2). Kraken models no
+    FEAT_LSE2, so it faults a misaligned one that LSE2 hardware might
+    perform. That is the stricter, sound direction, and the contracts
+    require aligned objects anyway.
+- **The exclusive monitor.** The Arm ARM lets the local monitor go to Open
+  Access at any time (B2.12.1.1; B2.12.5, "cleared at any time without an
+  application-related cause"). Whether a plain or atomic store clears it
+  is IMPLEMENTATION DEFINED (B2.12.1), and the read of a `cas` or `casp`
+  may clear it even when the compare fails (C6.2.51–C6.2.54). It enters
+  Exclusive Access only through a Load-Exclusive.
+  - *The relation.* Kraken's monitor over-approximates the hardware's.
+    The model may hold a reservation the hardware has dropped, never the
+    reverse. Every architected transition keeps this, and a reservation
+    in the model only permits a store-exclusive to pass: its outcome is a
+    labelled demonic choice whose failure branch every contract covers.
+  - *What "preserved" means.* A contract that leaves the monitor out of
+    its clobbers promises that the block creates no reservation. It never
+    promises that a reservation survives on the hardware.
+  - *The `FinFail` rely.* On the hardware, that the invocation's
+    store-exclusives fail only finitely often holds only for exclusive
+    pairs that meet B2.12.5's forward-progress conditions: between the
+    Load-Exclusive and the Store-Exclusive, no explicit memory effect,
+    prefetch, System register write, maintenance, exception, `isb`,
+    `wfe`, `wfi`, `yield`, `clrex`, indirect branch or `bl`. Every
+    retrying block meets them. A loop that puts a memory access between
+    its own pair gets no forward-progress guarantee, so the rely does not
+    hold for it.
 
 ## Integration with the compiler core
 

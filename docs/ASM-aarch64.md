@@ -1984,9 +1984,9 @@ definition or an interposing one (`M.bind`, `M.got`), is that image assumption's
 Nor do the theorems cover the run-time conditions of the linked accesses. The final `ldr Xd, [Xd]`
 of the GOT load and of the direct sequence for an `s` not known 8-aligned (`aligned := false`) reads
 the 8 bytes at the binding whatever its alignment: the range theorem's alignment premise is about
-the scaled relocation only, so for an unaligned binding the linked load also needs the run-time
-environment to permit unaligned accesses to it (alignment checking off, `SCTLR_EL1.A` clear, and
-normal memory), which neither Kraken nor the model checks. And BTI enforcement is outside the model:
+the scaled relocation only, so for an unaligned binding the linked load also relies on the
+platform's alignment assumption ("Linux EL0 platform": alignment checking off, Normal memory),
+which neither Kraken nor the model checks. And BTI enforcement is outside the model:
 Kraken executes `bti` as a no-op and never checks a landing pad, so on BTI-guarded pages an indirect
 hop on the actual path (the GOT call's `blr x16`, a stub's `br`) also needs a compatible landing
 instruction at its target, the property PLAN.md's `--bti` bit of
@@ -2109,8 +2109,8 @@ needs a binding, so a missing lookup is never read as 0.
   in the model and fault in the image (see "What the theorems are, and what the linked image
   adds"; PLAN.md, the BTI bit).
 * Unaligned run-time accesses: the `ldr [Xd]` of the GOT load and of the `aligned := false`
-  direct load need the run-time environment to permit an unaligned access when the binding is
-  not 8-aligned.
+  direct load rely on the platform's alignment assumption ("Linux EL0 platform") when the
+  binding is not 8-aligned.
 * TLS sequences, milestone 20's.
 
 ## The checks, in order
@@ -4094,13 +4094,16 @@ against GCC, predictions from the public variadic `classify`, a GCC oracle that 
 refusals without trusting the detector, and every unwind row of every generated function
 checked by `check_cfi.py`.
 
-## Untagged addresses
+## Linux EL0 platform
 
-Linux runs AArch64 user space with Top Byte Ignore, so the hardware ignores bits 56–63 of a data
-address. Kraken does not model this: a tagged address and its untagged form are different bytes in
-its memory. Every AArch64 memory theorem here therefore assumes that the Kraken state for a Linux
-process maps only addresses below `2^56`. Programs that form tagged pointers are outside the
-theorems, as Memory Tagging is.
+Every AArch64 theorem here is about arm64 Linux user space (EL0). Three properties of that platform
+are assumptions, stated once here and in PLAN.md ("Linux EL0 platform assumptions on AArch64").
+
+**Untagged addresses.** Linux runs AArch64 user space with Top Byte Ignore, so the hardware ignores
+bits 56–63 of a data address. Kraken does not model this: a tagged address and its untagged form
+are different bytes in its memory. Every AArch64 memory theorem here therefore assumes that the
+Kraken state for a Linux process maps only addresses below `2^56`. Programs that form tagged
+pointers are outside the theorems, as Memory Tagging is.
 
 Kraken never adds an address to memory: a store writes bytes that are already mapped, and the
 UNKNOWN transitions move bytes between mapped and UNKNOWN memory. So the assumption is about the
@@ -4109,6 +4112,34 @@ hardware, and an access through a tagged address finds no mapped byte, so it fau
 contract already excludes. A proof that each step preserves an untagged memory domain is planned
 on the Kraken fork. The exclusive and atomic steps keep their own untagged-address premises,
 because Kraken refuses exclusives through a tagged address.
+
+**Alignment checking off, data in Normal memory.** Linux runs EL0 with `SCTLR_EL1.A = 0`, and the
+program's data is in Normal memory, never in a device mapping. A plain load or store, a pair
+included, may then be unaligned, and the hardware performs it (Arm ARM B2.8.2.1.1). Kraken has no
+alignment check for these accesses ([`KRAKEN.md`](KRAKEN.md), gap L6), so the contracts that accept
+an unaligned address rely on this assumption: a compare-exchange's expected slot (narrow and
+16-byte), `Block.copy` and `Block.set` with `misaligned`, and the link model's GOT and
+`aligned := false` direct loads. `sp` alignment checking is on (`SCTLR_EL1.SA0`), and Kraken models
+it. Exclusives and atomics must be naturally aligned whatever `SCTLR_EL1.A` is, without FEAT_LSE2
+(B2.8.2.1.2). Kraken models no FEAT_LSE2, so it faults a misaligned one that LSE2 hardware might
+perform: the stricter, sound direction, and the contracts require aligned objects anyway.
+
+**The exclusive monitor.** The Arm ARM lets the local monitor go to Open Access at any time
+(B2.12.1.1; B2.12.5, "cleared at any time without an application-related cause"). Whether a plain
+or atomic store clears it is IMPLEMENTATION DEFINED (B2.12.1), and the read of a `cas` or `casp`
+may clear it even when the compare fails (C6.2.51–C6.2.54). It enters Exclusive Access only through
+a Load-Exclusive. So Kraken's monitor over-approximates the hardware's: the model may hold a
+reservation the hardware has dropped, never the reverse. A reservation in the model only permits a
+store-exclusive to pass, since its outcome is a labelled choice whose failure every contract covers.
+
+* **What "preserved" means.** A contract that leaves the monitor out of its clobbers promises that
+  the block creates no reservation. It never promises that a reservation survives on the hardware.
+* **The `FinFail` rely.** On the hardware, that the invocation's store-exclusives fail only finitely
+  often holds only for exclusive pairs that meet B2.12.5's forward-progress conditions: between the
+  Load-Exclusive and the Store-Exclusive, no explicit memory effect, prefetch, System register
+  write, maintenance, exception, `isb`, `wfe`, `wfi`, `yield`, `clrex`, indirect branch or `bl`.
+  Every retrying block meets them. A loop that puts a memory access between its own pair gets no
+  forward-progress guarantee, so the rely does not hold for it.
 
 ## Frame and call proofs
 
@@ -4443,8 +4474,8 @@ back exactly while the count is not zero.
 **Hardware obligations stay the caller's.** Kraken has no access permissions and no
 data-alignment faults ([`KRAKEN.md`](KRAKEN.md), gaps L3 and L6), so the contracts do not say
 that the source is readable and the destination writable, that with `misaligned := false` the
-addresses are multiples of `align`, or that with `misaligned` the environment allows unaligned
-accesses to normal memory (Linux user space does).
+addresses are multiples of `align`. With `misaligned`, they rely on the platform's alignment
+assumption ("Linux EL0 platform": unaligned accesses to Normal memory are performed).
 
 ### The builtins, `Select` and `Const.movImm`
 
@@ -4525,8 +4556,9 @@ free-floating metadata. It requires:
   declaration: a label between the slots changes nothing);
 * the base to be a label that is not a global or weak symbol (another definition could replace
   it: `adrp`/`add` would load the replacement's address, while the entries stay relative to this
-  table; black box, `ld` 2.42) at a multiple of 4 (`ldrsw` of a misaligned entry faults under
-  alignment checking) in an allocated section that is not executable and is guaranteed an
+  table; black box, `ld` 2.42) at a multiple of 4 (`ldrsw` of a misaligned entry would fault under
+  alignment checking, which "Linux EL0 platform" assumes off; the table keeps its entries aligned
+  regardless) in an allocated section that is not executable and is guaranteed an
   alignment of 4 (a `.p2align 2`, as `Jump.tableBlock` emits), its slots read
   across entries of that section's name (a base ending one `.rodata` entry has its slots in the
   next);
