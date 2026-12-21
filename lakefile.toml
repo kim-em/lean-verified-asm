@@ -323,6 +323,11 @@ srcDir = "tests"
 name = "A64AtomicTests"
 srcDir = "tests"
 
+# The exclusive retry loops' contracts (milestone 20, step 20.17).
+[[lean_lib]]
+name = "A64AtomicLoopTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"

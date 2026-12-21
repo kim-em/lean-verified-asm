@@ -65,7 +65,7 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Lowering`, `AArch64Asm.StepLemmas` | the lowering theorems of the emitted sequences, and the stepping lemmas they share with the feasibility proofs (see "The lowering theorems") |
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
-| `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry` | the atomic blocks' cells and the exclusive retry loops' proof technique (see "Atomic proofs") |
+| `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry`, `AArch64Asm.Atomic.Loop` | the atomic blocks' cells, the exclusive retry loops' proof technique, and the narrow retry loops' `Progressing` contracts (see "Atomic proofs") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
@@ -4591,6 +4591,35 @@ Milestone 20, step 20.14, gives the atomic blocks' proofs their instructions, ce
 A block that emits an exclusive pair needs its address untagged, on every path through it: Kraken
 does not model an exclusive through a tagged pointer.
 
+### The narrow retry loops' contracts
+
+Step 20.17 (`AArch64Asm.Atomic.Loop`) proves the narrow blocks whose code is an exclusive retry
+loop `Progressing`, with the rely `FinFail`: `exchangeP` (`swapLoop`, without `lse`),
+`fetchOpP` (`rmwLoop`, without `lse`, and for nand, which has no LSE form, on every path) and
+`compareExchangeP` (the strong `casLoop`, without `lse`). Each takes the request's
+`InlineSpec.Valid` on its path, and its code and clobbers are the request's; `exchangeP_eq_ok`,
+`fetchOpP_eq_ok` and `compareExchangeP_eq_ok` identify its fragment with the block `inlineBlock`
+returns.
+
+* **Pre** (`AArch64Asm.Atomic.CodeStep`'s `CellG.HoldsX`, `CasG.Holds`): the object at `a`
+  untagged, naturally aligned, its bytes not UNKNOWN (`ObjOk`), and memory its cell framed off
+  from the ghost's `F` (`Cell w.mem A v ⋆ F`); a compare-exchange also has the expected slot's
+  cell at `e` (`Cell A cur ⋆ Cell E exp ⋆ F`).
+* **Invariant**, at every state of every run: the object (and the slot) hold some values,
+  framed off from `F`, and the state agrees with the entry outside the clobbers.
+* **Post** (`ExchangePost`, `FetchOpPost`, `CasPost`, shared with the other paths' contracts):
+  the exchange leaves `src`'s low bits in the object, fetch-op leaves `op v src`
+  (`RmwOp.apply` at the width), and the compare-exchange leaves `CasResult` (equal: the object
+  holds `des`; unequal: the slot holds `cur`). `res` holds the old value (the compare-exchange's
+  flag, 0 or 1), and a compare-exchange's `obs` holds `cur`, both zero-extended to the full
+  register.
+
+Each proof steps one iteration from the loop head and closes the loop with `retry_eventually`.
+The only back edge is a failed store-exclusive, which costs one unit of budget.
+`tests/A64AtomicLoopTests.lean` runs every accepted request of these shapes, at every width and
+order, through the directed-run helpers. It also proves each contract's precondition at a
+concrete seed and applies the contract there.
+
 ## libatomic calls
 
 `AArch64Asm.Atomic.Lib` (milestone 20, step 20.19a) emits calls to libatomic's generic entry
@@ -4725,8 +4754,9 @@ call, it is proved at the call boundary:
 1, 2, 4 and 8 bytes and at 16 bytes, on an object whose address is in a general-purpose
 register: loads, stores, exchange, `fetch_op` (add, sub, and, or, xor, nand), strong and weak
 compare-exchange, and fences. Its module documentation gives every sequence. The sequential
-contracts are steps 20.16–20.18; until they land, the blocks are code with checked operands,
-not yet `Verified` or `Progressing` fragments.
+contracts are steps 20.16–20.18. Step 20.17 covers the narrow retry loops (see "Atomic proofs",
+"The narrow retry loops' contracts"). Until the other steps land, the remaining blocks are code
+with checked operands, not yet `Verified` or `Progressing` fragments.
 
 * **The path.** `Path` is the set of optional features the code may use, `lse` and `rcpc`, and
   each operation reads only the one it can use: `rcpc` turns consume and acquire loads into

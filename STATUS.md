@@ -2975,6 +2975,13 @@ this library at `076f3f98` (the milestone-13 split):
     `Always.budget_at_all`).
   - Tests: `tests/A64AtomicStepTests.lean` (an exclusive retry loop proved `Progressing`, with a
     seed meeting its precondition) and `tests/A64Directed.lean` (directed runs).
+- **The narrow retry loops' contracts (milestone 20, step 20.17).** New, with no breaking change:
+  - `AArch64Asm.Atomic.Loop`: `exchangeP`, `fetchOpP` (nand on every path) and
+    `compareExchangeP` (strong), `Progressing` fragments with the rely `FinFail`. They take
+    `InlineSpec.Valid` and are tied to `inlineBlock` by `exchangeP_eq_ok`, `fetchOpP_eq_ok` and
+    `compareExchangeP_eq_ok` (`docs/ASM-aarch64.md`, "Atomic proofs").
+  - Tests: `tests/A64AtomicLoopTests.lean` (directed runs of every accepted loop request, and
+    each contract applied at a seed meeting its precondition).
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
