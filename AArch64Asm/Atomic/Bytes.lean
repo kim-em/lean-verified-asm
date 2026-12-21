@@ -42,7 +42,6 @@ image's bytes are an arbitrary `img`, and the premise is that they match.
   the unit has at its directive `before.length + k` (a directive index, not a byte address:
   after a one-instruction prefix, block directive 0 is unit directive 1, at PC 4), and is
   AArch64's (`Link.A64Layout`).
-
 * `block_runs_progressing`, the bridge for raw runs: a `Progressing` contract (the retrying
   blocks' kind: `exchangeP`, `fetchOpP`, `compareExchangeP`) whose code is the block's holds of
   `W`'s decoded instructions, at the same layout: from the block's place, the raw runs linked
@@ -53,14 +52,15 @@ image's bytes are an arbitrary `img`, and the premise is that they match.
   (`guarantee_normal`, by `Guarantee.transfer`), and `Guarantee.lift` places it in the unit
   (`progressing_unit`).
 
-`AArch64Asm.Atomic.Checked` discharges the three premises for a block in a checked program.
+`AArch64Asm.Atomic.Checked` states the contracts for a block in a checked program by address
+instead, with `runs_normal` and `guarantee_normal`: there the unit need hold only the block's
+instructions, at their addresses.
 
 The bridge goes through `IsNormal S p q` (`q` is `p` decoded, directive by directive): the
 layout `q` induces on `p` is well formed (`inducedWF`), gives `p` `q`'s labels
 (`labels_induced`), and each directive of `q` behaves at its address as `p`'s does
 (`interp_normal`). `eventually_transfer` then carries a run of `p` to one of `q`
-(`runs_normal`), and `Link.RunsAt.of_fragment` places it in the unit (`runs_unit`). `runs_at`
-and `progressing_at` state both bridges at an index of any unit (`split_unit`).
+(`runs_normal`), and `Link.RunsAt.of_fragment` places it in the unit (`runs_unit`).
 
 The statements are about the modelled bytes: the encoder's fragments, resolved. AArch64 has no
 direct object writer until milestone 22; that GNU `as` produces the same bytes from the printed
@@ -785,55 +785,6 @@ theorem progressing_unit [WellFormedLayout (before ++ (code ++ rest))]
     rw [hA 0 (Nat.zero_le _), Nat.add_zero]
   rw [e] at h₃
   exact h₃
-
-/-- The unit `W`, cut at `i` and `n` directives on: `W` is `before ++ (code ++ rest)` with
-`before` of length `i` and `code` of length `n`. -/
-theorem split_unit (W : Kraken.AArch64.Program) {i n : Nat} (h : i + n ≤ W.length) :
-    ∃ before code rest : Kraken.AArch64.Program, W = before ++ (code ++ rest) ∧
-      before.length = i ∧ code.length = n :=
-  ⟨W.take i, (W.drop i).take n, W.drop (i + n), by
-    rw [← List.drop_drop, List.take_append_drop, List.take_append_drop],
-    by simp; omega, by simp; omega⟩
-
-/-- **`runs_unit` at an index** of any unit `W`: the decoded code is `W`'s directives from `i`,
-and the run is from its first directive's address to its end's. -/
-theorem runs_at (R : SymbolResolver) {W : Kraken.AArch64.Program} [WellFormedLayout W] {i : Nat}
-    (hfree : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
-      @Directive.interp L R₁ d = @Directive.interp L R₂ d)
-    (hfix : ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d)
-    (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hle : i + c.length ≤ W.length)
-    (himg : ImageMatchL S img W i c) (hL : LabelsAt S W i c) (h4 : Link.A64Layout W)
-    {ι : Type} {P : WellFormedLayout c → ι → MachineData → Prop}
-    {Q : WellFormedLayout c → ι → MachineData → MachineData → Prop}
-    (hspec : ∀ (lc : WellFormedLayout c) (g : ι),
-      @Kraken.FragmentSpec _ _ _ step1 c lc (P lc g) (Q lc g)) :
-    ∃ lc : WellFormedLayout c, Link.A64Layout c ∧
-      (∀ k ≤ c.length, c.toExecutable.addrOf k = W.toExecutable.addrOf (i + k)) ∧
-      ∀ g s, P lc g s → Step.Run R W
-        (fun st => st.pc = W.toExecutable.addrOf (i + c.length) ∧ Q lc g s st.data)
-        ⟨s, W.toExecutable.addrOf i⟩ := by
-  obtain ⟨before, code, rest, rfl, rfl, hlen⟩ := split_unit W hle
-  obtain ⟨lc, h4c, hA, h⟩ := runs_unit R hfree hfix hclosed hlen himg hL h4 hspec
-  refine ⟨lc, h4c, hA, fun g s hs => ?_⟩
-  have := h g s hs
-  rw [hlen] at this
-  exact this
-
-/-- **`progressing_unit` at an index** of any unit `W`. -/
-theorem progressing_at {W : Kraken.AArch64.Program} [WellFormedLayout W] {i : Nat}
-    (hfix : ∀ d ∈ c, branchLabel? d = none → ∀ pc, normDir S pc d = d)
-    (hclosed : Program.usedLabels c ⊆ Kraken.Program.labels c) (hle : i + c.length ≤ W.length)
-    (himg : ImageMatchL S img W i c) (hL : LabelsAt S W i c) (h4 : Link.A64Layout W)
-    {ι : Type} {req : SymbolResolver → Prop} {P : WellFormedLayout c → ι → MachineData → Prop}
-    {I Q : WellFormedLayout c → ι → MachineData → MachineState → Prop}
-    {stop : WellFormedLayout c → ι → MachineState → Prop}
-    (hspec : ∀ R, req R → ∀ (lc : WellFormedLayout c) (g : ι),
-      @ProgressingAt machine _ _ R c lc 0 (P lc g) (I lc g) (stop lc g) (Q lc g)) :
-    ∃ lc : WellFormedLayout c, Link.A64Layout c ∧
-      (∀ k ≤ c.length, c.toExecutable.addrOf k = W.toExecutable.addrOf (i + k)) ∧
-      ∀ R, req R → ∀ g, ProgressingAt machine R W i (P lc g) (I lc g) (stop lc g) (Q lc g) := by
-  obtain ⟨before, code, rest, rfl, rfl, hlen⟩ := split_unit W hle
-  exact progressing_unit hfix hclosed hlen himg hL h4 hspec
 
 end Bridge
 
