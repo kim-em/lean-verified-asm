@@ -307,6 +307,12 @@ srcDir = "tests"
 name = "A64FrameStateTests"
 srcDir = "tests"
 
+# The framed acceptance proof (milestone 20, step 20.14c): a recursive framed function with a
+# local-exec TLS access and a retry block, proved at every depth through `functionPK_correct`.
+[[lean_lib]]
+name = "A64FunctionProgressingTests"
+srcDir = "tests"
+
 # The atomic step lemmas and the retry rule (milestone 20, step 20.14): an end-to-end retry
 # loop proved `Progressing`, and the lemmas' shapes at 20.15's directives; the directed-run
 # helpers of the atomic block tests, with their self-tests.
@@ -328,6 +334,12 @@ srcDir = "tests"
 # of `AArch64Asm.Atomic.Bytes` met on concrete units.
 [[lean_lib]]
 name = "A64AtomicBytesTests"
+srcDir = "tests"
+
+# The atomic blocks in a checked program (milestone 20, step 20.20a, A4b part 2): the theorems
+# of `AArch64Asm.Atomic.Checked` applied to a concrete checked program.
+[[lean_lib]]
+name = "A64AtomicCheckedTests"
 srcDir = "tests"
 
 # `Tls.address` and the TLS emitters (milestone 20, step 20.10).

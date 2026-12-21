@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ParityShape AtomicNames A64AtomicNames ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests A64TlsTests A64LibAtomicTests A64AtomicTests A64AtomicLoopTests A64AtomicRouteTests A64AtomicWideTests A64AtomicEffectsTests PeepholeTests InlineAsmTests \
-  ProgressingTests A64ProgressingTests A64FrameTraceTests A64FrameStateTests A64AtomicStepTests A64Directed A64AtomicSpecTests A64AtomicBytesTests \
+  ProgressingTests A64ProgressingTests A64FrameTraceTests A64FrameStateTests A64AtomicStepTests A64Directed A64AtomicSpecTests A64AtomicBytesTests A64FunctionProgressingTests A64AtomicCheckedTests \
   DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen a64-jump-harness a64-blocks-gen a64-builtins-gen a64-calls-harness a64-pic-harness pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle a64-encoding-oracle a64-data-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
@@ -54,8 +54,9 @@ lake exe audit A64CallAlignedTests
 lake exe audit ProgressingTests A64ProgressingTests
 lake exe audit A64FrameTraceTests
 lake exe audit A64FrameStateTests
+lake exe audit A64FunctionProgressingTests
 lake exe audit A64AtomicStepTests A64Directed A64AtomicSpecTests
-lake exe audit A64AtomicBytesTests
+lake exe audit A64AtomicBytesTests A64AtomicCheckedTests
 lake exe audit A64BlockTests
 lake exe audit A64BuiltinTests
 lake exe audit A64JumpSample A64JumpTests
