@@ -826,6 +826,37 @@ target). `Machine.run_left`/`run_right` add the addresses of the induced layouts
   true at every `WellFormedLayout`). `GEventually.append_left`/`append_right`/`lift_left`/
   `lift_right`/`of_sub`, `GSpec.seq`/`seq_exit`/`of_noCalls`, and `Sub` (a program inside a
   larger one, with `Sub.left`/`right`/`trans`/`middle`) are proved once for every machine.
+  `Always I T post init` (every state of every run satisfies `I`, the last included) is there too.
+* **Raw runs and `Progressing` fragments** (`VerifiedAsm/Effect.lean`, `Budget.lean`,
+  `Progressing.lean`), over a machine with `[EffectMachine M]`: the step as `Effects.All` of an
+  effect tree `eff e st`, with four layout laws (L1 `eff_mono`, L2 `eff_inert`, L3
+  `eff_at_withResolver`, L4 `eff_withResolver_of_free`). The rest is generic:
+  - `ResolvesTo t ls o` is one resolution of a tree, with the store-exclusive labels `ls` it
+    passes and rejections kept. `Reach` is a finite raw prefix cut at the first stop, `Run` an
+    infinite one, and `Run.FinFail` says that it passes finitely many `false` labels.
+  - `Guarantee = Safe ∧ Live`. `Safe` means no rejection, the invariant at every state and the
+    postcondition at the first stop; `Live` means every `FinFail` run stops. Confinement is a
+    consequence (`confined_of_live`).
+  - `Guarantee.seq` and `Guarantee.always_then` compose, with the continuation chosen from the
+    exit state. `Guarantee.lift` lifts along `Embeds` (equal effects at the part's addresses,
+    from L1 for a label-closed part).
+  - `AllB` and `Guarantee.ofBudget` count failures against a budget. `Always.budget_at` steps
+    a guarded budgeted run at one directive (from L3), and `Always.budget_anti` lowers its
+    budget, for a final predicate closed under that (`DownClosed`).
+  - `ProgressingAt M R W i` is a unit's guarantee from directive `i`, and `Progressing M G` a
+    fragment whose contract is it, for every resolver meeting `req`. It has `ofBudget`, `at`,
+    `atConfined`, `seq`, `phase_default`, `seqEmpty`, `weaken` and `comap`.
+  - `Verified.toProgressing` and `Linked.toProgressing` (with `Linked.firstStop_of_closed`) are
+    the adapters.
+  - Segments (`VerifiedAsm/Segments.lean`): `Reach.split_always_src` splits a prefix where an
+    `Always` derivation from its start ends (at its first final state, after `Always.cutFin`),
+    `Reach.splitFirst` at a first stop, `Reach.chain` and `Guarantee.chain_then` a chain of
+    determined steps by count, `Guarantee.always_then_reach` continues from the final state an
+    `Always` derivation actually reaches, `Reach.restop` changes a prefix's stop, `Guarantee.narrowStop`, `stopOr` and `strengthen`
+    change a guarantee's stop or invariant, `Run.failsOn` counts a run's failures in a set of
+    steps before its first stop, and `Live.of_cover` and `Guarantee.total` give liveness from
+    segments' bounds or with no failure at all. The AArch64 trace-level frame contracts are built
+    on them.
 
 The instances: `X86Asm.machine` (`X86Asm/Verified.lean`; `X86Asm.Clobbers` names
 general-purpose and vector registers, the status flags and DF, and `Agree` also keeps the
@@ -839,7 +870,8 @@ state and `TPIDR_EL0`), with `AArch64Asm.Verified G` likewise. Each machine has 
 `AArch64Asm/Linked.lean`). Each proves its resolver-independence law
 (`step1_withResolver_of_free`, by induction over the sized directives a step runs, through
 Kraken's `withResolver` simp lemmas); AArch64 also has a decidable syntactic check,
-`resolverFreeB` (no relocation modifier in any operand), with `resolverFree_of_resolverFreeB`. AArch64's
+`resolverFreeB` (no relocation modifier in any operand), with `resolverFree_of_resolverFreeB`. Each machine also has an `EffectMachine` instance, `effectMachine` (`X86Asm/Effect.lean`,
+`AArch64Asm/Effect.lean`), with Kraken's `Executable.step e st .done` as its tree. AArch64's
 frame contracts are stated over a second machine, `AArch64Asm.alignedMachine`
 (`AArch64Asm/Frame/Spec.lean`): Kraken's step restricted to states with `sp` 16-byte aligned,
 with `AArch64Asm.machine`'s clobbers and its own lift laws and `GuardedMachine` instance
@@ -891,7 +923,12 @@ namespace:
   `copyVerified`/`setVerified` and the contracts `CopyArgs.spec`/`SetArgs.spec`; `Jump.table`,
   `Jump.tableChecked` and `Jump.table_jumps`; the builtins `Builtin.bswap`, `clz`, `ctz` and
   `trap`, with `Result`, `Terminal`, `trapTerminal`, `Verified.seqTerminal` and
-  `Terminal.run_in`; and `Select.gpr`.
+  `Terminal.run_in`; and `Select.gpr`;
+* thread-local access (milestone 20): the static models as resolver-indexed linked fragments,
+  `Link.localExec`, `Link.initialExec` and `Link.staticAccess`, with their postcondition
+  `Link.StaticPost` and the lemmas `localExec_fallsThrough`, `initialExec_fallsThrough`,
+  `localExec_req` and `initialExec_req` (each a `differs:` row: the registers, AArch64's
+  local-exec addend and initial-exec scratch).
 
 The checked-in **parity table** `tests/parity.txt` lists them. Each row names an entry point
 relative to the architecture namespace (`Frame.function` is `X86Asm.Frame.function` and

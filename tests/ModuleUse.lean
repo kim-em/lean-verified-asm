@@ -282,7 +282,7 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRule cfg)
     (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop) : True := by
   -- Twelve premises, then the run from every call-site state.
   have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
-      ∀ s, Pre s → AArch64Asm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
+      ∀ s, Pre s → VerifiedAsm.Always _ (VerifiedAsm.gstepUntil AArch64Asm.alignedMachine
         AArch64Asm.SpAligned _ _) _ ⟨s, _⟩ :=
     h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own Pre Mres
   trivial
@@ -519,5 +519,48 @@ example (cfg : AArch64Asm.Frame.FrameConfig)
     (v : AArch64Asm.Frame.VaStart (AArch64Asm.Frame.geometry cfg)) :
     AArch64Asm.Frame.FrameStartContract cfg v :=
   AArch64Asm.Frame.frameStart_correct cfg v
+
+-- The trace-level frame contracts (step 20.14b), proved: the call rule and the function's
+-- contract over raw runs.
+example (cfg : AArch64Asm.Frame.FrameConfig) (h : cfg.record = true) :
+    AArch64Asm.Frame.CallRuleP cfg :=
+  AArch64Asm.Frame.callRuleP_correct cfg h
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart) :
+    AArch64Asm.Frame.FunctionContractP c parts :=
+  AArch64Asm.Frame.functionP_correct c parts
+-- They unfold to their quantified statements, with their conclusions' shapes: a raw-run
+-- guarantee and the trace decomposition.
+example (c : AArch64Asm.Frame.CheckedFrameConfig) (parts : List AArch64Asm.Frame.FnPart)
+    (h : AArch64Asm.Frame.FunctionContractP c parts) (before fl after : AArch64Asm.Code)
+    [Kraken.WellFormedLayout (before ++ (fl ++ after))] (Rs : Kraken.AArch64.SymbolResolver)
+    (e : Nat) (R R' : Mem 64 → Prop) (ra : Int64)
+    (Q : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop)
+    (d : AArch64Asm.Clobbers) (t : Kraken.AArch64.MachineData) (name : String)
+    (ValidEntry : Int64 → Prop)
+    (Jb : Kraken.AArch64.MachineData → Kraken.AArch64.MachineState → Prop) : True := by
+  -- Nine premises, then the guarantee to the return and the trace decomposition.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ →
+      VerifiedAsm.Guarantee AArch64Asm.machine _ _ _ _ _ ∧
+        AArch64Asm.Frame.FnSegments c parts _ _ _ _ _ _ _ _ _ _ _ :=
+    h before fl after Rs e R R' ra Q d t name ValidEntry Jb
+  trivial
+example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRuleP cfg)
+    (cm : VerifiedAsm.CodeModel) (nullable : Bool) (sym skip : Kraken.Label) (off : Int64)
+    (before rest : AArch64Asm.Code)
+    [Kraken.WellFormedLayout (AArch64Asm.Link.callUnit before cm nullable sym skip off rest)]
+    (M : AArch64Asm.Link.LinkModel) (null : Kraken.Label → Bool) (a slot : Int64)
+    (T : Kraken.Label → Int → Int → Option Int) (e : Nat) (args : List UInt8)
+    (L L' R₀ R₀' : Mem 64 → Prop) (ra : Int64) (t : Kraken.AArch64.MachineData)
+    (Stop Own K : Kraken.AArch64.MachineState → Prop) (Pre : Kraken.AArch64.MachineData → Prop)
+    (Mres : Kraken.AArch64.MachineData → Kraken.AArch64.MachineData → Prop)
+    (Jk Qk : Kraken.AArch64.MachineData → Kraken.AArch64.MachineState →
+      Kraken.AArch64.MachineState → Kraken.AArch64.MachineState → Prop) : True := by
+  -- Fifteen premises, then the guarantee and the call's trace from every call-site state.
+  have _ : _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ → _ →
+      ∀ s, Pre s → VerifiedAsm.Guarantee AArch64Asm.machine _ Stop _ _ ⟨s, _⟩ ∧
+        AArch64Asm.Frame.CallTrace _ Stop _ _ _ _ _ _ _ _ _ _ ⟨s, _⟩ :=
+    h cm nullable sym skip off before rest M null a slot T e args L L' R₀ R₀' ra t Stop Own K Pre
+      Mres Jk Qk
+  trivial
 
 end ParityUse

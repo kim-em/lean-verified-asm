@@ -50,6 +50,8 @@ for asm in as "${extra[@]}"; do
     fi
     readelf -h -S -W "$o" > "$tmp/re"
     grep -qE 'Machine: +AArch64$' "$tmp/re" || { echo "FAIL: $name: $asm made no AArch64 object"; fail=1; continue; }
+    # The printer's stack note: one empty .note.GNU-stack with no flags.
+    python3 -I tests/aarch64/elf_view.py stacknote "$o" || fail=1
     # The section table's `[ N] NAME TYPE ADDRESS OFFSET SIZE ...` rows, without the index.
     hex=$(sed -n 's/^ *\[ *[0-9]*\] *//p' "$tmp/re" | awk '$1 == ".text" { print $5 }')
     got=${hex:+$((16#$hex))}

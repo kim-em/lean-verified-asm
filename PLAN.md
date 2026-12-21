@@ -1511,7 +1511,10 @@ one.
     - no finite prefix of the invocation's run, up to and including that
       return, reaches a rejection. Each state keeps the invariant of its
       trace segment: the frame invariant in the body, and the prologue's
-      and epilogue's partial save-slot invariants. In a call segment,
+      and epilogue's partial save-slot invariants. Step 20.14b supplies
+      the frame traces and their segments (`FnSegments`). Step 20.14d,
+      "Frame states", states the per-state save-slot and stack-pointer
+      facts over them. In a call segment,
       which covers the routing, any veneer and the callee's activation,
       recursive ones included, the unwind cells are preserved and the
       applicable `StaysOut` condition holds. 16-byte stack alignment holds

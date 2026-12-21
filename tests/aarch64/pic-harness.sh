@@ -3,8 +3,8 @@
 # Released under the Apache License 2.0; see LICENSE.
 #
 # The AArch64 PIC and interposition harness (milestone 19, step 19.9; PLAN.md, *Testing*,
-# "PIC"; generator tests/A64PicHarness.lean), the AArch64 counterpart of tests/pic-harness.sh,
-# without TLS (milestone 20).
+# "PIC"; generator tests/A64PicHarness.lean), the AArch64 counterpart of tests/pic-harness.sh;
+# thread-local data since milestone 20 (step 20.12).
 #   tests/aarch64/pic-harness.sh [quick|long] [SEED]                               (arm64)
 #   PATH=$CROSS/wrap:$CROSS/bin:$PATH LXA_EXEC="qemu-aarch64 -L $SYSROOT" tests/aarch64/pic-harness.sh
 # quick: the exhaustive variant and 5 random ones; long: the exhaustive variant and 60 random
@@ -18,14 +18,16 @@
 # Per variant: libgen.so (generated, `pic`, checked by `check`, assembled with
 # `as --fatal-warnings`), liboth.so and libint.so (C, -fPIC), all linked with -z text; main.c
 # linked against them as a -no-pie and a -pie executable (load order: libint.so, then libgen.so,
-# then liboth.so), and as a PIE that dlopens libgen.so, all three -z lazy (and none BIND_NOW).
+# then liboth.so), and as a PIE that dlopens libgen.so, all three -z lazy (and none bound at
+# load time).
 # Every requested variant must be there, with all three executables, and pass all six runs, each
 # reporting exactly the number of checks this script computes from the generator's inventories
 # (own.txt, weak.txt). The inventories must list every own symbol, undefined weak reference and
 # weak name of gen.o, and variant 0's must be exactly every combination. Every linked output
-# (liblate.so and the protected-symbol executables included) must have no TEXTREL (readelf must
-# succeed) and its ELF kind (ET_EXEC for -no-pie, ET_DYN with DF_1_PIE for -pie, ET_DYN without it
-# for -shared). gen.o must define each own symbol with its binding, visibility and ELF type, and
+# (liblate.so and the protected-symbol executables included) must be its kind in the loader's
+# view (tests/aarch64/elf_view.py: a dynamic executable for -no-pie, a PIE for -pie, a shared
+# library for -shared), with no TEXTREL; libgen.so's loader relocation tables must be exactly the
+# sections whose dump the checks read (rels), and its TLS rows, counted, the loader tables'. gen.o must define each own symbol with its binding, visibility and ELF type, and
 # have each undefined weak reference undefined, weak and with its visibility. Every fixture
 # symbol's provider is pinned: main.c, libint.so, liboth.so and liblate.so must define exactly the
 # interposers, weak references and fixed externals (lx_exe_*, lx_int_present, lx_oth_*, lx_late)
@@ -43,18 +45,24 @@
 # symbol nor relocated against, and a default one a dynamic undefined weak symbol with a GLOB_DAT;
 # every import with an address accessor must have a GLOB_DAT; it must have an R_AARCH64_GLOB_DAT
 # (the address accessors' GOT slot) and a symbolic R_AARCH64_ABS64 (the lx_ptrs word) against each
-# preemptible own symbol, and an R_AARCH64_JUMP_SLOT against each preemptible own function and
-# each external function it calls (the generated `bl`s go through the PLT). Every lowering choice
+# preemptible own symbol but a thread-local one, and an R_AARCH64_JUMP_SLOT against each
+# preemptible own function and each external function it calls (the generated `bl`s go through
+# the PLT); for a thread-local own symbol exactly one R_AARCH64_TLSDESC, against the symbol when it
+# is default or protected (the loader binds a protected one locally), with no symbol and its
+# offset in the TLS segment as the addend when it is hidden, and one against each thread-local
+# import, and no other TLS dynamic relocation. Every lowering choice
 # is pinned in gen.o: its .text relocations must be exactly each accessor's sequence, inside it
 # (the GOT pair for an indirect name, adrp and a :lo12: for a protected or hidden own one, the
 # scaled :lo12: load exactly where the generator asks for it (an even own.txt index), a CALL26 for
-# a call but a weak reference's, which goes through the GOT), and its .data ones exactly lx_ptrs'
+# a call but a weak reference's, which goes through the GOT, the four TLSDESC relocations of the
+# descriptor sequence for a thread-local symbol), and its .data ones exactly lx_ptrs'
 # ABS64 words, every addend 0; and every instruction of its .text (objdump, targets and move-wide
 # immediates abstracted) exactly the own functions' and accessors' sequences, every operand
 # 64-bit, the nullable call's `cbz x16` skipping just its `blr`; and all of gen.o against this
 # script's own model (objdump --disassemble-zeroes, objcopy, readelf): its section headers
 # (type, flags, entry size, link, info, alignment, address), every word of .text (move-wide
-# immediates and adrp/ldr/add operands included), the bytes of .data and .rodata, every symbol's
+# immediates and adrp/ldr/add operands included), the bytes of .data, .rodata and .tdata (there
+# exactly when the library defines thread-local data), every symbol's
 # whole symtab entry (section, value, size, type, binding, visibility; local mapping and section
 # symbols included), every relocation's offset (.rela.text at the model's relocated words,
 # .rela.data at lx_ptrs' entries, .rela.eh_frame one PREL32 per FDE against .text at its
@@ -97,6 +105,7 @@ if [ -n "${LXA_A64_EXTRA_BIN:-}" ] && [ -z "${LXA_A64_PIC_INNER:-}" ]; then
   exit $st
 fi
 cd "$(dirname "$0")/../.."
+view=$PWD/tests/aarch64/elf_view.py
 mode=${1:-quick}
 seed=${2:-20261218}
 case $mode in
@@ -134,10 +143,18 @@ echo "a64-pic-harness: $(ld --version | head -1) ($(command -v ld)), gcc $(gcc -
 timeout_s=${LXA_PIC_TIMEOUT:-120}
 fail=0
 note() { echo "FAIL ($v): $*"; fail=1; }
-notextrel() {
-  local dyn
-  dyn=$(readelf -dW "$1" 2>&1) || { note "readelf -dW $1 fails: $(head -2 <<< "$dyn")"; return; }
-  if grep -q TEXTREL <<< "$dyn"; then note "$1 has TEXTREL"; fi
+# ldran LOG: the link traced in LOG (`gcc -v -Wl,-v`: collect2's ld command line and ld's
+# version) ran exactly one ld, of the version of the ld on PATH (the one this run reports), and
+# with LXA_A64_PIC_DIR that directory's, by path; so every verdict on libgen.so and the
+# executables is that ld's.
+ldref=$(ld -v | head -1)
+ldran() {
+  local ran ver
+  ran=$(awk '$1 ~ /(^|\/)ld$/ { print $1 }' "$1" | sort -u)
+  ver=$(grep -E '^GNU ld' "$1" | sort -u)
+  [ -n "$ran" ] && [ "$(wc -l <<< "$ran")" -eq 1 ] && [ "$ver" = "$ldref" ] &&
+    { [ -z "${LXA_A64_PIC_DIR:-}" ] || [ "$(cd "$(dirname "$ran")" && pwd -P)/ld" = "$LXA_A64_PIC_DIR/ld" ]; } && return 0
+  note "$1: the link ran ld '${ran:-none}' ($ver), not ${LXA_A64_PIC_DIR:+$LXA_A64_PIC_DIR/ld, }$ldref"; return 1
 }
 nrun=0; nchecks=0
 # Run with lazy and with eager (LD_BIND_NOW) PLT binding; the program is told which, for its
@@ -159,53 +176,42 @@ run() {
     else note "$1 fails (LD_BIND_NOW=$now, status $s):"; head -20 "$1.out"; fi
   done
 }
-# elftype FILE: exec (ET_EXEC), pie (ET_DYN with DF_1_PIE), shared (ET_DYN without it), or
-# what readelf says otherwise; fails when readelf does.
-elftype() {
-  local h d t
-  h=$(readelf -hW "$1" 2>&1) || return 1
-  d=$(readelf -dW "$1" 2>&1) || return 1
-  t=$(awk '$1 == "Type:" { print $2 }' <<< "$h")
-  if [ "$t" = DYN ]; then
-    if grep -qE 'FLAGS_1.*[ :]PIE( |$)' <<< "$d"; then t=pie; else t=shared; fi
-  elif [ "$t" = EXEC ]; then t=exec; fi
-  echo "$t"
-}
-# isa KIND FILE...: each FILE is a KIND output.
+# isa KIND FILE [RULE...]: FILE is a KIND image in the loader's view (tests/aarch64/elf_view.py
+# check: exec a dynamic -no-pie executable, pie a PIE, shared a shared library; no TEXTREL in
+# any), with the RULEs (lazy: not bound at load time; needs=LIB: a DT_NEEDED LIB).
 isa() {
-  local k=$1 f t; shift
-  for f in "$@"; do
-    t=$(elftype "$f") || { note "readelf -hW/-dW $f fails"; continue; }
-    [ "$t" = "$k" ] || note "$f: ELF output kind $t, expected $k"
-  done
+  local v
+  v=$(python3 -I "$view" check "$2" "$1" "${@:3}" 2>&1) || note "$(tr '\n' ' ' <<< "$v")"
 }
 # expected DLOPEN: the number of checks main.c must run, computed here from own.txt and
 # weak.txt by this script's own formula (not from main.c, so that a generator that drops
 # comparisons from main.c is caught). Per own symbol: its two accesses, the address against C's,
 # the lx_ptrs word, and where C can see it its value through C (and for a function a direct
 # call, except a library-only one in the dlopen build), and for an interposed default one the
-# library's own definition through its handle; per own data symbol the store and its
+# library's own definition through its handle; a thread-local one has one access (its value
+# through its address) and no lx_ptrs word; per own data symbol the store and its
 # reload, and C's view of the store where there is one. Per weak reference: the address, the
 # word, and the load or call when present (the skipped call when an absent function), and a
 # present function's call through its address. The rest: lx_int_present, the externals
 # (lx_exe_data, lx_oth_data: 4; environ: 3; lx_exe_fn, lx_oth_fn: 4, with the call through the
-# address), strlen (4), and in the dlopen build the lazy-binding probe (2).
+# address; lx_exe_tls, lx_oth_tls: 2), strlen (4), and in the dlopen build the lazy-binding
+# probe (2).
 expected() {
   awk -v dl="$1" '
     FILENAME == "own.txt" {
-      c = 4 + ($3 == "default" && $5 != "none")
+      c = (($2 == "tls") ? 2 : 4) + ($3 == "default" && $5 != "none")
       if ($5 != "none" || $3 != "hidden") c += ($2 == "func") ? 1 + (dl == 0 || $5 != "none") : 1
       if ($2 == "data") c += 1 + (($3 == "default" || ($5 == "none" && $3 == "protected")) || $5 != "none")
       n += c; next }
     FILENAME == "weak.txt" { n += ($4 == "absent") ? 2 + ($2 == "func") : 3 + ($2 == "func"); next }
-    END { print n + 1 + 19 + 4 + (dl ? 2 : 0) }' own.txt weak.txt
+    END { print n + 1 + 19 + 4 + 4 + (dl ? 2 : 0) }' own.txt weak.txt
 }
 # The exhaustive variant's inventories, which the generator must not shrink: every own-symbol
 # combination of kind, visibility, binding and interposer, and every weak-reference case.
-v0own=$(for k in data func; do for vis in default protected hidden; do for b in global weak; do
+v0own=$(for k in data func tls; do for vis in default protected hidden; do for b in global weak; do
   for i in none exe lib both; do echo "$k $vis $b $i"; done; done; done; done | sort)
 v0weak=$(for k in data func; do printf '%s\n' "$k default absent" "$k default exe" "$k default oth" "$k hidden absent"; done | sort)
-nprot=0; nprotok=0; nrel=0; nweak=0
+nprot=0; nprotok=0; nrel=0; nweak=0; ntlsrel=0; npctl=0
 cflags=(-O1 -w -Wl,-z,text)
 # Every requested variant, by index: a missing one is a failure, not a skipped one.
 for ((i = 0; i < count; i++)); do
@@ -213,13 +219,16 @@ for ((i = 0; i < count; i++)); do
   [ -d "$d" ] || { note "the generator wrote no $d"; continue; }
   cd "$d" || exit 2
   if ! as --fatal-warnings gen.s -o gen.o 2> as.err; then note "as rejects gen.s"; head -5 as.err; continue; fi
+  # gen.o must carry the printer's stack note (elf_view.py stacknote: one empty .note.GNU-stack, no flags).
+  sv=$(python3 -I "$view" stacknote gen.o 2>&1) || note "$(tr '\n' ' ' <<< "$sv")"
   if ! { cc "${cflags[@]}" -fPIC -shared -o liboth.so oth.c &&
       cc "${cflags[@]}" -fPIC -shared -o libint.so int.c &&
       cc "${cflags[@]}" -fPIC -shared -o liblate.so late.c &&
       cc "${cflags[@]}" -fPIC -c -o lazy.o lazy.c &&
-      cc "${cflags[@]}" -Wl,-z,lazy -shared -o libgen.so gen.o lazy.o -L. -Wl,--no-as-needed -loth; } 2> ld.err; then
-    note "linking the libraries failed"; head -5 ld.err; continue
+      cc -v -Wl,-v "${cflags[@]}" -Wl,-z,lazy -shared -o libgen.so gen.o lazy.o -L. -Wl,--no-as-needed -loth > gen-ld.log 2>&1; } 2> ld.err; then
+    note "linking the libraries failed"; head -5 ld.err; grep -E 'error|undefined' gen-ld.log | head -3; continue
   fi
+  ldran gen-ld.log || continue
   libs=(-L. -Wl,--no-as-needed -lint -lgen -loth -ldl -Wl,-rpath,"$d")
   # The drivers are linked -z lazy too (Ubuntu's gcc makes a PIE BIND_NOW by default), so that
   # the lazy run really binds their own PLT slots lazily. The executable's interposers are
@@ -233,27 +242,26 @@ for ((i = 0; i < count; i++)); do
   # unwind).
   cc "${cflags[@]}" -Wl,-z,lazy -fno-pie -no-pie -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -Wl,--section-start=.lxhi=0x100000000 ${xexp[@]+"${xexp[@]}"} \
-    -o nopie main.c "${libs[@]}" 2> nopie.err ||
-    { note "linking nopie failed"; head -5 nopie.err; }
-  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie ${xexp[@]+"${xexp[@]}"} -o pie main.c "${libs[@]}" 2> pie.err ||
-    { note "linking pie failed"; head -5 pie.err; }
-  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie -DLX_DLOPEN -Wl,--export-dynamic -o piedl main.c \
-    -L. -Wl,--no-as-needed -lint -loth -ldl -Wl,-rpath,"$d" 2> piedl.err ||
-    { note "linking piedl failed"; head -5 piedl.err; }
-  for f in libgen.so libint.so liboth.so liblate.so nopie pie piedl; do [ -e "$f" ] && notextrel "$f"; done
-  isa shared libgen.so libint.so liboth.so liblate.so
+    -v -Wl,-v -o nopie main.c "${libs[@]}" > nopie.err 2>&1 ||
+    { note "linking nopie failed"; grep -E 'error|undefined' nopie.err | head -5; }
+  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie ${xexp[@]+"${xexp[@]}"} -v -Wl,-v -o pie main.c "${libs[@]}" > pie.err 2>&1 ||
+    { note "linking pie failed"; grep -E 'error|undefined' pie.err | head -5; }
+  cc "${cflags[@]}" -Wl,-z,lazy -fPIE -pie -DLX_DLOPEN -Wl,--export-dynamic -v -Wl,-v -o piedl main.c \
+    -L. -Wl,--no-as-needed -lint -loth -ldl -Wl,-rpath,"$d" > piedl.err 2>&1 ||
+    { note "linking piedl failed"; grep -E 'error|undefined' piedl.err | head -5; }
+  for e in nopie pie piedl; do [ -e "$e" ] && { ldran "$e.err" || rm -f "$e"; }; done
+  # libgen.so is -z lazy (the lazy-binding probe calls lx_late through its PLT slot), itself
+  # needs liboth.so (the executables need it too, so a run would not show it), and its loader
+  # relocation tables are exactly the sections whose dump the checks below read (rels).
+  isa shared libgen.so rels lazy needs=liboth.so
+  for f in libint.so liboth.so liblate.so; do isa shared "$f"; done
   for f in nopie pie piedl; do
     [ -e "$f" ] || continue
-    if [ $f = nopie ]; then isa exec $f; else isa pie $f; fi
-    readelf -dW "$f" | grep -qE 'BIND_NOW|FLAGS.*NOW' && note "$f is BIND_NOW"
+    if [ $f = nopie ]; then isa exec $f lazy; else isa pie $f lazy; fi
   done
   # libint.so comes before libgen.so in the load order.
-  needed=$(readelf -dW nopie | sed -n 's/.*Shared library: \[\(lib[a-z]*\)\.so\].*/\1/p' | tr '\n' ' ')
+  needed=$(python3 -I "$view" show nopie | sed -n 's/^needed //p' | tr ' ' '\n' | sed -n 's/^\(lib[a-z]*\)\.so$/\1/p' | tr '\n' ' ')
   case $needed in *"libint libgen liboth"*) ;; *) note "nopie needs: $needed" ;; esac
-  # libgen.so itself needs liboth.so (the executables need it too, so a run would not show it).
-  if dyn=$(readelf -dW libgen.so 2>&1); then
-    grep -qF 'Shared library: [liboth.so]' <<< "$dyn" || note "libgen.so does not need liboth.so"
-  else note "readelf -dW libgen.so fails"; fi
   [ -s own.txt ] || note "no own.txt"
   # libgen.so's dynamic symbols (defined, without the version) and their visibility: exactly
   # the own symbols that are not hidden, each with its visibility.
@@ -299,7 +307,7 @@ for ((i = 0; i < count; i++)); do
     o=$(awk -v s="$s" '$1 == s && $4 != "UND" { print $2, $3 }' objsyms.txt)
     [ "$o" = "$want" ] || note "$s: gen.o defines it as '${o:-nothing}', expected $want"
     # Its ELF type is its kind's.
-    case $k in data) want=OBJECT ;; func) want=FUNC ;; *) want="kind '$k'" ;; esac
+    case $k in data) want=OBJECT ;; func) want=FUNC ;; tls) want=TLS ;; *) want="kind '$k'" ;; esac
     o=$(awk -v s="$s" '$1 == s && $4 != "UND" { print $5 }' objsyms.txt)
     [ "$o" = "$want" ] || note "$s: own $k, but gen.o's symbol has type '${o:-nothing}', expected $want"
     # An exported one keeps its binding in libgen.so's dynamic symbols too.
@@ -311,9 +319,12 @@ for ((i = 0; i < count; i++)); do
       default) [ "$got" = DEFAULT ] || note "$s: default visibility, but libgen.so's dynamic symbol is '${got:-absent}'"
         # A preemptible own symbol: a GOT slot the loader binds, a symbolic word, and for a
         # function the PLT slot of the generated `bl`.
-        has R_AARCH64_GLOB_DAT "$s" || note "no GLOB_DAT against preemptible $s"
-        has R_AARCH64_ABS64 "$s" || note "no symbolic ABS64 against preemptible $s"
-        [ "$k" = data ] || has R_AARCH64_JUMP_SLOT "$s" || note "no JUMP_SLOT against preemptible function $s" ;;
+        # (A thread-local one: its descriptor, checked with the TLS relocations below.)
+        if [ "$k" != tls ]; then
+          has R_AARCH64_GLOB_DAT "$s" || note "no GLOB_DAT against preemptible $s"
+          has R_AARCH64_ABS64 "$s" || note "no symbolic ABS64 against preemptible $s"
+        fi
+        [ "$k" != func ] || has R_AARCH64_JUMP_SLOT "$s" || note "no JUMP_SLOT against preemptible function $s" ;;
       protected|hidden)
         if [ $vis = protected ]; then [ "$got" = PROTECTED ] || note "$s: protected, but libgen.so's dynamic symbol is '${got:-absent}'"
         else [ -z "$got" ] || note "$s: hidden, but libgen.so exports it ($got)"
@@ -348,7 +359,8 @@ for ((i = 0; i < count; i++)); do
   # defined there (exe), lx_exe_data, lx_exe_fn and main. libint.so: the own symbols it
   # interposes on (lib, both) and lx_int_present. liboth.so: the weak references defined there
   # (oth), lx_oth_data and lx_oth_fn. liblate.so: lx_late. (libgen.so's are its exact exports,
-  # below.) Each with its binding: an interposer's is own.txt's last column (weak or global;
+  # below.) Each with its binding, its visibility (default) and its ELF type (the inventory's
+  # kind: data OBJECT, func FUNC, tls TLS): an interposer's binding is own.txt's last column (weak or global;
   # variant 0's is its symbol's own binding, so both kinds of interposer are there), every
   # other definition global. A shared fixture's definitions are its dynamic symbols, so this
   # also checks that it exports them; each linked executable must export the executable's
@@ -357,14 +369,20 @@ for ((i = 0; i < count; i++)); do
     grep . > badbind.txt && note "own.txt: bad interposer binding: $(head -2 badbind.txt | tr '\n' ' ')"
   [ "$v" != v0 ] || ! awk '$5 != "none" && $6 != $4' own.txt | grep -q . ||
     note "variant 0's interposers do not have their symbols' bindings"
+  # Each definition with its binding, visibility (default: C's interposers and externals all
+  # are) and ELF type, the inventories' kind (data OBJECT, func FUNC, tls TLS).
   # interp WHERE...: the own symbols interposed in WHERE, with their interposers' binding.
-  interp() { awk -v w=" $* " 'index(w, " " $5 " ") { print $1, toupper($6) }' own.txt; }
-  exeprov=$(interp exe both; awk '$4 == "exe" { print $1, "GLOBAL" }' weak.txt
-    printf '%s GLOBAL\n' lx_exe_data lx_exe_fn)
-  # gdefs FILE [--dyn-syms]: FILE's defined global and weak symbols, with their binding, sorted.
+  ty='function ty(k) { return k == "data" ? "OBJECT" : k == "func" ? "FUNC" : k == "tls" ? "TLS" : "kind " k }'
+  interp() { awk -v w=" $* " "$ty"' index(w, " " $5 " ") { print $1, toupper($6), "DEFAULT", ty($2) }' own.txt; }
+  # weakdef WHERE: the weak references defined in WHERE (exe or oth), global.
+  weakdef() { awk -v w="$1" "$ty"' $4 == w { print $1, "GLOBAL DEFAULT", ty($2) }' weak.txt; }
+  exeprov=$(interp exe both; weakdef exe
+    printf '%s GLOBAL DEFAULT %s\n' lx_exe_data OBJECT lx_exe_fn FUNC lx_exe_tls TLS)
+  # gdefs FILE [--dyn-syms]: FILE's defined global and weak symbols, with their binding,
+  # visibility and type, sorted.
   gdefs() {
     readelf ${2:--s} -W "$1" | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" && $5 != "LOCAL" {
-      sub(/@.*/, "", $8); print $8, $5 }' | sort
+      sub(/@.*/, "", $8); print $8, $5, $6, $4 }' | sort
   }
   provides() {
     local what=$1 got=$2 want; want=$(sort <<< "$3")
@@ -374,7 +392,7 @@ for ((i = 0; i < count; i++)); do
     [ -e "$e" ] || continue
     # Name and binding (an interposer's as own.txt says).
     got=$(readelf --dyn-syms -W $e | awk '$1 ~ /^[0-9]+:$/ && NF >= 8 && $7 != "UND" && $6 == "DEFAULT" { sub(/@.*/, "", $8); print $8 "@" $5 }')
-    m=$(unlisted <(echo "$got") <<< "$(tr ' ' '@' <<< "$exeprov")")
+    m=$(unlisted <(echo "$got") <<< "$(awk '{ print $1 "@" $2 }' <<< "$exeprov")")
     [ -z "$m" ] || note "$e does not export the executable's definitions with their bindings: $m"
   done
   # In nopie, the first function the executable defines for a weak reference is at 4 GiB (a zero low half).
@@ -385,23 +403,42 @@ for ((i = 0; i < count; i++)); do
   fi
   for dl in "" -DLX_DLOPEN; do
     if cc "${cflags[@]}" -fPIE $dl -c -o main$dl.o main.c 2> main$dl.err; then
-      provides "main.c${dl:+ ($dl)}" "$(gdefs main$dl.o)" "$(echo "$exeprov"; echo main GLOBAL)"
+      provides "main.c${dl:+ ($dl)}" "$(gdefs main$dl.o)" "$(echo "$exeprov"; echo main GLOBAL DEFAULT FUNC)"
     else note "main.c${dl:+ ($dl)} does not compile"; head -3 main$dl.err; fi
   done
-  provides libint.so "$(gdefs libint.so --dyn-syms)" "$(interp lib both; echo lx_int_present GLOBAL)"
-  provides liboth.so "$(gdefs liboth.so --dyn-syms)" "$(awk '$4 == "oth" { print $1, "GLOBAL" }' weak.txt; printf '%s GLOBAL\n' lx_oth_data lx_oth_fn)"
-  provides liblate.so "$(gdefs liblate.so --dyn-syms)" "lx_late GLOBAL"
-  # libgen.so's own imports (its undefined lx_ names) are exactly the fixed externals and the
-  # default weak references.
-  provides "libgen.so (undefined)" "$(awk '$4 == "UND" && $1 ~ /^lx_/ { print $1 }' alldyn.txt | sort)" \
-    "$(printf '%s\n' lx_exe_data lx_exe_fn lx_oth_data lx_oth_fn; awk '$3 == "default" { print $1 }' weak.txt)"
+  provides libint.so "$(gdefs libint.so --dyn-syms)" "$(interp lib both; echo lx_int_present GLOBAL DEFAULT OBJECT)"
+  provides liboth.so "$(gdefs liboth.so --dyn-syms)" "$(weakdef oth; printf '%s GLOBAL DEFAULT %s\n' lx_oth_data OBJECT lx_oth_fn FUNC lx_oth_tls TLS)"
+  provides liblate.so "$(gdefs liblate.so --dyn-syms)" "lx_late GLOBAL DEFAULT FUNC"
+  # The providers' control (variant 0): libint.so built from int.c with its first thread-local
+  # interposer of a symbol the executable interposes on too (`both`) not thread-local (its
+  # `__thread` dropped; the executable's definition wins, so no run would see it) must differ
+  # from its expected definitions at exactly that symbol's type, TLS for OBJECT.
+  if [ "$v" = v0 ]; then
+    n=$(awk '$2 == "tls" && $5 == "both" { print $1; exit }' own.txt)
+    if [ -n "$n" ] && awk -v n="$n" '$0 ~ "^(__attribute__\\(\\(weak\\)\\) )?__thread long " n " = " { sub(/__thread /, ""); c++ } { print }
+        END { exit c != 1 }' int.c > int-ctl.c && cc "${cflags[@]}" -fPIC -shared -o libint-ctl.so int-ctl.c; then
+      isa shared libint-ctl.so
+      d1=$(diff <({ interp lib both; echo lx_int_present GLOBAL DEFAULT OBJECT; } | sort) <(gdefs libint-ctl.so --dyn-syms) | grep '^[<>]' | sort)
+      b=$(awk -v n="$n" '$1 == n { print toupper($6) }' own.txt)
+      if [ "$d1" = "$(printf '< %s %s DEFAULT TLS\n> %s %s DEFAULT OBJECT' "$n" "$b" "$n" "$b")" ]; then npctl=$((npctl + 1))
+      else note "libint.so with $n not thread-local does not differ from its definitions at exactly $n's type: $(tr '\n' ';' <<< "$d1")"; fi
+    else note "the providers' control: no one thread-local interposer of a 'both' symbol in int.c to change, or libint-ctl.so does not build"; fi
+  fi
+  # libgen.so's own imports (its undefined lx_ names) are exactly the fixed externals, global,
+  # and the default weak references, weak, each default. Each has the type ld gives it: the
+  # definition's in liboth.so, which libgen.so is linked against (its data OBJECT, its
+  # functions FUNC), and otherwise none (NOTYPE) but for the thread-local externals, which
+  # their TLS relocations make TLS.
+  provides "libgen.so (undefined)" "$(awk '$4 == "UND" && $1 ~ /^lx_/ { print $1, $3, $2, $5 }' alldyn.txt | sort)" \
+    "$(printf '%s GLOBAL DEFAULT %s\n' lx_exe_data NOTYPE lx_exe_fn NOTYPE lx_oth_data OBJECT lx_oth_fn FUNC lx_exe_tls TLS lx_oth_tls TLS
+      awk "$ty"' $3 == "default" { print $1, "WEAK DEFAULT", ($4 == "oth") ? ty($2) : "NOTYPE" }' weak.txt)"
   # lx_ptrs, entry by entry, in the generator's order (own symbols, the externals, the weak
   # references, strlen; derived here from the inventories): a symbolic R_AARCH64_ABS64 against
   # the entry's own name for a preemptible own symbol, an external and a default weak reference;
   # an R_AARCH64_RELATIVE to the symbol's address for a hidden own one; either for a protected
-  # one; nothing for a hidden weak reference (ld resolves it to 0). No other relocation in it,
-  # and it is exactly that long.
-  { awk '{ print $1, ($3 == "hidden") ? "rel" : ($3 == "protected") ? "prot" : "sym" }' own.txt
+  # one; nothing for a hidden weak reference (ld resolves it to 0); no entry for a thread-local
+  # symbol. No other relocation in it, and it is exactly that long.
+  { awk '$2 != "tls" { print $1, ($3 == "hidden") ? "rel" : ($3 == "protected") ? "prot" : "sym" }' own.txt
     printf '%s sym\n' lx_exe_data lx_exe_fn lx_oth_data lx_oth_fn environ
     awk '{ print $1, ($3 == "hidden") ? "none" : "sym" }' weak.txt
     echo "strlen sym"; } > ptrs-want.txt
@@ -448,10 +485,11 @@ for ((i = 0; i < count; i++)); do
   # an address accessor for every name, a load accessor for every data name that is present, a
   # call accessor for every function name), lx_ptrs, lazy.c's functions and the section symbols
   # AArch64's ld puts in .dynsym (.init, .data); and each of those exported, with its type.
-  { awk '{ print $1 "_addr", "FUNC"; print $1 "_" (($2 == "data") ? "load" : "call"), "FUNC" }' own.txt
+  { awk '$2 == "tls" { print $1 "_tls", "FUNC"; next }
+      { print $1 "_addr", "FUNC"; print $1 "_" (($2 == "data") ? "load" : "call"), "FUNC" }' own.txt
     printf '%s FUNC\n' lx_exe_data_addr lx_exe_data_load lx_exe_fn_addr lx_exe_fn_call \
       lx_oth_data_addr lx_oth_data_load lx_oth_fn_addr lx_oth_fn_call environ_addr environ_load \
-      lx_strlen_call lx_strlen_addr lx_late lx_lazy_probe
+      lx_exe_tls_tls lx_oth_tls_tls lx_strlen_call lx_strlen_addr lx_late lx_lazy_probe
     awk '{ print $1 "_addr", "FUNC"; if ($2 == "func") print $1 "_call", "FUNC"
       else if ($4 != "absent") print $1 "_load", "FUNC" }' weak.txt
     echo "lx_ptrs OBJECT"; } > exports-want.txt
@@ -474,7 +512,8 @@ for ((i = 0; i < count; i++)); do
   # (CALL26: a JUMP_SLOT alone does not show it, ld makes one for a GOT-loaded function too),
   # except to a weak reference, the nullable sequence through its GOT slot. Nothing else in
   # .text is relocated.
-  { awk '{ d = ($3 == "default") ? "got" : "dir"
+  { awk '$2 == "tls" { print $1 "_tls", $1, "tls"; next }
+      { d = ($3 == "default") ? "got" : "dir"
       l = (d == "got") ? "gotload" : ((NR - 1) % 2 == 0) ? "dirld" : "diradd"
       print $1 "_addr", $1, d; print $1 "_" (($2 == "data") ? "load" : "call"), $1, ($2 == "func") ? "bl" : l }' own.txt
     printf '%s\n' "lx_exe_data_addr lx_exe_data got" "lx_exe_data_load lx_exe_data gotload" \
@@ -482,7 +521,8 @@ for ((i = 0; i < count; i++)); do
       "lx_oth_data_addr lx_oth_data got" "lx_oth_data_load lx_oth_data gotload" \
       "lx_oth_fn_addr lx_oth_fn got" "lx_oth_fn_call lx_oth_fn bl" \
       "environ_addr environ got" "environ_load environ gotload" \
-      "lx_strlen_call strlen strcall" "lx_strlen_addr strlen got"
+      "lx_strlen_call strlen strcall" "lx_strlen_addr strlen got" \
+      "lx_exe_tls_tls lx_exe_tls tls" "lx_oth_tls_tls lx_oth_tls tls"
     awk '{ print $1 "_addr", $1, "got"; if ($2 == "func") print $1 "_call", $1, "got"
       else if ($4 != "absent") print $1 "_load", $1, "gotload" }' weak.txt; } > seqs-want.txt
   readelf -rW gen.o | awk -v t="'.rela.text'" '/^Relocation section/ { sec = $3 } $1 ~ /^[0-9a-f]+$/ && sec == t {
@@ -502,6 +542,8 @@ for ((i = 0; i < count; i++)); do
       diradd) w="ADR_PREL_PG_HI21 $n;ADD_ABS_LO12_NC $n;" ;;
       bl) w="CALL26 $n;" ;;
       strcall) w="ADR_PREL_PG_HI21 .rodata;ADD_ABS_LO12_NC .rodata;CALL26 $n;" ;;
+      # The descriptor sequence, against the symbol whatever its visibility.
+      tls) w="TLSDESC_ADR_PAGE21 $n;TLSDESC_LD64_LO12 $n;TLSDESC_ADD_LO12 $n;TLSDESC_CALL $n;" ;;
     esac
     # Every reference's addend is 0.
     w=${w//;/+0;}
@@ -518,11 +560,15 @@ for ((i = 0; i < count; i++)); do
   # or load accessor computes in the register the generator gives its target (the registers
   # x0, x1, x7, x9, x15, x16, x17, x3 in turn, by the target's index: own symbols, the
   # externals, the weak references), then moves it to x0; a call accessor has a frame record;
-  # the nullable call tests all of x16 (`cbz x16`) and skips just the `blr`.
+  # the nullable call tests all of x16 (`cbz x16`) and skips just the `blr`; a thread-local
+  # accessor (with a frame record, since it calls the resolver) is the descriptor sequence,
+  # `adrp x0`, `ldr x1, [x0]`, `add x0, x0`, `blr x1`, then `mrs x1, tpidr_el0` and the address
+  # in its register.
   objdump -d --no-show-raw-insn --disassemble-zeroes gen.o > dis.txt || note "objdump -d gen.o fails"
   # The cbz's target must be the instruction right after its blr, in the same function: the
   # check is decided at that next instruction, and a function that ends first (or a blr with no
-  # cbz before it) records the failure in that function's own sequence, at once.
+  # cbz before it) records the failure in that function's own sequence, at once. (A
+  # descriptor's `blr x1` calls the resolver, with no `cbz`; the sequences below pin it.)
   awk -F'\t' '
     function flush() { if (f != "") { if (after) seq = seq "BADTARGET;"; print f, seq } }
     /^[0-9a-f]+ <[^>]*>:$/ { flush(); f = $0; sub(/^[0-9a-f]+ </, "", f); sub(/>:$/, "", f); seq = ""; after = 0; tgt = ""; next }
@@ -531,7 +577,7 @@ for ((i = 0; i < count; i++)); do
       if (after) { if (a != tgt) seq = seq "BADTARGET;"; after = 0; tgt = "" }
       op = $3; sub(/ +$/, "", op)
       if ($2 == "cbz") { tgt = op; sub(/^[^,]*, /, "", tgt); sub(/ .*/, "", tgt) }
-      if ($2 == "blr") after = 1
+      if ($2 == "blr" && op != "x1") after = 1
       gsub(/[0-9a-f]+ <[^>]*>/, "T", op)
       if ($2 == "mov" || $2 == "movk") sub(/#0x[0-9a-f]+/, "#K", op)
       seq = seq $2 (op == "" ? "" : " " op) ";"
@@ -544,11 +590,16 @@ for ((i = 0; i < count; i++)); do
     # Each target with its index, kind, access (got or direct) and load form.
     { awk '{ print $1, $2, ($3 == "default") ? "got" : "dir", ((NR - 1) % 2 == 0) ? "ld" : "add", "present" }' own.txt
       printf '%s\n' "lx_exe_data data got - present" "lx_exe_fn func got - present" \
-        "lx_oth_data data got - present" "lx_oth_fn func got - present" "environ data got - present"
+        "lx_oth_data data got - present" "lx_oth_fn func got - present" "environ data got - present" \
+        "lx_exe_tls tls got - present" "lx_oth_tls tls got - present"
       awk '{ print $1, $2, "got", "-", ($4 == "absent") ? "absent" : "present" }' weak.txt; } |
     awk '{ print NR - 1, $0 }' | while read -r i n kd acc form pres; do
       r=$(echo x0 x1 x7 x9 x15 x16 x17 x3 | cut -d' ' -f$((i % 8 + 1)))
       mv=""; [ "$r" = x0 ] || mv="mov x0, $r;"
+      if [ $kd = tls ]; then
+        echo "${n}_tls|${fr}adrp x0, T;ldr x1, [x0];add x0, x0, #0x0;blr x1;mrs x1, tpidr_el0;add $r, x0, x1;$mv$to"
+        continue
+      fi
       if [ $acc = got ]; then get="adrp $r, T;ldr $r, [$r];"; else get="adrp $r, T;add $r, $r, #0x0;"; fi
       echo "${n}_addr|$get${mv}ret;"
       if [ $kd = data ]; then
@@ -593,10 +644,16 @@ for ((i = 0; i < count; i++)); do
     done
     { awk '{ print $1, $2, ($3 == "default") ? "got" : "dir", ((NR - 1) % 2 == 0) ? "ld" : "add", "present", "own" }' own.txt
       printf '%s\n' "lx_exe_data data got - present ext" "lx_exe_fn func got - present ext" \
-        "lx_oth_data data got - present ext" "lx_oth_fn func got - present ext" "environ data got - present ext"
+        "lx_oth_data data got - present ext" "lx_oth_fn func got - present ext" "environ data got - present ext" \
+        "lx_exe_tls tls got - present ext" "lx_oth_tls tls got - present ext"
       awk '{ print $1, $2, "got", "-", ($4 == "absent") ? "absent" : "present", "weak" }' weak.txt; } |
     awk '{ print NR - 1, $0 }' | while read -r i n kd acc form pres src; do
       r=$(echo 0 1 7 9 15 16 17 3 | cut -d' ' -f$((i % 8 + 1)))
+      if [ $kd = tls ]; then
+        # adrp x0; ldr x1, [x0]; add x0, x0; blr x1; mrs x1, tpidr_el0; add xR, x0, x1.
+        echo "${n}_tls GLOBAL DEFAULT 1 $stp $(adrp 0) f9400001 $(addi 0) d63f0020 d53bd041 $(w $((0x8b010000 | r))) $(movx0 $r) $ldp $ret"
+        continue
+      fi
       if [ $acc = got ]; then get="$(adrp $r) $(ldr0 $r)"; else get="$(adrp $r) $(addi $r)"; fi
       echo "${n}_addr GLOBAL DEFAULT 0 $get $(movx0 $r) $ret"
       if [ $kd = data ]; then
@@ -615,7 +672,9 @@ for ((i = 0; i < count; i++)); do
   readelf -SW gen.o | awk '/^ *\[ *[0-9]+\]/ { sub(/^ *\[ *[0-9]+\] */, ""); if ($1 != "NULL") print $1, $5 }' |
     while read -r n sz; do echo "$n $((16#$sz))"; done > secs.txt
   got=$(awk '{ print $1 }' secs.txt | sort | tr '\n' ' ')
-  [ "$got" = ".bss .data .eh_frame .note.GNU-stack .rela.data .rela.eh_frame .rela.text .rodata .shstrtab .strtab .symtab .text " ] ||
+  # .tdata exactly when the library defines thread-local data.
+  ntls=$(awk '$2 == "tls"' own.txt | wc -l); td=""; [ "$ntls" -eq 0 ] || td=".tdata "
+  [ "$got" = ".bss .data .eh_frame .note.GNU-stack .rela.data .rela.eh_frame .rela.text .rodata .shstrtab .strtab .symtab $td.text " ] ||
     note "gen.o's sections are '$got'"
   for e in .bss .note.GNU-stack; do grep -qx "$e 0" secs.txt || note "gen.o's $e is not empty"; done
   # Every section header's other fields, exactly, in order: type, flags, entry size, link and
@@ -634,7 +693,9 @@ for ((i = 0; i < count; i++)); do
   { a=0000000000000000
     printf '%s\n' ".text PROGBITS AX 00 - 0 4 $a" ".rela.text RELA I 18 .symtab .text 8 $a" \
       ".data PROGBITS WA 00 - 0 8 $a" ".rela.data RELA I 18 .symtab .data 8 $a" ".bss NOBITS WA 00 - 0 1 $a" \
-      ".rodata PROGBITS A 00 - 0 1 $a" ".note.GNU-stack PROGBITS - 00 - 0 1 $a" ".eh_frame PROGBITS A 00 - 0 8 $a" \
+      ".rodata PROGBITS A 00 - 0 1 $a"
+    [ -z "$td" ] || echo ".tdata PROGBITS WAT 00 - 0 8 $a"
+    printf '%s\n' ".note.GNU-stack PROGBITS - 00 - 0 1 $a" ".eh_frame PROGBITS A 00 - 0 8 $a" \
       ".rela.eh_frame RELA I 18 .symtab .eh_frame 8 $a" ".symtab SYMTAB - 18 .strtab $nloc 8 $a" \
       ".strtab STRTAB - 00 - 0 1 $a" ".shstrtab STRTAB - 00 - 0 1 $a"; } > shdr-want.txt
   if ! cmp -s shdr-got.txt shdr-want.txt; then
@@ -663,6 +724,11 @@ for ((i = 0; i < count; i++)); do
   str=$(sed -n 's/.*p_lx_strlen_addr())("\([^"]*\)").*/\1/p' main.c | head -1)
   printf '%s\0' "$str" | od -An -v -tx1 | tr -s ' \n' '\n\n' | grep . > rodata-want.txt
   sameBytes .rodata x1 rodata-want.txt "is not the string '$str'"
+  # .tdata: each thread-local own symbol's initial value (8 bytes, in own.txt's order).
+  if [ -n "$td" ]; then
+    awk '$2 == "tls" { print NR - 1 }' own.txt | while read -r j; do printf '%016x\n' "$(val 0x91 "$j")"; done > tdata-want.txt
+    sameBytes .tdata x8 tdata-want.txt "bytes differ from the model's"
+  fi
   # The symbol table: every symbol's whole entry (name, section, value, size, type, binding,
   # visibility), exactly, local ones included: the mapping symbols ($x at .text's start, $d at
   # .data's and at .eh_frame's first FDE) and the section symbols (named by their section, which
@@ -677,10 +743,15 @@ for ((i = 0; i < count; i++)); do
       while read -r n b vis fr k; do printf '%s .text %x %d FUNC %s %s\n' "$n" "$off" $((4 * k)) "$b" "$vis"; off=$((off + 4 * k)); done; }
     awk '$2 == "data" { printf "%s .data %x 8 OBJECT %s %s\n", $1, 8 * k++, toupper($4), toupper($3) } END { printf "lx_ptrs .data %x %d OBJECT GLOBAL DEFAULT\n", 8 * k, 8 * n }' n="$nptrs" own.txt
     printf '%s UND 0 0 NOTYPE GLOBAL DEFAULT\n' lx_exe_data lx_exe_fn lx_oth_data lx_oth_fn environ strlen
+    # The thread-local imports are TLS symbols (`.type`, @tls_object); the thread-local own data
+    # in .tdata, with the assembler's TLS-typed $d at its start.
+    printf '%s UND 0 0 TLS GLOBAL DEFAULT\n' lx_exe_tls lx_oth_tls
+    awk '$2 == "tls" { printf "%s .tdata %x 8 TLS %s %s\n", $1, 8 * k++, toupper($4), toupper($3) }' own.txt
     awk '{ print $1, "UND 0 0 NOTYPE WEAK", toupper($3) }' weak.txt
     echo '$x .text 0 0 NOTYPE LOCAL DEFAULT'; echo '$d .data 0 0 NOTYPE LOCAL DEFAULT'
     # The assembler's $d at .eh_frame's first FDE (after the 0x14-byte CIE), and its section symbols.
     echo '$d .eh_frame 14 0 NOTYPE LOCAL DEFAULT'
+    if [ -n "$td" ]; then echo '$d .tdata 0 0 TLS LOCAL DEFAULT'; echo 'section:.tdata .tdata 0 0 SECTION LOCAL DEFAULT'; fi
     for x in .text .data .bss .rodata .note.GNU-stack .eh_frame; do echo "section:$x $x 0 0 SECTION LOCAL DEFAULT"; done
   } | sort > syms-want.txt
   if ! cmp -s syms.txt syms-want.txt; then
@@ -712,8 +783,10 @@ for ((i = 0; i < count; i++)); do
   fi
   # The relocation sections, every entry's offset pinned (their types, symbols and addends are
   # checked above for .text and .data). .rela.text: the model's relocated words, in order,
-  # exactly: each adrp and the word after it (its :lo12: or GOT load), and each bl.
-  awk 'BEGIN { o = 0 } { for (i = 5; i <= NF; i++) { if ($i ~ /^900000[01][0-9a-f]$/) { print o; print o + 4 } else if ($i == "94000000") print o; o += 4 } }' \
+  # exactly: each adrp and the word after it (its :lo12: or GOT load), each bl, and a
+  # descriptor's add and blr x1 (the descriptor's adrp and ldr are an adrp and the word after it).
+  awk 'BEGIN { o = 0 } { for (i = 5; i <= NF; i++) { if ($i ~ /^900000[01][0-9a-f]$/) { print o; print o + 4 }
+      else if ($i == "94000000") print o; else if ($i == "d63f0020") { print o - 4; print o }; o += 4 } }' \
     model.txt > textoffs-want.txt
   awk '{ print $1 }' textrels.txt | while read -r x; do echo $((16#$x)); done > textoffs.txt
   cmp -s textoffs.txt textoffs-want.txt ||
@@ -745,13 +818,14 @@ for ((i = 0; i < count; i++)); do
   # lx_exe_fn, lx_oth_fn and strlen 1/1, lx_late 0/1, a default weak data reference 1/0; a
   # default weak function 1/0, but 1/1 when liboth.so defines it (it is called only through its
   # GOT slot, but GNU ld gives a function another shared library defines a PLT entry too:
-  # 2.42, 2.45.1 and 2.46 alike). The toolchain's crt names
+  # 2.42, 2.45.1 and 2.46 alike); a thread-local symbol none (its descriptor is checked
+  # below). The toolchain's crt names
   # (_ITM_*, __cxa_finalize, __gmon_start__) may have at most one of each; nothing else any.
   readelf -rW libgen.so | awk '$1 ~ /^[0-9a-f]+$/ && $3 ~ /^R_AARCH64_(GLOB_DAT|JUMP_SLOT|COPY)$/ {
       n = $5; sub(/@.*/, "", n); c[n] = c[n] " " $3 } END { for (n in c) print n c[n] }' |
     awk '{ g = 0; j = 0; o = 0; for (i = 2; i <= NF; i++) { if ($i == "R_AARCH64_GLOB_DAT") g++
       else if ($i == "R_AARCH64_JUMP_SLOT") j++; else o++ } print $1, g, j, o }' | sort > gotplt.txt
-  { awk '$3 == "default" { print $1, 1, ($2 == "func") ? 1 : 0 }' own.txt
+  { awk '$3 == "default" && $2 != "tls" { print $1, 1, ($2 == "func") ? 1 : 0 }' own.txt
     printf '%s\n' "lx_exe_data 1 0" "lx_exe_fn 1 1" "lx_oth_data 1 0" "lx_oth_fn 1 1" \
       "environ 1 0" "strlen 1 1" "lx_late 0 1"
     awk '$3 == "default" { print $1, 1, ($2 == "func" && $4 == "oth") ? 1 : 0 }' weak.txt
@@ -764,7 +838,30 @@ for ((i = 0; i < count; i++)); do
   m=$(awk 'FILENAME == "gotplt.txt" { have[$1] = 1; next } (index($2, "0") == 0 || index($3, "0") == 0) && !have[$1] { print $1 }' \
       gotplt.txt gotplt-want.txt | tr '\n' ' ')
   [ -z "$m" ] || note "libgen.so: no GOT/PLT relocation for $m"
-  grep -qE 'BIND_NOW|FLAGS.*NOW' <<< "${dyn:-}" && note "libgen.so is BIND_NOW"
+  # libgen.so's TLS dynamic relocations, exactly: one R_AARCH64_TLSDESC per thread-local own
+  # symbol, against it when it is default or protected, else with no symbol and the symbol's
+  # offset in the TLS segment (its value in libgen.so's symbol table) as the addend; one against
+  # each thread-local import; nothing else (no TLS_TPREL64, DTPMOD64 or DTPREL64).
+  readelf -rW libgen.so | awk '$1 ~ /^[0-9a-f]+$/ && $3 ~ /^R_AARCH64_TLS/ {
+      if (NF >= 7) { n = $5; sub(/@.*/, "", n); print $3, n, $7 } else print $3, "-", $4 }' |
+    while read -r t n ad; do echo "$t $n $((16#$ad))"; done | sort > tlsrels.txt
+  { awk '$2 == "tls" && $3 != "hidden" { print "R_AARCH64_TLSDESC", $1, 0 }' own.txt
+    awk '$2 == "tls" && $3 == "hidden" { print $1 }' own.txt | while read -r n; do
+      a=$(awk -v s="$n" '$1 == s { print $2; exit }' libsyms.txt)
+      echo "R_AARCH64_TLSDESC - $((16#${a:-ffff}))"; done
+    printf 'R_AARCH64_TLSDESC %s 0\n' lx_exe_tls lx_oth_tls; } | sort > tlsrels-want.txt
+  if ! cmp -s tlsrels.txt tlsrels-want.txt; then
+    note "libgen.so's TLS dynamic relocations differ from the descriptors expected:"; diff tlsrels-want.txt tlsrels.txt | head -6
+  fi
+  # The count is the loader's: libgen.so's loader tables (elf_view.py rows, DT_RELA's and
+  # DT_JMPREL's through PT_DYNAMIC, which the rels rule above pinned to the sections) hold
+  # exactly the TLS rows of the dump, at the same offsets.
+  readelf -rW libgen.so | awk '$1 ~ /^[0-9a-f]+$/ && $3 ~ /^R_AARCH64_TLS/ { o = $1; sub(/^0+/, "", o); print o, $3 }' | sort > tlsrows-dump.txt
+  python3 -I "$view" rows libgen.so | awk 'BEGIN { t[1028] = "DTPMOD64"; t[1029] = "DTPREL64"; t[1030] = "TPREL64"; t[1031] = "TLSDESC" }
+    $2 in t { print $1, ($2 == 1031 ? "R_AARCH64_" : "R_AARCH64_TLS_") t[$2] }' | sort > tlsrows-loader.txt
+  cmp -s tlsrows-dump.txt tlsrows-loader.txt ||
+    { note "libgen.so: the loader's TLS rows are not the dump's:"; diff tlsrows-dump.txt tlsrows-loader.txt | head -4; }
+  ntlsrel=$((ntlsrel + $(wc -l < tlsrows-loader.txt)))
   # All three executables, each run twice (lazy and eager): six runs per variant.
   r0=$nrun
   for e in nopie pie piedl; do
@@ -802,7 +899,6 @@ for ((i = 0; i < count; i++)); do
         if [ "$pie" = -no-pie ]; then
           note "$b links: ld no longer refuses a copy relocation or canonical PLT entry of a protected symbol (step 19.0)"
         else isa pie "$b"; fi
-        notextrel "$b"
         # The program prints its marker only after its comparisons succeed.
         s=0; timeout "$timeout_s" ${ex[@]+"${ex[@]}"} ./"$b" > "$b.out" 2>&1 || s=$?
         if [ $s -eq 0 ] && grep -qx "lx-prot ok $n" "$b.out"; then nprotok=$((nprotok + 1))
@@ -817,7 +913,8 @@ for ((i = 0; i < count; i++)); do
     done
   done
 done
+[ "$npctl" -eq 1 ] || note "$npctl of the 1 providers' control passed"
 if [ $fail -eq 0 ]; then
-  echo "a64-pic-harness: ok ($mode, seed $seed: $count variants, $nrun runs of the executables, $nchecks checks; no TEXTREL; $nrel own symbols' and $nweak weak references' symbols and dynamic relocations checked; $nprot protected-symbol -no-pie links refused by ld, $nprotok -pie links agree)"
+  echo "a64-pic-harness: ok ($mode, seed $seed: $count variants, $nrun runs of the executables, $nchecks checks; no TEXTREL; $nrel own symbols' and $nweak weak references' symbols and dynamic relocations checked, $ntlsrel TLS descriptors; $nprot protected-symbol -no-pie links refused by ld, $nprotok -pie links agree; $npctl providers' control)"
 fi
 exit $fail

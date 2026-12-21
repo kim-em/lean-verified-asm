@@ -168,6 +168,16 @@ aarch64  AArch64Asm.Frame.Spec
 only aarch64: stated in milestone 17, strengthened in milestone 19 by decision 29 (the callee is in none of the caller's own states `Own` at the caller's `sp`, for a function a state at its code, but at an instruction with the CIE's unwind row one unwinding there to the call site, and the conclusion says every own state of the call there is the call sequence's own or the return), proved in milestone 19 for every frame with a record by `Frame.callRule_correct` (see `Frame.EnterContract`)
 type (cfg : Frame.FrameConfig) : Prop
 
+== Frame.FunctionContractP
+aarch64  AArch64Asm.Frame.Trace
+only aarch64: `Frame.FunctionContract` over raw runs (a guarantee: safety at every prefix, liveness under the rely `FinFail`, with the activation's trace decomposition), stated and proved in milestone 20 for every configuration and every body by `Frame.functionP_correct`; x86-64 has no raw-run frame contract
+type (c : Frame.CheckedFrameConfig) (parts : List Frame.FnPart) : Prop
+
+== Frame.CallRuleP
+aarch64  AArch64Asm.Frame.Trace
+only aarch64: `Frame.CallRule` over raw runs, from the call site to the enclosing run's stop, with an inherited obligation and the call's trace decomposition, stated and proved in milestone 20 for every frame with a record by `Frame.callRuleP_correct` (see `Frame.FunctionContractP`)
+type (cfg : Frame.FrameConfig) : Prop
+
 == Frame.StartContract
 aarch64  AArch64Asm.Frame.Spec
 only aarch64: stated in milestone 17, proved in milestone 19 for every start state and operands by `Frame.start_correct` (see `Frame.EnterContract`)
@@ -366,6 +376,11 @@ type : VerifiedAsm.GuardedMachine machine
 x86_64   X86Asm.Linked
 aarch64  AArch64Asm.Linked
 type : VerifiedAsm.ResolverMachine machine
+
+== effectMachine
+x86_64   X86Asm.Effect
+aarch64  AArch64Asm.Effect
+type : @VerifiedAsm.EffectMachine machine resolverMachine
 
 # ## Blocks (milestone 19)
 
@@ -602,6 +617,69 @@ type@aarch64 (cc : Kraken.CondCode) (w : Kraken.RegWidth) (dst src : Kraken.XReg
 aarch64  AArch64Asm.Select.Spec
 only aarch64: the three-operand `csel dst, a, b, cc`; x86-64's `cmov` has two operands, which `Select.gpr` is
 type (cc : Kraken.CondCode) (w : Kraken.RegWidth) (dst a b : Kraken.XReg) : Verified Unit
+
+# ## Thread-local access (milestone 20)
+#
+# The static models (local-exec, initial-exec) as resolver-indexed `Linked` values over the thread
+# (`VerifiedAsm.Link.ThreadTls`): AArch64's from step 20.11, x86-64's from step 20.11b. Each
+# requires agreement with the model's resolver on its own references (`AgreesOn`). The rest of
+# `Tls.*` comes with step 20.24.
+
+== Link.StaticPost
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: each architecture's register (x86-64's `Reg64`, AArch64's `XReg`); AArch64's takes the addend `a` that its local-exec `add`s carry, and x86-64's sequences carry none
+type@x86_64 (M : Link.LinkModel) (th : VerifiedAsm.Link.ThreadTls) (sym : Kraken.Label) (dst : Kraken.Reg64) (fin : Int64) (s : Kraken.MachineData) (st : Kraken.MachineState) : Prop
+type@aarch64 (M : Link.LinkModel) (th : VerifiedAsm.Link.ThreadTls) (sym : Kraken.Label) (dst : Kraken.XReg) (a fin : Int64) (s : Kraken.MachineData) (st : Kraken.MachineState) : Prop
+
+== Link.localExec
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: x86-64's `Reg64` against AArch64's `XReg`, and AArch64's addend `a` (`:tprel_hi12:sym+a`); x86-64's `leaq sym@tpoff(%dst)` has none
+type@x86_64 (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.Reg64) : Linked VerifiedAsm.Link.ThreadTls
+type@aarch64 (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.XReg) (a : Int64) : Linked VerifiedAsm.Link.ThreadTls
+
+== Link.initialExec
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: x86-64's `Reg64` against AArch64's `XReg`, and AArch64's scratch `tmp` for `mrs tpidr_el0`; x86-64's `addq %fs:0, %dst` needs none
+type@x86_64 (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.Reg64) : Linked VerifiedAsm.Link.ThreadTls
+type@aarch64 (M : Link.LinkModel) (sym : Kraken.Label) (dst tmp : Kraken.XReg) : Linked VerifiedAsm.Link.ThreadTls
+
+== Link.localExec_fallsThrough
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: the arguments of `Link.localExec`
+type@x86_64 (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.Reg64) : @VerifiedAsm.Linked.FallsThrough machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.localExec M sym dst)
+type@aarch64 (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.XReg) (a : Int64) : @VerifiedAsm.Linked.FallsThrough machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.localExec M sym dst a)
+
+== Link.initialExec_fallsThrough
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: the arguments of `Link.initialExec`
+type@x86_64 (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.Reg64) : @VerifiedAsm.Linked.FallsThrough machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.initialExec M sym dst)
+type@aarch64 (M : Link.LinkModel) (sym : Kraken.Label) (dst tmp : Kraken.XReg) : @VerifiedAsm.Linked.FallsThrough machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.initialExec M sym dst tmp)
+
+== Link.localExec_req
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: the arguments of `Link.localExec`, and each model's static offset: x86-64's `tpoff` (`TPOFF`, the core's `LinkCore.tpoff`), AArch64's `tprel` (`TPREL`)
+type@x86_64 {M : Link.LinkModel} {sym : Kraken.Label} (h : @Eq Bool (@Option.isSome Int64 (@VerifiedAsm.Link.LinkCore.tpoff Link.Def Link.Def.addr Link.instHasTlsDef M.toLinkCore sym)) Bool.true) (dst : Kraken.Reg64) : @VerifiedAsm.Linked.req machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.localExec M sym dst) M.resolver
+type@aarch64 {M : Link.LinkModel} {sym : Kraken.Label} (h : @Eq Bool (@Option.isSome Int64 (M.tprel sym)) Bool.true) (dst : Kraken.XReg) (a : Int64) : @VerifiedAsm.Linked.req machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.localExec M sym dst a) M.resolver
+
+== Link.initialExec_req
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: the arguments of `Link.initialExec`, and each model's GOT slot of the offset: x86-64's `gottpoff`, AArch64's `gottprel`
+type@x86_64 {M : Link.LinkModel} {sym : Kraken.Label} (h : @Eq Bool (@Option.isSome Int64 (M.gottpoff sym)) Bool.true) (dst : Kraken.Reg64) : @VerifiedAsm.Linked.req machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.initialExec M sym dst) M.resolver
+type@aarch64 {M : Link.LinkModel} {sym : Kraken.Label} (h : @Eq Bool (@Option.isSome Int64 (M.gottprel sym)) Bool.true) (dst tmp : Kraken.XReg) : @VerifiedAsm.Linked.req machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.initialExec M sym dst tmp) M.resolver
+
+== Link.staticAccess
+x86_64   X86Asm.Link.Tls
+aarch64  AArch64Asm.Link.Tls
+differs: the arguments of `Link.localExec` and `Link.initialExec`: x86-64's `Reg64`, AArch64's `XReg` and scratch `tmp`
+type@x86_64 (M : Link.LinkModel) (cm : VerifiedAsm.CodeModel) (syms : List VerifiedAsm.Symbol) (sym : Kraken.Label) (dst : Kraken.Reg64) (iePic : Bool := Bool.false) : Linked VerifiedAsm.Link.ThreadTls
+type@aarch64 (M : Link.LinkModel) (cm : VerifiedAsm.CodeModel) (syms : List VerifiedAsm.Symbol) (sym : Kraken.Label) (dst tmp : Kraken.XReg) (iePic : Bool := Bool.false) : Linked VerifiedAsm.Link.ThreadTls
 
 # ## Atomics (milestone 20)
 #

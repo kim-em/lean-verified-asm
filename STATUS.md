@@ -2632,7 +2632,7 @@ What `X86Asm` has, beyond the shared core (`VerifiedAsm`), and the AArch64 miles
 | Generic fragments: `Verified`, `seq`, `FragmentSpec.seq`, `Clobbers` over a `Machine` (step 13.6) | `X86Asm.Verified` | done (17.1a: `VerifiedAsm.Fragment`, `VerifiedAsm.Verified`, `AArch64Asm.Clobbers`) |
 | Relocation kinds; the code models' access sequences, emitters and checker rules; copy relocations; the x86-only `ErrorKind` constructors (`eipReference`, `gottpoffForm`, `relocKind`) and `FormIssue` constructors (other architectures use `ErrorKind.arch` and `FormIssue.arch`, 15.1) | `X86Asm.Program.CodeModel`, `X86Asm.Link.Relocs`, `VerifiedAsm.Program.Check` | done for the supported non-TLS kinds (the 17 of the encoder's table): the GOT kinds 16.3; the checker rules, copy relocations, canonical PLT entries and the link check 16.4 (`AArch64Asm.Program.CodeModel`, `AArch64Asm.Link.Relocs`, the errors as `Error.reference`, `relocKind`, `unencoded`); the emitters 16.5 (`CodeModel.access`, `callAccess`, `Emit`, `CodeModel.dataAddr`, `dataLoad`, `call`, `funcAddr`; TLS: 20); the relocations `as` generates for metadata (`.eh_frame` from the CFI directives) are not modelled or checked (not assigned) |
 | The link model's x86-64 half (`LinkModel`'s `modValue` over `SymModifier`, its `gottpoff`/`tlsgd`/`tlsld` slots), the lowering and range theorems; the shared half is the core's `VerifiedAsm.Link.LinkCore` (16.2) | `X86Asm.Link` | done for the supported non-TLS kinds (the 17 of the encoder's table): the core's `LinkCore` 16.2; the link model and the range theorem 16.6 (`AArch64Asm.Link.Model`, `AArch64Asm.Link.Range`); the lowering theorems 16.7 (`AArch64Asm.Link.Lowering`); TLS: 20 |
-| ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`, without TLS, which is 20's) |
+| ELF hygiene; the data, link, PIC and interposition oracles | `tests/` | ELF hygiene (without the property note, 21), the data oracle and the link oracle done (16.8b: `tests/aarch64/data-oracle.sh`; 16.9: `tests/aarch64/link-oracle.sh`, with basic interposition); the PIC and interposition harness done (19.9: `tests/aarch64/pic-harness.sh`; thread-local data since 20.12); the TLS harness (20.12: `tests/aarch64/tls/run.sh`) |
 | Linked and guarded fragments, the resolver lemmas (`RipFits`, `AbsFits`) | `X86Asm.Linked`, `Guarded`, `Step` | done for the generic parts and the instances (17.1b: `VerifiedAsm.Guarded`, `VerifiedAsm.Linked`, `AArch64Asm.Guarded`, `AArch64Asm.Linked`, with `resolverFreeB`); AArch64's encodability conditions (`AdrpFits`, `Prel32Fits`, `relTable`) and stepping lemmas done (19.1: `AArch64Asm.Linked`, `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result`) |
 | Frames: `FrameConfig`, the layout, the CFI emitter, the frame contracts and harness | `X86Asm.Frame` | done for static integer frames: the shared description (17.2: the core's `FrameDesc Saved`, which both `FrameConfig`s extend); the description, geometry and check (17.3: `AArch64Asm.Frame.Config`, `Frame.Layout`, with the layout theorems); the frame code, CFI and `Frame.function` (17.4: `AArch64Asm.Frame.Code`); the contracts, stated, and the block-invariants test (17.5: `AArch64Asm.Frame.Spec`), and their proofs (19.10–19.16: `AArch64Asm.Frame.Proof.*`, `AArch64Asm.Link.Aligned`), every shape, realignment included, which x86-64's proofs of static and dynamic frames do not cover; the frames harness (17.8: `tests/aarch64/frames/`). The saves of `d8`–`d15`: 18; stack-clash probes, the dynamic area, `alloca`, the stack protector: 21 |
 | The calling convention: classifier, varargs, the calls harness | `X86Asm.Call` | done for integer, pointer and non-HFA composite arguments and results: `Signature` and the AAPCS64 type layout (17.2: `VerifiedAsm.Call.Types`, `LayoutRules.aapcs64`, checked against GCC's probe tables); the classifier (17.6: `AArch64Asm.Call.Classify`, `Properties`, every passing row of the probe tables checked); `va_start` (17.7: `AArch64Asm.Call.Varargs`, the `va` rows checked; its contract stated in 17.5 and proved in 19.13, where x86-64 has no execution theorem for `va_start`); the calls and varargs harness with the acceptance test (17.9: `tests/aarch64/calls-harness.sh`). HFAs, floating-point arguments and results and the FP/SIMD save area: 18 |
@@ -2951,6 +2951,45 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
+  statement changes.
+  - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
+    veneer phase stays total) (`AArch64Asm.Frame.Trace`): `CalleeContractP`, `EntersValidCalleeP`, `BodyInvP`, `CallRuleP`
+    (with `CallSegInv`, `CalleeSegInv`, `CalleeAt`, `CallEntry`, `callSeqLen`, `callChain`, `CallRoute`,
+    `CallRouted`, `EntryFrom`, `CallBack`, `CallTrace`), `ReturnsOnce`,
+    `ProState`, `EpiState`, `FnSegInv`, `FnSegments` and `FunctionContractP`. They are proved by
+    `callRuleP_correct` and `functionP_correct` (`AArch64Asm.Frame.Proof.CallP`,
+    `Proof.FunctionP`, `Proof.Falls`), with `ReturnsOnce.of_frame`,
+    `EntersValidCalleeP.of_bl`/`of_blr`, `callSeq_chain`, `CalleeContractP.routed`, `CallRouted.of_step`,
+    `Reach.falls_count`, and the adapters `CalleeContract.toP`,
+    `EntersValidCallee.toP` and `BodyInv.toP`.
+  - New in the core: `VerifiedAsm.Segments` (splitting raw prefixes at first stops and chains
+    of determined steps by count, continuing from the final state reached, changing a
+    guarantee's stop, `Run.failsOn`, `Live.of_cover`, `Guarantee.total`).
+- **Raw traces and `Progressing` fragments (milestone 20, step 20.14a).** Breaking, with no
+  compatibility path:
+  - `Always`, `Always.mono`, `Always.trans` and `Always.init` move from `AArch64Asm`
+    (`Frame/Spec.lean`) to the core, `VerifiedAsm` (`Guarded.lean`), unchanged. Every statement
+    that named `AArch64Asm.Always` now names `VerifiedAsm.Always`: `aligned_run_all`,
+    `Always.alignedStep`, `Frame.CalleeContract`, `Frame.CalleeContract.of_eq`,
+    `Frame.EntersValidCallee`, `Frame.CallRule`, `Frame.CallRule.cells`,
+    `Frame.FunctionContract`, `Frame.bodyInv_of_staysOut`, `Frame.Always.toAligned`,
+    `AlignedVeneerAvoiding.always`, `AlwaysRun` and `callSeq_always`.
+  - New: the core's `EffectMachine`, raw runs, `Safe`/`Live`, failure budgets and `Progressing`
+    (`VerifiedAsm.Effect`, `Budget`, `Progressing`; `docs/ASM.md`, "Verified fragments"). Both
+    machines have an `effectMachine` instance. On AArch64 the frame code is available over the
+    raw machine, with `SpAligned` as the invariant (`Frame.ofAligned`, `enterProgressing`,
+    `leaveProgressing`, `leaveRet`; `AArch64Asm.Frame.Proof.Progressing`).
+- **The atomic proof infrastructure (milestone 20, step 20.14).** New, with no breaking change:
+  - `AArch64Asm.Step` steps the atomic instructions of step 20.5 and the data processing the
+    atomic blocks use, with the premises `Aligned`, `Known` and `Reserved` and the
+    store-exclusive's two results `passSt` and `failSt`.
+  - `AArch64Asm.Atomic.Cell` (cells) and `AArch64Asm.Atomic.Retry` (the retry loops: `Seg`,
+    `SegStep`, `retry_eventually`, `store_sees_reservation`); the core's budget transport
+    (`VerifiedAsm.DownClosed`, `AllB_anti`, `Always.budget_anti`, `Always.budget_at`,
+    `Always.budget_at_all`).
+  - Tests: `tests/A64AtomicStepTests.lean` (an exclusive retry loop proved `Progressing`, with a
+    seed meeting its precondition) and `tests/A64Directed.lean` (directed runs).
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
@@ -2978,6 +3017,16 @@ this library at `076f3f98` (the milestone-13 split):
     `generalDynamic_linked_runs` (both in the AArch64 layout, `A64Layout`), and from the range
     theorem's per-fixup premises `resolved_of_relocs`, `address_linked_correct_of_relocs` and
     `generalDynamic_linked_runs_of_relocs`.
+
+- **x86-64 static TLS as linked fragments (milestone 20, step 20.11b)** (new names, nothing to
+  change downstream): `X86Asm.Link.Tls` has `localExec` and `initialExec`, the static sequences
+  as `Linked ThreadTls` values whose requirement is agreement with the model's resolver on their
+  references (`AgreesOn`; `localExec_req`, `initialExec_req`), with `StaticPost`,
+  `staticAccess`, `address_static_linked`, the well-formed sample `sampleStaticModel`
+  (`sampleStaticModel_wf`) and `sample_static_hyps`, as on AArch64. The
+  `Runs M.resolver` theorems (`localExec_runs`, `initialExec_runs`, `tlsAddr_static_correct`,
+  `address_static_correct`) are unchanged. `X86Asm.Link.Tls` now imports `X86Asm.Linked`
+  publicly.
 
 - **The AArch64 TLS checker rules and the driver's notes (milestone 20, step 20.9).** Breaking,
   with no compatibility path:

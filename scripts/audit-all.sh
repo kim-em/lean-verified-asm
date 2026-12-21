@@ -10,12 +10,13 @@ cd "$(dirname "$0")/.."
 # (for Main), the tools, the test libraries and every harness executable.
 lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encoding ModuleUse ParityShape AtomicNames A64AtomicNames ProgramTests A64ProgramTests ToyArch toy-elf A64EncodeTests A64DecodeTests \
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
-  BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests A64TlsTests A64LibAtomicTests PeepholeTests InlineAsmTests \
+  BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests A64TlsTests A64LibAtomicTests A64AtomicTests PeepholeTests InlineAsmTests \
+  ProgressingTests A64ProgressingTests A64FrameTraceTests A64AtomicStepTests A64Directed \
   DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen a64-jump-harness a64-blocks-gen a64-builtins-gen a64-calls-harness a64-pic-harness pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle a64-encoding-oracle a64-data-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
   CommentProbe comment-probe a64-printed A64LayoutTests a64-layout A64LinkTests A64FrameTests A64BlockTests A64BuiltinTests A64JumpTests CfiRows A64AgreeParts \
-  A64LinkSample a64-link-oracle A64AbiTsvTests A64CallTests A64VarargsTests
+  A64LinkSample A64TlsLinkSample a64-link-oracle a64-tls-gen A64AbiTsvTests A64CallTests A64VarargsTests
 # The libraries' modules as Lake's globs build them (`Lib.lean` and every `.lean` file under
 # `Lib/`), passed as paths, NUL-separated, so that every file name survives (audit names a
 # module from its path's components).
@@ -46,14 +47,17 @@ lake exe audit A64DecodeTests
 lake exe audit A64LayoutTests A64Layout
 lake exe audit A64LinkTests
 lake exe audit A64TlsTests
-lake exe audit A64LibAtomicTests
+lake exe audit A64LibAtomicTests A64AtomicTests
 lake exe audit A64FrameTests CfiRows A64AgreeParts A64BlockInvariantsTests A64StepTests
 lake exe audit A64CallAlignedTests
+lake exe audit ProgressingTests A64ProgressingTests
+lake exe audit A64FrameTraceTests
+lake exe audit A64AtomicStepTests A64Directed
 lake exe audit A64BlockTests
 lake exe audit A64BuiltinTests
 lake exe audit A64JumpSample A64JumpTests
 lake exe audit A64AbiTsvTests A64CallTests A64VarargsTests
-lake exe audit A64LinkSample A64LinkOracle
+lake exe audit A64LinkSample A64TlsLinkSample A64LinkOracle
 lake exe audit LinkSample LinkTests ChainTests LinkOracle
 lake exe audit PicHarness
 lake exe audit DataOracleCore DataOracle
@@ -68,6 +72,7 @@ lake exe audit A64BuiltinsGen
 lake exe audit A64BlockGen
 lake exe audit A64CallsHarness
 lake exe audit A64PicHarness
+lake exe audit A64TlsGen
 lake exe audit BuiltinsGen
 lake exe audit BlockGen
 lake exe audit JumpSample JumpTests JumpHarness
