@@ -76,4 +76,5 @@ public import AArch64Asm.Atomic.Spec
 public import AArch64Asm.Atomic.Loop
 public import AArch64Asm.Atomic.Roster
 public import AArch64Asm.Atomic.Mapping
+public import AArch64Asm.Atomic.Bytes
 public import AArch64Asm.Atomic.Route
