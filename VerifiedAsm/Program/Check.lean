@@ -7,6 +7,7 @@ module
 public import VerifiedAsm.Program.Names
 public import VerifiedAsm.Program.Cfi
 public import Std.Data.HashMap.Basic
+public import Std.Data.HashMap.Lemmas
 
 /-!
 # Structural checks
@@ -477,28 +478,117 @@ def itemErrors (p : Program A) : List CheckError := Id.run do
     if let some ii := open_ then errs := errs.push ⟨.item si ii, .cfiUnbalanced⟩
   return errs.toList
 
-/-- The defined labels (first definitions) and label errors. -/
-def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError := Id.run do
-  let mut defs : Std.HashMap String LabelDef := {}
-  let mut errs := #[]
-  let secNames := p.sections.map (·.name.name) ++ SectionName.standardNames
-  -- The alignment established so far in the current fragment, and that fragment.
-  let mut align := 0
-  let mut frag := none
-  for ((pos, sec, it), rank) in (items p).zipIdx do
+/-- The state of the label scan: the labels defined so far (first definitions), the errors,
+the alignment established so far in the current fragment, and that fragment. -/
+structure LabelScan where
+  defs : Std.HashMap String LabelDef := {}
+  errs : Array CheckError := #[]
+  align : Nat := 0
+  frag : Option Nat := none
+
+/-- The errors of a label definition `l` at `pos` other than a duplicate. -/
+def labelNameErrors (secNames : List String) (pos : Pos) (l : String)
+    (errs : Array CheckError) : Array CheckError :=
+  let errs := if !validName l then errs.push ⟨pos, .invalidLabelName l⟩ else errs
+  let errs := if reservedNames.contains l then errs.push ⟨pos, .reservedName l⟩ else errs
+  if secNames.contains l then errs.push ⟨pos, .labelIsSectionName l⟩ else errs
+
+/-- One item of the label scan. -/
+def labelStep (secNames : List String) (st : LabelScan) :
+    (Pos × SectionName × Item A) × Nat → LabelScan
+  | ((pos, sec, it), rank) =>
     let fragHere := match pos with | .item si _ => some si | _ => none
-    if fragHere != frag then align := 0; frag := fragHere
+    let align := if fragHere != st.frag then 0 else st.align
+    let align := match it with
+      | .align j _ => max align j
+      | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .zero 0 => align
+      | _ => 0
     match it with
-    | .align j _ => align := max align j
-    | .kraken (.label _) | .loc .. | .cfi _ | .comment _ | .comm _ | .zero 0 => pure ()
-    | _ => align := 0
-    if let .kraken (.label l) := it then
-      if !validName l then errs := errs.push ⟨pos, .invalidLabelName l⟩
-      if reservedNames.contains l then errs := errs.push ⟨pos, .reservedName l⟩
-      if secNames.contains l then errs := errs.push ⟨pos, .labelIsSectionName l⟩
-      if defs.contains l then errs := errs.push ⟨pos, .duplicateLabel l⟩
-      else defs := defs.insert l { pos, sec, rank, align }
-  return (defs, errs.toList)
+    | .kraken (.label l) =>
+      let errs := labelNameErrors secNames pos l st.errs
+      if st.defs.contains l then
+        { defs := st.defs, errs := errs.push ⟨pos, .duplicateLabel l⟩, align, frag := fragHere }
+      else
+        { defs := st.defs.insert l { pos, sec, rank, align }, errs, align, frag := fragHere }
+    | _ => { st with align, frag := fragHere }
+
+/-- The defined labels (first definitions) and label errors. -/
+def labelDefs (p : Program A) : Std.HashMap String LabelDef × List CheckError :=
+  let secNames := p.sections.map (·.name.name) ++ SectionName.standardNames
+  let st := (items p).zipIdx.foldl (labelStep secNames) {}
+  (st.defs, st.errs.toList)
+
+/-- The label an item of the scan defines. -/
+def itemLabel : (Pos × SectionName × Item A) × Nat → Option String
+  | ((_, _, .kraken (.label l)), _) => some l
+  | _ => none
+
+theorem size_labelNameErrors (secNames : List String) (pos : Pos) (l : String)
+    (errs : Array CheckError) : errs.size ≤ (labelNameErrors secNames pos l errs).size := by
+  unfold labelNameErrors
+  split <;> split <;> split <;> simp <;> omega
+
+theorem size_labelStep (secNames : List String) (st : LabelScan)
+    (x : (Pos × SectionName × Item A) × Nat) :
+    st.errs.size ≤ (labelStep secNames st x).errs.size := by
+  obtain ⟨⟨pos, sec, it⟩, rank⟩ := x
+  cases it with
+  | kraken d =>
+    cases d with
+    | label l =>
+      have := size_labelNameErrors secNames pos l st.errs
+      simp only [labelStep]
+      split <;> simp <;> omega
+    | _ => exact Nat.le_refl _
+  | _ => exact Nat.le_refl _
+
+theorem size_labelScan (secNames : List String) :
+    ∀ (xs : List ((Pos × SectionName × Item A) × Nat)) (st : LabelScan),
+      st.errs.size ≤ (xs.foldl (labelStep secNames) st).errs.size
+  | [], _ => Nat.le_refl _
+  | x :: xs, st => Nat.le_trans (size_labelStep secNames st x) (size_labelScan secNames xs _)
+
+/-- **A scan with no errors saw no label twice**: its labels are distinct, and none is in the
+map it started from. -/
+theorem labelScan_nodup (secNames : List String) :
+    ∀ (xs : List ((Pos × SectionName × Item A) × Nat)) (st : LabelScan),
+      (xs.foldl (labelStep secNames) st).errs.size = 0 →
+      (xs.filterMap itemLabel).Nodup ∧ ∀ y ∈ xs.filterMap itemLabel, st.defs.contains y = false
+  | [], _, _ => by simp
+  | x :: xs, st, h => by
+    obtain ⟨⟨pos, sec, it⟩, rank⟩ := x
+    simp only [List.foldl_cons] at h
+    have h0 := size_labelScan secNames xs (labelStep secNames st ((pos, sec, it), rank))
+    obtain ⟨ih1, ih2⟩ := labelScan_nodup secNames xs _ h
+    cases it with
+    | kraken d =>
+      cases d with
+      | label lb =>
+        simp only [labelStep] at h h0 ih2
+        by_cases hc : st.defs.contains lb
+        · simp only [hc, ↓reduceIte, Array.size_push] at h h0; omega
+        · simp only [hc, Bool.false_eq_true, ↓reduceIte] at ih2
+          have hrest : ∀ y ∈ xs.filterMap itemLabel, y ≠ lb ∧ st.defs.contains y = false := by
+            intro y hy
+            have := ih2 y hy
+            rw [Std.HashMap.contains_insert] at this
+            simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at this
+            exact ⟨fun e => this.1 e.symm, this.2⟩
+          refine ⟨?_, ?_⟩
+          · simp only [List.filterMap_cons, itemLabel]
+            exact List.nodup_cons.mpr ⟨fun hm => (hrest lb hm).1 rfl, ih1⟩
+          · simp only [List.filterMap_cons, itemLabel, List.mem_cons]
+            rintro y (rfl | hy)
+            · simpa using hc
+            · exact (hrest y hy).2
+      | _ => exact ⟨ih1, ih2⟩
+    | _ => exact ⟨ih1, ih2⟩
+
+/-- **A program with no label errors defines each label once**, in item order. -/
+theorem labelDefs_nodup (p : Program A) (h : (labelDefs p).2 = []) :
+    ((items p).zipIdx.filterMap itemLabel).Nodup := by
+  refine (labelScan_nodup (p.sections.map (·.name.name) ++ SectionName.standardNames) _ {} ?_).1
+  simpa [labelDefs] using h
 
 /-- Symbol and label errors. -/
 def symbolErrors (p : Program A) (defs : Std.HashMap String LabelDef) : List CheckError := Id.run do
@@ -693,5 +783,42 @@ def Program.check {A : Arch} (p : Program A) : List CheckError :=
 
 /-- The program has no structural errors. -/
 def Program.wellFormed {A : Arch} (p : Program A) : Bool := p.check.isEmpty
+
+/-- Two members of a list on which `R` holds pairwise, related neither way, are equal. -/
+theorem eq_of_pairwise_of_not {α : Type _} {R : α → α → Prop} :
+    ∀ {l : List α}, l.Pairwise R → ∀ {a b}, a ∈ l → b ∈ l → ¬ R a b → ¬ R b a → a = b
+  | [], _, _, _, ha, _, _, _ => by simp at ha
+  | x :: l, h, a, b, ha, hb, hab, hba => by
+    rw [List.pairwise_cons] at h
+    rcases List.mem_cons.mp ha with rfl | ha' <;> rcases List.mem_cons.mp hb with rfl | hb'
+    · rfl
+    · exact absurd (h.1 b hb') hab
+    · exact absurd (h.1 a ha') hba
+    · exact eq_of_pairwise_of_not h.2 ha' hb' hab hba
+
+/-- **A well-formed program defines each label once**: two label items of the same label are
+the same item. The checker refuses a second definition (`duplicateLabel`, `labelDefs_nodup`). -/
+theorem Program.label_unique {A : Arch} {p : Program A} (h : p.check = []) {si ii si' ii' : Nat}
+    {s s' : Section A} {l : String} (hs : p.sections[si]? = some s)
+    (hi : s.items[ii]? = some (.kraken (.label l))) (hs' : p.sections[si']? = some s')
+    (hi' : s'.items[ii']? = some (.kraken (.label l))) : si' = si ∧ ii' = ii := by
+  simp only [Program.check, List.append_eq_nil_iff] at h
+  have N := List.pairwise_filterMap.mp (Check.labelDefs_nodup p h.1.1.1.1.2)
+  have mem : ∀ {si ii s}, p.sections[si]? = some s → s.items[ii]? = some (.kraken (.label l)) →
+      ∃ n, ((Pos.item si ii, s.name, (.kraken (.label l) : Item A)), n) ∈
+        (Check.items p).zipIdx := by
+    intro si ii s hs hi
+    obtain ⟨n, hn⟩ := List.mem_iff_getElem?.mp (show (Pos.item si ii, s.name,
+        (.kraken (.label l) : Item A)) ∈ Check.items p by
+      simp only [Check.items, List.mem_flatMap, List.mem_map]
+      exact ⟨(s, si), List.mem_zipIdx_iff_getElem?.mpr hs, (.kraken (.label l), ii),
+        List.mem_zipIdx_iff_getElem?.mpr hi, rfl⟩)
+    exact ⟨n, List.mem_zipIdx_iff_getElem?.mpr hn⟩
+  obtain ⟨n, hn⟩ := mem hs hi
+  obtain ⟨n', hn'⟩ := mem hs' hi'
+  have := eq_of_pairwise_of_not N hn hn'
+    (fun hR => hR l rfl l rfl rfl) (fun hR => hR l rfl l rfl rfl)
+  simp only [Prod.mk.injEq, Pos.item.injEq] at this
+  exact ⟨this.1.1.1.symm, this.1.1.2.symm⟩
 
 end VerifiedAsm
