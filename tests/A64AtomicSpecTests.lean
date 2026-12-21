@@ -11,20 +11,29 @@ import A64Directed
 `AArch64Asm.Atomic.Spec`'s contracts, checked two ways:
 
 * **directed runs** (`#guard`, through `A64Directed.run`) of the blocks `inlineBlock` returns,
-  from seeded states, each expected value computed from the contract's reading of the seed (the
-  `CasResultWeak` row it falls in, `FetchOpPost`'s `op v src`):
-  - the weak baseline compare-exchange (`casLoop`) at every width, relaxed and seq_cst: a
-    mismatch (which runs no store-exclusive, so an outcome offered to it is left unused), a
-    spurious store-exclusive failure under both choices of the failing store-exclusive's
-    permission check, and a success;
-  - `casLse` (strong and weak requests) at every width: a mismatch under both write-back
-    choices of the failed `cas`, and a success;
-  - the expected slot with the bytes past it unmapped, so that a width-wrong load or store of
-    it faults (with a control that does fault: the slot one byte short);
-  - `swp` and `ld<op>` on `lse`, with garbage above the access width in the source register;
-  each checks the object and the expected slot, the full 64-bit `res` and `obs` registers,
-  and the canaries around the slots (`withCanaries`), the expected slot being adjacent to the
-  object;
+  from seeded states, on every path a contract covers, each expected value computed from the
+  contract's reading of the seed (the `CasResultWeak` row it falls in, `FetchOpPost`'s
+  `op v src`, and so on):
+  - **values**: every value the blocks read (the object, the expected value, the desired value,
+    the source, the old values) has a distinct non-zero byte at every position of the width
+    (`pat`, `desVal`, `srcVal`), and every register the block writes is seeded with ones, so a
+    narrowed or widened access, or a lost truncation, changes a checked byte. The
+    compare-exchange mismatches differ from the expected value in exactly one byte, at every
+    position of the width, both ways round, so most of them agree in the low byte
+    (`casMismatches`);
+  - **registers**: every block runs under two register assignments (`roles1`, `roles2`), the
+    second renaming every role, with the pointers seeded there, so a hard-coded register fails;
+  - the weak baseline compare-exchange: mismatches (which run no store-exclusive, so an
+    outcome offered is left unused), a spurious store-exclusive failure under both choices of
+    the failing store-exclusive's permission check, and a success; `casLse` (strong and weak
+    requests): mismatches under both write-back choices of the failed `cas`, and a success;
+  - the expected slot with the bytes past it unmapped, so that a widened load or store of it
+    faults (with a control that does fault: the slot one byte short);
+  - loads, stores, fences, `swp` and every `ld<op>`;
+  each checks the object and the expected slot, the full 64-bit result registers, and the
+  canaries around the slots (`withCanaries`), the expected slot being adjacent to the object;
+* **mutations**: the same checks reject a narrowed expected-slot load and store, a hard-coded
+  expected-slot base `x21`, and a 32-bit `ldclr` in the 8-byte fetch-and;
 * **the contracts are inhabited**: for one accepted request per contract shape (load, store,
   fence, exchange, fetch-op, compare-exchange, weak compare-exchange), a concrete state meets
   the complete public precondition, and the contract applied to it gives a run to the end
@@ -42,167 +51,340 @@ open VerifiedAsm.Atomic
 def base : Path := {}
 def lse : Path := { lse := true }
 
+/-- The paths with `lse`. -/
+def lsePaths : List Path := Path.all.filter (·.lse)
+
+#guard Path.all.length == 4 && lsePaths.length == 2
+
 def lr : Kraken.Label := ".La_retry"
 def lf : Kraken.Label := ".La_fail"
 def ld : Kraken.Label := ".La_done"
 
-/-- A compare-exchange: `a = x20`, `e = x21`, `des = x2`, `exp = x12`, `obs = x10`, `st = x5`,
-`res = x0`. -/
-def cas (w : Width) (weak : Bool) (s f : Order) : InlineSpec :=
-  .compareExchange w weak s f .X20 .X21 .X2 .X12 .X10 .X5 .X0 lr lf ld
+/-- **A register assignment**: the object's base, the expected slot's, the source or desired
+value, and the registers the blocks write (the expected value, the observed value, the
+store-exclusive's status, the result, the fetch-op's scratch). -/
+structure Roles where
+  a : XReg
+  e : XReg
+  src : XReg
+  exp : XReg
+  obs : XReg
+  st : XReg
+  res : XReg
+  tmp : XReg
 
-/-- The object. -/
-def A : BitVec 64 := 0x1000
+/-- The first assignment. -/
+def roles1 : Roles := ⟨.X20, .X21, .X2, .X12, .X10, .X5, .X0, .X8⟩
 
-/-- The expected slot, adjacent to the object. -/
-def Eadj (w : Width) : BitVec 64 := A + BitVec.ofNat 64 w.bytes
+/-- The second: every role renamed, none to a register of the first. -/
+def roles2 : Roles := ⟨.X19, .X22, .X3, .X13, .X11, .X6, .X1, .X9⟩
 
-/-- The expected slot, apart, with nothing mapped around it. -/
-def Efar : BitVec 64 := 0x2000
+def rolesAll : List Roles := [roles1, roles2]
 
-/-- Garbage, seeded in every register the block writes. -/
-def junk : UInt64 := 0x5A5A5A5A5A5A5A5A
+/-- The registers of an assignment. -/
+def Roles.regs (r : Roles) : List XReg := [r.a, r.e, r.src, r.exp, r.obs, r.st, r.res, r.tmp]
 
-/-- The desired value: garbage above every access width but 8 bytes. -/
-def desVal : UInt64 := 0xFEDCBA98ABCDEF12
+#guard rolesAll.all fun r => r.regs.Nodup
+#guard roles1.regs.all fun x => !roles2.regs.contains x
 
-/-- The low `w` bytes of `x`. -/
-def lowN (w : Width) (x : UInt64) : Nat := x.toNat % 2 ^ (8 * w.bytes)
+/-- The requests, at an assignment. -/
+def loadR (r : Roles) (w : Width) (o : Order) : InlineSpec := .load w o r.a r.res
+def storeR (r : Roles) (w : Width) (o : Order) : InlineSpec := .store w o r.a r.src
+def exchangeR (r : Roles) (w : Width) (o : Order) : InlineSpec :=
+  .exchange w o r.a r.src r.res r.st lr
+def fetchOpR (r : Roles) (w : Width) (op : RmwOp) (o : Order) : InlineSpec :=
+  .fetchOp w op o r.a r.src r.res r.tmp r.st lr
+def casR (r : Roles) (w : Width) (weak : Bool) (s f : Order) : InlineSpec :=
+  .compareExchange w weak s f r.a r.e r.src r.exp r.obs r.st r.res lr lf ld
 
-/-- A `w`-byte cell holding `v`. -/
-def cellBytes (w : Width) (v : Nat) : List UInt8 := Int.toBytes w.bytes v
+/-- How a test gets a block's code: from `inlineBlock`, or a mutation of it. -/
+abbrev Coder := Path → InlineSpec → Kraken.AArch64.Program
 
-/-- The registers of a compare-exchange's seed. -/
-def casRegs (E : BitVec 64) : List (XReg × UInt64) :=
-  [(.X20, A.toNat.toUInt64), (.X21, E.toNat.toUInt64), (.X2, desVal), (.X12, junk),
-    (.X10, junk), (.X5, junk), (.X0, junk)]
+/-- The code `inlineBlock` returns (no code if it refuses, which every check below then
+rejects). -/
+def real : Coder := fun p s =>
+  match inlineBlock p s with
+  | .ok b => b.prog
+  | .error _ => []
 
-/-- The object and the adjacent expected slot. -/
-def casSlots (w : Width) (cur exp : Nat) : List (BitVec 64 × List UInt8) :=
-  [(A, cellBytes w cur), (Eadj w, cellBytes w exp)]
+/-- Ones in every bit: the seed of every register the blocks write. -/
+def ones : UInt64 := 0xFFFF_FFFF_FFFF_FFFF
 
-/-- The seed with the expected slot adjacent, both slots in canaries. -/
-def casSeed (w : Width) (cur exp : Nat) : MachineData :=
-  seed (casRegs (Eadj w)) (withCanaries (casSlots w cur exp))
+/-- The object, and the expected slot right after it. -/
+def objA : Nat := 0x1000
+def slotE (w : Width) : Nat := objA + w.bytes
 
-/-- Run the block `inlineBlock` returns for `r` on `p`, every unlabelled choice `h`. -/
-def runReq (p : Path) (r : InlineSpec) (s : MachineData) (outs : List Bool) (h : UInt64) :
-    Except String (MachineData × List Bool) :=
-  match inlineBlock p r with
-  | .ok b => run b.prog s outs (choose := fun _ => h)
-  | .error e => .error e
+/-- The expected slot apart, with nothing mapped around it. -/
+def slotFar : Nat := 0x2000
 
-/-- The final state a `CasResultWeak` row gives, from the seed's `cur` and `exp`: on success
-(`ok`) the object holds `des`'s low bits and the slot `exp`; otherwise both hold `cur`. `res`
-is the full flag, `obs` the full zero-extended `cur`. -/
-def casPost (w : Width) (E : BitVec 64) (cur exp : Nat) (ok : Bool) (s : MachineData) : Bool :=
-  readCell s A w.bytes == some (cellBytes w (if ok then lowN w desVal else cur)) &&
-  readCell s E w.bytes == some (cellBytes w (if ok then exp else cur)) &&
-  s.regs.getXReg .X0 == (if ok then 1 else 0) &&
-  s.regs.getXReg .X10 == cur.toUInt64
+/-- The access width's modulus. -/
+def modW (w : Width) : Nat := 2 ^ (8 * w.bytes)
 
-/-- `casPost`, with the canaries intact. -/
-def casCheck (w : Width) (cur exp : Nat) (ok : Bool) (s : MachineData) : Bool :=
-  casPost w (Eadj w) cur exp ok s && canariesIntact (casSlots w cur exp) s
+/-- `n`'s low `w` bytes, little-endian. -/
+def bytesW (w : Width) (n : Nat) : List UInt8 := Int.toBytes w.bytes (n % modW w : Nat)
 
-/-- The orders of the directed runs: plain and acquire-release exclusives. -/
-def orders : List (Order × Order) := [(.relaxed, .relaxed), (.seqCst, .seqCst)]
+/-- The value's bytes at the width are non-zero and pairwise distinct. -/
+def distinctBytes (w : Width) (v : Nat) : Bool :=
+  let bs := bytesW w v
+  bs.all (· != 0) && bs.eraseDups.length == bs.length
+
+/-- A value with a distinct non-zero byte at every position of the width. -/
+def pat (w : Width) : Nat := 0x8877_6655_4433_2211 % modW w
+
+/-- The source of a store, exchange or fetch-op: distinct non-zero bytes, garbage above every
+width but 8 bytes, every byte different from `pat`'s. -/
+def srcVal : Nat := 0xDEAD_BEEF_CAFE_F034
+
+/-- A compare-exchange's desired value: likewise. -/
+def desVal : Nat := 0xF1E2_D3C4_B5A6_9788
+
+#guard Width.all.all fun w => distinctBytes w (pat w) && distinctBytes w srcVal &&
+  distinctBytes w desVal &&
+  (List.range w.bytes).all fun i =>
+    (bytesW w (pat w))[i]! != (bytesW w srcVal)[i]! &&
+      (bytesW w (pat w))[i]! != (bytesW w desVal)[i]!
+
+/-- The register holds `v`, in full. -/
+def regIs (s : MachineData) (r : XReg) (v : Nat) : Bool := s.regs.getXReg r == UInt64.ofNat v
+
+/-- The operation, at the access width, written out independently of `RmwOp.apply`. -/
+def opNat (w : Width) (op : RmwOp) (x y : Nat) : Nat :=
+  let m := modW w
+  let x := x % m
+  let y := y % m
+  match op with
+  | .add => (x + y) % m
+  | .sub => (x + m - y) % m
+  | .and => x &&& y
+  | .or => x ||| y
+  | .xor => x ^^^ y
+  | .nand => m - 1 - (x &&& y)
 
 /-- The unlabelled choices: both branches of each. -/
-def choices : List UInt64 := [0, -1]
+def choices : List UInt64 := [0, ones]
 
-/-! ### The weak baseline `casLoop` -/
+/-- The orders of the directed runs: plain and acquire-release. -/
+def orders : List Order := [.relaxed, .seqCst]
 
--- A mismatch (`cur = 7`, `exp = 9`): no store-exclusive runs, the slot gets `cur`, `res = 0`.
-#guard Width.all.all fun w => orders.all fun (s, f) => choices.all fun h =>
-  exitsWith (runReq base (cas w true s f) (casSeed w 7 9) [] h) (casCheck w 7 9 false)
+/-- The object alone, in canaries, holding `v`. -/
+def objSlots (w : Width) (v : Nat) : List (BitVec 64 × List UInt8) :=
+  [(BitVec.ofNat 64 objA, bytesW w v)]
 
--- An outcome offered to the mismatch is left unused.
-#guard Width.all.all fun w => orders.all fun (s, f) =>
-  match runReq base (cas w true s f) (casSeed w 7 9) [true] 0 with
-  | .ok (t, [true]) => casCheck w 7 9 false t
-  | _ => false
+/-- A one-object seed: the base `a` at the object, the source `src`, ones in the written
+registers. -/
+def objSeed (r : Roles) (w : Width) (v : Nat) : MachineData :=
+  seed [(r.a, UInt64.ofNat objA), (r.src, UInt64.ofNat srcVal), (r.exp, ones), (r.obs, ones),
+    (r.st, ones), (r.res, ones), (r.tmp, ones)] (withCanaries (objSlots w v))
 
--- A spurious failure (`cur = exp = 7`, the store-exclusive fails), under both choices of its
--- permission check: the object keeps `cur`, the slot is rewritten with `cur`, `res = 0`, and
--- the status is 1, every outcome consumed.
-#guard Width.all.all fun w => orders.all fun (s, f) => choices.all fun h =>
-  exitsWith (runReq base (cas w true s f) (casSeed w 7 7) [false] h) fun t =>
-    casCheck w 7 7 false t && t.regs.getXReg .X5 == 1
+/-! ### Loads, stores and fences, on every path -/
 
--- A success (`cur = exp = 7`, the store-exclusive passes): the object gets `des`'s low bits, the
--- slot keeps `exp`, `res = 1`, the status is 0.
-#guard Width.all.all fun w => orders.all fun (s, f) => choices.all fun h =>
-  exitsWith (runReq base (cas w true s f) (casSeed w 7 7) [true] h) fun t =>
-    casCheck w 7 7 true t && t.regs.getXReg .X5 == 0
+/-- The load's exit: `dst` holds the object's value, memory is as it was. -/
+def loadSuite (c : Coder) : Bool :=
+  Path.all.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+    (Order.all.filter Order.loadOk).all fun o =>
+      let s₀ := objSeed r w (pat w)
+      exitsWith (run (c p (loadR r w o)) s₀ []) fun s =>
+        regIs s r.res (pat w) && s.dmem == s₀.dmem
 
-/-! ### `casLse` -/
+/-- The store's exit: the object holds the source's low bytes. -/
+def storeSuite (c : Coder) : Bool :=
+  Path.all.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+    (Order.all.filter Order.storeOk).all fun o =>
+      exitsWith (run (c p (storeR r w o)) (objSeed r w (pat w)) []) fun s =>
+        readCell s (BitVec.ofNat 64 objA) w.bytes == some (bytesW w srcVal) &&
+          canariesIntact (objSlots w (pat w)) s
 
--- A mismatch, under both write-back choices of the failed `cas`, for strong and weak requests:
--- no outcome is consumed.
-#guard Width.all.all fun w => orders.all fun (s, f) => [false, true].all fun weak =>
-  choices.all fun h =>
-    exitsWith (runReq lse (cas w weak s f) (casSeed w 7 9) [] h) (casCheck w 7 9 false)
+#guard loadSuite real
+#guard storeSuite real
 
--- A success, for strong and weak requests.
-#guard Width.all.all fun w => orders.all fun (s, f) => [false, true].all fun weak =>
-  choices.all fun h =>
-    exitsWith (runReq lse (cas w weak s f) (casSeed w 7 7) [] h) (casCheck w 7 7 true)
+-- A fence changes nothing.
+#guard Path.all.all fun p => Order.all.all fun o =>
+  let s₀ := objSeed roles1 .b4 (pat .b4)
+  exitsWith (run (real p (.fence o)) s₀ []) fun s => s.dmem == s₀.dmem && s.regs == s₀.regs
 
-/-! ### The expected slot with nothing past it
+/-! ### `swp` and `ld<op>`, on the `lse` paths -/
 
-The slot is at `Efar` with exactly `w` bytes mapped, so a load or store of it at a wider access
-faults. -/
+/-- The exchange's exit: the object holds the source's low bytes, `res` the old value. -/
+def exchangeSuite (c : Coder) : Bool :=
+  lsePaths.all fun p => rolesAll.all fun r => Width.all.all fun w => Order.all.all fun o =>
+    exitsWith (run (c p (exchangeR r w o)) (objSeed r w (pat w)) []) fun s =>
+      readCell s (BitVec.ofNat 64 objA) w.bytes == some (bytesW w srcVal) &&
+        regIs s r.res (pat w) && canariesIntact (objSlots w (pat w)) s
 
-/-- The seed with the expected slot apart and `k` of its bytes mapped. -/
-def farSeed (w : Width) (cur exp k : Nat) : MachineData :=
-  seed (casRegs Efar) (withCanaries [(A, cellBytes w cur)] ++ [(Efar, (cellBytes w exp).take k)])
+/-- The old values of the fetch-ops: `pat`, and one with ones above its low byte. -/
+def olds (w : Width) : List Nat := [pat w, modW w - 0x0E]
 
--- A mismatch (which reads and writes the slot) and a success (which reads it), on both paths
--- (a store-exclusive, and so an outcome, on the baseline only).
-#guard Width.all.all fun w => [base, lse].all fun p => choices.all fun h =>
-  exitsWith (runReq p (cas w true .seqCst .seqCst) (farSeed w 7 9 w.bytes) [] h)
-      (casPost w Efar 7 9 false) &&
-    exitsWith (runReq p (cas w true .seqCst .seqCst) (farSeed w 7 7 w.bytes)
-      (if p.lse then [] else [true]) h) (casPost w Efar 7 7 true)
+/-- The fetch-op's exit: the object holds `op v src`, `res` the old value. -/
+def fetchOpSuite (c : Coder) : Bool :=
+  lsePaths.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+    [RmwOp.add, .sub, .and, .or, .xor].all fun op => orders.all fun o => (olds w).all fun v =>
+      exitsWith (run (c p (fetchOpR r w op o)) (objSeed r w v) []) fun s =>
+        readCell s (BitVec.ofNat 64 objA) w.bytes == some (bytesW w (opNat w op v srcVal)) &&
+          regIs s r.res v && canariesIntact (objSlots w v) s
+
+#guard exchangeSuite real
+#guard fetchOpSuite real
+
+/-! ### The compare-exchanges -/
+
+/-- `v` with byte `i` changed (xor `0xA5`). -/
+def flipByte (v i : Nat) : Nat := v ^^^ (0xA5 <<< (8 * i))
+
+/-- **The mismatches**: `pat` against `pat` with exactly one byte changed, at every byte
+position of the width, both ways round. Every one but those at byte 0 agrees in the low
+byte. -/
+def casMismatches (w : Width) : List (Nat × Nat) :=
+  (List.range w.bytes).flatMap fun i =>
+    [(pat w, flipByte (pat w) i), (flipByte (pat w) i, pat w)]
+
+/-- The byte positions where two values differ at the width. -/
+def diffBytes (w : Width) (x y : Nat) : List Nat :=
+  ((List.range w.bytes).zip ((bytesW w x).zip (bytesW w y))).filterMap fun (i, b, c) =>
+    if b != c then some i else none
+
+#guard Width.all.all fun w =>
+  (casMismatches w).all (fun (x, y) => (diffBytes w x y).length == 1) &&
+    (List.range w.bytes).all fun i => (casMismatches w).any fun (x, y) => diffBytes w x y == [i]
+#guard (casMismatches .b8).length == 16 &&
+  (casMismatches .b8).any fun (x, y) => x % 256 == y % 256
+
+/-- A compare-exchange's slots: the object holding `cur` and the slot at `E` holding `exp`. -/
+def casSlots (w : Width) (E : Nat) (cur exp : Nat) : List (BitVec 64 × List UInt8) :=
+  [(BitVec.ofNat 64 objA, bytesW w cur), (BitVec.ofNat 64 E, bytesW w exp)]
+
+/-- A compare-exchange's seed: `a` and `e` at the slots, `des` the desired value, ones in the
+written registers. -/
+def casRegs (r : Roles) (E : Nat) : List (XReg × UInt64) :=
+  [(r.a, UInt64.ofNat objA), (r.e, UInt64.ofNat E), (r.src, UInt64.ofNat desVal),
+    (r.exp, ones), (r.obs, ones), (r.st, ones), (r.res, ones)]
+
+/-- The seed with the slot adjacent, both slots in canaries. -/
+def casSeed (r : Roles) (w : Width) (cur exp : Nat) : MachineData :=
+  seed (casRegs r (slotE w)) (withCanaries (casSlots w (slotE w) cur exp))
+
+/-- The exit a `CasResultWeak` row gives (`ok`, the flag): on success the object holds `des`'s
+low bytes and the slot `exp`; otherwise both hold `cur`. `res` is the full flag and `obs` the
+full zero-extended `cur`. -/
+def casPost (r : Roles) (w : Width) (E : Nat) (cur exp : Nat) (ok : Bool) (s : MachineData) :
+    Bool :=
+  readCell s (BitVec.ofNat 64 objA) w.bytes == some (bytesW w (if ok then desVal else cur)) &&
+    readCell s (BitVec.ofNat 64 E) w.bytes == some (bytesW w (if ok then exp else cur)) &&
+    regIs s r.res (if ok then 1 else 0) && regIs s r.obs (cur % modW w)
+
+/-- `casPost` with the slot adjacent and the canaries intact. -/
+def casCheck (r : Roles) (w : Width) (cur exp : Nat) (ok : Bool) (s : MachineData) : Bool :=
+  casPost r w (slotE w) cur exp ok s && canariesIntact (casSlots w (slotE w) cur exp) s
+
+/-- The weak baseline `casLoop`, at both assignments, every width, both order pairs:
+  * every mismatch, with no outcome (none is needed) and with one, which is left unused;
+  * equal values and a failing store-exclusive, under both choices of its permission check:
+    the spurious failure, the status 1;
+  * equal values and a passing one: the success, the status 0. -/
+def casWeakBaseSuite (c : Coder) : Bool :=
+  (Path.all.filter (!·.lse)).all fun p => rolesAll.all fun r => Width.all.all fun w =>
+    orders.all fun o =>
+      let code := c p (casR r w true o o)
+      ((casMismatches w).all fun (cur, exp) =>
+        choices.all (fun h =>
+          exitsWith (run code (casSeed r w cur exp) [] (choose := fun _ => h))
+            (casCheck r w cur exp false)) &&
+        match run code (casSeed r w cur exp) [true] with
+        | .ok (t, [true]) => casCheck r w cur exp false t
+        | _ => false) &&
+      choices.all fun h =>
+        exitsWith (run code (casSeed r w (pat w) (pat w)) [false] (choose := fun _ => h))
+            (fun t => casCheck r w (pat w) (pat w) false t && regIs t r.st 1) &&
+          exitsWith (run code (casSeed r w (pat w) (pat w)) [true] (choose := fun _ => h))
+            (fun t => casCheck r w (pat w) (pat w) true t && regIs t r.st 0)
+
+/-- `casLse`, strong and weak requests, at both assignments, every width, both order pairs:
+every mismatch and the success, under both write-back choices of the failed `cas`. -/
+def casLseSuite (c : Coder) : Bool :=
+  lsePaths.all fun p => rolesAll.all fun r => Width.all.all fun w => orders.all fun o =>
+    [false, true].all fun weak => choices.all fun h =>
+      let code := c p (casR r w weak o o)
+      ((casMismatches w).all fun (cur, exp) =>
+        exitsWith (run code (casSeed r w cur exp) [] (choose := fun _ => h))
+          (casCheck r w cur exp false)) &&
+      exitsWith (run code (casSeed r w (pat w) (pat w)) [] (choose := fun _ => h))
+        (casCheck r w (pat w) (pat w) true)
+
+/-- The slot apart, with `k` of its bytes mapped and nothing around it. -/
+def farSeed (r : Roles) (w : Width) (cur exp k : Nat) : MachineData :=
+  seed (casRegs r slotFar)
+    (withCanaries (objSlots w cur) ++ [(BitVec.ofNat 64 slotFar, (bytesW w exp).take k)])
+
+/-- With the slot apart and only its own bytes mapped: a mismatch (which loads and stores the
+slot) and a success (which loads it), on every path. -/
+def casFarSuite (c : Coder) : Bool :=
+  Path.all.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+    let code := c p (casR r w true .seqCst .seqCst)
+    let (cur, exp) := (casMismatches w).getLast!
+    exitsWith (run code (farSeed r w cur exp w.bytes) []) (casPost r w slotFar cur exp false) &&
+      exitsWith (run code (farSeed r w (pat w) (pat w) w.bytes) (if p.lse then [] else [true]))
+        (casPost r w slotFar (pat w) (pat w) true)
+
+#guard casWeakBaseSuite real
+#guard casLseSuite real
+#guard casFarSuite real
 
 -- The control: with the slot one byte short, the run faults instead.
-#guard [Width.b2, .b4, .b8].all fun w => [base, lse].all fun p =>
-  match runReq p (cas w true .seqCst .seqCst) (farSeed w 7 9 (w.bytes - 1)) [] 0 with
+#guard [Width.b2, .b4, .b8].all fun w => Path.all.all fun p =>
+  match run (real p (casR roles1 w true .seqCst .seqCst)) (farSeed roles1 w 7 9 (w.bytes - 1))
+    [] with
   | .error e => e != Kraken.Effects.noOutcomeLeft && e != "out of fuel"
   | .ok _ => false
 
-/-! ### `swp` and `ld<op>` on `lse` -/
+/-! ## Mutations
 
-/-- `src` with garbage above every access width but 8 bytes. -/
-def srcVal : UInt64 := 0x123456789ABCDE05
+Each mutation changes one directive of the real blocks, and the checks above reject it. -/
 
-/-- An exchange or fetch-op seed: `a = x20`, `src = x2`, `res = x0`, `tmp = x8`, `st = x5`; the
-object holds 0x6C. -/
-def rmwSeed (w : Width) : MachineData :=
-  seed [(.X20, 0x1000), (.X2, srcVal), (.X0, junk), (.X8, junk), (.X5, junk)]
-    (withCanaries [(A, cellBytes w 0x6C)])
+/-- Replace each directive `d` of the real code by `f s d`. -/
+def mutate (f : InlineSpec → Directive → Directive) : Coder := fun p s => (real p s).map (f s)
 
-/-- The object holds `new`, `res` the old value 0x6C, zero-extended, the canaries intact. -/
-def rmwCheck (w : Width) (new : Nat) (s : MachineData) : Bool :=
-  readCell s A w.bytes == some (cellBytes w new) && s.regs.getXReg .X0 == 0x6C &&
-    canariesIntact [(A, cellBytes w 0x6C)] s
+/-- The expected-slot load at one byte. -/
+def narrowSlotLoad : Coder := mutate fun
+  | .compareExchange w _ _ _ _ e _ exp .., d => if d == ldrW w exp e then ldrW .b1 exp e else d
+  | _, d => d
 
-/-- `RmwOp.apply` on the low `w` bytes. -/
-def applyN (w : Width) (op : RmwOp) (v x : Nat) : Nat :=
-  let n := 8 * w.bytes
-  (op.apply (BitVec.ofNat n v) (BitVec.ofNat n x)).toNat
+/-- The expected-slot store (of a mismatch's observed value) at one byte. -/
+def narrowSlotStore : Coder := mutate fun
+  | .compareExchange w _ _ _ _ e _ _ obs .., d => if d == strW w obs e then strW .b1 obs e else d
+  | _, d => d
 
--- `swp`: the object gets `src`'s low bits.
-#guard Width.all.all fun w => (Order.all).all fun o =>
-  exitsWith (runReq lse (.exchange w o .X20 .X2 .X0 .X5 lr) (rmwSeed w) [] 0)
-    (rmwCheck w (lowN w srcVal))
+/-- The expected-slot load through `x21`, whatever `e` is. -/
+def hardX21 : Coder := mutate fun
+  | .compareExchange w _ _ _ _ e _ exp .., d => if d == ldrW w exp e then ldrW w exp .X21 else d
+  | _, d => d
 
--- `ld<op>`, every operation with an LSE form: the object gets `op v src` at the access width.
-#guard Width.all.all fun w => [RmwOp.add, .sub, .and, .or, .xor].all fun op =>
-  [Order.relaxed, .seqCst].all fun o =>
-    exitsWith (runReq lse (.fetchOp w op o .X20 .X2 .X0 .X8 .X5 lr) (rmwSeed w) [] 0)
-      (rmwCheck w (applyN w op 0x6C (lowN w srcVal)))
+/-- The 8-byte fetch-and's `ldclr` at 4 bytes. -/
+def fetchAnd32 : Coder := mutate fun
+  | .fetchOp .b8 .and o a _ res tmp .., d =>
+    let sfx := lseOrder (acq o) (rel o)
+    if d == lseW .b8 .CLR sfx tmp res a then lseW .b4 .CLR sfx tmp res a else d
+  | _, d => d
+
+-- Each mutation changes some block (it is not the identity).
+#guard narrowSlotLoad base (casR roles1 .b4 true .seqCst .seqCst) !=
+  real base (casR roles1 .b4 true .seqCst .seqCst)
+#guard narrowSlotStore lse (casR roles1 .b4 false .seqCst .seqCst) !=
+  real lse (casR roles1 .b4 false .seqCst .seqCst)
+#guard hardX21 base (casR roles2 .b4 true .seqCst .seqCst) !=
+  real base (casR roles2 .b4 true .seqCst .seqCst)
+#guard fetchAnd32 lse (fetchOpR roles1 .b8 .and .seqCst) !=
+  real lse (fetchOpR roles1 .b8 .and .seqCst)
+
+-- And the checks reject each, on both paths.
+#guard !casWeakBaseSuite narrowSlotLoad && !casLseSuite narrowSlotLoad
+#guard !casWeakBaseSuite narrowSlotStore && !casLseSuite narrowSlotStore
+#guard !casWeakBaseSuite hardX21 && !casLseSuite hardX21 && !casFarSuite hardX21
+#guard !fetchOpSuite fetchAnd32
+
+-- The hard-coded `x21` passes under the first assignment (whose `e` is `x21`): only the
+-- second catches it.
+#guard (Width.all.all fun w => (casMismatches w).all fun (cur, exp) =>
+  exitsWith (run (hardX21 base (casR roles1 w true .seqCst .seqCst)) (casSeed roles1 w cur exp) [])
+    (casCheck roles1 w cur exp false))
 
 /-! ## The contracts are inhabited
 
@@ -306,14 +488,14 @@ example {b : InlineBlock} (hb : inlineBlock base (.load .b4 .acquire .X20 .X0) =
   loadV_eq_ok hb
 
 example {b : InlineBlock}
-    (hb : inlineBlock base (cas .b4 true .seqCst .acquire) = .ok b) :
+    (hb : inlineBlock base (casR roles1 .b4 true .seqCst .acquire) = .ok b) :
     ∃ h, (casWeakV base .b4 .seqCst .acquire .X20 .X21 .X2 .X12 .X10 .X5 .X0 lr lf ld
       h).toFragment = b.toFragment :=
   casWeakV_eq_ok hb
 
 -- The checked constructor accepts the requests (so the ties apply).
-#guard (inlineBlock base (cas .b4 true .seqCst .acquire)).toBool
-#guard (inlineBlock lse (cas .b4 false .seqCst .acquire)).toBool
+#guard (inlineBlock base (casR roles1 .b4 true .seqCst .acquire)).toBool
+#guard (inlineBlock lse (casR roles1 .b4 false .seqCst .acquire)).toBool
 #guard (inlineBlock lse (.fetchOp .b4 .sub .seqCst .X20 .X2 .X0 .X8 .X5 lr)).toBool
 
 end A64AtomicSpecTests

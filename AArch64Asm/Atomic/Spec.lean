@@ -12,9 +12,9 @@ public import AArch64Asm.Block.Spec
 
 `Verified` contracts (plain `step1`, no rely) for the inline atomic blocks whose code has no
 back edge: loads, stores and fences on every path; on `lse`, exchange (`swp`), every fetch-op but
-nand (`ld<op>`), and the strong compare-exchange (`cas`); and the weak compare-exchange on every path (the
-baseline `ldxr`/`stxr` code exits through `fail` when its store-exclusive fails). The retrying
-blocks are `Progressing` (`Atomic/Loop.lean`).
+nand (`ld<op>`), and the strong compare-exchange (`cas`); and the weak compare-exchange on every
+path (the baseline `ldxr`/`stxr` code exits through `fail` when its store-exclusive fails). The
+retrying blocks are `Progressing`, by step 20.17 (the retrying blocks).
 
 Each value takes the request's fields, its path, the path premise, and `InlineSpec.Valid p` of the
 request (the registers' distinctness comes from it); its code and clobbers are the request's
@@ -435,7 +435,8 @@ end CasWeak
 /-! ## The compare-exchange contracts -/
 
 /-- **The strong `atomic_compare_exchange` on `lse`** (`casLse`): `CasResult`, the flag in `res`,
-the observed value in `obs`. (The baseline loop is `compareExchangeP`, `Atomic/Loop.lean`.) -/
+the observed value in `obs`. On the baseline the strong request is step 20.17 (the retrying
+blocks). -/
 def casV (p : Path) (hp : p.lse = true) (w : Width) (sOrd fOrd : Order)
     (a e des exp obs st res : XReg) (retry fail done : Kraken.Label)
     (h : (InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st res retry fail

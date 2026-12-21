@@ -4765,7 +4765,8 @@ contracts are steps 20.16–20.18 (see "The inline blocks' contracts" below).
 `Verified` under Kraken's `step1`: `loadV`, `storeV` and `fenceV` on every path;
 `exchangeV`, `fetchOpV` (every operation but nand) and the strong `casV` on `lse`; and the weak
 `casWeakV` on every path, the baseline's `casLoop` exiting through `fail` when its
-store-exclusive fails. The retrying blocks are `Progressing` (`AArch64Asm.Atomic.Loop`).
+store-exclusive fails. The retrying blocks are `Progressing`, by step 20.17 (the retrying
+blocks).
 
 * **One contract per request.** Each value takes the request's fields, its path and
   `InlineSpec.Valid` of the request, and its code and clobbers are the request's on the path
