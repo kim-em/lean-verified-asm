@@ -62,3 +62,4 @@ public import AArch64Asm.Atomic.Code
 public import AArch64Asm.Atomic.Cell
 public import AArch64Asm.Atomic.Retry
 public import AArch64Asm.Atomic.CodeStep
+public import AArch64Asm.Atomic.Spec

@@ -19,6 +19,7 @@ import ProgressingTests
 import A64ProgressingTests
 import A64AtomicStepTests
 import A64Directed
+import A64AtomicSpecTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests
