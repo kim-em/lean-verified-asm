@@ -14,6 +14,8 @@ public import AArch64Asm.Result
 public import AArch64Asm.Aligned
 public import AArch64Asm.Link.Aligned
 public import AArch64Asm.Link.Tls
+public import AArch64Asm.Link.Image
+public import AArch64Asm.Link.Checked
 public import AArch64Asm.Feasibility.Frame
 public import AArch64Asm.Frame.Layout
 public import AArch64Asm.Frame.Code
@@ -60,6 +62,7 @@ public import AArch64Asm.Decode.Inverse.Atomic
 public import AArch64Asm.Decode.Inverse.Main
 public import AArch64Asm.Json.Program
 public import AArch64Asm.Layout
+public import AArch64Asm.Layout.Facts
 public import AArch64Asm.Interface
 public import AArch64Asm.Driver
 public import AArch64Asm.Call.Classify
@@ -78,3 +81,5 @@ public import AArch64Asm.Atomic.Roster
 public import AArch64Asm.Atomic.Mapping
 public import AArch64Asm.Atomic.Bytes
 public import AArch64Asm.Atomic.Route
+public import AArch64Asm.Atomic.WideStep
+public import AArch64Asm.Atomic.Wide
