@@ -82,6 +82,7 @@ public import AArch64Asm.Atomic.Mapping
 public import AArch64Asm.Atomic.Bytes
 public import AArch64Asm.Atomic.WideStep
 public import AArch64Asm.Atomic.Wide
+public import AArch64Asm.Atomic.Checked
 public import AArch64Asm.Atomic.Route
 public import AArch64Asm.Atomic.RawStep
 public import AArch64Asm.Atomic.Analysis

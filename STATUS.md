@@ -3031,7 +3031,7 @@ this library at `076f3f98` (the milestone-13 split):
     them (`block_branch`). In an AArch64 layout (`Link.A64Layout`), a terminating
     specification or `Verified` contract the block meets holds of the decoded image in its
     unit, linked against any resolver (`block_runs`, `block_runs_verified`), at the AArch64
-    layout the image's place induces on the block. `Progressing` contracts are not carried.
+    layout the image's place induces on the block (`Progressing` contracts: A4b part 2).
   - Tests: `tests/A64AtomicBytesTests.lean`, the premises met on a baseline exchange and a
     fence, and the 8-byte and misaligned layouts refused.
   - New, generic: `IsNormal`, `inducedWF`, `labels_induced`, `interp_normal`,
@@ -3055,18 +3055,29 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
-- **The AArch64 atomics route (milestone 20, step 20.20a, narrow blocks).** Additive: no
+- **The framed acceptance proof (milestone 20, step 20.14c).** Additive: no proved statement
+  changes; `functionP_correct`'s statement is unchanged.
+  - New: `EnterKeeps` (the entry's thread pointer and UNKNOWN bytes, kept by the prologue) and
+    `FunctionContractPK` (`AArch64Asm.Frame.Trace`), `FunctionContractP` with the body premise
+    asked only from body starts in `EnterKeeps`; `functionPK_correct` (`Proof.FunctionP`), from
+    which `functionP_correct` now follows.
+  - Tests: `tests/A64FunctionProgressingTests.lean`, a recursive framed function with a `bl`
+    to itself, a local-exec TLS access and a `fetch_add` retry block, proved at every depth
+    over raw runs (`rec_correct`).
+- **The AArch64 atomics route (milestone 20, step 20.20a, every inline block).** Additive: no
   existing statement changes.
-  - New: `AArch64Asm.Atomic.Route`. The named specifications (`InlineSpec.named`, `NamedSpec`);
-    `NarrowBlock` and `BlockContract`, with `NarrowBlock.contract`, the one contract of every
-    narrow block, `Verified` or `Progressing`, on the block's fragment with the named
+  - New: `AArch64Asm.Atomic.Route`. The named specifications (`InlineSpec.named`, `NamedSpec`),
+    narrow and 16-byte; `BlockContract`, with `InlineBlock.contract`, the one contract of every
+    accepted block, `Verified` or `Progressing`, on the block's fragment with the named
     precondition and postcondition (and, if `Progressing`, the default stop and no resolver
-    requirement); `kindTable` with `contract_kind`, `kind_backEdge` and `contract_backEdge`;
-    `contract_prog`, `contract_roles` and `contract_clobbers` from the shape table; `pre_sat`
-    with `holds_sat`, `holdsX_sat` and `casHolds_sat`; and the libatomic route `libRoute`, with
+    requirement); `kindTable`, `kindTable16` and `kindOf` with `contract_kind`,
+    `kind_backEdge`, `kind16_backEdge` (the kind and the back edge differ exactly on the
+    16-byte guess rows, `Key16.guess`) and `contract_backEdge`; `contract_prog`,
+    `contract_roles` and `contract_clobbers` from the shape table; `pre_sat` with `holds_sat`,
+    `holdsX_sat` and `casHolds_sat` at every width; and the libatomic route `libRoute`, with
     `LibSpec.Ghost`, `Lengths`, `Before`, `Ready`, `Callee` and `After`.
   - Tests: `tests/A64AtomicRouteTests.lean` (the kinds and the contracts' preconditions on
-    concrete blocks) and `tests/A64LibAtomicTests.lean` (`route_nv`).
+    concrete blocks, two of 16 bytes) and `tests/A64LibAtomicTests.lean` (`route_nv`).
 - **The byte bridges' premises from a checked program (milestone 20, step 20.20a, A4b).**
   Additive: no existing statement changes. The structural checker's label scan is a fold
   (`Check.labelDefs`, `labelStep`), with the same errors at the same positions.
@@ -3094,6 +3105,44 @@ this library at `076f3f98` (the milestone-13 split):
     and `generalDynamic_linked_runs_agree`, take it as a premise: the linked image's words at the
     access are the modelled image's. The linked unit has its own directives and access index,
     related to the source items by address.
+- **The atomic blocks in a checked program (milestone 20, step 20.20a, A4b part 2).**
+  Additive: no existing statement changes (`eventually_transfer` and `runs_unit` are reproved
+  through the new `eff_transfer` and `unit_normal`).
+  - New in `AArch64Asm.Atomic.Bytes`: the `Progressing` bridge. `eff_transfer` (equal effect
+    trees at each address of a normal image), `eff_normal`, `guarantee_normal`,
+    `progressing_unit`, and `block_runs_progressing`: a `Progressing` contract whose code is the
+    block's (`exchangeP`, `fetchOpP`, `compareExchangeP`) holds of the decoded image's raw runs
+    from the block's place, for every resolver meeting its requirement.
+  - New: `AArch64Asm.Atomic.Checked`, the contracts by address. `runs_byAddr` and
+    `progressing_byAddr` run block code at its own layout from its address `A` (`blockPc`), on
+    its normal form there (`normAt`, `normal_at`), and lift it into any unit holding its
+    instructions at their addresses (`embeds_byAddr`: in any order, among anything that emits no
+    bytes, with none of the block's labels); an empty block runs from `A` to `A`. On a checked
+    program: the location `BlockAt c si sec off blk` (each directive at offset
+    `off + sizeTo blk j`, byte-free metadata (`isMeta`) allowed among the items,
+    `BlockAt.of_items`), the checked program's symbol map (`CheckedProgram.labelAddr`,
+    `CheckedProgram.symMap`, `CheckedProgram.linkModel_symMap`), the encoder on block code
+    (`BlockDir`, `blockDir_prog`, `encode_branch`, `length_prog`, `labels_prog`, `BlockCode`),
+    the branch range from the block's own size with the relocation's value modulo `2 ^ 64`
+    (`bmod_sub_addr`, `resolve_block`), and the block's instructions in the entry's code
+    (`word_block`, `decoded_words`, `checked_words`). Theorems: `block_runs_checked`,
+    `block_runs_verified_checked`, `block_runs_progressing_checked` on the entry's decoded code
+    (`Link.packUnit`; premises left: the location and a 4-aligned base), and the ELF-facing
+    `block_runs_agree`, `block_runs_verified_agree`, `block_runs_progressing_agree` on any unit
+    holding the decode of the linked words at the block's instructions' addresses, labels or not
+    (from linked-word agreement, `agree_words`).
+  - **Scope.** The modelled link, as for A4b's TLS theorems; the `_agree` forms take the
+    agreement of `ld`'s output at the block's instructions as a premise, which no theorem or
+    test checks directly. The conclusions are Kraken runs over the image's words, not hardware
+    runs: using them for a process still needs #178's platform assumptions, execute and data
+    permissions among them, and `Run.FinFail` stays a premise of each invocation of a
+    `Progressing` contract.
+  - Tests: `tests/A64AtomicCheckedTests.lean`, a checked program with a baseline exchange retry
+    loop and an LSE `swpal`, and the same with a comment between the loop's `ldxr` and `stxr`:
+    the `Progressing` and `Verified` theorems applied at every 4-aligned base, the
+    `Progressing` `_agree` theorem concluding its guarantee at the modelled link and on the five
+    linked words decoded with no label, and the modelled words (the bytes `as` assembles) at
+    `0x400000` and across the signed boundary, the comment taking no bytes.
 - **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
   changes.
   - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and

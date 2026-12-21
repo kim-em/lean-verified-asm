@@ -19,10 +19,12 @@ import ProgressingTests
 import A64ProgressingTests
 import A64FrameTraceTests
 import A64FrameStateTests
+import A64FunctionProgressingTests
 import A64AtomicStepTests
 import A64Directed
 import A64AtomicSpecTests
 import A64AtomicBytesTests
+import A64AtomicCheckedTests
 import JsonTests
 import A64JsonTests
 import A64LinkTests

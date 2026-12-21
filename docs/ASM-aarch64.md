@@ -66,8 +66,9 @@ object writer and the peephole pass (22). See "What is not there yet".
 | `AArch64Asm.Link.Tls` | the TLS lowering theorems: the static accesses as linked fragments, the descriptor call at its call boundary, and both on the linked image (see "The TLS lowering theorems") |
 | `AArch64Asm.Step`, `AArch64Asm.Aligned`, `AArch64Asm.Result` | the stepping lemmas with symbolic registers and offsets; runs that keep `sp`, lifted to the aligned machine; `Result`, `AtBrk` and `Terminal` (see "Building blocks on AArch64") |
 | `AArch64Asm.Atomic.Cell`, `AArch64Asm.Atomic.Retry`, `AArch64Asm.Atomic.Loop`, `AArch64Asm.Atomic.WideStep`, `AArch64Asm.Atomic.Wide` | the atomic blocks' cells, the exclusive retry loops' proof technique, the narrow retry loops' `Progressing` contracts, and the 16-byte blocks' pair-level step equations and contracts (see "Atomic proofs") |
+| `AArch64Asm.Atomic.Bytes`, `AArch64Asm.Atomic.Checked` | the atomic blocks' contracts on their bytes: on any link unit whose image matches, and on a checked program's section (see "The blocks' bytes") |
 | `AArch64Asm.Atomic.Roster`, `AArch64Asm.Atomic.Mapping` | the roster of accepted atomic requests and the independent shape table of their code (see "Inline atomic blocks") |
-| `AArch64Asm.Atomic.Route` | one route from every accepted narrow block and libatomic call to its named contract (see "The route to the named contracts") |
+| `AArch64Asm.Atomic.Route` | one route from every accepted inline block and libatomic call to its named contract (see "The route to the named contracts") |
 | `AArch64Asm.Block.Code`, `Block.Spec`, `AArch64Asm.Builtin`, `Builtin.Spec`, `AArch64Asm.Select`, `Select.Spec`, `AArch64Asm.Const.MovImm` | the integer building blocks and their contracts (see "Building blocks on AArch64") |
 | `AArch64Asm.Jump.Code`, `Jump.Table`, `AArch64Asm.Program.LandingPads` | the jump table, its declarations to the checker, its proofs, and the `bti j` landing-pad check (see "Jump tables on AArch64") |
 | `AArch64Asm.Decode.Inverse.*` | the encoder's inverse theorem (see "The decoder") |
@@ -2620,6 +2621,9 @@ and the oracle does not.
   store-exclusives' outcomes given (see "Atomic proofs");
 * `tests/A64AtomicSpecTests.lean`: the premise-free inline blocks' contracts, by directed runs
   and by each contract applied to a seed (see "The inline blocks' contracts");
+* `tests/A64AtomicBytesTests.lean` and `tests/A64AtomicCheckedTests.lean`: the atomic blocks'
+  byte bridges' premises on concrete units, and their checked forms applied to a checked
+  program (see "The blocks' bytes");
 * `tests/A64BlockTests.lean`, `tests/A64BuiltinTests.lean` and `tests/A64JumpTests.lean`: the
   building blocks' text, refusals, aliasing and clobbers, `check` under every code model, and
   runs in Kraken's executable semantics against independent models (every read and write
@@ -3585,7 +3589,7 @@ stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's, and the
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave`, `epilogue`, `FnPart`, `FnPart.ok` and `Frame.function`, with the CFI |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
-| `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`), for bodies and callees that retry (see "Trace-level frame contracts") |
+| `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
 
 ### The description and the geometry
@@ -4122,7 +4126,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `enter_falls`, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
-| `AArch64Asm.Frame.Proof.FunctionP` | `functionP_correct : ∀ c parts, FunctionContractP c parts`: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`Reach.falls_count`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
+| `AArch64Asm.Frame.Proof.FunctionP` | `functionPK_correct : ∀ c parts, FunctionContractPK c parts`, and `functionP_correct : ∀ c parts, FunctionContractP c parts` as its case: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`Reach.falls_count`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
 | `AArch64Asm.Frame.Proof.StateSteps` | the frame code's instructions as determined steps (`StepTo`, `step_at`), and chains of them (`Steps`, `GSteps` through a ghost) with `Steps.reach`: every raw prefix through a chain is at the index of its length, in the chain's invariant there |
 | `AArch64Asm.Frame.Proof.EnterStates` | `enter_states`: every state of every raw prefix of a prologue, at any index of any unit, is at its index `k`, aligned, in `ProAt k` (the frame's cells stored so far hold their entry values, `sp` where the ghost `proGhost k` says, every register but `x16` and `x29` as on entry); `ProAt.saved`, `ProAt.reserve` (the caller's `Reserve ⋆ R` at every state), `ProAt.sp_bounds` (`B ≤ sp ≤ E`) |
 | `AArch64Asm.Frame.Proof.LeaveStates` | `leave_states`: the same for an epilogue and its `ret`, from a body state in `FrameInv`, in `EpiAt k` (memory the exit's, the registers reloaded so far their entry values) or the return after the `ret`; `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`, `EpiAt.atRet` |
@@ -4305,6 +4309,21 @@ descriptions on `FnSegments`'s phases (`FnStates`). `tests/A64FrameStateTests.le
 ghosts for each shape and adjustment class, and reads the facts off at every state:
 `CallExample`'s function through `FnSegments.states`, and a frame with saves and a realigned
 frame through `enter_states` and `leave_states`.
+
+Milestone 20 (step 20.14c) proves a recursive framed function at every depth over raw runs
+(`tests/A64FunctionProgressingTests.lean`). Its body is a guard, `sub` and a `bl` to itself, a
+local-exec TLS access, and a sequentially consistent `fetch_add` retry block, linked at a fixed
+layout. `rec_correct` gives `FunctionContractP`'s conclusion at every depth `n`, with every
+premise discharged, from the link model's binding of the entry, a well-formed thread, the TLS
+offset in range and an untagged, aligned object, for every entry meeting `RecContract`'s caller
+premises: `x0 = n`, an allowance `e ≥ 16 n` for the callees with `16 + e` bytes of stack below
+`sp` (two frames at `n = 1` need 32), the AAPCS64 call state, the thread pointer, the object's
+bytes known, and a return address other than the entry and the final `ret`. The proof is by induction on `n`, through
+`functionPK_correct`: the body reads thread-local storage, so it needs the entry's thread
+pointer and UNKNOWN bytes at its start (`EnterKeeps`, from `enter_states`), which `FrameInv`
+and `SameArgs` do not say. The call is `callRuleP_correct`, with the callee the function at
+depth `n - 1`; `ReturnsOnce` and the activation invariant come from the frame states
+(`FnStates`, `Reach.falls`).
 
 ## Building blocks on AArch64
 
@@ -4843,6 +4862,65 @@ premise).
 * proves each contract's precondition at a concrete seed with the empty frame and applies the
   contract there, and applies the ten ties.
 
+### The blocks' bytes
+
+The contracts are about Kraken's program `b.prog`, with label operands, at an arbitrary
+layout. `AArch64Asm.Atomic.Bytes` (step 20.20a, A4) carries them to a link unit `W` holding the
+block from index `i`, from three premises: the image's 4-byte words at the block's instructions
+are their encodings, resolved there, and `W` holds their decodes (`ImageMatchL`); the symbol
+map resolves the block's labels to their places under `.jump26` and `.condbr19` (`LabelsAt`);
+and `W`'s layout is AArch64's (`Link.A64Layout`). A terminating specification or `Verified`
+contract then holds of `W`'s decoded instructions linked against any resolver (`block_runs`,
+`block_runs_verified`), and a `Progressing` contract (the retry loops of `Atomic.Loop`) holds of
+`W`'s raw runs from the block's place, safe and live under the rely, for every resolver meeting
+its requirement (`block_runs_progressing`), at the layout the place induces on the block.
+
+`AArch64Asm.Atomic.Checked` (A4b) states the contracts by address instead, for a block among the
+items of a section entry of a checked program. The contract runs at the block's own layout from
+its address `A`, with 4-byte instructions (`blockPc A p j`), on the block's normal form there
+(`normAt`), which is its decoded image (`normal_at`), and its steps lift into any unit holding
+each of the block's instructions, decoded, at its address (`embeds_byAddr`): in any order, among
+anything that emits no bytes, and with none of the block's labels, which enter only through the
+symbol map. `runs_byAddr` and `progressing_byAddr` are the two bridges; an empty block (a
+relaxed fence) runs from `A` to `A`, with no premise on the unit.
+
+On a checked program the symbol map is `CheckedProgram.symMap` (`Encode.withLink`, each label
+at its section's base `B` plus its final-layout offset, `CheckedProgram.labelAddr`), and the unit
+is the entry's code (`Link.packUnit`, the directives that emit bytes) decoded under it. The block
+is located by address (`BlockAt c si sec off blk`: directive `j` is an item at offset
+`off + sizeTo blk j`, as `Link.AccessAt` locates a TLS access), so comments, `.loc`, `.cfi` and
+`.comm` items (`isMeta`) may lie among the block's items; `BlockAt.of_items` locates a block
+whose items, without them, are `InlineBlock.items`. The encoder's facts on block code are proved
+for every block (`blockDir_prog`: every directive an instruction or a label, every non-branch
+with no fixup and no label; `encode_branch`). The branch range is the block's own: a block has
+at most 32 directives (`length_prog`), so a branch and its target are within 128 bytes, and
+since the relocation's value is taken modulo `2 ^ 64`, as `ld` takes it, a block across the
+signed boundary is covered (`bmod_sub_addr`). `block_runs_checked`,
+`block_runs_verified_checked` and `block_runs_progressing_checked` keep only the location and
+the base being a multiple of 4. Their ELF-facing forms, `block_runs_agree`,
+`block_runs_verified_agree` and `block_runs_progressing_agree`, hold of any unit with AArch64's
+layout that holds, at each of the block's instructions' addresses, the decode of a linked
+image's word there, such as the stripped output's words decoded on their own, with no label;
+the image's words at the block's instructions being the modelled image's (linked-word
+agreement) is their premise. They are about the modelled link, not `ld`'s output. The agreement
+is expected (a block's only references are its branches to its own labels, which `as` resolves
+itself), but no theorem or test checks it directly.
+
+All of these are Kraken runs over the image's words, not runs on the hardware. Using them for a
+process still needs #178's platform assumptions, the image mapped with execute permission for
+the code and the data permissions its accesses need among them: `ld` can place unchanged `.text`
+words in a `PT_LOAD` segment without execute permission, which agrees word for word and runs
+nothing. A `Progressing` contract's liveness keeps its rely, `Run.FinFail`, as a premise of each
+invocation; nothing here discharges it.
+
+`tests/A64AtomicBytesTests.lean` meets the first three premises on concrete units;
+`tests/A64AtomicCheckedTests.lean` applies the checked theorems to a checked program holding a
+baseline exchange retry loop and an LSE `swpal`, at every 4-aligned base, and to the same with a
+comment between the loop's `ldxr` and `stxr`; it applies `block_runs_progressing_agree` at the
+modelled link and to the five linked words decoded with no label, each concluding the guarantee,
+and evaluates the modelled image's words (the bytes `as` assembles) at `0x400000` and across the
+signed boundary.
+
 ## libatomic calls
 
 `AArch64Asm.Atomic.Lib` (milestone 20, step 20.19a) emits calls to libatomic's generic entry
@@ -5068,27 +5146,34 @@ blocks).
 `AArch64Asm.Atomic.Route` (milestone 20, step 20.20a) ties every accepted request to one
 contract, stated with named predicates.
 
-* **Named specifications** (`InlineSpec.named`): each narrow operation's ghost type,
-  precondition and postcondition, written from `CodeStep`'s predicates and independent of the
-  path and the layout: `CellG.Holds` with `LoadPost` or `StorePost`; `CellG.HoldsX` with
+* **Named specifications** (`InlineSpec.named`): each operation's ghost type, precondition and
+  postcondition, written from `CodeStep`'s and `Wide`'s predicates and independent of the path
+  and the layout: `CellG.Holds` with `LoadPost` or `StorePost`; `CellG.HoldsX` with
   `ExchangePost` or `FetchOpPost`; `CasG.Holds` with `CasPost` (strong) or `CasWeakPost`
-  (weak); `True` and `s' = s` for a fence.
-* **The route** (`NarrowBlock.contract`): every narrow block (`NarrowBlock`) has a
-  `BlockContract`, `Verified` or `Progressing` with the rely `FinFail`, on the block's own
-  fragment, whose precondition and postcondition are the named ones at every layout (a
-  `Progressing` postcondition of the final state's data). A `Progressing` contract also has
-  the default first stop (the end of its code) and no requirement on the resolver, so its
-  guarantee is not conditional on either.
-* **The kind** (`kindTable`, `contract_kind`): `Progressing` exactly for the exclusive retry
-  loops. On every narrow roster row it agrees with the shape table's back edge
-  (`kind_backEdge`), so a block's contract is `Progressing` exactly when its shape branches
-  back (`contract_backEdge`). The code, role registers and clobbers are the table's
-  (`contract_prog`, `contract_roles`, `contract_clobbers`).
-* **Non-vacuity** (`pre_sat`): every narrow block's named precondition holds of some state.
-  For every value of the object (and of the expected slot), a canonical state meets it: the
-  cells at `0x1000` (and `0x1010`) in an otherwise empty memory, held by the base registers
-  (`holds_sat`, `holdsX_sat`, `casHolds_sat`, the last for distinct base registers, which
-  every accepted request has).
+  (weak); `True` and `s' = s` for a fence. At 16 bytes, `CellG.HoldsX` at `.W128` with
+  `Load16Post`, `Store16Post`, `Exchange16Post` or `FetchOp16Post` (the loads and stores
+  included, since every 16-byte code may write the object), and `CasG.Holds` at `.W128` with
+  `Cas16Post`, strong and weak alike (the weak request emits the strong sequence).
+* **The route** (`InlineBlock.contract`): every block has a `BlockContract`, `Verified` or
+  `Progressing` with the rely `FinFail`, on the block's own fragment, whose precondition and
+  postcondition are the named ones at every layout (a `Progressing` postcondition of the final
+  state's data). A `Progressing` contract also has the default first stop (the end of its
+  code) and no requirement on the resolver, so its guarantee is not conditional on either.
+* **The kind** (`kindTable`, `kindTable16`, `kindOf`, `contract_kind`): `Progressing` exactly
+  for the exclusive retry loops: narrow, exchange and the strong compare-exchange without
+  `lse`, and fetch-op without `lse` or for nand; at 16 bytes, every operation without `lse`.
+  On every narrow roster row the kind agrees with the shape table's back edge
+  (`kind_backEdge`). On the 16-byte roster they differ exactly on the guess rows
+  (`kind16_backEdge`, `Key16.guess`): an LSE store, exchange or fetch-op is a `casp` loop on an
+  `ldp` guess, which branches back but is `Verified`, since in the sequential model the guess
+  is the object's value. So a block's contract is `Progressing` exactly when its shape
+  branches back, except on the guess rows (`contract_backEdge`). The code, role registers and
+  clobbers are the table's (`contract_prog`, `contract_roles`, `contract_clobbers`).
+* **Non-vacuity** (`pre_sat`): every block's named precondition holds of some state. At every
+  width (16 bytes included) and for every value of the object (and of the expected slot), a
+  canonical state meets it: the cells at `0x1000` (and `0x1010`) in an otherwise empty memory,
+  held by the base registers (`holds_sat`, `holdsX_sat`, `casHolds_sat`, the last for distinct
+  base registers, which every accepted request has).
 * **libatomic** (`libRoute`): when the link premises (`Call26At`, `Veneer`) and the caller's
   (`BuffersOk`, readiness, `MemApart`, the operands' lengths) hold, a call runs its setup and its
   linked `bl` to the entry point, where its named callee contract (`LibSpec.Callee`) can be met,
@@ -5098,10 +5183,11 @@ contract, stated with named predicates.
   the third buffer), so the callee witness shows non-vacuity only once they hold. The callee
   contract is a premise of the inner implication only, as in `Link.load_through` and the
   others.
-* **Not yet.** The 16-byte blocks are not routed. The byte bridge for a `Progressing`
-  contract, to the decoded instructions of a link image, waits on step 20.20a's bytes module,
-  which carries the `Verified` contracts.
-* **Tests.** `tests/A64AtomicRouteTests.lean` fixes the kinds of four blocks and meets the
+* **Not yet.** The byte bridge for a `Progressing` contract, to the decoded instructions of a
+  link image: step 20.20a's bytes module carries the `Verified` contracts, and its
+  directive-by-directive equality is not yet lifted to raw runs.
+* **Tests.** `tests/A64AtomicRouteTests.lean` fixes the kinds of six blocks (two of 16 bytes)
+  and meets the
   contracts' own preconditions at the canonical states; `tests/A64LibAtomicTests.lean` meets
   every premise of `libRoute` for a 24-byte compare-exchange (`route_nv`).
 
