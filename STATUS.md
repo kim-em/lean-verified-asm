@@ -2987,6 +2987,33 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **The byte bridges' premises from a checked program (milestone 20, step 20.20a, A4b).**
+  Additive: no existing statement changes. The structural checker's label scan is a fold
+  (`Check.labelDefs`, `labelStep`), with the same errors at the same positions.
+  - New: `AArch64Asm.Layout.Facts`, what the section layout computes (`offset_succ`,
+    `offset_zero` with `entryStart`, `labels_of_fresh`, `end_le_size`); `labelDefs_nodup` and
+    `Program.label_unique` (a checked program defines each label once).
+  - New: `AArch64Asm.Link.Image`, the modelled image `image S P` (indexed by the address's
+    offset modulo `2 ^ 64`, so a unit placed across the signed boundary is covered) and the
+    decoded unit `decoded S P`, with `imageMatch_decoded`, `tls_imageMatch_decoded`,
+    `ImageMatch.of_agree`, `address_linked_correct_decoded` and
+    `generalDynamic_linked_runs_decoded`.
+  - New: `AArch64Asm.Link.Checked`, the link unit of a checked section entry (`sectionUnit`,
+    laid out from the entry's start `entryOffset`; `sectionWF`, `a64_unit`,
+    `CheckedProgram.label_at`), the entry's code (`packUnit`: the directives that emit bytes;
+    `packWF`, `a64_pack`, `pack_access`), and on it `address_linked_correct_checked`,
+    `generalDynamic_linked_runs_checked` and `tls_imageMatch_checked` (every base), for an
+    access located by address (`AccessAt`), so items that emit no bytes, such as a comment, may
+    lie between its instructions.
+  - **Scope.** These theorems are about the modelled link (`LinkModel`), unrelaxed, not GNU
+    `ld`'s output, which can rewrite the TLS sequences (docs/ASM-aarch64.md, "Thread-local
+    access"). The model's agreement with `ld`'s output is not proved, and no test checks it
+    directly: the TLS harness (`tests/aarch64/tls/check_tls.py link`, which expects the sequences
+    kept or relaxed as its fixture matrix's executables relax them) and the link oracle are
+    independent oracles of `ld`'s output. The ELF-facing forms, `address_linked_correct_agree`
+    and `generalDynamic_linked_runs_agree`, take it as a premise: the linked image's words at the
+    access are the modelled image's. The linked unit has its own directives and access index,
+    related to the source items by address.
 - **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
   changes.
   - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and
