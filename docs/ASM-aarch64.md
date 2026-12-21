@@ -4845,12 +4845,15 @@ blocks).
   not on the path (`AArch64Asm.Atomic.CodeStep`'s predicates): a load or store takes the object
   untagged and aligned, in a cell framed off from the rest (`CellG.Holds`); an exchange,
   fetch-op or compare-exchange also takes its bytes not UNKNOWN (`ObjOk`), on `lse` as on the
-  baseline. A compare-exchange's expected slot is a framed cell with no alignment premise, its
-  span untagged (`SlotUntagged E w.bytes`: below `2^56`, without wrapping).
+  baseline. A compare-exchange's expected slot is a framed cell with no alignment premise (its
+  plain, possibly unaligned accesses rely on the alignment assumption in "Linux EL0 platform"),
+  its span untagged (`SlotUntagged E w.bytes`: below `2^56`, without wrapping). The contracts
+  that leave the monitor out of their clobbers (every one on `lse`, and every load, store and
+  fence) promise, under that section's monitor relation, that the block creates no reservation.
 * **Why the addresses are untagged.** Under Top Byte Ignore a tagged address names the bytes
   of the untagged one below it. Kraken keeps cells at distinct 64-bit addresses apart: a plain
   load or store through a tagged address accesses that whole address, and an exclusive through
-  one is not modelled. The project-wide assumption in "Untagged addresses" (above) covers every
+  one is not modelled. The untagged-address assumption in "Linux EL0 platform" (above) covers every
   byte the model's memory holds, the frame `F` included, so separation in the model is
   separation on the hardware. The contracts also state the footprint's own premises, which the
   exclusives' proofs need: the object untagged (`tagged A = false`, which with natural
