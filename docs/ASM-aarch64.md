@@ -2712,9 +2712,12 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     and exclusive pair, atomic memory operation (`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`),
     `cas` and `casp`, at every size, ordering and width, at the register boundaries (0, 30 and
     31: the zero register transferred, `sp` as the base) and at random. Each form with register
-    slots also gets every equality pattern of them: every partition of its slots (`s`, `t`,
-    `t2`, the base, whichever it has) into registers, with no block or one block register 31
-    (the zero register, or `sp` as the base). Every register slot of every form also takes
+    slots also gets every operand assignment of them, the one source of operands for both
+    these samples and the decoder's probes: every partition of its slots (`s`, `t`, `t2`, the
+    base, and both registers of each `casp` pair, whichever it has) into classes of equal
+    registers, each class at each of 0, an ordinary register, 30 and 31 (the zero register, or
+    `sp` as the base), distinct classes distinct, and for `casp` each again with either pair's
+    second register the successor of its first. Every register slot of every form also takes
     every value, 0 to 31, in an accepted sample (the other slots distinct registers below 31),
     `casp`'s pairs every valid pair. Each `casp` gets all 32 × 32 values of its compare pair
     with a valid new pair, of its new pair with a valid compare pair, each again with the
@@ -2744,12 +2747,10 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     checked in Lean with no tool. The field rule is derived from the forms' fields: a word in
     one of the forms' encoding classes whose fixed fields are no form's (a should-be-one `Rs` or
     `Rt2` not all ones, which `objdump` sometimes ignores, an opcode no form has, a `dmb`
-    option with no name, a `clrex` with `CRm` other than `1111`), each form's fields at every
-    value, and its fixed fields in pairs at every value, among the probes at every corner of
-    its operands: all 0, and the base an ordinary register or `sp` with the transfer registers
-    all 0, ordinary, `x30` or the zero register; and every value of every fixed field crossed
-    with every combination of the operands' corner values (each operand independently 0, an
-    ordinary register, 30 or 31). A probe that is legal by the same rules (some
+    option with no name, a `clrex` with `CRm` other than `1111`), every operand
+    assignment of each form (the samples' own) crossed with every value of each fixed field
+    and with every joint corruption of its reserved register fields (`Rs`, `Rt2` at every
+    combination of values other than 31) among the probes. A probe that is legal by the same rules (some
     form's fixed fields, no semantic refusal) the decoder must read as that form, also in Lean,
     so `objdump` calling it undefined or aborting on it proves nothing. Written out beside it
     are only the semantic refusals: a CONSTRAINED UNPREDICTABLE exclusive overlap and a `casp`

@@ -57,7 +57,8 @@ hexadecimal and negative spellings of logical immediates), and the checker
   sample's registers, `exclOverlap`): `as` must warn of each and, without `--fatal-warnings`,
   give the word of the sample's own fields (`exclusiveWord`), which the decoder must refuse.
 * **operand patterns**: every form of step 20.5 with register slots is sampled at every
-  equality pattern of them (`slotPatterns`) but `casp`, at every value of each slot
+  operand assignment of them (`slotAssignments`, `caspAssignments`: every equality pattern of
+  its slots, each class at 0, ordinary, 30 or 31), the probes' source too, at every value of each slot
   (`slotSample`), and `casp` at every sweep of `caspSweeps` (all 32 × 32 values of each pair with the
   other pair valid or `x30, xzr`, of both together, and every pair of invalid kinds, `pairKind`)
   at every base of `caspBases` (`x8` and `sp`), each required at each, and at every base. `gen` reads each sample's form (`Form.ofInstr`), pattern and slot values back
@@ -68,11 +69,9 @@ hexadecimal and negative spellings of logical immediates), and the checker
   feature list.
 * **probe words** (`probeWords`): the single-bit mutants of every distinct accepted word of
   step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
-  of its fixed fields jointly, and the same sweeps of each form's fixed fields at every corner of
-  its operands (`fixedFieldWords`, `corners`: `sp` and an ordinary base, transfer registers 0,
-  ordinary, 30 and the zero register), and every value of every fixed field crossed with every
-  combination of the operands' corner values 0, ordinary, 30 and 31 (`cornerProduct`). The
-  decoder must refuse each forbidden by its fields
+  of its fixed fields jointly, and every operand assignment of each form, the samples' own,
+  crossed with every value of each fixed field and every joint corruption of its reserved
+  register fields (`assignmentProbes`). The decoder must refuse each forbidden by its fields
   (`byDesignRefusal`, checked in `gen`, with no tool), and read each legal by its fields (some
   form's fixed fields, `formsOf`, and no semantic refusal) as that form, also with no tool; of
   the others, each that `objdump -M
@@ -982,19 +981,44 @@ def partitions : Nat → List (List Nat)
   | n + 1 => (partitions n).flatMap fun p =>
     (List.range (if p.isEmpty then 1 else p.foldl max 0 + 2)).map (p ++ [·])
 
-/-- Every equality pattern of `n` register slots: each partition of the slots, each block a
-distinct register (block `b` is register `b + 1`), or one block register 31 (the zero register,
-or `sp` in a base slot). -/
-def slotPatterns (n : Nat) : List (List Nat) :=
-  (partitions n).flatMap fun p =>
-    let k := p.foldl max 0 + 1
-    (none :: (List.range k).map some).map fun z =>
-      p.map fun b => if z == some b then 31 else b + 1
+/-- The corner values of a class of equal register slots: 0, an ordinary register, 30 and 31
+(the zero register, or `sp` as the base). `none` is the ordinary one. -/
+def cornerValues : List (Option Nat) := [some 0, none, some 30, some 31]
 
-/-- The Bell numbers B(0) to B(5), written out: how many partitions a set of that many slots
+/-- Every operand assignment of `n` register slots, the one source of the operands of step
+20.5's forms in both the samples and the probes: every equality pattern of the slots (each
+partition, `partitions`), each class of equal slots at each corner value (`cornerValues`), the
+classes distinct (so 0, 30 and 31 each go to at most one class; the ordinary class `c` is
+register `2 c + 4`, even, so a `casp` pair can start there). -/
+def slotAssignments (n : Nat) : List (List Nat) :=
+  (partitions n).flatMap fun p =>
+    let k := if p.isEmpty then 0 else p.foldl max 0 + 1
+    let classes := (List.range k).foldl (fun acc c => acc.flatMap fun vs =>
+      (cornerValues.filter fun v => v.isNone || !vs.contains v).map (vs ++ [·])) [[]]
+    classes.map fun vs => p.map fun b => (vs.getD b none).getD (2 * b + 4)
+
+-- Σ_j S(n, j) A(j), with A(j) = Σ_m C(3, m) j! / (j - m)! the class assignments of `j` classes.
+#guard (List.range 6).map (fun n => (slotAssignments n).length) == [1, 4, 17, 77, 372, 1915] &&
+  (List.range 6).all fun n => (slotAssignments n).eraseDups.length == (slotAssignments n).length
+
+/-- `casp`'s operand assignments: every one of `slotAssignments 5` (`s`, `s2`, `t`, `t2`, base),
+and each again with `s2` the register after `s`, `t2` the one after `t`, or both (a valid pair
+where the first is even and below 31), distinct. -/
+def caspAssignments : List (List Nat) := Id.run do
+  let mut seen : Std.HashSet (List Nat) := {}
+  let mut out : Array (List Nat) := #[]
+  for a in slotAssignments 5 do
+    if let [s, s2, t, t2, b] := a then
+      for (x, y) in [(false, false), (true, false), (false, true), (true, true)] do
+        if (x && s == 31) || (y && t == 31) then continue
+        let v := [s, if x then s + 1 else s2, t, if y then t + 1 else t2, b]
+        unless seen.contains v do seen := seen.insert v; out := out.push v
+  return out.toList
+
+/-- The Bell numbers B(0) to B(6), written out: how many partitions a set of that many slots
 has. -/
 def bell : Nat → Nat
-  | 0 => 1 | 1 => 1 | 2 => 2 | 3 => 5 | 4 => 15 | 5 => 52 | _ => 0
+  | 0 => 1 | 1 => 1 | 2 => 2 | 3 => 5 | 4 => 15 | 5 => 52 | 6 => 203 | _ => 0
 
 /-- Whether `r` is a restricted growth string of length `k`: it starts at block 0 and each
 entry is at most one more than every entry before it. -/
@@ -1121,19 +1145,19 @@ def genAtomic (m : Mode) : Gen Unit := do
     for _ in [0:count m 3] do
       let (s, t, t2, b) := (← liftG reg, ← liftG reg, ← liftG reg, ← liftG reg)
       emit' cls (mk s t t2 b)
-  -- Every equality pattern of each form's register slots (`slotPatterns`; `gen` checks that
-  -- each form has them all).
+  -- Every operand assignment of each form's register slots (`slotAssignments`; `gen` checks
+  -- that each form has them all).
   for mk in orderedOps ++ loadExclOps do
-    for p in slotPatterns 2 do
+    for p in slotAssignments 2 do
       if let [t, b] := p then emit' cls (mk t b)
   for mk in storeExclOps do
-    for p in slotPatterns 3 do
+    for p in slotAssignments 3 do
       if let [s, t, b] := p then emit' cls (mk s t b)
   for mk in loadPairOps do
-    for p in slotPatterns 3 do
+    for p in slotAssignments 3 do
       if let [t, t2, b] := p then emit' cls (mk t t2 b)
   for mk in storePairOps do
-    for p in slotPatterns 4 do
+    for p in slotAssignments 4 do
       if let [s, t, t2, b] := p then emit' cls (mk s t t2 b)
   -- Every value, 0 to 31, in each register slot (`slotValues`), the other slots distinct
   -- registers below 31 (`slotSample`; `gen` checks each form's slots).
@@ -1155,8 +1179,11 @@ def genAtomic (m : Mode) : Gen Unit := do
         if let [s, t, t2, b] := slotSample 4 j v then emit' cls (mk s t t2 b)
   let cls := "atomic memory operations, cas, casp"
   for mk in lseOps do
-    for p in slotPatterns 3 do
+    for p in slotAssignments 3 do
       if let [s, t, b] := p then emit' cls (mk s t b)
+  for mk in caspOps do
+    for p in caspAssignments do
+      if let [s, s2, t, t2, b] := p then emit' cls (mk s s2 t t2 b)
   for mk in lseOps do
     for j in [0:3] do
       for v in [0:32] do
@@ -2044,7 +2071,7 @@ def atomicClass (w : Nat) : Option String :=
 word in one of the forms' encoding classes (`atomicClass`) with no form's fixed fields
 (`formsOf`, derived from `Form.fields`: a fixed field off every form's value, such as a
 should-be-one field not all ones, an opcode no form has or a `dmb` option with no name; `gen`
-probes each form's fixed fields with each field at every value, `fixedFieldWords`);
+probes each form's fixed fields at every value at every operand assignment, `assignmentProbes`);
 and, written out, the Arm ARM's
 semantic refusals of a form's operand fields (`size 001000 o2 L o1 Rs o0 Rt2 Rn Rt`): a
 store-exclusive whose `Rs` is its `Rt`, its `Rt2` (a pair) or its `Rn` (not 31), a
@@ -2151,24 +2178,6 @@ def maxCrashes : Nat := 64
 word of every form but `casp`, whose valid space alone is 8192 words). -/
 def mutantCap : Nat := 1024
 
-/-- The corner operands of the field sweeps: every operand 0; and the base `Rn` an ordinary
-register (4) or `sp` (31), with the transfer registers (every other operand field) all 0, all
-ordinary distinct ones (1, 2, 3, in field order), all 30, or all 31 (the zero register). -/
-def corners : List (Nat × Option Nat) :=
-  (0, some 0) :: [4, 31].flatMap fun b => [some 0, none, some 30, some 31].map (b, ·)
-
-/-- A form's fixed fields (`Form.pattern`) with the operands of corner `c` (`corners`). -/
-def Form.template (f : Form) (c : Nat × Option Nat) : Nat := Id.run do
-  let mut w := f.pattern.2
-  let mut next := 1
-  for (name, lo, _, x) in f.fields do
-    if x.isSome then continue
-    if name == "Rn" then w := w ||| (c.1 <<< lo)
-    else
-      w := w ||| (c.2.getD next <<< lo)
-      next := next + 1
-  return w
-
 /-- Every value of every field of word `w` (`f`'s fields), the others kept, and, if `joint`,
 every value of every pair of `f`'s fixed fields jointly, the others kept. -/
 def fieldSweeps (f : Form) (w : Nat) (joint : Bool) : Array Nat := Id.run do
@@ -2187,46 +2196,77 @@ def fieldSweeps (f : Form) (w : Nat) (joint : Bool) : Array Nat := Id.run do
           for v' in [0:2 ^ wd'] do out := out.push (cleared ||| (v <<< lo) ||| (v' <<< lo'))
   return out
 
-/-- Each form's fixed-field words: the field sweeps (`fieldSweeps`) of its fixed fields with
-the operands of every corner (`corners`: `sp` and an ordinary base, transfer registers 0,
-ordinary, 30 and the zero register), `0xf8a0c000` (`ldapr`'s pattern with `Rs = 0`) and
-`0xc8df83ff` (`ldar xzr, [sp]` with `Rt2 = 0`) among them. Probes (`probeWords`), so the decoder
-must refuse each that is no form's, and read each that is a form's as that form. -/
-def fixedFieldWords (f : Form) : Array Nat :=
-  corners.foldl (fun acc c => acc ++ fieldSweeps f (f.template c) true) #[]
+/-- The operand field of each of a form's register slots (`slotRegs`' order), `none` for
+`casp`'s second registers, which have no field. -/
+def Form.slotFields : Form → List (Option String)
+  | .dmb _ | .clrex => []
+  | .ldar _ | .ldapr _ | .stlr _ | .ldxr _ | .ldaxr _ => [some "Rt", some "Rn"]
+  | .stxr _ | .stlxr _ | .atomic .. | .cas .. => [some "Rs", some "Rt", some "Rn"]
+  | .ldxp _ | .ldaxp _ => [some "Rt", some "Rt2", some "Rn"]
+  | .stxp _ | .stlxp _ => [some "Rs", some "Rt", some "Rt2", some "Rn"]
+  | .casp .. => [some "Rs", none, some "Rt", none, some "Rn"]
 
-/-- A form's fixed fields (`Form.pattern`) with its operand fields at every combination of
-corner values, each field independently 0, an ordinary register (its position among the
-operands, 1 to 4), 30 or 31 (the zero register, or `sp` as the base): `4 ^ k` words for `k`
-operand fields. -/
-def Form.operandCorners (f : Form) : List Nat :=
-  let ops := (f.fields.filter fun (_, _, _, x) => x.isNone).zipIdx
-  ops.foldl (fun ws ((_, lo, _, _), j) =>
-    ws.flatMap fun w => [0, j + 1, 30, 31].map fun v => w ||| (v <<< lo)) [f.pattern.2]
+-- Each form's slots name exactly its operand fields (`Form.fields`' `none` ones), once each.
+#guard Form.all.all fun f => f.slotFields.length == f.slots &&
+  (f.slotFields.filterMap id).mergeSort (· ≤ ·) ==
+    ((f.fields.filter fun (_, _, _, x) => x.isNone).map (·.1)).mergeSort (· ≤ ·)
 
-/-- Every value of every fixed field of each word of `Form.operandCorners`, the others kept: each
-fixed field at each value crossed with every combination of the operands' corner values
-(`0xc81f03e3`, `stxr wzr, x3, [sp]` with `Rt2 = 0`, among them). -/
-def cornerProduct (f : Form) : Array Nat := Id.run do
+/-- A form's word with its register slots `rs` (`slotRegs`' order) in their operand fields,
+from the Arm ARM's fields (`Form.fields`), not the encoder. -/
+def Form.operandWord (f : Form) (rs : List Nat) : Nat :=
+  (f.slotFields.zip rs).foldl (fun w (n, r) => match n with
+    | some n => match f.fields.find? (·.1 == n) with
+      | some (_, lo, _, _) => w ||| (r <<< lo)
+      | none => w
+    | none => w) f.pattern.2
+
+/-- A form's operand assignments (`slotAssignments`, `caspAssignments`), the samples' own. -/
+def Form.assignments (f : Form) : List (List Nat) :=
+  if f matches .casp .. then caspAssignments else slotAssignments f.slots
+
+/-- The probes of a form's operand assignments: the word of each assignment
+(`Form.operandWord`) with each fixed field at each of its values, the others kept, and with
+every set of two or more of its reserved register fields (fixed 5-bit `Rs`, `Rt2`, `Rt`) at
+every combination of their corrupt values (`0xc8c083df`, `ldar xzr, [x30]` with both `Rs` and
+`Rt2` 0, among them). Distinct. -/
+def assignmentProbes (f : Form) : Array Nat := Id.run do
+  let fixed := f.fields.filter fun (_, _, _, x) => x.isSome
+  let regs := (fixed.filter fun (n, _, wd, _) => wd == 5 && ["Rs", "Rt2", "Rt"].contains n).toArray
+  -- Every subset of two or more reserved register fields.
+  let subsets := (List.range (2 ^ regs.size)).filterMap fun m =>
+    let sub := (List.range regs.size).filter fun j => (m >>> j) % 2 == 1
+    if sub.length ≥ 2 then some (sub.map (regs[·]!)) else none
+  let mut seen : Std.HashSet Nat := {}
   let mut out : Array Nat := #[]
-  for w in f.operandCorners do
-    for (_, lo, wd, x) in f.fields do
-      if x.isNone then continue
+  let mut words : Std.HashSet Nat := {}
+  for rs in f.assignments do
+    let w := f.operandWord rs
+    if words.contains w then continue
+    words := words.insert w
+    for (_, lo, wd, _) in fixed do
       let cleared := w &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))
-      for v in [0:2 ^ wd] do out := out.push (cleared ||| (v <<< lo))
+      for v in [0:2 ^ wd] do
+        let m := cleared ||| (v <<< lo)
+        unless seen.contains m do seen := seen.insert m; out := out.push m
+    for sub in subsets do
+      let cleared := sub.foldl (fun c (_, lo, wd, _) => c &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))) w
+      let combos := sub.foldl (fun acc (_, lo, wd, x) => acc.flatMap fun c =>
+        ((List.range (2 ^ wd)).filter (some · != x)).map fun v => c ||| (v <<< lo)) [cleared]
+      for m in combos do
+        unless seen.contains m do seen := seen.insert m; out := out.push m
   return out
 
-#guard (cornerProduct (.stxr .x)).contains 0xc81f03e3 &&
-  (Form.all.all fun f => f.operandCorners.length == 4 ^ (f.fields.filter fun (_, _, _, x) => x.isNone).length)
-
-#guard (fixedFieldWords (.ldapr .x)).contains 0xf8a0c000 &&
-  (fixedFieldWords (.ldar .x)).contains 0xc8df83ff
+#guard (assignmentProbes (.ldar .x)).contains 0xc8c083df &&
+  (assignmentProbes (.ldar .x)).contains 0xc8df83ff &&
+  (assignmentProbes (.ldapr .x)).contains 0xf8a0c000 &&
+  (assignmentProbes (.stxr .x)).contains 0xc81f03e6
 
 /-- The probe words of the decoder: the single-bit mutants of the distinct accepted words of
 step 20.5's forms (at most `mutantCap` of each form) (each word with each of its 32 bits flipped), and every value of every field
 (`Form.fields`, all `2 ^ width`) of each form's word at base `x4` (`Form.toInstr`), the other
 fields kept, and every value of every pair of its fixed (non-operand) fields jointly; and each
-form's fixed-field words (`fixedFieldWords`). Distinct, in a fixed order. -/
+form's operand assignments, the samples' own, crossed with its fixed-field corruptions
+(`assignmentProbes`). Distinct, in a fixed order. -/
 def probeWords (is : Array Inst) : Array Nat := Id.run do
   let mut words : Std.HashSet Nat := {}
   let mut seen : Std.HashSet Nat := {}
@@ -2246,7 +2286,7 @@ def probeWords (is : Array Inst) : Array Nat := Id.run do
       let m := w ^^^ (1 <<< j)
       unless seen.contains m do seen := seen.insert m; out := out.push m
   for f in Form.all do
-    for m in fixedFieldWords f ++ cornerProduct f do
+    for m in assignmentProbes f do
       unless seen.contains m do seen := seen.insert m; out := out.push m
     -- (`gen` fails if the checker refuses `f.toInstr 4`.)
     let .ok a := checkInstr allFeatures (f.toInstr 4) | continue
@@ -2412,26 +2452,20 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- Each form's fixed-field words are among the probes (above), and the checker's word of each
   -- form has the form's fixed fields (`Form.pattern`).
   let mut nFixed := 0
-  let mut nProduct := 0
   let probeSet : Std.HashSet Nat := ms.foldl (·.insert ·) {}
   for f in Form.all do
-    -- Each form's sweeps at every corner (`corners`) are probes.
-    for c in corners do
-      let ws := fieldSweeps f (f.template c) true
-      nFixed := nFixed + ws.size
-      unless ws.all probeSet.contains do
-        IO.eprintln s!"FAIL: {reprStr f}: the field sweeps at corner {c} are not all probes"; fail := 1
-    let ws := cornerProduct f
-    nProduct := nProduct + ws.size
+    -- Each form's operand assignments crossed with its fixed-field corruptions are probes.
+    let ws := assignmentProbes f
+    nFixed := nFixed + ws.size
     unless ws.all probeSet.contains do
-      IO.eprintln s!"FAIL: {reprStr f}: its fixed fields crossed with the operands' corners are not all probes"; fail := 1
+      IO.eprintln s!"FAIL: {reprStr f}: its operand assignments crossed with its fixed-field corruptions are not all probes"; fail := 1
     let (m, v) := f.pattern
     match checkInstr allFeatures (f.toInstr 4) with
     | .ok a =>
       unless readLe a.bytes &&& m == v do
         IO.eprintln s!"FAIL: {reprStr f}: the checker's word {hexDigits (readLe a.bytes)} lacks the form's fixed fields"; fail := 1
     | .error e => IO.eprintln s!"FAIL: {reprStr f}: the checker refuses {Print.instr (f.toInstr 4)} ({e})"; fail := 1
-  IO.println s!"a64-encoding-oracle: the probes hold every form's fixed-field words ({nFixed} sweeps over {corners.length} corners of the operands: sp and an ordinary base, transfer registers 0, ordinary, 30 and the zero register; and {nProduct} of every fixed field at every value crossed with every combination of the operands' corners 0, ordinary, 30 and 31)"
+  IO.println s!"a64-encoding-oracle: the probes hold every form's operand assignments (every equality pattern of its register slots, each class at 0, ordinary, 30 or 31) crossed with every value of each fixed field and every joint corruption of its reserved register fields ({nFixed} words)"
   -- The classes small enough to check whole (`exhaustiveFailures`).
   let (exFails, exN) := exhaustiveFailures
   for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
@@ -2511,6 +2545,7 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
   -- (`slotValues`) in an accepted sample; and `casp` with all 32 × 32 values of each pair, the
   -- other a valid one. Each is read back from the samples' operands.
   let mut pats : Std.HashMap Form (Std.HashSet (List Nat × Option Nat)) := {}
+  let mut tuples : Std.HashMap Form (Std.HashSet (List Nat)) := {}
   let mut vals : Std.HashMap (Form × Nat) (Std.HashSet Nat) := {}
   -- `casp`'s samples, by form, pairs and base (for `caspSweeps`).
   let mut caspSeen : Std.HashSet (Form × Nat × Nat × Nat × Nat × Nat) := {}
@@ -2527,6 +2562,11 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       if rs.length != f.slots then
         IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: {rs.length} register slots, not {f.slots}"; fail := 1
       pats := pats.insert f ((pats.getD f {}).insert (patternOf rs))
+      tuples := tuples.insert f ((tuples.getD f {}).insert rs)
+      -- The probes' field packer (`Form.operandWord`) agrees with the encoder on each accepted one.
+      if let .ok a := i.check then
+        unless readLe a.bytes == f.operandWord rs do
+          IO.eprintln s!"FAIL: [i_{i.k}] {i.text}: the encoder's word {hexDigits (readLe a.bytes)}, not the fields' {hexDigits (f.operandWord rs)}"; fail := 1
       if i.accepted then
         for (v, j) in rs.zipIdx do vals := vals.insert (f, j) ((vals.getD (f, j) {}).insert v)
     if let some ((c, c2), (t, t2)) := caspPairsOf i.instr then
@@ -2568,8 +2608,16 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
             npat := npat + 1
             unless (kinds.getD (f, atSp) {}).contains (k, k') do
               IO.eprintln s!"FAIL: {reprStr f}: no sample with a compare pair {k} and a new pair {k'}, at {place}"; fail := 1
-    else if f.slots > 0 then
-      -- Independently of `slotPatterns`: the samples' partitions of the `k` slots must be all
+    if f.slots > 0 then
+      -- Every operand assignment (`slotAssignments`, `caspAssignments`), read back from the
+      -- samples' operands.
+      let want := if f matches .casp .. then caspAssignments else slotAssignments f.slots
+      let got := tuples.getD f {}
+      let n := (want.filter got.contains).length
+      npat := npat + n
+      unless n == want.length do
+        IO.eprintln s!"FAIL: {reprStr f}: {n} of the {want.length} operand assignments of its {f.slots} register slots"; fail := 1
+      -- Independently of the generator: the samples' partitions of the `k` slots must be all
       -- `bell k` of them, and their partitions with no block or one block register 31 all
       -- `bell (k + 1)` (a partition into `j` blocks has `j + 1` choices, and
       -- `Σ_j S(k, j) (j + 1) = B(k + 1)`).
