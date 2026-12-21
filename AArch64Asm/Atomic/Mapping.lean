@@ -113,8 +113,8 @@ inductive Line where
   | csel (d n m : Reg)
   /-- `cset wd, eq` -/
   | cset (d : Reg)
-  /-- `mov wd, #k` -/
-  | movk (d : Reg) (k : Nat)
+  /-- `mov wd, #1` (`one`) or `mov wd, #0` -/
+  | movFlag (d : Reg) (one : Bool)
   /-- `b l` -/
   | b (l : Lbl)
   /-- `b.cond l` -/
@@ -196,8 +196,8 @@ def armShape (k : Key) : Shape :=
     else
       [.ldr w (.x .Exp) (.x .E), .label .R, .ldx w a (.x .Obs) (.x .A), .cmp w (.x .Obs) (.x .Exp),
         .bcond .NE .F, .stx w r (.x .St) (.x .D) (.x .A),
-        .cbnz (.x .St) (if k.op = .casWeak then .F else .R), .movk (.x .Res) 1, .b .Z,
-        .label .F, .str w (.x .Obs) (.x .E), .movk (.x .Res) 0, .label .Z]
+        .cbnz (.x .St) (if k.op = .casWeak then .F else .R), .movFlag (.x .Res) true, .b .Z,
+        .label .F, .str w (.x .Obs) (.x .E), .movFlag (.x .Res) false, .label .Z]
 
 /-- The 16-byte update `Tmp := Res op V`. -/
 def rmwOps16 : RmwOp → Shape
@@ -386,7 +386,8 @@ def renderLine (ρ : RoleRegs) (L : Labels) : Line → Directive
   | .ccmp x y => ins (.CCMP_reg (reg .W64 (ρ.get x)) (reg .W64 (ρ.get y)) 0 .EQ)
   | .csel d n m => ins (.CSEL (reg .W64 (ρ.get d)) (reg .W64 (ρ.get n)) (reg .W64 (ρ.get m)) .EQ)
   | .cset d => ins (.CSINC (reg .W32 (ρ.get d)) (zr .W32) (zr .W32) .NE)
-  | .movk d k => ins (.MOVZ (reg .W32 (ρ.get d)) (.int64 (.ofNat k)) .LSL0)
+  | .movFlag d one =>
+    ins (.MOVZ (reg .W32 (ρ.get d)) (.int64 (.ofNat (if one then 1 else 0))) .LSL0)
   | .b l => ins (.B (.label (L l)))
   | .bcond c l => ins (.B_cond c (.label (L l)))
   | .cbnz st l => ins (.CBNZ (reg .W32 (ρ.get st)) (.label (L l)))
@@ -552,5 +553,248 @@ theorem lse_dst_real {p : Path} {s : InlineSpec} (h : s.ordersOk = true) :
   cases hn : s.narrow
   · rw [shape16_eq hn]; exact render_realOperands _ _ _
   · rw [shape_eq hn h]; exact render_realOperands _ _ _
+
+/-! ## Encodability -/
+
+/-- The register of an encoder number (`xregNum`'s inverse). -/
+def ofNum (n : Nat) : XReg :=
+  match n with
+  | 0 => .X0 | 1 => .X1 | 2 => .X2 | 3 => .X3 | 4 => .X4 | 5 => .X5 | 6 => .X6 | 7 => .X7
+  | 8 => .X8 | 9 => .X9 | 10 => .X10 | 11 => .X11 | 12 => .X12 | 13 => .X13 | 14 => .X14
+  | 15 => .X15 | 16 => .X16 | 17 => .X17 | 18 => .X18 | 19 => .X19 | 20 => .X20 | 21 => .X21
+  | 22 => .X22 | 23 => .X23 | 24 => .X24 | 25 => .X25 | 26 => .X26 | 27 => .X27 | 28 => .X28
+  | 29 => .X29 | _ => .X30
+
+theorem ofNum_xregNum (r : XReg) : ofNum (Encode.xregNum r) = r := by cases r <;> rfl
+
+theorem xregNum_eq_iff {r r' : XReg} : Encode.xregNum r = Encode.xregNum r' ↔ r = r' :=
+  ⟨fun h => by rw [← ofNum_xregNum r, h, ofNum_xregNum], fun h => h ▸ rfl⟩
+
+theorem xregNum_ne_31 (r : XReg) : (31 = Encode.xregNum r) = False :=
+  eq_false (Nat.ne_of_gt (Encode.xregNum_lt r))
+
+theorem one_le_widthBits (w : RegWidth) : (1 : Int) ≤ (Encode.widthBits w : Int) := by
+  cases w <;> decide
+
+theorem lsl_bne_ror : (ShiftType.LSL != ShiftType.ROR) = true := rfl
+
+/-- What a line's encoding needs of its registers: a store-exclusive's status register is
+neither its data nor its base, a pair load's halves differ, and `casp`'s pairs are even
+registers and the next ones. -/
+def Line.regsOk (ρ : RoleRegs) : Line → Prop
+  | .stx _ _ st t bs => ρ.get st ≠ ρ.get t ∧ ρ.get st ≠ ρ.get bs
+  | .ldxp _ (some lo) hi _ => ρ.get lo ≠ ρ.get hi
+  | .stxp _ st p bs => ρ.get st ≠ (ρ.pair p).lo ∧ ρ.get st ≠ (ρ.pair p).hi ∧ ρ.get st ≠ ρ.get bs
+  | .casp _ _ c n _ => (ρ.pair c).even = true ∧ (ρ.pair n).even = true
+  | .ldp p _ => (ρ.pair p).lo ≠ (ρ.pair p).hi
+  | _ => True
+
+set_option maxRecDepth 10000 in
+open Encode in
+/-- **Every printed instruction encodes** when its line's register conditions hold. -/
+theorem encode_renderLine {ρ : RoleRegs} {L : Labels} {l : Line} (h : l.regsOk ρ) {i : Instr}
+    (hi : renderLine ρ L l = .instr i) : ∃ f, encode i = .ok f := by
+  cases l <;> simp only [renderLine] at hi <;> (try split at hi) <;> (try split at hi) <;>
+    cases hi <;>
+    simp_all [lsl_bne_ror, xregNum_ne_31, one_le_widthBits, lin, bind, Except.bind, pure,
+      Except.pure, regSize, encode, encodeOp, storeExcl, storeExclPair, loadExclPair, Encode.casp,
+      pair, single, sgl, logicalShift, addSubShift, addSubExt, shiftAmount, moveWide, condCompare,
+      branchRel, relTarget, Value.ofConstExpr, constOf, inRange, require, reg, zr, baseOf, at0, sh,
+      zrNum, spNum, zrReg?, Line.regsOk, xregNum_eq_iff, Pair.even]
+
+/-! ## Feature requirements -/
+
+/-- The optional features a line needs: `ldapr` FEAT_LRCPC; the LSE operations, `cas` and
+`casp` FEAT_LSE. -/
+def Line.features : Line → List Feature
+  | .ldapr .. => [.rcpc]
+  | .amo .. | .cas .. | .casp .. => [.lse]
+  | _ => []
+
+/-- The line is a label (no bytes). -/
+def Line.isLabel : Line → Bool
+  | .label _ => true
+  | _ => false
+
+/-- **The features a shape needs.** -/
+def Shape.features (sh : Shape) : List Feature := sh.flatMap Line.features
+
+/-- **The byte offset of the first line that needs a feature**: 4 for each instruction line
+before it, 0 for a label. -/
+def Shape.firstFeatureByte : Shape → Option Nat
+  | [] => none
+  | l :: t =>
+    if l.isLabel then firstFeatureByte t
+    else if l.features.isEmpty then (firstFeatureByte t).map (· + 4) else some 0
+
+/-- The instructions of a block's code. -/
+def instrs (c : Code) : List Instr := c.filterMap fun | .instr i => some i | _ => none
+
+/-- The instruction needs an optional feature. -/
+def needsFeature (i : Instr) : Bool := !(features i).isEmpty
+
+/-- The byte offset of the first instruction satisfying `P` in code of instructions and labels
+(4 bytes an instruction, none a label). -/
+def byteOffsetOfFirst (P : Instr → Bool) : Code → Option Nat
+  | [] => none
+  | .instr i :: t => if P i then some 0 else (byteOffsetOfFirst P t).map (· + 4)
+  | _ :: t => byteOffsetOfFirst P t
+
+/-- A printed line is its label, or one instruction with the line's features. -/
+theorem renderLine_cases (ρ : RoleRegs) (L : Labels) (l : Line) :
+    (l.isLabel = true ∧ ∃ x, renderLine ρ L l = .label x) ∨
+      (l.isLabel = false ∧ ∃ i, renderLine ρ L l = .instr i ∧ features i = l.features) := by
+  cases l <;> simp only [renderLine] <;> (try split) <;> (try split) <;>
+    first
+    | exact Or.inl ⟨rfl, _, rfl⟩
+    | exact Or.inr ⟨rfl, _, rfl, rfl⟩
+
+/-- **The checker accepts a printed shape** exactly when it allows the shape's features, given
+the lines' register conditions. -/
+theorem render_checks {sh : Shape} {ρ : RoleRegs} (L : Labels) (fs : FeatureSet)
+    (h : ∀ l ∈ sh, l.regsOk ρ) :
+    (∀ i ∈ instrs (render sh ρ L), ∃ f, checkInstr fs i = .ok f) ↔ ∀ f ∈ sh.features, f ∈ fs := by
+  induction sh with
+  | nil => simp [instrs, render, Shape.features]
+  | cons l t ih =>
+    have ht := ih (fun l' hl' => h l' (List.mem_cons_of_mem _ hl'))
+    rcases renderLine_cases ρ L l with ⟨hl, x, hx⟩ | ⟨hl, i, hi, hf⟩
+    · have : l.features = [] := by cases l <;> simp_all [Line.isLabel, Line.features]
+      simpa [instrs, render, hx, Shape.features, this] using ht
+    · have he := encode_renderLine (h l (List.mem_cons_self ..)) hi
+      simp only [instrs, render, List.map_cons, hi, List.filterMap_cons, List.mem_cons,
+        forall_eq_or_imp, Shape.features, List.flatMap_cons, List.mem_append] at ht ⊢
+      rw [← hf]
+      constructor
+      · rintro ⟨⟨f, hc⟩, hrest⟩ g hg
+        rcases hg with hg | hg
+        · exact ((checkInstr_ok_iff fs i f).mp hc).2 g hg
+        · exact ht.mp hrest g hg
+      · intro hall
+        obtain ⟨f, hf'⟩ := he
+        exact ⟨⟨f, (checkInstr_ok_iff fs i f).mpr ⟨hf', fun g hg => hall g (.inl hg)⟩⟩,
+          ht.mpr fun g hg => hall g (.inr hg)⟩
+
+/-- **The first feature byte of a printed shape** is the shape's. -/
+theorem render_firstFeatureByte (sh : Shape) (ρ : RoleRegs) (L : Labels) :
+    byteOffsetOfFirst needsFeature (render sh ρ L) = sh.firstFeatureByte := by
+  induction sh with
+  | nil => rfl
+  | cons l t ih =>
+    rcases renderLine_cases ρ L l with ⟨hl, x, hx⟩ | ⟨hl, i, hi, hf⟩
+    · simp only [render, List.map_cons, hx, byteOffsetOfFirst, Shape.firstFeatureByte, hl,
+        ite_true]
+      exact ih
+    · simp only [render, List.map_cons, hi, byteOffsetOfFirst, Shape.firstFeatureByte, hl,
+        needsFeature, hf, Bool.false_eq_true, ite_false]
+      simp only [render] at ih
+      rw [ih]
+      cases l.features.isEmpty <;> rfl
+
+/-! ## Requests and their shapes -/
+
+/-- **The shape of a request** on a path: its key's. -/
+def shapeOf (p : Path) (s : InlineSpec) : Shape :=
+  if s.narrow then armShape (keyOf p s) else armShape16 (key16Of p s)
+
+/-- **Selection**, both sizes. -/
+theorem prog_eq {p : Path} {s : InlineSpec} (h : s.ordersOk = true) :
+    s.prog p = render (shapeOf p s) (rolesOf s) (labelsOf s) := by
+  unfold shapeOf
+  cases hn : s.narrow
+  · exact shape16_eq hn
+  · exact shape_eq hn h
+
+/-- The line puts no condition on its registers. -/
+def Line.free : Line → Bool
+  | .stx .. | .ldxp _ (some _) .. | .stxp .. | .casp .. | .ldp .. => false
+  | _ => true
+
+theorem Line.regsOk_of_free {ρ : RoleRegs} {l : Line} (h : l.free = true) : l.regsOk ρ := by
+  cases l with
+  | ldxp _ lo _ _ => cases lo <;> simp_all [Line.free, Line.regsOk]
+  | _ => simp_all [Line.free, Line.regsOk]
+
+/-- Loads, stores and fences put no condition on their registers. -/
+theorem free_of_access :
+    ∀ k ∈ roster, (k.op = .load ∨ k.op = .store ∨ k.op = .fence) → ∀ l ∈ armShape k, l.free := by
+  decide +kernel
+
+/-- The simplification set of `regsOk_of_valid`: the shape's register conditions, then the
+role registers' distinctness and the `casp` pairs' evenness. -/
+local macro "regs_simp" : tactic =>
+  `(tactic| (simp only [shapeOf, InlineSpec.narrow, keyOf, key16Of, rosterPath, Path.project,
+      Path.meet, Path.reads, armShape, armShape16, rmwOps, rmwOps16, caspLoop, movPair, cmpPair,
+      Line.regsOk, RoleRegs.get, rolesOf, List.mem_cons, List.mem_append, List.cons_append,
+      List.nil_append, forall_eq_or_imp, List.not_mem_nil, false_imp_iff, imp_self, implies_true,
+      and_true, true_and, Bool.and_true, Bool.true_and, Bool.not_true, Bool.not_false,
+      Bool.and_false, Bool.false_and, ite_true, ite_false, Bool.false_eq_true, reduceIte,
+      reduceCtorEq] <;>
+    simp [List.nodup_cons, Pair.regs, LseOp.of?, LseOp.prep] at * <;> grind))
+
+/-- A valid request's registers meet its shape's register conditions. -/
+theorem regsOk_of_valid {p : Path} {s : InlineSpec} (h : s.Valid p) :
+    ∀ l ∈ shapeOf p s, l.regsOk (rolesOf s) := by
+  have hfree : s.narrow = true → (keyOf p s).op = .load ∨ (keyOf p s).op = .store ∨
+      (keyOf p s).op = .fence → ∀ l ∈ shapeOf p s, l.regsOk (rolesOf s) := fun hn ho l hl => by
+    simp only [shapeOf, hn, ite_true] at hl
+    exact Line.regsOk_of_free
+      (free_of_access _ ((mem_roster _).mpr ((legal_keyOf p hn).trans h.1)) ho l hl)
+  obtain ⟨-, hr, -, hc⟩ := h
+  obtain ⟨lse, rcpc⟩ := p
+  simp only [InlineSpec.atomicRegs, InlineSpec.roles] at hr
+  cases s <;> simp only [InlineSpec.inputs, InlineSpec.outputs, InlineSpec.caspPairs] at hr hc
+  case load | store | fence => exact hfree rfl (by simp [keyOf])
+  case fetchOp w op o _ _ _ _ _ _ => cases lse <;> cases rcpc <;> cases op <;> regs_simp
+  case fetchOp16 op o _ _ _ _ _ _ _ => cases lse <;> cases rcpc <;> cases op <;> regs_simp
+  case compareExchange _ weak _ _ _ _ _ _ _ _ _ _ _ _ =>
+    cases lse <;> cases rcpc <;> cases weak <;> regs_simp
+  case compareExchange16 weak _ _ _ _ _ _ _ _ _ _ _ _ =>
+    cases lse <;> cases rcpc <;> cases weak <;> regs_simp
+  all_goals cases lse <;> cases rcpc <;> regs_simp
+
+/-! ## The checker -/
+
+/-- **The checker accepts a valid block's code** exactly when it allows the features of the
+block's shape. -/
+theorem checks_iff {p : Path} {s : InlineSpec} (h : s.Valid p) (fs : FeatureSet) :
+    (∀ i ∈ instrs (s.prog p), ∃ f, checkInstr fs i = .ok f) ↔
+      ∀ f ∈ (shapeOf p s).features, f ∈ fs := by
+  rw [prog_eq h.1]
+  exact render_checks _ fs (regsOk_of_valid h)
+
+/-- A roster key's shape needs only features of the key's path. -/
+theorem features_sub_path :
+    (∀ k ∈ roster, ∀ f ∈ (armShape k).features, f ∈ k.path.features) ∧
+      ∀ k ∈ roster16, ∀ f ∈ (armShape16 k).features, f ∈ k.path.features := by
+  decide +kernel
+
+/-- A request's key path has only features of its path. -/
+theorem rosterPath_features (p : Path) (s : InlineSpec) :
+    ∀ f ∈ (rosterPath p s).features, f ∈ p.features := by
+  obtain ⟨l, r⟩ := p
+  cases s <;> cases l <;> cases r <;>
+    simp [rosterPath, Path.project, Path.meet, Path.reads, InlineSpec.narrow, Path.features] <;>
+    split <;> simp
+
+/-- **Checker acceptance**: a valid block's code passes the instruction checker with its path's
+features enabled. -/
+theorem accepted_checks {p : Path} {s : InlineSpec} (h : s.Valid p) :
+    ∀ i ∈ instrs (s.prog p), ∃ f, checkInstr p.features i = .ok f := by
+  refine (checks_iff h p.features).mpr fun f hf => ?_
+  unfold shapeOf at hf
+  cases hn : s.narrow <;> simp only [hn, ite_true, Bool.false_eq_true, ite_false] at hf
+  · have hk : key16Of p s ∈ roster16 := (mem_roster16 _).mpr ((legal16_key16Of p hn).trans h.1)
+    have hpath : (key16Of p s).path = rosterPath p s := by cases s <;> rfl
+    exact rosterPath_features p s f (hpath ▸ features_sub_path.2 _ hk f hf)
+  · have hk : keyOf p s ∈ roster := (mem_roster _).mpr ((legal_keyOf p hn).trans h.1)
+    have hpath : (keyOf p s).path = rosterPath p s := by cases s <;> rfl
+    exact rosterPath_features p s f (hpath ▸ features_sub_path.1 _ hk f hf)
+
+/-- **The first feature instruction's byte offset** in a block's code is its shape's. -/
+theorem firstFeatureByte_eq {p : Path} {s : InlineSpec} (h : s.ordersOk = true) :
+    byteOffsetOfFirst needsFeature (s.prog p) = (shapeOf p s).firstFeatureByte := by
+  rw [prog_eq h]
+  exact render_firstFeatureByte _ _ _
 
 end AArch64Asm.Atomic.Mapping
