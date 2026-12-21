@@ -29,7 +29,7 @@ step lemmas (`AArch64Asm.Step`, `Atomic/Retry.lean`), shared by the straight-lin
 * each equation as a step of a plain run (`Step.ldrW`, ...) and, for the store-exclusive and
   `opIns`, of a budgeted segment (`SegStep.stxW`, `SegStep.opIns`; the others through
   `SegStep.dnext`, `djump` and `dcond`);
-* the contracts' ghosts and predicates (`CellG`, `CasG`, `ObjOk`, `CasResult`,
+* the contracts' ghosts and predicates (`CellG`, `CasG`, `ObjOk`, `SlotUntagged`, `CasResult`,
   `CasResultWeak`, and the narrow postconditions), indexed by Kraken's `MemWidth`.
 -/
 
@@ -1006,19 +1006,31 @@ depend on its path. -/
 def ObjOk (w : MemWidth) (A : BitVec 64) (s : MachineData) : Prop :=
   tagged A = false ∧ Aligned A w.bytes ∧ Known s A w.bytes
 
-/-- **A load's or store's precondition**: the object at `A` is aligned and holds `g.v`, separately
-from `g.F`. -/
+/-- **The span is untagged**: the `n` bytes at `A` lie below `2 ^ 56`, without wrapping. Kraken
+keeps cells at distinct 64-bit addresses apart, and accesses a tagged address as that whole
+address, but under Top Byte Ignore a tagged address names the bytes of the untagged address
+below it, which may be another cell's: so, as for libatomic's buffers (`LibSpec.BuffersOk`),
+the separation a precondition states holds on the hardware only for untagged spans. For a
+naturally aligned `A` it amounts to `tagged A = false`. -/
+def SlotUntagged (A : BitVec 64) (n : Nat) : Prop := A.toNat + n ≤ 2 ^ 56
+
+instance (A : BitVec 64) (n : Nat) : Decidable (SlotUntagged A n) :=
+  inferInstanceAs (Decidable (_ ≤ _))
+
+/-- **A load's or store's precondition**: the object at `A` is untagged, aligned, and holds `g.v`,
+separately from `g.F`. -/
 def CellG.Holds {w : MemWidth} (g : CellG w) (A : BitVec 64) (s : MachineData) : Prop :=
-  Aligned A w.bytes ∧ (s.dmem =⋆ Cell w A g.v ⋆ g.F)
+  tagged A = false ∧ Aligned A w.bytes ∧ (s.dmem =⋆ Cell w A g.v ⋆ g.F)
 
 /-- **An exchange's or fetch-op's precondition**: `ObjOk`, and the object holds `g.v`. -/
 def CellG.HoldsX {w : MemWidth} (g : CellG w) (A : BitVec 64) (s : MachineData) : Prop :=
   ObjOk w A s ∧ (s.dmem =⋆ Cell w A g.v ⋆ g.F)
 
 /-- **A compare-exchange's precondition**: `ObjOk` of the object, which holds `g.cur`, and the
-expected slot at `E` holds `g.exp`, separately from each other and from `g.F`. -/
+expected slot at `E`, its span untagged (`SlotUntagged`) though not necessarily aligned, holds
+`g.exp`, separately from each other and from `g.F`. -/
 def CasG.Holds {w : MemWidth} (g : CasG w) (A E : BitVec 64) (s : MachineData) : Prop :=
-  ObjOk w A s ∧ (s.dmem =⋆ Cell w A g.cur ⋆ Cell w E g.exp ⋆ g.F)
+  ObjOk w A s ∧ SlotUntagged E w.bytes ∧ (s.dmem =⋆ Cell w A g.cur ⋆ Cell w E g.exp ⋆ g.F)
 
 /-- **The outcome of a strong compare-exchange** on the object `cur` with the expected value
 `exp` and the desired value `des`: on success (`exp = cur`) the object gets `des` and the
