@@ -62,7 +62,11 @@
    between barriers, each thread making a round's calls (a compare-exchange: successes) in whole
    rounds, rounded up to at least M; thread 0 writes each round's initial value and reads its
    final one. Each call is stamped just before and just after it from one seq_cst counter, the
-   race's clock. Each round's calls must form one history from the initial value to the final one
+   race's clock. The recorder is checked first: each thread's log has exactly the calls it
+   counted, every call's stamps are in order, and all of them are the clock's sequence 0 to
+   2N - 1 (N calls), the clock ending at 2N; and, before the race, a live handoff through the same
+   recorder (thread 1's update released only once thread 0's is complete) must show thread 1's
+   call stamped after thread 0's and form one history. Each round's calls must form one history from the initial value to the final one
    (linearizability): an order of all of them, each thread's in its program order and each call
    after every call that completed (its stamp after) before it was invoked (its stamp before), in
    which each call returned the object as the calls before it left it and applied exactly its own
@@ -138,8 +142,10 @@ static int hw_lse, hw_rcpc;
    seeing, in its first value of each round, thread 1's second lane bit updated and its first
    not), `otherlanes` (every OR or AND value showing the other threads' lanes as they started the
    round), `stale` (a compare-exchange race's round 0 replaced by a failure observing a value
-   overwritten before it was invoked) and `casskip` (a compare-exchange race thread moving on
-   to its next update after a failed attempt). */
+   overwritten before it was invoked), `casskip` (a compare-exchange race thread moving on
+   to its next update after a failed attempt), `dropfail` (a failed attempt counted but not
+   logged), `samestamp` (a call's completion stamp its invocation's) and `ownclock` (each
+   handoff thread stamping from a clock of its own). */
 static const char *selftest = "";
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
@@ -481,6 +487,7 @@ struct rctx {
   int nlog, cap;
   int *rstart;                   /* the index in log of each round's first call, and the end */
   uint64_t *clk;                 /* the race's clock */
+  int *hflag;                    /* the handoff: thread 0's call is complete */
   uint64_t *fins;                /* read-modify-write: the object at the end of each round (thread 0);
                                     load and store: the object after the race (thread 0) */
 };
@@ -515,6 +522,8 @@ static void pin(int t) {
   sched_setaffinity(0, sizeof s, &s);
 }
 
+/* The race's clock: one seq_cst counter every thread increments around each call (the
+   `ownclock` self-test gives each thread a counter of its own). */
 static uint64_t stamp(struct rctx *c) { return __atomic_fetch_add(c->clk, 1, __ATOMIC_SEQ_CST); }
 static void logc(struct rctx *c, uint64_t a, uint64_t e, uint64_t old, int ok, uint64_t inv, uint64_t res) {
   if (c->nlog == c->cap) {
@@ -531,6 +540,52 @@ static uint64_t lanes(int t, int n) {
   uint64_t l = 0;
   for (int b = t; b < 8 * n; b += 4) l |= 1ull << b;
   return l;
+}
+
+/* One read-modify-write update of thread C's, with operand A (INIT: the round's initial value;
+   I: the call's index in the round), through the recorder: each call stamped before and after
+   and logged (a compare-exchange: an increment loop, each attempt). The self-tests (run.sh's
+   controls): `orlane`, thread 0's first value of each round with thread 1's second lane bit
+   updated and its first not; `otherlanes`, every value with every other thread's lanes as they
+   started the round; `casskip`, a compare-exchange moving on after a failed attempt;
+   `dropfail`, a failed attempt counted but not logged; `samestamp`, a call's completion stamp
+   its invocation's. */
+static void rmw1(struct rctx *c, unsigned char *slot, uint64_t a, uint64_t init, int i) {
+  const struct arow *r = c->r;
+  const int n = r->size;
+  const uint64_t m = maskof(n);
+  uint64_t res;
+  if (r->op != CAS) {
+    const uint64_t t0 = stamp(c);
+    call1(r, c->obj, slot, a, &res); c->calls++;
+    const uint64_t t1 = strcmp(selftest, "samestamp") ? stamp(c) : t0;
+    if (r->op == FETCH && (r->rmw == OR || r->rmw == AND)) {
+      if (i == 0 && c->t == 0 && !strcmp(selftest, "orlane")) res = r->rmw == OR ? (res | 0x20) & ~2ull : (res & ~0x20ull) | 2;
+      if (!strcmp(selftest, "otherlanes")) res = (res & lanes(c->t, n)) | (init & ~lanes(c->t, n));
+    }
+    logc(c, a, 0, res, 0, t0, t1);
+    return;
+  }
+  uint64_t e = rd(c->obj, n);
+  for (;;) {
+    const uint64_t d = (e + a) & m;
+    wr(slot, n, e);
+    const uint64_t t0 = stamp(c);
+    call1(r, c->obj, slot, d, &res); c->calls++;
+    const uint64_t t1 = strcmp(selftest, "samestamp") ? stamp(c) : t0;
+    if (res == 1) { logc(c, d, e, e, 1, t0, t1); return; }
+    /* A compare-exchange's result is exactly 0 or 1, and a strong one fails only on a mismatch:
+       either failure stops the thread (it could loop forever). */
+    if (res != 0) { TFAIL("[claim race.cas-result] thread %d: a compare-exchange returned %#llx, not 0 or 1", c->t, (unsigned long long)res); return; }
+    const uint64_t obs = rd(slot, n);
+    if (strcmp(selftest, "dropfail")) logc(c, d, e, obs, 0, t0, t1);
+    if (!r->weak && obs == e) {
+      TFAIL("[claim race.cas-strong] a strong compare-exchange failed with the expected value %#llx observed", (unsigned long long)e);
+      return;
+    }
+    if (!strcmp(selftest, "casskip")) return;
+    e = obs;
+  }
 }
 
 static void *racer(void *arg) {
@@ -552,42 +607,7 @@ static void *racer(void *arg) {
       pthread_barrier_wait(c->bar);
       c->rstart[rd_] = c->nlog;
       for (int i = 0; i < c->xr && !c->err[0]; i++) {
-        const uint64_t a = c->opv[rd_ * c->xr + i];
-        if (r->op != CAS) {
-          const uint64_t t0 = stamp(c);
-          call1(r, c->obj, slot, a, &res); c->calls++;
-          const uint64_t t1 = stamp(c);
-          /* The self-tests (run.sh's controls): `orlane`, thread 0's first value of each round
-             with thread 1's second lane bit updated and its first not; `otherlanes`, every value
-             with every other thread's lanes as they started the round. */
-          if (r->op == FETCH && (r->rmw == OR || r->rmw == AND)) {
-            if (i == 0 && c->t == 0 && !strcmp(selftest, "orlane")) res = r->rmw == OR ? (res | 0x20) & ~2ull : (res & ~0x20ull) | 2;
-            if (!strcmp(selftest, "otherlanes")) res = (res & lanes(c->t, n)) | (c->inits[rd_] & ~lanes(c->t, n));
-          }
-          logc(c, a, 0, res, 0, t0, t1);
-          continue;
-        }
-        uint64_t e = rd(c->obj, n);
-        for (;;) {
-          const uint64_t d = (e + a) & m;
-          wr(slot, n, e);
-          const uint64_t t0 = stamp(c);
-          call1(r, c->obj, slot, d, &res); c->calls++;
-          const uint64_t t1 = stamp(c);
-          if (res == 1) { logc(c, d, e, e, 1, t0, t1); break; }
-          /* A compare-exchange's result is exactly 0 or 1, and a strong one fails only on a
-             mismatch: either failure stops the thread (it could loop forever). */
-          if (res != 0) { TFAIL("[claim race.cas-result] thread %d: a compare-exchange returned %#llx, not 0 or 1", c->t, (unsigned long long)res); break; }
-          const uint64_t obs = rd(slot, n);
-          logc(c, d, e, obs, 0, t0, t1);
-          if (!r->weak && obs == e) {
-            TFAIL("[claim race.cas-strong] a strong compare-exchange failed with the expected value %#llx observed", (unsigned long long)e);
-            break;
-          }
-          /* (The `casskip` self-test moves on to the next update after a failed attempt.) */
-          if (!strcmp(selftest, "casskip")) break;
-          e = obs;
-        }
+        rmw1(c, slot, c->opv[rd_ * c->xr + i], c->inits[rd_], i);
       }
       pthread_barrier_wait(c->bar);
       if (c->t == 0) c->fins[rd_] = rd(c->obj, n);
@@ -753,12 +773,121 @@ static int history(struct hist *h, uint64_t x0, uint64_t fin) {
   return found;
 }
 
+/* history() over one round's calls Q (LEN each). */
+static int hist_ok(const struct arow *r, const struct rcall *const q[4], const int len[4], uint64_t x0, uint64_t fin) {
+  struct hist h;
+  memset(&h, 0, sizeof h);
+  h.r = r;
+  h.bestd = -1;
+  for (int t = 0; t < 4; t++) { h.q[t] = q[t]; h.len[t] = len[t]; }
+  const int ok = history(&h, x0, fin);
+  free(h.seen); free(h.used);
+  return ok;
+}
+
 static const struct arow *find(const char *id) {
   for (int i = 0; i < ATOMICS_NROWS; i++) if (!strcmp(atomics_rows[i].id, id)) return &atomics_rows[i];
   return NULL;
 }
 
 static const char *pathname(int p) { return p == BASELINE ? "baseline" : p == RCPC ? "rcpc" : "lse"; }
+
+/* The recorder's own checks, over NT threads' traces C and their clock's final value CLK: each
+   thread's log covers exactly the calls it counted (race.record), and the stamps are the clock's
+   sequence: each call's invocation stamp below its completion stamp, all 2N of them (N calls)
+   exactly 0 to 2N - 1, each once, and the clock ending at 2N (race.stamps). WHAT names the run. */
+static int cmpu64(const void *a, const void *b) {
+  const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return x < y ? -1 : x > y;
+}
+static int trace_check(const struct rctx *c, int nt, uint64_t clk, const char *what, char *buf, size_t bl) {
+  long total = 0;
+  for (int t = 0; t < nt; t++) {
+    if (c[t].nlog != c[t].calls) {
+      snprintf(buf, bl, "[claim race.record] %s: thread %d logged %d calls, but made %ld", what, t, c[t].nlog, c[t].calls);
+      return 1;
+    }
+    total += c[t].nlog;
+  }
+  uint64_t *all = malloc(((size_t)total * 2 + 1) * sizeof *all);
+  if (!all) { fprintf(stderr, "driver: [harness] out of memory\n"); exit(2); }
+  size_t k = 0;
+  int bad = 0;
+  for (int t = 0; t < nt && !bad; t++)
+    for (int j = 0; j < c[t].nlog && !bad; j++) {
+      const struct rcall *x = &c[t].log[j];
+      if (x->inv >= x->res) {
+        snprintf(buf, bl, "[claim race.stamps] %s: thread %d's call %d is stamped %llu to %llu, not in order", what, t, j,
+                 (unsigned long long)x->inv, (unsigned long long)x->res);
+        bad = 1;
+      }
+      all[k++] = x->inv; all[k++] = x->res;
+    }
+  if (!bad) {
+    qsort(all, k, sizeof *all, cmpu64);
+    for (size_t i = 0; i < k && !bad; i++)
+      if (all[i] != i) {
+        snprintf(buf, bl, "[claim race.stamps] %s: the stamps are not one clock's 0 to %zu (the %zu-th is %llu)", what, k - 1, i,
+                 (unsigned long long)all[i]);
+        bad = 1;
+      }
+    if (!bad && clk != k) {
+      snprintf(buf, bl, "[claim race.stamps] %s: the clock ended at %llu, not %zu (twice the calls)", what, (unsigned long long)clk, k);
+      bad = 1;
+    }
+  }
+  free(all);
+  return bad;
+}
+
+/* The handoff: thread 0 makes one update (its first operand of round 0) from round 0's initial
+   value, and thread 1, released only once thread 0's call is complete (a flag, release and
+   acquire), makes its own, both through the race's recorder. */
+static void *handoff_thr(void *arg) {
+  struct rctx *c = arg;
+  pin(c->t);
+  _Alignas(16) unsigned char slot[16];
+  if (c->t == 1) while (!__atomic_load_n(c->hflag, __ATOMIC_ACQUIRE)) {}
+  rmw1(c, slot, c->opv[0], c->inits[0], 0);
+  if (c->t == 0) __atomic_store_n(c->hflag, 1, __ATOMIC_RELEASE);
+  return 0;
+}
+/* The handoff run and its checks: thread 1's first call stamped after thread 0's last
+   (race.handoff), the recorder's checks (above), and its calls one history. */
+static int handoff(const struct arow *r, unsigned char *obj, uint64_t *const opv[4], const uint64_t *inits, char *buf, size_t bl) {
+  struct rctx c[2];
+  pthread_t th[2];
+  int flag = 0;
+  _Alignas(64) static uint64_t clk, own[2];
+  clk = own[0] = own[1] = 0;
+  wr(obj, r->size, inits[0]);
+  for (int t = 0; t < 2; t++) {
+    memset(&c[t], 0, sizeof c[t]);
+    c[t].r = r; c[t].t = t; c[t].obj = obj; c[t].opv = opv[t]; c[t].inits = inits; c[t].hflag = &flag;
+    c[t].clk = strcmp(selftest, "ownclock") ? &clk : &own[t];
+  }
+  for (int t = 0; t < 2; t++) pthread_create(&th[t], NULL, handoff_thr, &c[t]);
+  for (int t = 0; t < 2; t++) pthread_join(th[t], NULL);
+  int bad = 0;
+  for (int t = 0; t < 2 && !bad; t++) if (c[t].err[0]) { snprintf(buf, bl, "%s", c[t].err); bad = 1; }   /* [relay] tagged by TFAIL */
+  if (!bad && c[0].nlog && c[1].nlog && c[1].log[0].inv <= c[0].log[c[0].nlog - 1].res) {
+    snprintf(buf, bl, "[claim race.handoff] thread 1's first call, invoked after thread 0's completed, is stamped %llu, not after %llu",
+             (unsigned long long)c[1].log[0].inv, (unsigned long long)c[0].log[c[0].nlog - 1].res);
+    bad = 1;
+  }
+  if (!bad && trace_check(c, 2, strcmp(selftest, "ownclock") ? clk : own[0] + own[1], "the handoff", buf, bl)) bad = 1;
+  if (!bad) {
+    const struct rcall *q[4] = {c[0].log, c[1].log, NULL, NULL};
+    const int len[4] = {c[0].nlog, c[1].nlog, 0, 0};
+    if (hist_ok(r, q, len, inits[0], rd(obj, r->size)) != 1) {
+      snprintf(buf, bl, "[claim race.history] the handoff: no history from %#llx to %#llx", (unsigned long long)inits[0],
+               (unsigned long long)rd(obj, r->size));
+      bad = 1;
+    }
+  }
+  free(c[0].log); free(c[1].log);
+  return bad;
+}
 
 static long race_ok[4];                    /* a compare-exchange race's successes per thread */
 static long race_calls[4], race_sync[4];   /* the last race1's block calls per thread, in the race
@@ -807,7 +936,9 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
   struct rctx c[4];
   pthread_t th[4];
   _Alignas(64) static uint64_t clk;
-  clk = 1;
+  clk = 0;
+  char hbuf[400];
+  const int hbad = rmw && handoff(r, obj, opv, inits, hbuf, sizeof hbuf);
   for (int t = 0; t < 4; t++) {
     memset(&c[t], 0, sizeof c[t]);
     c[t].clk = &clk;
@@ -827,6 +958,9 @@ static const char *race1(const struct arow *r, int M, char *buf, size_t bl) {
     RFAIL("[claim race.store] final %#llx is no writer's pattern (%#llx, %#llx)", (unsigned long long)fins[0],
           (unsigned long long)pat(1, m), (unsigned long long)pat(2, m));
   for (int t = 0; t < 4 && !res; t++) if (c[t].err[0]) RFAIL("%s", c[t].err);   /* [relay] tagged by TFAIL */
+  /* The handoff's verdict, then the race's own trace (the recorder's checks). */
+  if (!res && hbad) RFAIL("%s", hbuf);   /* [relay] tagged by handoff() */
+  if (!res && rmw && trace_check(c, 4, clk, "the race", buf, bl)) res = buf;
   for (int t = 0; t < 4; t++) { race_calls[t] = c[t].calls; race_sync[t] = c[t].sync; race_ok[t] = 0; }
   uint64_t fin = rd(obj, n);
   /* A compare-exchange race's successes, counted from each thread's record of its attempts,

@@ -344,6 +344,12 @@ for seed in "${seeds[@]}"; do
     # self-tests).
     LXA_ATOMICS_SELFTEST=stale sdrive race-cas-stale race $k8 race $k8
     LXA_ATOMICS_SELFTEST=casskip sdrive race-cas-skip race $k8 race $k8
+    # The recorder's controls (the driver's self-tests): a compare-exchange race's failed attempts
+    # counted but not logged, every call's completion stamped with its invocation stamp, and each
+    # handoff thread stamping from a clock of its own (its handoff then looks concurrent).
+    LXA_ATOMICS_SELFTEST=dropfail sdrive race-cas-dropfail race $k8 race $k8
+    LXA_ATOMICS_SELFTEST=samestamp sdrive race-samestamp race $e8 race $e8
+    LXA_ATOMICS_SELFTEST=ownclock sdrive race-ownclock race $e8 race $e8
     st8=store.8.relaxed.-.baseline ld8=load.8.relaxed.-.baseline
     mutant race-store-drops atomics.s $st8 'd/^\tstr x/1' && expect race-store-drops race $ref $st8 race $st8
     mutant race-load-zero atomics.s $ld8 's/^\tldr (x\d+), \[x\d+\]$/\tmovz \1, #0, lsl #0/1' &&

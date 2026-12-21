@@ -39,9 +39,12 @@
 # two live roles never share a register, an instruction that does not name a live role never
 # writes its register (so no instruction clobbers the base, the loaded value or a result), no
 # role is x30, and the status register is neither the store's data nor its base. The external
-# roles must be the call interface's registers (gcc.interface): ours the generator's call table's
-# (atomics_table.h), GCC's AAPCS64's (x0 the object, x1 the operand or the expected slot, x2 the
-# desired value, the result in x0). Then both
+# roles must be the call interface's registers (gcc.interface), the roles a row needs coming from
+# its operation, not the table: ours the generator's call table's (atomics_table.h; each needed
+# role a register, every other -1), GCC's AAPCS64's (x0 the object, x1 the operand or the
+# expected slot, x2 the desired value, the result in x0), and a GCC peer, a leaf with no save or
+# restore, writes none of the callee-saved x19-x29, x30 and sp. Every template reads exactly its
+# operation's inputs (checked when compare.sh starts). Then both
 # sides' access sequences must be equal (gcc.sequence): every load, store (exclusive, ordered,
 # LSE or plain) and barrier in program order, as its mnemonic, a barrier with its operand (dmb
 # ish against ishld). Each row gives a ledger line
@@ -62,7 +65,8 @@
 # relocation (at a word or overlapping one) or instruction no template has; break a register
 # role at any position (the weak status slot, the compare's operands, the writeback's base, the
 # store's data), or bind it to another register than the interface's (ours swapping the object
-# and the expected slot, a GCC peer taking its pointer in x1); count an 8-byte relocation's
+# and the expected slot, a GCC peer taking its pointer in x1), drop a role the operation needs
+# from the table or give it one the operation has not, or have a GCC peer write x19; count an 8-byte relocation's
 # eight bytes (GOTREL64) and refuse an unknown type; give a row another operation's loop; put a
 # function in a data section; or
 # remove a function or a GCC peer, or put a peer in two objects or the wrong one. The join must also refuse a mutant's ledger cut after its row, and one in which
@@ -255,11 +259,21 @@ def gcc_iface(op):
     if op.startswith('cas'): return {'P': '0', 'E': '1', 'D': '2', 'R': '0'}
     return {'P': '0', 'V': '1', 'O': '0'}
 
+# Every template reads exactly the inputs its operation's interface passes, so a matched
+# function reads no register the call leaves unset.
+for op, ts in TEMPLATES.items():
+    for name, lines in ts.items():
+        got = set(re.findall(r'(?:[wx]|\{W\})([A-Z])(?![a-z])', ' '.join(lines))) & INPUTS
+        if got != set(gcc_iface(op)) & INPUTS:
+            sys.exit(f'compare: [harness] the {op} template {name} reads {sorted(got)}, not its interface\'s inputs')
+
 ENTRY = re.compile(r'\s*\{"([^"]+)", \w+, \w+, \w+, (?:-?\d+, ){7}(-?\d+), (-?\d+), (-?\d+), (-?\d+),')
 
 def our_ifaces(table):
-    """atomics_table.h -> {row id: its interface}: ra the object, re the expected slot, rv the
-    operand (a compare-exchange's desired value), rr the result (-1: none)."""
+    """atomics_table.h -> {row id: its interface, or why the table's entry is not one}: ra the
+    object, re the expected slot, rv the operand (a compare-exchange's desired value), rr the
+    result. The roles a row's operation has (gcc_iface's, by the operation, not the table) must
+    each have a register, and the others none (-1)."""
     out = {}
     for line in open(table):
         m = ENTRY.match(line)
@@ -267,14 +281,24 @@ def our_ifaces(table):
         op = m.group(1).split('.')[0]
         ra, re_, rv, rr = m.group(2, 3, 4, 5)
         f = {'P': ra, 'E': re_, 'D' if op.startswith('cas') else 'V': rv, 'R' if op.startswith('cas') else 'O': rr}
-        out[m.group(1)] = {k: v for k, v in f.items() if v != '-1'}
+        need = gcc_iface(op)
+        bad = [f'no register for {k}' for k in need if f[k] == '-1'] + \
+              [f'{k} in x{v}, which a {op} has not' for k, v in f.items() if k not in need and v != '-1']
+        out[m.group(1)] = f'[claim gcc.interface] the call table gives {"; ".join(bad)}' if bad else {k: f[k] for k in need}
     return out
 
-def shape(mine, r, iface):
+# The registers AAPCS64 has a callee preserve (x19-x29, the frame and link registers, sp): a
+# GCC peer, a leaf with no save and restore in any template, writes none of them.
+CALLEE = {f'x{i}' for i in range(19, 31)} | {'sp'}
+
+def shape(mine, r, iface, aapcs=False):
     """Row R's function MINE against its operation's templates, its external roles bound to
-    IFACE: None, or why not (claimed)."""
+    IFACE (AAPCS: GCC's, whose callee-saved registers it must not write): None, or why not
+    (claimed)."""
     for i, x in enumerate(mine):
         if x['reloc']: return f'[claim gcc.shape] a relocation applies to {tag(mine, i)}'
+        if aapcs and x['w'] & CALLEE:
+            return f'[claim gcc.interface] {tag(mine, i)} writes {",".join(sorted(x["w"] & CALLEE))}, which AAPCS64 has the callee preserve'
     why = None
     for name, lines in TEMPLATES[r[0]].items():
         for v in expand(lines, r[1] if r[1] != '-' else '8'):
@@ -331,7 +355,8 @@ def compare(matrix, ours_od, table, gcc_ods, comp):
         errs = [f'{side}: [claim gcc.section] {n} is not in a code section (PROGBITS, allocated, executable)'
                 for side, c in (('ours', ca), ('gcc', cb)) if not c]
         if i not in ifs: sys.exit(f'compare: [harness] {table}: no entry for {i}')
-        errs += [f'{side}: {e}' for side, e in (('ours', shape(a, r, ifs[i])), ('gcc', shape(b, r, gcc_iface(r[0])))) if e]  # [relay] shape() names the claim
+        ea = ifs[i] if isinstance(ifs[i], str) else shape(a, r, ifs[i])  # [relay] our_ifaces() names the claim
+        errs += [f'{side}: {e}' for side, e in (('ours', ea), ('gcc', shape(b, r, gcc_iface(r[0]), True))) if e]  # [relay] shape() names the claim
         if not errs and sa != sb: errs.append(f'{why(sa, sb)}: ours {" ".join(sa)} | gcc {" ".join(sb)}')  # [relay] why() names the claim
         print(f'{case} ' + (f'fail {"; ".join(errs)}' if errs else f'done insns={len(a)},{len(b)}'))  # [relay] errs are tagged
 
@@ -383,7 +408,7 @@ gccobj "$tmp/gcc" || { echo "a64-atomics-gcc: [harness] GCC failed"; exit 1; }
 ours "$tmp/atomics.s" || { echo "a64-atomics-gcc: [harness] as rejects atomics.s"; exit 1; }
 # cmpw DIR OURS GCC: the comparison of OURS (an object's facts) with GCC's objects in GCC, through
 # `tool` (exit 0), its ledger DIR/out.
-cmpw() { tool "$1" 0 '' py compare "$dir/matrix.txt" "$2" "$tmp/atomics_table.h" "$ver" "$3/baseline.facts" "$3/rcpc.facts" "$3/lse.facts"; }
+cmpw() { tool "$1" 0 '' py compare "$dir/matrix.txt" "$2" "${4:-$tmp/atomics_table.h}" "$ver" "$3/baseline.facts" "$3/rcpc.facts" "$3/lse.facts"; }
 # gjoin DIR LEDGER [CASE]: the gcc join of LEDGER (with --mutant CASE), through `tool`: its
 # status (0 a pass, 4 refused, 3 not evidence) in DIR/status, its verdict line required.
 gjoin() {
@@ -426,9 +451,9 @@ refused mutant-done "$tmp/j-mutant-done" "$tmp/ledger" "$r1"
 # The mutants: NAME ROW, then the edits of ROW's function in atomics.s. The comparison must
 # exit 0 with a complete ledger: ROW failing, exactly once, and every other row done with its
 # evidence (matrix.py join gcc --mutant).
-judge() { # NAME ROW OURS GCC: the comparison (through cmpw), then its ledger's join as ROW's mutant's
+judge() { # NAME ROW OURS GCC [TABLE]: the comparison (through cmpw), then its ledger's join as ROW's mutant's
   local name=$1 row=$2 m=$tmp/mut/$1 d
-  d=$(cmpw "$m/cmp" "$3" "$4") || { control "$name" missed "$d"; return; }
+  d=$(cmpw "$m/cmp" "$3" "$4" "${5:-}") || { control "$name" missed "$d"; return; }
   d=$(gjoin "$m/join" "$m/cmp/out" "$row@$ver") || { control "$name" missed "$d"; return; }
   if [ "$(cat "$m/join/status")" = 0 ]; then
     control "$name" caught "$(grep ' fail ' "$m/cmp/out" | cut -d' ' -f6- | cut -c1-160)"
@@ -580,6 +605,24 @@ if gccobj "$g" load.4.relaxed.-.baseline &&
    gcc -O2 -mno-outline-atomics -march=armv8-a -c -o "$g/baseline.o" "$g/baseline.c" && "$facts" "$g/baseline.o" > "$g/baseline.facts"; then
   judge gcc-arg-swap load.4.relaxed.-.baseline "$tmp/atomics.facts" "$g"
 else bad "[harness] mutant gcc-arg-swap: GCC failed"; fi
+# Call tables giving a load row no result register (-1), and giving it an operand register it
+# has not: the roles a row needs come from its operation, not from the table.
+mkdir -p "$tmp/mut/table-no-result" "$tmp/mut/table-extra-role"
+awk -F', ' -v OFS=', ' '$1 ~ /"load\.4\.relaxed\.-\.baseline"/ { $15 = "-1" } { print }' "$tmp/atomics_table.h" > "$tmp/mut/table-no-result/atomics_table.h"
+awk -F', ' -v OFS=', ' '$1 ~ /"load\.4\.relaxed\.-\.baseline"/ { $14 = "5" } { print }' "$tmp/atomics_table.h" > "$tmp/mut/table-extra-role/atomics_table.h"
+for v in no-result extra-role; do
+  if cmp -s "$tmp/atomics_table.h" "$tmp/mut/table-$v/atomics_table.h"; then control "table-$v" missed "the edit does not apply"
+  else judge "table-$v" load.4.relaxed.-.baseline "$tmp/atomics.facts" "$tmp/gcc" "$tmp/mut/table-$v/atomics_table.h"; fi
+done
+# A GCC exchange peer (LL/SC) whose store-exclusive status is w19, which AAPCS64 has the callee
+# preserve: GCC's assembly with that register renamed, assembled.
+g=$tmp/mut/gcc-status-x19/gcc fn=lxa_a_exchange_4_relaxed_baseline
+if gccobj "$g" && gcc -O2 -mno-outline-atomics -march=armv8-a -S -o "$g/baseline.s" "$g/baseline.c" &&
+   st=$(sed -n "/^$fn:/,/\.size\t$fn,/p" "$g/baseline.s" | grep -oP '^\tstxr\tw\K[0-9]+' | head -1) && [ -n "$st" ] &&
+   sed -i -E "/^$fn:/,/\.size\t$fn,/ s/\bw$st\b/w19/g" "$g/baseline.s" &&
+   as --fatal-warnings -o "$g/baseline.o" "$g/baseline.s" && "$facts" "$g/baseline.o" > "$g/baseline.facts"; then
+  judge gcc-status-x19 exchange.4.relaxed.-.baseline "$tmp/atomics.facts" "$g"
+else control gcc-status-x19 missed "the edit does not apply"; fi
 # A load with an 8-byte relocation starting at a padding word just before it, so that only its
 # second half patches the function: assembled as ABS64, then retyped GOTREL64 (307, which gas
 # cannot write), whose eight bytes the facts reader must count; and the same retyped 281, a type

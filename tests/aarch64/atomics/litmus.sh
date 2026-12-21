@@ -424,9 +424,10 @@ PY
   # stride (the probe's known answer), a tally pairing r0 of instance i with the r1 of
   # visit[visit[i]] (the fixed order is its own inverse: only the scheduled order's tally passes
   # show it), and one counting a 00 as 11 once it has seen a 11, recording the right bin (the
-  # mixed passes' histograms).
-  for x in drop range perm cpu reset bins pair visitpair swap hist sched stride visit2 hist2; do
-    ck=(); case $x in bins|pair|visitpair|swap|hist|sched|stride|visit2|hist2) ck=(-check) ;; esac
+  # mixed passes' histograms), and visiting orders drawn with the requested seed ignored (at
+  # seed 7) or from a stream that never advances (the probe's two reference draws).
+  for x in drop range perm cpu reset bins pair visitpair swap hist sched stride visit2 hist2 seedless stuck; do
+    ck=(); case $x in bins|pair|visitpair|swap|hist|sched|stride|visit2|hist2|stuck) ck=(-check) ;; seedless) ck=(-check -seed 7) ;; esac
     refused "engine-$x" "$work/e-$x" 3 on "${sb_models[0]}" "$work/litmus" "${ck[@]}" -K 20 -n 80 -cpus "$cpus" -selftest $x sb_plain
   done
   # A tally whose index is narrowed to 8 bits, which only a probe at the batch's K (above 256)
@@ -457,6 +458,15 @@ PY
   kmut kernel-sequential-run "lxa_l${kn}_8_1" mp.sl@baseline 8 batch 's/^\tldr x26, \[x21\], #8$/\tsub x26, x22, #1/1'
   # The writer storing at instance K - 1 - j at its step j (both addresses), while its order
   # record still names visit[j]: only the probe's step-distinct stored values show it.
+  # The reader loading both locations, and recording both results, at instance K - 1 - j at its
+  # step j, its order record still naming visit[j]; and an SB thread loading the other location
+  # and recording its result the same way: only the probe's aliased access pass shows them.
+  kmut kernel-raddr "lxa_l${kn}_8_1" mp.sl@baseline 8 check 's/^\tldr x1, \[x19, x26, lsl #3\]$/\tsub x10, x22, #1\n\tldr x1, [x19, x10, lsl #3]/1' \
+    's/^\tldr x9, \[x20, x26, lsl #3\]$/\tldr x9, [x20, x10, lsl #3]/1' 's/^\tstr x4, \[x23, x26, lsl #3\]$/\tstr x4, [x23, x10, lsl #3]/1' \
+    's/^\tstr x11, \[x24, x26, lsl #3\]$/\tstr x11, [x24, x10, lsl #3]/1'
+  ks=$(awk '$1 == "sb.sc@baseline" { print NR - 1; exit }' "$work/litmus.txt")
+  kmut kernel-sb-raddr "lxa_l${ks}_8_0" sb.sc@baseline 8 check 's/^\tldr x10, \[x20, x26, lsl #3\]$/\tsub x9, x22, #1\n\tldr x10, [x20, x9, lsl #3]/1' \
+    's/^\tstr x12, \[x23, x26, lsl #3\]$/\tstr x12, [x23, x9, lsl #3]/1'
   kmut kernel-waddr "lxa_l${kn}_8_0" mp.sl@baseline 8 check 's/^\tldr x9, \[x19, x26, lsl #3\]$/\tsub x10, x22, #1\n\tldr x9, [x19, x10, lsl #3]/1' \
     's/^\tldr x1, \[x20, x26, lsl #3\]$/\tldr x1, [x20, x10, lsl #3]/1'
   # A probe report with one test's record missing must be refused, and so must one whose engine

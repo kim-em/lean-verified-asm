@@ -65,8 +65,9 @@
    increments the 01 and 11 counters in each other's place while recording the right bin, sched
    runs the probe's kernels in its fixed order whatever the visiting order, stride draws the
    visiting order without its stride, visit2 pairs r0 of instance i with the r1 of
-   visit[visit[i]], and hist2 counts a 00 as 11 once it has seen a 11, recording the right bin
-   (with -check, the probe sees each).
+   visit[visit[i]], hist2 counts a 00 as 11 once it has seen a 11, recording the right bin,
+   seedless draws the visiting orders as if the seed were 1, and stuck draws them from a stream
+   that never advances (with -check, the probe sees each).
    Every kernel records, at its step j, K - j in its thread's order array at the instance it
    visits (`seq`); after every round (and in the probe) each thread's must hold K - j at visit[j]
    for every j, so that a kernel walking the instances in another order than the visiting
@@ -125,8 +126,9 @@ struct cfg {
                           narrowed to 8 bits, 11 increments the 01 and 11 counters in each
                           other's place, 12 runs the probe's kernels in its fixed order
                           whatever the visiting order, 13 drops the stride, 14 pairs r0 of i
-                          with the r1 of visit[visit[i]], and 15 counts a 00 as 11 once a 11
-                          was seen */
+                          with the r1 of visit[visit[i]], 15 counts a 00 as 11 once a 11
+                          was seen, 16 ignores the seed for the visiting orders, and 17
+                          never advances their stream */
 };
 
 /* ---- the batch state, shared by the two workers ---- */
@@ -183,7 +185,8 @@ struct batch {
   int error;
   int quit;                       /* the round barrier's decision: stop or error, at its release */
   unsigned char *outc;            /* the probe's pairing check: count() records each instance's outcome */
-  uint64_t rng;
+  uint64_t rng;                   /* the placement's draws */
+  uint64_t srng;                  /* the visiting orders' draws: a stream of their own, from the seed */
   uint64_t counts[4];
   size_t rounds, instances;
   int stopped_t;                  /* the batch stopped on its time budget, not on n */
@@ -333,6 +336,7 @@ static void fail(struct batch *b, const char *what, size_t i) {  /* [relay] the 
   __atomic_store_n(&b->error, 1, __ATOMIC_SEQ_CST);
 }
 
+#define SCHED_MUL 0xD1B54A32D192ED03ull   /* the visiting orders' stream: seed * SCHED_MUL + 1 */
 static void draw_visit(struct batch *b);
 static void reset(struct batch *b, int t) {
   const size_t K = b->c->K;
@@ -365,10 +369,11 @@ static void reset(struct batch *b, int t) {
    checked to be a bijection, then the stride applied (gcd(stride, K) = 1, checked by main). */
 static void draw_visit(struct batch *b) {
   const size_t K = b->c->K;
+  uint64_t stuck = b->srng, *r = b->c->selftest == 17 ? &stuck : &b->srng;   /* the stuck control: never advances */
   for (size_t i = 0; i < K; i++) b->perm[i] = i;
   if (b->c->shuf)
     for (size_t i = K; i > 1; i--) {
-      size_t j = rnd(&b->rng) % i, x = b->perm[i - 1];
+      size_t j = rnd(r) % i, x = b->perm[i - 1];
       b->perm[i - 1] = b->perm[j]; b->perm[j] = x;
     }
   const size_t stride = b->c->selftest == 13 ? 1 : b->c->stride;   /* the stride control: dropped */
@@ -537,6 +542,7 @@ static struct batch *new_batch(const struct cfg *c, const struct test *t) {
   b->c = c; b->t = t; b->k = t->kern[wi];
   if (!b->k && !t->gk[wi][0]) { fprintf(stderr, "litmus: [harness] %s has no kernel\n", t->name); return 0; }
   b->rng = c->seed * 0x9E3779B97F4A7C15ull + 1;
+  b->srng = (c->selftest == 16 ? 1 : c->seed) * SCHED_MUL + 1;   /* the seedless control: the seed ignored */
   b->loc0 = malloc(c->K * sizeof *b->loc0); b->loc1 = malloc(c->K * sizeof *b->loc1);
   b->res0 = alloc_lines(8 * c->K + 4096); b->res1 = alloc_lines(8 * c->K + 4096);
   b->perm = malloc(c->K * sizeof *b->perm); b->visit = malloc(c->K * sizeof *b->visit);
@@ -580,9 +586,10 @@ static int run_batch(const struct cfg *c, const struct test *t) {
    its locations are the batch's, placed by the same draws), and every quantity the engine
    derives checked against a known answer computed apart from it.
    The schedule: draw_visit() on K 10, seq, stride 3 must give 0 3 6 9 2 5 8 1 4 7; and the
-   batch's first round's order, drawn as the round draws it right after the placement, must be
-   the one computed here independently (its seed's shuffle redone, then the stride applied by
-   repeated addition, not multiplication).
+   batch's first two rounds' orders, drawn from the visiting orders' own stream as the rounds
+   draw them, must be the ones computed here from the requested seed itself (the stream started
+   from it, its two shuffles redone, then the stride applied by repeated addition, not
+   multiplication), so that an engine ignoring the seed, or a stream that never advances, shows.
    Then, in each of two visiting orders, the batch's scheduled one and a fixed one that is
    neither the identity nor its reverse nor a rotation of either (0, then K - 1 down to 1), so
    that a kernel walking the instances in its own order, or a tally that composes the order with
@@ -597,7 +604,9 @@ static int run_batch(const struct cfg *c, const struct test *t) {
    (zero-extended at the width; MP data 8 bytes), the loaded locations unchanged, the location
    of the instance visit[j] exactly vals[j] at the width after the run (so a store to another
    instance than the step's shows, whatever the order record says), and each thread's order
-   record the visiting order's.
+   record the visiting order's. The access pass (apass()): each reading thread's read locations
+   aliased to its own order record, so that a load at the step's instance returns K - j and a
+   load elsewhere does not, whatever index the kernel records at.
    The tally passes (bpass()): each instance loads 0 or 1 (MP flag and data; SB each thread's
    load) by an assignment of outcomes, the kernels run, their records are checked, and count(),
    the tally of the real rounds, tallies them (every location set to 1, as a round publishes it),
@@ -719,8 +728,41 @@ static void vpass(struct batch *b, const struct test *t, const uint64_t *v0, con
   }
 #undef VFAIL
 }
+/* The access pass in the visiting order b->visit: each reading thread's read locations (the MP
+   reader's flag and data, an SB thread's other location) aliased to its own order record, which
+   its kernel writes, K - j at visit[j], at step j before the accesses: a kernel that loads at its
+   step's instance reads K - j (at the width), and one that loads elsewhere, whatever index it
+   records its result or order at, reads another step's value or 0. WHY set on a failure. */
+static void apass(struct batch *b, const struct test *t, uint64_t m, const char *order, char *why, size_t n) {
+  const size_t K = b->c->K;
+  unsigned char **l0 = b->loc0, **l1 = b->loc1, **a0 = malloc(K * sizeof *a0), **a1 = malloc(K * sizeof *a1);
+  if (!a0 || !a1) { fprintf(stderr, "litmus: [harness] out of memory\n"); exit(3); }
+  for (size_t j = 0; j < K; j++) b->vals[j] = 1;
+  for (int th = t->mp; th < 2 && !why[0]; th++) {
+    for (size_t i = 0; i < K; i++) {
+      a0[i] = l0[i]; a1[i] = l1[i];
+      unsigned char *rec = (unsigned char *)&b->seq[th][i];
+      if (t->mp) a0[i] = a1[i] = rec;
+      else if (th) a0[i] = rec;
+      else a1[i] = rec;
+    }
+    memset(b->res0, 0xEE, K * 8); memset(b->res1, 0xEE, K * 8);
+    memset(b->seq[th], 0, K * sizeof *b->seq[th]);
+    b->loc0 = a0; b->loc1 = a1;
+    if (b->k) b->k(b, th); else gkern(b, th);
+    b->loc0 = l0; b->loc1 = l1;
+    for (size_t j = 0; j < K && !why[0]; j++) {
+      const size_t i = b->visit[j];
+      const uint64_t want = K - j, r0 = t->mp ? b->res0[i] : th ? b->res1[i] : b->res0[i];
+      if (r0 != (want & m) || (t->mp && b->res1[i] != want))
+        snprintf(why, n, "%s order: [claim engine.order] at step %zu thread %d loaded %#llx at instance %zu, not its step's %#llx: it read another instance's location",
+                 order, j, th, (unsigned long long)r0, i, (unsigned long long)(want & m));
+    }
+  }
+  free(a0); free(a1);
+}
 /* The schedule's known answers (above); WHY set on a failure. */
-static void schedule_check(struct batch *b, const struct test *t, char *why, size_t n) {
+static void schedule_check(struct batch *b, const struct test *t, size_t *first, char *why, size_t n) {
   static const size_t kat[10] = {0, 3, 6, 9, 2, 5, 8, 1, 4, 7};
   struct cfg kc = *b->c;
   kc.K = 10; kc.shuf = 0; kc.stride = 3;
@@ -735,18 +777,25 @@ static void schedule_check(struct batch *b, const struct test *t, char *why, siz
   const size_t K = b->c->K;
   size_t *e = malloc(K * sizeof *e);
   if (!e) { fprintf(stderr, "litmus: [harness] out of memory\n"); exit(3); }
-  uint64_t r = b->rng;
-  draw_visit(b);
+  /* The reference's draws from the requested seed itself (not the engine's state). */
+  uint64_t r = b->c->seed * SCHED_MUL + 1;
   for (size_t i = 0; i < K; i++) e[i] = i;
-  if (b->c->shuf)
-    for (size_t i = K; i > 1; i--) {
-      const size_t j = rnd(&r) % i, x = e[i - 1];
-      e[i - 1] = e[j]; e[j] = x;
-    }
-  for (size_t j = 0, pos = 0; j < K && !why[0]; j++, pos = (pos + b->c->stride) % K)
-    if (b->visit[j] != e[pos])
-      snprintf(why, n, "[claim engine.schedule] the scheduled order's step %zu visits %zu, not %zu (its shuffle, then stride %u)", j,
-               b->visit[j], e[pos], b->c->stride);
+  for (int d = 0; d < 2 && !why[0]; d++) {
+    draw_visit(b);
+    if (d == 0) memcpy(first, b->visit, K * sizeof *first);
+    if (b->c->shuf)
+      for (size_t i = K; i > 1; i--) {
+        const size_t j = rnd(&r) % i, x = e[i - 1];
+        e[i - 1] = e[j]; e[j] = x;
+      }
+    for (size_t j = 0, pos = 0; j < K && !why[0]; j++, pos = (pos + b->c->stride) % K)
+      if (b->visit[j] != e[pos])
+        snprintf(why, n, "[claim engine.schedule] draw %d's step %zu visits %zu, not %zu (seed %llu's shuffle, then stride %u)", d + 1, j,
+                 b->visit[j], e[pos], (unsigned long long)b->c->seed, b->c->stride);
+    /* The next draw shuffles the order this one left (as perm is refilled from the identity,
+       so is the reference). */
+    for (size_t i = 0; i < K; i++) e[i] = i;
+  }
   free(e);
 }
 static int probe(const struct cfg *c, const struct test *t) {
@@ -770,9 +819,8 @@ static int probe(const struct cfg *c, const struct test *t) {
   }
   /* The schedule, drawn from the batch's seed right after the placement, as the batch's first
      round draws it, checked; then each order's passes. */
-  schedule_check(b, t, why, sizeof why);
+  schedule_check(b, t, sched, why, sizeof why);
   if (b->error) PFAIL("[relay] the scheduled visiting order (above)");
-  memcpy(sched, b->visit, K * sizeof *sched);
   for (size_t j = 0; j < K; j++) fixed[j] = (K - j) % K;
   const unsigned d = 8 * c->width - 1 < 63 ? 8 * c->width - 1 : 63;   /* a step value's digit bits */
   unsigned bits = 0;
@@ -782,6 +830,7 @@ static int probe(const struct cfg *c, const struct test *t) {
     const char *name = o ? "the fixed" : "the scheduled";
     memcpy(visit, o ? fixed : sched, K * sizeof *visit);
     for (unsigned p = 0; p < digits; p++) vpass(b, t, v0, v1, hi, fixed, p, d, name, why, sizeof why);
+    if (!why[0]) apass(b, t, m, name, why, sizeof why);
     for (int u = 0; u < 4 && !why[0]; u++) {
       for (size_t i = 0; i < K; i++) asg[i] = u;
       bpass(b, t, asg, hi, outc, name, why, sizeof why);
@@ -832,7 +881,7 @@ static int pair(const char *v, char sep, unsigned long long *x, unsigned long lo
 static int usage(void) {
   fprintf(stderr, "[harness] usage: litmus [-check] [-K n] [-order seq|shuf] [-stride s] [-warm none|rd] [-line bytes]\n"
                   "              [-cpus a,b] [-n instances] [-t seconds] [-w 1|2|4|8] [-seed s]\n"
-                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair|swap|narrow|hist|sched|stride|visit2|hist2] TEST...\n");
+                  "              [-label text] [-delay d0:d1] [-selftest drop|range|perm|cpu|reset|bins|pair|visitpair|swap|narrow|hist|sched|stride|visit2|hist2|seedless|stuck] TEST...\n");
   return 2;
 }
 
@@ -880,6 +929,8 @@ int main(int argc, char **argv) {
       else if (!strcmp(v, "stride")) c.selftest = 13;
       else if (!strcmp(v, "visit2")) c.selftest = 14;
       else if (!strcmp(v, "hist2")) c.selftest = 15;
+      else if (!strcmp(v, "seedless")) c.selftest = 16;
+      else if (!strcmp(v, "stuck")) c.selftest = 17;
       else return usage();
     }
     else if (!strcmp(o, "-delay")) { if (!pair(v, ':', &d0, &d1)) return usage(); }
