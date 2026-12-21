@@ -490,10 +490,11 @@ def lseCasOk (cfg : Cfg) (sh : Shape) : Bool :=
 /-- The spurious failure's exit: the slot written, the monitor open, `Res` 0, Z set. -/
 def spuriousExit : AExit := { log := [.slot], mon := .opened, res := some false, z := some true }
 
-/-- **The weak baseline check**: the shape has exactly one store-exclusive, and a certificate
-state sits at it; no state starts a macro; and every certificate state at it has written
-nothing, its failure outcome writes nothing more, and that outcome reaches only the spurious
-exit. -/
+/-- **The weak baseline check**: the shape has exactly one single-register store-exclusive
+(`stxr`/`stlxr`; `Line.isStx` does not count `stxp`/`stlxp`, which the narrow weak block
+never uses), and a certificate state sits at it; no state starts a macro; and every
+certificate state at it has written nothing, its failure outcome writes nothing more, and that
+outcome reaches only the spurious exit. -/
 def weakSpuriousOk (cfg : Cfg) (sh : Shape) : Bool :=
   let i := sh.findIdx Line.isStx
   (sh[i]?.map Line.isStx).getD false && (sh.drop (i + 1)).all (fun l => !l.isStx) &&
