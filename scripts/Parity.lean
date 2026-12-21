@@ -35,29 +35,52 @@ open Lean Meta
 
 namespace Parity
 
-/-- `s` on one line: the pretty printer breaks a statement's `have` and `let` bindings onto lines
-of their own even within the width, so each line break and the next line's indentation become
-one space. Whitespace between tokens is insignificant in the printed term, so this keeps its
-tokens, except inside a `«…»` name, the one token that prints a line break raw (string and
-character literals print it escaped): `«a\n b»` would become `«a b»`, another name. So a line
-break after a `«` with no `»` since is refused, whatever kind of name it is in (a constant, a
-binder, a universe, a field). A `«…»` name cannot contain `»`, so every such break is caught; a
-`«` in a string literal can only make the check refuse more. -/
-def oneLine (what : Name) (s : String) : MetaM String := do
-  let mut name := false
-  for c in s.toList do
-    if c == '«' then name := true
-    else if c == '»' then name := false
-    else if c == '\n' && name then
-      throwError "{what}: a name with a line break, which the one-line printing would lose"
-  return " ".intercalate ((s.splitOn "\n").map (·.trimAsciiStart.toString))
+/-- A component of `n` contains a line break. -/
+def hasBreak : Name → Bool
+  | .str p s => s.contains '\n' || hasBreak p
+  | .num p _ => hasBreak p
+  | .anonymous => false
+
+/-- The names that printing `e` can show: its constants' and its binders', and the fields of a
+structure it names or projects from (structure instance notation prints them; a value of a
+structure has its type in `e`, as an argument or a binder's type). Its universe parameters are
+the declaration's own, which `noBreaks` is given. -/
+partial def names (env : Environment) : Expr → List Name
+  | .const c _ => c :: fields c
+  | .forallE n t b _ | .lam n t b _ => n :: names env t ++ names env b
+  | .letE n t v b _ => n :: names env t ++ names env v ++ names env b
+  | .proj s _ e => s :: fields s ++ names env e
+  | .app f a => names env f ++ names env a
+  | .mdata _ e => names env e
+  | _ => []
+where
+  fields (s : Name) : List Name :=
+    if isStructure env s then (getStructureFields env s).toList else []
+
+/-- Refuse `n` if a name its lines would print, in `es` or among `extra`, has a component with
+a line break. The pretty printer breaks a statement's `have` and `let` bindings onto lines of
+their own even within the width, and `oneLine` joins them; whitespace between tokens is
+insignificant in the printed term, except inside a `«…»` name, the one token that prints a line
+break raw (string and character literals print it escaped): `«a\n b»` would become `«a b»`,
+another name. The check is on the `Name`s themselves, not the printed text: a component may
+contain `»` (`Name.mkSimple "a»\n b"` prints as `«a»\n b»`), which defeats any scan for the
+closing `»`. -/
+def noBreaks (env : Environment) (n : Name) (extra : List Name) (es : List Expr) : MetaM Unit := do
+  for m in extra ++ es.flatMap (names env) do
+    if hasBreak m then
+      throwError "{n}: the name {repr m} has a line break, which the one-line printing would lose"
+
+/-- `s` on one line: each line break and the next line's indentation become one space. Only for
+text whose names `noBreaks` has accepted. -/
+def oneLine (s : String) : String :=
+  " ".intercalate ((s.splitOn "\n").map (·.trimAsciiStart.toString))
 
 /-- `e`, printed on one line. -/
-def pp (what : Name) (e : Expr) : MetaM String := do oneLine what ((← ppExpr e).pretty 1000000)
+def pp (e : Expr) : MetaM String := do return oneLine ((← ppExpr e).pretty 1000000)
 
 /-- The signature of `n` without its name, on one line: the binders and the result type. -/
 def signature (n : Name) : MetaM String := do
-  let s ← oneLine n ((← PrettyPrinter.ppSignature n).fmt.pretty 1000000)
+  let s := oneLine ((← PrettyPrinter.ppSignature n).fmt.pretty 1000000)
   let name := n.toString
   return if s.startsWith name then (s.drop name.length).trimAscii.toString else s
 
@@ -79,16 +102,27 @@ def describe (env : Environment) (n : Name) : MetaM (List String) := do
   let mod := match env.getModuleIdxFor? n with
     | some i => env.header.moduleNames[i.toNat]!.toString
     | none => "?"
+  -- The declaration, its universes and type, its constructors' and the value it prints, all
+  -- checked before anything of it is printed.
+  let ctors := match ci with | .inductInfo ii => ii.ctors | _ => []
+  let ccs := ctors.filterMap env.find?
+  let value? ← match ci with
+    | .defnInfo di =>
+      if ((← getReducibilityStatus n) == .reducible) && (← isTypeFormer di.type) then
+        pure (some di.value) else pure none
+    | _ => pure none
+  noBreaks env n (n :: ci.levelParams ++ ctors ++ ccs.flatMap (·.levelParams) ++
+      (if isStructure env n then (getStructureFields env n).toList else []))
+    (ci.type :: ccs.map (·.type) ++ value?.toList)
   let mut out := [s!"##decl {n}", s!"module {mod}", s!"type {← signature n}"]
   let mut es := [ci.type]
   if let .inductInfo ii := ci then
     for c in ii.ctors do
       out := out ++ [s!"ctor {c.componentsRev.head!} {← signature c}"]
       if let some cc := env.find? c then es := cc.type :: es
-  if let .defnInfo di := ci then
-    if ((← getReducibilityStatus n) == .reducible) && (← isTypeFormer di.type) then
-      out := out ++ [s!"value {← lambdaTelescope di.value fun _ b => pp n b}"]
-      es := di.value :: es
+  if let some v := value? then
+    out := out ++ [s!"value {← lambdaTelescope v fun _ b => pp b}"]
+    es := v :: es
   return out ++ (krakenRoots env es).map (s!"kraken {·}")
 
 end Parity

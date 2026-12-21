@@ -36,7 +36,8 @@ Table format: `#` starts a comment line. A row starts with `== NAME`; its lines 
 Usage: scripts/check-parity.py [--self-test] [TABLE]
   --self-test: also check that the check fails on injected faults (a mark removed, a type
   changed, a difference not listed, a module or name wrong, a stale mark on either
-  architecture, a stale difference).
+  architecture, a stale difference), and that `scripts/Parity.lean` refuses a name with a line
+  break, which its one-line printing would lose, wherever its lines would print it.
 """
 import os
 import re
@@ -273,6 +274,75 @@ def mutations(lines):
     return out
 
 
+# Declarations whose lines would print a name with a line break, each of which `Parity.describe`
+# must refuse, then a control it must accept: appended to `scripts/Parity.lean` and run with
+# `lake env lean --stdin`. `Name.mkSimple "a»\n b"` prints as `«a»\n b»`: a scan of the printed
+# text for `«…»` would take its `»` for the closing one (a review's reproducer).
+BREAKS = r"""
+namespace Parity.T
+opaque «a
+ b» : Nat
+opaque «a b» : Nat
+axiom const : «a
+ b» = 0
+axiom univ.{«u
+ v»} : Type «u
+ v»
+axiom binder : ∀ («x
+ y» : Nat), «x
+ y» = 0
+structure S where
+  «x
+ y» : Nat
+axiom field (s : S) : s.«x
+ y» = 0
+axiom build : (fun _ => True) (S.mk 0)
+axiom letBind : let «x
+ y» := 0; «x
+ y» = 0
+abbrev value : Type := ∀ («x
+ y» : Nat), Fin «x
+ y»
+inductive I where
+  | «c
+ d»
+end Parity.T
+
+open Lean Meta in
+run_meta do
+  let raw := Name.mkSimple "a»\n b"
+  let ax (n : Name) (lps : List Name) (t : Expr) : MetaM Unit :=
+    addDecl (.axiomDecl { name := n, levelParams := lps, type := t, isUnsafe := false })
+  ax raw [] (mkConst ``Nat)
+  ax (.mkSimple "a» b") [] (mkConst ``Nat)
+  ax `Parity.T.rawConst [] (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) (mkConst raw) (mkNatLit 0))
+  ax `Parity.T.rawBinder [] (.forallE raw (mkConst ``Nat) (mkConst ``Nat) .default)
+  ax `Parity.T.rawUniverse [raw] (.sort (.succ (.param raw)))
+  let env ← getEnv
+  let refused := [raw, `Parity.T.«a
+ b», `Parity.T.const, `Parity.T.univ, `Parity.T.binder,
+    `Parity.T.S, `Parity.T.field, `Parity.T.build, `Parity.T.letBind, `Parity.T.value,
+    `Parity.T.I, `Parity.T.rawConst, `Parity.T.rawBinder, `Parity.T.rawUniverse]
+  for n in refused do
+    if (← observing? (Parity.describe env n)).isSome then
+      throwError "Parity.describe printed {repr n}, whose lines have a name with a line break"
+  for n in [Name.mkSimple "a» b", `Parity.T.«a b»] do
+    discard <| Parity.describe env n
+  IO.println s!"parity-breaks: {refused.length} refused"
+"""
+
+
+def breaks():
+    """Run `BREAKS` after `scripts/Parity.lean`: None if every name was refused, else the fault."""
+    with open(os.path.join(ROOT, "scripts", "Parity.lean")) as f:
+        src = f.read()
+    p = subprocess.run(["lake", "env", "lean", "--stdin"], cwd=ROOT, input=src + BREAKS,
+                       capture_output=True, text=True)
+    if p.returncode != 0 or "parity-breaks:" not in p.stdout:
+        return (p.stdout + p.stderr).strip() or "no output"
+    return None
+
+
 def main(argv):
     self_test = "--self-test" in argv
     args = [a for a in argv if a != "--self-test"]
@@ -305,10 +375,15 @@ def main(argv):
             print(f"check-parity --self-test: {desc}: {'caught' if e else 'NOT CAUGHT'}"
                   + (f" ({e[0].strip()})" if e else ""))
             bad += 0 if e else 1
+        e = breaks()
+        print("check-parity --self-test: names with a line break: "
+              + ("refused" if e is None else f"NOT REFUSED ({e})"))
+        bad += 0 if e is None else 1
         if bad:
             print(f"check-parity --self-test: FAILED ({bad} faults not caught)")
             return 1
-        print(f"check-parity --self-test: all {len(parsed) - 1} faults caught")
+        print(f"check-parity --self-test: all {len(parsed) - 1} faults caught, and names with a "
+              "line break refused")
     return 0
 
 

@@ -985,7 +985,14 @@ byte of x86-64's result register (`setcc`) and the whole of AArch64's, 0 or 1; a
 or fetch-op merges the old value into x86-64's register (`mergeLow`) and zero-extends it on
 AArch64; x86-64's shared 16-byte store/exchange block `store16V` returns the old pair, while
 AArch64's store promises only the update and its exchange both; `LibSpec.sizeOk` refuses
-`n = 0` and the inline sizes on AArch64 only; and `Tls.access` takes AArch64's scratch `tmp`.
+`n = 0` and the inline sizes on AArch64 only; `SetupOk` refuses any argument reading an argument
+register on x86-64, and on AArch64 only one written before its code (or its own destination,
+unless a single `add`); `Tls.access` takes AArch64's scratch `tmp`; x86-64's dynamic access
+returns in `%rax` whatever `dst` (`Access.result`); and x86-64's initial-exec access clobbers the
+flags, AArch64's does not (`clobbersOf`). A row whose signatures agree but whose values differ
+carries a comment saying how: `LibSpec.shapeOk` (x86-64's 32-bit displacements, AArch64's
+refusal of a buffer below `sp`), `LibCall.call` (`call sym@PLT`, `bl sym`), `Link.GenericPre`
+and `Tls.Access.clobbers`.
 `Tls.model` has one signature but not one value: under `pic`, without `iePic`, for a name that
 is neither undefined weak nor preemptible, x86-64 chooses local-dynamic and AArch64, whose backend
 emits no local-dynamic sequence, the descriptor (`Tls.model_pic`, an AArch64 row). An
@@ -995,16 +1002,21 @@ line of a `differs:` row: x86-64's `Builtin.Terminal` and `Builtin.Result` are A
 
 `scripts/check-parity.py` (CI step "Architecture parity", in both jobs) prints every name with
 `scripts/Parity.lean` (`lake env lean --run`, from the built libraries), on one line (the
-printer's line breaks in a statement's `have` and `let` bindings become spaces), in the
-environment a
+printer's line breaks in a statement's `have` and `let` bindings become spaces; a declaration
+is refused if a name its lines would print has a component with a line break, checked on the
+`Name`s), in the environment a
 downstream `module` gets from `public import X86Asm` or `public import AArch64Asm` (imported at
 the exported level, one umbrella at a time). It fails if an architecture's umbrella does not
 export a name its row does not mark specific to the other (a core name must be exported by
 both), if the name is declared in another module than the row's, if a mark is stale (the other
 umbrella exports the name), if a printed signature differs from the table's,
 or if the two differ without a `differs:` reason (or agree despite one). `--self-test` also
-injects such faults into the table and checks that each is caught. A change to an entry point's
-shape therefore changes the table, in the same commit. Later milestones add their rows.
+injects such faults into the table and checks that each is caught, and that `Parity.lean`
+refuses names with line breaks. A change to an entry point's shape therefore changes the table,
+in the same commit. Later milestones add their rows. Milestone 20's cover every public name of
+the atomic and thread-local modules of either umbrella but for the categories the table's header
+excludes (proof steps, code builders, equations, symbol and label facts, bit-vector lemmas,
+structure fields, refusal corollaries, samples).
 
 Two tests complement it. The examples of `tests/ModuleUse.lean` use each entry point from a
 downstream `module` on both architectures, by `decide`, `rfl` or applying a contract, so they
@@ -1030,7 +1042,11 @@ the old pair, and AArch64's `Store16Post` and `Exchange16Post` with the values' 
 equal to them; `CasResultWeak`'s spurious failure; `Path.ofFeatures` choosing `ldapr`;
 `exchangeP`'s liveness under `FinFail`; `Tls.model` under `pic` (local-dynamic against the
 descriptor, with `Tls.model_pic`); and `Tls.address`'s local-exec and initial-exec accesses,
-AArch64's clobbering `tmp` and refusing `tmp = dst`. The **shape test**,
+AArch64's clobbering `tmp` and refusing `tmp = dst`, x86-64's clobbering the flags; the
+`pic` accesses (x86-64's local-dynamic call, which declares `__tls_get_addr` and returns in
+`%rax` whatever `dst`; AArch64's descriptor call, into `dst`); x86-64's default 16-byte
+libatomic load; and the shape and alias checks on their reproducers (a buffer below `sp`, a
+displacement of `2^31`, an object in its own argument register). The **shape test**,
 `tests/ParityShape.lean` (library `ParityShape`, in `lake test` and the audit), is one consumer,
 the local macro `parity_consumer ns`, whose body is the same source text for both architectures,
 instantiated as `parity_consumer X86Asm` and `parity_consumer AArch64Asm` in a module that imports
@@ -1043,14 +1059,15 @@ elaborate); and it builds a `Block.copy` of 24 bytes between two of its base reg
 `Select.gpr` and a two-case `Jump.table` whose cases are landing pads; and, for milestone 20,
 it checks `Atomic.Order.casOk` through each instance's re-export, builds a three-buffer
 `Atomic.LibSpec.compareExchange` (its entry point, its buffers in order, its checks) and the
-call from it, whose specification is the input, splits `Atomic.pair`, and takes `Tls.model` and
+call from it, whose specification is the input and whose emitted call (passed in, `call
+sym@PLT` and `bl sym`) follows the setup, splits `Atomic.pair`, and takes `Tls.model` and
 a local-exec `Tls.address` access in a PIE. Only the fragments, the base registers, the
 scratch, and the select's and table's condition, width, registers and mode, the libatomic
-constructor and the TLS address function (whose types differ) are passed in, so a difference
-in an entry point's name, argument types or constructor names, or in the order of arguments of
-different types, fails to elaborate in one instance. A swap of two arguments of the
-same type elaborates: the shape test catches it only where it checks a value, as for
-`StartOps.check` above, and not for `Select.gpr`'s registers, whose result it checks only for
+constructor, its expected call and the TLS address function (whose types differ) are passed
+in, so a difference in an entry point's name, argument types or constructor names, or in the
+order of arguments of different types, fails to elaborate in one instance. A swap of two
+arguments of the same type elaborates: the shape test catches it only where it checks a value,
+as for `StartOps.check` above, and not for `Select.gpr`'s registers, whose result it checks only for
 its length.
 
 ## Object output

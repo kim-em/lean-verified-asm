@@ -568,9 +568,10 @@ example (cfg : AArch64Asm.Frame.FrameConfig) (h : AArch64Asm.Frame.CallRuleP cfg
 
 The atomic and thread-local entry points of the parity table, and the differences its rows
 record (`tests/parity.txt`, "Atomics" and "Thread-local access"), checked on each architecture:
-the 16-byte default, the libatomic size check, the success flag's width, zero-extension, the
-16-byte store's result, the `FinFail` rely of AArch64's retry loops, and `Tls.model` under
-`pic`. -/
+the 16-byte default, the libatomic size, shape and argument-alias checks, the success flag's
+width, zero-extension, the 16-byte store's result, the `FinFail` rely of AArch64's retry loops,
+`Tls.model` under `pic` and the accesses it gives, their result register, and the initial-exec
+flags clobber. -/
 
 /-! ### x86-64 -/
 
@@ -584,6 +585,18 @@ example : (X86Asm.Atomic.libCall (.load 3 ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ .seqCst) m
   decide
 example : ((X86Asm.Atomic.LibSpec.load 0 ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ .seqCst).sizeOk,
     (X86Asm.Atomic.LibSpec.load 4 ⟨.rsp, 0⟩ ⟨.rsp, 8⟩ .seqCst).sizeOk) = (true, true) := by decide
+-- The default 16-byte access: the libatomic call `__atomic_load_16`, accepted without opt-in.
+example : (match X86Asm.Atomic.libCall (.load16 ⟨.rsp, 0⟩ .seqCst) with
+    | .ok c => c.symbol.name == "__atomic_load_16" | .error _ => false) = true := by decide
+-- The shape check (`shapeOk`): a buffer below `%rsp` passes, a displacement of `2^31` does not
+-- fit the 32-bit field.
+example : ((X86Asm.Atomic.LibSpec.load 3 ⟨.rsp, -8⟩ ⟨.rsp, 0⟩ .seqCst).shapeOk,
+    (X86Asm.Atomic.LibSpec.load 3 ⟨.r10, 2 ^ 31⟩ ⟨.rsp, 0⟩ .seqCst).shapeOk) = (true, false) := by
+  decide
+-- The alias rule (`SetupOk`): no argument may read any argument register, so the object at
+-- `%rsi`, the register its own address goes to, is refused.
+example : (X86Asm.Atomic.libCall (.load 3 ⟨.rsi, 0⟩ ⟨.rsp, 8⟩ .seqCst) matches .error _) =
+    true := by decide
 -- A load merges the value into the destination's low bits (`mergeLow`).
 example (w : Width) (a : X86Asm.Block.Addr) (dst : Reg64) (l) (g : X86Asm.Atomic.CellG w)
     (s s' : MachineData) (h : (X86Asm.Atomic.loadV w a dst).post l g s s') :
@@ -612,9 +625,17 @@ example (a e : X86Asm.Block.Addr) (res : Reg64) (d : Kraken.Label) (hr) (l)
 example : X86Asm.Tls.model .pic [] "x" = .localDynamic := by decide
 example : (match X86Asm.Tls.address .pie [] "x" .rax with
     | .ok a => a.model == .localExec && !a.isCall | .error _ => false) = true := by decide
+-- Initial-exec's `addq` clobbers the flags.
 example : (match X86Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x" .rax with
-    | .ok a => a.model == .initialExec && a.clobbers.gprs == [.rax] | .error _ => false) =
-    true := by decide
+    | .ok a => a.model == .initialExec && a.clobbers.gprs == [.rax] && a.clobbers.flags
+    | .error _ => false) = true := by decide
+-- The `pic` access itself: the local-dynamic call, which needs `__tls_get_addr` declared, and
+-- returns in `%rax` whatever `dst` (here `%r10`).
+example : (match X86Asm.Tls.address .pic [] "x" .r10 with
+    | .ok a => a.isCall && a.result == .rax && a.symbols.map (·.name) == ["__tls_get_addr"]
+    | .error _ => false) = true := by decide
+example : (X86Asm.Tls.access .pic [] "x" .r10).code =
+    X86Asm.Emit.tlsAddrSeq .localDynamic "x" .r10 := rfl
 
 /-! ### AArch64 -/
 
@@ -638,6 +659,17 @@ example : (AArch64Asm.Atomic.libCall (.fetchOp .add 3 ⟨.SP, 0⟩ ⟨.SP, 8⟩ 
 example : ((AArch64Asm.Atomic.LibSpec.load 0 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .seqCst).sizeOk,
     (AArch64Asm.Atomic.LibSpec.load 4 ⟨.SP, 0⟩ ⟨.SP, 8⟩ .seqCst).sizeOk) = (false, false) := by
   decide
+-- The shape check (`shapeOk`), against x86-64's: a buffer below `sp` fails (no red zone), a
+-- displacement of `2^31` passes, and so does the call.
+example : ((AArch64Asm.Atomic.LibSpec.load 3 ⟨.SP, -8⟩ ⟨.SP, 0⟩ .seqCst).shapeOk,
+    (AArch64Asm.Atomic.LibSpec.load 3 ⟨.reg .X10, 2 ^ 31⟩ ⟨.SP, 0⟩ .seqCst).shapeOk) =
+    (false, true) := by decide
+example : (AArch64Asm.Atomic.libCall (.call (.load 3 ⟨.reg .X10, 2 ^ 31⟩ ⟨.SP, 0⟩ .seqCst))
+    matches .ok _) = true := by decide
+-- The alias rule (`SetupOk`, `readsOk`), against x86-64's: the object at `x1`, its own address's
+-- register, is accepted, its setup a single `add x1, x1, #0` that reads it before writing.
+example : (AArch64Asm.Atomic.libCall (.call (.load 3 ⟨.reg .X1, 0⟩ ⟨.SP, 8⟩ .seqCst))
+    matches .ok _) = true := by decide
 -- A load zero-extends the value (`LoadPost`).
 example (p : AArch64Asm.Atomic.Path) (w : AArch64Asm.Atomic.Width) (o : AArch64Asm.Atomic.Order)
     (a dst : Kraken.AArch64.XReg) (hv) (l) (g : AArch64Asm.Atomic.CellG w.mem)
@@ -736,11 +768,18 @@ example : AArch64Asm.Tls.model .pic [] "x" = .generalDynamic :=
 example : (match AArch64Asm.Tls.address .pie [] "x" .X0 .X1 with
     | .ok a => a.model == .localExec && !a.isCall | .error _ => false) = true := by decide
 -- Initial-exec reads the thread pointer into the scratch `tmp`, a clobber, which must differ
--- from `dst`.
+-- from `dst`; its `add` leaves NZCV alone.
 example : (match AArch64Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x" .X0 .X1 with
-    | .ok a => a.model == .initialExec && a.clobbers.xregs == [.X0, .X1] | .error _ => false) =
-    true := by decide
+    | .ok a => a.model == .initialExec && a.clobbers.xregs == [.X0, .X1] && !a.clobbers.nzcv
+    | .error _ => false) = true := by decide
 example : (AArch64Asm.Tls.address .pie [{ name := "x", type := .tlsObject }] "x" .X0 .X0
     matches .error _) = true := by decide
+-- The `pic` access itself: the descriptor call (`blr` through `x1`, marked `.tlsdesccall x`),
+-- with the address in `dst` (here `x10`); no helper symbol to declare.
+example : (match AArch64Asm.Tls.address .pic [] "x" .X10 .X11 with
+    | .ok a => a.model == .generalDynamic && a.isCall && a.result == .X10
+    | .error _ => false) = true := by decide
+example : (AArch64Asm.Tls.access .pic [] "x" .X10 .X11).code[3]? =
+    some (AArch64Asm.Emit.blrTlsdesc "x" .X1) := rfl
 
 end ParityUse

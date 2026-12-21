@@ -15,7 +15,21 @@
 # namespace on one architecture names it there (`name@ARCH NAME`, in a `differs:` row). Milestone 17
 # fills the frame, call, varargs and fragment rows; milestone 19 the blocks, jump tables, builtins
 # and `Select`, and its proofs of milestone 17's contracts; milestone 20 (step 20.24) the atomic
-# and thread-local rows. A signature is printed on one line (`scripts/Parity.lean`).
+# and thread-local rows. A signature is printed on one line (`scripts/Parity.lean`). A comment
+# above a row whose signatures agree says how their values differ, where they do.
+#
+# Milestone 20's rows cover every public name of the atomic and thread-local modules of either
+# umbrella (`Atomic.*`, `Tls`, `Link.Tls`, `Link.LibAtomic`) but these: the steps of the proofs
+# (per-instruction and per-segment steps, loop invariants, role-register disjointness, the
+# pieces of the listed run theorems, and AArch64's proof modules `Bytes`, `Mapping`, `Roster`,
+# `CodeStep`, `Retry`, `Loop`, `Wide` and `WideStep`, with the route's keys, rosters and shape
+# tables and the byte-level runs, but for their listed contracts and predicates); the code
+# builders and instruction selectors, whose output the listed values and accepted blocks carry;
+# equations (`_eq`, `_eq_ok`); symbol, label, resolver and closure facts of the code;
+# bit-vector, byte, cell-layout and register-file lemmas; the fields of a listed structure,
+# which its `ctor` line records; the conjuncts of a listed validity predicate and the
+# one-cause refusal lemmas, corollaries of the listed `_isOk_iff`; and samples, instances and
+# tactics.
 
 # ## Frames
 
@@ -755,6 +769,16 @@ aarch64  AArch64Asm.Atomic.CodeStep
 only aarch64: AArch64's compare-exchange precondition, narrow and 16-byte: `ObjOk` of the object, the expected slot's span untagged (`SlotUntagged`), and the two cells; x86-64's is written into `casV`
 type {w : Kraken.MemWidth} (g : Atomic.CasG w) (A E : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (s : Kraken.MachineData) : Prop
 
+== Atomic.ObjOk
+aarch64  AArch64Asm.Atomic.CodeStep
+only aarch64: AArch64's object condition in `HoldsX` and `CasG.Holds`: untagged, naturally aligned, none of its bytes UNKNOWN; x86-64's model has neither tags nor UNKNOWN bytes
+type (w : Kraken.MemWidth) (A : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (s : Kraken.MachineData) : Prop
+
+== Atomic.SlotUntagged
+aarch64  AArch64Asm.Atomic.CodeStep
+only aarch64: AArch64's condition on the compare-exchange's expected slot: its span below `2^56` (Top Byte Ignore); x86-64's model has no tags
+type (A : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (n : Nat) : Prop
+
 == Atomic.CasResult
 x86_64   X86Asm.Atomic.Spec
 aarch64  AArch64Asm.Atomic.CodeStep
@@ -764,8 +788,13 @@ type@aarch64 (w : Kraken.MemWidth) (A E : BitVec (@OfNat.ofNat Nat (nat_lit 64) 
 
 == Atomic.CasResultWeak
 aarch64  AArch64Asm.Atomic.CodeStep
-only aarch64: the weak compare-exchange's outcome, `CasResult` or a spurious failure (`exp = cur`, flag 0, the object unwritten): AArch64's exclusive weak loop exits when its store-exclusive fails; x86-64's `cmpxchg` never fails spuriously, so its weak request is the strong code (`casV`)
+only aarch64: the narrow weak compare-exchange's outcome, `CasResult` or a spurious failure (`exp = cur`, flag 0, the object unwritten): AArch64's weak request off the `lse` path (the exclusive `casLoop`) exits when its store-exclusive fails. At 16 bytes the weak request is the strong sequence (`cas16Loop` retries; `Cas16Post` uses `CasResult`). x86-64's `cmpxchg` never fails spuriously, so its weak request is the strong code (`casV`)
 type (w : Kraken.MemWidth) (A E : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (cur exp des : BitVec w.bits) (F : Kraken.DataMem → Prop) (ok : Bool) (m : Kraken.DataMem) : Prop
+
+== Atomic.CasResult.weak
+aarch64  AArch64Asm.Atomic.CodeStep
+only aarch64: AArch64's: a strong outcome is a weak one
+type {w : Kraken.MemWidth} {A E : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))} {cur exp des : BitVec w.bits} {F : Kraken.DataMem → Prop} {ok : Bool} {m : Kraken.DataMem} (h : Atomic.CasResult w A E cur exp des F ok m) : Atomic.CasResultWeak w A E cur exp des F ok m
 
 == Atomic.Cell16
 x86_64   X86Asm.Atomic.Wide
@@ -830,6 +859,66 @@ only aarch64: AArch64's code paths: the baseline, `rcpc` and `lse` choose differ
 type : Type
 ctor mk (lse rcpc : Bool) : Atomic.Path
 
+== Atomic.Cell16G.Holds
+x86_64   X86Asm.Atomic.Wide
+only x86_64: x86-64's 16-byte cell at a `Block.Addr` operand, 16-byte aligned; AArch64's is `CellG.Holds` at `.W128`
+type (g : Atomic.Cell16G) (a : Block.Addr) (s : Kraken.MachineData) : Prop
+
+== Atomic.Width.bytes
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's access width in bytes; x86-64's blocks take Kraken's operand `Width`
+type : Atomic.Width → Nat
+
+== Atomic.Width.reg
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's register at an access width (`w` or `x`); x86-64's blocks take Kraken's operand `Width`
+type : Atomic.Width → Kraken.RegWidth
+
+== Atomic.Width.all
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's access widths, every one
+type : List Atomic.Width
+
+== Atomic.Width.mem
+aarch64  AArch64Asm.Atomic.CodeStep
+only aarch64: AArch64's memory width of an access width, at which its cells and ghosts are indexed (`CellG w.mem`)
+type : Atomic.Width → Kraken.MemWidth
+
+== Atomic.Pair.regs
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's 16-byte register pair's halves; x86-64's pairs are fixed
+type (p : Atomic.Pair) : List Kraken.XReg
+
+== Atomic.Pair.even
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's `casp` condition on a pair: an even register and the next one; x86-64's pairs are fixed
+type (p : Atomic.Pair) : Bool
+
+== Atomic.Path.ofFeatures
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's path a feature set allows; x86-64 has one mapping per request
+type (fs : List Feature) : Atomic.Path
+
+== Atomic.Path.baseline
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's path with no optional feature (Armv8.0-A)
+type : Atomic.Path
+
+== Atomic.Path.all
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's paths, every one
+type : List Atomic.Path
+
+== Atomic.Path.features
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's features a path's code may need, for the checker
+type (p : Atomic.Path) : List Feature
+
+== Atomic.Path.name
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's path's name, for messages
+type (p : Atomic.Path) : String
+
 # ## Atomics: postconditions (milestone 20)
 #
 # AArch64 names each request's postcondition; x86-64 writes it into each `Verified` value.
@@ -861,8 +950,13 @@ type (w : Atomic.Width) (g : Atomic.CasG w.mem) (a e des obs res : Kraken.XReg) 
 
 == Atomic.CasWeakPost
 aarch64  AArch64Asm.Atomic.CodeStep
-only aarch64: AArch64's weak compare-exchange postcondition, `CasPost` with `CasResultWeak`; x86-64's weak request is `casV`
+only aarch64: AArch64's narrow weak compare-exchange postcondition, `CasPost` with `CasResultWeak` (16-byte weak requests use `Cas16Post`); x86-64's weak request is `casV`
 type (w : Atomic.Width) (g : Atomic.CasG w.mem) (a e des obs res : Kraken.XReg) (s s' : Kraken.MachineData) : Prop
+
+== Atomic.CasPost.weak
+aarch64  AArch64Asm.Atomic.CodeStep
+only aarch64: AArch64's: the strong postcondition implies the weak one (`lse`'s `cas` never fails spuriously)
+type {w : Atomic.Width} {g : Atomic.CasG w.mem} {a e des obs res : Kraken.XReg} {s s' : Kraken.MachineData} (h : Atomic.CasPost w g a e des obs res s s') : Atomic.CasWeakPost w g a e des obs res s s'
 
 == Atomic.Load16Post
 aarch64  AArch64Asm.Atomic.Wide
@@ -949,6 +1043,21 @@ x86_64   X86Asm.Atomic.Wide
 only x86_64: x86-64's inline 16-byte fetch-op, opt-in (`inline16`, false by default); AArch64's is always inline
 type (op : VerifiedAsm.Atomic.RmwOp) (a : Block.Addr) (lo hi : Kraken.Reg64) (retry : Kraken.Label) (inline16 : Bool := Bool.false) : Except String (Verified Atomic.Cell16G)
 
+== Atomic.requireInline16
+x86_64   X86Asm.Atomic.Wide
+only x86_64: x86-64's opt-in check of the inline 16-byte blocks (`inline16`); AArch64's are always inline
+type (what : String) (inline16 : Bool) : Except String Unit
+
+== Atomic.checkAddr
+x86_64   X86Asm.Atomic.Spec
+only x86_64: x86-64's check that an operand's displacement fits the 32-bit field; AArch64's blocks take a base register
+type (what : String) (a : Block.Addr) : Except String Unit
+
+== Atomic.hasLockedForm
+x86_64   X86Asm.Atomic.Code
+only x86_64: x86-64's read-modify-writes with a `lock`-prefixed instruction of their own (`rmw`); AArch64's are loops or LSE instructions per path
+type : VerifiedAsm.Atomic.RmwOp → Bool
+
 == Atomic.InlineSpec
 aarch64  AArch64Asm.Atomic.Code
 only aarch64: AArch64's inline atomic requests, one constructor per operation and size class, with every role register named; x86-64's fixed registers (`%rax`, `%rdx:%rax`) leave fewer roles, and each operation has its own constructor
@@ -986,6 +1095,116 @@ aarch64  AArch64Asm.Atomic.Code
 only aarch64: AArch64's characterisation of `inlineBlock`'s refusals
 type (p : Atomic.Path) (s : Atomic.InlineSpec) : Iff (@Exists Atomic.InlineBlock fun b => @Eq (Except String Atomic.InlineBlock) (Atomic.inlineBlock p s) (@Except.ok String Atomic.InlineBlock b)) (Atomic.InlineSpec.Valid p s)
 
+== Atomic.inlineBlock_eq_ok_iff
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's: what `inlineBlock` accepts is its request on its path
+type {p : Atomic.Path} {s : Atomic.InlineSpec} {b : Atomic.InlineBlock} : Iff (@Eq (Except String Atomic.InlineBlock) (Atomic.inlineBlock p s) (@Except.ok String Atomic.InlineBlock b)) (And (@Eq Atomic.Path b.path p) (@Eq Atomic.InlineSpec b.spec s))
+
+== Atomic.InlineBlock.prog
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's accepted block's code; x86-64's checked constructors return `Verified` values, whose code is their `prog`
+type (b : Atomic.InlineBlock) : Code
+
+== Atomic.InlineBlock.items
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's accepted block's code as program items, for the program checker; x86-64's `Verified` values have `items`
+type (b : Atomic.InlineBlock) : List Item
+
+== Atomic.InlineBlock.clobbers
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's accepted block's clobbers; x86-64's `Verified` values have `clobbers`
+type (b : Atomic.InlineBlock) : Clobbers
+
+== Atomic.InlineBlock.roles
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's accepted block's role registers, pairwise distinct; x86-64's fixed registers leave fewer roles
+type (b : Atomic.InlineBlock) : List Kraken.XReg
+
+== Atomic.InlineSpec.prog
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's request's code on a path
+type (p : Atomic.Path) : Atomic.InlineSpec → Code
+
+== Atomic.InlineSpec.clobbers
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's request's clobbers on a path
+type (p : Atomic.Path) (s : Atomic.InlineSpec) : Clobbers
+
+== Atomic.InlineSpec.reason?
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's first reason `inlineBlock` refuses a request, or `none`
+type (p : Atomic.Path) (s : Atomic.InlineSpec) : Option String
+
+== Atomic.InlineSpec.reason?_eq_none_iff
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's: no reason exactly when the request is valid on the path
+type (p : Atomic.Path) (s : Atomic.InlineSpec) : Iff (@Eq (Option String) (Atomic.InlineSpec.reason? p s) (@Option.none String)) (Atomic.InlineSpec.Valid p s)
+
+== Atomic.InlineSpec.roles
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's request's role registers on a path
+type (p : Atomic.Path) (s : Atomic.InlineSpec) : List Kraken.XReg
+
+== Atomic.InlineSpec.inputs
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's registers a request's code reads and never writes, on every path
+type : Atomic.InlineSpec → List Kraken.XReg
+
+== Atomic.InlineSpec.outputs
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's registers a request's code writes on a path
+type (p : Atomic.Path) : Atomic.InlineSpec → List Kraken.XReg
+
+== Atomic.InlineSpec.setsFlags
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's: the path's code sets NZCV (a compare, `adds` or `subs`); on x86-64 each `Verified` value's clobbers say so
+type (p : Atomic.Path) : Atomic.InlineSpec → Bool
+
+== Atomic.InlineSpec.exclusive
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's: the path's code uses the exclusive monitor; x86-64 has none
+type (p : Atomic.Path) : Atomic.InlineSpec → Bool
+
+== Atomic.InlineSpec.ordersOk
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's part of `InlineSpec.Valid`: orders C11 allows; x86-64's checked constructors check them each
+type : Atomic.InlineSpec → Bool
+
+== Atomic.InlineSpec.atomicRegs
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's part of `InlineSpec.Valid`: distinct role registers
+type (p : Atomic.Path) (s : Atomic.InlineSpec) : Prop
+
+== Atomic.InlineSpec.labels
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's labels a request's code defines on a path
+type (p : Atomic.Path) : Atomic.InlineSpec → List Kraken.Label
+
+== Atomic.InlineSpec.labelsOk
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's part of `InlineSpec.Valid`: distinct plain `.L` labels
+type (p : Atomic.Path) (s : Atomic.InlineSpec) : Prop
+
+== Atomic.InlineSpec.caspPairs
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's pairs a path's code passes to `casp` (none off `lse`)
+type (p : Atomic.Path) : Atomic.InlineSpec → List Atomic.Pair
+
+== Atomic.InlineSpec.name
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's operation's name, for messages
+type : Atomic.InlineSpec → String
+
+== Atomic.InlineSpec.narrow
+aarch64  AArch64Asm.Atomic.Roster
+only aarch64: AArch64's: the request is for 1 to 8 bytes or a fence
+type : Atomic.InlineSpec → Bool
+
+== Atomic.InlineSpec.regNames
+aarch64  AArch64Asm.Atomic.Code
+only aarch64: AArch64's registers as `as` writes them, for messages
+type (rs : List Kraken.XReg) : String
+
 == Atomic.BlockContract
 aarch64  AArch64Asm.Atomic.Route
 only aarch64: AArch64's contract of an accepted block: `Verified`, or `Progressing` (rely `FinFail`) for an exclusive retry loop; x86-64's blocks are all `Verified`
@@ -997,6 +1216,36 @@ ctor progressing {b : Atomic.InlineBlock} (P : @VerifiedAsm.Progressing machine 
 aarch64  AArch64Asm.Atomic.Route
 only aarch64: AArch64's route from every accepted block to its named contract value; x86-64's checked constructors return the value
 type (b : Atomic.InlineBlock) : Atomic.BlockContract b
+
+== Atomic.BlockContract.isProgressing
+aarch64  AArch64Asm.Atomic.Route
+only aarch64: AArch64's: the block's contract is `Progressing` (the `*P` values, under the rely `FinFail`); x86-64's contracts are all `Verified`
+type {b : Atomic.InlineBlock} : Atomic.BlockContract b → Bool
+
+== Atomic.contract_kind
+aarch64  AArch64Asm.Atomic.Route
+only aarch64: AArch64's: the contract's kind is the shape table's
+type (b : Atomic.InlineBlock) : @Eq Bool (@Atomic.BlockContract.isProgressing b b.contract) (Atomic.kindOf b.path b.spec)
+
+== Atomic.contract_backEdge
+aarch64  AArch64Asm.Atomic.Route
+only aarch64: AArch64's: the contract is `Progressing` exactly when its shape branches back, except on the guess rows
+type (b : Atomic.InlineBlock) : @Eq Bool (@Atomic.BlockContract.isProgressing b b.contract) ((Atomic.Mapping.shapeOf b.path b.spec).backEdge.xor (Atomic.guessOf b.path b.spec))
+
+== Atomic.contract_prog
+aarch64  AArch64Asm.Atomic.Route
+only aarch64: AArch64's: the contract's code is the shape table's, rendered with the request's registers and labels
+type (b : Atomic.InlineBlock) : @Eq (Kraken.Program machine.A.Instr machine.A.Const) (@VerifiedAsm.Fragment.prog machine.A machine.Clob (@Atomic.BlockContract.toFragment b b.contract)) (Atomic.Mapping.render (Atomic.Mapping.shapeOf b.path b.spec) (Atomic.Mapping.rolesOf b.spec) (Atomic.Mapping.labelsOf b.spec))
+
+== Atomic.contract_clobbers
+aarch64  AArch64Asm.Atomic.Route
+only aarch64: AArch64's: the contract's clobbers are the shape's
+type (b : Atomic.InlineBlock) : And (∀ (x : Kraken.XReg), Iff (@Membership.mem Kraken.XReg (List Kraken.XReg) (@List.instMembership Kraken.XReg) (@VerifiedAsm.Fragment.clobbers machine.A machine.Clob (@Atomic.BlockContract.toFragment b b.contract)).xregs x) (@Membership.mem Kraken.XReg (List Kraken.XReg) (@List.instMembership Kraken.XReg) (@List.map Atomic.Mapping.Reg Kraken.XReg (Atomic.Mapping.rolesOf b.spec).get (Atomic.Mapping.shapeOf b.path b.spec).writes) x)) (And (@Eq Bool (@VerifiedAsm.Fragment.clobbers machine.A machine.Clob (@Atomic.BlockContract.toFragment b b.contract)).nzcv (Atomic.Mapping.shapeOf b.path b.spec).setsFlags) (And (@Eq Bool (@VerifiedAsm.Fragment.clobbers machine.A machine.Clob (@Atomic.BlockContract.toFragment b b.contract)).excl (Atomic.Mapping.shapeOf b.path b.spec).exclusive) (And (@Eq Bool (@VerifiedAsm.Fragment.clobbers machine.A machine.Clob (@Atomic.BlockContract.toFragment b b.contract)).sp Bool.false) (@Eq Bool (@VerifiedAsm.Fragment.clobbers machine.A machine.Clob (@Atomic.BlockContract.toFragment b b.contract)).unknown Bool.false))))
+
+== Atomic.contract_roles
+aarch64  AArch64Asm.Atomic.Route
+only aarch64: AArch64's: the block's role registers are the shape's
+type (b : Atomic.InlineBlock) (x : Kraken.XReg) : Iff (@Membership.mem Kraken.XReg (List Kraken.XReg) (@List.instMembership Kraken.XReg) b.roles x) (@Membership.mem Kraken.XReg (List Kraken.XReg) (@List.instMembership Kraken.XReg) (@List.map Atomic.Mapping.Reg Kraken.XReg (Atomic.Mapping.rolesOf b.spec).get (Atomic.Mapping.shapeOf b.path b.spec).roles) x)
 
 == Atomic.BlockContract.toFragment
 aarch64  AArch64Asm.Atomic.Route
@@ -1172,6 +1421,69 @@ type (p : Atomic.Path) (hp : @Eq Bool p.lse Bool.true) (op : VerifiedAsm.Atomic.
 aarch64  AArch64Asm.Atomic.Wide
 only aarch64: AArch64's `lse` 16-byte compare-exchange, one `casp`: `Verified`; x86-64's is `cas16V`
 type (p : Atomic.Path) (hp : @Eq Bool p.lse Bool.true) (weak : Bool) (sOrd fOrd : VerifiedAsm.Atomic.Order) (a e : Kraken.XReg) (des exp obs new : Atomic.Pair) (st res : Kraken.XReg) (retry done : Kraken.Label) (h : Atomic.InlineSpec.Valid p (Atomic.InlineSpec.compareExchange16 weak sOrd fOrd a e des exp obs new st res retry done)) : Verified (Atomic.CasG Kraken.MemWidth.W128)
+
+== Atomic.CasRegs
+x86_64   X86Asm.Atomic.Spec
+aarch64  AArch64Asm.Atomic.Loop
+differs: different things of one name: x86-64's register conditions of `casV` (the operands none of `%rax`, apart); AArch64's is the pairwise distinctness of the loop's role registers, an inductive of its proofs (`Atomic.Loop`)
+type@x86_64 (a e : Block.Addr) (des res : Kraken.Reg64) : Prop
+type@aarch64 (a e des exp obs st res : Kraken.XReg) : Prop
+ctor@aarch64 mk {a e des exp obs st res : Kraken.XReg} (a_e : @Ne Kraken.XReg a e) (a_des : @Ne Kraken.XReg a des) (a_exp : @Ne Kraken.XReg a exp) (a_obs : @Ne Kraken.XReg a obs) (a_st : @Ne Kraken.XReg a st) (a_res : @Ne Kraken.XReg a res) (e_des : @Ne Kraken.XReg e des) (e_exp : @Ne Kraken.XReg e exp) (e_obs : @Ne Kraken.XReg e obs) (e_st : @Ne Kraken.XReg e st) (e_res : @Ne Kraken.XReg e res) (des_exp : @Ne Kraken.XReg des exp) (des_obs : @Ne Kraken.XReg des obs) (des_st : @Ne Kraken.XReg des st) (des_res : @Ne Kraken.XReg des res) (exp_obs : @Ne Kraken.XReg exp obs) (exp_st : @Ne Kraken.XReg exp st) (exp_res : @Ne Kraken.XReg exp res) (obs_st : @Ne Kraken.XReg obs st) (obs_res : @Ne Kraken.XReg obs res) (st_res : @Ne Kraken.XReg st res) : Atomic.CasRegs a e des exp obs st res
+
+== Atomic.LoopRegs
+x86_64   X86Asm.Atomic.Spec
+only x86_64: x86-64's register conditions of the `cmpxchg` loop; AArch64's role registers are `InlineSpec.Valid`'s
+type (a : Block.Addr) (src tmp : Kraken.Reg64) : Prop
+
+== Atomic.Cas16Regs
+x86_64   X86Asm.Atomic.Wide
+only x86_64: x86-64's register conditions of `cas16V`; AArch64's role registers are `InlineSpec.Valid`'s
+type (a e : Block.Addr) (res : Kraken.Reg64) : Prop
+
+== Atomic.Fetch16Regs
+x86_64   X86Asm.Atomic.Wide
+only x86_64: x86-64's register conditions of the 16-byte loop, none of `%rax`, `%rbx`, `%rcx`, `%rdx`
+type (a : Block.Addr) (lo hi : Kraken.Reg64) : Prop
+
+== Atomic.casClobbers
+x86_64   X86Asm.Atomic.Spec
+only x86_64: x86-64's clobbers of compare-exchange (`%rax`, `res`, the flags); AArch64's are `InlineSpec.clobbers`
+type (res : Kraken.Reg64) : Clobbers
+
+== Atomic.loopClobbers
+x86_64   X86Asm.Atomic.Spec
+only x86_64: x86-64's clobbers of the `cmpxchg` loop (`%rax`, the scratch, the flags)
+type (tmp : Kraken.Reg64) : Clobbers
+
+== Atomic.storeClobbers
+x86_64   X86Asm.Atomic.Spec
+only x86_64: x86-64's clobbers of a store: none for `mov`, the source for `xchg`
+type (ord : VerifiedAsm.Atomic.Order) (src : Kraken.Reg64) : Clobbers
+
+== Atomic.xaddClobbers
+x86_64   X86Asm.Atomic.Spec
+only x86_64: x86-64's clobbers of `xadd` (the source, the flags)
+type (src : Kraken.Reg64) : Clobbers
+
+== Atomic.flagsClobbers
+x86_64   X86Asm.Atomic.Spec
+only x86_64: x86-64's clobbers of a `lock`-prefixed operation without result: the flags
+type : Clobbers
+
+== Atomic.cas16Clobbers
+x86_64   X86Asm.Atomic.Wide
+only x86_64: x86-64's clobbers of `cas16V`
+type (res : Kraken.Reg64) : Clobbers
+
+== Atomic.cx16Clobbers
+x86_64   X86Asm.Atomic.Wide
+only x86_64: x86-64's clobbers of every 16-byte block besides its own registers
+type : Clobbers
+
+== Atomic.load16Clobbers
+x86_64   X86Asm.Atomic.Wide
+only x86_64: x86-64's clobbers of `load16V` (`%rax`, `%rbx`, `%rcx`, `%rdx`, the flags)
+type : Clobbers
 
 # ## Atomics: the code contracts (milestone 20)
 #
@@ -1410,6 +1722,12 @@ x86_64   X86Asm.Atomic.Lib
 aarch64  AArch64Asm.Atomic.Lib
 type (sp : Atomic.LibSpec) : Bool
 
+# Same signature, different acceptance. x86-64's checks the 32-bit displacement field, a generic
+# size below `2^64` and no visible overlap; AArch64's also refuses size 0 and the inline sizes, an
+# `sp`-based buffer below `sp` (no red zone) and spans the untagged address space cannot hold, and
+# allows any signed 64-bit displacement. So `.load 3 ⟨rsp, -8⟩ ⟨rsp, 0⟩` passes on x86-64 and fails
+# on AArch64, and a register base at displacement `2^31` passes on AArch64 and fails on x86-64
+# (`tests/ModuleUse.lean`). An accepted spec does not port unchanged.
 == Atomic.LibSpec.shapeOk
 x86_64   X86Asm.Atomic.Lib
 aarch64  AArch64Asm.Atomic.Lib
@@ -1451,11 +1769,130 @@ differs: x86-64's takes a `LibSpec`; AArch64's a `LibReq`, so that the refused `
 type@x86_64 (spec : Atomic.LibSpec) : Except String Atomic.LibCall
 type@aarch64 : Atomic.LibReq → Except String Atomic.LibCall
 
+== Atomic.libCall_isOk_iff
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's characterisation of `libCall`'s acceptance (`LibSpec.Valid`); x86-64's `libCall` has none
+type (r : Atomic.LibReq) : Iff (@Exists Atomic.LibCall fun c => @Eq (Except String Atomic.LibCall) (Atomic.libCall r) (@Except.ok String Atomic.LibCall c)) (@Exists Atomic.LibSpec fun sp => And (@Eq Atomic.LibReq r (Atomic.LibReq.call sp)) sp.Valid)
+
+== Atomic.libCall_eq_ok_iff
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's: what `libCall` accepts is its request's call, and every valid call is accepted
+type {r : Atomic.LibReq} {c : Atomic.LibCall} : Iff (@Eq (Except String Atomic.LibCall) (Atomic.libCall r) (@Except.ok String Atomic.LibCall c)) (@Eq Atomic.LibReq r (Atomic.LibReq.call c.spec))
+
+== Atomic.LibSpec.Valid
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's conditions `libCall` checks, spelled out
+type (sp : Atomic.LibSpec) : Prop
+
+== Atomic.LibSpec.valid_iff
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's: `Valid` is `ordersOk`, `shapeOk` and `SetupOk`
+type (sp : Atomic.LibSpec) : Iff sp.Valid (And (@Eq Bool sp.ordersOk Bool.true) (And (@Eq Bool sp.shapeOk Bool.true) (Atomic.SetupOk sp.args)))
+
+== Atomic.LibSpec.reason?
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's first reason `libCall` refuses a call, or `none`; x86-64's `libCall` reports its reasons directly
+type (sp : Atomic.LibSpec) : Option String
+
+== Atomic.LibSpec.reason?_eq_none_iff
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's: no reason exactly when the call is valid
+type (sp : Atomic.LibSpec) : Iff (@Eq (Option String) sp.reason? (@Option.none String)) (And (@Eq Bool sp.ordersOk Bool.true) (And (@Eq Bool sp.shapeOk Bool.true) (Atomic.SetupOk sp.args)))
+
+== Atomic.LibSpec.size
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's object size, one per call; x86-64's 16-byte calls have none
+type : Atomic.LibSpec → Nat
+
+== Atomic.LibSpec.orders
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's memory orders in argument order; x86-64's `args` is written by cases
+type : Atomic.LibSpec → List VerifiedAsm.Atomic.Order
+
+== Atomic.LibSpec.fitsB
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's part of `shapeOk`: the buffers can be pairwise disjoint in the 2^56-byte untagged address space; x86-64's model has no tags
+type (sp : Atomic.LibSpec) : Bool
+
+== Atomic.LibSpec.spanOk
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's part of `shapeOk`: each base's buffers can all be untagged at once; x86-64's model has no tags
+type (sp : Atomic.LibSpec) : Bool
+
+== Atomic.LibSpec.anyPair
+x86_64   X86Asm.Atomic.Lib
+aarch64  AArch64Asm.Atomic.Lib
+type (f : Block.Addr → Block.Addr → Bool) : List Block.Addr → Bool
+
+== Atomic.LibSpec.separate
+x86_64   X86Asm.Atomic.Lib
+only x86_64: x86-64's buffers that must be disjoint, with their span: the generic operands, and `compareExchange16`'s object and slot; AArch64's are `addrs`, all of `size` bytes
+type : Atomic.LibSpec → Prod Nat (List Block.Addr)
+
+== Atomic.SpanApart
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's disjointness of two spans of untagged addresses
+type (a m b k : Nat) : Prop
+
+== Atomic.inlineSize
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's sizes the inline blocks serve, which `libCall` refuses; x86-64's generic calls take any size
+type (n : Nat) : Bool
+
+== Atomic.readsOk
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's argument-alias rule in `SetupOk`: no argument reads a register written before its code, or its own destination unless its code is a single `add` or `sub`; x86-64's refuses any argument reading any argument destination
+type : List Kraken.XReg → List (Prod Kraken.XReg Atomic.Arg) → Bool
+
+== Atomic.argRegs
+x86_64   X86Asm.Atomic.Lib
+aarch64  AArch64Asm.Atomic.Lib
+differs: each ABI's integer argument registers (`%rdi` .., `x0` ..)
+type@x86_64 : List Kraken.Reg64
+type@aarch64 : List Kraken.XReg
+
 == Atomic.LibCall
 x86_64   X86Asm.Atomic.Lib
 aarch64  AArch64Asm.Atomic.Lib
 type : Type
 ctor mk (spec : Atomic.LibSpec) (ok : Atomic.SetupOk spec.args) (orders : @Eq Bool spec.ordersOk Bool.true) (shape : @Eq Bool spec.shapeOk Bool.true) : Atomic.LibCall
+
+== Atomic.LibCall.op
+x86_64   X86Asm.Atomic.Lib
+aarch64  AArch64Asm.Atomic.Lib
+type (c : Atomic.LibCall) : Atomic.LibOp
+
+== Atomic.LibCall.args
+x86_64   X86Asm.Atomic.Lib
+aarch64  AArch64Asm.Atomic.Lib
+differs: each ABI's argument registers
+type@x86_64 (c : Atomic.LibCall) : List (Prod Kraken.Reg64 Atomic.Arg)
+type@aarch64 (c : Atomic.LibCall) : List (Prod Kraken.XReg Atomic.Arg)
+
+== Atomic.LibCall.valid
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's: an accepted call is `Valid`
+type (c : Atomic.LibCall) : c.spec.Valid
+
+== Atomic.LibCall.size_ok
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's: an accepted call's size is served by the generic entry points, and its buffers fit together
+type (c : Atomic.LibCall) : And (@LT.lt Nat instLTNat (@OfNat.ofNat Nat (nat_lit 0) (instOfNatNat (nat_lit 0))) c.spec.size) (And (@LT.lt Nat instLTNat c.spec.size (@HPow.hPow Nat Nat Nat (@instHPow Nat Nat (@instPowNat Nat instNatPowNat)) (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2))) (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (And (@Eq Bool (Atomic.inlineSize c.spec.size) Bool.false) (@LE.le Nat instLENat (@HMul.hMul Nat Nat Nat (@instHMul Nat instMulNat) (@List.length Block.Addr c.spec.addrs) c.spec.size) (@HPow.hPow Nat Nat Nat (@instHPow Nat Nat (@instPowNat Nat instNatPowNat)) (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2))) (@OfNat.ofNat Nat (nat_lit 56) (instOfNatNat (nat_lit 56)))))))
+
+== Atomic.LibCall.no_overlap
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's: an accepted call has no buffer below `sp`, each base's buffers within the untagged span, and no visible overlap
+type (c : Atomic.LibCall) : And (@Eq Bool c.spec.belowSp Bool.false) (And (@Eq Bool c.spec.spanOk Bool.true) (@Eq Bool c.spec.overlap Bool.false))
+
+== Atomic.LibCall.base_realisable
+aarch64  AArch64Asm.Atomic.Lib
+only aarch64: AArch64's soundness of the per-base checks: every base has a value making its buffers untagged and disjoint
+type (c : Atomic.LibCall) (b : Kraken.XRegOrSp) : @Exists (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) fun v => And (@Eq Kraken.XRegOrSp b Kraken.XRegOrSp.SP → @Eq Nat (@HMod.hMod Nat Nat Nat (@instHMod Nat Nat.instMod) (@BitVec.toNat (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) v) (@OfNat.ofNat Nat (nat_lit 16) (instOfNatNat (nat_lit 16)))) (@OfNat.ofNat Nat (nat_lit 0) (instOfNatNat (nat_lit 0)))) (∀ (s : Kraken.MachineData), @Eq Kraken.RegWidth.W64.type (s.regs.getRegOrSp64 b) v → And (∀ (a : Block.Addr), @Membership.mem Block.Addr (List Block.Addr) (@List.instMembership Block.Addr) c.spec.addrs a → @Eq Kraken.XRegOrSp a.base b → @LE.le Nat instLENat (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) (@BitVec.toNat (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) (a.val s)) c.spec.size) (@HPow.hPow Nat Nat Nat (@instHPow Nat Nat (@instPowNat Nat instNatPowNat)) (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2))) (@OfNat.ofNat Nat (nat_lit 56) (instOfNatNat (nat_lit 56))))) (@List.Pairwise Block.Addr (fun a a' => Atomic.SpanApart (@BitVec.toNat (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) (a.val s)) c.spec.size (@BitVec.toNat (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) (a'.val s)) c.spec.size) (@List.filter Block.Addr (fun x => @Decidable.decide (@Eq Kraken.XRegOrSp x.base b) (Kraken.instDecidableEqXRegOrSp x.base b)) c.spec.addrs)))
+
+== Atomic.LibCall.unit
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's link unit of a call (code before it, the setup, the linked `bl` by `off`, the rest), which `libCall_through` lays out; x86-64's unit is the setup, the `call` and the rest, unnamed
+type (c : Atomic.LibCall) (pre : Code) (off : Int64) (rest : Code) : Code
 
 == Atomic.LibCall.setup
 x86_64   X86Asm.Atomic.Lib
@@ -1472,6 +1909,9 @@ x86_64   X86Asm.Atomic.Lib
 aarch64  AArch64Asm.Atomic.Lib
 type (c : Atomic.LibCall) : VerifiedAsm.Symbol
 
+# Same signature, different code: x86-64's is `call sym@PLT` under every code model, AArch64's `bl
+# sym`, which the linker may route through a veneer (`x16`, `x17`) or a PLT entry
+# (`libCall_through`).
 == Atomic.LibCall.call
 x86_64   X86Asm.Atomic.Lib
 aarch64  AArch64Asm.Atomic.Lib
@@ -1497,7 +1937,7 @@ ctor@aarch64 addr (a : Block.Addr) : Atomic.Arg
 == Atomic.SetupOk
 x86_64   X86Asm.Atomic.Lib
 aarch64  AArch64Asm.Atomic.Lib
-differs: each ABI's argument registers
+differs: each ABI's argument registers, and different alias rules: x86-64's refuses an argument whose base or value register is any argument destination; AArch64's (`readsOk`) only one written before its code runs, or its own destination unless its code is a single `add` or `sub`. So `.load 3 ⟨%rsi, 0⟩ ⟨%rsp, 8⟩` is refused on x86-64 and `.load 3 ⟨x1, 0⟩ ⟨sp, 8⟩` accepted on AArch64 (`tests/ModuleUse.lean`)
 type@x86_64 (args : List (Prod Kraken.Reg64 Atomic.Arg)) : Prop
 type@aarch64 (args : List (Prod Kraken.XReg Atomic.Arg)) : Prop
 
@@ -1511,7 +1951,7 @@ type@aarch64 (args : List (Prod Kraken.XReg Atomic.Arg)) (h : Atomic.SetupOk arg
 == Atomic.setup_spec
 x86_64   X86Asm.Atomic.Lib
 aarch64  AArch64Asm.Atomic.Lib
-differs: each ABI's argument registers, and AArch64's also keeps memory (the UNKNOWN bytes too), `sp`, NZCV and the exclusive monitor
+differs: each ABI's argument registers; both keep data memory and change only the destinations. AArch64's memory also covers the UNKNOWN bytes (`memory`), and its clobber agreement the state only AArch64 has (the exclusive monitor, pointer authentication, `TPIDR_EL0`)
 type@x86_64 (args : List (Prod Kraken.Reg64 Atomic.Arg)) : Atomic.SetupOk args → ∀ [inst : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (Atomic.setupProg args)], @Kraken.FragmentSpec (Atomic.setupProg args) inst (fun x => True) fun s s' => And (∀ (p : Prod Kraken.Reg64 Atomic.Arg), @Membership.mem (Prod Kraken.Reg64 Atomic.Arg) (List (Prod Kraken.Reg64 Atomic.Arg)) (@List.instMembership (Prod Kraken.Reg64 Atomic.Arg)) args p → @Eq Kraken.Width.W64.type (s'.regs.get64 (@Prod.fst Kraken.Reg64 Atomic.Arg p)) ((@Prod.snd Kraken.Reg64 Atomic.Arg p).val s)) (And (@Eq Kraken.DataMem s'.dmem s.dmem) ({ gprs := @List.map (Prod Kraken.Reg64 Atomic.Arg) Kraken.Reg64 (@Prod.fst Kraken.Reg64 Atomic.Arg) args }.Agree s s'))
 type@aarch64 (args : List (Prod Kraken.XReg Atomic.Arg)) : Atomic.SetupOk args → ∀ [inst : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (Atomic.setupProg args)], @Kraken.FragmentSpec Kraken.Instr Kraken.ConstExpr Kraken.MachineData Kraken.step1 (Atomic.setupProg args) inst (fun x => True) fun s s' => And (∀ (p : Prod Kraken.XReg Atomic.Arg), @Membership.mem (Prod Kraken.XReg Atomic.Arg) (List (Prod Kraken.XReg Atomic.Arg)) (@List.instMembership (Prod Kraken.XReg Atomic.Arg)) args p → @Eq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (s'.regs.getXReg (@Prod.fst Kraken.XReg Atomic.Arg p)).toBitVec ((@Prod.snd Kraken.XReg Atomic.Arg p).val s)) (And (@Eq (Prod Kraken.DataMem Kraken.DataMem) (memory s') (memory s)) ({ xregs := @List.map (Prod Kraken.XReg Atomic.Arg) Kraken.XReg (@Prod.fst Kraken.XReg Atomic.Arg) args }.Agree s s'))
 
@@ -1571,6 +2011,7 @@ differs: the unit and the call, as `load_through`'s
 type@x86_64 (c : Atomic.LibCall) (rest : Code) [l : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Kraken.Program Code Kraken.Program (@instHAppendOfAppend Kraken.Program (@List.instAppend Kraken.Directive)) (Atomic.setupProg c.args) (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) c.call rest))] {M : Link.LinkModel} {f : Int64} (hf : @Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.bind Link.Def Link.Def.addr M.toLinkCore c.op.symbol) (@Option.some Int64 f)) {d : Nat} (n : Nat) (obj exp des : Block.Addr) (o fo : VerifiedAsm.Atomic.Order) (hc : @Eq Atomic.LibSpec c.spec (Atomic.LibSpec.compareExchange n obj exp des o fo)) (cur e de : List UInt8) (hcur : @Eq Nat (@List.length UInt8 cur) n) (he' : @Eq Nat (@List.length UInt8 e) n) (hde : @Eq Nat (@List.length UInt8 de) n) (F : Kraken.DataMem → Prop) (s : Kraken.MachineData) (hs : Link.AtCall d (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) cur (obj.val s))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) e (exp.val s)))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) de (des.val s)))) F) s) : have E := @Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Kraken.Program Code Kraken.Program (@instHAppendOfAppend Kraken.Program (@List.instAppend Kraken.Directive)) (Atomic.setupProg c.args) (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) c.call rest)) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Kraken.Program Code Kraken.Program (@instHAppendOfAppend Kraken.Program (@List.instAppend Kraken.Directive)) (Atomic.setupProg c.args) (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) c.call rest)) l); @Kraken.Eventually Kraken.MachineState (Kraken.step1 (E.withResolver M.resolver)) (fun st => And (@Eq Int64 (@Kraken.MachineState.pc Kraken.MachineData st) f) (And (Link.LibEntry c d (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) cur (obj.val s))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) e (exp.val s)))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) de (des.val s)))) F) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) (@List.length (Prod Kraken.Reg64 Atomic.Arg) c.args) (@OfNat.ofNat Nat (nat_lit 1) (instOfNatNat (nat_lit 1))))) s (@Kraken.MachineState.data Kraken.MachineData st)) (And (Link.GenericPre (@Kraken.MachineState.data Kraken.MachineData st) (@List.cons (List UInt8) cur (@List.cons (List UInt8) e (@List.cons (List UInt8) de (@List.nil (List UInt8)))))) (∀ (t' : Kraken.MachineData), Link.CasRet d cur e de F (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) (@List.length (Prod Kraken.Reg64 Atomic.Arg) c.args) (@OfNat.ofNat Nat (nat_lit 1) (instOfNatNat (nat_lit 1))))) (@Kraken.MachineState.data Kraken.MachineData st) t' → @Exists Bool fun ok => And (Link.RetFlag t' ok) (Link.LibBack d (Link.CasBytes (obj.val s) (exp.val s) (des.val s) cur e de F ok) s t'))))) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.startAddr Kraken.Instr Kraken.ConstExpr E))
 type@aarch64 (c : Atomic.LibCall) (pre rest : Code) (off : Int64) [l : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (c.unit pre off rest)] (h4 : @Link.A64Layout (c.unit pre off rest) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (c.unit pre off rest) l)) {M : Link.LinkModel} (null : Kraken.Label → Bool) (hnull : @Eq Bool (null c.op.symbol) Bool.false) {a : Int64} (hf : @Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.bind Link.Def Link.Def.addr M.toLinkCore c.op.symbol) (@Option.some Int64 a)) (halign : @Eq Nat (@HMod.hMod Nat Nat Nat (@instHMod Nat Nat.instMod) (@BitVec.toNat (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) a.toBitVec) (@OfNat.ofNat Nat (nat_lit 4) (instOfNatNat (nat_lit 4)))) (@OfNat.ofNat Nat (nat_lit 0) (instOfNatNat (nat_lit 0)))) (T : Kraken.Label → Int → Int → Option Int) (hsite : M.Call26At null T (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr (c.unit pre off rest) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (c.unit pre off rest) l)) (@List.length Kraken.Directive (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend Kraken.Directive)) pre (Atomic.setupProg c.args)))) c.op.symbol off) (rt : Link.LibRuntime) (pd : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) {lim A : Nat} (n : Nat) (obj exp des : Block.Addr) (o fo : VerifiedAsm.Atomic.Order) (hc : @Eq Atomic.LibSpec c.spec (Atomic.LibSpec.compareExchange n obj exp des o fo)) (cur ex de : List UInt8) (hcur : @Eq Nat (@List.length UInt8 cur) n) (hex : @Eq Nat (@List.length UInt8 ex) n) (hde : @Eq Nat (@List.length UInt8 de) n) (F : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop) (s : Kraken.MachineData) (hb : c.spec.BuffersOk s lim A (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) cur (obj.val s))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) ex (exp.val s)))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) de (des.val s)))) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) pd) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ rt.state F)))) (hrd : Link.LibReady rt Atomic.LibOp.compareExchange A (obj.val s) (@List.cons (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (exp.val s) (@List.cons (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (des.val s) (@List.nil (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) n pd s) (hap : MemApart s) (hV : Link.Veneer (Kraken.Executable.withResolver (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr (c.unit pre off rest) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (c.unit pre off rest) l)) M.resolver) (@HAdd.hAdd Int64 Int64 Int64 (@instHAdd Int64 instAddInt64) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr (c.unit pre off rest) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (c.unit pre off rest) l)) (@List.length Kraken.Directive (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend Kraken.Directive)) pre (Atomic.setupProg c.args)))) off) a (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (Kraken.Stack.Reserve A s.regs.SP.toBitVec) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) cur (obj.val s))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) ex (exp.val s)))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) de (des.val s)))) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) pd) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ rt.state F))))) : let U := c.unit pre off rest; have ra := @HAdd.hAdd Int64 Int64 Int64 (@instHAdd Int64 instAddInt64) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr U (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr U l)) (@List.length Kraken.Directive (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend Kraken.Directive)) pre (Atomic.setupProg c.args)))) (@OfNat.ofNat Int64 (nat_lit 4) (@Int64.instOfNat (nat_lit 4))); @Kraken.Eventually Kraken.MachineState (Kraken.step1 (Kraken.Executable.withResolver (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr U (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr U l)) M.resolver)) (fun st => And (Link.LibEntry c A (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) cur (obj.val s))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) ex (exp.val s)))) (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (@Kraken.List.At (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) de (des.val s)))) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) pd) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ rt.state F))) a ra s st) (And (Link.GenericPre (@Kraken.MachineState.data Kraken.MachineData st) (@List.cons (List UInt8) cur (@List.cons (List UInt8) ex (@List.cons (List UInt8) de (@List.nil (List UInt8)))))) (And (Link.LibReady rt Atomic.LibOp.compareExchange A (Link.argAt st Kraken.XReg.X1) (@List.cons (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (Link.argAt st Kraken.XReg.X2) (@List.cons (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (Link.argAt st Kraken.XReg.X3) (@List.nil (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) n pd (@Kraken.MachineState.data Kraken.MachineData st)) (∀ (t' : Kraken.MachineState), Link.CasRet rt pd A cur ex de F ra st t' → @Exists Bool fun ok => And (Link.RetFlag (@Kraken.MachineState.data Kraken.MachineData t') ok) (Link.LibBack A (Link.CasBytes (obj.val s) (exp.val s) (des.val s) cur ex de (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) pd) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ rt.state F)) ok) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr U (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr U l)) (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) (@List.length Kraken.Directive (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend Kraken.Directive)) pre (Atomic.setupProg c.args))) (@OfNat.ofNat Nat (nat_lit 1) (instOfNatNat (nat_lit 1))))) s t'))))) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr U (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr U l)) (@List.length Kraken.Directive pre)))
 
+# Same signature, each ABI's size register: `%rdi` on x86-64, `x0` on AArch64.
 == Link.GenericPre
 x86_64   X86Asm.Link.LibAtomic
 aarch64  AArch64Asm.Link.LibAtomic
@@ -1635,6 +2076,61 @@ ctor mk (stack : Nat) (state : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOf
 aarch64  AArch64Asm.Link.LibAtomic
 only aarch64: AArch64's runtime readiness at a generic call: the stack allowance covers the runtime's use, the padding is framed for its widened accesses (`PadOk`), and the thread pointer is the runtime's; a premise of `load_through` and the other generic calls
 type (rt : Link.LibRuntime) (op : Atomic.LibOp) (A : Nat) (obj : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (ps : List (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (n : Nat) (pd : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (t : Kraken.MachineData) : Prop
+
+== Link.LibReady.of_tpidr
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's `LibReady` from its parts
+type {rt : Link.LibRuntime} {op : Atomic.LibOp} {A : Nat} {obj : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))} {ps : List (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))} {n : Nat} {pd : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))} {t t' : Kraken.MachineData} (h : Link.LibReady rt op A obj ps n pd t) (ht : @Eq UInt64 t'.tpidrEL0 t.tpidrEL0) : Link.LibReady rt op A obj ps n pd t'
+
+== Link.PadOk
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's padding condition of `LibReady`: the bytes libatomic's widened access may touch beyond the buffers (`WideSpan`), framed; x86-64's callee contracts have no widening
+type (ws : List Nat) (obj : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (ps : List (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) (n : Nat) (pd : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) : Prop
+
+== Link.PadOk.of_not_widens
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's `PadOk` where libatomic does not widen
+type {ws : List Nat} {obj : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))} {ps : List (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))} {n : Nat} (pd : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (h : @Eq (Option Nat) (Link.widenWidth ws obj n) (@Option.none Nat)) : Link.PadOk ws obj ps n pd
+
+== Link.PadOk.of_size
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's `PadOk` at 16 bytes or more, never widened
+type {ws : List Nat} {obj : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))} {ps : List (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))} {n : Nat} (pd : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (h : @LE.le Nat instLENat (@OfNat.ofNat Nat (nat_lit 16) (instOfNatNat (nat_lit 16))) n) : Link.PadOk ws obj ps n pd
+
+== Link.WideSpan
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's bytes libatomic's access to the object may touch, widened or not
+type (ws : List Nat) (p : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (n : Nat) (k : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) : Prop
+
+== Link.widenWidth
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's width of libatomic's widened access to the object, if it widens (GCC's libatomic `LARGER(N)`)
+type (ws : List Nat) (p : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (n : Nat) : Option Nat
+
+== Link.gcc15Widths
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's widths assumed for GCC 15.2.0's libatomic, one value of `LibRuntime.widths` (an assumption, which step 20.20b measures)
+type : Atomic.LibOp → List Nat
+
+== Link.callerSaved
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's AAPCS64 caller-saved registers, in `libClobbers`; x86-64's is `Tls.callerSaved`, for its TLS calls
+type : List Kraken.XReg
+
+== Link.Disj
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's disjointness of two memories, in its callee contracts
+type (a b : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) : Prop
+
+== Link.LibRet.aapcs
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's: a `LibRet` return is an AAPCS64 return
+type {A : Nat} {R' : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop} {ra : Int64} {t t' : Kraken.MachineState} (h : Link.LibRet A R' ra t t') : Kraken.AAPCS64.Ret A R' ra (@Kraken.MachineState.data Kraken.MachineData t) (@Kraken.MachineState.data Kraken.MachineData t')
+
+== Link.LibRet.frame
+aarch64  AArch64Asm.Link.LibAtomic
+only aarch64: AArch64's: a contract's return memory splits into its disjoint parts
+type {A : Nat} {B S F : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop} {pd : Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))} {ra : Int64} {t t' : Kraken.MachineState} (h : Link.LibRet A (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ B (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (@Eq (@Std.ExtHashMap (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))) pd) (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ S F))) ra t t') : @Exists (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) fun r => @Exists (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) fun b => @Exists (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) fun s => @Exists (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) fun f => And (Kraken.Stack.Reserve A (@Kraken.MachineState.data Kraken.MachineData t).regs.SP.toBitVec r) (And (B b) (And (S s) (And (F f) (And (@List.Pairwise (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) Link.Disj (@List.cons (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) r (@List.cons (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) b (@List.cons (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) pd (@List.cons (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) s (@List.cons (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) f (@List.nil (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))))))) (∀ (k : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))), Iff (@Membership.mem (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) Kraken.DataMem (@Std.ExtHashMap.instMembershipOfEquivBEqOfLawfulHashable (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ ⋯) (@Kraken.MachineState.data Kraken.MachineData t').dmem k) (Or (@Membership.mem (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.ExtHashMap.instMembershipOfEquivBEqOfLawfulHashable (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ ⋯) r k) (Or (@Membership.mem (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.ExtHashMap.instMembershipOfEquivBEqOfLawfulHashable (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ ⋯) b k) (Or (@Membership.mem (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.ExtHashMap.instMembershipOfEquivBEqOfLawfulHashable (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ ⋯) pd k) (Or (@Membership.mem (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.ExtHashMap.instMembershipOfEquivBEqOfLawfulHashable (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ ⋯) s k) (@Membership.mem (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (Kraken.Mem (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.ExtHashMap.instMembershipOfEquivBEqOfLawfulHashable (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ ⋯) f k))))))))))
 
 == Link.libRet_exists
 aarch64  AArch64Asm.Link.LibAtomic
@@ -1805,6 +2301,7 @@ x86_64   X86Asm.Tls
 aarch64  AArch64Asm.Tls
 type (self : Tls.Access) : Code
 
+# Same signature; the initial-exec access's clobbers differ in the flags (see `Tls.clobbersOf`).
 == Tls.Access.clobbers
 x86_64   X86Asm.Tls
 aarch64  AArch64Asm.Tls
@@ -1828,7 +2325,7 @@ type (self : Tls.Access) : List VerifiedAsm.Symbol
 == Tls.Access.result
 x86_64   X86Asm.Tls
 aarch64  AArch64Asm.Tls
-differs: each architecture's register
+differs: each architecture's register, and its meaning: x86-64's dynamic access returns in `%rax` whatever `dst` (`Emit.tlsResult`), AArch64's every access in `dst`. So `.pic [] "x"` asked for in `%r10` reports `%rax`, and in `x10` reports `x10` (`tests/ModuleUse.lean`)
 type@x86_64 (self : Tls.Access) : Kraken.Reg64
 type@aarch64 (self : Tls.Access) : Kraken.XReg
 
@@ -1863,7 +2360,7 @@ type@aarch64 (cm : VerifiedAsm.CodeModel) (syms : List VerifiedAsm.Symbol) (sym 
 == Tls.clobbersOf
 x86_64   X86Asm.Tls
 aarch64  AArch64Asm.Tls
-differs: AArch64's scratch `tmp`
+differs: AArch64's scratch `tmp`, and the flags: x86-64's initial-exec `addq` clobbers them, AArch64's `add` leaves NZCV alone (`tests/ModuleUse.lean`)
 type@x86_64 (m : VerifiedAsm.TlsModel) (dst : Kraken.Reg64) : Clobbers
 type@aarch64 (m : VerifiedAsm.TlsModel) (dst tmp : Kraken.XReg) : Clobbers
 
@@ -1886,6 +2383,16 @@ type (cm : VerifiedAsm.CodeModel) (syms : List VerifiedAsm.Symbol) (sym : Kraken
 x86_64   X86Asm.Tls
 only x86_64: x86-64's dynamic models call `__tls_get_addr`, which the symbol table must declare (`Access.symbols`); AArch64's descriptor call is indirect through `x1` and declares no helper (`.tlsdesccall sym` names the TLS symbol itself)
 type : VerifiedAsm.Symbol
+
+== Tls.callerSaved
+x86_64   X86Asm.Tls
+only x86_64: x86-64's System V caller-saved registers, which its dynamic models clobber; AArch64's descriptor clobbers the resolver's summary (`tlsDescClobbers`)
+type : List Kraken.Reg64
+
+== Tls.allVecs
+x86_64   X86Asm.Tls
+only x86_64: x86-64's vector registers, which its dynamic models clobber
+type : List Kraken.RegMm
 
 # ## Thread-local access: the contracts (milestone 20)
 
@@ -1966,6 +2473,21 @@ x86_64   X86Asm.Link.Tls
 only x86_64: x86-64's local-dynamic contract; this library's AArch64 backend emits no local-dynamic sequence
 type (sym : Kraken.Label) (dst : Kraken.Reg64) (rest : Code) [l : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) (Emit.tlsAddrSeq VerifiedAsm.TlsModel.localDynamic sym dst) rest)] {M : Link.LinkModel} {th : VerifiedAsm.Link.ThreadTls} {tga slot m b o : Int64} {d : Nat} (htga : @Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.bind Link.Def Link.Def.addr M.toLinkCore Emit.tlsGetAddr) (@Option.some Int64 tga)) (hslot : @Eq (Option Int64) (M.tlsld sym) (@Option.some Int64 slot)) (hm : @Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.module Link.Def Link.Def.addr Link.instHasTlsDef M.toLinkCore sym) (@Option.some Int64 m)) (hb : @Eq (Option Int64) (th.block m) (@Option.some Int64 b)) (ho : @Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.dtpoff Link.Def Link.Def.addr Link.instHasTlsDef M.toLinkCore sym) (@Option.some Int64 o)) (R : Kraken.DataMem → Prop) (s : Kraken.MachineData) (hs : Link.DynPre d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) R s) : And (@Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.tlsAddr Link.Def Link.Def.addr Link.instHasTlsDef M.toLinkCore th sym) (@Option.some Int64 (@HAdd.hAdd Int64 Int64 Int64 (@instHAdd Int64 instAddInt64) b o))) (have E := @Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) (Emit.tlsAddrSeq VerifiedAsm.TlsModel.localDynamic sym dst) rest) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) (Emit.tlsAddrSeq VerifiedAsm.TlsModel.localDynamic sym dst) rest) l); @Kraken.Eventually Kraken.MachineState (Kraken.step1 (E.withResolver M.resolver)) (fun st => And (@Eq Int64 (@Kraken.MachineState.pc Kraken.MachineData st) tga) (And (Link.TlsCallEntry d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) R (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))) s (@Kraken.MachineState.data Kraken.MachineData st)) (∀ (t' : Kraken.MachineData), Link.TlsGetAddrRet d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) b R (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))) (@Kraken.MachineState.data Kraken.MachineData st) t' → @Kraken.Eventually Kraken.MachineState (Kraken.step1 (E.withResolver M.resolver)) (fun st' => And (@Eq Int64 (@Kraken.MachineState.pc Kraken.MachineData st') (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 3) (instOfNatNat (nat_lit 3))))) (Link.DynPost d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) R (@HAdd.hAdd Int64 Int64 Int64 (@instHAdd Int64 instAddInt64) b o) s (@Kraken.MachineState.data Kraken.MachineData st'))) (@Kraken.MachineState.mk Kraken.MachineData t' (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))))))) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.startAddr Kraken.Instr Kraken.ConstExpr E)))
 
+== Link.localDynamic_runs
+x86_64   X86Asm.Link.Tls
+only x86_64: x86-64's local-dynamic sequence at the call boundary: to `__tls_get_addr` and, from every return its contract allows, to the end; this library's AArch64 backend emits no local-dynamic sequence
+type (sym : Kraken.Label) (dst : Kraken.Reg64) (rest : Code) [l : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) (Emit.tlsAddrSeq VerifiedAsm.TlsModel.localDynamic sym dst) rest)] {M : Link.LinkModel} {tga slot m b o : Int64} {d : Nat} (htga : @Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.bind Link.Def Link.Def.addr M.toLinkCore Emit.tlsGetAddr) (@Option.some Int64 tga)) (hslot : @Eq (Option Int64) (M.tlsld sym) (@Option.some Int64 slot)) (ho : @Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.dtpoff Link.Def Link.Def.addr Link.instHasTlsDef M.toLinkCore sym) (@Option.some Int64 o)) (R : Kraken.DataMem → Prop) (s : Kraken.MachineData) (hs : Link.DynPre d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) R s) : have E := @Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) (Emit.tlsAddrSeq VerifiedAsm.TlsModel.localDynamic sym dst) rest) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (@HAppend.hAppend Code Code Code (@instHAppendOfAppend Code (@List.instAppend (Kraken.Directive Kraken.Instr Kraken.ConstExpr))) (Emit.tlsAddrSeq VerifiedAsm.TlsModel.localDynamic sym dst) rest) l); @Kraken.Eventually Kraken.MachineState (Kraken.step1 (E.withResolver M.resolver)) (fun st => And (@Eq Int64 (@Kraken.MachineState.pc Kraken.MachineData st) tga) (And (Link.TlsCallEntry d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) R (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))) s (@Kraken.MachineState.data Kraken.MachineData st)) (∀ (t' : Kraken.MachineData), Link.TlsGetAddrRet d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) b R (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))) (@Kraken.MachineState.data Kraken.MachineData st) t' → @Kraken.Eventually Kraken.MachineState (Kraken.step1 (E.withResolver M.resolver)) (fun st' => And (@Eq Int64 (@Kraken.MachineState.pc Kraken.MachineData st') (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 3) (instOfNatNat (nat_lit 3))))) (Link.DynPost d slot m (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) R (@HAdd.hAdd Int64 Int64 Int64 (@instHAdd Int64 instAddInt64) b o) s (@Kraken.MachineState.data Kraken.MachineData st'))) (@Kraken.MachineState.mk Kraken.MachineData t' (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr E (@OfNat.ofNat Nat (nat_lit 2) (instOfNatNat (nat_lit 2)))))))) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.startAddr Kraken.Instr Kraken.ConstExpr E))
+
+== Link.tlsGetAddrRet_exists
+x86_64   X86Asm.Link.Tls
+only x86_64: x86-64's satisfiability of `TlsGetAddrRet`
+type {d : Nat} {slot m off : Int64} {R : Kraken.DataMem → Prop} {ra : Int64} {t : Kraken.MachineData} (ht : Kraken.SysV.Call d (@Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (Link.TlsIndexFilled slot m off) R) ra t) (b : Int64) : @Exists Kraken.MachineData fun t' => Link.TlsGetAddrRet d slot m off b R ra t t'
+
+== Link.TlsIndexFilled
+x86_64   X86Asm.Link.Tls
+only x86_64: x86-64's `tls_index` pair the loader filled, a premise of the dynamic contracts; AArch64's descriptor reads its resolver's (`TlsDescReady`)
+type (slot m off : Int64) : Kraken.DataMem → Prop
+
 == Link.generalDynamic_linked_runs
 aarch64  AArch64Asm.Link.Tls
 only aarch64: AArch64's descriptor contract over the linked bytes; x86-64's model-level analogue is `generalDynamic_correct`
@@ -2000,3 +2522,48 @@ type (M : Link.LinkModel) (L G : Kraken.Label → Option Int) (null : Kraken.Lab
 aarch64  AArch64Asm.Link.Tls
 only aarch64: AArch64's premise of the `*_of_image` theorems: each instruction of the code resolves, at its place, to the image's word there, and the program holds that word's decode
 type (S : Decode.SymMap) (img : Int → UInt8) (W : Kraken.Program) [@Kraken.Layout Kraken.Instr Kraken.ConstExpr W] (i : Nat) (c : Code) : Prop
+
+== Link.localExec_linked
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's local-exec run from resolved code in a linked image (`Resolved`); x86-64 states no linked-image run
+type (M : Link.LinkModel) (L G : Kraken.Label → Option Int) (sym : Kraken.Label) (dst : Kraken.XReg) (a : Int64) (W : Code) [@Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr W] (h4 : @Link.A64Layout W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) (i : Nat) (hW : @Link.Resolved (M.symMap L G) W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) i (Emit.localExecSeq sym dst a)) (R : Kraken.SymbolResolver) (th : VerifiedAsm.Link.ThreadTls) (s : Kraken.MachineData) (hwf : @VerifiedAsm.Link.ThreadTls.Wf Link.Def Link.Def.addr Link.instHasTlsDef th M.toLinkCore) (htp : @Eq UInt64 s.tpidrEL0 th.tp.toUInt64) {o : Int64} (ho : @Eq (Option Int64) (M.tprel sym) (@Option.some Int64 o)) {P : Int} (hr : Encode.RelocKind.tlsleAddTprelHi12.InRange (@HAdd.hAdd Int Int Int (@instHAdd Int Int.instAdd) o.toInt a.toInt) P) : @Step.Run R W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) (fun st => And (Link.StaticPost M th sym dst a (@HAdd.hAdd Int64 Int64 Int64 (@instHAdd Int64 instAddInt64) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i) (@OfNat.ofNat Int64 (nat_lit 12) (@Int64.instOfNat (nat_lit 12)))) s st) ({ xregs := @List.cons Kraken.XReg dst (@List.nil Kraken.XReg) }.Agree s (@Kraken.MachineState.data Kraken.MachineData st))) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i))
+
+== Link.initialExec_linked
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's initial-exec run from resolved code in a linked image
+type (M : Link.LinkModel) (L G : Kraken.Label → Option Int) (sym : Kraken.Label) (dst tmp : Kraken.XReg) (W : Code) [@Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr W] (h4 : @Link.A64Layout W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) (i : Nat) (hW : @Link.Resolved (M.symMap L G) W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) i (Emit.initialExecSeq sym dst tmp)) (R : Kraken.SymbolResolver) (th : VerifiedAsm.Link.ThreadTls) (s : Kraken.MachineData) (htd : @Ne Kraken.XReg tmp dst) (hwf : @VerifiedAsm.Link.ThreadTls.Wf Link.Def Link.Def.addr Link.instHasTlsDef th M.toLinkCore) (htp : @Eq UInt64 s.tpidrEL0 th.tp.toUInt64) {o : Int64} (ho : @Eq (Option Int64) (M.tprel sym) (@Option.some Int64 o)) (hg : @Eq Bool (@Option.isSome Int64 (M.gottprel sym)) Bool.true) {Rest : Kraken.DataMem → Prop} (hm : @Kraken.Std.ExtHashMap.sep (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) UInt8 (@Std.PreorderPackage.toBEq (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearPreorderPackage.toPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@Std.LinearOrderPackage.toLinearPreorderPackage (BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) (@BitVec.instLinearOrderPackage (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))))))) ⋯ (@BitVec.instHashable (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64)))) ⋯ (M.GotTprelFilled sym o) Rest s.dmem) : @Step.Run R W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) (fun st => And (Link.StaticPost M th sym dst (@OfNat.ofNat Int64 (nat_lit 0) (@Int64.instOfNat (nat_lit 0))) (@HAdd.hAdd Int64 Int64 Int64 (@instHAdd Int64 instAddInt64) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i) (@OfNat.ofNat Int64 (nat_lit 16) (@Int64.instOfNat (nat_lit 16)))) s st) ({ xregs := @List.cons Kraken.XReg dst (@List.cons Kraken.XReg tmp (@List.nil Kraken.XReg)) }.Agree s (@Kraken.MachineState.data Kraken.MachineData st))) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i))
+
+== Link.localExec_aligned
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's local-exec unit's aligned runs (`Linked.toAligned`), keeping `sp`; x86-64 has no aligned machine
+type (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.XReg) (a : Int64) (R : Kraken.SymbolResolver) (hreq : @VerifiedAsm.Linked.req machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.localExec M sym dst a) R) (W : Code) [@Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr W] (i : Nat) (lv : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (Emit.localExecSeq sym dst a)) (hsub : @VerifiedAsm.Sub Kraken.Instr Kraken.ConstExpr (Emit.localExecSeq sym dst a) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (Emit.localExecSeq sym dst a) lv) W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) i) (A : Kraken.Label → Int64) (th : VerifiedAsm.Link.ThreadTls) (s : Kraken.MachineData) (hpre : @VerifiedAsm.Linked.pre machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.localExec M sym dst a) lv A th s) (ha : SpAligned s) : @Kraken.Eventually Kraken.MachineState (alignedStep (Kraken.Executable.withResolver (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) R)) (fun st => And (And (@VerifiedAsm.Linked.post machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.localExec M sym dst a) lv A th s st) ({ xregs := @List.cons Kraken.XReg dst (@List.nil Kraken.XReg) }.Agree s (@Kraken.MachineState.data Kraken.MachineData st))) (@Eq UInt64 (@Kraken.MachineState.data Kraken.MachineData st).regs.SP s.regs.SP)) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i))
+
+== Link.initialExec_aligned
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's initial-exec unit's aligned runs
+type (M : Link.LinkModel) (sym : Kraken.Label) (dst tmp : Kraken.XReg) (R : Kraken.SymbolResolver) (hreq : @VerifiedAsm.Linked.req machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.initialExec M sym dst tmp) R) (W : Code) [@Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr W] (i : Nat) (lv : @Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr (Emit.initialExecSeq sym dst tmp)) (hsub : @VerifiedAsm.Sub Kraken.Instr Kraken.ConstExpr (Emit.initialExecSeq sym dst tmp) (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr (Emit.initialExecSeq sym dst tmp) lv) W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) i) (A : Kraken.Label → Int64) (th : VerifiedAsm.Link.ThreadTls) (s : Kraken.MachineData) (hpre : @VerifiedAsm.Linked.pre machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.initialExec M sym dst tmp) lv A th s) (ha : SpAligned s) : @Kraken.Eventually Kraken.MachineState (alignedStep (Kraken.Executable.withResolver (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) R)) (fun st => And (And (@VerifiedAsm.Linked.post machine resolverMachine VerifiedAsm.Link.ThreadTls (Link.initialExec M sym dst tmp) lv A th s st) ({ xregs := @List.cons Kraken.XReg dst (@List.cons Kraken.XReg tmp (@List.nil Kraken.XReg)) }.Agree s (@Kraken.MachineState.data Kraken.MachineData st))) (@Eq UInt64 (@Kraken.MachineState.data Kraken.MachineData st).regs.SP s.regs.SP)) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i))
+
+== Link.generalDynamic_runs_aligned
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's descriptor call's aligned runs, keeping `sp`
+type (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.XReg) (R : Kraken.SymbolResolver) (hreq : @VerifiedAsm.AgreesOn machine resolverMachine R M.resolver (@VerifiedAsm.progRefs machine resolverMachine (Emit.descriptorSeq sym dst))) (W : Code) [@Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr W] (i : Nat) (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst)) (hal : ∀ (j : Nat) (ins : Kraken.Instr), @Eq (Option Kraken.Directive) (@GetElem?.getElem? Code Nat Kraken.Directive (fun as i => @LT.lt Nat instLTNat i (@List.length Kraken.Directive as)) (@List.instGetElem?NatLtLength Kraken.Directive) W j) (@Option.some Kraken.Directive (@Kraken.Directive.instr Kraken.Instr Kraken.ConstExpr ins)) → @Eq Nat (@HMod.hMod Nat Nat Nat (@instHMod Nat Nat.instMod) (@BitVec.toNat (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) j).toBitVec) (@OfNat.ofNat Nat (nat_lit 4) (instOfNatNat (nat_lit 4)))) (@OfNat.ofNat Nat (nat_lit 0) (instOfNatNat (nat_lit 0)))) (th : VerifiedAsm.Link.ThreadTls) (fn arg : Int64) (n : Nat) (R' : Kraken.DataMem → Prop) (Lp : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop) (s : Kraken.MachineData) (hs : M.TlsDescReady th sym fn arg n R' Lp s) : have ret := @Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) i (@OfNat.ofNat Nat (nat_lit 4) (instOfNatNat (nat_lit 4)))); @Kraken.Eventually Kraken.MachineState (alignedStep (Kraken.Executable.withResolver (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) R)) (fun st => And (And (M.TlsDescEntry th sym fn arg ret n R' Lp st) (And (@Eq UInt64 (@Kraken.MachineState.data Kraken.MachineData st).regs.X1 fn.toUInt64) (And ({ xregs := @List.cons Kraken.XReg Kraken.XReg.X0 (@List.cons Kraken.XReg Kraken.XReg.X1 (@List.cons Kraken.XReg Kraken.XReg.X30 (@List.nil Kraken.XReg))) }.Agree s (@Kraken.MachineState.data Kraken.MachineData st)) (And (@Eq (Prod Kraken.DataMem Kraken.DataMem) (memory (@Kraken.MachineState.data Kraken.MachineData st)) (memory s)) (∀ (th' : VerifiedAsm.Link.ThreadTls) (t' : Kraken.MachineState), M.TlsDescRet th th' sym fn arg ret n R' Lp st t' → @Kraken.Eventually Kraken.MachineState (alignedStep (Kraken.Executable.withResolver (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) R)) (fun st' => And (And (@Eq Int64 (@Kraken.MachineState.pc Kraken.MachineData st') (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) i (@OfNat.ofNat Nat (nat_lit 6) (instOfNatNat (nat_lit 6)))))) (And (@Exists Int64 fun a => And (@Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.tlsAddr Link.Def Link.Def.addr Link.instHasTlsDef M.toLinkCore th' sym) (@Option.some Int64 a)) (@Eq UInt64 ((@Kraken.MachineState.data Kraken.MachineData st').regs.getXReg dst) a.toUInt64)) (And ((Link.descClobbers dst).Agree s (@Kraken.MachineState.data Kraken.MachineData st')) (@Eq (Prod Kraken.DataMem Kraken.DataMem) (memory (@Kraken.MachineState.data Kraken.MachineData st')) (memory (@Kraken.MachineState.data Kraken.MachineData t')))))) (@Eq UInt64 (@Kraken.MachineState.data Kraken.MachineData st').regs.SP (@Kraken.MachineState.data Kraken.MachineData t').regs.SP)) t'))))) (@Eq UInt64 (@Kraken.MachineState.data Kraken.MachineData st).regs.SP s.regs.SP)) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i))
+
+== Link.generalDynamic_runs_ret
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's `generalDynamic_runs` with the return address's alignment as the premise
+type (M : Link.LinkModel) (sym : Kraken.Label) (dst : Kraken.XReg) (R : Kraken.SymbolResolver) (hreq : @VerifiedAsm.AgreesOn machine resolverMachine R M.resolver (@VerifiedAsm.progRefs machine resolverMachine (Emit.descriptorSeq sym dst))) (W : Code) [@Kraken.WellFormedLayout Kraken.Instr Kraken.ConstExpr W] (i : Nat) (hk : Frame.CodeAt W i (Emit.descriptorSeq sym dst)) (hret : @Eq Nat (@HMod.hMod Nat Nat Nat (@instHMod Nat Nat.instMod) (@BitVec.toNat (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) i (@OfNat.ofNat Nat (nat_lit 4) (instOfNatNat (nat_lit 4))))).toBitVec) (@OfNat.ofNat Nat (nat_lit 4) (instOfNatNat (nat_lit 4)))) (@OfNat.ofNat Nat (nat_lit 0) (instOfNatNat (nat_lit 0)))) (th : VerifiedAsm.Link.ThreadTls) (fn arg : Int64) (n : Nat) (R' : Kraken.DataMem → Prop) (Lp : BitVec (@OfNat.ofNat Nat (nat_lit 64) (instOfNatNat (nat_lit 64))) → Prop) (s : Kraken.MachineData) (hs : M.TlsDescReady th sym fn arg n R' Lp s) : have ret := @Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) i (@OfNat.ofNat Nat (nat_lit 4) (instOfNatNat (nat_lit 4)))); @Step.Run R W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) (fun st => And (M.TlsDescEntry th sym fn arg ret n R' Lp st) (And (@Eq UInt64 (@Kraken.MachineState.data Kraken.MachineData st).regs.X1 fn.toUInt64) (And ({ xregs := @List.cons Kraken.XReg Kraken.XReg.X0 (@List.cons Kraken.XReg Kraken.XReg.X1 (@List.cons Kraken.XReg Kraken.XReg.X30 (@List.nil Kraken.XReg))) }.Agree s (@Kraken.MachineState.data Kraken.MachineData st)) (And (@Eq (Prod Kraken.DataMem Kraken.DataMem) (memory (@Kraken.MachineState.data Kraken.MachineData st)) (memory s)) (∀ (th' : VerifiedAsm.Link.ThreadTls) (t' : Kraken.MachineState), M.TlsDescRet th th' sym fn arg ret n R' Lp st t' → @Step.Run R W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝) (fun st' => And (@Eq Int64 (@Kraken.MachineState.pc Kraken.MachineData st') (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) (@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) i (@OfNat.ofNat Nat (nat_lit 6) (instOfNatNat (nat_lit 6)))))) (And (@Exists Int64 fun a => And (@Eq (Option Int64) (@VerifiedAsm.Link.LinkCore.tlsAddr Link.Def Link.Def.addr Link.instHasTlsDef M.toLinkCore th' sym) (@Option.some Int64 a)) (@Eq UInt64 ((@Kraken.MachineState.data Kraken.MachineData st').regs.getXReg dst) a.toUInt64)) (And ((Link.descClobbers dst).Agree s (@Kraken.MachineState.data Kraken.MachineData st')) (@Eq (Prod Kraken.DataMem Kraken.DataMem) (memory (@Kraken.MachineState.data Kraken.MachineData st')) (memory (@Kraken.MachineState.data Kraken.MachineData t')))))) t'))))) (@Kraken.MachineState.mk Kraken.MachineData s (@Kraken.Executable.addrOf Kraken.Instr Kraken.ConstExpr (@Kraken.List.toExecutable Kraken.Instr Kraken.ConstExpr W (@Kraken.WellFormedLayout.toLayout Kraken.Instr Kraken.ConstExpr W inst✝)) i))
+
+== Link.Resolved
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's premise of the linked runs: the image holds the code resolved at its place
+type (S : Decode.SymMap) (W : Kraken.Program) [@Kraken.Layout Kraken.Instr Kraken.ConstExpr W] (i : Nat) (c : Code) : Prop
+
+== Link.LinkModel.symMap
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's link's symbol map, under which the linked image's words are resolved
+type (M : Link.LinkModel) (L G : Kraken.Label → Option Int) : Decode.SymMap
+
+== Link.descClobbers
+aarch64  AArch64Asm.Link.Tls
+only aarch64: AArch64's clobbers of the descriptor access (`clobbersOf .generalDynamic`)
+type (dst : Kraken.XReg) : Clobbers

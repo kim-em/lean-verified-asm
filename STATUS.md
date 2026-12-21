@@ -2989,23 +2989,37 @@ this library at `076f3f98` (the milestone-13 split):
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
 - **Architecture parity for the atomics and thread-local storage (milestone 20, step 20.24).**
   Additive: no proved statement changes.
-  - `tests/parity.txt` gains 217 rows (318 in all; 48 new `differs:` rows, 89 AArch64-only and
-    58 x86-64-only): the cells, ghosts and named postconditions, the checked constructors and
-    their routes, the `Verified` and `Progressing` values and the code contracts behind them,
-    the libatomic requests, calls, call-boundary theorems and callee contracts, and the rest of
-    `Tls.*` with the dynamic models' contracts and call predicates. The recorded differences
+  - `tests/parity.txt` gains 324 rows (425 in all; 51 new `differs:` rows, 170 AArch64-only
+    and 79 x86-64-only): the cells, ghosts and named postconditions, the checked constructors,
+    their acceptance characterisations and the accepted blocks' and calls' accessors, the
+    `Verified` and `Progressing` values and the code contracts behind them, the libatomic
+    requests, calls, call-boundary theorems, callee contracts and their link-boundary
+    predicates (`PadOk`, `WideSpan`, `LibCall.unit`), and the rest of `Tls.*` with the dynamic
+    models' contracts, the linked and aligned runs and the call predicates. Every public name
+    of the atomic and TLS modules of either umbrella without a row is in a stated exclusion
+    category: proof steps, code builders, equations, symbol and label facts, bit-vector
+    lemmas, structure fields (recorded by their `ctor` line), refusal corollaries of a listed
+    `_isOk_iff`, samples. The recorded differences
     include the success flag's width (x86-64's low byte, AArch64's whole register),
     zero-extension (`mergeLow` against `setWidth 64`), x86-64's opt-in inline 16-byte blocks
     (`inline16`) against AArch64's always-inline ones, the 16-byte store's result,
-    `LibSpec.sizeOk` (AArch64 alone refuses `n = 0` and the inline sizes), AArch64's scratch
-    `tmp`, and `Tls.model` under `pic` (`Tls.model_pic`).
+    `LibSpec.sizeOk` (AArch64 alone refuses `n = 0` and the inline sizes), the argument-alias
+    rules (`SetupOk`), AArch64's scratch `tmp`, x86-64's dynamic result in `%rax` whatever
+    `dst`, the initial-exec flags clobber (x86-64 only), and `Tls.model` under `pic`
+    (`Tls.model_pic`). Rows whose signatures agree but whose values differ carry a comment:
+    `LibSpec.shapeOk` (a buffer below `sp`, a displacement of `2^31`), `LibCall.call`,
+    `Link.GenericPre` and `Tls.Access.clobbers`.
   - `scripts/Parity.lean` prints each signature on one line (the printer's breaks in a
-    statement's `have` and `let` bindings become spaces), refusing a `«…»` name with a line break,
-    which that would change.
-  - `tests/ModuleUse.lean` checks each recorded difference on both architectures;
-    `tests/ParityShape.lean`'s consumer takes the libatomic constructor and the TLS address
-    function, and builds a libatomic compare-exchange and a local-exec access with one source
-    text for both (`docs/ASM.md`, "Architecture parity").
+    statement's `have` and `let` bindings become spaces), refusing a declaration if a name its
+    lines would print (a constant, binder, universe, constructor or field) has a component
+    with a line break, which that would change; the check is on the `Name`s, not the printed
+    text. `scripts/check-parity.py --self-test` checks the refusals.
+  - `tests/ModuleUse.lean` checks each recorded difference on both architectures, among them
+    x86-64's default 16-byte libatomic call and the `pic` accesses (`__tls_get_addr`, the
+    descriptor call); `tests/ParityShape.lean`'s consumer takes the libatomic constructor, the
+    call it should emit and the TLS address function, and builds a libatomic compare-exchange
+    (checking the emitted call) and a local-exec access with one source text for both
+    (`docs/ASM.md`, "Architecture parity").
 - **The framed acceptance proof (milestone 20, step 20.14c).** Additive: no proved statement
   changes; `functionP_correct`'s statement is unchanged.
   - New: `EnterKeeps` (the entry's thread pointer and UNKNOWN bytes, kept by the prologue) and
