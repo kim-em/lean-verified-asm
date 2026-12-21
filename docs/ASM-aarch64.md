@@ -4757,13 +4757,18 @@ store-exclusive's `exclusive_pass` outcome:
 The exclusive monitor at exit: every completed baseline row opens it (its last exclusive is a
 passing store-exclusive); the `lse` rows leave it as they found it.
 
-`tests/A64AtomicWideTests.lean` checks that every accepted 16-byte request is the program its
-contract is about, runs every row on all four paths at every order (and fetch-op) through the
-directed-run helpers (the `lse` runs with the fuel of one pass), at two addresses (one above
-4 GiB), with a carry and a borrow across the halves, both incoming carry states, operand bits
-above bit 31 of each half, and compare-exchange mismatches in each half and in each half's top
-bit, rejects five code mutants, proves each contract's precondition at a concrete seed with the empty
-frame and applies the contract there, and applies the ten ties.
+`tests/A64AtomicWideTests.lean`:
+
+* checks that every accepted 16-byte request is the program its contract is about;
+* runs every row on all four paths at every order (and fetch-op) through the directed-run
+  helpers, the `lse` runs with the fuel of one pass. The runs are at two addresses, one above
+  4 GiB, with a carry and a borrow across the halves, operand bits above bit 31 of each half,
+  and compare-exchange mismatches in each half and in each half's top bit. They start from two
+  NZCV values, checked at exit where the row does not set the flags;
+* rejects six code mutants, each passing without the fixture that catches it;
+* checks both compare-exchange preconditions against a tagged slot and the `2 ^ 56` boundary;
+* proves each contract's precondition at a concrete seed with the empty frame and applies the
+  contract there, and applies the ten ties.
 
 ## libatomic calls
 

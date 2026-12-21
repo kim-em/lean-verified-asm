@@ -25,19 +25,23 @@ Tests of `AArch64Asm.Atomic.Wide`, on the code `inlineBlock` accepts (not a rety
   outcome is consumed and the run has the fuel of one pass through the program, so a `casp`
   retry fails. Every row runs at two addresses, one below 4 GiB and one above it (the slot at
   the top of the untagged address space). An old value and the source share set bits above
-  bit 31 of each half, and the fetch-ops run with the incoming carry flag clear and set. The
-  `lse` load runs with `dst` holding the object's value (the `casp` matches and writes it back)
-  and another value, under both choices of the failed write-back. The compare-exchange runs
-  equal, unequal in the low half only, in the high half only, in both, and only in bit 63 or
-  bit 127, with the expected slot unaligned and disjoint from the object; a tagged slot fails
-  `SlotUntagged`;
+  bit 31 of each half. The load, store, exchange and fetch-op rows start from two NZCV values
+  in which each flag is clear in one and set in the other (so the incoming carry is both), and
+  a row that does not set the flags must leave them as it found them. The `lse` load runs with
+  `dst` holding the object's value (the `casp` matches and writes it back) and another value,
+  under both choices of the failed write-back. The compare-exchange runs equal, unequal in the
+  low half only, in the high half only, in both, and only in bit 63 or bit 127, with the
+  expected slot unaligned and disjoint from the object;
 * **mutations**: a 32-bit fetch-and, a 32-bit `lse` guess, a compare blind to bit 63, an `adcs`
-  for the low `adds`, and the address registers cut to 32 bits each change the code and are
-  rejected, and each passes without the fixture that catches it;
+  for the low `adds`, an `ands` for the baseline fetch-and's low `and`, and the address
+  registers cut to 32 bits each change the code and are rejected, and each passes without the
+  fixture that catches it;
 * **the contracts are inhabited**: for one accepted block of each value, a concrete state meets
   the whole precondition with the empty frame, and the contract applies there (`spec` for the
   `lse` values, `safe` and `live` at a concrete layout for the baseline ones); the
-  compare-exchange with equal and unequal values;
+  compare-exchange with equal and unequal values. Both compare-exchange preconditions
+  (`casP.pre`, `casV.pre`) accept a slot at `2 ^ 56 - 16` and reject a tagged slot and one at
+  `2 ^ 56 - 15`, seeds otherwise valid;
 * **the ties** (`*_eq_ok`) applied to blocks the constructor accepts.
 -/
 
@@ -152,11 +156,24 @@ def lseRuns (c : Kraken.AArch64.Program) (s : MachineData) (exit : MachineData �
   [(0 : UInt64), ones].all fun k =>
     exitsWith (run c s [] (choose := fun _ => k) (fuel := insns c)) exit
 
+/-- The entry flags: each of N, Z, C and V clear in one and set in the other. -/
+def nzcvs : List StatusFlags := [⟨true, false, true, true⟩, ⟨false, true, false, false⟩]
+
+/-- The flags with all four clear. -/
+def noFlags : StatusFlags := ⟨false, false, false, false⟩
+
+/-- A request whose code does not set the flags (`InlineSpec.setsFlags`, so its clobbers
+leave NZCV out) leaves them as it found them. -/
+def flagsOk (r : InlineSpec) (p : Path) (f : StatusFlags) (s : MachineData) : Bool :=
+  InlineSpec.setsFlags p r || s.status == f
+
 /-! ### The load -/
 
-/-- The load's seed: `x20 = A`, `dst` (`x0`, `x1`) holding `d`, `x5` (`st`) ones. -/
-def loadSeed (L : Addrs) (v d : Nat) : MachineData :=
-  seed ([(.X20, UInt64.ofNat L.obj), (.X5, ones)] ++ setPair p0 d) (withCanaries (objSlot L v))
+/-- The load's seed: `x20 = A`, `dst` (`x0`, `x1`) holding `d`, `x5` (`st`) ones, the flags
+`f`. -/
+def loadSeed (L : Addrs) (v d : Nat) (f : StatusFlags := noFlags) : MachineData :=
+  { seed ([(.X20, UInt64.ofNat L.obj), (.X5, ones)] ++ setPair p0 d)
+      (withCanaries (objSlot L v)) with status := f }
 
 /-- The load's exit: `dst` holds the object's value, memory is unchanged. -/
 def loadExit (L : Addrs) (v d : Nat) (s : MachineData) : Bool :=
@@ -169,22 +186,23 @@ def loadExit (L : Addrs) (v d : Nat) (s : MachineData) : Bool :=
       if p.lse then load16Casp o .X20 p0 else load16Loop o .X20 p0 .X5 lr)
 
 #guard addrs.all fun L => basePaths.all fun p => (Order.all.filter Order.loadOk).all fun o =>
-  olds.all fun v =>
-    baseRuns (code p (A64AtomicTests.load16 o)) (loadSeed L v (M - 1)) (loadExit L v (M - 1))
+  olds.all fun v => nzcvs.all fun f =>
+    baseRuns (code p (A64AtomicTests.load16 o)) (loadSeed L v (M - 1) f) fun s =>
+      loadExit L v (M - 1) s && flagsOk (A64AtomicTests.load16 o) p f s
 
 -- On `lse`, with `dst` holding the object's value (a match, written back) and another one.
 #guard addrs.all fun L => lsePaths.all fun p => (Order.all.filter Order.loadOk).all fun o =>
-  olds.all fun v => [v, srcVal].all fun d =>
-    lseRuns (code p (A64AtomicTests.load16 o)) (loadSeed L v d) (loadExit L v d)
+  olds.all fun v => [v, srcVal].all fun d => nzcvs.all fun f =>
+    lseRuns (code p (A64AtomicTests.load16 o)) (loadSeed L v d f) fun s =>
+      loadExit L v d s && flagsOk (A64AtomicTests.load16 o) p f s
 
 /-! ### The store -/
 
 /-- The store's (and exchange's and fetch-op's) seed: `x20 = A`, `src` (`x2`, `x3`) the source,
-the outputs ones, and the carry flag `cin`. -/
-def swapSeed (L : Addrs) (v : Nat) (cin : Bool := false) : MachineData :=
-  let s := seed ([(.X20, UInt64.ofNat L.obj), (.X5, ones)] ++ setPair p2 srcVal ++
-    onesPair p0 ++ onesPair p6 ++ onesPair p8) (withCanaries (objSlot L v))
-  { s with status := { s.status with c := cin } }
+the outputs ones, and the flags `f`. -/
+def swapSeed (L : Addrs) (v : Nat) (f : StatusFlags := noFlags) : MachineData :=
+  { seed ([(.X20, UInt64.ofNat L.obj), (.X5, ones)] ++ setPair p2 srcVal ++
+      onesPair p0 ++ onesPair p6 ++ onesPair p8) (withCanaries (objSlot L v)) with status := f }
 
 #guard Order.all.all fun o => Order.storeOk o → (Path.all.all fun p =>
   A64AtomicTests.accepted p (A64AtomicTests.store16 o) &&
@@ -193,9 +211,9 @@ def swapSeed (L : Addrs) (v : Nat) (cin : Bool := false) : MachineData :=
 
 -- The object holds the source; on the baseline the discarded low half (`xzr`) writes nothing.
 #guard addrs.all fun L => basePaths.all fun p => (Order.all.filter Order.storeOk).all fun o =>
-  olds.all fun v =>
-    baseRuns (code p (A64AtomicTests.store16 o)) (swapSeed L v) fun s =>
-      objIs L s v srcVal && s.regs.getXReg .X0 == ones
+  olds.all fun v => nzcvs.all fun f =>
+    baseRuns (code p (A64AtomicTests.store16 o)) (swapSeed L v f) fun s =>
+      objIs L s v srcVal && s.regs.getXReg .X0 == ones && flagsOk (A64AtomicTests.store16 o) p f s
 
 #guard addrs.all fun L => lsePaths.all fun p => (Order.all.filter Order.storeOk).all fun o =>
   olds.all fun v =>
@@ -209,8 +227,8 @@ def swapSeed (L : Addrs) (v : Nat) (cin : Bool := false) : MachineData :=
       if p.lse then swap16Casp o .X20 p2 p0 p6 lr else swap16Loop o .X20 p2 p0 .X5 lr
 
 #guard addrs.all fun L => basePaths.all fun p => Order.all.all fun o => olds.all fun v =>
-  baseRuns (code p (A64AtomicTests.exchange16 o)) (swapSeed L v) fun s =>
-    objIs L s v srcVal && pairIs s p0 v
+  nzcvs.all fun f => baseRuns (code p (A64AtomicTests.exchange16 o)) (swapSeed L v f) fun s =>
+    objIs L s v srcVal && pairIs s p0 v && flagsOk (A64AtomicTests.exchange16 o) p f s
 
 #guard addrs.all fun L => lsePaths.all fun p => Order.all.all fun o => olds.all fun v =>
   lseRuns (code p (A64AtomicTests.exchange16 o)) (swapSeed L v) fun s =>
@@ -218,7 +236,9 @@ def swapSeed (L : Addrs) (v : Nat) (cin : Bool := false) : MachineData :=
 
 /-! ### The fetch-ops
 
-Every row runs with the incoming carry flag clear and set: the result must not depend on it. -/
+Every row runs under both entry flags (`nzcvs`), so with the incoming carry clear and set: the
+result must not depend on it. A row that does not set the flags (a logical operation on the
+baseline) must leave them as it found them. -/
 
 #guard RmwOp.all.all fun op => Order.all.all fun o => Path.all.all fun p =>
   A64AtomicTests.accepted p (A64AtomicTests.fetchOp16 op o) &&
@@ -229,10 +249,13 @@ Every row runs with the incoming carry flag clear and set: the result must not d
 def rmwExit (L : Addrs) (op : RmwOp) (v : Nat) (s : MachineData) : Bool :=
   objIs L s v (opNat op v srcVal) && pairIs s p0 v
 
-/-- A fetch-op row's checks on a path: every address, old value and incoming carry. -/
-def rmwChecks (p : Path) (op : RmwOp) (c : Kraken.AArch64.Program) : Bool :=
-  addrs.all fun L => olds.all fun v => [false, true].all fun cin =>
-    (if p.lse then lseRuns else baseRuns) c (swapSeed L v cin) (rmwExit L op v)
+/-- A fetch-op row's checks on a path: every address, old value and entry flags, and (unless
+`flags` is false) the flags kept by a row that does not set them. -/
+def rmwChecks (p : Path) (op : RmwOp) (c : Kraken.AArch64.Program) (flags : Bool := true) :
+    Bool :=
+  addrs.all fun L => olds.all fun v => nzcvs.all fun f =>
+    (if p.lse then lseRuns else baseRuns) c (swapSeed L v f) fun s =>
+      rmwExit L op v s && (!flags || flagsOk (A64AtomicTests.fetchOp16 op .relaxed) p f s)
 
 #guard RmwOp.all.all fun op => Path.all.all fun p => Order.all.all fun o =>
   rmwChecks p op (code p (A64AtomicTests.fetchOp16 op o))
@@ -325,6 +348,12 @@ def addsAdcs (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
   subst (Emit.ins (.ADDS_s (reg .W64 .X8) (reg .W64 .X0) (sh .X2)))
     [Emit.ins (.ADCS (reg .W64 .X8) (reg .W64 .X0) (reg .W64 .X2))] c
 
+/-- The fetch-and's low-half `and x8, x0, x2` made `ands`: it sets NZCV, outside the
+baseline's clobbers. -/
+def andS (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  subst (Emit.ins (.AND_s (reg .W64 .X8) (reg .W64 .X0) (sh .X2)))
+    [Emit.ins (.ANDS_s (reg .W64 .X8) (reg .W64 .X0) (sh .X2))] c
+
 /-- The address registers cut to 32 bits first (`mov w20, w20`, `mov w21, w21`). -/
 def addr32 (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
   Emit.ins (.ORR_s (reg .W32 .X20) (zr .W32) (sh .X20)) ::
@@ -366,8 +395,13 @@ def rmwChecksOld (p : Path) (op : RmwOp) (c : Kraken.AArch64.Program) : Bool :=
   let c := code p (A64AtomicTests.fetchOp16 .add o)
   addsAdcs c != c && !rmwChecks p .add (addsAdcs c) &&
     (addrs.all fun L => olds.all fun v =>
-      if p.lse then lseRuns (addsAdcs c) (swapSeed L v false) (rmwExit L .add v)
-      else exitsWith (run (addsAdcs c) (swapSeed L v false) [true]) (rmwExit L .add v))
+      if p.lse then lseRuns (addsAdcs c) (swapSeed L v) (rmwExit L .add v)
+      else exitsWith (run (addsAdcs c) (swapSeed L v) [true]) (rmwExit L .add v))
+
+-- `andS`: on the baseline, caught by the kept flags, missed without that check.
+#guard basePaths.all fun p => Order.all.all fun o =>
+  let c := code p (A64AtomicTests.fetchOp16 .and o)
+  andS c != c && !rmwChecks p .and (andS c) && rmwChecks p .and (andS c) (flags := false)
 
 -- `addr32`: caught above 4 GiB, missed below it (the compare-exchange cuts both `a` and `e`).
 #guard [false, true].all fun weak => Path.all.all fun p =>
@@ -397,26 +431,33 @@ def vA : BitVec 128 := 0x1111_2222_3333_4444_FFFF_FFFF_FFFF_FFF2#128
 def vS : BitVec 128 := 0xA5A5_0000_1234_5678_0000_0000_0000_0034#128
 
 /-- `x20 = A`, `x21 = E`, `src`/`des` (`x2`, `x3`) holding `vS`. -/
-def regs0 : Reg64s :=
-  (((({} : Reg64s).setXReg .X20 objW).setXReg .X21 slotW).setXReg .X2 (lo vS)).setXReg .X3 (hi vS)
+def regsE (E : BitVec 64) : Reg64s :=
+  (((({} : Reg64s).setXReg .X20 objW).setXReg .X21 E).setXReg .X2 (lo vS)).setXReg .X3 (hi vS)
+
+def regs0 : Reg64s := regsE slotW
 
 def seed1 : MachineData := { regs := regs0, dmem := cell16 objW vA }
-def seed2 (cur exp : BitVec 128) : MachineData :=
-  { regs := regs0, dmem := (cell16 objW cur).union (cell16 slotW exp) }
+
+/-- The compare-exchange's seed, with the slot at `E`. -/
+def seedE (cur exp : BitVec 128) (E : BitVec 64) : MachineData :=
+  { regs := regsE E, dmem := (cell16 objW cur).union (cell16 E exp) }
+
+def seed2 (cur exp : BitVec 128) : MachineData := seedE cur exp slotW
 
 def g1 : CellG .W128 := ⟨vA, Std.ExtHashMap.emp⟩
 def g2 (cur exp : BitVec 128) : CasG .W128 := ⟨cur, exp, Std.ExtHashMap.emp⟩
 
-theorem objOk_seed (s : MachineData) (hs : s.regs = regs0) (hu : s.unknownMem = ∅) :
+theorem objOk_seed (s : MachineData) (this : xval s .X20 = objW) (hu : s.unknownMem = ∅) :
     ObjOk .W128 (xval s .X20) s := by
-  have : xval s .X20 = objW := by rw [xval, hs]; rfl
   refine ⟨by rw [this]; decide, by rw [this]; decide, fun i _ => ?_⟩
   simp [hu]
 
 theorem holdsX_seed1 : g1.HoldsX (xval seed1 .X20) seed1 :=
   ⟨objOk_seed seed1 rfl rfl, by rw [g1, Std.ExtHashMap.sep_emp]; rfl⟩
 
-theorem cells_disjoint (cur exp : BitVec 128) : (cell16 objW cur).inter (cell16 slotW exp) = ∅ := by
+/-- The object's cell and a slot's at `E`, after the object and not wrapping, are disjoint. -/
+theorem cells_disjoint (cur exp : BitVec 128) {E : BitVec 64} (h1 : 0x2000 + 16 ≤ E.toNat)
+    (h2 : E.toNat + 16 ≤ 2 ^ 64) : (cell16 objW cur).inter (cell16 E exp) = ∅ := by
   rw [Std.ExtHashMap.eq_empty_iff_forall_not_mem]
   intro k hk
   rw [Std.ExtHashMap.inter_eq, Std.ExtHashMap.mem_inter_iff] at hk
@@ -424,16 +465,30 @@ theorem cells_disjoint (cur exp : BitVec 128) : (cell16 objW cur).inter (cell16 
   obtain ⟨j, hj, h⟩ := (mem_At_iff _ _ _).1 hk.2
   simp only [Int.toBytes_length] at hi hj
   have := congrArg BitVec.toNat h
-  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, objW, slotW] at this
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, objW] at this
   omega
+
+/-- At every slot `E` after the object, not wrapping, the compare-exchange's precondition holds
+but for `SlotUntagged`: the object is fine and both cells are framed. -/
+theorem cells_seedE (cur exp : BitVec 128) {E : BitVec 64} (h1 : 0x2000 + 16 ≤ E.toNat)
+    (h2 : E.toNat + 16 ≤ 2 ^ 64) :
+    ObjOk .W128 (xval (seedE cur exp E) .X20) (seedE cur exp E) ∧
+      ((seedE cur exp E).dmem =⋆ Cell .W128 (xval (seedE cur exp E) .X20) cur ⋆
+        Cell .W128 (xval (seedE cur exp E) .X21) exp ⋆ (g2 cur exp).F) :=
+  ⟨objOk_seed _ rfl rfl, by
+    rw [g2, Std.ExtHashMap.sep_emp]
+    exact ⟨_, _, rfl, cells_disjoint cur exp h1 h2, rfl, rfl⟩⟩
+
+theorem holds_seedE (cur exp : BitVec 128) {E : BitVec 64} (h1 : 0x2000 + 16 ≤ E.toNat)
+    (hu : SlotUntagged E 16) :
+    (g2 cur exp).Holds (xval (seedE cur exp E) .X20) (xval (seedE cur exp E) .X21)
+      (seedE cur exp E) :=
+  have h := cells_seedE cur exp h1 (by unfold SlotUntagged at hu; omega)
+  ⟨h.1, hu, h.2⟩
 
 theorem holds_seed2 (cur exp : BitVec 128) :
     (g2 cur exp).Holds (xval (seed2 cur exp) .X20) (xval (seed2 cur exp) .X21) (seed2 cur exp) :=
-  ⟨objOk_seed _ rfl rfl, by
-    show (xval (seed2 cur exp) .X21).toNat + 16 ≤ 2 ^ 56
-    rw [show xval (seed2 cur exp) .X21 = slotW from rfl]; decide, by
-    rw [g2, Std.ExtHashMap.sep_emp]
-    exact ⟨_, _, rfl, cells_disjoint cur exp, rfl, rfl⟩⟩
+  holds_seedE cur exp (by decide) (by decide)
 
 /-! ### The `lse` values -/
 
@@ -537,6 +592,41 @@ theorem casP_live_eq (R : SymbolResolver) :
 theorem casP_live_ne (R : SymbolResolver) :
     Live machine (casP.exe cL R) (casP.stop cL (g2 vA vS)) ⟨seed2 vA vS, addrIn casP.prog cL 0⟩ :=
   casP.live (R := R) trivial cL _ (holds_seed2 vA vS)
+
+/-! ### The untagged slot, through both values' preconditions
+
+A slot at the top of the untagged address space (`2 ^ 56 - 16`) is accepted by `casP.pre` and
+`casV.pre`; a tagged slot (`slotW`'s tagged twin, which names its bytes under Top Byte Ignore)
+and one crossing into the tagged space (`2 ^ 56 - 15`) are rejected, though the object is fine
+and both cells are framed (`cells_seedE`). -/
+
+def slotTop : BitVec 64 := BitVec.ofNat 64 (2 ^ 56 - 16)
+def slotCross : BitVec 64 := BitVec.ofNat 64 (2 ^ 56 - 15)
+def slotTagged : BitVec 64 := slotW + BitVec.ofNat 64 (2 ^ 56)
+
+theorem casP_pre_top : casP.pre cL (g2 vA vS) (seedE vA vS slotTop) :=
+  holds_seedE vA vS (by decide) (by decide)
+theorem casV_pre_top (l) : casV.pre l (g2 vA vS) (seedE vA vS slotTop) :=
+  holds_seedE vA vS (by decide) (by decide)
+
+/-- `CasG.Holds` at a slot that is not untagged fails. -/
+theorem not_holds {E : BitVec 64} (hE : ¬ SlotUntagged E 16) :
+    ¬ (g2 vA vS).Holds (xval (seedE vA vS E) .X20) (xval (seedE vA vS E) .X21)
+      (seedE vA vS E) :=
+  fun h => hE h.2.1
+
+-- Both rejected seeds are otherwise valid.
+example := cells_seedE vA vS (E := slotTagged) (by decide) (by decide)
+example := cells_seedE vA vS (E := slotCross) (by decide) (by decide)
+
+theorem casP_pre_tagged : ¬ casP.pre cL (g2 vA vS) (seedE vA vS slotTagged) :=
+  not_holds (by decide)
+theorem casV_pre_tagged (l) : ¬ casV.pre l (g2 vA vS) (seedE vA vS slotTagged) :=
+  not_holds (by decide)
+theorem casP_pre_cross : ¬ casP.pre cL (g2 vA vS) (seedE vA vS slotCross) :=
+  not_holds (by decide)
+theorem casV_pre_cross (l) : ¬ casV.pre l (g2 vA vS) (seedE vA vS slotCross) :=
+  not_holds (by decide)
 
 /-! ## The ties
 
