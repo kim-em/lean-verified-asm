@@ -132,6 +132,37 @@ theorem Agree.mono {a b : Clobbers} (hab : a.Sub b) {s s' : MachineData} (h : a.
     · rfl
     · simp [hu ha] at h
 
+/-! ### Updates a clobber set allows -/
+
+/-- A write to a clobbered register. -/
+theorem Agree.setXReg {c : Clobbers} {s s' : MachineData} {r : XReg} (h : c.Agree s s')
+    (hr : r ∈ c.xregs) (v : BitVec 64) : c.Agree s { s' with regs := s'.regs.setXReg r v } := by
+  obtain ⟨g, p, f, e, u, a, t⟩ := h
+  refine ⟨fun r' hr' => ?_, fun h => ?_, f, e, u, a, t⟩
+  · have hne : r' ≠ r := fun h => hr' (h ▸ hr)
+    show (s'.regs.setXReg r v).getXReg r' = _
+    rw [← g r' hr']
+    cases r <;> cases r' <;> first | exact absurd rfl hne | rfl
+  · show (s'.regs.setXReg r v).SP = _
+    rw [← p h]
+    cases r <;> rfl
+
+/-- A write to the flags, when clobbered. -/
+theorem Agree.status {c : Clobbers} {s s' : MachineData} (h : c.Agree s s') (hc : c.nzcv = true)
+    (f : StatusFlags) : c.Agree s { s' with status := f } := by
+  obtain ⟨g, p, _, e, u, a, t⟩ := h
+  exact ⟨g, p, fun h => absurd hc (by simp [h]), e, u, a, t⟩
+
+/-- A change of the exclusive monitor, when clobbered. -/
+theorem Agree.excl {c : Clobbers} {s s' : MachineData} (h : c.Agree s s') (hc : c.excl = true)
+    (m : Monitor) : c.Agree s { s' with excl := m } := by
+  obtain ⟨g, p, f, _, u, a, t⟩ := h
+  exact ⟨g, p, f, fun h => absurd hc (by simp [h]), u, a, t⟩
+
+/-- Known memory is the contracts', not `Agree`'s. -/
+theorem Agree.dmem {c : Clobbers} {s s' : MachineData} (h : c.Agree s s') (m : DataMem) :
+    c.Agree s { s' with dmem := m } := h
+
 /-- `s` and `s'` agree on what `d` names, and on the pointer-authentication state and
 `TPIDR_EL0`. -/
 def AgreeOn (d : Clobbers) (s s' : MachineData) : Prop :=
