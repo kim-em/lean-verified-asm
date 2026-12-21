@@ -4768,8 +4768,9 @@ relation says (the block creates no reservation).
   4 GiB, with a carry and a borrow across the halves, operand bits above bit 31 of each half,
   and compare-exchange mismatches in each half and in each half's top bit. They start from two
   NZCV values, checked at exit where the row does not set the flags, and each `lse` row also
-  from a seeded reservation, which it must keep;
-* rejects seven code mutants, each passing without the fixture that catches it;
+  from a seeded reservation, which it must keep; every completed baseline run must leave the
+  monitor open;
+* rejects eight code mutants, each passing without the fixture that catches it;
 * checks both compare-exchange preconditions against a tagged slot and the `2 ^ 56` boundary;
 * proves each contract's precondition at a concrete seed with the empty frame and applies the
   contract there, and applies the ten ties.
