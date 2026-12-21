@@ -4968,9 +4968,10 @@ and stopping rule.
   values and on an asymmetric pattern of outcomes (7, 13, 19 and 25 of 00, 01, 10 and 11: its
   records and the tally's bins), the reader's loads aliased to its own order record (its order
   of access: a load of any instance but the step's reads another step's value), and each
-  store-buffering thread the same way. A failure fails the gate (status 4).
-* **The verdicts.** Every case and control must complete exactly 2^20 instances, in this run,
-  within 120 s. A case fails on any forbidden outcome. It passes if its control observed its
+  store-buffering thread the same way. The step values have both 32-bit halves nonzero, so a
+  narrowed store shows. A failure fails the gate (status 4).
+* **The verdicts.** Every case and control must have exactly one result in this run, of
+  exactly 2^20 instances whose histogram sums to them, completed within 120 s. A case fails on any forbidden outcome. It passes if its control observed its
   relaxed outcome. If the control observed nothing, a message-passing case is insensitive,
   which is informational and said in the job's summary, and a store-buffering case fails. A
   case whose feature the CPU lacks (`/proc/cpuinfo`) is not run, which is not evidence, since

@@ -24,8 +24,9 @@
 # Settings (docs/ASM-aarch64.md): K 4096, a shuffled order with stride 31, reader warm-up,
 # 64-byte lines; the reader delay 0:256 for MP and 0:0 for SB. Before the batches, litmus.c's
 # known-answer passes run every kernel and the tally single-threaded (litmus.c, `known`).
-# Acceptance (natively): every case and control exactly N = 2^20 instances (2^12 under QEMU),
-# from this run (a fresh directory). A case passes with no forbidden outcome (MP 1 0, SB 0 0)
+# Acceptance (natively): every case and control exactly one result of exactly N = 2^20
+# instances (2^12 under QEMU), its histogram summing to N, within its deadline, from this run
+# (a fresh directory). A case passes with no forbidden outcome (MP 1 0, SB 0 0)
 # and its control's relaxed outcome observed. Any forbidden outcome FAILs. A control that
 # observed nothing makes its MP cases INSENSITIVE (informational, said in the summary) and its
 # SB cases FAIL. Under QEMU (the local gate, nightly; -cpu neoverse-n1, which has LSE and
@@ -41,7 +42,8 @@
 # and requires its verdict line and exit status. LITMUS_RESULTS_FIXTURE="CASE:FILE ..." replaces
 # each CASE's result with FILE's lines: `forbidden` (a forbidden outcome, sensitive control: 4),
 # `forbidden-quiet` (the same with an insensitive control: 4), `sb-quiet` (an insensitive SB
-# control: 4), `mp-quiet` (an insensitive MP control: 0 and the summary line), `short` (a short
+# control: 4), `mp-quiet` (an insensitive MP control, the SB results fixed clean: 0 and the
+# summary line), `short` (a short
 # count: 3), `nocontrol` (the MP control's result removed: 3). LITMUS_KERNEL_FIXTURE=reader:
 # `kernel`, mp.sl@baseline's reader visiting instance K-1-j at step j: known-answer pass 3, 4.
 # The first four need the ordering verdict and run natively only.
@@ -70,13 +72,17 @@ SB="sb.sc@baseline sb.x@baseline sb.x@lse sb.f@baseline"
 if [ "${1:-}" = fixtures ]; then
   [ $# -eq 1 ] || usage
   fx=$(mktemp -d "${TMPDIR:-/tmp}/a64-litmus-fx.XXXXXX"); trap 'rm -rf "$fx"' EXIT
-  line() { echo "LITMUS $1 n=$2 00:$3 01:$4 10:$5 11:$6 cpus=0,1"; }
-  line mp.sl@baseline $N 100 100 5 100 > "$fx/forbidden"
-  line $MPC $N 100 100 7 100 > "$fx/mploud"
-  line $MPC $N 100 100 0 100 > "$fx/mpquiet"
-  line $SBC $N 0 100 100 100 > "$fx/sbquiet"
-  line mp.sl@baseline $((N / 2)) 100 100 0 100 > "$fx/short"
+  # line CASE N C00 C01 C10: a result whose 11 bin makes the histogram sum to N.
+  line() { echo "LITMUS $1 n=$2 00:$3 01:$4 10:$5 11:$(($2 - $3 - $4 - $5)) cpus=0,1"; }
+  line mp.sl@baseline $N 100 100 5 > "$fx/forbidden"
+  line $MPC $N 100 100 7 > "$fx/mploud"
+  line $MPC $N 100 100 0 > "$fx/mpquiet"
+  line $SBC $N 0 100 100 > "$fx/sbquiet"
+  line mp.sl@baseline $((N / 2)) 100 100 0 > "$fx/short"
   : > "$fx/empty"
+  # mp-quiet's SB results, fixed so that its status does not depend on the live SB batch.
+  sbok="$SBC:sbloud"; line $SBC $N 9 100 100 > "$fx/sbloud"
+  for c in $SB; do line "$c" $N 0 100 100 > "$fx/ok-$c"; sbok+=" $c:ok-$c"; done
   st=0
   while IFS='|' read -r f nat want re rfix kfix; do
     if [ "$nat" = 1 ] && [ $target != native ]; then say "fixture $f: not run under QEMU (no ordering verdict)"; continue; fi
@@ -88,7 +94,7 @@ if [ "${1:-}" = fixtures ]; then
 forbidden|1|4|^FAIL mp.sl@baseline: forbidden outcome|mp.sl@baseline:forbidden $MPC:mploud|
 forbidden-quiet|1|4|^FAIL mp.sl@baseline: forbidden outcome|mp.sl@baseline:forbidden $MPC:mpquiet|
 sb-quiet|1|4|^FAIL sb.sc@baseline: insensitive|$SBC:sbquiet|
-mp-quiet|1|0|^litmus: informational: insensitive:|$MPC:mpquiet|
+mp-quiet|1|0|^litmus: informational: insensitive:|$MPC:mpquiet $sbok|
 short|0|3|^NOT EVIDENCE mp.sl@baseline: short count|mp.sl@baseline:short|
 nocontrol|0|3|^NOT EVIDENCE $MPC: missing|$MPC:empty|
 kernel|0|4|^FAIL mp.sl@baseline: known-answer pass 3||reader
@@ -159,28 +165,30 @@ for p in $rfix; do
 done
 grep -E '^(KNOWN|LITMUS) ' "$res"
 
-# look CASE: n and o (the four outcome counts) from CASE's one result; 1 if it has none.
-look() {
-  local l a b c d
+# usable CASE: n and o (the four outcome counts) from CASE's one complete result: exactly one
+# line, exactly N instances, a histogram summing to N. Otherwise 1, with why it is not evidence.
+usable() {
+  local l k a b c d
   l=$(awk -v c="$1" '$1 == "LITMUS" && $2 == c' "$res")
-  [ -n "$l" ] || return 1
-  [ "$(wc -l <<< "$l")" = 1 ] || { say "harness: $1 reported more than once"; exit 2; }
+  k=$(grep -c . <<< "$l")
+  [ "$k" != 0 ] || { why=missing; return 1; }
+  [ "$k" = 1 ] || { why="reported $k times"; return 1; }
   read -r _ _ n a b c d _ <<< "$l"
   n=${n#n=} o=("${a#00:}" "${b#01:}" "${c#10:}" "${d#11:}")
   [[ "$n ${o[*]}" =~ ^[0-9]+( [0-9]+){4}$ ]] || { say "harness: malformed result: $l"; exit 2; }
+  [ "$n" = $N ] || { why="short count $n of $N"; return 1; }
+  k=$((o[0] + o[1] + o[2] + o[3]))
+  [ "$k" = "$n" ] || { why="its histogram covers $k of $n instances"; return 1; }
 }
 # judge KIND CONTROL CASES...: each case's verdict line (KIND mp or sb: the forbidden bin, 2 or 0).
 judge() {
   local kind=$1 ctl=$2 cok=0 cr=0 c f fb; shift 2
   fb=$([ "$kind" = mp ] && echo 2 || echo 0)
   case $skip in *" $ctl "*) return ;; esac
-  if ! look "$ctl"; then echo "NOT EVIDENCE $ctl: missing"; incomplete=1
-  elif [ "$n" != $N ]; then echo "NOT EVIDENCE $ctl: short count $n of $N"; incomplete=1
-  else cok=1 cr=${o[$fb]}; fi
+  if usable "$ctl"; then cok=1 cr=${o[$fb]}; else echo "NOT EVIDENCE $ctl: $why"; incomplete=1; fi
   for c in "$@"; do
     case $skip in *" $c "*) continue ;; esac
-    if ! look "$c"; then echo "NOT EVIDENCE $c: missing"; incomplete=1; continue; fi
-    [ "$n" = $N ] || { echo "NOT EVIDENCE $c: short count $n of $N"; incomplete=1; continue; }
+    usable "$c" || { echo "NOT EVIDENCE $c: $why"; incomplete=1; continue; }
     f=${o[$fb]}
     if [ $target = qemu ]; then echo "SMOKE $c: $n instances ($f forbidden-shaped, no verdict under QEMU)"
     elif [ "$f" != 0 ]; then echo "FAIL $c: forbidden outcome, $f of $n instances"; failed=1

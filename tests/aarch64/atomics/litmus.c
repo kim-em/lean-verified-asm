@@ -11,7 +11,8 @@
 
    First the known answers (`known` below) for every TEST, then each TEST's batch: rounds of
    K = 4096 instances on a fixed CPU pair (the first two CPUs of the affinity mask), until N
-   instances (a multiple of K) or SECONDS seconds, whichever comes first. Each batch prints
+   instances (a multiple of K) or SECONDS seconds, whichever comes first; a batch that ends at
+   or after SECONDS is not evidence, even with N instances. Each batch prints
      LITMUS TEST n=INSTANCES 00:C 01:C 10:C 11:C cpus=A,B
    counting each instance's outcome r0 r1: MP r0 the flag, r1 the data (forbidden 1 0); SB r0
    thread 0's load, r1 thread 1's (forbidden 0 0). Outcomes are reported, never judged here.
@@ -32,7 +33,8 @@
    Each worker checks every round that it runs on its CPU.
 
    Exit status: 0; 4 a known-answer pass failed (`FAIL TEST: known-answer pass P: ...`); 3 a
-   round's results are not evidence (`NOT EVIDENCE TEST: ...`); 2 a usage or harness error. */
+   batch is not evidence (`NOT EVIDENCE TEST: ...`: a round's records, or the deadline; the
+   other batches still run); 2 a usage or harness error. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -84,6 +86,7 @@ struct batch {
   size_t *perm, *visit, *seq[2];
   uint64_t *vals, rng, srng, counts[4];
   size_t instances;
+  double elapsed;  /* at the last round's count */
   struct bar bar;
   int error, stop, quit;
   struct timespec t0;
@@ -220,7 +223,8 @@ static void count(struct batch *b) {
   size_t bad = tally(b->res0, b->res1, b->K, b->counts);
   if (bad < b->K) { fail(b, "a result record is missing or outside {0, 1}", bad); return; }
   b->instances += b->K;
-  if (b->instances >= b->n || since(&b->t0) >= b->secs) b->stop = 1;
+  b->elapsed = since(&b->t0);
+  if (b->instances >= b->n || b->elapsed >= b->secs) b->stop = 1;
 }
 
 struct worker { struct batch *b; int t; };
@@ -264,6 +268,11 @@ static int run(const struct test *t, size_t n, double secs, const unsigned delay
   }
   for (int i = 0; i < 2; i++) pthread_join(th[i], 0);
   if (b->error) return 3;
+  /* The deadline holds for the whole budget: a last round that ends after it is not evidence. */
+  if (b->elapsed >= secs) {
+    printf("NOT EVIDENCE %s: %zu instances took %.3f s, past the %g s deadline\n", t->name, b->instances, b->elapsed, secs);
+    return 3;
+  }
   printf("LITMUS %s n=%zu 00:%llu 01:%llu 10:%llu 11:%llu cpus=%d,%d\n", t->name, b->instances,
          (unsigned long long)b->counts[0], (unsigned long long)b->counts[1], (unsigned long long)b->counts[2],
          (unsigned long long)b->counts[3], cpu[0], cpu[1]);
@@ -275,7 +284,8 @@ static int run(const struct test *t, size_t n, double secs, const unsigned delay
 
    The production kernels and tally, single-threaded, at K = 64, in the batch's own visiting
    order (the first one its stream draws at K = 64), on whole 8-byte observations:
-     1. the MP writer alone: every location 0, step j storing 0x11110000 + j; each instance
+     1. the MP writer alone: every location 0, step j storing 0x8877665500110000 + j (upper
+        and lower halves both nonzero, so a narrowed store shows); each instance
         must hold, as data and as flag, the value of the step that visited it;
      2. the MP reader alone: first on full-width values distinct per instance and location
         (`wide`), then on the mixed pattern (`code`: 7, 13, 19 and 25 instances of 00, 01, 10
@@ -301,7 +311,7 @@ static int known(const struct test *t, const unsigned delay[2], const int cpu[2]
   char why[200] = "";
   int pass = 0;
   draw_visit(b);
-  for (size_t j = 0; j < K; j++) b->vals[j] = 0x11110000 + j;
+  for (size_t j = 0; j < K; j++) b->vals[j] = 0x8877665500110000ull + j;
   memset(b->res0, 0xEE, 8 * K); memset(b->res1, 0xEE, 8 * K);
   if (t->mp) {
     for (size_t i = 0; i < K; i++) { LD(b->loc0[i]) = 0; LD(b->loc1[i]) = 0; }
@@ -408,6 +418,7 @@ int main(int argc, char **argv) {
   }
   for (int k = 0; k < nt; k++) { int r = known(ts[k], delay, cpu); if (r) return r; }
   fflush(stdout);
-  for (int k = 0; k < nt; k++) { int r = run(ts[k], n, secs, delay, cpu); if (r) return r; }
-  return 0;
+  int st = 0;
+  for (int k = 0; k < nt; k++) if (run(ts[k], n, secs, delay, cpu)) st = 3;
+  return st;
 }
