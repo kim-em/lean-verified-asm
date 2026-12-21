@@ -24,18 +24,19 @@ Tests of `AArch64Asm.Atomic.Wide`, on the code `inlineBlock` accepts (not a rety
   access check), and a run with too few outcomes needs one more (`needsOutcome`); on `lse`, no
   outcome is consumed and the run has the fuel of one pass through the program, so a `casp`
   retry fails. Every row runs at two addresses, one below 4 GiB and one above it (the slot at
-  the top of the untagged address space). An old value and the source share set bits above
-  bit 31 of each half. The load, store, exchange and fetch-op rows start from two NZCV values
-  in which each flag is clear in one and set in the other (so the incoming carry is both), and
-  a row that does not set the flags must leave them as it found them. The `lse` load runs with
-  `dst` holding the object's value (the `casp` matches and writes it back) and another value,
-  under both choices of the failed write-back. The compare-exchange runs equal, unequal in the
-  low half only, in the high half only, in both, and only in bit 63 or bit 127, with the
+  the top of the untagged address space). An old value and the source share set bits above bit
+  31 of each half. The load, store, exchange and fetch-op rows start from two NZCV values in
+  which each flag is clear in one and set in the other (so the incoming carry is both), and a
+  row that does not set the flags must leave them as it found them. Every `lse` row also runs
+  from a seeded reservation and must keep the monitor (the model's guarantee). The `lse` load
+  runs with `dst` holding the object's value (the `casp` matches and writes it back) and another
+  value, under both choices of the failed write-back. The compare-exchange runs equal, unequal
+  in the low half only, in the high half only, in both, and only in bit 63 or bit 127, with the
   expected slot unaligned and disjoint from the object;
 * **mutations**: a 32-bit fetch-and, a 32-bit `lse` guess, a compare blind to bit 63, an `adcs`
-  for the low `adds`, an `ands` for the baseline fetch-and's low `and`, and the address
-  registers cut to 32 bits each change the code and are rejected, and each passes without the
-  fixture that catches it;
+  for the low `adds`, an `ands` for the baseline fetch-and's low `and`, a `clrex` after the
+  `lse` load, and the address registers cut to 32 bits each change the code and are rejected,
+  and each passes without the fixture that catches it;
 * **the contracts are inhabited**: for one accepted block of each value, a concrete state meets
   the whole precondition with the empty frame, and the contract applies there (`spec` for the
   `lse` values, `safe` and `live` at a concrete layout for the baseline ones); the
@@ -150,11 +151,20 @@ through it. -/
 def insns (c : Kraken.AArch64.Program) : Nat :=
   c.countP fun | .label _ => false | _ => true
 
+/-- A reservation to seed: a 16-byte pair at the low object. -/
+def resv : Reservation := ⟨BitVec.ofNat 64 0x1000, 16, true, true⟩
+
 /-- An `lse` row's runs: no outcome consumed, under both constant choices, within one pass
-through the program (`insns`), so a second `casp` (a guess that missed) fails. -/
-def lseRuns (c : Kraken.AArch64.Program) (s : MachineData) (exit : MachineData → Bool) : Bool :=
-  [(0 : UInt64), ones].all fun k =>
-    exitsWith (run c s [] (choose := fun _ => k) (fuel := insns c)) exit
+through the program (`insns`), so a second `casp` (a guess that missed) fails. Every `lse` row
+leaves the monitor out of its clobbers, so (unless `monitor` is false) each runs from the open
+monitor and from a seeded reservation (`resv`), and must leave the monitor as it found it: the
+model's guarantee, not a hardware one. -/
+def lseRuns (c : Kraken.AArch64.Program) (s : MachineData) (exit : MachineData → Bool)
+    (monitor : Bool := true) : Bool :=
+  (if monitor then [s, { s with excl := .exclusiveAccess resv }] else [s]).all fun s =>
+    [(0 : UInt64), ones].all fun k =>
+      exitsWith (run c s [] (choose := fun _ => k) (fuel := insns c)) fun s' =>
+        exit s' && (!monitor || s'.excl == s.excl)
 
 /-- The entry flags: each of N, Z, C and V clear in one and set in the other. -/
 def nzcvs : List StatusFlags := [⟨true, false, true, true⟩, ⟨false, true, false, false⟩]
@@ -354,6 +364,10 @@ def andS (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
   subst (Emit.ins (.AND_s (reg .W64 .X8) (reg .W64 .X0) (sh .X2)))
     [Emit.ins (.ANDS_s (reg .W64 .X8) (reg .W64 .X0) (sh .X2))] c
 
+/-- A `clrex` at the end: it opens the monitor. -/
+def clrexEnd (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  c ++ [.instr ⟨.W64, .CLREX⟩]
+
 /-- The address registers cut to 32 bits first (`mov w20, w20`, `mov w21, w21`). -/
 def addr32 (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
   Emit.ins (.ORR_s (reg .W32 .X20) (zr .W32) (sh .X20)) ::
@@ -402,6 +416,17 @@ def rmwChecksOld (p : Path) (op : RmwOp) (c : Kraken.AArch64.Program) : Bool :=
 #guard basePaths.all fun p => Order.all.all fun o =>
   let c := code p (A64AtomicTests.fetchOp16 .and o)
   andS c != c && !rmwChecks p .and (andS c) && rmwChecks p .and (andS c) (flags := false)
+
+-- `clrexEnd`: on `lse`, caught by the seeded reservation; missed without the monitor check, and
+-- by the open-monitor sample alone (it ends open, as it began). Here the `lse` load; every `lse`
+-- row runs the check.
+#guard lsePaths.all fun p => (Order.all.filter Order.loadOk).all fun o =>
+  let c := clrexEnd (code p (A64AtomicTests.load16 o))
+  addrs.all fun L => olds.all fun v => [v, srcVal].all fun d =>
+    !lseRuns c (loadSeed L v d) (loadExit L v d) &&
+      lseRuns c (loadSeed L v d) (loadExit L v d) (monitor := false) &&
+      lseRuns c (loadSeed L v d) (monitor := false) fun s' =>
+        loadExit L v d s' && s'.excl == .openAccess
 
 -- `addr32`: caught above 4 GiB, missed below it (the compare-exchange cuts both `a` and `e`).
 #guard [false, true].all fun weak => Path.all.all fun p =>
