@@ -18,38 +18,42 @@ and write-back on `lse`, a narrow weak baseline compare-exchange's failed store-
 single-`casp` 16-byte load. Each composes a raw path of the branching step (`RawStep`) with
 the run from that step's successor to the end.
 
-* **The suffix traversal** (`analyze_from`, `tail_exit`): from a state abstracted by a
-  step-closed set (`StepClosed`) the analyzer's invariant holds along the rest of the run, so
-  when every end state of the set reachable from the step's abstract outcome is one exit
-  (`EndsAt`), the run ends there. The kernel checks of `EffectsCheck` (`rosterLseCasOk_eq`,
-  `roster16LseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`) supply those sets and shapes,
-  row by row.
+* **The suffix traversal** (`analyze_from`, `tail_exit`): from a state abstracted by a step-closed
+  set (`StepClosed`) the analyzer's invariant holds along the rest of the run, so when every end
+  state of the set reachable from the step's abstract outcome is one exit (`EndsAt`), a run that
+  reaches the end ends there. The kernel checks of `EffectsCheck` (`rosterLseCasOk_eq`,
+  `roster16LseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`) supply those sets and shapes, row
+  by row.
 * **`lseCas_prefix`** and **`lseCas_outcome`** (narrow and 16-byte `lse` compare-exchanges): a
   logged prefix that ends at the shape's one compare-and-swap has written nothing; and for a run
-  that goes on to the end, that step's raw path decides the rest (`CasOutcome`). With no `choice` (a
-  match) it performs the object's write and the run writes nothing more; with a `choice` (a
-  mismatch) it performs the object's write under write-back and nothing without, and the rest of the
-  run writes exactly the slot, once (16-byte: its two halves). Each case's whole log, `Res` and Z
-  are its matrix exit's, and so is the monitor in Kraken's model, which keeps the entry's. That is a
-  model fact only: on hardware a mismatching `cas` or `casp` read may clear a reservation the block
-  entered with, and the hardware claim is #178's over-approximation relation (the model may hold a
-  reservation the hardware has dropped, never the reverse). **`lseCas_mismatch`** is its mismatch
-  half.
+  that goes on to reach the end, that step's raw path decides the rest (`CasOutcome`). With no
+  `choice` (a match) it performs the object's write and the run writes nothing more; with a `choice`
+  (a mismatch) it performs the object's write under write-back and nothing without, and the rest of
+  the run writes exactly the slot, once (16-byte: its two halves). Each case's whole log, `Res` and
+  Z are its matrix exit's, and so is the monitor in Kraken's model, which keeps the entry's. That is
+  a model fact only: on hardware a mismatching `cas` or `casp` read may clear a reservation the
+  block entered with, and the hardware claim is #178's over-approximation relation (the model may
+  hold a reservation the hardware has dropped, never the reverse). **`lseCas_mismatch`** is its
+  mismatch half.
 * **`weakCas_spurious`** (the narrow weak compare-exchange without `lse`; the 16-byte one selects
   with `csel` before its `stxp` and retries a failed one): for a run that reaches the shape's one
   store-exclusive (a mismatch's `cmp; b.ne` bypasses it), it had written nothing before it
-  (`weakCas_prefix`); and when that step fails and the run goes on to the end, the failed
+  (`weakCas_prefix`); and when that step fails, for a run that goes on to reach the end, the failed
   store-exclusive, under either `Access` choice, performs nothing, and the rest of the run writes
   exactly the slot: the spurious exit, `Res` 0 and Z set. By the block's contract (`casWeakV`), with
   `Res` 0, the object and the slot both end holding the object's entry value, so when that is the
   expected value every byte of the slot is as at entry. That two-cell result is Kraken's
   sequential model's: on hardware another PE may store to the object between the `ldxr` and the
   `stxr`.
-* **`load16Lse_nil_iff`**: the single-`casp` load's run is its one step, and it logs nothing
-  exactly when that step is the mismatch without write-back; otherwise it logs the object once.
+* **`load16Lse_nil_iff`**: a run of the single-`casp` load that reaches the end is its one step, and
+  it logs nothing exactly when that step is the mismatch without write-back; otherwise it logs the
+  object once.
 
-The checks also make the branching instruction the shape's only one of its kind, and reached by
-a certificate state (`lseCas_unique`, `weakCas_unique`), so no dead copy before it is selected.
+The Boolean checks `lseCasOk` and `weakSpuriousOk` also require that a certificate state reaches
+the branching instruction (abstract reachability), and that it is the shape's only one of its
+kind; `lseCas_unique` and `weakCas_unique` export the uniqueness, so no dead copy before it is
+selected. Every exit and tail claim here is for a run that reaches the end: the checks' end
+witnesses are abstract, and a checked suffix whose concrete runs all loop says nothing.
 
 Existence of a run for each case is per instruction (`RawStep.casW_paths`,
 `RawStep.caspIns_paths`, `RawStep.stxW_paths`); block-level existence is not claimed. The counts
@@ -213,9 +217,9 @@ end Suffix
 /-! ## The `lse` compare-exchange -/
 
 /-- **The outcomes of an `lse` compare-and-swap step** `ns`, with the rest of the run's writes
-`log'` and the whole run's `full`, ending at `st`: a match (no `choice`) writes the object and
-nothing more; a mismatch writes the object under write-back and nothing without, then the slot
-(16-byte: its halves). Each is its matrix exit. -/
+`log'` and the whole run's `full`, for a run that reaches the end at `st`: a match (no `choice`)
+writes the object and nothing more; a mismatch writes the object under write-back and nothing
+without, then the slot (16-byte: its halves). Each is its matrix exit. -/
 def CasOutcome (X : Ctx) (ns : List Node) (log' full : List Span) (st : MachineState) : Prop :=
   (Node.choice ∉ ns ∧ performed ns = [X.span .obj] ∧ log' = [] ∧
       AExit.Holds { log := [.obj], mon := .entry, res := some true, z := some true } X full st) ∨
@@ -234,7 +238,7 @@ variable {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.
 
 /-- **A compare-exchange head's outcome decides the rest**: from the head's abstract outcome
 `b` (the match, or a mismatch with or without write-back), reached with `log₀` after the
-compare-and-swap's `performed ns`, the run ends at `b`'s exit. -/
+compare-and-swap's `performed ns`, a run that reaches the end ends at `b`'s exit. -/
 theorem head_outcome (H : X.Hyp) {a : AState} {m : Macro} (hm : m = .casHead ∨ m = .caspHead16)
     (hlog : a.log = []) (hposts : ∀ b ∈ m.post a, EndsAt X.cfg X.sh b (headExit X.cfg b) = true)
     {b : AState} (hb : b ∈ m.post a) {ns : List Node} {log₀ : List Span} {x₁ : MachineState}
@@ -273,8 +277,8 @@ theorem peel {x st : MachineState} {log : List Span}
   · exact ⟨ns, x₁, log', hp, hr₁, rfl⟩
 
 /-- **The `lse` compare-exchange, for any context**: a run from the block's entry that reaches
-its compare-and-swap has written nothing, and that step's path `ns` decides the rest of the run
-(`CasOutcome`). -/
+its compare-and-swap has written nothing, and for a run that goes on to reach the end, that
+step's path `ns` decides the rest of the run (`CasOutcome`). -/
 theorem lseCas_ctx (H : X.Hyp) (hok : lseCasOk X.cfg X.sh = true) (hc : X.Cells X.s₀.dmem)
     {log : List Span} {st : MachineState}
     (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
@@ -452,9 +456,10 @@ variable {X : Ctx} {L' : Mapping.Labels} [lay : WellFormedLayout (render X.sh X.
 
 /-- **A failed store-exclusive, for any context**: a run from the block's entry that reaches
 its store-exclusive has written nothing; a raw path `ns` of that step that fails
-(`pass false`), under either `Access` choice, performs nothing; and the rest of the run writes
-exactly the slot, ending at the spurious exit: the monitor open (in Kraken's model), `Res`
-clear and Z set. -/
+(`pass false`), under either `Access` choice, performs nothing; and for a run that goes on to
+reach the end (`hr'`, `hend`), the rest of the run writes exactly the slot and it ends at the
+spurious exit: the monitor open (in Kraken's model), `Res` clear and Z set. A checked failure
+tail may loop concretely; this says nothing of such a run. -/
 theorem weakCas_ctx (H : X.Hyp) (hok : weakSpuriousOk X.cfg X.sh = true)
     (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
     (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
@@ -614,7 +619,8 @@ has written nothing when it reaches its compare-and-swap; and for any raw path `
 to a successor `st₁`, and any run from `st₁` to the end, the outcome is `CasOutcome`'s: no
 `choice` in `ns` (a match) is the object's write and nothing more, `Res` and Z set; a `choice`
 (a mismatch) is the object's write under write-back and none without, then exactly the slot
-(16-byte: its two halves), `Res` and Z clear. In Kraken's model the monitor at exit is the
+(16-byte: its two halves), `Res` and Z clear. Nothing is said of a run that does not reach the
+end. In Kraken's model the monitor at exit is the
 entry's (`CasOutcome`'s `mon := .entry`). That is not a hardware guarantee: Arm permits a
 mismatching `cas` or `casp` read to clear a reservation held at entry, even when it skips the
 write-back, and the hardware claim is #178's over-approximation relation only. -/
@@ -637,11 +643,11 @@ theorem lseCas_outcome (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : Ro
   exact lseCas_render (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1)
     (hyp_of hv hpre) hok ((hpre hsl).2.2.2.2) hr hpc hp hr' hend
 
-/-- **An `lse` compare-exchange's mismatch** (20.22, D-5): under `lseCas_outcome`'s premises,
-a compare-and-swap path with a `choice` (the comparison failed) performs the object's write
-under write-back and nothing without; either way the rest of the run writes exactly the slot
-(16-byte: its two halves), and the exit is the matrix's mismatch exit, `Res` and Z clear and,
-in Kraken's model only (see `lseCas_outcome`), the monitor the entry's. -/
+/-- **An `lse` compare-exchange's mismatch** (20.22, D-5): under `lseCas_outcome`'s premises, so for
+a run that reaches the end, a compare-and-swap path with a `choice` (the comparison failed) performs
+the object's write under write-back and nothing without; either way the rest of the run writes
+exactly the slot (16-byte: its two halves), and the exit is the matrix's mismatch exit, `Res` and Z
+clear and, in Kraken's model only (see `lseCas_outcome`), the monitor the entry's. -/
 theorem lseCas_mismatch (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : RowPre p s F s₀)
     (hk : keyLseCas p s = true)
     (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
@@ -740,15 +746,15 @@ theorem weakCas_prefix {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res :
 
 /-- **A narrow weak baseline compare-exchange's failed store-exclusive** (20.22, D-5): for the weak
 `atomic_compare_exchange` on a path without `lse`, run from its entry under the contract's
-precondition (`CasG.Holds`, with the object `g.cur`, the expected slot `g.exp` and the frame
-`g.F`): if the run reaches the store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and its
-raw path `ns` there fails (`pass false`), then the run had written nothing before it; `ns`,
-under either `Access` choice, performs nothing; the rest of the run writes exactly the slot and
-ends at the spurious exit (the monitor open in Kraken's model, `Res` 0, Z set); at the end
-the object and the slot both hold `g.cur`, framed off from `g.F`; so when the object held the
-expected value (`g.exp = g.cur`), every byte of the slot is as at entry. The memory claims are
-Kraken's sequential model's, not guarantees under interference: on hardware another PE may
-store to the object between the `ldxr` and the failed `stxr`. -/
+precondition (`CasG.Holds`, with the object `g.cur`, the expected slot `g.exp` and the frame `g.F`):
+if the run reaches the store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and its raw path `ns`
+there fails (`pass false`), then the run had written nothing before it; `ns`, under either `Access`
+choice, performs nothing; and for a run that goes on to reach the end, the rest of the run writes
+exactly the slot and it ends at the spurious exit (the monitor open in Kraken's model, `Res` 0, Z
+set); at the end the object and the slot both hold `g.cur`, framed off from `g.F`; so when the
+object held the expected value (`g.exp = g.cur`), every byte of the slot is as at entry. The memory
+claims are Kraken's sequential model's, not guarantees under interference: on hardware another PE
+may store to the object between the `ldxr` and the failed `stxr`. -/
 theorem weakCas_spurious {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
     {retry fail done : Kraken.Label}
     (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)

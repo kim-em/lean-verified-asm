@@ -27,7 +27,9 @@ check only that the check they rest on is not vacuous, at compile time:
   compare-and-swap or store-exclusive branched over before the real one (which the matrix
   check accepts), with its only copy branched over (abstract reachability), or with an outcome
   that can only loop (no abstract exit); and a 16-byte `lse` store as a single `casp`. The
-  unmutated rows pass (`rosterLseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`).
+  unmutated rows pass (`rosterLseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`), and so do
+  suffixes that loop concretely but exit abstractly: the claims are for a run that reaches the
+  end.
 * **The branch corollaries apply**: an `lse` compare-exchange's mismatch, a narrow weak baseline
   one's failed store-exclusive (with the slot unchanged when the object equals the expected value),
   and the single-`casp` load's empty log, both ways, with its exact node list; and the prefix
@@ -202,6 +204,16 @@ def deadFirst (p : Line → Bool) (sh : Shape) : Shape :=
       if l matches .bcond .EQ .Z then [l, .label .R, .cmp .b8 (.x .A) (.x .A), .bcond .EQ .R]
       else [l]
     check (cfgOf k) sh (matrix k) && lseCasOk (cfgOf k) sh
+  | none => false
+
+-- Likewise accepted for the narrow weak baseline compare-exchange: a `cmp A, E; b.ne F` after
+-- `F:` makes the failure tail loop whenever the object's and the slot's addresses differ, so a
+-- failed store-exclusive's concrete run never reaches the end; the analyzer forgets the `cmp`
+-- and keeps the fall-through to the spurious exit. `weakCas_spurious` is about a run that
+-- reaches the end, so it says nothing of these runs.
+#guard match key? .casWeak false true with
+  | some k => weakSpuriousOk (cfgOf k) ((armShape k).flatMap fun l =>
+      if l matches .label .F then [l, .cmp .b8 (.x .A) (.x .E), .bcond .NE .F] else [l])
   | none => false
 
 #guard match key16? .load true, key16? .store true with
