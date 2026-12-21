@@ -2969,6 +2969,18 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **The AArch64 atomics route (milestone 20, step 20.20a, narrow blocks).** Additive: no
+  existing statement changes.
+  - New: `AArch64Asm.Atomic.Route`. The named specifications (`InlineSpec.named`, `NamedSpec`);
+    `NarrowBlock` and `BlockContract`, with `NarrowBlock.contract`, the one contract of every
+    narrow block, `Verified` or `Progressing`, on the block's fragment with the named
+    precondition and postcondition (and, if `Progressing`, the default stop and no resolver
+    requirement); `kindTable` with `contract_kind`, `kind_backEdge` and `contract_backEdge`;
+    `contract_prog`, `contract_roles` and `contract_clobbers` from the shape table; `pre_sat`
+    with `holds_sat`, `holdsX_sat` and `casHolds_sat`; and the libatomic route `libRoute`, with
+    `LibSpec.Ghost`, `Lengths`, `Before`, `Ready`, `Callee` and `After`.
+  - Tests: `tests/A64AtomicRouteTests.lean` (the kinds and the contracts' preconditions on
+    concrete blocks) and `tests/A64LibAtomicTests.lean` (`route_nv`).
 - **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
   changes.
   - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and

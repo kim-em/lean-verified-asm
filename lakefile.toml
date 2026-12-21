@@ -346,8 +346,8 @@ srcDir = "tests"
 name = "A64AtomicLoopTests"
 srcDir = "tests"
 
-# The selection fixtures of the inline atomic blocks, on the independent shape table
-# (milestone 20, step 20.20a).
+# The selection fixtures of the inline atomic blocks, on the independent shape table, and the
+# route's kinds and preconditions on concrete blocks (milestone 20, step 20.20a).
 [[lean_lib]]
 name = "A64AtomicRouteTests"
 srcDir = "tests"

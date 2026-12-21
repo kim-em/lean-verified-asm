@@ -4,6 +4,7 @@ Released under the Apache License 2.0; see LICENSE.
 -/
 import AArch64Asm.Atomic.Lib
 import AArch64Asm.Link.LibAtomic
+import AArch64Asm.Atomic.Route
 import A64LinkTests
 
 /-!
@@ -46,7 +47,9 @@ alone, and on the call-boundary theorems of `AArch64Asm.Link.LibAtomic` (step 20
   `gcc15Widths` meets): libatomic widens it to its aligned 4-byte word, so the padding is the
   one byte up to `obj + 4`, with UNKNOWN memory right after it, and every part of the contract's
   memory (the reservation, the buffers, the padding, the runtime's footprint and the caller's
-  frame) is non-empty and disjoint from the others (`ld_parts`, through `Link.frame_parts`).
+  frame) is non-empty and disjoint from the others (`ld_parts`, through `Link.frame_parts`);
+* the libatomic route (`Atomic.libRoute`, step 20.20a) with every premise met, for the 24-byte
+  compare-exchange (`route_nv`).
 -/
 
 open VerifiedAsm AArch64Asm AArch64Asm.Atomic Kraken.AArch64 A64LinkTests
@@ -708,6 +711,31 @@ theorem cas_end_to_end :
   exact ⟨hok, hb⟩
 
 end
+
+/-- **The libatomic route's premises, met** (`Atomic.libRoute` at `nvCall`): the named memory
+(`LibSpec.Before`), readiness and lengths of the 24-byte compare-exchange hold of `nvSt`, so the
+route reaches an entry at `0x2000` where the named callee contract (`LibSpec.Callee`, here
+`CasRet`) can be met, and every return meeting it has the named outcome (`LibSpec.After`). -/
+theorem route_nv {cur ex de : List UInt8} (h1 : cur.length = 24) (h2 : ex.length = 24)
+    (h3 : de.length = 24) :
+    let g : nvCall.spec.Ghost := (cur, ex, de, emp)
+    Eventually (step1 (Executable.withResolver nvUnit.toExecutable cfModel.resolver))
+      (fun st => (∃ t', nvCall.spec.Callee (nvRt ws) ∅ 4096 g 0x101c st t') ∧
+        ∀ t', nvCall.spec.Callee (nvRt ws) ∅ 4096 g 0x101c st t' →
+          nvCall.spec.After (nvRt ws) ∅ 4096 g (nvSt cur ex de) 0x101c t')
+      ⟨nvSt cur ex de, 0x1000⟩ := by
+  intro g
+  have hb : nvCall.spec.BuffersOk (nvSt cur ex de) 0x8000 4096
+      (nvCall.spec.Before (nvRt ws) ∅ g (nvSt cur ex de)) :=
+    nv_buffersOk.of_sp (by simp [nvSpec, LibSpec.addrs]) rfl (nvMem_sep h1 h2 h3)
+  have h := Atomic.libRoute nvCall [] [] 0xFE8 nvUnit_a64 (fun _ => false) rfl (M := cfModel)
+    (a := 0x2000) rfl (by decide) _ nv_site (nvRt ws) ∅ (lim := 0x8000) g ⟨h1, h2, h3⟩
+    (nvSt cur ex de) hb (nv_ready.of_tpidr rfl) (memApart_of_isEmpty rfl)
+    (by
+      have hP : (nvCall.unit [] 0xFE8 []).toExecutable.addrOf
+          ([] ++ setupProg nvCall.args).length + 0xFE8 = (0x2000 : Int64) := by decide
+      exact Eq.subst (motive := fun x => Veneer _ x _ _) hP.symm (Veneer.refl _ _ _))
+  exact eventually_weaken _ _ _ _ (fun _ hst => hst.2) h
 
 /-- From `nvState` itself, the state `nv_buffersOk` is about (all buffers zero, so equal). -/
 theorem cas_nvState :
