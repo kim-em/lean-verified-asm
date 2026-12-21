@@ -31,7 +31,9 @@ The pre- and postconditions are `AArch64Asm.Atomic.CodeStep`'s, shared with the 
 the same requests on the other paths. **The precondition** (`CellG.HoldsX`, `CasG.Holds`): the
 object at `A = a` is untagged and naturally aligned, its bytes are not UNKNOWN (`ObjOk`), and
 memory is the object's cell framed off from `F` (for the compare-exchange, also the expected
-slot's cell at `E = e`). **The invariant**, at every state: the object (and the slot)
+slot's cell at `E = e`). The compare-exchange also requires the slot's span untagged, though not
+aligned (`SlotUntagged`): under Top Byte Ignore a tagged slot address can name the object's
+bytes, which the model keeps apart. **The invariant**, at every state: the object (and the slot)
 hold some values, framed off from `F`, and the state agrees with the entry outside the clobbers
 (`LoopInv`, `CasInv`). A caller that puts its own resources in `F`
 and keeps its live registers out of the clobbers keeps them through every prefix of the run.
@@ -714,12 +716,23 @@ end Cas
 
 /-! ## The compare-exchange contract -/
 
+/-- **The expected slot's span is untagged**: its `w` bytes lie below `2 ^ 56`, without
+wrapping. Its alignment is left open. The model keeps cells at distinct 64-bit addresses apart,
+but under Top Byte Ignore a tagged slot address names the bytes of the untagged address below
+it, which may be the object's: so, as for libatomic's buffers (`LibSpec.BuffersOk`), the
+separation `CasG.Holds` states holds on the hardware only for an untagged slot. -/
+def SlotUntagged (w : Width) (E : BitVec 64) : Prop := E.toNat + w.bytes ≤ 2 ^ 56
+
+instance (w : Width) (E : BitVec 64) : Decidable (SlotUntagged w E) :=
+  inferInstanceAs (Decidable (_ ≤ _))
+
 /-- **Strong `atomic_compare_exchange` by the exclusive loop** (`casLoop`, on a path without
 `lse`), as a `Progressing` fragment with the rely `FinFail`: from an untagged, naturally aligned
 object at `A = a` holding `cur`, its bytes not UNKNOWN, and the expected slot at `E = e` holding
-`exp`, every run keeps the frame invariant, and every run in which the invocation's
-store-exclusives fail finitely often ends with `CasResult` (on success the object holds `des`'s
-low bits; otherwise the slot holds `cur`), the flag in `res` and `cur` in `obs`, zero-extended. -/
+`exp`, its span untagged (`SlotUntagged`; it need not be aligned), every run keeps the frame
+invariant, and every run in which the invocation's store-exclusives fail finitely often ends
+with `CasResult` (on success the object holds `des`'s low bits; otherwise the slot holds `cur`),
+the flag in `res` and `cur` in `obs`, zero-extended. -/
 def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Order)
     (a e des exp obs st res : XReg) (retry fail done : Kraken.Label)
     (h : (InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st res retry fail
@@ -730,7 +743,7 @@ def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Or
         done).prog p
       clobbers := (InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st res retry fail
         done).clobbers p }
-    (fun _ g s => g.Holds (xval s a) (xval s e) s)
+    (fun _ g s => g.Holds (xval s a) (xval s e) s ∧ SlotUntagged w (xval s e))
     (fun _ g s₀ t => CasInv w ((InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st
       res retry fail done).clobbers p) a e s₀ g t)
     (fun _ g s₀ t => CasPost w g a e des obs res s₀ t.data)
@@ -742,7 +755,7 @@ def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Or
         exact h2
       have hr := CasRegs.of_nodup hn
       refine casLoop_spec (sOrd := sOrd) (retry := retry) (fail := fail) (done := done) R
-        (by simp [InlineSpec.prog, hp]) hr ?_ hs n
+        (by simp [InlineSpec.prog, hp]) hr ?_ hs.1 n
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
         simp [InlineSpec.clobbers, InlineSpec.outputs, InlineSpec.setsFlags,
           InlineSpec.exclusive, hp, hr.des_exp, hr.des_obs, hr.des_st, hr.des_res])

@@ -147,11 +147,14 @@ with the set value in its low 32 bits and differs above them. -/
 def lowHalfTwin : Nat :=
   ofBytes ((bytesW .b8 (fx .b8).set).take 4 ++ (bytesW .b8 (fx .b8).clear).drop 4)
 
-/-- **The mismatches**: the one-byte ones, and at 8 bytes the set value against `lowHalfTwin`,
-both ways round. A compare narrower than the width, or one that skips a byte, takes one of them
-for a match. -/
+/-- The set value with its top bit cleared: it differs from the set value in that bit alone. -/
+def signTwin (w : Width) : Nat := (fx w).set ^^^ modW w / 2
+
+/-- **The mismatches**: the one-byte ones; the set value against `signTwin`, both ways round;
+and at 8 bytes the set value against `lowHalfTwin`, both ways round. A compare narrower than the
+width, one that skips a byte, or one that drops the sign bit takes one of them for a match. -/
 def casMismatches (w : Width) : List (Nat × Nat) :=
-  oneByteMismatches w ++
+  oneByteMismatches w ++ [((fx w).set, signTwin w), (signTwin w, (fx w).set)] ++
     (if w == .b8 then [((fx .b8).set, lowHalfTwin), (lowHalfTwin, (fx .b8).set)] else [])
 
 /-- Every value the directed tests use, at a width. -/
@@ -190,7 +193,10 @@ def diffBytes (w : Width) (x y : Nat) : List Nat :=
 -- At 8 bytes a mismatch agrees in its low 32 bits, and differs above them.
 #guard (casMismatches .b8).any fun (x, y) =>
   x % 2 ^ 32 == y % 2 ^ 32 && x % modW .b8 != y % modW .b8
-#guard (casMismatches .b8).length == 34 && (casMismatches .b1).length == 4
+-- At every width a mismatch differs in the top bit alone.
+#guard Width.all.all fun w => (casMismatches w).any fun (x, y) =>
+  (x % modW w) ^^^ (y % modW w) == modW w / 2
+#guard (casMismatches .b8).length == 36 && (casMismatches .b1).length == 6
 
 /-- `r`, the full register, holds `v` zero-extended. -/
 def resIs (s : MachineData) (r : XReg) (v : Nat) : Bool := s.regs.getXReg r == UInt64.ofNat v
@@ -246,8 +252,9 @@ def casR (r : Roles) (w : Width) (so fo : Order) : InlineSpec :=
       casR roles1 w so fo == A64AtomicTests.cas w false so fo
 
 /-- The object addresses: aligned at every width, as the contracts require; one page-aligned,
-one only 8-aligned. -/
-def objAddrs : List Nat := [0x1000, 0x2FF8]
+one only 8-aligned, and one above 4 GiB (so an address truncated to 32 bits shows), all well
+below the tag byte. -/
+def objAddrs : List Nat := [0x1000, 0x2FF8, 0x12_3456_7000]
 
 /-- The expected slot's offsets from the object, at a width: right after it (aligned), after it
 misaligned by one and by the width less one, before it misaligned, and far after it at both
@@ -269,7 +276,10 @@ def casLayouts (w : Width) : List (Nat × Nat) :=
   [0, 1 % w.bytes, w.bytes - 1].all fun k =>
     (casLayouts w).any (fun (A', E) => A' == A && E % w.bytes == k && E > A) &&
       (casLayouts w).any fun (A', E) => A' == A && E < A && E % w.bytes == w.bytes - 1
-#guard (casLayouts .b8).length == 12 && (casLayouts .b2).length == 8
+-- Some layout is above 4 GiB, and every slot's span is untagged (`SlotUntagged`).
+#guard Width.all.all fun w => (casLayouts w).any (fun (A, E) => A ≥ 2 ^ 32 && E ≥ 2 ^ 32) &&
+  (casLayouts w).all fun (_, E) => decide (SlotUntagged w (BitVec.ofNat 64 E)) && E < 2 ^ 64
+#guard (casLayouts .b8).length == 18 && (casLayouts .b2).length == 12
 
 /-! ### The exchange -/
 
@@ -305,10 +315,16 @@ def xchgExit (r : Roles) (w : Width) (A v : Nat) (s : MachineData) : Bool :=
 
 /-! ### The fetch-ops -/
 
-/-- The fetch-op's seed: as the exchange's, with `tmp` ones too. -/
-def rmwSeed (r : Roles) (w : Width) (A v : Nat) : MachineData :=
-  seed [(r.a, UInt64.ofNat A), (r.src, UInt64.ofNat srcVal), (r.res, ones), (r.tmp, ones),
-    (r.st, ones)] (withCanaries [(BitVec.ofNat 64 A, bytesW w v)])
+/-- The incoming flags: all clear, and all set (the carry among them). -/
+def flagsClear : StatusFlags := ⟨false, false, false, false⟩
+def flagsSet : StatusFlags := ⟨true, true, true, true⟩
+def flagStates : List StatusFlags := [flagsClear, flagsSet]
+
+/-- The fetch-op's seed: as the exchange's, with `tmp` ones too, and the incoming flags `f`. -/
+def rmwSeed (r : Roles) (w : Width) (A v : Nat) (f : StatusFlags := flagsClear) :
+    MachineData :=
+  { seed [(r.a, UInt64.ofNat A), (r.src, UInt64.ofNat srcVal), (r.res, ones), (r.tmp, ones),
+      (r.st, ones)] (withCanaries [(BitVec.ofNat 64 A, bytesW w v)]) with status := f }
 
 /-- The fetch-op's exit: the cell holds `op v src`, `res` the old value. -/
 def rmwExit (r : Roles) (w : Width) (op : RmwOp) (A v : Nat) (s : MachineData) : Bool :=
@@ -325,13 +341,15 @@ def loopPaths (op : RmwOp) : List Path := if op == .nand then Path.all else base
       code p (fetchOpR r w op o) == rmwLoop w op o r.a r.src r.res r.tmp r.st r.lr
 #guard (loopPaths .nand).length == 4 && lsePaths.all fun p => p ∈ loopPaths .nand
 
+-- Under both incoming flag states (so a carry-in shows).
 #guard RmwOp.all.all fun op => (loopPaths op).all fun p => rolesAll.all fun r =>
   objAddrs.all fun A => Width.all.all fun w => Order.all.all fun o => (olds w).all fun v =>
-    let c := code p (fetchOpR r w op o)
-    exitsWith (run c (rmwSeed r w A v) [true]) (rmwExit r w op A v) &&
-      [(0 : UInt64), ones].all fun k =>
-        exitsWith (run c (rmwSeed r w A v) [false, false, true] (choose := fun _ => k))
-          (rmwExit r w op A v)
+    flagStates.all fun f =>
+      let c := code p (fetchOpR r w op o)
+      exitsWith (run c (rmwSeed r w A v f) [true]) (rmwExit r w op A v) &&
+        [(0 : UInt64), ones].all fun k =>
+          exitsWith (run c (rmwSeed r w A v f) [false, false, true] (choose := fun _ => k))
+            (rmwExit r w op A v)
 
 #guard RmwOp.all.all fun op => (loopPaths op).all fun p => rolesAll.all fun r =>
   Width.all.all fun w => Order.all.all fun o =>
@@ -371,15 +389,17 @@ def casExit (r : Roles) (w : Width) (A E cur exp : Nat) (s : MachineData) : Bool
 
 /-- The compare-exchange's directed checks on code `c` at a width, assignment and layout: equal
 values pass once, and after two failures under both constant choices, and need a passing
-outcome; every mismatch consumes no outcome and gives the mismatch's exit. -/
-def casChecks (c : Kraken.AArch64.Program) (r : Roles) (w : Width) (A E : Nat) : Bool :=
+outcome; every mismatch of `ms` (by default all of them) consumes no outcome and gives the
+mismatch's exit. -/
+def casChecks (c : Kraken.AArch64.Program) (r : Roles) (w : Width) (A E : Nat)
+    (ms : List (Nat × Nat) := casMismatches w) : Bool :=
   (objVals w).all (fun v =>
     let s := casSeed r w A E v v
     exitsWith (run c s [true]) (casExit r w A E v v) &&
       ([(0 : UInt64), ones].all fun k =>
         exitsWith (run c s [false, false, true] (choose := fun _ => k)) (casExit r w A E v v)) &&
       needsOutcome (run c s []) && needsOutcome (run c s [false])) &&
-  (casMismatches w).all fun (cur, exp) =>
+  ms.all fun (cur, exp) =>
     exitsWith (run c (casSeed r w A E cur exp) []) (casExit r w A E cur exp)
 
 -- Every order pair, under both assignments, at every layout: aligned and misaligned slots.
@@ -471,6 +491,56 @@ def slotLdx (w : Width) (exp e : XReg) (c : Kraken.AArch64.Program) : Kraken.AAr
 #guard basePaths.all fun p => rolesAll.all fun r => [Width.b2, .b4, .b8].all fun w =>
   let c := slotLdx w r.exp r.e (code p (casR r w .seqCst .seqCst))
   (casLayouts w).any fun (A, E) => !casChecks c r w A E
+
+/-- The expected-slot pointer copied through its `W` register (`mov we, we`) before the slot
+load, zeroing its upper half. -/
+def slotPtr32 (w : Width) (exp e : XReg) (c : Kraken.AArch64.Program) :
+    Kraken.AArch64.Program :=
+  c.flatMap fun x => if x == ldrW w exp e then [movR .W32 e e, x] else [x]
+
+-- It changes every compare-exchange loop, passes every check at every layout below 4 GiB, and
+-- is rejected above it.
+#guard basePaths.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+  let real := code p (casR r w .seqCst .seqCst)
+  let c := slotPtr32 w r.exp r.e real
+  c != real &&
+    ((casLayouts w).filter (·.2 < 2 ^ 32)).all (fun (A, E) => casChecks c r w A E) &&
+    ((casLayouts w).filter (·.2 ≥ 2 ^ 32)).any fun (A, E) => !casChecks c r w A E
+
+/-- The 4-byte compare made a 31-bit one: `eor tmp, obs, exp`, then `cmp wzr, tmp, lsl #1`
+(`tmp` is free in the compare-exchange). -/
+def cmp31 (r : Roles) (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  c.flatMap fun x =>
+    if x == cmpW .b4 r.obs r.exp then
+      [Emit.ins (.EOR_s (reg .W32 r.tmp) (reg .W32 r.obs) (sh (w := .W32) r.exp)),
+        Emit.ins (.SUBS_s (zr .W32) (zr .W32) ⟨reg .W32 r.tmp, 1, .LSL⟩)]
+    else [x]
+
+-- It changes the 4-byte loop, passes every check but the sign-bit mismatches, and is rejected by
+-- those.
+#guard basePaths.all fun p => rolesAll.all fun r =>
+  let real := code p (casR r .b4 .seqCst .seqCst)
+  let c := cmp31 r real
+  let noSign := (casMismatches .b4).filter fun (x, y) => x ^^^ y != modW .b4 / 2
+  c != real && noSign.length + 2 == (casMismatches .b4).length &&
+    (casLayouts .b4).all (fun (A, E) => casChecks c r .b4 A E noSign) &&
+    (casLayouts .b4).all fun (A, E) => !casChecks c r .b4 A E
+
+/-- The fetch-add's `add` made an `adc`, which adds the incoming carry. -/
+def adcAdd (w : Width) (r : Roles) (c : Kraken.AArch64.Program) : Kraken.AArch64.Program :=
+  c.map fun x =>
+    if x == Emit.ins (.ADD_s (reg w.reg r.tmp) (reg w.reg r.res) (sh r.src)) then
+      Emit.ins (.ADC (reg w.reg r.tmp) (reg w.reg r.res) (reg w.reg r.src))
+    else x
+
+-- It changes every fetch-add loop, passes with the carry clear, and is rejected with it set.
+#guard basePaths.all fun p => rolesAll.all fun r => Width.all.all fun w =>
+  let real := code p (fetchOpR r w .add .seqCst)
+  let c := adcAdd w r real
+  c != real && (olds w).all (fun v =>
+    exitsWith (run c (rmwSeed r w 0x1000 v flagsClear) [true]) (rmwExit r w .add 0x1000 v)) &&
+    (olds w).all fun v =>
+      !exitsWith (run c (rmwSeed r w 0x1000 v flagsSet) [true]) (rmwExit r w .add 0x1000 v)
 
 /-! ## The contracts are inhabited
 
@@ -613,12 +683,13 @@ theorem c_pre (cur exp : BitVec 32) :
     cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeed cur exp) := by
   have ha : xval (cSeed cur exp) .X20 = 0x2000#64 := rfl
   have he : xval (cSeed cur exp) .X21 = cE := rfl
-  refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
+  refine ⟨⟨⟨?_, ?_, ?_⟩, ?_⟩, ?_⟩
   · rw [ha]; rfl
   · rw [ha]; decide
   · intro i _; simp [cSeed, cellMem]
   · rw [Std.ExtHashMap.sep_emp, ha, he]
     exact ⟨_, _, rfl, c_cells_disjoint cur exp, rfl, rfl⟩
+  · rw [he]; decide
 
 theorem c_safe (R : SymbolResolver) (cur exp : BitVec 32) :
     Safe machine (cP.exe cLayout R) (cP.stop cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩)
