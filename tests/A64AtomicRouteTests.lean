@@ -19,7 +19,8 @@ stated on the shape table (`AArch64Asm.Atomic.Mapping`) and, through `prog_eq`, 
   through `A`, reached by a mismatch and skipped by a success;
 * a failed store-exclusive of a compare-exchange retries (strong) or fails (weak), pinned by
   the `cbnz St` target;
-* the order check rejects a plain `ldp` or `stp` through `A` other than a `casp` loop's guess;
+* a row with an extra plain `ldp` or `stp` through `A` (even inside a `casp` loop, before its
+  back edge) fails the per-row access equality;
 * the weak exclusive compare-exchange has no back edge (the strong one has);
 * the 16-byte LSE exchange (`swap16Casp`) has a back edge;
 * a request on `lse+rcpc` is keyed at `lse` for an exchange and at `rcpc` for a load.
@@ -113,18 +114,20 @@ theorem swap16Casp_backEdge :
     ∀ k ∈ roster16, k.op = .exchange → k.path.lse = true → (armShape16 k).backEdge = true := by
   decide +kernel
 
-/-- **The order check exempts only a `casp` loop's guess.** A plain pair access through `A`
-anywhere else fails `bitsOk`: a trailing `ldp` after a 16-byte LSE acquire load (which could
-return a torn value), a trailing `stp` after a 16-byte LSE seq_cst store (an unordered write
-outside the loop), and an `ldp` guess with no `casp` loop after it. -/
-theorem bitsOk_plain_pair :
+/-- **Mutated rows fail the per-row access equality** (`accesses_eq`): appending an `ldp` from
+the object to the 16-byte LSE acquire load, inserting an `stp` to the object before the back
+edge of the 16-byte LSE seq_cst store's `casp` loop, or prepending an `ldp` guess to a row with
+no loop each changes the row's accesses, so the equality with the expected list no longer holds
+(the unmutated rows satisfy it). -/
+theorem mutants_fail_accesses :
     let ld : Key16 := ⟨.load, .acquire, none, { lse := true }⟩
     let st : Key16 := ⟨.store, .seqCst, none, { lse := true }⟩
-    bitsOk (expAcq16 ld) (expRel16 ld) (armShape16 ld) = true ∧
-    bitsOk (expAcq16 ld) (expRel16 ld) (armShape16 ld ++ [.ldp .Res (.x .A)]) = false ∧
-    bitsOk (expAcq16 st) (expRel16 st) (armShape16 st) = true ∧
-    bitsOk (expAcq16 st) (expRel16 st) (armShape16 st ++ [.stp .V (.x .A)]) = false ∧
-    bitsOk (expAcq16 ld) (expRel16 ld) (.ldp .Res (.x .A) :: armShape16 ld) = false := by
+    (armShape16 ld).accesses = (expected16 ld).map (·.1) ∧
+    Shape.accesses (armShape16 ld ++ [Line.ldp .Res (.x .A)]) ≠ (expected16 ld).map (·.1) ∧
+    (armShape16 st).accesses = (expected16 st).map (·.1) ∧
+    Shape.accesses ((armShape16 st).dropLast ++ [Line.stp .V (.x .A), Line.bcond .NE .R]) ≠
+      (expected16 st).map (·.1) ∧
+    Shape.accesses (Line.ldp .Res (.x .A) :: armShape16 ld) ≠ (expected16 ld).map (·.1) := by
   decide +kernel
 
 /-- On `lse+rcpc`, an exchange is keyed at `lse` and a load at `rcpc`. -/
