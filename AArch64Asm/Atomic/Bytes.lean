@@ -6,10 +6,44 @@ module
 
 public import AArch64Asm.Atomic.CodeStep
 public import AArch64Asm.Link.Tls
-public import AArch64Asm.Interface
 
 /-!
 # Atomics on AArch64: the block's bytes
+
+The contracts of the atomic blocks (`AArch64Asm.Atomic.CodeStep` and the specs built on it) are
+about Kraken's program `b.prog`, with label operands, run at an arbitrary well-formed layout.
+This file relates that program to the bytes a link image holds for it, on the pattern of
+`Link/Tls.lean` (step 20.12): the block sits at index `i` of an arbitrary link unit `W`, the
+image's bytes are an arbitrary `img`, and the premise is that they match.
+
+* `ImageMatchL S img W i c`: `Link.ImageMatch` extended to code with labels. Each label of `c`
+  is the label `W` holds at its place; each instruction encodes, its fragment resolves under the
+  symbol map `S` at its place `pcOf W (i + j)` to the image's 4-byte word there
+  (`imageWord img`), and `W` holds that word's decode.
+* `LabelsAt S W i c`, the resolution premise: `S` resolves each label the block defines to its
+  place in `W`. The block is resolver-free and closed, so these are its only references; nothing
+  is assumed of any other symbol.
+* `block_resolved`: `W` holds the block decoded, `normDir` of each directive at its place.
+  `normDir_prog` proves every non-branch directive of every block its own normal form.
+* `block_labels`: each label of the block has its place in `W` as its address under `W`'s
+  labels.
+* `block_branch`: each branch of the block holds in `W` with the displacement from its place to
+  its target's (`normDir_branch`).
+* `block_runs`, the execution bridge, and `block_runs_verified` for a `Verified` contract:
+  every specification the block meets at every layout holds of `W`'s decoded instructions, in
+  the unit `before ++ (code ++ rest)`, linked against any resolver (`Link.RunsAt`), at the
+  layout `code`'s place induces on the block. That layout puts the block's directive `k` at the
+  unit's address `before.length + k`.
+
+The bridge goes through `IsNormal S p q` (`q` is `p` decoded, directive by directive): the
+layout `q` induces on `p` is well formed (`inducedWF`), gives `p` `q`'s labels
+(`labels_induced`), and each directive of `q` behaves at its address as `p`'s does
+(`interp_normal`). `eventually_transfer` then carries a run of `p` to one of `q`
+(`runs_normal`), and `Link.RunsAt.of_fragment` places it in the unit (`runs_unit`).
+
+The statements are about the modelled bytes: the encoder's fragments, resolved. AArch64 has no
+direct object writer until milestone 22; that GNU `as` produces the same bytes from the printed
+text is the encoding oracle's empirical claim (step 20.6).
 -/
 
 @[expose] public section
@@ -51,11 +85,13 @@ variable {S : SymMap} {pc : Int} {w : Width} {d a x y st : XReg} {q : Bool} {op 
 @[simp] theorem normDir_movImm0 : normDir S pc (movImm x 0) = movImm x 0 := rfl
 @[simp] theorem normDir_movImm1 : normDir S pc (movImm x 1) = movImm x 1 := rfl
 @[simp] theorem normDir_csetEq : normDir S pc (csetEq x) = csetEq x := rfl
-@[simp] theorem normDir_ldxp {lo : RegOrZr .W64} : normDir S pc (ldxp q lo d a) = ldxp q lo d a := by
+@[simp] theorem normDir_ldxp {lo : RegOrZr .W64} :
+    normDir S pc (ldxp q lo d a) = ldxp q lo d a := by
   cases q <;> rfl
 @[simp] theorem normDir_stxp {p : Pair} : normDir S pc (stxp q st p a) = stxp q st p a := by
   cases q <;> rfl
-@[simp] theorem normDir_caspIns {c n : Pair} : normDir S pc (caspIns o c n a) = caspIns o c n a := rfl
+@[simp] theorem normDir_caspIns {c n : Pair} :
+    normDir S pc (caspIns o c n a) = caspIns o c n a := rfl
 @[simp] theorem normDir_ldpP {p : Pair} : normDir S pc (ldpP p a) = ldpP p a := rfl
 @[simp] theorem normDir_stpP {p : Pair} : normDir S pc (stpP p a) = stpP p a := rfl
 @[simp] theorem normDir_csel {rd rs rt : XReg} :
@@ -246,14 +282,6 @@ variable {S : SymMap} {p q : Kraken.AArch64.Program}
 (`normDir`) of `p`'s, at `q`'s own address there. -/
 def IsNormal (S : SymMap) (p q : Kraken.AArch64.Program) [Layout q] : Prop :=
   q.length = p.length ∧ ∀ k (hk : k < p.length), q[k]? = some (normDir S (pcOf q k) p[k])
-
-/-- The label a directive defines. -/
-def labelOf : Directive → Option Kraken.Label
-  | .label l => some l
-  | _ => none
-
-@[simp] theorem labelOf_normDir (pc : Int) (d : Directive) : labelOf (normDir S pc d) = labelOf d := by
-  cases d <;> rfl
 
 theorem isLabel_normDir (pc : Int) (d : Directive) (l : Kraken.Label) :
     (normDir S pc d).isLabel l = d.isLabel l := by
@@ -516,9 +544,10 @@ theorem normal_unit [WellFormedLayout (before ++ (code ++ rest))]
 /-- **The execution bridge** for closed, resolver-free code `c` whose non-branch directives are
 their own normal forms: when the link unit `before ++ (code ++ rest)`'s image matches `c` at
 `code`'s place (`ImageMatchL`) and `S` resolves `c`'s labels to their places there
-(`LabelsAt`), every specification `c` meets at every layout (indexed by a ghost `g`) holds, at the layout `code`'s place
-induces on `c` (which puts directive `k` of `c` at the unit's address `before.length + k`), of
-the decoded `code` in its unit, linked against any `R` (`RunsAt`). -/
+(`LabelsAt`), every specification `c` meets at every layout, for every ghost `g`, holds of the
+decoded `code` in its unit, linked against any `R` (`RunsAt`). It holds at the layout `code`'s
+place induces on `c`, which puts directive `k` of `c` at the unit's address `before.length + k`.
+-/
 theorem runs_unit (R : SymbolResolver) [WellFormedLayout (before ++ (code ++ rest))]
     (hfree : ∀ d ∈ c, ∀ (L : Labels) (R₁ R₂ : SymbolResolver),
       @Directive.interp L R₁ d = @Directive.interp L R₂ d)

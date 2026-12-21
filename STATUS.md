@@ -2951,6 +2951,20 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
+  statement changes.
+  - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block
+    sits at index `i` of an arbitrary link unit `W` whose bytes `img` match it
+    (`ImageMatchL`: `ImageMatch` with label directives) and whose symbol map resolves the
+    block's labels to their places (`LabelsAt`). Then `W` holds the block decoded
+    (`block_resolved`; `normDir_prog`: every non-branch directive of every block is its own
+    normal form), the block's labels have their places as addresses (`block_labels`), its
+    branches carry the displacements to them (`block_branch`), and every specification the
+    block meets holds of the decoded image in its unit, linked against any resolver
+    (`block_runs`, `block_runs_verified`), at the layout the image's place induces on the block.
+  - New, generic: `IsNormal`, `inducedWF`, `labels_induced`, `interp_normal`,
+    `eventually_transfer`, `runs_normal` and `runs_unit` (a run of a resolver-free program is
+    one of its decoded image).
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
