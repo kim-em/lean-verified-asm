@@ -4122,6 +4122,13 @@ addresses alone do not rule this out: through two such mappings, a write to the 
 what a frame `F` holding the other mapping reads on the hardware, while Kraken keeps `F`. With this
 and the untagged domain, a separating conjunction is separation on the hardware.
 
+**Access permissions.** Kraken has no page permissions ([`KRAKEN.md`](KRAKEN.md), gap L3): `Effects.All`
+follows a load's, a store's and a fetch's continuation whatever the page allows. The assumption is
+that every byte a contract owns as data (its cells, the stack reservation, a TLS block, the GOT
+slots it reads) is mapped readable, and writable where the contract may write it (a store-exclusive
+or a `cas` included), and that the code it runs, with any stub or veneer a call goes through, is
+mapped executable. Otherwise a contract can hold of a run whose store faults on the hardware.
+
 **Alignment checking off, data in Normal memory.** Linux runs EL0 with `SCTLR_EL1.A = 0`, and the
 program's data is in Normal memory, never in a device mapping. A plain load or store, a pair
 included, may then be unaligned, and the hardware performs it (Arm ARM B2.8.2.1.1). Kraken has no

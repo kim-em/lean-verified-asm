@@ -1622,6 +1622,15 @@ the hardware; the Lean statements do not change.
   while a frame `F` that owns the other is preserved in Kraken. With it
   and the untagged domain, a separating conjunction is separation on the
   hardware.
+- **Access permissions.** Kraken has no page permissions
+  (`docs/KRAKEN.md`, gap L3): `Effects.All` follows a load's, a store's
+  and a fetch's continuation whatever the page allows. The assumption is
+  that every byte a contract owns as data (its cells, the stack
+  reservation, a TLS block, the GOT slots it reads) is mapped readable,
+  and writable where the contract may write it (a store-exclusive or a
+  `cas` included), and that the code it runs, with any stub or veneer a
+  call goes through, is mapped executable. Otherwise a contract can hold
+  of a run whose store faults on the hardware. It applies to x86-64 too.
 - **Alignment checking off, data in Normal memory.** Linux runs EL0 with
   `SCTLR_EL1.A = 0`, and the program's data is in Normal memory, never
   in a device mapping.
@@ -1681,7 +1690,8 @@ the hardware; the Lean statements do not change.
   addresses are canonical and that Linear Address Masking stays off: a
   Linux process can opt into it (`arch_prctl(ARCH_ENABLE_TAGGED_ADDR,
   ...)`), and then the hardware ignores address bits that Kraken keeps.
-  The no-aliased-mappings assumption applies there too.
+  The no-aliased-mappings and access-permissions assumptions apply there
+  too.
   `docs/ASM-x86_64.md` says so.
 
 ## Integration with the compiler core
