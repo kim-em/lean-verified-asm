@@ -176,6 +176,21 @@ theorem subs_c {n : Nat} (a b : BitVec n) :
       Nat.mod_eq_of_lt (by omega)
     simp [this, hab]; omega
 
+/-- Kraken's carry after `adds`: the unsigned sum overflows the width (the carry `adc` adds,
+as in a 128-bit `adds`/`adc` pair). -/
+theorem adds_c {n : Nat} (a b : BitVec n) :
+    (StatusFlags.adds (a + b) a b).c = decide (2 ^ n ≤ a.toNat + b.toNat) := by
+  simp only [StatusFlags.adds, StatusFlags.from_result, BitVec.unsigned, BitVec.toNat_add]
+  have := a.isLt; have := b.isLt
+  by_cases hab : 2 ^ n ≤ a.toNat + b.toNat
+  · have : (a.toNat + b.toNat) % 2 ^ n = a.toNat + b.toNat - 2 ^ n := by
+      rw [show a.toNat + b.toNat = (a.toNat + b.toNat - 2 ^ n) + 2 ^ n by omega, Nat.add_mod_right,
+        Nat.mod_eq_of_lt (by omega)]
+      omega
+    simp [this, hab]; omega
+  · have : (a.toNat + b.toNat) % 2 ^ n = a.toNat + b.toNat := Nat.mod_eq_of_lt (by omega)
+    simp [this, hab]
+
 /-- Kraken's zero flag after `subs` (`cmp`): the operands are equal. -/
 theorem subs_z {n : Nat} (a b : BitVec n) :
     (StatusFlags.subs (a - b) a b).z = decide (a = b) := by

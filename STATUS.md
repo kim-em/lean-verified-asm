@@ -2999,6 +2999,33 @@ this library at `076f3f98` (the milestone-13 split):
     `LibSpec.Ghost`, `Lengths`, `Before`, `Ready`, `Callee` and `After`.
   - Tests: `tests/A64AtomicRouteTests.lean` (the kinds and the contracts' preconditions on
     concrete blocks) and `tests/A64LibAtomicTests.lean` (`route_nv`).
+- **The byte bridges' premises from a checked program (milestone 20, step 20.20a, A4b).**
+  Additive: no existing statement changes. The structural checker's label scan is a fold
+  (`Check.labelDefs`, `labelStep`), with the same errors at the same positions.
+  - New: `AArch64Asm.Layout.Facts`, what the section layout computes (`offset_succ`,
+    `offset_zero` with `entryStart`, `labels_of_fresh`, `end_le_size`); `labelDefs_nodup` and
+    `Program.label_unique` (a checked program defines each label once).
+  - New: `AArch64Asm.Link.Image`, the modelled image `image S P` (indexed by the address's
+    offset modulo `2 ^ 64`, so a unit placed across the signed boundary is covered) and the
+    decoded unit `decoded S P`, with `imageMatch_decoded`, `tls_imageMatch_decoded`,
+    `ImageMatch.of_agree`, `address_linked_correct_decoded` and
+    `generalDynamic_linked_runs_decoded`.
+  - New: `AArch64Asm.Link.Checked`, the link unit of a checked section entry (`sectionUnit`,
+    laid out from the entry's start `entryOffset`; `sectionWF`, `a64_unit`,
+    `CheckedProgram.label_at`), the entry's code (`packUnit`: the directives that emit bytes;
+    `packWF`, `a64_pack`, `pack_access`), and on it `address_linked_correct_checked`,
+    `generalDynamic_linked_runs_checked` and `tls_imageMatch_checked` (every base), for an
+    access located by address (`AccessAt`), so items that emit no bytes, such as a comment, may
+    lie between its instructions.
+  - **Scope.** These theorems are about the modelled link (`LinkModel`), unrelaxed, not GNU
+    `ld`'s output, which can rewrite the TLS sequences (docs/ASM-aarch64.md, "Thread-local
+    access"). The model's agreement with `ld`'s output is not proved, and no test checks it
+    directly: the TLS harness (`tests/aarch64/tls/check_tls.py link`, which expects the sequences
+    kept or relaxed as its fixture matrix's executables relax them) and the link oracle are
+    independent oracles of `ld`'s output. The ELF-facing forms, `address_linked_correct_agree`
+    and `generalDynamic_linked_runs_agree`, take it as a premise: the linked image's words at the
+    access are the modelled image's. The linked unit has its own directives and access index,
+    related to the source items by address.
 - **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
   changes.
   - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and
@@ -3072,6 +3099,22 @@ this library at `076f3f98` (the milestone-13 split):
     `casWeakV`, `Verified`, each tied to `inlineBlock` (`*_eq_ok`). See `docs/ASM-aarch64.md`,
     "The inline blocks' contracts".
   - Tests: `tests/A64AtomicSpecTests.lean`.
+- **The 16-byte atomic blocks' contracts (milestone 20, step 20.18).** New, with one change to
+  step 20.17's vocabulary:
+  - `AArch64Asm.Atomic.Loop`: `ObjFrame`, `LoopInv`, `CellHead` and `CasInv` take a `MemWidth`;
+    `LoopExit` (over a head predicate and the success predicate) replaces `CasExit`; new
+    `CellAt`. The narrow contracts are unchanged.
+  - `AArch64Asm.Step`: `adds_c`, beside `subs_c`.
+  - `AArch64Asm.Atomic.WideStep`: the pair-level step equations (`ldxp`, `ldp`, `stp`, `casp`,
+    the pair moves, compare, `csel` and 128-bit operations, the budgeted `stxp`) and `pval`.
+  - `AArch64Asm.Atomic.Wide`: `load16P`, `store16P`, `exchange16P`, `fetchOp16P` and
+    `compareExchange16P` (without `lse`, `Progressing` with the rely `FinFail`) and `load16V`,
+    `store16V`, `exchange16V`, `fetchOp16V` and `compareExchange16V` (with `lse`, `Verified`),
+    each taking `InlineSpec.Valid` and tied to `inlineBlock` by its `*_eq_ok`
+    (`docs/ASM-aarch64.md`, "The 16-byte blocks' contracts", with the write matrix for 20.22).
+  - Tests: `tests/A64AtomicWideTests.lean` (directed runs of every accepted 16-byte request on
+    every path, code mutants each rejected, each contract applied at a seed meeting its
+    precondition, and the ties).
 - **The AArch64 TLS lowering proofs (milestone 20, step 20.11).** Breaking, with no compatibility
   path:
   - `LinkModel.TlsDescEntry` takes the return address (`ret`, after `arg`) and is the state at
