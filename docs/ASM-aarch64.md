@@ -4785,9 +4785,12 @@ Which choice leads to which exit is proved for the rows where it differs
 (`AArch64Asm.Atomic.Branches`). For an `lse` compare-exchange, narrow or 16-byte, the
 compare-and-swap's raw path decides the exit (`lseCas_outcome`, `lseCas_mismatch`): a match
 writes the object and nothing more, and a mismatch writes the object under write-back and
-nothing without, then the slot (16-byte: its two halves). For the weak compare-exchange
-without `lse`, a failed store-exclusive, under both `Access` choices, writes nothing, and the run
-ends at the spurious exit having written only the slot; the block's contract then puts the
+nothing without, then the slot (16-byte: its two halves). The exit's monitor is the entry's in
+the model only: Arm permits a mismatching `cas` or `casp` read to clear a reservation held at
+entry, even without the write-back. For the weak compare-exchange without `lse`, when the run
+reaches the store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and that step fails, under
+both `Access` choices, it writes nothing, and the run ends at the spurious exit having written
+only the slot; the block's contract then puts the
 object's entry value in both the object and the slot, so when that is the expected value the
 slot's bytes are as at entry (`weakCas_spurious`). The single-`casp` 16-byte load writes
 nothing exactly when its `casp` is the mismatch without write-back (`load16Lse_nil_iff`).

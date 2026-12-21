@@ -463,14 +463,22 @@ def headExit (cfg : Cfg) (b : AState) : AExit :=
   { log := b.log ++ (if b.z == some true then [] else slotWrs cfg), mon := .entry, res := b.z,
     z := b.z }
 
-/-- **The `lse` compare-exchange check**: the shape has a compare-and-swap; no certificate state
-sits at it; every macro is a compare-exchange head, starting with nothing written and the
-entry's monitor; and each of its outcomes reaches only its exit (`headExit`). -/
+/-- The compare-and-swap line of a compare-exchange head that `a` starts. -/
+def casAt (cfg : Cfg) (sh : Shape) (a : AState) : Option Nat :=
+  match macroAt cfg sh a.pc with
+  | some .casHead => some (a.pc + 2)
+  | some .caspHead16 => some (a.pc + 3)
+  | _ => none
+
+/-- **The `lse` compare-exchange check**: the shape has exactly one compare-and-swap, and a
+certificate state's compare-exchange head reaches it; no certificate state sits at it; every
+macro is a compare-exchange head, starting with nothing written and the entry's monitor; and
+each of its outcomes reaches only its exit (`headExit`). -/
 def lseCasOk (cfg : Cfg) (sh : Shape) : Bool :=
   let i := sh.findIdx Line.isCas
-  (sh[i]?.map Line.isCas).getD false &&
+  (sh[i]?.map Line.isCas).getD false && (sh.drop (i + 1)).all (fun l => !l.isCas) &&
     match certificate cfg sh with
-    | some S => S.all fun a => a.pc != i &&
+    | some S => S.any (fun a => casAt cfg sh a == some i) && S.all fun a => a.pc != i &&
         match macroAt cfg sh a.pc with
         | none => true
         | some m => (m == .casHead || m == .caspHead16) && a.log == [] && a.mon == .entry &&
@@ -480,14 +488,15 @@ def lseCasOk (cfg : Cfg) (sh : Shape) : Bool :=
 /-- The spurious failure's exit: the slot written, the monitor open, `Res` 0, Z set. -/
 def spuriousExit : AExit := { log := [.slot], mon := .opened, res := some false, z := some true }
 
-/-- **The weak baseline check**: the shape has a store-exclusive; no state starts a macro; and
-every certificate state at it has written nothing, its failure outcome writes nothing more, and
-that outcome reaches only the spurious exit. -/
+/-- **The weak baseline check**: the shape has exactly one store-exclusive, and a certificate
+state sits at it; no state starts a macro; and every certificate state at it has written
+nothing, its failure outcome writes nothing more, and that outcome reaches only the spurious
+exit. -/
 def weakSpuriousOk (cfg : Cfg) (sh : Shape) : Bool :=
   let i := sh.findIdx Line.isStx
-  (sh[i]?.map Line.isStx).getD false &&
+  (sh[i]?.map Line.isStx).getD false && (sh.drop (i + 1)).all (fun l => !l.isStx) &&
     match certificate cfg sh with
-    | some S => S.all fun a => macroAt cfg sh a.pc == none && (a.pc != i ||
+    | some S => S.any (·.pc == i) && S.all fun a => macroAt cfg sh a.pc == none && (a.pc != i ||
         match step cfg sh a with
         | some [b₁, b₂] => a.log == [] && b₁.log == [.obj] && b₂.log == [] &&
             EndsAt cfg sh b₂ spuriousExit

@@ -2986,19 +2986,28 @@ this library at `076f3f98` (the milestone-13 split):
     projection applied.
   - Which choice leads to which exit: `AArch64Asm.Atomic.Branches`. From a mid-block state the
     analyzer's invariant holds along the rest of the run (`analyze_from`, for a step-closed set;
-    `tail_exit`), and new kernel checks in `EffectsCheck` (`rosterLseCasOk_eq`,
-    `roster16LseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`) give the sets. `lseCas_outcome`
-    and `lseCas_mismatch`: an `lse` compare-exchange, narrow or 16-byte, reaches its
-    compare-and-swap having written nothing, and that step's raw path decides the exit (a match
-    writes the object only; a mismatch writes the object under write-back and nothing without,
-    then exactly the slot). `weakCas_spurious`: the weak compare-exchange without `lse` reaches
-    its store-exclusive having written nothing; a failed one, under both `Access` choices,
-    writes nothing, the rest writes only the slot, and the exit is the spurious one; by the
-    contract, the object and the slot both end holding the object's entry value, so when that
-    is the expected value the slot's bytes are as at entry. `load16Lse_nil_iff`: the
-    single-`casp` load's run is its one step, and it writes nothing exactly on the mismatch
-    without write-back. The macro lemmas for the compare-exchange heads now also say which
-    outcome a step reaches. Tests: the new checks' mutants rejected, and the corollaries applied.
+    `tail_exit`). `closed_step`, `skip`, `inv_step` and `Inv.exit` take `StepClosed` (`Closed`
+    without the entry; `closed_steps` gives it from `Closed`). New kernel checks in
+    `EffectsCheck` (`rosterLseCasOk_eq`, `roster16LseCasOk_eq`, `rosterWeakOk_eq`,
+    `roster16LoadOk_eq`) give the sets, and make the branching instruction the shape's only one
+    of its kind, reached by a certificate state (`lseCas_unique`, `weakCas_unique`).
+    - `lseCas_outcome` and `lseCas_mismatch`: a run of an `lse` compare-exchange, narrow or
+      16-byte, that reaches its compare-and-swap has written nothing, and that step's raw path
+      decides the exit (a match writes the object only; a mismatch writes the object under
+      write-back and nothing without, then exactly the slot). The exit's monitor, the entry's,
+      is Kraken's model only: Arm permits a mismatching `cas` or `casp` read to clear a
+      reservation held at entry, and the hardware claim is #178's over-approximation relation.
+    - `weakCas_spurious`: when a run of the weak compare-exchange without `lse` reaches its
+      store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and that step fails, under either
+      `Access` choice, the run had written nothing before it, the step writes nothing, the rest
+      writes only the slot, and the exit is the spurious one; by the contract, the object and
+      the slot both end holding the object's entry value, so when that is the expected value
+      the slot's bytes are as at entry.
+    - `load16Lse_nil_iff`: the single-`casp` load's run is its one step, and it writes nothing
+      exactly on the mismatch without write-back.
+    - The macro lemmas for the compare-exchange heads now also say which outcome a step reaches.
+      Tests: the new checks' mutants rejected (a dead compare-and-swap or store-exclusive before
+      the real one among them), and the corollaries applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block
