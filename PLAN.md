@@ -1631,6 +1631,15 @@ the hardware; the Lean statements do not change.
   `cas` included), and that the code it runs, with any stub or veneer a
   call goes through, is mapped executable. Otherwise a contract can hold
   of a run whose store faults on the hardware. It applies to x86-64 too.
+- **Branch targets.** Kraken does not enforce BTI (`docs/KRAKEN.md`,
+  gap L4): an indirect branch never checks for a landing pad. Linux
+  guards a page only when the executable or library carries the BTI bit
+  of `GNU_PROPERTY_AARCH64_FEATURE_1_AND`, which `--bti` sets only after
+  the checker finds a compatible landing instruction at every address
+  that can be reached indirectly. The assumption is that every indirect
+  branch a run takes, the caller's into an entry included, lands on an
+  unguarded page or on a compatible landing instruction. Otherwise a
+  contract can hold of a run that takes a Branch Target exception.
 - **Alignment checking off, data in Normal memory.** Linux runs EL0 with
   `SCTLR_EL1.A = 0`, and the program's data is in Normal memory, never
   in a device mapping.
