@@ -22,12 +22,14 @@ siblings) take a link unit `W`, an image `img` and an image premise relating the
   of its image word. It is laid out as `P` is (`decodedLayout`, the same start and sizes), so it
   is well formed and AArch64's whenever `P` is (`decodedWF`, `a64_decoded`);
 * `image_word`: the image's 4 bytes at an instruction's address are its resolved fragment,
-  when the unit does not wrap around the signed address range; `decoded_get`: the decoded unit
-  holds their decode there;
-* `imageMatch_decoded` and `resolved_decoded`: `ImageMatch` and `Resolved` for code `c` at
-  index `i` of `P`, from the resolution of `c`'s fragments alone;
+  when the unit sits in the non-negative half of the address space (`hfit`); `decoded_get`: the
+  decoded unit holds their decode there;
+* `himage_decoded`: `resolved_of_relocs`'s image premise, for code `c` at index `i` of `P`, in
+  the decoded unit; `imageMatch_decoded`: `ImageMatch` there, from `Resolved`;
+  `tls_imageMatch_decoded`: `ImageMatch` for TLS words from the range premises alone;
 * `address_linked_correct_decoded` and `generalDynamic_linked_runs_decoded`: the TLS theorems
-  on the decoded unit, with only the range theorem's per-fixup premises (`hsite`).
+  on the decoded unit, with only the range theorem's per-fixup premises (`hsite`, the link's
+  `ld` check, which `CheckedProgram.relocs_ok` also takes) at the code's places in `P`.
 
 The statements are about the modelled bytes (AArch64 has no direct object writer until
 milestone 22): that GNU `as` produces the same bytes from the printed text is the encoding
@@ -150,7 +152,8 @@ theorem pcOf_decoded (k : Nat) :
 
 /-- The decoded unit is well formed when `P` is. -/
 @[instance_reducible]
-def decodedWF (S : SymMap) (P : Code) [l : WellFormedLayout P] : WellFormedLayout (decoded S P) where
+def decodedWF (S : SymMap) (P : Code) [l : WellFormedLayout P] :
+    WellFormedLayout (decoded S P) where
   toLayout := decodedLayout S P
   no_overflow := by
     have h := l.no_overflow
@@ -267,7 +270,8 @@ theorem sizeBefore_eq_lenBefore :
 
 /-- The address of directive `k`, as an integer, when the unit sits in the non-negative half of
 the address space (`hfit`). -/
-theorem pcOf_eq (hfit : 0 ≤ lp.start.toInt ∧ lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
+theorem pcOf_eq
+    (hfit : 0 ≤ lp.start.toInt ∧ lp.start.toInt + P.toExecutable.sizeBefore P.length < 2 ^ 63)
     {k : Nat} (hk : k ≤ P.length) :
     pcOf P k = lp.start.toInt + P.toExecutable.sizeBefore k := by
   have hm := P.toExecutable.sizeBefore_mono hk
