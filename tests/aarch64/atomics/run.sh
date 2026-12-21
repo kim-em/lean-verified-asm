@@ -309,6 +309,10 @@ for seed in "${seeds[@]}"; do
     x4=fetch_xor.4.relaxed.-.lse o4=fetch_or.4.relaxed.-.lse
     mutant race-xor-new atomics.s $x4 's/^(\tldeor (w\d+), (w\d+), \[x\d+\])$/\1\n\teor \3, \3, \2/1' &&
       expect race-xor-new race $ref $x4 race $x4
+    # The XOR race's returned value with bit 4 set, which no thread toggles (each value checked,
+    # not only the final object).
+    mutant race-xor-high atomics.s $x4 's/^(\tldeor (w\d+), (w\d+), \[x\d+\])$/\1\n\torr \3, \3, #0x10/1' &&
+      expect race-xor-high race $ref $x4 race $x4
     mutant race-or-new atomics.s $o4 's/^(\tldset (w\d+), (w\d+), \[x\d+\])$/\1\n\torr \3, \3, \2/1' &&
       expect race-or-new race $ref $o4 race $o4
     mutant race-nand-and atomics.s $n4 'd/^\torn /1' && expect race-nand-and race $ref $n4 race $n4

@@ -228,6 +228,8 @@ if [ "$mode" = quick ] || [ "$mode" = long ] || [ "$mode" = qualify ]; then
   selftest cfg-short refuse native "$R" "" "$(st_line sb_plain allowed 5 native | sed "s/cfg=$SCFG/cfg=K=8/")"
   # A configuration the engine refuses (stride 2 with K 8: not coprime, so no visiting order).
   selftest cfg-stride refuse native "$R" "" "$(st_line sb_plain allowed 5 native | sed "s/stride=1,/stride=2,/")"
+  # CPUs the engine's cpu_set_t cannot hold (CPU_SETSIZE 1024).
+  selftest cpus-range refuse native "$R" "" "$(st_line sb_plain allowed 5 native | sed 's/cpus=0,1/cpus=1024,1025/')"
   selftest mp-control-missing refuse native "$R" "" "${mp3[0]}" "${mp3[2]}" "$(st_line mp.sl@baseline forbidden 0 native)"
   selftest controls-last refuse native "$R" "" "$(st_line mp.sl@baseline forbidden 0 native)" "${mp3[@]}"
   selftest duplicate refuse native "$R" "" "${sb[@]//LABELX/native}" "${sb[1]//LABELX/native}"
@@ -420,6 +422,10 @@ PY
     ck=(); case $x in bins|pair|visitpair|swap) ck=(-check) ;; esac
     refused "engine-$x" "$work/e-$x" 3 on "${sb_models[0]}" "$work/litmus" "${ck[@]}" -K 20 -n 80 -cpus "$cpus" -selftest $x sb_plain
   done
+  # A tally whose index is narrowed to 8 bits, which only a probe at the batch's K (above 256)
+  # shows: the kernel probe runs at the batch's configuration.
+  # shellcheck disable=SC2046
+  refused engine-narrow "$work/e-narrow" 3 on "${sb_models[0]}" "$work/litmus" -check $(mx litmus-knobs "$CFG_SB") -cpus "$cpus" -selftest narrow sb_plain
   # Kernel mutants of mp.sl@baseline: the reader's 2-byte flag result with bit 8 set (a 2-byte
   # load returning 0x100), the writer publishing 0, the reader recording its flag in the data's
   # slot (the kernel probe), its 2-byte flag load narrowed to a byte (the probe), and the reader
@@ -476,8 +482,9 @@ PY
       tests="$tests $name"
     done
     for w in 1 2 4 8; do
-      # shellcheck disable=SC2086
-      d=$(tool "$work/check-$fam-$m-$w" 0 '' on "$m" "$work/litmus" -check -K 60 -cpus "$cpus" -w "$w" $ctl $tests) ||
+      # The kernel probe at the batch's own configuration, so that its tally runs at the batch's K.
+      # shellcheck disable=SC2046,SC2086
+      d=$(tool "$work/check-$fam-$m-$w" 0 '' on "$m" "$work/litmus" -check $(mx litmus-knobs "$cfg") -cpus "$cpus" -w "$w" $ctl $tests) ||
         { echo "litmus: FAIL: the kernel probe ($fam, $m, width $w): $d $(tagged "$work/check-$fam-$m-$w/err")"; exit 3; }  # [relay] tagged
       # shellcheck disable=SC2086
       d=$(mx litmus-check "$work/check-$fam-$m-$w/out" "$w" $ctl $tests) || { echo "litmus: FAIL: $m: $d"; exit 3; }  # [relay] tagged

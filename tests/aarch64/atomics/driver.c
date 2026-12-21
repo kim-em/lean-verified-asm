@@ -62,11 +62,13 @@
    64 calls):
      fetch_add, fetch_sub   operand 1: the returned values are exactly init +- k (0 <= k < N), each
                             once, and the object ends init +- N;
-     fetch_xor              each thread its own lane bit: its returned values show its bit
-                            alternating, and the object ends with each thread's parity;
+     fetch_xor              each thread its own lane bit (bits 0-3, the object starting with
+                            only those possibly set): its returned values show its bit
+                            alternating and every higher bit clear, and the object ends with each
+                            thread's parity;
      fetch_or, fetch_and    in rounds between barriers, each thread sets (clears) its lane bits
-                            one at a time; its returned values show exactly its bits so far, and the
-                            object ends the round all ones (zeros);
+                            one at a time; its returned values show exactly its bits so far and
+                            no bit above the width, and the object ends the round all ones (zeros);
      fetch_nand             operand all ones (a NOT): init returned ceil(N/2) times and ~init
                             floor(N/2) times, and the object ends ~init;
      exchange               in rounds from 0, each thread writing its own values t + 4i + 1
@@ -516,7 +518,9 @@ static void *racer(void *arg) {
       for (int i = 0; i < nl; i++) {
         uint64_t bitv = 1ull << lane[i];
         call1(r, c->obj, slot, r->rmw == OR ? bitv : (m & ~bitv), &res); c->calls++;
-        if ((res & lanemask) != mine)
+        if (res & ~m)   /* every value returned is the object's, at the width (zero-extended) */
+          TFAIL("[claim race.or-and] thread %d got %#llx, with a bit above the width set", c->t, (unsigned long long)res);
+        else if ((res & lanemask) != mine)
           TFAIL("[claim race.or-and] thread %d got %#llx, its lane %#llx", c->t, (unsigned long long)res, (unsigned long long)mine);
         mine = r->rmw == OR ? (mine | bitv) : (mine & ~bitv);
       }
@@ -550,6 +554,11 @@ static void *racer(void *arg) {
       uint64_t v = r->rmw == XOR ? 1ull << c->t : r->rmw == NAND ? m : 1;
       call1(r, c->obj, slot, v, &res); c->calls++;
       if (r->rmw == XOR) {
+        /* The object starts with only bits 0-3 possibly set, and each thread toggles its own one
+           of them: every value returned has every higher bit clear. */
+        if (res & ~0xFull)
+          TFAIL("[claim race.xor] thread %d op %d got %#llx, with a bit above bit 3 set, which no thread toggles", c->t, i,
+                (unsigned long long)res);
         uint64_t want = ((c->init >> c->t) ^ (uint64_t)i) & 1;
         if (((res >> c->t) & 1) != want)
           TFAIL("[claim race.xor] thread %d op %d saw its bit %llu, want %llu", c->t, i,

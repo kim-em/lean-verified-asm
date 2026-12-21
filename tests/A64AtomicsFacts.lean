@@ -14,12 +14,13 @@ AArch64 ELF64 relocatable object `OBJ` and prints, for every defined function sy
 its line `F NAME SECTION VALUE SIZE` and then one line per 4-byte word of its extent, each
 decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated:
 
-    I  OFFSET  TEXT  FLOW  TARGET  REG  BIT  WRITES  STATUS  RELOC
+    I  OFFSET  TEXT  FLOW  TARGET  REG  BIT  WRITES  STATUS  RELOC  CONST
 
 * `OFFSET`: the word's offset in its section; `TEXT`: Kraken's printing of the instruction
   (`Kraken.AArch64.Print.instr`), or `?` for a word the decoder refuses;
 * `FLOW`: `b`, `b.CC` (the condition, `al` and `nv` included), `cbz`, `cbnz`, `tbz`, `tbnz`,
-  `bl`, `blr`, `br`, `ret`, `trap` (`brk`, `udf`), `undecoded`, or `-` for an instruction that
+  `bl`, `blr`, `br`, `ret`, `reta` (`retaa`, `retab`), `trap` (`brk`, `udf`), `undecoded`, or
+  `-` for an instruction that
   falls through; `TARGET`: a direct branch's target, as a section offset;
 * `REG` and `BIT`: the register a `cbz`, `cbnz`, `tbz` or `tbnz` tests, or a `ret` returns
   through (its architectural name, `xN`, or `zr`; `x30` for `retaa` and `retab`), and the bit a
@@ -28,7 +29,9 @@ decoded by this repository's decoder (`AArch64Asm.Decode.decode`), tab-separated
   for a write to `wN` too; `AArch64Asm.Frame.Writes.ofInstr`), and `sp`, comma-separated;
 * `STATUS`: a store-exclusive's status register (`xN` or `zr`);
 * `RELOC`: `1` if a branch relocation (`CALL26`, `JUMP26`, `CONDBR19`, `TSTBR14`) applies to
-  the word, else `0`.
+  the word, else `0`;
+* `CONST`: the value an immediate move (`movz`, `movn`, `mov` of a bitmask immediate: `orr`
+  with the zero register) writes to its destination, in decimal, at its width.
 
 `-` stands for an empty field. The comparator derives the control flow, the retry edges and the
 access sequence from these facts alone, not from a disassembler's text. An object that is not an
@@ -86,9 +89,22 @@ def flow (addr : Nat) {w : RegWidth} : Operation w → List String
   | .BLR _ | .BLR_tlsdesc _ _ => ["blr", "-", "-", "-"]
   | .BR _ => ["br", "-", "-", "-"]
   | .RET r => ["ret", "-", regZr r, "-"]
-  | .RETA _ => ["ret", "-", "x30", "-"]
+  | .RETA _ => ["reta", "-", "x30", "-"]
   | .BRK _ | .UDF _ => ["trap", "-", "-", "-"]
   | _ => ["-", "-", "-", "-"]
+
+/-- A value at the operation's width (zero-extended to 64 bits). -/
+def atWidth : RegWidth → Nat → Nat
+  | .W32, n => n % 2 ^ 32
+  | .W64, n => n % 2 ^ 64
+
+/-- The constant an immediate move writes to its destination: `movz`, `movn`, and `orr` of an
+immediate with the zero register (`mov` of a bitmask immediate). -/
+def constOf : {w : RegWidth} → Operation w → Option Nat
+  | w, .MOVZ _ (.int64 v) sh => some (atWidth w (v.toBitVec.toNat <<< sh.toNat))
+  | w, .MOVN _ (.int64 v) sh => some (atWidth w ((2 ^ 64 - 1) ^^^ ((v.toBitVec.toNat <<< sh.toNat) % 2 ^ 64)))
+  | w, .ORR_i _ (.low .XZR _) (.int64 v) => some (atWidth w v.toBitVec.toNat)
+  | _, _ => none
 
 def orDash (l : List String) : String := if l.isEmpty then "-" else ",".intercalate l
 
@@ -96,12 +112,12 @@ def orDash (l : List String) : String := if l.isEmpty then "-" else ",".intercal
 def word (addr w : Nat) (reloc : Bool) : String :=
   let r := if reloc then "1" else "0"
   match AArch64Asm.Decode.decodeNat w with
-  | none => "\t".intercalate ["I", toString addr, "?", "undecoded", "-", "-", "-", "-", "-", r]
+  | none => "\t".intercalate ["I", toString addr, "?", "undecoded", "-", "-", "-", "-", "-", r, "-"]
   | some i =>
     let wr := AArch64Asm.Frame.Writes.ofInstr i
     let ws := wr.xregs.map (Print.xreg .W64) ++ (if wr.sp then ["sp"] else [])
     "\t".intercalate (["I", toString addr, Print.instr i] ++ flow addr i.operation ++
-      [orDash ws, (status i.operation).getD "-", r])
+      [orDash ws, (status i.operation).getD "-", r, ((constOf i.operation).map toString).getD "-"])
 
 def fail {α : Type} (msg : String) : IO α := do
   IO.eprintln s!"a64-atomics-facts: [harness] {msg}"
