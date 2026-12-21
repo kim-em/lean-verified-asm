@@ -46,8 +46,8 @@ proved too:
 do not say that GNU `ld`'s output holds the sequence. `ld` can rewrite it (docs/ASM-aarch64.md,
 "Thread-local access"; for example, `ld -shared` turns a descriptor's `add` and `blr` into `nop`s
 beside another input's initial-exec access to the same name, even with `--no-relax`). Agreement
-of the model with `ld`'s output is the separate, tested boundary that `Link/Image.lean`
-describes ("Scope"), and the `_agree` theorems take it as their premise.
+of the model with `ld`'s output is the separate boundary that `Link/Image.lean` describes
+("Scope"), and the `_agree` theorems take it as their premise.
 -/
 
 @[expose] public section
@@ -433,7 +433,8 @@ theorem tls_imageMatch_checked (M : LinkModel) (L G : Kraken.Label → Option In
 
 /-- The image-byte match of a checked entry's modelled image, moved to a linked image `img`
 that agrees with it at the code's words (`ImageMatch.of_agree`), on a unit `W` that places the
-code at its items' addresses and holds the decode of `img`'s words there. -/
+code, from its own index `w`, at its items' addresses and holds the decode of `img`'s words
+there. -/
 theorem imageMatch_agree (M : LinkModel) (L G : Kraken.Label → Option Int)
     (null : Kraken.Label → Bool) (T : Kraken.Label → Int → Int → Option Int) (c : CheckedProgram)
     (si : Nat) (sec : Section) (hsec : c.program.sections[si]? = some sec) (base : Int64)
@@ -445,20 +446,20 @@ theorem imageMatch_agree (M : LinkModel) (L G : Kraken.Label → Option Int)
           f.symbol = some x ∧
         f.kind.InRange (x + f.addend) ((itemAddr c si base (i + j)).toInt + f.offset) ∧
         (x + f.addend) % f.kind.lo12Scale = 0)
-    (W : Code) [Layout W]
-    (hpc : ∀ j < cd.length, W.toExecutable.addrOf (i + j) = itemAddr c si base (i + j))
+    (W : Code) [Layout W] (w : Nat)
+    (hpc : ∀ j < cd.length, W.toExecutable.addrOf (w + j) = itemAddr c si base (i + j))
     (img : Int → UInt8)
     (hagree : ∀ j < cd.length, imageWord img (itemAddr c si base (i + j)).toInt =
       imageWord (@image (M.symMap L G) (sectionUnit c.program si sec) (sectionLayout c si sec base))
         (itemAddr c si base (i + j)).toInt)
     (hW : ∀ j < cd.length, ∀ d',
       Decode.decodeBytes (imageWord img (itemAddr c si base (i + j)).toInt) = some d' →
-      W[i + j]? = some (.instr d')) :
-    ImageMatch (M.symMap L G) img W i cd := by
+      W[w + j]? = some (.instr d')) :
+    ImageMatch (M.symMap L G) img W w cd := by
   letI := sectionWF c si sec hsec base
   have hlen : ∀ j (hj : j < cd.length), i + j < sec.items.length := fun j hj =>
     (List.getElem?_eq_some_iff.mp (hc j hj)).1
-  have hW' : ∀ j (hj : j < cd.length), pcOf W (i + j) = (itemAddr c si base (i + j)).toInt :=
+  have hW' : ∀ j (hj : j < cd.length), pcOf W (w + j) = (itemAddr c si base (i + j)).toInt :=
     fun j hj => congrArg Int64.toInt (hpc j hj)
   refine ImageMatch.of_agree (tls_imageMatch_checked M L G null T c si sec hsec base i cd hshape
     hc hsite) (fun j hj => ?_) (fun j hj => ?_) (fun j hj d' hd => ?_)
@@ -469,13 +470,16 @@ theorem imageMatch_agree (M : LinkModel) (L G : Kraken.Label → Option Int)
 
 /-- **A TLS address in the linked output, from linked-word agreement**: the ELF-facing form of
 `address_linked_correct_checked`. `W` is the unit the processor runs from a linked image `img`
-(GNU `ld`'s output, say): it places the access at its items' addresses (`hpc`) and holds the
-decode of `img`'s words there (`hW`). The premise that ties the two links together is
-**linked-word agreement** (`hagree`): `img`'s words at the access are the modelled image's. That
-is not a theorem: `ld` may rewrite the sequence (docs/ASM-aarch64.md, "Thread-local access":
-initial-exec past `2 ^ 32` in an executable, a descriptor beside an initial-exec access in a
-shared library), and the checker sees one unit only. It is what the TLS harness checks of
-`ld`'s output (`tests/aarch64/tls/check_tls.py link`). -/
+(GNU `ld`'s output, say), with its own directives: it holds the access from its own index `w`
+at the addresses of the source items from `i` (`hpc`, related by address, so `W` may have, say,
+one directive per word), and holds the decode of `img`'s words there (`hW`). The premise that
+ties the two links together is **linked-word agreement** (`hagree`): `img`'s words at the access
+are the modelled image's. That is not a theorem: `ld` may rewrite the sequence
+(docs/ASM-aarch64.md, "Thread-local access": initial-exec past `2 ^ 32` in an executable, a
+descriptor beside an initial-exec access in a shared library), and the checker sees one unit
+only. No test checks `hagree` itself: the TLS harness (`tests/aarch64/tls/check_tls.py link`) is
+an independent oracle, which compares `ld`'s words with expectations it computes itself from the
+Arm ARM and the TLS ABI, and it also accepts the relaxed forms, which fail `hagree`. -/
 theorem address_linked_correct_agree (M : LinkModel) (cm : CodeModel) (syms : List Symbol)
     (sym : Kraken.Label) (dst tmp : XReg) (iePic : Bool)
     (hm : (Tls.access cm syms sym dst tmp iePic).model = .localExec ∨
@@ -492,9 +496,9 @@ theorem address_linked_correct_agree (M : LinkModel) (cm : CodeModel) (syms : Li
           f.symbol = some x ∧
         f.kind.InRange (x + f.addend) ((itemAddr c si base (i + j)).toInt + f.offset) ∧
         (x + f.addend) % f.kind.lo12Scale = 0)
-    (W : Code) [WellFormedLayout W] (h4W : A64Layout W)
+    (W : Code) [WellFormedLayout W] (h4W : A64Layout W) (w : Nat)
     (hpc : ∀ j < (Tls.access cm syms sym dst tmp iePic).code.length,
-      W.toExecutable.addrOf (i + j) = itemAddr c si base (i + j))
+      W.toExecutable.addrOf (w + j) = itemAddr c si base (i + j))
     (img : Int → UInt8)
     (hagree : ∀ j < (Tls.access cm syms sym dst tmp iePic).code.length,
       imageWord img (itemAddr c si base (i + j)).toInt =
@@ -502,7 +506,7 @@ theorem address_linked_correct_agree (M : LinkModel) (cm : CodeModel) (syms : Li
           (sectionLayout c si sec base)) (itemAddr c si base (i + j)).toInt)
     (hW : ∀ j < (Tls.access cm syms sym dst tmp iePic).code.length, ∀ d',
       Decode.decodeBytes (imageWord img (itemAddr c si base (i + j)).toInt) = some d' →
-      W[i + j]? = some (.instr d'))
+      W[w + j]? = some (.instr d'))
     (R : SymbolResolver) (lv : WellFormedLayout (staticAccess M cm syms sym dst tmp iePic).prog)
     (A : Kraken.Label → Int64) (th : ThreadTls) (s : MachineData)
     (hs : (staticAccess M cm syms sym dst tmp iePic).pre lv A th s)
@@ -518,9 +522,9 @@ theorem address_linked_correct_agree (M : LinkModel) (cm : CodeModel) (syms : Li
     simp only [a, Tls.access]
     cases Tls.model cm syms sym iePic <;>
       simp [Emit.tlsAddrSeq, Emit.localExecSeq, Emit.initialExecSeq, Emit.descriptorSeq]
-  have h := address_linked_correct_of_image M cm syms sym dst tmp iePic hm L G W h4W i img
+  have h := address_linked_correct_of_image M cm syms sym dst tmp iePic hm L G W h4W w img
     (imageMatch_agree M L G null T c si sec hsec base i _ (tlsAddrSeq_tlsWord _ sym dst tmp) hc
-      hsite W hpc img hagree hW) R lv A th s hs hg
+      hsite W w hpc img hagree hW) R lv A th s hs hg
   have e := hpc 0 hpos
   rw [Nat.add_zero] at e
   rw [e] at h
@@ -544,9 +548,9 @@ theorem generalDynamic_linked_runs_agree (M : LinkModel) (L G : Kraken.Label →
           f.symbol = some x ∧
         f.kind.InRange (x + f.addend) ((itemAddr c si base (i + j)).toInt + f.offset) ∧
         (x + f.addend) % f.kind.lo12Scale = 0)
-    (W : Code) [WellFormedLayout W] (h4W : A64Layout W)
+    (W : Code) [WellFormedLayout W] (h4W : A64Layout W) (w : Nat)
     (hpc : ∀ j < (Emit.descriptorSeq sym dst).length,
-      W.toExecutable.addrOf (i + j) = itemAddr c si base (i + j))
+      W.toExecutable.addrOf (w + j) = itemAddr c si base (i + j))
     (img : Int → UInt8)
     (hagree : ∀ j < (Emit.descriptorSeq sym dst).length,
       imageWord img (itemAddr c si base (i + j)).toInt =
@@ -554,7 +558,7 @@ theorem generalDynamic_linked_runs_agree (M : LinkModel) (L G : Kraken.Label →
           (sectionLayout c si sec base)) (itemAddr c si base (i + j)).toInt)
     (hW : ∀ j < (Emit.descriptorSeq sym dst).length, ∀ d',
       Decode.decodeBytes (imageWord img (itemAddr c si base (i + j)).toInt) = some d' →
-      W[i + j]? = some (.instr d'))
+      W[w + j]? = some (.instr d'))
     (R : SymbolResolver) (th : ThreadTls) (fn arg : Int64) (n : Nat) (R' : DataMem → Prop)
     (Lp : BitVec 64 → Prop) (s : MachineData) (hd : (M.tlsdesc sym).isSome)
     (hs : M.TlsDescReady th sym fn arg n R' Lp s) :
@@ -570,9 +574,9 @@ theorem generalDynamic_linked_runs_agree (M : LinkModel) (L G : Kraken.Label →
       ⟨s, itemAddr c si base i⟩ := by
   intro ret
   have hpos : 0 < (Emit.descriptorSeq sym dst).length := by simp [Emit.descriptorSeq]
-  have h := generalDynamic_linked_runs_of_image M L G sym dst W h4W i img
+  have h := generalDynamic_linked_runs_of_image M L G sym dst W h4W w img
     (imageMatch_agree M L G null T c si sec hsec base i _ (descriptorSeq_tlsWord sym dst) hc
-      hsite W hpc img hagree hW) R th fn arg n R' Lp s hd hs
+      hsite W w hpc img hagree hW) R th fn arg n R' Lp s hd hs
   have e := hpc 0 hpos
   rw [Nat.add_zero] at e
   rw [e] at h

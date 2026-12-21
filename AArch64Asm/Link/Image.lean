@@ -35,20 +35,25 @@ siblings) take a link unit `W`, an image `img` and an image premise relating the
   at the code's words (**linked-word agreement**).
 
 **Scope: the modelled link.** `image S P` and `decoded S P` are the unit as the link model
-(`LinkModel`, through its symbol map `S`) links it, unrelaxed: every fixup resolved in place.
-They are not GNU `ld`'s output, and the theorems on them say nothing about that output. `ld`
-can rewrite the TLS sequences, even with `--no-relax` (docs/ASM-aarch64.md, "Thread-local
-access": initial-exec past `2 ^ 32` in an executable, a descriptor beside another input's
-initial-exec access in a shared library), and the checker sees one unit only. That the model
-agrees with `ld`'s output is a separate boundary, tested rather than proved (PLAN.md, "Proofs":
-ELF loading, which a machine-state triple does not give, is covered by the link model's
-assumptions and by tests): the TLS harness checks each accessor's words in `ld`'s output,
-kept or relaxed, against words it computes from the Arm ARM and the TLS ABI
+(`LinkModel`, through its symbol map `S`) would link it, unrelaxed: each instruction's fragment
+resolution is attempted in place, at its own address. Resolution can fail (a symbol `S` does not
+map, a value out of range): the instruction's bytes are then zeros (`resolvedAt`, `fit`), which
+decode to `udf #0`. Only the matched words are guaranteed resolved: the theorems' per-fixup
+premises (`hsite`) give it for the access's words, and nothing here says it of the rest of the
+unit. Nor are these units GNU `ld`'s output, and the theorems on them say nothing about that
+output. `ld` can rewrite the TLS sequences, even with `--no-relax` (docs/ASM-aarch64.md,
+"Thread-local access": initial-exec past `2 ^ 32` in an executable, a descriptor beside another
+input's initial-exec access in a shared library), and the checker sees one unit only. That the
+model agrees with `ld`'s output is a separate boundary, which no theorem crosses (PLAN.md,
+"Proofs": ELF loading, which a machine-state triple does not give, is covered by the link
+model's assumptions and by tests). The tests there are independent oracles, not checks of
+agreement with `image`: the TLS harness compares each accessor's words in `ld`'s output, kept
+or relaxed, with words it computes itself from the Arm ARM and the TLS ABI
 (`tests/aarch64/tls/check_tls.py link`), and the link oracle runs the other links
-(`tests/aarch64/link-oracle.sh`). A statement about an ELF image keeps that agreement
-as a premise: `ImageMatch.of_agree` here, and `address_linked_correct_agree` and
-`generalDynamic_linked_runs_agree` in `Link/Checked.lean`; `address_linked_correct_of_image` and
-`generalDynamic_linked_runs_of_image` (20.12) take the same fact as `ImageMatch` against the
+(`tests/aarch64/link-oracle.sh`). A statement about an ELF image keeps the agreement as a
+premise (linked-word agreement): `ImageMatch.of_agree` here, and `address_linked_correct_agree`
+and `generalDynamic_linked_runs_agree` in `Link/Checked.lean`; `address_linked_correct_of_image`
+and `generalDynamic_linked_runs_of_image` (20.12) take the same fact as `ImageMatch` against the
 image's own bytes.
 
 The statements are about the modelled bytes (AArch64 has no direct object writer until
@@ -374,18 +379,18 @@ theorem imageMatch_decoded (h4 : A64Sized P) (hsize : Kraken.Program.size P < 2 
 
 /-- **The image-byte match on another image, by linked-word agreement**: an image `img` (the
 linked output's bytes, say) that agrees with `img₀` at the words of `c` (`hagree`), on a unit
-`W` that places `c` where `W₀` does (`hpc`) and holds the decode of `img`'s words there (`hW`),
-has `W₀`'s match. The agreement premise is what a byte comparison of the linked output against
-the modelled image checks. -/
+`W` that holds `c` from its own index `w` at the addresses where `W₀` holds it from `i`
+(`hpc`: related by address, not by index, so `W` may split or merge directives elsewhere) and
+holds the decode of `img`'s words there (`hW`), has `W₀`'s match. -/
 theorem ImageMatch.of_agree {S : SymMap} {img₀ img : Int → UInt8} {W₀ W : Code}
-    {l₀ : Layout W₀} [Layout W] {i : Nat} {c : Code} (h : ImageMatch S img₀ W₀ i c)
-    (hpc : ∀ j < c.length, pcOf W (i + j) = pcOf W₀ (i + j))
+    {l₀ : Layout W₀} [Layout W] {i w : Nat} {c : Code} (h : ImageMatch S img₀ W₀ i c)
+    (hpc : ∀ j < c.length, pcOf W (w + j) = pcOf W₀ (i + j))
     (hagree : ∀ j < c.length,
-      imageWord img (pcOf W (i + j)) = imageWord img₀ (pcOf W (i + j)))
+      imageWord img (pcOf W (w + j)) = imageWord img₀ (pcOf W (w + j)))
     (hW : ∀ j < c.length, ∀ d',
-      Decode.decodeBytes (imageWord img (pcOf W (i + j))) = some d' →
-      W[i + j]? = some (.instr d')) :
-    ImageMatch S img W i c := by
+      Decode.decodeBytes (imageWord img (pcOf W (w + j))) = some d' →
+      W[w + j]? = some (.instr d')) :
+    ImageMatch S img W w c := by
   intro j hj
   obtain ⟨d, frag, hcj, he, hr, d', hd, -⟩ := h j hj
   rw [← hpc j hj, ← hagree j hj] at hr hd

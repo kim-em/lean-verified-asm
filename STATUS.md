@@ -2986,10 +2986,12 @@ this library at `076f3f98` (the milestone-13 split):
     `generalDynamic_linked_runs_checked` and `tls_imageMatch_checked` (every base).
   - **Scope.** These theorems are about the modelled link (`LinkModel`), unrelaxed, not GNU
     `ld`'s output, which can rewrite the TLS sequences (docs/ASM-aarch64.md, "Thread-local
-    access"). The model's agreement with `ld`'s output stays a tested boundary (the TLS harness,
-    `tests/aarch64/tls/check_tls.py link`; the link oracle). The ELF-facing forms,
-    `address_linked_correct_agree` and `generalDynamic_linked_runs_agree`, take it as a premise:
-    the linked image's words at the access are the modelled image's.
+    access"). The model's agreement with `ld`'s output is not proved, and no test checks it
+    directly: the TLS harness (`tests/aarch64/tls/check_tls.py link`) and the link oracle are
+    independent oracles of `ld`'s output. The ELF-facing forms, `address_linked_correct_agree`
+    and `generalDynamic_linked_runs_agree`, take it as a premise: the linked image's words at the
+    access are the modelled image's. The linked unit has its own directives and access index,
+    related to the source items by address.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
