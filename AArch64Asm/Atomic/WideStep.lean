@@ -86,8 +86,9 @@ theorem PairOut.setHi {q : Pair} {rg rg₀ : Reg64s} (h : PairOut q rg rg₀) (v
     rw [SP_setXReg]; exact h.2⟩
 
 /-- A pair write, under a clobber set naming both halves, keeps `Agree`. -/
-theorem Clobbers.Agree.pairOut {c : Clobbers} {s₀ s : MachineData} {q : Pair} {rg : Reg64s}
-    (h : c.Agree s₀ s) (hl : q.lo ∈ c.xregs) (hh : q.hi ∈ c.xregs) (ho : PairOut q rg s.regs) :
+theorem _root_.AArch64Asm.Clobbers.Agree.pairOut {c : Clobbers} {s₀ s : MachineData} {q : Pair}
+    {rg : Reg64s} (h : c.Agree s₀ s) (hl : q.lo ∈ c.xregs) (hh : q.hi ∈ c.xregs)
+    (ho : PairOut q rg s.regs) :
     c.Agree s₀ { s with regs := rg } := by
   obtain ⟨g, sp, f, e, u, a, t⟩ := h
   refine ⟨fun r hr => ?_, fun h => ?_, f, e, u, a, t⟩
@@ -445,7 +446,8 @@ structure Op16Regs (tmp res src : Pair) : Prop where
 /-- The value `op16` leaves in `tmp`, written halfwise. -/
 theorem op16_val (op : RmwOp) (rh rl sh sl : BitVec 64) :
     (match op with
-      | .add => pair (rh + sh + BitVec.ofNat 64 (StatusFlags.adds (rl + sl) rl sl).c.toNat) (rl + sl)
+      | .add =>
+        pair (rh + sh + BitVec.ofNat 64 (StatusFlags.adds (rl + sl) rl sl).c.toNat) (rl + sl)
       | .sub => pair (rh - sh - BitVec.ofNat 64 (!(StatusFlags.subs (rl - sl) rl sl).c).toNat)
           (rl - sl)
       | .nand => pair (~~~(rh &&& sh)) (~~~(rl &&& sl))
@@ -539,6 +541,61 @@ theorem op16 {op : RmwOp} {tmp res src : Pair} (hr : Op16Regs tmp res src)
     simp only [pvalR, xval_setXReg_self, xval_setXReg_ne _ _ hr.lo_hi, xval,
       xval_setXReg_ne _ _ hr.lo_res.symm, xval_setXReg_ne _ _ hr.lo_src.symm]
     exact hv
+
+/-! ### The pair builders in a plain run -/
+
+theorem ldp16 {x : Pair} {a : XReg} {v : BitVec 128} {F : DataMem → Prop}
+    (hk : p[k]? = some (ldpP x a)) (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F)
+    (h : Run R p post ⟨{ s with regs := (s.regs.setXReg x.lo (lo v)).setXReg x.hi (hi v) },
+      p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  AArch64Asm.Step.next hk (fun _ _ _ => Interp.ldpP_eq hm) h
+
+theorem stp16 {x : Pair} {a : XReg} {v : BitVec 128} {F : DataMem → Prop}
+    (hk : p[k]? = some (stpP x a)) (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F)
+    (h : Run R p post ⟨{ s with
+      dmem := Mem.storeInt (Mem.storeInt s.dmem (xval s a) 8 (xval s x.lo).toInt)
+        (xval s a + BitVec.ofNat 64 8) 8 (xval s x.hi).toInt },
+      p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  AArch64Asm.Step.next hk (fun _ _ _ => Interp.stpP_eq hm) h
+
+/-- `casp`, both outcomes. -/
+theorem casp16 {o : AtomicOrder} {c n : Pair} {a : XReg} {v : BitVec 128} {F : DataMem → Prop}
+    (hk : p[k]? = some (caspIns o c n a)) (hal : Aligned (xval s a) 16)
+    (hm : s.dmem =⋆ Cell .W128 (xval s a) v ⋆ F)
+    (heq : v = pval s c → Run R p post ⟨{ s with
+      dmem := Mem.storeInt s.dmem (xval s a) 16 (pval s n).toInt
+      regs := (s.regs.setXReg c.lo (lo v)).setXReg c.hi (hi v) }, p.toExecutable.addrOf (k + 1)⟩)
+    (hne : v ≠ pval s c → Run R p post ⟨{ s with
+      regs := (s.regs.setXReg c.lo (lo v)).setXReg c.hi (hi v) }, p.toExecutable.addrOf (k + 1)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ :=
+  step_at_withResolver R hk (by
+    rw [Interp.caspIns_eq hal hm]
+    split
+    · exact heq ‹_›
+    · exact hne ‹_›)
+
+/-- `movP d x`: both halves, when `d.lo` is not `x.hi` (it is written first). -/
+theorem mov16 {d x : Pair} (hk0 : p[k]? = some (Atomic.movR .W64 d.lo x.lo))
+    (hk1 : p[k + 1]? = some (Atomic.movR .W64 d.hi x.hi)) (hdx : d.lo ≠ x.hi)
+    (h : Run R p post ⟨{ s with
+      regs := (s.regs.setXReg d.lo (xval s x.lo)).setXReg d.hi (xval s x.hi) },
+      p.toExecutable.addrOf (k + 2)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine AArch64Asm.Step.next hk0 (fun _ _ _ => Interp.movR64_eq) ?_
+  refine AArch64Asm.Step.next hk1 (fun _ _ _ => Interp.movR64_eq) ?_
+  simpa only [xval, xval_setXReg_ne _ _ hdx.symm] using h
+
+/-- `cmpP x y`: the flags `cmpPFlags`. -/
+theorem cmp16 {x y : Pair} (hk0 : p[k]? = some (Interp.cmpLo x y))
+    (hk1 : p[k + 1]? = some (Interp.ccmpHi x y))
+    (h : Run R p post ⟨{ s with status := cmpPFlags s x y }, p.toExecutable.addrOf (k + 2)⟩) :
+    Run R p post ⟨s, p.toExecutable.addrOf k⟩ := by
+  refine AArch64Asm.Step.next hk0 (fun _ _ _ => Interp.cmpLo_eq) ?_
+  refine AArch64Asm.Step.next hk1 (fun _ _ _ => Interp.ccmpHi_eq) ?_
+  rw [← Interp.cmpP_status] at h
+  exact h
 
 end Step
 
