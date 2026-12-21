@@ -16,7 +16,9 @@ states what the fold computes, as facts about one item:
   plus its size (`itemSize`); `outer_offsets` gives an entry's offsets from the size its section
   name had before it;
 * **labels** (`labels_of_fresh`): a label defined by exactly one item of the program, at
-  `(si, ii)`, is at that item's section name and offset.
+  `(si, ii)`, is at that item's section name and offset;
+* **sizes** (`end_le_size`): every item ends by the layout's size of its section name, which
+  the checker bounds (`sizeErrors`).
 
 With `CheckedProgram.finalLayout_eq` (a checked program's layout is `layout · fun _ => false`)
 these are facts about the layout `check` used. They are the layout half of deriving the image
@@ -133,6 +135,30 @@ theorem itemOffsets_succ (relaxed : ItemPos → Bool) (si : Nat) :
     show (itemOffsets relaxed si l (n + 1) (off + itemSize (relaxed (si, n)) off a))[j + 1]? = _
     rw [itemOffsets_succ relaxed si l (n + 1) _ j it o hj ho' hl]
     rw [show n + 1 + j = n + (j + 1) by omega]
+
+/-- The end offset is at least the start. -/
+theorem le_itemEnd (relaxed : ItemPos → Bool) (si : Nat) :
+    ∀ (l : List Item) (n off : Nat), off ≤ itemEnd relaxed si l n off
+  | [], _, _ => Nat.le_refl _
+  | _ :: l, n, _ =>
+    Nat.le_trans (Nat.le_add_right _ _) (le_itemEnd relaxed si l (n + 1) _)
+
+/-- Every item ends by the end offset. -/
+theorem itemOffsets_le_end (relaxed : ItemPos → Bool) (si : Nat) :
+    ∀ (l : List Item) (n off j : Nat) (it : Item) (o : Nat), l[j]? = some it →
+      (itemOffsets relaxed si l n off)[j]? = some o →
+      o + itemSize (relaxed (si, n + j)) o it ≤ itemEnd relaxed si l n off
+  | [], _, _, _, _, _, h, _ => by simp at h
+  | a :: l, n, off, 0, it, o, hj, ho => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hj
+    subst hj
+    simp only [itemOffsets, List.getElem?_cons_zero, Option.some.injEq] at ho
+    subst ho
+    exact le_itemEnd relaxed si l (n + 1) _
+  | a :: l, n, off, j + 1, it, o, hj, ho => by
+    rw [List.getElem?_cons_succ] at hj
+    have := itemOffsets_le_end relaxed si l (n + 1) _ j it o hj ho
+    rwa [show n + 1 + j = n + (j + 1) by omega] at this
 
 /-- The inner fold's offsets. -/
 theorem inner_offsets (relaxed : ItemPos → Bool) (si : Nat) (nm : String) :
@@ -252,6 +278,24 @@ theorem outer_prefix (relaxed : ItemPos → Bool) :
     rw [outer_prefix relaxed secs (n + 1) _ _ _ k (by simp; omega)]
     simp [Array.getElem?_push, show k ≠ offs.size by omega]
 
+/-- The outer fold's section sizes only grow. -/
+theorem outer_sizes_mono (relaxed : ItemPos → Bool) (nm : String) :
+    ∀ (secs : List Section) (n : Nat) offs sizes labs,
+      sizes.getD nm 0 ≤
+        ((secs.zipIdx n).foldl (outerStep relaxed) (offs, sizes, labs)).2.1.getD nm 0
+  | [], _, _, _, _ => Nat.le_refl _
+  | s :: secs, n, offs, sizes, labs => by
+    simp only [List.zipIdx_cons, List.foldl_cons, outerStep_eq]
+    refine Nat.le_trans ?_ (outer_sizes_mono relaxed nm secs (n + 1) _ _ _)
+    rw [Std.HashMap.getD_insert]
+    split
+    · rename_i heq
+      have : s.name.name = nm := by simpa using heq
+      subst this
+      rw [innerOf, inner_end]
+      exact le_itemEnd _ _ _ _ _
+    · exact Nat.le_refl _
+
 /-- **The outer fold's offsets**: entry `si`'s offsets are its items' (`itemOffsets`), from the
 size its section name had before it. -/
 theorem outer_offsets (relaxed : ItemPos → Bool) :
@@ -259,23 +303,29 @@ theorem outer_offsets (relaxed : ItemPos → Bool) :
       secs[si]? = some s → ∃ arr start,
         ((secs.zipIdx n).foldl (outerStep relaxed) (offs, sizes, labs)).1[offs.size + si]? =
           some arr ∧
-        arr.toList = itemOffsets relaxed (n + si) s.items 0 start
+        arr.toList = itemOffsets relaxed (n + si) s.items 0 start ∧
+        itemEnd relaxed (n + si) s.items 0 start ≤
+          ((secs.zipIdx n).foldl (outerStep relaxed) (offs, sizes, labs)).2.1.getD s.name.name 0
   | [], _, _, _, _, _, _, h => by simp at h
   | s₀ :: secs, n, offs, sizes, labs, 0, s, h => by
     simp only [List.getElem?_cons_zero, Option.some.injEq] at h
     subst h
     simp only [List.zipIdx_cons, List.foldl_cons, outerStep_eq]
-    refine ⟨(innerOf relaxed sizes labs s₀ n).1, sizes.getD s₀.name.name 0, ?_, ?_⟩
+    refine ⟨(innerOf relaxed sizes labs s₀ n).1, sizes.getD s₀.name.name 0, ?_, ?_, ?_⟩
     · rw [outer_prefix relaxed secs (n + 1) _ _ _ _ (by simp)]
       simp
     · rw [inner_offsets]; simp
+    · refine Nat.le_trans ?_ (outer_sizes_mono relaxed _ secs (n + 1) _ _ _)
+      rw [Std.HashMap.getD_insert_self, innerOf, inner_end]
+      simp
   | s₀ :: secs, n, offs, sizes, labs, si + 1, s, h => by
     rw [List.getElem?_cons_succ] at h
     simp only [List.zipIdx_cons, List.foldl_cons, outerStep_eq]
-    obtain ⟨arr, start, h1, h2⟩ := outer_offsets relaxed secs (n + 1) _ _ _ si s h
-    refine ⟨arr, start, ?_, ?_⟩
+    obtain ⟨arr, start, h1, h2, h3⟩ := outer_offsets relaxed secs (n + 1) _ _ _ si s h
+    refine ⟨arr, start, ?_, ?_, ?_⟩
     · rw [← h1, Array.size_push, show offs.size + 1 + si = offs.size + (si + 1) by omega]
     · rw [h2, show n + 1 + si = n + (si + 1) by omega]
+    · rwa [show n + 1 + si = n + (si + 1) by omega] at h3
 
 /-- The outer fold keeps a label already there. -/
 theorem outer_keep (relaxed : ItemPos → Bool) (lb : Kraken.Label) (v : String × Nat) :
@@ -353,7 +403,7 @@ theorem offset_succ (p : Program) (relaxed : ItemPos → Bool) {si ii : Nat} {s 
     (layout p relaxed).offset (si, ii + 1) =
       (layout p relaxed).offset (si, ii) +
         itemSize (relaxed (si, ii)) ((layout p relaxed).offset (si, ii)) it := by
-  obtain ⟨arr, start, h1, h2⟩ := outer_offsets relaxed p.sections 0 #[] {} {} si s hs
+  obtain ⟨arr, start, h1, h2, -⟩ := outer_offsets relaxed p.sections 0 #[] {} {} si s hs
   simp only [Array.size_empty, Nat.zero_add] at h1 h2
   have hlen' : ii < (itemOffsets relaxed si s.items 0 start).length := by
     rw [length_itemOffsets]; omega
@@ -363,5 +413,56 @@ theorem offset_succ (p : Program) (relaxed : ItemPos → Bool) {si ii : Nat} {s 
   rw [← Array.getElem?_toList, ← Array.getElem?_toList, h2, ho, List.getElem?_eq_getElem hlen',
     Nat.zero_add]
   rfl
+
+/-- The layout's size of a section name is at least the outer fold's (the local commons only
+add to `.bss`). -/
+theorem sizes_le_layout (p : Program) (relaxed : ItemPos → Bool) (nm : String) :
+    (p.sections.zipIdx.foldl (outerStep relaxed) (#[], {}, {})).2.1.getD nm 0 ≤
+      (layout p relaxed).sizes.getD nm 0 := by
+  have hfold : ∀ (xs : List (Kraken.Label × Nat × Nat)) (off : Nat)
+      (cs : Std.HashMap Kraken.Label Nat),
+      off ≤ (xs.foldl (init := (off, cs)) fun (off, cs) (name, size, align) =>
+        let start := off + padding (max align 1) off
+        (start + size, if cs.contains name then cs else cs.insert name start)).1 := by
+    intro xs
+    induction xs with
+    | nil => intro off cs; exact Nat.le_refl _
+    | cons x xs ih =>
+      intro off cs
+      obtain ⟨name, size, align⟩ := x
+      simp only [List.foldl_cons]
+      exact Nat.le_trans (by omega) (ih _ _)
+  simp only [layout]
+  split
+  · exact Nat.le_refl _
+  · rw [Std.HashMap.getD_insert]
+    split
+    · rename_i heq
+      have : ".bss" = nm := by simpa using heq
+      subst this
+      exact hfold _ _ _
+    · exact Nat.le_refl _
+
+/-- **An item ends within its section**: item `ii` of entry `si` ends by the layout's size of
+the entry's section name. -/
+theorem end_le_size (p : Program) (relaxed : ItemPos → Bool) {si ii : Nat} {s : Section}
+    {it : Item} (hs : p.sections[si]? = some s) (hii : s.items[ii]? = some it) :
+    (layout p relaxed).offset (si, ii) +
+        itemSize (relaxed (si, ii)) ((layout p relaxed).offset (si, ii)) it ≤
+      (layout p relaxed).sizes.getD s.name.name 0 := by
+  obtain ⟨arr, start, h1, h2, h3⟩ := outer_offsets relaxed p.sections 0 #[] {} {} si s hs
+  simp only [Array.size_empty, Nat.zero_add] at h1 h2 h3
+  have hlen : ii < (itemOffsets relaxed si s.items 0 start).length := by
+    rw [length_itemOffsets]; exact (List.getElem?_eq_some_iff.mp hii).1
+  have hoff : (layout p relaxed).offset (si, ii) =
+      (itemOffsets relaxed si s.items 0 start)[ii] := by
+    simp only [Layout.offset, layout_offsets, h1, Option.bind_some]
+    rw [← Array.getElem?_toList, h2, List.getElem?_eq_getElem hlen]
+    rfl
+  have := itemOffsets_le_end relaxed si s.items 0 start ii it _ hii
+    (List.getElem?_eq_getElem hlen)
+  rw [Nat.zero_add] at this
+  rw [hoff]
+  exact Nat.le_trans this (Nat.le_trans h3 (sizes_le_layout p relaxed _))
 
 end AArch64Asm.Layout
