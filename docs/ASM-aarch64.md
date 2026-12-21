@@ -3585,7 +3585,7 @@ stack protector, stack-clash probes, BTI and PAC-ret are milestone 21's, and the
 | `AArch64Asm.Frame.Code` | `Frame.enter`, `leave`, `epilogue`, `FnPart`, `FnPart.ok` and `Frame.function`, with the CFI |
 | `AArch64Asm.Frame.Spec` | the aligned machine (`alignedMachine`), the frame invariants and the frame, call and `va_start` contracts |
 | `AArch64Asm.Frame.Proof.Step`, `Proof.Mem`, `Proof.Enter`, `Proof.Varargs`, `Proof.Call`, `Proof.Function`, `Proof.CallExample` | the contracts' proofs, and `Frame.enterVerified`/`leaveVerified` (see "Frame and call proofs") |
-| `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`), for bodies and callees that retry (see "Trace-level frame contracts") |
+| `AArch64Asm.Frame.Trace` | the contracts over raw runs (`CalleeContractP`, `CallRuleP`, `ReturnsOnce`, `FunctionContractP`, and `FunctionContractPK`, whose body premise also has what the prologue keeps, `EnterKeeps`), for bodies and callees that retry (see "Trace-level frame contracts") |
 | `AArch64Asm.Frame.Proof.Falls`, `Proof.CallP`, `Proof.FunctionP` | their proofs (`callRuleP_correct`, `functionP_correct`) and adapters from the total contracts |
 
 ### The description and the geometry
@@ -4122,7 +4122,7 @@ early returns, and the unwind cells at every state of a call.
 | `AArch64Asm.Frame.Proof.CallExample` | `CallExample.ex_correct`: a function with a frame pointer whose body is one `bl` to a helper, through `function_correct` with the body premise met by `callRule_correct` and `bodyInv_of_staysOut`, from `BodyInv` at the call site (`bodyInv_site`) and at the call's return (`bodyInv_exit`) |
 | `AArch64Asm.Frame.Proof.Falls` | `Reach.falls`: a raw prefix through code that falls through (`fallsB`: the frame code's operations, which continue only to the next directive; `enter_falls`, `leave_falls`) is at the address its length gives, up to the code's end |
 | `AArch64Asm.Frame.Proof.CallP` | `callRuleP_correct : ∀ cfg, cfg.record = true → CallRuleP cfg`, from `callSeq_chain` (the call sequence's `callSeqLen` determined steps through `callChain`'s states), `Guarantee.chain_then`, the veneer's guarded derivation cut at its first end (`Always.cutFin`) and `Guarantee.always_then_reach`, with the trace cut by `Reach.chain` and `Reach.split_always_src`; the adapters `CalleeContract.toP`, `EntersValidCallee.toP`, `BodyInv.toP`, `CalleeContractP.routed` (the callee premise at routed entries); `EntersValidCalleeP.of_bl` and `of_blr` (the callee's guarantee at the arrivals the call actually produces, `EntryFrom` after the veneer or the `blr`'s one entry, gives the call's, with `OwnState.of_keeps` for the `blr`'s `x16`, `x17` and `x30`; `CallRouted.of_step` and `CallRouted.entryFrom` relate `EntryFrom` to `CallRouted`); `bodyInvP_of_callSeg` and `bodyInvP_of_calleeSeg` |
-| `AArch64Asm.Frame.Proof.FunctionP` | `functionP_correct : ∀ c parts, FunctionContractP c parts`: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`Reach.falls_count`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
+| `AArch64Asm.Frame.Proof.FunctionP` | `functionPK_correct : ∀ c parts, FunctionContractPK c parts`, and `functionP_correct : ∀ c parts, FunctionContractP c parts` as its case: the prologue and each epilogue over the raw machine (`enterAt`, `exitAt`), composed with the body premise by `Guarantee.seq`, and `FnSegments` from `Reach.splitFirst` with each phase's invariant and the prologue's step count (`Reach.falls_count`); `ReturnsOnce.of_frame`; `CalleeContractP.of_guarantee`; `FnSegInv.spAligned` |
 | `AArch64Asm.Frame.Proof.StateSteps` | the frame code's instructions as determined steps (`StepTo`, `step_at`), and chains of them (`Steps`, `GSteps` through a ghost) with `Steps.reach`: every raw prefix through a chain is at the index of its length, in the chain's invariant there |
 | `AArch64Asm.Frame.Proof.EnterStates` | `enter_states`: every state of every raw prefix of a prologue, at any index of any unit, is at its index `k`, aligned, in `ProAt k` (the frame's cells stored so far hold their entry values, `sp` where the ghost `proGhost k` says, every register but `x16` and `x29` as on entry); `ProAt.saved`, `ProAt.reserve` (the caller's `Reserve ⋆ R` at every state), `ProAt.sp_bounds` (`B ≤ sp ≤ E`) |
 | `AArch64Asm.Frame.Proof.LeaveStates` | `leave_states`: the same for an epilogue and its `ret`, from a body state in `FrameInv`, in `EpiAt k` (memory the exit's, the registers reloaded so far their entry values) or the return after the `ret`; `EpiAt.frameMem`, `EpiAt.unwindCells`, `EpiAt.sp_bounds`, `EpiAt.leaveOut`, `EpiAt.atRet` |
@@ -4305,6 +4305,21 @@ descriptions on `FnSegments`'s phases (`FnStates`). `tests/A64FrameStateTests.le
 ghosts for each shape and adjustment class, and reads the facts off at every state:
 `CallExample`'s function through `FnSegments.states`, and a frame with saves and a realigned
 frame through `enter_states` and `leave_states`.
+
+Milestone 20 (step 20.14c) proves a recursive framed function at every depth over raw runs
+(`tests/A64FunctionProgressingTests.lean`). Its body is a guard, `sub` and a `bl` to itself, a
+local-exec TLS access, and a sequentially consistent `fetch_add` retry block, linked at a fixed
+layout. `rec_correct` gives `FunctionContractP`'s conclusion at every depth `n`, with every
+premise discharged, from the link model's binding of the entry, a well-formed thread, the TLS
+offset in range and an untagged, aligned object, for every entry meeting `RecContract`'s caller
+premises: `x0 = n`, an allowance `e ≥ 16 n` for the callees with `16 + e` bytes of stack below
+`sp` (two frames at `n = 1` need 32), the AAPCS64 call state, the thread pointer, the object's
+bytes known, and a return address other than the entry and the final `ret`. The proof is by induction on `n`, through
+`functionPK_correct`: the body reads thread-local storage, so it needs the entry's thread
+pointer and UNKNOWN bytes at its start (`EnterKeeps`, from `enter_states`), which `FrameInv`
+and `SameArgs` do not say. The call is `callRuleP_correct`, with the callee the function at
+depth `n - 1`; `ReturnsOnce` and the activation invariant come from the frame states
+(`FnStates`, `Reach.falls`).
 
 ## Building blocks on AArch64
 
