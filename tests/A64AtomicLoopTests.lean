@@ -278,7 +278,7 @@ def casLayouts (w : Width) : List (Nat × Nat) :=
       (casLayouts w).any fun (A', E) => A' == A && E < A && E % w.bytes == w.bytes - 1
 -- Some layout is above 4 GiB, and every slot's span is untagged (`SlotUntagged`).
 #guard Width.all.all fun w => (casLayouts w).any (fun (A, E) => A ≥ 2 ^ 32 && E ≥ 2 ^ 32) &&
-  (casLayouts w).all fun (_, E) => decide (SlotUntagged w (BitVec.ofNat 64 E)) && E < 2 ^ 64
+  (casLayouts w).all fun (_, E) => decide (SlotUntagged (BitVec.ofNat 64 E) w.bytes) && E < 2 ^ 64
 #guard (casLayouts .b8).length == 18 && (casLayouts .b2).length == 12
 
 /-! ### The exchange -/
@@ -683,13 +683,13 @@ theorem c_pre (cur exp : BitVec 32) :
     cP.pre cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩ (cSeed cur exp) := by
   have ha : xval (cSeed cur exp) .X20 = 0x2000#64 := rfl
   have he : xval (cSeed cur exp) .X21 = cE := rfl
-  refine ⟨⟨⟨?_, ?_, ?_⟩, ?_⟩, ?_⟩
+  refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
   · rw [ha]; rfl
   · rw [ha]; decide
   · intro i _; simp [cSeed, cellMem]
+  · rw [he]; decide
   · rw [Std.ExtHashMap.sep_emp, ha, he]
     exact ⟨_, _, rfl, c_cells_disjoint cur exp, rfl, rfl⟩
-  · rw [he]; decide
 
 theorem c_safe (R : SymbolResolver) (cur exp : BitVec 32) :
     Safe machine (cP.exe cLayout R) (cP.stop cLayout ⟨cur, exp, Std.ExtHashMap.emp⟩)

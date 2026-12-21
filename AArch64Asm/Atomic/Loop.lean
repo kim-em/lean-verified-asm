@@ -31,9 +31,9 @@ The pre- and postconditions are `AArch64Asm.Atomic.CodeStep`'s, shared with the 
 the same requests on the other paths. **The precondition** (`CellG.HoldsX`, `CasG.Holds`): the
 object at `A = a` is untagged and naturally aligned, its bytes are not UNKNOWN (`ObjOk`), and
 memory is the object's cell framed off from `F` (for the compare-exchange, also the expected
-slot's cell at `E = e`). The compare-exchange also requires the slot's span untagged, though not
-aligned (`SlotUntagged`): under Top Byte Ignore a tagged slot address can name the object's
-bytes, which the model keeps apart. **The invariant**, at every state: the object (and the slot)
+slot's cell at `E = e`, its span untagged though not necessarily aligned, `SlotUntagged`: under
+Top Byte Ignore a tagged slot address can name the object's bytes, which the model keeps
+apart). **The invariant**, at every state: the object (and the slot)
 hold some values, framed off from `F`, and the state agrees with the entry outside the clobbers
 (`LoopInv`, `CasInv`). A caller that puts its own resources in `F`
 and keeps its live registers out of the clobbers keeps them through every prefix of the run.
@@ -695,7 +695,7 @@ theorem casLoop_spec (R : SymbolResolver) {p : Kraken.AArch64.Program} [l : Well
     Seg R p (atEnd (M := machine) p l) (CasInv w c a e s₀ g)
       (fun y => atEnd (M := machine) p l y.1 ∧ CasPost w g a e des obs res s₀ y.1.data ∧
         c.Agree s₀ y.1.data) (⟨s₀, p.toExecutable.addrOf 0⟩, n) := by
-  obtain ⟨⟨htag, hal, hkn⟩, hm⟩ := hpre
+  obtain ⟨⟨htag, hal, hkn⟩, -, hm⟩ := hpre
   have hmE : s₀.dmem =⋆ Cell w.mem (xval s₀ e) g.exp ⋆ (Cell w.mem (xval s₀ a) g.cur ⋆ g.F) := by
     rw [Std.ExtHashMap.sep_comm_l, ← Std.ExtHashMap.sep_assoc]; exact hm
   have hk : p[0]? = some (ldrW w exp e) := by subst hp; rfl
@@ -716,16 +716,6 @@ end Cas
 
 /-! ## The compare-exchange contract -/
 
-/-- **The expected slot's span is untagged**: its `w` bytes lie below `2 ^ 56`, without
-wrapping. Its alignment is left open. The model keeps cells at distinct 64-bit addresses apart,
-but under Top Byte Ignore a tagged slot address names the bytes of the untagged address below
-it, which may be the object's: so, as for libatomic's buffers (`LibSpec.BuffersOk`), the
-separation `CasG.Holds` states holds on the hardware only for an untagged slot. -/
-def SlotUntagged (w : Width) (E : BitVec 64) : Prop := E.toNat + w.bytes ≤ 2 ^ 56
-
-instance (w : Width) (E : BitVec 64) : Decidable (SlotUntagged w E) :=
-  inferInstanceAs (Decidable (_ ≤ _))
-
 /-- **Strong `atomic_compare_exchange` by the exclusive loop** (`casLoop`, on a path without
 `lse`), as a `Progressing` fragment with the rely `FinFail`: from an untagged, naturally aligned
 object at `A = a` holding `cur`, its bytes not UNKNOWN, and the expected slot at `E = e` holding
@@ -743,7 +733,7 @@ def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Or
         done).prog p
       clobbers := (InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st res retry fail
         done).clobbers p }
-    (fun _ g s => g.Holds (xval s a) (xval s e) s ∧ SlotUntagged w (xval s e))
+    (fun _ g s => g.Holds (xval s a) (xval s e) s)
     (fun _ g s₀ t => CasInv w ((InlineSpec.compareExchange w false sOrd fOrd a e des exp obs st
       res retry fail done).clobbers p) a e s₀ g t)
     (fun _ g s₀ t => CasPost w g a e des obs res s₀ t.data)
@@ -755,7 +745,7 @@ def compareExchangeP (p : Path) (hp : p.lse = false) (w : Width) (sOrd fOrd : Or
         exact h2
       have hr := CasRegs.of_nodup hn
       refine casLoop_spec (sOrd := sOrd) (retry := retry) (fail := fail) (done := done) R
-        (by simp [InlineSpec.prog, hp]) hr ?_ hs.1 n
+        (by simp [InlineSpec.prog, hp]) hr ?_ hs n
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
         simp [InlineSpec.clobbers, InlineSpec.outputs, InlineSpec.setsFlags,
           InlineSpec.exclusive, hp, hr.des_exp, hr.des_obs, hr.des_st, hr.des_res])

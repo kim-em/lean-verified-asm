@@ -4674,8 +4674,8 @@ returns.
 * **Pre** (`AArch64Asm.Atomic.CodeStep`'s `CellG.HoldsX`, `CasG.Holds`): the object at `a`
   untagged, naturally aligned, its bytes not UNKNOWN (`ObjOk`), and memory its cell framed off
   from the ghost's `F` (`Cell w.mem A v ⋆ F`); a compare-exchange also has the expected slot's
-  cell at `e` (`Cell A cur ⋆ Cell E exp ⋆ F`), and `compareExchangeP` requires that slot's span
-  untagged, though not aligned (`SlotUntagged`: `E + width ≤ 2^56`). The model does not
+  cell at `e` (`Cell A cur ⋆ Cell E exp ⋆ F`), its span untagged, though not necessarily
+  aligned (`SlotUntagged E w.bytes`: `E + width ≤ 2^56`). The model does not
   translate addresses, so it keeps cells at distinct 64-bit addresses apart; under Top Byte
   Ignore a tagged slot address names the bytes of the untagged address below it, which may be
   the object's, as for libatomic's buffers above.
