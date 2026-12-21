@@ -438,10 +438,12 @@ def suffixFrom (cfg : Cfg) (sh : Shape) (b : AState) : Option (List AState) :=
   | some S => if S.contains b && StepClosed cfg sh S then some S else none
   | none => none
 
-/-- **Every end reachable from `b` is the exit `x`.** -/
+/-- **Every end reachable from `b` is the exit `x`, and one is**: the states explored from `b`
+include an end state (abstractly, so not a termination claim), and each of their end states'
+exit is `x`. -/
 def EndsAt (cfg : Cfg) (sh : Shape) (b : AState) (x : AExit) : Bool :=
   match suffixFrom cfg sh b with
-  | some S => S.all fun e => !atEnd sh e || toExit e == x
+  | some S => S.any (atEnd sh) && S.all fun e => !atEnd sh e || toExit e == x
   | none => false
 
 /-- A compare-and-swap line, narrow or 16-byte. -/

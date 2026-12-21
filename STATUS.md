@@ -2990,16 +2990,20 @@ this library at `076f3f98` (the milestone-13 split):
     without the entry; `closed_steps` gives it from `Closed`). New kernel checks in
     `EffectsCheck` (`rosterLseCasOk_eq`, `roster16LseCasOk_eq`, `rosterWeakOk_eq`,
     `roster16LoadOk_eq`) give the sets, and make the branching instruction the shape's only one
-    of its kind, reached by a certificate state (`lseCas_unique`, `weakCas_unique`).
-    - `lseCas_outcome` and `lseCas_mismatch`: a run of an `lse` compare-exchange, narrow or
-      16-byte, that reaches its compare-and-swap has written nothing, and that step's raw path
-      decides the exit (a match writes the object only; a mismatch writes the object under
+    of its kind, reached by a certificate state (`lseCas_unique`, `weakCas_unique`); `EndsAt`
+    also requires an abstract end among the explored states, so no outcome that can only loop
+    passes.
+    - `lseCas_prefix`: every logged prefix of an `lse` compare-exchange's run, narrow or
+      16-byte, that ends at its compare-and-swap has written nothing. `lseCas_outcome` and
+      `lseCas_mismatch`: for a run that goes on to the end, that step's raw path decides the
+      exit (a match writes the object only; a mismatch writes the object under
       write-back and nothing without, then exactly the slot). The exit's monitor, the entry's,
       is Kraken's model only: Arm permits a mismatching `cas` or `casp` read to clear a
       reservation held at entry, and the hardware claim is #178's over-approximation relation.
-    - `weakCas_spurious`: when a run of the weak compare-exchange without `lse` reaches its
-      store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and that step fails, under either
-      `Access` choice, the run had written nothing before it, the step writes nothing, the rest
+    - `weakCas_prefix` and `weakCas_spurious`: a run of the narrow weak compare-exchange without
+      `lse` writes nothing before its store-exclusive; when it reaches it (a mismatch's `cmp;
+      b.ne` bypasses it) and that step fails, under either `Access` choice, and the run goes on
+      to the end, the step writes nothing, the rest
       writes only the slot, and the exit is the spurious one; by the contract, the object and
       the slot both end holding the object's entry value, so when that is the expected value
       the slot's bytes are as at entry.
@@ -3007,7 +3011,8 @@ this library at `076f3f98` (the milestone-13 split):
       exactly on the mismatch without write-back.
     - The macro lemmas for the compare-exchange heads now also say which outcome a step reaches.
       Tests: the new checks' mutants rejected (a dead compare-and-swap or store-exclusive before
-      the real one among them), and the corollaries applied.
+      the real one, the only one branched over, and an outcome that can only loop among them),
+      and the corollaries applied.
 - **The AArch64 atomic blocks' bytes (milestone 20, step 20.20a, A4).** Additive: no existing
   statement changes.
   - New: `AArch64Asm.Atomic.Bytes`, on the pattern of `Link/Tls.lean`'s image premise. The block

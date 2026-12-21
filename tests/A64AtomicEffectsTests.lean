@@ -23,13 +23,15 @@ check only that the check they rest on is not vacuous, at compile time:
 * **The equality-frame projection applies** to a libatomic load's return.
 * **The block theorems apply** to every valid request, with the matrix of its key.
 * **The branch checks reject mutants** (`AArch64Asm.Atomic.Branches`): an `lse`
-  compare-exchange or a weak baseline one without its slot store, or with a dead copy of its
+  compare-exchange or a weak baseline one without its slot store, with a dead copy of its
   compare-and-swap or store-exclusive branched over before the real one (which the matrix
-  check accepts), and a 16-byte `lse` store as a single `casp`. The unmutated rows pass
-  (`rosterLseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`).
-* **The branch corollaries apply**: an `lse` compare-exchange's mismatch, a weak baseline one's
-  failed store-exclusive (with the slot unchanged when the object equals the expected value),
-  and the single-`casp` load's empty log, both ways, with its exact node list.
+  check accepts), with its only copy branched over (abstract reachability), or with an outcome
+  that can only loop (no abstract exit); and a 16-byte `lse` store as a single `casp`. The
+  unmutated rows pass (`rosterLseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`).
+* **The branch corollaries apply**: an `lse` compare-exchange's mismatch, a narrow weak baseline
+  one's failed store-exclusive (with the slot unchanged when the object equals the expected value),
+  and the single-`casp` load's empty log, both ways, with its exact node list; and the prefix
+  corollaries, with no step past the branching instruction.
 -/
 
 namespace A64AtomicEffectsTests
@@ -164,6 +166,31 @@ def deadFirst (p : Line → Bool) (sh : Shape) : Shape :=
       !weakSpuriousOk (cfgOf k) (deadFirst Line.isStx (armShape k))
   | none => false
 
+-- The instruction's only copy, skipped by a branch to the end: this isolates the (abstract)
+-- reachability condition, since nothing is duplicated. The reachability is the analyzer's,
+-- not a concrete one: a `cmp A, A; b.eq` self-loop before the instruction leaves an infeasible
+-- fall-through in the certificate, and the checks accept that.
+#guard match key? .casStrong true with
+  | some k => !lseCasOk (cfgOf k) (.b .Z :: armShape k)
+  | none => false
+#guard match key16? .casStrong true with
+  | some k => !lseCasOk (cfg16Of k) (.b .Z :: armShape16 k)
+  | none => false
+#guard match key? .casWeak false true with
+  | some k => !weakSpuriousOk (cfgOf k) (.b .Z :: armShape k)
+  | none => false
+
+-- An outcome whose every continuation loops has no abstract exit, so it is rejected: the `lse`
+-- compare-exchange's mismatches through a self-loop before the end, and the weak baseline one's
+-- failed store-exclusive, which reaches the failure tail with Z set, through `b.eq F` there.
+#guard match key? .casStrong true with
+  | some k => !lseCasOk (cfgOf k) ((armShape k).dropLast ++ [.label .R, .b .R, .label .Z])
+  | none => false
+#guard match key? .casWeak false true with
+  | some k => !weakSpuriousOk (cfgOf k) ((armShape k).flatMap fun l =>
+      if l matches .label .F then [l, .bcond .EQ .F] else [l])
+  | none => false
+
 #guard match key16? .load true, key16? .store true with
   | some k, some k' => load16LseShape (armShape16 k) && !load16LseShape (armShape16 k')
   | _, _ => false
@@ -176,6 +203,28 @@ open Effects
 
 variable {p : Path} {s : InlineSpec} [Kraken.WellFormedLayout (s.prog p)] {R : SymbolResolver}
   {F : DataMem → Prop} {s₀ : MachineData} {log : List Writes.Span} {st : MachineState}
+
+/-- A logged prefix ending at an `lse` compare-exchange's compare-and-swap, with no step from
+there and no run to the end, has written nothing. -/
+example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hk : keyLseCas p s = true)
+    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
+      ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
+    (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas)) :
+    log = [] :=
+  lseCas_prefix hv hpre hk hr hpc
+
+/-- Likewise at a narrow weak baseline compare-exchange's store-exclusive. -/
+example {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
+    {retry fail done : Kraken.Label}
+    (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
+    (hl : p.lse = false) (hv : s.Valid p) (hpre : RowPre p s F s₀)
+    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
+      ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
+    (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isStx)) :
+    log = [] :=
+  weakCas_prefix hs hl hv hpre hr hpc
 
 /-- On a mismatch, the rest of an `lse` compare-exchange's run writes exactly the slot. -/
 example (hv : s.Valid p) (hpre : RowPre p s F s₀) (hk : keyLseCas p s = true)

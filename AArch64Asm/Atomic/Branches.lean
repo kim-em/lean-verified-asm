@@ -14,7 +14,7 @@ public import AArch64Asm.Link.Effects
 `block_exits` (`AArch64Asm.Atomic.Effects`) gives every exit of a block as one of its row's
 matrix exits, but not which choice of the run led to it. These corollaries say so, for the
 three rows whose exits differ by a choice the hardware makes: a compare-and-swap's comparison
-and write-back on `lse`, a weak baseline compare-exchange's failed store-exclusive, and the
+and write-back on `lse`, a narrow weak baseline compare-exchange's failed store-exclusive, and the
 single-`casp` 16-byte load. Each composes a raw path of the branching step (`RawStep`) with
 the run from that step's successor to the end.
 
@@ -24,23 +24,25 @@ the run from that step's successor to the end.
   (`EndsAt`), the run ends there. The kernel checks of `EffectsCheck` (`rosterLseCasOk_eq`,
   `roster16LseCasOk_eq`, `rosterWeakOk_eq`, `roster16LoadOk_eq`) supply those sets and shapes,
   row by row.
-* **`lseCas_outcome`** (narrow and 16-byte `lse` compare-exchanges): a run that reaches the
-  shape's one compare-and-swap has written nothing, and that step's raw path decides the rest
-  (`CasOutcome`). With no `choice` (a match) it performs the object's write and the run writes
-  nothing more; with a `choice` (a mismatch) it performs the object's write under write-back
-  and nothing without, and the rest of the run writes exactly the slot, once (16-byte: its two
-  halves). Each case's whole log, `Res` and Z are its matrix exit's, and so is the monitor in
-  Kraken's model, which keeps the entry's. That is a model fact only: on hardware a mismatching
-  `cas` or `casp` read may clear a reservation the block entered with, and the hardware claim
-  is #178's over-approximation relation (the model may hold a reservation the hardware has
-  dropped, never the reverse). **`lseCas_mismatch`** is its mismatch half.
-* **`weakCas_spurious`** (the weak compare-exchange without `lse`): for a run that reaches the
-  shape's one store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and whose step there
-  fails, the run had written nothing before it; the failed store-exclusive, under either
-  `Access` choice, performs nothing, and the rest of the run writes exactly the slot: the
-  spurious exit, `Res` 0 and Z set. By the block's contract (`casWeakV`), with `Res` 0, the
-  object and the slot both end holding the object's entry value, so when that is the expected
-  value every byte of the slot is as at entry.
+* **`lseCas_prefix`** and **`lseCas_outcome`** (narrow and 16-byte `lse` compare-exchanges): a
+  logged prefix that ends at the shape's one compare-and-swap has written nothing; and for a run
+  that goes on to the end, that step's raw path decides the rest (`CasOutcome`). With no `choice` (a
+  match) it performs the object's write and the run writes nothing more; with a `choice` (a
+  mismatch) it performs the object's write under write-back and nothing without, and the rest of the
+  run writes exactly the slot, once (16-byte: its two halves). Each case's whole log, `Res` and Z
+  are its matrix exit's, and so is the monitor in Kraken's model, which keeps the entry's. That is a
+  model fact only: on hardware a mismatching `cas` or `casp` read may clear a reservation the block
+  entered with, and the hardware claim is #178's over-approximation relation (the model may hold a
+  reservation the hardware has dropped, never the reverse). **`lseCas_mismatch`** is its mismatch
+  half.
+* **`weakCas_spurious`** (the narrow weak compare-exchange without `lse`; the 16-byte one selects
+  with `csel` before its `stxp` and retries a failed one): for a run that reaches the shape's one
+  store-exclusive (a mismatch's `cmp; b.ne` bypasses it), it had written nothing before it
+  (`weakCas_prefix`); and when that step fails and the run goes on to the end, the failed
+  store-exclusive, under either `Access` choice, performs nothing, and the rest of the run writes
+  exactly the slot: the spurious exit, `Res` 0 and Z set. By the block's contract (`casWeakV`), with
+  `Res` 0, the object and the slot both end holding the object's entry value, so when that is the
+  expected value every byte of the slot is as at entry.
 * **`load16Lse_nil_iff`**: the single-`casp` load's run is its one step, and it logs nothing
   exactly when that step is the mismatch without write-back.
 
@@ -77,7 +79,8 @@ theorem certificate_closed {cfg : Cfg} {sh : Shape} {S : List AState}
 
 theorem endsAt_spec {cfg : Cfg} {sh : Shape} {b : AState} {x : AExit}
     (h : EndsAt cfg sh b x = true) :
-    ∃ S, StepClosed cfg sh S = true ∧ b ∈ S ∧ ∀ e ∈ S, e.pc = sh.length → toExit e = x := by
+    ∃ S, StepClosed cfg sh S = true ∧ b ∈ S ∧ (∃ e ∈ S, e.pc = sh.length) ∧
+      ∀ e ∈ S, e.pc = sh.length → toExit e = x := by
   unfold EndsAt suffixFrom at h
   split at h
   · rename_i S hS
@@ -86,9 +89,12 @@ theorem endsAt_spec {cfg : Cfg} {sh : Shape} {b : AState} {x : AExit}
       · rename_i hc
         cases hS
         simp only [Bool.and_eq_true, List.contains_iff_mem] at hc
-        simp only [List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h
-        refine ⟨S, hc.2, hc.1, fun e he hpc => ?_⟩
-        rcases h e he with h | h
+        simp only [Bool.and_eq_true, List.all_eq_true, List.any_eq_true, Bool.or_eq_true,
+          Bool.not_eq_true', beq_iff_eq] at h
+        refine ⟨S, hc.2, hc.1, ?_, fun e he hpc => ?_⟩
+        · obtain ⟨e, he, hend⟩ := h.1
+          exact ⟨e, he, by simpa [Mapping.atEnd] using hend⟩
+        rcases h.2 e he with h | h
         · simp [Mapping.atEnd, hpc] at h
         · exact h
       · cases hS
@@ -185,7 +191,7 @@ theorem tail_exit (H : X.Hyp) {b : AState} {x : AExit} (hb : EndsAt X.cfg X.sh b
     (hγ : X.Gamma (X.addr L') b log₀ x₁) {log : List Span} {st : MachineState}
     (hr : ReachW machine (X.exe L' R) (X.atEnd L') x₁ log st) (hend : X.atEnd L' st) :
     x.Holds X (log₀ ++ log) st := by
-  obtain ⟨S, hS, hbS, hex⟩ := endsAt_spec hb
+  obtain ⟨S, hS, hbS, -, hex⟩ := endsAt_spec hb
   obtain ⟨e, he, hpc, hγe⟩ := Inv.exit hS (analyze_from H hS ⟨hal, b, hbS, .inl hγ⟩ hr) hend
   rw [← hex e he hpc]
   exact hγe.holds
@@ -362,7 +368,52 @@ theorem lseCas_ctx (H : X.Hyp) (hok : lseCasOk X.cfg X.sh = true) (hc : X.Cells 
       (by rw [hbz, hch, hpv, hpv]; simp) hr₃ hend
     simpa [performed_exec] using this
 
+/-- **Before the compare-and-swap, nothing is written**, for any context: a logged prefix of a
+run from the block's entry that ends at its compare-and-swap has an empty log. -/
+theorem lseCas_prefix_ctx (H : X.Hyp) (hok : lseCasOk X.cfg X.sh = true)
+    (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
+    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hpc : st.pc = X.addr L' (X.sh.findIdx Line.isCas)) : log = [] := by
+  obtain ⟨⟨l, hl, hcas⟩, -, S, hcert, hS⟩ := lseCasOk_spec hok
+  have hcl := certificate_closed hcert
+  have hnl : l.isLabel = false := by cases l <;> simp_all [Line.isCas, Line.isLabel]
+  rcases Inv.locate (closed_steps hcl) (analyze_sound H hcl hc hr) hl hnl hpc with
+    ⟨a, ha, hai, -⟩ | ⟨a, ha, m, j, hm, haj, hIn⟩
+  · exact absurd hai (hS a ha).1
+  obtain ⟨hmk, hlog, -, -⟩ := (hS a ha).2 m hm
+  rw [← haj] at hl
+  rcases hmk with rfl | rfl
+  · obtain ⟨w, ac, rl, -, -, -, -, h1, h2, h3⟩ := macroAt_casHead hm
+    obtain ⟨w', -, hI⟩ := hIn
+    match j, hI, hl with
+    | 1, _, hl => rw [h1] at hl; cases hl; cases hcas
+    | 2, hI, _ => rw [hI.1.log]; simp [hlog]
+    | 3, _, hl => rw [h3] at hl; cases hl; cases hcas
+  · obtain ⟨ac, rl, -, -, -, -, h1, h2, h3, h4, h5⟩ := macroAt_caspHead16 hm
+    match j, hIn, hl with
+    | 1, _, hl => rw [h1] at hl; cases hl; cases hcas
+    | 2, _, hl => rw [h2] at hl; cases hl; cases hcas
+    | 3, hI, _ => rw [hI.1.log]; simp [hlog]
+    | 4, _, hl => rw [h4] at hl; cases hl; cases hcas
+    | 5, _, hl => rw [h5] at hl; cases hl; cases hcas
+
 end LseCas
+
+/-- **A prefix claim, rendered**: a claim about every logged prefix ending at line `i` of the
+context's rendering transfers to a code equal to it. -/
+theorem prefix_render_nil {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayout q]
+    {R : SymbolResolver} (hq : q = render X.sh X.ρ L') {i : Nat}
+    (h : ∀ [WellFormedLayout (render X.sh X.ρ L')] {log : List Span} {st : MachineState},
+      ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st →
+        st.pc = X.addr L' i → log = [])
+    {log : List Span} {st : MachineState}
+    (hr : ReachW machine (Executable.withResolver q.toExecutable R)
+      (fun st => st.pc = q.toExecutable.addrOf q.length) ⟨X.s₀, q.toExecutable.addrOf 0⟩ log st)
+    (hpc : st.pc = q.toExecutable.addrOf i) : log = [] := by
+  subst hq
+  have hlen : (render X.sh X.ρ L').length = X.sh.length := List.length_map _
+  rw [hlen] at hr
+  exact h hr hpc
 
 /-- A rendered `lseCas_ctx`, for a code equal to the context's rendering. -/
 theorem lseCas_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayout q]
@@ -385,7 +436,7 @@ theorem lseCas_render {X : Ctx} {L' : Mapping.Labels} {q : Code} [WellFormedLayo
   rw [hlen] at hr hr' hend
   exact lseCas_ctx H hok hc hr hpc hp hr' hend
 
-/-! ## The weak baseline compare-exchange -/
+/-! ## The narrow weak baseline compare-exchange -/
 
 section Weak
 
@@ -432,6 +483,20 @@ theorem weakCas_ctx (H : X.Hyp) (hok : weakSpuriousOk X.cfg X.sh = true)
   refine ⟨rfl, hpf, ?_, by simpa [hpf] using hx⟩
   have := cancel_log (l₀ := []) (by rw [hγb.log, hb2]) hx.1
   simpa [spuriousExit] using this
+
+/-- **Before the store-exclusive, nothing is written**, for any context. -/
+theorem weakCas_prefix_ctx (H : X.Hyp) (hok : weakSpuriousOk X.cfg X.sh = true)
+    (hc : X.Cells X.s₀.dmem) {log : List Span} {st : MachineState}
+    (hr : ReachW machine (X.exe L' R) (X.atEnd L') ⟨X.s₀, X.addr L' 0⟩ log st)
+    (hpc : st.pc = X.addr L' (X.sh.findIdx Line.isStx)) : log = [] := by
+  obtain ⟨⟨l, hl, hstx⟩, -, S, hcert, hS⟩ := weakSpuriousOk_spec hok
+  have hcl := certificate_closed hcert
+  have hnl : l.isLabel = false := by cases l <;> simp_all [Line.isStx, Line.isLabel]
+  obtain ⟨a, ha, hai, hγ⟩ :=
+    (Inv.locate (closed_steps hcl) (analyze_sound H hcl hc hr) hl hnl hpc).resolve_right
+      (by rintro ⟨a, ha, m, j, hm, -, -⟩; rw [(hS a ha).1] at hm; cases hm)
+  obtain ⟨b₁, b₂, -, hlog, -⟩ := (hS a ha).2 hai
+  rw [hγ.log, hlog]; rfl
 
 end Weak
 
@@ -495,6 +560,15 @@ variable {p : Path} {s : InlineSpec} {F : DataMem → Prop} {s₀ : MachineData}
 def keyLseCas (p : Path) (s : InlineSpec) : Bool :=
   if s.narrow then (keyOf p s).lseCas else (key16Of p s).lseCas
 
+theorem lseCas_obj (hk : keyLseCas p s = true) : (cfgOfSpec p s).obj = true := by
+  unfold keyLseCas at hk
+  unfold cfgOfSpec
+  cases hn : s.narrow <;> simp only [hn, Bool.false_eq_true, ite_false, ite_true] at hk ⊢
+  · rfl
+  · simp only [Key.lseCas, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hk
+    simp only [cfgOf, bne_iff_ne, ne_eq]
+    rcases hk.1 with h | h <;> rw [h] <;> decide
+
 theorem lseCasOk_of (hv : s.Valid p) (hk : keyLseCas p s = true) :
     lseCasOk (cfgOfSpec p s) (shapeOf p s) = true := by
   unfold keyLseCas at hk
@@ -511,6 +585,21 @@ theorem lseCas_unique (hv : s.Valid p) (hk : keyLseCas p s = true) {j : Nat} {l 
     (hj : (shapeOf p s)[j]? = some l) (hcas : l.isCas = true) :
     j = (shapeOf p s).findIdx Line.isCas :=
   (lseCasOk_spec (lseCasOk_of hv hk)).2.1 j l hj hcas
+
+/-- **An `lse` compare-exchange writes nothing before its compare-and-swap** (20.22, D-5): every
+logged prefix of a valid request's run from its entry, under its precondition, that ends at the
+compare-and-swap has an empty log. It needs no step from there, nor a run to the end. -/
+theorem lseCas_prefix (hv : s.Valid p) [WellFormedLayout (s.prog p)]
+    (hpre : RowPre p s F s₀) (hk : keyLseCas p s = true)
+    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
+      ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
+    (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isCas)) :
+    log = [] := by
+  have hok := lseCasOk_of hv hk
+  exact prefix_render_nil (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1)
+    (fun hr hpc => lseCas_prefix_ctx (hyp_of hv hpre) hok ((hpre (lseCas_obj hk)).2.2.2.2) hr hpc)
+    hr hpc
 
 /-- **An `lse` compare-exchange's compare-and-swap decides its exit** (20.22, D-5): a valid
 `lse` compare-exchange request (narrow or 16-byte), run from its entry under its precondition,
@@ -537,14 +626,7 @@ theorem lseCas_outcome (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : Ro
     (hend : st₂.pc = (s.prog p).toExecutable.addrOf (s.prog p).length) :
     log = [] ∧ CasOutcome (ctxOf p s F s₀) ns log' (log ++ performed ns ++ log') st₂ := by
   have hok := lseCasOk_of hv hk
-  have hsl : (cfgOfSpec p s).obj = true := by
-    unfold keyLseCas at hk
-    unfold cfgOfSpec
-    cases hn : s.narrow <;> simp only [hn, Bool.false_eq_true, ite_false, ite_true] at hk ⊢
-    · rfl
-    · simp only [Key.lseCas, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hk
-      simp only [cfgOf, bne_iff_ne, ne_eq]
-      rcases hk.1 with h | h <;> rw [h] <;> decide
+  have hsl : (cfgOfSpec p s).obj = true := lseCas_obj hk
   exact lseCas_render (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1)
     (hyp_of hv hpre) hok ((hpre hsl).2.2.2.2) hr hpc hp hr' hend
 
@@ -621,7 +703,7 @@ theorem weakSpuriousOk_of {w : Width} {sOrd fOrd : Order} {a e des exp obs sr re
   have := List.all_eq_true.mp rosterWeakOk_eq _ hk
   simpa [keyOf, rosterPath, InlineSpec.narrow, hl, cfgOfSpec, shapeOf] using this
 
-/-- **The weak baseline compare-exchange's store-exclusive is its shape's only one**, so
+/-- **The narrow weak baseline compare-exchange's store-exclusive is its shape's only one**, so
 `weakCas_spurious`'s premise at the first one covers every run through a store-exclusive. -/
 theorem weakCas_unique {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
     {retry fail done : Kraken.Label}
@@ -631,7 +713,25 @@ theorem weakCas_unique {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res :
     j = (shapeOf p s).findIdx Line.isStx :=
   (weakSpuriousOk_spec (weakSpuriousOk_of hs hl hv)).2.1 j l hj hstx
 
-/-- **A weak baseline compare-exchange's failed store-exclusive** (20.22, D-5): for the weak
+/-- **A narrow weak baseline compare-exchange writes nothing before its store-exclusive**
+(20.22, D-5): every logged prefix of its run from the entry, under its precondition, that ends
+at the store-exclusive has an empty log. It needs no step from there, nor a run to the end. -/
+theorem weakCas_prefix {w : Width} {sOrd fOrd : Order} {a e des exp obs sr res : XReg}
+    {retry fail done : Kraken.Label}
+    (hs : s = .compareExchange w true sOrd fOrd a e des exp obs sr res retry fail done)
+    (hl : p.lse = false) (hv : s.Valid p) [WellFormedLayout (s.prog p)]
+    (hpre : RowPre p s F s₀)
+    (hr : ReachW machine (Executable.withResolver (s.prog p).toExecutable R)
+      (fun st => st.pc = (s.prog p).toExecutable.addrOf (s.prog p).length)
+      ⟨s₀, (s.prog p).toExecutable.addrOf 0⟩ log st)
+    (hpc : st.pc = (s.prog p).toExecutable.addrOf ((shapeOf p s).findIdx Line.isStx)) :
+    log = [] := by
+  have hok := weakSpuriousOk_of hs hl hv
+  have hobj : (cfgOfSpec p s).obj = true := by subst hs; rfl
+  exact prefix_render_nil (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1)
+    (fun hr hpc => weakCas_prefix_ctx (hyp_of hv hpre) hok ((hpre hobj).2.2.2.2) hr hpc) hr hpc
+
+/-- **A narrow weak baseline compare-exchange's failed store-exclusive** (20.22, D-5): for the weak
 `atomic_compare_exchange` on a path without `lse`, run from its entry under the contract's
 precondition (`CasG.Holds`, with the object `g.cur`, the expected slot `g.exp` and the frame
 `g.F`): if the run reaches the store-exclusive (a mismatch's `cmp; b.ne` bypasses it) and its
