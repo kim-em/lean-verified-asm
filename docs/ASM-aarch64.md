@@ -4310,7 +4310,10 @@ Milestone 20 (step 20.14c) proves a recursive framed function at every depth ove
 local-exec TLS access, and a sequentially consistent `fetch_add` retry block, linked at a fixed
 layout. `rec_correct` gives `FunctionContractP`'s conclusion at every depth `n`, with every
 premise discharged, from the link model's binding of the entry, a well-formed thread, the TLS
-offset in range and an untagged, aligned object. The proof is by induction on `n`, through
+offset in range and an untagged, aligned object, for every entry meeting `RecContract`'s caller
+premises: `x0 = n`, an allowance `e ≥ 16 n` for the callees with `16 + e` bytes of stack below
+`sp` (two frames at `n = 1` need 32), the AAPCS64 call state, the thread pointer, the object's
+bytes known, and a return address other than the entry and the final `ret`. The proof is by induction on `n`, through
 `functionPK_correct`: the body reads thread-local storage, so it needs the entry's thread
 pointer and UNKNOWN bytes at its start (`EnterKeeps`, from `enter_states`), which `FrameInv`
 and `SameArgs` do not say. The call is `callRuleP_correct`, with the callee the function at
