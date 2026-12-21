@@ -4882,6 +4882,59 @@ blocks).
   expected slot with nothing mapped past it), each exit also against the request's declared
   clobbers. It also applies each contract shape to a state meeting its full precondition.
 
+### The narrow atomics gate
+
+What the roster, the shape table and the contracts prove is not tested again. The gate
+(`tests/aarch64/atomics/run.sh`, step 20.20a; CI step "AArch64: narrow atomics gate") checks
+only what they cannot reach: that GNU `as`, the loader, a separately compiled C caller under
+AAPCS64, and the CPU or QEMU agree with them. `run.sh`'s header states its roster, acceptance
+criterion, required cases per target, timeouts, trusted base and stopping rule.
+
+* **The functions.** `tests/A64AtomicsGen.lean` (`lake exe a64-atomics-gen`) emits one
+  function per width (1, 2, 4, 8) and lowering family, 21 a width, and the three fences: 87.
+  The families are `ldr`, `ldar`, `ldapr`; `str`, `stlr`; the exclusive exchange and `swp`; the
+  six exclusive fetch loops; `ldadd`, `neg`+`ldadd`, `mvn`+`ldclr`, `ldset`, `ldeor`; and the
+  strong and weak exclusive compare-exchange and `cas`. Each loop is generated at seq_cst, so
+  both of its order bits are present; the other orders' selection is the shape table's. Each
+  family's key is in the roster (`families_legal`), and its request must have that key and be
+  accepted. A function is the block's code and `ret`, checked as a program of its own
+  (`AArch64Asm.emit`, PIE) with exactly its path's features, on AAPCS64 registers (the object
+  in `x1`, or `x0` for a store; the result in `x0`; scratch in `x9`–`x11`).
+* **The caller.** `caller.c` calls each function through its family's C prototype, which the
+  generated table declares with the features its code needs and the byte offset of its first
+  feature instruction, both read from the shape table (`Shape.features`,
+  `Shape.firstFeatureByte`, which `checks_iff` and `firstFeatureByte_eq` tie to the code). It
+  checks, exactly: the full `x0` of each function with a result, the object as plain C computes
+  it, and the 8 bytes either side of it; a compare-exchange's match and mismatch, its result 0
+  or 1, its expected slot and the 8 bytes either side, each weak attempt before the next (at most
+  16); and that a fence returns with the caller's live values intact. Operands carry bits above
+  the width.
+* **The counters.** Four threads make 50001 calls each of the exclusive and LSE `fetch_add`
+  and of compare-exchange increment loops over the exclusive and LSE compare-exchange, at
+  8 bytes, and of the exclusive `fetch_add` at 1 byte, between canaries. Each thread's
+  completed calls (a compare-exchange loop's successes, counted apart from its attempts) must be
+  exactly 50001, and the object exactly 200004 (68 at 1 byte).
+* **The feature trap.** The 8-byte `ldaddal` function under QEMU's `cortex-a53` (no FEAT_LSE)
+  must raise SIGILL at the function plus the table's first-feature byte (0); under
+  `neoverse-n1`, its positive control, it returns the right value.
+* **Targets.** The hosted arm job (N2: `atomics` and `lrcpc` in `/proc/cpuinfo`, or the run is
+  not evidence) runs the functions and counters natively, and the trap and its control under
+  Ubuntu's `qemu-user`. Under QEMU (the local gate, nightly), `cortex-a53` runs the baseline
+  functions, the fences, the baseline counters and the trap, `a64fx` the LSE functions and
+  counters, and `neoverse-n1` the `ldapr` functions and the control.
+* **Verdicts.** Exit 0 is a pass, 4 a failed verdict, 3 not evidence (a missing required case,
+  a timeout, a crash), 2 a usage or harness error. `run.sh fixtures` runs the launcher on eight
+  known-bad edits (`LXA_ATOMICS_FIXTURE`, honoured only with `LXA_ATOMICS_FIXTURES=1`), each of
+  which must give its verdict line and status: a widened load (`wrong value`), a widened
+  subword store (`canary changed`), a compare-exchange without its mismatch write-back
+  (`expected slot`), an increment by 2 (`counter total`), a counter thread stopping at half
+  (`thread completions`), the LSE instruction replaced by an exclusive loop (`no SIGILL`), a
+  `nop` before it (`SIGILL at +4, not +0`) and a function dropped from the table
+  (`missing case`, 3).
+
+The gate does not order anything: atomicity and message passing or store buffering are the
+ordering gate's, a later part of step 20.20a, whose kernels the same generator writes (`litmus.s`).
+
 ## What is not there yet
 
 STATUS.md, "Gaps: what is x86-64-only", lists each item with the AArch64 milestone that covers

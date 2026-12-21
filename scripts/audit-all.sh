@@ -12,7 +12,7 @@ lake build VerifiedAsm AArch64Asm lean-verified-asm audit statements tests Encod
   LinkTests ChainTests JumpTests JsonTests ElfTests ElfOut ElfOutChecked CallTests \
   BuiltinTests BlockTests HardeningTests BlockInvariantsTests A64BlockInvariantsTests A64StepTests A64CallAlignedTests A64TlsTests A64LibAtomicTests A64AtomicTests A64AtomicRouteTests PeepholeTests InlineAsmTests \
   ProgressingTests A64ProgressingTests A64FrameTraceTests A64AtomicStepTests A64Directed A64AtomicSpecTests \
-  DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen a64-jump-harness a64-blocks-gen a64-builtins-gen a64-calls-harness a64-pic-harness pic-harness builtins-gen blocks-gen \
+  DataOracleCore data-oracle link-oracle calls-harness frames-gen a64-frames-gen a64-jump-harness a64-blocks-gen a64-atomics-gen a64-builtins-gen a64-calls-harness a64-pic-harness pic-harness builtins-gen blocks-gen \
   jump-harness json-gen atomics-gen tls-gen dynstack-gen hardening-gen disp-sweep encoding-oracle a64-encoding-oracle a64-data-oracle \
   inline-asm-gen inline-asm-kraken-diff att-roundtrip \
   CommentProbe comment-probe a64-printed A64LayoutTests a64-layout A64LinkTests A64FrameTests A64BlockTests A64BuiltinTests A64JumpTests CfiRows A64AgreeParts \
@@ -70,6 +70,7 @@ lake exe audit A64FramesGen
 lake exe audit A64JumpHarness
 lake exe audit A64BuiltinsGen
 lake exe audit A64BlockGen
+lake exe audit A64AtomicsGen
 lake exe audit A64CallsHarness
 lake exe audit A64PicHarness
 lake exe audit A64TlsGen
