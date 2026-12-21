@@ -2375,6 +2375,30 @@ The proofs use `simp` and `omega`, with no `bv_decide` or `native_decide`, and d
 `propext`, `Classical.choice` and `Quot.sound`. `tests/A64DecodeTests.lean` and the encoding
 oracle stay as regressions.
 
+**The atomic forms' class theorems** (milestone 20, step 20.6b). Besides the inverse, the
+decoder and the checker are proved on the whole classes of step 20.5's forms, against tables
+written from the Arm ARM, not from the decoder or the encoder
+(`AArch64Asm.Decode.Spec.Atomic`): `exclSpec` for "Load/store exclusive register", "Load/store
+exclusive pair", "Compare and swap pair", "Load/store ordered" and "Compare and swap" (`size
+001000 o2 L o1 Rs o0 Rt2 Rn Rt`, a row for each of the 64 values of `size o2 L o1 o0`, with
+its condition on the register fields), `lseSpec` for "Atomic memory operations" (`size 111 0
+00 A R 1 Rs o3 opc 00 Rn Rt`, 256 rows), `barrierSpec` for "Barriers" (`dmb` and `clrex`), and
+for each of the 34 constructors `legal` (the CONSTRAINED UNPREDICTABLE overlaps, `casp`'s
+pairs), `specWord` and `specFeatures`. In `AArch64Asm.Decode.Inverse.AtomicClass`:
+
+| Theorem | Statement |
+|---|---|
+| `singleOther_split` | the load/store class `singleOther` splits by bit 21 and bits 11:10 into five domains; the atomic memory operations are bit 21 set, bits 11:10 clear |
+| `decodeNat_exclClass`, `decodeNat_lseClass`, `decodeNat_barrierClass` (`system_barrierClass`) | every word of the class decodes as the table at its fields, every register field (every `Rt2` among them) symbolic |
+| `decoded_spec`, `checkInstr_decoded`, `checkInstr_decoded_eq` | a decoded word of the classes is a `legal` form whose `specWord` is the word; the checker gives it back, one word with no fixup, exactly under the feature lists with its `specFeatures`, and otherwise refuses it as `featureDisabled` of the first missing one |
+| `checkInstr_ok_spec` | for each constructor: `checkInstr fs i = .ok f ↔ legal i ∧ specFeatures i ⊆ fs ∧ f = word (specWord i)` |
+| `checkInstr_legal`, `checkInstr_illegal` | the refusals, in the checker's order: an illegal form is `unencodable` with the error `refusal` fixes (`invalidOperands` for `casp`, `pairOverlap`, `statusOverlap`), under every list; a legal one is `featureDisabled` of the first missing feature |
+| `checkInstr_casp` | `casp`'s second registers, which have no field: the checker accepts it exactly when each pair is an even-numbered register and the next |
+
+The class proofs split the small fields and keep the register fields symbolic, closing each
+row by `simp` and `omega`; there is no `native_decide` and no `decide` over words. They
+replace the encoding oracle's executable check of the barrier class and the `casp` words.
+
 ## JSON on AArch64
 
 The format is [`ASM.md`](ASM.md), "JSON", with `"target": "aarch64"`. This section is AArch64's
@@ -2715,8 +2739,9 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     must be a static executable in the loader's view);
   - the ordered, exclusive and atomic accesses and the barriers (milestone 20, step 20.6, the
     forms of step 20.5) are a fixed roster of directed cases instead, the same in both modes,
-    each with its expected verdict; their exhaustive claims are left to Lean theorems about the
-    decoder and the checker (step 20.6b). The roster has one case per form of an inventory of
+    each with its expected verdict; their exhaustive claims are Lean theorems about the
+    decoder and the checker (step 20.6b, "The atomic forms' class theorems" above). The
+    roster has one case per form of an inventory of
     step 20.5's 153 forms (by constructor, size, width, operation, ordering and `dmb` option,
     its option lists checked complete by exhaustive matches, and Kraken's `Operation` checked to
     have the 136 constructors it was written against), register 31 as `sp` and as the zero
@@ -2740,12 +2765,10 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     at the boundary of the forms' classes (`ldsmax`, `clrex #0`, `dsb ish`, `isb`) are
     assembled as text, under `--fatal-warnings`, to their words, which the decoder must refuse. At build time, kernel `decide` checks the decoder on every word a review cited and
     on the dispatch neighbours, and the checker on the cited feature and operand cases, and
-    `#guard`s check the roster's completeness and the printer's `.inst` rule. Two classes are
-    checked whole, in Lean, with no tool, until step 20.6b's theorems replace them: the barrier
-    class, all 4096 words of `11010101000000110011 CRm op2 Rt`, which the decoder must accept
-    exactly as `dmb` with a named option and as the canonical `clrex`; and `casp`, all 2^18
-    words of `0 sz 001000 0 L 1 Rs o0 11111 Rn Rt`, which it must accept exactly when `Rs` and
-    `Rt` are even, as the `casp` of those fields that the checker encodes back to the word;
+    `#guard`s check the roster's completeness and the printer's `.inst` rule. The whole
+    classes are not sampled: every word of the exclusive, atomic-memory and barrier classes,
+    and every typed instruction of these forms, is covered by the class theorems of step
+    20.6b;
   - the TLS forms (milestone 20, step 20.7: every kind of the encoder's table, of `ext` and
     `ext2`, at both widths of `add`, and the local-exec ones with addends of both signs and
     both shapes, `s+a` and `s-a`, as Kraken prints them) are
@@ -2843,7 +2866,8 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
   lacks the feature `f` the form needs (read from its constructor: none for the barriers,
   ordered accesses and exclusives), and otherwise accept it as one word with no fixup, the word
   it gives with every feature. The same round trip holds for every word the decoder accepts,
-  wherever the oracle meets it (the roster's words and the whole barrier and `casp` classes): under exactly the lists with the feature its reading needs, the
+  among the roster's words (and, by the class theorems of step 20.6b, every word of the atomic
+  forms' classes): under exactly the lists with the feature its reading needs, the
   checker gives that word back, one word with no fixup, and under the others refuses it as
   `featureDisabled`.
 * **The printer's rules**: `instrIssues` must accept every accepted sample.

@@ -2951,6 +2951,22 @@ this library at `076f3f98` (the milestone-13 split):
     register or a non-`sp` base, CONSTRAINED UNPREDICTABLE); an exclusive pair load into one
     register is `pairOverlap`, and a `casp` whose registers are not two even-numbered pairs is
     `invalidOperands`.
+- **The atomic forms' class theorems (milestone 20, step 20.6b).** Additive: no existing
+  statement changes.
+  - New: `AArch64Asm.Decode.Spec.Atomic`, the Arm ARM's tables for the classes of step 20.5's
+    forms, written independently of the decoder and the encoder (`exclSpec`, `lseSpec`,
+    `barrierSpec`, `atomicClass`, `atomicForm`, `legal`, `refusal`, `specWord`,
+    `specFeatures`), and `AArch64Asm.Decode.Inverse.AtomicClass`, the class theorems: the
+    dispatch (`singleOther_split`, `system_barrierClass`), the decoder on every word of each
+    class (`decodeNat_exclClass`, `decodeNat_lseClass`, `decodeNat_barrierClass`), the reverse
+    (`decoded_spec`, `checkInstr_decoded`, `checkInstr_decoded_eq`), and the checker on every
+    typed instruction of the 34 constructors (`checkInstr_ok_spec`, `checkInstr_legal`,
+    `checkInstr_illegal`, `checkInstr_casp`). See `docs/ASM-aarch64.md`, "The atomic forms'
+    class theorems". No `native_decide`.
+  - The class claims are now theorems, so the AArch64 encoding oracle no longer checks the
+    barrier class and the `casp` words with `Rt2 = 11111` word by word: `exhaustiveFailures`
+    and its helpers (`readingFailure`, `crmOption`, `slotRegs`, `caspPairsOf`) are gone. The
+    roster, its Lean fixtures and its other checks are unchanged.
 - **The trace-level frame contracts (milestone 20, step 20.14b).** Additive: no existing
   statement changes.
   - New: AArch64's frame contracts over raw runs, for bodies and callees that retry (the
