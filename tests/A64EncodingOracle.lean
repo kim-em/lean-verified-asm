@@ -58,7 +58,8 @@ hexadecimal and negative spellings of logical immediates), and the checker
   give the word of the sample's own fields (`exclusiveWord`), which the decoder must refuse.
 * **operand patterns**: every form of step 20.5 with register slots is sampled at every
   operand assignment of them (`slotAssignments`, `caspAssignments`: every equality pattern of
-  its slots, each class at 0, ordinary, 30 or 31), the probes' source too, at every value of each slot
+  its slots, each class at 0, ordinary even or odd, 30 or 31, and `casp`'s successor pairs as
+  constraints on the classes), the probes' source too, at every value of each slot
   (`slotSample`), and `casp` at every sweep of `caspSweeps` (all 32 × 32 values of each pair with the
   other pair valid or `x30, xzr`, of both together, and every pair of invalid kinds, `pairKind`)
   at every base of `caspBases` (`x8` and `sp`), each required at each, and at every base. `gen` reads each sample's form (`Form.ofInstr`), pattern and slot values back
@@ -70,8 +71,10 @@ hexadecimal and negative spellings of logical immediates), and the checker
 * **probe words** (`probeWords`): the single-bit mutants of every distinct accepted word of
   step 20.5's forms, every value of every field of each form (`Form.fields`), and of every pair
   of its fixed fields jointly, and every operand assignment of each form, the samples' own,
-  crossed with every value of each fixed field and every joint corruption of its reserved
-  register fields (`assignmentProbes`). The decoder must refuse each forbidden by its fields
+  crossed with every value of each fixed field, every joint corruption of its reserved
+  register fields, and every pair of fixed fields jointly at the corner and all-ordinary
+  assignments (`assignmentProbes`); and the regression set (`regressionWords`,
+  `regressionInstrs`), required among the probes and the samples. The decoder must refuse each forbidden by its fields
   (`byDesignRefusal`, checked in `gen`, with no tool), and read each legal by its fields (some
   form's fixed fields, `formsOf`, and no semantic refusal) as that form, also with no tool; of
   the others, each that `objdump -M
@@ -985,35 +988,66 @@ def partitions : Nat → List (List Nat)
 (the zero register, or `sp` as the base). `none` is the ordinary one. -/
 def cornerValues : List (Option Nat) := [some 0, none, some 30, some 31]
 
+/-- The register values of `k` classes of equal slots, some of them (`deps`, pairs of a class
+and the class it follows) the register after another's (a `casp` pair's second register): each
+other class at each corner value (`cornerValues`), the `j`-th ordinary one register `2 j + 2`
+(even) or, in the odd variant, `2 j + 3`; every class value at most 31 and the classes
+distinct. -/
+def classValues (k : Nat) (deps : List (Nat × Nat)) : List (List Nat) := Id.run do
+  let free := (List.range k).filter fun c => !(deps.any (·.1 == c))
+  let mut out : Array (List Nat) := #[]
+  for odd in [false, true] do
+    let choices := free.foldl (fun acc _ => acc.flatMap fun vs =>
+      (cornerValues.filter fun v => v.isNone || !vs.contains v).map (vs ++ [·])) [([] : List (Option Nat))]
+    for vs in choices do
+      -- The free classes' values, the `j`-th ordinary one by parity.
+      let (vals, _) := (free.zip vs).foldl (fun (m, j) (c, v) => match v with
+        | some v => (m.insert c v, j)
+        | none => (m.insert c (2 * j + (if odd then 3 else 2)), j + 1))
+        (({} : Std.HashMap Nat Nat), 0)
+      -- The dependent classes, each the register after its own (chains of up to `k`).
+      let vals := (List.range k).foldl (fun m _ => deps.foldl (fun m (c, d) =>
+        match m.get? c, m.get? d with
+        | none, some v => m.insert c (v + 1)
+        | _, _ => m) m) vals
+      let cs := (List.range k).filterMap vals.get?
+      if cs.length == k && cs.all (· ≤ 31) && cs.eraseDups.length == k then out := out.push cs
+  return out.toList.eraseDups
+
 /-- Every operand assignment of `n` register slots, the one source of the operands of step
 20.5's forms in both the samples and the probes: every equality pattern of the slots (each
-partition, `partitions`), each class of equal slots at each corner value (`cornerValues`), the
-classes distinct (so 0, 30 and 31 each go to at most one class; the ordinary class `c` is
-register `2 c + 4`, even, so a `casp` pair can start there). -/
-def slotAssignments (n : Nat) : List (List Nat) :=
-  (partitions n).flatMap fun p =>
-    let k := if p.isEmpty then 0 else p.foldl max 0 + 1
-    let classes := (List.range k).foldl (fun acc c => acc.flatMap fun vs =>
-      (cornerValues.filter fun v => v.isNone || !vs.contains v).map (vs ++ [·])) [[]]
-    classes.map fun vs => p.map fun b => (vs.getD b none).getD (2 * b + 4)
-
--- Σ_j S(n, j) A(j), with A(j) = Σ_m C(3, m) j! / (j - m)! the class assignments of `j` classes.
-#guard (List.range 6).map (fun n => (slotAssignments n).length) == [1, 4, 17, 77, 372, 1915] &&
-  (List.range 6).all fun n => (slotAssignments n).eraseDups.length == (slotAssignments n).length
-
-/-- `casp`'s operand assignments: every one of `slotAssignments 5` (`s`, `s2`, `t`, `t2`, base),
-and each again with `s2` the register after `s`, `t2` the one after `t`, or both (a valid pair
-where the first is even and below 31), distinct. -/
-def caspAssignments : List (List Nat) := Id.run do
+partition, `partitions`), and, for each subset of `pairs` (`casp`'s `(s, s2)` and `(t, t2)`),
+that pair's second slot's class the register after its first slot's class (`classValues`), so
+the slots of a class move together; each class at each corner value, an ordinary class even
+or odd, the classes distinct. Distinct. -/
+def operandAssignments (n : Nat) (pairs : List (Nat × Nat)) : List (List Nat) := Id.run do
   let mut seen : Std.HashSet (List Nat) := {}
   let mut out : Array (List Nat) := #[]
-  for a in slotAssignments 5 do
-    if let [s, s2, t, t2, b] := a then
-      for (x, y) in [(false, false), (true, false), (false, true), (true, true)] do
-        if (x && s == 31) || (y && t == 31) then continue
-        let v := [s, if x then s + 1 else s2, t, if y then t + 1 else t2, b]
-        unless seen.contains v do seen := seen.insert v; out := out.push v
+  for p in partitions n do
+    let k := if p.isEmpty then 0 else p.foldl max 0 + 1
+    for m in List.range (2 ^ pairs.length) do
+      let sub := (pairs.zipIdx.filter fun (_, j) => (m >>> j) % 2 == 1).map (·.1)
+      let deps := sub.map fun (a, b) => (p.getD b 0, p.getD a 0)
+      -- A pair's registers in one class, or one class after two others, is no assignment.
+      if deps.any (fun (c, d) => c == d) || (deps.map (·.1)).eraseDups.length != deps.length then continue
+      for vs in classValues k deps do
+        let a := p.map fun b => vs.getD b 0
+        unless seen.contains a do seen := seen.insert a; out := out.push a
   return out.toList
+
+/-- The operand assignments of `n` register slots with no pairs (`operandAssignments`). -/
+def slotAssignments (n : Nat) : List (List Nat) := operandAssignments n []
+
+/-- `casp`'s operand assignments (`s`, `s2`, `t`, `t2`, base): `operandAssignments` with each
+pair's second register's class free or the register after its first's. -/
+def caspAssignments : List (List Nat) := operandAssignments 5 [(0, 1), (2, 3)]
+
+-- Odd and even ordinary registers; `casp x4, x7, x6, x7, [x7]`'s class shape (the malformed
+-- compare pair's second register the valid new pair's second and the base), as `x2, x5, x4,
+-- x5, [x5]`; and an isolated `w0`/`x0` status/base overlap.
+#guard (slotAssignments 3).contains [31, 3, 31] && (slotAssignments 3).contains [31, 2, 31] &&
+  caspAssignments.contains [2, 5, 4, 5, 5] && (slotAssignments 3).contains [0, 2, 0] &&
+  (List.range 6).all fun n => (slotAssignments n).eraseDups.length == (slotAssignments n).length
 
 /-- The Bell numbers B(0) to B(6), written out: how many partitions a set of that many slots
 has. -/
@@ -1087,6 +1121,31 @@ def pairStart : G Nat := do
   let r ← reg
   return if (← below 6) = 0 then r else r - r % 2
 
+/-- Every instruction cited in a review of this oracle (rounds 13 to 19), with its class:
+directed samples (`genAtomic`), which `gen` requires among the samples by their text
+(`regressionTexts`), so dropping one fails. -/
+def regressionInstrs : List (String × Instr) :=
+  let c := "atomic memory operations, cas, casp"
+  let o := "ordered and exclusive loads and stores"
+  let casp (a b x y n : Nat) : Instr :=
+    ⟨.W64, .CASP .plain (rz .W64 a) (rz .W64 b) (rz .W64 x) (rz .W64 y) (base n)⟩
+  [(c, casp 0 1 4 31 31), (c, casp 0 0 0 0 31), (c, casp 30 31 28 29 31), (c, casp 30 31 4 7 8),
+   (c, casp 4 5 10 12 4), (c, casp 4 7 6 7 7),
+   (o, ⟨.W64, .LDAPR (rz .W64 12) (base 22)⟩), (o, ⟨.W64, .LDAPR (rz .W64 8) (base 31)⟩),
+   (o, ⟨.W64, .LDAR (rz .W64 31) (base 31)⟩), (o, ⟨.W64, .LDAR (rz .W64 31) (base 30)⟩),
+   (o, ⟨.W64, .STXR (rz .W32 0) (rz .W64 1) (base 0)⟩),
+   (o, ⟨.W64, .STXR (rz .W32 31) (rz .W64 2) (base 31)⟩),
+   (o, ⟨.W64, .STXR (rz .W32 31) (rz .W64 3) (base 31)⟩)]
+
+/-- The regression instructions as the reviews cite them. -/
+def regressionTexts : List String :=
+  ["casp x0, x1, x4, xzr, [sp]", "casp x0, x0, x0, x0, [sp]", "casp x30, xzr, x28, x29, [sp]",
+   "casp x30, xzr, x4, x7, [x8]", "casp x4, x5, x10, x12, [x4]", "casp x4, x7, x6, x7, [x7]",
+   "ldapr x12, [x22]", "ldapr x8, [sp]", "ldar xzr, [sp]", "ldar xzr, [x30]",
+   "stxr w0, x1, [x0]", "stxr wzr, x2, [sp]", "stxr wzr, x3, [sp]"]
+
+#guard regressionInstrs.map (Print.instr ·.2) == regressionTexts
+
 /-- Milestone 20's forms of step 20.5: every `dmb` option and `clrex`; every load-acquire,
 load-acquire RCpc, store-release, exclusive, atomic memory operation, `cas` and `casp`, at every
 size, ordering and width, at the register boundaries (0, 30, and 31: the zero register
@@ -1101,6 +1160,8 @@ against `as`'s for the mnemonic, assembled without `--fatal-warnings` (`inst.s`)
 pairs are even registers and the next (`x30`, `xzr` among them), and now and then not, which
 `as` rejects. -/
 def genAtomic (m : Mode) : Gen Unit := do
+  -- The regression set's instructions, directed.
+  for (cls, i) in regressionInstrs do emit' cls i
   let cls := "barriers (dmb, clrex)"
   for o in barrierOps do emit' cls ⟨.W64, .DMB o⟩
   emit' cls ⟨.W64, .CLREX⟩
@@ -2228,7 +2289,10 @@ def Form.assignments (f : Form) : List (List Nat) :=
 (`Form.operandWord`) with each fixed field at each of its values, the others kept, and with
 every set of two or more of its reserved register fields (fixed 5-bit `Rs`, `Rt2`, `Rt`) at
 every combination of their corrupt values (`0xc8c083df`, `ldar xzr, [x30]` with both `Rs` and
-`Rt2` 0, among them). Distinct. -/
+`Rt2` 0, among them); and, at every assignment of corner registers (each 0, 1, 30 or 31) and
+at the all-ordinary ones, every value of every field and of every pair of fixed fields
+jointly, opcode fields included (`fieldSweeps`; `0xc8df03ff`, `ldar xzr, [sp]` with `o0` and
+`Rt2` 0). Distinct. -/
 def assignmentProbes (f : Form) : Array Nat := Id.run do
   let fixed := f.fields.filter fun (_, _, _, x) => x.isSome
   let regs := (fixed.filter fun (n, _, wd, _) => wd == 5 && ["Rs", "Rt2", "Rt"].contains n).toArray
@@ -2248,6 +2312,13 @@ def assignmentProbes (f : Form) : Array Nat := Id.run do
       for v in [0:2 ^ wd] do
         let m := cleared ||| (v <<< lo)
         unless seen.contains m do seen := seen.insert m; out := out.push m
+    -- Every pair of fixed fields jointly, opcode fields included, at every combination of
+    -- values: at every corner assignment (every register 0, 1, 30 or 31: `casp`'s `x0, x1`
+    -- among them) and at the all-ordinary ones (every slot its own ordinary register, even
+    -- and odd), the others sampled by those.
+    if rs.all ([0, 1, 30, 31].contains ·) || (rs.eraseDups.length == rs.length && rs.all (· ∉ [0, 30, 31])) then
+      for m in fieldSweeps f w true do
+        unless seen.contains m do seen := seen.insert m; out := out.push m
     for sub in subsets do
       let cleared := sub.foldl (fun c (_, lo, wd, _) => c &&& ((0xffffffff : Nat) ^^^ ((2 ^ wd - 1) <<< lo))) w
       let combos := sub.foldl (fun acc (_, lo, wd, x) => acc.flatMap fun c =>
@@ -2258,8 +2329,19 @@ def assignmentProbes (f : Form) : Array Nat := Id.run do
 
 #guard (assignmentProbes (.ldar .x)).contains 0xc8c083df &&
   (assignmentProbes (.ldar .x)).contains 0xc8df83ff &&
+  (assignmentProbes (.ldar .x)).contains 0xc8df03ff &&
   (assignmentProbes (.ldapr .x)).contains 0xf8a0c000 &&
-  (assignmentProbes (.stxr .x)).contains 0xc81f03e6
+  (assignmentProbes (.stxr .x)).contains 0xc81f03e3 &&
+  (assignmentProbes (.stxr .x)).contains 0xc81f03e2
+
+/-- Every word cited in a review of this oracle (rounds 13 to 19) and in its guards: `gen`
+requires each among the probes, or in a class checked whole (`exhaustiveFailures`), so a
+generator change that drops one fails. -/
+def regressionWords : List Nat :=
+  [0x482500a4, 0x483f7ffc, 0x88a00081, 0xc8007c01, 0xc81f03e2, 0xc81f03e3, 0xc8c083df,
+   0xc8df03ff, 0xc8df83ff, 0xd503309e, 0xf8a0c000, 0xf8a0c080, 0xf8bfc2cc, 0xf8bfc3e8,
+   0xd503305f, 0x88a07c81, 0x08607c83, 0xd5033b9f, 0xd503309f]
+
 
 /-- The probe words of the decoder: the single-bit mutants of the distinct accepted words of
 step 20.5's forms (at most `mutantCap` of each form) (each word with each of its 32 bits flipped), and every value of every field
@@ -2465,8 +2547,19 @@ def gen (m : Mode) (seed : Nat) (dir : System.FilePath) : IO UInt32 := do
       unless readLe a.bytes &&& m == v do
         IO.eprintln s!"FAIL: {reprStr f}: the checker's word {hexDigits (readLe a.bytes)} lacks the form's fixed fields"; fail := 1
     | .error e => IO.eprintln s!"FAIL: {reprStr f}: the checker refuses {Print.instr (f.toInstr 4)} ({e})"; fail := 1
-  IO.println s!"a64-encoding-oracle: the probes hold every form's operand assignments (every equality pattern of its register slots, each class at 0, ordinary, 30 or 31) crossed with every value of each fixed field and every joint corruption of its reserved register fields ({nFixed} words)"
+  IO.println s!"a64-encoding-oracle: the probes hold every form's operand assignments (every equality pattern of its register slots, each class at 0, ordinary even or odd, 30 or 31) crossed with every value of each fixed field, every joint corruption of its reserved register fields, and every pair of fixed fields jointly at the corner and all-ordinary assignments ({nFixed} words)"
   -- The classes small enough to check whole (`exhaustiveFailures`).
+  -- The regression set: every word cited in a review among the probes or in a class checked
+  -- whole, every cited instruction among the samples.
+  let wholeClass (w : Nat) : Bool := atomicClass w == some "barrier" || w &&& 0xbfa07c00 == 0x08207c00
+  let texts : Std.HashSet String := is.foldl (fun acc i => acc.insert (Print.instr i.instr)) {}
+  for w in regressionWords do
+    unless probeSet.contains w || wholeClass w do
+      IO.eprintln s!"FAIL: the regression word {hexDigits w} is no probe"; fail := 1
+  for t in regressionTexts do
+    unless texts.contains t do
+      IO.eprintln s!"FAIL: the regression instruction {t} is no sample"; fail := 1
+  IO.println s!"a64-encoding-oracle: the regression set's {regressionWords.length} words are probes (or in a class checked whole) and its {regressionTexts.length} instructions samples"
   let (exFails, exN) := exhaustiveFailures
   for f in exFails.toList.take 50 do IO.eprintln s!"FAIL: {f}"
   unless exFails.isEmpty do fail := 1

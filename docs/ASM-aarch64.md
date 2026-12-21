@@ -2715,9 +2715,11 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     slots also gets every operand assignment of them, the one source of operands for both
     these samples and the decoder's probes: every partition of its slots (`s`, `t`, `t2`, the
     base, and both registers of each `casp` pair, whichever it has) into classes of equal
-    registers, each class at each of 0, an ordinary register, 30 and 31 (the zero register, or
-    `sp` as the base), distinct classes distinct, and for `casp` each again with either pair's
-    second register the successor of its first. Every register slot of every form also takes
+    registers, each class at each of 0, an ordinary register (an even one and, in a second
+    variant, an odd one), 30 and 31 (the zero register, or `sp` as the base), distinct classes
+    distinct; for `casp`, either pair's second register may be the successor of its first, a
+    constraint on the classes, so every slot of a class moves with it. A regression set, every
+    word and instruction cited in a review, must be among the probes and the samples. Every register slot of every form also takes
     every value, 0 to 31, in an accepted sample (the other slots distinct registers below 31),
     `casp`'s pairs every valid pair. Each `casp` gets all 32 × 32 values of its compare pair
     with a valid new pair, of its new pair with a valid compare pair, each again with the
@@ -2750,7 +2752,9 @@ text, or the word for the forms `as` refuses under `--fatal-warnings`) and sorte
     option with no name, a `clrex` with `CRm` other than `1111`), every operand
     assignment of each form (the samples' own) crossed with every value of each fixed field
     and with every joint corruption of its reserved register fields (`Rs`, `Rt2` at every
-    combination of values other than 31) among the probes. A probe that is legal by the same rules (some
+    combination of values other than 31), and every pair of its fixed fields, opcode fields
+    included, at every combination of values at every assignment of corner registers and at
+    the all-ordinary ones, among the probes. A probe that is legal by the same rules (some
     form's fixed fields, no semantic refusal) the decoder must read as that form, also in Lean,
     so `objdump` calling it undefined or aborting on it proves nothing. Written out beside it
     are only the semantic refusals: a CONSTRAINED UNPREDICTABLE exclusive overlap and a `casp`
