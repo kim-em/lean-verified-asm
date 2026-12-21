@@ -329,6 +329,12 @@ srcDir = "tests"
 name = "A64AtomicTests"
 srcDir = "tests"
 
+# The selection fixtures of the inline atomic blocks, on the independent shape table
+# (milestone 20, step 20.20a).
+[[lean_lib]]
+name = "A64AtomicRouteTests"
+srcDir = "tests"
+
 [[lean_exe]]
 name = "frames-gen"
 root = "FramesGen"
