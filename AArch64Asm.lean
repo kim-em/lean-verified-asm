@@ -82,3 +82,10 @@ public import AArch64Asm.Atomic.Mapping
 public import AArch64Asm.Atomic.Bytes
 public import AArch64Asm.Atomic.WideStep
 public import AArch64Asm.Atomic.Wide
+public import AArch64Asm.Atomic.RawStep
+public import AArch64Asm.Atomic.Analysis
+public import AArch64Asm.Atomic.EffectsCheck
+public import AArch64Asm.Atomic.Lines
+public import AArch64Asm.Atomic.Macros
+public import AArch64Asm.Atomic.Effects
+public import AArch64Asm.Link.Effects
