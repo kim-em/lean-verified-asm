@@ -2987,6 +2987,15 @@ this library at `076f3f98` (the milestone-13 split):
     instruction's byte offset is the shape's (`firstFeatureByte_eq`); `roles_eq` and
     `clobbers_eq` (as sets of registers).
   - Tests: `tests/A64AtomicRouteTests.lean`, the selection fixtures.
+- **The framed acceptance proof (milestone 20, step 20.14c).** Additive: no proved statement
+  changes; `functionP_correct`'s statement is unchanged.
+  - New: `EnterKeeps` (the entry's thread pointer and UNKNOWN bytes, kept by the prologue) and
+    `FunctionContractPK` (`AArch64Asm.Frame.Trace`), `FunctionContractP` with the body premise
+    asked only from body starts in `EnterKeeps`; `functionPK_correct` (`Proof.FunctionP`), from
+    which `functionP_correct` now follows.
+  - Tests: `tests/A64FunctionProgressingTests.lean`, a recursive framed function with a `bl`
+    to itself, a local-exec TLS access and a `fetch_add` retry block, proved at every depth
+    over raw runs (`rec_correct`).
 - **The frame code's states (milestone 20, step 20.14d).** Additive: no proved statement
   changes.
   - `FnSegments` is now `FnSegmentsBy` (`AArch64Asm.Frame.Trace`) at `ProState` and
