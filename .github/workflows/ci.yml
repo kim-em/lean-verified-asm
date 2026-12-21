@@ -383,6 +383,13 @@ jobs:
           for t in as ld objdump objcopy readelf; do ln -sf "$(command -v x86_64-linux-gnu-$t)" "$d/$t"; done
           echo "LXA_X86_BIN=$d" >> "$GITHUB_ENV"
 
+      - name: Install qemu-user
+        # For the narrow atomics gate's feature trap below: an LSE block under QEMU's cortex-a53
+        # (no FEAT_LSE, which this CPU has) and its positive control under neoverse-n1.
+        run: |
+          sudo apt-get install -y -q --no-install-recommends qemu-user
+          qemu-aarch64 --version | head -1
+
       - name: "AArch64: CLI exit codes"
         # tests/cli-smoke.sh without the two checks that disassemble x86-64 objects.
         run: tests/cli-smoke.sh --no-native
@@ -555,3 +562,11 @@ jobs:
         # a misaligned sp (skipped under QEMU). Natively, the misaligned accesses run on
         # hardware.
         run: tests/aarch64/blocks/run.sh quick 1
+      - name: "AArch64: narrow atomics gate"
+        # tests/aarch64/atomics/run.sh (milestone 20, step 20.20a): the 87 functions, one per
+        # width and lowering family of the 1- to 8-byte atomics and the three fences, called from
+        # the separately compiled caller.c: full results, objects, expected slots and canaries,
+        # each weak attempt; 5 contended counters with exact totals and per-thread completions;
+        # natively here (`atomics` and `lrcpc` required), the feature trap and its control under
+        # qemu-user. Then the 8 known-bad fixtures, each its verdict and exit status.
+        run: tests/aarch64/atomics/run.sh && tests/aarch64/atomics/run.sh fixtures
