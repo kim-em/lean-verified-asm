@@ -337,7 +337,8 @@ theorem casHead_mov (H : X.Hyp) (hI : X.CasHeadInv addr a w 1 log ⟨d, addr (a.
     rw [hu]; exact low_rw w u
 
 theorem casHead_cas {ac rl : Bool} (H : X.Hyp) (hz : X.cfg.sz = .narrow w)
-    (hobj : X.cfg.obj = true) (hne : X.ρ.x .Exp ≠ X.ρ.x .Obs) (hI : X.CasHeadInv addr a w 2 log ⟨d, addr (a.pc + 2)⟩)
+    (hobj : X.cfg.obj = true) (hne : X.ρ.x .Exp ≠ X.ρ.x .Obs)
+    (hI : X.CasHeadInv addr a w 2 log ⟨d, addr (a.pc + 2)⟩)
     (hl : X.sh[a.pc + 2]? = some (.cas w ac rl (.x .Obs) (.x .D) (.x .A)))
     (hp : Writes.Path (Tl X L R L' addr (.cas w ac rl (.x .Obs) (.x .D) (.x .A)) d q (a.pc + 2))
       ns o) :
@@ -392,7 +393,8 @@ theorem casHead_cmp (H : X.Hyp) (hI : X.CasHeadInv addr a w 3 log ⟨d, addr (a.
     (hl : X.sh[a.pc + 3]? = some (.cmp w (.x .Obs) (.x .Exp)))
     (hp : Writes.Path (Tl X L R L' addr (.cmp w (.x .Obs) (.x .Exp)) d q (a.pc + 3)) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
-      ∀ t', o = .next t' → ∃ a' ∈ Macro.post a .casHead, X.Gamma addr a' (log ++ performed ns) t' := by
+      ∀ t', o = .next t' →
+        ∃ a' ∈ Macro.post a .casHead, X.Gamma addr a' (log ++ performed ns) t' := by
   obtain ⟨lg, hlg, hγ, u, v, hu, hv, hvu⟩ := hI
   obtain ⟨hreq, hnext⟩ := ok_plain (a := a.off 3 lg) H hγ hl rfl rfl rfl hp
   refine ⟨hreq, fun t' ht' => ?_⟩
@@ -405,7 +407,8 @@ theorem casHead_cmp (H : X.Hyp) (hI : X.CasHeadInv addr a w 3 log ⟨d, addr (a.
   have hzv : (cmpFlags w d (X.ρ.x .Obs) (X.ρ.x .Exp)).z = decide (v = u) := cmpFlags_z_eq hv hu
   have hγz := hγ'.setZ (b := decide (v = u)) hzv
   have e : ∀ b, ({ { (a.off 3 lg).clob (.cmp w (.x .Obs) (.x .Exp)) with pc := (a.off 3 lg).pc + 1 }
-      with z := some b } : AState) = { a with pc := a.pc + Macro.len .casHead, log := lg, z := some b } := by
+      with z := some b } : AState) =
+        { a with pc := a.pc + Macro.len .casHead, log := lg, z := some b } := by
     intro b; simp [AState.clob, Line.writes, Line.setsFlags, Macro.len, Nat.add_assoc]
   rw [e] at hγz
   refine ⟨_, ?_, hγz⟩
@@ -447,7 +450,8 @@ theorem caspHead_ldp (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.pc⟩)
   subst ha'
   exact hγ'
 
-theorem caspHead_movLo (H : X.Hyp) (hap : PairsApart (X.ρ.pair .Obs) (X.ρ.pair .Exp)) (hI : X.CaspHeadInv addr a 1 log ⟨d, addr (a.pc + 1)⟩)
+theorem caspHead_movLo (H : X.Hyp) (hap : PairsApart (X.ρ.pair .Obs) (X.ρ.pair .Exp))
+    (hI : X.CaspHeadInv addr a 1 log ⟨d, addr (a.pc + 1)⟩)
     (hl : X.sh[a.pc + 1]? = some (.mov .W64 (.lo .Obs) (.lo .Exp)))
     (hp : Writes.Path (Tl X L R L' addr (.mov .W64 (.lo .Obs) (.lo .Exp)) d q (a.pc + 1)) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
@@ -777,14 +781,16 @@ theorem loop_casp {ac rl : Bool} (H : X.Hyp) (hz : X.cfg.sz = .wide) (hobj : X.c
       getXReg_setXReg_self, hhi]
     rw [hvm]; simp only [pval, xval, hi_pair]
 
-theorem loop_cmp (H : X.Hyp) (hI : X.LoopInv addr a P u (4 + u + 1) log ⟨d, addr (a.pc + (4 + u + 1))⟩)
+theorem loop_cmp (H : X.Hyp)
+    (hI : X.LoopInv addr a P u (4 + u + 1) log ⟨d, addr (a.pc + (4 + u + 1))⟩)
     (hl : X.sh[a.pc + (4 + u + 1)]? = some (.cmp .b8 (.lo P) (.lo .Cpy)))
     (hp : Writes.Path (Tl X L R L' addr (.cmp .b8 (.lo P) (.lo .Cpy)) d q (a.pc + (4 + u + 1)))
       ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
       ∀ t', o = .next t' → X.LoopInv addr a P u (4 + u + 2) (log ++ performed ns) t' := by
   rcases hI with ⟨-, h, -⟩ | ⟨-, hγ, hlo, hhi⟩ | ⟨h, -⟩ | ⟨h, -⟩ <;> try omega
-  obtain ⟨hreq, hnext⟩ := ok_plain (a := a.loop (4 + u + 1) (a.log ++ [.obj])) H hγ hl rfl rfl rfl hp
+  obtain ⟨hreq, hnext⟩ :=
+    ok_plain (a := a.loop (4 + u + 1) (a.log ++ [.obj])) H hγ hl rfl rfl rfl hp
   refine ⟨hreq, fun t' ht' => ?_⟩
   obtain ⟨a', ha', hγ'⟩ := hnext t' ht'
   rw [List.mem_singleton] at ha'
@@ -805,7 +811,8 @@ theorem loop_ccmp (H : X.Hyp)
     (∀ sp ∈ required ns, X.Allowed sp) ∧
       ∀ t', o = .next t' → X.LoopInv addr a P u (4 + u + 3) (log ++ performed ns) t' := by
   rcases hI with ⟨-, h, -⟩ | ⟨h, -⟩ | ⟨-, hγ, hhi, hz⟩ | ⟨h, -⟩ <;> try omega
-  obtain ⟨hreq, hnext⟩ := ok_plain (a := a.loop (4 + u + 2) (a.log ++ [.obj])) H hγ hl rfl rfl rfl hp
+  obtain ⟨hreq, hnext⟩ :=
+    ok_plain (a := a.loop (4 + u + 2) (a.log ++ [.obj])) H hγ hl rfl rfl rfl hp
   refine ⟨hreq, fun t' ht' => ?_⟩
   obtain ⟨a', ha', hγ'⟩ := hnext t' ht'
   rw [List.mem_singleton] at ha'
@@ -932,9 +939,12 @@ theorem InMacro.line (hm : macroAt X.cfg X.sh a.pc = some m) (h : X.InMacro addr
       refine ⟨l, ?_, (updLine_regOnly hul).2.2⟩
       rw [show a.pc + j = a.pc + 4 + (j - 4) by omega]; exact hl
     · subst h'; exact ⟨_, by rw [← Nat.add_assoc]; exact h4, rfl⟩
-    · subst h'; exact ⟨_, by rw [show a.pc + (4 + u + 1) = a.pc + 4 + u + 1 by omega]; exact h5, rfl⟩
-    · subst h'; exact ⟨_, by rw [show a.pc + (4 + u + 2) = a.pc + 4 + u + 2 by omega]; exact h6, rfl⟩
-    · subst h'; exact ⟨_, by rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega]; exact h7, rfl⟩
+    · subst h'
+      exact ⟨_, by rw [show a.pc + (4 + u + 1) = a.pc + 4 + u + 1 by omega]; exact h5, rfl⟩
+    · subst h'
+      exact ⟨_, by rw [show a.pc + (4 + u + 2) = a.pc + 4 + u + 2 by omega]; exact h6, rfl⟩
+    · subst h'
+      exact ⟨_, by rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega]; exact h7, rfl⟩
 
 /-- **A macro's first step.** -/
 theorem macro_enter {l : Line} (H : X.Hyp)
@@ -1078,15 +1088,18 @@ theorem macro_step {l : Line} (H : X.Hyp) (hm : macroAt X.cfg X.sh a.pc = some m
       exact ⟨hreq, wrap h⟩
     · subst h'
       rw [show a.pc + (4 + u + 1) = a.pc + 4 + u + 1 by omega, h5] at hl; cases hl
-      obtain ⟨hreq, h⟩ := loop_cmp H hI (by rw [show a.pc + (4 + u + 1) = a.pc + 4 + u + 1 by omega]; exact h5) hp
+      obtain ⟨hreq, h⟩ := loop_cmp H hI
+        (by rw [show a.pc + (4 + u + 1) = a.pc + 4 + u + 1 by omega]; exact h5) hp
       exact ⟨hreq, wrap h⟩
     · subst h'
       rw [show a.pc + (4 + u + 2) = a.pc + 4 + u + 2 by omega, h6] at hl; cases hl
-      obtain ⟨hreq, h⟩ := loop_ccmp H hI (by rw [show a.pc + (4 + u + 2) = a.pc + 4 + u + 2 by omega]; exact h6) hp
+      obtain ⟨hreq, h⟩ := loop_ccmp H hI
+        (by rw [show a.pc + (4 + u + 2) = a.pc + 4 + u + 2 by omega]; exact h6) hp
       exact ⟨hreq, wrap h⟩
     · subst h'
       rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega, h7] at hl; cases hl
-      obtain ⟨hreq, h⟩ := loop_bne H hI (by rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega]; exact h7) hp
+      obtain ⟨hreq, h⟩ := loop_bne H hI
+        (by rw [show a.pc + (4 + u + 3) = a.pc + 4 + u + 3 by omega]; exact h7) hp
       exact ⟨hreq, fun t' ht' => .inr (h t' ht')⟩
 
 end Dispatch

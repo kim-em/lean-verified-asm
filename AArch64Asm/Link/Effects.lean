@@ -293,11 +293,13 @@ theorem libCallLinked_step {c : Atomic.LibCall} {off : Int64} {i j : Nat}
 `s`, and memory at the end `st'` as the resolver left it at its return `t'`, the known bytes
 outside the loader's memory and the stack allowance are as at the start, and the UNKNOWN bytes
 outside the loader's memory are too. -/
-theorem tlsDesc_frame {M : LinkModel} {th th' : VerifiedAsm.Link.ThreadTls} {l : Kraken.Label} {fn arg ret : Int64}
+theorem tlsDesc_frame {M : LinkModel} {th th' : VerifiedAsm.Link.ThreadTls} {l : Kraken.Label}
+    {fn arg ret : Int64}
     {n : Nat} {R' : DataMem → Prop} {Lp : BitVec 64 → Prop} {st t' st' : MachineState}
     (hret : M.TlsDescRet th th' l fn arg ret n R' Lp st t') (hin : memory st.data = memory s)
     (hout : memory st'.data = memory t'.data) :
-    ∀ a, ¬ Lp a → (¬ LinkModel.InReserve n st.data.regs.SP.toBitVec a → st'.data.dmem[a]? = s.dmem[a]?) ∧
+    ∀ a, ¬ Lp a →
+      (¬ LinkModel.InReserve n st.data.regs.SP.toBitVec a → st'.data.dmem[a]? = s.dmem[a]?) ∧
       st'.data.unknownMem[a]? = s.unknownMem[a]? := by
   obtain ⟨hi1, hi2⟩ := memory_eq_iff.mp hin
   obtain ⟨ho1, ho2⟩ := memory_eq_iff.mp hout

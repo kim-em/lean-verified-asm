@@ -114,7 +114,8 @@ theorem interpStore_raw {w : MemWidth} (hA : mem.eval s = A)
     (hm : s.dmem =⋆ Eq (bs.At A) ⋆ Rest) (hl : bs.length = w.bytes) (v : w.type)
     (ret : MachineData → Effects) :
     mem.interpStore (w := w) s v ret = require_access .require_write_access A
-      (UInt64.ofNat w.bytes) (fun _ => ret { s with dmem := Mem.storeInt s.dmem A w.bytes v.toInt }) := by
+      (UInt64.ofNat w.bytes)
+        (fun _ => ret { s with dmem := Mem.storeInt s.dmem A w.bytes v.toInt }) := by
   simp only [BaseAddrExpr.interpStore, baseCheckSPAlignment_ok hsp, hA, checkAlignment_ok hal]
   exact store_sep s A w v ret bs Rest hm hl
 
@@ -137,7 +138,8 @@ theorem interpAtomicOp_raw {w : MemWidth} (hA : mem.eval s = A)
               ret (.ofInt w.bits (Int.ofBytes bs)) { s with dmem := (Mem.storeInt s.dmem A w.bytes
                 (op.apply (.ofInt w.bits (Int.ofBytes bs)) v).toInt) })))) := by
   simp only [BaseAddrExpr.interpAtomicOp]
-  rw [interpAtomic_raw hA hsp hal, load_sep s A w _ bs Rest hm hl, store_sep s A w _ _ bs Rest hm hl]
+  rw [interpAtomic_raw hA hsp hal, load_sep s A w _ bs Rest hm hl,
+    store_sep s A w _ _ bs Rest hm hl]
 
 theorem interpCAS_raw {w : MemWidth} (hA : mem.eval s = A)
     (hsp : mem.base = .low .SP .W64 → SpAligned s) (hal : Aligned A w.bytes)
@@ -412,7 +414,8 @@ theorem nodes_casW_match {ord : AtomicOrder} {c n a : XReg}
       generalize v = v'
       intro hv
       subst hv
-      simp [reg, BitVec.take, low, xval, extractLsb'_zero_eq_setWidth, BitVec.setWidth_setWidth_of_le]
+      simp [reg, BitVec.take, low, xval, extractLsb'_zero_eq_setWidth,
+        BitVec.setWidth_setWidth_of_le]
       all_goals rfl
 
 /-- **The store-exclusive's paths**, with the reservation: the pass, and the failure under

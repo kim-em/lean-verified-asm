@@ -50,7 +50,8 @@ def mutant16 (k? : Option Key16) (fm : List AExit → List AExit) (fs : Shape �
   | none => true
 
 -- The rows exist, and pass unmutated.
-#guard (key? .store false).isSome && (key? .casStrong true).isSome && (key? .casWeak false true).isSome
+#guard (key? .store false).isSome && (key? .casStrong true).isSome &&
+  (key? .casWeak false true).isSome
 #guard (key? .exchange false).isSome && (key16? .casStrong false).isSome
 #guard mutant (key? .store false) id && mutant (key? .casStrong true) id &&
   mutant16 (key16? .casStrong false) id
@@ -62,7 +63,8 @@ def mutant16 (k? : Option Key16) (fm : List AExit → List AExit) (fs : Shape �
 #guard !mutant (key? .casStrong true) (·.filter fun x => x.log != [.obj, .slot])
 
 -- A weak baseline compare-exchange without its spurious failure.
-#guard !mutant (key? .casWeak false true) (·.filter fun x => !(x.mon == .opened && x.res == some false))
+#guard !mutant (key? .casWeak false true)
+  (·.filter fun x => !(x.mon == .opened && x.res == some false))
 
 -- A store-exclusive without its load-exclusive: unsupported.
 #guard !mutant (key? .exchange false) id (·.filter fun l => !(l matches .ldx ..))

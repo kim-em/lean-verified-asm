@@ -275,7 +275,8 @@ theorem Gamma.make (H : X.Hyp) {addr : Nat → Int64} {a a' : AState} {log log' 
   ⟨hpc ▸ hle, hpc ▸ rfl, hlog, H.lineAgree (List.mem_of_getElem? hl) hf hγ.agree, hc, hfr, hmon,
     hst, hres, hz⟩
 
-theorem Gamma.succ_le {a : AState} {l : Line} (hl : X.sh[a.pc]? = some l) : a.pc + 1 ≤ X.sh.length :=
+theorem Gamma.succ_le {a : AState} {l : Line} (hl : X.sh[a.pc]? = some l) :
+    a.pc + 1 ≤ X.sh.length :=
   (List.getElem?_eq_some_iff.mp hl).1
 
 /-- A store to the object or the slot keeps the cells. -/
@@ -371,7 +372,8 @@ theorem Gamma.objN (H : X.Hyp) {addr : Nat → Int64} {a : AState} {log : List S
     {t : MachineState} (hγ : X.Gamma addr a log t) {w : Width} (hz : X.cfg.sz = .narrow w)
     (hobj : X.cfg.obj = true) :
     xval t.data (X.ρ.x .A) = X.A ∧
-      (∃ v : BitVec w.mem.bits, ∃ Rest, t.data.dmem =⋆ Cell w.mem (xval t.data (X.ρ.x .A)) v ⋆ Rest) ∧
+      (∃ v : BitVec w.mem.bits, ∃ Rest,
+        t.data.dmem =⋆ Cell w.mem (xval t.data (X.ρ.x .A)) v ⋆ Rest) ∧
       (xval t.data (X.ρ.x .A)).toNat + w.mem.bytes < 2 ^ 64 ∧
       Aligned (xval t.data (X.ρ.x .A)) w.mem.bytes ∧ tagged (xval t.data (X.ρ.x .A)) = false := by
   have hA : xval t.data (X.ρ.x .A) = X.A := by
@@ -464,7 +466,8 @@ theorem render_stx {rel : Bool} {st t b : Reg} :
     renderLine ρ L' (.stx w rel st t b) = stxW w rel (ρ.get st) (ρ.get t) (ρ.get b) := by
   cases w <;> cases rel <;> rfl
 theorem render_amo {op : AtomicOp} {ac rl : Bool} {x t b : Reg} :
-    renderLine ρ L' (.amo w op ac rl x t b) = lseW w op (sfx ac rl) (ρ.get x) (ρ.get t) (ρ.get b) := by
+    renderLine ρ L' (.amo w op ac rl x t b) =
+      lseW w op (sfx ac rl) (ρ.get x) (ρ.get t) (ρ.get b) := by
   cases w <;> rfl
 theorem render_cas {ac rl : Bool} {c n b : Reg} :
     renderLine ρ L' (.cas w ac rl c n b) = casW w (sfx ac rl) (ρ.get c) (ρ.get n) (ρ.get b) := by
@@ -728,7 +731,8 @@ theorem ok_ldx {acq : Bool} {t b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log �
         excl := .exclusiveAccess ⟨xval d (X.ρ.x .A), w.mem.bytes, false, true⟩
         regs := d.regs.setXReg (X.ρ.get t) (v.setWidth 64) } :=
       (Frame.setX (by simp [Line.writes]) d _).withExcl rfl _
-    refine hγ.make H hl hf rfl (Gamma.succ_le hl) (by simpa [performed_read, AState.clob] using hγ.log)
+    refine hγ.make H hl hf rfl (Gamma.succ_le hl)
+      (by simpa [performed_read, AState.clob] using hγ.log)
       hγ.cells hγ.framed ?_ (H.flagOk hmem hf hγ.st) (H.flagOk hmem hf hγ.res) (zOk_clob hf hγ.z)
     simp only [MonOk, hA, Ctx.z, hz, Size.bytes]
     rfl
@@ -766,7 +770,8 @@ theorem ok_amo {op : AtomicOp} {ac rl : Bool} {x t b : Reg} (H : X.Hyp)
         hzb]
     rw [e]
     exact hγ.store H hl ((Frame.setX (t := t) (by simp [Line.writes]) d (v.setWidth 64)).withMem
-      (Mem.storeInt d.dmem (xval d (X.ρ.x .A)) w.mem.bytes (op.apply v (low w (xval d (X.ρ.get x)))).toInt))
+      (Mem.storeInt d.dmem (xval d (X.ρ.x .A)) w.mem.bytes
+        (op.apply v (low w (xval d (X.ρ.get x)))).toInt))
       rfl hr' hz' _ (by rw [hA]) rfl
   · cases hs
 
@@ -800,7 +805,8 @@ theorem ok_cas {ac rl : Bool} {c n b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a lo
           { d with regs := d.regs.setXReg (X.ρ.get c) (v.setWidth 64) } :=
         Frame.setX (by simp [Line.writes]) d _
       by_cases hv : v = low w (xval d (X.ρ.get c))
-      · rw [next_of_eq hp (fun P => by rw [T, Atomic.Interp.casW_eq hal hm, ite_eq_left hv]; rfl)] at ht'
+      · rw [next_of_eq hp (fun P => by
+          rw [T, Atomic.Interp.casW_eq hal hm, ite_eq_left hv]; rfl)] at ht'
         cases ht'
         refine ⟨_, rfl, hf.withMem _, rfl, ?_, ?_⟩
         · have := cells_store H hγ.cells hr' hz' (low w (xval d (X.ρ.get n)))
@@ -808,7 +814,8 @@ theorem ok_cas {ac rl : Bool} {c n b : Reg} (H : X.Hyp) (hγ : X.Gamma addr a lo
         · have := framed_store hγ.framed hr' (low w (xval d (X.ρ.get n))).toInt
           rw [hzb] at this
           rw [hA]; exact this
-      · rw [next_of_eq hp (fun P => by rw [T, Atomic.Interp.casW_eq hal hm, ite_eq_right hv]; rfl)] at ht'
+      · rw [next_of_eq hp (fun P => by
+          rw [T, Atomic.Interp.casW_eq hal hm, ite_eq_right hv]; rfl)] at ht'
         cases ht'
         exact ⟨_, rfl, hf, rfl, hγ.cells, hγ.framed⟩
     have hns := nodes_casW hal hm hnw hp
@@ -840,9 +847,11 @@ theorem xval_setW32 (d : MachineData) (r : XReg) (v : BitVec 32) :
     xval { d with regs := d.regs.setRegOrZr (reg .W32 r) v } r = v.setWidth 64 := by
   simp [xval, reg, setRegOrZr_low_reg, getXReg_setXReg_self]
 
-theorem Frame.setW32 {ρ : RoleRegs} {l : Line} {t : Reg} (ht : t ∈ l.writes) (hx : l.exclusive = true)
+theorem Frame.setW32 {ρ : RoleRegs} {l : Line} {t : Reg} (ht : t ∈ l.writes)
+    (hx : l.exclusive = true)
     (d : MachineData) (v : BitVec 32) (m : Monitor) (mem : DataMem) :
-    Frame ρ l d { d with excl := m, dmem := mem, regs := d.regs.setRegOrZr (reg .W32 (ρ.get t)) v } :=
+    Frame ρ l d
+      { d with excl := m, dmem := mem, regs := d.regs.setRegOrZr (reg .W32 (ρ.get t)) v } :=
   (((Frame.setX ht d (v.setWidth 64)).withExcl hx m).withMem mem : _) |> fun h => by
     simpa [reg, setRegOrZr_low_reg] using h
 
@@ -942,7 +951,8 @@ theorem ok_csel {dst n m : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr
   have hmem : Line.csel dst n m ∈ X.sh := List.mem_of_getElem? hl
   have hzd : d'.status.z = d.status.z := by rw [hf.status rfl]
   refine ⟨_, List.mem_map.mpr ⟨d.status.z, mem_zs fun x hx => (hγ.z x hx), rfl⟩, ?_⟩
-  refine hγ.make H hl hf rfl (Gamma.succ_le hl) (by simpa [performed_exec, AState.clob] using hγ.log)
+  refine hγ.make H hl hf rfl (Gamma.succ_le hl)
+    (by simpa [performed_exec, AState.clob] using hγ.log)
     (hm ▸ hγ.cells) (hm ▸ hγ.framed) (monOk_of_excl he hγ.mon) (H.flagOk hmem hf hγ.st)
     (H.flagOk hmem hf hγ.res) ?_
   intro x hx; cases hx; exact hzd
@@ -964,7 +974,8 @@ theorem ok_cset {dst : Reg} (H : X.Hyp) (hγ : X.Gamma addr a log ⟨d, addr a.p
   have hf : Frame X.ρ (.cset dst) d _ := Frame.setX (t := dst) (by simp [Line.writes]) d
     (BitVec.ofNat 64 d.status.z.toNat)
   refine ⟨_, List.mem_map.mpr ⟨d.status.z, mem_zs fun x hx => (hγ.z x hx), rfl⟩, ?_⟩
-  refine hγ.make H hl hf rfl (Gamma.succ_le hl) (by simpa [performed_exec, AState.clob] using hγ.log)
+  refine hγ.make H hl hf rfl (Gamma.succ_le hl)
+    (by simpa [performed_exec, AState.clob] using hγ.log)
     hγ.cells hγ.framed (monOk_of_excl (d := d) rfl hγ.mon) ?_ ?_ ?_
   · exact H.flagOk hmem hf hγ.st
   · dsimp only
@@ -997,7 +1008,8 @@ theorem ok_movFlag {dst : Reg} {one : Bool} (H : X.Hyp) (hγ : X.Gamma addr a lo
   have hmem : Line.movFlag dst one ∈ X.sh := List.mem_of_getElem? hl
   have hf : Frame X.ρ (.movFlag dst one) d _ := Frame.setX (t := dst) (by simp [Line.writes]) d
     (BitVec.ofNat 64 (if one then 1 else 0))
-  refine hγ.make H hl hf rfl (Gamma.succ_le hl) (by simpa [performed_exec, AState.clob] using hγ.log)
+  refine hγ.make H hl hf rfl (Gamma.succ_le hl)
+    (by simpa [performed_exec, AState.clob] using hγ.log)
     hγ.cells hγ.framed (monOk_of_excl (d := d) rfl hγ.mon) ?_ ?_ (zOk_clob hf hγ.z)
   · exact H.flagOk hmem hf hγ.st
   dsimp only
@@ -1080,7 +1092,8 @@ theorem ok_bcond {c : CondCode} {tg : Lbl} (hγ : X.Gamma addr a log ⟨d, addr 
     · rw [next_of_eq hp (x := if d.status.z then ⟨d, addr i⟩ else ⟨d, addr (a.pc + 1)⟩)
         (fun P => by
           rw [T, Atomic.Interp.bcond_eq, hlab _ _ hi]
-          by_cases hz' : d.status.z = true <;> simp [hz', CondCode.interp, Kraken.Effects.All])] at ht'
+          by_cases hz' : d.status.z = true <;>
+            simp [hz', CondCode.interp, Kraken.Effects.All])] at ht'
       cases ht'
       refine ⟨_, List.mem_map.mpr ⟨d.status.z, hz, rfl⟩, ?_⟩
       rw [performed_exec, List.append_nil]
@@ -1090,7 +1103,8 @@ theorem ok_bcond {c : CondCode} {tg : Lbl} (hγ : X.Gamma addr a log ⟨d, addr 
     · rw [next_of_eq hp (x := if d.status.z then ⟨d, addr (a.pc + 1)⟩ else ⟨d, addr i⟩)
         (fun P => by
           rw [T, Atomic.Interp.bcond_eq, hlab _ _ hi]
-          by_cases hz' : d.status.z = true <;> simp [hz', CondCode.interp, Kraken.Effects.All])] at ht'
+          by_cases hz' : d.status.z = true <;>
+            simp [hz', CondCode.interp, Kraken.Effects.All])] at ht'
       cases ht'
       refine ⟨_, List.mem_map.mpr ⟨d.status.z, hz, rfl⟩, ?_⟩
       rw [performed_exec, List.append_nil]
@@ -1154,7 +1168,8 @@ theorem ok_ldxp {acq : Bool} {lo : Option Reg} {hi b : Reg} (H : X.Hyp)
           regs := d.regs.setXReg (X.ρ.get hi) (Atomic.hi v) } :=
         (Frame.setX (by simp [Line.writes]) d _).withExcl rfl _
       refine hγ.make H hl hf rfl (Gamma.succ_le hl)
-        (by rw [performed_eq_nil_of_required hreq, List.append_nil]; simpa [AState.clob] using hγ.log)
+        (by rw [performed_eq_nil_of_required hreq, List.append_nil]
+            simpa [AState.clob] using hγ.log)
         hγ.cells hγ.framed hmon (H.flagOk hmem hf hγ.st) (H.flagOk hmem hf hγ.res)
         (zOk_clob hf hγ.z)
     | some lo =>
@@ -1165,10 +1180,12 @@ theorem ok_ldxp {acq : Bool} {lo : Option Reg} {hi b : Reg} (H : X.Hyp)
       cases ht'
       have hf : Frame X.ρ (.ldxp acq (some lo) hi (.x .A)) d { d with
           excl := .exclusiveAccess ⟨xval d (X.ρ.x .A), 16, true, true⟩
-          regs := (d.regs.setXReg (X.ρ.get lo) (Atomic.lo v)).setXReg (X.ρ.get hi) (Atomic.hi v) } :=
+          regs :=
+            (d.regs.setXReg (X.ρ.get lo) (Atomic.lo v)).setXReg (X.ρ.get hi) (Atomic.hi v) } :=
         (Frame.setX2 (by simp [Line.writes]) (by simp [Line.writes]) d _ _).withExcl rfl _
       refine hγ.make H hl hf rfl (Gamma.succ_le hl)
-        (by rw [performed_eq_nil_of_required hreq, List.append_nil]; simpa [AState.clob] using hγ.log)
+        (by rw [performed_eq_nil_of_required hreq, List.append_nil]
+            simpa [AState.clob] using hγ.log)
         hγ.cells hγ.framed hmon (H.flagOk hmem hf hγ.st) (H.flagOk hmem hf hγ.res)
         (zOk_clob hf hγ.z)
   · cases hs

@@ -15,9 +15,10 @@ traversal sound over Kraken's raw effects, and `AArch64Asm.Atomic.EffectsCheck` 
 kernel reduction, that it meets the matrix on every roster row.
 
 * **The write matrix** (`matrix`, `matrix16`): each row's exits, written from the key alone
-  (docs/ASM-aarch64.md, "the write matrix"), with none of `Code.lean`'s selection and none of the
-  analyzer: the performed writes by role, in order (`Wr`), the monitor at the exit (`AMon`), and,
-  where the row sets them, the flag in `Res` and Z.
+  (docs/ASM-aarch64.md, "Note for step 20.22 (the write matrix, proved)"), with none of
+  `Code.lean`'s selection and none of the analyzer: the performed writes by role, in order
+  (`Wr`), the monitor at the exit (`AMon`), and, where the row sets them, the flag in `Res`
+  and Z.
 * **The analyzer** (`analyze`): a traversal of a shape's lines over a lean abstract state
   (`AState`: the line, the writes so far, the monitor, the status register, Z and `Res`), from a
   configuration (`Cfg`: whether the row has an object and a slot, and its width), which every
@@ -284,8 +285,10 @@ def lineStep (cfg : Cfg) (sh : Shape) (l : Line) (a : AState) : Option (List ASt
   | .b t => (labelAt sh t).map fun i => [{ a with pc := i }]
   | .bcond c t =>
     match labelAt sh t, c with
-    | some i, .EQ => some ((zs a).map fun b => { a with pc := if b then i else a.pc + 1, z := some b })
-    | some i, .NE => some ((zs a).map fun b => { a with pc := if b then a.pc + 1 else i, z := some b })
+    | some i, .EQ =>
+      some ((zs a).map fun b => { a with pc := if b then i else a.pc + 1, z := some b })
+    | some i, .NE =>
+      some ((zs a).map fun b => { a with pc := if b then a.pc + 1 else i, z := some b })
     | _, _ => none
   | .cbnz (.x .St) t =>
     match labelAt sh t, a.st with
@@ -387,7 +390,8 @@ def key16Roles (k : Key16) : List Reg :=
   match k.op with
   | .load => [.x .A] ++ pairRoles .Res ++ (if lse then [] else [.x .St])
   | .store =>
-    [.x .A] ++ pairRoles .V ++ (if lse then pairRoles .Obs ++ pairRoles .Cpy else [.hi .Obs, .x .St])
+    [.x .A] ++ pairRoles .V ++
+      (if lse then pairRoles .Obs ++ pairRoles .Cpy else [.hi .Obs, .x .St])
   | .exchange =>
     [.x .A] ++ pairRoles .V ++
       (if lse then pairRoles .Res ++ pairRoles .Cpy else pairRoles .Res ++ [.x .St])

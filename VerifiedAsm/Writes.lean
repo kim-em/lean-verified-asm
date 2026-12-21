@@ -220,7 +220,8 @@ theorem performed_sub_required (ns : List Node) : ∀ sp ∈ performed ns, sp �
   performedFrom_sub_required false ns
 
 /-- A list with no write requirement performs nothing. -/
-theorem performed_eq_nil_of_required {ns : List Node} (h : required ns = []) : performed ns = [] := by
+theorem performed_eq_nil_of_required {ns : List Node} (h : required ns = []) :
+    performed ns = [] := by
   cases hp : performed ns with
   | nil => rfl
   | cons sp _ =>

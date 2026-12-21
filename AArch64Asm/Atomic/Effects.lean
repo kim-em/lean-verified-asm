@@ -77,7 +77,8 @@ theorem macroAt_line {cfg : Cfg} {sh : Shape} {pc : Nat} {m : Macro}
   cases m with
   | casHead => obtain ⟨_, _, _, _, _, _, h0, _⟩ := macroAt_casHead h; exact ⟨_, h0, rfl⟩
   | caspHead16 => obtain ⟨_, _, _, _, _, h0, _⟩ := macroAt_caspHead16 h; exact ⟨_, h0, rfl⟩
-  | caspLoop => obtain ⟨_, _, _, _, _, _, _, _, _, _, h0, _⟩ := macroAt_caspLoop h; exact ⟨_, h0, rfl⟩
+  | caspLoop =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, h0, _⟩ := macroAt_caspLoop h; exact ⟨_, h0, rfl⟩
 
 /-! ## The traversal -/
 
@@ -199,7 +200,8 @@ theorem allowed_append {log : List Span} {ns : List Node} (hl : ∀ sp ∈ log, 
 /-- **One step keeps the invariant**, and every write its raw path requires is allowed. -/
 theorem inv_step (H : X.Hyp) (hS : Closed X.cfg X.sh S = true) {log : List Span}
     {st : MachineState} (hI : X.Inv (X.addr L') S log st) (hns : ¬ X.atEnd L' st) {ns : List Node}
-    {o : Outcome MachineData} (hp : Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) st) ns o) :
+    {o : Outcome MachineData}
+    (hp : Writes.Path (EffectMachine.eff (M := machine) (X.exe L' R) st) ns o) :
     (∀ sp ∈ required ns, X.Allowed sp) ∧
       ∀ t', o = .next t' → X.Inv (X.addr L') S (log ++ performed ns) t' := by
   obtain ⟨hlog, a, ha, hI⟩ := hI
@@ -545,7 +547,8 @@ theorem block_prefix (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : RowP
           ∀ sp ∈ required ns, (ctxOf p s F s₀).Allowed sp) := by
   obtain ⟨hck, -⟩ := spec_row hv
   obtain ⟨S, hS, -⟩ := check_sound hck
-  exact prefix_render (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1) (hyp_of hv hpre) hS
+  exact prefix_render (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1)
+    (hyp_of hv hpre) hS
     (fun ho => (hpre ho).2.2.2.2 ho) hr
 
 /-- **Every block, at every exit** (20.22, 3.3): a valid request's run from its entry under its
@@ -560,7 +563,8 @@ theorem block_exits (hv : s.Valid p) [WellFormedLayout (s.prog p)] (hpre : RowPr
     ∃ x ∈ rowMatrix p s, x.Holds (ctxOf p s F s₀) log st := by
   obtain ⟨hck, -⟩ := spec_row hv
   obtain ⟨S, hS, hm⟩ := check_sound hck
-  exact exit_render (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1) (hyp_of hv hpre) hS
+  exact exit_render (X := ctxOf p s F s₀) (L' := Mapping.labelsOf s) (prog_eq hv.1)
+    (hyp_of hv hpre) hS
     (fun ho => (hpre ho).2.2.2.2 ho) hm hr hend
 
 end Blocks
