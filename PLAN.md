@@ -1853,8 +1853,13 @@ for `lock`, and the AAPCS64 classifier for the System V one.
      compare-exchange mismatch writes the expected slot under both
      write-back choices, and the object only under write-back; for a
      failed `cas` or `casp`, the object span is the whole access when it
-     writes back and nothing when it does not. A call's resolver or
-     callee effects are bounded by the contract's premises;
+     writes back and nothing when it does not. For a call, the raw claims cover the
+     caller's own instructions and a write-free veneer premise; across
+     the TLS resolver or the libatomic callee, which are opaque, the
+     claims are only what their return contracts give (no write
+     outside the resolver's loader memory and stack allowance, and the
+     callee's separation post), not a bound on writes made and undone
+     before the return;
    - the CFI matches the frame description.
 5. **Peephole.** A differential test under Kraken's semantics, on random
    instruction sequences and their optimised versions, compared through the
